@@ -41,7 +41,7 @@ PAIRS = [
     ('audio.control', 'audio_dma.register', 'audio/audio_dev.c', 'audio_backend_master'),
     ('audio.service', 'thinkpad.ec', 'audio/audio_dev.c', 'thinkpad_ec_stop'),
     ('audio.control', 'thinkpad.ec', 'audio/audio_dev.c', 'thinkpad_ec_master_set'),
-    ('display.lease', 'fbdev.presenter', 'core/display_present.c', 'fbdev_present_native'),
+    ('display.lease', 'fbdev.presenter', 'core/display_present.c', 'fbdev_present_native_rows'),
     ('net.control', 'net.settings', 'net/lwip/control.c', 'net_settings_get'),
     ('net.control', 'netif', 'net/lwip/control.c', 'net_control_driver'),
 ]

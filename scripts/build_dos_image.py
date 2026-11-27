@@ -6,12 +6,14 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 SECTORS, SPC, RESERVED, FAT_SECTORS, ROOT_SECTORS = 262144, 8, 73, 128, 32
+MAX_SECTORS = 1024 * 16 * 63  # current qualified BIOS CHS translation (504 MiB)
 DATA_LBA = RESERVED + 2 * FAT_SECTORS + ROOT_SECTORS
 DATE = ((2026 - 1980) << 9) | (10 << 5) | 11
 GEOMETRY = {"FAT_SPT": 63, "FAT_HEADS": 16, "FAT_RESERVED_SECTORS": RESERVED,
@@ -135,20 +137,24 @@ def shortname(name):
     return parts[0].ljust(8) + (parts[1] if len(parts) == 2 else "").ljust(3)
 
 
-def write_fat16(out, boot, loader, files, label="CIUKIOSFULL", directories=(), sectors=SECTORS):
+def write_fat16(out, boot, loader, files, label="CIUKIOSFULL", directories=(), sectors=SECTORS,
+                spc=SPC, fat_sectors=FAT_SECTORS, reserved=RESERVED, root_sectors=ROOT_SECTORS):
     """Deterministic FAT16 volume with explicitly approved nested 8.3 directories.
     Each subdirectory holds one cluster (126 entries, including children)."""
     if len(boot) != 512 or boot[510:] != b"\x55\xaa" or len(loader) > 4096:
         raise ValueError("DOS boot/loader bounds")
-    if not DATA_LBA < sectors <= SECTORS: raise ValueError("private volume exceeds disk geometry")
-    clusters = (sectors - DATA_LBA) // SPC
-    if not 4085 <= clusters < 65525 or clusters + 2 > FAT_SECTORS * 256:
+    if spc not in (1, 2, 4, 8, 16, 32, 64) or not 1 <= reserved <= 65535 or not 1 <= fat_sectors <= 65535 or not 1 <= root_sectors <= 4095:
+        raise ValueError("invalid FAT16 recipe geometry")
+    data_lba = reserved + 2 * fat_sectors + root_sectors
+    if not data_lba < sectors <= MAX_SECTORS: raise ValueError("private volume exceeds disk geometry")
+    clusters = (sectors - data_lba) // spc
+    if not 4085 <= clusters < 65525 or clusters + 2 > fat_sectors * 256:
         raise ValueError("FAT16 cluster-count/capacity mismatch")
     if len(label) > 11:
         raise ValueError("volume label exceeds 11 bytes")
-    fat = bytearray(FAT_SECTORS * 512)
+    fat = bytearray(fat_sectors * 512)
     struct.pack_into("<HH", fat, 0, 0xFFF8, 0xFFFF)
-    root = bytearray(ROOT_SECTORS * 512)
+    root = bytearray(root_sectors * 512)
     next_cluster = 2
     names = ["SYSTEM"] + sorted({d.strip("/").upper() for d in directories} - {"SYSTEM"})
     for name in names:
@@ -157,22 +163,25 @@ def write_fat16(out, boot, loader, files, label="CIUKIOSFULL", directories=(), s
                 raise ValueError("bad DOS payload directory")
         if "/" in name and name.rsplit("/", 1)[0] not in names:
             raise ValueError("unapproved DOS payload parent directory")
-    folders = {name: bytearray(SPC * 512) for name in names}
+    folders = {name: bytearray(spc * 512) for name in names}
 
     def allocate(data):
         nonlocal next_cluster
-        count = (len(data) + SPC * 512 - 1) // (SPC * 512)
+        size = data.stat().st_size if isinstance(data, Path) else len(data)
+        count = (size + spc * 512 - 1) // (spc * 512)
         if not count:
             return 0
         first = next_cluster
         if next_cluster + count > clusters + 2:
             raise ValueError("DOS payload volume full")
+        source = data.open("rb") if isinstance(data, Path) else None
         for i in range(count):
             cluster = next_cluster
             struct.pack_into("<H", fat, cluster * 2, 0xFFFF if i + 1 == count else cluster + 1)
-            stream.seek((DATA_LBA + (cluster - 2) * SPC) * 512)
-            stream.write(data[i * SPC * 512:(i + 1) * SPC * 512])
+            stream.seek((data_lba + (cluster - 2) * spc) * 512)
+            stream.write(source.read(spc * 512) if source else data[i * spc * 512:(i + 1) * spc * 512])
             next_cluster += 1
+        if source: source.close()
         return first
 
     with out.open("w+b") as stream:
@@ -187,7 +196,7 @@ def write_fat16(out, boot, loader, files, label="CIUKIOSFULL", directories=(), s
             parent, _, leaf = name.rpartition("/")
             record = entry(shortname(leaf), 0x10, first_cluster[name], 0)
             if parent:
-                if index[parent] >= SPC * 512 // 32:
+                if index[parent] >= spc * 512 // 32:
                     raise ValueError("DOS payload directory full: " + parent)
                 at = index[parent] * 32
                 folders[parent][at:at + 32] = record
@@ -202,7 +211,7 @@ def write_fat16(out, boot, loader, files, label="CIUKIOSFULL", directories=(), s
         for path, data in sorted(files.items()):
             cluster = allocate(data)
             parent, name = path.rsplit("/", 1)
-            record = entry(shortname(name), 0x20, cluster, len(data))
+            record = entry(shortname(name), 0x20, cluster, data.stat().st_size if isinstance(data, Path) else len(data))
             folder = parent.strip("/").upper()
             if not parent:
                 if root_index >= len(root) // 32:
@@ -210,19 +219,19 @@ def write_fat16(out, boot, loader, files, label="CIUKIOSFULL", directories=(), s
                 root[root_index * 32:(root_index + 1) * 32] = record
                 root_index += 1
             elif folder in folders:
-                if index[folder] >= SPC * 512 // 32:
+                if index[folder] >= spc * 512 // 32:
                     raise ValueError("DOS payload directory full: " + folder)
                 folders[folder][index[folder] * 32:(index[folder] + 1) * 32] = record
                 index[folder] += 1
             else:
                 raise ValueError("unapproved DOS payload directory")
         for name in names:
-            stream.seek((DATA_LBA + (first_cluster[name] - 2) * SPC) * 512)
+            stream.seek((data_lba + (first_cluster[name] - 2) * spc) * 512)
             stream.write(folders[name])
-        for lba in (RESERVED, RESERVED + FAT_SECTORS):
+        for lba in (reserved, reserved + fat_sectors):
             stream.seek(lba * 512)
             stream.write(fat)
-        stream.seek((RESERVED + 2 * FAT_SECTORS) * 512)
+        stream.seek((reserved + 2 * fat_sectors) * 512)
         stream.write(root)
 
 
@@ -231,6 +240,87 @@ def script_module(name):
     spec = importlib.util.spec_from_file_location(name, ROOT / ("scripts/" + name + ".py"))
     result = importlib.util.module_from_spec(spec); spec.loader.exec_module(result)
     return result
+
+
+def resize_fat16(image, sectors):
+    """Rebuild a private managed image with the same deterministic FAT16 recipe.
+
+    Keep every file byte, the pinned boot code and MBR bootstrap; change only
+    the BPB/partition geometry and allocation. No compilation or guest execution.
+    The caller owns this disposable copy, never the canonical Base input.
+    """
+    image = Path(image)
+    if not SECTORS <= sectors <= MAX_SECTORS:
+        raise ValueError("managed DOS capacity outside 128–504 MiB")
+    with image.open("r+b") as stream:
+        prefix = stream.read(512)
+        start = 0 if struct.unpack_from("<H", prefix, 11)[0] == 512 else struct.unpack_from("<I", prefix, 454)[0]
+        if start and (prefix[450] not in (4, 6, 14) or start != 63 or any(prefix[462:510])):
+            raise ValueError("unsupported managed DOS partition")
+        stream.seek(start * 512); boot = bytearray(stream.read(512))
+        if len(boot) != 512 or boot[510:] != b"\x55\xaa" or struct.unpack_from("<H", boot, 11)[0] != 512:
+            raise ValueError("invalid managed DOS BPB")
+        old_total = struct.unpack_from("<H", boot, 19)[0] or struct.unpack_from("<I", boot, 32)[0]
+        if sectors < start + old_total:
+            raise ValueError("managed DOS shrinking refused")
+        stream.truncate((start + old_total) * 512)  # restore implicit zero tail
+    volume = str(image) + (f"@@{start * 512}" if start else "")
+    with tempfile.TemporaryDirectory(dir=image.parent, prefix="dos-resize-") as temporary:
+        folder = Path(temporary); tree = folder / "tree"; tree.mkdir()
+        listing = subprocess.run(["mdir", "-b", "-i", volume, "::/"], check=True, capture_output=True)
+        if listing.stdout.strip():
+            subprocess.run(["mcopy", "-s", "-m", "-i", volume, "::/*", str(tree)], check=True, capture_output=True)
+        files, directories = {}, []
+        for path in sorted(tree.rglob("*")):
+            name = path.relative_to(tree).as_posix().upper()
+            if path.is_symlink(): raise ValueError("managed DOS link refused")
+            if path.is_dir(): directories.append(name)
+            else: files["/" + name] = path
+        before = {name: digest(path) for name, path in files.items()}
+        total = sectors - start
+        # Keep Base defaults byte-for-byte; choose a larger cluster only when
+        # the existing 4 KiB cluster would exceed FAT16's cluster count.
+        spc = SPC
+        while (total - RESERVED - ROOT_SECTORS) // spc >= 65525:
+            spc *= 2
+        fat_sectors = ((total // spc + 2) * 2 + 511) // 512
+        reserved = struct.unpack_from("<H", boot, 14)[0]
+        roots = struct.unpack_from("<H", boot, 17)[0] // 16
+        if not reserved or not roots or boot[16] != 2:
+            raise ValueError("unsupported managed DOS metadata")
+        boot[13] = spc
+        struct.pack_into("<H", boot, 19, 0)
+        struct.pack_into("<H", boot, 22, fat_sectors)
+        struct.pack_into("<HHII", boot, 24, 63, 16, start, total)
+        rebuilt = folder / "volume.fat"
+        write_fat16(rebuilt, bytes(boot), b"", files, label=boot[43:54].decode("ascii").rstrip(),
+                    directories=directories, sectors=total, spc=spc, fat_sectors=fat_sectors,
+                    reserved=reserved, root_sectors=roots)
+        # Retain non-BPB reserved sectors (the recipe's bootstrap area).
+        with image.open("rb") as source, rebuilt.open("r+b") as dest:
+            source.seek((start + 1) * 512); dest.seek(512)
+            dest.write(source.read((reserved - 1) * 512))
+        subprocess.run(["fsck.fat", "-n", str(rebuilt)], check=True, capture_output=True)
+        reader = script_module("dos_conformance")
+        for name, sha in before.items():
+            if hashlib.sha256(reader.read_file(rebuilt, name)).hexdigest() != sha:
+                raise ValueError("resized DOS file readback: " + name)
+        with image.open("wb") as dest, rebuilt.open("rb") as source:
+            if start:
+                mbr = bytearray(prefix)
+                # FreeDOS checks both CHS endpoints against the LBA range.
+                # This recipe stays within the qualified 16-head/63-sector,
+                # 1024-cylinder translation, so neither endpoint saturates.
+                for offset, lba in ((447, start), (451, sectors - 1)):
+                    cylinder, track = divmod(lba, 16 * 63)
+                    head, sector = divmod(track, 63)
+                    mbr[offset:offset + 3] = bytes((head, (sector + 1) | ((cylinder >> 2) & 0xc0), cylinder & 0xff))
+                struct.pack_into("<I", mbr, 458, total)
+                dest.write(mbr); dest.seek(start * 512)
+            shutil.copyfileobj(source, dest, 1024 * 1024)
+    return {"disk_sectors": sectors, "partition_start": start, "volume_sectors": total,
+            "sectors_per_cluster": spc, "fat_sectors": fat_sectors,
+            "preserved_files": len(before)}
 
 
 def system_payloads(work, out):
@@ -287,7 +377,7 @@ def build(out=None):
                      for path in game_files for depth in range(1, path.strip("/").count("/") + 1)}
         directories = (*directories, *sorted(game_dirs - set(directories), key=lambda d: (d.count("/"), d)))
         identity, licenses, metadata = unified.install(out, files, directories, game_files,
-            source_output=out.parent.parent / "ciukidos-unified-source.zip")
+            source_output=out.parent.parent / "ciukidos-unified-source.tar.xz")
     guest_files, _ = unified.fork_guest_files()
     files.update(guest_files)
     files["/D48/UNI.JSN"] = (json.dumps(identity,sort_keys=True,indent=2)+"\n").encode()

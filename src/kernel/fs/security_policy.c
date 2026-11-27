@@ -5,6 +5,7 @@
 #include "owner.h"
 #include "path.h"
 #include "vfs.h"
+#include "native_layout_names.h"
 
 static bool administrator(const struct ciuki_credential *c)
 {
@@ -34,12 +35,28 @@ static bool node_named(const struct policy_volume *v,uint16_t trie,const char *c
 {
     if (trie>=v->count || !trie || !path_equal(v->rules[trie].component,component)) return false;
     uint16_t up=v->rules[trie].parent;
-    if (!parent) return up==0;
-    return up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,parent);
+    if (parent) {
+        if (!up || up>=v->count || !path_equal(v->rules[up].component,parent)) return false;
+        up=v->rules[up].parent;
+    }
+    if (!v->native_layout) return up==0;
+    return up && up<v->count && v->rules[up].parent==0 && path_equal(v->rules[up].component,"CiukiOS");
+}
+static bool windows_backing(const struct policy_volume *v,uint16_t trie)
+{
+    if (!v->native_layout) return node_named(v,trie,"Windows",0);
+    if (trie>=v->count || !trie || !path_equal(v->rules[trie].component,"Windows")) return false;
+    uint16_t up=v->rules[trie].parent;
+    return up && up<v->count && path_equal(v->rules[up].component,"Compat") &&
+        node_named(v,v->rules[up].parent,"System",0);
 }
 static bool boot_input(const struct policy_volume *v,const struct policy_label *p,const char *name)
 {
-    if (node_named(v,p->trie,"System",0)) return path_equal(name,"HWPROF.CFG");
+    if (node_named(v,p->trie,"System",0)) return path_equal(name,"HWPROF.CFG") ||
+        path_equal(name,"DOSBOOT.CFG") || path_equal(name,"DOS") ||
+        /* Fixed Windows Setup recovery/staging names, like boot inputs:
+         * only SYSTEM may create, replace or remove these trust records. */
+        path_equal(name,"SFC.PND") || path_equal(name,"SFC.PNT") || path_equal(name,"SFC.CPN");
     if (!node_named(v,p->trie,"Settings","System")) return false;
     return path_equal(name,"performance.cfg") || path_equal(name,"hwprofiles.cfg") || path_equal(name,"ipx.cfg") ||
            path_wildcard("accel*.cfg",name) || (display_attempt_file && display_attempt_file(name)) ||
@@ -92,6 +109,11 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
     memset(v,0,sizeof(*v)); v->id=id; v->mount=mount; v->epoch=1;
     v->system=system; v->removable=removable; v->readonly=readonly;
     v->owners=owners; v->count=1; v->rules[0].kind=POLICY_ROOT;
+    if (!removable && owners) {
+        int e=policy_rule_add(v,"/RECYCLER",POLICY_RECYCLERS);
+        if (!e) e=policy_rule_add(v,"/RECYCLED",POLICY_LEGACY_BIN);
+        if (e) return e;
+    }
     static const struct { const char *path; enum policy_kind kind; } defaults[]={
         {"/Windows",POLICY_PROGRAM},{"/Windows/Profiles",POLICY_PROFILES},
         {"/Windows/Profiles/Default",POLICY_PROGRAM},
@@ -100,6 +122,7 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         {"/System/Services",POLICY_SEALED},{"/System/Drivers",POLICY_SEALED},{"/System/Registry",POLICY_SECRET},
         {"/System/Settings",POLICY_PROGRAM},{"/System/Logs",POLICY_SECRET},
         {"/System/Settings/Hardware",POLICY_SEALED},
+        {"/System/Settings/ShellLinks",POLICY_SEALED},
         {"/System/Settings/users.dat",POLICY_SECRET},{"/System/Settings/users.new",POLICY_SECRET},
         {"/System/Settings/users.lock",POLICY_SECRET},
         {"/Windows/USER.CRG",POLICY_SECRET},
@@ -112,6 +135,10 @@ int policy_init(struct policy_volume *v,uint64_t id,uint64_t mount,bool system,
         /* sec-sysvc: System File Checker's baseline, the trust input of the
          * SYSTEM restore service; only the image builder writes it. */
         {"/System/SFC.LST",POLICY_SEALED},
+        /* fx-ota: the staged package and the rollback set, written by the
+         * SYSTEM update service and the boot-time apply only. */
+        {"/System/Update",POLICY_SEALED},{"/System/Rollback",POLICY_SEALED},
+        {"/System/SETUP.LST",POLICY_SEALED},{"/System/SFC.CMP",POLICY_SEALED},
         /* sec-sysvc2: Registry Checker's backups, the trust input of the
          * registry broker's restore (XP keeps System Restore's data in the
          * SYSTEM-only System Volume Information). */
@@ -163,6 +190,20 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
     l.trie=UINT16_MAX;
     if (p->kind==POLICY_ROOT) l.kind=POLICY_PUBLIC;
     if (p->kind==POLICY_PROFILES) l.kind=POLICY_DENY;
+    if (p->kind==POLICY_RECYCLERS) {
+        /* Canonical uid spelling, never a caller-supplied owner record.
+         * Pin this root so it cannot be renamed to change its owner. */
+        uint32_t uid=0; bool valid=strlen(name)==9 && (name[0]=='u' || name[0]=='U');
+        for (unsigned i=1;valid && i<9;i++) {
+            unsigned c=(unsigned char)name[i];
+            if (c>='A' && c<='F') c+=32;
+            if (c>='0' && c<='9') uid=(uid<<4)|(c-'0');
+            else if (c>='a' && c<='f') uid=(uid<<4)|(c-'a'+10);
+            else valid=false;
+        }
+        l.kind=valid && uid!=CIUKI_UID_INVALID?POLICY_RECYCLE:POLICY_DENY;
+        l.uid=uid; l.owner_key=0; l.anchor=1;
+    }
     if (p->trie!=UINT16_MAX) for (unsigned i=1;i<v->count;i++)
         if (v->rules[i].parent==p->trie && path_equal(v->rules[i].component,name)) {
             l.trie=(uint16_t)i; l.anchor=v->rules[i].anchor;
@@ -181,7 +222,9 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
         const char *leaf=record.binding.path+1;
         for(const char *q=leaf;*q;q++) if(*q=='/') leaf=q+1;
         if(record.binding.volume!=v->id || !path_equal(leaf,name) ||
-           (p->kind==POLICY_PROFILES?!owner_profile_path(record.binding.path):leaf!=record.binding.path+1)) return -EIO;
+           (p->kind==POLICY_PROFILES?
+            !(v->native_layout?nl_name_native_root(record.binding.path):owner_profile_path(record.binding.path)):
+            leaf!=record.binding.path+1)) return -EIO;
         /* Installed anchors and explicit shared/program prefixes always win
          * over any historical creator record for the same root object. */
         if(l.trie==UINT16_MAX) {
@@ -193,8 +236,7 @@ int policy_child(const struct policy_volume *v,const struct policy_label *p,
     /* Fixed child rules keep all real hive slots and migration inputs sealed
      * without spending the bounded trie on individual slot filenames. Match
      * resolved names, including when reached through an 8.3 alias. */
-    bool windows=p->trie<v->count && v->rules[p->trie].parent==0 &&
-                 path_equal(v->rules[p->trie].component,"Windows");
+    bool windows=windows_backing(v,p->trie);
     if((windows || (p->kind==POLICY_PROFILE && p->anchor)) && hive_backing(name)) {
         l.kind=POLICY_SECRET; l.anchor=1;
     }
@@ -217,7 +259,8 @@ int policy_check(const struct policy_volume *v,const struct policy_label *l,
     if (l->kind>POLICY_DENY) return -EACCES;
     const struct ciuki_credential *c=security_subject_credential(s);
     if (!c || c->group_count>8) return -EACCES;
-    if ((l->kind==POLICY_PROFILE || l->kind==POLICY_CREATOR || l->kind==POLICY_PUBLIC) &&
+    if ((l->kind==POLICY_PROFILE || l->kind==POLICY_CREATOR || l->kind==POLICY_PUBLIC ||
+         l->kind==POLICY_RECYCLERS || l->kind==POLICY_RECYCLE || l->kind==POLICY_LEGACY_BIN) &&
         (!v->owners || !v->owners->ready)) return -EIO; /* sec-own: busy is not unavailable (policy_child) */
     if ((v->readonly || l->kind==POLICY_READONLY) && (access&POLICY_MUTATE)) return -EROFS;
     if (l->kind==POLICY_DENY) return -EACCES;
@@ -225,12 +268,18 @@ int policy_check(const struct policy_volume *v,const struct policy_label *l,
     bool admin=administrator(c), guest=c->uid==CIUKI_UID_GUEST;
     for (unsigned i=0;i<c->group_count;i++) if (c->groups[i]==CIUKI_GID_GUESTS) guest=true;
     if (l->kind==POLICY_SECRET) return -EACCES;
+    if (l->kind==POLICY_LEGACY_BIN && !admin) return -EACCES;
+    if (l->kind==POLICY_RECYCLE && !admin && c->uid!=l->uid) return -EACCES;
+    /* Do not expose other users' uid names through directory enumeration.
+     * Traversal and creation use the prospective child's uid check. */
+    if (l->kind==POLICY_RECYCLERS && !admin && (access&~(POLICY_READ|POLICY_TRAVERSE|POLICY_ADD))) return -EACCES;
     if (l->kind==POLICY_SEALED && (access&POLICY_MUTATE)) return -EACCES;
     if (l->anchor && (access&(POLICY_REMOVE|POLICY_RENAME))) return -EACCES;
     if (l->kind==POLICY_PROFILE && !admin && c->uid!=l->uid) return -EACCES;
     if (!(access&POLICY_MUTATE)) return 0;
     if (l->kind==POLICY_PROFILE && (admin || c->uid==l->uid)) return 0;
     if (guest) return -EACCES;
+    if (l->kind==POLICY_RECYCLE || l->kind==POLICY_RECYCLERS) return 0;
     if (l->kind==POLICY_ROOT) {
         if (!v->owners || !v->owners->ready) return -EIO;
         /* Namespace publication also requires owner_root_reserve/finish. */

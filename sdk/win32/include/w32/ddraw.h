@@ -188,12 +188,41 @@ DDRESULT W32API DirectDrawEnumerateExW(dd_enum_exw, void *, DWORD);
  * clip returns screen-space rectangles; window publishes with USER/GDI.
  * Lifetime: install before creating objects, callbacks outlive all objects. */
 struct dd_mode {
-  DWORD width, height, bpp;
+  DWORD width;
+  DWORD height;
+  DWORD bpp;
+};
+#define DD_DISPLAY_MAX_MODES 128u
+/* fx-hlplay round 5: what the desktop's lease chooser (present_abi.h
+ * ciuki_present_choose_mode) reads of a hardware mode besides its size and
+ * depth: its pitch and its CIUKI_DISPLAY_MODE_* bits (linear, 1:5:5:5). */
+struct dd_mode_layout {
+  uint16_t pitch;
+  uint8_t flags;
+  uint8_t reserved;
 };
 struct dd_display {
-  DWORD width, height, bpp, vram, count;
-  struct dd_mode modes[96];
+  DWORD width;
+  DWORD height;
+  DWORD bpp;
+  DWORD vram;
+  DWORD count;
+  struct dd_mode modes[DD_DISPLAY_MAX_MODES];
+  struct dd_mode_layout layout[DD_DISPLAY_MAX_MODES]; /* modes[i]'s, zero when unknown */
 };
+/* fx-wormsmatch round 2: palette() succeeded and the display's own palette
+ * shows the change (an indexed scanout: the kernel loaded the DAC,
+ * W32_DISPLAY_PALETTE_SHOWN), so no frame need follow, as SetEntries on a
+ * Windows 98 primary changes only the hardware palette. 0: accepted, the
+ * next whole frame shows it (a scanout that converts the indices, as Wine
+ * 10.0 ddraw_palette_SetEntries redraws the front buffer); below 0: failed. */
+#define DD_PALETTE_SHOWN 1
+/* fx-wormsflick: frame()/frame_rect() succeeded and the kernel showed the
+ * frame at a vertical retrace, together with the palette entries sent just
+ * before it (W32_DISPLAY_FRAME_RETRACE): the wait for that retrace is part
+ * of the frame's own refresh, so the next frame's slot is taken from the
+ * frame's start, not from its end. 0: shown without a retrace wait. */
+#define DD_FRAME_RETRACE 1
 struct dd_backend {
   BOOL (*display)(struct dd_display *);
   DDRESULT (*lease)(uintptr_t, DWORD, DWORD, DWORD, struct dd_lease *);
@@ -206,6 +235,12 @@ struct dd_backend {
   DDRESULT (*window)(uintptr_t, const struct w32_dib *, const RECT *, DWORD);
   uint64_t (*clock_ns)(void);
   void (*wait_ns)(uint64_t);
+  /* fx-scperf, optional (NULL: frame, the whole primary): an exclusive
+   * frame whose changed area is the RECT (primary coordinates, non-empty,
+   * inside the surface), as Wine 10.0 ddraw_surface_update_frontbuffer
+   * updates only the rectangle a Lock, Unlock or Blt changed. NULL RECT:
+   * the whole primary. Called without the DirectDraw lock held. */
+  DDRESULT (*frame_rect)(const struct dd_lease *, const struct w32_dib *, const RECT *);
 };
 void W32API w32_ddraw_set_backend(const struct dd_backend *);
 void W32API w32_ddraw_process_exit(void);

@@ -1,0 +1,34 @@
+# CiukiOS update: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS update\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/update/update_main.c
+msgid "ciuki-update: path too long\n"
+msgstr "ciuki-update: percorso troppo lungo\n"
+
+#: apps/update/update_main.c
+msgid "EPERM (administrators only)"
+msgstr "EPERM (riservato agli amministratori)"
+
+#: apps/update/update_main.c
+msgid "EILSEQ (signature or hash)"
+msgstr "EILSEQ (firma o hash non validi)"
+
+#: apps/update/update_main.c
+msgid "ESTALE (built for another installed version)"
+msgstr "ESTALE (creato per un'altra versione installata)"
+
+#: apps/update/update_main.c
+msgid "EBUSY (confirm or roll back first)"
+msgstr "EBUSY (confermare o ripristinare prima)"
+
+#: apps/update/update_main.c
+msgid "usage: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"
+msgstr "uso: ciuki-update [status] | stage <package.cup> | confirm | cancel | rollback | retry | trial on [key=value ...] | trial off\n"

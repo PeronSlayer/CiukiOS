@@ -56,19 +56,44 @@ static void storage(const char *directory)
     assert(!unlink(destination));assert(!ciuki_download_save(&s,destination));assert(access(temporary,F_OK)<0);
     f=fopen(destination,"rb");assert(f && fread(data,1,8,f)==4 && !memcmp(data,"woof",4));fclose(f);unlink(destination);
     assert(!ciuki_download_begin(&s,directory,".."));assert(!strcmp(s.name,"download"));strcpy(temporary,s.temporary);
-    assert(ciuki_download_write(&s,"",8u*1024u*1024u+1)<0 && errno==EFBIG);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
-    s=(struct ciuki_download_store){.fd=open("/dev/full",O_WRONLY)};assert(s.fd>=0);assert(ciuki_download_write(&s,"x",1)<0);ciuki_download_discard(&s);
+    assert(s.quota==256u*1024u*1024u);
+    assert(ciuki_download_write(&s,"",s.quota+1)<0 && errno==EFBIG && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
+    /* Keep valid quota/path state so the error comes from the device write,
+     * and discard only the staging file, never the /dev/full device. */
+    assert(!ciuki_download_begin(&s,directory,"disk-full"));strcpy(temporary,s.temporary);
+    assert(!close(s.fd));s.fd=open("/dev/full",O_WRONLY);assert(s.fd>=0);
+    /* fx-acc26: small writes are accepted into the bounded 64 KiB batch;
+     * the device error surfaces when the batch drains (at completion here,
+     * at the batch boundary below), and the staging file is discarded. */
+    assert(!ciuki_download_write(&s,"x",1));
+    assert(ciuki_download_complete(&s)<0 && errno==ENOSPC && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
+    assert(!ciuki_download_begin(&s,directory,"disk-full"));strcpy(temporary,s.temporary);
+    assert(!close(s.fd));s.fd=open("/dev/full",O_WRONLY);assert(s.fd>=0);
+    static char batch[CIUKI_DOWNLOAD_BUFFER];
+    assert(ciuki_download_write(&s,batch,sizeof(batch))<0 && errno==ENOSPC && s.fd<0);ciuki_download_discard(&s);assert(access(temporary,F_OK)<0);
     puts("PASS G26 download: streamed bytes/safe names/no overwrite/save/cancel/size/disk errors/cleanup");
 }
 static void options(const char *directory)
 {
     char path[560];snprintf(path,sizeof(path),"%s/internet.cfg",directory);
     struct cp_internet_options o,loaded;assert(!internet_load(path,&o) && o.cache_mb==2);
+    assert(!strcmp(o.search,INTERNET_SEARCH_DEFAULT));
+    strcpy(o.search,"https://example.test/search?q=dogs&mode=lite");
     strcpy(o.home,"https://example.test/home");strcpy(o.proxy,"proxy.example.test");o.port=3128;o.cache_mb=4;
     assert(!internet_save(path,&o));assert(!internet_load(path,&loaded));assert(!strcmp(o.home,loaded.home) && !strcmp(o.proxy,loaded.proxy) && loaded.port==3128 && loaded.cache_mb==4);
+    assert(!strcmp(o.search,loaded.search));
+    const char *invalid[]={"", "javascript:bad", "about:welcome", "http://", "https:///missing-host", "https://example.test/white space", "https://example.test/\ninjected"};
+    for(unsigned i=0;i<sizeof(invalid)/sizeof(*invalid);i++) {
+        strcpy(o.search,invalid[i]);assert(internet_save(path,&o)<0 && errno==EINVAL);
+        assert(!internet_load(path,&loaded) && !strcmp(loaded.search,"https://example.test/search?q=dogs&mode=lite"));
+    }
+    memset(o.search,'x',sizeof(o.search));assert(!internet_valid(&o));strcpy(o.search,INTERNET_SEARCH_DEFAULT);
     o.cache_mb=17;assert(internet_save(path,&o)<0 && errno==EINVAL);assert(!internet_load(path,&loaded) && loaded.cache_mb==4);
     o.cache_mb=2;strcpy(o.proxy,"bad\r\nInjected");assert(!internet_valid(&o));
     FILE *f=fopen(path,"wb");assert(f);fputs("home=javascript:bad\n",f);fclose(f);assert(internet_load(path,&o)<0 && !strcmp(o.home,"about:welcome"));unlink(path);
+    f=fopen(path,"wb");assert(f);fputs("home=about:welcome\ncache_mb=4\n",f);assert(!fclose(f));
+    assert(!internet_load(path,&o) && o.cache_mb==4 && !strcmp(o.search,INTERNET_SEARCH_DEFAULT));unlink(path);
+    puts("PASS fx-findnet search URL: default, independent persistence, legacy files, invalid and unterminated values preserve saved settings");
     puts("PASS G26 Internet: defaults/round trip/home/proxy/port/cache validation/preserve previous settings");
 }
 int main(int argc,char **argv)

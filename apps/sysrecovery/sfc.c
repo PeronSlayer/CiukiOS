@@ -18,9 +18,10 @@
 #include <unistd.h>
 #include "recovery.h"
 #include <ciuki/sha256.h>
+#include "../control/component_state_io.h"
 
 #define LINE 256u
-struct entry { char path[160], sha[65]; uint64_t size; };
+struct entry { char path[160], sha[65], component[96]; uint64_t size; };
 struct table { struct entry *e; unsigned n, cap; };
 
 static int full(char *out, size_t cap, const char *root, const char *path)
@@ -75,18 +76,65 @@ static int hash_file(const char *path, char hex[65], uint64_t *size)
     return 0;
 }
 
+/* SYSTEM's bounded verification companion. The immutable catalogue supplies
+ * path and component names; no caller-provided path is a suppression rule. */
+struct removed_work { char p[512],line[1024],ids[16][32],titles[16][96]; uint8_t state[2080]; };
+static int removed_load(const char *root, struct table *t, struct removed_work *w)
+{
+    char *p=w->p,*line=w->line; uint8_t *state=w->state,digest[32];
+    unsigned pending; int loaded=component_state_read(root,state,&pending); if (loaded<=0) return loaded;
+    int e=0;
+    if ((e=full(p,sizeof(w->p),root,"/system/SETUP.LST"))) return e;
+    FILE *f=fopen(p,"rb"); if (!f) return -errno;
+    size_t got;
+    struct sha256_ctx sha; sha256_init(&sha);
+    while ((got=fread(line,1,sizeof(w->line),f))) sha256_update(&sha,line,got);
+    e=ferror(f) ? -EIO : 0; sha256_final(&sha,digest);
+    if (!e && memcmp(state,digest,32)) e=-EILSEQ;
+    rewind(f);
+    char (*ids)[32]=w->ids,(*titles)[96]=w->titles; unsigned groups=0,index=0;
+    if (!e && (!fgets(line,sizeof(w->line),f) || strcmp(line,"CIUKICMP1\n"))) e=-EILSEQ;
+    while (!e && fgets(line,sizeof(w->line),f)) {
+        size_t n=strlen(line); if (!n || line[n-1]!='\n') { e=-EILSEQ; break; } line[n-1]=0;
+        char *fields[6],*q=line; unsigned count=1; fields[0]=q;
+        while ((q=strchr(q,'\t')) && count<6) { *q++=0; fields[count++]=q; }
+        if (q) { e=-EILSEQ; break; }
+        if (count==4 && !strcmp(fields[0],"C")) {
+            if (groups==16 || strlen(fields[1])>=32 || strlen(fields[2])>=96) { e=-EILSEQ; break; }
+            strcpy(ids[groups],fields[1]); strcpy(titles[groups++],fields[2]);
+        } else if (count==6 && !strcmp(fields[0],"F")) {
+            if (index==16384) { e=-EILSEQ; break; }
+            if (state[32+index/8]&(1u<<(index%8))) {
+                unsigned g=0; while (g<groups && strcmp(ids[g],fields[1])) g++;
+                if (g==groups) { e=-EILSEQ; break; }
+                int at=find(t,fields[5]);
+                if (at>=0) strcpy(t->e[at].component,titles[g]);
+            }
+            index++;
+        } else if (count!=3 || (strcmp(fields[0],"W") && strcmp(fields[0],"D"))) e=-EILSEQ;
+    }
+    if (ferror(f) && !e) e=-EIO;
+    fclose(f); return e;
+}
+static int removed_components(const char *root, struct table *t)
+{
+    struct removed_work *w=calloc(1,sizeof(*w)); if (!w) return -ENOMEM;
+    int e=removed_load(root,t,w); free(w); return e;
+}
+
 int sfc_scan(const char *root, struct sfc_result *out)
 {
     memset(out, 0, sizeof(*out));
     struct table t = { 0 };
     int e = load(root, SFC_LIST, &t, true);
     if (!e) e = load(root, SFC_OVERRIDES, &t, false);
+    if (!e) e = removed_components(root, &t);
     for (unsigned i = 0; !e && i < t.n; i++) {
         char p[512], hex[65]; uint64_t size = 0;
         if ((e = full(p, sizeof(p), root, t.e[i].path))) break;
         out->checked++;
-        int h = hash_file(p, hex, &size);
-        enum sfc_state state = h == -ENOENT ? SFC_DELETED : h ? SFC_CHANGED :
+        int h = t.e[i].component[0] ? 0 : hash_file(p, hex, &size);
+        enum sfc_state state = t.e[i].component[0] ? SFC_REMOVED_COMPONENT : h == -ENOENT ? SFC_DELETED : h ? SFC_CHANGED :
             size != t.e[i].size || strcasecmp(hex, t.e[i].sha) ? SFC_CHANGED : SFC_OK;
         if (state == SFC_OK) continue;
         if (!(out->count % 64)) {
@@ -97,9 +145,11 @@ int sfc_scan(const char *root, struct sfc_result *out)
         struct sfc_problem *pr = &out->problems[out->count++];
         memset(pr, 0, sizeof(*pr));
         snprintf(pr->path, sizeof(pr->path), "%s", t.e[i].path);
+        strcpy(pr->component,t.e[i].component);
         pr->state = state; pr->expected_size = t.e[i].size; pr->size = size;
         memcpy(pr->expected, t.e[i].sha, 65);
-        if (state == SFC_DELETED) out->deleted++; else out->changed++;
+        if (state == SFC_REMOVED_COMPONENT) out->removed++;
+        else if (state == SFC_DELETED) out->deleted++; else out->changed++;
     }
     free(t.e);
     if (e) sfc_free(out);
@@ -202,13 +252,13 @@ int sfc_log(const char *root, const struct sfc_result *r, int64_t now)
 {
     time_t t = (time_t)now; struct tm tm; char when[32];
     if (localtime_r(&t, &tm)) strftime(when, sizeof(when), "%Y-%m-%d %H:%M", &tm); else snprintf(when, sizeof(when), "?");
-    size_t cap = 128 + (size_t)r->count * (sizeof(r->problems[0].path) + 16), used = 0;
+    size_t cap = 128 + (size_t)r->count * (sizeof(r->problems[0].path) + 128), used = 0;
     char *text = malloc(cap);
     if (!text) return -ENOMEM;
-    int n = snprintf(text, cap, "%s System File Checker: %u checked, %u changed, %u deleted\n", when, r->checked, r->changed, r->deleted);
+    int n = snprintf(text, cap, "%s System File Checker: %u checked, %u changed, %u deleted\n", when, r->checked, r->changed, r->deleted); /* l10n-ignore: SFC system log entry stays English */
     if (n > 0) used = (size_t)n < cap ? (size_t)n : cap - 1;
     for (unsigned i = 0; i < r->count && used < cap - 1; i++) {
-        n = snprintf(text + used, cap - used, "  %s %s\n", r->problems[i].state == SFC_DELETED ? "deleted" : "changed", r->problems[i].path);
+        n = snprintf(text + used, cap - used, "  %s %s %s\n", r->problems[i].state == SFC_REMOVED_COMPONENT ? "removed-component" : r->problems[i].state == SFC_DELETED ? "deleted" : "changed", r->problems[i].path, r->problems[i].component);
         if (n > 0) used += (size_t)n < cap - used ? (size_t)n : cap - used - 1;
     }
     /* sec-sysvc: a system log, appended through the SYSTEM log service. */

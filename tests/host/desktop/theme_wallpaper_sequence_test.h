@@ -71,7 +71,9 @@ static void sequence_watchdog_test(struct desktop *d)
     __atomic_store_n(&desktop_watchdog.work,1,__ATOMIC_RELEASE);
     assert(desktop_stall_record(1501,line,sizeof(line))>0 && strstr(line,"input_pending=0 work_pending=1"));
     __atomic_store_n(&desktop_watchdog.work,0,__ATOMIC_RELEASE);
-    desktop_input_pending(); desktop_stage(STALL_RENDER);
+    /* Synthetic debt since 1000 ms; first-input idle accounting is tested
+     * separately with the production callback and a controlled clock. */
+    __atomic_store_n(&desktop_watchdog.pending,1,__ATOMIC_RELEASE); desktop_stage(STALL_RENDER);
     assert(!desktop_stall_record(1500,line,sizeof(line)));
     assert(desktop_stall_record(1501,line,sizeof(line))>0);
     assert(strstr(line,"[desktop] stall stage=render worker=") && strstr(line,"input_pending=1"));
@@ -87,22 +89,55 @@ static void sequence_watchdog_test(struct desktop *d)
     __atomic_store_n(&desktop_watchdog.pending,0,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.loop_ms,1000,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.frame_ms,1000,__ATOMIC_RELEASE);
-    assert(desktop_stall_record(3000,line,sizeof(line))>0); /* blocked before draining input */
-    /* T23 trial 2ca3b0b6: the idle stage (the turn's end and its sleep, at
-     * most one second outside power states) reports a loop stamp older than
-     * 3 s, never a sleep within it, never in standby. */
+    assert(!desktop_stall_record(3000,line,sizeof(line))); /* stale heartbeat alone owes no frame */
+    __atomic_store_n(&desktop_watchdog.pending,1,__ATOMIC_RELEASE);
+    assert(desktop_stall_record(3000,line,sizeof(line))>0); /* actual pending input */
+    /* An old idle heartbeat is harmless until actual cache/frame work is
+     * published. Standby remains exempt even when work was deferred. */
     __atomic_store_n(&desktop_watchdog.pending,0,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.work,0,__ATOMIC_RELEASE);
     desktop_stage(STALL_IDLE); desktop_wait("accel-cache");
     assert(!desktop_stall_record(4000,line,sizeof(line)));
+    assert(!desktop_stall_record(4001,line,sizeof(line)));
+    __atomic_store_n(&desktop_watchdog.work,1,__ATOMIC_RELEASE); /* outstanding cache upload */
     assert(desktop_stall_record(4001,line,sizeof(line))>0 && strstr(line,"[desktop] stall stage=idle"));
-    assert(strstr(line,"input_pending=0 work_pending=0 wait=accel-cache"));
+    assert(strstr(line,"input_pending=0 work_pending=1 wait=accel-cache"));
     /* Standby is the desktop thread's own publication with the loop stamp
      * (review: never a read of its power structure from this thread). */
     desktop_watchdog_loop(1000000000ull,1);
     assert(!desktop_stall_record(60000,line,sizeof(line)));
     desktop_watchdog_loop(1000000000ull,0);
     assert(desktop_stall_record(60000,line,sizeof(line))>0 && strstr(line,"stage=idle"));
+
+    /* Replay the idle trial for an hour, including stale shell/idle loop
+     * stamps. No input/work means no owed frame at any age or stage. */
+    __atomic_store_n(&desktop_watchdog.pending,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.work,0,__ATOMIC_RELEASE);
+    for (unsigned stage=STALL_IDLE;stage<=STALL_REPORT;stage++) {
+        desktop_stage(stage);
+        for (uint32_t now=1000;now<=3601000;now+=1000)
+            assert(!desktop_stall_record(now,line,sizeof(line)));
+    }
+    static struct desktop owed;
+    memset(&owed,0,sizeof(owed));
+    int saved_reload=settings_reload_pending; settings_reload_pending=0;
+    desktop_watchdog_work(&owed); assert(!desktop_watchdog.work);
+    owed.damage.count=1; desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.damage.count=0; owed.present_damage.count=1;
+    desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.present_damage.count=0; owed.move_damage.count=1;
+    desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.move_damage.count=0; owed.cursor_dirty=1;
+    desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.cursor_dirty=0; owed.clients[0].gl_present_request=1;
+    desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.clients[0].gl_present_request=0; owed.clients[0].awaiting_frame=1;
+    desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.clients[0].awaiting_frame=0; owed.clients[0].launch_frame_pending=1;
+    desktop_watchdog_work(&owed); assert(desktop_watchdog.work);
+    owed.clients[0].launch_frame_pending=0;
+    desktop_watchdog_work(&owed); assert(!desktop_watchdog.work);
+    settings_reload_pending=saved_reload;
 
     /* Exercise the actual observer while the main thread produces no frame;
      * its console write must bypass the busy settings/mixer worker. */
@@ -117,13 +152,12 @@ static void sequence_watchdog_test(struct desktop *d)
     ssize_t n=read(capture[0],line,sizeof(line)-1); close(capture[0]); assert(n>0); line[n]=0;
     assert(strstr(line,"[desktop] stall stage=render worker=idle/mixer") && strstr(line,"input_pending=1"));
     printf("WATCHDOG %s",line);
-    /* The observer itself samples the idle stage: a loop stuck at the
-     * turn's end for 5 s is reported within the one-second idle wait. */
+    /* The observer itself samples a genuinely owed idle-stage frame. */
     assert(!pipe(capture)); saved=dup(STDERR_FILENO); assert(saved>=0);
     assert(dup2(capture[1],STDERR_FILENO)>=0); close(capture[1]);
     __atomic_store_n(&desktop_watchdog.stop,0,__ATOMIC_RELEASE);
     __atomic_store_n(&desktop_watchdog.pending,0,__ATOMIC_RELEASE);
-    __atomic_store_n(&desktop_watchdog.work,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&desktop_watchdog.work,1,__ATOMIC_RELEASE);
     desktop_stage(STALL_IDLE); desktop_wait("accel-cache");
     desktop_watchdog_start(d); assert(desktop_watchdog.live);
     uint32_t stale=(uint32_t)(monotonic()/1000000ull)-5000u;

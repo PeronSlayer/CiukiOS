@@ -64,6 +64,46 @@ static void verify(bool contiguous) {
     uint8_t bits=0; for (unsigned i=0;i<FAT_DEFRAG_CELLS;i++) bits|=info.map[i];
     CHECK((bits&(FAT_MAP_FREE|FAT_MAP_USED))==(FAT_MAP_FREE|FAT_MAP_USED));
 }
+static void segmented_targets(void)
+{
+    mount_volume();unsigned type=v.type,sectors=v.fat_sectors;uint32_t clusters=v.clusters,reserved=v.reserved;
+    OK(fat_unmount(&v));cache_destroy(&cache);fake_reset(&disk);
+    uint8_t *fat=malloc((size_t)sectors*512);CHECK(fat);
+    for(unsigned s=0;s<sectors;s++)OK(fake_raw_read(&disk,reserved+s,fat+(size_t)s*512));
+    for(uint32_t c=2;c<clusters+2;c++) {
+        unsigned off=type==12 ? c+c/2 : c*(type/8);
+        uint32_t value=type==12 ? ((c&1) ? fs_rd16(fat+off)>>4 : fs_rd16(fat+off)&0xfff) : type==16 ? fs_rd16(fat+off) : fs_rd32(fat+off)&0xfffffff;
+        if(value || c==100 || c==101 || c==200)continue;
+        uint32_t bad=type==12 ? 0xff7 : type==16 ? 0xfff7 : 0xffffff7;
+        if(type==12) { uint16_t old=fs_rd16(fat+off);fs_wr16(fat+off,(uint16_t)((c&1) ? (old&15)|(bad<<4) : (old&0xf000)|bad)); }
+        else if(type==16)fs_wr16(fat+off,(uint16_t)bad);else fs_wr32(fat+off,bad);
+    }
+    disk.undo_enabled=false;
+    for(unsigned copy=0;copy<2;copy++)for(unsigned s=0;s<sectors;s++)OK(fake_raw_write(&disk,reserved+copy*sectors+s,fat+(size_t)s*512));
+    if(type==32) {
+        uint8_t info[512];OK(fake_raw_read(&disk,v.fsinfo,info));fs_wr32(info+488,3);fs_wr32(info+492,100);
+        OK(fake_raw_write(&disk,v.fsinfo,info));
+        if(v.backup && (unsigned)v.backup+v.fsinfo<reserved) OK(fake_raw_write(&disk,(uint32_t)v.backup+v.fsinfo,info));
+    }
+    disk.undo_enabled=true;free(fat);
+    unsigned cuts=0;
+    for(unsigned mode=0;mode<4;mode++) {
+        disk.reorder=mode!=3;disk.cut_mode=mode;
+        mount_volume();struct fat_defrag_info info;OK(fat_defrag_analyze(&v,&info));CHECK(info.free_clusters==3);
+        unsigned start=disk.events;bool moved=false;OK(fat_defrag_step(&v,0,v.mutation_sequence,&moved));CHECK(moved);
+        struct fat_entry file;lookup(&file);CHECK(file.first==100);uint32_t next;
+        OK(fat_get_cluster(&v,100,&next));CHECK(next==101);OK(fat_get_cluster(&v,101,&next));CHECK(next==200);
+        unsigned events=disk.events-start;OK(fat_unmount(&v));abandon();fake_reset(&disk);
+        for(unsigned cut=1;cut<=events;cut++) {
+            mount_volume();disk.cut_at=disk.events+cut;(void)fat_defrag_step(&v,0,v.mutation_sequence,&moved);abandon();mount_volume();
+            uint8_t bytes[sizeof(payload)];size_t got;lookup(&file);OK(fat_read(&v,&file,0,bytes,sizeof(bytes),&got));
+            CHECK(got==sizeof(bytes) && !memcmp(bytes,payload,sizeof(bytes)));
+            struct scan_result result=independent_scan(disk.fd,0);CHECK(!result.crosslinks && !result.corrupt);
+            abandon();fake_reset(&disk);cuts++;
+        }
+    }
+    printf("PASS FAT%u segmented COW: no three-cluster free run, 3 to 2 runs, %u interruption boundaries, bytes intact\n",type,cuts);
+}
 int main(int argc,char **argv) {
     CHECK(argc==4);
     for (unsigned i=0;i<sizeof(payload);i++) payload[i]=(uint8_t)(i*31+(i>>8));
@@ -77,7 +117,7 @@ int main(int argc,char **argv) {
             OK(fat_defrag_step(&v,0,v.mutation_sequence,&moved)); CHECK(moved); verify(true);
             unsigned events=disk.events-before;
             CHECK(fat_defrag_step(&v,0,v.mutation_sequence+1,&moved)==-FS_EAGAIN);
-            CHECK(fat_defrag_step(&v,1,v.mutation_sequence,&moved)==1);
+            CHECK(fat_defrag_step(&v,2,v.mutation_sequence,&moved)==1);
             OK(fat_unmount(&v)); abandon(); fake_reset(&disk);
             for (unsigned cut=1;cut<=events;cut++) {
                 mount_volume(); disk.cut_at=disk.events+cut;
@@ -120,6 +160,7 @@ int main(int argc,char **argv) {
             abandon(); fake_reset(&disk);
         }
         printf("PASS FAT%u defrag: analysis/map, COW move, stale sequence, end; %u power cuts, all file bytes intact and independent check clean\n",v.type,trials);
+        segmented_targets();
         fake_close(&disk);
     }
     return 0;

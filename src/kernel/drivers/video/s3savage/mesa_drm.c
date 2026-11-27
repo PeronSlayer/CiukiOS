@@ -1,0 +1,777 @@
+/* SPDX-License-Identifier: MIT
+ * Pinned Linux Savage command verifier and PIO fake-DMA engine.
+ * fx-q3cpu round 3 (lead decision 2026-11-21 18:30 item 2): as Linux v6.1.100
+ * savage_bci_cmdbuf, a command buffer is copied once into kernel memory, then
+ * verified and emitted into the fake-DMA pages, and every fake-DMA flush
+ * writes those words straight to the owner's bounded PIO transport (Linux
+ * savage_fake_dma_flush), with no staged copy of the whole output.
+ * fx-q3cpu round 4 (lead decision 2026-11-21 20:59 items 2, 3, 6):
+ * - The checks CiukiOS adds to Linux's verifier (its trust model binds every
+ *   target, texture and clip to the client's own heap and drawable; Linux
+ *   trusts the authenticated DRI client) run inside upstream's own walk, at
+ *   the point upstream dispatches each command (ciuki_savage_state and
+ *   ciuki_savage_draw, called from savage_state.c under CIUKI_DRM_PORT), and
+ *   once per buffer for the clip rectangles (buffer_checks). There is no
+ *   separate pass over the buffer any more; every check of that pass which
+ *   upstream also makes is gone. The register mirror those checks use is
+ *   updated only by a STATE command upstream accepted and is about to emit,
+ *   so it always describes the words the engine has received.
+ * - A command buffer refused part-way is refused as Linux refuses it: the
+ *   prefix upstream emitted reaches the engine (savage_bci_cmdbuf DMA_FLUSH
+ *   before `goto done`), the ioctl returns the error and the client's next
+ *   buffers are accepted. Only a transport failure (the owner's PIO, or the
+ *   per-ioctl output bound CiukiOS adds) ends the client: words upstream
+ *   produced never reached the engine, so neither its shadow state nor the
+ *   mirror describes the engine any more.
+ * - Faked DMA as upstream: a flush of the full faked buffer inside the ioctl
+ *   (savage_dma_alloc) continues the stream without a fence
+ *   (host.submit_more); only the ioctl's last flush (DMA_FLUSH) is fenced. */
+#include <ciuki/abi.h>
+#include "mesa_drm.h"
+#define CIUKI_DRM_PORT 1
+#include "mesa_drm_port.h"
+#include "../../../../../third_party/linux-savage-drm/savage_drv.h"
+#define CM_COMMAND_BYTES 65536u
+#define CM_VERTEX_BYTES 262144u
+#define CM_BOXES 64u
+/* Words one ioctl may emit (the bound of the former staged output). */
+#define CM_OUTPUT_WORDS 131072u
+#define CM_VERTICES (CM_VERTEX_BYTES/8u) /* vb_stride >= 2 dwords */
+#define CM_TEMP_BYTES (CM_COMMAND_BYTES+CM_VERTEX_BYTES+CM_BOXES*8u+32u)
+/* Upstream BCI words outside the fake DMA: savage_bci_emit_event writes at
+ * most two (WAIT, then the tag), which the owner replaces with its own
+ * physical fence (EVENT_EMIT below). Any other direct BCI write is refused:
+ * the DMA vertex paths that also write the BCI return before any write
+ * without DMA buffers (savage_dispatch_dma_prim/_idx, "called without dma
+ * buffers"), and this port has none. */
+#define CM_BCI_WORDS 8u
+struct mesa_drm {
+    struct mesa_drm_host host;
+    struct mesa_drm_config config;
+    struct mesa_drm_stats stats;
+    drm_savage_private_t upstream;
+    drm_savage_dma_page_t pages[4];
+    drm_local_map_t agp_map;  /* fx-agpport: savage_do_init_bci's agp_textures */
+    uint32_t fake[SAVAGE_FAKE_DMA_SIZE/4];
+    uint32_t bci[CM_BCI_WORDS];
+    unsigned bci_count,temp_used;
+    /* fx-q3cpu round 3: words this ioctl handed to the owner. Round 4: open =
+     * a continued flush is not fenced yet; transport = the owner's PIO or
+     * the output bound failed in this ioctl; failed = the client is refused
+     * from then on (a transport failure only). */
+    unsigned submitted,open,transport,failed;
+    /* fx-q3cpu round 4: targets_valid of the mirror, -1 until checked after
+     * the last STATE command of this buffer; draws of this ioctl. */
+    int targets;
+    unsigned draws;
+    /* The single copy's source: read(ctx,dst,address,bytes) for a
+     * CONTROL_REF (the caller's memory), NULL for kernel buffers. */
+    int (*read)(void *,void *,uintptr_t,uint32_t);
+    void *read_ctx;
+    unsigned char *temp;
+    uint32_t registers[0x40];
+    unsigned error,initialized;
+    uint32_t completed_event;
+    /* fx-q3perf4: per-command-buffer validation memo. vertex_stamp[i] is
+     * (generation << 8 | skip) of the last check that proved vertex i valid
+     * under that layout; a new generation per command buffer forgets them. */
+    uint32_t *vertex_stamp,vertex_generation;
+    struct { uint32_t count; uint64_t ticket; } events[64];
+    unsigned event_head,event_count;
+    /* fx-anim3d round 3: the clip rectangle upstream's walk emitted last
+     * (savage_dispatch_draw emits one per box before that box's draws),
+     * which bounds the pixels a draw can touch (the scissor). */
+    struct drm_clip_rect clip;
+    int clip_valid;
+};
+void mesa_drm_bci_write(struct mesa_drm *m,uint32_t word) {
+    if (m->bci_count<CM_BCI_WORDS) m->bci[m->bci_count++]=word;
+    else m->error=EINVAL;
+}
+void *mesa_drm_tmp_alloc(struct mesa_drm *m,size_t n,size_t size) {
+    if (size && n>(CM_TEMP_BYTES-m->temp_used)/size) return NULL;
+    size_t bytes=(n*size+7u)&~(size_t)7u;
+    if (bytes>CM_TEMP_BYTES-m->temp_used) return NULL;
+    void *p=m->temp+m->temp_used; m->temp_used+=(unsigned)bytes; return p;
+}
+/* fx-q3cpu round 3: upstream's memdup_user/copy_from_user find the buffer
+ * already copied at the very slot their kmalloc takes (stage_copy below
+ * lays the copies out in upstream's own allocation order and sizes), so the
+ * copy is not made twice. Any other source is copied, and counted. */
+void mesa_drm_copy(struct mesa_drm *m,void *d,const void *s,size_t bytes) {
+    if (d==s || !bytes) return;
+    memcpy(d,s,bytes); m->stats.recopied_bytes+=bytes;
+}
+void *mesa_drm_memdup(struct mesa_drm *m,const void *p,size_t bytes) {
+    void *d=mesa_drm_tmp_alloc(m,bytes,1);
+    if (!d) return (void *)(intptr_t)-ENOMEM;
+    mesa_drm_copy(m,d,p,bytes); return d;
+}
+uint32_t mesa_drm_read(struct mesa_drm *m,uint32_t reg) {
+    /* Only used by the original verifier's synchronous adapter. Async
+     * logical waits use retained physical tickets, never a fabricated tag. */
+    return reg==SAVAGE_STATUS_WORD1 ? m->completed_event&0xffffu : 0;
+}
+/* fx-q3cpu round 4: the CiukiOS checks, called by savage_state.c (under
+ * CIUKI_DRM_PORT) where upstream dispatches a STATE or a vertex-buffer draw,
+ * after upstream's own checks of it and before its words are emitted. */
+static int ciuki_savage_state(drm_savage_private_t *,unsigned,unsigned,const uint32_t *);
+static int ciuki_savage_draw(drm_savage_private_t *,unsigned,const uint32_t *,unsigned,unsigned,
+    unsigned,unsigned,const uint16_t *);
+static int ciuki_savage_clear(drm_savage_private_t *,unsigned,uint32_t,unsigned,const struct drm_clip_rect *);
+static int ciuki_savage_swap(drm_savage_private_t *,unsigned,const struct drm_clip_rect *);
+static void ciuki_fake_dma_flush(drm_savage_private_t *);
+static void ciuki_fake_dma_flush_last(drm_savage_private_t *);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-function"
+#pragma clang diagnostic ignored "-Wunused-variable"
+#pragma clang diagnostic ignored "-Wunused-parameter"
+#include "../../../../../third_party/linux-savage-drm/savage_bci.c"
+/* Upstream's DMA_FLUSH ends a command buffer's stream (savage_state.c
+ * savage_bci_cmdbuf and its error paths); savage_dma_alloc's own flush of a
+ * full buffer (savage_bci.c) calls dev_priv->dma_flush, which continues it. */
+#undef DMA_FLUSH
+#define DMA_FLUSH() ciuki_fake_dma_flush_last(dev_priv)
+#include "../../../../../third_party/linux-savage-drm/savage_state.c"
+#pragma clang diagnostic pop
+
+/* fx-q3cpu round 3: upstream's fake-DMA flush (savage_bci.c
+ * savage_fake_dma_flush) writes pages first..current of the fake buffer
+ * into the BCI, every page but the last full. The same words are
+ * contiguous in m->fake and go to the owner's bounded PIO transport in one
+ * call (its FIFO credit waits are upstream's BEGIN_BCI); the pages are
+ * reset as upstream resets them. After a failed submission nothing more is
+ * written; the ioctl returns that error.
+ * Round 4: savage_dma_alloc's flush of a full faked buffer (last=false) is
+ * continued by the same ioctl, so it goes to host.submit_more without a
+ * fence, as upstream writes it into the BCI with no event (faked pages do
+ * not age: savage_dma_wait returns for &dev_priv->fake_dma); DMA_FLUSH
+ * (last=true, the end of savage_bci_cmdbuf or its error paths) and the
+ * ioctl's own final flush are fenced (host.submit). */
+static void fake_flush(drm_savage_private_t *dev_priv,int last)
+{
+    struct mesa_drm *m=dev_priv->port;
+    unsigned first=dev_priv->first_dma_page,current=dev_priv->current_dma_page,count=0;
+    if (first==current && !dev_priv->dma_pages[current].used) return;
+    for (unsigned i=first;i<=current && dev_priv->dma_pages[i].used;i++) {
+        if (i<current && dev_priv->dma_pages[i].used!=SAVAGE_DMA_PAGE_SIZE) m->transport=EINVAL;
+        count+=dev_priv->dma_pages[i].used;
+        dev_priv->dma_pages[i].used=0;
+    }
+    const uint32_t *words=(const uint32_t *)dev_priv->cmd_dma->handle+first*SAVAGE_DMA_PAGE_SIZE;
+    dev_priv->first_dma_page=dev_priv->current_dma_page=0;
+    if (m->transport || !count) return;
+    if (count>CM_OUTPUT_WORDS-m->submitted) { m->transport=EINVAL; return; }
+    int more=!last && m->host.submit_more;
+    int e=more ? m->host.submit_more(m->host.ctx,words,count) : m->host.submit(m->host.ctx,words,count);
+    if (e) { m->transport=(unsigned)-e; return; }
+    m->submitted+=count; m->stats.flushes++; m->open=more;
+    if (!more) m->stats.fences++;
+}
+static void ciuki_fake_dma_flush(drm_savage_private_t *dev_priv) { fake_flush(dev_priv,0); }
+static void ciuki_fake_dma_flush_last(drm_savage_private_t *dev_priv) { fake_flush(dev_priv,1); }
+
+static int in_heap(const struct mesa_drm_config *c,uint32_t at,uint64_t bytes) {
+    return bytes && at>=c->heap_first && (uint64_t)at+bytes<=(uint64_t)c->heap_first+c->heap_bytes;
+}
+static int disjoint(uint32_t a,uint64_t na,uint32_t b,uint64_t nb) {
+    return (uint64_t)a+na<=b || (uint64_t)b+nb<=a;
+}
+/* fx-savagefam: every chip the X.Org DDX runs DRI on (xf86-video-savage
+ * 2.3.9 savage_driver.c 3286-3292): S3_SAVAGE3D .. S3_SUPERSAVAGE; the
+ * Savage2000 is not in that list. */
+static int config_valid(const struct mesa_drm_config *c) {
+    if (c->chipset<S3_SAVAGE3D || c->chipset>S3_SUPERSAVAGE || !c->width || !c->height || c->width>2048 || c->height>2048 ||
+        (c->color_bits!=16 && c->color_bits!=32) || (c->depth_bits!=16 && c->depth_bits!=24) ||
+        !c->heap_bytes || (c->heap_first&4095) || (c->heap_bytes&4095) ||
+        (uint64_t)c->heap_first+c->heap_bytes>32u*1024u*1024u) return 0;
+    unsigned color_pitch=(c->width*(c->color_bits/8)+127u)&~127u;
+    unsigned depth_pitch=(c->width*(c->depth_bits==16?2:4)+127u)&~127u;
+    if (c->color_pitch!=color_pitch || c->depth_pitch!=depth_pitch ||
+        ((c->front|c->back|c->depth|c->texture)&2047u)) return 0;
+    uint32_t at[4]={c->front,c->back,c->depth,c->texture};
+    uint64_t bytes[4]={(uint64_t)color_pitch*((c->height+15)&~15u),
+        (uint64_t)color_pitch*((c->height+15)&~15u),
+        (uint64_t)depth_pitch*((c->height+15)&~15u),c->texture_bytes};
+    for(unsigned i=0;i<4;i++) {
+        if (!in_heap(c,at[i],bytes[i])) return 0;
+        /* fx-anim3d round 5: one colour plane, the back offset naming the
+         * front plane exactly (the desktop's single-buffered animation
+         * client, savage3d_owner.c mesa_open); every other pair disjoint. */
+        for(unsigned j=0;j<i;j++) if (!(i==1 && j==0 && c->back==c->front) && !disjoint(at[i],bytes[i],at[j],bytes[j])) return 0;
+    }
+    /* fx-agpport: an AGP heap is page aligned in the 32-bit bus space. */
+    if (c->agp_texture_bytes && (((c->agp_texture|c->agp_texture_bytes)&4095u) ||
+        !c->agp_texture || (uint64_t)c->agp_texture+c->agp_texture_bytes>0x100000000ull)) return 0;
+    if (!c->agp_texture_bytes && c->agp_texture) return 0;
+    return 1;
+}
+static unsigned image_size(unsigned w,unsigned h,unsigned bpp,int compressed) {
+    /* Mesa savagetex.c:savage[Compressed]TexImageSize, with the tiny tail
+     * included once. Dimensions have already been bounded to 2^11. */
+    if(compressed) { w=(w+3)/4; h=(h+3)/4; }
+    unsigned edge=compressed?2:8;
+    if (w>=edge && h>=edge) return w*h*bpp;
+    if (w<edge && h<edge) return 0;
+    if (w>=edge) return w*edge*bpp;
+    return edge*h*bpp;
+}
+/* fx-savagefam: an enabled texture's whole footprint inside the client's
+ * card or AGP texture heap. Location bits as savage_state.c
+ * savage_verify_texaddr: bit 1 set, bit 2 clear; bit 0 selects AGP (Mesa
+ * savagetex.c ORs 0x1 for SAVAGE_AGP_HEAP). */
+static int texture_in_heap(struct mesa_drm *m,uint32_t address,unsigned bytes) {
+    uint32_t base=m->config.texture,size=m->config.texture_bytes;
+    if((address&7u)==3u) { base=m->config.agp_texture; size=m->config.agp_texture_bytes; }
+    else if((address&7u)!=2u) return 0;
+    if(!size) return 0;
+    int agp=(address&7u)==3u;
+    address&=~7u;
+    if(!(address>=base && bytes<=size && address-base<=size-bytes)) return 0;
+    /* fx-anim3d round 2: a lazily zeroed card heap zeroes what this
+     * footprint has not written yet (mesa_drm.h host.use). */
+    return agp || !m->host.use || !m->host.use(m->host.ctx,address,bytes);
+}
+/* fx-savagefam: the Savage3D/MX/IX texture unit (Mesa 7.11.2 savage_3d_reg.h
+ * savageRegTexDescr_s3d / savageRegTexCtrl_s3d, savagetex.c
+ * savageUpdateTexState_s3d 1580-1720). One unit: TexCtrl (0x1c) texEn bit 16
+ * (Linux SAVAGE_TEXCTRL_TEXEN_MASK), mipmapDisable bit 2; TexDescr (0x1b)
+ * width log2 3:0, height log2 11:8, format 18:16 (the first 8 formats only;
+ * Mesa asserts hwFormat <= 7 and never chooses the paletted 1, 2, 7). The
+ * Savage3D has no maximum mipmap level ("There is no way to specify a
+ * maximum mipmap level", 1683): with mipmapDisable clear the engine reads
+ * every level down to 1x1. Level sizes as Mesa savageTexImageSize /
+ * savageCompressedTexImageSize; on the Savage3D series a vertically
+ * incomplete 32 bpp level (width >= 32, height 8 < the 16-line tile)
+ * advances 2048 bytes per tile (savagetex.c 293-300), which can reach past
+ * the level's own size: the footprint is the furthest byte any level
+ * reaches. */
+static int texture_valid_s3d(struct mesa_drm *m) {
+    uint32_t ctl=m->registers[SAVAGE_TEXCTRL_S3D];
+    if (!(ctl&SAVAGE_TEXCTRL_TEXEN_MASK)) return 1;
+    uint32_t desc=m->registers[SAVAGE_TEXDESCR_S3D];
+    unsigned wlog=desc&15u,hlog=(desc>>8)&15u,fmt=(desc>>16)&7u;
+    if (wlog>11 || hlog>11) return 0;
+    unsigned bpp,compressed=0;
+    switch(fmt) {
+    case 0: bpp=8; compressed=1; break;
+    case 3: bpp=4; break;
+    case 4: case 5: case 6: bpp=2; break;
+    default: return 0;
+    }
+    unsigned max_level=(ctl&4u) ? 0 : (wlog>hlog ? wlog : hlog);
+    unsigned w=1u<<wlog,h=1u<<hlog,offset=0,last=0,reach=0;
+    for(unsigned level=0;;level++) {
+        last=image_size(w,h,bpp,compressed);
+        unsigned extent=last;
+        if (!compressed && bpp==4 && w>=32 && h>=8 && h<16) extent=(w/32u-1u)*2048u+32u*4u*h;
+        if (offset+extent>reach) reach=offset+extent;
+        offset+=last;
+        if(level==max_level) break;
+        w=w>1?w/2:1; h=h>1?h/2:1;
+    }
+    if(!last) offset+=(compressed?4:64)*bpp;
+    if (offset>reach) reach=offset;
+    reach=(reach+2047u)&~2047u;
+    return texture_in_heap(m,m->registers[SAVAGE_TEXADDR_S3D],reach);
+}
+static int texture_valid(struct mesa_drm *m,unsigned unit) {
+    uint32_t desc=m->registers[SAVAGE_TEXDESCR_S4];
+    if (!(desc&(1u<<(25+unit)))) return 1;
+    unsigned shift=unit?12:0;
+    unsigned wlog=(desc>>shift)&15,hlog=(desc>>(shift+4))&15,fmt=(desc>>(shift+8))&15;
+    if (wlog>11 || hlog>11) return 0;
+    unsigned bpp,compressed=0;
+    switch(fmt) {
+    case 0: bpp=8; compressed=1; break;
+    case 3: bpp=4; break;
+    case 4: case 5: case 6: bpp=2; break;
+    case 8: case 9: bpp=16; compressed=1; break;
+    case 12: case 14: case 15: bpp=1; break;
+    default: return 0; /* Mesa never chooses paletted/reserved formats. */
+    }
+    unsigned w=1u<<wlog,h=1u<<hlog,bytes=0,last=0;
+    uint32_t ctl=m->registers[SAVAGE_TEXCTRL0_S4+unit];
+    unsigned max_level=(ctl&4u)?(ctl>>12)&15u:0;
+    if(max_level>(wlog>hlog?wlog:hlog)) return 0;
+    for(unsigned level=0;;level++) {
+        last=image_size(w,h,bpp,compressed); bytes+=last;
+        if(level==max_level) break;
+        w=w>1?w/2:1; h=h>1?h/2:1;
+    }
+    if(!last) bytes+=(compressed?4:64)*bpp;
+    bytes=(bytes+2047u)&~2047u;
+    /* The whole footprint stays in the client's heap. */
+    return texture_in_heap(m,m->registers[SAVAGE_TEXADDR0_S4+unit],bytes);
+}
+static int targets_valid(struct mesa_drm *m) {
+    const struct mesa_drm_config *c=&m->config;
+    uint32_t dest=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u; /* Mesa sets destination bit 7. */
+    uint32_t z=m->registers[SAVAGE_ZBUFOFF_S4];
+    unsigned ctiles=(c->width+(c->color_bits==16?63:31))/(c->color_bits==16?64:32);
+    unsigned ztiles=(c->width+(c->depth_bits==16?63:31))/(c->depth_bits==16?64:32);
+    uint32_t front=((c->front>>11)<<8)|ctiles|(c->color_bits==32?0x80000000u:0);
+    uint32_t back=((c->back>>11)<<8)|ctiles|(c->color_bits==32?0x80000000u:0);
+    uint32_t depth=(c->depth>>11)|(ztiles<<25)|(c->depth_bits==24?0x80000000u:0);
+    /* fx-savagefam: DestCtrl and ZBufOffset "have the same position and
+     * layout on savage4 and savage3d" (Mesa 7.11.2 savagestate.c 1627-1628,
+     * SAVAGE_DESTCTRL_S3D/S4 = 0x34, SAVAGE_ZBUFOFF_S3D/S4 = 0x33). */
+    if (!(dest==front || dest==back) || z!=depth) return 0;
+    if (S3_SAVAGE3D_SERIES(c->chipset)) return texture_valid_s3d(m);
+    return texture_valid(m,0) && texture_valid(m,1);
+}
+static int vertex_valid(const uint32_t *v,unsigned skip) {
+    if((v[0]&0x7fffffffu)>0x45800000u || (v[1]&0x7fffffffu)>0x45800000u) return 0; /* 4096, including the hardware subpixel bias at the right edge. */
+    unsigned at=2;
+    for(unsigned i=0;i<8;i++) {
+        if(skip&(1u<<i)) continue;
+        if(i!=2 && i!=3 && (v[at]&0x7f800000u)==0x7f800000u) return 0;
+        at++;
+    }
+    return 1;
+}
+/* fx-q3perf4: a vertex is validated once per command buffer and layout
+ * (skip mask) instead of once per index that names it: Quake III's indexed
+ * lists name each vertex several times; the target/texture footprint check
+ * depends only on the mirrored registers, so it runs once after each STATE
+ * command. A STATE command, a new command buffer or another layout always
+ * validates again.
+ * fx-q3cpu round 4 (lead decision 2026-11-21 20:59 item 6): the separate
+ * preflight pass over the whole buffer is gone. Linux v6.1.100's verifier
+ * (savage_state.c) already refuses, in its own walk: a command running past
+ * the buffer (savage_bci_cmdbuf: STATE, CLEAR, VB_IDX/DMA_IDX lengths), an
+ * unknown command, a DMA draw without DMA buffers (savage_dispatch_dma_prim
+ * and _idx), a STATE outside 0x1e..0x39 (savage_verify_state_s4), a
+ * texture address with reserved bits or outside the texture/AGP heap
+ * (savage_verify_texaddr), an invalid primitive or vertex count, skip
+ * flags above SAVAGE_SKIP_ALL_S4, a vertex size above the stride, and a
+ * VB_PRIM range outside the vertex buffer (savage_dispatch_vb_prim). The
+ * preflight's copies of those checks are removed. What upstream does not
+ * check, CiukiOS still checks, each once at the point upstream dispatches
+ * the command (ciuki_savage_state, ciuki_savage_draw) or once per buffer
+ * (buffer_checks): see docs/validation/fx-q3cpu.md section 10. */
+static int targets_cached(struct mesa_drm *m) {
+    if(m->targets<0) { m->stats.target_checks++; m->targets=targets_valid(m); }
+    return m->targets;
+}
+static int vertex_cached(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_stride,unsigned index,unsigned skip) {
+    uint32_t stamp=(m->vertex_generation<<8)|skip;
+    if(m->vertex_stamp[index]==stamp) return 1;
+    m->stats.vertex_checks++;
+    if(!vertex_valid(vtxbuf+index*vb_stride,skip)) return 0;
+    m->vertex_stamp[index]=stamp; return 1;
+}
+/* Once per command buffer, before upstream's walk: CiukiOS's bound on the
+ * stride (the vertex memo and vertex_valid read at most ten dwords of a
+ * vertex), dword-sized vertex data, and every clip rectangle inside the
+ * client's drawable (Linux trusts the DRI client's cliprects; here they
+ * place SAVAGE_CMD_CLEAR's and SAVAGE_CMD_SWAP's rectangles and the
+ * scissor, so they must stay inside the client's own buffers). The sizes
+ * and pointers were bounded by stage_copy. */
+static int buffer_checks(struct mesa_drm *m,const drm_savage_cmdbuf_t *b) {
+    if(b->vb_stride>10 || (b->vb_size&3u)) return -EINVAL;
+    for(unsigned i=0;i<b->nbox;i++) {
+        const struct drm_clip_rect *r=b->box_addr+i;
+        if(r->x1>=r->x2 || r->y1>=r->y2 || r->x2>m->config.width || r->y2>m->config.height) return -EINVAL;
+    }
+    if(++m->vertex_generation>=(1u<<24)) {
+        /* Stamps carry 24 generation bits: forget every old one at the wrap. */
+        memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp)); m->vertex_generation=1;
+    }
+    m->targets=-1;
+    m->clip_valid=0;   /* fx-anim3d round 3: no draw before this buffer's first clip */
+    return 0;
+}
+/* A STATE command savage_verify_state_s4 accepted, before its words are
+ * emitted: the palette address (which upstream does not check) stays in
+ * the client's texture heap, then the mirror takes the registers, so the
+ * mirror holds exactly what the engine receives, and the targets are
+ * checked again at the next draw. A refused STATE emits nothing and leaves
+ * the mirror as it was. */
+/* fx-savagefam: savage_state.c calls this after savage_verify_state_s3d as
+ * well (the S3D register set 0x18..0x38, palette address 0x18). */
+static int ciuki_savage_state(drm_savage_private_t *dev_priv,unsigned start,unsigned count,const uint32_t *regs) {
+    struct mesa_drm *m=dev_priv->port;
+    int s3d=S3_SAVAGE3D_SERIES(dev_priv->chipset);
+    unsigned first=s3d ? SAVAGE_TEXPALADDR_S3D : SAVAGE_DRAWLOCALCTRL_S4;
+    unsigned end=s3d ? SAVAGE_DESTTEXRWWATERMARK_S3D+1u : SAVAGE_TEXBLENDCOLOR_S4+1u;
+    unsigned pal=s3d ? SAVAGE_TEXPALADDR_S3D : SAVAGE_TEXPALADDR_S4;
+    /* The mirror's bounds (upstream refused anything outside them already). */
+    if(start<first || start+count>end) return -EINVAL;
+    uint32_t palette=m->registers[pal];
+    if(start<=pal && start+count>pal) palette=regs[pal-start];
+    /* Palette fetches never escape the private pool, even if a malformed
+     * stream changes only the palette register. */
+    if(palette && (palette<m->config.texture || palette>m->config.texture+m->config.texture_bytes-1024u)) return -EINVAL;
+    memcpy(m->registers+start,regs,count*sizeof(*regs));
+    m->targets=-1; /* any register write revalidates targets and textures */
+    return 0;
+}
+/* fx-anim3d round 3 (lead decision 2026-11-22 11:32 item 2): the pixels a
+ * draw can touch, for the lazily zeroed planes (mesa_drm.h host.plane): its
+ * vertices' bounds, a pixel wider on each side for the rasterisation rule
+ * and Mesa's sub-pixel offsets (savagecontext.h SUBPIXEL_X/Y), inside the
+ * clip rectangle upstream emitted for this box (the scissor) and the
+ * drawable. The colour target is the plane DESTCTRL names (targets_valid
+ * proved it is the front or back plane); the depth plane is touched only
+ * with zBufEn (Mesa 7.11.2 savage_3d_reg.h savageRegZBufCtrl_s4 bit 5,
+ * which savagestate.c savageDDDepthFunc_s4 sets for the depth test, for
+ * stencil and while colour writes are off). Positions are IEEE singles that
+ * vertex_valid bounded to 4096 in magnitude: integer arithmetic only. */
+static int32_t float_floor(uint32_t bits) {
+    uint32_t mag=bits&0x7fffffffu;
+    int neg=(int)(bits>>31);
+    if(mag<0x3f800000u) return neg && mag ? -1 : 0;
+    unsigned shift=150u-(mag>>23);   /* 23 - unbiased exponent: 11..23 */
+    uint32_t mant=(mag&0x7fffffu)|0x800000u, whole=mant>>shift;
+    int frac=(mant&((1u<<shift)-1u))!=0;
+    return neg ? -(int32_t)whole-(frac ? 1 : 0) : (int32_t)whole;
+}
+static int draw_planes(struct mesa_drm *m,const uint32_t *vtxbuf,unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
+    if(!m->host.plane || !n) return 0;
+    int32_t x1=INT32_MAX,y1=INT32_MAX,x2=INT32_MIN,y2=INT32_MIN;
+    for(unsigned i=0;i<n;i++) {
+        const uint32_t *v=vtxbuf+(idx ? idx[i] : start+i)*vb_stride;
+        int32_t x=float_floor(v[0]),y=float_floor(v[1]);
+        if(x<x1) x1=x;
+        if(x>x2) x2=x;
+        if(y<y1) y1=y;
+        if(y>y2) y2=y;
+    }
+    x1-=1; y1-=1; x2+=2; y2+=2;
+    /* (upstream emits a box's clip before its draws; without one, the
+     * drawable bounds them) */
+    if(m->clip_valid) {
+        if(x1<m->clip.x1) x1=m->clip.x1;
+        if(y1<m->clip.y1) y1=m->clip.y1;
+        if(x2>m->clip.x2) x2=m->clip.x2;
+        if(y2>m->clip.y2) y2=m->clip.y2;
+    }
+    if(x2>(int32_t)m->config.width) x2=(int32_t)m->config.width;
+    if(y2>(int32_t)m->config.height) y2=(int32_t)m->config.height;
+    if(x1<0) x1=0;
+    if(y1<0) y1=0;
+    if(x1>=x2 || y1>=y2) return 0;
+    const struct mesa_drm_config *c=&m->config;
+    uint32_t dest=m->registers[SAVAGE_DESTCTRL_S4]&~0x80u;
+    /* (front first: with one colour plane, round 5, back names the front plane) */
+    unsigned color=((dest>>8)&0x3fffu)==(c->front>>11) ? CIUKI_DRM_FRONT : CIUKI_DRM_BACK;
+    int e=m->host.plane(m->host.ctx,color,x1,y1,x2,y2,0);
+    if(!e && (m->registers[SAVAGE_ZBUFCTRL_S4]&(1u<<5))) e=m->host.plane(m->host.ctx,CIUKI_DRM_DEPTH,x1,y1,x2,y2,0);
+    return e ? -EINVAL : 0;
+}
+/* A vertex-buffer draw (SAVAGE_CMD_VB_PRIM: idx NULL, vertices start..start+n-1;
+ * SAVAGE_CMD_VB_IDX: the n indices) that upstream accepted, before any of
+ * its words are emitted: the destination and depth registers name the
+ * client's own buffers and every enabled texture's whole footprint lies in
+ * its heap (targets_valid), each index is strictly below the vertex count
+ * (upstream's savage_dispatch_vb_idx accepts an index equal to it, one
+ * vertex past the copied buffer), and each vertex it names is finite with
+ * its position inside the 4096 range (vertex_valid). */
+static int ciuki_savage_draw(drm_savage_private_t *dev_priv,unsigned skip,const uint32_t *vtxbuf,unsigned vb_size,
+    unsigned vb_stride,unsigned start,unsigned n,const uint16_t *idx) {
+    struct mesa_drm *m=dev_priv->port;
+    unsigned nv=vb_stride ? vb_size/(vb_stride*4) : 0;
+    /* fx-savagefam: the Savage3D vertex has no second texture coordinate
+     * pair (8 dwords, SAVAGE_SKIP_ALL_S3D): its absent U1/V1 are "skipped"
+     * for the layout the vertex check walks. */
+    int s3d=S3_SAVAGE3D_SERIES(dev_priv->chipset);
+    if(skip>(s3d ? SAVAGE_SKIP_ALL_S3D : SAVAGE_SKIP_ALL_S4) || !targets_cached(m)) return -EINVAL;
+    if(s3d) skip|=0xc0u;
+    for(unsigned i=0;i<n;i++) {
+        unsigned v=idx ? idx[i] : start+i;
+        if(v>=nv || !vertex_cached(m,vtxbuf,vb_stride,v,skip)) return -EINVAL;
+    }
+    m->draws++;
+    return draw_planes(m,vtxbuf,vb_stride,start,n,idx);
+}
+/* fx-anim3d round 3: CLEAR and SWAP as upstream dispatches them (their
+ * boxes are the client's clip rectangles, inside its drawable:
+ * buffer_checks). A full-mask clear writes every byte of the boxes, a swap
+ * every byte of the front plane's boxes after reading the back plane's. */
+static int ciuki_savage_clear(drm_savage_private_t *dev_priv,unsigned flags,uint32_t mask,unsigned nbox,
+    const struct drm_clip_rect *boxes) {
+    struct mesa_drm *m=dev_priv->port;
+    if(!m->host.plane) return 0;
+    static const unsigned bits[3]={SAVAGE_FRONT,SAVAGE_BACK,SAVAGE_DEPTH};
+    static const unsigned planes[3]={CIUKI_DRM_FRONT,CIUKI_DRM_BACK,CIUKI_DRM_DEPTH};
+    for(unsigned i=0;i<nbox;i++) for(unsigned k=0;k<3;k++) {
+        if(!(flags&bits[k])) continue;
+        int e=m->host.plane(m->host.ctx,planes[k],boxes[i].x1,boxes[i].y1,boxes[i].x2,boxes[i].y2,mask==0xffffffffu);
+        if(e) return e;
+    }
+    return 0;
+}
+static int ciuki_savage_swap(drm_savage_private_t *dev_priv,unsigned nbox,const struct drm_clip_rect *boxes) {
+    struct mesa_drm *m=dev_priv->port;
+    if(!m->host.plane) return 0;
+    for(unsigned i=0;i<nbox;i++) {
+        const struct drm_clip_rect *b=boxes+i;
+        int e=m->host.plane(m->host.ctx,CIUKI_DRM_BACK,b->x1,b->y1,b->x2,b->y2,0);
+        if(!e) e=m->host.plane(m->host.ctx,CIUKI_DRM_FRONT,b->x1,b->y1,b->x2,b->y2,1);
+        if(e) return e;
+    }
+    return 0;
+}
+/* fx-anim3d round 3: upstream's clip emitter, remembering the box (the
+ * scissor of the draws that follow it). fx-savagefam: the emitter of the
+ * chip's register set, as savage_do_init_bci selects it (savage_bci.c 877-880). */
+static void ciuki_emit_clip_rect(drm_savage_private_t *dev_priv,const struct drm_clip_rect *pbox) {
+    struct mesa_drm *m=dev_priv->port;
+    m->clip=*pbox; m->clip_valid=1;
+    if (S3_SAVAGE3D_SERIES(dev_priv->chipset)) savage_emit_clip_rect_s3d(dev_priv,pbox);
+    else savage_emit_clip_rect_s4(dev_priv,pbox);
+}
+/* No cached scissor describes hardware owned by a previous client or
+ * returned to 2D in between: a legal clip cannot have all coordinate bits
+ * set (height <= 2048), so the unchanged upstream emitter writes both
+ * registers again. The two state layouts of drm_savage_state_t overlap. */
+static void forget_scissor(drm_savage_private_t *p) {
+    if (S3_SAVAGE3D_SERIES(p->chipset)) p->state.s3d.scstart=p->state.s3d.scend=UINT32_MAX;
+    else p->state.s4.drawctrl0=p->state.s4.drawctrl1=UINT32_MAX;
+}
+struct mesa_drm *mesa_drm_create(const struct mesa_drm_host *h,const struct mesa_drm_config *c) {
+    if(!h || !h->alloc || !h->free || !h->submit || (!!h->tail!=!!h->wait) || !c || !config_valid(c)) return NULL;
+    struct mesa_drm *m=h->alloc(h->ctx,sizeof(*m)); if(!m) return NULL;
+    memset(m,0,sizeof(*m)); m->host=*h; m->config=*c;
+    m->temp=h->alloc(h->ctx,CM_TEMP_BYTES);
+    m->vertex_stamp=h->alloc(h->ctx,CM_VERTICES*sizeof(*m->vertex_stamp));
+    if(!m->temp || !m->vertex_stamp) { mesa_drm_destroy(m); return NULL; }
+    memset(m->vertex_stamp,0,CM_VERTICES*sizeof(*m->vertex_stamp));
+    drm_savage_private_t *p=&m->upstream;
+    p->port=m; p->chipset=c->chipset; p->fb_bpp=c->color_bits; p->depth_bpp=c->depth_bits==16?16:32;
+    forget_scissor(p);
+    p->front_offset=c->front; p->back_offset=c->back; p->depth_offset=c->depth;
+    p->front_pitch=p->back_pitch=c->color_pitch; p->depth_pitch=c->depth_pitch;
+    p->texture_offset=c->texture; p->texture_size=c->texture_bytes;
+    /* fx-agpport: savage_do_init_bci: agp_textures = the _DRM_AGP map named
+     * by init->agp_textures_offset (its offset is the aperture address);
+     * dma_type is SAVAGE_DMA_AGP when the DDX's AGP init succeeded
+     * (savage_dri.c: init.dma_type = psav->AgpDMA ? AGP : PCI). No command
+     * or vertex DMA: "DMA is not supported on SuperSavages" (savage_driver.c). */
+    if(c->agp_texture_bytes) {
+        m->agp_map=(drm_local_map_t){.offset=c->agp_texture,.size=c->agp_texture_bytes};
+        p->agp_textures=&m->agp_map; p->dma_type=SAVAGE_DMA_AGP;
+    }
+    /* fx-savagefam: the bitmap descriptors as savage_do_init_bci sets them
+     * up (savage_bci.c 822-849): TILE_16BPP/TILE_32BPP for chipset <=
+     * S3_SAVAGE4, TILE_DEST after (the SuperSavage value used before). */
+    unsigned color_tile=p->chipset<=S3_SAVAGE4 ? (c->color_bits==16 ? SAVAGE_BD_TILE_16BPP : SAVAGE_BD_TILE_32BPP) : SAVAGE_BD_TILE_DEST;
+    unsigned depth_tile=p->chipset<=S3_SAVAGE4 ? (p->depth_bpp==16 ? SAVAGE_BD_TILE_16BPP : SAVAGE_BD_TILE_32BPP) : SAVAGE_BD_TILE_DEST;
+    p->front_bd=p->back_bd=(c->color_pitch/(c->color_bits/8))|SAVAGE_BD_BW_DISABLE|(c->color_bits<<SAVAGE_BD_BPP_SHIFT)|
+        (color_tile<<SAVAGE_BD_TILE_SHIFT);
+    p->depth_bd=(c->depth_pitch/(p->depth_bpp/8))|SAVAGE_BD_BW_DISABLE|(p->depth_bpp<<SAVAGE_BD_BPP_SHIFT)|
+        (depth_tile<<SAVAGE_BD_TILE_SHIFT);
+    p->fake_dma.handle=m->fake; p->fake_dma.size=sizeof(m->fake); p->cmd_dma=&p->fake_dma;
+    p->dma_pages=m->pages; p->nr_dma_pages=4; p->dma_flush=ciuki_fake_dma_flush;
+    p->emit_clip_rect=ciuki_emit_clip_rect; p->wait_evnt=savage_bci_wait_event_reg;
+    return m;
+}
+void mesa_drm_destroy(struct mesa_drm *m) {
+    if(!m) return;
+    struct mesa_drm_host h=m->host;
+    if(m->temp) h.free(h.ctx,m->temp);
+    if(m->vertex_stamp) h.free(h.ctx,m->vertex_stamp);
+    h.free(h.ctx,m);
+}
+static int wait_logical(struct mesa_drm *m,uint32_t count)
+{
+    uint32_t issued=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
+    if (!count || !(count&65535u) || count>issued) return -EINVAL;
+    if (count<=m->completed_event) return 0;
+    for (unsigned i=0;i<m->event_count;i++) {
+        unsigned at=(m->event_head+i)%64;
+        if (m->events[at].count!=count) continue;
+        int e=m->host.wait(m->host.ctx,m->events[at].ticket);
+        if (e) return e;
+        m->completed_event=count;
+        m->event_head=(at+1)%64; m->event_count-=i+1; return 0;
+    }
+    return -EINVAL;
+}
+/* fx-q3cpu round 3: the one copy of a command buffer, made as upstream
+ * savage_bci_cmdbuf makes it (kmalloc_array of size*8 for the commands,
+ * memdup_user of vb_size, kmalloc_array of nbox clip rectangles, in that
+ * order, into the temporary arena) before the CiukiOS buffer checks and
+ * upstream's walk, which must see the bytes the engine will get. b then
+ * points at the copies; the arena is rewound, upstream's allocations take
+ * the same slots and its copies find source == destination. */
+static int stage_read(struct mesa_drm *m,void *dst,const void *src,uint32_t bytes)
+{
+    if (!bytes) return 0;
+    if (!m->read) { memcpy(dst,src,bytes); m->stats.copied_bytes+=bytes; return 0; }
+    int e=m->read(m->read_ctx,dst,(uintptr_t)src,bytes);
+    if (!e) m->stats.copied_bytes+=bytes;
+    return e ? -EFAULT : 0;
+}
+static int stage_copy(struct mesa_drm *m,drm_savage_cmdbuf_t *b)
+{
+    if(b->size>CM_COMMAND_BYTES/8 || b->vb_size>CM_VERTEX_BYTES || b->nbox>CM_BOXES ||
+        (b->size && !b->cmd_addr) || (b->vb_size && !b->vb_addr) || (b->nbox && !b->box_addr)) return -EINVAL;
+    m->temp_used=0;
+    void *cmd=b->size ? mesa_drm_tmp_alloc(m,b->size,8) : NULL;
+    if (b->size && !cmd) return -ENOMEM;
+    int e=stage_read(m,cmd,b->cmd_addr,b->size*8);
+    void *vb=!e && b->vb_size ? mesa_drm_tmp_alloc(m,b->vb_size,1) : NULL;
+    if (!e && b->vb_size && !vb) e=-ENOMEM;
+    if (!e) e=stage_read(m,vb,b->vb_addr,b->vb_size);
+    void *box=!e && b->nbox ? mesa_drm_tmp_alloc(m,b->nbox,sizeof(struct drm_clip_rect)) : NULL;
+    if (!e && b->nbox && !box) e=-ENOMEM;
+    if (!e) e=stage_read(m,box,b->box_addr,b->nbox*(uint32_t)sizeof(struct drm_clip_rect));
+    if (e) return e;
+    if (b->size) b->cmd_addr=cmd;
+    if (b->vb_size) b->vb_addr=vb;
+    if (b->nbox) b->box_addr=box;
+    return 0;
+}
+int mesa_drm_ioctl(struct mesa_drm *m,unsigned command,void *data,size_t bytes) {
+    if(!m || !data) return -EINVAL;
+    /* A transport failure ended the client's command stream (file header). */
+    if(m->failed) return -EIO;
+    int e=0;
+    m->bci_count=m->temp_used=m->submitted=m->open=m->transport=m->draws=0; m->error=0;
+    struct drm_device device={.dev_private=&m->upstream}; struct drm_file file={0};
+    switch(command) {
+    case DRM_SAVAGE_BCI_INIT: {
+        if(bytes!=sizeof(drm_savage_init_t)) { e=-EINVAL; break; }
+        const drm_savage_init_t *i=data;
+        if(i->func==SAVAGE_CLEANUP_BCI) { m->initialized=0; break; }
+        if(i->func!=SAVAGE_INIT_BCI || i->dma_type!=(m->config.agp_texture_bytes ? SAVAGE_DMA_AGP : 0u) ||
+            i->cob_size || i->cmd_dma_offset || i->buffers_offset ||
+            i->agp_textures_offset!=m->config.agp_texture || i->status_offset ||
+            i->front_offset!=m->config.front || i->back_offset!=m->config.back ||
+            i->depth_offset!=m->config.depth || i->fb_bpp!=m->config.color_bits ||
+            i->depth_bpp!=m->upstream.depth_bpp || i->front_pitch!=m->config.color_pitch ||
+            i->back_pitch!=m->config.color_pitch || i->depth_pitch!=m->config.depth_pitch ||
+            i->texture_offset!=m->config.texture || i->texture_size!=m->config.texture_bytes) e=-EINVAL;
+        else m->initialized=1;
+        break;
+    }
+    case DRM_SAVAGE_BCI_CMDBUF: {
+        if(!m->initialized || bytes!=sizeof(drm_savage_cmdbuf_t)) { e=-EINVAL; break; }
+        drm_savage_cmdbuf_t b=*(const drm_savage_cmdbuf_t *)data;
+        e=stage_copy(m,&b);
+        if(!e) e=buffer_checks(m,&b);
+        m->temp_used=0; /* upstream's copies take the staged slots */
+        /* CPU barriers or periodic retirement may return the engine to 2D
+         * between controls. Without a retained-state epoch in this verifier,
+         * conservatively invalidate its clip cache on every command buffer;
+         * the original emitter then establishes both registers again. */
+        forget_scissor(&m->upstream);
+        if(!e) e=savage_bci_cmdbuf(&device,&b,&file);
+        break;
+    }
+    case DRM_SAVAGE_BCI_EVENT_EMIT:
+        if(!m->initialized || bytes!=sizeof(drm_savage_event_emit_t) || (((drm_savage_event_emit_t *)data)->flags&~3u)) e=-EINVAL;
+        else {
+            if (m->upstream.event_wrap==65535u && m->upstream.event_counter==65535u) { e=-ENOSPC; break; }
+            if (m->host.wait && m->event_count==64) {
+                e=wait_logical(m,m->events[m->event_head].count);
+                if (e) break;
+            }
+            e=savage_bci_event_emit(&device,data,&file);
+            /* The owner fences every PIO window with its own physical tag.
+             * Snapshot that tail, preserving the original logical wrap.
+             * A logical tag must never overwrite the physical namespace. */
+            m->bci_count=0;
+            if (!e && m->host.tail) {
+                unsigned at=(m->event_head+m->event_count)%64;
+                m->events[at].count=((drm_savage_event_emit_t *)data)->count;
+                m->events[at].ticket=m->host.tail(m->host.ctx); m->event_count++;
+            }
+        }
+        break;
+    case DRM_SAVAGE_BCI_EVENT_WAIT:
+        if(!m->initialized || bytes!=sizeof(drm_savage_event_wait_t) ||
+            (((drm_savage_event_wait_t *)data)->flags&~3u) ||
+            !((drm_savage_event_wait_t *)data)->count ||
+            !(((drm_savage_event_wait_t *)data)->count&65535u)) e=-EINVAL;
+        else if (m->host.wait) e=wait_logical(m,((drm_savage_event_wait_t *)data)->count);
+        else if (((drm_savage_event_wait_t *)data)->count>m->completed_event) e=-EINVAL;
+        break;
+    default: e=-EINVAL; break;
+    }
+    /* fx-q3cpu round 4: words upstream left in the faked buffer (a draw
+     * refused by savage_dispatch_draw returns without DMA_FLUSH; Linux sends
+     * them with its next flush) and a continued stream are flushed and
+     * fenced now, so every ioctl ends with its words on the engine behind
+     * one fence. */
+    fake_flush(&m->upstream,1);
+    if(!e && m->error) e=-(int)m->error;
+    /* Every emitted word went through the fake DMA; a direct BCI word
+     * (other than the event's, dropped above) has no place to go. */
+    if(!e && m->bci_count) e=-EINVAL;
+    if(!e && m->transport) e=-(int)m->transport;
+    if(e) {
+        /* As Linux: the prefix upstream emitted is on the engine and the
+         * client goes on. A transport failure lost words upstream emitted:
+         * the client is refused from now on. */
+        if(m->transport) m->failed=1;
+        if(m->submitted) m->stats.partial++;
+        m->stats.rejected++; m->stats.words+=m->submitted; m->stats.draws+=m->draws;
+        memset(m->pages,0,sizeof(m->pages)); m->upstream.current_dma_page=m->upstream.first_dma_page=0;
+    } else {
+        if (!m->host.wait) m->completed_event=(m->upstream.event_wrap<<16)|m->upstream.event_counter;
+        m->stats.submissions++; m->stats.words+=m->submitted; m->stats.draws+=m->draws;
+    }
+    return e;
+}
+void mesa_drm_get_stats(const struct mesa_drm *m,struct mesa_drm_stats *s) { *s=m->stats; }
+
+int mesa_drm_start(struct mesa_drm *m)
+{
+    const struct mesa_drm_config *c=&m->config;
+    drm_savage_init_t i={.func=SAVAGE_INIT_BCI,.fb_bpp=c->color_bits,
+        .front_offset=c->front,.back_offset=c->back,.depth_offset=c->depth,
+        .front_pitch=c->color_pitch,.back_pitch=c->color_pitch,.depth_pitch=c->depth_pitch,
+        .depth_bpp=c->depth_bits==16?16:32,.texture_offset=c->texture,.texture_size=c->texture_bytes,
+        .agp_textures_offset=c->agp_texture,.dma_type=c->agp_texture_bytes ? SAVAGE_DMA_AGP : 0u};
+    return mesa_drm_ioctl(m,DRM_SAVAGE_BCI_INIT,&i,sizeof(i));
+}
+
+int mesa_drm_wire_control(struct mesa_drm *m,unsigned command,unsigned flags,void *data,uint32_t bytes,uint32_t *event)
+{
+    if(command==DRM_SAVAGE_BCI_INIT) {
+        if(bytes || flags!=SAVAGE_INIT_BCI) return -EINVAL;
+        return mesa_drm_start(m);
+    }
+    if(command==DRM_SAVAGE_BCI_CMDBUF) {
+        if(bytes<sizeof(struct ciuki_drm_cmdbuf) || flags) return -EINVAL;
+        const struct ciuki_drm_cmdbuf *h=data;
+        uint64_t total=sizeof(*h)+(uint64_t)h->command_bytes+h->vertex_bytes+(uint64_t)h->box_count*8;
+        if(total!=bytes || (h->command_bytes&7u) || (h->vertex_bytes&3u) || h->box_count>CM_BOXES) return -EINVAL;
+        unsigned char *p=(unsigned char *)data+sizeof(*h);
+        drm_savage_cmdbuf_t b={.cmd_addr=(void *)p,.size=h->command_bytes/8,
+            .vb_addr=(void *)(p+h->command_bytes),.vb_size=h->vertex_bytes,.vb_stride=h->vertex_stride,
+            .box_addr=(void *)(p+h->command_bytes+h->vertex_bytes),.nbox=h->box_count};
+        return mesa_drm_ioctl(m,command,&b,sizeof(b));
+    }
+    if(command==DRM_SAVAGE_BCI_EVENT_EMIT || command==DRM_SAVAGE_BCI_EVENT_WAIT) {
+        if(bytes) return -EINVAL;
+        drm_savage_event_emit_t e={.count=*event,.flags=flags};
+        int error=mesa_drm_ioctl(m,command,&e,sizeof(e));
+        if(!error) *event=e.count;
+        return error;
+    }
+    return -EINVAL;
+}
+
+/* fx-q3cpu round 3: CONTROL_REF. A command buffer names its three ranges
+ * in the caller's memory; read() copies each once, as Linux copy_from_user
+ * (stage_copy). The other commands carry no buffer. */
+int mesa_drm_wire_control_ref(struct mesa_drm *m,unsigned command,unsigned flags,
+    const struct ciuki_drm_cmdbuf_ref *r,int (*read)(void *,void *,uintptr_t,uint32_t),void *ctx,uint32_t *event)
+{
+    if(command!=DRM_SAVAGE_BCI_CMDBUF) return r ? -EINVAL : mesa_drm_wire_control(m,command,flags,NULL,0,event);
+    if(!r || !read || flags || (r->command_bytes&7u) || (r->vertex_bytes&3u) || r->box_count>CM_BOXES ||
+        r->command_bytes>CM_COMMAND_BYTES || r->vertex_bytes>CM_VERTEX_BYTES ||
+        (r->command_bytes && !r->command_address) || (r->vertex_bytes && !r->vertex_address) ||
+        (r->box_count && !r->box_address)) return -EINVAL;
+    drm_savage_cmdbuf_t b={.cmd_addr=(void *)(uintptr_t)r->command_address,.size=r->command_bytes/8,
+        .vb_addr=(void *)(uintptr_t)r->vertex_address,.vb_size=r->vertex_bytes,.vb_stride=r->vertex_stride,
+        .box_addr=(void *)(uintptr_t)r->box_address,.nbox=r->box_count};
+    m->read=read; m->read_ctx=ctx;
+    int e=mesa_drm_ioctl(m,command,&b,sizeof(b));
+    m->read=NULL; m->read_ctx=NULL;
+    return e;
+}

@@ -2,6 +2,7 @@
  * libdeskui widgets: geometry and hit-testing, keyboard/mouse behaviour,
  * menus, dialogs, timers, clipboard, focus releases and rendering frames. */
 #include "deskui.h"
+#include "internal.h"   /* du_focusable (fx-w98ui page panel check) */
 #include "textarea.h"
 #include <assert.h>
 #include "resize_transport.h"
@@ -40,6 +41,43 @@ static void frame(const char *name)
     if (!out) return;
     char path[1024]; snprintf(path, sizeof(path), "%s/deskui-%s.xrgb", out, name);
     FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(pixels, 4, W * H, f) == W * H); fclose(f);
+}
+static void test_tiles(void)
+{
+    struct du_ui *ui=calloc(1,sizeof(*ui));assert(ui);du_init(ui,pixels,W,H);
+    ui->event=handler;ui->focused_window=1;
+    struct du_item rows[8]={0};for(unsigned k=0;k<8;k++) {
+        rows[k].text[0]="Topic";rows[k].text[1]="One topic per applet.";
+    }
+    struct du_widget *w=du_add(ui,DU_LISTVIEW,99,(struct du_rect){8,8,300,180},"");
+    w->view=DU_TILES;w->items=rows;w->count=8;
+    int width,height;assert(!du_list_cell(w,&width,&height) && width==280 && height==48);
+    assert(du_list_hit(w,16,20)==0 && du_list_hit(w,160,70)==1);
+    du_focus(ui,99);
+    struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_END,.value=1};du_input(ui,&e);
+    assert(w->active==7 && w->scroll>0);
+    du_list_ensure(w,7);du_render(ui);
+    struct du_rect row=du_list_row(w,7),label=du_list_label(w,7);
+    assert(row.w>0 && label.x==row.x+40 && label.w==row.w-44);
+    assert(du_list_hit(w,row.x+8,row.y+8)==7);
+    e.code=DU_KEY_ENTER;du_input(ui,&e);assert(last()->type==DU_EV_OPEN && last()->index==7);
+    uint32_t *wide=calloc(800*H,sizeof(*wide));assert(wide);
+    du_resize(ui,wide,800,H);w=du_get(ui,99);w->box.w=620;w->scroll=0;w->active=0;
+    assert(!du_list_cell(w,&width,&height) && width==300 && height==48);
+    struct du_rect first=du_list_row(w,0),second=du_list_row(w,1),third=du_list_row(w,2);
+    assert(second.x==first.x+width && second.y==first.y && third.x==first.x && third.y==first.y+height);
+    assert(du_list_hit(w,second.x+8,second.y+8)==1);
+    e.code=DU_KEY_DOWN;du_input(ui,&e);assert(w->active==2);
+    e.code=DU_KEY_RIGHT;du_input(ui,&e);assert(w->active==3);
+    e.code=DU_KEY_END;du_input(ui,&e);assert(w->active==7 && w->scroll>0);
+    du_list_ensure(w,7);row=du_list_row(w,7);
+    assert(du_list_hit(w,row.x+8,row.y+8)==7);du_render(ui);
+    /* A long translated name must collapse the grid before it is clipped. */
+    rows[0].text[0]="A long applet caption that requires the whole pane";
+    w->scroll=0;
+    assert(!du_list_cell(w,&width,&height) && width==600);
+    assert(du_list_row(w,1).x==du_list_row(w,0).x);
+    du_release(ui);free(wide);free(ui);
 }
 static int lister(void *ctx, const char *path, struct du_file_entry *e, unsigned cap, unsigned *n)
 {
@@ -110,6 +148,68 @@ static void test_wheel(void)
     puts("PASS F1-68 toolkit wheel: details/icons/list/tree/textarea/scrollbar/modal list, both signs, saturation, selection/focus/pointer retention, disabled/menu/capture guards");
 }
 
+/* fx-shotfix1 item 7: a click focuses a list, the arrows move the selection and a typed letter jumps to the next item
+ * starting with it (a quick run of letters to the item starting with the run); own_find leaves the keys to the program. */
+static void test_list_find(void)
+{
+    struct du_ui *ui=calloc(1,sizeof(*ui)); assert(ui); du_init(ui,pixels,W,H);
+    struct du_item rows[6]={0}; const char *names[6]={"Apple","apricot","Banana","Blueberry","cherry","Date"};
+    for (unsigned i=0;i<6;i++) rows[i].text[0]=names[i];
+    du_add(ui,DU_BUTTON,10,(struct du_rect){200,0,60,24},"Other");
+    struct du_widget *w=du_add(ui,DU_LISTVIEW,100,(struct du_rect){0,0,180,100},"");
+    w->items=rows; w->count=6; w->view=DU_LIST;
+    du_focus(ui,10); assert(du_focused(ui)==10);
+    struct du_rect r=du_list_row(w,1);
+    wheel_event(ui,CIUKI_INPUT_MOTION,r.x+r.w/2,r.y+r.h/2);
+    { struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}; du_input(ui,&e); e.value=0; du_input(ui,&e); }
+    assert(du_focused(ui)==100);                      /* the click took the keyboard focus from the button */
+    unsigned t=0;
+    #define TAP(sc) do { struct ciuki_input_event k={.type=CIUKI_INPUT_KEY,.code=(sc),.value=1,.monotonic_ns=ui->now+=(uint64_t)t}; du_input(ui,&k); k.value=0; du_input(ui,&k); } while(0)
+    w->active=0; ui->now=1000000000ull;
+    TAP(0x30);                                        /* B: Banana */
+    assert(w->active==2);
+    ui->now+=200000000ull; TAP(0x30);                 /* B again within the second: the next item starting with B */
+    assert(w->active==3);
+    ui->now+=200000000ull; TAP(0x30); assert(w->active==2);   /* wraps */
+    ui->now+=3000000000ull; TAP(0x2e);                /* C: cherry (case-insensitive) */
+    assert(w->active==4);
+    ui->now+=3000000000ull; TAP(0x20);                /* D: Date */
+    assert(w->active==5);
+    ui->now+=3000000000ull; TAP(0x2d);                /* X: nothing starts with it, the selection stays */
+    assert(w->active==5);
+    ui->now+=3000000000ull; TAP(0x1e); assert(w->active==0);   /* A: wraps to Apple */
+    ui->now+=100000000ull; TAP(0x19);                 /* "AP": the run starts with "ap", Apple (the active item) stays */
+    assert(w->active==0);
+    w->own_find=1; w->active=0; ui->now+=3000000000ull; TAP(0x30); assert(w->active==0);   /* the program owns the keys */
+    /* fx-uninst32: a list without a selection has no current item, so the first item itself can match (Windows: a
+     * list box without a selection, a list view without a focused item). It used to be skipped for the next match. */
+    w->own_find=0; w->active=0; w->selection_active=0;
+    ui->now+=3000000000ull; TAP(0x1e);                /* A: Apple, the first item, not apricot */
+    assert(w->active==0 && w->selection_active);
+    ui->now+=100000000ull; TAP(0x19);                 /* "AP": Apple stays */
+    assert(w->active==0);
+    ui->now+=100000000ull; TAP(0x13);                 /* "APR": apricot */
+    assert(w->active==1);
+    w->active=0; w->selection_active=0;
+    ui->now+=3000000000ull; TAP(0x1e); assert(w->active==0);   /* A: Apple again from no selection */
+    ui->now+=200000000ull; TAP(0x1e); assert(w->active==1);    /* A again: the next item starting with A */
+    ui->now+=200000000ull; TAP(0x1e); assert(w->active==0);    /* and round */
+    w->active=0; w->selection_active=0;
+    ui->now+=3000000000ull; TAP(0x30); assert(w->active==2);   /* B from no selection: Banana, the first B */
+    w->active=2; w->selection_active=0; rows[2].selected=1;    /* a selection its owner marks is the current item */
+    ui->now+=3000000000ull; TAP(0x30); assert(w->active==3);   /* B: Blueberry, the item after Banana */
+    rows[2].selected=0; rows[3].selected=0;
+    w->active=5; w->selection_active=0;                        /* no selection: the remembered row does not count */
+    ui->now+=3000000000ull; TAP(0x30); assert(w->active==2);
+    w->count=1; w->active=0; w->selection_active=0;            /* one item */
+    ui->now+=3000000000ull; TAP(0x1e); assert(w->active==0 && w->selection_active);
+    ui->now+=200000000ull; TAP(0x1e); assert(w->active==0);
+    w->count=6;
+    #undef TAP
+    free(ui);
+    puts("PASS toolkit list keyboard: click focus, arrows, type-ahead (cycle, wrap, case, timeout, own_find, no selection starts at the first item)");
+}
+
 static unsigned timer_calls, idle_calls;
 static int timer_change;
 static void timer_event(struct du_ui *ui,const struct du_event *e,void *arg)
@@ -125,6 +225,9 @@ static void timer_invalidation_test(void)
 {
     struct du_ui ui; struct du_window window; rt_reset();
     assert(!du_window_open_resizable(&window,&ui,3,W,H,"Timers",200,160));
+    /* fx-owned-dialogs: this pins the in-window dialog's bounded repaint (hosts
+     * without owned windows); owned dialog windows: owned_dialogs_test.c. */
+    ui.dialog_owned=0;
     struct du_widget *widget=du_add(&ui,DU_LABEL,1,(struct du_rect){10,30,160,20},"Original");
     window.configured=1; ui.event=timer_event; ui.now=0;
     assert(du_window_turn(&window,0)>0);
@@ -167,9 +270,15 @@ static void timer_invalidation_test(void)
         du_contains(ui.invalid,ui.dialog.box.x+ui.dialog.box.w-1,ui.dialog.box.y+ui.dialog.box.h-1));
     du_render(&ui); memcpy(reference,ui.canvas.pixels,sizeof(reference));
     ui.dirty=1; du_render(&ui); assert(!memcmp(reference,ui.canvas.pixels,sizeof(reference)));
-    du_progress(&ui,2,"Copy","Copying",0,0); du_render(&ui);
+    du_progress(&ui,2,"Copy","Copying",0,0); assert(ui.dirty==2); du_render(&ui);
+    /* fx-chunked: the indeterminate bar has no animation phase (draw_progress
+     * paints phase 0), so a repeated identical call must not repaint: the
+     * browser called this every UI turn of a chunked download and presented
+     * its whole canvas each time. A changed text still repaints. */
+    memcpy(reference,ui.canvas.pixels,sizeof(reference));
     ui.now+=100000000ull; du_progress(&ui,2,"Copy","Copying",0,0);
-    assert(ui.dirty==2); /* unchanged indeterminate values still animate */
+    assert(!ui.dirty); ui.dirty=1; du_render(&ui); assert(!memcmp(reference,ui.canvas.pixels,sizeof(reference)));
+    du_progress(&ui,2,"Copy","Copying 2",0,0); assert(ui.dirty==2); du_render(&ui);
     timer_change=0; du_window_destroy(&window);
     assert(!rt_handles() && !rt_mappings());
     puts("PASS F2-86 timer changed widget: renders=1 bounded; progress: renders=1 dialog-only; pending dirty preserved");
@@ -208,7 +317,20 @@ int main(int argc, char **argv)
     assert(du_header_hit(list, 20, 65) == 0 && du_header_hit(list, 130, 65) == 1 && du_list_hit(list, 20, 65) == -1);
     assert(du_list_hit(list, 20, 80 + 3) == 0 && du_list_hit(list, 20, 80 + 17 + 3) == 1);
     assert(du_list_page(list) == 7);
-    struct du_rect lab = du_list_label(list, 1); assert(lab.x == 10 + 20 && lab.y == 80 + 17 + 1);
+    /* fx-w98ui (design language "Lists"): plain-text rows start under the column caption (4 px gutter);
+     * the 20 px icon slot is kept only when some item has a small icon. The old code always used 20. */
+    struct du_rect lab = du_list_label(list, 1); assert(lab.x == 10 + 4 && lab.y == 80 + 17 + 1);
+    {
+        static const uint32_t dot[16 * 16];
+        rows[5].icon16 = dot; lab = du_list_label(list, 1); assert(lab.x == 10 + 20);
+        rows[5].icon16 = NULL; lab = du_list_label(list, 1); assert(lab.x == 10 + 4);
+        /* A tab control without tabs is the bare page panel of a single-page sheet: no tab stop. */
+        static struct du_item pages[2]; pages[0].text[0] = "One"; pages[1].text[0] = "Two";
+        struct du_widget panel; memset(&panel, 0, sizeof(panel));
+        panel.kind = DU_TABS; panel.box = (struct du_rect){0, 0, 100, 80}; panel.items = pages;
+        assert(!du_focusable(&panel) && du_tabs_hit(&panel, 10, 5) == -1);
+        panel.count = 2; assert(du_focusable(&panel) && du_tabs_hit(&panel, 10, 5) == 0);
+    }
     du_list_ensure(list, 11); assert(list->scroll == 5); du_list_ensure(list, 0); assert(list->scroll == 0);
     list->view = DU_ICONS; assert(du_list_page(list) == 2 * 3);   /* 260 px: 3 columns, 2 rows of 68 px */
     assert(du_list_hit(list, 10 + 22 + 10, 62 + 4 + 10) == 0 && du_list_hit(list, 10 + 76 + 30, 62 + 10) == 1);
@@ -233,6 +355,12 @@ int main(int argc, char **argv)
     key(DU_KEY_END); hold(DU_KEY_LCTRL, 1); key(0x2f); hold(DU_KEY_LCTRL, 0); assert(!strcmp(edit->text, ".aBCi"));
     du_set_text(edit, "caf\xc3\xa9"); key(DU_KEY_BACKSPACE); assert(!strcmp(edit->text, "caf"));
     input(CIUKI_INPUT_TEXT, 'x', 0, 0); assert(!strcmp(edit->text, "caf"));    /* TEXT is ignored */
+    /* fx-bksp: the desktop forwards the kernel's control TEXT again ('\b',
+     * '\t', '\r' after their key); the toolkit edits from the KEY alone,
+     * one character per Backspace. */
+    hold(DU_KEY_BACKSPACE, 1); input(CIUKI_INPUT_TEXT, '\b', 0, 0); hold(DU_KEY_BACKSPACE, 0);
+    assert(!strcmp(edit->text, "ca"));
+    input(CIUKI_INPUT_TEXT, '\t', 0, 0); input(CIUKI_INPUT_TEXT, 0x7f, 0, 0); assert(!strcmp(edit->text, "ca"));
     key(DU_KEY_ENTER); assert(last()->type == DU_EV_COMMIT && last()->id == 2);
     key(DU_KEY_ESC); assert(last()->type == DU_EV_CANCEL);
     click(90 + 4 + 6 * 1 + 2, 40, 1); assert(edit->cursor == 1);
@@ -264,9 +392,10 @@ int main(int argc, char **argv)
     hold(DU_KEY_LSHIFT, 1); key(DU_KEY_TAB); hold(DU_KEY_LSHIFT, 0); assert(du_focused(&u) == 2);
     hold(DU_KEY_LCTRL, 1); input(CIUKI_INPUT_MOTION, 0, 20, 40); input(CIUKI_INPUT_BUTTON, 1, 1, 0);
     assert(u.modifiers == DU_CTRL && u.capture == 0 && button->pressed);
-    du_window_focus(&u, 0); assert(!u.modifiers && u.capture == -1 && !button->pressed && !u.buttons);
+    du_window_focus(&u, 0); assert(u.modifiers == DU_CTRL && u.capture == -1 && !button->pressed && !u.buttons);
     assert(last()->type == DU_EV_FOCUS && last()->index == 0);
     du_window_focus(&u, 1);
+    hold(DU_KEY_LCTRL, 0); assert(!u.modifiers);
     hold(DU_KEY_LSHIFT, 1); input(CIUKI_INPUT_RESYNC, 0, 0, 0); assert(!u.modifiers && !u.keys[DU_KEY_LSHIFT]);
 
     /* Menus: mouse, keyboard, mnemonics, accelerators, disabled items. */
@@ -401,6 +530,8 @@ int main(int argc, char **argv)
     assert(!memcmp(&list->box, &old_list, sizeof(old_list)) && !memcmp(&status->box, &old_status, sizeof(old_status)));
     du_dialog_close(&u); free(large);
     test_wheel();
+    test_list_find();
+    test_tiles();
     free(pixels);
     rt_client_tests();
     puts("PASS deskui: geometry, hit-testing, edit/clipboard/UTF-8, list/tree/scroll/columns, focus/release, menus/accelerators/mnemonics, dialogs, timers, frames");

@@ -9,8 +9,12 @@
 #define reg_enum_keys desktop_master_reg_enum_keys
 #define reg_enum_values desktop_master_reg_enum_values
 #define reg_export desktop_master_reg_export
+#define reg_export_as desktop_master_reg_export_as
+#define reg_file_kind desktop_master_reg_file_kind
+#define reg_import_creg desktop_master_reg_import_creg
 #define reg_fail desktop_master_reg_fail
 #define reg_file_read desktop_master_reg_file_read
+#define reg_file_read_limit desktop_master_reg_file_read_limit
 #define reg_file_write desktop_master_reg_file_write
 #define reg_generation desktop_master_reg_generation
 #define reg_get_binary desktop_master_reg_get_binary
@@ -19,6 +23,7 @@
 #define reg_get_string desktop_master_reg_get_string
 #define reg_get_text desktop_master_reg_get_text
 #define reg_hardware desktop_master_reg_hardware
+#define reg_hold desktop_master_reg_hold
 #define reg_import desktop_master_reg_import
 #define reg_key desktop_master_reg_key
 #define reg_load desktop_master_reg_load
@@ -27,9 +32,11 @@
 #define reg_open_root_at desktop_master_reg_open_root_at
 #define reg_parse desktop_master_reg_parse
 #define reg_path_valid desktop_master_reg_path_valid
+#define reg_profile_settings_path desktop_master_reg_profile_settings_path
 #define reg_put desktop_master_reg_put
 #define reg_read_only desktop_master_reg_read_only
 #define reg_recover desktop_master_reg_recover
+#define reg_release desktop_master_reg_release
 #define reg_root_name desktop_master_reg_root_name
 #define reg_serialise desktop_master_reg_serialise
 #define reg_set_binary desktop_master_reg_set_binary

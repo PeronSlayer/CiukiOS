@@ -716,15 +716,26 @@ static int geometry(struct vol *v)
     return 0;
 }
 
-static int fsinfo_unknown(struct vol *v)
+/* fx-sshdisk Part B: Windows 98 ScanDisk (and CHKDSK /F) recompute the
+ * FAT32 free count. After the final census the FSInfo free count is the
+ * exact number of free clusters (fatgen103 FSI_Free_Count); the next-free
+ * hint becomes "unknown" (0xFFFFFFFF) when the FAT changed. Formerly the
+ * repair wrote 0xFFFFFFFF for both, and a full remount kept the count
+ * unknown (trial boot 42: 0 bytes free, every update refused -28). */
+static int fsinfo_update(struct vol *v)
 {
-    if (v->type != 32 || !v->fix || !v->changed) return 0;
+    if (v->type != 32 || !v->fix) return 0;
     int e = rd(v, 0, 1, v->buf); if (e) return e;
     uint32_t sector = fs_rd16(v->buf + 48);
     if (!sector || sector >= v->reserved) return 0;
     if ((e = rd(v, sector, 1, v->buf))) return e;
     if (fs_rd32(v->buf) != 0x41615252u || fs_rd32(v->buf + 484) != 0x61417272u) return 0;
-    fs_wr32(v->buf + 488, 0xffffffffu); fs_wr32(v->buf + 492, 0xffffffffu);
+    uint32_t free = v->r->free_clusters, next = fs_rd32(v->buf + 492);
+    bool next_stale = v->changed && next != 0xffffffffu;
+    if (fs_rd32(v->buf + 488) == free && !next_stale) return 0;
+    fs_wr32(v->buf + 488, free);
+    if (next_stale) fs_wr32(v->buf + 492, 0xffffffffu);
+    v->changed = true;
     return wr(v, sector, 1, v->buf);
 }
 
@@ -754,9 +765,9 @@ int scandisk_run(struct blkdev *dev, struct ciuki_scandisk *r)
     if (!e && v->thorough) e = surface(v);
     if (!e) e = win_flush(v);
     if (!e && v->fix) e = mirror(v, true);
-    if (!e) e = fsinfo_unknown(v);
-    if (!e && v->fix && v->changed && dev->flush && dev->write_cache_state != BLKDEV_CACHE_DISABLED) e = dev->flush(dev);
     if (!e) { v->win_valid = false; e = census(v, false); }
+    if (!e) e = fsinfo_update(v);
+    if (!e && v->fix && v->changed && dev->flush && dev->write_cache_state != BLKDEV_CACHE_DISABLED) e = dev->flush(dev);
     if (!e && v->error) e = v->error;
     uint32_t errors = r->lost_chains + r->crosslinked_files + r->invalid_chains + r->size_mismatches +
         r->invalid_entries + r->fat_mismatches + r->bad_marked + r->relocated + r->unreadable_system;

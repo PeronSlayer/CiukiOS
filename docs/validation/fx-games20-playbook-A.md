@@ -612,7 +612,7 @@
   - Screen displays `Extracting files from archives`. Unpacks `DESCENT1.SOW` and `DESCENT2.SOW`. Automatic.
   - Confidence: `strings` (`INSTALL.EXE`).
 - **Step 5 — Linear Executable Binding:**
-  - `INSTALL.EXE` invokes `4GWBIND.EXE` to bind `SETUP.UBN` into `SETUP.EXE` and `DESCENT.UBN` into `DESCENT.EXE`.
+  - `INSTALL.EXE` invokes `4GWBIND.EXE` to bind `SETUP.UBN` into `SETUP.EXE` and `DESCENT.UBN` into `DCNTSHR.EXE` (shareware 1.4: the installer strings name `dcntshr.exe`, and the archive's `DESCENT.BAT` runs `dcntshr.exe %1 … %9`; observed on image a41f1240, run `a3acc74c`).
   - Confidence: `strings` (`INSTALL.EXE`).
 - **Step 6 — Setup Launch:**
   - Prompt: `Installation successful. Press any key to enter setup utility.`
@@ -652,7 +652,7 @@
 - **Confidence:** `documented` ([REFCARD.TXT](../../build/dos-games-reference/descent/payload/REFCARD.TXT) and [games20.json](../../tests/dos-titles/games20.json#L123-L126)).
 
 ### 9.6 Network / IPX Setup
-- **Executable:** Built into `DESCENT.EXE` (uses DOS IPX interrupts `INT 2Fh AX=7A00h` / `INT 7Ah`).
+- **Executable:** Built into `DCNTSHR.EXE`, started by `DESCENT.BAT` (uses DOS IPX interrupts `INT 2Fh AX=7A00h` / `INT 7Ah`).
 - **In-Game Menu Route:**
   - Main Menu -> `Multiplayer Game` -> `IPX`:
     - `Start a Netgame` (Host): Select mission, starting level, game mode (Anarchy, Team Anarchy, Robo-Anarchy, Cooperative), press Enter to wait for players.
@@ -756,5 +756,5 @@
 | `duke3d` | `C:\MEDIA\DUKE3D` | `C:\GAME\DUKE3D` | `INSTALL.EXE` | `SETUP.EXE` (`SETMAIN`) | SB16 (220/5/1/5) | SB / AdLib OPL | `DUKE3D.CFG` | `COMMIT.EXE` |
 | `heretic` | `C:\MEDIA\HERETIC` | `C:\GAME\HERETIC` | `INSTALL.BAT` | `SETUP.EXE` | SB16 (220/5/1) | SB / AdLib OPL | `HERETIC.CFG` | `IPXSETUP.EXE` |
 | `hexen` | `C:\MEDIA\HEXEN` | `C:\GAME\HEXEN` | None (`direct-zip`) | `SETUP.EXE` | SB16 (220/5/1) | SB / AdLib OPL | `HEXEN.CFG` | `IPXSETUP.EXE` |
-| `descent` | `C:\MEDIA\DESCENT` | `C:\GAME\DESCENT` | `INSTALL.EXE` | `SETUP.EXE` (`SETUP.UBN`) | SB16 (220/5/1) | SB FM (OPL2) | `DESCENT.CFG` | In-engine (`DESCENT.EXE`) |
+| `descent` | `C:\MEDIA\DESCENT` | `C:\GAME\DESCENT` | `INSTALL.EXE` | `SETUP.EXE` (`SETUP.UBN`) | SB16 (220/5/1) | SB FM (OPL2) | `DESCENT.CFG` | In-engine (`DCNTSHR.EXE`) |
 | `descent2` | `C:\MEDIA\DESCENT2` | `C:\GAME\DESCENT2` | `INSTALL.EXE` | `SETUP.EXE` (`SETUP.UBN`) | SB16 (220/5/1) | General MIDI (330h) | `DESCENT.CFG` | In-engine (`D2DEMO.EXE`) |

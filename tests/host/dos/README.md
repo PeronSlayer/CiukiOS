@@ -9,6 +9,30 @@ conformance from assembly checks. The contract is
 
 ## Host checks available now
 
+The independent DOS/4GW LE DPMI lock probe exercises relocated code/data,
+selector bases, untouched 0501h memory, conventional memory and 260 nested
+locks. It uses the production VM and keeps ASan/UBSan leak checking enabled:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/dpmilock.py
+```
+
+If the current unified fork cannot build in the sandbox, `--reference`
+selects the pinned FreeDOS 1.3 reference guest with the same production VM
+and DPMI code. That fallback does not qualify the unified DOS kernel.
+
+The fx-biomquit EMS probe (`emsquit/emsquit.asm`, group `emsquit` of
+`scripts/test/host_kernel_tests.sh --dosvm`) reads the EMS page frame after
+its handle is released with REP MOVSW, as Bio Menace's quit does, touches a
+window unmapped with logical page FFFFh, and checks the EMS handle and A20
+state a program leaves at INT 21h 4Ch for the next one. It runs on the
+FreeDOS 1.3 reference base with the ordinary `dosvm_guest` binary;
+`--expect-failure` is the pre-fix negative control (vector 14, CR2 E3780h):
+
+```sh
+nice -n 19 python3 -B tests/host/dos/emsquit.py build/host/dosvm_guest
+```
+
 The production C file bridge, native FAT and VFS have a focused ASan/UBSan
 harness (fake guest memory, time and media; no guest boot required):
 
@@ -19,6 +43,107 @@ nice -n 19 bash tests/host/dos/run_file_api.sh
 It is also run by `scripts/test/host_kernel_tests.sh`. The printed H49 labels
 describe the cases actually exercised; the f3-49 report distinguishes these
 from the full acceptance matrix and personality/controller integration.
+
+H57 always runs an independently written De-ICE drive/path sequence. To
+also execute the original DOOM, Heretic and Quake installers from available
+SHA-pinned archives (no implicit downloads), run:
+
+```sh
+nice -n 19 bash tests/host/dos/run_unified_file.sh --deice
+```
+
+When Watcom cannot execute in the sandbox, add `--fork-artifacts=/path/to/fork-a`
+to run the full H57 suite against matching existing `fork-a`, sibling `fork-b`
+and `pristine` builds. The runner checks the pinned source/manifest and binary
+hashes and both determinism records, never modifies the supplied directories,
+and compiles the current host code. All guest checks and leak settings remain
+the same. This replays existing DOS build evidence; it does not rebuild DOS.
+
+H57 also always runs `h57/lfn.asm`, an archive-independent DOS Box LFN
+regression over the live native FAT: mixed-case creation, ordinary DOS
+I/O/dup/close, colliding aliases, both search time formats, explicit FindClose,
+truename, rename/delete, SUBST shared with the short-name dispatcher, read-only
+D:, volume information, alias basis and FILETIME conversion. A supplemental
+run against a source/binary-hash-matching existing fork is available with
+`nice -n 19 python3 -B tests/host/dos/unified_file.py --lfn-fork-build DIR`.
+It keeps leak detection enabled and never publishes fork qualification.
+
+The optional replay checks both default and edited destinations, hashes the
+copied payload, and reproduces the missing-parent error when text is appended
+to the prefilled path. Its logs contain every INT 21h/2Fh entry and return,
+path arguments, keyboard input, and the raw bytes of the input line. Fixture
+BIOS keyboard, cursor, retrace and timer responses are enabled by `--keys`;
+they are deterministic input support, not hardware timing evidence.
+
+If the sandbox cannot execute Open Watcom, the supplemental command
+`nice -n 19 python3 -B tests/host/dos/deice.py --fork-build /path/to/fork-a`
+checks a pre-existing fork's full source/manifest and binary hashes, compiles
+the current native adapter, and runs the independent and original cases.
+It does not publish `fork-qualified.json` or replace full H57 qualification.
+Leak detection remains enabled. See [fx-deice](../../../docs/validation/fx-deice.md).
+
+H57 also runs `h57/pakread.asm`: the Quake open/length/header/directory
+sequence with byte verification across 16 MiB, 32 MiB and the 54 MiB file
+end, alone and after three child sessions that evict the resident VM cache.
+It uses the production provider over fragmented outer FAT32. Two additional
+cases expire the clock only after a native header/directory chunk completes;
+the reported count must still match the bytes copied to the guest. Two
+physical-placement cases put the exact 18,276,119-byte
+pak after a 34 MiB file, with its directory near the base's physical end.
+
+H57 also runs `h57/quakeopen.asm` through the production DOS Box VM. Its
+independent pak fixture has the shareware directory offset/length. It covers
+EXEC PSPs, inherited console handles, client/host stacks, five path spellings,
+0300h/0301h/0302h, default IOCTL reflection, INT 2Fh JFT queries and the
+DJGPP file-call family. The eight regular-file IOCTL results must match V86.
+For supplemental replay of a source/hash-matching existing fork, use:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a --negative-control
+nice -n 19 python3 -B tests/host/dos/quakeopen.py --fork-build /path/to/fork-a
+```
+
+The negative control links the DFV2 adapter from directive base `04dbc9433`.
+It must reproduce 4400h error 1Fh followed by 3D00h error 1, while the client
+stack and each isolated path spelling work. Both commands keep leak
+detection enabled and remove their fixture disk. They do not publish fork
+qualification. See [fx-quakeopen](../../../docs/validation/fx-quakeopen.md).
+
+For a hash-checked supplemental replay with an existing matching fork, run:
+
+```sh
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a
+nice -n 19 python3 -B tests/host/dos/pakread.py --fork-build /path/to/fork-a --dpmi
+```
+
+The second command exercises the production VM's DPMI 0300h translation
+with its existing host-file base transport. Neither command publishes a
+qualification record. See [fx-quakepak](../../../docs/validation/fx-quakepak.md).
+
+H57 also always runs an independent Descent II file-buffer sequence: a
+1,267-byte short read at DS:FC98 with CX=1000h, EOF and end-relative seek,
+then 9,000-byte reads/writes across the segment and native chunk boundaries.
+It also checks the exact 0x10FFEF upper bound, one-byte overflow, A20 HMA/low
+aliases, and first/second native read/write failures. Fault port EBh values
+40h/41h inject EACCES on native read 1/2; 42h/43h inject ENOSPC on write 1/2.
+Earlier chunks use real VFS/FAT. A20 port 92h changes the host fixture's
+memory alias, with production mapping coverage in `dosvm_test.c`.
+See [fx-d2adv2](../../../docs/validation/fx-d2adv2.md).
+The optional original Descent II installer runs from the pinned local archive:
+
+```sh
+nice -n 19 bash tests/host/dos/run_unified_file.sh --deice --descent2
+```
+
+It installs into `C:\GAME\DESCENT2`, stops at the success prompt before
+launching SETUP, verifies the copied control file and both bound executables,
+and logs every INT 21h/2Fh entry/return and returned read bytes. The input
+stop is explicit in the trace; it does not simulate completion of SETUP.
+Linked worktrees may read the same pinned archive from the primary checkout’s
+ignored cache. The supplemental command
+`nice -n 19 python3 -B tests/host/dos/descent2.py --fork-build /path/to/fork-a`
+checks the cached fork’s hashes and runs both sequences with the current IFS;
+it never publishes qualification. See [fx-d2adv](../../../docs/validation/fx-d2adv.md).
 
 DOS Box memory (what a real-mode program started at the DOS Box prompt sees:
 XMS through INT 2Fh, the MCB chain with the UMBs DOS=UMB links and SHARE
@@ -42,7 +167,13 @@ DPMI services, IRQ0, virtual IF, INT 21h date/time and file I/O through the
 extender) and the pinned Warcraft II demo under DOS/4GW Professional 1.97,
 with and without the `EMMXXXX0` device: its VESA start on the VM's VBE BIOS
 (INT 10h trace) and, with the device, Esc past its movies to the 640x480x256
-title screen in the window:
+title screen in the window. The `war2-intro` case (fx-war2intro) plays the
+demo's two Smacker movies on the T23 full-screen cost model with
+`GUEST_SIM_CLOCK=1` (the monitor's TSC is simulated time, so the 8254 runs at
+the programmed rate of simulated time) and checks the player's authored
+12 fps, no dropped frame, the logo reaching the screen and the intro (a
+slide show by design) changing the screen only at its authored image frames
+([fx-war2intro](../../../docs/validation/fx-war2intro.md)):
 
 ```sh
 nice -n 19 bash tests/host/dos/run_dos_extenders.sh
@@ -53,6 +184,28 @@ It needs Open Watcom under `/opt/watcom` and writes its logs under
 a machine without a coprocessor. Decisions and sources:
 [selector 40h and nested saved flags images](../../../docs/design/dos-dpmi-contract.md#selector-40h-and-nested-saved-flags-images-2026-10-25),
 [VBE modes in the DOS window](../../../docs/design/dos-dpmi-contract.md#vbe-modes-in-the-dos-window-2026-10-25).
+
+Batches that wait for a key (BPAUSE, fx-batchpause) run on the same guest in a
+focused DOS Box window, each as one armed launch: PAUSE before and between
+programs, a CHOICE stand-in with `IF ERRORLEVEL`, a CALLed batch, a batch
+whose last program waits for a key, a batch without any program and an
+unknown name. The runner's `batch:` command answers every wait with one key
+and prints what the DOS Box would read from STATUS there (`H61 BWAIT`); the
+close condition of a "close on exit" window (`H61 GATE`) must hold once, at
+the prompt the CiukiDOS shell fork announces. The control boots the same image
+with the pinned FreeCOM release binary, which announces nothing: the
+condition then holds at the first PAUSE after a program, as before
+([fx-batchpause](../../../docs/validation/fx-batchpause.md)):
+
+```sh
+nice -n 19 bash tests/host/dos/run_batchpause.sh
+```
+
+It uses the H57 qualification (the fork kernel and the shell fork, FreeCOM
+0.85a with patch 0003 built by `scripts/unified_shell.py`), else one local
+build of both, and writes its logs under `build/host/dos/batchpause/`.
+`test_unified_shell.py` checks the shell fork's pins, the patch and its
+announcement calls without building.
 
 Run one command at a time:
 
@@ -331,6 +484,83 @@ explicit isolated-fixture policy). f3-57 supplies the live VFS backend
 and decisions: `docs/validation/f3-56-unified-binding.md`.
 
 ## Unified CiukiDOS local IFS (f3-57)
+
+The suite also runs `h57/growing.asm` through the real FreeDOS-fork
+1109h/DFV2 path over the persistent journal provider and the production
+per-VM PIT/supervisor scheduling functions. A delayed supervisor dispatch
+after a new write postpones the idle deadline reproduces the fx-dosperf
+amendment 3 lost wakeup. Tests keep a 12 MiB file open for 512-byte, 2 KiB
+and 32 KiB writes, then replay normal closes and mid-file power cuts with
+a complete FAT chain census and data verification. The cache uses the
+512 MiB profile's production initial sizing; ATA flushes cost 8 ms.
+
+The performance fixture includes the production 64 KiB VM read-cache refill
+and journal merge over a fragmented outer FAT32 file. `H57 WRITE` records
+logical metadata/provider/index/chain work and host thread CPU at each file
+offset; `H57 COMMIT` records batch work, transport model time and host CPU.
+Assertions compare 64 KiB and 10 MiB write costs and bound requests/commits
+to two model seconds. Notification-suppressed cases now qualify writer-assisted
+draining. Hard-cap cases bypass watermark admission until the provider really
+rejects a sector at 3520 pending records, assert that native ownership is
+released before waiting, and finish/replay 6 MiB without supervisor service.
+
+For a focused rerun after a successful fork build, use
+`nice -n 19 bash tests/host/dos/run_unified_file.sh --dosperf-only`.
+`--fork-artifacts=/absolute/path/to/fork-a` accepts existing artifacts only
+after checking every current pinned source hash and both binary hashes;
+this mode does not write a fork qualification record or claim a fresh build.
+`--reproduce` selects the two 4 MiB/2 KiB–32 KiB cases used before the fix.
+
+Amendment 9's focused production regressions run with
+`nice -n 19 bash tests/host/dos/run_persistent_saves.sh --admission` and are
+also part of the default saves suite. They fill the real outer FAT without
+freeing space before orderly volume/disk close, exercise retained close
+ownership after timeout, shrink 12 MiB to 6 MiB across repeated drains with
+an exact cluster census, and place capacity failures after sectors 0 through
+8 of a 4 KiB IFS slice. The latter checks one journal data record for each
+offset-distinct sector and exact replay data. Leak detection stays enabled.
+Leak detection stays at the runner's default in every mode.
+
+Amendment 12 adds exact-quota and real-outer-exhaustion cases to that same
+admission group. It rejects a shrink before publication, interrupts every
+shrink publication/barrier phase and interrupts the first, middle and last
+mirror reclamation of a 64-cluster deletion. Close runs immediately without
+freeing outer space; sealed read-only replay and independent `fsck.fat -n`
+check data, size, complete reclamation, exactly-once free counts and zero
+remaining journal credit. Read-only replay avoids requesting new dirty-flag
+records on the deliberately exhausted outer filesystem.
+
+For COPY replay diagnosis, `CIUKI_COPY_SEED=<nonzero integer>` enables seeded
+host sleeps at writer entry, capacity rejection, commit entry/exit and replay
+teardown. It does not advance the modeled clock or change any I/O result.
+A replay byte failure prints `H57 COPY mismatch` with the first file offset,
+expected/actual byte, logical LBA, indexed journal header offset, batch ordinal
+and the journal's byte before retaining the original assertion.
+fx-copyrace2: each replayed run first prints the journal it committed and
+what the replay found:
+- `H57 JOURNAL committed= ... changed_bytes= changed_bits= sha256=` compares
+  the bytes read through the provider before the abandon with the outer
+  disk's bytes before the replay. The run is deterministic, so the hash is
+  the same on every run of one tree.
+- `H57 REPLAY validated= committed=` reports how much of the journal the
+  replay validated.
+
+These lines tell the three failure classes apart:
+- **Changed committed bytes.** The run aborts with `H57 JOURNAL changed`,
+  naming the first offset. A single changed bit is a memory fault outside
+  the program.
+- **Unchanged journal that validates short.** fx-copyrace3: the harness
+  writes the committed bytes back and replays them again from a fresh
+  provider, printing `H57 REPLAY retry first= second= class=`.
+  - `class=transient`: the same bytes replay whole the second time, so the
+    first replay read something other than the journal.
+  - `class=deterministic`: a journal-format or replay defect.
+- **Full replay, wrong file data.** An inner FAT/IFS defect.
+
+`run_persistent_saves.sh --snapshot` also forces cached foreground reads and
+overwrites at every stopped writeback write/barrier, and forces a shared-cap
+rejection with a repair-reserve overwrite, cache refill, retirement and retry.
+Those interleavings use condition-variable handoffs, independently of sleeps.
 
 ```sh
 nice -n 19 bash tests/host/dos/run_unified_file.sh

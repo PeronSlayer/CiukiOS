@@ -37,11 +37,11 @@ static void free_device(struct mci_device *d) {
   wa_free(d);
 }
 static uint64_t next_generation;
-/* Waiters own their result on the calling thread's stack. Completion
- * survives auto-close and an immediate reuse of the numerical device ID. */
+/* Wait results outlive a stopped caller's stack. Completion survives
+ * auto-close and immediate reuse of the numerical device ID. */
 struct wait_result {
   struct wait_result *next;
-  uint32_t id, serial, error;
+  uint32_t id, serial, error, tid;
   uint64_t generation;
 };
 static struct wait_result *waiters;
@@ -77,6 +77,23 @@ void mci_lock(void) {
   EnterCriticalSection(&mci_guard);
 }
 void mci_unlock(void) { LeaveCriticalSection(&mci_guard); }
+/* kernel32 calls this outside the loader lock, after a foreign victim has
+ * stopped, or on the exiting thread before its DLL detach notifications. */
+void W32API CiukiMciThreadCleanup(DWORD tid) {
+  if (__atomic_load_n(&mci_initialized, __ATOMIC_ACQUIRE) != 2) return;
+  /* A victim stopped inside the guard abandoned it (TerminateThread remarks:
+   * its critical section is not released). Nothing can traverse the list
+   * again, so do not block the terminating thread on it. */
+  if (__atomic_load_n(&mci_guard.OwningThread, __ATOMIC_ACQUIRE) == tid) return;
+  mci_lock();
+  struct wait_result **at = &waiters;
+  while (*at) {
+    struct wait_result *w = *at;
+    if (w->tid == tid) { *at = w->next; wa_free(w); }
+    else at = &w->next;
+  }
+  mci_unlock();
+}
 
 int mci_strieq(const char *a, const char *b) {
   for (;; a++, b++) {
@@ -166,6 +183,7 @@ static const struct mci_type types[] = {
     {"sequencer", 0, MCI_DEVTYPE_SEQUENCER, mci_seq_driver},
     {"avivideo", "mciavi32.dll", MCI_DEVTYPE_DIGITAL_VIDEO, 0},
     {"cdaudio", 0, MCI_DEVTYPE_CD_AUDIO, mci_cd_driver},
+    {"mpegvideo", "mciavi32.dll", MCI_DEVTYPE_DIGITAL_VIDEO, 0},
 };
 #define MCI_TYPES (sizeof(types) / sizeof(types[0]))
 static const struct {
@@ -174,7 +192,7 @@ static const struct {
                   {"mid", "sequencer"},
                   {"rmi", "sequencer"},
                   {"midi", "sequencer"},
-                  {"avi", "avivideo"}};
+                  {"avi", "avivideo"}, {"mpg", "mpegvideo"}, {"mpeg", "mpegvideo"}, {"m1v", "mpegvideo"}, {"mov", "mpegvideo"}, {"qt", "mpegvideo"}, {"mpa", "mpegvideo"}, {"mp1", "mpegvideo"}, {"mp2", "mpegvideo"}, {"mp3", "mpegvideo"}};
 uint32_t mci_installed_count(void) { return MCI_TYPES; }
 const char *mci_installed_name(uint32_t index) {
   return index && index <= MCI_TYPES ? types[index - 1].name : 0;
@@ -294,6 +312,10 @@ void mci_service_pass(void) {
 static DWORD W32API worker_main(void *p) {
   (void)p;
   while (!worker_quit) {
+#ifndef W32_HOST_MODEL
+    extern void wa_media_wait(void);
+    wa_media_wait();
+#endif
     mci_service_pass();
     Sleep(5);
   }
@@ -659,8 +681,11 @@ uint32_t mci_execute(uint32_t id, uint32_t msg, uint32_t flags, void *parms,
        * interrupting the command (Platform SDK "The Wait Flag"). */
       uint32_t waiting = d->busy_serial;
       uint64_t generation = d->generation;
-      struct wait_result result = {waiters, id, waiting, 0, generation};
-      waiters = &result;
+      struct wait_result *result = wa_alloc(sizeof(*result));
+      if (!result) { mci_unlock(); return MCIERR_OUT_OF_MEMORY; }
+      *result = (struct wait_result){.next = waiters, .id = id, .serial = waiting,
+                                    .generation = generation, .tid = GetCurrentThreadId()};
+      waiters = result;
       while ((d = find_id(id)) && d->generation == generation &&
              d->busy && d->busy_serial == waiting) {
         int32_t break_key = d->break_key;
@@ -678,10 +703,11 @@ uint32_t mci_execute(uint32_t id, uint32_t msg, uint32_t flags, void *parms,
         if (broken)
           break;
       }
-      error = result.error;
+      error = result->error;
       struct wait_result **link = &waiters;
-      while (*link != &result) link = &(*link)->next;
-      *link = result.next;
+      while (*link && *link != result) link = &(*link)->next;
+      if (*link) *link = result->next;
+      wa_free(result);
     }
   }
   mci_unlock();
@@ -868,6 +894,58 @@ uintptr_t W32API mciGetYieldProc(uint32_t id, uint32_t *data) {
     *data = d->yield_data;
   mci_unlock();
   return proc;
+}
+
+/* fx-gap61 w32r4: the MCI driver services of Windows 98 WINMM (Wine 10.0
+ * dlls/winmm/mci.c). mciGetDriverData/mciSetDriverData keep one value per
+ * open device (Wine dwPrivate); mciDriverNotify posts MM_MCINOTIFY;
+ * mciDriverYield runs the device's yield procedure, or lets sent messages
+ * through (PeekMessage PM_REMOVE | PM_QS_SENDMESSAGE) and answers 0. */
+uintptr_t W32API mciGetDriverData(uint32_t id) {
+  mci_lock();
+  struct mci_device *d = find_id(id);
+  uintptr_t data = d ? d->driver_data : 0;
+  mci_unlock();
+  return data;
+}
+BOOL W32API mciSetDriverData(uint32_t id, uintptr_t data) {
+  mci_lock();
+  struct mci_device *d = find_id(id);
+  if (d)
+    d->driver_data = data;
+  mci_unlock();
+  return d != 0;
+}
+BOOL W32API mciDriverNotify(uintptr_t window, uint32_t id, uint32_t status) {
+#ifdef W32_HOST_MODEL
+  mci_host_post(window, status, id);
+  return 1;
+#else
+  typedef BOOL(W32API * post_fn)(uintptr_t, uint32_t, uintptr_t, intptr_t);
+  HANDLE user = GetModuleHandleA("user32.dll");
+  post_fn post_message = user ? (post_fn)GetProcAddress(user, "PostMessageA") : 0;
+  return post_message ? post_message(window, MM_MCINOTIFY, status, (intptr_t)id) : 0;
+#endif
+}
+uint32_t W32API mciDriverYield(uint32_t id) {
+  mci_lock();
+  struct mci_device *d = find_id(id);
+  uintptr_t yield = d ? d->yield : 0;
+  uint32_t data = d ? d->yield_data : 0;
+  mci_unlock();
+  if (yield) {
+    typedef uint32_t(W32API * yield_fn)(uint32_t, uint32_t);
+    return ((yield_fn)yield)(id, data);
+  }
+#ifndef W32_HOST_MODEL
+  typedef BOOL(W32API * peek_fn)(void *, uintptr_t, uint32_t, uint32_t, uint32_t);
+  HANDLE user = GetModuleHandleA("user32.dll");
+  peek_fn peek = user ? (peek_fn)GetProcAddress(user, "PeekMessageA") : 0;
+  uint32_t msg[7];
+  if (peek)
+    peek(msg, 0, 0, 0, 0x00400001u); /* PM_REMOVE | PM_QS_SENDMESSAGE */
+#endif
+  return 0;
 }
 
 /* Error texts: original CiukiOS wording, codes from mmsystem.h. */

@@ -85,7 +85,7 @@ static void test_launch_async(void)
         desk_input(&d,&motion);
         d.now_ns+=16000000ull; desk_heartbeat(&d,d.now_ns);
         assert(!launch_service(&d));
-        assert(!desk_redraw(&d));
+        fake_presents=0; assert(!desk_redraw(&d)); /* the fake records 64 rectangles */
         assert(d.cursor_shape==DESK_CURSOR_ARROW_BUSY);
     }
     assert(d.mouse_x==x+60 && d.presents>=presents+20 && d.inputs>=inputs+20);

@@ -77,6 +77,16 @@ int main(int argc, char **argv)
     struct ciuki_message msg; struct desk_packet packet;
     desk_message(&msg,DESK_SETTINGS,24); msg.data[0]=DESK_SHELL_VERSION; desk_put32(msg.data+8,DESK_SETTINGS_SOUND_TEST); desk_put32(msg.data+12,SOUND_ERROR);
     assert(desk_parse(&msg,1,NULL,&packet)); desk_put32(msg.data+12,SOUND_EVENTS); assert(!desk_parse(&msg,1,NULL,&packet));
+    struct ciuki_touchpad_settings touchpad={.version=1,.size=sizeof(touchpad)};
+    desk_message(&msg,DESK_TOUCHPAD_QUERY,32); msg.data[0]=DESK_SHELL_VERSION;
+    desk_put32(msg.data+4,1); memcpy(msg.data+8,&touchpad,sizeof(touchpad));
+    assert(desk_parse(&msg,1,NULL,&packet) && packet.serial==1);
+    assert(!desk_parse(&msg,0,NULL,&packet));
+    desk_put32(msg.data+24,1); assert(!desk_parse(&msg,1,NULL,&packet));
+    desk_message(&msg,DESK_TOUCHPAD_RESULT,36); msg.data[0]=DESK_SHELL_VERSION;
+    touchpad.supported=1; desk_put32(msg.data+4,1); memcpy(msg.data+8,&touchpad,sizeof(touchpad));
+    assert(desk_parse(&msg,0,NULL,&packet) && packet.touchpad.supported);
+    desk_put32(msg.data+32,1); assert(!desk_parse(&msg,0,NULL,&packet));
     desk_message(&msg,DESK_SOUND,8); msg.data[0]=DESK_SHELL_VERSION; desk_put32(msg.data+4,SOUND_QUESTION); assert(desk_parse(&msg,1,NULL,&packet));
     desk_put32(msg.data+4,SOUND_AUTOPLAY); assert(desk_parse(&msg,1,NULL,&packet));
     desk_put32(msg.data+4,SOUND_STARTUP); assert(!desk_parse(&msg,1,NULL,&packet));

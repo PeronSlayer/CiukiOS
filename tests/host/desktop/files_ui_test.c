@@ -1,3 +1,4 @@
+#include "tabnav_walk.h"
 /* SPDX-License-Identifier: MIT
  * Files controller and libdeskui rendering against the fake image tree.
  * Replays the files-qemu-t23 script in client coordinates, checks the
@@ -12,6 +13,7 @@
 #include <errno.h>
 #include <string.h>
 #include <pthread.h>
+#include "program_icon_fixture.h"
 
 static void raw_files_event(struct du_ui *u,const struct du_event *e,void *arg)
 { files_event(u,e,arg); }
@@ -34,6 +36,7 @@ static void dump(const char *name)
     if (memcmp(partial,pixels,WIDTH*HEIGHT*4)) { fprintf(stderr,"Partial frame differs: %s\n",name); }
     assert(!memcmp(partial,pixels,WIDTH*HEIGHT*4)); free(partial);
     assert(pixels[WIDTH * HEIGHT] == 0xdeadbeefu);
+    tabnav_walk(&ui,name);
     if (!out_dir) return;
     char path[1024]; snprintf(path, sizeof(path), "%s/files-%s.xrgb", out_dir, name);
     FILE *f = fopen(path, "wb"); assert(f);
@@ -82,7 +85,8 @@ static int on_spawn(struct files_app *a, const char *program, char *const argv[]
 {
     (void)a; spawned++; snprintf(launched,sizeof(launched),"%s",program);
     snprintf(launch_path,sizeof(launch_path),"%s",argv[1]?argv[1]:"");
-    return !strcmp(program,"/Programs/hello") || !strcmp(program,"/Programs/paint") || !strcmp(program,"/Programs/viewer") || !strcmp(program,"/Programs/music") ? 77 : -2;
+    return !strcmp(program,"/Programs/hello") || !strcmp(program,"/Programs/paint") || !strcmp(program,"/Programs/viewer") ||
+           !strcmp(program,"/Programs/music") || !strcmp(program,"/Programs/control") || !strcmp(program,"/Programs/mplayer") ? 77 : -2;
 }
 static int portrait(uint32_t *p)
 {
@@ -146,9 +150,9 @@ static void removable_ui_tests(void)
     struct du_event e={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200};files_event(&ui,&e,&app);
     int action=0;for(unsigned i=0;i<app.popup_count;i++)if(app.popup[i].label && strstr(app.popup[i].label,"Safely"))action=app.popup[i].id;
     assert(action);du_popup(&ui,NULL,0,0,0,0);
-    removal_error=-EBUSY;activate(action);assert(removal_calls==1 && ui.dialog.kind && media_state.removable_mask);
+    removal_error=-EBUSY;activate(action);files_test_wait(&app);assert(removal_calls==1 && ui.dialog.kind && media_state.removable_mask);
     assert(strstr(ui.dialog.text,"ciuknote (42)") && strstr(ui.dialog.text,"terminal (43)"));
-    key(DU_KEY_ENTER);removal_error=0;activate(action);
+    key(DU_KEY_ENTER);removal_error=0;activate(action);files_test_wait(&app);
     assert(removal_calls==2 && !app.model.path[0] && list_find("E:")<0 && strstr(app.note,"safe to unplug"));
     files_destroy(&app);fake_assert_clean();
     fake_image_tree(); memset(&app,0,sizeof(app));du_init(&ui,pixels,WIDTH,HEIGHT);
@@ -170,17 +174,131 @@ static void removable_ui_tests(void)
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200};files_event(&ui,&context,&app);
     int eject=0;for(unsigned i=0;i<app.popup_count;i++)if(app.popup[i].label && strstr(app.popup[i].label,"Eject"))eject=app.popup[i].id;
     assert(eject==action);du_popup(&ui,NULL,0,0,0,0);
-    removal_error=0;activate(action);row=list_find("D:");
+    removal_error=0;activate(action);files_test_wait(&app);row=list_find("D:");
     assert(row>=0 && !strcmp(app.rows[row].text[0],"Compact Disc (D:)") && strstr(app.note,"disc has been ejected"));
     files_destroy(&app);fake_assert_clean();
     puts("PASS Files removable Computer view: E: Tango icon/type, context action, busy error, generation, safe detach and refresh");
     puts("PASS Files optical Computer view: runtime insertion/removal, D: CD-ROM icon/type, expired folder returns to Computer, reinsertion and eject text");
+}
+/* fx-ejectui: Eject/Safely Remove runs on its own thread. The gate holds
+ * the device call the way the T23's tray held it for 2.3 s (upd12p): the
+ * kernel has already detached the volume (the media state says so), the
+ * window still answers input and makes no media poll of its own (a listing
+ * of the drive would make the kernel's in-use check refuse the removal),
+ * and the result is applied as soon as the call returns. */
+static pthread_mutex_t gate_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t gate_changed=PTHREAD_COND_INITIALIZER;
+static int gate_entered, gate_open, gate_calls;
+static int removal_thread_error;
+int __real_pthread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
+int __wrap_pthread_create(pthread_t *thread,const pthread_attr_t *attr,void *(*run)(void *),void *arg)
+{
+    if (removal_thread_error) { int error=removal_thread_error; removal_thread_error=0; return error; }
+    return __real_pthread_create(thread,attr,run,arg);
+}
+static pthread_t gate_ui_thread;   /* the window's thread must never make the device call */
+static int gated_remove(unsigned d,uint32_t gen)
+{
+    assert((d==3 && gen==88) || (d==4 && gen==77));
+    assert(!pthread_equal(pthread_self(),gate_ui_thread));
+    /* The kernel's detach comes first (optical_eject, usb_storage_eject). */
+    fake_nodes[fake_lookup(d==3 ? "/mnt/d" : "/mnt/e")].live=0;
+    media_state.removable_mask&=~(1u<<d);
+    media_state.type[d]=d==3 ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_SAFE_REMOVED;
+    pthread_mutex_lock(&gate_lock); gate_entered=1; gate_calls++; pthread_cond_broadcast(&gate_changed);
+    while (!gate_open) pthread_cond_wait(&gate_changed,&gate_lock);
+    pthread_mutex_unlock(&gate_lock);
+    return 0;
+}
+static void gate_wait_entered(void)
+{
+    pthread_mutex_lock(&gate_lock);
+    while (!gate_entered) pthread_cond_wait(&gate_changed,&gate_lock);
+    pthread_mutex_unlock(&gate_lock);
+}
+static void gate_release(void)
+{ pthread_mutex_lock(&gate_lock); gate_open=1; pthread_cond_broadcast(&gate_changed); pthread_mutex_unlock(&gate_lock); }
+static void removal_async_case(unsigned d)
+{
+    const char *mount=d==3 ? "/mnt/d" : "/mnt/e", *letter=d==3 ? "D:" : "E:";
+    fake_image_tree(); fake_create(mount,FM_DIR); fake_file(d==3 ? "/mnt/d/SETUP.EXE" : "/mnt/e/NOTES.TXT",64,1);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.media_read=read_media; app.media_remove=gated_remove; app.media_blockers=blockers;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=1u<<d};
+    media_state.generation[d]=d==3 ? 88 : 77; media_state.type[d]=d==3 ? CIUKI_MEDIA_OPTICAL : CIUKI_MEDIA_USB;
+    gate_entered=gate_open=gate_calls=0; gate_ui_thread=pthread_self();
+    assert(!files_test_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    int row=list_find(letter); assert(row>=0); fm_select(&app.model,(unsigned)row,0); files_update(&app);
+    struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200}; files_event(&ui,&context,&app);
+    int action=0; for (unsigned i=0;i<app.popup_count;i++)
+        if (app.popup[i].label && strstr(app.popup[i].label,d==3 ? "Eject" : "Safely")) action=app.popup[i].id;
+    assert(action); du_popup(&ui,NULL,0,0,0,0);
+    /* An open view of the drive (Eject from its own File menu). */
+    assert(!files_test_navigate(&app,mount) && !strcmp(app.model.path,mount));
+    /* The real event entry (files_wait.h: the wrapper waits at action ends). */
+    struct du_event command_event={.type=DU_EV_ACTIVATE,.id=action};
+    /* fx-cxdesk: exhausted thread slots/memory must never run the device call on the window thread. */
+    removal_thread_error=d==3 ? EAGAIN : ENOMEM;
+    files_event_now(&ui,&command_event,&app);
+    assert(!removal_thread_error && !app.removal && !gate_calls && du_dialog_id(&ui));
+    assert(strstr(ui.dialog.text,"safely removed") && !strcmp(app.model.path,mount));
+    assert(media_state.removable_mask==(1u<<d) && fake_lookup(mount)>=0);
+    du_render(&ui); key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    /* A fresh command can schedule normally once a thread is available. */
+    files_event_now(&ui,&command_event,&app);
+    /* The command returned while the device call is in flight. */
+    gate_wait_entered(); assert(app.removal && gate_calls==1 && !strcmp(app.model.path,mount));
+    /* The window answers: a second Eject is not queued, a media tick lists
+     * nothing (the drive stays unused), keys and paints are served. */
+    files_event_now(&ui,&command_event,&app); struct du_event poll={.type=DU_EV_TICK,.id=2};
+    uint64_t polled=app.media_poll_ns;   /* scan_submit(SCAN_MEDIA) stamps it with ui.now */
+    for (int i=0;i<3;i++) { ui.now+=1000000000ull; files_event_now(&ui,&poll,&app); assert(app.media_poll_ns==polled); }
+    clock_ns+=20000000ull;   /* a key without the action-boundary wait (it would wait for the removal) */
+    struct ciuki_input_event down={.type=CIUKI_INPUT_KEY,.code=DU_KEY_DOWN,.value=1,.monotonic_ns=clock_ns};
+    du_input(&ui,&down); down.value=0; du_input(&ui,&down); files_update(&app); du_render(&ui);
+    assert(app.removal && gate_calls==1);
+    gate_release(); files_test_wait(&app);
+    assert(!app.removal && gate_calls==1 && !app.model.path[0]);
+    row=list_find(letter);
+    if (d==3) assert(row>=0 && !strcmp(app.rows[row].text[0],"Compact Disc (D:)") && strstr(app.note,"disc has been ejected"));
+    else assert(row<0 && strstr(app.note,"safe to unplug"));
+    assert(!(app.media.removable_mask&(1u<<d)));
+    files_destroy(&app); fake_assert_clean();
+}
+static void removal_async_tests(void)
+{
+    removal_async_case(3); removal_async_case(4);
+    puts("PASS fx-cxdesk eject scheduling: EAGAIN/ENOMEM reports an error without device I/O, retains the medium and view, paints and accepts retry");
+    puts("PASS fx-ejectui Files: Eject (CD D:) and Safely Remove (USB E:) from an open view of the drive run off the window's thread; the window answers input, paints and makes no media poll while the device call is held; one request at a time; the result returns the view to Computer as the call ends");
 }
 /* fx-emptydrive: an empty CD-ROM drive (Windows 98): listed in Computer and
  * the tree as "Compact Disc (D:)" with the CD-ROM icon and type; opening it
  * asks "Please insert a disk into drive D:" with Retry/Cancel; a disc
  * inserted before Retry is browsed; after the eject D: stays listed. */
 static void dialog_answer(int index);
+static void fixed_volume_ui_tests(void)
+{
+    fake_image_tree();memset(&app,0,sizeof(app));du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.media_read=read_media;app.media_remove=remove_media;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state)};
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));assert(list_find("E:")<0);
+    fake_create("/mnt/e",FM_DIR);media_state.generation[4]=9;
+    struct du_event poll={.type=DU_EV_TICK,.id=2};files_event(&ui,&poll,&app);
+    int row=list_find("E:");assert(row>=0 && app.rows[row].icon16 && app.rows[row].icon32);
+    assert(!app.media.removable_mask && app.media.type[4]==CIUKI_MEDIA_NONE);
+    assert(!files_navigate(&app,"/mnt/e"));
+    fake_nodes[fake_lookup("/mnt/e")].live=0;media_state.generation[4]=0;
+    files_event(&ui,&poll,&app);assert(!app.model.path[0] && list_find("E:")<0);
+    fake_create("/mnt/e",FM_DIR);media_state.generation[4]=11;
+    files_event(&ui,&poll,&app);assert(list_find("E:")>=0);
+    assert(!files_navigate(&app,"/mnt/e"));
+    fake_nodes[fake_lookup("/mnt/e")].live=0;media_state.generation[4]=0;
+    key(DU_KEY_F5); /* Refresh consumes the removal before the poll. */
+    assert(!app.model.path[0] && list_find("E:")<0 && !app.media.generation[4]);
+    files_event(&ui,&poll,&app);assert(!app.model.path[0] && list_find("E:")<0);
+    files_destroy(&app);fake_assert_clean();
+    puts("PASS Files fixed-volume live update: open Computer view gains new drive, deleted folder returns to Computer on poll or Refresh-before-poll, letter reuse; no removable classification");
+}
 static void empty_optical_ui_tests(void)
 {
     fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
@@ -215,7 +333,7 @@ static void empty_optical_ui_tests(void)
     int eject=0; for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"Eject")) eject=app.popup[i].id;
     assert(eject); du_popup(&ui,NULL,0,0,0,0);
     fake_nodes[fake_lookup("/mnt/d/SETUP.EXE")].live=0;
-    removal_error=0; removal_calls=0; activate(eject); assert(removal_calls==1);
+    removal_error=0; removal_calls=0; activate(eject); files_test_wait(&app); assert(removal_calls==1);
     row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"Compact Disc (D:)") && strstr(app.note,"disc has been ejected"));
     /* No Eject entry on the empty drive. */
     fm_select(&app.model,(unsigned)row,0); files_update(&app); files_event(&ui,&context,&app);
@@ -238,12 +356,46 @@ static int load_floppy(unsigned d)
     media_state.removable_mask|=1u; media_state.generation[0]=5; return 0;
 }
 static struct ciuki_media_space space_reply;
-static int space_drive=-1;
-static int read_space(unsigned d, struct ciuki_media_space *sp) { space_drive=(int)d; *sp=space_reply; return 0; }
+static unsigned space_drives;
+static int read_space(unsigned d, struct ciuki_media_space *sp) { space_drives|=1u<<d; *sp=space_reply; return 0; }
 static void dialog_answer(int index)
 {
     int id=du_dialog_id(&ui); assert(id); du_dialog_close(&ui);
     struct du_event r={.type=DU_EV_DIALOG,.id=id,.index=index}; files_event(&ui,&r,&app); files_test_wait(&app);
+}
+/* fx-usbstick round 2: a USB card reader without a card (E:, /dev/media
+ * USB type without the medium bit) is listed in Computer and the tree as
+ * "Removable Disk (E:)", a Removable Drive; opening it asks the reader once
+ * (MEDIA_FLOPPY_LOAD), then "Please insert a disk into drive E:" with
+ * Retry/Cancel; a card inserted before Retry is browsed. No frames. */
+static int card_loads, card_in;
+static int load_card(unsigned d)
+{
+    assert(d==4); card_loads++;
+    if (!card_in) return -ENXIO;
+    if (fake_lookup("/mnt/e")<0) { fake_create("/mnt/e",FM_DIR); fake_file("/mnt/e/DCIM.TXT",12,1); }
+    media_state.removable_mask|=1u<<4; media_state.generation[4]=7; return 0;
+}
+static void card_reader_ui_tests(void)
+{
+    fake_image_tree(); memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    app.media_read=read_media; app.media_load=load_card;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state)};
+    media_state.type[4]=CIUKI_MEDIA_USB; media_state.generation[4]=6; card_loads=card_in=0;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    int row=list_find("E:");
+    assert(row>=0 && !strcmp(app.rows[row].text[0],"Removable Disk (E:)") && !strcmp(app.rows[row].text[2],"Removable Drive"));
+    assert(app.rows[row].icon16 && app.rows[row].icon16==du_icon_argb(du_icon_name("place:removable"),16));
+    int tree_e=0; for (unsigned i=0;i<app.tree_count;i++) tree_e|=!strcmp(app.tree[i].path,"/mnt/e"); assert(tree_e);
+    assert(!files_navigate(&app,"E:\\"));
+    assert(card_loads==1 && !app.model.path[0] && strstr(ui.dialog.text,"Please insert a disk into drive E:"));
+    assert(ui.dialog.buttons==2 && ui.dialog.cancel==1); /* Retry, Cancel */
+    dialog_answer(0); assert(card_loads==2 && strstr(ui.dialog.text,"Please insert a disk into drive E:"));
+    dialog_answer(1); assert(card_loads==2 && !du_dialog_id(&ui) && !app.model.path[0]);
+    card_in=1; assert(!files_navigate(&app,"E:\\"));
+    assert(card_loads==3 && !du_dialog_id(&ui) && !strcmp(app.model.path,"/mnt/e") && list_find("DCIM.TXT")>=0);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-usbstick Files: empty card reader E: listed as Removable Disk (E:), reader asked on open, Insert-disk prompt with Retry/Cancel, browse after a card");
 }
 static void floppy_ui_tests(void)
 {
@@ -268,9 +420,11 @@ static void floppy_ui_tests(void)
     assert(!files_navigate(&app,FM_COMPUTER)); row=list_find("A:"); assert(row>=0);
     space_reply=(struct ciuki_media_space){.version=CIUKI_MEDIA_VERSION,.size=sizeof(space_reply),.drive=0,.flags=CIUKI_MEDIA_SPACE_COUNTING,
         .cluster_bytes=512,.total_clusters=2847,.free_clusters=2847};
+    struct du_event refresh={.type=DU_EV_ACTIVATE,.id=25};
+    files_event(&ui,&refresh,&app); files_test_wait(&app); row=list_find("A:");
     fm_select(&app.model,(unsigned)row,0); files_update(&app);
-    assert(space_drive==0 && strstr(du_get(&ui,108)->text,"Free Space: calculating..., Capacity: "));
-    space_reply.flags=0; space_reply.free_clusters=2000; files_update(&app);
+    assert((space_drives&1u) && strstr(du_get(&ui,108)->text,"Free Space: calculating..., Capacity: "));
+    space_reply.flags=0; space_reply.free_clusters=2000; files_event(&ui,&refresh,&app); files_test_wait(&app);
     assert(strstr(du_get(&ui,108)->text,"Free Space: ") && !strstr(du_get(&ui,108)->text,"calculating"));
     fprintf(stderr,"fx-17b status: %s\n",du_get(&ui,108)->text);
     /* Remove the diskette while browsing it: back to Computer, A: stays. */
@@ -364,6 +518,166 @@ static void label_cache_tests(void)
     files_destroy(&app);fake_assert_clean();
     puts("PASS Files labels: cached UI/selection/layout, unchanged polls, per-drive generation, volume/AUTORUN metadata changes, retry, absence/reinsert and F5");
 }
+/* fx-syswait: a mounted optical disc cannot change without a new media
+ * generation. The 1 s media poll asks nothing of it (no AUTORUN.INF key,
+ * no free space, no re-listing of a folder on the disc) until the
+ * generation changes; a USB stick keeps its per-tick key check. T23 run
+ * d040c98b: three Files windows each stat'ed D:\AUTORUN.INF every second
+ * (50-750 ms drive holds) while a fourth window waited 15.6 s. */
+static unsigned space_calls[26];
+static int space_read(unsigned d,struct ciuki_media_space *sp)
+{ space_calls[d]++; memset(sp,0,sizeof(*sp)); sp->total_clusters=1000; sp->free_clusters=0; sp->cluster_bytes=2048; return 0; }
+static void optical_poll_tests(void)
+{
+    fake_image_tree(); fake_create("/mnt/d",FM_DIR); fake_file("/mnt/d/SETUP.EXE",64,1); fake_create("/mnt/e",FM_DIR);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    memset(label_calls,0,sizeof(label_calls)); memset(key_calls,0,sizeof(key_calls)); memset(label_keys,0,sizeof(label_keys));
+    memset(space_calls,0,sizeof(space_calls)); label_error=0;
+    app.media_read=read_media; app.media_label=label_read; app.media_label_key=label_source; app.media_space=space_read;
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=(1u<<3)|(1u<<4)};
+    media_state.generation[3]=88; media_state.generation[4]=77; media_state.type[3]=CIUKI_MEDIA_OPTICAL; media_state.type[4]=CIUKI_MEDIA_USB;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    assert(label_calls[3]==1 && key_calls[3]==1 && label_calls[4]==1 && key_calls[4]==1 && space_calls[3]==1);
+    struct du_event poll={.type=DU_EV_TICK,.id=2};
+    for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
+    assert(key_calls[3]==1 && label_calls[3]==1 && space_calls[3]==1);   /* the disc: nothing re-read */
+    assert(key_calls[4]==5 && label_calls[4]==1);                        /* the stick: key checked each tick */
+    /* A folder on the disc: its listing is not re-read by the poll. */
+    assert(!files_navigate(&app,"/mnt/d")); files_test_wait(&app);
+    assert(list_find("SETUP.EXE")>=0);
+    int before=fake_operations;
+    for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
+    unsigned stick_keys=key_calls[4];
+    assert(key_calls[3]==1 && space_calls[3]==1);
+    int disc_ops=fake_operations-before;
+    /* The same poll on the stick's folder lists it: the disc's polls did less. */
+    assert(!files_navigate(&app,"/mnt/e")); files_test_wait(&app);
+    before=fake_operations;
+    for (unsigned i=0;i<4;i++) files_event(&ui,&poll,&app);
+    assert(fake_operations-before>disc_ops && key_calls[4]>stick_keys);
+    /* A new disc (new generation): one key/label/space pass, then quiet again. */
+    assert(!files_navigate(&app,FM_COMPUTER)); files_test_wait(&app);
+    media_state.generation[3]++; files_event(&ui,&poll,&app);
+    assert(key_calls[3]==2 && label_calls[3]==2 && space_calls[3]==2);
+    for (unsigned i=0;i<3;i++) files_event(&ui,&poll,&app);
+    assert(key_calls[3]==2 && label_calls[3]==2 && space_calls[3]==2);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-syswait Files media poll: an unchanged disc is not re-read (AUTORUN key, space, folder listing), a new generation is read once, a USB stick keeps its key check");
+}
+/* fx-claude-fluid: fixed drives (C: and every mounted fixed partition) are
+ * named "LABEL (X:)" like Windows 98 My Computer, from the kernel's mount
+ * record (volume_label: MEDIA_GET_LABEL, no content read); the first open of
+ * a window takes every label that way and never reads removable content
+ * (trial img24: 2.67 s CD-ROM hold before the first listing); the first media
+ * tick performs the AUTORUN.INF pass for removable drives only. Old code:
+ * a fixed drive was a bare letter and the first open read the media. */
+static unsigned volume_calls[26];
+static char volume_texts[26][33];
+static int volume_errors[26];
+static int hold_volume_read, volume_read_entered;
+static int volume_read(unsigned d,char out[33])
+{
+    if (__atomic_load_n(&hold_volume_read,__ATOMIC_ACQUIRE)) {
+        __atomic_store_n(&volume_read_entered,1,__ATOMIC_RELEASE);
+        while (__atomic_load_n(&hold_volume_read,__ATOMIC_ACQUIRE)) {
+            struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+        }
+    }
+    volume_calls[d]++; if (volume_errors[d]) return volume_errors[d]; snprintf(out,33,"%s",volume_texts[d]); return 0;
+}
+/* Bypass event()/key(): those helpers wait for the worker after each input. */
+static void fixed_label_f5_async(void)
+{
+    for (int down=1;down>=0;down--) {
+        clock_ns+=20000000ull;
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=DU_KEY_F5,.value=down,.monotonic_ns=clock_ns};
+        du_input(&ui,&e);
+    }
+}
+static void fixed_label_tests(void)
+{
+    fake_image_tree(); fake_create("/mnt/d",FM_DIR); fake_create("/mnt/e",FM_DIR);
+    memset(&app,0,sizeof(app)); du_init(&ui,pixels,WIDTH,HEIGHT);
+    memset(volume_calls,0,sizeof(volume_calls)); memset(volume_texts,0,sizeof(volume_texts)); memset(volume_errors,0,sizeof(volume_errors));
+    memset(label_calls,0,sizeof(label_calls)); memset(key_calls,0,sizeof(key_calls)); memset(label_keys,0,sizeof(label_keys)); label_error=0;
+    strcpy(volume_texts[2],"CIUKIOS"); strcpy(volume_texts[3],"GAMES"); strcpy(volume_texts[4],"STICK");
+    app.media_read=read_media; app.media_label=label_read; app.media_label_key=label_source; app.volume_label=volume_read;
+    /* D: a fixed FAT32 partition attached after boot (type NONE, mount generation 5); E: a USB stick. */
+    media_state=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media_state),.removable_mask=1u<<4};
+    media_state.generation[3]=5; media_state.generation[4]=77; media_state.type[4]=CIUKI_MEDIA_USB;
+    assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
+    /* First open: every label from the mount records, no removable content read. */
+    assert(volume_calls[2]==1 && volume_calls[3]==1 && volume_calls[4]==1 && !label_calls[4] && !key_calls[4]);
+    int row=list_find("C:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"CIUKIOS (C:)"));
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"GAMES (D:)") && !strcmp(app.rows[row].text[2],"Disk Drive"));
+    row=list_find("E:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"STICK (E:)"));
+    assert(app.drive_labels[4].provisional && !app.drive_labels[3].provisional && !app.drive_labels[2].provisional);
+    /* The first media tick: the AUTORUN.INF pass for E: only; fixed labels stay, no new mount-record calls. */
+    struct du_event poll={.type=DU_EV_TICK,.id=2};
+    files_event(&ui,&poll,&app);
+    assert(label_calls[4]==1 && key_calls[4]==1 && !app.drive_labels[4].provisional);
+    row=list_find("E:"); assert(row>=0 && strstr(app.rows[row].text[0],"Drive 4 label 0"));
+    assert(volume_calls[2]==1 && volume_calls[3]==1 && volume_calls[4]==1);
+    for (unsigned i=0;i<3;i++) files_event(&ui,&poll,&app);
+    assert(volume_calls[2]==1 && volume_calls[3]==1 && label_calls[4]==1); /* unchanged ticks cost nothing */
+    /* Properties set D:'s label: the next tick re-reads the fixed drives. */
+    strcpy(volume_texts[3],"DATA"); app.drive_labels[3].valid=0; app.drive_labels[3].provisional=1;
+    files_event(&ui,&poll,&app);
+    assert(volume_calls[3]==2 && !app.drive_labels[3].provisional);
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"DATA (D:)"));
+    /* A partition attached later (new mount generation) appears with its label; a bare volume stays a letter. */
+    fake_create("/mnt/f",FM_DIR); strcpy(volume_texts[5],"NEW"); media_state.generation[5]=9;
+    fake_create("/mnt/g",FM_DIR); media_state.generation[6]=10;
+    files_event(&ui,&poll,&app);
+    row=list_find("F:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"NEW (F:)"));
+    row=list_find("G:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"G:"));
+    /* Detach clears the cache; a failing read shows the bare letter. */
+    fake_nodes[fake_lookup("/mnt/f")].live=0; media_state.generation[5]=0;
+    volume_errors[3]=-EIO;
+    files_event(&ui,&poll,&app);
+    assert(list_find("F:")<0 && !app.drive_labels[5].valid);
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"D:"));
+    volume_errors[3]=0;
+    /* F5 re-reads every fixed label. */
+    strcpy(volume_texts[2],"SYSTEM"); unsigned before=volume_calls[2];
+    key(DU_KEY_F5);
+    assert(volume_calls[2]==before+1);
+    row=list_find("C:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"SYSTEM (C:)"));
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"DATA (D:)"));
+    /* A second F5 cancels a running refresh and substitutes navigation.
+     * Its pending label invalidation must survive that navigation and a
+     * failed read on the next unchanged-media tick, then recover unaided. */
+    strcpy(volume_texts[2],"REFRESHED"); strcpy(volume_texts[3],"RETRIED");
+    __atomic_store_n(&volume_read_entered,0,__ATOMIC_RELEASE);
+    __atomic_store_n(&hold_volume_read,1,__ATOMIC_RELEASE);
+    fixed_label_f5_async(); assert(app.loading);
+    for (unsigned i=0;i<5000 && !__atomic_load_n(&volume_read_entered,__ATOMIC_ACQUIRE);i++) {
+        struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
+    }
+    assert(__atomic_load_n(&volume_read_entered,__ATOMIC_ACQUIRE));
+    fixed_label_f5_async();
+    __atomic_store_n(&hold_volume_read,0,__ATOMIC_RELEASE);
+    files_test_wait(&app);
+    assert(!app.drive_labels[2].valid && app.drive_labels[2].provisional);
+    assert(!app.drive_labels[3].valid && app.drive_labels[3].provisional);
+    volume_errors[2]=volume_errors[3]=-EIO;
+    files_event(&ui,&poll,&app);
+    assert(!app.drive_labels[2].valid && app.drive_labels[2].provisional);
+    assert(!app.drive_labels[3].valid && app.drive_labels[3].provisional);
+    volume_errors[2]=volume_errors[3]=0;
+    before=volume_calls[2]; unsigned d_before=volume_calls[3];
+    files_event(&ui,&poll,&app);
+    assert(volume_calls[2]==before+1 && volume_calls[3]==d_before+1);
+    assert(app.drive_labels[2].valid && !app.drive_labels[2].provisional);
+    assert(app.drive_labels[3].valid && !app.drive_labels[3].provisional);
+    row=list_find("C:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"REFRESHED (C:)"));
+    row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"RETRIED (D:)"));
+    files_event(&ui,&poll,&app);
+    assert(volume_calls[2]==before+1 && volume_calls[3]==d_before+1);
+    puts("PASS Files asynchronous double-F5: fixed-label refresh survives cancellation and failed reads, recovers on unchanged media, then stops retrying");
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS Files fixed-drive labels: C: and fixed partitions named LABEL (X:), first open without removable content reads, provisional until the media tick, set-label/attach/detach/failure/F5");
+}
 /* fx-autorun: My Computer's AutoPlay verb (Microsoft "Enabling and Disabling
  * AutoRun", "Autorun.inf Entries" shell): a drive whose AUTORUN.INF names a
  * program gets a bold AutoPlay item first, double-click/Enter runs it, Open
@@ -396,7 +710,7 @@ static void autoplay_verb_tests(void)
     int row=list_find("D:"); assert(row>=0 && !strcmp(app.rows[row].text[0],"Half-Life (D:)"));
     fm_select(&app.model,(unsigned)row,0); files_update(&app);
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=row,.x=300,.y=200}; files_event(&ui,&context,&app);
-    unsigned flags=0; int autoplay=popup_item("Auto&Play",&flags);
+    unsigned flags=0; int autoplay=popup_item("&AutoPlay",&flags);
     assert(autoplay && app.popup[0].id==autoplay && (flags & DU_ITEM_DEFAULT));
     int open=popup_item("&Open",&flags); assert(open && !(flags & DU_ITEM_DEFAULT));
     du_popup(&ui,NULL,0,0,0,0);
@@ -409,7 +723,7 @@ static void autoplay_verb_tests(void)
     assert(!files_navigate(&app,FM_COMPUTER)); files_test_wait(&app);
     row=list_find("E:"); assert(row>=0); fm_select(&app.model,(unsigned)row,0); files_update(&app);
     context.index=row; files_event(&ui,&context,&app);
-    assert(!popup_item("Auto&Play",NULL) && popup_item("&Open",&flags) && (flags & DU_ITEM_DEFAULT));
+    assert(!popup_item("&AutoPlay",NULL) && popup_item("&Open",&flags) && (flags & DU_ITEM_DEFAULT));
     du_popup(&ui,NULL,0,0,0,0);
     twice.index=row; files_event(&ui,&twice,&app); files_test_wait(&app);
     assert(autoplay_records==2 && !strcmp(app.model.path,"/mnt/e"));
@@ -448,11 +762,12 @@ static void computer_ui_tests(void)
     fake_image_tree(); memset(&app, 0, sizeof(app));
     du_init(&ui, pixels, WIDTH, HEIGHT); app.portrait = portrait; app.spawn = control_spawn;
     assert(!files_setup(&app, &ui, &fake_vfs, NULL));
-    assert(!app.model.path[0] && app.model.count == 1 && app.place_count == 7);
+    assert(!app.model.path[0] && app.model.count == 5 && app.place_count == 7);
     assert(!strcmp(du_get(&ui, 100)->text, "Computer"));
     fm_select(&app.model, 0, 0); files_update(&app);
     assert(app.rows[0].icon16 && app.rows[0].icon32 && !strcmp(app.rows[0].text[2], "Disk Drive"));
-    assert(du_get(&ui, 3)->disabled && du_get(&ui, 4)->disabled && du_get(&ui, 7)->disabled && !du_get(&ui, 8)->disabled);
+    /* fx-explorer: Up from Computer shows the Desktop, Explorer's root. */
+    assert(!du_get(&ui, 3)->disabled && du_get(&ui, 4)->disabled && du_get(&ui, 7)->disabled && !du_get(&ui, 8)->disabled);
     int operations = fake_operations;
     const int forbidden[] = {4, 5, 6, 7, 11, 12, 13, 14, 32};
     for (unsigned i = 0; i < sizeof(forbidden) / sizeof(forbidden[0]); i++) activate(forbidden[i]);
@@ -470,26 +785,28 @@ static void computer_ui_tests(void)
     for (unsigned i = 0; i < app.place_count; i++) {
         struct du_rect r = du_list_label(places, i);
         click(r.x + r.w / 2, r.y + r.h / 2);
-        if (!strcmp(app.places[i].path, "control:")) {
-            assert(control_spawned == 1 && !du_dialog_id(&ui));
-        } else assert(fm_same_path(app.model.path, app.places[i].path));
+        /* fx-explorer: Control Panel is a folder of applets in Files. */
+        assert(fm_same_path(app.model.path, app.places[i].path) && !du_dialog_id(&ui));
         assert(app.place_items[i].icon16);
     }
-    assert(control_spawned == 1); activate(302); assert(control_spawned == 2);
+    assert(!control_spawned); assert(!files_navigate(&app, "/")); activate(302); assert(!control_spawned && !strcmp(app.model.path, FM_CONTROL));
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/d/Games", FM_DIR); fake_create("/mnt/d/Games/tmp", FM_DIR);
-    assert(!files_navigate(&app, "Computer") && app.model.count == 2);
+    assert(!files_navigate(&app, "Computer") && app.model.count == 6);
     fm_select_none(&app.model); files_update(&app); dump("computer");
     fm_select(&app.model, 1, 0); files_update(&app); du_focus(&ui, 107); key(DU_KEY_ENTER);
     assert(!strcmp(app.model.path, "/mnt/d") && !strcmp(du_get(&ui, 100)->text, "D:\\"));
     address("D:\\Games"); assert(!strcmp(app.model.path, "/mnt/d/Games") && list_find("tmp") >= 0);
     activate(12); assert(app.rename_index >= 0); type("Created"); key(DU_KEY_ENTER);
     assert(fake_lookup("/mnt/d/Games/Created") >= 0);
-    chord(DU_KEY_LALT, DU_KEY_ENTER); tick(); assert(strstr(ui.dialog.text, "D:\\Games")); key(DU_KEY_ENTER);
+    chord(DU_KEY_LALT, DU_KEY_ENTER); tick();
+    /* fx-props shows the location in the General page's read-only field. */
+    int location = 0; for (unsigned i = 0; i < ui.dialog.count; i++) location |= strstr(ui.dialog.items[i].text, "D:\\Games") != NULL;
+    assert(du_dialog_id(&ui) == 203 && location); key(DU_KEY_ENTER);
     key(DU_KEY_DELETE); key(DU_KEY_ENTER); tick(); assert(fake_lookup("/mnt/d/Games/Created") < 0);
     address("C:\\"); assert(app.model.count == 4);
     for (unsigned i = 0; i < app.model.count; i++) assert(!fm_hidden("/", app.model.entries[i].name));
-    assert(!strcmp(app.tree[0].name, "Computer") && !strcmp(app.tree[1].name, "C:") && app.tree[1].depth == 1);
-    for (unsigned i = 0; i < app.tree_count; i++) if (app.tree[i].depth == 2) assert(!fm_hidden("/", app.tree[i].name));
+    assert(!strcmp(app.tree[0].name, "Desktop") && !strcmp(app.tree[1].name, "Computer") && !strcmp(app.tree[2].name,"C:") && app.tree[2].depth==2);
+    for (unsigned i = 0; i < app.tree_count; i++) if (app.tree[i].depth == 3) assert(!fm_hidden("/", app.tree[i].name));
     fake_create("/.config", FM_DIR); activate(25); assert(list_find(".config") >= 0);
     int dot=0; for (unsigned i = 0; i < app.tree_count; i++) dot |= !strcmp(app.tree[i].name, ".config");
     assert(dot); fake_nodes[fake_lookup("/.config")].live=0; activate(25);
@@ -510,7 +827,7 @@ static void script_coordinates(void)
     struct du_widget *places = du_get(&ui, 103);
     struct du_rect system = du_list_label(places, 3);
     printf("SCRIPT view_title=%d,%d list_item=%d,%d places_system=%d,%d file_title=%d,%d new_folder=%d,%d\n",
-           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + DU_MENU_ITEM_H + DU_MENU_ITEM_H / 2,
+           view.x + view.w / 2, view.y + view.h / 2, vbox.x + 40, vbox.y + 3 + 5 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2,   /* List: after Toolbars, Status Bar, Explorer Bar (fx-bc-fm1), Large and Small Icons */
            system.x + system.w / 2, system.y + system.h / 2, file.x + file.w / 2, file.y + file.h / 2,
            fbox.x + 40, fbox.y + 3 + 2 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2);
 }
@@ -542,7 +859,11 @@ static void drag_data(unsigned count, const char *first)
 }
 /* A drag over (x, y) answered with keys; returns the effect reported. */
 static unsigned over(uint32_t serial, int x, int y, unsigned keys)
-{ int before=statuses; files_drag_over(&app,serial,0,x,y,keys); assert(statuses==before+1 && status_serial==serial); return status_effect; }
+{
+    int before=statuses; files_drag_over(&app,serial,0,x,y,keys);
+    if (clock_ns<ui.now) clock_ns=ui.now;
+    assert(statuses==before+1 && status_serial==serial); return status_effect;
+}
 static void save_drag(const char *path, char type)
 { char *paths[]={(char *)path}; assert(!fm_drag_save(&fake_vfs,paths,&type,1)); }
 static void band(int x0, int y0, int x1, int y1, int mod)
@@ -551,6 +872,10 @@ static void band(int x0, int y0, int x1, int y1, int mod)
     motion(x0,y0); press(1); motion((x0+x1)/2,(y0+y1)/2); motion(x1,y1);
     if (mod) event(CIUKI_INPUT_KEY,mod,0,0);
 }
+static int folder_opened, folder_open_error;
+static char folder_open_path[FM_PATH];
+static int open_folder_window(struct files_app *a,const char *path)
+{ (void)a; folder_opened++; strcpy(folder_open_path,path); return folder_open_error; }
 static void file_drag_tests(void)
 {
     fake_image_tree();
@@ -601,6 +926,8 @@ static void file_drag_tests(void)
     files_drag_over(&app,7,1,0,0,0); assert(status_effect==FM_EFFECT_NONE && !LIST()->drop_hot);
     files_drag_drop(&app,7,tx,ty,FM_EFFECT_COPY); tick();
     assert(fake_lookup("/Documents/Target/Source.txt")>=0 && fake_lookup("/Documents/Desktop/Source.txt")>=0);
+    int copied=fake_lookup("/Documents/Target/Source.txt"),source=fake_lookup("/Documents/Desktop/Source.txt");
+    assert(fake_nodes[copied].meta.size==100 && !memcmp(fake_nodes[copied].data,fake_nodes[source].data,100));
     /* Another drive copies by default; Shift moves. */
     save_drag("/mnt/e/Stick.txt",'F');
     assert(over(8,tx,ty,0)==FM_EFFECT_COPY && over(8,tx,ty,FM_KEY_SHIFT)==FM_EFFECT_MOVE);
@@ -623,10 +950,15 @@ static void file_drag_tests(void)
     assert(over(11,nl.x+4,nl.y+nl.h/2,0)==FM_EFFECT_MOVE && TREE()->drop_hot==node+1);
     files_drag_drop(&app,11,nl.x+4,nl.y+nl.h/2,FM_EFFECT_MOVE); tick();
     assert(fake_lookup("/Documents/Target/Move.txt")>=0 && fake_lookup("/Documents/Desktop/Move.txt")<0 && !TREE()->drop_hot);
+    int moved=fake_lookup("/Documents/Target/Move.txt");
+    assert(fake_nodes[moved].meta.size==200 && fake_nodes[moved].data[0]==2);
     /* G8: a link drop publishes a shortcut, keeps the source, and refreshes. */
     save_drag("/Documents/Desktop/Third.txt",'F');
     files_drag_drop(&app,12,tx,ty,FM_EFFECT_LINK); files_test_wait(&app);
     assert(fake_lookup("/Documents/Target/Third.txt")<0 && fake_lookup("/Documents/Target/Shortcut to Third.txt.lnk")>=0 && fake_lookup("/Documents/Desktop/Third.txt")>=0);
+    struct desk_launch_record link;
+    assert(!fm_link_read(&fake_vfs,"/Documents/Target/Shortcut to Third.txt.lnk",&link) &&
+        !strcmp(link.target,"/Documents/Desktop/Third.txt") && !link.arguments[0]);
     /* Hovering a collapsed tree folder expands it after one second (Explorer). */
     node=-1; for (unsigned i=0;i<app.tree_count;i++) if (!strcmp(app.tree[i].path,"/Documents/Target")) node=(int)i;
     assert(node>=0 && app.tree[node].children && !app.tree[node].expanded);
@@ -669,16 +1001,74 @@ static void file_drag_tests(void)
         /* A plain click in empty space clears the selection. */
         clock_ns+=600000000ull; click(sx,sy); assert(fm_selected(&app.model,NULL)==0);
     }
+    /* FM-1: Small Icons (C_SMALL_ICONS = 372 of apps/files/app.c): List's 16 px cells laid out row by row and
+     * scrolled vertically; arrows move in the grid; the Views button (C_VIEWS = 9) cycles Large, Small, List, Details. */
+    activate(372); assert(LIST()->view==DU_SMALL);
+    {
+        int a0=list_find("Band0.txt"),a1=list_find("Band1.txt"); assert(a0>=0 && a1==a0+1);
+        struct du_rect r0=du_list_row(LIST(),(unsigned)a0),r1=du_list_row(LIST(),(unsigned)a1);
+        assert(r0.h==DU_ROW && r1.h==DU_ROW && ((r1.y==r0.y && r1.x>r0.x) || (r1.x<r0.x && r1.y==r0.y+DU_ROW)));
+        unsigned cols=0; for (unsigned i=0;i<LIST()->count;i++) if (du_list_row(LIST(),i).y==du_list_row(LIST(),0).y) cols++;
+        assert(cols>=2);
+        fm_select(&app.model,0,0); files_update(&app);
+        key(DU_KEY_RIGHT); assert(app.model.active==1);
+        key(DU_KEY_DOWN); assert(app.model.active==1+cols);
+        key(DU_KEY_LEFT); assert(app.model.active==cols);
+        struct du_rect lab=du_list_label(LIST(),1); clock_ns+=600000000ull; click(lab.x+2,lab.y+2); assert(app.model.active==1);
+        dump("small-icons");
+        activate(9); assert(LIST()->view==DU_LIST);
+        activate(9); assert(LIST()->view==DU_DETAILS);
+        activate(9); assert(LIST()->view==DU_THUMBS);
+        activate(9); assert(LIST()->view==DU_ICONS);
+        activate(9); assert(LIST()->view==DU_SMALL);
+    }
+    puts("PASS FM-1 Files Small Icons: row-major 16 px cells, grid arrows, label hit, Views button cycle");
     LIST()->view=DU_DETAILS; files_update(&app);
     /* The band auto-scrolls past the bottom edge. */
-    for (int k=0;k<30;k++) { char name[32]; snprintf(name,sizeof(name),"/Documents/More%02d.txt",k); fake_file(name,1,1); }
+    for (int k=0;k<90;k++) { char name[64]; snprintf(name,sizeof(name),"/Documents/More%03d-long-name.txt",k); fake_file(name,1,1); }
     assert(!files_navigate(&app,"/Documents"));
     body=du_list_body(LIST()); clock_ns+=600000000ull;
     motion(body.x+body.w-8,body.y+4); press(1); motion(body.x+30,body.y+body.h+20);
     int before=LIST()->scroll; clock_ns+=60000000ull; du_tick(&ui,clock_ns); clock_ns+=60000000ull; du_tick(&ui,clock_ns);
     assert(LIST()->scroll>before && LIST()->band); release(1);
     assert(fm_selected(&app.model,NULL)>(unsigned)(body.h/DU_ROW));
+    LIST()->view=DU_ICONS; LIST()->scroll=0; files_update(&app);
+    body=du_list_body(LIST()); clock_ns+=600000000ull;
+    motion(body.x+body.w-2,body.y+body.h-2); press(1); assert(LIST()->band);
+    before=LIST()->scroll; motion(body.x+20,body.y+body.h+20);
+    clock_ns+=60000000ull; du_tick(&ui,clock_ns); assert(LIST()->scroll>before); release(1);
+    LIST()->view=DU_LIST; LIST()->hscroll=0; files_update(&app);
+    body=du_list_body(LIST()); struct du_rect first_label=du_list_label(LIST(),0);
+    clock_ns+=600000000ull; motion(first_label.x+first_label.w+6,first_label.y+2); press(1); assert(LIST()->band);
+    before=LIST()->hscroll; motion(body.x+body.w+20,body.y+body.h-2);
+    clock_ns+=60000000ull; du_tick(&ui,clock_ns);
+    assert(LIST()->hscroll>before); release(1);
+    LIST()->view=DU_DETAILS; LIST()->scroll=LIST()->hscroll=0; files_update(&app);
     puts("PASS fx-19 Files rubber band: details/list/icons, plain/Ctrl toggle/Shift add, empty click clears, auto-scroll past the edge, dotted band frames");
+
+    /* DragOver repeats scroll each view while the pointer rests at an
+     * edge, including list view's horizontal columns; the reverse edge
+     * scrolls back. Leave clears the highlighted target. */
+    struct du_rect saved_box=LIST()->box;
+    for (unsigned v=0;v<3;v++) {
+        enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
+        LIST()->view=modes[v];
+        LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+        /* Row updates lay out the window. Apply the deliberately small
+         * viewport afterwards so every mode still exercises edge scrolling. */
+        LIST()->box.w=220; LIST()->box.h=150;
+        save_drag("/mnt/e/Other.txt",'F'); body=du_list_body(LIST());
+        int ex=modes[v]==DU_LIST ? body.x+body.w-2 : body.x+body.w/2;
+        int ey=modes[v]==DU_LIST ? body.y+body.h/2 : body.y+body.h-2;
+        for (unsigned k=0;k<3;k++) { ui.now+=100000000ull; over(80+v,ex,ey,0); }
+        int offset=modes[v]==DU_LIST ? LIST()->hscroll : LIST()->scroll; assert(offset>=3);
+        ex=modes[v]==DU_LIST ? body.x+2 : ex; ey=modes[v]==DU_LIST ? ey : body.y+2;
+        over(80+v,ex,ey,0);
+        assert((modes[v]==DU_LIST ? LIST()->hscroll : LIST()->scroll)<offset);
+        files_drag_over(&app,80+v,1,0,0,0); assert(!LIST()->drop_hot);
+    }
+    LIST()->box=saved_box; LIST()->view=DU_DETAILS; LIST()->scroll=LIST()->hscroll=0; files_update(&app);
+    puts("PASS fx-dnd2 DD-4 Files edge scrolling: stationary repeated DragOver scrolls icons/details vertically and list horizontally, reverse edge and leave");
 
     /* Keyboard selection: Ctrl+A, Shift+arrows extend from the anchor, Ctrl+arrows move the focus, Ctrl+Space toggles. */
     du_focus(&ui,107); clock_ns+=600000000ull;
@@ -689,6 +1079,109 @@ static void file_drag_tests(void)
     event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_SPACE); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
     assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected && !app.model.entries[3].selected);
     puts("PASS fx-19 Files keyboard selection: Ctrl+A, Shift+arrows, Ctrl+arrows, Ctrl+Space");
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==3 && !app.model.entries[4].selected);
+    assert(app.model.active==4 && app.model.anchor==4);
+    key(DU_KEY_SPACE); assert(fm_selected(&app.model,NULL)==4 && app.model.entries[4].selected);
+    /* Ctrl+Shift extends, preserving a disjoint selected item and the anchor. */
+    fm_select(&app.model,8,0); fm_select(&app.model,1,2); files_update(&app);
+    LIST()->scroll=0; du_list_ensure(LIST(),4);
+    struct du_rect range=du_list_label(LIST(),4);
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
+    click(range.x+4,range.y+4);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0); event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(app.model.anchor==1 && app.model.active==4 && fm_selected(&app.model,NULL)==5 && app.model.entries[8].selected);
+    chord(DU_KEY_LSHIFT,DU_KEY_DOWN);
+    assert(app.model.anchor==1 && app.model.active==5 && fm_selected(&app.model,NULL)==5 && !app.model.entries[8].selected);
+
+    /* FM-38: real Ctrl+double-click, unchanged current folder, launch errors. */
+    assert(!files_navigate(&app,"/Documents")); LIST()->scroll=0; files_update(&app);
+    app.folder_open=open_folder_window; label_point("Target",&x,&y);
+    for (int failure=0;failure<2;failure++) {
+        folder_open_error=failure ? -EACCES : 0;
+        clock_ns+=1000000000ull; ui.last_click_widget=-1;
+        event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0); motion(x,y); press(1); release(1); press(1); release(1);
+        event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+        assert(folder_opened==failure+1 && !strcmp(folder_open_path,"/Documents/Target") && !strcmp(app.model.path,"/Documents"));
+        if (failure) { assert(du_dialog_id(&ui)); du_dialog_close(&ui); }
+    }
+    clock_ns+=1000000000ull; ui.last_click_widget=-1;
+    motion(x,y); press(1); release(1); press(1); release(1);
+    assert(!strcmp(app.model.path,"/Documents/Target") && folder_opened==2);
+    puts("PASS fx-select Files: Space, Ctrl+Shift mouse range/anchor, Shift keyboard replacement, Ctrl+double-click new window/error and ordinary navigation");
+
+    /* Folder hover navigation works in each list view; moving away resets
+     * the deadline and a refused recursive folder never opens. */
+    for (unsigned v=0;v<3;v++) {
+        enum du_view modes[]={DU_ICONS,DU_LIST,DU_DETAILS};
+        assert(!files_navigate(&app,"/Documents")); LIST()->view=modes[v]; files_update(&app);
+        save_drag("/Documents/Desktop/Third.txt",'F'); label_point("Target",&tx,&ty);
+        unsigned serial=40+v;
+        assert(over(serial,tx,ty,0)==FM_EFFECT_MOVE);
+        ui.now+=900000000ull; over(serial,tx,ty,0); assert(!app.loading && !strcmp(app.model.path,"/Documents"));
+        files_drag_over(&app,serial,1,0,0,0);
+        ui.now+=200000000ull; over(serial,tx,ty,0); assert(!app.loading);
+        ui.now+=1100000000ull; over(serial,tx,ty,0); files_test_wait(&app);
+        assert(!strcmp(app.model.path,"/Documents/Target") && app.drag_count==1);
+        files_drag_over(&app,serial,1,0,0,0);
+        assert(!files_navigate(&app,"/Documents")); label_point("Target",&tx,&ty);
+        save_drag("/Documents/Target",'D'); assert(over(serial+10,tx,ty,0)==FM_EFFECT_NONE);
+        ui.now+=2000000000ull; over(serial+10,tx,ty,0);
+        assert(!app.loading && !strcmp(app.model.path,"/Documents"));
+        files_drag_over(&app,serial+10,1,0,0,0);
+    }
+    LIST()->view=DU_DETAILS; files_update(&app);
+    puts("PASS fx-dnd2 DD-4 Files folder hover: icons/list/details navigate after one second, leave resets delay, recursive target refused, drag data retained");
+
+    /* Places folder targets share the hover path without selecting a row. */
+    assert(!files_navigate(&app,"/Documents/Target"));
+    save_drag("/mnt/e/Other.txt",'F');
+    int place=-1;
+    for (unsigned i=0;i<app.place_count;i++) if (!strcmp(app.places[i].path,"/Documents")) place=(int)i;
+    assert(place>=0);
+    struct du_widget *places=du_get(&ui,103);
+    struct du_rect place_label=du_list_label(places,(unsigned)place);
+    assert(over(95,place_label.x+4,place_label.y+place_label.h/2,0)==FM_EFFECT_COPY && places->drop_hot==place+1);
+    ui.now+=1100000000ull; over(95,place_label.x+4,place_label.y+place_label.h/2,0); files_test_wait(&app);
+    assert(!strcmp(app.model.path,"/Documents")); files_drag_over(&app,95,1,0,0,0);
+    puts("PASS fx-dnd2 DD-4 Places: folder target highlight and timed navigation");
+
+    /* A failed delete after a move's copy keeps both copies. Acknowledging
+     * the summary exposes every retained name through the real dialog path. */
+    fake_file("/mnt/e/KeepOne.txt",12,1); fake_file("/mnt/e/KeepTwo.txt",18,2);
+    char *kept_paths[]={"/mnt/e/KeepOne.txt","/mnt/e/KeepTwo.txt"}; char kept_types[]={'F','F'};
+    assert(!fm_drag_save(&fake_vfs,kept_paths,kept_types,2));
+    assert(!files_navigate(&app,"/Documents/Target"));
+    snprintf(fake_readonly,sizeof(fake_readonly),"/mnt/e"); body=du_list_body(LIST());
+    files_drag_drop(&app,97,body.x+body.w-30,body.y+body.h-30,FM_EFFECT_MOVE); tick(); files_test_wait(&app);
+    assert(!app.job_active && app.job.state==FM_DONE && app.job.kept==2);
+    assert(fake_lookup(kept_paths[0])>=0 && fake_lookup(kept_paths[1])>=0 &&
+           fake_lookup("/Documents/Target/KeepOne.txt")>=0 && fake_lookup("/Documents/Target/KeepTwo.txt")>=0);
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"Both copies are kept"));
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepOne.txt"));
+    key(DU_KEY_ENTER); assert(du_dialog_id(&ui) && strstr(ui.dialog.text,"KeepTwo.txt"));
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui)); fake_readonly[0]=0;
+    puts("PASS fx-dnd2 DD-7 Files drop: both copies retained, summary followed by each named warning on acknowledgement");
+    /* Unmapped UNC shares participate through the same live target pipeline.
+     * Kept after the pinned rubber-band frames: its completed copies change Undo state. */
+    char unc_back[FM_PATH];snprintf(unc_back,sizeof(unc_back),"%s",app.model.path);
+    fake_create("//server",FM_DIR);fake_create("//server/share",FM_DIR);fake_file("//server/share/Remote.txt",7,1);
+    assert(!files_navigate(&app,"//server/share"));files_test_wait(&app);
+    body=du_list_body(LIST());int bx=body.x+body.w-30,by=body.y+body.h-30;
+    save_drag("/Documents/Desktop/Third.txt",'F');
+    assert(over(140,bx,by,0)==FM_EFFECT_COPY && (status_allowed&FM_EFFECT_COPY));
+    files_drag_drop(&app,140,bx,by,FM_EFFECT_COPY);tick();files_test_wait(&app);
+    assert(fake_lookup("//server/share/Third.txt")>=0 && fake_lookup("/Documents/Desktop/Third.txt")>=0);
+    /* A right drag receives all permitted choices and can complete Copy. */
+    save_drag("//server/share/Remote.txt",'F');assert(!files_navigate(&app,"/Documents/Target"));files_test_wait(&app);
+    body=du_list_body(LIST());bx=body.x+body.w-30;by=body.y+body.h-30;
+    assert(over(141,bx,by,0)==FM_EFFECT_COPY && status_allowed==FM_EFFECTS);
+    files_drag_drop(&app,141,bx,by,FM_EFFECT_COPY);tick();files_test_wait(&app);
+    assert(fake_lookup("/Documents/Target/Remote.txt")>=0 && fake_lookup("//server/share/Remote.txt")>=0);
+    /* Later frames show /Documents/Target: drop the fixture's network copies again. */
+    const char *made[]={"/Documents/Target/Remote.txt","//server/share/Third.txt","//server/share/Remote.txt","//server/share","//server"};
+    for(unsigned k=0;k<sizeof(made)/sizeof(*made);k++) { int n=fake_lookup(made[k]);assert(n>=0);fake_nodes[n].live=0; }
+    assert(!files_navigate(&app,unc_back));files_test_wait(&app);app.note[0]=0;
+    puts("PASS fx-w98func2 live Files UNC drops both directions copy data and preserve sources");
     files_destroy(&app); fake_assert_clean();
 }
 
@@ -722,7 +1215,7 @@ static void system_name_tests(void)
     int node=fake_file("/system/settings/user-desktop.cfg",(unsigned)size,0);
     memcpy(fake_nodes[node].data,text,(size_t)size);
     du_init(&ui,pixels,WIDTH,HEIGHT); assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
-    assert(!strcmp(app.places[0].name,"Work & play") && !strcmp(app.tree[0].name,"Work & play"));
+    assert(!strcmp(app.places[0].name,"Work & play") && !strcmp(app.tree[1].name,"Work & play"));
     assert(!strcmp(app.go_items[6].label,"Work && play") && !strcmp(app.go_items[8].label,"My work"));
     assert(!strcmp(du_get(&ui,100)->text,"Work & play"));
     char display[FM_PATH]; assert(!files_display_path(&app,display,FM_COMPUTER) && !strcmp(display,"Work & play"));
@@ -744,7 +1237,7 @@ static void system_name_tests(void)
     assert(!strcmp(app.navigation.addresses[0],"/Documents"));
     assert(!files_display_path(&app,display,"/Documents/Desktop") && !strcmp(display,"C:\\Documents\\Desktop"));
     files_properties_path(&app,"/Documents"); tick();
-    assert(strstr(ui.dialog.title,"My work Properties") && strstr(ui.dialog.text,"My work"));
+    assert(strstr(ui.dialog.title,"My work Properties") && !strcmp(app.property_general[0],"My work"));   /* fx-props: the name row */
     du_dialog_close(&ui);
     /* An open Files window learns saved renames on its existing worker poll. */
     size=snprintf(text,sizeof(text),"%sNotebook\n%sCurrent documents\n",computer_key,documents_key);
@@ -755,24 +1248,97 @@ static void system_name_tests(void)
         struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
         struct du_event tick_event={.type=DU_EV_TICK,.id=3}; files_event(&ui,&tick_event,&app);
     }
-    if (strcmp(app.tree[0].name,"Notebook") || strcmp(app.places[0].name,"Notebook"))
-        fprintf(stderr,"system labels: saved=%s tree=%s place=%s address=%s reading=%d\n",app.system_labels[0],app.tree[0].name,app.places[0].name,du_get(&ui,100)->text,app.reading);
-    assert(!strcmp(app.tree[0].name,"Notebook") && !strcmp(app.places[0].name,"Notebook"));
+    if (strcmp(app.tree[1].name,"Notebook") || strcmp(app.places[0].name,"Notebook"))
+        fprintf(stderr,"system labels: saved=%s tree=%s place=%s address=%s reading=%d\n",app.system_labels[0],app.tree[1].name,app.places[0].name,du_get(&ui,100)->text,app.reading);
+    assert(!strcmp(app.tree[1].name,"Notebook") && !strcmp(app.places[0].name,"Notebook"));
     assert(!strcmp(du_get(&ui,100)->text,"Current documents"));
     fake_nodes[node].meta.size=0; files_event(&ui,&poll,&app);
     for (unsigned i=0;app.system_labels[0][0] && i<5000;i++) {
         struct timespec pause={.tv_sec=0,.tv_nsec=1000000}; nanosleep(&pause,NULL);
         struct du_event tick_event={.type=DU_EV_TICK,.id=3}; files_event(&ui,&tick_event,&app);
     }
-    assert(!app.system_labels[0][0] && !strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[0].name,"Computer"));
+    assert(!app.system_labels[0][0] && !strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[1].name,"Computer"));
     /* Empty/reset records and another user's settings have independent defaults. */
     files_destroy(&app); fake_assert_clean(); memset(&app,0,sizeof(app));
     assert(!setenv("CIUKI_SETTINGS","/system/settings/other-desktop.cfg",1));
     du_init(&ui,pixels,WIDTH,HEIGHT); assert(!files_setup(&app,&ui,&fake_vfs,FM_COMPUTER));
-    assert(!strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[0].name,"Computer"));
+    assert(!strcmp(app.places[0].name,"Computer") && !strcmp(app.tree[1].name,"Computer"));
     assert(!strcmp(du_get(&ui,100)->text,"Computer"));
     files_destroy(&app); fake_assert_clean(); assert(!unsetenv("CIUKI_SETTINGS"));
     puts("PASS fx-desk-arrange Files names: shared persisted labels in Places/tree/Go/address/title formatter, live worker reload, per-user isolation");
+}
+
+#include "files_thumbnails_test.inc"
+
+static int ui_sharing(struct files_app *a, const char *path) { (void)a; (void)path; return 0; }
+static void program_sidecar_tests(void)
+{
+    char root[1024]; snprintf(root,sizeof(root),"%s/program-icons",getenv("TMPDIR"));
+    assert(!mkdir(root,0700)); program_icon_fixture(root);
+    du_file_icons_stop(); assert(!du_file_icons_root(root));
+    fake_image_tree();
+    const char *names[]={"custom","missing","bad","huge","calc"};
+    for (unsigned i=0;i<5;i++) {
+        char path[FM_PATH]; snprintf(path,sizeof(path),"/Programs/%s",names[i]);
+        int at=fake_file(path,4,0); assert(at>=0); fake_nodes[at].meta.exec=1;
+    }
+    fake_create("/Programs/Suite",FM_DIR);
+    int at=fake_file("/Programs/Suite/custom",4,0); assert(at>=0); fake_nodes[at].meta.exec=1;
+    at=fake_file("/Programs/Suite/app.elf",4,0); assert(at>=0); fake_nodes[at].meta.exec=1;
+    du_init(&ui,pixels,WIDTH,HEIGHT); memset(&app,0,sizeof(app)); app.test=1;
+    assert(!files_setup(&app,&ui,&fake_vfs,"/Programs"));
+    for (unsigned view=0;view<2;view++) {
+        du_get(&ui,107)->view=view ? DU_DETAILS : DU_ICONS; files_update(&app);
+        for (unsigned i=0;i<5;i++) {
+            int row=list_find(names[i]); assert(row>=0);
+            const uint32_t *small=app.rows[row].icon16,*large=app.rows[row].icon32; assert(small && large);
+            if (!i) assert(small[0]==PROGRAM_ICON_COLOR && large[0]==PROGRAM_ICON_COLOR);
+            else if (i<4) assert(small==du_icon_argb("application-x-executable",16));
+            else assert(small==du_icon_argb(du_icon_name("program:calc"),16));
+        }
+    }
+    assert(!files_navigate(&app,"/Programs/Suite")); files_update(&app);
+    for (unsigned i=0;i<2;i++) {
+        int row=list_find(i ? "app.elf" : "custom"); assert(row>=0);
+        assert(app.rows[row].icon16[0]==PROGRAM_ICON_COLOR && app.rows[row].icon32[0]==PROGRAM_ICON_COLOR);
+    }
+    struct du_file_icon_stats before,after; du_file_icons_snapshot(&before);
+    files_update(&app); files_update(&app); du_file_icons_snapshot(&after);
+    assert(before.extracted==after.extracted);
+    files_destroy(&app); fake_assert_clean(); du_file_icons_stop(); assert(!du_file_icons_root(NULL));
+    puts("PASS Files native icons: icons/details, valid/missing/malformed/oversized, built-in, subfolder/suffix and cache");
+}
+static void desktop_icon_visibility_tests(void)
+{
+    fake_image_tree(); memset(&app,0,sizeof(app));
+    (void)fake_create("/Documents/Desktop",FM_DIR); (void)fake_create("/Documents/Pictures",FM_DIR);
+    fake_file("/Documents/Desktop/Keep.txt",8,1);
+    assert(!setenv("CIUKI_SETTINGS","/system/settings/cxdeskicons.cfg",1));
+    int node=fake_file("/system/settings/cxdeskicons.cfg",512,0); assert(node>=0);
+    const char *const labels[]={"My Computer","My Documents","Recycle Bin","Pictures","Network Neighborhood"};
+    for(unsigned mask=0;mask<32;mask++) {
+        char text[512]; size_t n=0;
+        for(unsigned k=0;k<5;k++) n+=(size_t)snprintf(text+n,sizeof(text)-n,"system_icon_hidden%u=%d\n",k,!!(mask&(1u<<k)));
+        n+=(size_t)snprintf(text+n,sizeof(text)-n,"desktop_icons=0\n"); /* surface-only switch */
+        memcpy(fake_nodes[node].data,text,n); fake_nodes[node].meta.size=n;
+        if(!mask) { du_init(&ui,pixels,WIDTH,HEIGHT); assert(!files_setup(&app,&ui,&fake_vfs,"/Documents/Desktop")); }
+        else { files_desktop_icons_changed(&app); files_test_wait(&app); }
+        for(unsigned k=0;k<5;k++) assert((list_find(labels[k])<0)==!!(mask&(1u<<k)));
+        assert(list_find("Keep.txt")>=0);
+        const unsigned ids[]={0,2,4};
+        const unsigned kinds[]={FILES_NODE_COMPUTER,FILES_NODE_RECYCLE,FILES_NODE_NETWORK};
+        for(unsigned j=0;j<3;j++) {
+            unsigned found=0;
+            for(unsigned k=0;k<app.tree_count;k++) found+=app.tree[k].kind==kinds[j] && app.tree[k].depth==1;
+            assert(!!found==!(mask&(1u<<ids[j])));
+        }
+    }
+    /* A second user's absent values keep the defaults. No flags leak across profiles. */
+    assert(!setenv("CIUKI_SETTINGS","/system/settings/other-icons.cfg",1));
+    files_desktop_icons_changed(&app); files_test_wait(&app);
+    for(unsigned k=0;k<5;k++) assert(list_find(labels[k])>=0);
+    files_destroy(&app); assert(!unsetenv("CIUKI_SETTINGS"));
+    puts("PASS Files Desktop: all 32 system visibility combinations, live refresh, ordinary file and per-user defaults; all-icons toggle is surface-only");
 }
 int main(int argc, char **argv)
 {
@@ -783,8 +1349,14 @@ int main(int argc, char **argv)
     fake_image_tree();
     du_init(&ui, pixels, WIDTH, HEIGHT);
     app.test = 1; app.checkpoint = on_checkpoint; app.close = on_close; app.spawn = on_spawn; app.portrait = portrait;
+    app.sharing = ui_sharing;   /* production Files always has the nw2 Sharing route */
     assert(!files_setup(&app, &ui, &fake_vfs, "/"));
     assert(!strcmp(app.model.path, "/") && app.model.count == 4);
+    /* The integrated navigation surface must be present in the pinned frames. */
+    assert(app.menus[0].count == 14 && ui.menu_count == 7);   /* fx-bc-fm1: Tools */
+    assert(!strcmp(app.menus[5].label, "&Tools") && !strcmp(app.menus[6].label, "&Help"));
+    assert(!strcmp(app.menus[4].label, "F&avorites"));
+    assert(!du_get(&ui, 103)->hidden && !du_get(&ui, 105)->hidden);
     dump("root-details");
     script_coordinates();
 
@@ -794,7 +1366,8 @@ int main(int argc, char **argv)
     assert(ui.menu == 2);
     dump("menu-view");
     struct du_rect vbox = du_menu_box(&ui, app.view_items, 10, view.x, view.y + view.h);
-    click(vbox.x + 40, vbox.y + 3 + 17 + 8);
+    assert(app.view_items[6].id == 19);   /* fx-bc-fm1: Windows 98 order, the bars first */
+    click(vbox.x + 40, vbox.y + 3 + 5 * DU_MENU_ITEM_H + DU_MENU_SEP_H + DU_MENU_ITEM_H / 2);   /* List */
     assert(ui.menu < 0 && du_get(&ui, 107)->view == DU_LIST);
 
     /* Places > System: checkpoint 1. */
@@ -810,6 +1383,8 @@ int main(int argc, char **argv)
     struct du_rect fbox = du_menu_box(&ui, app.file_items, app.menus[0].count, file.x, file.y + file.h);
     dump("menu-file");
     click(fbox.x + 40, fbox.y + 3 + 17 + 17 + 9 + 8);
+    assert(ui.cascades && ui.cascade[ui.cascades-1].items[0].id==12);
+    key(DU_KEY_DOWN); key(DU_KEY_ENTER);
     assert(checkpoint_count == 2 && app.rename_index >= 0 && fake_lookup("/system/New Folder") >= 0);
     dump("cp2-new-folder");
 
@@ -828,7 +1403,8 @@ int main(int argc, char **argv)
     raw_files_event(&ui,&paste_batch,&app);assert(app.pending_command==6);
     files_test_wait(&app);
     assert(fm_same_path(app.model.path, "/system/Ciuki") && app.model.count == 0 && app.job_active);
-    dump("copy-progress");
+    uint64_t progress_time=ui.now; ui.now=1000000000ull; du_invalidate(&ui,ui.dialog.box);
+    dump("copy-progress"); ui.now=progress_time;
     tick();
     assert(!app.job_active && checkpoint_count == 4 && fake_lookup("/system/Ciuki/BOOT.CFG") >= 0);
     assert(app.model.count == 1 && app.model.entries[0].selected);
@@ -846,7 +1422,7 @@ int main(int argc, char **argv)
     key(DU_KEY_BACKSPACE); assert(fm_same_path(app.model.path, "/system") && !strcmp(app.model.entries[app.model.active].name, "Ciuki"));
 
     /* Views, sorting, selection keys. */
-    click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
+    activate(20); /* fx-explorer: this folder retains its own view; choose Details explicitly. */
     assert(du_get(&ui, 107)->view == DU_DETAILS);
     struct du_widget *list = du_get(&ui, 107);
     dump("system-details");
@@ -866,6 +1442,8 @@ int main(int argc, char **argv)
     event(CIUKI_INPUT_KEY, DU_KEY_LCTRL, 1, 0); click(list->box.x + 40, list_row_y(list, (unsigned)vmm)); event(CIUKI_INPUT_KEY, DU_KEY_LCTRL, 0, 0);
     assert(fm_selected(&app.model, NULL) == 4 && app.model.entries[vmm].selected);
     dump("multi-select");
+    click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
+    assert(list->view == DU_THUMBS);
     click(du_get(&ui, 9)->box.x + 10, du_get(&ui, 9)->box.y + 10);
     assert(list->view == DU_ICONS);
     dump("system-icons");
@@ -911,6 +1489,27 @@ int main(int argc, char **argv)
     assert(du_dialog_id(&ui) && fake_lookup("/system/Copy of BOOT.CFG") >= 0);
     dump("rename-error");
     key(DU_KEY_ENTER);
+    /* fx-w98audit: an empty name says "You must type a filename." (not the
+     * invalid-characters text); trailing periods and spaces are dropped. */
+    key(DU_KEY_F2); assert(app.rename_index >= 0);
+    key(DU_KEY_END); for (int k = 0; k < 40; k++) key(DU_KEY_BACKSPACE);
+    key(DU_KEY_ENTER);
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text, "You must type a filename.") && !strstr(ui.dialog.text, "characters"));
+    assert(fake_lookup("/system/Copy of BOOT.CFG") >= 0);
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    key(DU_KEY_F2); assert(app.rename_index >= 0);
+    key(DU_KEY_END); key(0x34); key(0x34); key(0x39); key(DU_KEY_ENTER);   /* "Copy of BOOT.CFG.. " */
+    assert(!du_dialog_id(&ui) && fake_lookup("/system/Copy of BOOT.CFG") >= 0);
+    /* fx-w98audit: a folder pasted into itself gets Windows 98's wording. */
+    fm_select_none(&app.model); assert(fm_select_name(&app.model, "Ciuki", 0) >= 0);
+    chord(DU_KEY_LCTRL, 0x2e);
+    assert(!files_navigate(&app, "/system/Ciuki")); files_test_wait(&app);
+    chord(DU_KEY_LCTRL, 0x2f); tick();
+    assert(du_dialog_id(&ui) && strstr(ui.dialog.text, "Cannot copy Ciuki: The destination folder is a subfolder of the source folder."));
+    key(DU_KEY_ENTER); assert(!du_dialog_id(&ui));
+    assert(!files_navigate(&app, "/system")); files_test_wait(&app);
+    fm_select_none(&app.model); assert(fm_select_name(&app.model, "Copy of BOOT.CFG", 0) >= 0); files_update(&app);   /* the script's state before this block */
+    puts("PASS fx-w98audit Files: empty rename message, trailing periods/spaces dropped, folder into itself message");
 
     /* Tree: collapse the root, expand again; address bar navigation. */
     struct du_widget *tree = du_get(&ui, 105);
@@ -954,16 +1553,25 @@ int main(int argc, char **argv)
     app.model.fs.read=fake_vfs.read;
     closed = 0;
     /* Alt+F4 closes. */
-    chord(DU_KEY_LALT, DU_KEY_F4); assert(closed);
+    /* filesperf: a folder visit leaves its history record unsaved (the save is deferred off the click);
+     * closing writes it first, then the next service pass closes the window. */
+    chord(DU_KEY_LALT, DU_KEY_F4);
+    for (int i = 0; i < 50 && !closed; i++) { clock_ns += 100000000ull; du_tick(&ui, clock_ns); files_test_wait(&app); }
+    assert(closed);
     files_destroy(&app);
     fake_assert_clean();
     computer_ui_tests();
     ntfs_warning_tests();
     removable_ui_tests();
+    removal_async_tests();
+    fixed_volume_ui_tests();
     empty_optical_ui_tests();
     floppy_ui_tests();
+    card_reader_ui_tests();
     external_removal_tests();
     label_cache_tests();
+    optical_poll_tests();
+    fixed_label_tests();
     autoplay_verb_tests();
     blocker_dialog_tests();
     /* Default associations run through the actual Files controller. */
@@ -991,16 +1599,41 @@ int main(int argc, char **argv)
     struct du_event context={.type=DU_EV_CONTEXT,.id=107,.index=folder,.x=200,.y=200};
     files_event(&ui,&context,&app);
     int music_command=0;
-    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"Music Player")) music_command=app.popup[i].id;
+    for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && strstr(app.popup[i].label,"usic Player")) music_command=app.popup[i].id;
     assert(music_command); du_popup(&ui,NULL,0,0,0,0);
     struct du_event play_folder={.type=DU_EV_ACTIVATE,.id=music_command}; files_event(&ui,&play_folder,&app);
     assert(!strcmp(launched,"/Programs/music") && !strcmp(launch_path,"/Documents/Music"));
     /* Desktop navigation remains distinct from the music context command. */
     assert(music_command!=303); fake_create("/Documents/Desktop",FM_DIR);
     activate(303); assert(!strcmp(app.model.path,"/Documents/Desktop"));
+    /* fx-midisf: .rmi is a MIDI sequence for Media Player; a .sf2 bank
+     * has its own type and opens (and offers) Install SoundFont through the
+     * Control Panel MIDI tab, which asks before installing. */
+    assert(!files_navigate(&app,"/Documents"));
+    fake_file("/Documents/Song.RMI",100,1); fake_file("/Documents/Bank.SF2",100,1); assert(!files_navigate(&app,"/Documents"));
+    int song=list_find("Song.RMI"),bank=list_find("Bank.SF2"); assert(song>=0 && bank>=0);
+    char type[48]; assert(!strcmp(fm_type_name(&app.model.entries[song],type,sizeof(type)),"MIDI Sequence"));
+    assert(!strcmp(fm_type_name(&app.model.entries[bank],type,sizeof(type)),"SoundFont Bank"));
+    fm_select(&app.model,(unsigned)song,0); app.model.active=(unsigned)song; files_update(&app); key(DU_KEY_ENTER);
+    assert(!ui.dialog.kind && !strcmp(launched,"/Programs/mplayer") && strstr(launch_path,"Song.RMI"));
+    bank=list_find("Bank.SF2"); fm_select(&app.model,(unsigned)bank,0); app.model.active=(unsigned)bank; files_update(&app); key(DU_KEY_ENTER);
+    assert(!ui.dialog.kind && !strcmp(launched,"/Programs/control") && !strcmp(launch_path,"--install-soundfont=/Documents/Bank.SF2"));
+    struct du_event bank_menu={.type=DU_EV_CONTEXT,.id=107,.index=bank,.x=200,.y=200};
+    files_event(&ui,&bank_menu,&app);
+    int install=0; for (unsigned i=0;i<app.popup_count;i++) if (app.popup[i].label && !strcmp(app.popup[i].label,"Install SoundFont")) install=app.popup[i].id;
+    assert(install); du_popup(&ui,NULL,0,0,0,0); launched[0]=launch_path[0]=0;
+    struct du_event install_bank={.type=DU_EV_ACTIVATE,.id=install}; files_event(&ui,&install_bank,&app);
+    assert(!strcmp(launched,"/Programs/control") && !strcmp(launch_path,"--install-soundfont=/Documents/Bank.SF2"));
+    int folder_row=list_find("Music"); struct du_event folder_menu={.type=DU_EV_CONTEXT,.id=107,.index=folder_row,.x=200,.y=200};
+    files_event(&ui,&folder_menu,&app);
+    for (unsigned i=0;i<app.popup_count;i++) assert(!app.popup[i].label || strcmp(app.popup[i].label,"Install SoundFont"));
+    du_popup(&ui,NULL,0,0,0,0);
     files_destroy(&app); fake_assert_clean();
     file_drag_tests();
     system_name_tests();
+    thumbnail_tests(argc>3 ? argv[3] : NULL);
+    program_sidecar_tests();
+    desktop_icon_visibility_tests();
     free(pixels);
     puts("PASS Files UI: script checkpoints 1-5, views, sorting, selection, context menus, properties, replace, Copy of, rename errors, tree, address, open, help/about");
     return 0;

@@ -27,6 +27,15 @@ static unsigned mode;
 static char step_name[96];
 static unsigned frames_checked, visible_pixels_checked;
 
+static int oracle_window_visible(const struct desk_client *c)
+{
+    /* Show Desktop covers ordinary tool windows that Minimize All cannot
+     * minimize. Native and Win32 topmost windows stay above that layer. */
+    /* fx-deskopen: a launched window is not on the screen before its first frame (or its placeholder). */
+    return c->window && !c->minimized && !(c->awaiting_frame && !c->internal && !c->placeholder) &&
+        (!d.sh.desktop_raised || (c->v3_style & DESK_V3_TOPMOST) || (c->native_flags & DESK_NATIVE_TOPMOST));
+}
+
 static void visible_oracle(void)
 {
     /* 32 bpp only: the scanout holds the exact XRGB pixels. A pixel of a
@@ -34,22 +43,22 @@ static void visible_oracle(void)
      * shell chrome and no pointer covers is that surface's own pixel. */
     if (mode==MODE_BATCH16) return;
     struct desk_box pointer={d.mouse_x-40,d.mouse_y-40,80,80};
-    struct desk_box occluders[SH_LEVELS+6]; unsigned occluder_count=d.shell ? desk_shell_occluders(&d,occluders) : 0;
+    struct desk_box occluders[SH_OVERLAYS]; unsigned occluder_count=d.shell ? desk_shell_occluders(&d,occluders) : 0;
     for (int i=0;i<DESK_CLIENTS;i++) {
         const struct desk_client *c=&d.clients[i];
-        if (!c->window || c->minimized || c->collapsed || !c->pixels || c->internal) continue;
+        if (!oracle_window_visible(c) || c->collapsed || !c->pixels || c->internal) continue;
         struct desk_box b=desk_content(c);
         if (b.w!=(int)c->info.width || b.h!=(int)c->info.height || c->gfx_width) continue;
         for (int y=b.y;y<b.y+b.h;y++) for (int x=b.x;x<b.x+b.w;x++) {
-            if (x<0 || y<DESK_BAR || x>=(int)d.width || y>=(int)d.height ||
-                (d.shell && desk_taskbar_front(&d) && desk_contains(desk_taskbar(&d),x,y)) ||
+            if (x<0 || y<DESK_TOPBAR || x>=(int)d.width || y>=(int)d.height ||
+                (d.shell && desk_taskbar_above(&d,i) && desk_contains(desk_taskbar(&d),x,y)) ||
                 desk_contains(pointer,x,y)) continue;
             if(d.geometry_outline) {
                 struct desk_box q=d.geometry_preview;
                 if(desk_contains(q,x,y) && (x<q.x+3 || x>=q.x+q.w-3 || y<q.y+3 || y>=q.y+q.h-3)) continue;
             }
             int covered=0;
-            for (int j=0;j<DESK_CLIENTS && !covered;j++) if (j!=i && d.clients[j].window && !d.clients[j].minimized &&
+            for (int j=0;j<DESK_CLIENTS && !covered;j++) if (j!=i && oracle_window_visible(&d.clients[j]) &&
                 d.clients[j].order>c->order && desk_contains(desk_outer(&d.clients[j]),x,y)) covered=1;
             for (unsigned k=0;k<occluder_count && !covered;k++) {
                 struct desk_box q=occluders[k]; q.x-=8; q.y-=16; q.w+=16; q.h+=32;
@@ -61,6 +70,8 @@ static void visible_oracle(void)
             if (got!=want) {
                 fprintf(stderr,"%s %s: window %d client pixel %d,%d on screen %06x, its surface %06x\n",
                         mode_names[mode],step_name,i,x,y,got,want);
+                fprintf(stderr,"desktop_raised=%d scene_visible=%d erased=%d\n",
+                        d.sh.desktop_raised,desk_scene_visible(&d,c),desk_client_erased(c));
                 abort();
             }
             visible_pixels_checked++;
@@ -90,6 +101,7 @@ static void batch_frame(void)
         unsigned blue=(s&255)+(((*under&255)*(255-a)+127)/255);
         *under=red<<16|green<<8|blue;
     }
+    (void)desk_animation_held_restore(&d,expected,visible);   /* fx-deskmotion2: rows revealed in slices */
     for (unsigned i=0;i<d.width*d.height;i++) {
         uint32_t a=expected[i], b=visible[i];
         if (pixel_bpp==16) { a=((a>>8)&0xf800)|((a>>5)&0x07e0)|((a>>3)&31); b=((b>>8)&0xf800)|((b>>5)&0x07e0)|((b>>3)&31); }
@@ -138,7 +150,7 @@ static void begin(unsigned m, int shell)
     mode=m; fake_reset(); struct desk_ops ops=fake_ops; ops.present=m>=MODE_BATCH32 ? packed_upload : upload;
     desk_init(&d,&ops,640,480); d.display=7; d.mouse_x=600; d.mouse_y=12;
     pixel_bpp=m==MODE_BATCH16 ? 16 : 32;
-    d.pixels=calloc((size_t)d.width*d.height,4); scanout=calloc((size_t)d.width*(d.height+2),4);
+    d.pixels=calloc((size_t)d.width*d.height,4); display_row=0;scanout=calloc((size_t)d.width*(d.height+2),4);
     assert(d.pixels && scanout);
     caps=0; shown=fail_copy=fail_cursor=fail_fill=fail_write=0; vram_first=vram_end=0;
     if (m==MODE_ENGINE) { caps=3; d.accel=service; desk_accel_reset(&d,55); assert(d.hw_cursor); }
@@ -153,7 +165,8 @@ static void end(void)
 {
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
     desk_render_release(&d); free(d.pixels); free(scanout);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
+    sh_icons_free(&d); free(d.sh.wall);   /* fx-bigfolders: the icons own their strings */
+    free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
     assert(!fake_live());
 }
@@ -166,6 +179,7 @@ static void fill_pattern(int i, uint32_t salt)
 static void native_damage(int i, unsigned x, unsigned y, unsigned w, unsigned h)
 {
     struct ciuki_message m; desk_message(&m,DESK_DAMAGE,20); m.sender_pid=d.clients[i].pid;
+    m.data[0]=d.clients[i].version;m.data[2]=d.clients[i].minor;
     desk_put32(m.data+4,x); desk_put32(m.data+8,y); desk_put32(m.data+12,w); desk_put32(m.data+16,h);
     desk_receive(&d,i,&m);
     if (!d.clients[i].window) { fprintf(stderr,"dropped by damage %u,%u %ux%u at %s\n",x,y,w,h,step_name); abort(); }
@@ -348,8 +362,10 @@ static void internal_scenario(unsigned m)
 {
     /* The trial's shape: a shell window (Run, Programs, AutoPlay...) and
      * native windows are open when the first v3 window (NetSurf) starts.
-     * desk_v3_restack then places every internal window above all others;
-     * only the new v3 window's own frame was repainted. */
+     * desk_v3_restack used to place every internal window above all others
+     * (only the new v3 window's own frame was repainted). fx-areafix2: the
+     * shell's windows are ordinary windows; the v3 restack keeps the native
+     * window above Run, and both keep repainting correctly. */
     begin(m,1);
     int run=desk_internal_open(&d,DESK_INTERNAL_RUN); assert(run>=0);
     snprintf(step_name,sizeof(step_name),"internal opened"); frame();
@@ -361,14 +377,64 @@ static void internal_scenario(unsigned m)
     v3_peer(30);
     int browser=v3_create(31,1,DESK_V3_OVERLAPPED,0,380,300,0x0a0b0c);
     snprintf(step_name,sizeof(step_name),"browser starts, internal restacked"); frame();
-    assert(d.clients[run].order>d.clients[native].order && browser>=0);
+    assert(d.clients[native].order>d.clients[run].order && browser>=0);
     for (unsigned round=0;round<3;round++) {
         fill_pattern(native,round*0x030303u); native_damage(native,0,0,260,160);
-        snprintf(step_name,sizeof(step_name),"native animates under internal %u",round); frame();
+        snprintf(step_name,sizeof(step_name),"native animates over internal %u",round); frame();
         desk_damage_add(&d.damage,desk_content(&d.clients[run]),d.width,d.height);
-        snprintf(step_name,sizeof(step_name),"internal repaints %u",round); frame();
+        snprintf(step_name,sizeof(step_name),"internal repaints under native %u",round); frame();
     }
     end();
+}
+
+/* Native/Win32 topmost and taskbar share the same stack on every presenter. */
+static int native_v2_window(int ch,int surf,unsigned w,unsigned h,int x,int y)
+{
+    fake_channel(ch);int i=desk_add_client(&d,ch);assert(i>=0);struct ciuki_message msg;
+    desk_message(&msg,DESK_HELLO,4);msg.data[0]=2;msg.sender_pid=42+i;desk_receive(&d,i,&msg);
+    fake_surface(surf,w,h,0x123456);desk_message(&msg,DESK_CREATE_WINDOW,20);
+    msg.data[0]=2;msg.sender_pid=42+i;msg.fd_count=1;msg.fds[0]=surf;
+    desk_put32(msg.data+4,w);desk_put32(msg.data+8,h);desk_put32(msg.data+12,4);memcpy(msg.data+16,"Test",4);
+    desk_receive(&d,i,&msg);assert(d.clients[i].window);desk_move(&d,i,x,y);fill_pattern(i,0);return i;
+}
+static void native_topmost_scenario(unsigned m)
+{
+    begin(m,1);
+    int a=native_v2_window(10,20,280,180,160,280);
+    int b=native_v2_window(11,21,260,180,220,260);
+    struct ciuki_message flags;desk_message(&flags,DESK_SET_WINDOW_FLAGS,8);
+    flags.data[0]=2;flags.sender_pid=d.clients[a].pid;desk_put32(flags.data+4,DESK_NATIVE_TOPMOST|DESK_NATIVE_TOPMOST_MENU);
+    desk_receive(&d,a,&flags);assert(d.clients[a].v3_style&DESK_V3_TOPMOST);
+    snprintf(step_name,sizeof(step_name),"native joins topmost band");frame();
+    desk_focus(&d,b);assert(d.clients[a].order>d.clients[b].order);
+    snprintf(step_name,sizeof(step_name),"normal activation stays below topmost");frame();
+    v3_peer(30);int v=v3_create(31,1,DESK_V3_OVERLAPPED|DESK_V3_TOPMOST,0,300,320,0x334455);
+    assert(d.clients[v].order>d.clients[a].order && !desk_taskbar_above(&d,v));
+    snprintf(step_name,sizeof(step_name),"Win32 topmost above taskbar");frame();
+    desk_taskbar_raise(&d);assert(desk_taskbar_above(&d,v));
+    snprintf(step_name,sizeof(step_name),"taskbar above Win32 and native");frame();
+    desk_focus(&d,a);assert(d.clients[a].order>d.clients[v].order && !desk_taskbar_above(&d,a));
+    snprintf(step_name,sizeof(step_name),"native activation above Win32 and taskbar");frame();
+    for (unsigned round=0;round<3;round++) {
+        fill_pattern(a,round*0x030303u);native_damage(a,0,0,280,180);
+        snprintf(step_name,sizeof(step_name),"native above bar animates %u",round);frame();
+        desk_taskbar_raise(&d);snprintf(step_name,sizeof(step_name),"bar raises %u",round);frame();
+        fill_pattern(a,round*0x050505u);native_damage(a,0,0,280,180);
+        snprintf(step_name,sizeof(step_name),"native below bar animates %u",round);frame();
+        desk_focus(&d,a);snprintf(step_name,sizeof(step_name),"native raises %u",round);frame();
+    }
+    desk_minimize(&d,a);snprintf(step_name,sizeof(step_name),"topmost minimized");frame();
+    desk_minimize(&d,a);assert(d.clients[a].v3_style&DESK_V3_TOPMOST);
+    snprintf(step_name,sizeof(step_name),"topmost restored");frame();
+    d.sh.cfg.taskbar_top=0;desk_shell_geometry(&d);desk_taskbar_raise(&d);
+    assert(!desk_taskbar_above(&d,a));snprintf(step_name,sizeof(step_name),"taskbar topmost off");frame();
+    d.sh.cfg.taskbar_top=1;d.sh.cfg.taskbar_autohide=1;desk_shell_geometry(&d);
+    desk_taskbar_raise(&d);assert(!desk_taskbar_above(&d,a));
+    snprintf(step_name,sizeof(step_name),"auto hide outside band");frame();
+    d.sh.cfg.taskbar_autohide=0;desk_shell_geometry(&d);desk_taskbar_raise(&d);
+    snprintf(step_name,sizeof(step_name),"taskbar topmost restored");frame();
+    desk_menu_open(&d,SH_MENU_START,0,0);snprintf(step_name,sizeof(step_name),"Start menu above band");frame();
+    desk_menu_close(&d);end();
 }
 
 /* ---- randomized sequences over every operation ---- */
@@ -440,6 +506,7 @@ int main(int argc, char **argv)
         covered_scenario(m,0); covered_scenario(m,1);
         restack_scenario(m);
         internal_scenario(m);
+        native_topmost_scenario(m);
         for (unsigned run=0;run<runs;run++) fuzz(m,run);
         printf("fx-2 %s: covering window unchanged under animation/scroll/move/retitle/MONO/INVERT/KEYED, "
                "z-order changes repainted, %u randomized sequences\n",mode_names[m],runs);

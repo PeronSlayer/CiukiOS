@@ -1,0 +1,170 @@
+CiukiOS Wine 10.0: binary CHM keyword and associative indexes
+LGPL-2.1-or-later. Format reference: Free Pascal CHM reader and types.
+
+--- a/dlls/hhctrl.ocx/hhctrl.h
++++ b/dlls/hhctrl.ocx/hhctrl.h
+@@ -77,6 +77,7 @@
+ 
+     HTREEITEM id;
+     LPWSTR keyword;
++    LPWSTR see_also;
+     ChmPath merge;
+ 
+     int nItems;
+@@ -194,6 +195,7 @@
+     CHMInfo *pCHMInfo;
+     ContentItem *content;
+     IndexItem *index;
++    IndexItem *alink;
+     IndexPopup popup;
+     SearchTab search;
+     ContentsTab contents;
+@@ -217,6 +219,9 @@
+ 
+ void InitIndex(HHInfo*);
+ BOOL HH_SelectIndex(HHInfo *, const WCHAR *, BOOL);
++BOOL HH_SelectLink(HHInfo *, const WCHAR *, BOOL, BOOL);
++IndexItem *HH_BinaryIndex(HHInfo *, BOOL);
++void HH_FreeBinaryIndex(IndexItem *);
+ LRESULT OnTopicChange(HHInfo *, void *);
+ HWND HH_TextPopup(HWND, const WCHAR *, const HH_POPUPW *);
+ void HH_CloseTextPopup(void);
+--- a/dlls/hhctrl.ocx/Makefile.in
++++ b/dlls/hhctrl.ocx/Makefile.in
+@@ -8,6 +8,8 @@
+ 	help.c \
+ 	hhctrl.c \
+ 	hhpopup.c \
++	hhbinary.c \
++	chm_binary.c \
+ 	hhctrl.rc \
+ 	hhctrl_tlb.idl \
+ 	hhtoolbar.svg \
+--- a/dlls/hhctrl.ocx/help.c
++++ b/dlls/hhctrl.ocx/help.c
+@@ -619,6 +619,7 @@
+         break;
+     case TAB_INDEX:
+         iiter = (IndexItem *) user_data;
++        if (iiter->see_also) { HH_SelectIndex(info,iiter->see_also,TRUE); return 0; }
+         if(iiter->nItems == 0) {
+             FIXME("No entries for this item!\n");
+             return 0;
+--- a/dlls/hhctrl.ocx/hhctrl.c
++++ b/dlls/hhctrl.ocx/hhctrl.c
+@@ -335,7 +335,7 @@
+         }
+         free(window); return NULL;
+     }
+-    case HH_KEYWORD_LOOKUP: {
++    case HH_KEYWORD_LOOKUP: case HH_ALINK_LOOKUP: {
+         const HH_ALINKW *link=(const HH_ALINKW *)data;
+         HWND help;
+         HHInfo *info;
+@@ -349,7 +349,7 @@
+                 if (!keywords) return NULL;
+                 for (word=keywords; word && !found; word=next) {
+                     next=wcschr(word,';'); if (next) *next++=0;
+-                    found=HH_SelectIndex(info,word,TRUE);
++                    found=HH_SelectLink(info,word,TRUE,command==HH_ALINK_LOOKUP);
+                 }
+                 free(keywords);
+                 if (!found && link->pszUrl) NavigateToUrl(info,link->pszUrl);
+--- a/dlls/hhctrl.ocx/index.c
++++ b/dlls/hhctrl.ocx/index.c
+@@ -267,8 +267,14 @@
+     IStream *stream;
+ 
+     info->index = calloc(1, sizeof(IndexItem));
++    if (!info->index) return;
+     info->index->nItems = 0;
+-    SetChmPath(&info->index->merge, info->pCHMInfo->szFile, info->WinType.pszIndex);
++    SetChmPath(&info->index->merge, info->pCHMInfo->szFile, info->WinType.pszIndex ? info->WinType.pszIndex : L"");
++    info->index->next=HH_BinaryIndex(info,FALSE);
++    if (info->index->next) {
++        fill_index_tree(info->tabs[TAB_INDEX].hwnd,info->index->next);
++        return;
++    }
+ 
+     stream = GetChmStream(info->pCHMInfo, info->pCHMInfo->szFile, &info->index->merge);
+     if(!stream) {
+@@ -287,48 +293,48 @@
+  */
+ void ReleaseIndex(HHInfo *info)
+ {
+-    IndexItem *item = info->index, *next;
+-    int i;
+-
+-    if(!item) return;
+-    /* Note: item->merge is identical for all items, only free once */
+-    free(item->merge.chm_file);
+-    free(item->merge.chm_index);
+-    while(item) {
+-        next = item->next;
+-
+-        free(item->keyword);
+-        for(i=0;i<item->nItems;i++) {
+-            free(item->items[i].name);
+-            free(item->items[i].local);
+-        }
+-        free(item->items);
+-
+-        item = next;
+-    }
++    if (info->index) {
++        free(info->index->merge.chm_file);
++        free(info->index->merge.chm_index);
++        HH_FreeBinaryIndex(info->index);
++        info->index=NULL;
++    }
++    HH_FreeBinaryIndex(info->alink); info->alink=NULL;
+ }
+ 
+ /* CiukiOS: select the caller's keyword and reuse Wine's topic chooser. */
+-BOOL HH_SelectIndex(HHInfo *info, const WCHAR *query, BOOL activate)
+-{
+-    IndexItem *item;
++BOOL HH_SelectLink(HHInfo *info, const WCHAR *query, BOOL activate, BOOL associative)
++{
++    IndexItem *item, *root;
+     LVITEMW state={0};
+-    int position=0;
++    unsigned redirects=0, count=0;
++    int position;
+     if (!info || !info->index || !query) return FALSE;
+-    for (item=info->index->next; item; item=item->next,position++) {
++    if (associative && !info->alink) info->alink=HH_BinaryIndex(info,TRUE);
++    root=associative ? info->alink : info->index->next;
++    for (item=root;item;item=item->next) count++;
++again:
++    position=0;
++    for (item=root; item; item=item->next,position++) {
+         if (item->keyword && !lstrcmpiW(item->keyword,query)) {
+-            state.stateMask=LVIS_SELECTED|LVIS_FOCUSED;
+-            state.state=LVIS_SELECTED|LVIS_FOCUSED;
+-            SendMessageW(info->tabs[TAB_INDEX].hwnd,LVM_SETITEMSTATE,position,(LPARAM)&state);
+-            SendMessageW(info->tabs[TAB_INDEX].hwnd,LVM_ENSUREVISIBLE,position,FALSE);
++            if (activate && item->see_also) {
++                if (++redirects>count) return FALSE;
++                query=item->see_also; goto again;
++            }
++            if (!associative) {
++                state.stateMask=LVIS_SELECTED|LVIS_FOCUSED;
++                state.state=LVIS_SELECTED|LVIS_FOCUSED;
++                SendMessageW(info->tabs[TAB_INDEX].hwnd,LVM_SETITEMSTATE,position,(LPARAM)&state);
++                SendMessageW(info->tabs[TAB_INDEX].hwnd,LVM_ENSUREVISIBLE,position,FALSE);
++            }
+             if (activate) {
+                 DWORD saved=info->current_tab;
+-                info->current_tab=TAB_INDEX;
+-                OnTopicChange(info,item);
+-                info->current_tab=saved;
++                info->current_tab=TAB_INDEX; OnTopicChange(info,item); info->current_tab=saved;
+             }
+             return TRUE;
+         }
+     }
+     return FALSE;
+ }
++BOOL HH_SelectIndex(HHInfo *info,const WCHAR *query,BOOL activate)
++{ return HH_SelectLink(info,query,activate,FALSE); }

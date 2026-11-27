@@ -1,0 +1,16 @@
+{
+  "name": "FreeDOS CPIDOS v3.0 CP437",
+  "copyright": "Copyright (C) 2002-2011 Henrique Peron",
+  "licence": "GPL-2.0-or-later",
+  "licence_file": "upstream/freedos/COPYING.TXT",
+  "upstream": "https://gitlab.com/FreeDOS/base/cpidos",
+  "mirror": "https://github.com/dosbox-staging/dosbox-staging/blob/a722af9d015dd3162c4ad95e0a469b7e77040bb9/resources/freedos-cpi/EGA.CPI",
+  "git_blob": "447131cce547e889a9b273e83a3d70b436aabbe4",
+  "generator": "scripts/build_cp437.py",
+  "output": "src/kernel/vm/cp437_font.inc",
+  "sizes": [
+    8,
+    14,
+    16
+  ]
+}

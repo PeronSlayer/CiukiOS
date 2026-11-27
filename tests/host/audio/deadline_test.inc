@@ -136,6 +136,11 @@ static void test_deferred_service_logs(void)
 
 /* Execute the real worker wait. Its wake predicate is intentionally already
  * true in the last row, reproducing an IRQ racing a long refill. */
+static void idle_audio_notification(uint64_t deadline)
+{
+    CHECK(deadline == UINT64_MAX);
+    audio_wake(); /* a new source/IRQ ends the wait immediately */
+}
 static void test_fullscreen_refill_wait(void)
 {
     late_setup();late_start();
@@ -146,10 +151,12 @@ static void test_fullscreen_refill_wait(void)
     audio_worker_wait();CHECK(g_ticks-before==2);
     audio.pending=true;before=g_ticks;
     audio_worker_wait();CHECK(g_ticks-before==1 && audio.pending);
-    /* The next iteration consumes pending work; an idle full screen retains
-     * the cheap 50 ms wait and ordinary audio keeps its 4 ms policy. */
+    /* A halted transport has no refill deadline. Its next source wakes the
+     * condition, without an idle timer and without delaying first playback. */
     audio.pending=false;audio.running=false;ac97.published=0;before=g_ticks;
-    audio_worker_wait();CHECK(g_ticks-before==50);
+    audio_wait_hook=idle_audio_notification;
+    audio_worker_wait();CHECK(g_ticks==before && audio.pending);
+    audio_wait_hook=NULL; audio.pending=false;
     fullscreen_hook=false;late_cleanup();
-    puts("f3-39 refill wait: running window=4ms full-screen=2ms, pending IRQ forces real 1ms block without lost wake; idle=50ms PASS");
+    puts("f3-39 refill wait: running window=4ms full-screen=2ms, pending IRQ forces real 1ms block without lost wake; fx-idle43 idle=event-only (20->0 timer wakes/s) PASS");
 }

@@ -38,6 +38,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  * Original donor copyright/permission notice is retained at the top. */
 #include "driver.h"
 #include "registers.h"
+#include <ciuki/kpages.h>
 
 #include "../render3d.h"
 static const struct render3d_family render_family = {
@@ -45,7 +46,35 @@ static const struct render3d_family render_family = {
 };
 
 #define XRX_PORT 0x3d6u
-static struct i740_engine engine;
+/* fx-bootmap (Linux driver model): the present card's engine record (about 4.5 KB with its saved cursor)
+ * is a zeroed NORMAL page run (<ciuki/kpages.h>) taken when the registry binds
+ * this driver (eligible/attempt_begin/start), seeded from the small const
+ * template below and kept while the driver is bound. An unbound driver reports
+ * the template's state. Never image storage in the 16 MiB boot map. */
+static struct i740_engine *engine;
+static const struct video_native engine_template={.id="i740",.name="Intel i740",
+    .marker="accel-i740.cfg",.reason="pending",.cpu_safe=true};
+static const char *bind_refusal;
+static struct i740_engine *engine_bind(void)
+{
+    if (!engine) {
+        struct i740_engine *e=kpages_alloc(sizeof(*e));
+        if (!e) { bind_refusal="driver_memory"; return 0; }
+        e->native=engine_template;
+        engine=e;
+    }
+    return engine;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM3, KM10.5): INTEL.CKM's exit gives back the engine
+ * record engine_bind took for this load (kept while the driver is bound; a reload starts with a
+ * fresh .bss and would take another). The settled stop released every access (native.c
+ * video_release, the windows with them); an access still held keeps the record. */
+void i740_module_release(void)
+{
+    if (!engine || engine->native.access_count || engine->native.touched) return;
+    kpages_free(engine,sizeof(*engine));
+    engine=0;
+}
 static uint8_t xr(struct video_native *s, uint8_t index)
 { return s->io.indexed_read(s->io.ctx,XRX_PORT,index); }
 static void xw(struct video_native *s, uint8_t index, uint8_t value)
@@ -232,7 +261,8 @@ static bool probe(const struct pci_func *p)
 }
 static bool eligible(const struct fb_device *fb)
 {
-    struct video_native *s=&engine.native; const char *why;
+    struct i740_engine *bound=engine_bind(); if (!bound) return false;
+    struct video_native *s=&bound->native; const char *why;
     if (display_accel_disabled(&why)) { s->reason=why; return false; }
     if (s->quarantined || s->attempted) return false;
     if (!video_format(fb)) { s->reason="unsupported_format"; return false; }
@@ -241,14 +271,15 @@ static bool eligible(const struct fb_device *fb)
 static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs)
 {
     (void)vfs;
-    struct i740_engine *e=&engine; struct video_native *s=&e->native;
+    struct i740_engine *e=engine_bind(); if (!e) return 0;
+    struct video_native *s=&e->native;
     const struct pci_func *p=display_driver_owner(), *proved=0;
     const struct display_driver *table[]={&i740_driver}; const char *why;
     if (display_accel_disabled(&why) || s->quarantined || !s->armed || !video_format(fb) ||
         fb!=fbdev_get() || display_driver_select(fb,table,1,&proved)!=&i740_driver || p!=proved) return 0;
     s->fb=*fb; s->cpu_safe=true; s->reason="transport_refused"; s->pending_record=true;
     uint32_t base=p->bar[1]&~15u;
-    if ((base&0x7ffff) || !video_disjoint(base,0x80000,fb->phys,g_boot.display.vram_bytes)) return 0;
+    if ((base&0x7ffff) || !video_disjoint(base,0x80000,fb->phys,bootinfo_get()->display.vram_bytes)) return 0;
     void *mmio=video_map(s,RES_MMIO,base,0x80000);
     if (!mmio || !video_claim_vga_ports(s)) goto fail;
     video_hardware_io(s,mmio);
@@ -264,7 +295,7 @@ static const struct accel_ops *start(const struct fb_device *fb, struct vfs *vfs
         (uint32_t)(xr(s,CURSOR_BASEADDR_HI)&0x3f)<<16;
     e->cursor=0;
     if (e->cursor_offset>=fb->size && e->cursor_offset<=0x3ff000 &&
-        (uint64_t)e->cursor_offset+4096<=g_boot.display.vram_bytes)
+        (uint64_t)e->cursor_offset+4096<=bootinfo_get()->display.vram_bytes)
         e->cursor=video_map(s,RES_MMIO,fb->phys+e->cursor_offset,4096);
     if (i740_engine_prepare(e)) goto fail;
     if (fbdev_accel_probe(fb,video_probe_pixels,s)) goto fail;
@@ -274,18 +305,20 @@ fail:
     video_release(s); return 0;
 }
 static const struct accel_ops *fallback(void)
-{ struct video_native *s=&engine.native; if (s->touched) { (void)video_sync(s); return &s->ops; } return 0; }
-static int begin(struct vfs *v) { return video_marker_begin(&engine.native,v); }
-static int end(struct vfs *v) { return video_marker_end(&engine.native,v); }
-static int failed(struct vfs *v) { return video_marker_failed(&engine.native,v); }
-static void record(void) { video_record(&engine.native); }
-static void quarantine(const char *why) { (void)video_fault(&engine.native,why,-EIO); }
-static bool summary(bool *r, bool *u, const char **why) { return video_summary(&engine.native,r,u,why); }
-static void snapshot(struct ciuki_accel_info *out) { video_snapshot(&engine.native,out); }
-static struct i740_engine engine={.native={.id="i740",.name="Intel i740",
-    .marker="C:/system/settings/accel-i740.cfg",.reason="pending",.cpu_safe=true}};
+{ if (!engine) return 0; struct video_native *s=&engine->native; if (s->touched) { (void)video_sync(s); return &s->ops; } return 0; }
+static int begin(struct vfs *v) { struct i740_engine *e=engine_bind(); return e ? video_marker_begin(&e->native,v) : -ENOMEM; }
+static int end(struct vfs *v) { return engine ? video_marker_end(&engine->native,v) : -EIO; }
+static int failed(struct vfs *v) { return engine ? video_marker_failed(&engine->native,v) : 0; }
+static void record(void) { if (engine) video_record(&engine->native); }
+static void quarantine(const char *why) { if (engine) (void)video_fault(&engine->native,why,-EIO); }
+static bool summary(bool *r, bool *u, const char **why)
+{
+    if (engine) return video_summary(&engine->native,r,u,why);
+    *r=*u=false; *why=bind_refusal ? bind_refusal : engine_template.reason; return true;
+}
+static void snapshot(struct ciuki_accel_info *out) { if (engine) video_snapshot(&engine->native,out); else memset(out,0,sizeof(*out)); }
 const struct display_driver i740_driver={
-    .render3d=&render_family,.id="i740",.attempt_files={"C:/system/settings/accel.cfg","C:/system/settings/accel-i740.cfg"},.name="Intel i740",.matches=matches,
+    .render3d=&render_family,.id="i740",.attempt_files={"accel.cfg","accel-i740.cfg"},.name="Intel i740",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=probe,.eligible=eligible,.start=start,
     .fallback=fallback,.attempt_begin=begin,.attempt_end=end,.attempt_failed=failed,.record=record,
     .quarantine=quarantine,.summary=summary,.snapshot=snapshot,.cursor_test=video_cursor_test};

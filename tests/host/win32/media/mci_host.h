@@ -41,6 +41,9 @@ extern FILE *trace;
 extern uint32_t now_ms, digest;
 extern uint64_t written;
 extern long live_allocations;
+extern unsigned audio_sound_notifications;
+/* Endpoint 1 is preferred; the runtime fixture separately checks two engines. */
+extern unsigned mci_output_last_request,mci_output_last_device;
 extern unsigned mci_identity_fail;
 extern int key_down;
 extern struct wa_engine engine;
@@ -49,3 +52,5 @@ extern size_t capture_frames, capture_cap;
 void out(const char *format, ...);
 void advance(uint32_t ms);
 #endif
+
+extern unsigned mci_output_last_request,mci_output_last_device;

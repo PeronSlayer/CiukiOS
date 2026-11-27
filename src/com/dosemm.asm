@@ -6,8 +6,8 @@
 ; "open handle" test: INT 21h AH=3Dh on EMMXXXX0, IOCTL 4400h (bit 7: a
 ; device), IOCTL 4407h (AL=FFh: ready), close. The second needs a device
 ; named EMMXXXX0 in the DOS device chain, as EMM386 installs; this driver is
-; only that device. It loads from FDCONFIG.SYS (DEVICE=, conventional memory:
-; the DFV2 final bind reads every device header there), keeps 6 paragraphs
+; only that device. It loads from FDCONFIG.SYS with DEVICEHIGH= after
+; CIUKIDF.SYS: into the UMBs with DOS=UMB, else low (fx-emmhigh), keeps 6 paragraphs
 ; resident and answers like EMM386/Jemm: attribute C000h (character device,
 ; IOCTL), output status ready, open/close done, writes refused, IOCTL read
 ; and every other command refused (it carries no EMM386 private API). When

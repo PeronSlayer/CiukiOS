@@ -1,0 +1,1145 @@
+CiukiOS Wine 10.0: DirectPlay session control (KEEPALIVE loss detection and Ping Timer, host migration with IAMNAMESERVER/DPSYS_HOST, DPSYS_SESSIONLOST, YOUAREDEAD; messages during a join kept until its name table is in place)
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-24. LGPL-2.1-or-later. See docs/design/directplay.md.
+
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -63,6 +63,7 @@
+                                     LPDWORD lpdwBufSize );
+ 
+ static void DP_NS_ReapJoins( IDirectPlayImpl *This, BOOL abort );
++static void DP_StopPingTimer( IDirectPlayImpl *This );
+ 
+ static DWORD DP_CopySessionDesc( LPDPSESSIONDESC2 destSessionDesc,
+                                  LPCDPSESSIONDESC2 srcSessDesc, BOOL dstAnsi, BOOL srcAnsi );
+@@ -127,6 +128,7 @@
+     return FALSE;
+   }
+   list_init( &This->dp2->joins );
++  list_init( &This->dp2->deferred );
+ 
+   This->dp2->bConnectionOpen = FALSE;
+ 
+@@ -197,6 +199,7 @@
+   EnterCriticalSection( &This->lock );
+   This->dp2->bConnectionOpen = FALSE;
+   LeaveCriticalSection( &This->lock );
++  DP_StopPingTimer( This );
+   DP_NS_ReapJoins( This, TRUE );
+ 
+   if( This->dp2->hEnumSessionThread != INVALID_HANDLE_VALUE )
+@@ -1354,18 +1357,181 @@
+   DP_DeletePlayer( This, id );
+ }
+ 
++/* CiukiOS: a remote machine leaves: the players it created (same provider
++ * address) go first, then its system player ([MC-DPL4CS] 3.1.5.14). Returns
++ * the removed ids for the caller to free. Caller holds This->lock. */
++static DPID *DP_RemoveMachine( IDirectPlayImpl *This, DPID id, DWORD *count )
++{
++  struct PlayerList *other;
++  DWORD total = 0, i;
++  DPID *removed;
++
++  *count = 0;
++  for ( other = DPQ_FIRST( This->dp2->lpSysGroup->players ); other; other = DPQ_NEXT( other->players ) )
++    ++total;
++  removed = malloc( total * sizeof( DPID ) );
++  if ( !removed )
++  {
++    DP_RemovePlayer( This, id );
++    return NULL;
++  }
++  for ( other = DPQ_FIRST( This->dp2->lpSysGroup->players ); other; other = DPQ_NEXT( other->players ) )
++    if ( !( other->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) &&
++         DP_OwnerSystemPlayer( This, other->lpPData ) == id )
++      removed[ (*count)++ ] = other->lpPData->dpid;
++  removed[ (*count)++ ] = id;
++  TRACE( "machine of system player 0x%08lx left with %lu players\n", id, *count - 1 );
++
++  for ( i = 0; i < *count; ++i )
++    DP_RemovePlayer( This, removed[ i ] );
++  return removed;
++}
++
++/* CiukiOS: the system player of the session host (name server). */
++static struct PlayerData *DP_NameServer( IDirectPlayImpl *This )
++{
++  struct PlayerList *plist;
++
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    if ( ( plist->lpPData->dwFlags & ( DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_NAMESRVR ) ) ==
++         ( DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_NAMESRVR ) )
++      return plist->lpPData;
++  return NULL;
++}
++
++/* CiukiOS: a message came from the machine of this player (Player.ChatterCount,
++ * [MC-DPL4CS] 3.1.5.26, 3.1.5.30, 3.1.5.31). Caller holds This->lock. */
++static void DP_Chatter( IDirectPlayImpl *This, struct PlayerData *player )
++{
++  struct PlayerList *plist;
++
++  if ( !( player->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) )
++  {
++    plist = DP_FindPlayer( This, DP_OwnerSystemPlayer( This, player ) );
++    if ( !plist )
++      return;
++    player = plist->lpPData;
++  }
++  player->chatter++;
++}
++
++static void DP_RaiseObjectId( DPID id )
++{
++  LONG current;
++
++  while ( ( current = kludgePlayerGroupId ) >= 0 && (DPID)current < id )
++    InterlockedCompareExchange( &kludgePlayerGroupId, (LONG)id, current );
++}
++
++/* CiukiOS: DPMSG_SESSIONLOST (DirectX SDK; [MC-DPL4CS] 3.1.7.1, 3.1.5.32): the
++ * session ended for this machine. Players and groups stay readable, nothing
++ * more is sent or received. Caller holds This->lock. */
++static void DP_LoseSession( IDirectPlayImpl *This )
++{
++  DPMSG_GENERIC msg;
++
++  if ( This->dp2->sessionLost )
++    return;
++  TRACE( "session lost\n" );
++  This->dp2->sessionLost = TRUE;
++  This->dp2->migrating = FALSE;
++  msg.dwType = DPSYS_SESSIONLOST;
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &msg, DP_CopyGeneric, sizeof( msg ) );
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.7.1. This machine's system player has the lowest
++ * id left: it becomes the session host, tells every other machine
++ * (DPSP_MSG_IAMNAMESERVER), repeats the departed host's deletions as the name
++ * server does, and its players get DPMSG_HOST (DirectX SDK; Wine's
++ * test_host_migration, run on Windows). The provider is opened again as the
++ * session's creator so that it answers enumerations. Caller holds
++ * This->lock. */
++static void DP_BecomeHost( IDirectPlayImpl *This, const DPID *removed, DWORD count )
++{
++  struct PlayerList *plist;
++  DPMSG_GENERIC msg;
++  DWORD i;
++
++  TRACE( "this machine is the session host now\n" );
++  This->dp2->bHostInterface = TRUE;
++  This->dp2->migrating = FALSE;
++  This->dp2->nameServerId = This->dp2->systemPlayerId;
++  plist = DP_FindPlayer( This, This->dp2->systemPlayerId );
++  if ( plist )
++    plist->lpPData->dwFlags |= DPLAYI_PLAYER_NAMESRVR;
++  NS_SetLocalComputerAsNameServer( This->dp2->lpSessionDesc, This->dp2->lpNameServerData );
++  DP_RaiseObjectId( This->dp2->maxObjectId );
++
++  if ( This->dp2->spData.lpCB->Open )
++  {
++    DPSP_OPENDATA data;
++    HRESULT hr;
++
++    memset( &data, 0, sizeof( data ) );
++    data.bCreate = TRUE;
++    data.lpISP = This->dp2->spData.lpISP;
++    data.dwOpenFlags = DPOPEN_CREATE;
++    data.dwSessionFlags = This->dp2->lpSessionDesc->dwFlags;
++    hr = (*This->dp2->spData.lpCB->Open)( &data );
++    if ( FAILED( hr ) )
++      WARN( "provider does not take the host role: %s\n", DPLAYX_HresultToString( hr ) );
++  }
++
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    if ( ( plist->lpPData->dwFlags & ( DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_PLAYERLOCAL ) ) ==
++         DPLAYI_PLAYER_SYSPLAYER )
++      DP_MSG_SendIAmNameServer( This, plist->lpPData->dpid );
++  for ( i = 0; i < count; ++i )
++    DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, removed[ i ] );
++
++  msg.dwType = DPSYS_HOST;
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &msg, DP_CopyGeneric, sizeof( msg ) );
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.7.1: the system player with the lowest id becomes
++ * the host; another machine is waited for (its DPSP_MSG_IAMNAMESERVER) while
++ * the Ping Timer probes every machine. Caller holds This->lock. */
++static void DP_ElectHost( IDirectPlayImpl *This, const DPID *removed, DWORD count )
++{
++  struct PlayerList *plist;
++  DPID lowest = This->dp2->systemPlayerId;
++
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    if ( ( plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) && plist->lpPData->dpid < lowest )
++      lowest = plist->lpPData->dpid;
++  if ( lowest == This->dp2->systemPlayerId )
++    DP_BecomeHost( This, removed, count );
++  else
++    TRACE( "waiting for 0x%08lx to become the session host\n", lowest );
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.7.1, the session host left (its machine and players
++ * are already removed): with DPSESSION_MIGRATEHOST the host role migrates,
++ * otherwise the session ended. Caller holds This->lock. */
++static void DP_HostLeft( IDirectPlayImpl *This, const DPID *removed, DWORD count )
++{
++  if ( !( This->dp2->lpSessionDesc->dwFlags & DPSESSION_MIGRATEHOST ) )
++  {
++    DP_LoseSession( This );
++    return;
++  }
++  This->dp2->migrating = TRUE;
++  DP_ElectHost( This, removed, count );
++}
++
+ /* CiukiOS: [MC-DPL4CS] 3.1.5.14 DPSP_MSG_DELETEPLAYER. Only remote players are
+  * removed: a client deletes no player of another peer, and nobody else deletes
+  * ours. A remote system player's deletion is its machine leaving, and the
+- * players it created go first. The service provider reports a machine whose
+- * connection was lost the same way, so the name server repeats every deletion
+- * it made for a departed machine to the remaining machines; one that already
+- * had the message ignores the repeat. */
++ * players it created go first; the name server repeats every deletion it made
++ * for a departed machine to the remaining machines (one that already had the
++ * message ignores the repeat). The session host's departure starts
++ * 3.1.7.1. */
+ static HRESULT DP_HandleDeletePlayer( IDirectPlayImpl *This, DPID id )
+ {
+   struct PlayerList *plist;
+-  DPID *removed = NULL;
+-  DWORD count = 0, i;
++  DPID *removed;
++  DWORD count, i;
++  BOOL host;
+ 
+   EnterCriticalSection( &This->lock );
+ 
+@@ -1384,37 +1550,249 @@
+ 
+   if ( plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER )
+   {
+-    struct PlayerList *other;
+-    DWORD total = 0;
++    host = !!( plist->lpPData->dwFlags & DPLAYI_PLAYER_NAMESRVR );
++    removed = DP_RemoveMachine( This, id, &count );
++    if ( This->dp2->bHostInterface )
++      for ( i = 0; i < count; ++i )
++        DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, removed[ i ] );
++    if ( host )
++      DP_HostLeft( This, removed, count );
++    free( removed );
++  }
++  else
++    DP_RemovePlayer( This, id );
+ 
+-    for ( other = DPQ_FIRST( This->dp2->lpSysGroup->players ); other; other = DPQ_NEXT( other->players ) )
+-      ++total;
+-    removed = malloc( total * sizeof( DPID ) );
+-    if ( removed )
++  LeaveCriticalSection( &This->lock );
++  return DP_OK;
++}
++
++/* CiukiOS: a machine stopped answering: the provider saw its connection end
++ * and its address refuse a new one, or the Ping Timer sent it eight pings
++ * without a reply ([MC-DPL4CS] 3.1.6.2, 3.2.6.2). Abnormally terminated
++ * players are removed only in DPSESSION_KEEPALIVE sessions (DirectX SDK,
++ * DPSESSIONDESC2), and while the host migrates (3.1.7.1). Only the host
++ * removes a client's machine and tells the others; every machine reacts to
++ * the host's loss. */
++static HRESULT DP_HandleMachineLost( IDirectPlayImpl *This, DPID id )
++{
++  struct PlayerList *plist;
++  DPID *removed;
++  DWORD count, i;
++
++  EnterCriticalSection( &This->lock );
++
++  plist = This->dp2->bConnectionOpen && !This->dp2->sessionLost ? DP_FindPlayer( This, id ) : NULL;
++  if ( !plist || ( plist->lpPData->dwFlags & ( DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_PLAYERLOCAL ) ) !=
++                 DPLAYI_PLAYER_SYSPLAYER ||
++       ( !( This->dp2->lpSessionDesc->dwFlags & DPSESSION_KEEPALIVE ) && !This->dp2->migrating ) )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++
++  if ( plist->lpPData->dwFlags & DPLAYI_PLAYER_NAMESRVR )
++  {
++    TRACE( "the session host 0x%08lx is gone\n", id );
++    if ( This->dp2->lpSessionDesc->dwFlags & DPSESSION_MIGRATEHOST )
+     {
+-      for ( other = DPQ_FIRST( This->dp2->lpSysGroup->players ); other; other = DPQ_NEXT( other->players ) )
+-        if ( !( other->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) &&
+-             DP_OwnerSystemPlayer( This, other->lpPData ) == id )
+-          removed[ count++ ] = other->lpPData->dpid;
+-      removed[ count++ ] = id;
+-      TRACE( "machine of system player 0x%08lx left with %lu players\n", id, count - 1 );
++      removed = DP_RemoveMachine( This, id, &count );
++      DP_HostLeft( This, removed, count );
++      free( removed );
+     }
++    else
++      DP_LoseSession( This );
+   }
+-
+-  if ( removed )
++  else if ( This->dp2->bHostInterface || This->dp2->migrating )
+   {
+-    for ( i = 0; i < count; ++i )
+-      DP_RemovePlayer( This, removed[ i ] );
++    TRACE( "machine of system player 0x%08lx is gone\n", id );
++    removed = DP_RemoveMachine( This, id, &count );
+     if ( This->dp2->bHostInterface )
++    {
+       for ( i = 0; i < count; ++i )
+         DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, removed[ i ] );
++    }
++    else
++      DP_ElectHost( This, NULL, 0 );
++    free( removed );
+   }
+-  else
+-    DP_RemovePlayer( This, id );
+ 
+   LeaveCriticalSection( &This->lock );
++  return DP_OK;
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.2.5, 3.2.2.2, 3.1.6.2, 3.2.6.2 Ping Timer. Every
++ * 35 s, in a DPSESSION_KEEPALIVE session or while the host migrates, a
++ * machine from which nothing came since the last expiry gets a
++ * DPSP_MSG_PING: the host probes every machine, a client the host (every
++ * machine while the host migrates). Eight unanswered pings: the machine is
++ * gone. */
++#define DP_PING_PERIOD 35000
++#define DP_PING_LIMIT  8
++
++static DWORD WINAPI DP_PingThread( void *context )
++{
++  IDirectPlayImpl *This = context;
++
++  while ( WaitForSingleObject( This->dp2->pingStop, DP_PING_PERIOD ) == WAIT_TIMEOUT )
++  {
++    struct PlayerList *plist;
++    struct PlayerData *host;
++    DWORD total = 0, count = 0, i;
++    DPID *lost = NULL;
++
++    EnterCriticalSection( &This->lock );
++    if ( This->dp2->bConnectionOpen && !This->dp2->sessionLost &&
++         ( ( This->dp2->lpSessionDesc->dwFlags & DPSESSION_KEEPALIVE ) || This->dp2->migrating ) )
++    {
++      host = This->dp2->bHostInterface || This->dp2->migrating ? NULL : DP_NameServer( This );
++      for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++        ++total;
++      lost = malloc( total * sizeof( DPID ) );
++      for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); lost && plist; plist = DPQ_NEXT( plist->players ) )
++      {
++        struct PlayerData *machine = plist->lpPData;
++
++        if ( ( machine->dwFlags & ( DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_PLAYERLOCAL ) ) !=
++             DPLAYI_PLAYER_SYSPLAYER || ( host && machine != host ) )
++          continue;
++        if ( machine->chatter )
++          machine->unanswered = 0;
++        else if ( machine->unanswered >= DP_PING_LIMIT )
++          lost[ count++ ] = machine->dpid;
++        else
++        {
++          machine->unanswered++;
++          DP_MSG_SendPing( This, machine->dpid );
++        }
++      }
++    }
++    if ( This->dp2->lpSysGroup )
++      for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++        plist->lpPData->chatter = 0;
++    LeaveCriticalSection( &This->lock );
++
++    for ( i = 0; i < count; ++i )
++    {
++      TRACE( "machine of system player 0x%08lx left %u pings unanswered\n", lost[ i ], DP_PING_LIMIT );
++      DP_HandleMachineLost( This, lost[ i ] );
++    }
++    free( lost );
++  }
++  return 0;
++}
++
++static void DP_StartPingTimer( IDirectPlayImpl *This )
++{
++  This->dp2->pingStop = CreateEventW( NULL, TRUE, FALSE, NULL );
++  if ( This->dp2->pingStop )
++    This->dp2->pingThread = CreateThread( NULL, 0, DP_PingThread, This, 0, NULL );
++  if ( !This->dp2->pingThread )
++    ERR( "no Ping Timer\n" );
++}
++
++/* Caller does not hold This->lock: the timer thread takes it. */
++static void DP_StopPingTimer( IDirectPlayImpl *This )
++{
++  if ( This->dp2->pingThread )
++  {
++    SetEvent( This->dp2->pingStop );
++    WaitForSingleObject( This->dp2->pingThread, INFINITE );
++    CloseHandle( This->dp2->pingThread );
++    This->dp2->pingThread = NULL;
++  }
++  if ( This->dp2->pingStop )
++  {
++    CloseHandle( This->dp2->pingStop );
++    This->dp2->pingStop = NULL;
++  }
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.2.5.10, 3.2.5.11, 3.1.5.32: the host answers a
++ * machine that is not in the session, or one that claims the host role, with
++ * DPSP_MSG_YOUAREDEAD. */
++static HRESULT DP_ReplyYouAreDead( IDirectPlayImpl *This, void **reply, DWORD *size )
++{
++  DPMSG_SENDENVELOPE *msg;
++
++  *size = This->dp2->spData.dwSPHeaderSize + sizeof( *msg );
++  *reply = calloc( 1, *size );
++  if ( !*reply )
++    return DPERR_OUTOFMEMORY;
++  msg = (DPMSG_SENDENVELOPE *)( (BYTE *)*reply + This->dp2->spData.dwSPHeaderSize );
++  msg->dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg->wCommandId = DPMSGCMD_YOUAREDEAD;
++  msg->wVersion = DPMSGVER_DP6;
++  return DP_OK;
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.5.30, 3.1.5.31, 3.2.5.10, 3.2.5.11 PING and
++ * PINGREPLY: IDFrom is the sender's (Windows answers with its own system
++ * player, Wine's test_PING); an unknown sender is ignored, or told by the
++ * host that it is not in the session. */
++static HRESULT DP_HandlePing( IDirectPlayImpl *This, WORD command, const void *messageBody,
++                              DWORD size, void **reply, DWORD *replySize )
++{
++  const DPSP_MSG_PING *msg = messageBody;
++  struct PlayerList *plist;
++
++  if ( size < sizeof( *msg ) )
++    return DPERR_GENERIC;
++
++  EnterCriticalSection( &This->lock );
++  if ( !This->dp2->bConnectionOpen )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++  plist = DP_FindPlayer( This, msg->fromId );
++  if ( !plist )
++  {
++    BOOL host = This->dp2->bHostInterface;
++    LeaveCriticalSection( &This->lock );
++    return host ? DP_ReplyYouAreDead( This, reply, replySize ) : DP_OK;
++  }
++  DP_Chatter( This, plist->lpPData );
++  LeaveCriticalSection( &This->lock );
+ 
+-  free( removed );
++  if ( command == DPMSGCMD_PING )
++    DP_MSG_SendPingReply( This, msg->fromId, This->dp2->systemPlayerId, msg->tickCount );
++  return DP_OK;
++}
++
++/* CiukiOS: [MC-DPL4CS] 2.2.33, 3.1.5.32: another machine is the session host
++ * now. A host that receives this answers DPSP_MSG_YOUAREDEAD. */
++static HRESULT DP_HandleIAmNameServer( IDirectPlayImpl *This, const void *messageBody, DWORD size,
++                                       void **reply, DWORD *replySize )
++{
++  const DPSP_MSG_IAMNAMESERVER *msg = messageBody;
++  struct PlayerList *plist, *host;
++
++  if ( size < sizeof( *msg ) )
++    return DPERR_GENERIC;
++
++  EnterCriticalSection( &This->lock );
++  host = This->dp2->bConnectionOpen && !This->dp2->sessionLost ? DP_FindPlayer( This, msg->hostId ) : NULL;
++  if ( !host || ( host->lpPData->dwFlags & ( DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_PLAYERLOCAL ) ) !=
++                DPLAYI_PLAYER_SYSPLAYER )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++  if ( This->dp2->bHostInterface )
++  {
++    WARN( "0x%08lx claims the host role\n", msg->hostId );
++    LeaveCriticalSection( &This->lock );
++    return DP_ReplyYouAreDead( This, reply, replySize );
++  }
++
++  TRACE( "0x%08lx is the session host now\n", msg->hostId );
++  for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++    plist->lpPData->dwFlags &= ~DPLAYI_PLAYER_NAMESRVR;
++  host->lpPData->dwFlags |= DPLAYI_PLAYER_NAMESRVR;
++  This->dp2->nameServerId = msg->hostId;
++  This->dp2->migrating = FALSE;
++  DP_Chatter( This, host->lpPData );
++  LeaveCriticalSection( &This->lock );
+   return DP_OK;
+ }
+ 
+@@ -1540,10 +1918,120 @@
+   return DP_OK;
+ }
+ 
++/* CiukiOS: a message that arrives while Open joins the session. */
++struct DP_DeferredMessage
++{
++  struct list entry;
++  WORD command;
++  WORD version;
++  DWORD size;
++  void *header;
++  BYTE body[1];
++};
++
++/* CiukiOS: while Open joins, the joining machine is already in the session on
++ * the others (the host created its system player on its
++ * DPSP_MSG_ADDFORWARDREQUEST), but its name table comes with
++ * SUPERENUMPLAYERSREPLY. Messages from the others in between (a player or
++ * group created, a membership change, DPSP_MSG_ADDFORWARD) are kept in order
++ * and applied once the table is in place, instead of being dropped. */
++static BOOL DP_DeferMessage( IDirectPlayImpl *This, void *messageBody, DWORD size,
++                             void *messageHeader, WORD command, WORD version )
++{
++  struct DP_DeferredMessage *deferred;
++  DWORD headerSize = messageHeader ? This->dp2->spData.dwSPHeaderSize : 0;
++
++  switch ( command )
++  {
++    case DPMSGCMD_ENUMSESSIONSREPLY:
++    case DPMSGCMD_ENUMSESSIONSREQUEST:
++    case DPMSGCMD_GETNAMETABLEREPLY:
++    case DPMSGCMD_NEWPLAYERIDREPLY:
++    case DPMSGCMD_FORWARDADDPLAYERNACK:
++    case DPMSGCMD_SUPERENUMPLAYERSREPLY:
++    case DPMSGCMD_JUSTENVELOPE:
++      return FALSE;
++  }
++
++  deferred = malloc( offsetof( struct DP_DeferredMessage, body[ size + headerSize ] ) );
++  if ( !deferred )
++    return FALSE;
++  deferred->command = command;
++  deferred->version = version;
++  deferred->size = size;
++  memcpy( deferred->body, messageBody, size );
++  deferred->header = NULL;
++  if ( messageHeader )
++  {
++    deferred->header = deferred->body + size;
++    memcpy( deferred->header, messageHeader, headerSize );
++  }
++
++  EnterCriticalSection( &This->lock );
++  if ( !This->dp2->joining )
++  {
++    LeaveCriticalSection( &This->lock );
++    free( deferred );
++    return FALSE;
++  }
++  TRACE( "keeping command %u until the join completes\n", command );
++  list_add_tail( &This->dp2->deferred, &deferred->entry );
++  LeaveCriticalSection( &This->lock );
++  return TRUE;
++}
++
++static HRESULT DP_ProcessMessage( IDirectPlayImpl *This, void *messageBody,
++        DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
++        void **lplpReply, DWORD *lpdwMsgSize );
++
++/* CiukiOS: the join ended; with `apply` the kept messages are handled, still
++ * in order with newer ones (those keep being kept until the list is empty). */
++static void DP_EndJoin( IDirectPlayImpl *This, BOOL apply )
++{
++  struct DP_DeferredMessage *deferred;
++
++  for ( ;; )
++  {
++    void *reply = NULL;
++    DWORD replySize = 0;
++
++    EnterCriticalSection( &This->lock );
++    if ( list_empty( &This->dp2->deferred ) )
++    {
++      This->dp2->joining = FALSE;
++      LeaveCriticalSection( &This->lock );
++      return;
++    }
++    deferred = LIST_ENTRY( list_head( &This->dp2->deferred ), struct DP_DeferredMessage, entry );
++    list_remove( &deferred->entry );
++    LeaveCriticalSection( &This->lock );
++
++    if ( apply && !This->dp2->sessionLost )
++      DP_ProcessMessage( This, deferred->body, deferred->size, deferred->header, deferred->command,
++                         deferred->version, &reply, &replySize );
++    free( reply );
++    free( deferred );
++  }
++}
++
+ HRESULT DP_HandleMessage( IDirectPlayImpl *This, void *messageBody,
+         DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
+         void **lplpReply, DWORD *lpdwMsgSize )
+ {
++  /* CiukiOS: after DPSYS_SESSIONLOST the connections are given up. */
++  if ( This->dp2->sessionLost )
++    return DP_OK;
++  if ( This->dp2->joining &&
++       DP_DeferMessage( This, messageBody, dwMessageBodySize, messageHeader, wCommandId, wVersion ) )
++    return DP_OK;
++  return DP_ProcessMessage( This, messageBody, dwMessageBodySize, messageHeader, wCommandId, wVersion,
++                            lplpReply, lpdwMsgSize );
++}
++
++static HRESULT DP_ProcessMessage( IDirectPlayImpl *This, void *messageBody,
++        DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
++        void **lplpReply, DWORD *lpdwMsgSize )
++{
+   TRACE( "(%p)->(%p,0x%08lx,%p,%u,%u)\n",
+          This, messageBody, dwMessageBodySize, messageHeader, wCommandId,
+          wVersion );
+@@ -1655,7 +2143,9 @@
+ 
+       EnterCriticalSection( &This->lock );
+ 
+-      if ( !This->dp2->bConnectionOpen )
++      /* CiukiOS: a player kept during the join may already be in the name
++       * table. */
++      if ( !This->dp2->bConnectionOpen || DP_FindPlayer( This, msg->playerId ) )
+       {
+         LeaveCriticalSection( &This->lock );
+         return DP_OK;
+@@ -1743,9 +2233,27 @@
+       if( dwMessageBodySize < sizeof( *msg ) )
+         return DPERR_GENERIC;
+ 
++      /* CiukiOS: the service provider reports a lost machine as the deletion
++       * of its system player without a message header. */
++      if( !messageHeader )
++        return DP_HandleMachineLost( This, msg->playerId );
+       return DP_HandleDeletePlayer( This, msg->playerId );
+     }
+ 
++    case DPMSGCMD_PINGREPLY:
++      return DP_HandlePing( This, wCommandId, messageBody, dwMessageBodySize, lplpReply, lpdwMsgSize );
++
++    case DPMSGCMD_IAMNAMESERVER:
++      return DP_HandleIAmNameServer( This, messageBody, dwMessageBodySize, lplpReply, lpdwMsgSize );
++
++    case DPMSGCMD_YOUAREDEAD:
++      /* [MC-DPL4CS] 3.1.5.32 */
++      EnterCriticalSection( &This->lock );
++      if ( This->dp2->bConnectionOpen )
++        DP_LoseSession( This );
++      LeaveCriticalSection( &This->lock );
++      break;
++
+     case DPMSGCMD_CREATEGROUP:
+       return DP_HandleCreateGroup( This, messageBody, dwMessageBodySize, messageHeader );
+ 
+@@ -1788,27 +2296,8 @@
+       break;
+     }
+ 
+-    case DPMSGCMD_PING: {
+-      const DPSP_MSG_PING *msg;
+-
+-      if( dwMessageBodySize < sizeof( DPSP_MSG_PING ) )
+-        return DPERR_GENERIC;
+-      msg = (const DPSP_MSG_PING *)messageBody;
+-
+-      EnterCriticalSection( &This->lock );
+-
+-      if ( !This->dp2->bConnectionOpen )
+-      {
+-        LeaveCriticalSection( &This->lock );
+-        return DP_OK;
+-      }
+-
+-      LeaveCriticalSection( &This->lock );
+-
+-      DP_MSG_SendPingReply( This, msg->fromId, This->dp2->systemPlayerId, msg->tickCount );
+-
+-      break;
+-    }
++    case DPMSGCMD_PING:
++      return DP_HandlePing( This, wCommandId, messageBody, dwMessageBodySize, lplpReply, lpdwMsgSize );
+ 
+     case DPMSGCMD_ADDFORWARD: {
+       DPSP_MSG_ADDFORWARD *msg;
+@@ -1833,14 +2322,19 @@
+         return DP_OK;
+       }
+ 
+-      hr = DP_CreatePlayer( This, messageHeader, &msg->playerId, &playerInfo.name,
+-                            playerInfo.playerData, playerInfo.playerDataLength, playerInfo.spData,
+-                            playerInfo.spDataLength, playerInfo.flags & ~DPLAYI_PLAYER_PLAYERLOCAL,
+-                            NULL, NULL, FALSE );
+-      if ( FAILED( hr ) )
++      /* CiukiOS: a machine kept during the join may already be in the name
++       * table; the host still counts its acknowledgement. */
++      if ( !DP_FindPlayer( This, msg->playerId ) )
+       {
+-        LeaveCriticalSection( &This->lock );
+-        return hr;
++        hr = DP_CreatePlayer( This, messageHeader, &msg->playerId, &playerInfo.name,
++                              playerInfo.playerData, playerInfo.playerDataLength, playerInfo.spData,
++                              playerInfo.spDataLength, playerInfo.flags & ~DPLAYI_PLAYER_PLAYERLOCAL,
++                              NULL, NULL, FALSE );
++        if ( FAILED( hr ) )
++        {
++          LeaveCriticalSection( &This->lock );
++          return hr;
++        }
+       }
+ 
+       LeaveCriticalSection( &This->lock );
+@@ -1863,6 +2357,7 @@
+ HRESULT DP_HandleGameMessage( IDirectPlayImpl *This, void *messageBody, DWORD messageBodySize,
+                               DPID fromId, DPID toId )
+ {
++  struct PlayerList *plist;
+   DPMSG_GENERIC *msg;
+   DWORD msgSize;
+   HRESULT hr;
+@@ -1874,6 +2369,16 @@
+ 
+   EnterCriticalSection( &This->lock );
+ 
++  /* CiukiOS: nothing arrives after DPSYS_SESSIONLOST; a message counts as
++   * its machine's chatter for the Ping Timer. */
++  if ( This->dp2->sessionLost )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++  if ( ( plist = DP_FindPlayer( This, fromId ) ) )
++    DP_Chatter( This, plist->lpPData );
++
+   hr = DP_QueueMessage( This, fromId, toId, 0, msg, DP_CopyGeneric, msgSize );
+ 
+   LeaveCriticalSection( &This->lock );
+@@ -2545,14 +3050,17 @@
+ 
+     EnterCriticalSection( &This->lock );
+ 
+-    if( This->dp2->bConnectionOpen )
++    /* CiukiOS: after DPSYS_SESSIONLOST the other machines are not told. */
++    if( This->dp2->bConnectionOpen && !This->dp2->sessionLost )
+         DP_LeaveSession( This );
+ 
+     This->dp2->bConnectionOpen = FALSE;
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+-    /* CiukiOS: finish join workers before the provider closes. */
++    /* CiukiOS: finish the Ping Timer and join workers before the provider
++     * closes. */
++    DP_StopPingTimer( This );
+     DP_NS_ReapJoins( This, TRUE );
+ 
+     /* FIXME: Need to find a new host I assume (how?) */
+@@ -2619,6 +3127,8 @@
+ 
+   /* Set the desired player ID - no sanity checking to see if it exists */
+   lpGData->dpid = *lpid;
++  if( *lpid != DPID_UNKNOWN && *lpid > This->dp2->maxObjectId )
++    This->dp2->maxObjectId = *lpid;
+ 
+   lpGData->name = DP_DuplicateName( lpName, FALSE, bAnsi );
+   if ( !lpGData->name )
+@@ -3013,6 +3523,8 @@
+ 
+   /* Set the desired player ID */
+   lpPData->dpid = *lpid;
++  if( *lpid != DPID_UNKNOWN && *lpid > This->dp2->maxObjectId )
++    This->dp2->maxObjectId = *lpid;
+ 
+   lpPData->name = DP_DuplicateName( lpName, FALSE, bAnsi );
+   if ( !lpPData->name )
+@@ -4822,6 +5334,10 @@
+     LeaveCriticalSection( &This->lock );
+     return DPERR_ALREADYINITIALIZED;
+   }
++  This->dp2->nameServerId = 0;
++  This->dp2->maxObjectId = 0;
++  This->dp2->migrating = FALSE;
++  This->dp2->sessionLost = FALSE;
+   LeaveCriticalSection( &This->lock );
+ 
+   /* If we're enumerating, kill the thread */
+@@ -4969,10 +5485,17 @@
+       return hr;
+     }
+ 
++    /* CiukiOS: from the DPSP_MSG_ADDFORWARDREQUEST on, the others may send
++     * to this machine; keep their messages until the name table is here. */
++    EnterCriticalSection( &This->lock );
++    This->dp2->joining = TRUE;
++    LeaveCriticalSection( &This->lock );
++
+     hr = DP_MSG_ForwardPlayerCreation( This, This->dp2->systemPlayerId, password );
+     free( password );
+     if( FAILED( hr ) )
+     {
++      DP_EndJoin( This, FALSE );
+       DP_DeletePlayer( This, This->dp2->systemPlayerId );
+       DP_IF_DestroyGroup( This, NULL, DPID_SYSTEM_GROUP, TRUE );
+       if( This->dp2->spData.lpCB->CloseEx )
+@@ -5013,6 +5536,9 @@
+ 
+   LeaveCriticalSection( &This->lock );
+ 
++  DP_EndJoin( This, TRUE );
++  DP_StartPingTimer( This );
++
+   return DP_OK;
+ }
+ 
+@@ -6868,6 +7394,18 @@
+         LeaveCriticalSection( &This->lock );
+         return hr;
+     }
++
++    /* CiukiOS: after DPSYS_SESSIONLOST nothing reaches the other machines
++     * (DirectX SDK, DPMSG_SESSIONLOST); local players still get the message. */
++    if ( This->dp2->sessionLost )
++    {
++        struct PlayerList *target = DP_FindPlayer( This, to );
++
++        hr = target && ( target->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) ? DP_OK
++                                                                               : DPERR_CONNECTIONLOST;
++        LeaveCriticalSection( &This->lock );
++        return hr;
++    }
+ 
+     envelope.dwPlayerFrom = from;
+     envelope.dwPlayerTo = to;
+--- a/dlls/dplayx/dplay_global.h
++++ b/dlls/dplayx/dplay_global.h
+@@ -96,6 +96,12 @@
+   LPVOID lpSPPlayerData;
+ 
+   DWORD  dwFlags; /* Special remarks about the type of player */
++
++  /* CiukiOS: Ping Timer state of a remote system player's machine
++   * ([MC-DPL4CS] 3.1.2.5, 3.2.2.2): messages since the last expiry
++   * (Player.ChatterCount) and pings sent since it last spoke. */
++  DWORD  chatter;
++  DWORD  unanswered;
+ };
+ typedef struct PlayerData* lpPlayerData;
+ 
+@@ -214,6 +220,17 @@
+   struct list joins;
+   /* CiukiOS: lpSessionDesc's name/password are ANSI (else Unicode) */
+   BOOL sessionDescAnsi;
++  /* CiukiOS: session control ([MC-DPL4CS] 3.1.2.5, 3.1.5.32, 3.1.7.1) */
++  DPID nameServerId;   /* host's system player after a migration, else 0 (the provider's) */
++  DPID maxObjectId;    /* highest player or group id seen, for a migrated host */
++  BOOL migrating;      /* the host left; waiting for DPSP_MSG_IAMNAMESERVER */
++  BOOL sessionLost;    /* DPSYS_SESSIONLOST delivered: nothing more is sent or received */
++  HANDLE pingThread;
++  HANDLE pingStop;
++  /* CiukiOS: messages that arrive while Open joins, applied in order once the
++   * name table is in place */
++  BOOL joining;
++  struct list deferred;
+ } DirectPlay2Data;
+ 
+ typedef struct IDirectPlayImpl
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -208,7 +208,7 @@
+ 
+     data.lpISP          = This->dp2->spData.lpISP;
+     data.dwFlags        = DPSEND_GUARANTEED;
+-    data.idPlayerTo     = 0; /* Name server */
++    data.idPlayerTo     = This->dp2->nameServerId; /* Name server (CiukiOS: after a migration, its system player) */
+     data.idPlayerFrom   = 0; /* Sending from DP */
+     data.lpSendBuffers  = buffers;
+     data.cBuffers       = ARRAYSIZE( buffers );
+@@ -741,6 +741,10 @@
+   void *spPlayerData;
+   HRESULT hr;
+ 
++  /* CiukiOS: nothing is sent after DPSYS_SESSIONLOST. */
++  if ( This->dp2->sessionLost )
++    return DPERR_CONNECTIONLOST;
++
+   hr = IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, id, &spPlayerData, &spPlayerDataSize,
+                                       DPSET_REMOTE );
+   if( FAILED( hr ) )
+@@ -821,6 +825,10 @@
+   SGBUFFER buffers[ 2 ] = { 0 };
+   HRESULT hr;
+ 
++  /* CiukiOS: nothing is sent after DPSYS_SESSIONLOST. */
++  if ( This->dp2->sessionLost )
++    return DPERR_CONNECTIONLOST;
++
+   msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
+   msg.envelope.wCommandId = DPMSGCMD_ADDPLAYERTOGROUP;
+   msg.envelope.wVersion = DPMSGVER_DP6;
+@@ -866,6 +874,10 @@
+   SGBUFFER buffers[ 2 ] = { 0 };
+   HRESULT hr;
+ 
++  /* CiukiOS: nothing is sent after DPSYS_SESSIONLOST. */
++  if ( This->dp2->sessionLost )
++    return DPERR_CONNECTIONLOST;
++
+   msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
+   msg.envelope.wCommandId = DPMSGCMD_DELETEPLAYER;
+   msg.envelope.wVersion = DPMSGVER_DP6;
+@@ -913,6 +925,10 @@
+   SGBUFFER buffers[ 2 ] = { 0 };
+   HRESULT hr;
+ 
++  /* CiukiOS: nothing is sent after DPSYS_SESSIONLOST. */
++  if ( This->dp2->sessionLost )
++    return DPERR_CONNECTIONLOST;
++
+   msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
+   msg.envelope.wCommandId = command;
+   msg.envelope.wVersion = DPMSGVER_DP6;
+@@ -963,6 +979,10 @@
+   DPSP_MSG_GROUPCHANGE msg;
+   HRESULT hr;
+ 
++  /* CiukiOS: nothing is sent after DPSYS_SESSIONLOST. */
++  if ( This->dp2->sessionLost )
++    return DPERR_CONNECTIONLOST;
++
+   if ( name && name->lpszShortName )
+     shortNameLength = ( lstrlenW( name->lpszShortName ) + 1 ) * sizeof( WCHAR );
+   if ( name && name->lpszLongName )
+@@ -1066,6 +1086,87 @@
+   return DP_OK;
+ }
+ 
++/* CiukiOS: [MC-DPL4CS] 2.2.42, 3.1.6.2, 3.2.6.2: the Ping Timer's probe of a
++ * silent machine, by datagram as Windows sends it (Wine's test_PING). */
++HRESULT DP_MSG_SendPing( IDirectPlayImpl *This, DPID toId )
++{
++  SGBUFFER buffers[ 2 ] = { 0 };
++  DPSP_SENDEXDATA sendData;
++  DPSP_MSG_PING msg;
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_PING;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.fromId = This->dp2->systemPlayerId;
++  msg.tickCount = GetTickCount();
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 0 ].pData = NULL;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++
++  memset( &sendData, 0, sizeof( sendData ) );
++  sendData.lpISP = This->dp2->spData.lpISP;
++  sendData.dwFlags = 0;
++  sendData.idPlayerTo = toId;
++  sendData.idPlayerFrom = This->dp2->systemPlayerId;
++  sendData.lpSendBuffers = buffers;
++  sendData.cBuffers = ARRAYSIZE( buffers );
++  sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
++  sendData.bSystemMessage = TRUE;
++
++  return (*This->dp2->spData.lpCB->SendEx)( &sendData );
++}
++
++/* CiukiOS: [MC-DPL4CS] 2.2.33, 3.1.7.1: this machine is the new session host;
++ * its system player, flags SP|NS|PG and its provider data. */
++HRESULT DP_MSG_SendIAmNameServer( IDirectPlayImpl *This, DPID toId )
++{
++  SGBUFFER buffers[ 3 ] = { 0 };
++  DPSP_MSG_IAMNAMESERVER msg;
++  DPSP_SENDEXDATA sendData;
++  DWORD spDataSize = 0;
++  void *spData = NULL;
++  HRESULT hr;
++
++  if ( FAILED( IDirectPlaySP_GetSPPlayerData( This->dp2->spData.lpISP, This->dp2->systemPlayerId,
++                                              &spData, &spDataSize, DPSET_REMOTE ) ) )
++  {
++    spData = NULL;
++    spDataSize = 0;
++  }
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_IAMNAMESERVER;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.toId = toId;
++  msg.hostId = This->dp2->systemPlayerId;
++  msg.flags = DPLAYI_PLAYER_SYSPLAYER | DPLAYI_PLAYER_NAMESRVR | DPLAYI_PLAYER_PLAYERINGROUP;
++  msg.spDataSize = spDataSize;
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 0 ].pData = NULL;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++  buffers[ 2 ].len = spDataSize;
++  buffers[ 2 ].pData = spData;
++
++  memset( &sendData, 0, sizeof( sendData ) );
++  sendData.lpISP = This->dp2->spData.lpISP;
++  sendData.dwFlags = DPSEND_GUARANTEED;
++  sendData.idPlayerTo = toId;
++  sendData.idPlayerFrom = This->dp2->systemPlayerId;
++  sendData.lpSendBuffers = buffers;
++  sendData.cBuffers = ARRAYSIZE( buffers );
++  sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
++  sendData.bSystemMessage = TRUE;
++
++  hr = (*This->dp2->spData.lpCB->SendEx)( &sendData );
++  if( FAILED( hr ) )
++    ERR( "Send failed: %s\n", DPLAYX_HresultToString( hr ) );
++  return hr;
++}
++
+ HRESULT DP_MSG_SendAddForwardAck( IDirectPlayImpl *This, DPID id )
+ {
+   SGBUFFER buffers[ 2 ] = { 0 };
+@@ -1085,7 +1186,7 @@
+ 
+   sendData.lpISP = This->dp2->spData.lpISP;
+   sendData.dwFlags = DPSEND_GUARANTEED;
+-  sendData.idPlayerTo = 0;
++  sendData.idPlayerTo = This->dp2->nameServerId; /* CiukiOS: the current name server */
+   sendData.idPlayerFrom = This->dp2->systemPlayerId;
+   sendData.lpSendBuffers = buffers;
+   sendData.cBuffers = ARRAYSIZE( buffers );
+--- a/dlls/dplayx/dplayx_messages.h
++++ b/dlls/dplayx/dplayx_messages.h
+@@ -65,6 +65,8 @@
+ HRESULT DP_MSG_SendCreateGroup( IDirectPlayImpl *This, DPID id, DWORD flags, const DPNAME *name,
+                                 const void *data, DWORD dataSize, DPID parentId );
+ HRESULT DP_MSG_SendGroupChange( IDirectPlayImpl *This, WORD command, DPID playerId, DPID groupId );
++HRESULT DP_MSG_SendPing( IDirectPlayImpl *This, DPID toId );
++HRESULT DP_MSG_SendIAmNameServer( IDirectPlayImpl *This, DPID toId );
+ 
+ void DP_MSG_ReplyReceived( IDirectPlayImpl *This, WORD wCommandId,
+                            LPCVOID lpMsgBody, DWORD dwMsgBodySize,
+@@ -120,6 +122,7 @@
+ 
+ #define DPMSGCMD_PING                 22
+ #define DPMSGCMD_PINGREPLY            23
++#define DPMSGCMD_YOUAREDEAD           24 /* [MC-DPL4CS] 2.2.55 */
+ 
+ #define DPMSGCMD_FORWARDADDPLAYERNACK 36
+ 
+@@ -129,6 +132,7 @@
+ 
+ #define DPMSGCMD_ADDFORWARD           46
+ #define DPMSGCMD_ADDFORWARDACK        47
++#define DPMSGCMD_IAMNAMESERVER        53 /* [MC-DPL4CS] 2.2.33 */
+ 
+ #define DPMSGCMD_JUSTENVELOPE         1000
+ #define DPMSGCMD_JUSTENVELOPEREPLY    1001
+@@ -279,6 +283,16 @@
+  * groupId. 2.2.20 CREATEGROUP adds a DPLAYI_PACKEDPLAYER at createOffset. */
+ typedef DPSP_MSG_DELETEPLAYER DPSP_MSG_GROUPCHANGE;
+ 
++/* [MC-DPL4CS] 2.2.33, followed by SPDataSize bytes of provider data */
++typedef struct
++{
++  DPMSG_SENDENVELOPE envelope;
++  DPID toId;
++  DPID hostId;
++  DWORD flags;
++  DWORD spDataSize;
++} DPSP_MSG_IAMNAMESERVER;
++
+ typedef struct tagDPMSG_FORWARDADDPLAYER
+ {
+   DPMSG_SENDENVELOPE envelope;
+--- a/dlls/dpwsockx/dpwsockx_dll.h
++++ b/dlls/dpwsockx/dpwsockx_dll.h
+@@ -157,7 +157,7 @@
+ 
+     BOOL                  ipx;
+     BOOL                  started;
+-    BOOL                  host;          /* CiukiOS: this machine created the session */
++    DWORD                 sessionFlags;  /* CiukiOS: DPSESSIONDESC2 flags from Open */
+     struct list           systemPlayers; /* CiukiOS: DPWS_SYSTEM_PLAYER, remote only */
+     HANDLE                thread;
+     WSAEVENT              stopEvent;
+--- a/dlls/dpwsockx/dpwsockx_main.c
++++ b/dlls/dpwsockx/dpwsockx_main.c
+@@ -184,18 +184,18 @@
+     return reachable;
+ }
+ 
+-/* CiukiOS: a remote machine's stream ended. On the session host, a machine
+- * that no longer accepts connections left without DPSP_MSG_DELETEPLAYER (its
+- * process ended or its link went down). DirectPlay is told that its system
+- * player was deleted, as its disconnect would have done ([MC-DPL4CS]
+- * 3.1.5.14); it removes the machine's players and informs the others. A
+- * stream that ends while the machine still accepts connections (a one-shot
+- * reply, a stream reopened after an error) is not a departure. */
++/* CiukiOS: a remote machine's stream ended. A machine that no longer accepts
++ * connections left without DPSP_MSG_DELETEPLAYER (its process ended or its
++ * link went down). In DPSESSION_KEEPALIVE and DPSESSION_MIGRATEHOST sessions
++ * DirectPlay is told, as the deletion of the machine's system player without
++ * a message header: it decides, by its session state, whether the machine
++ * is removed ([MC-DPL4CS] 3.1.5.14, 3.1.7.1). A stream that ends while the
++ * machine still accepts connections (a one-shot reply, a stream reopened
++ * after an error) is not a departure. */
+ static void DPWS_ReportLoss( DPWS_IN_CONNECTION *connection )
+ {
+     DPWS_SYSTEM_PLAYER *system, *next;
+     DPWS_MSG_DELETEPLAYER msg;
+-    DPSP_MSG_HEADER header;
+     DPWS_DATA *dpwsData;
+     BOOL checked = FALSE;
+     DWORD size;
+@@ -204,7 +204,8 @@
+         return;
+     if ( FAILED( IDirectPlaySP_GetSPData( connection->sp, (void **) &dpwsData, &size, DPSET_LOCAL ) ) )
+         return;
+-    if ( !dpwsData->started || !dpwsData->host )
++    if ( !dpwsData->started ||
++         !( dpwsData->sessionFlags & ( DPSESSION_KEEPALIVE | DPSESSION_MIGRATEHOST ) ) )
+         return;
+ 
+     for ( ;; )
+@@ -238,10 +239,7 @@
+         msg.wCommandId = 11;      /* DPSP_MSG_DELETEPLAYER */
+         msg.wVersion = 11;
+         msg.playerId = id;
+-        memset( &header, 0, sizeof( header ) );
+-        header.mixed = DPSP_MSG_MAKE_MIXED( sizeof( header ) + sizeof( msg ), DPSP_MSG_TOKEN_REMOTE );
+-        header.SockAddr = connection->remote;
+-        IDirectPlaySP_HandleMessage( connection->sp, &msg, sizeof( msg ), &header );
++        IDirectPlaySP_HandleMessage( connection->sp, &msg, sizeof( msg ), NULL );
+ 
+         /* DirectPlay's DeletePlayer forgets the machine; do it if it did not. */
+         EnterCriticalSection( &dpwsData->sendCs );
+@@ -1261,13 +1259,15 @@
+     if ( FAILED( hr ) )
+         return hr;
+ 
+-    if(data->dwSessionFlags & (DPSESSION_MIGRATEHOST | DPSESSION_DIRECTPLAYPROTOCOL)) return DPERR_UNSUPPORTED;
++    /* CiukiOS: DirectPlay migrates the host role itself ([MC-DPL4CS] 3.1.7.1);
++     * the new host opens the provider again as the session's creator. */
++    if(data->dwSessionFlags & DPSESSION_DIRECTPLAYPROTOCOL) return DPERR_UNSUPPORTED;
+ 
+     hr = DPWS_Start( dpwsData );
+     if ( FAILED (hr) )
+         return hr;
+ 
+-    dpwsData->host = data->bCreate;
++    dpwsData->sessionFlags = data->dwSessionFlags;
+ 
+     if (data->bCreate)
+     {

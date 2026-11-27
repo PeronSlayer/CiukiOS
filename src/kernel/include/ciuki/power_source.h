@@ -54,23 +54,34 @@ struct power_source_ops {
     bool (*can_standby)(void *);
     int (*standby)(void *);
     int (*cancel_standby)(void *);
+    bool (*can_hibernate)(void *);
+    int (*hibernate)(void *);
 };
 /* Installed once by the global device/time owner before APM connects.
  * quiesce_dma is a nonblocking step with an absolute PIT-millisecond
  * deadline: EAGAIN means pending. Expiry retains uncertain DMA leases; no
- * callback may retire another caller's live I/O. resume must restore
- * time/devices before workloads can run again. Never install a
+ * callback may retire another caller's live I/O. quiesce_dma is terminal
+ * and used only for forced Off. suspend_dma is the reversible critical
+ * preparation. Critical resume may return EAGAIN while its worker restores
+ * time/devices; the APM worker must poll until it completes. Never install a
  * success-returning no-op for a missing device owner. */
 struct power_source_platform {
     void *ctx;
     int (*quiesce_dma)(void *, uint64_t deadline_ms);
     int (*resume)(void *, uint16_t event, uint16_t info);
+    /* Reversible critical-suspend preparation, separate from the terminal
+     * forced-Off quiesce_dma fence. Nonblocking; retains ownership at expiry. */
+    int (*suspend_dma)(void *, uint64_t deadline_ms);
 };
 int power_source_set_platform(const struct power_source_platform *);
+bool power_source_can_hibernate(void);
+int power_source_hibernate(void);
 /* core/power_platform.c: the owner of these services on pre-ACPI machines. */
 int power_platform_start(void);
+void power_platform_abort_suspend(void);
 bool power_source_platform_ready(void);
 int power_source_quiesce_dma(uint64_t deadline_ms);
+int power_source_suspend_dma(uint64_t deadline_ms);
 int power_source_resume(uint16_t event, uint16_t info);
 /* The one orderly-shutdown path is call 73 (core/power.c): the desktop has
  * closed applications, then storage_sync and native device quiescence
@@ -95,6 +106,9 @@ void power_source_handoff_cancel(void);
  * tables, or once ACPI settled with clean firmware ownership. */
 void power_source_acpi_settled(uint32_t ownership);
 bool power_source_acpi_decided(void);
+/* fx-brightset: the settled decision (CIUKI_POWER_FIRMWARE/OWNED/
+ * QUARANTINED), CIUKI_POWER_PENDING before it. */
+uint32_t power_source_acpi_ownership(void);
 bool power_source_apm_admitted(bool acpi_tables);
 int power_source_activate(enum power_source_kind);
 void power_source_release(enum power_source_kind, bool uncertain, int error);
@@ -117,6 +131,11 @@ struct power_source_counters {
     uint32_t sleep_requests, battery_low, critical, resumes, status_changes;
 };
 void power_source_counters(struct power_source_counters *);
+/* fx-idlework2: FNV-1a of the power facts the desktop acts on (provider,
+ * ownership, error, AC, lid, shutdown requests, the stop latch, per battery
+ * presence/unit/state/percent/5-minute threshold, the event counters); the
+ * /dev/session power serial moves only when it changes. */
+uint32_t power_source_fingerprint(const struct ciuki_power_status *, const struct power_source_counters *, bool halted);
 /* The first unmet standby qualification (CIUKI_POWER_STANDBY_*): an active
  * provider, its sleep capability, then a resume path for every native DMA
  * device (power_devices_resume_ready). Cache only. */

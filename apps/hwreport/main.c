@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/hwreport [--channel-fd=N] [--rescue]
+ * /Programs/hwreport --collect [--channel-fd=N]   (fx-testerlogs: Collect logs for CiukiOS)
  * /Programs/hwreport --rescue --text-fd=N   (headless: no window, no file writes) */
 #include "native.h"
+#include "l10n.h"
 #include "textframe.h"
 #include <ciuki/channel.h>
 #include <signal.h>
@@ -12,7 +14,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-enum { PREVIEW=1, DRIVE, SAVE, STATUS, CONFIRM, LOGS, SWITCH };
+enum { PREVIEW=1, DRIVE, SAVE, STATUS, CONFIRM, LOGS, SWITCH, COLLECT };
+int hr_collect_main(int channel); /* collect_ui.c */
+#define COLLECT_LAUNCH_SERIAL 0x434c4f47u /* "CLOG" */
 struct app {
     struct du_window window;
     struct du_ui ui;
@@ -29,13 +33,13 @@ static void status(struct app *a,const char *text)
 { du_set_text(du_get(&a->ui,STATUS),text); du_invalidate_widget(&a->ui,STATUS); }
 static void preview_page(struct app *a)
 {
-    if (!a->show_logs) { (void)du_ta_set_text(&a->preview,a->text,a->length); status(a,"Report preview: CIUKIREP.TXT."); }
+    if (!a->show_logs) { (void)du_ta_set_text(&a->preview,a->text,a->length); status(a,_("Report preview: CIUKIREP.TXT.")); }
     else {
         size_t offset=(size_t)(a->show_logs-1)*HR_TEXT_MAX;
         size_t length=a->native.full_length-offset;
         if (length>HR_TEXT_MAX) length=HR_TEXT_MAX;
         (void)du_ta_set_text(&a->preview,a->native.full_logs+offset,length);
-        char text[160]; snprintf(text,sizeof(text),"Full log preview %u/%u. Next preview cycles through all parts and the report.",
+        char text[160]; snprintf(text,sizeof(text),_("Full log preview %u/%u. Next preview cycles through all parts and the report."),
             (unsigned)a->show_logs,(unsigned)((a->native.full_length+HR_TEXT_MAX-1)/HR_TEXT_MAX));
         status(a,text);
     }
@@ -56,7 +60,7 @@ static void begin_collect(struct app *a)
     if (a->started) return;
     a->started=1;
     int e=du_job_start(&a->job,collect,a);
-    if (e) { a->result=e; status(a,"Unable to start collection worker."); }
+    if (e) { a->result=e; status(a,_("Unable to start collection worker.")); }
 }
 static void message(struct du_window *w,const struct desk_packet *p,void *ctx)
 {
@@ -79,43 +83,59 @@ static void idle(void *ctx)
     du_job_finish(&a->job);
     if (a->saving==2) {
         a->saving=0;
-        if (a->result) status(a,"Full logs unavailable (I/O, size limit or memory). Report can still be saved.");
+        if (a->result) status(a,_("Full logs unavailable (I/O, size limit or memory). Report can still be saved."));
         else {
             a->show_logs=1;
             preview_page(a);
-            du_set_text(du_get(&a->ui,LOGS),"Exclude optional full logs");
+            du_set_text(du_get(&a->ui,LOGS),_("Exclude optional full logs"));
             du_get(&a->ui,SWITCH)->disabled=0;
         }
     } else if (a->saving) {
         a->saving=0;
         char text[192];
-        if (a->result) snprintf(text,sizeof(text),"Save failed: %s (%d). No success confirmed. Retry on another drive.",strerror(-a->result),-a->result);
-        else if (a->native.archive_result) snprintf(text,sizeof(text),"CIUKIREP.TXT saved; CIUKILOG.GZ failed: %s (%d).",strerror(-a->native.archive_result),-a->native.archive_result);
-        else snprintf(text,sizeof(text),"Saved %c:\\CIUKIREP.TXT%s.",'A'+a->native.selected,a->native.archive ? " and CIUKILOG.GZ" : "");
+        if (a->result) snprintf(text,sizeof(text),_("Save failed: %s (%d). No success confirmed. Retry on another drive."),ciuki_strerror(-a->result),-a->result);
+        else if (a->native.archive_result) snprintf(text,sizeof(text),_("CIUKIREP.TXT saved; CIUKILOG.GZ failed: %s (%d)."),ciuki_strerror(-a->native.archive_result),-a->native.archive_result);
+        else snprintf(text,sizeof(text),_("Saved %c:\\CIUKIREP.TXT%s."),'A'+a->native.selected,a->native.archive ? _(" and CIUKILOG.GZ") : "");
         status(a,text);
     } else {
         if (a->result || du_ta_set_text(&a->preview,a->text,a->length)) {
-            status(a,"Collection failed; no report saved."); return;
+            status(a,_("Collection failed; no report saved.")); return;
         }
         a->loaded=1;
         for (unsigned i=0;i<26;i++) if (a->native.writable&(1u<<i)) {
             unsigned row=a->count++; a->letters[row]=i;
             snprintf(a->drive_names[row],sizeof(a->drive_names[row]),"%c: %s",'A'+i,
-                a->native.usb&(1u<<i) ? "USB FAT" : i<2 ? "Floppy" : "Disk");
+                a->native.usb&(1u<<i) ? _("USB FAT") : i<2 ? _("Floppy") : _("Disk"));
             if (i==a->native.selected) du_get(&a->ui,DRIVE)->active=row;
         }
         if (a->count) du_set_text(du_get(&a->ui,DRIVE),a->drive_names[du_get(&a->ui,DRIVE)->active]);
-        status(a,a->count ? "Review the report. Click Drive to change the destination, then Save." :
-            a->native.rescue ? "No USB FAT drive found. Insert one and reopen Hardware Report." : "No writable drive found. Reopen after inserting a medium.");
+        status(a,a->count ? _("Review the report. Click Drive to change the destination, then Save.") :
+            a->native.rescue ? _("No USB FAT drive found. Insert one and reopen Hardware Report.") : _("No writable drive found. Reopen after inserting a medium."));
     }
     du_get(&a->ui,SAVE)->disabled=!a->loaded || !a->count;
     du_get(&a->ui,DRIVE)->disabled=!a->count;
     du_get(&a->ui,LOGS)->disabled=!a->loaded;
     du_invalidate(&a->ui,(struct du_rect){0,0,640,480});
 }
+/* fx-testerlogs: the desktop opens the collector window (DESK_LAUNCH
+ * "hwreport" "--collect", admitted for every client by apps/desktop/client.c). */
+static int launch_collector(struct du_window *w)
+{
+    static const char program[]="hwreport", argument[]="--collect";
+    const size_t n=sizeof(program)-1, k=sizeof(argument)-1;
+    struct ciuki_message m;
+    desk_message(&m,DESK_LAUNCH,(unsigned)(12+n+4+k));
+    desk_put32(m.data+4,COLLECT_LAUNCH_SERIAL); desk_put32(m.data+8,(uint32_t)n); memcpy(m.data+12,program,n);
+    desk_put32(m.data+12+n,(uint32_t)k); memcpy(m.data+16+n,argument,k);
+    return du_window_queue(w,&m) ? -errno : 0;
+}
 static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
 {
     struct app *a=ctx;
+    if (e->type==DU_EV_ACTIVATE && e->id==COLLECT) {
+        status(a,launch_collector(&a->window) ? _("The log collector could not be opened.") : _("Opening Collect logs for CiukiOS..."));
+        return;
+    }
     if (e->type==DU_EV_ACTIVATE && e->id==SWITCH && a->native.archive && !a->job.started) {
         a->show_logs++;
         if ((size_t)a->show_logs>(a->native.full_length+HR_TEXT_MAX-1)/HR_TEXT_MAX) a->show_logs=0;
@@ -125,13 +145,13 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         if (a->native.archive) {
             free(a->native.archive); free(a->native.full_logs); a->native.archive=NULL; a->native.full_logs=NULL;
             a->show_logs=0; (void)du_ta_set_text(&a->preview,a->text,a->length);
-            du_set_text(du_get(ui,LOGS),"Include optional full logs"); du_get(ui,SWITCH)->disabled=1;
-            status(a,"Only CIUKIREP.TXT will be saved."); du_invalidate(ui,(struct du_rect){0,0,640,480});
+            du_set_text(du_get(ui,LOGS),_("Include optional full logs")); du_get(ui,SWITCH)->disabled=1;
+            status(a,_("Only CIUKIREP.TXT will be saved.")); du_invalidate(ui,(struct du_rect){0,0,640,480});
         } else {
             a->saving=2; int error=du_job_start(&a->job,prepare,a);
-            if (error) { a->saving=0; status(a,"Unable to start log worker."); return; }
+            if (error) { a->saving=0; status(a,_("Unable to start log worker.")); return; }
             du_get(ui,LOGS)->disabled=1; du_get(ui,SAVE)->disabled=1; du_get(ui,DRIVE)->disabled=1;
-            status(a,"Preparing full BOOT.LOG, BOOT1.LOG and BOOT2.LOG with the same privacy filter...");
+            status(a,_("Preparing full BOOT.LOG, BOOT1.LOG and BOOT2.LOG with the same privacy filter..."));
         }
     }
     if (e->type==DU_EV_ACTIVATE && e->id==DRIVE && a->count && !a->job.started) {
@@ -139,10 +159,10 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         du_set_text(w,a->drive_names[w->active]); du_invalidate_widget(ui,DRIVE);
     }
     if (e->type==DU_EV_ACTIVATE && e->id==SAVE && a->loaded && a->count && !a->job.started) {
-        static const char *const buttons[]={"&Save","&Cancel"};
-        du_message(ui,CONFIRM,"Save Hardware Report",
-            a->native.archive ? "Save CIUKIREP.TXT and the reviewed full logs as CIUKILOG.GZ?\nExisting exports will be replaced after each new file is written successfully." :
-            "Save the report preview as CIUKIREP.TXT on the selected drive?\nAn existing report will be replaced after the new file is written successfully.",
+        const char *buttons[]={C_("dialog:hwreport save","&Save"),C_("dialog:hwreport save","&Cancel")};
+        du_message(ui,CONFIRM,_("Save Hardware Report"),
+            a->native.archive ? _("Save CIUKIREP.TXT and the reviewed full logs as CIUKILOG.GZ?\nExisting exports will be replaced after each new file is written successfully.") :
+            _("Save the report preview as CIUKIREP.TXT on the selected drive?\nAn existing report will be replaced after the new file is written successfully."),
             DU_DLG_ICON_INFO,buttons,2,1,1);
     }
     if (e->type==DU_EV_DIALOG && e->id==CONFIRM && e->index==0 && !a->job.started) {
@@ -150,10 +170,10 @@ static void event(struct du_ui *ui,const struct du_event *e,void *ctx)
         if (row>=a->count) return;
         a->native.selected=a->letters[row]; a->saving=1;
         int error=du_job_start(&a->job,save,a);
-        if (error) { a->saving=0; status(a,"Unable to start save worker."); return; }
+        if (error) { a->saving=0; status(a,_("Unable to start save worker.")); return; }
         du_get(ui,SAVE)->disabled=1; du_get(ui,DRIVE)->disabled=1;
         du_get(ui,LOGS)->disabled=1;
-        status(a,"Writing report. Keep the medium connected until saving finishes."); du_invalidate(ui,(struct du_rect){0,0,640,480});
+        status(a,_("Writing report. Keep the medium connected until saving finishes.")); du_invalidate(ui,(struct du_rect){0,0,640,480});
     }
 }
 static void labels(struct du_ui *ui,int id,int y,const char *text)
@@ -198,32 +218,37 @@ int main(int argc,char **argv)
         if (!argv[i][10] || *end || v<3 || v>=64 || text_fd>=0) return 2;
         text_fd=(int)v; memmove(argv+i,argv+i+1,(size_t)(argc-i)*sizeof(*argv)); argc--; i--;
     }
-    for (int i=1;i<argc;i++) if (!strcmp(argv[i],"--rescue")) {
-        rescue=1; memmove(argv+i,argv+i+1,(size_t)(argc-i)*sizeof(*argv)); argc--; i--;
+    int collect=0;
+    for (int i=1;i<argc;i++) if (!strcmp(argv[i],"--rescue") || !strcmp(argv[i],"--collect")) {
+        if (argv[i][2]=='r') rescue=1; else collect=1;
+        memmove(argv+i,argv+i+1,(size_t)(argc-i)*sizeof(*argv)); argc--; i--;
     }
     /* Text mode is only for the rescue page and takes no other argument. */
     if (text_fd>=0) return rescue && argc==1 ? text_mode(text_fd) : 2;
     int channel,test; const char *path;
     if (acc_args(argc,argv,"hwreport",&channel,&test,&path) || path || test) return 2;
+    /* The Setup CD collects from the installed disk itself (apps/setup/rescue.c). */
+    if (collect) return rescue ? 2 : hr_collect_main(channel);
     struct app *a=calloc(1,sizeof(*a)); if (!a) return 1;
     a->native.rescue=rescue; a->text=malloc(HR_TEXT_MAX);
     if (!a->text || du_ta_init(&a->preview,HR_TEXT_MAX)) { free(a->text); free(a); return 1; }
-    if (du_window_open(&a->window,&a->ui,channel,640,480,"Hardware Report")) {
+    if (du_window_open(&a->window,&a->ui,channel,640,480,_("Hardware Report"))) {
         du_ta_free(&a->preview); free(a->text); free(a); return 1;
     }
     du_help_topic(&a->ui, "hwreport");   /* G15: F1 opens this program's Help topic */
     a->window.user=a; a->window.message=message;
     a->ui.user=a; a->ui.event=event;
-    labels(&a->ui,20,8,hr_summary);
-    labels(&a->ui,30,76,hr_privacy);
+    labels(&a->ui,20,8,_(hr_summary));
+    labels(&a->ui,30,76,_(hr_privacy));
     struct du_widget *preview=du_add(&a->ui,DU_TEXTAREA,PREVIEW,(struct du_rect){12,126,616,246},"");
     preview->data=&a->preview; a->preview.readonly=1;
-    du_add(&a->ui,DU_BUTTON,LOGS,(struct du_rect){12,378,300,24},"Include optional full logs")->disabled=1;
-    du_add(&a->ui,DU_BUTTON,SWITCH,(struct du_rect){468,378,160,24},"Next preview")->disabled=1;
-    du_add(&a->ui,DU_LABEL,12,(struct du_rect){12,413,62,20},"Drive:");
+    du_add(&a->ui,DU_BUTTON,LOGS,(struct du_rect){12,378,226,24},_("Include optional full logs"))->disabled=1;
+    du_add(&a->ui,DU_BUTTON,COLLECT,(struct du_rect){244,378,218,24},_("Collect logs for CiukiOS..."))->disabled=rescue;
+    du_add(&a->ui,DU_BUTTON,SWITCH,(struct du_rect){468,378,160,24},_("Next preview"))->disabled=1;
+    du_add(&a->ui,DU_LABEL,12,(struct du_rect){12,413,62,20},_("Drive:"));
     du_add(&a->ui,DU_BUTTON,DRIVE,(struct du_rect){76,408,270,26},"")->disabled=1;
-    du_add(&a->ui,DU_BUTTON,SAVE,(struct du_rect){468,408,160,26},"&Save CIUKIREP.TXT")->disabled=1;
-    du_add(&a->ui,DU_STATUS,STATUS,(struct du_rect){0,452,640,28},"Collecting hardware inventory...");
+    du_add(&a->ui,DU_BUTTON,SAVE,(struct du_rect){468,408,160,26},_("&Save CIUKIREP.TXT"))->disabled=1;
+    du_add(&a->ui,DU_STATUS,STATUS,(struct du_rect){0,452,640,28},_("Collecting hardware inventory..."));
     int r=du_run(&a->window,idle,a);
     du_job_finish(&a->job); hr_native_free(&a->native); du_ta_free(&a->preview);
     du_window_destroy(&a->window); free(a->text); free(a); return r<0 ? 1 : 0;

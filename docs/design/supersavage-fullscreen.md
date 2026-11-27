@@ -167,6 +167,14 @@ after a failed accelerator has finished CPU I/O and revoked its safe aliases.
 Unsafe MMIO and unoffered quarantines still conflict. This changes ownership,
 not the f3-36/f3-37/f3-39 mode programming or three-strike policy.
 
+fx-t29 amendment (2026-11-07): an unoffered quarantine on the register BAR
+(a failed accelerator whose stop was abandoned) no longer refuses the mode
+change. The provider returns -EOPNOTSUPP with `refusal=accelerator-lease`
+before any register access, and the display service uses the video BIOS, as
+for an active panel. Conflicts on the VGA ports or the A000h aperture, which
+the BIOS path also needs, still refuse. See
+[fx-t29 disp](../validation/fx-t29-disp.md).
+
 A refusal before framebuffer revocation does not arm `awaiting_frame`.
 Rollback after actual revocation still requests a desktop repaint. Native or
 firmware restoration already verifies scanout, so its first successful desktop

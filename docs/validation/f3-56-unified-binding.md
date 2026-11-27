@@ -104,7 +104,9 @@ action, class, DTA, PSP, return code, default drive (SDA +00,+01,+03,+04,
 +06,+07,+0C,+10,+14,+16); `+7C` SFT head; `+80` SFT entries; `+82` CDS
 count; `+84` CDS; `+88` stride 88; `+8A` root PSP; `+8C` NUL header
 (LoL+22h); `+90…+A4` country record, upcase, filename upcase, terminator,
-collating and DBCS tables; `+A8–AF` zero; `+B0–CF` VMM output: the INT 21h
+collating and DBCS tables; `+A8–AF` zero (fx-dosdrive: the query DPB bank
+pointer, count and stride; fx-dosmem: the bank is DOS data, see
+[fx-dosmem.md](fx-dosmem.md)); `+B0–CF` VMM output: the INT 21h
 AH bitmap the backend claims for the direct role (none in f3-56).
 
 The VMM checks, before any publication: identities and generation; the
@@ -126,6 +128,11 @@ PSP is never stored at FreeDOS SDA+1Ch, which K2043 uses itself.
 Every gate is entered on the driver's private 512-byte stack by one far
 CALL per role; the VMM requires SS = driver segment, SP = stack top − 4,
 `[SS:SP]` = that role's registered return site and `[SS:SP+2]` = driver.
+Since fx-dosmem the low 264 bytes of that stack first hold the once-only
+late-bind code (INIT phase 0 and the phase-1 bind; the event role never
+suspends, so only the gate's return address is in use then), and the three
+roles share one stack switch and one return around their distinct far
+calls.
 
 ```text
 Direct role (claimed INT 21h), hook at the top of int21_service():

@@ -23,7 +23,8 @@ static volatile ULONG tracked_lock;
 static ULONG tracked[TRACKED];
 static void lock(void) {
     while (__atomic_exchange_n(&tracked_lock, 1, __ATOMIC_ACQUIRE))
-        ;
+        if (w32_exit_takeover()) /* fx-exitproc: holder terminated */
+            break;
 }
 static void unlock(void) {
     __atomic_store_n(&tracked_lock, 0, __ATOMIC_RELEASE);
@@ -147,7 +148,7 @@ static NTSTATUS open_key(void **out, ULONG access, const struct w32_object_attri
     *out = (void *)(uintptr_t)reply.key;
     if (disposition)
         *disposition = opened ? 2 : reply.disposition;
-    if (!(reply.key & 0x80000000u))
+    if (!(reply.key & 0x80000000u) || (reply.key & 0xf0000000u)==0xa0000000u)
         remember(reply.key);
     return 0;
 }

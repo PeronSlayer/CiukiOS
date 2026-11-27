@@ -25,7 +25,7 @@ SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 INCLUDE = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'apps/logon'), '-I', str(ROOT / 'sdk/private'),
            '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'src/kernel/include')]
 ACCOUNT = ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service', 'migration', 'persist', 'results',
-           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'kernel_adapter', 'server', 'firstboot')
+           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'recovery', 'kernel_adapter', 'server', 'firstboot')
 USER = ('sdk/private/accounts_link.c', 'tests/host/security/fake.c', 'apps/desktop/users.c',
         'apps/logon/logon_proto.c', 'apps/logon/links.c', 'apps/logon/coordinator.c', 'apps/control/accounts_client.c')
 
@@ -86,6 +86,10 @@ class AccountServiceTests(unittest.TestCase):
 
     def test_user_accounts_roles(self):
         self.run_scenario('accounts', ('H12 administrator:', 'H12 Standard user:', 'H12 Guest:'))
+
+    def test_simple_passwords_and_names(self):   # fx-accounts2
+        self.run_scenario('accounts2', ('H12 fx-accounts2 create:', 'H12 fx-accounts2 logon:', 'H12 fx-accounts2 administrator:',
+                                        'H12 fx-accounts2 Standard user:'))
 
     def test_last_administrator(self):
         self.run_scenario('last-admin', ('H12 last administrator:',))

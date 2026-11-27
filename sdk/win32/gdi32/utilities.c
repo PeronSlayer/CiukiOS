@@ -1,5 +1,6 @@
 /* Sierra-era public GDI helpers. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "../../../apps/libdeskui/dibparse.h"
 #include <w32/printing.h>
 HBITMAP W32API CreateDiscardableBitmap(HDC h,int w,int height) {return CreateCompatibleBitmap(h,w,height);}
 BOOL W32API FloodFill(HDC h,int x,int y,COLORREF c) {return ExtFloodFill(h,x,y,c,0);}
@@ -32,18 +33,17 @@ LONG W32API SetBitmapBits(HBITMAP h,DWORD count,const void *bits) {
 HBRUSH W32API CreateDIBPatternBrushPt(const void *packed,unsigned usage) {
   GDI_GUARD;
   if(!packed || usage>1) return 0;
-  const BITMAPINFO *info=packed;struct w32_dib src;
-  if(!gdi_info(0,info,usage,(void *)packed,&src)) return 0;
-  DWORD offset=info->bmiHeader.biSize;
-  if(info->bmiHeader.biCompression==BI_BITFIELDS && offset==40) offset+=12;
-  offset+=src.color_count*(usage ? 2 : 4);
-  src.bits=(uint8_t *)packed+offset;
-  HBRUSH h=CreateSolidBrush(0);struct object *o=gdi_object(h,GDI_BRUSH);if(!o) return 0;
+  const BITMAPINFO *info=packed; struct w32_dib src; struct dib_layout layout;
+  void *allocation;
+  if(!dib_layout_read(packed,UINT32_MAX,usage,&layout) ||
+     !gdi_source(0,info,usage,(const uint8_t *)packed+layout.offset,&src,&allocation)) return 0;
+  HBRUSH h=CreateSolidBrush(0);struct object *o=gdi_object(h,GDI_BRUSH);if(!o) { gdi_free(allocation,src.size); return 0; }
   struct brush *b=&o->u.brush;b->log.lbStyle=BS_PATTERN;
   b->pattern=(struct w32_dib){.bits=b->pixels,.width=8,.height=8,.pitch=32,.size=256,
       .bpp=32,.top_down=1,.masks={0xff0000,0xff00,0xff}};
   for(int y=0;y<8;y++) for(int x=0;x<8;x++)
     w32_dib_put(&b->pattern,x,y,w32_dib_rgb(&src,x%(int)src.width,y%(int)src.height));
+  gdi_free(allocation,src.size);
   return h;
 }
 BOOL W32API GetColorAdjustment(HDC h,void *out) {
@@ -66,7 +66,7 @@ BOOL W32API SetTextJustification(HDC h,int extra,int breaks) {
 BOOL W32API UpdateColors(HDC h) {
   GDI_GUARD;struct dc *d=gdi_dc(h);if(!d) return 0;
   RealizePalette(h);struct w32_dib *s=gdi_target(d);
-  if(s) gdi_damage(d,(RECT){0,0,(LONG)s->width,(LONG)s->height});return 1;
+  if(s) gdi_repaint(d,(RECT){0,0,(LONG)s->width,(LONG)s->height});return 1;
 }
 static uint32_t float_integer(int64_t n) {
   uint32_t sign=n<0 ? 0x80000000u : 0;uint64_t v=n<0 ? (uint64_t)-n : (uint64_t)n;
@@ -93,12 +93,14 @@ BOOL W32API GetCharABCWidthsFloatA(HDC h,unsigned a,unsigned b,void *out) {
   gdi_free(abc,(b-a+1)*sizeof(ABC));return ok;
 }
 HDC W32API ResetDCA(HDC h,const void *mode) {
-  GDI_GUARD;(void)mode;
+  GDI_GUARD;
   struct dc *d=gdi_dc(h);if(!d) return 0;
-  /* A memory/display DC has no driver settings to reset. Printer settings
-   * need a new printer DC; the current spool implementation cannot reset. */
-  if(d->printer) {SetLastError(50);return 0;}
+  if(d->printer)return gdi_printer_reset(h,mode,0);
   return h;
+}
+HDC W32API ResetDCW(HDC h,const void *mode) {
+  GDI_GUARD;struct dc *d=gdi_dc(h);if(!d)return 0;
+  return d->printer?gdi_printer_reset(h,mode,1):h;
 }
 int W32API DrawEscape(HDC h,int escape,int n,const char *in) {
   return ExtEscape(h,escape,n,in,0,0);

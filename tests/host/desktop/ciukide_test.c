@@ -2,6 +2,8 @@
  * Production editor/project/job logic; only OS and file boundaries are fake. */
 #define _POSIX_C_SOURCE 200809L
 #include "app.h"
+#include "tabnav_walk.h"
+#include "../../../apps/ciukide/app.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -102,14 +104,22 @@ static void state_and_job(void)
     for (unsigned i=0;j.pid && i<100;++i) ide_job_poll(&j);
     assert(m.state==IDE_FAILED && m.exit_code==137);
 }
-static int saved,fail_save;
+static int saved,fail_save,roundtrip;
+static char retained[4096];static size_t retained_bytes;
 static int load(void *ctx,const char *path,char *out,size_t cap,size_t *n)
 {
+    if(roundtrip && !strcmp(path,"/Documents/Test/main.c") && retained_bytes) {
+        assert(retained_bytes<=cap);memcpy(out,retained,retained_bytes);*n=retained_bytes;return 0;
+    }
     (void)ctx; const char *text=strstr(path,"project.cfg") ? cfg : !strcmp(path,"/Documents/Test/other.c") ? "int second;\nline 2\n" : "int main(void) { return 0; }\n";
     *n=strlen(text); assert(*n<cap); memcpy(out,text,*n); return 0;
 }
 static int save(void *ctx,const char *path,const char *text,size_t n)
-{ (void)ctx; (void)text; (void)n; assert(strstr(path,"/Documents/Test/")); ++saved; return fail_save ? -EIO : 0; }
+{ (void)ctx; assert(strstr(path,"/Documents/Test/")); ++saved;
+  if(fail_save)return -EIO;
+  if(roundtrip) { assert(n<=sizeof(retained));memcpy(retained,text,n);retained_bytes=n; }
+  return 0;
+}
 static const struct cn_fs fs={NULL,NULL,NULL,load,save};
 static void editor(void)
 {
@@ -143,6 +153,23 @@ static void editor(void)
     a->model.state=IDE_READY; a->model.built=1; a->editor.modified=1; fail_save=1;
     ide_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=IDE_BUILD},a);
     assert(!a->model.built && a->model.state==IDE_FAILED); fail_save=0;
+    assert(u->dialog.kind); tabnav_walk(u,"CiukIDE save error");
+    tn_edge(u,DU_KEY_ESC,1); tn_edge(u,DU_KEY_ESC,0); assert(!u->dialog.kind);
+    ide_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=IDE_OPEN},a);
+    assert(u->dialog.kind); tabnav_walk(u,"CiukIDE Open Project");
+    tn_edge(u,DU_KEY_ESC,1); tn_edge(u,DU_KEY_ESC,0); assert(!u->dialog.kind);
+    du_focus(u,IDE_EDITOR); a->editor.anchor=a->editor.cursor;
+    size_t old_len=a->editor.len, at=a->editor.cursor;
+    tn_tab(u); assert(du_focused(u)==IDE_EDITOR && a->editor.len==old_len+1 && a->editor.text[at]=='\t');
+    assert(!du_ta_undo(&a->editor) && a->editor.len==old_len);
+    du_focus(u,IDE_OUTPUT); tn_tab(u); assert(du_focused(u)!=IDE_OUTPUT);
+    const char source[]="/* Città: à è é ì ò ù; “Ciuki” */\nint main(void) {\n\treturn 0;\n}\n";
+    roundtrip=1;strcpy(a->file,"main.c");a->crlf=1;
+    assert(!du_ta_set_text(&a->editor,source,strlen(source)));a->editor.modified=1;
+    assert(!ide_save(a) && retained_bytes>strlen(source) && !a->editor.modified);
+    assert(!ide_open_project(a,"/Documents/Test"));
+    assert(a->crlf && a->editor.len==strlen(source) && !memcmp(a->editor.text,source,strlen(source)));
+    roundtrip=0;puts("PASS CiukIDE: save/reopen project source with Italian accents, quotes, tabs and CRLF");
     ide_detach(a); free(a); free(u); free(pixels);
 }
 static void syntax(void)
@@ -156,4 +183,4 @@ static void syntax(void)
     assert(colours[strstr(s,"#define")-s]==IDE_C_PREPROCESSOR);
 }
 int main(void)
-{ parser(); diagnostics(); state_and_job(); syntax(); editor(); puts("CiukIDE parser, diagnostics, build/run, editor and gutter: PASS"); return 0; }
+{ parser(); diagnostics(); state_and_job(); syntax(); editor(); puts("CiukIDE parser, diagnostics, build/run, editor and gutter: PASS"); fflush(stdout); return 0; }

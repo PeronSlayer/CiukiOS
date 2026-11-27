@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import tarfile
 import tempfile
@@ -28,11 +29,278 @@ lua = load("lua_payload_build", ROOT / "apps/lua/build_lua.py")
 
 
 class ImagePayloadTests(unittest.TestCase):
+    def test_volume_serial_from_build_clock(self):
+        """fx-sshchk: FORMAT's date/time serial from the build clock; mkfs.fat takes -i after --invariant."""
+        # 2026-11-21 16:45:30 UTC: (11<<8|21)+(30<<8) = 0x2915, (16<<8|45)+2026 = 0x1817
+        epoch = 1795279530
+        self.assertEqual(image.format_serial(epoch), 0x18172915)
+        self.assertNotEqual(image.format_serial(epoch), image.format_serial(epoch + 1))
+        self.assertNotEqual(image.format_serial(epoch), 0x1234ABCD)
+        # fx-sshchk decision 5: the MBR disk signature is per build, reproducible, never the Setup CD's
+        self.assertEqual(image.disk_signature(epoch), image.disk_signature(epoch))
+        self.assertNotEqual(image.disk_signature(epoch), image.disk_signature(epoch + 1))
+        self.assertNotIn(image.disk_signature(epoch), (0, 0x4B554943))
+        source = (ROOT / 'scripts/build_image.py').read_text()
+        self.assertIn('struct.pack_into("<I", mbr, 440, disk_signature(build_clock["utc_epoch"]))', source)
+        self.assertNotIn('struct.pack_into("<I", mbr, 440, 0x4B554943)', source)
+        if not shutil.which('mkfs.fat'):
+            self.skipTest('mkfs.fat missing')
+        out = ROOT / 'build/host/image-serial'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=out) as temporary:
+            volume = Path(temporary) / 'volume.fat'
+            images = []
+            for _ in range(2):
+                with volume.open('wb') as stream:
+                    stream.truncate(40 * 1024 * 1024)
+                subprocess.run(['mkfs.fat', '--invariant', '-i', f'{image.format_serial(epoch):08x}', '-F', '32', '-n', 'CIUKIOS', str(volume)],
+                               check=True, stdout=subprocess.DEVNULL)
+                images.append(volume.read_bytes())
+            self.assertEqual(images[0], images[1])   # reproducible
+            self.assertEqual(struct.unpack_from('<I', images[0], 67)[0], 0x18172915)
+            self.assertEqual(image.volume_identity(volume) & 0xFFFFFFFF, 0x18172915)
+
+    def test_fresh_clock_region(self):
+        sources = image.default_settings_payloads()
+        self.assertEqual(set(sources), {"/system/settings/desktop.cfg"})
+        settings = sources["/system/settings/desktop.cfg"].read_text()
+        values = dict(line.split("=", 1) for line in settings.splitlines()
+                      if line and not line.startswith("#"))
+        self.assertEqual(values, {"regional_locale": "it_IT", "ui_language": "en"})
+        records = image.payload_records(sources)
+        self.assertEqual(records[0]["sha256"], hashlib.sha256(settings.encode()).hexdigest())
+        update = load("clock_update", ROOT / "scripts/make_update.py")
+        self.assertEqual(update.manifest_files({"payloads": records}), {})
+        self.assertEqual(image.stage_sfc(self.work / "clock-sfc", sources), 0)
+        # This is a small host FAT fixture, not a kernel/image build.
+        if shutil.which("mkfs.fat") and shutil.which("mcopy"):
+            volume = self.work / "clock-fat.img"
+            with volume.open("wb") as stream:
+                stream.truncate(4 * 1024 * 1024)
+            subprocess.run(["mkfs.fat", str(volume)], check=True, stdout=subprocess.DEVNULL)
+            directories = {"/system", "/system/settings"}
+            image.populate_payloads(volume, sources, directories)
+            with patch.object(image, "PART_LBA", 0):
+                image.check_payloads(volume, image.payload_records(sources), directories)
+        print("PASS fresh clock region: Italy, English UI, mutable settings, payload hash and FAT read-back")
+
+    def soundfont_fixture(self):
+        folder=self.work/'soundfonts';folder.mkdir()
+        record=json.loads((ROOT/'assets/audio/soundfonts/inventory.json').read_text())
+        for row in record['banks']:
+            if row['file']=='FluidR3_Ciuki.sf2':
+                data=b'reduced bank fixture';(folder/row['file']).write_bytes(data)
+                row.update(bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
+        (folder/'inventory.json').write_text(json.dumps(record))
+        for name in ('LICENSE-FluidR3.txt','AUTHORS-FluidR3.txt'):(folder/name).write_text(name)
+        return folder
+
+    def test_soundfont_reduced_disk_and_pinned_optional_record(self):
+        folder=self.soundfont_fixture()
+        sources,_=image.soundfont_payloads(folder)
+        reduced='/system/SoundFonts/FluidR3_Ciuki.sf2';full='/system/SoundFonts/FluidR3_GM.sf3'
+        self.assertIn(reduced,sources);self.assertNotIn(full,sources)
+        record=image.soundfont_optional_records(folder)
+        self.assertEqual(record,[dict(path=full,size=26966862,
+            sha256='8ccb4592436ce88e20a5f8eca7cd3db5a96300eab454ca63ce76442d6284668e')])
+        image.stage_sfc(self.work/'sfc',sources)
+        baseline=sources['/System/SFC.LST'].read_text()
+        self.assertIn(reduced,baseline);self.assertNotIn('FluidR3_GM',baseline)
+        with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
+        (folder/'FluidR3_GM.sf3').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder,optional=True)
+        inventory=json.loads((folder/'inventory.json').read_text())
+        inventory['banks'][0]['sha256']='0'*64
+        (folder/'inventory.json').write_text(json.dumps(inventory))
+        with self.assertRaisesRegex(ValueError,'full FluidR3 pin'):image.soundfont_optional_records(folder)
+
+    def test_soundfont_required_bank_corruption_refused(self):
+        folder=self.soundfont_fixture();(folder/'FluidR3_Ciuki.sf2').write_bytes(b'corrupt')
+        with self.assertRaisesRegex(ValueError,'bank size/hash'):image.soundfont_payloads(folder)
+
+    def test_mail_unicode_tables_notice(self):
+        # fx-mail round 3 (decision D5): the Apache-2.0 notice of the RISC OS !Unicode tables Mail links,
+        # written by apps/mail/parserutils.py beside the generated tables in the desktop build.
+        sources = image.desktop_license_payloads()
+        self.assertEqual(sources["/system/licenses/Mail-Unicode-tables-NOTICE.txt"],
+                         image.DESKTOP / "temp/mail-parserutils/unicode/NOTICE-unicode-tables.txt")
+        desktop = (ROOT / "apps/desktop/build_desktop.py").read_text()
+        self.assertIn('temp = OUT / "temp"', desktop); self.assertIn('mail_parserutils(temp / "mail-parserutils")', desktop)
+        tables = (ROOT / "apps/mail/parserutils.py").read_text()
+        self.assertIn('out = folder / "unicode"', tables); self.assertIn('(out / "NOTICE-unicode-tables.txt")', tables)
+
+    def test_tiff_fax_notice_and_source_provenance(self):
+        sources = image.desktop_license_payloads()
+        vendor = ROOT / "third_party/tiff"
+        self.assertEqual(sources["/system/licenses/TIFF-fax.txt"], vendor / "LICENSE")
+        self.assertEqual(sources["/system/licenses/TIFF-fax-UPSTREAM.json"], vendor / "UPSTREAM.json")
+        record = json.loads((vendor / "UPSTREAM.json").read_text())
+        table = (vendor / "t4.h").read_bytes()
+        self.assertEqual(hashlib.sha256(table).hexdigest(), record["vendored_sha256"])
+        original = table.replace(b"static const tableentry TIFFFax", b"const tableentry TIFFFax")
+        self.assertEqual(hashlib.sha256(original).hexdigest(), record["source_sha256"])
+        self.assertEqual((vendor / "LICENSE").read_text().strip(),
+                         table.decode().split("\n#ifndef", 1)[0].strip())
+
+    def test_startup_disk_qualified_inputs(self):
+        parent=ROOT/'build/host';parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='rescue-inputs-',dir=parent) as temporary:
+            folder=Path(temporary);source=folder/'source.img'
+            # Small independent FAT16 fixture. No loader/kernel/image build.
+            start,sectors,fats,roots,data=1,4192,17,35,37
+            mbr=bytearray(512);mbr[450]=6;mbr[510:]=b'\x55\xaa';struct.pack_into('<II',mbr,454,start,sectors)
+            boot=bytearray(512);struct.pack_into('<HBHBHHBHHHII',boot,11,512,1,1,2,32,sectors,0xf8,fats,32,2,0,0);boot[510:]=b'\x55\xaa'
+            fat=bytearray(fats*512);struct.pack_into('<HH',fat,0,0xfff8,0xffff)
+            directory=bytearray(1024);contents={'KERNEL.SYS':b'qualified kernel'*110,'COMMAND.COM':b'pinned shell'*75}
+            identity={};cluster=2
+            with source.open('wb') as stream:
+                stream.truncate((sectors+1)*512);stream.seek(0);stream.write(mbr);stream.write(boot)
+                for index,(name,blob) in enumerate(contents.items()):
+                    count=(len(blob)+511)//512;stem,ext=name.split('.')
+                    entry=bytearray(32);entry[:11]=(stem.ljust(8)+ext).encode();entry[11]=0x20
+                    struct.pack_into('<H',entry,26,cluster);struct.pack_into('<I',entry,28,len(blob));directory[index*32:(index+1)*32]=entry
+                    for i in range(count):struct.pack_into('<H',fat,(cluster+i)*2,0xffff if i==count-1 else cluster+i+1)
+                    stream.seek((start+data+cluster-2)*512);stream.write(blob)
+                    identity['kernel' if index==0 else 'shell']={'sha256':hashlib.sha256(blob).hexdigest()};cluster+=count
+                for lba in (1,1+fats):stream.seek((start+lba)*512);stream.write(fat)
+                stream.seek((start+roots)*512);stream.write(directory)
+            notices=folder/'notices';notices.mkdir()
+            for name in ('CIUKIDOS.TXT','FDK-GPL2.TXT','FREECOM.TXT','SUPPL.TXT'):(notices/name).write_text(name+' preserved')
+            paths=image.startup_disk_payloads(source,identity,notices,folder/'rescue')
+            self.assertEqual(set(paths),{'/system/rescue/'+n for n in ('KERNEL.SYS','COMMAND.COM','BOOT12.BIN','COPYING.TXT','XCDROM.SYS','SHSUCDX.COM','CDNOTICE.TXT','FDISK.EXE','FDISK.INI','FDISKPT.INI','FORMAT.EXE','CHKDSK.EXE','SYS.COM','TOOLS.TXT','DOSFSCK.EXE')})
+            for name,blob in contents.items():self.assertEqual(paths['/system/rescue/'+name].read_bytes(),blob)
+            notice=paths['/system/rescue/COPYING.TXT'].read_text()
+            for name in ('CIUKIDOS.TXT','FDK-GPL2.TXT','FREECOM.TXT','SUPPL.TXT'):self.assertIn(name+' preserved',notice)
+            self.assertEqual(paths['/system/rescue/BOOT12.BIN'].read_bytes(),(ROOT/'third_party/freedos/1.3/boot12.bin').read_bytes())
+            identity['kernel']['sha256']='0'*64
+            with self.assertRaisesRegex(ValueError,'rescue source identity'):image.startup_disk_payloads(source,identity,notices,folder/'wrong')
+        print('PASS Startup Disk inputs: qualified kernel/shell identity, pinned FAT12 sector, all notices and stale-kernel refusal')
+
+    def test_firmware_delivery_and_sfc(self):
+        sources, directories, record = image.firmware_payloads()
+        self.assertIn("/System/firmware", directories)
+        firmware = sources["/System/firmware/r128_cce.bin"].read_bytes()
+        self.assertEqual(len(firmware), 256 * 8)
+        self.assertEqual(hashlib.sha256(firmware).hexdigest(),
+                         "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63")
+        self.assertEqual(firmware[:8], b"\0\0\0\0\x10\x80\x38\0")
+        whence = sources["/System/firmware/r128-WHENCE.txt"].read_text()
+        self.assertIn("File: r128/r128_cce.bin", whence)
+        self.assertIn("Licence: MIT", whence)
+        self.assertIn("Copyright 2000 Advanced Micro Devices, Inc.", whence)
+        self.assertIn("Permission is hereby granted", sources["/System/firmware/r128-LICENSE.txt"].read_text())
+        self.assertEqual(len(record["files"]), 7)   # r128 (3) + fx-r300 round 5 R300/R420 (4)
+        image.stage_sfc(self.work / "sfc", sources)
+        baseline = sources["/System/SFC.LST"].read_text()
+        for row in record["files"]:
+            self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+
+    def test_r300_r420_firmware_delivery(self):
+        """fx-r300 round 5 (directive item 3): the CP microcode of the
+        R300/R4xx KMS module in the image's firmware folder, the bytes of the
+        pinned linux-firmware copy, with the WHENCE notice and the licence;
+        T1 (check_payloads) reads every payload back from the built image."""
+        sources, directories, record = image.firmware_payloads(stage=self.work / "fw-stage")
+        self.assertIn("/System/firmware", directories)
+        # fx-gpuplat round 6 (N6): the Linux name below the FIRMWARE folder.
+        self.assertIn("/System/firmware/radeon", directories)
+        pinned = json.loads((ROOT / "third_party/linux-firmware/radeon/UPSTREAM.json").read_text())["files"]
+        manifest = sources["/System/firmware/manifest.txt"].read_text().splitlines()
+        for name in ("R300_cp.bin", "R420_cp.bin"):
+            self.assertNotIn("/System/firmware/" + name, sources)
+            data = sources["/System/firmware/radeon/" + name].read_bytes()
+            self.assertIn(f"{pinned['radeon/' + name]} 2048 radeon/{name}", manifest)
+            # r100_cp_init_microcode: a non-zero multiple of 8 bytes; the ME RAM holds 256 entries
+            self.assertEqual(len(data), 2048)
+            self.assertEqual(hashlib.sha256(data).hexdigest(), pinned["radeon/" + name])
+            self.assertEqual(data, (ROOT / "third_party/linux-firmware/radeon" / name).read_bytes())
+        whence = sources["/System/firmware/radeon-r300-WHENCE.txt"].read_text()
+        self.assertIn("File: radeon/R300_cp.bin", whence)
+        self.assertIn("File: radeon/R420_cp.bin", whence)
+        self.assertIn("SPDX-License-Identifier: MIT", whence)
+        self.assertIn("Permission is hereby granted", sources["/System/firmware/radeon-r300-LICENSE.txt"].read_text())
+        self.assertIn("radeon_r300", record["provenance"])
+        image.stage_sfc(self.work / "sfc-r300", sources)
+        baseline = sources["/System/SFC.LST"].read_text()
+        for row in record["files"]:
+            if row["source"].startswith("radeon-r300/"):
+                self.assertIn(f'{row["sha256"]} {row["size"]} {row["path"]}', baseline)
+        print("PASS R300/R420 CP microcode delivery: /System/firmware/radeon/R300_cp.bin and R420_cp.bin (their Linux "
+              "names, N6) equal the pinned linux-firmware bytes and their manifest.txt lines, WHENCE and MIT licence "
+              "beside them, all four in SFC.LST")
+
+    def test_firmware_manifest_for_the_kernel_hook(self):
+        """fx-gpuplat round 6 (N6): the FIRMWARE folder's manifest.txt, one
+        line per installed file (sha256, bytes, the name below the folder),
+        the format src/kernel/drivers/video/linuxdrm/firmware_kernel.c
+        checks every request against; only written with a stage folder."""
+        sources, directories, record = image.firmware_payloads()
+        self.assertNotIn("/System/firmware/manifest.txt", sources)
+        sources, directories, record = image.firmware_payloads(stage=self.work / "fw-manifest")
+        text = sources["/System/firmware/manifest.txt"].read_text()
+        self.assertEqual(text, image.firmware_manifest_text(record))
+        lines = text.splitlines()
+        self.assertTrue(lines[0].startswith("# CiukiOS firmware manifest 1"))
+        rows = [line.split(" ") for line in lines[1:]]
+        self.assertEqual(len(rows), len(record["files"]))
+        self.assertEqual([r[2] for r in rows], sorted(r[2] for r in rows))
+        for digest, size, name in rows:
+            data = sources["/System/firmware/" + name].read_bytes()
+            self.assertRegex(digest, "^[0-9a-f]{64}$")
+            self.assertEqual((digest, int(size)), (hashlib.sha256(data).hexdigest(), len(data)))
+            self.assertLessEqual(name.count("/"), 1)
+        # Rewritten only when it changes (the image build's stage folder).
+        stamp = sources["/System/firmware/manifest.txt"].stat().st_mtime_ns
+        image.firmware_payloads(stage=self.work / "fw-manifest")
+        self.assertEqual(sources["/System/firmware/manifest.txt"].stat().st_mtime_ns, stamp)
+        print("PASS firmware manifest.txt: one sorted line per installed file, sha256/bytes of the installed bytes, "
+              "names with at most one subfolder (the kernel firmware hook's input)")
+
+    def test_firmware_delivery_refuses_corruption(self):
+        folder = self.work / "firmware"
+        shutil.copytree(ROOT / "assets/firmware", folder)
+        path = folder / "r128/r128_cce.bin"
+        original = path.read_bytes()
+        for bad in (original[:-1], bytes([original[0] ^ 1]) + original[1:]):
+            path.write_bytes(bad)
+            with self.assertRaisesRegex(ValueError, "firmware identity"):
+                image.firmware_payloads(folder)
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "firmware missing"):
+            image.firmware_payloads(folder)
+        path.write_bytes(original)
+        manifest = folder / "manifest.json"
+        record = json.loads(manifest.read_text())
+        for key, bad in (("source", "../outside"), ("path", "/System/other.bin"),
+                         # round 6 (N6): one subfolder level at most, plain
+                         # names, and never the manifest's own name
+                         ("path", "/System/firmware/nouveau/nv40/ctxprog.bin"),
+                         ("path", "/System/firmware/radeon/../R300_cp.bin"),
+                         ("path", "/System/firmware/radeon/R300 cp.bin"),
+                         ("path", "/System/firmware/manifest.txt"),
+                         ("path", "/System/firmware/")):
+            changed = json.loads(json.dumps(record))
+            changed["files"][0][key] = bad
+            manifest.write_text(json.dumps(changed))
+            with self.assertRaisesRegex(ValueError, "firmware .* path"):
+                image.firmware_payloads(folder)
+        record["files"].append(dict(record["files"][0], path="/System/firmware/R128_CCE.BIN"))
+        manifest.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "duplicate firmware destination"):
+            image.firmware_payloads(folder)
+
     def test_cmipci_notices_are_in_the_payload(self):
         sources = image.desktop_license_payloads()
         for name in ("linux-cmipci-v6.12-NOTICES.txt", "linux-cmipci-v6.12-GPL-2.0.txt"):
             self.assertEqual(sources[f"/system/licenses/{name}"], ROOT / "docs/licenses" / name)
             self.assertTrue(sources[f"/system/licenses/{name}"].is_file())
+
+    def test_timezone_map_notices_are_in_the_payload(self):
+        sources = image.desktop_license_payloads()
+        for destination, source in (("Natural-Earth-LICENSE.md", "NATURAL-EARTH-LICENSE.md"),
+                                    ("timezone-map-NOTICE.md", "README.md"), ("IANA-zone-tab.txt", "zone.tab")):
+            self.assertEqual(sources[f"/system/licenses/{destination}"], ROOT / "assets/maps" / source)
+            self.assertTrue(sources[f"/system/licenses/{destination}"].is_file())
 
     def setUp(self):
         parent = ROOT / "build/host"
@@ -100,25 +368,30 @@ class ImagePayloadTests(unittest.TestCase):
         files = {}
         for name, body in (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
                            ("/System/Registry/System.reg", b"reg"), ("/system/BOOT.CFG", b"cfg"),
-                           ("/WINDOWS/SYSTEM/FluidR3_GM.sf2", b"bank"), ("/System/Win32/kernel32.dll", b"dll"),
+                           ("/WINDOWS/SYSTEM/FluidR3_GM.sf3", b"bank"), ("/System/Win32/kernel32.dll", b"dll"),
                            ("/system/cache/x", b"cache"), ("/Documents/a.txt", b"doc")):
             path = self.work / ("src" + str(len(files)))
             path.write_bytes(body)
             files[name] = path
         count = image.stage_sfc(self.work / "sfc", files)
-        self.assertEqual(count, 3)
+        self.assertEqual(count, 4)
         lines = files["/System/SFC.LST"].read_text().splitlines()
         self.assertTrue(lines[0].startswith("; CiukiOS System File Checker"))
         self.assertEqual(lines[1:], [f"{hashlib.sha256(b).hexdigest()} {len(b)} {n}" for n, b in
                                      (("/Programs/desktop", b"desktop"), ("/system/VMM.ELF", b"kernel"),
-                                      ("/System/Win32/kernel32.dll", b"dll"))])
+                                      ("/System/Win32/kernel32.dll", b"dll"),
+                                      ("/WINDOWS/SYSTEM/FluidR3_GM.sf3", b"bank"))])
 
     def test_registry_seed_and_payload_readback(self):
         with patch.object(image, "git_identity", return_value=("abc123", "clean")):
             sources, directories = image.registry_payloads(self.work / "registry")
-        self.assertEqual(set(sources), {"/System/Registry/System.reg"})
-        self.assertEqual(directories, {"/System", "/System/Registry"})
-        text = sources["/System/Registry/System.reg"].read_text(encoding="utf-8")
+        # sec-k06: the machine roots live in the SYSTEM broker's backing tree.
+        machine = "/System/Security/Registry/Machine"
+        self.assertEqual(set(sources), {machine + "/System.reg", machine + "/Programs.reg"})
+        self.assertEqual(directories, {"/System", "/System/Security", "/System/Security/Registry", machine})
+        self.assertEqual(sources[machine + "/Programs.reg"].read_text(encoding="utf-8"),
+                         "; ciuki-registry generation=0\n[Programs]\n")
+        text = sources[machine + "/System.reg"].read_text(encoding="utf-8")
         self.assertIn("; ciuki-registry generation=1", text)
         self.assertIn("[System\\Version]", text)
         self.assertIn('name = "CiukiOS"', text)
@@ -127,8 +400,9 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertIn("[System\\Identity]", text)
         self.assertIn('Tagline = "Classic computing, one woof at a time."', text)
         records = image.payload_records(sources)
-        self.assertEqual(records[0]["size"], len(text.encode("utf-8")))
-        self.assertEqual(records[0]["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
+        system = next(r for r in records if r["path"] == machine + "/System.reg")
+        self.assertEqual(system["size"], len(text.encode("utf-8")))
+        self.assertEqual(system["sha256"], hashlib.sha256(text.encode("utf-8")).hexdigest())
         if all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir")):
             volume = self.work / "registry.fat"
             with volume.open("wb") as stream:
@@ -167,6 +441,18 @@ class ImagePayloadTests(unittest.TestCase):
         self.assertEqual(manifest["kernel_sha256"], clock_record["kernel_sha256"])
         self.assertEqual(image.IMAGE_BYTES, 512 * 1024 * 1024)
         self.assertEqual(image.PART_LBA, 2048)
+
+    def test_base_dos_layout_defaults_remain_128_mib(self):
+        self.assertEqual((dos.SECTORS, dos.SPC, dos.RESERVED, dos.FAT_SECTORS, dos.ROOT_SECTORS, dos.DATA_LBA),
+                         (262144, 8, 73, 128, 32, 361))
+        boot = bytearray(512); boot[:3] = b"\xeb\x3c\x90"
+        struct.pack_into("<HBHBHHBHHHII", boot, 11, 512, 8, 73, 2, 512, 0, 0xf8, 128, 63, 16, 0, 262144)
+        boot[510:] = b"\x55\xaa"
+        fixture = self.work / "base-layout.img"
+        dos.write_fat16(fixture, bytes(boot), b"fixture loader", {"/BASE.TXT": b"Base recipe fixture\n"})
+        self.assertEqual(fixture.stat().st_size, 128 * 1024**2)
+        # Golden bytes from the pre-fx-relbeta2 recipe, including its zero tail.
+        self.assertEqual(dos.digest(fixture), "6cd94677b1d97fd331236563068d26960fc7ed407917ac37198a6f5b0c6a01b0")
 
     @unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mmd", "mcopy", "mdir", "mrd")),
                          "requires mtools and mkfs.fat")
@@ -220,7 +506,8 @@ class ImagePayloadTests(unittest.TestCase):
                     ("wolf3d-shareware", "FILE_ID.DIZ"), ("wolf3d-shareware", "UPSTREAM.json"),
                     ("doom-shareware", "README.TXT"), ("doom-shareware", "DOOMS_19.DAT"), ("doom-shareware", "UPSTREAM.json"), ("quake-shareware", "SLICNSE.TXT"),
                     ("quake-shareware", "LICINFO.TXT"), ("quake-shareware", "UPSTREAM.json"),
-                    ("war2-demo", "VENDOR.TXT"), ("war2-demo", "README.TXT"), ("war2-demo", "UPSTREAM.json"))}
+                    ("war2-demo", "VENDOR.TXT"), ("war2-demo", "README.TXT"), ("war2-demo", "UPSTREAM.json"),
+                    ("duke3d-shareware", "LICENSE.TXT"), ("duke3d-shareware", "UPSTREAM.json"))}   # fx-duke-t23
         self.assertEqual(set(sources), {"/Games/CIUKIGAM.IMG"} | licences)
         # Owner request 2026-10-25: Blizzard's licence notice travels with the Warcraft II demo.
         self.assertEqual(sources["/system/licenses/war2-demo-VENDOR.TXT"].read_bytes(),

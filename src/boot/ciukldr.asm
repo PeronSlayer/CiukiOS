@@ -22,6 +22,8 @@ entry:
     mov ss, ax
     mov esp, 0x7c00
     mov fs, ax
+    ; An aborted earlier physical-DOS boot must not influence a later VM.
+    mov [fs:0x5e2], ax          ; invalidate the cookie's first word (AX=0)
     mov ax, cs
     mov ds, ax
     mov es, ax
@@ -59,6 +61,11 @@ entry:
     call fat_mount
     call config_read
     call bootstat_read
+    call dosboot_select
+    cmp byte [dosboot_selected], 0
+    je .graphical
+    call dosboot_enter
+.graphical:
     mov al, 0
     call progress_begin
     call boot_menu
@@ -107,6 +114,8 @@ fatal:
 %include "src/boot/input_platform.inc"
 %include "src/boot/ciukldr/memory.inc"
 %include "src/boot/ciukldr/disk.inc"
+%include "src/boot/ciukldr/resize.inc"
+%include "src/boot/ciukldr/dosboot.inc"
 %include "src/boot/ciukldr/menu.inc"
 %include "src/boot/ciukldr/startup.inc"
 %include "src/boot/ciukldr/hwprofiles.inc"
@@ -116,20 +125,7 @@ fatal:
 ; BIOS scratch/data are part of the reclaimable loader extent.
 align 16, db 0
 boot_info times CIUKI_BOOT_INFO_SIZE db 0
-align 8, db 0
-raw_map times CIUKI_E820_MAX*24 db 0
-; f0-54: only memory_collect/map_normalize use raw_map, before A20, FAT and
-; the menu; later RAM checks read B(e820). elf_load, the last stage, fills
-; all ph_count*32 bytes before reading a program header, so the program
-; headers reuse that scratch instead of 1 KiB more of the fixed file.
-ph_table equ raw_map
-%if MAX_PH*32 > CIUKI_E820_MAX*24
-%error ELF program headers must fit the raw E820 scratch
-%endif
-elf_header times 52 db 0
-fw_file times 64 db 0
 mode_buffer times 256 db 0
-mode_list times 512 dw 0
 align 8, db 0
 gdt:
     dq 0
@@ -193,13 +189,47 @@ cv_header resb 512
 cv_data resb 512
 hw_line resb 160
 hw_names resb 256
+; elf_open file_read fills all 52 bytes before the ELF identity check, and
+; fwcfg_request reads each 64-byte fw_cfg directory entry with INSB before
+; comparing it, so neither needs zeroed bytes in the fixed 48-sector file.
+elf_header resb 52
+fw_file resb 64
+; fx-ota: raw_map and mode_list left the fixed file for this BSS (4 KiB for
+; the update agent's loader code). memory_collect writes every raw entry it
+; counts (raw_count) before map_normalize reads them, and video_select copies
+; mode_bytes of VBE mode numbers before the ranking loop reads them; neither
+; depends on zero bytes. f0-54: only memory_collect/map_normalize use raw_map,
+; before A20, FAT and the menu; later RAM checks read B(e820). elf_load, the
+; last stage, fills all ph_count*32 bytes before reading a program header, so
+; the program headers reuse that scratch.
+alignb 8
+raw_map resb CIUKI_E820_MAX*24
+ph_table equ raw_map
+; Panel/EDID selection runs after memory_collect and before elf_load. Its
+; 1024-byte palette can reuse the dead raw E820 scratch, just as ph_table.
+mode_palette equ raw_map
+%if MAX_PH*32 > CIUKI_E820_MAX*24
+%error ELF program headers must fit the raw E820 scratch
+%endif
+mode_list resw 512
 loader_segment_end:
 %if loader_segment_end-mode_scores > 40960
 %error Converter buffers must fit the loader segment
 %endif
-; A separate 32 KiB GS segment holds the journal target index. The boot-info
+; A separate 32 KiB GS segment holds 10,922 validated 24-bit targets. The boot-info
 ; loader extent covers both segments until the protected-mode kernel reclaims it.
 cv_targets equ 0
 ; Hardware-profile bytes occupy GS:8000..DFFF, after the converter index.
 hw_raw equ 0x8000
-loader_bss_end equ 0x1e000
+; fx-vbefull: a third segment after them holds the firmware's complete VBE
+; ModeInfoBlock of every display-table entry (CBI_DISPLAY_MAX * 256 bytes)
+; and the product revision string (64 bytes). boot_info is unchanged; the
+; kernel finds the capture by the loader extent (ciuki/vbe_firmware.h) and
+; checks every block against its table entry. video_select runs only on the
+; kernel path, never after dosboot_enter staged a DOS kernel at 40000h.
+VBE_CAPTURE_SEG equ (LOAD_BASE+0x1e000)>>4
+VBE_CAPTURE_REVISION equ CBI_DISPLAY_MAX*256
+loader_bss_end equ 0x1e000+CBI_DISPLAY_MAX*256+64
+%if LOAD_BASE+loader_bss_end > 0x80000
+%error VBE capture must stay inside the first 512 KiB of conventional memory
+%endif

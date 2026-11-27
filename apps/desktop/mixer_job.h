@@ -10,7 +10,7 @@ struct mixer_job {
     struct ciuki_mixer_master master;
     uint16_t mask;
     uint16_t values[10];
-    uint16_t save_only;
+    uint16_t save_only; /* bit 0 master save-only; bits 1..7 Bass, 8..14 Treble */
 };
 _Static_assert(sizeof(struct mixer_job)<=sizeof(((struct cfg_writer *)0)->job),"mixer job fits worker slot");
 static struct mixer_job mixer_pending;
@@ -22,30 +22,38 @@ static int mixer_submit(struct mixer_job *job)
 }
 static int mixer_pack_line(struct mixer_job *job,const struct ciuki_mixer_line *line)
 {
+    if (line->line==CIUKI_MIXER_BASS || line->line==CIUKI_MIXER_TREBLE) {
+        if (line->recording || line->mute || line->selected || line->left>100 || line->left!=line->right) return -EINVAL;
+        unsigned shift=line->line==CIUKI_MIXER_BASS ? 1 : 8;
+        job->save_only=(uint16_t)((job->save_only&~(127u<<shift))|(line->left<<shift));
+        job->mask|=1u<<(line->line+5);return 0;
+    }
+    if(line->line==CIUKI_MIXER_MIC_BOOST) {
+        if(line->recording || line->selected || line->mute || line->left!=line->right ||
+            (line->left!=0 && line->left!=100))return -EINVAL;
+        job->mask|=1u<<11;
+        job->values[6]=(job->values[6]&~0x100u)|(line->left ? 0x100u : 0);return 0;
+    }
     if (line->line<1 || line->line>5 || line->recording>1 || line->left>100 || line->right>100 || line->mute>1 || line->selected>1 ||
         (line->recording && line->line==CIUKI_MIXER_MIDI)) return -EINVAL;
     unsigned i=line->line+line->recording*5;
     if (line->recording) {
-        /* Recording has one mux and shared gain. The unused MIDI-input word
-         * carries the newest gain's line and the last pending selection. */
-        if (!(job->mask & 0x7c0)) job->values[6]=0;
-        unsigned selected=job->values[6]&7;
-        if (line->selected) selected=line->line;
-        job->values[6]=(uint16_t)(selected | line->line<<3);
+        /* The unused MIDI-input word carries only the latest explicit mux
+         * selection. Every input retains its own packed level. */
+        if (!(job->mask & 0x7c0)) job->values[6]&=0x100;
+        if (line->selected) job->values[6]=(job->values[6]&0x100)|(uint16_t)line->line;
     }
     job->mask|=(uint16_t)(1u<<i);
     job->values[i-1]=(uint16_t)(line->left | line->right<<7 | line->mute<<14 | line->selected<<15);
-    if (!(job->mask & 1)) job->save_only=0;
+    if (!(job->mask & 1)) job->save_only&=~1u;
     return 0;
 }
-static int mixer_record_line(const struct mixer_job *job,struct ciuki_mixer_line *line)
+static int mixer_record_line(const struct mixer_job *job,unsigned source,struct ciuki_mixer_line *line)
 {
-    if (!(job->mask & 0x7c0)) return 0;
-    unsigned selected=job->values[6]&7, latest=(job->values[6]>>3)&7;
-    if (!latest || latest>5 || latest==CIUKI_MIXER_MIDI) return 0;
-    uint16_t v=job->values[latest+4];
-    *line=(struct ciuki_mixer_line){.version=1,.size=sizeof(*line),.line=selected ? selected : latest,
-        .recording=1,.left=v&127,.right=(v>>7)&127,.mute=(v>>14)&1,.selected=selected!=0};
+    if (source<1 || source>5 || source==CIUKI_MIXER_MIDI || !(job->mask & (1u<<(source+5)))) return 0;
+    uint16_t v=job->values[source+4];
+    *line=(struct ciuki_mixer_line){.version=1,.size=sizeof(*line),.line=source,
+        .recording=1,.left=v&127,.right=(v>>7)&127,.mute=(v>>14)&1,.selected=(job->values[6]&7)==source};
     return 1;
 }
 #endif

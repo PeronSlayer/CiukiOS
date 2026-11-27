@@ -79,7 +79,7 @@ static const struct w32_core_schema w32_core_schemas[W32_FIXTURE_COUNT]={
     }},
     {"w32-input",6,{
         {"input_layouts",1,{{"done",1u,0}}},
-        {"input_formats",1,{{"done",1u,0}}},
+        {"input_formats",2,{{"done",1u,0},{"com_failure",0u,0}}},
         {"input_buffering",1,{{"done",1u,0}}},
         {"input_cooperative",1,{{"done",1u,0}}},
         {"input_relative_warp",1,{{"done",1u,0}}},

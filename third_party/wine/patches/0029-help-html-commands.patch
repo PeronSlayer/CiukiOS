@@ -1,0 +1,312 @@
+CiukiOS Wine 10.0: Microsoft HTML Help popup and window-type contracts
+LGPL-2.1-or-later. Original viewer, index and search units remain compiled.
+See sdk/win32/help/hhpopup.c and docs/validation/fx-winhelp.md.
+
+--- a/dlls/hhctrl.ocx/hhctrl.h
++++ b/dlls/hhctrl.ocx/hhctrl.h
+@@ -185,6 +185,7 @@
+     WebBrowserContainer *web_browser;
+ 
+     HH_WINTYPEW WinType;
++    HH_WINTYPEA WinTypeA;
+ 
+     struct wintype_stringsA stringsA;
+     struct wintype_stringsW stringsW;
+@@ -215,6 +216,10 @@
+ void ActivateContentTopic(HWND,LPCWSTR,ContentItem *);
+ 
+ void InitIndex(HHInfo*);
++BOOL HH_SelectIndex(HHInfo *, const WCHAR *, BOOL);
++LRESULT OnTopicChange(HHInfo *, void *);
++HWND HH_TextPopup(HWND, const WCHAR *, const HH_POPUPW *);
++void HH_CloseTextPopup(void);
+ void ReleaseIndex(HHInfo*);
+ 
+ CHMInfo *OpenCHM(LPCWSTR szFile);
+--- a/dlls/hhctrl.ocx/Makefile.in
++++ b/dlls/hhctrl.ocx/Makefile.in
+@@ -7,6 +7,7 @@
+ 	content.c \
+ 	help.c \
+ 	hhctrl.c \
++	hhpopup.c \
+ 	hhctrl.rc \
+ 	hhctrl_tlb.idl \
+ 	hhtoolbar.svg \
+--- a/dlls/hhctrl.ocx/help.c
++++ b/dlls/hhctrl.ocx/help.c
+@@ -593,7 +593,7 @@
+     return 0;
+ }
+ 
+-static LRESULT OnTopicChange(HHInfo *info, void *user_data)
++LRESULT OnTopicChange(HHInfo *info, void *user_data)
+ {
+     LPCWSTR chmfile = NULL, name = NULL, local = NULL;
+     ContentItem *citer;
+--- a/dlls/hhctrl.ocx/index.c
++++ b/dlls/hhctrl.ocx/index.c
+@@ -307,3 +307,28 @@
+         item = next;
+     }
+ }
++
++/* CiukiOS: select the caller's keyword and reuse Wine's topic chooser. */
++BOOL HH_SelectIndex(HHInfo *info, const WCHAR *query, BOOL activate)
++{
++    IndexItem *item;
++    LVITEMW state={0};
++    int position=0;
++    if (!info || !info->index || !query) return FALSE;
++    for (item=info->index->next; item; item=item->next,position++) {
++        if (item->keyword && !lstrcmpiW(item->keyword,query)) {
++            state.stateMask=LVIS_SELECTED|LVIS_FOCUSED;
++            state.state=LVIS_SELECTED|LVIS_FOCUSED;
++            SendMessageW(info->tabs[TAB_INDEX].hwnd,LVM_SETITEMSTATE,position,(LPARAM)&state);
++            SendMessageW(info->tabs[TAB_INDEX].hwnd,LVM_ENSUREVISIBLE,position,FALSE);
++            if (activate) {
++                DWORD saved=info->current_tab;
++                info->current_tab=TAB_INDEX;
++                OnTopicChange(info,item);
++                info->current_tab=saved;
++            }
++            return TRUE;
++        }
++    }
++    return FALSE;
++}
+--- a/dlls/hhctrl.ocx/hhctrl.c
++++ b/dlls/hhctrl.ocx/hhctrl.c
+@@ -169,6 +169,10 @@
+           caller, debugstr_w( filename ),
+           command_to_string( command ), data);
+ 
++    if (command==HH_SAFE_DISPLAY_TOPIC) command=HH_DISPLAY_TOPIC;
++    if (command==HH_DISPLAY_TEXT_POPUP) return HH_TextPopup(caller,filename,(const HH_POPUPW *)data);
++    if (command==HH_INITIALIZE) { if (data) *(DWORD_PTR *)data=1; return NULL; }
++    if (command==HH_UNINITIALIZE) return NULL;
+     switch (command)
+     {
+     case HH_DISPLAY_TOPIC:
+@@ -251,13 +255,17 @@
+             break;
+         case HH_DISPLAY_INDEX:
+             tab_index = TAB_INDEX;
+-            if (data)
+-                FIXME("Should select keyword '%s'.\n", debugstr_w((WCHAR *)data));
++            if (data) HH_SelectIndex(info,(const WCHAR *)data,FALSE);
+             break;
+         case HH_DISPLAY_SEARCH:
+             tab_index = TAB_SEARCH;
+-            if (data)
+-                FIXME("Should display search specified by HH_FTS_QUERY structure.\n");
++            /* Microsoft's HH_DISPLAY_SEARCH selects and populates Search;
++             * it does not itself perform a search. */
++            if (data) {
++                const HH_FTS_QUERYW *query=(const HH_FTS_QUERYW *)data;
++                if (query->cbStruct<sizeof(*query)) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
++                if (query->pszSearchQuery) SetWindowTextW(info->search.hwndEdit,query->pszSearchQuery);
++            }
+             break;
+         }
+         /* open the requested tab */
+@@ -311,17 +319,48 @@
+         return info->WinType.hwndHelp;
+     }
+     case HH_PRETRANSLATEMESSAGE: {
+-        static BOOL warned = FALSE;
+-
+-        if (!warned)
+-        {
+-            FIXME("HH_PRETRANSLATEMESSAGE unimplemented\n");
+-            warned = TRUE;
+-        }
+-        return 0;
++        HHInfo *info;
++        MSG *message=(MSG *)data;
++        if (!message) return NULL;
++        LIST_FOR_EACH_ENTRY(info,&window_list,HHInfo,entry)
++            if (info->WinType.hwndHelp && IsDialogMessageW(info->WinType.hwndHelp,message)) return (HWND)TRUE;
++        return NULL;
++    }
++    case HH_GET_WIN_HANDLE: {
++        HHInfo *info;
++        WCHAR *window=NULL;
++        if (filename && resolve_filename(filename,fullname,MAX_PATH,NULL,&window) && window) {
++            info=find_window(window); free(window);
++            return info ? info->WinType.hwndHelp : NULL;
++        }
++        free(window); return NULL;
++    }
++    case HH_KEYWORD_LOOKUP: {
++        const HH_ALINKW *link=(const HH_ALINKW *)data;
++        HWND help;
++        HHInfo *info;
++        if (!link || link->cbStruct<sizeof(*link) || !link->pszKeywords) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
++        help=HtmlHelpW(caller,filename,HH_DISPLAY_INDEX,0);
++        if (!help) return NULL;
++        LIST_FOR_EACH_ENTRY(info,&window_list,HHInfo,entry)
++            if (info->WinType.hwndHelp==help) {
++                WCHAR *keywords=wcsdup(link->pszKeywords), *word, *next;
++                BOOL found=FALSE;
++                if (!keywords) return NULL;
++                for (word=keywords; word && !found; word=next) {
++                    next=wcschr(word,';'); if (next) *next++=0;
++                    found=HH_SelectIndex(info,word,TRUE);
++                }
++                free(keywords);
++                if (!found && link->pszUrl) NavigateToUrl(info,link->pszUrl);
++                else if (!found && link->pszMsgText) MessageBoxW(caller,link->pszMsgText,link->pszMsgTitle,MB_OK);
++                return found || link->fIndexOnFail || link->pszUrl ? help : NULL;
++            }
++        return NULL;
+     }
+     case HH_CLOSE_ALL: {
+         HHInfo *info, *next;
++        HH_CloseTextPopup();
+ 
+         LIST_FOR_EACH_ENTRY_SAFE(info, next, &window_list, HHInfo, entry)
+         {
+@@ -335,6 +374,7 @@
+         WCHAR *window = NULL;
+         HHInfo *info = NULL;
+ 
++        if (!wintype || wintype->cbStruct<sizeof(*wintype)) { SetLastError(ERROR_INVALID_PARAMETER); return NULL; }
+         if (!filename && wintype->pszType)
+             window = wcsdup(wintype->pszType);
+         else if (!filename || !resolve_filename(filename, fullname, MAX_PATH, NULL, &window) || !window)
+@@ -346,6 +386,9 @@
+         if (!info)
+         {
+             info = calloc(1, sizeof(HHInfo));
++            if (!info) { free(window); return NULL; }
++            info->WinType.cbStruct=sizeof(info->WinType);
++            info->WinType.fUniCodeStrings=TRUE;
+             info->WinType.pszType = info->stringsW.pszType = window;
+             list_add_tail(&window_list, &info->entry);
+         }
+@@ -356,13 +399,15 @@
+ 
+         MergeChmProperties(wintype, info, TRUE);
+         UpdateHelpWindow(info);
+-        return 0;
++        return info->WinType.hwndHelp;
+     }
+     case HH_GET_WIN_TYPE: {
+-        HH_WINTYPEW *wintype = (HH_WINTYPEW *)data;
++        HH_WINTYPEW **wintype = (HH_WINTYPEW **)data;
+         WCHAR *window = NULL;
+         HHInfo *info = NULL;
+ 
++        if (!wintype) { SetLastError(ERROR_INVALID_PARAMETER); return (HWND)~0; }
++        *wintype=NULL;
+         if (!filename || !resolve_filename(filename, fullname, MAX_PATH, NULL, &window) || !window)
+         {
+             WARN("can't find window name: %s\n", debugstr_w(filename));
+@@ -377,9 +422,9 @@
+         }
+ 
+         TRACE("Retrieving WINTYPE for %s.\n", debugstr_w(window));
+-        *wintype = info->WinType;
++        *wintype = &info->WinType;
+         free(window);
+-        return 0;
++        return info->WinType.hwndHelp;
+     }
+     default:
+         FIXME("HH case %s not handled.\n", command_to_string( command ));
+@@ -412,7 +457,7 @@
+     data->pszType       = stringsA->pszType       = strdupWtoA(wdata->pszType);
+     data->pszCaption    = stringsA->pszCaption    = strdupWtoA(wdata->pszCaption);
+     data->pszToc        = stringsA->pszToc        = strdupWtoA(wdata->pszToc);
+-    data->pszIndex      = stringsA->pszFile       = strdupWtoA(wdata->pszIndex);
++    data->pszIndex      = stringsA->pszIndex       = strdupWtoA(wdata->pszIndex);
+     data->pszFile       = stringsA->pszFile       = strdupWtoA(wdata->pszFile);
+     data->pszHome       = stringsA->pszHome       = strdupWtoA(wdata->pszHome);
+     data->pszJump1      = stringsA->pszJump1      = strdupWtoA(wdata->pszJump1);
+@@ -434,13 +479,50 @@
+     {
+         switch(command)
+         {
+-        case HH_ALINK_LOOKUP:
+-        case HH_DISPLAY_SEARCH:
+-        case HH_DISPLAY_TEXT_POPUP:
+-        case HH_GET_LAST_ERROR:
+-        case HH_KEYWORD_LOOKUP:
+-        case HH_SYNC:
+-            FIXME("structures not handled yet\n");
++        case HH_DISPLAY_TEXT_POPUP: {
++            const HH_POPUPA *source=(const HH_POPUPA *)data;
++            HH_POPUPW popup;
++            WCHAR *text, *font;
++            if (source->cbStruct<sizeof(*source)) { SetLastError(ERROR_INVALID_PARAMETER); goto done; }
++            memcpy(&popup,source,sizeof(popup));
++            popup.pszText=text=strdupAtoW(source->pszText);
++            popup.pszFont=font=strdupAtoW(source->pszFont);
++            if ((!source->pszText || text) && (!source->pszFont || font))
++                result=HtmlHelpW(caller,wfile,command,(DWORD_PTR)&popup);
++            free(text); free(font); goto done;
++        }
++        case HH_DISPLAY_SEARCH: {
++            const HH_FTS_QUERYA *source=(const HH_FTS_QUERYA *)data;
++            HH_FTS_QUERYW query;
++            WCHAR *text, *window;
++            if (source->cbStruct<sizeof(*source)) { SetLastError(ERROR_INVALID_PARAMETER); goto done; }
++            memcpy(&query,source,sizeof(query));
++            query.pszSearchQuery=text=strdupAtoW(source->pszSearchQuery);
++            query.pszWindow=window=strdupAtoW(source->pszWindow);
++            query.fUniCodeStrings=TRUE;
++            if ((!source->pszSearchQuery || text) && (!source->pszWindow || window))
++                result=HtmlHelpW(caller,wfile,command,(DWORD_PTR)&query);
++            free(text); free(window); goto done;
++        }
++        case HH_KEYWORD_LOOKUP: case HH_ALINK_LOOKUP: {
++            const HH_ALINKA *source=(const HH_ALINKA *)data;
++            HH_ALINKW link;
++            WCHAR *strings[5];
++            const char *input[5];
++            int i;
++            BOOL ok=TRUE;
++            if (source->cbStruct<sizeof(*source)) { SetLastError(ERROR_INVALID_PARAMETER); goto done; }
++            memcpy(&link,source,sizeof(link));
++            input[0]=source->pszKeywords; input[1]=source->pszUrl; input[2]=source->pszMsgText;
++            input[3]=source->pszMsgTitle; input[4]=source->pszWindow;
++            for (i=0;i<5;i++) { strings[i]=strdupAtoW(input[i]); if (input[i] && !strings[i]) ok=FALSE; }
++            link.pszKeywords=strings[0]; link.pszUrl=strings[1]; link.pszMsgText=strings[2];
++            link.pszMsgTitle=strings[3]; link.pszWindow=strings[4];
++            if (ok) result=HtmlHelpW(caller,wfile,command,(DWORD_PTR)&link);
++            for (i=0;i<5;i++) free(strings[i]);
++            goto done;
++        }
++        case HH_GET_LAST_ERROR: case HH_SYNC:
+             break;
+ 
+         case HH_SET_WIN_TYPE:
+@@ -453,17 +535,18 @@
+             wintype_stringsW_free(&stringsW);
+             goto done;
+         }
+-        case HH_GET_WIN_TYPE:
+-        {
+-            HH_WINTYPEW wdata;
++        case HH_GET_WIN_TYPE: {
++            HH_WINTYPEW *wdata=NULL;
+             HHInfo *info;
+-
+-            result = HtmlHelpW( caller, wfile, command, (DWORD_PTR)&wdata );
+-            if (!wdata.pszType) break;
+-            info = find_window(wdata.pszType);
+-            if (!info) break;
++            *(HH_WINTYPEA **)data=NULL;
++            result=HtmlHelpW(caller,wfile,command,(DWORD_PTR)&wdata);
++            if (!wdata) goto done;
++            info=find_window(wdata->pszType);
++            if (!info) goto done;
+             wintype_stringsA_free(&info->stringsA);
+-            wintypeWtoA(&wdata, (HH_WINTYPEA *)data, &info->stringsA);
++            wintypeWtoA(wdata,&info->WinTypeA,&info->stringsA);
++            info->WinTypeA.fUniCodeStrings=FALSE;
++            *(HH_WINTYPEA **)data=&info->WinTypeA;
+             goto done;
+         }
+ 

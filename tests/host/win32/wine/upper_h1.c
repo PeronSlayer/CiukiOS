@@ -25,6 +25,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/w32_core.h>
 #include <w32/server.h>
+#include <w32/dxredist.h>
 #include "upper_h1_store.h"
 #include <stdarg.h>
 #include "h1_shared.h"
@@ -166,13 +167,13 @@ static struct {ULONG op,key,status;} recent_server[16];
 #define H1_STDERR 0x40000018u
 static ULONG enosys_ops[16][2];
 
-static void count_enosys(ULONG op) {
+static ULONG count_enosys(ULONG op) {
     for (unsigned i = 0; i < 16; i++)
         if (enosys_ops[i][0] == op || !enosys_ops[i][1]) {
             enosys_ops[i][0] = op;
-            enosys_ops[i][1]++;
-            return;
+            return ++enosys_ops[i][1];
         }
+    return 1;
 }
 
 static int32_t h1_console(struct ciuki_w32_file_args *a) {
@@ -201,6 +202,13 @@ static int32_t h1_kernel(void *record, uint32_t size) {
         ((const ULONG *)record)[4]:0;
 #endif
     kernel_records++;
+    /* fx-w32gate8: ExitProcess (ntdll CiukiProcessExit) asks the kernel to
+     * end the other threads before DLL_PROCESS_DETACH; from here on the
+     * detach notifications carry lpReserved non-NULL (linux.c invoke), so
+     * Wine's RPCRT4 skips its server-thread handshake as on Windows. */
+    if (h->operation == W32_SYSTEM && size >= sizeof(struct ciuki_w32_system_args) &&
+        ((const struct ciuki_w32_system_args *)record)->action == W32_S_EXIT_THREADS)
+        host.process_exiting = 1;
     if (h->operation == W32_IDENTITY && size >= sizeof(struct ciuki_w32_identity)) {
         struct ciuki_w32_identity *a = record;
         w32_fill((uint8_t *)a + 16, 0, sizeof(*a) - 16);
@@ -208,7 +216,7 @@ static int32_t h1_kernel(void *record, uint32_t size) {
         a->minor = 10;
         a->build = 2222;
         a->platform = 1;
-        a->get_version = 0x80000000u | (2222u << 16) | (10u << 8) | 4;
+        a->get_version = 0xC0000000u | (10u << 8) | 4;
         a->directx = 0x0007000a;
         w32_copy(a->csd, " A ", 4);
         return 0;
@@ -239,16 +247,28 @@ static int32_t h1_kernel(void *record, uint32_t size) {
     if (!installer_exec && !installer_fixture && !game_exec)
 #endif
     {
+        /* fx-q3cpu (d8555cbd1): the PE ntdll's heap (Wine 10.0 heap.c)
+         * reserves, commits, decommits and releases through W32_VM_ALLOC and
+         * W32_VM_FREE. This adapter answers them with the host-linked stub
+         * transport (services/ciuki_stub.c stub_vm), the service the other
+         * host harnesses give the same heap; the installer modes keep
+         * h1_services.c memory(), which also answers VirtualQuery. */
+        if ((h->operation == W32_VM_ALLOC || h->operation == W32_VM_FREE) && size == sizeof(struct ciuki_w32_vm))
+            return w32_ciuki_call(record, size);
         int32_t shared_status=h1_shared_call(record,size);
         if (shared_status!=-38) return shared_status;
     }
     kernel_enosys++;
-    count_enosys(h->operation);
-    host_print("KERNEL ENOSYS op=");
-    print_hex(h->operation);
-    host_print(" size=");
-    host_number(size);
-    host_print("\n");
+    /* fx-inst-engines: the first 8 of each operation are recorded; a polling loop (an installer waiting in
+     * its own PeekMessage loop) would otherwise fill the 1 MiB log window with one line and hide every later
+     * record. The STATS line keeps the counts. */
+    if (count_enosys(h->operation) <= 8) {
+        host_print("KERNEL ENOSYS op=");
+        print_hex(h->operation);
+        host_print(" size=");
+        host_number(size);
+        host_print("\n");
+    }
     return -38;
 }
 
@@ -328,6 +348,18 @@ static ULONG atom_call(const struct w32r_request *r, const char *name, struct w3
     return 0;
 }
 
+/* fx-xf5 round 3: a W32R_HIVE request with the hive's open files (ntdll's
+ * w32_registry_hive_exchange, h1_transport.c), served by the installer
+ * host's registry service; this adapter's own model has no hive files. */
+static uint32_t h1_hive(const uint32_t files[2], const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
+#ifdef H1_INSTALLERS
+    if (installer_exec || installer_fixture)
+        return h1_installer_hive(files, in, n, out, cap, used);
+#endif
+    (void)files; (void)in; (void)n; (void)out; (void)cap;
+    *used = 0;
+    return 120;
+}
 static uint32_t h1_server(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
 #ifdef H1_INSTALLERS
     if (installer_exec || installer_fixture){
@@ -409,7 +441,17 @@ static int gate_page(void) {
     void **hooks = (void **)(uintptr_t)0x7ffe0200u;
     hooks[0] = (void *)h1_kernel;
     hooks[1] = (void *)h1_server;
-    return !host_syscall(125, 0x7ffe0000u, 4096, 5, 0, 0, 0);
+    hooks[2] = (void *)h1_hive;   /* fx-xf5 round 3 */
+    if (host_syscall(125, 0x7ffe0000u, 4096, 5, 0, 0, 0))
+        return 0;
+    /* fx-q3msg: production USER reads the queue status page at
+     * CIUKI_W32_QUEUE_STATUS (0x7ffe1000), which the kernel maps read-only in
+     * every Win32 process (proc/win32/sections.c w32_status_map). This
+     * adapter keeps no kernel queue, so its page stays zero: version 0 is not
+     * CIUKI_W32_QUEUE_VERSION, u32_queue_page() answers NULL and USER makes
+     * every W32_MESSAGE/W32_SERVICE/channel call (messages.c). mmap2
+     * PROT_READ, MAP_PRIVATE|MAP_FIXED|MAP_ANONYMOUS. */
+    return host_syscall(192, 0x7ffe1000u, 4096, 1, 0x32, -1, 0) == (LONG)0x7ffe1000u;
 }
 
 static void print_stats(void) {
@@ -460,10 +502,15 @@ static void installer_report(void *opaque, uint32_t action, uint32_t reason,
         host_print(" eax=");print_hex(c->Eax);
         host_print(" ecx=");print_hex(c->Ecx);
         host_print(" edx=");print_hex(c->Edx);
-        host_print(" stack=");print_hex((ULONG)(uintptr_t)host.teb.Tib.StackLimit);
-        host_print("-");print_hex((ULONG)(uintptr_t)host.teb.Tib.StackBase);
+        /* fx-inst-ikernel: the faulting thread's own TEB (fs:[0x18]); a
+         * worker thread's stack is not the main thread's. */
+        const struct w32_teb *self=&host.teb;
+        __asm__ volatile("movl %%fs:0x18,%0":"=r"(self));
+        if(!self)self=&host.teb;
+        host_print(" stack=");print_hex((ULONG)(uintptr_t)self->Tib.StackLimit);
+        host_print("-");print_hex((ULONG)(uintptr_t)self->Tib.StackBase);
         host_print("\nSTACK");
-        uintptr_t at=c->Esp,low=(uintptr_t)host.teb.Tib.StackLimit,high=(uintptr_t)host.teb.Tib.StackBase;
+        uintptr_t at=c->Esp,low=(uintptr_t)self->Tib.StackLimit,high=(uintptr_t)self->Tib.StackBase;
         for(unsigned i=0;i<32 && at>=low && at<=high && high-at>=4;i++,at+=4){
             host_print(" ");print_hex(*(const uint32_t *)at);
         }
@@ -511,6 +558,7 @@ static void exit_unmap(void *opaque, void *p, uint32_t n) {
 }
 
 static WCHAR command_line[512];
+static int pe_process_heap(uint32_t reserve, uint32_t commit);
 
 static int run_exe(const char *exe, const char *test) {
     ULONG n = 0;
@@ -542,6 +590,10 @@ static int run_exe(const char *exe, const char *test) {
         return 0;
     }
 #endif
+    /* w32_ldr_start_process's process heap (HEAP_GROWABLE, 1 MiB reserved,
+     * 64 KiB committed), created by the PE ntdll (pe_process_heap). */
+    if (!host.peb.ProcessHeap && !pe_process_heap(0x100000, 0x10000))
+        return 7;
     NTSTATUS start = w32_ldr_start_process(&loader, exe, &m);
     if (start) {
         host_print("REFUSE ");
@@ -655,14 +707,37 @@ static void emit_record(const char *probe, const char *event, const char *format
     va_end(ap);
 }
 
+/* fx-q3cpu (d8555cbd1): in a CiukiOS process the PE ntdll's loader creates
+ * the process heap with the PE ntdll's own heap (Wine 10.0 heap.c), whose
+ * first heap is its main process heap, and every HeapAlloc of a PE runs that
+ * code. The adapter's loader runs in its own (host-linked) ntdll, so the heap
+ * is created here through the PE ntdll's RtlCreateHeap, as
+ * tests/host/win32/adapter/main.c does: a heap created by the host copy would
+ * be grown by the PE copy through W32_VM records for regions the PE side
+ * never reserved, and the PE copy would take the first DLL private heap
+ * (msvcrt's) for its main process heap. Wine never destroys the main process
+ * heap; its regions go back with the address space at process exit
+ * (w32_stub_vm_teardown, the stub transport's release). */
+void w32_stub_vm_teardown(void) __attribute__((weak));
+static struct w32_module *pe_ntdll;
+static int pe_process_heap(uint32_t reserve, uint32_t commit) {
+    void *(W32API *create)(ULONG, void *, uint32_t, uint32_t, void *, void *) =
+        pe_ntdll ? w32_ldr_proc(&loader, pe_ntdll, "RtlCreateHeap", 0, 0xffffffffu) : 0;
+    return create && (host.peb.ProcessHeap = create(HEAP_GROWABLE, 0, reserve, commit, 0, 0)) != 0;
+}
+static void pe_process_heap_end(void) {
+    host.peb.ProcessHeap = 0;
+    if (w32_stub_vm_teardown)
+        w32_stub_vm_teardown();
+}
+
 /* The fixture over the PE KERNEL32 loaded by the production loader: its
  * LoadLibraryA / GetProcAddress / FreeLibrary / GetModuleHandleA /
  * GetLastError / LocalFree are the functions the guest PE imports. */
 static struct w32_upper_result fixture_result;
 static int run_fixture(void) {
     struct w32_module *k32;
-    host.peb.ProcessHeap = RtlCreateHeap(2 /* HEAP_GROWABLE */, 0, 0, 0, 0, 0);
-    if (!host.peb.ProcessHeap)
+    if (!pe_process_heap(0, 0))
         return 7;
     if (!w32_ldr_load(&loader, "kernel32.dll", 0, &k32))
         return 10;
@@ -690,8 +765,7 @@ static int run_fixture(void) {
     host_number(r->first_error);
     host_print("\n");
     w32_ldr_shutdown(&loader);
-    RtlDestroyHeap(host.peb.ProcessHeap);
-    host.peb.ProcessHeap = 0;
+    pe_process_heap_end();
     host_print("DONE detach=");
     host_number(detach_calls);
     host_print(" attach_true=");
@@ -768,6 +842,9 @@ int host_main(int argc, char **argv) {
     host.observer = 0;
     w32_ldr_init(&loader, &host.services, &host.peb);
     w32_ldr_bind(&loader);
+#ifdef H1_CABLZX
+    w32_dxredist_lzx = w32_cab_lzx; /* fx-inst-dxredist: LZX cabinet folders, as start.c does in the image */
+#endif
     loader.builtins = h1_store;
     loader.builtin_count = sizeof(h1_store) / sizeof(h1_store[0]);
     if (!w32_ldr_thread_attach(&loader, &host.teb))
@@ -784,6 +861,7 @@ int host_main(int argc, char **argv) {
     host.dispatcher = dispatcher;
     bind_services(&host.services);
     bind_loader(&loader);
+    pe_ntdll = core;
     if (exec)
         return run_exe(argv[2], argv[3]);
     if (!w32_strcmp(argv[1], "debugbreak"))
@@ -794,10 +872,9 @@ int host_main(int argc, char **argv) {
 #endif
         )
         return run_fixture();
-    /* The process heap, as w32_ldr_start_process creates it: by the adapter's
-     * own ntdll code (the PE ntdll is unmapped at loader shutdown). */
-    host.peb.ProcessHeap = RtlCreateHeap(2 /* HEAP_GROWABLE */, 0, 0, 0, 0, 0);
-    if (!host.peb.ProcessHeap)
+    /* The process heap, as w32_ldr_start_process creates it, by the PE
+     * ntdll (pe_process_heap). */
+    if (!pe_process_heap(0, 0))
         return 7;
     int loaded = w32_ldr_load(&loader, argv[1], 0, &module);
     host_print("RESULT ");
@@ -826,8 +903,7 @@ int host_main(int argc, char **argv) {
         host_print("\n");
     }
     w32_ldr_shutdown(&loader);
-    RtlDestroyHeap(host.peb.ProcessHeap);
-    host.peb.ProcessHeap = 0;
+    pe_process_heap_end();
     host_print("DONE detach=");
     host_number(detach_calls);
     host_print(" gate_total=");

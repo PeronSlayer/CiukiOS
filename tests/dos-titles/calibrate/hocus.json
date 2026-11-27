@@ -1,0 +1,980 @@
+{
+  "schema_version": 1,
+  "title": "hocus",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 450,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "MD C:\\MEDIA",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only source fails (\"File not found on the install disk\"), so the archive on the installer CD (E:) is copied to C: first (fx-acc28: the media no longer occupy the host system volume)",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "MD C:\\MEDIA\\HOCUS",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only source fails (\"File not found on the install disk\"), so the archive on the installer CD (E:) is copied to C: first (fx-acc28: the media no longer occupy the host system volume)",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "MD C:\\MEDIA\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "COPY E:\\HOCUS\\*.* C:\\MEDIA\\HOCUS",
+      "instruction": "The installer script renames $sourcedir$\\*.SHR to *.EXE before the self-extraction; a read-only source fails (\"File not found on the install disk\"), so the archive on the installer CD (E:) is copied to C: first (fx-acc28: the media no longer occupy the host system volume)",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "COPY E:\\HOCUS\\*.* C:\\MEDIA\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 600,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": false
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "CD C:\\MEDIA\\HOCUS",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "CD C:\\MEDIA\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Welcome dismissed: group selection [X] Install ...",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-8",
+      "group": "original-installer",
+      "screen": "Group accepted ([F2]/[Enter]): destination prompt",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-9",
+      "group": "original-installer",
+      "screen": "Destination C:\\GAME\\HOCUS entered: extraction (web-page popup), then \"Thanks for installing ...\"",
+      "instruction": "Clear the default path, type the install20 target, Enter; the step ends when the installer waits for a key",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-10",
+      "group": "original-installer",
+      "screen": "Last screen dismissed: the DOS prompt (the installer leaves C:\\GAME\\HOCUS current)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\HOCUS",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Start SETUP.EXE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "SETUP.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Enter on Select Music Card: the music card list (NONE highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Up 1/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Up 2/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Up 3/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Up 4/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Up 5/5: Sound Blaster highlighted",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter on Sound Blaster: the next screen (Main Menu showing Music Card Sound Blaster, or a port prompt)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Down: Select Sound FX Card highlighted (Music Card: Sound Blaster)",
+      "instruction": "Keys: down",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Enter: the Sound FX card list (NONE highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Up 1/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Up 2/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-15",
+      "group": "sound-setup",
+      "screen": "Up 3/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-16",
+      "group": "sound-setup",
+      "screen": "Up 4/5",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-17",
+      "group": "sound-setup",
+      "screen": "Up 5/5: Sound Blaster highlighted",
+      "instruction": "Keys: up",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-18",
+      "group": "sound-setup",
+      "screen": "Enter on Sound Blaster: Select Number of Voices (Four (default) highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-19",
+      "group": "sound-setup",
+      "screen": "Enter keeps Four: Select Mixing Quality (16 bits highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-20",
+      "group": "sound-setup",
+      "screen": "Enter keeps 16 bits: Main Menu (Select Sound FX Card highlighted; Sound FX Card Sound Blaster, Voices Four, Mix 16 bits)",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-21",
+      "group": "sound-setup",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-22",
+      "group": "sound-setup",
+      "screen": "Down 2/2: Save Settings & Exit highlighted",
+      "instruction": "Keys: down",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-23",
+      "group": "sound-setup",
+      "screen": "Save Settings & Exit: SETUP writes its settings and returns to DOS",
+      "instruction": "Keys: ret",
+      "source_line": 450,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\HOCUS: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\HOCUS"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 450,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    }
+  ]
+}

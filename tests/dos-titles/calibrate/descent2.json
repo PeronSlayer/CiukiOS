@@ -1,0 +1,642 @@
+{
+  "schema_version": 1,
+  "title": "descent2",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-A.md",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 665,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "D:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "CD D:\\SYSTEM\\MEDIA\\DESCENT2",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\DESCENT2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "Start INSTALL.EXE: \"Available Drives\" (C:, D:) and \"Select Drive to Install to\" (C)",
+      "instruction": "Run the installer",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "INSTALL.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Drive C selected: \"Select installation directory\" (C:\\ fixed, default GAMES\\...)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "GAME\\DESCENT2 typed after the fixed C:\\: \"Create it?\" Yes/No",
+      "instruction": "The field follows a fixed drive prefix: clear the default and type the path without the drive",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "end"
+          ]
+        },
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.05
+        },
+        {
+          "text": "GAME\\DESCENT2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Create it? Yes: \"Install ... to: C:\\GAME\\DESCENT2\" menu",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Install: extraction, 4GWBIND, \"Installation successful. Press any key to enter setup utility.\"",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "Any key: SETUP Main Menu (Auto Detect Sound Hardware highlighted; Sound: None, Music: None)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 12,
+        "timeout": 180,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Enter on Auto Detect: WARNING dialog (Continue with Auto Detection highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Continue: \"Auto detection found the following\": Sound Blaster 16/AWE32 220, IRQ 7, DMA 1; music SB Pro/16, PAS 16 (OPL3) 388 (Select this sound card highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Select this sound card: Main Menu, Sound Information shows the card and the music device",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Up: Change Music Card highlighted",
+      "instruction": "Keys: up",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "up"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Enter on Change Music Card: Select Music Card (SB Pro/16, PAS 16 (OPL3) highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Down 2/2: General MIDI highlighted",
+      "instruction": "Keys: down",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Enter on General MIDI: the MIDI port choice expected (330)",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Enter: port accepted; Setup Information shows Music: General MIDI expected",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Esc on the Main Menu: \"Save changes?\" (Yes highlighted)",
+      "instruction": "Keys: esc",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Save changes? Yes: back to DOS",
+      "instruction": "Keys: ret",
+      "source_line": 665,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\DESCENT2: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\DESCENT2"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 665,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    }
+  ]
+}

@@ -75,6 +75,7 @@ struct pager_backend {
     int (*grow)(void *ctx, uint32_t extent, struct pager_map *out);
     int (*shrink)(void *ctx, uint32_t extents);
     int (*space)(void *ctx, uint64_t *free_bytes, uint64_t *capacity_bytes);
+    uint32_t (*allocation_unit)(void *ctx); /* disk clusters; NULL means page granularity */
     int (*submit)(void *ctx, struct pager_io *);
     int (*wait)(void *ctx, struct pager_io *);
     bool (*cancel)(void *ctx, struct pager_io *);
@@ -139,5 +140,8 @@ bool pager_order_check(enum pager_order, uintptr_t site) __attribute__((weak));
 /* Host replays drive the workers explicitly; production uses kernel tasks. */
 bool pager_pageout_step(void);
 bool pager_manager_step(uint64_t now_ms);
+/* fx-sessionr2: the manager worker's wait predicate (a deferred growth is
+ * not work: the worker must block until its retry time). */
+bool pager_manager_ready(uint64_t now_ms);
 bool pager_prewrite_step(uint64_t now_ms);
 #endif

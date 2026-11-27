@@ -526,6 +526,32 @@ config_read:
     jne .next_option
     cmp byte [bx], 0
     jne .option
+    ; fx-ota netlog: netlog=<value>, 1..21 printable characters, stays in
+    ; the copied options like Linux's netconsole=; the kernel validates the
+    ; value (an invalid one leaves netlog off and is logged).
+    mov di, netlog_prefix
+    call token_match
+    jc .mode
+    mov di, ax
+    xor cx, cx
+.netlog_char:
+    call .boundary
+    jnc .netlog_end
+    mov al, [di]
+    cmp al, '!'
+    jb .invalid
+    cmp al, '~'
+    ja .invalid
+    inc di
+    inc cx
+    cmp cx, 21
+    ja .invalid
+    jmp .netlog_char
+.netlog_end:
+    test cx, cx
+    jz .invalid
+    jmp .next
+.mode:
     mov di, mode_prefix
     mov cx, 4
     call token_hex
@@ -538,7 +564,7 @@ config_read:
     mov [preferred_mode], dx
     jmp .next
 .apply:
-    ; safe=0, serial=1, accel=0, usbscan=0, ecpoll=0/1, setup=1 and 3d=probe change nothing
+    ; safe=0, serial=1, accel=0, usbscan=0, ecpoll=0/1, setup=1, 3d=probe and tpbright= change nothing
     ; here: a normal option never clears a positive safe-mode source;
     ; B(options) keeps accel=0 (the kernel declines acceleration before
     ; marker I/O), usbscan=0 and ecpoll=0/1 (f2-96: the ThinkPad EC volume
@@ -593,13 +619,18 @@ config_read:
 .done:
     ret
 ; Exact BOOT.CFG options; an empty name ends the list.
+; fx-bright: tpbright=0/ucms/ec (ThinkPad brightness method, read by the
+; kernel from the copied options, drivers/thinkpad_cmos.c); before fx-bright
+; tpbright=0 was not in this list and stopped the boot as a malformed token.
 option_tokens db 'safe=0',0,'serial=1',0,'accel=0',0,'usbscan=0',0,'ecpoll=0',0,'ecpoll=1',0,'setup=1',0,'3d=probe',0
+    db 'tpbright=0',0,'tpbright=ucms',0,'tpbright=ec',0
 safe_option db 'safe=1',0
 serial_option db 'serial=0',0
 menu_option db 'menu=1',0
 autoscan0_token db 'autoscan=0',0
 autoscan2_token db 'autoscan=2',0,0
 mode_prefix db 'mode=0x',0
+netlog_prefix db 'netlog=',0
 preferred_mode dw 0xffff
 cfg_seen db 0
 cfg_next dw 0
@@ -903,6 +934,6 @@ menu_tick dd 0
 menu_polls dw 0
 
 f4_probe_names db 'optical',0,'audio-native',0,'ntfs-ro',0,'vm-audio',0,'media-remove',0,'vm-audio-jitter',0,0
-f5_probe_names db 'f5-core',0,'w32-exceptions',0,'w32-memory',0,'w32-objects',0,'w32-dialogs',0,'w32-upper-dlls',0,'w32-media',0,'w32-fixtures',0,'w32-kernel32',0,'w32-fullscreen',0,'w32-registry',0,'w32-audio',0,'w32-gdi32',0,'w32-crash',0,'w32-user32',0,'w32-codecs',0,'w32-ddraw',0,'w32-input',0,'w32-restart',0,'w32-installer-nsis',0,'w32-gl',0,'q3-lease-eio',0,'win32-diablo-shareware',0,'win32-sc',0,'win32-aoe-trial',0,'win32-half-life-uplink',0,'win32-ut-demo-348',0,'win32-wa',0,'win32-heroes3-demo',0,'win32-rct-demo',0,'win32-jazz2-shareware',0,'win32-ta-demo',0,0
+f5_probe_names db 'f5-core',0,'w32-exceptions',0,'w32-memory',0,'w32-objects',0,'w32-dialogs',0,'w32-upper-dlls',0,'w32-media',0,'w32-fixtures',0,'w32-kernel32',0,'w32-fullscreen',0,'w32-registry',0,'w32-audio',0,'w32-gdi32',0,'w32-crash',0,'w32-user32',0,'w32-codecs',0,'w32-ddraw',0,'w32-input',0,'w32-restart',0,'w32-installer-nsis',0,'w32-gl',0,'q3-lease-eio',0,'win32-diablo-shareware',0,'win32-sc',0,'win32-aoe-trial',0,'win32-half-life-uplink',0,'win32-ut-demo-348',0,'win32-wa',0,'win32-heroes3-demo',0,'win32-rct-demo',0,'win32-jazz2-shareware',0,'win32-ta-demo',0,'win32-play',0,0
 f6_probe_names db 'net-arp',0
 f6_browser_name db 'browser',0,0

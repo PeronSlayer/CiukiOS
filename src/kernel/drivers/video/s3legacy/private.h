@@ -49,8 +49,9 @@ struct s3_device {
     int reg_claim, port_claim, cursor_claim;
     gen_t reg_generation, port_generation, cursor_generation;
 };
-extern const struct s3_backend s3trio64_backend, s3virge_backend;
+extern const struct s3_backend s3trio64_backend;
 int s3_wait(struct s3_device *, unsigned);
+void s3_module_release(struct s3_device *);
 void s3_fault(struct s3_device *, const char *);
 void s3_launch(struct s3_device *);
 bool s3_rect(const struct s3_device *, const struct fb_rect *);
@@ -80,8 +81,13 @@ int s3_cursor_test(const struct accel_ops *, uint64_t, bool (*)(void *), void *)
 int s3_access_begin(struct s3_device *);
 int s3_access_end(struct s3_device *);
 
+/* fx-folderids: the shared attempt marker is a leaf of the SETTINGS folder. */
+#define S3_ATTEMPT_LEAF "accel.cfg"
 #ifndef S3_RENDER_FAMILY
 #define S3_RENDER_FAMILY 0
+#endif
+#ifndef S3_RECORD_EXTRA
+#define S3_RECORD_EXTRA(s) ((void)(s))
 #endif
 #define S3_ADAPTER(symbol, ident, label, engine, table) \
 static struct s3_device state = {.backend=&engine,.id=ident,.name=label, \
@@ -98,8 +104,9 @@ static int check(struct vfs *v,bool *r) { return s3_check_begin(&state,v,r); } \
 static void quarantine(const char *r) { s3_fault(&state,r); } \
 static bool summary(bool *r,bool *u,const char **why) { return s3_summary(&state,r,u,why); } \
 static void snapshot(struct ciuki_accel_info *i) { s3_snapshot(&state,i); } \
-static void record(void) { s3_record(&state); } \
-const struct display_driver symbol = { .render3d=S3_RENDER_FAMILY,.id=ident,.attempt_files={"C:/system/settings/accel.cfg"}, \
+static void record(void) { s3_record(&state); S3_RECORD_EXTRA(&state); } \
+void symbol##_release_windows(void) { s3_module_release(&state); } \
+const struct display_driver symbol = { .render3d=S3_RENDER_FAMILY,.id=ident,.attempt_files={S3_ATTEMPT_LEAF}, \
     .name=label,.matches=table, \
     .match_count=ARRAY_SIZE(table),.framebuffer_bar=0,.probe=probe,.eligible=eligible, \
     .start=start,.fallback=fallback,.attempt_begin=begin,.attempt_end=end, \

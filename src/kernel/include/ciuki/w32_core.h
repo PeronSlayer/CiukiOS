@@ -7,6 +7,10 @@
 #define W32_SYSTEM 0x10au
 #define W32_PROCESS 0x10bu
 #define W32_SNAPSHOT 0x10cu
+/* f5-19b P6: kernel32-private CreateProcess flag (the PROFILE_USER bit, no
+ * CiukiOS meaning otherwise): the child is attached to the caller's Win16
+ * group. Honoured only when the caller is the group's host. */
+#define W32_SPAWN_WIN16_ATTACH 0x10000000u
 enum w32_file_action {
   W32_F_OPEN = 1,
   W32_F_READ,
@@ -31,8 +35,55 @@ enum w32_file_action {
   W32_F_UNLOCK,
   /* fx-hlutils: COM controls; flags is a native COM_* control or 1..5
    * (get/set timeouts, get/set mask, setup queues). */
-  W32_F_COMM
+  W32_F_COMM,
+  /* fx-gap61 w32r3: FindFirstChangeNotification. WATCH: path = the
+   * directory, flags = FILE_NOTIFY_CHANGE_* filter, low = bWatchSubtree;
+   * result = a W32_OBJ_CHANGE handle. error: 3 no such directory, 267 not a
+   * directory, 5 denied, 87 empty or unknown filter, 8 no watch left.
+   * WATCH_NEXT: handle = the change handle; re-arms it
+   * (FindNextChangeNotification). */
+  W32_F_WATCH,
+  W32_F_WATCH_NEXT,
+  /* fx-ntfswrite round 4: DeviceIoControl's file-system controls on a file
+   * handle (Wine 10.0 kernelbase DeviceIoControl -> NtFsControlFile).
+   * flags = the control code: W32_FSCTL_GET_COMPRESSION returns the
+   * COMPRESSION_FORMAT_* state in result (LZNT1 or NONE; MS-FSA 2.1.5.10.9);
+   * W32_FSCTL_SET_COMPRESSION takes it in low (NONE, DEFAULT or LZNT1; MS-FSA
+   * 2.1.5.10.30), needs a handle opened for reading and writing (the code's
+   * FILE_READ_DATA | FILE_WRITE_DATA; a folder handle, which opens for
+   * reading only here, needs read access) and converts the whole file before it
+   * returns (synchronous, as on Windows), releasing the namespace lock
+   * between bounded steps (CIUKI_FILE_INFO_COMPRESSION_STEP). error: 1
+   * ERROR_INVALID_FUNCTION (no compression on the volume: FAT, exFAT, CD,
+   * network; another control code), 5 denied, 6 bad handle, 19 read-only
+   * NTFS, 87 a state outside 0-2, 112 disk full. */
+  W32_F_FSCTL,
+  /* fx-ntfswrite round 4: GetCompressedFileSize. path = the file; low/high =
+   * the bytes a compressed or sparse NTFS file holds on disk, the file size
+   * for any other file (Microsoft GetCompressedFileSizeW remarks). */
+  W32_F_COMPRESSED_SIZE
 };
+/* FSCTL_GET_COMPRESSION, FSCTL_SET_COMPRESSION (winioctl.h CTL_CODE(
+ * FILE_DEVICE_FILE_SYSTEM, 15 / 16, METHOD_BUFFERED, FILE_ANY_ACCESS /
+ * FILE_READ_DATA | FILE_WRITE_DATA)) and the COMPRESSION_FORMAT_* states. */
+#define W32_FSCTL_GET_COMPRESSION 0x0009003cu
+#define W32_FSCTL_SET_COMPRESSION 0x0009c040u
+#define W32_COMPRESSION_FORMAT_NONE 0u
+#define W32_COMPRESSION_FORMAT_DEFAULT 1u
+#define W32_COMPRESSION_FORMAT_LZNT1 2u
+/* W32_F_DISK: validate path as an existing authorized directory (Ex query).
+ * Zero retains the root/type query used by legacy disk API clients. */
+#define W32_DISK_DIRECTORY 1u
+/* fx-scrun: W32_F_STAT on a handle (path 0): flags names the Win32 API that
+ * asks, for the [win32] file-fail record only (the answer is the same). */
+#define W32_STAT_INFORMATION 0u /* GetFileInformationByHandle */
+#define W32_STAT_SIZE 1u        /* GetFileSize, GetFileSizeEx */
+#define W32_STAT_TYPE 2u        /* GetFileType */
+#define W32_STAT_DEVICE 3u      /* DeviceIoControl */
+#define W32_STAT_FINAL_PATH 4u  /* GetFinalPathNameByHandle */
+#define W32_STAT_COPY 5u        /* CopyFile's source */
+#define W32_STAT_NATIVE 6u      /* NtQueryInformationFile */
+#define W32_STAT_TIME 7u        /* GetFileTime */
 struct ciuki_w32_file_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, path, path2, buffer, bytes;
@@ -49,9 +100,19 @@ struct __attribute__((packed, aligned(4))) ciuki_w32_file_info {
   uint32_t volume_serial;
 };
 struct ciuki_w32_disk_info {
-  uint32_t drives, type, serial, cluster_bytes, sector_bytes, max_component;
-  uint32_t free_low, free_high, total_low, total_high;
-  char label[64], filesystem[16];
+  uint32_t drives;
+  uint32_t type;
+  uint32_t serial;
+  uint32_t cluster_bytes;
+  uint32_t sector_bytes;
+  uint32_t max_component;
+  uint32_t free_low;
+  uint32_t free_high;
+  uint32_t total_low;
+  uint32_t total_high;
+  char label[64];
+  char filesystem[16];
+  uint32_t filesystem_flags; /* FILE_* capabilities of the mounted filesystem */
 };
 enum w32_system_action {
   W32_S_TIME = 1,
@@ -80,17 +141,46 @@ enum w32_system_action {
   W32_S_LAUNCH_IDLE,
   /* Read-only joystick enumeration/query. low=existing joystick record,
    * extra=record size. value=0 joystick enumeration/query, 1 HID caps,
-   * 2 joystick state (keyboard state is never exposed).
+   * 2 joystick state (keyboard state is never exposed),
+   * 3 ciuki_joystick_identity (read-only calibration key and ambiguity).
    * No calibration, routing or configuration. */
-  W32_S_JOYSTICK
+  W32_S_JOYSTICK,
+  /* fx-exitproc: ExitProcess step 1 (Microsoft ExitProcess remarks). Every
+   * other thread of the calling Win32 process is terminated with exit code
+   * `value`, without DLL_THREAD_DETACH, and the call returns when they have
+   * stopped or after W32_EXIT_THREADS_MS. Every one is signalled before it
+   * returns (fx-exitq3b): a thread still inside a kernel call at the bound
+   * is terminated logically (handle signalled, mutexes abandoned) and only
+   * its kernel drainage continues. result = threads terminated, extra =
+   * threads still draining a kernel call (they never return to user mode).
+   * error 5 when the caller is itself being terminated. */
+  W32_S_EXIT_THREADS,
+  /* fx-peimage round 2: the calling process's error mode (SetErrorMode,
+   * GetErrorMode), kept by the kernel as Windows keeps the process's
+   * default hard-error mode: low = 1 sets `value` (SEM_FAILCRITICALERRORS
+   * 1, SEM_NOGPFAULTERRORBOX 2, SEM_NOALIGNMENTFAULTEXCEPT 4,
+   * SEM_NOOPENFILEERRORBOX 0x8000; other bits error 87), low = 0 queries;
+   * result = the mode before the call. A child process inherits it unless
+   * created with CREATE_DEFAULT_ERROR_MODE (Microsoft SetErrorMode).
+   * SEM_FAILCRITICALERRORS suppresses the "insert the disk" prompt
+   * (w32_diagnostics.h W32_REPORT_HARD_ERROR): the error goes to the
+   * process. */
+  W32_S_ERROR_MODE
 };
+#define W32_ERROR_MODE_BITS 0x8007u
+#define W32_EXIT_THREADS_MS 250u
+/* fx-scperf round 2: the value of a W32_S_YIELD from USER's PeekMessage on
+ * an empty queue: it yields only while a thread of the caller's own process
+ * is ready at its level or above (task_yield_process), else returns at once;
+ * 0 (SwitchToThread, Sleep(0)) yields whenever another thread is ready. */
+#define W32_S_YIELD_PROCESS 1u
 struct ciuki_w32_system_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, value, low, high, extra, result, error;
 };
 _Static_assert(sizeof(struct ciuki_w32_file_args) == 72, "file wire");
 _Static_assert(sizeof(struct ciuki_w32_file_info) == 844, "file info wire");
-_Static_assert(sizeof(struct ciuki_w32_disk_info) == 120, "disk wire");
+_Static_assert(sizeof(struct ciuki_w32_disk_info) == 124, "disk wire");
 _Static_assert(sizeof(struct ciuki_w32_system_args) == 48, "system wire");
 struct ciuki_w32_startup {
   uint32_t x, y, width, height, chars_x, chars_y, fill, flags, show, input,
@@ -111,6 +201,18 @@ struct ciuki_w32_spawn_args {
   uint32_t startup, handle_flags;
 };
 _Static_assert(sizeof(struct ciuki_w32_spawn_args) == 72, "spawn wire");
+/* fx-bc-ax8: handle_flags bit 4 maps the child's standard descriptors 0-2
+ * from parent descriptors (STARTF_USESTDHANDLES over native pipes): byte
+ * 1+n is the parent descriptor for target n, 0xff keeps the default. */
+#define W32_SPAWN_STD_MAP 0x10u
+/* fx-instacc round 5 (D9): handle_flags bit 5, set by kernel32 when
+ * lpApplicationName is not NULL: the image is opened exactly as named,
+ * relative to the caller's current directory, with no default extension
+ * and no search (Microsoft Learn, CreateProcessA: "The function will not use
+ * the search path ... no default extension is assumed"). */
+#define W32_SPAWN_EXPLICIT_IMAGE 0x20u
+#define W32_SPAWN_STD_NONE 0xffu
+#define W32_SPAWN_STD_SOURCE(flags, target) (((flags) >> (8u + 8u * (target))) & 0xffu)
 struct ciuki_w32_snapshot_args {
   struct ciuki_w32_header header;
   uint32_t action, handle, flags, pid, buffer, bytes, result, error;

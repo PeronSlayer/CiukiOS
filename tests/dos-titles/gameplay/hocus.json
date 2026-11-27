@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "title": "hocus",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 25
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait_screen": {
+        "region": [
+          104,
+          100,
+          420,
+          118
+        ],
+        "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91",
+        "timeout": 120,
+        "stable": 0,
+        "checkpoint": true
+      }
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    {
+      "key": "esc",
+      "hold": 0.7
+    },
+    {
+      "wait": 4
+    },
+    {
+      "key": "q",
+      "hold": 0.7
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "ret",
+      "hold": 0.7
+    },
+    {
+      "wait": 4
+    },
+    {
+      "key": "y",
+      "hold": 0.7
+    },
+    {
+      "wait": 10
+    },
+    {
+      "key": "q",
+      "hold": 0.7
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "ret",
+      "hold": 0.7
+    },
+    {
+      "wait": 4
+    },
+    {
+      "key": "y",
+      "hold": 0.7
+    },
+    {
+      "wait": 6
+    }
+  ],
+  "region": [
+    104,
+    100,
+    420,
+    118
+  ],
+  "verified": true,
+  "gameplay_note": "fx-accdos53L: wait for the unchanged complete reviewed tutorial-panel hash and retain that exact PPM. The original region includes the animated crystal; a second screenshot after a fixed delay samples a different animation phase. stable=0 retains the original one-frame exact comparison, with no mask, tolerance or failure-hash replacement. fx-dosreg: quit keys are held 0.7 s. The game cannot take IRQ 1 for up to 206 kernel ms (run b76dcfb3), longer than a 0.2 s host hold lasts in the guest, so the confirming Y reached it as make and break together (exposure 109 us) and was not sampled. Lead must compare the archived reviewed frame, explore and review the synchronized route, the held quit keys, audio and natural return before promotion."
+}

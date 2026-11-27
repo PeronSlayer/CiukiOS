@@ -1,5 +1,14 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #include "internal.h"
+#include "areatest_root.h"
+#include "../../src/shared/native_locations.h"
+#include "owner.h"
+#include "details.h"
+#include "provider.h"
+#include "port.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -7,8 +16,35 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+#if defined(__i386__)
+#include <ciuki/recovery.h>
+#include <ciuki/entropy.h>
+#endif
+#include "l10n.h"
+
+int cp_port_network(const char *s){return cp_port_is_network(s);}
+int cp_port_valid(const char *s){return cp_port_syntax(s,s?strlen(s):0);}
+static int boot_identity(char out[64])
+{
+    memset(out,0,64);
+#if defined(__i386__)
+    struct ciuki_recovery_status status;
+    if(ciuki_recovery_status(&status) || !(status.flags&CIUKI_RECOVERY_VALID) || !status.boots)return -1;
+    snprintf(out,64,"boot-%u",status.boots);return 0;
+#else
+    FILE *f=fopen("/proc/sys/kernel/random/boot_id","r");if(!f)return -1;
+    int ok=fgets(out,64,f)!=NULL;fclose(f);out[strcspn(out,"\r\n")]=0;return ok?0:-1;
+#endif
+}
+static void owner_record(struct cp_owner *owner)
+{
+    memset(owner,0,sizeof(*owner));owner->pid=(uint32_t)getpid();owner->magic=CP_OWNER_MAGIC;
+    (void)boot_identity(owner->boot);
+}
 
 /* sec-user-05 (user-security-contract.md 8.2; sec-k05 open item): a profile
  * session queues its jobs in its own <profile>/Settings/Spool, serviced by
@@ -20,12 +56,18 @@
 static const char *queue_root(void)
 {
     static char own[160];
+    const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
+    if(cp_areatest_root_valid(test))return test;
     const char *profile=getenv("USERPROFILE");
-    if(!profile || strncmp(profile,"/Windows/Profiles/",18) || !profile[18] || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
+    /* fx-layout L5: the committed root of either layout. */
+    if(!profile || ((strncmp(profile,"/Windows/Profiles/",18) || !profile[18]) && !nl_location_native_path(profile)) || strlen(profile)>=96 || strstr(profile,"/.."))return CP_ROOT;
     snprintf(own,sizeof(own),"%s/Settings/Spool",profile);return own;
 }
 static const char *base(const char *r) { return r ? r : queue_root(); }
-static const char *config_base(const char *r) { return r ? r : CP_ROOT; }
+static const char *config_base(const char *r) {
+    const char *test=getenv("CIUKI_AREATEST_PRINT_ROOT");
+    return r ? r:cp_areatest_root_valid(test) ? test:CP_ROOT;
+}
 static int path(char *out, size_t n, const char *r, unsigned id, const char *leaf)
 {
     int k = id ? snprintf(out,n,"%s/j%03u/%s",base(r),id,leaf) : snprintf(out,n,"%s/%s",base(r),leaf);
@@ -78,6 +120,7 @@ static int read_saved(const char *p,void *v,size_t n)
     if(!read_record(tmp,v,n))return 0;
     return read_record(backup,v,n);
 }
+static int dead_owner(const char *,struct cp_owner *);
 static int acquire_lock(const char *r,const char *name,int self_stale)
 {
     char p[CP_PATH+64],owner[CP_PATH+96];
@@ -88,13 +131,16 @@ static int acquire_lock(const char *r,const char *name,int self_stale)
         if(errno!=EEXIST)return -1;
         /* The single worker's record naming this very process was left by an
          * earlier boot (PIDs restart at every boot; a power loss keeps it). */
-        if(read_record(owner,&pid,sizeof(pid)) || !pid ||
-           ((!self_stale || pid!=(uint32_t)getpid()) && (!kill((pid_t)pid,0) || errno!=ESRCH))){errno=EBUSY;return -1;}
+        struct cp_owner record;struct stat st;
+        int modern=!stat(owner,&st) && st.st_size==(off_t)sizeof(record);
+        if(modern ? !dead_owner(owner,&record) :
+           (read_record(owner,&pid,sizeof(pid)) || !pid ||
+           ((!self_stale || pid!=(uint32_t)getpid()) && (!kill((pid_t)pid,0) || errno!=ESRCH)))){errno=EBUSY;return -1;}
         unlink(owner);if(rmdir(p) || mkdir(p,0700)){errno=EBUSY;return -1;}
     }
-    uint32_t pid=(uint32_t)getpid();int fd=open(owner,O_WRONLY|O_CREAT|O_TRUNC,0600);
+    struct cp_owner record;owner_record(&record);int fd=open(owner,O_WRONLY|O_CREAT|O_TRUNC,0600);
     if(fd<0){rmdir(p);return -1;}
-    int e=write_all(fd,&pid,sizeof(pid));if(close(fd))e=-1;
+    int e=write_all(fd,&record,sizeof(record));if(!e && fsync(fd))e=-1;if(close(fd))e=-1;
     if(e){unlink(owner);rmdir(p);}return e;
 }
 static void release_lock(const char *r,const char *name)
@@ -128,7 +174,7 @@ int cp_page_valid(const struct cp_page *p)
 static void default_config(struct cp_config *c)
 {
     memset(c,0,sizeof(*c));c->magic=CP_CONFIG_MAGIC;c->version=1;
-    c->printers[0].present=1;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page);
+    c->printers[0].present=1;strcpy(c->printers[0].name,"Generic / Text Only");strcpy(c->printers[0].port,"/Documents/print.prn");cp_page_default(&c->printers[0].page); /* l10n-ignore: stored spool/config data */
 }
 int cp_config_load(const char *r,struct cp_config *c)
 {
@@ -150,6 +196,39 @@ static int config_save(const char *r,const struct cp_config *c)
 int cp_config_save(const char *r,const struct cp_config *c)
 {if(config_lock(r))return -1;int e=config_save(r,c);config_unlock(r);if(!e)cp_service_notify(r);return e;}
 
+/* fx-gap61 CD-3: the printer extension record (print.h). */
+int cp_ext_load(const char *r,struct cp_ext *x)
+{
+    char p[CP_PATH+64];memset(x,0,sizeof(*x));x->magic=CP_EXT_MAGIC;x->version=1;
+    if(config_path(p,sizeof(p),r,"printers.ext"))return -1;
+    struct cp_ext *file=malloc(sizeof(*file));if(!file)return -1;
+    if(read_saved(p,file,sizeof(*file))){int e=errno;free(file);if(e==ENOENT)return 0;errno=e;return -1;}
+    int ok=file->magic==CP_EXT_MAGIC && file->version==1;
+    for(unsigned i=0;ok && i<CP_PRINTERS;i++)ok=valid_string(file->printers[i].name,sizeof(file->printers[i].name)) &&
+        valid_string(file->printers[i].comment,sizeof(file->printers[i].comment)) && file->printers[i].source<CP_SOURCES;
+    if(ok)memcpy(x,file,sizeof(*x));free(file);
+    if(!ok){errno=EINVAL;return -1;}return 0;
+}
+const struct cp_ext_entry *cp_ext_for(const struct cp_ext *x,const struct cp_config *c,unsigned slot)
+{
+    if(!x || !c || slot>=CP_PRINTERS || !c->printers[slot].present || !x->printers[slot].name[0] ||
+       strcmp(x->printers[slot].name,c->printers[slot].name))return NULL;
+    return &x->printers[slot];
+}
+int cp_ext_set(const char *r,unsigned slot,const char *name,const char *comment,unsigned source)
+{
+    if(slot>=CP_PRINTERS || !name || !*name || strlen(name)>=64 || !comment || strlen(comment)>=CP_COMMENT || source>=CP_SOURCES){errno=EINVAL;return -1;}
+    for(const char *c=comment;*c;c++)if((unsigned char)*c<32){errno=EINVAL;return -1;}
+    char p[CP_PATH+64];if(config_path(p,sizeof(p),r,"printers.ext"))return -1;
+    if(config_lock(r))return -1;
+    struct cp_ext *x=malloc(sizeof(*x));if(!x){config_unlock(r);return -1;}
+    if(cp_ext_load(r,x) && errno!=EINVAL){int e=errno;free(x);config_unlock(r);errno=e;return -1;}
+    /* a damaged record is replaced: cp_ext_load left the defaults in x */
+    struct cp_ext_entry *e=&x->printers[slot];memset(e,0,sizeof(*e));
+    snprintf(e->name,sizeof(e->name),"%s",name);snprintf(e->comment,sizeof(e->comment),"%s",comment);e->source=source;
+    int rc=save_record(p,x,sizeof(*x));free(x);config_unlock(r);return rc;
+}
+
 int cp_init(const char *r)
 {
     /* sec-user-05: a profile queue's Settings parent is created inside the profile. */
@@ -167,11 +246,12 @@ int cp_init(const char *r)
         e=cp_config_save(r,c);
         if(e && (errno==EACCES || errno==EPERM || errno==EROFS))e=0;
     }
-    free(c);return e;
+    free(c);
+    return e;
 }
 int cp_add_printer(const char *r,const char *name,const char *port,unsigned driver,unsigned *index)
 {
-    if(!name || !*name || strlen(name)>=64 || !port || port[0]!='/' || strlen(port)>=CP_PATH || driver>CP_PCL) { errno=EINVAL;return -1; }
+    if(!name || !*name || strlen(name)>=64 || !cp_port_valid(port) || driver>CP_PCL) { errno=EINVAL;return -1; }
     if(config_lock(r))return -1;
     struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
     int e=cp_config_load(r,c);unsigned i=0;
@@ -193,35 +273,155 @@ int cp_printer_pause(const char *r,unsigned i,int pause)
     if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}if(!e){c->printers[i].paused=!!pause;e=config_save(r,c);}free(c);config_unlock(r);
     if(!e)cp_service_notify(r);return e;
 }
+int cp_printer_update(const char *r,unsigned i,const struct cp_printer *printer)
+{
+    if(!printer || !valid_string(printer->name,sizeof(printer->name)) || !printer->name[0] ||
+       !valid_string(printer->port,sizeof(printer->port)) || !cp_port_valid(printer->port) ||
+       printer->driver>CP_PCL || !cp_page_valid(&printer->page)){errno=EINVAL;return -1;}
+    if(config_lock(r))return -1;
+    struct cp_config *c=malloc(sizeof(*c));if(!c){config_unlock(r);return -1;}
+    int e=cp_config_load(r,c);
+    if(!e && (i>=CP_PRINTERS || !c->printers[i].present)){errno=EINVAL;e=-1;}
+    if(!e)for(unsigned k=0;k<CP_PRINTERS;k++)if(k!=i && c->printers[k].present && !strcmp(c->printers[k].name,printer->name)){errno=EEXIST;e=-1;break;}
+    if(!e){uint32_t paused=c->printers[i].paused;c->printers[i]=*printer;c->printers[i].present=1;c->printers[i].paused=paused;e=config_save(r,c);}
+    free(c);config_unlock(r);if(!e)cp_service_notify(r);return e;
+}
+int cp_printer_is_offline(const char *r,unsigned i)
+{
+    char leaf[32],p[CP_PATH+64];struct stat st;
+    if(i>=CP_PRINTERS){errno=EINVAL;return -1;}
+    snprintf(leaf,sizeof(leaf),"offline%u",i);
+    if(config_path(p,sizeof(p),r,leaf))return -1;
+    if(!stat(p,&st))return 1;
+    if(errno!=ENOENT)return -1;
+    snprintf(leaf,sizeof(leaf),"offline%u.bak",i);
+    if(config_path(p,sizeof(p),r,leaf))return -1;
+    if(!stat(p,&st))return 1;
+    return errno==ENOENT?0:-1;
+}
+int cp_printer_offline(const char *r,unsigned i,int offline)
+{
+    struct cp_config c;if(cp_config_load(r,&c))return -1;
+    if(i>=CP_PRINTERS || !c.printers[i].present){errno=EINVAL;return -1;}
+    char leaf[32],p[CP_PATH+64];snprintf(leaf,sizeof(leaf),"offline%u",i);
+    if(config_path(p,sizeof(p),r,leaf))return -1;
+    if(config_lock(r))return -1;
+    int e=0;
+    if(offline){const char flag=1;e=save_record(p,&flag,1);}
+    else{
+        const char *suffix[]={"",".tmp",".bak"};
+        for(unsigned k=0;k<3;k++){
+            snprintf(leaf,sizeof(leaf),"offline%u%s",i,suffix[k]);
+            if(config_path(p,sizeof(p),r,leaf) || (unlink(p) && errno!=ENOENT))e=-1;
+        }
+    }
+    config_unlock(r);if(!e)cp_service_notify(r);return e;
+}
+static int capture_load(const char *r,struct cp_capture *c)
+{
+    char p[CP_PATH+64];if(path(p,sizeof(p),r,0,"capture"))return -1;
+    if(read_saved(p,c,sizeof(*c))){
+        if(errno!=ENOENT)return -1;
+        *c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}};return 0;
+    }
+    if(c->magic!=CP_CAPTURE_MAGIC){errno=EINVAL;return -1;}
+    for(unsigned i=0;i<3;i++)if(c->printer[i]>CP_PRINTERS)c->printer[i]=CP_PRINTERS;
+    return 0;
+}
+int cp_capture_get(const char *r,unsigned port,unsigned *printer)
+{
+    struct cp_capture c;if(port>=3 || !printer){errno=EINVAL;return -1;}
+    if(capture_load(r,&c))return -1;*printer=c.printer[port];return 0;
+}
+int cp_capture_target(const char *r,unsigned port,char target[CP_PATH])
+{
+    if(!target){errno=EINVAL;return -1;}
+    unsigned index;if(cp_capture_get(r,port,&index))return -1;
+    struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
+    int e=cp_config_load(r,c);
+    if(!e && (index>=CP_PRINTERS || !c->printers[index].present || !cp_port_network(c->printers[index].port))){errno=ENOENT;e=-1;}
+    if(!e)strcpy(target,c->printers[index].port);
+    free(c);return e;
+}
+int cp_capture_connect(const char *r,unsigned port,const char *target)
+{
+    if(port>=3 || !cp_port_network(target) || !cp_port_valid(target)){errno=EINVAL;return -1;}
+    struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;
+    unsigned index=CP_PRINTERS;int e=cp_config_load(r,c);
+    if(!e)for(unsigned i=0;i<CP_PRINTERS;i++)if(c->printers[i].present && !strcasecmp(c->printers[i].port,target)){index=i;break;}
+    free(c);if(e)return e;
+    if(index==CP_PRINTERS){
+        /* Captured LPT bytes are RAW. No remote renderer is installed here. */
+        char name[64];const char *tail=target+strlen(target);while(tail>target && tail[-1]!='\\' && tail[-1]!='/')tail--;
+        if(strlen(tail)>=sizeof(name)){errno=ENAMETOOLONG;return -1;}strcpy(name,tail);
+        if(cp_add_printer(r,name,target,CP_TEXT,&index))return -1;
+    }
+    return cp_capture_set(r,port,index);
+}
+int cp_capture_set(const char *r,unsigned port,unsigned printer)
+{
+    if(port>=3 || printer>CP_PRINTERS){errno=EINVAL;return -1;}
+    if(printer<CP_PRINTERS){
+        struct cp_config *config=malloc(sizeof(*config));if(!config)return -1;
+        int e=cp_config_load(r,config);if(!e && !config->printers[printer].present){errno=EINVAL;e=-1;}
+        free(config);if(e)return -1;
+    }
+    if(cp_init(r))return -1;
+    struct cp_capture c;char p[CP_PATH+64];
+    if(capture_load(r,&c)){
+        if(errno!=EINVAL)return -1;
+        c=(struct cp_capture){CP_CAPTURE_MAGIC,{CP_PRINTERS,CP_PRINTERS,CP_PRINTERS}}; /* replace a damaged record */
+    }
+    if(path(p,sizeof(p),r,0,"capture"))return -1;
+    c.printer[port]=printer;return save_record(p,&c,sizeof(c));
+}
 int cp_job_read(const char *r,unsigned id,struct cp_job *j)
 {
     char p[CP_PATH+64];if(id<1 || id>CP_JOBS){errno=EINVAL;return -1;}if(path(p,sizeof(p),r,id,"job"))return -1;
     if(read_saved(p,j,sizeof(*j)))return -1;
-    if(j->magic!=CP_JOB_MAGIC || j->version!=1 || j->id!=id || j->printer>=CP_PRINTERS || j->state>CP_ERROR || j->bytes>CP_MAX_BYTES || j->offset>j->bytes || !cp_page_valid(&j->page) || j->completed>=j->page.copies || !valid_string(j->title,CP_TITLE) || !valid_string(j->target,CP_PATH)) { errno=EINVAL;return -1; }return 0;
+    if(j->magic!=CP_JOB_MAGIC || j->version!=1 || j->id!=id || j->printer>=CP_PRINTERS || j->state>CP_ERROR || j->bytes>CP_MAX_BYTES || j->offset>j->bytes || !cp_page_valid(&j->page) || j->completed>=j->page.copies || !valid_string(j->title,CP_TITLE) || !valid_string(j->target,CP_PATH)) { errno=EINVAL;return -1; }
+    char title[CP_TITLE];if(!path(p,sizeof(p),r,id,"title") && !read_saved(p,title,sizeof(title)) && valid_string(title,sizeof(title)))memcpy(j->title,title,sizeof(title));
+    return 0;
+}
+int cp_job_comment(const char *r,unsigned id,const char *title)
+{
+    struct cp_job j;char p[CP_PATH+64],copy[CP_TITLE]={0};
+    if(!title || strlen(title)>=sizeof(copy)){errno=EINVAL;return -1;}
+    if(cp_job_read(r,id,&j) || path(p,sizeof(p),r,id,"title"))return -1;
+    strcpy(copy,title);return save_record(p,copy,sizeof(copy));
+}
+int cp_job_details(const char *r,unsigned id,struct cp_details *details)
+{
+    char p[CP_PATH+64];if(!details || !id || id>CP_JOBS){errno=EINVAL;return -1;}
+    if(path(p,sizeof(p),r,id,"details") || read_saved(p,details,sizeof(*details)))return -1;
+    if(details->magic!=CP_DETAILS_MAGIC || !valid_string(details->user,sizeof(details->user)) ||
+       !valid_string(details->machine,sizeof(details->machine))){errno=EINVAL;return -1;}
+    return 0;
 }
 /* One directory read names the reserved slots. Probing all 128 slots for
  * job and job.bak cost the background worker 256 failed path walks through
  * /WINDOWS on every idle pass (QEMU, image 56e58374: printspool was the top
  * CPU user, median 38 %, and held C: for 81 ms per lookup). POSIX readdir;
  * FAT may return the short name in either case. */
-int cp_job_ids(const char *r,unsigned ids[CP_JOBS])
+static int scan_slots(const char *r,unsigned ids[CP_JOBS],unsigned char *renders)
 {
     DIR *d=opendir(base(r));if(!d)return -1;
     unsigned char seen[CP_JOBS+1]={0};struct dirent *e;
     while((e=readdir(d))){
         const char *s=e->d_name;unsigned id=0,i=1;
-        if((s[0]!='j' && s[0]!='J') || strlen(s)!=4)continue;
+        if(strlen(s)!=4 || (s[0]!='j' && s[0]!='J' && (!renders || (s[0]!='r' && s[0]!='R'))))continue;
         for(;i<4 && s[i]>='0' && s[i]<='9';i++)id=id*10+(unsigned)(s[i]-'0');
-        if(i==4 && id>=1 && id<=CP_JOBS)seen[id]=1;
+        if(i==4){if((s[0]=='j' || s[0]=='J') && id>=1 && id<=CP_JOBS)seen[id]=1;else if(renders && (s[0]=='r' || s[0]=='R') && id<CP_JOBS)renders[id]=s[0];}
     }
     closedir(d);
     unsigned n=0;for(unsigned id=1;id<=CP_JOBS;id++)if(seen[id])ids[n++]=id;
     return (int)n;
 }
+int cp_job_ids(const char *r,unsigned ids[CP_JOBS]){return scan_slots(r,ids,NULL);}
 int cp_job_control(const char *r,unsigned id,enum cp_control ctl)
 {
-    struct cp_job j;char p[CP_PATH+64];if(ctl<CP_PAUSE || ctl>CP_CANCEL){errno=EINVAL;return -1;}if(cp_job_read(r,id,&j) || path(p,sizeof(p),r,id,"ctl"))return -1;
-    char c=ctl==CP_PAUSE?'p':ctl==CP_RESUME?'r':'c';if(save_record(p,&c,1))return -1;cp_service_notify(r);return 0;
+    struct cp_job j;char p[CP_PATH+64];if(ctl<CP_PAUSE || ctl>CP_RESTART){errno=EINVAL;return -1;}if(cp_job_read(r,id,&j) || path(p,sizeof(p),r,id,"ctl"))return -1;
+    char c=ctl==CP_PAUSE?'p':ctl==CP_RESUME?'r':ctl==CP_RESTART?'s':'c';if(save_record(p,&c,1))return -1;cp_service_notify(r);return 0;
 }
 int cp_purge(const char *r,unsigned printer)
 {
@@ -230,38 +430,175 @@ int cp_purge(const char *r,unsigned printer)
 }
 static void release(const char *r,unsigned id)
 {
-    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak"};
+    char p[CP_PATH+64];const char *names[]={"data","job","job.tmp","job.bak","ctl","ctl.tmp","ctl.bak","owner","owner.tmp","owner.bak","type","type.tmp","type.bak","render","render.tmp","network-key","network-key.tmp","network-key.bak","network-done","network-done.tmp","details","details.tmp","details.bak","title","title.tmp","title.bak"};
     for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++){if(!path(p,sizeof(p),r,id,names[i]))unlink(p);}if(!path(p,sizeof(p),r,id,""))rmdir(p);
 }
+/* 1 dead, 0 live/unknown. A legacy four-byte PID remains supported; new
+ * records include the boot epoch so a PID reused by another boot is safe. */
+static int dead_owner(const char *file,struct cp_owner *owner)
+{
+    memset(owner,0,sizeof(*owner));struct stat st;
+    if(stat(file,&st) || st.st_size<4 || read_record(file,&owner->pid,4))return 0;
+    if(st.st_size==(off_t)sizeof(*owner) && !read_record(file,owner,sizeof(*owner)) &&
+       owner->magic==CP_OWNER_MAGIC && valid_string(owner->boot,sizeof(owner->boot)) && owner->boot[0]){
+        char boot[64];if(!boot_identity(boot) && strcmp(boot,owner->boot))return 1;
+    }
+    return owner->pid && owner->pid<=INT32_MAX && kill((pid_t)owner->pid,0)<0 && errno==ESRCH;
+}
+int cp_recover_queue(const char *r)
+{
+    /* Also clear a dead native/Win32 configuration writer's lease. Standard
+     * users cannot create the machine lock; that permission failure must
+     * not prevent recovery of their own spool directory. */
+    /* fx-netshare-io: only an existing lease can be stale. Taking and
+     * dropping a free lock wrote and fsynced its owner record at every 60 s
+     * idle rescan; the rescan is a folder read (print.h). */
+    char lease[CP_PATH+64];struct stat lease_stat;
+    if(!config_path(lease,sizeof(lease),r,"config.lock") && !stat(lease,&lease_stat) && !config_lock(r))config_unlock(r);
+    unsigned ids[CP_JOBS];unsigned char renders[CP_JOBS]={0};int count=scan_slots(r,ids,renders),recovered=0;
+    if(count<0)return -1;
+    for(int k=0;k<count;k++){
+        unsigned id=ids[k];char p[CP_PATH+64],final[CP_PATH+64];struct cp_job j;
+        if(!cp_job_read(r,id,&j))continue;
+        struct cp_owner owner;
+        if(path(p,sizeof(p),r,id,"owner"))continue;
+        struct stat owner_stat;
+        int legacy=stat(p,&owner_stat)<0 && errno==ENOENT;
+        if(!legacy && !dead_owner(p,&owner))continue;
+        if(legacy){
+            /* Pre-epoch DOS reservations had no owner. Do not race the
+             * mkdir/owner publication window of a current producer. */
+            struct stat dir;char folder[CP_PATH+64];
+            if(path(folder,sizeof(folder),r,id,"") || stat(folder,&dir) || time(NULL)-dir.st_mtime<60)continue;
+            memset(&owner,0,sizeof(owner));owner.flags=CP_OWNER_DOS;owner.printer=CP_PRINTERS;
+        }
+        /* DOS holds data with DENY_WRITE while capture is active. This
+         * also protects a legacy live VM whose host PID is not recorded. */
+        if(!path(p,sizeof(p),r,id,"data")){
+            int fd=open(p,O_WRONLY|O_NONBLOCK);
+            if(fd<0 && errno!=ENOENT)continue;
+            if(fd>=0)close(fd);
+        }
+        struct stat st;
+        if(!path(p,sizeof(p),r,id,"job.tmp") && !stat(p,&st) && st.st_size==sizeof(j) && !read_record(p,&j,sizeof(j)) &&
+           j.magic==CP_JOB_MAGIC && j.version==1 && j.id==id && j.printer<CP_PRINTERS &&
+           j.state==CP_QUEUED && !j.offset && !j.completed && j.bytes<=CP_MAX_BYTES &&
+           cp_page_valid(&j.page) && valid_string(j.title,CP_TITLE) && valid_string(j.target,CP_PATH) &&
+           !path(final,sizeof(final),r,id,"data") && !stat(final,&st) && st.st_size==(off_t)j.bytes){
+            if(path(final,sizeof(final),r,id,"job") || rename(p,final))return -1;
+        }else if((owner.flags&CP_OWNER_DOS) && !path(p,sizeof(p),r,id,"data") &&
+                 !stat(p,&st) && st.st_size>0 && st.st_size<=CP_MAX_BYTES){
+            struct cp_config *config=malloc(sizeof(*config));if(!config)return -1;
+            int e=cp_config_load(r,config);
+            memset(&j,0,sizeof(j));j.magic=CP_JOB_MAGIC;j.version=1;j.id=id;j.bytes=(uint32_t)st.st_size;
+            j.printer=owner.printer<CP_PRINTERS?owner.printer:!e?config->default_printer:0;
+            if(!e)j.page=config->printers[j.printer].page;
+            free(config);if(e)return -1;
+            snprintf(j.title,sizeof(j.title),"Recovered DOS print job"); /* l10n-ignore: stored spool/config data */
+            if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j)))return -1;
+        }else release(r,id);
+        recovered++;
+    }
+    /* Rendering reservations have no public job yet. Their owner is still
+     * required: age alone must never delete an active producer's snapshot. */
+    for(unsigned index=0;index<CP_JOBS;index++)if(renders[index]){
+        char name[5];snprintf(name,sizeof(name),"%c%03u",renders[index],index);
+        const char *s=name;
+        char folder[CP_PATH+64],file[CP_PATH+96];struct cp_owner owner;
+        int n=snprintf(folder,sizeof(folder),"%s/%s",base(r),s);
+        if(n<0 || (size_t)n>=sizeof(folder))continue;
+        snprintf(file,sizeof(file),"%s/owner",folder);
+        if(!dead_owner(file,&owner))continue;
+        unlink(file);snprintf(file,sizeof(file),"%s/data",folder);unlink(file);
+        if(!rmdir(folder))recovered++;
+    }
+    return recovered;
+}
 /* Renderers only write a private temporary FILE; submission publishes it. */
-static int submit(const char *r,unsigned printer,const char *title,FILE *source,const struct cp_page *page,const char *target)
+static int submit(const char *r,unsigned printer,const char *title,FILE *source,const struct cp_page *page,const char *target,int emf)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;int e=cp_init(r);if(!e)e=cp_config_load(r,c);
     if(!e && printer==CP_PRINTERS)printer=c->default_printer;
     if(!e && (printer>=CP_PRINTERS || !c->printers[printer].present || (page && !cp_page_valid(page)) || (target && (target[0]!='/' || strlen(target)>=CP_PATH)))){errno=EINVAL;e=-1;}
     struct cp_job j;memset(&j,0,sizeof(j));j.magic=CP_JOB_MAGIC;j.version=1;j.printer=printer;
     if(!e)j.page=page?*page:c->printers[printer].page;free(c);if(e)return -1;
-    snprintf(j.title,sizeof(j.title),"%s",title?title:"Document");if(target)strcpy(j.target,target);
+    snprintf(j.title,sizeof(j.title),"%s",title?title:"Document");if(target)strcpy(j.target,target); /* l10n-ignore: stored spool/config data */
     char p[CP_PATH+64];unsigned id;
     for(id=1;id<=CP_JOBS;id++){if(path(p,sizeof(p),r,id,""))return -1;if(!mkdir(p,0700))break;if(errno!=EEXIST)return -1;}
     if(id>CP_JOBS){errno=ENOSPC;return -1;}j.id=id;
+    struct cp_owner owner;owner_record(&owner);
+    if(path(p,sizeof(p),r,id,"owner") || save_record(p,&owner,sizeof(owner))){release(r,id);return -1;}
     if(path(p,sizeof(p),r,id,"data")){release(r,id);return -1;}
     int fd=open(p,O_WRONLY|O_CREAT|O_TRUNC,0600);if(fd<0){release(r,id);return -1;}
     unsigned char buf[1024];size_t n;rewind(source);
     while((n=fread(buf,1,sizeof(buf),source))){if(n>CP_MAX_BYTES-j.bytes){errno=EFBIG;e=-1;break;}if(write_all(fd,buf,n)){e=-1;break;}j.bytes+=(uint32_t)n;}
     if(ferror(source))e=-1;if(!e && fsync(fd))e=-1;if(close(fd))e=-1;
+    if(!e && emf){const char type='E';if(path(p,sizeof(p),r,id,"type") || save_record(p,&type,1))e=-1;}
+    if(!e){
+        struct cp_details details={.magic=CP_DETAILS_MAGIC};
+        time_t now=time(NULL);struct tm utc;
+        if(gmtime_r(&now,&utc)){
+            uint16_t stamp[]={utc.tm_year+1900,utc.tm_mon+1,utc.tm_wday,utc.tm_mday,utc.tm_hour,utc.tm_min,utc.tm_sec,0};
+            memcpy(details.submitted,stamp,sizeof(stamp));
+        }
+        const char *user=getenv("USERNAME"),*machine=getenv("COMPUTERNAME");
+        snprintf(details.user,sizeof(details.user),"%s",user?user:"User"); /* l10n-ignore: stored spool/config data */
+        snprintf(details.machine,sizeof(details.machine),"%s",machine?machine:"CiukiOS");
+        if(path(p,sizeof(p),r,id,"details") || save_record(p,&details,sizeof(details)))e=-1;
+    }
     if(!e && !path(p,sizeof(p),r,id,"job"))e=save_record(p,&j,sizeof(j));else e=-1;
     if(e){int saved=errno;release(r,id);errno=saved;return -1;}cp_service_notify(r);return (int)id;
 }
 int cp_submit_file(const char *r,unsigned printer,const char *title,const char *source,const struct cp_page *p,const char *target)
-{FILE *f=fopen(source,"rb");if(!f)return -1;int id=submit(r,printer,title,f,p,target);fclose(f);return id;}
+{FILE *f=fopen(source,"rb");if(!f)return -1;int id=submit(r,printer,title,f,p,target,0);fclose(f);return id;}
 int cp_submit_raw(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
 {
     if((!data && n)|| n>CP_MAX_BYTES){errno=EINVAL;return -1;}char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
-    int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target);cp_tempclose(f,temp);return id;
+    int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,0);cp_tempclose(f,temp);return id;
 }
-const char *cp_state_name(unsigned s){static const char *const names[]={"Queued","Paused","Printing","Offline","Error"};return s<=CP_ERROR?names[s]:"Invalid";}
+int cp_submit_emf(const char *r,unsigned printer,const char *title,const void *data,size_t n,const struct cp_page *p,const char *target)
+{
+    if(!data || !n || n>CP_MAX_BYTES){errno=EINVAL;return -1;}
+    char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
+    int id=-1;if(fwrite(data,1,n,f)==n)id=submit(r,printer,title,f,p,target,1);cp_tempclose(f,temp);return id;
+}
+const char *cp_state_name(unsigned s){static const char *const names[]={NC_("print state","Queued"),NC_("print state","Paused"),NC_("print state","Printing"),NC_("print state","Offline"),NC_("print state","Error")};return s<=CP_ERROR?C_("print state",names[s]):C_("print state","Invalid");}
 int cp_service_step(const char *r){return cp_service_next(r,NULL);}
+/* The canonical worker links emf.c and the toolkit player. Producers and
+ * RAW-only host adapters need no decoder or bitmap/font dependencies. */
+#pragma weak cp_emf_replay
+/* Network print targets go through the network-provider contract
+ * (provider.h). Until a provider is linked, these weak defaults report the
+ * network as unavailable (application ELFs may not carry undefined weak
+ * symbols), the same outcome as the earlier missing-provider check. */
+/* A linked provider defines cp_network_provider=1 together with the calls. */
+__attribute__((weak)) const int cp_network_provider=0;
+__attribute__((weak)) int cp_network_write(const struct cp_network_job *job, uint32_t offset, const void *data, size_t n)
+{ (void)job; (void)offset; (void)data; (void)n; errno=ENETDOWN; return -1; }
+__attribute__((weak)) int cp_network_finish(const struct cp_network_job *job)
+{ (void)job; errno=ENETDOWN; return -1; }
+__attribute__((weak)) int cp_network_cancel(const struct cp_network_job *job)
+{ (void)job; errno=ENETDOWN; return -1; }
+static int remote_job(const char *r,const char *target,const struct cp_job *j,struct cp_network_job *out)
+{
+    *out=(struct cp_network_job){.queue=base(r),.target=target,.id=j->id,.copy=j->completed,.bytes=j->bytes};
+    char p[CP_PATH+64];if(path(p,sizeof(p),r,j->id,"network-key"))return -1;
+    if(!read_saved(p,out->token,sizeof(out->token)))return 0;
+    if(errno!=ENOENT)return -1;
+#if defined(__i386__)
+    if(getentropy(out->token,sizeof(out->token)))return -1;
+#else
+    if(read_record("/dev/urandom",out->token,sizeof(out->token)))return -1;
+#endif
+    return save_record(p,out->token,sizeof(out->token));
+}
+void (*cp_job_outcome)(const struct cp_job *,const char *,unsigned,int);
+static void outcome(const struct cp_config *c,const struct cp_job *j,int ok)
+{
+    if(!cp_job_outcome)return;
+    unsigned printer=j->printer<CP_PRINTERS?j->printer:0;
+    cp_job_outcome(j,c->printers[printer].name,printer,ok);
+}
 int cp_service_next(const char *r,unsigned *offline)
 {
     if(offline)*offline=0;
@@ -269,27 +606,129 @@ int cp_service_next(const char *r,unsigned *offline)
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;if(cp_config_load(r,c)){free(c);return -1;}
     for(int k=0;k<count;k++){
         unsigned id=ids[k];struct cp_job j;char p[CP_PATH+64];if(cp_job_read(r,id,&j))continue;
-        char ctl=0;if(!path(p,sizeof(p),r,id,"ctl") && !read_saved(p,&ctl,1)){
-            if(ctl=='c'){release(r,id);free(c);return 1;}if(ctl=='p')j.state=CP_PAUSED;if(ctl=='r')j.state=CP_QUEUED;unlink(p);
+        char ctl=0;int controlled=!path(p,sizeof(p),r,id,"ctl") && !read_saved(p,&ctl,1);
+        if(!j.target[0] && (j.offset || j.completed) && (!controlled || ctl!='s')){
+            /* An old checkpoint cannot identify a changed remote endpoint,
+             * even for Cancel. Restart is the explicit way to abandon that
+             * unknown delivery and start again from byte zero. */
+            if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
+            if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+            continue;
+        }
+        if(controlled){
+            if(ctl=='c'){
+                const char *port=j.target[0]?j.target:c->printers[j.printer].port;
+                if(cp_port_network(port) && cp_network_provider){
+                    struct cp_network_job remote;
+                    if(remote_job(r,port,&j,&remote) || (cp_network_cancel(&remote) && errno!=ENOENT)){if(offline)(*offline)++;continue;}
+                }
+                release(r,id);free(c);return 1;
+            }if(ctl=='p')j.state=CP_PAUSED;if(ctl=='r')j.state=CP_QUEUED;
+            if(ctl=='s'){
+                const char *port=j.target[0]?j.target:c->printers[j.printer].port;
+                if(j.target[0] && cp_port_network(port)){
+                    struct cp_network_job remote;
+                    if(!cp_network_provider || remote_job(r,port,&j,&remote) ||
+                       (cp_network_cancel(&remote) && errno!=ENOENT)){if(offline)(*offline)++;continue;}
+                }
+                char key[CP_PATH+64];if(!path(key,sizeof(key),r,id,"network-key"))unlink(key);
+                if(!path(key,sizeof(key),r,id,"network-done"))unlink(key);
+                j.offset=j.completed=0;j.state=CP_QUEUED;
+            }
+            unlink(p);
             if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
         }
-        if(j.state==CP_PAUSED || c->printers[j.printer].paused || !c->printers[j.printer].present)continue;
-        const char *target=j.target[0]?j.target:c->printers[j.printer].port;
-        if(path(p,sizeof(p),r,id,"data")){free(c);return -1;}
+        if(j.state==CP_PAUSED || j.state==CP_ERROR || c->printers[j.printer].paused || !c->printers[j.printer].present)continue;
+        int deferred=cp_printer_is_offline(r,j.printer);
+        if(deferred<0){free(c);return -1;}
+        if(deferred){
+            /* fx-netshare-io: j matches the saved record here (a control
+             * request above saved it). A job already recorded offline is
+             * not rewritten and fsynced at every CP_RETRY_MS retry. */
+            if(j.state==CP_OFFLINE)continue;
+            j.state=CP_OFFLINE;
+            if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+            continue;
+        }
+        /* Persist a delivery route before any bytes or remote reservation.
+         * Configuration can change while this worker is writing: retries,
+         * copies and control requests must still address the same endpoint.
+         * This works for every producer and every profile queue, without
+         * requiring permission to lock the machine configuration. */
+        if(!j.target[0]){
+            snprintf(j.target,sizeof(j.target),"%s",c->printers[j.printer].port);
+            if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+        }
+        const char *target=j.target;
+        struct cp_job stored;memcpy(&stored,&j,sizeof(stored));  /* j equals the saved record here */
+        char kind=0;const char *source="data";
+        if(path(p,sizeof(p),r,id,"type")){free(c);return -1;}
+        int typed=read_record(p,&kind,1);
+        if(typed && errno!=ENOENT){free(c);return -1;}
+        if(!typed && kind!='E'){
+            if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
+            if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+            continue;
+        }
+        if(!typed && kind=='E'){
+            char input[CP_PATH+64],output[CP_PATH+64],temp[CP_PATH+64];struct stat st;
+            if(path(input,sizeof(input),r,id,"data") || path(output,sizeof(output),r,id,"render") ||
+               path(temp,sizeof(temp),r,id,"render.tmp")){free(c);return -1;}
+            if(stat(output,&st)){
+                int e=cp_emf_replay ? cp_emf_replay(input,temp,c->printers[j.printer].driver,&j.page) : (errno=ENOTSUP,-1);
+                if(e || rename(temp,output) || stat(output,&st)){
+                    unlink(temp);if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
+                    if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+                    continue;
+                }
+            }
+            if(st.st_size<0 || st.st_size>CP_MAX_BYTES || (uint64_t)st.st_size<j.offset){
+                /* A bad conversion/cache belongs to this job. Retain the
+                 * source and checkpoint, remove unusable output and keep
+                 * scanning so later documents can make progress. */
+                unlink(output);unlink(temp);if(j.state!=CP_ERROR)outcome(c,&j,0);j.state=CP_ERROR;
+                if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+                continue;
+            }
+            j.bytes=(uint32_t)st.st_size;source="render";
+        }
+        if(path(p,sizeof(p),r,id,source)){free(c);return -1;}
         int in=open(p,O_RDONLY),out=-1;int e=0;unsigned char buf[1024];ssize_t n=-1;
         if(in>=0 && lseek(in,j.offset,SEEK_SET)>=0)n=read(in,buf,j.bytes-j.offset<sizeof(buf)?j.bytes-j.offset:sizeof(buf));
-        if(n>=0){int flags=O_WRONLY;
+        int network=cp_port_network(target),restart=0;
+        if(n>=0 && network){
+            struct cp_network_job remote;
+            if(!cp_network_provider){errno=ENETDOWN;e=-1;}
+            else if(remote_job(r,target,&j,&remote))e=-1;
+            else if(n>0){
+                int wrote=cp_network_write(&remote,j.offset,buf,(size_t)n);
+                if(wrote==CP_NETWORK_RESTART)restart=1;
+                else if(wrote>0 && wrote<=n)j.offset+=(uint32_t)wrote;
+                else e=-1;
+            }
+            if(!e && !restart && j.offset==j.bytes){
+                int finished=cp_network_finish(&remote);
+                if(finished==CP_NETWORK_RESTART)restart=1;else if(finished)e=-1;
+            }
+            /* The server discarded the unfinished remote copy (session or
+             * worker lost): send this copy again from its first byte. */
+            if(restart)j.offset=0;
+        }
+        if(n>=0 && !network){int flags=O_WRONLY;
             if(!strncmp(target,"/dev/",5))flags|=O_NONBLOCK;
             else flags|=O_CREAT|((j.offset==0 && j.completed==0)?O_TRUNC:0);
             out=open(target,flags,0600);
             if(out>=0 && strncmp(target,"/dev/",5) && lseek(out,(off_t)j.completed*j.bytes+j.offset,SEEK_SET)<0){close(out);out=-1;}
         }
-        if(out<0 || n<0 || (n==0 && j.offset<j.bytes))e=-1;
-        if(!e && n>0){ssize_t wrote=write(out,buf,(size_t)n);if(wrote>0)j.offset+=(uint32_t)wrote;else e=-1;}
+        if((!network && out<0) || n<0 || (n==0 && j.offset<j.bytes && !restart))e=-1;
+        if(!network && !e && n>0){ssize_t wrote=write(out,buf,(size_t)n);if(wrote>0)j.offset+=(uint32_t)wrote;else e=-1;}
         if(in>=0)close(in);if(out>=0){if(strncmp(target,"/dev/",5) && fsync(out))e=-1;if(close(out))e=-1;}
-        if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){release(r,id);free(c);return 1;}}
+        if(!e && j.offset==j.bytes){j.completed++;j.offset=0;if(j.completed>=j.page.copies){outcome(c,&j,1);release(r,id);free(c);return 1;}}
         j.state=e?CP_OFFLINE:CP_PRINTING;if(e && offline)(*offline)++;
-        if(path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j))){free(c);return -1;}
+        /* fx-netshare-io: a retry that delivered nothing to a port already
+         * recorded offline changes no field: no rewrite, no fsync. */
+        int unchanged=e && !memcmp(&j,&stored,sizeof(j));
+        if(!unchanged && (path(p,sizeof(p),r,id,"job") || save_record(p,&j,sizeof(j)))){free(c);return -1;}
         /* An offline printer must not starve other printers in this pass. */
         if(!e){free(c);return 1;}
     }
@@ -303,13 +742,23 @@ FILE *cp_tempfile(const char *r,char *out,size_t cap)
         int n=snprintf(out,cap,"%s/r%03u",base(r),i);
         if(n<0 || (size_t)n+6>=cap){errno=ENAMETOOLONG;return NULL;}
         if(mkdir(out,0700)){if(errno==EEXIST)continue;return NULL;}
+        char owner_path[CP_PATH+96];struct cp_owner owner;owner_record(&owner);
+        snprintf(owner_path,sizeof(owner_path),"%s/owner",out);
+        int fd=open(owner_path,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(fd<0){rmdir(out);return NULL;}
+        int e=write_all(fd,&owner,sizeof(owner));if(!e && fsync(fd))e=-1;if(close(fd))e=-1;
+        if(e){unlink(owner_path);rmdir(out);return NULL;}
         strcat(out,"/data");FILE *f=fopen(out,"w+b");
-        if(!f){out[strlen(out)-5]=0;rmdir(out);}return f;
+        if(!f){out[strlen(out)-5]=0;unlink(owner_path);rmdir(out);}return f;
     }
     errno=ENOSPC;return NULL;
 }
 void cp_tempclose(FILE *f,const char *p)
 {
-    char dir[CP_PATH+96];fclose(f);unlink(p);snprintf(dir,sizeof(dir),"%s",p);
-    char *slash=strrchr(dir,'/');if(slash){*slash=0;rmdir(dir);}
+    fclose(f);cp_temp_remove(p);
+}
+void cp_temp_remove(const char *p)
+{
+    char dir[CP_PATH+96];unlink(p);snprintf(dir,sizeof(dir),"%s",p);
+    char *slash=strrchr(dir,'/');if(slash){*slash=0;char owner[CP_PATH+96];snprintf(owner,sizeof(owner),"%s/owner",dir);unlink(owner);rmdir(dir);}
 }

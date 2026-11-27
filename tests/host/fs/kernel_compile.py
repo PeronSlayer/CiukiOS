@@ -34,6 +34,11 @@ sources += [root/'src/kernel/core/bootlog.c', root/'src/kernel/core/blackbox.c',
 # with the real target flags, including the unchanged 4096-byte frame guard.
 sources += [root/'src/kernel/drivers/ata.c', root/'src/kernel/drivers/ata_dma.c', root/'src/kernel/drivers/ata_probe.c',
             root/'src/kernel/proc/fdtable.c', root/'src/kernel/proc/syscalls_file.c', root/'src/kernel/proc/syscalls_proc.c']
+# fx-chaincache Amendment 1: compile the Win32 read-evidence owner too.
+sources += [root/'src/kernel/proc/win32/files.c']
+# fx-threadprio: the shared priority table, call 104 and the Win32 users of the table.
+sources += [root/'src/kernel/proc'/name for name in ('priority.c', 'thread.c')]
+sources += [root/'src/kernel/proc/win32'/name for name in ('system.c', 'process.c', 'service.c')]
 sources += [root/'src/kernel/probes/f2_probes_files.c']
 sources += [root/'src/kernel/probes/f2_probes_desktop.c', root/'src/kernel/probes/selector.c']
 sources += sorted((root/'src/kernel/usb').glob('*.c'))
@@ -53,11 +58,45 @@ sources += [root/'src/kernel/vm'/name for name in
 # and affected runtime probes must also compile with the freestanding ABI.
 sources += [root/'src/kernel/vm'/name for name in ('dosvm_client.c', 'dosvm_programs.c')]
 sources += [root/'src/kernel/lib/sha256.c']
+# fx-layout-exec: the executor's callers outside fs/ (boot order, update job routing).
+sources += [root/'src/kernel/core/init.c', root/'src/kernel/proc/syscalls_sysvc.c']
 sources += [root/'src/kernel/probes'/name for name in
             ('f3_probes_dos_conformance.c', 'f3_probes_video.c', 'f3_probes_workloads.c', 'f3_probes_titles.c')]
+# fx-ota: update_sign.c takes the BearSSL headers, as the kernel build adds them for that file.
+import runpy
+bear_includes=runpy.run_path(str(root/'src/kernel/lib/bearssl/build.py'))['includes']()
 for source in sources:
-    subprocess.run(['clang',*flags,'-I'+str(root/'src/kernel/include'),'-fstack-usage','-c',str(source),
+    subprocess.run(['clang',*flags,'-I'+str(root/'src/kernel/include'),
+                    *(bear_includes if source.name=='update_sign.c' else []),'-fstack-usage','-c',str(source),
                     '-o',str(out/(source.stem+'.o'))],check=True)
+# fx-diskresize: the vendored GNU parted FAT resizer, as the kernel build
+# compiles it (recipe flags/includes) and combines it (only frp_* exported).
+resize_recipe=runpy.run_path(str(root/'src/kernel/fs/fatresize/build.py'))
+resize_objs=[]
+for source in resize_recipe['sources']():
+    obj=out/('fatresize_'+source.stem+'.o')
+    subprocess.run(['clang',*flags,*resize_recipe['flags'](),*resize_recipe['includes'](),'-fstack-usage','-c',str(source),
+                    '-o',str(obj)],check=True)
+    resize_objs.append(obj)
+combined=resize_recipe['combine'](lambda cmd: subprocess.run(cmd,check=True),resize_objs,out/'fatresize_parted.o')
+exported={line.split()[-1] for line in subprocess.check_output(['nm','-g','--defined-only',str(combined)],text=True).splitlines()}
+assert exported and all(n.startswith('frp_') or n=='ciuki_fat32_reserved_sectors' for n in exported), exported
+for obj in resize_objs: obj.unlink()
+sources += resize_recipe['sources']()
+# fx-usbstick round 4: exfatprogs mkfs.exfat over its port, as the kernel
+# build compiles and combines it (only the exfat_mkfs_* bridge exported).
+mkfs_recipe=runpy.run_path(str(root/'src/kernel/fs/exfat/mkfs/build.py'))
+mkfs_objs=[]
+for source in mkfs_recipe['sources']():
+    obj=out/('exfatmkfs_'+source.parent.name+'_'+source.stem+'.o')
+    subprocess.run(['clang',*flags,*mkfs_recipe['flags'](source),*mkfs_recipe['includes'](source),'-fstack-usage','-c',str(source),
+                    '-o',str(obj)],check=True)
+    mkfs_objs.append(obj)
+combined=mkfs_recipe['combine'](lambda cmd: subprocess.run(cmd,check=True),mkfs_objs,out/'exfat_mkfs.o')
+exported={line.split()[-1] for line in subprocess.check_output(['nm','-g','--defined-only',str(combined)],text=True).splitlines()}
+assert exported=={'exfat_mkfs_run','exfat_mkfs_leaked_blocks'}, exported
+for obj in mkfs_objs: obj.unlink()
+sources += mkfs_recipe['sources']()
 print(f'PASS kernel compile: {len(sources)} translation units; exact scripts/build_kernel.py CFLAGS')
 # A kernel link is outside this directive; flag newly required runtime helpers.
 undefined=set()

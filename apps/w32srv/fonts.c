@@ -27,6 +27,7 @@ struct wf_service {
     char system_dir[WF_DIR], install_dir[WF_DIR];
     struct wf_face faces[WF_FACES];
     uint32_t clock;
+    int external;
     struct w32r_font_stats stats;
 };
 
@@ -45,6 +46,18 @@ static int store_member(const struct wf_service *s, const char *path, uint32_t *
     *installed = 0;
     if (prefix(path, s->system_dir)) base = path + strlen(s->system_dir) + 1;
     else if (prefix(path, s->install_dir)) base = path + strlen(s->install_dir) + 1, *installed = 1;
+    if (!base && s->external && path[0]=='/' && strlen(path)<260) {
+        /* w32srv is a session user, not SYSTEM: opening an external font
+         * retains that user's file policy. Reject ambiguous path components. */
+        const char *p=path+1;
+        while(*p) {
+            const char *end=strchr(p,'/');size_t n=end ? (size_t)(end-p) : strlen(p);
+            if(!n || (n==1 && *p=='.') || (n==2 && !memcmp(p,"..",2)))return 0;
+            if(!end)break;
+            p=end+1;
+        }
+        base=strrchr(path,'/');base=base ? base+1 : NULL;*installed=1;
+    }
     if (!base) return 0;
     size_t n = strlen(base);
     if (n < 5 || n > WF_NAME || base[0] == '.') return 0;
@@ -201,6 +214,7 @@ struct wf_service *wf_create(const struct wf_config *c)
         return NULL;
     struct wf_service *s = calloc(1, sizeof(*s));
     if (!s) return NULL;
+    s->external=c->external;
     snprintf(s->system_dir, sizeof(s->system_dir), "%s", c->system_dir);
     snprintf(s->install_dir, sizeof(s->install_dir), "%s", c->install_dir);
     s->stats.version = 1;

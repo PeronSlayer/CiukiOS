@@ -6,10 +6,12 @@
 /* Keep the personality ABI before libc, which supplies the host mmap macros. */
 // clang-format off
 #include <w32/kernel32.h>
+#include <w32/mpr.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 // clang-format on
 #define CHECK(c)                                                               \
@@ -21,6 +23,34 @@
   } while (0)
 static DWORD last_error, calls, signals, io_flags, io_bytes, io_low, io_high;
 static DWORD injected_error, opened, closes, copied, stat_path, seek_method;
+static int mapped_drive;
+static int is5_large_volume;
+static int cd_joliet;
+static DWORD network_open_error,network_auth_error,network_prompts,network_opens;
+static int network_keep_error,capture_enabled,network_drive_offline;
+static char network_path[778];
+static DWORD W32API network_add(HWND owner,const NETRESOURCEA *r,const char *p,const char *u,DWORD f)
+{
+  CHECK(!owner&&!p&&!u&&f==CONNECT_INTERACTIVE);
+  CHECK(!strcmp(r->lpRemoteName,"\\\\server\\share")||!strcmp(r->lpRemoteName,"\\\\server\\laser"));
+  CHECK(r->dwType==(!strcmp(r->lpRemoteName,"\\\\server\\laser")?RESOURCETYPE_PRINT:RESOURCETYPE_DISK));
+  network_prompts++;if(!network_auth_error&&!network_keep_error)network_open_error=0;return network_auth_error;
+}
+static DWORD W32API network_restore(HWND owner,const char *drive)
+{ CHECK(!owner&&!strcmp(drive,"Z:"));network_prompts++;if(!network_auth_error&&!network_keep_error){network_open_error=0;network_drive_offline=0;}return network_auth_error; }
+static DWORD W32API network_connection(const char *drive,char *remote,DWORD *n)
+{ if(!mapped_drive||strcmp(drive,"Z:"))return 2250;CHECK(*n>32);strcpy(remote,"\\\\server\\share");*n=15;return network_drive_offline?1201:0; }
+static BOOL W32API network_capture(const char *local,char *remote,DWORD cap)
+{ CHECK(!strcasecmp(local,"LPT1:")||!strcasecmp(local,"LPT1"));CHECK(cap>=32);if(!capture_enabled)return 0;strcpy(remote,"\\\\server\\laser");return 1; }
+HANDLE W32API LoadLibraryA(const char *name)
+{ return !strcmp(name,"mpr.dll")?(HANDLE)12:!strcmp(name,"gdi32.dll")?(HANDLE)16:0; }
+HANDLE W32API GetModuleHandleA(const char *name){(void)name;return 0;}
+void *W32API GetProcAddress(HANDLE module,const char *name)
+{
+  if(module==(HANDLE)12)return !strcmp(name,"WNetAddConnection3A")?(void *)network_add:!strcmp(name,"WNetRestoreConnectionA")?(void *)network_restore:!strcmp(name,"WNetGetConnectionA")?(void *)network_connection:0;
+  if(module==(HANDLE)16&&!strcmp(name,"CiukiPrinterPortCaptureA"))return (void *)network_capture;
+  return 0;
+}
 /* f5-20A: deterministic FAT-to-FILETIME stand-in (time.c is not linked). */
 BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
   out->low = date;
@@ -30,13 +60,14 @@ BOOL W32API DosDateTimeToFileTime(uint16_t date, uint16_t time, FILETIME *out) {
 /* G1: the current time-zone bias stand-in (UTC; time.c is not linked). */
 int64_t k32_current_bias(void) { return 0; }
 extern BOOL W32API GetFileAttributesExA(const char *, DWORD, void *);
+extern HANDLE W32API CreateFileW(const WCHAR *,DWORD,DWORD,SECURITY_ATTRIBUTES *,DWORD,DWORD,HANDLE);
 extern BOOL W32API GetFileInformationByHandle(HANDLE, BY_HANDLE_FILE_INFORMATION *);
 extern BOOL W32API GetFileSizeEx(HANDLE, int64_t *);
 extern BOOL W32API SetFilePointerEx(HANDLE, int64_t, int64_t *, DWORD);
 extern BOOL W32API DeviceIoControl(HANDLE, DWORD, void *, DWORD, void *, DWORD, DWORD *,
                                    OVERLAPPED *);
 extern DWORD W32API GetFinalPathNameByHandleW(HANDLE, WCHAR *, DWORD, DWORD);
-static unsigned spawn_calls, spawn_failure;
+static unsigned spawn_calls, spawn_failure, explicit_application;
 static const char *expected_command;
 static const char *expected_environment="A=B\0\0";
 static DWORD expected_environment_bytes=5;
@@ -104,10 +135,24 @@ extern BOOL W32API CopyFileA(const char *, const char *, BOOL);
 int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   (void)bytes;
   struct ciuki_w32_header *header = record;
+  if (header->operation == W32_PROCESS && explicit_application) {
+    /* fx-instacc round 5 (D9): lpApplicationName is sent once, exactly,
+     * marked explicit (the kernel neither searches nor adds ".exe"); the
+     * command line is the caller's, never split or quoted. */
+    struct ciuki_w32_spawn_args *a = record;
+    CHECK(a->handle_flags == (3u | W32_SPAWN_EXPLICIT_IMAGE));
+    CHECK(!strcmp((char *)(uintptr_t)a->image, "tool.exe") && !strcmp((char *)(uintptr_t)a->command, "tool.exe /a b"));
+    spawn_calls++;
+    a->error = 2;   /* not in the current directory */
+    return 0;
+  }
   if (header->operation == W32_PROCESS) {
     struct ciuki_w32_spawn_args *a = record;
+    /* fx-inst-engines: the image found after a split at a space reaches the
+     * child quoted, the rest unchanged (Wine 10.0 get_file_name). */
     CHECK(!a->error &&
-          !strcmp((char *)(uintptr_t)a->command, expected_command));
+          !strcmp((char *)(uintptr_t)a->command,
+                  spawn_calls ? "\"C:\\Program Files\\Tool.exe\" /a  /b" : expected_command));
     CHECK(a->inherit == 1 && a->handle_flags == 3);
     CHECK(!(a->flags&0x400)&&a->environment_bytes==expected_environment_bytes);
     CHECK(!memcmp((void *)(uintptr_t)a->environment,expected_environment,expected_environment_bytes));
@@ -144,6 +189,8 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     io_flags=a->flags;io_bytes=a->bytes;io_low=a->low;io_high=a->high;
     CHECK(a->share==1);a->error=injected_error;break;
   case W32_F_OPEN:
+    network_opens++;snprintf(network_path,sizeof(network_path),"%s",(char *)(uintptr_t)a->path);
+    if(network_open_error){a->error=network_open_error;break;}
     a->result = opened++ ? 8 : 4;
     break;
   case W32_F_STAT:
@@ -198,16 +245,48 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
     /* fx-emptydrive: the kernel's answers for C: (fixed), E: (empty CD-ROM:
      * ERROR_NOT_READY with the record copied) and F: (no drive). */
     char letter = a->path ? *(const char *)(uintptr_t)a->path : 'C';
-    struct ciuki_w32_disk_info info = {.drives = 0x1du, .sector_bytes = 512};
+    struct ciuki_w32_disk_info info = {.drives = 0x1du | (mapped_drive ? (1u<<25) : 0), .sector_bytes = 512};
     CHECK(a->bytes == sizeof(info));
+    if (a->flags==W32_DISK_DIRECTORY && a->path && strstr((const char *)(uintptr_t)a->path,"MISSING")) {
+      a->error=3; break;
+    }
     if (letter == 'F') { a->error = 15; break; }
-    if (letter == 'E') { info.type = 5; a->error = 21; }
-    else {
+    if(letter=='Z' && mapped_drive) { info.type=4;a->error=50; }
+    else if (letter == 'E') { info.type = 5; a->error = 21; }
+    else if (letter == 'D') {
+      /* fx-scrun: a mounted ISO 9660 disc, as files.c W32_F_DISK reports it
+       * (CDFS, the device's 2048-byte sectors, no free space). */
+      info.type = 5; info.cluster_bytes = 2048; info.sector_bytes = 2048; info.max_component = 255;
+      info.serial = 0x5678; info.total_low = 2048u * 320662u;
+      info.filesystem_flags = 0x80000u | (cd_joliet ? 4u : 0u);
+      memcpy(info.label, "STARCRAFT", 10); memcpy(info.filesystem, "CDFS", 5);
+    } else {
       info.type = 3; info.cluster_bytes = 4096; info.max_component = 255; info.serial = 0x1234;
+      info.filesystem_flags = 6u;
       info.total_low = 4096u * 100; info.free_low = 4096u * 40;
+      if (is5_large_volume) {
+        info.total_high=2; info.total_low=0; /* 8 GiB */
+        info.free_high=1; info.free_low=0;   /* 4 GiB */
+      }
       memcpy(info.label, "CIUKIOS", 8); memcpy(info.filesystem, "FAT32", 6);
     }
     memcpy((void *)(uintptr_t)a->buffer, &info, sizeof(info));
+    break;
+  }
+  case W32_F_FSCTL:
+    /* fx-ntfswrite round 4: an NTFS file on handle 4, state LZNT1. */
+    io_flags = a->flags; io_low = a->low;
+    CHECK(!a->path && !a->buffer);
+    if (a->handle != 4) a->error = 6;
+    else if (a->flags == W32_FSCTL_GET_COMPRESSION) a->result = W32_COMPRESSION_FORMAT_LZNT1;
+    else if (a->flags != W32_FSCTL_SET_COMPRESSION) a->error = 1;
+    else if (a->low > W32_COMPRESSION_FORMAT_LZNT1) a->error = 87;
+    break;
+  case W32_F_COMPRESSED_SIZE: {
+    const char *p = (const char *)(uintptr_t)a->path;
+    if (strstr(p, "missing")) a->error = 2;
+    else if (strstr(p, "huge")) { a->low = ~0u; a->high = 1; }
+    else { a->low = 12288; a->high = 0; }
     break;
   }
   default:
@@ -215,11 +294,62 @@ int32_t w32_ciuki_call(void *record, uint32_t bytes) {
   }
   return 0;
 }
+/* fx-ntfswrite round 4: DeviceIoControl FSCTL_GET/SET_COMPRESSION buffers and
+ * results (MS-FSA 2.1.5.10.9/30: a USHORT state, a buffer under two bytes
+ * ERROR_INVALID_PARAMETER) and GetCompressedFileSizeA's high part. */
+extern DWORD W32API GetCompressedFileSizeA(const char *, DWORD *);
+static void compression_facade(void) {
+  uint16_t state = 9, in = W32_COMPRESSION_FORMAT_DEFAULT;
+  DWORD done = 7, high = 5;
+  CHECK(DeviceIoControl((HANDLE)4, 0x9003c, 0, 0, &state, sizeof(state), &done, 0) &&
+        state == W32_COMPRESSION_FORMAT_LZNT1 && done == 2 && io_flags == W32_FSCTL_GET_COMPRESSION);
+  done = 7;
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9003c, 0, 0, &state, 1, &done, 0) && GetLastError() == 87 && !done);
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9003c, 0, 0, 0, 2, &done, 0) && GetLastError() == 998);
+  CHECK(DeviceIoControl((HANDLE)4, 0x9c040, &in, sizeof(in), 0, 0, &done, 0) && !done && io_low == 1 &&
+        io_flags == W32_FSCTL_SET_COMPRESSION);
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9c040, &in, 1, 0, 0, &done, 0) && GetLastError() == 87);
+  in = 3;
+  CHECK(!DeviceIoControl((HANDLE)4, 0x9c040, &in, sizeof(in), 0, 0, &done, 0) && GetLastError() == 87);
+  in = 0;
+  CHECK(!DeviceIoControl((HANDLE)99, 0x9c040, &in, sizeof(in), 0, 0, &done, 0) && GetLastError() == 6);
+  CHECK(GetCompressedFileSizeA("C:\\packed.bin", &high) == 12288 && !high);
+  SetLastError(1234);
+  CHECK(GetCompressedFileSizeA("C:\\huge.bin", &high) == ~0u && high == 1 && GetLastError() == 0);
+  CHECK(GetCompressedFileSizeA("C:\\missing.bin", 0) == ~0u && GetLastError() == 2);
+}
 extern DWORD W32API GetLogicalDrives(void);
 extern DWORD W32API GetDriveTypeA(const char *);
 extern DWORD W32API GetLogicalDriveStringsA(DWORD, char *);
 extern BOOL W32API GetDiskFreeSpaceA(const char *, DWORD *, DWORD *, DWORD *, DWORD *);
 extern BOOL W32API GetDiskFreeSpaceExA(const char *, uint64_t *, uint64_t *, uint64_t *);
+/* fx-scrun: Storm's CD check (the StarCraft disc's INSTALL.EXE 0x419e52, the
+ * same code SFileOpenArchive runs for StarCraft's CD archive) over KERNEL32's
+ * answers for a mounted CD: GetDriveType, the GetVolumeInformation flags and
+ * file system name, GetDiskFreeSpace's bytes per sector and free clusters
+ * fold to 0x1f00. FILE_UNICODE_ON_DISK (4) on a CD gave 0x1f04: the game
+ * said its disc was missing. FAT keeps its flags. */
+static void storm_cd_check(void) {
+  char fs[260] = {0}, label[32];
+  DWORD flags = 0, serial = 0, component = 0;
+  CHECK(GetDriveTypeA("D:\\") == 5);
+  CHECK(GetVolumeInformationA("D:\\", 0, 0, 0, 0, &flags, fs, sizeof(fs)) && !strcmp(fs, "CDFS"));
+  CHECK(flags == 0x80000u);                                   /* FILE_READ_ONLY_VOLUME, as Wine 10.0 */
+  CHECK(GetVolumeInformationA("D:\\", label, sizeof(label), &serial, &component, 0, 0, 0) &&
+        !strcmp(label, "STARCRAFT") && serial == 0x5678);
+  DWORD spc = 0, bps = 0, free_clusters = 7, total_clusters = 0;
+  CHECK(GetDiskFreeSpaceA("D:\\", &spc, &bps, &free_clusters, &total_clusters) && bps == 2048 && !free_clusters);
+  DWORD first; memcpy(&first, fs, 4);
+  DWORD v = (flags & 4) ^ free_clusters ^ bps ^ first ^ GetDriveTypeA("D:\\");
+  CHECK(((v ^ (v >> 16)) & 0xffff) == 0x1f00);
+  v ^= 4;                                                     /* the former flags 0x80006 */
+  CHECK(((v ^ (v >> 16)) & 0xffff) == 0x1f04);
+  CHECK(GetVolumeInformationA("C:\\", 0, 0, 0, 0, &flags, 0, 0) && flags == 6u);
+  cd_joliet = 1;
+  CHECK(GetVolumeInformationA("D:\\", 0, 0, 0, 0, &flags, 0, 0) && flags == 0x80004u);
+  cd_joliet = 0;
+  puts("PASS fx-scrun Storm CD check: CDFS flags 0x80000, 2048 bytes per sector, 0 free -> 0x1f00");
+}
 /* fx-emptydrive: Windows 98 facade over an empty CD-ROM drive E:. */
 static void empty_drive_facade(void) {
   SetLastError(1234);
@@ -239,8 +369,20 @@ static void empty_drive_facade(void) {
   SetLastError(0);
   CHECK(!GetDiskFreeSpaceExA("E:\\", &available, &total, &free_bytes) && GetLastError() == 21);
   CHECK(GetDiskFreeSpaceA("C:\\", &spc, &bps, &free_clusters, &total_clusters) && spc == 8 && total_clusters == 100);
+  CHECK(!GetDiskFreeSpaceA("C:",&spc,&bps,&free_clusters,&total_clusters) && GetLastError()==3);
+  CHECK(GetDriveTypeA("C:\\MISSING")==1);
+  available=total=free_bytes=0x1234;
+  CHECK(!GetDiskFreeSpaceExA("C:\\MISSING",&available,&total,&free_bytes) && GetLastError()==3);
+  CHECK(available==0x1234 && total==0x1234 && free_bytes==0x1234);
+  is5_large_volume=1;
+  CHECK(GetDiskFreeSpaceA("C:\\",&spc,&bps,&free_clusters,&total_clusters));
+  CHECK(spc==64 && bps==512 && total_clusters==65535 && free_clusters==65535);
+  CHECK(GetDiskFreeSpaceExA("C:\\",&available,&total,&free_bytes));
+  CHECK(available==0x100000000ull && total==0x200000000ull && free_bytes==available);
+  is5_large_volume=0;
   SetLastError(0);
   CHECK(!GetVolumeInformationA("F:\\", label, sizeof(label), 0, 0, 0, 0, 0) && GetLastError() == 15);
+  storm_cd_check();
 }
 static void upper_files(void) {
   WIN32_FILE_ATTRIBUTE_DATA fa;
@@ -292,6 +434,39 @@ static void upper_files(void) {
   CHECK(!GetFinalPathNameByHandleW((HANDLE)4, path, 8, 3) && GetLastError() == 87);
   CHECK(!GetFinalPathNameByHandleW((HANDLE)4, path, 8, 0x10) && GetLastError() == 87);
   CHECK(GetFinalPathNameByHandleW((HANDLE)4, path, 8, 8 | 4) == 0 && GetLastError() == 50);
+}
+static void network_files(void)
+{
+  network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\server\\share\\file",0x80000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(network_prompts==1&&network_opens==2&&!strcmp(network_path,"\\\\server\\share\\file"));
+  network_open_error=5;network_auth_error=1223;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\server\\share\\file",0x80000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(GetLastError()==1223&&network_prompts==1&&network_opens==1);
+  network_open_error=5;network_auth_error=0;network_keep_error=1;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\server\\share\\acl",0x80000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(GetLastError()==5&&network_prompts==1&&network_opens==2); /* bounded: no open replay loop */
+  network_keep_error=0;network_open_error=64;network_prompts=network_opens=0;
+  mapped_drive=1;network_drive_offline=1;
+  CHECK(CreateFileA("Z:\\file",0x80000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(network_prompts==1&&network_opens==1); /* restore before the first OPEN */
+  network_open_error=64;network_prompts=network_opens=0;
+  CHECK(CreateFileA("Z:\\file",0x40000000u,3,0,2,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(GetLastError()==64&&!network_prompts&&network_opens==1); /* uncertain CREATE_ALWAYS is never replayed */
+  mapped_drive=0;
+  network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("C:\\private",0x80000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(!network_prompts&&network_opens==1);
+  capture_enabled=1;network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("LPT1:",0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1);
+  CHECK(network_prompts==1&&network_opens==2&&!strcmp(network_path,"\\\\server\\laser"));
+  WCHAR local[]={'L','P','T','1',0};network_open_error=0;
+  CHECK(CreateFileW(local,0x40000000u,3,0,3,0,0)!=(HANDLE)(intptr_t)-1&&!strcmp(network_path,"\\\\server\\laser"));
+  capture_enabled=0;network_open_error=5;network_prompts=network_opens=0;
+  CHECK(CreateFileA("\\\\.\\LPT1",0x40000000u,3,0,3,0,0)==(HANDLE)(intptr_t)-1);
+  CHECK(!network_prompts&&network_opens==1); /* a local device is never a UNC server */
+  capture_enabled=0;network_open_error=0;
+  puts("PASS CreateFile A/W network authentication, cancel, local/ACL refusal, bounded retry and captured LPT queue");
 }
 static void *run(void *unused) {
   (void)unused;
@@ -356,6 +531,14 @@ static void *run(void *unused) {
   wide_env[2]=0x2603;spawn_calls=0;process.pid=0xfeed;
   CHECK(!CreateProcessA(0,command,&security,&security,1,0x400,wide_env,0,&startup,&process));
   CHECK(GetLastError()==1113&&!spawn_calls&&process.pid==0xfeed);
+  /* fx-instacc round 5 (D9): an explicit lpApplicationName is opened as named, once. */
+  { char tool_command[]="tool.exe /a b";spawn_calls=0;explicit_application=1;expected_environment="A=B\0\0";expected_environment_bytes=5;
+    CHECK(!CreateProcessA("tool.exe",tool_command,&security,&security,1,0,env,0,&startup,&process));
+    CHECK(spawn_calls==1&&GetLastError()==2);explicit_application=0;spawn_calls=0; }
+  /* fx-installers: an unset cb and an NT lpDesktop are ignored, as Windows 98 does. */
+  char desktop[]="WinSta0\\Default";struct startup_a loose={.size=0,.desktop=desktop};spawn_calls=0;expected_environment="A=B\0\0";
+  CHECK(CreateProcessA(0,command,&security,&security,1,0,env,0,&loose,&process)&&spawn_calls==2);
+  spawn_calls=0;
   injected_error=0;
   CHECK(LockFile((HANDLE)4,0x1234,2,8,1)&&io_low==0x1234&&io_high==2&&io_bytes==8&&io_flags==3);
   OVERLAPPED lock={.internal=0xfeed,.offset=0x1234,.offset_high=2};
@@ -366,6 +549,12 @@ static void *run(void *unused) {
   CHECK(UnlockFileEx((HANDLE)4,0,8,1,&lock)&&!lock.internal);
   upper_files();
   empty_drive_facade();
+  compression_facade();
+  mapped_drive=1;SetLastError(1234);
+  CHECK((GetLogicalDrives()&(1u<<25))&&GetDriveTypeA("Z:\\")==4&&GetLastError()==1234);
+  DWORD a,b,c,d;CHECK(!GetDiskFreeSpaceA("Z:\\",&a,&b,&c,&d)&&GetLastError()==50);
+  mapped_drive=0;
+  network_files();
   return 0;
 }
 int main(void) {
@@ -383,5 +572,6 @@ int main(void) {
        "process ambiguity");
   puts("PASS file wrappers f5-20A attributes handle information size pointer device final path");
   puts("PASS file wrappers fx-emptydrive GetLogicalDrives GetDriveType DRIVE_CDROM ERROR_NOT_READY volume space");
+  puts("PASS file wrappers fx-ntfswrite round 4 DeviceIoControl compression GetCompressedFileSize");
   return 0;
 }

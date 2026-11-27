@@ -9,10 +9,17 @@ static void dnd_click(int x, int y, unsigned modifiers, int button)
     desk_shell_button(&d,button,1); desk_shell_button(&d,button,0); d.sh.modifiers=0;
 }
 static void dnd_at(const char *name, int *x, int *y)
-{ int k=named(name); assert(k>=0); *x=d.sh.icons[k].box.x+48; *y=d.sh.icons[k].box.y+30; }
+{ int k=named(name); if(k<0){fprintf(stderr,"missing desktop object: %s\n",name);for(int i=0;i<d.sh.icon_count;i++)fprintf(stderr,"  icon: %s\n",d.sh.icons[i].label);} assert(k>=0); *x=d.sh.icons[k].box.x+48; *y=d.sh.icons[k].box.y+30; }
 static int dnd_marked(const char *name) { int k=named(name); assert(k>=0); return desk_shell_icon_marked(&d,k); }
 static int dnd_count(void) { int n=0; for (int k=0;k<d.sh.icon_count;k++) n+=desk_shell_icon_marked(&d,k); return n; }
 static void dnd_move(int x, int y) { d.mouse_x=x; d.mouse_y=y; desk_shell_motion(&d); }
+/* fx-deskicons: the grid cell nearest to an icon cell's corner (a tie goes to the upper-left cell). */
+static void dnd_cell(int x, int y, int *gx, int *gy)
+{
+    int cw=d.sh.icons[0].box.w,ch=d.sh.icons[0].box.h,top=DESK_TOPBAR+10;
+    int c=x>8 ? (x-8+(cw-1)/2)/cw : 0, r=y>top ? (y-top+(ch-1)/2)/ch : 0;
+    *gx=8+c*cw; *gy=top+r*ch;
+}
 static void dnd_layout(void)
 {
     static const char *names[]={"dnd-a.txt","dnd-b.txt","dnd-c.txt","DndFolder"};
@@ -74,6 +81,36 @@ static void fx19_desktop_cases(void)
     desk_shell_key(&d,0x1d,1); key(DU_KEY_DOWN); assert(d.sh.icon_selected==named("dnd-c.txt") && !dnd_marked("dnd-c.txt"));
     key(DU_KEY_SPACE); desk_shell_key(&d,0x1d,0); assert(dnd_marked("dnd-c.txt") && dnd_count()==3);
     puts("PASS fx-19 desktop keyboard selection: Ctrl+A, arrows, Shift+arrows, Ctrl+arrows, Ctrl+Space");
+    key(DU_KEY_SPACE); assert(!dnd_marked("dnd-c.txt") && dnd_count()==2);
+    key(DU_KEY_SPACE); assert(dnd_marked("dnd-c.txt") && dnd_count()==3);
+    int anchor=d.sh.anchor;
+    d.sh.modifiers=DU_CTRL; key(DU_KEY_END);
+    assert(d.sh.icon_selected==d.sh.icon_count-1 && d.sh.anchor==anchor && dnd_count()==3);
+    d.sh.modifiers=DU_CTRL|DU_SHIFT; key(DU_KEY_HOME);
+    assert(d.sh.icon_selected==0 && d.sh.anchor==anchor && dnd_marked("dnd-c.txt"));
+    d.sh.modifiers=0;
+    dnd_click(bx,by,0,1); d.sh.anchor=-1;
+    dnd_click(cx,cy,DU_SHIFT,1);
+    assert(d.sh.anchor==named("dnd-b.txt") && dnd_marked("dnd-b.txt") && dnd_marked("dnd-c.txt"));
+    dnd_click(bx,by,0,1); dnd_click(cx,cy,DU_CTRL|DU_SHIFT,1);
+    assert(d.sh.anchor==named("dnd-b.txt") && dnd_marked("dnd-c.txt"));
+    puts("PASS fx-select desktop: Space toggles, Ctrl+Home/End focus, Ctrl+Shift ranges preserve the anchor");
+
+    /* An off-screen desktop column becomes reachable during a stationary
+     * marquee at the edge; scrolling back keeps the logical origin. */
+    int k=named("dnd-c.txt"), old_x=d.sh.icons[k].box.x;
+    d.sh.icons[k].box.x=(int)d.width+40;
+    dnd_click(700,500,0,1);
+    d.mouse_x=700; d.mouse_y=450; desk_shell_button(&d,1,1); assert(d.sh.band);
+    dnd_move((int)d.width-1,250);
+    for (int t=0;t<8;t++) { d.now_ns+=60000000ull; desk_shell_tick(&d); }
+    assert(d.sh.icon_scroll>0 && dnd_marked("dnd-c.txt"));
+    int origin=d.sh.band_x0+d.sh.icon_scroll;
+    dnd_move(0,250);
+    for (int t=0;t<8;t++) { d.now_ns+=60000000ull; desk_shell_tick(&d); }
+    assert(!d.sh.icon_scroll && d.sh.band_x0==origin);
+    desk_shell_button(&d,1,0); d.sh.icons[k].box.x=old_x; d.sh.background_valid=0;
+    puts("PASS fx-select desktop marquee: timed edge scrolling and stable logical origin");
 
     /* Delete acts on the whole selection: one Recycle Bin job, one confirmation. */
     dnd_click(ax,ay,0,1); dnd_click(bx,by,DU_CTRL,1); key(DU_KEY_DELETE); desk_folder_service(&d);
@@ -108,6 +145,18 @@ static void fx19_desktop_cases(void)
     assert(fake_lookup(DESK_FOLDER "/dnd-c.txt")<0 && in_bin("dnd-c.txt")==1);
     puts("PASS fx-19 desktop drag: SM_CXDRAG, multi-item move into a folder icon, Ctrl copy cursor, Alt/link cursor, Recycle Bin target, data object");
 
+    /* A stable, accepted desktop folder opens once after the hover delay. */
+    dnd_files(); dnd_at("dnd-a.txt",&ax,&ay); dnd_at("DndFolder",&fx,&fy);
+    dnd_click(ax,ay,0,1); d.now_ns+=1000000000ull;
+    d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(fx,fy);
+    launched[0]=0; d.now_ns+=900000000ull; desk_shell_tick(&d); assert(!launched[0]);
+    d.now_ns+=200000000ull; desk_shell_tick(&d);
+    assert(!strcmp(launched,DESK_FOLDER "/DndFolder") && d.sh.dnd.folder_opened);
+    launched[0]=0; d.now_ns+=2000000000ull; desk_shell_tick(&d); assert(!launched[0]);
+    dnd_move(700,320); dnd_move(fx,fy); assert(!d.sh.dnd.folder_opened);
+    key(DU_KEY_ESC); desk_shell_button(&d,1,0); d.now_ns+=2000000000ull; desk_shell_tick(&d); assert(!launched[0]);
+    puts("PASS fx-dnd2 DD-4 desktop folder hover: delayed, once per hover, rearmed on reentry, Esc cancels the pending open");
+
     /* Free space repositions the dragged icons by the pointer offset; Esc cancels. */
     dnd_files(); dnd_at("dnd-a.txt",&ax,&ay); dnd_at("dnd-b.txt",&bx,&by);
     dnd_click(ax,ay,0,1); dnd_click(bx,by,DU_CTRL,1);
@@ -116,8 +165,11 @@ static void fx19_desktop_cases(void)
     key(DU_KEY_ESC); assert(!d.sh.dnd.active); desk_shell_button(&d,1,0);
     assert(d.sh.icons[named("dnd-a.txt")].box.x==300);
     d.now_ns+=1000000000ull; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(ax+40,ay+260); desk_shell_button(&d,1,0);
-    int x,y; assert(cfg_icon_position_at(&d.sh.cfg,"dnd-a.txt",d.width,d.height,&x,&y) && x==340 && y==460);
-    assert(cfg_icon_position_at(&d.sh.cfg,"dnd-b.txt",d.width,d.height,&x,&y) && x==440 && y==460);
+    /* fx-deskicons: each lands on the free cell nearest to its release point (300+40,200+260 and 400+40,200+260). */
+    int x,y,gx,gy; dnd_cell(340,460,&gx,&gy);
+    assert(cfg_icon_position_at(&d.sh.cfg,"dnd-a.txt",d.width,d.height,&x,&y) && x==gx && y==gy);
+    dnd_cell(440,460,&gx,&gy); if (gx==x) gx+=d.sh.icons[0].box.w;   /* the tie cell is dnd-a's: the next nearest */
+    assert(cfg_icon_position_at(&d.sh.cfg,"dnd-b.txt",d.width,d.height,&x,&y) && x==gx && y==gy);
     /* Ctrl over free space copies beside the originals (Copy of). */
     dnd_layout(); dnd_at("dnd-a.txt",&ax,&ay); dnd_click(ax,ay,0,1);
     d.now_ns+=1000000000ull; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(ax+300,ay+250);
@@ -145,6 +197,26 @@ static void fx19_desktop_cases(void)
     dnd_click(bx,by,0,CIUKI_BUTTON_RIGHT); assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_ICON); key(DU_KEY_ESC);
     puts("PASS fx-19 desktop right-drag: menu with bold default, Copy Here, Shortcut enabled, Esc cancel, release-time icon menu");
 
+    /* The right-drag menu also dispatches the mouse-selected shortcut and
+     * explicit Cancel commands. The Recycle Bin exposes only Move Here. */
+    for (unsigned choice=0;choice<2;choice++) {
+        dnd_layout(); dnd_at("dnd-b.txt",&bx,&by); dnd_at("DndFolder",&fx,&fy);
+        d.now_ns+=1000000000ull; d.mouse_x=bx; d.mouse_y=by;
+        desk_shell_button(&d,2,1); dnd_move(fx,fy); desk_shell_button(&d,2,0);
+        struct sh_menu *menu=&d.sh.menus[0]; assert(d.sh.dnd.menu);
+        int row_y=menu->box.y+3+(choice ? 3*menu->row_h+SH_SEPARATOR : 2*menu->row_h)+menu->row_h/2;
+        dnd_click(menu->box.x+40,row_y,0,1); assert(!d.sh.dnd.active && !d.sh.levels); settle();
+        assert(fake_lookup(DESK_FOLDER "/dnd-b.txt")>=0);
+        assert(fake_lookup(DESK_FOLDER "/DndFolder/Shortcut to dnd-b.txt.lnk")>=0);
+    }
+    dnd_at("dnd-b.txt",&bx,&by); trash=d.sh.icons[2].box;
+    d.now_ns+=1000000000ull; d.mouse_x=bx; d.mouse_y=by; d.sh.modifiers=DU_CTRL;
+    desk_shell_button(&d,2,1); dnd_move(trash.x+48,trash.y+30); desk_shell_button(&d,2,0);
+    assert(d.sh.dnd.menu && d.sh.dnd.effect==FM_EFFECT_MOVE && d.sh.dnd.allowed==FM_EFFECT_MOVE);
+    assert((d.sh.menus[0].items[0].flags&SH_ITEM_DEFAULT) && (d.sh.menus[0].items[1].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[2].flags&SH_ITEM_DISABLED));
+    key(DU_KEY_ESC); d.sh.modifiers=0; assert(!d.sh.dnd.active && !d.sh.levels);
+    puts("PASS fx-dnd2 DD-3 desktop right-drag: mouse Create Shortcut/Cancel, source retained, Recycle Bin Move-only menu, Ctrl+Esc cancels");
+
     /* Desktop to a Files window: DRAG_OVER with client coordinates, the target's DRAG_STATUS sets the cursor, DRAG_DROP carries the effect. */
     fake_channel(30); int files=desk_add_client(&d,30); assert(files>=0);
     struct desk_client *c=&d.clients[files]; c->hello=1; c->window=1; c->version=2; c->minor=1; c->pid=77;
@@ -165,6 +237,24 @@ static void fx19_desktop_cases(void)
     dnd_move(content.x+50,content.y+60); dnd_move(700,300); assert(last_message(files,DESK_DRAG_OVER,&p) && p.flags==1);
     key(DU_KEY_ESC);
     puts("PASS fx-19 desktop to Files: DRAG_OVER client coordinates, DRAG_STATUS effect and cursor, 100 ms repeat, DRAG_DROP effect, leave");
+
+    /* Right-drag feedback forwards the modifiers to Files. Its negotiated
+     * default and allowed choices remain authoritative: the destination can
+     * be on E: even though the source and desktop are on C:. */
+    for (unsigned target_case=0; target_case<2; target_case++) {
+        unsigned expected=target_case ? FM_EFFECT_MOVE : FM_EFFECT_COPY;
+        dnd_click(ax,ay,0,1); d.now_ns+=1000000000ull;
+        d.sh.modifiers=DU_CTRL; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,2,1);
+        dnd_move(content.x+50,content.y+60);
+        assert(last_message(files,DESK_DRAG_OVER,&p) && p.index==FM_KEY_CTRL);
+        desk_shell_drag_status(&d,files,d.sh.dnd.serial,expected,target_case ? FM_EFFECT_MOVE : FM_EFFECTS);
+        desk_shell_button(&d,2,0);
+        assert(d.sh.dnd.menu && d.sh.dnd.effect==expected);
+        assert(d.sh.menus[0].items[target_case ? 0 : 1].flags&SH_ITEM_DEFAULT);
+        if (target_case) assert((d.sh.menus[0].items[1].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[2].flags&SH_ITEM_DISABLED));
+        key(DU_KEY_ESC); d.sh.modifiers=0; assert(!d.sh.dnd.active && !d.sh.levels); desk_flush(&d,files);
+    }
+    puts("PASS fx-dnd2 DD-3 Files right-drag: Ctrl forwarded, target-negotiated cross-drive Copy default and Recycle Bin Move default, forbidden choices disabled");
 
     /* Files window as the source: DRAG_BEGIN only with the press routed to it; the shell owns the pointer; drop on the desktop. */
     fake_file("/Documents/FromFiles.txt",12,5);
@@ -187,7 +277,8 @@ static void fx19_desktop_cases(void)
     }
     assert(ended && routed && !d.sh.dnd.active); settle();
     assert(fake_lookup(DESK_FOLDER "/FromFiles.txt")>=0 && fake_lookup("/Documents/FromFiles.txt")<0);
-    assert(cfg_icon_position_at(&d.sh.cfg,"FromFiles.txt",d.width,d.height,&x,&y) && x==700-48 && y==320-24);
+    dnd_cell(700-48,320-24,&gx,&gy);   /* fx-deskicons: the free cell nearest to the drop point */
+    assert(cfg_icon_position_at(&d.sh.cfg,"FromFiles.txt",d.width,d.height,&x,&y) && x==gx && y==gy);
     puts("PASS fx-19 Files source: DRAG_BEGIN authority, shell-owned pointer (no client motion), desktop drop at the pointer, DRAG_END effect and routed release");
 
     /* WM_DROPFILES applications: ACCEPT_FILES, the copy cursor, DROP_FILES and activation. */
@@ -225,4 +316,42 @@ static void fx19_desktop_cases(void)
     desk_put32(msg.data+16,1); assert(desk_parse(&msg,0,NULL,&p) && !desk_parse(&msg,1,NULL,&p));
     desk_drop_client(&d,note); desk_drop_client(&d,files);
     puts("PASS fx-19 protocol: DRAG_BEGIN/STATUS/DROP/ACCEPT_FILES shapes, direction and ranges");
+}
+static void fx_bc_program_drop_case(void)
+{
+    close_message();
+    d.sh.cfg.icon_auto_arrange=0;d.sh.icon_scroll=0;
+    /* Win98's program-default exception must reach the real shell cursor and
+     * transfer, not only the model helper. Do not move the source program. */
+    fake_file(DESK_FOLDER "/drop-program.EXE",8,1);
+    assert(cfg_icon_move_at(&d.sh.cfg,"drop-program.EXE",d.width,d.height,800,200));dnd_files();
+    int px,py,fx,fy;dnd_at("drop-program.EXE",&px,&py);dnd_at("DndFolder",&fx,&fy);
+    dnd_click(px,py,0,1);d.now_ns+=1000000000ull;d.mouse_x=px;d.mouse_y=py;
+    desk_shell_button(&d,1,1);dnd_move(fx,fy);desk_cursor_update(&d);
+    assert(d.sh.dnd.kind==SH_DROP_ICON && d.sh.dnd.effect==FM_EFFECT_LINK && d.cursor_shape==DESK_CURSOR_DRAG_LINK);
+    desk_shell_button(&d,1,0);settle();
+    assert(fake_lookup(DESK_FOLDER "/drop-program.EXE")>=0 && fake_lookup(DESK_FOLDER "/DndFolder/Shortcut to drop-program.EXE.lnk")>=0);
+    puts("PASS fx-bc executable drop: default shortcut cursor, real link creation and original program preserved");
+}
+
+static struct desk_launch_record printer_drop_record;
+static int printer_drop_launch(struct desktop *desktop,const struct desk_launch_record *record)
+{ (void)desktop;printer_drop_record=*record;return 100; }
+static void fx_bc_printer_drop_case(void)
+{
+    close_message();dnd_files();
+    fake_file("/Programs/printers",84,0);fake_nodes[fake_lookup("/Programs/printers")].meta.exec=1;
+    struct desk_launch_record link={.label="Office Laser",.target="/Programs/printers",.arguments="\"--printer=1:Office Laser\"",.show=1};
+    uint8_t bytes[DESK_LINK_BYTES];unsigned n=desk_link_encode(&link,bytes,sizeof(bytes));assert(n);
+    assert(!fm_write_new(&fake_vfs,DESK_FOLDER "/Office Laser.lnk",bytes,n));
+    assert(cfg_icon_move_at(&d.sh.cfg,"Office Laser.lnk",d.width,d.height,800,380));command(DF_REFRESH,-1);desk_folder_changed(&d);settle();
+    int ax,ay,px,py;dnd_at("dnd-a.txt",&ax,&ay);dnd_at("Office Laser.lnk",&px,&py);
+    dnd_click(ax,ay,0,1);d.now_ns+=1000000000ull;d.mouse_x=ax;d.mouse_y=ay;
+    desk_shell_button(&d,1,1);dnd_move(px,py);desk_cursor_update(&d);
+    assert(d.sh.dnd.kind==SH_DROP_PROGRAM && d.sh.dnd.effect==FM_EFFECT_COPY && d.sh.dnd.drop_index==named("Office Laser.lnk"));
+    int (*saved)(struct desktop *,const struct desk_launch_record *)=d.v3_launch;d.v3_launch=printer_drop_launch;
+    desk_shell_button(&d,1,0);d.v3_launch=saved;settle();
+    assert(!strcmp(printer_drop_record.target,"/Programs/printers") && strstr(printer_drop_record.arguments,"--printer=1:Office Laser") && strstr(printer_drop_record.arguments,"dnd-a.txt"));
+    assert(fake_lookup(DESK_FOLDER "/dnd-a.txt")>=0 && fake_lookup(DESK_FOLDER "/Office Laser.lnk")>=0);
+    puts("PASS fx-bc desktop printer shortcut: copy-only target feedback, selected queue plus document reaches native broker, source retained");
 }

@@ -58,8 +58,13 @@ static void W32API complete(uintptr_t arg) {
   k32_free((void *)arg, sizeof(c));
   c.routine(c.error, c.bytes, c.overlapped);
 }
+/* fx-gap61 w32r4: overlapped COM ports complete through comm.c. */
+extern int k32_comm_io_ex(HANDLE, void *, DWORD, OVERLAPPED *, completion_fn, int, BOOL *) __attribute__((weak));
 static BOOL transfer(HANDLE h, void *buffer, DWORD n, OVERLAPPED *ov,
                      completion_fn routine, BOOL write) {
+  BOOL comm;
+  if (k32_comm_io_ex && k32_comm_io_ex(h, buffer, n, ov, routine, write, &comm))
+    return comm;
   if (!ov || !routine) {
     SetLastError(87);
     return 0;

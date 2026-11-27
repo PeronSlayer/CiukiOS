@@ -110,6 +110,19 @@ typedef struct {
 #define MIM_MENUDATA 8u
 #define MIM_STYLE 0x10u
 #define MIM_APPLYTOSUBMENUS 0x80000000u
+/* fx-mdi: MDICREATESTRUCTW (the MDICREATESTRUCTA layout) and the Unicode
+ * MDI entry points (mdi.c). */
+typedef struct {
+  const WCHAR *szClass, *szTitle;
+  HANDLE hOwner;
+  int x, y, cx, cy;
+  DWORD style;
+  LPARAM lParam;
+} MDICREATESTRUCTW;
+LRESULT W32API DefFrameProcW(HWND, HWND, UINT, WPARAM, LPARAM);
+LRESULT W32API DefMDIChildProcW(HWND, UINT, WPARAM, LPARAM);
+HWND W32API CreateMDIWindowW(const WCHAR *, const WCHAR *, DWORD, int, int, int,
+                             int, HWND, HINSTANCE, LPARAM);
 /* Unicode entry points used inside USER. */
 LRESULT W32API DefWindowProcW(HWND, UINT, WPARAM, LPARAM);
 LRESULT W32API CallWindowProcW(WNDPROC, HWND, UINT, WPARAM, LPARAM);

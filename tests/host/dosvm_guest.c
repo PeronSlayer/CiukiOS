@@ -6,7 +6,9 @@
  * guest instructions. Not QEMU or hardware evidence: a pre-QEMU check of
  * the payloads against the real kernel host paths.
  * Usage: dosvm_guest DOSBOOT.IMG [COMMAND NAME | fault:COMMAND NAME | gate:COMMAND NAME |
- *        keys:\VMVIDEO.COM VMVIDEO]...
+ *        keys:\VMVIDEO.COM VMVIDEO | shell:COMMAND - | shell:COMMAND launch]...
+ * (shell:COMMAND launch: arms the DOS Box launch first and reports H61 LAUNCH,
+ * the state behind "dosbox: program returned", after the prompt returns.)
  * (gate: the VM's DPMI flag cleared; the client must report FAIL 01 01.
  * keys: f3-02 window typing: set-1 make/break codes into the focused VM's
  * 8042 (dosvm_input_event), IRQ1 and the guest INT 9 to the shell blocked in
@@ -67,9 +69,19 @@ static uint64_t presenter_sample_max;
  * dosvm_perf_task_clock read is cpu_path_clock (irq_save/RDTSC); here both
  * are a clock_gettime system call that costs far more than either. */
 static uint64_t host_clock_calls;
+/* fx-war2intro GUEST_SIM_CLOCK=1: the monitor's TSC is simulated time (ns):
+ * whole simulated milliseconds plus the executed part of the current
+ * instruction slice. The PIT oscillator follows wall time
+ * (dosvm_pit_sync), the SB16 and the presenter follow simulated ticks, so
+ * with the host thread clock the replay's IRQ 0 rate depended on this
+ * host's speed (175-310 edges per simulated second at 200 Hz). Charged
+ * monitor and off-CPU time advance simulated time too (t23_settle). */
+static bool sim_clock;
+static uint64_t sim_clock_ns(void);
 static uint64_t read_tsc_serialized(void)
 {
     if (!guest_perf) return 0;
+    if (sim_clock) return sim_clock_ns();
     host_clock_calls++;
     struct timespec t;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) abort();
@@ -82,6 +94,7 @@ static uint64_t host_plain_calls;
 static uint64_t read_tsc_unserialized(void)
 {
     if (!guest_perf) return 0;
+    if (sim_clock) return sim_clock_ns();
     host_plain_calls++;
     struct timespec t;
     if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t)) abort();
@@ -147,6 +160,9 @@ static void uart_delay(unsigned bytes)
 }
 
 void arch_ldt_load(const void *base, unsigned entries) { (void)base; (void)entries; }
+bool g_cpu_vme; /* libx86emu is the no-VME CPU; never advertise native VME */
+void arch_vme_install(const uint8_t *map, bool enabled) { (void)map; CHECK(!enabled); }
+void arch_pvi_install(bool enabled) { CHECK(!enabled); }
 /* Debug registers of the runner's CPU: DR0-DR3/DR7 as loaded by the VM,
  * data breakpoints checked by the CPU wrapper on every guest access. */
 static uint32_t debug_addr[4], debug_dr7, debug_dr6;
@@ -196,14 +212,28 @@ uint32_t pmm_alloc_contig(uint32_t pages)
     return 0;
 }
 uint32_t pmm_alloc_zone(int zone) { (void)zone; return pmm_alloc(); }
+uint32_t pmm_alloc_normal_run(uint32_t pages) { return pmm_alloc_contig(pages); }
 void pmm_free(uint32_t p) { allocated[p / PAGE_SIZE] = false; used_pages--; }
 uint32_t pmm_free_count(void) { return HOST_PAGES - 4096 - used_pages; }
 uint32_t vmm_kernel_pd(void) { return kpd_phys; }
 void panic(const char *fmt, ...) { fprintf(stderr, "panic: %s\n", fmt); abort(); }
 /* f1-86: the periodic VM exit profile logs through klog_periodic; ignored here like klog. */
 void klog_periodic(const char *fmt, ...) { (void)fmt; }
+void klog_wire(const char *fmt, ...) { (void)fmt; } /* fx-accdos: wire-only periodic rows */
 void klog(const char *fmt, ...)
 {
+    if (!strncmp(fmt, "[dpmi] fail ", 12) || !strncmp(fmt, "[dpmi] exception ", 17) ||
+        !strncmp(fmt, "[dpmi] exit_in_irq ", 19) || !strncmp(fmt, "[dpmi] exit vm=", 15) || !strncmp(fmt, "[dpmi] resident ", 16)) { /* fx-dosvm-beta1 */
+        va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
+        return;
+    }
+    if (!strncmp(fmt, "[dosvm] protected", 17)) { /* fx-bc-dos3: Protected records always print */
+        va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n');
+        return;
+    }
+    if (getenv("GUEST_FILE_FAILURE_TRACE") && (!strncmp(fmt,"[dosvm] dos-fail ",17) || !strncmp(fmt,"[dosvm] ifs-fail ",17))) {
+        va_list ap; va_start(ap,fmt); vprintf(fmt,ap); va_end(ap); putchar('\n');
+    }
     if (!uart_baud) return;
     char line[256];
     va_list ap; va_start(ap, fmt); vsnprintf(line, sizeof(line), fmt, ap); va_end(ap);
@@ -427,6 +457,7 @@ void dosvm_network_process_exit(struct dosvm *v, uint16_t psp) { (void)v; (void)
 void fs_service(void) { }
 #endif
 /* Explicit guest fixtures have no native persistent title store. */
+#include "dos/save_store_absent.inc"
 int dos_save_store_open(struct dos_save_file *f,struct dos_save *s,const struct dos_save_identity *id,
                         const char *root,char path[DOS_SAVE_PATH],unsigned *archived)
 {
@@ -523,13 +554,33 @@ static int guest_int10_traced(struct dosvm *v, struct v86_frame *f)
     }
     return e;
 }
+/* fx-redsd: GUEST_INT10_TRACE=1 also records the VBE 4F0Ah window entry.
+ * Since fx-dosvesa2 (950b20e82) the entry far-calls the host stub
+ * DPMI_PM_VBE_WINDOW instead of INT 10h AX=4F05h, so its bank switches no
+ * longer pass guest_int10_traced: one "V0A window" line each, the entry's
+ * input BX/DX and its AX result. Observation only. */
+static int guest_vbe_pm_window_traced(struct dosvm *v, struct v86_frame *f)
+{
+    static int on = -1;
+    static unsigned long count;
+    if (on < 0) on = getenv("GUEST_INT10_TRACE") != 0;
+    unsigned bx = (uint16_t)f->tf.ebx, dx = (uint16_t)f->tf.edx;
+    int e = dosvm_vbe_pm_window(v, f);
+    if (on)
+        printf("V0A window n=%lu bx=%04x dx=%04x -> e=%d ax=%04x vbe=%x ms=%llu\n", ++count, bx, dx, e,
+               (uint16_t)f->tf.eax, v->vbe_mode, (unsigned long long)g_ticks);
+    return e;
+}
+#define dosvm_vbe_pm_window guest_vbe_pm_window_traced
 #include "../../src/kernel/vm/dosvm_dma.c"
 #include "../../src/kernel/vm/dosvm_opl.c"
 #include "../../src/kernel/vm/dosvm_sb16.c"
 #include "../../src/kernel/vm/dpmi_desc.c"
 #include "../../src/kernel/vm/dpmi_switch.c"
 #include "../../src/kernel/vm/dpmi_dispatch.c"
+#include "../../src/kernel/vm/dpmi_dos.c"
 #include "../../src/kernel/vm/dpmi.c"
+#undef dosvm_vbe_pm_window
 #ifdef CIUKI_DOSVM_FILE_CPU
 #include "../../src/kernel/vm/dos_file_vm.c"
 #endif
@@ -562,8 +613,55 @@ static struct dosvm *gv;
  * typing resumes. f3-17's COMMAND prompt yields via INT 28h before INT 16h;
  * treating only F000:0160 as idle would spin through its whole test budget.
  * This is a host transport shortcut, never a change to guest instructions. */
+/* fx-pmwvesa: what /Programs/dosbox reads with CIUKI_DOSVM_STATUS on every
+ * turn of its loop while the VM sleeps (dosvm_client.c status_flags):
+ * PROGRAM_RETURNED and SHELL_READY together end an armed command, and a
+ * "close on exit" window closes. One record per EXEC return whose shell was
+ * then seen ready, with the wait the VM slept in. This hook runs once per
+ * simulated millisecond of every monitor wait. */
+static unsigned gate_records;
+static uint64_t gate_returned_tick;
+/* fx-batchpause: the same facts at the wait the runner is about to answer
+ * (batch: below), sampled while the VM still sleeps in it. */
+static struct { bool returned, ready, idle; } wait_seen;
+/* fx-instexit: SHELL_READY as the DOS Box's STATUS reads it during the last
+ * monitor wait (the typist's gate before each line of a waited command). */
+static bool session_ready_seen;
+/* The typist's gate (apps/dosbox/dosbox.c autorun_step): after a line's Enter
+ * the DOS Box waits for SHELL_READY, then (before a waited or shortcut
+ * program's command) reads the guest's current directory and cancels the
+ * launch when it is not the requested one. The first SHELL_READY seen after a
+ * typed line, with the directory DOS had then and the wait the VM slept in. */
+static struct { bool armed, seen; uint64_t tick; int error; char directory[68]; uint16_t cs, ip; uint8_t op[2]; } typist;
+static void gate_observe(void)
+{
+    if (gv) session_ready_seen = dosvm_shell_ready(gv);
+    if (gv && typist.armed && !typist.seen && session_ready_seen) {
+        uint32_t page = 0, at = gv->frame.tf.eip;
+        typist.seen = true; typist.tick = g_ticks;
+        typist.error = dosvm_file_session(gv, typist.directory, sizeof(typist.directory), &page);
+        typist.cs = (uint16_t)gv->frame.tf.cs; typist.ip = (uint16_t)at;
+        typist.op[0] = typist.op[1] = 0;
+        if (at >= 2) (void)dosvm_read(gv, (gv->frame.tf.cs << 4) + at - 2, typist.op, sizeof(typist.op));
+    }
+    /* fx-batchpause: an armed command, not only an armed EXEC: a batch file
+     * that runs no program ends without one (dosvm_shell_state). */
+    if (!gv || !gv->launch_armed || !dosvm_program_returned(gv) || !dosvm_shell_ready(gv)) return;
+    if (gate_records && gate_returned_tick == gv->launch_returned_tick) return;
+    gate_returned_tick = gv->launch_returned_tick;
+    uint8_t op[2] = {0};
+    uint32_t ip = gv->frame.tf.eip;
+    if (ip >= 2) (void)dosvm_read(gv, (gv->frame.tf.cs << 4) + ip - 2, op, sizeof(op));
+    printf("H61 GATE n=%u tick=%llu returned_tick=%llu at=%04x:%04x op=%02x%02x idle28=%u idle16=%u idle2f=%u idlehlt=%u\n",
+           ++gate_records, (unsigned long long)g_ticks, (unsigned long long)gv->launch_returned_tick,
+           (unsigned)(gv->frame.tf.cs & 0xFFFF), (unsigned)(ip & 0xFFFF), op[0], op[1],
+           gv->idle.count[DOSVM_IDLE_28], gv->idle.count[DOSVM_IDLE_16], gv->idle.count[DOSVM_IDLE_2F],
+           gv->idle.count[DOSVM_IDLE_HLT]);
+    fflush(stdout);
+}
 static void input_hook(void)
 {
+    gate_observe();
     if (!gv || gv->frame_pm || gv->key_count || dosvm_kbd_irq_ready(gv)) return;
     uint8_t op[2] = {0};
     uint32_t ip = gv->frame.tf.eip;
@@ -575,6 +673,8 @@ static void input_hook(void)
     if (cooperative && !strncmp(gv->verdict_name,"D48",3) && !gv->info.verdict_done) return;
 #endif
     if (cooperative || (gv->frame.tf.cs == 0xF000 && ip == 0x16 * 16 + 2)) {
+        wait_seen.returned = dosvm_program_returned(gv); wait_seen.ready = dosvm_shell_ready(gv);
+        wait_seen.idle = dosvm_shell_idle(gv);
         gv->info.state = DOSVM_RUNNABLE;
         gv->idle.sleeping = false; gv->idle.last_tick = g_ticks;
         waiting_input = true;
@@ -723,11 +823,18 @@ static double t23x_head_code_ns(unsigned cause)
  * v86_emulate. An aperture fault is the round-1 Wolfenstein price (233 us
  * x 0.35, fx-doswin3 round 1). Prices in ns. */
 static bool t23_fixed;
+/* fx-war2intro GUEST_T23_PRICE_SCALE (default 1): a what-if multiplier on
+ * every fixed price, to separate a CPU-bound guest from a waiting one. */
+static double t23_price_scale = 1.0;
 static double t23_xchg_ns;      /* GUEST_T23_XCHG_NS: per locked PTE exchange of a remap */
 static double t23_fixed_price(unsigned cause, bool lean)
 {
     if (t23_fullscreen) switch (cause) {
-    case DOSVM_COST_VGA_IO: case DOSVM_COST_VGA_PF: return 0;
+    /* fx-war2intro: with GUEST_SIM_CLOCK a physical VGA port cycle still
+     * takes bus time (about 1 us on the T23's AGP/ISA path), or a retrace
+     * poll would spin the simulated clock without advancing it. */
+    case DOSVM_COST_VGA_IO: return sim_clock ? 1000 + t23_stamp_ns : 0;
+    case DOSVM_COST_VGA_PF: return 0;
     case DOSVM_COST_IO: return 15600;          /* Wolf 11.2, DOOM 20.1 (OPL) */
     case DOSVM_COST_PIT_PIC: return 15000;     /* Wolf 12.0, DOOM 17.8 */
     case DOSVM_COST_PM_FLAGS: return 17800;
@@ -774,7 +881,7 @@ static void t23_charge_calls(uint64_t serialized, uint64_t path, uint64_t plain)
     if (t23x_fast_exit) { t23x_fast_ns[cause] += (uint64_t)code; t23x_fast_exits[cause]++; }
     else if (t23x_lean_exit) { t23x_lean_ns[cause] += (uint64_t)code; t23x_lean_exits[cause]++; }
     if (t23_fixed) {
-        double ns = t23_fixed_price(cause, t23x_lean_exit) - t23_stamp_ns;
+        double ns = (t23_fixed_price(cause, t23x_lean_exit) - t23_stamp_ns) * t23_price_scale;
         if (t23x_fast_exit) ns -= t23_fast_ns;
         if (ns < 0) ns = 0;
         if (!t23_fullscreen && cause == DOSVM_COST_VGA_PF) ns *= t23_pf_scale;
@@ -792,7 +899,15 @@ static void t23_charge_calls(uint64_t serialized, uint64_t path, uint64_t plain)
          * two path reads for a VGA register write. */
         double head_clocks = T23_SERIALIZED_NS + (cause == DOSVM_COST_VGA_IO ? 2 * T23_PATH_NS : 0);
         double base = average ? average : 21600.0;
-        ns = t23_doomfs2 ? 6600.0 : (base - head_clocks) * code / t23x_head_code_ns(cause) + clocks;
+        /* fx-wc2-pmflags: the HEAD code time is calibrated for the port
+         * causes only. Scaling any other cause's ordinary average by the
+         * I/O exit's 348.7 ns charged a trap-entry PM CLI/STI 64 us (56.6
+         * us x 397/349) against the trials' 4.5-6.0 us (vm_perf_cost
+         * pm_flags, 712f000a and de346273): such a lean exit costs the
+         * fixed model's trial price instead. */
+        bool calibrated = cause == DOSVM_COST_IO || cause == DOSVM_COST_PIT_PIC || cause == DOSVM_COST_VGA_IO;
+        ns = t23_doomfs2 ? 6600.0 : calibrated ? (base - head_clocks) * code / t23x_head_code_ns(cause) + clocks :
+            t23_fixed_price(cause, true) - t23_stamp_ns;
         t23x_lean_charged[cause] += (uint64_t)ns;
     } else ns = average ? average - t23_stamp_ns : trap * t23_ratio(cause);
     if (!t23_fx27 && !t23_doomfs2) return;
@@ -879,6 +994,7 @@ static void ring_dump(void)
 }
 static bool frame_pm(void);
 #include "dosvm_guest_exec.inc"
+#include "dosvm_dpmi_trace.inc"
 static void trace_trap(const struct gcpu_event *ev)
 {
     if (trace < 0) trace = getenv("GUEST_TRACE") != 0;
@@ -893,10 +1009,11 @@ static void trace_trap(const struct gcpu_event *ev)
         printf("    trace PM trap vec=%u err=%x at %04x:%08x op=%02x %02x ss:esp=%04x:%08x depth=%u\n", ev->vector, ev->err,
                cpu.tf.cs & 0xFFFF, cpu.tf.eip, op[0], op[1], cpu.tf.user_ss & 0xFFFF, cpu.tf.user_esp, gv->dpmi.depth);
     if (ev->vector == 13 && op[0] == 0xCD && (op[1] == 0x21 || op[1] == 0x31 || op[1] == 0x2F || op[1] == 0x20))
-        printf("    trace nest=%u slot=%u %s %04x:%04x INT %02x ax=%04x bx=%04x cx=%04x dx=%04x ss:sp=%04x:%04x ds=%04x es=%04x depth=%u clients=%u\n", nest, slot,
-               pm ? "PM " : "V86", cpu.tf.cs & 0xFFFF, cpu.tf.eip & 0xFFFF, op[1], cpu.tf.eax & 0xFFFF, cpu.tf.ebx & 0xFFFF,
-               cpu.tf.ecx & 0xFFFF, cpu.tf.edx & 0xFFFF, cpu.tf.user_ss & 0xFFFF, cpu.tf.user_esp & 0xFFFF,
-               (pm ? cpu.tf.ds : cpu.ds) & 0xFFFF, (pm ? cpu.tf.es : cpu.es) & 0xFFFF, gv->dpmi.depth, gv->dpmi.clients);
+        printf("    trace nest=%u slot=%u %s %04x:%08x INT %02x ax=%04x bx=%04x cx=%04x dx=%04x ss:sp=%04x:%08x ds=%04x es=%04x si=%08x di=%08x bp=%08x flags=%08x depth=%u clients=%u\n", nest, slot,
+               pm ? "PM " : "V86", cpu.tf.cs & 0xFFFF, cpu.tf.eip, op[1], cpu.tf.eax & 0xFFFF, cpu.tf.ebx & 0xFFFF,
+               cpu.tf.ecx & 0xFFFF, cpu.tf.edx & 0xFFFF, cpu.tf.user_ss & 0xFFFF, cpu.tf.user_esp,
+               (pm ? cpu.tf.ds : cpu.ds) & 0xFFFF, (pm ? cpu.tf.es : cpu.es) & 0xFFFF,
+               cpu.tf.esi,cpu.tf.edi,cpu.tf.ebp,cpu.tf.eflags,gv->dpmi.depth,gv->dpmi.clients);
 }
 /* f3-61 GUEST_INT21_TRACE=1: every INT 21h the guest's DOS kernel serves,
  * as one entry/return line. V86 INT 21h is matched to the kernel's IRET
@@ -906,7 +1023,7 @@ static void trace_trap(const struct gcpu_event *ev)
  * only: the guest and the production monitor see the same traps. */
 static int i21_on = -1;
 static unsigned long i21_count;
-struct i21_entry { uint16_t cs, ip, ss, sp, ax, bx, cx, dx, si, ds; char path[48]; };
+struct i21_entry { uint16_t cs, ip, ss, sp, ax, bx, cx, dx, si, di, bp, ds, es, flags, vector; char path[128]; };
 static struct i21_entry i21_stack[48];
 static unsigned i21_depth;
 static void i21_string(uint32_t linear, char *out, size_t n)
@@ -923,16 +1040,22 @@ static void i21_path(struct i21_entry *e)
 {
     unsigned ah = e->ax >> 8, al = e->ax & 255;
     e->path[0] = 0;
+    if (e->vector != 0x21) return;
+    bool si = ah == 0x60 || ah == 0x6C || (ah == 0x71 && (al == 0x60 || al == 0x6C || al == 0xA9));
     bool dx = ah == 0x39 || ah == 0x3A || ah == 0x3B || ah == 0x3C || ah == 0x3D || ah == 0x41 || ah == 0x43 ||
-              ah == 0x4B || ah == 0x4E || ah == 0x56 || ah == 0x5A || ah == 0x5B || (ah == 0x71 && al != 0xA1);
-    if (dx) i21_string(((uint32_t)e->ds << 4) + e->dx, e->path, sizeof(e->path));
-    else if (ah == 0x6C) i21_string(((uint32_t)e->ds << 4) + e->si, e->path, sizeof(e->path));
+              ah == 0x4B || ah == 0x4E || ah == 0x56 || ah == 0x5A || ah == 0x5B ||
+              (ah == 0x71 && (al == 0x39 || al == 0x3A || al == 0x3B || al == 0x41 || al == 0x43 || al == 0x4E || al == 0x56 || al == 0xA0));
+    unsigned off = si ? e->si : e->dx;
+    if (si || dx) i21_string(((uint32_t)e->ds << 4) + off, e->path,
+                            sizeof(e->path) < 65536u-off ? sizeof(e->path) : 65536u-off);
 }
 static void i21_line(const char *src, const struct i21_entry *e, uint32_t ax, uint32_t bx, uint32_t cx, uint32_t dx, uint32_t flags)
 {
-    printf("I21 n=%lu src=%s ax=%04x bx=%04x cx=%04x dx=%04x%s%s%s -> ax=%04x bx=%04x cx=%04x dx=%04x cf=%u ms=%llu\n",
-           ++i21_count, src, e->ax, e->bx, e->cx, e->dx, e->path[0] ? " path=\"" : "", e->path, e->path[0] ? "\"" : "",
-           ax & 0xFFFF, bx & 0xFFFF, cx & 0xFFFF, dx & 0xFFFF, flags & 1, (unsigned long long)g_ticks);
+    printf("I%02X n=%lu src=%s ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x bp=%04x ds=%04x es=%04x flags=%04x%s%s%s -> ax=%04x bx=%04x cx=%04x dx=%04x si=%04x di=%04x bp=%04x ds=%04x es=%04x cf=%u ms=%llu\n",
+           e->vector, ++i21_count, src, e->ax, e->bx, e->cx, e->dx, e->si, e->di, e->bp, e->ds, e->es, e->flags,
+           e->path[0] ? " path=\"" : "", e->path, e->path[0] ? "\"" : "",
+           ax & 0xFFFF, bx & 0xFFFF, cx & 0xFFFF, dx & 0xFFFF, (uint16_t)cpu.tf.esi, (uint16_t)cpu.tf.edi,
+           (uint16_t)cpu.tf.ebp, (uint16_t)cpu.ds, (uint16_t)cpu.es, flags & 1, (unsigned long long)g_ticks);
 }
 static void i21_observe(const struct gcpu_event *ev)
 {
@@ -941,13 +1064,15 @@ static void i21_observe(const struct gcpu_event *ev)
     uint16_t cs = (uint16_t)cpu.tf.cs, ip = (uint16_t)cpu.tf.eip, ss = (uint16_t)cpu.tf.user_ss, sp = (uint16_t)cpu.tf.user_esp;
     uint8_t op[2] = {0};
     if (dosvm_read(gv, ((uint32_t)cs << 4) + ip, op, 2)) return;
-    if (op[0] == 0xCD && op[1] == 0x21) {
+    if (op[0] == 0xCD && (op[1] == 0x21 || op[1] == 0x2F)) {
         if (i21_depth == sizeof(i21_stack) / sizeof(i21_stack[0])) {
             memmove(i21_stack, i21_stack + 1, sizeof(i21_stack) - sizeof(i21_stack[0])); i21_depth--;
         }
         struct i21_entry *e = &i21_stack[i21_depth++];
-        *e = (struct i21_entry){cs, (uint16_t)(ip + 2), ss, sp, (uint16_t)cpu.tf.eax, (uint16_t)cpu.tf.ebx,
-                                (uint16_t)cpu.tf.ecx, (uint16_t)cpu.tf.edx, (uint16_t)cpu.tf.esi, (uint16_t)cpu.ds, ""};
+        *e = (struct i21_entry){.cs=cs, .ip=(uint16_t)(ip+2), .ss=ss, .sp=sp, .ax=(uint16_t)cpu.tf.eax,
+            .bx=(uint16_t)cpu.tf.ebx, .cx=(uint16_t)cpu.tf.ecx, .dx=(uint16_t)cpu.tf.edx,
+            .si=(uint16_t)cpu.tf.esi, .di=(uint16_t)cpu.tf.edi, .bp=(uint16_t)cpu.tf.ebp,
+            .ds=(uint16_t)cpu.ds, .es=(uint16_t)cpu.es, .flags=(uint16_t)cpu.tf.eflags, .vector=op[1]};
         i21_path(e);
         return;
     }
@@ -966,28 +1091,53 @@ static void i21_observe(const struct gcpu_event *ev)
     }
     if (op[0] == 0xCD && op[1] == 0xFE && cs == 0xF000 && ip == DPMI_RM_RETURN && gv->dpmi.depth) {
         const struct dpmi_record *r = &gv->dpmi.rec[gv->dpmi.depth - 1];
-        if (r->kind != DPMI_REC_REALCALL && (r->kind != DPMI_REC_REFLECT || r->vector != 0x21)) return;
+        if (r->kind != DPMI_REC_REALCALL && (r->kind != DPMI_REC_REFLECT || (r->vector != 0x21 && r->vector != 0x2F))) return;
         struct i21_entry e = {0};
         if (r->kind == DPMI_REC_REALCALL) {
             uint32_t lin; uint8_t b[0x32]; uint16_t ivt[2];
-            if (!dpmi_ptr(gv, r->sel, r->off, sizeof(b), false, &lin) || dosvm_read(gv, lin, b, sizeof(b)) ||
-                dosvm_read(gv, 0x21 * 4, ivt, sizeof(ivt))) return;
+            if (!dpmi_ptr(gv, r->sel, r->off, sizeof(b), false, &lin) || dosvm_read(gv, lin, b, sizeof(b))) return;
             /* 0300h BL=21h, or 0301h/0302h straight into the INT 21h vector
              * (DOS/4GW calls the kernel's handler with 0302h). */
-            bool vector = r->arg[0] == 0x0300 ? r->vector == 0x21 : vm_u16(b + 0x2C) == ivt[1] && vm_u16(b + 0x2A) == ivt[0];
+            bool vector = false;
+            for (unsigned n=0x21;n<=0x2F;n+=0xE) {
+                if (dosvm_read(gv, n * 4, ivt, sizeof(ivt))) return;
+                if (r->arg[0] == 0x0300 ? r->vector == n : vm_u16(b + 0x2C) == ivt[1] && vm_u16(b + 0x2A) == ivt[0]) {
+                    vector=true; e.vector=(uint16_t)n; break;
+                }
+            }
             if (!vector) return;
             e.ax = vm_u16(b + 0x1C); e.bx = vm_u16(b + 0x10); e.cx = vm_u16(b + 0x18); e.dx = vm_u16(b + 0x14);
             e.si = vm_u16(b + 0x04); e.ds = vm_u16(b + 0x24);
+            e.di = vm_u16(b); e.bp = vm_u16(b + 0x08); e.es = vm_u16(b + 0x22); e.flags = vm_u16(b + 0x20);
             i21_path(&e);
         } else {
             e.ax = (uint16_t)r->saved.tf.eax; e.bx = (uint16_t)r->saved.tf.ebx;
             e.cx = (uint16_t)r->saved.tf.ecx; e.dx = (uint16_t)r->saved.tf.edx;
+            e.si = (uint16_t)r->saved.tf.esi; e.di = (uint16_t)r->saved.tf.edi; e.bp = (uint16_t)r->saved.tf.ebp;
+            e.ds = (uint16_t)r->saved.ds; e.es = (uint16_t)r->saved.es; e.flags = (uint16_t)r->saved.tf.eflags;
+            e.vector = r->vector;
+            if (r->flags & DPMI_RF_XLAT) {      /* fx-dpmi21: PM selectors; the path as DOS read it from the TLB */
+                struct i21_entry rm = e;
+                rm.ds = (uint16_t)cpu.ds; rm.dx = (uint16_t)cpu.tf.edx; rm.si = (uint16_t)cpu.tf.esi;
+                i21_path(&rm); memcpy(e.path, rm.path, sizeof(e.path));
+                e.ds = (uint16_t)r->saved.tf.ds; e.es = (uint16_t)r->saved.tf.es;
+            }
         }
-        i21_line(r->kind != DPMI_REC_REALCALL ? "reflect" : r->arg[0] == 0x0300 ? "dpmi0300" : r->arg[0] == 0x0301 ? "dpmi0301" : "dpmi0302", &e, cpu.tf.eax, cpu.tf.ebx, cpu.tf.ecx, cpu.tf.edx,
+        i21_line(r->kind != DPMI_REC_REALCALL ? (r->flags & DPMI_RF_XLAT ? "xlat" : "reflect") :
+                 r->arg[0] == 0x0300 ? "dpmi0300" : r->arg[0] == 0x0301 ? "dpmi0301" : "dpmi0302", &e, cpu.tf.eax, cpu.tf.ebx, cpu.tf.ecx, cpu.tf.edx,
                  cpu.tf.eflags);
     }
 }
 static unsigned slice_left = SLICE;
+static uint64_t sim_clock_ns(void)
+{
+    /* Monotonic: the slice's executed part, clamped below one tick. */
+    static uint64_t last;
+    uint64_t done = guest_slice > slice_left ? guest_slice - slice_left : 0;
+    uint64_t ns = g_ticks * 1000000ull + done * 1000000ull / guest_slice;
+    if (ns < last) ns = last;
+    return last = ns;
+}
 /* fx-27: guest cycles to A0000h-BFFFFh obey the VM's page tables as the
  * CPU does (Intel SDM Vol. 3A 4.6 access rights, 4.8 accessed/dirty
  * flags): a present user page (writable for a store) is accessed in its
@@ -1034,10 +1184,31 @@ static bool aperture_access(uint32_t lin, void *b, unsigned n, bool write)
     return true;
 }
 static bool aperture(uint32_t lin, unsigned n) { return lin < 0xC0000 && lin + n > 0xA0000; }
+/* fx-bc-dos3: a guest store to a Protected page obeys its R/W bit as the
+ * CPU does (SDM Vol. 3A 4.6: CPL 3 write, R/W=0, a #PF with P|W|U and CR2
+ * the first byte of the refused page); dosvm_write is the VMM's own store. */
+static bool protect_fault_present;
+static uint32_t protect_fault_cr2;
+static bool protect_denied(uint32_t lin, unsigned n)
+{
+    if (!gv->wp.armed || !n) return false;
+    for (uint32_t at = lin & ~0xFFFu; at < lin + n; at += PAGE_SIZE) {
+        if (!dosvm_protect_covers(gv, at)) continue;
+        uint32_t *pte = aperture_pte(at);
+        if (pte && (*pte & PTE_P) && !(*pte & PTE_W)) {
+            protect_fault_present = true; protect_fault_cr2 = at > lin ? at : lin;
+            gcpu_fault_restartable();
+            return true;
+        }
+    }
+    return false;
+}
 static bool g_read(uint32_t lin, void *b, unsigned n)
 { return aperture(lin, n) ? aperture_access(lin, b, n, false) : !dosvm_read(gv, lin, b, n); }
+static uint64_t vram_write_bytes; /* fx-war2intro: guest stores to A0000h-AFFFFh */
 static bool g_write(uint32_t lin, const void *b, unsigned n)
-{ return aperture(lin, n) ? aperture_access(lin, (void *)b, n, true) : !dosvm_write(gv, lin, b, n); }
+{ if (lin >= 0xA0000 && lin < 0xB0000) vram_write_bytes += n;
+  return aperture(lin, n) ? aperture_access(lin, (void *)b, n, true) : !protect_denied(lin, n) && !dosvm_write(gv, lin, b, n); }
 static void g_descriptor(uint16_t sel, bool write, uint32_t d[2])
 {
     (void)write;
@@ -1059,12 +1230,25 @@ static void g_unexpected(const char *what)
 static const struct gcpu_ops guest_ops = {g_read, g_write, g_descriptor, g_unexpected, debug_watch};
 
 static bool frame_pm(void) { return !(cpu.tf.eflags & V86_VM); }
+/* fx-irqstack: trap_return's IRET to a DPMI client (isr.asm). To a 16-bit
+ * SS the CPU loads SP only and ESP[31:16] is that of the ESP the IRET ran
+ * with: the worker's kernel stack (f020 in d2fd39d3) or, with arch_espfix,
+ * the ESPFIX segment's zero. The V86 IRET loads all of ESP. */
+#define GUEST_IRET_FRAME_ESP 0xF0200FECu
+static uint32_t iret_user_esp(void)
+{
+    uint32_t d[2] = {0, 0}, esp = GUEST_IRET_FRAME_ESP;
+    g_descriptor((uint16_t)cpu.tf.user_ss, false, d);
+    uint32_t rights = d[1] & 0x00F0FF00u;
+    arch_espfix(cpu.tf.cs, cpu.tf.eflags, rights, &esp);
+    return rights & (1u << 22) ? cpu.tf.user_esp : (esp & 0xFFFF0000u) | (uint16_t)cpu.tf.user_esp;
+}
 static void to_state(struct gcpu_state *s)
 {
     bool pm = frame_pm();
     memset(s, 0, sizeof(*s));
     s->eax = cpu.tf.eax; s->ebx = cpu.tf.ebx; s->ecx = cpu.tf.ecx; s->edx = cpu.tf.edx;
-    s->esi = cpu.tf.esi; s->edi = cpu.tf.edi; s->ebp = cpu.tf.ebp; s->esp = cpu.tf.user_esp;
+    s->esi = cpu.tf.esi; s->edi = cpu.tf.edi; s->ebp = cpu.tf.ebp; s->esp = pm ? iret_user_esp() : cpu.tf.user_esp;
     s->eip = cpu.tf.eip; s->eflags = cpu.tf.eflags; s->pm = pm;
     s->cs = (uint16_t)cpu.tf.cs; s->ss = (uint16_t)cpu.tf.user_ss;
     s->ds = (uint16_t)(pm ? cpu.tf.ds : cpu.ds); s->es = (uint16_t)(pm ? cpu.tf.es : cpu.es);
@@ -1072,7 +1256,7 @@ static void to_state(struct gcpu_state *s)
     s->ldt_limit = DPMI_LDT_ENTRIES * 8 - 1;
     memcpy(s->dr, debug_addr, sizeof(s->dr)); s->dr7 = debug_dr7;
     if (gv->return_tracker_tf) for (unsigned i = 0; i < DPMI_WATCH; i++)
-        CHECK(gv->dpmi.watch[i].used || !(debug_dr7 & (3u << (i * 2))));
+        CHECK(gv->dpmi.watch[i].used || (gv->wp.bp_dr7 && i == gv->wp.bp_slot) || !(debug_dr7 & (3u << (i * 2))));
 }
 static void from_state(const struct gcpu_state *s)
 {
@@ -1152,6 +1336,66 @@ static void isr_ring_dump(void)
                (unsigned long long)e->tick, e->vector, e->pm, e->cs, e->eip, e->isr0, e->isr1, e->irr1, e->depth0, e->depth1, e->vif);
     }
 }
+/* fx-wc2-pmflags GUEST_EXIT_SITES=1: #GP(0) and #DB exits by guest site
+ * (mode, CS:EIP, first opcode, route), the top sites printed at the end with
+ * their code bytes, for the classification of flag and port exits.
+ * Diagnostic only; nothing in the guest or the monitor changes. */
+#define SITE_SLOTS 4096u
+static struct exit_site { uint64_t count, fast, lean; uint32_t eip; uint16_t cs; uint8_t pm, vector, op, used, code[32]; } exit_sites[SITE_SLOTS];
+static int site_on = -1;
+/* fx-wc2-pmflags: session counts for the cost bound (the opl and
+ * flags lines of stats()): exits that accessed an OPL alias, and PM CLI/STI
+ * exits by route. */
+static uint64_t opl_port_exits, pmf_exits, pmf_fast, pmf_lean;
+static bool opl_alias(uint16_t port)
+{
+    uint16_t sb = gv->audio.sb.base;
+    return (port >= 0x388 && port <= 0x38B) || (sb && ((port >= sb && port <= sb + 3) || port == sb + 8 || port == sb + 9));
+}
+static struct exit_site *site_of(const struct v86_frame *hw)
+{
+    if (site_on < 0) site_on = getenv("GUEST_EXIT_SITES") != 0;
+    if (!site_on || (hw->tf.vector != 13 && hw->tf.vector != 1) || (hw->tf.vector == 13 && hw->tf.err)) return 0;
+    bool pm = !(hw->tf.eflags & V86_VM);
+    uint32_t key = (hw->tf.eip * 2654435761u) ^ ((uint32_t)hw->tf.cs << 7) ^ hw->tf.vector ^ (pm ? 0x55u : 0);
+    for (unsigned i = 0; i < SITE_SLOTS; i++) {
+        struct exit_site *s = &exit_sites[(key + i) % SITE_SLOTS];
+        if (s->used && (s->eip != hw->tf.eip || s->cs != (uint16_t)hw->tf.cs || s->pm != pm || s->vector != hw->tf.vector)) continue;
+        if (!s->used) {
+            uint8_t op = 0;
+            uint32_t lin = pm ? dpmi_fault_linear(gv, hw) : ((uint32_t)hw->tf.cs << 4) + hw->tf.eip;
+            (void)dosvm_read(gv, lin, &op, 1);
+            *s = (struct exit_site){.eip = hw->tf.eip, .cs = (uint16_t)hw->tf.cs, .pm = pm, .vector = (uint8_t)hw->tf.vector, .op = op, .used = 1};
+            for (unsigned b = 0; b < sizeof(s->code); b++) (void)dosvm_read(gv, lin - 12 + b, &s->code[b], 1);
+        }
+        return s;
+    }
+    return 0;
+}
+static int site_cmp(const void *a, const void *b)
+{
+    const struct exit_site *x = a, *y = b;
+    return x->count < y->count ? 1 : x->count > y->count ? -1 : 0;
+}
+static void sites_report(void)
+{
+    if (site_on <= 0) return;
+    static struct exit_site sorted[SITE_SLOTS];
+    memcpy(sorted, exit_sites, sizeof(sorted));
+    qsort(sorted, SITE_SLOTS, sizeof(sorted[0]), site_cmp);
+    uint64_t by_op[256][2] = {{0}};
+    for (unsigned i = 0; i < SITE_SLOTS; i++) if (sorted[i].used) by_op[sorted[i].op][sorted[i].pm] += sorted[i].count;
+    for (unsigned op = 0; op < 256; op++) for (unsigned pm = 0; pm < 2; pm++) if (by_op[op][pm])
+        printf("H61 EXIT OP pm=%u op=%02x exits=%llu\n", pm, op, (unsigned long long)by_op[op][pm]);
+    for (unsigned i = 0; i < 40 && sorted[i].used; i++) {
+        const struct exit_site *s = &sorted[i];
+        printf("H61 EXIT SITE vec=%u pm=%u %04x:%08x op=%02x exits=%llu fast=%llu lean=%llu", s->vector, s->pm, s->cs, s->eip,
+               s->op, (unsigned long long)s->count, (unsigned long long)s->fast, (unsigned long long)s->lean);
+        printf(" code-12:");
+        for (unsigned b = 0; b < sizeof(s->code); b++) printf(b == 12 ? " [%02x]" : " %02x", s->code[b]);
+        printf("\n");
+    }
+}
 static void deliver(unsigned vector, uint32_t err, uint32_t cr2)
 {
     struct v86_frame hw = cpu;
@@ -1159,6 +1403,7 @@ static void deliver(unsigned vector, uint32_t err, uint32_t cr2)
     uint16_t cs_before = (uint16_t)cpu.tf.cs; uint32_t eip_before = cpu.tf.eip; bool pm_before = !(cpu.tf.eflags & V86_VM);
     hw.tf.vector = vector; hw.tf.err = err; fake_cr2 = cr2;
     lean_diag(&hw);
+    struct exit_site *site = site_of(&hw);
     unsigned cost = getenv("GUEST_COSTS") || t23_doomfs2 ? replay_cause(&hw) : 13;
     uint64_t begin = getenv("GUEST_COSTS") ? replay_clock() : 0;
     g_current = gv->task; gv->continuation = 0x12345678; cpu_flags = 0;
@@ -1223,6 +1468,11 @@ static void deliver(unsigned vector, uint32_t err, uint32_t cr2)
     t23x_fast_exit = gv->perf.fast_exits != fast_before;
 #endif
     t23_charge_calls(total - path, path, host_plain_calls - plain0);
+    if (site) { site->count++; site->fast += t23x_fast_exit; site->lean += t23x_lean_exit && !t23x_fast_exit; }
+    if (gv->perf.cause == DOSVM_COST_IO && gv->perf.io_valid && opl_alias(gv->perf.io_port)) opl_port_exits++;
+    if (gv->perf.cause == DOSVM_COST_PM_FLAGS && vector == 13) {
+        pmf_exits++; pmf_fast += t23x_fast_exit; pmf_lean += t23x_lean_exit && !t23x_fast_exit;
+    }
     if (isr_ring_on && (gv->monitor.pic[0].isr != isr_before || gv->dpmi.depth != depth_before)) {
         isr_ring[isr_ring_pos++ % ISR_RING] = (struct isr_event){g_ticks, eip_before, cs_before, (uint8_t)vector,
             isr_before, gv->monitor.pic[0].isr, gv->monitor.pic[0].irr, depth_before, (uint8_t)gv->dpmi.depth,
@@ -1427,9 +1677,180 @@ static uint64_t t23_off_us(void)
     }
     return 40 + (g_ticks % 10 == 0 ? 1200 : 0) + t23_desktop_stretch();
 }
+/* fx-war2intro GUEST_PLAY_FPS=1: the replay's frame-rate meter. Every
+ * other simulated millisecond of a mode 13h screen the 64000-byte aperture
+ * is compared with the previous sample (host-side dosvm_read: no presenter,
+ * dirty-tracking or monitor state changes, no charged time). A frame starts
+ * at a changed sample after an unchanged one: a movie player's blit spans
+ * at most a few samples, so the count is its frames shown. */
+static bool play_fps;
+static uint8_t fps_prev[64000], fps_now[64000];
+static bool fps_valid, fps_changing;
+static uint64_t fps_frames, fps_changed, fps_samples, fps_last_at, fps_gap_max, fps_gap_sum, fps_gaps;
+static uint64_t profile_base;
+static void fps_sample(void)
+{
+    uint8_t mode = 0;
+    if (gv->vbe_mode || dosvm_read(gv, 0x449, &mode, 1) || mode != 0x13 ||
+        dosvm_read(gv, 0xA0000, fps_now, sizeof(fps_now))) { fps_valid = false; fps_changing = false; return; }
+    fps_samples++;
+    bool changed = fps_valid && memcmp(fps_now, fps_prev, sizeof(fps_now));
+    if (changed && getenv("GUEST_PLAY_FPS_LOG")) {
+        unsigned diff = 0, nonzero = 0, x0 = 320, y0 = 200, x1 = 0, y1 = 0;
+        for (unsigned i = 0; i < sizeof(fps_now); i++) {
+            nonzero += fps_now[i] != 0;
+            if (fps_now[i] == fps_prev[i]) continue;
+            diff++;
+            unsigned x = i % 320, y = i / 320;
+            if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y;
+        }
+        printf("H61 FPSLOG t=%llu new=%u diff=%u nonzero=%u box=%u,%u-%u,%u\n", (unsigned long long)(g_ticks - profile_base),
+               !fps_changing, diff, nonzero, x0, y0, x1, y1);
+    }
+    if (changed) {
+        fps_changed++;
+        if (!fps_changing) {
+            fps_frames++;
+            if (fps_last_at) {
+                uint64_t gap = g_ticks - fps_last_at;
+                fps_gap_sum += gap; fps_gaps++;
+                if (gap > fps_gap_max) fps_gap_max = gap;
+            }
+            fps_last_at = g_ticks;
+        }
+    }
+    fps_changing = changed;
+    if (!fps_valid || changed) memcpy(fps_prev, fps_now, sizeof(fps_now));
+    fps_valid = true;
+}
+/* fx-war2intro GUEST_PLAY_PROFILE=FROM-TO (simulated ms of the play run):
+ * the guest's CS:EIP (16-byte buckets) at every guest timer tick in that
+ * span, the instruction-weighted profile printed at the end of the run. */
+static uint64_t profile_from = UINT64_MAX, profile_to, profile_base;
+static struct { uint16_t cs; uint8_t pm; uint32_t eip; uint32_t hits; } profile[4096];
+static unsigned profile_samples;
+static struct { uint32_t ret, hits; } profile_ret[1024];
+static void profile_stack(void)
+{
+    /* Return addresses on the flat client stack: dwords whose preceding five
+     * bytes are a CALL rel32 (E8) in the flat code range. Heuristic. */
+    struct dpmi_seg ss;
+    if (!(cpu.tf.eflags & V86_VM) && dpmi_seg(gv, (uint16_t)cpu.tf.user_ss, &ss) && ss.big) {
+        uint32_t seen[64]; unsigned n = 0;
+        for (unsigned i = 0; i < 256; i++) {
+            uint32_t value = 0; uint8_t call = 0;
+            if (dosvm_read(gv, ss.base + cpu.tf.user_esp + 4 * i, &value, 4)) break;
+            if (value < 0x200005 || value >= 0x270000 || dosvm_read(gv, value - 5, &call, 1) || call != 0xE8) continue;
+            bool dup = false;
+            for (unsigned j = 0; j < n; j++) dup |= seen[j] == value;
+            if (dup || n == 64) continue;
+            seen[n++] = value;
+            unsigned h = (value * 2654435761u) >> 22;
+            for (unsigned k = 0; k < 1024; k++, h = (h + 1) & 1023) {
+                if (!profile_ret[h].hits) profile_ret[h].ret = value;
+                if (profile_ret[h].ret == value) { profile_ret[h].hits++; break; }
+            }
+        }
+    }
+}
+/* fx-war2intro GUEST_PLAY_W2PROBE=1: the pinned Warcraft II demo v1.20's
+ * Smacker player (WAR2.EXE object 1, flat CS 01F7h; read-only, nothing is
+ * patched). Its frame loop (0x20B96C) decodes a frame (0x23C840: the frame
+ * count at movie+764h, frames dropped for lateness at +768h), then polls
+ * GetEvent (0x1FC164: CLI/STI, Watcom clock() = INT 21h AH=2Ch) and its
+ * wait (0x23B650) until the Miles sample position (0x229850: Miles timer
+ * ticks at 2602C8h interpolated with an 8254 latch read, from the last DMA
+ * block's base) reaches the frame's audio time. The handles come from the
+ * stack frame of that position call: [ESP+8] the movie, [ESP+10h] the
+ * sample, [ESP+0Ch] the return 0x23B69B. One line each 100 simulated ms. */
+static uint32_t w2_movie, w2_sample;
+static bool w2_on;
+static void w2_probe(void)
+{
+    if (!w2_on || w2_movie || (cpu.tf.eflags & V86_VM) ||
+        cpu.tf.eip < 0x229857 || cpu.tf.eip > 0x2298f0) return;
+    struct dpmi_seg ss;
+    uint32_t frame[5] = {0};
+    if (!dpmi_seg(gv, (uint16_t)cpu.tf.user_ss, &ss) || dosvm_read(gv, ss.base + cpu.tf.user_esp, frame, sizeof(frame))) return;
+    if (frame[3] != 0x23b69b) return;
+    w2_movie = frame[2]; w2_sample = frame[4];
+}
+static void w2_print(void)
+{
+    uint32_t ticks = 0, index = 0, sample = 0, m[3] = {0};
+    (void)dosvm_read(gv, 0x2602c8, &ticks, 4);
+    /* The movie object is reused; follow its current audio track. */
+    if (!dosvm_read(gv, w2_movie + 0x728, &index, 4) && index < 8 &&
+        !dosvm_read(gv, w2_movie + 0x70c + 4 * index, &sample, 4) && sample) w2_sample = sample;
+    uint32_t f[0x268 / 4] = {0};
+    (void)dosvm_read(gv, w2_sample, f, sizeof(f));
+    (void)dosvm_read(gv, w2_movie + 0x0c, &m[0], 4);
+    (void)dosvm_read(gv, w2_movie + 0x764, &m[1], 4);
+    (void)dosvm_read(gv, w2_movie + 0x768, &m[2], 4);
+    /* 0x229850's estimate without the 8254 phase (Miles ticks at 200 Hz). */
+    uint32_t ms = ticks * 5, pos = f[0x244 / 4];
+    if (ms >= f[0x25c / 4] && f[0x260 / 4]) {
+        uint32_t el = ms - f[0x25c / 4];
+        pos += el >= f[0x260 / 4] ? f[0x264 / 4] : (uint32_t)((uint64_t)f[0x264 / 4] * el / f[0x260 / 4]);
+        if (pos > f[0x28 / 4]) pos = f[0x28 / 4];
+    }
+    printf("H61 W2 t=%llu ail_ms=%u pos=%u target=%u frames=%u done=%u dropped=%u vram=%llu\n",
+           (unsigned long long)(g_ticks - profile_base), ms, pos, f[0x20 / 4] >> 7, m[0], m[1], m[2],
+           (unsigned long long)vram_write_bytes);
+}
+static void profile_sample(void)
+{
+    w2_probe();
+    if (profile_from == UINT64_MAX || !profile_base) return;
+    uint64_t t = g_ticks - profile_base;
+    if (t < profile_from || t >= profile_to) return;
+    profile_stack();
+    uint32_t eip = cpu.tf.eip & ~15u;
+    uint16_t cs = (uint16_t)cpu.tf.cs;
+    uint8_t pm = !(cpu.tf.eflags & V86_VM);
+    unsigned h = (eip ^ (eip >> 12) ^ cs ^ pm) & 4095;
+    for (unsigned i = 0; i < 4096; i++, h = (h + 1) & 4095) {
+        if (!profile[h].hits) { profile[h].cs = cs; profile[h].pm = pm; profile[h].eip = eip; }
+        if (profile[h].cs == cs && profile[h].eip == eip && profile[h].pm == pm) { profile[h].hits++; profile_samples++; return; }
+    }
+}
+static void profile_print(void)
+{
+    if (profile_from == UINT64_MAX) return;
+    printf("H61 PROFILE samples=%u from=%llu to=%llu\n", profile_samples, (unsigned long long)profile_from,
+           (unsigned long long)profile_to);
+    for (unsigned rank = 0; rank < 30; rank++) {
+        unsigned best = 4096;
+        for (unsigned i = 0; i < 4096; i++)
+            if (profile[i].hits && (best == 4096 || profile[i].hits > profile[best].hits)) best = i;
+        if (best == 4096) break;
+        uint8_t code[16] = {0};
+        if (profile[best].pm) {
+            struct dpmi_seg seg;
+            if (dpmi_seg(gv, profile[best].cs, &seg)) (void)dosvm_read(gv, seg.base + profile[best].eip, code, 16);
+        } else (void)dosvm_read(gv, ((uint32_t)profile[best].cs << 4) + (profile[best].eip & 0xFFFF), code, 16);
+        printf("H61 PROFILE rank=%u %s=%04x:%08x hits=%u bytes=", rank + 1, profile[best].pm ? "pm" : "rm",
+               profile[best].cs, profile[best].eip, profile[best].hits);
+        for (unsigned i = 0; i < 16; i++) printf("%02x", code[i]);
+        printf("\n");
+        profile[best].hits = 0;
+    }
+    for (unsigned rank = 0; rank < 40; rank++) {
+        unsigned best = 1024;
+        for (unsigned i = 0; i < 1024; i++)
+            if (profile_ret[i].hits && (best == 1024 || profile_ret[i].hits > profile_ret[best].hits)) best = i;
+        if (best == 1024) break;
+        printf("H61 PROFILE caller rank=%u ret=%08x hits=%u\n", rank + 1, profile_ret[best].ret, profile_ret[best].hits);
+        profile_ret[best].hits = 0;
+    }
+}
 static void guest_timer_tick(void)
 {
     g_ticks++;
+    if (play_fps && !(g_ticks & 1)) fps_sample();
+    profile_sample();
+    static uint64_t w2_last;
+    if (w2_movie && g_ticks - w2_last >= 100) { w2_last = g_ticks; w2_print(); }
     if (guest_perf) perf_phase(gv, 2);
     host_clock_tick();
     deliver(0x20, 0, 0);        /* the host's 1 kHz timer IRQ: a delivery point */
@@ -1468,9 +1889,19 @@ static uint64_t t23_desktop_stretch(void)
 }
 static void t23_settle(void)
 {
+    /* GUEST_SIM_CLOCK: owed monitor time is monitor phase on the VM's
+     * clock and off-CPU time is another task's (the VM descheduled), so the
+     * production foreground clock (pit_foreground_ready, the IRQ 0 gate)
+     * sees what the T23 would. */
+    int state = 0; /* 0 guest, 1 monitor, 2 descheduled */
     while (t23_model && (t23_monitor || t23_off) && !stopped()) {
         bool off = !t23_monitor;
         uint64_t *debt = off ? &t23_off : &t23_monitor;
+        if (sim_clock && state != (off ? 2 : 1)) {
+            if (state == 2) dosvm_task_switch(gv->task);
+            if (off) dosvm_task_switch(&caller); else perf_phase(gv, 2);
+            state = off ? 2 : 1;
+        }
         if (*debt < slice_left) { slice_left -= (unsigned)*debt; *debt = 0; continue; }
         *debt -= slice_left; slice_left = guest_slice;
         g_ticks++;
@@ -1482,6 +1913,8 @@ static void t23_settle(void)
         t23_off += off_us * guest_slice / 1000;
         t23_off_total_ns += off_us * 1000.0;
     }
+    if (state == 2) dosvm_task_switch(gv->task);
+    if (state) perf_phase(gv, 1);
 }
 /* Run until done() or the VM stops or the instruction budget runs out. */
 static int run(uint64_t budget, bool (*done)(void))
@@ -1512,6 +1945,7 @@ static int run(uint64_t budget, bool (*done)(void))
             r->depth = gv->dpmi.depth;
         }
         int rc = gcpu_run(&s, n, &ev);
+        uint64_t retired = 0;   /* guest instructions the monitor retired in this exit */
         from_state(&s);
         if (!s.pm && s.ss == DPMI_RSTACK_SEG && (s.esp & 0xFFFF) < rstack_low) rstack_low = s.esp & 0xFFFF;
         instructions += ev.executed;
@@ -1519,6 +1953,7 @@ static int run(uint64_t budget, bool (*done)(void))
         if (rc != GCPU_BUDGET) {
             quake_exec_trap(&ev);
             trace_trap(&ev);
+            dpmi_trace_before(&ev);
             bool was_pm = frame_pm();
             /* DR6 is sticky until arch_debug_take clears it. Disabled
              * breakpoint comparisons are permitted alongside BS (SDM
@@ -1546,7 +1981,12 @@ static int run(uint64_t budget, bool (*done)(void))
             i21_observe(&ev);
             if (ev.vector == 14 && aperture(ev.cr2, 1) && aperture_fault_present) ev.err |= 1;
             aperture_fault_present = false;
+            if (ev.vector == 14 && protect_fault_present) { ev.err |= 1; ev.cr2 = protect_fault_cr2; }
+            protect_fault_present = false;
+            uint32_t burst_before = gv->video_burst;
             deliver(ev.vector, ev.err, ev.cr2);
+            retired = gv->video_burst - burst_before;
+            dpmi_trace_after();
             t23_settle();
             if (quake_exec_mode && quake_alias_calls && !quake_alias_returned &&
                 frame_pm() && cpu.tf.cs == quake_alias_cs && cpu.tf.eip == quake_alias_ip &&
@@ -1567,6 +2007,28 @@ static int run(uint64_t budget, bool (*done)(void))
             t23_settle();
         } else if (ev.executed < slice_left) slice_left -= ev.executed ? ev.executed : (rc == GCPU_BUDGET ? 1 : 0);
         else slice_left = 1;            /* MOV SS shadow: the timer waits one instruction */
+        /* fx-redsd: the instruction clock also counts the guest
+         * instructions the monitor retired for the guest inside this exit
+         * (dosvm_vga_dac_burst, video_burst: v->video_burst). On the
+         * machine they take real time and a burst ends at the next host
+         * tick (dac_replay_allowed: g_ticks == tick); here g_ticks advances
+         * only from this clock, so an uncharged burst froze guest time.
+         * fx-dosvga (cea1c64bc) extended the DAC burst to 3DAh status
+         * reads: a retrace wait (IN/TEST/Jcc on 3DAh until the vertical
+         * blank due at a later tick) then retired up to DAC_BURST_INSN
+         * polls per exit while the clock moved by the two or three
+         * instructions x86emu ran between exits, and the Warcraft II demo's
+         * VGA/VBE retrace waits took minutes of host time per frame
+         * (run_dos_extenders.sh war2-ems timed out from 2026-11-08 on). The
+         * charge follows the exit, as a burst of up to 8192 instructions
+         * may span the 4000-instruction tick. */
+        while (retired && !stopped()) {
+            if (retired < slice_left) { slice_left -= (unsigned)retired; break; }
+            retired -= slice_left;
+            slice_left = guest_slice;
+            guest_timer_tick();
+            t23_settle();
+        }
     }
     return done && done() ? 1 : waiting_input ? 2 : stopped() ? -1 : 0;
 }
@@ -1741,6 +2203,37 @@ static void play_progress(uint64_t begin)
            gv->audio.sb.units, reads, failed, critical,
            (unsigned long long)instructions, xms_kb, (unsigned)(gv->memory.ems_bytes / 1024),
            gv->audio.sb.irq, gv->audio.sb.dma8, gv->audio.sb.dma16);
+    /* GUEST_PLAY_WATCH=SEL:OFFSET,...: guest dwords once per second. */
+    if (getenv("GUEST_PLAY_WATCH")) {
+        printf("H61 WATCH t=%llu irq0=%u edges=%llu sb_irq=%u sb_edges=%u units=%u", (unsigned long long)(g_ticks - begin),
+               gv->monitor.stats.delivered[0], (unsigned long long)gv->pit.edges,
+               gv->monitor.stats.delivered[gv->audio.sb.irq & 15], gv->audio.sb.irq_edges, gv->audio.sb.units);
+#ifdef CIUKI_DOSVM_FILE_CPU
+        {
+            const struct unified_runtime *u = (const struct unified_runtime *)gv->unified;
+            struct dosvm_unified_info info;
+            if (u) printf(" ifs_reads=%u ifs_bytes=%llu", u->ifs.stats.reads, (unsigned long long)u->ifs.stats.read_bytes);
+            if (dosvm_file_unified_info(gv, &info))
+                printf(" fast_reads=%u fast_bytes=%llu", info.fast_reads, (unsigned long long)info.fast_bytes);
+        }
+#endif
+        for (const char *d = getenv("GUEST_PLAY_WATCH"); *d;) {
+            char *end;
+            unsigned sel = (unsigned)strtoul(d, &end, 16); CHECK(*end == ':');
+            uint32_t off = (uint32_t)strtoul(end + 1, &end, 16), value = 0;
+            struct dpmi_seg seg;
+            if (sel ? dpmi_seg(gv, (uint16_t)sel, &seg) && !dosvm_read(gv, seg.base + off, &value, 4) :
+                      !dosvm_read(gv, off, &value, 4)) printf(" %x:%x=%u", sel, off, value);
+            else printf(" %x:%x=?", sel, off);
+            d = *end == ',' ? end + 1 : end;
+        }
+        printf("\n");
+    }
+    if (play_fps)
+        printf("H61 FPS t=%llu vram_bytes=%llu frames=%llu changed=%llu samples=%llu gap_avg_ms=%.1f gap_max_ms=%llu\n",
+               (unsigned long long)(g_ticks - begin), (unsigned long long)vram_write_bytes, (unsigned long long)fps_frames,
+               (unsigned long long)fps_changed, (unsigned long long)fps_samples,
+               fps_gaps ? (double)fps_gap_sum / fps_gaps : 0.0, (unsigned long long)fps_gap_max);
     /* t23-dosperf GUEST_PLAY_PERF=1: cumulative exit causes, lean exits,
      * the fx-16 PM CLI proof cache (BOOT.LOG [vm-audio] cadence_clock
      * cli_hits/cli_learned/cli_missed) and the seed demand that keeps
@@ -1748,7 +2241,7 @@ static void play_progress(uint64_t begin)
     if (getenv("GUEST_PLAY_PERF")) {
         const struct dpmi_cli_stats *c = &gv->dpmi.cli;
         const uint32_t *n = gv->perf.cost_count;
-        bool wanted = !gv->dpmi.cli_settled || g_ticks - gv->dpmi.cli_miss_tick < 1000u;
+        bool wanted = dpmi_seed_wanted(gv);
         if (getenv("GUEST_PLAY_STATE")) {
             uint8_t code[24] = {0};
             uint32_t at = gv->frame_pm ? dpmi_fault_linear(gv, &cpu) : ((cpu.tf.cs & 0xFFFFu) << 4) + (cpu.tf.eip & 0xFFFFu);
@@ -1889,6 +2382,7 @@ static int play_run(void)
     const char *limit = getenv("GUEST_PLAY_MS");
     uint64_t total = limit ? strtoull(limit, 0, 10) : 30000, begin = g_ticks;
     int r = 0;
+    profile_base = begin ? begin : 1;
     if (getenv("GUEST_PLAY_MOUSE")) {
         /* Capture before the application's reset/handler installation, so
          * the activation click cannot satisfy its later click assertions. */
@@ -1912,6 +2406,7 @@ static int play_run(void)
         if (r == 0) { printf("H61 PLAY instruction budget exhausted\n"); break; }
         if (r == 2) waiting_input = false; /* a game waiting for a key: keep time running */
     }
+    profile_print();
     if (getenv("GUEST_PLAY_MOUSE"))
         printf("H61 MOUSE END mask=%x pending=%x active=%u callbacks=%llu x=%d y=%d buttons=%u\n",
                gv->mouse.mask,gv->mouse.pending_mask,gv->mouse.active,(unsigned long long)gv->dpmi.stats.callbacks,
@@ -1999,6 +2494,30 @@ static bool menu_replay(void)
 #include "dosvm_guest_isr.inc"
 static void stats(const char *name)
 {
+    /* fx-wc2-ems: the session's cumulative LIM EMS work (vm_perf_ems). */
+    const struct dosvm_ems_count *ems = &gv->perf.ems;
+    printf("  ems phase=%s calls=%u rm=%u pm=%u call=%u stub=%u maps=%u windows=%u ptes=%u same=%u moves=%u move_bytes=%llu ems_calls=%08x\n",
+           name, ems->calls, ems->rm, ems->pm, ems->call, ems->calls - ems->rm - ems->pm - ems->call, ems->maps,
+           ems->windows, ems->ptes, ems->same, ems->moves, (unsigned long long)ems->move_bytes, gv->info.ems_calls);
+    /* fx-wc2-pmflags: OPL register writes (data port), the exits that
+     * reached an OPL alias, the accesses retired in runs; PM CLI/STI exits
+     * by route and the T23 model's charge for them. */
+    printf("  opl phase=%s writes=%llu exits=%llu runs=%u reads_retired=%u writes_retired=%u\n", name,
+           (unsigned long long)gv->audio.opl_writes, (unsigned long long)opl_port_exits, gv->perf.oplpoll.runs,
+           gv->perf.oplpoll.reads,
+#ifdef FX_WC2_PMFLAGS_BASELINE
+           0u);        /* -DFX_WC2_PMFLAGS_BASELINE: the sources before fx-wc2-pmflags */
+#else
+           gv->perf.oplpoll.writes);
+#endif
+    /* A guest that never ran DOSREADY.COM leaves dos_ready clear: every
+     * lean and trap-entry exit is then refused with reason=state, as in
+     * fx-wc2-ems's replay image (docs/validation/fx-wc2-pmflags.md 1.2). */
+    printf("  lean phase=%s dos_ready=%u lean=%u fast=%u\n", name, gv->info.dos_ready, gv->perf.lean_exits,
+           gv->perf.fast_exits);
+    printf("  pm_flags phase=%s exits=%llu fast=%llu lean=%llu ordinary=%llu t23_ms=%.1f\n", name,
+           (unsigned long long)pmf_exits, (unsigned long long)pmf_fast, (unsigned long long)pmf_lean,
+           (unsigned long long)(pmf_exits - pmf_fast - pmf_lean), t23_charged_ns[DOSVM_COST_PM_FLAGS] / 1e6);
     if (getenv("GUEST_COSTS")) {
         static const char *const causes[14] = {"rm_int", "rm_iret", "rm_flags", "pm_int", "pm_flags", "switch",
             "vga_io", "vga_pf", "pit_pic", "kbd", "io", "db", "timer", "other"};
@@ -2023,6 +2542,15 @@ static void stats(const char *name)
                video.maps, video.flushes);
     printf("  rows ok=%08x%08x%08x fail=%08x%08x%08x\n", info.stats.rows_ok[2], info.stats.rows_ok[1], info.stats.rows_ok[0],
            info.stats.rows_fail[2], info.stats.rows_fail[1], info.stats.rows_fail[0]);
+#ifdef CIUKI_DOSVM_FILE_CPU
+    /* fx-t34-dos: the unified IFS's reads (gate and monitor) and the INT 21h
+     * 3Fh/42h calls the monitor answered without entering the kernel. */
+    struct dosvm_unified_info unified;
+    if (dosvm_file_unified_info(gv, &unified))
+        printf("  ifs %s: reads=%u read_bytes=%llu fast_reads=%u fast_seeks=%u fast_bytes=%llu fast_declined=%u requests=%u\n",
+               name, unified.reads, (unsigned long long)unified.read_bytes, unified.fast_reads, unified.fast_seeks,
+               (unsigned long long)unified.fast_bytes, unified.fast_declined, unified.requests);
+#endif
 }
 
 int main(int argc, char **argv)
@@ -2037,6 +2565,8 @@ int main(int argc, char **argv)
     if (getenv("GUEST_T23_XCHG_NS")) t23_xchg_ns = strtod(getenv("GUEST_T23_XCHG_NS"), 0);
     if (getenv("GUEST_T23_STAMP_NS")) t23_stamp_ns = strtod(getenv("GUEST_T23_STAMP_NS"), 0);
     if (getenv("GUEST_T23_FAST_NS")) t23_fast_ns = strtod(getenv("GUEST_T23_FAST_NS"), 0);
+    if (getenv("GUEST_T23_PRICE_SCALE")) t23_price_scale = strtod(getenv("GUEST_T23_PRICE_SCALE"), 0);
+    CHECK(t23_price_scale > 0 && t23_price_scale <= 10);
     CHECK(t23_stamp_ns >= 0 && t23_stamp_ns <= 2000 && t23_fast_ns >= 0 && t23_fast_ns <= 5000);
     if (guest_perf) {
         /* Host cost of one monitor clock read (a CLOCK_THREAD_CPUTIME_ID
@@ -2055,6 +2585,15 @@ int main(int argc, char **argv)
         printf("host clock: %.1f ns per monitor clock read (thread CPU clock system call)\n", host_clock_ns);
     }
     t23_fullscreen = t23_model && getenv("GUEST_T23_FULLSCREEN") != 0;
+    play_fps = getenv("GUEST_PLAY_FPS") != 0;
+    w2_on = getenv("GUEST_PLAY_W2PROBE") != 0;
+    sim_clock = guest_perf && getenv("GUEST_SIM_CLOCK") != 0;
+    if (getenv("GUEST_PLAY_PROFILE")) {
+        char *end;
+        profile_from = strtoull(getenv("GUEST_PLAY_PROFILE"), &end, 10);
+        CHECK(*end == '-');
+        profile_to = strtoull(end + 1, 0, 10);
+    }
     isr_ring_on = getenv("GUEST_ISR_RING") != 0;
     t23_stretch_split = getenv("GUEST_T23_STRETCH_SPLIT") != 0;
     if (getenv("GUEST_T23_VGA_SCALE")) t23_vga_scale = strtod(getenv("GUEST_T23_VGA_SCALE"), 0);
@@ -2110,7 +2649,9 @@ int main(int argc, char **argv)
         CHECK(value >= 100 && value <= 1000000);
         slice_left = guest_slice = (unsigned)value;
     }
-    ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    CHECK(dosvm_init()==0);
     disk_path = argv[1];
     disk_image = fopen(argv[1], "rb"); CHECK(disk_image);
     if (getenv("GUEST_VERBOSE")) g_boot.flags |= CBI_F_VERBOSE;
@@ -2142,6 +2683,12 @@ int main(int argc, char **argv)
         config.probe="vm-window";
     }
 #endif
+    /* fx-pif: GUEST_CONVENTIONAL_KB, the PIF conventional total of the VM
+     * (CREATE limits, as /Programs/dosbox passes a program's Memory page). */
+    const char *conventional=getenv("GUEST_CONVENTIONAL_KB");
+    if (conventional) config.conventional_kb=(uint32_t)strtoul(conventional,NULL,10);
+    /* fx-bc-dos3: GUEST_PROTECT=1, the PIF Memory "Protected" setting. */
+    config.protect = getenv("GUEST_PROTECT") != 0;
     CHECK(dosvm_create(&config, &gv) == 0);
     printf("return tracker: %s (production VM creation)\n", gv->return_tracker_tf ? "tf" : "breakpoint");
     /* GUEST_NO_X87=1: a machine without a coprocessor. The BIOS equipment
@@ -2177,6 +2724,9 @@ int main(int argc, char **argv)
      * (the b453bc92 T23 state). The ROM and base stay those of kernel=unified. */
     if (guest_kernel==2 && getenv("GUEST_UNIFIED_UNBOUND")) gv->kernel=0;
 #endif
+    /* fx-t34-dos GUEST_NO_FILE_FAST=1: the kernel-only INT 21h 3Fh/42h route
+     * (every call enters the fork), for A/B replays of the monitor's handle path. */
+    if (getenv("GUEST_NO_FILE_FAST")) gv->file_fast_off = true;
     CHECK(dosvm_boot(gv) == 0);
     /* fx-doswin3: the VM's space is current while its worker runs (worker()
      * loads it), so window PTE swaps invalidate (INVLPG, counted). */
@@ -2187,10 +2737,18 @@ int main(int argc, char **argv)
     int r = run(400000000ull, booted);
     printf("boot: %s after %llu instructions, %llu traps, %llu ms\n", r > 0 ? "prompt" : "FAILED",
            (unsigned long long)instructions, (unsigned long long)traps, (unsigned long long)g_ticks);
-    if (r <= 0) { screen(); return 1; }
+    if (r <= 0) { fault_dump(); screen(); return 1; } /* fx-bc-dos3: name a boot-time stop */
     if (guest_kernel) {
         unified_report("boot"); screen();
+        /* fx-pmwvesa: the prompt's text is on the screen before FreeCOM
+         * reads its first key (cgetchar: an INT 21h character input, whose
+         * wait the kernel announces with INT 28h). The record describes the
+         * shell at that input wait, where the DOS Box types a command;
+         * until fx-pmwvesa a keyboard-peek sleep of FDAUTO.BAT's own DOS
+         * calls counted as one. */
+        (void)run(30000000ull, 0);
         printf("H61 SHELL exec_pending=%u overflow=%u shell_idle=%u\n",gv->exec_pending,gv->exec_overflow,dosvm_shell_idle(gv));
+        waiting_input = false;
         for (unsigned k=0;k<gv->exec_pending;k++)
             printf("H61 SHELL frame=%u %04x:%04x ss:sp=%04x:%04x\n",k,gv->exec_frame[k].cs,gv->exec_frame[k].ip,gv->exec_frame[k].ss,gv->exec_frame[k].sp);
     }
@@ -2202,13 +2760,96 @@ int main(int argc, char **argv)
 #ifdef CIUKI_DOSVM_FILE_CPU
         if (!strncmp(argv[i],"shell:",6)) {
             printf("H50 SHELL %s\n",argv[i]+6);
+            /* fx-acc28 "launch": the DOS Box's CIUKI_DOSVM_LAUNCH before the
+             * command's Enter (apps/dosbox autorun): the first INT 21h/4B00h
+             * after it is the armed program; G20RUN.BAT runs each line from
+             * the same FreeCOM call site. */
+            bool armed=!strcmp(argv[i+1],"launch");
+            if (armed) { gv->launch_armed=true; gv->launch_exec=gv->launch_failed=gv->launch_returned=false; }
+            /* fx-pmwvesa GUEST_WINDOW=1: the command runs in the focused DOS
+             * Box window (CIUKI_DOSVM_FOCUS), where the monitor counts empty
+             * keyboard peeks across host ticks (dosvm.c idle_poll_return). */
+            if (getenv("GUEST_WINDOW")) CHECK(dosvm_input_focus(dosvm_key(gv), true));
+            memset(&typist, 0, sizeof(typist)); typist.armed = true;
             type(argv[i]+6);
             CHECK(run(30000000ull,0)==2 && prompt());
+            if (guest_kernel) {
+                screen();
+                printf("H61 SHELL after %s exec_pending=%u overflow=%u shell_idle=%u\n",argv[i]+6,
+                       gv->exec_pending,gv->exec_overflow,dosvm_shell_idle(gv));
+            }
+            if (armed)
+                printf("H61 LAUNCH %s exec=%u returned=%u failed=%u exec_pending=%u shell_idle=%u dpmi=%u clients=%u\n",
+                       argv[i]+6,gv->launch_exec,gv->launch_returned,gv->launch_failed,gv->exec_pending,
+                       dosvm_shell_idle(gv),gv->dpmi.active,gv->dpmi.clients);
+            if (guest_kernel && getenv("GUEST_SESSION")) {
+                /* fx-instexit: what the DOS Box reads before it types a
+                 * waited program's command (CIUKI_DOSVM_SESSION: the guest's
+                 * current directory) and when that command has ended (STATUS:
+                 * PROGRAM_RETURNED, SHELL_READY, LAUNCH_FAILED, the exit word). */
+                char directory[68]=""; uint32_t page=0;
+                int session=dosvm_file_session(gv,directory,sizeof(directory),&page);
+                printf("H61 TYPIST %s seen=%u tick=%llu error=%d directory=%s at=%04x:%04x op=%02x%02x\n",argv[i]+6,
+                       typist.seen,(unsigned long long)typist.tick,typist.error,typist.seen && !typist.error ? typist.directory : "-",
+                       typist.cs,typist.ip,typist.op[0],typist.op[1]);
+                printf("H61 SESSION %s error=%d directory=%s page=%u returned=%u ready=%u failed=%u exit_valid=%u exit=%04x\n",
+                       argv[i]+6,session,session ? "-" : directory,(unsigned)page,
+                       dosvm_program_returned(gv),session_ready_seen,gv->launch_failed,
+                       gv->launch_exit_valid,(unsigned)gv->launch_exit);
+            }
+            typist.armed = false;
+            if (armed)
+                printf("H61 GATES %s records=%u idle28=%u idle16=%u\n",argv[i]+6,gate_records,
+                       gv->idle.count[DOSVM_IDLE_28],gv->idle.count[DOSVM_IDLE_16]);
             if (gv->files && argv[i+1][0]=='?') {
                 struct fat_entry entry;
                 int found=vfs_stat(gv->files->view[2].table,argv[i+1]+2,&entry);
                 CHECK(argv[i+1][1]=='+' ? !found : found==-FS_ENOENT);
             }
+            continue;
+        }
+        if (!strncmp(argv[i],"batch:",6)) {
+            /* fx-batchpause: one armed DOS Box launch (CIUKI_DOSVM_LAUNCH,
+             * then the command line and its Enter) that waits for keys on
+             * its way: PAUSE, CHOICE, a program reading the keyboard. The
+             * second argument holds one key per expected wait ('_' is
+             * Enter, "-" none); the wait after the last key must be the
+             * shell's prompt. One H61 BWAIT record per wait with what
+             * /Programs/dosbox would read from STATUS while the VM sleeps
+             * there; H61 GATE (gate_observe) still marks every moment the
+             * close condition holds. */
+            const char *name=argv[i]+6,*keys=strcmp(argv[i+1],"-") ? argv[i+1] : "";
+            unsigned expected=(unsigned)strlen(keys),waits=0;
+            printf("H50 BATCH %s keys=%u\n",name,expected);
+            gv->launch_armed=true;
+            gv->launch_exec=gv->launch_failed=gv->launch_returned=gv->launch_ready=gv->launch_enter_consumed=false;
+            gv->shell.launch_batch=false; /* a VM has one armed launch; the runner may replay several */
+            gate_records=0;
+            if (getenv("GUEST_WINDOW")) CHECK(dosvm_input_focus(dosvm_key(gv), true));
+            type(name);
+            for (;;) {
+                memset(&wait_seen,0,sizeof(wait_seen));
+                int r=run(60000000ull,0);
+                uint8_t op[2]={0};
+                uint32_t ip=gv->frame.tf.eip;
+                if (ip>=2) (void)dosvm_read(gv,(gv->frame.tf.cs<<4)+ip-2,op,sizeof(op));
+                printf("H61 BWAIT %s n=%u run=%d tick=%llu aware=%u said_prompt=%u batch=%u exec_pending=%u returned=%u "
+                       "ready=%u idle=%u launch_exec=%u launch_ready=%u launch_failed=%u launch_batch=%u gates=%u "
+                       "at=%04x:%04x op=%02x%02x screen_prompt=%u\n",name,++waits,r,(unsigned long long)g_ticks,
+                       gv->shell.aware,gv->shell.prompt,gv->shell.batch,gv->exec_pending,wait_seen.returned,
+                       wait_seen.ready,wait_seen.idle,gv->launch_exec,gv->launch_ready,gv->launch_failed,
+                       gv->shell.launch_batch,gate_records,(unsigned)(gv->frame.tf.cs&0xFFFF),(unsigned)(ip&0xFFFF),
+                       op[0],op[1],prompt());
+                screen();
+                if (r!=2 || waits>expected) { CHECK(r==2 && waits==expected+1); break; }
+                CHECK(dosvm_keyboard(dosvm_key(gv),keys[waits-1]=='_' ? 0x1C0D : (uint8_t)keys[waits-1]));
+                waiting_input=false;
+            }
+            printf("H61 LAUNCH %s exec=%u returned=%u failed=%u exec_pending=%u shell_idle=%u dpmi=%u clients=%u\n",
+                   name,gv->launch_exec,gv->launch_returned,gv->launch_failed,gv->exec_pending,
+                   wait_seen.idle,gv->dpmi.active,gv->dpmi.clients);
+            printf("H61 GATES %s records=%u idle28=%u idle16=%u announces=%u\n",name,gate_records,
+                   gv->idle.count[DOSVM_IDLE_28],gv->idle.count[DOSVM_IDLE_16],gv->shell.announces);
             continue;
         }
 #endif
@@ -2273,6 +2914,10 @@ int main(int argc, char **argv)
             fault_dump();
             screen();
             if (stopped()) failures++;
+            /* fx-dpmi21: a play that returned to the prompt may be followed
+             * by the next command in the same VM (Jazz Jackrabbit's SETUP.EXE
+             * writes SOUNDCRD.INF to the session's overlay, then JAZZ.EXE). */
+            if (returned && !stopped() && i + 3 < argc) continue;
             break;
         }
         /* GUEST_BUDGET (instructions per command): long workloads (f3-06 DOOM). */
@@ -2384,6 +3029,7 @@ int main(int argc, char **argv)
         printf("restore edge: FAIL (requested PM boundary was not reached)\n");
         failures++;
     }
+    sites_report();
     printf("debug traps: rm=%llu flags=%llu returns=%llu other=%llu\n",
            (unsigned long long)db_rm, (unsigned long long)db_flags,
            (unsigned long long)db_return, (unsigned long long)db_other);
@@ -2404,6 +3050,10 @@ int main(int argc, char **argv)
            gv->perf.return_armed, gv->perf.return_hits, gv->perf.return_expired,
            gv->perf.return_fallbacks, gv->perf.return_reacquired, gv->perf.return_segmented);
     if (uart_baud) printf("UART timing: baud=%u records=%u ms=%llu\n", uart_baud, uart_records, (unsigned long long)uart_ms);
+    if (gv->wp.armed || gv->protect)       /* fx-bc-dos3: GUEST_PROTECT=1 evidence */
+        printf("H61 PROTECT armed=%u pages=%u data=%u spans=%u opens=%u closes=%u system_faults=%u violations=%u last=%05x>%05x\n",
+               gv->wp.armed, gv->wp.pages, gv->wp.data_pages, gv->wp.map.systems, gv->wp.opens, gv->wp.closes,
+               gv->wp.system_faults, gv->wp.violations, gv->wp.last_code, gv->wp.last_store);
     printf("guest runner: %s (%llu instructions, %llu traps, %u unexpected)\n", failures || unexpected ? "FAIL" : "PASS",
            (unsigned long long)instructions, (unsigned long long)traps, unexpected);
 #ifdef CIUKI_DOSVM_FILE_CPU

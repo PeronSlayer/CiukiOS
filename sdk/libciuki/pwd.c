@@ -14,6 +14,7 @@
 #include <pwd.h>
 #include <stdint.h>
 #include <string.h>
+#include "../../apps/accounts/account_rules.h"
 int __ciuki_account_rpc(uint32_t, const void *, uint32_t, void *, uint32_t, uint32_t *);
 enum { ACCOUNTS_LOOKUP = 1, ACCOUNTS_PROFILE = 8 };
 struct account_entry {
@@ -32,16 +33,9 @@ static int field(const uint8_t *p, size_t n)
     for (const uint8_t *q = end; q < p + n; q++) if (*q) return 0;
     return 1;
 }
-static int same_name(const char *a, const char *b)
-{
-    for (;; a++, b++) {
-        int x = (unsigned char)*a, y = (unsigned char)*b;
-        if (x >= 'A' && x <= 'Z') x += 32;
-        if (y >= 'A' && y <= 'Z') y += 32;
-        if (x != y) return 0;
-        if (!x) return 1;
-    }
-}
+/* fx-accounts2: the account service's case-insensitive comparison of
+ * Windows-like names (accented letters fold too). */
+static int same_name(const char *a, const char *b) { return acct_rule_name_equal(a, b); }
 static void select_body(uint8_t body[312], uint32_t uid, const char *name)
 {
     memset(body, 0, 312);

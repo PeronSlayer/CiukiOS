@@ -9,10 +9,13 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/audio_backend.h>
+#include <ciuki/maestro.h>
 
 uint32_t audio_voice_mask(const struct audio_dma_device *d)
-{ return d->kind==AUDIO_CMIPCI || d->kind==AUDIO_EMU10K2 ? UINT32_MAX :
-    d->kind==AUDIO_ALI5451 || d->kind==AUDIO_EMU10K1 ? 0x7fffffffu : 0x3fffffffu; }
+{ return d->kind==AUDIO_SB16 || d->kind==AUDIO_SOLO1 ? 0xffffffu :
+    audiomore_mmio(d->kind) || crystal_kind(d->kind) || d->kind==AUDIO_CMIPCI || d->kind==AUDIO_EMU10K2 || d->kind==AUDIO_YMFPCI ? UINT32_MAX :
+    d->kind==AUDIO_ALI5451 || d->kind==AUDIO_EMU10K1 ? 0x7fffffffu :
+    (d->kind==AUDIO_MAESTRO3 || d->kind==AUDIO_EMU10K1X) ? 0x0fffffffu : 0x3fffffffu; } /* maestro3.c: DMA_BIT_MASK(28) */
 
 /* All phases, including posted-write readback, share one 100-ms budget.
  * register_lock serializes transactions; IRQ paths never use this deadline. */
@@ -94,6 +97,7 @@ int audio_voice_halt(struct audio_dma_device *d, unsigned start, unsigned stop,
 
 static bool capture_idle_proof(int h, gen_t generation)
 {
+    if(audio_capture_claim_idle)return audio_capture_claim_idle(h,generation);
     return audio_dma.claims[6] == h && audio_dma.generations[6] == generation &&
            !audio_dma.capture.running && !audio_dma.state.quarantine;
 }
@@ -125,6 +129,12 @@ static int capture_close_locked(struct audio_dma_device *d)
     if (e) {
         capture_quarantine(d, c->running ? "capture_stop_unproved" : "capture_codec_restore_failed");
         return -EIO;
+    }
+    if (c->uncached) {
+        if (vmm_dma_uncached(c->phys,c->pages,false)) {
+            capture_quarantine(d,"capture_cache_restore_failed"); return -EIO;
+        }
+        c->uncached=false;
     }
     if (mm_unpin && c->descriptor_pin.ticket) {
         e = mm_unpin(&c->descriptor_pin, c->descriptor_pin.generation);
@@ -166,7 +176,7 @@ int audio_capture_close(struct audio_dma_device *d, uint32_t generation)
 
 int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
 {
-    if (!generation || d != &audio_dma) return -EINVAL;
+    if (!generation || !d) return -EINVAL;
     if (!d->capture_ops) return -EOPNOTSUPP;
     kmutex_lock(&d->register_lock);
     struct audio_capture *c = &d->capture;
@@ -174,10 +184,16 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
             c->generation ? -EBUSY : 0;
     if (!e && d->kind==AUDIO_CMIPCI && d->cmi.running) e=-EBUSY;
     if (!e && (d->kind==AUDIO_EMU10K1 || d->kind==AUDIO_EMU10K2) && d->emu.capture_running) e=-EBUSY;
+    if (!e && maestro_kind(d->kind) && maestro_capture_active(d)) e=-EBUSY;
     if (e) { kmutex_unlock(&d->register_lock); return e; }
+    if (!e && maestro_kind(d->kind)) {
+        /* Already covered by the backend's bidirectional arena pin/claim.
+         * Zero owned pages prevents a second lease or an alias free. */
+        c->phys=d->phys+MAESTRO_CAPTURE_OFFSET;c->pcm=P2V(c->phys);
+    }
     if (!e && !c->phys) {
-        unsigned pages = AUDIO_HW_BYTES / PAGE_SIZE + (d->kind == AUDIO_ICH ? 1u : 0u);
-        uint32_t phys = pmm_alloc_dma_run(pages, 1);
+        unsigned pages = AUDIO_HW_BYTES / PAGE_SIZE + ((d->ops!=&audioroute_native_ops && (d->kind == AUDIO_ICH || d->kind==AUDIO_VIA686 || d->kind==AUDIO_VIA8233)) ? 1u : 0u);
+        uint32_t phys = pmm_alloc_dma_run(pages, d->kind==AUDIO_SB16 ? pages : 1);
         if (!phys) e = -ENOMEM;
         else {
             c->phys = phys; c->pcm = P2V(phys); c->pages = pages;
@@ -185,8 +201,12 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
             audio.commitment_pages += pages;
             if (phys > audio_voice_mask(d) - (pages * PAGE_SIZE - 1)) e = -EIO;
         }
+        if (!e && d->kind==AUDIO_ICH && d->pci.vendor==0x8086 && d->pci.device==0x7195) {
+            e=vmm_dma_uncached(phys,pages,true);
+            if (!e) c->uncached=true;
+        }
         if (!e) {
-            int h = registry_claim(RES_MMIO, phys, phys + pages * PAGE_SIZE, d->name, false);
+            int h = registry_claim(RES_MMIO, phys, phys + pages * PAGE_SIZE, d->playback_owner[0]?d->playback_owner:d->name, false);
             if (h < 0) e = h;
             else {
                 d->claims[6] = h; d->generations[6] = registry_get(h)->generation;
@@ -198,13 +218,15 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
         c->generation = gen_alloc();
         if (!c->generation) e = -ENOMEM;
     }
-    if (!e && mm_pin) {
+    if (!e && mm_pin && c->pages) {
         c->pin = (struct mm_pin){.generation=c->generation,.first_pfn=c->phys/PAGE_SIZE,
             .pages=AUDIO_HW_BYTES/PAGE_SIZE,.address_mask=audio_voice_mask(d),
-            .alignment=(d->kind==AUDIO_EMU10K1 || d->kind==AUDIO_EMU10K2) ? PAGE_SIZE : 4,
+            .alignment=d->kind==AUDIO_SB16 ? AUDIO_HW_BYTES :
+                (d->kind==AUDIO_EMU10K1 || d->kind==AUDIO_EMU10K2) ? PAGE_SIZE : 4,
+            .boundary=d->kind==AUDIO_SB16 ? 65536u : 0,
             .direction=MM_PIN_FROM_DEVICE};
         e = mm_pin(&c->pin);
-        if (!e && d->kind == AUDIO_ICH) {
+        if (!e && d->ops!=&audioroute_native_ops && (d->kind == AUDIO_ICH || d->kind==AUDIO_VIA686 || d->kind==AUDIO_VIA8233)) {
             c->descriptor_pin=(struct mm_pin){.generation=c->generation,
                 .first_pfn=(c->phys+AUDIO_HW_BYTES)/PAGE_SIZE,.pages=1,
                 .address_mask=audio_voice_mask(d),.alignment=8,.direction=MM_PIN_TO_DEVICE};
@@ -217,10 +239,13 @@ int audio_capture_open(struct audio_dma_device *d, uint32_t *generation)
         c->codec_changed = true;
         e = d->capture_source ? d->capture_source(d, CIUKI_CAPTURE_LINE) :
             d->voice_codec_write(d, 0x1a, 0x0404); /* line-in L/R */
-        if (!e) e = d->voice_codec_write(d, 0x1c, 0); /* unmuted 0 dB */
+        if (!e && !d->capture_source) e = d->voice_codec_write(d, 0x1c, 0); /* unmuted 0 dB */
     }
     if (!e) {
         memset(c->pcm, 0, AUDIO_HW_BYTES);
+        c->rate = AUDIO_RATE;
+        c->source = CIUKI_CAPTURE_LINE;
+        c->phase = 0;
         c->produced = c->consumed = c->last_frame = 0;
         c->failed = false; c->running = true;
         e = d->capture_ops->start(d);
@@ -242,6 +267,7 @@ int audio_capture_source(struct audio_dma_device *d, uint32_t generation, unsign
         d->capture_source ? d->capture_source(d,source) :
         d->voice_codec_write(d,0x1a,source==CIUKI_CAPTURE_MIC ? 0x0000 :
             source==CIUKI_CAPTURE_LINE ? 0x0404 : source==CIUKI_CAPTURE_CD ? 0x0101 : 0x0505);
+    if(!e)d->capture.source=source;
     kmutex_unlock(&d->register_lock);
     return e;
 }
@@ -257,7 +283,7 @@ int audio_capture_read(struct audio_dma_device *d, uint32_t generation,
     if (!e && frames) {
         uint64_t now = d->io.now(d->io.cookie);
         unsigned pos;
-        if (now - c->observed >= AUDIO_HW_SLOTS * AUDIO_QUANTUM * 1000u / AUDIO_RATE)
+        if (now - c->observed >= AUDIO_HW_SLOTS * AUDIO_QUANTUM * 1000u / c->rate)
             e = -EIO;
         else e = d->capture_ops->cursor(d, &pos);
         if (!e) {
@@ -272,17 +298,23 @@ int audio_capture_read(struct audio_dma_device *d, uint32_t generation,
         if (!e) {
             uint64_t safe = c->produced > AUDIO_QUANTUM ? c->produced - AUDIO_QUANTUM : 0;
             unsigned available = safe > c->consumed ? (unsigned)(safe - c->consumed) : 0;
-            unsigned count = frames < available ? frames : available;
-            for (unsigned i = 0; i < count; i++) out[i] = c->pcm[(c->consumed + i) % (AUDIO_HW_SLOTS * AUDIO_QUANTUM)];
+            unsigned count=0, advance=0, phase=c->phase;
+            /* Retain the rational phase across reads. The public copied
+             * format stays 48 kHz even with a shared 44.1-kHz ADC clock. */
+            while (count<frames && advance<available) {
+                unsigned at=(c->consumed+advance)%(AUDIO_HW_SLOTS*AUDIO_QUANTUM);
+                out[count++]=d->capture_ops->sample ? d->capture_ops->sample(d,at) : c->pcm[at];
+                phase+=c->rate; advance+=phase/AUDIO_RATE; phase%=AUDIO_RATE;
+            }
             /* An interrupt may delay the copy. Revalidate ownership before
              * returning data; ambiguous/overwritten output is never accepted. */
             unsigned after;
-            if (d->io.now(d->io.cookie) - c->observed >= AUDIO_HW_SLOTS * AUDIO_QUANTUM * 1000u / AUDIO_RATE ||
+            if (d->io.now(d->io.cookie) - c->observed >= AUDIO_HW_SLOTS * AUDIO_QUANTUM * 1000u / c->rate ||
                 d->capture_ops->cursor(d, &after) ||
                 c->produced + (after + AUDIO_HW_SLOTS * AUDIO_QUANTUM - pos) %
                     (AUDIO_HW_SLOTS * AUDIO_QUANTUM) - c->consumed >=
                     (AUDIO_HW_SLOTS - 1) * AUDIO_QUANTUM) e = -EIO;
-            else { c->consumed += count; e = count ? (int)count : -EAGAIN; }
+            else { c->consumed += advance; c->phase=phase; e = count ? (int)count : -EAGAIN; }
         }
         if (e == -EIO) {
             c->failed = true;

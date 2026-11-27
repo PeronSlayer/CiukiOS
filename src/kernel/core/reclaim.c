@@ -8,6 +8,7 @@
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/pager.h>
+#include <ciuki/kmod.h>
 
 extern void ledger_reclaim_account(const struct reclaim_result *, unsigned, unsigned, unsigned);
 extern void ledger_reclaim_owner_delta(unsigned, int32_t);
@@ -126,7 +127,7 @@ void reclaim_poll(uint64_t now)
     if (active && !v.pressure && !work_active) end_episode(&v);
     if ((!pending.episodes && !active) || (last_report && now-last_report<1000)) { irq_restore(f); return; }
     if (active) capture_episode(&v);
-    /* Exact per-category resident snapshots remain in the 30 s ledger.
+    /* Exact per-category resident snapshots remain in the 60 s ledger.
      * The single protected episode summary coalesces rapid pressure bursts. */
     uint32_t episodes=pending.episodes, scanned=pending.scanned, reclaimed=pending.reclaimed;
     uint32_t dirty=pending.dirty, inflight=pending.inflight, pinned=pending.pinned;
@@ -285,6 +286,10 @@ void reclaim_slice(void)
     /* 500 us dispatch guard leaves 500 us for the final bounded step and
      * snapshot. Every empty translation/descriptor/cursor advance counts. */
     unsigned limit=g_tsc_per_ms?RECLAIM_SLICE_PAGES:1u;
+    /* fx-kmod KM6: at most one retired module text run per slice, inside the
+     * guard. Never from reclaim_wake (PMM exclusion); kmod_run_return makes
+     * the run writable before pmm_free. */
+    if (kmod_reclaim_step && reclaim_us(start)<500) (void)kmod_reclaim_step();
     for (unsigned steps=0;steps<limit && reclaim_us(start)<500;steps++) {
         if (!ledger_pressure()) break;
         struct reclaim_result r={.scanned=1};
@@ -357,6 +362,12 @@ unsigned reclaim_prewrite_slice(unsigned limit)
     }
     return queued;
 }
+/* uaddr.c; weak for the paging models that link no address spaces. */
+#pragma weak ua_spare_trim
+extern uint32_t ua_spare_trim(void);
+/* fx-dllcache imagecache.c; weak for the models without the Win32 personality. */
+#pragma weak w32_image_cache_trim
+extern uint32_t w32_image_cache_trim(void);
 static bool pressure_ready(void *arg) { (void)arg; return ledger_pressure(); }
 /* f0-49: a task waiting for a frame (committed memory) asks for slices
  * back to back for 100 ms instead of one per 10 ms; each slice is still
@@ -368,13 +379,30 @@ void reclaim_hurry(void)
     if (until>hurry_until) hurry_until=until;
     if (worker_online) kwait_wake_irq(&pressure_wait,false);
 }
+/* One round of the worker under pressure. fx-hlplay round 4: the
+ * low-water crossing first takes back the frames processes keep for their
+ * next commit (uaddr.c spares): free memory that costs no write-back. Under
+ * Windows 95/98 a decommitted page's frame is on the VMM's free list at once
+ * (Windows 95 DDK, "About Free Physical Page Management"). */
+static uint32_t spare_trims;
+static void reclaim_pressure_round(void)
+{
+    uint32_t (*trim)(void)=ua_spare_trim;
+    uint32_t trimmed=trim ? trim() : 0;
+    if (trimmed && !(spare_trims++&63u)) klog("[mem] spare-trim pages=%u rounds=%u",trimmed,spare_trims);
+    /* f0-42 M3 order: unused cache first. Win32 images no process maps
+     * (fx-dllcache) cost no write-back; mapped pages stay with their views. */
+    uint32_t (*images)(void)=w32_image_cache_trim;
+    if (images && ledger_pressure()) (void)images();
+    if (ledger_pressure()) reclaim_slice();
+}
 static void reclaim_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         kwait_wait_until(&pressure_wait,pressure_ready,0,deadline_after_ms(1000));
         if (ledger_pressure()) {
-            reclaim_slice();
+            reclaim_pressure_round();
             if (g_ticks<hurry_until) kpreempt_point(); else task_sleep_ms(10);
         }
     }

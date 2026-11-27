@@ -12,6 +12,7 @@
 #include <ciuki/systime.h>
 #include <ciuki/security.h>
 #pragma weak timezone_env
+extern bool system_ssh_enabled(void) __attribute__((weak)); /* fx-ota ssh */
 #pragma weak console_splash_phase
 extern void dosvm_client_poll(void) __attribute__((weak));
 extern void entropy_desktop_presented(void) __attribute__((weak)); /* f6-21 */
@@ -27,15 +28,27 @@ extern int px_security_cwd(struct process *, const char *) __attribute__((weak))
 static uint32_t desktop_pid, desktop_deaths;
 
 static bool bootstrap_attempted;
-static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } trusted_roles[6];
+static struct { uint32_t pid, generation; uint64_t retry_at; bool enabled; } trusted_roles[CIUKI_SECURITY_ROLE_SSHD+1];
 /* G13 (ER-3): an abnormal death of the bootstrap desktop restarts it, as
  * Windows 9x restarts a crashed Explorer shell. At most three restarts in a
  * minute; after that (or when the restart cannot start) the console takes
  * over as before. Probe and stand-in desktops are never restarted. */
+/* fx-acc28: bound on the first account batch in a probe boot (entropy for
+ * the installation SID included; the f6 browser probe waits up to 90 s). */
+#define SUPERVISOR_PROVISION_MS 90000u
 #define DESKTOP_RESTART_MAX 3u
 #define DESKTOP_RESTART_WINDOW_MS 60000u
 #define DESKTOP_RESTART_WAIT_MS 5000u
 static bool desktop_restartable, desktop_restarting;
+/* fx-reboot-busy (proc/power_end.c): while an orderly REBOOT/OFF ends the
+ * programs, nothing restarts (process creation is refused); when it is
+ * refused, the bootstrap desktop it ended comes back, whatever its exit
+ * status (a desktop asked to end exits 0), and the roles restart below. */
+#include <ciuki/power_end.h>
+#pragma weak power_spawn_refused
+#pragma weak power_console_desktop_gone
+#pragma weak power_console_restart_due
+static bool power_ending(void) { return power_spawn_refused && power_spawn_refused(); }
 static uint32_t desktop_restarts, desktop_restart_old;
 static uint64_t desktop_restart_first, desktop_restart_deadline;
 static char observed_probe[24];
@@ -111,6 +124,21 @@ int supervisor_spawn(const char *path, const char *const argv[], const char *cwd
 static int spawn_process(const char *path, const char *const argv[], const char *cwd,
                          bool desktop, bool setup, uint32_t role, struct process **out)
 {
+    /* fx-acc27: an interactive credential is never issued over an unmanaged
+     * system volume. supervisor_bootstrap binds OWNER and the volume policy
+     * before LOGON; test boots that start the desktop directly (the f6
+     * browser, installer, play and restart probes) skipped it, so every
+     * process ran without SEALED/SECRET rules (img26 beta-download-denied:
+     * NetSurf created /System/Services/beta-denied.txt, no "[owner] system
+     * volume C: policy bound" in that boot). Attach is once per boot. */
+    if (desktop) {
+        extern void owner_system_boot(void) __attribute__((weak));
+        if (owner_system_boot) owner_system_boot();
+        /* fx-acc28: attach alone left a ready image UNPROVISIONED in probe
+         * boots; complete its first account batch first. Probes call this
+         * before their ledgers, so here it is normally already a no-op. */
+        if (g_boot.flags & CBI_F_TEST_REQUEST) (void)supervisor_probe_system_volume();
+    }
     const struct ciuki_file_ops *files = proc_get_file_ops();
     if (!files || !files->open) return -ENOENT;
     struct ciuki_file file = { 0 };
@@ -194,6 +222,18 @@ static int spawn_process(const char *path, const char *const argv[], const char 
             task_set_class(thread->task, P_INTERACTIVE);
             task_focus(thread->task);
         }
+        /* fx-animfluid round 3: the trusted logon screen runs in the high
+         * class (level 13, SCHED_HIGH), above the session desktop it shows
+         * "Please wait" for. At level 7 it ran only when the 100 ms
+         * starvation boost lifted it over the starting desktop (9) and the
+         * boot probes (9-10): T23 upd12m boot 52, "logon-ui#44 class=2
+         * base=7", first dissolve frame after 755 ms, a 15,048 px frame
+         * taking 111 ms, frames=2. Microsoft's SetPriorityClass names
+         * HIGH_PRIORITY_CLASS (base 13) for a UI that "must respond quickly
+         * when called by the user, regardless of the load". LOGON_UI is
+         * single-threaded, sleeps between 60 Hz frames and polls every
+         * 20 ms while hidden (5 per mille of the CPU on an idle desktop). */
+        if (role == CIUKI_SECURITY_ROLE_LOGON_UI) task_set_class(thread->task, P_HIGH);
     }
     if (file.close) file.close(file.cookie);
     proc_strings_free(strings);
@@ -225,6 +265,66 @@ int supervisor_spawn_security_role(uint32_t role, struct process **out)
 }
 int supervisor_spawn_account_service(struct process **out)
 { return supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_ACCOUNT,out); }
+
+/* fx-acc28: every user thread of p is blocked (ACCOUNT waits in its server
+ * loop after the batch; a running or ready thread is still publishing). */
+static bool process_waiting(const struct process *p)
+{
+    unsigned seen=0;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (!t || t->process!=p || !t->task) continue;
+        if (t->task->state!=T_BLOCKED) return false;
+        seen++;
+    }
+    return seen!=0;
+}
+/* fx-acc28: a probe boot issues the interim uid-1000 desktop credential
+ * (security_bootstrap_desktop) without supervisor_bootstrap, so no ACCOUNT
+ * service ran: the system volume of a ready image stayed UNPROVISIONED,
+ * which the contract leaves unmanaged and administrator-writable (img27c
+ * beta-download-denied: NetSurf saved /System/Services/BETA-D~1.TXT after
+ * "[owner] system volume C: unprovisioned"). A normal boot starts ACCOUNT
+ * before LOGON, and LOGON starts no session before the seed is consumed.
+ * Probes follow the same order: the sealed ACCOUNT service performs the
+ * installation's first account batch (OWNER RESERVE binds the volume policy
+ * and OWNER lease), then the probe takes its ledgers and spawns the desktop.
+ * Called after the probe's write gate; a no-op once the seed is consumed,
+ * on a provisioned volume and without the sealed image (k01 interim rule). */
+int supervisor_probe_system_volume(void)
+{
+    extern void owner_system_boot(void) __attribute__((weak));
+    extern bool owner_system_provisioning(void) __attribute__((weak));
+    extern int owner_system_state(void) __attribute__((weak));
+    if (!owner_system_boot || !owner_system_provisioning || !owner_system_state) return 0;
+    owner_system_boot();
+    if (!owner_system_provisioning()) return 0;
+    uint64_t start=g_ticks;
+    uint32_t pid=trusted_roles[CIUKI_SECURITY_ROLE_ACCOUNT].pid;
+    struct process *account=pid ? proc_find(pid) : 0;
+    int result=0;
+    if (!account || account->state!=PROC_LIVE) {
+        result=supervisor_spawn_account_service(&account);
+        if (result<0) {
+            klog("[supervisor] system volume provisioning unavailable: account service %d",result);
+            return result==-ENOENT ? 0 : result;
+        }
+        pid=account->pid;
+    }
+    unsigned quiet=0;
+    while (g_ticks-start<SUPERVISOR_PROVISION_MS) {
+        account=proc_find(pid);
+        if (!account || account->state!=PROC_LIVE) { result=-ESRCH; break; }
+        /* Consumed, then three consecutive blocked samples: the service has
+         * finished the batch's trailing writes before the probe's ledgers. */
+        if (!owner_system_provisioning() && (quiet=process_waiting(account) ? quiet+1 : 0)>=3) break;
+        task_sleep_ms(50);
+    }
+    if (!result && owner_system_provisioning()) result=-ETIMEDOUT;
+    klog("[supervisor] system volume provisioning state=%d result=%d ms=%llu",owner_system_state(),result,
+         (unsigned long long)(g_ticks-start));
+    return result;
+}
 
 /* f3-02: the DOS window authority (syscall 70) follows only an exact
  * "/Programs/dosbox" spawned by the supervisor or by a process that owns both a
@@ -325,6 +425,12 @@ void supervisor_bootstrap(void)
          * session_launch records it); this is the normal-boot milestone
          * that replaces "spawning /Programs/desktop" on LOGON images. */
         klog("[supervisor] bootstrap: trusted logon pid=%d",logon_result);
+        /* fx-ota ssh: the SSH service only when the trial configuration or
+         * the boot option asks for it (off on release images). */
+        if (system_ssh_enabled && system_ssh_enabled()) {
+            int ssh_result=supervisor_spawn_security_role(CIUKI_SECURITY_ROLE_SSHD,&trusted);
+            klog("[supervisor] ssh service %s: %d",ssh_result>0 ? "pid" : "unavailable",ssh_result);
+        }
         return;
     }
     if (logon_result!=-ENOENT) {
@@ -392,6 +498,7 @@ static bool supervisor_restart_allowed(uint64_t now_ms)
  * the collection after this poll performs) before the new one can take them. */
 static void desktop_restart_step(void)
 {
+    if (power_ending()) { desktop_restart_deadline = g_ticks + DESKTOP_RESTART_WAIT_MS; return; }
     struct process *old = proc_find(desktop_restart_old);
     bool released = !old || old->state == PROC_ZOMBIE;
     if (!released && g_ticks < desktop_restart_deadline) {
@@ -422,13 +529,27 @@ static void desktop_restart_step(void)
 
 void supervisor_poll(void)
 {
+    /* fx-sessionr3: the scheduler watchdog's emergency record reaches the
+     * disk from here, never from the timer interrupt. */
+    extern void sched_watchdog_flush(void) __attribute__((weak));
+    if (sched_watchdog_flush) sched_watchdog_flush();
     security_poll();
     if (secure_console_poll) secure_console_poll(); /* sec-k07: attention, neutral frame, drain */
     extern void owner_service_poll(void) __attribute__((weak));
     if(owner_service_poll) owner_service_poll();
     /* Restart only roles that this manifest actually started. Missing images
      * on transitional/test boots never become a public registration route. */
-    for (unsigned role=1;role<ARRAY_SIZE(trusted_roles);role++) {
+    bool ending = power_ending();
+    /* A refused shutdown ended the bootstrap desktop: start it again once it
+     * is gone (no throttle: it did not fail). A desktop still exiting keeps
+     * the request pending (power_end.c). LOGON images keep their screen. */
+    if (!ending && desktop_restartable && power_console_restart_due &&
+        power_console_restart_due(desktop_pid != 0 || desktop_restarting)) {
+        desktop_restarting = true;
+        desktop_restart_deadline = g_ticks + DESKTOP_RESTART_WAIT_MS;
+        klog("[supervisor] restart refused: the console desktop starts again (old pid=%u)", desktop_restart_old);
+    }
+    for (unsigned role=1;role<ARRAY_SIZE(trusted_roles) && !ending;role++) {
         if (!trusted_roles[role].enabled || role==CIUKI_SECURITY_ROLE_OWNER) continue;
         struct process *p=proc_find(trusted_roles[role].pid);
         if (p && p->state==PROC_LIVE && security_process_live(p) &&
@@ -454,6 +575,14 @@ void supervisor_poll(void)
             if (w32_services_desktop_died) w32_services_desktop_died(pid);
             /* A clean exit (status 0) leaves the console; a fault, a signal
              * or an unknown end restarts the shell. */
+            if (desktop_restartable && power_console_desktop_gone && power_console_desktop_gone(pid)) {
+                /* Ended by the power stage, or still exiting when the restart
+                 * was refused: back only if the restart is refused. */
+                desktop_restart_old = pid;
+                klog("[supervisor] desktop ended by the power sequence pid=%u status=%d", pid, status);
+                proc_notify();
+                return;
+            }
             if (desktop_restartable && status != 0 && supervisor_restart_allowed(g_ticks)) {
                 desktop_restarting = true;
                 desktop_restart_old = pid;

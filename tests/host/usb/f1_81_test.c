@@ -3,6 +3,7 @@
 #define main storage_fixture_main
 #include "storage_test.c"
 #undef main
+#include "../../../src/kernel/fs/native_layout.h"
 
 static void transport_latency(const char *path, unsigned mode, bool baseline)
 {
@@ -95,6 +96,21 @@ static void directory_latency(const char *path, bool irq, bool baseline)
     assert(!fat_prepare_removable(&vol,&cache,block(),0,block()->capacity));
     vol.preparing=false;vfs_init(&v);assert(!vfs_attach(&v,4,&vol));
     assert(!vfs_table_init(&v,&table,4));
+    /* Recovery discovery is a bounded mount phase, not directory
+     * read-ahead. Execute it, then make the measured listing cold again. */
+    assert(vol.layout_probe_pending && !vol.layout_checked);
+    unsigned probe_before=m.read_commands;
+    int probe;
+    do {
+        unsigned turn_before=m.read_commands;
+        probe=fat_layout_probe_step(&vol,3);
+        assert(probe>=0 && m.read_commands-turn_before<=3);
+    } while (!probe);
+    unsigned probe_commands=m.read_commands-probe_before;
+    assert(probe==1 && vol.layout_checked && !vol.layout_probe_pending && !vol.layout_recovery);
+    assert(probe_commands==19); /* 300 short entries and the end marker. */
+    printf("F1-81 mount probe: READs=%u, at most 3 per turn\n",probe_commands);
+    cache_invalidate(&cache,block(),false);
     unsigned before=m.read_commands,entries=0;
     uint64_t begin=m.now;
     struct vfs_find find;struct fat_entry entry;

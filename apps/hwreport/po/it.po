@@ -1,0 +1,746 @@
+# CiukiOS hwreport: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS hwreport\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid " (%s free)"
+msgstr " (%s liberi)"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Documents%s"
+msgstr "Documenti%s"
+
+#: apps/hwreport/collect_ui.c
+msgid "USB stick"
+msgstr "chiavetta USB"
+
+#: apps/hwreport/collect_ui.c
+msgid "floppy disk"
+msgstr "dischetto"
+
+#: apps/hwreport/collect_ui.c
+msgid "disk"
+msgstr "disco"
+
+#: apps/hwreport/collect_ui.c
+msgid "ended normally"
+msgstr "terminato normalmente"
+
+#: apps/hwreport/collect_ui.c
+msgid "did not end normally"
+msgstr "non terminato normalmente"
+
+#: apps/hwreport/collect_ui.c
+msgid "running now"
+msgstr "in corso"
+
+#: apps/hwreport/collect_ui.c
+msgid "end not recorded"
+msgstr "fine non registrata"
+
+#: apps/hwreport/collect_ui.c
+msgid "One file, CIUKILOG.ZIP, with what the CiukiOS team needs to study a problem:"
+msgstr "Un solo file, CIUKILOG.ZIP, con ciò che serve al gruppo di CiukiOS per studiare un problema:"
+
+#: apps/hwreport/collect_ui.c
+msgid "- the hardware report, the installed build and the driver states;"
+msgstr "- il rapporto hardware, la build installata e lo stato dei driver;"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "- the logs of this boot, the previous one and the last failed one (%s);"
+msgstr "- i registri di questo avvio, del precedente e dell'ultimo non riuscito (%s);"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "- the logs of this boot and the previous one (%s);"
+msgstr "- i registri di questo avvio e del precedente (%s);"
+
+#: apps/hwreport/collect_ui.c
+msgid "- the log of this boot (there is no earlier one);"
+msgstr "- il registro di questo avvio (non ce ne sono di precedenti);"
+
+#: apps/hwreport/collect_ui.c
+msgid "- no boot log could be read (see the list);"
+msgstr "- non è stato possibile leggere alcun registro di avvio (vedere l'elenco);"
+
+#: apps/hwreport/collect_ui.c
+msgid "- black box, crash, hang and startup records, the last self-test report."
+msgstr "- scatola nera, arresti anomali, blocchi e avvio, l'ultimo rapporto di autotest."
+
+#: apps/hwreport/collect_ui.c
+msgid "Removed before saving: user, computer and network names, user folders and"
+msgstr "Rimossi prima del salvataggio: nomi di utenti, computer e reti, cartelle e"
+
+#: apps/hwreport/collect_ui.c
+msgid "personal file names, addresses, e-mail and chat names, typed text."
+msgstr "nomi di file personali, indirizzi, nomi e-mail e chat, testo digitato."
+
+#: apps/hwreport/collect_ui.c
+msgid "Program, module, symbol and shortcut names are kept, installed or portable."
+msgstr "Restano i nomi di programmi, moduli, simboli e collegamenti, anche portabili."
+
+#: apps/hwreport/collect_ui.c
+msgid "Nothing is sent automatically. Save the ZIP, then upload it yourself."
+msgstr "Nulla viene inviato automaticamente. Salvare lo ZIP, poi caricarlo di persona."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Open %s; the report page is linked there."
+msgstr "Aprire %s e seguire il link alla pagina delle segnalazioni."
+
+#: apps/hwreport/collect_ui.c
+msgid "Upload the ZIP by hand through the form, with a description of the problem."
+msgstr "Caricare lo ZIP di persona tramite il modulo, con una descrizione del problema."
+
+#: apps/hwreport/collect_ui.c
+msgid "You can use another computer with Internet access."
+msgstr "Si può usare un altro computer con accesso a Internet."
+
+#: apps/hwreport/collect_ui.c
+msgid "not present"
+msgstr "non presente"
+
+#: apps/hwreport/collect_ui.c
+msgid "needs an administrator"
+msgstr "richiede un amministratore"
+
+#: apps/hwreport/collect_ui.c
+msgid "cannot be read"
+msgstr "non leggibile"
+
+#: apps/hwreport/collect_ui.c
+msgid "left out: not the last failed boot"
+msgstr "escluso: non è l'ultimo avvio non riuscito"
+
+#: apps/hwreport/collect_ui.c
+msgid "left out: too large"
+msgstr "escluso: troppo grande"
+
+#: apps/hwreport/collect_ui.c
+msgid "partly read"
+msgstr "letto in parte"
+
+#: apps/hwreport/collect_ui.c
+msgid "saved"
+msgstr "salvato"
+
+#: apps/hwreport/collect_ui.c
+msgid "included"
+msgstr "incluso"
+
+#: apps/hwreport/collect_ui.c
+msgid "Smaller collection for this destination: the start and the end of each log."
+msgstr "Raccolta ridotta per questa destinazione: l'inizio e la fine di ogni registro."
+
+#: apps/hwreport/collect_ui.c
+msgid "Full collection."
+msgstr "Raccolta completa."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "About %s: not enough free space here."
+msgstr "Circa %s: spazio libero insufficiente qui."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "About %s (at most %s)."
+msgstr "Circa %s (al massimo %s)."
+
+#: apps/hwreport/collect_ui.c
+msgctxt "button:collect logs"
+msgid "&Cancel"
+msgstr "&Annulla"
+
+#: apps/hwreport/collect_ui.c
+msgctxt "button:collect logs"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Documents\\%s"
+msgstr "Documenti\\%s"
+
+#: apps/hwreport/collect_ui.c
+msgid "Cancelled. Nothing was saved."
+msgstr "Annullato. Non è stato salvato nulla."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Not enough space on %s. Nothing was saved: choose another destination."
+msgstr "Spazio insufficiente su %s. Non è stato salvato nulla: scegliere un'altra destinazione."
+
+#: apps/hwreport/collect_ui.c
+msgid "The medium was removed or changed. Nothing was saved."
+msgstr "Il supporto è stato rimosso o sostituito. Non è stato salvato nulla."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Saving failed: %s (%d). Nothing was saved."
+msgstr "Salvataggio non riuscito: %s (%d). Non è stato salvato nulla."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Saved %s (%s). %u parts could not be collected: see the list."
+msgstr "Salvato %s (%s). Non è stato possibile raccogliere %u parti: vedere l'elenco."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Saved %s (%s)."
+msgstr "Salvato %s (%s)."
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Collecting and saving: %u%% (%s). Keep the medium connected."
+msgstr "Raccolta e salvataggio: %u%% (%s). Lasciare collegato il supporto."
+
+#: apps/hwreport/collect_ui.c
+msgid "No writable destination. Insert a USB stick or a floppy disk and open this window again."
+msgstr "Nessuna destinazione scrivibile. Inserire una chiavetta USB o un dischetto e riaprire questa finestra."
+
+#: apps/hwreport/collect_ui.c
+msgid "The logs cannot be listed. Restart the computer and try again."
+msgstr "Impossibile elencare i registri. Riavviare il computer e riprovare."
+
+#: apps/hwreport/collect_ui.c
+msgid "Reading the system logs needs an administrator: only the other parts will be saved."
+msgstr "Per leggere i registri di sistema serve un amministratore: verranno salvate solo le altre parti."
+
+#: apps/hwreport/collect_ui.c
+msgid "Review the list, choose where to save, then click Save."
+msgstr "Controllare l'elenco, scegliere dove salvare, poi fare clic su Salva."
+
+#: apps/hwreport/collect_ui.c
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: apps/hwreport/collect_ui.c
+msgctxt "dialog:collect logs"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/hwreport/collect_ui.c
+msgctxt "dialog:collect logs"
+msgid "&Cancel"
+msgstr "&Annulla"
+
+#: apps/hwreport/collect_ui.c
+#, c-format
+msgid "Save CIUKILOG.ZIP on %s?\nAn earlier CIUKILOG.ZIP is replaced only by a complete new file; where that is not safe the new file is CIUKIL01.ZIP or the next free name."
+msgstr "Salvare CIUKILOG.ZIP su %s?\nUn CIUKILOG.ZIP già presente viene sostituito solo da un nuovo file completo; dove ciò non è sicuro il nuovo file si chiama CIUKIL01.ZIP o il nome libero successivo."
+
+#: apps/hwreport/collect_ui.c
+msgid "Collect logs for CiukiOS"
+msgstr "Raccogli i registri per CiukiOS"
+
+#: apps/hwreport/collect_ui.c
+msgid "Unable to start saving."
+msgstr "Impossibile avviare il salvataggio."
+
+#: apps/hwreport/collect_ui.c
+msgid "Collecting and saving: 0%. Keep the medium connected."
+msgstr "Raccolta e salvataggio: 0%. Lasciare collegato il supporto."
+
+#: apps/hwreport/collect_ui.c
+msgid "Save on:"
+msgstr "Salva su:"
+
+#: apps/hwreport/collect_ui.c
+msgctxt "button:collect logs"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/hwreport/collect_ui.c
+msgid "Looking for the logs and the hardware report..."
+msgstr "Ricerca dei registri e del rapporto hardware..."
+
+#: apps/hwreport/collect_ui.c apps/hwreport/main.c
+msgid "Unable to start collection worker."
+msgstr "Impossibile avviare l'operazione di raccolta."
+
+#: apps/hwreport/main.c
+msgid "Report preview: CIUKIREP.TXT."
+msgstr "Anteprima del rapporto: CIUKIREP.TXT."
+
+#: apps/hwreport/main.c
+#, c-format
+msgid "Full log preview %u/%u. Next preview cycles through all parts and the report."
+msgstr "Anteprima dei registri completi %u/%u. L'anteprima successiva scorre tutte le parti e il rapporto."
+
+#: apps/hwreport/main.c
+msgid "Full logs unavailable (I/O, size limit or memory). Report can still be saved."
+msgstr "Registri completi non disponibili (errore di I/O, limite di dimensione o memoria). È comunque possibile salvare il rapporto."
+
+#: apps/hwreport/main.c
+msgid "Exclude optional full logs"
+msgstr "Escludi i registri completi facoltativi"
+
+#: apps/hwreport/main.c
+#, c-format
+msgid "Save failed: %s (%d). No success confirmed. Retry on another drive."
+msgstr "Salvataggio non riuscito: %s (%d). Nessuna conferma di riuscita. Riprovare su un'altra unità."
+
+#: apps/hwreport/main.c
+#, c-format
+msgid "CIUKIREP.TXT saved; CIUKILOG.GZ failed: %s (%d)."
+msgstr "CIUKIREP.TXT salvato; CIUKILOG.GZ non riuscito: %s (%d)."
+
+#: apps/hwreport/main.c
+#, c-format
+msgid "Saved %c:\\CIUKIREP.TXT%s."
+msgstr "Salvato %c:\\CIUKIREP.TXT%s."
+
+#: apps/hwreport/main.c
+msgid " and CIUKILOG.GZ"
+msgstr " e CIUKILOG.GZ"
+
+#: apps/hwreport/main.c
+msgid "Collection failed; no report saved."
+msgstr "Raccolta non riuscita; nessun rapporto salvato."
+
+#: apps/hwreport/main.c
+msgid "USB FAT"
+msgstr "USB FAT"
+
+#: apps/hwreport/main.c
+msgid "Floppy"
+msgstr "Floppy"
+
+#: apps/hwreport/main.c
+msgid "Disk"
+msgstr "Disco"
+
+#: apps/hwreport/main.c
+msgid "Review the report. Click Drive to change the destination, then Save."
+msgstr "Controllare il rapporto. Fare clic su Unità per cambiare la destinazione, quindi su Salva."
+
+#: apps/hwreport/main.c
+msgid "No USB FAT drive found. Insert one and reopen Hardware Report."
+msgstr "Nessuna unità USB FAT trovata. Inserirne una e riaprire Rapporto hardware."
+
+#: apps/hwreport/main.c
+msgid "No writable drive found. Reopen after inserting a medium."
+msgstr "Nessuna unità scrivibile trovata. Riaprire dopo aver inserito un supporto."
+
+#: apps/hwreport/main.c
+msgid "The log collector could not be opened."
+msgstr "Impossibile aprire la raccolta dei registri."
+
+#: apps/hwreport/main.c
+msgid "Opening Collect logs for CiukiOS..."
+msgstr "Apertura di Raccogli i registri per CiukiOS..."
+
+#: apps/hwreport/main.c
+msgid "Include optional full logs"
+msgstr "Includi i registri completi facoltativi"
+
+#: apps/hwreport/main.c
+msgid "Only CIUKIREP.TXT will be saved."
+msgstr "Verrà salvato solo CIUKIREP.TXT."
+
+#: apps/hwreport/main.c
+msgid "Unable to start log worker."
+msgstr "Impossibile avviare l'operazione sui registri."
+
+#: apps/hwreport/main.c
+msgid "Preparing full BOOT.LOG, BOOT1.LOG and BOOT2.LOG with the same privacy filter..."
+msgstr "Preparazione di BOOT.LOG, BOOT1.LOG e BOOT2.LOG completi con lo stesso filtro per la privacy..."
+
+#: apps/hwreport/main.c
+msgctxt "dialog:hwreport save"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/hwreport/main.c
+msgctxt "dialog:hwreport save"
+msgid "&Cancel"
+msgstr "&Annulla"
+
+#: apps/hwreport/main.c
+msgid "Save Hardware Report"
+msgstr "Salva rapporto hardware"
+
+#: apps/hwreport/main.c
+msgid "Save CIUKIREP.TXT and the reviewed full logs as CIUKILOG.GZ?\nExisting exports will be replaced after each new file is written successfully."
+msgstr "Salvare CIUKIREP.TXT e i registri completi controllati come CIUKILOG.GZ?\nLe esportazioni esistenti verranno sostituite dopo ogni nuovo file scritto correttamente."
+
+#: apps/hwreport/main.c
+msgid "Save the report preview as CIUKIREP.TXT on the selected drive?\nAn existing report will be replaced after the new file is written successfully."
+msgstr "Salvare l'anteprima del rapporto come CIUKIREP.TXT nell'unità selezionata?\nUn rapporto esistente verrà sostituito dopo che il nuovo file sarà stato scritto correttamente."
+
+#: apps/hwreport/main.c
+msgid "Unable to start save worker."
+msgstr "Impossibile avviare l'operazione di salvataggio."
+
+#: apps/hwreport/main.c
+msgid "Writing report. Keep the medium connected until saving finishes."
+msgstr "Scrittura del rapporto in corso. Mantenere collegato il supporto fino al termine del salvataggio."
+
+#: apps/hwreport/main.c
+msgid "Hardware Report"
+msgstr "Rapporto hardware"
+
+#: apps/hwreport/main.c
+msgid "Collect logs for CiukiOS..."
+msgstr "Raccogli i registri per CiukiOS..."
+
+#: apps/hwreport/main.c
+msgid "Next preview"
+msgstr "Anteprima successiva"
+
+#: apps/hwreport/main.c
+msgid "Drive:"
+msgstr "Unità:"
+
+#: apps/hwreport/main.c
+msgid "&Save CIUKIREP.TXT"
+msgstr "&Salva CIUKIREP.TXT"
+
+#: apps/hwreport/main.c
+msgid "Collecting hardware inventory..."
+msgstr "Raccolta dell'inventario hardware..."
+
+#: apps/hwreport/native.c
+msgid "Not present"
+msgstr "Non presente"
+
+#: apps/hwreport/report.c
+msgid "CPU and memory map; SMBIOS and BIOS; PCI and USB; ACPI/PnP;\ndisplay and modes; audio, network and storage; power (AC, batteries);\nbuild identity;\nprivacy-filtered boot log, recent disk records and pending kernel records."
+msgstr "CPU e mappa della memoria; SMBIOS e BIOS; PCI e USB; ACPI/PnP;\nschermo e modalità; audio, rete e archiviazione; alimentazione (CA, batterie);\nidentità della build;\nregistro di avvio filtrato per la privacy, record recenti su disco e record del kernel in sospeso."
+
+#: apps/hwreport/report.c
+msgid "Saved locally only. No user files, network addresses, host names,\nserial numbers, volume labels or boot options. Log payloads are\nredacted except numeric hardware counters. Review the exact text below."
+msgstr "Salvato solo in locale. Nessun file dell'utente, indirizzo di rete, nome host,\nnumero di serie, etichetta di volume o opzione di avvio. I contenuti dei registri\nsono oscurati, tranne i contatori numerici dell'hardware. Controllare il testo esatto qui sotto."
+
+#: apps/hwreport/report.c
+msgid "unavailable"
+msgstr "non disponibile"
+
+#: apps/hwreport/report.c
+msgid "  Invalid resource count\n"
+msgstr "  Numero di risorse non valido\n"
+
+#: apps/hwreport/report.c
+msgid "memory"
+msgstr "memoria"
+
+#: apps/hwreport/report.c
+msgid "unknown"
+msgstr "sconosciuto"
+
+#: apps/hwreport/report.c
+msgid " (extent unknown)"
+msgstr " (estensione sconosciuta)"
+
+#: apps/hwreport/report.c
+msgid "Binding: volume quarantined/read-only; file details excluded\n"
+msgstr "Associazione: volume in quarantena/sola lettura; dettagli dei file esclusi\n"
+
+#: apps/hwreport/report.c
+msgid "Binding: "
+msgstr "Associazione: "
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Unavailable (error %d)\n"
+msgstr "Non disponibile (errore %d)\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "%u other log records redacted\n"
+msgstr "%u altri record del registro oscurati\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Build file: %s not present on this system\n"
+msgstr "File di build: %s non presente nel sistema\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Build file: %s oversized (more than %u bytes); not quoted\n"
+msgstr "File di build: %s troppo grande (oltre %u byte); non riportato\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Build file: %s unreadable (error %d); not quoted\n"
+msgstr "File di build: %s illeggibile (errore %d); non riportato\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Build file: %s unavailable (not read)\n"
+msgstr "File di build: %s non disponibile (non letto)\n"
+
+#: apps/hwreport/report.c
+msgid "invalid character"
+msgstr "carattere non valido"
+
+#: apps/hwreport/report.c
+msgid "line without key=value"
+msgstr "riga senza chiave=valore"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "duplicate key %s"
+msgstr "chiave duplicata %s"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "value too long for %s"
+msgstr "valore troppo lungo per %s"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "missing key %s"
+msgstr "chiave mancante %s"
+
+#: apps/hwreport/report.c
+msgid "unsupported schema"
+msgstr "schema non supportato"
+
+#: apps/hwreport/report.c
+msgid "invalid source_commit"
+msgstr "source_commit non valido"
+
+#: apps/hwreport/report.c
+msgid "invalid source_dirty"
+msgstr "source_dirty non valido"
+
+#: apps/hwreport/report.c
+msgid "invalid kernel_elf_sha256"
+msgstr "kernel_elf_sha256 non valido"
+
+#: apps/hwreport/report.c
+msgid "invalid build_manifest_id"
+msgstr "build_manifest_id non valido"
+
+#: apps/hwreport/report.c
+msgid "invalid build_date"
+msgstr "build_date non valido"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Build file: %s present but malformed (%s); not quoted\n"
+msgstr "File di build: %s presente ma non valido (%s); non riportato\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Build file: %s (read-only, %u bytes)\n"
+msgstr "File di build: %s (sola lettura, %u byte)\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Source commit: %s%s\n"
+msgstr "Commit del sorgente: %s%s\n"
+
+#: apps/hwreport/report.c
+msgid " (source tree without git)"
+msgstr " (sorgente senza git)"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Source tree: %s\n"
+msgstr "Albero dei sorgenti: %s\n"
+
+#: apps/hwreport/report.c
+msgid "clean"
+msgstr "pulito"
+
+#: apps/hwreport/report.c
+msgid "modified"
+msgstr "modificato"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Kernel ELF SHA-256: %s\nBuild manifest id: %s\nBuild date (UTC): %s\n"
+msgstr "SHA-256 ELF del kernel: %s\nID del manifesto di build: %s\nData di build (UTC): %s\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "CiukiOS Hardware Report\nCIUKIREP.TXT\n\nSections: %s\n\nPrivacy: %s\n\n[CPU]\n"
+msgstr "Rapporto hardware di CiukiOS\nCIUKIREP.TXT\n\nSezioni: %s\n\nPrivacy: %s\n\n[CPU]\n"
+
+#: apps/hwreport/report.c
+msgid "Vendor: "
+msgstr "Produttore: "
+
+#: apps/hwreport/report.c
+msgid "Brand: "
+msgstr "Marchio: "
+
+#: apps/hwreport/report.c
+msgid "Device inventory unavailable\n"
+msgstr "Inventario dei dispositivi non disponibile\n"
+
+#: apps/hwreport/report.c
+msgid "CPUID feature flags unavailable\n"
+msgstr "Flag delle funzioni CPUID non disponibili\n"
+
+#: apps/hwreport/report.c
+msgid "usable"
+msgstr "utilizzabile"
+
+#: apps/hwreport/report.c
+msgid "reserved"
+msgstr "riservata"
+
+#: apps/hwreport/report.c
+msgid "ACPI reclaimable"
+msgstr "ACPI recuperabile"
+
+#: apps/hwreport/report.c
+msgid "ACPI NVS"
+msgstr "ACPI NVS"
+
+#: apps/hwreport/report.c
+msgid "bad"
+msgstr "danneggiata"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Source %u ranges %u (boot map; not current free memory)\n"
+msgstr "Origine %u, intervalli %u (mappa di avvio; non la memoria libera attuale)\n"
+
+#: apps/hwreport/report.c
+msgid "Unavailable\n"
+msgstr "Non disponibile\n"
+
+#: apps/hwreport/report.c
+msgid "Product: "
+msgstr "Prodotto: "
+
+#: apps/hwreport/report.c
+msgid "BIOS vendor: "
+msgstr "Produttore del BIOS: "
+
+#: apps/hwreport/report.c
+msgid "BIOS version: "
+msgstr "Versione del BIOS: "
+
+#: apps/hwreport/report.c
+msgid "BIOS date: "
+msgstr "Data del BIOS: "
+
+#: apps/hwreport/report.c
+msgid "Unavailable or invalid firmware table\n"
+msgstr "Tabella del firmware non disponibile o non valida\n"
+
+#: apps/hwreport/report.c
+msgid "Name: "
+msgstr "Nome: "
+
+#: apps/hwreport/report.c
+msgid "Driver: "
+msgstr "Driver: "
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "ATA chipset: primary=%s secondary=%s bus-master-capable=%u (capability, not active DMA)\n"
+msgstr "Chipset ATA: primario=%s secondario=%s bus-master-capable=%u (capacità, non DMA attivo)\n"
+
+#: apps/hwreport/report.c
+msgid "native"
+msgstr "nativo"
+
+#: apps/hwreport/report.c
+msgid "compatibility"
+msgstr "compatibilità"
+
+#: apps/hwreport/report.c
+msgid "No devices reported\n"
+msgstr "Nessun dispositivo segnalato\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Unavailable/incomplete (error %d)\n"
+msgstr "Non disponibile/incompleto (errore %d)\n"
+
+#: apps/hwreport/report.c
+msgid "Invalid/stale firmware page\n"
+msgstr "Pagina del firmware non valida o obsoleta\n"
+
+#: apps/hwreport/report.c
+msgid "Path: "
+msgstr "Percorso: "
+
+#: apps/hwreport/report.c
+msgid "Invalid firmware record\n"
+msgstr "Record del firmware non valido\n"
+
+#: apps/hwreport/report.c
+msgid "Firmware inventory incomplete (page limit or query failure)\n"
+msgstr "Inventario del firmware incompleto (limite di pagine o interrogazione non riuscita)\n"
+
+#: apps/hwreport/report.c
+msgid "firmware"
+msgstr "firmware"
+
+#: apps/hwreport/report.c
+msgid "os"
+msgstr "sistema operativo"
+
+#: apps/hwreport/report.c
+msgid "quarantined"
+msgstr "in quarantena"
+
+#: apps/hwreport/report.c
+msgid "pending"
+msgstr "in sospeso"
+
+#: apps/hwreport/report.c
+msgid "none"
+msgstr "nessuno"
+
+#: apps/hwreport/report.c
+msgid "Adapter: "
+msgstr "Scheda: "
+
+#: apps/hwreport/report.c
+msgid "Modes unavailable\n"
+msgstr "Modalità non disponibili\n"
+
+#: apps/hwreport/report.c
+#, c-format
+msgid "Engine: %s; operations=%llu fallbacks=%llu (active presenter path in display binding)\n"
+msgstr "Motore: %s; operazioni=%llu ripiegamenti=%llu (percorso di presentazione attivo nell'associazione dello schermo)\n"
+
+#: apps/hwreport/report.c
+msgid "hardware engine available"
+msgstr "motore hardware disponibile"
+
+#: apps/hwreport/report.c
+msgid "2D engine query unavailable; see bindings\n"
+msgstr "Interrogazione del motore 2D non disponibile; vedere le associazioni\n"
+
+#: apps/hwreport/report.c
+msgid "Device: "
+msgstr "Dispositivo: "
+
+#: apps/hwreport/report.c
+msgid "Network interface driver/type: "
+msgstr "Driver/tipo dell'interfaccia di rete: "
+
+#: apps/hwreport/report.c
+msgid "Network link state unavailable\n"
+msgstr "Stato del collegamento di rete non disponibile\n"
+
+#: apps/hwreport/report.c
+msgid "Kernel build: "
+msgstr "Build del kernel: "
+
+#: apps/hwreport/report.c
+msgid "Image SHA-256: not stored in the image (an image cannot contain its own hash); quote it from the release page\n"
+msgstr "SHA-256 dell'immagine: non memorizzato nell'immagine (un'immagine non può contenere il proprio hash); riportarlo dalla pagina della versione\n"
+
+#: apps/hwreport/report.c
+msgid "No pending records\n"
+msgstr "Nessun record in sospeso\n"

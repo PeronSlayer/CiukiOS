@@ -3,6 +3,7 @@
 #define main storage_fixture_main
 #include "storage_test.c"
 #undef main
+#include "../../../src/kernel/fs/native_layout.h"
 static unsigned races;
 static void irq_loss_reads(const char *path)
 {
@@ -44,6 +45,7 @@ static void read_recovery(const char *path)
         free(buf);cleanup();
     }
     setup(path,false);use_uhci();m.h.irq_attached=true;attach();
+    m.read_commands=0; /* fx-usbstick round 2: not the bind's block-zero READ(10) */
     m.read_fault_kind=m.read_fault_commands=1;m.reset_fail=true;
     uint8_t *buf=malloc(BLKDEV_READ_BYTES);assert(buf);
     assert(block()->read(block(),0,128,buf)==-FS_EIO && block()->quarantined);
@@ -51,24 +53,24 @@ static void read_recovery(const char *path)
     free(buf);cleanup();
     /* Single-sector READ(10): the f1-74 reset-qualified retry. Multi-sector
      * STALL/CSW faults take the f1-96b ladder (f1_96_test.c, f1_96b_test.c). */
-    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_csw_stalls=2;
+    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_csw_stalls=2;m.read_commands=0;
     uint8_t stalled_buf[512];
     assert(!block()->read(block(),0,1,stalled_buf) && m.read_commands==2 && m.resets==1);
     assert(m.clear_in==2 && m.clear_out==1 && !block()->quarantined);
     cleanup();
-    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_stall=m.clear_fail=true;
+    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_stall=m.clear_fail=true;m.read_commands=0;
     assert(!block()->read(block(),0,1,stalled_buf) && m.read_commands==2 && m.resets==1);
     assert(m.clear_in==1 && m.clear_out==1 && !block()->quarantined);
     cleanup();
     for(unsigned short_bytes=64;short_bytes<=96;short_bytes+=32) {
-        setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_limit=short_bytes;
+        setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.read_limit=short_bytes;m.read_commands=0;
         uint8_t buf[512];
         assert(block()->read(block(),0,1,buf)==-FS_EIO && block()->quarantined);
         assert(m.read_commands==2 && device()->storage.trace.csw_available);
         assert(device()->storage.trace.data_actual==short_bytes && m.in_toggle==device()->storage.in_toggle);
         assert(strstr(records,"reason=short_command"));cleanup();
     }
-    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_crc=true;
+    setup(path,false);use_uhci();m.h.irq_attached=true;attach();m.data_crc=true;m.read_commands=0;
     uint8_t crc_buf[1024];assert(block()->read(block(),0,2,crc_buf)==-FS_EIO && block()->quarantined);
     assert(m.read_commands==1 && !strstr(records,"retry addr=1 cmd=28"));cleanup();
     puts("PASS F1-74 IRQ recovery: partial-data/missing-CSW/invalid-CSW step 128 -> 8 -> 1 after reset/clear-IN/clear-OUT (f1-96b); single-sector CSW STALL retries once; reset failure quarantines; short/ZLP preserve CSW/toggles; CRC never replayed");
@@ -115,6 +117,23 @@ static void metadata_commands(const char *path) {
     assert(!cache_init(&cache,131072));
     assert(!fat_prepare_removable(&vol,&cache,block(),0,block()->capacity));
     vol.preparing=false; vfs_init(&v); assert(!vfs_attach(&v,4,&vol)); assert(!vfs_table_init(&v,&table,4));
+    /* fx-nativelayout-l2 defers recovery-journal discovery on removable
+     * mounts. It deliberately forbids read-ahead to keep each probe turn
+     * within three sectors. Qualify that mount phase separately, then
+     * discard its cached sectors so the listing remains a cold workload. */
+    assert(vol.layout_probe_pending && !vol.layout_checked);
+    unsigned probe_before=m.read_commands;
+    int probe;
+    do {
+        unsigned turn_before=m.read_commands;
+        probe=fat_layout_probe_step(&vol,3);
+        assert(probe>=0 && m.read_commands-turn_before<=3);
+    } while (!probe);
+    unsigned probe_commands=m.read_commands-probe_before;
+    assert(probe==1 && vol.layout_checked && !vol.layout_probe_pending && !vol.layout_recovery);
+    assert(probe_commands==13); /* 192 LFN/SFN slots and the end marker. */
+    printf("F1-78 mount probe: READ(10) commands=%u, at most 3 per turn\n",probe_commands);
+    cache_invalidate(&cache,block(),false);
     m.read_commands=0; unsigned before=m.read_commands,entries=0;
     struct vfs_find find; struct fat_entry entry;
     int e=vfs_find_first(&table,"E:/*",0,&find,&entry);

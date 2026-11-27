@@ -25,6 +25,8 @@ static int footprint_list(void *ctx,const char *path,unsigned flags,fm_emit emit
 static int footprint_stat(void *ctx,const char *path,struct fm_meta *meta)
 {
     (void)ctx; if (!strcmp(path,"/RECYCLED/INFO2")) return -ENOENT;   /* G2: the Recycle Bin icon's poll */
+    if (!strcmp(path,"/system/settings/files.undo")) return -ENOENT;   /* Files Edit > Undo journal poll: absent in this model */
+    if (!strcmp(path,"/system/settings/files.view")) return -ENOENT;   /* Folder Options (fx-sshchk): absent, defaults */
     assert(!strcmp(path,DESK_FOLDER)); *meta=(struct fm_meta){.type=FM_DIR}; return 0;
 }
 static const struct fm_vfs footprint_fs={.list=footprint_list,.stat_path=footprint_stat};
@@ -65,7 +67,7 @@ static void footprint_frame(struct desktop *d)
 }
 static void footprint_client(struct desktop *d,int slot,unsigned w,unsigned h)
 {
-    int channel=20+slot, surface=60+slot;
+    int channel=FAKE_SLOT_CHANNEL(slot), surface=FAKE_SLOT_SURFACE(slot);
     fake_channel(channel); assert(desk_add_client(d,channel)==slot);
     struct ciuki_message m;
     desk_message(&m,DESK_HELLO,4); v2(d,slot,200+slot,&m);
@@ -212,12 +214,17 @@ static void test_memory_footprint(const char *directory)
     desk_folder_destroy(&d);
     network_available=0;
     footprint_begin("all_slots_resize_recover");
-    /* T23 c42f556e: programs fill every slot but the DESK_SYSTEM_SLOTS kept for the system dialogs. */
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) footprint_client(&d,i,240,160);
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) desk_drop_client(&d,i);
+    /* T23 c42f556e: programs fill every slot but the DESK_SYSTEM_SLOTS kept
+     * for the system dialogs; fx-bc-w32q round 4: one-window programs stop
+     * first at the client table's descriptors (less the Task Manager's). */
+    const int full=DESK_CLIENTS-DESK_SYSTEM_SLOTS<DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS-1 ?
+        DESK_CLIENTS-DESK_SYSTEM_SLOTS : DESK_CLIENT_DESCRIPTORS-DESK_TASKMAN_DESCRIPTORS-1;
+    for (int i=1;i<full;i++) footprint_client(&d,i,240,160);
+    fake_channel(FAKE_SLOT_CHANNEL(full)); assert(desk_add_client(&d,FAKE_SLOT_CHANNEL(full))<0); fake_ops.close(FAKE_SLOT_CHANNEL(full));
+    for (int i=1;i<full;i++) desk_drop_client(&d,i);
     footprint_frame(&d);
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) footprint_client(&d,i,640,480);
-    for (int i=1;i<DESK_CLIENTS-DESK_SYSTEM_SLOTS;i++) desk_drop_client(&d,i);
+    for (int i=1;i<full;i++) footprint_client(&d,i,640,480);
+    for (int i=1;i<full;i++) desk_drop_client(&d,i);
     footprint_frame(&d);
     footprint_compare_painter(&d);
     footprint_client(&d,1,1018,741); footprint_compare_painter(&d); /* exact pool bounds */
@@ -239,10 +246,15 @@ static void test_memory_footprint(const char *directory)
     struct ciuki_media_volume volumes[26]={{0}};
     volumes[4]=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(volumes[4]),
         .drive=4,.flags=CIUKI_MEDIA_REMOVABLE,.generation=1};
+    /* fx-acc2-cd: a menu defers AutoPlay's prompt; ordinary client focus does
+     * not. fx-animfluid round 4: the worker's probe runs under the menu (its
+     * disc reads need no input); only the prompt waits, with its reason. */
+    desk_menu_open(&d,SH_MENU_START,0,0);
     desk_autoplay_update(&d,volumes); desk_autoplay_service(&d);
-    assert(!d.sh.autoplay.open && d.sh.autoplay.waiting==(1u<<4));
-    /* The surviving client retains input until focus returns to the desktop. */
-    desk_focus(&d,-1); autoplay_drain(&d); assert(d.sh.autoplay.open);
+    assert(!d.sh.autoplay.open && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_PROBING);
+    autoplay_drain(&d); desk_autoplay_service(&d);
+    assert(!d.sh.autoplay.open && d.sh.autoplay.phase==AP_READY && !strcmp(d.sh.autoplay.held,"menu"));
+    desk_menu_close(&d); autoplay_drain(&d); assert(d.sh.autoplay.open);
     assert(!strcmp(d.sh.autoplay.content.music,"/mnt/e")); footprint_frame(&d);
     memset(volumes,0,sizeof(volumes)); desk_autoplay_update(&d,volumes); desk_autoplay_service(&d);
     assert(!d.sh.autoplay.open); footprint_frame(&d);
@@ -256,7 +268,7 @@ static void test_memory_footprint(const char *directory)
     printf("ICON_POOL cached=%u heap_bytes=%u peak_bytes=%u\n",prepared_icons.cached,
         prepared_icons.heap_bytes,prepared_icons.peak_bytes);
     desk_autoplay_stop(&d);
-    drop_all(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
+    drop_all(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
     printf("%s desktop footprint: allocations_after_first_frame=%u\n",audit ? "AUDIT" : "PASS",allocations);
     if (!audit) {
         /* Allocation failure must stay on the identical painter fallback;
@@ -270,7 +282,7 @@ static void test_memory_footprint(const char *directory)
         footprint_client(&d,0,240,160); footprint_compare_painter(&d);
         desk_drop_client(&d,0); footprint_frame(&d); footprint_client(&d,0,400,300);
         footprint_compare_painter(&d); assert(!footprint_end());
-        drop_all(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
+        drop_all(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace); fake_reset();
         puts("PASS desktop footprint: bounded/fallback pixels and allocation-failure recovery");
     }
 }

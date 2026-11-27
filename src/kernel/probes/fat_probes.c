@@ -7,14 +7,36 @@
 #include <ciuki/storage.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/init.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/ata.h>
 #include <ciuki/sha256.h>
 #define FAT_PROBE_DIGEST_CAP (8u * 1024u * 1024u) /* content digest cap per file in the volume walk */
 #ifndef FS_HOST
 #include <ciuki/task.h>
 #include <ciuki/ata.h>
 #endif
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
-static struct vfs_table probe_table;
+struct storage_ata_fixture {
+    struct ata_channel channel;
+    uint8_t selected, status, command, control;
+    unsigned word;
+    bool armed, flush_fault;
+};
+static struct fat_probe_buffers {
+    struct storage_ata_fixture ata;
+    struct block_cache cache;
+    struct fat_volume unsupported;
+} *fat_probe_storage;
+#define ata_fixture (fat_probe_storage->ata)
+int fat_probe_buffers_reserve(void)
+{
+    if (fat_probe_storage) return 0;
+    fat_probe_storage=kpages_alloc(sizeof(*fat_probe_storage));
+    return fat_probe_storage ? 0 : -ENOMEM;
+}
+
+static struct vfs_table *probe_table;
 static struct fat_entry entry;
 static struct fat_entry lookup_entry;
 static char walk_path[FS_PATH_BYTES];
@@ -24,7 +46,7 @@ static struct { uint32_t directory, cursor; unsigned length; } walk[32];
 extern uint64_t storage_sweep_writes(const struct storage_volume *);
 static void write_baseline(struct storage *s, uint64_t before[26])
 {
-    for (unsigned d = 2; d < 26; d++) before[d] = s->volumes[d].writes;
+    for (unsigned d = 2; d < 26; d++) before[d] = s ? s->volumes[d].writes : 0;
 }
 static int read_write_check(const char *probe, struct storage *s,
                             const uint64_t before[26], bool cursor_only)
@@ -57,7 +79,7 @@ static void mount_records(const char *probe)
 static int finish(const char *probe, int error)
 {
     rec_emit(probe, "DATA", "group=metadata subcase=complete owner=vfs generation=%u errors=%u gate=%s timing_domain=%s",
-             storage_get()->vfs.generation[2], error != 0, error ? "failed" : "complete",
+             (storage_get() ? storage_get()->vfs.generation[2] : 0), error != 0, error ? "failed" : "complete",
              (g_boot.flags & CBI_F_SMBIOS_QEMU) ? "icount" : "hardware");
     rec_emit(probe, "END", "status=%s error=%d", error ? "FAIL" : "PASS", error);
     return error ? 1 : 0;
@@ -103,13 +125,20 @@ int storage_file_digest(struct vfs_table *table, const char *path, uint8_t diges
     int close = vfs_close(table, h);
     return e ? e : close;
 }
+/* fx-folderids: the boot log by the LOGS folder ID (a static buffer; the probes run one at a time). */
+static const char *boot_log_path(void)
+{
+    static char path[BOOTLOG_PATH_BYTES];
+    return bootlog_path(path, BOOTLOG_LEAF) ? path : "";
+}
 static int digest_record(const char *probe, unsigned id, struct vfs_table *table, const char *path)
 {
     uint8_t digest[32]; uint32_t size; char hex[65];
     int e = storage_file_digest(table, path, digest, &size);
     if (e) return e;
     sha256_hex(digest, hex);
-    if (path_equal(path, BOOTLOG_PATH))
+    char boot_log[BOOTLOG_PATH_BYTES];
+    if (bootlog_path(boot_log, BOOTLOG_LEAF) && path_equal(path, boot_log))
         rec_emit(probe, "DATA", "case=file id=%u name_hex=2f53595354454d2f4c4f47532f424f4f542e4c4f47 size=%u sha256=%s", id, size, hex);
     else rec_emit(probe, "DATA", "case=file id=%u size=%u sha256=%s", id, size, hex);
     return 0;
@@ -149,23 +178,23 @@ static int list_volume(const char *probe, struct storage_volume *v, unsigned *id
             rec_emit(probe, "DATA", "case=large id=%u size=%u cap=%u", current, entry.size, FAT_PROBE_DIGEST_CAP);
         } else if (!(entry.attr & FAT_ATTR_DIR)) {
             uint32_t bytes; char hex[65];
-            e = storage_file_digest(&probe_table, walk_path, digest, &bytes);
+            e = storage_file_digest(probe_table, walk_path, digest, &bytes);
             if (e) return e;
             if (bytes != entry.size) size_errors++;
             sha256_hex(digest, hex);
             rec_emit(probe, "DATA", "case=file id=%u size=%u sha256=%s", current, bytes, hex);
-            int h = vfs_open(&probe_table, walk_path, VFS_READ, VFS_DENY_NONE, 0);
+            int h = vfs_open(probe_table, walk_path, VFS_READ, VFS_DENY_NONE, 0);
             if (h < 0) return h;
             uint64_t position; size_t done = 0; uint8_t pair[2];
             uint32_t boundary = (uint32_t)v->fat.spc * 512 - 1;
-            e = vfs_seek(&probe_table, h, boundary, VFS_SEEK_SET, &position);
-            if (!e) e = vfs_read(&probe_table, h, pair, sizeof(pair), &done);
+            e = vfs_seek(probe_table, h, boundary, VFS_SEEK_SET, &position);
+            if (!e) e = vfs_read(probe_table, h, pair, sizeof(pair), &done);
             unsigned expected = entry.size > boundary ? entry.size - boundary : 0; if (expected > 2) expected = 2;
             if (!e && done != expected) e = -FS_EIO;
-            if (!e) e = vfs_seek(&probe_table, h, entry.size, VFS_SEEK_SET, &position);
+            if (!e) e = vfs_seek(probe_table, h, entry.size, VFS_SEEK_SET, &position);
             size_t eof = 1;
-            if (!e) e = vfs_read(&probe_table, h, pair, 1, &eof);
-            vfs_close(&probe_table, h);
+            if (!e) e = vfs_read(probe_table, h, pair, 1, &eof);
+            vfs_close(probe_table, h);
             if (e || eof) return e ? e : -FS_EIO;
             rec_emit(probe, "DATA", "case=boundary id=%u offset=%u bytes=%u eof_bytes=%u error=%d",
                      current, boundary, (unsigned)done, (unsigned)eof, e);
@@ -188,9 +217,9 @@ int probe_fat_read(void)
     struct storage *s = storage_get(); uint64_t before[26]; write_baseline(s, before);
     const char *probe = "fat-read"; rec_emit(probe, "BEGIN", 0);
     mount_records(probe);
-    if (!s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
-    int e = vfs_table_init(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
-    e = vfs_stat(&probe_table, "C:/SYSTEM", &entry);
+    if (!s || !s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
+    int e = vfs_table_open(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
+    e = vfs_stat(probe_table, "C:/SYSTEM", &entry);
     if (!e && !(entry.attr & FAT_ATTR_DIR)) e = -FS_ENOTDIR;
     bool fixtures = false;
     for (unsigned disk = 1; disk < STORAGE_DISKS; disk++)
@@ -215,7 +244,7 @@ int probe_fat_read(void)
     int unmappable = path_validate_name("bad\xf0\x9f\x90\xb6", ucs, &length);
     rec_emit(probe, "DATA", "case=invalid_name invalid=%d unmappable=%d writes=0", invalid, unmappable);
     if (invalid != -FS_EINVAL || unmappable != -FS_EILSEQ) e = -FS_EIO;
-    vfs_table_destroy(&probe_table);
+    vfs_table_close(&probe_table);
     int write_error = read_write_check(probe, s, before, false);
     if (!e) e = write_error;
     if (!e && !fixtures) return finish_not_run(probe, "fixtures_absent");
@@ -337,15 +366,15 @@ int probe_fat_write(void)
     const char *probe = "fat-write"; rec_emit(probe, "BEGIN", 0);
     mount_records(probe);
     struct storage *s = storage_get();
-    if (!s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
-    int e = vfs_table_init(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
+    if (!s || !s->ready || !s->vfs.volumes[2]) return finish(probe, -FS_ENOENT);
+    int e = vfs_table_open(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
     bool reboot = false;
     rec_emit(probe, "DATA", "case=workload workload=zero_patch_v1 seed=%u root=F109", WORK_SEED);
-    e = storage_write_workload(s, &probe_table, &reboot);
+    e = storage_write_workload(s, probe_table, &reboot);
     for (unsigned i = 0; i < 3 && !e; i++) {
-        name_record(probe, i, "path", work_files[i]); e = digest_record(probe, i, &probe_table, work_files[i]);
+        name_record(probe, i, "path", work_files[i]); e = digest_record(probe, i, probe_table, work_files[i]);
     }
-    vfs_table_destroy(&probe_table);
+    vfs_table_close(&probe_table);
     if (!e) e = storage_sync();
     rec_emit(probe, "DATA", "case=%s flush_result=%d checker=host_required", reboot ? "cold_reboot" : "workload", e);
     if (!e && !reboot) rec_emit(probe, "ARM", "action=cold_reboot overlay=reuse marker=F109/DONE.BIN");
@@ -360,7 +389,9 @@ struct cache_fixture {
     bool dirty[32], fail_write, fail_flush;
     uint32_t barriers, writes, persisted, trace_id;
 };
-static struct cache_fixture cache_fixture;
+/* fx-bootmap: the fixture (about 32 KB) is a NORMAL page run taken by the
+ * first cache probe and kept (the probe's private cache may still name it). */
+static struct cache_fixture *cache_fixture;
 static int fixture_read(struct blkdev *d, uint64_t lba, uint32_t n, void *buf)
 {
     struct cache_fixture *f = d->ctx;
@@ -391,28 +422,30 @@ static int fixture_flush(struct blkdev *d)
     rec_emit("cache", "DATA", "case=trace id=%u barrier=%u action=flush", ++f->trace_id, f->barriers);
     return 0;
 }
-static void fixture_init(void)
+static bool fixture_init(void)
 {
-    memset(&cache_fixture, 0, sizeof(cache_fixture));
-    cache_fixture.dev = (struct blkdev){ .read=fixture_read, .write=fixture_write, .flush=fixture_flush,
-        .capacity=32, .sector_size=512, .write_cache_state=BLKDEV_CACHE_ENABLED, .ctx=&cache_fixture };
+    if (!cache_fixture && !(cache_fixture = kpages_alloc(sizeof(*cache_fixture)))) return false;
+    memset(cache_fixture, 0, sizeof(*cache_fixture));
+    cache_fixture->dev = (struct blkdev){ .read=fixture_read, .write=fixture_write, .flush=fixture_flush,
+        .capacity=32, .sector_size=512, .write_cache_state=BLKDEV_CACHE_ENABLED, .ctx=cache_fixture };
+    return true;
 }
 static int coherence(struct storage *s)
 {
     int e = storage_enable_write(s, 2); if (e) return e;
-    int a = vfs_open(&probe_table, "C:/F109CACH.BIN", VFS_READ | VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_NONE, 0);
+    int a = vfs_open(probe_table, "C:/F109CACH.BIN", VFS_READ | VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_NONE, 0);
     if (a < 0) return a;
-    int b = vfs_open(&probe_table, "C:/F109CACH.BIN", VFS_READ, VFS_DENY_NONE, 0);
-    if (b < 0) { vfs_close(&probe_table, a); return b; }
-    int dup = vfs_dup(&probe_table, a, &probe_table, -1); size_t n; char bytes[4]; uint64_t pos = 0;
-    e = dup < 0 ? dup : vfs_write(&probe_table, a, "sync", 4, &n);
+    int b = vfs_open(probe_table, "C:/F109CACH.BIN", VFS_READ, VFS_DENY_NONE, 0);
+    if (b < 0) { vfs_close(probe_table, a); return b; }
+    int dup = vfs_dup(probe_table, a, probe_table, -1); size_t n; char bytes[4]; uint64_t pos = 0;
+    e = dup < 0 ? dup : vfs_write(probe_table, a, "sync", 4, &n);
     if (!e && n != 4) e = -FS_EIO;
-    if (!e) e = vfs_seek(&probe_table, dup, 0, VFS_SEEK_CUR, &pos);
-    if (!e) e = vfs_read(&probe_table, b, bytes, 4, &n);
+    if (!e) e = vfs_seek(probe_table, dup, 0, VFS_SEEK_CUR, &pos);
+    if (!e) e = vfs_read(probe_table, b, bytes, 4, &n);
     if (!e && (pos != 4 || n != 4 || memcmp(bytes, "sync", 4))) e = -FS_EIO;
     rec_emit("cache", "DATA", "case=coherence shared_position=%llu independent_bytes=%u result=%d", pos, (unsigned)n, e);
-    vfs_close(&probe_table, a); vfs_close(&probe_table, b); if (dup >= 0) vfs_close(&probe_table, dup);
-    if (!e) e = vfs_delete(&probe_table, "C:/F109CACH.BIN");
+    vfs_close(probe_table, a); vfs_close(probe_table, b); if (dup >= 0) vfs_close(probe_table, dup);
+    if (!e) e = vfs_delete(probe_table, "C:/F109CACH.BIN");
     return e;
 }
 /* Caller supplies a fresh synthetic device. A real device is never faulted
@@ -438,13 +471,7 @@ int storage_cache_fault(struct block_cache *c, struct blkdev *d, void (*inject)(
     return ok ? 0 : -FS_EIO;
 }
 #ifndef FS_HOST
-struct storage_ata_fixture {
-    struct ata_channel channel;
-    uint8_t selected, status, command, control;
-    unsigned word;
-    bool armed, flush_fault;
-};
-static struct storage_ata_fixture ata_fixture;
+
 static uint8_t storage_ata_in8(void *ctx, uint16_t port)
 {
     struct storage_ata_fixture *f = ctx;
@@ -515,20 +542,21 @@ static int cache_ata_faults(struct block_cache *c)
 #endif
 int probe_cache(void)
 {
+    if (!fat_probe_storage) return -ENOMEM;
     rec_emit("cache", "BEGIN", 0);
     mount_records("cache");
     struct storage *s = storage_get();
-    if (!s->ready || !s->vfs.volumes[2]) return finish("cache", -FS_ENOENT);
+    if (!s || !s->ready || !s->vfs.volumes[2]) return finish("cache", -FS_ENOENT);
     /* Isolated tiny cache solely to force deterministic eviction; real
      * volumes retain their one shared system cache. */
-    static struct block_cache c;
-    int e = cache_init(&c, 8192); if (e) return finish("cache", e);
-    fixture_init(); struct blkdev *d = &cache_fixture.dev;
+    int e = cache_init(&(fat_probe_storage->cache), 8192); if (e) return finish("cache", e);
+    if (!fixture_init()) return finish("cache", -FS_ENOMEM);
+    struct blkdev *d = &cache_fixture->dev;
     uint8_t buf[512]; memset(buf, 0x59, sizeof(buf));
     uint32_t start = fs_now_ms();
-    e = cache_write(&c, d, 3, buf);
-    if (!e) e = cache_writeback_tick(&c, start + CACHE_DIRTY_AGE_MS - 1);
-    if (!e && cache_fixture.writes) e = -FS_EIO;
+    e = cache_write(&(fat_probe_storage->cache), d, 3, buf);
+    if (!e) e = cache_writeback_tick(&(fat_probe_storage->cache), start + CACHE_DIRTY_AGE_MS - 1);
+    if (!e && cache_fixture->writes) e = -FS_EIO;
     /* The host tests supply exact boundary time; the guest waits real PIT
      * ticks, then observes the same production hook. */
 #ifndef FS_HOST
@@ -537,49 +565,48 @@ int probe_cache(void)
 #else
     uint32_t now = start + CACHE_DIRTY_AGE_MS + 1;
 #endif
-    if (!e) e = cache_writeback_tick(&c, now);
-    if (!e && (cache_fixture.persisted != 1 || memcmp(cache_fixture.stable[3], buf, 512))) e = -FS_EIO;
+    if (!e) e = cache_writeback_tick(&(fat_probe_storage->cache), now);
+    if (!e && (cache_fixture->persisted != 1 || memcmp(cache_fixture->stable[3], buf, 512))) e = -FS_EIO;
     rec_emit("cache", "DATA", "case=writeback dirty_age_ms=%u writes=%u persisted=%u result=%d",
-             now-start, cache_fixture.writes, cache_fixture.persisted, e);
-    for (unsigned i = 0; i < c.blocks + 1 && !e; i++) e = cache_write(&c, d, i, buf);
-    unsigned evicted = cache_fixture.writes;
+             now-start, cache_fixture->writes, cache_fixture->persisted, e);
+    for (unsigned i = 0; i < (fat_probe_storage->cache).blocks + 1 && !e; i++) e = cache_write(&(fat_probe_storage->cache), d, i, buf);
+    unsigned evicted = cache_fixture->writes;
     if (!e && evicted <= 1) e = -FS_EIO;
-    if (!e) e = cache_barrier(&c, d);
-    rec_emit("cache", "DATA", "case=eviction blocks=%u issued=%u barriers=%u result=%d", c.blocks, evicted, cache_fixture.barriers, e);
+    if (!e) e = cache_barrier(&(fat_probe_storage->cache), d);
+    rec_emit("cache", "DATA", "case=eviction blocks=%u issued=%u barriers=%u result=%d", (fat_probe_storage->cache).blocks, evicted, cache_fixture->barriers, e);
     for (unsigned fault = 0; fault < 2 && !e; fault++) {
-        cache_invalidate(&c, d, true); fixture_init();
-        e = cache_write(&c, d, 0, buf); if (e) break;
-        cache_fixture.fail_write = !fault; cache_fixture.fail_flush = !!fault;
-        int delayed = cache_writeback_tick(&c, fs_now_ms()+5001);
-        int flush = cache_barrier(&c, d);
+        cache_invalidate(&(fat_probe_storage->cache), d, true); fixture_init();
+        e = cache_write(&(fat_probe_storage->cache), d, 0, buf); if (e) break;
+        cache_fixture->fail_write = !fault; cache_fixture->fail_flush = !!fault;
+        int delayed = cache_writeback_tick(&(fat_probe_storage->cache), fs_now_ms()+5001);
+        int flush = cache_barrier(&(fat_probe_storage->cache), d);
         /* As in storage_cache_fault, unmount an already revoked synthetic
          * session without checkpointing the real-disk recorder. */
-        struct fat_volume fake = { .cache=&c, .dev=d, .mounted=true, .writable_session=true,
+        struct fat_volume fake = { .cache=&(fat_probe_storage->cache), .dev=d, .mounted=true, .writable_session=true,
             .readonly=true, .ro_reasons=FAT_RO_WRITE_ERROR, .readonly_reason="write_error" };
         int unmount = fat_unmount(&fake);
         rec_emit("cache", "DATA", "case=error layer=block_driver fault=%s delayed=%d flush=%d unmount=%d mounted=%u",
                  fault ? "flush" : "write", delayed, flush, unmount, fake.mounted);
         if (delayed != -FS_EIO || flush != delayed || unmount != delayed || !fake.mounted) e = -FS_EIO;
     }
-    cache_invalidate(&c, d, true);
+    cache_invalidate(&(fat_probe_storage->cache), d, true);
 #ifndef FS_HOST
-    if (!e) e = cache_ata_faults(&c);
+    if (!e) e = cache_ata_faults(&(fat_probe_storage->cache));
 #endif
-    cache_destroy(&c);
+    cache_destroy(&(fat_probe_storage->cache));
     if (e) return finish("cache", e);
     /* Mount a separate, read-only forwarding view of the boot fixture with
      * an unqualified FLUSH. Never writes the backing volume. */
-    static struct fat_volume unsupported;
     struct storage_volume *v = storage_volume(s, 2);
     struct blkdev noflush = v->io; noflush.flush = 0; noflush.write_cache_state = BLKDEV_CACHE_ENABLED;
-    e = fat_mount(&unsupported, &s->cache, &noflush, 0, noflush.capacity, false);
-    int upgrade = e ? e : fat_enable_write(&unsupported);
+    e = fat_mount(&(fat_probe_storage->unsupported), &s->cache, &noflush, 0, noflush.capacity, false);
+    int upgrade = e ? e : fat_enable_write(&(fat_probe_storage->unsupported));
     rec_emit("cache", "DATA", "case=unsupported_flush mode=%s upgrade=%d reasons=%u mount=%d mounted=%u",
-             unsupported.readonly ? "ro" : "rw", upgrade, unsupported.ro_reasons, e, unsupported.mounted);
-    if (!e && (upgrade != -FS_EROFS || !unsupported.readonly)) e = -FS_EIO;
+             (fat_probe_storage->unsupported).readonly ? "ro" : "rw", upgrade, (fat_probe_storage->unsupported).ro_reasons, e, (fat_probe_storage->unsupported).mounted);
+    if (!e && (upgrade != -FS_EROFS || !(fat_probe_storage->unsupported).readonly)) e = -FS_EIO;
     cache_invalidate(&s->cache, &noflush, true);
-    if (!e) e = vfs_table_init(&s->vfs, &probe_table, 2);
-    if (!e) { e = coherence(s); vfs_table_destroy(&probe_table); }
+    if (!e) e = vfs_table_open(&s->vfs, &probe_table, 2);
+    if (!e) { e = coherence(s); vfs_table_close(&probe_table); }
     if (!e) e = storage_sync();
     return finish("cache", e);
 }
@@ -614,7 +641,7 @@ int probe_mount_crash(void)
     const char *probe = "mount-crash"; rec_emit(probe, "BEGIN", 0);
     mount_records(probe);
     struct storage *s = storage_get();
-    if (!s->ready) return finish(probe, -FS_ENOENT);
+    if (!s || !s->ready) return finish(probe, -FS_ENOENT);
     int result = 0; unsigned fixtures = 0; bool cut_reboot = false, cut_selected = false, recovered = false;
     for (unsigned disk = 1; disk < STORAGE_DISKS; disk++) {
         if (!s->disks[disk]) continue;
@@ -626,12 +653,12 @@ int probe_mount_crash(void)
             if (!refusal && v->read_gate && (v->fat.ro_reasons & FAT_RO_DIRTY))
                 refusal = storage_enable_write(s, d);
             if (!refusal) {
-                int open = vfs_table_init(&s->vfs, &probe_table, d);
+                int open = vfs_table_open(&s->vfs, &probe_table, d);
                 if (!open) {
                     char path[] = "D:/F109REF.BIN"; path[0] = (char)('A' + d);
-                    refusal = vfs_open(&probe_table, path, VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
-                    if (refusal >= 0) { vfs_close(&probe_table, refusal); refusal = 0; }
-                    vfs_table_destroy(&probe_table);
+                    refusal = vfs_open(probe_table, path, VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
+                    if (refusal >= 0) { vfs_close(probe_table, refusal); refusal = 0; }
+                    vfs_table_close(&probe_table);
                 } else refusal = open;
             }
             rec_emit(probe, "DATA", "case=mount drive=%c error=%d reasons=%u mode=%s lost=%u write_refusal=%d writes=%llu recovered=%u refusals=%llu reason=%s",
@@ -649,8 +676,8 @@ int probe_mount_crash(void)
     /* Crash selection is an on-disk marker the runner puts in its overlay;
      * no new selector grammar or privileged host command is invented. */
     if (!s->vfs.volumes[2]) return finish(probe, result ? result : -FS_ENOENT);
-    int e = vfs_table_init(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
-    e = vfs_stat(&probe_table, "C:/F109CUT.ARM", &entry);
+    int e = vfs_table_open(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
+    e = vfs_stat(probe_table, "C:/F109CUT.ARM", &entry);
     if (!e) {
         cut_selected = true;
         struct storage_volume *v = storage_volume(s, 2);
@@ -665,8 +692,8 @@ int probe_mount_crash(void)
                      v->fat.dirty_recovered, v->fat.readonly ? "ro" : "rw", v->fat.dirty_recovered ? "dirty_recovered" : "mount");
             /* Opening the existing marker for writing proves the gate without
              * changing the interrupted directory sector or orphan LFN. */
-            int refusal = vfs_open(&probe_table, "C:/F109CUT.ARM", VFS_WRITE, VFS_DENY_NONE, 0);
-            if (refusal >= 0) { vfs_close(&probe_table, refusal); refusal = 0; }
+            int refusal = vfs_open(probe_table, "C:/F109CUT.ARM", VFS_WRITE, VFS_DENY_NONE, 0);
+            if (refusal >= 0) { vfs_close(probe_table, refusal); refusal = 0; }
             rec_emit(probe, "DATA", "case=crash_refusal drive=C write_refusal=%d writes=%llu refusals=%llu",
                      refusal, v->writes, v->refused);
             if (v->fat.dirty_recovered) {
@@ -681,9 +708,9 @@ int probe_mount_crash(void)
             if (!e) {
                 cut_index = cut_barrier = 0; v->trace = cut_trace;
                 rec_emit(probe, "ARM", "action=crash_cut marker=F109CUT.ARM workload=replace_rename bytes=8192");
-                e = make_file(&probe_table, "C:/F109CUT.BIN", 8192);
-                if (!e) e = patch_file(&probe_table, "C:/F109CUT.BIN", 8192);
-                if (!e) e = vfs_rename(&probe_table, "C:/F109CUT.BIN", "C:/F109END.BIN");
+                e = make_file(probe_table, "C:/F109CUT.BIN", 8192);
+                if (!e) e = patch_file(probe_table, "C:/F109CUT.BIN", 8192);
+                if (!e) e = vfs_rename(probe_table, "C:/F109CUT.BIN", "C:/F109END.BIN");
                 v->trace = 0;
                 bootlog_resume_drain();
                 rec_emit(probe, "DATA", "case=cut_missed result=%d status=not_run", e);
@@ -692,7 +719,7 @@ int probe_mount_crash(void)
         }
     } else if (e == -FS_ENOENT) rec_emit(probe, "DATA", "case=crash_cut status=not_run reason=marker_absent");
     else result = e;
-    vfs_table_destroy(&probe_table);
+    vfs_table_close(&probe_table);
     /* Export after this barrier/unmount sees the recovered clean flag. */
     if (recovered && !result) result = storage_sync();
     /* Missing fixture/cut evidence must never become a complete PASS. */
@@ -703,7 +730,9 @@ int probe_mount_crash(void)
 static int log_marker(struct vfs_table *t, bool write)
 {
     uint8_t bytes[44] = { 'F','1','0','9','L','O','G','1' }; uint32_t size;
-    int e = storage_file_digest(t, BOOTLOG_PATH, bytes + 12, &size); if (e) return e;
+    char boot_log[BOOTLOG_PATH_BYTES];
+    if (!bootlog_path(boot_log, BOOTLOG_LEAF)) return -FS_EINVAL;
+    int e = storage_file_digest(t, boot_log, bytes + 12, &size); if (e) return e;
     fs_wr32(bytes + 8, size);
     int h = vfs_open(t, "C:/F109LOG.OK", write ? VFS_WRITE | VFS_CREATE | VFS_EXCLUSIVE : VFS_READ, VFS_DENY_NONE, 0);
     if (h < 0) return h;
@@ -727,7 +756,7 @@ int probe_bootlog(void)
     bootlog_snapshot(&before);
     rec_emit(probe, "DATA", "group=bootlog case=before prequalification_writes=%llu storage_calls=%llu queued=%u limit=%u",
              before.writes, before.storage_calls, before.queued, BOOTLOG_BUDGET);
-    if (before.writes || before.storage_calls || !s->ready) return finish(probe, -FS_EIO);
+    if (before.writes || before.storage_calls || !s || !s->ready) return finish(probe, -FS_EIO);
     struct storage_volume *v = storage_volume(s, 2);
     if (!v || v->error || !v->read_gate || !blkdev_durable(blkpart_device(&v->part))) {
         int unavailable = bootlog_activate(&s->vfs, false, 0);
@@ -741,19 +770,19 @@ int probe_bootlog(void)
     bool connected = after.captured > before.captured;
     rec_emit(probe, "DATA", "case=capture source=klog connected=%u captured=%llu", connected, after.captured);
     if (!connected) return finish(probe, -FS_EOPNOTSUPP);
-    int e = vfs_table_init(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
-    int found = vfs_stat(&probe_table, "C:/F109LOG.OK", &entry);
-    if (found && found != -FS_ENOENT) { vfs_table_destroy(&probe_table); return finish(probe, found); }
+    int e = vfs_table_open(&s->vfs, &probe_table, 2); if (e) return finish(probe, e);
+    int found = vfs_stat(probe_table, "C:/F109LOG.OK", &entry);
+    if (found && found != -FS_ENOENT) { vfs_table_close(&probe_table); return finish(probe, found); }
     /* Check immediately before the log gate, including all reads/capture
      * since BEGIN. Cursor persistence alone is not log qualification. */
     int prewrites = read_write_check(probe, s, writes_before, true);
-    if (prewrites) { vfs_table_destroy(&probe_table); return finish(probe, prewrites); }
+    if (prewrites) { vfs_table_close(&probe_table); return finish(probe, prewrites); }
     bool reboot = !found;
     if (reboot) {
         /* The runner compares the exact prior log digest, not a regenerated
          * expected log containing a different boot's activation records. */
-        e = log_marker(&probe_table, false);
-        if (!e) e = digest_record(probe, 0, &probe_table, BOOTLOG_PATH);
+        e = log_marker(probe_table, false);
+        if (!e) e = digest_record(probe, 0, probe_table, boot_log_path());
     } else {
         e = storage_enable_write(s, 2);
         if (!e) e = bootlog_activate(&s->vfs, true, s->sequence);
@@ -762,16 +791,16 @@ int probe_bootlog(void)
             klog("[bootlog] klog qualification record");
             e = bootlog_shutdown();
         }
-        if (!e) e = digest_record(probe, 0, &probe_table, BOOTLOG_PATH);
-        if (!e) e = log_marker(&probe_table, true);
+        if (!e) e = digest_record(probe, 0, probe_table, boot_log_path());
+        if (!e) e = log_marker(probe_table, true);
     }
     bootlog_snapshot(&after);
     uint32_t log_bytes = after.size;
     if (!e && reboot) {
-        e = vfs_stat(&probe_table, BOOTLOG_PATH, &entry);
+        e = vfs_stat(probe_table, boot_log_path(), &entry);
         if (!e) log_bytes = entry.size;
     }
-    vfs_table_destroy(&probe_table);
+    vfs_table_close(&probe_table);
     if (!e) e = storage_sync();
     if (reboot) {
         int write_error = read_write_check(probe, s, writes_before, true);

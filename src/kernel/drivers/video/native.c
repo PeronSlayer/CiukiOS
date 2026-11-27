@@ -1,31 +1,41 @@
+#include "pixel_diagnostic.h"
 /* Private native-port lifecycle, bounded polling and activation reference.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "native.h"
 #include <ciuki/vga_ports.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/swdib.h>
 #include "../../fs/vfs.h"
+#include "../../fs/vfs_table_pages.h"
 
 uint32_t video_read(struct video_native *s, unsigned width, uint32_t reg)
 { return s->io.read(s->io.ctx,width,reg); }
 void video_write(struct video_native *s, unsigned width, uint32_t reg, uint32_t value)
 { s->io.write(s->io.ctx,width,reg,value); }
+/* fx-t26 (the class of the SuperSavage img26 timeout): the 20 ms deadline
+ * governs while the clock advances. The poll bound counts only consecutive
+ * observations without clock progress, so a stopped clock still ends the
+ * wait; a total count of 4096 unpaced register reads (about 1-4 ms on a
+ * PCI/AGP or integrated bus) used to expire long before the deadline. */
 int video_wait(struct video_native *s, int (*poll)(struct video_native *))
 {
-    uint64_t start=s->io.now(s->io.ctx), slice=start;
+    uint64_t start=s->io.now(s->io.ctx), slice=start, last=start;
+    unsigned stalled=0;
     s->waits++;
-    for (unsigned i=0;i<VIDEO_WAIT_POLLS;i++) {
+    for (unsigned i=0;;i++) {
         int e=poll(s);
         if (e!=-EAGAIN) return e;
         uint64_t now=s->io.now(s->io.ctx);
         if (now-start>=VIDEO_WAIT_US) return -ETIMEDOUT;
+        if (now<=last) { if (++stalled>=VIDEO_WAIT_POLLS) return -ETIMEDOUT; }
+        else { last=now; stalled=0; }
         if (s->pause && (now-slice>=1000 || (i && !(i%512)))) {
             e=s->pause(s->pause_arg);
             if (e) return e;
             slice=s->io.now(s->io.ctx);
         }
     }
-    return -ETIMEDOUT; /* also bounded with a stopped clock */
 }
 int video_fault(struct video_native *s, const char *why, int e)
 {
@@ -179,7 +189,8 @@ void video_release(struct video_native *s)
         int e=registry_quiesce(a->handle,a->generation,access_idle);
         if (!e) e=registry_release(a->handle,a->generation);
         if (e) (void)registry_quarantine(a->handle,a->generation);
-        a->mapped=0;
+        else if (a->window) vmm_release_mmio(a->window,a->bytes);   /* fx-kmod K2 (KM10.5): the window goes back with its lease */
+        a->mapped=0; a->window=0;
     }
 }
 
@@ -196,30 +207,34 @@ static int marker_io(struct video_native *s, struct vfs *vfs, bool clear)
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -EIO;
     /* fbdev's single marker worker serializes the one bound adapter. A VFS
      * descriptor table is larger than the kernel stack; never put it there. */
-    static struct vfs_table table;
-    int e=vfs_table_init(vfs,&table,2);
+    /* fx-folderids: s->marker is a leaf of the SETTINGS folder (ID 50). */
+    char legacy_file[80], marker_file[80];
+    if (!system_settings_path(legacy_file,sizeof(legacy_file),"C:","accel.cfg") ||
+        !system_settings_path(marker_file,sizeof(marker_file),"C:",s->marker)) return -EINVAL;
+    static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
+    int e=vfs_table_open(vfs,&table,2);
     if (e) return e;
     if (!clear) {
-        e=marker_nonempty(&table,"C:/system/settings/accel.cfg");
-        if (!e) e=marker_nonempty(&table,s->marker);
+        e=marker_nonempty(table,legacy_file);
+        if (!e) e=marker_nonempty(table,marker_file);
     }
     if (!e && vfs->volumes[2]->readonly) e=-FS_EROFS;
     if (!e) {
-        int fd=vfs_open(&table,s->marker,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+        int fd=vfs_open(table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
         if (fd<0) e=fd;
         else {
-            if (clear) e=vfs_truncate(&table,fd,0);
+            if (clear) e=vfs_truncate(table,fd,0);
             else {
                 size_t done=0, length=strlen(s->id);
-                e=vfs_write(&table,fd,s->id,length,&done);
+                e=vfs_write(table,fd,s->id,length,&done);
                 if (!e && done!=length) e=-EIO;
             }
-            if (!e) e=vfs_commit(&table,fd);
-            int closed=vfs_close(&table,fd);
+            if (!e) e=vfs_commit(table,fd);
+            int closed=vfs_close(table,fd);
             if (!e) e=closed;
         }
     }
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     return e;
 }
 int video_marker_begin(struct video_native *s, struct vfs *vfs)
@@ -307,7 +322,7 @@ int video_probe_pixels(void *ctx)
         }
         if (!e) e=video_sync(s);
         if (!e) for (unsigned y=0;y<16;y++)
-            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { e=-EIO; break; }
+            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { video_pixel_mismatch(); break; }
     }
     if (!e && s->cursor_available) e=video_cursor_test(&s->ops,g_ticks+100,NULL,NULL);
     int idle=video_sync(s);

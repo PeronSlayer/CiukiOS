@@ -43,6 +43,12 @@ owner/protocol instead of writing shell state from clients.
   current positions to the grid.
 * Type-ahead selects the next case-insensitive prefix match, wrapping once;
   Home/End focus the first/last icon. Ctrl+A remains select-all.
+  fx-uninst32: one letter (new or repeated) searches from the icon after the
+  focused one; a run of different letters typed within a second goes on from
+  the focused icon, which stays while it still matches (Wine 10.0
+  `dlls/comctl32/listview.c` `LISTVIEW_ProcessLetterKeys`); without a focused
+  icon the search starts at the first icon
+  (`docs/validation/fx-uninst32.md`).
 * Wallpaper paths are absolute and must name a readable supported image.
   Applying a wallpaper uses the existing Control Panel settings writer and
   reload message so cache publication remains owned by the desktop.
@@ -239,3 +245,21 @@ or Auto Arrange toggle that cannot fit its complete profile leaves the old
 settings and mode intact and reports a recoverable error. The existing 16 KiB
 extra-key budget is unchanged. Existing free-layout positioning and Line Up
 remain covered by the desktop replay and its unchanged frame hashes.
+
+## fx-deskicons: grid, drop and view sizes (2026-11-13)
+
+Sources, causes and tests are in `docs/validation/fx-deskicons.md`. The rules now in force:
+
+* The desktop grid starts at (8, bar + 10); a cell is `icon_cell_w` x `icon_cell_h` (Icon Spacing, never
+  smaller than the label font and the icon need). Rows fill the work area, columns run to the right.
+* A drop of desktop icons, and of files onto the desktop, lands on the free cell nearest to the release
+  point; an occupied cell is never taken. Line up moves every icon to its nearest free cell and leaves
+  icons already on the grid in place. Auto Arrange is unchanged (sorted packing).
+* After a drop or Line up, the position of every icon is saved, with the cell it was made on
+  (`icongrid.<W>x<H>=<w>,<h>` in `desktop.cfg`). An icon without a saved position takes its place in the
+  column flow, or the next free cell when that one is taken.
+* When the cell changes (Icon Spacing, icon size, Use large icons, label font, scheme), saved icons keep
+  their column and row; those whose cell left the work area take the nearest free one.
+* Use large icons: 32 to 48 px on the classic schemes, 48 to 64 px on the skin.
+* A desktop drag is live from the first motion past the 4 px threshold; the drag manifest for Files and
+  program windows is written in the background.

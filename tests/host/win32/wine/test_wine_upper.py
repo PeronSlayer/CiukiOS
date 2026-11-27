@@ -41,7 +41,10 @@ class RecordTests(unittest.TestCase):
         self.assertNotIn('kernelbase.dll', owners)
         self.assertNotIn('win32u.dll', owners)
         audits = {d['audit'] for d in RECORD['decisions']}
-        self.assertEqual(audits, {'f5-14b', 'f5-20b', 'f5-20c'})
+        self.assertEqual(audits, {'f5-14b', 'f5-20b', 'f5-20c', 'fx-bc'})
+        # fx-bc-w32q: the application-probe rows are exactly the listed names.
+        self.assertEqual({(d['owner'], d['name']) for d in RECORD['decisions'] if d['audit'] == 'fx-bc'},
+                         {(o, n) for o, names in upper_dlls.APPLICATION_PROBES.items() for n in names})
         for entry in RECORD['decisions']:
             if entry['audit'] == 'f5-14b':
                 self.assertTrue(entry['f5_20c'].startswith('closed: '), entry)
@@ -222,6 +225,49 @@ class CoreAmendmentTests(unittest.TestCase):
         self.assertEqual(sorted(d['name'] for d in store['dlls'] if d.get('origin') == upper_dlls.STUB_ORIGIN),
                          sorted(upper_dlls.ABSENT_DELAYED))
 
+    def test_uxtheme_stubs_answer_as_windows_without_a_theme(self):
+        """fx-winpos: the generated UXTHEME stubs pass the last-error
+        convention of Windows without an active theme to ntdll's
+        w32_shim_stub (7 keeps, 8 E_PROP_ID_UNSUPPORTED, 9 E_HANDLE, 0
+        ERROR_CALL_NOT_IMPLEMENTED; tests/host/win32/shims checks the
+        mapping); GetWindowTheme sets E_HANDLE for a NULL window only (review
+        finding 5). The generated source runs on the host."""
+        source, _, _, exports = upper_dlls.absent_stub_sources('uxtheme.dll')
+        out = ROOT / 'build/host/win32/uxtheme-stubs'
+        out.mkdir(parents=True, exist_ok=True)
+        (out / 'uxtheme.c').write_text(source)
+        calls = []
+        for index, e in enumerate(exports):
+            words = e['stack_bytes'] // 4
+            calls.append(f'extern unsigned w21_{index:02d}({", ".join(["unsigned"] * words) or "void"});')
+        lines = ['#include <stdio.h>', 'static unsigned convention;',
+                 'unsigned w32_shim_stub(volatile unsigned *o, const char *d, const char *n, unsigned c)'
+                 ' { (void)o; (void)d; (void)n; convention = c; return 0; }', *calls, 'int main(void) {']
+        for index, e in enumerate(exports):
+            words = e['stack_bytes'] // 4
+            for first in (0, 0x1234):
+                args = ', '.join([hex(first)] + ['0'] * (words - 1)) if words else ''
+                lines.append(f'  {{ unsigned r = w21_{index:02d}({args}); '
+                             f'printf("%s %u %x %u\\n", "{e["name"]}", {first}u, r, convention); }}')
+        lines.append('  return 0;\n}')
+        (out / 'driver.c').write_text('\n'.join(lines) + '\n')
+        binary = out / 'uxtheme-stubs'
+        subprocess.run(['clang', '-std=c17', '-fdeclspec', '-Wno-ignored-attributes', str(out / 'uxtheme.c'),
+                        str(out / 'driver.c'), '-o', str(binary)], check=True)
+        result = subprocess.run([str(binary)], capture_output=True, text=True, check=True).stdout
+        seen = {}
+        for line in result.splitlines():
+            name, first, value, convention = line.split()
+            seen[(name, int(first))] = (int(value, 16), int(convention))
+        expected = {('GetWindowTheme', 0): (0, 9), ('GetWindowTheme', 0x1234): (0, 7),
+                    ('OpenThemeData', 0): (0, 8), ('OpenThemeDataForDpi', 0x1234): (0, 8),
+                    ('CloseThemeData', 0): (0x80070006, 7), ('DrawThemeBackground', 0): (0x80070006, 7),
+                    ('IsThemePartDefined', 0): (0, 9), ('IsThemeBackgroundPartiallyTransparent', 0): (0, 7),
+                    ('DrawThemeParentBackground', 0x1234): (0x80004001, 0),
+                    ('EnableThemeDialogTexture', 0x1234): (0x80004001, 0)}
+        for key, value in expected.items():
+            self.assertEqual(seen[key], value, key)
+
     def test_census_stub_amendments_and_wide_gates(self):
         self.assertEqual({dll: len(n) for dll, n in upper_dlls.census_stub_amendments().items()},
                          {'imm32.dll': 3, 'mpr.dll': 2, 'winspool.drv': 12})
@@ -248,11 +294,14 @@ class CoreAmendmentTests(unittest.TestCase):
         out.mkdir(parents=True, exist_ok=True)
         program = out / 'critical'
         sources = [Path(__file__).with_name('critical_debug_test.c')] + [
-            ROOT / 'sdk/win32/ntdll' / (n + '.c') for n in ('rtl', 'heap', 'critical')]
+            ROOT / 'sdk/win32/ntdll' / (n + '.c') for n in ('rtl', 'heap', 'critical')] + [
+            ROOT / 'tests/host/win32/heap_host_vm.c']  # fx-q3cpu: Wine heap over the host NT VM model
         subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-DW32_HOST_MODEL',
                         '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                         '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
                         '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include'),
+                        '-I' + str(ROOT / 'sdk/win32/ntdll/wine_heap'),
+                        '-I' + str(ROOT / 'third_party/wine/ntdll/include'),
                         *map(str, sources), '-o', str(program)], check=True, timeout=120)
         result = subprocess.run([program], capture_output=True, text=True, timeout=60)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -305,9 +354,22 @@ class StagingTests(unittest.TestCase):
             self.assertEqual(rows[0]['base'], RECORD['dlls']['comctl32.dll']['base'])
             self.assertEqual(rows[0]['replaces_census_placeholder_sha256'], placeholder['sha256'])
 
-    def test_directplay_candidates_are_not_staged_without_h1(self):
-        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'dplay.dll', 'dplayx.dll', 'dpwsockx.dll',
-                                                       'oledlg.dll', 'wininet.dll'})
+    def test_directplay_qualified_on_exact_hash_h1_others_stay_pending(self):
+        # fx-dplay3: the rebuilt trio left the pending list on the lead's
+        # exact-hash H1 run (a changed lobby PE never inherits older evidence);
+        # OLEDLG and WININET keep their own gate.
+        for name in ('dplay.dll', 'dplayx.dll', 'dpwsockx.dll'):
+            self.assertIn(name, wu.QUALIFIED)
+            self.assertTrue(RECORD['dlls'][name]['qualified'], name)
+            self.assertTrue(wu.qualified_by_evidence(RECORD, name), name)
+            self.assertEqual(RECORD['load']['h1']['pe_sha256'][name], RECORD['dlls'][name]['sha256'])
+        # fx-inst-engines round 3: OLEDLG qualified on its exact-hash H0/H1 evidence (Setup Factory 5's Builder).
+        self.assertIn('oledlg.dll', wu.QUALIFIED)
+        self.assertTrue(RECORD['dlls']['oledlg.dll']['qualified'])
+        self.assertTrue(wu.qualified_by_evidence(RECORD, 'oledlg.dll'))
+        self.assertEqual(RECORD['imports']['oledlg.dll']['eager_missing'], 0)
+        self.assertFalse(any(v['missing'] for v in RECORD['imports']['oledlg.dll']['imports'].values()))
+        self.assertEqual(set(wu.PENDING_QUALIFICATION), {'wininet.dll'})
         self.assertEqual(RECORD['pending_qualification'], wu.PENDING_QUALIFICATION)
         for name in wu.PENDING_QUALIFICATION:
             self.assertIn(name, RECORD['dlls'])
@@ -316,12 +378,86 @@ class StagingTests(unittest.TestCase):
             self.assertFalse(wu.qualified_by_evidence(RECORD, name))
 
 
+class LinkMapTests(unittest.TestCase):
+    """fx-gamesquit round 4 (lead decision 1): every upper DLL and program
+    links with an lld-link map beside its PE (wu.MAP). A real link through
+    the clang driver as winegcc runs it for i686-windows (--no-default-config,
+    -Wl,-timestamp:0, -Wl,-base:, -Wl,-debug:dwarf, then llvm-objcopy
+    --strip-all): the stripped PE is byte-identical with and without the map,
+    so the recorded hashes hold, and the image's symbol map takes the map's
+    symbols (static functions too) instead of the export table."""
+    SOURCE = ('static int helper(int x) { return x * 5 + 3; }\n'
+              '__declspec(dllexport) int __stdcall WineApi(int x) { return helper(x) - 1; }\n'
+              'int __stdcall DllMain(void *h, unsigned r, void *p) { (void)h; (void)r; (void)p; return 1; }\n')
+
+    def test_map_beside_the_pe_leaves_the_pe_unchanged(self):
+        import shlex
+        sys.path.insert(0, str(ROOT / 'scripts'))
+        import symbol_map
+        parent = ROOT / 'build/host/win32'
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='wine-map-', dir=parent) as directory:
+            work = Path(directory)
+            (work / 'w.c').write_text(self.SOURCE)
+            subprocess.run(['clang', '--target=i686-windows', '-O1', '-fno-inline', '-c', 'w.c', '-o', 'w.o'],
+                           cwd=work, check=True)
+            pe = work / 'pe'
+            pe.mkdir()
+            base = 0x74000000
+            link = ['clang', '--target=i686-windows', '-fuse-ld=lld', '-shared', '-nostdlib', 'w.o',
+                    '-Wl,-entry:DllMain@12', '-Wl,-debug:dwarf', *shlex.split(wu.LDFLAGS + f' -Wl,-base:{base:#x}')]
+            # The same output name (the export table names the DLL), one link with the map, one without.
+            for folder, extra in (('mapped', shlex.split(wu.map_flag(wu.map_path(pe, 'wine.dll')))), ('plain', [])):
+                (work / folder).mkdir()
+                subprocess.run([*link, *extra, '-o', f'{folder}/wine.dll'], cwd=work, check=True)
+                subprocess.run(['llvm-objcopy', '--strip-all', f'{folder}/wine.dll', f'{folder}/stripped.dll'],
+                               cwd=work, check=True)
+            self.assertTrue((pe / 'wine.map').is_file())
+            self.assertFalse(list((work / 'plain').glob('*.map')))
+            self.assertEqual((work / 'mapped/stripped.dll').read_bytes(), (work / 'plain/stripped.dll').read_bytes())
+            (work / 'mapped/stripped.dll').rename(pe / 'wine.dll')
+            module = symbol_map.pe_module('/System/Win32/wine.dll', pe / 'wine.dll')
+            self.assertEqual((module['symbols_from'], module['base']), ('map', base))
+            names = {row[2] for row in module['symbols']}
+            self.assertTrue({'_WineApi@4', '_helper'} <= names, names)
+            # The staged copy carries its map, so the image build finds it.
+            staged = work / 'staged'
+            staged.mkdir()
+            (staged / 'wine.dll').write_bytes((pe / 'wine.dll').read_bytes())
+            upper_dlls.copy_link_map(pe / 'wine.dll', staged / 'wine.dll')
+            self.assertEqual((staged / 'wine.map').read_bytes(), (pe / 'wine.map').read_bytes())
+            self.assertEqual(symbol_map.pe_module('/x', staged / 'wine.dll')['symbols_from'], 'map')
+            (pe / 'wine.map').unlink()
+            upper_dlls.copy_link_map(pe / 'wine.dll', staged / 'wine.dll')   # no map: no stale copy
+            self.assertFalse((staged / 'wine.map').exists())
+
+    def test_map_is_part_of_the_recipe(self):
+        self.assertEqual(wu.map_path(Path('/b/pe'), 'hhctrl.ocx'), Path('/b/pe/hhctrl.map'))
+        with self.assertRaisesRegex(ValueError, 'commas or blanks'):
+            wu.map_flag('/build/a,b/x.map')
+        with self.assertRaisesRegex(ValueError, 'commas or blanks'):
+            wu.map_flag('/build/a b/x.map')
+        self.assertNotIn('map', wu.LDFLAGS)          # the other Wine lanes key their caches on LDFLAGS
+        _, parts = wu.recipe_key()
+        self.assertEqual(parts['map'], wu.MAP)       # a cache built without maps is rebuilt once
+        record = copy.deepcopy(RECORD)
+        record['recipe'].pop('map', None)
+        self.assertNotIn('link maps', wu.render(record))
+        record['recipe']['map'] = wu.MAP
+        self.assertIn(f'link maps `{wu.MAP}`', wu.render(record))
+
+
 class LocalBuildTests(unittest.TestCase):
     def setUp(self):
         if not (BUILD / 'build.json').is_file():
             self.skipTest('no local upper build (scripts/win32/build-wine-dlls.sh --upper-build)')
 
     def test_local_build_reproduces_record(self):
+        # A cache built for an older record (a copied or pre-re-pin worktree)
+        # is stale, not a defect: the sibling local tests already skip on it.
+        if not local_build_matches():
+            self.skipTest('the cached upper build in build/win32/upper does not match config/wine-upper.json '
+                          '(stale or incomplete); run "make upper" (scripts/win32/wine_upper.py cached-build)')
         build = json.loads((BUILD / 'build.json').read_text())
         for name, entry in RECORD['dlls'].items():
             for key in ('sha256', 'file_bytes', 'base', 'size_of_image', 'memory'):
@@ -394,8 +530,14 @@ def store_rows(store, reused, ntdll=None):
                          int.from_bytes(raw[pe + 80:pe + 84], 'little'), [0, 0, 0, 0]))
             continue
         rows.append((d['name'], str(CORE / d['path']), d['sha256'], d['base'], d['size'], d['version']))
+    # fx-inst-msi / fx-inst-sysfacts: the reused PEs answer GetFileVersionInfo with
+    # the versions the image's staged store gives them (upper_dlls.stage_reused;
+    # a reused PE's base is its own FILEVERSION, InstMsiA compares MSI.DLL's).
+    from scripts.win32 import win98_versions
     rows += [(n, str(BUILD / 'pe' / n), RECORD['dlls'][n]['sha256'], RECORD['dlls'][n]['base'],
-              RECORD['dlls'][n]['size_of_image'], [0, 0, 0, 0]) for n in reused]
+              RECORD['dlls'][n]['size_of_image'],
+              win98_versions.staged(n, upper_dlls.pe_version((BUILD / 'pe' / n).read_bytes()) if (BUILD / 'pe' / n).is_file() else [0, 0, 0, 0]))
+             for n in reused]
     return rows
 
 
@@ -422,7 +564,9 @@ def build_h1_ntdll(out):
     objects = []
     for i, source in enumerate(sources):
         obj = out / f'{i:02d}-{source.stem}.o'
-        subprocess.run(['clang', *flags, '-c', str(source), '-o', str(obj)], check=True, timeout=120)
+        heap = ['-I' + str(core / 'ntdll/wine_heap'), '-I' + str(core / 'ntdll/wine_heap/pe'),
+                '-I' + str(ROOT / 'third_party/wine/ntdll/include')] if source == core / 'ntdll/heap.c' else []
+        subprocess.run(['clang', *flags, *heap, '-c', str(source), '-o', str(obj)], check=True, timeout=120)
         objects.append(str(obj))
     subprocess.run(['llvm-rc', '/fo', str(out / 'version.res'), str(core / 'ntdll/version.rc')], check=True)
     image = out / 'ntdll.dll'
@@ -433,14 +577,16 @@ def build_h1_ntdll(out):
     return image
 
 
-def build_h1(directory, reused, extra_sources=(), extra_flags=()):
-    """The H1 adapter ELF and its store header (PE ntdll with the H1 transport)."""
+def build_h1(directory, reused, extra_sources=(), extra_flags=(), extra_rows=()):
+    """The H1 adapter ELF and its store header (PE ntdll with the H1 transport).
+    EXTRA_ROWS are further fixed-base builtins (name, path, sha256, base,
+    size, version), as the image stages them after the reused set."""
     directory = Path(directory)
     main = directory / 'upper_h1.c'
     main.write_text(Path(__file__).with_name('upper_h1.c').read_text())
     (directory / 'h1_shared.h').write_bytes(Path(__file__).with_name('h1_shared.h').read_bytes())
     ntdll = build_h1_ntdll(directory / 'ntdll')
-    rows = store_rows(json.loads((CORE / 'builtin-store.json').read_text()), reused, ntdll)
+    rows = store_rows(json.loads((CORE / 'builtin-store.json').read_text()), reused, ntdll) + list(extra_rows)
     (directory / 'upper_h1_store.h').write_text(store_header('h1_store', rows))
     # f5-20D: the guest fixture's source and its generated table (qualified set).
     (directory / 'upper_fixture_src.h').write_text(
@@ -646,6 +792,9 @@ def upper_case():
     return next(c for c in json.loads(SUITE.read_text())['cases'] if c['id'] == 'w32-upper-dlls-qemu-t23')
 
 
+RESOURCE_ONLY = {'msimsg.dll'}
+
+
 def exercise_exports():
     """{dll: [exports the exercise looks up]} from the PROC(...) lines of each
     `same(name, "x.dll")` branch of src/probes/win32_upper/exercise.c."""
@@ -664,11 +813,15 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(sorted(names), sorted(wu.QUALIFIED))
         self.assertEqual([b for _, b in staged], sorted(b for _, b in staged))
         self.assertEqual(len(names), len(set(names)))
-        self.assertLessEqual(len(names), 24)  # W32_UPPER_MAX
-        # Every staged DLL has its census entry, and no exercise is orphaned.
-        self.assertEqual(sorted(exercise_exports()), sorted(names))
+        self.assertLessEqual(len(names), 32)  # W32_UPPER_MAX
+        # Keep census exercises for temporarily pending candidates ready for
+        # requalification; every staged DLL still needs its own exercise.
+        exercises = set(exercise_exports())
+        self.assertTrue(set(names) <= exercises)
+        self.assertTrue(exercises - set(names) <= set(wu.PENDING_QUALIFICATION))
         for dll, entries in exercise_exports().items():
-            self.assertTrue(entries, dll)
+            # fx-inst-msi: MSIMSG exports nothing (message resources only).
+            self.assertTrue(entries or dll in RESOURCE_ONLY, dll)
         # The suite case counts what the table holds.
         case = upper_case()
         predicates = {p['where']['case']: p for p in case['expected']['predicates']}

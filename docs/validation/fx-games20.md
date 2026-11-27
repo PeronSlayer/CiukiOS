@@ -82,8 +82,10 @@ they do not prove the twenty games play or exchange multiplayer traffic.
    Its per-file pins include the original executable, data, licence documents
    and the generated configuration. `G20RUN.BAT` is reserved to the fixture.
 4. Calibrate `enter`, `play`, `quit`, and the gameplay-identifying screen
-   region/hash. Set `calibration.image_sha256`, `profile: qemu-t23`, reviewer
-   and `single` checkpoint. IPX titles also need the real driver executable
+   region/hash with `dos_calibrate.py generate/explore/review/promote --gameplay
+   --title ID` (see `fx-calibrate-tool.md`, “Single-player gameplay calibration”).
+   Promotion records `calibration.image_sha256`, `profile: qemu-t23`, reviewer,
+   run and `single` checkpoint. IPX titles also need the real driver executable
    (for example DOOM's IPXSETUP.EXE), host/join arguments, host/join input and
    separate reviewed multiplayer gameplay checkpoints. A broadcast alone
    cannot substitute for a multiplayer gameplay checkpoint.
@@ -93,6 +95,11 @@ they do not prove the twenty games play or exchange multiplayer traffic.
    `scripts/test/acceptance.sh --case acc-dos-ID` and
    `scripts/test/acceptance.sh --case acc-ipx-ID` on the canonical image.
    `scripts/test/acceptance.sh --list` needs no image or QEMU.
+
+fx-calibrate-tool: steps 3–5 of the installation run as one unattended
+exploration per title, `scripts/test/dos_calibrate.py explore`, then `review`
+and `promote` (`docs/validation/fx-calibrate-tool.md`, which also records why
+a plain desktop DOS Box cannot yet keep an installed tree).
 
 The runner stages the pinned installed tree into the existing DOS FAT16
 volume inside the **outer run overlay**, then updates that overlay's DOS

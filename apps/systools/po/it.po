@@ -1,0 +1,2139 @@
+# CiukiOS systools: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS systools\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/systools/devctl.c
+msgid "Unknown action."
+msgstr "Azione sconosciuta."
+
+#: apps/systools/devctl.c
+msgid "The device is not present."
+msgstr "La periferica non è presente."
+
+#: apps/systools/devctl.c
+msgid "This device is required by the system and cannot be disabled."
+msgstr "La periferica è necessaria al sistema e non può essere disattivata."
+
+#: apps/systools/devctl.c
+msgid "This device is required by the system and cannot be removed."
+msgstr "La periferica è necessaria al sistema e non può essere rimossa."
+
+#: apps/systools/devctl.c
+msgid "Too many device settings."
+msgstr "Troppe impostazioni di periferica."
+
+#: apps/systools/devctl.c
+msgid "The device is already disabled."
+msgstr "La periferica è già disattivata."
+
+#: apps/systools/devctl.c
+msgid "The device is disabled. Restart to release its resources."
+msgstr "Periferica disattivata. Riavviare per liberarne le risorse."
+
+#: apps/systools/devctl.c
+msgid "The device is disabled."
+msgstr "Periferica disattivata."
+
+#: apps/systools/devctl.c
+msgid "The device is already enabled."
+msgstr "La periferica è già attivata."
+
+#: apps/systools/devctl.c
+msgid "The device is enabled. Restart to start it."
+msgstr "Periferica attivata. Riavviare per avviarla."
+
+#: apps/systools/devctl.c
+msgid "The device is removed. It is detected again at the next restart."
+msgstr "Periferica rimossa. Verrà rilevata di nuovo al prossimo riavvio."
+
+#: apps/systools/devctl.c
+msgid "The driver name is not valid."
+msgstr "Il nome del driver non è valido."
+
+#: apps/systools/devctl.c
+msgid "The driver is updated. Restart to load it."
+msgstr "Driver aggiornato. Riavviare per caricarlo."
+
+#: apps/systools/devctl.c
+msgid "Add New Hardware Wizard"
+msgstr "Installazione guidata nuovo hardware"
+
+#: apps/systools/devctl.c
+msgid "Do you want Windows to search for your new hardware?"
+msgstr "Cercare automaticamente il nuovo hardware?"
+
+#: apps/systools/devctl.c
+msgid "Searching for new hardware"
+msgstr "Ricerca di nuovo hardware"
+
+#: apps/systools/devctl.c
+msgid "New hardware found"
+msgstr "Nuovo hardware trovato"
+
+#: apps/systools/devctl.c
+msgid "No new hardware found"
+msgstr "Nessun nuovo hardware trovato"
+
+#: apps/systools/devctl.c
+msgid "Hardware types"
+msgstr "Tipi di hardware"
+
+#: apps/systools/devctl.c
+msgid "Select the manufacturer and model"
+msgstr "Selezionare il produttore e il modello"
+
+#: apps/systools/devctl.c
+msgid "Finish"
+msgstr "Fine"
+
+#: apps/systools/devctl.c
+msgid "Done"
+msgstr "Completato"
+
+#: apps/systools/devctl.c
+#, c-format
+msgid "No %s device is waiting for a driver."
+msgstr "Nessuna periferica %s è in attesa di un driver."
+
+#: apps/systools/devctl.c
+#, c-format
+msgid "%s will use the driver %s after restart."
+msgstr "%s userà il driver %s dopo il riavvio."
+
+#: apps/systools/diskmgmt_main.c apps/systools/diskmgmt_view.c
+msgid "Disk Management"
+msgstr "Gestione disco"
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Free space before (MB), new size (MB): from %u to %u MB in all."
+msgstr "Spazio libero prima (MB), nuova dimensione (MB): da %u a %u MB in tutto."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Size (MB):"
+msgstr "Dimensione (MB):"
+
+#: apps/systools/diskmgmt_view.c
+msgid "FAT32 volume label:"
+msgstr "Etichetta volume FAT32:"
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Disk %u / free"
+msgstr "Disco %u / libero"
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Disk %u / logical %u"
+msgstr "Disco %u / logica %u"
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Disk %u / partition %u"
+msgstr "Disco %u / partizione %u"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Free in extended"
+msgstr "Libero nella estesa"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Unallocated"
+msgstr "Non allocato"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Extended"
+msgstr "Estesa"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+#: apps/systools/diskmgmt_view.c
+msgctxt "disk space"
+msgid "Unknown"
+msgstr "N/D"
+
+#: apps/systools/diskmgmt_view.c
+msgid "System, Active"
+msgstr "Sistema, attiva"
+
+#: apps/systools/diskmgmt_view.c apps/systools/sysinfo.c
+msgid "System"
+msgstr "Sistema"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Active"
+msgstr "Attiva"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Free"
+msgstr "Libero"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Healthy (mounted)"
+msgstr "Integro (montato)"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Container"
+msgstr "Contenitore"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Unformatted"
+msgstr "Non formattato"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Unmounted"
+msgstr "Non montato"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Reading disks..."
+msgstr "Lettura dei dischi in corso..."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resizing... This can take several minutes. Do not turn off the computer."
+msgstr "Ridimensionamento in corso... Può richiedere diversi minuti. Non spegnere il computer."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Working... Please wait before closing."
+msgstr "Operazione in corso... Attendere prima di chiudere."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Cannot start disk operation (%d)."
+msgstr "Impossibile avviare l'operazione sul disco (%d)."
+
+#: apps/systools/diskmgmt_view.c
+msgid "C: keeps its start. CiukiOS resizes it the next time it starts."
+msgstr "C: mantiene il suo inizio. CiukiOS la ridimensiona al prossimo avvio."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Move the start right with free space before; the data is kept."
+msgstr "Spostare l'inizio a destra con lo spazio libero prima; i dati vengono mantenuti."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Resize/Move refused (%d): %s."
+msgstr "Ridimensionamento/spostamento rifiutato (%d): %s."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Operation refused or failed (%d). Refresh before retrying."
+msgstr "Operazione rifiutata o non riuscita (%d). Aggiornare prima di riprovare."
+
+#: apps/systools/diskmgmt_view.c
+msgid "The change is scheduled. CiukiOS resizes the partition the next time it starts: restart to complete it."
+msgstr "La modifica è pianificata. CiukiOS ridimensiona la partizione al prossimo avvio: riavviare per completarla."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resize/Move complete. The data on the partition is unchanged."
+msgstr "Ridimensionamento/spostamento completato. I dati della partizione non sono cambiati."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Format complete. The new drive is %c:."
+msgstr "Formattazione completata. La nuova unità è %c:."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "The resize scheduled on disk %u could not run at the last start (%d). The partition is unchanged."
+msgstr "Il ridimensionamento pianificato sul disco %u non è stato eseguito all'ultimo avvio (%d). La partizione non è cambiata."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "A resize on disk %u is scheduled for the next start."
+msgstr "Un ridimensionamento sul disco %u è pianificato per il prossimo avvio."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Ready. Select unallocated space or an unmounted data partition."
+msgstr "Pronto. Selezionare spazio non allocato o una partizione dati non montata."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Administrator access required. Disk Management is read-only."
+msgstr "È necessario l'accesso di amministratore. Gestione disco è in sola lettura."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Disk %u  %s  %.26s"
+msgstr "Disco %u  %s  %.26s"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Data"
+msgstr "Dati"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Logical"
+msgstr "Logica"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Size in MB (default: all free space). Choose primary or extended/logical."
+msgstr "Dimensione in MB (predefinita: tutto lo spazio libero). Scegliere primaria o estesa/logica."
+
+#: apps/systools/diskmgmt_view.c
+msgid "FAT32 label (up to 11 characters). Clear Quick for a full surface check."
+msgstr "Etichetta FAT32 (fino a 11 caratteri). Deselezionare Rapida per un controllo completo della superficie."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Resize/Move on disk %u: start LBA %u to %u, %u MB to %u MB?\n\n%s\nBack up important files before changing partitions."
+msgstr "Ridimensionare/spostare sul disco %u: LBA iniziale da %u a %u, da %u MB a %u MB?\n\n%s\nEseguire il backup dei file importanti prima di modificare le partizioni."
+
+#: apps/systools/diskmgmt_view.c
+msgid "C: is in use: CiukiOS resizes it the next time it starts, before anything else uses it."
+msgstr "C: è in uso: CiukiOS la ridimensiona al prossimo avvio, prima che altro la usi."
+
+#: apps/systools/diskmgmt_view.c
+msgid "The drive is taken offline while its data is moved; files on it stay as they are."
+msgstr "L'unità viene scollegata mentre i suoi dati vengono spostati; i file restano come sono."
+
+#: apps/systools/diskmgmt_view.c
+msgctxt "disk action"
+msgid "Resize"
+msgstr "Ridimensiona"
+
+#: apps/systools/diskmgmt_view.c apps/systools/schedtask_ui.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Confirm partition operation"
+msgstr "Conferma operazione sulla partizione"
+
+#: apps/systools/diskmgmt_view.c
+msgctxt "disk action"
+msgid "Create"
+msgstr "Crea"
+
+#: apps/systools/diskmgmt_view.c
+msgctxt "disk action"
+msgid "Format"
+msgstr "Formatta"
+
+#: apps/systools/diskmgmt_view.c
+msgctxt "disk action"
+msgid "Delete"
+msgstr "Elimina"
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Create on disk %u, start LBA %u, %u MB?\n\n%s\nBack up important files before changing partitions."
+msgstr "Creare la partizione sul disco %u, LBA iniziale %u, %u MB?\n\n%s\nEseguire il backup dei file importanti prima di modificare le partizioni."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Format on disk %u, start LBA %u, %u MB?\n\n%s\nBack up important files before changing partitions."
+msgstr "Formattare la partizione sul disco %u, LBA iniziale %u, %u MB?\n\n%s\nEseguire il backup dei file importanti prima di modificare le partizioni."
+
+#: apps/systools/diskmgmt_view.c
+#, c-format
+msgid "Delete on disk %u, start LBA %u, %u MB?\n\n%s\nBack up important files before changing partitions."
+msgstr "Eliminare la partizione sul disco %u, LBA iniziale %u, %u MB?\n\n%s\nEseguire il backup dei file importanti prima di modificare le partizioni."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Existing partitions will be preserved. New data partitions still need Format."
+msgstr "Le partizioni esistenti verranno mantenute. Le nuove partizioni dati andranno poi formattate."
+
+#: apps/systools/diskmgmt_view.c
+msgid "ALL data on the selected partition will be lost."
+msgstr "TUTTI i dati della partizione selezionata andranno persi."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resize/Move"
+msgstr "Ridimensiona/Sposta"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Enter free space before and a new size within the limits shown."
+msgstr "Immettere lo spazio libero prima e una nuova dimensione entro i limiti indicati."
+
+#: apps/systools/diskmgmt_view.c
+msgid "New Partition"
+msgstr "Nuova partizione"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Enter a valid size (at least 33 MB for FAT32) within this free region."
+msgstr "Immettere una dimensione valida (almeno 33 MB per FAT32) all'interno di questa area libera."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Format"
+msgstr "Formatta"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Enter a valid FAT volume label of at most 11 characters."
+msgstr "Immettere un'etichetta di volume FAT valida di massimo 11 caratteri."
+
+#: apps/systools/diskmgmt_view.c
+msgid "New Partition..."
+msgstr "Nuova partizione..."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Format..."
+msgstr "Formatta..."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Delete Partition..."
+msgstr "Elimina partizione..."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Resize/Move..."
+msgstr "Ridimensiona/Sposta..."
+
+#: apps/systools/diskmgmt_view.c
+msgid "Refresh"
+msgstr "Aggiorna"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Disk / Partition"
+msgstr "Disco / partizione"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Drive"
+msgstr "Unità"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Label"
+msgstr "Etichetta"
+
+#: apps/systools/diskmgmt_view.c
+msgid "File system"
+msgstr "File system"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Size"
+msgstr "Dimensione"
+
+#: apps/systools/diskmgmt_view.c apps/systools/schedtask_ui.c
+msgid "Status"
+msgstr "Stato"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Primary"
+msgstr "Primaria"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Quick format"
+msgstr "Formattazione rapida"
+
+#: apps/systools/diskmgmt_view.c
+msgid "Apply..."
+msgstr "Applica..."
+
+#: apps/systools/monitor.c
+msgid "Processor usage"
+msgstr "Utilizzo processore"
+
+#: apps/systools/monitor.c
+msgid "Kernel"
+msgstr "Kernel"
+
+#: apps/systools/monitor.c
+msgid "Percentage of time the processor ran work other than the idle task during the interval."
+msgstr "Percentuale di tempo in cui il processore ha eseguito lavoro diverso dall'operazione inattiva nell'intervallo."
+
+#: apps/systools/monitor.c
+msgid "Free memory"
+msgstr "Memoria libera"
+
+#: apps/systools/monitor.c
+msgid "Memory Manager"
+msgstr "Gestione memoria"
+
+#: apps/systools/monitor.c
+msgid "Physical memory not allocated to any process or to the kernel."
+msgstr "Memoria fisica non allocata ad alcun processo né al kernel."
+
+#: apps/systools/monitor.c
+msgid "Allocated memory"
+msgstr "Memoria allocata"
+
+#: apps/systools/monitor.c
+msgid "Physical memory in use by processes and the kernel."
+msgstr "Memoria fisica in uso da parte dei processi e del kernel."
+
+#: apps/systools/monitor.c
+msgid "Kernel heap"
+msgstr "Heap del kernel"
+
+#: apps/systools/monitor.c
+msgid "Bytes currently allocated from the kernel heap."
+msgstr "Byte attualmente allocati dall'heap del kernel."
+
+#: apps/systools/monitor.c
+msgid "Processes"
+msgstr "Processi"
+
+#: apps/systools/monitor.c
+msgid "Number of processes, including the kernel owner."
+msgstr "Numero di processi, incluso il proprietario kernel."
+
+#: apps/systools/monitor.c
+msgid "Threads"
+msgstr "Thread"
+
+#: apps/systools/monitor.c
+msgid "Number of threads in all processes."
+msgstr "Numero di thread in tutti i processi."
+
+#: apps/systools/monitor.c
+msgid "Bytes read/second"
+msgstr "Byte letti/secondo"
+
+#: apps/systools/monitor.c
+msgid "File System"
+msgstr "File system"
+
+#: apps/systools/monitor.c
+msgid "Rate of bytes read from disks by the file system."
+msgstr "Velocità dei byte letti dai dischi tramite il file system."
+
+#: apps/systools/monitor.c
+msgid "Bytes written/second"
+msgstr "Byte scritti/secondo"
+
+#: apps/systools/monitor.c
+msgid "Rate of bytes written to disks by the file system."
+msgstr "Velocità dei byte scritti sui dischi tramite il file system."
+
+#: apps/systools/monitor.c
+msgid "Packets received/second"
+msgstr "Pacchetti ricevuti/secondo"
+
+#: apps/systools/monitor.c apps/systools/sysinfo.c
+msgid "Network"
+msgstr "Rete"
+
+#: apps/systools/monitor.c
+msgid "Rate of packets received by the network adapter."
+msgstr "Velocità dei pacchetti ricevuti dalla scheda di rete."
+
+#: apps/systools/monitor.c
+msgid "Packets sent/second"
+msgstr "Pacchetti inviati/secondo"
+
+#: apps/systools/monitor.c
+msgid "Rate of packets sent by the network adapter."
+msgstr "Velocità dei pacchetti inviati dalla scheda di rete."
+
+#: apps/systools/monitor.c
+msgid "Network errors/second"
+msgstr "Errori di rete/secondo"
+
+#: apps/systools/monitor.c
+msgid "Rate of receive and transmit errors reported by all available network adapters."
+msgstr "Velocità degli errori di ricezione e trasmissione segnalati da tutte le schede di rete disponibili."
+
+#: apps/systools/profiles.c
+#, c-format
+msgid "%s of RAM"
+msgstr "%s di RAM"
+
+#: apps/systools/profiles.c apps/systools/sysinfo.c
+#, c-format
+msgid "%u%% free"
+msgstr "%u%% libero"
+
+#: apps/systools/profiles.c
+msgid "32-bit"
+msgstr "32 bit"
+
+#: apps/systools/profiles.c
+#, c-format
+msgid "32-bit, swap file %s (%s in use)"
+msgstr "32 bit, file di swap %s (%s in uso)"
+
+#: apps/systools/profiles.c
+msgid "Swap file not in use"
+msgstr "File di swap non in uso"
+
+#: apps/systools/profiles.c
+#, c-format
+msgid "Hardware acceleration: %s"
+msgstr "Accelerazione hardware: %s"
+
+#: apps/systools/profiles.c
+msgid "Hardware acceleration: software drawing"
+msgstr "Accelerazione hardware: disegno software"
+
+#: apps/systools/profiles.c
+#, c-format
+msgid "%u compressed drive(s)"
+msgid_plural "%u compressed drive(s)"
+msgstr[0] "%u unità compressa"
+msgstr[1] "%u unità compresse"
+
+#: apps/systools/profiles.c
+msgid "Not installed"
+msgstr "Non installato"
+
+#: apps/systools/profiles.c
+#, c-format
+msgid "%u PC Card socket(s)"
+msgid_plural "%u PC Card socket(s)"
+msgstr[0] "%u slot PC Card"
+msgstr[1] "%u slot PC Card"
+
+#: apps/systools/profiles.c
+msgid "No PC Card sockets are installed."
+msgstr "Nessuno slot PC Card installato."
+
+#: apps/systools/profiles.c
+msgid "System resources are low, which reduces performance."
+msgstr "Le risorse di sistema sono insufficienti e riducono le prestazioni."
+
+#: apps/systools/profiles.c
+msgid "Virtual memory is turned off, which reduces performance."
+msgstr "La memoria virtuale è disattivata e questo riduce le prestazioni."
+
+#: apps/systools/profiles.c
+msgid "Your system is configured for optimal performance."
+msgstr "Il sistema è configurato per prestazioni ottimali."
+
+#: apps/systools/resmeter.c
+#, c-format
+msgid "System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%"
+msgstr "Risorse di sistema: %u%%\nRisorse utente: %u%%\nRisorse GDI: %u%%"
+
+#: apps/systools/resmeter_main.c apps/systools/sysinfo.c apps/systools/sysinfo_view.c
+msgid "Resource Meter"
+msgstr "Indicatore risorse"
+
+#: apps/systools/resmeter_view.c
+msgid "System:"
+msgstr "Sistema:"
+
+#: apps/systools/resmeter_view.c
+msgid "User:"
+msgstr "Utente:"
+
+#: apps/systools/resmeter_view.c
+msgid "Resources are at a healthy level."
+msgstr "Le risorse sono a un livello adeguato."
+
+#: apps/systools/resmeter_view.c
+msgid "Resources are low. Close some programs."
+msgstr "Risorse insufficienti. Chiudere alcuni programmi."
+
+#: apps/systools/resmeter_view.c
+msgid "Resources are critically low!"
+msgstr "Risorse estremamente insufficienti."
+
+#: apps/systools/resmeter_view.c
+msgid "Percentage of free system resources:"
+msgstr "Percentuale di risorse di sistema libere:"
+
+#: apps/systools/resmeter_view.c
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/systools/sched.c
+msgid "Disk Defragmenter"
+msgstr "Utilità di deframmentazione dischi"
+
+#: apps/systools/sched.c
+msgid "ScanDisk"
+msgstr "ScanDisk"
+
+#: apps/systools/sched.c
+msgid "Disk Cleanup"
+msgstr "Pulitura disco"
+
+#: apps/systools/schedtask_main.c apps/systools/schedtask_ui.c
+msgid "Scheduled Tasks"
+msgstr "Operazioni pianificate"
+
+#: apps/systools/schedtask_ui.c
+msgid "Sunday"
+msgstr "Domenica"
+
+#: apps/systools/schedtask_ui.c
+msgid "Monday"
+msgstr "Lunedì"
+
+#: apps/systools/schedtask_ui.c
+msgid "Tuesday"
+msgstr "Martedì"
+
+#: apps/systools/schedtask_ui.c
+msgid "Wednesday"
+msgstr "Mercoledì"
+
+#: apps/systools/schedtask_ui.c
+msgid "Thursday"
+msgstr "Giovedì"
+
+#: apps/systools/schedtask_ui.c
+msgid "Friday"
+msgstr "Venerdì"
+
+#: apps/systools/schedtask_ui.c
+msgid "Saturday"
+msgstr "Sabato"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "&Daily"
+msgstr "&Giornalmente"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "&Weekly"
+msgstr "Se&ttimanalmente"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "&Monthly"
+msgstr "&Mensilmente"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "&One time only"
+msgstr "&Una sola volta"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "When my &computer starts"
+msgstr "All'avvio del &computer"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "When I &log on"
+msgstr "Quando si &accede"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask kinds"
+msgid "When the computer is &idle"
+msgstr "Quando il computer è &inattivo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Name"
+msgstr "Nome"
+
+#: apps/systools/schedtask_ui.c
+msgid "Schedule"
+msgstr "Pianificazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "Next Run Time"
+msgstr "Prossima esecuzione"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last Run Time"
+msgstr "Ultima esecuzione"
+
+#: apps/systools/schedtask_ui.c
+msgid "first"
+msgstr "prima"
+
+#: apps/systools/schedtask_ui.c
+msgid "second"
+msgstr "seconda"
+
+#: apps/systools/schedtask_ui.c
+msgid "third"
+msgstr "terza"
+
+#: apps/systools/schedtask_ui.c
+msgid "fourth"
+msgstr "quarta"
+
+#: apps/systools/schedtask_ui.c
+msgid "last"
+msgstr "ultima"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Every %u days at %s"
+msgstr "Ogni %u giorni alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Daily at %s"
+msgstr "Ogni giorno alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Every %u weeks on %s at %s"
+msgstr "Ogni %u settimane, %s alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Weekly on %s at %s"
+msgstr "Settimanale (%s) alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The %s %s of every %u months at %s"
+msgstr "%s occorrenza di %s, ogni %u mesi, alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The %s %s of every month at %s"
+msgstr "Ogni mese, %s occorrenza di %s alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The last day of every %u months at %s"
+msgstr "L'ultimo giorno di ogni %u mesi alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The last day of every month at %s"
+msgstr "L'ultimo giorno di ogni mese alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Day %u of every %u months at %s"
+msgstr "Giorno %u di ogni %u mesi alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Monthly on day %u at %s"
+msgstr "Ogni mese il giorno %u alle %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Once on %04d-%02d-%02d at %s"
+msgstr "Una volta il %04d-%02d-%02d alle %s"
+
+#: apps/systools/schedtask_ui.c
+msgid "At logon"
+msgstr "All'accesso"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "When idle for %u minute"
+msgid_plural "When idle for %u minutes"
+msgstr[0] "Quando inattivo per %u minuto"
+msgstr[1] "Quando inattivo per %u minuti"
+
+#: apps/systools/schedtask_ui.c
+msgid "At system startup"
+msgstr "All'avvio del sistema"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid ", repeating every %u minutes for %u minutes"
+msgstr ", ripetuta ogni %u minuti per %u minuti"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid ", until %04d-%02d-%02d"
+msgstr ", fino al %04d-%02d-%02d"
+
+#: apps/systools/schedtask_ui.c
+msgid "Never"
+msgstr "Mai"
+
+#: apps/systools/schedtask_ui.c
+msgid "When idle"
+msgstr "Quando inattivo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Due now"
+msgstr "Da eseguire ora"
+
+#: apps/systools/schedtask_ui.c
+msgid "Running"
+msgstr "In esecuzione"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Last run failed (error %d)"
+msgstr "Ultima esecuzione non riuscita (errore %d)"
+
+#: apps/systools/schedtask_ui.c
+msgid "Disabled"
+msgstr "Disattivata"
+
+#: apps/systools/schedtask_ui.c
+msgid "Ready"
+msgstr "Pronta"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last results of the scheduled tasks, newest first:\n\n"
+msgstr "Ultimi risultati delle operazioni pianificate, dai più recenti:\n\n"
+
+#: apps/systools/schedtask_ui.c
+msgid "No scheduled task has run yet."
+msgstr "Nessuna operazione pianificata è stata ancora eseguita."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "failed (error %d)"
+msgstr "non riuscita (errore %d)"
+
+#: apps/systools/schedtask_ui.c
+msgid "exit code 0"
+msgstr "codice di uscita 0"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "(%u older results not shown)"
+msgid_plural "(%u older results not shown)"
+msgstr[0] "(%u risultato meno recente non visualizzato)"
+msgstr[1] "(%u risultati meno recenti non visualizzati)"
+
+#: apps/systools/schedtask_ui.c
+msgid "Task Properties"
+msgstr "Proprietà operazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "Maintenance Wizard"
+msgstr "Manutenzione guidata"
+
+#: apps/systools/schedtask_ui.c
+msgid "Scheduled Task Wizard"
+msgstr "Pianificazione guidata operazioni"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The list of scheduled tasks could not be read (error %d). Nothing was changed."
+msgstr "Impossibile leggere l'elenco delle operazioni pianificate (errore %d). Non è stato modificato nulla."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The list of scheduled tasks could not be saved (error %d). The change was not made."
+msgstr "Impossibile salvare l'elenco delle operazioni pianificate (errore %d). La modifica non è stata applicata."
+
+#: apps/systools/schedtask_ui.c
+msgid "Add Scheduled Task"
+msgstr "Aggiungi operazione pianificata"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "%u scheduled task"
+msgid_plural "%u scheduled tasks"
+msgstr[0] "%u operazione pianificata"
+msgstr[1] "%u operazioni pianificate"
+
+#: apps/systools/schedtask_ui.c
+msgid "0 scheduled tasks - double-click Add Scheduled Task to create one"
+msgstr "0 operazioni pianificate - fare doppio clic su Aggiungi operazione pianificata per crearne una"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "\"%.31s\" could not be started.\n%s (error %d)"
+msgstr "Impossibile avviare \"%.31s\".\n%s (errore %d)"
+
+#: apps/systools/schedtask_ui.c
+msgid "The task could not be started."
+msgstr "Impossibile avviare l'operazione."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Starting \"%.31s\"..."
+msgstr "Avvio di \"%.31s\" in corso..."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Run requested for \"%.31s\"."
+msgstr "Esecuzione richiesta per \"%.31s\"."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask delete"
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask delete"
+msgid "&No"
+msgstr "&No"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Are you sure you want to delete the scheduled task \"%.31s\"?"
+msgstr "Eliminare l'operazione pianificata \"%.31s\"?"
+
+#: apps/systools/schedtask_ui.c
+msgid "Confirm Task Delete"
+msgstr "Conferma eliminazione operazione"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "\"%.31s\" had already been deleted."
+msgstr "\"%.31s\" era già stata eliminata."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Deleted \"%.31s\"."
+msgstr "\"%.31s\" eliminata."
+
+#: apps/systools/schedtask_ui.c
+msgid "The idle time must be a number of minutes from 1 to 999."
+msgstr "Il tempo di inattività deve essere un numero di minuti da 1 a 999."
+
+#: apps/systools/schedtask_ui.c
+msgid "The time must be typed as HH:MM on the 24-hour clock, from 00:00 to 23:59."
+msgstr "L'ora deve essere digitata nel formato HH:MM a 24 ore, da 00:00 a 23:59."
+
+#: apps/systools/schedtask_ui.c
+msgid "The date must be typed as YYYY-MM-DD, for example 2026-10-24, and must exist in the calendar (years 1970 to 2999)."
+msgstr "La data deve essere digitata nel formato AAAA-MM-GG, ad esempio 2026-10-24, e deve esistere nel calendario (anni dal 1970 al 2999)."
+
+#: apps/systools/schedtask_ui.c
+msgid "Select at least one day of the week."
+msgstr "Selezionare almeno un giorno della settimana."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose one weekday on the Advanced page."
+msgstr "Scegliere un solo giorno della settimana nella pagina Avanzate."
+
+#: apps/systools/schedtask_ui.c
+msgid "The day of the month must be a number from 1 to 31. Months with fewer days run on their last day."
+msgstr "Il giorno del mese deve essere un numero da 1 a 31. Nei mesi più brevi l'operazione viene eseguita l'ultimo giorno."
+
+#: apps/systools/schedtask_ui.c
+msgid "That date and time have already passed. A task that runs one time only needs a start in the future."
+msgstr "La data e l'ora indicate sono già passate. Un'operazione da eseguire una sola volta deve iniziare in futuro."
+
+#: apps/systools/schedtask_ui.c
+msgid "Select the program you want CiukiOS to run"
+msgstr "Selezionare il programma che CiukiOS deve eseguire"
+
+#: apps/systools/schedtask_ui.c
+msgid "Name the task and choose how often it runs"
+msgstr "Assegnare un nome all'operazione e sceglierne la frequenza"
+
+#: apps/systools/schedtask_ui.c
+msgid "Select the time and day you want this task to start"
+msgstr "Selezionare l'ora e il giorno di inizio dell'operazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "You have successfully scheduled the following task"
+msgstr "La seguente operazione è stata pianificata"
+
+#: apps/systools/schedtask_ui.c
+msgid "This wizard helps you schedule a program to run automatically, at the time and as often as you choose.\n\nScheduled tasks start while CiukiOS is running. A task that was due while the computer was off runs once at the next check.\n\nClick Next to continue."
+msgstr "Questa procedura guidata consente di pianificare l'esecuzione automatica di un programma, all'ora e con la frequenza desiderate.\n\nLe operazioni pianificate vengono avviate mentre CiukiOS è in esecuzione. Un'operazione prevista mentre il computer era spento viene eseguita una volta al controllo successivo.\n\nFare clic su Avanti per continuare."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose an installed program, or type the full path of another program below the list."
+msgstr "Scegliere un programma installato oppure digitare il percorso completo di un altro programma sotto l’elenco."
+
+#: apps/systools/schedtask_ui.c
+msgid "Type a name for this task, then choose how often it should be performed."
+msgstr "Digitare un nome per l'operazione, quindi scegliere la frequenza di esecuzione."
+
+#: apps/systools/schedtask_ui.c
+msgid "Type how many minutes the computer must be idle, without keyboard or mouse input, before the task runs. It runs once each time the computer becomes idle for that long."
+msgstr "Digitare per quanti minuti il computer deve restare inattivo, senza input da tastiera o mouse, prima che l'operazione venga eseguita. Viene eseguita una volta ogni volta che il computer resta inattivo per tanto tempo."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose the time, the first day, and the days of the week."
+msgstr "Scegliere l'ora, il primo giorno e i giorni della settimana."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose the time, the first day, and the day of the month."
+msgstr "Scegliere l'ora, il primo giorno e il giorno del mese."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose the time and the date on which the task runs."
+msgstr "Scegliere l'ora e la data di esecuzione dell'operazione."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose the time and the first day."
+msgstr "Scegliere l'ora e il primo giorno."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Name: %s\nProgram: %s\nSchedule: %s\n%s%s\nNext run: %s"
+msgstr "Nome: %s\nProgramma: %s\nPianificazione: %s\n%s%s\nProssima esecuzione: %s"
+
+#: apps/systools/schedtask_ui.c
+msgid "Starting: "
+msgstr "Inizio: "
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "< &Back"
+msgstr "< &Indietro"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "Finish"
+msgstr "Fine"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "&Next >"
+msgstr "&Avanti >"
+
+#: apps/systools/schedtask_ui.c
+msgid "Application"
+msgstr "Applicazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "Program"
+msgstr "Programma"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "Or b&rowse: type the full path of another program"
+msgstr "Oppure &sfoglia: digitare il percorso completo di un altro programma"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "N&ame:"
+msgstr "&Nome:"
+
+#: apps/systools/schedtask_ui.c
+msgid "Perform this task:"
+msgstr "Esegui l'operazione:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "&Idle minutes:"
+msgstr "&Minuti di inattività:"
+
+#: apps/systools/schedtask_ui.c
+msgid "Whole minutes from 1 to 999."
+msgstr "Minuti interi da 1 a 999."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "Start &time:"
+msgstr "&Ora di inizio:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "schedtask run date"
+msgid "Run &date:"
+msgstr "&Data di esecuzione:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "Start &date:"
+msgstr "&Data di inizio:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "Day of the &month:"
+msgstr "Gio&rno del mese:"
+
+#: apps/systools/schedtask_ui.c
+msgid "Times use the 24-hour clock (HH:MM); dates are YYYY-MM-DD."
+msgstr "Gli orari usano il formato a 24 ore (HH:MM); le date il formato AAAA-MM-GG."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask wizard"
+msgid "&Open advanced properties for this task when I click Finish"
+msgstr "Apri le &proprietà avanzate dell'operazione quando si fa clic su Fine"
+
+#: apps/systools/schedtask_ui.c
+msgid "The path of a program must be absolute (start with '/') and fit on one line (at most 95 characters)."
+msgstr "Il percorso di un programma deve essere assoluto (iniziare con '/') e stare su una riga (massimo 95 caratteri)."
+
+#: apps/systools/schedtask_ui.c
+msgid "Select a program from the list, or type the full path of a program."
+msgstr "Selezionare un programma dall'elenco o digitarne il percorso completo."
+
+#: apps/systools/schedtask_ui.c
+msgid "Type a name for the task."
+msgstr "Digitare un nome per l'operazione."
+
+#: apps/systools/schedtask_ui.c
+msgid "The task name can have at most 31 characters."
+msgstr "Il nome dell'operazione può contenere al massimo 31 caratteri."
+
+#: apps/systools/schedtask_ui.c
+msgid "The task name cannot contain '=' or line breaks."
+msgstr "Il nome dell'operazione non può contenere '=' o interruzioni di riga."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "A task named \"%s\" already exists. Choose a different name."
+msgstr "Esiste già un'operazione denominata \"%s\". Scegliere un nome diverso."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "A task named \"%s\" already exists. Go back and choose a different name."
+msgstr "Esiste già un'operazione denominata \"%s\". Tornare indietro e scegliere un nome diverso."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "The Scheduled Tasks folder is full (%d tasks). Delete a task before adding another."
+msgstr "La cartella Operazioni pianificate è piena (%d operazioni). Eliminare un'operazione prima di aggiungerne un'altra."
+
+#: apps/systools/schedtask_ui.c
+msgid "The task could not be created because one of its settings is not valid (error 22). Go back and check the program, name and schedule."
+msgstr "Impossibile creare l'operazione perché una delle impostazioni non è valida (errore 22). Tornare indietro e controllare programma, nome e pianificazione."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Created \"%.31s\"."
+msgstr "\"%.31s\" creata."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Task: %s"
+msgstr "Operazione: %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Created: %s"
+msgstr "Creata: %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Next run: %s"
+msgstr "Prossima esecuzione: %s"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Last run: %s"
+msgstr "Ultima esecuzione: %s"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last run: Never"
+msgstr "Ultima esecuzione: mai"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last result: not run yet"
+msgstr "Ultimo risultato: non ancora eseguita"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last result: running (completion pending)"
+msgstr "Ultimo risultato: in esecuzione (completamento in attesa)"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Last result: failed to start (error %d)"
+msgstr "Ultimo risultato: avvio non riuscito (errore %d)"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Last result: exit code %d"
+msgstr "Ultimo risultato: codice di uscita %d"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Status: %s"
+msgstr "Stato: %s"
+
+#: apps/systools/schedtask_ui.c
+msgid "Task"
+msgstr "Operazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "Settings"
+msgstr "Impostazioni"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "&Apply"
+msgstr "&Applica"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "&Run:"
+msgstr "&Esegui:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "&Enabled (the task runs at its scheduled times)"
+msgstr "Atti&vata (l'operazione viene eseguita agli orari pianificati)"
+
+#: apps/systools/schedtask_ui.c
+msgid "Schedule task:"
+msgstr "Pianifica operazione:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "Start &time:"
+msgstr "&Ora di inizio:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "Start &date:"
+msgstr "&Data di inizio:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "&Idle minutes:"
+msgstr "&Minuti di inattività:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "Day of the &month:"
+msgstr "Gio&rno del mese:"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask properties"
+msgid "Ad&vanced..."
+msgstr "Avan&zate..."
+
+#: apps/systools/schedtask_ui.c
+msgid "Only start if idle for this many minutes:"
+msgstr "Avvia solo se inattivo da questo numero di minuti:"
+
+#: apps/systools/schedtask_ui.c
+msgid "Stop the task if the computer ceases to be idle"
+msgstr "Interrompi l'operazione se il computer non è più inattivo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Do not start the task if running on batteries"
+msgstr "Non avviare l'operazione con alimentazione a batteria"
+
+#: apps/systools/schedtask_ui.c
+msgid "Stop the task if battery mode begins"
+msgstr "Interrompi l'operazione al passaggio all'alimentazione a batteria"
+
+#: apps/systools/schedtask_ui.c
+msgid "Wait up to this many minutes for idle:"
+msgstr "Attendi l'inattività per un massimo di minuti:"
+
+#: apps/systools/schedtask_ui.c
+msgid "One time only tasks are disabled after starting; the exit result is retained."
+msgstr "Le operazioni da eseguire una sola volta vengono disattivate dopo l'avvio; il risultato viene conservato."
+
+#: apps/systools/schedtask_ui.c
+msgid "First"
+msgstr "Primo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Second"
+msgstr "Secondo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Third"
+msgstr "Terzo"
+
+#: apps/systools/schedtask_ui.c
+msgid "Fourth"
+msgstr "Quarto"
+
+#: apps/systools/schedtask_ui.c
+msgid "Last"
+msgstr "Ultimo"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "Advanced Schedule Options"
+msgstr "Opzioni avanzate di pianificazione"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "&End date (YYYY-MM-DD, empty for none):"
+msgstr "&Data di fine (AAAA-MM-GG, vuota per nessuna):"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "Run e&very:"
+msgstr "Esegui o&gni:"
+
+#: apps/systools/schedtask_ui.c
+msgid "days"
+msgstr "giorni"
+
+#: apps/systools/schedtask_ui.c
+msgid "weeks"
+msgstr "settimane"
+
+#: apps/systools/schedtask_ui.c
+msgid "months"
+msgstr "mesi"
+
+#: apps/systools/schedtask_ui.c
+msgid "On the day of the month on the Schedule page"
+msgstr "Nel giorno del mese indicato nella pagina Pianificazione"
+
+#: apps/systools/schedtask_ui.c
+msgid "On the weekday at right"
+msgstr "Nel giorno della settimana a destra"
+
+#: apps/systools/schedtask_ui.c
+msgid "On the last day of the month"
+msgstr "Nell'ultimo giorno del mese"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "&Repeat task"
+msgstr "&Ripeti operazione"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "every"
+msgstr "ogni"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "minutes, for (hh:mm):"
+msgstr "minuti, per (hh:mm):"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask advanced"
+msgid "&Stop the task when the repetition ends"
+msgstr "&Arresta l'operazione al termine della ripetizione"
+
+#: apps/systools/schedtask_ui.c
+msgid "The end date cannot be before the start date."
+msgstr "La data di fine non può precedere la data di inizio."
+
+#: apps/systools/schedtask_ui.c
+msgid "Run every needs a number of days from 1 to 365."
+msgstr "Esegui ogni richiede un numero di giorni da 1 a 365."
+
+#: apps/systools/schedtask_ui.c
+msgid "Run every needs a number of weeks from 1 to 52."
+msgstr "Esegui ogni richiede un numero di settimane da 1 a 52."
+
+#: apps/systools/schedtask_ui.c
+msgid "Run every needs a number of months from 1 to 12."
+msgstr "Esegui ogni richiede un numero di mesi da 1 a 12."
+
+#: apps/systools/schedtask_ui.c
+msgid "Repeat every needs a number of minutes from 1 to 599940."
+msgstr "Ripeti ogni richiede un numero di minuti da 1 a 599940."
+
+#: apps/systools/schedtask_ui.c
+msgid "The duration must be typed as hours and minutes, HH:MM, from 0:01 to 9999:59."
+msgstr "La durata va digitata come ore e minuti, HH:MM, da 0:01 a 9999:59."
+
+#: apps/systools/schedtask_ui.c
+msgid "The duration must be longer than the repeat interval."
+msgstr "La durata deve essere maggiore dell'intervallo di ripetizione."
+
+#: apps/systools/schedtask_ui.c
+msgid "That task no longer exists."
+msgstr "L'operazione non esiste più."
+
+#: apps/systools/schedtask_ui.c
+msgid "Idle minutes must be between 1 and 999."
+msgstr "I minuti di inattività devono essere compresi tra 1 e 999."
+
+#: apps/systools/schedtask_ui.c
+msgid "Idle wait must be between 1 and 999 minutes."
+msgstr "L'attesa dell'inattività deve essere compresa tra 1 e 999 minuti."
+
+#: apps/systools/schedtask_ui.c
+msgid "The Run box needs a program: an absolute path or an installed program name, with optional arguments on one line."
+msgstr "La casella Esegui richiede un programma: un percorso assoluto o il nome di un programma installato, con argomenti facoltativi su una riga."
+
+#: apps/systools/schedtask_ui.c
+msgid "The command line must fit on one line."
+msgstr "La riga di comando deve stare su una sola riga."
+
+#: apps/systools/schedtask_ui.c
+msgid "One of the settings is not valid (error 22). Check the program, the time and the date."
+msgstr "Una delle impostazioni non è valida (errore 22). Controllare il programma, l'ora e la data."
+
+#: apps/systools/schedtask_ui.c
+msgid "When do you want these tasks to run?"
+msgstr "Quando eseguire queste operazioni?"
+
+#: apps/systools/schedtask_ui.c
+msgid "Which tools do you want to schedule?"
+msgstr "Quali strumenti pianificare?"
+
+#: apps/systools/schedtask_ui.c
+msgid "Maintenance Wizard is ready to schedule your tasks"
+msgstr "Manutenzione guidata è pronta per pianificare le operazioni"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask maintenance"
+msgid "&Express (recommended)"
+msgstr "&Rapida (consigliata)"
+
+#: apps/systools/schedtask_ui.c
+msgid "Schedules all of the tools below with the recommended settings."
+msgstr "Pianifica tutti gli strumenti indicati di seguito con le impostazioni consigliate."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask maintenance"
+msgid "&Custom"
+msgstr "&Personalizzata"
+
+#: apps/systools/schedtask_ui.c
+msgid "Lets you choose which tools to schedule."
+msgstr "Consente di scegliere gli strumenti da pianificare."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask maintenance"
+msgid "N&ights: the tasks start at 00:00"
+msgstr "&Notte: le operazioni iniziano alle 00:00"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask maintenance"
+msgid "&Days: the tasks start at 12:00"
+msgstr "&Giorno: le operazioni iniziano alle 12:00"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "dialog:schedtask maintenance"
+msgid "E&venings: the tasks start at 20:00"
+msgstr "&Sera: le operazioni iniziano alle 20:00"
+
+#: apps/systools/schedtask_ui.c
+msgid "The tasks run weekly, on Sundays, 30 minutes apart."
+msgstr "Le operazioni vengono eseguite ogni domenica, a 30 minuti di distanza."
+
+#: apps/systools/schedtask_ui.c
+msgid "Weekly, on Sundays:\n"
+msgstr "Ogni domenica:\n"
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "%s at %02u:%02u\n"
+msgstr "%s alle %02u:%02u\n"
+
+#: apps/systools/schedtask_ui.c
+msgid "\nRunning the wizard again replaces these tasks."
+msgstr "\nSe si esegue di nuovo la procedura guidata, queste operazioni verranno sostituite."
+
+#: apps/systools/schedtask_ui.c
+msgid "The Scheduled Tasks folder does not have room for these tasks. Delete some tasks first."
+msgstr "Nella cartella Operazioni pianificate non c'è spazio per queste operazioni. Eliminarne prima alcune."
+
+#: apps/systools/schedtask_ui.c
+msgid "Select at least one tool to schedule."
+msgstr "Selezionare almeno uno strumento da pianificare."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Maintenance Wizard created %d scheduled task. They are in the Scheduled Tasks folder.\n\nThe tools come with the disk tools of CiukiOS; a task whose program is not installed yet reports an error when it runs."
+msgid_plural "Maintenance Wizard created %d scheduled tasks. They are in the Scheduled Tasks folder.\n\nThe tools come with the disk tools of CiukiOS; a task whose program is not installed yet reports an error when it runs."
+msgstr[0] "Manutenzione guidata ha creato %d operazione pianificata, nella cartella Operazioni pianificate.\n\nGli strumenti fanno parte delle utilità disco di CiukiOS; un'operazione il cui programma non è ancora installato segnala un errore quando viene eseguita."
+msgstr[1] "Manutenzione guidata ha creato %d operazioni pianificate, nella cartella Operazioni pianificate.\n\nGli strumenti fanno parte delle utilità disco di CiukiOS; un'operazione il cui programma non è ancora installato segnala un errore quando viene eseguita."
+
+#: apps/systools/schedtask_ui.c
+#, c-format
+msgid "Maintenance Wizard created %d task."
+msgid_plural "Maintenance Wizard created %d tasks."
+msgstr[0] "Manutenzione guidata ha creato %d operazione."
+msgstr[1] "Manutenzione guidata ha creato %d operazioni."
+
+#: apps/systools/schedtask_ui.c
+msgid "Maintenance Wizard schedules the tools that keep the disk in good shape: Disk Defragmenter, ScanDisk and Disk Cleanup, once a week at the time you choose.\n\nThe tools come with the disk tools of CiukiOS."
+msgstr "Manutenzione guidata pianifica gli strumenti che mantengono il disco in buone condizioni: Utilità di deframmentazione dischi, ScanDisk e Pulitura disco, una volta alla settimana all'ora scelta.\n\nGli strumenti fanno parte delle utilità disco di CiukiOS."
+
+#: apps/systools/schedtask_ui.c
+msgid "Choose the time of day for the weekly tune-up."
+msgstr "Scegliere l'ora del giorno per la manutenzione settimanale."
+
+#: apps/systools/schedtask_ui.c
+msgid "Check the tools to run every week."
+msgstr "Selezionare gli strumenti da eseguire ogni settimana."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask file"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask file"
+msgid "R&un"
+msgstr "&Esegui"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask file"
+msgid "&Delete"
+msgstr "E&limina"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask file"
+msgid "P&roperties"
+msgstr "P&roprietà"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask file"
+msgid "E&xit"
+msgstr "&Chiudi"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask advanced"
+msgid "&Maintenance Wizard..."
+msgstr "&Manutenzione guidata..."
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask advanced"
+msgid "View &Log"
+msgstr "&Visualizza registro"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask help"
+msgid "&About Scheduled Tasks"
+msgstr "&Informazioni su Operazioni pianificate"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask"
+msgid "&File"
+msgstr "&File"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask"
+msgid "&Advanced"
+msgstr "&Avanzate"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask popup"
+msgid "R&un"
+msgstr "&Esegui"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask popup"
+msgid "&Delete"
+msgstr "E&limina"
+
+#: apps/systools/schedtask_ui.c
+msgctxt "menu:schedtask popup"
+msgid "P&roperties"
+msgstr "P&roprietà"
+
+#: apps/systools/schedtask_ui.c
+msgid "The list of scheduled tasks could not be read."
+msgstr "Impossibile leggere l'elenco delle operazioni pianificate."
+
+#: apps/systools/schedtask_ui.c
+msgid "Scheduled Tasks Log"
+msgstr "Registro di Operazioni pianificate"
+
+#: apps/systools/schedtask_ui.c
+msgid "Tasks are stored in your user profile and run by\nthe desktop while you are logged on."
+msgstr "Le operazioni sono nel profilo utente ed eseguite\ndal desktop mentre si è connessi."
+
+#: apps/systools/schedtask_ui.c
+msgid "About Scheduled Tasks"
+msgstr "Informazioni su Operazioni pianificate"
+
+#: apps/systools/schedtask_ui.c
+msgid "CiukiOS Scheduled Tasks - Classic computing, one woof at a time.\nYour tasks are stored in your user profile and run by the desktop while you are logged on."
+msgstr "Operazioni pianificate di CiukiOS - Classic computing, one woof at a time.\nLe operazioni sono memorizzate nel profilo utente ed eseguite dal desktop mentre si è connessi."
+
+#: apps/systools/sysinfo.c
+msgid "System devices"
+msgstr "Periferiche di sistema"
+
+#: apps/systools/sysinfo.c
+msgid "Display"
+msgstr "Schede video"
+
+#: apps/systools/sysinfo.c
+msgid "Keyboard"
+msgstr "Tastiera"
+
+#: apps/systools/sysinfo.c
+msgid "Mouse"
+msgstr "Mouse"
+
+#: apps/systools/sysinfo.c
+msgid "Disk drives"
+msgstr "Unità disco"
+
+#: apps/systools/sysinfo.c
+msgid "Sound"
+msgstr "Audio"
+
+#: apps/systools/sysinfo.c
+msgid "Ports"
+msgstr "Porte"
+
+#: apps/systools/sysinfo.c
+msgid "Working properly"
+msgstr "Funziona correttamente"
+
+#: apps/systools/sysinfo.c
+msgid "Not present"
+msgstr "Non presente"
+
+#: apps/systools/sysinfo.c apps/systools/sysinfo_view.c
+msgid "Stopped (problem)"
+msgstr "Arrestata (problema)"
+
+#: apps/systools/sysinfo.c
+msgid "Using firmware settings"
+msgstr "Usa le impostazioni del firmware"
+
+#: apps/systools/sysinfo.c
+msgid "Memory"
+msgstr "Memoria"
+
+#: apps/systools/sysinfo.c apps/systools/sysinfo_main.c apps/systools/sysinfo_view.c
+msgid "System Information"
+msgstr "Informazioni di sistema"
+
+#: apps/systools/sysinfo.c
+msgid "Processor"
+msgstr "Processore"
+
+#: apps/systools/sysinfo.c
+msgid "CPU family/model/stepping"
+msgstr "Famiglia/modello/stepping CPU"
+
+#: apps/systools/sysinfo.c
+msgid "CPU signature"
+msgstr "Firma della CPU"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "%08X, brand index %u"
+msgstr "%08X, indice del marchio %u"
+
+#: apps/systools/sysinfo.c
+msgid "L1 cache"
+msgstr "Cache L1"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "%u KB data, %u KB instruction"
+msgstr "%u KB dati, %u KB istruzioni"
+
+#: apps/systools/sysinfo.c
+msgid "L2 cache"
+msgstr "Cache L2"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "%u KB"
+msgstr "%u KB"
+
+#: apps/systools/sysinfo.c
+msgid "L3 cache"
+msgstr "Cache L3"
+
+#: apps/systools/sysinfo.c
+msgid "Build number"
+msgstr "Numero di build"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "%llu KB RAM, %llu KB free"
+msgstr "%llu KB di RAM, %llu KB liberi"
+
+#: apps/systools/sysinfo.c
+msgid "System resources"
+msgstr "Risorse di sistema"
+
+#: apps/systools/sysinfo.c
+msgid "Hardware Resources"
+msgstr "Risorse hardware"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "IRQ shared: %s / %s"
+msgstr "IRQ condiviso: %s / %s"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "Conflict: %s / %s"
+msgstr "Conflitto: %s / %s"
+
+#: apps/systools/sysinfo.c
+msgid "No conflicts"
+msgstr "Nessun conflitto"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "%u conflict(s), %u shared IRQ(s)"
+msgstr "Conflitti: %u, IRQ condivisi: %u"
+
+#: apps/systools/sysinfo.c
+msgid "Components"
+msgstr "Componenti"
+
+#: apps/systools/sysinfo.c
+msgctxt "driver"
+msgid "none"
+msgstr "nessuno"
+
+#: apps/systools/sysinfo.c apps/systools/sysinfo_view.c
+msgid "Problem Devices"
+msgstr "Periferiche con problemi"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "%u device(s)"
+msgid_plural "%u device(s)"
+msgstr[0] "%u periferica"
+msgstr[1] "%u periferiche"
+
+#: apps/systools/sysinfo.c
+msgid "No problems detected"
+msgstr "Nessun problema rilevato"
+
+#: apps/systools/sysinfo.c
+msgid "Software Environment"
+msgstr "Ambiente software"
+
+#: apps/systools/sysinfo.c
+msgid "System Drivers"
+msgstr "Driver di sistema"
+
+#: apps/systools/sysinfo.c
+#, c-format
+msgid "build %s; %u device(s)"
+msgstr "build %s; periferiche: %u"
+
+#: apps/systools/sysinfo.c
+msgid "Running Tasks"
+msgstr "Operazioni in esecuzione"
+
+#: apps/systools/sysinfo.c
+msgid "Tools"
+msgstr "Strumenti"
+
+#: apps/systools/sysinfo.c
+msgid "Device Manager"
+msgstr "Gestione periferiche"
+
+#: apps/systools/sysinfo.c
+msgid "Control Panel > System"
+msgstr "Pannello di controllo > Sistema"
+
+#: apps/systools/sysinfo.c apps/systools/sysinfo_view.c apps/systools/sysmon_main.c apps/systools/sysmon_view.c
+msgid "System Monitor"
+msgstr "Monitor di sistema"
+
+#: apps/systools/sysinfo.c
+msgid "Accessories > System Tools"
+msgstr "Accessori > Utilità di sistema"
+
+#: apps/systools/sysinfo.c apps/systools/sysinfo_view.c
+msgid "Hardware Report"
+msgstr "Rapporto hardware"
+
+#: apps/systools/sysinfo_view.c apps/systools/sysmon_view.c
+msgid "Item"
+msgstr "Elemento"
+
+#: apps/systools/sysinfo_view.c apps/systools/sysmon_view.c
+msgid "Value"
+msgstr "Valore"
+
+#: apps/systools/sysinfo_view.c
+msgid "Task Manager"
+msgstr "Gestione attività"
+
+#: apps/systools/sysinfo_view.c
+msgid "Control Panel"
+msgstr "Pannello di controllo"
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "%u device(s)\t%u conflict(s)\t%s"
+msgstr "Periferiche: %u\tConflitti: %u\t%s"
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "%u item(s)"
+msgid_plural "%u item(s)"
+msgstr[0] "%u elemento"
+msgstr[1] "%u elementi"
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "Hardware inventory unavailable (error %d)."
+msgstr "Inventario hardware non disponibile (errore %d)."
+
+#: apps/systools/sysinfo_view.c
+msgid "Some entries are not shown (list is full)."
+msgstr "Alcune voci non sono visualizzate (elenco pieno)."
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "%s could not be started (error %d)."
+msgstr "Impossibile avviare %s (errore %d)."
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "The information could not be printed (error %d)."
+msgstr "Impossibile stampare le informazioni (errore %d)."
+
+#: apps/systools/sysinfo_view.c
+msgid "Print"
+msgstr "Stampa"
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "The information could not be saved to\n%s\n(error %d)."
+msgstr "Impossibile salvare le informazioni in\n%s\n(errore %d)."
+
+#: apps/systools/sysinfo_view.c
+msgid "Save As Text File"
+msgstr "Salva come file di testo"
+
+#: apps/systools/sysinfo_view.c
+#, c-format
+msgid "Saved %s"
+msgstr "Salvato %s"
+
+#: apps/systools/sysinfo_view.c apps/systools/sysmon_view.c
+msgid "The file dialog could not be opened."
+msgstr "Impossibile aprire la finestra di dialogo dei file."
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo file"
+msgid "&Save As Text File..."
+msgstr "&Salva come file di testo..."
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo file"
+msgid "&Print..."
+msgstr "S&tampa..."
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo view"
+msgid "&Refresh"
+msgstr "A&ggiorna"
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo"
+msgid "&File"
+msgstr "&File"
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/systools/sysinfo_view.c
+msgctxt "menu:sysinfo"
+msgid "&Tools"
+msgstr "&Strumenti"
+
+#: apps/systools/sysmon_view.c
+msgid "Blue"
+msgstr "Blu"
+
+#: apps/systools/sysmon_view.c
+msgid "Red"
+msgstr "Rosso"
+
+#: apps/systools/sysmon_view.c
+msgid "Green"
+msgstr "Verde"
+
+#: apps/systools/sysmon_view.c
+msgid "Purple"
+msgstr "Viola"
+
+#: apps/systools/sysmon_view.c
+msgid "Teal"
+msgstr "Verde acqua"
+
+#: apps/systools/sysmon_view.c
+msgid "Olive"
+msgstr "Verde oliva"
+
+#: apps/systools/sysmon_view.c
+msgid "Gray"
+msgstr "Grigio"
+
+#: apps/systools/sysmon_view.c
+msgid "Black"
+msgstr "Nero"
+
+#: apps/systools/sysmon_view.c
+msgid "Maximum"
+msgstr "Massimo"
+
+#: apps/systools/sysmon_view.c
+msgid "Category"
+msgstr "Categoria"
+
+#: apps/systools/sysmon_view.c
+msgid "Color"
+msgstr "Colore"
+
+#: apps/systools/sysmon_view.c
+#, c-format
+msgid "Logging to %s (%u rows)"
+msgstr "Registrazione in %s (righe: %u)"
+
+#: apps/systools/sysmon_view.c
+#, c-format
+msgid "%u item(s)\tUpdate every %u s\t%s"
+msgid_plural "%u item(s)\tUpdate every %u s\t%s"
+msgstr[0] "%u elemento\tAggiornamento ogni %u s\t%s"
+msgstr[1] "%u elementi\tAggiornamento ogni %u s\t%s"
+
+#: apps/systools/sysmon_view.c
+#, c-format
+msgid "%llu (fixed)"
+msgstr "%llu (fisso)"
+
+#: apps/systools/sysmon_view.c
+#, c-format
+msgid "%llu (auto)"
+msgstr "%llu (automatico)"
+
+#: apps/systools/sysmon_view.c
+msgid "Logging stopped."
+msgstr "Registrazione interrotta."
+
+#: apps/systools/sysmon_view.c
+#, c-format
+msgid "Counters unavailable (error %d)."
+msgstr "Contatori non disponibili (errore %d)."
+
+#: apps/systools/sysmon_view.c
+msgid "Start Logging"
+msgstr "Avvia registrazione"
+
+#: apps/systools/sysmon_view.c
+msgid "The log file could not be created."
+msgstr "Impossibile creare il file di registro."
+
+#: apps/systools/sysmon_view.c
+msgid "Select the item to add, then click Explain\nfor its definition."
+msgstr "Selezionare l'elemento da aggiungere, quindi fare clic\nsu Spiega per visualizzarne la definizione."
+
+#: apps/systools/sysmon_view.c
+msgid "This counter is not available on this computer:\nthe system does not report it."
+msgstr "Questo contatore non è disponibile sul computer:\nil sistema non lo fornisce."
+
+#: apps/systools/sysmon_view.c
+msgid "This item is already on the chart."
+msgstr "L'elemento è già presente nel grafico."
+
+#: apps/systools/sysmon_view.c
+msgid "The chart is full (8 items). Remove an item first."
+msgstr "Il grafico è pieno (8 elementi). Rimuovere prima un elemento."
+
+#: apps/systools/sysmon_view.c
+msgid "The item could not be added."
+msgstr "Impossibile aggiungere l'elemento."
+
+#: apps/systools/sysmon_view.c
+msgid "Add Item"
+msgstr "Aggiungi elemento"
+
+#: apps/systools/sysmon_view.c
+msgid "Stop logging before changing the items on the chart."
+msgstr "Interrompere la registrazione prima di modificare gli elementi del grafico."
+
+#: apps/systools/sysmon_view.c
+msgid " (not available)"
+msgstr " (non disponibile)"
+
+#: apps/systools/sysmon_view.c
+msgid "&Explain"
+msgstr "&Spiega"
+
+#: apps/systools/sysmon_view.c
+msgid "Enter a whole number from 1 for the fixed maximum."
+msgstr "Immettere un numero intero a partire da 1 come massimo fisso."
+
+#: apps/systools/sysmon_view.c
+msgid "Chart item"
+msgstr "Elemento del grafico"
+
+#: apps/systools/sysmon_view.c
+msgid "Edit Item"
+msgstr "Modifica elemento"
+
+#: apps/systools/sysmon_view.c
+#, c-format
+msgid "%s\n\nColor:                                     Scale:"
+msgstr "%s\n\nColore:                                    Scala:"
+
+#: apps/systools/sysmon_view.c
+msgid "&Automatic (peak)"
+msgstr "&Automatica (picco)"
+
+#: apps/systools/sysmon_view.c
+msgid "&Fixed maximum:"
+msgstr "Massimo &fisso:"
+
+#: apps/systools/sysmon_view.c
+msgid "Chart Options"
+msgstr "Opzioni grafico"
+
+#: apps/systools/sysmon_view.c
+msgid "Update interval in seconds (1 to 300):"
+msgstr "Intervallo di aggiornamento in secondi (da 1 a 300):"
+
+#: apps/systools/sysmon_view.c
+msgid "Enter a whole number of seconds from 1 to 300."
+msgstr "Immettere un numero intero di secondi da 1 a 300."
+
+#: apps/systools/sysmon_view.c
+msgid "Remove Item"
+msgstr "Rimuovi elemento"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon file"
+msgid "Start &Logging..."
+msgstr "Avvia &registrazione..."
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon file"
+msgid "S&top Logging"
+msgstr "&Interrompi registrazione"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon edit"
+msgid "&Add Item..."
+msgstr "&Aggiungi elemento..."
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon edit"
+msgid "&Remove Item"
+msgstr "&Rimuovi elemento"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon edit"
+msgid "&Edit Item..."
+msgstr "&Modifica elemento..."
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon edit"
+msgid "E&xplain..."
+msgstr "&Spiega..."
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon view"
+msgid "&Line Charts"
+msgstr "Grafici a &linee"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon view"
+msgid "&Bar Charts"
+msgstr "Grafici a &barre"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon view"
+msgid "&Numeric Charts"
+msgstr "Grafici &numerici"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon options"
+msgid "&Chart..."
+msgstr "&Grafico..."
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon"
+msgid "&File"
+msgstr "&File"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/systools/sysmon_view.c
+msgctxt "menu:sysmon"
+msgid "&Options"
+msgstr "&Opzioni"

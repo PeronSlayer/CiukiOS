@@ -1,14 +1,67 @@
 /* Public DirectInput calls; no AdapterInput host injection. LGPL-2.1-or-later */
 #include <w32/dinput.h>
+#include <w32/kernel32.h>
+#include "com_activation.h"
+extern HANDLE W32API LoadLibraryA(const char *);
+extern BOOL W32API FreeLibrary(HANDLE);
+extern void *W32API GetProcAddress(HANDLE,const char *);
+extern HANDLE W32API GetModuleHandleA(const char *);
 #include "../win32_core/fixture.h"
 extern int W32API GetKeyboardLayoutList(int,uintptr_t *);
 extern UINT W32API MapVirtualKeyExA(UINT,UINT,uintptr_t);
 extern int W32API ToAsciiEx(UINT,UINT,const uint8_t *,uint16_t *,UINT,uintptr_t);
 static LRESULT W32API procedure(HWND h,UINT m,WPARAM w,LPARAM l)
 {return DefWindowProcA(h,m,w,l);}
+struct com_thread {
+    HANDLE ole,di;
+    HINSTANCE instance;
+    unsigned failed;
+};
+static DWORD W32API mta_activation(void *argument)
+{
+    struct com_thread *c=argument;
+    HRESULT (W32API *init)(void *,DWORD)=(void *)GetProcAddress(c->ole,"CoInitializeEx");
+    void (W32API *uninit)(void)=(void *)GetProcAddress(c->ole,"CoUninitialize");
+    if (!init || !uninit || init(0,0)<0) { c->failed=__LINE__;return 1; }
+    c->failed=di_com_probe((void *)GetProcAddress(c->ole,"CoCreateInstance"),
+        (void *)GetProcAddress(c->di,"DllGetClassObject"),
+        (void *)GetProcAddress(c->di,"DllCanUnloadNow"),c->instance);
+    uninit();return c->failed ? 1 : 0;
+}
 void W32API entry(void)
 {
     fixture_begin(W32_FIXTURE_INPUT);
+    HANDLE ole=LoadLibraryA("ole32.dll"),di=LoadLibraryA("dinput.dll");
+    CHECK(1,ole && di);
+    if(ole && di) {
+        HRESULT (W32API *init)(void *,DWORD)=(void *)GetProcAddress(ole,"CoInitializeEx");
+        void (W32API *uninit)(void)=(void *)GetProcAddress(ole,"CoUninitialize");
+        CHECK(1,init && uninit);
+        if(init && uninit) {
+            HRESULT hr=init(0,2);CHECK(1,hr>=0);
+            if(hr>=0) {
+                unsigned failed=di_com_probe((void *)GetProcAddress(ole,"CoCreateInstance"),
+                    (void *)GetProcAddress(di,"DllGetClassObject"),
+                    (void *)GetProcAddress(di,"DllCanUnloadNow"),GetModuleHandleA(0));
+                result->row[1].value[1]=failed;
+                CHECK(1,!failed);
+                /* Keep the main STA alive while a real secondary MTA uses
+                 * fresh-image registration, without DllRegisterServer. */
+                struct com_thread context={ole,di,GetModuleHandleA(0),0};
+                HANDLE thread=CreateThread(0,0,mta_activation,&context,0,0);
+                CHECK(1,thread);
+                if(thread) {
+                    CHECK(1,WaitForSingleObject(thread,0xffffffffu)==0);
+                    CHECK(1,!context.failed);
+                    if(context.failed)result->row[1].value[1]=context.failed;
+                    CHECK(1,CloseHandle(thread));
+                }
+                uninit();
+            }
+        }
+    }
+    if(di)FreeLibrary(di);
+    if(ole)FreeLibrary(ole);
     uintptr_t layouts[2]={0};uint8_t keys[256]={0};
     CHECK(0,GetKeyboardLayoutList(2,layouts)==2 && layouts[0]!=layouts[1]);
     for(unsigned i=0;i<2;i++) {

@@ -12,6 +12,7 @@
 #include <ciuki/reclaim.h>
 #include <ciuki/pager.h>
 #include <ciuki/smi.h>
+#include <ciuki/cost_probe.h>
 
 /* f1-100: the ThinkPad EC traffic record of the window (drivers/thinkpad_ec.c). */
 extern void thinkpad_ec_window_emit(void) __attribute__((weak));
@@ -39,10 +40,12 @@ static struct producer_event producer_events[8];
 static unsigned producer_used, producer_lost;
 static struct sched_share_stats share_base;
 static bool forced, threshold, resched_pending;
-static uint64_t automatic_window; /* normal-boot diagnostic dumps: at most one/minute */
+static uint64_t automatic_window; /* last dump; ordinary boots admit at most one/minute */
 static bool diagnostic_active;
 bool cpu_diagnostic_active(void) { return diagnostic_active; }
 static struct sched_stats sched_base;
+/* fx-selftest2: what closed windows added up to (cpu_totals_snapshot). */
+static struct { uint64_t cycles, irq, switches, classes[P_COUNT]; } lifetime;
 static struct {
     uint64_t start;
     uint32_t site;
@@ -261,16 +264,30 @@ void cpu_stretch_snapshot(char name[16], uint32_t *duration_ms)
     irq_restore(flags);
 }
 
+#include "lease_perf.inc"
 static void charge(struct task *t, uint64_t now)
 {
     uint64_t d = now - t->account_start;
     uint64_t firmware = firmware_take(t, t->account_start, now);
     t->run_cycles += d;
+    lease_perf_charge(t,d);
     classes[t->account_prio] += d;
     t->account_start = now;
     sched_charge_runtime(t, d - firmware, per_ms()); /* f2-96: budgets exclude SMM */
 }
 void cpu_account(void) { if (g_current) charge(g_current, stamp()); }
+void cpu_totals_snapshot(struct cpu_totals *out)
+{
+    uint32_t f = irq_save();
+    uint64_t now = stamp();
+    if (g_current) charge(g_current, now);
+    *out = (struct cpu_totals){ .cycles = lifetime.cycles + (now - window_start),
+        .irq = lifetime.irq + irq_cycles, .switches = lifetime.switches + switches,
+        .idle = lifetime.classes[P_IDLE] + classes[P_IDLE],
+        .device = lifetime.classes[P_DEVICE] + classes[P_DEVICE],
+        .interactive = lifetime.classes[P_INTERACTIVE] + classes[P_INTERACTIVE], .per_ms = per_ms() };
+    irq_restore(f);
+}
 void cpu_switch(struct task *prev, struct task *next)
 {
     uint64_t now = stamp();
@@ -377,16 +394,46 @@ void cpu_user_return(void)
     stretch_end(g_current, stamp(), g_current->active_stretch_eip);
     g_current->stretch_start = 0;
 }
+/* fx-q3io: a kernel-mode tick inside a measured Win32 file call counts for
+ * the call's current phase and for the interrupted EIP's 32-byte bucket
+ * (space-saving top table: a newcomer replaces the least-sampled bucket and
+ * inherits its count). The return address of the interrupted frame is kept
+ * when EBP lies inside this task's kernel stack (the kernel keeps frame
+ * pointers). Fixed work: no scan beyond COST_TOP slots, no allocation. */
+static void cost_sample(struct task *t, const struct trap_frame *tf)
+{
+    struct cost_probe *p = t->cost;
+    if (!p) return;
+    uint8_t phase = __atomic_load_n(&p->phase, __ATOMIC_RELAXED);
+    if (phase < COST_PHASES && p->ticks[phase] < UINT16_MAX) p->ticks[phase]++;
+    uint32_t bucket = tf->eip & ~31u, caller = 0, base = (uint32_t)(uintptr_t)t->kstack;
+    if (t->kstack && tf->ebp >= base && tf->ebp <= base + KSTACK_SIZE - 8)
+        caller = *(const uint32_t *)(uintptr_t)(tf->ebp + 4);
+    unsigned slot = COST_TOP, low = 0;
+    for (unsigned i = 0; i < COST_TOP; i++) {
+        if (p->top[i].count && p->top[i].eip == bucket) { slot = i; break; }
+        if (p->top[i].count < p->top[low].count) low = i;
+    }
+    if (slot == COST_TOP) {
+        slot = low;
+        if (p->top[slot].count && p->ticks_other < UINT16_MAX) p->ticks_other++;
+        p->top[slot].eip = bucket;
+    }
+    if (p->top[slot].count < UINT16_MAX) p->top[slot].count++;
+    p->top[slot].caller = caller;
+}
 uint64_t cpu_irq_enter(const struct trap_frame *tf)
 {
     uint64_t now = stamp();
     if (tf->vector == 0x20) pit_late(tf, now);
     if (g_current) charge(g_current, now);
     if (g_current && tf->vector == 0x20) {
+        lease_perf_sample(g_current,(tf->cs&3)==3 || (tf->eflags&(1u<<17)),tf->eip);
         if ((tf->cs & 3) == 3 || (tf->eflags & (1u << 17))) g_current->user_ticks++;
         else {
             g_current->kernel_ticks++;
             stretch_end(g_current, now, tf->eip);
+            cost_sample(g_current, tf);
         }
     }
     return now;
@@ -421,6 +468,12 @@ void cpu_stall_record(const char *s, size_t n)
     for (size_t i = 0; i + sizeof(prefix) - 1 <= n; i++)
         if (!memcmp(s + i, prefix, sizeof(prefix) - 1)) {
             uint32_t f = irq_save();
+            /* A repeating desktop watchdog is a request for a diagnostic,
+             * not a licence to dump every task every 500 ms. Do not wake
+             * cpustat again while a request is pending or its budget closed. */
+            bool logged=!!(g_boot.flags & (CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE | CBI_F_TEST_REQUEST));
+            if (forced || (!logged && automatic_window &&
+                stamp()-automatic_window<60000*per_ms())) { irq_restore(f); break; }
             forced = true;
             if (stat_task && stat_task->state == T_BLOCKED) {
                 stat_task->wake_tick = 0;
@@ -447,9 +500,9 @@ static void cpu_emit(void)
     struct irqoff_long long_section=irqoff_window;
     irqoff_window.cycles=0;
     bool logged=!!(g_boot.flags & (CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE | CBI_F_TEST_REQUEST));
-    bool automatic=threshold && (!automatic_window || now-automatic_window>=60000*per_ms());
-    bool emit = forced || automatic || logged;
-    if (automatic && !logged) automatic_window=now;
+    bool automatic=(threshold || forced) && (!automatic_window || now-automatic_window>=60000*per_ms());
+    bool emit = automatic || logged;
+    if (emit) automatic_window=now;
     if (g_current) {
         charge(g_current, now);
     }
@@ -470,7 +523,9 @@ static void cpu_emit(void)
         .starvation_expired = sched_now.starvation_expired - sched_base.starvation_expired,
         .budget_exhausted = sched_now.budget_exhausted - sched_base.budget_exhausted,
         .audio_urgent = sched_now.audio_urgent - sched_base.audio_urgent,
-        .wakeups = sched_now.wakeups - sched_base.wakeups
+        .wakeups = sched_now.wakeups - sched_base.wakeups,
+        .raw_input_granted = sched_now.raw_input_granted - sched_base.raw_input_granted,
+        .start_boosts = sched_now.start_boosts - sched_base.start_boosts
     };
     sched_base = sched_now;
     uint32_t site = stretch_eip, sid = stretch_id;
@@ -497,6 +552,8 @@ static void cpu_emit(void)
         share_now.group_cycles - share_base.group_cycles };
     share_base = share_now;
     memcpy(path, paths, sizeof(path));
+    lifetime.cycles += total; lifetime.irq += irq_time; lifetime.switches += sw;
+    for (unsigned i = 0; i < P_COUNT; i++) lifetime.classes[i] += counts[i];
     window_start = now; irq_cycles = exited_cycles = 0;
     memset(classes, 0, sizeof(classes)); memset(paths, 0, sizeof(paths));
     stretch_max = resched_max = 0; switches = overruns = 0;
@@ -549,7 +606,7 @@ static void cpu_emit(void)
     if (long_section.cycles && g_tsc_per_ms) {
         static const char *const phases[CPU_IRQOFF_PHASES]={"other","pick","fpu","address_space",
             "ldt/debug","vm-enter","other","queue","proc","resume","irq-entry","irq-handler",
-            "irq-eoi","irq-exit","tick-timing","tick-sched","tick-timers","tick-serial"};
+            "irq-eoi","irq-exit","tick-timing","tick-sched","tick-timers","tick-serial","device-refresh"};
         klog_periodic("[kernel] irqoff_long site=%08x us=%llu phase=%s phase_us=%llu from=%s to=%s",
             long_section.site,long_section.cycles*1000/g_tsc_per_ms,
             long_section.gap ? "gap" : phases[long_section.phase],
@@ -557,9 +614,9 @@ static void cpu_emit(void)
     }
     if (smi_window_emit) smi_window_emit(total, emit);
     if (thinkpad_ec_window_emit) thinkpad_ec_window_emit();
-    /* f2-96: firmware time left out of the scheduler budgets this window
-     * (every window that had some, like the EC traffic record). */
-    if (firmware_n)
+    /* f2-96: firmware time left out of the scheduler budgets this window.
+     * Publish with the other admitted scheduler statistics. */
+    if (emit && firmware_n)
         klog_periodic("[sched] firmware_credit count=%u us=%llu max_us=%llu", firmware_n,
             (unsigned long long)firmware_us, (unsigned long long)firmware_max_us);
     /* fx-5 follow-up: continued lock-order reports (sync.h), in every window
@@ -585,10 +642,10 @@ static void cpu_emit(void)
     unsigned normal = 1000 - idle - irq - device - interactive;
     klog_periodic("[cpu] window_ms=%u idle_pm=%u irq_pm=%u device_pm=%u interactive_pm=%u normal_pm=%u switches=%u boosts=%u overruns=%u exited_pm=%u",
         window, idle, irq, device, interactive, normal, sw, boosts, ov, exited);
-    klog_periodic("[cpu] boosts_input=%u/%u boosts_io=%u/%u boosts_starvation=%u/%u device_budget=%u audio_urgent=%u wakeups=%u",
+    klog_periodic("[cpu] boosts_input=%u/%u boosts_io=%u/%u boosts_starvation=%u/%u device_budget=%u audio_urgent=%u wakeups=%u raw_input=%u start=%u",
         sched_delta.input_granted, sched_delta.input_expired, sched_delta.io_granted, sched_delta.io_expired,
         sched_delta.starvation_granted, sched_delta.starvation_expired, sched_delta.budget_exhausted,
-        sched_delta.audio_urgent, sched_delta.wakeups);
+        sched_delta.audio_urgent, sched_delta.wakeups, sched_delta.raw_input_granted, sched_delta.start_boosts);
     char line[230]; unsigned at = 0;
     for (unsigned i = 0; i < ARRAY_SIZE(top) && top[i].cycles; i++)
     {
@@ -625,8 +682,9 @@ static void cpu_emit(void)
         timing.pic_mask_writes, timing.pic_mask_out_max_us);
     klog_periodic("[kernel] long_paths serial_spin_ms=0 serial_drop=%u console_repaint_ms=%u bootlog_drain_ms=%u bootlog_queued=%u elf_load_ms=%u zero_pages_ms=%u work_max_us=%llu",
         serial_dropped(), ms(path[CPU_CONSOLE]), ms(path[CPU_BOOTLOG]), log.queued, ms(path[CPU_ELF]), ms(path[CPU_ZERO]), work.max_run_us);
-    klog_periodic("[kernel] bootlog writes=%llu bytes=%llu metadata=%llu rotations=%u dropped=%u",
-        log.writes, log.bytes_written, log.metadata_writes, log.rotations, log.dropped);
+    klog_periodic("[kernel] bootlog writes=%llu bytes=%llu metadata=%llu rotations=%u dropped=%u segments=%u/%u reused=%u segment_error=%d",
+        log.writes, log.bytes_written, log.metadata_writes, log.rotations, log.dropped,
+        log.segments, log.segment_max, log.segment_reuses, log.segment_error);
     klog_periodic("[kernel] bootlog dropped_protected=%u dropped_verbose=%u records_protected=%u records_verbose=%u",
         log.dropped_protected, log.dropped_verbose, log.records_dropped_protected, log.records_dropped_verbose);
     klog_periodic("[kernel] bootlog dropped_statistic=%u records_statistic=%u budget_dropped_lines=%u budget_windows=%u",
@@ -642,6 +700,7 @@ static void cpu_emit(void)
     for (unsigned i = 0; i < inherit_count; i++)
         klog_periodic("[sched] inherit from=%s#%u to=%s#%u level=%u reason=%s count=%u",
             inherits[i].from, inherits[i].from_id, inherits[i].to, inherits[i].to_id, inherits[i].level,
+            inherits[i].reason == KSYNC_DEPEND_CHANNEL ? "channel" :
             inherits[i].reason == KSYNC_DEPEND_CACHE ? "cache" : inherits[i].reason == KSYNC_DEPEND_IO ? "io" : "drive",
             inherits[i].count);
     if (inherit_dropped) klog_periodic("[sched] inherit lost=%u", inherit_dropped);
@@ -662,15 +721,18 @@ static void cpu_emit(void)
 /* T23 trial 2ca3b0b6: a storage writer blocked behind C: is reported from
  * here (fs/mount.c), first in each turn, before any poll that may use the
  * VFS; it also writes the black box's sectors in the writer's place. */
+extern void w32_activity_poll(void) __attribute__((weak));
 extern unsigned storage_stall_poll(uint32_t now_ms) __attribute__((weak));
 static void cpu_worker(void *arg)
 {
     (void)arg;
-    for (;;) { task_sleep_ms(1000); if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
+    for (;;) { task_sleep_ms(1000); lease_perf_poll(); if (w32_activity_poll) w32_activity_poll();
+        if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
         ledger_poll(g_ticks); if (reclaim_poll) reclaim_poll(g_ticks);
         if (pager_poll) pager_poll(g_ticks);
         if (display_fullscreen_stall_poll) display_fullscreen_stall_poll();
-        task_sleep_ms(1000); if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
+        task_sleep_ms(1000); lease_perf_poll(); if (w32_activity_poll) w32_activity_poll();
+        if (storage_stall_poll) (void)storage_stall_poll((uint32_t)g_ticks);
         ledger_poll(g_ticks); if (reclaim_poll) reclaim_poll(g_ticks); cpu_emit();
         if (display_fullscreen_stall_poll) display_fullscreen_stall_poll(); }
 }

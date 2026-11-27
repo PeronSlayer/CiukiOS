@@ -27,6 +27,7 @@ struct bitmap {
   DWORD alloc_size, offset;
   HDC selected_dc;
   int mono, dib_section;
+  HDC external_dc; /* D3D memory DC: aliases caller storage, never owns it. */
   SIZE dimension;
 };
 struct brush {
@@ -51,14 +52,26 @@ struct dc_state {
   COLORREF bk, text, dcbrush, dcpen;
   int bk_mode, rop2, stretch, fill, map, extra, palette_background;
   unsigned align;
+  DWORD layout;
   POINT window_org, viewport_org, brush_org, current;
   SIZE window_ext, viewport_ext;
   struct region clip;
   int has_clip;
+  /* fx-gap61 w32r4: the meta region (SetMetaRgn; Wine 10.0 dc->hMetaRgn), device coordinates.
+   * The DC's clip is its intersection with the clip region. */
+  struct region meta;
+  int has_meta;
   int arc_direction;
   uint32_t miter_bits;
   uint8_t color_adjustment[24];
   int justify_extra, justify_breaks;
+  /* fx-inst-sysfacts round 2: graphics mode (0 = GM_COMPATIBLE) and the
+   * world transform (Windows 98 and NT: SetWorldTransform). GDI32 is built
+   * without the FPU, so the XFORM's IEEE single values are kept as given
+   * (xform_bits, for GetWorldTransform) and as 16.16 fixed point (xform). */
+  int graphics_mode, world;
+  uint32_t xform_bits[6];
+  int64_t xform[6];
 };
 struct saved {
   struct saved *next;
@@ -121,6 +134,11 @@ struct object {
 };
 void *gdi_alloc(DWORD);
 void gdi_free(void *, DWORD);
+/* fx-hlplay round 2: DIB-section bits keep whole zeroed pages of their own
+ * (Wine 10.0 win32u/dib.c NtGdiCreateDIBSection: NtAllocateVirtualMemory),
+ * while GDI's own objects come from the process heap (gdi_alloc). */
+void *gdi_alloc_pages(DWORD);
+void gdi_free_pages(void *, DWORD);
 void gdi_lock(void);
 void gdi_unlock(int *);
 #define GDI_GUARD                                                              \
@@ -140,6 +158,7 @@ RECT gdi_region_box(const struct region *);
 int gdi_region_type(const struct region *);
 int gdi_region_shift(struct region *, int, int);
 int gdi_visible(void *, int, int);
+void gdi_clip_rects(struct dc *, RECT, void (*)(void *, const RECT *), void *);
 int gdi_transform(struct dc *, POINT *, int, int);
 RECT gdi_rect(struct dc *, RECT);
 void gdi_damage(struct dc *, RECT);
@@ -155,8 +174,36 @@ int gdi_fill(struct dc *, RECT, HBRUSH, int);
 int gdi_brush_pixel(struct dc *, HBRUSH, int, int, DWORD *);
 BOOL gdi_blt(struct dc *, int, int, int, int, const struct w32_dib *, int, int,
              int, int, DWORD, int64_t);
+/* fx-hlplay: SRCCOPY row path (dib.c). prepare refuses (0) every request
+ * the per-pixel engine must keep: reflections, averaging stretch modes, a
+ * source rectangle not wholly inside the source, an overlapping source, a
+ * destination below 8 bits per pixel. copy_rect is a gdi_clip_rects visitor
+ * and writes exactly the values gdi_dib_blt_covered would. */
+struct gdi_dib_copy {
+  struct w32_dib *d;
+  const struct w32_dib *s;
+  int dx, dy, dw, dh, sx, sy, sw, sh;
+  unsigned kind; /* 1 palette table, 2 same 5/6/8-bit layout, 3 convert */
+  DWORD mask, table[256];
+};
+int gdi_dib_copy_prepare(struct gdi_dib_copy *, struct w32_dib *, int, int,
+                         int, int, const struct w32_dib *, int, int, int, int,
+                         unsigned);
+void gdi_dib_copy_rect(void *, const RECT *);
+/* area3d round 2: nonzero (the default) sends raster operations, solid
+ * fills and DIB transfers to the Wine 10.0 DIB engine (wine_dibdrv.c);
+ * host tests clear it to compare with the per-pixel engine. */
+extern int gdi_wine_engine;
+int gdi_wine_alpha(struct dc *, RECT, const struct w32_dib *, int, int, DWORD);
+/* Private source coverage: set bits mark pixels written by RLE runs. */
+BOOL gdi_dib_blt_covered(struct w32_dib *, int, int, int, int,
+    const struct w32_dib *, int, int, int, int, unsigned, unsigned,
+    const struct w32_dib *, POINT, DWORD, int64_t,
+    int (*)(void *, int, int), void *, const struct w32_dib *);
+int gdi_source(HDC, const BITMAPINFO *, unsigned, const void *, struct w32_dib *, void **);
 int gdi_info(HDC, const BITMAPINFO *, unsigned, void *, struct w32_dib *);
 void gdi_system_palette(DWORD *);
+void gdi_halftone_colors(DWORD *);
 void gdi_palette_targets(void);
 void gdi_palette_reset(void);
 int gdi_smoothing(void);
@@ -168,6 +215,12 @@ void gdi_font_exit(void);
 int gdi_font_validate(const void *, DWORD);
 /* f5-10C2 PE-to-native font bridge (bridge.c): the guest's default backend. */
 extern const struct w32_gdi_face_backend gdi_bridge_backend;
+/* fx-w32first2: glyphs per bridge request (bridge.c) and the selection
+ * layer's prefetch of a string's missing glyphs (font.c, from text.c). */
+#define GDI_BRIDGE_BATCH 4u
+unsigned gdi_bridge_raster_batch(void *, const unsigned *, unsigned, unsigned,
+                                 struct w32_gdi_glyph *);
+void gdi_font_prefetch(const struct font *, const DWORD *, unsigned, int);
 /* f5-20B. */
 #if defined(_WIN32) && !defined(W32_HOST_MODEL)
 __declspec(dllimport) void W32API SetLastError(DWORD);
@@ -192,6 +245,8 @@ int gdi_record_bitmap(struct dc *, int, int, int, int, const struct w32_dib *,
                       int, int, int, int, DWORD);
 void gdi_record_free(struct dc *);
 HDC gdi_printer_create(const char *, const char *, const char *, const void *, int);
+HDC gdi_printer_reset(HDC, const void *, int);
+void gdi_dc_reset_state(struct dc *);
 void gdi_printer_free(struct dc *);
 int gdi_printer_caps(struct dc *, int);
 void gdi_printer_exit(void);

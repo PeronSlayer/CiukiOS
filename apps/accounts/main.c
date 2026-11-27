@@ -7,22 +7,29 @@
  * storage under /System/Security. The system volume identity comes from the
  * kernel OWNER (the same partition LBA << 32 | FAT serial value the builder
  * and Setup stage). Without bootstrap evidence or a usable OWNER store the
- * service stays closed and answers every request with EIO. It never exits on
+ * service stays closed and answers every request with EIO (EAGAIN while
+ * first-boot provisioning is still being retried, fx-safefirst). It never exits on
  * its own: PID 1 would respawn it, so a binding failure idles instead.
  */
 #include "kernel_sys.h"
 #include "production.h"
 #include "server.h"
+#include <ciuki/abi.h>
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
-#define IDLE_WAIT_MS 250u
 #define IDENTITY_RETRY_MS 1000u
 #define IDENTITY_ATTEMPTS 5u
 #define STORE_DIRECTORY "/System/Security"
 
 static struct acct_server server;
+int acct_cache_barrier(int begin)
+{
+    struct ciuki_security_args a={.version=1,.size=64,
+        .operation=CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH,.flags=!!begin};
+    return acct_sys_security(&a,NULL,0,NULL,0);
+}
 static struct acct_posix_io io_state;
 static struct acct_legacy_io legacy_io; /* sec-user-02: G32 settings for first-boot migration */
 static struct acct_owner_link owner_link; /* sec-own */
@@ -64,5 +71,7 @@ int main(void)
     snprintf(line,sizeof(line),"[accounts] sealed service starting; OWNER kernel volume=%016llx store=%s",
              (unsigned long long)volume,e?"none":store_open==1?"open":store_open==2?"unavailable":"unprovisioned");
     acct_sys_log(line);
-    for (;;) acct_server_step(&server,IDLE_WAIT_MS);
+    /* fx-acceptwake: no idle timer of its own; new links wake the loop through
+     * the listening descriptors (server.c), its own timers bound each wait. */
+    for (;;) acct_server_step(&server,ACCT_SERVER_WAIT_FOREVER);
 }

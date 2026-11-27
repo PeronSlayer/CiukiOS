@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* fx-10/fx-10b: Quake's CD audio through the production MSCDEX model, its
  * VM glue (V86 INT 2Fh and DPMI 0300h entries, vm-cdread and vm-cdaudio
  * steps, records), the production f5-12B2 ATAPI CD path (optical_cd.c, here
@@ -307,6 +308,11 @@ static void mix(unsigned quanta) { struct audio_frame out[AUDIO_QUANTUM]; while 
 
 int main(void)
 {
+    struct cdaudio_buffers *bootmap_backing=cd_storage;
+    cd_storage=NULL;
+    CHECK(dosvm_cdaudio_open(NULL)==-ENOMEM);
+    CHECK(!dosvm_cdaudio_step() && !dosvm_cdaudio_read_step());
+    cd_storage=bootmap_backing;
     test_model();
     fake_storage.ready = true;
     fake_storage.optical_bindings[2].device = &cd;   /* drive present, no medium */
@@ -551,6 +557,22 @@ int main(void)
      * stops the stream and then waits for the reader instead of reporting
      * pending work (pending() stayed true, vm-cdaudio spun without yielding
      * and the system hung when DOOM's DOS Box was closed in QEMU) ---- */
+    /* fx-sessionr2: a request or a drive change before the scan ends is
+     * not pending work (service_slot cannot consume it; the wait returned
+     * at once and vm-cdaudio spun, starving vm-cdread). */
+    {
+        struct cd_slot saved = slots[0], other = slots[1];
+        slots[1].used = false;   /* slot 0 alone: VM 2's slot would see the drive change */
+        CHECK(!pending(0));
+        slots[0].want_seq = slots[0].have_seq + 1; slots[0].scanned = false;
+        CHECK(!pending(0));
+        uint32_t drive_seq = drive.seq; drive.seq = slots[0].source_seq + 1;
+        CHECK(!pending(0));
+        slots[0].scanned = true;
+        CHECK(pending(0));
+        drive.seq = drive_seq; slots[0] = saved; slots[1] = other;
+        CHECK(!pending(0));
+    }
     slots[0].closing = true;
     CHECK(dosvm_cdaudio_step());
     CHECK(slots[0].used && !slots[0].released && !slots[0].stream);

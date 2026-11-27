@@ -105,6 +105,17 @@
    - A closing window that does not answer PINGs for 5 s gets "This program
      is not responding". End Task terminates it; Cancel leaves the request
      queued for when the program recovers, without asking again.
+   - fx-t23logs D1 (lead decision 2026-11-22, Windows IsHungAppWindow):
+     asking again (Alt+F4, the title button) while the window is "Closing..."
+     sends the close again; a program that keeps processing its messages is
+     never declared not responding, however often the user asks. Only a
+     window that has processed nothing for 5 s (an unanswered PING, or a
+     transport that took no message for 5 s) gets the dialog at once on the
+     repeated request; a program that answered LATER is not asked again.
+     The "Not responding" ghost follows the same 5 s rule: a transmit
+     backlog alone no longer marks the window. Close Program's End Task stays
+     the way to end any program, during a Shut Down session too (Alt+F4 on
+     the program's answering prompt is only that prompt's close).
    - A DOS window whose program runs answers `CLOSE_ACK DOS_ACTIVE` and gets
      the MS-DOS warning: Yes ends its process and No keeps it.
    - Only a v1 window, told `CLOSED` and unable to prompt, keeps the 2 s
@@ -425,10 +436,103 @@ findings 1–7 in the validation record):
     and strips the bit before anything else sees its extended style. No
     process-global state spans the waits inside window creation.
 
+### Restart in MS-DOS mode (fx-dosmode, 2026-10-29)
+
+Sources, decisions and evidence: [dos-program-properties.md](dos-program-properties.md#ms-dos-mode-restart-in-ms-dos-mode-and-per-program-ms-dos-mode-fx-dosmode-2026-10-29).
+The Shut Down dialog lists "Restart in &MS-DOS mode" (key M) after Restart
+when `/Programs/dosbox` exists and the account is not Guest; with Stand by
+listed the dialog grows by one radio row. A DOS program whose MS-DOS mode is
+set reaches the same path through `DESK_DOS_MODE` (only from a DOS Box this
+desktop launched), after its "Warn before entering MS-DOS mode" question.
+Both use the G3 engine as a fourth action, `DESK_ACTION_DOSMODE`:
+
+1. Every program is asked as at Restart (WM_QUERYENDSESSION lParam 0; the
+   Win32 broker gets `EWX_REBOOT|HOLD`). A veto, No or Cancel keeps
+   everything.
+2. The programs are closed exactly as at Log Off (same deadlines, busy
+   dialog, Force and Cancel; the panel reads "Preparing to run MS-DOS
+   mode..."). No power call and no log off follow.
+3. The desktop launches `dosbox --dos-mode --name=MS-DOS Mode [COMMAND]` with
+   the user's own credential and refuses every other launch while it runs.
+4. When that DOS Box ends (EXIT, the program's return, its end), the desktop
+   returns as Windows 98 restarted: LOGON locks the session when the owner
+   has a password (no set-password guidance for a password-less owner), the
+   interim desktop opens its lock gate if locking is on, and the Startup
+   programs run again.
+
+### Refusals, unreachable windows and unattended sessions (fx-endsession, 2026-11-26)
+
+Research, evidence and tests: `docs/validation/fx-endsession.md`.
+
+- **A refusal is known at once and is named.** The broker's STATUS answers
+  key 4 (`W32R_SESSION_REFUSING`, `DESK_W32_REFUSING`) as soon as a window
+  answers FALSE, with that window's PID and HWND; key 2 follows when
+  WM_ENDSESSION(FALSE) has reached the windows already asked. The desktop
+  cancels on either. A window that does not take its WM_ENDSESSION(FALSE)
+  within 5 s is passed over.
+- **Records.** `[desktop] end-session win32 turn ... delivered=` is the first
+  poll's view of a turn; `end-session win32 fetched` says the message reached
+  the window's thread; `end-session win32 refused pid= hwnd=` names a
+  refusal; `end-session win32 unreachable` a window whose thread cannot be
+  notified. w32srv and USER32 record the refusal too (`[win32] end-session
+  refused`, `[user32] end-session refused ... class=`).
+- **A window that is not fetched or cannot be reached is never an answer.**
+  STATUS's `delivered` is a bit mask (`DESK_W32_FETCHED`,
+  `DESK_W32_UNREACHABLE`); after `DESK_HUNG_NS` either case is "not
+  responding" (rule 3 above). w32srv tries a refused notification again
+  every 250 ms.
+- **Unattended sessions** (`struct desk_session.unattended`): the system's
+  own end of session (SIGTERM, `desktop.c` `system_end_service`). A program
+  that is not responding is ended without the End Task dialog; a program
+  that still holds its query `DESK_WAIT_TO_KILL_NS` after it took it is
+  ended, its own prompt included; the DOS warning is answered Yes at that
+  time. A session the user starts is never unattended: rules 2 to 4 apply.
+
+### AutoEndTasks, HungAppTimeout, WaitToKillAppTimeout (fx-endsession round 2, 2026-11-26)
+
+Sources and tests: `docs/validation/fx-endsession.md`, "Round 2".
+
+- **Where the values live.** `HKCU\Control Panel\Desktop`, as on Windows:
+  `AutoEndTasks` (REG_SZ `0`/`1`, default 0), `HungAppTimeout` (REG_SZ,
+  milliseconds, default 5000), `WaitToKillAppTimeout` (REG_SZ, milliseconds,
+  default 20000). A REG_DWORD of the same name is read too. A missing key or
+  value, text that is not a number, or a registry that cannot be reached
+  leaves the default. Nothing is clamped. The desktop only reads them
+  (`apps/desktop/endtask_settings.h`); REGEDIT, a `.reg` file or a program
+  writes them.
+- **When they are read** (`apps/desktop/endtask_registry.inc`, a worker,
+  never the frame thread): at logon; before every end of session the shell
+  begins (Shut Down, Restart, Log Off, the system's own end of session): the
+  request waits for one fresh read, at most 2 s, then goes on with the values
+  last read; and once more when a program began the session itself
+  (ExitWindowsEx, the restart an installer asks for), applied when it
+  arrives. Record: `[desktop] end-session settings AutoEndTasks= HungAppTimeout=
+  WaitToKillAppTimeout= registry=<mask of the values found>`.
+- **What they change.** `desk_hung_ns` and `desk_wait_to_kill_ns` replace
+  `DESK_HUNG_NS` and `DESK_WAIT_TO_KILL_NS` in the end of session, End Task
+  and a window's close; the constants remain the defaults. The 5 s after
+  which a program that takes no message is marked "not responding" stays
+  fixed (Windows' five seconds, IsHungAppWindow).
+- **AutoEndTasks = 1** behaves as an unattended session does for programs:
+  End Task is chosen without the dialog when a program is not responding at
+  HungAppTimeout, and a program still holding its query at
+  WaitToKillAppTimeout is ended, its own prompt included
+  (`[desktop] end-session AutoEndTasks: pid= not responding, ended`). After
+  WM_ENDSESSION(TRUE), Win32 programs not finished at WaitToKillAppTimeout
+  are ended once without "Some programs are still running" waiting for Force
+  (`[desktop] power win32 end-session not finished after <ms> ms:
+  AutoEndTasks, programs ended`); what survives that is the user's decision
+  again. Three things it never does: override an answer (a FALSE still
+  cancels the session), answer the DOS warning for a user who is there, or
+  close a dialog the user asked for.
+- **Not wired.** w32srv's bound for a window that does not take its
+  WM_ENDSESSION(FALSE) stays 5 s whatever HungAppTimeout says (nothing is
+  ended by it).
+
 ### Not covered (gaps, owned elsewhere)
 
-- Stand by (PW-6, G11) and Restart in MS-DOS mode (DOS-9) in the Shut Down
-  dialog.
+- Stand by hardware qualification (PW-6, G11). Restart in MS-DOS mode is
+  provided by fx-dosmode (above).
 - Log Off has no Start menu entry or logon dialog (SD-6, G32): the engine
   supports it (action 3), and the Shut Down dialog offers Restart and Shut
   Down.
@@ -631,6 +735,31 @@ average of the approved portrait. Hover brightens the gloss; menu-open
 inverts the gradient and shifts the portrait one pixel. The existing scaler
 already supports 24 pixels; no additional bitmap is required.
 
+**Amendment fx-t31-ui (2026-11-08, owner-approved mockup C2).** The orb is
+replaced by an 86x26 pill at (3,3) entirely inside the 32 px bar (no well,
+no protrusion, no shadow): vertical gradient (normal #6888B0->#2E486C,
+hover #7C9EC8->#385680, pressed #283E5E->#466288), a white gloss at alpha
+46 over the upper half (normal/hover), a 1 px #121E30 border and a 1 px
+inner line (#AAC4E4 at 110, pressed #0A1424 at 120), a medallion of radius
+11 at (13,13) (#F0E4C8, #121E30 outline) holding the approved portrait at
+18 px (the same deterministic area scaler, circular mask), and "Start" in
+white bold (the UI family's Inter 13 Bold; the mockup's Liberation Sans is
+not part of the font set) at x 29 with a blurred black shadow at (+1,+1),
+alpha 150. Pressed (menu open, also by the Windows key or Ctrl+Esc)
+changes only the gradient and the inner line; the medallion and text never
+move (`start_orb_test.c` compares them across the states). The menu drops
+from y 32 at x 3. The paragraphs above describe the earlier orb.
+
+**Amendment fx-startbar (2026-11-17, owner request with sketch).** The top
+bar is 24 px (the bottom taskbar keeps its 32 px minimum) and the Start
+button is a tab integrated into it: 84x24 at the screen's corner, a
+semicircular right end of radius 12 whose 1 px outline continues the bar's
+bottom outline, hit-tested over its whole box (the corner pixel included).
+The menu hangs from (0, 24) and joins the open tab. Metrics, states and
+colours: [design language](ciukios-design-language.md) section 5.1; sources
+and decisions: `docs/validation/fx-startbar.md`. The pill described above is
+replaced.
+
 `convert_portrait.py --geometry` generates `start-orb.h` and `start-orb.json`
 from one geometry definition. The build validates both; the desktop uses
 the header and runner observers use the JSON for the orb and portrait boxes.
@@ -745,11 +874,27 @@ There are at most 64 cached links (32 initial Programs slots, remaining slots
 for Desktop), 128 scanned directory entries per root and three directory levels
 under Programs. The Start menu shows eight shortcuts plus the native Programs
 folder view, which provides keyboard scrolling for the complete cached list.
+For the seeded Programs snapshot, common and personal groups merge recursively
+by case-insensitive relative name. Personal shortcuts replace common shortcuts
+with the same display name. Physical snapshot paths remain available for edits
+and launch. The 24-entry folder menu keeps its scrolling and, on overflow, its
+More action opens every physical folder contributing to that group, so personal
+entries remain reachable. This applies the fx-acc-round4 Amendment 1 policy;
+Microsoft's [CSIDL reference](https://learn.microsoft.com/en-us/windows/win32/shell/csidl)
+distinguishes the common and personal Programs directories. It is a modern API
+reference, not evidence that Windows 98 used its example XP paths.
 Labels are sorted; activation reads the link again on the worker. No temporary
 file, command interpreter or v2 single-argument conversion is used.
 
 `apps/libdeskui/v3.h` is the f5-10/f5-19 user-mode handoff. `du3_request` validates
 outgoing payloads and returns a request token; `du3_next` validates server events.
+`du3_notify` sends DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH and
+foreground MENU notices with request token zero and no RESULT. USER uses it
+for calls that already have no result waiter: a long unpacking loop can paint
+progress without consuming a queue of renderer acknowledgements. No input is
+retrieved and no UI-progress PONG is implied. Other requests, including window
+creation, mode changes and GL PRESENT, keep their matching replies. See
+[fx-instmore evidence and sources](../validation/fx-instmore.md).
 A PING requires an explicit `du3_ui_progress` after the guest UI makes progress;
 a transport thread must not reply for a frozen guest task. Native toolkit
 windows still use their existing implementation and wire versions.
@@ -766,6 +911,7 @@ V3 wire rules, relative to the 16-byte envelope above:
 | SET_TITLE | count + UTF-8 | client; no fd |
 | SET_CURSOR | shape, custom id (0 builtin, 1–4 cached), signed ShowCursor count | client; no fd |
 | CURSOR_BITMAP (66) | id, hotspot x/y | client; one 32×32 surface, ARGB in the source pixels |
+| CURSOR_FILE (102) | id 1–4, file bytes 1–1 MiB, viewport 1–64 px | client; one 256-wide surface holding the whole CUR/ANI file, decoded and animated by the desktop (WM-21, `docs/design/pointer-schemes.md`) |
 | POINTER (67) | capture/clip/relative/hidden flags, logical client clip x/y/w/h | client; no fd |
 | WARP (68) | signed logical client x/y | focused process only; no synthetic raw motion |
 | LEASE (69) | request/release, logical w/h, depth | focused window; no fd |
@@ -815,6 +961,36 @@ Only modal owned windows redirect activation. Tool/owned/hidden windows do not
 get their own task button or Alt+Tab entry. Overlapped windows use the existing
 interactive resize path; popups have no frame, shadow or caption hit targets.
 
+fx-q3tab (trial upd12r, `games.q3.keys`): the desktop never activates or shows
+a window its program hid (PLACE show 2, `minimized==2`). Only the program's
+own ShowWindow shows it. Sources: Wine 10.0 `dlls/win32u/window.c`
+`can_activate_window` (requires `WS_VISIBLE`, not `WS_DISABLED`) and
+`activate_other_window` (owner first, then the next activatable window in
+z-order); Wine 10.0 `dlls/user32/win.c` `SwitchToThisWindow` (restores only an
+`IsIconic` window, otherwise `BringWindowToTop`; activation calls no
+ShowWindow); Raymond Chen, "Which windows appear in the Alt+Tab list?"
+(<https://devblogs.microsoft.com/oldnewthing/20071008-00/?p=24863>: only
+visible windows, walked to the root owner and back down the visible last
+active popup chain; `WS_EX_TOOLWINDOW` counts as invisible); ReactOS
+`win32ss/user/user32/controls/appswitch.c` `IsAltTabWindow` (the same rule);
+Microsoft, "The Taskbar", Managing Taskbar Buttons
+(<https://learn.microsoft.com/en-us/windows/win32/shell/taskbar>).
+Every desktop path that brings a window back ends in `desk_minimize`, which
+returns at once for a hidden window; Switch To (`desk_task_switch`, the Tasks
+window and the self-test) answers `-EACCES` and records
+`[desktop] switch refused pid=<pid> window=<id> reason=hidden`; Undo Minimize
+All and an owner's restore undo only the iconic state they gave. The
+switcher, Alt+Esc, Alt+F6, the next window after a deactivation
+(`desk_next_window`), the program's own activation (`DESK_V3_ACTIVATE`
+refuses a hidden window) and the fx-alttab lease minimise/restore already
+skipped hidden windows. The window list (`WINDOW_INFO`) and the self-test's
+WINDOW observation mark a hidden window `DESK_WINDOW_HIDDEN` (32) /
+`DESK_AT_WINDOW_HIDDEN` (128), with `MINIMIZED` still set. Alt+Tab from a
+full-screen game is unchanged (fx-acc27, fx-alttab): the game is deactivated,
+its lease revoked and its full-screen window minimised; with no other task the
+desktop is the destination, otherwise the switcher lists the other tasks;
+the game's hidden windows are never listed.
+
 The lease callback is a transaction boundary. Mode choice prefers an exact
 listed geometry/depth, then an integer multiple at 16/32 bpp, then the smallest
 suitable listed mode. Failed acquisition leaves desktop presentation enabled.
@@ -856,6 +1032,17 @@ in that legacy view, while v3 captions remain intact. Empty captions use
 `Windows program` there. Lease release is idempotent, regrant notification
 precedes activation, and applying a clip immediately confines the current
 pointer without manufacturing a raw motion event.
+
+fx-taskmgr: native main and owned CREATE_WINDOW/SET_TITLE captions share the
+validated UTF-8 encoding and the 63-byte limit. Legacy window-list captions
+keep the ASCII projection above. The desktop captures an immutable list of up
+to DESK_CLIENT_SLOTS rows, streams it through its bounded transmit ring and
+discards an unsent tail on retry/disconnect. Task Manager assembles distinct
+rows for the entire advertised capacity before publishing a list. All native
+Task Manager launch routes, including resolved shortcuts, reuse its
+launch-bound connection, restore/unshade its window and focus it. Repeated
+requests during spawn admission acknowledge that existing launch without
+creating another child or deferring a second completion.
 
 Native adapter signatures (strong definitions replace the failing defaults):
 
@@ -926,6 +1113,8 @@ and pie chart), Task Manager-class list headers and Start menu program groups
   Cancel / Help. "Restart in MS-DOS mode" is not offered: CiukiOS has no
   real-mode restart. Arrow keys, B/S/R, Enter and Esc work; OK performs the
   selected action through the same session path as the former buttons.
+  (Superseded on 2026-10-29 by fx-dosmode: "Restart in MS-DOS mode", key M,
+  starts the exclusive CiukiDOS session; still no real-mode restart.)
 - Drive Properties General page: drive icon with the label edit, Type and
   File system, Used and Free space rows with coloured swatches, bytes and MB
   columns, Capacity, the 3D pie with its "Drive C" caption and Disk Cleanup.

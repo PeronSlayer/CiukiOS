@@ -1,6 +1,7 @@
 /* Quake-like ordered lightmap/HUD passes, real GL/provider/wire/fake Savage.
  * SPDX-License-Identifier: MIT */
 #include "../../../../sdk/win32/opengl32/backend.h"
+#include "../../../../sdk/win32/opengl32/minimum.h"
 #include "../gdi32/support.h"
 #include "aliases.h"
 #include <w32/opengl32.h>
@@ -13,6 +14,8 @@ void gl_kernel_setup(int);
 void gl_kernel_teardown(void);
 void gl_kernel_revoke(void);
 void gl_kernel_process_exit(void);
+extern void gl_kernel_query_refuse(unsigned,int) __attribute__((weak));
+extern void gl_kernel_open_refuse(int,int) __attribute__((weak));
 unsigned gl_kernel_draws(void);
 unsigned gl_kernel_copies(void);
 unsigned gl_kernel_writes(void);
@@ -175,6 +178,15 @@ static void default_formats(int qualified) {
   request.dwFlags&=~(PFD_GENERIC_FORMAT|0x1000u);
   request.cColorBits=16;
   assert(ChoosePixelFormat(dc,&request)==(qualified==2 ? 2 : qualified ? 1 : 10));
+  /* fx-q3lease3: 16-bit colour with a 24-bit depth and no stencil. The
+   * Savage (Mesa savage_xmesa.c savageInitScreen) offers depth 16 at cpp=2
+   * and depth 24 only at cpp=4; the kernel QUERY refuses RGB565+D24S8, so
+   * that format is described PFD_GENERIC_FORMAT and the closest accelerated
+   * one, RGB565/D16 (index 2), is chosen, as Windows' ChoosePixelFormat
+   * returns the closest match instead of failing an exact request. */
+  request.cStencilBits=0;
+  assert(ChoosePixelFormat(dc,&request)==(qualified==2 ? 2 : qualified ? 1 : 6));
+  request.cStencilBits=8;
   request.cColorBits=32; request.dwFlags&=~PFD_DOUBLEBUFFER;
   assert(ChoosePixelFormat(dc,&request)==3);
   request.dwFlags|=PFD_SUPPORT_GDI; assert(!ChoosePixelFormat(dc,&request)); request.dwFlags&=~PFD_SUPPORT_GDI;
@@ -189,12 +201,50 @@ static void default_formats(int qualified) {
   assert(DeleteDC(dc));
   printf("PASS default pixel formats qualification=%d: class before precision, 16/32 colour, explicit ten indices, ignored generic input, buffering/stereo/GDI rules, zero writes\n",qualified);
 }
+/* fx-hlplay-gl round 2 (lead decision 4): the colour depth of the
+ * full-screen mode the process set (USER's w32_user_display_mode); 0 means
+ * no such mode, the answer every other case of this binary gets. */
+static unsigned replay_mode_bpp;
+BOOL W32API w32_user_display_mode(DWORD *v) {
+  if (!replay_mode_bpp) return 0;
+  v[0]=640; v[1]=480; v[2]=replay_mode_bpp; return 1;
+}
+/* In a full-screen mode only that depth's driver formats are offered
+ * accelerated, as a Windows 98 ICD enumerates them; the others are described
+ * PFD_GENERIC_FORMAT and rank after them. ChoosePixelFormat (Half-Life's
+ * hw.dll 24/32 request) and an enumerating game (Quake III GLW_ChoosePFD,
+ * which skips generic formats) both stay at the mode's depth. The old
+ * driver-wide set offered XRGB8888 in a 16 bpp mode (a second mode switch). */
+static void mode_formats(HDC dc) {
+  PIXELFORMATDESCRIPTOR hl={.nSize=40,.nVersion=1,.dwFlags=PFD_DRAW_TO_WINDOW|PFD_SUPPORT_OPENGL|PFD_DOUBLEBUFFER,
+    .iPixelType=PFD_TYPE_RGBA,.cColorBits=24,.cDepthBits=32};
+  for (unsigned bpp=16;bpp<=32;bpp+=16) {
+    replay_mode_bpp=bpp;
+    for (int n=1;n<=10;n++) {
+      PIXELFORMATDESCRIPTOR p; assert(DescribePixelFormat(dc,n,40,&p)==10);
+      int offered=bpp==16 ? (n==2 || n==4) : (n==1 || n==3 || n==5 || n==9);
+      assert(!!(p.dwFlags&PFD_GENERIC_FORMAT)==!offered);
+    }
+    PIXELFORMATDESCRIPTOR got; int n=ChoosePixelFormat(dc,&hl);
+    assert(n && DescribePixelFormat(dc,n,40,&got) && got.cColorBits==bpp && !(got.dwFlags&PFD_GENERIC_FORMAT));
+    /* q3gl16: a 16 bpp mode's hardware visual is RGB565 Z16 (Mesa savage/mga/r128/i810). */
+    assert(n==(bpp==16 ? 2 : 5) && got.cDepthBits==(bpp==16 ? 16 : 24));
+    int q3=gl_quake3_enumerate_format(dc,8);
+    if (!q3) q3=gl_quake3_enumerate_format(dc,0); /* GLW_InitDriver's retry without stencil */
+    assert(q3==(bpp==16 ? 2 : 9));
+  }
+  replay_mode_bpp=0;
+  assert(gl_quake3_enumerate_format(dc,8)==9 && ChoosePixelFormat(dc,&hl)==5);
+  puts("PASS fx-hlplay-gl formats follow the full-screen mode: 16 bpp offers RGB565 only (HL 24/32 -> RGB565 Z16, Q3 enumeration -> 2), 32 bpp XRGB8888, no mode: driver set unchanged");
+}
 static void optional_formats_replay(void) {
   static unsigned pixels[64*64]; uint32_t z[64*64]; uint8_t stencil[64*64];
   struct w32_dib dib=test_dib(pixels,64,64,32,0,1);
   HDC dc=w32_gdi_surface_dc(&dib,(POINT){0},0,0); assert(dc);
   default_formats(2);
   assert(gl_quake3_enumerate_format(dc,8)==9);
+  mode_formats(dc);
+  assert(!w32_gdi_render3d_native(2u)); /* retired pre-SIMD sw_state layout */
   const struct gl_hw_driver *d=w32_gdi_render3d_native(GL_HW_VERSION);
   struct gl_hw_format f={64,64,24,8,0}; struct gl_hw_caps caps; unsigned id;
   assert(d->query(0,&f,&caps) && !d->open(0,&f,&id));
@@ -236,6 +286,26 @@ void gl_kernel_replay(void) {
   const struct gl_hw_driver *d=w32_gdi_render3d_native(GL_HW_VERSION);
   struct gl_hw_format f={64,64,16,0,0}; struct gl_hw_caps caps; unsigned id;
   assert(d->query(0,&f,&caps) && caps.texture_units==2 && caps.max_vertices==3 && caps.max_pixel_work==4096);
+  if (gl_kernel_query_refuse) {
+    const int errors[]={-EBUSY,-EAGAIN,-ETIMEDOUT};
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) {
+      assert(d->query(0,&f,&caps));
+      gl_kernel_query_refuse(1,errors[i]); id=0;
+      assert(d->open(0,&f,&id)==(errors[i]==-ETIMEDOUT ? -EAGAIN : errors[i]) && !id);
+      assert(!d->open(0,&f,&id) && id); d->close(id);
+    }
+    puts("PASS fx-cxrevdisp provider: successful initial QUERY followed by EBUSY/EAGAIN/ETIMEDOUT on OPEN's actual QUERY, then successful retry");
+  }
+  if (gl_kernel_open_refuse) {
+    for (unsigned close_busy=0;close_busy<2;close_busy++) {
+      gl_kernel_open_refuse(-EBUSY,close_busy ? -EBUSY : 0); id=0;
+      assert(d->open(0,&f,&id)==(close_busy ? -EIO : -EBUSY) && !id);
+      gl_kernel_open_refuse(0,0);
+      gl_kernel_process_exit();   /* reap the context whose CLOSE was refused */
+      assert(!d->open(0,&f,&id) && id); d->close(id);
+    }
+    puts("PASS fx-cxrevdisp provider cleanup: RESOURCE contention is retryable after successful CLOSE only; refused cleanup is terminal");
+  }
   f.depth_bits=24; assert(!d->query(0,&f,&caps)); f.depth_bits=16;
   f.stencil_bits=8; assert(!d->query(0,&f,&caps)); f.stencil_bits=0;
   f.width=65; assert(!d->query(0,&f,&caps)); f.width=64;
@@ -244,6 +314,19 @@ void gl_kernel_replay(void) {
   assert(!d->submit(id,&q) && !d->finish(id));
   assert(d->present(id,1234,42,64,64,32,256)==1);
   assert(gl_kernel_copies()==1 && gl_kernel_presents()==1 && gl_kernel_pixels()[0]==0xff123456);
+  {   /* fx-glwindow: the same completed copy swapped into a window region,
+       * box by box, never outside it; another process's drawable refuses. */
+    extern void gl_kernel_window(unsigned,int), gl_kernel_window_fill(uint32_t);
+    extern uint32_t gl_kernel_window_pixel(unsigned,unsigned);
+    gl_kernel_window_fill(0x777777); gl_kernel_window(5,16);
+    unsigned out[4]={0,0,0,0};
+    assert(d->present_window && d->present_window(id,5,42,64,64,out)==1 && out[1]==1 && out[2]==64 && out[3]==64);
+    assert(gl_kernel_window_pixel(16,0)==0x123456 && gl_kernel_window_pixel(55,63)==0x123456 &&
+        gl_kernel_window_pixel(56,0)==0x777777 && gl_kernel_window_pixel(15,0)==0x777777);
+    assert(d->present_window(id,6,42,64,64,out)<0);
+    assert(!d->present_window(id,5,41,64,64,out));       /* another generation: not this context's */
+    gl_kernel_window(0,0);
+  }
   gl_kernel_revoke(); assert(d->present(id,1234,42,64,64,32,256)<0 && gl_kernel_presents()==1);
   decoded_texture_replay(d);
   assert(!d->submit(id,&q)); gl_kernel_process_exit();

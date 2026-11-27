@@ -60,11 +60,30 @@ class Media(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS MIDI format-0', result.stdout)
 
+    def test_midi_type2_and_smf_audit(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        exe = compile_program('mciseq-formats', [HERE / 'mciseq_formats_test.c',
+                              ROOT / 'sdk/win32/services/bytes.c', AUDIO / 'mcitime.c'])
+        result = subprocess.run([str(exe)], capture_output=True, text=True, env=env())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS MIDI type 2', result.stdout)
+
     @classmethod
     def setUpClass(cls):
         OUT.mkdir(parents=True, exist_ok=True)
         cls.fixtures = F.write_all(OUT / 'fixtures')
+        from tests.host.win32.codecs import active_fixtures as active
+        (cls.fixtures / 'active.mpg').write_bytes(active.mpeg())
+        (cls.fixtures / 'active.mov').write_bytes(active.quicktime())
+        (cls.fixtures / 'active-long-audio.mov').write_bytes(active.quicktime(audio_samples=16000))
+        (cls.fixtures / 'avi-long-audio.avi').write_bytes(F.avi_clip(frames=2,audio_frame_samples=22050)[0])
+        for layer in (1,2,3):
+            (cls.fixtures / ('active.mp'+str(layer))).write_bytes(active.elementary(layer)*(60 if layer==1 else 20))
+        (cls.fixtures / 'active-audio.mov').write_bytes(active.quicktime(video=False,audio_samples=4000))
         CD.write_all(cls.fixtures)
+        from scripts.test import cdaudio_fixtures
+        cdaudio_fixtures.generate(cls.fixtures / 'acceptance-disc')
+        CD.normalize(cls.fixtures / 'acceptance-disc/disc.cue', cls.fixtures / 'acceptance')
 
     def test_cd_audio_transport_and_mci(self):
         exe = compile_program('cd-audio', [HERE / 'cd_test.c', *MCI_SOURCES], ['-DMCI_TEST_CD'])
@@ -77,6 +96,25 @@ class Media(unittest.TestCase):
             self.assertIn(event + ' id=', trace)
         self.assertIn('LIVE allocations=0', trace)
         golden(self, 'cdaudio.txt', trace)
+
+    def test_halflife_cd_check_mci_half(self):
+        # fx-hlacc3 round 3: the launcher's cdaudio sequence on a data-only
+        # disc (QEMU ide-cd) and on a mixed-mode disc.
+        exe = compile_program('hl-cd', [HERE / 'hlcd_test.c', *MCI_SOURCES], ['-DMCI_TEST_CD'])
+        stdout, trace = self.run_harness(exe, 'hl-cd')
+        self.assertIn('PASS Half-Life launcher CD check, MCI half', stdout)
+        self.assertIn('HLCD data-only tracks=1 audio_entries=0', trace)
+        self.assertIn('HLCD mixed tracks=28 audio_entries=26', trace)
+
+    def test_cd_acceptance_probe_and_pcm(self):
+        exe = compile_program('cd-acceptance', [HERE / 'cd_accept_test.c', *MCI_SOURCES,
+                              ROOT / 'src/probes/win32_media/cdaccept.c'],
+                              ['-DMCI_TEST_CD', '-DCD_ACCEPT_HOST'])
+        stdout, trace = self.run_harness(exe, 'cd-acceptance')
+        self.assertIn('PASS mixed CD acceptance', stdout)
+        self.assertEqual(stdout.count('match=1'), 5)
+        self.assertIn('API PASS audible=operator-required', trace)
+        self.assertIn('[cdaccept] FAIL', trace)
 
     def test_cue_bin_tracks_and_pregaps(self):
         for name, starts, count in [('mixed', [0, 8, 44], 74), ('audio', [0, 40], 75),
@@ -113,8 +151,25 @@ class Media(unittest.TestCase):
         for image in images:
             info = census.inspect(image.read_bytes())
             imports = {row['dll'].lower(): set(row['symbols']) for row in info['imports']}
-            self.assertIn('mciSendStringA', imports['winmm.dll'])
+            if image.name=='codecs.exe':
+                for dll,symbol in (('msacm32.dll','acmDriverAddA'),('msvfw32.dll','ICGetInfo'),('advapi32.dll','RegEnumValueA')):
+                    self.assertIn(symbol,imports[dll])
+            else:
+                self.assertIn('mciSendCommandA' if image.name=='mplayer.exe' else 'mciSendStringA', imports['winmm.dll'])
+            if image.name == 'cdaccept.exe':
+                for name in ('waveOutOpen', 'waveOutWrite', 'waveOutSetVolume', 'mciSendCommandA'):
+                    self.assertIn(name, imports['winmm.dll'])
+                self.assertIn('OutputDebugStringA', imports['kernel32.dll'])
+                self.assertIn('PeekMessageA', imports['user32.dll'])
             self.assertIn('ExitProcess', imports['kernel32.dll'])
+            # img27: the Reg* registry route caught RegisterClassA (user32).
+            if image.name != 'media-cdaudio.exe':
+                self.assertIn('RegisterClassA', imports['user32.dll'])
+            self.assertFalse({s for s in imports.get('advapi32.dll', ()) if not s.startswith('Reg') or s.startswith('Register')})
+            if image.name == 'cdplayer.exe':
+                for name in ('CreateThread', 'WaitForSingleObject', 'CloseHandle'):
+                    self.assertIn(name, imports['kernel32.dll'])
+                    self.assertNotIn(name, imports['user32.dll'])
             self.assertFalse(info.get('delay_imports'))
         import json
         suite = json.loads((ROOT/'tests/suites/f5-core.json').read_text())
@@ -136,8 +191,11 @@ class Media(unittest.TestCase):
         exe = compile_program('mci', [HERE / 'mci_test.c', *MCI_SOURCES])
         stdout, trace = self.run_harness(exe, 'mci')
         self.assertIn('PASS MCI', stdout)
+        self.assertIn('PASS fx-cxstackrec MCI: terminated waiter', stdout)
+        self.assertIn('PASS fx-cxstackrec MCI: cleanup does not wait for a guard its stopped victim abandoned', stdout)
         golden(self, 'mci.txt', trace)
-        for name in ('ima.pcm frames=0..6060', 'ima.pcm frames=1000..2000', 'msadpcm.pcm frames=0..3000'):
+        for name in ('ima.pcm frames=0..6060', 'ima.pcm frames=1000..2000', 'msadpcm.pcm frames=0..3000',
+                     'alaw.pcm frames=0..3001', 'alaw.pcm frames=700..1900', 'ulaw.pcm frames=0..3001'):
             self.assertIn('ORACLE ' + name + ' match=1', trace)
         # Independent tempo-map oracle for "play s from 0": every MIDI message
         # fires at its tick's microsecond time, at the mixer rate.
@@ -157,7 +215,7 @@ class Media(unittest.TestCase):
         self.assertIn('PASS MCI file identity conflicts=16 independent=16', stdout)
         self.assertIn('OWNERSHIP alias-conflicts=16 distinct-opens=16 allocations=0', trace)
 
-    def avi_program(self):
+    def avi_program(self, mplayer=False):
         import sys
         sys.path.insert(0, str(ROOT))
         from sdk.freetype import build as freetype
@@ -168,12 +226,14 @@ class Media(unittest.TestCase):
         # Two groups: the GDI engine with its host test support (GNU libc
         # macros), and the media code over the CiukiOS ABI headers.
         media = [HERE / 'avi_test.c', *MCI_SOURCES, AUDIO / 'mciavi.c',
-                 *[CODECS / n for n in ('avi.c', 'video.c', 'vcm.c', 'drawdib.c', 'mciwnd.c', 'acmenum.c')]]
+                 *[CODECS / n for n in ('avi.c', 'active_movie.c', 'video.c', 'vcm.c', 'drawdib.c', 'mciwnd.c', 'acmenum.c')]]
+        if mplayer:
+            media.append(ROOT / 'apps/mplayer/session.c')
         engine = [HERE / 'avi_gdi.c', ROOT / 'tests/host/win32/no_environment.c',
                   *[ROOT / 'sdk/win32/gdi32' / n for n in gdi32.SOURCES if n not in ('compiler.c', 'compiler.S')],
                   ROOT / 'sdk/win32/gdi32/native_font.c', ROOT / 'sdk/libfont/font.c']
         objects = []
-        for group, extra in ((media, ['-DMCI_TEST_AVI']),
+        for group, extra in ((media, ['-DMCI_TEST_AVI', *(['-DMPLAYER_SESSION_TEST'] if mplayer else [])]),
                              (engine, ['-D_GNU_SOURCE', '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'),
                                        *freetype.includes()])):
             for source in group:
@@ -189,6 +249,7 @@ class Media(unittest.TestCase):
         stdout, trace = self.run_harness(self.avi_program(), 'avi')
         self.assertIn('PASS AVI', stdout)
         golden(self, 'avi.txt', trace)
+
         for name in ('clip-pcm.pcm', 'clip-ima.pcm'):
             self.assertRegex(trace, r'ORACLE ' + re.escape(name) + r' samples=\d+ match=1')
         # Independent pixel oracle: authored MS Video 1 fills, grayscale
@@ -214,8 +275,44 @@ class Media(unittest.TestCase):
                 self.assertEqual(raw[8:], expected(frame, width, height, scale))
         self.assertIn('LIVE heap=0 audio=0', trace)
 
+    def test_hl_intro_cinepak_mci_sequence(self):
+        """area3d: Half-Life's launcher plays media\\valve.avi with "open %s
+        type AVIVideo alias %s parent %d style child wait", "window %s handle
+        %d state restore wait" and "play %s wait" (hl.exe strings). The old
+        bounded Cinepak decoder refused the 1998 intros' frames (MCI error
+        296, MCIERR_INVALID_FILE, on the trial machine); Wine 10.0 iccvid
+        decodes them. Fails on the old video.c with 296 at "play"."""
+        result = subprocess.run([str(self.avi_program()), str(self.fixtures), 'hl-intro.trace',
+                                 '--hl=intro.avi'], capture_output=True, text=True, env=env(), timeout=120)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for step in range(3):
+            self.assertIn(f'HL-INTRO step={step} error=0', result.stdout)
+        raw = (self.fixtures / 'hl-intro.frame').read_bytes()
+        w, h = int.from_bytes(raw[:4], 'little'), int.from_bytes(raw[4:8], 'little')
+        gray = (self.fixtures / 'intro.gray').read_bytes()
+        shown = bytearray()
+        for y in range(16):
+            for x in range(32):
+                p = raw[8 + (y * w + x) * 4: 8 + (y * w + x) * 4 + 3]
+                self.assertTrue(p[0] == p[1] == p[2], (x, y, p))
+                shown.append(p[0])
+        self.assertEqual(bytes(shown), gray)
+
+    def test_activemovie_mci_decoder_renderer_transport(self):
+        result = subprocess.run([str(self.avi_program(mplayer=True)), str(self.fixtures),
+                                 'active.trace', '--active'], capture_output=True,
+                                text=True, env=env(), timeout=120)
+        self.assertIn('PASS ActiveMovie MCI MPEG/QuickTime',
+                      (self.fixtures / 'active.trace').read_text())
+        self.assertIn('PASS ActiveMovie audio-only MPEG I/II/III and QuickTime',
+                      (self.fixtures / 'active.trace').read_text())
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS longer audio through final-frame hold',result.stdout)
+        self.assertIn('PASS ActiveMovie MCI MPEG/QuickTime', result.stdout)
+        self.assertIn('PASS ActiveMovie audio-only MPEG I/II/III and QuickTime',result.stdout)
+
     def codec_library(self):
-        sources = [CODECS / n for n in ('adpcm.c', 'pcm.c', 'acm.c', 'acmenum.c', 'video.c', 'vcm.c', 'avi.c')]
+        sources = [CODECS / n for n in ('adpcm.c', 'pcm.c', 'acm.c', 'acmenum.c', 'video.c', 'vcm.c', 'avi.c', 'active_movie.c')]
         sources.append(ROOT / 'tests/host/win32/codecs/host.c')
         lib = OUT / 'codecs-media.so'
         subprocess.run(['clang', *FLAGS, '-shared', '-fPIC', *map(str, sources), '-o', str(lib)], check=True, env=env())
@@ -229,7 +326,7 @@ class Media(unittest.TestCase):
         details = C.create_string_buffer(1800 + 16)
         C.memmove(details, (920 + 4).to_bytes(4, 'little'), 4)
         lib.acmDriverDetailsA.argtypes = [H, P, U]
-        for driver, support, tags in ((1, 2, 1), (2, 1, 2), (17, 1, 2)):
+        for driver, support, tags in ((1, 2, 1), (2, 1, 2), (17, 1, 2), (49, 1, 2)):
             C.memmove(details, (2000).to_bytes(4, 'little'), 4)
             self.assertEqual(lib.acmDriverDetailsA(driver, details, 0), 0)
             raw = details.raw
@@ -263,14 +360,15 @@ class Media(unittest.TestCase):
         cb = TagCB(lambda d, p, u, f: seen.append((d, p.contents.tag, f)) or 1)
         lib.acmFormatTagEnumA.argtypes = [H, C.POINTER(Tag), TagCB, H, U]
         self.assertEqual(lib.acmFormatTagEnumA(0, C.byref(Tag(size=72)), cb, 0, 0), 0)
-        self.assertEqual(seen, [(17, 17, 1), (2, 2, 1), (1, 1, 2)])
+        # fx-bc-ax9: the stock CCITT G.711 driver lists A-law (6) and u-law (7).
+        self.assertEqual(seen, [(49, 49, 1), (17, 17, 1), (2, 2, 1), (6, 6, 1), (6, 7, 1), (1, 1, 2)])
         # Every enumerated IMA/MS ADPCM standard format is decodable by the
         # stream API (query open) and describes itself consistently.
         lib.acmFormatEnumA.argtypes = [H, C.POINTER(Fmt), C.CFUNCTYPE(C.c_int, H, C.POINTER(Fmt), H, U), H, U]
         lib.acmStreamOpen.argtypes = [C.POINTER(H), H, P, P, P, H, H, U]
         lib.acmFormatSuggest.argtypes = [H, P, P, U, U]
         FmtCB = C.CFUNCTYPE(C.c_int, H, C.POINTER(Fmt), H, U)
-        for tag, count in ((17, 8), (2, 8), (1, 16)):
+        for tag, count in ((49, 4), (17, 8), (2, 8), (6, 8), (7, 8), (1, 16)):
             found = []
             wave = C.create_string_buffer(64)
             C.memmove(wave, tag.to_bytes(2, 'little'), 2)
@@ -286,7 +384,7 @@ class Media(unittest.TestCase):
                 dst = C.create_string_buffer(64)
                 self.assertEqual(lib.acmFormatSuggest(0, src, dst, 18, 0), 0, name)
                 self.assertEqual(lib.acmStreamOpen(None, 0, src, dst, None, 0, 0, 1), 0, name)
-                self.assertRegex(name.decode(), r'^\d+\.\d{3} kHz, (4|8|16) Bit, (Mono|Stereo)$')
+                self.assertRegex(name.decode(), r'^\d+\.\d{3} kHz, (0|4|8|16) Bit, (Mono|Stereo)$')
         # CONVERT from IMA 22.05 kHz mono reaches only PCM16 at that layout.
         ima = bytes(F.wav_adpcm(17, 1, 22050, 256, 1)[0][20:40])
         src = C.create_string_buffer(ima, 64)
@@ -485,7 +583,7 @@ class Media(unittest.TestCase):
         exports = {d['name']: {n for e in census.inspect((out / d['path']).read_bytes())['exports'] for n in e['names']}
                    for d in store['dlls']}
         self.assertEqual(exports['mciavi32.dll'], {'CiukiMciDriver'})
-        self.assertTrue({'mciSendStringA', 'mciSendStringW', 'mciSendCommandA', 'mciSendCommandW', 'mciGetDeviceIDA',
+        self.assertTrue({'CiukiMciThreadCleanup', 'mciSendStringA', 'mciSendStringW', 'mciSendCommandA', 'mciSendCommandW', 'mciGetDeviceIDA',
                          'mciGetDeviceIDW', 'mciGetErrorStringA', 'mciGetErrorStringW', 'mciGetCreatorTask',
                          'mciSetYieldProc', 'mciGetYieldProc', 'mciExecute', 'midiStreamOpen'} <= exports['winmm.dll'])
         for dll in ('winmm.dll', 'mciavi32.dll', 'msvfw32.dll', 'msacm32.dll', 'avifil32.dll'):
@@ -513,7 +611,10 @@ class Media(unittest.TestCase):
             for name in names:
                 self.assertEqual(inventory[dll][name], 'implemented', dll + ' ' + name)
         census_winmm = json.loads((out / 'winmm.dll-coverage.json').read_text())
-        self.assertEqual({k for k, v in census_winmm.items() if v != 'implemented'}, {'#2'})
+        # fx-w32exports: plus the Windows 98 MMIO names that stay typed W21 stubs.
+        from scripts.win32 import win98_exports
+        self.assertEqual({k for k, v in census_winmm.items() if v != 'implemented'},
+                         {'#2'} | {n for n, c in win98_exports.WINMM.items() if c != win98_exports.IMPL})
         required = stubs.imports((ROOT / 'docs/design/research/win32-layer-2026-10-14.md').read_text())
         for name in required['msvfw32.dll']:
             self.assertEqual(inventory['msvfw32.dll'][name], 'implemented')
@@ -521,6 +622,28 @@ class Media(unittest.TestCase):
             text = subprocess.run(['llvm-objdump', '-d', str(out / dll)], capture_output=True, text=True,
                                   check=True).stdout
             self.assertNotRegex(text, r'\b(?:xmm\d|mm[0-7])\b', dll)
+
+    # fx-gap61 w32r4: Windows 98 WINMM functions ported from Wine 10.0 (docs/validation/fx-gap61-w32r4-ports.md).
+    def test_w32r4_midi_mci_driver_services(self):
+        exe = compile_program('w32r4-winmm', [HERE / 'w32r4_winmm_test.c', *MCI_SOURCES, AUDIO / 'mcicmd.c'])
+        stdout, trace = self.run_harness(exe, 'w32r4-winmm')
+        self.assertIn('PASS fx-gap61 w32r4 WINMM driver, MCI and MIDI ports', stdout)
+        for part in ('mciLoadCommandResource/mciFreeCommandResource', 'midiOutMessage/midiInMessage',
+                     'midiStreamPosition', 'mciGetDriverData/mciSetDriverData/mciDriverNotify/mciDriverYield'):
+            self.assertIn('TRACE w32r4 ' + part, stdout)
+        self.assertIn('NOTIFY t=', trace)  # mciDriverNotify reached the MM_MCINOTIFY path
+
+    def test_w32r4_mmio_io_procedures(self):
+        exe = compile_program('w32r4-mmio', [HERE / 'w32r4_mmio_test.c', ROOT / 'sdk/win32/services/bytes.c'])
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS fx-gap61 w32r4 MMIO I/O procedures, buffers, messages and renames', p.stdout)
+
+    def test_w32r4_driver_callback_and_flags(self):
+        exe = compile_program('w32r4-driver', [HERE / 'w32r4_driver_test.c'])
+        p = subprocess.run([str(exe)], capture_output=True, text=True, timeout=120, env=env())
+        self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
+        self.assertIn('PASS fx-gap61 w32r4 DriverCallback and GetDriverFlags', p.stdout)
 
     def test_midi_and_mci_string_fuzz(self):
         exe = compile_program('mci-fuzz', [HERE / 'mci_fuzz.c', *MCI_SOURCES])

@@ -1,6 +1,7 @@
 /* Literal Part C goldens plus the production registry/presenter fake adapter.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define DISPLAY_DRIVER_NO_MAIN
+#define DISPLAY_DRIVER_FAKE_LOADER 1   /* fx-kmod K2: the adapter is a manifest stub reached through the fake loader */
 #include "display_driver_test.c"
 #undef main
 #include <assert.h>
@@ -196,18 +197,23 @@ static uint32_t stretch_features(void *ctx) { (void)ctx; return CIUKI_CAP_STRETC
 static unsigned native_calls, accepted;
 static int cmd_error;
 static unsigned error_at;
+static bool queued_check;
+static unsigned completion_fail_at;
 static void command_limits(void *ctx, uint32_t *w, uint32_t *h) { (void)ctx; *w=*h=64; }
 static uint32_t command_bits(void *ctx) { (void)ctx; return 0x7ffe; }
 static int command_native(void *ctx, const struct swdib_command *c)
 {
     (void)ctx; native_calls++;
+    if (queued_check) CHECK(job.reply.completed==native_calls-1 && syncs==native_calls-1);
     CHECK(locks==1 && drawing==PRESENT_BUSY && accel_inflight);
     int error=error_at && native_calls!=error_at ? 0 : cmd_error;
     if (error==-EOPNOTSUPP) return error;
     accepted++;
     if (sliced && pause_fn) CHECK(!pause_fn(pause_ctx));
     if (error) { pixels[0]^=1; unsafe=true; return error; }
-    swdib_execute(c,NULL,NULL); return 0;
+    swdib_execute(c,NULL,NULL);
+    if (native_calls==completion_fail_at) unsafe=true;
+    return 0;
 }
 static void make_job(unsigned count)
 {
@@ -219,12 +225,42 @@ static void make_job(unsigned count)
     CHECK(!display_batch_header(&wire,wire.h.total_bytes,&job.header));
     job.targets[0]=(struct swdib_target){.device=device,.identity=&device,.rights=3,.kind=1};
     job.reply=(struct ciuki_batch_reply){.size=64,.version=1,.fence=1};
-    native_calls=accepted=0; cmd_error=0; error_at=0;
+    native_calls=accepted=completion_fail_at=0; cmd_error=0; error_at=0;
     command_ops=fake_ops; command_ops.command=command_native; command_ops.command_bits=command_bits; command_ops.cursor_limits=command_limits;
     acceleration=&command_ops; batch_owner=NULL;
 }
 static void batch_tests(void)
 {
+    /* Two distinct destinations changed before completion fails. Version 1
+     * must report record 1 uncertain and must never execute record 2. */
+    setup(); activate(); make_job(3); command_ops.queued_commands=true;
+    for (unsigned i=0;i<3;i++) wire.r[i].dx=(int)i*4;
+    completion_fail_at=2; stop_fail=true;
+    CHECK(!display_batch_validate(&job)); CHECK(fbdev_batch_execute(&job)==-EIO);
+    CHECK(native_calls==2 && job.reply.completed==1 && job.reply.first_uncompleted==1);
+    CHECK(job.reply.state==CIUKI_FENCE_RECOVERING && (job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) &&
+        !(job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+    CHECK(pixels[2]==0xff && pixels[4*4+2]==0xff && pixels[8*4+2]==(uint8_t)((8*4+2)*71+13));
+    unsafe=false; stop_fail=false; CHECK(fbdev_batch_recover(&job));
+    CHECK(job.reply.completed==1 && job.reply.first_uncompleted==1 &&
+        job.reply.state==CIUKI_FENCE_STOPPED && (job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+    setup(); activate(); make_job(3); command_ops.queued_commands=true; queued_check=true;
+    CHECK(!display_batch_validate(&job)); CHECK(!fbdev_batch_execute(&job));
+    queued_check=false;
+    CHECK(native_calls==3 && syncs==4 && job.reply.completed==3); /* each record + recovery proof */
+    setup(); activate(); make_job(3); command_ops.queued_commands=true;
+    cmd_error=-EOPNOTSUPP; error_at=2;
+    CHECK(!display_batch_validate(&job)); CHECK(!fbdev_batch_execute(&job));
+    CHECK(native_calls==3 && syncs==5 && job.reply.completed==3); /* before CPU, each record, recovery */
+    setup(); activate(); make_job(3); command_ops.queued_commands=true; sliced=true;
+    CHECK(!display_batch_validate(&job)); CHECK(fbdev_batch_execute(&job)==-ECANCELED);
+    CHECK(job.reply.completed==1 && !(job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) &&
+        (job.reply.flags&CIUKI_FENCE_CPU_SAFE) && !quarantined);
+    setup(); activate(); make_job(3); command_ops.queued_commands=true;
+    cmd_error=-EIO; error_at=2; stop_fail=true;
+    CHECK(!display_batch_validate(&job)); CHECK(fbdev_batch_execute(&job)==-EIO);
+    CHECK(job.reply.completed==1 && (job.reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) && !(job.reply.flags&CIUKI_FENCE_CPU_SAFE));
+    unsafe=false; stop_fail=false; CHECK(fbdev_batch_recover(&job));
     for (unsigned enabled=0;enabled<3;enabled++) {
         setup(); activate(); make_job(1);
         wire.r[0]=(struct ciuki_batch_record){.opcode=CIUKI_CMD_SCALED,.record_bytes=128,.src=1,.dst=1,
@@ -352,8 +388,33 @@ static void edge_sampling(unsigned bpp)
     free(input); free(output);
     printf("DOS edge sampling %u bpp: Fit/100/125, original phase, clipped and unclipped scalar oracle PASS\n",bpp);
 }
+static void borrowed_scanout(void)
+{
+    setup();
+    struct fb_device old=device, view=device;
+    uint8_t alternate[sizeof(pixels)];
+    view.mapped=alternate; view.phys+=0x100000;
+    CHECK(fbdev_accel_scanout(42,&view)==-EBUSY);
+    drawing=PRESENT_BUSY; accel_initializing=true;
+    CHECK(fbdev_accel_scanout(43,&view)==-EBUSY);
+    view.width++;
+    CHECK(fbdev_accel_scanout(42,&view)==-EINVAL);
+    view.width=old.width;
+    changing=true; /* a request waiting behind the initialization's mode pin */
+    CHECK(!fbdev_accel_scanout(42,&view));
+    CHECK(device.mapped==alternate && device.phys==view.phys &&
+          device.handle==old.handle && device.generation==old.generation);
+    CHECK(fbdev_accel_scanout(42,&view)==-EINVAL);
+    drawing=0; changing=true; accel_initializing=false;
+    CHECK(!fbdev_accel_scanout(42,NULL));
+    CHECK(device.mapped==old.mapped && device.phys==old.phys && device.pitch==old.pitch && device.size==old.size &&
+          device.width==old.width && device.height==old.height && device.bpp==old.bpp &&
+          device.handle==old.handle && device.generation==old.generation && !accel_borrowed);
+    changing=false;
+}
 int main(void)
 {
+    borrowed_scanout();
     edge_sampling(16); edge_sampling(24); edge_sampling(32);
     goldens(16); goldens(24); goldens(32); batch_tests();
     printf("display commands: %u literal pixel checks, %u failures\n",vectors,failures);

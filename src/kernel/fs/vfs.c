@@ -1,5 +1,20 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
+#include "native_layout.h"
+#include "native_namespace.h"
+#pragma weak native_layout_views /* storage harnesses without the view table */
+#pragma weak native_layout_map
+#pragma weak nl_namespace_root_view
+#pragma weak nl_namespace_root_target
+#pragma weak nl_namespace_root_entry
+#pragma weak nl_namespace_root_hidden
+#pragma weak nl_namespace_child_view
+#pragma weak nl_namespace_entry_kind
+#pragma weak nl_namespace_child_hidden
+#include <ciuki/system_settings.h>
+#include "network_legacy.h"
+#pragma weak np_close
+#pragma weak np_handle_check
 #include "../include/ciuki/vfs_hooks.h"
 #include <ciuki/kernel.h>
 #ifdef FS_HOST
@@ -19,11 +34,16 @@ static void tag_copy(char out[12],const char *tag) {
  * Atomic scalar/byte access avoids a host data race; volume snapshots are
  * always taken while namespace is held and survive every VFS_IO phase. */
 static struct vfs_hold_info holder_snapshot(const struct vfs_hold_info *h) {
-    struct vfs_hold_info out;
+    struct vfs_hold_info out={0};
     for (unsigned i=0;i<16;i++) out.task.name[i]=__atomic_load_n(&h->task.name[i],__ATOMIC_RELAXED);
     out.task.id=__atomic_load_n(&h->task.id,__ATOMIC_RELAXED);
     for (unsigned i=0;i<12;i++) out.op[i]=__atomic_load_n(&h->op[i],__ATOMIC_RELAXED);
     for (unsigned i=0;i<12;i++) out.site[i]=__atomic_load_n(&h->site[i],__ATOMIC_RELAXED);
+    out.file_read=__atomic_load_n(&h->file_read,__ATOMIC_RELAXED);
+    out.read_bytes=__atomic_load_n(&h->read_bytes,__ATOMIC_RELAXED);
+    out.cache_hits=__atomic_load_n(&h->cache_hits,__ATOMIC_RELAXED);
+    out.chain_steps=__atomic_load_n(&h->chain_steps,__ATOMIC_RELAXED);
+    out.fat_reads=__atomic_load_n(&h->fat_reads,__ATOMIC_RELAXED);
     out.started=__atomic_load_n(&h->started,__ATOMIC_RELAXED);
     out.attribution=__atomic_load_n(&h->attribution,__ATOMIC_RELAXED);
     return out;
@@ -89,6 +109,20 @@ static void wait_capture(struct vfs_pending_waits *pending,uint32_t start,char d
         .task=*task,.owner=*owner,.ms=ms,.drive=drive,.holder=holder,.reason=reason};
 }
 struct hold_record { struct vfs_hold_info owner; uint32_t ms,waiters; char drive; };
+/* fx-syswait: open and close the holder's CPU/blocked attribution. */
+#pragma weak fs_task_clock /* harnesses that link vfs.c without fs_port.c */
+static void hold_clock_start(struct vfs_hold_info *h) {
+    h->cpu_ms=h->blocked_ms=0;
+    if (fs_task_clock) fs_task_clock(&h->cpu_ms,&h->blocked_ms);
+}
+static void hold_clock_end(struct vfs_hold_info *h) {
+    uint32_t cpu=0,blocked=0; if (fs_task_clock) fs_task_clock(&cpu,&blocked);
+    h->cpu_ms=cpu-h->cpu_ms; h->blocked_ms=blocked-h->blocked_ms;
+}
+/* fx-syswait: a volume/namespace wait this long is a stall another program
+ * caused; it is a periodic (always kept) record, shorter ones stay verbose
+ * diagnostics. The directive's bound for an interactive wait is ~100 ms. */
+#define VFS_WAIT_RECORD_MS 250u
 static unsigned budget_drive(char drive) { return drive>='A' && drive<='Z' ? (unsigned)(drive-'A') : 26; }
 static bool budget_allow(struct vfs_contention_budget *b,uint32_t ms,bool hold) {
     unsigned *count=hold ? &b->holds : &b->waits;
@@ -105,7 +139,7 @@ static bool budget_allow(struct vfs_contention_budget *b,uint32_t ms,bool hold) 
 static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,unsigned count,
                                 const struct vfs_pending_waits *pending) {
     struct vfs_contention_budget summary[27];
-    bool hold_allowed[26],wait_allowed[2]; uint32_t now=fs_now_ms();
+    bool hold_allowed[27],hold_logged[27],wait_allowed[2]; uint32_t now=fs_now_ms();
     fs_lock_take(&v->identity_lock);
     for (unsigned d=0;d<27;d++) {
         struct vfs_contention_budget *b=&v->diagnostic_budget[d];
@@ -113,21 +147,36 @@ static void diagnostics_publish(struct vfs *v,const struct hold_record *holds,un
         if (summary[d].valid) summary[d]=*b;
         if (!b->valid || now-b->start>=2000) *b=(struct vfs_contention_budget){.start=now,.valid=true};
     }
-    for (unsigned i=0;i<count;i++) hold_allowed[i]=budget_allow(&v->diagnostic_budget[budget_drive(holds[i].drive)],holds[i].ms,true);
+    for (unsigned i=0;i<count;i++) {
+        /* Private reads have no drive reservation. Keep their latency out
+         * of the physical hold maxima/suppression and observer budget. */
+        hold_allowed[i]=holds[i].owner.file_read || budget_allow(&v->diagnostic_budget[budget_drive(holds[i].drive)],holds[i].ms,true);
+        hold_logged[i]=!v->hold_log_valid || now-v->hold_log_time>=1000;
+        if(hold_allowed[i] && hold_logged[i]){v->hold_log_valid=true;v->hold_log_time=now;}
+    }
     for (unsigned i=0;i<pending->count;i++) wait_allowed[i]=budget_allow(&v->diagnostic_budget[budget_drive(pending->records[i].drive)],pending->records[i].ms,false);
+    /* fx-q3stab: a broken description publication is always kept. */
+    uint32_t faults=v->slot_faults, fault_refs=v->slot_fault_refs; unsigned fault_index=v->slot_fault_index;
+    char fault_site[12],fault_op[12]; memcpy(fault_site,v->slot_fault_site,sizeof(fault_site)); fault_site[11]=0;
+    memcpy(fault_op,v->slot_fault_op,sizeof(fault_op)); fault_op[11]=0;
+    struct fs_task_identity fault_task=v->slot_fault_task; fault_task.name[15]=0;
+    bool fault_new=faults!=v->slot_faults_logged; v->slot_faults_logged=faults;
     fs_lock_drop(&v->identity_lock);
+    if (fault_new) DIAG_LOG(klog_periodic,"[storage] vfs_description fault count=%u slot=%u refs=%u site=%s task=%s#%u op=%s",
+        faults,fault_index,fault_refs,fault_site,fault_task.name[0] ? fault_task.name : "none",fault_task.id,fault_op[0] ? fault_op : "-");
     for (unsigned d=0;d<27;d++) if (summary[d].valid) {
         DIAG_LOG(klog_periodic,"[storage] vfs_contention drive=%c hold_suppressed=%u wait_suppressed=%u hold_max_ms=%u wait_max_ms=%u",
             d<26 ? 'A'+d : '-',summary[d].hold_suppressed,summary[d].wait_suppressed,summary[d].hold_max_ms,summary[d].wait_max_ms);
     }
     for (unsigned i=0;i<count;i++) if (hold_allowed[i]) {
-        DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u",
-            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution);
+        if(hold_logged[i]) DIAG_LOG(klog_periodic,"[storage] vfs_hold drive=%c ms=%u task=%s#%u op=%s site=%s waiters=%u tagged=%u read_bytes=%u cache_hits=%u chain_steps=%u fat_reads=%u scope=%s cpu_ms=%u blocked_ms=%u",
+            holds[i].drive,holds[i].ms,holds[i].owner.task.name,holds[i].owner.task.id,holds[i].owner.op,holds[i].owner.site,holds[i].waiters,holds[i].owner.attribution,holds[i].owner.read_bytes,holds[i].owner.cache_hits,holds[i].owner.chain_steps,holds[i].owner.fat_reads,holds[i].owner.file_read?"file":"drive",
+            holds[i].owner.cpu_ms,holds[i].owner.blocked_ms);
         if (vfs_hold_observer) vfs_hold_observer(holds[i].drive,holds[i].ms,&holds[i].owner,holds[i].waiters);
     }
     for (unsigned i=0;i<pending->count;i++) if (wait_allowed[i]) {
         const struct vfs_wait_record *r=&pending->records[i];
-        DIAG_LOG(klog_diag,"[storage] vfs_wait drive=%c ms=%u holder=%c reason=%s task=%s#%u holder_task=%s#%u op=%s site=%s",
+        DIAG_LOG((r->ms>=VFS_WAIT_RECORD_MS ? klog_periodic : klog_diag),"[storage] vfs_wait drive=%c ms=%u holder=%c reason=%s task=%s#%u holder_task=%s#%u op=%s site=%s",
             r->drive,r->ms,r->holder,r->reason,r->task.name,r->task.id,
             r->owner.task.name[0] ? r->owner.task.name : "none",r->owner.task.id,r->owner.op[0] ? r->owner.op : "metadata",r->owner.site[0] ? r->owner.site : "vfs");
         if (vfs_wait_observer) vfs_wait_observer(r->drive,r->ms,r->holder,r->reason,&r->task,&r->owner);
@@ -152,18 +201,77 @@ static void namespace_take(struct vfs *v,uint32_t mask) {
 /* dep_*: the entry naming `parent` (f1-89 walk dependency); dep_index
  * UINT32_MAX for the root, which nothing names. */
 struct resolved { unsigned drive; uint32_t parent, dep_parent, dep_index; char name[FS_NAME_BYTES]; };
+/* RK 26.4: role templates retain locations for 677/337/2729 names and
+ * 32/16/64 paths. Allocate each row only on use; allocation failure is a
+ * cache miss. Every volume publication and media replacement invalidates it.
+ * Permission checks still run in the caller before the legacy path lookup. */
+struct vfs_cached_path {
+    struct vfs_cached_path *next;
+    struct fat_volume *volume;
+    uint64_t sequence, epoch;
+    uint32_t generation, media;
+    char path[FS_PATH_BYTES];
+    struct resolved resolved;
+};
+struct vfs_cached_name {
+    struct vfs_cached_name *next;
+    struct fat_volume *volume;
+    uint64_t sequence, epoch;
+    uint32_t generation, media, parent;
+    char *name; /* exact query, including alias spelling; allocated to length */
+    struct fat_entry entry;
+};
+struct vfs_lookup_cache {
+    struct vfs_cached_name *names;
+    struct vfs_cached_path *paths;
+    unsigned names_used, paths_used;
+};
+static unsigned lookup_role(void)
+{
+    const struct system_perf *p=system_performance ? system_performance() : 0;
+    return p && p->role<=2 ? p->role : 0;
+}
+static struct vfs_lookup_cache *lookup_cache(struct vfs *v)
+{
+    if (!v->lookup_cache) {
+        v->lookup_cache=fs_alloc(sizeof(*v->lookup_cache));
+        if (v->lookup_cache) memset(v->lookup_cache,0,sizeof(*v->lookup_cache));
+    }
+    return v->lookup_cache;
+}
+static void lookup_cache_free(struct vfs *v)
+{
+    struct vfs_lookup_cache *c=v->lookup_cache;
+    if (!c) return;
+    while (c->names) { struct vfs_cached_name *p=c->names; c->names=p->next; fs_free(p->name); fs_free(p); }
+    while (c->paths) { struct vfs_cached_path *p=c->paths; c->paths=p->next; fs_free(p); }
+    fs_free(c); v->lookup_cache=0;
+}
+static bool cached_volume(struct vfs *v,unsigned drive,struct fat_volume *vol,uint64_t sequence,uint32_t generation,uint32_t media,uint64_t epoch)
+{
+    return epoch==v->lookup_epoch && vol && !vol->layout_recovery && !vol->layout_probe_pending && vol==v->volumes[drive] && vol->mutation_sequence==sequence &&
+        v->generation[drive]==generation && vol->dev->media_generation==media;
+}
 void vfs_init(struct vfs *v) {
     memset(v,0,sizeof(*v)); fs_lock_init(&v->lock); fs_lock_classify(&v->lock,1,'-');
-    fs_lock_init(&v->identity_lock);
+    fs_lock_init(&v->identity_lock); fs_lock_init(&v->watch_poll_lock);
     v->holder='-';
     fs_event_init(&v->volume_changed); fs_event_init(&v->startup_event);
     for (unsigned d=0;d<26;d++) { fs_lock_init(&v->volume_lock[d]); fs_lock_classify(&v->volume_lock[d],2,'A'+d); }
 }
+void vfs_network_destroy(struct vfs *) __attribute__((weak));
+static void watch_free(struct vfs_watch *);
+static void watch_drive_changed(struct vfs *, unsigned, struct fs_ro_volume *);
+static void ro_changed(void *, struct fs_ro_volume *, const struct fs_ro_change *);
 void vfs_destroy(struct vfs *v) {
     if (files_detach) files_detach(v);
+    if (vfs_network_destroy) vfs_network_destroy(v);
+    vfs_chain_forget(v,0);
+    lookup_cache_free(v);
+    for (unsigned i=0;i<VFS_WATCHES;i++) { watch_free(v->watches[i]); v->watches[i]=0; }
     for (unsigned d=0;d<26;d++) fs_lock_destroy(&v->volume_lock[d]);
     fs_event_destroy(&v->startup_event);
-    fs_event_destroy(&v->volume_changed); fs_lock_destroy(&v->identity_lock); fs_lock_destroy(&v->lock);
+    fs_event_destroy(&v->volume_changed); fs_lock_destroy(&v->watch_poll_lock); fs_lock_destroy(&v->identity_lock); fs_lock_destroy(&v->lock);
 }
 static void volume_mutexes(struct vfs *v,uint32_t mask,bool take) {
     for (unsigned i=0;i<26;i++) {
@@ -182,8 +290,31 @@ struct vfs_reader {
     struct vfs_reader *next;
     const bool *busy;
     unsigned drive;
+    uintptr_t token; /* fx-safefirst: the reading task, named by its waiters */
     struct vfs_hold_info owner;
 };
+/* fx-safefirst (QEMU acc-safe-restart-shutdown, image 080f5cac): an
+ * in-flight open-file read is a hold too. A publication step, an
+ * incompatible metadata ticket or a shared-offset caller that waits for it
+ * lends the reading task its priority (f1-98, fs_depend), exactly as for a
+ * drive reservation or the writer turn; the object is the drive's reader
+ * count, released by the reader at reader_end. Without the edge an idle-
+ * class reader (the background UNIFIED.IMG check, a Win32 IDLE_PRIORITY_CLASS
+ * process) preempted inside its read never ran again while normal-class
+ * waiters kept the CPU busy: the guard waited for readers==0 forever and
+ * every later C: operation queued behind its gate. The oldest matching
+ * reader is named (the first to finish); never the caller itself. */
+static uintptr_t reader_holder(const struct vfs *v,unsigned d,const bool *busy) {
+    uintptr_t self=fs_task_token(), found=0;
+    for (const struct vfs_reader *r=v->reader_owners;r;r=r->next)
+        if (r->drive==d && r->token!=self && (!busy || r->busy==busy)) found=r->token;
+    return found;
+}
+/* The task of a refused publication step whose gate (fx-23) closes
+ * admission on drive d (vfs.h gate_token); 0 when none or the caller. */
+static uintptr_t gate_holder(const struct vfs *v,unsigned d) {
+    return v->publish_waiting[d] && v->gate_token[d]!=fs_task_token() ? v->gate_token[d] : 0;
+}
 static bool read_compatible(const char *op) {
     static const char *const immutable[]={"commit","mkdir","read","open","lookup","readdir","find","stat","chdir"};
     for (unsigned i=0;i<sizeof(immutable)/sizeof(*immutable);i++)
@@ -286,9 +417,14 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
         /* f1-98: lend this waiter's priority to the task it waits for on its
          * first unready drive while it sleeps. */
         uintptr_t needed=0; const void *object=0;
-        for (unsigned d=0;d<26 && !needed;d++) if ((mask&(1u<<d)) &&
-            (waiter.ticket[d]!=v->serving[d] || (v->mutating&(1u<<d)))) {
-            needed=drive_holder(v,d); object=&v->hold_token[d];
+        for (unsigned d=0;d<26 && !needed;d++) if (mask&(1u<<d)) {
+            if (waiter.ticket[d]!=v->serving[d] || ((v->mutating|v->reserved)&(1u<<d))) {
+                needed=drive_holder(v,d); object=&v->hold_token[d];
+            } else if (!gate_exempt && ticket_gated(v,d,waiter.ticket[d])) { /* fx-safefirst */
+                needed=gate_holder(v,d); object=&v->gate_token[d];
+            } else if (v->readers[d] && !compatible) {
+                needed=reader_holder(v,d,0); object=&v->readers[d];
+            }
         }
         fs_depend(needed,object,FS_DEPEND_DRIVE);
         if (request) {
@@ -308,6 +444,9 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
         v->hold_token[d]=waiter.token;
         v->holds[d]=(struct vfs_hold_info){.task=task,.started=fs_now_ms(),.attribution=attribution};
+        hold_clock_start(&v->holds[d]);
+        const struct vfs_request *r=fs_request_current();
+        if(r && r->read_evidence){v->holds[d].read_bytes=r->read_evidence->bytes;v->holds[d].cache_hits=r->read_evidence->hits;v->holds[d].chain_steps=r->read_evidence->chain_steps;v->holds[d].fat_reads=r->read_evidence->fat_reads;}
         memcpy(v->holds[d].op,operation,sizeof(operation));
         memcpy(v->holds[d].site,site,sizeof(site));
     }
@@ -325,9 +464,22 @@ static int reserve_file_request(struct vfs *v,uint32_t mask,const struct vfs_req
 static int reserve_request(struct vfs *v,uint32_t mask,const struct vfs_request *request) {
     return reserve_file_request(v,mask,request,0);
 }
+/* Void cleanup reservations suppress cancellation, but a new hold still
+ * starts at the caller's current evidence frontier, not at counter zero. */
+static void legacy_read_baseline(struct vfs *v,uint32_t prior,const struct vfs_request *r) {
+    if (!r || !r->read_evidence) return;
+    for (unsigned d=0;d<26;d++) if ((v->active&~prior)&(1u<<d)) {
+        v->holds[d].read_bytes=r->read_evidence->bytes;
+        v->holds[d].cache_hits=r->read_evidence->hits;
+        v->holds[d].chain_steps=r->read_evidence->chain_steps;
+        v->holds[d].fat_reads=r->read_evidence->fat_reads;
+    }
+}
 void vfs_reserve_file_locked(struct vfs *v,uint32_t mask,struct vfs_file_identity *file) {
+    const struct vfs_request *r=fs_request_current(); uint32_t prior=v->active;
     struct fs_request_scope scope; fs_request_enter(&scope,0);
     (void)reserve_file_request(v,mask,0,file); fs_request_leave(&scope);
+    legacy_read_baseline(v,prior,r);
 }
 /* T23 c42f556e: an admission-style reservation that ends at the request's
  * deadline (cleanly withdrawn, nothing reserved) for a caller that already
@@ -340,8 +492,10 @@ int vfs_reserve_request_locked(struct vfs *v,uint32_t mask,const struct vfs_requ
 void vfs_reserve_locked(struct vfs *v,uint32_t mask) {
     /* Legacy void helpers cannot return partial admission. They are also used
      * to retire published references; only int-returning admission may cancel. */
+    const struct vfs_request *r=fs_request_current(); uint32_t prior=v->active;
     struct fs_request_scope scope; fs_request_enter(&scope,0);
     (void)reserve_request(v,mask,0); fs_request_leave(&scope);
+    legacy_read_baseline(v,prior,r);
 }
 static int admit_request(struct vfs *v,uint32_t mask,const struct vfs_request *request) {
     if (!request) request=fs_request_current();
@@ -389,18 +543,24 @@ void vfs_lock(struct vfs *v,uint32_t mask) {
 }
 void vfs_unlock(struct vfs *v) {
     uint32_t mask=v->active,tickets=v->active_tickets;
-    struct hold_record holds[26];
+    struct hold_record holds[27];
     unsigned count=0;
     struct vfs_pending_waits pending=waits_detach(v);
     uint32_t released=fs_now_ms();
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
-        struct vfs_hold_info h=v->holds[d]; uint32_t held=released-h.started;
+        struct vfs_hold_info h=v->holds[d]; uint32_t held=released-h.started; hold_clock_end(&h);
+        const struct vfs_request *r=fs_request_current();
+        if(r && r->read_evidence){h.read_bytes=r->read_evidence->bytes;h.cache_hits=r->read_evidence->hits-h.cache_hits;h.chain_steps=r->read_evidence->chain_steps-h.chain_steps;h.fat_reads=r->read_evidence->fat_reads-h.fat_reads;}
         if (held>=50) {
             holds[count].owner=h; holds[count].ms=held;
             holds[count].waiters=v->diagnostic_waiters[d]; holds[count++].drive='A'+d;
         }
         memset(&v->holds[d],0,sizeof(v->holds[d]));
         v->hold_token[d]=0;
+    }
+    if(v->read_report_valid){
+        holds[count++]=(struct hold_record){v->read_report,v->read_report_ms,0,(char)('A'+v->read_report_drive)};
+        v->read_report_valid=false;
     }
     drives_released(v,mask);
     v->active=0; v->active_tickets=0; v->reserved &= ~mask; v->mutating &= ~mask;
@@ -463,23 +623,40 @@ void vfs_io_end_locked(struct vfs *v,struct vfs_io_state state) {
  * reported as a segment), waiters run, and the guard is readmitted through
  * the ordinary FIFO reservation, uncancellably, with the same attribution.
  * transaction_users keeps the letter attached meanwhile. */
-static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved) {
+static void lifetime_begin(struct vfs *v,unsigned d,struct vfs_lifetime *pin) {
+    *pin=(struct vfs_lifetime){.next=v->lifetimes,.owner=holder_snapshot(&v->namespace_owner),.drive=d};
+    const struct vfs_node *node=v->io_file[d];
+    if (node) {
+        size_t n=strlen(node->entry.name); if (n>=sizeof(pin->file)) n=sizeof(pin->file)-1;
+        memcpy(pin->file,node->entry.name,n); pin->file[n]=0;
+    }
+    v->lifetimes=pin; v->transaction_users[d]++;
+}
+static void lifetime_end(struct vfs *v,struct vfs_lifetime *pin) {
+    struct vfs_lifetime **link=&v->lifetimes;
+    while (*link && *link!=pin) link=&(*link)->next;
+    if (*link) { *link=pin->next; v->transaction_users[pin->drive]--; }
+}
+static void window_pause(struct vfs *v,unsigned d,struct vfs_hold_info *saved,struct vfs_lifetime *pin) {
     struct hold_record record; unsigned count=0;
     fs_lock_take(&v->lock);
     *saved=v->holds[d];
+    struct vfs_hold_info report=*saved; hold_clock_end(&report);
+    const struct vfs_request *r=fs_request_current();
+    if(r && r->read_evidence){report.read_bytes=r->read_evidence->bytes;report.cache_hits=r->read_evidence->hits-saved->cache_hits;report.chain_steps=r->read_evidence->chain_steps-saved->chain_steps;report.fat_reads=r->read_evidence->fat_reads-saved->fat_reads;}
     uint32_t held=fs_now_ms()-saved->started;
-    if (held>=50) { record=(struct hold_record){*saved,held,v->diagnostic_waiters[d],(char)('A'+d)}; count=1; }
+    if (held>=50) { record=(struct hold_record){report,held,v->diagnostic_waiters[d],(char)('A'+d)}; count=1; }
     memset(&v->holds[d],0,sizeof(v->holds[d]));
     v->hold_token[d]=0; drives_released(v,1u<<d);
     v->mutating&=~(1u<<d);
     __atomic_store_n(&v->io_owner[d],0,__ATOMIC_RELAXED); v->io_mode[d]=0;
-    v->transaction_users[d]++; v->window_pauses++;
+    lifetime_begin(v,d,pin); v->window_pauses++;
     fs_event_wake(&v->volume_changed);
     fs_lock_drop(&v->lock);
     struct vfs_pending_waits none={0};
     if (count) diagnostics_publish(v,&record,count,&none);
 }
-static void window_resume(struct vfs *v,unsigned d,const struct vfs_hold_info *saved,enum vfs_window mode) {
+static void window_resume(struct vfs *v,unsigned d,const struct vfs_hold_info *saved,enum vfs_window mode,struct vfs_lifetime *pin) {
     fs_lock_take(&v->lock);
     namespace_publish(v,&saved->task,saved->op);
     for (unsigned i=0;i<12;i++) __atomic_store_n(&v->namespace_owner.site[i],saved->site[i],__ATOMIC_RELAXED);
@@ -497,7 +674,7 @@ static void window_resume(struct vfs *v,unsigned d,const struct vfs_hold_info *s
     if (tickets) fs_event_wake(&v->volume_changed);
     __atomic_store_n(&v->holder,'-',__ATOMIC_RELAXED);
     __atomic_store_n(&v->io_owner[d],fs_task_token(),__ATOMIC_RELAXED); v->io_mode[d]=(uint8_t)mode;
-    v->transaction_users[d]--;
+    lifetime_end(v,pin);
     struct vfs_pending_waits pending=waits_detach(v);
     fs_lock_drop(&v->lock);
     diagnostics_publish(v,0,0,&pending);
@@ -513,9 +690,9 @@ static int io_window(void *ctx,struct fat_volume *vol,bool write,int (*call)(voi
     /* Announce a write before it can become visible: a reader readmitted
      * while it is in flight sees a changed sequence and restarts. */
     if (write) vol->mutation_sequence++;
-    struct vfs_hold_info saved; window_pause(v,d,&saved);
+    struct vfs_hold_info saved; struct vfs_lifetime pin; window_pause(v,d,&saved,&pin);
     int e=call(arg);
-    window_resume(v,d,&saved,mode);
+    window_resume(v,d,&saved,mode,&pin);
     v->io_sequence[d]=snapshot;
     if (!e && mode==VFS_WINDOW_VALIDATE && vol->mutation_sequence!=snapshot) {
         __atomic_add_fetch(&v->window_restarts,1,__ATOMIC_RELAXED); e=-FS_EAGAIN;
@@ -549,6 +726,7 @@ static uint64_t identity_generation(struct vfs *v, struct fat_volume *vol) {
     (void)v;
     return (uint64_t)vol->identity_mount_generation<<32 | (vol->dev ? vol->dev->media_generation : 0);
 }
+static void watch_volume_changed(struct vfs *, struct fat_volume *, bool gone);
 /* f3-51c write generations, identity_lock held. */
 static void change_record(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t index) {
     uint64_t mount=identity_generation(v,vol);
@@ -608,7 +786,7 @@ int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *en
     fs_lock_take(&v->identity_lock);
     int e=0; uint64_t generation=identity_generation(v,vol);
     struct vfs_file_identity *id=identity_find(v,vol,entry);
-    if (!vol->mounted || vol->dev->quarantined || !vol->identity_mount_generation) e=-FS_EIO;
+    if (!vol->mounted || vol->layout_recovery || vol->layout_probe_pending || vol->dev->quarantined || !vol->identity_mount_generation) e=-FS_EIO;
     if (!e && !id) {
         /* A retained serial cannot silently acquire a replacement identity. */
         if (entry->index==UINT32_MAX) e=-FS_EIO;
@@ -628,7 +806,7 @@ int vfs_identity_get(struct vfs *v, struct fat_volume *vol, struct fat_entry *en
 bool vfs_identity_live(struct vfs *v, struct vfs_file_identity *id) {
     if (!id) return true; /* read-only providers have their existing generation checks */
     fs_lock_take(&v->identity_lock);
-    bool live=id->valid && id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined;
+    bool live=id->valid && !id->volume->layout_recovery && !id->volume->layout_probe_pending && id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined;
     fs_lock_drop(&v->identity_lock); return live;
 }
 uint64_t vfs_identity_file_id(struct vfs *v, struct vfs_file_identity *id,
@@ -637,7 +815,7 @@ uint64_t vfs_identity_file_id(struct vfs *v, struct vfs_file_identity *id,
     if (!id) return 0;
     fs_lock_take(&v->identity_lock);
     uint64_t file_id=0;
-    if (id->valid && id->volume->mounted &&
+    if (id->valid && id->volume->mounted && !id->volume->layout_recovery && !id->volume->layout_probe_pending &&
         id->generation==identity_generation(v,id->volume) && !id->volume->dev->quarantined) {
         /* FAT clusters use at most 28 bits. Bit 63 is reserved for retained
          * unlinked generations, which cannot collide with owning locations.
@@ -657,7 +835,7 @@ int vfs_page_get(struct vfs *v, struct vfs_file_identity *id, uint64_t index,
     fs_lock_take(&v->identity_lock); int e=0;
     struct vfs_page_identity *page=0,*free=0;
     if (!id->valid || (!id->refs && !id->pages) || id->generation!=identity_generation(v,id->volume) ||
-        id->volume->dev->quarantined) e=-FS_EIO;
+        id->volume->dev->quarantined || id->volume->layout_recovery || id->volume->layout_probe_pending) e=-FS_EIO;
     for (unsigned i=0;!e && i<VFS_PAGE_IDENTITIES;i++) {
         struct vfs_page_identity *p=&v->page_identities[i];
         if (!p->refs) { if (!free) free=p; }
@@ -678,11 +856,60 @@ void vfs_page_put(struct vfs *v, struct vfs_page_identity *page) {
     if (page->refs && !--page->refs) { page->file->pages--; memset(page,0,sizeof(*page)); }
     fs_lock_drop(&v->identity_lock);
 }
-void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
-    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
-        struct vfs_description *d=&v->descriptions[i];
-        if (d->refs && d->node->volume==vol) cache_stream_cancel(&d->stream);
+/* fx-q3stab (trial d44cde08 panic: identity_change on the storage writer read
+ * d->node->volume of a slot with refs != 0 and node == NULL). Slot rule, see
+ * struct vfs: a description goes free -> live and live -> free only here,
+ * under identity_lock, and the caller holds namespace (so no other opener can
+ * take the slot between its field set-up and this publication). */
+static void slot_fault_locked(struct vfs *v,unsigned index,unsigned refs,const char *site) {
+    v->slot_faults++; v->slot_fault_index=(uint16_t)index; v->slot_fault_refs=refs; tag_copy(v->slot_fault_site,site);
+    /* The faulting task and its tagged operation name the path in the log. */
+    v->slot_fault_task=fs_request_identity(fs_request_current());
+    struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
+    memcpy(v->slot_fault_op,owner.op,sizeof(v->slot_fault_op)); v->slot_fault_op[11]=0;
+}
+static void description_publish(struct vfs *v,struct vfs_description *d,struct vfs_node *node) {
+    fs_lock_take(&v->identity_lock); d->node=node; d->refs=1; fs_lock_drop(&v->identity_lock);
+}
+/* The slot (and its node, when this was the node's last description) is
+ * cleared in one identity_lock section: a walker sees it live with its node
+ * or free, never half-cleared. */
+static void description_retire(struct vfs *v,struct vfs_description *d,struct vfs_node *node) {
+    fs_lock_take(&v->identity_lock);
+    if (node) memset(node,0,sizeof(*node));
+    memset(d,0,sizeof(*d));
+    if (d>=v->descriptions && d<v->descriptions+VFS_DESCRIPTIONS) {
+        unsigned i=(unsigned)(d-v->descriptions);
+        v->slot_fault_seen[i/32]&=~(1u<<(i%32));
     }
+    fs_lock_drop(&v->identity_lock);
+}
+/* identity_lock held. The node of a live slot, or 0 for a free slot and for
+ * a live slot without a node: that broken publication is counted (reported
+ * at the next unlocked boundary) and skipped, never dereferenced. */
+static struct vfs_node *description_node_locked(struct vfs *v,unsigned i,const char *site) {
+    struct vfs_description *d=&v->descriptions[i];
+    if (!d->refs) return 0;
+    if (!d->node && !(v->slot_fault_seen[i/32]&(1u<<(i%32)))) {
+        v->slot_fault_seen[i/32]|=1u<<(i%32);   /* once per slot: every log write walks the table */
+        slot_fault_locked(v,i,d->refs,site);
+    }
+    return d->node;
+}
+/* Cancel the speculative streams of every live description on `vol` (and,
+ * when `entry`, on that owning entry). Safe with namespace released. */
+static void descriptions_cancel(struct vfs *v,struct fat_volume *vol,const struct fat_entry *entry,const char *site) {
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
+        struct vfs_node *node=description_node_locked(v,i,site);
+        if (node && node->volume==vol && (!entry || (node->entry.parent==entry->parent && node->entry.index==entry->index)))
+            cache_stream_cancel(&v->descriptions[i].stream);
+    }
+    fs_lock_drop(&v->identity_lock);
+}
+void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
+    vfs_chain_forget(v,vol); /* fx-chainwalk round 2 */
+    descriptions_cancel(v,vol,0,"expire");
     fs_lock_take(&v->identity_lock);
     for (unsigned i=0;i<VFS_IDENTITIES;i++) if (v->identities[i].volume==vol) {
         v->identities[i].valid=false; invalidate_pages(v,&v->identities[i]);
@@ -692,9 +919,111 @@ void vfs_identity_expire(struct vfs *v, struct fat_volume *vol) {
     v->change_floor=++v->change_sequence;
     for (unsigned i=0;i<VFS_VERSION_PINS;i++) if (v->version_watches[i].volume==vol && v->version_watches[i].refs)
         v->version_watches[i].sequence=v->change_floor;
+    watch_volume_changed(v,vol,false);
     fs_lock_drop(&v->identity_lock);
 }
-void vfs_raw_changed(struct vfs *v, struct fat_volume *vol) { vfs_identity_expire(v,vol); }
+void vfs_raw_changed(struct vfs *v, struct fat_volume *vol) {
+    vfs_identity_expire(v,vol);
+    if (px_volume_changed) px_volume_changed(v,vol); /* fx-chainwalk round 3 */
+}
+/* fx-chainwalk round 2: the legacy chain table (struct vfs_chain). */
+static void chain_free(struct vfs *v, unsigned i) {
+    struct vfs_chain *c=v->chains[i];
+    if (c) { fs_free(c->share.points); fs_free(c); v->chains[i]=0; }
+}
+void vfs_lookup_changed_locked(struct vfs *v) {
+    if (++v->lookup_epoch) return;
+    /* Wrap is not a new identity for a retained cache row. */
+    if (v->lookup_cache) {
+        for (struct vfs_cached_path *p=v->lookup_cache->paths;p;p=p->next) p->volume=0;
+        for (struct vfs_cached_name *p=v->lookup_cache->names;p;p=p->next) p->volume=0;
+    }
+}
+void vfs_chain_forget(struct vfs *v, struct fat_volume *vol) {
+    vfs_lookup_changed_locked(v);
+    for (unsigned i=0;i<VFS_CHAINS;i++) if (v->chains[i] && (!vol || v->chains[i]->volume==vol)) chain_free(v,i);
+}
+bool vfs_chains_pinned_locked(struct vfs *v, struct fat_volume *vol) {
+    return px_volume_pinned && px_volume_pinned(v,vol);
+}
+void vfs_chains_moved_locked(struct vfs *v, struct fat_volume *vol) {
+    vfs_chain_forget(v,vol);
+    if (px_volume_changed) px_volume_changed(v,vol);
+}
+/* An open legacy file's identity still owns its location (no unlink or
+ * rename moved it, same mount); *w is that location's write generation. */
+static bool chain_owner(struct vfs *v, const struct vfs_node *node, uint64_t *w) {
+    const struct fat_entry *e=&node->entry; struct fat_volume *vol=node->volume;
+    struct vfs_file_identity *id=node->identity;
+    if (!vol || node->ro || !id || e->index==UINT32_MAX || !e->first) return false;
+    fs_lock_take(&v->identity_lock);
+    bool owned=id->valid && id->linked && id->volume==vol && id->generation==identity_generation(v,vol) &&
+        id->parent==e->parent && id->index==e->index;
+    *w=change_generation(v,vol,e->parent,e->index);
+    fs_lock_drop(&v->identity_lock); return owned;
+}
+/* The record of that location, used only while nothing changed there since it
+ * was stored: every write, truncate, rename or unlink advances the write
+ * generation (identity_change), a chain move changes the first cluster or the
+ * size, a remount or media change the mount. It is then rebound to the node's
+ * chain generation, fresh at every decode. A record failing the proof is
+ * freed. Namespace lock. */
+static struct vfs_chain *chain_find(struct vfs *v, const struct vfs_node *node, uint64_t w) {
+    const struct fat_entry *e=&node->entry; uint64_t mount=identity_generation(v,node->volume);
+    for (unsigned i=0;i<VFS_CHAINS;i++) {
+        struct vfs_chain *c=v->chains[i];
+        if (!c || c->volume!=node->volume) continue;
+        if (c->mount!=mount) { chain_free(v,i); continue; }
+        if (c->parent!=e->parent || c->index!=e->index) continue;
+        if (c->first==e->first && c->size==e->size && c->write_generation==w) {
+            fat_share_restamp(e,&c->share); return c;
+        }
+        chain_free(v,i); return 0;
+    }
+    return 0;
+}
+/* Before a legacy read at position: the record's runs and nearest checkpoint
+ * go into the description's cursor; returns a table to lend to the read when
+ * it would still walk a checkpoint stride. The reader owns the cursor. */
+static struct fat_points *chain_import(struct vfs *v, struct vfs_description *d, uint64_t position) {
+    struct vfs_node *node=d->node; uint64_t w;
+    if (!node->volume || node->ro) return 0;
+    struct vfs_chain *c=chain_owner(v,node,&w) ? chain_find(v,node,w) : 0;
+    if (c) c->share.used=++v->chain_clock;
+    if (!fat_share_import(node->volume,&node->entry,&d->cursor,c ? &c->share : 0,position)) return 0;
+    size_t bytes=fat_points_bytes(node->volume,&node->entry);
+    struct fat_points *lent=bytes ? fs_alloc(bytes) : 0;
+    if (lent) fat_points_init(node->volume,&node->entry,lent);
+    return lent;
+}
+/* After that read: merge the cursor's runs and the lent table, and record the
+ * location's current proof. At most VFS_CHAINS records; the least recently
+ * used one is reused. */
+static void chain_merge(struct vfs *v, struct vfs_description *d, struct fat_points *lent, bool ok) {
+    struct vfs_node *node=d->node; struct fat_volume *vol=node->volume; uint64_t w=0;
+    bool live=ok && vol && !node->ro && node->drive<26 && v->volumes[node->drive]==vol &&
+        node->generation==v->generation[node->drive] && chain_owner(v,node,&w);
+    struct vfs_chain *c=live ? chain_find(v,node,w) : 0;
+    if (live && !c && (lent || fat_cursor_reach(&d->cursor)>=FAT_SHARE_CLUSTERS)) {
+        unsigned slot=0;
+        for (unsigned i=0;i<VFS_CHAINS;i++) {
+            if (!v->chains[i]) { slot=i; break; }
+            if (v->chains[i]->share.used<v->chains[slot]->share.used) slot=i;
+        }
+        chain_free(v,slot);
+        if ((c=fs_alloc(sizeof(*c)))) {
+            *c=(struct vfs_chain){.volume=vol,.mount=identity_generation(v,vol),
+                .parent=node->entry.parent,.index=node->entry.index};
+            v->chains[slot]=c;
+        }
+    }
+    if (c) {
+        fs_free(fat_share_merge(vol,&node->entry,&c->share,&d->cursor,&lent));
+        c->first=node->entry.first; c->size=node->entry.size; c->write_generation=w;
+        c->share.used=++v->chain_clock;
+    }
+    fs_free(lent);
+}
 bool vfs_identity_busy(struct vfs *v, struct fat_volume *vol) {
     fs_lock_take(&v->identity_lock); bool busy=false;
     uint64_t generation=identity_generation(v,vol);
@@ -704,16 +1033,437 @@ bool vfs_identity_busy(struct vfs *v, struct fat_volume *vol) {
     }
     fs_lock_drop(&v->identity_lock); return busy;
 }
+/* fx-gap61 w32r3: directory change notifications (vfs.h). identity_lock held
+ * by every function below except the public entry points.
+ * fx-gap61 w32r4: a watch observes a FAT volume (volume), an fs_ro volume
+ * (ro) or a network directory (net); keys are FAT clusters (root 0) or fs_ro
+ * ids. */
+static uint32_t watch_key(const struct fat_volume *vol, uint32_t cluster) { return cluster==vol->root ? 0 : cluster; }
+static bool watch_on(const struct vfs_watch *w, const struct fat_volume *vol, const struct fs_ro_volume *ro) {
+    return vol ? w->volume==vol : ro && w->ro==ro;
+}
+static bool watch_has(const struct vfs_watch *w, uint64_t dir) {
+    if (w->wide) return true;
+    if (!w->subtree) return dir==w->dir;
+    for (unsigned i=0;i<w->ndirs;i++) if (w->dirs[i]==dir) return true;
+    return false;
+}
+static void watch_hit(struct vfs_watch *w) { w->pending=true; if (w->signal) w->signal(w->context); }
+static void watch_notify_key(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume *ro, uint64_t key, uint32_t classes) {
+    if (!classes) return;
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (w && watch_on(w,vol,ro) && (w->filter&classes) && watch_has(w,key)) watch_hit(w);
+    }
+}
+static void watch_notify(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t classes) {
+    watch_notify_key(v,vol,0,watch_key(vol,parent),classes);
+}
+/* A directory appeared in (or moved into) the tree of every subtree watch
+ * that covers `parent`; `exact` is false for a moved directory, whose own
+ * subdirectories are unknown (child 0: unknown directory). */
+static void watch_added_key(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume *ro, uint64_t parent, uint64_t child, bool exact) {
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || !watch_on(w,vol,ro) || !w->subtree || w->wide || !watch_has(w,parent)) continue;
+        if (!exact) w->wide=true;
+        if (!child || watch_has(w,child)) continue;
+        if (w->ndirs<VFS_WATCH_DIRS) w->dirs[w->ndirs++]=child; else w->wide=true;
+    }
+}
+static void watch_dir_added(struct vfs *v, struct fat_volume *vol, uint32_t parent, uint32_t child, bool exact) {
+    watch_added_key(v,vol,0,watch_key(vol,parent),watch_key(vol,child),exact);
+}
+static void watch_removed_key(struct vfs *v, struct fat_volume *vol, struct fs_ro_volume *ro, uint64_t child) {
+    if (!child) return;
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || !watch_on(w,vol,ro) || !w->subtree) continue;
+        for (unsigned k=1;k<w->ndirs;k++) if (w->dirs[k]==child) { w->dirs[k]=w->dirs[--w->ndirs]; break; }
+    }
+}
+static void watch_dir_removed(struct vfs *v, struct fat_volume *vol, uint32_t child) {
+    watch_removed_key(v,vol,0,watch_key(vol,child));
+}
+static void watch_event(struct vfs *v, struct fat_volume *vol, const struct fat_entry *old,
+                        const struct fat_entry *entry, enum fat_identity_change why) {
+    bool any=false;
+    for (unsigned i=0;i<VFS_WATCHES && !any;i++) any=v->watches[i] && v->watches[i]->volume==vol;
+    if (!any || !old) return;
+    uint32_t names=(old->attr&FAT_ATTR_DIR) ? VFS_NOTIFY_DIR_NAME : VFS_NOTIFY_FILE_NAME;
+    switch (why) {
+    case FAT_ID_CREATE:
+        watch_notify(v,vol,old->parent,names);
+        if (old->attr&FAT_ATTR_DIR) watch_dir_added(v,vol,old->parent,old->first,true);
+        break;
+    case FAT_ID_UNLINK:
+        watch_notify(v,vol,old->parent,names);
+        if (old->attr&FAT_ATTR_DIR) watch_dir_removed(v,vol,old->first);
+        break;
+    case FAT_ID_RENAME:
+        watch_notify(v,vol,old->parent,names);
+        if (entry && watch_key(vol,entry->parent)!=watch_key(vol,old->parent)) {
+            watch_notify(v,vol,entry->parent,names);
+            if (old->attr&FAT_ATTR_DIR) {
+                watch_dir_removed(v,vol,old->first);
+                watch_dir_added(v,vol,entry->parent,entry->first,false);
+            }
+        }
+        break;
+    case FAT_ID_WRITE:
+    case FAT_ID_TRUNCATE:
+        if (!(old->attr&FAT_ATTR_DIR)) watch_notify(v,vol,old->parent,VFS_NOTIFY_SIZE|VFS_NOTIFY_LAST_WRITE);
+        break;
+    case FAT_ID_ATTR: {
+        uint32_t classes=0;
+        if (entry) {
+            if (old->attr!=entry->attr) classes|=VFS_NOTIFY_ATTRIBUTES;
+            if (old->times.write_date!=entry->times.write_date || old->times.write_time!=entry->times.write_time)
+                classes|=VFS_NOTIFY_LAST_WRITE;
+            if (old->times.access_date!=entry->times.access_date) classes|=VFS_NOTIFY_LAST_ACCESS;
+            if (old->times.create_date!=entry->times.create_date || old->times.create_time!=entry->times.create_time ||
+                old->times.create_tenths!=entry->times.create_tenths) classes|=VFS_NOTIFY_CREATION;
+        }
+        watch_notify(v,vol,old->parent,classes);
+        break;
+    }
+    default: break;
+    }
+}
+/* Every watch of the volume: anything may have changed (raw write, removal). */
+static void watch_volume_changed(struct vfs *v, struct fat_volume *vol, bool gone) {
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || w->volume!=vol) continue;
+        if (gone) w->volume=0;
+        watch_hit(w);
+    }
+}
+/* fx-gap61 w32r4: the media of drive d changed (a volume attached, expired or
+ * detached: disc insert/eject/swap, floppy or USB media change). Every watch
+ * of the letter signals; one bound to the departing fs_ro volume stops
+ * matching its events (the same structure is reused by the next disc). */
+static void watch_drive_changed(struct vfs *v, unsigned d, struct fs_ro_volume *gone) {
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (!w || w->drive!=d) continue;
+        if (gone && w->ro==gone) w->ro=0;
+        watch_hit(w);
+    }
+    fs_lock_drop(&v->identity_lock);
+}
+/* fx-gap61 w32r4: fs_ro_volume.changed (fs_ro.h); classes share the FILE_NOTIFY values. */
+_Static_assert(FS_RO_CHANGE_FILE_NAME==VFS_NOTIFY_FILE_NAME && FS_RO_CHANGE_DIR_NAME==VFS_NOTIFY_DIR_NAME &&
+               FS_RO_CHANGE_ATTRIBUTES==VFS_NOTIFY_ATTRIBUTES && FS_RO_CHANGE_SIZE==VFS_NOTIFY_SIZE &&
+               FS_RO_CHANGE_LAST_WRITE==VFS_NOTIFY_LAST_WRITE && FS_RO_CHANGE_LAST_ACCESS==VFS_NOTIFY_LAST_ACCESS &&
+               FS_RO_CHANGE_CREATION==VFS_NOTIFY_CREATION,"fs_ro change classes");
+static void ro_changed(void *ctx, struct fs_ro_volume *ro, const struct fs_ro_change *c) {
+    struct vfs *v=ctx;
+    fs_lock_take(&v->identity_lock);
+    if (c->anywhere) {
+        for (unsigned i=0;i<VFS_WATCHES;i++) {
+            struct vfs_watch *w=v->watches[i];
+            if (w && w->ro==ro && (w->filter&c->classes)) watch_hit(w);
+        }
+    } else {
+        watch_notify_key(v,0,ro,c->dir,c->classes);
+        if (c->to_dir!=c->dir) watch_notify_key(v,0,ro,c->to_dir,c->classes);
+        if (c->kind==FS_RO_CHANGE_CREATE && c->directory) watch_added_key(v,0,ro,c->dir,c->id,true);
+        if (c->kind==FS_RO_CHANGE_REMOVE && c->directory) watch_removed_key(v,0,ro,c->id);
+        if (c->kind==FS_RO_CHANGE_RENAME && c->to_dir!=c->dir && (c->directory || !c->known)) {
+            /* A directory (or an entry of unknown kind) moved: its subtree is unknown. */
+            if (c->directory) watch_removed_key(v,0,ro,c->id);
+            watch_added_key(v,0,ro,c->to_dir,c->directory ? c->id : 0,false);
+        }
+    }
+    fs_lock_drop(&v->identity_lock);
+}
+static void watch_free(struct vfs_watch *w) {
+    if (!w) return;
+    if (w->net) fs_contig_free(w->net,sizeof(*w->net));
+    fs_free(w);
+}
+/* Publish w in a free slot (bounded in all and per owner). */
+static int watch_insert(struct vfs *v, struct vfs_watch *w) {
+    unsigned slot=VFS_WATCHES, mine=0;
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        if (!v->watches[i]) { if (slot==VFS_WATCHES) slot=i; }
+        else if (v->watches[i]->owner==w->owner) mine++;
+    }
+    if (slot==VFS_WATCHES || mine>=VFS_WATCH_OWNER) { fs_lock_drop(&v->identity_lock); return -FS_ENOSPC; }
+    if (w->net) w->net->serial=++v->next_watch_serial;
+    v->watches[slot]=w;
+    fs_lock_drop(&v->identity_lock);
+    return 0;
+}
+static struct vfs_watch *watch_new(uint64_t dir, bool subtree, uint32_t filter, uint32_t owner, void (*signal)(void *), void *context) {
+    if (!filter || (filter&~VFS_NOTIFY_ALL)) return 0;
+    struct vfs_watch *w=fs_alloc(sizeof(*w)); if (!w) return 0;
+    memset(w,0,sizeof(*w));
+    w->dir=dir; w->filter=filter; w->owner=owner; w->drive=26;
+    w->subtree=subtree; w->dirs[0]=w->dir; w->ndirs=1; w->signal=signal; w->context=context;
+    return w;
+}
+int vfs_watch_add_locked(struct vfs *v, struct fat_volume *vol, uint32_t dir, bool subtree, uint32_t filter,
+                         uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
+    if (!vol || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
+    struct vfs_watch *w=watch_new(watch_key(vol,dir),subtree,filter,owner,signal,context); if (!w) return -FS_ENOMEM;
+    w->volume=vol; w->mount=identity_generation(v,vol);
+    for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) w->drive=d;
+    int e=watch_insert(v,w); if (e) { watch_free(w); return e; }
+    /* Registered first: a directory created while the tree is read is added by
+     * its own event. The scan walks the set as it grows. */
+    for (unsigned i=0;subtree && i<VFS_WATCH_DIRS;i++) {
+        fs_lock_take(&v->identity_lock);
+        bool more=i<w->ndirs && !w->wide; uint32_t cluster=more ? (uint32_t)w->dirs[i] : 0;
+        fs_lock_drop(&v->identity_lock);
+        if (!more) break;
+        uint32_t cursor=0; struct fat_entry e;
+        while (!vfs_dir_step_locked(v,vol,cluster ? cluster : vol->root,0,&cursor,&e,false)) {
+            if (!(e.attr&FAT_ATTR_DIR) || !e.first || (e.name[0]=='.' && (!e.name[1] || (e.name[1]=='.' && !e.name[2])))) continue;
+            fs_lock_take(&v->identity_lock);
+            watch_dir_added(v,vol,cluster,e.first,true);
+            fs_lock_drop(&v->identity_lock);
+        }
+    }
+    *out=w;
+    return 0;
+}
+int vfs_watch_add_ro_locked(struct vfs *v, unsigned drive, struct fs_ro_volume *ro, uint64_t dir, bool subtree, uint32_t filter,
+                            uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
+    if (!ro || drive>=26 || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
+    struct vfs_watch *w=watch_new(dir,subtree,filter,owner,signal,context); if (!w) return -FS_ENOMEM;
+    w->ro=ro; w->drive=drive; w->mount=ro->mount_generation;
+    int e=watch_insert(v,w); if (e) { watch_free(w); return e; }
+    /* Only a writable volume changes its tree; a CD's watch waits for media events. */
+    bool scan=subtree && ro->writable && ro->ops && ro->ops->write;
+    for (unsigned i=0;scan && i<VFS_WATCH_DIRS;i++) {
+        fs_lock_take(&v->identity_lock);
+        bool more=i<w->ndirs && !w->wide; uint64_t id=more ? w->dirs[i] : 0;
+        fs_lock_drop(&v->identity_lock);
+        if (!more) break;
+        uint32_t cursor=0; struct fs_ro_node n;
+        while (!VFS_IO(v,fs_ro_next(ro,id,&cursor,&n))) {
+            if (!(n.attr&FS_RO_DIRECTORY) || n.status) continue;
+            fs_lock_take(&v->identity_lock);
+            watch_added_key(v,0,ro,id,n.id,true);
+            fs_lock_drop(&v->identity_lock);
+        }
+    }
+    *out=w;
+    return 0;
+}
+/* ---- fx-gap61 w32r4: network directories ----------------------------- */
+static unsigned char watch_fold(unsigned char c) { return c>='a' && c<='z' ? (unsigned char)(c-32) : c=='/' ? '\\' : c; }
+/* True when the parent directory of root[0..rn)+path is w (a flat watch) or
+ * w or below it (a subtree watch). ASCII case folding, as the router's
+ * equal_prefix compares share roots. */
+static bool watch_net_covers(const struct vfs_watch *w, const char *root, unsigned rn, const char *path) {
+    unsigned k=(unsigned)strlen(path);
+    while (k && path[k-1]=='\\') k--;            /* "\\dir\\" names dir */
+    while (k && path[k-1]!='\\') k--;            /* strip the leaf */
+    if (k) k--;                                   /* and its separator */
+    if (!path[0] || (path[0]=='\\' && !path[1])) return false; /* the share root itself has no parent here */
+    const char *u=w->net->unc; unsigned ul=(unsigned)strlen(u), sl=rn+k;
+    if (ul>sl || (!w->subtree && ul!=sl)) return false;
+    for (unsigned i=0;i<ul;i++) {
+        unsigned char a=watch_fold((unsigned char)u[i]), b=watch_fold((unsigned char)(i<rn ? root[i] : path[i-rn]));
+        if (a!=b) return false;
+    }
+    if (ul==sl) return true;
+    return (ul<rn ? root[ul] : path[ul-rn])=='\\' || (ul<rn ? root[ul] : path[ul-rn])=='/';
+}
+void vfs_watch_network_changed(void *ctx, const char *root, unsigned root_bytes, const char *path, uint32_t classes) {
+    struct vfs *v=ctx;
+    if (!v || !root || !path || !classes) return;
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES;i++) {
+        struct vfs_watch *w=v->watches[i];
+        if (w && w->net && (w->filter&classes) && watch_net_covers(w,root,root_bytes,path)) watch_hit(w);
+    }
+    fs_lock_drop(&v->identity_lock);
+}
+int vfs_watch_add_network(struct vfs *v, uint32_t uid, uint32_t session, const char *unc, const char *display, bool subtree,
+                          uint32_t filter, uint32_t owner, void (*signal)(void *), void *context, struct vfs_watch **out) {
+    if (!unc || !display || !filter || (filter&~VFS_NOTIFY_ALL)) return -FS_EINVAL;
+    size_t un=strlen(unc), dn=strlen(display);
+    if (un<2 || un>=VFS_WATCH_NET_PATH || dn>=VFS_WATCH_NET_PATH) return -FS_ENAMETOOLONG;
+    struct vfs_watch *w=watch_new(0,subtree,filter,owner,signal,context); if (!w) return -FS_ENOMEM;
+    w->net=fs_contig_alloc(sizeof(*w->net));
+    if (!w->net) { watch_free(w); return -FS_ENOMEM; }
+    memset(w->net,0,sizeof(*w->net));
+    w->net->uid=uid; w->net->session=session;
+    memcpy(w->net->unc,unc,un+1); memcpy(w->net->display,display,dn+1);
+    while (un>2 && (w->net->unc[un-1]=='\\' || w->net->unc[un-1]=='/')) w->net->unc[--un]=0;
+    int e=watch_insert(v,w); if (e) { watch_free(w); return e; }
+    *out=w;
+    return 0;
+}
+#pragma weak np_list
+struct watch_walk {
+    uint64_t digest[VFS_NET_DIGESTS];
+    uint64_t dir_hash;
+    bool subtree, over;
+    unsigned queued, used;
+    char path[VFS_WATCH_NET_PATH];
+    char arena[VFS_WATCH_NET_ARENA]; /* relative subdirectory paths, NUL separated */
+};
+static uint64_t walk_mix(uint64_t x) { /* splitmix64 finalizer */
+    x^=x>>30; x*=UINT64_C(0xbf58476d1ce4e5b9); x^=x>>27; x*=UINT64_C(0x94d049bb133111eb); return x^(x>>31);
+}
+static uint64_t walk_name(uint64_t h, const char *s) { /* FNV-1a, ASCII case folded */
+    for (;*s;s++) { h^=watch_fold((unsigned char)*s); h*=UINT64_C(0x100000001b3); }
+    return h;
+}
+static int walk_emit(void *ctx, const char *name, const struct np_info *info) {
+    struct watch_walk *k=ctx;
+    if (!name || !info || (name[0]=='.' && (!name[1] || (name[1]=='.' && !name[2])))) return 0;
+    uint64_t h=walk_mix(walk_name(k->dir_hash^UINT64_C(0x9e3779b97f4a7c15),name));
+    bool dir=info->attributes&16;
+    k->digest[dir ? VFS_NET_DIR_NAMES : VFS_NET_FILE_NAMES]+=h;
+    k->digest[VFS_NET_ATTRIBUTES]+=walk_mix(h^info->attributes);
+    k->digest[VFS_NET_CREATION]+=walk_mix(h^(uint64_t)info->created^((uint64_t)info->created_ms<<40));
+    if (!dir) {
+        /* A directory's own times and size follow its contents; Windows reports those in the directory. */
+        k->digest[VFS_NET_SIZE]+=walk_mix(h^info->size);
+        k->digest[VFS_NET_LAST_WRITE]+=walk_mix(h^(uint64_t)info->modified);
+        k->digest[VFS_NET_LAST_ACCESS]+=walk_mix(h^(uint64_t)info->accessed);
+    }
+    if (dir && k->subtree) {
+        size_t base=strlen(k->path), n=strlen(name);
+        if (k->queued+1>=VFS_WATCH_NET_DIRS || k->used+base+n+2>VFS_WATCH_NET_ARENA) k->over=true;
+        else {
+            /* k->path holds the relative path of the directory being listed. */
+            memcpy(k->arena+k->used,k->path,base); k->used+=(unsigned)base;
+            k->arena[k->used++]='\\'; memcpy(k->arena+k->used,name,n+1); k->used+=(unsigned)n+1; k->queued++;
+        }
+    }
+    return 0;
+}
+/* List the watched directory (and, for a subtree, up to VFS_WATCH_NET_DIRS
+ * directories below it). Router I/O only; no VFS lock may be held. */
+static int watch_walk(struct vfs *v, uint32_t uid, uint32_t session, const char *display, struct watch_walk *k, char *full) {
+    if (!v->network || !np_list) return -FS_EIO;
+    unsigned next=0;
+    for (unsigned listed=0;;listed++) {
+        const char *rel=listed ? k->arena+next : "";
+        if (listed) next+=(unsigned)strlen(rel)+1;
+        size_t dn=strlen(display), rn=strlen(rel);
+        if (dn+rn+1>=VFS_WATCH_NET_PATH || rn+1>=VFS_WATCH_NET_PATH) return -FS_ENAMETOOLONG;
+        memcpy(full,display,dn); memcpy(full+dn,rel,rn+1);
+        memcpy(k->path,rel,rn+1);
+        k->dir_hash=walk_name(UINT64_C(0xcbf29ce484222325),rel);
+        int e=np_list(v->network,(struct np_identity){uid,session},full,walk_emit,k);
+        if (e) return e;
+        if (listed>=k->queued) return 0;
+    }
+}
+/* Apply a finished listing to the watch named by slot and serial (it may have
+ * been removed meanwhile). prime: the first listing, which signals nothing. */
+static void watch_net_apply(struct vfs *v, unsigned slot, uint64_t serial, int e, const struct watch_walk *k, bool prime) {
+    fs_lock_take(&v->identity_lock);
+    struct vfs_watch *w=v->watches[slot];
+    if (w && w->net && w->net->serial==serial) {
+        struct vfs_watch_net *n=w->net;
+        static const uint32_t classes[VFS_NET_DIGESTS]={VFS_NOTIFY_FILE_NAME,VFS_NOTIFY_DIR_NAME,VFS_NOTIFY_ATTRIBUTES,
+            VFS_NOTIFY_SIZE,VFS_NOTIFY_LAST_WRITE,VFS_NOTIFY_LAST_ACCESS,VFS_NOTIFY_CREATION};
+        if (e) {
+            /* Contents unknown: signal once when a known state is lost. */
+            if (!prime && !n->failed && n->baseline) watch_hit(w);
+            n->failed=true;
+        } else {
+            uint32_t changed=0;
+            for (unsigned i=0;i<VFS_NET_DIGESTS;i++) if (n->digest[i]!=k->digest[i]) changed|=classes[i];
+            if (!prime && (k->over || !n->baseline || (changed&w->filter))) watch_hit(w);
+            memcpy(n->digest,k->digest,sizeof(n->digest));
+            n->baseline=true; n->failed=false;
+        }
+    }
+    fs_lock_drop(&v->identity_lock);
+}
+static unsigned watch_net_list(struct vfs *v, struct vfs_watch *only, uint32_t now, bool prime) {
+    /* Nothing due (the usual case of the once-a-second poller): no allocation. */
+    bool due=false;
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES && !due;i++) {
+        struct vfs_watch *c=v->watches[i];
+        due=c && c->net && (only ? c==only : (int32_t)(now-c->net->next_poll)>=0);
+    }
+    fs_lock_drop(&v->identity_lock);
+    if (!due) return 0;
+    size_t bytes=sizeof(struct watch_walk)+2*VFS_WATCH_NET_PATH;
+    struct watch_walk *k=fs_contig_alloc(bytes);
+    if (!k) return 0;
+    memset(k,0,sizeof(*k));
+    char *full=(char *)(k+1), *display=full+VFS_WATCH_NET_PATH;
+    fs_lock_take(&v->watch_poll_lock);
+    fs_lock_take(&v->identity_lock);
+    unsigned slot=VFS_WATCHES; struct vfs_watch *w=0;
+    for (unsigned i=0;i<VFS_WATCHES && slot==VFS_WATCHES;i++) {
+        unsigned at=only ? i : (v->watch_poll_cursor+i)%VFS_WATCHES;
+        struct vfs_watch *c=v->watches[at];
+        if (!c || !c->net || (only && c!=only)) continue;
+        if (!only && (int32_t)(now-c->net->next_poll)<0) continue;
+        slot=at; w=c;
+    }
+    uint32_t uid=0, session=0; uint64_t serial=0;
+    if (w) {
+        if (!only) v->watch_poll_cursor=(slot+1)%VFS_WATCHES;
+        w->net->next_poll=now+VFS_WATCH_NET_POLL_MS;
+        uid=w->net->uid; session=w->net->session; serial=w->net->serial; k->subtree=w->subtree;
+        memcpy(display,w->net->display,strlen(w->net->display)+1);
+    }
+    fs_lock_drop(&v->identity_lock);
+    if (w) watch_net_apply(v,slot,serial,watch_walk(v,uid,session,display,k,full),k,prime);
+    fs_lock_drop(&v->watch_poll_lock);
+    fs_contig_free(k,bytes);
+    return w ? 1 : 0;
+}
+void vfs_watch_prime_network(struct vfs *v, struct vfs_watch *w) {
+    if (v && w && w->net) (void)watch_net_list(v,w,fs_now_ms(),true);
+}
+unsigned vfs_watch_poll_network(struct vfs *v, uint32_t now_ms) {
+    return v ? watch_net_list(v,0,now_ms,false) : 0;
+}
+void vfs_watch_rearm(struct vfs *v, struct vfs_watch *w) {
+    fs_lock_take(&v->identity_lock); w->pending=false; fs_lock_drop(&v->identity_lock);
+}
+void vfs_watch_remove(struct vfs *v, struct vfs_watch *w) {
+    if (!w) return;
+    fs_lock_take(&v->identity_lock);
+    for (unsigned i=0;i<VFS_WATCHES;i++) if (v->watches[i]==w) v->watches[i]=0;
+    fs_lock_drop(&v->identity_lock);
+    watch_free(w);
+}
 static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_entry *old,
                              const struct fat_entry *entry, enum fat_identity_change why) {
     struct vfs *v=ctx;
-    /* The caller reserves this volume through publication. Description
-     * slots on it cannot close/reopen until this callback has returned. */
-    for (unsigned i=0;i<VFS_DESCRIPTIONS;i++) {
-        struct vfs_description *d=&v->descriptions[i];
-        if (d->refs && d->node->volume==vol && d->node->entry.parent==old->parent &&
-            d->node->entry.index==old->index) cache_stream_cancel(&d->stream);
+    if (why==FAT_ID_CREATE || why==FAT_ID_ATTR) {
+        /* fx-gap61 w32r3: no identity to retire; only the directory watches. */
+        fs_lock_take(&v->identity_lock);
+        if (why==FAT_ID_CREATE) change_record(v,vol,old->parent,old->index);
+        watch_event(v,vol,old,entry,why);
+        fs_lock_drop(&v->identity_lock);
+        return;
     }
+    /* Background recovery runs under the volume's mutation guard with the
+     * namespace released. Publish every frontend's metadata under the short
+     * namespace lock before any detached cluster can be reclaimed. */
+    bool repair=why==FAT_ID_REPAIR && entry;
+    if (repair) fs_lock_take(&v->lock);
+    /* fx-q3stab: this callback may run with namespace released (a VFS_IO
+     * window of the storage writer). Slots of every drive, and on this one a
+     * private reader's final release (no reservation), change meanwhile;
+     * the walk takes identity_lock, under which slots are published. */
+    descriptions_cancel(v,vol,old,"identity");
+    if (repair) for (unsigned i=0;i<VFS_NODES;i++) {
+        struct vfs_node *node=&v->nodes[i];
+        if (node->refs && node->volume==vol && node->entry.parent==old->parent && node->entry.index==old->index)
+            node->entry=*entry;
+    }
+    if (repair && px_legacy_changed) px_legacy_changed(v,vol,old,entry,true);
     fs_lock_take(&v->identity_lock);
     change_record(v,vol,old->parent,old->index);
     if (why==FAT_ID_RENAME && entry) change_record(v,vol,entry->parent,entry->index);
@@ -731,10 +1481,13 @@ static void identity_change(void *ctx, struct fat_volume *vol, const struct fat_
         }
         else invalidate_pages(v,id); /* writes/truncate also invalidate partial EOF pages */
     }
+    if (why!=FAT_ID_REPAIR) watch_event(v,vol,old,entry,why);
     fs_lock_drop(&v->identity_lock);
+    if (repair) fs_lock_drop(&v->lock);
 }
 int vfs_attach_locked(struct vfs *v, unsigned d, struct fat_volume *vol) {
     if (d>=26 || !vol || !vol->mounted) return -FS_EINVAL;
+    if (vol->layout_recovery) return -FS_EUCLEAN;
     /* Publication is namespace-only. A preparer/teardown that owns this
      * letter must finish first; queued, unadmitted operations borrow no
      * identity yet and will inspect the new publication when admitted. */
@@ -756,6 +1509,7 @@ int vfs_attach_locked(struct vfs *v, unsigned d, struct fat_volume *vol) {
          * are windows of the caller's VFS_IO_MODE (see io_window). */
         if (vol->dev && vol->dev->logical) { vol->io_window=io_window; vol->io_window_ctx=v; }
         fs_lock_drop(&v->identity_lock);
+        watch_drive_changed(v,d,0); /* fx-gap61 w32r4: new media on the letter */
     }
     return e;
 }
@@ -773,7 +1527,11 @@ int vfs_attach_ro_locked(struct vfs *v, unsigned d, struct fs_ro_volume *vol)
         if (v->volumes[i] && (v->volumes[i]->cache != vol->cache || v->volumes[i]->dev == vol->dev)) e = -FS_EBUSY;
         if (v->ro_volumes[i] && (v->ro_volumes[i]->cache != vol->cache || v->ro_volumes[i]->dev == vol->dev)) e = -FS_EBUSY;
     }
-    if (!e) { v->ro_volumes[d] = vol; v->generation[d]++; namespace_changed(); }
+    if (!e) {
+        v->ro_volumes[d] = vol; v->generation[d]++; namespace_changed();
+        vol->changed = ro_changed; vol->changed_ctx = v; /* fx-gap61 w32r4 */
+        watch_drive_changed(v, d, 0);
+    }
     return e;
 }
 int vfs_attach_ro(struct vfs *v, unsigned d, struct fs_ro_volume *vol)
@@ -799,6 +1557,7 @@ void vfs_ro_expire_locked(struct vfs *v, unsigned d)
     struct fs_ro_volume *ro = v->ro_volumes[d];
     if (px_volume_detached) px_volume_detached(v, d);
     VFS_IO_VOID(v,fs_ro_unmount(ro)); v->ro_volumes[d] = 0; v->generation[d]++; namespace_changed();
+    ro->changed = 0; ro->changed_ctx = 0; watch_drive_changed(v, d, ro); /* fx-gap61 w32r4: media gone */
     for (unsigned i = 0; i < VFS_TABLES; i++) if (v->tables[i]) {
         memcpy(v->tables[i]->cwd[d], "/", 2); v->tables[i]->cwd_cluster[d] = 0;
     }
@@ -893,31 +1652,105 @@ static void ro_entry(const struct fs_ro_node *n, struct fat_entry *out)
 {
     memset(out, 0, sizeof(*out)); memcpy(out->name, n->name, sizeof(out->name));
     memcpy(out->alias, n->alias, sizeof(out->alias)); out->size = (uint32_t)n->size; out->attr = n->attr;
+    out->provider_times=true; out->provider_ext=(uint8_t)(n->ext & FS_RO_EXT_FILE_ATTRIBUTES);
+    out->create_filetime=n->create_time; out->access_filetime=n->access_time; out->write_filetime=n->write_time;
+    uint16_t time; uint8_t tenths;
+    fs_filetime_dos(n->create_time,&out->times.create_date,&out->times.create_time,&out->times.create_tenths);
+    fs_filetime_dos(n->access_time,&out->times.access_date,&time,&tenths);
+    fs_filetime_dos(n->write_time,&out->times.write_date,&out->times.write_time,&tenths);
 }
-static int ro_open(struct vfs_table *t, const char *path, unsigned flags, unsigned deny, unsigned mode, unsigned *status)
+/* ---- fx-bc-ntfsw: writable fs_ro volumes (NTFS) --------------------------
+ * Mutations run under the namespace lock like every fs_ro call; the driver
+ * orders its own durability. Names passed down are the view's long names,
+ * so a DOS alias in a path reaches the right file. */
+static int ro_parent(struct vfs_table *t, const char *path, unsigned *drive, struct fs_ro_node *parent,
+                     char leaf[FS_NAME_BYTES])
 {
-    struct vfs *v = t->vfs; int admission=path_lock(t,path,0,0); if (admission) return admission;
-    struct fs_ro_node ent; unsigned drive; int e;
-    struct vfs_policy_target grant;
-    if (flags & (VFS_WRITE | VFS_CREATE | VFS_TRUNCATE)) { e = -FS_EROFS; goto out; }
-    if ((e = table_authorize(t, path, 0, POLICY_READ, &grant))) goto out; /* sec-k03 */
-    e = ro_path(t, path, &drive, &ent, 0); if (e) goto out;
-    if (flags&VFS_FAIL_EXISTING) { e=-FS_EEXIST; goto out; }
-    if (ent.attr & FS_RO_DIRECTORY) { e = -FS_EISDIR; goto out; }
-    if (px_ro_share && (e=px_ro_share(v,drive,ent.id,VFS_READ,deny,mode,t->owner))) goto out;
-    if (ent.size > UINT32_MAX) { e = -FS_EFBIG; goto out; }
-    struct vfs_node *node = 0, *free_node = 0;
+    unsigned d = t->vfs->default_drive;
+    if (!path || !path[0]) return -FS_EINVAL;
+    if (path[1] == ':') d = (unsigned)(path_upper((uint8_t)path[0]) - 'A');
+    if (d >= 26) return -FS_EINVAL;
+    char full[FS_PATH_BYTES]; int e = path_normalize(path, d, t->cwd[d], drive, full); if (e) return e;
+    char *slash = 0; for (char *p = full; *p; p++) if (*p == '/') slash = p;
+    if (!slash || !slash[1]) return -FS_EACCES; /* the root has no parent */
+    size_t n = strlen(slash + 1); if (n >= FS_NAME_BYTES) return -FS_ENAMETOOLONG;
+    memcpy(leaf, slash + 1, n + 1);
+    char where[FS_PATH_BYTES + 3]; where[0] = (char)('A' + *drive); where[1] = ':';
+    size_t prefix = (size_t)(slash - full); if (!prefix) prefix = 1;
+    memcpy(where + 2, full, prefix); where[2 + prefix] = 0;
+    unsigned again; e = ro_path(t, where, &again, parent, 0); if (e) return e;
+    return parent->attr & FS_RO_DIRECTORY ? 0 : -FS_ENOTDIR;
+}
+static bool ro_open_id(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
+{
+    for (unsigned i = 0; i < VFS_NODES; i++)
+        if (v->nodes[i].refs && v->nodes[i].ro == ro && v->nodes[i].ro_id == id) return true;
+    return false;
+}
+/* Size, times and attributes of every open node of one file after a change
+ * through either layer (fx-bc-ntfsw round 3: one file object). */
+void vfs_ro_changed_locked(struct vfs *v, struct fs_ro_volume *ro, uint64_t id)
+{
+    struct fs_ro_node fresh;
+    if (!ro || VFS_IO(v, fs_ro_refresh(ro, id, &fresh))) return;
     for (unsigned i = 0; i < VFS_NODES; i++) {
         struct vfs_node *n = &v->nodes[i];
-        if (!n->refs) free_node = n;
-        else if (n->ro == v->ro_volumes[drive] && n->ro_id == ent.id && n->generation == v->generation[drive]) node = n;
+        if (!n->refs || n->ro != ro || n->ro_id != id) continue;
+        n->ro_size = fresh.size;
+        struct fs_ro_node named = fresh; memcpy(named.name, n->entry.name, sizeof(named.name));
+        memcpy(named.alias, n->entry.alias, sizeof(named.alias));
+        ro_entry(&named, &n->entry);
+        n->entry.size = fresh.size > UINT32_MAX ? UINT32_MAX : (uint32_t)fresh.size;
     }
+    if (px_ro_changed) px_ro_changed(v, ro, id);
+}
+static void ro_node_refresh(struct vfs *v, struct vfs_node *node) { vfs_ro_changed_locked(v, node->ro, node->ro_id); }
+static uint64_t ro_filetime(uint16_t date, uint16_t time, uint8_t tenths) { return fs_dos_filetime(date, time, tenths); }
+static __attribute__((noinline)) int ro_open(struct vfs_table *t, const char *path, unsigned flags, unsigned deny, unsigned mode, unsigned *status,
+                   uint8_t attr)
+{
+    struct vfs *v = t->vfs; int admission=path_lock(t,path,0,0); if (admission) return admission;
+    struct fs_ro_node ent; unsigned drive = 26; int e; bool create = false;
+    struct vfs_policy_target grant;
+    if ((e = table_authorize(t, path, flags & VFS_CREATE ? VFS_POLICY_MISSING : 0,
+                             POLICY_READ | (flags & (VFS_WRITE | VFS_TRUNCATE) ? POLICY_WRITE : 0), &grant))) goto out; /* sec-k03 */
+    e = ro_path(t, path, &drive, &ent, 0);
+    if (e == -FS_ENOENT && (flags & VFS_CREATE)) create = true;
+    else if (e) goto out;
+    if (drive >= 26 || !v->ro_volumes[drive]) { e = -FS_EIO; goto out; }
+    struct fs_ro_volume *ro = v->ro_volumes[drive];
+    /* fx-redsd D1 (lead decision 2026-11-23): CREATE on an existing name
+     * without EXCLUSIVE/FAIL_EXISTING is an open of that file (OPEN_ALWAYS,
+     * O_CREAT without O_EXCL), so read access to it opens it on a
+     * read-only volume: NT CDFS CdCommonCreate opens a found name for
+     * FILE_OPEN_IF, Linux lookup_open never asks for write access for an
+     * existing O_CREAT target. Write, truncate, a create of a missing name
+     * and a create-new of an existing name still need a writable volume
+     * (CDFS refuses FILE_CREATE before the name walk). */
+    bool mutate = (flags & (VFS_WRITE | VFS_TRUNCATE | VFS_EXCLUSIVE | VFS_FAIL_EXISTING)) || create;
+    if (mutate && (e = VFS_IO(v, fs_ro_writable(ro)))) goto out;
+    if (!create && (flags&VFS_FAIL_EXISTING)) { e=-FS_EEXIST; goto out; }
+    if (!create && (flags&(VFS_CREATE|VFS_EXCLUSIVE))==(VFS_CREATE|VFS_EXCLUSIVE)) { e=-FS_EEXIST; goto out; }
+    if (!create && (ent.attr & FS_RO_DIRECTORY)) { e = -FS_EISDIR; goto out; }
+    if (!create && (flags & (VFS_WRITE | VFS_TRUNCATE)) && (ent.attr & FS_RO_READONLY)) { e = -FS_EACCES; goto out; }
+    if (create && (attr & FAT_ATTR_DIR)) { e = -FS_EISDIR; goto out; }
+    if (mode == 0) deny = (flags & 3) == VFS_READ ? VFS_DENY_WRITE : VFS_DENY_ALL;
+    if (!create && px_ro_share && (e=px_ro_share(v,drive,ent.id,flags&3,deny,mode,t->owner))) goto out;
+    if (!create && ent.size > UINT32_MAX) { e = -FS_EFBIG; goto out; }
+    struct vfs_node *node = 0, *free_node = 0;
+    if (!create) for (unsigned i = 0; i < VFS_NODES; i++) {
+        struct vfs_node *n = &v->nodes[i];
+        if (!n->refs) free_node = n;
+        else if (n->ro == ro && n->ro_id == ent.id && n->generation == v->generation[drive]) node = n;
+    } else for (unsigned i = 0; i < VFS_NODES; i++) if (!v->nodes[i].refs) free_node = &v->nodes[i];
     if (node) for (unsigned i = 0; i < VFS_DESCRIPTIONS; i++) {
         struct vfs_description *d = &v->descriptions[i];
         if (d->refs && d->node == node) {
             unsigned old_mode=d->dos_mode==255 ? d->deny==3 ? 1 : d->deny==2 ? 2 : d->deny==1 ? 3 : 4 : d->dos_mode;
             unsigned new_mode=mode==255 ? deny==3 ? 1 : deny==2 ? 2 : deny==1 ? 3 : 4 : mode;
-            e=vfs_dos_share(old_mode,d->access,d->owner,new_mode,VFS_READ,d->owner_type==t->owner_type ? t->owner : ~d->owner,true);
+            e=vfs_dos_share(old_mode,d->access,d->owner,new_mode,flags&3,d->owner_type==t->owner_type ? t->owner : ~d->owner,
+                            (ent.attr & FS_RO_READONLY) != 0);
+            if (mode==255 && d->dos_mode==255) e=((d->deny&(flags&3)) || (deny&d->access)) ? -FS_EACCES : 0;
             if (e) goto out;
         }
     }
@@ -926,12 +1759,26 @@ static int ro_open(struct vfs_table *t, const char *path, unsigned flags, unsign
     for (unsigned i = 0; i < VFS_DESCRIPTIONS; i++) if (!v->descriptions[i].refs) { desc = &v->descriptions[i]; break; }
     for (unsigned i = 0; i < VFS_HANDLES; i++) if (!t->handles[i]) { h = (int)i; break; }
     if (!node || !desc || h < 0) { e = -FS_EMFILE; goto out; }
-    if (!node->refs) {
-        node->ro = v->ro_volumes[drive]; node->ro_id = ent.id; node->ro_size = ent.size;
-        node->drive = drive; node->generation = v->generation[drive]; ro_entry(&ent, &node->entry);
+    if (create) {
+        struct fs_ro_node parent; char leaf[FS_NAME_BYTES]; unsigned pd;
+        if ((e = ro_parent(t, path, &pd, &parent, leaf))) goto out;
+        /* New files carry the archive bit, as on Windows and FAT. */
+        e = VFS_IO(v, fs_ro_create(ro, parent.id, leaf, (uint8_t)((attr & 7) | FAT_ATTR_ARCHIVE), false, &ent));
+        if (e) goto out;
+        ent.parent = parent.id;
+    } else if (flags & VFS_TRUNCATE) {
+        if ((e = VFS_IO(v, fs_ro_resize(ro, ent.id, 0)))) goto out;
+        ent.size = 0;
     }
-    node->refs++; *desc = (struct vfs_description){ .node = node, .refs = 1, .access = VFS_READ, .deny = mode==0 ? VFS_DENY_WRITE : deny, .owner=t->owner, .owner_type=t->owner_type, .dos_mode=mode, .granted=grant.granted };
-    t->handles[h] = desc; if (status) *status=1; e = h;
+    if (!node->refs) {
+        node->ro = ro; node->ro_id = ent.id; node->ro_size = ent.size;
+        node->drive = drive; node->generation = v->generation[drive]; ro_entry(&ent, &node->entry);
+    } else if (flags & VFS_TRUNCATE) ro_node_refresh(v, node);
+    /* fx-q3stab: fields first while the slot is still free, then publish. */
+    node->refs++; *desc = (struct vfs_description){ .access = flags & 3, .deny = deny,
+        .owner=t->owner, .owner_type=t->owner_type, .dos_mode=mode, .granted=grant.granted };
+    description_publish(v, desc, node);
+    t->handles[h] = desc; if (status) *status = create ? 2 : flags & VFS_TRUNCATE ? 3 : 1; e = h;
 out: vfs_unlock(v); return e;
 }
 static int ro_handle(struct vfs *v, struct vfs_node *n)
@@ -950,6 +1797,7 @@ int vfs_detach_locked(struct vfs *v, unsigned d) {
         if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
         if (px_volume_detached) px_volume_detached(v,d);
         VFS_IO_VOID(v,fs_ro_unmount(ro)); v->ro_volumes[d]=0; v->generation[d]++; namespace_changed();
+        ro->changed=0; ro->changed_ctx=0; watch_drive_changed(v,d,ro); /* fx-gap61 w32r4: eject */
         for (unsigned i=0; i<VFS_TABLES; i++) if (v->tables[i]) { memcpy(v->tables[i]->cwd[d],"/",2); v->tables[i]->cwd_cluster[d]=0; }
         return 0;
     }
@@ -963,6 +1811,8 @@ int vfs_detach_locked(struct vfs *v, unsigned d) {
         if(v->policy[d]) { v->policy[d]->ready=false; v->policy[d]=0; }
         if (px_volume_detached) px_volume_detached(v,d);
         vfs_identity_expire(v,vol); vol->identity_changed=0; vol->identity_ctx=0;
+        fs_lock_take(&v->identity_lock); watch_volume_changed(v,vol,true); fs_lock_drop(&v->identity_lock);
+        watch_drive_changed(v,d,0); /* fx-gap61 w32r4 */
         vol->io_window=0; vol->io_window_ctx=0;
         v->volumes[d]=0; v->generation[d]++; namespace_changed();
         for (unsigned i=0;i<VFS_TABLES;i++) if (v->tables[i]) {
@@ -986,10 +1836,32 @@ int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned d) {
     for (unsigned i=0;i<26;i++) { t->cwd[i][0]='/'; t->cwd[i][1]=0; }
     v->tables[slot]=t; vfs_unlock(v); return 0;
 }
+static unsigned description_index(const struct vfs *v,const struct vfs_description *d) {
+    return d>=v->descriptions && d<v->descriptions+VFS_DESCRIPTIONS ? (unsigned)(d-v->descriptions) : 0xffffu;
+}
 static int release_description(struct vfs *v,struct vfs_description *d) {
     if (!d) return 0;
     int e=0;
+    if (!d->refs || !d->node) {
+        /* fx-q3stab: releasing a free slot (a second release, or a holder that
+         * kept the pointer without its own reference) decremented refs to
+         * UINT_MAX with node NULL: a slot no opener reused and every walker
+         * dereferenced. Count it and change nothing; a live slot without a
+         * node (never published that way any more) is reclaimed. */
+        fs_lock_take(&v->identity_lock);
+        slot_fault_locked(v,description_index(v,d),d->refs,"release");
+        fs_lock_drop(&v->identity_lock);
+        if (d->refs==1) description_retire(v,d,0); else if (d->refs) d->refs--;
+        return -FS_EBADF;
+    }
     if (d->refs==1) {
+        if(d->network) {
+            struct vfs_network_file *f=d->network;
+            int e=VFS_PROVIDER_IO(v,np_close(v->network,f->id,f->token));
+            fs_contig_free(f,sizeof(*f)); description_retire(v,d,d->node); return e;
+        }
+        if(d->owner_type==VFS_OWNER_DOS && d->node && !d->node->ro)
+            vfs_startup_finish_locked(v,d,d->node->volume,&d->node->entry);
         if (d->stream.cache) {
             /* Retain the closing slots/volume guard through retirement, but
              * never hold namespace across an issued speculative command.
@@ -1002,22 +1874,25 @@ static int release_description(struct vfs *v,struct vfs_description *d) {
             /* This phase only retires the description's speculative reads.
              * Its live slot and io_file pin the file; no FAT workspace or
              * metadata guard is needed during the wait/cache scan. */
-            struct vfs_hold_info saved;
-            if (announce) window_pause(v,drive,&saved);
+            struct vfs_hold_info saved; struct vfs_lifetime pin;
+            if (announce) window_pause(v,drive,&saved,&pin);
             cache_stream_close(&d->stream);
-            if (announce) window_resume(v,drive,&saved,VFS_WINDOW_NONE);
+            if (announce) window_resume(v,drive,&saved,VFS_WINDOW_NONE,&pin);
             vfs_io_end_locked(v,io);
             if (announce) v->io_file[drive]=previous;
         }
         for (unsigned i=0;i<VFS_RANGE_LOCKS;i++) if (v->range_locks[i].description==d)
             memset(&v->range_locks[i],0,sizeof(v->range_locks[i]));
         /* Retain the slots until final-close callbacks finish their I/O. */
+        struct vfs_node *last=0;
         if (d->node->refs==1) {
             if (px_legacy_closed) e=px_legacy_closed(v,d->node);
+            if (d->node->volume && d->node->generation==v->generation[d->node->drive])
+                d->node->volume->capacity_reserved-=d->node->journal_reserved;
             vfs_identity_put(v,d->node->identity);
-            memset(d->node,0,sizeof(*d->node));
+            last=d->node;
         } else d->node->refs--;
-        memset(d,0,sizeof(*d));
+        description_retire(v,d,last);
     } else d->refs--;
     return e;
 }
@@ -1049,12 +1924,26 @@ void vfs_table_destroy(struct vfs_table *t) {
     t->vfs=0; t->subject=0; vfs_unlock(v);
     if (subject && security_subject_put) security_subject_put(subject);
 }
+/* fx-layout R3-2: the table's normalized path is the LOGICAL one; on a
+ * layout-1 system volume the longest view replaces its prefix by the physical
+ * directory. noinline: the copy stays out of the callers' frames. */
+static __attribute__((noinline)) int layout_view(struct vfs_table *t,unsigned drive,char out[FS_PATH_BYTES]) {
+    const struct nl_namespace *views=native_layout_views && native_layout_map ? native_layout_views(t->vfs,drive) : 0;
+    if (!views) return 0;
+    char physical[FS_PATH_BYTES];
+    int e=native_layout_map(views,t->subject,out,physical,sizeof(physical));
+    if (e<=0) return e; /* FS_ codes are the errno values */
+    unsigned count=2; const char *check=physical;
+    while (*check) { uint16_t c; if (path_decode(&check,&c)) return -FS_EINVAL; if (++count>FS_PATH_CHARS) return -FS_ENAMETOOLONG; }
+    memcpy(out,physical,strlen(physical)+1); return 0;
+}
 static int normalize(struct vfs_table *t, const char *s, unsigned *drive, char out[FS_PATH_BYTES]) {
     if (!s || !*s) return -FS_EINVAL;
     unsigned d=t->vfs->default_drive;
     if (s[1]==':') { d=(unsigned)(path_upper((uint8_t)s[0])-'A'); if (d>=26) return -FS_EINVAL; }
     int e=path_normalize(s,d,t->cwd[d],drive,out); if (e) return e;
-    if (t->vfs->volumes[*drive]) return 0;
+    if ((e=layout_view(t,*drive,out))) return e;
+    if (t->vfs->volumes[*drive]) return t->vfs->volumes[*drive]->layout_recovery ? -FS_EUCLEAN : 0;
     /* fx-emptydrive: an empty CD-ROM or floppy drive is "not ready". */
     return !t->vfs->ro_volumes[*drive] && vfs_drive_slot(t->vfs,*drive) ? -FS_ENXIO : -FS_ENOENT;
 }
@@ -1203,11 +2092,13 @@ static void writer_unlock(struct vfs *v,uint32_t taken) {
  * FIFO volume admission. A drive attached meanwhile restarts the pair. */
 static int path_lock_writer(struct vfs_table *t,const char *a,const char *b,const char *c,uint32_t *turn) {
     *turn=0;
+    if(vfs_update_blocked())return -FS_EBUSY;
     for (;;) {
         uint32_t want=vfs_path_mask(t,a) | (b ? vfs_path_mask(t,b) : 0) | (c ? vfs_path_mask(t,c) : 0), taken;
         int e=turn_acquire(t->vfs,want,t->request,&taken); if (e) return e;
         e=path_lock(t,a,b,c);
         if (e) { turn_release(t->vfs,taken); return e; }
+        if(vfs_update_blocked()) { writer_unlock(t->vfs,taken); return -FS_EBUSY; }
         if (!(turn_drives(t->vfs,t->vfs->active)&~taken)) { *turn=taken; return 0; }
         writer_unlock(t->vfs,taken);
     }
@@ -1248,9 +2139,15 @@ static void guard_gate(struct transaction_guard *g,bool on) {
     if (on && g->read_only) return;
     if (g->gate==on) return;
     g->gate=on;
+    uintptr_t self=fs_task_token();
     for (unsigned d=0;d<26;d++) if (g->mask&(1u<<d)) {
-        if (on && !g->v->publish_waiting[d]++) g->v->gate_ticket[d]=g->v->next[d];
-        if (!on) g->v->publish_waiting[d]--;
+        if (on && !g->v->publish_waiting[d]++) { g->v->gate_ticket[d]=g->v->next[d]; g->v->gate_token[d]=self; }
+        if (!on) {
+            g->v->publish_waiting[d]--;
+            /* fx-safefirst: operations held back by this gate stop lending. */
+            if (g->v->gate_token[d]==self) g->v->gate_token[d]=0;
+            fs_depend_release(&g->v->gate_token[d]);
+        }
     }
     if (!on) fs_event_wake(&g->v->volume_changed);
 }
@@ -1264,7 +2161,7 @@ static void express_reserve_locked(struct vfs *v,uint32_t mask) {
     v->reserved|=mask;
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) {
         v->hold_token[d]=fs_task_token();
-        v->holds[d]=owner; v->holds[d].started=fs_now_ms();
+        v->holds[d]=owner; v->holds[d].started=fs_now_ms(); hold_clock_start(&v->holds[d]);
     }
     volume_mutexes(v,v->active,false); v->active|=mask;
     volume_mutexes(v,v->active,true);
@@ -1334,7 +2231,13 @@ static __attribute__((noinline)) int wait_unturned(struct vfs *v,unsigned drive,
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
     vfs_unlock(v); vfs_lock(v,0);
     int e=0;
-    while (!e && busy(arg)) e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+    while (!e && busy(arg)) {
+        /* fx-safefirst: the node is busy with in-flight I/O; lend to a reader. */
+        uintptr_t reader=drive<26 ? reader_holder(v,drive,0) : 0;
+        fs_depend(reader,reader ? &v->readers[drive] : 0,FS_DEPEND_DRIVE);
+        e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+    }
+    fs_depend(0,0,0);
     vfs_turn_resume_locked(v,drive,depth);
     vfs_unlock(v); vfs_lock(v,active);
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
@@ -1353,10 +2256,31 @@ static void transaction_guard_retire(void *arg) {
     vfs_tag_locked(g->v,g->op); vfs_site_locked(g->v,g->site);
     g->retired=true;
 }
+/* fx-safefirst: what keeps a refused step out (guard_busy, same order):
+ * a reservation or metadata holder, the ticket served before its gate,
+ * else an in-flight open-file reader. The step lends that task its
+ * priority while it sleeps (f1-98); before this it named nobody, so a
+ * starved low-priority reader held every C: publication indefinitely. */
+static void guard_depend(struct transaction_guard *g) {
+    struct vfs *v=g->v; uintptr_t needed=0; const void *object=0;
+    for (unsigned d=0;d<26 && !needed;d++) if (g->mask&(1u<<d)) {
+        bool queued=v->publish_waiting[d] ? (int32_t)(v->gate_ticket[d]-v->serving[d])>0 : v->next[d]!=v->serving[d];
+        if (((v->reserved|v->mutating)&(1u<<d)) || (!g->read_only && queued)) {
+            needed=drive_holder(v,d); object=&v->hold_token[d];
+        }
+        if (!needed && !g->read_only && v->readers[d]) { needed=reader_holder(v,d,0); object=&v->readers[d]; }
+    }
+    fs_depend(needed,object,FS_DEPEND_DRIVE);
+}
 static int transaction_guard_wait(void *arg) {
     struct transaction_guard *g=arg; struct vfs *v=g->v;
     vfs_lock(v,0);
-    int e=guard_busy(g) ? fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME) : 0;
+    int e=0;
+    if (guard_busy(g)) {
+        guard_depend(g);
+        e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+        fs_depend(0,0,0);
+    }
     vfs_unlock(v); return e;
 }
 int vfs_file_wait_locked(struct vfs *v,const bool *busy) {
@@ -1365,7 +2289,14 @@ int vfs_file_wait_locked(struct vfs *v,const bool *busy) {
     int e=0;
     while (*busy && !e) {
         vfs_unlock(v); vfs_lock(v,0);
-        while (*busy && !e) e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+        while (*busy && !e) {
+            /* fx-safefirst: lend to the in-flight read of that description. */
+            uintptr_t reader=0; const void *object=0;
+            for (unsigned d=0;d<26 && !reader;d++) { reader=reader_holder(v,d,busy); object=&v->readers[d]; }
+            fs_depend(reader,reader ? object : 0,FS_DEPEND_DRIVE);
+            e=fs_event_wait_request(&v->volume_changed,&v->lock,VFS_WAIT_VOLUME);
+        }
+        fs_depend(0,0,0);
         vfs_unlock(v); vfs_lock(v,mask);
     }
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
@@ -1388,7 +2319,7 @@ int vfs_file_wait_locked(struct vfs *v,const bool *busy) {
 static __attribute__((noinline)) int warm_sector(struct vfs *v,struct fat_volume *vol,unsigned drive,uint64_t sector) {
     uint32_t active=v->active; unsigned default_drive=v->default_drive;
     struct vfs_hold_info owner=holder_snapshot(&v->namespace_owner);
-    v->transaction_users[drive]++; /* no detach while the read runs */
+    struct vfs_lifetime pin; lifetime_begin(v,drive,&pin); /* no detach while the read runs */
     vfs_unlock(v);
     /* f1-93: the whole read-ahead run of the sector (FAT copy, cluster or
      * root directory), so one warm serves the rest of the walk.
@@ -1402,7 +2333,7 @@ static __attribute__((noinline)) int warm_sector(struct vfs *v,struct fat_volume
      * open-file readers, f1-93). */
     vfs_lock(v,0); vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
     vfs_reserve_locked(v,active);
-    v->transaction_users[drive]--; fs_event_wake(&v->volume_changed);
+    lifetime_end(v,&pin); fs_event_wake(&v->volume_changed);
     v->default_drive=default_drive; vfs_tag_locked(v,owner.op); vfs_site_locked(v,owner.site);
     if (!e && (!(v->active&(1u<<drive)) || v->volumes[drive]!=vol)) e=-FS_EIO;
     return e;
@@ -1411,11 +2342,30 @@ static bool transaction_read_only(enum fat_transaction_op op) {
     return op==FAT_TX_LOOKUP || op==FAT_TX_NEXT || op==FAT_TX_COMMIT;
 }
 static int transaction_once(struct vfs *,struct fat_volume *,struct fat_transaction_args,unsigned);
+/* A deferred header has done no directory IO. A cold foreground lookup may
+ * finish discovery under the same exclusive turn as the background worker;
+ * it never reads an ordinary entry while the journal's presence is unknown. */
+__attribute__((noinline)) static int layout_ready(struct vfs *v,struct fat_volume *vol,unsigned drive) {
+    if (vol->layout_recovery) return -FS_EUCLEAN;
+    if (!vol->layout_probe_pending) return 0;
+    if (!(v->active&vfs_drive_mask(drive))) return -FS_EIO;
+    uint32_t taken=0;int e=vfs_turn_take_locked(v,vfs_drive_mask(drive),&taken);
+    if (!e) e=VFS_IO(v,fat_layout_probe(vol));
+    vfs_turn_drop_locked(v,taken);return e;
+}
+/* fx-instacc round 5 (D2): restart pins (proc/posixpath.c). A REMOVE,
+ * RENAME or RENAME_REPLACE of a pinned namespace slot is EBUSY for every
+ * caller but the REGISTRY service; the slots of every allowed one are
+ * recorded as touched since boot. Storage-only harnesses link no pins. */
+extern int vfs_pin_fence(struct fat_volume *, const struct fat_transaction_args *) __attribute__((weak));
 /* noinline: callers such as vfs_log_rotate keep the i686 4 KiB frame. */
 __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct fat_volume *vol, struct fat_transaction_args a) {
+    if(vfs_update_blocked() && (a.op==FAT_TX_CREATE || a.op==FAT_TX_REMOVE || a.op==FAT_TX_RENAME || a.op==FAT_TX_RENAME_REPLACE))return -FS_EBUSY;
+    if(vfs_pin_fence){int fenced=vfs_pin_fence(vol,&a);if(fenced)return fenced;}
     unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; break; }
     if (drive==26 || !(v->active&(1u<<drive))) return -FS_EIO;
+    int layout=layout_ready(v,vol,drive);if (layout) return layout;
     if (a.guarded && !vol->dev->logical && (a.op==FAT_TX_LOOKUP || a.op==FAT_TX_NEXT)) {
         /* Reader restart fallback (f1-89 Amendment 1 item 5): the short
          * guard excludes every publication step, and the lookup reads only
@@ -1447,7 +2397,10 @@ __attribute__((noinline)) int vfs_fat_transaction_locked(struct vfs *v, struct f
      * stales another transaction, so the storage writer takes no turn.
      * f1-93: a logical mutation takes the turn like a physical one (its
      * device windows give the volume guard up). */
-    if (transaction_read_only(a.op) || (a.op==FAT_TX_LOG_WRITE && !vol->dev->logical)) return transaction_once(v,vol,a,drive);
+    /* A logical commit also repairs an interrupted mirror intent. It must
+     * hold the writer turn, just like the supervisor's volume flush. */
+    if ((transaction_read_only(a.op) && !(vol->dev->logical && a.op==FAT_TX_COMMIT)) ||
+        (a.op==FAT_TX_LOG_WRITE && !vol->dev->logical)) return transaction_once(v,vol,a,drive);
     /* A mutation outside a writer-admitted operation (node-based callers
      * such as final close of an unlinked file or a native write) takes the
      * turn here. Its entry is the live node entry, copied by the
@@ -1472,7 +2425,7 @@ static __attribute__((noinline)) int logical_once(struct vfs *v,struct fat_volum
         a.op==FAT_TX_LOOKUP || a.op==FAT_TX_NEXT ? VFS_WINDOW_VALIDATE : VFS_WINDOW_NONE;
     switch (a.op) {
     case FAT_TX_LOOKUP: return VFS_IO_MODE(v,m,fat_lookup(vol,a.directory,a.name,a.entry));
-    case FAT_TX_CREATE: return VFS_IO_MODE(v,m,fat_create(vol,a.directory,a.name,a.attr,a.entry));
+    case FAT_TX_CREATE: return VFS_IO_MODE(v,m,fat_create_hint(vol,a.directory,a.name,a.attr,a.alias_hint,a.entry));
     case FAT_TX_WRITE: return VFS_IO_MODE(v,m,fat_write_cursor(vol,a.entry,a.cursor,a.position,a.data,a.size,a.done));
     case FAT_TX_LOG_WRITE: return VFS_IO_MODE(v,m,fat_write_reserved_cursor(vol,a.entry,a.cursor,a.capacity,a.position,a.data,a.size,a.done));
     case FAT_TX_COMMIT: return VFS_IO_MODE(v,m,fat_commit(vol));
@@ -1481,7 +2434,7 @@ static __attribute__((noinline)) int logical_once(struct vfs *v,struct fat_volum
     case FAT_TX_PUBLISH: return VFS_IO_MODE(v,m,fat_publish_reserved(vol,a.entry,a.flag));
     case FAT_TX_EXTEND: return VFS_IO_MODE(v,m,fat_extend(vol,a.entry,a.capacity));
     case FAT_TX_RENAME_REPLACE: return VFS_IO_MODE(v,m,fat_rename_replace(vol,a.entry,a.replacement,a.directory,a.name,a.flag));
-    case FAT_TX_TRUNCATE: return VFS_IO_MODE(v,m,fat_truncate(vol,a.entry,a.position));
+    case FAT_TX_TRUNCATE: return VFS_IO_MODE(v,m,a.flag ? fat_recreate(vol,a.entry,a.attr) : fat_truncate(vol,a.entry,a.position));
     case FAT_TX_RESERVE: return VFS_IO_MODE(v,m,fat_reserve(vol,a.entry,a.capacity));
     case FAT_TX_NEXT: {
         uint32_t start=*a.directory_cursor;
@@ -1549,7 +2502,7 @@ retry:
             pinned[i]=true; v->descriptions[i].refs++; v->descriptions[i].io_active=true;
         }
     }
-    v->transaction_users[drive]++;
+    struct vfs_lifetime pin; lifetime_begin(v,drive,&pin);
     a.sequence=vol->mutation_sequence;
     vfs_unlock(v);
     const struct fat_transaction_guard callbacks={&g,transaction_guard_enter,transaction_guard_leave,transaction_guard_wait,
@@ -1560,7 +2513,7 @@ retry:
     guard_gate(&g,false);
     v->default_drive=g.default_drive;
     vfs_tag_locked(v,g.op); vfs_site_locked(v,g.site);
-    v->transaction_users[drive]--;
+    lifetime_end(v,&pin);
     if (replacement_id) { replacement_id->writer=false; vfs_identity_put(v,replacement_id); }
     if (identity) { identity->writer=false; vfs_identity_put(v,identity); }
     if (node) node->pins--;
@@ -1665,6 +2618,31 @@ uint64_t vfs_change_generation(struct vfs *v,struct fat_volume *vol,uint32_t par
     uint64_t g=change_generation(v,vol,parent,index);
     fs_lock_drop(&v->identity_lock); return g;
 }
+/* fx-dllcache2: a directory's change generation, from the same f3-51c
+ * records: the largest change sequence of any location in it (a create
+ * records its new slot, a write/truncate/unlink its slot, a rename both
+ * slots) or the floor. It never decreases (an evicted record raises the
+ * floor to at least its sequence; volume expiry and raw changes raise the
+ * floor) and grows with every change in the directory, so equal values
+ * mean no entry was created, renamed in or out, removed or written there.
+ * The FAT32 root is spelled 0 or its cluster; both are the same directory. */
+static bool same_directory(const struct fat_volume *vol, uint32_t a, uint32_t b) {
+    uint32_t r=vol->type==32 ? vol->root : 0;
+    return (a==r ? 0 : a)==(b==r ? 0 : b);
+}
+uint64_t vfs_directory_generation(struct vfs *v, struct fat_volume *vol, uint32_t directory) {
+    fs_lock_take(&v->identity_lock);
+    uint64_t mount=identity_generation(v,vol), g=v->change_floor;
+    for (unsigned i=0;i<VFS_CHANGES;i++) {
+        const struct vfs_change *c=&v->changes[i];
+        if (c->sequence>g && c->volume==vol && c->mount==mount && same_directory(vol,c->parent,directory)) g=c->sequence;
+    }
+    for (unsigned i=0;i<VFS_VERSION_PINS;i++) {
+        const struct vfs_version_watch *w=&v->version_watches[i];
+        if (w->refs && w->sequence>g && w->volume==vol && w->mount==mount && same_directory(vol,w->parent,directory)) g=w->sequence;
+    }
+    fs_lock_drop(&v->identity_lock); return g;
+}
 static uint32_t root(struct fat_volume *v) { return v->type==32 ? v->root : 0; }
 /* f1-89: lookups run unguarded and report EAGAIN when any publication
  * overlapped them. Every earlier component may then be stale (a directory
@@ -1675,9 +2653,10 @@ static uint32_t root(struct fat_volume *v) { return v->type==32 ? v->root : 0; }
 /* Guarded attempts restart after warming one missing sector each; a path
  * reaches only a few dozen sectors, so this bound is never the limit. */
 #define RESOLVE_GUARDED 64u
-static int resolve_once(struct vfs_table *t, const char *path, struct resolved *r, bool guarded) {
+static int resolve_uncached(struct vfs_table *t, const char *path, struct resolved *r, bool guarded) {
     char full[FS_PATH_BYTES]; int e=normalize(t,path,&r->drive,full); if (e) return e;
     struct fat_volume *v=t->vfs->volumes[r->drive]; r->parent=root(v); const char *s=full+1;
+    e=layout_ready(t->vfs,v,r->drive);if (e) return e;
     r->dep_parent=0; r->dep_index=UINT32_MAX;
     if (!*s) { r->name[0]=0; return 0; }
     while (*s) {
@@ -1690,12 +2669,84 @@ static int resolve_once(struct vfs_table *t, const char *path, struct resolved *
     }
     return -FS_EINVAL;
 }
+static int resolve_once(struct vfs_table *t, const char *path, struct resolved *r, bool guarded)
+{
+    char full[FS_PATH_BYTES]; unsigned drive;
+    int e=normalize(t,path,&drive,full); if (e) return e;
+    struct vfs_lookup_cache *c=lookup_cache(t->vfs);
+    if (c) {
+        struct vfs_cached_path **link=&c->paths;
+        while (*link) {
+            struct vfs_cached_path *p=*link;
+            if (p->resolved.drive==drive && cached_volume(t->vfs,drive,p->volume,p->sequence,p->generation,p->media,p->epoch) && path_equal(p->path,full)) {
+                *r=p->resolved; *link=p->next; p->next=c->paths; c->paths=p;
+                t->vfs->path_cache_hits++; return 0;
+            }
+            link=&p->next;
+        }
+    }
+    /* resolve may yield; never retain a cache-row pointer across this call. */
+    struct fat_volume *volume=t->vfs->volumes[drive];
+    uint64_t sequence=volume->mutation_sequence, epoch=t->vfs->lookup_epoch;
+    uint32_t generation=t->vfs->generation[drive], media=volume->dev->media_generation;
+    e=resolve_uncached(t,path,r,guarded); if (e || !c) return e;
+    if (!cached_volume(t->vfs,drive,volume,sequence,generation,media,epoch)) return -FS_EAGAIN;
+    static const unsigned limits[]={32,16,64};
+    struct vfs_cached_path *p=0;
+    if (c->paths_used<limits[lookup_role()]) {
+        p=fs_alloc(sizeof(*p)); if (p) c->paths_used++;
+    } else {
+        struct vfs_cached_path **last=&c->paths;
+        while (*last && (*last)->next) last=&(*last)->next;
+        p=*last; if (p) *last=0;
+    }
+    if (p) {
+        p->volume=volume; p->sequence=sequence; p->epoch=epoch;
+        p->generation=generation; p->media=media;
+        memcpy(p->path,full,strlen(full)+1); p->resolved=*r; p->next=c->paths; c->paths=p;
+    }
+    return 0;
+}
 static int lookup_once(struct vfs_table *t, const char *path, struct resolved *r, struct fat_entry *ent, bool guarded) {
     int e=resolve_once(t,path,r,guarded); if (e) return e;
     struct fat_volume *v=t->vfs->volumes[r->drive];
     if (!r->name[0]) { memset(ent,0,sizeof(*ent)); ent->first=root(v); ent->attr=FAT_ATTR_DIR; ent->index=UINT32_MAX; ent->name[0]='/'; return 0; }
-    return vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=FAT_TX_LOOKUP,.directory=r->parent,.name=r->name,.entry=ent,.guarded=guarded,
+    struct vfs_lookup_cache *c=lookup_cache(t->vfs);
+    if (c) {
+        struct vfs_cached_name **link=&c->names;
+        while (*link) {
+            struct vfs_cached_name *p=*link;
+            if (p->parent==r->parent && cached_volume(t->vfs,r->drive,p->volume,p->sequence,p->generation,p->media,p->epoch) && path_equal(p->name,r->name)) {
+                *ent=p->entry; *link=p->next; p->next=c->names; c->names=p;
+                t->vfs->name_cache_hits++; return 0;
+            }
+            link=&p->next;
+        }
+    }
+    uint64_t sequence=v->mutation_sequence, epoch=t->vfs->lookup_epoch;
+    uint32_t generation=t->vfs->generation[r->drive], media=v->dev->media_generation;
+    e=vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=FAT_TX_LOOKUP,.directory=r->parent,.name=r->name,.entry=ent,.guarded=guarded,
         .depend=true,.depend_parent=r->dep_parent,.depend_index=r->dep_index});
+    if (e || !c) return e;
+    if (!cached_volume(t->vfs,r->drive,v,sequence,generation,media,epoch)) return -FS_EAGAIN;
+    static const unsigned limits[]={677,337,2729};
+    size_t name_bytes=strlen(r->name)+1;
+    char *query=fs_alloc(name_bytes);if (!query) return 0;
+    memcpy(query,r->name,name_bytes);
+    struct vfs_cached_name *p=0;
+    if (c->names_used<limits[lookup_role()]) { p=fs_alloc(sizeof(*p)); if (p) c->names_used++; }
+    else {
+        struct vfs_cached_name **last=&c->names;
+        while (*last && (*last)->next) last=&(*last)->next;
+        p=*last; if (p) { *last=0;fs_free(p->name); }
+    }
+    if (p) {
+        p->name=query;
+        p->volume=v; p->sequence=sequence; p->epoch=epoch; p->generation=generation;
+        p->media=media; p->parent=r->parent;
+        p->entry=*ent; p->next=c->names; c->names=p;
+    } else fs_free(query);
+    return 0;
 }
 static void resolve_restart(struct vfs *v,unsigned attempt) {
     v->lookup_restarts++; if (attempt>=RESOLVE_UNGUARDED) v->lookup_guarded++;
@@ -1722,13 +2773,58 @@ static struct vfs_node *node_find(struct vfs *v, struct fat_volume *vol, const s
 }
 static int table_range_check(struct vfs_table *,struct vfs_node *,struct vfs_description *,uint64_t,uint64_t,bool);
 static int handle_free(struct vfs_table *t) { for (unsigned i=0;i<VFS_HANDLES;i++) if (!t->handles[i]) return (int)i; return -FS_EMFILE; }
-int vfs_open_claim(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status) {
+static uintptr_t update_owner;
+int vfs_update_begin(void)
+{
+    uintptr_t empty=0;
+    return __atomic_compare_exchange_n(&update_owner,&empty,fs_task_token(),false,__ATOMIC_ACQ_REL,__ATOMIC_ACQUIRE) ? 0 : -FS_EBUSY;
+}
+void vfs_update_end(void)
+{
+    uintptr_t owner=fs_task_token();
+    (void)__atomic_compare_exchange_n(&update_owner,&owner,0,false,__ATOMIC_RELEASE,__ATOMIC_RELAXED);
+}
+int vfs_update_barrier(struct vfs_table *t,unsigned drive)
+{
+    /* Drain a namespace writer that entered before the fence. New namespace
+     * publications recheck the fence after waits; no lock spans the apply. */
+    vfs_lock(t->vfs,0);uint32_t turn=0;
+    int e=vfs_turn_take_locked(t->vfs,vfs_drive_mask(drive),&turn);
+    vfs_turn_drop_locked(t->vfs,turn);vfs_unlock(t->vfs);return e;
+}
+bool vfs_update_blocked(void)
+{
+    uintptr_t owner=__atomic_load_n(&update_owner,__ATOMIC_ACQUIRE);
+    return owner && owner!=fs_task_token();
+}
+int vfs_update_in_use(struct vfs_table *t,const char *path,char name[32])
+{
+    int e=path_lock(t,path,0,0); if(e) return e;
+    struct resolved r; struct fat_entry ent;
+    e=lookup(t,path,&r,&ent); name[0]=0;
+    if(!e) {
+        struct fat_volume *vol=t->vfs->volumes[r.drive];
+        bool busy=node_find(t->vfs,vol,&ent)!=0;
+        if(px_legacy_busy && px_legacy_busy(t->vfs,vol,&ent)) busy=true;
+        if(px_legacy_image && px_legacy_image(t->vfs,vol,&ent)) busy=true; /* fx-hlacc3 */
+        if(busy) {
+            if(px_update_holder) px_update_holder(t->vfs,vol,&ent,name);
+            if(!name[0]) __builtin_memcpy(name,"System service or DOS program",30);
+            e=-FS_EBUSY;
+        }
+    }
+    vfs_unlock(t->vfs);
+    return e==-FS_ENOENT ? 0 : e;
+}
+static int open_claim(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share deny, uint8_t attr, unsigned mode, unsigned *status, bool lfn, unsigned hint, bool access_date) {
+    if (vfs_update_blocked()) return -FS_EBUSY;
     if (!(flags&3) || flags&~63u || deny>VFS_DENY_ALL || (flags&VFS_TRUNCATE && !(flags&VFS_WRITE)) || (flags&VFS_EXCLUSIVE && !(flags&VFS_CREATE))) return -FS_EINVAL;
     if (mode>4 && mode!=255) return -FS_EINVAL;
+    int handled=0,net=vn_open(t,path,flags,(unsigned)deny,mode,status,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
-    if (ro) return ro_open(t,path,flags,(unsigned)deny,mode,status);
+    if (ro) return ro_open(t,path,flags,(unsigned)deny,mode,status,attr);
     struct vfs *v=t->vfs; uint32_t turn=0;
-    int admission=flags&(VFS_CREATE|VFS_TRUNCATE) ? path_lock_writer(t,path,0,0,&turn) : path_lock_op(t,path,0,0,"open");
+    int admission=(flags&(VFS_CREATE|VFS_TRUNCATE)) || access_date ? path_lock_writer(t,path,0,0,&turn) : path_lock_op(t,path,0,0,"open");
     if (admission) return admission; vfs_tag_locked(t->vfs,flags&VFS_TRUNCATE ? "truncate" : flags&VFS_CREATE ? "create" : "open");
     struct resolved r; struct fat_entry ent; int e; bool create;
     /* sec-k03: the subject's resolver authorizes the object (READ, WRITE for
@@ -1751,6 +2847,7 @@ int vfs_open_claim(struct vfs_table *t, const char *path, unsigned flags, enum v
         if (e!=-FS_EAGAIN || !t->subject) break;
         if (attempt+1==TABLE_ATTEMPTS) { e=-FS_EBUSY; break; }
     }
+    if (!e && vfs_update_blocked()) e=-FS_EBUSY;
     if (e) goto out;
     if (flags&VFS_FAIL_EXISTING) { e=-FS_EEXIST; goto out; }
     if (!create && (flags&(VFS_CREATE|VFS_EXCLUSIVE))==(VFS_CREATE|VFS_EXCLUSIVE)) { e=-FS_EEXIST; goto out; }
@@ -1783,29 +2880,62 @@ int vfs_open_claim(struct vfs_table *t, const char *path, unsigned flags, enum v
         node->entry.parent=node->entry.index=UINT32_MAX;
     }
     if (create && (attr&FAT_ATTR_DIR)) { e=-FS_EISDIR; goto out; }
-    node->refs++; d->refs=1; d->node=node; t->handles[h]=d;
+    /* fx-q3stab: the open owns the description's one reference until it has
+     * completed; the handle is published only then. Before, the handle went
+     * into the table here, across the create/truncate transactions that drop
+     * namespace, and the undo below cleared the slot outright whatever other
+     * reference existed (a teardown's close, another task's transaction pin):
+     * that holder's later release took refs from 0 to UINT_MAX with node NULL,
+     * the state of the slot the storage writer's identity_change dereferenced
+     * on trial d44cde08. */
+    node->refs++;
+    if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; }
     d->access=flags&3; d->deny=(unsigned)deny; d->dos_mode=mode; d->owner=t->owner; d->owner_type=t->owner_type;
     d->granted=grant.granted; /* sec-k03 */
-    if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; }
+    description_publish(v,d,node);
     if (create) {
-        if ((e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent,.name=r.name,.attr=attr,.entry=&node->entry}))) goto undo;
+        if ((e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent,.name=r.name,.attr=attr,.alias_hint=(uint16_t)hint,.entry=&node->entry}))) goto undo;
         ent=node->entry;
     }
     if (node->refs==1) { node->volume=vol; node->drive=r.drive; node->generation=v->generation[r.drive]; node->entry=ent; node->log_capacity=0; }
     if (!node->identity && (e=vfs_identity_get(v,vol,&node->entry,&node->identity))) goto undo;
-    if (flags&VFS_TRUNCATE) {
+    if (!create && (flags&VFS_TRUNCATE)) {
         struct fat_entry before=node->entry;
         e=table_range_check(t,node,d,0,before.size,true); if (e) goto undo;
-        e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&node->entry});
+        e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&node->entry,.flag=lfn,.attr=attr});
         if (px_legacy_changed) px_legacy_changed(v,vol,&before,&node->entry,false);
         if (e) goto undo;
     }
-    d->node=node; d->position=0; d->cursor=(struct fat_cursor){0}; d->access=flags&3; d->deny=(unsigned)deny; t->handles[h]=d; d->dos_mode=mode; d->owner=t->owner; d->owner_type=t->owner_type;
-    d->granted=grant.granted;
+    if (access_date && !vol->readonly) {
+        struct fat_times times=node->entry.times; uint16_t date,time; uint8_t tenths;
+        fs_timestamp(&date,&time,&tenths);
+        if (date!=times.access_date) {
+            times.access_date=date;
+            e=vfs_fat_transaction_locked(v,vol,(struct fat_transaction_args){.op=FAT_TX_SET_METADATA,
+                .entry=&node->entry,.attr=node->entry.attr,.times=&times});
+            if (e) goto undo;
+        }
+    }
+    d->position=0; d->cursor=(struct fat_cursor){0};
+    /* The table is one operation at a time; still, publish into the lowest
+     * free handle now and never over one that appeared meanwhile. */
+    if (t->vfs!=v) { e=-FS_EBADF; goto undo; }
+    if (t->handles[h] && (h=handle_free(t))<0) { e=h; goto undo; }
+    t->handles[h]=d;
     if (status) *status=create ? 2 : flags&VFS_TRUNCATE ? 3 : 1; e=h;
     goto out;
-undo: t->handles[h]=0; if (!--node->refs) { vfs_identity_put(v,node->identity); memset(node,0,sizeof(*node)); } memset(d,0,sizeof(*d));
+    /* A failed open drops only its own reference, as a close would: a pin
+     * still held by another transaction finishes the release itself. */
+undo: (void)release_description(v,d);
 out: writer_unlock(v,turn); return e;
+}
+int vfs_open_claim(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,
+                   uint8_t attr,unsigned mode,unsigned *status) {
+    return open_claim(t,path,flags,deny,attr,mode,status,false,0,false);
+}
+int vfs_open_lfn_claim(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,
+                       uint8_t attr,unsigned mode,unsigned *status,unsigned hint,bool access_date) {
+    return open_claim(t,path,flags,deny,attr|FAT_ATTR_ARCHIVE,mode,status,true,hint,access_date);
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr) {
     if (flags&VFS_FAIL_EXISTING) return -FS_EINVAL;
@@ -1848,9 +2978,26 @@ static void file_wait_complete(struct vfs *v,uint32_t mask,const struct vfs_requ
         error==-VFS_ETIMEOUT ? "volume:timeout" : error ? "volume:cancelled" : "volume",&task,&e->owner);
     e->valid=false;
 }
+/* fx-safefirst: a file-level wait (open-file read admission, a busy shared
+ * description, seek) lends its priority to what reader_admitted and the
+ * busy description wait for: the in-flight read of that description, a
+ * reservation or metadata holder, the ticket being served, else the step
+ * whose publication gate closed admission. */
+static void file_wait_depend(struct vfs *v,uint32_t mask,const bool *busy) {
+    uintptr_t needed=0; const void *object=0;
+    for (unsigned d=0;d<26 && !needed;d++) if (mask&(1u<<d)) {
+        if (busy && *busy) { needed=reader_holder(v,d,busy); object=&v->readers[d]; }
+        if (!needed && (((v->reserved|v->mutating)&(1u<<d)) || v->next[d]!=v->serving[d])) {
+            needed=drive_holder(v,d); object=&v->hold_token[d];
+        }
+        if (!needed && v->publish_waiting[d]) { needed=gate_holder(v,d); object=&v->gate_token[d]; }
+    }
+    fs_depend(needed,object,FS_DEPEND_DRIVE);
+}
 static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request *request,
-                            uint32_t start,uint64_t begin,struct file_wait_evidence *evidence) {
+                            uint32_t start,uint64_t begin,struct file_wait_evidence *evidence,const bool *busy) {
     if (!request) request=fs_request_current();
+    file_wait_depend(v,mask,busy);
     char holder=first_drive((v->reserved|v->mutating)&mask);
     struct vfs_hold_info owner=holder>='A' && holder<='Z' ? v->holds[holder-'A'] : (struct vfs_hold_info){0};
     struct fs_task_identity task=fs_request_identity(request);
@@ -1859,6 +3006,7 @@ static int file_wait_locked(struct vfs *v,uint32_t mask,const struct vfs_request
     struct vfs_pending_waits pending=waits_detach(v);
     if (!request) fs_event_wait(&v->volume_changed,&v->lock);
     else { fs_lock_drop(&v->lock); request->pause(request->arg); (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE); }
+    fs_depend(0,0,0);
     v->diagnostic_pending=pending;
     for (unsigned d=0;d<26;d++) if (mask&(1u<<d)) v->diagnostic_waiters[d]--;
     int error=vfs_request_check(request);
@@ -1876,7 +3024,7 @@ static int handle_lock_mode(struct vfs_table *t,int h,bool wait) {
         struct vfs_description *desc=h>=0 && h<(int)VFS_HANDLES ? t->handles[h] : 0;
         if (desc && (desc->io_active || desc->node->pins || (desc->node->identity && desc->node->identity->writer))) {
             if (!wait) { vfs_unlock(t->vfs); return -FS_EBUSY; }
-            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0);
+            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0,&desc->io_active);
             vfs_unlock(t->vfs); if (error) return error; continue;
         }
         uint32_t mask=handle_mask(t,h); error=reserve_file_request(t->vfs,mask,t->request,desc ? desc->node->identity : 0);
@@ -1963,15 +3111,19 @@ static bool reader_admitted(struct vfs *v,unsigned drive,struct vfs_file_identit
         *evidence=(struct file_wait_evidence){true,(char)('A'+drive),head->owner};
     return admitted;
 }
-static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,const bool *busy) {
+static void reader_begin(struct vfs *v,struct vfs_reader *reader,unsigned drive,const bool *busy,size_t n) {
     /* A wait may have let another task replace namespace_owner, and the
      * namespace retake does not republish it. Build the record from this
      * reader's own request only: no task, operation or site is inherited.
      * A reader without an explicit site stays fallback-attributed. */
     const struct vfs_request *r=fs_request_current();
-    *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,
-        .owner={.task=fs_request_identity(r),.started=fs_now_ms(),.attribution=VFS_ATTR_OPERATION}};
-    tag_copy(reader->owner.op,"read");
+    *reader=(struct vfs_reader){.next=v->reader_owners,.busy=busy,.drive=drive,.token=fs_task_token(),
+        .owner={.task=fs_request_identity(r),.started=fs_now_ms(),.attribution=VFS_ATTR_OPERATION,
+            .file_read=true,.read_bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n,
+            .cache_hits=r && r->read_evidence?r->read_evidence->hits:0,
+            .chain_steps=r && r->read_evidence?r->read_evidence->chain_steps:0,
+            .fat_reads=r && r->read_evidence?r->read_evidence->fat_reads:0}};
+    tag_copy(reader->owner.op,"read"); hold_clock_start(&reader->owner);
     tag_copy(reader->owner.site,r && r->site && *r->site ? r->site : "vfs");
     if (r && r->site && *r->site) reader->owner.attribution|=VFS_ATTR_SITE;
     v->reader_owners=reader;
@@ -1980,6 +3132,16 @@ static void reader_end(struct vfs *v,struct vfs_reader *reader) {
     struct vfs_reader **link=&v->reader_owners;
     while (*link!=reader) link=&(*link)->next;
     *link=reader->next;
+    fs_depend_release(&v->readers[reader->drive]); /* fx-safefirst: its waiters stop lending */
+    uint32_t ms=fs_now_ms()-reader->owner.started;
+    if(ms>=50){
+        v->read_report=reader->owner;v->read_report_ms=ms;v->read_report_drive=reader->drive;v->read_report_valid=true;
+        hold_clock_end(&v->read_report);
+        const struct vfs_request *r=fs_request_current();
+        v->read_report.cache_hits=r && r->read_evidence?r->read_evidence->hits-reader->owner.cache_hits:0;
+        v->read_report.chain_steps=r && r->read_evidence?r->read_evidence->chain_steps-reader->owner.chain_steps:0;
+        v->read_report.fat_reads=r && r->read_evidence?r->read_evidence->fat_reads-reader->owner.fat_reads:0;
+    }
 }
 static struct fat_volume read_view(const struct fat_volume *v) {
     return (struct fat_volume){.cache=v->cache,.dev=v->dev,.start=v->start,.sectors=v->sectors,
@@ -1988,9 +3150,32 @@ static struct fat_volume read_view(const struct fat_volume *v) {
         .root_entries=v->root_entries,.type=v->type,.spc=v->spc,.fats=v->fats,
         .media=v->media,.active_fat=v->active_fat,.mounted=true};
 }
+static uint64_t read_evidence_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
+static void read_evidence_pause(void *arg) {
+    (void)arg;
+#ifdef FS_HOST
+    struct timespec delay={0,1000000}; nanosleep(&delay,0);
+#else
+    task_sleep_ms(1);
+#endif
+}
 int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
-    const struct fat_entry *entry,struct fat_cursor *cursor,bool *busy,uint64_t *pos,const uint64_t *current,
+    const struct fat_entry *entry,struct fat_cursor *cursor,struct cache_stream *stream,bool *busy,uint64_t *pos,const uint64_t *current,
     bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
+    return vfs_read_identity_lent_locked(v,id,vol,entry,cursor,0,stream,busy,pos,current,positioned,validate,arg,buf,n,done);
+}
+int vfs_read_identity_lent_locked(struct vfs *v,struct vfs_file_identity *id,struct fat_volume *vol,
+    const struct fat_entry *entry,struct fat_cursor *cursor,struct fat_points *lent,struct cache_stream *stream,bool *busy,uint64_t *pos,
+    const uint64_t *current,bool positioned,int (*validate)(void *,uint64_t,size_t),void *arg,void *buf,size_t n,size_t *done) {
+    const struct vfs_request *original=fs_request_current();
+    /* fx-chaincache: chain steps of a local evidence propagate to the caller's
+     * at scope exit; fx-q3shortcut: a caller's own evidence is used directly. */
+    struct fs_read_evidence evidence_read __attribute__((cleanup(fs_read_evidence_finish)))={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
+    struct vfs_request request=original ? *original : (struct vfs_request){
+        .deadline=UINT64_MAX,.now=read_evidence_now,.pause=read_evidence_pause};
+    struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
+    if (!request.read_evidence) request.read_evidence=&evidence_read;
+    fs_request_enter(&scope,&request);
     uint32_t saved=v->active,mask=0; unsigned drive=26;
     for (unsigned d=0;d<26;d++) if (v->volumes[d]==vol) { drive=d; mask=1u<<d; break; }
     if (!mask || !vfs_identity_live(v,id)) return -FS_EIO;
@@ -2008,7 +3193,7 @@ int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct f
     }
     while (*busy || !reader_admitted(v,drive,id,&evidence)) {
         if (*busy) file_wait_owner(v,mask,busy,&evidence);
-        int e=file_wait_locked(v,mask,r,start,begin,&evidence);
+        int e=file_wait_locked(v,mask,r,start,begin,&evidence,busy);
         if (e) { if (saved) vfs_reserve_locked(v,saved); return e; }
     }
     file_wait_complete(v,mask,r,start,&evidence,0);
@@ -2016,12 +3201,14 @@ int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct f
         if (saved) vfs_reserve_locked(v,saved); return -FS_EIO;
     }
     struct fat_volume view=read_view(vol); struct fat_entry snapshot=*entry;
+    view.points=lent; /* fx-chainwalk round 2: only this private view */
     if (!positioned) *pos=*current; /* shared-description offset after admission */
     int permission=validate ? validate(arg,*pos,n) : 0;
     if (permission) { if (saved) vfs_reserve_locked(v,saved); return permission; }
-    struct vfs_reader reader; reader_begin(v,&reader,drive,busy);
+    struct vfs_reader reader; reader_begin(v,&reader,drive,busy,n);
     *busy=true; v->readers[drive]++; vfs_unlock(v);
-    int e=fat_read_cursor(&view,&snapshot,cursor,*pos,buf,n,done);
+    int e=stream ? fat_read_stream(&view,&snapshot,*pos,buf,n,done,stream,cursor) :
+        fat_read_cursor(&view,&snapshot,cursor,*pos,buf,n,done);
     vfs_lock(v,0); reader_end(v,&reader); *busy=false; v->readers[drive]--; fs_event_wake(&v->volume_changed);
     /* Do not erase corruption observed in the private reader workspace. */
     if (view.readonly_reason) {
@@ -2035,13 +3222,24 @@ int vfs_read_identity_locked(struct vfs *v,struct vfs_file_identity *id,struct f
     return e;
 }
 int vfs_handle_stat(struct vfs_table *t,int h,struct fat_entry *entry,uint64_t *position) {
+    int handled=0,net=vn_handle(t,h,4,entry,0,0,0,position,&handled); if(handled) return net;
     int e=handle_lock(t,h); if (e) return e; operation_tag(t->vfs,"stat");
     struct vfs_description *d=get(t,h);
     e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : 0;
-    if (!e) { if (entry) *entry=d->node->entry; if (position) *position=d->position; }
+    if (!e && d->node->ro) e=ro_handle(t->vfs,d->node);
+    if (!e) {
+        if (entry) {
+            *entry=d->node->entry;
+            /* Export the provider's stable ID only in the metadata snapshot.
+             * Live FAT identities and RO range-lock keys stay distinct. */
+            if (d->node->ro) entry->identity=d->node->ro_id;
+        }
+        if (position) *position=d->position;
+    }
     vfs_unlock(t->vfs); return e;
 }
 int vfs_handle_version(struct vfs_table *t,int h,struct vfs_file_version *out) {
+    int handled=0,net=vn_handle(t,h,4,0,0,0,0,0,&handled); if(handled) return net ? net : -FS_EOPNOTSUPP;
     if (!out) return -FS_EINVAL;
     int e=handle_lock(t,h); if (e) return e; operation_tag(t->vfs,"stat");
     struct vfs *v=t->vfs; struct vfs_description *d=get(t,h);
@@ -2059,6 +3257,27 @@ int vfs_handle_version(struct vfs_table *t,int h,struct vfs_file_version *out) {
         out->write_date=n->entry.times.write_date; out->write_time=n->entry.times.write_time;
     }
     vfs_unlock(v); return e;
+}
+/* f3-51c/fx-dllcache: one counter watch on a version's location (identity
+ * lock held). An existing watch is shared; its sequence is the location's
+ * change generation, so a caller compared it before taking the watch. */
+static int watch_locked(struct vfs *v,struct fat_volume *vol,uint64_t mount,const struct vfs_file_version *version,
+                        struct vfs_version_pin *pin) {
+    int e=0; struct vfs_version_watch *slot=0,*free=0;
+    for (unsigned i=0;i<VFS_VERSION_PINS;i++) {
+        struct vfs_version_watch *w=&v->version_watches[i];
+        if (!w->refs) free=w;
+        else if (w->volume==vol && w->mount==mount && w->parent==version->parent && w->index==version->index) slot=w;
+    }
+    if (!slot) {
+        slot=free;
+        if (!slot || v->next_version_watch==UINT64_MAX) e=-FS_ENOSPC;
+        else *slot=(struct vfs_version_watch){.volume=vol,.mount=mount,.parent=version->parent,.index=version->index,
+            .sequence=version->write_generation,.serial=++v->next_version_watch};
+    }
+    if (!e && slot->refs==UINT32_MAX) e=-FS_ENOSPC;
+    if (!e) { slot->refs++; *pin=(struct vfs_version_pin){v,slot->serial}; }
+    return e;
 }
 int vfs_version_pin(struct vfs_table *t,int h,const struct vfs_file_version *version,struct vfs_version_pin *pin) {
     if (!version || !pin) return -FS_EINVAL;
@@ -2079,20 +3298,7 @@ int vfs_version_pin(struct vfs_table *t,int h,const struct vfs_file_version *ver
             d->node->entry.times.write_date!=version->write_date || d->node->entry.times.write_time!=version->write_time ||
             change_generation(v,vol,version->parent,version->index)!=version->write_generation)
             e=-FS_EAGAIN;
-        struct vfs_version_watch *slot=0,*free=0;
-        for (unsigned i=0;i<VFS_VERSION_PINS;i++) {
-            struct vfs_version_watch *w=&v->version_watches[i];
-            if (!w->refs) free=w;
-            else if (w->volume==vol && w->mount==mount && w->parent==version->parent && w->index==version->index) slot=w;
-        }
-        if (!e && !slot) {
-            slot=free;
-            if (!slot || v->next_version_watch==UINT64_MAX) e=-FS_ENOSPC;
-            else *slot=(struct vfs_version_watch){.volume=vol,.mount=mount,.parent=version->parent,.index=version->index,
-                .sequence=version->write_generation,.serial=++v->next_version_watch};
-        }
-        if (!e && slot->refs==UINT32_MAX) e=-FS_ENOSPC;
-        if (!e) { slot->refs++; *pin=(struct vfs_version_pin){v,slot->serial}; }
+        if (!e) e=watch_locked(v,vol,mount,version,pin);
         fs_lock_drop(&v->identity_lock);
     }
     vfs_unlock(v); return e;
@@ -2106,17 +3312,75 @@ void vfs_version_unpin(struct vfs_version_pin *pin) {
     }
     fs_lock_drop(&v->identity_lock); *pin=(struct vfs_version_pin){0};
 }
+/* fx-dllcache: the content version of a FAT entry the caller resolved (the
+ * px image opens), the same fields as vfs_handle_version. Equal versions
+ * denote the same bytes for this session. */
+void vfs_entry_version(struct vfs *v,struct fat_volume *vol,unsigned drive,const struct fat_entry *e,
+                       struct vfs_file_version *out) {
+    memset(out,0,sizeof(*out));
+    fs_lock_take(&v->identity_lock);
+    out->mount=identity_generation(v,vol);
+    out->write_generation=change_generation(v,vol,e->parent,e->index);
+    fs_lock_drop(&v->identity_lock);
+    out->drive=drive; out->drive_generation=drive<26 ? v->generation[drive] : 0;
+    out->parent=e->parent; out->index=e->index; out->first=e->first; out->size=e->size;
+    out->write_date=e->times.write_date; out->write_time=e->times.write_time;
+}
+/* Still the same bytes without resolving the file again: the volume is
+ * still attached at its drive (no dismount, no media change) and no write,
+ * truncation, rename or unlink touched the location since. A detached
+ * volume is compared, never dereferenced. */
+bool vfs_version_current(struct vfs *v,struct fat_volume *vol,const struct vfs_file_version *version) {
+    if (!v || !vol || !version || version->drive>=26) return false;
+    fs_lock_take(&v->identity_lock);
+    bool live=v->volumes[version->drive]==vol && v->generation[version->drive]==version->drive_generation &&
+        vol->mounted && identity_generation(v,vol)==version->mount &&
+        change_generation(v,vol,version->parent,version->index)==version->write_generation;
+    fs_lock_drop(&v->identity_lock); return live;
+}
+/* A counter watch for a version taken with vfs_entry_version: -FS_EAGAIN
+ * when the location changed meanwhile, -FS_ENOSPC when every watch is used
+ * (the caller then relies on the change floor, which only invalidates more). */
+int vfs_version_watch(struct vfs *v,struct fat_volume *vol,const struct vfs_file_version *version,
+                      struct vfs_version_pin *pin) {
+    if (!v || !vol || !version || !pin) return -FS_EINVAL;
+    *pin=(struct vfs_version_pin){0};
+    fs_lock_take(&v->identity_lock);
+    uint64_t mount=identity_generation(v,vol);
+    int e=mount!=version->mount || change_generation(v,vol,version->parent,version->index)!=version->write_generation ?
+        -FS_EAGAIN : watch_locked(v,vol,mount,version,pin);
+    fs_lock_drop(&v->identity_lock); return e;
+}
 int vfs_handle_times(struct vfs_table *t,int h,uint16_t date,uint16_t time) {
+    struct fat_times times={.write_date=date,.write_time=time};
+    return vfs_handle_set_times(t,h,&times,VFS_TIME_WRITE);
+}
+int vfs_handle_set_times(struct vfs_table *t,int h,const struct fat_times *set,unsigned mask) {
     uint32_t turn;
+    if (!set || !mask || (mask&~VFS_TIME_ALL) || ((mask&VFS_TIME_CREATE) && set->create_tenths>199)) return -FS_EINVAL;
     int e=table_live(t); if (e) return e; /* sec-k03 */
+    /* fx-bc-nw4: a redirected handle sets the server's times (it has no
+     * FAT entry or volume; before, 5701h failed at close). */
+    int handled=0,net=vn_handle_times(t,h,set,mask,&handled); if (handled) return net;
     e=handle_lock_writer(t,h,&turn); if (e) return e;
     struct vfs_description *d=get(t,h);
     e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] ||
-        !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? -FS_EROFS :
+        !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO :
         t->subject && !(d->granted&POLICY_META) ? -FS_EACCES : 0;
-    if (!e) {
+    if (!e && d->node->ro) {
+        /* fx-bc-ntfsw: DOS 5701h on a writable fs_ro volume. */
+        e=ro_handle(t->vfs,d->node);
+        if (!e) e=VFS_IO(t->vfs,fs_ro_set_times(d->node->ro,d->node->ro_id,
+            mask&VFS_TIME_CREATE ? ro_filetime(set->create_date,set->create_time,set->create_tenths) : 0,
+            mask&VFS_TIME_ACCESS ? ro_filetime(set->access_date,0,0) : 0,
+            mask&VFS_TIME_WRITE ? ro_filetime(set->write_date,set->write_time,0) : 0));
+        if (!e) ro_node_refresh(t->vfs,d->node);
+    } else if (!e) {
         struct fat_entry before=d->node->entry;
-        struct fat_times times=before.times; times.write_date=date; times.write_time=time;
+        struct fat_times times=before.times;
+        if (mask&VFS_TIME_CREATE) { times.create_date=set->create_date; times.create_time=set->create_time; times.create_tenths=set->create_tenths; }
+        if (mask&VFS_TIME_ACCESS) times.access_date=set->access_date;
+        if (mask&VFS_TIME_WRITE) { times.write_date=set->write_date; times.write_time=set->write_time; }
         e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_SET_METADATA,
             .entry=&d->node->entry,.attr=before.attr,.times=&times});
         if (!e && px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
@@ -2127,7 +3391,8 @@ int vfs_request_check(const struct vfs_request *r) {
     if (!r) r=fs_request_current();
     if (!r) return 0;
     if (r->cancelled && r->cancelled(r->arg)) return -VFS_ECANCELLED;
-    return r->now(r->arg)>=r->deadline ? -VFS_ETIMEOUT : 0;
+    uint64_t now=r->now(r->arg),end=fs_request_deadline(r);
+    return now>=end ? -VFS_ETIMEOUT : 0;
 }
 static unsigned dos_deny(unsigned mode) {
     static const unsigned deny[]={0,VFS_DENY_ALL,VFS_DENY_WRITE,VFS_DENY_READ,VFS_DENY_NONE};
@@ -2200,6 +3465,7 @@ int vfs_description_lock_locked(struct vfs *v,struct vfs_description *d,struct v
     return 0;
 }
 int vfs_lock_range(struct vfs_table *t,int h,uint32_t start,uint32_t length,bool unlock) {
+    int handled=0,net=vn_handle(t,h,unlock ? 6 : 5,0,length,0,start,0,&handled); if(handled) return net;
     int e=unlock ? 0 : table_live(t); if (e) return e; /* sec-k03 */
     e=handle_lock(t,h); if (e) return e;
     struct vfs_description *d=get(t,h);
@@ -2225,8 +3491,21 @@ void vfs_release_lock_owner(struct vfs *v, struct vfs_lock_owner owner) {
 void vfs_release_owner(struct vfs *v,uint64_t owner) {
     vfs_release_lock_owner(v,(struct vfs_lock_owner){VFS_OWNER_NATIVE,owner});
 }
+static int finish_shrink_locked(struct vfs_table *t,struct vfs_description *d) {
+    if (!d || !d->node->shrink.phase) return 0;
+    uint32_t turn=0; int e=0;
+    if (!vfs_turn_held_locked(t->vfs,1u<<d->node->drive))
+        e=vfs_turn_take_locked(t->vfs,1u<<d->node->drive,&turn);
+    if (!e) e=VFS_IO_MODE(t->vfs,VFS_WINDOW_FREE,fat_dos_shrink(d->node->volume,&d->node->entry,
+        &d->node->shrink,d->node->shrink.size));
+    vfs_turn_drop_locked(t->vfs,turn); return e;
+}
 int vfs_close(struct vfs_table *t, int h) {
-    int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"close"); int e=get(t,h) ? 0 : -FS_EBADF; if (!e) e=close_handle(t,(unsigned)h); vfs_unlock(t->vfs); return e;
+    int admission=handle_lock(t,h); if (admission) return admission;
+    operation_tag(t->vfs,"close"); struct vfs_description *d=get(t,h);
+    int e=d ? d->network ? 0 : finish_shrink_locked(t,d) : -FS_EBADF;
+    if (!e) e=close_handle(t,(unsigned)h);
+    vfs_unlock(t->vfs); return e;
 }
 int vfs_dup(struct vfs_table *src, int h, struct vfs_table *dst, int target) {
     if (src->vfs!=dst->vfs || target< -1 || target>=(int)VFS_HANDLES) return -FS_EINVAL;
@@ -2251,6 +3530,8 @@ int vfs_dup(struct vfs_table *src, int h, struct vfs_table *dst, int target) {
         if (target<0) e=target;
         else {
             struct vfs_description *old=dst->handles[target];
+            e=finish_shrink_locked(dst,old);
+            if (e) { vfs_unlock(src->vfs); return e; }
             d->refs++; dst->handles[target]=d;
             if (old) for (unsigned i=0;i<VFS_RANGE_LOCKS;i++) {
                 struct vfs_range_lock *l=&src->vfs->range_locks[i];
@@ -2261,8 +3542,19 @@ int vfs_dup(struct vfs_table *src, int h, struct vfs_table *dst, int target) {
     }
     vfs_unlock(src->vfs); return e;
 }
-int vfs_read(struct vfs_table *t, int h, void *buf, size_t n, size_t *done) {
+static int read_impl(struct vfs_table *,int,void *,size_t,size_t *);
+int vfs_read(struct vfs_table *t,int h,void *buf,size_t n,size_t *done)
+{
+    const struct vfs_request *r=t->request?t->request:fs_request_current();
+    if(!r)return read_impl(t,h,buf,n,done);
+    struct fs_read_evidence evidence __attribute__((cleanup(fs_read_evidence_finish)))={.bytes=n>UINT32_MAX?UINT32_MAX:(uint32_t)n};
+    struct vfs_request request=*r;request.read_evidence=&evidence;
+    struct fs_request_scope scope __attribute__((cleanup(fs_request_leave)));
+    fs_request_enter(&scope,&request);return read_impl(t,h,buf,n,done);
+}
+static int read_impl(struct vfs_table *t, int h, void *buf, size_t n, size_t *done) {
     if (!done) return -FS_EINVAL; *done=0;
+    int handled=0,net=vn_handle(t,h,0,buf,n,done,0,0,&handled); if(handled) return net;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     struct vfs *v=t->vfs;
     uint32_t start=fs_now_ms(); uint64_t begin=t->request ? t->request->now(t->request->arg) : 0;
@@ -2282,7 +3574,7 @@ int vfs_read(struct vfs_table *t, int h, void *buf, size_t n, size_t *done) {
         bool admitted=d->io_active ? false : reader_admitted(v,drive,node->identity,&evidence);
         if (d->io_active || !admitted) {
             if (d->io_active) file_wait_owner(v,mask,&d->io_active,&evidence);
-            int error=file_wait_locked(v,mask,t->request,start,begin,&evidence);
+            int error=file_wait_locked(v,mask,t->request,start,begin,&evidence,&d->io_active);
             vfs_unlock(v); if (error) return error; continue;
         }
         file_wait_complete(v,mask,t->request,start,&evidence,0);
@@ -2291,13 +3583,17 @@ int vfs_read(struct vfs_table *t, int h, void *buf, size_t n, size_t *done) {
         struct fat_volume *vol=node->volume;
         uint32_t media_generation=vol->dev->media_generation;
         struct fat_volume view=read_view(vol);
-        struct vfs_reader reader; reader_begin(v,&reader,drive,&d->io_active);
+        struct vfs_reader reader; reader_begin(v,&reader,drive,&d->io_active,n);
         d->io_active=true; d->refs++; v->readers[drive]++; uint64_t position=d->position;
         struct fat_entry entry=node->entry;
+        /* fx-chainwalk round 2: a reopen starts from the file's known runs. */
+        view.points=chain_import(v,d,position);
         vfs_unlock(v);
         int e=fat_read_stream(&view,&entry,position,buf,n,done,&d->stream,&d->cursor);
         (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
+        if(!e && d->owner_type==VFS_OWNER_DOS)vfs_startup_observe_locked(d,vol,&entry,position,*done);
         reader_end(v,&reader); d->position+=*done; d->io_active=false; v->readers[drive]--;
+        chain_merge(v,d,view.points,!e);
         if (view.readonly_reason) {
             fs_event_wake(&v->volume_changed);
             vfs_reserve_locked(v,mask);
@@ -2321,26 +3617,44 @@ int vfs_read(struct vfs_table *t, int h, void *buf, size_t n, size_t *done) {
     vfs_unlock(t->vfs); return e;
 }
 int vfs_write(struct vfs_table *t, int h, const void *buf, size_t n, size_t *done) {
+    if(!done) return -FS_EINVAL;
+    int handled=0,net=vn_handle(t,h,1,(void *)buf,n,done,0,0,&handled); if(handled) return net;
     uint32_t turn;
     if (!done) return -FS_EINVAL; *done=0;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"write"); struct vfs_description *d=get(t,h); int e;
     if (!d) e=-FS_EBADF;
     else if (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
-    else if (d->node->ro) { e=ro_handle(t->vfs,d->node); if (!e) e=-FS_EROFS; }
+    else if (d->node->ro) {
+        /* fx-bc-ntfsw: a writable fs_ro volume (NTFS). */
+        e=ro_handle(t->vfs,d->node);
+        if (!e) e=VFS_IO(t->vfs,fs_ro_writable(d->node->ro));
+        if (!e && (!(d->access&VFS_WRITE) || (t->subject && !(d->granted&POLICY_WRITE)))) e=-FS_EACCES;
+        if (!e && !buf && n) e=-FS_EINVAL;
+        if (!e && (d->position>UINT32_MAX || n>UINT32_MAX-d->position)) e=-FS_EFBIG;
+        if (!e) e=table_range_check(t,d->node,d,d->position,n,true);
+        if (!e && n) {
+            e=VFS_IO(t->vfs,fs_ro_write(d->node->ro,d->node->ro_id,d->position,buf,n,done));
+            d->position+=*done; ro_node_refresh(t->vfs,d->node);
+        }
+    }
     else if (!(d->access&VFS_WRITE) || (t->subject && !(d->granted&POLICY_WRITE))) e=-FS_EACCES;
     else if (d->node->volume->readonly) e=-FS_EROFS;
     else if (!buf && n) e=-FS_EINVAL;
     else if (d->position>UINT32_MAX || n>UINT32_MAX-d->position) e=-FS_EFBIG;
     else if ((e=table_range_check(t,d->node,d,d->position,n,true))) { }
     else if (d->node->log_capacity) e=-FS_EBUSY;
+    else if ((e=finish_shrink_locked(t,d))) { }
     else {
+        d->startup_written=true;d->startup_count=0;
         cache_stream_cancel(&d->stream);
         struct fat_entry before=d->node->entry;
         e=0;
         /* A write slice is one in-flight claim set (256 clusters); a gap
          * before the position is extended in 128 KiB steps first. */
-        size_t limit=(size_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS, extend=limit<131072 ? limit : 131072;
+        size_t limit=(size_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS;
+        if (d->node->volume->logical_admit && limit>131072) limit=131072;
+        size_t extend=limit<131072 ? limit : 131072;
         while (n && d->position>=(uint64_t)d->node->entry.size+limit && !e) {
             uint64_t end=(uint64_t)d->node->entry.size+extend;
             if (end>d->position) end=d->position;
@@ -2366,13 +3680,27 @@ int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, ui
         int error=vfs_admit(t->vfs,0,t->request); if (error) return error;
         struct vfs_description *desc=get(t,h);
         if (desc && (desc->io_active || t->vfs->io_file[desc->node->drive]==desc->node)) {
-            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0);
+            error=file_wait_locked(t->vfs,handle_mask(t,h),t->request,start,begin,0,&desc->io_active);
             vfs_unlock(t->vfs); if (error) return error; continue;
         }
         if (desc && desc->node->ro) { vfs_unlock(t->vfs); error=handle_lock(t,h); if (error) return error; }
         break;
     }
     struct vfs_description *d=get(t,h); int e=0;
+    if(d && d->network) {
+        struct np_identity who; e=vn_identity(t,&who); struct vfs_network_file *f=d->network;
+        if(!e && (who.uid!=f->id.uid || who.session!=f->id.session)) e=-FS_EACCES;
+        if(e) { vfs_unlock(t->vfs); return e; }
+        d->refs++; d->io_active=true;
+        e=VFS_PROVIDER_IO(t->vfs,np_handle_check(t->vfs->network,who,f->token));
+        uint64_t base=whence==VFS_SEEK_SET ? 0 : whence==VFS_SEEK_CUR ? d->position : f->info.size;
+        uint64_t magnitude=off<0 ? (uint64_t)(-(off+1))+1 : (uint64_t)off;
+        if(!e && ((off<0 && magnitude>base) || (off>=0 && magnitude>UINT64_MAX-base))) e=-FS_EINVAL;
+        if(!e) { d->position=off<0 ? base-magnitude : base+magnitude; *position=d->position; }
+        d->io_active=false; fs_event_wake(&t->vfs->volume_changed);
+        { int close=release_description(t->vfs,d); if(!e) e=close; }
+        vfs_unlock(t->vfs); return e;
+    }
     if (!d) e=-FS_EBADF;
     else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
              !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
@@ -2386,28 +3714,65 @@ int vfs_seek(struct vfs_table *t, int h, int64_t off, enum vfs_whence whence, ui
     }
     vfs_unlock(t->vfs); return e;
 }
-int vfs_truncate(struct vfs_table *t, int h, uint64_t size) {
+static int resize_file(struct vfs_table *t, int h, uint64_t size, bool dos) {
+    int handled=0,net=vn_handle(t,h,3,0,0,0,size,0,&handled); if(handled) return net;
     uint32_t turn;
     int live=table_live(t); if (live) return live; /* sec-k03 */
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate"); struct vfs_description *d=get(t,h);
     int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) :
         !(d->access&VFS_WRITE) || (t->subject && !(d->granted&POLICY_WRITE)) ? -FS_EACCES : 0;
-    if (d && d->node->ro && !e) e=-FS_EROFS;
+    if (d && d->node->ro && !e) {
+        /* fx-bc-ntfsw: set the size of a file on a writable fs_ro volume. */
+        e=VFS_IO(t->vfs,fs_ro_writable(d->node->ro));
+        if (!e && (!(d->access&VFS_WRITE) || (t->subject && !(d->granted&POLICY_WRITE)))) e=-FS_EACCES;
+        if (!e && size>UINT32_MAX) e=-FS_EFBIG;
+        if (!e) {
+            uint64_t old=d->node->ro_size,start=size<old ? size : old;
+            e=table_range_check(t,d->node,d,start,size<old ? old-size : size-old,true);
+        }
+        if (!e) { e=VFS_IO(t->vfs,fs_ro_resize(d->node->ro,d->node->ro_id,size)); ro_node_refresh(t->vfs,d->node); }
+        (void)dos; writer_unlock(t->vfs,turn); return e;
+    }
     if (d && d->node->log_capacity && !e) e=-FS_EBUSY;
+    if (!e) e=finish_shrink_locked(t,d);
     if (!e) {
         uint64_t old=d->node->entry.size,start=size<old ? size : old;
         e=table_range_check(t,d->node,d,start,size<old ? old-size : size-old,true);
     }
     if (!e) {
         struct fat_entry before=d->node->entry;
-        e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=size});
+        if (size>UINT32_MAX) e=-FS_EFBIG;
+        else if (dos && d->node->volume->dev->logical && size>d->node->entry.size) {
+            /* FreeCOM preallocates with a seek plus a zero-byte write.
+             * Whole-file replacement restarts a detached allocation after
+             * journal pressure, leaking another chain on every retry.
+             * Publish bounded extensions instead: the live entry owns each
+             * completed prefix, and a retry resumes from its current size.
+             * DOS does not initialize preallocated data sectors (K2043
+             * dos_extend); only this VM's logical disk qualifies. */
+            uint32_t limit=(uint32_t)d->node->volume->spc*512*FAT_TRANSACTION_CLUSTERS;
+            while (!e && size>d->node->entry.size) {
+                uint64_t end=(uint64_t)d->node->entry.size+limit;
+                if (end>size) end=size;
+                e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+                    .op=FAT_TX_RESERVE,.entry=&d->node->entry,.capacity=(uint32_t)end});
+            }
+        } else if (dos && d->node->volume->dev->logical && size<d->node->entry.size) {
+            e=VFS_IO_MODE(t->vfs,VFS_WINDOW_FREE,fat_dos_shrink(d->node->volume,&d->node->entry,&d->node->shrink,(uint32_t)size));
+        } else if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_TRUNCATE,.entry=&d->node->entry,.position=size});
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
     }
     writer_unlock(t->vfs,turn); return e;
 }
+int vfs_truncate(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,false); }
+int vfs_dos_resize(struct vfs_table *t, int h, uint64_t size) { return resize_file(t,h,size,true); }
 int vfs_commit(struct vfs_table *t, int h) {
+    int handled=0,net=vn_handle(t,h,2,0,0,0,0,0,&handled); if(handled) return net;
     int admission=handle_lock(t,h); if (admission) return admission; operation_tag(t->vfs,"commit"); struct vfs_description *d=get(t,h);
-    int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT}); vfs_unlock(t->vfs); return e;
+    int e=!d ? -FS_EBADF : (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) ? -FS_EIO : d->node->ro ? ro_handle(t->vfs,d->node) : finish_shrink_locked(t,d);
+    if (!e && !d->node->ro) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
+    else if (!e) e=VFS_IO(t->vfs,fs_ro_sync(d->node->ro)); /* fx-bc-ntfsw: no-op when read-only */
+    vfs_unlock(t->vfs); return e;
 }
 int vfs_completion(struct vfs_table *t, int h, struct cache_completion *out) {
     if (!out) return -FS_EINVAL;
@@ -2415,7 +3780,7 @@ int vfs_completion(struct vfs_table *t, int h, struct cache_completion *out) {
     struct vfs_description *d=get(t,h);
     if (!d) e=-FS_EBADF;
     else if (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
-    else if (d->node->ro) e=-FS_EROFS;
+    else if (d->node->ro) e=d->node->ro->writable ? cache_completion(d->node->ro->cache,d->node->ro->dev,out) : -FS_EROFS;
     else e=cache_completion(d->node->volume->cache,d->node->volume->dev,out);
     vfs_unlock(t->vfs); return e;
 }
@@ -2428,7 +3793,8 @@ int vfs_flush_volume_until(struct vfs *vfs, unsigned drive, const struct vfs_req
     operation_tag(vfs,"commit");
     struct fat_volume *v=vfs->volumes[drive];
     if (v && !v->readonly) e=vfs_fat_transaction_locked(vfs,v,(struct fat_transaction_args){.op=FAT_TX_COMMIT});
-    else if (!v && !vfs->ro_volumes[drive]) e=-FS_ENOENT;
+    else if (!v && vfs->ro_volumes[drive]) e=VFS_IO(vfs,fs_ro_sync(vfs->ro_volumes[drive])); /* fx-bc-ntfsw */
+    else if (!v) e=-FS_ENOENT;
     vfs_unlock(vfs); fs_request_leave(&scope); return e;
 }
 int vfs_flush_drive(struct vfs_table *t,unsigned drive) {
@@ -2473,6 +3839,153 @@ int vfs_log_write(struct vfs_table *t, int h, const void *buf, size_t n, uint32_
         if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,*done != 0);
     }
     vfs_unlock(t->vfs); return e;
+}
+int vfs_journal_read(struct vfs_table *t,int h,struct fat_cursor *cursor,uint32_t at,void *buf,size_t n,size_t *done) {
+    if (!done) return -FS_EINVAL;
+    *done=0;
+    if (!buf || !cursor || n>UINT32_MAX-at) return -FS_EINVAL;
+    int e=table_live(t); if (e) return e;
+    struct vfs *v=t->vfs;
+    e=vfs_admit(v,0,t->request); if (e) return e;
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (!(d->access&VFS_READ) || d->node->ro || d->node->volume->dev->logical ||
+             (d->deny!=VFS_DENY_ALL && d->deny!=VFS_DENY_WRITE) ||
+             (t->subject && !(d->granted&POLICY_READ))) e=-FS_EACCES;
+    else if (d->node->generation!=v->generation[d->node->drive] || !vfs_identity_live(v,d->node->identity)) e=-FS_EIO;
+    else e=table_range_check(t,d->node,d,at,n,false);
+    if (e) { vfs_unlock(v); return e; }
+    /* Append preserves every cluster and byte in this prefix. Copy the FAT
+     * parser and entry, pin the description/mount, and use a private cursor.
+     * Reader accounting still lets short native publication steps drain us. */
+    struct fat_volume *vol=d->node->volume;
+    struct fat_volume view=read_view(vol);
+    struct fat_entry entry=d->node->entry;
+    unsigned drive=d->node->drive; uint32_t generation=vol->dev->media_generation;
+    bool busy=true; struct vfs_reader reader; reader_begin(v,&reader,drive,&busy,n);
+    d->refs++; v->readers[drive]++;
+    vfs_unlock(v);
+    e=fat_read_cursor(&view,&entry,cursor,at,buf,n,done);
+    (void)fs_lock_retake(&v->lock,VFS_WAIT_NAMESPACE);
+    reader_end(v,&reader);
+    if (vol->dev->media_generation!=generation || !vfs_identity_live(v,d->node->identity)) e=-FS_EIO;
+    v->readers[drive]--; fs_event_wake(&v->volume_changed);
+    /* Preserve the ordinary reader's confirmed corruption/quarantine gate.
+     * A private parser must not silently lose its read-only diagnosis. */
+    if (view.readonly_reason) {
+        vfs_reserve_locked(v,1u<<drive);
+        if (v->volumes[drive]==vol && vfs_identity_live(v,d->node->identity)) {
+            vol->ro_reasons|=view.ro_reasons;
+            fat_revoke_write(vol,view.readonly_reason,view.readonly_cluster);
+        }
+    }
+    (void)release_description(v,d);
+    fs_event_wake(&v->volume_changed); vfs_unlock(v); return e;
+}
+int vfs_journal_reserve(struct vfs_table *t,int h,uint32_t end) {
+    int e=table_live(t); if (e) return e;
+    uint32_t turn; e=handle_lock_writer(t,h,&turn); if (e) return e;
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || d->node->volume->readonly) e=-FS_EROFS;
+    else if (d->access!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+             d->node->log_capacity || d->node->volume->dev->logical) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
+             !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    else if (!(e=table_range_check(t,d->node,d,0,end,true))) {
+        struct fat_volume *vol=d->node->volume;
+        uint32_t cb=(uint32_t)vol->spc*512;
+        uint32_t live=((uint64_t)d->node->entry.size+cb-1)/cb;
+        uint32_t limit=d->node->journal_limit>live ? d->node->journal_limit : live;
+        uint32_t want=((uint64_t)end+cb-1)/cb;
+        uint32_t extra=want>limit ? want-limit : 0;
+        /* In-flight allocators are charged here too, before their FAT
+         * images become visible. The short namespace turn owns all charges. */
+        uint32_t available=vol->free_clusters>vol->capacity_reserved ? vol->free_clusters-vol->capacity_reserved : 0;
+        if (extra>available) e=-FS_ENOSPC;
+        else {
+            vol->capacity_reserved+=extra; d->node->journal_reserved+=extra;
+            d->node->journal_limit=want>limit ? want : limit;
+        }
+    }
+    writer_unlock(t->vfs,turn); return e;
+}
+int vfs_journal_write(struct vfs_table *t,int h,uint32_t at,const void *buf,size_t n,size_t *done) {
+    if (!done) return -FS_EINVAL;
+    *done=0;
+    if (!buf || !n || (at&511) || (n&511) || n>UINT32_MAX-at) return -FS_EINVAL;
+    int live=table_live(t); if (live) return live;
+    uint32_t turn;
+    int admission=handle_lock_writer(t,h,&turn); if (admission) return admission;
+    operation_tag(t->vfs,"journal_write");
+    struct vfs_description *d=get(t,h);
+    int e=!d ? -FS_EBADF : d->node->ro ? -FS_EROFS :
+        d->access!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+        d->node->log_capacity || d->node->volume->dev->logical ? -FS_EACCES : 0;
+    if (!e && (d->node->generation!=t->vfs->generation[d->node->drive] ||
+        !vfs_identity_live(t->vfs,d->node->identity))) e=-FS_EIO;
+    if (!e && t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    if (!e) e=table_range_check(t,d->node,d,at,n,true);
+    if (!e) {
+        cache_stream_cancel(&d->stream);
+        struct fat_entry before=d->node->entry;
+        uint32_t end=at+(uint32_t)n;
+        if (end>d->node->entry.size) {
+            uint32_t capacity=end<=UINT32_MAX-65535u ? (end+65535u)&~65535u : end;
+            if (d->node->journal_limit && capacity>(uint64_t)d->node->journal_limit*d->node->volume->spc*512u)
+                capacity=end;
+            e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+                .op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=capacity,.capacity_claim=&d->node->journal_reserved});
+            /* A nearly full disk can still have room for the actual record. */
+            if (e==-FS_ENOSPC && capacity!=end) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,
+                (struct fat_transaction_args){.op=FAT_TX_EXTEND,.entry=&d->node->entry,.capacity=end,.capacity_claim=&d->node->journal_reserved});
+        }
+        if (!e) e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+            .op=FAT_TX_LOG_WRITE,.entry=&d->node->entry,.cursor=&d->cursor,
+            .capacity=d->node->entry.size,.position=at,.data=buf,.size=n,.done=done,.flag=true});
+        if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,*done!=0);
+    }
+    writer_unlock(t->vfs,turn); return e;
+}
+struct journal_reader { void (*read)(void *,uint32_t,void *,unsigned); void *arg; uint32_t base; };
+static void journal_read(void *arg,uint32_t at,void *out,unsigned n) {
+    struct journal_reader *r=arg; r->read(r->arg,r->base+at,out,n);
+}
+int vfs_journal_append(struct vfs_table *t,int h,uint32_t at,unsigned n,
+                       void (*read_data)(void *,uint32_t,void *,unsigned),void *arg) {
+    if (!read_data || !n || (at&511) || (n&511) || n>UINT32_MAX-at) return -FS_EINVAL;
+    int e=table_live(t); if (e) return e;
+    uint32_t turn; e=handle_lock_writer(t,h,&turn); if (e) return e;
+    operation_tag(t->vfs,"journal_append");
+    struct vfs_description *d=get(t,h);
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro) e=-FS_EROFS;
+    else if (d->access!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+             d->node->log_capacity || d->node->volume->dev->logical) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
+             !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    else if (at>d->node->entry.size) e=-FS_EINVAL;
+    else e=table_range_check(t,d->node,d,at,n,true);
+    if (!e) {
+        /* At most one existing claim page (1024 clusters). Ordinary file
+         * writes retain their 256-cluster steps and initialization rules. */
+        unsigned limit=(unsigned)d->node->volume->spc*512u*1024u;
+        cache_stream_cancel(&d->stream);
+        for (unsigned sent=0;sent<n && !e;) {
+            unsigned step=n-sent; if (step>limit) step=limit;
+            size_t done=0;
+            struct journal_reader reader={read_data,arg,sent};
+            e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){
+                .op=FAT_TX_WRITE,.entry=&d->node->entry,.cursor=&d->cursor,.position=at+sent,
+                .size=step,.done=&done,.read_data=journal_read,.read_data_ctx=&reader,
+                .capacity_claim=&d->node->journal_reserved});
+            if (!e && done!=step) e=-FS_EIO;
+            sent+=(unsigned)done;
+        }
+    }
+    writer_unlock(t->vfs,turn); return e;
 }
 int vfs_log_publish(struct vfs_table *t, int h, bool finish) {
     uint32_t turn;
@@ -2520,28 +4033,58 @@ int vfs_pagefile_extend(struct vfs_table *t, int h, uint32_t size) {
     }
     writer_unlock(t->vfs,turn); return e;
 }
+/* Shorter length first, then the trailing link and chain release: a cut
+ * leaves owned excess (reused by the next extension). Caller holds the
+ * handle's writer turn and validated the description. */
+static int trim_tail_locked(struct vfs_table *t, struct vfs_description *d, uint32_t size) {
+    if (size>d->node->entry.size) return -FS_EINVAL;
+    if (size==d->node->entry.size) return 0;
+    struct fat_entry before=d->node->entry;
+    d->node->entry.size=size;
+    int e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_PUBLISH,.entry=&d->node->entry,.flag=true});
+    if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
+    return e;
+}
 int vfs_pagefile_trim(struct vfs_table *t, int h, uint32_t size) {
+    int live=table_live(t); if (live) return live;
     uint32_t turn;
     int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
     struct vfs_description *d; int e=pagefile_handle(t,h,&d);
-    if (!e && size>d->node->entry.size) e=-FS_EINVAL;
-    if (!e && size<d->node->entry.size) {
-        /* Shorter length first, then the trailing link and chain release:
-         * a cut leaves owned excess (reused by the next extension). */
-        struct fat_entry before=d->node->entry;
-        d->node->entry.size=size;
-        e=vfs_fat_transaction_locked(t->vfs,d->node->volume,(struct fat_transaction_args){.op=FAT_TX_PUBLISH,.entry=&d->node->entry,.flag=true});
-        if (px_legacy_changed) px_legacy_changed(t->vfs,d->node->volume,&before,&d->node->entry,false);
-    }
+    if (!e) e=trim_tail_locked(t,d,size);
+    writer_unlock(t->vfs,turn); return e;
+}
+/* fx-acc12: the journal family's own trim (replay of dos_save_open cuts the
+ * zero capacity vfs_journal_write leaves, or an uncommitted tail). Same
+ * handle rules as vfs_journal_write: the deny-all read/write description of
+ * any table, a subject-bound one with WRITE granted at open. The pagefile
+ * primitives stay SYSTEM-only (pagefile_handle, sec-k03); routing a user's
+ * journal through vfs_pagefile_trim refused every reopen of a desktop C: or
+ * title store whose file had a tail (EACCES at the VM's desktop-c step). */
+int vfs_journal_trim(struct vfs_table *t, int h, uint32_t size) {
+    int live=table_live(t); if (live) return live;
+    uint32_t turn;
+    int admission=handle_lock_writer(t,h,&turn); if (admission) return admission; operation_tag(t->vfs,"truncate");
+    struct vfs_description *d=get(t,h); int e=0;
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || !d->node->volume) e=-FS_EROFS;
+    else if ((d->access&(VFS_READ|VFS_WRITE))!=(VFS_READ|VFS_WRITE) || d->deny!=VFS_DENY_ALL ||
+             d->node->log_capacity) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] ||
+             !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    else if (t->subject && !(d->granted&POLICY_WRITE)) e=-FS_EACCES;
+    if (!e) e=trim_tail_locked(t,d,size);
     writer_unlock(t->vfs,turn); return e;
 }
 static bool pagefile_end(const struct fat_volume *v, uint32_t n) {
     uint32_t mask=v->type==12 ? 0xfffu : v->type==16 ? 0xffffu : 0x0fffffffu;
     return (n&mask)>=mask-7;
 }
+/* origin: the volume's first sector in the units the caller addresses
+ * (v->start on its own device for the pager; fat_layout_base(v), the whole
+ * physical disk, for vfs_physical_map). */
 static int pagefile_walk(struct fat_volume *v, const struct fat_entry *entry, struct vfs_pagefile_cursor *c,
                          uint32_t index, uint32_t count, struct vfs_pagefile_run *runs, unsigned max,
-                         unsigned *used, uint32_t *mapped) {
+                         unsigned *used, uint32_t *mapped, uint64_t origin) {
     /* f0-49b: same rules as the f3-51c file cursors. A pair taken under an
      * older chain generation may name a cluster a trim released (and another
      * file then took): restart from the first cluster instead. */
@@ -2557,7 +4100,7 @@ static int pagefile_walk(struct fat_volume *v, const struct fat_entry *entry, st
     }
     while (*mapped<count && work++<PAGEFILE_MAP_WORK) {
         if (c->cluster<2 || c->cluster>=v->clusters+2) return -FS_EIO;
-        uint64_t lba=v->start+v->data_sector+(uint64_t)(c->cluster-2)*v->spc;
+        uint64_t lba=origin+v->data_sector+(uint64_t)(c->cluster-2)*v->spc;
         struct vfs_pagefile_run *r=*used ? &runs[*used-1] : 0;
         if (r && r->lba+r->sectors==lba && r->sectors<=UINT32_MAX-v->spc) r->sectors+=v->spc;
         else {
@@ -2581,14 +4124,67 @@ int vfs_pagefile_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, 
     if (!e) {
         struct fat_volume *v=d->node->volume;
         if (cluster_bytes) *cluster_bytes=(uint32_t)v->spc*512;
-        uint32_t clusters=d->node->entry.size/((uint32_t)v->spc*512);
+        uint32_t cb=(uint32_t)v->spc*512;
+        /* The last owned FAT cluster can contain a partial pagefile tail.
+         * The caller clips returned physical runs to the logical byte limit. */
+        uint32_t clusters=d->node->entry.size/cb+(d->node->entry.size%cb!=0);
         if (!d->node->entry.first || index>clusters || count>clusters-index) e=-FS_EINVAL;
-        else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped));
+        else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped,v->start));
     }
     if (e) *c=(struct vfs_pagefile_cursor){0}; /* I/O, corruption or a lost handle */
     vfs_unlock(t->vfs); return e;
 }
+/* fx-gap61 DOS-9: whole-disk (BIOS INT 13h) sector runs of a regular file
+ * this table holds open for reading while denying writes, so its chain
+ * cannot change: the CiukiDOS mode image that the real-mode CIUKIDSK.SYS
+ * driver addresses after the native system has shut down. Bounded and
+ * resumable like vfs_pagefile_map; any subject-bound table may map its
+ * own handle (reading the sectors needs no more than the open granted). */
+int vfs_physical_map(struct vfs_table *t, int h, struct vfs_pagefile_cursor *c, uint32_t index,
+                     uint32_t count, struct vfs_pagefile_run *runs, unsigned max, unsigned *used,
+                     uint32_t *mapped, uint32_t *cluster_bytes) {
+    if (!c || !runs || !max || !used || !mapped || *used>max) return -FS_EINVAL;
+    *mapped=0;
+    int admission=handle_lock(t,h); if (admission) return admission;
+    struct vfs_description *d=get(t,h); int e=0;
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || !d->node->volume) e=-FS_EROFS;
+    else if (!(d->access&VFS_READ) || (d->deny!=VFS_DENY_WRITE && d->deny!=VFS_DENY_ALL) || d->node->log_capacity) e=-FS_EACCES;
+    else if (d->node->generation!=t->vfs->generation[d->node->drive] || !vfs_identity_live(t->vfs,d->node->identity)) e=-FS_EIO;
+    if (!e) {
+        struct fat_volume *v=d->node->volume;
+        uint32_t cb=(uint32_t)v->spc*512;
+        if (cluster_bytes) *cluster_bytes=cb;
+        uint32_t clusters=d->node->entry.size/cb+(d->node->entry.size%cb!=0);
+        uint64_t origin=fat_layout_base(v);
+        if (origin==UINT64_MAX) e=-FS_EIO;
+        else if (!d->node->entry.first || index>clusters || count>clusters-index) e=-FS_EINVAL;
+        else e=VFS_IO(t->vfs,pagefile_walk(v,&d->node->entry,c,index,count,runs,max,used,mapped,origin));
+    }
+    if (e) *c=(struct vfs_pagefile_cursor){0};
+    vfs_unlock(t->vfs); return e;
+}
+/* fx-gap61 self-test: one whole-disk sector of the handle's own volume, read
+ * from its device below every cache: what a real-mode reader of that LBA
+ * gets. The same handle rule as vfs_physical_map. */
+int vfs_physical_read(struct vfs_table *t, int h, uint64_t lba, void *sector) {
+    if (!sector) return -FS_EINVAL;
+    int admission=handle_lock(t,h); if (admission) return admission;
+    struct vfs_description *d=get(t,h); int e=0;
+    if (!d) e=-FS_EBADF;
+    else if (d->node->ro || !d->node->volume) e=-FS_EROFS;
+    else if (!(d->access&VFS_READ) || (d->deny!=VFS_DENY_WRITE && d->deny!=VFS_DENY_ALL)) e=-FS_EACCES;
+    if (!e) {
+        struct fat_volume *v=d->node->volume;
+        uint64_t origin=fat_layout_base(v);
+        if (origin==UINT64_MAX) e=-FS_EIO;
+        else if (lba<origin || lba-origin>=v->sectors) e=-FS_EINVAL;
+        else e=VFS_IO(t->vfs,blkdev_read(v->dev,lba-origin+v->start,1,sector));
+    }
+    vfs_unlock(t->vfs); return e;
+}
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
+    int handled=0,net=vn_stat_mutate(t,path,0,5,out,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
     struct vfs_policy_target grant; /* sec-k03: READ through the subject's resolver */
     if (ro) {
@@ -2610,9 +4206,31 @@ int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *out) {
     if (!e) { struct vfs_node *n=node_find(t->vfs,t->vfs->volumes[r.drive],out); if (n) *out=n->entry; }
     vfs_unlock(t->vfs); return e;
 }
-static int metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times) {
+static __attribute__((noinline)) int ro_metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
+    int admission=path_lock(t,path,0,0); if (admission) return admission; operation_tag(t->vfs,"attrib");
+    struct vfs_policy_target grant; struct fs_ro_node n; unsigned d=26;
+    int e=table_authorize(t,path,0,POLICY_META,&grant);
+    if (!e) e=ro_path(t,path,&d,&n,0);
+    if (!e && n.id==n.parent && n.name[0]=='/' && !n.name[1]) e=-FS_EACCES; /* the root */
+    if (!e) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[d]));
+    if (!e && attr>=0) {
+        if ((attr&FAT_ATTR_DIR) != (n.attr&FS_RO_DIRECTORY) || (attr&FAT_ATTR_VOLUME)) e=-FS_EACCES;
+        else e=VFS_IO(t->vfs,fs_ro_set_attr(t->vfs->ro_volumes[d],n.id,(uint8_t)(attr&0x27)));
+    }
+    if (!e && times) e=VFS_IO(t->vfs,fs_ro_set_times(t->vfs->ro_volumes[d],n.id,
+        mask&VFS_TIME_CREATE ? ro_filetime(times->create_date,times->create_time,times->create_tenths) : 0,
+        mask&VFS_TIME_ACCESS ? ro_filetime(times->access_date,0,0) : 0,
+        mask&VFS_TIME_WRITE ? ro_filetime(times->write_date,times->write_time,0) : 0));
+    if (!e) for (unsigned i=0;i<VFS_NODES;i++) {
+        struct vfs_node *o=&t->vfs->nodes[i];
+        if (o->refs && o->ro==t->vfs->ro_volumes[d] && o->ro_id==n.id) { ro_node_refresh(t->vfs,o); break; }
+    }
+    vfs_unlock(t->vfs); return e;
+}
+static int metadata(struct vfs_table *t, const char *path, int attr, const struct fat_times *times, unsigned mask) {
+    int handled=0,net=vn_metadata(t,path,attr,times,mask,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
-    if (ro) return -FS_EROFS;
+    if (ro) return ro_metadata(t,path,attr,times,mask);
     uint32_t turn; int admission=path_lock_writer(t,path,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"attrib"); struct resolved r; struct fat_entry ent;
     struct vfs_policy_target grant; /* sec-k03: MODIFY_METADATA, FAT RO clear included */
     int e=table_authorize(t,path,0,POLICY_META,&grant);
@@ -2623,16 +4241,25 @@ static int metadata(struct vfs_table *t, const char *path, int attr, const struc
         struct fat_volume *vol=t->vfs->volumes[r.drive]; struct vfs_node *n=node_find(t->vfs,vol,&ent);
         if (n) ent=n->entry;
         struct fat_entry before=ent;
+        /* fx-bc-nw4: fields outside mask keep the entry's values. */
+        struct fat_times merged=ent.times;
+        if (times) {
+            if (mask&VFS_TIME_CREATE) { merged.create_date=times->create_date; merged.create_time=times->create_time; merged.create_tenths=times->create_tenths; }
+            if (mask&VFS_TIME_ACCESS) merged.access_date=times->access_date;
+            if (mask&VFS_TIME_WRITE) { merged.write_date=times->write_date; merged.write_time=times->write_time; }
+        }
         e=vfs_fat_transaction_locked(t->vfs,vol,(struct fat_transaction_args){.op=FAT_TX_SET_METADATA,
-            .entry=&ent,.attr=attr<0 ? ent.attr : (uint8_t)attr,.times=times,.borrowed=true});
+            .entry=&ent,.attr=attr<0 ? ent.attr : (uint8_t)attr,.times=times ? &merged : 0,.borrowed=true});
         if (!e && px_legacy_changed) px_legacy_changed(t->vfs,vol,&before,&ent,false);
         if (!e && n) n->entry=ent;
     }
     writer_unlock(t->vfs,turn); return e;
 }
-int vfs_attrib(struct vfs_table *t, const char *p, uint8_t attr) { return metadata(t,p,attr,0); }
-int vfs_times(struct vfs_table *t, const char *p, const struct fat_times *times) { return times ? metadata(t,p,-1,times) : -FS_EINVAL; }
-static bool dos_match(const char *pattern,const char *name) {
+int vfs_attrib(struct vfs_table *t, const char *p, uint8_t attr) { return metadata(t,p,attr,0,0); }
+int vfs_times(struct vfs_table *t, const char *p, const struct fat_times *times) { return times ? metadata(t,p,-1,times,VFS_TIME_ALL) : -FS_EINVAL; }
+int vfs_set_times(struct vfs_table *t, const char *p, const struct fat_times *times, unsigned mask)
+{ return times && mask && !(mask&~VFS_TIME_ALL) && (!(mask&VFS_TIME_CREATE) || times->create_tenths<=199) ? metadata(t,p,-1,times,mask) : -FS_EINVAL; }
+bool vfs_dos_match(const char *pattern,const char *name) {
     uint16_t mask[11],text[11];
     for (unsigned i=0;i<11;i++) mask[i]=text[i]=' ';
     unsigned at=0; bool extension=false,star=false;
@@ -2656,15 +4283,86 @@ static bool dos_match(const char *pattern,const char *name) {
     for (unsigned i=0;i<11;i++) if (mask[i]!='?' && mask[i]!=text[i]) return false;
     return true;
 }
-static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {
+/* Root compatibility views and nested machine views follow physical entries,
+ * using the same child/shadow rules as native getdents (fx-layoutfind). */
+#define FIND_VIEW_BASE 0xffff0000u
+static const struct nl_namespace *find_views(struct vfs_table *t,const struct vfs_find *f) {
+    if (!f->view_parent[0] || !native_layout_views || !nl_namespace_root_view || !nl_namespace_root_target ||
+        !nl_namespace_root_hidden || !nl_namespace_child_view || !nl_namespace_child_hidden) return 0;
+    return native_layout_views(t->vfs,f->drive);
+}
+static __attribute__((noinline)) int find_view_alias(const char *leaf,struct fat_entry *ent) {
+    /* An unchanged leaf keeps its actual backing SFN (including ~2 etc.). */
+    if (path_equal(leaf,ent->name)) return 0;
+    uint16_t units[256]; unsigned count; uint8_t basis[11];
+    int e=path_to_ucs2(leaf,units,256,&count); if (e) return e;
+    int lossy=fat_alias_basis(units,count,basis); if (lossy<0) return lossy;
+    unsigned base=8; while (base && basis[base-1]==' ') base--;
+    if (lossy) { if (base>6) base=6; basis[base++]='~'; basis[base++]='1'; }
+    unsigned n=0;
+    for (unsigned i=0;i<base;i++) units[n++]=path_from_cp437(basis[i]==5 && !i ? 0xe5 : basis[i]);
+    if (basis[8]!=' ') {
+        units[n++]='.';
+        for (unsigned i=8;i<11 && basis[i]!=' ';i++) units[n++]=path_from_cp437(basis[i]);
+    }
+    return path_from_ucs2(units,n,ent->alias,sizeof(ent->alias));
+}
+/* The freestanding kernel has no strchr. */
+static bool find_pattern_wild(const char *p)
+{
+    for (; *p; p++) if (*p=='*' || *p=='?') return true;
+    return false;
+}
+static __attribute__((noinline)) int find_view(struct vfs_table *t,struct vfs_find *f,const struct nl_namespace *views,struct fat_entry *ent) {
+    struct fat_volume *vol=t->vfs->volumes[f->drive];
+    for (;;) {
+        unsigned index=f->cursor-FIND_VIEW_BASE;
+        const char *target=0,*leaf=0; bool root_view=f->view_parent[1]==0;
+        if (f->cursor!=UINT32_MAX) {
+            if (root_view) {
+                if (nl_namespace_root_entry) leaf=nl_namespace_root_entry(views,index,!f->wildcard,&target);
+                else { leaf=nl_namespace_root_view(views,index); target=nl_namespace_root_target(views,index); }
+            }
+            else leaf=nl_namespace_child_view(views,f->view_parent,index,&target);
+        }
+        if (!leaf || !target) { f->cursor=UINT32_MAX; return -FS_ENOENT; }
+        f->cursor++;
+        if (f->wildcard && nl_namespace_entry_kind &&
+            nl_namespace_entry_kind(views,f->view_parent,leaf)==NL_NS_DATA) continue;
+        uint32_t dir=vol->type==32 ? vol->root : 0; int e=0; const char *s=target+1;
+        while (*s && !e) {
+            char name[FS_NAME_BYTES]; unsigned n=0;
+            while (*s && *s!='/') { if (n+1>=sizeof(name)) { e=-FS_ENAMETOOLONG; break; } name[n++]=*s++; }
+            name[n]=0; if (e) break;
+            e=vfs_dir_step_locked(t->vfs,vol,dir,name,0,ent,false);
+            if (!e && (*s || root_view) && !(ent->attr&FAT_ATTR_DIR)) e=-FS_ENOTDIR;
+            if (!e) dir=ent->first;
+            if (*s) s++;
+        }
+        if (e==-FS_ENOENT || e==-FS_ENOTDIR) continue; /* a view without its backing directory is not listed */
+        if (e) return e;
+        /* Keep the target's metadata and present it under the view's leaf. */
+        size_t k=strlen(leaf); if (k>=sizeof(ent->name)) continue;
+        e=find_view_alias(leaf,ent); if (e) return e;
+        memcpy(ent->name,leaf,k+1);
+        if ((f->attr_mask&VFS_FIND_DOS) && (f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
+        if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
+        if ((f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(f->pattern,ent->alias) :
+            (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias))) { f->namespace_view=true; return 0; }
+    }
+}
+/* hint: optional retained walk position (vfs_find_next_at); 0 walks the
+ * directory's chain from its first cluster to the cursor on every call. */
+static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent, struct fat_dir_hint *hint) {
+    f->namespace_view=false;
     if (f->ro) {
         if (f->drive>=26 || f->generation!=t->vfs->generation[f->drive]) return -FS_EIO;
         int e=vfs_ro_check_locked(t->vfs,f->drive); if (e) return e;
         struct fs_ro_node n;
         while (!(e=VFS_IO(t->vfs,fs_ro_next(t->vfs->ro_volumes[f->drive],f->ro_directory,&f->cursor,&n)))) {
             if (n.attr & (2|4|16) & ~f->attr_mask) continue;
-            if ((f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
-            if ((f->attr_mask&VFS_FIND_DOS) ? dos_match(f->pattern,n.alias) : (path_wildcard(f->pattern,n.name) || path_wildcard(f->pattern,n.alias))) {
+            if (!(f->attr_mask&VFS_FIND_LFN) && (f->attr_mask&0x3f)==FAT_ATTR_VOLUME) continue;
+            if ((f->attr_mask&VFS_FIND_DOS) ? vfs_dos_match(f->pattern,n.alias) : (path_wildcard(f->pattern,n.name) || path_wildcard(f->pattern,n.alias))) {
                 if (n.size>UINT32_MAX) return -FS_EFBIG; ro_entry(&n,ent); return 0;
             }
         }
@@ -2672,17 +4370,74 @@ static int find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *
     }
 
     if (f->drive>=26 || !t->vfs->volumes[f->drive] || f->generation!=t->vfs->generation[f->drive]) return -FS_EIO;
-    int e;
-    while (!(e=vfs_dir_step_locked(t->vfs,t->vfs->volumes[f->drive],f->directory,0,&f->cursor,ent,(f->attr_mask&VFS_FIND_DOS)!=0))) {
+    int e=-FS_ENOENT;
+    const struct nl_namespace *views=find_views(t,f);
+    while (f->cursor<FIND_VIEW_BASE && !(e=vfs_dir_walk_locked(t->vfs,t->vfs->volumes[f->drive],f->directory,0,&f->cursor,ent,(f->attr_mask&(VFS_FIND_DOS|VFS_FIND_LFN))!=0,hint))) {
+        if (views && !(ent->attr&FAT_ATTR_VOLUME) &&
+            (!f->view_parent[1] ? nl_namespace_root_hidden(views,ent->name) :
+             nl_namespace_child_hidden(views,f->view_parent,ent->name))) continue;
+        unsigned kind=views && nl_namespace_entry_kind ? nl_namespace_entry_kind(views,f->view_parent,ent->name) : 0;
+        if (kind==NL_NS_DATA && f->wildcard) continue;
+        f->namespace_view=kind!=0;
         if ((f->attr_mask&VFS_FIND_DOS) && ((f->attr_mask&0x3f)==FAT_ATTR_VOLUME ? !(ent->attr&FAT_ATTR_VOLUME) : (ent->attr&FAT_ATTR_VOLUME)!=0)) continue;
+        if ((f->attr_mask&VFS_FIND_LFN) && (ent->attr&FAT_ATTR_VOLUME) && !(f->attr_mask&FAT_ATTR_VOLUME)) continue;
         if (ent->attr & (FAT_ATTR_HIDDEN|FAT_ATTR_SYSTEM|FAT_ATTR_DIR) & ~f->attr_mask) continue;
         if ((f->attr_mask&VFS_FIND_DOS) && !(ent->attr&FAT_ATTR_VOLUME)) {
-            if (dos_match(f->pattern,ent->alias)) return 0;
+            if (vfs_dos_match(f->pattern,ent->alias)) return 0;
         } else if (path_wildcard(f->pattern,ent->name) || path_wildcard(f->pattern,ent->alias)) return 0;
     }
-    return e;
+    if (!views || e!=-FS_ENOENT) return e;
+    if (f->cursor<FIND_VIEW_BASE) f->cursor=FIND_VIEW_BASE;
+    return find_view(t,f,views,ent);
 }
-int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_find *f, struct fat_entry *ent) {
+/* Expand physical aliases as native node paths do, so a search through e.g.
+ * Shared/DOCUME~1 has the same children as Shared/Documents. */
+static __attribute__((noinline)) int find_view_parent(struct vfs_table *t,unsigned drive,const char *full,struct vfs_find *f) {
+    struct fat_volume *vol=t->vfs->volumes[drive]; uint32_t dir=root(vol);
+    const char *p=full+1; size_t used=1; memcpy(f->view_parent,"/",2);
+    while (*p) {
+        char name[FS_NAME_BYTES]; size_t n=0;
+        while (*p && *p!='/') name[n++]=*p++;
+        name[n]=0; struct fat_entry ent;
+        int e=vfs_dir_step_locked(t->vfs,vol,dir,name,0,&ent,false); if (e) return e;
+        if (!(ent.attr&FAT_ATTR_DIR)) return -FS_ENOTDIR;
+        n=strlen(ent.name);
+        if (used+n+(used>1)>=sizeof(f->view_parent)) { f->view_parent[0]=0; return 0; }
+        if (used>1) f->view_parent[used++]='/';
+        memcpy(f->view_parent+used,ent.name,n+1); used+=n; dir=ent.first;
+        if (*p) p++;
+    }
+    return dir==f->directory ? 0 : -FS_EBUSY;
+}
+/* The directory a search runs in. On a layout-1 volume the pattern's own
+ * leaf is not a view to substitute ("C:\WINDOWS" searches C:\ for WINDOWS,
+ * "C:\WINDOWS\*.INI" searches the view's backing directory): only the
+ * parent is resolved, exactly as the search was authorized. */
+static __attribute__((noinline)) int find_parent(struct vfs_table *t,const char *p,struct resolved *r,struct vfs_find *f) {
+    unsigned d=t->vfs->default_drive;
+    if (p[0] && p[1]==':') d=(unsigned)(path_upper((uint8_t)p[0])-'A');
+    if (d>=26 || !native_layout_views || !native_layout_views(t->vfs,d)) return resolve(t,p,r);
+    char parent[FS_PATH_BYTES]; size_t n=strlen(p); if (n>=sizeof(parent)) return -FS_ENAMETOOLONG;
+    memcpy(parent,p,n+1); char *leaf=parent;
+    for (char *a=parent;*a;a++) if (*a=='/' || *a=='\\' || *a==':') leaf=a+1;
+    size_t k=strlen(leaf); if (!k || k>=sizeof(r->name)) return k ? -FS_ENAMETOOLONG : -FS_EINVAL;
+    char name[FS_NAME_BYTES]; memcpy(name,leaf,k+1);
+    if (leaf==parent) memcpy(parent,".",2);
+    else if (leaf[-1]==':') { leaf[0]='.'; leaf[1]=0; }
+    else if (leaf-1==parent || (leaf-1==parent+2 && parent[1]==':')) *leaf=0;
+    else leaf[-1]=0;
+    struct fat_entry directory; int e=lookup(t,parent,r,&directory); if (e) return e;
+    if (!(directory.attr&FAT_ATTR_DIR)) return -FS_ENOTDIR;
+    /* View parents are bounded by NL_NS_PATH in the shared child helpers.
+     * A longer ordinary directory can have no such children. */
+    char full[FS_PATH_BYTES]; unsigned drive; e=normalize(t,parent,&drive,full); if (e) return e;
+    f->directory=directory.first; e=find_view_parent(t,drive,full,f); if (e) return e;
+    r->parent=directory.first; memcpy(r->name,name,k+1);
+    return 0;
+}
+static __attribute__((noinline)) int find_first_scan(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent,struct fat_dir_hint *hint) {
+    if (hint) *hint=(struct fat_dir_hint){0};
+    f->network=false; int handled=0,net=vn_find_first(t,p,mask,f,ent,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
     if (ro) {
         int admission=path_lock(t,p,0,0); if (admission) return admission; operation_tag(t->vfs,"find"); char parent[FS_PATH_BYTES];
@@ -2696,7 +4451,8 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
             struct vfs_policy_target grant; /* sec-k03 */
             struct fs_ro_node dir; e=table_authorize(t,p,VFS_POLICY_DIRECTORY,POLICY_READ,&grant);
             if (!e) e=ro_path(t,parent,&f->drive,&dir,0);
-            if (!e) { f->ro=true; f->ro_directory=dir.id; f->generation=t->vfs->generation[f->drive]; f->attr_mask=mask; e=find_next(t,f,ent); }
+            if (!e) { f->ro=true; f->ro_directory=dir.id; f->generation=t->vfs->generation[f->drive]; f->attr_mask=mask;
+                f->wildcard=find_pattern_wild(original_leaf?original_leaf:f->pattern); e=find_next(t,f,ent,0); }
         }
         vfs_unlock(t->vfs); return e;
     }
@@ -2706,20 +4462,30 @@ int vfs_find_first(struct vfs_table *t, const char *p, uint8_t mask, struct vfs_
      * search then behaves as a retained directory description. */
     struct vfs_policy_target grant;
     int e=table_authorize(t,p,VFS_POLICY_DIRECTORY,POLICY_READ,&grant);
-    if (!e) e=resolve(t,p,&r);
+    if (!e) { memset(f,0,sizeof(*f)); e=find_parent(t,p,&r,f); }
     if (!e && !r.name[0]) e=-FS_EINVAL;
     if (!e && !grant.ro && t->subject && (!grant.exists || grant.volume!=t->vfs->volumes[r.drive] || grant.directory!=r.parent)) e=-FS_EBUSY;
-    if (!e) { memset(f,0,sizeof(*f)); f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1); e=find_next(t,f,ent); }
+    if (!e) { f->drive=r.drive; f->directory=r.parent; f->generation=t->vfs->generation[r.drive]; f->attr_mask=mask; memcpy(f->pattern,r.name,strlen(r.name)+1);
+        f->wildcard=find_pattern_wild(original_leaf?original_leaf:f->pattern); e=find_next(t,f,ent,hint); }
     vfs_unlock(t->vfs); return e;
 }
-int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent) {
+int vfs_find_first_scan(struct vfs_table *t,const char *p,uint8_t mask,const char *original_leaf,struct vfs_find *f,struct fat_entry *ent)
+{ return find_first_scan(t,p,mask,original_leaf,f,ent,0); }
+int vfs_find_first(struct vfs_table *t,const char *p,uint8_t mask,struct vfs_find *f,struct fat_entry *ent)
+{ return find_first_scan(t,p,mask,0,f,ent,0); }
+int vfs_find_first_at(struct vfs_table *t,const char *p,uint8_t mask,struct vfs_find *f,struct fat_entry *ent,struct fat_dir_hint *hint)
+{ return find_first_scan(t,p,mask,0,f,ent,hint); }
+int vfs_find_next_at(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent, struct fat_dir_hint *hint) {
+    if(f->network) return vn_find_next(t,f,ent);
     int live=table_live(t); if (live) return live; /* sec-k03 */
     /* Tagged before the reservation: a find is admitted beside readers. */
     int admission=vfs_admit(t->vfs,0,t->request); if (admission) return admission; operation_tag(t->vfs,"find");
     admission=reserve_request(t->vfs,vfs_drive_mask(f->drive),t->request);
     if (admission) { vfs_unlock(t->vfs); return admission; }
-    int e=find_next(t,f,ent); vfs_unlock(t->vfs); return e;
+    int e=find_next(t,f,ent,hint); vfs_unlock(t->vfs); return e;
 }
+int vfs_find_next(struct vfs_table *t, struct vfs_find *f, struct fat_entry *ent)
+{ return vfs_find_next_at(t,f,ent,0); }
 /* Does ancestor contain directory? Resolve on-disk parents, so aliases cannot
  * evade cycle/cwd checks. Root . . references are normalized to root(). */
 static __attribute__((noinline)) int contains(struct vfs *space, struct fat_volume *v, uint32_t ancestor, uint32_t dir) {
@@ -2740,9 +4506,12 @@ int vfs_directory_pinned(struct vfs *v, struct fat_volume *vol, uint32_t directo
         }
     return 0;
 }
-static int busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *ent) {
+/* fx-hlacc3 round 3 (fastfat): a running EXE or loaded DLL cannot be
+ * deleted (access denied, DOS 5) but may itself be renamed. */
+static int busy(struct vfs *v, struct fat_volume *vol, const struct fat_entry *ent, bool rename_source) {
     if (node_find(v,vol,ent)) return -FS_EBUSY;
     if (px_legacy_busy && px_legacy_busy(v,vol,ent)) return -FS_EBUSY;
+    if (!rename_source && px_legacy_image && px_legacy_image(v,vol,ent)) return -FS_EACCES;
     if (!(ent->attr&FAT_ATTR_DIR)) return 0;
     for (unsigned i=0;i<VFS_NODES;i++) if (v->nodes[i].refs && v->nodes[i].volume==vol) {
         int e=contains(v,vol,ent->first,v->nodes[i].entry.parent); if (e) return e<0 ? e : -FS_EBUSY;
@@ -2764,9 +4533,38 @@ static __attribute__((noinline)) int remove_announced(struct vfs *v,struct fat_v
     if (!e && px_legacy_changed) px_legacy_changed(v,vol,&before,0,false);
     return e;
 }
+/* fx-bc-ntfsw: delete or rmdir on a writable fs_ro volume. Open files and
+ * directories holding open files or a current directory are busy. */
+static __attribute__((noinline)) int ro_remove(struct vfs_table *t, const char *path, bool dir) {
+    int admission=path_lock(t,path,0,0); if (admission) return admission; operation_tag(t->vfs,"unlink");
+    struct vfs_policy_target grant; struct fs_ro_node n, parent; unsigned d=26, pd; char leaf[FS_NAME_BYTES];
+    int e=table_authorize(t,path,0,POLICY_REMOVE,&grant);
+    if (!e) e=ro_path(t,path,&d,&n,0);
+    /* A read-only volume refuses every removal, its root included, as EROFS. */
+    if (!e) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[d]));
+    if (!e) e=ro_parent(t,path,&pd,&parent,leaf);
+    if (!e && dir != ((n.attr&FS_RO_DIRECTORY)!=0)) e=dir ? -FS_ENOTDIR : -FS_EACCES;
+    if (!e && !dir && (n.attr&FS_RO_READONLY)) e=-FS_EACCES;
+    if (!e && ro_open_id(t->vfs,t->vfs->ro_volumes[d],n.id)) e=-FS_EBUSY;
+    if (!e && dir) {
+        /* A current directory at or below it keeps it (DOS refuses too). */
+        char full[FS_PATH_BYTES]; unsigned dd;
+        if (!path_normalize(path,d,t->cwd[d],&dd,full)) {
+            size_t len=strlen(full);
+            for (unsigned i=0;i<VFS_TABLES && !e;i++) {
+                struct vfs_table *o=t->vfs->tables[i]; if (!o) continue;
+                if (!strncmp(o->cwd[d],full,len) && (o->cwd[d][len]==0 || o->cwd[d][len]=='/')) e=-FS_EBUSY;
+            }
+        }
+    }
+    if (!e) e=VFS_IO(t->vfs,fs_ro_remove(t->vfs->ro_volumes[d],parent.id,n.name));
+    if (!e) namespace_changed();
+    vfs_unlock(t->vfs); return e;
+}
 static int remove_path(struct vfs_table *t, const char *path, bool dir) {
+    int handled=0,net=vn_stat_mutate(t,path,0,dir ? 2 : 1,0,&handled); if(handled) return net;
     int ro=ro_target(t,path); if (ro<0) return ro;
-    if (ro) return -FS_EROFS;
+    if (ro) return ro_remove(t,path,dir);
     uint32_t turn; int admission=path_lock_writer(t,path,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"unlink"); struct resolved r; struct fat_entry ent;
     struct vfs_policy_target grant; /* sec-k03: REMOVE on the object, OWNER lease */
     int e=table_authorize(t,path,0,POLICY_REMOVE,&grant);
@@ -2775,7 +4573,7 @@ static int remove_path(struct vfs_table *t, const char *path, bool dir) {
     if (!e && !target_matches(t,&grant,t->vfs->volumes[r.drive],&ent,0)) e=-FS_EBUSY;
     if (!e) {
         struct fat_volume *v=t->vfs->volumes[r.drive];
-        if (!(e=busy(t->vfs,v,&ent))) e=remove_announced(t->vfs,v,&ent,dir);
+        if (!(e=busy(t->vfs,v,&ent,false))) e=remove_announced(t->vfs,v,&ent,dir);
     }
     writer_unlock(t->vfs,turn); return e;
 }
@@ -2800,7 +4598,7 @@ int vfs_log_rotate(struct vfs_table *t, const char *current, const char *previou
         if (r.drive!=drive || r.parent!=parent || !r.name[0]) { e=-FS_EINVAL; break; }
         if (present[i]) {
             if (entries[i].attr&(FAT_ATTR_RO|FAT_ATTR_DIR)) { e=-FS_EACCES; break; }
-            e=busy(v,v->volumes[drive],&entries[i]);
+            e=busy(v,v->volumes[drive],&entries[i],false);
         }
     }
     if (!e && v->volumes[drive]->readonly) e=-FS_EROFS;
@@ -2822,12 +4620,33 @@ int vfs_log_rotate(struct vfs_table *t, const char *current, const char *previou
 }
 int vfs_delete(struct vfs_table *t, const char *p) { return remove_path(t,p,false); }
 int vfs_rmdir(struct vfs_table *t, const char *p) { return remove_path(t,p,true); }
+static __attribute__((noinline)) int ro_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
+    int admission=path_lock(t,p,0,0); if (admission) return admission; operation_tag(t->vfs,"mkdir");
+    struct vfs_policy_target grant; struct fs_ro_node n, parent; unsigned d=26; char leaf[FS_NAME_BYTES];
+    int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR,0,&grant);
+    /* fx-redsd: a read-only volume (ISO 9660/UDF, NTFS mounted read-only)
+     * refuses the create before the name is looked up, existing or not:
+     * the F4 media contract ("every write/create ... mutation returns
+     * EROFS"), NT CDFS CdCommonCreate (FILE_CREATE is STATUS_ACCESS_DENIED
+     * before CdNormalizeFileNames and the walk) and the native layer's
+     * mkdir_inner (posixpath.c). Only a writable NTFS volume reports an
+     * existing name as EEXIST (CreateDirectory's ERROR_ALREADY_EXISTS). */
+    if (!e) { unsigned w=t->drive; if (p && p[0] && p[1]==':') w=(unsigned)(path_upper((uint8_t)p[0])-'A');
+              if (w<26 && t->vfs->ro_volumes[w]) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[w])); }
+    if (!e && t->subject && grant.exists) e=-FS_EEXIST;
+    if (!e) { e=ro_path(t,p,&d,&n,0); e=!e ? -FS_EEXIST : e==-FS_ENOENT ? 0 : e; }
+    if (!e) e=ro_parent(t,p,&d,&parent,leaf);
+    if (!e) e=VFS_IO(t->vfs,fs_ro_create(t->vfs->ro_volumes[d],parent.id,leaf,(uint8_t)(attr&7),true,&n));
+    if (!e) namespace_changed();
+    vfs_unlock(t->vfs); return e;
+}
 int vfs_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
+    int handled=0,net=vn_stat_mutate(t,p,0,0,0,&handled); if(handled) return net;
     int ro=ro_target(t,p); if (ro<0) return ro;
-    if (ro) return -FS_EROFS;
+    if (ro) return ro_mkdir(t,p,attr);
     uint32_t turn; int admission=path_lock_writer(t,p,0,0,&turn); if (admission) return admission; operation_tag(t->vfs,"mkdir"); struct resolved r; struct fat_entry ent;
     struct vfs_policy_target grant; /* sec-k03: ADD on the actual parent and the name's rule */
-    int e=table_authorize(t,p,VFS_POLICY_MISSING,0,&grant);
+    int e=table_authorize(t,p,VFS_POLICY_MISSING|VFS_POLICY_CREATE_DIR,0,&grant);
     if (!e && t->subject && grant.exists) e=-FS_EEXIST;
     if (!e) e=resolve(t,p,&r);
     if (!e && !r.name[0]) e=-FS_EEXIST;
@@ -2835,9 +4654,34 @@ int vfs_mkdir(struct vfs_table *t, const char *p, uint8_t attr) {
     if (!e) e=vfs_fat_transaction_locked(t->vfs,t->vfs->volumes[r.drive],(struct fat_transaction_args){.op=FAT_TX_CREATE,.directory=r.parent,.name=r.name,.attr=attr|FAT_ATTR_DIR,.entry=&ent});
     writer_unlock(t->vfs,turn); return e;
 }
-int vfs_rename(struct vfs_table *t, const char *from, const char *to) {
-    int ro=ro_target(t,from); if (ro<0) return ro; if (ro) return -FS_EROFS;
-    ro=ro_target(t,to); if (ro<0) return ro; if (ro) return -FS_EROFS;
+/* One scratch node and one name: keeps the i686 frame under 4 KiB. */
+static __attribute__((noinline)) int ro_rename(struct vfs_table *t, const char *from, const char *to) {
+    int admission=path_lock(t,from,to,0); if (admission) return admission; operation_tag(t->vfs,"rename");
+    struct vfs_policy_target source={0}, target={0}; struct fs_ro_node a, scratch;
+    unsigned da=26, db=26, dd; char leaf[FS_NAME_BYTES]; int e=0; uint64_t from_dir=0, to_dir=0;
+    if (t->subject) e=px_table_rename_locked ? px_table_rename_locked(t,from,to,&source,&target) : -FS_EACCES;
+    if (!e) e=ro_path(t,from,&da,&a,0);
+    if (!e) { e=ro_parent(t,from,&dd,&scratch,leaf); from_dir=scratch.id; }
+    if (!e) { e=ro_parent(t,to,&db,&scratch,leaf); to_dir=scratch.id; }
+    if (!e && da!=db) e=-FS_EXDEV;
+    if (!e) e=VFS_IO(t->vfs,fs_ro_writable(t->vfs->ro_volumes[da]));
+    if (!e) {
+        int x=ro_path(t,to,&dd,&scratch,0);
+        /* The target must not exist, except the same file (a case change). */
+        if (!x && (scratch.id!=a.id || to_dir!=from_dir)) e=-FS_EEXIST;
+        else if (x && x!=-FS_ENOENT) e=x;
+    }
+    if (!e && ro_open_id(t->vfs,t->vfs->ro_volumes[da],a.id)) e=-FS_EBUSY;
+    if (!e) e=VFS_IO(t->vfs,fs_ro_rename(t->vfs->ro_volumes[da],from_dir,a.name,to_dir,leaf));
+    if (!e) namespace_changed();
+    vfs_unlock(t->vfs); return e;
+}
+static int rename_entry(struct vfs_table *t, const char *from, const char *to,bool relocate) {
+    int handled=0,net=vn_stat_mutate(t,from,to,3,0,&handled); if(handled) return net;
+    int ro=ro_target(t,from); if (ro<0) return ro;
+    int ro_to=ro_target(t,to); if (ro_to<0) return ro_to;
+    if (ro && ro_to) return ro_rename(t,from,to);
+    if (ro || ro_to) return -FS_EXDEV;
     uint32_t turn; int admission=path_lock_writer(t,from,to,0,&turn); if (admission) return admission; operation_tag(t->vfs,"rename"); struct resolved a,b; struct fat_entry ent;
     /* sec-k03: both endpoints, a replaced object and the policy boundary,
      * decided before the legacy lookups read anything. */
@@ -2850,15 +4694,30 @@ int vfs_rename(struct vfs_table *t, const char *from, const char *to) {
     if (!e && t->subject && (!target_matches(t,&source,t->vfs->volumes[a.drive],&ent,0) ||
         (!target.exists && !target_matches(t,&target,t->vfs->volumes[b.drive],0,b.parent)))) e=-FS_EBUSY;
     if (!e) {
-        struct fat_volume *v=t->vfs->volumes[a.drive]; e=busy(t->vfs,v,&ent);
+        struct fat_volume *v=t->vfs->volumes[a.drive]; e=busy(t->vfs,v,&ent,true);
         if (!e && (ent.attr&FAT_ATTR_DIR)) { e=contains(t->vfs,v,ent.first,b.parent); if (e>0) e=-FS_EINVAL; }
         if (!e) {
             struct fat_entry before=ent;
-            e=vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=FAT_TX_RENAME,.entry=&ent,.directory=b.parent,.name=b.name,.borrowed=true});
+            e=vfs_fat_transaction_locked(t->vfs,v,(struct fat_transaction_args){.op=relocate ? FAT_TX_RENAME_REPLACE : FAT_TX_RENAME,.entry=&ent,.directory=b.parent,.name=b.name,.borrowed=true});
             if (!e && px_legacy_changed) px_legacy_changed(t->vfs,v,&before,&ent,false);
         }
     }
     writer_unlock(t->vfs,turn); return e;
+}
+int vfs_rename(struct vfs_table *t,const char *from,const char *to) { return rename_entry(t,from,to,false); }
+int vfs_rename_relocate(struct vfs_table *t,const char *from,const char *to) { return rename_entry(t,from,to,true); }
+/* fx-layout R3-3: when a view was substituted the table keeps the LOGICAL
+ * text as its cwd (C:\WINDOWS, not the backing directory), so '..' and
+ * TRUENAME behave as the program expects; the cluster is the physical one.
+ * DOS tables get it upper-cased, as DOS reports a current directory. */
+static __attribute__((noinline)) int cwd_logical(struct vfs_table *t,const char *p,const char *physical,char canonical[FS_PATH_BYTES]) {
+    unsigned d=t->vfs->default_drive, drive;
+    if (p[1]==':') d=(unsigned)(path_upper((uint8_t)p[0])-'A');
+    char logical[FS_PATH_BYTES]; int e=path_normalize(p,d,t->cwd[d],&drive,logical); if (e) return e;
+    if (!strncmp(logical,physical,FS_PATH_BYTES)) return 0; /* no view: keep the on-disk spelling */
+    bool dos=t->owner_type==VFS_OWNER_DOS || (!t->owner_registered && t->owner && t->owner!=(uintptr_t)t);
+    if (dos) for (char *c=logical;*c;c++) if (*c>='a' && *c<='z') *c-=32;
+    memcpy(canonical,logical,strlen(logical)+1); return 0;
 }
 int vfs_chdir(struct vfs_table *t, const char *p) {
     int ro=ro_target(t,p); if (ro<0) return ro;
@@ -2892,7 +4751,8 @@ int vfs_chdir(struct vfs_table *t, const char *p) {
                 if (used+n>=sizeof(canonical)) { e=-FS_ENAMETOOLONG; break; }
                 memcpy(canonical+used,component,n+1); used+=n; dir=ent.first; if (*s) s++;
             }
-            if (!e) { memcpy(t->cwd[d],canonical,used+1); t->cwd_cluster[d]=dir; }
+            if (!e) e=cwd_logical(t,p,full,canonical);
+            if (!e) { memcpy(t->cwd[d],canonical,strlen(canonical)+1); t->cwd_cluster[d]=dir; }
         }
     }
     vfs_unlock(t->vfs); return e;
@@ -2909,7 +4769,17 @@ int vfs_getcwd(struct vfs_table *t, unsigned d, char out[FS_PATH_BYTES]) {
 int vfs_free_space(struct vfs_table *t, unsigned d, uint64_t *bytes, uint32_t *cb) {
     if (d<26 && t->vfs->ro_volumes[d]) {
         if (!bytes || !cb) return -FS_EINVAL; vfs_lock(t->vfs,vfs_drive_mask(d));
-        int e=vfs_ro_check_locked(t->vfs,d); if (!e) { *bytes=0; *cb=t->vfs->ro_volumes[d]->dev->sector_size; }
+        int e=vfs_ro_check_locked(t->vfs,d);
+        if (!e && t->vfs->ro_volumes[d]->writable && t->vfs->ro_volumes[d]->ops->write)
+            e=VFS_IO(t->vfs,fs_ro_free_space(t->vfs->ro_volumes[d],bytes,cb)); /* fx-bc-ntfsw: mounted read-write */
+        else if (!e) {
+            struct fs_ro_volume *ro=t->vfs->ro_volumes[d];
+            struct fs_ro_space space={.cluster_bytes=ro->dev->sector_size};
+            if (ro->ops->space) e=VFS_IO(t->vfs,ro->ops->space(ro,&space));
+            if (!e) e=vfs_ro_check_locked(t->vfs,d);
+            if (!e && (!space.cluster_bytes || space.free_clusters>UINT64_MAX/space.cluster_bytes)) e=-FS_EINVAL;
+            if (!e) { *bytes=space.free_clusters*space.cluster_bytes; *cb=space.cluster_bytes; }
+        }
         vfs_unlock(t->vfs); return e;
     }
 
@@ -2917,6 +4787,17 @@ int vfs_free_space(struct vfs_table *t, unsigned d, uint64_t *bytes, uint32_t *c
     struct fat_volume *v=t->vfs->volumes[d]; int e=v ? 0 : -FS_ENOENT;
     if (v) { *cb=(uint32_t)v->spc*512; *bytes=(uint64_t)fat_free_estimate(v,0) * *cb; } /* fx-17b: bound while counting */
     vfs_unlock(t->vfs); return e;
+}
+/* fx-sshdisk: whether vfs_free_space answered an exact count (false while a
+ * FAT volume's free clusters are still being counted: the answer is then an
+ * upper bound). Read-only/NTFS volumes report exact space. */
+bool vfs_free_space_known(struct vfs_table *t, unsigned d) {
+    if (d>=26) return false;
+    vfs_lock(t->vfs,vfs_drive_mask(d));
+    bool known=t->vfs->ro_volumes[d]!=0;
+    struct fat_volume *v=t->vfs->volumes[d];
+    if (v) { (void)fat_free_estimate(v,&known); }
+    vfs_unlock(t->vfs); return known;
 }
 
 /* G29d: program starts are queued here by exec (fdtable.c image_fat, the
@@ -2926,6 +4807,26 @@ int vfs_free_space(struct vfs_table *t, unsigned d, uint64_t *bytes, uint32_t *c
  * inside exec and so waited on C: publication (QEMU 56e58374). The record is
  * advisory: the queue is bounded, an overflow drops the oldest start, and a
  * stale identity is ignored at use (fat_startup.inc). */
+void vfs_startup_observe_locked(struct vfs_description *d,struct fat_volume *vol,const struct fat_entry *file,uint64_t position,size_t bytes)
+{
+    if(!bytes || !vol || !vol->spc || vol->readonly || !file->size || d->startup_written ||
+        (file->attr&FAT_ATTR_DIR) || path_equal(file->alias,"CIUKIST.LOG") || path_equal(file->alias,"CIUKIDF.LOG"))return;
+    uint32_t now=fs_now_ms();
+    if(!d->startup_started){d->startup_started=true;d->startup_begin=now;}
+    if(now-d->startup_begin>30000 || position>=file->size)return;
+    if(bytes>file->size-position)bytes=(size_t)(file->size-position);
+    uint32_t unit=(uint32_t)vol->spc*512;
+    uint32_t last=(uint32_t)((position+bytes-1)/unit);
+    for(uint32_t c=(uint32_t)(position/unit);c<=last && d->startup_count<VFS_STARTUP_READS;c++) {
+        bool seen=false;for(unsigned i=0;i<d->startup_count;i++)if(d->startup_order[i]==c)seen=true;
+        if(!seen)d->startup_order[d->startup_count++]=c;
+    }
+}
+void vfs_startup_finish_locked(struct vfs *v,struct vfs_description *d,struct fat_volume *vol,const struct fat_entry *file)
+{
+    if(!d->startup_written && d->startup_count)vfs_startup_record_locked(v,vol,file,d->startup_order,d->startup_count);
+    d->startup_count=0;
+}
 void vfs_startup_record_locked(struct vfs *v,struct fat_volume *vol,const struct fat_entry *file,
                               const uint32_t *order,unsigned count)
 {
@@ -3011,7 +4912,18 @@ static int startup_write(struct vfs *v,struct vfs_table *table,unsigned drive,st
             if (!e) e=vfs_write(table,fd,data,size,&done);
             if (!e && done!=size) e=-FS_EIO;
             if (!e && log.size>size) e=vfs_truncate(table,fd,size);
-            if (!e) e=vfs_commit(table,fd);
+            /* fx-brightset: no vfs_commit. It is FAT_TX_COMMIT, a durable
+             * commit of the whole volume (every writer's dirty blocks, the
+             * ordered drain and FLUSH CACHE): on T23 trial a0e05877 each
+             * flush of this 3584-byte log took 267-1035 ms during a logon,
+             * every 0.5-2 s, while ACCOUNTS lookups, registry requests and
+             * the Shut Down dialog waited (registry op=16 1955 ms,
+             * account_ms 1944). The log is advisory, like Windows 98 Task
+             * Monitor's Applog records (Windows 98 Resource Kit ch. 10,
+             * "Disk Defragmenter"), and self-validating (magic, volume
+             * serial, CRC: a torn or stale record reads as empty,
+             * fat_startup.inc): the lazy writer and the shutdown flush make
+             * it durable. */
         }
         int closed=vfs_close(table,fd);
         if (!e) e=closed;
@@ -3072,3 +4984,5 @@ int vfs_startup_flush(struct vfs *v,bool wait)
     fs_page_free(data); fs_page_free(spare);
     return result ? result : (int)written;
 }
+
+#include "network_legacy.inc"

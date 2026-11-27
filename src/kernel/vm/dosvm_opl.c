@@ -7,6 +7,7 @@
  * (behaviour only, no code). Research: docs/design/f3-acceptance.md, f3-05.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/timing.h>
 #include "dosvm_internal.h"
 
 static const uint32_t opl_clock_us[2] = {80, 320};
@@ -14,13 +15,41 @@ static const uint32_t opl_clock_us[2] = {80, 320};
 void dosvm_opl_init(struct dosvm *v)
 {
     memset(&v->audio.opl, 0, sizeof(v->audio.opl));
+    v->audio.opl.timer_rate = g_tsc_per_ms;
+    v->audio.opl.timer_at = g_tsc_per_ms ? dosvm_perf_stamp() : g_ticks;
     for (unsigned t = 0; t < 2; t++) v->audio.opl.timer[t].period = 256u * opl_clock_us[t];
 }
 
-/* VM microseconds: the elapsed host milliseconds plus the virtual ISA time
- * of OPL accesses inside the current millisecond (about 1 us per access,
- * capped below the next tick), so detection delay loops observe time. */
-static uint64_t opl_us(const struct dosvm *v) { return v->audio.ms * 1000u + v->audio.opl.io_us; }
+/* The physical FM oscillator does not stop when the CPU waits in the BIOS,
+ * yields through INT 28h or is descheduled. The guest-paced PIT deliberately
+ * excludes those intervals. Keep an independent monotonic clock, retaining
+ * fractional TSC microseconds and every retired ISA access, without the old
+ * 999-us saturation/reset. See validation/fx-wackyopl-host.md.
+ * fx-exitcost: RDTSC without CPUID (dosvm_perf_stamp), as the exit
+ * boundaries: every status read samples it, and Duke Nukem 3D polls the
+ * status port after each register write (about 12,000 reads a second on
+ * the T23, two CPUIDs, about 0.25 us, each). */
+void dosvm_opl_sync(struct dosvm *v)
+{
+    struct dosvm_opl *o = &v->audio.opl;
+    uint64_t rate = g_tsc_per_ms, now = rate ? dosvm_perf_stamp() : g_ticks;
+    if (rate != o->timer_rate) o->timer_fraction = 0;
+    else if (!v->fullscreen_parked && !v->audio.suspended && now >= o->timer_at) {
+        uint64_t elapsed = now - o->timer_at;
+        if (rate) {
+            uint64_t fraction = elapsed % rate * 1000u + o->timer_fraction;
+            o->timer_us += elapsed / rate * 1000u + fraction / rate;
+            o->timer_fraction = fraction % rate;
+        } else o->timer_us += elapsed * 1000u;
+    }
+    o->timer_at = now;
+    o->timer_rate = rate;
+}
+static uint64_t opl_us(struct dosvm *v)
+{
+    dosvm_opl_sync(v);
+    return v->audio.opl.timer_us;
+}
 uint64_t dosvm_audio_now(const struct dosvm *v)
 {
     return v->audio.clock + (uint64_t)v->audio.opl.io_us * DOSVM_AUDIO_PER_MS / 1000u;
@@ -81,6 +110,7 @@ static void opl_write(struct dosvm *v, uint8_t value)
     dosvm_audio_event(v, DOSVM_EVENT_OPL, (uint16_t)reg, value);
     if (reg == 2 || reg == 3) {
         /* A new count applies from the next reload, as on the chip. */
+        opl_timer_update(&o->timer[reg - 2], now);
         o->timer[reg - 2].period = (256u - value) * opl_clock_us[reg - 2];
     } else if (reg == 4) {
         for (unsigned i = 0; i < 2; i++) opl_timer_update(&o->timer[i], now);
@@ -120,9 +150,15 @@ uint8_t dosvm_opl_status(struct dosvm *v)
  * select array 0 (OPL2 compatibility). */
 uint8_t dosvm_opl_io(struct dosvm *v, unsigned port, bool write, uint8_t value)
 {
+    dosvm_pit_io_delay(v, 1);
     struct dosvm_opl *o = &v->audio.opl;
+    /* Wall time is sampled lazily by status/data writes (or suspension),
+     * once per consumed timer timestamp; every ISA cycle still counts. */
+    if (!v->fullscreen_parked && !v->audio.suspended) o->timer_us++;
     if (o->io_us < 999) o->io_us++;
-    if (!write) return (port & 1) ? 0xFF : dosvm_opl_status(v);
+    /* YMF262 status is defined only with A0=A1=0. Other reads float;
+     * DOSBox likewise returns FFh on bank 1 and data ports. */
+    if (!write) return (port & 3) ? 0xFF : dosvm_opl_status(v);
     if (port & 1) { opl_write(v, value); return 0xFF; }
     bool array1 = (port & 2) && ((o->regs[0x105] & 1) || value == 0x05);
     o->address = (uint16_t)(array1 ? 0x100u | value : value);

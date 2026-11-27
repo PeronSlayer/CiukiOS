@@ -64,7 +64,8 @@ static void test_launch_input(void)
         d.now_ns+=100000000ull; desk_shell_tick(&d); shell_service(&d); desk_flush(&d,box);
     }
     assert(dosbox_spawns==before+1 && control_spawns==controls && !d.sh.want_run[0] && d.action<0);
-    assert(d.focus==box && !d.sh.autoplay.open && d.sh.autoplay.waiting==(1u<<4));
+    autoplay_drain(&d);
+    assert(d.focus==box && d.sh.autoplay.open && !d.sh.autoplay.waiting);
     for (unsigned i=sent;i<fake_sent;i++) {
         struct desk_packet p; assert(desk_parse(&fake_messages[i],0,NULL,&p)); assert(p.opcode!=DESK_KEY);
     }
@@ -75,7 +76,9 @@ static void test_launch_input(void)
     assert(d.menu_open && d.sh.levels==1);
     assert(media_read(&d)); shell_service(&d);
     assert(d.menu_open && d.sh.levels==1);
-    assert(d.sh.autoplay.waiting==(1u<<4) && !d.sh.autoplay.open);
+    /* fx-animfluid round 4: the worker probes the new medium under the menu;
+     * the prompt is what waits for the command to end. */
+    assert(!d.sh.autoplay.waiting && d.sh.autoplay.phase!=AP_IDLE && !d.sh.autoplay.open);
     /* Follow Run by identity: G7 inserts Find before Help/Run. */
     int run=item_at(&d.sh.menus[0],"Run..."); assert(run>=0);
     for (unsigned i=0;i<SH_ITEMS && d.sh.menus[0].hot!=run;i++) input_tap(&d,DU_KEY_DOWN);
@@ -91,7 +94,7 @@ static void test_launch_input(void)
     assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_RUN && control_spawns==controls);
     expect_control_arg="--panel=sounds";
     input_tap(&d,DU_KEY_ENTER); shell_service(&d); desk_flush(&d,box);
-    assert(control_spawns==controls+1 && d.sh.autoplay.waiting==(1u<<4)); assert_launch_empty(&d);
+    assert(control_spawns==controls+1 && !d.sh.autoplay.open && d.sh.autoplay.phase!=AP_IDLE); assert_launch_empty(&d);
     for (unsigned i=sent;i<fake_sent;i++) {
         struct desk_packet p; assert(desk_parse(&fake_messages[i],0,NULL,&p));
         if (fake_destinations[i]==d.clients[box].channel && p.opcode==DESK_KEY) assert(!p.event.value);
@@ -127,10 +130,10 @@ static void test_launch_input(void)
     input_tap(&d,DU_KEY_DOWN); shell_service(&d); assert(control_spawns==controls+1);
     expect_control_arg="--panel=sounds"; input_tap(&d,DU_KEY_ENTER);
     assert(control_spawns==controls+2); assert_launch_empty(&d); expect_control_arg=NULL;
-    /* A completed frame is not permission to take input from the DOS window.
-     * Pending prompts resume when a user click returns focus to the desktop. */
+    /* A completed frame permits a background prompt, never DOS input theft. */
     for (unsigned i=0;i<DESK_CLIENTS;i++) d.clients[i].awaiting_frame=0;
-    shell_service(&d); assert(d.focus==box && !d.sh.autoplay.open && d.sh.autoplay.waiting);
+    shell_service(&d); autoplay_drain(&d);
+    assert(d.focus==box && d.sh.autoplay.open && !d.sh.autoplay.waiting);
     d.mouse_x=1000; d.mouse_y=100;
     struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
     desk_input(&d,&click); click.value=0; desk_input(&d,&click); assert(d.focus<0);
@@ -141,6 +144,6 @@ static void test_launch_input(void)
     desk_autoplay_stop(&d); free(d.pixels);
     free(d.sh.wall); free(d.sh.autoplay.workspace);
     puts("PASS F2-76 idle USB launch: exact bare dosbox argv, no unsolicited command or settings launch");
-    puts("PASS F2-76 media race: Start, Run and focused DOS retain input; only explicit activation launches Sounds; AutoPlay waits for desktop focus");
+    puts("PASS F2-76 media race: Start, Run and focused DOS retain input; only explicit activation launches Sounds; AutoPlay presents without activating");
     puts("PASS F2-76 launch isolation: startup/menu, Run, short command vector, spawn/lookup/validation failures clear both payload forms");
 }

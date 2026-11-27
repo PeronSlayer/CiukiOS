@@ -16,7 +16,7 @@
 #define CP_MAX_BYTES (16u * 1024u * 1024u)
 enum cp_driver { CP_TEXT, CP_POSTSCRIPT, CP_PCL };
 enum cp_state { CP_QUEUED, CP_PAUSED, CP_PRINTING, CP_OFFLINE, CP_ERROR };
-enum cp_control { CP_PAUSE = 1, CP_RESUME, CP_CANCEL };
+enum cp_control { CP_PAUSE = 1, CP_RESUME, CP_CANCEL, CP_RESTART };
 /* Dimensions and margins are points (1/72 inch); ranges are inclusive, 0=all. */
 struct cp_page {
     uint32_t width, height, landscape;
@@ -41,7 +41,7 @@ struct cp_job {
     uint32_t magic, version, id, printer, state, bytes, offset, completed;
     struct cp_page page;
     char title[CP_TITLE];
-    char target[CP_PATH];
+    char target[CP_PATH]; /* explicit output, or worker-pinned delivery route */
 };
 void cp_page_default(struct cp_page *);
 int cp_page_valid(const struct cp_page *);
@@ -51,10 +51,32 @@ int cp_config_save(const char *root, const struct cp_config *);
 int cp_add_printer(const char *root, const char *name, const char *port, unsigned driver, unsigned *index);
 int cp_set_default(const char *root, unsigned printer);
 int cp_printer_pause(const char *root, unsigned printer, int pause);
+/* Offline is a durable user choice, independent of printer/job pause. */
+int cp_printer_offline(const char *root, unsigned printer, int offline);
+int cp_printer_is_offline(const char *root, unsigned printer);
+/* Capture Printer Port (Windows 98, fx-netprint): CiukiDOS-mode output to
+ * LPT1..LPT3 (port 0..2) of this queue's VMs goes to `printer`, normally a
+ * network printer; CP_PRINTERS ends the capture. The record is
+ * <queue>/capture (struct cp_capture), read by the DOS VM print capture
+ * (src/kernel/vm/dosvm_print.c) before its port-to-printer routing. */
+#define CP_CAPTURE_MAGIC 0x31504143u
+struct cp_capture { uint32_t magic, printer[3]; };
+int cp_capture_set(const char *root, unsigned port, unsigned printer);
+int cp_capture_get(const char *root, unsigned port, unsigned *printer);
+/* NET USE LPTn: uses the same per-user capture record as Printers and DOS. */
+int cp_capture_connect(const char *root, unsigned port, const char *target);
+int cp_capture_target(const char *root, unsigned port, char target[CP_PATH]);
+/* Change one printer without replacing unrelated concurrent settings. */
+int cp_printer_update(const char *root, unsigned printer, const struct cp_printer *);
+/* Reclaim only reservations whose producer owner PID is known to be dead.
+ * A complete job.tmp with matching data is published; incomplete jobs are
+ * discarded. Unknown/live owners are retained. Called by the worker. */
+int cp_recover_queue(const char *root);
 int cp_job_read(const char *root, unsigned id, struct cp_job *);
 /* The slots that exist (jNNN folders), ascending, from one directory read:
  * returns their count, or -1/errno. Scanners read only these slots. */
 int cp_job_ids(const char *root, unsigned ids[CP_JOBS]);
+int cp_job_comment(const char *root, unsigned id, const char *title);
 int cp_job_control(const char *root, unsigned id, enum cp_control);
 int cp_purge(const char *root, unsigned printer);
 /* printer=CP_PRINTERS selects default; target overrides port for Print to File.
@@ -63,6 +85,8 @@ int cp_purge(const char *root, unsigned printer);
 int cp_submit_text(const char *root, unsigned printer, const char *title, const void *text, size_t bytes, const struct cp_page *, const char *target);
 int cp_submit_image(const char *root, unsigned printer, const char *title, const uint32_t *pixels, unsigned width, unsigned height, const struct cp_page *, const char *target);
 int cp_submit_raw(const char *root, unsigned printer, const char *title, const void *data, size_t bytes, const struct cp_page *, const char *target);
+/* Consecutive standard EMF pages; replay is deferred to printspool. */
+int cp_submit_emf(const char *root, unsigned printer, const char *title, const void *data, size_t bytes, const struct cp_page *, const char *target);
 /* G28b: a formatted document for word processors: pages of positioned text, rules and pictures. Coordinates are twips
  * (1/20 point) from the top left of the paper, whatever the orientation; ops are in page order. family 0 sans, 1 serif,
  * 2 mono; flags 1 bold, 2 italic; size in half-points; text is UTF-8 in `text` (the op's offset and length). PostScript
@@ -87,13 +111,47 @@ struct cp_doc {
 void cp_doc_free(struct cp_doc *);
 /* page selects paper, margins and the page range as for the other submitters (NULL: the printer's page). */
 int cp_submit_doc(const char *root, unsigned printer, const char *title, const struct cp_doc *, const struct cp_page *, const char *target);
+/* fx-gap61 CD-3: what the Windows 98 Print and Page Setup dialogs add to a page (PRINTDLG PD_COLLATE, DEVMODE
+ * dmDefaultSource). They are properties of one submission, not of the stored page (struct cp_page and the job and
+ * config records are shared with the kernel DOS capture and the Win32 spooler bridge and keep their layout).
+ * uncollated: with copies > 1 the pages of the document are emitted page by page (1 1 2 2) instead of the whole
+ * document repeated (1 2 1 2); the job is then queued with one copy. It applies to paginated documents (text,
+ * cp_doc); a single page, a picture or an opaque raw stream is the same either way.
+ * source: enum cp_source, or CP_SOURCE_PRINTER (the printer's default from its extension record). Honoured by
+ * PostScript (setpagedevice ManualFeed/MediaPosition) and PCL (Esc & l # H); a text-only printer has no trays. */
+enum cp_source { CP_SOURCE_AUTO, CP_SOURCE_UPPER, CP_SOURCE_LOWER, CP_SOURCE_MANUAL, CP_SOURCES };
+#define CP_SOURCE_PRINTER 255u
+struct cp_submit_options { uint32_t uncollated, source; };
+int cp_submit_text_ex(const char *root, unsigned printer, const char *title, const void *text, size_t bytes, const struct cp_page *, const char *target, const struct cp_submit_options *);
+int cp_submit_image_ex(const char *root, unsigned printer, const char *title, const uint32_t *pixels, unsigned width, unsigned height, const struct cp_page *, const char *target, const struct cp_submit_options *);
+struct cp_doc;
+int cp_submit_doc_ex(const char *root, unsigned printer, const char *title, const struct cp_doc *, const struct cp_page *, const char *target, const struct cp_submit_options *);
+/* Printer extension record <config>/printers.ext: the Comment and the default paper source of each printer (Windows
+ * 98 printer Properties > General Comment, Paper/Setup source). A sidecar of the printer configuration, keyed by
+ * the printer's slot and name (an entry whose name differs from the configured printer's is stale and ignored), so
+ * the config and job records keep their layout. */
+#define CP_COMMENT 64
+#define CP_EXT_MAGIC 0x31585043u
+struct cp_ext_entry { char name[64]; char comment[CP_COMMENT]; uint32_t source; };
+struct cp_ext { uint32_t magic, version; struct cp_ext_entry printers[CP_PRINTERS]; };
+int cp_ext_load(const char *root, struct cp_ext *);   /* defaults when absent; -1/errno when damaged */
+/* The entry of the printer at `slot` of `config`, or NULL when it has none (absent or a different name). */
+const struct cp_ext_entry *cp_ext_for(const struct cp_ext *, const struct cp_config *config, unsigned slot);
+/* Stores name/comment/source for a slot (read-modify-write under the configuration lock). */
+int cp_ext_set(const char *root, unsigned slot, const char *name, const char *comment, unsigned source);
 /* Stream large raw jobs without loading them into memory. */
 int cp_submit_file(const char *root, unsigned printer, const char *title, const char *source, const struct cp_page *, const char *target);
-/* One bounded (1024 bytes) background service step. Returns 1 progress, 0 idle,
+/* One bounded (1024 output bytes) background service step. EMF conversion
+ * precedes delivery in the worker, bounded by the spool/player limits.
+ * Returns 1 progress, 0 idle,
  * -1 error; offline jobs remain queued and are retried on later calls. */
 int cp_service_step(const char *root);
 /* The same step; *offline (if not NULL) counts the published, runnable jobs
  * whose output could not be opened or written in this pass (state Offline). */
+/* fx-notify: called by cp_service_next when a job has printed every copy
+ * (ok=1) or failed for good (ok=0, the job stays in the queue in error);
+ * the background spooler turns it into a desktop notification. NULL: none. */
+extern void (*cp_job_outcome)(const struct cp_job *job, const char *printer, unsigned printer_index, int ok);
 int cp_service_next(const char *root, unsigned *offline);
 /* The worker sleeps until a producer rings its doorbell (Windows: AddJob ->
  * ScheduleJob hands the job to the spooler; it does not poll the folder).

@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production ATA/partition views with scripted task-file, IRQ and clock.
  * The real sync/registry services execute against a fake scheduler/PIC.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -5,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ciuki/kernel.h>
+#include <ciuki/abi.h>
 #include <ciuki/ata.h>
 #include <ciuki/blkpart.h>
 #include <ciuki/registry.h>
@@ -99,6 +101,7 @@ static void outb(uint16_t port, uint8_t v) {
 static void outl(uint16_t port, uint32_t v) { if (port == 0xcf8) native_dma_config_address = v; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; }   /* registry.c pci_write16 (BAR sizing) */
 static bool capture_logs;
 static char captured_logs[4096];
 void klog(const char *fmt, ...)
@@ -245,6 +248,7 @@ bool pci_irq_routed(const struct pci_func *p) { (void)p; return ata_test_route; 
 #include "../../src/kernel/drivers/ata_sis.c"
 #include "../../src/kernel/drivers/ata_ali.c"
 #include "../../src/kernel/drivers/ata_nv.c"
+#include "../../src/kernel/drivers/ata_amd.c"
 #include "../../src/kernel/drivers/ata_addin.c"
 #include "../../src/kernel/drivers/ata_promise.c"
 #include "../../src/kernel/drivers/ata_highpoint.c"
@@ -1026,6 +1030,9 @@ static void test_standby_timer(void)
     CHECK(d->power_mgmt);
     CHECK(!ata_power_command(d,0xe0) && f.command==0xe0);
     CHECK(!ata_power_command(d,0xe1) && f.command==0xe1);
+    d->udma_mode=2;CHECK(!ata_power_command(d,0xef) && f.command==0xef);
+    d->multiple_sectors=8;f.identify[0][47]=0x100|8;
+    CHECK(!ata_power_command(d,0xc6) && f.multiple[0]==8);
     CHECK(!d->block.read(&d->block,0,1,buf));
     unsigned commands = f.commands;
     CHECK(ata_standby_timer(d, 241) == 0 && f.command == 0xe3 && f.idle_count == 241 && f.commands == commands + 1);
@@ -1181,6 +1188,18 @@ static void discovery_fresh(struct fake *f, unsigned topology, bool dma)
         f->taskfile[u][5] = f->kind[u] == PACKET ? 0xeb : 0;
         if (f->kind[u] == PACKET) f->identify[u][0] = 0x8500;
     }
+}
+
+static void test_sata_pata_handoff(void)
+{
+    struct fake f;discovery_fresh(&f,1,false);f.kind[1]=ABSENT;
+    struct pci_func controller={.vendor=0x8086,.device=0x24d1,.class_code=1,.subclass=1,.prog_if=0x85};
+    f.channel.pci=&controller;f.channel.sata=(struct sata_native_port *)(uintptr_t)1;f.channel.sata_sff=true;
+    CHECK(ata_sata_pata_discover(&f.channel)==1 && !f.channel.stopped);
+    CHECK(f.channel.devices[0].identified && f.channel.devices[0].atapi && !f.channel.devices[0].dma_enabled);
+    CHECK(f.identify_atapi[0]==1 && !f.identify_ata[0] && !f.premature_commands);
+    CHECK(f.channel.devices[0].block.queue==&f.channel.requests);
+    puts("PASS SATA combined PATA optical handoff: real F1 reset/signature/IDENTIFY PACKET and queue binding, PIO qualification");
 }
 
 static void test_t23_discovery(void)
@@ -1490,6 +1509,7 @@ static void test_emergency_recorder(void)
 }
 #include "ata_chipset_test.inc"
 #include "ata_addin_test.inc"
+#include "atapi_dma_test.inc"
 static void test_profile_optical_binding(void)
 {
     bool old_initialized=initialized, old_quiescing=channels[0].quiescing; initialized=true;
@@ -1502,13 +1522,19 @@ static void test_profile_optical_binding(void)
 }
 int main(int argc, char **argv)
 {
+    struct ata_buffers *bootmap_backing=ata_storage;
+    ata_storage=NULL;
+    CHECK(ata_init()==-ENOMEM && !ata_device_get(0,0) && !ata_command_count());
+    CHECK(ata_power_resume_ready() && !ata_power_suspend() && !ata_power_resume());
+    ata_storage=bootmap_backing;
     if (argc == 2) {
-        if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
+        if(!strcmp(argv[1],"power-device"))test_standby_timer();
+        else if(!strncmp(argv[1],"addin-",6)) test_ata_addin(argv[1]+6);
         else test_ata_chipset(argv[1]);
         return failures ? 1 : 0;
     }
-    test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
-    test_storage_cache_faults(); test_packets(); test_packet_bursts(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd();
+    test_sata_pata_handoff(); test_t23_discovery(); test_discovery_topologies(); test_identify(); test_data(); test_multiple(); test_faults(); test_views(); test_claims(); test_probe_fixtures();
+    test_storage_cache_faults(); test_packets(); test_packet_spinup(); test_packet_becoming_ready(); test_packet_bursts(); test_packet_large_lba(); test_packet_cache_fills(); test_optical_lifecycle(); test_cd_audio(); test_media_cd(); test_atapi_dma();
     test_dma(); test_f192(); test_constant_pic_masks(); test_emergency_recorder(); test_standby_timer(); test_profile_optical_binding();
     printf("ata/blkpart host tests: %s (waits=%u wakes=%u yields=%u)\n",
            failures ? "FAIL" : "PASS", schedules, wakes, yields);

@@ -8,12 +8,13 @@
 
 static struct desktop d;
 static uint32_t portrait[256*256];
-static char clock_label[24];
-static int clock_x, clock_y;
+static char clock_label[24], date_label[64];
+static int clock_x, clock_y, date_x, date_y;
 void __real_du_text(struct du_canvas *, int, int, const char *, uint32_t);
 void __wrap_du_text(struct du_canvas *c, int x, int y, const char *s, uint32_t colour)
 {
     if (!strcmp(s, clock_label)) { clock_x = x; clock_y = y; }
+    if (!strcmp(s, date_label)) { date_x = x; date_y = y; }   /* the last draw (the shadow comes first) */
     __real_du_text(c, x, y, s, colour);
 }
 static const uint32_t *store(const char *name, unsigned size)
@@ -22,32 +23,57 @@ static void geometry(const char *text, int media)
 {
     snprintf(clock_label, sizeof(clock_label), "%s", text);
     int cw = desk_shell_clock_width_at(&d,d.realtime_second), count = media ? 4 : 3;
+    int language = desk_shell_tray_icon_box(&d, SH_TRAY_LANGUAGE).w;
     struct desk_box t = desk_shell_tray_box(&d);
-    assert(t.w == 12 + cw + count * 20 && t.x + t.w == (int)d.width - 4);
-    assert(t.y == 4 && t.h == DESK_BAR-7);
+    assert(t.w == 12 + cw + count * 20 + (language ? SH_LANG_W + 4 : 0) && t.x + t.w == (int)d.width - 4);
+    assert(t.y == 2 && t.h == DESK_TOPBAR-4);   /* fx-startbar: centred in the 24 px bar */
     int right = t.x + t.w - 6 - cw;
     const enum sh_tray_icon order[]={SH_TRAY_NOTIFICATION,SH_TRAY_VOLUME,SH_TRAY_NETWORK,SH_TRAY_MEDIA};
     for (int i = 0; i < count; i++) {
         struct desk_box b = desk_shell_tray_icon_box(&d, order[i]);
-        assert(b.x + b.w + 4 == right && b.w == 16 && b.h == 16 && b.y == t.y + 4);
+        assert(b.x + b.w + 4 == right && b.w == 16 && b.h == 16 && b.y == t.y + 2 && b.y == (DESK_TOPBAR - 16) / 2);   /* fx-startbar: 16 px icons centred in the bar */
         right = b.x;
     }
-    assert(right == t.x + 6);
+    assert(right == t.x + 6 + (language ? SH_LANG_W + 4 : 0));
     if (!media) assert(!desk_shell_tray_icon_box(&d, SH_TRAY_MEDIA).w);
+    clock_x = clock_y = date_x = date_y = -1;
+    desk_shell_date_text_at(&d, d.realtime_second + (uint64_t)(int64_t)d.local_offset, date_label, sizeof(date_label));
     desk_composite(&d, (struct desk_box){0, 0, d.width, d.height});
-    assert(clock_x == t.x + t.w - 6 - cw + (cw-du_text_width(text))/2 && clock_y == t.y);
+    /* fx-startbar: one line on the bar's centre line; the time right-aligned
+     * in its column, the date right-aligned at the clock's end, the gap
+     * between them, both inside the bar's face rows and clear of the tab. */
+    struct desk_box clock = desk_shell_clock_box(&d), start = desk_start_bounds(&d);
+    int tw = desk_shell_clock_time_width(&d);
+    /* round 2: a capsule one pixel inside the band; the date follows the time at SH_CLOCK_GAP and
+     * ends inside the right padding (its column is the shown date at its widest digits). */
+    assert(clock.w == cw && clock.x + clock.w == t.x + t.w - 6 && clock.y == t.y + 1 && clock.h == t.h - 2);
+    assert(clock_x == clock.x + SH_CLOCK_PAD + tw - du_text_width(text) && clock_y == clock.y + (clock.h - DU_GLYPH_H) / 2);
+    assert(date_x == clock.x + SH_CLOCK_PAD + tw + SH_CLOCK_GAP && date_y == clock_y);
+    assert(date_x + du_text_width(date_label) <= clock.x + clock.w - SH_CLOCK_PAD &&
+           date_x + du_text_width(date_label) >= clock.x + clock.w - SH_CLOCK_PAD - 12);   /* digit slack only */
+    assert(date_x - (clock_x + du_text_width(text)) <= SH_CLOCK_GAP + 4);   /* time and date close together */
+    assert(clock_x + du_text_width(text) + SH_CLOCK_GAP <= date_x && clock_x >= clock.x);
+    assert(clock_y >= 1 && clock_y + DU_GLYPH_H <= DESK_TOPBAR - 2);
+    assert(t.x >= start.x + start.w + 8 || d.width < 400);
+    /* fx-bc-w32q round 4: more tasks than fit keep a minimum button width;
+     * the page with the active task is shown, the others have no button. */
+    int shown = 0, tasks = 0;
     for (int i = 0; i < DESK_CLIENTS; i++) {
         struct desk_box b = desk_task_button(&d, i);
-        assert(b.w > 0 && b.x + b.w <= (int)d.width-DESK_TASK_X && b.y >= (int)d.height-DESK_BAR);
+        tasks += desk_task_visible(&d.clients[i]);
+        if (!b.w) continue;
+        shown++;
+        assert(b.w >= 24 && b.x + b.w <= (int)d.width-DESK_TASK_X && b.y >= (int)d.height-DESK_TASKBAR_H);
     }
+    assert(!tasks || shown > 0);
 }
 static void icon(enum sh_tray_icon which, const char *name, int disabled)
 {
-    uint32_t pixels[256], background[1024*DESK_BAR];
+    uint32_t pixels[256], background[1024*DESK_TOPBAR];
     struct desk_box b = desk_shell_tray_icon_box(&d, which);
     assert(d.width<=1024);
-    struct desk_paint p={background,(int)d.width,DESK_BAR,0,0,(int)d.width,DESK_BAR};
-    desk_paint_bar(&p,0,0,d.width,DESK_BAR,desk_theme->topbar,d.lfb_bytes_per_pixel==2);
+    struct desk_paint p={background,(int)d.width,DESK_TOPBAR,0,0,(int)d.width,DESK_TOPBAR};
+    desk_paint_bar(&p,0,0,d.width,DESK_TOPBAR,desk_theme->topbar,d.lfb_bytes_per_pixel==2);
     for (int y=0; y<16; y++)
         memcpy(pixels+y*16,background+(b.y+y)*d.width+b.x,16*4);
     struct du_canvas c = {pixels, 16, 16, {0, 0, 16, 16}};
@@ -87,32 +113,34 @@ static void click(enum sh_tray_icon which)
 static void language_indicator(void)
 {
     d.sh.cfg.layout_switch=1;
+    d.sh.cfg.language_indicator=1;
     for (int it=0; it<2; it++) {
         d.sh.cfg.keyboard = it ? CFG_KEYS_IT : CFG_KEYS_US;
         struct desk_box b=desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE), t=desk_shell_tray_box(&d);
         struct desk_box v=desk_shell_tray_icon_box(&d,SH_TRAY_VOLUME);
-        assert(b.w==16 && b.h==16 && b.y==v.y);                 /* same size and centre as the other icons */
+        /* fx-startbar round 2: a chip of the clock capsule's rows, wider than an icon, on the icons' centre line */
+        struct desk_box clock=desk_shell_clock_box(&d);
+        assert(b.w==SH_LANG_W && b.h==clock.h && b.y==clock.y && b.y+b.h/2==v.y+v.h/2);
         assert(b.x>=t.x && b.x+b.w<=t.x+t.w && b.y>=t.y && b.y+b.h<=t.y+t.h);
-        assert(b.y+b.h/2 == t.y+t.h/2 || b.y+b.h/2 == t.y+t.h/2-1 || b.y+b.h/2 == t.y+t.h/2+1);
         int x,y; const char *code=desk_shell_language_label(&d,&x,&y);
-        assert(!strcmp(code,it?"It":"En"));
-        int w=du_text_width_font(desk_theme->font_bold,code); if(w>14) w=du_text_width(code);
-        assert(x>=b.x+1 && x+w<=b.x+b.w-1 && y>=b.y+1 && y+DU_GLYPH_H<=b.y+b.h-1);
-        assert(x-b.x == b.x+b.w-(x+w) || x-b.x == b.x+b.w-(x+w)-1 || x-b.x == b.x+b.w-(x+w)+1);
+        assert(!strcmp(code,it?"IT":"EN"));
+        int w=du_text_width_font(desk_theme->font_bold,code);
+        assert(x>b.x+2 && x+w<b.x+b.w-2 && y>=b.y+2 && y+DU_GLYPH_H<=b.y+b.h-2);   /* the bold code inside the round ends */
+        int left=x-b.x, right=b.x+b.w-(x+w); assert(left-right<=1 && right-left<=1);
         /* neighbours keep the tray gap */
         struct desk_box n=desk_shell_tray_icon_box(&d,SH_TRAY_NETWORK);
         assert(b.x+b.w+4==n.x || b.x+b.w+4<=n.x);
         desk_composite(&d,(struct desk_box){0,0,d.width,d.height});
-        int white=0;
-        for (int yy=b.y+1; yy<b.y+b.h-1; yy++) for (int xx=b.x+1; xx<b.x+b.w-1; xx++) {
-            uint32_t px=d.pixels[yy*d.width+xx]&0xFFFFFFu;
-            if (px==0xFFFFFFu) white++;
-            else if (px!=0x000080u) { /* antialiased text pixel */ assert(px!=0); }
-        }
-        assert(d.pixels[(b.y+1)*d.width+b.x+1]==0x000080u || d.pixels[(b.y+1)*d.width+b.x+1]==0xFF000080u);
-        assert(white>=8);
+        /* The chip stands out from the bar and its code from the chip (Ciuki Blue: white on blue). */
+        uint32_t face=d.pixels[(b.y+b.h/2)*d.width+b.x+3]&0xFFFFFFu, bar=d.pixels[(b.y+b.h/2)*d.width+b.x-2]&0xFFFFFFu;
+        if (desk_theme->control_style==DESK_CONTROLS_PLATINUM) assert(face!=bar);
+        unsigned ink=0;
+        for (int yy=b.y+2; yy<b.y+b.h-2; yy++) for (int xx=x; xx<x+w; xx++)
+            ink+=(d.pixels[yy*d.width+xx]&0xFFFFFFu)==(desk_theme->start_text&0xFFFFFFu);
+        assert(ink>=8);   /* opaque strokes of the code */
     }
     d.sh.cfg.layout_switch=0;
+    d.sh.cfg.language_indicator=0;
 }
 static void power_indicator(void)
 {
@@ -121,7 +149,7 @@ static void power_indicator(void)
     d.sh.power_status=(struct ciuki_power_status){.version=CIUKI_POWER_VERSION,.size=sizeof(d.sh.power_status),.ac_online=CIUKI_POWER_UNKNOWN};
     assert(!desk_shell_power_shown(&d) && !desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w);   /* AC-only, no battery: no icon */
     d.sh.power_status.battery_count=1; d.sh.power_status.batteries[0].present=0;
-    assert(!desk_shell_power_shown(&d));                                                    /* empty bay */
+    assert(desk_shell_power_shown(&d) && desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w==16); /* fx-powerdisp: empty bay keeps the plug gauge */
     d.sh.power_status.batteries[0].present=1;
     assert(desk_shell_power_shown(&d) && desk_shell_tray_icon_box(&d,SH_TRAY_POWER).w==16);
     d.sh.power_meter_hidden=1; assert(!desk_shell_power_shown(&d));                         /* the option still hides it */
@@ -175,19 +203,19 @@ static void transitions(void)
 }
 static void shell_layout(void)
 {
-    size_t bytes=(size_t)d.width*DESK_BAR*4;
+    size_t bytes=(size_t)d.width*DESK_TOPBAR*4;
     uint32_t *top=malloc(bytes); assert(top);
     desk_composite(&d,(struct desk_box){0,0,d.width,d.height});
     memcpy(top,d.pixels,bytes);
     /* Focus, captions and notices must never add text to the free top bar. */
     d.focus=0; strcpy(d.clients[0].title,"Caption belongs to the window");
     strcpy(d.notice,"No top-bar notice");
-    desk_composite(&d,(struct desk_box){0,0,d.width,DESK_BAR});
+    desk_composite(&d,(struct desk_box){0,0,d.width,DESK_TOPBAR});
     assert(!memcmp(top,d.pixels,bytes)); d.focus=-1; d.notice[0]=0;
     /* The direct fixture title edit also changes its bottom task label. */
     desk_composite(&d,(struct desk_box){0,0,d.width,d.height});
     struct desk_box orb=desk_start_button(&d);
-    assert(orb.w==38 && orb.h==38 && orb.y+orb.h-DESK_BAR==6);
+    assert(orb.x==0 && orb.y==0 && orb.w==DESK_START_W && orb.h==DESK_TOPBAR);   /* fx-startbar: the tab at the corner */
     d.mouse_x=orb.x+orb.w/2; d.mouse_y=orb.y+orb.h/2;
     d.damage.count=0; desk_shell_motion(&d); assert(d.sh.start_hot); redraw();
     assert(memcmp(top,d.pixels,bytes)); memcpy(top,d.pixels,bytes);
@@ -195,10 +223,10 @@ static void shell_layout(void)
     assert(memcmp(top,d.pixels,bytes));
     assert(desk_menu_box(&d).x==orb.x);
     desk_menu_close(&d); redraw();
-    d.mouse_x=0; d.mouse_y=DESK_BAR+1; desk_shell_motion(&d); redraw();
+    d.mouse_x=0; d.mouse_y=DESK_TOPBAR+1; desk_shell_motion(&d); redraw();
     desk_shell_notify(&d,"Notification","Anchored below the top bar",DU_DLG_ICON_INFO,SH_NOTIFY_DETAILS);
     struct desk_box notice=desk_shell_notification_bounds(&d);
-    assert(notice.y>=DESK_BAR && notice.y+notice.h<=(int)d.height-DESK_BAR);
+    assert(notice.y>=DESK_TOPBAR && notice.y+notice.h<=(int)d.height-DESK_TASKBAR_H);
     redraw(); assert(desk_shell_key(&d,DU_KEY_ESC,1)); redraw();
     free(top);
 }
@@ -213,17 +241,25 @@ int main(void)
         d.portrait=portrait;
         d.icon = store; desk_shell_enable(&d);
         snprintf(d.sh.cfg.theme, sizeof(d.sh.cfg.theme), "%s", desk_theme_at(theme)->name);
-        d.sh.cfg.layout_switch=0;   /* G12's language indicator has its own rows; this one counts the fixed icons */
+        d.sh.cfg.layout_switch=0; d.sh.cfg.language_indicator=0; /* Independent indicator has its own rows. */
         desk_shell_apply(&d);
         d.lfb_bytes_per_pixel=rgb565 ? 2 : 4;
         d.pixels = calloc((size_t)d.width * d.height, 4); assert(d.pixels);
         for (int i = 0; i < DESK_CLIENTS; i++) { d.clients[i].window = 1; d.clients[i].minimized = 1; }
         d.realtime_second = 12 * 3600; d.sh.cfg.clock_24h = 1; d.sh.cfg.clock_seconds = 0;
         geometry("12:00", 0);
+        /* fx-timezone: migration subtracts Rome's bias from realtime and
+         * publishes that bias to the desktop. The visible wall clock stays
+         * 12:00 in winter (+1) and summer (+2). Check the rendered text. */
+        d.realtime_second = 11 * 3600; d.local_offset = 3600;
+        geometry("12:00", 0);
+        d.realtime_second = 10 * 3600; d.local_offset = 7200;
+        geometry("12:00", 0);
+        d.local_offset = 0; d.realtime_second = 12 * 3600;
         language_indicator(); power_indicator();
         printf("TRAY_GEOMETRY %s %u width=%d clock=%d\n", desk_theme->name, d.width,
                desk_shell_tray_box(&d).w, du_text_width("12:00"));
-        icon(SH_TRAY_VOLUME, "audio-volume-high", 0); icon(SH_TRAY_NETWORK, "network-error", 1);
+        icon(SH_TRAY_VOLUME, desk_volume_icon_name(d.sh.volume, d.sh.muted), 0);   /* fx-deskurgent: the speaker follows the level */ icon(SH_TRAY_NETWORK, "network-error", 1);
         d.sh.media.removable_mask = 1u << 4; d.sh.mixer_state = -1; d.sh.muted = 1;
         geometry("12:00", 1);
         icon(SH_TRAY_VOLUME, "audio-volume-muted", 1); icon(SH_TRAY_MEDIA, "drive-removable-media", 0);

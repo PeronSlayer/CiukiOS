@@ -17,6 +17,41 @@ HERE = Path(__file__).with_name('gdi32')
 PIN = HERE/'frames/manifest.json'
 FONT = ROOT/'assets/fonts/liberation/LiberationSans-Regular.ttf'
 
+def single_value(bits):
+    """Exact rational value of a finite IEEE binary32."""
+    from fractions import Fraction
+    exponent, fraction = (bits >> 23) & 255, bits & 0x7fffff
+    value = Fraction(fraction, 1 << 23) * Fraction(2) ** -126 if not exponent else \
+        (1 + Fraction(fraction, 1 << 23)) * Fraction(2) ** (exponent - 127)
+    return -value if bits >> 31 else value
+
+def round_single(value, negative_zero=False):
+    """Bits of VALUE rounded once to binary32, nearest-even (fx-gap61 w32r4)."""
+    from fractions import Fraction
+    sign = 0x80000000 if value < 0 or (value == 0 and negative_zero) else 0
+    v = abs(value)
+    if not v:
+        return sign
+    e = v.numerator.bit_length() - v.denominator.bit_length()
+    while Fraction(2) ** e > v:
+        e -= 1
+    while Fraction(2) ** (e + 1) <= v:
+        e += 1
+    e = max(e, -126)
+    q = v / Fraction(2) ** (e - 23)
+    n = q.numerator // q.denominator
+    r = q - n
+    if r > Fraction(1, 2) or (r == Fraction(1, 2) and n & 1):
+        n += 1
+    if n >> 24:
+        n >>= 1
+        e += 1
+    if e > 127:
+        return sign | 0x7f800000
+    if n < (1 << 23):
+        return sign | n
+    return sign | ((e + 127) << 23) | (n - (1 << 23))
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -140,7 +175,169 @@ class Gdi32Tests(unittest.TestCase):
         self.assertIn('PASS',p.stdout)
         return p.stdout
 
+    def test_rtl_layout(self): self.execute("rtl-layout")
+
+    def test_rle_skips(self): self.execute("rle-skips")
+    def test_rle_bands(self): self.execute("rle-bands")
+
+    def test_installer_clipped_damage_and_bounded_solid_fill_work(self):
+        binary = self.out/'instpaint-tests'
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'instpaint_test.c']
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-Wl,--wrap=gdi_encode_color', '-Wl,--wrap=gdi_visible',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)],
+                       check=True, env=self.env)
+        for mode in ('damage', 'work', 'benchmark'):
+            with self.subTest(mode=mode):
+                p = subprocess.run([str(binary), mode], capture_output=True, text=True,
+                                   env=self.env, timeout=60)
+                self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+                self.assertIn('PASS instpaint', p.stdout)
+                print(p.stdout, end='')
+
+    def test_srccopy_row_path_equals_per_pixel_engine_and_costs(self):
+        # fx-hlplay: Half-Life's software frames are GDI SRCCOPY blits.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'copyrows_test.c']
+        binary = self.out/'copyrows-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-Wl,--wrap=gdi_visible', *map(str, sources), str(self.fontlib), '-pthread',
+                        '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS copyrows equivalence', p.stdout)
+        print(p.stdout, end='')
+        scalar = self.out/'copyrows-costs'
+        subprocess.run(['clang', *self.flags, '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-vectorize',
+                        '-fno-slp-vectorize', '-Wl,--wrap=gdi_visible', *map(str, sources),
+                        str(self.fontlib), '-pthread', '-o', str(scalar)], check=True, env=self.env)
+        p = subprocess.run([str(scalar), 'costs'], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS copyrows costs', p.stdout)
+        print(p.stdout, end='')
+
+    def test_colour_to_mono_key_in_source_encoding(self):
+        # fx-hlmenu: transparency masks of 16-bit window-compatible bitmaps.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'monomask_test.c']
+        binary = self.out/'monomask-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS monomask', p.stdout)
+        print(p.stdout, end='')
+
+    def test_dibdrv_sources_are_wine_10_plus_recorded_patch(self):
+        # area3d round 2: the vendored DIB engine is the pinned Wine 10.0
+        # dlls/win32u/dibdrv plus 0001-dibdrv-ciukios.patch, byte for byte.
+        import tarfile
+        import tempfile
+        record = json.loads((ROOT/'third_party/wine/dibdrv-sources.json').read_text())
+        vendored = ROOT/'third_party/wine/dibdrv'
+        self.assertEqual(digest((ROOT/record['patch']).read_bytes()), record['patch_sha256'])
+        for name, row in {**record['files'], **record['extracts']}.items():
+            self.assertEqual(digest((vendored/name).read_bytes()), row['sha256'], name)
+        for name, value in record['authored'].items():
+            self.assertEqual(digest((vendored/name).read_bytes()), value, name)
+        archive = ROOT/record['archive']
+        if not archive.is_file():
+            self.skipTest('pinned Wine archive absent: ' + str(archive))
+        self.assertEqual(digest(archive.read_bytes()), record['archive_sha256'])
+        with tempfile.TemporaryDirectory(dir=self.out) as scratch:
+            wanted = ['wine-10.0/' + row['upstream'] for row in {**record['files'], **record['extracts']}.values()]
+            with tarfile.open(archive) as tar:
+                tar.extractall(scratch, members=[m for m in tar.getmembers() if m.name in wanted], filter='data')
+            top = Path(scratch)/'wine-10.0'
+            for name, row in record['files'].items():
+                self.assertEqual(digest((top/row['upstream']).read_bytes()), row['upstream_sha256'], name)
+            subprocess.run(['patch', '-p1', '--fuzz=0', '--quiet', '-i', str(ROOT/record['patch'])], cwd=top, check=True)
+            for name, row in record['files'].items():
+                self.assertEqual((top/row['upstream']).read_bytes(), (vendored/name).read_bytes(), name)
+            for name, row in record['extracts'].items():
+                first, last = row['lines']
+                lines = (top/row['upstream']).read_bytes().splitlines(keepends=True)[first - 1:last]
+                self.assertEqual(b''.join(lines), (vendored/name).read_bytes(), name)
+
+    def test_wine_dib_engine_equals_per_pixel_engine(self):
+        # area3d round 2: the Wine 10.0 DIB engine (third_party/wine/dibdrv)
+        # against the per-pixel engine, all ROP3 codes, every layout.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'wineblt_test.c']
+        binary = self.out/'wineblt-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=500)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        for line in ('PASS wineblt rops', 'PASS wineblt transfers', 'PASS wineblt mono', 'PASS wineblt overlap',
+                     'PASS wineblt alpha'):
+            self.assertIn(line, p.stdout)
+        print(p.stdout, end='')
+
+    def test_transparent_animation_frame_costs(self):
+        # area3d round 2: one comctl32 ACS_TRANSPARENT frame (Half-Life's
+        # launcher title) on a 16-bit window, per-pixel engine against the
+        # Wine engine in the scalar build: the same picture, 3x faster at least.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'animate_bench.c']
+        binary = self.out/'animate-bench'
+        subprocess.run(['clang', *self.flags, '-mno-sse', '-mno-sse2', '-mno-mmx', '-fno-vectorize',
+                        '-fno-slp-vectorize', *map(str, sources), str(self.fontlib), '-pthread',
+                        '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary), '48', 'compare'], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS animate bench compare', p.stdout)
+        print(p.stdout, end='')
+
+    def test_gdi_memory_from_the_process_heap(self):
+        # fx-hlplay round 2: no services page allocation per GDI object.
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'heap_test.c']
+        binary = self.out/'heap-tests'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-pthread', '-o', str(binary)], check=True, env=self.env)
+        p = subprocess.run([str(binary)], capture_output=True, text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        self.assertIn('PASS gdi heap', p.stdout)
+        print(p.stdout, end='')
+
+    def test_w32r4_windows98_exports_ported_from_wine(self):
+        """fx-gap61 w32r4: CombineTransform, float widths, Unicode font calls,
+        ICM, DIB pattern brush, GetMetaFile, EMF enumeration (w32r4_test.c)."""
+        sources = [s for s in self.sources if s != HERE/'engine_test.c'] + [HERE/'w32r4_test.c']
+        binary = self.out/'w32r4-test'
+        subprocess.run(['clang', *self.flags, '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        *map(str, sources), str(self.fontlib), '-lm', '-pthread', '-o', str(binary)], check=True, env=self.env)
+        scratch = self.out/'w32r4-scratch'
+        scratch.mkdir(exist_ok=True)
+        p = subprocess.run([str(binary), str(ROOT/'assets/fonts/liberation'), str(scratch)], capture_output=True,
+                           text=True, env=self.env, timeout=300)
+        self.assertEqual(p.returncode, 0, p.stdout+p.stderr)
+        terms = 0
+        for line in p.stdout.splitlines():
+            if not line.startswith('XF '):
+                continue
+            a, b, c, d, extra, e, result = line.split()[1:]
+            ops = [int(x, 16) for x in (a, b, c, d, e)]
+            if any((x & 0x7f800000) == 0x7f800000 for x in ops):
+                continue
+            exact = single_value(ops[0]) * single_value(ops[1]) + single_value(ops[2]) * single_value(ops[3])
+            products_negative = [((ops[0] ^ ops[1]) >> 31) == 1, ((ops[2] ^ ops[3]) >> 31) == 1]
+            zero_sign = all(products_negative)
+            if extra == '1':
+                exact += single_value(ops[4])
+                zero_sign = zero_sign and ops[4] >> 31 == 1
+            self.assertEqual(round_single(exact, zero_sign), int(result, 16), line)
+            terms += 1
+        self.assertGreater(terms, 30000)
+        for line in ('CombineTransform: products and sums against x87 evaluation',
+                     'colour management, batch limit and global DIB pattern brush',
+                     'meta region: SetMetaRgn, GetMetaRgn, GetRandomRgn 1/2/3, clipping, SaveDC/RestoreDC',
+                     'metafiles: GetMetaFile, EMF description and palette, EnumEnhMetaFile, PlayEnhMetaFileRecord',
+                     'fonts: float widths, kerning, outline metrics, placement, PolyTextOut, EnumFontsW, resources, rasterizer',
+                     'GDI32'):
+            self.assertIn('PASS w32r4 '+line, p.stdout)
+        print('\n'.join(l for l in p.stdout.splitlines() if not l.startswith('XF ')))
+
+    def test_legacy_dib(self): self.execute("legacy-dib")
+
     def test_sierra_utility_paths_and_metafiles(self): self.execute('utility-paths')
+    def test_metafile_physical_sizes_for_all_fixed_mapping_modes(self): self.execute('metafile-units')
     def test_object_lifetime_delete_dc_saved_states_process_exit_and_oom(self): self.execute('lifetime')
     def test_independent_region_boolean_grid_serialization_winding_and_ellipse(self): self.execute('regions')
     def test_dc_mapping_state_visible_regions_clipping_and_pixel_apis(self): self.execute('state')
@@ -207,6 +404,8 @@ class Gdi32Tests(unittest.TestCase):
             expected |= stubs.imports((ROOT/source).read_text()).get('gdi32.dll', set())
         self.assertEqual(len(expected), 93)
         expected |= stubs.acceptance_imports('gdi32.dll')
+        from scripts.win32 import win98_exports  # fx-w32exports
+        expected |= win98_exports.names('gdi32.dll')
         self.assertEqual({row['name'] for row in coverage}, expected)
         self.assertTrue({row['name'] for row in coverage} <= exports)
         self.assertTrue({row['status'] for row in coverage} <= {'implemented','W21 nonreturning stub'})

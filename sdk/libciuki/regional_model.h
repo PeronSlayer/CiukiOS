@@ -4,16 +4,24 @@
 #define CIUKI_REGIONAL_MODEL_H
 #include <stddef.h>
 #define REG_FILE "/system/settings/desktop.cfg"
+#define REG_FILE_MAX 65536u /* desktop.cfg text ceiling, CFG_TEXT_MAX in settings.h */
 #define REG_VALUE 48
 enum { REG_DECIMAL, REG_THOUSAND, REG_DIGITS, REG_NEGATIVE, REG_GROUPING,
        REG_SYMBOL, REG_MON_DECIMAL, REG_MON_THOUSAND, REG_MON_DIGITS,
        REG_MON_NEGATIVE, REG_MON_POSITIVE, REG_DATE, REG_LONG_DATE, REG_TIME,
-       REG_AM, REG_PM, REG_MEASURE, REG_FIELDS };
+       REG_AM, REG_PM, REG_MEASURE,
+       /* fx-gap61 w32r3: the values SetLocaleInfo (Windows 98, the thirty settable LCTYPEs) can
+        * change and the model lacked: LOCALE_SLIST, ILZERO, SNEGATIVESIGN, SMONGROUPING,
+        * SPOSITIVESIGN, IFIRSTDAYOFWEEK, IFIRSTWEEKOFYEAR, IPAPERSIZE, SYEARMONTH. Appended, so the
+        * Control Panel tabs (contiguous ranges of the fields above) keep their order. */
+       REG_LIST, REG_LZERO, REG_NEGSIGN, REG_MON_GROUPING, REG_POSSIGN, REG_FIRSTDAY, REG_FIRSTWEEK,
+       REG_PAPER, REG_YEARMONTH, REG_FIELDS };
 struct regional { int italian; char value[REG_FIELDS][REG_VALUE]; };
 static const char *const reg_keys[REG_FIELDS] = {
     "decimal", "thousand", "digits", "negative", "grouping", "currency",
     "mon_decimal", "mon_thousand", "mon_digits", "mon_negative", "mon_positive",
-    "date", "long_date", "time", "am", "pm", "measure"
+    "date", "long_date", "time", "am", "pm", "measure",
+    "list", "lzero", "negsign", "mon_grouping", "possign", "firstday", "firstweek", "paper", "yearmonth"
 };
 static inline size_t reg_len(const char *s) { size_t n=0; while(s[n]) n++; return n; }
 static inline int reg_eq(const char *a,const char *b)
@@ -24,11 +32,26 @@ static inline const char *reg_locale(const struct regional *r) { return r->itali
 static inline void reg_defaults(struct regional *r,int italian)
 {
     static const char *const us[REG_FIELDS]={".",",","2","1","3","$",".",",","2","0","0",
-        "M/d/yy","dddd, MMMM dd, yyyy","h:mm:ss tt","AM","PM","1"};
+        "M/d/yy","dddd, MMMM dd, yyyy","h:mm:ss tt","AM","PM","1",
+        ",","1","-","3","","6","0","1","MMMM, yyyy"};
     static const char *const it[REG_FIELDS]={",",".","2","1","3","EUR",",",".","2","8","3",
-        "dd/MM/yyyy","dddd d MMMM yyyy","HH:mm:ss","","","0"};
+        "dd/MM/yyyy","dddd d MMMM yyyy","HH:mm:ss","","","0",
+        ";","1","-","3","","0","2","9","MMMM yyyy"};
     r->italian=!!italian;
     for(unsigned i=0;i<REG_FIELDS;i++) reg_copy(r->value[i],italian ? it[i] : us[i]);
+}
+/* The date and time pictures Regional Settings offers (short date, long
+ * date, time); KERNEL32 EnumDateFormats/EnumTimeFormats enumerate the same
+ * list after the user's current picture, as Windows fills that property page
+ * from those enumerations (fx-gap61 G1). */
+static inline const char *const (*reg_pictures_table(void))[7]
+{
+    static const char *const pictures[3][7]={
+        {"M/d/yy","M/d/yyyy","dd/MM/yyyy","d/M/yy","yyyy-MM-dd","dd.MM.yyyy",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
+        {"dddd, MMMM dd, yyyy","dddd d MMMM yyyy","d MMMM yyyy","MMMM d, yyyy","yyyy-MM-dd",NULL}, /* l10n-ignore: stored pictures, rendered as examples */
+        {"h:mm:ss tt","hh:mm tt","HH:mm:ss","HH:mm","H.mm.ss",NULL} /* l10n-ignore: stored pictures, rendered as examples */
+    };
+    return pictures;
 }
 /* Canonical locale names; UTF-8 aliases select formatting only, not a codec. */
 static inline int reg_id(const char *s)
@@ -62,6 +85,19 @@ static inline int reg_picture(const char *s,int time)
     }
     return !quote && seen==(time ? 3u : 7u);
 }
+/* A year-and-month picture: M and y fields, no day or time field, balanced quotes. */
+static inline int reg_yearmonth(const char *s)
+{
+    int quote=0; unsigned seen=0;
+    for(;*s;s++) {
+        if(*s=='\'') { if(s[1]=='\'') s++; else quote=!quote; continue; }
+        if(quote) continue;
+        char c=*s;
+        if(c=='M') seen|=1; else if(c=='y') seen|=2;
+        else if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='%') return 0;
+    }
+    return !quote && seen==3u;
+}
 static inline int reg_valid(unsigned i,const char *v)
 {
     size_t n=reg_len(v); if(n>=REG_VALUE) return 0;
@@ -76,6 +112,15 @@ static inline int reg_valid(unsigned i,const char *v)
     case REG_MEASURE: return n==1 && reg_order(v,1);
     case REG_SYMBOL: return n>0 && n<12;
     case REG_AM: case REG_PM: return n<12;
+    case REG_LIST: return n>=1 && n<=3;
+    case REG_LZERO: return n==1 && reg_order(v,1);
+    case REG_NEGSIGN: return n>=1 && n<=4;
+    case REG_POSSIGN: return n<=4;
+    case REG_MON_GROUPING: return n==1 && reg_order(v,9);
+    case REG_FIRSTDAY: return n==1 && v[0]>='0' && v[0]<='6';
+    case REG_FIRSTWEEK: return n==1 && v[0]>='0' && v[0]<='2';
+    case REG_PAPER: return n>=1 && n<=3 && reg_order(v,118) && v[0]!='0';
+    case REG_YEARMONTH: return n>=1 && reg_yearmonth(v);
     case REG_DATE: case REG_LONG_DATE: return reg_picture(v,0);
     case REG_TIME: return reg_picture(v,1);
     default: return 0;
@@ -137,6 +182,10 @@ static inline int reg_assign(struct regional *r,const char *key,const char *v)
             if((i==REG_THOUSAND||i==REG_MON_THOUSAND) && reg_eq(v,"\\s")) v=" ";
             if(!reg_valid(i,v)) return 0;
             reg_copy(r->value[i],v);
+            /* A file written before the currency grouping had its own key (fx-gap61 w32r3) used the
+             * digit grouping for money too: it still does until a mon_grouping line says otherwise
+             * (the writer puts that line after this one). */
+            if(i==REG_GROUPING) reg_copy(r->value[REG_MON_GROUPING],v);
             return 1;
         }
     }

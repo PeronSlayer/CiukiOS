@@ -4,9 +4,16 @@
 struct w32_resource_info {
   uintptr_t type, name, language;
 };
+HANDLE wa_file_open_mode(const void *name, int wide, uint32_t access, uint32_t disposition);
 HANDLE wa_file_open(const void *name, int wide) {
+  return wa_file_open_mode(name, wide, 0x80000000u, 3);
+}
+/* fx-w32exports: mmioOpen MMIO_WRITE/MMIO_READWRITE (with MMIO_CREATE) opens
+ * for writing; reads keep sharing everything, writers share reading. */
+HANDLE wa_file_open_mode(const void *name, int wide, uint32_t access, uint32_t disposition) {
+  uint32_t share = (access & 0x40000000u) ? 1u : 7u;
   if (!wide)
-    return CreateFileA(name, 0x80000000, 7, 0, 3, 0, 0);
+    return CreateFileA(name, access, share, 0, disposition, 0, 0);
   if (!name)
     return K32_INVALID;
   const WCHAR *p = name;
@@ -35,18 +42,19 @@ HANDLE wa_file_open(const void *name, int wide) {
   }
   struct ciuki_w32_file_args a = {.action = W32_F_OPEN,
                                   .path = K32_PTR(path),
-                                  .access = 0x80000000,
-                                  .share = 7,
-                                  .disposition = 3};
+                                  .access = access,
+                                  .share = share,
+                                  .disposition = disposition};
   a.header = K32_HEADER(W32_FILE, a);
   return w32_ciuki_call(&a, sizeof(a)) || a.error ? K32_INVALID
                                                   : (HANDLE)(uintptr_t)a.result;
 }
+/* fx-l10n: FindResourceW, as Windows PlaySound/mmioOpen do: the language is
+ * the user's UI language (formerly a fixed 0x409). */
+extern void *W32API FindResourceW(void *, const WCHAR *, const WCHAR *);
 void *wa_resource_w(void *module, const WCHAR *name) {
   static const WCHAR type[] = {'W', 'A', 'V', 'E', 0};
-  struct w32_resource_info info = {(uintptr_t)type, (uintptr_t)name, 0x409};
   if (!module)
     module = NtCurrentTeb()->ProcessEnvironmentBlock->ImageBaseAddress;
-  void *resource = 0;
-  return LdrFindResource_U(module, &info, 3, &resource) ? 0 : resource;
+  return FindResourceW(module, name, type);
 }

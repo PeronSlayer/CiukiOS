@@ -70,13 +70,15 @@ Upstream programming used (cited, nothing invented):
 | Screen copy | savagefb_copyarea, `savagefb_accel.c:31-63` | unchanged `4bcc0020`/±XP/YP, src XY, dst XY, WH |
 | Host image write | X.Org EXA `SavageUploadToScreen`, [savage_exa.c](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/xf86-video-savage/dist/src/savage_exa.c) lines 433-561: `RECT\|XP\|YP\|CLIP_LR\|SRC_COLOR`, ROP CC, `CLIP_LR(x,x+w-1)`, XY, WH, rows padded to a dword; destination GBD as savagefb_imageblit (`savagefb_accel.c:115-134`) | `4bcc4040`, `(right<<16)\|left`, XY, WH, data |
 | Bit fields | `savage_bci.h:68` CLIP_LR `4000`, `:80` SRC_COLOR `40`, `:130` CLIP_LR word, `:48` BCI_RESET (any window offset feeds the queue) | |
-| Queue space | X.Org `WaitQueue4`, `savage_driver.c:501-516`, and savagefb `savage4_waitfifo`, `savagefb_driver.c:266-270`: MM48C60 bits 20:0 = used entries; without a COB X.Org sets `bciThresholdHi = 32` (`savage_driver.c:1941`) | ≤ 32 outstanding |
+| Queue space | X.Org `WaitQueue4`, `savage_driver.c:501-516`, and savagefb `savage4_waitfifo`, `savagefb_driver.c:266-270`: MM48C60 bits 20:0 = used entries; without a COB X.Org sets `bciThresholdHi = 32` (`savage_driver.c:1941`) | ≤ 32 outstanding (fx-savagecob: ≤ 32 + 32768 with the upstream COB, Linux `savage_bci_wait_fifo_s4`) |
 | Offscreen rows | X.Org addresses offscreen memory with the global descriptor below the screen, capped at 2048 lines (`savage_accel.c:271-272`; scissor 2047, [savage_xaa.c](https://raw.githubusercontent.com/NetBSD/xsrc/trunk/external/mit/xf86-video-savage/dist/src/savage_xaa.c) lines 319-333) | rows `[ceil(size/pitch), min(2048, cursor page/pitch))` |
 
 X.Org's default `NoPCIRetry=1` (`savage_driver.c:1215`) and its unthrottled
 COB-less writes rely on bus retry; CiukiOS keeps the "no PCI retry" rule and
 never has more than 32 entries outstanding: each status read bounds the next
-burst. RE046-B gives no other queue rule.
+burst. RE046-B gives no other queue rule. (fx-savagecob: with the upstream
+COB the bound is the on-chip queue plus the overflow buffer, still proven by
+a status read before each burst, so no write relies on bus retry.)
 
 Decisions:
 

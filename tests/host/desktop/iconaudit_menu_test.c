@@ -1,0 +1,319 @@
+/* fx-iconaudit: the real Start menu (the All Users Programs tree the first
+ * logon seeds, scanned by the production folder snapshot) at 1024x768: Start,
+ * Programs, Accessories, Communications, Entertainment, System Tools, Games,
+ * Developer and Settings with every Control Panel category. Every open menu
+ * is written as a frame and listed (menu, label, icon, subject) so that
+ * test_iconaudit.py fails when two different programs share an icon.
+ * fx-areafix1: then every menu reachable from Start goes through the
+ * production census (shell.c desk_shell_areatest_menu, the rows the trial
+ * self-test's shell.menu check reads) and the shared rule of
+ * apps/areatest/model.c at_menu_census_row, one CENSUS line per row.
+ * argv: portrait.xrgb, frame directory, seed directory, language, then the
+ * image's /Programs names. SPDX-License-Identifier: MIT */
+#include "fake.h"
+#include "../../../apps/libdeskui/deskui.h"
+#undef _SC_ARG_MAX   /* the host's unistd.h follows (customize_io.h), as pwst_menu_test.c */
+#undef _SC_OPEN_MAX
+#undef _SC_PAGESIZE
+#undef _SC_THREAD_KEYS_MAX
+#undef _SC_THREAD_STACK_MIN
+#include "../../../apps/desktop/start_layout.h"
+#include "../../../apps/desktop/disk_tools_io.h"
+#include "../../../apps/areatest/model.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static struct desktop d;
+static uint32_t portrait[256*256];
+static size_t bytes;
+static const char *directory, *language;
+
+/* The production binding (desktop.c store_icon): object or Tango name -> the system store. */
+static const uint32_t *store_icon(const char *object, unsigned size) { return du_icon_argb(du_icon_name(object),size); }
+static void full(void)
+{
+    d.v3_cursor_hidden=1;
+    desk_composite(&d,(struct desk_box){0,0,d.width,d.height}); d.frame_valid=1;
+}
+static void parity(void)
+{
+    d.v3_cursor_hidden=1; fake_presents=0; assert(!desk_redraw(&d));
+    uint32_t *copy=malloc(bytes); assert(copy); memcpy(copy,d.pixels,bytes);
+    full();
+    assert(!memcmp(copy,d.pixels,bytes)); free(copy); d.damage.count=0; d.cursor_dirty=0;
+}
+static void point(int x, int y)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=x-d.mouse_x,.value2=y-d.mouse_y};
+    desk_input(&d,&e);
+}
+static void press(int button)
+{
+    struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=button,.value=1};
+    desk_input(&d,&e); e.value=0; desk_input(&d,&e);
+}
+static void hover_item(int level, int k)
+{
+    struct desk_box b=d.sh.menus[level].box;
+    for (int y=b.y;y<b.y+b.h;y++) { point(b.x+b.w/2,y); if (d.sh.menus[level].hot==k) return; }
+    assert(!"menu item not reachable");
+}
+static int find_label(int level, const char *label)
+{
+    for (int k=0;k<d.sh.menus[level].count;k++) if (!strcmp(d.sh.menus[level].items[k].label,label)) return k;
+    return -1;
+}
+/* Open the submenu of item k of level; a right click opens submenus only (fx-w98audit). */
+static void open_sub(int level, int k)
+{
+    assert(k>=0 && d.sh.menus[level].items[k].action==SH_ACT_SUBMENU);
+    hover_item(level,k);
+    if (!(d.sh.levels==level+2 && d.sh.menus[level+1].kind==d.sh.menus[level].items[k].arg)) press(CIUKI_BUTTON_RIGHT);
+    if (d.sh.levels!=level+2) fprintf(stderr,"open_sub level %d item %d '%s' kind %d: levels %d\n",level,k,
+                                      d.sh.menus[level].items[k].label,d.sh.menus[level].items[k].arg,d.sh.levels);
+    assert(d.sh.levels==level+2);
+}
+/* The subject of a menu row: what it starts, independent of its label and language. */
+static void subject(const struct sh_item *it, char *out, size_t size)
+{
+    const struct sh_folder_snapshot *s=d.sh.custom;
+    switch (it->action) {
+    case SH_ACT_SUBMENU: snprintf(out,size,"submenu"); return;
+    case SH_ACT_LAUNCH: snprintf(out,size,"program:%s",it->arg>=0 && (unsigned)it->arg<d.program_count ? d.programs[it->arg].name : "?"); return;
+    case SH_ACT_DISK_TOOL: snprintf(out,size,"tool:%s",fm_disk_tools[it->arg].name); return;
+    case SH_ACT_TASKMAN: snprintf(out,size,"program:tasks"); return;
+    case SH_ACT_HELP: snprintf(out,size,"program:help"); return;
+    case SH_ACT_CONTROL:
+        if (!it->arg) { snprintf(out,size,"program:control"); return; }
+        for (unsigned k=0;k<CP_APPLETS;k++) if (cp_applets[k].page+1==it->arg) { snprintf(out,size,"applet:%s",cp_applets[k].name); return; }
+        snprintf(out,size,"control:%d",it->arg); return;
+    case SH_ACT_SHELL_ITEM:
+        if (s && it->arg>=0 && (unsigned)it->arg<s->count) {
+            const struct sh_folder_item *e=&s->entries[it->arg];
+            if (e->icon[0]) { snprintf(out,size,"%s",e->icon); return; }
+            snprintf(out,size,"path:%s",e->path); return;
+        }
+        break;
+    default: break;
+    }
+    snprintf(out,size,"action:%d:%d",it->action,it->arg);
+}
+static void dump(const char *menu)
+{
+    char path[1024];
+    snprintf(path,sizeof(path),"%s/iconaudit-%s-%ux%u-%s.xrgb",directory,language,d.width,d.height,menu);
+    FILE *f=fopen(path,"wb"); assert(f && fwrite(d.pixels,1,bytes,f)==bytes && !fclose(f));
+    const struct sh_menu *m=&d.sh.menus[d.sh.levels-1];
+    for (int k=0;k<m->count;k++) {
+        const struct sh_item *it=&m->items[k];
+        if (it->flags&SH_ITEM_SEPARATOR) continue;
+        char what[300]; subject(it,what,sizeof(what));
+        printf("ITEM\t%s\t%s\t%s\t%s\n",menu,it->label,it->icon ? it->icon : "-",what);
+    }
+}
+static void close_all(void)
+{
+    if (d.sh.levels) desk_menu_close(&d);
+    full(); d.damage.count=0;
+}
+static void start_menu(void)
+{
+    struct desk_box b=desk_start_button(&d);
+    point(b.x+b.w/2,b.y+b.h/2); press(CIUKI_BUTTON_LEFT);
+    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_START);
+}
+static int submenu_kind(int level, int kind)
+{
+    for (int k=0;k<d.sh.menus[level].count;k++)
+        if (d.sh.menus[level].items[k].action==SH_ACT_SUBMENU && d.sh.menus[level].items[k].arg==kind) return k;
+    return -1;
+}
+/* Programs > group (> subgroup): the seeded folder by its shown (translated) name. */
+static void programs_path(const char *const *labels, unsigned count, const char *name)
+{
+    start_menu();
+    open_sub(0,submenu_kind(0,SH_MENU_PROGRAMS));
+    for (unsigned k=0;k<count;k++) open_sub((int)k+1,find_label((int)k+1,labels[k]));
+    parity(); dump(name); close_all();
+}
+
+/* fx-areafix1: a G20 profile's "netshare" and "recorder" shortcuts (named after the program) leave
+ * Developer once; a user's own shortcut under such a name stays. */
+static void migrate_names(const char *seed)
+{
+    char root[CFG_PATH_MAX],developer[CFG_PATH_MAX],path[CFG_PATH_MAX];struct stat st;
+    assert(!sh_join(root,sizeof(root),seed,"migrate") && !sh_join(developer,sizeof(developer),root,"Developer"));
+    assert(!sh_mkdirs(developer));
+    assert(!sh_shortcut_add(developer,"/Programs/netshare","netshare",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/recorder","recorder",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/hello","hello",NULL));   /* not a renamed program: untouched */
+    assert(!sh_layout_migrate_names(root,d.programs,d.program_count));
+    assert(!sh_join(path,sizeof(path),developer,"netshare.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"recorder.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"hello.lnk") && !stat(path,&st));
+    assert(!sh_layout_path(path,root,"Accessories/Entertainment","Sound Recorder") && !stat(path,&st)); /* l10n-ignore: folder path */
+    /* A user's "netshare" shortcut to something else is not the seed's. */
+    assert(!sh_shortcut_add(developer,"/Programs/terminal","netshare",NULL));
+    assert(!sh_layout_migrate_names(root,d.programs,d.program_count));
+    assert(!sh_join(path,sizeof(path),developer,"netshare.lnk") && !stat(path,&st));
+    puts("PASS fx-areafix1 G20 shortcut names migrated");
+}
+/* fx-areafix2: a Start Menu folder past the 28th snapshot folder is still that folder's
+ * menu (its kind was read as an installed-shortcut group: trial upd12j, Quake 3 Arena
+ * Demo\Extras\Help listed quake3.exe, Readme.htm and unvise32.exe). */
+static void deep_folders(const char *seed)
+{
+    char start[CFG_PATH_MAX],programs[CFG_PATH_MAX],group[CFG_PATH_MAX],name[16],row[DESK_AT_PAYLOAD_MAX+1];
+    assert(!sh_join(group,sizeof(group),seed,"deep") && !sh_join(start,sizeof(start),group,"Start Menu") &&
+           !sh_join(programs,sizeof(programs),start,"Programs"));
+    for (unsigned k=SH_ROOTS;k<SH_FOLDERS;k++) {
+        snprintf(name,sizeof(name),"Group %02u",k);
+        assert(!sh_join(group,sizeof(group),programs,name) && !sh_mkdirs(group));
+        snprintf(name,sizeof(name),"Tool %02u",k);
+        assert(!sh_shortcut_add(group,"/Programs/terminal",name,NULL));
+    }
+    struct sh_folder_snapshot *s=calloc(1,sizeof(*s)),*saved=d.sh.custom; assert(s);
+    s->native_seeded=1; s->folders_count=SH_ROOTS;
+    strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);
+    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
+    assert(s->folders_count==SH_FOLDERS && SH_MENU_FOLDER_BASE+SH_FOLDERS-1>=128);   /* the trial's collision range */
+    d.sh.custom=s;
+    for (unsigned f=SH_ROOTS;f<SH_FOLDERS;f++) {
+        int count=desk_shell_areatest_menu(&d,SH_MENU_FOLDER_BASE+(int)f,0,row,sizeof(row));
+        if (count!=1 || strncmp(row,"Tool ",5)) fprintf(stderr,"folder %u kind %d: count %d row '%s'\n",f,SH_MENU_FOLDER_BASE+(int)f,count,row);
+        assert(count==1 && !strncmp(row,"Tool ",5));
+    }
+    d.sh.custom=saved; free(s);
+    puts("PASS fx-areafix2 every Start Menu folder is its own menu");
+}
+/* fx-areafix2: a program that brought its own Programs shortcut (a payload's "CiukiGram
+ * Messaging" to /Programs/telegram) is not seeded again as Developer\telegram, and an
+ * existing profile loses that seeded duplicate once; anything else stays. */
+static void owned_shortcuts(const char *seed)
+{
+    char programs[CFG_PATH_MAX],developer[CFG_PATH_MAX],path[CFG_PATH_MAX];struct stat st;
+    struct desk_program list[2]={{.name="telegram",.path="/Programs/telegram"},{.name="orphan",.path="/Programs/orphan"}};
+    assert(!sh_join(programs,sizeof(programs),seed,"owned") && !sh_mkdirs(programs));
+    assert(!sh_join(developer,sizeof(developer),programs,"Developer"));
+    assert(!sh_shortcut_add(programs,"/Programs/telegram","CiukiGram Messaging",NULL));
+    assert(!sh_layout_seed(programs,list,2));
+    assert(!sh_join(path,sizeof(path),developer,"telegram.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"orphan.lnk") && !stat(path,&st));
+    /* A profile the earlier seed gave both shortcuts. */
+    assert(!sh_join(programs,sizeof(programs),seed,"owned-old") && !sh_join(developer,sizeof(developer),programs,"Developer"));
+    assert(!sh_mkdirs(developer));
+    assert(!sh_shortcut_add(programs,"/Programs/telegram","CiukiGram Messaging",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/telegram","telegram",NULL));
+    assert(!sh_shortcut_add(developer,"/Programs/orphan","orphan",NULL));
+    assert(!sh_layout_migrate_owned(programs,list,2));
+    assert(!sh_join(path,sizeof(path),developer,"telegram.lnk") && stat(path,&st));
+    assert(!sh_join(path,sizeof(path),developer,"orphan.lnk") && !stat(path,&st));
+    /* A user's own shortcut with arguments is not the seed's. */
+    assert(!sh_shortcut_add(developer,"/Programs/telegram","telegram","--profile=work"));
+    assert(!sh_layout_migrate_owned(programs,list,2));
+    assert(!sh_join(path,sizeof(path),developer,"telegram.lnk") && !stat(path,&st));
+    /* The built-in Developer menu (a profile without the seeded tree) leaves it to the shortcut too. */
+    assert(d.program_count<DESK_MENU_MAX);
+    struct desk_program *p=&d.programs[d.program_count++]; *p=list[0];
+    struct desk_link_entry *links=d.v3_links; unsigned link_count=d.v3_link_count;
+    d.v3_links=calloc(DESK_LINKS,sizeof(*d.v3_links)); assert(d.v3_links);
+    strcpy(d.v3_links[0].launch.target,"/Programs/telegram"); strcpy(d.v3_links[0].launch.label,"CiukiGram Messaging");
+    strcpy(d.v3_links[0].source,"/WINDOWS/Start Menu/Programs/CiukiGram Messaging.lnk"); d.v3_link_count=1;
+    char row[DESK_AT_PAYLOAD_MAX+1];
+    int count=desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,0,row,sizeof(row));
+    assert(count>0);
+    for (int i=0;i<count;i++) {
+        assert(desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,(unsigned)i,row,sizeof(row))==count);
+        assert(strncmp(row,"telegram\t",9));
+    }
+    d.v3_link_count=0;
+    count=desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,0,row,sizeof(row));
+    int listed=0;
+    for (int i=0;i<count;i++) { desk_shell_areatest_menu(&d,SH_MENU_DEVELOPER,(unsigned)i,row,sizeof(row)); listed|=!strncmp(row,"telegram\t",9); }
+    assert(listed);   /* without a shortcut of its own it stays listed */
+    free(d.v3_links); d.v3_links=links; d.v3_link_count=link_count; d.program_count--;
+    puts("PASS fx-areafix2 a program's own shortcut is its only Start menu entry");
+}
+/* shell.menu as the trial self-test runs it: Start, then every SUBMENU a row names. */
+static void census(void)
+{
+    static const char *const verdict[]=AT_MENU_ROW_NAMES;
+    static struct at_menu_census k; static int kinds[64];
+    unsigned nk=1; kinds[0]=0;
+    at_menu_census_init(&k);
+    for (unsigned q=0;q<nk;q++) {
+        char row[DESK_AT_PAYLOAD_MAX+1];
+        int count=desk_shell_areatest_menu(&d,kinds[q],0,row,sizeof(row));
+        assert(count>=0);
+        for (int i=0;i<count;i++) {
+            assert(desk_shell_areatest_menu(&d,kinds[q],(unsigned)i,row,sizeof(row))==count);
+            char shown[sizeof(row)]; snprintf(shown,sizeof(shown),"%s",row);
+            int submenu=0,other=-1,v=at_menu_census_row(&k,kinds[q],row,&submenu,&other);
+            assert(v!=AT_MENU_ROW_BAD);
+            if (v==AT_MENU_ROW_SUBMENU) {
+                int known=0;
+                for (unsigned n=0;n<nk;n++) known|=kinds[n]==submenu;
+                if (!known) { assert(nk<sizeof(kinds)/sizeof(*kinds)); kinds[nk++]=submenu; }
+            }
+            printf("CENSUS\t%d\t%s\t%s\t%s\n",kinds[q],verdict[v],shown,other>=0 ? k.items[other].label : "");
+        }
+    }
+    printf("CENSUS_SUMMARY menus=%u entries=%u distinct=%u duplicates=%u missing=%u generic=%u\n",nk,k.entries,k.count,k.duplicates,k.missing,k.generic);
+}
+
+int main(int argc, char **argv)
+{
+    assert(argc>=6);
+    FILE *f=fopen(argv[1],"rb"); assert(f && fread(portrait,4,256*256,f)==256*256 && !fclose(f));
+    directory=argv[2]; language=argv[4];
+    fake_reset(); desk_init(&d,&fake_ops,1024,768);
+    d.portrait=portrait; d.icon=store_icon; d.v3_cursor_hidden=1; desk_shell_enable(&d);
+    strcpy(d.sh.cfg.theme,desk_theme_at(0)->name); desk_shell_apply(&d);
+    d.realtime_second=12*3600; d.sh.cfg.clock_24h=1;
+    bytes=(size_t)d.width*d.height*4;
+    d.pixels=calloc((size_t)d.width*d.height,4); assert(d.pixels);
+    for (int k=5;k<argc && d.program_count<DESK_MENU_MAX;k++) {
+        struct desk_program *p=&d.programs[d.program_count++];
+        snprintf(p->name,sizeof(p->name),"%s",argv[k]); snprintf(p->path,sizeof(p->path),"/Programs/%s",argv[k]);
+    }
+    /* The first logon's seed, into a host folder, then the production scan. */
+    char start[CFG_PATH_MAX],programs[CFG_PATH_MAX];
+    assert(!sh_join(start,sizeof(start),argv[3],"Start Menu") && !sh_join(programs,sizeof(programs),start,"Programs"));
+    assert(!sh_layout_seed(programs,d.programs,d.program_count));
+    assert(!sh_disk_tools_seed(programs));
+    struct sh_folder_snapshot *s=calloc(1,sizeof(*s)); assert(s);
+    s->native_seeded=1; s->folders_count=SH_ROOTS;
+    strcpy(s->folders[SH_ROOT_START],start); strcpy(s->folders[SH_ROOT_PROGRAMS],programs);
+    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
+    assert(!s->truncated);
+    d.sh.custom=s;
+    full(); d.damage.count=0;
+
+    start_menu(); parity(); dump("start"); close_all();
+    programs_path(NULL,0,"programs");
+    const char *accessories=_("Accessories");
+    programs_path((const char *[]){accessories},1,"accessories");
+    programs_path((const char *[]){accessories,_("Communications")},2,"communications");
+    programs_path((const char *[]){accessories,_("Entertainment")},2,"entertainment");
+    programs_path((const char *[]){accessories,_("System Tools")},2,"system-tools");
+    programs_path((const char *[]){_("Games")},1,"games");
+    programs_path((const char *[]){_("Games"),_("Classic Games")},2,"classic-games");
+    programs_path((const char *[]){_("Developer")},1,"developer");
+    /* Settings and its Control Panel categories: every applet the shell lists. */
+    start_menu(); open_sub(0,submenu_kind(0,SH_MENU_SETTINGS)); parity(); dump("settings"); close_all();
+    for (int c=0;c<CP_CATEGORIES;c++) {
+        start_menu(); open_sub(0,submenu_kind(0,SH_MENU_SETTINGS));
+        open_sub(1,submenu_kind(1,SH_MENU_SETTINGS_CATEGORY+c));
+        char name[32]; snprintf(name,sizeof(name),"control-panel-%d",c);
+        parity(); dump(name); close_all();
+    }
+    census();
+    migrate_names(argv[3]);
+    deep_folders(argv[3]);
+    owned_shortcuts(argv[3]);
+    free(d.sh.custom); d.sh.custom=NULL; free(d.pixels);
+    puts("PASS fx-iconaudit menus");
+    return 0;
+}

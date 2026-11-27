@@ -1,0 +1,25 @@
+{
+  "version": "Linux v6.12",
+  "url": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/tree/drivers/usb/storage?h=v6.12",
+  "paths": {
+    "drivers/usb/storage/unusual_devs.h": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/drivers/usb/storage/unusual_devs.h?h=v6.12",
+    "include/linux/usb/storage.h": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/include/linux/usb/storage.h?h=v6.12",
+    "include/linux/usb_usual.h": "https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/plain/include/linux/usb_usual.h?h=v6.12"
+  },
+  "verified_against": {
+    "kernel.googlesource.com": "https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/refs/tags/v6.12/<path>?format=TEXT (mirror of git.kernel.org)",
+    "github": "https://raw.githubusercontent.com/torvalds/linux/v6.12/<path>",
+    "note": "retrieved 2026-11-22; git.kernel.org's web front end answered automated requests with an anti-bot page, so the bytes were taken from its kernel.googlesource.com mirror and compared byte for byte with GitHub; the git blob ids below match the GitHub tree of tag v6.12"
+  },
+  "git_blob_ids": {
+    "drivers/usb/storage/unusual_devs.h": "e5ad23d86833d5ec644b4c78fe5aef1e0fe0f576",
+    "include/linux/usb/storage.h": "2827ce72e5025ca25c419d5ecf0507dcb6b1729b",
+    "include/linux/usb_usual.h": "712363c7a2e8ec6cac6025c35d6bbe1e8f60568a"
+  },
+  "original_files": {
+    "drivers/usb/storage/unusual_devs.h": "534dc65a8d957023b259db472b2e054e24ad97b7b236e8868965b5bdfddef0fb",
+    "include/linux/usb/storage.h": "353a294081395eb9feb93e46464b2714cde5c6a44a1e52ffe64df2b070ec5e2b",
+    "include/linux/usb_usual.h": "6318f0c0e03479d6987114c48f65eb803461e871f78ad2462cba3a83c323f8c6"
+  },
+  "modified_files": {}
+}

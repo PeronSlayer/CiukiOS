@@ -14,6 +14,9 @@ static int menu_flags(const char *label)
     for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,label)) return d.sh.menus[0].items[i].flags;
     return -1;
 }
+static uint32_t bin_test_uid=1000;
+static int bin_private_context(char drive,uint32_t *uid,int *admin)
+{ *uid=__atomic_load_n(&bin_test_uid,__ATOMIC_ACQUIRE);*admin=0;return drive=='C'; }
 static void recycle_desktop_cases(void)
 {
     close_message(); for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
@@ -23,15 +26,16 @@ static void recycle_desktop_cases(void)
     /* The icon follows the bin: empty it first, through the icon's menu. */
     bin_poll(); assert(bin_icon_full() && !strcmp(d.sh.icons[2].label,"Recycle Bin"));
     bin_menu();
-    assert(d.sh.menus[0].count==5 && !strcmp(d.sh.menus[0].items[0].label,"Open") && menu_flags("Empty Recycle Bin")==0 &&
-           menu_flags("Properties")==0 && (d.sh.menus[0].items[3].flags&SH_ITEM_SEPARATOR));
+    /* fx-bc-ux1 (DT-7): Open, Explore, Empty Recycle Bin, Rename, Properties (Windows 98). */
+    assert(d.sh.menus[0].count==6 && !strcmp(d.sh.menus[0].items[0].label,"Open") && !strcmp(d.sh.menus[0].items[1].label,"Explore") &&
+           menu_flags("Empty Recycle Bin")==0 && menu_flags("Properties")==0 && (d.sh.menus[0].items[4].flags&SH_ITEM_SEPARATOR));
     capture("bin-menu");
-    key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);                     /* Empty Recycle Bin */
+    key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);   /* Empty Recycle Bin */
     assert(d.sh.confirm==SH_CONFIRM_EMPTY && !strcmp(d.sh.message_title,"Confirm Multiple File Delete") &&
            !strcmp(d.sh.message_text,"Are you sure you want to delete all of the items in the Recycle Bin?"));
     capture("confirm-empty");
     key(DU_KEY_ESC); assert(!d.sh.confirm && bin_icon_full() && in_bin("dnd-c.txt")==1);      /* No: nothing happens */
-    bin_menu(); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
+    bin_menu(); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
     unsigned before=bin_sound_count; confirm(); settle();
     assert(!bin_icon_full() && sounded(SOUND_EMPTY_RECYCLE) && bin_sound_count>before && !in_bin("dnd-c.txt"));
     assert(fake_lookup("/RECYCLED/INFO2")>=0 && fake_nodes[fake_lookup("/RECYCLED/INFO2")].meta.size==RB_HEADER);
@@ -44,7 +48,7 @@ static void recycle_desktop_cases(void)
     d.sh.icon_selected=2; d.sh.icons[2].selected=1; program[0]=0; launched[0]=0; key(DU_KEY_ENTER);
     assert(!strcmp(program,"files") && !strcmp(launched,"Recycle Bin"));
     bin_menu(); assert(menu_flags("Rename")==SH_ITEM_DISABLED);
-    key(DU_KEY_DOWN); key(DU_KEY_DOWN); program[0]=0; key(DU_KEY_ENTER);   /* Empty and Rename are disabled. */
+    key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_DOWN); program[0]=0; key(DU_KEY_ENTER);   /* past Explore; Empty and Rename are disabled. */
     assert(!strcmp(program,"files") && !strcmp(launched,"recycle:properties"));
     d.sh.icons[2].selected=0;
 
@@ -100,5 +104,20 @@ static void recycle_desktop_cases(void)
     struct rb_usage u; assert(!rb_usage(&fake_vfs,'C',&u) && fake_lookup(DESK_TRASH)<0);
     assert(in_bin("legacy.txt")==1 && in_bin("Legacy Dir")==1);
     puts("PASS desktop Recycle Bin migration: the pre-G2 Trash folder's items become bin records");
+    /* The same desktop worker and icon menu follow the authenticated uid.
+     * Existing legacy contents must not make a standard user's icon full. */
+    rb_context_hook=bin_private_context;
+    __atomic_store_n(&bin_test_uid,1000,__ATOMIC_RELEASE);bin_poll();assert(!bin_icon_full());
+    fake_file(DESK_FOLDER "/private-admin.txt",7,1);command(DF_REFRESH,-1);
+    delete_command(named("private-admin.txt")-3);assert(bin_icon_full());
+    __atomic_store_n(&bin_test_uid,1001,__ATOMIC_RELEASE);bin_poll();assert(!bin_icon_full());
+    fake_file(DESK_FOLDER "/private-standard.txt",11,2);command(DF_REFRESH,-1);
+    delete_command(named("private-standard.txt")-3);assert(bin_icon_full());
+    desk_folder_empty_request(&d);confirm();settle();assert(!bin_icon_full());
+    assert(fake_lookup("/RECYCLER/u000003e8/Dc1.txt")>=0);
+    __atomic_store_n(&bin_test_uid,1000,__ATOMIC_RELEASE);bin_poll();assert(bin_icon_full());
+    desk_folder_empty_request(&d);confirm();settle();assert(!bin_icon_full());
+    rb_context_hook=NULL;bin_poll();assert(bin_icon_full());
+    puts("PASS private desktop Recycle Bin: two uid contexts, per-user full/empty pictures and Empty menu, other user's item preserved, legacy contents hidden");
     d.sound_event=NULL;
 }

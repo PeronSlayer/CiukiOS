@@ -22,6 +22,8 @@ import struct
 import subprocess
 import sys
 import unittest
+from unittest import mock
+from types import SimpleNamespace
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[2]
@@ -88,8 +90,9 @@ PAYLOAD = {
     "/system/licenses/duke3d-shareware-LICENSE.TXT": b"3D Realms fixture\n",
     "/Games/CIUKIGAM.IMG": bytes(10240),
     "/system/dos/DOSBOOT.IMG": bytes([0xEB, 0x3C, 0x90]) + bytes(8189),
+    "/System/dos/UNIFIED.IMG": b"unified DOS fixture\n" * 431,
     "/WINDOWS/FONTS/LiberationMono-Regular.ttf": b"font fixture" * 50,
-    "/WINDOWS/SYSTEM/soundfonts.json": b"{}\n",
+    "/system/SoundFonts/soundfonts.json": b"{}\n",
     "/Documents/empty.txt": b"",
     "/Documents/A long Mixed Case name.txt": b"long name\n",
     # sec-user-02: the ready image's seed and state (excluded from the CD).
@@ -97,9 +100,16 @@ PAYLOAD = {
     "/System/Security/bootstrap.state": bi.bootstrap_state(1, 2048 << 32 | 0x1234ABCD, hashlib.sha256(bi.ready_seed()).digest()),
     "/System/Services/accounts": b"\x7fELF placeholder account service for the host fixture\n",
 }
+# The image builder installs the Setup catalogue /system/SETUP.LST, derived
+# from the payload map (scripts/setup_components.py); the CD build compares it
+# with the media's own derivation, so the fixture installs the same file.
+_components = module("cd_media_setup_components", ROOT / "scripts/setup_components.py")
+PAYLOAD["/system/SETUP.LST"] = _components.catalogue(
+    json.loads(cd.COMPONENTS.read_text()),
+    [{"path": p, "sha256": hashlib.sha256(d).hexdigest(), "size": len(d)} for p, d in sorted(PAYLOAD.items())])[0]
 DIRECTORIES = ["/Documents", "/Documents/Desktop", "/Games", "/Program Files", "/Program Files/Common Files",
                "/Programs", "/System", "/System/Win32", "/System/licenses", "/System/dos", "/System/sdk",
-               "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/Security", "/System/Services"]
+               "/System/sdk/include", "/WINDOWS", "/WINDOWS/FONTS", "/WINDOWS/SYSTEM", "/System/SoundFonts", "/System/Security", "/System/Services"]
 PROVISIONING = {"kind": "ready", "origin": 1, "seed": "/System/Security/provision.seed", "state": "/System/Security/bootstrap.state"}
 CD_PAYLOAD = {p: d for p, d in PAYLOAD.items() if not p.casefold().startswith("/system/security/")}  # what Setup media carry
 
@@ -112,7 +122,7 @@ def assemble(work):
     return mbr.read_bytes(), bytes(bi.prepare_loader(loader.read_bytes()))
 
 
-def make_disk_image(work):
+def make_disk_image(work, native=False):
     """A canonical-style disk image: MBR + signature, loader at LBA 1, FAT32 at 2048."""
     directory = work / "disk"
     directory.mkdir(parents=True)
@@ -122,15 +132,31 @@ def make_disk_image(work):
     with volume.open("wb") as f:
         f.truncate(sectors * 512)
     run("mkfs.fat", "--invariant", "-F", "32", "-s", "1", "-n", "CIUKIOS", volume, stdout=subprocess.DEVNULL)
-    for d in DIRECTORIES:
-        run("mmd", "-i", volume, "::" + d)
     staging = work / "payload"
+    sources = {}
     for path, data in sorted(PAYLOAD.items()):
         source = staging / path.lstrip("/")
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_bytes(data)
-        run("mcopy", "-i", volume, source, "::" + path)
-    run("mattrib", "-i", volume, "+r", "::/WINDOWS/FONTS/LiberationMono-Regular.ttf")
+        sources[path] = source
+    placed = {p:p for p in sources}
+    directories = DIRECTORIES
+    layout_report = {}
+    if native:
+        layout = module('cd_fixture_native', ROOT/'scripts/native_layout_image.py')
+        _, directories, marker, layout_report = layout.plan(sources, DIRECTORIES,
+            bundled=[p for p,s in sources.items() if p.startswith('/Programs/') and s.read_bytes()[:4]==b'\x7fELF'])
+        placed = layout_report.pop('placed')
+        layout_report['placement'] = placed
+        source = staging/'NATIVE.LAY'; source.write_bytes(marker)
+        sources[layout.MARKER] = source; placed[layout.MARKER] = layout.MARKER
+    for d in sorted(directories,key=lambda p:(p.count('/'),p)):
+        run("mmd", "-i", volume, "::" + d)
+    for path,source in sources.items():
+        run("mcopy", "-i", volume, source, "::" + placed[path])
+    if native:
+        run("mattrib", "-i", volume, "+h", "+s", "::/System")
+    run("mattrib", "-i", volume, "+r", "::" + placed["/WINDOWS/FONTS/LiberationMono-Regular.ttf"])
     mbr = bytearray(mbr_code)
     struct.pack_into("<I", mbr, 440, 0x4B554943)
     struct.pack_into("<B3sB3sII", mbr, 446, 0x80, b"\x20\x21\0", 0x0C, b"\xfe\xff\xff", 2048, sectors)
@@ -146,13 +172,19 @@ def make_disk_image(work):
     kernel = sha(PAYLOAD["/system/VMM.ELF"])
     # fx-6: the disk kernel has no debug sections; build-clock.json binds the complete ELF.
     full_kernel = sha(b"complete kernel with debug sections, not installed")
+    archive = directory/'ciukidos-unified-source.tar.xz'
+    import source_archive
+    source_archive.write(archive, [("fixture-source.txt", b"Synthetic unified DOS corresponding-source fixture\n", False)], EPOCH)
     manifest = {"schema_version": 1, "version": version, "version_full": version + "+build.fixture.g" + head[:12],
                 "version_display": identity["display"], "git_revision": head, "git_dirty": True,
                 "image": "ciukios.img", "image_sha256": sha(image.read_bytes()), "kernel_sha256": kernel,
                 "kernel_full_sha256": full_kernel,
                 "build_epoch": EPOCH, "payloads": [{"path": p, "sha256": sha(d), "size": len(d)} for p, d in sorted(PAYLOAD.items())],
                 "games": {"packages": [{"name": n} for n in ("wolf3d-shareware", "doom-shareware", "quake-shareware", "war2-demo", "duke3d-shareware")]},
-                "provisioning": PROVISIONING}
+                "provisioning": PROVISIONING,
+                "unified_dos": {"corresponding_source": {"sha256": cd.sha256_file(archive)}}}
+    if native:
+        manifest['native_layout'] = layout_report
     (directory / "build-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (directory / "build-clock.json").write_text(json.dumps({"utc_epoch": EPOCH, "kernel_sha256": full_kernel, "version": version}) + "\n")
     volume.unlink()
@@ -245,6 +277,13 @@ class EligibilityTests(unittest.TestCase):
         self.paths = sorted({*CD_PAYLOAD, "/Programs/setup", "/system/RELEASE.JSON"})
         self.assertIn("/Programs/hwreport", self.paths)
 
+    def test_animated_cursor_payloads_have_system_sources(self):
+        paths = [f"/system/cursors/{name}" for name in ("hourglass.ani", "working.ani")]
+        assignment, present, required = cd.eligibility(self.config, paths, [])
+        self.assertEqual(assignment, dict.fromkeys(paths, "system"))
+        self.assertEqual(present, ["system"])
+        self.assertIn("CIUKIOS.TXZ", required)
+
     def test_every_fixture_path_has_a_row(self):
         assignment, present, required = cd.eligibility(self.config, self.paths, self.games)
         self.assertEqual(assignment["/Programs/netsurf"], "netsurf")
@@ -257,10 +296,10 @@ class EligibilityTests(unittest.TestCase):
         war2 = next(c for c in self.config["components"] if c["id"] == "war2-demo")
         self.assertEqual((war2["class"], war2["package"]), ("bundled-shareware", "war2-demo"))
         self.assertIn("PRIOR signed written permission", war2["conditions"])
-        self.assertEqual(assignment["/WINDOWS/SYSTEM/soundfonts.json"], "soundfont")
+        self.assertEqual(assignment["/system/SoundFonts/soundfonts.json"], "system")
         self.assertIn("WINE100.TXZ", required)
         self.assertIn("NETSURF.TGZ", required)
-        self.assertIn("CIUKIOS.ZIP", required)
+        self.assertIn("CIUKIOS.TXZ", required)
 
     def test_setup_programs_payload_check(self):
         """f9-07 amendment 1: the Setup CD carries /Programs/hwreport next to /Programs/setup."""
@@ -300,25 +339,25 @@ class EligibilityTests(unittest.TestCase):
         # A present copyleft component whose archive cannot be produced fails the build.
         assignment, present, required = cd.eligibility(self.config, [*self.paths, "/system/licenses/CIUKIDOS.TXT"], self.games)
         self.assertIn("dos-unified", present)
-        self.assertIn("UNIDOS.ZIP", required)
+        self.assertIn("UNIDOS.TXZ", required)
         target = WORK / "eligibility"
         shutil.rmtree(target, ignore_errors=True)
-        with self.assertRaisesRegex(ValueError, r"UNIDOS.ZIP is required but not produced \(f3-55: ciukidos-unified-source.zip absent\)"):
-            cd.build_archives(self.config, ["UNIDOS.ZIP"], target, EPOCH, WORK, {})
+        with self.assertRaisesRegex(ValueError, r"UNIDOS.TXZ is required but not produced \(f3-55: ciukidos-unified-source.tar.xz absent\)"):
+            cd.build_archives(self.config, ["UNIDOS.TXZ"], target, EPOCH, WORK, {})
         # Produced beside the image, it must match the image build's manifest.
         produced = WORK / "unified-fixture"
         shutil.rmtree(produced, ignore_errors=True)
         produced.mkdir(parents=True)
-        (produced / "ciukidos-unified-source.zip").write_bytes(b"unified source fixture")
+        (produced / "ciukidos-unified-source.tar.xz").write_bytes(b"unified source fixture")
         record = {"unified_dos": {"corresponding_source": {"sha256": sha(b"unified source fixture")}}}
-        archives = cd.build_archives(self.config, ["UNIDOS.ZIP"], target, EPOCH, produced, record)
-        self.assertEqual(archives["UNIDOS.ZIP"]["sha256"], sha(b"unified source fixture"))
+        archives = cd.build_archives(self.config, ["UNIDOS.TXZ"], target, EPOCH, produced, record)
+        self.assertEqual(archives["UNIDOS.TXZ"]["sha256"], sha(b"unified source fixture"))
         record["unified_dos"]["corresponding_source"]["sha256"] = sha(b"other")
-        with self.assertRaisesRegex(ValueError, "UNIDOS.ZIP: SHA-256 differs from build-manifest.json"):
-            cd.build_archives(self.config, ["UNIDOS.ZIP"], target, EPOCH, produced, record)
+        with self.assertRaisesRegex(ValueError, "UNIDOS.TXZ: SHA-256 differs from build-manifest.json"):
+            cd.build_archives(self.config, ["UNIDOS.TXZ"], target, EPOCH, produced, record)
         shutil.rmtree(produced, ignore_errors=True)
         for marker in ("/system/dos/UNIFIED.IMG", "/system/licenses/SHARE.TXT"):
-            self.assertIn("UNIDOS.ZIP", cd.eligibility(self.config, [*self.paths, marker], self.games)[2])
+            self.assertIn("UNIDOS.TXZ", cd.eligibility(self.config, [*self.paths, marker], self.games)[2])
         config = copy.deepcopy(self.config)
         config["archives"]["NETSURF.TGZ"]["file"] = "Makefile"
         with self.assertRaisesRegex(ValueError, "NETSURF.TGZ: SHA-256 differs"):
@@ -348,7 +387,9 @@ class EligibilityTests(unittest.TestCase):
                 # bootstrap.state off the Setup medium; eligibility never sees them.
                 provisioning = manifest.get("provisioning") or {}
                 ready_only = {provisioning[k].casefold() for k in ("seed", "state") if provisioning.get(k)}
-                paths = [p["path"] for p in manifest["payloads"] if p["path"].casefold() not in ready_only]
+                # fx-privpayload: private payloads stay off the medium by default.
+                paths = [p["path"] for p in manifest["payloads"] if p["path"].casefold() not in ready_only
+                         and not p.get("private")]
                 paths += ["/Programs/setup", "/system/RELEASE.JSON"]
                 games = [p["name"] for p in manifest.get("games", {}).get("packages", [])]
                 cd.eligibility(self.config, paths, games)
@@ -365,6 +406,68 @@ class MediaTests(unittest.TestCase):
         cls.manifest = json.loads((cls.a / "cd-manifest.json").read_text())
         cls.boot = cls.a / "ciukios-setup-boot.img"
         cls.iso = cls.a / "ciukios-setup.iso"
+
+    def test_shared_component_storage_and_rejection(self):
+        rows = self.manifest['shared_boot_extents']
+        self.assertEqual({r['boot_path'].casefold() for r in rows},
+                         {p.casefold() for p in _components.SHARED_BOOT_PATHS})
+        with self.iso.open('rb') as stream:
+            root = cd.read_block(stream, 16)[156:190]
+            files = {}
+            cd.iso_tree(stream, cd.both32(root, 2, 'extent'), cd.both32(root, 10, 'size'), '', files, [])
+            cd.check_shared_extents(stream, files, rows)
+            for row in rows:
+                payload = PAYLOAD[row['boot_path']]
+                self.assertEqual(files[row['path']],
+                                 (files[cd.BOOT_IMAGE][0] + row['boot_offset']//2048, len(payload)))
+                self.assertEqual(self.read(self.iso, files[row['path']][0]*2048, len(payload)), payload)
+                self.assertEqual(self.read(self.boot, row['boot_offset'], len(payload)), payload)
+                # Same bytes at any other LBA must still fail the storage contract.
+                wrong = dict(files); wrong[row['path']] = (files[row['path']][0]+1, len(payload))
+                with self.assertRaisesRegex(ValueError, 'pointer'):
+                    cd.check_shared_extents(stream, wrong, [row])
+            for field, value, error in (('boot_offset', 1, 'alignment'),
+                                        ('boot_offset', self.boot.stat().st_size, 'outside'),
+                                        ('sha256', '0'*64, 'SHA-256')):
+                bad = dict(rows[0], **{field: value})
+                with self.assertRaisesRegex(ValueError, error):
+                    cd.check_shared_extents(stream, files, [bad])
+        with self.assertRaisesRegex(ValueError, 'not an empty component'):
+            cd.patch_shared_extents(self.iso, rows)
+
+        row = rows[0]; logical = row['boot_path']
+        sources = {logical: self.f['image'].parent.parent/'payload'/logical.lstrip('/')}
+        shared = {row['path']: logical}
+        # Allocation failures are fatal, with no fallback duplicate hidden in the ISO.
+        clusters = -(-row['size']//4096)
+        for listing, error in ((f'::{logical} <3-4> <6-7>\n', 'contiguous'),
+                               (f'::{logical} <3>\n', 'bounds/length'),
+                               (f'::{logical} <999999-1000001>\n', 'bounds/length'),
+                               (f'::{logical} <3-{2+clusters}>\n', 'SHA-256')):
+            with mock.patch.object(cd, 'run', return_value=SimpleNamespace(stdout=listing)):
+                with self.assertRaisesRegex(ValueError, error):
+                    cd.shared_boot_extents(self.boot, shared, sources, {}, EPOCH)
+        facts = cd.boot_image_facts(self.boot)
+        facts['data_start'] += 1
+        with mock.patch.object(cd, 'boot_image_facts', return_value=facts):
+            with self.assertRaisesRegex(ValueError, 'CD-aligned'):
+                cd.shared_boot_extents(self.boot, shared, sources, {}, EPOCH)
+
+    def test_projected_canonical_cd_fit(self):
+        # Conservative bound from the lead's failed ISO: SF3 saving alone.
+        # Leave the boot extent and source sizes unchanged here; removing the
+        # installer and compressing sources can only improve that projection.
+        self.assertEqual({r['boot_path'] for r in self.manifest['shared_boot_extents']},
+                         set(_components.SHARED_BOOT_PATHS))
+        inventory = json.loads((ROOT/'assets/audio/soundfonts/inventory.json').read_text())
+        full = next(b for b in inventory['banks'] if b['file']=='FluidR3_GM.sf3')
+        saved = (-(-148398306//cd.CD_BLOCK) - -(-full['bytes']//cd.CD_BLOCK))*cd.CD_BLOCK
+        projected = 383366 * cd.CD_BLOCK - saved
+        self.assertEqual(projected, 663701504)
+        margin = cd.CD_LIMIT_SECTORS * cd.CD_BLOCK - projected
+        self.assertGreater(margin - 2*1024*1024, 68*1024*1024)
+        self.assertEqual(cd.HEADROOM_PERCENT, 5)
+        print(f'[cd-test] projected canonical bytes={projected} margin={margin}; not a completed canonical ISO')
 
     def test_no_account_state_on_setup_media(self):
         """sec-user-02 (contract 5.2): the ready seed/state stay off the CD; the
@@ -518,7 +621,7 @@ class MediaTests(unittest.TestCase):
                 length = table[at]
                 names.append(table[at + 8:at + 8 + length])
                 at += 8 + length + (length & 1)
-            self.assertEqual(names, [b"\0", b"LICENSES", b"SOURCES"])
+            self.assertEqual(names, [b"\0", b"COMPONEN", b"LICENSES", b"SOURCES"])
             root = pvd[156:190]
             files = {}
             def walk(extent, length, prefix):
@@ -562,7 +665,7 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(self.manifest["iso"]["catalog"]["validation_entry_hex"], v.hex())
         self.assertEqual(self.manifest["iso"]["catalog"]["initial_entry_hex"], e.hex())
         expected = {"BOOT.CAT", "CDMANIFE.JSN", "CIUKBOOT.IMG", "SETUPINF.TXT", "LICENSES/INDEX.TXT", "LICENSES/SOURCES.TXT",
-                    "SOURCES/CIUKIOS.ZIP", "SOURCES/WINE100.TXZ", "SOURCES/NETSURF.TGZ"}
+                    "SOURCES/CIUKIOS.TXZ", "SOURCES/WINE100.TXZ", "SOURCES/NETSURF.TGZ"}
         self.assertTrue(expected <= set(files), sorted(set(files)))
         self.assertEqual(set(files), {r["path"] for r in self.manifest["iso_tree"]})
 
@@ -585,9 +688,9 @@ class MediaTests(unittest.TestCase):
             index = (out / "LICENSES/INDEX.TXT").read_text()
             self.assertIn("payload:/system/licenses/wolf3d-shareware-VENDOR.DOC", index)
             self.assertIn("repo:LICENSE", index)
-            with __import__("zipfile").ZipFile(out / "SOURCES/CIUKIOS.ZIP") as archive:
-                self.assertEqual(sorted(archive.namelist()), ["ciukios/LICENSE", "ciukios/Makefile", "ciukios/VERSION"])
-                self.assertEqual(archive.read("ciukios/Makefile"), (ROOT / "Makefile").read_bytes())
+            with __import__("tarfile").open(out / "SOURCES/CIUKIOS.TXZ", "r:xz") as archive:
+                self.assertEqual(sorted(archive.getnames()), ["ciukios/LICENSE", "ciukios/Makefile", "ciukios/VERSION"])
+                self.assertEqual(archive.extractfile("ciukios/Makefile").read(), (ROOT / "Makefile").read_bytes())
             sample = (out / "SETUPINF.TXT").read_text()
             self.assertIn("[Setup]\nVersion=2\n", sample)   # sec-user-02: schema 2, no password keys
             copy_ = json.loads((out / "CDMANIFE.JSN").read_text())
@@ -608,9 +711,11 @@ class MediaTests(unittest.TestCase):
         iso = self.manifest["iso"]
         self.assertEqual(iso["sha256"], sha(self.iso.read_bytes()))
         self.assertEqual(iso["sectors"], -(-self.iso.stat().st_size // 2048))
-        self.assertEqual(iso["limit_sectors"], 333000)
-        self.assertEqual(iso["headroom_sectors"], 333000 - iso["sectors"])
+        self.assertEqual(iso["limit_sectors"], 360000)
+        self.assertEqual(iso["headroom_sectors"], 360000 - iso["sectors"])
         self.assertEqual(self.manifest["boot_image"]["sha256"], sha(self.boot.read_bytes()))
+        self.assertGreaterEqual(self.manifest['boot_image']['clusters'],
+                                self.manifest['boot_image']['plan']['planned_clusters'])
         self.assertTrue(self.manifest["boot_image"]["files"])
         self.assertIn("system", self.manifest["components"]["present"])
         # Keep the exact field evidence after the large fixtures are deleted.
@@ -640,7 +745,7 @@ class KernelModelTests(unittest.TestCase):
         blank, fat, ntfs = make_fixture_disks(disks)
         fs = ROOT / "src/kernel/fs"
         sources = [fs / n for n in ("fs_port.c", "blkreq.c", "cache.c", "partition.c", "path.c", "fat.c", "vfs.c", "fs_ro.c",
-                                    "iso9660.c", "ntfs_fs.c", "ntfs_ro.c", "mount.c", "cdview.c")]
+                                    "iso9660.c", "ntfs_fs.c", "ntfs_ro.c", "mount.c", "cdview.c", "native_namespace.c", "native_activation.c")]
         sources += [ROOT / "src/kernel/core/bootlog.c", ROOT / "src/kernel/core/blackbox.c", ROOT / "src/kernel/drivers/blkpart.c",
                     ROOT / "src/kernel/lib/sha256.c", ROOT / "src/kernel/lib/fmt.c", ROOT / "tests/host/fs/fake.c",
                     ROOT / "apps/setup/setup_info.c", ROOT / "tests/host/cd_media_test.c"]
@@ -662,6 +767,54 @@ class KernelModelTests(unittest.TestCase):
         for disk_number in range(3):
             self.assertIn(f"[setup] writes disk={disk_number} count=0", result.stdout)
         self.assertIn(", 0 failures", result.stdout)
+
+    def test_native_cd_placement_and_raw_boot_verification(self):
+        f = Fixture.get()
+        work = WORK/'native-input'; work.mkdir(exist_ok=True)
+        image, _, _ = make_disk_image(work,native=True)
+        target = WORK/'native-cd'
+        manifest = cd.build(image,target,f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
+        self.assertEqual(manifest['boot_image']['image_layout'],1)
+        volume = f"{target/'ciukios-setup-boot.img'}@@{2048*512}"
+        records = manifest['boot_image']['files']
+        by_path = {r['path']:r for r in records}
+        self.assertEqual(len(manifest['shared_boot_extents']), 1)
+        for row in manifest['shared_boot_extents']:
+            self.assertEqual(row['physical_path'], by_path[row['boot_path']]['physical_path'])
+        self.assertEqual(by_path['/Programs/setup']['physical_path'],'/CiukiOS/System/Applications/setup')
+        self.assertEqual(by_path['/System/Services/accounts']['physical_path'],'/CiukiOS/System/Services/accounts')
+        for r in manifest['iso_tree']:
+            if r['path'].startswith('SOURCES/'):
+                self.assertEqual(r['physical_path'],'/CiukiOS/System/Sources/'+r['path'][8:])
+        for r in records:
+            data=run('mcopy','-i',volume,'::'+r.get('physical_path',r['path']),'-',capture_output=True).stdout
+            self.assertEqual(sha(data),r['sha256'],r['path'])
+        listing=run('mdir','-a','-b','-s','-i',volume,'::/',capture_output=True,text=True).stdout.casefold()
+        self.assertNotIn('::/windows/',listing)
+        self.assertNotIn('::/documents/',listing)
+        self.assertNotIn('provision.seed',listing)
+        self.assertNotIn('bootstrap.state',listing)
+        marker=run('mcopy','-i',volume,'::/System/Update/NATIVE.LAY','-',capture_output=True).stdout
+        self.assertIn(b'view\t/Programs/setup\t/CiukiOS/System/Applications/setup\n',marker)
+        attrs=run('mattrib','-i',volume,'::/System',capture_output=True,text=True).stdout.split('::')[0]
+        self.assertIn('H',attrs); self.assertIn('S',attrs)
+        # The existing production cdview verifier reads the pinned anchor
+        # directly; reuse its full media/storage model on the native CD.
+        binary=WORK/'cd_media_test'
+        if not binary.exists():
+            self.test_cdview_identification_and_setup_storage()
+        disk=json.loads((image.parent/'build-manifest.json').read_text())
+        record=(f"[setup] media ok iso={manifest['content_digest']} image={disk['image_sha256']} "
+                f"payload={len(records)} mode=placeholder")
+        result=subprocess.run(['nice','-n','19',str(binary),str(target/'ciukios-setup.iso'),
+            'safe=0 serial=1 setup=1\n',hex(IDENTITY_ADDRESS),IDENTITY,
+            *(str(WORK/'disks'/p) for p in ('blank.img','fat.img','ntfs.img')),record],
+            capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn(', 0 failures',result.stdout)
+        again=cd.build(image,WORK/'native-cd-again',f['setup'],config_path=f['config_path'],allow_source_mismatch=True)
+        self.assertEqual(again['boot_image']['sha256'],manifest['boot_image']['sha256'])
+        self.assertEqual(again['iso']['sha256'],manifest['iso']['sha256'])
 
 
 class SuiteDefinitionTests(unittest.TestCase):

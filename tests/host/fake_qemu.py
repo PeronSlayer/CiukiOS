@@ -144,7 +144,11 @@ for raw in stream:
             assert gate_armed and gate_suspended, 'next breakpoint must precede resume'
             gate_suspended=False;gate_index+=1
         else:raise AssertionError(text)
-    elif cmd=='query-blockstats':reply=[{'device':'ide0','stats':{'wr_bytes':scenario.get('writes',0)+setup_writes*512 if started else 0,'wr_operations':setup_writes,'flush_operations':0}}]
+    elif cmd=='query-blockstats':
+        if 'blockstats' in scenario:
+            reply=scenario['blockstats']['final' if started else 'initial']
+        else:
+            reply=[{'device':'ide0','stats':{'wr_bytes':scenario.get('writes',0)+setup_writes*512 if started else 0,'wr_operations':setup_writes,'flush_operations':0}}]
     elif cmd=='quit' and not scenario.get('ignore_quit'):
         Path('fake-stopped').touch()
         conn.sendall(json.dumps({'return':{},'id':request['id']}).encode()+b'\n');break
@@ -156,7 +160,11 @@ for raw in stream:
             screen=scenario['screens'][min(shots,len(scenario['screens'])-1)]
         else:
             screen=scenario.get('screen') or scenario.get('desktop_screens',{}).get('after' if scenario.get('received_input') else 'before')
-        Path(request['arguments']['filename']).write_bytes(Path(screen).read_bytes() if screen else b'P6\n1 1\n255\n\x00\x00\x00')
+        frame=Path(screen).read_bytes() if screen else b'P6\n1 1\n255\n\x00\x00\x00'
+        # QAPI screendump format (QEMU 7.1+): PPM by default; fx-calibrate-tool
+        # asks for PNG captures (a signature and the frame digest stand in).
+        if request['arguments'].get('format')=='png':frame=b'\x89PNG\r\n\x1a\n'+hashlib.sha256(frame).digest()
+        Path(request['arguments']['filename']).write_bytes(frame)
     conn.sendall(json.dumps({'return':reply,'id':request['id']}).encode()+b'\n')
     if cmd in ('cont','system_reset'):
         if cmd=='system_reset':
@@ -227,6 +235,10 @@ for raw in stream:
         with Path('fake-media.jsonl').open('a') as log:log.write(json.dumps(request['arguments'])+'\n')
         hook=scenario.get('on_qmp',{}).get('%s#%d'%(cmd,qmp_counts[cmd]))
         if hook:emit_mixed(hook)
+    if cmd=='send-key' and 'on_send_key' in scenario:
+        assert request['arguments']=={'keys':[{'type':'qcode','data':key} for key in ('alt','print','t')],
+                                     'hold-time':100}
+        emit(scenario['on_send_key'])
     if cmd=='quit':Path('fake-stopped').touch()
     if scenario.get('reset') and cmd=='query-status':conn.sendall(('{"timestamp":{"seconds":%d,"microseconds":0},"event":"RESET","data":{"guest":true,"reason":"guest-reset"}}\n'%int(time.time())).encode())
 if scenario.get('child'):

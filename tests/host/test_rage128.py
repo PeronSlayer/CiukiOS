@@ -30,7 +30,8 @@ class Rage128Tests(unittest.TestCase):
         self.run_fixture('rage128_engine_test.c', ['src/kernel/drivers/video/swdib.c'])
 
     def test_registry_lifecycle(self):
-        self.run_fixture('rage128_driver_test.c', ['src/kernel/lib/fmt.c'])
+        self.run_fixture('rage128_driver_test.c', ['src/kernel/lib/fmt.c', 'src/kernel/drivers/video/rage128/rage3d.c',
+            'src/kernel/drivers/video/render3d.c', 'src/kernel/drivers/video/render3d_scalar.c'])
 
 if __name__ == '__main__':
     unittest.main()

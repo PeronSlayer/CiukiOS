@@ -10,23 +10,44 @@
 #include <ciuki/signal.h>
 #include <ciuki/probe.h>
 #include <ciuki/sha256.h>
+#include <ciuki/mm.h>
+#include <ciuki/cpu.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 /* Sparse, fresh FAT32 block boundary, following Microsoft's FAT specification:
  * https://www.cs.fsu.edu/~cop4610t/assignments/project3/spec/fatspec.pdf
  * Only touched sectors consume RAM. Fail the first write after the owning
  * entry's durability barrier; it never affects the canonical disk/controller. */
-static struct file_fault_disk {
+struct file_fault_disk {
     struct blkdev dev;
     struct { uint64_t lba; uint8_t bytes[512]; } sectors[32];
     unsigned used, failures;
     uint32_t size_before;
     bool armed;
-} fault_disk;
-static struct block_cache fault_cache;
-static struct fat_volume fault_volume;
-static struct vfs fault_vfs;
-static struct px_namespace fault_space;
-static struct px_node fault_node;
+};
+/* Lead integration 2026-11-11 (boot-map guard): the 148 KiB disposable VFS is
+ * allocated from NORMAL memory for the probe run, not resident in image BSS. */
+static struct vfs *fault_vfs;
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
+static struct file_probe_buffers {
+    struct file_fault_disk disk;
+    struct block_cache cache;
+    struct fat_volume volume;
+    struct px_namespace space;
+    struct px_node node;
+} *file_probe_storage;
+#define fault_disk (file_probe_storage->disk)
+#define fault_cache (file_probe_storage->cache)
+#define fault_volume (file_probe_storage->volume)
+#define fault_space (file_probe_storage->space)
+#define fault_node (file_probe_storage->node)
+int file_probe_buffers_reserve(void)
+{
+    if (file_probe_storage) return 0;
+    file_probe_storage=kpages_alloc(sizeof(*file_probe_storage));
+    return file_probe_storage ? 0 : -ENOMEM;
+}
 
 static uint8_t *fault_sector(uint64_t lba, bool create)
 {
@@ -78,6 +99,7 @@ static int fault_flush(struct blkdev *dev) { return dev->quarantined ? -FS_EIO :
 /* Also called by T0 against the identical production FAT/cache/fd path. */
 bool f2_files_post_commit_fault(void)
 {
+    if (!file_probe_storage) return false;
     memset(&fault_disk, 0, sizeof(fault_disk));
     fault_disk.dev = (struct blkdev){ .read = fault_read, .write = fault_write, .flush = fault_flush,
         .capacity = 66039, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_DISABLED };
@@ -93,17 +115,29 @@ bool f2_files_post_commit_fault(void)
     fs_wr32(b, 0x0ffffff8); fs_wr32(b + 4, 0x0fffffff); fs_wr32(b + 8, 0x0fffffff);
     /* Mount scans 65,525 clusters: the cache's 1/16 workspace needs 16 pages.
      * This temporary 1 MiB cache is released before the durable shutdown. */
+#ifdef FS_HOST
+    /* Host harnesses (FS_HOST) have no direct physical map behind P2V. */
+    static struct vfs host_vfs;
+    uint32_t vfs_pages = 0, vfs_phys = 0; (void)vfs_phys;
+    fault_vfs = &host_vfs;
+#else
+    uint32_t vfs_pages = (uint32_t)((sizeof(struct vfs) + PAGE_SIZE - 1) / PAGE_SIZE);
+    uint32_t vfs_phys = pmm_alloc_contig(vfs_pages);
+    if (!vfs_phys) return false;
+    fault_vfs = (struct vfs *)P2V(vfs_phys);
+#endif
+    memset(fault_vfs, 0, sizeof(*fault_vfs));
     int err = cache_init(&fault_cache, 1024 * 1024);
-    if (err) return false;
+    if (err) { for (uint32_t i = 0; i < vfs_pages; i++) pmm_free(vfs_phys + i * PAGE_SIZE); fault_vfs = 0; return false; }
     err = fat_mount(&fault_volume, &fault_cache, &fault_disk.dev, 0, fault_disk.dev.capacity, true);
-    vfs_init(&fault_vfs);
-    if (!err) err = vfs_attach(&fault_vfs, 2, &fault_volume);
-    fault_space = (struct px_namespace){ .vfs = &fault_vfs };
+    vfs_init(fault_vfs);
+    if (!err) err = vfs_attach(fault_vfs, 2, &fault_volume);
+    fault_space = (struct px_namespace){ .vfs = fault_vfs };
     memset(&fault_node, 0, sizeof(fault_node));
     fault_node.space = &fault_space; fault_node.volume = &fault_volume; fault_node.kind = PX_FILE;
-    fault_node.linked = true; fault_node.drive = 2; fault_node.generation = fault_vfs.generation[2];
+    fault_node.linked = true; fault_node.drive = 2; fault_node.generation = fault_vfs->generation[2];
     if (!err) err = fat_create(&fault_volume, 2, "fault.bin", 0, &fault_node.entry);
-    vfs_lock(&fault_vfs,vfs_drive_mask(2));
+    vfs_lock(fault_vfs,vfs_drive_mask(2));
     struct file_description d = { .node = &fault_node, .flags = O_RDWR };
     size_t done = 0;
     if (!err) err = file_io_locked(&d, "old", 3, true, false, 0, &done);
@@ -115,13 +149,18 @@ bool f2_files_post_commit_fault(void)
         err = file_io_locked(&d, "new", 3, true, true, 512, &done);
     }
     int sync = file_sync_locked(&d), again = file_sync_locked(&d);
-    bool pass = err == -EIO && done == 3 && fault_disk.failures == 1 &&
+    /* fx-acc26 round 3: an extending write completes into the write-behind
+     * cache (C2 batch, Windows 98 VCACHE lazy writer), so the post-commit
+     * device fault surfaces at the completion sync, and stays sticky. */
+    bool pass = err == 0 && done == 3 && fault_disk.failures == 1 &&
         fault_node.entry.first == old_first && fault_node.entry.size == 515 && d.position == 3 && fault_volume.readonly &&
         sync == -EIO && again == -EIO && fault_disk.dev.quarantined;
     rec_emit("fd-table", "DATA", "case=post-commit-fault owner=synthetic_block issued_errors=%u count=%u error=%d fsync=%d sticky=%d committed=%u quarantined=%u",
              fault_disk.failures, (unsigned)done, err, sync, again, fault_node.entry.size == 515, fault_disk.dev.quarantined);
     /* Destroy discards only this disposable device's dirty/error state. */
-    vfs_unlock(&fault_vfs); vfs_destroy(&fault_vfs); cache_destroy(&fault_cache);
+    vfs_unlock(fault_vfs); vfs_destroy(fault_vfs); cache_destroy(&fault_cache);
+    for (uint32_t i = 0; i < vfs_pages; i++) pmm_free(vfs_phys + i * PAGE_SIZE);
+    fault_vfs = 0;
     return pass;
 }
 
@@ -244,18 +283,18 @@ static bool kernel_cases(struct process *p)
     pass &= observed("inherit", 0, err);
     struct ciuki_spawn_fd denied = { d, 16 };
     pass &= observed("inherit-cloexec", -EBADF, proc_fd_validate(p, &denied, 1));
-    static struct vfs_table legacy;
-    err = vfs_table_init(s->vfs, &legacy, 2);
+    struct vfs_table *legacy = 0; /* fx-bootmap: a NORMAL page run per call */
+    err = vfs_table_open(s->vfs, &legacy, 2);
     if (!err) {
-        int share = vfs_open(&legacy, "C:/tmp/f2-share.bin", VFS_READ | VFS_WRITE | VFS_CREATE,
+        int share = vfs_open(legacy, "C:/tmp/f2-share.bin", VFS_READ | VFS_WRITE | VFS_CREATE,
                               VFS_DENY_WRITE, 0);
         pass &= share >= 0;
         if (share >= 0) {
             pass &= observed("share-denied", -EACCES, file_open(p, "/tmp/f2-share.bin", O_WRONLY, 0));
-            vfs_close(&legacy, share);
+            vfs_close(legacy, share);
             pass &= !namespace_op(p, 3, "/tmp/f2-share.bin", 0);
         }
-        vfs_table_destroy(&legacy);
+        vfs_table_close(&legacy);
     } else pass = false;
     const char *invalid[] = { "/bad:colon", "/bad\\slash", "/bad\xf0\x9f\x90\xb6", "missing/../x" };
     const int errors[] = { -EINVAL, -EINVAL, -EILSEQ, -ENOENT };
@@ -415,6 +454,7 @@ static bool user_cases(struct process *owner)
 
 int probe_f2_fd_table(void)
 {
+    if (!file_probe_storage) return -ENOMEM;
     rec_emit("fd-table", "BEGIN", 0);
 #ifndef CIUKI_FILES_PAYLOAD_BIN
     rec_emit("fd-table", "ERROR", "status=not_run reason=files_payload_not_wired");

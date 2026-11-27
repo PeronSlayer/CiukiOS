@@ -2,9 +2,13 @@
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
 #include <w32/shims.h>
+#include <w32/server.h>
+#include <ciuki/w32_core.h>
 static struct w32_loader *loader;
 void w32_ldr_bind(struct w32_loader *l) {
     loader = l;
+    if (l) l->delay_import = w32_delay_import; /* fx-hlplay-gl */
+    if (l) w32_diag("demand-begin", "ntdll.dll", "v1");
 }
 /* Version comparisons must describe the protected provider actually selected
  * by the loader, including when no physical WINDOWS/SYSTEM copy exists. */
@@ -12,6 +16,7 @@ int w32_builtin_version(const char *path,uint16_t out[4]) {
     if(!loader || !path || !out)return 0;
     const char *base=path;for(const char *p=path;*p;p++)if(*p=='/' || *p=='\\')base=p+1;
     if(w32_shim_native(base))return 0;
+    base=w32_ldr_store_name(loader,base); /* fx-d3dinteg: the selected DirectDraw */
     for(ULONG i=0;i<loader->builtin_count;i++)if(!w32_stricmp(base,loader->builtins[i].name)){
         w32_copy(out,loader->builtins[i].version,8);return 1;
     }
@@ -24,6 +29,15 @@ static struct w32_module *handle(void *base) {
         for (struct w32_module *m = loader->modules; m; m = m->next)
             if (m->pe.image == base)
                 return m;
+    return 0;
+}
+/* UnhandledExceptionFilter: a write fault inside a loaded image's resources. */
+int w32_ldr_resource_write(uintptr_t address) {
+    if (loader)
+        for (struct w32_module *m = loader->modules; m; m = m->next)
+            if (address >= (uintptr_t)m->pe.image && address - (uintptr_t)m->pe.image < m->pe.size)
+                return !(m->load_flags & W32_LOAD_DATAFILE) &&
+                       w32_pe_resource_write(&m->pe, loader->services, address);
     return 0;
 }
 static NTSTATUS result(void) {
@@ -76,6 +90,7 @@ NTSTATUS W32API LdrLoadDll(const WCHAR *path, ULONG *flags, UNICODE_STRING *name
     if (ok)
         *base = m->pe.image;
     NTSTATUS status = ok ? 0 : result();
+    w32_diag(ok ? "library" : "library-miss", ok ? m->name : text, "load");
     RtlLeaveCriticalSection(&loader->lock);
     return status;
 }
@@ -101,24 +116,65 @@ NTSTATUS W32API LdrGetDllHandle(const WCHAR *path, ULONG *flags, UNICODE_STRING 
     RtlLeaveCriticalSection(&loader->lock);
     return m ? 0 : STATUS_DLL_NOT_FOUND;
 }
+/* fx-d3dsav round 2: Wine's DirectDraw (wineddraw.dll) hands a process whose
+ * GL provider refused WineD3D to the authored DirectDraw (Wine 9 platform
+ * patch, dlls/ddraw/main.c), the module ddraw.dll. fx-wormsdd: LoadLibrary
+ * ("ddraw.dll") names it in every process again (no load-time Direct3D
+ * classification); the export stays the private name Wine's patch asks.
+ * Under the whole-process ddraw-wined3d entry the module ddraw.dll is
+ * Wine's (store alias) and this returns it, as LoadLibrary does. Private
+ * graphics-stack glue, cdecl. */
+void *w32_ldr_authored_ddraw(void) {
+    if (!loader)
+        return 0;
+    RtlEnterCriticalSection(&loader->lock);
+    struct w32_module *m;
+    int ok = w32_ldr_load(loader, "ddraw.dll", 0, &m);
+    w32_diag(ok ? "library" : "library-miss", "ddraw.dll", "authored");
+    RtlLeaveCriticalSection(&loader->lock);
+    return ok ? m->pe.image : 0;
+}
 NTSTATUS W32API LdrGetProcedureAddress(void *base, ANSI_STRING *name, ULONG ordinal,
                                        void **address) {
     if (address)
         *address = 0;
-    struct w32_module *m = handle(base);
-    if (!m || !address)
+    if (!loader)
         return STATUS_INVALID_PARAMETER;
+    NTSTATUS locked = RtlEnterCriticalSection(&loader->lock);
+    if (locked)
+        return locked;
+    struct w32_module *m = handle(base);
+    if (!m || !address) {
+        RtlLeaveCriticalSection(&loader->lock);
+        return STATUS_INVALID_PARAMETER;
+    }
     char text[256];
     const char *symbol = 0;
     if (name) {
-        if (name->Length >= sizeof(text) || (!name->Buffer && name->Length))
+        if (name->Length >= sizeof(text) || (!name->Buffer && name->Length)) {
+            RtlLeaveCriticalSection(&loader->lock);
             return STATUS_INVALID_PARAMETER;
+        }
         w32_copy(text, name->Buffer, name->Length);
         text[name->Length] = 0;
         symbol = text;
     }
     *address = w32_ldr_proc(loader, m, symbol, ordinal, 0xffffffffu);
-    return *address ? 0 : result();
+    NTSTATUS status = *address ? 0 : result();
+    char number[12];
+    if (!symbol) {
+        unsigned at = 0, value = ordinal;
+        char reverse[10];
+        do { reverse[at++] = (char)('0' + value % 10); value /= 10; } while (value);
+        number[0] = '#';
+        unsigned n = at;
+        while (at) { number[n - at + 1] = reverse[at - 1]; at--; }
+        number[n + 1] = 0;
+        symbol = number;
+    }
+    w32_diag(*address ? "lookup" : "lookup-miss", m->name, symbol);
+    RtlLeaveCriticalSection(&loader->lock);
+    return status;
 }
 NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *base) {
     struct w32_module *m = handle(base);
@@ -176,8 +232,34 @@ static struct w32_resource_key key(uintptr_t v) {
     return k;
 }
 #define LANG_PRIMARY(l) ((l) & 0x3ff)
-/* Language fallback of the era: requested, primary/neutral, neutral, the
- * user default (US English until f5-06 supplies the locale), any. */
+/* fx-l10n: the UI languages a LANG_NEUTRAL lookup falls back to (MUI model,
+ * docs/design/localization.md 5.4). kernel32 publishes them, read from the
+ * user's and the machine's desktop.cfg, before its first resource lookup;
+ * until then both are US English, the behaviour before fx-l10n. */
+static volatile uint16_t ui_user = 0x409, ui_system = 0x409;
+void W32API w32_set_ui_languages(uint16_t user, uint16_t system) {
+    ui_user = user ? user : 0x409;
+    ui_system = system ? system : 0x409;
+}
+NTSTATUS W32API NtQueryDefaultUILanguage(uint16_t *lang) {
+    if (!lang)
+        return STATUS_INVALID_PARAMETER;
+    *lang = ui_user;
+    return 0;
+}
+NTSTATUS W32API NtQueryInstallUILanguage(uint16_t *lang) {
+    if (!lang)
+        return STATUS_INVALID_PARAMETER;
+    *lang = ui_system;
+    return 0;
+}
+/* Language fallback (Wine 10 dlls/ntdll/resource.c find_entry): requested,
+ * its primary language (SUBLANG_NEUTRAL), neutral; for a LANG_NEUTRAL
+ * request the user UI language and its primary language (unless
+ * SUBLANG_SYS_DEFAULT), the system UI language and its primary language;
+ * then US English, English and, as before fx-l10n, any entry. The thread
+ * locale step of Wine is left out: CiukiOS's thread locale is the regional
+ * format, which does not choose the UI language (localization.md D5). */
 static NTSTATUS find(void *base, const struct w32_resource_info *info, ULONG level, void **out) {
     if (out)
         *out = 0;
@@ -197,15 +279,32 @@ static NTSTATUS find(void *base, const struct w32_resource_info *info, ULONG lev
                 status = (NTSTATUS)0xc000008b; /* STATUS_RESOURCE_NAME_NOT_FOUND */
             *out = status ? 0 : *out;
         } else {
-            ULONG lang = info->Language & 0xffff;
-            const ULONG order[] = {lang, LANG_PRIMARY(lang), 0, 0x409, 9, 0xffffffffu};
+            ULONG lang = info->Language & 0xffff, n = 0, order[10];
+            order[n++] = lang;
+            order[n++] = LANG_PRIMARY(lang);
+            order[n++] = 0;
+            if (!LANG_PRIMARY(lang)) {
+                ULONG user = ui_user, system = ui_system;
+                if ((lang >> 10) != 2) { /* SUBLANG_SYS_DEFAULT asks for the system default only */
+                    order[n++] = user;
+                    order[n++] = LANG_PRIMARY(user);
+                }
+                order[n++] = system;
+                order[n++] = LANG_PRIMARY(system);
+            }
+            order[n++] = 0x409;
+            order[n++] = 9;
+            order[n++] = 0xffffffffu;
             status = (NTSTATUS)0xc000008b;
             if (!w32_pe_resource_lookup(&m->pe, keys, 1, out))
                 status = (NTSTATUS)0xc000008a;
             else if (w32_pe_resource_lookup(&m->pe, keys, 2, out)) {
                 status = (NTSTATUS)0xc0000204; /* STATUS_RESOURCE_LANG_NOT_FOUND */
-                for (ULONG i = 0; i < 6 && status; i++) {
-                    if (i && order[i] == order[i - 1])
+                for (ULONG i = 0; i < n && status; i++) {
+                    int seen = 0;
+                    for (ULONG k = 0; k < i; k++)
+                        seen |= order[k] == order[i];
+                    if (seen)
                         continue;
                     keys[2].id = order[i];
                     if (w32_pe_resource_lookup(&m->pe, keys, 3, out))
@@ -299,4 +398,29 @@ void *W32API RtlImageDirectoryEntryToData(void *base, BOOLEAN image, uint16_t in
 
 int W32API CiukiThreadAttach(void){return loader&&w32_ldr_thread_attach(loader,NtCurrentTeb());}
 void W32API CiukiThreadDetach(void){if(loader)w32_ldr_thread_detach(loader,NtCurrentTeb());}
-void W32API CiukiProcessDetach(void){if(loader)w32_ldr_shutdown(loader);}
+/* fx-exitq3: LdrShutdownProcess. Only the DLL_PROCESS_DETACH notifications:
+ * the images stay mapped and no other thread's record is touched until the
+ * kernel ends the process (loader.c w32_ldr_process_detach). */
+void W32API CiukiProcessDetach(void){if(loader)w32_ldr_process_detach(loader);}
+/* fx-exitproc: ExitProcess in the Windows order (Microsoft, ExitProcess
+ * remarks; Wine 10.0 RtlExitUserProcess: loader lock, NtTerminateProcess(0),
+ * LdrShutdownProcess; ReactOS kernel32 ExitProcess: PEB lock,
+ * NtTerminateProcess(NULL), LdrShutdownProcess).
+ *  1. The loader lock (FastPebLock, which also serializes w32srv
+ *     transactions), so no peer is left inside a DllMain or a transaction.
+ *  2. The kernel terminates every other thread, without DLL_THREAD_DETACH,
+ *     and signals them (W32_S_EXIT_THREADS).
+ *  3. This thread becomes the exit thread: a lock a terminated peer held is
+ *     orphaned and taken over instead of waited for, and a transaction it
+ *     left in flight is abandoned.
+ *  4. DLL_PROCESS_DETACH, lpReserved non-NULL, with no other thread alive.
+ * The caller then terminates the process (w32_terminate). */
+void W32API CiukiProcessExit(ULONG code){
+    w32_server_exit_lock();
+    struct ciuki_w32_system_args a={.header={1,sizeof(a),W32_SYSTEM,0},.action=W32_S_EXIT_THREADS,.value=code};
+    w32_ciuki_call(&a,sizeof(a));
+    const struct w32_services *s=w32_get_services();
+    if(s && s->thread_id)w32_process_exit_begin(s->thread_id(s->opaque));
+    w32_server_exit_abandon();
+    CiukiProcessDetach();
+}

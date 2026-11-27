@@ -1,0 +1,64 @@
+{
+  "cldr": "46",
+  "files": {
+    "GraphemeBreakProperty.txt": {
+      "sha256": "c29360bd6f7132811d701d29069541e827eb44bfc4c8fbde8c370d6982689dc1",
+      "url": "https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/ucd/16.0.0/auxiliary/GraphemeBreakProperty.txt"
+    },
+    "LICENSE": {
+      "sha256": "5076b7ec0f98f95aa87a3103bebdcd3852acd88d61fbd99307b8d953024acb67",
+      "url": "https://raw.githubusercontent.com/jdecked/twemoji/v16.0.1/LICENSE"
+    },
+    "LICENSE-GRAPHICS": {
+      "sha256": "8ae9438818c26e4873b91d8c6ad620526c011e27e125677f13031eda903f007c",
+      "url": "https://raw.githubusercontent.com/jdecked/twemoji/v16.0.1/LICENSE-GRAPHICS"
+    },
+    "UNICODE-LICENSE": {
+      "sha256": "743308f92225393665b0722b73418b4d4061fd2163e8e9c38b3368904acf19d6",
+      "url": "https://raw.githubusercontent.com/unicode-org/cldr/release-46/LICENSE"
+    },
+    "emoji-data.txt": {
+      "sha256": "f1365a5173eee18e1f98b240cdc492e84a25f1ce7e0c9d1094eb29c41a22696a",
+      "url": "https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/ucd/16.0.0/emoji/emoji-data.txt"
+    },
+    "emoji-test.txt": {
+      "sha256": "24f0c534e86cf142e2496953e8f0e46a3e702392911eddcd29c6cced85139697",
+      "url": "https://raw.githubusercontent.com/unicode-org/unicodetools/main/unicodetools/data/emoji/16.0/emoji-test.txt"
+    },
+    "en-derived.xml": {
+      "sha256": "461d1578079c5ebc947e506df6b5a55c93f006160e8dff3f05dcf917ce081604",
+      "url": "https://raw.githubusercontent.com/unicode-org/cldr/release-46/common/annotationsDerived/en.xml"
+    },
+    "en.xml": {
+      "sha256": "7d491f1782480d50ee953d3943e8a65eacaa4394b41af9e9f89c9be418256ade",
+      "url": "https://raw.githubusercontent.com/unicode-org/cldr/release-46/common/annotations/en.xml"
+    },
+    "it-derived.xml": {
+      "sha256": "1f4e7808261c372524aef50d6ebe6174d869d82ec8afccaf8dae91f9f3e49458",
+      "url": "https://raw.githubusercontent.com/unicode-org/cldr/release-46/common/annotationsDerived/it.xml"
+    },
+    "it.xml": {
+      "sha256": "08c7220fb41c122ac7ea6583012e53a1538a1acb545dfcbe6d2b4f83493f3c81",
+      "url": "https://raw.githubusercontent.com/unicode-org/cldr/release-46/common/annotations/it.xml"
+    },
+    "svg-source.json": {
+      "sha256": "282487f890b0d2d2c797e2146bd66449f922dd6224e19a7c65398bdd764e0199",
+      "url": "https://api.github.com/repos/jdecked/twemoji/git/trees/50c7abfe6813680455781862f7b34305cd1eb9f5?recursive=1"
+    },
+    "twemoji-16.0.1-svg.tar.gz": {
+      "conversion": "SVG-only deterministic archive; original blobs verified by svg-source.json",
+      "sha256": "7a5a63549647cb32990a517cb5f9a14b0b25a937be5e6c4d09558d9d8846a407",
+      "url": "https://github.com/jdecked/twemoji/archive/refs/tags/v16.0.1.tar.gz"
+    }
+  },
+  "twemoji": {
+    "commit": "50c7abfe6813680455781862f7b34305cd1eb9f5",
+    "licences": {
+      "code": "MIT",
+      "graphics": "CC-BY-4.0"
+    },
+    "url": "https://github.com/jdecked/twemoji/archive/refs/tags/v16.0.1.tar.gz",
+    "version": "16.0.1"
+  },
+  "unicode": "16.0.0"
+}

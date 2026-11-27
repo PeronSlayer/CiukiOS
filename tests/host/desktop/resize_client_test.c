@@ -69,7 +69,19 @@ static void dpi_windows(void)
         assert(w.info.width==(401*dpi_values[n]+48)/96 && w.info.height==(301*dpi_values[n]+48)/96);
         assert(u.canvas.width==401 && u.canvas.height==301);
         du_add(&u,DU_BUTTON,77,(struct du_rect){50,60,80,24},"DPI hit target"); u.event=dpi_event;
-        configured(w.info.width,w.info.height,0,1); assert(du_window_turn(&w,now)==1); drain();
+        struct du_widget *edit=du_add(&u,DU_EDIT,78,(struct du_rect){50,95,100,24},"DPI caret");
+        assert(edit);edit->cursor=edit->anchor=3;du_focus(&u,78);
+        configured(w.info.width,w.info.height,0,1); assert(du_window_turn(&w,now)==1);
+        struct du_rect logical=du_active_text_caret(&u);struct ciuki_message packet;unsigned caret_count=0;
+        while (rt_pop(&packet)) {
+            if (packet.data[1]==DESK_TEXT_CARET) {
+                caret_count++;assert(desk_get32(packet.data+4)==(unsigned)((int64_t)logical.x*w.info.width/401));
+                assert(desk_get32(packet.data+8)==(unsigned)((int64_t)logical.y*w.info.height/301));
+                assert(desk_get32(packet.data+12)>0 && desk_get32(packet.data+16)>0);
+            }
+            for (unsigned k=0;k<packet.fd_count;k++)rt_close(packet.fds[k]);
+        }
+        assert(caret_count==1);
         unsigned before=dpi_activations;
         struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.monotonic_ns=now+1,
             .value=(int)(60*w.info.width/401),.value2=(int)(70*w.info.height/301)};
@@ -89,9 +101,91 @@ static void dpi_windows(void)
     }
     puts("PASS G23 toolkit DPI: 48/96/120/144/192, logical layout, physical surfaces, pointer hit targets, scaled presentation and lifetime");
 }
+static void rt_topmost_flags(void)
+{
+    static struct du_window w;static struct du_ui u;open_window(&w,&u);
+    assert(du_window_set_flags(&w,4)==-1 && !w.count);
+    rt_block=1;assert(!du_window_set_flags(&w,DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU));
+    assert(du_window_turn(&w,2)==1 && w.count==1);
+    rt_block=0;assert(du_window_turn(&w,3)==1);
+    struct ciuki_message msg;assert(rt_pop(&msg));struct desk_packet p;
+    assert(msg.data[1]==DESK_SET_WINDOW_FLAGS && desk_parse(&msg,1,NULL,&p) && p.flags==DESK_NATIVE_FLAGS);
+    assert(!rt_pop(&msg));
+    assert(!du_window_set_flags(&w,0) && du_window_turn(&w,4)==1 && rt_pop(&msg));
+    assert(desk_parse(&msg,1,NULL,&p) && !p.flags && !rt_pop(&msg));
+    du_window_destroy(&w);assert(!rt_surfaces() && !rt_mappings() && !rt_handles());
+    puts("PASS fx-topmost toolkit: flags, invalid mask, backpressure, wire request and clear");
+}
+static void typeahead_event(struct du_ui *u,const struct du_event *e,void *ctx)
+{
+    (void)ctx;
+    if (e->type==DU_EV_KEY && e->key==DU_KEY_F2)
+        du_input_box(u,900,"Typeahead","Name:","");
+}
+static void rt_creation_typeahead(void)
+{
+    struct du_window w; struct du_ui u; rt_reset();
+    assert(!du_window_open_resizable(&w,&u,3,400,300,"Typeahead",200,160)); drain();
+    du_add(&u,DU_EDIT,1,(struct du_rect){8,30,200,24},"");
+    du_add(&u,DU_EDIT,2,(struct du_rect){8,60,200,24},""); du_focus(&u,1);
+    u.event=typeahead_event;
+    configured(400,300,0,1);
+    const unsigned scans[]={0x1e,DU_KEY_TAB,0x30,DU_KEY_F2,0x2e};
+    const unsigned ms[]={0,50,200,201,202};
+    for (unsigned k=0;k<5;k++) for (unsigned down=0;down<2;down++) {
+        struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=(int)scans[k],
+            .value=!down,.monotonic_ns=1000000000ull+(uint64_t)ms[k]*1000000};
+        struct ciuki_message m; desk_event_message(&m,DESK_KEY,&e);
+        m.data[0]=DESK_SHELL_VERSION; m.data[2]=DESK_RESIZE_MINOR; rt_push(&m);
+    }
+    assert(!w.present_rendered && du_window_turn(&w,1203000000ull)==1);
+    assert(!strcmp(du_get(&u,1)->text,"a") && !strcmp(du_get(&u,2)->text,"b"));
+    assert(u.dialog.kind==DU_DLG_INPUT);
+    assert(!strcmp(u.dialog.items[u.dialog.focus].text,"c"));
+    drain(); du_window_destroy(&w); rt_reset();
+    puts("PASS fx-inputlat toolkit: first-turn 0/50/200 ms field navigation and key-opened modal typeahead");
+}
+static unsigned caret_messages(struct desk_packet *last)
+{
+    struct ciuki_message m;unsigned count=0;
+    while (rt_pop(&m)) if (m.data[1]==DESK_TEXT_CARET) { assert(desk_parse(&m,1,NULL,last));count++; }
+    return count;
+}
+static void native_caret_channel(void)
+{
+    struct du_window w;struct du_ui u;open_window(&w,&u);
+    struct du_widget *edit=du_get(&u,1);struct desk_packet p;
+    edit->cursor=edit->anchor=1;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,2)==1 && caret_messages(&p)==1 && p.width==1);
+    int first=p.x;assert(du_window_turn(&w,3)==1 && !caret_messages(&p));
+    edit->cursor=edit->anchor=3;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,4)==1 && caret_messages(&p)==1 && p.x>first);
+    /* Blink never hides the logical text target or emits a new caret packet. */
+    u.input_caret_on=0;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,5)==1 && !caret_messages(&p));
+    struct ciuki_message focus;desk_message(&focus,DESK_FOCUS,8);focus.data[0]=DESK_SHELL_VERSION;focus.data[2]=DESK_RESIZE_MINOR;
+    rt_push(&focus);assert(du_window_turn(&w,6)==1 && caret_messages(&p)==1 && !p.width);
+    desk_put32(focus.data+4,1);rt_push(&focus);
+    assert(du_window_turn(&w,7)==1 && caret_messages(&p)==1 && p.width);
+    edit->hidden=1;du_invalidate(&u,edit->box);
+    assert(du_window_turn(&w,8)==1 && caret_messages(&p)==1 && !p.width);
+    du_window_destroy(&w);rt_reset();
+    puts("PASS native caret transport: edit navigation, focus, hide, blink and idle silence");
+}
 void rt_client_tests(void)
 {
+    native_caret_channel();
+    rt_creation_typeahead();
+    rt_topmost_flags();
     static struct du_window w; static struct du_ui u;
+    rt_reset();
+    assert(du_window_open(&w,&u,3,400,300,"\xc0\xaf")==-1 && errno==EINVAL);
+    assert(!rt_surfaces() && !rt_handles() && !rt_mappings());
+    rt_epipe=1;
+    assert(du_window_open(&w,&u,3,400,300,"Task Manager")==-1 && errno==EPIPE);
+    assert(!rt_surfaces() && !rt_handles() && !rt_mappings() && !w.back && !w.completion);
+    rt_reset();
+    puts("PASS fx-taskmgr toolkit startup: malformed title refused locally, EPIPE frees buffers, completion and surface without caller cleanup");
     rt_power_tests();
     open_window(&w,&u);
     u.mouse_x=15; u.mouse_y=40;
@@ -138,11 +232,17 @@ void rt_client_tests(void)
     configured(500,350,1,0);configured(650,420,2,0);assert(du_window_turn(&w,2)==1);
     assert(w.configure_serial==2 && rt_surfaces()==2);
     rt_eof=1;assert(!du_window_turn(&w,3));du_window_destroy(&w);assert(!rt_surfaces());
-    /* Allocation/map failure keeps the previous allocation valid until teardown. */
+    /* Transient allocation/map failure keeps the old surface usable, then
+     * retries the retained proposal and releases the old surface on commit. */
     for(int map=0;map<2;map++) {
         open_window(&w,&u); rt_fail_create=!map;rt_fail_map=map;
-        configured(500,350,1,0);assert(du_window_turn(&w,2)==-1);
+        configured(500,350,1,0);assert(du_window_turn(&w,2)==1);
+        assert(!w.closed && !w.error && w.request_serial==1);
         assert(rt_surfaces()==1 && rt_handles()==1 && w.info.width==400);
+        rt_fail_create=rt_fail_map=0;assert(du_window_turn(&w,3)==1);drain();
+        assert(w.swap_sent && w.info.width==500 && rt_surfaces()==2);
+        configured(500,350,1,1);assert(du_window_turn(&w,4)==1);drain();
+        assert(!w.closed && !w.error && rt_surfaces()==1);
         du_window_destroy(&w);assert(!rt_surfaces());
     }
     /* A normal close must render promised data before CLOSE drops the

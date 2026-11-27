@@ -9,7 +9,17 @@ static struct cp_app app;
 static struct du_ui ui;
 static uint32_t pixels[CP_WIDTH * CP_HEIGHT];
 static struct ciuki_devices_info sample;
+/* fx-nestdlg: an accept error is a message box owned by the dialog, which
+ * stays below it; close the box (1 when it was there with `needle`). */
+static int owned_error(const char *needle)
+{
+    if (ui.dialog.kind!=DU_DLG_MESSAGE || du_dialog_depth(&ui)!=1 || !strstr(ui.dialog.text,needle)) return 0;
+    du_dialog_close(&ui); return !du_dialog_depth(&ui) && ui.dialog.kind;
+}
 static const char *renders;
+static unsigned disk_launches,power_caps;
+static int capabilities(void *ctx){(void)ctx;return (int)power_caps;}
+static int disk_management(void *ctx) { (void)ctx;disk_launches++;return 0; }
 
 /* in-memory hwprofiles.cfg */
 static char file[HW_TEXT_TEST];
@@ -26,6 +36,12 @@ static int perf_save(void *c, const struct system_perf *p) { (void)c; if (fail_s
 static int devices(void *c, struct ciuki_devices_info *out) { (void)c; *out = sample; return 0; }
 static int power(void *c) { (void)c; power_calls++; return 0; }
 static int memory(void *c, uint64_t *t, uint64_t *f) { (void)c; *t = mem_total; *f = mem_free; return 0; }
+static unsigned pager_state=CIUKI_PAGER_ACTIVE;
+static int live_pager(void *ctx,struct ciuki_pager_status *out)
+{
+    (void)ctx;*out=(struct ciuki_pager_status){.version=1,.size=sizeof(*out),.state=pager_state,
+        .drive=3,.capacity_pages=32768,.used_pages=8192};return 0;
+}
 static int engine_info(void *c, struct ciuki_display_engine_info *e) { (void)c; memset(e, 0, sizeof(*e)); e->version = CIUKI_DISPLAY_ENGINE_VERSION; e->kind = CIUKI_ENGINE_SOFTWARE; return 0; }
 static int catalog(void *c, struct aw_model *out, unsigned cap)
 {
@@ -59,7 +75,7 @@ static void attach(int page)
 {
     memset(&app, 0, sizeof(app));
     app.host = (struct cp_host){.load = settings_load, .devices = devices, .hw_load = hw_load, .hw_save = hw_save, .boot_serial = boot_serial, .perf_save = perf_save, .power = power,
-        .memory = memory, .engine_info = engine_info, .driver_catalog = catalog, .screen_w = 1024, .screen_h = 768,
+        .power_capabilities=capabilities, .memory = memory, .engine_info = engine_info, .driver_catalog = catalog, .disk_management=disk_management, .screen_w = 1024, .screen_h = 768,
         .mem_total_k = 512 * 1024, .mem_free_k = 400 * 1024, .version = "0.9.0", .build = "host", .machine = "i686"};
     du_init(&ui, pixels, CP_WIDTH, CP_HEIGHT); ui.focused_window = 1;
     assert(!cp_attach(&app, &ui, page));
@@ -225,12 +241,16 @@ static void performance(void)
     assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && !perf_saved.graphics);
     at_tap(&ui, DU_KEY_ESC);
     click("Virtual Memory..."); render("g30-performance-vm"); ui.dialog.items[4].value = 0; ui.dialog.items[5].value = 1;
-    strcpy(ui.dialog.items[7].text, "32"); strcpy(ui.dialog.items[8].text, "128");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_mb == 32 && perf_saved.max_mb == 128);
-    strcpy(ui.dialog.items[7].text, "129");
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && perf_saved.min_mb == 32);
+    strcpy(ui.dialog.items[7].text, "32768"); strcpy(ui.dialog.items[8].text, "131072");
+    du_set_text(&ui.dialog.items[11],"D");
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 0 && perf_saved.vm == 1 && perf_saved.min_kib == 32768 && perf_saved.max_kib == 131072 && perf_saved.swap_drive==3);
+    du_set_text(&ui.dialog.items[11],"A");
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && owned_error("drive letter") && perf_saved.swap_drive==3);
+    du_set_text(&ui.dialog.items[11],"D");
+    strcpy(ui.dialog.items[7].text, "131073");
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && owned_error("minimum") && perf_saved.min_kib == 32768);
     strcpy(ui.dialog.items[7].text, "64"); fail_save = 1;
-    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && app.perf_settings.min_mb == 32);
+    assert(ui.dialog.accept(&ui, 0, ui.dialog.accept_ctx) == 1 && owned_error("performance settings") && app.perf_settings.min_kib == 32768);
     fail_save = 0; at_tap(&ui, DU_KEY_ESC);
 
     /* acceleration from the accelerator record, a CardBus bridge counts as a PC Card socket */
@@ -243,6 +263,14 @@ static void performance(void)
     mem_free = 40 * 1024; tab(0); tab(4);
     assert(find(DU_LABEL, "System resources are low, which reduces performance.") && find(DU_LABEL, "7% free")); render("g30-performance-low");
     mem_free = 400 * 1024;
+    app.host.pager_status=live_pager;tab(0);tab(4);
+    assert(find(DU_LABEL,"Active on D: 131072 KB, 32768 KB used"));
+    render("g30-performance-live-pager");
+    pager_state=CIUKI_PAGER_FAILED;tab(0);tab(4);
+    assert(find(DU_LABEL,"Pagefile unavailable (RAM-only commit)"));
+    pager_state=CIUKI_PAGER_OFF;tab(0);tab(4);
+    assert(find(DU_LABEL,"Pagefile inactive (RAM-only commit)"));
+    app.host.pager_status=NULL;pager_state=CIUKI_PAGER_ACTIVE;
     /* the other tabs stay reachable */
     tab(1); assert(app.page == CP_DEVICES); tab(3); assert(app.page == CP_DRIVERS); tab(5); assert(app.page == CP_SYSTEM && app.system_tab == 5);
 }
@@ -271,9 +299,9 @@ static void profiles(void)
     assert(!du_dialog_id(&ui) && !strcmp(app.hp.p[1].name, "Dock") && app.hp.p[1].portable && strstr(file, "profile=Dock|1"));
     /* start-up wait */
     struct du_widget *seconds = find(DU_EDIT, "30"); assert(seconds);
-    du_set_text(seconds, "45"); click("Apply"); assert(app.hp.wait_seconds == 45 && strstr(file, "wait=45"));
-    du_set_text(seconds, "abc"); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999") && app.hp.wait_seconds == 45); at_tap(&ui, DU_KEY_ESC);
-    du_set_text(seconds, "1000"); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999")); at_tap(&ui, DU_KEY_ESC);
+    du_set_text(seconds, "45"); du_post(&ui,DU_EV_CHANGE,seconds->id,0); click("Apply"); assert(app.hp.wait_seconds == 45 && strstr(file, "wait=45"));
+    du_set_text(seconds, "abc"); du_post(&ui,DU_EV_CHANGE,seconds->id,0); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999") && app.hp.wait_seconds == 45); at_tap(&ui, DU_KEY_ESC);
+    du_set_text(seconds, "1000"); du_post(&ui,DU_EV_CHANGE,seconds->id,0); click("Apply"); assert(strstr(ui.dialog.text, "0 to 999")); at_tap(&ui, DU_KEY_ESC);
     at_click_widget(&ui, find(DU_RADIO, "Wait until I select a hardware profile")->id); click("Apply");
     assert(app.hp.wait_seconds == -1 && strstr(file, "wait=-1")); render("g30-profiles-wait");
     /* delete the copy (confirmed), then round trip through a new session */
@@ -302,6 +330,143 @@ static void profiles(void)
     assert(hp_save(&app.hp, again, sizeof(again)) > 0);
 }
 
+static void hibernate_properties(void)
+{
+    reset_file();power_caps=CIUKI_POWER_CAN_HIBERNATE;attach(CP_POWER);app.host.save=hw_save;
+    struct du_widget *tabs=kind(DU_TABS);assert(tabs && tabs->count==4);
+    assert(!strcmp(tabs->items[3].text[0],"Hibernate"));tab(3);
+    struct du_widget *enable=find(DU_CHECKBOX,"Enable hibernation");assert(enable && enable->value);
+    render("g30-power-hibernate");at_click_widget(&ui,enable->id);
+    at_click_widget(&ui,CP_APPLY);
+    assert(!app.pw_cfg.hibernate && strstr(file,"power_hibernate=0"));
+    power_caps=0;attach(CP_POWER);tabs=kind(DU_TABS);assert(tabs && tabs->count==3);
+    for(unsigned i=0;i<tabs->count;i++)assert(strcmp(tabs->items[i].text[0],"Hibernate"));
+    puts("PASS Hibernate properties: firmware-gated tab, enable/disable and per-user persistence");
+}
+static void advanced_tab(unsigned page)
+{
+    struct du_widget *tabs=&ui.dialog.items[3];
+    for(int x=tabs->box.x;x<tabs->box.x+tabs->box.w;x++)
+        if(du_tabs_hit(tabs,x,tabs->box.y+8)==(int)page) {
+            at_click(&ui,x,tabs->box.y+8);assert(tabs->active==page);return;
+        }
+    assert(!"advanced tab");
+}
+static void display_acceleration(void)
+{
+    reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    assert(du_dialog_id(&ui)==4134 && ui.dialog.items[11].kind==DU_TRACKBAR);
+    assert(ui.dialog.items[11].lo==0 && ui.dialog.items[11].hi==3 && ui.dialog.items[11].value==3);
+    advanced_tab(3);assert(!ui.dialog.items[11].hidden);
+    render("g30-display-acceleration");
+    ui.dialog.items[11].value=0;
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !perf_saved.graphics && !app.perf_settings.graphics);
+    click("Advanced...");ui.dialog.items[11].value=1;fail_save=1;
+    assert(ui.dialog.accept(&ui,0,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
+    /* fx-nestdlg: the error is a message box owned by Advanced, which stays below it. */
+    assert(ui.dialog.kind==DU_DLG_MESSAGE && du_dialog_depth(&ui)==1 && strstr(ui.dialog.text,"could not be saved") && du_dialog_level(&ui,0)->id==4134);
+    du_dialog_close(&ui); assert(du_dialog_id(&ui)==4134 && !du_dialog_depth(&ui));
+    fail_save=0;assert(ui.dialog.accept(&ui,1,ui.dialog.accept_ctx)==1 && !app.perf_settings.graphics);
+    reset_file();attach(CP_DISPLAY);tab(CP_SCREEN_SETTINGS);click("Advanced...");
+    advanced_tab(1);
+    struct du_widget *driver=&ui.dialog.items[12];assert(driver->id==4155);
+    at_click(&ui,driver->box.x+driver->box.w/2,driver->box.y+driver->box.h/2);
+    assert(app.page==CP_DEVICES && !du_dialog_id(&ui));
+}
+static int saved_load(void *c, char *t, size_t cap, size_t *n)
+{ return file_exists ? hw_load(c, t, cap, n) : settings_load(c, t, cap, n); }
+static void web_properties(void)
+{
+    reset_file();attach(CP_DESKTOP_WEB);app.host.save=hw_save;app.host.load=saved_load;   /* a reload after Apply reads what was saved */
+    assert(du_get(&ui,CP_WEB_LIST) && du_get(&ui,CP_WEB_URL));
+    /* fx-areafix2 (upd12j cp.desktop-web): no desktop items, no rows; the
+     * four free settings slots were listed as "(empty desktop item)". */
+    assert(du_get(&ui,CP_WEB_LIST)->count==0 && !du_get(&ui,CP_WEB_NEW)->disabled && du_get(&ui,CP_WEB_REMOVE)->disabled);
+    for(int i=0;i<4;i++) {   /* fx-schtasks: a caption over each rectangle field, on its left edge and as wide, 4 px above it, naming it */
+        struct du_widget *caption=du_get(&ui,6211+i),*field=du_get(&ui,CP_WEB_X+i);
+        assert(caption && field && caption->kind==DU_LABEL && field->kind==DU_EDIT && caption->box.x==field->box.x && caption->box.w==field->box.w);
+        assert(field->box.y-(caption->box.y+caption->box.h)>=2 && field->box.y-(caption->box.y+caption->box.h)<=4 && caption->buddy==CP_WEB_X+i);
+    }
+    assert(strstr(du_get(&ui,6211)->text,"Left") && strstr(du_get(&ui,6212)->text,"Top") && strstr(du_get(&ui,6213)->text,"Width") && strstr(du_get(&ui,6214)->text,"Height"));
+    du_post(&ui,DU_EV_ACTIVATE,CP_WEB_ENABLE,0);assert(app.cfg.web_enabled);
+    du_set_text(du_get(&ui,CP_WEB_URL),"file:///Documents/Desktop.html");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(du_get(&ui,CP_WEB_LIST)->count==1 && !strcmp(du_get(&ui,CP_WEB_LIST)->items[0].text[0],"file:///Documents/Desktop.html"));
+    assert(!du_get(&ui,CP_WEB_REMOVE)->disabled);
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    render("g30-display-web");
+    assert(!cp_display_store(&app) && strstr(file,"web0_url=file:///Documents/Desktop.html"));
+    struct ciuki_settings cfg;cfg_defaults(&cfg);assert(!cfg_parse(&cfg,file,strlen(file)));
+    assert(cfg.web_enabled && cfg.web[0].width==400 && !strcmp(cfg.web[0].url,"file:///Documents/Desktop.html"));
+    du_set_text(du_get(&ui,CP_WEB_URL),"javascript:invalid");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(cp_display_store(&app)<0 && !strstr(file,"javascript:"));
+    tab(CP_SCREEN_SETTINGS);assert(app.display_tab==CP_WEB);
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,1);assert(app.web_selected==0);
+    du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+    assert(!cp_display_store(&app));
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"0");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    assert(cp_display_store(&app)<0);tab(CP_BACKGROUND);assert(app.display_tab==CP_WEB);
+    du_set_text(du_get(&ui,CP_WEB_WIDTH),"400");du_post(&ui,DU_EV_CHANGE,CP_WEB_WIDTH,0);
+    char long_url[220];memset(long_url,'a',sizeof(long_url)-1);memcpy(long_url,"https://",8);long_url[sizeof(long_url)-1]=0;
+    du_set_text(du_get(&ui,CP_WEB_URL),long_url);du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(cp_display_store(&app)<0);
+    du_set_text(du_get(&ui,CP_WEB_URL),"https://example.org/");du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);assert(!cp_display_store(&app));
+    unsigned revision=app.cfg.web_revision;click("Refresh Web items");assert(app.cfg.web_revision==revision+1);
+    click("Remove item");assert(!app.cfg.web[0].url[0]);assert(!cp_display_store(&app));
+    assert(du_get(&ui,CP_WEB_LIST)->count==0);
+    /* New adds an item in a free slot; rows are the configured items only,
+     * in slot order, and New is refused once every slot is in use. */
+    static const char *const pages[]={"https://a.example/","https://b.example/","https://c.example/","https://d.example/"};
+    for (unsigned k=0;k<4;k++) {
+        click("New...");assert(app.web_selected==k && !du_get(&ui,CP_WEB_URL)->text[0]);
+        assert(du_get(&ui,CP_WEB_LIST)->count==k && !du_get(&ui,CP_WEB_LIST)->selection_active);
+        du_set_text(du_get(&ui,CP_WEB_URL),pages[k]);du_post(&ui,DU_EV_CHANGE,CP_WEB_URL,0);
+        assert(du_get(&ui,CP_WEB_LIST)->count==k+1 && du_get(&ui,CP_WEB_LIST)->active==k);
+    }
+    assert(du_get(&ui,CP_WEB_NEW)->disabled);
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,1);assert(app.web_selected==1 && !strcmp(du_get(&ui,CP_WEB_URL)->text,pages[1]));
+    click("Remove item");assert(!app.cfg.web[1].url[0] && app.web_selected==0);
+    struct du_widget *rows=du_get(&ui,CP_WEB_LIST);
+    assert(rows->count==3 && !strcmp(rows->items[1].text[0],pages[2]) && !strcmp(rows->items[2].text[0],pages[3]));
+    for (unsigned k=0;k<rows->count;k++) assert(strcmp(rows->items[k].text[0],"(empty desktop item)"));
+    du_post(&ui,DU_EV_SELECT,CP_WEB_LIST,2);assert(app.web_selected==3);
+    click("New...");assert(app.web_selected==1);
+    puts("PASS Web Display: add/edit, per-user serialization, invalid URL refusal, refresh, remove, rows are configured items only");
+}
+/* fx-areafix2 (upd12j cp.programs): a list or tree that grows with the
+ * window never covers the controls laid out below it. For every page, each
+ * visible control entirely below a GROW_Y widget (and overlapping it
+ * horizontally) is still below it after the window grows; before the fix
+ * Add/Remove Programs' Remove...Next buttons and note and Device Manager's
+ * Print... stayed put while the list grew over them. */
+static uint32_t grown[(CP_WIDTH + 160) * (CP_HEIGHT + 120)];
+static void anchor_audit(void)
+{
+    struct saved { int id; enum du_kind kind; struct du_rect box; } *before=calloc(DU_WIDGETS,sizeof(*before));
+    assert(before);
+    unsigned failures=0;
+    for (int page=0;page<CP_PAGES;page++) {
+        device_fixture(&sample);reset_file();attach(page);
+        unsigned n=ui.count;
+        for (unsigned i=0;i<n;i++) before[i]=(struct saved){ui.widgets[i].id,ui.widgets[i].kind,ui.widgets[i].box};
+        du_resize(&ui,grown,CP_WIDTH+160,CP_HEIGHT+120);
+        assert(ui.count==n);
+        for (unsigned g=0;g<n;g++) {
+            const struct du_widget *grow=&ui.widgets[g];
+            if (grow->hidden || (grow->anchors&DU_ANCHOR_GROW_Y)!=DU_ANCHOR_GROW_Y || grow->kind==DU_TABS) continue;
+            struct du_rect gb=before[g].box;
+            for (unsigned k=0;k<n;k++) {
+                const struct du_widget *w=&ui.widgets[k]; struct du_rect b=before[k].box;
+                if (k==g || w->hidden || w->kind==DU_TABS || b.y<gb.y+gb.h || b.x>=gb.x+gb.w || gb.x>=b.x+b.w) continue;
+                if (w->box.y>=grow->box.y+grow->box.h) continue;
+                fprintf(stderr,"page %d: widget %d (kind %d, \"%s\") is covered by grown widget %d\n",page,w->id,(int)w->kind,w->text,grow->id);
+                failures++;
+            }
+        }
+        cp_detach(&app);
+    }
+    free(before);
+    assert(!failures);
+    puts("PASS fx-areafix2 control anchors: no control is covered by a list that grows with the window");
+}
 static void reboot_state(void)
 {
     device_fixture(&sample); reset_file();
@@ -322,7 +487,10 @@ static void reboot_state(void)
 int main(int argc, char **argv)
 {
     assert(argc == 2); renders = argv[1];
-    device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state();
+    anchor_audit();
+    device_actions(); update_driver(); add_hardware(); add_hardware_more(); performance(); profiles(); reboot_state(); display_acceleration(); web_properties(); hibernate_properties();
+    device_fixture(&sample);reset_file();attach(CP_SYSTEM);
+    render("g30-disk-management");click("Disk Management...");assert(disk_launches==1);
     cp_detach(&app);
     puts("PASS G30 control: device actions, update driver, Add New Hardware, Performance and Hardware Profiles");
     return 0;

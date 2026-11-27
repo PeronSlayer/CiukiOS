@@ -20,7 +20,7 @@
 
 enum apm_state { APM_UNPROBED, APM_ABSENT, APM_EXCLUDED, APM_DISCOVERED,
                  APM_CONNECTED, APM_FAILED };
-enum apm_stage { APM_FLUSH, APM_STOP_DMA, APM_ACK };
+enum apm_stage { APM_FLUSH, APM_STOP_DMA, APM_ACK, APM_RESUME };
 /* fx-18: Battery Low (0005h) flushes only; Critical Suspend (0008h) also
  * stops DMA and acknowledges with Set Power State Suspend. */
 enum apm_emergency { APM_EMERGENCY_CRITICAL, APM_EMERGENCY_LOW };
@@ -59,6 +59,8 @@ struct apm_ops {
     void (*release)(void *, bool uncertain);
     uint64_t (*now_ms)(void *);
     int (*step)(void *, enum apm_stage, uint64_t deadline);
+    /* Critical resume may return EAGAIN while the owned device worker
+     * restores completed stages. No second firmware acknowledgement. */
     int (*resume)(void *, uint16_t event, uint16_t info);
     void (*publish)(void *, const struct apm_status *);
     void (*event)(void *, uint16_t, uint16_t);
@@ -88,9 +90,15 @@ struct apm_backend {
     uint16_t last_event;
     uint8_t bios_error;
     uint16_t last_function; /* fx-25: function of the last firmware call */
+    /* standby: the last Set Power State standby/suspend as the BIOS
+     * returned it (state, CF, AH), kept for the platform's record. */
+    uint16_t sleep_state;
+    bool sleep_carry;
+    uint8_t sleep_ah;
     int transport_error;
     int error;
     int emergency_error;
+    int emergency_firmware_error;
     uint32_t events;
     uint32_t poll_overflows;
     uint64_t next_poll;

@@ -26,9 +26,11 @@ static int valid_channel(unsigned size, unsigned pos, unsigned bytes)
     return size >= 1 && size <= 8 && pos + size <= bytes * 8u;
 }
 
-static uint32_t pack(const cvp_format *f, unsigned r6, unsigned g6, unsigned b6)
+static uint32_t pack(const cvp_format *f, unsigned r6, unsigned g6, unsigned b6, unsigned bits)
 {
-    unsigned r = (r6 << 2) | (r6 >> 4), g = (g6 << 2) | (g6 >> 4), b = (b6 << 2) | (b6 >> 4);
+    unsigned r = bits==8 ? r6 : (r6 << 2) | (r6 >> 4);
+    unsigned g = bits==8 ? g6 : (g6 << 2) | (g6 >> 4);
+    unsigned b = bits==8 ? b6 : (b6 << 2) | (b6 >> 4);
     return ((uint32_t)(r >> (8 - f->red_size)) << f->red_pos) |
            ((uint32_t)(g >> (8 - f->green_size)) << f->green_pos) |
            ((uint32_t)(b >> (8 - f->blue_size)) << f->blue_pos);
@@ -154,7 +156,7 @@ static void convert_row(cvp_state *s, const cvp_format *f, int blank)
     for (x = 0; x < s->width; ++x) {
         c = blank ? 0 : s->lut[s->line8[s->x_map[x]]];
         d[0] = (uint8_t)c;
-        d[1] = (uint8_t)(c >> 8);
+        if (f->bytes>=2) d[1] = (uint8_t)(c >> 8);
         if (f->bytes >= 3) d[2] = (uint8_t)(c >> 16);
         if (f->bytes == 4) d[3] = (uint8_t)(c >> 24);
         d += f->bytes;
@@ -169,7 +171,7 @@ int cvp_present(cvp_state *s, cvga_state *v, const cvp_format *f, const cvp_requ
     uint32_t written = 0;
     int geometry_changed, window_changed;
     zero(st, sizeof(*st));
-    if ((f->bytes < 2 || f->bytes > 4) || !f->width || !f->height ||
+    if ((f->bytes < 1 || f->bytes > 4) || !f->width || !f->height ||
         f->pitch < (uint32_t)f->width * f->bytes ||
         !valid_channel(f->red_size, f->red_pos, f->bytes) ||
         !valid_channel(f->green_size, f->green_pos, f->bytes) ||
@@ -191,7 +193,7 @@ int cvp_present(cvp_state *s, cvga_state *v, const cvp_format *f, const cvp_requ
     window_changed = !s->initialised || !same_rect(&q->window, &s->window) ||
                      !same_format(f, &s->format);
     if (!s->initialised || v->display_changes != s->lut_changes || window_changed) {
-        for (i = 0; i < 256; ++i) s->lut[i] = pack(f, v->dac[i][0], v->dac[i][1], v->dac[i][2]);
+        for (i = 0; i < 256; ++i) s->lut[i] = pack(f, v->dac[i][0], v->dac[i][1], v->dac[i][2], v->dac_bits);
         s->lut_changes = v->display_changes;
     }
     if (geometry_changed || window_changed) {
@@ -325,7 +327,7 @@ static int same_pixel_format(const cvp_format *a, const cvp_format *b)
 static int valid_format(const cvp_format *f)
 {
     uint32_t red, green, blue;
-    if (f->bytes < 2 || f->bytes > 4 || !f->width || !f->height ||
+    if (f->bytes < 1 || f->bytes > 4 || !f->width || !f->height ||
         f->pitch < (uint32_t)f->width * f->bytes ||
         f->pitch > 0xffffffffUL / f->height)
         return 0;
@@ -345,7 +347,7 @@ size_t CVGA_CALL cvp_retained_bytes(const cvga_state *live, unsigned window_widt
     cvga_geometry g;
     size_t row_bytes;
     if (!live || !window_width || window_width > CVP_MAX_WIDTH ||
-        bytes < 2 || bytes > 4 || !cvga_get_geometry(live, &g) ||
+        bytes < 1 || bytes > 4 || !cvga_get_geometry(live, &g) ||
         !g.width || g.width > CVP_MAX_WIDTH || !g.height ||
         g.height > CVP_MAX_ROWS || !g.scan_repeat ||
         g.scan_repeat > CVP_MAX_HEIGHT / g.height)
@@ -457,7 +459,7 @@ int CVGA_CALL cvp_retained_capture(cvp_retained_state *s, const cvga_state *live
     if (!old_valid || display_changed || format_changed) {
         for (x = 0; x < 256; ++x)
             s->lut[x] = pack(f, s->snapshot->dac[x][0],
-                             s->snapshot->dac[x][1], s->snapshot->dac[x][2]);
+                             s->snapshot->dac[x][1], s->snapshot->dac[x][2], s->snapshot->dac_bits);
     }
     ++s->captured_images;
     s->magic = CVP_RETAINED_MAGIC;
@@ -495,7 +497,7 @@ static int retained_convert_row(cvp_retained_state *s, unsigned row)
         for (x = 0; x < s->window_width; ++x) {
             color = s->lut[s->line8[s->x_map[x]]];
             *d++ = (uint8_t)color;
-            *d++ = (uint8_t)(color >> 8);
+            if (s->format.bytes>=2) *d++ = (uint8_t)(color >> 8);
             if (s->format.bytes >= 3) *d++ = (uint8_t)(color >> 16);
             if (s->format.bytes == 4) *d++ = (uint8_t)(color >> 24);
         }
@@ -612,7 +614,7 @@ int cvp_surface_scale(const struct ciuki_present_surface *s, unsigned w, unsigne
 static int surface_target_valid(const cvp_format *f)
 {
     if (!f || !f->width || !f->height || f->width > CVP_MAX_WIDTH ||
-        f->height > CVP_MAX_HEIGHT || (f->bytes != 2 && f->bytes != 4) ||
+        f->height > CVP_MAX_HEIGHT || (f->bytes != 1 && f->bytes != 2 && f->bytes != 4) ||
         f->pitch < (uint32_t)f->width * f->bytes ||
         !valid_channel(f->red_size,f->red_pos,f->bytes) ||
         !valid_channel(f->green_size,f->green_pos,f->bytes) ||
@@ -689,6 +691,155 @@ int cvp_surface_blit(const struct ciuki_present_surface *s, const void *src,
             cvp_surface_row(s,row,palette,gamma,f,scale,(unsigned)(a-ox),(unsigned)(b-a),
                             d+a*f->bytes,(size_t)(b-a)*f->bytes);
         }
+    }
+    return CVP_OK;
+}
+/* fx-swpresent: table-driven equivalent of surface_pixel. Unaligned 16/32-bit
+ * loads and stores are valid on i686 (Intel SDM Vol. 1, 4.1.1); the types
+ * carry the alignment and alias permission for C. */
+typedef uint32_t cvp_word __attribute__((aligned(1), may_alias));
+typedef uint16_t cvp_half __attribute__((aligned(1), may_alias));
+int cvp_surface_lut_init(struct cvp_surface_lut *l, const struct ciuki_present_surface *s,
+                         const uint32_t *palette, const struct ciuki_present_gamma *gamma,
+                         const cvp_format *f)
+{
+    if (!l || !cvp_surface_valid(s) || !surface_target_valid(f) ||
+        (s->format == CIUKI_PRESENT_INDEX8 && !palette)) return CVP_BAD_FORMAT;
+    int identity = s->format == CIUKI_PRESENT_XRGB8888 && f->bytes == 4 &&
+        f->red_size == 8 && f->red_pos == 16 && f->green_size == 8 && f->green_pos == 8 &&
+        f->blue_size == 8 && !f->blue_pos;
+    /* fx-hlplay round 3: the source layout is the target layout (RGB565 on
+     * r5:11 g6:5 b5:0, XRGB1555 on r5:10 g5:5 b5:0, XRGB8888 on x8r8g8b8).
+     * The XRGB8888 spare byte then lands in the target's reserved byte,
+     * which the scanout ignores (VBE 3.0 mode info: RsvdMaskSize/
+     * RsvdFieldPosition describe a reserved field), as Wine 10.0's
+     * copy_rect_32 copies whole 32-bit words for matching formats. */
+    int exact = identity ||
+        (s->format == CIUKI_PRESENT_RGB565 && f->bytes == 2 &&
+         f->red_size == 5 && f->red_pos == 11 && f->green_size == 6 && f->green_pos == 5 &&
+         f->blue_size == 5 && !f->blue_pos) ||
+        (s->format == CIUKI_PRESENT_XRGB1555 && f->bytes == 2 &&
+         f->red_size == 5 && f->red_pos == 10 && f->green_size == 5 && f->green_pos == 5 &&
+         f->blue_size == 5 && !f->blue_pos);
+    for (unsigned i = 0; i < 256; ++i) {
+        unsigned r = gamma ? gamma->red[i] >> 8 : i, g = gamma ? gamma->green[i] >> 8 : i;
+        unsigned b = gamma ? gamma->blue[i] >> 8 : i;
+        if (r != i || g != i || b != i) identity = exact = 0;
+        l->red[i] = (uint32_t)(r >> (8 - f->red_size)) << f->red_pos;
+        l->green[i] = (uint32_t)(g >> (8 - f->green_size)) << f->green_pos;
+        l->blue[i] = (uint32_t)(b >> (8 - f->blue_size)) << f->blue_pos;
+    }
+    /* fx-scperf: an INDEX8 source on a one-byte target is exact when the
+     * table gives every index back unchanged. That is the 8-bpp present
+     * lease (display_present.c lease_indexed: the program's indices are the
+     * scanout's, its palette is in the DAC), whose identity table the
+     * fbdev index encoding describes: the frame is then the bytes as they
+     * are, as for a Windows 98 8-bit primary in video memory (DirectX 6
+     * SDK, IDirectDrawSurface::Lock returns the frame buffer itself) and as
+     * Wine 10.0 copies a DIB whose format matches the destination
+     * (dlls/win32u/dibdrv/bitblt.c, copy_rect). The T23's StarCraft lease
+     * (trial upd12q) converted every 640x480 frame pixel by pixel through
+     * this table, lut_pixel, about 20 % of the CPU at 60 frames a second. */
+    int index_exact = s->format == CIUKI_PRESENT_INDEX8 && f->bytes == 1;
+    for (unsigned i = 0; i < 256; ++i) {
+        uint32_t v = s->format == CIUKI_PRESENT_INDEX8 ? palette[i] : 0;
+        l->index[i] = l->red[(v >> 16) & 255] | l->green[(v >> 8) & 255] | l->blue[v & 255];
+        if (l->index[i] != i) index_exact = 0;
+    }
+    if (index_exact) exact = 1;
+    for (unsigned i = 0; i < 64; ++i) {
+        if (i < 32) {
+            l->r5[i] = l->red[(i << 3) | (i >> 2)];
+            l->g5[i] = l->green[(i << 3) | (i >> 2)];
+            l->b5[i] = l->blue[(i << 3) | (i >> 2)];
+        }
+        l->g6[i] = l->green[(i << 2) | (i >> 4)];
+    }
+    l->width = s->width; l->format = (uint8_t)s->format;
+    l->source_bytes = (uint8_t)cvp_surface_bytes(s->format); l->bytes = f->bytes;
+    l->identity = (uint8_t)identity;
+    l->exact = (uint8_t)exact;
+    return CVP_OK;
+}
+static inline uint32_t lut_pixel(const struct cvp_surface_lut *l, const uint8_t *p)
+{
+    unsigned v, r, g, b;
+    switch (l->format) {
+    case CIUKI_PRESENT_XRGB8888: return l->red[p[2]] | l->green[p[1]] | l->blue[p[0]];
+    case CIUKI_PRESENT_INDEX8: return l->index[*p];
+    case CIUKI_PRESENT_RGB565:
+        v = *(const cvp_half *)p;
+        r = (v >> 11) & 31; g = (v >> 5) & 63; b = v & 31;
+        return l->red[(r << 3) | (r >> 2)] | l->green[(g << 2) | (g >> 4)] | l->blue[(b << 3) | (b >> 2)];
+    default:
+        v = *(const cvp_half *)p;
+        r = (v >> 10) & 31; g = (v >> 5) & 31; b = v & 31;
+        return l->red[(r << 3) | (r >> 2)] | l->green[(g << 3) | (g >> 2)] | l->blue[(b << 3) | (b >> 2)];
+    }
+}
+int cvp_surface_convert(const struct cvp_surface_lut *l, const uint8_t *src, unsigned scale,
+                        unsigned first, unsigned count, uint8_t *dest, size_t cap)
+{
+    if (!l || !src || !dest || !scale || scale > 3 || first > l->width * scale ||
+        count > l->width * scale - first) return CVP_BAD_FORMAT;
+    if ((size_t)count * l->bytes > cap) return CVP_BAD_STORAGE;
+    unsigned sb = l->source_bytes;
+    if (scale == 1) {
+        src += (size_t)first * sb;
+        if (sb == 2 && l->bytes != 1) {
+            /* fx-hlplay round 3: RGB565/XRGB1555 sources (an RGB555 mode, a
+             * gamma ramp, a 32 bpp mode): one lookup per field, the values
+             * lut_pixel gives. */
+            const cvp_half *in = (const cvp_half *)src;
+            int rgb565 = l->format == CIUKI_PRESENT_RGB565;
+            if (l->bytes == 2 && rgb565)
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_half *)dest)[x] = (uint16_t)(l->r5[v >> 11] | l->g6[(v >> 5) & 63] | l->b5[v & 31]);
+                }
+            else if (l->bytes == 2)
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_half *)dest)[x] = (uint16_t)(l->r5[(v >> 10) & 31] | l->g5[(v >> 5) & 31] | l->b5[v & 31]);
+                }
+            else if (rgb565)
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_word *)dest)[x] = l->r5[v >> 11] | l->g6[(v >> 5) & 63] | l->b5[v & 31];
+                }
+            else
+                for (unsigned x = 0; x < count; ++x) {
+                    unsigned v = in[x];
+                    ((cvp_word *)dest)[x] = l->r5[(v >> 10) & 31] | l->g5[(v >> 5) & 31] | l->b5[v & 31];
+                }
+            return CVP_OK;
+        }
+        if (l->identity) {
+            for (unsigned x = 0; x < count; ++x)
+                ((cvp_word *)dest)[x] = ((const cvp_word *)src)[x] & 0xffffffu;
+        } else if (l->bytes == 4) {
+            if (l->format == CIUKI_PRESENT_XRGB8888)
+                for (unsigned x = 0; x < count; ++x, src += 4)
+                    ((cvp_word *)dest)[x] = l->red[src[2]] | l->green[src[1]] | l->blue[src[0]];
+            else for (unsigned x = 0; x < count; ++x, src += sb) ((cvp_word *)dest)[x] = lut_pixel(l, src);
+        } else if (l->bytes==1) {
+            for (unsigned x=0;x<count;x++,src+=sb) ((uint8_t *)dest)[x]=(uint8_t)lut_pixel(l,src);
+        } else {
+            if (l->format == CIUKI_PRESENT_XRGB8888)
+                for (unsigned x = 0; x < count; ++x, src += 4)
+                    ((cvp_half *)dest)[x] = (uint16_t)(l->red[src[2]] | l->green[src[1]] | l->blue[src[0]]);
+            else for (unsigned x = 0; x < count; ++x, src += sb) ((cvp_half *)dest)[x] = (uint16_t)lut_pixel(l, src);
+        }
+        return CVP_OK;
+    }
+    for (unsigned x = 0; x < count;) {
+        unsigned sx = (first + x) / scale, n = scale - (first + x) % scale;
+        if (n > count - x) n = count - x;
+        uint32_t c = l->identity ? *(const cvp_word *)(src + (size_t)sx * 4) & 0xffffffu
+                                 : lut_pixel(l, src + (size_t)sx * sb);
+        if (l->bytes == 4) for (unsigned j = 0; j < n; ++j, ++x) ((cvp_word *)dest)[x] = c;
+        else if (l->bytes==1) for (unsigned j=0;j<n;j++,x++) ((uint8_t *)dest)[x]=(uint8_t)c;
+        else for (unsigned j = 0; j < n; ++j, ++x) ((cvp_half *)dest)[x] = (uint16_t)c;
     }
     return CVP_OK;
 }

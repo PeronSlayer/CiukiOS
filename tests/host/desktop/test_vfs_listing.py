@@ -17,15 +17,28 @@ class VfsListingTests(unittest.TestCase):
             folder = Path(tmp)
             # The target overlay exposes these fields. Keep libc's host DIR
             # outside this seam so its implementation cannot hide a stat call.
+            # Use the actual target record without importing its unrelated
+            # POSIX macros into a host translation unit.
+            abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
+            start = abi.index('struct ciuki_dirent {')
+            record = abi[start:abi.index('\n};', start)+3].replace('struct ciuki_dirent', 'struct dirent', 1)
+            # fx-ntfswrite round 4: the listing also maps the NTFS compressed/encrypted
+            # entry flags to the Win32 attribute bits, so every dirent flag and those
+            # two attribute values come from the same target header.
+            view_flag = '\n'.join(line for line in abi.splitlines()
+                                  if line.startswith(('#define CIUKI_DIRENT_VIEW ', '#define CIUKI_DIRENT_COMPRESSED ',
+                                                      '#define CIUKI_DIRENT_ENCRYPTED ', '#define CIUKI_ATTR_COMPRESSED ',
+                                                      '#define CIUKI_ATTR_ENCRYPTED ')))
+            self.assertEqual(view_flag.count('#define'), 5)
             (folder / "dirent.h").write_text("""
 #ifndef TEST_DIRENT_H
 #define TEST_DIRENT_H
 #include <stdint.h>
+""" + view_flag + '\n' + record + """
 #define CIUKI_DIRENT_METADATA 1
 #define DT_REG 8
 #define DT_DIR 4
 typedef struct { unsigned at; } DIR;
-struct dirent { uint64_t d_ino, d_size; int64_t d_mtime; uint32_t d_attributes; unsigned char d_type; char d_name[768]; };
 #define opendir test_opendir
 #define readdir test_readdir
 #define closedir test_closedir
@@ -40,5 +53,6 @@ int test_closedir(DIR *);
                             "-fsanitize=address,undefined", "-I", str(folder),
                             "-I", str(ROOT / "src/kernel/include"),
                             str(ROOT / "tests/host/desktop/vfs_listing_test.c"),
-                            str(ROOT / "apps/files/model.c"), "-o", str(binary)], check=True, env=env)
+                            str(ROOT / "apps/files/model.c"), str(ROOT / "apps/files/smb_client.c"),  # fx-bc-nw1 network VFS
+                            "-o", str(binary)], check=True, env=env)
             subprocess.run([str(binary)], check=True, env=env)

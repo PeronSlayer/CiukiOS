@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Production F2 process code with fake physical RAM and scheduling only.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kheap_limits.h>
@@ -93,13 +94,19 @@ void as_destroy(struct aspace *as) { CHECK(!as->pages && !as->tables); if (as->p
 void ktimer_wait_task(struct task *t, uint64_t d) { t->wake_tick=d; }
 #endif
 void kwait_init(struct kwait *q) { memset(q,0,sizeof(*q)); }
+void kwait_set_owner(struct kwait *q, struct task *owner) { q->owner=owner; }
 void kwait_wake_all(struct kwait *q) { (void)q; }
+void kwait_wake_ready(struct kwait *q) { (void)q; }
 void kwait_wake_io(struct kwait *q) { (void)q; }
 void kwait_wake_irq(struct kwait *q, bool io) { if(io) kwait_wake_io(q); else kwait_wake_all(q); }
 void task_device_deadline(struct task *t,uint64_t d) { t->service_deadline=d; }
 void task_set_audio_class(struct task *t) { t->audio_class=true; }
 void task_set_share_group(struct task *t,bool member) { t->share_group=member; }
-void task_set_class(struct task *t,enum task_prio p) { t->prio=p; }
+void task_set_class(struct task *t,enum task_prio p) { t->prio=p; t->configured_priority=0; }
+/* fx-threadprio: the class and level task.c task_set_base records. */
+static unsigned set_base_calls;
+void task_set_base(struct task *t,enum task_prio p,unsigned level)
+{ t->prio=p; t->configured_priority=(uint8_t)level; t->base_priority=(uint8_t)level; set_base_calls++; }
 static struct task *fixture_focus;
 unsigned fixture_inputs;
 void task_focus(struct task *t) {
@@ -107,6 +114,10 @@ void task_focus(struct task *t) {
     fixture_focus=t;if(t)t->focused=true;
 }
 void task_input_delivered(struct task *t) { if(t && t==fixture_focus)fixture_inputs++; }
+/* fx-animsmooth: thread.c CIUKI_PRIORITY_FRAME's scheduler call, recorded. */
+static unsigned frame_calls, frame_ms;
+static struct task *frame_task;
+void task_frame_boost(struct task *t, unsigned ms) { frame_calls++; frame_task=t; frame_ms=ms; }
 static struct task *fixture_tasks;
 struct task *sched_tasks(void) { return fixture_tasks ? fixture_tasks : g_current; }
 void fpu_task_release(struct task *t) { t->fpu_valid = false; }
@@ -193,6 +204,7 @@ void proc_test_signal_post(struct process *p, struct proc_thread *t, uint32_t si
 #include "../../../src/kernel/proc/waitword.c"
 #include "../../../src/kernel/proc/process.c"
 #include "../../../src/kernel/proc/security.c"
+#include "../../../src/kernel/proc/priority.c"
 #include "../../../src/kernel/proc/thread.c"
 #include "../../../src/kernel/proc/spawn.c"
 #define supervisor_desktop_pid proc_test_desktop_pid
@@ -424,6 +436,15 @@ static void test_queue(void)
     g_ticks = 120; time = (struct ciuki_timespec){ .tv_sec = 0, .tv_nsec = 120000001 };
     CHECK(!proc_deadline_passed(&time, CLOCK_MONOTONIC)); g_ticks++; CHECK(proc_deadline_passed(&time, CLOCK_MONOTONIC));
     time = (struct ciuki_timespec){ .tv_sec = INT64_MAX }; CHECK(!proc_deadline_passed(&time, CLOCK_REALTIME));
+    /* Reseeding wakes only queued REALTIME deadlines, including another
+     * thread's wait; ordinary words and MONOTONIC deadlines stay blocked. */
+    struct task clock_tasks[3] = {{.state=T_BLOCKED},{.state=T_BLOCKED},{.state=T_BLOCKED}};
+    for (unsigned i=0;i<3;i++) CHECK(!ww_enqueue(&w[i],&fresh,&clock_tasks[i],0,0));
+    w[0].realtime=true; g_need_resched=false;
+    proc_clock_seed(1700000001,g_ticks);
+    CHECK(clock_tasks[0].state==T_READY && clock_tasks[1].state==T_BLOCKED && clock_tasks[2].state==T_BLOCKED && g_need_resched);
+    CHECK(w[0].queued && ww_wake(&fresh,3)==3);
+    g_need_resched=false;
     ua_destroy(&u);
     puts("proc waits: mismatch, FIFO, no credits, unmap/reuse generation, EINTR, deadlines PASS");
 }
@@ -446,6 +467,78 @@ static void stop_collect(struct process *p) { g_current = &controller; proc_stop
 static void schedule_timeout(void) { }
 static void schedule_wake(void) { struct proc_thread *t = proc_thread_for(g_current); CHECK(ww_wake(&t->word_wait.key, 1) == 1); }
 static void schedule_cancel(void) { CHECK(ua_munmap(proc_current()->memory, CIUKI_MMAP_BASE + PAGE_SIZE, PAGE_SIZE) == 0); }
+static unsigned deadline_turns, deadline_mode;
+static uint64_t deadline_start, deadline_armed;
+static void schedule_deadline(void)
+{
+    deadline_turns++;
+    deadline_armed = g_current->wake_tick;
+    CHECK(deadline_armed);
+    if (deadline_mode && deadline_turns == 1) {
+        if (deadline_mode == 3) { schedule_wake(); return; } /* wake before a distant timeout */
+        proc_clock_seed(deadline_mode == 1 ? 1700000010 : 1699999990, g_ticks);
+        CHECK(g_current->state == T_READY); /* clock changes notify the sleeping waiter */
+        return;
+    }
+    CHECK(deadline_armed >= g_ticks);
+    g_ticks = deadline_armed;
+}
+static void test_timed_word_waits(struct process *p, uint32_t word)
+{
+    /* Same production WAIT_WORD as pthread_cond_timedwait: the watchdog's
+     * 1 s and scheduler's 60 s must each cost one turn, not 1000/60000. */
+    for (unsigned clock = CLOCK_REALTIME; clock <= CLOCK_MONOTONIC; clock++) {
+        for (unsigned seconds = 1; seconds <= 60; seconds += 59) {
+            g_ticks = 10000; proc_clock_seed(1700000000, g_ticks);
+            struct ciuki_timespec deadline;
+            CHECK(!proc_clock_now(clock, &deadline)); deadline.tv_sec += seconds;
+            CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+            deadline_turns = deadline_mode = 0; deadline_start = g_ticks;
+            on_schedule = schedule_deadline;
+            CHECK(proc_wait_word(word, 0, word + 16, clock) == -ETIMEDOUT);
+            CHECK(deadline_turns == 1 && g_ticks - deadline_start == seconds * 1000u);
+            CHECK(!proc_thread_for(g_current)->word_wait.queued && !g_current->wake_tick);
+        }
+    }
+    /* Fractional deadline rounds up; never report timeout a nanosecond early. */
+    g_ticks = 10000;
+    struct ciuki_timespec deadline = { .tv_sec = 10, .tv_nsec = 1000001 };
+    CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+    deadline_turns = deadline_mode = 0;
+    CHECK(proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC) == -ETIMEDOUT);
+    CHECK(deadline_turns == 1 && g_ticks == 10002);
+    g_ticks = 10999;
+    deadline = (struct ciuki_timespec){ .tv_sec = 11, .tv_nsec = 1 };
+    CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+    deadline_turns = 0;
+    CHECK(proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC) == -ETIMEDOUT);
+    CHECK(deadline_turns == 1 && g_ticks == 11001); /* borrow across the second */
+    /* Realtime steps forward expire now; steps backward rearm the remaining
+     * absolute interval. A clock update never dequeues a word or loses a wake. */
+    for (deadline_mode = 1; deadline_mode <= 2; deadline_mode++) {
+        g_ticks = 10000; proc_clock_seed(1700000000, g_ticks);
+        deadline = (struct ciuki_timespec){ .tv_sec = 1700000001 };
+        CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+        deadline_turns = 0;
+        CHECK(proc_wait_word(word, 0, word + 16, CLOCK_REALTIME) == -ETIMEDOUT);
+        CHECK(deadline_turns == deadline_mode);
+        CHECK(g_ticks == (deadline_mode == 1 ? 10001u : 21001u));
+    }
+    /* Saturating conversion retains very large valid deadlines. A real
+     * signal wakes promptly, with no periodic retry or overflowing product. */
+    g_ticks = 10000; deadline_start = g_ticks;
+    deadline = (struct ciuki_timespec){ .tv_sec = INT64_MAX, .tv_nsec = 999999999 };
+    CHECK(!ua_write(p->memory, word + 16, &deadline, sizeof(deadline)));
+    deadline_turns = 0; deadline_mode = 3;
+    CHECK(!proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC));
+    CHECK(deadline_turns == 1 && deadline_armed - deadline_start == (1ull << 62));
+    proc_clock_seed(INT64_MIN,g_ticks); deadline_start=g_ticks; deadline_turns=0;
+    CHECK(!proc_wait_word(word, 0, word + 16, CLOCK_REALTIME));
+    CHECK(deadline_turns == 1 && deadline_armed-deadline_start == (1ull << 62));
+    proc_clock_seed(1700000000,g_ticks);
+    on_schedule = NULL; deadline_mode = 0;
+    puts("fx-idle43 timed waits: 1s 1000->1 turns, 60s 60000->1; realtime steps, fractional ceil and distant wake PASS");
+}
 static void test_processes(void)
 {
     proc_init(); g_current = &controller;
@@ -505,6 +598,7 @@ static void test_processes(void)
     CHECK(ua_write(p->memory, word + 16, &deadline, sizeof(deadline)) == 0);
     on_schedule = schedule_timeout; CHECK(proc_wait_word(word, 0, word + 16, CLOCK_MONOTONIC) == -ETIMEDOUT);
     CHECK(proc_deadline_passed(&deadline, CLOCK_MONOTONIC));
+    test_timed_word_waits(p, word);
     on_schedule = schedule_cancel; CHECK(proc_wait_word(word, 0, 0, CLOCK_REALTIME) == -ECANCELED); on_schedule = 0;
 
     struct ciuki_thread_args args = { .size = sizeof(args), .entry = CIUKI_IMAGE_BASE,
@@ -608,6 +702,20 @@ static int snapshot_read(void *cookie, uint32_t off, void *dst, uint32_t bytes)
     }
     return fixture_read(cookie, off, dst, bytes);
 }
+static unsigned child_cwd_calls;
+/* files_test.c links the real POSIX path view (posixpath.c). */
+#ifndef PROC_TEST_REAL_POSIXPATH
+int px_chdir(struct process *p,const char *path)
+{
+    CHECK(p!=proc_current() && !p->published && p->state==PROC_PREPARING);
+    child_cwd_calls++;
+    if(!strcmp(path,"/missing"))return -ENOENT;
+    if(!strcmp(path,"/denied"))return -EACCES;
+    CHECK(!strcmp(path,"/other folder") || !strcmp(path,"/mnt/d/work"));
+    p->cwd=!strcmp(path,"/other folder") ? (void *)0x1234 : (void *)0x5678;
+    return 0;
+}
+#endif
 static int snapshot_open(void *cwd, const char *path, struct ciuki_file *file)
 {
     (void)cwd; CHECK(!strcmp(path, "/fixture"));
@@ -653,6 +761,20 @@ static void test_spawn_syscall(void)
     stop_collect(child); CHECK(proc_reap(p, child) == 0);
     g_current = pt->task;
     CHECK(pages_used == baseline_pages && heap_blocks == baseline_heap);
+    for(unsigned k=0;k<4;k++) {
+        args=prepare_spawn_args(p);uint32_t base=CIUKI_IMAGE_BASE+PAGE_SIZE;
+        struct ciuki_spawn_cwd_args extended;
+        CHECK(!ua_read(p->memory,&extended.spawn,args,sizeof(extended.spawn)));
+        extended.spawn.size=sizeof(extended);extended.cwd=base+800;
+        const char *dirs[]={"/other folder","/mnt/d/work","/missing","/denied"};
+        CHECK(!ua_write(p->memory,extended.cwd,dirs[k],strlen(dirs[k])+1));
+        CHECK(!ua_write(p->memory,args,&extended,sizeof(extended)));
+        unsigned before=child_cwd_calls;int launched=proc_spawn(args);
+        CHECK(child_cwd_calls==before+1 && !p->cwd);
+        if(k<2) {struct process *c=proc_find((uint32_t)launched);CHECK(c && c->cwd==(k ? (void *)0x5678 : (void *)0x1234));stop_collect(c);CHECK(!proc_reap(p,c));}
+        else CHECK(launched==(k==2 ? -ENOENT : -EACCES));
+        g_current=pt->task;CHECK(pages_used==baseline_pages && heap_blocks==baseline_heap);
+    }
     args = prepare_spawn_args(p); corrupt_snapshot = true;
     CHECK(proc_spawn(args) == -ENOEXEC); corrupt_snapshot = false;
     CHECK(!pt->operation && !pt->cleanup && pages_used == baseline_pages && heap_blocks == baseline_heap);
@@ -714,6 +836,21 @@ static void test_limits(void)
         CIUKI_THREAD_STACK_MIN, 0, 0, false, &t) == -EAGAIN); proc_discard(extra);
     for (unsigned i = 0; i < CIUKI_THREAD_MAX / CIUKI_PROCESS_THREAD_MAX; i++) proc_discard(ps[i]);
     CHECK(pages_used == base_pages && heap_blocks == base_heap);
+    /* fx-desk-threads (img27 "Startup programs unavailable - No more
+     * processes (11)"): the desktop's login census is its UI thread, fifteen
+     * persistent workers and the startup worker (17). The per-process bound
+     * leaves room for that set plus on-demand jobs: a desktop-sized process
+     * holds 17 threads and sixteen on-demand jobs without EAGAIN. */
+    {
+        struct process *desk = 0; struct proc_thread *dt[33];
+        CHECK(proc_prepare(proc_supervisor(), &desk) == 0);
+        for (unsigned j = 0; j < 33; j++)
+            CHECK(proc_thread_prepare(desk, CIUKI_IMAGE_BASE, 0, CIUKI_IMAGE_BASE,
+                CIUKI_THREAD_STACK_MIN, 0, 0, false, &dt[j]) == 0);
+        CHECK(desk->threads == 33);
+        proc_discard(desk);
+        CHECK(pages_used == base_pages && heap_blocks == base_heap);
+    }
     /* Exhaustion injection is host-local; production has no ID reset hook. */
     uint32_t saved_pid = next_pid, saved_tid = next_tid;
     next_pid = CIUKI_ID_MAX;
@@ -726,7 +863,7 @@ static void test_limits(void)
         0, 0, false, &t) == -EAGAIN);
     proc_discard(extra); next_pid = saved_pid; next_tid = saved_tid;
     CHECK(pages_used == base_pages && heap_blocks == base_heap);
-    puts("proc limits: 64 processes, 256 retained/live threads, 16 per process, INT32_MAX exhaustion PASS");
+    puts("proc limits: 64 processes, 256 retained/live threads, 64 per process, desktop login census 33 in one process, INT32_MAX exhaustion PASS");
 }
 /* f2-33: record layout, ordering/accounting over a fake process set,
  * validation, truncation, and the termination authority (EPERM paths). */
@@ -804,6 +941,58 @@ static void test_enumeration(void)
     r = find_record(rec, n, other->pid); CHECK(r && r->cpu_ticks == UINT64_C(0x100000007) && r->pgid == other->pid && !strcmp(r->name, "other"));
     r = find_record(rec, n, owner->pid); CHECK(r && !r->threads && !r->resident_pages && !r->name[0] && r->state == CIUKI_PROC_LIVE);
 
+    /* fx-b2acc: CIUKI_PROC_LIST_CREATORS. acc-t23 run 4588e9d9 (acc-uninstall-win32): the NSIS
+     * uninstaller started its copy and ended; the copy's ppid then named the supervisor, nothing
+     * said who had started it, and the desktop refused it the foreground Windows gives a process
+     * "started by the foreground process". The creation-time ancestry is listed, nearest first,
+     * and stays when a creator ends (before the fix this call answered EINVAL: no such list). */
+    {
+        struct ciuki_proc_creator_record cr[CIUKI_PROCESS_MAX];
+        const uint32_t all = CIUKI_PROC_LIST_MIN + CIUKI_PROCESS_MAX * sizeof(cr[0]);
+        CHECK(all <= 2 * PAGE_SIZE);
+        CHECK(proc_list_flags(buffer, all, 4) == -EINVAL && proc_list_flags(buffer, all, 8 | CIUKI_PROC_LIST_CREATORS) == -EINVAL);
+        int listed = proc_list_flags(buffer, all, CIUKI_PROC_LIST_CREATORS); CHECK(listed == 9);
+        CHECK(ua_read(p->memory, cr, buffer + CIUKI_PROC_LIST_MIN, (uint32_t)listed * sizeof(cr[0])) == 0);
+        const struct ciuki_proc_creator_record *cg = 0, *cc = 0, *cp = 0;
+        for (int i = 0; i < listed; i++) {
+            CHECK(cr[i].version == CIUKI_PROC_CREATOR_VERSION && cr[i].size == sizeof(cr[i]) && !cr[i].reserved[0] && !cr[i].reserved[1]);
+            CHECK(cr[i].pid == rec[i].pid && cr[i].ppid == rec[i].ppid && !memcmp(cr[i].name, rec[i].name, sizeof(rec[i].name)));
+            if (cr[i].pid == grand->pid) cg = &cr[i];
+            if (cr[i].pid == child->pid) cc = &cr[i];
+            if (cr[i].pid == p->pid) cp = &cr[i];
+            if (cr[i].pid == 1) CHECK(!cr[i].creators[0] && !cr[i].creators[1] && !cr[i].creators[2] && !cr[i].creators[3]);
+        }
+        CHECK(cg && cg->creators[0] == child->pid && cg->creators[1] == p->pid && cg->creators[2] == 1 && !cg->creators[3]);
+        CHECK(cc && cc->creators[0] == p->pid && cc->creators[1] == 1 && !cc->creators[2] && !cc->creators[3]);
+        CHECK(cp && cp->creators[0] == 1 && !cp->creators[1]);
+        /* SESSIONS with it changes nothing; a short buffer holds whole records only. */
+        CHECK(proc_list_flags(buffer, all, CIUKI_PROC_LIST_CREATORS | CIUKI_PROC_LIST_SESSIONS) == 9);
+        CHECK(get_word(p->memory, buffer + CIUKI_PROC_LIST_MIN + 4) == sizeof(cr[0]));
+        CHECK(proc_list_flags(buffer, CIUKI_PROC_LIST_MIN + 2 * sizeof(cr[0]) + 100, CIUKI_PROC_LIST_CREATORS) == 2);
+        /* A launcher starts a program that starts its copy; launcher and program end. */
+        struct process *first, *middle, *last, *deep;
+        make_process(p, &first); make_process(first, &middle); make_process(middle, &last); make_process(last, &deep);
+        CHECK(deep->creators[0] == last->pid && deep->creators[1] == middle->pid && deep->creators[2] == first->pid && deep->creators[3] == p->pid);
+        uint32_t first_pid = first->pid, middle_pid = middle->pid;
+        stop_collect(middle); stop_collect(first);
+        for (unsigned round = 0; round < 3; round++) {
+            g_current = &controller; proc_collect();
+            struct process *z = proc_find(middle_pid); if (z && z->state == PROC_ZOMBIE) CHECK(proc_reap(proc_find(z->ppid), z) == 0);
+            z = proc_find(first_pid); if (z && z->state == PROC_ZOMBIE) CHECK(proc_reap(proc_find(z->ppid), z) == 0);
+        }
+        CHECK(!proc_find(middle_pid) && !proc_find(first_pid) && last->ppid == 1);
+        g_current = pt->task; g_current->state = T_RUNNING;
+        listed = proc_list_flags(buffer, all, CIUKI_PROC_LIST_CREATORS); CHECK(listed == 11);
+        CHECK(ua_read(p->memory, cr, buffer + CIUKI_PROC_LIST_MIN, (uint32_t)listed * sizeof(cr[0])) == 0);
+        const struct ciuki_proc_creator_record *cl = 0;
+        for (int i = 0; i < listed; i++) if (cr[i].pid == last->pid) cl = &cr[i];
+        CHECK(cl && cl->ppid == 1 && cl->creators[0] == middle_pid && cl->creators[1] == first_pid && cl->creators[2] == p->pid && cl->creators[3] == 1);
+        stop_collect(deep); stop_collect(last);
+        for (unsigned round = 0; round < 3; round++) { g_current = &controller; proc_collect(); }
+        g_current = pt->task; g_current->state = T_RUNNING;
+        puts("fx-b2acc proc creators: creation-time ancestry listed (call 70, edx 2), kept after the creators ended PASS");
+    }
+
     /* Termination: arguments, descriptor, target, then permission. */
     /* sec-k04: admission fixtures use real credentials; an authority fd
      * never changes uid/session or group membership. */
@@ -856,8 +1045,12 @@ static void test_enumeration(void)
     CHECK(proc_terminate(p, (int32_t)desk_child->pid, SIGKILL, fd) == -EPERM);
     CHECK(proc_terminate(p, (int32_t)desk->pid, SIGKILL, fd) == -EPERM);
     CHECK(proc_terminate(desk, (int32_t)desk_child->pid, SIGTERM, none) == 0 && posted.pid == desk_child->pid);
-    fake_desktop_pid = 0;
+    /* fx-smallfix: an administrator (ciuki-stop from SSH, no authority descriptor) ends a program of
+     * the desktop's group, never the desktop; a standard user still may not. */
     p->subject->credential.group_count=2;p->subject->credential.groups[0]=544;p->subject->credential.groups[1]=545;
+    CHECK(proc_terminate(p, (int32_t)desk_child->pid, SIGKILL, none) == 0 && posted.pid == desk_child->pid);
+    CHECK(proc_terminate(p, (int32_t)desk->pid, SIGKILL, none) == -EPERM);
+    fake_desktop_pid = 0;
     CHECK(proc_terminate(p, (int32_t)desk_child->pid, SIGKILL, fd) == 0);
     /* Zombies are not targets; their records report state 3 and no threads. */
     stop_collect(other); g_current = pt->task;
@@ -1021,11 +1214,193 @@ static void test_elf_cooperative(void)
     g_current=saved;
     puts("proc ELF M2: untouched 4MiB BSS has no data frames, bounded metadata/copy, every BSS byte zero, allocation-failure rollback PASS");
 }
+static void test_update_holders(void)
+{
+    struct process *p; CHECK(!proc_prepare(proc_supervisor(),&p));
+    char name[32]={0};
+    CHECK(proc_update_holder("/Programs/ClosedApp",name)==-EBUSY); /* loader in flight */
+    proc_set_name(p,"/Programs/Telegram/Telegram");p->state=PROC_LIVE;
+    CHECK(proc_update_holder("/Programs/Telegram/assets/ui.dat",name)==-EBUSY && !strcmp(name,"Telegram"));
+    CHECK(!proc_update_holder("/Programs/OtherApp",name));
+    p->personality=PROC_WIN32;
+    proc_update_image_used(p,"/WINDOWS/SYSTEM/shared.DLL");
+    CHECK(proc_update_holder("/WINDOWS/SYSTEM/shared.DLL",name)==-EBUSY);
+    struct process *other;CHECK(!proc_prepare(proc_supervisor(),&other));other->state=PROC_LIVE;
+    proc_set_name(other,"CiukiNote");proc_update_image_used(other,"/WINDOWS/SYSTEM/shared.DLL");
+    char names[256];CHECK(proc_update_holders("/WINDOWS/SYSTEM/shared.DLL",names)==-EBUSY && strstr(names,"Telegram") && strstr(names,"CiukiNote"));
+    proc_discard(other);
+    CHECK(!proc_update_holder("/WINDOWS/SYSTEM/unused.dll",name));
+    CHECK(!proc_update_holder("/System/Fonts/Unused.ttf",name));
+    alloc_fail=0;proc_update_image_used(p,"/WINDOWS/SYSTEM/another.dll");alloc_fail=-1;
+    CHECK(p->update_images_unknown && proc_update_holder("/WINDOWS/SYSTEM/unknown.dll",name)==-EBUSY);
+    p->state=PROC_ZOMBIE;CHECK(!proc_update_holder("/Programs/Telegram/Telegram",name));
+    proc_discard(p);
+    puts("PASS fx-updateux production process holders: executable, app assets, DLL, fonts, preparing, exited");
+}
+/* fx-threadprio: call 104 through the production dispatcher and thread
+ * table. Fails on the pre-change kernel (ENOSYS). */
+static int32_t prio_call(uint32_t op, uint32_t scope, uint32_t id, uint32_t encoding, int32_t value)
+{
+    struct trap_frame tf = { .eax = CIUKI_SYS_PRIORITY, .ebx = op, .ecx = scope, .edx = id,
+        .esi = encoding, .edi = (uint32_t)value };
+    return proc_syscall(&tf);
+}
+#define PG CIUKI_PRIORITY_GET
+#define PS CIUKI_PRIORITY_SET
+#define PPROC CIUKI_PRIORITY_PROCESS
+#define PTHR CIUKI_PRIORITY_THREAD
+#define PNICE CIUKI_PRIORITY_NICE
+#define PSTEP CIUKI_PRIORITY_STEP
+#define BIAS CIUKI_PRIORITY_GET_BIAS
+static int prio_create_thread(struct process *p)
+{
+    struct ciuki_thread_args args = { .size = sizeof(args), .entry = CIUKI_IMAGE_BASE,
+        .return_trampoline = CIUKI_IMAGE_BASE + 1, .stack_bytes = CIUKI_THREAD_STACK_MIN };
+    uint32_t va = CIUKI_IMAGE_BASE + PAGE_SIZE + 128;
+    CHECK(ua_write(p->memory, va, &args, sizeof(args)) == 0);
+    return proc_thread_create(va);
+}
+static void test_priority(void)
+{
+    struct process *p, *other, *same, *sysp, *child;
+    struct proc_thread *main_thread = make_process(proc_supervisor(), &p);
+    make_process(proc_supervisor(), &other); make_process(proc_supervisor(), &same);
+    make_process(proc_supervisor(), &sysp);
+    CHECK(security_system(sysp));
+    struct ciuki_credential ordinary = { .version = 1, .size = 64, .uid = 1000, .primary_gid = 545,
+        .session_id = 1, .flags = CIUKI_CRED_INTERACTIVE, .group_count = 1, .groups = { 545 } };
+    p->subject->credential = same->subject->credential = other->subject->credential = ordinary;
+    other->subject->credential.uid = 1001;
+    g_current = main_thread->task; g_current->state = T_RUNNING;
+    unsigned calls = set_base_calls;
+    int tid = prio_create_thread(p); CHECK(tid > 0);
+    struct proc_thread *worker = proc_thread_find(p, (uint32_t)tid);
+    CHECK(worker && !worker->nice && worker->task->prio == P_NORMAL && set_base_calls == calls);
+
+    /* Defaults and argument validation. */
+    CHECK(prio_call(PG, PPROC, 0, PNICE, 0) == BIAS && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS);
+    CHECK(prio_call(PG, PTHR, 0, PNICE, 0) == BIAS);
+    CHECK(prio_call(3, PTHR, 0, PNICE, 0) == -EINVAL && prio_call(PG, 2, 0, PNICE, 0) == -EINVAL);
+    CHECK(prio_call(PG, PTHR, 0, 2, 0) == -EINVAL && prio_call(PG, PTHR, 0, PNICE, 1) == -EINVAL);
+    CHECK(prio_call(PS, PTHR, 0, PNICE, 20) == -EINVAL && prio_call(PS, PTHR, 0, PNICE, -21) == -EINVAL);
+    CHECK(prio_call(PS, PTHR, 0, PSTEP, 16) == -EINVAL && prio_call(PS, PTHR, 0, PSTEP, -16) == -EINVAL);
+    struct trap_frame bad = { .eax = CIUKI_SYS_PRIORITY, .ebp = 1 }; CHECK(proc_syscall(&bad) == -EINVAL);
+    CHECK(prio_call(PS, PTHR, 999999, PSTEP, -1) == -ESRCH);
+
+    /* pthread_setschedparam(worker, SCHED_OTHER, BELOW_NORMAL): the class
+     * and level SetThreadPriority gives a NORMAL_PRIORITY_CLASS thread. */
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_BELOW_NORMAL) == 0);
+    CHECK(worker->nice == 3 && worker->task->prio == P_NORMAL && worker->task->configured_priority == 6);
+    CHECK(prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS - 1 && prio_call(PG, PTHR, (uint32_t)tid, PNICE, 0) == BIAS + 3);
+    CHECK(!main_thread->task->configured_priority && !p->nice); /* only that thread */
+    /* Every unprivileged step against the Win32 table. */
+    const int lowered[] = { CIUKI_THREAD_PRIORITY_IDLE, CIUKI_THREAD_PRIORITY_LOWEST,
+        CIUKI_THREAD_PRIORITY_BELOW_NORMAL, CIUKI_THREAD_PRIORITY_NORMAL };
+    for (unsigned i = 0; i < 4; i++) {
+        CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, lowered[i]) == 0);
+        CHECK(worker->task->prio == proc_priority_kind(0x20, lowered[i]));
+        CHECK(worker->task->configured_priority == proc_priority_win32(0x20, lowered[i], false));
+        CHECK(prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS + lowered[i]);
+    }
+    /* pthreads-win32 rounding toward NORMAL inside the gaps. */
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, -10) == 0 && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS - 2);
+    /* setpriority per thread: the nice value is kept exactly. */
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, 7) == 0 && worker->task->configured_priority == 5);
+    CHECK(prio_call(PG, PTHR, (uint32_t)tid, PNICE, 0) == BIAS + 7 && prio_call(PG, PTHR, (uint32_t)tid, PSTEP, 0) == BIAS - 2);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, 19) == 0 && worker->task->prio == P_IDLE && worker->task->configured_priority == 1);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, 0) == 0 && worker->task->prio == P_NORMAL && worker->task->configured_priority == 7);
+
+    /* Raising above normal needs an administrator (EACCES); nothing changes. */
+    calls = set_base_calls;
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PNICE, -1) == -EACCES);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_ABOVE_NORMAL) == -EACCES);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_TIME_CRITICAL) == -EACCES);
+    CHECK(prio_call(PS, PPROC, 0, PNICE, -20) == -EACCES);
+    CHECK(set_base_calls == calls && !worker->nice && !p->nice);
+    p->subject->credential.group_count = 2; p->subject->credential.groups[0] = 544; p->subject->credential.groups[1] = 545;
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_HIGHEST) == 0);
+    CHECK(worker->task->prio == P_NORMAL && worker->task->configured_priority == 9 && worker->nice == -5);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_TIME_CRITICAL) == 0);
+    CHECK(worker->task->prio == P_INTERACTIVE && worker->task->configured_priority == SCHED_BOOST_CAP);
+    CHECK(prio_call(PS, PTHR, (uint32_t)tid, PSTEP, CIUKI_THREAD_PRIORITY_NORMAL) == 0); /* API class stays adjustable */
+    CHECK(worker->task->prio == P_NORMAL && worker->task->configured_priority == 7);
+    p->subject->credential = ordinary;
+
+    /* PRIO_PROCESS / nice(): every thread, and the threads created later. */
+    CHECK(prio_call(PS, PPROC, 0, PNICE, 10) == 0 && p->nice == 10 && prio_call(PG, PPROC, p->pid, PNICE, 0) == BIAS + 10);
+    CHECK(main_thread->nice == 10 && worker->nice == 10 && worker->task->configured_priority == 5 &&
+          main_thread->task->configured_priority == 5);
+    CHECK(prio_call(PS, PTHR, 0, PNICE, 1) == 0 && main_thread->nice == 1); /* the calling thread */
+    int later = prio_create_thread(p); CHECK(later > 0);
+    struct proc_thread *third = proc_thread_find(p, (uint32_t)later);
+    CHECK(third->nice == 1 && third->task->configured_priority == 6); /* the creator's value */
+    /* The compositor class is never a POSIX priority. */
+    task_set_class(third->task, P_INTERACTIVE);
+    CHECK(prio_call(PS, PTHR, (uint32_t)later, PNICE, 5) == -EPERM && third->nice == 1);
+    CHECK(prio_call(PS, PPROC, 0, PNICE, 12) == 0 && third->task->prio == P_INTERACTIVE &&
+          !third->task->configured_priority && worker->nice == 12);
+    /* fx-animsmooth: FRAME, the compositor's frame boost, for its own
+     * thread in the system compositor class only. */
+    frame_calls = 0;
+    CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 16) == -EPERM && !frame_calls);   /* a P_NORMAL thread */
+    {
+        struct task *saved = g_current;
+        g_current = third->task; g_current->state = T_RUNNING;
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 16) == 0 && frame_calls == 1 && frame_task == third->task && frame_ms == 16);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, CIUKI_PRIORITY_FRAME_MAX_MS) == 0 && frame_ms == CIUKI_PRIORITY_FRAME_MAX_MS);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 0) == 0 && frame_calls == 3 && !frame_ms);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, (int32_t)CIUKI_PRIORITY_FRAME_MAX_MS + 1) == -EINVAL);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, -1) == -EINVAL && prio_call(CIUKI_PRIORITY_FRAME, PPROC, 0, 0, 16) == -EINVAL);
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, (uint32_t)later, 0, 16) == -EINVAL && prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, PSTEP, 16) == -EINVAL);
+        /* a compositor-class thread whose level a priority call configured is no compositor */
+        third->task->configured_priority = SCHED_BOOST_CAP;
+        CHECK(prio_call(CIUKI_PRIORITY_FRAME, PTHR, 0, 0, 16) == -EPERM && frame_calls == 3);
+        third->task->configured_priority = 0;
+        g_current->state = T_READY; g_current = saved;
+    }
+
+    /* Spawn: a lowered parent's nice is inherited, a raised one is not. */
+    CHECK(make_process(p, &child) && child->nice == 12);
+    struct proc_thread *child_main = proc_thread_slot(0);
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) if (proc_thread_slot(i) && proc_thread_slot(i)->process == child) child_main = proc_thread_slot(i);
+    CHECK(child_main->process == child && child_main->nice == 12 && child_main->task->configured_priority == 5);
+    child->subject->credential = ordinary;
+    /* Another process: GET is public, SET needs the same user or an
+     * administrator, SYSTEM only for SYSTEM, never PID 1. */
+    CHECK(prio_call(PG, PPROC, other->pid, PNICE, 0) == BIAS);
+    CHECK(prio_call(PS, PPROC, other->pid, PNICE, 5) == -EPERM && !other->nice);
+    CHECK(prio_call(PS, PPROC, same->pid, PNICE, 5) == 0 && same->nice == 5);
+    CHECK(prio_call(PS, PPROC, sysp->pid, PNICE, 5) == -EPERM && prio_call(PS, PPROC, 1, PNICE, 5) == -EPERM);
+    CHECK(prio_call(PG, PPROC, 999999, PNICE, 0) == -ESRCH);
+    CHECK(prio_call(PS, PTHR, child_main->tid, PNICE, 5) == -ESRCH); /* thread IDs are per process */
+    p->subject->credential.group_count = 2; p->subject->credential.groups[0] = 544; p->subject->credential.groups[1] = 545;
+    CHECK(prio_call(PS, PPROC, other->pid, PNICE, 4) == 0 && other->nice == 4);
+    CHECK(prio_call(PS, PPROC, sysp->pid, PNICE, 5) == -EPERM);
+    CHECK(prio_call(PS, PPROC, 0, PNICE, -5) == 0 && p->nice == -5);
+    struct process *raised; make_process(p, &raised); CHECK(!raised->nice);
+    p->subject->credential = ordinary;
+    /* Win32 processes use SetThreadPriority/SetPriorityClass. */
+    p->personality = PROC_WIN32;
+    CHECK(prio_call(PG, PPROC, 0, PNICE, 0) == -EPERM); p->personality = PROC_NATIVE;
+    same->personality = PROC_WIN32;
+    CHECK(prio_call(PG, PPROC, same->pid, PNICE, 0) == -EPERM); same->personality = PROC_NATIVE;
+
+    stop_collect(raised); stop_collect(child); stop_collect(sysp); stop_collect(same); stop_collect(other); stop_collect(p);
+    puts("fx-threadprio call 104: thread/process nice and Win32 steps through one table, rounding, raise needs administrator, compositor class kept, creator/spawn inheritance, cross-process rules PASS");
+}
+#undef PG
+#undef PS
+#undef PPROC
+#undef PTHR
+#undef PNICE
+#undef PSTEP
+#undef BIAS
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING;
-    test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration();
+    test_bounded_mapping(); test_elf(); test_elf_cooperative(); test_arena(); test_stack(); test_queue(); test_processes(); test_stopped_thread_creation(); test_creation_failure(); test_spawn_syscall(); test_limits(); test_enumeration(); test_update_holders(); test_priority();
     if (argc == 2) test_real_payload(argv[1]);
     struct trap_frame tf = { .vector = 14, .cs = 8,
         .eip = (uint32_t)(uintptr_t)copy_user_fault_start };

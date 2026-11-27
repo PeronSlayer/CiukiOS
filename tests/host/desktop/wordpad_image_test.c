@@ -2,6 +2,7 @@
  *   wordpad_image_test <folder with small.png big.png tiny.dib [small.jpg small.gif]>
  * SPDX-License-Identifier: MIT */
 #include "image.h"
+#include "metafile_fixture.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -23,7 +24,7 @@ int main(int argc, char **argv)
     uint8_t *png = slurp(argv[1], "small.png", &n); assert(png);
     assert(!wp_image_decode(WP_PIC_PNG, png, n, &px, &w, &h) && w == 8 && h == 4 && px[0] == 0x0a141e && px[31] == 0x0a141e); free(px);
     assert(!wp_image_decode(0, png, n, &px, &w, &h) && w == 8); free(px);                    /* an image file: sniffed */
-    assert(wp_image_decode(WP_PIC_WMF, png, n, &px, &w, &h) == -ENOTSUP && wp_image_decode(WP_PIC_EMF, png, n, &px, &w, &h) == -ENOTSUP);
+    assert(wp_image_decode(WP_PIC_WMF, png, n, &px, &w, &h) == -EINVAL && wp_image_decode(WP_PIC_EMF, png, n, &px, &w, &h) == -EINVAL);
     assert(wp_image_decode(WP_PIC_PNG, (const uint8_t *)"not an image at all", 19, &px, &w, &h) == -EINVAL && !px);
     assert(wp_image_decode(WP_PIC_PNG, png, 0, &px, &w, &h) == -EINVAL && wp_image_decode(WP_PIC_PNG, png, 20, &px, &w, &h) == -EINVAL);   /* truncated */
     /* a header that promises more than the limit */
@@ -49,6 +50,19 @@ int main(int argc, char **argv)
     assert(!wp_image_png(pixels, 3, 2, &out, &on) && !memcmp(out, "\x89PNG", 4));
     assert(!wp_image_decode(WP_PIC_PNG, out, on, &px, &w, &h) && w == 3 && h == 2 && !memcmp(px, pixels, sizeof(pixels))); free(px); free(out);
     assert(wp_image_png(pixels, 0, 2, &out, &on) == -EINVAL);
+    struct mf_fixture wm = mf_wmf(), em = mf_emf();
+    assert(!wp_image_decode(WP_PIC_WMF, wm.b, wm.n, &px, &w, &h)); mf_check(px,w,h); free(px);
+    assert(!wp_image_decode(WP_PIC_EMF, em.b, em.n, &px, &w, &h)); mf_check(px,w,h); free(px);
+    uint8_t wrapped[4200]; unsigned wrapped_n = mf_clip_wmf(wrapped,&wm,8,846,635);
+    struct wp_pic *meta = wp_pic_from_metafile(3,wrapped,wrapped_n);
+    assert(meta && !wp_image_metafile(meta,&px,&w,&h)); mf_check(px,w,h); free(px);
+    struct wp_doc document, copy; assert(!wp_init(&document) && !wp_init(&copy));
+    assert(!wp_insert_pic(&document,0,meta,NULL));
+    char *rtf; size_t rtf_n; assert(!wp_rtf_write(&document,&rtf,&rtf_n));
+    assert(!wp_rtf_read(&copy,rtf,rtf_n,NULL)); free(rtf);
+    struct wp_pic *again = wp_pic_at(&copy,0);
+    assert(again && again->meta_mode==8 && again->meta_x==846 && again->meta_y==635 && again->len==wm.n && !memcmp(again->data,wm.b,wm.n));
+    wp_free(&document); wp_free(&copy);
     free(png);
     puts("PASS wordpad image");
     return 0;

@@ -11,6 +11,7 @@
  * bitmap and metafile pictures (monochrome and 16-colour bitmaps become DIBs, metafiles are kept), static DIB objects.
  * Header and footer paragraphs, section properties and other OLE objects are not shown (counted). */
 #include "rich.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -118,7 +119,13 @@ static int add_picture(struct wp_doc *doc, struct wp_report *rep, struct wspan f
             if (!dib) { rep->skipped_pictures++; rep->unsupported_pictures++; return 0; }
             p = wp_pic_new(WP_PIC_DIB, dib, dl);
             free(dib);
-        } else if (size) p = wp_pic_new(WP_PIC_WMF, h.p + cbh, size);
+        } else if (size) {
+            p = wp_pic_new(WP_PIC_WMF, h.p + cbh, size);
+            if (p) {
+                p->meta_mode = mm == 0x88 ? 8 : (int32_t)mm;
+                p->meta_x = (int16_t)r16(h, 2); p->meta_y = (int16_t)r16(h, 4);
+            }
+        }
     }
     if (!p) { rep->skipped_pictures++; return 0; }
     if (dxs > 0 && dys > 0) { p->goalw = dxs; p->goalh = dys; }
@@ -146,24 +153,41 @@ int wp_write_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_re
     if (!rep) rep = &none;
     memset(rep, 0, sizeof(*rep));
     struct wspan f = {buf, n};
-    if (!wp_is_write((const char *)buf, n)) { rep->reason = "This is not a Write document."; return -EINVAL; }
+    if (!wp_is_write((const char *)buf, n)) { rep->reason = _("This is not a Write document."); return -EINVAL; }
     rep->version = 3;
     uint32_t fcmac = r32(f, 14);
     unsigned pnpara = r16(f, 18), pnfntb = r16(f, 20), pnffntb = r16(f, 28), pnmac = r16(f, 96);
     if (r16(f, 0) == 0xbe32) { /* OLE objects present: pictures that are objects are handled below */ }
-    if (!pnmac) { rep->reason = "This is a Word document, not a Write document."; return -EINVAL; }
-    if (fcmac < 128) { rep->reason = "The Write document is damaged."; return -EINVAL; }
+    if (!pnmac) { rep->reason = _("This is a Word document, not a Write document."); return -EINVAL; }
+    if (fcmac < 128) { rep->reason = _("The Write document is damaged."); return -EINVAL; }
     if (fcmac > n) fcmac = (uint32_t)n;
     unsigned pnchar = (fcmac + 127) / 128;
-    if (pnpara < pnchar || pnfntb < pnpara || (size_t)pnfntb * 128 > n + 128) { rep->reason = "The Write document is damaged."; return -EINVAL; }
+    if (pnpara < pnchar || pnfntb < pnpara || (size_t)pnfntb * 128 > n + 128) { rep->reason = _("The Write document is damaged."); return -EINVAL; }
     if ((uint64_t)(fcmac - 128) > WP_LIMIT) return -EFBIG;
     struct fod *chars = NULL, *paras = NULL; unsigned nch = 0, npa = 0;
     int e = read_fods(f, pnchar, pnpara, &chars, &nch);
     if (!e) e = read_fods(f, pnpara, pnfntb, &paras, &npa);
-    if (e) { free(chars); free(paras); if (e == -EINVAL) rep->reason = "The Write document is damaged."; return e; }
+    if (e) { free(chars); free(paras); if (e == -EINVAL) rep->reason = _("The Write document is damaged."); return e; }
     struct wp_doc work;
     e = wp_init(&work);
     if (e) { free(chars); free(paras); return e; }
+    unsigned pnsep=r16(f,22), pnsetb=r16(f,24);
+    size_t sep=(size_t)pnsep*128;
+    if (pnsep<pnsetb && ok(f,sep,1)) {
+        unsigned cb=r8(f,sep);
+        if (cb<=127 && ok(f,sep,(size_t)cb+1)) {
+            /* SDK 3.1 8.3.3: properties beyond cch retain Write defaults. */
+            int h=cb>=4 ? (int)r16(f,sep+3) : 15840;
+            int w=cb>=6 ? (int)r16(f,sep+5) : 12240;
+            int top=cb>=10 ? (int)r16(f,sep+9) : 1440;
+            int text_h=cb>=12 ? (int)r16(f,sep+11) : 12960;
+            int left=cb>=14 ? (int)r16(f,sep+13) : 1800;
+            int text_w=cb>=16 ? (int)r16(f,sep+15) : 8640;
+            work.page=(struct wp_page_setup){w,h,left,w-left-text_w,top,h-top-text_h,0};
+            if (w>h) { work.page.paper_w=h;work.page.paper_h=w;work.page.landscape=1; }
+            work.has_page=wp_page_valid(&work.page);
+        }
+    }
     /* fonts: the FFNTB; the font code of a character is the index of its entry */
     int *fmap = calloc(1024, sizeof(*fmap));
     unsigned nfont = 0;
@@ -207,7 +231,8 @@ int wp_write_read(struct wp_doc *dst, const uint8_t *buf, size_t n, struct wp_re
         for (unsigned t = 0; t < 14 && m.ntabs < WP_TABS; t++) {
             int dx = (int)r16(pp, 22 + 4 * t);
             if (dx <= 0 || dx > WP_INDENT_MAX || (m.ntabs && dx <= m.tabs[m.ntabs - 1])) continue;
-            m.tabs[m.ntabs++] = dx;
+            m.tabs[m.ntabs] = dx;
+            m.tab_align[m.ntabs++] = (uint8_t)(r8(pp,24+4*t)&3u);
         }
         work.paras[work.npara - 1].a = m;
         if (hf & 0x10) {   /* a picture paragraph */

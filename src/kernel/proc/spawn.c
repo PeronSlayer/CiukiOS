@@ -8,11 +8,14 @@
 #include <ciuki/security.h>
 #include <ciuki/desktop.h>
 #include <ciuki/tzrule.h>
+#include "../fs/native_layout_names.h"
 #pragma weak desktop_close
 #pragma weak channel_pair
 #pragma weak channel_endpoint_handoff
 #pragma weak channel_control_bind
 #pragma weak desktop_fd
+#pragma weak channel_is_pipe /* fx-ota ssh: remote_descriptors */
+#pragma weak klog /* fx-ota ssh: remote session audit; host harnesses may link no log sink */
 #pragma weak tzr_parse
 extern int security_profile_timezone(const struct security_subject *,const struct ciuki_security_profile *,char *,uint32_t) __attribute__((weak));
 #include <ciuki/supervisor.h>
@@ -186,13 +189,31 @@ int proc_stack_build(struct uaddr *u, const struct proc_strings *s,
 
 extern bool w32_is_pe(const struct ciuki_file *) __attribute__((weak));
 extern int w32_spawn(struct process *, const struct ciuki_file *, const struct proc_strings *, uint64_t) __attribute__((weak));
-extern bool w32_refuse_image_name(struct process *,const char *) __attribute__((weak));
+extern bool w32_dos_named(const struct ciuki_file *,const char *) __attribute__((weak));
+
+/* fx-dosfromwin: the last characters of argv[0]'s final component (its
+ * extension), since the process name keeps only 31 characters. */
+static void argv0_tail(const struct proc_strings *s, char tail[8])
+{
+    unsigned n = 0;
+    memset(tail, 0, 8);
+    for (uint32_t at = s->argc ? s->argv[0] : s->used; at < s->used; at++) {
+        char c = ((const char *)P2V(s->pages[at / PAGE_SIZE]))[at % PAGE_SIZE];
+        if (!c) break;
+        if (c == '/' || c == '\\') { n = 0; memset(tail, 0, 8); continue; }
+        if (n == 7) { memmove(tail, tail + 1, 6); n = 6; }
+        tail[n++] = c; tail[n] = 0;
+    }
+}
 
 static int prepare_image(struct process *p, const struct ciuki_file *file,
                           const struct proc_strings *strings, uint64_t mask)
 {
-    if(w32_refuse_image_name&&w32_refuse_image_name(p,p->name))return -ENOSYS;
-    if (w32_is_pe && w32_is_pe(file)) {
+    char tail[8];
+    argv0_tail(strings, tail);
+    /* fx-dosfromwin: a .COM, .PIF or .BAT that is not MZ is an MS-DOS
+     * program too; the personality starts it as the DOS agent. */
+    if (w32_is_pe && (w32_is_pe(file) || (w32_dos_named && w32_dos_named(file, tail)))) {
         int err = w32_spawn ? w32_spawn(p, file, strings, mask) : -ENOSYS;
         if (!err) proc_launch_elf(p); /* image and ntdll mapped: end of the spawn stage */
         return err;
@@ -286,6 +307,7 @@ struct spawn_operation {
     struct proc_strings *strings;
     struct ciuki_spawn_fd *fds;
     char *path;
+    char *cwd;
     struct ciuki_file file;
     struct credential_copy *security_copy;
     bool control_owned;
@@ -311,6 +333,7 @@ static void spawn_cleanup(void *operation)
     proc_strings_free(op->strings);
     kfree(op->fds);
     kfree(op->path);
+    kfree(op->cwd);
     if (op->security_copy)
         for (unsigned i = 0; i < 2; i++)
             if (op->security_copy->span_pages[i]) pmm_free(op->security_copy->span_pages[i]);
@@ -377,6 +400,23 @@ static int credential_vector(struct credential_copy *c, struct proc_strings *s, 
     }
     return 0;
 }
+/* fx-folderids: the PATH of a started process, from the folder IDs: native
+ * COMMANDS, APPLICATIONS and PROGRAM_FILES (/Programs), compatibility
+ * APPLICATIONS (/Programs) and SYSTEM (/System). */
+static void search_path(char out[128], bool native)
+{
+    static const uint32_t native_ids[] = {46, 47, 85}, legacy_ids[] = {47, 45};
+    const uint32_t *ids = native ? native_ids : legacy_ids;
+    unsigned count = native ? 3 : 2, at = 0;
+    out[0] = 0;
+    for (unsigned i = 0; i < count; i++) {
+        const char *p = nl_name_machine_path(ids[i], native);
+        unsigned n = p ? (unsigned)strlen(p) : 0;
+        if (!n || at + n + 2 > 128) { out[0] = 0; return; }
+        if (i) out[at++] = ':';
+        memcpy(out + at, p, n); at += n; out[at] = 0;
+    }
+}
 static void credential_text(char *out, const char *key, const char *root, const char *suffix)
 {
     unsigned at = 0;
@@ -385,18 +425,24 @@ static void credential_text(char *out, const char *key, const char *root, const 
     memcpy(out + at, suffix, strlen(suffix) + 1);
 }
 static int credential_environment(struct proc_strings **strings, struct credential_copy *c,
-                                   const struct ciuki_security_profile *profile, struct process *child)
+                                   const struct ciuki_security_profile *profile, struct process *child, bool remote)
 {
-    static const char *const keys[] = {"USER", "LOGNAME", "HOME", "USERPROFILE", "CIUKI_PROFILE", "TEMP", "TMP", "TMPDIR", "PATH", "LC_ALL", "TZ", "CIUKI_PROFILE_SETTINGS"};
+    static const char *const keys[] = {"USER", "LOGNAME", "HOME", "USERPROFILE", "CIUKI_PROFILE", "TEMP", "TMP", "TMPDIR", "PATH", "LC_ALL", "TZ", "CIUKI_PROFILE_SETTINGS",
+        "APPDATA", "LOCALAPPDATA", "ALLUSERSPROFILE", "HOMEDRIVE", "HOMEPATH", "windir", "SystemRoot", "winbootdir", "COMSPEC"};
     char timezone[CIUKI_TIME_RULE_MAX]={0};
     int tzerr=security_profile_timezone ? security_profile_timezone(child->subject,profile,timezone,sizeof(timezone)) : -ENOENT;
-    if (tzerr && tzerr!=-ENOENT) return tzerr;
+    if (tzerr && tzerr!=-ENOENT && !remote) return tzerr;
+    if (tzerr) tzerr=-ENOENT; /* a remote session without a committed profile keeps UTC */
     if (tzerr==-ENOENT) memcpy(timezone,"UTC0",5);
     unsigned tn=0; while (tn<sizeof(timezone) && timezone[tn]) tn++;
     if (tn==sizeof(timezone)) return -EINVAL;
     struct tzr rule;
     if (tzr_parse ? !tzr_parse(timezone,&rule) : strncmp(timezone,"UTC0",5)!=0) return -EINVAL;
     bool seen[ARRAY_SIZE(keys)] = {0};
+    bool native_profile=nl_name_native_root(profile->path);
+    unsigned key_count=native_profile?ARRAY_SIZE(keys):12;
+    const char *temporary=nl_name_profile_suffix(18,native_profile);
+    char search[128]; search_path(search,native_profile);
     struct proc_strings *old = *strings, *clean = proc_strings_new();
     if (!clean) return -ENOMEM;
     int err = 0;
@@ -422,11 +468,22 @@ static int credential_environment(struct proc_strings **strings, struct credenti
         if (c->text[n - 1]) { err = -EINVAL; break; }
         if (env) {
             unsigned key = 0;
-            for (; key < ARRAY_SIZE(keys); key++) {
+            for (; key < key_count; key++) {
                 unsigned k = (unsigned)strlen(keys[key]);
                 if (!strncmp(c->text, keys[key], k) && c->text[k] == '=') break;
             }
-            if (key == ARRAY_SIZE(keys) || seen[key]) { err = -EINVAL; break; }
+            if (key == key_count && remote) {
+                /* fx-ota ssh: the SSH service's session facts (TERM, SSH_*,
+                 * CIUKI_SSH_*, CIUKI_PTY, COLUMNS, LINES); the fixed keys
+                 * below are still checked against the profile, and no other
+                 * CIUKI_ key (the session/launch records of the console) is
+                 * accepted. */
+                if (!strncmp(c->text, "CIUKI_", 6) && strncmp(c->text, "CIUKI_SSH_", 10) &&
+                    strncmp(c->text, "CIUKI_PTY=", 10)) { err = -EINVAL; break; }
+                err = proc_strings_add(clean, c->text, n, true);
+                continue;
+            }
+            if (key == key_count || seen[key]) { err = -EINVAL; break; }
             seen[key] = true;
             const char *value = c->text + strlen(keys[key]) + 1;
             if (key < 2) {
@@ -437,23 +494,33 @@ static int credential_environment(struct proc_strings **strings, struct credenti
                           (value[j] >= '0' && value[j] <= '9') || value[j] == '_' || value[j] == '-' || value[j] == '.')) err = -EINVAL;
             } else {
                 char expected[128];
-                const char *suffix = key == 2 ? "/Documents" : key >= 5 && key <= 7 ? "/Local Settings/Temp" : "";
-                if (key == 8) memcpy(expected, "/Programs:/System", sizeof("/Programs:/System"));
+                const char *suffix = key == 2 ? "/Documents" : key >= 5 && key <= 7 ? temporary : "";
+                if (key == 8) credential_text(expected,0,search,"");
                 else if (key==9) memcpy(expected,"C",2);
                 else if (key==10) memcpy(expected,timezone,tn+1);
                 else if (key==11) credential_text(expected,0,profile->path,"/Settings/desktop.cfg");
+                else if (key==12 || key==13) credential_text(expected,0,profile->path,nl_name_profile_suffix(key==12?16:17,true));
+                else if (key==14) credential_text(expected,0,nl_name_machine_path(33,true),"");
+                else if (key==15) credential_text(expected,0,"C:","");
+                else if (key>=17 && key<=19) credential_text(expected,0,"C:\\WINDOWS","");
+                else if (key==20) credential_text(expected,0,"C:\\WINDOWS\\COMMAND\\COMMAND.COM","");
                 else credential_text(expected, 0, profile->path, suffix);
                 if (strncmp(value, expected, strlen(expected) + 1)) err = -EINVAL;
             }
         }
         if (!err) err = proc_strings_add(clean, c->text, n, env);
     }
-    for (unsigned i = 2; i < ARRAY_SIZE(keys) && !err; i++) if (!seen[i]) {
-        const char *suffix = i == 2 ? "/Documents" : i >= 5 && i <= 7 ? "/Local Settings/Temp" : "";
-        if (i == 8) credential_text(c->text, keys[i], "/Programs:/System", "");
+    for (unsigned i = 2; i < key_count && !err; i++) if (!seen[i]) {
+        const char *suffix = i == 2 ? "/Documents" : i >= 5 && i <= 7 ? temporary : "";
+        if (i == 8) credential_text(c->text, keys[i], search, "");
         else if (i==9) credential_text(c->text,keys[i],"C","");
         else if (i==10) credential_text(c->text,keys[i],timezone,"");
         else if (i==11) credential_text(c->text,keys[i],profile->path,"/Settings/desktop.cfg");
+        else if (i==12 || i==13) credential_text(c->text,keys[i],profile->path,nl_name_profile_suffix(i==12?16:17,true));
+        else if (i==14) credential_text(c->text,keys[i],nl_name_machine_path(33,true),"");
+        else if (i==15) credential_text(c->text,keys[i],"C:","");
+        else if (i>=17 && i<=19) credential_text(c->text,keys[i],"C:\\WINDOWS","");
+        else if (i==20) credential_text(c->text,keys[i],"C:\\WINDOWS\\COMMAND\\COMMAND.COM","");
         else credential_text(c->text, keys[i], profile->path, suffix);
         err = proc_strings_add(clean, c->text, (uint32_t)strlen(c->text) + 1, true);
     }
@@ -497,7 +564,7 @@ int proc_spawn_credential(uint32_t spawn, uint32_t session, uint32_t outer, uint
         (err = credential_vector(c, op->strings, a.envp, true))) goto out;
     if ((err = proc_prepare(parent, &op->child)) ||
         (err = security_session_attach(op->child, session)) ||
-        (err = credential_environment(&op->strings, c, &profile, op->child))) goto out;
+        (err = credential_environment(&op->strings, c, &profile, op->child, false))) goto out;
     proc_set_name(op->child, op->path);
     credential_text(c->text, 0, profile.path, "/Documents");
     if (!px_security_cwd) { err = -EIO; goto out; }
@@ -519,6 +586,150 @@ int proc_spawn_credential(uint32_t spawn, uint32_t session, uint32_t outer, uint
     }
     proc_publish(op->child, a.flags);
     *pid = op->child->pid;
+    op->child = 0;
+out:
+    proc_thread_cleanup(self);
+    return err;
+}
+
+/* fx-ota ssh (review): a SYSTEM process of the SSH service lineage starts the
+ * remote shell (or scp) under the authenticated administrator's own
+ * credential. Modelled on proc_spawn_credential; the differences: the caller
+ * is the SSH lineage, the credential comes from the caller (validated by
+ * remote_credential_template: administrators only, no session), the profile
+ * root is the fixed /Windows/Profiles/u<uid> (a committed profile is not
+ * required: the folder may not exist before the first console logon, so the
+ * working folder is /Documents), the environment keeps the session facts,
+ * and the descriptor map is honoured for pipe endpoints through
+ * channel_endpoint_handoff (the parent loses its copy). Every start is
+ * audited in the kernel log. */
+static int remote_descriptors(struct process *parent, struct process *child,
+                              const struct ciuki_spawn_fd *list, uint32_t count)
+{
+    int32_t placed[CIUKI_OPEN_MAX];
+    for (unsigned i = 0; i < CIUKI_OPEN_MAX; i++) placed[i] = -1;
+    int err = proc_fd_validate(parent, list, count);
+    if (err) return err;
+    for (unsigned i = 0; i < count; i++) {
+        if (list[i].source < 0) continue;
+        struct desktop_description *d = desktop_fd ? desktop_fd(parent, list[i].source) : 0;
+        if (!d || !channel_is_pipe || !channel_is_pipe(d)) return -EPERM;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        int32_t source = list[i].source, target = list[i].target;
+        if (source < 0) continue;
+        if (placed[source] >= 0) {
+            /* the same pipe end on a second target (stdout and stderr) */
+            child->fds[target] = child->fds[placed[source]];
+            child->fds[target].object->retain(child->fds[target].object);
+            continue;
+        }
+        int32_t slot = -1;
+        err = channel_endpoint_handoff(parent, source, child, &slot, false);
+        if (err) return err;
+        if (slot != target) {
+            if (child->fds[target].object) return -EINVAL;
+            child->fds[target] = child->fds[slot];
+            child->fds[slot] = (struct proc_fd){0};
+        }
+        child->fds[target].flags &= ~FD_CLOEXEC;
+        placed[source] = target;
+    }
+    return 0;
+}
+int proc_spawn_remote(uint32_t spawn, const struct ciuki_credential *cred, uint32_t outer, uint32_t credential_va, uint32_t session,
+                      uint32_t *pid, const char **why)
+{
+    /* Every refusal names its reason in *why; security_syscall writes the
+     * audit line for it (one line per refused call, whatever the step). */
+    struct process *parent = proc_current();
+    if (!security_sshd_lineage(parent) || !security_system(parent)) {
+        *why = "caller is not a SYSTEM process of the SSH service";
+        return -EPERM;
+    }
+    struct ciuki_spawn_args a;
+    *why = "spawn record";
+    if (!spawn || spawn > UINT32_MAX - sizeof(a)) return -EFAULT;
+    if (spawn & 3) return -EINVAL;
+    if (spawn < outer + 64 && outer < spawn + sizeof(a)) return -EINVAL;
+    if (spawn < credential_va + 64 && credential_va < spawn + sizeof(a)) return -EINVAL;
+    int err = copy_from_user(&a, spawn, sizeof(a));
+    if (err) return err;
+    if (a.size != 32 || a.reserved || (a.flags & ~CIUKI_SPAWN_NEW_GROUP) || a.fd_count > 8 ||
+        (a.fd_count && (!a.fd_list || (a.fd_list & 3))) || (!a.fd_count && a.fd_list)) return -EINVAL;
+    struct ciuki_spawn_fd fds[8];
+    *why = "descriptor map";
+    if (a.fd_count && (err = copy_from_user(fds, a.fd_list, a.fd_count * sizeof(fds[0])))) return err;
+    *why = "kernel services missing";
+    if (!px_security_cwd || !security_exec_open || !channel_endpoint_handoff) return -EIO;
+    /* The account itself, from the kernel's own reading of the ACCOUNT
+     * store, never the service's lookup (security.c). */
+    if ((err = security_remote_account(cred, why))) return err;
+    /* fx-layout R3-6: a layout-1 root is the account's allocated folder, not
+     * a function of the uid; take OWNER's committed record (security.c, shared
+     * with the REMOTE session of fx-sshcmd). */
+    struct ciuki_security_profile profile;
+    if ((err = security_remote_profile(cred->uid, &profile, why))) return err;
+    struct proc_thread *self = proc_thread_for(g_current);
+    *why = "out of memory";
+    struct spawn_operation *op = kzalloc(sizeof(*op));
+    if (!op) return -ENOMEM;
+    op->thread = self;
+    self->operation = op;
+    self->cleanup = spawn_cleanup;
+    struct credential_copy *c = op->security_copy = kzalloc(sizeof(*c));
+    op->strings = proc_strings_new();
+    op->path = kmalloc(CIUKI_PATH_MAX);
+    if (!c || !op->strings || !op->path) { err = -ENOMEM; goto out; }
+    *why = "argument spans";
+    if ((err = credential_span(c, outer, 64)) || (err = credential_span(c, spawn, 32)) ||
+        (err = credential_span(c, credential_va, 64))) goto out;
+    if (a.fd_count && (err = credential_span(c, a.fd_list, a.fd_count * sizeof(fds[0])))) goto out;
+    unsigned bytes;
+    *why = "program path";
+    err = credential_string(c, a.path, CIUKI_PATH_MAX, &bytes);
+    if (err) { if (err == -E2BIG) err = -ENAMETOOLONG; goto out; }
+    memcpy(op->path, c->text, bytes);
+    *why = "arguments or environment";
+    if ((err = credential_vector(c, op->strings, a.argv, false)) ||
+        (err = credential_vector(c, op->strings, a.envp, true))) goto out;
+    *why = "process preparation, credential or environment";
+    if ((err = proc_prepare(parent, &op->child)) ||
+        (err = security_credential_attach(op->child, cred))) goto out;
+    /* fx-sshcmd: a member of this connection's REMOTE session (ssh-admin.md 5.7). */
+    if (session && (err = security_remote_join(op->child, parent, session, why))) goto out;
+    *why = "process preparation, credential or environment";
+    if ((err = credential_environment(&op->strings, c, &profile, op->child, true))) goto out;
+    proc_set_name(op->child, op->path);
+    *why = "working folder";
+    if ((err = px_security_cwd(op->child, "/Documents"))) goto out;
+    self->launch_loading = op->child;
+    *why = "program image";
+    if ((err = security_exec_open(op->child, op->path, &op->file))) goto out;
+    if (w32_is_pe && w32_is_pe(&op->file)) { err = -ENOEXEC; goto out; }
+    if ((err = prepare_image(op->child, &op->file, op->strings, 0))) goto out;
+    /* The pipe ends move last, once the image is loaded: a refusal before
+     * this point leaves every end in the caller's table at its number. After
+     * it only the liveness checks below can refuse, and the ends then close
+     * with the discarded child (the caller sees them gone: ciuki_spawn.c). */
+    *why = "descriptor map";
+    if ((err = remote_descriptors(parent, op->child, fds, a.fd_count))) goto out;
+    *why = "caller or child no longer live";
+    if (!security_process_live(op->child) || parent->state != PROC_LIVE || proc_signal_caught(self)) {
+        err = -EACCES; goto out;
+    }
+    if (op->file.close) op->file.close(op->file.cookie);
+    op->file.close = 0;
+    if (!security_process_live(op->child) || op->child->state != PROC_PREPARING ||
+        !security_process_live(parent) || parent->state != PROC_LIVE || proc_signal_caught(self)) {
+        err = -EACCES; goto out;
+    }
+    proc_publish(op->child, a.flags);
+    *pid = op->child->pid;
+    if (session) security_remote_member_started(session);   /* fx-sshfix L7 */
+    if (klog && session)
+        klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u session=%u", cred->uid, op->path, op->child->pid, parent->pid, session);
+    else if (klog) klog("[security] remote session: uid=%u program=%s pid=%u by pid=%u", cred->uid, op->path, op->child->pid, parent->pid);
     op->child = 0;
 out:
     proc_thread_cleanup(self);
@@ -566,7 +777,7 @@ int proc_security_launch_prepare(struct process *parent, struct ciuki_security_l
     if (!op->strings || !op->security_copy) { err=-ENOMEM; goto done; }
     if ((err=proc_strings_add(op->strings,path,(uint32_t)strlen(path)+1,false)) ||
         (err=proc_prepare(parent,&op->child)) || (err=security_session_attach(op->child,l->session_id)) ||
-        (err=credential_environment(&op->strings,op->security_copy,&profile,op->child))) goto done;
+        (err=credential_environment(&op->strings,op->security_copy,&profile,op->child,false))) goto done;
     if ((err=security_role_prepare(parent,op->child,l->purpose==1 ? 6 : 7,path))) goto done;
     l->service_generation=security_role_generation(op->child);
     l->pid=op->child->pid; l->process_generation=security_process_generation(op->child);
@@ -592,6 +803,13 @@ int proc_security_launch_prepare(struct process *parent, struct ciuki_security_l
         op->child->fds[i].object->inheritable=false;
         op->child->fds[i].flags|=FD_CLOEXEC;
     }
+    /* The fresh user-session console is safe stdio, not a role/control
+     * endpoint. Ordinary children need it for their output (and EOF input).
+     * proc_inherit still requires the same credential; the extra console
+     * slot and every readiness/grant/service slot remain close-on-exec.
+     * LOGON_UI's SYSTEM console uses the separate sealed boot-role path. */
+    console->inheritable=true;
+    for (unsigned i=0;i<3;i++) op->child->fds[i].flags&=~FD_CLOEXEC;
     int32_t pair[2];
     if ((err=channel_pair(parent,pair))) goto done;
     op->control_fd=pair[0]; op->control_owned=true;
@@ -628,6 +846,9 @@ int proc_security_launch_prepare(struct process *parent, struct ciuki_security_l
     if ((err=security_exec_open(op->child,path,&op->file))) goto done;
     if (w32_is_pe && w32_is_pe(&op->file)) { err=-ENOEXEC; goto done; }
     if ((err=prepare_image(op->child,&op->file,op->strings,0))) goto done;
+    /* fx-t23desk: the session desktop's input/compositor thread keeps the
+     * interim desktop's class (supervisor.c: P_INTERACTIVE). */
+    if (l->purpose==CIUKI_SECURITY_LAUNCH_DESKTOP) proc_compositor_class(op->child);
     if (op->file.close) op->file.close(op->file.cookie);
     op->file.close=0;
     if (!security_logon(parent) || parent->state!=PROC_LIVE || !security_process_live(op->child) ||
@@ -640,6 +861,8 @@ done:
     return err;
 }
 
+extern int px_chdir(struct process *, const char *) __attribute__((weak));
+
 int proc_spawn(uint32_t args_va)
 {
     uint64_t spawn_us = proc_launch_now();
@@ -650,7 +873,7 @@ int proc_spawn(uint32_t args_va)
     int err = copy_from_user(&a, args_va, sizeof(a));
     if (err)
         return err;
-    if (a.size != sizeof(a) || a.reserved || (a.flags & ~CIUKI_SPAWN_NEW_GROUP) ||
+    if ((a.size != sizeof(a) && a.size != sizeof(struct ciuki_spawn_cwd_args)) || a.reserved || (a.flags & ~CIUKI_SPAWN_NEW_GROUP) ||
         a.fd_count > CIUKI_OPEN_MAX || !a.argv)
         return -EINVAL;
     struct proc_thread *self = proc_thread_for(g_current);
@@ -684,6 +907,24 @@ int proc_spawn(uint32_t args_va)
         err = -ENAMETOOLONG;
         goto out;
     }
+    if (a.size == sizeof(struct ciuki_spawn_cwd_args)) {
+        uint32_t cwd;
+        if (args_va > UINT32_MAX - sizeof(a) ||
+            (err = copy_from_user(&cwd, args_va + sizeof(a), sizeof(cwd)))) {
+            err = -EFAULT;
+            goto out;
+        }
+        if (cwd) {
+            op->cwd = kmalloc(CIUKI_PATH_MAX);
+            if (!op->cwd) { err = -ENOMEM; goto out; }
+            for (n = 0; n < CIUKI_PATH_MAX; n++) {
+                if (cwd > UINT32_MAX - n || copy_from_user(op->cwd+n,cwd+n,1)) { err=-EFAULT; goto out; }
+                if (!op->cwd[n]) break;
+            }
+            if (n == CIUKI_PATH_MAX) { err=-ENAMETOOLONG; goto out; }
+            if (!n) { err=-ENOENT; goto out; }
+        }
+    }
     if ((err = proc_strings_copy(strings, a.argv, a.envp)))
         goto out;
     /* All copied ranges have passed validation. Reserve the child privately
@@ -703,9 +944,14 @@ int proc_spawn(uint32_t args_va)
         goto out;
     }
     uint64_t mask = self->mask;
-    err = file_ops->open(op->child->cwd, path, &op->file);
+    /* fx-dllcache2: a Win32 EXE whose version is cached is not read again. */
+    err = (file_ops->open_exec ? file_ops->open_exec : file_ops->open)(op->child->cwd, path, &op->file);
     if (err)
         goto out;
+    if (op->cwd) {
+        err = px_chdir ? px_chdir(op->child,op->cwd) : -ENOSYS;
+        if (err) goto out;
+    }
     if (self->process->state != PROC_LIVE || !security_process_live(op->child)) {
         err = -EINTR;
         goto out;

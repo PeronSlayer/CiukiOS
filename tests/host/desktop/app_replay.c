@@ -403,7 +403,7 @@ static int channel_send_locked(int fd, const struct ciuki_message *m, uint32_t f
         if (!c->open[to]) { errno = EPIPE; return -1; }
         if (c->count[to] < CIUKI_CHANNEL_QUEUE_MAX) {
             struct qmsg *q = &c->q[to][(c->head[to] + c->count[to]++) % CIUKI_CHANNEL_QUEUE_MAX];
-            q->m = *m; q->m.sender_pid = (uint32_t)cur->pid; q->m.reserved = 0;
+            q->m = *m; q->m.sender_pid = (uint32_t)cur->pid; q->m.sender_tid = (uint32_t)cur->pid;
             if (trace > 1 && m->length >= 2 && m->data[1] != DESK_DAMAGE && m->data[1] != DESK_MOTION)
                 note("msg pid=%d op=%u len=%u fds=%u", cur->pid, m->data[1], m->length, m->fd_count);
             for (unsigned k = 0; k < m->fd_count; k++) { q->attached[k] = attached[k]; attached[k]->refs++; q->m.fds[k] = -1; }
@@ -539,6 +539,17 @@ ciuki_pid_t ciuki_spawn(const char *path, char *const argv[], char *const env[],
     return p->pid;
 }
 
+/* These gate cases launch catalogue programs with inherited cwd. Explicit
+ * child cwd is exercised by shell_launch_test's real child fixture; refuse
+ * it here until the replay models per-process directories. */
+ciuki_pid_t ciuki_spawn_cwd(const char *path, char *const argv[], char *const env[],
+                          const struct ciuki_spawn_fd *mapping, uint32_t count,
+                          uint32_t flags, const char *cwd)
+{
+    if (cwd) { errno=ENOSYS; return -1; }
+    return ciuki_spawn(path,argv,env,mapping,count,flags);
+}
+
 static uint32_t proc_records(void *buffer, uint32_t bytes)
 {
     struct ciuki_proc_system sys = {.version = CIUKI_PROC_VERSION, .size = sizeof(sys), .tick_hz = 1000,
@@ -570,6 +581,12 @@ static uint32_t proc_records(void *buffer, uint32_t bytes)
 /* Desktop shell services: the gate scenarios never use the mixer or the power interface. */
 int ciuki_devctl(int fd, uint32_t op, void *record, uint32_t size)
 { (void)fd; (void)op; (void)record; (void)size; errno = ENODEV; return -1; }
+/* Network interface discovery belongs to the separate network replay. */
+int ciuki_net_info(unsigned operation,void *record,uint32_t size)
+{ (void)operation; (void)record; (void)size; errno=ENOSYS; return -1; }
+/* fx-net-scope: the Dial-Up folder's Microsoft VPN Adapter (call 90); no tunnel here. */
+int ciuki_dialup_control(unsigned operation,struct ciuki_dialup *record)
+{ (void)operation; (void)record; errno=ENOSYS; return -1; }
 int ciuki_power(uint32_t action) { (void)action; errno = ENOSYS; return -1; }
 /* G6 file information (call 98): not modelled; Files' Properties falls back. */
 int ciuki_file_info_set(const char *path, uint32_t mask, const struct ciuki_file_info *in) { (void)path; (void)mask; (void)in; errno = ENOSYS; return -1; }
@@ -577,6 +594,10 @@ int ciuki_power_status(struct ciuki_power_status *out) { (void)out; errno=ENOSYS
 /* G11: the EVENTS and POLICY records (no kernel in these scenarios). */
 int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS; return -1; }
 int ciuki_power_policy(struct ciuki_power_policy *out) { (void)out; errno=ENOSYS; return -1; }
+int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp */
+int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
+/* fx-sshfix round 2/3: the system power request (call 73 SYSTEM); no kernel here: EINVAL, as an old kernel. */
+int ciuki_power_system(struct ciuki_power_system *r) { (void)r; errno=EINVAL; return -1; }
 int ciuki_launch_mark(uint32_t event, ciuki_pid_t pid, uint64_t click_us)
 { (void)event; (void)pid; (void)click_us; return 0; } /* quiet replay */
 int ciuki_proc_list(void *buffer, uint32_t bytes)
@@ -584,6 +605,9 @@ int ciuki_proc_list(void *buffer, uint32_t bytes)
     uint32_t r = proc_records(buffer, bytes);
     return r == (uint32_t)-1 ? -1 : (int)r;
 }
+/* fx-sshfix M2: the replayed kernel predates the session records (version-1
+ * records, as a kernel before fx-sshfix answers call 70 with edx set). */
+int ciuki_proc_list_sessions(void *buffer, uint32_t bytes) { return ciuki_proc_list(buffer, bytes); }
 int ciuki_proc_terminate(ciuki_pid_t pid, int signo, int authority_fd)
 {
     struct obj *a = authority_fd >= 0 ? fd_obj(cur, authority_fd) : NULL;
@@ -772,13 +796,27 @@ int rp_fcntl(int fd, int cmd, ...)
 {
     if (!fd_obj(cur, fd)) { errno = EBADF; return -1; }
     va_list ap; va_start(ap, cmd);
-    int arg = cmd == F_SETFD || cmd == F_SETFL ? va_arg(ap, int) : 0;
+    int arg = cmd == F_SETFD || cmd == F_SETFL || cmd == F_DUPFD || cmd == F_DUPFD_CLOEXEC ? va_arg(ap, int) : 0;
     va_end(ap);
     switch (cmd) {
     case F_GETFD: return cur->fd[fd].cloexec ? FD_CLOEXEC : 0;
     case F_SETFD: cur->fd[fd].cloexec = (arg & FD_CLOEXEC) != 0; return 0;
     case F_GETFL: return cur->fd[fd].flags;
     case F_SETFL: cur->fd[fd].flags = arg; return 0;
+    /* fx-deskgreen: the kernel's file_dup/desktop_dup (proc/fdtable.c, proc/surface.c):
+     * the lowest free number >= arg shares the object; only the CLOEXEC bit is new.
+     * libdeskui keeps a duplicate of each owned-window surface for its queued
+     * CREATE (fx-tgtray3); without these commands every pop-up and owned dialog
+     * failed with EINVAL here and the app-case replays fell back in-window. */
+    case F_DUPFD: case F_DUPFD_CLOEXEC:
+        if (arg < 0 || arg >= MAX_FDS) { errno = EINVAL; return -1; }
+        for (int n = arg; n < MAX_FDS; n++)
+            if (!cur->fd[n].o) {
+                struct obj *o = cur->fd[fd].o; o->refs++;
+                cur->fd[n] = (struct fdent){o, cmd == F_DUPFD_CLOEXEC, cur->fd[fd].flags};
+                return n;
+            }
+        errno = EMFILE; return -1;
     default: errno = EINVAL; return -1;
     }
 }
@@ -882,6 +920,10 @@ int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
 { (void)path; (void)out; errno=ENOSYS; return -1; }
 int ciuki_set_attributes(const char *path,uint32_t attributes)
 { (void)path; (void)attributes; errno=ENOSYS; return -1; }
+/* fx-ntfswrite rounds 3-4 (apps/files/files.c native_compression_step): the
+ * replay's volumes are FAT, which has no compression (as the kernel answers there). */
+int ciuki_compression_step(const char *path,struct ciuki_compression_step *step)
+{ (void)path; (void)step; errno=EOPNOTSUPP; return -1; }
 
 static int cn_stat(void *ctx, const char *path, struct cn_stat *st)
 {
@@ -1296,7 +1338,17 @@ int main(int argc, char **argv)
 }
 
 int ciuki_display_query(struct ciuki_display_info *i) { (void)i; return -ENOSYS; }
+int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+/* fx-bc-nw1: the SMB redirector lives in apps/files/vfs.c, which this replay
+ * replaces with fake_vfs.c; Files sees no network provider here. */
+struct files_network_request;
+int fm_network_action(struct files_network_request *q) { (void)q; return -ENOSYS; }
+int fm_network_drive_targets(char targets[26][FM_PATH])
+{ memset(targets,0,26*FM_PATH); return -ENOSYS; }
+void fm_network_shutdown(void) {}
 int ciuki_display_set(uint16_t id) { (void)id; return -EPERM; }
+int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_accel(int fd,const struct ciuki_accel_request *q) { (void)fd;(void)q;return -ENOSYS; }
 int ciuki_display_accel_info(int fd,uint32_t generation,struct ciuki_accel_info *out) { (void)fd;(void)generation;(void)out;return -ENOSYS; }
 int ciuki_display_engine_info(int fd,uint32_t generation,struct ciuki_display_engine_info *out) { (void)fd;(void)generation;(void)out;return -ENOSYS; }

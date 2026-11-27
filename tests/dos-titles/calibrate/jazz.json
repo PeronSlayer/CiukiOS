@@ -1,0 +1,529 @@
+{
+  "schema_version": 1,
+  "title": "jazz",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-B.md",
+  "source_sha256": "5b8c156ddaa8f15ed0f415f9c61d6de5f63833f230468240ec4b11e7631cbdf5",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 789,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "direct-zip-1",
+      "group": "direct-zip",
+      "screen": "CALCOPY.BAT copies the 78 original members to C:\\GAME\\JAZZ",
+      "instruction": "Generated copy batch (fx-calstage); the step ends when the prompt waits again",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "D:\\SYSTEM\\MEDIA\\JAZZ\\CALCOPY.BAT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "direct-zip-2",
+      "group": "direct-zip",
+      "screen": "DIR /W C:\\GAME\\JAZZ",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\JAZZ"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "CD C:\\GAME\\JAZZ",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "CD C:\\GAME\\JAZZ"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "SETUP.EXE: Jazz Jackrabbit Setup, Select Sound Card highlighted",
+      "instruction": "Run the setup program",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "SETUP.EXE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Select Sound Card: the card list (No Sound Card highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Down 1/4",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Down 2/4",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Down 3/4",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Down 4/4: Sound Blaster 16 (Stereo)",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-9",
+      "group": "sound-setup",
+      "screen": "Enter on Sound Blaster 16: \"BLASTER settings are ok. Accept them?\" (Yes)",
+      "instruction": "Keys: ret",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-10",
+      "group": "sound-setup",
+      "screen": "Yes: Select Playback Quality (High Quality highlighted)",
+      "instruction": "Keys: ret",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-11",
+      "group": "sound-setup",
+      "screen": "Enter keeps High Quality: the main menu",
+      "instruction": "Keys: ret",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 4,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-12",
+      "group": "sound-setup",
+      "screen": "Down 1/2",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-13",
+      "group": "sound-setup",
+      "screen": "Down 2/2: Exit and Save",
+      "instruction": "Keys: down",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.6,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 3,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-14",
+      "group": "sound-setup",
+      "screen": "Exit and Save: back to DOS",
+      "instruction": "Keys: ret",
+      "source_line": 789,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 300,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\JAZZ: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\JAZZ"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 789,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    }
+  ]
+}

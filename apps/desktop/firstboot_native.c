@@ -1,6 +1,8 @@
-/* SPDX-License-Identifier: MIT -- native pre-session adapter. */
+/* SPDX-License-Identifier: MIT -- native active-session adapter. */
 #include "firstboot.h"
+#include "firstboot_frame.h"
 #include "desktop.h"
+#include "../libdeskui/screen.h"
 #include "sound_storage.h"
 #include "catalog.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/audio.h"
@@ -26,6 +28,7 @@
 #endif
 #include <unistd.h>
 #include "../control/accel_retry.h"
+#include "l10n.h"   /* fx-l10n */
 #ifndef FB_ROOT
 #define FB_ROOT ""
 #endif
@@ -74,14 +77,14 @@ static int sound(struct native_fb *n,int start,char *text,size_t cap)
     if(start){
         struct sound_scheme scheme;
         (void)sound_load_at(&scheme,FB_ROOT SOUND_CFG,FB_ROOT SOUND_LEGACY_CFG,FB_ROOT "/System/Registry");
-        if(!scheme.enabled || !scheme.volume){snprintf(text,cap,"Startup sound is disabled in settings.");return 1;}
+        if(!scheme.enabled || !scheme.volume){snprintf(text,cap,_("Startup sound is disabled in settings."));return 1;}
         char path[160];if(sound_path(&scheme,SOUND_STARTUP,path,sizeof(path)))return -EINVAL;
         char full[192];snprintf(full,sizeof(full),"%s%s",FB_ROOT,path);
         n->wav=malloc(SOUND_FILE_MAX+1);if(!n->wav)return -ENOMEM;
         size_t len=0;int r=read_path(full,(char *)n->wav,SOUND_FILE_MAX+1,&len);if(r)return r;
         struct sound_clip clip;if(sound_wav(n->wav,len,&clip))return -EINVAL;
         n->audio=open(FB_ROOT "/dev/audio",O_WRONLY|O_NONBLOCK|O_CLOEXEC);
-        if(n->audio<0){snprintf(text,cap,"No audio device is available.");return errno==ENODEV||errno==ENOENT?1:-errno;}
+        if(n->audio<0){snprintf(text,cap,_("No audio device is available."));return errno==ENODEV||errno==ENOENT?1:-errno;}
         struct ciuki_audio_format fmt={.version=1,.size=sizeof(fmt),.rate=SOUND_RATE,.format=CIUKI_AUDIO_S16LE,.channels=1};
         if(ciuki_devctl(n->audio,AUDIO_SET_FORMAT,&fmt,sizeof(fmt)))return -errno;
         sound_reset(&n->player);n->player.volume=(unsigned)scheme.volume;
@@ -92,10 +95,10 @@ static int sound(struct native_fb *n,int start,char *text,size_t cap)
     if(status.last_error)return -EIO;
     if(sound_active(&n->player)){
         int r=sound_pump(&n->player,sink,n);if(r<0&&r!=-EAGAIN&&r!=-EINTR)return r;
-        snprintf(text,cap,"Playing the startup sound...");return -EAGAIN;
+        snprintf(text,cap,_("Playing the startup sound..."));return -EAGAIN;
     }
     if(status.queued_frames>1)return -EAGAIN;
-    snprintf(text,cap,"Audio device present; startup sound played.");return 0;
+    snprintf(text,cap,_("Audio device present; startup sound played."));return 0;
 }
 static int game_query(void *ctx,unsigned game,int remove,uint32_t *bytes)
 {
@@ -121,15 +124,15 @@ static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
     if(step==FB_SOUND)return sound(n,start,text,cap);
     if(step==FB_NETWORK){
         struct ciuki_net_state net={0};if(ciuki_net_status(&net))return -errno;
-        if(!net.present){snprintf(text,cap,"No network adapter; you can configure networking later.");return 1;}
-        if(net.address_configured){snprintf(text,cap,"Network address: %u.%u.%u.%u",net.ipv4[0],net.ipv4[1],net.ipv4[2],net.ipv4[3]);return 0;}
-        snprintf(text,cap,"Waiting for the configured network service (at most 10 seconds)...");return -EAGAIN;
+        if(!net.present){snprintf(text,cap,_("No network adapter; you can configure networking later."));return 1;}
+        if(net.address_configured){snprintf(text,cap,_("Network address: %u.%u.%u.%u"),net.ipv4[0],net.ipv4[1],net.ipv4[2],net.ipv4[3]);return 0;}
+        snprintf(text,cap,_("Waiting for the configured network service (at most 10 seconds)..."));return -EAGAIN;
     }
     if(step==FB_GAMES)return fb_register_games(FB_ROOT "/System/Registry",game_query,NULL,text,cap);
     if(step==FB_ENTROPY){
         unsigned char byte;int r=getentropy(&byte,1);byte=0;
-        if(!r){snprintf(text,cap,"Kernel entropy is ready. HTTPS also needs an RTC-set clock dated 2026 or later.");return 0;}
-        snprintf(text,cap,"Kernel entropy is not ready; HTTPS will become available when entropy and the clock are ready.");
+        if(!r){snprintf(text,cap,_("Kernel entropy is ready. HTTPS also needs an RTC-set clock dated 2026 or later."));return 0;}
+        snprintf(text,cap,_("Kernel entropy is not ready; HTTPS will become available when entropy and the clock are ready."));
         return errno==EAGAIN?-EAGAIN:-errno;
     }
     if(step==FB_CLOCK){
@@ -138,8 +141,10 @@ static int service(void *ctx,unsigned step,int start,char *text,size_t cap)
         if(!strftime(clock,sizeof(clock),"%Y-%m-%d %H:%M:%S",tm))return -EIO;
         int r=read_path(FB_ROOT "/system/settings/clock.cfg",config,sizeof(config)-1,&length);
         config[length]=0;
-        const char *convention=r?"convention unavailable":strstr(config,"rtc_local=1\n")?"RTC local time":"RTC UTC";
-        snprintf(text,cap,"System time: %s (%s). Change opens Date & Time after Finish.",clock,convention);return 0;
+        const char *convention=r?_("convention unavailable"):strstr(config,"rtc_local=1\n")?_("RTC local time"):_("RTC UTC");
+        {   /* fx-l10n: "&" is an accelerator in a msgid; the applet name is an argument */
+            const char *applet=_("Date and Time"); if (!strcmp(applet,"Date and Time")) applet="Date & Time"; /* l10n-ignore: English fallback of the msgid above */
+            snprintf(text,cap,_("System time: %s (%s). Change opens %s after Finish."),clock,convention,applet);return 0; }
     }
     /* Keep the summary prepared by fb_tick. */
     return 0;
@@ -169,14 +174,41 @@ int desk_firstboot(struct desktop *d)
     struct firstboot f;int r=fb_begin(&f,&h);
     if(r<=0){if(r<0)record(NULL,"[firstboot] state=unreadable result=failed");return 0;}
     if(d->width<640 || d->height<480){record(NULL,"[firstboot] display=too_small result=failed");return 0;}
-    int mx=320,my=240,ox=(d->width-640)/2,oy=(d->height-480)/2;
+    (void)desk_theme_poll(DESK_SETTINGS_PATH,milliseconds()*1000000ull);
+    struct fb_frame frame={.view=&f,.dpi=du_screen_dpi(d,640,480),.canvas=malloc(640*480*4)};
+    if(!frame.canvas){record(NULL,"[firstboot] canvas=unavailable result=failed");return 0;}
+    int ox,oy;fb_frame_origin(d,&frame,&ox,&oy);
+    d->system_paint=fb_frame_paint; d->system_context=&frame;
+    d->cursor_shape=DESK_CURSOR_ARROW;
+    du_screen_resync(d);
+    int presented=0,failed=0;
     while(!f.done){
         fb_tick(&f,milliseconds());
         struct ciuki_input_event events[16];int count=ciuki_input_read(d->input,events,16);
         if(count<0 && errno!=EAGAIN && errno!=EINTR){record(NULL,"[firstboot] input=closed result=failed");break;}
         for(int i=0;i<count;i++){
             struct ciuki_input_event *e=&events[i];
-            if(e->type==CIUKI_INPUT_MOTION){mx+=e->value;my+=e->value2;if(mx<0)mx=0;if(mx>639)mx=639;if(my<0)my=0;if(my>479)my=479;}
+            if(e->type==CIUKI_INPUT_RESYNC){
+                presented=0;du_screen_resync(d);(void)desk_pointer_sync(d);
+                if(d->logon_session){
+                    /* Preserve the activation notification for the normal
+                     * session loop: LOGON may have queued a secure-menu
+                     * action. Release the modal scene before it is fetched;
+                     * unfinished setup stays pending for a later logon. */
+                    d->logon_query=1;
+                    goto finished;
+                }
+            }
+            if(e->type==CIUKI_INPUT_MOTION){
+                if(desk_pointer_sync(d))continue;
+                int64_t x=(int64_t)d->mouse_x+e->value,y=(int64_t)d->mouse_y+e->value2;
+                d->mouse_x=x<0?0:x>=d->width?(int)d->width-1:(int)x;
+                d->mouse_y=y<0?0:y>=d->height?(int)d->height-1:(int)y;
+                desk_cursor_motion(d);
+            }
+            if(!presented)continue;
+            int w=(640*(int)frame.dpi+48)/96,h=(480*(int)frame.dpi+48)/96;
+            int mx=((2*(d->mouse_x-ox)+1)*640)/(2*w),my=((2*(d->mouse_y-oy)+1)*480)/(2*h);
             int activate=0;
             if(e->type==CIUKI_INPUT_KEY && e->value==1){
                 if(e->code==0x0f)f.focus=(f.focus+1)%3;
@@ -190,13 +222,20 @@ int desk_firstboot(struct desktop *d)
             }
             if(activate){if(f.focus==2)fb_finish(&f);else fb_action(&f,f.focus);}
         }
-        struct du_canvas canvas={d->pixels,d->width,d->height,{0,0,d->width,d->height}};
-        fb_draw(&f,&canvas,d->portrait);
-        for(int y=0;y<12;y++)for(int x=0;x<=y/2;x++)du_fill(&canvas,(struct du_rect){ox+mx+x,oy+my+y,1,1},!x||x==y/2?0:0xffffff);
-        struct ciuki_rect rect={.width=(unsigned)d->width,.height=(unsigned)d->height};
-        if(ciuki_present(d->display,d->output,&rect)){record(NULL,"[firstboot] present=failed result=failed");break;}
+        d->now_ns=milliseconds()*1000000ull;
+        fb_frame_update(&frame,d->portrait);
+        du_screen_damage(d);
+        int draw=desk_redraw(d);
+        presented=draw>=0 && d->frame_valid && d->scanout_valid && !d->damage.count &&
+            !d->present_damage.count && !d->cursor_dirty && !d->recovering_fence;
+        if(draw<0 && !failed)record(NULL,"[firstboot] present=retry");
+        failed=draw<0;
         struct timespec pause={.tv_sec=0,.tv_nsec=20000000};nanosleep(&pause,NULL);
     }
+finished:
     cancel_service(&native,FB_SOUND);
+    free(frame.canvas);
+    d->system_paint=NULL; d->system_context=NULL;
+    desk_render_release(d); du_screen_damage(d);
     return (int)native.actions;
 }

@@ -10,29 +10,16 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../libdeskui/publish.h"
 
 static int dimensions(int w, int h)
 { return w > 0 && h > 0 && w <= PAINT_MAX_AXIS && h <= PAINT_MAX_AXIS && (unsigned)w * (unsigned)h <= PAINT_MAX_PIXELS; }
-static uint8_t dac8(uint8_t v) { return (uint8_t)((v << 2) | (v >> 4)); }
 static void put16(uint8_t *p, unsigned n) { p[0] = (uint8_t)n; p[1] = (uint8_t)(n >> 8); }
 static void put32(uint8_t *p, uint32_t n) { put16(p, n); put16(p + 2, n >> 16); }
 static uint32_t get32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 
-static uint8_t nearest(const uint8_t *pal, int r, int g, int b)
-{
-    unsigned best = 65535; int bi = 16;
-    for (int pass = 0; pass < 2; pass++) for (int i = pass ? 0 : 16; i < (pass ? 16 : PAINT_COLORS); i++) {
-        int dr = pal[i * 3] - r, dg = pal[i * 3 + 1] - g, db = pal[i * 3 + 2] - b;
-        unsigned d = (unsigned)(2 * dr * dr + 4 * dg * dg + 3 * db * db);
-        if ((!pass && d < best) || (pass && (d * 2 < best || !d))) {
-            bi = i; best = pass ? d / 2 : d; if (!d) return (uint8_t)i;
-        }
-    }
-    return (uint8_t)bi;
-}
-
-int paint_read_image(const char *path, const uint8_t *pal, struct paint_image *out)
+int paint_read_image(const char *path, struct paint_image *out)
 {
     FILE *f = fopen(path, "rb");
     if (!f) return -errno;
@@ -64,29 +51,22 @@ int paint_read_image(const char *path, const uint8_t *pal, struct paint_image *o
     uint8_t *rgba = stbi_load_from_memory(data, (int)length, &w, &h, &comp, 4);
     if (!rgba) goto done;
     size_t n = (size_t)w * (size_t)h;
-    uint8_t *pixels = malloc(n);
+    uint32_t *pixels = malloc(n * sizeof(*pixels));
     if (!pixels) { stbi_image_free(rgba); r = -ENOMEM; goto done; }
-    /* Cache exact six-bit RGB keys. The old five-bit cache merged distinct
-     * palette colours; six bits preserve exported RGB on every round trip. */
-    uint8_t *cache = malloc(1u << 18);
-    if (cache) memset(cache, 255, 1u << 18);
     int bitmap = length >= 2 && data[0] == 'B' && data[1] == 'M';
     for (size_t i = 0; i < n; i++) {
         unsigned a = bitmap ? 255 : rgba[i * 4 + 3]; /* legacy BMP ignores alpha */
         int red = (int)((rgba[i * 4] * a + 255 * (255 - a) + 127) / 255);
         int green = (int)((rgba[i * 4 + 1] * a + 255 * (255 - a) + 127) / 255);
         int blue = (int)((rgba[i * 4 + 2] * a + 255 * (255 - a) + 127) / 255);
-        unsigned key = (unsigned)(red >> 2) << 12 | (unsigned)(green >> 2) << 6 | (unsigned)(blue >> 2);
-        uint8_t c = cache ? cache[key] : 255;
-        if (c == 255) { c = nearest(pal, red >> 2, green >> 2, blue >> 2); if (cache) cache[key] = c; }
-        pixels[i] = c;
+        pixels[i] = (uint32_t)red << 16 | (uint32_t)green << 8 | (uint32_t)blue;
     }
-    free(cache);
     stbi_image_free(rgba);
     *out = (struct paint_image){w, h, pixels}; r = 0;
 done:
     free(data); return r;
 }
+
 
 struct writer { FILE *file; int failed; };
 static void write_bytes(void *arg, void *data, int n)
@@ -94,16 +74,43 @@ static void write_bytes(void *arg, void *data, int n)
     struct writer *w = arg;
     if (n < 0 || (!w->failed && fwrite(data, 1, (size_t)n, w->file) != (size_t)n)) w->failed = 1;
 }
-static int write_bmp8(struct writer *wr, const struct paint_image *im, const uint8_t *pal)
+/* Exact adaptive table up to 256 colors. Larger images use a bounded RGB332
+ * table. This staging never mutates the editable picture or its swatches. */
+struct indexed_image { int w, h; uint8_t *pixels; uint32_t colors[256]; };
+static int index_image(const struct paint_image *src, struct indexed_image *dst)
 {
-    uint8_t used[PAINT_COLORS] = {0}, map[PAINT_COLORS] = {0}, header[54] = {0};
+    size_t n = (size_t)src->w * (size_t)src->h;
+    *dst = (struct indexed_image){.w=src->w, .h=src->h};
+    dst->pixels = malloc(n);
+    if (!dst->pixels) return -ENOMEM;
+    uint16_t slots[1024] = {0};
+    unsigned count = 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned slot = (src->pixels[i] * 2654435761u) >> 22;
+        while (slots[slot] && dst->colors[slots[slot]-1] != src->pixels[i]) slot = (slot+1)&1023;
+        if (!slots[slot] && count == 256) {
+            for (unsigned j = 0; j < 256; j++)
+                dst->colors[j] = ((j >> 5) * 255 / 7) << 16 | (((j >> 2) & 7) * 255 / 7) << 8 | (j & 3) * 255 / 3;
+            for (size_t j = 0; j < n; j++) {
+                uint32_t rgb = src->pixels[j];
+                dst->pixels[j] = (uint8_t)((rgb >> 16 & 0xe0) | (rgb >> 11 & 0x1c) | (rgb >> 6 & 3));
+            }
+            return 0;
+        }
+        if (!slots[slot]) { dst->colors[count] = src->pixels[i]; slots[slot] = (uint16_t)++count; }
+        dst->pixels[i] = (uint8_t)(slots[slot]-1);
+    }
+    return 0;
+}
+static int write_bmp8(struct writer *wr, const struct indexed_image *im)
+{
+    uint8_t used[256] = {0}, map[256] = {0}, header[54] = {0};
     size_t n = (size_t)im->w * (size_t)im->h;
     for (size_t i = 0; i < n; i++) {
-        if (im->pixels[i] >= PAINT_COLORS) return -EINVAL;
         used[im->pixels[i]] = 1;
     }
     unsigned colors = 0;
-    for (int i = 0; i < PAINT_COLORS; i++) if (used[i]) map[i] = (uint8_t)colors++;
+    for (int i = 0; i < 256; i++) if (used[i]) map[i] = (uint8_t)colors++;
     unsigned stride = ((unsigned)im->w + 3) & ~3u, off = 54 + colors * 4;
     header[0] = 'B'; header[1] = 'M';
     put32(header + 2, off + stride * (unsigned)im->h); put32(header + 10, off);
@@ -111,8 +118,8 @@ static int write_bmp8(struct writer *wr, const struct paint_image *im, const uin
     put16(header + 26, 1); put16(header + 28, 8); put32(header + 34, stride * (unsigned)im->h);
     put32(header + 38, 2835); put32(header + 42, 2835); put32(header + 46, colors); put32(header + 50, colors);
     write_bytes(wr, header, sizeof(header));
-    for (int i = 0; i < PAINT_COLORS; i++) if (used[i]) {
-        uint8_t entry[4] = {dac8(pal[i * 3 + 2]), dac8(pal[i * 3 + 1]), dac8(pal[i * 3]), 0};
+    for (int i = 0; i < 256; i++) if (used[i]) {
+        uint8_t entry[4] = {(uint8_t)im->colors[i], (uint8_t)(im->colors[i] >> 8), (uint8_t)(im->colors[i] >> 16), 0};
         write_bytes(wr, entry, sizeof(entry));
     }
     uint8_t *row = calloc(stride, 1);
@@ -141,21 +148,21 @@ static void gif_emit(struct gif_bits *g, unsigned code, unsigned size)
     }
 }
 #define GIF_HASH 8209u
-static int write_gif(struct writer *wr, const struct paint_image *im, const uint8_t *pal)
+static int write_gif(struct writer *wr, const struct indexed_image *im)
 {
-    uint8_t used[PAINT_COLORS] = {0}, map[PAINT_COLORS] = {0};
+    uint8_t used[256] = {0}, map[256] = {0};
     size_t n = (size_t)im->w * (size_t)im->h;
-    for (size_t i = 0; i < n; i++) { if (im->pixels[i] >= PAINT_COLORS) return -EINVAL; used[im->pixels[i]] = 1; }
+    for (size_t i = 0; i < n; i++) { used[im->pixels[i]] = 1; }
     unsigned colors = 0;
-    for (int i = 0; i < PAINT_COLORS; i++) if (used[i]) map[i] = (uint8_t)colors++;
+    for (int i = 0; i < 256; i++) if (used[i]) map[i] = (uint8_t)colors++;
     unsigned table_bits = 1;
     while ((1u << table_bits) < colors) table_bits++;
     uint8_t header[13] = {'G', 'I', 'F', '8', '9', 'a'};
     put16(header + 6, (unsigned)im->w); put16(header + 8, (unsigned)im->h);
     header[10] = (uint8_t)(0x80 | (7 << 4) | (table_bits - 1));
     write_bytes(wr, header, sizeof(header));
-    for (int i = 0; i < PAINT_COLORS; i++) if (used[i]) {
-        uint8_t rgb[3] = {dac8(pal[i * 3]), dac8(pal[i * 3 + 1]), dac8(pal[i * 3 + 2])};
+    for (int i = 0; i < 256; i++) if (used[i]) {
+        uint8_t rgb[3] = {(uint8_t)(im->colors[i] >> 16), (uint8_t)(im->colors[i] >> 8), (uint8_t)im->colors[i]};
         write_bytes(wr, rgb, 3);
     }
     for (unsigned pad = colors; pad < (1u << table_bits); pad++) { uint8_t rgb[3] = {0, 0, 0}; write_bytes(wr, rgb, 3); }
@@ -195,9 +202,15 @@ static int write_gif(struct writer *wr, const struct paint_image *im, const uint
     return wr->failed ? -EIO : 0;
 }
 
-int paint_write_image(const char *path, enum paint_format format, const struct paint_image *im, const uint8_t *pal)
+int paint_write_image(const char *path, enum paint_format format, const struct paint_image *im)
+{ return paint_write_image_quality(path,format,im,PAINT_JPEG_DEFAULT_QUALITY); }
+
+int paint_write_image_quality(const char *path, enum paint_format format, const struct paint_image *im, int quality)
 {
-    if (!dimensions(im->w, im->h) || !im->pixels || format < PAINT_BMP8 || format > PAINT_JPEG) return -EINVAL;
+    if (!im || !path || !dimensions(im->w, im->h) || !im->pixels || format < PAINT_BMP8 || format > PAINT_JPEG ||
+        (format == PAINT_JPEG && (quality < 1 || quality > 100))) return -EINVAL;
+    for (size_t i = 0; i < (size_t)im->w * (size_t)im->h; i++)
+        if (im->pixels[i] > 0xffffffu) return -EINVAL;
     char temp[PAINT_PATH_MAX]; static unsigned serial;
     int fd = -1;
     for (int i = 0; i < 32; i++) {
@@ -211,26 +224,33 @@ int paint_write_image(const char *path, enum paint_format format, const struct p
     FILE *f = fdopen(fd, "wb");
     if (!f) { int r = -errno; close(fd); unlink(temp); return r; }
     struct writer wr = {f, 0}; int r = 0;
-    if (format == PAINT_BMP8) r = write_bmp8(&wr, im, pal);
-    else if (format == PAINT_GIF) r = write_gif(&wr, im, pal);
+    if (format == PAINT_BMP8 || format == PAINT_GIF) {
+        struct indexed_image indexed;
+        r = index_image(im, &indexed);
+        if (!r) r = format == PAINT_BMP8 ? write_bmp8(&wr, &indexed) : write_gif(&wr, &indexed);
+        free(indexed.pixels);
+    }
     else {
         size_t n = (size_t)im->w * (size_t)im->h;
         uint8_t *rgb = malloc(n * 3);
         if (!rgb) r = -ENOMEM;
         else {
             for (size_t i = 0; i < n; i++) {
-                unsigned c = im->pixels[i]; if (c >= PAINT_COLORS) { r = -EINVAL; break; }
-                for (int k = 0; k < 3; k++) rgb[i * 3 + (unsigned)k] = dac8(pal[c * 3 + (unsigned)k]);
+                uint32_t c = im->pixels[i];
+                rgb[i * 3] = (uint8_t)(c >> 16);
+                rgb[i * 3 + 1] = (uint8_t)(c >> 8);
+                rgb[i * 3 + 2] = (uint8_t)c;
             }
             if (!r && !(format == PAINT_PNG ? stbi_write_png_to_func(write_bytes, &wr, im->w, im->h, 3, rgb, im->w * 3) :
-                        format == PAINT_JPEG ? stbi_write_jpg_to_func(write_bytes, &wr, im->w, im->h, 3, rgb, 90) :
+                        format == PAINT_JPEG ? stbi_write_jpg_to_func(write_bytes, &wr, im->w, im->h, 3, rgb, quality) :
                                             stbi_write_bmp_to_func(write_bytes, &wr, im->w, im->h, 3, rgb))) r = -ENOMEM;
             free(rgb);
         }
     }
     if (wr.failed || fflush(f)) r = -EIO;
+    if (!r && fsync(fileno(f))) r = -errno;
     if (fclose(f)) r = -EIO;
-    if (!r && rename(temp, path)) r = -errno;
+    if (!r) r = du_publish_file(temp, path);
     if (r) unlink(temp);
     return r;
 }

@@ -1,7 +1,7 @@
 """H11 (sec-user-05): application-facing identity on production code.
 
 Kernel token objects behind the ADVAPI32 token/SID/name/privilege facade,
-the Win32 startup environment, console backing and shell folders, the
+the Win32 startup environment, session consoles and shell folders, the
 native getpwnam/getpwuid adapters over the ACCOUNTS wire format, and the
 per-user mixer preference store. Boundaries only are fixtures; sanitizers
 and leak detection stay on.
@@ -53,13 +53,21 @@ class IdentityFacadeTests(unittest.TestCase):
 
     def test_win32_environment_console_and_folders(self):
         program = OUT / 'win32-identity'
-        sources = ['tests/host/security/identity_win32_test.c', 'sdk/win32/services/start.c', 'sdk/win32/kernel32/console.c',
-                   'sdk/win32/shell/folders.c', 'sdk/win32/services/bytes.c']
+        sources = ['tests/host/security/identity_win32_test.c', 'sdk/win32/services/start.c',
+                   'sdk/win32/shell/folders.c', 'sdk/win32/shell/pidl.c', 'sdk/win32/services/bytes.c']
         self.compile([ROOT / s for s in sources], program,
                      ['-DW32_HOST_MODEL', '-D_GNU_SOURCE', '-I' + str(ROOT / 'sdk/win32/include'), '-I' + str(ROOT / 'src/kernel/include')])
         result = run(program)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H11 Win32 facades:', result.stdout)
+
+    def test_win32_session_console_isolation(self):
+        # Replaces H11's file-backed log-console assertions with the real
+        # console client/service oracle, including foreign-access refusals.
+        import sys
+        sys.path.insert(0,str(ROOT))
+        from tests.host.win32.test_console import ConsoleTests
+        ConsoleTests('test_console_contracts').replay('address,undefined')
 
     def test_native_passwd_adapters(self):
         # The native SDK's newlib <pwd.h> layout (pw_comment), not the host's.
@@ -112,7 +120,7 @@ class IdentityFacadeTests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-O1', '-g', *WARN, *SAN,
                         '-include', str(ROOT / 'apps/desktop/master_registry.h'),
                         '-c', str(ROOT / 'sdk/libreg/transport.c'), '-o', str(transport)], check=True)
-        sources = ['apps/desktop/master_storage.c', 'tests/host/security/identity_preferences_test.c']
+        sources = ['apps/desktop/master_storage.c', 'apps/desktop/settings_io.c', 'tests/host/security/identity_preferences_test.c']
         self.compile([*[ROOT / s for s in sources], transport], program,
                      ['-D_POSIX_C_SOURCE=200809L', '-Wno-macro-redefined', '-I' + str(work / 'include'),
                       '-I' + str(ROOT / 'src/kernel/include'), '-pthread'])
@@ -120,6 +128,23 @@ class IdentityFacadeTests(unittest.TestCase):
         result = run(program, work / 'run')
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H11 mixer preferences:', result.stdout)
+        self.assertIn('fx-endsave personal root:', result.stdout)
+        # fx-endsave: the native SDK redirect of the Desktop root (compiled only
+        # for CiukiOS) uses the same directory derivation as the desktop's
+        # private instance, and the desktop links the repair its session
+        # start calls through a weak reference.
+        registry = (ROOT / 'sdk/libreg/registry.c').read_text()
+        redirect = registry[registry.index('if(!strcmp(canonical,"Desktop")&&!strcmp(directory,REG_DIRECTORY))'):]
+        redirect = redirect[:redirect.index('#endif')]
+        self.assertIn('reg_settings_directory(settings,personal,sizeof(personal))', redirect)
+        self.assertIn('directory=personal;', redirect)
+        # img53L: either layout's committed profile (layout 1: /CiukiOS/Users).
+        self.assertIn('reg_profile_settings_path(settings)', redirect)
+        self.assertNotIn('"/Windows/Profiles/"', redirect)
+        build = (ROOT / 'apps/desktop/build_desktop.py').read_text()
+        self.assertIn('"master_storage.c"', build)
+        self.assertIn('"logon_session.c"', build)
+        self.assertIn('personal_root_repair(p->settings)', (ROOT / 'apps/desktop/logon_session.c').read_text())
 
     def test_xp_shell_folder_merge(self):
         # sec-user-05: merged desktop over the production Files model and the

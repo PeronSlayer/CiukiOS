@@ -6,11 +6,28 @@
 #include <ciuki/security.h>
 #include <ciuki/supervisor.h>
 #include <ciuki/sha256.h>
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_diagnostic
+#pragma weak play_runtime_exit
+#pragma weak play_runtime_shims
+#pragma weak w32_image_cache_source_identity /* fx-dllcache2: fixtures without imagecache.c */
+#pragma weak w32_image_cache_source_attributes /* fx-peimage round 2, as above */
+#pragma weak w32_compat_attributes
+#pragma weak w32_changed_wake /* wait.c; fixtures without it model the wait */
 struct w32_stub_record {struct w32_stub_record *next;char name[212];};
 struct w32_diagnostic_state {
     struct w32_stub_record *stubs;
+    struct w32_stub_record *demands;
+    uint32_t demand_count;
+    bool demand_started,demand_overflow;
+    bool is5_logged;   /* fx-is5win16: one IS5 fallback record per process */
+    bool w16_stop_logged; /* fx-wormsw16: one Win16 host stop record per process */
     uint32_t warnings,suppressed,stub_count,mask,cw;
     uint32_t timestamp,image_size;
+    uint32_t startup_stage;
+    uint32_t modules;  /* fx-gamesquit round 4: [win32] module records */
+    uint32_t winsock;  /* fx-dplaylan round 4: [win32] winsock failure records */
+    uint32_t ui_dialogs,ui_windows;
     uint32_t refused;
     uint64_t pit_last;
     uint16_t pit_latch;
@@ -73,6 +90,23 @@ static bool diag_token(const char *s){
     for(;*s;s++){unsigned c=(uint8_t)*s;if(!((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='.'||c=='_'||c=='-'||c=='!'||c=='@'||c=='?'||c=='$'||c==':'||c=='#'))return false;}
     return true;
 }
+/* fx-gamesquit round 4: "relocated:PPPPPPPP:BBBBBBBB:SSSSSSSS", the
+ * preferred base, actual base and SizeOfImage of a module the loader placed
+ * away from its preferred base (eight lower-case hex digits each). */
+static bool diag_relocated(const char *s,uint32_t v[3]){
+    if(strncmp(s,"relocated",9))return false;s+=9;
+    for(unsigned k=0;k<3;k++){
+        if(*s++!=':')return false;
+        uint32_t n=0;
+        for(unsigned i=0;i<8;i++,s++){
+            unsigned c=(uint8_t)*s;
+            if(c>='0'&&c<='9')n=n<<4|(c-'0');else if(c>='a'&&c<='f')n=n<<4|(c-'a'+10);else return false;
+        }
+        v[k]=n;
+    }
+    return !*s;
+}
+#define W32_DIAG_MODULE_RECORDS 64u
 static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *base){
     uint32_t ldr=0,next=0;
     if(!p->w32_peb||ua_read(p->memory,&ldr,p->w32_peb+12,4)||ldr>UINT32_MAX-12||
@@ -88,14 +122,49 @@ static void diag_module(struct process *p,uint32_t eip,char name[64],uint32_t *b
         if(next==row[0])return;next=row[0];
     }
 }
+static void demand_lost(struct proc_thread *t,struct w32_diagnostic_state *s){
+    if(!s->demand_overflow){s->demand_overflow=true;klog("[win32] demand pid=%u op=overflow",t->process->pid);}
+}
+/* UI strings are untrusted and can fill the entire wire array. Strip
+ * control characters and quoting delimiters before formatting one line. */
+static void ui_text(char *out,const char *in,unsigned bytes){
+    unsigned i=0;
+    for(;i<bytes && in[i];i++){
+        unsigned c=(uint8_t)in[i];out[i]=(char)(c>=32 && c<127 && c!='"' && c!='\\'?c:' ');
+    }
+    out[i]=0;
+}
+static void ui_record(struct proc_thread *t,struct w32_diagnostic_state *s,const struct ciuki_w32_diagnostic *a){
+    struct ciuki_w32_ui_diagnostic ui;memcpy(&ui,a->payload,sizeof(ui));
+    uint32_t event=ui.event & ~CIUKI_W32_UI_RESULT;
+    if(event<CIUKI_W32_UI_MESSAGE || event>CIUKI_W32_UI_DESTROY || a->status ||
+        (event>=CIUKI_W32_UI_SHOW && (ui.event&CIUKI_W32_UI_RESULT)))return;
+    bool window=event>=CIUKI_W32_UI_SHOW;
+    uint32_t *count=window?&s->ui_windows:&s->ui_dialogs,limit=window?512u:128u;
+    if(*count>=limit){
+        if(*count==limit){(*count)++;w32_log("[win32] ui pid=%u category=%s suppressed",t->process->pid,window?"window":"dialog");}
+        return;
+    }
+    (*count)++;
+    char title[33],text[161];ui_text(title,ui.title,sizeof(ui.title));ui_text(text,ui.text,sizeof(ui.text));
+    static const char *const events[]={"","MessageBox","DialogBox","CreateDialog","show","destroy"};
+    if(window) w32_log("[win32] window pid=%u hwnd=%08x event=%s title=\"%s\" class=\"%s\"",t->process->pid,ui.hwnd,events[event],title,text);
+    else if(!(ui.event&CIUKI_W32_UI_RESULT))
+        w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=pending",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons);
+    else w32_log("[win32] ui pid=%u hwnd=%08x api=%s title=\"%s\" text=\"%s\" buttons=%08x result=%d",t->process->pid,ui.hwnd,events[event],title,text,ui.buttons,(int32_t)ui.result);
+}
 void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnostic *a){
+    /* The resident observer bridge precedes diagnostic allocation/logging. */
+    uint32_t enabled=0;
+    if(a->kind!=CIUKI_W32_DIAG_UI && play_runtime_diagnostic && play_runtime_diagnostic(t->process,(const char *)a->payload,&enabled))return;
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s)return;
+    if(a->kind==CIUKI_W32_DIAG_UI){ui_record(t,s,a);return;}
     const char *p=(const char *)a->payload;
     if(a->kind==3){
         if(strncmp(p,"stub ",5)||!diag_token(p+5))return;
         for(struct w32_stub_record *r=s->stubs;r;r=r->next)if(!diag_cmp(r->name,p+5))return;
-        if(s->stub_count>=4096)return;
-        struct w32_stub_record *r=w32_alloc(sizeof(*r));if(!r)return;
+        if(s->stub_count>=4096){demand_lost(t,s);return;}
+        struct w32_stub_record *r=w32_alloc(sizeof(*r));if(!r){demand_lost(t,s);return;}
         unsigned n=(unsigned)strlen(p+5);if(n>=sizeof(r->name)){w32_free(r,sizeof(*r));return;}
         memcpy(r->name,p+5,n+1);r->next=s->stubs;s->stubs=r;s->stub_count++;
         klog("[win32] stub %s pid=%u tid=%u",r->name,t->process->pid,t->tid);return;
@@ -104,11 +173,106 @@ void w32_diagnostic_record(struct proc_thread *t,const struct ciuki_w32_diagnost
      * accept arbitrary debug/dialog text at this protected boundary. */
     char event[16],reason[128],module[64];unsigned i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(event)){event[i]=p[i];i++;}event[i]=0;
-    if(diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
+    bool demand=!diag_cmp(event,"library") || !diag_cmp(event,"library-miss") ||
+        !diag_cmp(event,"lookup") || !diag_cmp(event,"lookup-miss") ||
+        !diag_cmp(event,"demand-begin") || !diag_cmp(event,"demand-overflow");
+    bool startup=!diag_cmp(event,"startup");
+    /* fx-is5win16: the Win16 host's IS5 fallback (win16 main.c is5_check). */
+    bool is5=!diag_cmp(event,"is5");
+    if(is5 && !w32_win16_member(t->process))return;
+    /* fx-wormsw16: a Win16 host that stops before its program runs, or
+     * whose task cannot be executed, names the step and the error (main.c
+     * host_stop): never a silent exit code. Only the host itself. */
+    bool w16_stop=!diag_cmp(event,"win16-stop");
+    if(w16_stop && !w32_win16_host(t->process))return;
+    /* fx-gamesquit round 4: a module loaded away from its preferred base
+     * (sdk/win32/ldr/loader.c). The profile tools resolve its addresses
+     * with it (scripts/symbol_map.py); built-ins load at their bases. */
+    bool relocated=!diag_cmp(event,"module");
+    /* fx-dplaylan round 4: a Winsock call that failed (wsock32 fail_at,
+     * sdk/win32/offline/wsock.c), "SITE:ERROR" from the wsock32 image. */
+    bool winsock=!diag_cmp(event,"winsock");
+    if(!demand&&!startup&&!is5&&!w16_stop&&!relocated&&!winsock&&diag_cmp(event,"load")&&diag_cmp(event,"warning"))return;
     if(strncmp(p+i," check=",7))return;p+=i+7;i=0;
     while(p[i]&&p[i]!=' '&&i+1<sizeof(reason)){reason[i]=p[i];i++;}reason[i]=0;
     if(strncmp(p+i," module=",8)||!diag_token(reason))return;
+    if(demand){
+        const char *dll=p+i+8;
+        if(!diag_token(dll)||strlen(dll)>=sizeof(module))return;
+        if(!diag_cmp(event,"demand-begin")){
+            if(!s->demand_started){s->demand_started=true;klog("[win32] demand pid=%u op=begin version=1",t->process->pid);}
+            return;
+        }
+        /* Compare full bounded payloads, including success/miss. Repeated
+         * per-frame GetProcAddress calls allocate and emit only once. */
+        const char *payload=(const char *)a->payload;
+        for(struct w32_stub_record *r=s->demands;r;r=r->next)if(!diag_cmp(r->name,payload))return;
+        if(!diag_cmp(event,"demand-overflow")||s->demand_count>=4096)goto demand_overflow;
+        struct w32_stub_record *r=w32_alloc(sizeof(*r));
+        if(!r)goto demand_overflow;
+        memcpy(r->name,payload,strlen(payload)+1);r->next=s->demands;s->demands=r;s->demand_count++;
+        bool lookup=!diag_cmp(event,"lookup")||!diag_cmp(event,"lookup-miss");
+        bool ok=!diag_cmp(event,"lookup")||!diag_cmp(event,"library");
+        klog("[win32] demand pid=%u op=%s dll=%s symbol=%s ok=%u",t->process->pid,
+             lookup?"lookup":"library",dll,lookup?reason:"-",ok?1u:0u);
+        return;
+demand_overflow:
+        demand_lost(t,s);
+        return;
+    }
     diag_name(module,sizeof(module),p+i+8);
+    if(winsock){
+        /* Bounded per process: 64 records, then one suppressed line. The
+         * payload is untrusted: a function name, a colon, a decimal error. */
+        unsigned colon=0;while(reason[colon]&&reason[colon]!=':')colon++;
+        if(!colon||!reason[colon]||!reason[colon+1]||diag_cmp(module,"wsock32.dll"))return;
+        for(unsigned k=colon+1;reason[k];k++)if(reason[k]<'0'||reason[k]>'9')return;
+        if(s->winsock>=64){
+            if(s->winsock==64){s->winsock++;klog("[win32] winsock pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->winsock++;reason[colon]=0;
+        klog("[win32] winsock pid=%u tid=%u site=%s error=%s",t->process->pid,t->tid,reason,reason+colon+1);
+        return;
+    }
+    if(is5){
+        if(s->is5_logged)return;
+        s->is5_logged=true;
+        klog("[win32] is5 path=fallback reason=%s module=%s pid=%u",reason,module,t->process->pid);
+        return;
+    }
+    if(w16_stop){
+        if(s->w16_stop_logged)return;
+        s->w16_stop_logged=true;
+        klog("[win32] win16 host-stop reason=%s module=%s pid=%u",reason,module,t->process->pid);
+        return;
+    }
+    if(relocated){
+        /* The payload is untrusted: the base must start a mapped range of
+         * the caller's own address space covering the size; the kernel owns
+         * the pid. Bounded per process. */
+        uint32_t v[3];
+        if(!diag_relocated(reason,v)||v[0]==v[1]||!v[2]||(v[1]&4095)||v[2]>UINT32_MAX-v[1]||
+           !t->process->memory||!ua_range(t->process->memory,v[1],v[2],PROT_READ))return;
+        if(s->modules>=W32_DIAG_MODULE_RECORDS){
+            if(s->modules==W32_DIAG_MODULE_RECORDS){s->modules++;klog("[win32] module pid=%u suppressed",t->process->pid);}
+            return;
+        }
+        s->modules++;
+        klog("[win32] module pid=%u name=%s preferred=%08x base=%08x size=%08x",t->process->pid,module,v[0],v[1],v[2]);
+        return;
+    }
+    if(startup){
+        /* Four bounded, ordered milestones per process. Kernel time/PID/TID
+         * correlate loader mapping, graph binding and serialized TLS/DllMain
+         * dispatch with desktop first-frame; payloads are still untrusted. */
+        static const char *const stages[]={"begin","mapped","bound","ready"};
+        if(s->startup_stage>=4 || diag_cmp(reason,stages[s->startup_stage]))return;
+        s->startup_stage++;
+        klog("[win32] startup pid=%u tid=%u stage=%s tick_ms=%llu module=%s",
+             t->process->pid,t->tid,reason,(unsigned long long)w32_now(),module);
+        return;
+    }
     bool warning=!diag_cmp(event,"warning")||!diag_cmp(reason,"newer-subsystem-version")||
         !diag_cmp(reason,"raw-data-zero-filled")||!diag_cmp(reason,"delay-iat-without-names")||
         !diag_cmp(reason,"bound-iat-without-names");
@@ -134,6 +298,8 @@ void w32_refusal_queue(struct process *p,uint32_t reason,const char *module,uint
     diag_name(f.exe,sizeof(f.exe),p->name);diag_name(f.module,sizeof(f.module),module);diag_enqueue(p,&f);
     klog("[win32] refuse %s pid=%u module=%s error=%u",reasons[reason],p->pid,f.module,error);
 }
+/* fx-ddraw8: the crash dialog must be visible over a full-screen lease. */
+extern void display_present_holder_fault(uint32_t) __attribute__((weak));
 void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,uint32_t code,const char *module,uint32_t base){
     struct w32_diagnostic_state *s=diag_state(t->process);if(!s||s->crashed)return;
     s->crashed=true;t->process->w32->exit_reason=W32_EXIT_CRASH;
@@ -144,11 +310,34 @@ void w32_crash_capture(struct proc_thread *t,const struct ciuki_w32_context *c,u
     if(resolved<=c->eip)f.offset=c->eip-resolved;
     char clean[64]={0};diag_name(clean,sizeof(clean),f.module);memcpy(f.module,clean,sizeof(clean));
     for(unsigned i=0;i<8;i++)if(c->esp<=UINT32_MAX-4*i&&ua_range(t->process->memory,c->esp+4*i,4,PROT_READ)&&!ua_read(t->process->memory,&f.stack[i],c->esp+4*i,4))f.valid|=1u<<i;
-    /* Short keys keep the complete numeric facts inside one protected record. */
-    w32_log("[win32] crash pid=%u tid=%u code=%08x module=%s+%08x eip=%08x r=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x s=%02x:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x",
+    /* Short keys keep the complete numeric facts inside one protected record.
+     * fx-hlnew: f= the x87 control and status words and the MXCSR of the
+     * crashing context (ffffffff: no FXSAVE image), u= the first time the
+     * kernel saw an unmasked x87/SSE exception in this thread and that
+     * FCW:MXCSR (0 = never); trial upd12o's c000008f records had neither. */
+    uint32_t mxcsr=0xffffffffu;if(c->flags&0x20)memcpy(&mxcsr,c->extended+24,4);
+    const struct task *task=t->task;
+    w32_log("[win32] crash pid=%u tid=%u code=%08x module=%s+%08x eip=%08x r=%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x s=%02x:%08x,%08x,%08x,%08x,%08x,%08x,%08x,%08x f=%04x:%04x:%08x u=%u:%04x:%04x",
         f.pid,f.tid,f.code,f.module,f.offset,f.eip,regs[0],regs[1],regs[2],regs[3],regs[4],regs[5],regs[6],regs[7],regs[8],f.valid,
-        f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7]);
+        f.stack[0],f.stack[1],f.stack[2],f.stack[3],f.stack[4],f.stack[5],f.stack[6],f.stack[7],
+        c->floating.control&0xffffu,c->floating.status&0xffffu,mxcsr,
+        task?task->fpu_unmask_ms:0,task?task->fpu_unmask_state&0xffffu:0,task?task->fpu_unmask_state>>16:0);
     s->dialog_queued=diag_enqueue(t->process,&f);
+    if(display_present_holder_fault)display_present_holder_fault(f.pid);
+}
+/* f5-19b P6/f5-16: the Win16 crash record (kind W32_REPORT_WIN16_FAULT,
+ * the 64-byte record in `module`); the host process ends as a crash, so the
+ * group ledger treats it as an abnormal host exit. */
+void w32_win16_crash_report(struct proc_thread *t,const void *record,uint32_t bytes,uint32_t code,uint32_t ip,uint32_t address,
+                            const uint32_t registers[9],const uint32_t stack[8],uint32_t valid){
+    struct w32_diagnostic_state *s=diag_state(t->process);if(!s||s->crashed||bytes!=64)return;
+    s->crashed=true;t->process->w32->exit_reason=W32_EXIT_CRASH;
+    struct ciuki_w32_fault f={.kind=W32_REPORT_WIN16_FAULT,.pid=t->process->pid,.tid=t->tid,.code=code,.eip=ip,.offset=address,.valid=valid};
+    memcpy(f.registers,registers,sizeof(f.registers));memcpy(f.stack,stack,sizeof(f.stack));
+    diag_name(f.exe,sizeof(f.exe),t->process->name);memcpy(f.module,record,64);
+    w32_log("[win32] win16 crash pid=%u tid=%u code=%08x ip=%04x address=%08x",f.pid,f.tid,code,ip,address);
+    s->dialog_queued=diag_enqueue(t->process,&f);
+    if(display_present_holder_fault)display_present_holder_fault(f.pid);
 }
 /* G13 (ER-1, SY-8): a native program killed by a processor fault goes to the
  * same desktop mailbox as a Win32 crash, so the desktop shows "has performed
@@ -173,10 +362,88 @@ void native_fault_report(struct proc_thread *t,const struct trap_frame *tf,uint3
     diag_enqueue(p,&f);
 }
 static bool diag_crash_closed(void *arg){struct process *p=arg;return p->state!=PROC_LIVE||!proc_find(supervisor_desktop_pid());}
+/* ---- fx-peimage round 2: the "insert the disk" prompt -------------------
+ * A page of a running program's image must be read again from a removable
+ * disk that was removed or replaced. Windows 95/98 volume tracking stops and
+ * asks for the disk ("Please insert disk with serial number <n> in drive
+ * <x>", Microsoft KB Q129973; KB 150582: "prompting users to either insert
+ * the original disk or cancel"), as Windows 3.x's INT 24h box did ("Cannot
+ * read from drive A: (Cancel) (Retry)", KB Q69027); Windows NT raises the
+ * {No Disk} / {Wrong Volume} hard error (MS-ERREF 0xC0000013 / 0xC0000012;
+ * IoRaiseHardError, IoIsErrorUserInduced), and its file system resubmits the
+ * request after Retry (Microsoft fastfat FatPopUpFileCorrupt/FatRaiseStatus:
+ * "The Irp will be completed by Io or resubmitted"). SetErrorMode's
+ * SEM_FAILCRITICALERRORS: "the system does not display the
+ * critical-error-handler message box. Instead, the system sends the error
+ * to the calling process" (Microsoft SetErrorMode). Wine has no such prompt
+ * (Wine 10.0 NtRaiseHardError is a stub, dlls/ntdll/unix/system.c).
+ * The prompt goes to the desktop through the crash mailbox (kind
+ * W32_REPORT_HARD_ERROR); the faulting thread waits for W32_REPORT_ANSWER,
+ * the end of its process or of the desktop (Cancel). Prompts are
+ * serialized system-wide, as NT's default hard-error mode serializes them
+ * (Microsoft "hard error popup mode", mode 0). */
+#define W32_HARD_ERRORS 8u
+static struct { uint32_t id, pid, response; } w32_hard_errors[W32_HARD_ERRORS];
+static uint32_t w32_hard_error_ids;
+static void hard_error_unqueue(uint32_t id){
+    uint32_t f=irq_save();
+    unsigned kept=0,n=w32_fault_count;
+    for (unsigned i=0;i<n;i++) {
+        unsigned from=(w32_fault_head+i)%16;
+        if (w32_fault_queue[from].kind==W32_REPORT_HARD_ERROR&&w32_fault_queue[from].eip==id) continue;
+        unsigned to=(w32_fault_head+kept)%16;
+        if (to!=from) { w32_fault_queue[to]=w32_fault_queue[from]; w32_fault_session[to]=w32_fault_session[from]; }
+        kept++;
+    }
+    w32_fault_count=kept;irq_restore(f);
+}
+struct hard_error_wait {unsigned slot;struct process *p;};
+static bool hard_error_done(void *arg){
+    const struct hard_error_wait *w=arg;
+    return w32_hard_errors[w->slot].response||w->p->state!=PROC_LIVE||!proc_find(supervisor_desktop_pid());
+}
+uint32_t w32_hard_error(struct proc_thread *t,uint32_t status,unsigned drive,uint32_t serial,bool serial_known,const char *label){
+    struct process *p=t->process;
+    if(!p->w32||(p->w32->error_mode&1u)||!supervisor_desktop_pid()||!proc_find(supervisor_desktop_pid())){
+        klog("[win32] hard-error pid=%u tid=%u status=%08x drive=%c response=cancel reason=%s",p->pid,t->tid,status,
+             'A'+(drive%26),p->w32&&(p->w32->error_mode&1u)?"sem-failcriticalerrors":"no-desktop");
+        return W32_HARD_ERROR_CANCEL;
+    }
+    unsigned slot=W32_HARD_ERRORS;
+    for(unsigned i=0;i<W32_HARD_ERRORS&&slot==W32_HARD_ERRORS;i++)if(!w32_hard_errors[i].id)slot=i;
+    if(slot==W32_HARD_ERRORS)return W32_HARD_ERROR_CANCEL;
+    uint32_t id=++w32_hard_error_ids;if(!id)id=++w32_hard_error_ids;
+    w32_hard_errors[slot].id=id;w32_hard_errors[slot].pid=p->pid;w32_hard_errors[slot].response=0;
+    struct ciuki_w32_fault f={.kind=W32_REPORT_HARD_ERROR,.pid=p->pid,.tid=t->tid,.code=status,.eip=id,.offset=drive,.valid=serial};
+    f.registers[0]=serial_known;
+    diag_name(f.exe,sizeof(f.exe),p->name);diag_name(f.module,sizeof(f.module),label?label:"");
+    if(!diag_enqueue(p,&f)){w32_hard_errors[slot].id=0;return W32_HARD_ERROR_CANCEL;}
+    klog("[win32] hard-error pid=%u tid=%u status=%08x drive=%c serial=%04x-%04x id=%u",p->pid,t->tid,status,
+         'A'+(drive%26),serial>>16,serial&0xffffu,id);
+    if(display_present_holder_fault)display_present_holder_fault(p->pid);
+    struct hard_error_wait w={slot,p};
+    while(!hard_error_done(&w))kwait_wait_until(&w32_changed,hard_error_done,&w,deadline_after_ms(1000));
+    uint32_t response=w32_hard_errors[slot].response==W32_HARD_ERROR_RETRY?W32_HARD_ERROR_RETRY:W32_HARD_ERROR_CANCEL;
+    w32_hard_errors[slot].id=0;w32_hard_errors[slot].response=0;
+    hard_error_unqueue(id); /* never shown: the desktop went away */
+    klog("[win32] hard-error pid=%u id=%u response=%s",p->pid,id,response==W32_HARD_ERROR_RETRY?"retry":"cancel");
+    return response;
+}
+static uint32_t hard_error_answer(struct process *desktop,struct ciuki_w32_report_args *a){
+    for(unsigned i=0;i<W32_HARD_ERRORS;i++){
+        if(w32_hard_errors[i].id!=a->code||w32_hard_errors[i].response)continue;
+        struct process *victim=proc_find(w32_hard_errors[i].pid);
+        if(!victim||!security_same(desktop,victim))return W32_STATUS_ACCESS_DENIED;
+        w32_hard_errors[i].response=a->base;a->result=1;if(w32_changed_wake)w32_changed_wake();
+        return 0;
+    }
+    return 0; /* answered already, or the program ended: nothing waits */
+}
 uint32_t w32_report_call(struct proc_thread *t,struct ciuki_w32_report_args *a){
     struct process *p=t->process;
-    if(a->action==W32_REPORT_NEXT||a->action==W32_REPORT_CLOSE){
+    if(a->action==W32_REPORT_NEXT||a->action==W32_REPORT_CLOSE||a->action==W32_REPORT_ANSWER){
         if(!p->w32||p->w32->service!=W32_SERVICE_DESKTOP||p->pid!=supervisor_desktop_pid())return W32_STATUS_ACCESS_DENIED;
+        if(a->action==W32_REPORT_ANSWER)return hard_error_answer(p,a);
         if(a->action==W32_REPORT_CLOSE){
             struct process *victim=proc_find(a->code);
             if(victim&&security_same(p,victim)&&victim->w32&&victim->w32->diagnostics&&victim->w32->diagnostics->crashed)proc_stop(victim,victim->raw_exit,0);
@@ -193,6 +460,26 @@ uint32_t w32_report_call(struct proc_thread *t,struct ciuki_w32_report_args *a){
         }return 0;
     }
     if(p->personality!=PROC_WIN32)return W32_STATUS_ACCESS_DENIED;
+    if(a->action==W32_REPORT_WIN16_FAULT){
+        if(!p->w32 || !p->w32->w16_host || !p->w32->w16_group)return W32_STATUS_ACCESS_DENIED;
+        struct ciuki_w32_win16_fault f;struct ciuki_w32_context c;
+        if(copy_from_user(&f,a->buffer,sizeof(f)) || copy_from_user(&c,a->context,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
+        if(f.version!=1 || f.module[8] || f.thunk_module[8])return W32_STATUS_INVALID_PARAMETER;
+        /* Membership is kernel-owned. The host supplies only diagnostic
+         * module/thunk metadata, never an authority or a continuation. */
+        f.group=p->w32->w16_group->id;f.generation=p->w32->w16_group->generation;
+        w32_log("[win16] fault pid=%u tid=%u cs=%04x ip=%08x ss=%04x sp=%08x ds=%04x es=%04x module=%s segment=%u thunk=%s.%u group=%u gen=%u vector=%u error=%08x address=%08x",
+            p->pid,t->tid,f.cs,c.eip,f.ss,c.esp,f.ds,f.es,f.module,f.segment,f.thunk_module,f.thunk_ordinal,
+            f.group,f.generation,f.vector,f.error_code,f.address);
+        /* One record for kernel-named and host-reported Win16 faults: the
+         * desktop gets the 64-byte record and the 16-bit registers. */
+        /* Full width: a USE32 (f5-19e) frame needs EIP/ESP and 32-bit registers. */
+        uint32_t regs[9]={c.eax,c.ebx,c.ecx,c.edx,c.esi,c.edi,c.ebp,c.esp,c.eflags},stack[8]={0},valid=0;
+        w32_win16_stack_words(p,f.ss,c.esp,stack,&valid);
+        w32_win16_crash_report(t,&f,sizeof f,(f.vector&0xffu)|(f.error_code&0xffffffu)<<8,c.eip,f.address,regs,stack,valid);
+        p->raw_exit=(int)a->code;
+        return 0;
+    }
     if(a->action==W32_REPORT_REASON){if(a->code!=W32_EXIT_RESTART)return W32_STATUS_INVALID_PARAMETER;p->w32->exit_reason=a->code;return 0;}
     char module[64]={0};
     if(a->module){for(unsigned i=0;i<sizeof(module)-1;i++){if(a->module>UINT32_MAX-i||copy_from_user(module+i,a->module+i,1))return W32_STATUS_ACCESS_VIOLATION;if(!module[i])break;}}
@@ -211,9 +498,66 @@ uint32_t w32_initial_cw(struct process *p){
     return p&&p->w32&&p->w32->diagnostics&&(p->w32->diagnostics->mask&W32_SHIM_BIT(W32_SH_FPU_CW))?p->w32->diagnostics->cw:0x027f;
 }
 uint32_t w32_task_cw(const struct task *task){struct proc_thread *t=proc_thread_for(task);return w32_initial_cw(t?t->process:0);}
+/* fx-cxfpu: a selected caller image had a zero FCW. Its state was applied,
+ * with reserved fields normalized, not replaced by the thread's old state.
+ * One record per thread and operation, so a program that keeps doing it is
+ * named once with the code address it resumes at. */
+void w32_fpu_context_note(struct proc_thread *t,unsigned op,uint32_t zero_fcw,uint32_t eip){
+    static const char *const ops[]={"continue","raise","set-context"};
+    if(!t||!t->task||op>2||(t->task->fpu_context_noted&(1u<<op)))return;
+    t->task->fpu_context_noted|=(uint8_t)(1u<<op);
+    w32_log("[win32] fpu-context pid=%u tid=%u op=%s zero_fcw=%s eip=%08x applied=caller-state",
+        t->process?t->process->pid:0,t->tid,ops[op],
+        zero_fcw==(W32_CONTEXT_FP_ZERO_FLOAT|W32_CONTEXT_FP_ZERO_EXTENDED)?"float+extended":
+        zero_fcw&W32_CONTEXT_FP_ZERO_FLOAT?"float":"extended",eip);
+}
+/* fx-peimage round 2: W32_COMPAT action 3 over action 1's user-memory
+ * sources (a file snapshot: RVAs through its section table). */
+struct compat_user {struct uaddr *memory;uint32_t base;};
+static int compat_user_read(void *cookie,uint32_t offset,void *dst,uint32_t bytes){
+    const struct compat_user *u=cookie;return ua_read(u->memory,dst,u->base+offset,bytes)?-EIO:0;
+}
+static uint32_t compat_attributes_call(struct process *p,struct ciuki_w32_compat_args *a){
+    if(!w32_compat_attributes)return W32_STATUS_NOT_IMPLEMENTED;
+    struct ciuki_w32_compat_attributes *out=w32_alloc(sizeof(*out));if(!out)return W32_STATUS_NO_MEMORY;
+    int e=-ENOENT;
+    /* The retained spawn entry (a paged image: its header and resource
+     * pages come in from the file), else the snapshot bytes action 1 reads. */
+    if(!a->source&&!p->w32_source&&w32_image_cache_source_attributes)e=w32_image_cache_source_attributes(p,out);
+    if(e==-ENOENT){
+        uint32_t source=a->source?a->source:p->w32_source,bytes=a->source?a->source_bytes:p->w32_source_bytes;
+        struct compat_user u={p->memory,source};
+        e=!source||bytes<84||bytes>512u*1024*1024||!ua_range(p->memory,source,bytes,PROT_READ)?-ENOEXEC:
+            w32_compat_attributes(compat_user_read,&u,bytes,false,bytes,out);
+    }
+    uint32_t status=e==-EIO||e==-ENXIO?0xC0000006u /* STATUS_IN_PAGE_ERROR */:e?W32_STATUS_INVALID_IMAGE_FORMAT:0;
+    struct w32_diagnostic_state *s=status?0:diag_state(p);
+    if(!status&&!s)status=W32_STATUS_NO_MEMORY;
+    if(!status&&copy_to_user(a->settings,out,sizeof(*out)))status=W32_STATUS_ACCESS_VIOLATION;
+    if(!status){
+        s->timestamp=out->link_date;s->image_size=out->image_size;
+        a->timestamp=out->link_date;a->image_size=out->image_size;a->file_size=out->file_size;
+    }
+    w32_free(out,sizeof(*out));return status;
+}
 uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct process *p=t->process;
+    if(a->action==W32_COMPAT_ATTRIBUTES)return compat_attributes_call(p,a);
     if(a->action==1){
+        /* fx-dllcache2: the spawn's EXE retained as an image cache entry:
+         * its digest is the SHA-256 of exactly the bytes the spawn read (the
+         * fingerprint below would hash), computed once (imagecache.c). */
+        if(!a->source&&!p->w32_source&&w32_image_cache_source_identity){
+            char hex[65];uint32_t stamp,image,file;
+            int e=w32_image_cache_source_identity(p,hex,&stamp,&image,&file);
+            if(e==-ENOEXEC)return W32_STATUS_INVALID_IMAGE_FORMAT;
+            if(!e){
+                if(copy_to_user(a->settings,hex,65))return W32_STATUS_ACCESS_VIOLATION;
+                struct w32_diagnostic_state *s=diag_state(p);if(!s)return W32_STATUS_NO_MEMORY;
+                a->timestamp=stamp;a->image_size=image;s->timestamp=stamp;s->image_size=image;
+                a->file_size=file;return 0;
+            }
+        }
         uint8_t chunk[256],digest[32];struct sha256_ctx hash;sha256_init(&hash);
         uint32_t source=a->source?a->source:p->w32_source,bytes=a->source?a->source_bytes:p->w32_source_bytes;
         if(!source||bytes<84||bytes>512u*1024*1024||!ua_range(p->memory,source,bytes,PROT_READ))return W32_STATUS_INVALID_IMAGE_FORMAT;
@@ -232,14 +576,16 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
     struct w32_diagnostic_state *s=diag_state(p);if(!s)return W32_STATUS_NO_MEMORY;
     if(s->configured)return W32_STATUS_ACCESS_DENIED;
     struct ciuki_w32_compat c;if(copy_from_user(&c,a->settings,sizeof(c)))return W32_STATUS_ACCESS_VIOLATION;
-    if(c.mask&~4095u||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
-        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||c.native_dlls[255]||c.w_exports[511])return W32_STATUS_INVALID_PARAMETER;
+    if(c.mask&~(W32_SHIM_BIT(W32_SHIM_COUNT)-1u)||c.heap_pad>65536||c.memory_mib>4096||c.version>5||c.scale>8||c.width>2048||c.height>2048||
+        c.fpu_cw>65535||(c.fpu_cw&~0x1f7fu)||(c.fpu_cw&0x300)==0x100||((c.mask&W32_SHIM_BIT(W32_SH_FPU_CW))&&!(c.fpu_cw&0x40))||c.native_dlls[255]||c.w_exports[511]||c.ddraw_importers[127])return W32_STATUS_INVALID_PARAMETER;
     char list[1024];unsigned at=0;list[0]=0;
-    const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs"};
-    for(unsigned i=0;i<12;i++)if(c.mask&W32_SHIM_BIT(i)){
+    const char *names[]={"version","ddraw-555","ddraw-scale","ddraw-windowed","heap-zero","heap-pad","memstatus-cap","io-pit","io-gameport","dll-native","fpu-cw","w-stubs","ddraw-wined3d"};
+    _Static_assert(sizeof(names)/sizeof(names[0])==W32_SHIM_COUNT,"shim names");
+    for(unsigned i=0;i<W32_SHIM_COUNT;i++)if(c.mask&W32_SHIM_BIT(i)){
         int n=ksnprintf(list+at,sizeof(list)-at,"%s%s@1",at?",":"",names[i]);if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
         uint32_t value=i==W32_SH_HEAP_PAD?c.heap_pad:i==W32_SH_MEMSTATUS_CAP?c.memory_mib:i==W32_SH_FPU_CW?c.fpu_cw:i==W32_SH_DDRAW_SCALE?c.scale:0;
-        const char *arg=i==W32_SH_DLL_NATIVE?c.native_dlls:i==W32_SH_W_STUBS?c.w_exports:0;
+        const char *arg=i==W32_SH_DLL_NATIVE?c.native_dlls:i==W32_SH_W_STUBS?c.w_exports:
+            i==W32_SH_DDRAW_WINED3D&&c.ddraw_importers[0]?c.ddraw_importers:0;
         if(i==W32_SH_VERSION){const char *v[]={"","95","me","nt4","2000","xp"};arg=v[c.version];}
         if(arg){
             for(const char *p=arg;*p;p++){unsigned ch=(uint8_t)*p;if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='.'||ch=='_'||ch=='-'||ch=='|'||ch=='@'||ch=='?'||ch=='$'))return W32_STATUS_INVALID_PARAMETER;}
@@ -250,9 +596,10 @@ uint32_t w32_compat_call(struct proc_thread *t,struct ciuki_w32_compat_args *a){
         if(n<0||(unsigned)n>=sizeof(list)-at)return W32_STATUS_INVALID_PARAMETER;at+=(unsigned)n;
     }
     s->mask=c.mask;s->cw=c.fpu_cw;s->configured=true;
+    if(play_runtime_shims)play_runtime_shims(p,c.mask);
     uint32_t stamp=s->timestamp,image=s->image_size;
     char exe[260];diag_path(exe,p->w32_source_name[0]?p->w32_source_name:p->name);
-    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s",p->pid,exe,stamp,image,list);
+    w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=%s tick_ms=%llu",p->pid,exe,stamp,image,list,(unsigned long long)w32_now());
     if(c.mask&W32_SHIM_BIT(W32_SH_FPU_CW)){
         struct ciuki_w32_context context={0};fpu_w32_export(t->task,&context);context.flags=W32_CONTEXT_FLOAT;
         context.floating.control=c.fpu_cw;fpu_w32_import(t->task,&context);
@@ -278,9 +625,11 @@ bool w32_io_emulate(struct proc_thread *t,struct trap_frame *tf,const uint8_t *c
     tf->eip+=imm?2:1;return true;
 }
 void w32_diagnostic_exit(struct process *p){
+    if(play_runtime_exit)play_runtime_exit(p);
     struct w32_diagnostic_state *s=p->w32->diagnostics;
     if(p->personality!=PROC_WIN32||!p->published||!s||s->exited)return;s->exited=true;
     if(s->suppressed)klog("[win32] warning pid=%u suppressed=%u",p->pid,s->suppressed);
+    if(s->demand_started)klog("[win32] demand pid=%u op=end count=%u dropped=%u",p->pid,s->demand_count,s->demand_overflow?1u:0u);
     const char *reasons[]={"normal","crash","killed","restart"};unsigned reason=p->w32->exit_reason;if(reason>3)reason=2;
     klog("[win32] exit pid=%u code=%08x reason=%s peak_commit=%u peak_handles=%u threads=%u",p->pid,(uint32_t)p->raw_exit,reasons[reason],p->memory->peak_backing*PAGE_SIZE,p->w32->peak_handles,p->w32->peak_threads);
 }
@@ -290,11 +639,12 @@ void w32_process_stopping(struct process *p,uint32_t signal){
     if(signal&&p->w32->exit_reason==W32_EXIT_NORMAL)p->w32->exit_reason=W32_EXIT_KILLED;
     if(!s->configured){
         char name[260];diag_path(name,p->w32_source_name[0]?p->w32_source_name:p->name);
-        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims=",p->pid,name,s->timestamp,s->image_size);s->configured=true;
+        w32_log("[win32] start pid=%u exe=%s pe=%08x:%08x shims= tick_ms=%llu",p->pid,name,s->timestamp,s->image_size,(unsigned long long)w32_now());s->configured=true;
     }
 }
 void w32_diagnostic_cleanup(struct process *p){
     struct w32_diagnostic_state *s=p->w32->diagnostics;if(!s)return;
     while(s->stubs){struct w32_stub_record *r=s->stubs;s->stubs=r->next;w32_free(r,sizeof(*r));}
+    while(s->demands){struct w32_stub_record *r=s->demands;s->demands=r->next;w32_free(r,sizeof(*r));}
     w32_free(s,sizeof(*s));p->w32->diagnostics=0;
 }

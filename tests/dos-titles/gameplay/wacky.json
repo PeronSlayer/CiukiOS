@@ -1,0 +1,168 @@
+{
+  "schema_version": 1,
+  "title": "wacky",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 30
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "esc",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 40
+    },
+    "ret",
+    {
+      "wait_screen": {
+        "region": [
+          8,
+          98,
+          66,
+          20
+        ],
+        "sha256": "a9e4bf4a7aa53909a8991af33cc037d8afa4b7f0838c5589d61c2ac0e05cf8be",
+        "timeout": 120
+      }
+    }
+  ],
+  "play": [
+    "alt",
+    "left",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait_screen": {
+        "region": [
+          194,
+          172,
+          248,
+          16
+        ],
+        "sha256": "a21a2be4de549f85c2665462be9ac3d7914ea4b8bdbbd588f857d2ae98a5f939",
+        "timeout": 120
+      }
+    },
+    "down",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait_screen": {
+        "region": [
+          78,
+          124,
+          78,
+          68
+        ],
+        "sha256": "248583e7d97474c63a34ab29fdecbbd846fa5376d1079763029a15725d94d0a3",
+        "timeout": 120
+      }
+    },
+    "esc",
+    {
+      "wait_screen": {
+        "region": [
+          112,
+          210,
+          440,
+          18
+        ],
+        "sha256": "b464dc255b36f338d9c7f02adc43127efdcb151ce2aba80744da65bacb5b91b5",
+        "timeout": 120
+      }
+    },
+    "up",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 20
+    },
+    "esc",
+    {
+      "wait": 8
+    },
+    "esc",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    32,
+    8,
+    384,
+    88
+  ],
+  "verified": false,
+  "idle": [
+    "esc",
+    {
+      "wait_screen": {
+        "region": [
+          194,
+          172,
+          248,
+          16
+        ],
+        "sha256": "a21a2be4de549f85c2665462be9ac3d7914ea4b8bdbbd588f857d2ae98a5f939",
+        "timeout": 120
+      }
+    }
+  ],
+  "gameplay_note": "fx-accdos53L: img53L still ran the older promoted route, not this fx-swcal draft. It finished in the race menu (Save And Quit highlighted), with no DOS return. Retain the existing observable TIGI HUD, Back To Race, track-selection and main-menu barriers and the mapped Leave Race / ESC / Up to Leave Game route. Exercise Alt throttle, steering and Ctrl fire, capture live gameplay, then hold the race menu during audio observation. Lead must review the actual Quit/outro transitions and natural return before promotion; no blind eight-Down navigation."
+}

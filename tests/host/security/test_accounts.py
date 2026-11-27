@@ -13,6 +13,11 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class AccountTests(unittest.TestCase):
+    def test_network_logon_boundary(self):
+        self.run_case("network-logon")
+
+    def test_registry_cache_publication(self):
+        self.run_case('cache-publication')
     @classmethod
     def setUpClass(cls):
         parent = ROOT / "build/host"
@@ -23,7 +28,7 @@ class AccountTests(unittest.TestCase):
         sources = ["tests/host/security/accounts_test.c", "tests/host/security/fake.c", "tests/host/security/round2_test.c",
                    *[f"apps/accounts/{name}.c" for name in
                      ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-                      "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon")],
+                      "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery")],
                    "apps/desktop/users.c", "src/kernel/lib/sha256.c"]
         subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g",
                         "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
@@ -41,6 +46,10 @@ class AccountTests(unittest.TestCase):
 
     def test_shared_manifest(self):
         self.run_case("round2-manifest")
+
+    def test_remote_session_admin(self):
+        """fx-sshcmd: ACCOUNTS accepts a REMOTE-session administrator as the console one."""
+        self.assertIn("PASS fx-sshcmd", self.run_case("remote-session-admin").stdout)
 
     def test_auth_wire_independent_oracle(self):
         path = Path(self.tmp.name) / "auth-wire.bin"
@@ -65,10 +74,12 @@ class AccountTests(unittest.TestCase):
         failure[:64] = challenge(2)
         struct.pack_into("<iII", failure, 64, -13, 4, 1000)
         struct.pack_into("<Q", failure, 80, 1)
-        management = bytearray(312)
-        struct.pack_into("<I", management, 0, 1)
+        # fx-accounts2: the digest binds the canonical version-2 body (440
+        # bytes, 128-byte secret fields, new password at 208) without its id.
+        management = bytearray(440)
+        struct.pack_into("<I", management, 0, 2)
         struct.pack_into("<IIQ", management, 32, 9, 1000, 1)
-        management[144:153] = b"password1"
+        management[208:217] = b"password1"
         digest = hashlib.sha256(struct.pack("<I", 2) + management).digest()
         self.assertEqual(path.read_bytes(), begin + challenge(1) + success + failure + digest)
         print("PASS Python independent full authentication and management-digest oracle")
@@ -118,7 +129,10 @@ class AccountTests(unittest.TestCase):
 
     def test_crypto(self):
         expected = hashlib.pbkdf2_hmac("sha256", b"password", bytes(range(16)), 10000)
-        self.run_case("crypto", expected.hex())
+        longest = bytes(ord("!") + i % 90 for i in range(127))
+        long_key = hashlib.pbkdf2_hmac("sha256", longest, bytes(range(16)), 10000)
+        blank = hashlib.pbkdf2_hmac("sha256", b"", bytes(range(16)), 10000)
+        self.run_case("crypto", expected.hex(), long_key.hex(), blank.hex())
 
     def test_codec_independent_fixture(self):
         path = Path(self.tmp.name) / "seed.bin"
@@ -214,6 +228,10 @@ class AccountTests(unittest.TestCase):
 
     def test_endpoint_codecs_and_attempts(self):
         self.run_case("protocol")
+
+    def test_audit_operation_names(self):
+        """fx-acc10: a one-selector UPDATE is audited under its own operation."""
+        self.run_case("audit-operations")
 
     def test_service(self):
         self.run_case("service")

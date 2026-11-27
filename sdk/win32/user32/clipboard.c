@@ -131,6 +131,8 @@ BOOL W32API IsClipboardFormatAvailable(UINT f) {
            available(CF_UNICODETEXT);
   if (f == CF_BITMAP)
     return available(CF_DIB);
+  if (f==CF_METAFILEPICT) return available(CF_ENHMETAFILE);
+  if (f==CF_ENHMETAFILE) return available(CF_METAFILEPICT);
   return 0;
 }
 HANDLE W32API SetClipboardData(UINT f, HANDLE block) {
@@ -184,6 +186,19 @@ HANDLE W32API SetClipboardData(UINT f, HANDLE block) {
   } else {
     n = GlobalSize(block);
     p = GlobalLock(block);
+    /* fx-bc-w32q round 3: a text block is the string up to its terminator;
+     * GlobalAlloc rounds sizes up and leaves the tail undefined, and Windows
+     * readers stop at the NUL. Only the string goes to the store, which
+     * requires the terminator to be the last character. */
+    if (p && (f == CF_TEXT || f == CF_OEMTEXT)) {
+      DWORD k = 0;
+      while (k < n && ((const uint8_t *)p)[k]) k++;
+      if (k < n) n = k + 1;
+    } else if (p && f == CF_UNICODETEXT) {
+      DWORD k = 0;
+      while (k + 1 < n && (((const uint8_t *)p)[k] || ((const uint8_t *)p)[k + 1])) k += 2;
+      if (k + 1 < n) n = k + 2;
+    }
     if (!p || !n || n > DESK_CLIP_ITEM_MAX) {
       if (p)
         GlobalUnlock(block);
@@ -232,6 +247,8 @@ HANDLE W32API GetClipboardData(UINT f) {
                                          : CF_OEMTEXT;
     else if (f == CF_BITMAP)
       source = CF_DIB;
+    else if (f==CF_METAFILEPICT) source=CF_ENHMETAFILE;
+    else if (f==CF_ENHMETAFILE) source=CF_METAFILEPICT;
   }
   extern void *u32_clip_fetch(UINT, DWORD *);
   DWORD bytes=0;
@@ -240,7 +257,8 @@ HANDLE W32API GetClipboardData(UINT f) {
   returned_sequence=GetClipboardSequenceNumber();
   HANDLE h = 0;
   if (u32_clip_handle_format(f)) {
-    h=u32_clip_handle_unpack(f,data,bytes); HeapFree(GetProcessHeap(),0,data);
+    h=f==source ? u32_clip_handle_unpack(f,data,bytes) : u32_clip_handle_synth(f,source,data,bytes);
+    HeapFree(GetProcessHeap(),0,data);
     UINT i=slot(f); if (returned[i]) u32_clip_handle_free(f,returned[i]); returned[i]=h;
     if (!h) u32_fail(87); return h;
   }

@@ -792,7 +792,6 @@ DECL(int, GetCurrencyFormatW, (DWORD, DWORD, const WCHAR *, const void *, WCHAR 
 DECL(DWORD, FormatMessageA, (DWORD, const void *, DWORD, DWORD, char *, DWORD, void *));
 DECL(DWORD, FormatMessageW, (DWORD, const void *, DWORD, DWORD, WCHAR *, DWORD, void *));
 DECL(BOOL, Beep, (DWORD, DWORD));
-DECL(BOOL, CreatePipe, (HANDLE *, HANDLE *, SECURITY_ATTRIBUTES *, DWORD));
 DECL(BOOL, PostQueuedCompletionStatus, (HANDLE, DWORD, uintptr_t, OVERLAPPED *));
 DECL(uint64_t, GetTickCount64, (void));
 DECL(BOOL, QueueUserWorkItem, (DWORD(W32API *)(void *), void *, ULONG));
@@ -1098,6 +1097,7 @@ static void search_and_legacy_files(void) {
   puts("PASS kernel32 upper SearchPath GetBinaryType ExpandEnvironmentStrings Win16 file API");
 }
 #include "regional_test.h"
+#include "nls_enum_test.h"
 static BOOL W32API enum_locale(WCHAR *name, DWORD flags, intptr_t param) {
   int *count = (int *)param;
   (*count)++;
@@ -1112,6 +1112,10 @@ static BOOL W32API enum_locale_a(char *lcid) {
   locale_count++;
   return !locale_stop;
 }
+DECL(DWORD, GetOEMCP, (void));
+DECL(DWORD, GetACP, (void));
+static int oem_italian;
+int k32_ui_language_host(int system) { (void)system; return oem_italian; }
 static void locale_tests(void) {
   CHECK(GetUserDefaultLCID() == 0x409 && GetSystemDefaultLCID() == 0x409 && GetThreadLocale() == 0x409);
   CHECK(GetUserDefaultLangID() == 0x409 && GetSystemDefaultLangID() == 0x409);
@@ -1182,6 +1186,16 @@ static void locale_tests(void) {
   } cp;
   CHECK(GetCPInfoExW(0, 0, &cp) && cp.max == 1 && cp.def[0] == '?' && cp.page == 1252 && cp.name[0] == '1');
   CHECK(GetCPInfoExW(1, 0, &cp) && cp.page == 437 && GetCPInfoExW(850, 0, &cp));
+  CHECK(GetOEMCP()==437 && GetACP()==1252);
+  oem_italian=1;
+  CHECK(GetOEMCP()==850 && GetACP()==1252);
+  CHECK(GetCPInfoExW(1,0,&cp) && cp.page==850);
+  static const char accented_oem[]="\xb7\xd4\xde\xe3\xeb";
+  static const WCHAR accented_wide[]={0xc0,0xc8,0xcc,0xd2,0xd9,0};
+  CHECK(MultiByteToWideChar(1,0,accented_oem,-1,w,300)==6 && !memcmp(w,accented_wide,sizeof(accented_wide)));
+  CHECK(WideCharToMultiByte(1,0,accented_wide,-1,a,64,0,0)==6 && !strcmp(a,accented_oem));
+  CHECK(MultiByteToWideChar(437,0,"\xb7",1,w,300)==1 && w[0]==0x2556);
+  oem_italian=0; CHECK(GetOEMCP()==437);
   CHECK(!GetCPInfoExW(932, 0, &cp) && last_error == 87 && !GetCPInfoExW(1252, 1, &cp));
   uint16_t types[8];
   CHECK(GetStringTypeExW(0x409, 1, W("Az5 ,\x80\xe9"), 7, types) && types[0] == 0x381 &&
@@ -1271,6 +1285,8 @@ static void locale_tests(void) {
   CHECK(GetCurrencyFormatW(0x409, 0, W("0.5"), 0, w, 300) == 6 && wide_equal(w, "$0.50"));
   CHECK(!GetCurrencyFormatW(0x409, 0, W("x"), 0, w, 300) && last_error == 87);
   regional_nls_tests();
+  regional_set_tests();
+  nls_enum_tests();
   puts("PASS kernel32 upper NLS LCID names locale info code pages types dates times numbers");
 }
 static void message_tests(void) {
@@ -1371,9 +1387,8 @@ static void *W32API sys_hook(const char *dll, const char *name) {
 }
 static void runtime_tests(void) {
   CHECK(Beep(440, 100) && Beep(0, 0));
-  HANDLE r = 0, wpipe = 0;
-  CHECK(!CreatePipe(&r, &wpipe, 0, 0) && last_error == 120 && !r && !wpipe);
-  CHECK(!CreatePipe(0, &wpipe, 0, 0) && last_error == 87);
+  /* CreatePipe is no longer a stub (fx-bc-ax8): files.c implements it over
+   * kernel byte pipes, covered by tests/host/win32/console_test.c. */
   CHECK(!PostQueuedCompletionStatus((HANDLE)1, 0, 0, 0) && last_error == 120);
   counter = 3723004000ull;
   CHECK(GetTickCount64() == 3723004);
@@ -1500,29 +1515,7 @@ static void runtime_tests(void) {
   puts("PASS kernel32 upper Beep pipes completion ticks work items timers once delay-load atoms time zones");
 }
 static void console_and_w21(void) {
-  static RTL_CRITICAL_SECTION lock;
-  (void)lock;
-  DWORD mode = 0, n = 9;
-  HANDLE file = CreateFileA("C:\\x.log", 0, 0, 0, 2, 0, 0);
-  CHECK(!GetConsoleMode(file, &mode) && last_error == 6 && !VerifyConsoleIoHandle(file));
-  CHECK(!GetConsoleMode(file, 0) && last_error == 87);
-  CHECK(AllocConsole());
-  HANDLE console = parameters.ConsoleHandle;
-  CHECK(console && GetConsoleMode(console, &mode) && mode == 7 && VerifyConsoleIoHandle(console));
-  CHECK(SetConsoleMode(console, 3) && GetConsoleMode(console, &mode) && mode == 3);
-  CHECK(!SetConsoleMode(console, 0x400) && last_error == 87 && !SetConsoleMode(file, 1) && last_error == 6);
-  uint8_t records[64];
-  CHECK(PeekConsoleInputA(console, records, 1, &n) && n == 0);
-  CHECK(!PeekConsoleInputA(file, records, 1, &n) && last_error == 6);
-  char text[8];
-  n = 9;
-  CHECK(ReadConsoleA(console, text, 8, &n, 0) && n == 0);
-  CHECK(!ReadConsoleA(file, text, 8, &n, 0) && last_error == 6);
-  n = 9;
-  CHECK(!ReadConsoleInputW(console, records, 1, &n) && n == 0 && last_error == 38);
-  CHECK(!ReadConsoleInputW(file, records, 1, &n) && last_error == 6);
-  CHECK(!ReadConsoleInputW(console, records, 1, 0) && last_error == 87);
-  CloseHandle(file);
+  /* fx-w32console: interactive console contracts run in test_console.py. */
   uintptr_t cookie = 0xfeed;
   HANDLE ctx = (HANDLE)(uintptr_t)0xfeed;
   void *old = (void *)0xfeed;
@@ -1531,8 +1524,10 @@ static void console_and_w21(void) {
   CHECK(!ActivateActCtx(0, &cookie) && last_error == 120 && cookie == 0xfeed);
   CHECK(CreateActCtxW(0) == K32_INVALID && last_error == 120);
   CHECK(!DeactivateActCtx(0, cookie) && last_error == 120);
-  CHECK(!FindActCtxSectionGuid(0, 0, 2, 0, 0) && last_error == 120);
-  CHECK(!FindActCtxSectionStringW(0, 0, 2, W("x"), 0) && last_error == 120);
+  /* fx-winpos: the lookups find no key, as Windows without the activation
+   * context data (ERROR_SXS_KEY_NOT_FOUND) */
+  CHECK(!FindActCtxSectionGuid(0, 0, 2, 0, 0) && last_error == 14007);
+  CHECK(!FindActCtxSectionStringW(0, 0, 2, W("x"), 0) && last_error == 14007);
   CHECK(!GetCurrentActCtx(&ctx) && ctx == (HANDLE)(uintptr_t)0xfeed && last_error == 120);
   last_error = 0;
   ReleaseActCtx(ctx);
@@ -1543,7 +1538,7 @@ static void console_and_w21(void) {
   CHECK(SetThreadDescription((HANDLE)1, W("t")) == (LONG)0x80004001 && last_error == 120);
   CHECK(diagnostics == 11);
   CHECK(!ActivateActCtx(0, &cookie) && diagnostics == 11);
-  puts("PASS kernel32 upper console log handle queries W21 activation context WOW64 description");
+  puts("PASS kernel32 upper W21 activation context WOW64 description");
 }
 int main(void) {
   teb.ProcessEnvironmentBlock = &peb;

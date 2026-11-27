@@ -1,0 +1,111 @@
+/* fx-gamecursor: production drivers/pointer_track.c while the full-screen
+ * lease route carries the mouse (proc/lease_input.c calls
+ * pointer_track_route with its position). An armed tracker takes the
+ * route's position at once (clamped to the leased mode), wakes the mover,
+ * and fbdev's cursor requests then read it (pointer_track_position); a
+ * disarmed tracker or another generation ignores it. The mover task is not
+ * run: its body is fbdev_cursor_track with that position.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#include <assert.h>
+#include <stdarg.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include <ciuki/cpu.h>
+#undef irq_save
+#undef irq_restore
+static unsigned irq_depth;
+#define irq_save() (++irq_depth)
+#define irq_restore(f) do { assert((f)==irq_depth); irq_depth--; } while (0)
+#include "../../src/kernel/drivers/pointer_track.c"
+
+void klog(const char *fmt, ...) { (void)fmt; }
+static struct fb_device fb={.width=640,.height=480,.generation=91};
+const struct fb_device *fbdev_get(void) { return &fb; }
+int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y) { (void)generation; (void)x; (void)y; return 0; }
+static unsigned wakes;
+void kwait_init(struct kwait *q) { (void)q; }
+void kwait_wake_irq(struct kwait *q, bool io) { (void)q; (void)io; wakes++; }
+void kwait_wake_all(struct kwait *q) { (void)q; wakes++; }
+bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
+{ (void)q; (void)cond; (void)arg; (void)deadline; return false; }
+static struct task fake_task;
+struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
+{ (void)name; (void)fn; (void)arg; (void)prio; return &fake_task; }
+
+int main(void)
+{
+    int32_t x, y;
+    /* not armed: the route moves nothing */
+    pointer_track_route(100, 100);
+    assert(!pointer_track_position(91, &x, &y) && !wakes);
+    struct ciuki_pointer_track t={.size=sizeof(t),.generation=91,.flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP,
+        .sequence=1,.x=320,.y=240,.hot_x=4,.hot_y=3,.speed=8,.clip_x=0,.clip_y=0,.clip_w=640,.clip_h=480};
+    t.acceleration=3; assert(pointer_track_publish(&t)==-EINVAL);
+    t.acceleration=1; t.threshold1=6; t.threshold2=10;
+    assert(!pointer_track_publish(&t));
+    assert(track.threshold1==6 && track.threshold2==10 && track.acceleration==1);
+    /* Older producers keep their existing linear behavior. */
+    t.size=CIUKI_POINTER_TRACK_V2_SIZE;
+    assert(!pointer_track_publish(&t) && !track.acceleration);
+    t.size=sizeof(t); assert(!pointer_track_publish(&t) && track.acceleration==1);
+    t.acceleration=0; assert(!pointer_track_publish(&t));
+    assert(pointer_track_position(91, &x, &y) && x==316 && y==237);
+    unsigned before=wakes;
+    pointer_track_route(500, 400);
+    assert(pointer_track_position(91, &x, &y) && x==496 && y==397 && wakes==before+1);
+    /* the same position wakes nobody; outside the mode is clamped */
+    pointer_track_route(500, 400); assert(wakes==before+1);
+    pointer_track_route(900, -5);
+    assert(pointer_track_position(91, &x, &y) && x==639-4 && y==0-3);
+    /* another generation (the desktop's own mode after the lease) reads nothing */
+    assert(!pointer_track_position(55, &x, &y));
+    /* disarmed at the revoke: the route is ignored again */
+    pointer_track_disarm(); before=wakes;
+    pointer_track_route(10, 10);
+    assert(!pointer_track_position(91, &x, &y) && wakes==before && !irq_depth);
+    puts("PASS fx-gamecursor pointer track route: an armed tracker takes the routed position (clamped), wakes the mover once per change, ignores it disarmed or on another generation");
+
+    /* fx-gamecursor2: a 320x200 surface at scale 2 centred on 640x480 (oy
+     * 40), the lease window's client at (16,24) of an 800x600 desktop, window
+     * scale 1: the tracker keeps the desktop's coordinates and maps them as
+     * compositor.c lease_pointer_map does. */
+    struct ciuki_pointer_track m={.size=sizeof(m),.generation=91,
+        .flags=CIUKI_POINTER_TRACK_ARMED|CIUKI_POINTER_TRACK_CLIP|CIUKI_POINTER_TRACK_MAP,
+        .sequence=10,.x=116,.y=74,.hot_x=4,.hot_y=3,.speed=8,.clip_x=16,.clip_y=24,.clip_w=320,.clip_h=200,
+        .map_x=0,.map_y=40,.origin_x=16,.origin_y=24,.divisor=1,.scale=2,.space_width=800,.space_height=600};
+    assert(!pointer_track_publish(&m));
+    assert(pointer_track_position(91, &x, &y) && x==0+(116-16)*2-4 && y==40+(74-24)*2-3);
+    /* motion at interrupt time, in desktop units: one unit is two pixels */
+    pointer_track_motion(0, 5, 11); pointer_track_motion(1, -3, 12);
+    assert(pointer_track_position(91, &x, &y) && x==(121-16)*2-4 && y==40+(71-24)*2-3);
+    /* the clip is the leased surface in the desktop's space (800x600 is not
+     * the 640x480 mode: a position past the mode's width is valid) */
+    pointer_track_route(700, 500);
+    assert(pointer_track_position(91, &x, &y) && x==(335-16)*2-4 && y==40+(223-24)*2-3);
+    /* window scale 2 (divisor): C integer division as the desktop's */
+    m.divisor=2; m.sequence=13; m.x=117; m.y=75; m.clip_w=640; m.clip_h=400;
+    assert(!pointer_track_publish(&m));
+    assert(pointer_track_position(91, &x, &y) && x==((117-16)/2)*2-4 && y==40+((75-24)/2)*2-3);
+    /* the record before the map (60 bytes) is still accepted, without MAP */
+    struct ciuki_pointer_track v1=t; v1.size=CIUKI_POINTER_TRACK_V1_SIZE; v1.sequence=14;
+    assert(!pointer_track_publish(&v1) && pointer_track_position(91, &x, &y) && x==320-4 && y==240-3);
+    v1.flags|=CIUKI_POINTER_TRACK_MAP; assert(pointer_track_publish(&v1)==-EINVAL);
+    /* MAP needs CLIP, a divisor and scale 1..8, a bounded space; the position
+     * and clip lie in the space */
+    struct ciuki_pointer_track bad=m; bad.flags&=~CIUKI_POINTER_TRACK_CLIP; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.divisor=0; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.scale=9; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.space_width=0; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.space_height=20000; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.x=800; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.clip_w=800; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.map_x=70000; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.flags|=8u; assert(pointer_track_publish(&bad)==-EINVAL);
+    bad=m; bad.size=sizeof(bad)-4; assert(pointer_track_publish(&bad)==-EINVAL);
+    /* without MAP the space is the mode: 700 is past 640 */
+    bad=t; bad.x=700; assert(pointer_track_publish(&bad)==-EINVAL);
+    assert(!irq_depth);
+    puts("PASS fx-gamecursor2 pointer track map: a scaled, centred lease maps the desktop's position (motion, route, window scale) onto the leased mode; the 60-byte record still works; map validation");
+    return 0;
+}

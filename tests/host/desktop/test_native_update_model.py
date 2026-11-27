@@ -13,6 +13,9 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     result = importlib.util.module_from_spec(spec)
@@ -29,18 +32,20 @@ class NativeUpdateModelTests(unittest.TestCase):
                  "-ffunction-sections", "-fdata-sections", "-fno-builtin-memcmp", *icons.defines(),
                  "-I", str(ROOT / "src/kernel/include"), "-include", str(ROOT / "tests/host/desktop/replay_base.h")]
         common = [*(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon", "recent", "client")),
-                  "apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/accessories/acc.c"]
+                  "apps/desktop/compositor.c", "apps/desktop/theme.c", "apps/accessories/acc.c",
+                  "apps/desktop/protocol.c"]   # desk_message: libdeskui client.c scroll hint (57da710cd)
         cases = {
-            "terminal": ["apps/terminal/app.c", "apps/terminal/commands.c", "apps/terminal/format.c", "apps/terminal/script.c", "apps/terminal/lua.c", "apps/tasks/model.c", "apps/files/model.c", "tests/host/desktop/fake_vfs.c"],
+            "terminal": ["apps/terminal/app.c", "apps/terminal/core.c", "apps/terminal/admin.c", "apps/terminal/commands.c",   # fx-sshcmd: engine split (core.c, admin.c)
+                          "apps/terminal/format.c", "apps/terminal/script.c", "apps/terminal/lua.c", "apps/tasks/model.c", "apps/files/model.c", "tests/host/desktop/fake_vfs.c"],
             "gfx": ["apps/gfxdemo/app.c", "apps/gfxdemo/scene.c"],
             "dosbox": [],
             "demo": [],
             "calc": ["apps/accessories/calc_view.c", "apps/accessories/calc_model.c"],
             "clock": ["apps/accessories/clock_view.c", "apps/accessories/clock_model.c"],
-            "help": ["apps/accessories/"+n for n in ("help_view.c","help_topics.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c")]
+            "help": ["apps/accessories/"+n for n in ("help_view.c","help_topics.c","help_navigation.c","help_wizard.c","helpfile.c","help_hlp.c","help_chm.c","help_markup.c","help_render.c","viewer_stb.c")]
                     + ["sdk/win32/lz32/mspack/chmd.c","sdk/win32/lz32/mspack/lzxd.c"],
             "charmap": ["apps/accessories/charmap_view.c", "apps/accessories/charmap_model.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c"],
-            "viewer": ["apps/accessories/viewer_view.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_stb.c", "apps/accessories/wallpaper.c", "apps/desktop/settings.c", "apps/desktop/protocol.c"],
+            "viewer": ["apps/accessories/viewer_view.c", "apps/accessories/viewer_model.c", "apps/accessories/viewer_wang.c", "apps/accessories/viewer_stb.c", "apps/accessories/scan.c", "apps/accessories/wallpaper.c", "apps/desktop/settings.c"],
             "mixer": ["apps/accessories/mixer_view.c"],
             "music": ["apps/music/view.c"],
             "paint": ["apps/paint/paint.c", "apps/paint/io.c", "apps/paint/stb.c", "apps/paint/xform.c"],
@@ -49,8 +54,8 @@ class NativeUpdateModelTests(unittest.TestCase):
             "ide": ["apps/ciukide/app.c", "apps/ciukide/model.c", "apps/ciukide/job.c", "apps/ciuknote/doc.c"],
             "regedit": ["apps/regedit/app.c", *(str(p.relative_to(ROOT)) for p in sorted((ROOT / "sdk/libreg").glob("*.c")))],
             "files": ["apps/files/app.c", "apps/files/model.c", "apps/files/transfer.c", "tests/host/desktop/fake_vfs.c", "apps/desktop/autoplay_content.c"],
-            "control": ["apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "apps/desktop/settings.c", "apps/desktop/sounds.c",
-                        "apps/desktop/wallpaper.c", "apps/desktop/image.c", "apps/desktop/protocol.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c"],
+            "control": ["apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "apps/desktop/settings.c", "apps/desktop/sounds.c",
+                        "apps/desktop/wallpaper.c", "apps/desktop/image.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c"],
         }
         with tempfile.TemporaryDirectory(prefix="native-update-", dir=parent) as tmp:
             work = Path(tmp)
@@ -86,7 +91,7 @@ class NativeUpdateModelTests(unittest.TestCase):
                     extra = [*gl.includes(), str(gl.host(sanitize=True)), "-Wl,--wrap=gfx_cube", "-Wl,--wrap=gfx_sprites"]
                 if name in ("control", "charmap"):
                     ft = module("native_model_ft", ROOT / "sdk/freetype/build.py")
-                    extra = [*ft.includes(), str(ft.host())]
+                    extra = [*CONTROL_INCLUDES, *ft.includes(), str(ft.host())]
                 binary = work / name
                 command = [*flags, "-DCASE_" + name.upper(), "-Wl,--wrap=poll", "-Wl,--wrap=clock_gettime", "-Wl,--gc-sections", "-Wl,--wrap=memcmp", "-Wl,--wrap=du_fill",
                            str(ROOT / "tests/host/desktop/native_update_model_test.c"), *objects,

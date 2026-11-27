@@ -4,6 +4,7 @@
 #include "../../../apps/libdeskui/clipfile.h"
 #include "../../../apps/files/model.h"
 #include <assert.h>
+#include "legacy_dib_fixtures.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,6 +61,82 @@ static void test_text(void)
     assert(!du_clip_put(13,malformed,sizeof(malformed)) && !du_clip_get(1,&data,&n));
     assert(!strcmp(data,"?a")); free(data); assert(!du_clip_close());
 }
+static void test_international_text(void)
+{
+    /* Independent literal vectors (Unicode and Windows code page mappings),
+     * not values derived from the implementation's generated tables. */
+    static const struct {
+        unsigned locale, unicode;
+        const char *ansi, *oem;
+    } cases[]={
+        {0x419,0x416,"\xc6","\x86"}, {0x415,0x141,"\xa3","\x9d"},
+        {0x408,0x3a9,"\xd9","\x97"}, {0x41f,0x11e,"\xd0","\xa6"},
+        {0x411,0x3042,"\x82\xa0","\x82\xa0"},
+        {0x804,0x4e2d,"\xd6\xd0","\xd6\xd0"},
+        {0x404,0x4e2d,"\xa4\xa4","\xa4\xa4"},
+        {0x412,0xac00,"\xb0\xa1","\xb0\xa1"},
+        {0x41e,0xe01,"\xa1","\xa1"}, {0x42a,0x110,"\xd0","\xd0"},
+        {0x425,0xd5,"\xd5","\xe5"}
+    };
+    const unsigned formats[]={1,7,13};
+    for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+        unsigned char locale[4],wide[4]={0}; desk_put32(locale,cases[i].locale);
+        wide[0]=cases[i].unicode; wide[1]=cases[i].unicode>>8;
+        const void *values[]={cases[i].ansi,cases[i].oem,wide};
+        unsigned sizes[]={strlen(cases[i].ansi)+1,strlen(cases[i].oem)+1,4};
+        for (unsigned source=0;source<3;source++) {
+            assert(!du_clip_open() && !du_clip_empty());
+            assert(!du_clip_put(16,locale,4) && !du_clip_put(formats[source],values[source],sizes[source]));
+            assert(!du_clip_close());
+            /* Another client consumes every form, with the original bytes
+             * retained and no process-local converter involved. */
+            client=client==1 ? 2 : 1; assert(!du_clip_open());
+            for (unsigned target=0;target<3;target++) {
+                void *data=NULL; uint32_t n=0;
+                assert(!du_clip_get(formats[target],&data,&n));
+                assert(n==sizes[target] && !memcmp(data,values[target],n)); free(data);
+            }
+            assert(!du_clip_close());
+        }
+    }
+    client=1;
+    puts("PASS fx-bc international clipboard ANSI/OEM/Unicode: 11 locales, all nine format pairs, cross-client");
+}
+static void test_text_conversion_bounds(void)
+{
+    unsigned char locale[4]; desk_put32(locale,0x411);
+    assert(!du_clip_open() && !du_clip_empty() && !du_clip_put(16,locale,4));
+    /* One unpaired DBCS lead, followed by the terminator: never read past
+     * the block or consume that terminator as a second byte. */
+    assert(!du_clip_put(1,"\x82",2)); void *data=NULL; uint32_t n=0;
+    assert(!du_clip_get(13,&data,&n) && n==4 && ((unsigned char *)data)[0]==0xfd && ((unsigned char *)data)[1]==0xff); free(data);
+    const unsigned count=70000;
+    unsigned char *wide=calloc(count+1,2); assert(wide);
+    for (unsigned i=0;i<count;i++) { wide[2*i]=0x42; wide[2*i+1]=0x30; }
+    assert(!du_clip_empty() && !du_clip_put(16,locale,4) && !du_clip_put(13,wide,(count+1)*2));
+    free(wide); assert(!du_clip_get(1,&data,&n) && n==count*2+1);
+    for (unsigned i=0;i<count;i++) assert(((unsigned char *)data)[i*2]==0x82 && ((unsigned char *)data)[i*2+1]==0xa0);
+    assert(!((unsigned char *)data)[n-1]); free(data);
+    unsigned char pair[]={0x3d,0xd8,0x36,0xdc,'x',0,0,0};
+    assert(!du_clip_empty() && !du_clip_put(16,locale,4) && !du_clip_put(13,pair,sizeof(pair)));
+    assert(!du_clip_get(1,&data,&n) && n==3 && !memcmp(data,"?x",3)); free(data);
+    desk_put32(locale,0xffff);
+    assert(!du_clip_empty() && !du_clip_put(16,locale,4) && !du_clip_put(1,"exact",6));
+    assert(!du_clip_get(1,&data,&n) && n==6 && !memcmp(data,"exact",6)); free(data);
+    assert(!du_clip_get(13,&data,&n) && n==12 && ((unsigned char *)data)[0]=='e'); free(data);
+    unsigned char bestfit[]={0x21,0xff,0x12,0x22,0,0}; /* fullwidth A, minus */
+    assert(!du_clip_empty() && !du_clip_put(13,bestfit,sizeof(bestfit)));
+    assert(!du_clip_get(1,&data,&n) && n==3 && !memcmp(data,"A-",3)); free(data);
+    /* Output quota is checked before allocating or publishing a partial
+     * conversion, including the final UTF-16 terminator. */
+    unsigned size=DESK_CLIP_ITEM_MAX/2+1;
+    char *large=malloc(size); assert(large); memset(large,'x',size-1); large[size-1]=0;
+    desk_put32(locale,0x409);
+    assert(!du_clip_empty() && !du_clip_put(16,locale,4) && !du_clip_put(1,large,size)); free(large);
+    assert(du_clip_get(13,&data,&n)==-ENOMEM && !data);
+    assert(!du_clip_empty() && !du_clip_close());
+    puts("PASS fx-bc clipboard truncated DBCS, 70000-character expansion, surrogate fallback, unsupported locale and output quota");
+}
 static void test_delayed_and_limits(void)
 {
     assert(!du_clip_open() && !du_clip_empty());
@@ -109,6 +186,66 @@ static void test_dib(void)
     desk_put32(bitfields+40,0xf800); desk_put32(bitfields+44,0x7e0); desk_put32(bitfields+48,31); bitfields[53]=0xf8;
     assert(!clip_dib_decode(bitfields,56,&pixels,&w,&h) && pixels[0]==0xff0000); free(pixels);
     desk_put32(bitfields+44,0xf800); assert(clip_dib_decode(bitfields,56,&pixels,&w,&h)==-EINVAL);
+}
+static void test_legacy_dib(void)
+{
+    for (unsigned kind=0;kind<8;kind++) {
+        struct legacy_fixture f=legacy_fixture(kind);
+        uint32_t *pixels=NULL; unsigned w=0,h=0;
+        assert(!clip_dib_decode(f.data,f.bytes,&pixels,&w,&h));
+        assert(w==f.width && h==f.height && !memcmp(pixels,f.rgb,w*h*4)); free(pixels);
+        for (unsigned n=0;n<f.bytes;n++) {
+            pixels=(void *)(uintptr_t)1; w=99; h=99;
+            assert(clip_dib_decode(f.data,n,&pixels,&w,&h)==-EINVAL);
+            assert(pixels==(void *)(uintptr_t)1 && w==99 && h==99);
+        }
+        /* Shared store preserves compressed bytes between two clients. */
+        client=1; assert(!du_clip_open() && !du_clip_empty());
+        assert(!du_clip_put(8,f.data,f.bytes) && !du_clip_close());
+        client=2; void *packed=NULL; uint32_t n;
+        assert(!du_clip_open() && !du_clip_get(8,&packed,&n) && !du_clip_close());
+        assert(n==f.bytes && !memcmp(packed,f.data,n));
+        assert(!clip_dib_decode(packed,n,&pixels,&w,&h)); free(packed);
+        void *encoded=NULL; uint32_t bytes;
+        assert(!clip_dib_encode(pixels,w,w,h,&encoded,&bytes)); free(pixels);
+        assert(!clip_dib_decode(encoded,bytes,&pixels,&w,&h));
+        assert(!memcmp(pixels,f.rgb,w*h*4)); free(pixels); free(encoded);
+        if (kind==1 || kind==2 || kind>=6) {
+            /* Final EOL before EOB is legal even after the last image row. */
+            f.data[f.bytes-1]=0; f.data[f.bytes]=0; f.data[f.bytes+1]=1;
+            fixture32(f.data+20,f.bytes-f.offset+2);
+            assert(!clip_dib_decode(f.data,f.bytes+2,&pixels,&w,&h));
+            assert(!memcmp(pixels,f.rgb,w*h*4)); free(pixels);
+            f.data[f.bytes-1]=1; fixture32(f.data+20,f.bytes-f.offset);
+            fixture32(f.data+8,(uint32_t)-3); assert(clip_dib_decode(f.data,f.bytes,&pixels,&w,&h)==-EINVAL);
+            fixture32(f.data+8,3);
+            f.data[f.offset+3]=255; /* invalid palette reference / packed nibbles */
+            assert(clip_dib_decode(f.data,f.bytes,&pixels,&w,&h)==-EINVAL);
+        }
+    }
+    struct legacy_fixture f=legacy_fixture(1);
+    uint32_t *sentinel=(void *)(uintptr_t)1; unsigned w=99,h=99;
+    const unsigned offsets[]={0,4,8,12,14,16,20,32};
+    const uint32_t invalid[]={41,0xffffffff,0x80000000,2,4,2,0xffffffff,0xffffffff};
+    for (unsigned i=0;i<sizeof(offsets)/sizeof(offsets[0]);i++) {
+        struct legacy_fixture bad=f; fixture32(bad.data+offsets[i],invalid[i]);
+        assert(clip_dib_decode(bad.data,bad.bytes,&sentinel,&w,&h)==-EINVAL);
+        assert(sentinel==(void *)(uintptr_t)1 && w==99 && h==99);
+    }
+    /* A valid prefix must not publish anything when a later run or delta
+     * escapes the image. Test both dimensions and both compressed depths. */
+    for (unsigned kind=1;kind<=2;kind++) for (unsigned which=0;which<3;which++) {
+        f=legacy_fixture(kind); unsigned at=f.offset;
+        const uint8_t bad[]={1,kind==1 ? 1 : 0x10,0,2,0,0,0,1};
+        memcpy(f.data+at,bad,sizeof(bad)); fixture32(f.data+20,sizeof(bad));
+        if (which==0) f.data[at]=8;
+        if (which==1) f.data[at+4]=255;
+        if (which==2) f.data[at+5]=255;
+        assert(clip_dib_decode(f.data,at+sizeof(bad),&sentinel,&w,&h)==-EINVAL);
+        assert(sentinel==(void *)(uintptr_t)1 && w==99 && h==99);
+    }
+    client=1;
+    puts("PASS fx-os-dib CORE triples, RLE4/8 encoded/absolute padding EOL/EOB/deltas, all truncations, shared-store round trip");
 }
 static void test_files_and_clp(void)
 {
@@ -176,7 +313,7 @@ int main(void)
     clip_init(&store); test_g5b(); clip_destroy(&store);
 
     client=1; clip_init(&store); du_clip_bind(transport,&store);
-    test_protocol(); test_text(); test_delayed_and_limits(); test_menu_cache(); test_dib(); test_files_and_clp();
+    test_protocol(); test_text(); test_international_text(); test_text_conversion_bounds(); test_delayed_and_limits(); test_menu_cache(); test_dib(); test_legacy_dib(); test_files_and_clp();
     du_clip_bind(NULL,NULL); clip_destroy(&store);
     puts("PASS G5 protocol IDs, descriptors, cross-client native/ANSI/Unicode/OEM+locale, exclusive access, owner death, delayed rendering, quotas, DIB, CF_HDROP move sequence, CLP round-trip and malformed files"); fflush(stdout);
     return 0;

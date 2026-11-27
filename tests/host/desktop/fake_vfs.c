@@ -29,16 +29,20 @@ static int readonly(const char *p) { return under(p, fake_readonly); }
 
 int fake_lookup(const char *p) { for (int i = 0; i < FAKE_NODES; i++) if (fake_nodes[i].live && same(fake_nodes[i].path, p)) return i; return -1; }
 
+char fake_session_prefix[FM_PATH];
 int fake_create(const char *p, enum fm_type type)
 {
     if (fake_lookup(p) >= 0) return -EEXIST;
-    for (int i = 0; i < FAKE_NODES; i++) if (!fake_nodes[i].live) {
+    int high = under(p, fake_session_prefix);   /* fx-rtfm round 3: fake_vfs.h */
+    for (int k = 0; k < FAKE_NODES; k++) { int i = high ? FAKE_NODES - 1 - k : k; if (!fake_nodes[i].live) {
         memset(&fake_nodes[i], 0, sizeof(fake_nodes[i]));
         fake_nodes[i].live = 1; snprintf(fake_nodes[i].path, FM_PATH, "%s", p);
-        fake_nodes[i].meta = (struct fm_meta){type, 0, (uint64_t)i + 1, fake_volume(p),
-                                               type == FM_DIR ? 0040777u : 0100666u, 1791700000 + i * 60, 0, 0, 0, 0};
+        fake_nodes[i].meta = (struct fm_meta){.type=type, .ino=(uint64_t)i+1, .dev=fake_volume(p),
+            .mode=type==FM_DIR ? 0040777u : 0100666u, .modified=1791700000+i*60,
+            .created=1791600000+i*60, .accessed=1791800000+i*60,
+            .time_mask=FM_TIME_CREATED|FM_TIME_ACCESSED};
         return i;
-    }
+    } }
     return -ENOSPC;
 }
 
@@ -72,6 +76,7 @@ static int list(void *ctx, const char *p, unsigned flags,fm_emit emit, void *arg
     if (fake_nodes[n].meta.type != FM_DIR) return -ENOTDIR;
     /* Emit in creation order, like an unsorted FAT directory. */
     for (int i = 0; i < FAKE_NODES; i++) if (fake_nodes[i].live && i != n && fm_beneath(fake_nodes[i].path, fake_nodes[n].path)) {
+        if (!strcmp(fake_nodes[n].path, "/") && fake_nodes[i].path[1] == '/') continue;   /* a UNC server is not inside C:\\ */
         const char *name = fake_nodes[i].path + strlen(fake_nodes[n].path);
         if (*name == '/') name++;
         if (*name && !strchr(name, '/')) { r = emit(name, &fake_nodes[i].meta, arg); if (r) return r; }
@@ -170,14 +175,18 @@ static int metadata_node(void *ctx, const char *p, const struct fm_meta *m)
 {
     (void)ctx; int n = fake_lookup(p); assert(n >= 0);
     fake_nodes[n].meta.mode = m->mode; fake_nodes[n].meta.modified = m->modified; fake_metadata_count++;
+    /* fx-sshchk round 6: a folder's hidden/system/read-only bits, as apps/files/vfs.c copy_metadata sets them */
+    if (m->type == FM_DIR && fake_nodes[n].meta.type == FM_DIR) fake_nodes[n].meta.attributes = m->attributes & 7u;
     return 0;
 }
 
 struct fm_vfs fake_vfs = {NULL, list, stat_node, mkdir_node, rename_node, unlink_node, rmdir_node,
-                          open_node, read_node, write_node, sync_node, close_node, metadata_node, NULL};
+                          open_node, read_node, write_node, sync_node, close_node, metadata_node, NULL, NULL, NULL};
 
+static uint64_t fake_capacity(char drive) { (void)drive; return 512ull << 20; }
 void fake_reset(void)
 {
+    rb_capacity_hook=fake_capacity;
     memset(fake_nodes, 0, sizeof(fake_nodes)); memset(fds, 0, sizeof(fds));
     fake_countdown = fake_operations = fake_metadata_count = fake_short_io = 0;
     fake_readonly[0] = fake_gone[0] = 0; fake_gone_after = -1; fake_rofs_first = 0;

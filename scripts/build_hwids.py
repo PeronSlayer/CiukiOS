@@ -74,13 +74,16 @@ def strip_comment(line):
     return line
 
 
-def ascii_name(value):
+def ascii_text(value):
     value = value.strip().strip('"').replace('""', '"')
     value = value.encode('ascii', errors='ignore').decode('ascii')
     value = re.sub(r'\s+', ' ', value)
     value = re.sub(r'[^A-Za-z0-9 .,()_+&/#:\-]', '', value).strip(' .')
-    value = re.sub(r'\s+', ' ', value)
-    return value[:64].rstrip(' .')
+    return re.sub(r'\s+', ' ', value)
+
+
+def ascii_name(value):
+    return ascii_text(value)[:64].rstrip(' .')
 
 
 def assignment(line):
@@ -93,7 +96,19 @@ def assignment(line):
     return line, ''
 
 
-def parse_inf(text, scoped=False, allowed=None):
+def parse_inf(text, scoped=False, allowed=None, qualified=None):
+    """Model rows naming a bare VEN/DEV or VID/PID pair.
+
+    fx-areafix2: a hardware ID qualified past the pair (PCI &SUBSYS_, &REV_,
+    &CC_; USB &REV_, &MI_) names only the devices that carry that subsystem,
+    revision or interface (Windows matches it only against that hardware ID,
+    Microsoft "Identifiers for PCI Devices"/"Standard USB Identifiers"), so it
+    never names the pair. Such rows go to `qualified`, when given, as
+    (kind, key, description, subsystem) for the caller's device-name fallback;
+    subsystem is "subvendor:subdevice" (lower-case hex) for a PCI row
+    qualified by &SUBSYS_ alone, the hardware ID that names exactly that
+    subsystem (SUBSYS_ssssvvvv: subdevice ssss, subvendor vvvv), else None.
+    """
     sections = {}
     current = ''
     for raw in text.replace('\\\r\n', '').replace('\\\n', '').splitlines():
@@ -148,24 +163,40 @@ def parse_inf(text, scoped=False, allowed=None):
             model = fields(rhs)
             if len(model) < 2 or not model[0].strip():
                 continue
-            for match in ID_RE.finditer(','.join(model[1:])):
+            ids = ','.join(model[1:])
+            for match in ID_RE.finditer(ids):
                 if match.group(1):
                     kind, vendor, device = 'pci', match.group(2), match.group(3)
                 else:
                     kind, vendor, device = 'usb', match.group(6), match.group(7)
                 key = f'{vendor.lower()}:{device.lower()}'
+                more = ids[match.end():match.end() + 1] == '&'
+                narrowed = bool(match.group(4)) or more
+                subsystem = None
+                if match.group(4) and not more:
+                    subsystem = f'{match.group(4)[4:].lower()}:{match.group(4)[:4].lower()}'
                 if desc and (not scoped or in_class or key in (allowed or {}).get(kind, set())):
-                    found.append((kind, key, desc))
+                    if not narrowed:
+                        found.append((kind, key, desc))
+                    elif qualified is not None:
+                        qualified.append((kind, key, desc, subsystem))
     return found
 
 
-def collect(root, scoped=False, allowed=None):
+def collect(root, scoped=False, allowed=None, qualified_only=None, subsystems=None):
+    """Pair names from unqualified model rows. `qualified_only`, when given,
+    receives {'pci': {key: names}, 'usb': {key: names}} for the pairs the
+    collection names only through subsystem/revision/interface-qualified rows
+    (names: the set of those rows' descriptions). `subsystems`, when given,
+    receives {"vvvv:dddd:ssss:SSSS": name} from the PCI rows qualified by
+    &SUBSYS_ alone (duplicates: the shortest name, as for pairs)."""
     pci, usb = {}, {}
+    narrowed = []
     infs = sorted((p for p in root.rglob('*') if p.is_file() and p.suffix.casefold() == '.inf'),
                   key=lambda p: p.as_posix().casefold())
     for path in infs:
         try:
-            records = parse_inf(decode_inf(path), scoped=scoped, allowed=allowed)
+            records = parse_inf(decode_inf(path), scoped=scoped, allowed=allowed, qualified=narrowed)
         except (OSError, UnicodeError):
             continue
         for kind, key, name in records:
@@ -173,11 +204,53 @@ def collect(root, scoped=False, allowed=None):
             old = dest.get(key)
             if old is None or (len(name), name.casefold(), name) < (len(old), old.casefold(), old):
                 dest[key] = name
+    if qualified_only is not None:
+        for kind in ('pci', 'usb'):
+            qualified_only.setdefault(kind, {})
+        for kind, key, name, _subsystem in narrowed:
+            if key not in (pci if kind == 'pci' else usb):
+                qualified_only[kind].setdefault(key, set()).add(name)
+    if subsystems is not None:
+        for kind, key, name, subsystem in narrowed:
+            if kind != 'pci' or not subsystem:
+                continue
+            full = f'{key}:{subsystem}'
+            old = subsystems.get(full)
+            if old is None or (len(name), name.casefold(), name) < (len(old), old.casefold(), old):
+                subsystems[full] = name
     return infs, dict(sorted(pci.items())), dict(sorted(usb.items()))
 
 
+VENDOR_SUFFIX_RE = re.compile(
+    r'(?i)(?:,?\s+(?:Co\.,?\s*Ltd|Co|Ltd|Inc|Incorporated|Corporation|Corp|Limited|Company|GmbH|AG)\.?)+$')
+
+
+def public_label(vendor, device):
+    """A pci.ids/usb.ids device line as a label of at most 64 characters.
+
+    The vendor's bracketed short name ("Advanced Micro Devices, Inc.
+    [AMD/ATI]" -> "AMD/ATI") or its name without the company form ("Realtek
+    Semiconductor Co., Ltd." -> "Realtek Semiconductor") leaves room for the
+    device part; a longer label ends at a word boundary.
+    """
+    short = re.search(r'\[([^\]]+)\]\s*$', vendor)
+    vendor = short[1] if short else VENDOR_SUFFIX_RE.sub('', vendor.strip()) or vendor
+    text = ascii_text(vendor + ' ' + device)
+    name = ascii_name(text)
+    if len(text) > 64 and text[64] != ' ':
+        cut = name.rfind(' ')
+        if cut > len(vendor):
+            name = name[:cut].rstrip(' .,/-')
+    return name
+
+
 def parse_ids(text):
-    """Read vendor/device rows only; class/subsystem/interface rows are separate."""
+    """Read vendor/device rows only; class/subsystem/interface rows are separate.
+
+    Subsystem rows (two tabs: subvendor subdevice name) name a device only
+    when both subsystem IDs match (pci.ids format; pciutils lib/names.c);
+    the pair table keeps the device line's name.
+    """
     vendor = None
     result = {}
     for line in text.splitlines():
@@ -188,7 +261,7 @@ def parse_ids(text):
         if top:
             vendor = (top[1].lower(), top[2])
         elif device and vendor:
-            name = ascii_name(vendor[1] + ' ' + device[2])
+            name = public_label(vendor[1], device[2])
             if name:
                 result.setdefault(vendor[0] + ':' + device[1].lower(), name)
         elif not line.startswith('\t'):
@@ -204,10 +277,24 @@ def read_snapshot(kind, path):
     return parse_ids(data.decode('utf-8'))
 
 
-def database_names(pci, usb, pci_ids, usb_ids, scope):
-    """Supplement only individually classified pairs; INF labels always win."""
+def database_names(pci, usb, pci_ids, usb_ids, scope, qualified_only=None):
+    """Supplement only individually classified pairs; INF labels always win.
+
+    Pairs an in-class INF names only through qualified IDs (fx-areafix2) take
+    the public database's device name, as lspci names a device by its device
+    line whatever its subsystem. Without one, only a pair the retro scope
+    requires to be named falls back to its qualified rows' descriptions (the
+    shortest, as for duplicates: in the collection these are ATI's own family
+    names of secondary display functions); any other pair stays unnamed.
+    """
     result = {'pci': dict(pci), 'usb': dict(usb)}
     for kind, source in (('pci', pci_ids), ('usb', usb_ids)):
+        scoped = {key for keys in scope[kind].values() for key in keys}
+        for key, names in sorted((qualified_only or {}).get(kind, {}).items()):
+            if key in source:
+                result[kind].setdefault(key, source[key])
+            elif key in scoped:
+                result[kind].setdefault(key, min(names, key=lambda n: (len(n), n.casefold(), n)))
         for category, keys in scope[kind].items():
             if category not in CLASSES:
                 raise ValueError(f'unsupported hardware class: {category}')
@@ -217,6 +304,26 @@ def database_names(pci, usb, pci_ids, usb_ids, scope):
                 if key in source:
                     result[kind].setdefault(key, source[key])
     return dict(sorted(result['pci'].items())), dict(sorted(result['usb'].items()))
+
+
+def subsystem_names(pci, subsystems, scope):
+    """fx-areafix2: "vvvv:dddd:ssss:SSSS" keys (vendor, device, subvendor,
+    subdevice) for the retro-scope pairs the table names, where the
+    subsystem's INF name differs from the pair's (bounded: every named pair
+    would add about 530 KB, over MAX_JSON; the scoped pairs add about 140 KB). Windows names a device by its most specific
+    matching hardware ID (SUBSYS first), and a subsystem name applies only
+    when both subvendor and subdevice match: runtime lookups try this key
+    first, then the pair. Its closing quote keeps the pair key "vvvv:dddd"
+    from matching inside it."""
+    result = dict(pci)
+    scoped = {key for keys in scope['pci'].values() for key in keys}
+    for key, name in subsystems.items():
+        if not re.fullmatch(r'[0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}:[0-9a-f]{4}', key):
+            raise ValueError(f'invalid subsystem hardware ID: {key}')
+        pair = key[:9]
+        if pair in scoped and pair in pci and pci[pair] != name:
+            result[key] = name
+    return dict(sorted(result.items()))
 
 
 def encoded(data):
@@ -258,9 +365,12 @@ def main(argv=None):
     scope = json.loads((ROOT / 'assets/hwids/retro-scope.json').read_text())
     allowed = {kind: {key for keys in scope[kind].values() for key in keys}
                for kind in ('pci', 'usb')}
-    infs, pci, usb = collect(root, scoped=True, allowed=allowed)
+    qualified_only, subsystems = {}, {}
+    infs, pci, usb = collect(root, scoped=True, allowed=allowed, qualified_only=qualified_only,
+                             subsystems=subsystems)
     pci = native_names(pci)
-    pci, usb = database_names(pci, usb, pci_ids, usb_ids, scope)
+    pci, usb = database_names(pci, usb, pci_ids, usb_ids, scope, qualified_only)
+    pci = subsystem_names(pci, subsystems, scope)
     pbytes, ubytes = encoded(pci), encoded(usb)
     if len(pbytes) + len(ubytes) > MAX_JSON:
         print(f'error: combined JSON size {len(pbytes) + len(ubytes)} exceeds {MAX_JSON}', file=sys.stderr)

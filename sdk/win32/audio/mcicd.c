@@ -76,16 +76,23 @@ static uint32_t map_error(int e) {
   default: return MCIERR_HARDWARE;
   }
 }
+static uint32_t track_index(struct cd *c, uint32_t position);
 static void log_path(struct cd *c, const char *reason) {
 #ifdef W32_HOST_MODEL
   mci_cd_host_log(c->slot, c->analog, reason);
 #else
-  /* A launch record uses the same native diagnostic sink as the desktop. */
+  /* A launch record uses the same native diagnostic sink as the desktop.
+   * fx-t23verify: the track the play starts in (c->position is the play's
+   * start in both paths), so the area self-test names the CD music a game
+   * plays (games.hl.newgame figure cd_track). */
   char slot[] = {(char)('0' + c->slot), 0};
   const char *path = c->analog ? "analog" : "digital";
+  uint32_t number = c->toc.count ? c->toc.tracks[track_index(c, c->position)].number : 0;
+  char track[4] = {(char)('0' + number / 100 % 10), (char)('0' + number / 10 % 10), (char)('0' + number % 10), 0};
+  const char *digits = track[0] != '0' ? track : track[1] != '0' ? track + 1 : track + 2;
   char out[128]; uint32_t n = 0;
-  const char *parts[] = {"[winmm] cdaudio slot=", slot, " path=", path, " reason=", reason};
-  for (unsigned i = 0; i < 6; i++) for (const char *s = parts[i]; *s && n + 1 < sizeof(out); s++) out[n++] = *s;
+  const char *parts[] = {"[winmm] cdaudio slot=", slot, " path=", path, " reason=", reason, " track=", digits};
+  for (unsigned i = 0; i < 8; i++) for (const char *s = parts[i]; *s && n + 1 < sizeof(out); s++) out[n++] = *s;
   out[n] = 0;
   native(CIUKI_SYS_DEBUG_WRITE, (uintptr_t)out, n, 0, 0);
 #endif
@@ -389,7 +396,7 @@ static uint32_t start(struct cd *c, uint32_t from, uint32_t to) {
       if (!c->buffers[i]) return MCIERR_OUT_OF_MEMORY;
     }
     const struct wa_format pcm = {1, 2, 44100, 176400, 4, 16, 0};
-    if (waveOutOpen(&c->output, 0, &pcm, 0, 0, 0)) {
+    if (waveOutOpen(&c->output, UINT32_MAX, &pcm, 0, 0, 0)) {
       (void)release_output(c); return MCIERR_WAVE_OUTPUTSUNSUITABLE;
     }
     wa_wave_route(c->output,2);
@@ -489,6 +496,10 @@ static uint32_t cd_command(struct mci_device *d, uint32_t msg, uint32_t flags, v
     case MCI_STATUS_LENGTH: {
       uint32_t n = c->toc.leadout_lba - c->toc.tracks[0].start_lba;
       if (flags & MCI_TRACK) n = (i + 1 < c->toc.count ? c->toc.tracks[i+1].start_lba : c->toc.leadout_lba) - c->toc.tracks[i].start_lba;
+      /* fx-hlacc3 round 3: Windows reports the last track, and the disc,
+       * one frame shorter than the TOC difference (Wine dlls/mcicda
+       * MCICDA_Status: "Verified on Win95OSR2"; CDDB HOWTO). */
+      if ((!(flags & MCI_TRACK) || i + 1 == c->toc.count) && n) n--;
       p->value = from_lba(c, n, 1, &kind); break;
     }
     case MCI_STATUS_POSITION:
@@ -521,6 +532,32 @@ static uint32_t cd_command(struct mci_device *d, uint32_t msg, uint32_t flags, v
   case MCI_INFO: {
     struct mci_info *p = parms;
     if (!p || !p->text) return MCIERR_NULL_PARAMETER_BLOCK;
+    if (flags & MCI_INFO_MEDIA_IDENTITY) {
+      int e = refresh(c);
+      if (e) { if (c->mode != MCI_MODE_STOP) failure(c); return map_error(e); }
+      /* Opaque, time-format-independent identity of the complete TOC. Media
+       * generation selects the cache; reinserting the same disc keeps its ID. */
+      uint32_t hash = 2166136261u, hash2 = c->toc.count;
+      for (unsigned i = 0; i <= c->toc.count; i++) {
+        uint32_t fields[3] = {c->toc.leadout_lba, 0, 0};
+        if (i < c->toc.count) {
+          fields[0] = c->toc.tracks[i].start_lba;
+          fields[1] = c->toc.tracks[i].number;
+          fields[2] = c->toc.tracks[i].control;
+        }
+        for (unsigned j = 0; j < 3; j++) for (unsigned b = 0; b < 4; b++) {
+          uint8_t v = (uint8_t)(fields[j] >> (b * 8));
+          hash = (hash ^ v) * 16777619u; hash2 = hash2 * 65599u + v;
+        }
+      }
+      if (p->size < 17) return MCIERR_PARAM_OVERFLOW;
+      char text[17];
+      for (unsigned i = 0; i < 8; i++) {
+        text[i] = "0123456789abcdef"[(hash >> (28 - i * 4)) & 15];
+        text[i + 8] = "0123456789abcdef"[(hash2 >> (28 - i * 4)) & 15];
+      }
+      text[16] = 0; w32_copy((void *)p->text, text, sizeof(text)); return 0;
+    }
     if (!(flags & MCI_INFO_PRODUCT)) return MCIERR_NO_IDENTITY;
     const char *s = "CiukiOS CD Audio";
     if (p->size <= w32_strlen(s)) return MCIERR_PARAM_OVERFLOW;

@@ -158,7 +158,7 @@ static void path_of(char *out, size_t cap, char letter, const char *rel)
 static int b_open(void *ctx, unsigned disk, bool write)
 {
     (void)ctx; (void)write;
-    int e = storage_disk_open(H.s, disk);
+    int e = storage_disk_open(H.s, disk, &H.caller);
     return e ? e : (int)disk;
 }
 static void b_close(void *ctx, int handle) { (void)ctx; (void)handle; }
@@ -426,7 +426,7 @@ static void test_refusals(void)
     OK(disk_probe(2, &e)); CHECK(!e.present && e.refusal == DISK_REFUSE_ABSENT);
     uint8_t buf[512];
     CHECK(storage_disk_io(H.s, 0, &H.caller, false, 0, buf, 512) == -EINVAL);
-    CHECK(storage_disk_open(H.s, 2) == -ENXIO && storage_disk_open(H.s, 4) == -ENXIO);
+    CHECK(storage_disk_open(H.s, 2, &H.caller) == -ENXIO && storage_disk_open(H.s, 4, &H.caller) == -ENXIO);
     stop(); model_close(&m);
     printf("PASS libdisk absent slot ENXIO, 2048-byte sectors move no data\n");
 }
@@ -711,8 +711,8 @@ static void test_authority(void)
     CHECK(ctl(0, DISK_LEASE_RELEASE, &bad, sizeof(bad)) == -EOPNOTSUPP);
     bad.version = 1; bad.size = 8; CHECK(ctl(0, DISK_LEASE_RELEASE, &bad, sizeof(bad)) == -EINVAL);
     CHECK(ctl(0, DISK_LEASE_RELEASE, &q, 8) == -EINVAL);
-    /* 0x4409 is DISK_PARTITION_ACQUIRE (G29c); the first unused disk control is 0x440a. */
-    CHECK(ctl(0, 0x440a, &q, sizeof(q)) == -ENOTTY && ctl(0, 0x4301, &q, sizeof(q)) == -ENOTTY);
+    /* fx-diskmgmt/fx-diskresize use 0x4409..0x440d; 0x440e is unused. */
+    CHECK(ctl(0, 0x440e, &q, sizeof(q)) == -ENOTTY && ctl(0, 0x4301, &q, sizeof(q)) == -ENOTTY);
     /* Holder 42. */
     OK(acquire(0));
     CHECK(saw("[disk] lease disk=0 pid=42 state=held reason=acquire"));
@@ -764,6 +764,15 @@ static void test_authority(void)
 }
 
 /* 7. EBUSY preflight on an occupied disk 0 (C: from build_image.py's volume). */
+static void settle_discovery(void)
+{
+    /* This Setup fixture explicitly inspects its read-only source. The
+     * background worker must never run recovery on Setup's source disks. */
+    vfs_lock(&H.s->vfs,vfs_drive_mask(2));
+    OK(VFS_IO(&H.s->vfs,fat_scan(&H.s->volumes[2].fat)));
+    vfs_unlock(&H.s->vfs);
+    CHECK(!H.s->volumes[2].fat.mount_pending && H.s->volumes[2].fat.scan_complete);
+}
 static void occupied(struct model *m)
 {
     char oracle[600];
@@ -773,6 +782,7 @@ static void occupied(struct model *m)
     read_file("mbr-1g.bin", mbr, sizeof(mbr));
     OK(fake_raw_write(&m->head, 0, mbr));
     start(m, 0);
+    settle_discovery();
     CHECK(H.s->volumes[2].present && H.s->volumes[2].fat.mounted && H.s->volumes[2].fat.readonly);
 }
 static void expect_busy(const char *reason)
@@ -811,6 +821,7 @@ static void test_busy(void)
     vfs_table_destroy(&H.table); H.table_ready = false;
     OK(storage_shutdown(H.s)); storage_destroy(H.s);
     start(&m, 0);
+    settle_discovery();
     CHECK(H.s->volumes[2].fat.readonly && !(H.s->volumes[2].fat.ro_reasons & CIUKI_FAT_RO_DIRTY));
     int h = vfs_open(&H.table, "C:/SYSTEM/NOTE.TXT", VFS_READ, VFS_DENY_NONE, 0);
     CHECK(h >= 0);
@@ -977,7 +988,12 @@ static void test_consistency(void)
         { "fat-divergence", 0, CIUKI_FAT_RO_DIRTY },
         { "fat0-divergence", DISK_ECONSISTENCY, CIUKI_FAT_RO_COPIES },
         { "lost-cluster", DISK_ECONSISTENCY, CIUKI_FAT_RO_LOST },
-        { "chain-corruption", DISK_ECONSISTENCY, CIUKI_FAT_RO_CORRUPT },
+        /* The f1-22 cycle runs from the last published cluster back to the
+         * first: an excess tail beyond EOF that aliases visible data. Under
+         * fx-acc26's accepted visible-prefix rule that is repairable DIRTY
+         * (EOF detach, as fsck.fat truncates it); cycles inside the published
+         * length still refuse writes (capacity group, test_mount_budget). */
+        { "chain-corruption", 0, CIUKI_FAT_RO_DIRTY },
         { "torn-sector", DISK_ECONSISTENCY, CIUKI_FAT_RO_CORRUPT },
         { "bad-bpb", DISK_ECONSISTENCY, 0 } };
     for (unsigned i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {

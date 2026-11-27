@@ -1,5 +1,133 @@
 # Disk Defragmenter and Drive Converter (G29b)
 
+## Disk Management (fx-diskmgmt)
+
+Research: the owner's Windows 98 Resource Kit, `wrkc10_5.htm`,
+“Using Fdisk to Partition Hard Disks” and “Formatting a Hard Disk”, describes
+separate partition creation and formatting, backup warnings, primary and
+extended/logical drives and rebooting after FDISK. Microsoft's
+[Disk Management guidance, KB 323442](https://learn.microsoft.com/en-us/troubleshoot/windows-server/backup-and-storage/disk-management-snap-in-basic-dynamic-disks)
+describes the XP/Server 2003 basic-disk workflow: select unallocated space,
+choose primary/logical and size, then format; administrators only; system,
+boot and pagefile partitions cannot be deleted. Most changes become usable
+without restarting. Microsoft's
+[basic disk documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/basic-and-dynamic-disks)
+distinguishes an MBR extended container from its logical data partitions.
+The [FAT specification](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)
+defines FAT32 by cluster count, with both FAT copies, FSInfo and backup BPB.
+Its FAT Data Structure section also defines FAT[1]'s clean-shutdown and I/O-error
+flags. Repository comparison: `storage_publish_locked()` calls
+`fat_enable_write()`, which updates these flags and can repair the filesystem;
+mount publication therefore belongs inside the selected-target write boundary.
+The contemporary [Seagate guide, pp. 5–6](https://www.seagate.com/files/support/disc/iguides/external/100412920.pdf)
+documents the built-in Disk Management route specifically for Windows 2000
+Pro and XP. The [LaCie manual, section 4.1.2](https://www.seagate.com/lacie-content/manual/biggerdisk_extreme_en.pdf)
+describes that generation's partition wizard, size, drive letter and formatting
+options. These vendor procedures support the Windows 2000/XP workflow;
+the Microsoft guidance above supplies the administrator and protected-volume
+rules. CiukiOS follows that live basic-disk workflow on the system disk as well;
+see [fx-diskmgmt2 validation](../validation/fx-diskmgmt2.md).
+
+Repository decision: reuse `pt_*` for MBR/EBR publication and the kernel's
+existing `format_write` for FAT initialization. A partition-editor lease
+keeps mounted filesystems attached. Only a validated deletion may detach its
+idle data target, using the existing VFS clean-unmount and notification path.
+Open handles, active CWDs, pagefiles, dirty cache and active/system volumes
+continue to refuse deletion; there is no forced dismount. The kernel validates every editor write
+as a partition-table sector, preserves boot code, the system/active entries
+and every mounted volume, and rejects overlaps and the LBA28 ceiling. Raw
+system-volume data remain inaccessible through the disk node. Formatting
+requires the lease and an exact, currently unmounted FAT data extent.
+Leases exclude every slot alias of the physical device. New NTFS mounts
+check that reservation before and after waiting for a drive-letter hold;
+an already preparing mount excludes lease acquisition. This exclusion lasts
+through unlocked validation, format/delete I/O, error cleanup and release.
+An administrator-only typed metadata query runs the existing read-only FAT
+parser on an exact partition extent to display unmounted labels. It exposes
+only family/label metadata, never raw sectors or file contents. Free space
+is shown as unknown when a mounted-volume space query is unavailable.
+An unmounted data target, including a non-FAT partition, can be destructively
+formatted FAT32 when its geometry permits; libdisk then publishes its FAT32 partition type with the existing
+revalidated one-sector commit, without releasing its lease between formatting
+and type publication. Competing rescans and mounts remain excluded throughout.
+Deleting or changing the type of an unmounted NTFS extent discards its retained
+record and invalidates its cached sectors before releasing that lease, including
+an attempted table write that reports an error after possibly becoming durable.
+If the old table survived, rediscovery may recreate the record; an ambiguous
+write must never allow a deleted extent to remount through stale identity.
+FAT identities follow the same rule. After a table write reports failure, an
+unmounted record survives only if its extent, FAT type and ordinal still match
+the proposed table. A deleted record or shifted ordinal is invalidated before
+lease release, since either the old or new table may have persisted. Mounted
+records keep their filesystem but lose an ambiguous ordinal; a later FORMAT
+must never resolve a retained letter to a different partition.
+Full format reads the surface, as the existing Windows 98-style formatter
+does; it is not a secure erase. Existing data on an explicitly formatted or
+deleted target are destructive by design; unrelated partitions are preserved.
+
+The selected-extent rescan supports the mounted system disk without
+restarting. Boot and live attachment share the existing partition scanner
+and mount path. Rescans assign the first unoccupied letter, including
+reserved optical/floppy letters. Failed publication restores any retained
+unmounted identity so its letter remains usable by Terminal FORMAT. Disk
+Management and Terminal FORMAT pass the selected disk/start/count to the kernel
+rescan. Only that exact extent may enter writable mount publication, which can
+write FAT dirty flags or repairs. Other unmounted volumes retain their identities
+and sectors untouched. The rescan returns the selected target's letter directly;
+it never publishes every partition merely to find that letter. This enforces
+the amendment's unrelated-data guarantee through the complete format workflow,
+including the existing mount writer, rather than just through FAT initialization.
+Formatting, partition-type publication and attachment share one editor
+lease. A private record of the exact empty volume just initialized by the
+kernel proves its integrity, so it is writable when Format completes. Release,
+a new format or an attempted table-sector write inside that extent discards
+the record. A later independent rescan always uses the normal integrity gate.
+The existing media observer's per-letter generation also reports fixed-volume
+mount epochs, with no removable bit or type. An open Files/Computer view
+refreshes on arrival/removal and returns to Computer if its fixed drive was
+deleted. The desktop's existing observer receives the namespace event.
+Data-volume FAT32 formatting uses Microsoft's inclusive sector-count
+cluster-size table (4/8/16/32 KiB through 8/16/32/above 32 GiB). Large fixed
+volumes publish bounded read-only mounts with FSInfo hints intact; the storage
+worker proves mirror integrity and counts unknown free space before enabling
+writes. Dirty ownership checks and recovery resume in bounded worker turns,
+including the final turn, with the volume kept read-only. Cold FAT windows
+use contiguous cache-aware reads per copy; final activation performs bounded
+flag-sector work. Multi-volume deletion reserves and checks the complete
+removed set, including native/Win32 directory pins on FAT and NTFS, before
+detaching any drive. Background recovery requires the live mount's explicit
+write request on unchanged, unleased media and does no I/O during Setup.
+Repair refreshes every frontend's cached metadata before cluster reclamation.
+Chain traversal batches links from one bounded FAT window before yielding;
+deferred C: completion also starts the boot log and pagefile once. See
+[`fx-diskmgmt2` evidence](../validation/fx-diskmgmt2.md).
+No resize, GPT, dynamic disks or new disk writer is introduced.
+
+The lead's failure-atomicity amendment in `docs/directives/fx-diskmgmt.md`
+defines publication as follows. Every unrelated partition's data is never
+written. After any failed command or power cut, the reachable MBR/EBR table
+is either the complete old table or the complete new table. New child EBRs
+are flushed before the one changed existing parent sector is written last;
+that atomic sector is the commit point. Unlinked sectors in unallocated space
+are not part of the reachable table. A failed flush/readback may follow a
+durable commit, so an error does not promise rollback. This assumes atomic
+512-byte sectors and truthful completed flushes, as the existing storage
+contract does; torn sectors and devices lying about durability are outside
+that guarantee.
+
+The confirmed target region may contain partial content after interruption.
+The existing formatter invalidates and flushes its primary boot sector before
+changing FAT metadata, flushes complete metadata, then publishes the primary
+boot sector last. Thus an interrupted destructive format retains the untouched
+old filesystem, an invalid boot sector, or the fully initialized new filesystem
+if its final publication became durable before an error. It never exposes
+half-initialized FAT metadata through a valid primary boot sector. Partition
+type publication uses the same one-sector table commit while the lease is
+still held. These are CiukiOS's amended guarantees, not a claim that the
+Microsoft workflow documents specify a crash-recovery protocol. Host tests
+require exact old/new reachable tables at every write/flush boundary and
+preserve populated unrelated primary/logical files and the system partition.
+
 ## G29D implementation contract (2026-10-24)
 
 Research: the read-only Resource Kit `wrkc10_3.htm`, “Disk
@@ -35,6 +163,16 @@ does not create a foreign DOS/Windows boot sector.
 
 ## References and required behaviour
 
+The fx-bc Round 3 implementation extends the native boot-loader qualifier to
+partition starts at LBA49 or later, within FAT16's 2 GiB source ceiling. An
+`LP` MBR stores the canonical 48-sector, entry-offset-16 loader's LBA at
+offset 432; zero in an older MBR retains LBA1. Protected `/System/Boot`
+templates permit foreign-loader replacement only after ownership proof,
+CRC/capability validation and finding 48 zero pre-partition sectors. Stage,
+flush and verify the loader before publishing MBR code; preserve disk ID and
+the complete partition table. An interrupted matching staged loader is
+reusable. No existing nonzero boot-stage sector is overwritten.
+
 Microsoft's [FAT specification 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf),
 sections “FAT Type Determination”, “FAT Data Structure”, “FAT Directory
 Structure”, “FAT Volume Initialization”, and “FAT32 FSInfo Sector”, defines
@@ -55,6 +193,24 @@ There is no FAT32-to-FAT16 converter. Older DOS/Windows boot environments
 and dual-boot installations may lose access after conversion.
 
 ## Defragmentation publication
+
+Round 3 directory relocation clones a complete subtree, translates its
+directory links and dot entries, flushes it, and publishes the selected
+parent entry before reclaiming old directory chains. The FAT root remains
+pinned. For a regular file without useful larger free runs, one-cluster
+low-hole compaction uses a checksummed hidden `CIUKIDF.LOG` FAT-sector redo.
+Mount validates it and exposes a read-only FAT overlay without writing;
+only after the ordinary ownership proof does write enable replay it and
+clear the durable redo header. Reclamation then follows the existing rules.
+The maintenance reservation refuses open descriptions, retained chains,
+working directories and the active pagefile before moving any chain.
+
+Native descriptors and DOS descriptions also collect the first 16 distinct
+clusters actually read during their first 30 seconds. A write invalidates
+the hint. Final close queues it through the existing identity-checked,
+bounded startup-log worker; the ELF and PE loader profiles remain. Hints are
+advisory and stale identities are discarded. Guest launch-time speed is a
+measurement for the lead, separate from verified placement/read ordering.
 
 Move an entire regular file to a free contiguous run. Do not modify its old
 chain in place. Copy data and flush before allocating the replacement chain
@@ -136,18 +292,24 @@ Settings, Show Details/legend, Start/Pause/Resume/Stop, competing-write
 restart, busy errors, conversion warnings/cancel/completion and removable/
 system refusals. Fx-15 row 37 appends those states to the existing model.
 
-The defragmenter requires a free run large enough for the entire file;
-it does not compact free space or relocate directories. An unscanned/fast-mounted volume always gets an ownership proof before
+fx-bc adds packing of contiguous files into lower free runs and COW moves
+into up to 64 free runs when no single run holds the file, provided the new
+plan strictly reduces its run count. The whole-file COW plan needs temporary
+space for that file; Round 3 additionally supplies single-cluster compaction
+and subtree directory relocation as specified above. An unscanned/fast-mounted volume always gets an ownership proof before
 source-chain reclamation, even when the optional early check is off. The error check
 uses the existing checker and refuses corruption rather than inventing a
-successful repair. Settings apply to the current invocation. The Start/System Tools launcher
-remains open. G29D adds bounded persistent startup image profiles and their
+successful repair. Settings can apply to the current invocation or persist per user. The
+Start/System Tools launcher and unattended Maintenance Wizard adapter are
+implemented; see [pwst validation](../validation/fx-bc-pwst.md). G29D adds bounded persistent startup image profiles and their
 placement, plus deferred boot conversion under the recognised native MBR
 and recovery-aware loader. The existing FAT32 system image needs no
 conversion; FAT32 input is refused as already converted. It requires a free contiguous
 journal extent plus destination space for the root and displaced clusters.
 Failure leaves the volume detached; reboot resumes a committed locator.
-Neither ST-10 nor ST-12 is fully complete.
+Round 3's geometry, foreign-loader and compatibility-catalogue tests extend
+ST-12; ST-10's directory, compaction and native/DOS data profiling are also
+host-qualified. Guest and physical qualification remain with the lead.
 
 
 ## G29D bounds and qualification
@@ -305,3 +467,79 @@ start (a start 150 ms old ends a 200 ms quiet period within 150 ms), the
 maximum bounds a longer one (80 ms), and 12 queued starts end the wait at
 once. Record: `docs/validation/fx-launch-latency-2026-10-25.md`.
 
+## Start log written lazily, without a volume commit (fx-brightset, 2026-11-19)
+
+T23 trial a0e05877, a log off and log on followed by Stand by: while the new
+session started its programs the `startup-log` task flushed `CIUKIST.LOG`
+every 0.5-2 s (the 3/4-full queue, `VFS_STARTUP_URGENT`, is reached
+repeatedly by the session's EXE and DLL images), and each flush took
+267-1035 ms (`[storage] barrier task=startup-log#16 ... bytes=3584`). The
+flush ended with `vfs_commit`, which is `FAT_TX_COMMIT`: a durable commit of
+the whole volume (every writer's dirty blocks, the ordered drain and the
+device FLUSH CACHE commands) with write admission frozen. The stalls
+coincide with those barriers: registry
+`slow-request op=16` (RB_WIN32) of 302, 807, 974 and 1955 ms whose
+`account_ms` (194-1944 ms) overlapped those barriers, a 4818 ms w32srv
+Service call reading the Run keys for the session's startup snapshot, and
+the Shut Down dialog opening at 28 fps with 172 ms input lag.
+
+The log is advisory and self-validating (magic, volume serial and CRC32:
+`startup_validate` reads a torn or stale log as empty), and Windows 98's
+Task Monitor equivalent, the `Applog` records (Resource Kit chapter 10,
+`wrkc10_5.htm`), is a background recorder whose loss costs only placement
+hints. `startup_write` therefore no longer commits: the data reach the disk
+with the lazy writer and at the latest with the shutdown flush
+(`storage_startup_log_shutdown`, then the volume's clean dismount). A
+session start costs no durable barrier for this log any more.
+
+Host evidence: `--startup-image` now requires that a flush issues no device
+FLUSH (`disk[0].flushes` unchanged) while the log is updated (use clock +1);
+`--maintenance-mount` and `--shutdown-layout` (the log present after Shut
+Down) pass unchanged.
+
+Not changed here (recorded for the lead): netshare's share-file close and
+its configuration saves still `fsync` (`apps/netshare/server.c`,
+`config.c`), each a durable volume commit; the registry re-reads
+`/System/Security/machine.sid` and makes two ACCOUNTS lookups on every
+non-SYSTEM request (`apps/registry/accounts.c`), so any long C: commit
+still lengthens registry calls.
+
+## Share closes, sharing settings and registry identity without volume commits (fx-sessionr2, 2026-11-20)
+
+The two items left open above are closed.
+
+- **netshare.** An SMB close (`SMB_COM_CLOSE`, the print-file close,
+  tree disconnect and connection teardown) no longer calls `fsync`; only an
+  explicit `SMB_COM_FLUSH` does. Windows 98 serves shares through VCACHE's
+  write-behind cache, which is on unless "Disable write-behind caching for
+  all drives" is chosen (Resource Kit ch. 10, `wrkc10_9.htm`; the lazy
+  writer, ch. 26, `wrkc26_4.htm`). Samba's defaults make the same split
+  ([smb.conf(5)](https://www.samba.org/samba/docs/current/man-html/smb.conf.5.html):
+  `sync always = no`, writes are not followed by `fsync()`; `strict sync =
+  yes`, client flush requests are honoured). The sharing record
+  (`config.c ns_save`) and the password list (`secrets.c ns_secrets`) are
+  still written to a temporary file and renamed, without `fsync`: the
+  storage writer publishes a new file's data before its directory entry and
+  orders the rename (`vfs-storage-contract.md`, "Publication groups"; C2 in
+  `win98-class-resource-management.md`), so a crash leaves the old or the
+  new record, never a torn one, and a record whose password list did not
+  reach the disk is refused (EACCES): a protected share is then not served,
+  never served unprotected. `ns_durable` is removed. Host evidence:
+  `tests/host/net/netshare_test.c` counts `fsync` calls (none for a save or
+  a close, one for `SMB_COM_FLUSH`).
+- **Registry.** `apps/registry/accounts.c` verifies
+  `/System/Security/machine.sid` once and keeps it for the life of the
+  service (it is written once by the OWNER store's first boot; a failed read
+  is not kept). The profile reply (ACCOUNTS op 8) depends only on the uid and
+  the account generation and is kept per (uid, generation). Op 1 (enabled,
+  groups, generation) still runs on every non-SYSTEM request, so disabling an
+  account or changing its groups applies at the next call. A request now
+  makes one ACCOUNTS round trip instead of two (first-logon startup scan:
+  102 -> 52 lookups) and no file read. Host evidence:
+  `tests/host/security/registry_accounts_cache_test.c` and
+  `runtime_protocol_test.c` (`machine_reads=1 profile_calls=1`).
+
+Not changed: op 1 per request remains a synchronous round trip (a cache of
+it would delay an account disable; decision recorded in the fx-sessionr2
+report), and a long FAT commit still freezes write admission for all
+writers.

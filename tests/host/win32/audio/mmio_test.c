@@ -19,9 +19,25 @@ DWORD W32API SetFilePointer(HANDLE h, LONG offset, LONG *high, DWORD origin) {
   file_position = (uint32_t)offset;
   return file_position;
 }
+/* fx-w32exports: the write path is covered by tests/host/win32/win98_exports_test.c;
+ * this read model refuses write opens and writes. */
+HANDLE wa_file_open_mode(const void *p, int wide, uint32_t access, uint32_t disposition) {
+  (void)p, (void)wide, (void)access, (void)disposition;
+  return K32_INVALID;
+}
+BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  (void)h, (void)p, (void)n, (void)ov;
+  *done = 0;
+  return 0;
+}
 BOOL W32API CloseHandle(HANDLE h) {
   (void)h;
   return 1;
+}
+/* fx-gap61 w32r4: mmioRename's DOS procedure (covered by the media suite). */
+BOOL W32API MoveFileA(const char *from, const char *to) {
+  (void)from, (void)to;
+  return 0;
 }
 DWORD W32API GetFileSize(HANDLE h, DWORD *p) {
   (void)h;
@@ -69,7 +85,17 @@ int main(void) {
   assert(!mmioSetInfo(h, &info, 0));
   assert(mmioSeek(h, 0, 1) == 35);
   assert(mmioSeek(h, -99, 0) == -1);
+  /* fx-wormsw16: handles are read-only; a write fails as on a read-only
+   * file (Wine 10.0 mmio.c), the chunk header is not written and the
+   * position comes back. */
+  assert(mmioWrite(h, out, 4) == -1 && mmioWrite(h, out, 0) == 0);
+  struct chunk created = {.type = 0x45564157};
+  assert(mmioCreateChunk(h, &created, 0x20) == 262);
+  assert(created.id == 0x46464952 && created.offset == 35 + 8 && created.flags == 0x10000000);
+  assert(mmioSeek(h, 0, 1) == 35);
+  assert(mmioCreateChunk(h, 0, 0) == 11);
   assert(!mmioClose(h, 0));
+  assert(mmioWrite(h, out, 1) == -1 && mmioCreateChunk(h, &created, 0) == 5);
   assert(mmioRead(h, out, 1) == -1);
   w32_put32(bytes + 28, UINT32_MAX);
   info = (struct mmioinfo){.fourcc = 0x204d454d,

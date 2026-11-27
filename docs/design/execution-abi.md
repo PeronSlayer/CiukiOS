@@ -240,7 +240,8 @@ allowance, while retaining public priority encodings and R3 audio policy.
   level. The stable class encodings remain device=0, interactive=1,
   normal=2, idle=3; privileged high=4 is kernel-only. Their default levels
   are 24, 9, 7, 0 and 13. Native foreground promotion adds two to ordinary
-  configured base (default 7 → 9). Effective priority is the maximum of
+  configured base (default 7 → 9); since fx-fgproc (below) it covers every
+  thread of the focused thread's process. Effective priority is the maximum of
   base, input boost, I/O boost, starvation promotion and inherited priority.
   Every change explicitly reinserts READY tasks without resetting ready age.
   Ordinary quantum stays 10 ms; existing DOS/audio-sensitive quanta stay
@@ -311,12 +312,67 @@ allowance, while retaining public priority encodings and R3 audio policy.
   A device/starvation turn is at most 2 ms. IRQ-off/unsafe kernel holds still
   defer switching; R1 bounds require qualified safe points.
 - The supervisor gives only the desktop's initial UI thread interactive
-  priority, before publication. Further native threads retain normal priority.
+  priority, before publication. Further native threads retain normal priority
+  unless the program lowers or (with administrator rights) raises them through
+  the POSIX priority calls, which map onto the Win32 thread priority steps
+  (fx-threadprio, call 104); those calls never change the compositor's class.
 - Interrupt handlers do the minimum (acknowledge, capture state) and defer
   the rest to a `device` thread. Handlers never call the scheduler directly
   except to mark a thread runnable.
 - Interrupt-disabled sections are bounded; the budget is set in
   `device-firmware-ownership.md` and measured by an F0 probe.
+
+### fx-fgproc amendment — the foreground boost belongs to the process (2026-11-07)
+
+Supersedes the per-thread reading of "native foreground promotion" above.
+Sources: Microsoft's
+[Priority Boosts](https://learn.microsoft.com/en-us/windows/win32/procthread/priority-boosts)
+says that when a `NORMAL_PRIORITY_CLASS` process is brought to the
+foreground "the scheduler boosts the priority class of the process
+associated with the foreground window", returning it when the process
+leaves the foreground; the input boost, by contrast, goes to "the thread
+that owns the window". [Scheduling Priorities](https://learn.microsoft.com/en-us/windows/win32/procthread/scheduling-priorities)
+makes the priority class a process property from which every thread's
+base priority is derived, and Pietrek (cited above) gives the Windows 95
+normal-class bases as 9 foreground / 7 background — class bases, hence
+per process. The Windows 98 Resource Kit (`build/rskt`, chapter 25
+"Application Support") describes preemptive scheduling of Win32 threads
+but gives no scheduler constants; it does not contradict this.
+
+Evidence: on img27c (`docs/validation/fx-acc26.md`, img27c section) the
+focused NetSurf UI thread ran at 9 while its own save worker stayed at 7;
+the worker ran only on the 100 ms anti-starvation step and its disk
+requests donated 7 to `storage-io`, so each request waited for that step
+too (404 ms barriers).
+
+Decision (**CiukiOS policy** for the levels, Win32 semantics for the
+scope):
+
+- Every live thread of the process that owns the focused thread
+  (`task_focus`) gets the foreground base: a normal-class thread's base or
+  configured level plus two (7 → 9), as the focused thread did before.
+  Threads created while their process is in the foreground start there.
+- Focus changes move the boost for the whole old and new process inside one
+  interrupt-disabled section, requeueing ready threads at their new level.
+  Focus moving between threads of one process changes no base.
+- Unchanged: the input boost (+2/20 ms) still goes only to the focused
+  thread, and forwarded input still only to the bound VM; the I/O boost;
+  starvation promotion; inheritance/donation (a foreground worker's I/O
+  request now donates 9 to `storage-io` through the existing
+  `KSYNC_DEPEND_IO` dependency); device, audio and producer classes;
+  idle-class and interactive-class threads; the DOS VM foreground policy
+  (the VM worker is a kernel task with no process, so it keeps its base 7
+  in a window and the fx-dossched/fullscreen levels); background processes.
+- Kernel tasks have no process and never receive the foreground base.
+
+Host evidence (`tests/host/scheduler_priorities_test.c`,
+`foreground_process_test`, production scheduler and sync.c): with the
+focused UI thread spinning, the worker's first dispatch moves from 100 ms
+(19 starvation dispatches, 20 ms of work not finished in 2 s) to 10 ms (work
+done in 40 ms, no starvation dispatch); a 4 ms `storage-io` request from
+the worker moves from 404 ms (inherits 7) to 14 ms (inherits 9,
+`[sched] inherit ... level=9 reason=io`); a background process's thread
+still waits the 100 ms step.
 
 ### F0-46 interrupt and timer implementation
 
@@ -594,9 +650,13 @@ Panic output remains immediate; explicit operator/evidence overlays remain
 synchronous. No normal console drawing occurs while the desktop owns the grant.
 
 The device-priority cpustat task emits the research section 5 records every
-2000 ms in verbose/test boots, and on a threshold in normal boots. A complete
-`[desktop] stall` diagnostic submitted to the console stream wakes it for an
-immediate report. Dispatch/IRQ boundaries charge calibrated TSC cycles (PIT ticks
+2000 ms in verbose/test boots, and on a threshold in normal boots. Normal
+boots admit at most one full dump per 60 seconds. A complete `[desktop] stall`
+diagnostic submitted to the console stream requests a report using the same
+budget; only an admitted request wakes the reporter (`fx-acc-serialcap`).
+Sampling and counter resets continue between published windows. Repeated
+donation-cycle warnings share a one-second limit across the two kwait paths;
+every cyclic edge is still refused. Dispatch/IRQ boundaries charge calibrated TSC cycles (PIT ticks
 before calibration); IRQ time is separated from task shares. Timer samples
 separate kernel and user/VM86 execution. The class shares total 1000 permille
 (rounding belongs to normal); reaping preserves class totals and reports
@@ -997,7 +1057,7 @@ exactly; process exit MUST use call 0 and MUST NOT receive a duplicate number.
 | 59 | `surface_info(B=fd,C=info*)` | 0; immutable geometry and allocation length. | N | EBADF, EFAULT |
 | 60 | `present(B=display_fd,C=surface_fd,D=rect*)` | 0 after synchronous, clipped copy to qualified F1 framebuffer. | D | EBADF, EFAULT, EINVAL, EACCES, ENODEV, EIO, EINTR |
 | 61 | `input_read(B=input_fd,C=events*,D=capacity)` | Event count; capacity in records, 1–64. | I | EBADF, EFAULT, EINVAL, EACCES, ENODEV, EIO, EAGAIN, EINTR |
-| 62 | `channel_pair(B=two_fds*)` | 0; two CLOEXEC bidirectional bounded message endpoints. | N | EFAULT, ENOMEM, EMFILE, ENFILE |
+| 62 | `channel_pair(B=two_fds*, C=mode)` | Mode 0: two CLOEXEC bidirectional message endpoints. `CIUKI_CHANNEL_PIPE` (1): read then write byte-stream endpoints, blocking, CLOEXEC clear, shared across dup/spawn; 4096-byte bounded buffer and atomic short writes, EOF/EPIPE/poll semantics. | N | EINVAL, EFAULT, ENOMEM, EMFILE, ENFILE |
 | 63 | `channel_send(B=fd,C=message*,D=flags)` | 0 after atomic enqueue; flags=0 or DONTWAIT=1. | I | EBADF, EFAULT, EINVAL, EMSGSIZE, EAGAIN, EPIPE, EINTR, ENOMEM |
 | 64 | `channel_recv(B=fd,C=message*,D=flags)` | 1 for one message, 0 for peer-closed and drained. | I | EBADF, EFAULT, EINVAL, EAGAIN, EMFILE, EINTR |
 | 65 | `thread_join(B=tid,C=value*)` | 0 and optional opaque u32 exit value; reap joinable thread. | I | ESRCH, EINVAL, EDEADLK, EFAULT, EINTR |
@@ -1091,6 +1151,21 @@ descriptions/object endpoints system-wide. These are bounds on metadata, not
 reservations of all corresponding physical memory. A process MUST own its
 address space, fd table, cwd, signal dispositions and process group; threads
 MUST share these and own masks, registers, TLS, stacks and x87 state.
+
+**[F2] Per-process thread bound amendment (2026-11-07, fx-desk-threads).**
+The per-process bound is 64 threads (`CIUKI_PROCESS_THREAD_MAX`), replacing
+16; the system-wide 256 and every other limit above are unchanged. Win32
+has no fixed per-process thread count: "The number of threads a process can
+create is limited by the available virtual memory"
+([CreateThread](https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-createthread));
+see also [Raymond Chen, "Does Windows have a limit of 2000 threads per
+process?"](https://devblogs.microsoft.com/oldnewthing/20050729-14/?p=34773).
+CiukiOS keeps a bound so that one process cannot take the whole system table;
+64 is a quarter of it. Nothing is sized by the bound: each thread still costs
+what it allocates (measured in `docs/validation/fx-desk-threads.md`: about
+35 KiB of kernel memory and 1 MiB of user commit charge at the default stack)
+and creation still fails with EAGAIN when the system table, kernel stack
+frames or commit charge run out. A Win16 host keeps `W32_WIN16_THREADS_MAX`.
 
 **[F2]** Spawn MUST resolve the copied POSIX path through the production VFS,
 without PATH search, script interpreter or PE fallback. It MUST copy the caller's
@@ -1482,6 +1557,51 @@ MUST allocate fresh CLOEXEC fds in the receiver. It MUST copy bytes/fds and
 dequeue as one transaction; bad buffers or insufficient fd slots MUST leave
 the head message queued. Oversize length/count MUST return EMSGSIZE.
 
+**fx-rfix-gaps amendment (lead integration review):** the 288-byte layout is
+retained, with offset 28 now named `sender_tid`. Both identity words MUST be
+zero on send; the kernel stamps the native calling thread's TID as well as its
+PID. Kernel-generated/aggregated messages may have TID zero when no individual
+native sender exists. This supersedes the reserved-word description above.
+Desktop parsers accept authenticated metadata; accessibility publications MUST
+have a nonzero TID matching their payload, preventing forged thread filters.
+Rebuild the native consumers together with this kernel. The independent oracle
+checks offset 28 under its new name. See [the validation](../validation/fx-rfix-gaps.md).
+
+**fx-instexit amendment (2026-11-27, pending the lead's contract review):** an
+attachment MAY also be an end of an anonymous pipe (`CIUKI_CHANNEL_PIPE`),
+besides a surface. Windows 98 hands a Win32 parent's redirected standard
+handles to the MS-DOS program it starts (Microsoft KB Q150956); here the DOS
+window is started by the session desktop, so the ends travel in the request
+(`DESK_DOS_RUN` with `DESK_DOS_RUN_STDIO` from the DOS agent, `DESK_DOS_PIPE`
+from the Terminal) and reach `/Programs/dosbox` by ordinary inheritance.
+Rules: the sender MUST be able to use the end itself (bound credential, not
+revoked; else EACCES); the receiving endpoint MUST be bound to the same
+credential as the end (else EPERM), which keeps the attachment row of
+`user-security-kernel.md` ("Rights may only be reduced. Cross-session/
+credential descriptor transfer is refused"); the open description itself
+travels (same end, same access, no new right) and arrives as a fresh CLOEXEC
+fd; while queued it holds its pipe side, so its creator's close does not
+revoke the side. A named pipe, a mailslot, a message endpoint, a display or
+input grant and every role, readiness or service description remain invalid
+attachment kinds (EBADF, EPERM for grants, as before). Surfaces are unchanged
+(read-only reference). Host test: `tests/host/proc/pipe_test.c`
+`pipe_attachments`; see [the validation](../validation/fx-instexit.md).
+
+**fx-instexit round 3 (2026-11-27, design review findings P2-1 and P2-2):**
+the retention rule of the next paragraph ("closing the sender's fd MUST NOT
+invalidate them") holds for a pipe end from the moment the send retains it,
+not only once the message is queued: a send that waits for queue space MUST
+hold its attached ends against a close of the sender's descriptors until it
+queues the message or is given up; when it is given up, an end its process
+no longer holds through a descriptor MUST be treated as closed by that
+process then. A side of an anonymous pipe that a live process of the same
+credential still holds (a descriptor, an end queued for it, such a waiting
+send) MUST survive the exit of the process that created the pipe and stays
+usable by that credential only; a side nobody of that credential holds is
+revoked at that exit as before. The rule and its limits are in
+`user-security-kernel.md` ("fx-instexit round 3 amendment"). Host tests:
+`tests/host/proc/pipe_test.c` `pipe_attachment_waits`, `pipe_creator_exit`.
+
 **[F2]** Send MUST copy/pin the entire message before waiting and MUST retain
 attachment references while queued; closing the sender's fd MUST NOT invalidate
 them. O_NONBLOCK or DONTWAIT MUST select EAGAIN on full/empty queues. Closing
@@ -1532,6 +1652,7 @@ reserved zeros. No hardware address or user DMA mapping is returned.
 | AUDIO_RESET | 0x4106 | ciuki_audio_command / 16 |
 | AUDIO_REFILL_READ | 0x4107 | ciuki_audio_command / 16 |
 | AUDIO_GET_PRODUCER | 0x4108 | ciuki_audio_producer / 32 (f1-101) |
+| AUDIO_SET_PRODUCER_TARGET | 0x4112 | ciuki_audio_producer_target / 16 (fx-w32audio amendment 1; 0x4111 is AUDIO_NOTIFY_SOUND, integration 12) |
 | MIXER_GET_MASTER | 0x4201 | ciuki_mixer_master / 32 |
 | MIXER_SET_MASTER | 0x4202 | ciuki_mixer_master / 32 |
 | MIXER_REFRESH_MASTER | 0x4204 | ciuki_mixer_master / 32 (f1-100) |
@@ -1558,6 +1679,7 @@ limits bound urgency and do not promise a hardware completion time.
 | command | reserved[2] |
 | status | queued_frames, state (0=idle,1=started,2=failed), output_rate, generation, u64 accepted_frames, consumed_frames, output_frames, fetched_frames, source_starvation, fifo_errors, dma_halts, deadline_misses; i32 last_error; stream_generation, max_service_us, max_irq_us, transport_frames, latency_frames |
 | producer (f1-101) | flags (1 behind, 2 boosted, 4 withheld by the budget), boosts, over_budget, producers, u64 boost_us; output only, like status |
+| producer target | output_frames, reserved |
 
 F1-101 amendment (2026-10-22): the kernel raises the producers of a native
 stream that is behind its target lead. The mixer measures the lead (frames
@@ -1572,6 +1694,18 @@ operation sets the state: `AUDIO_GET_PRODUCER` only reports it, with the
 stream's boost episodes, budget withholdings and boosted CPU since the
 stream was opened or reset. Validation:
 `docs/validation/f1-101-audio-producer-priority.md`.
+
+Fx-w32audio amendment 1: a producer with a smaller queue declares its target
+with `AUDIO_SET_PRODUCER_TARGET` before producing. The target is in output
+frames after resampling, must exceed 256 and fit the configured stream ring.
+The mixer enters behind below `target - 256` and recovers at `target`.
+Omitting the declaration preserves the native 1536/1792 thresholds; DOS SB16
+is unchanged. A configured/MIDI stream rejects changes with EBUSY. Reset
+retains the target; setting the format restores the default. Version, size,
+reserved and user-copy validation follow the other copied controls. WinMM
+declares `512 * output_rate / engine_rate`. The existing producer roles,
+shared budget and donation cap remain unchanged. See
+`docs/design/win32-audio-worker.md` for priority comparisons and replay bounds.
 
 | master | left, right, mute (0/1), save_state (0=defaults,1=saved,2=applied_unsaved), i32 save_error, reserved |
 
@@ -1657,6 +1791,40 @@ state and needs no grant; reads keep every rule above. Other events stay
 0; audio stream descriptions keep no poll support. A master change or a
 namespace change wakes waiting polls at once.
 
+### fx-idlework2 amendment: session, network and directory change readiness
+
+`/dev/session` (fixed device 7, read-only, any native client) is readable
+while its description has not read the current change serials; its one
+operation `SESSION_GET_EVENTS` (5301h) copies the 32-byte
+`ciuki_session_events` (version/size, serial, screen, power, backlight,
+two reserved words that must be zero) and marks them read. A serial moves
+only when its facts changed: `screen` with a `CIUKI_DISPLAY_SCREEN` policy
+revision (CONFIG, SPI 15/17/97, SC_SCREENSAVE, SC_MONITORPOWER) or with the
+saver's display inhibition (bit 31 is the inhibition itself); `power` with
+the call-73 STATUS facts the desktop acts on (provider, ownership, error,
+AC, lid, shutdown requests, the stop latch, per battery presence, unit,
+state, charge percent and the 5-minute remaining-time threshold) or an
+EVENTS counter, never with an unchanged provider poll; `backlight` with the
+BRIGHTNESS record apart from its own `sequence`. The facts are read with
+the existing calls and their rules.
+
+A `/dev/net` description is readable while it has not read (NET_GET_STATE)
+the current adapter state: presence, driver, MAC, link, running,
+quarantined or disabled state, reason, or the stack's IPv4 address; the
+frame counters are not a change. Before this amendment `/dev/net` answered
+POLLNVAL.
+
+`CIUKI_DIR_WATCH` (4601h) on a directory descriptor arms a change watch of
+that directory (`ciuki_dir_watch`: version/size, filter of
+`CIUKI_DIR_NOTIFY_*` = FILE_NOTIFY_CHANGE_* classes, subtree 0/1, out
+flags with `CIUKI_DIR_WATCH_WIDE`, reserved zero); a later call re-arms it
+(filter and subtree of the first call stay). It is the native twin of the
+Win32 `W32_F_WATCH` over the same VFS watch registry. The description's
+READ right is required; device-provider directories answer EOPNOTSUPP, a
+non-directory ENOTDIR, no watch left ENOSPC. Once armed, the directory
+description is readable only while a change is pending (an unarmed one
+stays always readable). The watch ends at the description's final close.
+
 ### F4-08 amendment: hardware observations
 
 `MIXER_GET_DIAGNOSTICS` (4203h) is a read-only operation on `/dev/mixer`,
@@ -1722,6 +1890,21 @@ Records follow in ascending PID order and include zombies.
 | --- | --- | --- |
 | `ciuki_proc_system` | 64 | 0:u32 version=1, 4:u32 size=64, 8:u32 tick_hz=1000, 12:u32 records (written), 16:u64 total_ticks, 24:u64 idle_ticks (timer ticks taken by the idle task), 32:u32 usable_pages, 36:u32 free_pages, 40:u32 kheap_pages, 44:u32 kheap_bytes (in use), 48:u32 kheap_high_water (bytes), 52:u32 processes (published, may exceed records), 56:u32 reserved[2]=0 |
 | `ciuki_proc_record` | 80 | 0:u32 version=1, 4:u32 size=80, 8:u32 pid, 12:u32 ppid (0 for PID 1), 16:u32 pgid, 20:u32 state (1 live, 2 stopping, 3 zombie), 24:u32 threads (live threads; PID 1 reports its one reaper task), 28:u32 resident_pages (owned backing pages incl. mapped shared surfaces), 32:u64 cpu_ticks (ticks charged while a thread of the process ran), 40:u64 start_tick (g_ticks at publication), 48:char name[32] (image basename, printable ASCII, NUL-terminated, zero-filled; empty for kernel controller owners) |
+
+**Call 70, creators (fx-b2acc, 2026-11-27).** `edx` carries flags: 1
+(`CIUKI_PROC_LIST_SESSIONS`, fx-sshfix, `docs/design/ssh-admin.md` M2) and 2
+(`CIUKI_PROC_LIST_CREATORS`); any other bit is EINVAL. With bit 1 set the
+records are `struct ciuki_proc_creator_record`: 112 bytes, version 3, the
+96-byte session record followed by 96:u32 `creators[4]`, the processes that
+created this one as they were at its creation, nearest first (0 ends the
+list, the supervisor is 1). They are set once in `proc_prepare` (the
+creator's PID, then the creator's own list shifted by one) and never change;
+`ppid` still names the supervisor once the creator has ended. A PID is used
+once in a boot (`next_pid` only grows), so an ended creator is never taken
+for a later process. The values are as public as `ppid`. A kernel before
+fx-b2acc answers EINVAL: callers fall back to the plain list. SDK:
+`ciuki_proc_list_creators`. Use: the desktop's foreground rule
+(`apps/desktop/fg_chain.h`, `docs/validation/fx-b2acc.md`).
 
 **Call 71.** Validation order: signal must be SIGTERM or SIGKILL and pid > 0
 and not the caller (EINVAL); a D other than 0xffffffff must name an open
@@ -1856,6 +2039,37 @@ logging and launcher refresh are responsibilities of the two trusted managers.
 This is recoverable staged cleanup, not a cross-filesystem transaction or a
 power-failure atomicity claim for the underlying FAT mutations.
 
+### fx-accuninst amendment: bundled removal without base writes, DOS Box programs (2026-10-31)
+
+REMOVE (operation 13) no longer mutates `UNIFIED.IMG`, its digest or the
+verified stamp. After `REMOVE<n>.PND` it records
+`C:\SYSTEM\DOS\GONE<n>.FLG` (`first=<cluster>`: the first cluster the base
+gives the title's directory), then clears the machine-namespace COW files as
+before. QUERY reports the title absent (ENOENT, `state=0`) once the record
+exists and the pending marker is gone; while the marker exists it still
+reports `state=2`, now with the base's allocated bytes. CREATE refuses a
+removed title with ENOENT as before. Each persistent unified view (every
+user's desktop C: and title namespaces) drops the untouched directory when a
+VM next opens its journal: one journal transaction before the guest runs,
+recorded in the journal's `.GON` sidecar so it is applied once; a failure is
+logged (`[dosvm] titles apply ... result=`) and never blocks the window.
+
+Operations 24 (`CIUKI_DOSVM_TITLE_LIST`) and 25 (`CIUKI_DOSVM_TITLE_REMOVE`)
+keep version 1, size 136 and all offsets. Both are own-session (an ACTIVE
+interactive caller, every user class) and take no VM handle. LIST inputs are
+version, size, `text.buffer` and `text.capacity` (16..4096); every other byte
+must be zero. It returns `NAME\tKIB\n` lines for each directory
+`C:\GAME\<name>` holding an `.EXE`, `.COM` or `.BAT` file on the caller's
+desktop DOS Box C:, `changed` = bytes, `reason` = count and `state` = 1 when
+that C: has a journal (0: the base alone, no programs). REMOVE inputs are
+version, size and a NUL-terminated 8.3 `name`; it deletes that directory as
+one journal transaction (all of its FAT and directory sectors under a single
+commit marker) and returns `changed` = KiB. Both open the journal as a DOS
+window does: EBUSY while a window of the user holds it (nothing is written),
+ENOENT for no such program or no journal, ENOSPC for a full journal (nothing
+is visible), EIO for a journal of another base identity (never archived by
+these operations), EINVAL, EFAULT, EOPNOTSUPP (version).
+
 ## F3-04 amendment: DPMI client entry path (2026-10-11)
 
 **[F3]** GDT index 8 (selector 40h) is the per-VM LDT descriptor. It is
@@ -1864,6 +2078,24 @@ loaded with LLDT by `dosvm_task_switch` (called from the scheduler after
 in, and LDTR is null for every other task; F2's TLS descriptor stays at
 index 7. The F0 protection probe now expects a nine-entry GDT, LDTR null and
 index 8 not present outside a DPMI worker.
+
+**[F5] Win16 amendment (2026-11-06, f5-19b).** The null branch of
+`dosvm_task_switch` is replaced by one rule: a DOS VM worker with an active
+DPMI client gets its VM LDT and watchpoints (unchanged); a thread of a Win16
+host (`task.w16_host`, set when the kernel creates the host at an NE launch,
+P6) gets the host's LDT at GDT index 10 through `w32_win16_ldt`; every
+other task gets a null LDTR. The sentence "LDTR is null for every other
+task" above and in the selector 40h amendment reads with that exception.
+Selector 40h (index 8) stays null for a Win16 host: the Win16 runtime serves
+`__0040H` from its own read-only synthetic BIOS data area (P3). The host's
+LDT is created by `W32_LDT` CREATE (loaded at once for the calling thread,
+at the next switch for the others) and freed with the host process after its
+last thread exits. A Win16 host may hold `W32_WIN16_THREADS_MAX` (32)
+threads instead of `CIUKI_PROCESS_THREAD_MAX`; the ring-3 trap path takes a
+thread running 16-bit code inside `W32_WIN16` RUN before the native IRQ and
+INT 80h branches (`trap.c`), and `W32_SPAWN_WIN16_ATTACH` (kernel32-private,
+honoured only for the host) attaches a PE child to the host's group so that
+an abnormal host end terminates it. Records: the operations table below.
 
 **[F3] Selector 40h amendment (2026-10-25).** GDT index 8, selector 40h,
 is now the running VM's BIOS data area for its DPMI clients (base 400h,
@@ -1876,6 +2108,25 @@ other task; the GDT has eleven entries and the F0 protection probe expects
 indices 8 and 10 not present and LDTR null outside a DPMI worker. Native
 selectors, TLS slot 7 and Win32 FS slot 9 (0x4B) are unchanged. Decision and
 sources: [dos-dpmi-contract.md](dos-dpmi-contract.md#selector-40h-and-nested-saved-flags-images-2026-10-25).
+
+**[F3] fx-irqstack amendment: ESPFIX (2026-10-31, reviewed and accepted by the lead 2026-10-31).**
+An IRET to ring 3 whose SS is a 16-bit segment (B=0) loads only SP. The
+high word of ESP is left from the kernel stack the IRET ran on, which is
+F020h for the DOS VM worker in calibration runs `d2fd39d3`, `a0cd4f68`
+and `347f1900`. The Apogee Sound System's 32-bit ISRs then faulted on
+their 0100h DOS-memory stacks.
+
+GDT index 11, selector 58h, is now a DPL 0, 32-bit, 4 GiB data segment:
+- `trap_return` rebases it for every ring-3 return whose SS LAR reports
+  as 16-bit and that is not V86. The flat 23h is skipped before the check.
+- Its base is the IRET frame minus 1000h plus the frame's page offset.
+- `trap_return` executes the IRET on it after `LSS`.
+- The client resumes with ESP[31:16]=0, as on Windows 95/98 and HDPMI.
+- `isr_common` rebases a fault taken by that IRET onto the flat stack.
+
+The GDT has twelve entries. The F0 protection probe expects that limit.
+32-bit stacks, V86 and native tasks keep the ordinary IRET. Sources and
+tests: [fx-irqstack validation](../validation/fx-irqstack.md).
 
 **[F3]** DPMI clients run at CPL 3, IOPL 0, EFLAGS.VM=0, in the VM's address
 space and LDT. `INT n` through the DPL 0 gates arrives as #GP(n*8+2) and is
@@ -1970,6 +2221,32 @@ The latter describes Win95 DOS sessions, not NT NTVDM. Repository comparison
 and the corrected host baseline are in
 [`f3-42-guest-isr-latency.md`](../validation/f3-42-guest-isr-latency.md).
 
+#### fx-raptorkbd amendment: traced CLI regions and the STI window (2026-10-31)
+
+- **Traced regions keep IF clear.** The time bound stands for a restore
+  the monitor could not observe. When every instruction since the client's
+  own trapped CLI has been observed (each one a retired recovery step, or a
+  trap at the very boundary the client was resumed at), no POPF/IRET can
+  have restored IF. The monitor then does not force virtual IF for the
+  first 64 recovery steps of that wait (`DPMI_IF_TRACE_STEPS`), whatever
+  the elapsed host time. The proof ends at an instruction run unobserved, a
+  lean exit, a mode switch, a handler or callback frame, or an armed image
+  (which is not stepped); the 2 ms bound then applies as before. A traced
+  region longer than 64 steps also meets the bound, so its stepping cost
+  stays about what the bound already allowed. DPMI 0900h does not start a
+  proof.
+- **STI window.** A virtual IRQ that is already deliverable when a PM STI
+  traps is taken after the next instruction (Intel SDM Vol. 2B, STI). The
+  monitor single-steps that instruction with its own TF (the t23-dosperf
+  shadow step, under the same `return_step_safe` rules: never across
+  PUSHF, POPF/IRET, an SS load, INT or a far transfer), and the BS trap
+  delivers the IRQ. Before, it waited for the next exit, which in a tight
+  `_disable()`/`_enable()` loop is the next CLI.
+
+Evidence and sources: Raptor's Choose Difficulty dialog lost Enter when
+IRQ 1 was forced between `SWD_Dialog`'s read and clear of `lastscan`;
+[`fx-raptorkbd.md`](../validation/fx-raptorkbd.md).
+
 ## Power control amendment: system call 73 (2026-10-12)
 
 Syscall **73**, `CIUKI_SYS_POWER`, takes B=action and returns a
@@ -1979,9 +2256,9 @@ in `ciuki/power.h` (`-1` with errno on failure).
 
 | Action | Value | Semantics |
 | --- | --- | --- |
-| `CIUKI_POWER_REBOOT` | 1 | Flush storage, then `kernel_reboot()` (8042 reset pulse, then triple fault). Does not return on success. |
+| `CIUKI_POWER_REBOOT` | 1 | Flush storage, then `kernel_reboot()` (8042 reset pulse, then triple fault). Does not return on success. Amendment fx-t34-reboot (2026-11-10): before the final flush the display acceleration attempts are settled (no new attempt BEGIN, a 3D qualification in progress cancelled, at most 2 s); past the storage stop a 20 s restart watchdog on the timer interrupt bounds every later stage, each stage (`netlog`, `bootstat`, `dos-display`, `display`, `network`, `audio`, `usb`, `disk`) first writes a durable `[power] shutdown stage=<name> kind=<reboot\|off>` black-box record, a restart stops the display accelerator, and `kernel_reboot()` writes the CMOS shutdown status byte 0, then the qualified hard reset (0CF9h, PCIRST#) first, then the 8042 pulse, then the triple fault. The next boot logs `[power] previous shutdown stopped at stage=...` (`docs/validation/fx-t34-reboot.md`). |
 | `CIUKI_POWER_OFF` | 2 | Flush storage, then ACPI S5 soft-off. Returns `ENOTSUP` when no soft-off method was found and `EIO` when the S5 write left the machine running after 2 s; in both cases storage is already stopped and the caller shows "It is now safe to turn off your computer". |
-| `CIUKI_POWER_QUERY` | 3 | Returns `CIUKI_POWER_CAN_REBOOT` (1) and, when ACPI soft-off was found, `CIUKI_POWER_CAN_OFF` (2). No side effect except the one-time table parse. |
+| `CIUKI_POWER_QUERY` | 3 | Returns `CIUKI_POWER_CAN_REBOOT` (1) and, when ACPI soft-off was found, `CIUKI_POWER_CAN_OFF` (2). No side effect except the one-time table parse. Amendment fx-hlautorun (2026-11-02): after a refused REBOOT/OFF, bits 8-15 name the refusing component (`CIUKI_POWER_COMPONENT_*`: STORAGE 1, NETWORK 2, AUDIO 3, USB 4, DISK 5, PROVIDER 6) and bits 16-23 its instance (the ATA channel of DISK); each REBOOT/OFF attempt clears them (`power-policy.md`). |
 | `CIUKI_POWER_FORCE_REBOOT` | 9 | T23 c42f556e (2026-10-25): the forced end of a shutdown that cannot finish, after the user's explicit choice. Never waits for the orderly sequence, a lock or a program: at most 3 s of best-effort flush through the bounded suspend-flush worker (`storage_sync_bounded`), then `CIUKI_POWER_UNCERTAIN`, then `kernel_reboot()`. Allowed while an orderly REBOOT/OFF is still running on another thread. Returns `EBUSY` (UNCERTAIN latched, resources kept, reset-button message in the desktop) when device DMA could not be stopped and no qualified hard PCI reset exists or it did not take; otherwise it does not return. |
 | `CIUKI_POWER_FORCE_OFF` | 10 | As FORCE_REBOOT (flush, then a bounded 2 s device fence: the platform's suspend-capable stop through `power_source_quiesce_dma` for network/audio/USB, then the terminal ATA storage fence `ata_power_quiesce`: submissions refused, bus mastering and interrupts stopped or revoked, empty channels fenced without a status read), then the provider's **forced** soft-off entry (`power_source_soft_off_forced`) only when the fence proved every native DMA/IRQ owner stopped (emergency latch, `power_source_mark_emergency_stopped`; the orderly proof stays strict and never accepts it): `EBUSY` when the fence failed or timed out (the user turns the machine off with its power button), `ENOTSUP` without a forced soft-off entry, `EIO` if the machine stayed on. FORCE_REBOOT with a failed platform fence (DMA unresolved) writes only the qualified 0CF9h hard PCI reset and otherwise returns `EBUSY` with every resource kept (the user presses the reset button); a failed disk proof alone (bus masters stopped or revoked) still resets through the 8042 pulse. Volumes left dirty are checked by ScanDisk at the next start. |
 
@@ -2287,9 +2564,147 @@ server serializes operations from all accepted channels. Disconnect flushes dirt
 hives and closes the PID's registry handles/local atoms/windows. A reconnect
 does not replay mutations with ambiguous completion. Deleted key handles return
 1018 until close; registry handles belong to one PID and never alias a stale
-handle after restart. The directory checkpoints atoms and HWND metadata before
-publication; a persisted high-water reservation prevents handle reuse across
-server lifetimes. Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
+handle after restart. Atom changes and the HWND high-water reservation are written before
+publication as bounded checksummed deltas into the VFS cache, without fsync or
+barriers (fx-q3resp amendment 1). Each delta contains only the changed atom or
+reservation, not a directory copy. This survives a w32srv **process** crash;
+power-cut durability for atoms is not required. Microsoft's
+[GlobalAddAtom](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-globaladdatoma)
+describes reference-counted strings in memory, surviving a client's exit.
+Windows 98 atoms do not survive a system restart; CiukiOS's crash recovery is
+an additional server-lifetime guarantee, not a power-failure contract.
+The directory checkpoint remains lazy: changes mark it dirty, and it commits
+once dirty for 2000 ms (`wr_tick`, in session-only servers too) or at `wr_flush`
+(disconnect, orderly exit, profile switch and server stop). Only a successful
+checkpoint permits journal compaction; journal capacity exhaustion refuses a
+mutation without forcing a barrier. Failed checkpoints retry after 2000 ms.
+No request truncates a file (fx-w32fix): on FAT an `O_TRUNC` of a non-empty
+file publishes its entry, chain release and FSInfo with device barriers
+(3-6 flushes in `tests/host/fs/test_w32srv_atoms.c`), so the former journal
+reset after every checkpoint made the next atom wait on the disk; on image
+a7530f8447db02dc each of user32's ten class atoms paid it and the first Win32
+window missed `acc-desktop-cd`'s 60 s limit. `SERVICE.CRD` is therefore
+append-only across checkpoints (replay skips records at or below the loaded
+checkpoint; their sequence numbers keep rising) and a successful checkpoint
+empties it only once it holds `WR_JOURNAL_COMPACT` (64 KiB) bytes. A checkpoint
+rewrites an existing `SERVICE.CRS.<slot>` in place, with the same write, fsync,
+marker, fsync order; the slot's CRC-checked declared length is the record and
+later bytes are stale. A checkpoint thus costs its two fsyncs and an atom
+request costs one cache write.
+fx-w32fix round 2 (lead decisions 1 and 2, 2026-11-22): the checkpoint is due
+2000 ms after the first unsaved change, postponed while requests keep
+arriving until `WR_DIRECTORY_QUIET` (2000 ms) after the last one, and never
+later than `WR_DIRECTORY_CAP` (10 000 ms) after the first change
+(`apps/w32srv/directory.c` `due`; every request through `wr_dispatch`
+counts). A burst of requests therefore pays at most one checkpoint (two
+fsyncs on w32srv's only thread) per 10 s instead of one every 2 s; in
+`tests/host/win32/registry_test.c` a change a second with a read between
+them for 30 s costs 2 checkpoints instead of 10. A client's exit (`wr_exit`)
+no longer commits: its window and local atom removals (the latter journaled)
+wait for the lazy checkpoint, and a crash before it leaves the dead client's
+records to the next server's reconciliation, which drops processes that are
+not alive (`wr_reconcile`). Windows commits nothing at a process's exit.
+A w32srv crash may lose window metadata changed since the last checkpoint;
+it never loses an acknowledged atom, and an issued HWND or atom id is never
+reused within the recovered server lifetime. The journal also preserves atom
+reference counts, deletions and reservation boundaries across checkpoints.
+The SYSTEM registry broker (sec-k06) applies the same lazy hive rule
+since fx-acc4: requests leave hives dirty, and they commit after 2000 ms, on
+RegFlushKey, on a profile switch, on an orderly stop and when the desktop ends the session (Log
+Off, Restart, Shut Down: `desk_w32_flush` in `apps/desktop/desktop.c`
+`logon_end`, before LOGON's power call), never after every request.
+fx-w32fix round 2 (lead decision 2): no longer when a client link closes
+(`rb_disconnect` -> `wr_exit`): ntdll keeps one link per process and a
+Registry Checker call or a short-lived tool opens one per operation, so
+every exit paid a write and two fsyncs per dirty hive. A user hive mounted
+beside the primary one (fx-sshchk decision 3) stays loaded while a logon
+session of its user is active (`authority.session_live`, kernel
+SESSION_QUERY, re-asked at most once a second), not only while a link or a
+handle of that user exists: Windows keeps HKEY_USERS\<SID> for the logon
+session and unloads it at logoff
+([UnloadUserProfile](https://learn.microsoft.com/windows/win32/api/userenv/nf-userenv-unloaduserprofile)).
+An unused dirty mount is committed by the lazy flush (`rb_tick`) and only
+then unloaded; under memory pressure unused mounts still go at once (commit
+first). A hive commit rewrites an existing slot file in place (the same
+write, fsync, marker, fsync order; `wr_hive.file_bytes`), instead of
+truncating it: on FAT the truncation published its entry, chain release and
+FSInfo behind device barriers on top of the two fsyncs. A slot may thus be
+longer than its record: every CRG reader (`apps/w32srv/storage.c` `valid`,
+`apps/sysrecovery/regcheck.c` `slot_valid`, `scripts/test/win32_inventory.py`
+`parse_hive`) takes the CRC-checked declared length as the record and
+ignores later bytes. Windows 98
+does the same: "data is written to the registry when a flush occurs, that is,
+after changed data has aged more than a few seconds, or when an application
+intentionally flushes the data" (Windows 98 Resource Kit, chapter 31,
+local extraction `build/rskt/wrkc31_4.htm`); Microsoft's
+[RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+limits its guarantee to registry hives: production ntdll routes W32R_FLUSH
+only to REGISTRY, and the session-only window server rejects that request.
+RegFlushKey does not checkpoint the window directory. The same documentation
+notes that the registry is flushed lazily and that a flush is expensive.
+Orderly session end retains the session on a failed hive flush. The desktop
+runs the RPC on a worker, retries at its 250 ms shutdown cadence, and after
+5 s uses the existing busy dialog with Cancel and Force. A completed flush
+from a canceled request cannot satisfy a new request. Only an explicit forced
+transition bypasses this barrier. Registry broker SIGTERM/SIGINT retries at
+1 s intervals; after 5 s it reports teardown pending and retains dirty state,
+continuing paced recovery attempts until a flush succeeds.
+fx-w32fix round 3 (lead decisions 1 and 2, 2026-11-22): a dirty hive's lazy
+commit follows the window directory's rule (`wr_lazy_due` in
+`apps/w32srv/registry.h`, used by `wr_tick` and `wr_hive_deadline` in w32srv
+and in the registry broker): it is due 2000 ms after the hive's first
+unsaved change, postponed while requests keep arriving until 2000 ms after
+the last one, and never later than 10 000 ms after the first change. In the
+broker every request counts (`rb_exchange` marks `wr_server.request_at`:
+native, Win32 and Registry Checker requests alike). An installer's burst of
+registry calls (Half-Life's setup: 315 requests on one link) pays one commit
+per 10 s instead of one every 2 s; a Win32 write a second with a native read
+between them for 24 s costs 2 commits instead of 8
+(`tests/host/security/win32_broker_test.c` `w32fix_flow_cases`,
+`tests/host/win32/registry_test.c` `hive_flow`). Registry Checker backups
+(`RB_CHECKER_BACKUP`, `RB_CHECKER_DAILY`) no longer commit the hives and copy
+their files inside the request. The broker copies the registry in memory on
+its own thread between requests: the native roots' committed texts and the
+Win32 machine hive as the committed slot record it stands for
+(`wr_hive_image`: a clean hive's committed record, or the record its next
+commit would write, so uncommitted changes made before the copy are in the
+backup and later ones are not). One worker thread then reads the
+configuration files, rotates the backups and writes and syncs the archive
+(`rb_checker_begin`, `rc_capture_backup`). The request waits parked
+(`rb_exchange` -EINPROGRESS) while every other link is served, and is
+answered by the service loop when the job ends (`rb_parked_next`,
+`rb_resume`; the loop polls every 50 ms while a job runs). LIST, BACKUP,
+DAILY, RESTORE and FIX requests that arrive meanwhile queue behind the job in
+arrival order, because they use the backup directory; STATUS is answered at
+once. A requester that leaves does not stop the backup; its reply is
+dropped. An orderly stop waits for the archive (`rb_checker_join`). Windows
+saves a loaded hive from the registry's memory
+([RegSaveKey](https://learn.microsoft.com/windows/win32/api/winreg/nf-winreg-regsavekeyw)),
+and Windows 98's Registry Checker backs up the registry once a day into a
+CAB in its Sysbckup folder (Windows 98 Resource Kit, chapter 27 "Restoring
+the Registry" and chapter 31 "Using Registry Checker", local extraction
+`build/rskt/wrkc27_3.htm`, `wrkc31_3.htm`).
+fx-w32fix round 4 (lead decision 2, 2026-11-22): System Backup's export and
+System Recovery's capture take the same in-memory copy, so neither commits a
+hive nor holds other clients while its image is built or its set written.
+The export's BEGIN (`RB_SNAPSHOT_BEGIN`) copies the registry on the broker's
+thread when it is taken (`wr_hive_image`, the native roots' committed texts)
+and runs as a Registry Checker job: the worker adds the configuration files
+and builds the CRB in memory (`rc_capture_export`); BEGIN waits parked, behind
+a running backup when there is one, and the service loop answers it with the
+64-byte header (`snapshot_ready`: the commit-point identity check runs then);
+READ and END are unchanged. System Recovery's CAPTURE no longer commits the
+hives: its worker freezes ACCOUNT/OWNER and, while that barrier is held, asks
+the broker's thread for the registry copy, which the service loop takes
+between requests (`rb_background_step`, `rb_recovery_copy`; the loop polls
+every 50 ms until it is given, and the worker waits at most 30 s); the worker
+then builds the REGISTRY stream from it. Before, the worker read the hive slot
+files while lazy commits rewrote them in place (round 2), so the stream could
+hold a torn slot.
+Window ALLOC and SET reject a mutation before publication when its serialized
+checkpoint would exceed W32R_TEXT; atom changes, deletion, recovery and
+reconciliation maintain the same running byte count.
+Integer atoms remain 1..0xbfff, string atoms 0xc000..0xffff;
 exhaustion fails rather than wrapping. Global atoms survive a client's exit;
 local atoms are scoped to the accepted PID.
 
@@ -2455,6 +2870,21 @@ to the calling process. Stub diagnostics additionally have a process-wide
 64-record kernel budget, preserving fatal load/crash diagnostics after that
 budget is exhausted. Raw Wine debug text is not emitted into W21 records.
 
+Amendment w32crash (2026-11-19, `docs/validation/w32crash.md`): W32_CONTINUE,
+W32_RAISE and W32_CTX_SET no longer refuse a CONTEXT. As Windows' NtContinue,
+NtRaiseException and NtSetContextThread (Wine 10.0
+`dlls/ntdll/unix/signal_i386.c` `NtSetContextThread`), the kernel applies only
+the parts `ContextFlags` names (each needs the CONTEXT_i386 bit) over the live
+thread state, never loads debug registers, and forces what it owns: the flat
+user selectors, EFLAGS (user bits = arithmetic, TF, DF, AC, ID; IF on), the
+x87/SSE reserved fields (`context.c` `w32_context_merge`/`w32_context_sanitize`).
+EIP and ESP are the program's: a bad one faults in ring 3 and is delivered as
+an access violation. The earlier refusal ("invalid privilege state remains
+fatal") killed programs whose RtlCaptureContext left stack bytes in the debug
+fields (trial upd12f, `code=c000000d`). A 16-bit selector still never reaches
+a PE continuation: it is replaced by the flat one (win16-subsystem-contract
+option 3 stays rejected).
+
 ## f5-06 — kernel32 transport amendment (2026-10-19)
 
 Global call 96 and every existing record retain their numbers and layouts.
@@ -2502,6 +2932,19 @@ return zero fields, including expiry between open and handle STAT.
 Path-only STAT and enumeration do not acquire an identity. Providers without
 a retained FAT identity, including device nodes, leave both fields zero; pipe
 handles retain their existing unsupported handle-STAT error.
+
+fx-ntfswrite round 4 amendment: file actions 25 `W32_F_FSCTL` (by handle;
+`flags` = FSCTL_GET_COMPRESSION 0x9003C or FSCTL_SET_COMPRESSION 0x9C040,
+`low` the COMPRESSION_FORMAT_* state to set, `result` the state read) and 26
+`W32_F_COMPRESSED_SIZE` (by path; `low`/`high` the bytes a compressed or
+sparse NTFS file holds, otherwise its size) follow `W32_F_WATCH_NEXT`; the
+copied-record validator accepts actions 1–26. The file-info `attributes`
+word of an NTFS object may carry FILE_ATTRIBUTE_COMPRESSED (0x800),
+_SPARSE_FILE (0x200) and _ENCRYPTED (0x4000); NORMAL (0x80) only alone. The
+native call 98 gains operation 4 `CIUKI_FILE_INFO_COMPRESSION_STEP` with the
+40-byte `ciuki_compression_step` record, and `ciuki_dirent.d_flags` gains
+`CIUKI_DIRENT_COMPRESSED` (2) and `CIUKI_DIRENT_ENCRYPTED` (4); see
+`../validation/fx-ntfswrite.md`, "Round 4".
 
 Kernel32 splits `file_id` into `nFileIndexHigh/Low` and copies `volume_serial`
 to `dwVolumeSerialNumber` in `GetFileInformationByHandle`. This follows
@@ -2573,6 +3016,72 @@ forcing another hash. STATUS adds `CIUKI_DOSVM_SHELL_READY` (32), an output flag
 for the blocked shell with empty key queues; the native typist uses it before
 each command line.
 
+fx-pmwvesa (2026-11-27) defines "blocked": the shell (no EXEC record
+outstanding, no DPMI client) waits for keyboard input when DOS announces it
+with INT 28h, or when it blocks in the BIOS keyboard read (INT 16h 00h/10h).
+RBIL 61, INT 28h (https://fd.lod.bz/rbil/interrup/dos_kernel/28.html): "This
+interrupt is invoked each time one of the DOS character input functions loops
+while waiting for input"; the FreeDOS kernel issues it only for functions
+01h-0Ch (`kernel/chario.c` `read_char_sft_dev`), and FreeCOM reads its prompt
+with INT 21h AX=0700h (`lib/cgetch.c`). The announced wait ends at the next
+INT 21h call above 0Ch and at an EXEC boundary. HLT, INT 2Fh/1680h and the
+monitor's count of empty INT 16h 01h/11h peeks are scheduling hints (Windows
+98's idle sensitivity is a scheduling setting too, Resource Kit chapter 27):
+they neither start nor end the wait. The peek count in particular is reached
+between two lines of a batch, because with BREAK ON the FreeDOS kernel peeks
+the console at the entry of every INT 21h call (`kernel/inthndlr.c`,
+`kernel/break.c`). `CIUKI_DOSVM_PROGRAM_RETURNED` with `SHELL_READY` therefore
+means that the armed command, a batch included, has finished: Windows 98
+closes the window "after the batch file has finished" (Resource Kit chapter
+25, Close on exit). Record: `docs/validation/fx-pmwvesa.md`.
+
+fx-batchpause (2026-11-27) narrows "blocked" for a shell that announces its
+state. DOS's announcement cannot tell the shell's prompt from a key wait
+inside the command it runs: PAUSE, a (Y/N) question and the prompt are the
+same character input call (FreeCOM `lib/cgetch.c` `cgetchar`: INT 21h
+AX=0700h for all three) with the same INT 28h, so the armed command of a
+batch "finished" at its first PAUSE after a program. The session shell, the
+CiukiDOS FreeCOM fork (`third_party/freedos/unified/ciuki/patches/0003-freecom-shell-state.patch`,
+`shell/batch.c` `ciukiShellState`), calls the monitor at three points:
+
+| Register | Value |
+| --- | --- |
+| INT 2Fh AX, BX, CX | C149h, 4853h ("SH"), 0002h (the CIUKISH startup query is CX=0001h) |
+| DH | 00h a command line was taken and runs; 01h the shell waits for an interactive command line; 02h a batch file started or ended |
+| DL | batch files in progress (CALL nesting), 255 at most |
+| Return | AX=0000h, nothing else changes; no guest memory is read or written |
+
+The prompt announcement brackets the interactive read
+(`shell/command.c` `process_input`, around `readcommand`); the batch
+announcement follows `batch()` and the removal of a batch file's context in
+`exit_batch()` (a FOR context is not a batch file). The monitor keeps the
+announcements of the session shell only: with an EXEC record or a DPMI
+client outstanding the caller is somebody's child and describes itself
+(`dosvm.c` `dosvm_shell_state`). From the first announcement on
+(`shell.aware`):
+
+- `CIUKI_DOSVM_SHELL_READY`, the close of a window without the "still
+  running" request and the retirement of the audio devices require the
+  announced prompt as the wait in progress. A key wait of the shell inside a
+  batch, or of one of its own commands, is a running command.
+- `CIUKI_DOSVM_LAUNCH_FAILED` is decided at the prompt after the armed command
+  line: no batch file, no EXEC and no frame. A key wait before that (PAUSE
+  before the batch's first program, a program that reads before it draws)
+  sets `CIUKI_DOSVM_VIDEO_READY` instead: the DOS Box must show the screen
+  that asks.
+- A batch file that ran no program reports `CIUKI_DOSVM_PROGRAM_RETURNED` at
+  that prompt (no EXEC record exists to return; `exit_status` is not valid).
+
+A shell that never announces (the pinned FreeCOM release binary of the
+conformance reference, any other COMMAND.COM) keeps the fx-pmwvesa rule
+unchanged. No flag, record layout or syscall number changes. Windows 98's own
+shell announcement, the close-awareness calls of INT 2Fh AX=168Fh (RBIL 61,
+https://fd.lod.bz/rbil/interrup/windows/2f168fdh00.html: "enable or disable
+the system menu Close command for an application"), answers a different
+question (may the window be closed without a warning) and is not implemented:
+no program is told that it runs under Windows by this call.
+Record: `docs/validation/fx-batchpause.md`.
+
 CLOSE requests ordinary guest keyboard quit input while a program is running
 and returns EBUSY, retaining the VM. The client declines the desktop close
 request and continues forwarding input. Idle shell and stopped VM close use the
@@ -2595,6 +3104,22 @@ optional second line `DOS memory=locked` of `/system/settings/dos-game-N.cfg`
 (absent or invalid: paged). The f3-63 launcher reads it only when the kernel
 line is exactly unified. There is no settings UI or command-line settings
 writer. Changes apply on the next launch. Admission is unchanged.
+
+### fx-pif CREATE limits and POLICY guest keys (2026-10-29, pending lead review)
+
+The record keeps its 136 bytes. On CREATE the four words at offset 112, the
+`damage` rectangle no CREATE took, are `limits` (`struct
+ciuki_dosvm_limits`): `conventional_kb` (0 Auto = 640, else
+`CIUKI_DOSVM_CONVENTIONAL_MIN`..`MAX`, 160..640), `ems_kb` and `xms_kb` (0
+Auto, `CIUKI_DOSVM_LIMIT_NONE`, or 1..65535), `dpmi_kb` (0 Auto or 1..65535).
+Anything else returns EINVAL; zero-initialized clients keep the earlier VM.
+The conventional total is the VM's INT 12h and 0040:0013 size; the EMS, XMS
+and DPMI words cap what each provider gives from the existing pool and what
+its queries report. No cap, quota or admission grows. In the POLICY record
+`guest_keys` takes the first reserved word (offset 80): `CIUKI_DOSVM_KEY_*`
+(the Windows 98 PIF option bits 20h-800h) given to the program; other bits
+return EINVAL and seven reserved words remain zero. The DOS Box fills both
+from the program's PIF settings (`docs/design/dos-program-properties.md`).
 ## f5-16 — compatibility and diagnostics (2026-10-19)
 
 The additive wire layouts are in `ciuki/w32_diagnostics.h` (kernel and SDK
@@ -2604,8 +3129,10 @@ words. The regular transport still pins/copies its request before effects.
 
 | Operation | Bytes | Meaning |
 | --- | ---: | --- |
-| `W32_COMPAT` (`0x10d`) | 48 | action 1 hashes a readable original snapshot into 65 ASCII SHA-256 bytes and returns PE timestamp, image size and file size; action 2 copies the 800-byte shim settings exactly once before EXE/DLL callbacks. |
-| `W32_REPORT` (`0x10e`) | 48 | action 1 submits exception code/context; action 2 submits a refusal enum/error/module; action 3 copies the next 224-byte fault to the authorized native desktop; action 4 closes its crashed PID using the retained exception exit code; action 5 tags the calling Win32 process for virtual restart. |
+| `W32_COMPAT` (`0x10d`) | 48 | action 1 hashes a readable original snapshot into 65 ASCII SHA-256 bytes and returns PE timestamp, image size and file size; action 2 copies the 800-byte shim settings exactly once before EXE/DLL callbacks. fx-peimage round 2: action 1's SHA-256 is empty (65 zero bytes) for a demand-paged image; action 3 (`W32_COMPAT_ATTRIBUTES`) fills the 2,072-byte `struct ciuki_w32_compat_attributes` (file size, TimeDateStamp, SizeOfImage, CheckSum, flags, up to 2,048 bytes of the RT_VERSION data) from action 1's sources, reading the headers and the version resource only. |
+| `W32_LDT` (`0x10f`) | 40 | f5-19b P1: the Win16 host's LDT. Accepted only from the Win16 host of a group (otherwise `W32_STATUS_ACCESS_DENIED`, error 5). Action 1 CREATE (capacity 16–8,192, once per host, else error 183); 2 ALLOC the lowest free contiguous run of 1–256 entries, not present (error 8 when none); 3 FREE an allocated run (6 for an unallocated entry); 4 SET a raw 16-bit descriptor checked by `sdk/win16/rt/desc16.h` (S=1, DPL 3, data or non-conforming code, D/B=0 → error 50, L=0, non-empty extent inside [`CIUKI_W32_LOW`, `CIUKI_W32_APP_LIMIT`) mapped with read, plus write for writable data; P=0 stores a placeholder); 5 GET the words. Selectors are `(index << 3) | 7`. |
+| `W32_WIN16` (`0x110`) | 92 | f5-19b P1: the blocking RUN call (action 1). The frame is validated against the live LDT (CS present non-conforming 16-bit code with EIP inside the limit; SS present writable 16-bit data with SP inside; DS/ES/FS/GS null or loadable, RPL 3; EFLAGS = (in & 40DD5h) \| 202h), the caller's flat frame is saved in the thread (one slot) and the thread returns to user mode in the 16-bit frame. Physical IRQs, #NM and resolved page faults resume the 16-bit code; every other trap ends RUN with `event` 1 (CPU exception: `vector`, `error_code`, `address` = CR2 for #PF), 2 (INT 80h, never a syscall) or 3 (a frame made invalid by an LDT change, re-checked before every return to 16-bit code), written into the record with the 16-bit state, and the flat frame comes back with EAX = 0. A failed copy-out, an LDT CS outside RUN or a GDT CS inside RUN terminates the host (`win16-run-copy-out`, `win16-outside-run`, `win16-flat-transfer`). |
+| `W32_REPORT` (`0x10e`) | 48 | action 1 submits exception code/context; action 2 submits a refusal enum/error/module; action 3 copies the next 224-byte fault to the authorized native desktop; action 4 closes its crashed PID using the retained exception exit code; action 5 tags the calling Win32 process for virtual restart. fx-peimage round 2: kind 8 (`W32_REPORT_HARD_ERROR`, never an action) is the kernel's "insert the disk" prompt (code = `0xC0000013`/`0xC0000012`, eip = prompt id, offset = drive, valid = volume serial, registers[0] = serial known, exe, module = label); action 9 (`W32_REPORT_ANSWER`, desktop only: code = prompt id, base = 1 Retry or 2 Cancel, every other word zero) answers it, result 1 when a thread was waiting. |
 
 Report actions 3/4 require the live delegated desktop PID; ordinary native
 processes cannot consume another process's registers. Fault data contains no
@@ -2923,3 +3450,60 @@ syscall, public Win32 export or record field is introduced. GUI timers still
 synthesize WM_TIMER only after higher-priority messages; the timeout is the
 nearest requested timer deadline instead of a fixed polling slice. Kernel
 waitable timers also bound kernel sleep by their next actual deadline.
+
+## fx-bc-ax8 round 4 — Win32 named pipes, call 102 (2026-11-11)
+
+Additive native call **102**, `CIUKI_SYS_NPIPE`, the next free number after
+call 101. `ebx` points to `struct ciuki_npipe_args` (version 1, 72 bytes,
+eighteen `uint32_t`/`int32_t` fields, each with its own oracle row in
+`tests/host/abi_layout_test.c`). The return value is 0 or `-errno`; the
+record is copied back on failure too, so a refused nonblocking call reports
+the end's cancel generation. No existing record, call or field changes.
+
+- **Names.** `name`/`name_bytes` hold the UTF-8 name after `\\.\pipe\`
+  (1–256 bytes, no NUL), compared without ASCII case. One global namespace,
+  as NT's `\Device\NamedPipe`. A name lives while it has server instances.
+- **Ends.** A server instance is side 0 of a channel and the connected client
+  side 1. Both are ordinary descriptors: `dup`, inheritance (`CLOEXEC` bit at
+  creation, `fcntl` afterwards), `close`, `read`/`write` (the end's read mode;
+  end of file after a closed peer), `fstat` (FIFO) and `poll`.
+- **Actions.** CREATE (mode, instances 1–255, quotas, default timeout; same
+  access for every instance, the first instance's maximum, the type per
+  instance as in Wine's tests; `FIRST` refuses an existing name), OPEN (access bits as the client's data directions), LISTEN,
+  DISCONNECT, WAIT (0 = the pipe's default, `~0` = forever), PEEK (also on an
+  anonymous pipe's read end), INFO, SET_STATE (`READ_MESSAGE`, `NOWAIT`),
+  READ, WRITE, CANCEL.
+- **States.** LISTENING (a new instance, or after LISTEN on a disconnected
+  one), CONNECTED, CLOSING (the other end closed; buffered data stays
+  readable), DISCONNECTED (after DISCONNECT; buffered data is discarded and
+  the old client end never reaches a later connection).
+- **Messages.** Message-type pipes keep boundaries in each direction (64
+  queued messages); a message read stops inside a message with state flag
+  `MORE` and `message` = bytes left; byte reads cross messages. Rings are
+  4 KiB–64 KiB per direction from the quotas; larger messages stream.
+- **Cancellation.** READ, WRITE and LISTEN given a nonzero `cancel`
+  generation return `-ECANCELED` once CANCEL advanced the end's generation.
+  Kernel32 uses this for CancelIo and CloseHandle of overlapped requests.
+
+
+## fx-aboutui amendment — processor identity and build number in call 76 (2026-11-19)
+
+`CIUKI_DEVICES_VERSION` is 3 and `struct ciuki_devices_info` is 38572 bytes (it was 38536 at version 2).
+Call 76 `DEVICES` keeps its dispatch by extent: `ecx` is now 38572 and the first two caller words must be
+version 3 and size 38572. Every earlier field keeps its offset; nine `uint32_t` fields are appended after
+`leases[]` (offsets 38536 to 38568, each with an oracle row in `tests/host/abi_layout_test.c` and a
+`_Static_assert` in `abi.h`):
+
+| Field | Meaning |
+| --- | --- |
+| `cpu_signature` | CPUID function 1 `eax` (the raw processor signature; `cpu_family`, `cpu_model` and `cpu_stepping` stay the composed values) |
+| `cpu_brand_index` | CPUID function 1 `ebx[7:0]`, the Intel Brand ID (0: unsupported) |
+| `cpu_extended_max` | EAX of CPUID `80000000h` when the processor has extended functions, else 0 (the brand string is valid from `80000004h`) |
+| `cpu_cache_source` | `CIUKI_CPU_CACHE_NONE` (0), `_LEAF2` (1: Intel function 2 descriptors) or `_EXT` (2: AMD `80000005h`/`80000006h`) |
+| `cpu_cache_l1d_kb`, `cpu_cache_l1i_kb`, `cpu_cache_l2_kb`, `cpu_cache_l3_kb` | cache sizes in KB; 0 when the processor reports none (the P4 trace cache is not a KB size and is not decoded) |
+| `build_number` | the commit count of the built source (`scripts/build_kernel.py` `build_number()`, passed as `CIUKI_BUILD_NUMBER`; also in `build-clock.json` and `build-manifest.json`), 0 when unknown |
+
+No syscall, message number or devctl command is added. The decoding is `src/kernel/include/ciuki/cpuid_cache.h`
+(host test `tests/host/cpuid_cache_test.c`; production path `devices_test.c`); the sources are recorded in
+`docs/validation/2026-11-19-aboutui-cpuid.md`. Callers that compare the version use `CIUKI_DEVICES_VERSION`; the
+SDK and the desktop are built with the kernel, so no old-version caller exists.

@@ -13,6 +13,40 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class KernelLatencyTests(unittest.TestCase):
+    def test_win32_syscall_attribution(self):
+        out = ROOT / 'build/host'
+        out.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix='win32-latency-', dir=out) as directory:
+            temp = Path(directory)
+            source = (ROOT / 'src/kernel/proc/win32/syscall.c').read_text()
+            begin = source.index('static void w32_latency_begin(')
+            end = source.index('int32_t w32_syscall(', begin)
+            (temp / 'syscall_latency_policy.inc').write_text(
+                '#include "' + str(ROOT / 'src/kernel/core/lease_perf.h') + '"\n' + source[begin:end])
+            (temp / 'activity_poll.inc').write_text('#include <ciuki/kpages.h>\n#include "' + str(ROOT / 'tests/host/boot_buffers_fixture.h') + '"\n' + source[source.index('/* IRQ0 only captures'):source.index('/* Native calls issued')])
+            (temp / 'native_latency_hooks.inc').write_text(source[source.index('/* Native calls issued by the Win32 personality'):])
+            native = (ROOT / 'src/kernel/core/syscall.c').read_text()
+            (temp / 'native_latency_dispatch.inc').write_text(native[native.index("/* USER's desktop transport"):])
+            binary = temp / 'policy'
+            command = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                            '-fno-sanitize-recover=all',
+                            '-I', str(ROOT / 'src/kernel/include'), '-I', str(temp)]
+            unavailable = False
+            for unit in ('syscall_latency_test.c', 'native_syscall_latency_test.c'):
+                compile_unit = [*command, str(ROOT / 'tests/host/win32' / unit)]
+                subprocess.run([*compile_unit, '-fsanitize=undefined', '-o', str(binary)], check=True)
+                subprocess.run([str(binary)], check=True)
+                subprocess.run([*compile_unit, '-fsanitize=address,undefined', '-o', str(binary)], check=True)
+                result = subprocess.run([str(binary)], capture_output=True, text=True)
+                if ('LeakSanitizer has encountered a fatal error' in result.stderr and
+                        not any(marker in result.stderr for marker in
+                                ('ERROR: AddressSanitizer', 'runtime error:', 'latency line'))):
+                    unavailable = True
+                else:
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            if unavailable:
+                self.skipTest('UBSan policy passed; ASan/LSan unavailable under sandbox ptrace, leak detection remains enabled')
+
     def test_bounded_cached_filesystem_walks(self):
         out = ROOT / 'build/host'
         out.mkdir(parents=True, exist_ok=True)
@@ -20,6 +54,11 @@ class KernelLatencyTests(unittest.TestCase):
             temp = Path(directory)
             source = (ROOT / 'src/kernel/fs/fat.c').read_text()
             source = source.replace('uint32_t off=offset(v,c), x;', 'model_charge(1000); uint32_t off=offset(v,c), x;')
+            # fx-q3io: a walk decodes the links of a held FAT sector in
+            # link_next(); charge each such decode like a get_copy decode.
+            held = 'uint32_t x=v->type==32 ? fs_rd32(r->b+off%512) : fs_rd16(r->b+off%512);'
+            self.assertEqual(source.count(held), 1)
+            source = source.replace(held, 'model_charge(1000); ' + held)
             (temp / 'bounded_fat.inc').write_text(source)
             source = (ROOT / 'src/kernel/fs/cache.c').read_text()
             source = source.replace('if (++probes>32)', 'model_charge(1000); if (++probes>32)')
@@ -109,11 +148,13 @@ class KernelLatencyTests(unittest.TestCase):
             ('drivers/lpt.c', 'lpt_admit'): ['pic_mask(r->irq)'],
             ('drivers/ata.c', 'failure'): ['pic_mask(c->irq)'],
             # T23 c42f556e: the fence shared by ata_channel_idle and the empty-channel fence.
-            ('drivers/ata.c', 'channel_fence'): ['pic_mask(c->irq)'],
+            ('drivers/ata.c', 'channel_fence_master'): ['pic_mask(c->irq)'],  # fx-hlautorun: channel_fence's body
             ('drivers/ata.c', 'ata_init'): ['pic_unmask(c->irq)'],
             ('drivers/i8042.c', 'quarantine'): ['pic_mask(1)', 'pic_mask(12)'],
             ('drivers/i8042.c', 'i8042_init'): ['pic_unmask(1)', 'pic_unmask(12)'],
-            ('audio/backend.c', 'audio_backend_shutdown'): ['pic_mask(5)'],
+            # fx-bc-mm: the SB16 quarantine-only mask moved, unchanged, into the
+            # per-device shutdown shared by the primary and auxiliary engines.
+            ('audio/backend.c', 'backend_dma_shutdown'): ['pic_mask(5)'],
             ('audio/backend.c', 'backend_dma_init'): ['pic_unmask(5)'],
             ('vm/biosvm.c', 'biosvm_init_for'): ['pic_unmask(1)', 'pic_unmask(12)'],
             ('probes/registry_probe.c', 'shared_fixture'): ['pic_mask((unsigned)irq)'],
@@ -298,7 +339,7 @@ static void test_irq_restore(uint32_t f) {
         screen = menu.split('.log:', 1)[1].split('.probe:', 1)[0]
         self.assertIn('or byte [B(flags)+1], CBI_F_DIAG_VERBOSE >> 8', screen)
         self.assertEqual(menu.count('CBI_F_DIAG_VERBOSE'), 1)
-        for path in ('usb/uhci.c', 'usb/usb_hid.c', 'vm/dosvm_perf.inc', 'drivers/video/s3savage/savage2d.c'):
+        for path in ('usb/uhci.c', 'usb/usb_hid.c', 'vm/dosvm_perf.inc', 'drivers/video/s3savage/owner.c'):
             self.assertIn('CBI_F_DIAG_VERBOSE', (ROOT / 'src/kernel' / path).read_text(), path)
         for suite in ('f0-smoke', 'f1-usb', 'f4-audio', 'f3-vm'):
             cases = json.loads((ROOT / 'tests/suites' / (suite + '.json')).read_text())['cases']
@@ -315,8 +356,9 @@ static void test_irq_restore(uint32_t f) {
             temp = Path(directory)
             source = (ROOT / 'src/kernel/core/task.c').read_text()
             block = source[source.index('static struct task *rq_head'):source.index('void task_stack_init')]
+            # fx-scperf round 2: task_yield_process (PeekMessage's yield).
             for name in ('schedule', 'sched_tick',
-                         'task_sleep_ms', 'task_start', 'sched_tasks', 'kpreempt_point'):
+                         'task_sleep_ms', 'task_start', 'sched_tasks', 'kpreempt_point', 'task_yield_process'):
                 match = re.search(r'^(?:static )?[^\n]+\b' + name + r'\([^\n]*\)\s*\{', source, re.M)
                 self.assertIsNotNone(match, name)
                 depth, end = 1, match.end()
@@ -336,6 +378,16 @@ static void test_irq_restore(uint32_t f) {
                           '__attribute__((weak)) void arch_io_install(const struct arch_io_range *r, unsigned n)'
                           ' { (void)r; (void)n; }\n')
             (temp / 'latency_scheduler.inc').write_text('#include <ciuki/sync.h>\n' + ndis_hooks + block)
+            # Exercise the target service policy verbatim (FS_HOST uses a
+            # pthread observer and cannot reproduce voluntary task handoffs).
+            port_source = (ROOT / 'src/kernel/fs/fs_port.c').read_text()
+            service_begin = port_source.index('void fs_service(void)\n{')
+            service_end = port_source.index('\n/* T23 trial', service_begin)
+            yield_begin = source.index('void task_yield(void)\n{')
+            yield_end = source.index('\nvoid task_sleep_ms(', yield_begin)
+            (temp / 'fs_service_policy.inc').write_text(
+                'static struct task *fs_worker;\nstatic uint32_t service_tick;\n' +
+                source[yield_begin:yield_end] + port_source[service_begin:service_end])
             timing = (ROOT / 'src/kernel/core/timing.c').read_text()
             begin = timing.index('static inline uint64_t rdtsc(void)')
             end = timing.index('\nvoid crit_begin(void)', begin)
@@ -364,8 +416,11 @@ static void test_irq_restore(uint32_t f) {
                         end += 1
                     result += text[match.start():end] + '\n'
                 return result
-            (temp / 'native_poll_process.inc').write_text(functions(
-                'src/kernel/proc/process.c', ('proc_interrupt', 'proc_stop')))
+            (temp / 'native_poll_process.inc').write_text(
+                'extern void play_runtime_stopping(struct process *) __attribute__((weak));\n' +
+                # fx-sessionr3: proc_stop's thread loop is stop_threads, shared
+                # with proc_stop_reinterrupt (a session end's kill step).
+                functions('src/kernel/proc/process.c', ('proc_interrupt', 'stop_threads', 'proc_stop')))
             (temp / 'native_poll_fd.inc').write_text(functions(
                 'src/kernel/proc/fdtable.c', ('file_fd_slot', 'file_fd_object', 'file_close')))
             lwip = runpy.run_path(str(ROOT / 'src/kernel/net/lwip/build.py'))
@@ -384,10 +439,14 @@ static void test_irq_restore(uint32_t f) {
                 ('kernel_latency_test.c', []),
                 ('jitter_collector_latency_test.c', []),
                 ('scheduler_irqoff_test.c', []),
+                ('dos_foreground_share_test.c', []),
                 ('general_speed_stats_test.c', []),
                 ('general_speed_irqoff_test.c', []),
+                ('acc_serialcap_test.c', []),
                 ('scheduler_priorities_test.c', []),
+                ('fs/cached_read_latency_test.c', []),
                 ('control_display_wait_test.c', ['apps/control/display.c']),
+                ('channel_donation_test.c', ['apps/control/display.c']),
                 ('timer_audio_load_test.c', []),
                 ('fs/wait_latency_test.c', []),
                 ('fs/publish_fifo_test.c', []),
@@ -405,18 +464,40 @@ static void test_irq_restore(uint32_t f) {
                 # fx-22: the full-screen return beside the desktop on the T23
                 # e831e685 replay (pre-fx-22 policy as the negative control).
                 ('t23_fullscreen_return_test.c', ['src/kernel/vm/vga_hardware.c']),
+                # fx-q3audio: the Quake III lease return (SavageLeaveVT GE
+                # reset waits) beside the audio refill on the T23 2026-11-18
+                # replay (the fx-q3front delay loop as the negative control).
+                ('t23_q3audio_return_test.c', []),
             ):
                 binary = temp / Path(unit).stem
-                subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                compile_unit = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                                 '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                                 '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
+                                *(['-fsanitize-coverage=trace-pc-guard'] if unit == 'dos_foreground_share_test.c' else []),
                                 '-I', str(temp),
-                                *(poll_includes if unit == 'control_display_wait_test.c' else []),
-                                *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit == 'control_display_wait_test.c' else []),
+                                *(poll_includes if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
+                                *(['-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')] if unit in ('control_display_wait_test.c', 'channel_donation_test.c') else []),
                                 str(ROOT / 'tests/host' / unit),
                                 *(str(ROOT / path) for path in extra),
-                                str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)], check=True)
+                                str(ROOT / 'src/kernel/lib/fmt.c'), '-o', str(binary)]
+                subprocess.run(compile_unit, check=True)
                 subprocess.run([str(binary)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+                if unit == 'fs/cached_read_latency_test.c':
+                    policy = temp / 'fs_service_policy.inc'
+                    fixed = policy.read_text()
+                    guard = ('    if (g_current && g_current->fs_bookkeeping_holds &&\n'
+                             '        fs_now_ms()-g_current->fs_bookkeeping_since<2) return;\n')
+                    self.assertEqual(fixed.count(guard), 1)
+                    try:
+                        policy.write_text(fixed.replace(guard, ''))
+                        subprocess.run(compile_unit, check=True)
+                        old = subprocess.run([str(binary)], capture_output=True, text=True,
+                                             env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+                        self.assertNotEqual(old.returncode, 0)
+                        self.assertIn('g_current==&normal && !switches_in_copy', old.stderr)
+                        print('PASS fx-t23lease negative control: original fs_service hands off a locked cached read')
+                    finally:
+                        policy.write_text(fixed)
 
             binary = temp / 't23_audio_replay_test'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
@@ -472,7 +553,11 @@ static void test_irq_restore(uint32_t f) {
         out.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='console-latency-', dir=out) as directory:
             binary = Path(directory) / 'console'
+            font = Path(directory) / 'font.o'
+            subprocess.run(['nasm', '-f', 'elf64', str(ROOT / 'src/kernel/arch/font.asm'), '-o', str(font)],
+                           cwd=ROOT, check=True)
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
-                            '-fsanitize=address,undefined', '-I', str(ROOT / 'src/kernel/include'),
-                            str(ROOT / 'tests/host/console_latency_test.c'), '-o', str(binary)], check=True)
+                            '-fsanitize=address,undefined', '-DCONSOLE_REAL_FONTS', '-Wl,-z,noexecstack',
+                            '-I', str(ROOT / 'src/kernel/include'),
+                            str(ROOT / 'tests/host/console_latency_test.c'), str(font), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True, env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})

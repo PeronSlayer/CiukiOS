@@ -178,6 +178,17 @@ int main(int argc, char **argv)
     CHECK(title_path_class("C:\\System\\Win32\\x.dll") == TITLE_PATH_SYSTEM && title_path_class("C:\\SYSTEM") == TITLE_PATH_SYSTEM);
     CHECK(title_path_class("C:\\WINDOWS\\SYSTEM\\DSOUND.VXD") == TITLE_PATH_ORDINARY);
     CHECK(title_path_class("C:\\SystemTools\\a") == TITLE_PATH_ORDINARY);
+    /* fx-instacc round 2: the secured store's hive slots and the restart journals */
+    CHECK(title_path_class("C:\\System\\Security\\Registry\\Machine\\SYSTEM.CRG.1") == TITLE_PATH_EXCLUDED);
+    CHECK(title_path_class("C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\user.crg.0") == TITLE_PATH_EXCLUDED);
+    CHECK(title_path_class("C:\\System\\Security\\Restart\\machine.v2") == TITLE_PATH_EXCLUDED);
+    CHECK(title_path_class("C:\\System\\Security\\Registry\\Machine\\LOADED.CRG.0") == TITLE_PATH_SYSTEM);
+    CHECK(title_path_class("C:\\WINDOWS\\Profiles\\alice\\Settings\\Registry\\USER.CRG.1") == TITLE_PATH_EXCLUDED);
+    CHECK(title_path_class("C:\\CiukiOS\\Users\\Bob Smith\\Settings\\Restart\\personal.v2.intent") == TITLE_PATH_EXCLUDED);
+    CHECK(title_path_class("C:\\WINDOWS\\Profiles\\alice\\Settings\\Registry\\USER.CRG.10") == TITLE_PATH_ORDINARY);
+    CHECK(title_path_class("C:\\WINDOWS\\Profiles\\alice\\Settings\\Restart\\") == TITLE_PATH_ORDINARY);
+    CHECK(title_path_class("C:\\WINDOWS\\Profiles\\Settings\\Registry\\USER.CRG.0") == TITLE_PATH_ORDINARY);
+    CHECK(title_path_class("C:\\Games\\Settings\\Registry\\USER.CRG.0") == TITLE_PATH_ORDINARY);
     CHECK(title_menu_link("C:\\WINDOWS\\Start Menu\\Programs\\Diablo\\Diablo.lnk") &&
           !title_menu_link("C:\\WINDOWS\\Desktop\\Diablo.lnk") && title_link("C:\\WINDOWS\\Desktop\\Diablo.LNK") &&
           !title_link("C:\\Games\\a.lnk"));

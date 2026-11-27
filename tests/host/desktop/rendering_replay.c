@@ -105,7 +105,7 @@ static void release(struct desktop *d)
         d->clients[i].pixels=NULL; desk_drop_client(d,i); free((void *)pixels);
     }
     assert(!fake_live());
-    free((void *)d->portrait); free(d->pixels-1); free(d->sh.wall); free(d->sh.icons); free(d);
+    free((void *)d->portrait); free(d->pixels-1); free(d->sh.wall); sh_icons_free(d); free(d->sh.autoplay.workspace); free(d);   /* fx-redsd: icon strings and the AutoPlay workspace */
     free(scanout); first_client=-1;
 }
 static void replay_trace(const char *portrait, const char *store, const char *theme,
@@ -135,10 +135,14 @@ static void replay_trace(const char *portrait, const char *store, const char *th
         uint64_t next_event=event<count ? 1000000000ull+events[event].ms*1000000ull : UINT64_MAX;
         uint64_t deadline=d->next_frame_ns;
         if (!d->damage.count && !d->move_damage.count && !d->cursor_dirty && !d->present_damage.count) deadline=UINT64_MAX;
-        if (next_event<=deadline) {
+        /* fx-suitereds: past the last event a due frame may have no damage
+         * counted here (deadline UINT64_MAX == next_event); never read past
+         * the recording, render that frame instead. */
+        if (event<count && next_event<=deadline) {
             if (virtual_ns<next_event) virtual_ns=next_event;
             host_begin=ns(); apply(d,&events[event++]); continue;
         }
+        if (deadline==UINT64_MAX) deadline=d->next_frame_ns;
         if (virtual_ns<deadline) virtual_ns=deadline;
         host_begin=ns(); d->now_ns=realtime_clock();
         uint64_t queued=d->frame_input_ns && d->frame_input_ns<=d->now_ns ? d->now_ns-d->frame_input_ns : 0;

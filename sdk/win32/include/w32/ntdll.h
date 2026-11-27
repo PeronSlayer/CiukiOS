@@ -90,6 +90,20 @@ struct w32_teb {
     ULONG LastErrorValue, CountOfOwnedCriticalSections;
     uint8_t reserved[0xe10 - 0x3c];
     void *TlsSlots[64];
+    /* fx-inst-ikernel: the reused Wine DLLs address the NT 5.x TEB past the
+     * TLS slots: TlsLinks 0xf10, ReservedForNtRpc 0xf1c (rpcrt4's per-thread
+     * data), ReservedForOle 0xf80 (combase's), TlsExpansionSlots 0xf94. The
+     * core's private extension began at 0xf10 and TLS generation words and
+     * those pointers shared storage: after the TLS slot 3 of IKernel.exe's
+     * C runtime was used, rpcrt4 found the generation word 1 where its
+     * thread data pointer lives and faulted in its first outgoing call. The
+     * extension now starts after the NT TEB's last page of fields. */
+    uint8_t NtReserved[0xfa8 - 0xf10];
+    /* fx-q3cpu: Wine 10.0 winternl.h TEB HeapVirtualAffinity (0xfa8), the
+     * thread's Low Fragmentation Heap affinity slot (ntdll/heap.c); the
+     * kernel's TEB pages start zeroed, so 0 means "not chosen yet". */
+    ULONG HeapVirtualAffinity;
+    uint8_t NtReserved2[0x1000 - 0xfac];
     /* Private core extension, outside the frozen Windows-compatible prefix. */
     ULONG CoreTlsGeneration[64];
     ULONG CoreSocketError;
@@ -100,6 +114,8 @@ struct w32_teb {
 _Static_assert(sizeof(void *) == 4 && sizeof(UNICODE_STRING) == 8, "i386 ABI");
 _Static_assert(offsetof(struct w32_teb, ProcessEnvironmentBlock) == 0x30, "TEB.PEB");
 _Static_assert(offsetof(struct w32_teb, TlsSlots) == 0xe10, "TEB.TlsSlots");
+_Static_assert(offsetof(struct w32_teb, CoreTlsGeneration) == 0x1000, "TEB private extension after the NT fields");
+_Static_assert(offsetof(struct w32_teb, HeapVirtualAffinity) == 0xfa8, "TEB.HeapVirtualAffinity");
 _Static_assert(offsetof(struct w32_peb, ProcessParameters) == 0x10, "PEB parameters");
 _Static_assert(offsetof(struct w32_peb, ProcessHeap) == 0x18, "PEB heap");
 _Static_assert(offsetof(struct w32_process_parameters, StandardOutput) == 0x1c, "process stdout");
@@ -157,16 +173,19 @@ uint32_t W32API RtlSizeHeap(void *, ULONG, const void *);
 BOOLEAN W32API RtlValidateHeap(void *, ULONG, const void *);
 BOOLEAN W32API RtlLockHeap(void *);
 BOOLEAN W32API RtlUnlockHeap(void *);
+/* RtlWalkHeap's entry: Wine 10.0's rtl_heap_entry (dlls/ntdll/heap.c), the
+ * layout of PROCESS_HEAP_ENTRY (28 bytes on i386) with NT's flag values:
+ * W32_HEAP_ENTRY_BUSY 1, _REGION 2, _BLOCK 0x10, _UNCOMMITTED 0x1000,
+ * _COMMITTED 0x4000. kernel32 HeapWalk converts them to PROCESS_HEAP_*. */
 struct w32_heap_entry {
     void *DataAddress;
-    ULONG DataSize;
+    uintptr_t DataSize;
     uint8_t OverheadBytes, SegmentIndex;
     uint16_t Flags;
     union {
         struct {
-            ULONG Settable, Tag;
-            void *AllocatorBackTrace;
-            ULONG Reserved[2];
+            void *Handle;
+            ULONG Reserved[3];
         } Block;
         struct {
             ULONG CommittedSize, UnCommittedSize;
@@ -174,7 +193,29 @@ struct w32_heap_entry {
         } Segment;
     } u;
 };
+enum {
+    W32_HEAP_ENTRY_BUSY = 0x0001,
+    W32_HEAP_ENTRY_REGION = 0x0002,
+    W32_HEAP_ENTRY_BLOCK = 0x0010,
+    W32_HEAP_ENTRY_UNCOMMITTED = 0x1000,
+    W32_HEAP_ENTRY_COMMITTED = 0x4000
+};
 NTSTATUS W32API RtlWalkHeap(void *, struct w32_heap_entry *);
+/* fx-q3cpu round 3: the other heap functions of Wine 10.0's heap.c, exported
+ * as Windows' ntdll exports them (Wine 10.0 dlls/ntdll/ntdll.spec 543, 765,
+ * 777, 937, 1014, 1040, 1041). SIZE_T is uintptr_t; info_class is
+ * HEAP_INFORMATION_CLASS (HeapCompatibilityInformation 0,
+ * HeapEnableTerminationOnCorruption 1). RtlGetProcessHeaps stores nothing
+ * when `count` is smaller than the number of heaps it returns. */
+ULONG W32API RtlCompactHeap(void *, ULONG);
+ULONG W32API RtlGetProcessHeaps(ULONG, void **);
+NTSTATUS W32API RtlQueryHeapInformation(void *, uint32_t, void *, uintptr_t, uintptr_t *);
+NTSTATUS W32API RtlSetHeapInformation(void *, uint32_t, void *, uintptr_t);
+BOOLEAN W32API RtlGetUserInfoHeap(void *, ULONG, void *, void **, ULONG *);
+BOOLEAN W32API RtlSetUserValueHeap(void *, ULONG, void *, void *);
+BOOLEAN W32API RtlSetUserFlagsHeap(void *, ULONG, void *, ULONG, ULONG);
+/* The loader's thread exit returns the thread's LFH groups (heap.c). */
+void w32_heap_thread_detach(void);
 void W32API RtlInitAnsiString(ANSI_STRING *, const char *);
 void W32API RtlInitUnicodeString(UNICODE_STRING *, const WCHAR *);
 NTSTATUS W32API RtlAnsiStringToUnicodeString(UNICODE_STRING *, const ANSI_STRING *, BOOLEAN);

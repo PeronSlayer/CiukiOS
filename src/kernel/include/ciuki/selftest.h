@@ -19,7 +19,8 @@
 #define SELFTEST_RECORD_FIELDS 168u
 #define SELFTEST_LOG_BYTES 32768u
 #define SELFTEST_DETAIL_BYTES 12288u
-#define SELFTEST_LOG_PATH "C:/SYSTEM/LOGS/SELFTEST.LOG"
+/* The report is SELFTEST.LOG in the LOGS folder (ID 64; folder_path.h). */
+#define SELFTEST_LOG_LEAF "SELFTEST.LOG"
 
 enum selftest_status { SELFTEST_PASS, SELFTEST_FAIL, SELFTEST_SKIP };
 struct selftest_result {
@@ -110,12 +111,38 @@ void selftest_device_running(void); /* back to "running" (no pending request) */
 void selftest_request_registry_backup(void);
 void selftest_submit(const char *line);
 bool selftest_figure(const char *name, char *tokens, size_t size);
+/* fx-selftest2: the same hand-off for the desktop's display figures. The
+ * request (a device-row reason) forgets the latest answer named figure, so
+ * selftest_figure(figure) then sees only the answer to this request:
+ * "accel-state" -> desktop_accel (caps, vram_rows, pointer after two full
+ * frames), "frame-test" -> desktop_frames (the scripted repaint). */
+void selftest_request_figure(const char *request, const char *figure);
 bool selftest_device_state(char *reason, size_t size, uint32_t *generation);
 /* DOS full-screen checks (vm/dosvm_selftest.c), phase 2. */
 void selftest_dos_window(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 void selftest_dos_mode13(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 void selftest_dos_vbe101(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 void selftest_dos_return(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
+bool selftest_dos_ran(void);        /* fx-selftest2: dos.window started a DOS VM in this run */
+/* fx-gap61 DOS-9 (CiukiDOS mode): dos.mode checks what a Restart in
+ * CiukiDOS mode needs on this machine without rebooting: the physical DOS
+ * payload (/System/DOS KERNEL.SYS within the loader's extent, COMMAND.COM,
+ * REALDOS.COM, WIN.COM, CIUKIDSK.SYS), a disarmed one-shot DOSBOOT.CFG,
+ * and the whole-disk sector map a real-mode reader uses: the first
+ * physical sector of UNIFIED.IMG read from the disk below every cache
+ * equals the file's first sector (dosvm_saves.c). */
+#define DOS_MODE_PAYLOADS 5u
+struct dosvm_dos_mode_probe {
+    uint32_t missing;          /* bit i: payload i absent or of a wrong size */
+    uint32_t kernel_bytes;
+    int selector;              /* 0 absent, 1 disarmed, 2 armed, -1 malformed */
+    int map_error;
+    uint32_t runs;             /* physical runs of UNIFIED.IMG (first 64) */
+    uint64_t lba;              /* its first whole-disk sector */
+    bool match;
+};
+int dosvm_dos_mode_probe(struct dosvm_dos_mode_probe *);
+void selftest_dos_mode(void *, const struct selftest_check *, uint64_t, struct selftest_result *);
 /* Check tables (core/selftest_checks.c). */
 extern const struct selftest_check selftest_phase1[];
 extern const unsigned selftest_phase1_count;
@@ -136,6 +163,12 @@ struct display_selftest_info {
     bool frame_pending;       /* a restored mode still awaits its desktop repaint */
     int last_refusal;         /* last full-screen refusal error, 0 none */
     unsigned last_provider;   /* 0 none, 1 native driver, 2 firmware video */
+    /* fx-selftest2: failed mode sets (each [display] mode_failure record)
+     * and full-screen refusals since boot, and the last failure. */
+    uint32_t mode_failures, fullscreen_refusals;
+    uint16_t failed_mode;
+    int failed_error;
+    const char *failed_stage;
 };
 void display_selftest_info(struct display_selftest_info *);
 /* The hardware 3D backend's background qualification, as its driver-private
@@ -148,10 +181,10 @@ struct render3d_qualification_report {
     const char *result, *reason, *marker;
     uint64_t elapsed_us, packets, triangles, copies;
     uint32_t heap_bytes, texture_bytes, required, free_vram, largest_vram, failed_phase;
+    uint32_t expected, actual; /* fx-selftest2: the failed phase's register/value or pixel */
     unsigned phase_count;
     struct { const char *name; uint32_t us; int error; } phases[RENDER3D_QUALIFICATION_PHASES];
 };
-void render3d_qualification_report(struct render3d_qualification_report *);
 struct render3d_selftest {
     int error;
     bool hardware;              /* the context ran on the hardware backend */
@@ -171,5 +204,16 @@ struct apm_selftest {
     const char *reason;
 };
 void apm_platform_selftest(struct apm_selftest *);
+/* fx-selftest2: one Win32 display lease's display transaction without a
+ * client (core/display_present.c): suspend the desktop's grant, hide the
+ * cursor, display_set_for_present(desktop, mode, delegated), the 3D native
+ * preparation, hold_ms, then the restore of the desktop mode, resume and
+ * the repaint request of a revoke. Each step's result is kept. */
+struct display_lease_selftest {
+    int suspend, set, prepare, restore, resume;
+    uint32_t set_ms, restore_ms, before_generation, lease_generation, width, height, bpp;
+    uint16_t mode, desktop_mode, restored_mode;
+};
+int display_present_selftest(uint16_t mode, uint32_t hold_ms, struct display_lease_selftest *);
 #endif
 #endif

@@ -28,7 +28,7 @@ INCLUDE = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'apps/logon'), '-
            '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include'),
            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include')]
 ACCOUNT = ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service', 'migration', 'persist', 'results',
-           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'kernel_adapter', 'server', 'firstboot')
+           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'recovery', 'kernel_adapter', 'server', 'firstboot')
 USER = ('sdk/private/accounts_link.c', 'tests/host/security/fake.c', 'apps/desktop/users.c',
         'apps/logon/logon_proto.c', 'apps/logon/links.c', 'apps/logon/coordinator.c',
         'apps/logon/ui.c', 'apps/libdeskui/draw.c', 'apps/libdeskui/keymap.c', 'apps/desktop/theme.c')
@@ -107,11 +107,45 @@ class LogonServiceTests(unittest.TestCase):
         for marker in markers:
             self.assertIn(marker, result.stdout)
 
+    def test_domain_logon_binding_and_sync(self):
+        self.run_scenario("network-logon", ("H10 domain logon:",))
+
+    def test_domain_logon_safe_mode_bypass(self):
+        self.run_scenario("network-safe", ("H10 Safe Mode:",))
+
     def test_real_welcome_tile(self):
         self.run_scenario('welcome-tile', ('runtime Welcome tile: blank authenticated, protected prompts PASS',))
 
+    def test_async_state_poll(self):   # fx-logonframe
+        self.run_scenario('async-poll', ('fx-logonframe session start:',))
+
+    def test_async_backpressure(self):   # fx-logonframe round 2
+        self.run_scenario('async-backpressure', ('fx-logonframe round 2 backpressure:',))
+
+    def test_attention_during_restore(self):
+        self.run_scenario('attention-restore', ('H10 SAS restore:',))
+
     def test_ready_image(self):
-        self.run_scenario('ready', ('H10 ready boot:', 'H10 ready session:', 'H10 Welcome:', 'H10 logon-screen power:'))
+        self.run_scenario('ready', ('H10 ready boot:', 'fx-bc-net7 boot #PRE preload:', 'H10 ready session:', 'H10 Welcome:', 'H10 logon-screen power:'))
+
+    def test_power_terminal_progress(self):
+        for progress in ('stopped', 'uncertain', 'both', 'query-failed'):
+            for action in ('off', 'restart'):
+                with self.subTest(progress=progress, action=action):
+                    self.run_scenario(f'power-{progress}-{action}', ('H10 terminal power:',))
+
+    def test_end_session_orders(self):   # fx-shutdownfix
+        markers = {'standby': 'H10 end order Stand by:'}
+        for notice in ('logoff', 'shutdown', 'restart', 'standby'):
+            for order in ((0,) if notice == 'standby' else (0, 1, 2, 3)):
+                with self.subTest(notice=notice, order=order):
+                    marker = markers.get(notice, 'H10 end order ')
+                    self.run_scenario(f'end-order-{notice}-{order}', (marker,))
+
+    def test_pid1_fence_yields(self):   # fx-shutdownfix: the T23 upd12f freeze
+        for notice in ('shutdown', 'restart', 'logoff'):
+            with self.subTest(notice=notice):
+                self.run_scenario(f'pid1-fence-{notice}', ('H10 PID 1 fence:', 'H10 PID 1 fence '))
 
     def test_setup_install(self):
         self.run_scenario('setup', ('H10 lock:', 'H10 LOGON_UI restart:', 'H10 shutdown:'))
@@ -122,8 +156,48 @@ class LogonServiceTests(unittest.TestCase):
     def test_safe_mode_ready_image(self):
         self.run_scenario('ready-safe', ('H10 Safe Mode ready image:',))
 
+    def test_safe_mode_first_boot_starting(self):   # fx-safefirst
+        self.run_scenario('safe-first-boot', ('H10 Safe Mode first boot:',))
+
+    def test_system_recovery_gate(self):   # fx-bc-st2
+        self.run_scenario('recovery', ('H10 System Recovery pending:',))
+
+    def test_forced_end_restart_required(self):   # fx-sessionr3
+        self.run_scenario('restart-required', ('H10 fx-sessionr3 restart required: four Log Offs',
+                                               'H10 fx-sessionr3 restart required: once the stuck calls unwind'))
+
+    def test_slot_holders_retry(self):   # fx-sessionr3 C
+        self.run_scenario('slot-holders', ('H10 fx-sessionr3 slot holders:',))
+
     def test_start_failure_and_logon_restart(self):
         self.run_scenario('restart', ('H10 start failure:', 'H10 LOGON restart:'))
+
+    def test_readonly_system_volume(self):
+        self.run_scenario('readonly', ('H10 read-only C:',))
+
+    def test_readonly_run_scandisk_now(self):   # fx-diskresize
+        self.run_scenario('readonly-repair', ('Run ScanDisk now repairs online',))
+
+    def test_readonly_restart_and_repair(self):
+        self.run_scenario('readonly-restart-repair', ('offers Restart and repair',))
+
+    def test_readonly_unmounted_and_fixed_causes(self):
+        self.run_scenario('readonly-unmounted', ('unmounted C: offers Restart and repair',))
+
+    def test_power_refused_component(self):
+        self.run_scenario('power-refused', ('H10 power refusal component:',))
+
+    def test_power_frame_before_syscall(self):
+        self.run_scenario('power-frame', ('H10 power frame:',))
+
+    def test_power_frame_missing_ui_timeout(self):
+        self.run_scenario('power-frame-timeout', ('H10 power frame timeout:',))
+
+    def test_safe_mode_session_power(self):
+        for account in ('ready', 'recovery'):
+            for action in ('restart', 'shutdown'):
+                with self.subTest(account=account, action=action):
+                    self.run_scenario('safe-%s-%s' % (account, action), ('H10 Safe Mode power:',))
 
 
 class LogonUiTests(unittest.TestCase):

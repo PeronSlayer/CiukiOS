@@ -1,0 +1,12 @@
+{
+  "project": "LibTIFF",
+  "release": "4.7.1",
+  "url": "https://github.com/libsdl-org/libtiff/blob/v4.7.1/libtiff/t4.h",
+  "source_sha256": "68fea8b3e6ac6f9c02395de1ac7759686d82c773024caa9c112784dfa967cae5",
+  "vendored_sha256": "72d5963218dec952b527eb243fbee75569a2283588095895b0ec6daf81fe3486",
+  "changes": [
+    "The two table definitions have internal (static const) linkage."
+  ],
+  "license": "libtiff permissive notice; full notice in t4.h and LICENSE",
+  "use": "Huffman tables only; the bounded decoder in apps/accessories/viewer_fax.inc is CiukiOS code."
+}

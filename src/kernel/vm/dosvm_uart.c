@@ -163,6 +163,43 @@ int dosvm_uart_init(struct dosvm *v)
     }
     return uart_bda(v);
 }
+/* Resolve persisted I/O bases against this boot's native enumeration. The
+ * caller owns a creating VM; failure is unwound by the normal VM teardown. */
+int dosvm_uart_routes(struct dosvm *v,uint32_t routes)
+{
+    static const uint16_t base[4]={0x3f8,0x2f8,0x3e8,0x2e8};
+    if (!v || routes&0xffff0000u) return -EINVAL;
+    for (unsigned slot=0;slot<4;slot++) if (((routes>>(4*slot))&15)>CIUKI_DOSVM_COM_MAX) return -EINVAL;
+    if (v->started || v->info.state>=DOSVM_STOPPING) return -EBUSY;
+    /* Release the catalogue routes being replaced before acquiring any
+     * new route. Swapping two physical ports must not conflict with this
+     * same creating VM's old leases. Default slots keep their leases. */
+    for (unsigned slot=0;slot<4;slot++) if ((routes>>(4*slot))&15) {
+        const char *reason=0;
+        int e=dosvm_uart_bind(v->info.key,slot,-1,&reason);
+        if (e) return e;
+    }
+    for (unsigned slot=0;slot<4;slot++) {
+        unsigned route=(routes>>(4*slot))&15;
+        if (!route) continue;
+        int native=route==CIUKI_DOSVM_COM_DISABLED ? -2 : -1;
+        if (route>=CIUKI_DOSVM_COM_3F8) {
+            for (unsigned i=0;i<CIUKI_COM_MAX;i++) {
+                struct ciuki_com_status status;
+                if (!com_snapshot(i,&status,0)) continue;
+                bool match=route>=CIUKI_DOSVM_COM_SYSTEM_BASE ?
+                    status.number==route-CIUKI_DOSVM_COM_SYSTEM_BASE+1 :
+                    status.base==base[route-CIUKI_DOSVM_COM_3F8];
+                if (match) { native=(int)i; break; }
+            }
+            if (native<0) return -ENODEV;
+        }
+        const char *reason=0;
+        int e=dosvm_uart_bind(v->info.key,slot,native,&reason);
+        if (e) return e;
+    }
+    return 0;
+}
 void dosvm_uart_close(struct dosvm *v)
 {
     for (unsigned i=0;i<4;i++) {

@@ -16,6 +16,7 @@ static __attribute__((noreturn)) void crash(struct proc_thread *t, struct trap_f
     t->process->fault_vector = tf->vector; t->process->fault_error = tf->err;
     t->process->fault_eip = tf->eip; t->process->fault_address = t->task->fault_cr2;
     struct ciuki_w32_context context;w32_context_capture(&context,tf);
+    fpu_w32_export(t->task,&context); /* fx-hlnew: the record's f= field */
     w32_crash_capture(t,&context,status,t->process->name,t->process->w32_image);
     proc_stop(t->process, (int)status, 0);
     task_exit((int)status);
@@ -28,9 +29,13 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
         crash(t, tf, exc->code);
     uint32_t sp = tf->user_esp >= sizeof(struct w32_frame) ?
         (tf->user_esp - sizeof(struct w32_frame)) & ~15u : 0;
-    /* Stack probing may need several guard transitions for a large frame. */
+    /* Stack probing may need several guard transitions for a large frame.
+     * fx-exitq3: a frame that starts inside the guard page needs it too; the
+     * old test (sp <= guard) sent every such delivery to the emergency stack,
+     * where the next nested exception was fatal. Windows grows the stack for
+     * the exception frame (the guard page is committed and moved down). */
     while (!ua_range(p->memory, sp, sizeof(struct w32_frame), PROT_READ | PROT_WRITE) &&
-           t->stack_guard && sp >= t->stack_base + 2 * PAGE_SIZE && sp <= t->stack_guard &&
+           t->stack_guard && sp >= t->stack_base + 2 * PAGE_SIZE && sp < t->stack_guard + PAGE_SIZE &&
            tf->user_esp <= t->stack_base + t->stack_bytes) {
         bool retry;
         if (w32_guard_fault(t, t->stack_guard, &retry) || !retry) break;
@@ -61,29 +66,61 @@ void w32_deliver(struct proc_thread *t, struct trap_frame *tf, const struct ciuk
     tf->gs = tf->ds = tf->es = SEL_UDATA;
 }
 
+/* w32crash: NtRaiseException takes the CONTEXT's named parts over the live
+ * state, sanitized (never refused). Out of line: the state stays off the
+ * w32_syscall frame. */
+__attribute__((noinline)) void w32_raise(struct proc_thread *t, struct trap_frame *tf,
+                                         const struct ciuki_w32_exception *e, const struct ciuki_w32_context *user)
+{
+    struct ciuki_w32_context state;
+    w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
+    uint32_t zero_fcw = w32_context_apply(&state, user, g_cpu_fxsr, fpu_mxcsr_mask());
+    if (zero_fcw) w32_fpu_context_note(t, 1, zero_fcw, state.eip); /* fx-hlnew round 2 */
+    w32_deliver(t, tf, e, &state);
+}
 bool w32_continue(struct proc_thread *t, struct trap_frame *tf, struct ciuki_w32_context *c)
 {
     struct w32_delivery *d = t->w32_delivery;
-    if (!w32_context_validate(c, t->process->memory, g_cpu_fxsr, fpu_mxcsr_mask()))
-        crash(t, tf, W32_STATUS_INVALID_PARAMETER);
     /* RtlUnwind/NtContinue may restore a context outside a CPU exception.
-     * User ntdll enforces SEH dispositions/noncontinuability; the kernel owns
-     * selector/EFLAGS/address/FPU validation, including on a plain unwind. */
+     * User ntdll enforces SEH dispositions/noncontinuability; the kernel
+     * applies the parts the CONTEXT names over the live state and forces
+     * selectors/EFLAGS/FPU reserved fields, including on a plain unwind
+     * (w32crash: never a refusal, as Windows' NtContinue). */
+    struct ciuki_w32_context state;
+    w32_context_capture(&state, tf); fpu_w32_export(t->task, &state);
+    uint32_t zero_fcw = w32_context_apply(&state, c, g_cpu_fxsr, fpu_mxcsr_mask());
+    if (zero_fcw) w32_fpu_context_note(t, 0, zero_fcw, state.eip); /* fx-hlnew round 2 */
     if(d){t->w32_delivery = d->next; kfree(d);}
-    fpu_w32_import(t->task, c);
-    w32_context_restore(tf, c);
+    fpu_w32_import(t->task, &state);
+    w32_context_restore(tf, &state);
     return true;
 }
 
+/* fx-peimage: a page of a demand-paged image that cannot be read raises
+ * STATUS_IN_PAGE_ERROR (ntstatus.h 0xC0000006), as on Windows NT when the
+ * image's medium is gone or the paging read fails: information[0] read or
+ * write, [1] the address, [2] the underlying status (Microsoft
+ * EXCEPTION_RECORD): STATUS_NO_SUCH_DEVICE (0xC000000E) for a removed or
+ * changed medium or a dismounted volume, STATUS_INSUFFICIENT_RESOURCES
+ * (0xC000009A) without memory, else STATUS_IO_DEVICE_ERROR (0xC0000185). */
+#define W32_EXCEPTION_IN_PAGE 0xC0000006u
 bool w32_fault(struct trap_frame *tf, uint32_t address)
 {
     struct proc_thread *t = proc_thread_for(g_current);
     if (!t || t->process->personality != PROC_WIN32) return false;
+    uint32_t in_page = 0;
     if(tf->vector==14 && w32_view_contains(t->process->memory,address)){
         bool entered=t->in_syscall;t->in_syscall=true;
         int error=w32_view_access(t->process->memory,address,!!(tf->err&2));
+        /* fx-peimage round 2: the paged image's disk is gone: "insert the
+         * disk" (Retry/Cancel); Retry with the disk back reads the page. */
+        while(error==-ENXIO && t->process->state==PROC_LIVE && w32_view_paged(t->process->memory,address) &&
+              !w32_paged_media_prompt(t,address))
+            error=w32_view_access(t->process->memory,address,!!(tf->err&2));
         t->in_syscall=entered;
         if(!error || t->process->state!=PROC_LIVE)return true;
+        if (error != -EFAULT && w32_view_paged(t->process->memory, address))
+            in_page = error == -ENXIO ? 0xC000000Eu : error == -ENOMEM ? 0xC000009Au : 0xC0000185u;
     }
     struct ciuki_w32_context ctx;
     w32_context_capture(&ctx, tf); fpu_w32_export(t->task, &ctx);
@@ -103,7 +140,13 @@ bool w32_fault(struct trap_frame *tf, uint32_t address)
         (uint16_t)ctx.floating.control, (uint16_t)ctx.floating.status, mxcsr), .address = tf->eip };
     if (sysenter) exc.code = W32_EXCEPTION_ILLEGAL;
     if (tf->vector == 3 && exc.address) exc.address--; /* resume context remains post INT3 */
-    if (tf->vector == 14) {
+    if (tf->vector == 14 && in_page) {
+        exc.code = W32_EXCEPTION_IN_PAGE;
+        exc.count = 3; exc.information[0] = !!(tf->err & 2); exc.information[1] = address;
+        exc.information[2] = in_page;
+        t->task->fault_cr2 = address;
+        klog("[win32] in-page pid=%u tid=%u address=%08x status=%08x", t->process->pid, t->tid, address, in_page);
+    } else if (tf->vector == 14) {
         bool retry;
         exc.code = w32_guard_fault(t, address, &retry);
         if (retry) return true;

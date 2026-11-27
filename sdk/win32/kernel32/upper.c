@@ -1,5 +1,5 @@
 /* Thread pool, one-time initialization, timers, delay-load resolution,
- * global atoms and time-zone conversion for the reused Wine 10.0 DLLs
+ * global atoms for the reused Wine 10.0 DLLs
  * (f5-20A). Windows 98 lacks several of these NT 5/6 entry points; each
  * follows its documented contract over the existing CiukiOS services.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
@@ -12,7 +12,6 @@ extern HANDLE W32API LoadLibraryA(const char *);
 extern BOOL W32API FreeLibrary(HANDLE);
 extern void *W32API GetProcAddress(HANDLE, const char *);
 extern HANDLE W32API GetModuleHandleA(const char *);
-extern DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *);
 /* DebugBreak (f5-20C, lead decision): an int 3 in the calling thread, as on
  * Windows; the kernel delivers vector 3 as EXCEPTION_BREAKPOINT through the
  * normal SEH dispatch (src/kernel/proc/win32/context.c), and an unhandled
@@ -24,20 +23,7 @@ BOOL W32API Beep(DWORD frequency, DWORD duration) {
   (void)duration;
   return 1;
 }
-/* No pipe object exists in the CiukiOS Win32 object space yet. */
-BOOL W32API CreatePipe(HANDLE *read, HANDLE *write, SECURITY_ATTRIBUTES *sa, DWORD size) {
-  (void)sa;
-  (void)size;
-  static volatile ULONG once;
-  if (!read || !write) {
-    SetLastError(87);
-    return 0;
-  }
-  if (!__atomic_exchange_n(&once, 1, __ATOMIC_RELAXED))
-    w32_diag("stub", "kernel32.dll", "CreatePipe");
-  SetLastError(120);
-  return 0;
-}
+/* CreatePipe lives with the native descriptor handles in files.c (fx-bc-ax8). */
 /* Windows 98 has no I/O completion ports (CreateIoCompletionPort fails),
  * so no handle can receive a completion packet. */
 BOOL W32API PostQueuedCompletionStatus(HANDLE port, DWORD bytes, uintptr_t key, OVERLAPPED *ov) {
@@ -402,63 +388,4 @@ DWORD W32API GlobalGetAtomNameA(uint16_t value, char *out, int cap) {
 }
 DWORD W32API GlobalGetAtomNameW(uint16_t value, WCHAR *out, int cap) {
   return atom_name(value, out, cap, 1);
-}
-/* Time-zone conversion with the documented TIME_ZONE_INFORMATION rules:
- * a zero daylight month means no daylight time; a zero year means the
- * wDay-th (5 = last) wDayOfWeek of the month at wHour:wMinute. */
-static uint64_t ticks(const SYSTEMTIME *s) {
-  FILETIME f = {0, 0};
-  SystemTimeToFileTime(s, &f);
-  return ((uint64_t)f.high << 32) | f.low;
-}
-static int month_days(unsigned y, unsigned m) {
-  static const uint8_t d[12] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
-  return d[m - 1] + (m == 2 && !(y % 4) && (y % 100 || !(y % 400)));
-}
-static uint64_t transition(const SYSTEMTIME *rule, unsigned year) {
-  SYSTEMTIME s = *rule;
-  if (!rule->year) {
-    s.year = (uint16_t)year;
-    SYSTEMTIME first = {(uint16_t)year, rule->month, 0, 1, 0, 0, 0, 0};
-    FILETIME f;
-    SystemTimeToFileTime(&first, &f);
-    FileTimeToSystemTime(&f, &first);
-    unsigned day = 1 + (7 + rule->weekday - first.weekday) % 7 + 7 * (rule->day - 1u);
-    while (day > (unsigned)month_days(year, rule->month))
-      day -= 7;
-    s.day = (uint16_t)day;
-  }
-  s.weekday = 0;
-  return ticks(&s);
-}
-BOOL W32API SystemTimeToTzSpecificLocalTime(const TIME_ZONE_INFORMATION *zone,
-                                            const SYSTEMTIME *utc, SYSTEMTIME *local) {
-  TIME_ZONE_INFORMATION current;
-  if (!zone) {
-    GetTimeZoneInformation(&current);
-    zone = &current;
-  }
-  FILETIME f;
-  if (!utc || !local || !SystemTimeToFileTime(utc, &f)) {
-    SetLastError(87);
-    return 0;
-  }
-  int64_t t = (int64_t)(((uint64_t)f.high << 32) | f.low), minute = 600000000;
-  LONG bias = zone->bias + zone->standard_bias;
-  if (zone->daylight_date.month && zone->standard_date.month) {
-    int64_t start = (int64_t)transition(&zone->daylight_date, utc->year) +
-                    (int64_t)(zone->bias + zone->standard_bias) * minute;
-    int64_t end = (int64_t)transition(&zone->standard_date, utc->year) +
-                  (int64_t)(zone->bias + zone->daylight_bias) * minute;
-    int daylight = start < end ? t >= start && t < end : t >= start || t < end;
-    if (daylight)
-      bias = zone->bias + zone->daylight_bias;
-  }
-  t -= (int64_t)bias * minute;
-  if (t < 0) {
-    SetLastError(87);
-    return 0;
-  }
-  f = (FILETIME){(DWORD)(uint64_t)t, (DWORD)((uint64_t)t >> 32)};
-  return FileTimeToSystemTime(&f, local);
 }

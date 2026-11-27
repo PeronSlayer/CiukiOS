@@ -343,3 +343,11 @@ unsigned W32API GetDIBColorTable(HDC h, unsigned first, unsigned count,
   }
   return count;
 }
+/* fx-gap61 w32r4: Windows 9x GDI32 exports pfnSelectPalette and
+ * pfnRealizePalette as data: pointers to the palette selection and
+ * realization USER patches at startup (Wine 10.0 dlls/gdi32/dc.c, the
+ * `extern` entries of gdi32.spec). They were exported as nonreturning code
+ * stubs, so a reader got code bytes instead of a pointer. They point at
+ * GDI's own functions; CiukiOS USER does not replace them. */
+HPALETTE(W32API *pfnSelectPalette)(HDC, HPALETTE, BOOL) = SelectPalette;
+unsigned(W32API *pfnRealizePalette)(HDC) = RealizePalette;

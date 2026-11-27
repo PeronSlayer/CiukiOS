@@ -16,7 +16,10 @@ int ap_preference_get(const char *dir,const char *id)
 {
     char path[96]; if (key(id,path)) return -1;
     struct reg_root *r=root(dir); if (!r) return -1;
-    int32_t action=-1; int e=reg_get_int32(r,path,"Action",&action); reg_close_root(r);
+    /* fx-animfluid round 4: one snapshot (the open's), not a second refresh for the value. */
+    int32_t action=-1; int e=reg_hold(r);
+    if (!e) { e=reg_get_int32(r,path,"Action",&action); reg_release(r); }
+    reg_close_root(r);
     return !e && action>=0 && action<AP_CHOICES ? action : -1;
 }
 int ap_preference_set(const char *dir,const char *id,const char *label,int action)
@@ -31,6 +34,7 @@ int ap_preference_set(const char *dir,const char *id,const char *label,int actio
 int ap_preference_list(const char *dir,struct ap_preference *out,unsigned capacity)
 {
     struct reg_root *r=root(dir); if (!r) return -1;
+    if (reg_hold(r)) { reg_close_root(r); return -1; }   /* one snapshot for the whole list */
     unsigned used=0;
     for (unsigned i=0;used<capacity;i++) {
         char id[40],path[96];

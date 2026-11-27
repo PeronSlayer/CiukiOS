@@ -8,6 +8,8 @@
 #define V86_IF 0x200u
 #define V86_TF 0x100u
 #define V86_VM 0x20000u
+#define V86_VIF 0x80000u
+#define V86_VIP 0x100000u
 #define V86_CF 1u
 #define V86_ZF 0x40u
 #define V86_EPERM 1
@@ -66,12 +68,21 @@ struct v86 {
     uint64_t deadline, ticks;
     uint32_t max_call_ms; /* zero: ordinary 500 ms bound; firmware video: 2000 */
     bool vif, shadow;
+    bool vme; /* session flags-image policy; firmware always false */
     uint16_t vflags; /* DOS VMs: guest-visible IOPL/NT (bits 12-14), never applied to the CPU */
     bool track_boundaries; /* DOS: software MOV-SS tracking, firmware unchanged */
     uint16_t shadow_cs, shadow_ip, shadow_next; /* shadow_next: successor of a MOV SS/POP SS shadow instruction */
     uint16_t sentinel_cs, sentinel_ip, sentinel_ss, sentinel_sp;
     uint16_t pit_latch[3];
     uint8_t pit_phase[3], pit_latched[3], rtc_index, rtc[128];
+    /* fx-port61: firmware time in us (TSC); null: whole ticks. 61h bit 4
+     * changes at most once per read and per elapsed 18-clock refresh period;
+     * channel 2 and 61h bits 0-3 are virtual, never the physical PIT. */
+    uint64_t (*clock_us)(void);
+    uint64_t refresh_at, pit2_at, pit2_held;
+    uint32_t pit2_reload;
+    uint8_t port61, refresh, pit2_mode, pit2_access, pit2_write, pit2_byte;
+    bool pit2_armed, pit2_triggered;
     bool rtc_valid;
     bool qemu_pmtimer; /* validated QEMU: virtual read-only INL 0608h */
     int result;
@@ -84,11 +95,28 @@ struct v86 {
     bool denied, denied_write;
     uint32_t far_returns; /* calls completed by RETF/RETF 2 to the sentinel */
 };
+/* The monitor owns virtual IF between CPU boundaries. Native VME owns the
+ * saved EFLAGS.VIF while the guest runs; import it once on entry and export
+ * it after all host edits, including mode changes and callback returns.
+ * Firmware and the no-VME path use the same accessor. */
+static inline bool v86_vif(const struct v86 *v) { return v->vif; }
+static inline void v86_set_vif(struct v86 *v, bool enabled) { v->vif = enabled; }
+static inline void v86_flags_export(const struct v86 *v, struct v86_frame *f, bool pending)
+{
+    f->tf.eflags = (f->tf.eflags & ~(V86_VIF | V86_VIP)) |
+        (v86_vif(v) ? V86_VIF : 0u) | (pending ? V86_VIP : 0u);
+}
+static inline void v86_flags_import(struct v86 *v, const struct v86_frame *f)
+{
+    v86_set_vif(v, (f->tf.eflags & V86_VIF) != 0);
+}
 void v86_init(struct v86 *v, const struct v86_ops *ops);
 int v86_begin(struct v86 *v, uint64_t now, uint32_t ticks);
 int v86_check_deadline(struct v86 *v, uint64_t now);
 int v86_abort(struct v86 *v, const struct v86_frame *f, int error);
 int v86_io(struct v86 *v, uint16_t port, unsigned width, bool write, uint32_t *value);
+/* fx-port61: 1193182 Hz PIT clocks of the monitor's clock (firmware 40:6C). */
+uint64_t v86_pit_clocks(const struct v86 *v);
 int dosvm_pic_eligible(const struct v86_pic *);
 uint8_t dosvm_pic_register(struct v86_pic *, bool, bool, uint8_t);
 void dosvm_pic_accept(struct v86_pic *, unsigned);
@@ -102,6 +130,10 @@ int v86_irq_deliver(struct v86 *v, struct v86_frame *f);
 int v86_reflect(struct v86 *v, struct v86_frame *f, uint8_t vector);
 /* 0: resume, 1: sentinel complete, 2: halted, negative: disabled. */
 int v86_emulate(struct v86 *v, struct v86_frame *f);
+/* fx-acc27: the CR0 value a DOS VM reads with MOV r32,CR0 (PE, MP, ET, NE,
+ * PG; never the lazy-FPU TS bit) and the only value it may write back. */
+#define V86_GUEST_CR0 0x80000033u
+uint32_t *v86_gpr(struct v86_frame *f, unsigned index); /* ModRM r/m order */
 int v86_debug_step(struct v86 *v, struct v86_frame *f);
 void v86_prepare_return(struct v86 *, struct v86_frame *);
 void v86_retire_shadow(struct v86 *, const struct v86_frame *);

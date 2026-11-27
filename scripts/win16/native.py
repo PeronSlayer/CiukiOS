@@ -55,7 +55,7 @@ class Image(C.Structure):
                                      'selfload_exit', 'selfload_state')]
     _fields_ += [(key, U32) for key in ('segment_count', 'entry_count', 'name_count', 'module_count',
                                      'resource_count', 'reloc_count')]
-    _fields_ += [('segments', Segment * 254), ('entries', Entry * 1024), ('names', Name * 512),
+    _fields_ += [('segments', Segment * 254), ('entries', Entry * 4096), ('names', Name * 512),
                 ('modules', String * 256), ('resources', Resource * 256), ('relocs', Reloc * 8192)]
 
 

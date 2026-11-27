@@ -20,6 +20,8 @@ class IntelTests(unittest.TestCase):
                 '-I', str(ROOT/'src/kernel/include'),
                 str(ROOT/source),
                 str(ROOT/'src/kernel/drivers/video/intel2d/engine.c'),
+                str(ROOT/'src/kernel/drivers/video/render3d.c'),
+                str(ROOT/'src/kernel/drivers/video/render3d_scalar.c'),
                 str(ROOT/'src/kernel/drivers/video/swdib.c'), *extra, str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)  # ASan mode retains default leak detection
 

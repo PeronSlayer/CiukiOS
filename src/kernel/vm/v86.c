@@ -38,7 +38,7 @@ int v86_begin(struct v86 *v, uint64_t now, uint32_t ticks)
     v->state = V86_RUNNING;
     v->ticks = now;
     v->deadline = now + ticks;
-    v->vif = true;
+    v86_set_vif(v, true);
     v->shadow = false;
     v->result = 0;
     memset(&v->fault, 0, sizeof(v->fault));
@@ -81,35 +81,107 @@ int v86_check_deadline(struct v86 *v, uint64_t now)
     return v->state == V86_DISABLED ? v->result : 0;
 }
 
-static uint16_t pit_count(const struct v86 *v)
+/* fx-port61 (docs/validation/fx-port61.md). Intel 82801DB ICH4 datasheet
+ * 290744-001 5.6 and 9.7.1: counter 1 (count 18, mode 2) paces refresh,
+ * NMI_SC bit 4 REF_TOGGLE changes once per refresh request, bit 5 is counter
+ * 2 OUT. The IBM PC AT BIOS WAITF counts each bit 4 change as 15.085737 us.
+ * Elapsed time comes from the TSC, never from the 1 ms tick alone. */
+uint64_t v86_pit_clocks(const struct v86 *v)
 {
-    /* Host PIT ratio is 1193 cycles/tick. Virtual BIOS timer is 65536. */
-    return (uint16_t)(0u - (uint32_t)v->ticks * 1193u);
+    uint64_t us = v->clock_us ? v->clock_us() : v->ticks * 1000u;
+    return us / 1000000u * 1193182u + us % 1000000u * 1193182u / 1000000u;
+}
+
+/* Channels 0/1 and an unprogrammed channel 2: one free-running 65536 count
+ * (square-wave OUT). Firmware programming of channel 2 drives a virtual
+ * 8254 counter gated by virtual 61h bit 0 (Intel 8254 modes 0-5). */
+static uint16_t pit_count(const struct v86 *v, unsigned ch, uint64_t clocks, bool *out)
+{
+    *out = !(clocks & 0x8000);
+    if (ch != 2 || !v->pit2_access) return (uint16_t)(0u - clocks);
+    uint32_t n = v->pit2_reload, m = v->pit2_mode;
+    bool gate = v->port61 & 1, paused = (m == 0 || m == 4) && !gate;
+    *out = m != 0;
+    if (!v->pit2_armed || (!paused && m != 0 && m != 4 && !v->pit2_triggered)) return (uint16_t)n;
+    uint64_t e = paused ? v->pit2_held : clocks - v->pit2_at;
+    if (e >= (1ull << 63)) return (uint16_t)n; /* one CLK before the count loads */
+    if (m == 2 || m == 3) {
+        uint32_t p = (uint32_t)(e % n), half = (n + 1) / 2;
+        *out = m == 2 ? p != n - 1 : p < half;
+        return (uint16_t)(m == 2 ? n - p : p < half ? n - 2 * p : (n & ~1u) - 2 * (p - half));
+    }
+    *out = m == 0 || m == 1 ? e >= n : e != n;
+    return (uint16_t)(n - e);
+}
+
+static void pit2_gate(struct v86 *v, bool gate, uint64_t clocks)
+{
+    if (gate == (v->port61 & 1) || !v->pit2_access || !v->pit2_armed) return;
+    unsigned m = v->pit2_mode;
+    if (m == 0 || m == 4) {
+        if (gate) v->pit2_at = clocks - v->pit2_held;
+        else { uint64_t e = clocks - v->pit2_at; v->pit2_held = e < (1ull << 63) ? e : 0; }
+    } else if (gate) { v->pit2_triggered = true; v->pit2_at = clocks + 1; }
+    else if (m == 2 || m == 3) v->pit2_triggered = false;
+}
+
+static void pit2_load(struct v86 *v, uint32_t n, uint64_t clocks)
+{
+    unsigned m = v->pit2_mode;
+    v->pit2_reload = n ? n : 65536; v->pit2_armed = true; v->pit2_held = 0;
+    v->pit2_triggered = m == 0 || m == 4 || ((m == 2 || m == 3) && (v->port61 & 1));
+    v->pit2_at = clocks + 1; /* the count transfers one CLK after the write */
 }
 
 static uint8_t pit_io(struct v86 *v, uint16_t port, bool write, uint8_t value)
 {
+    uint64_t clocks = v86_pit_clocks(v);
+    bool out;
     if (write) {
-        /* Only counter latches affect the read model. Programming is ignored;
-         * this F1 read-only clock must never reprogram the physical PIT. */
-        if (port == 0x43 && !(value & 0x30) && (value >> 6) < 3) {
-            unsigned ch = value >> 6;
-            if (!v->pit_latched[ch]) {
-                v->pit_latch[ch] = pit_count(v);
-                v->pit_latched[ch] = 2;
-                v->pit_phase[ch] = 0;
+        /* Programming never reaches the physical PIT or speaker: counter
+         * latches and read-back count latches for all channels, a virtual
+         * channel 2 and 61h bits 0-3; channel 0/1 programming is ignored. */
+        unsigned ch = value >> 6;
+        if (port == 0x43 && (ch < 3 ? !(value & 0x30) : !(value & 0x20)))
+            for (unsigned i = 0; i < 3; i++) {
+                if ((ch < 3 ? i != ch : !(value & (2u << i))) || v->pit_latched[i]) continue;
+                v->pit_latch[i] = pit_count(v, i, clocks, &out);
+                v->pit_latched[i] = i == 2 && (v->pit2_access == 1 || v->pit2_access == 2) ? 1 : 2;
+                v->pit_phase[i] = v->pit2_access == 2 && i == 2;
             }
+        else if (port == 0x43 && ch == 2) {
+            v->pit2_access = value >> 4 & 3; v->pit2_mode = value >> 1 & 7;
+            if (v->pit2_mode >= 6) v->pit2_mode -= 4;
+            v->pit2_armed = v->pit2_triggered = false; v->pit2_write = 0;
+            v->pit_latched[2] = 0; v->pit_phase[2] = v->pit2_access == 2;
+        } else if (port == 0x42 && v->pit2_access) {
+            if (v->pit2_access == 3 && !v->pit2_write) { v->pit2_byte = value; v->pit2_write = 1; }
+            else {
+                pit2_load(v, v->pit2_access == 1 ? value : v->pit2_access == 2 ? (uint32_t)value << 8 :
+                          v->pit2_byte | (uint32_t)value << 8, clocks);
+                v->pit2_write = 0;
+            }
+        } else if (port == 0x61) {
+            pit2_gate(v, value & 1, clocks);
+            v->port61 = value & 0x0F;
         }
         return 0;
     }
-    if (port == 0x61)
-        return (uint8_t)(((v->ticks & 1) ? 0x10 : 0) | ((v->ticks & 2) ? 0x20 : 0));
+    if (port == 0x61) {
+        /* At most one change per read, after a whole elapsed period: a
+         * slow poller never sees more changes than refresh requests. */
+        uint64_t d = clocks - v->refresh_at;
+        if (d >= 18 && d < (1ull << 63)) { v->refresh ^= 0x10; v->refresh_at = clocks - d % 18; }
+        else if (d >= (1ull << 63)) v->refresh_at = clocks;
+        pit_count(v, 2, clocks, &out);
+        return (uint8_t)(v->port61 | v->refresh | (out ? 0x20 : 0));
+    }
     if (port == 0x43)
         return 0;
     unsigned ch = port - 0x40;
-    uint16_t count = v->pit_latched[ch] ? v->pit_latch[ch] : pit_count(v);
+    uint16_t count = v->pit_latched[ch] ? v->pit_latch[ch] : pit_count(v, ch, clocks, &out);
     uint8_t result = (uint8_t)(count >> (v->pit_phase[ch] * 8));
-    v->pit_phase[ch] ^= 1;
+    if (ch != 2 || v->pit2_access == 3 || !v->pit2_access) v->pit_phase[ch] ^= 1;
     if (v->pit_latched[ch])
         v->pit_latched[ch]--;
     return result;
@@ -130,11 +202,12 @@ int v86_io(struct v86 *v, uint16_t port, unsigned width, bool write, uint32_t *v
      * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/fw/paravirt.c
      * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/fw/pciinit.c
      * https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/hw/timer.c
-     * Virtual counter ONLY: 24 bits, 3 PM cycles per PIT cycle, 1193 PIT
-     * cycles per host tick. No physical ACPI access, writes or adjacent ports.
+     * Virtual counter ONLY: 24 bits, 3 PM cycles per PIT cycle (SeaBIOS
+     * PMTIMER_TO_PIT) of the monitor's microsecond clock. No physical ACPI
+     * access, writes or adjacent ports.
      * Physical notebooks and ordinary VMs never enable this QEMU policy. */
     if (v->qemu_pmtimer && port == 0x608 && width == 4 && !write) {
-        *value = ((uint32_t)v->ticks * 3579u) & 0xFFFFFFu;
+        *value = (uint32_t)(v86_pit_clocks(v) * 3u) & 0xFFFFFFu; /* fx-port61: same clock */
         v->stats.io[V86_PMTIMER]++;
         return 0;
     }
@@ -225,17 +298,20 @@ static int copyseg(struct v86 *v, uint32_t seg, uint32_t off, void *buf, unsigne
 /* f3-04: a 386 in real mode keeps FLAGS bits 12-14 that POPF/IRET load;
  * 8086/286 detection (DOS/16M, DOS/4GW: "protected mode available only
  * with 386 or 486") sets them and reads them back with PUSHF. DOS VMs keep
- * them as virtual state; the CPU always runs the guest with IOPL 0, NT 0. */
+ * them as virtual state on the legacy software path. The fx-vme native
+ * policy reports IOPL=3 and ignores IOPL writes, including monitor fallbacks;
+ * the CPU always runs the guest with physical IOPL 0, NT 0 on return. */
 static uint32_t guest_flags(const struct v86 *v, const struct v86_frame *f)
 {
-    return (f->tf.eflags & (v->track_boundaries ? (0xCD5u & ~V86_TF) : 0xCD5u)) | 2u | (v->vif ? V86_IF : 0) |
-           (v->track_boundaries ? v->vflags : 0u);
+    return (f->tf.eflags & (v->track_boundaries ? (0xCD5u & ~V86_TF) : 0xCD5u)) | 2u | (v86_vif(v) ? V86_IF : 0) |
+           (v->track_boundaries ? (v->vme ? (0x3000u | (v->vflags & 0x4000u)) : v->vflags) : 0u);
 }
 
 static void set_flags(struct v86 *v, struct v86_frame *f, uint32_t flags)
 {
-    v->vif = !!(flags & V86_IF);
-    if (v->track_boundaries) v->vflags = (uint16_t)(flags & 0x7000u);
+    v86_set_vif(v, !!(flags & V86_IF));
+    if (v->track_boundaries) v->vflags = (uint16_t)((flags & 0x4000u) |
+        (v->vme ? 0x3000u : (flags & 0x3000u)));
     /* IOPL, NT, VM, VIF/VIP and guest TF never control the host return. */
     f->tf.eflags = (flags & 0xCD5u) | V86_VM | V86_IF | 2u;
 }
@@ -269,7 +345,7 @@ int v86_reflect(struct v86 *v, struct v86_frame *f, uint8_t vector)
     setlow(&f->tf.user_esp, sp);
     f->tf.eip = ip;
     f->tf.cs = cs;
-    v->vif = false;
+    v86_set_vif(v, false);
     v->shadow = false;
     f->tf.eflags &= ~V86_TF;
     v->state = V86_RUNNING;
@@ -289,7 +365,7 @@ int v86_irq_pending(const struct v86 *v) { return dosvm_pic_pending(v); }
 
 int v86_irq_deliver(struct v86 *v, struct v86_frame *f)
 {
-    if (!v->vif || v->shadow) return 0;
+    if (!v86_vif(v) || v->shadow) return 0;
     dosvm_pic_cascade(v);
     int irq = dosvm_pic_pending(v);
     if (irq < 0) return 0;
@@ -357,7 +433,7 @@ void v86_prepare_return(struct v86 *v, struct v86_frame *f)
 {
     if (!v->track_boundaries) return;
     if (!v->shadow && stack_switch_len(v, f->tf.cs, f->tf.eip)) shadow_arm(v, f->tf.cs, f->tf.eip);
-    if (v->vif && v86_irq_pending(v) >= 0) f->tf.eflags |= V86_TF;
+    if (v86_vif(v) && v86_irq_pending(v) >= 0) f->tf.eflags |= V86_TF;
     else f->tf.eflags &= ~V86_TF;
 }
 void v86_retire_shadow(struct v86 *v, const struct v86_frame *f)
@@ -384,6 +460,32 @@ int v86_debug_step(struct v86 *v, struct v86_frame *f)
     return 0;
 }
 
+/* fx-acc27: MOV r32,CR0 and MOV CR0,r32 (0F 20 /r, 0F 22 /r; Intel SDM
+ * vol. 2, MOV-Move to/from Control Registers: the r/m field is always a
+ * general register, operand-size prefixes are ignored) are privileged, so
+ * in V86 mode they raise #GP(0). Real-mode DOS extenders read CR0 before
+ * choosing a host: PMODE/W 1.33 saves "the real mode value of CR0" in its
+ * startup under every host, DPMI included, and compares it again in its
+ * termination handler (pmodewe.asm, github.com/amindlost/pmodew). V86
+ * monitors therefore emulate these accesses: Jemm (src/EMU.ASM) emulates
+ * 0F 20..23 for V86 clients, and Windows 9x DOS boxes run PMODE/W programs.
+ * The VM sees one stable value (PE, MP, ET, NE and PG; never the lazy-FPU
+ * TS bit) and may write back exactly that value. Any other control
+ * register or a change of CR0 stays a fault: no V86 program may switch
+ * modes or paging behind the monitor. */
+uint32_t *v86_gpr(struct v86_frame *f, unsigned index)
+{
+    switch (index & 7) {
+    case 0: return &f->tf.eax;
+    case 1: return &f->tf.ecx;
+    case 2: return &f->tf.edx;
+    case 3: return &f->tf.ebx;
+    case 4: return &f->tf.user_esp;
+    case 5: return &f->tf.ebp;
+    case 6: return &f->tf.esi;
+    default: return &f->tf.edi;
+    }
+}
 int v86_emulate(struct v86 *v, struct v86_frame *f)
 {
     bool op32 = false, addr32 = false, rep = false;
@@ -490,12 +592,12 @@ int v86_emulate(struct v86 *v, struct v86_frame *f)
         v->stats.insn[V86_POPF]++;
         break;
     case 0xFA:
-        v->vif = false;
+        v86_set_vif(v, false);
         v->stats.insn[V86_CLI]++;
         break;
     case 0xFB:
-        v->shadow = !v->vif;
-        v->vif = true;
+        v->shadow = !v86_vif(v);
+        v86_set_vif(v, true);
         if (v->shadow && (!v->track_boundaries || v86_irq_pending(v) >= 0))
             f->tf.eflags |= V86_TF; /* retire the next instruction before injecting */
         else
@@ -581,6 +683,17 @@ int v86_emulate(struct v86 *v, struct v86_frame *f)
                 next = f->tf.eip;
         }
         v->stats.insn[write ? V86_OUTS : V86_INS]++;
+        break;
+    }
+    case 0x0F: {
+        uint8_t code[2];
+        if (len + 2 > 15 || copyseg(v, f->tf.cs, f->tf.eip + len, code, 2, false)) goto fault;
+        unsigned control = (code[1] >> 3) & 7;
+        if ((code[0] != 0x20 && code[0] != 0x22) || control != 0) goto fault;
+        uint32_t *reg = v86_gpr(f, code[1]);
+        if (code[0] == 0x20) *reg = V86_GUEST_CR0;
+        else if (*reg != V86_GUEST_CR0) goto fault;
+        next = (uint16_t)(f->tf.eip + len + 2);
         break;
     }
     default: goto fault;

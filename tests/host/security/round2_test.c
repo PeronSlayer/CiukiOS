@@ -193,7 +193,7 @@ void round2_enrollment(void)
             fake_request(&q,ACCT_ENROLL_VERIFY,s.enrollment.generation,uid,NULL,"newpass12");
             if(imported && s.enrollment.draft.records[i].legacy_id==3) strcpy(q.old_password,"abc");
             if(i==0) {
-                struct acct_request bad=q; strcpy(bad.password,"short"); assert(fake_run(&s,0,&bad,&r)==-EINVAL); f.now+=1000;
+                struct acct_request bad=q; strcpy(bad.password,"bad\x01pass"); assert(fake_run(&s,0,&bad,&r)==-EINVAL); f.now+=1000;   /* fx-accounts2: short is fine, a control is not */
             }
             assert(!fake_run(&s,0,&q,&r) && r.body_bytes==16 && a32(r.body+4)==(i==count-1?3u:2u));
             assert(a32(f.last_outcome+68)==(i==count-1?3u:2u));
@@ -297,19 +297,19 @@ void round2_logon_relay(void)
     f.peers[6].subject=(struct acct_subject){.role=3,.service=1,.group_count=1,.endpoint_generation=61,.service_generation=1,.role_generation=1};
     struct acct_subject ui,ui2,account;
     assert(!l.kernel.retain_peer(&f,4,&ui)); assert(!l.kernel.retain_peer(&f,5,&ui2)); assert(!l.kernel.retain_peer(&f,6,&account));
-    struct acct_begin b={.action=2,.selector=1,.uid=1000}; uint8_t begin[64],relay[272],challenge[64],submit[208]={0};
+    struct acct_begin b={.action=2,.selector=1,.uid=1000}; uint8_t begin[64],relay[ACCT_AUTH_BODY_BYTES],challenge[64],submit[ACCT_SUBMIT_BYTES]={0};
     assert(!acct_begin_encode(&b,0,begin,64)); assert(!acct_logon_begin(&l,&ui,begin,64,relay));
     struct acct_challenge c; assert(!acct_challenge_decode(&c,1,relay+64,64)); c.uid=1000; c.accounts_generation=s.db.generation;
     assert(!acct_challenge_encode(&c,0,challenge,64)); assert(!acct_logon_challenged(&l,&account,challenge,64));
-    w32(submit,1); w64(submit+8,c.attempt); w32(submit+20,c.console); w32(submit+36,1000); w64(submit+40,s.db.generation);
-    assert(acct_logon_submit(&l,&ui2,submit,208,relay)==-EAGAIN); assert(!acct_logon_submit(&l,&ui,submit,208,relay));
+    w32(submit,3); w64(submit+8,c.attempt); w32(submit+20,c.console); w32(submit+36,1000); w64(submit+40,s.db.generation);
+    assert(acct_logon_submit(&l,&ui2,submit,ACCT_SUBMIT_BYTES,relay)==-EAGAIN); assert(!acct_logon_submit(&l,&ui,submit,ACCT_SUBMIT_BYTES,relay));
     f.attempt_endpoint_generation=41; struct acct_response r; struct acct_request q={0}; q.service=1;
     assert(acct_body_decode(1,5,(uint8_t[128]){0},128,0,&q)==-EINVAL); /* malformed proposal is never admitted */
     /* Use the actual ACCOUNT server to resolve/consume the relayed request. */
     struct acct_request challenge_q={.operation=ACCT_CHALLENGE,.service=1,.begin=b}; challenge_q.challenge=c;
     challenge_q.challenge.uid=0; challenge_q.challenge.accounts_generation=0;
     assert(!acct_submit(&s,0,&challenge_q,sizeof(challenge_q),&r)); assert(acct_work(&s,&r)==1 && !r.error);
-    assert(!acct_submit_body(&s,0,1,2,relay,272,s.db.generation,0,&r)); assert(acct_work(&s,&r)==1 && !r.error);
+    assert(!acct_submit_body(&s,0,1,2,relay,ACCT_AUTH_BODY_BYTES,s.db.generation,0,&r)); assert(acct_work(&s,&r)==1 && !r.error);
     account.service=5; struct acct_auth_outcome outcome; uint8_t progress[16];
     assert(!acct_logon_outcome(&l,&account,s.db.generation,f.last_outcome,304,&outcome,progress));
     assert(outcome.disposition==1 && a32(progress+4)==1);
@@ -472,11 +472,11 @@ static void relay_issue(struct fake *f, struct acct_service *s, struct acct_logo
     assert(!acct_submit(s,0,&q,sizeof(q),&r)); assert(acct_work(s,&r)==1 && !r.error);
     assert(!acct_logon_challenged(l,account,r.body,r.body_bytes)); assert(!acct_challenge_decode(c,0,r.body,r.body_bytes));
 }
-static void submit_bytes(const struct acct_challenge *c, const char *secret, const char *replacement, uint8_t p[208])
+static void submit_bytes(const struct acct_challenge *c, const char *secret, const char *replacement, uint8_t p[ACCT_SUBMIT_BYTES])
 {
-    memset(p,0,208); w32(p,1); w64(p+8,c->attempt); w32(p+16,c->session); w32(p+20,c->console);
+    memset(p,0,ACCT_SUBMIT_BYTES); w32(p,3); w64(p+8,c->attempt); w32(p+16,c->session); w32(p+20,c->console);
     w32(p+28,(uint32_t)strlen(secret)); w32(p+36,c->uid); w64(p+40,c->accounts_generation); memcpy(p+80,secret,strlen(secret));
-    if(replacement) { w32(p+32,(uint32_t)strlen(replacement)); memcpy(p+144,replacement,strlen(replacement)); }
+    if(replacement) { w32(p+32,(uint32_t)strlen(replacement)); memcpy(p+80+ACCT_SECRET,replacement,strlen(replacement)); }
 }
 void round3_enrollment_outcome(void)
 {
@@ -486,9 +486,9 @@ void round3_enrollment_outcome(void)
     fake_request(&q,ACCT_ENROLL_VERIFY,s.enrollment.generation,500,NULL,"password1"); assert(!fake_run(&s,0,&q,&r));
     struct acct_logon l={0}; struct acct_subject ui,account; logon_peers(&f,&s,&l,&ui,&account);
     struct acct_challenge c; relay_issue(&f,&s,&l,&ui,&account,4,1000,&c);
-    uint8_t submit[208],relay[272]; submit_bytes(&c,"","password1",submit);
-    assert(!acct_logon_submit(&l,&ui,submit,208,relay));
-    assert(!acct_submit_body(&s,0,1,4,relay,272,c.accounts_generation,0,&r)); assert(acct_work(&s,&r)==1 && !r.error);
+    uint8_t submit[ACCT_SUBMIT_BYTES],relay[ACCT_AUTH_BODY_BYTES]; submit_bytes(&c,"","password1",submit);
+    assert(!acct_logon_submit(&l,&ui,submit,ACCT_SUBMIT_BYTES,relay));
+    assert(!acct_submit_body(&s,0,1,4,relay,ACCT_AUTH_BODY_BYTES,c.accounts_generation,0,&r)); assert(acct_work(&s,&r)==1 && !r.error);
     assert(s.available && s.db.generation>c.accounts_generation && a32(f.last_outcome+68)==3);
     assert(azero(f.last_outcome+96,208));
     account.service=5; struct acct_auth_outcome o; uint8_t progress[16],bad[304];
@@ -539,10 +539,10 @@ void round3_distinct_handles(void)
     struct acct_logon l={0}; struct acct_subject ui,account; logon_peers(&f,&s,&l,&ui,&account);
     /* The fake helper's small IDs must not precede the real LOGON stream. */
     struct acct_challenge c; relay_issue(&f,&s,&l,&ui,&account,2,1000,&c);
-    uint8_t submit[208],relay[272]; submit_bytes(&c,"",NULL,submit);
-    assert(!l.kernel.retain_peer(&f,5,&other)); assert(acct_logon_submit(&l,&other,submit,208,relay)==-EAGAIN);
+    uint8_t submit[ACCT_SUBMIT_BYTES],relay[ACCT_AUTH_BODY_BYTES]; submit_bytes(&c,"",NULL,submit);
+    assert(!l.kernel.retain_peer(&f,5,&other)); assert(acct_logon_submit(&l,&other,submit,ACCT_SUBMIT_BYTES,relay)==-EAGAIN);
     l.kernel.release_peer(&f,&other); assert(!l.kernel.retain_peer(&f,4,&other)); assert(other.retained!=ui.retained);
-    assert(!acct_logon_submit(&l,&other,submit,208,relay)); l.kernel.release_peer(&f,&other);
+    assert(!acct_logon_submit(&l,&other,submit,ACCT_SUBMIT_BYTES,relay)); l.kernel.release_peer(&f,&other);
     acct_logon_clear(&l); l.kernel.release_peer(&f,&ui); l.kernel.release_peer(&f,&account);
     acct_service_close(&s); fake_destroy(&f);
     puts("PASS separate retained handles for the same link authenticate/submit; different links with equal visible generations fail");

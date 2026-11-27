@@ -10,7 +10,8 @@ bool via82xx_match(const struct pci_func *p, enum audio_backend_kind *kind)
 {
     if (p->vendor!=0x1106 || p->class_code!=4 || p->subclass!=1) return false;
     if (p->device==0x3058) *kind=AUDIO_VIA686;
-    else if (p->device==0x3059 && (p->revision==0x20 || p->revision==0x30 || p->revision==0x40 || p->revision==0x50 || p->revision==0x60)) *kind=AUDIO_VIA8233;
+    /* Linux via823x_cards: unknown revisions use TYPE_VIA8233. */
+    else if (p->device==0x3059) *kind=AUDIO_VIA8233;
     else return false;
     return true;
 }
@@ -111,6 +112,9 @@ static bool via_ack(struct audio_dma_device *d)
     if (status==255 || !(status&3)) return false;
     audio_hw_write(d,d->channel,status&3,1); return true;
 }
+static int via_input_start(struct audio_dma_device *);
+static int via_input_halt(struct audio_dma_device *);
+static int via_input_cursor(struct audio_dma_device *,unsigned *);
 static int via_prepare(struct audio_dma_device *d)
 {
     d->channel=d->kind==AUDIO_VIA8233 && d->pci.revision==0x40 ? 0x40 : 0;
@@ -152,7 +156,69 @@ static int via_prepare(struct audio_dma_device *d)
     if (!e) e=audio_dma_codec_prepare(d,via82xx_codec_read,via82xx_codec_write);
     if (e) { if (!d->reason) d->reason="codec_prepare"; return e; }
     d->state.rate=48000;
+    static const struct audio_capture_ops input={via_input_start,via_input_halt,via_input_cursor,0};
+    d->capture_ops=&input;d->voice_codec_read=via82xx_codec_read;d->voice_codec_write=via82xx_codec_write;
     audio_pci_write(&d->io,&d->pci,4,d->command | 5,2); /* VT8233 may ignore BME; engine proof is required */
     return 0;
 }
 const struct audio_dma_ops via82xx_ops={via_prepare,via_start,via_halt,via_cursor,via_mute,via_ack,via_inhibit};
+
+/* Independent ADC SGD ring, Linux v6.12 via82xx capture register protocol.
+ * No input IRQ is enabled: the copied-capture owner polls its own cursor. */
+static unsigned via_input_channel(struct audio_dma_device *d)
+{ return d->kind==AUDIO_VIA686 ? 0x10 : 0x60; }
+static int via_input_cursor(struct audio_dma_device *d,unsigned *frame)
+{
+    unsigned ch=via_input_channel(d);
+    if(audio_hw_read(d,ch,1)==255)return -EIO;
+    for(unsigned retry=0;retry<8;retry++) {
+        uint32_t a=audio_hw_read(d,ch+0xc,4),ptr=audio_hw_read(d,ch+4,4),b=audio_hw_read(d,ch+0xc,4);
+        if((a>>24)!=(b>>24))continue;
+        unsigned index=b>>24,remaining=b&0xffffff,base=d->capture.phys+AUDIO_HW_BYTES;
+        if(d->kind==AUDIO_VIA686) {
+            if(ptr<base+8 || ptr>base+AUDIO_HW_SLOTS*8 || (ptr-base)%8)return -EIO;
+            index=(ptr-base)/8-1;
+            if(ptr!=audio_hw_read(d,ch+4,4))continue;
+        }
+        if(index>=AUDIO_HW_SLOTS || remaining>1024)return -EIO;
+        if(!remaining)continue;
+        *frame=index*AUDIO_QUANTUM+(1024-remaining)/4;return 0;
+    }
+    return -EAGAIN;
+}
+static int via_input_halt(struct audio_dma_device *d)
+{
+    unsigned ch=via_input_channel(d);audio_hw_write(d,ch+1,0x40,1);
+    uint64_t end=audio_hw_deadline(d,100);
+    do {
+        unsigned status=audio_hw_read(d,ch,1);uint32_t pointer=audio_hw_read(d,ch+4,4),count=audio_hw_read(d,ch+0xc,4);
+        if(status!=255 && !(status&0x80)) {
+            d->io.sleep(d->io.cookie,1);
+            if(!(audio_hw_read(d,ch,1)&0x80) && pointer==audio_hw_read(d,ch+4,4) && count==audio_hw_read(d,ch+0xc,4)) {
+                audio_hw_write(d,ch+1,0x49,1);d->io.sleep(d->io.cookie,1);
+                audio_hw_write(d,ch+1,0,1);audio_hw_write(d,ch,3,1);return 0;
+            }
+        }
+        d->io.sleep(d->io.cookie,1);
+    }while((int64_t)(d->io.now(d->io.cookie)-end)<0);
+    return -EIO;
+}
+static int via_input_start(struct audio_dma_device *d)
+{
+    unsigned ch=via_input_channel(d),status=audio_hw_read(d,ch,1);
+    if(status==255 || status&0x80){d->capture.running=false;return -EBUSY;}
+    struct ac97_bd *bd=(void *)((uint8_t *)d->capture.pcm+AUDIO_HW_BYTES);
+    for(unsigned i=0;i<AUDIO_HW_SLOTS;i++)bd[i]=(struct ac97_bd){d->capture.phys+i*1024,
+        1024u|(i==AUDIO_HW_SLOTS-1 ? 1u<<31 : 1u<<30)};
+    __asm__ volatile("" ::: "memory");
+    audio_hw_write(d,ch+4,d->capture.phys+AUDIO_HW_BYTES,4);
+    if(d->kind==AUDIO_VIA686)audio_hw_write(d,ch+2,0xb4,1);
+    else {audio_hw_write(d,ch+2,0x40,1);audio_hw_write(d,ch+3,0,1);audio_hw_write(d,ch+8,0xff300000,4);}
+    audio_hw_write(d,ch,3,1);audio_hw_write(d,ch+1,d->kind==AUDIO_VIA686 ? 0x80 : 0xa0,1);
+    uint64_t end=audio_hw_deadline(d,100);
+    do {
+        unsigned s=audio_hw_read(d,ch,1);if(s==255)return -EIO;
+        if(s&0x80)return 0;d->io.sleep(d->io.cookie,1);
+    }while((int64_t)(d->io.now(d->io.cookie)-end)<0);
+    return -ETIMEDOUT;
+}

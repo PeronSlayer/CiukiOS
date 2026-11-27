@@ -2,6 +2,7 @@
 """Offline NetSurf 3.11 build. No host package discovery for target objects."""
 # SPDX-License-Identifier: MIT
 import argparse
+import fcntl
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import types
 import time
 import zlib as host_zlib
 sys.dont_write_bytecode = True
@@ -33,6 +35,12 @@ FEATURES.update({key: "YES" for key in ("DUKTAPE", "GIF", "BMP", "PNG", "JPEG", 
 # Pinned archives (config/netsurf.json), verified on every run.
 PINNED = ("archive", "zlib", "libpng", "libjpeg", "expat", "libwebp")
 EPOCH = "1703721600"  # release date, independent of the checkout and build clock
+# fx-l10n: UI languages of the browser. English is the resource root; every
+# other language gets <resources>/<code>/Messages and its about: pages, which
+# NetSurf's findfile.c picks from LANGUAGE (set by chrome.c from the CiukiOS UI
+# language). The upstream FatMessages already carry Italian (resources/it).
+LANGUAGES = ("it",)
+INTL_RUNTIME = ("sdk/libciuki/intl_runtime.h", "sdk/libciuki/intl_model.h", "sdk/sysroot-overlay/include/ciuki/intl.h")
 
 
 def digest(path):
@@ -97,9 +105,12 @@ def tool(name):
 
 def inputs(host=False):
     return {"pins": json.loads((ROOT / "config/netsurf.json").read_text()), "features": FEATURES, "ciuki_image_handlers": ["PNG", "JPEG"],
-            "internet_options": {name:digest(ROOT / "apps/control" / name) for name in ("internet_options.h","internet_storage.h","profile_lock.h")},
+            "internet_options": {name:digest(ROOT / "apps/control" / name) for name in ("internet_options.h","internet_storage.h","content_advisor.h","profile_lock.h")},
+            "metafile_records": digest(ROOT / "sdk/win32/gdi32/metafile_records.h"),
+            "help_bridge": {name:digest(ROOT / "sdk/win32/help" / name) for name in ("help_bridge.h","winhelp_wire.h")},
+            "metafile_font": digest(ROOT / "apps/paint/default_font.h"),
             "stb_image": digest(ROOT / "third_party/stb/stb_image.h"),
-            "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
+            "caret_clock": digest(ROOT / "src/shared/caret_clock.h"), "port": hashes(HERE), "sdk": digest(SDK / "manifest.json"), "epoch": EPOCH, "host": host,
             "tools": {name: tool(name) for name in ("clang", "llvm-ar", "llvm-ranlib", "make", "perl", "pkg-config", "patch", "gawk", "flex", "bison")},
             "desktop": {str(p.relative_to(ROOT)): digest(p) for folder in ("apps/libdeskui", "apps/libprint", "apps/desktop")
                         for p in sorted((ROOT / folder).glob("*.[ch]"))},
@@ -111,10 +122,71 @@ def inputs(host=False):
             "python":{"version":list(sys.version_info[:3]),"sha256":digest(Path(sys.executable).resolve()),
                       "zlib":host_zlib.ZLIB_RUNTIME_VERSION},
             "bearssl": hashes(ROOT / "third_party/bearssl"),
+            # fx-browser2-webfonts: the host build compiles libfont and
+            # FreeType (with Brotli for WOFF2) from the tree.
+            "libfont": hashes(ROOT / "sdk/libfont"),
+            "freetype": hashes(ROOT / "sdk/freetype"),
+            "brotli": hashes(ROOT / "third_party/brotli"),
             "pixman": hashes(ROOT / "third_party/pixman"),
+            "quickjs": hashes(ROOT / "third_party/quickjs-ng"),
             "cacert": hashes(ROOT / "third_party/cacert"),
             "test_ca": digest(ROOT / "tests/suites/fixtures/f6-browser/ca.pem"),  # f6-18 test-profile anchor
-            "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None}
+            "host_header":digest(ROOT / "tests/host/desktop/replay_base.h") if host else None,
+            "host_abi":{name:digest(ROOT / "src/kernel/include/ciuki" / name) for name in ("abi.h","input_abi.h")} if host else None,
+            "host_sdk_headers":hashes(ROOT / "sdk/sysroot-overlay/include/ciuki") if host else None,
+            # fx-l10n: the catalog runtime is compiled into the front end.
+            "intl":{name:digest(ROOT / name) for name in INTL_RUNTIME}}
+
+
+# fx-winunits: the size labels of the download and status messages. Upstream says KiB/MiB/GiB; CiukiOS shows
+# KB/MB/GB as Windows does, so the supplement's value replaces the upstream line for these keys only.
+UNIT_KEYS = ("KiBytes", "MiBytes", "GiBytes", "TiBytes", "PiBytes", "EiBytes")
+
+
+def merge_messages(messages, supplement):
+    """Add the supplement's keys that the upstream (gzip) Messages file lacks, deterministically (fx-shotfix1)."""
+    import gzip
+    raw = messages.read_bytes()
+    text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("utf-8")
+    text = "\n".join(line for line in text.split("\n") if line.split(":", 1)[0] not in UNIT_KEYS)
+    have = {line.split(":", 1)[0] for line in text.splitlines() if ":" in line and not line.startswith("#")}
+    extra = [line for line in supplement.read_text(encoding="utf-8").splitlines()
+             if line and not line.startswith("#") and ":" in line and line.split(":", 1)[0] not in have]
+    if extra:
+        text = text.rstrip("\n") + "\n" + "\n".join(extra) + "\n"
+    messages.write_bytes(gzip.compress(text.encode("utf-8"), mtime=0) if raw[:2] == b"\x1f\x8b" else text.encode("utf-8"))
+
+
+def message_keys(path):
+    """Keys of a NetSurf Messages file (plain or gzip)."""
+    import gzip
+    raw = Path(path).read_bytes()
+    text = (gzip.decompress(raw) if raw[:2] == b"\x1f\x8b" else raw).decode("utf-8")
+    return {line.split(":", 1)[0] for line in text.splitlines() if ":" in line and not line.startswith("#")}
+
+
+def check_language(english, translated, supplement, language):
+    """fx-l10n: a translated Messages file must answer every key of the English
+    one (messages_get() would otherwise show the bare key), and the CiukiOS
+    supplement must translate every CiukiOS key with the same printf
+    conversions. Fails the build instead of shipping a partial language."""
+    missing = sorted(message_keys(english) - message_keys(translated))
+    if missing:
+        raise ValueError(f"NetSurf {language} Messages lacks {len(missing)} key(s): " + " ".join(missing[:20]))
+    def table(path):
+        rows = {}
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line and not line.startswith("#") and ":" in line:
+                key, value = line.split(":", 1)
+                rows[key] = value
+        return rows
+    source, target = table(HERE / "port/messages_ciuki.txt"), table(supplement)
+    spec = re.compile(r"%[-+ #0]*\d*(?:\.\d+)?[a-z]*[diouxXsc%]")
+    for key, value in source.items():
+        if key not in target or not target[key].strip():
+            raise ValueError(f"{supplement.name}: no translation for {key}")
+        if spec.findall(value) != spec.findall(target[key]):
+            raise ValueError(f"{supplement.name}: {key} changes its conversions")
 
 
 def flags(folder):
@@ -283,6 +355,22 @@ def codecs(src, folder, prefix, cc, env, cflags, host):
     libjpeg(src["libjpeg"], folder / "jpeg", prefix, cc, env, cflags, host)
     expat(src["expat"], folder / "expat", prefix, cc, env, cflags)
     libwebp(src["libwebp"], folder / "webp", prefix, cc, env, cflags)
+    quickjs(folder / "quickjs", prefix, cc, env, cflags)
+
+
+QUICKJS = ROOT / "third_party/quickjs-ng"
+
+
+def quickjs(folder, prefix, cc, env, cflags):
+    """fx-browser2-js: QuickJS-ng 0.18.0, the four C files of the engine
+    (third_party/quickjs-ng/README.ciuki). alloca is the compiler builtin; no
+    quickjs-libc (no os/std modules), no CLI. The sysroot's struct tm has no
+    tm_gmtoff: NO_TM_GMTOFF selects QuickJS's own gmtime/mktime computation."""
+    files = [QUICKJS / n for n in ("quickjs.c", "libregexp.c", "libunicode.c", "dtoa.c")]
+    static_archive("quickjs", files, folder, prefix, cc, env, cflags,
+                   ["-D_GNU_SOURCE", '-DCONFIG_VERSION="0.18.0"', "-Dalloca=__builtin_alloca", "-DNO_TM_GMTOFF", "-Wno-error"],
+                   [QUICKJS])
+    shutil.copy2(QUICKJS / "quickjs.h", prefix / "include/quickjs.h")
 
 
 TEST_CA=ROOT / "tests/suites/fixtures/f6-browser/ca.pem"   # f6-18 test-profile anchor, gated by the f6:browser selector
@@ -314,6 +402,7 @@ def prepare(folder, src):
     # Port files are owned here, not edits to retained upstream files.
     shutil.copytree(HERE / "port", tree / "netsurf/frontends/framebuffer/ciuki", dirs_exist_ok=True)
     shutil.copy2(HERE / "port/fetch_ciuki.c",tree / "netsurf/content/fetchers/ciuki.c")
+    shutil.copy2(HERE / "port/l10n.h",tree / "netsurf/content/fetchers/l10n.h")  # fx-l10n: ciuki.c's text domain
     shutil.copy2(HERE / "port/nsfb_surface.c", tree / "libnsfb/src/surface/ciuki.c")
     shutil.copytree(HERE / "port", tree / "libnsfb/src/surface/ciuki_port", dirs_exist_ok=True)
     # The release omits gperf's output. Generate an equivalent ASCII folded
@@ -401,18 +490,102 @@ def generate_images(tree):
     (tree / "netsurf/frontends/framebuffer/ciuki/images.c").write_text(text)
 
 
+# fx-redsb: the default build folders (build/external/netsurf-host and
+# netsurf-target) are shared by every process that calls build(): the host
+# test modules of one suite run in parallel, and worktrees that link
+# build/external to the main checkout share the same folder. Without mutual
+# exclusion, a cache miss in one process deleted and rebuilt the folder while
+# other processes were building into it or running its binaries (the
+# hostfull5 reds of 2026-11-22: "Directory not empty", missing images.c,
+# vanished object files). Two flock(2) locks beside the folder:
+#   <name>.build.lock  exclusive while a process checks/rebuilds the folder;
+#   <name>.stage.lock  shared by every process using the folder, kept until
+#                      the process exits; exclusive only for a rebuild.
+# A rebuild takes build.lock then stage.lock (never the reverse), so a reader
+# waiting for a rebuild first gives up its shared stage lock; the downgrade
+# to shared after a rebuild happens under build.lock, so no other writer can
+# enter between the two states (flock conversions are not atomic, see
+# https://man7.org/linux/man-pages/man2/flock.2.html).
+# A folder passed by the caller (directory=...) is owned by that caller.
+def _locks():
+    """One descriptor per lock file and process: flock(2) locks belong to the
+    open file description, and the tests load this file under several module
+    names, so a second open() in the same process would conflict with the
+    first."""
+    holder = sys.modules.setdefault("_ciuki_netsurf_build_locks", types.ModuleType("_ciuki_netsurf_build_locks"))
+    return holder.__dict__.setdefault("held", {})
+
+
+def _flock(path, operation):
+    held = _locks()
+    fd = held.get(str(path))
+    if fd is None:
+        if operation == fcntl.LOCK_UN:
+            return
+        fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o644)
+        held[str(path)] = fd
+    if operation == fcntl.LOCK_UN:
+        fcntl.flock(fd, operation)
+        return
+    try:
+        fcntl.flock(fd, operation | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"[netsurf] waiting for {path.name} (another process is building or using {path.parent})", flush=True)
+        fcntl.flock(fd, operation)
+
+
+def _cached(folder, expected):
+    stamp = folder / "manifest.json"
+    stage = folder / "stage"
+    if stamp.exists():
+        cached = json.loads(stamp.read_text())
+        if (stage / "Programs/netsurf").is_file() and cached.get("inputs") == expected and cached.get("files") == hashes(stage):
+            print("[netsurf] verified cached inputs and installed output hashes")
+            return cached
+    return None
+
+
 def build(host=False, clean=False, directory=None):
     src = sources()
     folder = Path(directory or EXTERNAL / ("netsurf-host" if host else "netsurf-target")).resolve()
     if folder.parent!=EXTERNAL.resolve() or not folder.name.startswith("netsurf-") or folder in src.values():
         raise ValueError("NetSurf build/source work must remain under build/external")
+    if directory is not None:
+        return _build(src, folder, host, clean)
+    build_lock = folder.parent / f".{folder.name}.build.lock"
+    stage_lock = folder.parent / f".{folder.name}.stage.lock"
+    if not clean:
+        _flock(stage_lock, fcntl.LOCK_SH)
+        cached = _cached(folder, inputs(host))
+        if cached:
+            return cached
+        _flock(stage_lock, fcntl.LOCK_UN)
+    _flock(build_lock, fcntl.LOCK_EX)
+    try:
+        if not clean:
+            cached = _cached(folder, inputs(host))
+            if cached:
+                _flock(stage_lock, fcntl.LOCK_SH)
+                return cached
+        _flock(stage_lock, fcntl.LOCK_EX)
+        try:
+            record = _build(src, folder, host, True)
+        except BaseException:
+            _flock(stage_lock, fcntl.LOCK_UN)
+            raise
+        _flock(stage_lock, fcntl.LOCK_SH)
+        return record
+    finally:
+        _flock(build_lock, fcntl.LOCK_UN)
+
+
+def _build(src, folder, host, clean):
     expected = inputs(host)
     stamp = folder / "manifest.json"
     stage = folder / "stage"
-    if not clean and stamp.exists():
-        cached = json.loads(stamp.read_text())
-        if (stage / "Programs/netsurf").is_file() and cached.get("inputs") == expected and cached.get("files") == hashes(stage):
-            print("[netsurf] verified cached inputs and installed output hashes")
+    if not clean:
+        cached = _cached(folder, expected)
+        if cached:
             return cached
     # A cache miss invalidates the working tree too: it is disposable, and
     # generated/edited source must never be stamped as the pinned inputs.
@@ -428,6 +601,13 @@ def build(host=False, clean=False, directory=None):
     cc = shutil.which("clang") if host else SDK / "bin/ciuki-cc"
     native_headers=folder / "native-headers"
     shutil.copytree(SDK / "sysroot/include/ciuki",native_headers / "ciuki",dirs_exist_ok=True)
+    if host:
+        # Host replays compile this checkout's protocol and wire records.
+        # A previously built SDK may predate them; never modify that SDK or
+        # silently use its older ABI for the host adapter.
+        shutil.copytree(ROOT / "sdk/sysroot-overlay/include/ciuki",native_headers / "ciuki",dirs_exist_ok=True)
+        for name in ("abi.h","input_abi.h"):
+            shutil.copy2(ROOT / "src/kernel/include/ciuki" / name,native_headers / "ciuki" / name)
     adapter_headers=native_headers if host else SDK / "sysroot/include"
     cflags = flags(folder)
     host_header=["-include",str(ROOT / "tests/host/desktop/replay_base.h")] if host else []
@@ -479,14 +659,16 @@ def build(host=False, clean=False, directory=None):
     env["PATH"]=str(hp / "bin")+os.pathsep+env.get("PATH",os.defpath)
     browser = tree / "netsurf"
     with (browser / "frontends/framebuffer/Makefile").open("a") as stream:
-        stream.write("\nS_FRONTEND += ciuki/js_memory.c ciuki/printing.c ciuki/framebench.c\n")
+        stream.write("\nS_FRONTEND += ciuki/effects.c ciuki/duk_qjs.c ciuki/tabs.c ciuki/suggest.c ciuki/chrome_ui.c ciuki/js_memory.c ciuki/js_fetch.c ciuki/js_storage.c ciuki/printing.c ciuki/print_layout.c ciuki/navigation.c ciuki/multipart.c ciuki/framebench.c ciuki/window_names.c ciuki/window_proxy.c ciuki/library.c ciuki/recycle.c ciuki/scrollbar.c ciuki/js_ws.c ciuki/js_worker.c ciuki/context_menu.c ciuki/responsive.c ciuki/pac.c ciuki/offline_cache.c ciuki/autodial.c\n")
     # Build only the desktop toolkit, without its v1/v2 client transport.
     desk_objects=[]
-    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")]:
+    for source in [p for p in sorted((ROOT / "apps/libdeskui").glob("*.c")) if p.name!="client.c"] + [ROOT / "src/kernel/lib/sha256.c", ROOT / "apps/control/dialup.c"] + sorted((ROOT / "apps/libprint").glob("*.c")) + [ROOT / "apps/desktop" / n for n in ("protocol.c", "compositor.c", "theme.c")] + [ROOT / "apps/files" / n for n in ("model.c", "vfs.c")] + ([ROOT / "apps/files/smb_client.c"] if host else []) + ([] if host else [ROOT / "apps/files/registry_transport.c"]):
         # The folder is part of the name: libdeskui/dialog.c and libprint/dialog.c (G31)
         # must not replace each other in the archive.
         obj=folder / ("desk-" + source.parent.name + "-" + source.stem + ".o")
-        run([cc,*cflags,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),"-c",source,"-o",obj],env=env)
+        # NetSurf links no libreg: Files' registry transport keeps the session service path there (img46).
+        broker=["-DFILES_REGISTRY_NO_BROKER"] if source.name=="registry_transport.c" else []
+        run([cc,*cflags,*broker,*host_header,"-I" + str(adapter_headers),"-I" + str(ROOT),"-c",source,"-o",obj],env=env)
         desk_objects.append(obj)
     run(["llvm-ar","rcsD",prefix / "lib/libdeskui.a",*desk_objects],env=env)
     font_flags="-lfont -lfreetype"
@@ -505,9 +687,9 @@ def build(host=False, clean=False, directory=None):
     # symbol (sdk/tests/check_sdk.py).
     config += ["override NETSURF_FB_FRONTEND := " + ("ram" if host else "ciuki"),
                "override NETSURF_FB_FONTLIB := ciuki", "override NETSURF_FB_RESPATH := /system/netsurf",
-               "override NETSURF_FB_FONTPATH := /system/fonts", "override MESSAGES_LANGUAGES := en",
-               "CFLAGS += " + " ".join([*cflags,*(["-include",str(HERE / "port/host_network.h")] if host else [])]) + " -DCIUKI_NETSURF -D__ciuki__ -I" + str(ROOT) + " -I" + str(adapter_headers) + (" -DCIUKI_HOST" if host else "") + " -DCIUKI_ROOT=\\\"" + str(ROOT) + "\\\"",
-               "LDFLAGS += -L" + str(prefix / "lib") + " -Wl,-u,du_system_clipboard_text_set -Wl,-u,du_system_clipboard_text_get -ldeskui -lbearssl -lpng -lz " + font_flags]
+               "override NETSURF_FB_FONTPATH := /system/fonts", "override MESSAGES_LANGUAGES := " + " ".join(("en",) + LANGUAGES),
+               "CFLAGS += " + " ".join([*cflags,*(["-include",str(HERE / "port/host_network.h")] if host else [])]) + " -DCIUKI_NETSURF -D__ciuki__ -I" + str(ROOT) + " -I" + str(adapter_headers) + " -I" + str(QUICKJS) + (" -DCIUKI_HOST" if host else "") + " -DCIUKI_ROOT=\\\"" + str(ROOT) + "\\\"",
+               "LDFLAGS += -L" + str(prefix / "lib") + " -Wl,-u,du_system_clipboard_text_set -Wl,-u,du_system_clipboard_text_get -ldeskui -lbearssl -lpng -lz -lquickjs " + font_flags]
     (browser / "Makefile.config").write_text("\n".join(config) + "\n")
     run(["make", "-j1", "TARGET=framebuffer", "HOST=" + ("Linux" if host else "CiukiOS"), "CC=" + str(cc),
          "CCACHE=", "CC_VERSION=17.0.0", "PKG_CONFIG=pkg-config", "BUILD_CC=clang",
@@ -524,6 +706,19 @@ def build(host=False, clean=False, directory=None):
     for name in ("welcome.html", "credits.html", "licence.html"):
         shutil.copy2(browser / "resources/en" / name, resource / name)
     shutil.copy2(browser / "frontends/framebuffer/res/en/Messages", resource / "Messages")
+    merge_messages(resource / "Messages", HERE / "port/messages_ciuki.txt")
+    for language in LANGUAGES:
+        # fx-l10n: upstream's translation (FatMessages, resources/<code>) plus
+        # the CiukiOS supplement in that language; the English key set is the
+        # contract, so a missing key stops the build.
+        folder_language = resource / language
+        folder_language.mkdir()
+        shutil.copy2(browser / "frontends/framebuffer/res" / language / "Messages", folder_language / "Messages")
+        supplement = HERE / f"port/messages_ciuki_{language}.txt"
+        merge_messages(folder_language / "Messages", supplement)
+        check_language(resource / "Messages", folder_language / "Messages", supplement, language)
+        for name in ("welcome.html", "credits.html", "licence.html"):
+            shutil.copy2(browser / "resources" / language / name, folder_language / name)
     (resource / "Resources").mkdir()
     for path in list(resource.iterdir()):
         if path.is_file():shutil.copy2(path,resource / "Resources" / path.name)
@@ -556,6 +751,9 @@ def build(host=False, clean=False, directory=None):
     shutil.copy2(src["expat"] / "COPYING", notices / "expat.txt")
     shutil.copy2(src["libwebp"] / "COPYING", notices / "libwebp.txt")
     shutil.copy2(src["libwebp"] / "PATENTS", notices / "libwebp-PATENTS.txt")
+    # fx-browser2-webfonts: FreeType links the Brotli decoder for WOFF2.
+    shutil.copy2(ROOT / "third_party/brotli/LICENSE",notices / "Brotli.txt")
+    shutil.copy2(QUICKJS / "LICENSE",notices / "QuickJS-ng.txt")
     for name in ("COPYING.NEWLIB","SDK-MIT.txt","FreeType-FTL.txt","FreeType-LICENSE.txt","FreeType-NOTICE.txt"):
         shutil.copy2(SDK / "licenses" / name,notices / name)
     shutil.copy2(ROOT / "assets/fonts/liberation/LICENSE",notices / "Liberation.txt")
@@ -574,14 +772,18 @@ def build(host=False, clean=False, directory=None):
         elf=checker.inspect(stage / "Programs/netsurf")
         elf["size_output"]=elf["size_output"].replace(str(stage / "Programs/netsurf"),"/Programs/netsurf")
         symbols=subprocess.check_output(["llvm-nm","-u",stage / "Programs/netsurf"],text=True)
-        if symbols.strip():raise ValueError("unresolved NetSurf target import")
+        # libfont's optional registry references (SystemLink) stay weak without libreg:
+        # NetSurf keeps the default DejaVu Sans glyph fallback (check_sdk.OPTIONAL_WEAK).
+        unresolved=[l for l in symbols.split("\n") if l.strip() and not (l.split()[0]=="w" and l.split()[-1] in checker.OPTIONAL_WEAK)]
+        if unresolved:raise ValueError("unresolved NetSurf target import: "+" ".join(l.split()[-1] for l in unresolved))
         table=subprocess.check_output(["llvm-readelf","-s",stage / "Programs/netsurf"],text=True)
         if "ciuki_register_surface" not in table:raise ValueError("libnsfb constructor discarded")
     (notices / "netsurf-inventory.json").write_text(json.dumps({"sources":expected["pins"],"libraries":LIBRARIES,
         "features":FEATURES,"ciuki_image_handlers":["PNG","JPEG"],"font":"SDK libfont/FreeType; Liberation system faces","psl":"MPL-2.0 data, retained public_suffix_list.dat", "elf":elf},indent=2,sort_keys=True)+"\n")
     generated=[tree / "libhubbub/src/treebuilder/autogenerated-element-type.c",
                browser / "frontends/framebuffer/ciuki/images.c",browser / "frontends/framebuffer/ciuki/anchors.h",
-               browser / "frontends/framebuffer/ciuki/test_anchors.h",resource / "Messages"]
+               browser / "frontends/framebuffer/ciuki/test_anchors.h",resource / "Messages",
+               *(resource / language / "Messages" for language in LANGUAGES)]
     record = {"inputs": expected, "files": hashes(stage), "host": host,"elf":elf,
               "generated":{str(p.relative_to(folder)):digest(p) for p in generated}}
     stamp.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")

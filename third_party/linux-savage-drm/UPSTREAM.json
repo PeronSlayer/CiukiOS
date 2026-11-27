@@ -1,0 +1,13 @@
+{
+  "version": "Linux v6.1.100",
+  "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/gpu/drm/savage?h=v6.1.100",
+  "uapi": "include/uapi/drm/savage_drm.h",
+  "original_files": {
+    "savage_bci.c": "fdee8929a01ece7e8d234c58f0741cbfed67de01400b15dcd86dc1346d927ba2",
+    "savage_drm.h": "958c011873e62d4b29fef65d502e8e19b1e6cdbc81298ab284e5bf42fd919a75",
+    "savage_drv.c": "e8634450b03f76e545ed45dec4c8433cdebc2e3219368922cec85b1818fe3cf6",
+    "savage_drv.h": "7c1b579d0d2e77627ece9b3aa80f0035843fa6829b715777e9770c3ebf572176",
+    "savage_state.c": "c8bb7d1347327d904d9310a9ff4a524a2ebe64a81f0653ee8fa2528e2a8d855d"
+  },
+  "build": "savage_bci.c and savage_state.c included exactly once by src/kernel/drivers/video/s3savage/mesa_drm.c; Linux lifecycle retained but excluded"
+}

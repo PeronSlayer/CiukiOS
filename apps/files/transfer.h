@@ -10,7 +10,7 @@ struct transfer_view {
     enum fm_job_kind kind;
     uint64_t bytes, total, file_bytes, file_total, elapsed, rate, files, folders;
     unsigned items, count;
-    int counting, prompt_dir, preparing;
+    int counting, prompt_dir, preparing, retry_error;
     struct fm_meta meta, existing;
     char target[FM_PATH], source[FM_PATH];
 };
@@ -32,6 +32,8 @@ struct files_transfer {
     uint64_t samples_started; /* worker-owned, after preflight */
     uint64_t started_at, progress_logged; /* UI-owned; advance during blocked I/O */
     int pending, stopping, cancel, answer, finished;
+    int interactive_errors; /* UI opts into Retry/Cancel; headless callers fail. */
+    int retry_error; /* worker-owned; published through view under lock */
     unsigned publication;
 };
 

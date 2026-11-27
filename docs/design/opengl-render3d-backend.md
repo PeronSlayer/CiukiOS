@@ -110,3 +110,11 @@ The f7-03 perspective-product fix removes the old 8x8 scalar counterexample.
 The minimum test now proves the remaining Q16-weight/GL-plane difference with
 U=32770/32767/32767 over a 3x3 triangle, checking opposite red/green samples at
 native pixel (0,6). The conservative varying-coordinate refusal is preserved.
+
+### fx-glwindow amendment
+
+A hardware context in a window no longer reads its targets back for
+`StretchDIBits`: `gl_present` swaps the completed owned copy into the
+window's GPU region (`CIUKI_R3D_PRESENT_WINDOW`, [GPU window
+regions](gl-window-regions.md)); the RAM path remains for software contexts,
+scaled or RGB565 targets and refused regions.

@@ -1,7 +1,9 @@
+#include "../boot_buffers_fixture.h"
 /* Production fd/path/syscall, converter, persistence and transport with fake
  * RAM, disk, time and register boundary. SPDX-License-Identifier: GPL-2.0-only */
 #define FD_TABLE_STACK_TEST
 #define FILES_TEST_OWN_PLATFORM /* pci_count/pci_get/pmm_alloc_contig below */
+#define FILES_TEST_OWN_KMUTEX /* kmutex_lock/unlock below */
 #include "../proc/files_test.c"
 #undef FD_TABLE_STACK_TEST
 #include <stdarg.h>
@@ -9,6 +11,31 @@
 #include <ciuki/audio_backend.h>
 #include <ciuki/registry_value.h>
 #include <ciuki/timing.h>
+void crystal_model_test(void);
+void *crystal_model_map(uint32_t,uint32_t,bool);
+void crystal_model_revoke(void *,uint32_t);
+int crystal_model_pin(struct mm_pin *);
+int crystal_model_unpin(struct mm_pin *,uint32_t);
+void emu10k1_model_test(void);
+int emu10k1_model_pin(struct mm_pin *);
+int emu10k1_model_unpin(struct mm_pin *,uint32_t);
+void maestro3_model_test(void);
+void audiotrident_model_test(void);
+int audiotrident_model_pin(struct mm_pin *);
+int audiotrident_model_unpin(struct mm_pin *,uint32_t);
+static bool audiotrident_kind(enum audio_backend_kind k)
+{return k==AUDIO_ES1370 || k==AUDIO_ES1371 || k==AUDIO_TRIDENT_DX || k==AUDIO_TRIDENT_NX || k==AUDIO_SIS7018;}
+int maestro3_model_pin(struct mm_pin *);
+int maestro3_model_unpin(struct mm_pin *,uint32_t);
+void audiomore_model_test(void);
+void audiomore_awe_model_test(void);
+int audiomore_model_pin(struct mm_pin *);
+int audiomore_model_unpin(struct mm_pin *,uint32_t);
+void *audiomore_model_map(uint32_t,uint32_t,bool);
+void audiomore_model_revoke(void *,uint32_t);
+static unsigned display_exit_calls;
+static uint32_t display_exit_pid;
+void display_present_process_exit(struct process *p) { display_exit_calls++; display_exit_pid=p->pid; }
 /* Storage maintenance is outside this audio fixture. media_dev.c now links
  * these paths through its devctl dispatch; refuse them at the fake boundary. */
 int storage_convert(struct storage *s,struct ciuki_media_convert *r,bool apply)
@@ -19,12 +46,39 @@ int storage_format_removable(struct storage *s,struct ciuki_media_format *r,bool
 { (void)s; (void)r; (void)apply; return -FS_EOPNOTSUPP; }
 int storage_floppy_copy(struct storage *s,struct ciuki_floppy_image *r,storage_floppy_copy_fn fn,void *ctx,bool write)
 { (void)s; (void)r; (void)fn; (void)ctx; (void)write; return -FS_EOPNOTSUPP; }
+int storage_format_status(struct storage *s,struct ciuki_media_format_status *r,bool cancel)
+{ (void)s; (void)r; (void)cancel; return -FS_EOPNOTSUPP; }
 static uint32_t read_eflags(void) { return host_flags; }
+int udelay(uint32_t us) {CHECK(us<=50);if(audio_dma.io.sleep)audio_dma.io.sleep(audio_dma.io.cookie,1);return 0;}
 static bool vm_active_hook;
 static bool fullscreen_hook;
 struct ciuki_boot_info g_boot;
 uint64_t g_tsc_per_ms = 1000;
 static uint8_t qualification_elcr[2];
+static bool routing_mmio, routing_map_failure;
+static uint32_t routing_registers[1024];
+static unsigned routing_maps, routing_revokes;
+bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
+{ CHECK(bytes==4096 && flags==(PTE_PCD|PTE_PWT)); return phys==0xfe003000; }
+static bool cache_restore_failure;
+static int cache_set_failure=-1;
+static unsigned cache_set_calls, cache_restore_calls;
+static uint32_t cache_phys[32];
+static unsigned cache_count;
+int vmm_dma_uncached(uint32_t phys, unsigned pages, bool uncached)
+{
+    CHECK(phys && pages && pages<=32);
+    if (!uncached && cache_restore_failure) return -EIO;
+    if (uncached) {
+        if (!cache_set_failure) return -ENOMEM;
+        if (cache_set_failure>0) cache_set_failure--;
+        CHECK(cache_count<32); cache_phys[cache_count++]=phys; cache_set_calls++;
+    } else {
+        unsigned i=0; while (i<cache_count && cache_phys[i]!=phys) i++;
+        CHECK(i<cache_count); cache_phys[i]=cache_phys[--cache_count]; cache_restore_calls++;
+    }
+    return 0;
+}
 static uint8_t inb(uint16_t p) { return p==0x4d0 || p==0x4d1 ? qualification_elcr[p-0x4d0] : 0; }
 static uint32_t inl(uint16_t p) { (void)p; return 0; }
 static void outb(uint16_t p, uint8_t v) { (void)p; (void)v; }
@@ -109,6 +163,8 @@ static int power_lock_fault = -1;
 bool kmutex_lock_until(struct kmutex *m, uint64_t deadline)
 {
     CHECK(deadline >= g_ticks);
+    /* sync.c refuses an already expired wait, but still diagnoses recursion. */
+    if (m->owner && m->owner!=g_current && deadline==g_ticks) return false;
     if (!power_lock_fault) return false;
     if (power_lock_fault > 0) power_lock_fault--;
     kmutex_lock(m); return true;
@@ -120,15 +176,20 @@ void kmutex_unlock(struct kmutex *m)
     while (*p!=m) { CHECK(*p && (*p)->owner!=g_current); p=&(*p)->held_next; } /* unlock order */
     *p=m->held_next; m->held_next=0; m->owner=0;
 }
+static void (*audio_wait_hook)(uint64_t);
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn condition, void *arg, uint64_t deadline)
 {
     (void)q;
+    if (audio_wait_hook) audio_wait_hook(deadline);
     while (!condition(arg) && !deadline_passed(deadline)) task_sleep_ms(1);
     return condition(arg);
 }
 static struct resource audio_resources[64];
 static unsigned resource_releases, resource_quarantines, irq_removals;
 const struct resource *registry_get(unsigned i) { CHECK(i<64);return &audio_resources[i]; }
+unsigned registry_count(void) {return ARRAY_SIZE(audio_resources);}
+bool registry_valid(int h,gen_t generation)
+{return h>=0 && h<64 && audio_resources[h].generation==generation && audio_resources[h].state!=RS_RELEASED && audio_resources[h].state!=RS_QUARANTINED;}
 int registry_activate(int h,gen_t generation)
 {
     CHECK(h>=0&&h<64&&audio_resources[h].generation==generation&&audio_resources[h].state==RS_CLAIMED);
@@ -157,6 +218,7 @@ static bool second_pic_masked = true;
 static irq_handler_t second_isa_handler;
 static int second_claim_failure=-1;
 static unsigned voice_pins;
+static unsigned audioroute_backend_pins;
 static bool voice_unpin_failure;
 _Static_assert(AUDIO_ICH==1 && AUDIO_ES1370==2 && AUDIO_ES1371==3 && AUDIO_SB16==4 &&
     AUDIO_VIA686==5 && AUDIO_VIA8233==6 && AUDIO_MAESTRO1==7 && AUDIO_MAESTRO2==8 &&
@@ -216,7 +278,7 @@ uint32_t pmm_alloc_dma_run(uint32_t pages,uint32_t alignment)
 #include "../../../src/kernel/drivers/sb16.c"
 #include "../../../src/kernel/drivers/via82xx.c"
 #include "../../../src/kernel/drivers/maestro.c"
-#include "../../../src/kernel/drivers/emu10k1.c"
+#include <ciuki/emu10k1.h>
 #include "../../../src/kernel/drivers/cmipci.c"
 #include "../../../src/kernel/drivers/ymfpci.c"
 #include "../../../src/kernel/drivers/trident.c"
@@ -417,7 +479,7 @@ static void mock_write(void *cookie, uint16_t port, uint32_t value, unsigned wid
         if (off==11 && !(h->input_stop_stuck && value==0)) {
             CHECK(width==1);
             h->input_cr=value;
-            if (value==2) { h->input_cr=0; h->input_civ=0; h->input_remaining=512; h->input_sr=AC97_DCH; }
+            if (value==2) { h->input_cr=0; h->input_civ=0; h->input_remaining=h->device->sis ? 1024 : 512; h->input_sr=AC97_DCH; }
             if (value==1) { h->input_start_at=h->tick+h->start_delay; if (!h->start_delay && !h->input_start_stuck) h->input_sr &= ~AC97_DCH; }
             if (value==0) h->input_sr |= AC97_DCH;
         }
@@ -476,14 +538,15 @@ static void mock_sleep(void *cookie,uint32_t ms) {
     if (!h->input_model || h->input_cr!=1 || (h->input_sr & AC97_DCH)) return;
     struct ac97_bd *bd=P2V(h->input_bdbar);
     for (unsigned i=0;i<ms*48;i++) {
-        CHECK(bd[h->input_civ].length==512);
+        unsigned units=h->device->sis ? 1024 : 512, step=h->device->sis ? 4 : 2;
+        CHECK(bd[h->input_civ].length==units);
         struct audio_frame *pcm=P2V(bd[h->input_civ].address);
-        unsigned frame=(512-h->input_remaining)/2;
+        unsigned frame=(units-h->input_remaining)/step;
         pcm[frame]=(struct audio_frame){(int16_t)(h->input_civ*256+frame),-123};
-        h->input_remaining-=2;
+        h->input_remaining-=step;
         if (!h->input_remaining) {
             if (h->input_civ==h->input_lvi) { h->input_sr |= AC97_DCH; break; }
-            h->input_civ=(h->input_civ+1)%32; h->input_remaining=512;
+            h->input_civ=(h->input_civ+1)%32; h->input_remaining=units;
         }
     }
 }
@@ -1193,6 +1256,12 @@ static void test_codec_failure_release(void)
 }
 /* f4-05 hooks (weak in audio_dev.c; the VM sources are not linked here). */
 static bool vm_attached_hook, vm_nonzero_hook;
+static uint64_t delivered_calls, delivered_frames;
+void audio_vm_delivered(const struct audio_frame *frames, unsigned count)
+{
+    CHECK(frames == quantum && count == AUDIO_QUANTUM);
+    delivered_calls++; delivered_frames += count;
+}
 bool audio_vm_active(void) { return vm_active_hook; }
 bool audio_vm_playing(void) { return vm_active_hook; }
 bool audio_vm_attached(void) { return vm_attached_hook; }
@@ -1411,8 +1480,38 @@ static void test_producer_lead(void)
     audio_fail(-EIO); CHECK(!producer_fake[slot].behind); audio.ready=true; audio.error=0;
     ends=producer_fake[slot].ends;
     CHECK(!file_close(client,fd)); CHECK(producer_fake[slot].ends==ends+1 && !producer_fake[slot].source);
+    static const unsigned rates[]={11025,22050,44100,48000};
+    for (unsigned i=0;i<4;i++) {
+        fd=file_open(client,"/dev/audio",O_WRONLY|O_NONBLOCK,0); CHECK(fd>=0);
+        s=file_fd(client,fd)->audio;
+        CHECK(!s->producer_target);
+        f=(struct ciuki_audio_format){.version=1,.size=sizeof(f),.rate=rates[i],
+            .format=CIUKI_AUDIO_S16LE,.channels=2};
+        CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f)));
+        struct ciuki_audio_producer_target target={.version=1,.size=sizeof(target),.output_frames=256};
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EINVAL);
+        target.output_frames=AUDIO_RING*48000/rates[i]+1;
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EINVAL);
+        target.output_frames=512*48000/rates[i]; target.reserved=1;
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EINVAL);
+        target.reserved=0; target.version=2;
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EOPNOTSUPP);
+        target.version=1;
+        CHECK(!ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target)));
+        CHECK(s->producer_target==target.output_frames);
+        CHECK(call(CIUKI_SYS_WRITE,fd,USER,4,0,0)==4 && s->producer_behind);
+        slot=producer_fake_slot(s);
+        CHECK(producer_fake[slot].task[SCHED_PRODUCER_WRITER]==g_current);
+        CHECK(audio_stream_enqueue(s,bytes,511*4)==511*4 && !s->producer_behind);
+        CHECK(ctl(fd,AUDIO_SET_PRODUCER_TARGET,&target,sizeof(target))==-EBUSY);
+        audio_mix(out,256); audio_mix(out,256); CHECK(s->producer_behind);
+        CHECK(!ctl(fd,AUDIO_RESET,&cmd,sizeof(cmd)) && s->producer_target==target.output_frames);
+        f.output_rate=0;
+        CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f)) && !s->producer_target);
+        CHECK(!file_close(client,fd));
+    }
     audio.running=false;
-    puts("F1-101 producer lead: writer and refill-reader registration, mixer-reported lead 1536/1792 with rate conversion, AUDIO_GET_PRODUCER, reset/failure/close end the source PASS");
+    puts("F1-101 producer lead: native 1536/1792 unchanged; declared output targets recover at 11025/22050/44100/48000; copied validation/reset/format/close PASS");
 }
 static void test_midi_syscalls(void)
 {
@@ -1469,14 +1568,29 @@ static void test_stream_syscalls(void)
     CHECK(file_open(client,"/dev/mixer",O_RDWR,0)==-EACCES);
     int fd=file_open(client,"/dev/audio",O_WRONLY|O_NONBLOCK,0);CHECK(fd>=0);
     waiting_stream=file_fd(client,fd)->audio;
+    /* fx-census: endpoint selection is per open description. Capture
+     * selection needs a capture (read-only) descriptor, playback selection
+     * the descriptor's own stream before it is configured; the mixer fd and
+     * a malformed record are refused. */
+    struct ciuki_audio_endpoint pick={.version=1,.size=sizeof(pick),.role=CIUKI_ENDPOINT_CAPTURE};
+    CHECK(ctl(fd,AUDIO_CAPTURE_SELECT,&pick,sizeof(pick))==-EACCES && !file_fd(client,fd)->capture_device);
+    int listen=file_open(client,"/dev/audio",O_RDONLY,0),mixer_fd=file_open(client,"/dev/mixer",O_RDONLY,0);
+    CHECK(listen>=0 && mixer_fd>=0);
+    pick.role=CIUKI_ENDPOINT_PLAYBACK;CHECK(ctl(listen,AUDIO_PLAYBACK_SELECT,&pick,sizeof(pick))==-EACCES);
+    CHECK(ctl(mixer_fd,AUDIO_PLAYBACK_SELECT,&pick,sizeof(pick))==-ENOTTY);
+    pick.role=CIUKI_ENDPOINT_CAPTURE;CHECK(ctl(mixer_fd,AUDIO_CAPTURE_SELECT,&pick,sizeof(pick))==-ENOTTY);
+    pick.flags=1;CHECK(ctl(listen,AUDIO_CAPTURE_SELECT,&pick,sizeof(pick))==-EINVAL);pick.flags=0;
+    CHECK(!file_close(client,listen) && !file_close(client,mixer_fd));
     struct ciuki_audio_format f={1,32,11025,CIUKI_AUDIO_U8,1,0,{0}};CHECK(!ctl(fd,AUDIO_SET_FORMAT,&f,sizeof(f))&&f.output_rate==48000);
     uint8_t bytes[2048];memset(bytes,128,sizeof(bytes));CHECK(!ua_write(client->memory,USER,bytes,sizeof(bytes)));
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,2048,0,0)==1024);
+    CHECK(waiting_stream->sound_pid==client->pid);
     bytes[0]=255;CHECK(!ua_write(client->memory,USER,bytes,1));
     CHECK(audio_frame_at(waiting_stream,waiting_stream->head)->left==0);
     bytes[0]=128;CHECK(!ua_write(client->memory,USER,bytes,1));
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,2048,0,0)==1024);
     CHECK(call(CIUKI_SYS_WRITE,fd,USER,1,0,0)==-EAGAIN);
+    pick.role=CIUKI_ENDPOINT_PLAYBACK;CHECK(ctl(fd,AUDIO_PLAYBACK_SELECT,&pick,sizeof(pick))==-EBUSY);   /* fx-census: stream already playing */
     struct ua_pin *pins_before=client->memory->pins;
     CHECK(call(CIUKI_SYS_WRITE,fd,UINT32_MAX,1,0,0)==-EFAULT);
     CHECK(waiting_stream->accepted==2048 && client->memory->pins==pins_before);
@@ -1527,6 +1641,42 @@ static void test_stream_syscalls(void)
     puts("audio fds: copied EFAULT, short/EAGAIN/EINTR/partial/EIO, reset generation, dup/inheritance/final close and quota PASS");
 }
 uint32_t supervisor_desktop_pid(void) { return fake_desktop_pid; }
+static void test_sound_notifications(void)
+{
+    struct ciuki_credential saved_credential=client->subject->credential;
+    client->subject->credential.session_id=1;
+    client->subject->credential.flags|=CIUKI_CRED_INTERACTIVE;
+    audio_locks_init(); audio.ready=true; audio.error=0;
+    memset(&sounds,0,sizeof(sounds));
+    int fd=file_open(client,"/dev/audio",O_WRONLY|O_NONBLOCK,0); CHECK(fd>=0);
+    int mixer=file_open(client,"/dev/mixer",O_RDONLY,0); CHECK(mixer>=0);
+    struct ciuki_sound_event e={.version=1,.size=sizeof(e),.window=0x1234,
+        .kind=CIUKI_SOUND_PLAYSOUND,.flags=CIUKI_SOUND_HWND};
+    CHECK(!ctl(fd,AUDIO_NOTIFY_SOUND,&e,sizeof(e)) && e.pid==client->pid);
+    e=(struct ciuki_sound_event){.version=1,.size=sizeof(e)};
+    CHECK(ctl(mixer,MIXER_GET_SOUND,&e,sizeof(e))==-EACCES);
+    fake_desktop_pid=client->pid;
+    CHECK(!ctl(mixer,MIXER_GET_SOUND,&e,sizeof(e)) && e.pid==client->pid && e.window==0x1234 && e.kind==CIUKI_SOUND_PLAYSOUND);
+    struct ciuki_sentry_policy policy={.version=1,.size=sizeof(policy),.effect=CIUKI_SENTRY_BORDER};
+    CHECK(!ctl(mixer,MIXER_SET_SENTRY,&policy,sizeof(policy)) && audio_sentry_effect()==2);
+    policy.effect=1; CHECK(ctl(mixer,MIXER_SET_SENTRY,&policy,sizeof(policy))==-EINVAL);
+    fake_desktop_pid=0; policy.effect=0;
+    CHECK(ctl(mixer,MIXER_SET_SENTRY,&policy,sizeof(policy))==-EACCES);
+    e=(struct ciuki_sound_event){.version=1,.size=sizeof(e),.pid=123,.kind=CIUKI_SOUND_NATIVE};
+    CHECK(ctl(fd,AUDIO_NOTIFY_SOUND,&e,sizeof(e))==-EINVAL);
+    CHECK(ctl(mixer,MIXER_REPORT_SOUND,&e,sizeof(e))==-EACCES);
+    struct audio_stream *stream=file_fd(client,fd)->audio;
+    audio_stream_reset(stream); stream->sound_pid=client->pid; stream->sound_window=0;
+    stream->sound_kind=stream->sound_flags=0;
+    int16_t sample[4]={4,5,6,7}; CHECK(audio_stream_enqueue(stream,sample,sizeof(sample))==sizeof(sample));
+    struct audio_frame mixed[2]; audio_mix(mixed,2);
+    struct ciuki_sound_event event=sound_event_pop(&sounds);
+    CHECK(event.pid==client->pid && event.kind==CIUKI_SOUND_NATIVE && !event.window);
+    CHECK(!file_close(client,fd) && !file_close(client,mixer));
+    sentry_effect=0; memset(&sounds,0,sizeof(sounds));
+    client->subject->credential=saved_credential;
+    puts("SoundSentry: native mixer, Win32 API hint, authenticated identity, desktop read/policy/relay permissions PASS");
+}
 static void test_security_mixer(void)
 {
     audio_locks_init();audio.ready=false;audio.initialized=true;audio_settings_load(&vfs);
@@ -1536,6 +1686,10 @@ static void test_security_mixer(void)
     int mixer=file_open(client,"/dev/mixer",O_RDONLY,0);CHECK(mixer>=0);
     struct ciuki_mixer_master m={.version=1,.size=sizeof(m),.left=31,.right=42};
     CHECK(ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m))==-EACCES);
+    struct ciuki_audio_defaults defaults={.version=1,.size=sizeof(defaults),.capture=123};
+    CHECK(!ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults)) && defaults.capture==123);
+    defaults.reserved=1; CHECK(ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults))==-EINVAL);
+    defaults.reserved=0;
     file_fd(client,mixer)->mixer_control=true;
     unsigned sequence=saved_sequence;uint64_t writes=disk[0].writes;
     CHECK(!ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m)) && m.left==31 && m.right==42);
@@ -1545,9 +1699,32 @@ static void test_security_mixer(void)
     client->subject->credential.uid=501;client->subject->credential.groups[0]=546;
     m=(struct ciuki_mixer_master){.version=1,.size=sizeof(m),.left=40,.right=40};
     CHECK(!ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m)) && saved_sequence==sequence && disk[0].writes==writes);
+    /* fx-midisf: only the designated desktop (or SYSTEM) renders the system
+     * synth; its mixer handle's close returns every client to FM. */
+    struct ciuki_synth_batch synth={.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+    CHECK(!ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth)) && midi_service_ready());
+    synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_POLL};synth.reserved=1;
+    CHECK(ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EINVAL);
+    synth.reserved=0;CHECK(!ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth)) && !synth.count);
+    struct ciuki_midi_map map={.version=1,.size=sizeof(map),.enabled=1};map.channel[15]=CIUKI_MIDI_FM;
+    CHECK(!ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map)) && midi_mapper_enabled());
+    map=(struct ciuki_midi_map){.version=1,.size=sizeof(map)};
+    CHECK(!ctl(mixer,MIXER_GET_MIDI_MAP,&map,sizeof(map)) && map.enabled && map.channel[15]==CIUKI_MIDI_FM);
+    map.reserved=1;CHECK(ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map))==-EINVAL);map.reserved=0;
+    map.enabled=0;CHECK(!ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map)) && !midi_mapper_enabled());
+    int second=file_open(client,"/dev/mixer",O_RDONLY,0);CHECK(second>=0);
+    synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_CLAIM,.enabled=1};
+    CHECK(ctl(second,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EBUSY);
+    CHECK(!file_close(client,second) && midi_service_ready()); /* another handle's close keeps the renderer */
     fake_desktop_pid=0;m.save_state=m.save_error=0;
+    synth=(struct ciuki_synth_batch){.version=1,.size=sizeof(synth),.action=CIUKI_SYNTH_POLL};
+    CHECK(ctl(mixer,MIXER_SYNTH_CONTROL,&synth,sizeof(synth))==-EACCES);
     CHECK(ctl(mixer,MIXER_SET_MASTER,&m,sizeof(m))==-EACCES);
-    CHECK(!file_close(client,mixer));audio.initialized=false;
+    CHECK(ctl(mixer,MIXER_SET_DEFAULTS,&defaults,sizeof(defaults))==-EACCES);
+    map=(struct ciuki_midi_map){.version=1,.size=sizeof(map),.enabled=1};
+    CHECK(ctl(mixer,MIXER_SET_MIDI_MAP,&map,sizeof(map))==-EACCES);
+    map.enabled=0;CHECK(!ctl(mixer,MIXER_GET_MIDI_MAP,&map,sizeof(map)) && !map.enabled);
+    CHECK(!file_close(client,mixer) && !midi_service_ready());audio.initialized=false;
     puts("H05 mixer: Standard/Guest designated control changes current mixer only, no machine writes/flush; ordinary fd and lost owner denied PASS");
 }
 static void test_persistence(void)
@@ -1622,11 +1799,12 @@ static void test_persistence(void)
     puts("audio settings: defaults, public refusal/delegation, alternating durable records and applied-unsaved/last saved restoration PASS");
 }
 #include "second_set_test.inc"
+#include "audioroute_test.inc"
 #include "ac97_qualification_test.inc"
 #include "maestro_test.inc"
 #define mm_pin(...) emu_model_pin(__VA_ARGS__)
 #define mm_unpin(...) emu_model_unpin(__VA_ARGS__)
-#include "emu10k1_test.inc"
+
 #undef mm_pin
 #undef mm_unpin
 #define mm_pin(...) cmi_model_pin(__VA_ARGS__)
@@ -1644,14 +1822,26 @@ static void test_persistence(void)
  * requests from the integrated production backend to the selected model. */
 int mm_pin(struct mm_pin *pin)
 {
-    if (emu10k1_kind(audio_dma.kind)) return emu_model_pin(pin);
+    if(audiomore_kind(audio_dma.kind))return audiomore_model_pin(pin);
+    if(audiotrident_kind(audio_dma.kind))return audiotrident_model_pin(pin);
+    if(audio_dma.ops==&audioroute_native_ops) {pin->ticket=++audioroute_backend_pins;return 0;}
+    if(crystal_kind(audio_dma.kind))return crystal_model_pin(pin);
+    if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_pin(pin);
+    if (emu10k1_kind(audio_dma.kind)) return emu10k1_model_pin(pin);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_pin(pin);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_pin(pin);
     return voice_model_pin(pin);
 }
+bool mm_pin_valid(const struct mm_pin *pin,uint32_t generation)
+{return pin->ticket && pin->generation==generation;}
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
-    if (emu10k1_kind(audio_dma.kind)) return emu_model_unpin(pin,generation);
+    if(audiomore_kind(audio_dma.kind))return audiomore_model_unpin(pin,generation);
+    if(audiotrident_kind(audio_dma.kind))return audiotrident_model_unpin(pin,generation);
+    if(audio_dma.ops==&audioroute_native_ops) {CHECK(pin->ticket && pin->generation==generation && audioroute_backend_pins);audioroute_backend_pins--;pin->ticket=0;return 0;}
+    if(crystal_kind(audio_dma.kind))return crystal_model_unpin(pin,generation);
+    if(audio_dma.kind==AUDIO_MAESTRO3)return maestro3_model_unpin(pin,generation);
+    if (emu10k1_kind(audio_dma.kind)) return emu10k1_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_CMIPCI) return cmi_model_unpin(pin,generation);
     if (audio_dma.kind==AUDIO_YMFPCI) return ymf_model_unpin(pin,generation);
     return voice_model_unpin(pin,generation);
@@ -1708,16 +1898,65 @@ static void test_registry_master(void)
     audio_settings_load(0);CHECK(audio.master.left==20&&audio.master.right==20&&!audio.master.mute);
     puts("audio registry: whole production grammar, case-folded packed master, precedence, malformed root/value and pending journal fallback PASS");
 }
+#ifdef CIUKI_DEVICE_PREFERENCES_TEST
+#include "device_preferences_test.inc"
+#endif
 static void test_ich_input(void) {
     unsigned before=pages_used;
+    /* The SiS input engine uses swapped registers and byte counts. */
+    hardware_setup(&ac97); ac97.ready=true; ac97.sis=true; hw.input_model=true;
+    audio.quarantined=false; audio.ready=true; second_claim_next=12; second_claim_failure=-1;
+    ac97_capture_attach();
+    uint32_t sis_generation;
+    CHECK(audio_dma.capture_ops && !audio_capture_open(&audio_dma,&sis_generation));
+    struct ac97_bd *sis_bd=P2V(hw.input_bdbar);
+    CHECK(sis_bd[0].length==1024 && sis_bd[31].length==1024);
+    mock_sleep(&hw,15);
+    struct audio_frame sis_frames[128];
+    CHECK(audio_capture_read(&audio_dma,sis_generation,sis_frames,128)==128);
+    CHECK(sis_frames[127].left==127 && sis_frames[127].right==-123);
+    CHECK(!audio_capture_close(&audio_dma,sis_generation) && pages_used==before);
+    CHECK(!voice_pins && !ac97.quarantine);
     hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
+    /* Reuse the complete input lifecycle fixture for 440MX's UC lease. */
+    ac97.pci.vendor=0x8086; ac97.pci.device=0x7195;
     audio.quarantined=false; audio.error=0; audio.ready=true;
     ac97.codec.variable_rate=true; hw.codec[0x32/2]=44100;
     hw.codec[0x1a/2]=0x0303; hw.codec[0x1c/2]=0x8000;
     second_claim_next=12; second_claim_failure=-1;
     ac97_capture_attach();
+#ifdef CIUKI_DEVICE_PREFERENCES_TEST
+    test_device_preferences();
+#endif
+    /* Two real capture inputs on one admitted fake transport have distinct
+     * stable identities; detected but inactive devices are never invented. */
+    struct ciuki_audio_endpoint mic_ep={.version=1,.size=sizeof(mic_ep),.role=CIUKI_ENDPOINT_CAPTURE};
+    struct ciuki_audio_endpoint line_ep=mic_ep; line_ep.index=1;
+    CHECK(!audio_endpoint_control(&mic_ep) && !audio_endpoint_control(&line_ep));
+    CHECK(mic_ep.identity && line_ep.identity && mic_ep.identity!=line_ep.identity);
+    CHECK(mic_ep.source==CIUKI_CAPTURE_MIC && line_ep.source==CIUKI_CAPTURE_LINE);
+    int endpoint_fd=file_open(client,"/dev/mixer",O_RDONLY,0); CHECK(endpoint_fd>=0);
+    struct ciuki_audio_endpoint via_ctl={.version=1,.size=sizeof(via_ctl),.role=CIUKI_ENDPOINT_CAPTURE,.index=1};
+    CHECK(!ctl(endpoint_fd,MIXER_ENUM_ENDPOINT,&via_ctl,sizeof(via_ctl)) && via_ctl.identity==line_ep.identity);
+    via_ctl=(struct ciuki_audio_endpoint){.version=1,.size=sizeof(via_ctl),.role=CIUKI_ENDPOINT_CAPTURE,.index=99};
+    CHECK(ctl(endpoint_fd,MIXER_ENUM_ENDPOINT,&via_ctl,sizeof(via_ctl))==-ENOENT);
+    CHECK(!file_close(client,endpoint_fd));
+
+    struct ciuki_audio_defaults defaults={.version=1,.size=sizeof(defaults),.capture=line_ep.identity};
+    CHECK(!audio_defaults_control(&defaults,true) && audio_default_capture()==CIUKI_CAPTURE_LINE);
     int capture_fd=file_open(client,"/dev/audio",O_RDONLY,0), contender=file_open(client,"/dev/audio",O_RDONLY,0);
     CHECK(capture_fd>=0 && contender>=0);
+    CHECK(file_fd(client,capture_fd)->capture_source==CIUKI_CAPTURE_LINE);
+    defaults.capture=mic_ep.identity; CHECK(!audio_defaults_control(&defaults,true));
+    CHECK(file_fd(client,capture_fd)->capture_source==CIUKI_CAPTURE_LINE); /* existing opens keep routing */
+    int reopened=file_open(client,"/dev/audio",O_RDONLY,0);
+    CHECK(reopened>=0 && file_fd(client,reopened)->capture_source==CIUKI_CAPTURE_MIC);
+    CHECK(!file_close(client,reopened));
+    defaults.capture=123; CHECK(!audio_defaults_control(&defaults,true));
+    CHECK(audio_default_capture()==CIUKI_CAPTURE_MIC && defaults.capture==123); /* absent preference retained */
+    defaults.capture=0; CHECK(!audio_defaults_control(&defaults,true));
+    bool endpoint_was_ready=audio.ready; audio.ready=false;
+    CHECK(audio_endpoint_control(&mic_ep)==-ENOENT); audio.ready=endpoint_was_ready;
     struct ciuki_audio_capture reserve={.version=1,.size=sizeof(reserve)};
     CHECK(!ctl(capture_fd,AUDIO_CAPTURE_ACQUIRE,&reserve,sizeof(reserve)) && pages_used==before);
     reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
@@ -1730,6 +1969,30 @@ static void test_ich_input(void) {
     reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
     CHECK(!ctl(contender,AUDIO_CAPTURE_RELEASE,&reserve,sizeof(reserve)));
     CHECK(!file_close(client,contender) && !capture_reserved_owner);
+    /* Per-process exclusive ownership must retire through the real fd
+     * teardown, with no USER/DLL callback required on kill or fault. */
+    for (unsigned path=0;path<3;path++) {
+        struct process *parent=client,*owner;
+        struct proc_thread *parent_thread=client_thread;
+        client_thread=make_process(parent,&owner);client=owner;
+        g_current=client_thread->task;g_current->state=T_RUNNING;
+        int owned=file_open(owner,"/dev/audio",O_RDONLY,0);CHECK(owned>=0);
+        reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
+        CHECK(!ctl(owned,AUDIO_CAPTURE_ACQUIRE,&reserve,sizeof(reserve)) && capture_reserved_owner);
+        struct task *victim=client_thread->task;
+        unsigned display_before=display_exit_calls;uint32_t victim_pid=owner->pid;
+        client=parent;client_thread=parent_thread;g_current=&controller;
+        if(path==1)proc_stop(owner,0,SIGKILL);
+        else { if(path==2)victim->fault_vector=14;task_kill(victim,0); }
+        proc_collect();CHECK(owner->state==PROC_ZOMBIE && !capture_reserved_owner);
+        CHECK(display_exit_calls==display_before+1 && display_exit_pid==victim_pid);
+        CHECK(!proc_reap(parent,owner));g_current=parent_thread->task;
+        int next=file_open(parent,"/dev/audio",O_RDONLY,0);CHECK(next>=0);
+        reserve=(struct ciuki_audio_capture){.version=1,.size=sizeof(reserve)};
+        CHECK(!ctl(next,AUDIO_CAPTURE_ACQUIRE,&reserve,sizeof(reserve)));
+        CHECK(!file_close(parent,next) && !capture_reserved_owner);
+    }
+    puts("PASS fx-t23lease audio exclusive: normal/kill/fault fd teardown, next process acquires");
     uint32_t generation,other;
     struct ciuki_mixer_line wave={.version=1,.size=sizeof(wave),.line=CIUKI_MIXER_WAVE,.left=50,.right=25};
     CHECK(!audio_line_control(&wave,true) && wave.available);
@@ -1750,9 +2013,44 @@ static void test_ich_input(void) {
     CHECK(!audio_line_control(&stereo,true) && hw.codec[0x10/2]==0x8080);
     CHECK(!audio_lines_restore() && hw.codec[0x10/2]==0x0909);
     audio_dma.codec.profile=NULL;
+    /* Optional tone capability, field isolation, quantization and restoration. */
+    unsigned saved_caps=audio_dma.codec.caps;audio_dma.codec.caps&=~4u;
+    struct ciuki_mixer_line tone={.version=1,.size=sizeof(tone),.line=CIUKI_MIXER_BASS,.left=50,.right=50};
+    CHECK(!audio_line_control(&tone,false) && !tone.available);
+    tone.left=tone.right=50;CHECK(audio_line_control(&tone,true)==-EOPNOTSUPP);
+    audio_dma.codec.caps|=4;
+    for (unsigned code=0;code<=14;code++) {
+        hw.codec[4]=(uint16_t)(0xa0b5|(code<<8));tone.line=CIUKI_MIXER_BASS;
+        CHECK(!audio_line_control(&tone,false) && tone.left==100-code*100/14);
+        tone.available=0;CHECK(!audio_line_control(&tone,true) && ((hw.codec[4]>>8)&15)==code);
+        CHECK(!audio_lines_restore() && hw.codec[4]==(uint16_t)(0xa0b5|(code<<8)));
+    }
+    tone.available=0;tone.left=tone.right=50;hw.codec[4]=0xa7b5;
+    CHECK(!audio_line_control(&tone,true) && hw.codec[4]==0xa7b5 && tone.available);
+    tone.line=CIUKI_MIXER_TREBLE;tone.left=tone.right=100;tone.available=0;
+    CHECK(!audio_line_control(&tone,true) && hw.codec[4]==0xa7b0);
+    tone.left=tone.right=0;tone.available=0;CHECK(!audio_line_control(&tone,true) && hw.codec[4]==0xa7be);
+    hw.codec[4]=0xc7d7;CHECK(!audio_lines_master(&audio.master) && hw.codec[4]==0xc7de);
+    CHECK(!audio_lines_restore() && hw.codec[4]==0xa7b5 && !audio_dma.mixer_tone_changed);
+    tone.available=0;tone.recording=1;CHECK(audio_line_control(&tone,true)==-EINVAL);tone.recording=0;
+    tone.right=1;CHECK(audio_line_control(&tone,true)==-EINVAL);audio_dma.codec.caps=saved_caps;
+    puts("PASS fx-mmfm AC97 tone: capability, uniform bounds, nibble preservation and restore");
+    struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=100,.right=100};
+    hw.codec[0x0e/2]=0x8003;
+    CHECK(!audio_line_control(&boost,true) && boost.available && hw.codec[0x0e/2]==0x8043);
+    mic.left=mic.right=75;mic.available=0;
+    CHECK(!audio_line_control(&mic,true) && (hw.codec[0x0e/2]&0x40));
+    CHECK(!audio_lines_restore() && hw.codec[0x0e/2]==0x8003);
     mic.left=101; mic.available=0; CHECK(audio_line_control(&mic,true)==-EINVAL);
     struct ciuki_mixer_line recording={.version=1,.size=sizeof(recording),.line=CIUKI_MIXER_LINE,.recording=1,.left=75,.right=75,.selected=1};
     CHECK(!audio_line_control(&recording,true) && recording.selected && audio.record_gain==75);
+    struct ciuki_mixer_line independent={.version=1,.size=sizeof(independent),.line=CIUKI_MIXER_MIC,
+        .recording=1,.left=23,.right=41};
+    CHECK(!audio_line_control(&independent,true) && independent.left==23 && independent.right==41);
+    CHECK(audio.record_gain==75); /* adjusting Mic does not attenuate Line */
+    recording=(struct ciuki_mixer_line){.version=1,.size=sizeof(recording),.line=CIUKI_MIXER_LINE,.recording=1};
+    CHECK(!audio_line_control(&recording,false) && recording.left==75 && recording.right==75);
+
     hw.input_start_stuck=true;
     CHECK(audio_capture_open(&audio_dma,&generation)==-ETIMEDOUT && !voice_pins && pages_used==before && !ac97.quarantine);
     hw.input_start_stuck=false; hw.start_delay=3;
@@ -1779,18 +2077,58 @@ static void test_ich_input(void) {
     hw.input_stop_stuck=true;
     CHECK(audio_capture_close(&audio_dma,generation)==-EIO && ac97.quarantine && audio.quarantined);
     CHECK(pages_used==before+9 && audio_dma.capture.phys);
+    CHECK(audio_dma.capture.uncached && cache_count==1);
     /* Fixture alone releases permanently quarantined pages. */
+    CHECK(!vmm_dma_uncached(audio_dma.capture.phys,audio_dma.capture.pages,false));
     for (unsigned i=0;i<9;i++) pmm_free(audio_dma.capture.phys+i*PAGE_SIZE);
     voice_pins=0; audio.commitment_pages-=9; memset(&audio_dma,0,sizeof(audio_dma));
     memset(&ac97,0,sizeof(ac97)); audio.quarantined=false; audio.ready=false;
-    CHECK(pages_used==before); audio.lines_initialized=false;
+    CHECK(pages_used==before && !cache_count); audio.lines_initialized=false;
     puts("ICH capture: descriptors/PCM/mux/exclusive/rate/overrun/restore/stop-quarantine PASS");
 }
-int main(int argc,char **argv)
+static void test_440mx_capture_cache_faults(void)
+{
+    unsigned before=pages_used;
+    for(unsigned fault=0;fault<2;fault++) {
+        hardware_setup(&ac97); ac97.ready=true; hw.input_model=true;
+        ac97.pci.vendor=0x8086; ac97.pci.device=0x7195;
+        audio.quarantined=false; audio.error=0; audio.ready=true;
+        second_claim_next=12; second_claim_failure=-1;
+        ac97_capture_attach(); uint32_t generation;
+        if(!fault) {
+            cache_set_failure=0;
+            CHECK(audio_capture_open(&audio_dma,&generation)==-ENOMEM);
+            cache_set_failure=-1;
+            CHECK(!cache_count && !voice_pins && pages_used==before && !ac97.quarantine);
+        } else {
+            CHECK(!audio_capture_open(&audio_dma,&generation) && cache_count==1 && voice_pins==2);
+            cache_restore_failure=true;
+            CHECK(audio_capture_close(&audio_dma,generation)==-EIO);
+            CHECK(ac97.quarantine && audio_dma.capture.uncached && cache_count==1 && voice_pins==2);
+            CHECK(pages_used==before+9 && audio_resources[audio_dma.claims[6]].state==RS_QUARANTINED);
+            /* External fixture reset only, after the assertions. */
+            cache_restore_failure=false;
+            CHECK(!vmm_dma_uncached(audio_dma.capture.phys,9,false));
+            for(unsigned i=0;i<9;i++) pmm_free(audio_dma.capture.phys+i*PAGE_SIZE);
+            voice_pins=0; audio.commitment_pages-=9;
+        }
+        memset(&audio_dma,0,sizeof(audio_dma)); memset(&ac97,0,sizeof(ac97));
+        audio.quarantined=false; audio.ready=false;
+    }
+    CHECK(!cache_count && pages_used==before);
+    puts("fx-audioroute 440MX capture: UC setup refusal unwinds, failed WB restore retains pages/pins/claim PASS");
+}
+#ifndef CIUKI_AUDIO_FIXTURE_MAIN
+#define CIUKI_AUDIO_FIXTURE_MAIN main
+#endif
+#include "multiple_devices_test.inc"
+#include "audioroute_backend_test.inc"
+int CIUKI_AUDIO_FIXTURE_MAIN(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    CHECK(argc==3);ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);
+    CHECK(argc==3);ram=aligned_alloc(16384,HOST_PAGES*PAGE_SIZE);CHECK(ram);memset(ram,0,HOST_PAGES*PAGE_SIZE);
     controller.state=T_RUNNING;g_current=&controller;proc_init();
+    if(getenv("CIUKI_AUDIOROUTE_ONLY")) {test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();printf("Audioroute backend: %u checks PASS\n",checks);free(ram);return 0;}
     if(getenv("CIUKI_AC97_ONLY")) { test_ac97_qualification(); printf("AC97 qualification: %u checks PASS\n",checks); free(ram);return 0; }
     if(getenv("CIUKI_AUDIO_COST")) { test_service_budget();test_cost_breakdown();test_cubic_cost();free(ram);return 0; }
     CHECK(!fake_open(&disk[0],argv[1])&&!fake_open(&disk[1],argv[2]));
@@ -1799,7 +2137,26 @@ int main(int argc,char **argv)
     CHECK(!files_attach(&vfs,&space));client_thread=make_process(proc_supervisor(),&client);g_current=client_thread->task;g_current->state=T_RUNNING;
     client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
     if(getenv("CIUKI_AUDIO_SECURITY")) { test_security_mixer(); goto security_done; }
+    if(getenv("CIUKI_AUDIO_DOSPROOF")) { test_publication_retry(); goto security_done; }
+    const char *irqack=getenv("CIUKI_IRQACK_ONLY");
+    if(irqack) {
+        if(!strcmp(irqack,"cmipci"))test_cmipci();
+        else if(!strcmp(irqack,"maestro"))test_maestro();
+        else if(!strcmp(irqack,"ali5451"))test_voice_engines();
+        else if(!strcmp(irqack,"emu10k1"))emu10k1_model_test();
+        else if(!strcmp(irqack,"crystal"))crystal_model_test();
+        else if(!strcmp(irqack,"ac97"))test_ac97_layout_matrix();
+        else CHECK(false);
+        goto security_done;
+    }
+    if(getenv("CIUKI_AUDIOMORE_ONLY")) { audiomore_model_test(); audiomore_awe_model_test(); goto security_done; }
+    if(getenv("CIUKI_CRYSTAL_ONLY")) { crystal_model_test(); goto security_done; }
+    if(getenv("CIUKI_AUDIOTRIDENT_ONLY")) { audiotrident_model_test(); goto security_done; }
+    if(getenv("CIUKI_EMU10K1_ONLY")) { emu10k1_model_test(); goto security_done; }
+    if(getenv("CIUKI_MAESTRO3_ONLY")) { maestro3_model_test(); goto security_done; }
+    test_sound_notifications();
     test_ich_input();
+    test_440mx_capture_cache_faults();
     test_transient_transport();
     test_cmipci();
     test_cmipci_public();
@@ -1811,10 +2168,58 @@ int main(int argc,char **argv)
     test_refill_demand();
     test_producer_lead();
     test_ac97_qualification();
-    test_emu10k1();
-    test_emu10k1_public();
+    test_audioroute_backend();test_audioroute_ich_backend();test_audioroute_ich_irq();
+    emu10k1_model_test();
+    test_multiple_audio_devices();
+    crystal_model_test();
+    maestro3_model_test();
+    audiomore_model_test();
+    audiomore_awe_model_test();
+    audiotrident_model_test();
 security_done:
     all_closed();stop_collect(client);for(unsigned i=0;i<2;i++)CHECK(!vfs_detach(&vfs,i+2));vfs_destroy(&vfs);cache_destroy(&cache);
     for(unsigned i=0;i<2;i++){fake_reset(&disk[i]);fake_close(&disk[i]);}
     CHECK(!pages_used&&!audio.commitment_pages);printf("audio production: %u checks PASS\n",checks);free(ram);return 0;
+}
+
+/* Narrow fixture accessors: production backend remains the test subject. */
+void *crystal_host_p2v(uint32_t phys) { return P2V(phys); }
+int crystal_host_backend_init(void) { dma_selected=backend_selected=true; return backend_dma_init(&audio_dma); }
+void crystal_host_backend_shutdown(void) { backend_dma_shutdown(&audio_dma); }
+bool crystal_host_irq(void) { return backend_irq(11,audio_dma.name); }
+void crystal_host_reset_resources(void)
+{
+    second_claim_next=12;second_claim_failure=-1;second_pci_count=1;
+    second_pci[0]=(struct pci_func){.vendor=0x8086,.device=0x7000,.class_code=6,.subclass=1};
+    g_boot.flags|=CBI_F_SMBIOS_QEMU;
+    audio.error=audio.init_error=0;audio.ready=audio.running=audio.quarantined=false;
+    audio.master=(struct ciuki_mixer_master){.version=1,.size=32,.left=100,.right=100};
+}
+
+void crystal_host_external_reset(void)
+{
+    /* The fixture simulates a lead-owned cold device reset between negative
+     * cases. Production deliberately has no quarantine recovery entry point. */
+    for(unsigned i=0;i<8;i++)if(audio_dma.claims[i]>=0)
+        audio_resources[audio_dma.claims[i]].state=RS_ACTIVE;
+    audio_dma.state.quarantine=false;audio.quarantined=false;
+}
+
+void crystal_host_bridge(const struct pci_func *bridge)
+{second_pci_count=bridge ? 2 : 1;if(bridge)second_pci[1]=*bridge;}
+/* Cold reset of the fake registry only: production has no quarantine reset. */
+void emu10k1_host_cold_reset(void)
+{
+    for(unsigned i=0;i<64;i++)if(audio_resources[i].state==RS_QUARANTINED)audio_resources[i].state=RS_ACTIVE;
+}
+
+void emu10k1_host_firmware_setup(void)
+{
+    const char *dirs[]={"/System","/System/firmware","/System/firmware/emu"};
+    for(unsigned i=0;i<ARRAY_SIZE(dirs);i++){int e=make_dir(dirs[i]);CHECK(!e || e==-EEXIST);}
+    struct vfs_table *table=NULL;CHECK(!vfs_table_open(&vfs,&table,2));
+    int fd=vfs_open(table,"C:\\System\\firmware\\emu\\hana.fw",VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_NONE,0);CHECK(fd>=0);
+    static const uint8_t payload[]={0x45,0x4d,0x55,0x10,0x42};size_t written;
+    CHECK(!vfs_write(table,fd,payload,sizeof(payload),&written) && written==sizeof(payload));
+    CHECK(!vfs_close(table,fd));vfs_table_close(&table);emu10k1_firmware_bind(&vfs);
 }

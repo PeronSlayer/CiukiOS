@@ -42,6 +42,21 @@ def wav_pcm(rate=22050, channels=1, bits=16, frames=11025):
     return chunk(b'RIFF', b'WAVE' + chunk(b'fmt ', fmt) + chunk(b'LIST', b'INFOjunk') + chunk(b'data', bytes(data)))
 
 
+g711_decode = codec.g711_decode
+
+
+def wav_g711(tag, channels, rate, frames, short_fmt=False):
+    """A-law (6) or u-law (7) WAVE: 8-bit codes, one byte per channel."""
+    data = bytes((i * 89 + c * 151 + (i >> 5)) & 255 for i in range(frames) for c in range(channels))
+    fmt = struct.pack('<HHIIHH', tag, channels, rate, rate * channels, channels, 8)
+    if not short_fmt:
+        fmt += struct.pack('<H', 0)
+    pcm = struct.pack('<%dh' % len(data), *(g711_decode(tag, b) for b in data))
+    riff = chunk(b'RIFF', b'WAVE' + chunk(b'fmt ', fmt) + chunk(b'fact', struct.pack('<I', frames)) +
+                 chunk(b'data', data))
+    return riff, pcm
+
+
 def wav_adpcm(tag, channels, rate, alignment, blocks):
     wave, block, ref = codec.audio(tag, channels, rate, alignment)
     data = b''
@@ -142,7 +157,7 @@ def video_frame(index, width=32, height=16):
     return codes + b'\x00\x00', bytes(pixels)
 
 
-def avi_clip(frames=6, width=32, height=16, audio='pcm'):
+def avi_clip(frames=6, width=32, height=16, audio='pcm', audio_frame_samples=None):
     """Interleaved AVI: 'vids' msvc 8-bit at 15 fps and an 'auds' stream."""
     palette = b''.join(bytes((i, i, i, 0)) for i in range(256))
     vfmt = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 8, int.from_bytes(b'CRAM', 'little'), 0, 0, 0, 256, 0) + palette
@@ -150,7 +165,7 @@ def avi_clip(frames=6, width=32, height=16, audio='pcm'):
     rate = 22050  # the mixer's own rate: the sound track passes unchanged
     if audio == 'pcm':
         afmt = struct.pack('<HHIIHHH', 1, 1, rate, rate * 2, 2, 16, 0)
-        per_frame = rate // 15
+        per_frame = rate // 15 if audio_frame_samples is None else audio_frame_samples
         chunks = []
         pcm = b''
         for f in range(frames):
@@ -185,6 +200,50 @@ def avi_clip(frames=6, width=32, height=16, audio='pcm'):
     return avi_index(riff), images, pcm
 
 
+def cinepak_intro(frames=3, width=32, height=16):
+    """area3d: the shape of the 1998 game intros (Half-Life media/valve.avi,
+    sierra.avi: Cinepak 'cvid' video, 8-bit PCM sound): one key strip per
+    frame, a grayscale V1 codebook (chunk 0x2600) and a V1-only vector chunk
+    (0x3200) that carries two trailing pad bytes, as the Radius encoder's
+    frames do. Windows' and Wine's iccvid decode it; it is authored here (no
+    game bytes). Returns the AVI and the last frame as top-down gray bytes.
+    Pixel oracle: a V1 block repeats the codebook entry's four luma values
+    over its 2x2 quadrants (Cinepak format, Wine 10.0 iccvid.c cvid_v1_24).
+    """
+    bw, bh = width // 4, height // 4
+    vframes, last = [], None
+    for f in range(frames):
+        lumas = [bytes(((f * 50 + i * 60 + q * 15) % 240 + 8 for q in range(4))) for i in range(4)]
+        book = b''.join(lumas)
+        cb = struct.pack('>HH', 0x2600, 4 + len(book)) + book
+        indices = bytes(((bx + by * 3 + f) % 4 for by in range(bh) for bx in range(bw))) + b'\0\0'
+        vec = struct.pack('>HH', 0x3200, 4 + len(indices)) + indices
+        strip = struct.pack('>HHHHHH', 0x1000, 12 + len(cb) + len(vec), 0, 0, height, width) + cb + vec
+        n = 10 + len(strip)
+        vframes.append(bytes((0,)) + n.to_bytes(3, 'big') + struct.pack('>HHH', width, height, 1) + strip)
+        image = bytearray(width * height)
+        for by in range(bh):
+            for bx in range(bw):
+                y4 = lumas[indices[by * bw + bx]]
+                for y in range(4):
+                    for x in range(4):
+                        image[(by * 4 + y) * width + bx * 4 + x] = y4[(y // 2) * 2 + x // 2]
+        last = bytes(image)
+    vfmt = struct.pack('<IiiHHIIiiII', 40, width, height, 1, 24, int.from_bytes(b'cvid', 'little'), 0, 0, 0, 0, 0)
+    vstrh = struct.pack('<4s4sIHHIIIIIIIIhhhh', b'vids', b'cvid', 0, 0, 0, 0, 1, 15, 0, frames, 0, 0, 0, 0, 0, width, height)
+    rate, per_frame = 22050, 22050 // 15
+    afmt = struct.pack('<HHIIHHH', 1, 1, rate, rate, 1, 8, 0)
+    astrh = struct.pack('<4s4sIHHIIIIIIIIhhhh', b'auds', b'\0\0\0\0', 0, 0, 0, 0, 1, rate, 0, per_frame * frames, 0, 0, 1, 0, 0, 0, 0)
+    avih = struct.pack('<IIIIIIIIII4I', 66667, 0, 0, 0x10, frames, 0, 2, 0, width, height, 0, 0, 0, 0)
+    hdrl = b'hdrl' + chunk(b'avih', avih) + chunk(b'LIST', b'strl' + chunk(b'strh', vstrh) + chunk(b'strf', vfmt)) + \
+        chunk(b'LIST', b'strl' + chunk(b'strh', astrh) + chunk(b'strf', afmt))
+    movi = b'movi'
+    for f in range(frames):
+        movi += chunk(b'01wb', bytes(((f * 7 + i) & 255 for i in range(per_frame)))) + chunk(b'00dc', vframes[f])
+    riff = chunk(b'RIFF', b'AVI ' + chunk(b'LIST', hdrl) + chunk(b'LIST', movi))
+    return avi_index(riff), last
+
+
 def write_all(folder):
     from pathlib import Path
     folder = Path(folder)
@@ -197,6 +256,10 @@ def write_all(folder):
     ms, ms_pcm = wav_adpcm(2, 2, 22050, 512, 6)
     (folder / 'msadpcm.wav').write_bytes(ms)
     (folder / 'msadpcm.pcm').write_bytes(ms_pcm)
+    for name, tag, channels, short in (('alaw', 6, 2, False), ('ulaw', 7, 1, True)):
+        riff, pcm = wav_g711(tag, channels, 22050, 3001, short)
+        (folder / (name + '.wav')).write_bytes(riff)
+        (folder / (name + '.pcm')).write_bytes(pcm)
     (folder / 'song.mid').write_bytes(midi_song())
     # Two directory spellings of one identity, as with a FAT LFN/8.3 pair.
     # A separate byte-identical file prevents content/name based ownership.
@@ -212,6 +275,9 @@ def write_all(folder):
     (folder / 'smpte.mid').write_bytes(midi_smpte())
     (folder / 'broken.mid').write_bytes(midi_song()[:40])
     (folder / 'broken.wav').write_bytes(wav_pcm()[:30])
+    intro, intro_last = cinepak_intro()
+    (folder / 'intro.avi').write_bytes(intro)
+    (folder / 'intro.gray').write_bytes(intro_last)
     for kind in ('pcm', 'ima'):
         riff, images, pcm = avi_clip(audio=kind)
         (folder / f'clip-{kind}.avi').write_bytes(riff)

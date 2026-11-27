@@ -1,5 +1,8 @@
 /* Register models, strict resource lifetimes and production driver code.
- * No GPL driver imported. SPDX-License-Identifier: GPL-2.0-only */
+ * SiS900 includes ported Linux hardware routines; see its pinned notices.
+ * forcedeth retains its Linux GPL-2.0-or-later source and notices.
+ * Includes the GPL Linux-derived r8169 PCI port.
+ * SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_CPU_H
 #include <stdio.h>
 #include <stdlib.h>
@@ -25,9 +28,10 @@ static unsigned mmio_token;
 static uint64_t cycles;
 static void (*sleep_hook)(void);
 static bool sleep_hook_active;
-static uint8_t memory[128 * PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+#define HOST_DMA_PAGES 256u
+static uint8_t memory[HOST_DMA_PAGES * PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
 static uint8_t route_bios[0x10000];
-static bool allocated[128];
+static bool allocated[HOST_DMA_PAGES];
 #define HOST_PHYS 0x1000000u
 #define V2P(p) ((uint32_t)((uint8_t *)(p) - memory) + HOST_PHYS)
 #define P2V(p) ((void *)((p) == 0xf0000 ? route_bios : memory + ((p) - HOST_PHYS)))
@@ -35,9 +39,11 @@ static uint32_t irq_save(void) { uint32_t f = host_flags; host_flags &= ~0x200u;
 static void irq_restore(uint32_t f) { host_flags = f; }
 static uint32_t route_read(uint16_t p, unsigned width);
 static void route_write(uint16_t p, uint32_t value);
-static uint8_t inb(uint16_t p) { return route_read(p, 1); }
+static uint8_t test_cmos_index, test_cmos_data[128];
+static uint8_t inb(uint16_t p) { return p == 0x71 ? test_cmos_data[test_cmos_index & 127] : route_read(p, 1); }
 static uint32_t inl(uint16_t p) { return route_read(p, 4); }
-static void outb(uint16_t p, uint8_t v) { (void)p; (void)v; }
+static void outb(uint16_t p, uint8_t v)
+{ if (p == 0x70) test_cmos_index = v; else if (p == 0x71) test_cmos_data[test_cmos_index & 127] = v; }
 static void outl(uint16_t p, uint32_t v) { route_write(p, v); }
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -93,7 +99,7 @@ __attribute__((noreturn)) void task_exit(int status) { exit(status); }
 uint32_t pmm_alloc_contig(uint32_t pages)
 {
     if (allocation_fail) return 0;
-    for (unsigned i = 0; i + pages <= 128; i++) {
+    for (unsigned i = 0; i + pages <= HOST_DMA_PAGES; i++) {
         bool free = true; for (unsigned j = 0; j < pages; j++) if (allocated[i + j]) free = false;
         if (!free) continue;
         for (unsigned j = 0; j < pages; j++) allocated[i + j] = true;
@@ -103,16 +109,16 @@ uint32_t pmm_alloc_contig(uint32_t pages)
 }
 void pmm_free(uint32_t phys)
 {
-    unsigned i = (phys - HOST_PHYS) / PAGE_SIZE; CHECK(i < 128 && allocated[i]);
+    unsigned i = (phys - HOST_PHYS) / PAGE_SIZE; CHECK(i < HOST_DMA_PAGES && allocated[i]);
     allocated[i] = false; page_count--; memset(P2V(phys), 0xcc, PAGE_SIZE);
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 {
-    CHECK(phys == 0xf0000000 && bytes == 0x20000 && uncached); map_calls++;
+    CHECK(phys == 0xf0000000 && (bytes == 0x20000 || bytes == 4096) && uncached); map_calls++;
     return map_fail ? NULL : &mmio_token;
 }
 void vmm_revoke_mmio(void *mapped, uint32_t bytes)
-{ CHECK(mapped == &mmio_token && bytes == 0x20000); unmap_calls++; }
+{ CHECK(mapped == &mmio_token && (bytes == 0x20000 || bytes == 4096)); unmap_calls++; }
 static struct resource resources[32];
 static unsigned resource_count;
 unsigned registry_count(void) { return resource_count; }
@@ -152,6 +158,14 @@ const struct pci_func *pci_get(unsigned n) { return n < 2 ? &functions[n] : 0; }
 
 #include "../../../src/kernel/core/irq_budget.c"
 #include "../../../src/kernel/drivers/net.c"
+/* fx-bootmap: net.c allocates a NIC record per attached device; the
+ * fixture supplies resident records so every reset reuses them. */
+static struct netif test_netifs[NETIF_MAX];
+static void reset_netifs(void)
+{
+    memset(test_netifs,0,sizeof(test_netifs));
+    for (unsigned i=0;i<NETIF_MAX;i++) devices[i]=&test_netifs[i];
+}
 static bool service_pending;
 bool net_stack_driver_service(void) { stack_service_needs_yield=true; return service_pending; }
 #include "../../../src/kernel/core/pci_irq.c"
@@ -163,6 +177,10 @@ bool net_stack_driver_service(void) { stack_service_needs_yield=true; return ser
 #include "../../../src/kernel/drivers/net_tulip.c"
 #include "../../../src/kernel/drivers/net_3c90x.c"
 #include "../../../src/kernel/drivers/net_rhine.c"
+#include "reference/net_sis900.c"
+#include "../../../src/kernel/fs/fs_cmos.inc"
+#include "reference/net_forcedeth.c"
+#include "reference/net_r8169.c"
 #include "../../../src/kernel/drivers/net_arp.c"
 #include "../../../src/kernel/probes/f6_probes_net.c"
 #include "../../../src/kernel/drivers/net_dev.c"
@@ -172,6 +190,7 @@ static struct px_node net_node = { .kind = PX_NET }, other_node = { .kind = PX_M
 static struct file_description net_description = { .node = &net_node, .flags = O_RDONLY };
 static struct file_description other_description = { .node = &other_node };
 static struct ciuki_net_state user_state;
+static struct ciuki_net_counters user_counters;
 static int copy_read_error, copy_write_error;
 struct proc_object *file_fd_object(const struct process *p, int32_t fd)
 { (void)p; return fd == 3 ? &net_description.object : fd == 4 ? &other_description.object : 0; }
@@ -180,12 +199,12 @@ struct file_description *file_fd(const struct process *p, int32_t fd)
 int copy_from_user(void *dst, uint32_t src, uint32_t bytes)
 {
     if (src != 0x1000 || copy_read_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)); memcpy(dst, &user_state, bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(dst,bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,bytes); return 0;
 }
 int copy_to_user(uint32_t dst, const void *src, uint32_t bytes)
 {
     if (dst != 0x1000 || copy_write_error) return -EFAULT;
-    CHECK(bytes == sizeof(user_state)); memcpy(&user_state, src, bytes); return 0;
+    CHECK(bytes == sizeof(user_state)||bytes==sizeof(user_counters)); memcpy(bytes==sizeof(user_state)?(void *)&user_state:(void *)&user_counters,src,bytes); return 0;
 }
 
 static unsigned record_count;
@@ -479,6 +498,7 @@ static void test_paths(enum model_kind kind)
     CHECK(!netif_transmit(&d, d.generation, frame, 42));
     netif_poll(&d); CHECK(d.stats.tx_completed == 1 && d.stats.tx_bytes == 60);
     for (unsigned i = 0; i < 80; i++) {
+        frame[0]=(uint8_t)(i&1);
         unsigned len = i % 2 ? NET_FRAME_MAX : 60;
         model_receive(&h, frame, len, false);
         unsigned packet_io = h.packet_io, slept = sleeps;
@@ -488,6 +508,9 @@ static void test_paths(enum model_kind kind)
         CHECK(packet.length == len && !memcmp(packet.data, frame, len));
     }
     CHECK(d.stats.rx_packets == 80 && !d.quarantined);
+    CHECK(d.stats.rx_nonunicast==40&&d.stats.rx_unknown==80);
+    CHECK(!netif_transmit(&d,d.generation,frame,60));netif_poll(&d);
+    CHECK(d.stats.tx_submitted==2&&d.stats.tx_nonunicast==1&&d.stats.tx_completed==2);
     model_receive(&h, frame, 60, true); netif_poll(&d);
     CHECK(d.stats.rx_errors == 1 && !d.queue_count && !d.quarantined);
     if (kind == M_RTL) {
@@ -511,6 +534,26 @@ static void test_paths(enum model_kind kind)
     CHECK(d.queue_count == NET_QUEUE_MAX && d.stats.rx_dropped == 3 && d.stats.queue_peak == NET_QUEUE_MAX);
     struct net_stats stats; netif_snapshot(&d, &stats); CHECK(stats.queued == NET_QUEUE_MAX);
     for (unsigned i = 0; i < NET_QUEUE_MAX; i++) { struct net_packet packet; CHECK(netif_pop(&d, &packet) && packet.data[0] == i); }
+    /* Test each service gate independently, so READY cannot hide a missing
+     * running/stop/suspend/quarantine gate. An attached source still drains.
+     * Acknowledge without queuing packet service or touching DMA in the ISR. */
+    bool saved_worker_wait_ready=worker_wait_ready;
+    worker_wait_init();
+    for(unsigned state=0;state<5;state++) {
+        model_receive(&h,frame,60,false);
+        d.ready=state!=0;d.running=state!=1;d.stopping=state==2;
+        d.suspended=state==3;d.quarantined=state==4;d.irq_pending=false;
+        unsigned packet_io=h.packet_io,slept=sleeps,wakes=wake_irqs;
+        uint32_t flags=irq_save();
+        d.irq_attached=false;
+        CHECK(!netif_irq(&d));
+        d.irq_attached=true;
+        CHECK(netif_irq(&d) && !netif_irq(&d));irq_restore(flags);
+        CHECK(!d.irq_pending && h.packet_io==packet_io && sleeps==slept && wake_irqs==wakes);
+        d.ready=d.running=true;d.stopping=d.suspended=d.quarantined=false;
+        netif_poll(&d);struct net_packet packet;CHECK(netif_pop(&d,&packet));
+    }
+    worker_wait_ready=saved_worker_wait_ready;
     CHECK(!netif_stop(&d) && !page_count && !d.irq_attached && !d.running && releases == (kind == M_NE ? 2u : 3u));
     CHECK(model_get(h.pci + 4, 2) == 1 && irq_removes == 1);
     CHECK(netif_transmit(&d, d.generation, frame, 60) == -19);
@@ -532,10 +575,12 @@ static void test_faults(enum model_kind kind)
     for (unsigned i = 0; i < IRQ_BUDGET_STRIKES; i++) {
         model_receive(&h, frame, 60, false);
         uint32_t flags = irq_save(); CHECK(netif_irq(&d)); irq_restore(flags);
-        CHECK(d.fault_pending == (i + 1 == IRQ_BUDGET_STRIKES));
+        CHECK(d.budget_poll == (i + 1 == IRQ_BUDGET_STRIKES) && !d.fault_pending);
     }
-    CHECK(d.stats.budget_violations == IRQ_BUDGET_STRIKES && d.fault_pending);
-    netif_poll(&d); CHECK(d.quarantined && !releases);
+    /* img34: interrupt-latency overruns move a working adapter to the
+     * worker's poll (IRQ masked), never into quarantine. */
+    CHECK(d.stats.budget_violations == IRQ_BUDGET_STRIKES && d.budget_poll && !d.fault_pending);
+    netif_poll(&d); CHECK(!d.quarantined && d.running && d.irq_fallback && !releases);
 
     model_setup(&h, &d, kind); CHECK(!model_attach(&h, &d)); h.tx_auto = false;
     CHECK(!netif_transmit(&d, d.generation, frame, sizeof(frame)));
@@ -643,7 +688,7 @@ static unsigned idle_passes(unsigned ms, unsigned expected_wait, unsigned *yield
 static void test_worker_events(void)
 {
     uint8_t frame[60] = {0xff,0xff,0xff,0xff,0xff,0xff,0x52,0x55,10,0,2,2,8,6};
-    struct netif *d = &devices[0]; struct model h; unsigned yielded;
+    struct netif *d = devices[0]; struct model h; unsigned yielded;
     /* 1. Working IRQ, idle desktop: one pass per NET_WORKER_IDLE_MS. */
     model_setup(&h, d, M_E100); CHECK(!model_attach(&h, d) && d->irq_attached); device_count = 1;
     worker_wait_init(); net_set_input(worker_ingress, NULL); worker_frames = 0; wake_irqs = wake_alls = 0;
@@ -659,12 +704,12 @@ static void test_worker_events(void)
     uint64_t woke = g_ticks; CHECK(kwait_wait_until(&worker_wait, worker_wanted, 0, g_ticks + NET_WORKER_IDLE_MS) && g_ticks == woke);
     CHECK(net_worker_step() == 0 && worker_frames == 1 && !d->irq_pending && !worker_wanted(0));
     CHECK(net_worker_step() == NET_WORKER_IDLE_MS && worker_frames == 1);
-    /* A full e100 receive ring (8 frames, one interrupt): back-to-back passes
+    /* A full e100 receive ring (Linux's default, one interrupt): back-to-back passes
      * until it is empty, none of them counted as a missed interrupt. */
-    for (unsigned i = 0; i < 8; i++) { frame[14] = (uint8_t)i; model_receive(&h, frame, 60, false); }
+    for (unsigned i = 0; i < E100_RX; i++) { frame[14] = (uint8_t)i; model_receive(&h, frame, 60, false); }
     flags = irq_save(); CHECK(netif_irq(d)); irq_restore(flags);
-    for (unsigned i = 0; i < 8; i++) CHECK(net_worker_step() == 0);
-    CHECK(net_worker_step() == NET_WORKER_IDLE_MS && worker_frames == 9 && !d->irq_fallback && !d->irq_missed);
+    for (unsigned i = 0; i < E100_RX; i++) CHECK(net_worker_step() == 0);
+    CHECK(net_worker_step() == NET_WORKER_IDLE_MS && worker_frames == E100_RX + 1 && !d->irq_fallback && !d->irq_missed);
     /* 3. A transmit wakes the worker; a ring that refuses frames retries
      * after 1 ms instead of spinning; shutdown wakes it too. */
     net_worker_kick(); CHECK(wake_alls == 1 && worker_wanted(0));
@@ -676,9 +721,9 @@ static void test_worker_events(void)
         CHECK(net_worker_step() == 0 && d->irq_fallback == (i == 2));
         CHECK(net_worker_step() == (i < 2 ? NET_WORKER_IDLE_MS : NET_FALLBACK_ACTIVE_MS));
     }
-    CHECK(d->irq_fallback && worker_frames == 12);
+    CHECK(d->irq_fallback && worker_frames == E100_RX + 4);
     struct net_worker_stats stats; net_worker_snapshot(&stats);
-    CHECK(stats.fallbacks == start.fallbacks + 1 && stats.frames == start.frames + 12 && stats.kicks == start.kicks + 1);
+    CHECK(stats.fallbacks == start.fallbacks + 1 && stats.frames == start.frames + E100_RX + 4 && stats.kicks == start.kicks + 1);
     g_ticks += NET_FALLBACK_WINDOW_MS;
     passes = idle_passes(10000, NET_FALLBACK_IDLE_MS, &yielded);
     CHECK(passes == 500);
@@ -710,7 +755,7 @@ static void test_worker_events(void)
 static void test_probe(enum model_kind kind)
 {
     for (unsigned scenario = 0; scenario < 3; scenario++) {
-        struct model h; struct netif *d = &devices[0]; model_setup(&h, d, kind);
+        struct model h; struct netif *d = devices[0]; model_setup(&h, d, kind);
         CHECK(!model_attach(&h, d)); device_count = 1;
         probe_hardware = &h; inject_reply = scenario != 1; reply_injected = false; wrong_target = scenario == 2;
         record_count = 0; terminal_pass = false; memset(records, 0, sizeof(records));
@@ -787,9 +832,16 @@ static void test_public_state(void)
     CHECK(!memcmp(user_state.mac, "\0\0\0\0\0\0", 6));
     g_boot.flags = CBI_F_SAFE_MODE; CHECK(!state_query() && !strcmp(user_state.reason, "safe_mode"));
     for (enum model_kind kind = M_RTL; kind <= M_NE; kind++) {
-        struct model h; struct netif *d = &devices[0]; model_setup(&h, d, kind);
+        struct model h; struct netif *d = devices[0]; model_setup(&h, d, kind);
         CHECK(!model_attach(&h, d)); device_count = 1;
         d->stats.rx_packets = 0x100000001ull; d->stats.tx_completed = 0x200000002ull;
+        d->stats.rx_bytes=0x300000003ull;d->stats.tx_bytes=0x400000004ull;
+        d->stats.rx_nonunicast=7;d->stats.tx_nonunicast=5;d->stats.tx_submitted=12;
+        d->stats.rx_dropped=3;d->stats.tx_dropped=2;d->stats.rx_unknown=11;
+        user_counters=(struct ciuki_net_counters){.version=1,.size=sizeof(user_counters)};
+        CHECK(!net_devctl(0,3,NET_GET_COUNTERS,0x1000,sizeof(user_counters)));
+        CHECK(user_counters.rx_bytes==0x300000003ull&&user_counters.tx_bytes==0x400000004ull&&user_counters.rx_nonunicast==7&&user_counters.tx_unicast==7);
+        CHECK(user_counters.rx_discards==3&&user_counters.tx_discards==2&&user_counters.rx_unknown==11);
         unsigned writes = h.writes, pci_writes = config_writes;
         user_state = (struct ciuki_net_state){ .version = 1, .size = sizeof(user_state) };
         CHECK(!state_query() && user_state.present && user_state.link == (uint32_t)d->link);
@@ -817,13 +869,16 @@ static void test_public_state(void)
     copy_read_error = 1; CHECK(state_query() == -EFAULT); copy_read_error = 0;
     copy_write_error = 1; CHECK(state_query() == -EFAULT); copy_write_error = 0;
     /* A failed first adapter must not hide a working second one. */
-    devices[1] = devices[0]; devices[1].quarantined = false; devices[1].running = true;
-    devices[1].link = NET_LINK_UP; device_count = 2;
+    *devices[1] = *devices[0]; devices[1]->quarantined = false; devices[1]->running = true;
+    devices[1]->link = NET_LINK_UP; device_count = 2;
     CHECK(!state_query() && user_state.state == CIUKI_NET_RUNNING && user_state.link == CIUKI_NET_LINK_UP);
     device_count = 0;
     puts("PASS /dev/net: absent, safe mode, three adapters, carrier, stopped/quarantined, counters, readonly, ABI and copy failures");
 }
 #include "second_set_test.c"
+#include "sis900_test.inc"
+#include "forcedeth_test.inc"
+#include "r8169_test.inc"
 #include "e100_irq_test.c"
 #include "media_test.inc"
 static unsigned callback_work_us;
@@ -852,10 +907,10 @@ static void test_smi_budget(void)
         model_receive(&h, frame, sizeof(frame), false);
         f = irq_save(); CHECK(netif_irq(&d)); irq_restore(f);
         CHECK(d.stats.smi_attributed == 1 && d.stats.budget_violations == i + 1);
-        CHECK(d.fault_pending == (i == 2));
+        CHECK(d.budget_poll == (i == 2) && !d.fault_pending);
         if (i < 2) { netif_poll(&d); CHECK(!d.quarantined); }
     }
-    netif_poll(&d); CHECK(d.quarantined);
+    netif_poll(&d); CHECK(!d.quarantined && d.irq_fallback);
     model_setup(&h, &d, M_E100); CHECK(!model_attach(&h, &d)); d.driver = &slow;
     for (unsigned i = 0; i < 5; i++) {
         cycles += 101000;
@@ -869,7 +924,7 @@ static void test_smi_budget(void)
 }
 static void test_power_barrier(void)
 {
-    struct model h; struct netif *d=&devices[0]; struct task fake_worker;
+    struct model h; struct netif *d=devices[0]; struct task fake_worker;
     for (unsigned fault=0;fault<2;fault++) {
         model_setup(&h,d,M_RTL); CHECK(!model_attach(&h,d)); device_count=1;
         kmutex_init(&registration_mutex); input_active=bridge_tap.active=false;
@@ -905,7 +960,7 @@ static void external_irq(struct netif *d,bool on) { (void)d;(void)on; }
 static void external_fault(struct netif *d,const char *why) { CHECK(d->external_owner && why);external_faults++; }
 static void test_external_publication(void)
 {
-    memset(devices,0,sizeof(devices));device_count=0;initialized=true;shutting_down=false;
+    reset_netifs();device_count=0;initialized=true;shutting_down=false;
     worker=(struct task *)(uintptr_t)1;g_boot.flags=0;host_flags=0x200;external_polls=external_faults=0;
     struct netif_driver driver=net_e100;driver.name="ndis-model";driver.receive_poll=external_rx;
     driver.transmit=external_tx;driver.stop=external_stop;driver.link_state=external_link;driver.irq_enable=external_irq;
@@ -927,14 +982,14 @@ static void test_external_publication(void)
     d=netif_publish_external(&pci,&driver,&context,address,8,false,external_fault);CHECK(d && d->link==NET_LINK_DOWN);
     netif_quarantine(d,"synthetic");CHECK(d->quarantined && external_faults==1 && config_writes==writes);
     CHECK(!netif_publish_external(&pci,&driver,&context,address,9,true,external_fault));
-    memset(devices,0,sizeof(devices));device_count=0;worker=0;initialized=false;
+    reset_netifs();device_count=0;worker=0;initialized=false;
     puts("PASS external netif publication, private RX copy, EAGAIN, netctl state, stop and quarantine ownership");
 }
 /* f6-06 x f1-110: the S5 barrier stops an NDIS-published netif through its
  * external owner: EAGAIN refuses the barrier, success is idempotent. */
 static void test_external_power_barrier(void)
 {
-    memset(devices,0,sizeof(devices));device_count=0;initialized=true;shutting_down=false;
+    reset_netifs();device_count=0;initialized=true;shutting_down=false;
     worker=(struct task *)(uintptr_t)1;g_boot.flags=0;host_flags=0x200;external_polls=external_faults=0;
     kmutex_init(&registration_mutex);input_active=bridge_tap.active=false;power_lock_fault=-1;power_worker_alive=false;
     struct netif_driver driver=net_e100;driver.name="ndis-model";driver.receive_poll=external_rx;
@@ -949,13 +1004,13 @@ static void test_external_power_barrier(void)
     CHECK(!net_power_quiesce() && !d->running && !d->quarantined && !worker && power_reaps==reaps+1);
     CHECK(!net_power_quiesce() && !external_faults && config_writes==writes);
     CHECK(!netif_publish_external(&pci,&driver,&context,address,12,true,external_fault)); /* shutting down */
-    memset(devices,0,sizeof(devices));device_count=0;worker=0;initialized=false;shutting_down=false;
+    reset_netifs();device_count=0;worker=0;initialized=false;shutting_down=false;
     puts("PASS external netif under the power barrier: owner stop refusal, stop proof, idempotent retry, no publication after shutdown");
 }
 static void test_power_sleep(void)
 {
     for (enum model_kind kind=M_RTL;kind<=M_NE;kind++) {
-        struct model h; struct netif *d=&devices[0]; model_setup(&h,d,kind);
+        struct model h; struct netif *d=devices[0]; model_setup(&h,d,kind);
         shutting_down=false; CHECK(!model_attach(&h,d)); device_count=1;
         unsigned pages=page_count, released=releases, irqs=irq_adds;
         gen_t generation=d->generation; uint8_t *dma=d->dma;
@@ -981,9 +1036,19 @@ static void test_profile_admission(void)
     CHECK(!model_attach(&h, &d)); CHECK(!netif_stop(&d)); g30_driver = NULL;
     puts("PASS G30B NIC disabled/wrong-driver admission: no resource, DMA, PCI writes or IRQ changes");
 }
-int main(void)
+int main(int argc, char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
+    reset_netifs();
+    if (argc == 2 && !strcmp(argv[1], "--sis900")) {
+        test_sis900(); printf("SiS900: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--forcedeth")) {
+        test_forcedeth(); printf("forcedeth: %u checks PASS\n", checks); return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "--r8169")) {
+        test_r8169(); printf("r8169: %u checks PASS\n", checks); return 0;
+    }
     test_profile_admission(); test_power_sleep(); test_media_options();
     test_external_publication();
     test_smi_budget();
@@ -996,9 +1061,12 @@ int main(void)
     test_arp();
     test_public_state();
     test_second_set();
+    test_sis900();
+    test_forcedeth();
+    test_r8169();
     test_power_barrier();
     test_external_power_barrier();
     test_worker_events();
-    printf("net: %u checks PASS (production framework, eight NIC register/DMA models, ARP)\n", checks);
+    printf("net: %u checks PASS (framework/reference NIC regressions, nine register/DMA models, ARP)\n", checks);
     return 0;
 }

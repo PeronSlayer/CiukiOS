@@ -56,7 +56,8 @@ int dosvm_clipboard_interrupt(struct dosvm *v,struct v86_frame *f)
         if (!error && op==3 && data[bytes-1]) error=-EINVAL;
     }
     if (!error) error=clipboard_upcall(v,op,format,data,&bytes);
-    if (!error && op==5 && (!bytes || !dosvm_range(v,address,bytes,true) || dosvm_write(v,address,data,bytes))) error=-EFAULT;
+    if (!error && op==5 && (!bytes || !dosvm_range(v,address,bytes,true) || !dosvm_user_buffer(v,address,bytes) ||
+                            dosvm_write(v,address,data,bytes))) error=-EFAULT;
     clipboard_free(physical);
     if (op==4 || op==9) {
         vm_low(&f->tf.eax,error ? 0 : bytes&65535);
@@ -72,7 +73,7 @@ int dosvm_clipboard_reflect(struct dosvm *v,struct v86_frame *f,uint16_t image)
     returned.tf.cs=0xf000; returned.tf.eip=DPMI_RM_RETURN;
     vm_low(&returned.tf.user_esp,(uint16_t)(returned.tf.user_esp+6));
     returned.tf.eflags=(returned.tf.eflags&~0x0cd5u)|(image&0x0cd5u)|V86_VM|V86_IF|2u;
-    v->monitor.vif=(image&V86_IF)!=0; *f=returned;
+    v86_set_vif(&v->monitor, (image&V86_IF)!=0); *f=returned;
     return 0;
 }
 int dosvm_clipboard_client(struct dosvm *v,unsigned op,struct ciuki_dosvm_command *c)
@@ -96,6 +97,8 @@ int dosvm_clipboard_client(struct dosvm *v,unsigned op,struct ciuki_dosvm_comman
     } else if (!e) {
         c->clip.serial=v->clipboard.serial; c->clip.op=v->clipboard.op;
         c->clip.format=v->clipboard.format; c->clip.bytes=v->clipboard.bytes;
+        uint32_t page=0;if(dosvm_file_session)(void)dosvm_file_session(v,0,0,&page);
+        c->clip.code_page=page;
         n=(v->clipboard.op==3 || v->clipboard.op==CIUKI_DOSVM_CLIP_SCREEN) ? v->clipboard.bytes : 0;
         if (n>c->clip.capacity) e=-ENOSPC;
         else if (n) memcpy(temp,v->clipboard.data,n);
@@ -121,6 +124,7 @@ void dosvm_clipboard_checkpoint(struct dosvm *v)
     uint8_t *data=clipboard_alloc(&physical);
     if (!data) return;
     uint32_t n=0; int e=0;
+    v->fullscreen_transfer_ax=0; /* fx-acc4: a kernel copy, not a guest INT 10h */
     dosvm_fullscreen_model_begin(v);
     for (unsigned y=0;y<=rows && !e;y++) {
         uint8_t raw[320]; unsigned used=columns;

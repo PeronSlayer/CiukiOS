@@ -14,7 +14,13 @@
 /* argv: [--channel-fd=N] [--test=<name>] [path]. Returns 0, or 2 on a bad
  * argument (the process exit status, as the other desktop clients). */
 int acc_args(int argc, char **argv, const char *test_name, int *channel, int *test, const char **path);
+/* A drive-letter name as the native path (returns 1 when converted, 0 when already native, -errno). */
+int acc_native_path(const char *in, char *out, size_t cap);
 int acc_set_wallpaper(struct du_window *, const char *path);
+/* Publish a closed, synced sibling stage. Existing regular files are moved to
+ * a unique sibling backup first; recoverable failures restore them. Consumes
+ * the stage on success/error. A backup is retained if rollback itself fails. */
+int acc_publish_file(const char *stage, const char *path);
 /* Window size from CIUKI_DISPLAY=<w>x<h>, clamped to the given preferred size. */
 void acc_window_size(int preferred_w, int preferred_h, int *w, int *h);
 

@@ -16,8 +16,10 @@
 #include "report_link.h"
 #include <ciuki/abi.h>
 #include <ciuki/tzdata.h>
+#include <ciuki/tzdefault.h>
 #include <stdint.h>
 #include "../../sdk/private/provision.h"
+#include "../sysrecovery/recovery_set.h"   /* fx-bc-st2: System Recovery */
 struct acct_io; /* apps/accounts/adapter.h: protected store I/O of the repair target */
 
 #define ST_W 640                       /* design size; larger modes centre it */
@@ -43,6 +45,7 @@ enum st_page {
     ST_PAGE_STATUS,    /* unattended stop: the status id */
     ST_PAGE_RESCUE, ST_PAGE_TEXT,
     ST_PAGE_REPAIR,    /* sec-user-02: confirmed lost-password repair from Rescue */
+    ST_PAGE_RECOVERY,  /* fx-bc-st2: System Recovery from Rescue */
     ST_PAGES
 };
 /* Kernel-evaluable refusals of plan §3.2 (screen 12). */
@@ -67,6 +70,8 @@ struct st_volume { char letter; uint8_t usb, writable; char label[33], fs[8]; };
 struct st_cd { uint8_t present, ready, slot, unit; char model[41]; uint32_t generation; };
 struct st_size { uint64_t bytes, alloc_bytes; uint32_t files; uint8_t known; };
 
+/* fx-testerlogs round 4: progress and Cancel of a publication (publish_file). */
+struct st_write_progress { void *ctx; void (*step)(void *, uint64_t done, uint64_t total); volatile int *cancel; };
 struct st_host {
     void *ctx;
     uint64_t (*monotonic)(void *);                                        /* ns */
@@ -86,8 +91,8 @@ struct st_host {
     int (*release)(void *, char *out, size_t cap);
     int (*read_file)(void *, const char *path, char *buf, size_t cap, size_t *length); /* -EFBIG: too big */
     int (*write_file)(void *, const char *path, const char *buf, size_t length);      /* USB only */
-    int (*copy_file)(void *, const char *from, const char *to, char *buffer, size_t cap); /* bounded streaming, USB destination */
-    int (*make_dir)(void *, const char *path);                                        /* USB only */
+    /* fx-testerlogs round 3: copy_file and make_dir (the raw dated rescue
+     * copy's) are retired with st_rescue_copy; no unfiltered log export. */
     int (*list_dir)(void *, const char *path, char (*names)[64], unsigned cap);
     /* Runs /Programs/hwreport headless (--rescue --text-fd=3) and returns the
      * report text it produced (report_link.h). 0 with the text in buffer and
@@ -107,6 +112,42 @@ struct st_host {
      * identified installed volume for the confirmed account repair only. */
     int (*entropy)(void *, void *, size_t);
     int (*repair_io)(void *, char letter, struct acct_io *out);
+    int (*power_query)(void *);                                         /* QUERY bits or -errno */
+    /* fx-bc-st2: the native path of a drive path (System Recovery reads the
+     * recovery set and writes the identified installation through it). */
+    int (*native_path)(void *, const char *dos, char *out, size_t cap);
+    /* Current local-RTC offset in seconds; -ENOTSUP for a UTC RTC. Setup
+     * preserves this wall calendar when choosing its initial zone. */
+    int (*rtc_offset)(void *, int32_t *seconds);
+    /* fx-testerlogs round 2 (review finding 7): USB only, like write_file,
+     * but the bytes go to a new exclusively created temporary file in the
+     * same folder, which is synced and renamed over `path` only when
+     * complete (one FAT rename-replace transaction). Any failure removes the
+     * temporary and leaves an earlier file at `path` as it was. Round 4
+     * (review-testerlogs-3 finding 11): written in chunks, `progress` (may
+     * be NULL) reports the bytes written and its *cancel, checked after
+     * every chunk and before the sync and the rename, stops with
+     * -ECANCELED and nothing published. What an interrupted publication
+     * left in the folder (CIUKxxxx.TMP, an empty CIUKILOG.ZIP) older than
+     * 15 minutes is removed first. */
+    int (*publish_file)(void *, const char *path, const char *buf, size_t length, const struct st_write_progress *progress);
+    /* fx-testerlogs round 2 (review finding 9): read-only raw sectors of
+     * ATA disk `disk` (slot * 2 + unit), absolute LBA; never writes. */
+    int (*read_sectors)(void *, unsigned disk, uint64_t lba, uint32_t count, void *buf);
+};
+/* fx-bc-st2: System Recovery (recovery.c; engine apps/sysrecovery/recovery_offline.c). */
+struct st_recovery_set { char letter; char path[SR_PATH]; struct sr_manifest manifest; uint64_t bytes; int64_t modified; };
+struct st_recovery {
+    struct st_recovery_set sets[4];
+    unsigned set_count, target_count;
+    int set_choice, target_choice, state, pending;     /* state: 0 ready, 1 done, 2 aborted, 3 failed, 4 import cancelled */
+    /* pending: 0 none, 1 decided, 2 undecided, 3 damaged journal (lease);
+     * fx-sfix-r7: 4 first-start import waiting (PENDING), 5 damaged PENDING. */
+    char targets[4]; uint64_t volumes[4];
+    uint32_t sids[4][3];                                /* fx-sfix-r7: each installation's machine SID */
+    int error;                                          /* the last run's result */
+    void *fault_ctx; int (*fault)(void *, const char *);
+    struct sr_offline_job job;
 };
 
 /* sec-user-02 accounts (user-security-contract.md 3.6, 5.1-5.3). Secrets
@@ -114,7 +155,7 @@ struct st_host {
  * and are wiped on Back, Cancel, finish and error. The seed holds salted
  * verifiers only, built when the Passwords page is accepted. */
 #define ST_SECRET_FIELDS 4
-#define ST_SECRET_BYTES 64
+#define ST_SECRET_BYTES 512   /* 0..127 UTF-8 scalars */
 struct st_accounts {
     char secret[ST_SECRET_FIELDS][ST_SECRET_BYTES];  /* password, confirmation, recovery, confirmation */
     uint8_t seed[CIUKI_PROVISION_SEED_BYTES];
@@ -130,7 +171,7 @@ struct st_repair {
     char names[18][32];
 };
 
-struct st_hw_row { uint8_t mark; char name[20]; char text[200]; };
+struct st_hw_row { uint8_t mark; char name[20]; char text[200]; char shown[240]; };   /* fx-l10n: text stays English for the report, shown is the UI language */
 struct st_line { const char *text; uint8_t entry, font, mark; uint32_t ink; int y, h; };
 struct st_view { struct st_line lines[384]; unsigned count; int scroll, content, selected, dragging, grab; struct du_rect box; int id; };
 
@@ -140,6 +181,8 @@ struct st_app {
     enum st_page page, back_page, rescue_return;   /* where Text and Rescue return */
     enum st_stop stop;
     int quit, restart_requested, power_requested;
+    int power_action, power_terminal;  /* pending OFF/REBOOT, terminal after progress */
+    uint64_t power_next, power_deadline;
     /* ACPI power button with no desktop (lead decision 2026-10-23): the
      * coalesced request count last seen, a request waiting for a free dialog
      * slot, and a confirmed power off that waits for the copy to stop. */
@@ -165,7 +208,7 @@ struct st_app {
     char *link_text; size_t link_length;    /* CIUKIREP.TXT text received from the f9-07 program */
     /* pages */
     int kbd, tz, clock_utc, net_manual;
-    int tz_chosen;                      /* G1: the user picked the zone (no keyboard default) */
+    int tz_chosen;                      /* G1: the user picked the zone (no locale default) */
     char clock_text[24]; int clock_edited; int64_t clock_shown;
     char status_line[96];
     char licence_names[ST_LICENCES_MAX][64]; char licence_labels[ST_LICENCES_MAX][96]; unsigned licence_count;
@@ -192,6 +235,10 @@ struct st_app {
     struct st_accounts acct;
     struct st_repair repair; int repair_state, repair_choice, repair_volumes;
     char repair_letters[8]; char repair_status[200];
+    struct st_recovery recovery;            /* fx-bc-st2 */
+    /* fx-testerlogs round 3 (P2-12): a Rescue log collection is running
+     * (the page's Collect button reads Cancel, Esc cancels too). */
+    int collecting; volatile int collect_cancel;
 };
 
 /* app.c */
@@ -201,7 +248,9 @@ int st_turn(struct st_app *);              /* one input/tick/render/present cycl
 void st_run(struct st_app *);              /* until quit */
 void st_key(struct st_app *, unsigned code, int value);   /* synthesised keys (tests) */
 void st_goto(struct st_app *, enum st_page);
+int st_language_choose(struct st_app *, const char *code);   /* fx-l10n: "it" | "en" */
 void st_render(struct st_app *);
+struct du_rect st_text_caret(struct du_ui *,const struct du_widget *,void *);
 const char *st_page_name(enum st_page);
 void st_log(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 void st_record(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
@@ -216,8 +265,12 @@ enum {
     ST_ID_TEXT = 60,
     ST_ID_SECRET = 70,                     /* + field index (sec-user-02 masked password fields) */
     ST_ID_REPAIR = 76, ST_ID_REPAIR_RUN, ST_ID_REPAIR_VOLUME = 80, /* + volume index */
+    ST_ID_LANG_EN = 90, ST_ID_LANG_IT,     /* fx-l10n: the Welcome page language choice */
+    ST_ID_RECOVERY = 92, ST_ID_RECOVERY_RUN, /* fx-bc-st2: System Recovery */
+    ST_ID_RECOVERY_SET = 110,              /* + set index (4) */
+    ST_ID_RECOVERY_TARGET = 114,           /* + installation index (4) */
     ST_DLG_EXIT = 100, ST_DLG_HELP, ST_DLG_ERROR, ST_DLG_CANCEL, ST_DLG_MESSAGE, ST_DLG_PREPARE, ST_DLG_SHUTDOWN,
-    ST_DLG_POWER, ST_DLG_REPAIR
+    ST_DLG_POWER, ST_DLG_REPAIR, ST_DLG_RECOVERY, ST_DLG_COLLECT
 };
 /* app.c actions shared with pages.c */
 void st_action(struct st_app *, int id);
@@ -249,9 +302,13 @@ extern const struct st_keyboard st_keyboards[]; extern const unsigned st_keyboar
 /* G1: the bundled zones with their daylight-saving rules (ciuki/tzdata.h). */
 #define st_zones ciuki_tz_zones
 #define st_zone_count ((unsigned)CIUKI_TZ_ZONE_COUNT)
+extern const char *const st_zone_names[];   /* fx-l10n: catalog markers of the zone labels */
+extern const unsigned st_zone_names_count;
+const char *st_zone_label(unsigned zone);   /* fx-l10n: zone label in the UI language */
 int st_zone_find(const char *id);                       /* -1 when not bundled */
 int32_t st_zone_offset(int zone, int minutes, int64_t utc);         /* seconds east, zone<0: fixed minutes */
 int64_t st_zone_local_to_utc(int zone, int minutes, int64_t local); /* wall time to UTC */
+int64_t st_clock_basis(struct st_app *, int64_t utc);
 extern const char *const st_tips[]; extern const unsigned st_tip_count;
 int st_zone_index(int minutes);   /* first bundled zone with this standard offset */
 uint64_t st_required_estimate(const struct st_app *, uint32_t components);
@@ -276,12 +333,30 @@ void st_view_wheel(struct st_view *, int ticks);
 int st_view_click(struct st_view *, int x, int y);  /* entry index or -1 */
 const char *st_pool(struct st_app *, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
 /* rescue.c */
-int st_rescue_copy(struct st_app *, char *result, size_t cap);
+/* fx-testerlogs: CIUKILOG.ZIP (apps/hwreport/bundle.h) from the installed disk to the USB volume:
+ * machine, held and profile logs, the raw boot status and black box; published only when complete.
+ * Round 3 (review-testerlogs-2 P2-11, P2-12): prepare lists the sources (failures recorded),
+ * generates the Hardware Report and plans the archive with its size estimate, writing nothing;
+ * run writes it with progress and Cancel (progress may be NULL) and publishes it; collect does
+ * both without a window (st_rescue_copy is retired: no unfiltered export). */
+struct st_rescue_job;
+int st_rescue_prepare(struct st_app *, struct st_rescue_job **, char *result, size_t cap);
+uint64_t st_rescue_estimate(const struct st_rescue_job *, uint64_t *upper);
+char st_rescue_drive(const struct st_rescue_job *);
+struct hr_bundle_progress;
+int st_rescue_run(struct st_app *, struct st_rescue_job *, const struct hr_bundle_progress *, char *result, size_t cap);
+void st_rescue_free(struct st_rescue_job *);
+int st_rescue_collect(struct st_app *, char *result, size_t cap);
+/* Show a complete, partial or failed collection result; no disk/network I/O. */
+void st_rescue_result(struct st_app *, const char *result, int error);
+/* The f9-07 Hardware Report of this computer into a->link_text (0), or a
+ * negative errno with `reason` and a->link_length 0 (report_link.h reasons). */
+int st_rescue_report_fetch(struct st_app *, char reason[ST_LINK_REASON]);
 int st_save_report(struct st_app *, char *result, size_t cap);
 int st_usb_volume(const struct st_app *);   /* index in volumes[] of the first USB FAT volume, or -1 */
 /* accounts.c (sec-user-02): seed recipe and confirmed lost-password repair */
 int st_password_valid(const char *);          /* 8..63 printable ASCII bytes */
-int st_account_name_valid(const char *);      /* 1..31 [A-Za-z0-9_-], not reserved */
+int st_account_name_valid(const char *);      /* fx-accounts2: account_rules.h new name, not reserved */
 void st_secret_wipe(void *, size_t);
 int st_seed_build(uint8_t out[CIUKI_PROVISION_SEED_BYTES], const char *name, const char *user_password,
                   const char *recovery_password, int (*entropy)(void *, void *, size_t), void *ctx);
@@ -289,6 +364,11 @@ int st_repair_inspect(const struct acct_io *, struct st_repair *);
 int st_repair_execute(const struct acct_io *, const char *password, int (*entropy)(void *, void *, size_t), void *ctx,
                       struct st_repair *);
 void st_accounts_clear(struct st_app *);      /* wipe secrets and the seed */
+/* recovery.c (fx-bc-st2) */
+void st_recovery_open(struct st_app *);
+void st_recovery_confirm(struct st_app *);
+void st_recovery_run(struct st_app *);
+void st_recovery_status(const struct st_app *, char *out, size_t cap);
 /* inf.c helpers used by the flow */
 int st_answers_load(struct st_app *);       /* 1 found and valid, 0 none, -1 stop (status set) */
 int st_licences_load(struct st_app *);

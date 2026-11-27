@@ -1,0 +1,214 @@
+/* Executable Win16 host, private runtime boundary (P1-P6).
+ * SPDX-License-Identifier: MIT */
+#ifndef CIUKI_WIN16_HOST_H
+#define CIUKI_WIN16_HOST_H
+#include "../rt/mixed16.h"
+#include "../ui/runtime_binding.h"
+#include "winmem.h"
+#define W16_HOST_EXPORTS 2048u
+#define W16_FLAT_THUNKS 8u
+#define W16_MAPLS_MAX 64u
+#define W16_CALL16_BYTES 512u
+#define W16_NATIVE_LIBRARIES 64u
+#define W16_NATIVE_PROCS 256u
+struct w16_host;
+struct w16_host_ops {
+    uint32_t (*tid)(void *);
+    void (*wait)(void *, volatile uint32_t *, uint32_t);
+    void (*wake)(void *, volatile uint32_t *);
+    void (*pause)(void *);
+    uintptr_t (*resolve)(void *, const char *, const char *);
+    int (*probe)(void *, uint32_t, uint32_t, int);
+    uint32_t (*worker)(void *, struct w16_host *, unsigned, uint32_t *);
+    int (*queue_count)(void *, uint32_t, uint32_t *);
+    uint32_t (*launch_pe)(void *, const char *, uint16_t);
+    uint32_t (*dos)(void *, struct w16_task *, struct ciuki_w32_win16_args *);
+    void (*fault)(void *, const struct ciuki_w32_win16_args *, const char *);
+    void (*trace)(void *, const char *, unsigned, const char *);
+    void (*demand)(void *, const char *, unsigned, const char *, int);
+    /* win16fix: a USER bridge refusal the group survives (reason, error), e.g. a nested
+     * callback level past W16UI_DEPTH declined with 0; null in fixtures that do not log. */
+    void (*diagnostic)(void *, const char *, uint32_t);
+    void (*nudge)(void *, uint32_t);
+    void (*ack_nudge)(void *);
+    /* Join the prior native worker before its task slot is overwritten. */
+    void (*reap)(void *,unsigned);
+    /* fx-bc-w16c round 2, contract D02 amendment: the paired 32-bit DLL of a
+     * generic or flat thunk loads into this host process (LoadLibraryExA,
+     * GetProcAddress by name or ordinal, FreeLibrary) and runs as native
+     * flat code. call32 pushes count DWORDs (args[0] leftmost) and calls a
+     * stdcall target, or a cdecl one when its last argument is nonzero.
+     * Null operations fail the request (0) as a host without 32-bit DLLs. */
+    uint32_t (*load32)(void *,const char *,uint32_t,uint32_t);
+    uint32_t (*free32)(void *,uint32_t);
+    uint32_t (*proc32)(void *,uint32_t,const char *,uint32_t);
+    uint32_t (*call32)(void *,uint32_t,const uint32_t *,unsigned,int);
+    /* Flat thunk 16->32 (C16ThkSL01/C16ThkSL): calls the 32-bit thunk body
+     * with EBX = the flat 16-bit frame (EBX+22 = first argument, EBX+18 =
+     * the caller's return address) and EBP = the 32-bit return address
+     * slot; returns EAX and gives EDX and ECX (CL = argument bytes to pop). */
+    uint32_t (*call_sl)(void *,uint32_t,uint32_t,uint32_t *,uint32_t *);
+};
+/* fx-inst-win16: the cookie of a local heap's growth (Wine 10.0
+ * krnl386.exe16/local.c LOCAL_GrowHeap): the host and the heap whose DS
+ * segment GlobalReAlloc enlarges, its selector kept. */
+struct w16_local_grow {struct w16_host *host;struct w16_local_heap *heap;};
+struct w16_host_state {
+    struct ciuki_w32_win16_args frame;
+    struct w16_local_heap local;
+    struct w16_thunk_segment thunks;
+    uint16_t tdb, psp_block, env_block;
+    uint32_t task_vectors[7];          /* fx-inst-win16: the protected-mode vectors a task owns (TDB), see run.c task_vector */
+    uint32_t slot, tid, exit_code;
+    volatile uint32_t events;
+    volatile uint32_t start;
+    volatile uint32_t nudged;
+    uint8_t ready, running, waiting, exiting;
+    uint8_t escaped;
+    /* fx-is5win16: KERNEL.SetErrorMode's per-task mode (Wine 10.0 task.c
+     * keeps it in the TDB); FatalAppExit reads SEM_NOGPFAULTERRORBOX. */
+    uint16_t error_mode;
+    uint16_t library_uses[W16_MODULES_MAX];
+    /* fx-inst-win16: module slot + 1 whose self-loader runs now on this
+     * task (MyAlloc gives that module its blocks). */
+    uint32_t selfloading;
+    struct w16_local_grow grow;
+    /* Live 16->32 calls on this task's own native thread. Provider reentry
+     * temporarily reacquires the token; unrelated workers cannot enter. */
+    uint32_t native_depth;
+    /* slack: bytes below sp the nested call may leave on return (a 32->16
+     * flat-thunk callee pops only the arguments it declares, Wine QT_Thunk). */
+    struct {uint16_t ss, slack; uint32_t sp;} boundary[W16_CALLBACK_DEPTH];
+};
+struct w16_host {
+    struct w16_host_ops ops;
+    void *cookie;
+    const struct w16_memory_ops *memory;
+    void *memory_cookie;
+    const struct w16_run_ops *run;
+    void *run_cookie;
+    struct w16_selector_manager selectors;
+    struct w16_global_heap globals;
+    struct w16_stub_table stubs;
+    struct w16_loader loader;
+    struct w16_task tasks[W16_TASKS_MAX];
+    struct w16_host_state state[W16_TASKS_MAX];
+    struct w16ui ui;
+    struct w16ui_binding binding;
+    struct w16_export exports[W16_HOST_EXPORTS];
+    struct w16_builtin builtins[16];
+    uint32_t export_count, builtin_count;
+    uint32_t load_policy; /* explicit per-launch W16_LDR_ALLOW_USE32 opt-in */
+    uint16_t interrupt_stubs;
+    uint16_t init_order[W16_MODULES_MAX], init_count;
+    uintptr_t clock;
+    void *lz[16];
+    volatile uint32_t token, epoch, dying;
+    uint32_t recursion, directed, locked;
+    volatile uint32_t session_end;     /* fx-inst-win16: an accepted ExitWindows ended the session (run.c) */
+    uint32_t polling;
+    uint8_t initialized[W16_MODULES_MAX];
+    struct w16_local_heap *library_local[W16_MODULES_MAX];
+    struct w16_local_grow library_grow[W16_MODULES_MAX];
+    /* fx-inst-win16 round 3: local heaps another DLL makes in a GlobalAlloc block it owns (the OLE 2 libraries
+     * call LocalInit on one); keyed by the block's selector, dropped when the block is gone. */
+    struct {uint16_t selector;struct w16_local_heap *heap;struct w16_local_grow grow;} block_local[16];
+    const char *failure;
+    uint16_t return32;
+    uint16_t bios_ivt,bios_bda,bios_rom,bios_zero;
+    struct {uint32_t procedure,registers;uint8_t used;} real_callbacks[W16_RM_CALLBACKS_MAX];
+    uint32_t protected_vectors[256],real_vectors[256];
+    struct {uint32_t base,bytes,token;} linear[W16_GLOBAL_BLOCKS_MAX];
+    uint32_t linear_sequence;
+    struct w16_winmem winmem;
+    /* fx-inst-win16: WIN87EM helper code (win87em.c) and the emulator state
+     * Wine 10.0 dlls/win87em.dll16/win87em.c keeps in statics. */
+    uint16_t fpu_code;
+    uint16_t fpu_ref,fpu_cw1,fpu_cw2,fpu_sw2,fpu_int02;
+    /* fx-bc-w16c: DPMI 0007h/0008h/0009h parameters a client set while the
+     * descriptor they form is outside this process's window (base 0, an
+     * unset limit): kept here, the LDT entry not present, until a later
+     * call makes the descriptor valid. */
+    struct {uint32_t low,high;uint8_t used;} deferred[W16_LDT_CAPACITY];
+    /* fx-bc-w16c round 2: flat-thunk connections (ThunkConnect16 SL01 data
+     * of a 16-bit DLL, the paired 32-bit DLL and its target table). */
+    struct {uint32_t sl16,targets,module32;char dll16[W16_MODULE_NAME],dll32[128];uint8_t used,loading;} flat[W16_FLAT_THUNKS];
+    struct {uint32_t td32,module32;uint16_t slot;uint8_t used;} ls[W16_FLAT_THUNKS];
+    struct {uint32_t module,uses,pending;} native_libraries[W16_NATIVE_LIBRARIES];
+    struct {uint32_t module,address;} native_procs[W16_NATIVE_PROCS];
+    /* fx-bc-w16c round 3: MapLS aliases (Wine selector.c: one 64 KiB data
+     * selector per base, reference counted, kept for reuse until the host
+     * ends). */
+    struct {uint32_t base;uint16_t selector,count;} maps[W16_MAPLS_MAX];
+};
+/* fx-bc-w16c round 3: a 32->16 flat-thunk call (KERNEL32 QT_Thunk and
+ * FT_Thunk, Wine 10.0 krnl386.exe16/thunk.c). args is the linear address of
+ * the argument block on the 32-bit stack (bytes long, at most
+ * W16_CALL16_BYTES); bit n of map marks the DWORD at args+2n as a flat
+ * pointer into the block (FT_Thunk), passed as a 16:16 pointer to its copy
+ * on the 16-bit stack. eax..edi are loaded for the callee; eax, ecx, edx
+ * and popped (argument bytes the callee removed) come back. copy_back
+ * returns the block from the 16-bit stack after the call (FT_Thunk).
+ * fx-followups1 (Wine 10.0 krnl386.exe16/thunk.c Common32ThkLS and
+ * OT_32ThkLSF, which clean the caller's frame from the 16-bit EBX and ESP):
+ * ebx and esp come back as well, esp being the callee's SP (an offset in
+ * its stack segment) when it returned, so esp - the block's SP is popped.
+ * W16_CALL_LONG_RETURN: the callee returns with a 0x66 far return (the
+ * "8 byte return address for use with 0x66 lret" of Common32ThkLS): the
+ * host pushes a 32-bit offset and a 32-bit selector slot instead of the
+ * 16-bit far pair. */
+#define W16_CALL_LONG_RETURN 1u
+struct w16_call16 {
+    uint32_t target, args, bytes, map;
+    uint32_t eax, ebx, ecx, edx, esi, edi;
+    uint32_t popped, copy_back;
+    uint32_t esp, flags;
+};
+uint32_t w16_host_call16(struct w16_host *, struct w16_call16 *);
+uint32_t w16_host_map_ls(struct w16_host *, uint32_t);
+void w16_host_unmap_ls(struct w16_host *, uint32_t);
+uint32_t w16_host_map_sl(struct w16_host *, uint32_t);
+uint32_t w16_host_init(struct w16_host *, const struct w16_host_ops *, void *,
+    const struct w16_memory_ops *, void *, const struct w16_ldt_ops *, void *,
+    const struct w16_run_ops *, void *, w16_open_fn, void *);
+int w16_host_destroy(struct w16_host *, int);
+/* fx-inst-win16 (run.c): runs a self-loading module's BootApp and
+ * LoadAppSeg (Wine 10.0 NE_LoadAllSegments) on task i, then makes it READY. */
+uint32_t w16_host_selfload(struct w16_host *, unsigned, unsigned);
+uint32_t w16_host_task_entry(struct w16_host *, unsigned);
+int32_t w16_host_open_module(struct w16_host *, unsigned, unsigned);
+uint32_t w16_host_task(struct w16_host *, const uint8_t *, uint32_t, const char *,
+                       const char *, const char *, uint16_t, unsigned *);
+uint32_t w16_host_execute(struct w16_host *, unsigned);
+void w16_host_retire_module(void *, uint32_t);
+int w16_host_enter(struct w16_host *, unsigned);
+void w16_host_leave(struct w16_host *);
+void w16_host_yield(struct w16_host *, uint16_t);
+int w16_host_poll(struct w16_host *);
+void w16_host_before_wait(struct w16_host *, uint32_t *);
+void w16_host_after_wait(struct w16_host *, uint32_t);
+int w16_host_native_enter(struct w16_host *);
+void w16_host_native_leave(struct w16_host *,int);
+uint32_t w16_host_compat_flags(struct w16_host *, const char *);
+int w16_host_callback(void *, struct w16_task *, const struct w16_callback_frame *, uint32_t *);
+/* Used by USE32 extenders: full-width code/stack, independent CS.D and SS.B. */
+uint32_t w16_host_call32(struct w16_host *, unsigned, struct w16_address32,
+                        const uint32_t *, unsigned, uint32_t *);
+uint32_t w16_host_event(struct w16_host *, unsigned, int *);
+/* KERNEL32 ThunkConnect32 of a paired 32-bit DLL loaded in this process
+ * (linear addresses of its ThunkData32 and of its thunk-data name). */
+uint32_t w16_host_thunk_connect32(struct w16_host *, uint32_t, uint32_t, const char *, const char *, uint32_t, uint32_t);
+uint32_t w16_host_release_module(struct w16_host *,unsigned,unsigned);
+/* fx-is5win16 (run.c): the first builtin import an NE image cannot bind. */
+uint32_t w16_host_missing_import(struct w16_host *,const uint8_t *,uint32_t,char *,unsigned);
+uint32_t w16_host_lz(struct w16_host *,unsigned,unsigned,const uint32_t *);
+void w16_host_lz_close_task(struct w16_host *,unsigned);
+void w16_host_lz_destroy(struct w16_host *);
+int32_t w16_host_openfile(struct w16_host *,unsigned,uint32_t,uint32_t,unsigned);
+/* fx-is5win16 (search.c, files.c): the Windows 3.1 search order for a name without a
+ * path (current directory, Windows, system, the task's directory, PATH). */
+typedef int (*w16_probe_fn)(void *,const char *,char *,uint32_t);
+uint32_t w16_search(const char *,const char *,const char *,const char *,const char *,const char *,
+                    w16_probe_fn,void *,char *,uint32_t);
+void w16_host_search_context(struct w16_host *,unsigned,char *,char *,const char **,const char **);
+#endif

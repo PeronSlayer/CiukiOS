@@ -135,6 +135,68 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(set(p.name for p in directory.iterdir()),{'result.json','serial.log'})
         self.assertEqual(result['host']['effective_limits']['memory.swap.max'],'0')
         self.assertTrue(result['cleanup']['clean']);self.assertTrue(result['cleanup']['qmp_quit'])
+    def test_ntfs_fixture_uses_mode_aware_checker_and_rejects_its_failure(self):
+        self.case['fixtures']=[{'generator':'mkntfs','kind':'clean','seed':1}]
+        path=self.root/'ntfs.img';path.write_bytes(b'before')
+        fixture={'generator':'mkntfs','kind':'clean','path':str(path),'sha256':runner.sha(path)}
+        path.write_bytes(b'expected writable change')
+        manifest={'sha256':'fixture','declared':self.case['fixtures'],'manifest':[fixture]}
+        with patch.object(runner,'prepare_fixtures',return_value=manifest), \
+             patch.object(runner.ntfs_fixtures,'verify_fixture') as check, \
+             patch.object(runner.ntfs_fixtures,'verify_records') as compare:
+            result,_=self.run_fake()
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            check.assert_called_once_with(fixture,result['observed'],
+                                          result['initial_blockstats'].get('ciuki-ntfs'),
+                                          result['observed_blockstats_final'].get('ciuki-ntfs'))
+            compare.assert_called_once_with(fixture,result['observed'])
+            self.assertEqual(fixture['independent_comparison'],'pass')
+            check.side_effect=ValueError('NTFS persisted data mismatch')
+            result,directory=self.run_fake()
+            self.assertEqual(result['outcome'],'fail')
+            self.assertIn('NTFS persisted data mismatch',result['reason'])
+            self.assertTrue((directory/'run.qcow2').exists())
+
+    def test_ntfs_backend_statistics_survive_guest_failure_and_verifier_errors(self):
+        self.case['fixtures']=[{'generator':'mkntfs','kind':'dirty','seed':1}]
+        path=self.root/'ntfs.img';path.write_bytes(b'unchanged read-only fixture')
+        fixture={'generator':'mkntfs','kind':'dirty','oracle':{},'path':str(path),'sha256':runner.sha(path)}
+        manifest={'sha256':'fixture','declared':self.case['fixtures'],'manifest':[fixture]}
+        zero={k:0 for k in ('rd_bytes','rd_operations','wr_bytes','wr_operations','flush_operations')}
+        changed={**zero,'wr_bytes':512,'wr_operations':1,'flush_operations':1}
+        # Backend device, node-name and protocol parent are different QMP
+        # identities. Only the named backend's counters describe this fixture.
+        initial=[{'device':'ide0-hd0','node-name':'ciuki-ntfs','stats':zero},
+                 {'device':'ciuki-ntfs','node-name':'#block789','stats':zero,'parent':{'stats':changed}}]
+        final=[{'device':'ide0-hd0','node-name':'ciuki-ntfs','stats':changed},initial[1]]
+        stats={'initial':initial,'final':final}
+        with patch.object(runner,'prepare_fixtures',return_value=manifest), \
+             patch.object(runner.ntfs_fixtures,'verify_records'):
+            result,_=self.run_fake(blockstats=stats)
+            self.assertEqual(result['outcome'],'pass',result['reason'])
+            self.assertEqual(fixture['blockstats'],{'initial':zero,'final':zero})
+            for records in ([{'event':'BEGIN'},{'event':'END','status':'FAIL'}],
+                            [{'event':'BEGIN'},{'event':'DATA','tick':'9999'},{'event':'END','status':'PASS'}]):
+                result,directory=self.run_fake(records=records,blockstats=stats)
+                self.assertEqual(result['outcome'],'fail')
+                self.assertEqual(result['observed_blockstats_final']['ciuki-ntfs'],zero)
+                self.assertNotIn('lacks QMP',result['reason'])
+                commands=[json.loads(line)['execute'] for line in (directory/'qmp.log').read_text().splitlines()
+                          if 'execute' in json.loads(line)]
+                self.assertEqual(commands.count('query-blockstats'),2)
+                self.assertLess(max(i for i,c in enumerate(commands) if c=='query-blockstats'),commands.index('quit'))
+            # A second failure in the disk oracle must not hide END FAIL.
+            path.write_bytes(b'unexpected write')
+            result,_=self.run_fake(records=[{'event':'BEGIN'},{'event':'END','status':'FAIL'}],blockstats=stats)
+            self.assertEqual((result['outcome'],result['reason']),('fail','kernel reported FAIL'))
+            self.assertEqual(fixture['verification_error'],'NTFS fixture changed during read-only case')
+            self.assertEqual(fixture['independent_comparison'],'fail')
+            # Real absence still fails closed, without fabricated zero counters.
+            path.write_bytes(b'unchanged read-only fixture')
+            result,_=self.run_fake(blockstats={'initial':initial[:1],'final':final[:1]})
+            self.assertEqual((result['outcome'],result['reason']),('fail','NTFS fixture lacks QMP block statistics'))
+            self.assertEqual(fixture['blockstats'],{'initial':None,'final':None})
+
     def test_canonical_selector_safe_and_profile_platform(self):
         profile=json.loads((ROOT/'tests/profiles/qemu-e500.json').read_text())
         for suffix in (' safe=1',' platform=e500 safe=1'):
@@ -312,6 +374,33 @@ class RunnerTests(unittest.TestCase):
             with self.subTest(records=records):
                 result,directory=self.run_fake(records=records)
                 self.assertEqual(result['outcome'],'fail');self.assertTrue((directory/'run.qcow2').exists());self.assertTrue(result['cleanup']['clean'])
+    def test_play_outer_budget_does_not_hit_the_early_host_deadline(self):
+        from guest_time import GuestTime
+        class PlaySession:
+            tier = 'titles'
+            waits_open = False
+            player = type('Player', (), {'complete': True})()
+            def __init__(self, case, run_id, image, fixtures, directory, root, **kwargs):
+                self.parser = runner.Parser(run_id, case['probe'])
+                self.parser.guest_time = GuestTime()
+                self.parser.guest_time.measured_rate = .1
+            def observe(self, *args): pass
+            def tick(self, *args): pass
+            def pending(self): return {}
+            def finish(self, result): pass
+        self.case.update(kind='win32-title', probe='win32-play',
+                         selector='f5:win32-play run={run_id}',
+                         win32={'workload': 'play-11', 'scene': 'default-play'}, timeout=.35)
+        with patch.object(runner.win32_runner, 'validate_case', return_value='titles'), \
+             patch.object(runner.win32_runner, 'precheck'), \
+             patch.object(runner.win32_runner, 'Session', PlaySession):
+            result, _ = self.run_fake(records=[{'event': 'BEGIN'}, {'event': 'DATA', 'tick': '10000'}],
+                                      delayed_records=[{'event': 'END', 'status': 'PASS'}], delay=.6)
+        self.assertEqual(result['outcome'], 'pass', result['reason'])
+        self.assertFalse(result['timeout']['occurred'])
+        self.assertEqual(result['timeout']['basis'], 'guest-serial-rate')
+        self.assertAlmostEqual(result['timeout']['deadline_after_seconds'], 3.5)
+
     def test_missing_terminal_and_timeout(self):
         self.case['timeout']=.35
         result,_=self.run_fake(records=[{'event':'BEGIN'}])
@@ -377,9 +466,9 @@ class RunnerTests(unittest.TestCase):
             with res.SlotLock(lock) as c:self.assertEqual(c.index,0)
         self.assertEqual([p.name for p in res.slot_paths(self.root/'.qemu.lock')],['.qemu.slot0','.qemu.slot1'])
     def test_slot_count_environment_bounds(self):
-        for value,expected in (('',2),('1',1),('4',4)):
+        for value,expected in (('',2),('1',1),('4',4),('8',8)):
             with patch.dict(os.environ,{'CIUKI_RUNNER_SLOTS':value}):self.assertEqual(res.slot_count(),expected)
-        for value in ('0','5','x','-1'):
+        for value in ('0','9','x','-1'):
             with patch.dict(os.environ,{'CIUKI_RUNNER_SLOTS':value}),self.assertRaises(res.Refusal):res.slot_count()
     def test_slot_exhaustion_in_another_process(self):
         lock=self.root/'common.lock'
@@ -414,7 +503,7 @@ class RunnerTests(unittest.TestCase):
                  self.assertRaisesRegex(res.Refusal,'another qemu-system'):res.preflight(self.root,0)
     def test_sparse_disk_budget_refusal(self):
         runs=self.root/'build/test-runs';runs.mkdir(parents=True)
-        with (runs/'sparse').open('wb') as stream:stream.truncate(2*res.GIB+1)
+        with (runs/'sparse').open('wb') as stream:stream.truncate(res.run_budget()+1)   # 2 GiB per configured slot
         self.assertLess((runs/'sparse').stat().st_blocks*512,res.GIB)
         with self.assertRaisesRegex(res.Refusal,'disk budget'):self.run_fake()
         self.assertFalse((runs/'fixture').exists())
@@ -423,6 +512,9 @@ class RunnerTests(unittest.TestCase):
         for i in range(7):
             d=runs/str(i);d.mkdir();os.utime(d,(100+i,100+i))
         res.prune(runs);self.assertEqual(sorted(p.name for p in runs.iterdir()),['2','3','4','5','6'])
+        # A parallel slot still writing its run keeps it, whatever the directory's own mtime.
+        live=runs/'1';live.mkdir();(live/'serial.log').write_text('x');os.utime(live,(50,50))
+        res.prune(runs);self.assertIn('1',[p.name for p in runs.iterdir()])
     def test_serial_cap(self):
         result,directory=self.run_fake(records=[],flood=True)
         self.assertEqual(result['outcome'],'fail');self.assertIn('cap',result['reason'])
@@ -871,7 +963,10 @@ class RunnerTests(unittest.TestCase):
         harness=self.root/'console_arbitration.c'
         harness.write_text(r'''
 #define main framebuffer_fixture_main
+/* Supply the console harness's sleep stub instead of the framebuffer stub. */
+#define FBDEV_FIXTURE_SLEEP
 #include "tests/host/fbdev_test.c"
+#undef FBDEV_FIXTURE_SLEEP
 #undef main
 #undef GUARD
 #define CIUKI_CPU_H
@@ -880,6 +975,8 @@ static unsigned host_if = 0x200, irq_sections;
 static uint32_t irq_save(void) { unsigned old=host_if; host_if=0; irq_sections++; return old; }
 static void irq_restore(uint32_t flags) { host_if=flags; }
 const uint8_t font_cfn_regular[95+95*32] = { [95+('a'-32)*32+1] = 0x80 };
+const uint8_t font_cfn_sans[95+95*32] = { 0 };       /* f0-55 tagline font */
+const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Latin-1 glyphs */
 static unsigned prompt_serial;
 void serial_write(const char *s,size_t n) { CHECK(s && n && s[n-1]=='\n'); prompt_serial++; }
 void kpreempt_point(void) { }

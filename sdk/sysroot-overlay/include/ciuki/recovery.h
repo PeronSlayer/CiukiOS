@@ -10,6 +10,25 @@
  * status: this start's boot flags and the boot-status record (flags lacks
  * CIUKI_RECOVERY_VALID when the system volume has none). */
 int ciuki_recovery_status(struct ciuki_recovery_status *status);
+/* fx-hangdiag: how the previous boot ended (watchdog reset, unclean end,
+ * orderly), what it was doing, and this boot's lockup counts; report->text
+ * is the English summary. ENOSYS: a kernel without the detectors. */
+int ciuki_hang_report(struct ciuki_hang_report *report);
+/* fx-hangdiag2: a deliberate lockup (CIUKI_HANG_PROVOKE_SOFT or _HARD) that
+ * qualifies the detectors; administrators only. Dirty data is written first
+ * and the hardware watchdog restarts the computer, so it returns only when
+ * refused: EPERM, ENODEV (no armed hardware watchdog), EBUSY, ENOTSUP,
+ * ETIMEDOUT or EIO (the storage flush did not complete), EINVAL, ENOSYS. */
+int ciuki_hang_provoke(unsigned kind);
+/* fx-hungdump: the kernel's task-state dump (administrators): every task,
+ * or with CIUKI_TASK_DUMP_BLOCKED only those in a dependent wait (as
+ * Alt+SysRq+T and +W). The text ("[hungtask] ..." records, one per line) is
+ * copied to text (at most capacity bytes, NUL-terminated when it fits);
+ * out->bytes is the length copied, out->total the whole dump's. With
+ * CIUKI_TASK_DUMP_LOG it also goes to the serial line, the boot log and the
+ * network log when the kernel's log gate admits it (out->flags LOGGED).
+ * EPERM, EBUSY (another dump is being written), ENOSYS, EINVAL. */
+int ciuki_task_dump(uint32_t flags, char *text, size_t capacity, struct ciuki_task_dump *out);
 /* Selective startup classes and requests for the next start (EPERM
  * without the recovery authority, ENODEV without a boot-status sector). */
 int ciuki_recovery_configure(uint8_t disabled_classes, uint8_t requests);
@@ -20,6 +39,10 @@ int ciuki_recovery_enable(uint8_t classes);
 int ciuki_scandisk(unsigned drive, uint32_t flags, struct ciuki_scandisk *out);
 /* The check that ran on drive at this start (RAN clear: none). */
 int ciuki_scandisk_report(unsigned drive, struct ciuki_scandisk *out);
+/* Live startup integrity check: QUERY, SKIP, START. Mutations require an
+ * administrator; Skip omits the repair but not the consistency proof (the
+ * volume is writable at SKIPPED 100%); Start repairs a read-only volume. */
+int ciuki_scan_progress(unsigned drive, unsigned action, struct ciuki_scan_progress *out);
 /* sec-sysvc: SYSTEM services of call 99 (abi.h "SYSTEM services"). Each
  * returns 0, or -1 with errno (EPERM: not an administrator; ENOENT: no such
  * log, or LIST past the last entry).
@@ -40,6 +63,8 @@ int ciuki_system_log_write(unsigned scope, const char *name, int replace, const 
 int ciuki_driver_pack(struct ciuki_driver_pack_job *job);
 /* System File Checker "Restore file" (administrators): source + path must be
  * the baseline's original (EILSEQ otherwise, ENOENT: not in SFC.LST). */
+/* Administrator-only sealed catalogue file and SFC verification job. */
+int ciuki_component_change(struct ciuki_component_job *job);
 int ciuki_sfc_restore(const char *path, const char *source);
 /* sec-sysvc2: SYSTEM jobs and sealed boot settings of call 99 (abi.h
  * "sec-sysvc2"). Each returns 0, or -1 with errno.
@@ -50,4 +75,18 @@ int ciuki_sfc_restore(const char *path, const char *source);
  * EINVAL for text the kernel would not accept). */
 int ciuki_system_job(unsigned job, uint32_t *done);
 int ciuki_system_setting_set(unsigned setting, const char *text, size_t length);
+/* fx-ota: CiukiOS update packages (abi.h CIUKI_RECOVERY_UPDATE). The caller
+ * fills job->action (and job->path for STAGE); version/size are set here.
+ * STATUS is read-only for every session. STAGE applies live if safe, otherwise
+ * leaves the complete package pending; RETRY rechecks programs after they close.
+ * No action initiates a restart. phase/progress/title/components/in_use describe
+ * the installation and CIUKI_UPDATE_FLAG_RESTART marks deferred completion.
+ * Returns 0, or -1 with errno (EPERM: not an administrator; EILSEQ: bad
+ * signature or hash; ESTALE: built for another installed version; EBUSY: an
+ * unconfirmed update is armed; ENOENT: nothing to roll back). job->reason
+ * and the status fields are filled on every return. */
+int ciuki_update(struct ciuki_update_job *job);
+/* DOS_CONFIG/DOS_AUTOEXEC stage physical DOS startup text; DOS_BOOT accepts
+ * one byte ('0' disarm, '1' arm). They retain the administrator policy and
+ * sealed raw paths. Arm only after both startup files have committed. */
 #endif

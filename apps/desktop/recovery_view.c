@@ -5,6 +5,7 @@
 #include "desktop.h"
 #include "shell.h"
 #include <errno.h>
+#include "l10n.h"   /* fx-l10n */
 
 /* The Terminal's WIN: the normal desktop from here on (icons, no relaunch). */
 int desk_recovery_win(struct desktop *d)
@@ -19,9 +20,9 @@ int desk_recovery_win(struct desktop *d)
 void desk_recovery_paint(struct desktop *d, struct desk_box clip)
 {
     if (!d->safe_mode) return;
-    const char *label = "Safe mode";
+    const char *label = _("Safe mode");
     int w = desk_text_measure(desk_theme->font_large, label), h = 24, m = 8;
-    int top = DESK_BAR + m, bottom = (int)d->height - DESK_BAR - m - h;
+    int top = DESK_TOPBAR + m, bottom = (int)d->height - DESK_TASKBAR_H - m - h;
     int xs[2] = { m, (int)d->width - m - w }, ys[2] = { top, bottom };
     for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) {
         struct desk_box box = { xs[a], ys[b], w, h }, cut;

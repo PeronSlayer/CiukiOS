@@ -129,7 +129,7 @@ A cleared A bit alone never permits page reuse.
 Pressure episodes retain scanned/reclaimed and dirty/in-flight/pinned counts,
 faults/stalls, and per-owner resident deltas. One protected summary per
 second covers ongoing pressure and coalesces rapid completed episodes; exact
-owner deltas and physical resident/hot/cold counters accompany the 30-second ledger. Reporting runs
+owner deltas and physical resident/hot/cold counters accompany the 60-second ledger. Reporting runs
 in cpustat context, never in the allocator or IRQ. Host traces and slice
 CPU measurements are in `build/codex/f0-48-report.md`; no physical or QEMU
 qualification is claimed here.
@@ -333,7 +333,7 @@ NORMAL low is `max(1024, usable_NORMAL/32)` pages, with integer division;
 high is twice low. Pressure enters strictly below low and clears strictly
 above high. DMA free headroom remains independent. The reporting task emits
 at most one protected crossing summary per second, retaining crossing and
-coalescing counts, plus a protected snapshot every 30 seconds. Snapshot IDs
+coalescing counts, plus a protected snapshot every 60 seconds. Snapshot IDs
 associate all lines of a snapshot even if another producer interleaves.
 Lifecycle profiles cover boot end, five seconds after the first desktop
 frame, audio start, the Files copy-start record, maximum-size VM creation and
@@ -341,6 +341,10 @@ VM teardown. Audio/refill and log hooks copy the counters and capture tick into 
 fixed pending snapshots; the reporter prints them in ordinary task context.
 A short copy therefore retains its copy-start snapshot even if it ends
 before printing. Repeated events preserve the first unprinted snapshot.
+After publication, each of the three pending-profile families admits at most
+one snapshot per 60 seconds (`fx-acc-serialcap`); repeated audio starts cannot
+turn short sounds into repeated full memory dumps. Explicit boot/probe/VM
+observation points retain their state-change records.
 These are observation points, not a claim of physical qualification.
 
 Pin tokens copy the object generation, PFN extent, address mask, byte
@@ -741,6 +745,18 @@ No boot-info ABI bits or fields are added.
   ranges whose pages all share the same permissions and cache attributes.
   The kernel image (read-only text and data), guard pages and MMIO always
   use 4 KiB pages. PGE MAY mark kernel pages global.
+  fx-tlb (2026-11-02, [validation](../validation/fx-tlb.md)): `vmm_init`
+  maps a 4 MiB direct-map block with one PDE (A and D preset, so it stays
+  bit-identical in every directory) only when CPUID reports PSE, the block
+  lies at or above 4 MiB, every byte is E820 RAM with no other descriptor in
+  it, no framebuffer overlaps it, the MTRRs give it one memory type, and it
+  is wholly outside the read-only image range (or wholly inside it, then
+  read-only). Other blocks, the image's mixed blocks, stacks and MMIO keep
+  4 KiB entries. When CPUID reports PGE, every kernel leaf carries G and
+  CR4.PGE is set after the CR3 load; no user entry is ever global. Kernel
+  leaves change only through `kmap`/`kunmap` (INVLPG) and the MTRR sequence
+  (PGE toggle); 4 MiB pages never change after boot. The boot record
+  `[mm] tlb` states the result.
 - Kernel pages are supervisor-only; `CR0.WP = 1`; kernel text and read-only
   data are mapped read-only.
 - RAM above 768 MiB is ignored and logged in F0–F4 (the targets have at most
@@ -864,6 +880,61 @@ never requires extension bytes. Unknown versions/tags/sizes are refused.
 OEM strings and the bounded mode inventory are copied values, never live
 firmware pointers. This amendment supersedes the earlier version-1-only check.
 
+### fx-edid amendment: bootinfo version 3 (2026-11-13)
+
+The v1 prefix remains frozen. The current loader emits version 3, size
+`0x1954`. The validator also accepts the original v1/`0x10F0` and
+v2/`0x1344` allocations without reading past their declared size. The v3 DISP
+block at `0x10F0` is 1748 bytes: the existing 212-byte controller prefix and
+128 twelve-byte mode records. It includes validated linear indexed 8-bit and
+direct-colour 15/16/24/32-bit BIOS modes, within 320x200 through 2048x2048 and
+the BIOS VRAM extent. The actual boot mode retains a slot in a full table.
+
+| Offset | Field | Meaning |
+| --- | --- | --- |
+| `0x17C4` | `edid_blocks`, u32 | 0–4 copied checksum-valid blocks |
+| `0x17C8` | `edid_port`, u32 | successful VBE/DDC controller unit, 0–3 |
+| `0x17CC` | `edid_extensions`, 3 × 128 bytes | blocks 1–3, base stays at `0x128` |
+| `0x194C` | `panel_width`, u16 | panel identification, zero if unknown |
+| `0x194E` | `panel_height`, u16 | panel identification, zero if unknown |
+| `0x1950` | `panel_source`, u32 | 0 unknown, 1 VBE/FP, 2 Savage, 3 NeoMagic |
+
+The kernel probes active panel registers after PCI discovery and before drivers
+claim VGA. It restores index latches and register locks. VBE/FP identifies an
+internal panel but does not establish active output routing; only confirmed
+active-panel state permits dimension-based scaling limits. The ACPICA worker
+can supply a copied `_DDC` buffer after EC/power service initialization. Raw
+firmware pointers never escape either source. Missing or truncated EDID is
+reported explicitly; register discovery does not set the EDID-valid flag.
+
+The module-versioned display and monitor query records are version 2 (1764 and
+3796 bytes). All native SDK clients must be rebuilt together. They expose 128
+hardware modes and 128 decoded monitor timing tuples. Boot selection remains
+direct colour first, with indexed 8-bit as a fallback; 15-bit stays a DOS format.
+The indexed desktop uses a fixed RGB332 palette installed through VBE 09h.
+The DirectDraw backend record also holds 128 modes; USER and DirectDraw
+enumerate each detected size at the composed presenter's 8/16/32-bit formats.
+
+DOS VBE reserves IDs `140h–1FFh` for 48 detected resolutions at 8/15/16/32 bpp.
+The boot desktop resolution is first, ensuring Quake can enumerate its indexed
+version even if the physical BIOS lists only direct colour. Exact hardware
+counterparts retain their BIOS ID privately; other formats use the VM buffer
+and window presenter. Native register programmers retain their existing mode
+admissions. One lazy buffer covers the larger of the admitted frame inventory and the
+BIOS-reported VRAM, rounded to 64 KiB (at least the previous 1 MiB), with
+the existing 16 MiB ceiling. DOS VBE page counts round each frame to 64 KiB.
+Full-screen DOS VBE uses the exact physical BIOS tuple; offscreen access
+requires a separate registry claim next to the stopped desktop framebuffer.
+If that claim conflicts, only the already-owned extent is reported.
+See [DOS VBE validation](../validation/fx-dosvesa.md) for CRTC, retrace and
+retained-state semantics.
+The existing VM memory commitment and allocation failures govern admission.
+No global RAM limit or physical memory reservation is raised.
+
+Source decisions and host evidence are recorded in
+[`docs/validation/fx-edid.md`](../validation/fx-edid.md). This amendment is
+implemented for lead review; hardware acceptance remains the lead's work.
+
 ## f0-26: explicit hardware check selection
 
 Flag bit 13 (`CBI_F_HW_CHECK`) selects the H boot-menu diagnostic page.
@@ -939,3 +1010,32 @@ moves to loader BSS after `sector`, so `loader_end` is `0x27841` (was
 menu stage's progress deadline is 5 minutes. Details:
 [startup-recovery](startup-recovery.md).
 
+## fx-vbefull amendment: firmware VBE mode information capture (2026-11-26)
+
+The loader keeps the video BIOS's complete answers for the DOS VM, which
+gives them to DOS programs from a window before the full screen that a VESA
+mode set enters ([fx-vbefull record](../validation/fx-vbefull.md)).
+A third scratch segment follows the converter index and the G30B profile
+bytes: `VBE_CAPTURE_SEG` = (`LOAD_BASE` + `1E000h`) >> 4, physical
+`3E000h`..`4603Fh`. `display_mode_copy` writes the 256-byte ModeInfoBlock
+(VBE Function 01h) of each display-table entry at entry index × 256, in the
+same step as its 12-byte record, so every entry below `mode_count` has its
+block and the scratch needs no fill. `display_controller_copy` writes the
+VbeInfoBlock's OemProductRev string (sanitised and truncated like the other
+three strings, then terminated) at offset `8000h`, the one string
+`ciuki_boot_info` has no field for. `loader_end` becomes `0x46040`
+(relative extent `1E000h` + 128 × 256 + 64); an assembly-time check keeps it
+below `80000h`. The fixed file stays 48 sectors (567 free bytes, 48 used by
+the capture code); `ciuki_boot_info` (structure, version, size, offsets) is
+unchanged.
+
+`dosboot_enter` stages a DOS kernel at `40000h`..`61000h`, which overlaps the
+capture, but it runs before `video_select` and does not return, so the
+capture is written only on the kernel path. `kmain` copies it
+(`core/vbe_firmware.c`) right after the loader progress trail, before
+`pmm_init`, when the reported extent covers it; a shorter extent (an older
+loader) leaves the DOS VM with the table entries only. The kernel accepts a
+block only when it passes the loader's own admission for the table entry of
+the same index (supported colour graphics, one plane, size, depth, memory
+model, pitch, linear flag and buffer, green mask size); the revision string
+only when it is printable ASCII with a terminator.

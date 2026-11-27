@@ -11,6 +11,10 @@ NAMES = ('fullscreen', 'registry', 'audio', 'gdi32', 'crash', 'user32',
 
 
 def owner(name):
+    if name.startswith('Imm'):
+        return 'imm32'
+    if name in ('CoInitialize', 'CoUninitialize', 'CoCreateInstance'):
+        return 'ole32'
     if name in ('memcpy', 'memset'):
         return 'ntdll'
     if name.startswith('Reg') and name != 'RegisterClassA':

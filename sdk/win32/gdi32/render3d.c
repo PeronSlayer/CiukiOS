@@ -22,6 +22,12 @@ static int gl_provider_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 #define GL_PROVIDER_FREE(p,n) gdi_free(p,n)
 #define GL_PROVIDER_COPY(d,s,n) w32_copy(d,s,n)
 #define GL_PROVIDER_ZERO(p,n) w32_fill(p,0,n)
+#ifndef W32_HOST_MODEL
+/* fx-q3-savage: 1 ms between back-pressure retries (provider.inc), the
+ * gate user32's pause_ms uses. */
+extern DWORD w32r_gate(DWORD,DWORD,DWORD,DWORD);
+#define GL_PROVIDER_PAUSE() ((void)w32r_gate(CIUKI_SYS_SLEEP_MS,1,0,0))
+#endif
 #include "../opengl32/provider.inc"
 #ifdef W32_HOST_MODEL
 const struct gl_hw_driver *w32_gdi_render3d_native(unsigned version) {

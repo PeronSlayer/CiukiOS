@@ -47,6 +47,104 @@ no second program icon catalogue is introduced.
 
 ## Decisions
 
+### Native sidecar icons (fx-progicon)
+
+Microsoft's [ExtractIconExA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexa)
+extracts small and large icons from executables or ICO files; index zero
+selects the first icon. [WM_GETICON](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-geticon)
+identifies the small caption icon and large Alt+Tab icon, with an explicit
+window icon taking precedence over the class default. The Windows 98
+Resource Kit, `wrkc31_3.htm` (local read-only `build/rskt`), describes
+`DefaultIcon` as the path and file containing the associated icon;
+`wrkc26_4.htm` records the shell's icon cache. These sources describe Windows
+behavior; the sidecar naming convention below is the native CiukiOS equivalent
+required by fx-progicon, not a Windows ELF convention.
+
+Decision: an ELF program under `/Programs`, including subfolders, uses
+`<full-program-path>.ico` (append `.ico`, retaining any executable suffix).
+Known built-in programs directly in `/Programs` retain their shared
+`program:<name>` Tango mapping. Unknown programs use their sidecar through
+the existing file-icon resolver, parser and asynchronous cache, with the
+generic executable icon on a missing, malformed or oversized sidecar.
+Sidecars must be regular files no larger than the parser's 4 MiB read budget.
+Nonstandard shell DPI sizes reuse the existing 1 MiB scaled-icon cache,
+keyed additionally by the file-icon generation so deferred publications and
+Refresh replace scaled pixels too.
+No new decoder, per-paint stat/read, or private application asset is needed.
+Shortcuts retain explicit IconLocation precedence and otherwise resolve the
+target through the same rule, including nested native programs.
+
+The shell retains the native executable's full launch path for window icons
+and sends it as an optional length-prefixed tail after WINDOW_INFO's title
+(the existing packet `argument` field). Old messages without a tail remain
+valid. The total message remains within 256 bytes; only a title is shortened
+when needed to fit a maximum-length path. Task Manager uses this path rather
+than the kernel's truncated basename. Its icon worker runs independently of
+the process refresh rate, including when refresh is paused. Cache invalidation
+on a shell refresh reloads sidecars; replacement is not polled on every frame.
+
+### Registered type icons: per file only for "%1" (filesperf3, 2026-11-20)
+
+Lead decision (fx-area-shell, filesperf3): icon lookups follow Windows 98. A type
+registered in HKCR whose `DefaultIcon` is `%1` (as `exefile` and `icofile`)
+shows each file's own icon, so its files are looked up per file; any other
+`DefaultIcon` value names the type's icon (file and index), which every file of
+the type shares. Sources: Windows 98 Resource Kit `wrkc31_3.htm` ("The
+DefaultIcon subkey contains the value for the path and file name that contains
+the associated icon") and `wrkc26_4.htm` (the shell's icon cache); Microsoft
+Learn, [How to Assign a Custom Icon to a File Type](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-assign-a-custom-icon-to-a-file-type)
+("the same icon will appear for every file of that type") and
+[How to Create Icon Handlers](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-create-icon-handlers)
+(per-file icons: `DefaultIcon` set to `%1`).
+
+Before, `du_file_icon_candidate` answered "per file" for every extension once
+the registry reader was installed (Files and the desktop install it), so each
+file of a 1,100-entry C:\WINDOWS\SYSTEM was a separate path-cache entry
+(more than the 512-entry cache) and its resolution asked the registry two or
+three times per file. Now (`fileicon.c`): the extension's `DefaultIcon`
+(`.ext\DefaultIcon`, else `<progid>\DefaultIcon`) is read once and kept per
+extension until the associations change (`du_file_icons_invalidate`);
+`du_file_icon_candidate` is true for `%1` types (and, as before, folders,
+extensionless files, own-icon types, shortcuts, PIF and URL files);
+`du_file_icon_type_key`/`du_file_icon_type` give the shared icon of any other
+registered type through one cache entry keyed by its location (`file|index`).
+Files (rows), the Open/Save list and desktop items draw it; the per-path
+resolution (`du_file_icon_resolve`, Properties) is unchanged. Tests:
+`file_icons_test.c` `assoc-cache` (shared entry, same pixels as the file's own
+resolution, refreshed on invalidation; `%1` per file).
+
+### Shortcut gap completion (fx-lnkicons, 2026-10-29)
+
+Research: the Windows 98 Resource Kit, local read-only
+`/home/peronslayer/Desktop/CiukiOS/build/rskt/wrkc06_2.htm`, “Configuring
+the Start and Programs Menus” and “Customizing the Taskbar”, describes
+shortcuts to applications/documents and folder-backed icon toolbars.
+It does not specify the binary icon formats or the Find Target selection
+algorithm. Microsoft's [ExtractIconExA](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-extracticonexa)
+defines group enumeration and signed resource indices; [Resource File
+Formats](https://learn.microsoft.com/en-us/windows/win32/menurc/resource-file-formats)
+defines the group/image split. Microsoft's [MS-DOS Encyclopedia, Appendix K](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/appendix-k/)
+defines NE resource offsets and alignment. Microsoft's [PNG icon format
+description](https://devblogs.microsoft.com/oldnewthing/20101022-00/?p=12473%2F)
+specifies a bare PNG stream with alpha, without a DIB header or AND mask;
+this is a Vista extension explicitly required by this directive, not Windows
+98 behavior. [Shell Links](https://learn.microsoft.com/en-us/windows/win32/shell/links)
+documents the target icon and link overlay. [SHOpenFolderAndSelectItems](https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shopenfolderandselectitems)
+documents parent-folder selection (an XP API, cited for the operation rather
+than as a Windows 98 implementation claim).
+
+The existing `iconx.c` already shares bounded positional PE/NE/ICO parsing
+across consumers. `apps/files/vfs.c` contains the bounded RT_VERSION reader;
+the directive's `peversion.inc` is absent in this source state. Extend the
+existing icon core rather than introduce another resource parser. Preserve
+its freestanding users through an optional PNG decoder callback, enabled by
+the native file-icon service using the already vendored, static stb decoder.
+Bound PNG source bytes, dimensions and decoder allocations; pass all source
+reads through the core's read budget. Reuse the existing worker/cache for
+the Change Icon group count and paged previews. Find Target sends one literal
+`--select=<native path>` argument to Files, which selects only after its
+asynchronous folder scan completes. Drive mapping stays in `fm_posix_path`.
+
 * **One bounded core**, `apps/libdeskui/iconx.c`: freestanding (no libc, no
   heap, integer arithmetic only), compiled into libdeskui, the Win32 USER
   facade and ciukishell. It detects ICO/CUR/ANI/BMP/PE/NE/DOS, walks PE and
@@ -59,15 +157,16 @@ no second program icon catalogue is introduced.
   hostile file returns an error and the caller shows the type's default.
 * **Image choice**: the closest size, a larger image on a tie (a downscale
   looks better than an upscale), then the deepest colour, then directory
-  order; an image that does not decode (a Vista PNG, a truncated DIB) yields
-  to the next candidate. Windows 95 treats all depths of 8 bpp or more as
+  order; an image that does not decode (an unsupported PNG in a freestanding
+  consumer, a truncated DIB) yields to the next candidate. Windows 95 treats
+  all depths of 8 bpp or more as
   equal; CiukiOS draws in 32 bpp, so the deepest image is the right one.
 * **Inverted pixels** (AND = 1 over a non-black XOR colour, cursors) are shown
   opaque in the inverse colour, their look over a white background, since the
   compositor has no screen-inversion blend for icons.
 * **Resolution** (`fileicon.c`, `du_file_icon_resolve`): programs and
   libraries (`.exe .dll .cpl .scr .ocx .icl`) and `.ico .cur .ani` show
-  themselves; `.lnk`/`.ciuki` (CIUKLNK3 and MS-SHLLINK) show IconLocation, else
+  themselves; `.lnk`/`.ciuki` (CIUKLNK3/v4 and MS-SHLLINK) show IconLocation, else
   their target's icon (through further shortcuts), else the target's type;
   `.pif` shows its VMM 4.0 icon unless it is PIFMGR.DLL's (the MS-DOS
   default), else a Windows program target's icon, else the MS-DOS program

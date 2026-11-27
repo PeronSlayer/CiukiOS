@@ -63,25 +63,6 @@ ROLE_LOCAL      equ 2
 ROLE_EVENT      equ 3
 ARITH_FLAGS     equ 0x08d5          ; OF SF ZF AF PF CF
 
-; Switch to the private stack and enter one ROM gate. The far CALL leaves
-; exactly CS:return-site at stack_top-4, which the VMM verifies. The gate
-; is a synchronous monitor call: interrupts stay off on the private stack
-; and the caller's IF is restored with its FLAGS on its own stack.
-%macro GATE 2
-                pushf
-                cli
-                mov     [cs:saved_ss], ss
-                mov     [cs:saved_sp], sp
-                push    cs
-                pop     ss
-                mov     sp, stack_top
-                call    ROM_SEG:%1
-%2:
-                cli
-                mov     ss, [cs:saved_ss]
-                mov     sp, [cs:saved_sp]
-                popf
-%endmacro
 
 header:
                 dw      0xffff, 0xffff
@@ -114,15 +95,41 @@ flags_out       dw      0
 call_record     times CALL_BYTES db 0
 
 ; ---- gate subroutines: one call instruction (return site) per role ----
+; Switch to the private stack and enter one ROM gate. The far CALL leaves
+; exactly CS:return-site at stack_top-4, which the VMM verifies. The gate
+; is a synchronous monitor call: interrupts stay off on the private stack
+; and the caller's IF is restored with its FLAGS on its own stack. Every
+; caller reloads BX after the gate; busy keeps gates from nesting, so the
+; saved caller SS:SP is never live twice (fx-dosmem: one shared switch and
+; one shared return, three distinct far calls and return sites).
 gate_direct:
-                GATE    GATE_DIRECT, rs_direct
-                ret
+                call    gate_switch
+                call    ROM_SEG:GATE_DIRECT
+rs_direct:      jmp     short gate_back
 gate_local:
-                GATE    GATE_LOCAL, rs_local
-                ret
+                call    gate_switch
+                call    ROM_SEG:GATE_LOCAL
+rs_local:       jmp     short gate_back
 gate_event:
-                GATE    GATE_EVENT, rs_event
+                call    gate_switch
+                call    ROM_SEG:GATE_EVENT
+rs_event:
+gate_back:
+                cli
+                mov     ss, [cs:saved_ss]
+                mov     sp, [cs:saved_sp]
+                popf
                 ret
+gate_switch:
+                pop     bx                      ; return into gate_*
+                pushf
+                cli
+                mov     [cs:saved_ss], ss
+                mov     [cs:saved_sp], sp
+                push    cs
+                pop     ss
+                mov     sp, stack_top
+                jmp     bx
 
 ; AX = role, DS = CS. Never touches the register fields 10h-29h.
 prep:
@@ -139,10 +146,12 @@ prep:
                 mov     [call_record+C_SERIAL], ax
                 mov     ax, [serial+2]
                 mov     [call_record+C_SERIAL+2], ax
-                mov     word [call_record+C_STATUS], 0xffff
-                mov     word [call_record+0x2a], 0
-                mov     word [call_record+0x2c], 0
-                mov     word [call_record+0x2e], 0
+                xor     ax, ax                  ; every caller reloads AX after prep
+                mov     [call_record+0x2a], ax
+                mov     [call_record+0x2c], ax
+                mov     [call_record+0x2e], ax
+                dec     ax
+                mov     [call_record+C_STATUS], ax      ; 0FFFFh
                 ret
 
 ; DS = CS after an event gate: AX = 0, the returned DOS error, or 1Fh.
@@ -158,6 +167,27 @@ event_result:
                 jnz     .done
                 mov     ax, GENERAL_FAILURE
 .done:          ret
+
+; DS = CS after a CRITICAL gate result: raise it through the kernel's own
+; INT 2Fh/1206h (FreeDOS CriticalError: genuine INT 24h frame on the user
+; stack). AX = INT 24h AH flags/AL drive, DI = cause, BP:SI = device; the
+; AX word pushed here is the 2F/1206h stack word directly above the INT
+; frame. Abort restarts the call as 4C00h and never returns. Returns the
+; INT 24h reply in AL with DS = CS; BP, SI and DI are not preserved.
+; Shared by the direct and local channels (fx-dosmem: one resident copy).
+raise_critical:
+                mov     byte [busy], 0
+                mov     ax, [call_record+C_AX]
+                mov     di, [call_record+C_DI]
+                mov     si, [call_record+C_SI]
+                mov     bp, [call_record+C_BP]
+                push    ax                      ; 2F/1206h stack word (INT 24h AX)
+                mov     ax, 0x1206
+                int     0x2f
+                add     sp, 2
+                push    cs
+                pop     ds
+                ret
 
 ; int far cdecl event_entry(UWORD event, UWORD psp, UWORD parent, UWORD kind)
 event_entry:
@@ -202,17 +232,7 @@ event_entry:
                 call    gate_event
                 mov     byte [busy], 0
                 call    event_result
-.out:
-                pop     es
-                pop     ds
-                pop     di
-                pop     si
-                pop     dx
-                pop     cx
-                pop     bx
-                popf
-                pop     bp
-                retf
+.out:           jmp     direct_entry.out        ; the same frame and epilogue
 
 ; int far cdecl direct_entry(iregs far *r): 1 = served (r updated), 0 = not
 direct_entry:
@@ -235,8 +255,12 @@ direct_entry:
                 cmp     byte [busy], 0
                 jne     .refused                ; no nested redispatch
                 mov     byte [busy], 1
+.first:         xor     bx, bx
+.issue:         push    bx
                 mov     ax, ROLE_DIRECT
                 call    prep
+                pop     bx
+                mov     [call_record+C_RETRY], bx
                 xor     bx, bx
 .copy_in:       mov     ax, [es:si+bx]          ; ax bx cx dx si di bp ds es
                 mov     [call_record+C_AX+bx], ax
@@ -249,6 +273,8 @@ direct_entry:
                 mov     [call_record+C_FRAME_SP], si
                 mov     word [call_record+C_ARG], 0
                 call    gate_direct
+                cmp     word [call_record+C_STATUS], STATUS_CRITICAL
+                je      .critical
                 mov     byte [busy], 0
                 les     si, [bp+6]
                 xor     ax, ax
@@ -270,7 +296,25 @@ direct_entry:
                 mov     [es:si+22], bx
                 mov     ax, 1
                 jmp     short .out
-.refused:       mov     word [es:si], GENERAL_FAILURE   ; no local fallback
+.critical:      ; The caller's iregs remain untouched until final completion.
+                ; INT 24h can make nested direct calls and overwrite the
+                ; shared record. Keep our BP on the kernel stack and rebuild
+                ; Retry from those original iregs, like the local channel.
+                push    bp
+                call    raise_critical
+                pop     bp
+                cmp     al, 1
+                jne     .critical_fail
+                mov     byte [busy], 1
+                les     si, [bp+6]
+                mov     bx, 1
+                jmp     .issue
+.critical_fail: mov     byte [busy], 0
+                les     si, [bp+6]
+                mov     ax, FAIL_ON_INT24
+                jmp     short .fail
+.refused:       mov     ax, GENERAL_FAILURE     ; no local fallback
+.fail:          mov     [es:si], ax
                 or      byte [es:si+22], 1
                 mov     ax, 1
 .out:
@@ -362,18 +406,7 @@ local_entry:
                 pop     ds
                 pop     bp
                 retf
-.critical:      ; AX = INT 24h AH flags/AL drive, DI = cause, BP:SI = device
-                mov     byte [busy], 0
-                mov     ax, [call_record+C_AX]
-                mov     di, [call_record+C_DI]
-                mov     si, [call_record+C_SI]
-                mov     bp, [call_record+C_BP]
-                push    ax                      ; 2F/1206h stack word (INT 24h AX)
-                mov     ax, 0x1206
-                int     0x2f
-                add     sp, 2
-                push    cs
-                pop     ds
+.critical:      call    raise_critical
                 mov     byte [busy], 1
                 mov     bp, sp                  ; restore the original inputs
                 mov     si, call_record+C_ARG
@@ -413,10 +446,49 @@ local_entry:
                 popf
                 retf    2
 
+strategy:
+                mov     [cs:request], bx
+                mov     [cs:request+2], es
+                retf
+
+; DOS sends INIT first and once. Until a successful INIT sets state 1 the
+; whole image is loaded, so the INIT dispatch runs from the discarded part
+; (fx-dosmem); a failed INIT keeps nothing resident or linked. Every later
+; request is answered here: error, done, unknown command.
+interrupt:
+                cmp     byte [cs:state], 0
+                jne     .unknown
+                jmp     init_interrupt
+.unknown:       push    es
+                push    bx
+                les     bx, [cs:request]
+                mov     word [es:bx+3], 0x8103  ; error, done, unknown command
+                pop     bx
+                pop     es
+                retf
+
 ; int far cdecl late_bind(void far *record): phase 1, called once by the
-; kernel after init_kernel(). The kernel filled 30h-AFh; this driver adds
-; its registered fields and the generation.
+; kernel after init_kernel(). Once the bind is decided (state 2 bound or
+; 3 refused) this resident entry refuses without entering the body below,
+; which the private stack has reclaimed by then.
 late_bind:
+                cmp     byte [cs:state], 1
+                je      late_bind_once
+                mov     ax, GENERAL_FAILURE
+                retf
+
+; ---- private stack; its low part first holds the once-only bind code ----
+; fx-dosmem: late_bind_once, fill_driver_fields and the identity run once,
+; from the kernel's late binder, before any direct or local call exists.
+; The event gate never suspends (no INT 24h callback), so while they run
+; only the 4-byte gate return address at stack_top-4 is in use; the first
+; later gate takes the whole area as stack. Same bytes, not resident twice.
+                align   2
+stack_bottom:
+; late_bind body, entered from the resident late_bind while state is 1.
+; The kernel filled 30h-AFh; this
+; driver adds its registered fields and the generation.
+late_bind_once:
                 push    bp
                 mov     bp, sp
                 pushf
@@ -511,12 +583,19 @@ fill_driver_fields:
                 pop     si
                 ret
 
-strategy:
-                mov     [cs:request], bx
-                mov     [cs:request+2], es
-                retf
+driver_identity db      'CIUKIDF2 F3-57 1'
+overlay_end:
+                ; the bind code must leave headroom below the gate frame
+                times   0 - ((overlay_end - stack_bottom) > (STACK_BYTES - 64)) db 0
+                times   STACK_BYTES - (overlay_end - stack_bottom) db 0
+stack_top:
+resident_end:
 
-interrupt:
+; ---------------- discarded after INIT ----------------
+
+; The original interrupt routine, entered from the resident one while
+; state is 0 (INIT not yet run).
+init_interrupt:
                 push    ax
                 push    bx
                 push    cx
@@ -547,15 +626,6 @@ interrupt:
                 pop     bx
                 pop     ax
                 retf
-
-driver_identity db      'CIUKIDF2 F3-57 1'
-
-                align   16
-stack_bottom    times STACK_BYTES db 0
-stack_top:
-resident_end:
-
-; ---------------- discarded after INIT ----------------
 
 ; ES:BX = request header, DS = CS.
 init:

@@ -42,6 +42,11 @@ struct fw_ops {
      * not advance while the task waits to run). NULL: wall clock. */
     uint64_t (*run_clock)(void);
     void (*sleep_request)(void);
+    /* Private reset-wake backend. prepare reserves/validates low RAM and
+     * writes only the FACS wake fields. finish restores their old values. */
+    int (*wake_prepare)(uint32_t facs);
+    void (*wake_finish)(void);
+    int (*sleep_enter)(int (*)(void *),void *);
 };
 extern const struct fw_ops fw_kernel_ops;
 extern const struct fw_ops *fw_os;

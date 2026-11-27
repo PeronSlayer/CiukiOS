@@ -2,7 +2,9 @@
  * Clipped integer drawing primitives. Text, bevels and faces follow the
  * current theme (apps/desktop/theme.c). */
 #include "deskui.h"
+#include "l10n.h"
 #include "../desktop/sounds.h"
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,9 +23,13 @@ int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint
     if (c) c->clip = du_intersection(old, box);
     do {
         char line[512]; size_t n = 0, word = 0, used = 0;
-        const char *start = s;
+        const char *start = s, *long_cluster = NULL;
         while (*s && *s != '\n' && n + 5 < sizeof(line)) {
-            desk_utf8_decode(s, &used); if (!used) used = 1;
+            used=du_emoji_cluster(s,(size_t)-1);
+            if (used>=sizeof(line)-n) {
+                if (!n) { long_cluster=s; s+=used; }
+                break;
+            }
             memcpy(line + n, s, used); line[n + used] = 0;
             if (du_text_width(line) > box.w && n) break;
             if (*s == ' ' || *s == '\t') word = n;
@@ -33,7 +39,8 @@ int du_text_wrap(struct du_canvas *c, struct du_rect box, const char *text, uint
         line[n] = 0;
         if (c) {
             int y=box.y+lines*pitch;
-            if (!strncmp(line,"---",3)) {
+            if (long_cluster) du_text_n(c,box.x,y,long_cluster,1,ink);
+            else if (!strncmp(line,"---",3)) {
                 du_hline(c,box.x,y+3,box.w,DU_SHADOW);
                 du_hline(c,box.x,y+4,box.w,DU_HILITE);
             } else {
@@ -294,52 +301,212 @@ void du_triangle(struct du_canvas *c, int cx, int cy, int dir, int size, uint32_
 }
 
 size_t du_utf8_prev(const char *s, size_t n)
-{
-    if (!n) return 0;
-    do n--; while (n && ((unsigned char)s[n] & 0xc0) == 0x80);
-    return n;
-}
-
+{ return du_emoji_previous(s,n); }
 size_t du_utf8_next(const char *s, size_t n)
-{
-    if (!s[n]) return n;
-    n++;
-    while (((unsigned char)s[n] & 0xc0) == 0x80) n++;
-    return n;
-}
-
+{ return n+du_emoji_cluster(s+n,(size_t)-1); }
 size_t du_cells(const char *s)
 {
-    size_t n = 0;
-    for (; *s; s++) if (((unsigned char)*s & 0xc0) != 0x80) n++;
+    size_t n=0;
+    while(*s) { s+=du_emoji_cluster(s,(size_t)-1);n++; }
     return n;
 }
 
 int du_text_width(const char *s) { return desk_text_measure(desk_theme->font_ui, s); }
 int du_text_width_font(int font, const char *s) { return desk_text_measure(font, s); }
 
+/* filesperf3 (lead decision 2026-11-20): the toolkit's glyph cache, shared by every program that draws
+ * text with libdeskui. The built-in faces are pre-rasterised coverage atlases (ui_fonts.h, static const),
+ * so what a GDI-style font cache would keep -- the glyph's rendered form -- is kept here as the glyph's
+ * coverage runs: for each glyph row, the spans of covered pixels (alpha > 0 for smoothed text, alpha >=
+ * 104 for unsmoothed text, the same threshold as before). Drawing walks the runs instead of every pixel
+ * of the glyph box, writes solid ink for full coverage and, for partial coverage, reads a per-(ink, paper)
+ * blend table filled on first use: the mixed pixel of a coverage value over the background colour the
+ * text is drawn on. Every pixel gets exactly the value the per-pixel path wrote (mix() of the same ink,
+ * the same destination's colour bits and the same coverage), so frames stay byte-identical
+ * (toolkit_glyph_cache_test.c compares the two paths). Per thread, allocated at the first text drawn and freed
+ * when the thread ends; a full table is emptied and refilled (glyphs are keyed by their atlas entry). */
+#define GLYPH_FACES 16u           /* face x smoothing tables; the built-in faces are 7 */
+#define GLYPH_RUNS 16384u          /* coverage runs of all glyphs */
+#define GLYPH_INKS 8u              /* blend tables */
+struct glyph_run { uint8_t row, x, n; };
+struct glyph_entry { uint16_t first, count; };
+/* One face in one smoothing mode: the runs of each atlas glyph by its index (font_codes.h), built on first use. */
+struct glyph_face { const struct desk_font *face; uint8_t mode, used; uint8_t built[(DESK_FONT_CODE_COUNT + 7) / 8];
+                    struct glyph_entry entry[DESK_FONT_CODE_COUNT]; };
+struct glyph_blend { uint32_t ink, paper, value[256]; };
+struct glyph_cache {
+    struct glyph_face face[GLYPH_FACES];
+    struct glyph_run run[GLYPH_RUNS];
+    unsigned runs, blend_next;
+    struct glyph_blend blend[GLYPH_INKS];
+    unsigned long hits, misses, resets;   /* du_glyph_cache_stats */
+};
+static pthread_key_t glyph_key;
+static pthread_once_t glyph_once = PTHREAD_ONCE_INIT;
+static int glyph_key_ok;
+static void glyph_key_make(void) { glyph_key_ok = !pthread_key_create(&glyph_key, free); }
+static struct glyph_cache *glyph_cache(void)
+{
+    if (pthread_once(&glyph_once, glyph_key_make) || !glyph_key_ok) return NULL;
+    struct glyph_cache *gc = pthread_getspecific(glyph_key);
+    if (gc) return gc;
+    if (!(gc = calloc(1, sizeof(*gc)))) return NULL;
+    for (unsigned k = 0; k < GLYPH_INKS; k++) gc->blend[k].paper = 0xffffffffu;   /* never a 24-bit colour: unused */
+    if (pthread_setspecific(glyph_key, gc)) { free(gc); return NULL; }
+    return gc;
+}
+static void glyph_cache_empty(struct glyph_cache *gc)
+{ memset(gc->face, 0, sizeof(gc->face)); gc->runs = 0; gc->resets++; }
+/* The table of a face in a smoothing mode (aa: 0 or 1). */
+static struct glyph_face *glyph_face(struct glyph_cache *gc, const struct desk_font *f, int aa)
+{
+    for (unsigned k = 0; k < GLYPH_FACES; k++) {
+        struct glyph_face *t = &gc->face[k];
+        if (t->used && t->face == f && t->mode == (uint8_t)aa) return t;
+        if (!t->used) { t->used = 1; t->face = f; t->mode = (uint8_t)aa; return t; }
+    }
+    glyph_cache_empty(gc);
+    struct glyph_face *t = &gc->face[0];
+    t->used = 1; t->face = f; t->mode = (uint8_t)aa;
+    return t;
+}
+static int glyph_on(const uint8_t *alpha, unsigned i, int aa) { return aa ? alpha[i] != 0 : alpha[i] >= 104; }
+/* The coverage runs of atlas glyph `index`, built from its atlas entry on first use. NULL: not cacheable
+ * (the whole pool would not hold it); *table is reloaded when building emptied the cache. */
+static const struct glyph_entry *glyph_runs(struct glyph_cache *gc, struct glyph_face **table, int index)
+{
+    struct glyph_face *t = *table;
+    if (t->built[index >> 3] & (1u << (index & 7))) { gc->hits++; return &t->entry[index]; }
+    const struct desk_glyph *g = &t->face->glyphs[index];
+    const uint8_t *alpha = t->face->alpha + g->offset;
+    unsigned need = 0, w = g->w, h = g->h;
+    for (unsigned r = 0; r < h; r++) for (unsigned x = 0; x < w; x++)
+        if (glyph_on(alpha, r * w + x, t->mode) && (!x || !glyph_on(alpha, r * w + x - 1, t->mode))) need++;
+    if (need > GLYPH_RUNS) return NULL;
+    if (gc->runs + need > GLYPH_RUNS) {
+        const struct desk_font *f = t->face; int aa = t->mode;
+        glyph_cache_empty(gc);
+        t = *table = glyph_face(gc, f, aa);
+    }
+    struct glyph_entry *e = &t->entry[index];
+    e->first = (uint16_t)gc->runs; e->count = (uint16_t)need;
+    for (unsigned r = 0; r < h; r++) for (unsigned x = 0; x < w;) {
+        if (!glyph_on(alpha, r * w + x, t->mode)) { x++; continue; }
+        unsigned x0 = x;
+        while (x < w && glyph_on(alpha, r * w + x, t->mode)) x++;
+        gc->run[gc->runs++] = (struct glyph_run){(uint8_t)r, (uint8_t)x0, (uint8_t)(x - x0)};
+    }
+    t->built[index >> 3] |= (uint8_t)(1u << (index & 7));
+    gc->misses++;
+    return e;
+}
+static uint32_t mix(uint32_t a, uint32_t b, unsigned alpha);
+/* The blend table of an ink over a paper colour (24-bit values; mix() reads only those bits), filled whole when made. */
+static struct glyph_blend *glyph_blend(struct glyph_cache *gc, uint32_t ink, uint32_t paper)
+{
+    ink &= 0xffffffu; paper &= 0xffffffu;
+    for (unsigned k = 0; k < GLYPH_INKS; k++)
+        if (gc->blend[k].paper == paper && gc->blend[k].ink == ink) return &gc->blend[k];
+    struct glyph_blend *b = &gc->blend[gc->blend_next++ % GLYPH_INKS];
+    b->ink = ink; b->paper = paper;
+    for (unsigned a = 0; a < 256; a++) b->value[a] = mix(ink, paper, a);
+    return b;
+}
+/* Paint one cached glyph whose box is gx,gy (g->w x g->h) clipped to v: the same pixels and values
+ * as the per-pixel loop in text_font_rows. */
+static void glyph_paint(struct glyph_cache *gc, const struct glyph_entry *s, const struct desk_font *f, const struct desk_glyph *g,
+                        struct du_canvas *c, struct du_rect v, int gx, int gy, uint32_t colour, int aa, struct glyph_blend **blend)
+{
+    const struct glyph_run *run = gc->run + s->first, *end = run + s->count;
+    const uint8_t *alpha = f->alpha + g->offset;
+    uint32_t ink = colour & 0xffffffu;
+    int vx1 = v.x + v.w, vy1 = v.y + v.h;
+    for (; run < end; run++) {
+        int yy = gy + run->row;
+        if (yy < v.y) continue;
+        if (yy >= vy1) break;   /* runs are in row order */
+        int x0 = gx + run->x, x1 = x0 + run->n;
+        if (x0 < v.x) x0 = v.x;
+        if (x1 > vx1) x1 = vx1;
+        if (x0 >= x1) continue;
+        uint32_t *dst = c->pixels + (size_t)yy * (size_t)c->width;
+        if (!aa) { for (int x = x0; x < x1; x++) dst[x] = ink; continue; }
+        const uint8_t *src = alpha + (size_t)run->row * g->w + (x0 - gx);
+        if (!*blend) {   /* the first partial pixel of a string picks its paper (its background colour) */
+            int x = x0; const uint8_t *q = src;
+            while (x < x1 && *q == 255) { x++; q++; }
+            if (x < x1) *blend = glyph_blend(gc, colour, dst[x]);
+        }
+        const struct glyph_blend *b = *blend;
+        if (!b) { for (int x = x0; x < x1; x++) dst[x] = ink; continue; }   /* full coverage only */
+        const uint32_t paper = b->paper, *value = b->value;
+        for (int x = x0; x < x1; x++) {
+            unsigned a = *src++;
+            uint32_t d = dst[x] & 0xffffffu;
+            dst[x] = d == paper || a == 255 ? value[a] : mix(colour, d, a);   /* value[255] is the ink */
+        }
+    }
+}
+void du_glyph_cache_stats(unsigned long *hits, unsigned long *misses, unsigned long *resets)
+{
+    struct glyph_cache *gc = glyph_cache();
+    if (hits) *hits = gc ? gc->hits : 0;
+    if (misses) *misses = gc ? gc->misses : 0;
+    if (resets) *resets = gc ? gc->resets : 0;
+}
+/* Test switch (toolkit_glyph_cache_test.c): 0 draws every glyph pixel by pixel, the path before the cache. */
+int du_glyph_cache_enabled = 1;
+
 static void text_font_rows(struct du_canvas *c, int font, int x, int y, const char *s, size_t chars, uint32_t colour)
 {
-    if(desk_appearance_active) {
+    /* fx-ciukigram2: a zoomed font id (DESK_FONT_ZOOMED + id) is scaled like an appearance font. */
+    if(desk_appearance_active || font>=DESK_FONT_ZOOMED) {
         struct desk_paint target=painter(c);
         desk_paint_text_n_aa(&target,font,x,y+desk_font_cap(font),s,chars,colour,desk_theme->text_aa);
         return;
     }
     const struct desk_font *f=desk_font(font);
     int baseline=y+desk_font_cap(font), aa=desk_theme->text_aa;
+    DESK_TEXT_AUDIT("draw", s, chars, x, baseline, desk_text_measure_n(font, s, chars), desk_font_line(font), c->clip.x, c->clip.y, c->clip.w, c->clip.h);
     /* fx-15: cull by the glyph boxes, not by the pen or the capital line.
      * Ascenders reach the font's ascent above the baseline and a negative
      * left bearing (at most 2 px in every built-in face) reaches left of
      * the pen; a clip ending inside those pixels must still receive them,
      * or repainting a strip differs from repainting the whole window. */
-    if (x - 8 > c->clip.x + c->clip.w || baseline - f->ascent >= c->clip.y + c->clip.h) return;
+    int ascent=f->ascent;
+    if(ascent<desk_emoji_size(font)-2) ascent=desk_emoji_size(font)-2;
+    if (x - 8 > c->clip.x + c->clip.w || baseline - ascent >= c->clip.y + c->clip.h) return;
     struct desk_paint p = painter(c);
+    struct glyph_cache *gc = du_glyph_cache_enabled ? glyph_cache() : NULL;
+    struct glyph_face *table = gc ? glyph_face(gc, f, aa != 0) : NULL;
+    struct glyph_blend *blend = NULL;
+    struct du_rect lim = du_intersection(c->clip, (struct du_rect){0, 0, c->width, c->height});   /* visible(): clip and canvas */
+    int lx1 = lim.x + lim.w, ly1 = lim.y + lim.h;
     for (size_t n=0; *s && n<chars; n++) {
-        size_t used; unsigned ch=desk_utf8_decode(s,&used); s+=used;
+        size_t used, scalar; int cell; unsigned ch;
+        unsigned char lead=(unsigned char)*s;
+        /* filesperf: printable ASCII that cannot start a keycap is one glyph: no emoji lookup, no second decode. */
+        if (lead>=0x20 && lead<0x7f && ((lead!='#' && lead!='*' && (lead<'0' || lead>'9')) || (unsigned char)s[1]<0x80)) { cell=-1; used=1; ch=lead; s++; }
+        else { cell=du_emoji_lookup(s,(size_t)-1,&used); ch=desk_utf8_decode(s,&scalar); s+=used; }
+        if(cell>=0) {
+            int size=desk_emoji_size(font);desk_emoji_paint(&p,cell,x,baseline,size,colour);x+=size;
+            if(x>p.cx+p.cw+64) break;
+            continue;
+        }
         int index=desk_font_code_index(ch);
         if (index<0) index='?'-0x20;
         const struct desk_glyph *g=&f->glyphs[index];
         int gx=x+g->left, gy=baseline+g->top;
+        if (table) {   /* filesperf3: the glyph cache; v as visible() computes it */
+            int vx0=gx>lim.x?gx:lim.x, vy0=gy>lim.y?gy:lim.y, vx1=gx+g->w<lx1?gx+g->w:lx1, vy1=gy+g->h<ly1?gy+g->h:ly1;
+            const struct glyph_entry *cached = vx0<vx1 && vy0<vy1 ? glyph_runs(gc,&table,index) : NULL;
+            if (cached) {
+                glyph_paint(gc,cached,f,g,c,(struct du_rect){vx0,vy0,vx1-vx0,vy1-vy0},gx,gy,colour,aa!=0,&blend);
+                x+=g->advance;
+                if (x>p.cx+p.cw+64) break;
+                continue;
+            }
+        }
         struct du_rect v=visible(c,(struct du_rect){gx,gy,g->w,g->h});
         if (v.w>0 && v.h>0) {
             /* Binary text can use MSB-left expansion exactly. Antialiased
@@ -377,6 +544,9 @@ static void text_font_n(struct du_canvas *c, int font, int x, int y, const char 
 void du_text_font(struct du_canvas *c, int font, int x, int y, const char *s, uint32_t colour)
 { text_font_n(c, font, x, y, s, (size_t)-1, colour); }
 
+void du_text_font_n(struct du_canvas *c, int font, int x, int y, const char *s, size_t cells, uint32_t colour)
+{ text_font_n(c, font, x, y, s, cells, colour); }
+
 void du_text_n(struct du_canvas *c, int x, int y, const char *s, size_t cells, uint32_t colour)
 { text_font_n(c, desk_theme->font_ui, x, y, s, cells, colour); }
 
@@ -387,6 +557,7 @@ void du_text_fit(struct du_canvas *c, int x, int y, int width, const char *s, ui
 {
     int font = desk_theme->font_ui;
     if (desk_text_measure(font, s) <= width) { du_text(c, x, y, s, colour); return; }
+    DESK_TEXT_AUDIT("ellipsis", s, (size_t)-1, x, y + desk_font_cap(font), desk_text_measure(font, s), desk_font_line(font), x, c->clip.y, width, c->clip.h);
     static const char ellipsis[] = "\xe2\x80\xa6";
     int dots = desk_text_measure(font, ellipsis);
     size_t room = width > dots ? desk_text_fit_chars(font, s, width - dots) : 0;
@@ -395,19 +566,25 @@ void du_text_fit(struct du_canvas *c, int x, int y, int width, const char *s, ui
 }
 
 void du_text_disabled(struct du_canvas *c, int x, int y, const char *s)
-{ du_text(c, x + 1, y + 1, s, DU_HILITE); du_text(c, x, y, s, DU_GRAY); }
+{ if (du_emboss()) du_text(c, x + 1, y + 1, s, DU_HILITE); du_text(c, x, y, s, DU_GRAY); }
 
 static void strip_mnemonic(const char *s, char *plain, size_t size, int *mark)
 {
-    size_t n = 0; int chars = 0;
-    *mark = -1;
-    for (; *s && n + 1 < size; s++) {
-        if (*s == '&' && s[1] && s[1] != '&') { *mark = chars; continue; }
-        if (*s == '&' && s[1] == '&') s++;
-        if (((unsigned char)*s & 0xc0) != 0x80) chars++;
-        plain[n++] = *s;
+    size_t n=0;
+    *mark=-1;
+    while(*s) {
+        if(*s=='&' && s[1] && s[1]!='&') { *mark=(int)n;s++;continue; }
+        if(*s=='&' && s[1]=='&') s++;
+        size_t used=du_emoji_cluster(s,(size_t)-1);
+        if(used>=size-n) break;
+        memcpy(plain+n,s,used);n+=used;s+=used;
     }
-    plain[n] = 0;
+    plain[n]=0;
+    if(*mark>=0) {
+        size_t at=0;int clusters=0;
+        while(at<(size_t)*mark && plain[at]) {at=du_utf8_next(plain,at);clusters++;}
+        *mark=clusters;
+    }
 }
 
 int du_label_width(const char *s)
@@ -422,8 +599,7 @@ void du_label(struct du_canvas *c, int x, int y, const char *s, uint32_t colour,
         int font = desk_theme->font_ui, at = desk_text_measure_n(font, plain, (size_t)mark);
         size_t skip = 0;
         for (int k = 0; k < mark && plain[skip]; k++) skip = du_utf8_next(plain, skip);
-        size_t used; unsigned ch = desk_utf8_decode(plain + skip, &used);
-        int w = desk_text_advance(font, ch) - 1;
+        size_t used; int w=desk_text_cluster_advance(font,plain+skip,&used)-1;
         du_hline(c, x + at, y + DU_GLYPH_H + 2, w > 1 ? w : 1, colour);
     }
 }
@@ -433,31 +609,10 @@ void du_icon_blit(struct du_canvas *c, int x, int y, const uint32_t *argb, int s
     if (!argb || size <= 0 || size > 64) return;
     struct du_rect v = visible(c, (struct du_rect){x, y, size, size});
     if (v.w <= 0 || v.h <= 0) return;
-    if (mode==DU_ICON_NORMAL) {
-        int binary=1; uint32_t key=0;
-        for (int i=0;i<size*size;i++) if ((argb[i]>>24)!=0 && (argb[i]>>24)!=255) { binary=0; break; }
-        if (binary) {
-            /* At most 4096 opaque colours: a missing RGB key exists among
-             * 4097 candidates. Preserve original approved icon pixels. */
-            for (;key<=4096;key++) {
-                int found=0; for (int i=0;i<size*size;i++) if ((argb[i]>>24)==255 && (argb[i]&0xffffffu)==key) { found=1; break; }
-                if (!found) break;
-            }
-            /* One keyed row at a time from a stack row: no heap allocation on the
-             * paint path (the footprint gate counts every allocation after the
-             * first frame). Rows are independent, so a validation refusal can
-             * only happen on the first row and leaves the canvas untouched. */
-            uint32_t keyed[64]; int first=1, refused=0;
-            for (int row=v.y-y; row<v.y-y+v.h; row++) {
-                for (int i=0;i<size;i++) { uint32_t px=argb[row*size+i]; keyed[i]=(px>>24) ? px&0xffffffu : key; }
-                struct ciuki_batch_record record={.opcode=CIUKI_CMD_KEYED,.record_bytes=128,.dx=x,.dy=y+row,.dw=size,.dh=1,.key=key};
-                int error=du_commands(c,&record,1,NULL,keyed,size,1);
-                if (error) { if (first) refused=1; break; }
-                first=0;
-            }
-            if (!refused) return;
-        }
-    }
+    /* filesperf3: an icon with only opaque and clear pixels went through a keyed copy (a key colour searched
+     * over up to 4,097 candidates, then one KEYED record per row through du_commands, the local canvas's
+     * software path): every opaque pixel took its RGB and every clear one was skipped, which is exactly
+     * what the loop below writes for alpha 255 and 0. 10 % of a Files folder frame went to that search. */
     uint32_t *first_dst = c->pixels + (size_t)v.y * (size_t)c->width + (size_t)v.x;
     const uint32_t *first_src = argb + (v.y - y) * size + v.x - x;
     int stride=c->width;
@@ -488,19 +643,19 @@ void du_icon_draw(struct du_canvas *c, int x, int y, const struct du_icon *icon,
 void du_format_key(char *out, size_t size, unsigned key, unsigned modifiers)
 {
     static const struct { unsigned code; const char *name; } names[] = {
-        {DU_KEY_ENTER, "Enter"}, {DU_KEY_BACKSPACE, "Backspace"}, {DU_KEY_DELETE, "Del"},
-        {DU_KEY_ESC, "Esc"}, {DU_KEY_TAB, "Tab"}, {DU_KEY_SPACE, "Space"},
-        {DU_KEY_LEFT, "Left"}, {DU_KEY_RIGHT, "Right"}, {DU_KEY_UP, "Up"}, {DU_KEY_DOWN, "Down"},
-        {DU_KEY_HOME, "Home"}, {DU_KEY_END, "End"}, {DU_KEY_PGUP, "PgUp"}, {DU_KEY_PGDN, "PgDn"},
+        {DU_KEY_ENTER, NC_("key","Enter")}, {DU_KEY_BACKSPACE, NC_("key","Backspace")}, {DU_KEY_DELETE, NC_("key","Del")},
+        {DU_KEY_ESC, "Esc"}, {DU_KEY_TAB, "Tab"}, {DU_KEY_SPACE, NC_("key","Space")},
+        {DU_KEY_LEFT, NC_("key","Left")}, {DU_KEY_RIGHT, NC_("key","Right")}, {DU_KEY_UP, NC_("key","Up")}, {DU_KEY_DOWN, NC_("key","Down")},
+        {DU_KEY_HOME, NC_("key","Home")}, {DU_KEY_END, NC_("key","End")}, {DU_KEY_PGUP, NC_("key","PgUp")}, {DU_KEY_PGDN, NC_("key","PgDn")},
         {DU_KEY_INSERT, "Ins"}, {0x57, "F11"}, {0x58, "F12"}};
-    static const char letters[] = "\0\0" "1234567890-=\0\0" "QWERTYUIOP[]\0\0" "ASDFGHJKL;'`\0\\" "ZXCVBNM,./";
+    static const char letters[] = "\0\0" "1234567890-=\0\0" "QWERTYUIOP[]\0\0" "ASDFGHJKL;'`\0\\" "ZXCVBNM,./"; /* l10n-ignore */
     char name[16] = "";
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++)
-        if (names[i].code == key) snprintf(name, sizeof(name), "%s", names[i].name);
+        if (names[i].code == key) snprintf(name, sizeof(name), "%s", C_("key", names[i].name));
     if (!name[0] && key >= DU_KEY_F1 && key <= DU_KEY_F10) snprintf(name, sizeof(name), "F%u", key - DU_KEY_F1 + 1);
     if (!name[0] && key < sizeof(letters) && letters[key]) { name[0] = letters[key]; name[1] = 0; }
     snprintf(out, size, "%s%s%s%s", modifiers & DU_CTRL ? "Ctrl+" : "", modifiers & DU_ALT ? "Alt+" : "",
-             modifiers & DU_SHIFT ? "Shift+" : "", name);
+             modifiers & DU_SHIFT ? C_("key", "Shift+") : "", name);
     if (!name[0]) out[0] = 0;
 }
 
@@ -545,6 +700,10 @@ void du_text_unit(const char *text, size_t at, unsigned granularity, size_t *lo,
     size_t len = strlen(text);
     if (at > len) at = len;
     while (at && at < len && ((unsigned char)text[at] & 0xc0) == 0x80) at--;
+    if(at<len && at) {
+        size_t prev=du_utf8_prev(text,at);
+        if(du_utf8_next(text,prev)>at) at=prev;
+    }
     *lo = *hi = at;
     if (granularity <= 1 || !len) return;
     if (granularity == 3) {
@@ -590,4 +749,58 @@ void du_select_drag(const struct du_selection *s, const char *text, size_t at, s
     if (s->clicks <= 1) *cursor = lo;
     else if (at < start) { *anchor = end; *cursor = lo; }
     else { *anchor = start; *cursor = hi > end ? hi : end; }
+}
+
+/* fx-acctpics: an account picture (icons.c account_picture.inc) drawn at any
+ * size up to 128 px, with the last-resort initial when no catalogue picture
+ * can be read. Here, beside the text primitives, so the icon reader stays
+ * free of drawing dependencies. */
+/* Straight-alpha blend of a picture of any size up to AP_MAX, clipped. */
+static void ap_blit(struct du_canvas *c, int x, int y, const struct du_icon *icon)
+{
+    int s = (int)icon->size;
+    struct du_rect r = du_intersection(c->clip, (struct du_rect){x, y, s, s});
+    r = du_intersection(r, (struct du_rect){0, 0, c->width, c->height});
+    for (int j = r.y; j < r.y + r.h; j++) for (int i = r.x; i < r.x + r.w; i++) {
+        uint32_t p = icon->argb[(j - y) * s + (i - x)], a = p >> 24, *d = &c->pixels[(size_t)j * (size_t)c->width + (size_t)i];
+        if (a == 255) *d = p & 0xffffffu;
+        else if (a) {
+            uint32_t q = *d, out = 0;
+            for (int k = 0; k < 24; k += 8) {
+                uint32_t v = ((p >> k & 255) * a + (q >> k & 255) * (255 - a) + 127) / 255;
+                out |= v << k;
+            }
+            *d = out;
+        }
+    }
+}
+/* The last-resort tile when no catalogue picture can be read: the account's
+ * initial on a colour of its uid (the pre-fx-acctpics Welcome glyph). */
+static void ap_letter(struct du_canvas *c, int x, int y, unsigned size, uint32_t uid, const char *name)
+{
+    static const uint32_t colours[6] = {0xc0504d, 0x4f81bd, 0x9bbb59, 0x8064a2, 0xf79646, 0x4bacc6};
+    struct du_rect box = {x, y, (int)size, (int)size};
+    du_fill(c, box, colours[uid % 6]);
+    du_outline(c, box, 0xffffff);
+    char initial[5] = "?";
+    if (name && name[0]) {
+        unsigned n = 1, b = (unsigned char)name[0];
+        if (b >= 0xc0) n = b >= 0xf0 ? 4 : b >= 0xe0 ? 3 : 2;
+        for (unsigned i = 0; i < n && name[i]; i++) initial[i] = name[i];
+        initial[n] = 0;
+        if (initial[0] >= 'a' && initial[0] <= 'z') initial[0] = (char)(initial[0] - 32);
+    }
+    int font = size >= 24 ? desk_theme->font_title : desk_theme->font_ui;
+    int w = du_text_width_font(font, initial), cap = desk_font_line(font) * 2 / 3;   /* y names the capital top */
+    du_text_font(c, font, x + ((int)size - w) / 2, y + ((int)size - cap) / 2, initial, 0xffffff);
+}
+int du_account_picture_draw(struct du_canvas *c, int x, int y, unsigned size, const char *picture, uint32_t uid,
+                            const char *name, unsigned flags)
+{
+    if (!c) return -1;
+    const struct du_icon *icon = du_account_picture(picture, uid, size, flags);
+    if (icon) { ap_blit(c, x, y, icon); return 1; }
+    if (size < 8 || size > 128) return -1;
+    ap_letter(c, x, y, size, uid, name);
+    return 0;
 }

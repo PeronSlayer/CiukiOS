@@ -1,0 +1,552 @@
+fx-browser2-ui round 3 (CiukiOS, 2026-11-19): moving and sorting hotlist nodes, window.open features, the caret of a hidden tab.
+
+* desktop/treeview.c/.h: treeview_move_node() moves one node (with everything
+  below it) before or after another node, or first or last in a folder. NetSurf
+  only moves a selection by dragging inside a treeview window
+  (treeview_move_selection: yank the selected nodes, treeview_insert_node them
+  at the drop place, static). The new function does the same for one node
+  without a window: it unlinks the node as the yank does, reduces the heights of
+  the expanded ancestors, inserts it with treeview_insert_node, contracts a
+  moved folder when the new parent is collapsed, and tells the window when the
+  height changed. A node never moves beside itself, into itself or into what it
+  holds (NSERROR_BAD_PARAMETER). No client callback is made: the node keeps its
+  client data.
+* desktop/hotlist.c/.h: hotlist_node_move() (before a node, or last in a folder
+  or at the top level) and hotlist_node_sort() (the children of one folder:
+  folders first, then addresses, by title or by address, case-insensitive,
+  stable, either direction; moved with treeview_move_node) by node index, next
+  to the five functions of patch 0045. Round 4 (2026-11-19) adds
+  hotlist_node_add_entry_after() and hotlist_node_add_folder_after(): a new
+  address or folder just after a node, in that node's folder (treeview
+  relationship NEXT_SIBLING), so that Add this page and New folder follow the
+  selected row as Firefox's Library does.
+* content/handlers/javascript/duktape/Window.bnd: Window.open() passes its
+  third argument, the features string, to ciuki_chrome_script_open_features(),
+  which decides between a tab and a window of its own (HTML "window open
+  steps", "check if a popup window is requested").
+* frontends/framebuffer/gui.c/.h: a gui window keeps where the core placed its
+  caret (caret_held, caret_x/y/h), also while it is hidden, and
+  ciuki_window_activate() places it again, so the caret of a form field is back
+  when its tab is shown again.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -2020,6 +2020,9 @@
+  */
+ static bool ciuki_new_tab_allowed;
+ 
++static void gui_window_place_caret(struct gui_window *g, int x, int y, int height,
++		const struct rect *clip);
++
+ void ciuki_window_allow_new(bool allow)
+ {
+ 	ciuki_new_tab_allowed = allow;
+@@ -2068,6 +2071,10 @@
+ 	fbtk_set_focus(gw->browser);
+ 	ciuki_window_hide_others(gw);
+ 	fbtk_set_mapping(gw->window, true);
++	/* the caret the page had when the tab was left comes back with its window */
++	if (gw->caret_held)
++		gui_window_place_caret(gw, gw->caret_x, gw->caret_y,
++				gw->caret_h, NULL);
+ 	fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser),
+ 			fbtk_get_height(gw->browser));
+ 	fbtk_request_redraw(gw->window);
+@@ -2373,7 +2380,12 @@
+ {
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(g->browser);
+ 
+-	/* fx-browser2-ui: a tab that is not shown takes no caret */
++	/* fx-browser2-ui: a tab that is not shown takes no caret, but keeps where
++	 * the core put it: ciuki_window_activate places it again */
++	g->caret_held = true;
++	g->caret_x = x;
++	g->caret_y = y;
++	g->caret_h = height;
+ 	if (g != window_list)
+ 		return;
+ 
+@@ -2397,6 +2409,8 @@
+ 	ciuki_chrome_caret_clear(g->browser);
+ 	int c_x, c_y, c_h;
+ 
++	g->caret_held = false;
++
+ 	if (fbtk_get_caret(g->browser, &c_x, &c_y, &c_h)) {
+ 		/* browser window owns the caret, so can remove it */
+ 		fbtk_set_caret(g->browser, false, 0, 0, 0, NULL);
+--- a/netsurf/frontends/framebuffer/gui.h
++++ b/netsurf/frontends/framebuffer/gui.h
+@@ -48,6 +48,11 @@
+ 
+ 	int throbber_index;
+ 
++	/* fx-browser2-ui: the caret the core placed in this window, kept while the
++	 * window is hidden so showing it again puts the caret back */
++	bool caret_held;
++	int caret_x, caret_y, caret_h;
++
+ 	struct gui_window *next;
+ 	struct gui_window *prev;
+ };
+--- a/netsurf/desktop/hotlist.c
++++ b/netsurf/desktop/hotlist.c
+@@ -21,6 +21,7 @@
+ #include <assert.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <strings.h>
+ 
+ #include <dom/dom.h>
+ #include <dom/bindings/hubbub/parser.h>
+@@ -1360,6 +1361,223 @@
+ 	return hotlist_schedule_save();
+ }
+ 
++
++/* the treeview node of the client data of an entry or a folder */
++static treeview_node *hotlist_tree_node(void *data, enum treeview_node_type type)
++{
++	return type == TREE_NODE_ENTRY ? ((struct hotlist_entry *)data)->entry :
++			((struct hotlist_folder *)data)->folder;
++}
++
++nserror hotlist_node_move(unsigned index, int target,
++		enum hotlist_move where)
++{
++	enum treeview_node_type type, target_type;
++	void *data, *target_data;
++	treeview_node *node, *target_node = NULL;
++	enum treeview_move_to to;
++	nserror err;
++
++	if (hl_ctx.tree == NULL)
++		return NSERROR_BAD_PARAMETER;
++	data = hotlist_find(index, &type);
++	if (data == NULL)
++		return NSERROR_BAD_PARAMETER;
++	node = hotlist_tree_node(data, type);
++	if (where == HOTLIST_MOVE_BEFORE) {
++		if (target < 0)
++			return NSERROR_BAD_PARAMETER;
++		target_data = hotlist_find((unsigned)target, &target_type);
++		if (target_data == NULL)
++			return NSERROR_BAD_PARAMETER;
++		target_node = hotlist_tree_node(target_data, target_type);
++		to = TREE_MOVE_BEFORE;
++	} else if (where == HOTLIST_MOVE_INTO) {
++		err = hotlist_parent(target, &target_node);
++		if (err != NSERROR_OK)
++			return err;
++		to = TREE_MOVE_LAST_CHILD;
++	} else {
++		return NSERROR_BAD_PARAMETER;
++	}
++	err = treeview_move_node(hl_ctx.tree, node, target_node, to);
++	if (err != NSERROR_OK)
++		return err;
++	if (where == HOTLIST_MOVE_INTO && target_node != NULL)
++		(void) treeview_node_expand(hl_ctx.tree, target_node);
++	return hotlist_schedule_save();
++}
++
++
++/* where a node added next to another goes: the treeview node it follows (the tree node of an entry or a folder) */
++static nserror hotlist_after(unsigned index, treeview_node **after)
++{
++	enum treeview_node_type type;
++	void *data = hotlist_find(index, &type);
++
++	if (data == NULL)
++		return NSERROR_BAD_PARAMETER;
++	*after = hotlist_tree_node(data, type);
++	return NSERROR_OK;
++}
++
++nserror hotlist_node_add_entry_after(unsigned after, nsurl *url,
++		const char *title)
++{
++	treeview_node *previous, *entry;
++	nserror err;
++
++	if (hl_ctx.tree == NULL || url == NULL)
++		return NSERROR_BAD_PARAMETER;
++	err = hotlist_after(after, &previous);
++	if (err != NSERROR_OK)
++		return err;
++	err = hotlist_add_entry_internal(url,
++			title != NULL && title[0] != '\0' ? title : NULL, NULL,
++			previous, TREE_REL_NEXT_SIBLING, &entry);
++	if (err != NSERROR_OK)
++		return err;
++	return hotlist_schedule_save();
++}
++
++nserror hotlist_node_add_folder_after(unsigned after, const char *title)
++{
++	treeview_node *previous;
++	struct hotlist_folder *f;
++	nserror err;
++
++	if (hl_ctx.tree == NULL)
++		return NSERROR_BAD_PARAMETER;
++	err = hotlist_after(after, &previous);
++	if (err != NSERROR_OK)
++		return err;
++	err = hotlist_add_folder_internal(
++			title != NULL && title[0] != '\0' ? title : NULL,
++			previous, TREE_REL_NEXT_SIBLING, &f, false);
++	if (err != NSERROR_OK)
++		return err;
++	return hotlist_schedule_save();
++}
++
++/* the children of one folder, for hotlist_node_sort */
++struct hotlist_sort_item {
++	treeview_node *node;
++	bool folder;
++	unsigned order;
++	const char *name, *address;
++};
++struct hotlist_sort_ctx {
++	struct hotlist_sort_item *items;
++	unsigned count, capacity, depth;
++	bool failed;
++};
++static nserror hotlist_sort_enter_cb(void *ctx, void *node_data,
++		enum treeview_node_type type, bool *abort)
++{
++	struct hotlist_sort_ctx *s = ctx;
++
++	if (s->depth == 0) {
++		struct hotlist_sort_item *item;
++
++		if (s->count == s->capacity) {
++			*abort = s->failed = true;
++			return NSERROR_OK;
++		}
++		item = &s->items[s->count];
++		item->node = hotlist_tree_node(node_data, type);
++		item->folder = type == TREE_NODE_FOLDER;
++		item->order = s->count++;
++		if (item->folder) {
++			item->name = ((struct hotlist_folder *)node_data)->data.value;
++			item->address = "";
++		} else {
++			struct hotlist_entry *e = node_data;
++			item->name = e->data[HL_TITLE].value;
++			item->address = nsurl_access(e->url);
++		}
++		if (item->name == NULL)
++			item->name = "";
++	}
++	if (type == TREE_NODE_FOLDER)
++		s->depth++;
++	return NSERROR_OK;
++}
++static nserror hotlist_sort_leave_cb(void *ctx, void *node_data,
++		enum treeview_node_type type, bool *abort)
++{
++	struct hotlist_sort_ctx *s = ctx;
++
++	if (type == TREE_NODE_FOLDER && s->depth > 0)
++		s->depth--;
++	return NSERROR_OK;
++}
++static int hotlist_sort_cmp(const struct hotlist_sort_item *a,
++		const struct hotlist_sort_item *b, enum hotlist_sort by)
++{
++	int c;
++
++	if (a->folder != b->folder)
++		return a->folder ? -1 : 1;	/* folders first, as Explorer lists them */
++	c = strcasecmp(by == HOTLIST_SORT_ADDRESS && !a->folder ?
++			a->address : a->name,
++			by == HOTLIST_SORT_ADDRESS && !b->folder ?
++			b->address : b->name);
++	if (c == 0 && by == HOTLIST_SORT_ADDRESS && !a->folder)
++		c = strcasecmp(a->name, b->name);
++	return c;
++}
++
++#define HOTLIST_SORT_MAX 600
++
++nserror hotlist_node_sort(int folder, enum hotlist_sort by, bool descending)
++{
++	struct hotlist_sort_item *items;
++	struct hotlist_sort_ctx s = { NULL, 0, HOTLIST_SORT_MAX, 0, false };
++	treeview_node *parent;
++	unsigned i, j;
++	nserror err;
++
++	if (hl_ctx.tree == NULL ||
++	    (by != HOTLIST_SORT_NAME && by != HOTLIST_SORT_ADDRESS))
++		return NSERROR_BAD_PARAMETER;
++	err = hotlist_parent(folder, &parent);
++	if (err != NSERROR_OK)
++		return err;
++	items = malloc(sizeof(*items) * HOTLIST_SORT_MAX);
++	if (items == NULL)
++		return NSERROR_NOMEM;
++	s.items = items;
++	err = treeview_walk(hl_ctx.tree, parent, hotlist_sort_enter_cb,
++			hotlist_sort_leave_cb, &s,
++			TREE_NODE_ENTRY | TREE_NODE_FOLDER);
++	if (err != NSERROR_OK || s.failed) {
++		free(items);
++		return err != NSERROR_OK ? err : NSERROR_BAD_SIZE;
++	}
++	/* insertion sort: stable, and a folder holds a few hundred nodes at most */
++	for (i = 1; i < s.count; i++) {
++		struct hotlist_sort_item item = items[i];
++
++		for (j = i; j > 0; j--) {
++			int c = hotlist_sort_cmp(&items[j - 1], &item, by);
++
++			if (descending && items[j - 1].folder == item.folder)
++				c = -c;
++			if (c < 0 || (c == 0 && items[j - 1].order < item.order))
++				break;
++			items[j] = items[j - 1];
++		}
++		items[j] = item;
++	}
++	for (i = 0; i < s.count && err == NSERROR_OK; i++)
++		err = treeview_move_node(hl_ctx.tree, items[i].node, parent,
++				TREE_MOVE_LAST_CHILD);
++	free(items);
++	if (err != NSERROR_OK)
++		return err;
++	return hotlist_schedule_save();
++}
++
+ 
+ /**
+  * Initialise the treeview entry feilds
+--- a/netsurf/desktop/hotlist.h
++++ b/netsurf/desktop/hotlist.h
+@@ -242,6 +242,46 @@
+ nserror hotlist_node_add_folder(int folder, const char *title);
+ 
+ /**
++ * Where hotlist_node_move puts a node.
++ */
++enum hotlist_move {
++	HOTLIST_MOVE_BEFORE,	/**< just before node \a target, in its folder */
++	HOTLIST_MOVE_INTO	/**< last in folder \a target (negative: top level) */
++};
++
++/**
++ * Move node \a index (a folder moves with its contents) in the tree
++ * (fx-browser2-ui). NSERROR_BAD_PARAMETER for an unknown index, a target that
++ * is not a folder (HOTLIST_MOVE_INTO), or one that is the node itself or inside
++ * it. The indices of every node are void afterwards.
++ */
++nserror hotlist_node_move(unsigned index, int target, enum hotlist_move where);
++
++/**
++ * Add an address, or a new folder, just after node \a after (a node index), in
++ * the folder that node is in (fx-browser2-ui). NSERROR_BAD_PARAMETER for an
++ * unknown index. The indices of the nodes after it are void afterwards.
++ */
++nserror hotlist_node_add_entry_after(unsigned after, struct nsurl *url, const char *title);
++nserror hotlist_node_add_folder_after(unsigned after, const char *title);
++
++/**
++ * How hotlist_node_sort orders a folder's children.
++ */
++enum hotlist_sort {
++	HOTLIST_SORT_NAME,	/**< by title */
++	HOTLIST_SORT_ADDRESS	/**< by address (folders by title) */
++};
++
++/**
++ * Order the children of folder \a folder (a node index; negative: the top
++ * level), not their descendants: folders first, then the addresses, each by
++ * \a by (case-insensitive, ties keep their order). \a descending reverses
++ * each of the two groups. The indices of every node are void afterwards.
++ */
++nserror hotlist_node_sort(int folder, enum hotlist_sort by, bool descending);
++
++/**
+  * Redraw the hotlist.
+  *
+  * \param x		X coordinate to render treeview at
+--- a/netsurf/desktop/treeview.c
++++ b/netsurf/desktop/treeview.c
+@@ -3773,6 +3773,114 @@
+ }
+ 
+ 
++/* Exported interface, documented in treeview.h (fx-browser2-ui, CiukiOS) */
++nserror
++treeview_move_node(treeview *tree,
++		   treeview_node *node,
++		   treeview_node *target,
++		   enum treeview_move_to where)
++{
++	treeview_node *p, *relation, *parent;
++	enum treeview_relationship rel;
++	int h = 0, height;
++
++	if (tree == NULL || tree->root == NULL || node == NULL ||
++	    node == tree->root || node->parent == NULL) {
++		return NSERROR_BAD_PARAMETER;
++	}
++
++	switch (where) {
++	case TREE_MOVE_BEFORE:
++	case TREE_MOVE_AFTER:
++		if (target == NULL || target == tree->root) {
++			return NSERROR_BAD_PARAMETER;
++		}
++		break;
++	case TREE_MOVE_FIRST_CHILD:
++	case TREE_MOVE_LAST_CHILD:
++		if (target == NULL) {
++			target = tree->root;
++		}
++		if (target->type == TREE_NODE_ENTRY) {
++			return NSERROR_BAD_PARAMETER;
++		}
++		break;
++	default:
++		return NSERROR_BAD_PARAMETER;
++	}
++
++	/* a node does not move beside itself, into itself or into what it holds */
++	for (p = target; p != NULL; p = p->parent) {
++		if (p == node) {
++			return NSERROR_BAD_PARAMETER;
++		}
++	}
++
++	height = tree->root->height;
++
++	/* Take the node out (as treeview_move_selection does for a selection) */
++	p = node->parent;
++	if (treeview_unlink_node(node)) {
++		h = node->height;
++	}
++	while (p != NULL && p->flags & TV_NFLAGS_EXPANDED) {
++		p->height -= h;
++		p = p->parent;
++	}
++	node->parent = NULL;
++	node->prev_sib = NULL;
++	node->next_sib = NULL;
++
++	/* The place, from the tree as it is now */
++	switch (where) {
++	case TREE_MOVE_BEFORE:
++		if (target->prev_sib != NULL && target->parent->children != target) {
++			relation = target->prev_sib;
++			rel = TREE_REL_NEXT_SIBLING;
++		} else {
++			relation = target->parent;
++			rel = TREE_REL_FIRST_CHILD;
++		}
++		break;
++	case TREE_MOVE_AFTER:
++		relation = target;
++		rel = TREE_REL_NEXT_SIBLING;
++		break;
++	case TREE_MOVE_LAST_CHILD:
++		if (target->children != NULL) {
++			relation = target->children;
++			while (relation->next_sib != NULL) {
++				relation = relation->next_sib;
++			}
++			rel = TREE_REL_NEXT_SIBLING;
++			break;
++		}
++		/* fall through: an empty folder */
++	default:
++		relation = target;
++		rel = TREE_REL_FIRST_CHILD;
++		break;
++	}
++	parent = rel == TREE_REL_FIRST_CHILD ? relation : relation->parent;
++
++	if (!(parent->flags & TV_NFLAGS_EXPANDED)) {
++		if (node->flags & TV_NFLAGS_EXPANDED) {
++			treeview_node_contract_internal(tree, node);
++		}
++		node->flags &= ~TV_NFLAGS_SELECTED;
++	}
++
++	treeview_insert_node(tree, node, relation, rel);
++
++	/* Tell the window, if the height has changed */
++	if (height != tree->root->height) {
++		treeview__cw_update_size(tree, -1, tree->root->height);
++	}
++
++	return NSERROR_OK;
++}
++
++
+ /* Exported interface, documented in treeview.h */
+ nserror
+ treeview_get_relation(treeview *tree,
+--- a/netsurf/desktop/treeview.h
++++ b/netsurf/desktop/treeview.h
+@@ -385,6 +385,33 @@
+ 
+ 
+ /**
++ * Where treeview_move_node puts a node (fx-browser2-ui, CiukiOS).
++ */
++enum treeview_move_to {
++	TREE_MOVE_BEFORE,	/**< just before the target, in its parent */
++	TREE_MOVE_AFTER,	/**< just after the target, in its parent */
++	TREE_MOVE_FIRST_CHILD,	/**< first child of the target folder */
++	TREE_MOVE_LAST_CHILD	/**< last child of the target folder */
++};
++
++/**
++ * Move a node (with everything below it) to another place in its tree
++ *
++ * The node keeps its client data; no client callback is made.
++ *
++ * \param tree		Treeview object the node is in
++ * \param node		Node to move
++ * \param target	The node the place is given relative to; for the two
++ *			child places, NULL is the top level
++ * \param where		The place
++ * \return NSERROR_OK on success, NSERROR_BAD_PARAMETER when the node would
++ *	  end up beside itself or inside itself, or the target cannot hold it
++ */
++nserror treeview_move_node(treeview *tree, treeview_node *node,
++			   treeview_node *target, enum treeview_move_to where);
++
++
++/**
+  * Expand a treeview node
+  *
+  * \param tree		Treeview object to expand node in
+--- a/netsurf/content/handlers/javascript/duktape/Window.bnd
++++ b/netsurf/content/handlers/javascript/duktape/Window.bnd
+@@ -500,14 +500,19 @@
+     /* fx-bc-nw5: window.open(url, target). Another browser window is another
+      * process: the result is a cross-process WindowProxy (window_proxy.c), or
+      * this window for _self/_top/_parent or its own name, or null when the
+-     * pop-up was blocked. An empty or omitted URL opens about:blank. */
+-    extern int ciuki_chrome_script_open_named(struct nsurl *, const char *, const char *, char [17]);
++     * pop-up was blocked. An empty or omitted URL opens about:blank.
++     * fx-browser2-ui: the third argument, the features string, decides between
++     * a tab (none, or none that ask for a pop-up: HTML "check if a popup window
++     * is requested") and a window of its own; a tab of this browser window
++     * answers with a WindowProxy of the same kind. */
++    extern int ciuki_chrome_script_open_features(struct nsurl *, const char *, const char *, const char *, char [17]);
+     extern void ciuki_window_proxy_push(duk_context *, const char *, struct nsurl *);
+     duk_idx_t argc = duk_get_top(ctx);
+     const char *address = argc > 0 && !duk_is_undefined(ctx, 0) ? duk_safe_to_string(ctx, 0) : "";
+     const char *target = argc > 1 && !duk_is_undefined(ctx, 1) ? duk_safe_to_string(ctx, 1) : "_blank";
++    const char *features = argc > 2 && !duk_is_undefined(ctx, 2) ? duk_safe_to_string(ctx, 2) : "";
+     char handle[17] = "";
+-    int result = ciuki_chrome_script_open_named(priv->htmlc->base_url, address, target, handle);
++    int result = ciuki_chrome_script_open_features(priv->htmlc->base_url, address, target, features, handle);
+     if (result == 1) duk_push_this(ctx);
+     else if (result == 2) ciuki_window_proxy_push(ctx, handle, priv->htmlc->base_url);
+     else duk_push_null(ctx);

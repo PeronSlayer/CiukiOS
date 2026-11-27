@@ -19,8 +19,10 @@ static uint32_t flags=0x200;
 static uint32_t irq_save(void) { uint32_t old=flags; flags=0; return old; }
 static void irq_restore(uint32_t f) { flags=f; }
 struct ciuki_boot_info g_boot;
-static bool logger_present, fail_work, fail_alloc, cancel_wait;
+static bool logger_present, fail_work, fail_alloc, cancel_wait, fail_activation;
 static unsigned logger_calls, reads, writes, allocations;
+static void *ppp_wipe_object, *ppp_wipe_record;
+static unsigned ppp_wipe_bytes, ppp_wipes;
 static unsigned fifo_reset_writes;
 volatile uint64_t g_ticks;
 static unsigned serial_buttons, serial_packets;
@@ -125,7 +127,16 @@ static void fake_write(void *c,uint16_t p,uint8_t b) { (void)c; outb(p,b); }
 static const struct com_io io={fake_read,fake_write,pause_io,0};
 void task_sleep_ms(uint32_t ms) { (void)ms; }
 void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) return 0; if (fail_alloc) return 0; allocations++; return calloc(1,n); }
-void kfree(void *p) { if (p) { assert(allocations); allocations--; free(p); } }
+void kfree(void *p) {
+    if (p) {
+        if (p==ppp_wipe_object) {
+            const uint8_t *bytes=ppp_wipe_record;
+            for (unsigned i=0;i<ppp_wipe_bytes;i++) assert(!bytes[i]);
+            ppp_wipe_object=ppp_wipe_record=0; ppp_wipe_bytes=0; ppp_wipes++;
+        }
+        assert(allocations); allocations--; free(p);
+    }
+}
 void *desktop_buffer_alloc(uint32_t bytes,enum mm_owner owner)
 { assert(bytes==2*CIUKI_COM_QUEUE && owner==MM_IO_REQUEST); if (fail_alloc) return 0; void *p=calloc(1,bytes); if (p) allocations++; return p; }
 void desktop_buffer_free(void *p,uint32_t bytes,enum mm_owner owner)
@@ -165,9 +176,12 @@ int registry_claim(enum res_type t,uint32_t s,uint32_t e,const char *owner,bool 
     assert(claim_count<64); unsigned i=claim_count++;
     claims[i]=(struct resource){t,s,e,owner,i+1,RS_CLAIMED,share}; return (int)i;
 }
-int registry_activate(int h,gen_t g) { assert(claims[h].generation==g); claims[h].state=RS_ACTIVE; return 0; }
+int registry_activate(int h,gen_t g) { assert(claims[h].generation==g && claims[h].state==RS_CLAIMED); if (fail_activation) return -EIO; claims[h].state=RS_ACTIVE; return 0; }
 bool registry_valid(int h,gen_t g) { return h>=0 && (unsigned)h<claim_count && claims[h].generation==g && claims[h].state!=RS_RELEASED && claims[h].state!=RS_QUARANTINED; }
-int registry_release(int h,gen_t g) { assert(claims[h].generation==g); claims[h].state=RS_RELEASED; return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ assert(registry_valid(h,g) && claims[h].state==RS_ACTIVE); claims[h].state=RS_QUIESCING; return proof(h,g) ? 0 : -EIO; }
+int registry_release(int h,gen_t g) { assert(claims[h].generation==g &&
+    (claims[h].state==RS_CLAIMED || claims[h].state==RS_QUIESCING)); claims[h].state=RS_RELEASED; return 0; }
 int registry_quarantine(int h,gen_t g) { assert(claims[h].generation==g); claims[h].state=RS_QUARANTINED; return 0; }
 void registry_snapshot(struct registry_stats *s) { memset(s,0,sizeof(*s)); }
 int irq_chain_add(unsigned irq,irq_chain_handler_t fn,const char *owner)
@@ -186,30 +200,105 @@ static struct file_description *user_description;
 static uint8_t user_bytes[4096];
 static unsigned user_pins;
 static bool user_fault, user_signal, user_read_only;
+static bool user_pin_fault, user_copyin_fault, user_copyout_fault, user_retire_on_copy, ppp_testing;
+static unsigned user_pin_calls, user_unpin_calls, user_copyin_calls, user_copyout_calls;
+static bool user_pin_write;
 struct process *proc_current(void) { return &user_process; }
 struct proc_thread *proc_thread_for(const struct task *t) { (void)t; return &user_thread; }
 bool proc_signal_caught(struct proc_thread *t) { assert(t==&user_thread); return user_signal; }
 struct file_description *file_fd(const struct process *p,int32_t fd) { assert(p==&user_process); return fd==5 ? user_description : 0; }
 int ua_pin(struct uaddr *u,struct ua_pin *pin,uint32_t base,uint32_t bytes,bool write)
 {
-    assert(u==&user_memory); (void)pin;
-    if (user_fault || (write && user_read_only) || base<0x1000 || base>0x2000 || bytes>0x2000-base) return -EFAULT;
+    assert(u==&user_memory); (void)pin; user_pin_calls++; user_pin_write=write;
+    if (user_fault || user_pin_fault || (write && user_read_only) || base<0x1000 || base>0x2000 || bytes>0x2000-base) return -EFAULT;
     user_pins++; return 0;
 }
-void ua_unpin(struct uaddr *u,struct ua_pin *pin) { assert(u==&user_memory && user_pins); (void)pin; user_pins--; }
+void ua_unpin(struct uaddr *u,struct ua_pin *pin) { assert(u==&user_memory && user_pins); (void)pin; user_pins--; user_unpin_calls++; }
 int copy_from_user(void *dst,uint32_t src,uint32_t bytes)
 {
-    if (user_fault || src<0x1000 || src>0x2000 || bytes>0x2000-src) return -EFAULT;
-    memcpy(dst,user_bytes+src-0x1000,bytes); return 0;
+    user_copyin_calls++;
+    if (ppp_testing) {
+        assert(user_pins==1 && user_thread.operation && user_description->references==2);
+        ppp_wipe_object=user_thread.operation; ppp_wipe_record=dst; ppp_wipe_bytes=bytes;
+    }
+    if (user_fault || user_copyin_fault || src<0x1000 || src>0x2000 || bytes>0x2000-src) return -EFAULT;
+    memcpy(dst,user_bytes+src-0x1000,bytes);
+    if (user_retire_on_copy) user_process.subject=0;
+    return 0;
 }
 int copy_to_user(uint32_t dst,const void *src,uint32_t bytes)
 {
-    if (user_fault || user_read_only || dst<0x1000 || dst>0x2000 || bytes>0x2000-dst) return -EFAULT;
+    user_copyout_calls++;
+    if (user_fault || user_copyout_fault || user_read_only || dst<0x1000 || dst>0x2000 || bytes>0x2000-dst) return -EFAULT;
     memcpy(user_bytes+dst-0x1000,src,bytes); return 0;
 }
 static void user_retain(struct proc_object *o) { ((struct file_description *)o)->references++; }
 static void user_release(struct proc_object *o) { assert(((struct file_description *)o)->references>1); ((struct file_description *)o)->references--; }
 #include "../../src/kernel/drivers/com_native.c"
+/* Only the production native/user boundary is under test here. These are
+ * endpoints, not a second PPP stack; UART ownership remains production COM. */
+static unsigned ppp_init_calls, ppp_control_calls, ppp_detach_calls, ppp_detached;
+static int ppp_init_error, ppp_control_error;
+static const void *ppp_owner;
+static uint32_t ppp_token=0x70100000u;
+static struct ciuki_ppp_config ppp_config_seen;
+static struct ciuki_ppp_data ppp_input_seen;
+static unsigned ppp_outer_value;
+static void ppp_outer_cleanup(void *arg) { (void)arg; assert(!"outer cleanup was invoked by nested devctl"); }
+static void ppp_boundary_held(const void *owner)
+{
+    const struct file_description *d=owner;
+    struct ciuki_com_owner lease;
+    assert(ppp_testing && d==user_description && d->references==2 && user_pins==1);
+    assert(user_thread.cleanup==ppp_user_free && user_thread.operation && allocations==2);
+    assert(com_owner_snapshot(d->node->drive,&lease));
+    assert(lease.kind==CIUKI_COM_OWNER_NATIVE && lease.id==user_process.pid && lease.generation==d->com_generation);
+}
+int net_stack_init(void)
+{
+    ppp_boundary_held(user_description); ppp_init_calls++; return ppp_init_error;
+}
+int net_ppp_control(const void *owner,unsigned operation,void *record,unsigned bytes)
+{
+    ppp_boundary_held(owner); ppp_control_calls++;
+    assert(record==&((struct ppp_user *)user_thread.operation)->record);
+    assert(record!=(void *)user_bytes);
+    const uint32_t *header=record;
+    if (header[0]!=CIUKI_PPP_VERSION || header[1]!=bytes) return -EINVAL;
+    if (ppp_control_error) return ppp_control_error;
+    if (operation==COM_PPP_START) {
+        assert(bytes==sizeof(struct ciuki_ppp_config));
+        struct ciuki_ppp_config *c=record;
+        if (ppp_owner) return -EBUSY;
+        ppp_config_seen=*c; c->token=++ppp_token; ppp_owner=owner;
+        return 0;
+    }
+    if (ppp_owner!=owner || header[2]!=ppp_token) return -ENODEV;
+    if (operation==COM_PPP_INPUT) {
+        assert(bytes==sizeof(struct ciuki_ppp_data));
+        struct ciuki_ppp_data *data=record;
+        if (data->length>sizeof(data->data)) return -EINVAL;
+        ppp_input_seen=*data; return 0;
+    }
+    if (operation==COM_PPP_OUTPUT) {
+        static const uint8_t framed[]={0x7e,0,0x7d,0x23,0xff,0x7e};
+        assert(bytes==sizeof(struct ciuki_ppp_data));
+        struct ciuki_ppp_data *data=record;
+        memcpy(data->data,framed,sizeof(framed)); data->length=sizeof(framed); return 0;
+    }
+    assert((operation==COM_PPP_STATUS || operation==COM_PPP_STOP) && bytes==sizeof(struct ciuki_ppp_status));
+    struct ciuki_ppp_status *status=record;
+    status->state=operation==COM_PPP_STOP ? CIUKI_PPP_CLOSING : CIUKI_PPP_CONNECTED;
+    status->address=0x0200000au; status->peer=0x0100000au;
+    status->received=0x100000002ull; status->transmitted=0x200000003ull;
+    if (operation==COM_PPP_STOP) ppp_owner=0;
+    return 0;
+}
+void net_ppp_detach(const void *owner)
+{
+    ppp_detach_calls++;
+    if (owner==ppp_owner) { ppp_owner=0; ppp_detached++; }
+}
 static void reset(void)
 {
     drain_work();
@@ -218,7 +307,7 @@ static void reset(void)
     memset(irq_owned,0,sizeof(irq_owned)); memset(legacy_attached,0,sizeof(legacy_attached));
     memset(log_handler,0,sizeof(log_handler)); memset(handlers,0,sizeof(handlers));
     memset(&g_boot,0,sizeof(g_boot)); claim_count=chain_count=logger_calls=reads=writes=0;
-    logger_present=fail_work=fail_alloc=cancel_wait=false;
+    logger_present=fail_work=fail_alloc=cancel_wait=fail_activation=false;
 }
 static void make_model(unsigned i,unsigned base,unsigned chip)
 {
@@ -335,18 +424,23 @@ static void faults_and_abi(void)
     assert(com_control(1,g,COM_SET_LINE,&l,sizeof(l),true)==-EBUSY); interrupt(3);
     models[0].stuck=true; com_close(1,g); assert(com_open(1,&g)==-ENODEV);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); models[0].fcr=0xc1;
-    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && models[0].fcr==0xc1);
+    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && (ports[1].status.flags&CIUKI_COM_QUARANTINED) && models[0].fcr==0xc1);
     reset(); make_model(0,0x2f8,CIUKI_COM_16750); models[0].clone64=true;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && ports[1].status.chip==CIUKI_COM_16550A && ports[1].status.fifo_depth==16);
     reset(); make_model(0,0x2f8,CIUKI_COM_16650); models[0].depth_override=16;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && ports[1].status.chip==CIUKI_COM_16550A && ports[1].status.fifo_depth==16);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); models[0].absent=true;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags);
+    assert(claim_count==2 && claims[0].state==RS_RELEASED && claims[1].state==RS_RELEASED);
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); fail_activation=true;
+    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && !reads && !writes);
+    assert(claim_count==2 && claims[0].state==RS_RELEASED && claims[1].state==RS_RELEASED);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A); models[0].bad_divisor=true;
-    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && models[0].divisor[0]==3 && models[0].regs[3]==3);
+    assert(admit(0,2,3,CIUKI_COM_BDA)==1 && (ports[1].status.flags&CIUKI_COM_QUARANTINED) && models[0].divisor[0]==3 && models[0].regs[3]==3);
     reset(); make_model(0,0x2f8,CIUKI_COM_16550A);
     assert(registry_claim(RES_IRQ,3,4,"other-device",false)>=0);
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && !ports[1].status.flags && !reads && !writes);
+    assert(claims[1].state==RS_RELEASED && ports[1].claim<0);
     reset(); make_model(0,0x2f8,CIUKI_COM_16650); models[0].efr=0xd0;
     assert(admit(0,2,3,CIUKI_COM_BDA)==1 && models[0].efr==0xd0 && !com_open(1,&g) && !models[0].efr);
     com_close(1,g);
@@ -360,6 +454,48 @@ static void faults_and_abi(void)
     struct ciuki_com_status revoked; assert(com_snapshot(1,&revoked,0) && (revoked.flags&CIUKI_COM_QUARANTINED));
     com_close(1,g); assert(com_open(1,&g)==-ENODEV);
     puts("PASS COM ABI validation, modem/break, rights, timeouts/cancellation, faults, clone fallback and quarantine");
+}
+/* Exercise the production queues, IRQ gating and hysteresis, not app polling. */
+static void flow_control(void)
+{
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_PNP)==1);
+    uint32_t g; assert(!com_open(1,&g));
+    struct ciuki_com_modem m={1,sizeof(m),CIUKI_COM_DTR|CIUKI_COM_RTS_CTS,0};
+    assert(!com_control(1,g,COM_SET_MODEM,&m,sizeof(m),true));
+    assert(models[0].regs[4]&2);
+    uint8_t data[1024], got[1024]; for (unsigned i=0;i<sizeof(data);i++) data[i]=(uint8_t)i;
+    unsigned start=models[0].tx_used;
+    assert(com_transfer(1,g,data,sizeof(data),true)==sizeof(data));
+    interrupt(3); assert(ports[1].status.tx_queued==1024 && models[0].tx_used==start && !(ports[1].ier&2));
+    models[0].modem=0x11; interrupt(3); /* CTS rises: modem IRQ restarts THRE */
+    assert(ports[1].status.tx_queued<1024);
+    models[0].modem=1; interrupt(3); /* drops between two queued chunks */
+    unsigned left=ports[1].status.tx_queued, sent=models[0].tx_used;
+    interrupt(3); assert(ports[1].status.tx_queued==left && models[0].tx_used==sent);
+    models[0].modem=0x11;
+    struct ciuki_com_status status={.version=1,.size=sizeof(status)};
+    assert(!com_control(1,g,COM_GET_STATUS,&status,sizeof(status),false));
+    assert(ports[1].ier&2); /* status polling may acknowledge the CTS delta */
+    interrupt(3);
+    for (unsigned i=0;i<200 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(!ports[1].status.tx_queued && models[0].tx_used-start==sizeof(data));
+    assert(!memcmp(models[0].tx+start,data,sizeof(data)));
+    /* Fill the input queue through real hardware/IRQ reads, then drain it. */
+    for (unsigned i=0;i<800;i++) { receive(&models[0],(uint8_t)i); interrupt(3); }
+    assert(!(models[0].regs[4]&2));
+    assert(com_transfer(1,g,got,200,false)==200 && !(models[0].regs[4]&2));
+    m.outputs=CIUKI_COM_RTS_CTS|CIUKI_COM_RTS; /* DTR change cannot release RTS early */
+    assert(!com_control(1,g,COM_SET_MODEM,&m,sizeof(m),true) && !(models[0].regs[4]&2));
+    assert(com_transfer(1,g,got,88,false)==88 && !(models[0].regs[4]&2));
+    assert(com_transfer(1,g,got,1,false)==1 && (models[0].regs[4]&2));
+    /* Disabling flow resumes output even with CTS low; close resets policy. */
+    models[0].modem=0; assert(com_transfer(1,g,data,32,true)==32);
+    m.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS;
+    assert(!com_control(1,g,COM_SET_MODEM,&m,sizeof(m),true));
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(!ports[1].status.tx_queued);
+    com_close(1,g); assert(!com_open(1,&g) && !ports[1].rts_cts); com_close(1,g);
+    puts("PASS COM CTS pause/resume preserves bytes, RTS hysteresis and lease reset");
 }
 static void aggregate_budget(void)
 {
@@ -477,6 +613,138 @@ static void native(void)
     assert(!com_device_open(&d,O_RDWR) && models[0].regs[3]==3); com_device_close(&d);
     puts("PASS COM native checked buffers/pins, short I/O, rights, devctl, finite waits, signal cancellation and cleanup");
 }
+static int ppp_request_at(unsigned operation,const void *record,unsigned record_bytes,uint32_t address,unsigned bytes)
+{
+    assert(record_bytes<=sizeof(user_bytes)); memset(user_bytes,0xa5,sizeof(user_bytes));
+    memcpy(user_bytes,record,record_bytes);
+    int e=com_devctl(&user_process,5,operation,address,bytes);
+    assert(!user_pins && user_description->references==1 && allocations==1);
+    assert(user_thread.cleanup==ppp_outer_cleanup && user_thread.operation==&ppp_outer_value);
+    assert(!ppp_wipe_object && !ppp_wipe_record && !ppp_wipe_bytes);
+    return e;
+}
+static int ppp_request(unsigned operation,const void *record,unsigned bytes)
+{ return ppp_request_at(operation,record,bytes,0x1000,bytes); }
+static void ppp_blocked(unsigned operation,const void *record,unsigned record_bytes,
+    uint32_t address,unsigned bytes,int error,bool reaches_pin)
+{
+    unsigned inits=ppp_init_calls, calls=ppp_control_calls, closes=ppp_detach_calls;
+    unsigned pins=user_pin_calls, copies=user_copyin_calls, outs=user_copyout_calls, uart=writes;
+    assert(ppp_request_at(operation,record,record_bytes,address,bytes)==error);
+    assert(ppp_init_calls==inits && ppp_control_calls==calls && ppp_detach_calls==closes && writes==uart);
+    if (!reaches_pin) assert(user_pin_calls==pins && user_copyin_calls==copies);
+    assert(user_copyout_calls==outs);
+}
+static void ppp_native(void)
+{
+    reset(); make_model(0,0x3f8,CIUKI_COM_16550A); assert(admit(0,1,4,CIUKI_COM_BDA)==0);
+    struct px_node node={.kind=PX_COM,.drive=0};
+    struct file_description d={.node=&node,.flags=O_RDWR,.references=1,.object={user_retain,user_release,false}};
+    user_description=&d; user_process.memory=&user_memory; user_process.pid=42; user_process.state=PROC_LIVE;
+    security_fixture_identity(&user_process,1000,1,false,0); user_thread.process=&user_process;
+    user_thread.cleanup=ppp_outer_cleanup; user_thread.operation=&ppp_outer_value;
+    user_fault=user_signal=user_read_only=user_pin_fault=user_copyin_fault=user_copyout_fault=user_retire_on_copy=false;
+    ppp_init_calls=ppp_control_calls=ppp_detach_calls=ppp_detached=0; ppp_init_error=ppp_control_error=0;
+    ppp_owner=0; ppp_testing=true; assert(!com_device_open(&d,O_RDWR));
+    struct ciuki_ppp_config config={.version=CIUKI_PPP_VERSION,.size=sizeof(config),
+        .flags=CIUKI_PPP_DEFAULT_ROUTE|CIUKI_PPP_PEER_DNS,.authentication=CIUKI_PPP_AUTH_CHAP,
+        .username="native account",.password="private copied password"};
+    struct ciuki_ppp_status status={.version=CIUKI_PPP_VERSION,.size=sizeof(status)};
+    struct ciuki_ppp_data data={.version=CIUKI_PPP_VERSION,.size=sizeof(data)};
+    static const unsigned operations[]={COM_PPP_START,COM_PPP_STATUS,COM_PPP_INPUT,COM_PPP_OUTPUT,COM_PPP_STOP};
+    for (unsigned i=0;i<sizeof(operations)/sizeof(*operations);i++) {
+        unsigned op=operations[i], bytes=op==COM_PPP_START ? sizeof(config) :
+            op==COM_PPP_STATUS || op==COM_PPP_STOP ? sizeof(status) : sizeof(data);
+        const void *record=op==COM_PPP_START ? (const void *)&config :
+            op==COM_PPP_STATUS || op==COM_PPP_STOP ? (const void *)&status : (const void *)&data;
+        d.flags=O_RDONLY; ppp_blocked(op,record,bytes,0x1000,bytes,-EBADF,false);
+        d.flags=O_WRONLY; ppp_blocked(op,record,bytes,0x1000,bytes,-EBADF,false); d.flags=O_RDWR;
+        g_boot.flags=CBI_F_SAFE_MODE; ppp_blocked(op,record,bytes,0x1000,bytes,-ENETDOWN,false); g_boot.flags=0;
+        ppp_blocked(op,record,bytes,0x1000,bytes-1,-EINVAL,false);
+        ppp_blocked(op,record,bytes,0x1000,bytes+1,-EINVAL,false);
+        security_fixture_identity(&user_process,1000,0,false,0);
+        ppp_blocked(op,record,bytes,0x1000,bytes,-EACCES,false);
+        security_fixture_identity(&user_process,1000,1,false,0);
+        struct security_subject *live=user_process.subject; user_process.subject=0;
+        ppp_blocked(op,record,bytes,0x1000,bytes,-EACCES,false); user_process.subject=live;
+    }
+    unsigned before=ppp_control_calls;
+    assert(com_devctl(&user_process,6,COM_PPP_START,0x1000,sizeof(config))==-EBADF);
+    node.kind=PX_FILE; assert(com_devctl(&user_process,5,COM_PPP_START,0x1000,sizeof(config))==-EBADF); node.kind=PX_COM;
+    assert(ppp_control_calls==before && !ppp_init_calls);
+    fail_alloc=true; ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-ENOMEM,false); fail_alloc=false;
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0,sizeof(config),-EFAULT,true);
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1fff,sizeof(config),-EFAULT,true);
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0xfffffff0u,sizeof(config),-EFAULT,true);
+    user_pin_fault=true; ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-EFAULT,true); user_pin_fault=false;
+    user_read_only=true; ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-EFAULT,true); user_read_only=false;
+    unsigned unpins=user_unpin_calls, wipes=ppp_wipes;
+    user_copyin_fault=true; ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-EFAULT,true); user_copyin_fault=false;
+    assert(user_unpin_calls==unpins+1 && ppp_wipes==wipes+1);
+    user_signal=true; ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-EINTR,true); user_signal=false;
+    user_process.state=PROC_STOPPING;
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-EINTR,true); user_process.state=PROC_LIVE;
+    struct security_subject *live=user_process.subject; user_retire_on_copy=true;
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-EINTR,true);
+    user_retire_on_copy=false; user_process.subject=live;
+    ppp_init_error=-ENETDOWN; before=ppp_control_calls;
+    assert(ppp_request(COM_PPP_START,&config,sizeof(config))==-ENETDOWN && ppp_control_calls==before); ppp_init_error=0;
+    ppp_control_error=-EIO; unsigned outs=user_copyout_calls;
+    assert(ppp_request(COM_PPP_START,&config,sizeof(config))==-EIO && !ppp_owner && user_copyout_calls==outs); ppp_control_error=0;
+    uint32_t generation=d.com_generation; d.com_generation=generation+1;
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-ENODEV,false); d.com_generation=generation;
+
+    /* The native layer must copy the complete configuration, retain the
+     * exclusive description and return the backend generation through a pin. */
+    assert(!ppp_request(COM_PPP_START,&config,sizeof(config)) && user_pin_write && ppp_owner==&d);
+    assert(!memcmp(&ppp_config_seen,&config,sizeof(config)));
+    memcpy(&config,user_bytes,sizeof(config)); assert(config.token==ppp_token && config.token);
+    status.token=data.token=config.token;
+    assert(!ppp_request(COM_PPP_STATUS,&status,sizeof(status)) && user_pin_write);
+    memcpy(&status,user_bytes,sizeof(status));
+    assert(status.state==CIUKI_PPP_CONNECTED && status.peer==0x0100000au && status.address==0x0200000au);
+    assert(status.received==0x100000002ull && status.transmitted==0x200000003ull);
+    data.length=CIUKI_PPP_CHUNK;
+    for (unsigned i=0;i<data.length;i++) data.data[i]=(uint8_t)(i*37u);
+    user_read_only=true; outs=user_copyout_calls;
+    assert(!ppp_request(COM_PPP_INPUT,&data,sizeof(data)) && !user_pin_write && user_copyout_calls==outs);
+    assert(!memcmp(&ppp_input_seen,&data,sizeof(data)) && !memcmp(user_bytes,&data,sizeof(data))); user_read_only=false;
+    data.length=0;
+    assert(!ppp_request(COM_PPP_OUTPUT,&data,sizeof(data)) && user_pin_write);
+    memcpy(&data,user_bytes,sizeof(data));
+    static const uint8_t framed[]={0x7e,0,0x7d,0x23,0xff,0x7e};
+    assert(data.length==sizeof(framed) && !memcmp(data.data,framed,sizeof(framed)));
+    status.state=CIUKI_PPP_IDLE; user_copyout_fault=true; before=ppp_control_calls; unpins=user_unpin_calls;
+    assert(ppp_request(COM_PPP_STATUS,&status,sizeof(status))==-EFAULT);
+    assert(ppp_control_calls==before+1 && user_unpin_calls==unpins+1 && !memcmp(user_bytes,&status,sizeof(status)));
+    user_copyout_fault=false; ppp_control_error=-EIO; outs=user_copyout_calls;
+    assert(ppp_request(COM_PPP_OUTPUT,&data,sizeof(data))==-EIO && user_copyout_calls==outs); ppp_control_error=0;
+    status.token++; assert(ppp_request(COM_PPP_STATUS,&status,sizeof(status))==-ENODEV); status.token--;
+    assert(!ppp_request(COM_PPP_STOP,&status,sizeof(status)) && !ppp_owner);
+    memcpy(&status,user_bytes,sizeof(status)); assert(status.state==CIUKI_PPP_CLOSING);
+
+    /* A successful START whose final copyout faults still belongs to the
+     * retained description; final close must detach that exact owner. */
+    config.token=0; user_copyout_fault=true;
+    assert(ppp_request(COM_PPP_START,&config,sizeof(config))==-EFAULT && ppp_owner==&d); user_copyout_fault=false;
+    before=ppp_detach_calls; com_device_close(&d);
+    assert(ppp_detach_calls==before+1 && ppp_detached==1 && !ppp_owner && !d.com_generation && !allocations);
+    com_device_close(&d); assert(ppp_detach_calls==before+1);
+
+    /* A stale description must neither enter PPP nor close a replacement COM
+     * lease; detach is owner keyed even when a new owner uses the same port. */
+    assert(!com_device_open(&d,O_RDWR)); generation=d.com_generation; com_close(0,generation);
+    struct file_description replacement={.node=&node,.flags=O_RDWR,.references=1,.object={user_retain,user_release,false}};
+    assert(!com_device_open(&replacement,O_RDWR) && replacement.com_generation!=generation);
+    ppp_blocked(COM_PPP_START,&config,sizeof(config),0x1000,sizeof(config),-ENODEV,false);
+    user_description=&replacement; assert(!ppp_request(COM_PPP_START,&config,sizeof(config)) && ppp_owner==&replacement);
+    com_device_close(&d); struct ciuki_com_owner owner;
+    assert(ppp_owner==&replacement && !d.com_generation && com_owner_snapshot(0,&owner) && owner.generation==replacement.com_generation);
+    com_device_close(&replacement); assert(!ppp_owner && ppp_detached==2 && !allocations);
+    assert(!user_pins && user_thread.cleanup==ppp_outer_cleanup && user_thread.operation==&ppp_outer_value);
+    user_thread.cleanup=0; user_thread.operation=0; user_description=0; ppp_testing=false;
+    puts("PASS COM PPP native fd/credential/generation checks, copied pinned records, backend errors, nested cleanup and final detach");
+}
 static void peripheral_leases(void)
 {
     reset(); make_model(0,0x3f8,CIUKI_COM_16550A); assert(admit(0,1,4,CIUKI_COM_BDA)==0);
@@ -514,4 +782,215 @@ static void peripheral_leases(void)
     r.flags=0; assert(!com_open(0,&g)); assert(com_firmware_assigned(&r)==-EBUSY); com_close(0,g);
     printf("COM peripheral leases, firmware routes and input: PASS\n");
 }
-int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); discovery(); native(); peripheral_leases(); reset(); return 0; }
+/* fx-gap61 w32r2: WaitCommEvent history, SetCommMask, PurgeComm and
+ * TransmitCommChar on the production driver (serial.sys semantics). */
+static uint32_t event_generation;
+static unsigned purge_flags;
+static void event_receive(void) { receive(&models[0],0x41); interrupt(3); }
+static void event_mask_change(void)
+{
+    struct ciuki_com_event m={1,sizeof(m),CIUKI_COM_EV_TXEMPTY,0,0,0};
+    assert(!com_control(1,event_generation,COM_SET_EVENTS,&m,sizeof(m),true));
+}
+static void event_purge(void)
+{
+    struct ciuki_com_purge q={1,sizeof(q),purge_flags,0};
+    assert(!com_control(1,event_generation,COM_PURGE,&q,sizeof(q),true));
+}
+static struct ciuki_com_event *fresh(struct ciuki_com_event *e) { e->epoch=0; return e; }
+static void win32_comm_events(void)
+{
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_PNP)==1);
+    uint32_t g; assert(!com_open(1,&g)); event_generation=g;
+    struct ciuki_com_event e={1,sizeof(e),0,0,0,0};
+    assert(com_wait_event(1,g,fresh(&e),0)==-EINVAL);                 /* no mask: nothing to wait for */
+    struct ciuki_com_event m={1,sizeof(m),0x2000,0,0,0};
+    assert(com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true)==-EINVAL);
+    m.mask=CIUKI_COM_EV_RXCHAR|CIUKI_COM_EV_TXEMPTY|CIUKI_COM_EV_CTS|CIUKI_COM_EV_ERR|CIUKI_COM_EV_BREAK;
+    assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);
+    e.timeout_ms=5; assert(com_control(1,g,COM_WAIT_EVENT,&e,sizeof(e),false)==-EINVAL); /* never blocks */
+    e.timeout_ms=0; assert(com_control(1,g,COM_WAIT_EVENT,&e,sizeof(e),false)==-EAGAIN);
+    receive(&models[0],0x41); interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RXCHAR);
+    assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);                 /* the history was consumed */
+    e.timeout_ms=CIUKI_COM_WAIT_FOREVER; wait_hook=event_receive;
+    assert(!com_wait_event(1,g,fresh(&e),cancelled) && e.events==CIUKI_COM_EV_RXCHAR);
+    e.timeout_ms=30; wait_hook=0; assert(com_wait_event(1,g,fresh(&e),cancelled)==-ETIMEDOUT);
+    cancel_wait=true; assert(com_wait_event(1,g,fresh(&e),cancelled)==-EINTR); cancel_wait=false;
+    /* A bounded wait that timed out carries its epoch: a SetCommMask before
+     * the re-issued wait ends that one at once with no events. */
+    e.epoch=0; e.timeout_ms=30; assert(com_wait_event(1,g,&e,cancelled)==-ETIMEDOUT && e.epoch==ports[1].event_epoch);
+    { uint32_t carried=e.epoch; struct ciuki_com_event again=m; again.events=again.timeout_ms=0;
+      assert(!com_control(1,g,COM_SET_EVENTS,&again,sizeof(again),true));
+      e.timeout_ms=CIUKI_COM_WAIT_FOREVER; e.epoch=carried;
+      assert(!com_wait_event(1,g,&e,cancelled) && !e.events && e.epoch==carried); }
+    /* SetCommMask during a wait ends it with no events. */
+    e.timeout_ms=CIUKI_COM_WAIT_FOREVER; wait_hook=event_mask_change;
+    assert(!com_wait_event(1,g,fresh(&e),0) && !e.events); wait_hook=0;
+    receive(&models[0],0x42); interrupt(3);                    /* EV_RXCHAR is outside the new mask */
+    e.timeout_ms=0; assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);
+    uint8_t data[8]="abcdefg"; unsigned start=models[0].tx_used;
+    assert(com_transfer(1,g,data,7,true)==7);
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_TXEMPTY);
+    /* Modem deltas and line status. */
+    m.mask=CIUKI_COM_EV_CTS|CIUKI_COM_EV_DSR|CIUKI_COM_EV_RING|CIUKI_COM_EV_RLSD|CIUKI_COM_EV_ERR|CIUKI_COM_EV_BREAK;
+    assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    models[0].modem=0x11|0x22|0x08; interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==(CIUKI_COM_EV_CTS|CIUKI_COM_EV_DSR|CIUKI_COM_EV_RLSD));
+    models[0].modem=0x04; interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RING);
+    models[0].error=0x10|0x04; receive(&models[0],0x43); interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==(CIUKI_COM_EV_ERR|CIUKI_COM_EV_BREAK));
+    /* PurgeComm: clear both queues and FIFOs; abort a pending read. */
+    struct ciuki_com_purge q={1,sizeof(q),16,0};
+    assert(com_control(1,g,COM_PURGE,&q,sizeof(q),true)==-EINVAL);
+    for (unsigned i=0;i<5;i++) receive(&models[0],(uint8_t)('0'+i));
+    interrupt(3); assert(ports[1].status.rx_queued>=5);
+    m.mask=0; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    struct ciuki_com_modem flow={1,sizeof(flow),CIUKI_COM_DTR|CIUKI_COM_RTS_CTS,0};
+    models[0].modem=0; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true)); /* CTS low holds output */
+    assert(com_transfer(1,g,data,7,true)==7); interrupt(3); assert(ports[1].status.tx_queued==7);
+    unsigned resets=fifo_reset_writes;
+    q.flags=CIUKI_COM_PURGE_TXCLEAR|CIUKI_COM_PURGE_RXCLEAR;
+    assert(!com_control(1,g,COM_PURGE,&q,sizeof(q),true));
+    assert(!ports[1].status.tx_queued && !ports[1].status.rx_queued && fifo_reset_writes==resets+1);
+    purge_flags=CIUKI_COM_PURGE_RXABORT; wait_hook=event_purge;
+    assert(com_wait(1,g,false,30,cancelled)==-EINTR);          /* ERROR_OPERATION_ABORTED */
+    purge_flags=CIUKI_COM_PURGE_TXABORT;
+    assert(com_wait(1,g,false,30,cancelled)==-ETIMEDOUT);      /* a write abort leaves reads alone */
+    wait_hook=0;
+    /* TransmitCommChar: ahead of queued output, one at a time, writers only. */
+    flow.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true));
+    struct ciuki_com_immediate c={1,sizeof(c),'Z',0};
+    assert(com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),false)==-EACCES);
+    c.character=256; assert(com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),true)==-EINVAL); c.character='Z';
+    start=models[0].tx_used; ports[1].ier&=~2u; wr(&ports[1],1,ports[1].ier);
+    ports[1].status.tx_queued=0;
+    for (unsigned k=0;k<7;k++) ports[1].queues[CIUKI_COM_QUEUE+(ports[1].tx_head+k)%CIUKI_COM_QUEUE]=data[k];
+    ports[1].status.tx_queued=7;                               /* queued, THRE not yet enabled */
+    assert(!com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),true));
+    assert(com_control(1,g,COM_IMMEDIATE,&c,sizeof(c),true)==-EBUSY);
+    assert(!com_transmitter_idle(1,g));
+    m.mask=CIUKI_COM_EV_TXEMPTY; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    for (unsigned i=0;i<8 && (ports[1].status.tx_queued || ports[1].immediate);i++) interrupt(3);
+    assert(models[0].tx_used-start==8 && models[0].tx[start]=='Z' && !memcmp(models[0].tx+start+1,data,7));
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_TXEMPTY);
+    /* fx-gap61 w32r3: DCB EvtChar raises EV_RXFLAG (serial.sys SET_CHARS); XON/XOFF are
+     * stored and returned. Defaults of a new lease: event 0, XON 0x11, XOFF 0x13. */
+    struct ciuki_com_chars ch={1,sizeof(ch),0,0,0,0};
+    assert(!com_control(1,g,COM_GET_CHARS,&ch,sizeof(ch),false) && !ch.event_char && ch.xon_char==0x11 && ch.xoff_char==0x13);
+    ch=(struct ciuki_com_chars){1,sizeof(ch),'!',0x21,0x22,0};
+    assert(com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),false)==-EACCES);   /* COM_SET_CHARS::-EACCES */
+    ch.xon_char=256; assert(com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),true)==-EINVAL); ch.xon_char=0x21;
+    ch.reserved=1; assert(com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),true)==-EINVAL); ch.reserved=0;
+    assert(!com_control(1,g,COM_SET_CHARS,&ch,sizeof(ch),true));
+    struct ciuki_com_chars back={1,sizeof(back),0,0,0,0};
+    assert(!com_control(1,g,COM_GET_CHARS,&back,sizeof(back),false) && back.event_char=='!' && back.xon_char==0x21 && back.xoff_char==0x22);
+    m.mask=CIUKI_COM_EV_RXFLAG; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    receive(&models[0],'a'); interrupt(3);
+    assert(com_wait_event(1,g,fresh(&e),0)==-EAGAIN);                  /* not the event character */
+    receive(&models[0],'!'); interrupt(3);
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RXFLAG);
+    m.mask=CIUKI_COM_EV_RXCHAR; assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    receive(&models[0],'!'); interrupt(3);                             /* RXFLAG outside the mask: not recorded */
+    assert(!com_wait_event(1,g,fresh(&e),0) && e.events==CIUKI_COM_EV_RXCHAR);
+    /* A new lease starts with no mask, history or pending character. */
+    com_close(1,g); assert(!com_open(1,&g));
+    assert(!com_control(1,g,COM_GET_CHARS,&back,sizeof(back),false) && !back.event_char && back.xon_char==0x11 && back.xoff_char==0x13);
+    assert(com_wait_event(1,g,fresh(&e),0)==-EINVAL && !ports[1].immediate && !ports[1].events);
+    com_close(1,g);
+    puts("PASS COM WaitCommEvent history/mask/cancel, PurgeComm clear+abort, TransmitCommChar ahead of the queue");
+}
+/* fx-gap61 w32r4: COM_TRANSFER (one bounded step of an overlapped or
+ * COMMTIMEOUTS-timed ReadFile/WriteFile) and COM_CANCEL (CancelIo,
+ * CloseHandle) on the production driver and the checked user boundary. */
+static void step_cancel(void)
+{
+    struct ciuki_com_purge q={1,sizeof(q),0,0};
+    assert(!com_control(1,event_generation,COM_CANCEL,&q,sizeof(q),false));   /* COM_CANCEL needs no write access */
+}
+static void win32_comm_transfer(void)
+{
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_PNP)==1);
+    uint32_t g; assert(!com_open(1,&g)); event_generation=g;
+    uint8_t buf[CIUKI_COM_QUEUE+8];
+    struct ciuki_com_transfer t={1,sizeof(t),0,0,4,0,0,0,7,0};
+    t.reserved=1; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.reserved=0;
+    t.flags=4; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.flags=0;
+    t.timeout_ms=60001; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.timeout_ms=0;
+    t.bytes=CIUKI_COM_QUEUE+1; assert(com_transfer_step(1,g,&t,buf,0)==-EINVAL); t.bytes=4;
+    assert(com_transfer_step(1,g+1,&t,buf,0)==-ENODEV);
+    /* A poll moves nothing, is no error and returns both epochs. */
+    assert(!com_transfer_step(1,g,&t,buf,0) && !t.result && t.abort==ports[1].rx_abort && t.cancel==ports[1].cancel_epoch);
+    /* A wait ends as soon as a byte arrives; an expired wait is a success with nothing moved. */
+    t.timeout_ms=30; wait_hook=event_receive;
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && t.result==1 && buf[0]==0x41); wait_hook=0;
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && !t.result);
+    cancel_wait=true; assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR); cancel_wait=false;
+    /* COM_CANCEL during the wait: -ECANCELED (ERROR_CANCELLED), nothing moved, the new epoch returned. */
+    struct ciuki_com_purge bad={1,sizeof(bad),1,0};
+    assert(com_control(1,g,COM_CANCEL,&bad,sizeof(bad),true)==-EINVAL);
+    uint32_t old_cancel=t.cancel;
+    t.flags=CIUKI_COM_TRANSFER_EPOCHS; wait_hook=step_cancel;
+    assert(com_transfer_step(1,g,&t,buf,cancelled)==-ECANCELED && !t.result && t.cancel==old_cancel+1); wait_hook=0;
+    /* A stale cancel epoch ends the next step at once and leaves received bytes queued. */
+    receive(&models[0],'x'); interrupt(3); assert(ports[1].status.rx_queued==1);
+    t.cancel=old_cancel; assert(com_transfer_step(1,g,&t,buf,cancelled)==-ECANCELED && ports[1].status.rx_queued==1);
+    /* PurgeComm(PURGE_RXABORT) since the issue: ERROR_OPERATION_ABORTED before any byte moves. */
+    uint32_t old_abort=t.abort; purge_flags=CIUKI_COM_PURGE_RXABORT; event_purge();
+    assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR && ports[1].status.rx_queued==1 && t.abort==old_abort+1);
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && t.result==1 && buf[0]=='x');   /* the current epochs move it */
+    wait_hook=event_purge; t.timeout_ms=30;
+    assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR && !t.result); wait_hook=0;
+    purge_flags=CIUKI_COM_PURGE_TXABORT; event_purge();                  /* a write abort leaves reads alone */
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && !t.result);
+    /* Writes: at most the free output queue moves, the rest waits for room. */
+    t=(struct ciuki_com_transfer){1,sizeof(t),CIUKI_COM_TRANSFER_WRITE,0,CIUKI_COM_QUEUE,0,0,0,0,0};
+    memset(buf,'w',sizeof(buf));
+    struct ciuki_com_modem flow={1,sizeof(flow),CIUKI_COM_DTR|CIUKI_COM_RTS_CTS,0};
+    models[0].modem=0; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true));   /* CTS low holds output */
+    assert(!com_transfer_step(1,g,&t,buf,0) && t.result==CIUKI_COM_QUEUE && t.abort==ports[1].tx_abort);
+    t.bytes=4; t.timeout_ms=30; t.flags|=CIUKI_COM_TRANSFER_EPOCHS;
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && !t.result);          /* WriteTotalTimeout expiry */
+    wait_hook=event_purge; assert(com_transfer_step(1,g,&t,buf,cancelled)==-EINTR && !t.result); wait_hook=0;
+    t.abort=ports[1].tx_abort; purge_flags=CIUKI_COM_PURGE_TXCLEAR; event_purge();
+    assert(!com_transfer_step(1,g,&t,buf,cancelled) && t.result==4);
+    flow.outputs=CIUKI_COM_DTR|CIUKI_COM_RTS; assert(!com_control(1,g,COM_SET_MODEM,&flow,sizeof(flow),true));
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    /* COM_CANCEL also ends a WaitCommEvent wait once (CancelIo, CloseHandle). */
+    struct ciuki_com_event m={1,sizeof(m),CIUKI_COM_EV_RXCHAR,0,0,0};
+    assert(!com_control(1,g,COM_SET_EVENTS,&m,sizeof(m),true));
+    struct ciuki_com_event e={1,sizeof(e),0,0,CIUKI_COM_WAIT_FOREVER,0};
+    wait_hook=step_cancel; assert(com_wait_event(1,g,&e,cancelled)==-ECANCELED); wait_hook=0;
+    wait_hook=event_receive; assert(!com_wait_event(1,g,fresh(&e),cancelled) && e.events==CIUKI_COM_EV_RXCHAR); wait_hook=0;
+    com_close(1,g);
+    t=(struct ciuki_com_transfer){1,sizeof(t),0,0,4,0,0,0,0,0};
+    assert(com_transfer_step(1,g,&t,buf,0)==-ENODEV);
+    /* The checked user boundary: pinned buffer, rights by direction, bounce of one queue. */
+    reset(); make_model(0,0x2f8,CIUKI_COM_16550A); assert(admit(0,2,3,CIUKI_COM_BDA)==1);
+    struct px_node node={.kind=PX_COM,.drive=1};
+    struct file_description d={.node=&node,.flags=O_RDWR,.references=1,.object={user_retain,user_release,false}};
+    user_description=&d; user_process.memory=&user_memory; user_process.pid=42; user_thread.process=&user_process;
+    assert(!com_device_open(&d,O_RDWR)); event_generation=d.com_generation;
+    t=(struct ciuki_com_transfer){1,sizeof(t),0,0x1000,3,0,0,0,0,0};
+    assert(!com_transfer_user(&d,&t,cancelled) && !t.result);
+    for (unsigned i=0;i<3;i++) receive(&models[0],(uint8_t)('a'+i));
+    interrupt(3);
+    memset(user_bytes,0,sizeof(user_bytes)); user_read_only=true;
+    assert(com_transfer_user(&d,&t,cancelled)==-EFAULT && ports[1].status.rx_queued==3);   /* pinned first: nothing lost */
+    user_read_only=false;
+    assert(!com_transfer_user(&d,&t,cancelled) && t.result==3 && !memcmp(user_bytes,"abc",3));
+    t.flags=CIUKI_COM_TRANSFER_WRITE; memcpy(user_bytes,"xyz",3);
+    unsigned start=models[0].tx_used;
+    assert(!com_transfer_user(&d,&t,cancelled) && t.result==3);
+    for (unsigned i=0;i<8 && ports[1].status.tx_queued;i++) interrupt(3);
+    assert(models[0].tx_used-start==3 && !memcmp(models[0].tx+start,"xyz",3));
+    d.flags=O_RDONLY; assert(com_transfer_user(&d,&t,cancelled)==-EBADF); d.flags=O_RDWR;
+    t.bytes=CIUKI_IO_MAX+1; assert(com_transfer_user(&d,&t,cancelled)==-EINVAL);
+    assert(!user_pins && d.references==1 && !user_thread.cleanup);
+    com_device_close(&d);
+    puts("PASS COM_TRANSFER bounded steps (poll, arrival, expiry, abort/cancel epochs, writes) and COM_CANCEL of transfer and event waits");
+}
+int main(void) { security_fixture_identity(&user_process,1000,1,true,0); setvbuf(stdout,0,_IONBF,0); generations(); arbitration(); faults_and_abi(); aggregate_budget(); flow_control(); discovery(); native(); ppp_native(); peripheral_leases(); win32_comm_events(); win32_comm_transfer(); reset(); return 0; }

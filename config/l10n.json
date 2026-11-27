@@ -1,0 +1,78 @@
+{
+  "comment": "fx-l10n: message-catalog domains, catalogs and lint areas (docs/design/localization.md). A domain is one directory of C sources; its Italian catalog is <catalog>; its .c files include the directory's l10n.h, which defines CIUKI_TEXT_DOMAIN as the domain name.",
+  "languages": {
+    "it": {"name": "Italiano", "lcid": "0x0410", "plural_forms": "nplurals=2; plural=(n != 1);"}
+  },
+  "domains": {
+    "desktop": {"sources": ["apps/desktop"], "catalog": "apps/desktop/po", "area": "desktop"},
+    "libdeskui": {"sources": ["apps/libdeskui"], "catalog": "apps/libdeskui/po", "area": "desktop"},
+    "logon": {"sources": ["apps/logon"], "catalog": "apps/logon/po", "area": "desktop"},
+    "control": {"sources": ["apps/control"], "catalog": "apps/control/po", "area": "control"},
+    "tasks": {"sources": ["apps/tasks"], "catalog": "apps/tasks/po", "area": "control"},
+    "systools": {"sources": ["apps/systools"], "catalog": "apps/systools/po", "area": "control"},
+    "regedit": {"sources": ["apps/regedit"], "catalog": "apps/regedit/po", "area": "control"},
+    "printers": {"sources": ["apps/printers"], "catalog": "apps/printers/po", "area": "control"},
+    "libprint": {"sources": ["apps/libprint"], "catalog": "apps/libprint/po", "area": "control"},
+    "netshare": {"sources": ["apps/netshare"], "catalog": "apps/netshare/po", "area": "control"},
+    "sysrecovery": {"sources": ["apps/sysrecovery"], "catalog": "apps/sysrecovery/po", "area": "control"},
+    "files": {"sources": ["apps/files"], "catalog": "apps/files/po", "area": "apps"},
+    "ciuknote": {"sources": ["apps/ciuknote"], "catalog": "apps/ciuknote/po", "area": "apps"},
+    "wordpad": {"sources": ["apps/wordpad"], "catalog": "apps/wordpad/po", "area": "apps"},
+    "paint": {"sources": ["apps/paint"], "catalog": "apps/paint/po", "area": "apps"},
+    "accessories": {"sources": ["apps/accessories"], "catalog": "apps/accessories/po", "area": "apps"},
+    "mplayer": {"sources": ["apps/mplayer"], "catalog": "apps/mplayer/po", "area": "apps"},
+    "music": {"sources": ["apps/music"], "catalog": "apps/music/po", "area": "apps"},
+    "games": {"sources": ["apps/games"], "catalog": "apps/games/po", "area": "apps"},
+    "terminal": {"sources": ["apps/terminal"], "catalog": "apps/terminal/po", "area": "apps"},
+    "ciukide": {"sources": ["apps/ciukide"], "catalog": "apps/ciukide/po", "area": "apps"},
+    "hwreport": {"sources": ["apps/hwreport"], "catalog": "apps/hwreport/po", "area": "apps"},
+    "update": {"sources": ["apps/update"], "catalog": "apps/update/po", "area": "apps"},
+    "dosbox": {"sources": ["apps/dosbox"], "catalog": "apps/dosbox/po", "area": "apps"},
+    "serial": {"sources": ["apps/serial"], "catalog": "apps/serial/po", "area": "apps"},
+    "mail": {"sources": ["apps/mail"], "catalog": "apps/mail/po", "area": "apps"},
+    "gfxdemo": {"sources": ["apps/gfxdemo"], "catalog": "apps/gfxdemo/po", "area": "apps"},
+    "demo": {"sources": ["apps/demo"], "catalog": "apps/demo/po", "area": "apps"},
+    "sshshell": {"sources": ["apps/sshd/shell"], "catalog": "apps/sshd/shell/po", "area": "apps"},
+    "setup": {"sources": ["apps/setup"], "catalog": "apps/setup/po", "area": "setup"},
+    "netsurf": {"sources": ["sdk/netsurf/port"], "catalog": "sdk/netsurf/po", "area": "netsurf"}
+  },
+  "areas": {
+    "desktop": "desktop shell, libdeskui common dialogs and controls, logon/welcome/lock screens (lane desktop)",
+    "control": "Control Panel and applets, Task Manager, System Tools, Registry Editor, printers, network sharing, recovery (lane control)",
+    "apps": "Files, CiukNote, WordPad, Paint, accessories, media, games, Terminal, CiukIDE, hwreport, ciuki-update, DOS Box, serial, graphics demo, ciuki-shell (lane apps)",
+    "setup": "Setup CD program (lane setup-ext)",
+    "netsurf": "NetSurf browser chrome, downloads and fetch errors (lane setup-ext)"
+  },
+  "lint_exclude": [
+    "apps/desktop/installer_fixture.c", "apps/desktop/v3_fixture.c", "apps/desktop/w32_fixture_gate.c",
+    "apps/desktop/selftest_frames.c", "apps/desktop/convert_fonts.py",
+    "apps/desktop/emoji_data.inc", "apps/desktop/classic_schemes_data.h", "apps/desktop/credits.inc",
+    "apps/desktop/ui_fonts.h", "apps/desktop/fault_text.h", "apps/desktop/win32_crash.c",
+    "apps/desktop/cdplayer.c", "apps/desktop/cdplayer_model.h",
+    "sdk/netsurf/port/duk_qjs.c"
+  ],
+  "access_key_builders": {
+    "apps/control/power.inc": ["pw_menu_item"],
+    "apps/files/app.c": ["popup_add"],
+    "apps/files/operations_ui.inc": ["popup_add"],
+    "sdk/netsurf/port/context_menu.c": ["add"]
+  },
+  "access_key_exclusive": [
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&Format...", "Open Containing &Folder"],
+     "reason": "Format... is added only for a USB or floppy drive item in Computer (disk_target), Open Containing Folder only to Find results (m->searching); one popup never has both"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["&AutoPlay", "Play in M&usic Player", "Mer&ge"],
+     "reason": "Italian u: AutoPlay is added only for a drive item in Computer (path empty), Play in Music Player only below a drive root (m->path[0]) for a folder or an audio file, Merge (fx-rtfm round 4, Italian &Unisci) only for one registration file (its open verb is labelled Mer&ge); one popup never has two of them"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["Disk Defra&gmenter...", "Mer&ge"],
+     "reason": "fx-rtfm round 4, English g: Disk Defragmenter is added only for a drive item in Computer, Merge only for one registration file (a file, never a drive); one popup never has both"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["Open &With...", "Dri&ve Converter (FAT32)...", "Safely r&emove", "Safely r&emove %.32s%s%c:"],
+     "reason": "Italian o: Open With is added only for a file (kind not folder), Drive Converter only for a fixed or CD drive item in Computer (not USB, not floppy), Safely remove (fx-rtfm round 4) only for a removable drive that is not optical, i.e. USB (removable_mask holds USB and optical media only, abi.h); one popup never has two of them"},
+    {"domain": "files", "group": "apps/files/app.c:context()#6", "labels": ["Cop&y Disk...", "&Eject disc %.32s%s%c:"],
+     "reason": "Italian d (fx-rtfm round 4): Copy Disk is added only for a floppy drive A: or B: (drive < 2), Eject disc only for an optical drive (drive >= 3); one popup never has both"},
+    {"domain": "files", "group": "menu:files-file", "labels": ["Safely r&emove", "Safely r&emove %.32s%s%c:", "&Eject disc %.32s%s%c:"],
+     "reason": "fx-rtfm round 4: one File menu item (C_SAFE_REMOVE) whose label removal_label() replaces at run time by the drive (none, USB, optical); never two at once"},
+    {"domain": "libprint", "group": "dialog:page setup", "labels": ["&Port:", "&Portrait"],
+     "reason": "one context for two pages of the printer Properties sheet: Port on the Details page, Portrait on the Paper page (property_visible shows one page at a time)"},
+    {"domain": "libprint", "group": "dialog:page setup", "labels": ["&Name:", "Pri&nter..."],
+     "reason": "Name exists only in the printer Properties sheet, the Printer... button only in Page Setup (page_build: properties or not); one dialog never has both"}
+  ]
+}

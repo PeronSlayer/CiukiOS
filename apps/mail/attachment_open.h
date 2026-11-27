@@ -1,0 +1,93 @@
+/* SPDX-License-Identifier: MIT
+ * fx-mail (NW-9): opening a received attachment, shared by Mail and News
+ * and the desktop's launch admission (apps/desktop/client.c).
+ *
+ * Outlook Express opens an attachment by saving it to a temporary file and
+ * asking the shell to open that file with its registered program
+ * (ShellExecute). Mail and News writes the decoded part to a new private
+ * folder <TEMP>/ciuki-mail-XXXXXX (mkdtemp, 0700; file 0600, O_EXCL) and
+ * sends the desktop a "shell-open" DESK_LAUNCH of that one path, which the
+ * desktop admits only when it has exactly this form.
+ *
+ * Program and script types are never opened from mail, in Mail or in the
+ * desktop, as Outlook Express 6 SP1 blocks "unsafe" attachments by default
+ * ("Block attachments that could contain a virus",
+ * https://technet.microsoft.com/en-us/library/cc736760(v=ws.10); the unsafe
+ * list is KB 291387, https://technet.microsoft.com/en-us/library/dd277335.aspx).
+ * The list below is Outlook's Level 1 list ("Attachment file types restricted
+ * by Office Outlook 2007", https://technet.microsoft.com/EN-US/library/cc179163(v=office.12);
+ * KB 829982, https://support.microsoft.com/kb/829982) plus the CiukiOS and
+ * Windows 98 driver and library types.
+ * A name without an extension is refused as well, because the shell may run
+ * a native program by its contents. Such files can still be saved with
+ * File > Save Attachments. */
+#ifndef CIUKI_MAIL_ATTACHMENT_OPEN_H
+#define CIUKI_MAIL_ATTACHMENT_OPEN_H
+#include <string.h>
+#include <strings.h>
+#include "../desktop/protocol.h"   /* DESK_ARG_MAX */
+#define MAIL_OPEN_STEM "/ciuki-mail-"   /* l10n-ignore: file name */
+#define MAIL_OPEN_PATH_MAX 150          /* within DESK_ARG_MAX */
+/* 1 when the attachment name must not be opened from mail. */
+static inline int mail_attachment_blocked(const char *name)
+{
+    static const char *const blocked[] = {   /* Outlook's Level 1 list, plus the CiukiOS/Windows 98 program and script types */
+        "ade", "adp", "app", "asp", "bas", "bat", "cer", "chm", "cmd", "com", "cpl", "crt", "csh", "der", "dll", "exe", "fxp",
+        "hlp", "hta", "inf", "ins", "isp", "its", "js", "jse", "ksh", "lnk", "mad", "maf", "mag", "mam", "maq", "mar", "mas",
+        "mat", "mau", "mav", "maw", "mda", "mdb", "mde", "mdt", "mdw", "mdz", "msc", "msh", "msi", "msp", "mst", "ocx", "ops",
+        "pcd", "pif", "prf", "prg", "pst", "reg", "scf", "scr", "sct", "shb", "shs", "sys", "tmp", "url", "vb", "vbe", "vbs",
+        "vxd", "ws", "wsc", "wsf", "wsh", "xnk", "desktop", "sh", "elf"};
+    const char *dot = name ? strrchr(name, '.') : NULL;
+    if (!dot || dot == name || !dot[1]) return 1;
+    /* Trailing dots and spaces are dropped by Windows file names ("a.exe " opens a.exe). */
+    if (name[strlen(name) - 1] == ' ' || name[strlen(name) - 1] == '.') return 1;
+    for (unsigned i = 0; i < sizeof(blocked) / sizeof(blocked[0]); i++) if (!strcasecmp(dot + 1, blocked[i])) return 1;
+    return 0;
+}
+/* 1 when path is <temp>/ciuki-mail-XXXXXX/<name>: six mkdtemp characters, one
+ * file name component (no "/", control character, quote or leading dot) that
+ * mail_attachment_blocked accepts, at most MAIL_OPEN_PATH_MAX bytes. */
+static inline int mail_attachment_open_path(const char *temp, const char *path)
+{
+    size_t t = temp ? strlen(temp) : 0, s = sizeof(MAIL_OPEN_STEM) - 1;
+    if (!t || temp[0] != '/' || temp[t - 1] == '/' || strstr(temp, "/.") || !path || strlen(path) > MAIL_OPEN_PATH_MAX) return 0;
+    if (strncmp(path, temp, t) || strncmp(path + t, MAIL_OPEN_STEM, s)) return 0;
+    const char *x = path + t + s;
+    for (int i = 0; i < 6; i++) {
+        char c = x[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'))) return 0;
+    }
+    if (x[6] != '/') return 0;
+    const char *name = x + 7;
+    if (!name[0] || name[0] == '.' || strchr(name, '/')) return 0;
+    for (const char *p = name; *p; p++) if ((unsigned char)*p < 32 || *p == 127 || *p == '"' || *p == '\\') return 0;
+    return !mail_attachment_blocked(name);
+}
+/* fx-mail round 2: a link clicked in an HTML message that Mail may ask the desktop to open in the
+ * browser (DESK_LAUNCH "netsurf"): one http or https URL with a host, printable ASCII only. The
+ * desktop admits Mail's request only for such a URL. Round 3: up to DESK_URL_OPEN_MAX bytes (a
+ * longer link than a launch argument travels as DESK_URL_OPEN chunks). */
+static inline int mail_link_argument(const char *url)
+{
+    size_t n = url ? strlen(url) : 0, skip = n >= 7 && !strncasecmp(url, "http://", 7) ? 7 : n >= 8 && !strncasecmp(url, "https://", 8) ? 8 : 0;
+    if (!skip || n > DESK_URL_OPEN_MAX || !url[skip] || url[skip] == '/') return 0;
+    for (const char *p = url; *p; p++) if ((unsigned char)*p <= ' ' || (unsigned char)*p >= 127) return 0;
+    return 1;
+}
+/* fx-mail round 3: a link too long for DESK_LAUNCH as DESK_URL_OPEN chunks (protocol.h) into
+ * out[0..capacity); the count, or 0 when it is not a mail link or does not fit. */
+#define MAIL_LINK_CHUNKS ((DESK_URL_OPEN_MAX + DESK_ARG_MAX - 1) / DESK_ARG_MAX)
+static inline unsigned mail_link_chunks(const char *url, uint32_t serial, struct ciuki_message *out, unsigned capacity)
+{
+    size_t total = url ? strlen(url) : 0; unsigned n = 0;
+    if (!serial || !mail_link_argument(url)) return 0;
+    for (size_t offset = 0; offset < total; n++) {
+        size_t bytes = total - offset; if (bytes > DESK_ARG_MAX) bytes = DESK_ARG_MAX;
+        if (n == capacity) return 0;
+        desk_message(&out[n], DESK_URL_OPEN, 16 + (unsigned)bytes); out[n].data[0] = DESK_SHELL_VERSION;
+        desk_put32(out[n].data + 4, (uint32_t)offset); desk_put32(out[n].data + 8, (uint32_t)total); desk_put32(out[n].data + 12, serial);
+        memcpy(out[n].data + 16, url + offset, bytes); offset += bytes;
+    }
+    return n;
+}
+#endif

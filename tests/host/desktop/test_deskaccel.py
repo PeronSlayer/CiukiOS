@@ -1,0 +1,210 @@
+"""fx-deskaccel: hardware-composited desktop host evidence.
+
+1. deskaccel_test.c: the production compositor with apps/desktop/accel_backend.c
+   over a fake display whose engine is the backend's CPU model of the EXA
+   operations; T23 virtual-time measurements before/after (drag of photographic
+   windows, wallpaper exposure, Files thumbnails, scrolling), the oracle check of
+   every measured scanout, fallbacks (no engine, quarantine mid-drag, no retrace
+   wait) and the EXA off-screen manager.
+2. accel_test.c (the f2-92/f2-96 visible-frame suite) linked with the backend:
+   every frame equals the software scene, plain and queued.
+Diagnostics, not a gate of the hardware (AGENTS.md driver rule 1).
+Run with nice -n 19. SPDX-License-Identifier: MIT
+"""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[3]
+DESKTOP = ["protocol.c", "client.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "theme.c", "shell.c", "autoplay.c",
+           "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c",
+           "../files/model.c", "../files/transfer.c"]
+DESKUI = ["draw.c", "widgets.c", "list.c", "menu.c", "dialog.c", "controls.c", "commdlg.c", "textarea.c", "icons.c",
+          "icon_map.c", "iconx.c", "fileicon.c"]
+
+
+def sources(test):
+    # Round 4: deskaccel_test.c runs batches through the kernel's validator and
+    # software DIB executor (as commands_test.c does).
+    kernel = ([ROOT / "src/kernel/drivers/video/swdib.c", ROOT / "src/kernel/drivers/video/batch.c"]
+              if test == "deskaccel_test.c" else [])
+    return ([ROOT / "apps/desktop" / n for n in DESKTOP] + [ROOT / "apps/libdeskui" / n for n in DESKUI] +
+            [ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop" / test] + kernel)
+
+
+class DeskAccelTests(unittest.TestCase):
+    def build(self, folder, test, extra=()):
+        binary = Path(folder) / Path(test).stem
+        subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *extra,
+                        "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                        "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                        *map(str, sources(test)), "-o", str(binary)], check=True)
+        return binary
+
+    def test_views_current(self):
+        subprocess.run(["python3", "-B", str(ROOT / "third_party/xorg-server-headers/ciuki/generate.py"), "--check"], check=True)
+
+    def test_stale_sdk_abi_fails_loudly(self):
+        """An abi.h without CIUKI_ACCEL_VBLANK (an SDK sysroot built before
+        fx-deskaccel) must stop the build instead of compiling the retrace wait
+        out; build_desktop.py refuses such an SDK too."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-abi-", dir=parent) as folder:
+            stale = Path(folder) / "ciuki"
+            stale.mkdir()
+            text = (ROOT / "src/kernel/include/ciuki/abi.h").read_text()
+            self.assertIn("#define CIUKI_ACCEL_VBLANK", text)
+            (stale / "abi.h").write_text("\n".join(l for l in text.splitlines() if "CIUKI_ACCEL_VBLANK" not in l) + "\n")
+            def compile_with(*first):
+                return subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-fsyntax-only",
+                                       "-include", str(ROOT / "tests/host/desktop/replay_base.h"), *first,
+                                       "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                                       str(ROOT / "apps/desktop/accel_backend.c")], capture_output=True, text=True)
+            current = compile_with()
+            self.assertEqual(current.returncode, 0, current.stderr)
+            result = compile_with("-I", folder)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("SDK sysroot is stale", result.stderr)
+        script = (ROOT / "apps/desktop/build_desktop.py").read_text()
+        self.assertIn('(SDK / "sysroot/include/ciuki/abi.h").read_bytes() != (ROOT / "src/kernel/include/ciuki/abi.h").read_bytes()', script)
+
+    def test_measurements(self):
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            for marker in ("PASS fx-deskaccel EXA model", "PASS fx-deskaccel EXA off-screen manager", "PASS fx-deskaccel cache slots",
+                           "PASS fx-deskaccel fallback: no engine", "PASS fx-deskaccel fallback: an engine fault",
+                           "PASS fx-deskaccel fallback: a driver without", "PASS fx-deskaccel flip text",
+                           "PASS fx-deskaccel drags", "PASS fx-deskaccel about drag", "PASS fx-deskaccel text repaint",
+                           "PASS fx-deskaccel scroll hints", "PASS fx-deskaccel t23 profile",
+                           "PASS fx-deskaccel measurements", "PASS fx-deskmotion2 markers",
+                           "PASS fx-deskopen held animations", "PASS fx-animhw calibrated T23 profile",
+                           "PASS fx-animfluid window image motions", "PASS fx-picfreeze refused engine"):
+                self.assertIn(marker, result.stdout)
+
+    def test_picfreeze_refused_engine(self):
+        """fx-picfreeze round 3 (upd12q, three 3 s stalls): the production
+        compositor over a kernel that refuses every batch (EINVAL, EAGAIN) or
+        the whole engine (EBUSY, another process's 3D claim) while a window is
+        dragged and another repaints, with a stale errno (EBADF) before every
+        frame: at most one refused frame in a row, the next is a CPU frame
+        equal to the scene, the record names the refusal, never errno 9."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-picfreeze-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "picfreeze"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-picfreeze refused engine", result.stdout)
+            for record in ("engine-recover op=batch record=0 error=22 frame=refused action=reset",
+                           "engine-recover op=copy record=0 error=16 frame=refused action=cpu-frame",
+                           "engine-recover op=batch record=0 error=16 frame=completed action=cpu",
+                           "engine-recover op=batch record=0 error=11 frame=refused action=cpu-frame"):
+                self.assertIn(record, result.stderr)
+            # fx-gldemo2 merge: a claim held when the frames begin (ebusy-claim-held)
+            # is met with CPU frames and no refusal: its record, not an engine-recover.
+            self.assertRegex(result.stderr, r"\[desktop\] engine-busy window_ms=\d+ runs=\d+ cpu_frames=[1-9]\d* refusals=0 ")
+            self.assertNotIn("error=9 ", result.stderr)
+
+    def test_anim3d(self):
+        """fx-anim3d: maximised and 800x600 closes and minimises through the 3D
+        engine (apps/desktop/anim3d.c over a T23-priced model of the Mesa
+        backend), every frame against the software scene; faults, yields and
+        refusals. The real Mesa stream is tests/host/mesa_anim3d_test.c."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-anim3d-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "anim3d"})
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-anim3d maximised and 800x600", result.stdout)
+
+    def test_gldemo(self):
+        """fx-gldemo2 (T23 upd12q boot 70): typing and pointer motions beside a
+        windowed 3D client whose claim is never given back (Graphics Demo's
+        cube on the Savage's Mesa path): every glyph and motion on the screen
+        within three refreshes on the T23 model, no whole-screen recovery
+        frame, no display-watchdog action; the kernel before fx-gldemo2 left
+        both frozen (tests/host/fbdev_test.c and tests/host/proc/desktop_test.c
+        hold the kernel half)."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-gldemo-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=600,
+                                    env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "gldemo"})
+            print("".join(line + "\n" for line in result.stdout.splitlines() if line.startswith(("TABLE", "PASS"))), end="")
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-gldemo2 desktop and pointer beside a windowed 3D client", result.stdout)
+
+    def test_precise_clock(self):
+        """fx-animsmooth: apps/desktop/precise_clock.h, the desktop's
+        sub-millisecond clock over the 1 ms CLOCK_MONOTONIC."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="precise-clock-", dir=parent) as folder:
+            binary = Path(folder) / "precise_clock_test"
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined", str(ROOT / "tests/host/desktop/precise_clock_test.c"),
+                            "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=300)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-animsmooth precise clock", result.stdout)
+
+    def test_animsmooth(self):
+        """fx-animsmooth: the window animations the trial machine logged on
+        upd12p (boot 65), replayed on the T23 model under the trial's
+        conditions (deskaccel_test.c animsmooth): the turn's own work before
+        each frame, device-level bursts, the starting program at the
+        compositor's level unless the frame boost is granted. Every frame
+        within one refresh with the boost; the 3D calibration taken under
+        load is replaced by its later samples."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        trial = {"SMOOTH_TURN_NS": "1500000", "SMOOTH_INTF_PERIOD": "15000000", "SMOOTH_INTF_BURST": "1500000",
+                 "SMOOTH_PEER_PERIOD": "20000000", "SMOOTH_PEER_BURST": "10000000"}
+        with tempfile.TemporaryDirectory(prefix="deskaccel-animsmooth-", dir=parent) as folder:
+            binary = self.build(folder, "deskaccel_test.c", ("-fno-builtin-memcmp", "-Wl,--wrap=memcmp"))
+            base = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0", "DESKACCEL_ONLY": "animsmooth", "SMOOTH_STRICT": "1"}
+            for env, marker in (({**trial, "SMOOTH_BOOST": "1"}, "PASS fx-animsmooth logged cases"),
+                                ({"SMOOTH_CALIBRATION": "1"}, "PASS fx-animsmooth calibration under load")):
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800, env={**base, **env})
+                print(result.stdout, end="")
+                self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+                self.assertIn(marker, result.stdout)
+            # Negative control: the same code without the frame boost (a kernel
+            # that refuses CIUKI_PRIORITY_FRAME) misses frames under the same load.
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                    env={**base, **trial, "SMOOTH_STRICT": ""})
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertNotIn("animsmooth missed=0", result.stdout)
+
+    def test_visible_frames_with_backend(self):
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="deskaccel-frames-", dir=parent) as folder:
+            binary = self.build(folder, "accel_test.c", ("-include", str(ROOT / "tests/host/desktop/paint_probe.h")))
+            for queued in (False, True):
+                result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=1800,
+                                        env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
+                                             **({"CIUKI_TEST_QUEUED": "1"} if queued else {})})
+                self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+                self.assertIn("visible-frame equivalence", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

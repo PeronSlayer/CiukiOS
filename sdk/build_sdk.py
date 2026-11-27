@@ -126,16 +126,19 @@ def main():
         run([tool_info['clang']['path'],*cflags,'-Werror','-nostdinc','-isystem',str(resource),'-I',inc,'-I',work,*extra,'-c',path,'-o',obj],env=env)
     compile(ROOT/'sdk/crt/crt0.S',lib/'crt0.o')
     objects={}
-    for family in ('crt','libciuki','libpthread','libfont','libreg'):
+    for family in ('crt','libciuki','libpthread','libfont','libreg','libzip'):
         objects[family]=[]
         for path in sorted((ROOT/'sdk'/family).glob('*.c')):
             extra=ft.includes(ft_src) if family=='libfont' else ()
+            if family=='libzip': extra=('-DUSE_FILE32API',)
+            if family=='libciuki' and path.name=='posix.c':
+                extra=('-I',ROOT/'src/kernel/include')
             if family=='libciuki' and path.name=='locale.c':
                 extra=('-I',src/'newlib/libc/locale')
             obj=work/(family+'_'+path.stem+'.o'); compile(path,obj,extra); objects[family].append(obj)
     # Preserve applications' -lfont link interface: its archive owns the minimal
     # engine as well. libfreetype.a is available for future validated GDI users.
-    objects['libfont'].extend(work/'freetype'/(Path(name).stem+'.o') for name in ft.SOURCES)
+    objects['libfont'].extend(work/'freetype'/name for name in ft.OBJECTS)
     obj=work/'syscalls.o'; compile(work/'syscalls.S',obj); objects['libciuki'].append(obj)
     # f9-02 libdisk: the stub and canonical MBR code are assembled from
     # src/boot by the pinned nasm into a generated source; digests go to
@@ -155,19 +158,25 @@ def main():
         obj=work/('libsetup_'+path.stem+'.o'); compile(path,obj,setup_include); objects['libsetup'].append(obj)
     for name in ('setup_txn.h','setup_inf.h'):
         shutil.copy2(ROOT/'sdk/libsetup/include'/name,inc/name)
-    for name,objs in [('libciuki',objects['crt']+objects['libciuki']),('libpthread',objects['libpthread']),('libfont',objects['libfont']),('libreg',objects['libreg']),('libdisk',objects['libdisk']),('libsetup',objects['libsetup'])]:
+    shutil.copy2(ROOT/'sdk/libzip/ciukizip.h',inc/'ciukizip.h')
+    for name,objs in [('libciuki',objects['crt']+objects['libciuki']),('libpthread',objects['libpthread']),('libfont',objects['libfont']),('libreg',objects['libreg']),('libdisk',objects['libdisk']),('libsetup',objects['libsetup']),('libzip',objects['libzip'])]:
         run([tool_info['llvm-ar']['path'],'rcsD',lib/(name+'.a'),*objs])
     helpers=work/'helpers.o'; compile(ROOT/'sdk/newlib/helpers.c',helpers)
     run([tool_info['llvm-ar']['path'],'rcsD',lib/'libcompiler.a',helpers])
     binpath=OUT/'bin'; binpath.mkdir(); shutil.copy2(ROOT/'sdk/bin/ciuki-cc',binpath/'ciuki-cc'); (binpath/'ciuki-cc').chmod(0o755)
     # Persist the actual recipe before wrapper inspection.
     manifest={'tools':tool_info,'newlib':source,'configure':configure,'flags':cflags,'newlib_compile_extra_flags':['-Wno-error','-Wno-deprecated-non-prototype','-Dasm=__asm__'],'port':'CiukiOS equivalent configure.host + libciuki hooks',
-              'sdk_repository':str(ROOT),'input_abi_sha256':digest(ABI.with_name('input_abi.h')),'abi_sha256':digest(ABI),'patches':hashes,'build_seconds':None,'runtime_qualification':'not_run'}
+              'sdk_repository':str(ROOT),'input_abi_sha256':digest(ABI.with_name('input_abi.h')),'abi_sha256':digest(ABI),'patches':hashes,'runtime_qualification':'not_run'}
     notice_dir=OUT/'licenses'; notice_dir.mkdir()
     shutil.copy2(src/'COPYING.NEWLIB',notice_dir/'COPYING.NEWLIB')
     shutil.copy2(ROOT/'sdk/LICENSE',notice_dir/'SDK-MIT.txt')
     shutil.copy2(ROOT/'sdk/libdisk/NOTICE',notice_dir/'libdisk.txt')
     shutil.copy2(ROOT/'sdk/libsetup/NOTICE',notice_dir/'libsetup.txt')
+    (notice_dir/'libzip.txt').write_text((ROOT/'sdk/libzip/LICENSE').read_text()+'\n'+
+         (ROOT/'docs/licenses/zlib-1.3.1-minizip-NOTICES.txt').read_text())
+    manifest['zip_backend']={'name':'minizip + zlib inflate','version':'1.3.1',
+         'link_flags':['-lzip'],'headers':['ciukizip.h'],'compile_flags':['-DUSE_FILE32API'],
+         'notice':'licenses/libzip.txt','upstream':'sdk/libzip/UPSTREAM.md'}
     ft.notices(notice_dir)
     gl.notices(notice_dir)
     manifest['opengl_backend']={'name':'TinyGL front-end with the shared opengl32 engine',**gl_recipe,'notice':'sdk/libgl/LICENSE-TinyGL.txt','engine_notice':'licenses/opengl-engine-LGPL-2.1.txt'}
@@ -188,7 +197,7 @@ def main():
         dst.write_text(notice or 'No inline notice; consult COPYING.NEWLIB and retained upstream source.\n')
         inventory.append({'source':rel,'sha256':digest(path),'notice':str(dst.relative_to(OUT)),'notice_sha256':digest(dst)})
     manifest['compiled_file_licenses']=inventory
-    manifest['sdk_compiled_file_licenses']=[{'source':str(p.relative_to(ROOT)),'sha256':digest(p),'notice':'sdk/libgl/LICENSE-TinyGL.txt' if 'libgl/vendor' in str(p) else 'licenses/libdisk.txt' if 'libdisk' in p.parts else 'licenses/SDK-MIT.txt'} for p in sorted((ROOT/'sdk').rglob('*')) if p.suffix in ('.c','.S') and 'tests' not in p.parts]
+    manifest['sdk_compiled_file_licenses']=[{'source':str(p.relative_to(ROOT)),'sha256':digest(p),'notice':'licenses/libzip.txt' if 'libzip' in p.parts and p.name!='ciukizip.c' else 'sdk/libgl/LICENSE-TinyGL.txt' if 'libgl/vendor' in str(p) else 'licenses/libdisk.txt' if 'libdisk' in p.parts else 'licenses/SDK-MIT.txt'} for p in sorted((ROOT/'sdk').rglob('*')) if p.suffix in ('.c','.S') and 'tests' not in p.parts]
     manifest['sdk_compiled_file_licenses'].extend({'source':str(p.relative_to(ROOT)),'sha256':digest(p),'notice':'licenses/libsetup.txt'} for p in setup_sources if 'sdk' not in p.parts)
     manifest['generated_stub_license']={'source':'work/syscalls.S','abi_sha256':digest(ABI),'notice':'licenses/SDK-MIT.txt'}
     # f9-02: libdisk embeds boot-code bytes assembled from GPL-2.0-only
@@ -197,28 +206,34 @@ def main():
     manifest['libdisk_boot']={'generated':'work/libdisk_boot.c','code':json.loads((work/'libdisk_boot.json').read_text()),
          'notice':'licenses/libdisk.txt','format_boot_program_license':'GPL-3.0-or-later',
          'format_boot_program':'mkfs.fat 4.2 FAT32 boot program bytes in sdk/libdisk/format.c (dosfstools)'}
-    manifest['license_scope']={'runtime':'newlib per-file notices; SDK MIT; FreeType FTL; TinyGL acknowledgment licence; exact ABI header GPL-2.0-only (contract issue documented)',
+    manifest['license_scope']={'runtime':'newlib per-file notices; SDK MIT; zlib/minizip zlib licence; FreeType FTL; TinyGL acknowledgment licence; exact ABI header GPL-2.0-only (contract issue documented)',
          'tools_build_only':'LLVM Apache-2.0 WITH LLVM-exception; NASM BSD; upstream configure/build licenses retained in source',
          'excluded':'libgloss, libnosys, libc/sys board ports, POSIX/unix/signal sample wrappers'}
     manifest['files']={str(p.relative_to(OUT)):digest(p) for p in sorted((OUT/'sysroot').rglob('*')) if p.is_file()}
     manifest['sdk_sources']={str(p.relative_to(ROOT)):digest(p) for p in sorted((ROOT/'sdk').rglob('*')) if p.is_file() and '__pycache__' not in str(p)}
-    for name in ('apps/control/configuration.c','apps/control/configuration.h','apps/desktop/settings_io.c','apps/desktop/settings_io.h','apps/desktop/settings.h','apps/desktop/catalog.h','src/kernel/net/config.c','src/kernel/include/ciuki/net_config.h'):
+    for name in ('apps/control/configuration.c','apps/control/configuration.h','apps/desktop/settings_io.c','apps/desktop/settings_io.h','apps/desktop/settings.h','apps/desktop/catalog.h','src/kernel/net/config.c','src/kernel/include/ciuki/net_config.h',
+                 'src/shared/native_locations.h','src/shared/native_machine_locations.inc'):  # fx-folderids: sdk/private/machine_folders.h
         manifest['sdk_sources'][name]=digest(ROOT/name)
     manifest['sdk_sources']['config/sdk-pins.json']=digest(ROOT/'config/sdk-pins.json')
+    manifest['sdk_sources']['docs/licenses/zlib-1.3.1-minizip-NOTICES.txt']=digest(ROOT/'docs/licenses/zlib-1.3.1-minizip-NOTICES.txt')
     manifest['sdk_sources']['src/kernel/include/ciuki/firmware_abi.h']=digest(ABI.parent/'firmware_abi.h')
     (OUT/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
     run([binpath/'ciuki-cc','--self-test'],env=env)
     run(['python3',ROOT/'sdk/tests/check_sdk.py'],env=env)
-    manifest['build_seconds']=round(time.monotonic()-start,3)
+    # fx-redsd item 3: the manifest records content only. Every payload recipe
+    # (Lua, desktop, TinyCC, Setup, the image) pins its SHA-256, so a timing
+    # field made each identical `make sdk` stale all of them. The time goes
+    # to the build log only.
+    build_seconds=round(time.monotonic()-start,3)
     linked={}
     for mapfile in (OUT/'tests').glob('*.elf.map'):
         members=sorted(set(re.findall(r'([^\s/]+\.a)\(([^)]+)\)',mapfile.read_text())))
-        linked[mapfile.name.removesuffix('.map')]=[{'archive':a,'member':o,'source_notices':['licenses/SDK-MIT.txt','sdk/libgl/LICENSE-TinyGL.txt','licenses/opengl-engine-LGPL-2.1.txt'] if a=='libgl.a' else ['licenses/SDK-MIT.txt','licenses/libdisk.txt'] if a=='libdisk.a' else ['licenses/SDK-MIT.txt','licenses/libsetup.txt'] if a=='libsetup.a' else ['licenses/SDK-MIT.txt','licenses/FreeType-FTL.txt'] if a in ('libfont.a','libfreetype.a') else ['licenses/SDK-MIT.txt'] if a in ('libciuki.a','libpthread.a','libreg.a','libcompiler.a') else [entry['notice'] for entry in inventory if Path(entry['source']).stem==o.removeprefix('libc_a-').removeprefix('libm_a-').removesuffix('.o')]} for a,o in members]
+        linked[mapfile.name.removesuffix('.map')]=[{'archive':a,'member':o,'source_notices':['licenses/SDK-MIT.txt','sdk/libgl/LICENSE-TinyGL.txt','licenses/opengl-engine-LGPL-2.1.txt'] if a=='libgl.a' else ['licenses/SDK-MIT.txt','licenses/libdisk.txt'] if a=='libdisk.a' else ['licenses/SDK-MIT.txt','licenses/libsetup.txt'] if a=='libsetup.a' else ['licenses/SDK-MIT.txt','licenses/FreeType-FTL.txt'] if a in ('libfont.a','libfreetype.a') else ['licenses/SDK-MIT.txt','licenses/libzip.txt'] if a=='libzip.a' else ['licenses/SDK-MIT.txt'] if a in ('libciuki.a','libpthread.a','libreg.a','libcompiler.a') else [entry['notice'] for entry in inventory if Path(entry['source']).stem==o.removeprefix('libc_a-').removeprefix('libm_a-').removesuffix('.o')]} for a,o in members]
     manifest['linked_file_licenses']=linked
     manifest['test_evidence']=json.loads((OUT/'tests/host-checks.json').read_text())
     manifest['installed_bytes']=sum(p.stat().st_size for p in (OUT/'sysroot').rglob('*') if p.is_file())
     manifest['license_files']={str(p.relative_to(OUT)):digest(p) for p in notice_dir.rglob('*') if p.is_file()}
     (OUT/'manifest.json').write_text(json.dumps(manifest,indent=2,sort_keys=True)+'\n')
-    print(f"[sdk] complete: {manifest['build_seconds']} seconds; {manifest['installed_bytes']} installed bytes",flush=True)
+    print(f"[sdk] complete: {build_seconds} seconds; {manifest['installed_bytes']} installed bytes",flush=True)
 
 if __name__=='__main__': main()

@@ -1,0 +1,105 @@
+Bound a partial final uncompressed HLP topic block; found by actual Wine reader ASan fixture.
+Base: Wine 10.0 plus help patches 0026-0032; LGPL-2.1-or-later.
+
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -2477,6 +2477,7 @@
+ 
+     buf += 9; /* Skip file header */
+     topic_size = end - buf;
++    if (topic_size < 0x0c) return FALSE;
+     if (hlpfile->compressed)
+     {
+         hlpfile->topic_maplen = (topic_size - 1) / hlpfile->tbsize + 1;
+@@ -2514,12 +2515,18 @@
+         hlpfile->topic_map = malloc(hlpfile->topic_maplen * (sizeof(hlpfile->topic_map[0]) + hlpfile->dsize));
+         if (!hlpfile->topic_map) return FALSE;
+         newptr = (BYTE*)(hlpfile->topic_map + hlpfile->topic_maplen);
+-        hlpfile->topic_end = newptr + topic_size;
+-
++        /* The last topic block may be partial. Do not read into the next
++         * embedded file (or beyond the container) to fill a complete block. */
++        memset(newptr, 0, hlpfile->topic_maplen * hlpfile->dsize);
+         for (i = 0; i < hlpfile->topic_maplen; i++)
+         {
++            unsigned remaining = topic_size - i * hlpfile->tbsize;
++            unsigned count;
++            if (remaining < 0x0c) return FALSE;
++            count = min(remaining - 0x0c, hlpfile->dsize);
+             hlpfile->topic_map[i] = newptr + i * hlpfile->dsize;
+-            memcpy(hlpfile->topic_map[i], buf + i * hlpfile->tbsize + 0x0C, hlpfile->dsize);
++            memcpy(hlpfile->topic_map[i], buf + i * hlpfile->tbsize + 0x0c, count);
++            hlpfile->topic_end = hlpfile->topic_map[i] + count;
+         }
+     }
+     return TRUE;
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -47,7 +47,7 @@
+ 
+ static inline unsigned GET_UINT(const BYTE* buffer, unsigned i)
+ {
+-    return GET_USHORT(buffer, i) + 0x10000 * GET_USHORT(buffer, i + 2);
++    return GET_USHORT(buffer, i) + 0x10000u * GET_USHORT(buffer, i + 2);
+ }
+ 
+ static HLPFILE *first_hlpfile = 0;
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -547,7 +547,7 @@
+  */
+ LONG HLPFILE_Hash(LPCSTR lpszContext)
+ {
+-    LONG lHash = 0;
++    ULONG lHash = 0;
+     CHAR c;
+ 
+     while ((c = *lpszContext++))
+@@ -570,12 +570,12 @@
+ 
+     if (*(*ptr) & 1)
+     {
+-        ret = (*(const ULONG*)(*ptr) - 0x80000000) / 2;
++        ret = (GET_UINT(*ptr, 0) - 0x80000000) / 2;
+         (*ptr) += 4;
+     }
+     else
+     {
+-        ret = (*(const USHORT*)(*ptr) - 0x8000) / 2;
++        ret = (GET_USHORT(*ptr, 0) - 0x8000) / 2;
+         (*ptr) += 2;
+     }
+ 
+@@ -588,12 +588,12 @@
+ 
+     if (*(*ptr) & 1)
+     {
+-        ret = *(const ULONG*)(*ptr) / 2;
++        ret = GET_UINT(*ptr, 0) / 2;
+         (*ptr) += 4;
+     }
+     else
+     {
+-        ret = *(const USHORT*)(*ptr) / 2;
++        ret = GET_USHORT(*ptr, 0) / 2;
+         (*ptr) += 2;
+     }
+     return ret;
+@@ -605,7 +605,7 @@
+ 
+     if (*(*ptr) & 1)
+     {
+-        ret = (*(const unsigned short*)(*ptr) - 0x8000) / 2;
++        ret = (GET_USHORT(*ptr, 0) - 0x8000) / 2;
+         (*ptr) += 2;
+     }
+     else
+@@ -622,7 +622,7 @@
+ 
+     if (*(*ptr) & 1)
+     {
+-        ret = *(const unsigned short*)(*ptr) / 2;
++        ret = GET_USHORT(*ptr, 0) / 2;
+         (*ptr) += 2;
+     }
+     else

@@ -2,6 +2,7 @@
  * Copyright 2026 CiukiOS contributors. */
 #include <w32/ldr.h>
 #include <w32/shims.h>
+#include "../../../src/probes/win32_play/notify.h"
 enum { M_MAPPING = 1, M_BOUND, M_ATTACHING, M_READY };
 static int error(struct w32_loader *l, ULONG code, const char *reason, const char *module,
                  const char *symbol) {
@@ -20,6 +21,23 @@ static int error(struct w32_loader *l, ULONG code, const char *reason, const cha
         w32_diag("load", module ? module : "", detail);
     }
     return 0;
+}
+/* fx-gamesquit round 4: one "[win32] module" record (kernel
+ * diagnostics.c) for a module placed away from its preferred base: name,
+ * preferred base, actual base and SizeOfImage, which the profile tools
+ * (scripts/symbol_map.py) need to resolve addresses inside it. Built-ins
+ * always load at their manifest bases, so the record is rare. */
+static void module_record(const struct w32_module *m) {
+    static const char digits[] = "0123456789abcdef";
+    char detail[40] = "relocated";
+    ULONG values[3] = {m->pe.preferred, (ULONG)(uintptr_t)m->pe.image, m->pe.size}, at = 9;
+    for (unsigned k = 0; k < 3; k++) {
+        detail[at++] = ':';
+        for (int shift = 28; shift >= 0; shift -= 4)
+            detail[at++] = digits[(values[k] >> shift) & 15];
+    }
+    detail[at] = 0;
+    w32_diag("module", m->name, detail);
 }
 static void clear_error(struct w32_loader *l) {
     w32_fill(&l->error, 0, sizeof(l->error));
@@ -133,8 +151,20 @@ struct w32_module *w32_ldr_module(struct w32_loader *l, const char *name) {
             return m;
     return 0;
 }
+/* fx-dllcache: DLLs go through the kernel image cache (headers only).
+ * fx-dllcache2: so does the EXE. The kernel binds the spawn's retained
+ * source to its first W32_LDR_HEADERS (a cached EXE: the entry whose digest
+ * selected the shims) or answers NOT_IMPLEMENTED for a retained snapshot,
+ * which open_image turns into W32_LDR_OPEN as before. */
+static int open_module(struct w32_loader *l, const char *path, struct w32_file *file, int exe) {
+    *file = (struct w32_file){0};
+    (void)exe;
+    if (l->services->open_image)
+        return l->services->open_image(l->services->opaque, path, file);
+    return l->services->open(l->services->opaque, path, file);
+}
 static int open_join(struct w32_loader *l, const char *dir, const char *name, char *path,
-                     struct w32_file *file) {
+                     struct w32_file *file, int exe) {
     ULONG a = w32_strlen(dir), b = w32_strlen(name);
     if (a + b + 2 > W32_PATH_MAX)
         return 0;
@@ -142,10 +172,30 @@ static int open_join(struct w32_loader *l, const char *dir, const char *name, ch
     if (a && path[a - 1] != '\\' && path[a - 1] != '/')
         path[a++] = '\\';
     w32_copy(path + a, name, b + 1);
-    return l->services->open(l->services->opaque, path, file);
+    return open_module(l, path, file, exe);
+}
+/* fx-d3dinteg: the builtin store file that provides module BASE. The
+ * ddraw-wined3d shim gives the process Wine 9's DirectDraw (Direct3D 1-7 over
+ * WineD3D), stored as the builtin wineddraw.dll; the module keeps the name
+ * ddraw.dll, so imports, GetModuleHandle and GetProcAddress see one
+ * DirectDraw, as with Wine's per-application DllOverrides. Without the shim,
+ * or without that builtin, the authored DirectDraw stays. With an importer
+ * list (ddraw-wined3d@1(hw.dll)) only those modules' static ddraw.dll imports
+ * bind to the separate module wineddraw.dll (w32_ldr_import_name), so the
+ * executable's own DirectDraw (Half-Life's launcher and software renderer)
+ * stays the authored one. */
+const char *w32_ldr_store_name(const struct w32_loader *l, const char *base) {
+    if (!l || !base || w32_stricmp(base, "ddraw.dll") ||
+        !(w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D)) ||
+        w32_shim_current()->ddraw_importers[0])
+        return base;
+    for (ULONG i = 0; i < l->builtin_count; i++)
+        if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll"))
+            return "wineddraw.dll";
+    return base;
 }
 static int locate(struct w32_loader *l, const char *name, char *path, struct w32_file *file,
-                  const struct w32_builtin **builtin) {
+                  const struct w32_builtin **builtin, int exe) {
     char base[W32_PATH_MAX];
     if (!dllname(base, name))
         return error(l, 193, "module-name-limit", name, 0);
@@ -153,30 +203,37 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
     if(!w32_stricmp(base,"mscoree.dll")){
         w32_report_refusal(W32_REFUSE_RUNTIME,base,193);return error(l,193,"unsupported-runtime",base,0);
     }
-    if(!w32_stricmp(base,"msi.dll")||!w32_stricmp(base,"msiexec.exe")){
-        w32_report_refusal(W32_REFUSE_MSI,base,120);
-        return error(l,120,"msi",base,0);
-    }
-    if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file))return 1;
+    if(!fullpath(name)&&w32_shim_native(base)&&open_join(l,l->exe_directory,base,path,file,exe))return 1;
+    const char *store = w32_ldr_store_name(l, base);
+    /* fx-hlplay-gl: with an importer list the module named ddraw.dll is
+     * the authored DirectDraw by design (Half-Life's own launcher and
+     * software renderer); the importers' binding is recorded by
+     * bind_descriptor. "wined3d-unavailable" means the builtin is missing. */
+    if (store != base)
+        w32_diag("load", "ddraw.dll", "wineddraw.dll");
+    else if (!w32_stricmp(base, "ddraw.dll") &&
+             (w32_shim_current()->mask & W32_SHIM_BIT(W32_SH_DDRAW_WINED3D)))
+        w32_diag("load", "ddraw.dll", w32_shim_current()->ddraw_importers[0] ? "authored-ddraw-scoped"
+                                                                            : "wined3d-unavailable");
     for (ULONG i = 0; i < l->builtin_count; i++)
-        if (!w32_stricmp(l->builtins[i].name, base)) {
+        if (!w32_stricmp(l->builtins[i].name, store)) {
             *builtin = &l->builtins[i];
             w32_copy_string(path, W32_PATH_MAX, (*builtin)->path);
-            if (l->services->open(l->services->opaque, path, file))
+            if (open_module(l, path, file, exe))
                 return 1;
             return error(l, 126, "missing-dll", name, 0);
         }
     if (fullpath(name)) {
         if (!w32_copy_string(path, W32_PATH_MAX, name))
             return error(l, 193, "module-name-limit", name, 0);
-        if (l->services->open(l->services->opaque, path, file))
+        if (open_module(l, path, file, exe))
             return 1;
     } else {
         const char *dirs[] = {l->altered_directory ? l->altered_directory : l->exe_directory,
                               l->current_directory, l->system_directory,
                               l->windows_directory};
         for (ULONG i = 0; i < 4; i++)
-            if (open_join(l, dirs[i], base, path, file))
+            if (open_join(l, dirs[i], base, path, file, exe))
                 return 1;
         const char *p = l->path;
         while (p && *p) {
@@ -190,7 +247,7 @@ static int locate(struct w32_loader *l, const char *name, char *path, struct w32
             dir[n] = 0;
             if (*p)
                 p++;
-            if (n && open_join(l, dir, base, path, file))
+            if (n && open_join(l, dir, base, path, file, exe))
                 return 1;
         }
     }
@@ -218,6 +275,31 @@ static int shell_override(struct w32_loader *l,struct w32_module *m,const char *
     W32_SHELL_EXPORTS(SHELL_MATCH)
 #undef SHELL_MATCH
     return 0;
+}
+/* fx-inst-engines: Windows 9x export conventions the reused Wine PEs do not
+ * follow. The real ADVPACK.DLL (IE 4/5) exports DoInfInstall as a BOOL
+ * function: IExpress' wextract.exe, which runs every IExpress/advpack INF
+ * package (the VB6 runtime, DirectX redistributables), tests "eax != 0" for
+ * success (disassembly of vbrun60sp6.exe: test eax,eax / je -> exit
+ * 0x8007042b). Wine 10.0 dlls/advpack/install.c documents and returns an
+ * HRESULT (S_OK = 0), so every package ended with exit 43 after a complete
+ * install. The loader hands out this adapter for the builtin's DoInfInstall
+ * (both GetProcAddress and import binding resolve here): TRUE when the Wine
+ * function succeeds, FALSE otherwise. A genuine ADVPACK.DLL a package
+ * carries is not a builtin and keeps its own function. */
+static LONG (W32API *advpack_real_do_inf_install)(void *);
+static LONG W32API advpack_do_inf_install(void *setup) {
+    return advpack_real_do_inf_install(setup) >= 0;
+}
+static void *win9x_convention(struct w32_module *m, const char *name, void *address) {
+    if (address && name && m->builtin && !(m->load_flags & W32_LOAD_DATAFILE) &&
+        !w32_stricmp(m->name, "advpack.dll") && !w32_strcmp(name, "DoInfInstall") &&
+        address != (void *)advpack_do_inf_install) {
+        advpack_real_do_inf_install = (LONG (W32API *)(void *))address;
+        w32_diag("load", m->name, "win9x-convention:DoInfInstall");
+        return (void *)advpack_do_inf_install;
+    }
+    return address;
 }
 static void *resolve(struct w32_loader *l, struct w32_module *m, const char *name, ULONG ordinal,
                      ULONG hint, ULONG depth) {
@@ -331,20 +413,90 @@ static void *resolve(struct w32_loader *l, struct w32_module *m, const char *nam
         }
         return resolve(l, target, symbol, 0, 0xffffffffu, depth + 1);
     }
-    return w32_pe_span(p, rva, 1);
+    return win9x_convention(m, name, w32_pe_span(p, rva, 1));
 }
 struct import_binding {
     struct w32_loader *loader;
     struct w32_module *module, *dependency;
     ULONG depth;
+    const char *delayed; /* fx-hlplay-gl: the redirected module, not loaded yet */
 };
+/* fx-d3dinteg: the module a static import of IMPORTER binds to. */
+const char *w32_ldr_import_name(const struct w32_loader *l, const char *importer, const char *module) {
+    if (!module || w32_stricmp(module, "ddraw.dll") || !w32_shim_ddraw_importer(importer))
+        return module;
+    for (ULONG i = 0; l && i < l->builtin_count; i++)
+        if (!w32_stricmp(l->builtins[i].name, "wineddraw.dll"))
+            return "wineddraw.dll";
+    return module;
+}
+/* fx-wormsdd (2026-11-23): the loader classifies no module as a Direct3D
+ * client. fx-d3dsav rounds 1-3 bound the static ddraw.dll imports of every
+ * module whose image held an IID_IDirect3D/2/3/7 constant (and, at process
+ * start, of the whole process, also for d3d8!Direct3DCreate8 and
+ * d3d9!Direct3DCreate9 imports) to Wine's DirectDraw. A GUID constant in an
+ * image is no proof of Direct3D use: modules linked with dxguid.lib or built
+ * with INITGUID and no /OPT:REF carry every DirectX GUID. Team17's
+ * DirectX2D.dll (Worms Armageddon 3.0, 1999) holds IID_IDirect3D, 2 and 3 in
+ * its dxguid table with no relocation referencing them (its code references
+ * IID_IDirectDraw2 only) and uses 2D DirectDraw only; the scan moved it to
+ * WineD3D (trial upd12o boot 63). Windows decides nothing at load time:
+ * ddraw.dll is one module, and a program becomes a Direct3D client when it
+ * asks its DirectDraw object for IDirect3D..IDirect3D7 through QueryInterface
+ * (Wine 9 dlls/ddraw/ddraw.c ddraw7_QueryInterface; its tests, which run on
+ * Windows, reach Direct3D only so: tests/ddraw2.c 507, ddraw7.c 542 - the
+ * former after creating a surface and a clipper). So every static ddraw.dll import, LoadLibrary and
+ * GetModuleHandle name the authored DirectDraw, and the authored DirectDraw
+ * makes the switch at that QueryInterface (sdk/win32/ddraw/direct3d.c,
+ * dd_direct3d_query). Explicit ddraw-wined3d entries (SHIMS.INI or the
+ * AppCompat override) still route their importers' imports to wineddraw.dll
+ * below (w32_ldr_import_name; Half-Life's hw.dll). */
+/* fx-hlplay-gl: a shim-redirected static import (ddraw.dll -> wineddraw.dll
+ * for a ddraw-wined3d importer such as Half-Life's hw.dll) is bound to
+ * ntdll's delay-load thunks: wineddraw.dll, wined3d.dll and their imports
+ * (opengl32.dll) are loaded and initialized only when the program first
+ * calls one of these entry points, i.e. when it really creates a DirectDraw
+ * object or enumerates DirectDraw devices. An OpenGL session of the same
+ * module never maps or initializes the Direct3D stack. This is the
+ * delay-load model of the Microsoft linker (/DELAYLOAD: the import is bound
+ * at the first call by a helper that calls LoadLibrary and GetProcAddress);
+ * an import with no thunk (by ordinal, unknown name) binds at load time. */
+static int bind_redirected_now(struct import_binding *b) {
+    const char *name=b->delayed;
+    b->delayed=0;
+    w32_diag("load",b->module->name,"ddraw.dll:wineddraw.dll");
+    b->dependency=load_one(b->loader,name,0,b->depth+1);
+    return b->dependency && dependency(b->loader,b->module,b->dependency);
+}
 static int bind_descriptor(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
-    b->dependency=load_one(b->loader,i->module,0,b->depth+1);
+    const char *name=w32_ldr_import_name(b->loader,b->module->name,i->module);
+    b->delayed=0;
+    if(name!=i->module && b->loader->delay_import) {
+        /* ':' because the kernel's record filter refuses '='. */
+        w32_diag("load",b->module->name,"ddraw.dll:wineddraw.dll-delayed");
+        b->delayed=name;
+        b->dependency=0;
+        return 1;
+    }
+    /* fx-hlplay-gl: ':' because the kernel's record filter refuses '='. */
+    if(name!=i->module)w32_diag("load",b->module->name,"ddraw.dll:wineddraw.dll");
+    else if(!w32_stricmp(i->module,"ddraw.dll")&&w32_shim_ddraw_importer(b->module->name))
+        w32_diag("load",b->module->name,"ddraw.dll:wined3d-unavailable");
+    b->dependency=load_one(b->loader,name,0,b->depth+1);
     return b->dependency && dependency(b->loader,b->module,b->dependency);
 }
 static int bind_symbol(void *opaque,const struct pe_import *i) {
     struct import_binding *b=opaque;
+    if(b->delayed) {
+        void *thunk=i->name ? b->loader->delay_import(b->loader,b->delayed,i->name) : 0;
+        if(thunk) {
+            if(!w32_pe_write(&b->module->pe,i->iat,4)) return 0;
+            w32_put32(b->module->pe.image+i->iat,(ULONG)(uintptr_t)thunk);
+            return 1;
+        }
+        if(!bind_redirected_now(b)) return 0;
+    }
     void *address=resolve(b->loader,b->dependency,i->name,i->ordinal,
                          i->name?i->hint:0xffffffffu,0);
     if(!address || !w32_pe_write(&b->module->pe,i->iat,4)) return 0;
@@ -352,7 +504,7 @@ static int bind_symbol(void *opaque,const struct pe_import *i) {
     return 1;
 }
 static int bind_imports(struct w32_loader *l,struct w32_module *m,ULONG depth) {
-    struct import_binding b={l,m,0,depth};
+    struct import_binding b={l,m,0,depth,0};
     return pe_walk_imports(&m->pe,&b,bind_descriptor,bind_symbol);
 }
 static int prepare_tls(struct w32_loader *l, struct w32_module *m) {
@@ -438,6 +590,13 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
         return 1;
     if (m->state != M_BOUND)
         return error(l, 193, "module-not-bound", m->name, 0);
+    /* fx-filedlg: no DLL_PROCESS_ATTACH once the process detach has begun
+     * (Wine 10.0 dlls/ntdll/loader.c process_attach returns at once while
+     * process_detaching). SHELL32's detach loads IMM32 again after IMM32
+     * was detached; attaching it twice linked it twice into the
+     * initialization-order list and the exit faulted in destroy_module. */
+    if (l->terminating)
+        return 1;
     m->state = M_ATTACHING;
     m->busy++;
     for (ULONG i = 0; i < m->dependency_count; i++)
@@ -451,6 +610,7 @@ static int initialize(struct w32_loader *l, struct w32_module *m) {
         m->busy--;
         return error(l, 1114, "dllmain-attach-failed", m->name, 0);
     }
+    if (m==l->main) play_notify("loader","tls");
     m->state = M_READY;
     m->initialization_order = ++l->sequence;
     if (!(m->load_flags & W32_LOAD_DATAFILE))
@@ -476,7 +636,7 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     struct w32_file f;
     char path[W32_PATH_MAX];
     const struct w32_builtin *builtin;
-    if (!locate(l, name, path, &f, &builtin))
+    if (!locate(l, name, path, &f, &builtin, !!(flags & W32_LOAD_EXECUTABLE)))
         return 0;
     struct w32_module *m = l->services->alloc(l->services->opaque, sizeof(*m));
     if (!m) {
@@ -490,7 +650,9 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     m->load_flags = flags;
     w32_copy_string(m->path, sizeof(m->path), path);
     dllname(m->name, name);
-    int ok = w32_pe_parse(&m->pe, f.bytes, f.size, &l->error);
+    /* fx-dllcache: a cached image's snapshot holds its headers; parse sees
+     * the image's length, as with a whole snapshot. */
+    int ok = w32_pe_parse(&m->pe, f.bytes, f.file_size ? f.file_size : f.size, &l->error);
     /* Contract "Accepted images": MajorSubsystemVersion above 5 is accepted
      * with a log record, here naming the image. Builtin store images are
      * pinned by the store manifest instead (the reused Wine providers are
@@ -507,13 +669,33 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         ULONG preferred = (flags & W32_LOAD_DATAFILE) ? 0 : m->pe.preferred;
         int exact =
             !(flags & W32_LOAD_DATAFILE) && (builtin || !m->pe.dirs[5].size || (m->pe.flags & 1));
+        /* fx-inst-sysfacts: a relocatable application DLL whose preferred
+         * base lies outside the region CiukiOS gives applications (at or
+         * above the builtin region, 0x70000000) is placed elsewhere and
+         * relocated, as Windows relocates a DLL whose preferred base is
+         * unavailable (PE/COFF base relocations). Microsoft's system DLLs
+         * shipped by setups (COMCAT.DLL with the VB6 runtime, SHFOLDER.DLL
+         * as Inno Setup's _shfoldr.dll) prefer such bases and were refused
+         * with image-address-range. Images without relocations still need
+         * their exact base and are refused there. */
+        if (!(flags & W32_LOAD_DATAFILE) && !builtin && !exact &&
+            (preferred < 0x10000 || preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred)) {
+            w32_diag("load", m->name, "relocated-from-reserved-base");
+            preferred = 0;
+        }
         /* Preferred bases outside the contract's user region are not mapped. */
-        if (!(flags & W32_LOAD_DATAFILE) &&
+        /* fx-wormsauto (merged with fx-inst-sysfacts): an image still preferring the builtin region here needs its
+         * exact base (no relocations or exact load) and is refused below; others were relocated above. */
+        int reserved = !builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred);
+        if (!(flags & W32_LOAD_DATAFILE) && preferred &&
             (preferred < 0x10000 || preferred >= 0x7ffe0000 ||
-             m->pe.size > 0x7ffe0000 - preferred ||
-             (!builtin && (preferred >= 0x70000000 || m->pe.size > 0x70000000 - preferred))))
+             m->pe.size > 0x7ffe0000 - preferred || (reserved && exact)))
             ok = error(l, 193, "image-address-range", name, 0);
         else {
+            if (!(flags & W32_LOAD_DATAFILE) && reserved) {
+                w32_diag("load", name, "relocated-from-system-range");
+                preferred = 0;
+            }
             void *image = l->services->image
                 ? l->services->image(l->services->opaque, &f, preferred, exact, (builtin?1:0)|((flags&W32_LOAD_DATAFILE)?2:0))
                 : l->services->map(l->services->opaque, preferred, m->pe.size, exact);
@@ -521,6 +703,16 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
                 ok = error(l, 193, "relocation-base-collision", name, 0);
             else {
                 m->pe.image = image;
+                /* fx-dllcache: a kernel-mapped image relocated for its base
+                 * says so in its mapped OptionalHeader.ImageBase (as Wine's
+                 * map_image_into_view): its absolute addresses (TLS, then
+                 * relocation) are checked against that base, no delta. The
+                 * headers lie inside the image (w32_pe_parse checks). */
+                if (l->services->image) {
+                    ULONG lfanew = w32_u32(m->pe.image + 60);
+                    if (lfanew <= m->pe.headers && m->pe.headers - lfanew >= 56)
+                        m->pe.base = w32_u32(m->pe.image + lfanew + 52);
+                }
                 ok = (l->services->image || w32_pe_copy_image(&m->pe, image)) &&
                      w32_pe_validate(&m->pe);
             }
@@ -540,6 +732,12 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
         return 0;
     }
     m->builtin = builtin != 0;
+    if (!(flags & W32_LOAD_DATAFILE) && (ULONG)(uintptr_t)m->pe.image != m->pe.preferred)
+        module_record(m);
+    if (flags & W32_LOAD_EXECUTABLE) {
+        play_notify("loader","map");
+        w32_diag("startup",m->name,"mapped");
+    }
     m->state = M_MAPPING;
     m->load_order = ++l->sequence;
     m->next = l->modules;
@@ -553,8 +751,9 @@ static struct w32_module *load_one(struct w32_loader *l, const char *name, ULONG
     if (!(flags & W32_LOAD_DATAFILE)) {
         list_add(&l->lists.InLoadOrderModuleList, &m->entry.InLoadOrderLinks);
         list_add(&l->lists.InMemoryOrderModuleList, &m->entry.InMemoryOrderLinks);
-        if (!bind_imports(l, m, depth) || !prepare_tls(l, m))
-            return 0;
+        if (!bind_imports(l, m, depth)) return 0;
+        if (flags & W32_LOAD_EXECUTABLE) play_notify("loader","imports");
+        if (!prepare_tls(l,m)) return 0;
         for (struct w32_ldr_thread *t = l->threads; t; t = t->next)
             if (!thread_tls(l, m, t))
                 return 0;
@@ -636,6 +835,44 @@ static void collect(struct w32_loader *l, int shutdown) {
     l->transaction_depth--;
     l->collecting = 0;
 }
+/* fx-exitq3: the process detach of ExitProcess (ntdll CiukiProcessDetach),
+ * as Windows LdrShutdownProcess and Wine 10.0 dlls/ntdll/loader.c
+ * LdrShutdownProcess/process_detach do it: every DllMain(DLL_PROCESS_DETACH,
+ * lpReserved non-NULL) in reverse initialization order and nothing else.
+ *  - No image is unmapped. The exit thread keeps running after the detach,
+ *    and its SEH chain still points into the EXE (the CRT's
+ *    _except_handler3 frame of mainCRTStartup), so a fault after an unmapped
+ *    detach recursed through a handler that no longer existed (Quake III,
+ *    acc-quake3 beta-img16). The kernel releases the views with the address
+ *    space (w32_terminate), as NtTerminateProcess does.
+ *  - No per-thread record is touched. ExitProcess terminated the other
+ *    threads without DLL_THREAD_DETACH (Microsoft, ExitProcess remarks) and
+ *    the kernel released their TEBs; the old teardown wrote
+ *    ThreadLocalStoragePointer in a terminated worker's freed TEB.
+ *  - terminating and collecting stay set: no DLL_PROCESS_ATTACH (Wine keeps
+ *    process_detaching TRUE) and no FreeLibrary unmap until the process ends.
+ * A nested ExitProcess from a DllMain continues with the modules not yet
+ * detached; each module is detached once. */
+void w32_ldr_process_detach(struct w32_loader *l) {
+    if (RtlEnterCriticalSection(&l->lock))
+        return;
+    l->terminating = 1;
+    l->collecting = 1;
+    l->transaction_depth++;
+    for (;;) {
+        struct w32_module *latest = 0;
+        for (struct w32_module *m = l->modules; m; m = m->next)
+            if (m->state == M_READY &&
+                (!latest || m->initialization_order > latest->initialization_order))
+                latest = m;
+        if (!latest)
+            break;
+        latest->state = M_BOUND;
+        notify(l, latest, 0);
+    }
+    l->transaction_depth--;
+    RtlLeaveCriticalSection(&l->lock);
+}
 int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32_module **out) {
     if (out)
         *out = 0;
@@ -680,6 +917,7 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
      * substitute; retain ordinary search for that unspecified path case. */
     const char *saved_directory=l->altered_directory;
     l->altered_directory=altered;
+    if (flags & W32_LOAD_EXECUTABLE) w32_diag("startup",name,"begin");
     struct w32_module *m = load_one(l, name, flags & ~W32_LOAD_ALTERED_SEARCH, 0);
     l->altered_directory=saved_directory;
     if(altered)l->services->free(l->services->opaque,altered,directory_bytes+1);
@@ -689,7 +927,9 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
         l->main=m;
         if(l->peb)l->peb->ImageBaseAddress=m->pe.image;
     }
+    if (m && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"bound");
     int ok = m && initialize(l, m);
+    if (ok && (flags & W32_LOAD_EXECUTABLE)) w32_diag("startup",m->name,"ready");
     if (ok) {
         m->references++;
         m->entry.LoadCount = m->references > 65535 ? 65535 : m->references;
@@ -704,11 +944,19 @@ int w32_ldr_load(struct w32_loader *l, const char *name, ULONG flags, struct w32
         struct w32_error saved = l->error;
         for (ULONG i = 0; i < count; i++)
             old[i].m->dependency_count = old[i].deps;
-        /* Roll back just this transaction, including builtins first mapped
-         * during it; retain successful recursive loads with external refs. */
+        /* Roll back just this transaction; retain successful recursive loads
+         * with external refs. fx-inst-engines: a builtin first mapped during
+         * it stays registered once bound. The services never release a
+         * builtin view (services/ciuki.c unmap, f5-20C), so a forgotten one
+         * left its image mapped and every later load of that DLL failed with
+         * relocation-base-collision (Ghost Installer: FileMan.dll's missing
+         * IMAGEHLP rolled back WINMM, MPR, WINSPOOL and COMDLG32, then every
+         * tool DLL importing them was refused). A bound builtin is
+         * initialized by the next load that needs it, as Windows 98 keeps its
+         * shared-arena system DLLs loaded. */
         for (struct w32_module *n = l->modules; n; n = n->next) {
             n->mark = n->load_order <= cutoff || n->references;
-            n->builtin = n->builtin && n->mark;
+            n->builtin = n->builtin && (n->mark || n->state >= M_BOUND);
         }
         collect(l, 0);
         l->error = saved;
@@ -735,8 +983,8 @@ void *w32_ldr_proc(struct w32_loader *l, struct w32_module *m, const char *name,
     if (!p) {
         m->dependency_count = olddeps;
         for (struct w32_module *n = l->modules; n; n = n->next)
-            if (n->load_order > cutoff && !n->references && !n->busy)
-                n->builtin = 0;
+            if (n->load_order > cutoff && !n->references && !n->busy && n->state < M_BOUND)
+                n->builtin = 0;   /* a bound builtin stays (see w32_ldr_load's rollback) */
     }
     m->references--;
     if (!p && !l->transaction_depth) {
@@ -772,10 +1020,27 @@ int w32_ldr_free(struct w32_loader *l, struct w32_module *m) {
 int w32_ldr_thread_attach(struct w32_loader *l, struct w32_teb *teb) {
     if (!teb || RtlEnterCriticalSection(&l->lock))
         return 0;
-    for (struct w32_ldr_thread *n = l->threads; n; n = n->next)
-        if (n->teb == teb) {
-            RtlLeaveCriticalSection(&l->lock);
-            return 1;
+    /* fx-exitq3: a thread that ended without DLL_THREAD_DETACH
+     * (TerminateThread, or ExitProcess's W32_S_EXIT_THREADS) leaves its
+     * record behind, and the kernel may give its released TEB address to a
+     * new thread. A fresh TEB has no TLS array yet, so a record whose TEB no
+     * longer points at its array belongs to a dead thread: drop it (its TLS
+     * blocks are the loader's, never used again) and attach the new thread
+     * fully, with its TLS and DLL_THREAD_ATTACH. Before, the new thread was
+     * taken for an attached one and ran with no TLS array at all. */
+    for (struct w32_ldr_thread **link = &l->threads; *link; link = &(*link)->next)
+        if ((*link)->teb == teb) {
+            struct w32_ldr_thread *n = *link;
+            if (teb->ThreadLocalStoragePointer == n->tls) {
+                RtlLeaveCriticalSection(&l->lock);
+                return 1;
+            }
+            *link = n->next;
+            for (ULONG i = 0; i < W32_MAX_TLS; i++)
+                if (n->tls[i])
+                    l->services->free(l->services->opaque, n->tls[i], n->sizes[i]);
+            l->services->free(l->services->opaque, n, sizeof(*n));
+            break;
         }
     struct w32_ldr_thread *t = l->services->alloc(l->services->opaque, sizeof(*t));
     if (!t) {
@@ -812,6 +1077,7 @@ int w32_ldr_thread_attach(struct w32_loader *l, struct w32_teb *teb) {
     RtlLeaveCriticalSection(&l->lock);
     return ok;
 }
+extern void w32_heap_thread_detach(void) __attribute__((weak));
 void w32_ldr_thread_detach(struct w32_loader *l, struct w32_teb *teb) {
     if (RtlEnterCriticalSection(&l->lock))
         return;
@@ -834,7 +1100,16 @@ void w32_ldr_thread_detach(struct w32_loader *l, struct w32_teb *teb) {
         teb->ThreadLocalStoragePointer = 0;
     }
     RtlLeaveCriticalSection(&l->lock);
+    /* fx-q3cpu: Wine 10.0 LdrShutdownThread ends with heap_thread_detach:
+     * the exiting thread's Low Fragmentation Heap groups go back to their
+     * bins. Weak for the loader fixtures that link no heap. */
+    if (w32_heap_thread_detach && teb == NtCurrentTeb())
+        w32_heap_thread_detach();
 }
+/* Full teardown of a loader (host fixtures): detach, unmap every module and
+ * drop the thread records. A process exit uses w32_ldr_process_detach. Only
+ * the caller's TEB is written: another record may belong to a thread that
+ * ended without DLL_THREAD_DETACH and whose TEB is gone (fx-exitq3). */
 void w32_ldr_shutdown(struct w32_loader *l) {
     if (RtlEnterCriticalSection(&l->lock))
         return;
@@ -844,7 +1119,8 @@ void w32_ldr_shutdown(struct w32_loader *l) {
     while (l->threads) {
         struct w32_ldr_thread *t = l->threads;
         l->threads = t->next;
-        t->teb->ThreadLocalStoragePointer = 0;
+        if (t->teb == NtCurrentTeb())
+            t->teb->ThreadLocalStoragePointer = 0;
         l->services->free(l->services->opaque, t, sizeof(*t));
     }
     RtlLeaveCriticalSection(&l->lock);
@@ -912,8 +1188,7 @@ NTSTATUS w32_ldr_start_process(struct w32_loader *l, const char *exe, struct w32
         return STATUS_SUCCESS;
     char message[W32_PATH_MAX * 2];
     (void)message;
-    uint32_t refusal=l->error.code==126?W32_REFUSE_MISSING_DLL:l->error.code==127?W32_REFUSE_EXPORT:
-        l->error.code==120?W32_REFUSE_MSI:W32_REFUSE_IMAGE;
+    uint32_t refusal=l->error.code==126?W32_REFUSE_MISSING_DLL:l->error.code==127?W32_REFUSE_EXPORT:W32_REFUSE_IMAGE;
     if(l->error.reason&&(!w32_strcmp(l->error.reason,"unsupported-runtime")||!w32_strcmp(l->error.reason,"machine-not-i386")||!w32_strcmp(l->error.reason,"optional-magic-not-pe32")||!w32_strcmp(l->error.reason,"unsupported-subsystem")))refusal=W32_REFUSE_RUNTIME;
     char failure_module[64]={0};const char *failed=basename(l->error.module);unsigned count=0;
     while(failed[count]&&count+1<sizeof(failure_module)){failure_module[count]=failed[count];count++;}

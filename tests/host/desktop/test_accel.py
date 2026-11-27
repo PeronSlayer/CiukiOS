@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import tempfile
@@ -55,6 +56,7 @@ class AccelerationTests(unittest.TestCase):
         flags = ["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined"]
         subprocess.run([*flags, "-I", str(ROOT / "src/kernel/include"), str(ROOT / "tests/host/savage2d_test.c"),
                         str(ROOT / "src/kernel/lib/fmt.c"),
+                        *map(str,runpy.run_path(str(ROOT/"tests/host/test_savage_owner.py"))["sources"]()),
                         "-o", str(out / "savage2d_test")], check=True)
         subprocess.run([str(out / "savage2d_test")], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
 
@@ -69,7 +71,126 @@ class AccelerationTests(unittest.TestCase):
                         "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
                         "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
                         *map(str, sources), "-o", str(out / "desktop_accel_test")], check=True)
-        subprocess.run([str(out / "desktop_accel_test")], check=True, env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"})
+        for queued in (False, True):
+            subprocess.run([str(out / "desktop_accel_test")], check=True,
+                           env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0",
+                                **({"CIUKI_TEST_QUEUED": "1"} if queued else {})})
+
+    def test_selftest_frames(self):
+        # fx-selftest2: the desktop's self-test display scripts through the
+        # production compositor (engine and software moves, no window, a frame
+        # that never comes). Leak detection stays on.
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c", "selftest_frames.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/selftest_frames_test.c"]
+        with tempfile.TemporaryDirectory(prefix="selftest-frames-", dir=out) as directory:
+            binary = Path(directory) / "selftest_frames_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("desktop self-test scripts: accel state, engine and software moves, no window, incomplete PASS", result.stdout)
+            for line in result.stdout.splitlines():
+                if line.startswith("[selftest] "):
+                    self.assertLessEqual(len(line), 240)   # sys_debug_write's bound
+
+    def test_animated_pointer(self):
+        # fx-t31-ui: the Standard Busy/Working roles are the animated Ciuki
+        # .ani cursors, shown frame by frame by the hardware cursor.
+        subprocess.run(["python3", str(ROOT / "scripts/cursors/build_ciuki_ani.py"), "--check"], check=True)
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/animated_pointer_test.c"]
+        with tempfile.TemporaryDirectory(prefix="animated-pointer-", dir=out) as directory:
+            binary = Path(directory) / "animated_pointer_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
+                                    text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            self.assertIn("PASS fx-t31-ui animated pointer", result.stdout)
+
+    def test_pointer_track(self):
+        # fx-t31-ui: the kernel's motion-time hardware pointer (tracker core)
+        # and the production desktop agree event for event.
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/pointer_track_test.c"]
+        with tempfile.TemporaryDirectory(prefix="pointer-track-", dir=out) as directory:
+            binary = Path(directory) / "pointer_track_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
+                                    text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            self.assertIn("PASS fx-t31-ui pointer track", result.stdout)
+
+    def test_lease_pointer(self):
+        # fx-gamecursor: the leased program's pointer (ShowCursor count,
+        # SetCursor shapes, DirectInput exclusive, ClipCursor) through the
+        # production desktop, cursor-only requests during the lease, and one
+        # bounded [desktop] lease-pointer record per lease.
+        out = ROOT / "build/host"
+        out.mkdir(parents=True, exist_ok=True)
+        sources = [ROOT / "apps/desktop" / name for name in
+                   ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c", "shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")]
+        sources += [*(ROOT / "apps/libdeskui" / n for n in ("draw.c","widgets.c","list.c","menu.c","dialog.c", "controls.c", "commdlg.c","textarea.c","icons.c","icon_map.c","iconx.c","fileicon.c","v3.c")), ROOT / "tests/host/desktop/fake.c", ROOT / "tests/host/desktop/lease_pointer_test.c"]
+        with tempfile.TemporaryDirectory(prefix="lease-pointer-", dir=out) as directory:
+            binary = Path(directory) / "lease_pointer_test"
+            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-fno-sanitize-recover=undefined",
+                            "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-include", str(ROOT / "tests/host/desktop/paint_probe.h"),
+                            "-I", str(ROOT / "src/kernel/include"), "-I", str(ROOT / "apps/desktop"),
+                            *map(str, sources), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], env={**os.environ, "ASAN_OPTIONS": "detect_leaks=0"},
+                                    text=True, capture_output=True)
+            print(result.stdout, end="")
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            for name in ("win32 holder", "native holder"):
+                self.assertIn("PASS fx-gamecursor " + name, result.stdout)
+            # fx-gamecursor2: scaled leases tracked with the map, the kernel's
+            # software pointer, colour and animated cursors.
+            for name in ("scaled lease", "no hardware cursor", "colour cursors"):
+                self.assertIn("PASS fx-gamecursor2 " + name, result.stdout)
+            # fx-hlcursor: the leased pointer follows the mouse without the
+            # kernel's motion-time mover (T23: it never moved).
+            self.assertIn("PASS fx-hlcursor dead tracker", result.stdout)
+            self.assertIn("PASS fx-cxrevdisp cursor:", result.stdout)
+            records = [line for line in result.stderr.splitlines() if line.startswith("[desktop] lease-pointer ")]
+            self.assertEqual(len(records), 8, result.stderr[-4000:])   # one per lease
+            for line in records:
+                self.assertLessEqual(len(line), 240)
+            self.assertIn("pid=42 generation=91 cursor=shown shows=", records[0])
+            self.assertIn("tracked=1", records[1])                     # the scaled lease
+            self.assertIn("cursor=shown", records[2])                  # software pointer
+            self.assertIn("cursor=none", records[3])                   # an older kernel
+            self.assertRegex(records[4], r" colour=[1-9][0-9]* frames=[1-9]")
+            self.assertIn("pid=50 generation=91 cursor=shown shows=1 hides=0 shapes=1", records[5])
+            self.assertIn("hides=2", records[6])                       # two refused replacements, then hidden
+            self.assertIn("errors=4 refused=4", records[6])
+            self.assertRegex(records[7], r"cursor=shown shows=1 hides=0 shapes=2 colour=0 frames=0 moves=(1[2-9]|[2-9][0-9]) ")
 
     def test_pointer_goldens(self):
         # f2-96: hardware and software pointer never both visible; golden

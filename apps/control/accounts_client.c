@@ -36,25 +36,50 @@ static size_t bounded(const char *s, size_t cap) { const char *e=memchr(s,0,cap)
 
 int cpa_management_encode(uint32_t wire, uint32_t flags, uint32_t uid, uint64_t generation, const char *name,
                           const char *old_password, const char *password, const char *picture,
-                          uint64_t operation_id, uint8_t p[312], uint8_t digest[32])
+                          uint64_t operation_id, uint8_t p[CPA_BODY], uint8_t digest[32])
 {
     size_t nn=bounded(name,CPA_NAME), no=bounded(old_password,CPA_SECRET), np=bounded(password,CPA_SECRET),
            nq=bounded(picture,CPA_PICTURE_MAX);
     if (nn>=CPA_NAME || no>=CPA_SECRET || np>=CPA_SECRET || nq>=CPA_PICTURE_MAX) return -EINVAL;
-    memset(p,0,312);
-    wr32(p,1); wr32(p+4,flags); wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)no); wr32(p+32,(uint32_t)np);
+    /* Version 3: name@48, old@80, new@80+CPA_SECRET, picture after
+     * the two secret fields, then the operation id (protocol.c). */
+    memset(p,0,CPA_BODY);
+    wr32(p,3); wr32(p+4,flags); wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)no); wr32(p+32,(uint32_t)np);
     wr32(p+36,uid); wr64(p+40,generation);
-    memcpy(p+48,name,nn); memcpy(p+80,old_password,no); memcpy(p+144,password,np); memcpy(p+208,picture,nq);
-    wr64(p+304,operation_id);
+    memcpy(p+48,name,nn); memcpy(p+80,old_password,no); memcpy(p+80+CPA_SECRET,password,np); memcpy(p+80+2*CPA_SECRET,picture,nq);
+    wr64(p+CPA_BODY-8,operation_id);
     if (digest) {
-        /* acct_management_digest: operation||management without the id. */
-        uint8_t d[316]; memset(d,0,sizeof(d));
-        wr32(d,wire); wr32(d+4,1); wr32(d+8,flags); wr32(d+28,(uint32_t)nn); wr32(d+32,(uint32_t)no);
-        wr32(d+36,(uint32_t)np); wr32(d+40,uid); wr64(d+44,generation);
-        memcpy(d+52,name,nn); memcpy(d+84,old_password,no); memcpy(d+148,password,np); memcpy(d+212,picture,nq);
-        sha256(d,sizeof(d),digest);
+        /* Match ACCOUNT's canonical v2 digest for old-sized secrets, so
+         * existing durable receipts remain valid. Long UTF-8 uses v3. */
+        size_t secret=no<128 && np<128 ? 128u : CPA_SECRET;
+        uint8_t d[4+CPA_BODY]; memset(d,0,sizeof(d));
+        wr32(d,wire); memcpy(d+4,p,80); wr32(d+4,secret==128 ? 2 : 3);
+        memcpy(d+84,p+80,secret); memcpy(d+84+secret,p+80+CPA_SECRET,secret);
+        memcpy(d+84+2*secret,p+80+2*CPA_SECRET,CPA_PICTURE_MAX);
+        sha256(d,4+184+2*secret,digest);
         cpa_wipe(d,sizeof(d));
     }
+    return 0;
+}
+void cpa_name_trim(char *name)
+{
+    if (!name) return;
+    size_t n=bounded(name,CPA_NAME), start=0;
+    while (start<n && name[start]==' ') start++;
+    while (n>start && name[n-1]==' ') n--;
+    memmove(name,name+start,n-start); memset(name+(n-start),0,CPA_NAME-(n-start));
+}
+int cpa_name_check(const struct cpa_view *v, const char *name, uint32_t uid)
+{
+    static const char *const reserved[]={"SYSTEM","CiukiAdministrator","CiukiUser","Guest","Administrators","Users","Guests"};
+    size_t bytes=0, chars=0;
+    if (!name || !name[0]) return -EINVAL;
+    if (!acct_rule_text(name,CPA_NAME,&bytes,&chars)) return bounded(name,CPA_NAME)>=CPA_NAME ? -ENAMETOOLONG : -EILSEQ;
+    if (chars>CPA_NAME_CHARS) return -ENAMETOOLONG;
+    if (!acct_rule_name_new(name)) return -EILSEQ;
+    for (unsigned i=0;i<sizeof(reserved)/sizeof(reserved[0]);i++) if (acct_rule_name_equal(name,reserved[i])) return -EEXIST;
+    for (unsigned i=0;v && i<v->count;i++)
+        if (v->records[i].uid!=uid && acct_rule_name_equal(v->records[i].name,name)) return -EEXIST;
     return 0;
 }
 static int list(const struct cpa_transport *t, struct cpa_view *v)
@@ -73,7 +98,7 @@ static int list(const struct cpa_transport *t, struct cpa_view *v)
     v->generation=rd64(reply+8); v->count=rd32(reply+4);
     for (unsigned i=0;i<v->count;i++) {
         const uint8_t *b=reply+16+144*i; struct cpa_record *r=&v->records[i];
-        r->uid=rd32(b); r->groups=rd32(b+4); r->flags=rd32(b+8)&3u;
+        r->uid=rd32(b); r->groups=rd32(b+4); r->flags=rd32(b+8)&(CPA_ENABLED|CPA_ADMIN|CPA_BLANK);
         memcpy(r->name,b+16,CPA_NAME); r->name[CPA_NAME-1]=0;
         memcpy(r->picture,b+48,CPA_PICTURE_MAX); r->picture[CPA_PICTURE_MAX-1]=0;
     }
@@ -134,12 +159,17 @@ static int mutate(const struct cpa_transport *t, const struct cpa_request *q, co
         password=q->password; break;
     default: return -EINVAL;
     }
+    /* fx-accounts2: any password of 0..127 characters (empty: no password), the
+     * same in both boxes; a Windows-like name. The service re-checks. */
     if (q->action==CPA_CREATE || q->action==CPA_PASSWORD) {
-        size_t n=bounded(q->password,CPA_SECRET);
-        if (n<8 || n>63 || strncmp(q->password,q->confirm,CPA_SECRET)) return -EINVAL;
+        if (!acct_rule_password(q->password) || !acct_rule_password(q->confirm)) return -EINVAL;
+        if (strncmp(q->password,q->confirm,CPA_SECRET)) return -EDOM;
     }
-    if ((q->action==CPA_CREATE || q->action==CPA_RENAME) && (!q->name[0] || bounded(q->name,CPA_NAME)>=CPA_NAME)) return -EINVAL;
-    uint8_t body[312], digest[32], reserve[48], reply[16]; size_t used=0; int status=0;
+    if (q->action==CPA_CREATE || q->action==CPA_RENAME) {
+        int e=cpa_name_check(v,q->name,q->action==CPA_RENAME ? q->uid : 0);
+        if (e) return e;
+    }
+    uint8_t body[CPA_BODY], digest[32], reserve[48], reply[16]; size_t used=0; int status=0;
     int e=cpa_management_encode(wire,flags,uid,v->generation,name,old,password,picture,0,body,digest);
     if (!e) {
         memset(reserve,0,sizeof(reserve)); wr32(reserve,1); wr32(reserve+4,wire); memcpy(reserve+8,digest,32);
@@ -151,7 +181,7 @@ static int mutate(const struct cpa_transport *t, const struct cpa_request *q, co
         uint64_t id=rd64(reply);
         if (!id) e=-EIO;
         else {
-            wr64(body+304,id);
+            wr64(body+CPA_BODY-8,id);
             e=t->call(t->ctx,wire,v->generation,body,sizeof(body),reply,sizeof(reply),&used,&status);
             if (e<0) e=settle(t,id);   /* reply lost: the durable receipt decides */
             else if (!e) e=status;

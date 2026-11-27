@@ -84,6 +84,23 @@ def image_payloads():
                          "snapshot_sha256": m["inputs"]["upstream"]["snapshot_sha256"]}
 
 
+def install_deskui_headers(inc):
+    """The toolkit headers of the target SDK: apps/libdeskui as include/deskui, the apps/desktop headers
+    its public deskui.h reaches as include/desktop, and include/deskui.h."""
+    shutil.copytree(ROOT / "apps/libdeskui", inc / "deskui", ignore=shutil.ignore_patterns("*.c"))
+    (inc / "desktop").mkdir(exist_ok=True)
+    # The apps/desktop headers deskui.h includes (tests/host/test_native_development.py checks the closure).
+    for name in ("protocol.h", "theme.h", "appearance.h", "classic_schemes_data.h", "font_codes.h"):
+        shutil.copy2(ROOT / "apps/desktop" / name, inc / "desktop" / name)
+    # A desktop header that reaches back into the toolkit as "../libdeskui/<name>" (theme.h: emoji.h)
+    # resolves to include/libdeskui; forward it to the one copy in include/deskui.
+    for header in sorted((inc / "desktop").glob("*.h")):
+        for name in re.findall(r'^\s*#\s*include\s+"\.\./libdeskui/([^"]+)"', header.read_text(), re.M):
+            (inc / "libdeskui").mkdir(exist_ok=True)
+            (inc / "libdeskui" / name).write_text('/* SPDX-License-Identifier: MIT */\n#include "../deskui/' + name + '"\n')
+    (inc / "deskui.h").write_text('/* SPDX-License-Identifier: MIT */\n#include "deskui/deskui.h"\n')
+
+
 def build():
     module("tcc_sdk_validator_build", ROOT / "apps/lua/build_lua.py").validate_sdk()
     expected = inputs()  # Validate immutable source before touching output.
@@ -124,12 +141,7 @@ def build():
     if target.exists():
         shutil.rmtree(target)
     shutil.copytree(SDK / "sysroot", target)
-    inc = target / "include"
-    shutil.copytree(ROOT / "apps/libdeskui", inc / "deskui", ignore=shutil.ignore_patterns("*.c"))
-    (inc / "desktop").mkdir(exist_ok=True)
-    for name in ("protocol.h", "theme.h", "appearance.h", "font_codes.h"):
-        shutil.copy2(ROOT / "apps/desktop" / name, inc / "desktop" / name)
-    (inc / "deskui.h").write_text('/* SPDX-License-Identifier: MIT */\n#include "deskui/deskui.h"\n')
+    install_deskui_headers(target / "include")
     shutil.copy2(ROOT / "build/apps/desktop/libdeskui.a", target / "lib/libdeskui.a")
     shutil.copytree(work / "include", target / "tcc-include")
     shutil.copy2(ROOT / "apps/tcc/include/stddef.h", target / "tcc-include/stddef.h")

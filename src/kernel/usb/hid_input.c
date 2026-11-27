@@ -5,6 +5,10 @@
 #include <ciuki/usb.h>
 #include <ciuki/input.h>
 #include <ciuki/sha256.h>
+#ifndef CIUKI_USB_HOST
+#include <ciuki/cpu.h>
+#endif
+#include <ciuki/joystick.h>
 
 /* USB 2.0 9.6.1/9.6.7. The descriptor is never truncated or converted through
  * an ASCII display name. Bad advertised serials refuse durable identity. */
@@ -24,18 +28,25 @@ failed:
     klog("[joystick-settings] serial unavailable; identity persistence refused vid=%04x pid=%04x",d->vendor,d->product);
 }
 
-int usb_joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
+/* Only retained scalar metadata and at most USB_DEVICE_MAX parent links.
+ * No capability/state query, descriptor I/O or hash in this critical section. */
+static int identity_snapshot(uint32_t device, uint32_t generation,
+                             struct joystick_identity_snapshot *out)
 {
-    if (!device || device>CIUKI_HID_DEVICES || !generation) return -ENODEV;
+    if (!device || device>CIUKI_HID_DEVICES) return -ENODEV;
     unsigned slot=device-1;
     const struct usb_host *host=usb_get(slot/(USB_DEVICE_MAX*USB_HID_MAX));
     if (!host) return -ENODEV;
     const struct usb_device *d=&host->devices[(slot/USB_HID_MAX)%USB_DEVICE_MAX];
     const struct usb_hid *h=&d->hid[slot%USB_HID_MAX];
-    if (!h->reports || !h->reports->caps.attached || h->reports->caps.generation!=generation ||
+    if (!h->reports || !h->reports->caps.attached ||
+        (generation && h->reports->caps.generation!=generation) ||
         !(h->reports->caps.classes&CIUKI_HID_JOYSTICK)) return -ENODEV;
     if (d->serial_advertised && !d->serial_valid) return -EAGAIN;
-    uint8_t key[48]={ 'J','U','S','B',1,d->vendor,d->vendor>>8,d->product,d->product>>8,h->interface };
+    out->generation=h->reports->caps.generation; out->length=48;
+    uint8_t *key=out->key;
+    key[5]=d->vendor; key[6]=d->vendor>>8; key[7]=d->product;
+    key[8]=d->product>>8; key[9]=h->interface;
     if (d->serial_valid) {
         key[10]=1; memcpy(key+11,d->serial_identity,32);
     } else {
@@ -46,12 +57,33 @@ int usb_joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
         const struct usb_device *p=d; unsigned depth=0;
         while (p->parent) {
             if (depth==USB_DEVICE_MAX || p->parent>USB_DEVICE_MAX) return -EIO;
-            if (15+depth>=sizeof(key)) return -EIO;
+            if (15+depth>=sizeof(out->key)) return -EIO;
             key[15+depth++]=p->port+1; p=&host->devices[p->parent-1];
         }
         key[10]=(uint8_t)(2+depth);
     }
-    sha256(key,sizeof(key),out); return 0;
+    return 0;
+}
+int usb_joystick_identity_snapshot(uint32_t device, uint32_t generation,
+                                  struct joystick_identity_snapshot *out)
+{
+    *out=(struct joystick_identity_snapshot){.key={'J','U','S','B',1}};
+#ifndef CIUKI_USB_HOST
+    uint32_t flags=irq_save();
+#endif
+    int e=identity_snapshot(device,generation,out);
+#ifndef CIUKI_USB_HOST
+    irq_restore(flags);
+#endif
+    return e;
+}
+int usb_joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
+{
+    if (!generation) return -ENODEV;
+    struct joystick_identity_snapshot s;
+    int e=usb_joystick_identity_snapshot(device,generation,&s);
+    if (!e) sha256(s.key,s.length,out);
+    return e;
 }
 
 static unsigned locator(struct usb_device *d, struct usb_hid *h, unsigned *host)
@@ -62,6 +94,7 @@ static unsigned locator(struct usb_device *d, struct usb_hid *h, unsigned *host)
     for (unsigned i=0;i<USB_HID_MAX;i++) if (&d->hid[i]==h) ii=i;
     *host=hi; return 1+(hi*USB_DEVICE_MAX+di)*USB_HID_MAX+ii;
 }
+unsigned usb_hid_locator(struct usb_device *d, struct usb_hid *h) { unsigned host; return locator(d,h,&host); }
 static void event(struct usb_device *d, struct usb_hid *h, unsigned type, unsigned code, int32_t value)
 {
     input_hid_event(type,code,value,h->reports->caps.device,d->generation,

@@ -1,0 +1,1204 @@
+CiukiOS fixed-function GL adapter for WineD3D 10.0.
+
+Uses Wine COM/state/resource/command-stream code and CiukiOS WGL/GDI. The
+upstream GLSL adapter and its admission checks stay intact. CPU resource
+storage does not imply NO3D: the new adapter draws real GL primitives and
+preserves CPU-owned color/D16 resources. Shader versions remain zero.
+
+Copyright 2026 CiukiOS contributors. LGPL-2.1-or-later, like WineD3D.
+
+--- a/dlls/wined3d/Makefile.in
++++ b/dlls/wined3d/Makefile.in
+@@ -11,6 +11,7 @@
+ 	context_gl.c \
+ 	context_vk.c \
+ 	cs.c \
++	ciuki_gl.c \
+ 	device.c \
+ 	directx.c \
+ 	ffp_gl.c \
+--- a/dlls/wined3d/cs.c
++++ b/dlls/wined3d/cs.c
+@@ -825,7 +825,7 @@
+     op->depth = depth;
+     op->stencil = stencil;
+     op->rect_count = rect_count;
+-    memcpy(op->rects, rects, sizeof(*rects) * rect_count);
++    if (rect_count) memcpy(op->rects, rects, sizeof(*rects) * rect_count);
+ 
+     for (i = 0; i < rt_count; ++i)
+     {
+@@ -1275,7 +1275,7 @@
+     op = wined3d_device_context_require_space(context,
+             FIELD_OFFSET(struct wined3d_cs_set_viewports,viewports[viewport_count]), WINED3D_CS_QUEUE_DEFAULT);
+     op->opcode = WINED3D_CS_OP_SET_VIEWPORTS;
+-    memcpy(op->viewports, viewports, viewport_count * sizeof(*viewports));
++    if (viewport_count) memcpy(op->viewports, viewports, viewport_count * sizeof(*viewports));
+     op->viewport_count = viewport_count;
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+@@ -1301,7 +1301,7 @@
+     op = wined3d_device_context_require_space(context, FIELD_OFFSET(struct wined3d_cs_set_scissor_rects, rects[rect_count]),
+             WINED3D_CS_QUEUE_DEFAULT);
+     op->opcode = WINED3D_CS_OP_SET_SCISSOR_RECTS;
+-    memcpy(op->rects, rects, rect_count * sizeof(*rects));
++    if (rect_count) memcpy(op->rects, rects, rect_count * sizeof(*rects));
+     op->rect_count = rect_count;
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+@@ -1350,7 +1350,7 @@
+     op->opcode = WINED3D_CS_OP_SET_RENDERTARGET_VIEWS;
+     op->start_idx = start_idx;
+     op->count = count;
+-    memcpy(op->views, views, count * sizeof(*views));
++    if (count) memcpy(op->views, views, count * sizeof(*views));
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+ }
+@@ -1453,7 +1453,7 @@
+     op->opcode = WINED3D_CS_OP_SET_STREAM_SOURCES;
+     op->start_idx = start_idx;
+     op->count = count;
+-    memcpy(op->streams, streams, count * sizeof(*streams));
++    if (count) memcpy(op->streams, streams, count * sizeof(*streams));
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+ }
+@@ -1555,7 +1555,7 @@
+     op->type = type;
+     op->start_idx = start_idx;
+     op->count = count;
+-    memcpy(op->buffers, buffers, count * sizeof(*buffers));
++    if (count) memcpy(op->buffers, buffers, count * sizeof(*buffers));
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+ }
+@@ -1668,7 +1668,7 @@
+     op->type = type;
+     op->start_idx = start_idx;
+     op->count = count;
+-    memcpy(op->views, views, count * sizeof(*views));
++    if (count) memcpy(op->views, views, count * sizeof(*views));
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+ }
+@@ -1745,7 +1745,7 @@
+     op->type = type;
+     op->start_idx = start_idx;
+     op->count = count;
+-    memcpy(op->samplers, samplers, count * sizeof(*samplers));
++    if (count) memcpy(op->samplers, samplers, count * sizeof(*samplers));
+ 
+     wined3d_device_context_submit(context, WINED3D_CS_QUEUE_DEFAULT);
+ }
+--- a/dlls/ddraw/surface.c
++++ b/dlls/ddraw/surface.c
+@@ -6213,7 +6213,10 @@
+ 
+     /* Always specify WINED3D_BIND_SHADER_RESOURCE.
+      * Surfaces without it can be bound on software devices on ddraw < 4. */
+-    wined3d_desc->bind_flags |= WINED3D_BIND_SHADER_RESOURCE;
++    /* A Win9x Z surface is a depth attachment. Do not require depth-texture
++     * sampling on fixed-function adapters unless the application requests it. */
++    if (!(caps & DDSCAPS_ZBUFFER) || (caps & DDSCAPS_TEXTURE))
++        wined3d_desc->bind_flags |= WINED3D_BIND_SHADER_RESOURCE;
+     if (caps & DDSCAPS_ZBUFFER)
+         wined3d_desc->bind_flags |= WINED3D_BIND_DEPTH_STENCIL;
+     else if (caps & DDSCAPS_3DDEVICE)
+--- a/dlls/wined3d/device.c
++++ b/dlls/wined3d/device.c
+@@ -5374,14 +5374,14 @@
+         case WINED3D_RTYPE_BUFFER:
+             for (i = 0; i < WINED3D_MAX_STREAMS; ++i)
+             {
+-                if (&state->streams[i].buffer->resource == resource)
++                if (state->streams[i].buffer && &state->streams[i].buffer->resource == resource)
+                 {
+                     ERR("Buffer resource %p is still in use, stream %u.\n", resource, i);
+                     state->streams[i].buffer = NULL;
+                 }
+             }
+ 
+-            if (&state->index_buffer->resource == resource)
++            if (state->index_buffer && &state->index_buffer->resource == resource)
+             {
+                 ERR("Buffer resource %p is still in use as index buffer.\n", resource);
+                 state->index_buffer =  NULL;
+--- a/dlls/wined3d/directx.c
++++ b/dlls/wined3d/directx.c
+@@ -3326,6 +3326,194 @@
+     return adapter;
+ }
+ 
++/* GL 1.1 rendering over the same CPU storage used by the GDI adapter.
++ * None of the WINED3D_NO3D flags are set on a rendering device. */
++static HRESULT adapter_legacy_create_device(struct wined3d *wined3d, const struct wined3d_adapter *adapter,
++        enum wined3d_device_type type, HWND focus, unsigned int flags, BYTE alignment,
++        const enum wined3d_feature_level *levels, unsigned int count,
++        struct wined3d_device_parent *parent, struct wined3d_device **device)
++{
++    static const BOOL extensions[] = {TRUE};
++    struct wined3d_device_legacy *d;
++    HRESULT hr;
++    if (!(d = calloc(1, sizeof(*d)))) return E_OUTOFMEMORY;
++    if (FAILED(hr = wined3d_device_init(&d->n.d, wined3d, adapter->ordinal, type, focus,
++            flags, alignment, levels, count, extensions, parent)))
++    { free(d); return hr; }
++    *device = &d->n.d;
++    return S_OK;
++}
++
++static HRESULT adapter_legacy_init_3d(struct wined3d_device *device)
++{
++    HRESULT hr;
++    if (FAILED(hr = adapter_no3d_init_3d(device))) return hr;
++    if (FAILED(hr = wined3d_legacy_context_create(device, device->swapchains[0]->state.desc.backbuffer_width,
++            device->swapchains[0]->state.desc.backbuffer_height))) adapter_no3d_uninit_3d(device);
++    return hr;
++}
++
++static void adapter_legacy_uninit_3d(struct wined3d_device *device)
++{
++    wined3d_legacy_context_destroy(device);
++    adapter_no3d_uninit_3d(device);
++}
++
++static void adapter_legacy_caps(const struct wined3d_adapter *adapter, struct wined3d_caps *caps)
++{
++    caps->DevCaps &= ~(WINED3DDEVCAPS_HWTRANSFORMANDLIGHT | WINED3DDEVCAPS_PUREDEVICE);
++    caps->Caps2 &= ~WINED3DCAPS2_FULLSCREENGAMMA;
++    caps->TextureOpCaps = (1u << (WINED3D_TOP_DISABLE - 1)) | (1u << (WINED3D_TOP_SELECT_ARG1 - 1)) |
++        (1u << (WINED3D_TOP_MODULATE - 1));
++    caps->MaxTextureBlendStages = caps->MaxSimultaneousTextures = 1;
++    caps->ddraw_caps.caps |= WINEDDCAPS_3D;
++    caps->ddraw_caps.dds_caps |= WINEDDSCAPS_3DDEVICE;
++    caps->RasterCaps &= ~(WINED3DPRASTERCAPS_FOGVERTEX | WINED3DPRASTERCAPS_FOGTABLE |
++        WINED3DPRASTERCAPS_FOGRANGE | WINED3DPRASTERCAPS_WFOG | WINED3DPRASTERCAPS_ZFOG |
++        WINED3DPRASTERCAPS_MIPMAPLODBIAS | WINED3DPRASTERCAPS_DEPTHBIAS |
++        WINED3DPRASTERCAPS_SLOPESCALEDEPTHBIAS);
++    caps->PrimitiveMiscCaps &= ~(WINED3DPMISCCAPS_BLENDOP | WINED3DPMISCCAPS_SEPARATEALPHABLEND);
++    caps->ShadeCaps &= ~(WINED3DPSHADECAPS_SPECULARFLATMONO | WINED3DPSHADECAPS_SPECULARFLATRGB |
++        WINED3DPSHADECAPS_SPECULARGOURAUDMONO | WINED3DPSHADECAPS_SPECULARGOURAUDRGB |
++        WINED3DPSHADECAPS_SPECULARPHONGMONO | WINED3DPSHADECAPS_SPECULARPHONGRGB);
++    caps->ShadeCaps &= ~(WINED3DPSHADECAPS_FOGFLAT | WINED3DPSHADECAPS_FOGGOURAUD);
++    caps->LineCaps &= ~WINED3DLINECAPS_FOG;
++    caps->TextureCaps &= ~(WINED3DPTEXTURECAPS_ALPHAPALETTE | WINED3DPTEXTURECAPS_NONPOW2CONDITIONAL |
++        WINED3DPTEXTURECAPS_PROJECTED | WINED3DPTEXTURECAPS_BORDER);
++    caps->TextureCaps |= WINED3DPTEXTURECAPS_POW2;
++    caps->StencilCaps = 0;
++    caps->MaxStreams = 1;
++    caps->MaxActiveLights = 0;
++    caps->TextureAddressCaps = WINED3DPTADDRESSCAPS_WRAP | WINED3DPTADDRESSCAPS_CLAMP;
++    caps->VertexShaderVersion = caps->PixelShaderVersion = 0;
++    caps->max_feature_level = WINED3D_FEATURE_LEVEL_7;
++}
++
++static BOOL adapter_legacy_check_format(const struct wined3d_adapter *adapter,
++        const struct wined3d_format *adapter_format, const struct wined3d_format *rt_format,
++        const struct wined3d_format *ds_format)
++{
++    return (!rt_format || (!rt_format->alpha_size &&
++        (rt_format->caps[WINED3D_GL_RES_TYPE_RB] & WINED3D_FORMAT_CAP_RENDERTARGET))) &&
++        (!ds_format || ds_format->id == WINED3DFMT_D16_UNORM);
++}
++
++static HRESULT adapter_legacy_create_texture(struct wined3d_device *device,
++        const struct wined3d_resource_desc *desc, unsigned int layers, unsigned int levels,
++        uint32_t flags, void *parent, const struct wined3d_parent_ops *parent_ops, struct wined3d_texture **texture)
++{
++    if (desc->resource_type != WINED3D_RTYPE_TEXTURE_2D || layers != 1 ||
++        desc->multisample_type || (desc->usage & WINED3DUSAGE_LEGACY_CUBEMAP)) return WINED3DERR_NOTAVAILABLE;
++    /* The XRGB GL drawable cannot retain destination alpha. Sampling alpha
++     * textures is supported; alpha targets must fail before allocating storage. */
++    if ((desc->bind_flags & WINED3D_BIND_RENDER_TARGET) &&
++        wined3d_get_format(device->adapter, desc->format, desc->bind_flags)->alpha_size)
++        return WINED3DERR_NOTAVAILABLE;
++    /* POW2 applies to sampled textures, not arbitrary-sized plain surfaces. */
++    if ((desc->bind_flags & WINED3D_BIND_SHADER_RESOURCE) &&
++        ((desc->width & (desc->width - 1)) || (desc->height & (desc->height - 1))))
++        return WINED3DERR_INVALIDCALL;
++    return adapter_no3d_create_texture(device, desc, layers, levels, flags, parent, parent_ops, texture);
++}
++
++static HRESULT adapter_legacy_create_srv(const struct wined3d_view_desc *desc,
++        struct wined3d_resource *resource, void *parent, const struct wined3d_parent_ops *parent_ops,
++        struct wined3d_shader_resource_view **view)
++{
++    struct wined3d_shader_resource_view *v;
++    HRESULT hr;
++    if (!(v = calloc(1, sizeof(*v)))) return E_OUTOFMEMORY;
++    if (FAILED(hr = wined3d_shader_resource_view_init(v, desc, resource, parent, parent_ops)))
++    { free(v); return hr; }
++    *view = v;
++    return S_OK;
++}
++
++static void adapter_legacy_destroy_srv(struct wined3d_shader_resource_view *view)
++{
++    struct wined3d_cs *cs = view->resource->device->cs;
++    wined3d_shader_resource_view_cleanup(view);
++    wined3d_cs_destroy_object(cs, free, view);
++}
++
++static HRESULT adapter_legacy_create_sampler(struct wined3d_device *device, const struct wined3d_sampler_desc *desc,
++        void *parent, const struct wined3d_parent_ops *parent_ops, struct wined3d_sampler **sampler)
++{
++    if (!(*sampler = calloc(1, sizeof(**sampler)))) return E_OUTOFMEMORY;
++    wined3d_sampler_init(*sampler, device, desc, parent, parent_ops);
++    return S_OK;
++}
++
++static void adapter_legacy_destroy_sampler(struct wined3d_sampler *sampler)
++{
++    wined3d_cs_destroy_object(sampler->device->cs, free, sampler);
++}
++
++static const struct wined3d_adapter_ops wined3d_adapter_legacy_ops =
++{
++    .adapter_destroy = adapter_no3d_destroy,
++    .adapter_create_device = adapter_legacy_create_device,
++    .adapter_destroy_device = adapter_no3d_destroy_device,
++    .adapter_acquire_context = adapter_no3d_acquire_context,
++    .adapter_release_context = adapter_no3d_release_context,
++    .adapter_get_wined3d_caps = adapter_legacy_caps,
++    .adapter_check_format = adapter_legacy_check_format,
++    .adapter_init_3d = adapter_legacy_init_3d,
++    .adapter_uninit_3d = adapter_legacy_uninit_3d,
++    .adapter_map_bo_address = adapter_no3d_map_bo_address,
++    .adapter_unmap_bo_address = adapter_no3d_unmap_bo_address,
++    .adapter_copy_bo_address = adapter_no3d_copy_bo_address,
++    .adapter_flush_bo_address = adapter_no3d_flush_bo_address,
++    .adapter_alloc_bo = adapter_no3d_alloc_bo,
++    .adapter_destroy_bo = adapter_no3d_destroy_bo,
++    .adapter_create_swapchain = adapter_no3d_create_swapchain,
++    .adapter_destroy_swapchain = adapter_no3d_destroy_swapchain,
++    .adapter_create_buffer = adapter_no3d_create_buffer,
++    .adapter_destroy_buffer = adapter_no3d_destroy_buffer,
++    .adapter_create_texture = adapter_legacy_create_texture,
++    .adapter_destroy_texture = adapter_no3d_destroy_texture,
++    .adapter_create_rendertarget_view = adapter_no3d_create_rendertarget_view,
++    .adapter_destroy_rendertarget_view = adapter_no3d_destroy_rendertarget_view,
++    .adapter_create_shader_resource_view = adapter_legacy_create_srv,
++    .adapter_destroy_shader_resource_view = adapter_legacy_destroy_srv,
++    .adapter_create_unordered_access_view = adapter_no3d_create_unordered_access_view,
++    .adapter_destroy_unordered_access_view = adapter_no3d_destroy_unordered_access_view,
++    .adapter_create_sampler = adapter_legacy_create_sampler,
++    .adapter_destroy_sampler = adapter_legacy_destroy_sampler,
++    .adapter_create_query = adapter_no3d_create_query,
++    .adapter_destroy_query = adapter_no3d_destroy_query,
++    .adapter_flush_context = adapter_no3d_flush_context,
++    .adapter_draw_primitive = wined3d_legacy_draw,
++    .adapter_dispatch_compute = adapter_no3d_dispatch_compute,
++    .adapter_clear_uav = adapter_no3d_clear_uav,
++};
++
++BOOL wined3d_adapter_is_legacy(const struct wined3d_adapter *adapter)
++{
++    return adapter->adapter_ops == &wined3d_adapter_legacy_ops;
++}
++
++static struct wined3d_adapter *wined3d_adapter_legacy_create(unsigned int ordinal, unsigned int flags)
++{
++    struct wined3d_adapter *a = wined3d_adapter_no3d_create(ordinal, flags);
++    struct wined3d_d3d_info *info;
++    if (!a) return NULL;
++    if (!wined3d_adapter_legacy_init_format_info(a)) { adapter_no3d_destroy(a); return NULL; }
++    a->adapter_ops = &wined3d_adapter_legacy_ops;
++    info = &a->d3d_info;
++    info->feature_level = WINED3D_FEATURE_LEVEL_7;
++    info->limits.texture_size = 2048;
++    info->limits.max_rt_count = 1;
++    info->limits.pointsize_max = 1;
++    info->ffp_fragment_caps.max_blend_stages = info->ffp_fragment_caps.max_textures = 1;
++    info->ffp_fragment_caps.TextureOpCaps = (1u << (WINED3D_TOP_DISABLE - 1)) |
++        (1u << (WINED3D_TOP_SELECT_ARG1 - 1)) | (1u << (WINED3D_TOP_MODULATE - 1));
++    info->unconditional_npot = false;
++    info->ffp_alpha_test = true;
++    lstrcpynA(a->driver_info.description, "CiukiOS GL 1.1 fixed-function", sizeof(a->driver_info.description));
++    return a;
++}
++
+ static BOOL wined3d_adapter_create_output(struct wined3d_adapter *adapter, const WCHAR *output_name)
+ {
+     HRESULT hr;
+@@ -3417,7 +3605,7 @@
+     if (wined3d_settings.renderer == WINED3D_RENDERER_VULKAN)
+         return wined3d_adapter_vk_create(ordinal, wined3d_creation_flags);
+ 
+-    return wined3d_adapter_gl_create(ordinal, wined3d_creation_flags);
++    return wined3d_adapter_legacy_create(ordinal, wined3d_creation_flags);
+ }
+ 
+ static void STDMETHODCALLTYPE wined3d_null_wined3d_object_destroyed(void *parent) {}
+--- a/dlls/wined3d/resource.c
++++ b/dlls/wined3d/resource.c
+@@ -426,6 +426,12 @@
+ {
+     const struct wined3d_d3d_info *d3d_info = &resource->device->adapter->d3d_info;
+ 
++    if (wined3d_adapter_is_legacy(resource->device->adapter))
++    {
++        resource->draw_binding = WINED3D_LOCATION_SYSMEM;
++        return;
++    }
++
+     if (!wined3d_resource_is_offscreen(resource))
+     {
+         resource->draw_binding = WINED3D_LOCATION_DRAWABLE;
+--- a/dlls/wined3d/sampler.c
++++ b/dlls/wined3d/sampler.c
+@@ -55,7 +55,7 @@
+     return sampler->parent;
+ }
+ 
+-static void wined3d_sampler_init(struct wined3d_sampler *sampler, struct wined3d_device *device,
++void wined3d_sampler_init(struct wined3d_sampler *sampler, struct wined3d_device *device,
+         const struct wined3d_sampler_desc *desc, void *parent, const struct wined3d_parent_ops *parent_ops)
+ {
+     TRACE("sampler %p, device %p, desc %p, parent %p, parent_ops %p.\n",
+--- a/dlls/wined3d/stateblock.c
++++ b/dlls/wined3d/stateblock.c
+@@ -3156,7 +3156,11 @@
+                 case WINED3D_RS_POINTSCALE_A:
+                 case WINED3D_RS_POINTSCALE_B:
+                 case WINED3D_RS_POINTSCALE_C:
++                    break;
++
+                 case WINED3D_RS_TEXTUREFACTOR:
++                    if (wined3d_adapter_is_legacy(device->adapter))
++                        wined3d_device_set_render_state(device, idx, state->rs[idx]);
+                     break;
+ 
+                 case WINED3D_RS_ANTIALIAS:
+--- a/dlls/wined3d/surface.c
++++ b/dlls/wined3d/surface.c
+@@ -1367,6 +1367,10 @@
+             debug_box(src_box), flags, fx, debug_d3dtexturefiltertype(filter));
+     TRACE("Usage is %s.\n", debug_d3dusage(dst_texture->resource.usage));
+ 
++    if (wined3d_adapter_is_legacy(device->adapter))
++        return surface_cpu_blt(dst_texture, dst_sub_resource_idx, dst_box,
++                src_texture, src_sub_resource_idx, src_box, flags, fx, filter);
++
+     if (fx)
+     {
+         TRACE("fx %#x.\n", fx->fx);
+--- a/dlls/wined3d/swapchain.c
++++ b/dlls/wined3d/swapchain.c
+@@ -396,10 +396,9 @@
+ 
+ /* The is a fallback for cases where we e.g. can't create a GL context or
+  * Vulkan swapchain for the swapchain window. */
+-static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
++static void swapchain_texture_blit_gdi(struct wined3d_swapchain *swapchain, struct wined3d_texture *back_buffer,
+         struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
+ {
+-    struct wined3d_texture *back_buffer = swapchain->back_buffers[0];
+     const struct wined3d_format *format = back_buffer->resource.format;
+     BITMAPV4HEADER info = {0};
+     unsigned int row_pitch, slice_pitch, pitch, y;
+@@ -448,6 +447,12 @@
+ }
+ 
+ 
++static void swapchain_blit_gdi(struct wined3d_swapchain *swapchain,
++        struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
++{
++    swapchain_texture_blit_gdi(swapchain, swapchain->back_buffers[0], context, src_rect, dst_rect);
++}
++
+ /* A GL context is provided by the caller */
+ static void swapchain_blit(const struct wined3d_swapchain *swapchain,
+         struct wined3d_context *context, const RECT *src_rect, const RECT *dst_rect)
+@@ -1267,6 +1272,23 @@
+ 
+     TRACE("swapchain %p.\n", swapchain);
+ 
++    if (wined3d_adapter_is_legacy(swapchain->device->adapter))
++    {
++        struct wined3d_context *context = context_acquire(swapchain->device, NULL, 0);
++        RECT dst = swapchain->front_buffer_update;
++        if (!context) return;
++        if (swapchain->state.desc.windowed)
++        {
++            ClientToScreen(swapchain->win_handle, &offset);
++            OffsetRect(&dst, -offset.x, -offset.y);
++        }
++        swapchain_texture_blit_gdi(swapchain, swapchain->front_buffer, context,
++                &swapchain->front_buffer_update, &dst);
++        SetRectEmpty(&swapchain->front_buffer_update);
++        context_release(context);
++        return;
++    }
++
+     front = &swapchain->front_buffer->dc_info[0];
+     if (swapchain->palette)
+         wined3d_palette_apply_to_dc(swapchain->palette, front->dc);
+@@ -1306,6 +1328,31 @@
+     HBITMAP bitmap;
+     void *data;
+     HDC dc;
++
++    if (wined3d_adapter_is_legacy(swapchain->device->adapter))
++    {
++        struct wined3d_context *context = context_acquire(swapchain->device, NULL, 0);
++        struct wined3d_texture *source = swapchain->back_buffers[0], *dest = swapchain->front_buffer;
++        unsigned int src_pitch, dst_pitch, slice, y;
++        if (!context) return;
++        /* COPY preserves the backbuffer. FLIP/DISCARD may retain its contents;
++         * applications cannot rely on the discarded bytes. */
++        if (wined3d_texture_load_location(source, 0, context, WINED3D_LOCATION_SYSMEM) &&
++            wined3d_texture_load_location(dest, 0, context, WINED3D_LOCATION_SYSMEM))
++        {
++            wined3d_texture_get_pitch(source, 0, &src_pitch, &slice);
++            wined3d_texture_get_pitch(dest, 0, &dst_pitch, &slice);
++            for (y = 0; y < source->resource.height; ++y)
++                memcpy((BYTE *)dest->resource.heap_memory + y * dst_pitch,
++                    (BYTE *)source->resource.heap_memory + y * src_pitch,
++                    source->resource.width * source->resource.format->byte_count);
++            wined3d_texture_validate_location(dest, 0, WINED3D_LOCATION_SYSMEM);
++            wined3d_texture_invalidate_location(dest, 0, ~WINED3D_LOCATION_SYSMEM);
++            swapchain_blit_gdi(swapchain, context, src_rect, dst_rect);
++        }
++        context_release(context);
++        return;
++    }
+ 
+     front = &swapchain->front_buffer->dc_info[0];
+     back = &swapchain->back_buffers[0]->dc_info[0];
+@@ -1555,7 +1602,7 @@
+         goto err;
+     }
+ 
+-    if (!(device->wined3d->flags & WINED3D_NO3D))
++    if (!(device->wined3d->flags & WINED3D_NO3D) && !wined3d_adapter_is_legacy(device->adapter))
+     {
+         wined3d_texture_validate_location(swapchain->front_buffer, 0, WINED3D_LOCATION_DRAWABLE);
+         wined3d_texture_invalidate_location(swapchain->front_buffer, 0, ~WINED3D_LOCATION_DRAWABLE);
+--- a/dlls/wined3d/texture.c
++++ b/dlls/wined3d/texture.c
+@@ -4337,6 +4337,8 @@
+         unsigned int src_sub_resource_idx, const struct wined3d_box *src_box)
+ {
+     unsigned int src_row_pitch, src_slice_pitch;
++    unsigned int location = wined3d_adapter_is_legacy(dst_texture->resource.device->adapter)
++        ? WINED3D_LOCATION_SYSMEM : WINED3D_LOCATION_TEXTURE_RGB;
+     unsigned int update_w, update_h, update_d;
+     unsigned int src_level, dst_level;
+     struct wined3d_context *context;
+@@ -4359,9 +4361,9 @@
+     if (update_w == wined3d_texture_get_level_width(dst_texture, dst_level)
+             && update_h == wined3d_texture_get_level_height(dst_texture, dst_level)
+             && update_d == wined3d_texture_get_level_depth(dst_texture, dst_level))
+-        wined3d_texture_prepare_location(dst_texture, dst_sub_resource_idx, context, WINED3D_LOCATION_TEXTURE_RGB);
++        wined3d_texture_prepare_location(dst_texture, dst_sub_resource_idx, context, location);
+     else
+-        wined3d_texture_load_location(dst_texture, dst_sub_resource_idx, context, WINED3D_LOCATION_TEXTURE_RGB);
++        wined3d_texture_load_location(dst_texture, dst_sub_resource_idx, context, location);
+ 
+     src_level = src_sub_resource_idx % src_texture->level_count;
+     wined3d_texture_get_memory(src_texture, src_sub_resource_idx, context, &data);
+@@ -4369,12 +4371,12 @@
+ 
+     dst_texture->texture_ops->texture_upload_data(context, wined3d_const_bo_address(&data),
+             src_texture->resource.format, src_box, src_row_pitch, src_slice_pitch, dst_texture,
+-            dst_sub_resource_idx, WINED3D_LOCATION_TEXTURE_RGB, dst_x, dst_y, dst_z);
++            dst_sub_resource_idx, location, dst_x, dst_y, dst_z);
+ 
+     context_release(context);
+ 
+-    wined3d_texture_validate_location(dst_texture, dst_sub_resource_idx, WINED3D_LOCATION_TEXTURE_RGB);
+-    wined3d_texture_invalidate_location(dst_texture, dst_sub_resource_idx, ~WINED3D_LOCATION_TEXTURE_RGB);
++    wined3d_texture_validate_location(dst_texture, dst_sub_resource_idx, location);
++    wined3d_texture_invalidate_location(dst_texture, dst_sub_resource_idx, ~location);
+ }
+ 
+ /* Partial downloads are not supported. */
+@@ -4446,6 +4448,8 @@
+     unsigned int height = wined3d_texture_get_level_height(texture, level);
+     unsigned int depth = wined3d_texture_get_level_depth(texture, level);
+     struct wined3d_box src_box;
++    unsigned int location = wined3d_adapter_is_legacy(texture->resource.device->adapter)
++        ? WINED3D_LOCATION_SYSMEM : WINED3D_LOCATION_TEXTURE_RGB;
+ 
+     if (upload_bo->flags & UPLOAD_BO_RENAME_ON_UNMAP)
+     {
+@@ -4460,17 +4464,17 @@
+     /* Only load the sub-resource for partial updates. */
+     if (!box->left && !box->top && !box->front
+             && box->right == width && box->bottom == height && box->back == depth)
+-        wined3d_texture_prepare_location(texture, sub_resource_idx, context, WINED3D_LOCATION_TEXTURE_RGB);
++        wined3d_texture_prepare_location(texture, sub_resource_idx, context, location);
+     else
+-        wined3d_texture_load_location(texture, sub_resource_idx, context, WINED3D_LOCATION_TEXTURE_RGB);
++        wined3d_texture_load_location(texture, sub_resource_idx, context, location);
+ 
+     wined3d_box_set(&src_box, 0, 0, box->right - box->left, box->bottom - box->top, 0, box->back - box->front);
+     texture->texture_ops->texture_upload_data(context, &upload_bo->addr, texture->resource.format,
+             &src_box, row_pitch, slice_pitch, texture, sub_resource_idx,
+-            WINED3D_LOCATION_TEXTURE_RGB, box->left, box->top, box->front);
+-
+-    wined3d_texture_validate_location(texture, sub_resource_idx, WINED3D_LOCATION_TEXTURE_RGB);
+-    wined3d_texture_invalidate_location(texture, sub_resource_idx, ~WINED3D_LOCATION_TEXTURE_RGB);
++            location, box->left, box->top, box->front);
++
++    wined3d_texture_validate_location(texture, sub_resource_idx, location);
++    wined3d_texture_invalidate_location(texture, sub_resource_idx, ~location);
+ }
+ 
+ struct wined3d_shader_resource_view * CDECL wined3d_texture_acquire_identity_srv(struct wined3d_texture *texture)
+@@ -4515,7 +4519,20 @@
+         struct wined3d_texture *dst_texture, unsigned int dst_sub_resource_idx, unsigned int dst_location,
+         unsigned int dst_x, unsigned int dst_y, unsigned int dst_z)
+ {
+-    FIXME("Not implemented.\n");
++    struct wined3d_bo_address dst;
++    unsigned int row_pitch, slice_pitch, y, z, bytes = src_format->byte_count;
++    if (src_bo_addr->buffer_object || src_format->id != dst_texture->resource.format->id ||
++        src_format->block_width != 1 || src_format->block_height != 1 || dst_location != WINED3D_LOCATION_SYSMEM)
++    { ERR("Unsupported CPU texture upload.\n"); return; }
++    if (!wined3d_texture_prepare_location(dst_texture, dst_sub_resource_idx, context, dst_location)) return;
++    wined3d_texture_get_bo_address(dst_texture, dst_sub_resource_idx, &dst, dst_location);
++    wined3d_texture_get_pitch(dst_texture, dst_sub_resource_idx % dst_texture->level_count, &row_pitch, &slice_pitch);
++    for (z = 0; z < src_box->back - src_box->front; ++z)
++        for (y = 0; y < src_box->bottom - src_box->top; ++y)
++            memcpy(dst.addr + (dst_z + z) * slice_pitch + (dst_y + y) * row_pitch + dst_x * bytes,
++                src_bo_addr->addr + (src_box->front + z) * src_slice_pitch +
++                (src_box->top + y) * src_row_pitch + src_box->left * bytes,
++                (src_box->right - src_box->left) * bytes);
+ }
+ 
+ static void wined3d_texture_no3d_download_data(struct wined3d_context *context,
+@@ -4524,7 +4541,18 @@
+         const struct wined3d_format *dst_format, unsigned int dst_x, unsigned int dst_y, unsigned int dst_z,
+         unsigned int dst_row_pitch, unsigned int dst_slice_pitch)
+ {
+-    FIXME("Not implemented.\n");
++    struct wined3d_bo_address src;
++    unsigned int row_pitch, slice_pitch, y, z, bytes = dst_format->byte_count;
++    if (dst_bo_addr->buffer_object || dst_format->id != src_texture->resource.format->id ||
++        dst_format->block_width != 1 || dst_format->block_height != 1 || src_location != WINED3D_LOCATION_SYSMEM)
++    { ERR("Unsupported CPU texture download.\n"); return; }
++    wined3d_texture_get_bo_address(src_texture, src_sub_resource_idx, &src, src_location);
++    wined3d_texture_get_pitch(src_texture, src_sub_resource_idx % src_texture->level_count, &row_pitch, &slice_pitch);
++    for (z = 0; z < src_box->back - src_box->front; ++z)
++        for (y = 0; y < src_box->bottom - src_box->top; ++y)
++            memcpy(dst_bo_addr->addr + (dst_z + z) * dst_slice_pitch + (dst_y + y) * dst_row_pitch + dst_x * bytes,
++                src.addr + (src_box->front + z) * slice_pitch + (src_box->top + y) * row_pitch + src_box->left * bytes,
++                (src_box->right - src_box->left) * bytes);
+ }
+ 
+ static BOOL wined3d_texture_no3d_prepare_location(struct wined3d_texture *texture,
+@@ -4571,13 +4599,16 @@
+         const struct wined3d_resource_desc *desc, unsigned int layer_count, unsigned int level_count,
+         uint32_t flags, void *parent, const struct wined3d_parent_ops *parent_ops)
+ {
++    HRESULT hr;
+     TRACE("texture_no3d %p, device %p, desc %p, layer_count %u, "
+             "level_count %u, flags %#x, parent %p, parent_ops %p.\n",
+             texture_no3d, device, desc, layer_count,
+             level_count, flags, parent, parent_ops);
+ 
+-    return wined3d_texture_init(texture_no3d, desc, layer_count, level_count,
++    hr = wined3d_texture_init(texture_no3d, desc, layer_count, level_count,
+             flags, device, parent, parent_ops, &texture_no3d[1], &wined3d_texture_no3d_ops);
++    if (SUCCEEDED(hr) && wined3d_adapter_is_legacy(device->adapter)) texture_no3d->resource.pin_sysmem = 1;
++    return hr;
+ }
+ 
+ void wined3d_vk_swizzle_from_color_fixup(VkComponentMapping *mapping, struct color_fixup_desc fixup)
+--- a/dlls/wined3d/utils.c
++++ b/dlls/wined3d/utils.c
+@@ -4173,6 +4173,37 @@
+     return TRUE;
+ }
+ 
++BOOL wined3d_adapter_legacy_init_format_info(struct wined3d_adapter *adapter)
++{
++    static const enum wined3d_format_id color[] = {WINED3DFMT_B8G8R8A8_UNORM, WINED3DFMT_B8G8R8X8_UNORM,
++        WINED3DFMT_B5G6R5_UNORM, WINED3DFMT_B5G5R5A1_UNORM, WINED3DFMT_B5G5R5X1_UNORM,
++        WINED3DFMT_B4G4R4A4_UNORM};
++    static const enum wined3d_format_id vertex[] = {WINED3DFMT_R32_FLOAT, WINED3DFMT_R32G32_FLOAT,
++        WINED3DFMT_R32G32B32_FLOAT, WINED3DFMT_R32G32B32A32_FLOAT, WINED3DFMT_B8G8R8A8_UNORM};
++    struct wined3d_format *f;
++    unsigned int i, j;
++    for (i = 0; i < ARRAY_SIZE(formats); ++i)
++    {
++        f = get_format_internal(adapter, formats[i].id);
++        memset(f->caps, 0, sizeof(f->caps));
++    }
++    for (i = 0; i < ARRAY_SIZE(color); ++i)
++    {
++        f = get_format_internal(adapter, color[i]);
++        for (j = 0; j < 2; ++j)
++            f->caps[j ? WINED3D_GL_RES_TYPE_RB : WINED3D_GL_RES_TYPE_TEX_2D] = WINED3D_FORMAT_CAP_TEXTURE |
++                WINED3D_FORMAT_CAP_BLIT | WINED3D_FORMAT_CAP_FILTERING | (f->alpha_size ? 0 :
++                WINED3D_FORMAT_CAP_RENDERTARGET | WINED3D_FORMAT_CAP_POSTPIXELSHADER_BLENDING);
++    }
++    f = get_format_internal(adapter, WINED3DFMT_D16_UNORM);
++    f->caps[WINED3D_GL_RES_TYPE_TEX_2D] = f->caps[WINED3D_GL_RES_TYPE_RB] = WINED3D_FORMAT_CAP_DEPTH_STENCIL;
++    for (i = 0; i < ARRAY_SIZE(vertex); ++i)
++        get_format_internal(adapter, vertex[i])->caps[WINED3D_GL_RES_TYPE_BUFFER] |= WINED3D_FORMAT_CAP_VERTEX_ATTRIBUTE;
++    get_format_internal(adapter, WINED3DFMT_R16_UINT)->caps[WINED3D_GL_RES_TYPE_BUFFER] |= WINED3D_FORMAT_CAP_INDEX_BUFFER;
++    get_format_internal(adapter, WINED3DFMT_R32_UINT)->caps[WINED3D_GL_RES_TYPE_BUFFER] |= WINED3D_FORMAT_CAP_INDEX_BUFFER;
++    return TRUE;
++}
++
+ /* Context activation is done by the caller. */
+ BOOL wined3d_adapter_gl_init_format_info(struct wined3d_adapter *adapter, struct wined3d_caps_gl_ctx *ctx)
+ {
+--- a/dlls/wined3d/view.c
++++ b/dlls/wined3d/view.c
+@@ -1095,7 +1095,7 @@
+     }
+ }
+ 
+-static HRESULT wined3d_shader_resource_view_init(struct wined3d_shader_resource_view *view,
++HRESULT wined3d_shader_resource_view_init(struct wined3d_shader_resource_view *view,
+         const struct wined3d_view_desc *desc, struct wined3d_resource *resource,
+         void *parent, const struct wined3d_parent_ops *parent_ops)
+ {
+--- a/dlls/wined3d/wined3d_private.h
++++ b/dlls/wined3d/wined3d_private.h
+@@ -3072,6 +3072,28 @@
+     struct wined3d_context context_no3d;
+ };
+ 
++struct wined3d_device_legacy
++{
++    struct wined3d_device_no3d n;
++    HDC dc;
++    HBITMAP bitmap, old_bitmap;
++    HGLRC rc;
++    unsigned int width, height;
++    DWORD *pixels;
++};
++
++HRESULT wined3d_legacy_context_create(struct wined3d_device *device, unsigned int width, unsigned int height);
++void wined3d_legacy_context_destroy(struct wined3d_device *device);
++void wined3d_legacy_draw(struct wined3d_device *device, const struct wined3d_state *state,
++        const struct wined3d_draw_parameters *parameters);
++BOOL wined3d_adapter_legacy_init_format_info(struct wined3d_adapter *adapter);
++BOOL wined3d_adapter_is_legacy(const struct wined3d_adapter *adapter);
++HRESULT wined3d_shader_resource_view_init(struct wined3d_shader_resource_view *view,
++        const struct wined3d_view_desc *desc, struct wined3d_resource *resource,
++        void *parent, const struct wined3d_parent_ops *parent_ops);
++void wined3d_sampler_init(struct wined3d_sampler *sampler, struct wined3d_device *device,
++        const struct wined3d_sampler_desc *desc, void *parent, const struct wined3d_parent_ops *parent_ops);
++
+ static inline struct wined3d_device_no3d *wined3d_device_no3d(struct wined3d_device *device)
+ {
+     return CONTAINING_RECORD(device, struct wined3d_device_no3d, d);
+--- a/include/wine/rbtree.h
++++ b/include/wine/rbtree.h
+@@ -24,7 +24,7 @@
+ #define __WINE_WINE_RBTREE_H
+ 
+ #define RB_ENTRY_VALUE(element, type, field) \
+-    ((type *)((char *)(element) - offsetof(type, field)))
++    ((type *)((uintptr_t)(element) - offsetof(type, field)))
+ 
+ struct rb_entry
+ {
+--- /dev/null
++++ b/dlls/wined3d/ciuki_gl.c
+@@ -0,0 +1,457 @@
++/* CiukiOS GL 1.1 fixed-function renderer for WineD3D's CPU-owned resources.
++ * Copyright 2026 CiukiOS contributors
++ * SPDX-License-Identifier: LGPL-2.1-or-later
++ *
++ * D3D COM, state blocks, command dispatch and resource ownership remain Wine's.
++ * Transfers are deliberately synchronous: CPU locks, blits and target switches
++ * must see completed color and depth. No GL extensions are fabricated.
++ */
++#include "wined3d_private.h"
++#include "wined3d_gl.h"
++WINE_DEFAULT_DEBUG_CHANNEL(d3d);
++
++static struct wined3d_device_legacy *legacy_device(struct wined3d_device *device)
++{
++    return CONTAINING_RECORD(wined3d_device_no3d(device), struct wined3d_device_legacy, n);
++}
++
++void wined3d_legacy_context_destroy(struct wined3d_device *device)
++{
++    struct wined3d_device_legacy *d = legacy_device(device);
++    if (d->rc)
++    {
++        if (wglGetCurrentContext() == d->rc) wglMakeCurrent(NULL, NULL);
++        wglDeleteContext(d->rc);
++    }
++    if (d->old_bitmap) SelectObject(d->dc, d->old_bitmap);
++    if (d->bitmap) DeleteObject(d->bitmap);
++    if (d->dc) DeleteDC(d->dc);
++    free(d->pixels);
++    d->rc = NULL; d->dc = NULL; d->bitmap = NULL; d->old_bitmap = NULL;
++    d->pixels = NULL; d->width = d->height = 0;
++}
++
++HRESULT wined3d_legacy_context_create(struct wined3d_device *device, unsigned int width, unsigned int height)
++{
++    struct wined3d_device_legacy *d = legacy_device(device);
++    PIXELFORMATDESCRIPTOR pfd = {.nSize = sizeof(pfd), .nVersion = 1,
++        .dwFlags = PFD_DRAW_TO_BITMAP | PFD_SUPPORT_OPENGL, .iPixelType = PFD_TYPE_RGBA,
++        .cColorBits = 32, .cDepthBits = 16};
++    BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), 0, 0, 1, 32, BI_RGB}};
++    HGLRC previous = wglGetCurrentContext();
++    HDC previous_dc = wglGetCurrentDC();
++    void *bits;
++    int format;
++    if (!width || !height || width > 2048 || height > 2048) return WINED3DERR_NOTAVAILABLE;
++    if (d->rc && d->width == width && d->height == height) return S_OK;
++    wined3d_legacy_context_destroy(device);
++    info.bmiHeader.biWidth = width; info.bmiHeader.biHeight = -height;
++    if (!(d->dc = CreateCompatibleDC(NULL)) ||
++        !(d->bitmap = CreateDIBSection(d->dc, &info, DIB_RGB_COLORS, &bits, NULL, 0)) ||
++        !(d->old_bitmap = SelectObject(d->dc, d->bitmap)) ||
++        !(format = ChoosePixelFormat(d->dc, &pfd)) || !SetPixelFormat(d->dc, format, &pfd) ||
++        !(d->rc = wglCreateContext(d->dc)) || !wglMakeCurrent(d->dc, d->rc)) goto fail;
++    /* This backend is specific to CiukiOS. Do not claim its transfer contract
++     * for another ICD, and leave the upstream GLSL renderer untouched. */
++    if (!strstr((const char *)glGetString(GL_VERSION), "CiukiOS")) goto fail;
++    if (!(d->pixels = malloc(width * height * 4))) goto fail;
++    d->width = width; d->height = height;
++    wglMakeCurrent(previous_dc, previous);
++    return S_OK;
++fail:
++    wined3d_legacy_context_destroy(device);
++    wglMakeCurrent(previous_dc, previous);
++    return WINED3DERR_NOTAVAILABLE;
++}
++
++static BYTE *texture_memory(struct wined3d_texture *t, unsigned int sub, struct wined3d_context *context,
++        unsigned int *pitch)
++{
++    unsigned int slice;
++    if (!wined3d_texture_load_location(t, sub, context, WINED3D_LOCATION_SYSMEM)) return NULL;
++    wined3d_texture_get_pitch(t, sub % t->level_count, pitch, &slice);
++    return t->sub_resources[sub].user_memory ? t->sub_resources[sub].user_memory :
++        (BYTE *)t->resource.heap_memory + t->sub_resources[sub].offset;
++}
++
++static unsigned int unpack_pixel(const BYTE *p, const struct wined3d_format *f)
++{
++    unsigned int pixel = 0, rgba = 0, size[4] = {f->red_size, f->green_size, f->blue_size, f->alpha_size};
++    unsigned int offset[4] = {f->red_offset, f->green_offset, f->blue_offset, f->alpha_offset}, i, mask, v;
++    memcpy(&pixel, p, f->byte_count);
++    for (i = 0; i < 4; ++i)
++    {
++        mask = (1u << size[i]) - 1;
++        v = mask ? (((pixel >> offset[i]) & mask) * 255 + mask / 2) / mask : (i == 3 ? 255 : 0);
++        rgba |= v << (i * 8);
++    }
++    return rgba;
++}
++
++static void pack_pixel(BYTE *p, const struct wined3d_format *f, unsigned int rgba)
++{
++    unsigned int pixel = 0, size[4] = {f->red_size, f->green_size, f->blue_size, f->alpha_size};
++    unsigned int offset[4] = {f->red_offset, f->green_offset, f->blue_offset, f->alpha_offset}, i, mask;
++    for (i = 0; i < 4; ++i)
++    {
++        mask = (1u << size[i]) - 1;
++        pixel |= (((rgba >> (i * 8)) & 255) * mask + 127) / 255 << offset[i];
++    }
++    memcpy(p, &pixel, f->byte_count);
++}
++
++/* GL's lower-left addressing and D3D's top-left storage meet only here. */
++static BOOL transfer_target(struct wined3d_device_legacy *d, struct wined3d_rendertarget_view *view,
++        struct wined3d_context *context, BOOL depth, BOOL read)
++{
++    struct wined3d_texture *texture = texture_from_resource(view->resource);
++    const struct wined3d_format *f = texture->resource.format;
++    unsigned int pitch, x, y, width = d->width, height = d->height;
++    BYTE *memory = texture_memory(texture, view->sub_resource_idx, context, &pitch);
++    if (!memory || view->width < width || view->height < height) return FALSE;
++    if (depth && f->id != WINED3DFMT_D16_UNORM) return FALSE;
++    if (read) glReadPixels(0, 0, width, height, depth ? GL_DEPTH_COMPONENT : GL_RGBA,
++        depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, d->pixels);
++    for (y = 0; y < height; ++y) for (x = 0; x < width; ++x)
++    {
++        BYTE *p = memory + y * pitch + x * f->byte_count;
++        unsigned int at = (height - y - 1) * width + x;
++        if (depth)
++        {
++            if (read) memcpy(p, (WORD *)d->pixels + at, 2);
++            else memcpy((WORD *)d->pixels + at, p, 2);
++        }
++        else if (read) pack_pixel(p, f, d->pixels[at]);
++        else d->pixels[at] = unpack_pixel(p, f);
++    }
++    if (!read)
++    {
++        glRasterPos3f(-1.0f, -1.0f, 0.0f);
++        glDrawPixels(width, height, depth ? GL_DEPTH_COMPONENT : GL_RGBA,
++            depth ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE, d->pixels);
++    }
++    else
++    {
++        wined3d_texture_validate_location(texture, view->sub_resource_idx, WINED3D_LOCATION_SYSMEM);
++        wined3d_texture_invalidate_location(texture, view->sub_resource_idx, ~WINED3D_LOCATION_SYSMEM);
++    }
++    return glGetError() == GL_NO_ERROR;
++}
++
++static void toggle(GLenum cap, BOOL enabled) { if (enabled) glEnable(cap); else glDisable(cap); }
++static GLenum compare_func(unsigned int value) { return GL_NEVER + value - WINED3D_CMP_NEVER; }
++static GLenum blend_func(unsigned int value)
++{
++    static const GLenum funcs[] = {GL_ZERO, GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR,
++        GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_DST_ALPHA, GL_ONE_MINUS_DST_ALPHA,
++        GL_DST_COLOR, GL_ONE_MINUS_DST_COLOR, GL_SRC_ALPHA_SATURATE};
++    return value < ARRAY_SIZE(funcs) ? funcs[value] : GL_ONE;
++}
++
++static BOOL upload_texture(struct wined3d_context *context, struct wined3d_texture *texture,
++        const struct wined3d_sampler_desc *sampler)
++{
++    const struct wined3d_format *f = texture->resource.format;
++    GLenum error;
++    unsigned int level, x, y, w, h, pitch;
++    DWORD *pixels;
++    BYTE *memory;
++    if (f->byte_count > 4 || !f->red_size || !f->green_size || !f->blue_size)
++        return FALSE;
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, sampler->address_u == WINED3D_TADDRESS_WRAP ? GL_REPEAT : GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, sampler->address_v == WINED3D_TADDRESS_WRAP ? GL_REPEAT : GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, sampler->mag_filter == WINED3D_TEXF_LINEAR ? GL_LINEAR : GL_NEAREST);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, sampler->mip_filter == WINED3D_TEXF_NONE ?
++        (sampler->min_filter == WINED3D_TEXF_LINEAR ? GL_LINEAR : GL_NEAREST) :
++        (sampler->min_filter == WINED3D_TEXF_LINEAR ?
++            (sampler->mip_filter == WINED3D_TEXF_LINEAR ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR_MIPMAP_NEAREST) :
++            (sampler->mip_filter == WINED3D_TEXF_LINEAR ? GL_NEAREST_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_NEAREST)));
++    for (level = 0; level < texture->level_count; ++level)
++    {
++        w = wined3d_texture_get_level_width(texture, level);
++        h = wined3d_texture_get_level_height(texture, level);
++        if (!(memory = texture_memory(texture, level, context, &pitch)) || !(pixels = malloc(w * h * 4))) return FALSE;
++        for (y = 0; y < h; ++y) for (x = 0; x < w; ++x)
++            pixels[y * w + x] = unpack_pixel(memory + y * pitch + x * f->byte_count, f);
++        glTexImage2D(GL_TEXTURE_2D, level, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
++        free(pixels);
++    }
++    error = glGetError();
++    if (error) ERR("Texture upload GL error %#x.\n", error);
++    return !error;
++}
++
++static BOOL texture_env(const struct wined3d_state *state)
++{
++    const uint32_t *t = state->texture_states[0];
++    unsigned int channel, arg_idx, operation, arg;
++    GLenum source, operand;
++    DWORD factor = state->render_states[WINED3D_RS_TEXTUREFACTOR];
++    GLfloat constant[4] = {((factor >> 16) & 255) / 255.0f, ((factor >> 8) & 255) / 255.0f,
++        (factor & 255) / 255.0f, (factor >> 24) / 255.0f};
++    if (t[WINED3D_TSS_COLOR_OP] == WINED3D_TOP_MODULATE && t[WINED3D_TSS_ALPHA_OP] == WINED3D_TOP_MODULATE &&
++        t[WINED3D_TSS_COLOR_ARG1] == WINED3DTA_TEXTURE && t[WINED3D_TSS_ALPHA_ARG1] == WINED3DTA_TEXTURE &&
++        t[WINED3D_TSS_COLOR_ARG2] <= WINED3DTA_CURRENT && t[WINED3D_TSS_ALPHA_ARG2] <= WINED3DTA_CURRENT)
++    { glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE); return TRUE; }
++    if (t[WINED3D_TSS_COLOR_OP] == WINED3D_TOP_SELECT_ARG1 && t[WINED3D_TSS_ALPHA_OP] == WINED3D_TOP_SELECT_ARG1 &&
++        t[WINED3D_TSS_COLOR_ARG1] == WINED3DTA_TEXTURE && t[WINED3D_TSS_ALPHA_ARG1] == WINED3DTA_TEXTURE)
++    { glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE); return TRUE; }
++    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_COMBINE_ARB);
++    glTexEnvfv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_COLOR, constant);
++    for (channel = 0; channel < 2; ++channel)
++    {
++        operation = t[channel ? WINED3D_TSS_ALPHA_OP : WINED3D_TSS_COLOR_OP];
++        if (operation != WINED3D_TOP_MODULATE && operation != WINED3D_TOP_SELECT_ARG1) return FALSE;
++        glTexEnvi(GL_TEXTURE_ENV, channel ? GL_COMBINE_ALPHA_ARB : GL_COMBINE_RGB_ARB,
++                operation == WINED3D_TOP_MODULATE ? GL_MODULATE : GL_REPLACE);
++        glTexEnvi(GL_TEXTURE_ENV, channel ? GL_ALPHA_SCALE : GL_RGB_SCALE_ARB, 1);
++        for (arg_idx = 0; arg_idx < (operation == WINED3D_TOP_MODULATE ? 2 : 1); ++arg_idx)
++        {
++            arg = t[channel ? (arg_idx ? WINED3D_TSS_ALPHA_ARG2 : WINED3D_TSS_ALPHA_ARG1) :
++                (arg_idx ? WINED3D_TSS_COLOR_ARG2 : WINED3D_TSS_COLOR_ARG1)];
++            switch (arg & WINED3DTA_SELECTMASK)
++            {
++                case WINED3DTA_TEXTURE: source = GL_TEXTURE; break;
++                case WINED3DTA_DIFFUSE: source = GL_PRIMARY_COLOR_ARB; break;
++                case WINED3DTA_CURRENT: source = GL_PREVIOUS_ARB; break;
++                case WINED3DTA_TFACTOR: source = GL_CONSTANT_ARB; break;
++                default: return FALSE;
++            }
++            operand = channel || (arg & WINED3DTA_ALPHAREPLICATE) ? GL_SRC_ALPHA : GL_SRC_COLOR;
++            if (arg & WINED3DTA_COMPLEMENT) operand = operand == GL_SRC_ALPHA ? GL_ONE_MINUS_SRC_ALPHA : GL_ONE_MINUS_SRC_COLOR;
++            glTexEnvi(GL_TEXTURE_ENV, (channel ? GL_SOURCE0_ALPHA_ARB : GL_SOURCE0_RGB_ARB) + arg_idx, source);
++            glTexEnvi(GL_TEXTURE_ENV, (channel ? GL_OPERAND0_ALPHA_ARB : GL_OPERAND0_RGB_ARB) + arg_idx, operand);
++        }
++    }
++    return glGetError() == GL_NO_ERROR;
++}
++
++static BOOL read_element(const struct wined3d_state *state,
++        const struct wined3d_vertex_declaration_element *e, unsigned int vertex, float out[4])
++{
++    const struct wined3d_stream_state *s = &state->streams[e->input_slot];
++    const BYTE *p;
++    unsigned int components = e->format->byte_count / sizeof(float), color;
++    size_t offset = (size_t)vertex * s->stride + s->offset + e->offset;
++    if (!s->buffer || offset > s->buffer->resource.size ||
++        e->format->byte_count > s->buffer->resource.size - offset) return FALSE;
++    p = (const BYTE *)s->buffer->resource.heap_memory + offset;
++    out[0] = out[1] = out[2] = 0; out[3] = 1;
++    switch (e->format->id)
++    {
++        case WINED3DFMT_R32_FLOAT: case WINED3DFMT_R32G32_FLOAT:
++        case WINED3DFMT_R32G32B32_FLOAT: case WINED3DFMT_R32G32B32A32_FLOAT:
++            memcpy(out, p, components * sizeof(float)); return TRUE;
++        case WINED3DFMT_B8G8R8A8_UNORM:
++            memcpy(&color, p, 4);
++            out[0] = ((color >> 16) & 255) / 255.0f; out[1] = ((color >> 8) & 255) / 255.0f;
++            out[2] = (color & 255) / 255.0f; out[3] = (color >> 24) / 255.0f; return TRUE;
++        default: return FALSE;
++    }
++}
++
++static BOOL legacy_vertex_index(const BYTE *indices, unsigned int index_size,
++        unsigned int index, int base_vertex, unsigned int *vertex)
++{
++    if (!indices) { *vertex = index; return TRUE; }
++    *vertex = 0;
++    memcpy(vertex, indices + (size_t)index * index_size, index_size);
++    if ((int64_t)*vertex + base_vertex < 0 || (int64_t)*vertex + base_vertex > UINT_MAX) return FALSE;
++    *vertex += base_vertex;
++    return TRUE;
++}
++
++void wined3d_legacy_draw(struct wined3d_device *device, const struct wined3d_state *state,
++        const struct wined3d_draw_parameters *parameters)
++{
++    struct wined3d_device_legacy *d = legacy_device(device);
++    struct wined3d_context *context = &d->n.context_no3d;
++    const struct wined3d_vertex_declaration *decl = state->vertex_declaration;
++    struct wined3d_rendertarget_view *rt = state->fb.render_targets[0], *ds = state->fb.depth_stencil;
++    const struct wined3d_viewport *vp = &state->viewports[0];
++    const struct wined3d_depth_stencil_state_desc *z = state->depth_stencil_state ? &state->depth_stencil_state->desc : NULL;
++    const struct wined3d_blend_state_desc *b = state->blend_state ? &state->blend_state->desc : NULL;
++    const struct wined3d_rasterizer_state_desc *r = state->rasterizer_state ? &state->rasterizer_state->desc : NULL;
++    const struct wined3d_direct_draw_parameters *p = &parameters->u.direct;
++    static const GLenum modes[] = {0, GL_POINTS, GL_LINES, GL_LINE_STRIP, GL_TRIANGLES, GL_TRIANGLE_STRIP, GL_TRIANGLE_FAN};
++    HGLRC previous = wglGetCurrentContext(); HDC previous_dc = wglGetCurrentDC();
++    const BYTE *indices = NULL;
++    unsigned int index_size = state->index_format == WINED3DFMT_R16_UINT ? 2 : 4;
++    GLuint texture_name = 0;
++    unsigned int i, j, vertex, color_vertex, index, provoking, count = p->index_count;
++    unsigned int primitive_size = 1;
++    GLenum mode;
++    BOOL flat = state->render_states[WINED3D_RS_SHADEMODE] == WINED3D_SHADE_FLAT;
++    BOOL begun = FALSE;
++    const char *step = "validation";
++    float position[4], value[4];
++    if (!rt || !decl || parameters->indirect || p->instance_count > 1 || state->shader[WINED3D_SHADER_TYPE_VERTEX] ||
++        state->shader[WINED3D_SHADER_TYPE_PIXEL] || state->primitive_type < WINED3D_PT_POINTLIST ||
++        state->primitive_type > WINED3D_PT_TRIANGLEFAN || (r && (r->depth_bias != 0.0f || r->scale_bias != 0.0f))) goto invalid;
++    mode = modes[state->primitive_type];
++    if (flat)
++    {
++        /* GL 1.1 flat colors come from the last vertex. Decompose connected
++         * primitives and supply D3D's provoking color at every corner; keep
++         * geometry/UVs and odd-strip winding unchanged, including clipping. */
++        uint64_t expanded = count;
++        if (state->primitive_type == WINED3D_PT_LINESTRIP)
++            expanded = count > 1 ? (uint64_t)(count - 1) * 2 : 0;
++        else if (state->primitive_type == WINED3D_PT_TRIANGLESTRIP || state->primitive_type == WINED3D_PT_TRIANGLEFAN)
++            expanded = count > 2 ? (uint64_t)(count - 2) * 3 : 0;
++        if (expanded > UINT_MAX) goto invalid;
++        count = expanded;
++        primitive_size = state->primitive_type >= WINED3D_PT_TRIANGLELIST ? 3 :
++            state->primitive_type >= WINED3D_PT_LINELIST ? 2 : 1;
++        mode = primitive_size == 3 ? GL_TRIANGLES : primitive_size == 2 ? GL_LINES : GL_POINTS;
++    }
++    if (FAILED(wined3d_legacy_context_create(device, rt->width, rt->height)) || !wglMakeCurrent(d->dc, d->rc)) goto invalid;
++    glPixelStorei(GL_PACK_ALIGNMENT, 1); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    glMatrixMode(GL_PROJECTION); glLoadIdentity(); glMatrixMode(GL_MODELVIEW); glLoadIdentity();
++    glViewport(0, 0, d->width, d->height); glDepthRange(0, 1);
++    glDisable(GL_SCISSOR_TEST); glDisable(GL_ALPHA_TEST); glDisable(GL_BLEND); glDisable(GL_LIGHTING);
++    glDisable(GL_CULL_FACE); glDisable(GL_FOG); glDisable(GL_TEXTURE_2D); glDisable(GL_STENCIL_TEST);
++    glColorMask(TRUE, TRUE, TRUE, TRUE); glDisable(GL_DEPTH_TEST); glDepthMask(FALSE);
++    step = "color upload";
++    if (!transfer_target(d, rt, context, FALSE, FALSE)) goto invalid;
++    if (ds)
++    {
++        glColorMask(FALSE, FALSE, FALSE, FALSE); glEnable(GL_DEPTH_TEST); glDepthFunc(GL_ALWAYS); glDepthMask(TRUE);
++        step = "depth upload";
++        if (!transfer_target(d, ds, context, TRUE, FALSE)) goto invalid;
++    }
++    glViewport(vp->x, d->height - vp->y - vp->height, vp->width, vp->height);
++    glDepthRange(vp->min_z, vp->max_z);
++    glColorMask(!b || (b->rt[0].writemask & 1), !b || (b->rt[0].writemask & 2),
++        !b || (b->rt[0].writemask & 4), !b || (b->rt[0].writemask & 8));
++    toggle(GL_DEPTH_TEST, ds && (!z || z->depth)); glDepthMask(!z || z->depth_write);
++    glDepthFunc(compare_func(z ? z->depth_func : WINED3D_CMP_LESSEQUAL));
++    toggle(GL_BLEND, b && b->rt[0].enable);
++    if (b) glBlendFunc(blend_func(b->rt[0].src), blend_func(b->rt[0].dst));
++    toggle(GL_ALPHA_TEST, state->render_states[WINED3D_RS_ALPHATESTENABLE]);
++    glAlphaFunc(compare_func(state->render_states[WINED3D_RS_ALPHAFUNC]), state->render_states[WINED3D_RS_ALPHAREF] / 255.0f);
++    glShadeModel(state->render_states[WINED3D_RS_SHADEMODE] == WINED3D_SHADE_FLAT ? GL_FLAT : GL_SMOOTH);
++    glPolygonMode(GL_FRONT_AND_BACK, !r || r->fill_mode == WINED3D_FILL_SOLID ? GL_FILL :
++        r->fill_mode == WINED3D_FILL_WIREFRAME ? GL_LINE : GL_POINT);
++    if (r)
++    {
++        toggle(GL_CULL_FACE, r->cull_mode != WINED3D_CULL_NONE);
++        /* Both XYZ and POSITIONT preserve the visual winding: a D3D
++         * clockwise front face remains GL_CW after the storage row reversal. */
++        glFrontFace(r->front_ccw ? GL_CCW : GL_CW);
++        glCullFace(r->cull_mode == WINED3D_CULL_FRONT ? GL_FRONT : GL_BACK);
++        toggle(GL_SCISSOR_TEST, r->scissor);
++        glScissor(state->scissor_rects[0].left, d->height - state->scissor_rects[0].bottom,
++            state->scissor_rects[0].right - state->scissor_rects[0].left,
++            state->scissor_rects[0].bottom - state->scissor_rects[0].top);
++    }
++    if (!decl->position_transformed)
++    {
++        float projection[16];
++        memcpy(projection, &state->transforms[WINED3D_TS_PROJECTION], sizeof(projection));
++        /* D3D clip Z is 0..W; GL clip Z is -W..W. Preserve clip Y:
++         * transfer_target already reverses GL rows into top-down D3D storage.
++         * D3D pixel centres are integers; GL centres are half-integers. */
++        for (i = 0; i < 4; ++i)
++        {
++            projection[i * 4] += projection[i * 4 + 3] / vp->width;
++            projection[i * 4 + 1] -= projection[i * 4 + 3] / vp->height;
++            projection[i * 4 + 2] = 2 * projection[i * 4 + 2] - projection[i * 4 + 3];
++        }
++        glMatrixMode(GL_PROJECTION); glLoadMatrixf(projection);
++        glMatrixMode(GL_MODELVIEW); glLoadMatrixf((const float *)&state->transforms[WINED3D_TS_VIEW]);
++        glMultMatrixf((const float *)&state->transforms[WINED3D_TS_WORLD_MATRIX(0)]);
++    }
++    step = "texture upload";
++    if (state->texture_states[0][WINED3D_TSS_COLOR_OP] != WINED3D_TOP_DISABLE &&
++        (wined3d_state_get_ffp_texture(state, 0) ||
++        (state->texture_states[0][WINED3D_TSS_COLOR_ARG1] & WINED3DTA_SELECTMASK) != WINED3DTA_TEXTURE))
++    {
++        glGenTextures(1, &texture_name); glBindTexture(GL_TEXTURE_2D, texture_name); glEnable(GL_TEXTURE_2D);
++        if (wined3d_state_get_ffp_texture(state, 0))
++        {
++            if (!state->sampler[WINED3D_SHADER_TYPE_PIXEL][0]) { ERR("Missing sampler.\n"); goto invalid; }
++            if (!upload_texture(context, wined3d_state_get_ffp_texture(state, 0),
++                &state->sampler[WINED3D_SHADER_TYPE_PIXEL][0]->desc)) goto invalid;
++        }
++        else
++        {
++            /* GL gates its combiner on texture completeness even when the
++             * D3D stage reads only diffuse/current/texture-factor arguments. */
++            const DWORD white = ~0u;
++            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++            glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, &white);
++        }
++        if (!texture_env(state)) goto invalid;
++    }
++    if (parameters->indexed)
++    {
++        if (!state->index_buffer || !wined3d_buffer_load_location(state->index_buffer, context, WINED3D_LOCATION_SYSMEM) ||
++            (size_t)state->index_offset + ((size_t)p->start_idx + p->index_count) * index_size >
++                state->index_buffer->resource.size) goto invalid;
++        indices = (const BYTE *)state->index_buffer->resource.heap_memory + state->index_offset;
++    }
++    for (i = 0; i < decl->element_count; ++i)
++    {
++        const struct wined3d_vertex_declaration_element *e = &decl->elements[i];
++        if (e->input_slot >= WINED3D_MAX_STREAMS || !state->streams[e->input_slot].buffer ||
++            !wined3d_buffer_load_location(state->streams[e->input_slot].buffer, context, WINED3D_LOCATION_SYSMEM)) goto invalid;
++    }
++    if (parameters->indexed && !wined3d_buffer_load_location(state->index_buffer, context, WINED3D_LOCATION_SYSMEM)) goto invalid;
++    step = "vertices";
++    glBegin(mode); begun = TRUE;
++    for (i = 0; i < count; ++i)
++    {
++        index = i;
++        provoking = i;
++        if (flat)
++        {
++            unsigned int primitive = i / primitive_size, corner = i % primitive_size;
++            provoking = primitive * primitive_size;
++            if (state->primitive_type == WINED3D_PT_LINESTRIP)
++                index = primitive + corner, provoking = primitive;
++            else if (state->primitive_type == WINED3D_PT_TRIANGLESTRIP)
++            {
++                index = primitive + ((primitive & 1) && corner ? 3 - corner : corner);
++                provoking = primitive;
++            }
++            else if (state->primitive_type == WINED3D_PT_TRIANGLEFAN)
++                index = corner == 2 ? 0 : primitive + 1 + corner, provoking = primitive + 1;
++        }
++        if (!legacy_vertex_index(indices, index_size, p->start_idx + index, p->base_vertex_idx, &vertex) ||
++            !legacy_vertex_index(indices, index_size, p->start_idx + provoking, p->base_vertex_idx, &color_vertex)) goto invalid;
++        position[0] = position[1] = position[2] = 0; position[3] = 1;
++        glColor4f(1, 1, 1, 1); glTexCoord2f(0, 0);
++        for (j = 0; j < decl->element_count; ++j)
++        {
++            const struct wined3d_vertex_declaration_element *e = &decl->elements[j];
++            if (!read_element(state, e, flat && e->usage == WINED3D_DECL_USAGE_COLOR && !e->usage_idx ?
++                color_vertex : vertex, value)) goto invalid;
++            if (e->usage == WINED3D_DECL_USAGE_POSITION || e->usage == WINED3D_DECL_USAGE_POSITIONT)
++                memcpy(position, value, sizeof(position));
++            else if (e->usage == WINED3D_DECL_USAGE_COLOR && !e->usage_idx) glColor4fv(value);
++            else if (e->usage == WINED3D_DECL_USAGE_TEXCOORD && !e->usage_idx) glTexCoord4fv(value);
++            else if (e->usage == WINED3D_DECL_USAGE_NORMAL) glNormal3fv(value);
++        }
++        if (decl->position_transformed)
++        {
++            float w = position[3] ? 1.0f / position[3] : 1.0f;
++            glVertex4f(((position[0] - vp->x + 0.5f) * 2 / vp->width - 1) * w,
++                (1 - (position[1] - vp->y + 0.5f) * 2 / vp->height) * w,
++                (vp->max_z != vp->min_z ? ((position[2] - vp->min_z) / (vp->max_z - vp->min_z) * 2 - 1) : 0) * w, w);
++        }
++        else glVertex3fv(position);
++    }
++    glEnd(); begun = FALSE;
++    step = "readback";
++    if (glGetError() != GL_NO_ERROR || !transfer_target(d, rt, context, FALSE, TRUE) ||
++        (ds && !transfer_target(d, ds, context, TRUE, TRUE))) goto invalid;
++    if (texture_name) glDeleteTextures(1, &texture_name);
++    wglMakeCurrent(previous_dc, previous);
++    return;
++invalid:
++    if (begun) glEnd();
++    if (texture_name) glDeleteTextures(1, &texture_name);
++    wglMakeCurrent(previous_dc, previous);
++    ERR("Rejected fixed-function draw at %s.\n", step);
++}
+--- a/dlls/wined3d/device.c
++++ b/dlls/wined3d/device.c
+@@ -3964,6 +3964,39 @@
+ 
+     TRACE("device %p, num_passes %p.\n", device, num_passes);
+ 
++    if (wined3d_adapter_is_legacy(device->adapter))
++    {
++        const uint32_t *t = state->texture_states[0];
++        if (int_to_float(state->rs[WINED3D_RS_DEPTHBIAS]) != 0.0f ||
++            int_to_float(state->rs[WINED3D_RS_SLOPESCALEDEPTHBIAS]) != 0.0f)
++            return WINED3DERR_CONFLICTINGRENDERSTATE;
++        if (state->rs[WINED3D_RS_FOGENABLE] || state->rs[WINED3D_RS_SPECULARENABLE] ||
++            (state->rs[WINED3D_RS_LIGHTING] && state->vertex_declaration &&
++            !state->vertex_declaration->position_transformed)) return WINED3DERR_CONFLICTINGRENDERSTATE;
++        if (t[WINED3D_TSS_COLOR_OP] != WINED3D_TOP_DISABLE && (state->textures[0] ||
++            (t[WINED3D_TSS_COLOR_ARG1] & WINED3DTA_SELECTMASK) != WINED3DTA_TEXTURE))
++        {
++            if (state->texture_states[1][WINED3D_TSS_COLOR_OP] != WINED3D_TOP_DISABLE)
++                return WINED3DERR_CONFLICTINGRENDERSTATE;
++            if (t[WINED3D_TSS_TEXTURE_TRANSFORM_FLAGS] || t[WINED3D_TSS_TEXCOORD_INDEX] ||
++                t[WINED3D_TSS_RESULT_ARG] != WINED3DTA_CURRENT) return WINED3DERR_CONFLICTINGRENDERSTATE;
++            for (i = 0; i < 2; ++i)
++            {
++                unsigned int op = t[i ? WINED3D_TSS_ALPHA_OP : WINED3D_TSS_COLOR_OP], arg;
++                if (op != WINED3D_TOP_SELECT_ARG1 && op != WINED3D_TOP_MODULATE)
++                    return WINED3DERR_CONFLICTINGRENDERSTATE;
++                for (arg = 0; arg < (op == WINED3D_TOP_MODULATE ? 2 : 1); ++arg)
++                {
++                    unsigned int value = t[i ? (arg ? WINED3D_TSS_ALPHA_ARG2 : WINED3D_TSS_ALPHA_ARG1) :
++                        (arg ? WINED3D_TSS_COLOR_ARG2 : WINED3D_TSS_COLOR_ARG1)] & WINED3DTA_SELECTMASK;
++                    if (value != WINED3DTA_TEXTURE && value != WINED3DTA_DIFFUSE &&
++                        value != WINED3DTA_CURRENT && value != WINED3DTA_TFACTOR)
++                        return WINED3DERR_CONFLICTINGRENDERSTATE;
++                }
++            }
++        }
++    }
++
+     for (i = 0; i < WINED3D_MAX_COMBINED_SAMPLERS; ++i)
+     {
+         if (state->sampler_states[i][WINED3D_SAMP_MIN_FILTER] == WINED3D_TEXF_NONE)

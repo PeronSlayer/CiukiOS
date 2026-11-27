@@ -79,6 +79,19 @@ class VgaX86ShimTests(unittest.TestCase):
         self.assertEqual((status, mem[0x310], mem[0x311], cpu.gpr[ESI], cpu.gpr[EDI]), (DONE, 0x34, 0x12, 0x302, 0x312))
         self.assertEqual(cycles, [(0x300, READ), (0x301, READ), (0x310, WRITE), (0x311, WRITE)])
 
+    def test_accumulator_test_flags(self):
+        for code, value, flags in (
+            (bytes([0xA8, 8]), 0xABCDEF09, 0),
+            (bytes([0xA8, 8]), 0xABCDEF01, 0x44),
+            (bytes([0xA9, 0, 0x80]), 0xABCD8000, 0x84),
+            (bytes([0x66, 0xA9, 0, 0, 0, 0x80]), 0x80000000, 0x84),
+        ):
+            status, cpu, _, cycles = self.run_code(code, {EAX: value}, budget=1, eflags=0x803)
+            self.assertEqual(status, DONE)
+            self.assertEqual(cpu.gpr[EAX], value)
+            self.assertEqual(cpu.eflags & 0x8C5, flags)
+            self.assertEqual(cycles, [])
+
     def test_read_modify_write_flags(self):
         status, cpu, mem, cycles = self.run_code(bytes([0x00, 0x07]), {EBX: 0x120, EAX: 1}, {0x120: b'\xff'})
         self.assertEqual((status, mem[0x120]), (DONE, 0))

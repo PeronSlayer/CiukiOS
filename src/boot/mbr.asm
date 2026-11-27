@@ -38,35 +38,26 @@ relocated:
     inc ax
     mov [heads], ax
 .load:
+    mov ax, [loader_lba]
+    dec ax
+    cmp ax, 975                    ; native 48-sector extent below LBA1024
+    ja header_error
+    inc ax
+    mov [dap+8], ax
     call read
     mov ax, 0x2000
     mov es, ax
     cmp dword [es:0], 0x52444c43 ; "CLDR"
     jne header_error
-    cmp word [es:4], 1
+    cmp dword [es:4], 0x00300001   ; v1, canonical 48-sector native loader
     jne header_error
-    cmp word [es:14], 16
+    cmp dword [es:12], 0x00100010  ; entry 16, fixed 16-byte header
     jne header_error
-    mov bp, [es:6]
-    dec bp
-    cmp bp, 1022
-    ja header_error
-    inc bp
-    ; Refuse a loader that would overwrite EBDA/conventional firmware memory.
+    mov bp, 48
+    ; 128 KiB load base + 24 KiB code must precede conventional/EBDA RAM.
     int 0x12
-    shl ax, 1
-    sub ax, 256
-    cmp bp, ax
-    ja header_error
-    mov ax, [es:12]
-    cmp ax, 16
+    cmp ax, 152
     jb header_error
-    push ax
-    shr ax, 9
-    cmp ax, bp
-    jae header_error
-    pop ax
-    mov [entry], ax
     mov edx, -1
     mov bx, 16
     mov cx, 496
@@ -99,7 +90,7 @@ relocated:
     cmp edx, [fs:8]
     jne crc_error
     mov dl, [drive]
-    jmp far [entry]
+    jmp 0x2000:16
 read:
     pushad
     mov dl, [drive]
@@ -180,14 +171,16 @@ drive db 0
 edd db 0
 spt dw 0
 heads dw 0
-entry dw 0, 0x2000
 align 4, db 0
 dap db 16, 0
     dw 1, 0, 0x2000
     dq 1
-times 436-($-$$) db 0
+times 430-($-$$) db 0
+db "LP"                         ; loader-location capability
+loader_lba dd 1
 db "CKD1"
 dd 0 ; Disk signature, filled independently of boot code.
 dw 0
+partition_table:
 times 64 db 0 ; Filled by the image builder.
 dw 0xaa55

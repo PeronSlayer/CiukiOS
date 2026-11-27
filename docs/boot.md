@@ -157,6 +157,12 @@ Design and Windows 98 sources: [startup-recovery](design/startup-recovery.md).
   progress until the desktop's first frame, and which driver class was
   activating; a class that stops the start twice is skipped
   (`[asd] skip class=...`) until System Configuration enables it again.
+- **Module attempts.** Partition sectors 10 and 11 (`CKA1`, two alternating
+  copies, `docs/design/kernel-modules.md` KM11) record which audio or network
+  module attempt is in progress, per device. A module attempt that dies
+  twice is held for that device; a damaged record is repaired or rebuilt, and
+  never blocks a module by itself. The real-mode loader does not touch these
+  sectors; `scripts/build_image.py` writes them as zero.
 
 ## Verbose boots (unchanged console)
 
@@ -193,6 +199,23 @@ one transaction per 2 s, and the desktop mixer follows the volume keys within
 follows the keys only when the tray volume popup opens) and wins over
 `ecpoll=1`, which selects the 1 Hz diagnosis rate. The loader only accepts
 the two tokens and leaves them in the copied boot options.
+
+The ThinkPad brightness method (fx-bright, `docs/design/power-display.md`)
+reads the exact tokens `tpbright=0` (no software brightness control: the
+level stays read only, the Fn keys keep working), `tpbright=ucms` (the
+firmware `\CMOS` command only, without the EC panel register) and
+`tpbright=ec` (write EC register 31h even when its boot qualification
+disagreed). `0` wins over `ucms`, `ucms` over `ec`; without a token the
+method is chosen at boot. Before fx-bright the loader did not list
+`tpbright=0` and refused a `BOOT.CFG` carrying it as a malformed token.
+
+The `BOOT.CFG` token `netlog=<value>` (fx-ota; 1 to 21 printable
+characters: `netlog=<a.b.c.d>[:port]` with a private or link-local
+address, `netlog=broadcast[:port]` under QEMU only, or `netlog=0`) streams the kernel log to a collector on the LAN, like Linux's
+`netconsole=` parameter. The loader only accepts the token and leaves it in
+the copied boot options; the kernel validates the value (an invalid one
+leaves streaming off and logs `[netlog] config ... reason=invalid_token`).
+See [ciukios-update.md](design/ciukios-update.md), "netlog".
 
 ## Shutting down
 

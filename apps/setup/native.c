@@ -13,6 +13,7 @@
 #include "../../sdk/sysroot-overlay/include/ciuki/power.h"
 #include "../../sdk/sysroot-overlay/include/ciuki/entropy.h"
 #include <ciuki/proc.h>
+#include <ciuki/timezone.h>
 #include <ciuki/channel.h>
 #include <ciuki/spawn.h>
 #include <poll.h>
@@ -22,6 +23,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -95,25 +97,66 @@ static int write_file(void *ctx,const char *dos,const char *buf,size_t n)
     int fd=open(name,O_WRONLY|O_CREAT|O_TRUNC,0600);if(fd<0)return -errno;
     r=write_all(fd,buf,n);if(!r&&!usb(dos))r=-ENXIO;if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;return r;
 }
-static int make_dir(void *ctx,const char *dos)
+/* fx-testerlogs round 2: write a temporary beside the target, then one
+ * rename over it (FAT_TX_RENAME_REPLACE on the USB FAT volume). */
+/* fx-testerlogs round 4: what an interrupted publication left in `folder`:
+ * CIUKxxxx.TMP temporaries (four hex digits) and an empty CIUKILOG.ZIP,
+ * older than 15 minutes or dated more than a day ahead (a reset clock). A
+ * publication still writing its own is not touched; nothing else is. */
+static void remove_stale(const char *folder)
+{
+    DIR *d=opendir(folder[0]?folder:"/");if(!d)return;
+    struct dirent *e;time_t now=time(NULL);
+    while((e=readdir(d))){
+        const char *n=e->d_name;size_t k=strlen(n);
+        int temporary=k==12&&!strncasecmp(n,"CIUK",4)&&!strcasecmp(n+8,".TMP");
+        for(size_t i=4;temporary&&i<8;i++)if(!((n[i]>='0'&&n[i]<='9')||(n[i]>='A'&&n[i]<='F')||(n[i]>='a'&&n[i]<='f')))temporary=0;
+        int claim=!strcasecmp(n,"CIUKILOG.ZIP");
+        if(!temporary&&!claim)continue;
+        char p[600];struct stat st;
+        if(snprintf(p,sizeof(p),"%s/%s",folder,n)>=(int)sizeof(p)||stat(p,&st)||!S_ISREG(st.st_mode))continue;
+        if(claim&&st.st_size)continue;
+        long long age=(long long)(now-st.st_mtime);
+        if(age<900&&age>-86400)continue;
+        (void)unlink(p);
+    }
+    closedir(d);
+}
+#define PUBLISH_CHUNK (64u*1024u)
+static int publish_file(void *ctx,const char *dos,const char *buf,size_t n,const struct st_write_progress *progress)
+{
+    (void)ctx;if(!usb(dos))return -EROFS;
+    char name[512],temporary[512+16];int r=path(name,sizeof(name),dos);if(r)return r;
+    const char *slash=strrchr(name,'/');size_t folder=slash?(size_t)(slash-name):0;
+    {char where[512];snprintf(where,sizeof(where),"%.*s",(int)folder,name);remove_stale(where);}
+    int fd=-1;static unsigned serial;
+    for(unsigned attempt=0;attempt<64&&fd<0;attempt++){
+        unsigned v=((unsigned)getpid()*2654435761u^(unsigned)time(NULL)^(++serial*40503u))&0xffffu;
+        snprintf(temporary,sizeof(temporary),"%.*s/CIUK%04X.TMP",(int)folder,name,v);
+        fd=open(temporary,O_WRONLY|O_CREAT|O_EXCL,0600);
+        if(fd<0&&errno!=EEXIST)return -errno;
+    }
+    if(fd<0)return -EEXIST;
+    /* Chunks: progress after each, Cancel between them (review 3 finding 11). */
+    for(size_t at=0;!r&&at<n;){
+        size_t take=n-at<PUBLISH_CHUNK?n-at:PUBLISH_CHUNK;
+        r=write_all(fd,buf+at,take);at+=take;
+        if(!r&&!usb(dos))r=-ENXIO;
+        if(!r&&progress&&progress->step)progress->step(progress->ctx,at,n);
+        if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
+    }
+    if(!r&&fsync(fd))r=-errno;if(close(fd)&&!r)r=-errno;
+    if(!r&&!usb(dos))r=-ENXIO;
+    if(!r&&progress&&progress->cancel&&*progress->cancel)r=-ECANCELED;
+    if(!r&&rename(temporary,name))r=-errno;
+    if(r)(void)unlink(temporary);
+    return r;
+}
+static int read_sectors(void *ctx,unsigned disk,uint64_t lba,uint32_t count,void *buf)
 {
     (void)ctx;
-    if(!usb(dos))return -EROFS;
-    char name[512];int r=path(name,sizeof(name),dos);if(r)return r;
-    return mkdir(name,0700)?-errno:0;
-}
-static int copy_file(void *ctx,const char *from,const char *to,char *buffer,size_t cap)
-{
-    (void)ctx;if(!usb(to))return -EROFS;
-    char source[512],dest[512];int r=path(source,sizeof(source),from);if(r)return r;r=path(dest,sizeof(dest),to);if(r)return r;
-    int in=open(source,O_RDONLY);if(in<0)return -errno;
-    int out=open(dest,O_WRONLY|O_CREAT|O_TRUNC,0600);if(out<0){r=-errno;close(in);return r;}
-    for(;;){ssize_t n=read(in,buffer,cap);if(n<0&&errno==EINTR)continue;if(n<=0){if(n<0)r=-errno;break;}
-        if(!usb(to)){r=-ENXIO;break;}
-        r=write_all(out,buffer,(size_t)n);if(r)break;}
-    if(!r&&!usb(to))r=-ENXIO;
-    if(!r&&fsync(out))r=-errno;
-    if(close(out)&&!r)r=-errno;if(close(in)&&!r)r=-errno;return r;
+    if(disk_read_raw(disk,lba,count,buf)){const struct disk_error_info *e=disk_last_error();return e&&e->err?-e->err:-EIO;}
+    return 0;
 }
 static int list_dir(void *ctx,const char *dos,char (*names)[64],unsigned cap)
 {
@@ -170,6 +213,13 @@ static int report_app(void *ctx,char *buffer,size_t cap,size_t *length,char reas
 }
 static uint64_t monotonic(void *c){(void)c;struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000000000ull+(unsigned)t.tv_nsec;}
 static int64_t realtime(void *c){(void)c;return (int64_t)time(NULL);}
+static int rtc_offset(void *c,int32_t *seconds)
+{
+    (void)c; struct ciuki_time_zone q;
+    if (ciuki_time_zone(&q,CIUKI_TIME_GET)) return -errno;
+    if (!(q.flags&(CIUKI_TIME_RTC_LOCAL|CIUKI_TIME_RTC_UNSET))) return -ENOTSUP;
+    *seconds=(int32_t)(q.local_seconds-q.utc_seconds); return 0;
+}
 static void idle(void *c,uint64_t ns){(void)c;struct timespec t={.tv_sec=(time_t)(ns/1000000000ull),.tv_nsec=(long)(ns%1000000000ull)};nanosleep(&t,NULL);}
 static int input(void *c,struct ciuki_input_event *e,unsigned cap)
 {
@@ -220,7 +270,9 @@ static int disks(void *c,struct st_disk *out,unsigned cap)
                 const struct disk_volume *vol=&e->volume[k];v->letter=vol->letter;memcpy(v->label,vol->label,sizeof(v->label));
                 snprintf(v->fs,sizeof(v->fs),vol->fs==7?"NTFS":"FAT%u",vol->fs);
                 char name[64],state[1024];size_t length=0;snprintf(name,sizeof(name),"%c:\\SYSTEM\\SETUP.STATE",vol->letter);
-                if(!read_file(NULL,name,state,sizeof(state)-1,&length)){
+                int state_error=read_file(NULL,name,state,sizeof(state)-1,&length);
+                if(state_error==-ENOENT){snprintf(name,sizeof(name),"%c:\\CiukiOS\\System\\SETUP.STATE",vol->letter);state_error=read_file(NULL,name,state,sizeof(state)-1,&length);}
+                if(!state_error){
                     state[length]=0;const char *phase=strstr(state,"phase=installed"),*sha=strstr(state,"release=");
                     if(phase && (phase==state||phase[-1]=='\n'||phase[-1]==' '))d->install=ST_INSTALL_DONE;
                     else d->install=ST_INSTALL_INCOMPLETE;
@@ -263,8 +315,9 @@ static int catalogue(void *c,struct st_size *out){(void)c;FILE *f=fopen(ST_NATIV
 static int release(void *c,char *out,size_t cap){(void)c;static char data[4096];size_t n=0;struct setup_release r;int e=read_file(NULL,"C:\\SYSTEM\\RELEASE.JSON",data,sizeof(data),&n);if(e)return e;if(setup_release_parse(data,n,&r))return -EINVAL;snprintf(out,cap,"%s",r.content_digest);return 0;}
 static int eject(void *c){(void)c;struct ciuki_media_cd_tray t={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(t),.slot=N.cd_slot,.generation=N.cd_generation,.action=CIUKI_CD_TRAY_OPEN};return ciuki_devctl(N.media,MEDIA_CD_TRAY,&t,sizeof(t));}
 static int media_present(void *c){(void)c;struct ciuki_media_cd_state s={.version=CIUKI_MEDIA_CD_VERSION,.size=sizeof(s),.slot=N.cd_slot};if(N.media<0||ciuki_devctl(N.media,MEDIA_CD_STATE,&s,sizeof(s)))return -1;N.cd_generation=s.generation;return s.state==CIUKI_CD_NO_MEDIUM?0:1;}
-static int reboot(void *c){(void)c;return ciuki_power(CIUKI_POWER_REBOOT);}
-static int power_off(void *c){(void)c;return ciuki_power(CIUKI_POWER_OFF);}
+static int reboot(void *c){(void)c;return ciuki_power(CIUKI_POWER_REBOOT)<0?-errno:0;}
+static int power_off(void *c){(void)c;return ciuki_power(CIUKI_POWER_OFF)<0?-errno:0;}
+static int power_query(void *c){(void)c;int r=ciuki_power(CIUKI_POWER_QUERY);return r<0?-errno:r;}
 static int power_status(void *c,struct ciuki_power_status *s){(void)c;return ciuki_power_status(s)?-errno:0;}
 static char dest_letter(void *c){(void)c;if(disk_enumerate(&N.disks))return 0;return N.disks.disk[0].volumes?N.disks.disk[0].volume[0].letter:0;}
 /* sec-user-02: kernel entropy for salts (never a fallback), and the
@@ -277,10 +330,15 @@ static int repair_io(void *c,char letter,struct acct_io *out)
 {
     (void)c;if(letter<'E'||letter>'Z')return -EINVAL;
     /* Sized from the format: the host tests prefix a long temporary root. */
-    char base[sizeof(ST_NATIVE_ROOT "/mnt/x/System/Security")];int n=snprintf(base,sizeof(base),ST_NATIVE_ROOT "/mnt/%c/System/Security",letter-'A'+'a');
+    char base[sizeof(ST_NATIVE_ROOT "/mnt/x/CiukiOS/System/Security")];int n=snprintf(base,sizeof(base),ST_NATIVE_ROOT "/mnt/%c/System/Security",letter-'A'+'a');
     if(n<0||(size_t)n>=sizeof(base))return -ENAMETOOLONG;
+    struct stat info;
+    if(stat(base,&info) && errno==ENOENT)snprintf(base,sizeof(base),ST_NATIVE_ROOT "/mnt/%c/CiukiOS/System/Security",letter-'A'+'a');
     return acct_io_posix(&repair_state,base,out);
 }
+/* fx-bc-st2: System Recovery reads the recovery set and writes the chosen
+ * installation through native paths of its drive letters. */
+static int native_path(void *c,const char *dos,char *out,size_t cap){(void)c;return path(out,cap,dos);}
 int st_native_open(struct st_host *h,int display_fd,int input_fd)
 {
     memset(&N,0,sizeof(N));N.surface=N.media=-1;N.display=display_fd;N.input=input_fd;
@@ -297,8 +355,8 @@ int st_native_open(struct st_host *h,int display_fd,int input_fd)
     if(r||length!=sizeof(N.portrait)){st_native_close();return r?r:-EINVAL;}
     *h=(struct st_host){.monotonic=monotonic,.realtime=realtime,.input=input,.present=present,.idle=idle,
         .devices=devices,.memory=memory,.display=display,.framebuffer=framebuffer,.network=network,.disks=disks,.volumes=volumes,.cd=cd,.catalogue=catalogue,.release=release,
-        .read_file=read_file,.write_file=write_file,.copy_file=copy_file,.make_dir=make_dir,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.dest_letter=dest_letter,.portrait=N.portrait,
-        .entropy=entropy,.repair_io=repair_io};
+        .read_file=read_file,.write_file=write_file,.publish_file=publish_file,.read_sectors=read_sectors,.list_dir=list_dir,.report_app=report_app,.record=record,.eject=eject,.media_present=media_present,.reboot=reboot,.power_off=power_off,.power_status=power_status,.power_query=power_query,.dest_letter=dest_letter,.portrait=N.portrait,
+        .entropy=entropy,.repair_io=repair_io,.native_path=native_path,.rtc_offset=rtc_offset};
     return 0;
 }
 void st_native_close(void){if(N.pixels){munmap(N.pixels,N.mapped);N.pixels=NULL;}if(N.surface>=0){close(N.surface);N.surface=-1;}if(N.media>=0){close(N.media);N.media=-1;}}

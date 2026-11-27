@@ -6,6 +6,8 @@
 #include <ciuki/abi.h>
 #include "mach64_3d.h"
 #include "registers3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool mach64_3d_precision_gate;
 
 uint32_t mach64_3d_fixed_ieee(uint32_t value,unsigned fractional)
 {
@@ -63,7 +65,12 @@ int mach64_3d_triangle(const struct render3d_request *q,unsigned first,bool seco
     const struct render3d_vertex *v=q->vertices+first;
     int32_t xq[3],yq[3];
     for (unsigned i=0;i<3;i++) {
-        if (!mach64_3d_on_grid(&v[i]) || v[i].z>65535 || v[i].rhw<256 || v[i].rhw>16777216 ||
+        /* fx-trust-hw: X_Y is 14.2 fixed point. Without the gate an off-grid
+         * position is truncated to the quarter pixel below, as Mesa's
+         * mach64_tris.c converts window coordinates (SUBPIXEL bias aside). */
+        bool position=mach64_3d_precision_gate ? mach64_3d_on_grid(&v[i]) :
+            v[i].x>=0 && v[i].y>=0 && v[i].x<=1024*65536 && v[i].y<=1024*65536;
+        if (!position || v[i].z>65535 || v[i].rhw<256 || v[i].rhw>16777216 ||
             !uv_range(v[i].u) || !uv_range(v[i].v) || !uv_range(q->uv1[first+i][0]) ||
             !uv_range(q->uv1[first+i][1])) return -EINVAL;
         xq[i]=v[i].x>>14; yq[i]=v[i].y>>14;
@@ -186,6 +193,7 @@ static int perspective_admission(const struct mach64_3d_device *d,const struct r
         const struct render3d_vertex *v=q->vertices+first;
         if (v[0].rhw==v[1].rhw && v[0].rhw==v[2].rhw) continue;
         if (!d->perspective_qualified && !d->fullsize_testing) return -EOPNOTSUPP;
+        if (!mach64_3d_precision_gate) continue; /* fx-trust-hw: oracle envelope below */
         uint32_t lo=UINT32_MAX,hi=0;
         for (unsigned i=0;i<3;i++) {
             if (v[i].rhw<32768 || v[i].rhw>16777216) return -EOPNOTSUPP;
@@ -201,6 +209,8 @@ static int perspective_admission(const struct mach64_3d_device *d,const struct r
  * |z0-z2|+|z1-z2| < 32768 (render3d_scalar.c fraction/interpolate). */
 static int depth_admission(const struct render3d_request *q)
 {
+    /* fx-trust-hw: a bound of the oracle's arithmetic, not of the chip. */
+    if (!mach64_3d_precision_gate) return 0;
     if (!(q->flags&(R3D_DEPTH_TEST|R3D_DEPTH_WRITE))) return 0;
     for (unsigned first=0;first<q->count;first+=3) {
         const struct render3d_vertex *v=q->vertices+first;
@@ -244,7 +254,8 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     /* Everything below is a capability refusal: AUTO selects software for
      * the whole context and nothing is emitted. */
     if ((q->flags&R3D_COPY) && r[3]->kind==R3D_COLOR) return -EOPNOTSUPP;
-    for (unsigned i=0;i<q->count;i++) if (!mach64_3d_on_grid(&q->vertices[i])) return -EOPNOTSUPP;
+    if (mach64_3d_precision_gate)
+        for (unsigned i=0;i<q->count;i++) if (!mach64_3d_on_grid(&q->vertices[i])) return -EOPNOTSUPP;
     for (unsigned stage=0;stage<2;stage++) if (q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) {
         int e=sampler_admission(d,q,stage,r[stage ? 4 : 2]); if (e) return e;
     }
@@ -365,7 +376,7 @@ static int guards(struct mach64_3d_device *d,const struct render3d_resource *r,b
         if (initialize) vram_write(d,off,GUARD_WORD,4);
         else {
             uint32_t value=vram_read(d,off,4);
-            if (value!=GUARD_WORD) { d->expected=GUARD_WORD; d->actual=value; d->guard_offset=off; return -EIO; }
+            if (value!=GUARD_WORD) { d->expected=GUARD_WORD; d->actual=value; d->guard_offset=off; d->guard_overrun=true; return -EIO; }
             if (i%512==508 && now(d)-start>=1000) return -ETIMEDOUT;
         }
     }
@@ -544,15 +555,17 @@ static int draw(struct mach64_3d_device *d,const struct render3d_request *q,stru
     return emit(d,d->writes,n);
 }
 static void quarantine(void *device);
+static void fault(struct mach64_3d_device *d,bool charge);
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct mach64_3d_device *d=device;
     int e=validate(d,q,r); if (e) return e; /* no access on invalid extents */
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     if (!d->engine->active || d->engine->quarantined || !d->engine->cpu_safe) return -EIO;
     uint64_t before=d->engine->render3d_writes;
     window(d); d->written_textures=0;
-    d->failed_phase=1; e=save_state(d); if (e) return e; /* reads only */
+    d->failed_phase=1; d->unproved=false;
+    e=save_state(d); if (e) { d->unproved=e==-EIO; return e; } /* reads only */
     d->failed_phase=2;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i]);
     /* CPU transfers are separate from the engine window below. */
@@ -569,6 +582,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     /* Any register write needs an idle proof and a verified restoration;
      * a writer that cannot be proven idle is never written again. */
     if (d->engine->render3d_writes!=before || !d->engine->cpu_safe) {
+        if (d->engine->render3d_writes!=before) d->dirty|=MACH64_3D_DIRTY_STATE;
         uint32_t phase=d->failed_phase;
         if (!d->engine->cpu_safe) {
             window(d); d->failed_phase=6;
@@ -579,6 +593,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         window(d); d->failed_phase=7;
         int restored=restore_state(d);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
         d->failed_phase=phase;
     }
     if (!e) d->failed_phase=0;
@@ -610,20 +625,33 @@ static int idle(void *device)
     struct mach64_3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left engine state unrestored, overwrote a guard
+ * or has no idle proof, or when the D-F2 2D self-check failed (charge);
+ * otherwise 3D alone is refused (qualification) or lost (run time). */
+static bool qualifying(const struct mach64_3d_device *d) { return d->probing || d->fullsize_testing; }
+static void quarantine(void *device) { fault(device,false); }
+static void fault(struct mach64_3d_device *d,bool charge)
 {
-    struct mach64_3d_device *d=device;
-    if (!d || d->lost) return;
+    if (!d || d->lost || (d->refused && !charge)) return;
     d->qualified=d->minimum_qualified=d->fullsize_qualified=d->perspective_qualified=false;
-    d->alpha_qualified=d->blend_qualified=false; d->lost=true;
+    d->alpha_qualified=d->blend_qualified=false;
     d->engine->render3d_qualified=false;
-    if (d->locked) m64_quarantine(d->engine,"render3d_fault");
-    else {
-        /* A failed enter/loss callback owns no presenter guard. Close both
-         * domains without even a cursor MMIO write; the normal guarded 2D
-         * stop proof may hide it later. CPU access remains forbidden. */
-        d->engine->active=false; d->engine->quarantined=true;
-        d->engine->cpu_safe=false; d->engine->reason="render3d_fault";
+    const struct m64_engine *s=d->engine;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_overrun,
+        s->active && !s->quarantined && s->cpu_safe && !d->unproved);
+    enum render3d_fault decision=render3d_fault_decide(d->contained,qualifying(d));
+    if (decision==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (decision==R3D_FAULT_CHARGED) {
+        if (d->locked) m64_quarantine(d->engine,"render3d_fault");
+        else {
+            /* A failed enter/loss callback owns no presenter guard. Close both
+             * domains without even a cursor MMIO write; the normal guarded 2D
+             * stop proof may hide it later. CPU access remains forbidden. */
+            d->engine->active=false; d->engine->quarantined=true;
+            d->engine->cpu_safe=false; d->engine->reason="render3d_fault";
+        }
     }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
@@ -678,8 +706,7 @@ const struct render3d_backend *mach64_3d_backend(void)
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=mach64_3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
-        .resident_bytes=(sizeof(struct mach64_3d_device)+4095u)&~4095u,
-        .whole_context_fallback=true};
+        .resident_bytes=(sizeof(struct mach64_3d_device)+4095u)&~4095u};
     return &backend;
 }
 
@@ -716,7 +743,8 @@ static void probe_failure(struct mach64_3d_device *d,int e)
 }
 static int probe_job(struct mach64_3d_device *d,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
-    int e=validate(d,q,r); if (e) return e;
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+    e=validate(d,q,r); if (e) return e;
     e=enter(d); if (e) return e;
     e=execute(d,q,r);
     if (e) probe_failure(d,e); /* quarantine while presenter/engine are held */
@@ -731,7 +759,7 @@ static int probe_job(struct mach64_3d_device *d,const struct render3d_request *q
 static int check_2d(struct mach64_3d_device *d,struct render3d_resource *const r[R3D_REFS])
 {
     int e=enter(d);
-    if (e) { d->selfcheck_error=e; quarantine(d); return e; }
+    if (e) { d->selfcheck_error=e; fault(d,true); return e; }
     struct m64_engine *s=d->engine;
     const unsigned bytes=s->fb.bpp/8u;
     const uint32_t pattern=bytes==2 ? 0x56a9u : 0xff56a98cu;
@@ -757,7 +785,7 @@ static int check_2d(struct mach64_3d_device *d,struct render3d_resource *const r
         for (unsigned y=0;!e && y<8;y++) for (unsigned x=0;!e && x<8;x++) {
             uint32_t a=vram_read(d,base(r[0])+y*pitch+x*bytes,bytes);
             uint32_t b=vram_read(d,base(r[3])+y*pitch+x*bytes,bytes);
-            if (a!=pattern || b!=pattern) { d->expected=pattern; d->actual=a!=pattern ? a : b; e=-EIO; }
+            if (a!=pattern || b!=pattern) { d->expected=pattern; d->actual=a!=pattern ? a : b; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EIO); }
         }
         if (!e) e=guards(d,r[0],false);
         if (!e) e=guards(d,r[3],false);
@@ -769,7 +797,7 @@ static int check_2d(struct mach64_3d_device *d,struct render3d_resource *const r
     }
     r[0]->resident=r[3]->resident=false;
     d->selfcheck_error=e;
-    if (e) quarantine(d);
+    if (e) fault(d,true); /* the 2D owner's own fill/copy failed */
     else { d->selfchecks++; d->failed_phase=0; }
     leave(d);
     return e;
@@ -788,18 +816,18 @@ static int coverage_job(struct mach64_3d_device *d,struct render3d_request *q,st
     /* The production scalar renderer is the coverage oracle: exact
      * coverage, colour within two levels. Unrelated to the encoder. */
     struct render3d_resource *ref[R3D_REFS]={reference,0,0,0,0};
-    struct render3d_job job={0};
     uint32_t flags=q->flags;
     q->flags&=~R3D_COPY; /* the reference has no copy target */
-    while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+    int e=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
     q->flags=flags;
-    int e=probe_job(d,q,r);
+    if (!e) e=probe_job(d,q,r);
     if (e) return e;
     const uint32_t *hw=r[0]->shadow,*sw=reference->shadow,*copy=r[3]->shadow;
     for (unsigned i=0;i<64*64;i++) {
         bool a=(hw[i]&0xffffffu)!=0,b=(sw[i]&0xffffffu)!=0;
         if (a!=b || !channel_close(hw[i],sw[i],2) || hw[i]!=copy[i]) {
-            d->coverage_mismatches++; d->expected=sw[i]; d->actual=hw[i]; d->guard_offset=i; return -EILSEQ;
+            d->coverage_mismatches++; d->expected=sw[i]; d->actual=hw[i]; if (mach64_3d_precision_gate) d->guard_offset=i;
+            return r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         }
     }
     return 0;
@@ -833,8 +861,8 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         uint32_t color=c[16*64+16]&0xffffffu;
         d->expected=0x4080c0u; d->actual=color;
         if (color!=0x4080c0u || (copy[16*64+16]&0xffffffu)!=0x4080c0u || (c[12*64+48]&0xffffffu)!=0xc04080u ||
-            (c[63*64+63]&0xffffffu) || z[63*64+63]!=65535) e=-EILSEQ;
-        if (!e && (z[16*64+16]<16383 || z[16*64+16]>16385)) { d->expected=16384; d->actual=z[16*64+16]; e=-EILSEQ; }
+            (c[63*64+63]&0xffffffu) || z[63*64+63]!=65535) e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
+        if (!e && (z[16*64+16]<16383 || z[16*64+16]>16385)) { d->expected=16384; d->actual=z[16*64+16]; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ); }
         if (e) d->failed_phase=9;
     }
     /* Q1b: a farther triangle fails LESS and leaves colour and depth. */
@@ -843,7 +871,7 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
         e=probe_job(d,q,r);
         if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
-            ((uint16_t *)r[1]->shadow)[16*64+16]>16385)) { d->failed_phase=9; e=-EILSEQ; }
+            ((uint16_t *)r[1]->shadow)[16*64+16]>16385)) { d->failed_phase=9; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ); }
     }
     /* Q1c: Gouraud red/green/blue modulated by the texel, +-2 levels. */
     if (!e) {
@@ -851,7 +879,7 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
         e=probe_job(d,q,r);
         if (!e && !channel_close(((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu,0x00291722u,2)) {
-            d->failed_phase=9; d->expected=0x00291722u; d->actual=((uint32_t *)r[0]->shadow)[16*64+16]; e=-EILSEQ;
+            d->failed_phase=9; d->expected=0x00291722u; d->actual=((uint32_t *)r[0]->shadow)[16*64+16]; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         }
     }
     /* Q1d: coverage ties. Edges through sample centres in every
@@ -868,7 +896,7 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         }
     }
     if (!e) for (unsigned i=0;i<64*64;i++)
-        if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=9; e=-EILSEQ; break; }
+        if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=9; e=r3d_probe_oracle(mach64_3d_precision_gate,&d->oracle_mismatches,-EILSEQ); break; }
     /* Numeric/coverage mismatch after a verified restore is a refusal of a
      * healthy engine; guard, engine or restore faults are quarantined. */
     if (!d->lost && d->engine->render3d_writes!=before) {
@@ -877,6 +905,8 @@ int mach64_3d_probe(struct mach64_3d_device *d)
         if (checked) e=checked;
         else if (e) d->failed_phase=phase;
     }
+    /* fx-3dquar: a restored numeric/coverage miss is a contained refusal. */
+    if (e==-EILSEQ) quarantine(d);
     d->probing=false;
     d->minimum_qualified=!e;
     if (e) d->engine->render3d_qualified=false;
@@ -928,16 +958,32 @@ static int fullsize_compare(struct mach64_3d_device *d,struct render3d_resource 
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* COPY readback differences are diagnostics under the production policy. */
+        if (a[i]!=copy[i] && !mach64_3d_precision_gate) d->oracle_mismatches++;
+        if (a[i]!=copy[i] && mach64_3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* fx-trust-hw: the scalar reference is an oracle. With the gate off
+         * its differences are recorded (first one, maxima) and do not refuse. */
+        bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);
+        if (mismatch && mach64_3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        uint32_t expected=b[i],actual=a[i];
         for (unsigned shift=0;shift<32;shift+=8) {
             unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
             if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>2) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            if (delta>2) {
+                if (mach64_3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                mismatch=true;
+            }
         }
         unsigned delta=az[i]>bz[i] ? az[i]-bz[i] : bz[i]-az[i];
         if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+        if (delta>1) {
+            if (mach64_3d_precision_gate) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+            if (!mismatch) { expected=bz[i]; actual=az[i]; }
+            mismatch=true;
+        }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=expected; d->actual=actual; }
         ah=(ah^a[i])*16777619u; ah=(ah^az[i])*16777619u;
         bh=(bh^b[i])*16777619u; bh=(bh^bz[i])*16777619u;
         d->sample_count++;
@@ -1014,8 +1060,8 @@ static int precision_phase(struct mach64_3d_device *d,struct render3d_request *q
     d->precision_phase=phase+1;
     precision_scene(q,hw,phase);
     for (unsigned t=2;t<=4;t+=2) memcpy(ref[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-    struct render3d_job job={0};
-    while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+    int check=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
+    if (check) return check;
     /* The alpha phase executes one unit; the oracle keeps the white unit. */
     struct render3d_request *run=q;
     struct render3d_resource *exec[R3D_REFS]={hw[0],hw[1],hw[2],hw[3],hw[4]};
@@ -1032,6 +1078,7 @@ static int precision_phase(struct mach64_3d_device *d,struct render3d_request *q
     const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
     const uint16_t *az=hw[1]->shadow;
     for (unsigned y=0;y<hw[0]->height;y++) {
+        if (r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (y%16 && y!=hw[0]->height-1) continue;
         for (unsigned x=0;x<hw[0]->width;x++) {
             unsigned at=y*hw[0]->width+x;
@@ -1056,13 +1103,13 @@ static int precision_phase(struct mach64_3d_device *d,struct render3d_request *q
     return 0;
 }
 static bool healthy(const struct mach64_3d_device *d,int e)
-{ return !d->lost && (e==-EILSEQ || e==-ETIMEDOUT || e==-EOPNOTSUPP); }
+{ return !d->lost && !d->refused && (e==-EILSEQ || e==-ETIMEDOUT || e==-EOPNOTSUPP); }
 static int precision_probe(struct mach64_3d_device *d,struct render3d_request *q,
     struct render3d_resource *const hardware[R3D_REFS],struct render3d_resource *const reference[R3D_REFS])
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     unsigned failed_phase=0;
     for (unsigned phase=0;phase<9 && !e;phase++) {
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) e=-ETIMEDOUT;
@@ -1102,15 +1149,15 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
     }
     if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
     uint64_t before=d->engine->render3d_writes;
-    d->fullsize_testing=true; d->probing=true; d->engine->render3d_qualified=true;
+    d->fullsize_testing=true; d->probing=true; d->engine->render3d_qualified=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) { e=-ETIMEDOUT; break; }
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
         e=validate(d,q,hw); if (e) break;
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&reference->host);
+        if (e) break;
         if (now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) { e=-ETIMEDOUT; break; }
         e=enter(d); if (e) break;
         uint64_t start=now(d);
@@ -1123,7 +1170,14 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
     }
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
-        e=precision_probe(d,q,hw,ref);
+        /* fx-trust-hw (Windows 98 / Mesa mach64 model): the full-size scenes
+         * drew, copied and restored; the precision, alpha and blend oracle
+         * phases run only under mach64_3d_precision_gate. */
+        if (mach64_3d_precision_gate) e=precision_probe(d,q,hw,ref);
+        else {
+            d->precision_error=d->alpha_error=d->blend_error=0;
+            d->perspective_qualified=d->alpha_qualified=d->blend_qualified=true;
+        }
         if (d->lost && !e) e=-EIO;
     }
     if (!d->lost && d->engine->render3d_writes!=before) {
@@ -1133,6 +1187,7 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *d,struct render3d_service 
         else if (e) d->failed_phase=phase;
     }
     if (!e && now(d)-d->qualification_started>=MACH64_3D_QUALIFY_US) e=-ETIMEDOUT;
+    if (e==-EILSEQ) quarantine(d); /* fx-3dquar: contained refusal */
     d->fullsize_testing=false; d->probing=false;
     if (e) {
         d->fullsize_qualified=d->perspective_qualified=d->alpha_qualified=d->blend_qualified=false;

@@ -137,12 +137,27 @@ int acct_owner_call(struct acct_store *s, unsigned op, const struct acct_owner_r
         ACCT_BOOT_COMPACT, ACCT_BOOT_RESERVE };
     enum acct_boot_step step=op<sizeof(steps)/sizeof(*steps)?steps[op]:ACCT_BOOT_RECOVER;
     s->firstboot_step=step;
+    static const char *const names[]={ "owner", "owner-prepare", "owner-commit", "owner-abort",
+        "owner-status", "owner-checkpoint", "owner-compact", "owner-reserve" };
+    acct_manage_step(s,op<sizeof(names)/sizeof(*names)?names[op]:names[0]);
     struct call_frame { uint8_t request[ACCT_OWNER_BODY_MAX], reply[ACCT_OWNER_REPLY_MAX]; };
     struct call_frame *f=acct_frame_alloc(&s->kernel,sizeof(*f)); size_t n=0, m=0;
     if(!f) return acct_boot_result(s,step,-ENOMEM);
     int e=s->owner.authenticate(s->owner.ctx);
     if(!e) e=acct_owner_encode(q,op,f->request,sizeof(f->request),&n);
-    if(!e) e=s->owner.call(s->owner.ctx,f->request,n,f->reply,sizeof(f->reply),&m);
+    if(!e) {
+        e=s->owner.call(s->owner.ctx,f->request,n,f->reply,sizeof(f->reply),&m);
+        /* fx-ownertimeout: a lost OWNER exchange (reply deadline, revoked or
+         * broken link) decided nothing ACCOUNT can see. Every batch request
+         * is idempotent in the kernel (same transaction and digest: RESERVE
+         * returns the existing receipt, PREPARE/COMMIT/ABORT/STATUS answer
+         * its state), and durable STATUS resolves a reply lost after
+         * admission (contract 3.5), so the caller retries exactly as for an
+         * OWNER EAGAIN instead of failing the batch: the management
+         * continuation repeats the step, first boot resumes through
+         * recovery. The transport has already logged the exchange. */
+        if(e==-ETIMEDOUT || e==-ESRCH || e==-EPIPE) e=-EAGAIN;
+    }
     if(!e) e=acct_owner_reply_decode(r,q,f->reply,m);
     if(!e && (op==5 || op==6) && r->state!=ACCT_OWNER_CHECKPOINTED) e=-EIO;
     acct_frame_free(&s->kernel,f,sizeof(*f));

@@ -1,0 +1,59 @@
+/* SPDX-License-Identifier: MIT */
+#ifndef CIUKI_MESA_DRIVER_H
+#define CIUKI_MESA_DRIVER_H
+#include "device.h"
+struct cm_driver {
+    uint32_t id;
+    void *(*create)(const struct cm_display *,void *);
+    void (*destroy)(void *);
+    int (*make_current)(void *);
+    int (*swap)(void *);
+    int (*finish)(void *);
+    void (*cost)(void *,struct cm_cost *);
+    int (*wire_control)(void *,cm_exchange,unsigned,void *,size_t);
+    int (*share)(void *,void *);
+    /* Largest CIUKI_DRM_UPLOAD/READ record this family's kernel transfer
+     * accepts (render3d_wire_valid allows at most 262144). */
+    uint32_t transfer_bytes;
+    /* q3vid: the device (the display.opaque of its contexts) was reopened on
+     * a new lease (cm_device_follow): drop any fence or sequence numbers of
+     * the old kernel device and make the next submission reload the
+     * complete hardware state. Null when the family keeps none. */
+    void (*rebound)(void *device);
+    /* fx-d3dsav round 2: this family's kernel display provider loads the
+     * device gamma ramp of a full-screen lease into the hardware colormap
+     * (W32_DISPLAY_GAMMA with W32_DISPLAY_GAMMA_HARDWARE), so the GL
+     * provider may present device gamma and WineD3D may offer
+     * D3DCAPS2_FULLSCREENGAMMA (opengl32 gl_caps_gamma). 0: no such path. */
+    uint32_t lease_gamma;
+    /* fx-d3dsav round 4: this family's kernel DRM driver copies a windowed
+     * client's plane into the window's visible boxes (drm_driver
+     * present_window, CIUKI_DRM_PRESENT_WINDOW; fx-glwindow), so a window
+     * drawable's swap reaches the screen on the GPU and WineD3D may bind a
+     * windowed Direct3D 7 target to its back buffer (opengl32
+     * gl_present_source with source 0 on a window drawable). 0: no such
+     * path, the window keeps the upstream route. */
+    uint32_t window_present;
+
+    /* fx-gpuplat round 2 (docs/design/gpu-platform-complete.md 7.2): the
+     * family's memory is GEM buffer objects of a whole Linux DRM module,
+     * reached only through display.ioctl (the libdrm personality of the
+     * Gallium module, sdk/gallium/cg_drm.h). The kernel layout reports no
+     * card heap, texture heap, AGP heap or aperture (all zero), so the
+     * device keeps no RAM images, has no upload/span path and nothing to
+     * replay. 0: the classic DRI1 device. */
+    uint32_t buffer_objects;
+    /* -1 queries support; nonnegative sets the DRI drawable interval. */
+    int (*swap_interval)(void *,int);
+    int (*wait_swap)(void *);
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10), optional:
+     * nonzero once the device's DRI1 module page-flipped the client's planes
+     * (cm_display.page_flip, Mesa's FLIP instead of the swap blit): every
+     * swap then shows its frame itself and the kernel refuses PRESENT. */
+    int (*flipped)(void *);
+
+};
+extern const struct cm_driver *const cm_drivers[];
+int cm_option_set(void *,const char *,int);
+void *cm_device_staging(void *,size_t); /* the wire_control opaque; retained, not freed by the caller */
+#endif

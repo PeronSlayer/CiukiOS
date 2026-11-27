@@ -15,6 +15,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/abi.h> /* before the C library headers (FS_HOST): its macros win */
 #include "sysvc.h"
+#include <ciuki/folder_path.h>
 #include "vfs.h"
 #include "fat.h"
 #include <ciuki/security.h>
@@ -28,6 +29,12 @@
 #endif
 /* Weak: standalone filesystem harnesses link no session table. */
 extern int security_session_profile(uint32_t, struct ciuki_security_profile *) __attribute__((weak));
+/* fx-ota netlog: what reaches a SYSTEM log (C:\SYSTEM\LOGS) is also
+ * streamed to the LAN collector when enabled; per-user logs never are. */
+extern void netlog_system_log(const char *, const void *, size_t) __attribute__((weak));
+static void stream_system_log(const char *name, const void *data, size_t bytes)
+{ if (netlog_system_log) netlog_system_log(name, data, bytes); }
+extern bool security_session_bootstrap(uint32_t) __attribute__((weak)); /* fx-ota ssh */
 
 static struct vfs *attached;
 static unsigned attached_drive = 2;
@@ -77,6 +84,12 @@ int sysvc_path(char out[FS_PATH_BYTES], unsigned drive, const char *a, const cha
     }
     out[at] = 0;
     return 0;
+}
+
+int sysvc_folder_path(char out[FS_PATH_BYTES], unsigned drive, uint32_t folder_id, const char *b, const char *c)
+{
+    const char *folder = folder_machine_path(folder_id);
+    return folder ? sysvc_path(out, drive, folder, b, c) : -ENOENT;
 }
 
 /* ---- names ---- */
@@ -134,7 +147,9 @@ struct log_folder {
 static int user_folder(struct security_subject *s, unsigned drive, struct log_folder *out)
 {
     const struct ciuki_credential *c = security_subject_credential(s);
-    /* SYSTEM work (no session) writes the machine logs directly. */
+    /* SYSTEM work (no session) writes the machine logs directly; a
+     * sessionless administrator (the SSH service's remote session, fx-ota)
+     * has no user log folder either. */
     if (!c || !c->session_id) return -EINVAL;
     struct ciuki_security_profile p;
     if (security_session_profile && !security_session_profile(c->session_id, &p) && p.uid == c->uid &&
@@ -145,12 +160,14 @@ static int user_folder(struct security_subject *s, unsigned drive, struct log_fo
         return e;
     }
     /* No committed profile: only the interim administrator session of a
-     * first boot; its logs wait with the system logs, SYSTEM-owned. */
-    if (!sysvc_admin(s)) return -EACCES;
+     * first boot (the bootstrap session security_bootstrap_desktop made);
+     * its logs wait with the system logs, SYSTEM-owned. No other subject,
+     * administrator or not, writes as SYSTEM into that hold folder. */
+    if (!sysvc_admin(s) || !security_session_bootstrap || !security_session_bootstrap(c->session_id)) return -EACCES;
     char hold[10] = "u";
     for (unsigned i = 0; i < 8; i++) hold[1 + i] = "0123456789abcdef"[(c->uid >> (28 - 4 * i)) & 15];
-    int e = sysvc_path(out->path, drive, SYSVC_HOLD, hold, 0);
-    out->existing = 2 + strlen(SYSVC_LOGS); out->as_caller = false;
+    int e = sysvc_folder_path(out->path, drive, FOLDER_ID_LOGS, SYSVC_HOLD_DIR, hold);
+    out->existing = 2 + strlen(folder_machine_path(FOLDER_ID_LOGS)); out->as_caller = false;
     return e;
 }
 static int folder(struct security_subject *s, unsigned scope, unsigned drive, struct log_folder *out)
@@ -159,7 +176,7 @@ static int folder(struct security_subject *s, unsigned scope, unsigned drive, st
     if (scope != CIUKI_SYSTEM_LOG_MACHINE) return -EINVAL;
     if (!sysvc_admin(s)) return -EPERM;
     out->existing = 0; out->as_caller = false;
-    return sysvc_path(out->path, drive, SYSVC_LOGS, 0, 0);
+    return sysvc_folder_path(out->path, drive, FOLDER_ID_LOGS, 0, 0);
 }
 static int make_folders(struct vfs_table *t, char *path, size_t existing)
 {
@@ -253,7 +270,14 @@ static int boot_put(struct vfs_table *t, int fd, const char *text, size_t length
  * the previous text kept (up to `keep` bytes) and put back when the write
  * fails. The caller has checked the subject and the text. */
 bool sysvc_printable(const char *text, size_t length) { return boot_text(text, length); }
-int sysvc_system_rewrite(const char *path, const char *text, size_t length, size_t keep)
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): the rewrite
+ * and its read-modify-write form share one body. With edit set, the new text
+ * is computed from the file's current text read under the same handle, which
+ * is opened deny-write: no other writer (the SYSTEM setting service opens the
+ * file the same way) lands between the read and the write; a concurrent open
+ * fails with a sharing error instead. */
+static int system_rewrite(const char *path, const char *text, size_t length, size_t keep,
+                          sysvc_edit_fn edit, void *ctx, char *out, size_t out_size)
 {
     struct work *w = work_new();
     if (!w) return -ENOMEM;
@@ -272,14 +296,30 @@ int sysvc_system_rewrite(const char *path, const char *text, size_t length, size
         size_t old = 0; uint32_t size = 0;
         e = handle_size(&w->t, fd, &size);
         bool restore = !e && previous && size <= keep && !read_at(&w->t, fd, 0, previous, size, &old) && old == size;
-        if (!e) e = boot_put(&w->t, fd, text, length);
-        if (e && restore) (void)boot_put(&w->t, fd, previous, old);
+        if (!e && edit) {
+            /* The current text as read (readable: whole and within keep;
+             * a file just created reads as empty). */
+            if (restore) previous[old] = 0;
+            length = edit(ctx, restore ? previous : "", restore ? old : 0, restore, out, out_size);
+            text = out;
+            if (!length || length > out_size) e = -EINVAL;   /* nothing written: the file keeps its text */
+        }
+        bool put = !e;
+        if (put) e = boot_put(&w->t, fd, text, length);
+        if (e && put && restore) (void)boot_put(&w->t, fd, previous, old);
         int closed = sysvc_error(vfs_close(&w->t, fd));
         if (!e) e = closed;
     } else if (!e) e = sysvc_error(fd);
     if (previous) fs_contig_free(previous, keep + 1);
     work_free(w);
     return e;
+}
+int sysvc_system_rewrite(const char *path, const char *text, size_t length, size_t keep)
+{ return system_rewrite(path, text, length, keep, 0, 0, 0, 0); }
+int sysvc_system_edit(const char *path, size_t keep, sysvc_edit_fn edit, void *ctx, char *out, size_t size)
+{
+    if (!path || !keep || !edit || !out || !size) return -EINVAL;
+    return system_rewrite(path, 0, 0, keep, edit, ctx, out, size);
 }
 /* ---- end sec-sysvc2 ---- */
 int sysvc_boot_config_set(struct security_subject *s, const char *text, size_t length)
@@ -331,7 +371,7 @@ int sysvc_log_list(struct security_subject *s, unsigned scope, unsigned index, c
     if (!e) e = walk_files(w, &w->outer, "", index, &seen, name, total);
     if (e == -ENOENT && scope == CIUKI_SYSTEM_LOG_MACHINE) {
         /* Then the held logs of profile-less sessions: Users/u<uid>/NAME. */
-        e = sysvc_path(w->sub, w->t.drive, SYSVC_HOLD, 0, 0);
+        e = sysvc_folder_path(w->sub, w->t.drive, FOLDER_ID_LOGS, SYSVC_HOLD_DIR, 0);
         if (!e) e = pattern_of(w->pattern, w->sub);
         int r = e ? e : vfs_find_first(&w->t, w->pattern, FAT_ATTR_DIR | FAT_ATTR_HIDDEN | FAT_ATTR_SYSTEM, &w->inner, &w->entry);
         e = -ENOENT;
@@ -420,9 +460,10 @@ int sysvc_log_write(struct security_subject *s, unsigned scope, const char *name
     int e = scope_table(s, scope, w);
     if (!e) e = write_log(w, name, replace, limit, data, bytes, total);
     work_free(w);
+    if (!e && scope == CIUKI_SYSTEM_LOG_MACHINE) stream_system_log(name, data, bytes);
     return e;
 }
-/* sec-sysvc2: SYSTEM's own append to C:\SYSTEM\LOGS, for the kernel's SYSTEM
+/* sec-sysvc2: SYSTEM's own append to the LOGS folder (C:\SYSTEM\LOGS), for the kernel's SYSTEM
  * jobs (sysvc_jobs.c); no subject, the caller decides what is written. */
 int sysvc_log_system_append(const char *name, const void *data, size_t bytes, uint32_t limit, uint32_t *total)
 {
@@ -435,8 +476,9 @@ int sysvc_log_system_append(const char *name, const void *data, size_t bytes, ui
     if (!w) return -ENOMEM;
     unsigned drive;
     int e = sysvc_table(&w->t, 0, &drive);
-    if (!e) { w->table = true; w->f.existing = 0; w->f.as_caller = false; e = sysvc_path(w->f.path, drive, SYSVC_LOGS, 0, 0); }
+    if (!e) { w->table = true; w->f.existing = 0; w->f.as_caller = false; e = sysvc_folder_path(w->f.path, drive, FOLDER_ID_LOGS, 0, 0); }
     if (!e) e = write_log(w, name, false, limit, data, bytes, total);
     work_free(w);
+    if (!e) stream_system_log(name, data, bytes);
     return e;
 }

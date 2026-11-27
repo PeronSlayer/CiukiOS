@@ -284,11 +284,179 @@ on stable media through a qualified flush or verified disabled device cache.
 
 `fsync`, explicit sync, durable removal and shutdown wait for their required
 frontier and propagate sticky per-device errors. Buffered `write` completion
-and durable completion are distinguishable. Until ordered asynchronous
-publication is reviewed and power-cut tested, retain current synchronous FAT
-barriers even if this prevents meeting the throughput/latency target. Report
-that gap rather than weakening recovery. No on-disk journal is introduced
-implicitly.
+and durable completion are distinguishable. The fx-acc26 round 3 lead decision
+below supersedes the interim requirement for synchronous ordinary-write
+barriers. No on-disk journal is introduced implicitly.
+
+**fx-acc26 round 3: batched C2 publication.** Ordinary physical FAT writes
+(native, Win32 and callers of the shared FAT writer) acknowledge cache
+acceptance. Across files on the same device, accumulate extensions through
+the shared write-behind cache. At most one ordered barrier pair is issued
+per 1 MiB of initialized file data or per second of writing. The pair drains
+DATA, flushes, drains all FAT-chain/EOF-link sectors, flushes, then submits
+directory sizes/first-cluster fields and advisory FSInfo. Metadata stays
+resident and ineligible for eviction/background device writes until its
+predecessor stage has passed its flush. Device admission freezes during a
+finite batch. Memory pressure may evict DATA without a flush; it cannot
+evict dependent metadata out of order. Metadata pressure waits for the timed
+boundary or reports an allocation/admission error rather than silently
+publishing an unsafe length. The byte count is initialized sectors, including
+zeroed gaps. A transaction crossing the byte limit checkpoints on retirement
+as follows.
+fx-is5hl: with a live storage writer, crossing the byte/age boundary requests
+an immediate worker checkpoint instead of draining in the ordinary write's
+META phase. The existing C1 admission budget bounds debt until that worker
+freezes the finite batch. Standalone caches without a worker retain synchronous
+checkpointing. Explicit sync and pressure assistance remain synchronous, and
+admission still waits for a batch already frozen by C2.
+If pressure submits all DATA before the caller admits metadata, the device
+retains the ordered batch's timed flush debt even with no dirty cache sectors.
+
+An explicit completion sync drains a partial batch with the same pair and
+flushes its directory publication. A directory tail already submitted by a
+full batch needs only that final flush; the next batch's DATA flush can also
+make it durable. With no new writes, the lazy writer flushes this remaining
+device-cache tail on its following one-second turn. Accepted/durable frontier
+records remain distinct. An interruption may lose the unflushed tail, leave
+unowned chains or divergent FAT copies, but cannot publish a size covering
+uninitialized clusters. Ordinary overwrite contents are not crash-atomic.
+Delete, rename, truncate/COW, clean flags, reservations and the private logical
+DOS journal retain their operation-specific ordering. Their explicit barriers
+also drain pending ordinary writes. Per-device transport errors stay sticky;
+timeout/cancel/EAGAIN retain retryable debt and never mark the medium failed.
+
+Primary research: the owner's Windows 98 Resource Kit `wrkc10_6.htm`
+(VCACHE) and `wrkc10_7.htm` (VFAT lazy-write throughput), read from the
+read-only `build/rskt` tree, support delayed cache acceptance, but do not
+specify a crash-ordering protocol or the 1 MiB bound. Those are this lead's
+explicit policy. [Microsoft FAT 1.03](https://www.pcjs.org/documents/papers/microsoft/MS_FAT_OVERVIEW_103-2000-12-06.pdf)
+defines the chain, directory size and advisory FSInfo representation.
+[Microsoft's File Caching documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/file-caching)
+corroborates delayed writes and explicit flushing; its current cache-manager
+details are not evidence of Windows 98's internal implementation.
+
+**fx-wgate: interrupted durable waits.** Request timeout, cancellation and
+`EAGAIN` are caller results, never media-health evidence. They do not latch
+the cache error, `durability_lost`, FAT write-error reasons, or the write
+gate. Published bytes and dependency groups remain owned by the cache; an
+interrupted barrier owes a flush even after its dirty-byte count reaches
+zero. The lazy writer or the next barrier drains that debt. Only qualified
+device/media failures latch health state. A confirmed successful flush may
+advance durability even when its caller's deadline has just elapsed; the
+caller still receives its interruption result. FAT keeps every C2 stage
+and mount recovery reclaims detached chains left by an interrupted operation.
+For a logical DOS FAT, an interrupted update retains its cluster/value and
+media generation until every FAT copy is published. No later write or
+barrier may pass that intent; lazy flush, explicit commit and orderly
+unmount complete it under the volume writer turn. A pre-repair crash replays
+only the last validated journal frontier. Queue age before dispatch is a
+retryable timeout; generation loss, quarantine and actual transport failures
+retain device-error precedence. Nested durability scopes keep their original
+total deadline. Transient lazy-flush debt is separate from confirmed data
+loss and clears on successful retry.
+
+**Recovery of a batched ordinary extension.** The directory's published size
+defines the regular file's visible ownership prefix. Validate every cluster
+and both FAT copies in that prefix, retaining the qualified EOC/link exception
+at its EOF. Do not follow an unflushed excess tail or require its mirrors to
+agree: a cut during the batch's FAT stage may leave that tail incomplete.
+After the full volume ownership proof, detach only the proven EOF (or clear
+the first-cluster field of a zero-length ordinary file) and flush before the
+existing bitmap reclamation frees unowned clusters. Never release such a tail
+by following links: it can end in an uninitialized FAT entry or another file's
+owned cluster. Prefix short chains, mirror disagreements before EOF and
+crosslinks between visible prefixes still close the write gate. Directories
+and the three reserved boot logs retain full-chain ownership validation;
+their unpublished text recovery is unchanged. Imported FAT12 split EOF links
+retain full-chain validation and their existing append/detach refusal.
+This uses the file-size boundary in FAT 1.03's FAT Directory Structure section and the
+same distinction between excess allocation and short data that
+[dosfstools 4.2 `check_file`](https://raw.githubusercontent.com/dosfstools/dosfstools/v4.2/src/check.c)
+makes when truncating an overlong regular-file chain before assigning owners
+to excess clusters. The separate full-volume proof and ordered detach/reclaim
+are CiukiOS's policy, not a claim about VCACHE's internal algorithm.
+
+The existing immutable DOS journal may buffer aligned DATA writes into
+already owned, initialized clusters. Its deny-all read/write handle extends
+the file in zero-filled 64 KiB chunks through the normal C2 path. Both journal
+commit barriers remain mandatory: data durable before the marker, then marker
+durable before publishing the committed frontier. A zero-filled capacity
+tail is trimmed by existing validated replay. Ordinary files and reserved
+boot-log writes retain their existing durability semantics. See
+[fx-wgate validation and sources](../validation/fx-wgate.md).
+
+**fx-dosperf private DOS journal.** The private logical FAT's C2 flush is a
+consistent publication point, backed by the journal rather than a physical
+commit. Explicit commit, lazy service and seal still wait for full durability
+after mirror repair under the writer turn. Lazy service freezes a complete
+publication, releases the turn/provider gate and makes that immutable batch
+durable while foreground writes enter a separately owned next batch. The
+physical outer FAT retains
+all ordered C2 barriers. A bounded, VM-private page-backed journal buffer
+coalesces only uncommitted sector versions, then generates the unchanged
+records into a single native append. Data initializes newly allocated outer
+clusters directly; it is not first written as a durable zero-filled extent.
+The append uses one existing cluster-claim page, at most 1024 entries, and
+16-sector publication steps. Ordinary file and boot-log paths keep their
+previous claim limits and barriers. Buffer pages consume the VM's existing
+commitment and are counted in the ledger; no memory cap is raised.
+
+The lazy idle timer is three seconds after the last successful buffered
+write, with earlier capacity-pressure wakeup. Capacity admission precedes
+IFS volume reservations and retains the bounded DOS write budget (two seconds
+is the host-model latency target). A throttled writer can run the same lazy
+snapshot/writeback operation itself, after releasing native ownership, when
+supervisor service is delayed. Its atomic busy claim excludes concurrent
+supervisor capture. Successful provider writes update resident VM read-cache
+sectors in place; errors invalidate the block. This avoids repeating a whole
+64 KiB overlay merge after each metadata sector write. No cache or journal
+capacity is increased. Interrupted large publications keep
+repair capacity. Timeout/retry returns a critical error and preserves the
+original transfer range, never a disk-full short count. The lead accepts the
+measured approximately 2.01x amplification of the retained wire format;
+record packing is deferred. Frozen and active batches share the 3584-sector
+capacity and existing quota/VM commitment, with at most 458 buffer pages
+including allocation-failure rounding. Each snapshot reserves its marker
+before newer records are admitted. Its hash/index/frontier are retired under
+the provider gate; interrupted attempts retain identical bytes for retry.
+Amendment 8 also qualifies FreeCOM's seek/zero-byte-write/rewind preallocation
+sequence. DOS growth reserves and publishes bounded chain extensions on its
+private logical disk, matching upstream FreeDOS's metadata-only `dos_extend`;
+retry resumes the published size instead of relocating another whole file.
+Native POSIX and physical host-file initialization remain unchanged. An outer ENOSPC
+retains the frozen batch/frontier without a permanent read-only transition;
+a successful retry after space is freed clears `full` if quota permits new
+records. Device errors still revoke writes. The production host model starts
+with 34,683 free 4 KiB outer FAT32 clusters and checks a 60 MiB preallocated
+copy across more than 20 capacity drains, including journal/physical-byte
+amplification, replay and allocation ownership; see
+[fx-dosperf validation](../validation/fx-dosperf.md).
+Immutable-prefix positioned reads bypass append-description serialization.
+Explicit commits join the old snapshot and drain newer writes synchronously.
+An open DOS file is eligible for writeback after each completed native FAT
+publication, including its size at that point. The supervisor consumes a
+coalesced PIT notification on every poll, even if a newer write postponed
+the idle deadline; a future idle/capacity deadline can then wake it again.
+At the journal high watermark, successful writes make capacity service due
+immediately. This avoids a lost notification that otherwise stranded an
+open file at roughly 1.5 MiB. Neither buffer limits nor C2 completeness
+requirements change. If a native write slice transiently exhausts capacity
+after admission, the IFS retries its unfinished range only after native locks
+and the provider gate have unwound, using the same bounded request. It does
+not surface capacity `EAGAIN` as DOS "drive not ready".
+`lazy-defer` records are bounded to one per second per
+VM and reason (capacity, unfinished publication, postponed idle deadline).
+The 12 MiB single-file IFS regression exercises repeated capacity admission
+with concurrent lazy writeback and asserts full counts, no critical errors,
+<=2 s per modeled request and <=1 s/MiB overall (8 ms flush model). Each wait
+precedes private volume/provider ownership, so it cannot prevent capture or
+retirement of the batch that frees capacity.
+The same model covers three sequential files totaling 12 MiB at each small
+write size (512 B, 1 KiB, 2 KiB, 4 KiB), retaining accumulated journal state.
+Failure diagnostics remain
+bounded: eight initial IFS records, then at most one per second, including
+later errors after the in-memory evidence table fills.
+See the overlap, power-cut and bounded-memory validation in fx-wgate.
 
 Propose write-through completion for removable-media ordinary writes by
 default; any later write-behind option requires explicit media policy and

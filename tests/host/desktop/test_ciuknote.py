@@ -33,22 +33,26 @@ TEXTAREA_SCREENS = {
 # G16 (2026-10-24): the three Open/Save frames re-pinned for the toolkit file dialog (types, New Folder, List/Details).
 # F4-30 (2026-10-18): reviewed Places in the shared Open/Save dialog;
 # only the dialog frames change.
+# fx-w98audit: the replace bar reads "Re&place with:" (unique access key P), reviewed.
+# fx-w98audit round 2: Match case is a real check box (Notepad's Find dialog control), find and replace bars re-pinned after review.
+# fx-redsui (2026-11-24): cn-open-root, cn-open-tests and cn-save-page re-pinned for fx-uismall's Look in text (Windows drive
+# path C:\ and C:\system\tests instead of / and /system/tests); pixel diff confined to the Look in field, reviewed.
 APP_SCREENS = {
     'cn-about.xrgb': 'de423649ddeedb3807983783ba540cb28d6cc872194e40013dccc0fed252e061',
     'cn-bold.xrgb': 'dbb6e00d030ec73460eb09788b033173f87782a6c1075aeeead4aec5d559f976',
     'cn-context.xrgb': 'f94b8ed1d6e07a689eebf6b8e0570fd19558d99c463c63053b5f7a0044359e3c',
     'cn-empty.xrgb': 'b52ffcdab84e440cf0fbfa9bafcd0cdfa9c62d057bd4f843f234ddfe09e00c2b',
-    'cn-find-bar.xrgb': 'b1c769eb8d2c9ca2b777dc18afb33ecc42431fe91341e32b2b56680bbce2fdac',
+    'cn-find-bar.xrgb': 'a5af37d9af11844197747713e95dc76df37189379867e7d695e95092a4d3960e',
     'cn-format-menu.xrgb': 'd19a5699eda567fe5560bc60dd68caf4c636a78756b2971ffc8c44990c2b6d4c',
     'cn-help.xrgb': 'e89781b5f31fd40b0c90dde5bca927fcb4b4874995b10194b5ce31d57a2b5630',
     'cn-limit.xrgb': '200981da8810de5f08368d9ec8990eb5c544fbb571cd4f8bbd0b001e70bff88d',
     'cn-menu-edit.xrgb': '1e116d6bf0b76ed52d7f28cfd1bfcb01bb61e6685605e46c80f7b1ece428f962',
     'cn-menu-file.xrgb': 'aa7f03af0d6eb8fcda0259fb26ad7964c968b1e5b340411c3ec033025bf25781',
-    'cn-open-root.xrgb': '06afe17a3e40b42879d1130eb0626e5000ac90646a4447d5f111d37f618f0968',
-    'cn-open-tests.xrgb': 'e73a30f68b90f6ded934d75c81cd1db05c445ee5ce88191d30625edb71022d37',
+    'cn-open-root.xrgb': '61739471d3b904c74fc64861dcf28be5d5d6a19f48e406902ad113f8b9485f46',
+    'cn-open-tests.xrgb': 'b21ed5127904b0f4dc2ac509bd0a34f822375866ba0f0385a5a0513143c00be0',
     'cn-prompt-changes.xrgb': '1dac23bc0dcb2c31e1361d83e7b411362324f26dae3a7e4f076b07e4a65168a2',
-    'cn-replace-bar.xrgb': '95039478d4218b647d6e842cf3c7553e130d8eb2bbcc22a8e8ed7afb2c1da801',
-    'cn-save-page.xrgb': 'fd46f37c4c9c649d4c11900a5b249107b8a1fa7291fd8cae02943c4fbabfdc9a',
+    'cn-replace-bar.xrgb': 'e22438d04e292f8978f030a345f0d24c1c34eb43ed6e8986055d87312e52d912',
+    'cn-save-page.xrgb': '8455277e988de2f3eb30fa260c289124be8bf84394d2c2fa535e5b1ae41c1001',
     'cn-saved.xrgb': 'c31ebaddb8dc2b5f791cee0cfc693a942fafa3e1e12902490bb1ceb7198da3a5',
     'cn-scrolled-bars.xrgb': '06804b6ef253b27c12cf0f48b6ab0ff63faa3d073d9b13cde8a9e938be7ab366',
     'cn-status-hidden.xrgb': '7b12865ddbc38c28518557e9b58151831dc6a27b5dd376c1443217dd7b2380ff',
@@ -161,6 +165,19 @@ class CiuknoteTests(unittest.TestCase):
                 print("APP_SCREENS", json.dumps(actual, indent=1))
             self.assertGreaterEqual(len(actual), 20)
 
+    def test_real_editor_fonts(self):
+        ft = load("ciuknote_ft", ROOT / "sdk/freetype/build.py")
+        with self.scratch() as temp:
+            folder = Path(temp)
+            binary = folder / "fonts"
+            sources = [*APP, "apps/ciuknote/fonts.c", "apps/libdeskui/text_ttf.c", "sdk/libfont/font.c"]
+            subprocess.run(["clang", *FLAGS, *INCLUDES, *ICONS.defines(), "-DCN_REAL_FONTS",
+                            *ft.includes(), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                            *(str(ROOT / p) for p in sources), str(ft.host()), "-pthread", "-o", str(binary)], check=True)
+            out = self.run_binary(folder, binary, "fonts", str(ROOT / "assets/fonts/liberation"))
+            self.assertIn("PASS readable editor fonts", out)
+            print(out, end="")
+
     def test_qemu_case_is_well_formed(self):
         c, suite = case()
         files = next(x for x in suite["cases"] if x["id"] == "files-qemu-t23")
@@ -208,7 +225,10 @@ class CiuknoteTests(unittest.TestCase):
         Programs submenu (tests/host/desktop/shell_menu.py). Adding or removing a /Programs program can move a
         submenu row; this test names the inventory, and the desktop cases must follow."""
         programs = bin_programs()
-        expected = ["calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "demo", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mines", "mixer", "msconfig", "music", "paint", "printers", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "terminal", "viewer", "wordpad"]
+        # Disk Management belongs to the existing System Tools group, so it adds no Programs row.
+        # areatest (fx-area-selftest, 04c07c1ae) is installed but hidden in shell.c: it adds no Programs row, and as
+        # a program outside the known groups it would only count toward Developer, which other programs already show.
+        expected = ["areatest", "briefcase", "calc", "charmap", "ciukide", "ciuknote", "clipbrd", "clock", "control", "dcc", "demo", "diskmaint", "diskmgmt", "dosbox", "files", "freecell", "gfxdemo", "hearts", "hello", "help", "hwreport", "libc_smoke", "logview", "lua", "mail", "mines", "mixer", "mplayer", "msconfig", "music", "netshare", "paint", "printers", "quickview", "recorder", "regedit", "resmeter", "scandisk", "schedtask", "sectest", "serial", "solitaire", "sysinfo", "sysmon", "tasks", "tcc", "telnet", "terminal", "update", "viewer", "welcome", "wordpad"]
         self.assertEqual(programs, expected,
                          "the image's /Programs changed: check the Programs submenu rows of the desktop cases")
         menu = load("note_shell_menu", ROOT / "tests/host/desktop/shell_menu.py")

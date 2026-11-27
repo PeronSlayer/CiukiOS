@@ -6,17 +6,8 @@
  * Tables and predictor arithmetic agree with pinned Wine 10.0 (Eric Pouech).
  */
 #include "codec.h"
-static const int steps[89] = {
-    7,     8,     9,     10,    11,    12,    13,    14,    16,    17,
-    19,    21,    23,    25,    28,    31,    34,    37,    41,    45,
-    50,    55,    60,    66,    73,    80,    88,    97,    107,   118,
-    130,   143,   157,   173,   190,   209,   230,   253,   279,   307,
-    337,   371,   408,   449,   494,   544,   598,   658,   724,   796,
-    876,   963,   1060,  1166,  1282,  1411,  1552,  1707,  1878,  2066,
-    2272,  2499,  2749,  3024,  3327,  3660,  4026,  4428,  4871,  5358,
-    5894,  6484,  7132,  7845,  8630,  9493,  10442, 11487, 12635, 13899,
-    15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
-static const int indices[8] = {-1, -1, -1, -1, 2, 4, 6, 8};
+#include "ima_step.h"
+#include "g711.inc"
 static const int adapt[16] = {230, 230, 230, 230, 307, 409, 512, 614,
                               768, 614, 512, 409, 307, 230, 230, 230};
 uint32_t cc_wave_validate(const struct cc_wave *f, uint32_t *samples) {
@@ -27,6 +18,14 @@ uint32_t cc_wave_validate(const struct cc_wave *f, uint32_t *samples) {
     *samples = 1;
     return 0;
   }
+  if (f && samples && g711_format(f)) { /* fx-bc-ax9: one frame per block */
+    *samples = 1;
+    return 0;
+  }
+  if(f && f->tag!=1 && f->extra>1028)return CC_NOTPOSSIBLE;
+  if (f && samples && f->tag==49 && f->channels==1 && f->rate>=8000 &&
+      f->rate<=48000 && !f->bits && f->align==65 && f->extra>=2 &&
+      cc_le16((const uint8_t *)f+18)==320) { *samples=320; return 0; }
   if (!f || !samples || !(f->channels == 1 || f->channels == 2) || !f->rate ||
       f->rate > 192000 || f->bits != 4 || (f->tag != 2 && f->tag != 17))
     return CC_NOTPOSSIBLE;
@@ -90,6 +89,11 @@ uint32_t cc_stream_size(const struct cc_wave *s, uint32_t bytes, uint32_t flags,
     *out = bytes - bytes % s->align;
     return 0;
   }
+  if (g711_law(s->tag)) { /* decoding to PCM16: two bytes per G.711 byte */
+    struct cc_wave pcm = {1, s->channels, s->rate, s->rate * s->channels * 2u,
+                          (uint16_t)(s->channels * 2), 16, 0};
+    return cc_g711_size(s, &pcm, bytes, flags, out);
+  }
   unit = samples * s->channels * 2;
   if (flags == 0) {
     blocks = bytes / s->align;
@@ -108,17 +112,76 @@ uint32_t cc_stream_size(const struct cc_wave *s, uint32_t bytes, uint32_t flags,
   *out = blocks * unit;
   return 0;
 }
-static int ima(int code, int *sample, int *index) {
-  int step = steps[*index], diff = step / 8;
-  if (code & 1)
-    diff += step / 4;
-  if (code & 2)
-    diff += step / 2;
-  if (code & 4)
-    diff += step;
-  *sample = cc_clip(*sample + ((code & 8) ? -diff : diff), -32768, 32767);
-  *index = cc_clip(*index + indices[code & 7], 0, 88);
-  return *sample;
+int cc_ima_supported(const struct cc_wave *s, const struct cc_wave *d) {
+  uint32_t frames;
+  return s && d && s->tag == 1 && !cc_wave_validate(s, &frames) &&
+         (d->tag == 17 || d->tag == 2) && !cc_wave_validate(d, &frames) &&
+         s->rate == d->rate && s->channels == d->channels;
+}
+uint32_t cc_ima_size(const struct cc_wave *s, const struct cc_wave *d,
+                    uint32_t bytes, uint32_t flags, uint32_t *out) {
+  uint32_t frames;
+  if (!out || flags > 1) return CC_INVALID;
+  if (!cc_ima_supported(s, d) || cc_wave_validate(d, &frames)) return CC_NOTPOSSIBLE;
+  uint32_t unit = frames * s->align, blocks;
+  if (flags == 0) {
+    blocks = bytes / unit + (bytes % unit != 0);
+    unit = d->align;
+  } else {
+    blocks = bytes / d->align;
+  }
+  if (blocks > 0xffffffffu / unit) return CC_NOTPOSSIBLE;
+  *out = blocks * unit;
+  return 0;
+}
+static int pcm_sample(const struct cc_wave *f, const uint8_t *src,
+                      unsigned frame, unsigned ch) {
+  src += frame * f->align;
+  return f->bits == 8 ? ((int)src[ch] - 128) * 256 : (int16_t)cc_le16(src + 2 * ch);
+}
+static uint32_t ms_encode(const struct cc_wave *,const struct cc_wave *,
+    const uint8_t *,uint32_t,uint8_t *,uint32_t,uint32_t *,uint32_t *,uint32_t);
+uint32_t cc_ima_encode(const struct cc_wave *s, const struct cc_wave *d,
+                      const uint8_t *src, uint32_t len, uint8_t *dst, uint32_t cap,
+                      uint32_t *used, uint32_t *written, uint32_t flags) {
+  uint32_t frames;
+  if (!used || !written) return CC_INVALID;
+  *used = *written = 0;
+  if ((len && !src) || (cap && !dst) || flags & ~0x34u) return CC_INVALID;
+  if (!cc_ima_supported(s, d) || cc_wave_validate(d, &frames)) return CC_NOTPOSSIBLE;
+  if ((flags & 0x20u) && len % s->align) return CC_NOTPOSSIBLE;
+  if (d->tag==2) return ms_encode(s,d,src,len,dst,cap,used,written,flags);
+  while (len / s->align && cap >= d->align) {
+    unsigned n = len / s->align;
+    if (n < frames && (!(flags & 0x20u) || (flags & 4u))) break;
+    if (n > frames) n = frames;
+    cc_zero(dst, d->align);
+    for (unsigned ch = 0; ch < s->channels; ch++) {
+      int predictor = pcm_sample(s, src, 0, ch), index = 0;
+      int diff = n > 1 ? pcm_sample(s, src, 1, ch) - predictor : 0;
+      if (diff < 0) diff = -diff;
+      while (index < 88 && steps[index] < diff) index++;
+      dst[ch * 4] = (uint8_t)predictor;
+      dst[ch * 4 + 1] = (uint8_t)((uint32_t)predictor >> 8);
+      dst[ch * 4 + 2] = (uint8_t)index;
+      for (unsigned j = 1; j < frames; j++) {
+        int target = pcm_sample(s, src, j < n ? j : n - 1, ch);
+        int delta = target - predictor, step = steps[index], code = 0;
+        if (delta < 0) { code = 8; delta = -delta; }
+        if (delta >= step) { code |= 4; delta -= step; }
+        if (delta >= step / 2) { code |= 2; delta -= step / 2; }
+        if (delta >= step / 4) code |= 1;
+        ima(code, &predictor, &index);
+        unsigned k = j - 1;
+        unsigned byte = 4 * s->channels + k / 8 * (4 * s->channels) + 4 * ch + k % 8 / 2;
+        dst[byte] |= (uint8_t)(code << ((k & 1) * 4));
+      }
+    }
+    unsigned input = n * s->align;
+    src += input; len -= input; dst += d->align; cap -= d->align;
+    *used += input; *written += d->align;
+  }
+  return 0;
 }
 static int ms(int code, int *s1, int *s2, int *delta, int c1, int c2) {
   /* int64 avoids adversarial coefficient/delta multiplication overflow. */
@@ -146,12 +209,21 @@ uint32_t cc_audio(const struct cc_wave *f, const uint8_t *src, uint32_t len,
     return CC_INVALID;
   if (cc_wave_validate(f, &samples))
     return CC_NOTPOSSIBLE;
+  if (g711_law(f->tag)) {
+    struct cc_wave pcm = {1, f->channels, f->rate, f->rate * f->channels * 2u,
+                          (uint16_t)(f->channels * 2), 16, 0};
+    return cc_g711_convert(f, &pcm, src, len, dst, cap, used, written, flags);
+  }
   if (f->tag == 1) {
     uint32_t bytes = len < cap ? len : cap;
     bytes -= bytes % f->align;
     cc_copy(dst, src, bytes);
     *used = *written = bytes;
     return 0;
+  }
+  if(f->tag==49) {
+    uint32_t state[256];cc_gsm_reset(state);
+    return cc_gsm_convert(state,f,src,len,dst,cap,used,written,flags);
   }
   ch = f->channels;
   header = (f->tag == 17 ? 4 : 7) * ch;
@@ -220,6 +292,102 @@ uint32_t cc_audio(const struct cc_wave *f, const uint8_t *src, uint32_t len,
     at += n;
     *used = at;
     *written = out;
+  }
+  return 0;
+}
+
+/* Microsoft block encoder: independently select the minimum-error predictor
+ * for each channel. Trial candidates use the exact decoder recurrence. */
+static unsigned ms_code(int target,int *s1,int *s2,int *delta,int c1,int c2) {
+  int32_t pred=(*s1*c1+*s2*c2)/256;
+  int32_t diff=target-pred;
+  int32_t q=(diff+(*delta/2)*(diff<0 ? -1 : 1)) / *delta;
+  int code=q < -8 ? -8 : q > 7 ? 7 : (int)q;
+  ms(code&15,s1,s2,delta,c1,c2); return (unsigned)code&15;
+}
+static uint32_t ms_encode(const struct cc_wave *s,const struct cc_wave *d,
+    const uint8_t *src,uint32_t len,uint8_t *dst,uint32_t cap,
+    uint32_t *used,uint32_t *written,uint32_t flags) {
+  unsigned frames=cc_le16((const uint8_t *)d+18),ch=s->channels;
+  const uint8_t *pairs=(const uint8_t *)d+22;
+  while (len/s->align && cap>=d->align) {
+    unsigned n=len/s->align; if(n>frames)n=frames;
+    if(n<frames && (!(flags&0x20) || (flags&4))) break;
+    cc_zero(dst,d->align);
+    for(unsigned c=0;c<ch;c++) {
+      int first=pcm_sample(s,src,0,c),second=pcm_sample(s,src,n>1 ? 1 : 0,c);
+      int initial=second-first; if(initial<0)initial=-initial;
+      if(initial<16)initial=16; if(initial>32767)initial=32767;
+      unsigned best=0; uint64_t minimum=UINT64_MAX;
+      for(unsigned p=0;p<7;p++) {
+        int a=second,b=first,delta=initial;
+        int c1=(int16_t)cc_le16(pairs+4*p),c2=(int16_t)cc_le16(pairs+4*p+2);
+        uint64_t error=0;
+        for(unsigned j=2;j<frames;j++) {
+          int target=pcm_sample(s,src,j<n ? j : n-1,c);
+          ms_code(target,&a,&b,&delta,c1,c2);
+          int64_t e=target-a; error+=(uint64_t)(e*e);
+        }
+        if(error<minimum){minimum=error;best=p;}
+      }
+      dst[c]=(uint8_t)best;
+      dst[ch+2*c]=(uint8_t)initial;dst[ch+2*c+1]=(uint8_t)((unsigned)initial>>8);
+      dst[3*ch+2*c]=(uint8_t)second;dst[3*ch+2*c+1]=(uint8_t)((unsigned)second>>8);
+      dst[5*ch+2*c]=(uint8_t)first;dst[5*ch+2*c+1]=(uint8_t)((unsigned)first>>8);
+      int a=second,b=first,delta=initial;
+      int c1=(int16_t)cc_le16(pairs+4*best),c2=(int16_t)cc_le16(pairs+4*best+2);
+      for(unsigned j=2;j<frames;j++) {
+        unsigned code=ms_code(pcm_sample(s,src,j<n ? j : n-1,c),&a,&b,&delta,c1,c2);
+        unsigned nibble=(j-2)*ch+c;
+        dst[7*ch+nibble/2]|=(uint8_t)(code << ((nibble&1) ? 0 : 4));
+      }
+    }
+    unsigned input=n*s->align;
+    src+=input;len-=input;dst+=d->align;cap-=d->align;*used+=input;*written+=d->align;
+  }
+  return 0;
+}
+
+#include "gsm_codec.inc"
+
+_Static_assert(sizeof(struct gsm_state)<=1024,"bounded GSM state");
+void cc_gsm_reset(uint32_t state[256]) {
+  cc_zero(state,1024);
+  struct gsm_state *s=(void *)state;
+  s->nrp=40; s->wav_fmt=1;
+}
+uint32_t cc_gsm_convert(uint32_t state[256], const struct cc_wave *s,
+                        const uint8_t *src, uint32_t len, uint8_t *dst,
+                        uint32_t cap, uint32_t *used, uint32_t *written,
+                        uint32_t flags) {
+  if (!used || !written) return CC_INVALID;
+  *used=*written=0;
+  if (!state || !s || (len && !src) || (cap && !dst) || flags & ~0x34u)
+    return CC_INVALID;
+  if (flags & 0x10) cc_gsm_reset(state);
+  int encode=s->tag==1;
+  unsigned in=encode ? 640 : 65, out=encode ? 65 : 640;
+  if ((flags & 0x20) && (len%(encode ? 2 : 65))) return CC_NOTPOSSIBLE;
+  struct gsm_state *g=(void *)state;
+  while (len && cap>=out) {
+    unsigned take=len<in ? len : in;
+    if (take<in && (!encode || !(flags&0x20) || (flags&4))) break;
+    short pcm[320];
+    if (encode) {
+      cc_zero(pcm,sizeof(pcm));
+      for (unsigned i=0;i<take/2;i++) pcm[i]=(int16_t)cc_le16(src+2*i);
+      g->frame_index=0;
+      cc_lib_gsm_encode(g,pcm,dst);
+      cc_lib_gsm_encode(g,pcm+160,dst+32);
+    } else {
+      g->frame_index=0;
+      if (cc_lib_gsm_decode(g,(unsigned char *)src,pcm)<0 ||
+          cc_lib_gsm_decode(g,(unsigned char *)src+33,pcm+160)<0) return CC_NOTPOSSIBLE;
+      for (unsigned i=0;i<320;i++) {
+        dst[2*i]=(uint8_t)pcm[i]; dst[2*i+1]=(uint8_t)((uint16_t)pcm[i]>>8);
+      }
+    }
+    src+=take; len-=take; dst+=out; cap-=out; *used+=take; *written+=out;
   }
   return 0;
 }

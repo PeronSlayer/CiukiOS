@@ -4,22 +4,31 @@
  * the fixture reaches gdi32 only through these DWORD helpers.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/gdi32.h>
+#include <w32/printing.h>
 #include <w32/pixelformat.h>
 #include <w32/services.h>
 extern unsigned W32API GetMetaFileBitsEx(DWORD,unsigned,void *);
 extern DWORD W32API SetMetaFileBitsEx(unsigned,const void *);
 extern unsigned W32API GetEnhMetaFileBits(DWORD,unsigned,void *);
 extern DWORD W32API SetEnhMetaFileBits(unsigned,const void *);
+extern unsigned W32API GetWinMetaFileBits(DWORD,unsigned,void *,int,DWORD);
+extern DWORD W32API SetWinMetaFileBits(unsigned,const void *,DWORD,const void *);
 extern BOOL W32API DeleteMetaFile(DWORD);
 extern BOOL W32API DeleteEnhMetaFile(DWORD);
+extern DWORD W32API w32_gdi_display_dc(void);
+extern LONG W32API GetBitmapBits(HBITMAP,LONG,void *);
 #include <linux/futex.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 /* Below 4 GiB: DirectDraw's native adapter passes 32-bit record addresses. */
+/* fx-hlplay round 2: services page allocations (each is a W32_VM_ALLOC on
+ * CiukiOS), counted for the per-frame allocation checks. */
+unsigned long host_service_allocations;
 static void *allocate(void *opaque, uint32_t bytes) {
   (void)opaque;
+  __atomic_add_fetch(&host_service_allocations, 1, __ATOMIC_RELAXED);
   uint32_t size = (bytes + 16 + 4095) & ~4095u;
   uint32_t *p = mmap(0, size, PROT_READ | PROT_WRITE,
                      MAP_PRIVATE | MAP_ANONYMOUS | MAP_32BIT, -1, 0);
@@ -46,11 +55,24 @@ static void wake_word(void *opaque, volatile uint32_t *at) {
   (void)opaque;
   syscall(SYS_futex, at, FUTEX_WAKE_PRIVATE, 0x7fffffff, 0, 0, 0);
 }
+/* fx-exitproc: set by user32_test.c once ExitProcess has terminated the
+ * fixture's other threads; that host thread is then the exit thread. */
+uint32_t host_exit_tid;
+static int process_exit(void *opaque) {
+  return host_exit_tid && thread_id(opaque) == host_exit_tid;
+}
+static void diagnostic(void *opaque, const char *level, const char *module, const char *line) {
+  (void)opaque;
+  extern void w32_diag(const char *, const char *, const char *);
+  w32_diag(level,module,line);
+}
 static const struct w32_services services = {.alloc = allocate,
                                              .free = release,
                                              .thread_id = thread_id,
                                              .wait_word = wait_word,
-                                             .wake_word = wake_word};
+                                             .wake_word = wake_word,
+                                             .diagnostic = diagnostic,
+                                             .process_exit = process_exit};
 const struct w32_services *w32_get_services(void) { return &services; }
 void *W32API MapViewOfFile(void *h, DWORD access, DWORD high, DWORD offset,
                            DWORD bytes) {
@@ -84,7 +106,9 @@ DWORD W32API GetFileSize(void *h, DWORD *high) {
   (void)high;
   return 0xffffffffu;
 }
+extern int host_app_file(unsigned,uintptr_t,uintptr_t,uintptr_t,uintptr_t,uintptr_t *) __attribute__((weak));
 DWORD W32API SetFilePointer(void *h, LONG at, LONG *high, DWORD how) {
+  uintptr_t result;if(host_app_file && host_app_file(4,(uintptr_t)h,(uintptr_t)at,how,(uintptr_t)high,&result))return (DWORD)result;
   (void)h;
   (void)at;
   (void)high;
@@ -102,6 +126,7 @@ BOOL W32API WriteFile(void *h, const void *data, DWORD bytes, DWORD *put,
   return 0;
 }
 BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail_exists) {
+  uintptr_t result;if(host_app_file && host_app_file(9,(uintptr_t)from,(uintptr_t)to,fail_exists,0,&result))return (BOOL)result;
   (void)from;
   (void)to;
   (void)fail_exists;
@@ -124,22 +149,43 @@ static const struct {
 } exports[] = {EXPORT(w32_gdi_surface_dc), EXPORT(w32_gdi_set_visible_region),
                EXPORT(CreateRectRgn),      EXPORT(CombineRgn),
                EXPORT(GetRegionData),      EXPORT(DeleteObject),
-               EXPORT(DeleteDC),           EXPORT(SelectObject),
+               EXPORT(DeleteDC),           EXPORT(SelectObject), EXPORT(Rectangle),
                EXPORT(PatBlt),             EXPORT(CreateSolidBrush),
+               /* USER's classic renderer, including the XOR tracking outline. */
+               EXPORT(SetTextColor),      EXPORT(SetBkColor), EXPORT(SetBkMode),
+               EXPORT(w32_gdi_draw_text), EXPORT(TextOutA), EXPORT(CreateFontIndirectA),
+               EXPORT(GetTextMetricsA), EXPORT(GetTextExtentPoint32A), EXPORT(GetTextExtentPoint32W), EXPORT(GetCharWidth32A),
+               EXPORT(GetStockObject), EXPORT(GetDeviceCaps), EXPORT(BitBlt), EXPORT(CreatePen),
+               EXPORT(MoveToEx), EXPORT(LineTo), EXPORT(CreatePatternBrush),
+               EXPORT(GetTextColor), EXPORT(GetBkColor), EXPORT(CreateDIBitmap),
+               EXPORT(w32_gdi_display_dc),
                EXPORT(CreateDIBSection),   EXPORT(CreateBitmap),
                EXPORT(GetObjectA),         EXPORT(GetDIBits),
+               EXPORT(GetObjectType), EXPORT(GetCharWidthA), EXPORT(GetBitmapBits), EXPORT(SetBitmapBits),
+               EXPORT(CreatePenIndirect), EXPORT(CreateBrushIndirect),
                EXPORT(w32_gdi_draw_icon),  EXPORT(SetDIBits),
-               EXPORT(CreateCompatibleDC), EXPORT(StretchBlt),
+               EXPORT(CreateCompatibleDC), EXPORT(CreateCompatibleBitmap), EXPORT(Ellipse), EXPORT(GetDeviceCaps), EXPORT(StretchBlt),
                EXPORT(w32_gdi_palette_hook), EXPORT(w32_gdi_gl_window_format),
                EXPORT(w32_gdi_live_objects), EXPORT(GetPaletteEntries), EXPORT(CreatePalette),
                EXPORT(GetMetaFileBitsEx), EXPORT(SetMetaFileBitsEx), EXPORT(GetEnhMetaFileBits),
                EXPORT(SetEnhMetaFileBits), EXPORT(DeleteMetaFile), EXPORT(DeleteEnhMetaFile),
-               EXPORT(ExcludeClipRect), EXPORT(GetClipBox) /* fx-hlrun: ExcludeUpdateRgn */};
+               EXPORT(GetWinMetaFileBits), EXPORT(SetWinMetaFileBits),
+               EXPORT(ExcludeClipRect), EXPORT(GetClipBox), /* fx-hlrun: ExcludeUpdateRgn */
+               EXPORT(GetDCOrgEx), EXPORT(DPtoLP), EXPORT(LPtoDP), /* fx-deskaccel: ScrollDC hint */
+               EXPORT(SetMapMode), EXPORT(SetWindowExtEx), EXPORT(SetViewportExtEx), /* fx-deskaccel round 3 */
+               EXPORT(w32_gdi_bind_surface) /* fx-wormsauto: held DCs follow a resize */,
+               EXPORT(w32_gdi_unlock_hook) /* fx-hlplay: held DCs publish their drawing */,
+               EXPORT(w32_gdi_system_brush) /* fx-syscolor: GetSysColorBrush follows the scheme */,
+               EXPORT(w32_gdi_move_surface) /* fx-hlplay round 2: the 16-bit primary surface */,
+               EXPORT(w32_gdi_copy_surface) /* fx-hlplay round 3: its back-to-front copy */,
+               EXPORT(SetDIBitsToDevice), EXPORT(StretchDIBits) /* fx-hlmenu: the launcher's animation */,
+               EXPORT(GetDIBColorTable) /* fx-followups1: LoadImage colour-table checks */};
+extern void *host_app_gdi_proc(const char *) __attribute__((weak));
 void *host_gdi_proc(const char *name) {
   for (unsigned i = 0; i < sizeof(exports) / sizeof(*exports); i++)
     if (!strcmp(exports[i].name, name))
       return exports[i].proc;
-  return 0;
+  return host_app_gdi_proc?host_app_gdi_proc(name):0;
 }
 /* A W x H 32-bpp top-down DIB section selected into a fresh memory DC. */
 DWORD host_canvas(int w, int h, DWORD fill, DWORD *dc, uint32_t **bits) {

@@ -1,9 +1,19 @@
-#if defined(GL_KERNEL_FAMILY_MATROX)
+#if defined(GL_KERNEL_FAMILY_TDFX)
+#include "kernel_engine_tdfx.c"
+#elif defined(GL_KERNEL_FAMILY_I810)
+#include "i810_engine.c"
+#elif defined(GL_KERNEL_FAMILY_RAGE128)
+#include "rage128_engine.c"
+#elif defined(GL_KERNEL_FAMILY_MATROX)
 #include "matrox_kernel_engine.c"
 #elif defined(GL_KERNEL_FAMILY_MACH64)
 #include "../../mach64_3d_gl_engine.c"
 #elif defined(GL_KERNEL_FAMILY_VMWARE)
 #include "../../vmwaresvga3d_gl_engine.c"
+#elif defined(GL_KERNEL_FAMILY_SIS300)
+#include "../../sis3d_gl_engine.c"
+#elif defined(GL_KERNEL_FAMILY_UNICHROME)
+#include "kernel_unichrome.c"
 #else
 /* Real copied wire/validator/BCI emitter to independent fake silicon.
  * GPL-2.0-only. Fixture callbacks model only hardware and the lease boundary. */
@@ -143,6 +153,10 @@ static void t23_scanout(unsigned w,unsigned h,unsigned generation)
     g_boot.display.vram_bytes=15532032;
     struct savage_io io=model_io();
     CHECK(!savage2d_start(&test_engine,&io,&device,true,m.cursor_page,15532032-4096));
+    CHECK(test_engine.active && test_engine.cpu_safe && !test_engine.quarantined);
+    /* The DDX reset/programming phase has completed. Subsequent packets
+     * belong to the independent 3D interpreter, as in prepare(). */
+    m.ddx_reprogramming=false;
     test_engine.io.write32=write_engine3d;
     acceleration=&test_engine.ops; m.exact_clock=true;
 }
@@ -285,6 +299,15 @@ void gl_test_lease_hook(void)
     printf("GL_T23_SWITCH desktop=1024x768 lease=%ux%u generation=42->43 heap_first=%u heap_bytes=%u PASS\n",
         w,h,gpu3d.heap.first,gpu3d.heap.bytes);
 }
+/* fx-q3-savage: T23 aperture costs (ns per write, us per read), WAITs that
+ * answer ETIMEDOUT before the dispatch, and the backend's slice/scissor
+ * counters. */
+static unsigned inject_wait_timeouts;
+void gl_kernel_t23_costs(unsigned write_ns,unsigned read_us)
+{ write_delay_ns3d=write_ns; write_carry_ns3d=0; read_delay3d=read_us; }
+void gl_kernel_inject_wait_timeouts(unsigned n) { inject_wait_timeouts=n; }
+unsigned gl_kernel_transfer_slices(void) { return (unsigned)gpu3d.transfer_slices; }
+void gl_kernel_scissored(unsigned out[2]) { out[0]=scissored3d; out[1]=scissored_clears3d; }
 #else
 /* These entry points exercise the Savage/T23 owner, absent from this family
  * model. Fail explicitly if a caller accidentally selects those workloads. */
@@ -314,16 +337,48 @@ void gl_kernel_teardown(void)
 #endif
 }
 void gl_kernel_revoke(void) { lease_token++; }
+#ifndef GL_KERNEL_FAMILY_RADEON   /* fx-suitereds: the Radeon model has no Savage `device`; it links the stubs below */
+/* fx-glwindow: the kernel's windowed swap (display_drawable.c) for the
+ * caller's drawable `handle`: a 64x64 window at (x,0) whose right part is
+ * covered, through the production render3d_scanout_window and Savage BCI. */
+static unsigned window_handle; static int window_x;
+void gl_kernel_window(unsigned handle,int x) { window_handle=handle; window_x=x; }
+uint32_t gl_kernel_window_pixel(unsigned x,unsigned y)
+{ uint32_t v; memcpy(&v,device.mapped+y*device.pitch+x*4,4); return v&0xffffffu; }
+void gl_kernel_window_fill(uint32_t value)
+{ for (unsigned y=0;y<device.height;y++) for (unsigned x=0;x<device.width;x++) memcpy(device.mapped+y*device.pitch+x*4,&value,4); }
+int display_drawable_present(void *ctx,uint32_t pid,struct ciuki_w32_render3d_args *a)
+{
+    (void)ctx;
+    if (pid!=7 || !window_handle || a->token!=window_handle) return -EACCES;
+    struct render3d_window w={.x=window_x,.y=0,.count=1,.box={{window_x,0,window_x+40,(int32_t)a->height}}};
+    unsigned copied=0;
+    int e=render3d_scanout_window(&scratch3d,pid,a,&device,&w,&copied);
+    if (!e) { a->kind=1; a->levels=copied; }
+    return e;
+}
+#endif
 void gl_kernel_process_exit(void) { render3d_process_exit(&scratch3d,7); }
 unsigned gl_kernel_draws(void) { return draw3d; }
 unsigned gl_kernel_copies(void) { return copy3d; }
 unsigned gl_kernel_writes(void) { return writes3d; }
 unsigned gl_kernel_presents(void) { return wire_presented; }
 const uint32_t *gl_kernel_pixels(void) { return frame_pixels; }
+static unsigned query_refuse_after;
+static int query_refusal;
+void gl_kernel_query_refuse(unsigned after,int error) { query_refuse_after=after; query_refusal=error; }
+static int open_resource_error, open_close_error;
+void gl_kernel_open_refuse(int resource,int close) { open_resource_error=resource; open_close_error=close; }
 int w32_render3d_host_exchange(struct ciuki_w32_render3d_args *a,void *payload)
 {
+    if (a->action==CIUKI_R3D_QUERY && query_refuse_after && !--query_refuse_after) return query_refusal;
+    if (a->action==CIUKI_R3D_RESOURCE && open_resource_error) return open_resource_error;
+    if (a->action==CIUKI_R3D_CLOSE && open_close_error) return open_close_error;
     /* Independent RAM snapshot is the syscall staging seam. No process
      * pointer reaches the service; READ/QUERY publish only on success. */
+#ifndef GL_KERNEL_FAMILY_RADEON
+    if (a->action==CIUKI_R3D_WAIT && inject_wait_timeouts) { inject_wait_timeouts--; return -ETIMEDOUT; }
+#endif
     struct ciuki_w32_render3d_args copied=*a;
     void *data=copied.bytes ? calloc(1,copied.bytes) : 0;
     bool output=a->action==CIUKI_R3D_QUERY || a->action==CIUKI_R3D_READ;
@@ -373,7 +428,11 @@ void gl_savage_begin(void) {
     admission_world_ok=admission_entities_ok=admission_switches=admission_previous=0;
     memset(admission_refused,0,sizeof(admission_refused));
 }
+/* fx-q3-savage: every triangle the engine sent to the GPU or the CPU. */
+static unsigned host_draws[2];
+void gl_kernel_host_draws(unsigned out[2]) { out[0]=host_draws[0]; out[1]=host_draws[1]; }
 void gl_host_draw(const struct sw_state *s,const struct sw_vertex *v,int hardware) {
+    host_draws[hardware ? 1 : 0]++;
     if (!admission_live) return;
     static struct gl_hw_command g;
     static struct render3d_request q;
@@ -419,3 +478,18 @@ void gl_savage_end(unsigned w,unsigned h,unsigned frame,unsigned gpu_draws,uint6
 }
 
 #endif /* family engine selection */
+
+#if defined(GL_KERNEL_FAMILY_TDFX) || defined(GL_KERNEL_FAMILY_I810) || \
+    defined(GL_KERNEL_FAMILY_RAGE128) || defined(GL_KERNEL_FAMILY_MATROX) || defined(GL_KERNEL_FAMILY_MACH64) || \
+    defined(GL_KERNEL_FAMILY_VMWARE) || defined(GL_KERNEL_FAMILY_SIS300) || defined(GL_KERNEL_FAMILY_UNICHROME) || \
+    defined(GL_KERNEL_FAMILY_RADEON)
+/* fx-glwindow: kernel_replay.c (linked for every family) swaps into a window
+ * region through the Savage owner, the only render3d backend with a
+ * present_window (s3savage/savage3d_owner.c); only the Savage binary runs
+ * --kernel-transport. These family models fail explicitly if selected, as
+ * the Savage-only entry points above do. */
+#include <assert.h>
+void gl_kernel_window(unsigned handle,int x) { (void)handle; (void)x; assert(0); }
+uint32_t gl_kernel_window_pixel(unsigned x,unsigned y) { (void)x; (void)y; assert(0); return 0; }
+void gl_kernel_window_fill(uint32_t value) { (void)value; assert(0); }
+#endif

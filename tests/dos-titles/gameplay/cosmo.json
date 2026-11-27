@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "title": "cosmo",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 15
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 15
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "b",
+    {
+      "wait": 100
+    },
+    {
+      "wait": 30
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    {
+      "key": "q",
+      "hold": 1
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "y",
+      "hold": 0.5
+    },
+    {
+      "wait": 10
+    },
+    {
+      "key": "ret",
+      "hold": 0.5
+    },
+    {
+      "wait": 10
+    },
+    {
+      "key": "q",
+      "hold": 1
+    },
+    {
+      "wait": 3
+    },
+    {
+      "key": "y",
+      "hold": 0.5
+    }
+  ],
+  "region": [
+    0,
+    306,
+    640,
+    86
+  ],
+  "verified": true
+}

@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include "linux.h"
+/* services/ciuki_stub.c; weak: the kernel-model build links services/ciuki.c */
+void w32_stub_vm_teardown(void) __attribute__((weak));
+static unsigned (*pe_heap_regions)(void);
+static int pe_process_heap;
 static struct w32_loader loader;
 static struct w32_pe pe;
 static struct w32_error err;
@@ -95,6 +99,16 @@ int host_main(int argc, char **argv) {
         host.dispatcher = dispatcher;
         bind_services(&host.services);
         bind_loader(&loader);
+        /* fx-q3cpu: in a CiukiOS process the PE ntdll's loader creates the
+         * process heap with the PE ntdll's own (Wine 10.0) heap, which keeps
+         * the first heap as its main process heap. Do the same here, so the
+         * program's private heaps are not taken for it. */
+        void *(W32API *create_heap)(ULONG, void *, uint32_t, uint32_t, void *, void *) =
+            w32_ldr_proc(&loader, core, "RtlCreateHeap", 0, 0xffffffffu);
+        pe_heap_regions = w32_ldr_proc(&loader, core, "w32_stub_vm_regions", 0, 0xffffffffu);
+        if (!create_heap || !(host.peb.ProcessHeap = create_heap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0)))
+            return 3;
+        pe_process_heap = 1;
 #endif
     }
     struct w32_module *m;
@@ -129,12 +143,19 @@ int host_main(int argc, char **argv) {
     }
     if (ok)
         host_print("PASS load\n");
+    /* The PE ntdll's heap regions (exec-core) go back at process exit with
+     * the address space; they are the only allocations or mappings allowed
+     * to remain. */
+    unsigned heap_regions = pe_heap_regions ? pe_heap_regions() : 0;
     w32_ldr_shutdown(&loader);
-    if (host.peb.ProcessHeap) {
+    if (host.peb.ProcessHeap && !pe_process_heap)
         RtlDestroyHeap(host.peb.ProcessHeap);
-        host.peb.ProcessHeap = 0;
-    }
-    if (host.allocations || host.mappings) {
+    host.peb.ProcessHeap = 0;
+    /* fx-q3cpu: Wine 10.0's heap never destroys the main process heap; its
+     * regions go back at process exit (the stub transport's teardown). */
+    if (w32_stub_vm_teardown)
+        w32_stub_vm_teardown();
+    if (host.allocations + host.mappings > heap_regions) {
         host_print("LEAK\n");
         return 5;
     }

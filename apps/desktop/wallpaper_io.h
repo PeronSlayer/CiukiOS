@@ -23,6 +23,7 @@ struct desk_wall_worker {
     struct desk_wall_request request;
     unsigned serial, completed_serial;
     int pending, busy, ready, stopping, error, cache_hit;
+    unsigned ui_retry;
     uint32_t *pixels;
     const char *cache_dir;
     void (*stage)(const char *);

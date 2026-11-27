@@ -17,6 +17,8 @@ static bool left;
 static unsigned dos_calls, dos_exits;
 static uint16_t dos_next, dos_blocks[8][2];
 static bool dos_fail;
+static uint16_t dos_psp = PSP_SEG;      /* fx-dpmi21: 50h/51h/62h */
+static bool dos_xlat_service(struct dosvm *v, uint8_t ah);  /* dosvm_dpmi21_test.inc */
 
 static void step(struct dosvm *v, unsigned vector, uint32_t err)
 {
@@ -88,7 +90,7 @@ static void dos_service(struct dosvm *v)
     bool carry = false;
     dos_calls++;
     switch (ah) {
-    case 0x62: cur.tf.ebx = (cur.tf.ebx & ~0xFFFFu) | PSP_SEG; break;
+    case 0x62: cur.tf.ebx = (cur.tf.ebx & ~0xFFFFu) | dos_psp; break;
     case 0x48: {
         uint16_t paras = (uint16_t)cur.tf.ebx;
         if (dos_fail || paras > 0x4000) { carry = true; cur.tf.eax = (cur.tf.eax & ~0xFFFFu) | 8; cur.tf.ebx = (cur.tf.ebx & ~0xFFFFu) | 0x4000; break; }
@@ -108,7 +110,7 @@ static void dos_service(struct dosvm *v)
         break;
     }
     case 0x4C: case 0x00: case 0x31: dos_exits++; return;  /* never returns to the caller */
-    default: carry = true; break;
+    default: carry = !dos_xlat_service(v, ah); break;
     }
     /* DOS returns CF in the stacked FLAGS, then IRET (emulated by the monitor). */
     uint32_t flags_at = ((cur.tf.user_ss & 0xFFFFu) << 4) + (uint16_t)(cur.tf.user_esp + 4);
@@ -137,8 +139,10 @@ static void rm_iret_roundtrip(struct dosvm *v)
 {
     CHECK(!in_pm() && cur.tf.cs == IRET_SEG && !cur.tf.eip);
     step(v, 13, 0);
-    CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
-    step(v, 13, 0);
+    if (!in_pm()) {
+        CHECK(cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
+        step(v, 13, 0);
+    }
 }
 
 static struct dosvm *dpmi_vm_commitment(bool enabled, uint32_t commitment)
@@ -158,7 +162,7 @@ static struct dosvm *dpmi_vm_commitment(bool enabled, uint32_t commitment)
     CHECK(!dosvm_write(v, (PSP_SEG << 4) + 0x2C, &env, 2));
     uint8_t mcb[5] = {'M', 0x00, 0x10, 0x08, 0x00};      /* owner 1000h, 8 paragraphs */
     CHECK(!dosvm_write(v, (ENV_SEG - 1) << 4, mcb, 5));
-    memset(dos_blocks, 0, sizeof(dos_blocks)); dos_next = 0x6000; dos_fail = false;
+    memset(dos_blocks, 0, sizeof(dos_blocks)); dos_next = 0x6000; dos_fail = false; dos_psp = PSP_SEG;
     return v;
 }
 static struct dosvm *dpmi_vm(bool enabled)
@@ -235,6 +239,134 @@ static void test_dpmi_discovery_entry(void)
     printf("DPMI discovery/entry: 1687h gated per VM, 16-bit entry selectors, A20 on, width conflict refused\n");
 }
 
+/* Independent RTM-style startup, including the MS-DOS API check which
+ * RTM performs after its successful 16-bit entry and INT 31h setup. */
+static void test_dpmi_msdos(void)
+{
+    for (unsigned bits = 0; bits < 2; bits++) for (unsigned api = 0; api < 2; api++) {
+        struct dosvm *v = dpmi_vm(true);
+        v86_start();
+        cur.tf.eax = 0x1686; rom_int(v, 0x2F); CHECK(r16(cur.tf.eax) != 0);
+        enter(v, bits != 0); CHECK(in_pm() && !cf());
+        int31(v, 0x0306); CHECK(!cf());
+        int31(v, 0x0305); CHECK(!cf());
+        int31(v, 0x0003); CHECK(!cf() && r16(cur.tf.eax) == 8);
+        int31(v, 0x0400); CHECK(!cf() && r16(cur.tf.eax) == 0x005A);
+        cur.tf.eax = 0x1686; pm_int(v, 0x2F); CHECK(r16(cur.tf.eax) == 0);
+        CHECK(!dosvm_write(v, DATA_SEG << 4, "MS-DOS", 7));
+        uint16_t data = (uint16_t)cur.tf.ds, code = (uint16_t)cur.tf.cs;
+        /* An adjacent, undefined opcode must not alias the valid lookup. */
+        cur.tf.esi = 0; cur.tf.es = data; cur.tf.edi = 0x56781234;
+        struct v86_frame unknown = cur;
+        int31(v, 0x0A01); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
+        CHECK(cur.tf.es == unknown.tf.es && cur.tf.edi == unknown.tf.edi);
+        cur.tf.eax = api ? 0xA5A50A00 : 0xA5A5168A;
+        cur.tf.esi = bits ? 0 : 0xDEAD0000u; /* 16-bit API ignores high SI */
+        cur.tf.edi = 0xBEEF1111;
+        cur.tf.eflags |= V86_CF;
+        struct v86_frame before = cur;
+        unsigned calls = dos_calls;
+        if (api) int31(v, 0x0A00); else pm_int(v, 0x2F);
+        CHECK(in_pm() && !v->dpmi.depth && dos_calls == calls);
+        CHECK(cur.tf.eax == (api ? 0xA5A50A00u : 0xA5A51600u) && cur.tf.ds == data);
+        CHECK(cur.tf.es == DPMI_HOST_CS && dpmi_off(v, cur.tf.edi) == 0x126);
+        CHECK(bits || (cur.tf.edi >> 16) == 0xBEEF);
+        CHECK(cur.tf.ebx == before.tf.ebx && cur.tf.ecx == before.tf.ecx && cur.tf.edx == before.tf.edx);
+        CHECK(cur.tf.esi == before.tf.esi && cur.tf.ebp == before.tf.ebp);
+        CHECK(cur.tf.fs == before.tf.fs && cur.tf.gs == before.tf.gs);
+        CHECK(cur.tf.eflags == (api ? before.tf.eflags & ~V86_CF : before.tf.eflags));
+        uint32_t entry = dpmi_off(v, cur.tf.edi);
+        /* FAR entry returns in the client's API width, preserves registers
+         * and virtual IF, and refuses LDT access and unknown functions. */
+        const uint16_t functions[] = {0x0000, 0x0100, 0xFFFF};
+        for (unsigned i = 0; i < sizeof(functions) / sizeof(functions[0]); i++) {
+            cur.tf.eax = 0xCAFE0000u | functions[i];
+            cur.tf.eflags |= V86_CF;
+            before = cur;
+            pm_push(v, code); pm_push(v, before.tf.eip);
+            cur.tf.cs = DPMI_HOST_CS; cur.tf.eip = entry;
+            at_stub(v, entry);
+            CHECK(in_pm() && cur.tf.cs == code && cur.tf.eip == before.tf.eip && cur.tf.user_esp == before.tf.user_esp);
+            CHECK(cur.tf.eax == (i ? before.tf.eax : 0xCAFE0100u) && cf() == (i != 0));
+            before.tf.eax = cur.tf.eax; before.tf.eflags = cur.tf.eflags;
+            CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+        }
+        /* Failure is local, follows each discovery result convention, and
+         * cannot read past a descriptor's limit or accept a name prefix. */
+        const char *names[] = {"ms-dos", "MS-DOSx", "OTHER"};
+        for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]) + 4; i++) {
+            cur.tf.ds = data; cur.tf.esi = 0;
+            if (i < sizeof(names) / sizeof(names[0]))
+                CHECK(!dosvm_write(v, DATA_SEG << 4, names[i], strlen(names[i]) + 1));
+            else if (i == 3) cur.tf.ds = 0;
+            else if (i == 4) cur.tf.esi = 0xFFFD; /* crosses descriptor limit */
+            else if (i == 5) cur.tf.esi = bits ? 0xFFFFFFFDu : 0xFFFF;
+            else { /* exact bytes but no terminator within the segment */
+                CHECK(!dosvm_write(v, (DATA_SEG << 4) + 0xFFFA, "MS-DOS", 6));
+                cur.tf.esi = 0xFFFA;
+            }
+            cur.tf.eax = api ? 0xABCD0A00 : 0xABCD168A; cur.tf.es = data; cur.tf.edi = 0x56781234;
+            before = cur;
+            if (api) int31(v, 0x0A00); else pm_int(v, 0x2F);
+            CHECK(in_pm() && !v->dpmi.depth && dos_calls == calls);
+            before.tf.eip += 2;
+            if (api) { before.tf.eax = 0xABCD8001; before.tf.eflags |= V86_CF; }
+            CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+            if (api && i == 0) CHECK(strstr(last_dpmi_fail_log, "check=vendor:not_found"));
+        }
+        destroy(v, true); empty();
+    }
+    puts("DPMI RTM startup: 16/32-bit 168Ah/0A00h MS-DOS discovery, checked strings, FAR API version/refusals PASS");
+}
+
+/* fx-dpmi10: DPMI 1.0 page attributes are optional probes under our 0.9
+ * host. Even valid-looking 0501h handles must not enter a 1.0 memory path. */
+static void test_dpmi_page_probes(void)
+{
+    for (unsigned bits = 0; bits < 2; bits++) {
+        struct dosvm *v = dpmi_vm(true); v86_start(); enter(v, bits != 0);
+        uint16_t data = cur.tf.ds;
+        int31(v, 0x0400); CHECK(!cf() && r16(cur.tf.eax) == 0x005A);
+        cur.tf.ebx = 0; cur.tf.ecx = 8192; int31(v, 0x0501); CHECK(!cf());
+        uint32_t base = (r16(cur.tf.ebx) << 16) | r16(cur.tf.ecx);
+        uint32_t handle = (r16(cur.tf.esi) << 16) | r16(cur.tf.edi);
+        uint16_t words[] = {0xA55A, 0x0000, 0x0001, 0x000B, 0x007B, 0xFFFF};
+        CHECK(!dosvm_write(v, base, words, sizeof(words)));
+        CHECK(!dosvm_write(v, seg_base(v, data) + 0x200, words, sizeof(words)));
+        for (unsigned fn = 0x0506; fn <= 0x0507; fn++) for (unsigned probe = 0; probe < 4; probe++) {
+            cur.tf.eax = 0xA5A50000 | fn;
+            cur.tf.ebx = probe == 3 ? 0xFFFFFFFFu : 1; /* unaligned offset */
+            cur.tf.ecx = probe == 3 ? 0xFFFFFFFFu : probe == 2 ? 0 : 1;
+            cur.tf.esi = probe == 3 ? 0xFFFFFFFFu : handle;
+            cur.tf.es = probe == 1 ? 0 : data;
+            cur.tf.edx = probe == 3 ? 0xFFFFFFFFu : 0x200;
+            cur.tf.edi = 0xDEAD1234;
+            cur.tf.eflags &= ~V86_CF;
+            struct v86_frame before = cur;
+            struct dpmi_block block = v->dpmi.block[0];
+            uint32_t pins = v->memory.pool.pinned, commit = v->memory.pool.commit;
+            uint32_t reserve = v->memory.pool.reserve, bytes = v->memory.dpmi_bytes;
+            bool vif = v->monitor.vif;
+            unsigned logs = dpmi_fail_logs;
+            int31(v, fn);
+            before.tf.eax = 0xA5A58001; before.tf.eflags |= V86_CF; before.tf.eip += 2;
+            CHECK(!memcmp(&before.tf, &cur.tf, sizeof(cur.tf)));
+            CHECK(!memcmp(&block, &v->dpmi.block[0], sizeof(block)));
+            CHECK(v->memory.pool.pinned == pins && v->memory.pool.commit == commit);
+            CHECK(v->memory.pool.reserve == reserve && v->memory.dpmi_bytes == bytes);
+            CHECK(v->monitor.vif == vif && !v->dpmi.depth);
+            if (!probe) CHECK(dpmi_fail_logs == logs + 1 && strstr(last_dpmi_fail_log, "check=version:0.9"));
+            uint16_t got[sizeof(words) / sizeof(words[0])];
+            CHECK(!dosvm_read(v, base, got, sizeof(got)) && !memcmp(got, words, sizeof(got)));
+            CHECK(!dosvm_read(v, seg_base(v, data) + 0x200, got, sizeof(got)) && !memcmp(got, words, sizeof(got)));
+        }
+        cur.tf.esi = handle >> 16; cur.tf.edi = handle;
+        int31(v, 0x0502); CHECK(!cf());
+        destroy(v, true); empty();
+    }
+    puts("DPMI 0.9 page probes: 0506h/0507h refuse without register, memory or accounting changes PASS");
+}
+
 static void test_dpmi_ldt(void)
 {
     struct dosvm *v = dpmi_vm(true);
@@ -250,8 +382,8 @@ static void test_dpmi_ldt(void)
     cur.tf.ecx = 0; int31(v, 0x0000); CHECK(cf() && r16(cur.tf.eax) == 0);
     cur.tf.ecx = 2000; int31(v, 0x0000); CHECK(cf());
     int31(v, 0x0003); CHECK(!cf() && r16(cur.tf.eax) == 8);
-    int31(v, 0x0004); CHECK(cf() && r16(cur.tf.eax) == 4);
-    int31(v, 0x0005); CHECK(cf() && r16(cur.tf.eax) == 5);
+    int31(v, 0x0004); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
+    int31(v, 0x0005); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* base/limit/rights */
     cur.tf.ebx = sel; cur.tf.ecx = 0x0012; cur.tf.edx = 0x3456; int31(v, 0x0007); CHECK(!cf());
     cur.tf.ebx = sel; int31(v, 0x0006); CHECK(!cf() && r16(cur.tf.ecx) == 0x0012 && r16(cur.tf.edx) == 0x3456);
@@ -310,7 +442,7 @@ static void test_dpmi_ldt(void)
     cur.tf.es = sel + 16; cur.tf.ebx = sel + 16; int31(v, 0x0001); CHECK(!cf() && !cur.tf.es && d->kind[(sel >> 3) + 2] == DPMI_FREE);
     cur.tf.ebx = sel + 16; int31(v, 0x0001); CHECK(cf());
     cur.tf.ebx = sel; int31(v, 0x0006); CHECK(!cf());
-    int31(v, 0x000E); CHECK(cf() && r16(cur.tf.eax) == 0x000E);
+    int31(v, 0x000E); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     int31(v, 0x000F); CHECK(cf());
     /* A data register made unusable by 0009h is zeroed on return. */
     cur.tf.fs = alias; cur.tf.ebx = alias; cur.tf.ecx = 0x0072; int31(v, 0x0009);
@@ -496,6 +628,64 @@ static void test_dpmi_termination(void)
 }
 
 
+/* fx-dosvm-beta1: Borland RTM (Jazz Jackrabbit, 739f5e99) goes resident with
+ * INT 21h/31h from protected mode; JAZZ.EXE's loader then far-calls the
+ * real-mode save routine from 0305h (F000:104Ch) and raw-switches into the
+ * resident client. The MS-DOS API Extensions for DPMI Hosts (8.2.2) keep
+ * all protected-mode memory of a 31h client; DPMI 0.9 0305h routines are
+ * far-called. Before: 31h destroyed the client and the save call stopped
+ * the VM with #GP at F000:104Ch. */
+static void test_dpmi_resident(void)
+{
+    struct dosvm *v = dpmi_vm(true);
+    struct dpmi *d = &v->dpmi;
+    v86_start(); enter(v, false);
+    struct v86_frame pm = cur;
+    uint16_t code = r16(cur.tf.cs), data = r16(cur.tf.ds);
+    uint32_t pool = v->info.pool_used;
+    cur.tf.ebx = 0; cur.tf.ecx = 0x3000; int31(v, 0x0501); CHECK(!cf());
+    uint16_t handle_si = r16(cur.tf.esi), handle_di = r16(cur.tf.edi);
+    cur.tf.ecx = 1; int31(v, 0x0000); CHECK(!cf()); uint16_t sel = r16(cur.tf.eax);
+    cur.tf.ebx = 0x66; cur.tf.ecx = code; cur.tf.edx = 0x500; int31(v, 0x0205); CHECK(!cf());
+    int31(v, 0x0305); CHECK(!cf() && r16(cur.tf.eax) == 0 && r16(cur.tf.ebx) == 0xF000);
+    uint16_t save_ip = r16(cur.tf.ecx);
+    int31(v, 0x0306); CHECK(!cf() && r16(cur.tf.ebx) == 0xF000);
+    uint16_t raw_ip = r16(cur.tf.ecx);
+    unsigned exits = dos_exits, records = dpmi_resident_logs, terminations = d->stats.terminations;
+    cur.tf.eax = 0x3100; cur.tf.edx = 0x0100; pm_int(v, 0x21);
+    if (d->clients != 1 || !d->client[0].resident)
+        fprintf(stderr, "resident: clients=%u active=%u pool=%u state=%u\n", d->clients, d->active, v->info.pool_used, v->info.state);
+    CHECK(!in_pm() && left && cur.tf.cs == DOS_SEG && r16(cur.tf.eax) == 0x3100);
+    CHECK(d->active && d->clients == 1 && d->client[0].resident && !d->depth && d->stats.terminations == terminations);
+    CHECK(v->info.pool_used == pool + 0x3000 && seg_base(v, sel) == 0 && d->vec[0x66].sel == code && d->vec[0x66].off == 0x500);
+    CHECK(dpmi_resident_logs == records + 1 && strstr(dpmi_resident_log, "client=1 psp=") && strstr(dpmi_resident_log, "memory_kept=1"));
+    dos_service(v); CHECK(dos_exits == exits + 1);
+    /* The loader: save state (AL=0) with a far call, then the raw switch. */
+    v86_start(); rm_push16(v, CODE_SEG); rm_push16(v, 0x300);
+    cur.tf.eax = 0; cur.tf.cs = 0xF000; cur.tf.eip = save_ip; step(v, 13, 0);
+    CHECK(v->info.state < DOSVM_STOPPING && !in_pm() && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x300 && r16(cur.tf.user_esp) == 0x0800);
+    cur.tf.eax = data; cur.tf.ecx = data; cur.tf.edx = r16(pm.tf.user_ss); cur.tf.ebx = 0x700; cur.tf.esi = code; cur.tf.edi = 0x400;
+    cur.tf.cs = 0xF000; cur.tf.eip = raw_ip; step(v, 13, 0);
+    CHECK(v->info.state < DOSVM_STOPPING && in_pm() && r16(cur.tf.cs) == code && cur.tf.eip == 0x400 && r16(cur.tf.ds) == data);
+    /* The resident client's memory and selectors are still its own. */
+    cur.tf.ebx = sel; int31(v, 0x0001); CHECK(!cf());
+    cur.tf.esi = handle_si; cur.tf.edi = handle_di; int31(v, 0x0502); CHECK(!cf() && v->info.pool_used == pool);
+    destroy(v, true); empty();
+    /* The save routine holds no host state: after an ordinary 4Ch, with no
+     * client left, a far call to it still just returns. */
+    v = dpmi_vm(true); d = &v->dpmi;
+    v86_start(); enter(v, false);
+    int31(v, 0x0305); CHECK(!cf()); save_ip = r16(cur.tf.ecx);
+    cur.tf.eax = 0x4C00; pm_int(v, 0x21); CHECK(!in_pm() && !d->active && !d->clients);
+    dos_service(v);
+    v86_start(); rm_push16(v, CODE_SEG); rm_push16(v, 0x320);
+    cur.tf.eax = 1; cur.tf.cs = 0xF000; cur.tf.eip = save_ip; step(v, 13, 0);
+    CHECK(v->info.state < DOSVM_STOPPING && !in_pm() && cur.tf.cs == CODE_SEG && cur.tf.eip == 0x320);
+    destroy(v, true); empty();
+    printf("fx-dosvm-beta1 DPMI 31h resident: memory/selectors/vectors kept, [dpmi] resident record, RM save routine far-returns (also with no client), raw switch re-enters the client PASS\n");
+}
+
+
 static void test_dpmi_callbacks_raw(void)
 {
     struct dosvm *v = dpmi_vm(true);
@@ -569,7 +759,7 @@ static void test_dpmi_memory_misc(void)
     uint16_t data = r16(cur.tf.ds);
     uint32_t info_lin = (DATA_SEG << 4) + 0x300, info[12];
     cur.tf.es = data; cur.tf.edi = 0x300; int31(v, 0x0500); CHECK(!cf());
-    CHECK(!dosvm_read(v, info_lin, info, sizeof(info)) && info[0] == 4u * 1024 * 1024 - DPMI_HSTACK_BYTES && info[1] == info[0] / 4096);
+    CHECK(!dosvm_read(v, info_lin, info, sizeof(info)) && info[0] == 4u * 1024 * 1024 - DPMI_HSTACK_BYTES - DPMI_QUERY_RESERVE && info[1] == info[0] / 4096);
     CHECK(info[3] == 1024 && info[4] == 0xFFFFFFFFu && info[5] == info[1] && info[8] == 0xFFFFFFFFu && info[11] == 0xFFFFFFFFu);
     cur.tf.edi = 0xFFE0; int31(v, 0x0500); CHECK(cf());
     /* 0501h-0503h on the pool shared with XMS. */
@@ -588,7 +778,7 @@ static void test_dpmi_memory_misc(void)
     CHECK(d->lock[a >> 12] == 1 && d->lock[(a >> 12) + 1] == 1);
     cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0600); CHECK(!cf() && d->lock[a >> 12] == 2);
     for (unsigned i = 0; i < 2; i++) { cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0601); CHECK(!cf()); }
-    cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0601); CHECK(cf());
+    cur.tf.ebx = a >> 16; cur.tf.ecx = a + 0x10; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0601); CHECK(!cf());
     uint32_t free_pool = VM_POOL_BASE + 0x200000;                       /* unallocated pool page */
     cur.tf.ebx = free_pool >> 16; cur.tf.ecx = free_pool; cur.tf.esi = 0; cur.tf.edi = 16; int31(v, 0x0600); CHECK(cf());
     cur.tf.ebx = 0xC000; cur.tf.ecx = 0; cur.tf.esi = 0; cur.tf.edi = 16; int31(v, 0x0600); CHECK(cf()); /* kernel address */
@@ -599,7 +789,7 @@ static void test_dpmi_memory_misc(void)
     cur.tf.ebx = 0x0001; cur.tf.ecx = 0x0800; cur.tf.esi = 0; cur.tf.edi = 0x2000; int31(v, 0x0603); CHECK(!cf() && !(d->pageable[0x11 / 8] & (1u << (0x11 % 8))));
     cur.tf.ebx = 0x0010; cur.tf.ecx = 0x0000; cur.tf.esi = 0; cur.tf.edi = 0x10; int31(v, 0x0602); CHECK(cf()); /* not below 1 MiB */
     int31(v, 0x0604); CHECK(!cf() && r16(cur.tf.ebx) == 0 && r16(cur.tf.ecx) == 4096);
-    int31(v, 0x0700); CHECK(cf() && r16(cur.tf.eax) == 0x0700); int31(v, 0x0701); CHECK(cf());
+    int31(v, 0x0700); CHECK(cf() && r16(cur.tf.eax) == 0x8001); int31(v, 0x0701); CHECK(cf());
     cur.tf.ebx = a >> 16; cur.tf.ecx = a; cur.tf.esi = 0; cur.tf.edi = 0x2000; int31(v, 0x0702); CHECK(!cf());
     /* 0703h discards complete pages only: partial edges keep their bytes. */
     uint32_t edge = 0x1234; CHECK(!dosvm_write(v, a + 0x1FFC, &edge, 4));
@@ -621,7 +811,7 @@ static void test_dpmi_memory_misc(void)
     int31(v, 0x0504); CHECK(cf()); int31(v, 0x050B); CHECK(cf());
     /* 0400h version and PIC bases; 0401h is DPMI 1.0. */
     int31(v, 0x0400); CHECK(!cf() && r16(cur.tf.eax) == 0x005A && r16(cur.tf.ebx) == 1 && (uint8_t)cur.tf.ecx == 6 && r16(cur.tf.edx) == 0x0870);
-    int31(v, 0x0401); CHECK(cf() && r16(cur.tf.eax) == 0x0401);
+    int31(v, 0x0401); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* 0800h refused, AX unchanged; 0801h/1.0 rows refused. */
     cur.tf.ebx = 0xFEC0; cur.tf.ecx = 0; cur.tf.esi = 0; cur.tf.edi = 0x1000; int31(v, 0x0800); CHECK(cf() && r16(cur.tf.eax) == 0x0800 && r16(cur.tf.ebx) == 0xFEC0);
     int31(v, 0x0801); CHECK(cf());
@@ -631,14 +821,14 @@ static void test_dpmi_memory_misc(void)
     int31(v, 0x0901); CHECK(r16(cur.tf.eax) == 0x0900 && v->monitor.vif);
     op1(v, 0xFA); CHECK(!v->monitor.vif); int31(v, 0x0902); CHECK(r16(cur.tf.eax) == 0x0900);
     op1(v, 0xFB); int31(v, 0x0902); CHECK(r16(cur.tf.eax) == 0x0901 && !d->shadow);
-    /* 0A00h: no vendor extension. */
-    cur.tf.ds = data; cur.tf.esi = 0x10; int31(v, 0x0A00); CHECK(cf() && r16(cur.tf.eax) == 0x0A00);
+    /* 0A00h: an unmatched vendor has no extension. */
+    cur.tf.ds = data; cur.tf.esi = 0x10; int31(v, 0x0A00); CHECK(cf() && r16(cur.tf.eax) == 0x8001);
     /* Unknown and 1.0-only functions change nothing. */
     static const uint16_t refused[] = {0x0C00, 0x0C01, 0x0D00, 0x0D01, 0x0D02, 0x0D03, 0x0E00, 0x0E01, 0x0F00, 0x0103, 0x0306 + 1, 0xFFFF, 0x0B04};
     for (unsigned i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
         struct dpmi snap = *d; struct v86_frame regs = cur;
         int31(v, refused[i]);
-        CHECK(cf() && r16(cur.tf.eax) == refused[i] && cur.tf.ebx == regs.tf.ebx && cur.tf.ecx == regs.tf.ecx && cur.tf.edx == regs.tf.edx);
+        CHECK(cf() && r16(cur.tf.eax) == 0x8001 && cur.tf.ebx == regs.tf.ebx && cur.tf.ecx == regs.tf.ecx && cur.tf.edx == regs.tf.edx);
         snap.stats = d->stats; snap.cli = d->cli; /* fx-16 per-trap seed counters */
         /* Trap-boundary cache advances independently of INT 31h state. */
         snap.decode_valid = d->decode_valid; snap.decode_cs = d->decode_cs; snap.decode_eip = d->decode_eip;
@@ -672,6 +862,8 @@ static void test_dpmi_dos_memory(void)
     for (unsigned i = 0; i < DPMI_LDT_ENTRIES; i++) used += d->kind[i] != DPMI_FREE;
     cur.tf.ebx = 0x100; int31(v, 0x0100); dos_roundtrip(v);
     CHECK(cf() && r16(cur.tf.eax) == 8 && r16(cur.tf.ebx) == 0x4000);
+    CHECK(strstr(last_dpmi_fail_log, "fn=0100 bx=00000100") &&
+          strstr(last_dpmi_fail_log, "error=0008 check=dos_memory"));
     unsigned now = 0; for (unsigned i = 0; i < DPMI_LDT_ENTRIES; i++) now += d->kind[i] != DPMI_FREE;
     CHECK(now == used); dos_fail = false;
     cur.tf.edx = sel + 8; int31(v, 0x0101); CHECK(cf() && r16(cur.tf.eax) == 9);   /* not a block selector */
@@ -710,13 +902,16 @@ static void test_dpmi_irq_exceptions(void)
     op1(v, 0xFA); CHECK(!v->monitor.vif && in_pm() && cur.tf.eip == before.tf.eip + 1);  /* CLI: no delivery */
     CHECK(v->monitor.pic[0].irr & 1);
     before = cur;
-    op1(v, 0xFB);                       /* STI: shadow, delivery waits one instruction */
-    CHECK(v->monitor.vif && d->shadow && cur.tf.eip == before.tf.eip + 1 && !(cur.tf.eflags & V86_TF));
+    /* STI: shadow, delivery waits one instruction. fx-raptorkbd: with the
+     * IRQ already pending the monitor steps that instruction, so delivery
+     * does not wait for the next exit. */
+    op1(v, 0xFB);
+    CHECK(v->monitor.vif && d->shadow && d->shadow_step && cur.tf.eip == before.tf.eip + 1 && (cur.tf.eflags & V86_TF));
     step(v, 0x20, 0);                   /* physical IRQ before the shadowed instruction */
-    CHECK(in_pm() && cur.tf.eip == before.tf.eip + 1 && !d->depth && (v->monitor.pic[0].irr & 1));
-    cur.tf.eip += 1;                    /* the shadowed instruction retired */
+    CHECK(in_pm() && cur.tf.eip == before.tf.eip + 1 && !d->depth && (v->monitor.pic[0].irr & 1) && d->shadow_step);
+    cur.tf.eip += 1;                    /* the shadowed instruction retired: its single step */
     before = cur;
-    step(v, 0x20, 0);
+    debug_dr6 = 1u << 14; step(v, 1, 0);
     CHECK(in_pm() && cur.tf.eip == 0x700 && r16(cur.tf.user_ss) == DPMI_HOST_SS && cur.tf.user_esp == DPMI_HSTACK_BYTES - 6);
     CHECK(!v->monitor.vif && !(cur.tf.eflags & V86_TF) && d->depth == 1 && d->stats.irqs_pm == 1 && v->monitor.pic[0].isr == 1);
     uint16_t fr[3]; CHECK(!dosvm_read(v, d->hstack.base + DPMI_HSTACK_BYTES - 6, fr, 6));
@@ -840,6 +1035,9 @@ static void test_dpmi_irq_late_return(void)
         dosvm_isr_begin(v, foreign, 5);
         cur = inner; pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
         CHECK(v->info.state < DOSVM_STOPPING && d->depth == 1 && d->stats.stale == stale);
+        /* Records carry virtual flags; PM CPU returns hide VIF/VIP from
+         * the client's native PUSHFD while PVI remains disabled. */
+        interrupted.tf.eflags &= ~(V86_VIF | V86_VIP);
         CHECK(!memcmp(&cur, &interrupted, sizeof(cur)) && v->perf.isr_late_return == i + 1);
         CHECK(v->perf.isr[0].count == i + 1 && v->perf.isr[5].count == i + 1 &&
               v->perf.isr[7].count == i && v->monitor.pic[0].isr == 0x81);
@@ -1156,6 +1354,82 @@ static void test_dpmi_if_high_flags(void)
  * (push 40h / pop es / mov bx,es:[6Eh]); without it the Warcraft II demo
  * stopped with "DOS/4GW Professional error (2001): exception 0Dh at
  * C7:000014AF" and ES=0. */
+/* fx-fsload: PM INT 21h AH=2Ch from the virtual BIOS clock (dosvm_bios.c
+ * dosvm_dos_time). The unified kernel's INT 21h entry, as dos_file_vm.c
+ * reports it for a bound kernel; 0: no bound kernel. */
+static uint32_t kernel_int21;
+bool dosvm_file_kernel_int21(const struct dosvm *v, uint32_t vector) { (void)v; return kernel_int21 && vector == kernel_int21; }
+/* FreeDOS 2043 kernel/sysclk.c clk_driver C_INPUT, verbatim in 32 bits. */
+static void freedos_time(uint32_t pc_ticks, uint16_t *cx, uint16_t *dx)
+{
+    uint32_t ticks = 5 * pc_ticks;
+    ticks = ((ticks / 59659u) << 16) + ((ticks % 59659u) << 16) / 59659u;
+    int tmp = (int)(ticks / 6000);
+    *cx = (uint16_t)((tmp / 60) << 8 | tmp % 60);
+    tmp = (int)(ticks % 6000);
+    *dx = (uint16_t)((tmp / 100) << 8 | tmp % 100);
+}
+static void time_ticks(struct dosvm *v, uint32_t ticks)
+{
+    v->bios_ticks = ticks; v->bios_tick_at = g_ticks; v->bios_guest_pending = 0;
+    v->bios_wall_clocks = v->bios_elapsed_ticks = 0; v->bios_fraction = 0;
+    CHECK(!dosvm_write(v, 0x46C, &ticks, 4));
+}
+/* The call went to real mode: answer there and come back. */
+static void time_reflected(struct dosvm *v)
+{
+    CHECK(!in_pm() && cur.tf.cs == DOS_SEG && !cur.tf.eip);
+    cur.tf.ecx = (cur.tf.ecx & ~0xFFFFu) | 0x5A5A;
+    step(v, 13, 0);                     /* IRET at 0050:0000 */
+    CHECK(!in_pm() && cur.tf.cs == 0xF000 && cur.tf.eip == DPMI_RM_RETURN);
+    step(v, 13, 0);
+    CHECK(in_pm() && r16(cur.tf.ecx) == 0x5A5A);
+}
+static void test_dpmi_get_time(void)
+{
+    for (unsigned bits = 0; bits < 2; bits++) {
+        struct dosvm *v = dpmi_vm(true);
+        v86_start(); enter(v, bits != 0);
+        CHECK(in_pm());
+        kernel_int21 = (uint32_t)DOS_SEG << 16;  /* dpmi_vm's IVT 21h: 0050:0000 */
+        static const uint32_t samples[] = {0, 1, 18, 1092, 65535, 65536, 786432, 1573039};
+        for (unsigned i = 0; i < sizeof(samples) / sizeof(*samples) + 64; i++) {
+            uint32_t t = i < 8 ? samples[i] : (uint32_t)((uint64_t)(i - 8) * 0x1800B0u / 64u + i);
+            time_ticks(v, t);
+            uint16_t cx, dx; freedos_time(t, &cx, &dx);
+            cur.tf.eax = 0xA5A52C19; cur.tf.ecx = 0xC0DE0000u; cur.tf.edx = 0xF00D0000u;
+            unsigned calls = dos_calls, depth = v->dpmi.depth;
+            pm_int(v, 0x21);
+            CHECK(in_pm() && v->dpmi.depth == depth && dos_calls == calls);
+            CHECK(cur.tf.eax == 0xA5A52C19 && cur.tf.ecx == (0xC0DE0000u | cx) && cur.tf.edx == (0xF00D0000u | dx));
+            CHECK(v->bios_ticks == t && !v->midnight);
+        }
+        uint16_t cx, dx; freedos_time(1573039, &cx, &dx);
+        CHECK(cx == 0x173B && (dx >> 8) == 59);  /* 23:59:59 at the last tick of the day */
+        /* Each guard sends the call to real mode, as before: no bound
+         * kernel, a real-mode INT 21h hook, an INT 1Ah hook, a pending
+         * midnight (the kernel's INT 1Ah consumes it and advances its day
+         * count), and the midnight flag stays untouched by the guard. */
+        for (unsigned guard = 0; guard < 4; guard++) {
+            time_ticks(v, 1000);
+            uint16_t hook[2] = {0x1A0, 0xF000};
+            if (guard == 0) kernel_int21 = 0;
+            if (guard == 1) kernel_int21 = (uint32_t)0x7000 << 16;
+            if (guard == 2) { hook[0] = 0x0010; hook[1] = 0x7000; }
+            if (guard == 3) v->midnight = 1;
+            CHECK(!dosvm_write(v, 0x1A * 4, hook, 4));
+            cur.tf.eax = 0x2C00;
+            pm_int(v, 0x21);
+            time_reflected(v);
+            CHECK(guard != 3 || v->midnight == 1);
+            v->midnight = 0; kernel_int21 = (uint32_t)DOS_SEG << 16;
+            hook[0] = 0x1A0; hook[1] = 0xF000; CHECK(!dosvm_write(v, 0x1A * 4, hook, 4));
+        }
+        kernel_int21 = 0;
+        destroy(v, true); empty();
+    }
+    puts("fx-fsload PM INT 21h AH=2Ch: FreeDOS clock-driver value from 40:6Ch without reflection; RM hooks, no kernel and pending midnight still reflect PASS");
+}
 static void test_dpmi_bios_selector(void)
 {
     for (unsigned bits = 0; bits < 2; bits++) {
@@ -1242,8 +1516,31 @@ static void test_dpmi_nested_flags_images(void)
     puts("nested PUSHF/CLI regions (Warcraft II demo): two armed images, each POPF trap host-owned, no #DB reaches the client PASS");
 }
 
-#ifdef CIUKI_DOSVM_GUEST_CPU
+/* The lock fixture also uses this helper without the optional guest CPU. */
 static void client_desc(struct dosvm *, unsigned, uint32_t, uint32_t, uint8_t, uint8_t);
+/* Also used by keyboard-return checks without the optional guest CPU.
+ * fx-irqstack: trap_return's IRET to the client (isr.asm). To a 16-bit SS
+ * the CPU loads SP only and ESP[31:16] keeps the ESP the IRET executed with
+ * (Intel's "Use of ESP in 16-bit code with 32-bit interrupt handlers"; QEMU
+ * helper_ret_protected SET_ESP; Linux espfix32): the worker's kernel stack,
+ * whose frame put f020 in Duke Nukem 3D's ESP=f0200760 (d2fd39d3), unless
+ * arch_espfix moved the IRET to the ESPFIX segment. FX_IRQSTACK_BASELINE
+ * models trap_return before fx-irqstack; before it this harness passed the
+ * frame's ESP through whole, the hardware behaviour no test saw. */
+#define IRET_FRAME_ESP 0xF0200FECu
+static uint32_t iret_user_esp(struct dosvm *v, const struct v86_frame *f)
+{
+    uint32_t d[2] = {0, 0}, esp = IRET_FRAME_ESP;
+    uint16_t ss = (uint16_t)f->tf.user_ss;
+    if (ss & 4) { CHECK((ss >> 3) < DPMI_LDT_ENTRIES); memcpy(d, v->dpmi.ldt[ss >> 3], 8); }
+    else dpmi_gdt_descriptor(v, ss, d);
+    uint32_t rights = d[1] & 0x00F0FF00u;
+#ifndef FX_IRQSTACK_BASELINE
+    arch_espfix(f->tf.cs, f->tf.eflags, rights, &esp);
+#endif
+    return rights & (1u << 22) ? f->tf.user_esp : (esp & 0xFFFF0000u) | (uint16_t)f->tf.user_esp;
+}
+#ifdef CIUKI_DOSVM_GUEST_CPU
 static struct dosvm *if_cpu_vm;
 static bool if_cpu_read(uint32_t at, void *buffer, unsigned bytes)
 { return !dosvm_read(if_cpu_vm, at, buffer, bytes); }
@@ -1259,7 +1556,7 @@ static void if_cpu_unexpected(const char *why)
 static int if_cpu_run(struct dosvm *v, struct gcpu_event *ev)
 {
     struct gcpu_state s = {.eax=cur.tf.eax, .ebx=cur.tf.ebx, .ecx=cur.tf.ecx, .edx=cur.tf.edx,
-        .esi=cur.tf.esi, .edi=cur.tf.edi, .ebp=cur.tf.ebp, .esp=cur.tf.user_esp,
+        .esi=cur.tf.esi, .edi=cur.tf.edi, .ebp=cur.tf.ebp, .esp=iret_user_esp(v, &cur),
         .eip=cur.tf.eip, .eflags=cur.tf.eflags, .cs=cur.tf.cs, .ss=cur.tf.user_ss,
         .ds=cur.tf.ds, .es=cur.tf.es, .fs=cur.tf.fs, .gs=cur.tf.gs,
         .ldt_limit=DPMI_LDT_ENTRIES * 8 - 1, .pm=true};
@@ -1423,10 +1720,12 @@ static void test_dpmi_if_cpu(void)
 static void test_dpmi(void)
 {
     test_dpmi_discovery_entry();
+    test_dpmi_msdos();
     test_dpmi_ldt();
     test_dpmi_interrupts_translation();
     test_dpmi_termination();
     test_dpmi_callbacks_raw();
+    test_dpmi_resident();
     test_dpmi_memory_misc();
     test_dpmi_dos_memory();
     test_dpmi_irq_exceptions();
@@ -1438,6 +1737,7 @@ static void test_dpmi(void)
     test_dpmi_rm_soft();
     test_dpmi_if_high_flags();
     test_dpmi_bios_selector();
+    test_dpmi_get_time();
     test_dpmi_nested_flags_images();
 #ifdef CIUKI_DOSVM_GUEST_CPU
     test_dpmi_flags_alias_reuse();

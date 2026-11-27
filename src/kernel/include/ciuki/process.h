@@ -30,15 +30,26 @@ enum proc_personality { PROC_NATIVE, PROC_WIN32 };
  * unsupported realtime policies/classes remain rejected by public APIs. */
 int proc_priority_posix(int policy, int priority, int nice_value);
 int proc_priority_win32(uint32_t priority_class, int relative, bool foreground);
+/* fx-threadprio: the one Win32/POSIX table (priority.c). Steps are the
+ * CIUKI_THREAD_PRIORITY_* values; nice values CIUKI_NICE_MIN..MAX. */
+#define PROC_PRIORITY_STEPS 7u
+bool proc_priority_step_valid(int relative);
+bool proc_priority_snap(int value, int *step);
+bool proc_priority_nice_step(int nice_value, int *step);
+bool proc_priority_step_nice(int relative, int *nice_value);
+enum task_prio proc_priority_kind(uint32_t priority_class, int relative);
 struct security_subject;
 struct w32_delivery;
 struct w32_process;
 struct w32_thread;
+struct proc_update_image;
 struct process {
     uint32_t pid, ppid, pgid, slot;
     struct security_subject *subject; /* immutable; assigned before publication */
     enum proc_personality personality;
     struct w32_process *w32;
+    struct proc_update_image *update_images; /* loaded Win32 source basenames, until exit */
+    bool update_images_unknown; /* allocation/census overflow: conservative fallback */
     uint32_t w32_image, w32_peb, w32_dispatcher, w32_stack_reserve, w32_stack_commit;
     uint32_t w32_source, w32_source_bytes;
     char w32_source_name[778]; /* MAX_PATH ACP characters encoded as UTF-8 */
@@ -82,9 +93,16 @@ struct process {
      * g_ticks value at publication. */
     char name[CIUKI_PROC_NAME_MAX];
     uint64_t start_tick;
+    /* fx-b2acc: who created this process, nearest first, fixed at creation
+     * (abi.h ciuki_proc_creator_record); ppid changes when the creator ends. */
+    uint32_t creators[CIUKI_PROC_CREATORS];
     struct proc_launch launch;
     uint64_t launch_click_us;
     bool launch_pending;
+    /* fx-threadprio: POSIX process nice (setpriority PRIO_PROCESS), the
+     * value new threads of a native process start from. A child inherits a
+     * positive value at spawn, never a negative one. */
+    int8_t nice;
 };
 struct proc_thread {
     uint32_t tid, slot, value, tls, stack_base, stack_bytes;
@@ -103,6 +121,8 @@ struct proc_thread {
     void (*cleanup)(void *operation);
     void *operation;
     bool detached, exiting, stopped, retained, in_handler, interrupted, in_syscall;
+    /* fx-threadprio: the native thread's nice value (priority.c table). */
+    int8_t nice;
 };
 struct proc_ledger { uint32_t processes, threads, zombies, handles, extents, backing, tables; };
 
@@ -116,6 +136,10 @@ struct process *proc_reserved_at_slot(unsigned slot);
 struct proc_thread *proc_thread_for(const struct task *task);
 struct proc_thread *proc_thread_find(struct process *p, uint32_t tid);
 struct proc_thread *proc_thread_slot(unsigned slot);
+/* fx-threadprio: call 104 (CIUKI_SYS_PRIORITY), thread.c. */
+int proc_priority_thread_apply(struct proc_thread *t, int nice_value);
+int proc_priority_call(struct process *caller, uint32_t operation, uint32_t scope, uint32_t id,
+                       uint32_t encoding, int32_t value);
 struct process *proc_current(void);
 void proc_snapshot(struct proc_ledger *out);
 int proc_prepare(struct process *parent, struct process **out);
@@ -125,6 +149,9 @@ int proc_inherit(struct process *child, const struct process *parent,
 int proc_fd_validate(const struct process *parent, const struct ciuki_spawn_fd *list, uint32_t count);
 void proc_publish(struct process *p, uint32_t flags);
 void proc_stop(struct process *p, int raw_code, uint32_t signal);
+/* fx-sessionr3: interrupt and wake again the in-call threads of a STOPPING
+ * process (a session end's kill step); returns the threads still in a call. */
+unsigned proc_stop_reinterrupt(struct process *p);
 void proc_collect(void); /* supervisor only, after switching away */
 int proc_wait_select(struct process *parent, int32_t pid, struct process **out);
 int proc_reap(struct process *parent, struct process *child);
@@ -147,6 +174,9 @@ void proc_thread_discard(struct proc_thread *thread);
 /* f1-98: mark p and its existing threads as members of the desktop's
  * minimum-share group; later threads inherit it in task_create_native. */
 void proc_share_group(struct process *p);
+/* fx-t23desk: the compositor class (P_INTERACTIVE) for every thread the
+ * process has now; the session desktop's input/compositor thread. */
+void proc_compositor_class(struct process *p);
 void proc_thread_collect(struct proc_thread *thread);
 void proc_thread_cleanup(struct proc_thread *thread);
 int proc_thread_create(uint32_t args);
@@ -169,6 +199,8 @@ int proc_launch_mark(struct process *caller, uint32_t event, uint32_t pid, uint6
 void proc_set_name(struct process *p, const char *path);
 unsigned proc_list_snapshot(struct ciuki_proc_record *out, unsigned capacity, unsigned *total);
 int proc_list(uint32_t buffer, uint32_t bytes);
+/* fx-sshfix M2: call 70 with its edx flags (CIUKI_PROC_LIST_SESSIONS). */
+int proc_list_flags(uint32_t buffer, uint32_t bytes, uint32_t flags);
 int proc_terminate(struct process *caller, int32_t pid, uint32_t signo, int32_t authority_fd);
 int proc_authority_install(struct process *p);
 bool proc_authority_object(const struct proc_object *o);

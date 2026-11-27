@@ -1,0 +1,35 @@
+[
+  {
+    "archive": "third_party/freedos/1.3/rescue/fdisk.zip",
+    "sha256": "9a567420bc8c4dd826ddd2b6d62594aa8742e5d3ec1a0b5a6f8716c9e17ce986",
+    "members": {
+      "BIN/FDISK.EXE": "3d2d79f972f0e4cc36c0ed33f854d4fb0eb23bb6d73d7a05307cdb8590c0c76b",
+      "BIN/FDISK.INI": "0befdac5f902a1ddb47c489dfea548ef184fc7738ed9f7a27e47021a5b5a0d44",
+      "BIN/FDISKPT.INI": "1e9e08957a0b305869df78db1593fd1ec61827912b77a0e20865878accfa35b6",
+      "DOC/FDISK/LICENSE.TXT": "61b65d8be67f0acb3a370ce0826c073b7c54a5c08b502ed6f7ffec94a300477f"
+    },
+    "source": "SOURCE/FDISK/SOURCES.ZIP"
+  },
+  {
+    "archive": "third_party/freedos/1.3/rescue/format.zip",
+    "sha256": "51ab0017db08163491d039003e3d74c06058606e327aba2f15a35198337440ef",
+    "members": {
+      "BIN/FORMAT.EXE": "a049ce59cadace4c38a9a997b080c9f1f552a1c890198620ffdc606d5088258b",
+      "DOC/FORMAT/LICENSE.TXT": "3a343c44fe4fbac407c64fb91c8025194824b3ba2ee78ab677d73eb9127606b8"
+    },
+    "source": "SOURCE/FORMAT/SOURCES.ZIP"
+  },
+  {
+    "archive": "third_party/freedos/1.3/rescue/chkdsk.zip",
+    "sha256": "993a027ecfb67a574f862d5515b51adc11646746e2d21d42cc64b4d35f04767f",
+    "members": {
+      "BIN/CHKDSK.EXE": "cc5e3e324a8fd7a265c80434c446239a39176b1a821a80b02d1a461858d79baa"
+    },
+    "source": "SOURCE/CHKDSK/SOURCES.ZIP"
+  },
+  {
+    "binary": "third_party/freedos/1.3/rescue/sys.com",
+    "sha256": "74e663071019cf6447d43af8245e65948d8b864ffb4f08842467c579fdf89bdd",
+    "source": "third_party/freedos/unified/kernel-2043-sources.zip"
+  }
+]

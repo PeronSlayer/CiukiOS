@@ -1,6 +1,14 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "imm.h"
+#include "../../../apps/desktop/high_contrast.h"
 struct u32_window u32_windows[U32_WINDOWS];
+UINT u32_window_end;
+void u32_window_end_refresh(void) {
+  for (UINT i = 0; i < U32_WINDOWS; i++)
+    if (u32_windows[i].handle && i + 1 > u32_window_end)
+      u32_window_end = i + 1;
+}
 struct u32_class u32_classes[U32_CLASSES];
 struct u32_timer u32_timers[U32_TIMERS];
 static struct u32_thread threads[U32_THREADS];
@@ -38,23 +46,43 @@ static void drop_surface(struct u32_surface *s) {
   if (s->pixels) {
     w32r_gate(CIUKI_SYS_MUNMAP, U32_PTR(s->pixels),
               (s->pitch * s->height + 4095) & ~4095u, 0);
-    w32r_gate(CIUKI_SYS_CLOSE, s->fd, 0, 0);
+    if (s->fd >= 0)
+      w32r_gate(CIUKI_SYS_CLOSE, s->fd, 0, 0);
   }
   w32_fill(s, 0, sizeof(*s));
+  s->fd = -1;
+}
+static void release_descriptor(struct u32_surface *s) {
+  if (s->fd >= 0)
+    w32r_gate(CIUKI_SYS_CLOSE, s->fd, 0, 0);
   s->fd = -1;
 }
 static DWORD current_tid(void) { return GetCurrentThreadId(); }
 static DWORD current_pid(void) { return GetCurrentProcessId(); }
 static DWORD ticks(void) { return GetTickCount(); }
+/* fx-scperf round 2: PeekMessage's yield (u32_yield, its only caller) is
+ * made only while a thread of this process is ready (kernel
+ * task_yield_process); otherwise the program keeps its turn. */
+static void yield_processor(void) {
+  struct ciuki_w32_system_args a = {.action = W32_S_YIELD, .value = W32_S_YIELD_PROCESS};
+  a.header = (struct ciuki_w32_header){1, sizeof(a), W32_SYSTEM, 0};
+  w32_ciuki_call(&a, sizeof(a));
+}
+/* fx-q3msg: the kernel maps the page in every Win32 process
+ * (proc/win32/sections.c w32_status_map). */
+static const volatile struct ciuki_w32_queue_status *queue_status(void) {
+  return (const volatile struct ciuki_w32_queue_status *)(uintptr_t)CIUKI_W32_QUEUE_STATUS;
+}
 struct u32_backend u32_backend = {w32_ciuki_call, w32r_gate,    w32r_exchange,
                                   current_tid,    current_pid,  ticks,
-                                  surface,        drop_surface, pause_ms};
+                                  surface,        drop_surface, pause_ms,
+                                  release_descriptor, yield_processor, queue_status};
 void u32_set_backend(const struct u32_backend *b) {
   if (b)
     u32_backend = *b;
 }
 void u32_set_gdi(const struct u32_gdi *g) {
-  u32_gdi = g && g->version >= 1 && g->version <= 3 ? g : 0; /* q3exec4: v3 adds visible */
+  u32_gdi = g && g->version >= 1 && g->version <= 7 ? g : 0; /* q3exec4: v3 adds visible; fx-wormsauto: v4 retarget; fx-hlplay: v5 touched, v6 move, v7 copy */
 }
 static volatile DWORD owner;
 static UINT depth;
@@ -64,8 +92,21 @@ void u32_lock(void) {
     depth++;
     return;
   }
-  while (!__sync_bool_compare_and_swap(&owner, 0, tid))
+  /* fx-cdclose: a USER wait that lasts about a second is a lock-order
+   * fault, never a busy window (a holder releases USER around every wait).
+   * Name it once per acquisition instead of spinning silently. */
+  unsigned spins = 0;
+  while (!__sync_bool_compare_and_swap(&owner, 0, tid)) {
+    /* fx-exitproc: in DLL_PROCESS_DETACH after ExitProcess terminated the
+     * other threads, a held USER lock belongs to a dead thread. */
+    DWORD held = __atomic_load_n(&owner, __ATOMIC_ACQUIRE);
+    if (held && held != tid && w32_exit_takeover() &&
+        __sync_bool_compare_and_swap(&owner, held, tid))
+      break;
+    if (++spins == 1000)
+      w32_diag("warning", "user32.dll", "user-lock-wait");
     u32_backend.pause(1);
+  }
   depth = 1;
 }
 void u32_unlock(int *unused) {
@@ -73,13 +114,50 @@ void u32_unlock(int *unused) {
   if (!--depth)
     __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
 }
+/* fx-hlplay: the rest of this thread's quantum goes to another ready thread
+ * (kernel task_yield through W32_S_YIELD, as SwitchToThread); USER stays
+ * free meanwhile. */
+void u32_yield(void) {
+  if (!u32_backend.yield)
+    return;
+  UINT saved = u32_suspend();
+  u32_backend.yield();
+  u32_resume(saved);
+}
+/* fx-hlplay: the USER lock only when no thread (this one included) holds
+ * it; released with u32_unlock. */
+BOOL u32_try_lock(void) {
+  DWORD tid = u32_tid();
+  if (!__sync_bool_compare_and_swap(&owner, 0, tid))
+    return 0;
+  depth = 1;
+  return 1;
+}
+UINT u32_suspends;
 UINT u32_suspend(void) {
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) != u32_tid())
     return 0;
+  u32_suspends++;   /* fx-turncost: under the lock, before its release */
   UINT n = depth;
   depth = 0;
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
   return n;
+}
+/* f5-19b P2 wait hooks (w/user_surface.h): called with the USER lock
+ * released, so a Win16 host's token is never taken under it. */
+static const struct u32_wait_hooks *volatile wait_hooks;
+void W32API CiukiUserSetWaitHooks(const struct u32_wait_hooks *h) {
+  wait_hooks = h && h->version == 1 && h->before_block && h->after_block ? h : 0;
+}
+/* The table read at the start is the one that ends the block, so a pair
+ * never splits when the host replaces the table meanwhile. */
+const struct u32_wait_hooks *u32_block_begin(void) {
+  const struct u32_wait_hooks *h = wait_hooks;
+  if (h) h->before_block();
+  return h;
+}
+void u32_block_end(const struct u32_wait_hooks *h) {
+  if (h) h->after_block();
 }
 void u32_resume(UINT n) {
   if (n) {
@@ -93,7 +171,8 @@ BOOL u32_fail(DWORD e) {
 }
 void *u32_alloc(DWORD n) {
   U32_GUARD;
-  if (n > 4 * 1024 * 1024 - private_bytes - 8)
+  if (private_bytes > 4 * 1024 * 1024 - 8 ||
+      n > 4 * 1024 * 1024 - private_bytes - 8)
     return (void *)(uintptr_t)u32_fail(8);
   DWORD *p = HeapAlloc(GetProcessHeap(), 8, n + 8);
   if (!p) {
@@ -122,12 +201,180 @@ struct u32_thread *u32_thread_for(DWORD id) {
   for (UINT i = 0; i < U32_THREADS; i++)
     if (!threads[i].id) {
       threads[i].id = id;
+      threads[i].input = &threads[i].own_input;
+      threads[i].cursor = (HCURSOR)(uintptr_t)32512u;
       return &threads[i];
     }
   u32_fail(8);
   return 0;
 }
-struct u32_thread *u32_thread(void) { return u32_thread_for(u32_tid()); }
+struct u32_thread *u32_thread(void) {
+  struct u32_thread *t=u32_thread_for(u32_tid());
+  if(t && !t->input_attempted && !t->input_busy && !u32_exiting) {
+#ifdef W32_HOST_MODEL
+    if(!u32_connected())return t; /* legacy host transports have no desktop server */
+#else
+    t->input_busy=1;
+    BOOL ready=u32_connect();
+    t->input_busy=0;
+    if(!ready)return t;
+#endif
+    t->input_attempted=1;
+    t->input_registered=u32_shared_input(t,CIUKI_USER_INPUT_REGISTER,0,0);
+#ifndef W32_HOST_MODEL
+    if(!t->input_registered)t->input_attempted=0;
+#endif
+  }
+  return t;
+}
+void u32_shared_input_answer(const struct ciuki_user_input *r,DWORD token) {
+  for(UINT i=0;token && i<U32_THREADS;i++)if(threads[i].input_busy && threads[i].input_target==r->tid && threads[i].input_token==token)
+    threads[i].input_reply=*r;
+  struct u32_thread *t=u32_existing_thread(r->tid);
+  if(!t)return;
+  t->input->focus=(HWND)(uintptr_t)r->focus;
+  t->input->focus_tid=r->focus_tid;
+  t->input->active=(HWND)(uintptr_t)r->active;
+  t->input->active_background=(HWND)(uintptr_t)r->background;
+  for(UINT k=0;k<256;k++) {
+    UINT bits=(r->keys[k/4]>>((k%4)*2))&3;
+    t->input->keys[k]=(bits&1) | (bits&2 ? 128 : 0);
+  }
+  /* A native activation or an application callback may mutate input while
+   * this thread waits for the server. Preserve those newer fields until
+   * the outer request has returned, then publish them separately. */
+  if(t->input_pending&CIUKI_USER_INPUT_FOCUS){t->input->focus=t->pending_input.focus;t->input->focus_tid=t->pending_input.focus_tid;}
+  if(t->input_pending&CIUKI_USER_INPUT_ACTIVE){t->input->active=t->pending_input.active;t->input->active_background=t->pending_input.active_background;}
+  if(t->input_pending&CIUKI_USER_INPUT_KEYS)w32_copy(t->input->keys,t->pending_input.keys,256);
+}
+static BOOL shared_input_request(struct u32_thread *t,UINT action,DWORD from,DWORD peer,UINT mask) {
+  if(!t || t->input_busy || u32_exiting)return 0;
+  t->input_busy=1;
+  t->input_target=from;
+  struct ciuki_user_input q={.version=CIUKI_USER_INPUT_VERSION,.size=sizeof(q),
+      .action=action,.tid=from,.peer_tid=peer,.mask=mask,
+      .focus=U32_PTR(t->input->focus),.active=U32_PTR(t->input->active),
+      .background=U32_PTR(t->input->active_background),.capture=U32_PTR(u32_capture)};
+  q.focus_tid=GetWindowThreadProcessId(t->input->focus,0);
+  q.active_tid=GetWindowThreadProcessId(t->input->active,0);
+  q.capture_tid=GetWindowThreadProcessId(u32_capture,0);
+  for(UINT k=0;k<256;k++)q.keys[k/4]|=((t->input->keys[k]&1) | (t->input->keys[k]&128 ? 2 : 0))<<((k%4)*2);
+  t->input_reply.action=0;
+  t->input_token=0;
+  BOOL ok=u32_wire_token(0,DESK_V3_THREAD_INPUT,&q,sizeof(q),-1,&t->input_token);
+  t->input_busy=0;t->input_target=0;t->input_token=0;
+  BOOL complete=ok && (action==CIUKI_USER_INPUT_REMOVE || t->input_reply.action==action);
+  UINT pending=t->input_pending;t->input_pending=0;
+  struct ciuki_user_input answer=t->input_reply;
+  if(complete && pending && action!=CIUKI_USER_INPUT_REMOVE) {
+    shared_input_request(t,CIUKI_USER_INPUT_SET,t->id,0,pending);
+    t->input_reply=answer;
+  }
+  return complete;
+}
+BOOL u32_shared_input(struct u32_thread *t,UINT action,DWORD peer,UINT mask) {
+  return t && shared_input_request(t,action,t->id,peer,mask);
+}
+void u32_shared_input_set(struct u32_thread *t,UINT mask) {
+  if(t && t->input_busy) {t->pending_input=*t->input;t->input_pending|=mask;return;}
+  if(t && t->input_registered)u32_shared_input(t,CIUKI_USER_INPUT_SET,0,mask);
+}
+struct u32_thread *u32_existing_thread(DWORD id) {
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id==id) return &threads[i];
+  return 0;
+}
+/* fx-wormsmouse round 3: this process's thread slot I (0..U32_THREADS-1), or 0 when unused. */
+struct u32_thread *u32_thread_slot(UINT i) { return i<U32_THREADS && threads[i].id ? &threads[i] : 0; }
+/* Input attachment is a graph: removing A-B must preserve an A-C-B path.
+ * State lives in a member's embedded record; rebuild before a member exits. */
+static uint8_t input_edges[U32_THREADS][U32_THREADS];
+BOOL u32_input_attached(DWORD a, DWORD b) {
+  if(!a || !b)return 0;
+  if(a==b)return 1;
+  struct u32_thread *current=u32_existing_thread(u32_tid());
+  if(current && current->input_registered && !current->input_busy) {
+    return shared_input_request(current,CIUKI_USER_INPUT_CHECK,a,b,0) && current->input_reply.mask;
+  }
+  struct u32_thread *x = u32_existing_thread(a), *y = u32_existing_thread(b);
+  return x && y && x->input == y->input;
+}
+static void input_rebuild(struct u32_input_state *a, struct u32_input_state *b) {
+  struct u32_input_state state[U32_THREADS];
+  uint8_t visited[U32_THREADS] = {0};
+  for (UINT i=0;i<U32_THREADS;i++)
+    if (threads[i].id) {
+      state[i] = *threads[i].input;
+      if (threads[i].input==a || threads[i].input==b) w32_fill(state[i].keys,0,sizeof(state[i].keys));
+    }
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id && !visited[i]) {
+    UINT members[U32_THREADS], count=1;
+    members[0]=i; visited[i]=1;
+    for (UINT j=0;j<count;j++) for (UINT k=0;k<U32_THREADS;k++)
+      if (threads[k].id && !visited[k] && input_edges[members[j]][k]) {
+        visited[k]=1; members[count++]=k;
+      }
+    threads[i].own_input=state[i];
+    struct u32_input_state *shared=&threads[i].own_input;
+    for (UINT j=0;j<count;j++) threads[members[j]].input=shared;
+  }
+  /* All memberships must be published before pruning a split component. */
+  for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
+    struct u32_input_state *shared=threads[i].input;
+    struct u32_window *f=u32_window(shared->focus), *active=u32_window(shared->active);
+    if (!f || !u32_input_attached(f->tid, threads[i].id)) shared->focus=0;
+    if (!active || !u32_input_attached(active->tid, threads[i].id)) shared->active=0;
+    struct u32_window *background=u32_window(shared->active_background);
+    if (!background || !u32_input_attached(background->tid,threads[i].id))shared->active_background=0;
+  }
+}
+BOOL W32API AttachThreadInput(DWORD from, DWORD to, BOOL attach) {
+  U32_GUARD;
+  struct u32_thread *caller=u32_thread();
+  if(caller && caller->input_registered) {
+    if(!from || from==to)return 0;
+    return shared_input_request(caller,attach ? CIUKI_USER_INPUT_ATTACH : CIUKI_USER_INPUT_DETACH,from,to,0);
+  }
+  struct u32_thread *a=u32_existing_thread(from), *b=u32_existing_thread(to);
+  if (!from || from==to || !a || !b) return 0;
+  UINT x=(UINT)(a-threads), y=(UINT)(b-threads);
+  if (attach) {
+    if (input_edges[x][y]==255) return 0;
+    struct u32_input_state merged=*b->input;
+    if (!merged.focus) merged.focus=a->input->focus;
+    if (!merged.active) {
+      merged.active=a->input->active;
+      merged.active_background=a->input->active_background;
+    }
+    *a->input=*b->input=merged;
+    input_edges[x][y]++; input_edges[y][x]++;
+  } else {
+    if (!input_edges[x][y]) return 0;
+    input_edges[x][y]--; input_edges[y][x]--;
+  }
+  input_rebuild(a->input,b->input);
+  return 1;
+}
+void u32_input_detach(DWORD id) {
+  struct u32_thread *t=u32_existing_thread(id);
+  if (!t) return;
+  if(t->input_registered && u32_connected())u32_shared_input(t,CIUKI_USER_INPUT_REMOVE,0,0);
+  UINT x=(UINT)(t-threads);
+  for (UINT i=0;i<U32_THREADS;i++) input_edges[x][i]=input_edges[i][x]=0;
+  input_rebuild(t->input,0);
+}
+void u32_keyboard_reset(void) {
+  for (UINT i=0;i<U32_THREADS;i++) {
+    threads[i].keyboard_layout=0;threads[i].dead_accent=0;threads[i].dead_layout=0;
+  }
+}
+void u32_keyboard_prune(UINT mask) {
+  for (UINT i=0;i<U32_THREADS;i++) {
+    struct u32_thread *t=&threads[i];
+    if (t->keyboard_layout && !(mask&(1u<<(t->keyboard_layout-1)))) {
+      t->keyboard_layout=0;t->dead_accent=0;t->dead_layout=0;
+    }
+  }
+}
 struct u32_window *u32_window(HWND h) {
   for (UINT i = 0; i < U32_WINDOWS; i++)
     if (h && u32_windows[i].handle == h)
@@ -174,6 +421,28 @@ UINT u32_utf8(char *out, UINT cap, const char *s) {
   out[n] = 0;
   return n;
 }
+/* fx-xprocwin round 7: w32srv requests made by this process (a host count:
+ * fx-wormsplay measured ~350 a second from per-frame IsWindow /
+ * IsWindowVisible on other processes' handles). */
+UINT u32_directory_rpcs;
+/* The highest window handle w32srv has named to this process (its own
+ * allocations and the records it read). w32srv hands out window handles
+ * from a counter that only grows (apps/w32srv/directory.c wr_new_id; the
+ * reserved block is checkpointed, so a restarted server continues above
+ * it): a handle at or below this one that w32srv no longer knows was
+ * destroyed and names no window again, so its "invalid window" answer can be
+ * kept (u32_directory_window). A higher handle may not exist yet and is
+ * always asked. */
+static uint32_t directory_highest;
+/* The largest reply w32srv gives to OP (w32/server.h
+ * w32r_directory_reply_max). The transport refuses a reply larger than the
+ * capacity it is given and drops the channel (ntdll server.c progress), so
+ * the bound is the server's own; other operations keep W32R_MAX. */
+static DWORD reply_bound(UINT op) {
+  return op >= W32R_ATOM_ADD && w32r_directory_reply_max(op) < W32R_DATA
+             ? sizeof(struct w32r_reply) + w32r_directory_reply_max(op)
+             : W32R_MAX;
+}
 BOOL u32_directory(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
                    const char *name, const void *data, DWORD n,
                    struct w32r_reply *reply, void *result, DWORD cap) {
@@ -184,17 +453,20 @@ BOOL u32_directory(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
 BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
                    const char *name, const void *data, DWORD n,
                    struct w32r_reply *reply, void *result, DWORD cap) {
+  /* fx-w32first: a directory read sees this process's deferred changes. */
+  if (u32_sync_deferred && (op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM || op == W32R_WINDOW_CLASS ||
+                            op == W32R_WINDOW_CHILDREN))
+    u32_sync_flush();
   const char *utf8=name ? name : "";
   unsigned length=w32_strlen(utf8);
   if (length>1020) return u32_fail(87);
   DWORD len = w32_strlen(utf8) + 1,
-        total = sizeof(struct w32r_request) + 1 + len + n;
-  uint8_t *in = u32_alloc(total), *out = u32_alloc(W32R_MAX);
-  if (!in || !out) {
-    u32_free(in);
-    u32_free(out);
+        total = sizeof(struct w32r_request) + 1 + len + n, bound = reply_bound(op);
+  /* fx-xprocwin round 7: one heap block of the request and the largest
+   * reply w32srv can give to OP (no 64 KiB reply buffer per lookup). */
+  uint8_t *in = u32_alloc(total + bound), *out = in ? in + total : 0;
+  if (!in)
     return 0;
-  }
   struct w32r_request r = {.version = 1,
                            .op = op,
                            .key = U32_PTR(h),
@@ -210,7 +482,8 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
   if (n)
     w32_copy(in + sizeof(r) + 1 + len, data, n);
   DWORD used = 0;
-  DWORD e = u32_backend.rpc(in, total, out, W32R_MAX, &used);
+  DWORD e = u32_backend.rpc(in, total, out, bound, &used);
+  u32_directory_rpcs++;
   if (!e) {
     if (used < sizeof(*reply))
       e = 13;
@@ -223,22 +496,64 @@ BOOL u32_directory_utf8(UINT op, HWND h, DWORD index, DWORD type, DWORD flags,
         e = 13;
       if (!e && reply->data_bytes)
         w32_copy(result, out + sizeof(*reply), reply->data_bytes);
+      if (!e && (op == W32R_WINDOW_ALLOC || op == W32R_WINDOW_GET || op == W32R_WINDOW_ENUM) &&
+          reply->key > directory_highest && reply->key < 0x80000000u)
+        directory_highest = reply->key;
     }
   }
   u32_free(in);
-  u32_free(out);
   return e ? u32_fail(e) : 1;
 }
-BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
-  uint8_t b[1045];
-  struct w32r_reply r;
-  if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b)) ||
-      r.data_bytes < 25)
+/* fx-wormsplay: window handles this process destroyed. w32srv allocates
+ * handles from a counter that only grows (apps/w32srv/directory.c
+ * wr_new_id), so a handle freed here names no window ever again: USER
+ * answers for it as an invalid window at once, as Windows 98 does from
+ * USER's own heap and Wine 10.0 from its shared handle table
+ * (dlls/win32u/handle.c get_user_handle_ptr, a freed entry), without a
+ * window-server round trip. Trial upd12q: Worms Armageddon's front end asks
+ * IsWindow/IsWindowVisible about the controls of a closed screen on every
+ * frame; each answer was a W32R_WINDOW_GET to w32srv with a 64 KiB reply
+ * buffer (about 350 a second, half of the game thread's time in the
+ * kernel). The ring keeps the most recent ones; an older handle is asked
+ * of w32srv as before. */
+#define U32_RETIRED 256
+static uint32_t retired[U32_RETIRED];
+static UINT retired_next;
+void u32_handle_retired(HWND h) {
+  if (!h)
+    return;
+  retired[retired_next++ % U32_RETIRED] = U32_PTR(h);
+}
+BOOL u32_handle_is_retired(HWND h) {
+  uint32_t v = U32_PTR(h);
+  if (!v)
     return 0;
-  w32_copy(v, b, 24);
+  for (UINT i = 0; i < U32_RETIRED; i++)
+    if (retired[i] == v)
+      return 1;
+  return 0;
+}
+BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
+  uint8_t b[sizeof(struct w32r_window) + W32R_NAME];
+  struct w32r_reply r;
+  if (u32_handle_is_retired(h) && !u32_window(h))
+    return u32_fail(1400); /* ERROR_INVALID_WINDOW_HANDLE, as w32srv answers */
+  if (!u32_directory(W32R_WINDOW_GET, h, 0, 0, 0, "", 0, 0, &r, b, sizeof(b))) {
+    /* fx-xprocwin round 7: a window another process destroyed answers as
+     * invalid from now on without a round trip, as the handles this process
+     * destroyed do (Windows 98 reads USER's heap, Wine 10.0 its shared
+     * handle table; neither asks a server). Only a handle w32srv has
+     * already issued: its handles are never reused. */
+    if (GetLastError() == 1400 && U32_PTR(h) <= directory_highest)
+      u32_handle_retired(h);
+    return 0;
+  }
+  if (r.data_bytes < sizeof(*v) + 1)
+    return 0;
+  w32_copy(v, b, sizeof(*v));
   if (title) {
     UINT at = 0;
-    const uint8_t *p = b + 24;
+    const uint8_t *p = b + sizeof(*v);
     while (*p && at < 255) {
       unsigned c = *p++;
       if (c >= 0xe0) {
@@ -255,15 +570,312 @@ BOOL u32_directory_window(HWND h, struct w32r_window *v, char *title) {
   }
   return 1;
 }
+/* fx-claude-w32ui: the directory record (owner, parent, class, style,
+ * title; no position) is sent to w32srv only when it changed. Every
+ * placement called this: a window dragged at the desktop cost one
+ * synchronous w32srv round trip per pointer motion (DESK_CONFIGURE ->
+ * u32_set_window_pos -> here), waiting behind whatever the single-threaded
+ * server was doing (an installer's registry writes). The visible-area
+ * cache still follows every placement. */
+static BOOL same_bytes(const void *a, const void *b, UINT n) {
+  const uint8_t *x = a, *y = b;
+  for (UINT i = 0; i < n; i++)
+    if (x[i] != y[i])
+      return 0;
+  return 1;
+}
+/* fx-w32first: while a window is being created (CreateWindowEx, the
+ * controls of a dialog template), a change to a window that already has its
+ * directory record (title from WM_NCCREATE, WS_VISIBLE from the show) is
+ * recorded and sent once when the outermost creation ends, instead of one
+ * synchronous w32srv round trip per change. USER keeps every window of the
+ * process locally, so this process sees the new state at once (Windows 98
+ * keeps window management in USER itself, Resource Kit chapter 28, "Core
+ * System Components"). Another process can only see it through w32srv, so
+ * any directory read and any message to another thread flushes first. */
+UINT u32_sync_deferred;
+static DWORD hold_tid;
+static UINT hold_depth;
+/* One creating thread holds at a time (USER is released around desktop
+ * waits, so another thread may create meanwhile: it just sends at once). */
+BOOL u32_sync_begin(void) {
+  DWORD tid = u32_tid();
+  if (hold_depth && hold_tid != tid)
+    return 0;
+  hold_tid = tid;
+  hold_depth++;
+  return 1;
+}
+void u32_sync_end(BOOL held) {
+  if (!held || !hold_depth)
+    return;
+  if (!--hold_depth) {
+    hold_tid = 0;
+    if (u32_sync_deferred)
+      u32_sync_flush();
+  }
+}
+#ifdef W32_HOST_MODEL
+UINT u32_sync_rpcs; /* host tests: WINDOW_SET round trips sent */
+#endif
+static BOOL sync_now(struct u32_window *w);
 BOOL u32_sync_window(struct u32_window *w) {
-  uint8_t data[1045];
-  struct w32r_window v = {U32_PTR(w->handle), w->pid,       w->tid,
-                          U32_PTR(w->parent), w->cls->atom, w->style};
-  w32_copy(data, &v, 24);
-  UINT n = u32_utf8((char *)data + 24, 1021, w->title);
+  if (hold_depth && w->synced && hold_tid == u32_tid()) {
+    if (!w->sync_deferred) {
+      w->sync_deferred = 1;
+      u32_sync_deferred++;
+    }
+    u32_display_cache();
+    return 1;
+  }
+  if (w->sync_deferred) {
+    w->sync_deferred = 0;
+    u32_sync_deferred--;
+  }
+  return sync_now(w);
+}
+BOOL u32_sync_flush(void) {
+  BOOL ok = 1;
+  for (UINT i = 0; u32_sync_deferred && i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    if (!w->handle || !w->sync_deferred)
+      continue;
+    w->sync_deferred = 0;
+    u32_sync_deferred--;
+    if (!sync_now(w))
+      ok = 0;
+  }
+  return ok;
+}
+void u32_sync_forget(struct u32_window *w) {
+  if (w->sync_deferred) {
+    w->sync_deferred = 0;
+    u32_sync_deferred--;
+  }
+}
+/* fx-xprocwin: the whole directory record of a window, as Wine 10.0's
+ * server keeps it for every process (server/window.c: style, ex_style, id,
+ * instance, is_unicode, window and client rectangles, z-order), so another
+ * process's USER answers GetWindowRect, GetClientRect, GetWindowLong,
+ * GetDlgItem and the rest for it (win32u/window.c get_window_long_size,
+ * get_window_rects: WND_OTHER_PROCESS asks the server). Windows 98 keeps
+ * these structures in USER's heap in the shared arena every process reads
+ * (Windows 98 Resource Kit, chapter 28, "Core System Components": "The
+ * Windows 98 core components and shared DLLs reside in the shared address
+ * space between 2 GB and 3 GB. This makes them available to all
+ * applications"). The rectangles are in the parent's client coordinates,
+ * screen coordinates for a top-level window. */
+static BOOL password_edit(const struct u32_window *w) {
+  static const char edit[] = "EDIT";
+  if (!(w->style & 0x20u /* ES_PASSWORD */) || !w->cls)
+    return 0;
+  UINT i = 0;
+  for (; edit[i]; i++) {
+    char c = w->cls->name[i];
+    if ((c >= 'a' && c <= 'z' ? c - 32 : c) != edit[i])
+      return 0;
+  }
+  return !w->cls->name[i];
+}
+static void record_of(struct u32_window *w, struct w32r_window *v) {
+  RECT inset;
+  u32_client_insets(w, &inset);
+  LONG width = w->rect.right - w->rect.left - inset.left - inset.right,
+       height = w->rect.bottom - w->rect.top - inset.top - inset.bottom;
+  LONG left = w->rect.left + inset.left, top = w->rect.top + inset.top;
+  *v = (struct w32r_window){.hwnd = U32_PTR(w->handle),
+                            .pid = w->pid,
+                            .tid = w->tid,
+                            .parent = U32_PTR(w->parent),
+                            .class_atom = w->cls->atom,
+                            .flags = w->style,
+                            .owner = U32_PTR(w->owner),
+                            .exstyle = w->exstyle,
+                            .id = w->id,
+                            .instance = U32_PTR(w->instance),
+                            .state = (w->unicode ? W32R_WINDOW_UNICODE : 0) |
+                                     ((uint32_t)(w->cls->c.cbWndExtra > 0 ? w->cls->c.cbWndExtra : 0) << W32R_WINDOW_EXTRA_SHIFT),
+                            .window_left = w->rect.left,
+                            .window_top = w->rect.top,
+                            .window_right = w->rect.right,
+                            .window_bottom = w->rect.bottom,
+                            .client_left = left,
+                            .client_top = top,
+                            .client_right = left + (width > 0 ? width : 0),
+                            .client_bottom = top + (height > 0 ? height : 0),
+                            .z = w->z};
+}
+#define RECORD_IDENTITY ((UINT)__builtin_offsetof(struct w32r_window, window_left))
+/* fx-xprocwin: a window's published text. The text of a password edit
+ * control never leaves its process through the directory (another
+ * process's GetWindowText reads the directory). */
+static const char *published_title(const struct u32_window *w) {
+  return password_edit(w) ? "" : w->title;
+}
+static BOOL same_title(const struct u32_window *w) {
+  const char *t = published_title(w);
+  for (UINT i = 0; i < sizeof(w->title); i++) {
+    if (w->synced_title[i] != t[i])
+      return 0;
+    if (!t[i])
+      return 1;
+  }
+  return 1;
+}
+/* fx-xprocwin: the geometry of a window (rectangles, stacking) is
+ * published lazily, never inside the placement (fx-claude-w32ui: a window
+ * dragged at the desktop made one synchronous w32srv round trip per pointer
+ * motion; idle_test.inc test_placement_directory_traffic). A placement
+ * only marks it (u32_geometry_touch, called by u32_display_cache, which
+ * follows every placement and restacking); the changed rectangles of every
+ * window of the process go to w32srv in one W32R_WINDOW_PLACE request:
+ *  - when the program placed a window itself (not inside a desktop event:
+ *    a drag, a zoom, the desktop's stacking), before its next message to a
+ *    thread of another process and before its next reply (u32_message):
+ *    a program that moves its window in a sent message, as WINHLP32 does
+ *    for WinHelp's HELP_SETWINPOS, has moved it for the caller when the
+ *    caller's SendMessage returns;
+ *  - with any identity change of the window (WINDOW_SET carries the whole
+ *    record);
+ *  - at the thread's idle point (an empty PeekMessage, a message wait) once
+ *    the geometry has been still for U32_GEOMETRY_SETTLE ms, or has waited
+ *    U32_GEOMETRY_HOLD ms (u32_geometry_due bounds the wait): a continuous
+ *    drag costs at most one request per HOLD, and none while it moves
+ *    faster than SETTLE between events. */
+#define U32_GEOMETRY_SETTLE 50u
+#define U32_GEOMETRY_HOLD 500u
+static BOOL geometry_waiting, geometry_eager;
+static DWORD geometry_touched, geometry_since;
+UINT u32_geometry_lazy;
+#ifdef W32_HOST_MODEL
+UINT u32_place_rpcs; /* host tests: W32R_WINDOW_PLACE requests sent */
+#endif
+void u32_geometry_touch(void) {
+  DWORD now = u32_ticks();
+  if (!geometry_waiting) {
+    geometry_waiting = 1;
+    geometry_since = now;
+  }
+  geometry_touched = now;
+  if (!u32_geometry_lazy)
+    geometry_eager = 1;
+}
+static BOOL geometry_flush(void);
+BOOL u32_geometry_flush(void) {
+  if (!geometry_eager)
+    return 1;
+  DWORD saved = GetLastError(); /* a flush ahead of a call never leaves its error */
+  BOOL ok = geometry_flush();
+  SetLastError(saved);
+  return ok;
+}
+static BOOL geometry_flush(void) {
+  geometry_waiting = geometry_eager = 0;
+  DWORD self = u32_pid();
+  struct w32r_window_place *batch = 0;
+  UINT n = 0;
+  BOOL ok = 1;
+  for (UINT i = 0; i < U32_WINDOWS; i++) {
+    struct u32_window *w = &u32_windows[i];
+    /* A window whose record waits for the end of its creation is sent
+     * whole then (u32_sync_flush); one not yet in the directory has none. */
+    if (!w->handle || !w->synced || w->sync_deferred || w->pid != self || !w->cls)
+      continue;
+    struct w32r_window v;
+    record_of(w, &v);
+    if (same_bytes(&w->synced_record, &v, sizeof(v)))
+      continue;
+    if (!same_bytes(&w->synced_record, &v, RECORD_IDENTITY)) {
+      /* an identity change nobody published (USER restacking changes the
+       * topmost bit of owned windows): the whole record */
+      if (!sync_now(w))
+        ok = 0;
+      continue;
+    }
+    if (!batch && !(batch = u32_alloc(W32R_PLACE_MAX * sizeof(*batch))))
+      return 0;
+    batch[n++] = (struct w32r_window_place){v.hwnd, v.window_left, v.window_top, v.window_right,
+                                            v.window_bottom, v.client_left, v.client_top,
+                                            v.client_right, v.client_bottom, v.z};
+    /* Published, or given up until the next change: a refused request is
+     * never retried at every idle point. */
+    w->synced_record = v;
+    if (n == W32R_PLACE_MAX) {
+      struct w32r_reply r;
+#ifdef W32_HOST_MODEL
+      u32_place_rpcs++;
+#endif
+      if (!u32_directory(W32R_WINDOW_PLACE, 0, 0, 0, 0, "", batch, n * sizeof(*batch), &r, 0, 0))
+        ok = 0;
+      n = 0;
+    }
+  }
+  if (n) {
+    struct w32r_reply r;
+#ifdef W32_HOST_MODEL
+    u32_place_rpcs++;
+#endif
+    if (!u32_directory(W32R_WINDOW_PLACE, 0, 0, 0, 0, "", batch, n * sizeof(*batch), &r, 0, 0))
+      ok = 0;
+  }
+  u32_free(batch);
+  return ok;
+}
+/* Whatever waits, now (host tests settle a fixture before measuring an
+ * idle wait; a wait right after placements wakes once to publish them). */
+BOOL u32_geometry_publish(void) {
+  if (!geometry_waiting)
+    return 1;
+  DWORD saved = GetLastError();
+  BOOL ok = geometry_flush();
+  SetLastError(saved);
+  return ok;
+}
+DWORD u32_geometry_due(void) {
+  if (!geometry_waiting)
+    return 0xffffffffu;
+  DWORD now = u32_ticks(), quiet = now - geometry_touched, held = now - geometry_since;
+  if (quiet >= U32_GEOMETRY_SETTLE || held >= U32_GEOMETRY_HOLD) {
+    DWORD saved = GetLastError();
+    geometry_flush();
+    SetLastError(saved);
+    return 0xffffffffu;
+  }
+  DWORD a = U32_GEOMETRY_SETTLE - quiet, b = U32_GEOMETRY_HOLD - held;
+  return a < b ? a : b;
+}
+static BOOL sync_now(struct u32_window *w) {
+  uint8_t data[sizeof(struct w32r_window) + W32R_NAME];
+  /* fx-wormsauto: the owner too (GW_OWNER across processes); fx-xprocwin:
+   * the whole record (record_of). */
+  struct w32r_window v;
+  record_of(w, &v);
+  w32_copy(data, &v, sizeof(v));
+  UINT n = u32_utf8((char *)data + sizeof(v), W32R_NAME, published_title(w));
+  /* Compared by bytes (review P2: two titles collided under a 32-bit
+   * hash), the fixed fields and the title USER holds. fx-xprocwin: a
+   * change of the geometry alone waits for u32_geometry_flush. */
+  if (w->synced && same_bytes(&w->synced_record, &v, RECORD_IDENTITY) && same_title(w)) {
+    if (!same_bytes(&w->synced_record, &v, sizeof(v)))
+      u32_geometry_touch();
+    u32_display_cache();
+    return 1;
+  }
   struct w32r_reply r;
-  BOOL ok = u32_directory(W32R_WINDOW_SET, w->handle, 0, 0, 0, "", data, 25 + n,
+#ifdef W32_HOST_MODEL
+  u32_sync_rpcs++;
+#endif
+  BOOL ok = u32_directory(W32R_WINDOW_SET, w->handle, 0, 0, 0, "", data, sizeof(v) + 1 + n,
                           &r, 0, 0);
+  if (ok) {
+    w->synced = 1;
+    w->synced_record = v;
+    const char *t = published_title(w);
+    UINT k = 0;
+    for (; k + 1 < sizeof(w->synced_title) && t[k]; k++)
+      w->synced_title[k] = t[k];
+    w32_fill(w->synced_title + k, 0, sizeof(w->synced_title) - k);
+  }
   u32_display_cache();
   return ok;
 }
@@ -342,7 +954,18 @@ BOOL W32API PtInRect(const RECT *r, POINT p) {
 }
 #ifndef W32_HOST_MODEL
 void *memcpy(void *d, const void *s, size_t n) { return w32_copy(d, s, n); }
+void *memmove(void *d,const void *s,size_t n) {
+  uint8_t *to=d;const uint8_t *from=s;
+  if((uintptr_t)to>(uintptr_t)from) { while(n) { --n;to[n]=from[n]; } }
+  else for(size_t i=0;i<n;i++) to[i]=from[i];
+  return d;
+}
 void *memset(void *d, int c, size_t n) { return w32_fill(d, c, n); }
+int memcmp(const void *a,const void *b,size_t n) {
+  const uint8_t *x=a,*y=b;
+  for(size_t i=0;i<n;i++) if(x[i]!=y[i]) return x[i]-y[i];
+  return 0;
+}
 int strcmp(const char *a, const char *b) {
   while (*a && *a == *b)
     a++, b++;
@@ -357,134 +980,36 @@ int strncmp(const char *a, const char *b, size_t n) {
 
 /* The desktop owns this existing plain configuration file. Only its keyboard
  * and double-click keys cross this boundary; the desktop theme never does. */
-static int compare_prefix(const char *a, const char *b, UINT n) {
-  for (UINT i = 0; i < n; i++)
-    if (a[i] != b[i])
-      return 1;
-  return 0;
-}
-/* Merge only the shared appearance keys. CREATE_NEW serializes writers;
- * flush and replace publish a complete file, preserving unrelated settings. */
-BOOL u32_appearance_commit(const struct appearance *a) {
-  if(!ap_valid(a)) return u32_fail(87);
-  char *data=u32_alloc(32769), *output=u32_alloc(32769+AP_HEX_BYTES+64);
-  if(!data || !output) { u32_free(data); u32_free(output); return u32_fail(8); }
-  char hex[AP_HEX_BYTES+1]; ap_encode(a,hex);
-  UINT saved=u32_suspend(); DWORD count=0, used=0, error=0;
-  const char *path="C:\\system\\settings\\desktop.cfg";
-  const char *temporary="C:\\system\\settings\\desktop.cfg.appearance.tmp";
-  HANDLE in=CreateFileA(path,0x80000000u,7,0,3,0,0);
-  if(in!=K32_INVALID) {
-    if(!ReadFile(in,data,32768,&count,0) || count==32768) error=13;
-    CloseHandle(in);
-  } else if(GetLastError()!=2 && GetLastError()!=3) error=GetLastError();
-  data[count]=0;
-  for(DWORD at=0; !error && at<count;) {
-    DWORD start=at; while(at<count && data[at]!='\n') at++;
-    if(at<count) at++;
-    DWORD n=at-start;
-    if((n>=11 && !compare_prefix(data+start,"appearance=",11)) ||
-       (n>=14 && !compare_prefix(data+start,"desktop_color=",14))) continue;
-    w32_copy(output+used,data+start,n); used+=n;
-  }
-  if(used && output[used-1]!='\n') output[used++]='\n';
-  w32_copy(output+used,"appearance=",11); used+=11;
-  w32_copy(output+used,hex,AP_HEX_BYTES); used+=AP_HEX_BYTES; output[used++]='\n';
-  w32_copy(output+used,"desktop_color=",14); used+=14;
-  ap_hexword(output+used,a->item[AP_DESKTOP].colour,6); used+=6; output[used++]='\n';
-  HANDLE out=K32_INVALID;
-  if(!error) {
-    out=CreateFileA(temporary,0x40000000u,0,0,1,0,0);
-    if(out==K32_INVALID) error=GetLastError();
-  }
-  if(out!=K32_INVALID) {
-    DWORD written=0;
-    if(!WriteFile(out,output,used,&written,0) || written!=used || !FlushFileBuffers(out)) error=GetLastError() ? GetLastError() : 29;
-    CloseHandle(out);
-    if(!error) {
-      int32_t status=(int32_t)u32_backend.gate(CIUKI_SYS_RENAME,
-        U32_PTR("/system/settings/desktop.cfg.appearance.tmp"),U32_PTR("/system/settings/desktop.cfg"),0);
-      if(status<0) error=status==-13 ? 5 : 29;
-    }
-    if(error) DeleteFileA(temporary);
-  }
-  u32_resume(saved); u32_free(data); u32_free(output);
-  return error ? u32_fail(error) : 1;
-}
-/* G12: the desktop owns session settings (keyboard repeat, double-click, wheel) and requested durable writes;
- * G23: the appearance record and the layout still come from the plain configuration file. */
+/* fx-xprocwin round 5 (lead decision 1): USER no longer writes desktop.cfg. SystemParametersInfo's appearance
+ * writes go to the desktop (system.c appearance_spi_send, DESK_APPEARANCE_SPI), which owns that file and the
+ * profile's own copy (fx-settings-save-2) and saves the record in its own units. */
+/* The desktop owns the resident input/appearance snapshot. Refresh over
+ * its channel only: no settings file, registry or drive admission in a
+ * message/ping/input path (fx-q3resp). Explicit preference setters retain
+ * their existing durable-write semantics. */
 void u32_settings(void) {
-  static BOOL read_once, reading;
-  if (u32_input_depth || reading)
-    return;                      /* never a file read or a wire round trip inside an input event */
-  u32_input_refresh();
-  static DWORD last;
-  DWORD now = u32_ticks();
-  if (read_once && (DWORD)(now - last) < 1000)
-    return;
-  read_once = 1;
-  last = now;
-  DWORD saved_error = GetLastError();
-  char *data = u32_alloc(32769);
-  if (!data) {
-    SetLastError(saved_error);
-    return;                      /* retried after a second (Codex review P2: the guard was left set) */
-  }
-  reading = 1;
-  UINT saved = u32_suspend();
-  HANDLE file = CreateFileA("C:\\system\\settings\\desktop.cfg", 0x80000000, 7,
-                            0, 3, 0, 0);
-  DWORD count = 0;
-  BOOL ok = file != K32_INVALID && ReadFile(file, data, 32768, &count, 0);
-  if (file != K32_INVALID)
-    CloseHandle(file);
-  u32_resume(saved);
-  if (ok && count <= 32768) {
-    data[count] = 0;
-    struct appearance appearance;
-    if(ap_settings_decode(&appearance,data,count)) {
-      char encoded[AP_HEX_BYTES+1]; ap_encode(&appearance,encoded); u32_appearance_load(encoded);
-    } else u32_appearance_load("");
-    for (char *line = data; *line;) {
-      char *end = line;
-      while (*end && *end != '\n')
-        end++;
-      char finish = *end;
-      *end = 0;
-      if (w32_strlen(line) >= 11 && !compare_prefix(line, "keyboard=it", 11))
-        u32_layout = 1;
-      else if (w32_strlen(line) >= 11 &&
-               !compare_prefix(line, "keyboard=us", 11))
-        u32_layout = 0;
-      else if (w32_strlen(line) >= 16 &&
-               !compare_prefix(line, "double_click_ms=", 16)) {
-        UINT n = 0;
-        for (char *v = line + 16; *v >= '0' && *v <= '9' && n <= 5000; v++)
-          n = n * 10 + (*v - '0');
-        if (n >= 200 && n <= 900)
-          SetDoubleClickTime(n);
-      }
-      if (!finish)
-        break;
-      line = end + 1;
-    }
-  }
-  u32_free(data);
-  SetLastError(saved_error);
-  reading = 0;
+  if (!u32_input_depth) u32_input_refresh();
 }
 
 void u32_clear_thread_input(void) {
   for (UINT i=0;i<U32_THREADS;i++) if (threads[i].id) {
     threads[i].dead_accent=0;
-    w32_fill(threads[i].keys,0,256);threads[i].text_count=0;
-    threads[i].key_window=threads[i].translate_window=0;threads[i].key_lparam=0;
+    w32_fill(threads[i].input->keys,0,256);threads[i].text_count=0;
+    threads[i].key_window=0;threads[i].key_lparam=0;threads[i].key_typed=0;
+    u32_key_clear(&threads[i]);
   }
 }
 BOOL u32_exiting;
 /* TID zero selects every thread of the process (DLL_PROCESS_DETACH). */
 static void cleanup_thread(DWORD tid, UINT mode) {
   BOOL identity = 0;
+  /* The victim's WinEvent callbacks may address reclaimed thread state.
+   * Remove them before destruction publishes any window events. */
+  u32_winevent_cleanup(tid);
+  /* fx-cxstackrec: the victim's clipboard RPC and frame-clip scopes are USER
+   * heap records; drop them before any window is destroyed or repainted. */
+  u32_clip_rpc_cleanup(tid);
+  u32_frame_clip_cleanup(tid);
   for (UINT i = 0; i < U32_WINDOWS; i++) {
     struct u32_window *w = &u32_windows[i];
     if (w->handle && (!tid || w->tid == tid)) {
@@ -497,8 +1022,11 @@ static void cleanup_thread(DWORD tid, UINT mode) {
   for (UINT i = 0; i < U32_TIMERS; i++)
     if (!tid || u32_timers[i].tid == tid) w32_fill(&u32_timers[i], 0, sizeof(u32_timers[i]));
   u32_hooks_cleanup(tid);
+  u32_callbacks_cleanup(tid); /* fx-gap61 w32r4 */
+  u32_hotkeys_cleanup(0, tid); /* fx-gap61 w32r4: RegisterHotKey of the thread */
   u32_clipboard_cleanup(tid);
   u32_desktop_cleanup(tid);
+  u32_imm_cleanup(tid);
   for (UINT i = 0; i < U32_THREADS; i++) {
     struct u32_thread *t = &threads[i];
     if (t->id && (!tid || t->id == tid)) {
@@ -506,9 +1034,15 @@ static void cleanup_thread(DWORD tid, UINT mode) {
       while (t->events) {
         struct u32_pending_event *e = t->events; t->events = e->next; u32_event_release(&e->packet); u32_free(e);
       }
-      for (struct u32_send_frame *f = t->send; f; f = f->prev) {
-        u32_free(f->data); f->data = 0;
+      /* fx-exitq3b: frames are USER heap blocks (u32_sent), never the
+       * terminated thread's stack. */
+      for (struct u32_send_frame *f = t->send, *prev; f; f = prev) {
+        prev = f->prev;
+        u32_free(f->data);
+        u32_free(f);
       }
+      u32_key_clear(t);
+      u32_input_detach(t->id);
       w32_fill(t, 0, sizeof(*t));
     }
   }
@@ -530,15 +1064,48 @@ void W32API w32_user_thread_cleanup(DWORD tid) {
   U32_GUARD;
   cleanup_thread(tid, U32_VICTIM);
 }
+/* fx-cdclose: the exiting thread's USER state is released by kernel32's
+ * ExitThread outside the loader lock, as the Windows window manager cleans a
+ * thread up at its termination and not in USER32's DllMain. DllMain runs
+ * with the loader lock held, and USER calls hold USER while they take the
+ * loader lock (every w32srv transaction holds FastPebLock, which is the
+ * loader lock; GetModuleHandle/GetProcAddress take it too). Taking USER in
+ * DLL_THREAD_DETACH inverted that order: CD Player hid its window (USER
+ * held, W32R_WINDOW_SET waiting for FastPebLock) while its worker exited
+ * (loader lock held, waiting for USER), and both spun forever. Microsoft,
+ * "Dynamic-Link Library Best Practices": the loader lock has the highest
+ * precedence; DllMain must not acquire a lock owned by code that waits for
+ * the loader lock. The exiting thread's windows are still destroyed on that
+ * thread, procedures included, just before the DLL detach notifications,
+ * while its TLS is alive and no lock is held. */
+void W32API w32_user_thread_exit(void) {
+  U32_GUARD;
+  cleanup_thread(u32_tid(), U32_NORMAL);
+}
+/* fx-exitq3b: DLL_PROCESS_DETACH with lpReserved non-NULL is ExitProcess.
+ * The other threads are terminated, perhaps inside USER with records half
+ * updated, and their stacks may be gone. Microsoft, DllMain: "If the process
+ * is terminating (the lpvReserved parameter is non-NULL) ... it is not safe
+ * for the DLL to clean up the resources. Instead, the DLL should allow the
+ * operating system to reclaim the memory." Wine 10.0 user32's detach
+ * releases no window or thread state either (dlls/user32/user_main.c: only
+ * imm32 is freed). USER therefore neither takes its lock nor walks or frees a
+ * record: the heap goes with the address space, the window server drops
+ * the process's windows when its channel closes (w32srv wr_exit), and the
+ * desktop drops its clients and display lease (desk_drop_client), exactly
+ * as after TerminateProcess or a crash. FreeLibrary (lpReserved NULL)
+ * still releases everything. */
 BOOL W32API UserDllMain(void *module, DWORD reason, void *reserved) {
-  (void)module; (void)reserved;
-  if (reason == 3) {
-    U32_GUARD;
-    cleanup_thread(u32_tid(), U32_NORMAL);
-  } else if (!reason) {
+  (void)module;
+  if (!reason && reserved) {
+    u32_exiting = 1;
+    return 1;
+  }
+  if (!reason) {
     U32_GUARD;
     u32_exiting = 1;
     cleanup_thread(0, U32_TEARDOWN);
+    u32_property_sheet_process_cleanup();
     for (UINT i = 0; i < U32_CLASSES; i++) {
       u32_free(u32_classes[i].extra);
       w32_fill(&u32_classes[i], 0, sizeof(u32_classes[i]));

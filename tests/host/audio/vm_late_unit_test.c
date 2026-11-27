@@ -9,8 +9,11 @@
 #undef WTERMSIG
 #include "../vm_audio_shim.h"
 #include "../../../src/kernel/audio/vm_source.c"
+/* fx-t23logs D2: evidence collection (output.c), as the acceptance runs. */
+bool rec_active(void) { return true; }
 struct audio_state audio;
 volatile uint64_t g_ticks;
+void klog_periodic(const char *fmt, ...) { (void)fmt; } /* fx-dosaudioidle release/held records */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 int dosvm_audio_events(struct dosvm_key k, uint32_t token, struct dosvm_audio_event *e, unsigned n)
 { (void)k; (void)token; (void)e; (void)n; return 0; }
@@ -54,7 +57,10 @@ int main(void)
     /* An old window ends exactly where an OPL write is due. The next PCM
      * segment is late: discover that boundary before committing the write. */
     memset(&slot,0,sizeof(slot)); opl3_init(&slot.chip);
-    slot.key=(struct dosvm_key){1,1}; slot.state=AUDIO_VM_ACTIVE; slot.live_epoch=1;
+    slot.key=(struct dosvm_key){1,1}; slot.state=AUDIO_VM_ACTIVE;
+    /* fx-duke3dsvga (5db7eaab6): render() runs only while the slot epoch is
+     * the rendered epoch and the live one, as after a production attach. */
+    slot.epoch=slot.live_epoch=1;
     slot.anchored=slot.stream=true; slot.next_t=440; slot.rendered_to=8192;
     slot.rate=8000; slot.idx=slot.win_first=64;
     slot.ev_count=1; slot.ev[0]=(struct dosvm_audio_event){.clock=440,.generation=1,

@@ -1,5 +1,10 @@
 # 3dfx native 2D port (f2-117)
 
+> **Superseded** by [tdfx-ddx-port.md](tdfx-ddx-port.md) (fx-gap61, lane
+> tdfxddx, 2026-11-20): the 2D owner is the X.Org xf86-video-tdfx 1.5.0 DDX on
+> the shared xddx layer (AGENTS.md driver method rule 3); `tdfx/engine.c` is
+> retired. This record is kept for the decisions it documents.
+
 This port uses Haiku r1beta5, commit
 `a1f00118db8b858feb73f64ac4dc3d038b82bf9b`, as selected by the family
 contract. Sources were read through the connected GitHub source tool; shell

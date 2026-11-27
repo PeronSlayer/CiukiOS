@@ -33,8 +33,14 @@
 #include <time.h>
 #include <unistd.h>
 
+/* fx-endsave: master_storage.c (the desktop's settings-worker libreg
+ * instance); weak only for harnesses that link this file without it. */
+extern int personal_root_repair(const char *settings) __attribute__((weak));
+
 #define CALL_MS 1500u
 #define W32_EXIT_MS 10000u
+
+#include "network_logon.inc"
 
 static struct lgn_client logon_link;
 static int ready_fd=-1, ready_sent;
@@ -97,9 +103,11 @@ void desk_logon_profile(struct desktop *d)
     struct user_profile *p=&d->sh.profile;
     memset(p,0,sizeof(*p));
     const char *root=getenv("CIUKI_PROFILE"), *home=getenv("HOME"), *settings=getenv("CIUKI_PROFILE_SETTINGS");
-    if (!root || strncmp(root,"/Windows/Profiles/",18) || strstr(root,"/..")) root=NULL;
+    const char *committed=profile_root_path();
+    if(!root || !committed || strcmp(root,committed)) root=NULL;
+    if (profile_native(root)) (void)users_profile_at(p,"",root);
     if (root) (void)copy_path(p->root,sizeof(p->root),root,"");
-    if (home && !strncmp(home,"/Windows/Profiles/",18) && !strstr(home,"/..")) (void)copy_path(p->documents,sizeof(p->documents),home,"");
+    if (root && home && !strncmp(home,root,strlen(root)) && home[strlen(root)]=='/' && !strstr(home,"/..")) (void)copy_path(p->documents,sizeof(p->documents),home,"");
     else if (root) (void)copy_path(p->documents,sizeof(p->documents),root,"/Documents");
     else strcpy(p->documents,"/Documents");
     /* sec-user-04: the user's own Desktop and Start Menu (Windows XP
@@ -107,7 +115,7 @@ void desk_logon_profile(struct desktop *d)
      * <profile>/Start Menu/Programs, contract 8.2); sec-user-05's merges show
      * the All Users items (/Documents/Desktop, /Windows/Start Menu) beside
      * them. Without a committed root the common folders stay. */
-    if (!root || copy_path(p->desktop,sizeof(p->desktop),root,"/Documents/Desktop")) strcpy(p->desktop,"/Documents/Desktop");
+    if (!root || copy_path(p->desktop,sizeof(p->desktop),root,nl_name_profile_suffix(5,profile_native(root)))) strcpy(p->desktop,"/Documents/Desktop");
     if (!root || copy_path(p->programs,sizeof(p->programs),root,"/Start Menu/Programs")) strcpy(p->programs,"/Windows/Start Menu/Programs");
     if (settings && root && !strncmp(settings,root,strlen(root)) && !strstr(settings,"/.."))
         (void)copy_path(p->settings,sizeof(p->settings),settings,"");
@@ -116,10 +124,27 @@ void desk_logon_profile(struct desktop *d)
     char dir[USERS_PATH]; snprintf(dir,sizeof(dir),"%s",p->settings);
     char *slash=strrchr(dir,'/');
     if (slash) { *slash=0; (void)mkdir(dir,0700); (void)copy_path(p->temporary,sizeof(p->temporary),dir,"/desktop.new"); }
+    /* fx-endsave: a profile saved by the sec-user-05 layout has desktop.cfg as
+     * a directory holding the personal Desktop root; give the settings file
+     * its name back before the settings reader, the mixer restore and the
+     * settings writer use it (master_storage.c personal_root_repair). */
+    if (p->settings[0] && personal_root_repair) {
+        int repaired=personal_root_repair(p->settings);
+        if (repaired) fprintf(stderr,"[desktop] profile settings repair operation=profile-repair path=%s result=%d\n",p->settings,repaired<0 ? -errno : 0);
+    }
     /* fx-hlis5: the session's TEMP (profile.h profile_temp_ready_at). */
     const char *temp_root=profile_root_path();
     if (temp_root && profile_temp_ready_at(temp_root,profile_temp()))
         fprintf(stderr,"[desktop] profile temp unavailable error=%d\n",-errno);
+    /* fx-deskbasics: the profile's standard folders (profile_folders.h), made
+     * by the session itself so that the user owns them. A profile created by
+     * an older release, or one whose Pictures/Music/Videos the user removed,
+     * gets them back at logon, as Windows 98 creates a missing user-profile
+     * folder from its default (Resource Kit, "How User Profiles Work"). */
+    if (temp_root) {
+        int made=profile_folders_ready_at(temp_root);
+        if (made) fprintf(stderr,"[desktop] profile folders root=%s %s=%d\n",temp_root,made<0 ? "error" : "created",made);
+    }
     struct lgn_session_event ev;
     if (!event(LGN_NOTICE_QUERY,&ev)) {
         memcpy(p->name,ev.name,sizeof(p->name)-1);
@@ -140,7 +165,9 @@ void desk_logon_ready(struct desktop *d)
 int desk_logon_ready_sent(void) { return ready_sent; }
 void desk_logon_poll(struct desktop *d)
 {
-    if (!d->logon_session || !d->logon_query) return;
+    if (!d->logon_session) return;
+    domain_poll(d);
+    if (!d->logon_query) return;
     d->logon_query=0;
     struct lgn_session_event ev;
     if (event(LGN_NOTICE_QUERY,&ev)) return;

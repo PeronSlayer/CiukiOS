@@ -44,6 +44,55 @@ class NativeDevelopmentTests(unittest.TestCase):
             self.skipTest("build the offline SDK/desktop/TCC first")
         return self.run_command([TCC / "tcc-host", *([] if args == ("-v",) else ["-B" + str(TCC / "sdk")]), *args])
 
+    def test_sdk_copies_every_desktop_header_deskui_includes(self):
+        """The TCC SDK (apps/tcc/build_tcc.py) copies apps/libdeskui's headers and the apps/desktop
+        headers its public deskui.h reaches; a quoted include outside that set breaks every program
+        that includes deskui.h (classic_schemes_data.h, missing since fx-hicontrast round 2). Needs no
+        build products."""
+        import re
+        recipe = (ROOT / "apps/tcc/build_tcc.py").read_text()
+        listed = re.search(r'for name in \(([^)]*)\):\n\s*shutil\.copy2\(ROOT / "apps/desktop" / name', recipe)
+        self.assertIsNotNone(listed)
+        copied = set(re.findall(r'"([^"]+)"', listed.group(1)))
+        seen, todo = set(), [ROOT / "apps/libdeskui/deskui.h"]
+        while todo:
+            header = todo.pop()
+            if header in seen:
+                continue
+            seen.add(header)
+            self.assertTrue(header.is_file(), header)
+            for name in re.findall(r'^\s*#\s*include\s+"([^"]+)"', header.read_text(), re.M):
+                todo.append((header.parent / name).resolve())
+        for header in sorted(seen):
+            with self.subTest(header=str(header.relative_to(ROOT))):
+                self.assertIn(header.parent, (ROOT / "apps/libdeskui", ROOT / "apps/desktop"))
+                if header.parent == ROOT / "apps/desktop":
+                    self.assertIn(header.name, copied)
+        self.assertEqual({h.name for h in seen if h.parent == ROOT / "apps/desktop"}, copied)
+
+    def test_installed_deskui_headers_resolve_every_quoted_include(self):
+        """The layout apps/tcc/build_tcc.py installs (include/deskui, include/desktop): every quoted include
+        reached from include/deskui.h names a file of that tree. theme.h's "../libdeskui/emoji.h" was
+        missing, so every program including deskui.h failed to compile. Needs no build products."""
+        import re
+        recipe = load("tcc_recipe_headers", ROOT / "apps/tcc/build_tcc.py")
+        inc = self.work / "include"
+        inc.mkdir()
+        recipe.install_deskui_headers(inc)
+        seen, todo = set(), [inc / "deskui.h"]
+        while todo:
+            header = todo.pop()
+            if header in seen:
+                continue
+            seen.add(header)
+            with self.subTest(header=str(header.relative_to(self.work))):
+                self.assertTrue(header.is_file())
+                self.assertTrue(header.resolve().is_relative_to(inc.resolve()))
+            if header.is_file():
+                for name in re.findall(r'^\s*#\s*include\s+"([^"]+)"', header.read_text(), re.M):
+                    todo.append(Path(os.path.normpath(header.parent / name)))
+        self.assertIn(inc / "deskui/emoji.h", seen)
+
     def test_ide_model_job_editor_and_navigation(self):
         toolkit = ["draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"]
         sources = [*(ROOT / f"apps/libdeskui/{n}.c" for n in toolkit),

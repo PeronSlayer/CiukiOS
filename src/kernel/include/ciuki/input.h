@@ -12,7 +12,7 @@
 enum input_type { INPUT_KEY = 1, INPUT_REL, INPUT_BTN, INPUT_TEXT, INPUT_RESYNC, INPUT_ABS };
 enum input_hid_type { INPUT_USAGE = 7, INPUT_CONSUMER, INPUT_JOY_AXIS,
     INPUT_JOY_HAT, INPUT_JOY_BUTTON, INPUT_DEVICE };
-enum input_axis { INPUT_X, INPUT_Y, INPUT_WHEEL };
+enum input_axis { INPUT_X, INPUT_Y, INPUT_WHEEL, INPUT_HWHEEL };   /* fx-usbhid: HWHEEL, USB only */
 enum input_button { INPUT_LEFT, INPUT_RIGHT, INPUT_MIDDLE, INPUT_SIDE, INPUT_EXTRA };
 enum input_source { INPUT_NATIVE = 1, INPUT_FIRMWARE, INPUT_USB };
 /* Live producers, independent of the boot-time i8042 activation result.
@@ -21,6 +21,9 @@ enum input_source { INPUT_NATIVE = 1, INPUT_FIRMWARE, INPUT_USB };
 struct input_devices { unsigned ps2, firmware, usb; };
 void input_devices_snapshot(struct input_devices *out);
 void input_devices_changed(enum input_source source, bool attached);
+bool input_power_resume_ready(void);
+int input_power_suspend(void);
+int input_power_resume(void);
 #define INPUT_F_RESYNC 1u
 /* Public set-1 positions: ordinary scan byte, E0 positions = 0x100 |
  * scan byte. Pause = 0x200 (a synthetic down/up, no hardware break code).
@@ -45,7 +48,17 @@ void input_hid_event(uint16_t type, uint16_t code, int32_t value, uint32_t devic
  * filter and only while the queue feeds the trusted domain; code is the
  * CIUKI_SECURITY_SECURE_* reason. Grants deliver it to LOGON_UI alone. */
 enum { INPUT_ATTENTION = 13 };
+/* fx-usbhid: an absolute pointer position (USB tablet, digitizer): value =
+ * x | y << 16, each 0..65535 over the screen (Windows MOUSEEVENTF_ABSOLUTE
+ * normalized coordinates). USB/serial producers only. */
+enum { INPUT_POINTER_ABS = 14 };
 bool input_secure_trusted(void);
+/* fx-phantomclick: IRQs disabled; the desktop ended the full-screen mouse
+ * route with a button transition the lease holder never read (proc/lease_input.c). */
+void input_lease_handback(uint16_t code, bool down, uint64_t tick);
+/* fx-phantomclick: IRQs disabled; the desktop's queue holds a button
+ * transition or resync it has not read (proc/lease_input.c refuses to arm). */
+bool input_buttons_pending(void);
 void input_secure_domain(bool trusted, uint32_t attention);
 void input_secure_stats(uint64_t *discarded, uint64_t *attentions);
 /* sec-user-06: the T boot's security.lock_latency only (drivers/i8042.c);
@@ -66,12 +79,27 @@ struct input_event {
     uint16_t source, flags;
     uint64_t lost_count; /* RESYNC only; cumulative discarded events */
     uint32_t device; /* HID extension only; stable logical interface locator */
+    /* fx-gamekeys: KEY value 2 only; further autorepeats of the same key
+     * that arrived while this one was still unread (Windows repeat count
+     * minus one, Microsoft "About Keyboard Input", Repeat Count). */
+    uint32_t repeats;
 };
 struct input_stats {
     uint64_t overflow, resync, duplicates, repeats, bytes, errors;
     unsigned pending, keys_down, buttons;
     bool state_lost;
+    /* fx-gamekeys: key edges queued (presses, releases), autorepeats folded
+     * into an unread repeat, device overrun codes (set 2 00h, FFh), and the
+     * keys forgotten after lost keyboard bytes (their break may be gone). */
+    uint64_t presses, releases, coalesced, overruns, forgotten;
 };
+/* fx-gamekeys: the counters of one full-screen lease (proc/lease_input.c),
+ * taken under the queue's IRQ exclusion. */
+struct input_key_stats {
+    uint64_t presses, releases, repeats, coalesced, overruns, resync, overflow, forgotten;
+    unsigned keys_down;
+};
+void input_key_snapshot(struct input_key_stats *out);
 struct input_digest {
     uint32_t hash, text_hash;
     uint64_t events, characters, key_transitions, button_transitions;

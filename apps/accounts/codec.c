@@ -1,28 +1,19 @@
 /* SPDX-License-Identifier: MIT */
 #include "accounts.h"
+#include "account_rules.h"
+#include "../../src/shared/native_locations.h"
+#include "../../src/shared/profile_legacy.h"
 #include <ciuki/sha256.h>
 #include <errno.h>
 #include <string.h>
 
-static unsigned lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
-int acct_name_equal(const char *a, const char *b)
-{
-    for (unsigned i = 0; i < 32; ++i) {
-        if (lower((unsigned char)a[i]) != lower((unsigned char)b[i])) return 0;
-        if (!a[i]) return 1;
-    }
-    return 0;
-}
-int acct_name_valid(const char *s)
-{
-    if (!s || !s[0]) return 0;
-    for (unsigned i = 0; i < 32; ++i) {
-        unsigned c = lower((unsigned char)s[i]);
-        if (!c) return 1;
-        if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') && c != '_' && c != '-') return 0;
-    }
-    return 0;
-}
+/* fx-accounts2: the shared name rule (account_rules.h): Windows-like names
+ * with spaces and accented letters, compared case-insensitively. */
+int acct_name_equal(const char *a, const char *b) { return acct_rule_name_equal(a, b); }
+int acct_name_valid(const char *s) { return s && acct_rule_name_stored(s); }
+int acct_name_new_valid(const char *s) { return s && acct_rule_name_new(s); }
+int acct_blank(const struct acct_record *r)
+{ return r && (r->flags & ACCT_PASSWORD_SET) && (r->flags & (ACCT_BLANK | ACCT_READY_BLANK)); }
 int acct_reserved_name(const char *s)
 {
     static const char *const names[] = {"SYSTEM", "CiukiAdministrator", "CiukiUser",
@@ -51,17 +42,62 @@ int acct_picture_syntax(const char *s)
     }
     return component != 0;
 }
+static const char legacy_prefix[] = "/Windows/Profiles/u";
+int acct_profile_root_legacy_id(const char root[64], uint32_t *id)
+{
+    return nl_legacy_profile_id(root,id) ? 0 : -EINVAL;
+}
 int acct_profile_root_valid(const char root[64])
 {
-    static const char prefix[] = "/Windows/Profiles/u";
-    const size_t start = sizeof(prefix) - 1;
-    if (memcmp(root, prefix, start)) return 0;
-    for (unsigned i = 0; i < 8; ++i) {
-        char c = root[start + i];
-        if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return 0;
+    return nl_location_native_root(root) || !acct_profile_root_legacy_id(root, NULL);
+}
+/* img53L: profile roots are ASCII paths; img52 moved the name folding to
+ * account_rules.h (acct_rule_fold), so the root compare keeps its own. */
+static unsigned root_lower(unsigned c) { return c >= 'A' && c <= 'Z' ? c + 32 : c; }
+int acct_root_equal(const char *a, const char *b)
+{
+    for (unsigned i = 0; i < 64; ++i) {
+        if (root_lower((unsigned char)a[i]) != root_lower((unsigned char)b[i])) return 0;
+        if (!a[i]) return 1;
     }
-    for (size_t i = start + 8; i < 64; ++i) if (root[i]) return 0;
-    return 1;
+    return 0;
+}
+int acct_profile_root(unsigned layout, uint32_t uid, const char *login,
+                      const struct acct_root_names *names, char out[64])
+{
+    static const char hex[] = "0123456789abcdef", users[] = "/CiukiOS/Users/";
+    if (!out || layout > 1) return -EINVAL;
+    memset(out, 0, 64);
+    if (!layout) {
+        size_t at = sizeof(legacy_prefix) - 1;
+        memcpy(out, legacy_prefix, at);
+        for (unsigned i = 0; i < 8; ++i) out[at + i] = hex[(uid >> (28 - 4 * i)) & 15];
+        return 0;
+    }
+    if (!acct_name_valid(login)) return -EINVAL;
+    size_t length = strlen(login);
+    int spelled = 0; /* the suffixed login is a valid folder name */
+    for (unsigned fallback = 0; fallback < 3; ++fallback) {
+        if (fallback == 2 && spelled) break; /* occupied suffix: an error */
+        char root[64] = {0};
+        size_t at = sizeof(users) - 1;
+        memcpy(root, users, at);
+        if (fallback < 2) { memcpy(root + at, login, length); at += length; }
+        else root[at++] = 'u'; /* img53L: a login the folder rule cannot spell */
+        if (fallback) {
+            if (fallback < 2) root[at++] = '-';
+            for (unsigned i = 0; i < 8; ++i) root[at++] = hex[(uid >> (28 - 4 * i)) & 15];
+        }
+        /* The shared syntax rule refuses DOS device names, "..", bytes
+         * outside ASCII: such a login goes to the suffix, and when even
+         * the suffix cannot be spelled, to the u<uid> folder. */
+        int valid = nl_location_native_root(root);
+        if (fallback == 1) spelled = valid;
+        int taken = !valid ? 1 : names && names->taken ? names->taken(names->ctx, root) : 0;
+        if (taken < 0) return taken;
+        if (!taken) { memcpy(out, root, 64); return 0; }
+    }
+    return -EEXIST;
 }
 static int zero(const void *p, size_t n)
 {
@@ -91,7 +127,7 @@ int acct_validate(const struct acct_db *d, int seed)
     unsigned enabled = 0;
     for (unsigned i = 0; i < d->count; ++i) {
         const struct acct_record *r = &d->records[i];
-        if ((i && d->records[i - 1].uid >= r->uid) || (r->flags & ~31u) ||
+        if ((i && d->records[i - 1].uid >= r->uid) || (r->flags & ~ACCT_RECORD_FLAGS) ||
             !acct_name_valid(r->name) || !padded(r->name, 32) ||
             !acct_picture_syntax(r->picture) || !padded(r->picture, 96)) return -EINVAL;
         if (i == 0) {
@@ -107,6 +143,10 @@ int acct_validate(const struct acct_db *d, int seed)
                                                        !strcmp(r->name, "CiukiUser")))) return -EINVAL;
         }
         if (r->legacy_id && (d->origin != ACCT_UPGRADE || r->uid < 1000)) return -EINVAL;
+        /* fx-accounts2: BLANK names a set (empty) verifier, never the
+         * first-boot READY_BLANK account or one still to be enrolled. */
+        if ((r->flags & ACCT_BLANK) &&
+            (!(r->flags & ACCT_PASSWORD_SET) || (r->flags & (ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED)))) return -EINVAL;
         if ((r->flags & ACCT_CHANGE_REQUIRED) &&
             (!r->legacy_id || (r->flags & ACCT_ENABLED) || !(r->flags & ACCT_PASSWORD_SET))) return -EINVAL;
         enabled += !!(r->flags & ACCT_ENABLED);
@@ -141,8 +181,10 @@ int acct_validate(const struct acct_db *d, int seed)
                  (d->origin == ACCT_SETUP && (ready || d->auto_logon_uid || !(d->records[0].flags & ACCT_PASSWORD_SET))))) return -EINVAL;
     if (seed) {
         const struct acct_record *a = d->records;
-        if (a[0].flags != (d->origin == ACCT_READY ? 2u : 6u) || a[1].flags != 2 ||
-            a[2].flags != (d->origin == ACCT_READY ? 9u : 5u)) return -EINVAL;
+        /* fx-accounts2: Setup's two passwords may be blank (ACCT_BLANK). */
+        if ((a[0].flags & ~ACCT_BLANK) != (d->origin == ACCT_READY ? 2u : 6u) || a[1].flags != 2 ||
+            (a[2].flags & ~ACCT_BLANK) != (d->origin == ACCT_READY ? 9u : 5u) ||
+            (d->origin == ACCT_READY && ((a[0].flags | a[2].flags) & ACCT_BLANK))) return -EINVAL;
         for (unsigned i = 0; i < 3; ++i)
             if (a[i].legacy_id || a[i].picture[0]) return -EINVAL;
         if (d->origin == ACCT_SETUP && !memcmp(a[0].salt, a[2].salt, 16)) return -EINVAL;

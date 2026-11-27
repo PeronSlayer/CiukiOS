@@ -151,6 +151,10 @@ uint32_t ws_call(void *s,uint32_t pid,const struct w32r_request *a,const char *p
 int ws_restart_tick(struct ws_shell *s){(void)s;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d)
 {d->width=800;d->height=600;d->bpp=32;return 0;}
+/* fx-bc-pr: the boot epoch comes from the recovery syscall and the print
+ * worker wake-up from libprint; neither is part of the loop under test. */
+int ciuki_recovery_status(struct ciuki_recovery_status *s){(void)s;errno=ENOSYS;return -1;}
+int cp_service_notify(const char *root){(void)root;return 0;}
 int ciuki_proc_list(void *buffer,uint32_t bytes)
 {
     assert(bytes>=sizeof(struct ciuki_proc_system));
@@ -170,7 +174,7 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    assert(fd==123 && flags==1 && m->length==256);
+    assert(fd==123 && flags==(DONTWAIT|CIUKI_CHANNEL_REPLY) && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error && p.total==sizeof(struct w32r_reply));
     return 256;
 }

@@ -5,13 +5,18 @@
 #include <ciuki/net.h>
 #include <ciuki/net_stack.h>
 #include <ciuki/cpu.h>
-static struct {
+#include <ciuki/kpages.h>
+/* fx-bootmap: the two per-NIC transmit queues (about 48 KB) are one NORMAL
+ * page run taken by net_stack_driver_start, before any NIC is attached to
+ * the stack, charged to MM_NET as the image's net BSS region was, and kept
+ * for the boot. Never image storage in the 16 MiB boot map. */
+static struct handoff_queue {
     struct net_packet frames[NET_QUEUE_MAX];
     uint32_t generation[NET_QUEUE_MAX];
     uint32_t config_epoch[NET_QUEUE_MAX];
     unsigned head, count;
     struct kmutex lock;
-} outgoing[2];
+} *outgoing;
 static void ingress(struct netif *device, const uint8_t *frame, unsigned bytes, void *cookie)
 {
     (void)cookie;
@@ -20,9 +25,11 @@ static void ingress(struct netif *device, const uint8_t *frame, unsigned bytes, 
 /* fx-11: the net-input worker sleeps until woken (drivers/net.c); a queued
  * frame wakes it. Weak: host harnesses link this file without the worker. */
 void net_worker_kick(void) __attribute__((weak));
+void netlog_kick(void) __attribute__((weak));
 int net_stack_transmit(unsigned index, const void *frame, unsigned bytes)
 {
     if (index >= 2 || bytes < 14 || bytes > NET_FRAME_MAX) return -EINVAL;
+    if (!outgoing) return -ENETDOWN;
     kmutex_lock(&outgoing[index].lock);
     unsigned count = outgoing[index].count;
     int e = count == NET_QUEUE_MAX ? -EAGAIN : 0;
@@ -50,6 +57,9 @@ void net_stack_driver_entropy(void)
 }
 void net_stack_driver_start(void)
 {
+    if (!outgoing && !(outgoing = kpages_alloc_owner(2 * sizeof(*outgoing), MM_NET))) {
+        klog("[net] stack attach refused reason=handoff_no_memory"); return;
+    }
     for (unsigned i = 0; i < 2; i++) kmutex_init(&outgoing[i].lock);
     for (unsigned i = 0; i < net_count() && i < 2; i++) {
         struct netif *d = net_get(i); if (!d->running) continue;
@@ -74,7 +84,7 @@ bool net_stack_driver_service(void)
 {
     uint64_t start = g_ticks; struct net_packet packet; bool pending = false;
     net_stack_watch();
-    for (unsigned i = 0; i < net_count() && i < 2; i++) {
+    for (unsigned i = 0; outgoing && i < net_count() && i < 2; i++) {
         struct netif *d = net_get(i);
         net_stack_link(i, d->running && !d->administratively_down && !d->quarantined && d->link != NET_LINK_DOWN);
         if (!d->running || d->administratively_down || d->quarantined || d->link == NET_LINK_DOWN) {
@@ -96,5 +106,7 @@ bool net_stack_driver_service(void)
         }
         kmutex_lock(&outgoing[i].lock); if (outgoing[i].count) pending = true; kmutex_unlock(&outgoing[i].lock);
     }
+    /* fx-ota netlog: hand-off room was just made; queued log records may go. */
+    if (netlog_kick) netlog_kick();
     return pending;
 }

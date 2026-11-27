@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "keymap.h"
 #include "recent.h"
+#include <sys/stat.h>
 #include "deskui.h"
 #include <assert.h>
 #include <stdio.h>
@@ -33,7 +34,7 @@ int main(void)
     assert(du_keymap(DU_LAYOUT_IT, 0x1a, DU_KEYMAP_CAPS) == 0xe8);   /* Caps Lock leaves accented letters */
     assert(du_keymap(DU_LAYOUT_IT, 0x1e, DU_KEYMAP_CAPS) == 'A' && !du_keymap(DU_LAYOUT_IT, 0x01, 0) && !du_keymap(DU_LAYOUT_IT, 0x200, 0));
     assert(du_keymap(DU_LAYOUT_IT, 0x39, DU_KEYMAP_ALTGR) == ' ');
-    assert(du_layout_find("IT") == DU_LAYOUT_IT && du_layout_find("us") == DU_LAYOUT_US && du_layout_find("fr") == -1);
+    assert(du_layout_find("IT") == DU_LAYOUT_IT && du_layout_find("us") == DU_LAYOUT_US && du_layout_find("fr") == DU_LAYOUT_FR);
     char s[5];
     assert(du_utf8_encode(0xe8, s) == 2 && !strcmp(s, "\xc3\xa8"));
     assert(du_utf8_encode(0x20ac, s) == 3 && !strcmp(s, "\xe2\x82\xac"));
@@ -51,6 +52,22 @@ int main(void)
     assert(back.count == r.count && !memcmp(back.paths, r.paths, sizeof(r.paths)));
     du_recent_parse(&back, "/x\r\n\nbad\n/x\n/y", 14);
     assert(back.count == 2 && !strcmp(back.paths[0], "/x") && !strcmp(back.paths[1], "/y"));
+    /* fx-w32fix round 3 (lead decision 4): the list file (here $HOME/recent.lst)
+     * is overwritten in place, never truncated (a FAT truncation costs device
+     * flushes); a shorter list leaves blank lines, which the reader skips. */
+    char file[DU_RECENT_PATH + 32]; assert(!du_recent_file(file, sizeof(file)));
+    remove(file);
+    for (int i = 0; i < 6; i++) { char p[96]; snprintf(p, sizeof(p), "/Documents/a-rather-long-document-name-%d.txt", i); assert(!du_recent_add(p)); }
+    struct stat before, after; assert(!stat(file, &before) && before.st_size > 6 * 40);
+    assert(!du_recent_clear() && !stat(file, &after) && after.st_size == before.st_size);   /* not truncated */
+    struct du_recent loaded; assert(!du_recent_load(&loaded) && loaded.count == 0);
+    assert(!du_recent_add("/Documents/short.txt") && !du_recent_load(&loaded) && loaded.count == 1 && !strcmp(loaded.paths[0], "/Documents/short.txt"));
+    assert(!stat(file, &after) && after.st_size == before.st_size);
+    { FILE *f = fopen(file, "rb"); assert(f); static char buf[8192]; size_t got = fread(buf, 1, sizeof(buf), f); fclose(f);
+      assert(got == (size_t)before.st_size && !memcmp(buf, "/Documents/short.txt\n", 21)); for (size_t i = 21; i < got; i++) assert(buf[i] == '\n'); }
+    for (int i = 0; i < 6; i++) { char p[160]; snprintf(p, sizeof(p), "/Documents/a-much-longer-document-name-than-before-%d.txt", i); assert(!du_recent_add(p)); }
+    assert(!stat(file, &after) && after.st_size > before.st_size && !du_recent_load(&loaded) && loaded.count == 7);   /* it grows by appending */
+    remove(file);
     puts("keymap+recent: PASS");
     return 0;
 }

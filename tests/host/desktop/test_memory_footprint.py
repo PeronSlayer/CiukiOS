@@ -17,18 +17,18 @@ import hashlib
 # F2-99: new software arrow/shadow; old raster reproduces all former pins (integ-fix1).
 # fx-13: cursor set scaled to the classic 13x19 arrow.
 BOOT_GOLDENS = {
-    "absent-ro": "4b420dd9fbfc9124c054d04c5c84429cd0a8a8f2e8f58d9594622c4c22f65e4d",
-    "absent-rw": "4b420dd9fbfc9124c054d04c5c84429cd0a8a8f2e8f58d9594622c4c22f65e4d",
-    "identical-unpresented": "96d908182c1e50b2e019c04560f06411850c6c8c02f04fc4df46d5b4a86677c8",
-    "present-ro": "4b420dd9fbfc9124c054d04c5c84429cd0a8a8f2e8f58d9594622c4c22f65e4d",
-    "present-ro-seeded": "4b420dd9fbfc9124c054d04c5c84429cd0a8a8f2e8f58d9594622c4c22f65e4d",
-    "present-rw": "4b420dd9fbfc9124c054d04c5c84429cd0a8a8f2e8f58d9594622c4c22f65e4d",
-    "present-rw-seeded": "4b420dd9fbfc9124c054d04c5c84429cd0a8a8f2e8f58d9594622c4c22f65e4d",
-    "theme": "c2f0dfd66e2a6d73902675bde6e03ce8e4d0c6f87479d691f7529309cc75ebe7",
-    "wallpaper-change": "96d908182c1e50b2e019c04560f06411850c6c8c02f04fc4df46d5b4a86677c8"
+    "absent-ro": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "absent-rw": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "identical-unpresented": "f22e777f328727ff51390d89be850982438a37dd28c35d7fc6d6f81df346a55a",
+    "present-ro": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "present-ro-seeded": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "present-rw": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "present-rw-seeded": "1fa08806d5036781fdfec8c234825cac82f7612d072ee71288dbb7ec671e4027",
+    "theme": "4d6a20c1cb642be968b50ea1eb1349ce3f70e2df7bc9fea0bd4354f2c0ea8b83",
+    "wallpaper-change": "f22e777f328727ff51390d89be850982438a37dd28c35d7fc6d6f81df346a55a"
 }
 
-def build_footprint(folder, env):
+def build_footprint(folder, env, overrides=None, extra_flags=()):
     """The production desktop.c launcher harness (DESK_FOOTPRINT_TEST)."""
     from . import icon_assets
     inc = folder / "include/ciuki"
@@ -58,7 +58,10 @@ def build_footprint(folder, env):
         # setup in memory_footprint_test.h explicitly undefines hooks.
         trace = source.is_relative_to(ROOT / "apps") or source.is_relative_to(ROOT / "sdk/libreg") or source.name == "shell_launch_test.c"
         flags = ["-include", str(host / "footprint_alloc.h")] if trace else []
-        subprocess.run([*common, *flags, "-c", str(source), "-o", str(target)], check=True, env=env)
+        if source.name == "shell_launch_test.c":
+            flags += ["-D_GNU_SOURCE"]  # fopencookie partial-read failure boundary
+        actual = (overrides or {}).get(source, source)
+        subprocess.run([*common, *extra_flags, *flags, "-c", str(actual), "-o", str(target)], check=True, env=env)
         objects.append(str(target))
     binary = folder / "footprint"
     subprocess.run(["clang", "-fsanitize=address,undefined", "-Wl,--gc-sections",

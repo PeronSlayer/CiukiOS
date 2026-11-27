@@ -12,7 +12,7 @@
 #include <ciuki/registry.h>
 #include <ciuki/devices.h>
 #include "desktop/device_fixture.h"
-static const char *race_file; static unsigned race_reads;
+static const char *race_file; static unsigned race_reads, opens;
 static int nonreplacing, crash_sync, crash_rename, fail_sync, syncs, renames;
 int __real_fsync(int);
 int __wrap_fsync(int fd)
@@ -37,6 +37,7 @@ FILE *__wrap_fopen(const char *file, const char *mode)
         FILE *f = __real_fopen(file, "wb"); assert(f);
         assert(fputs("; ciuki-registry generation=50\n[System]\nexternal = 99\n", f) >= 0); assert(!fclose(f));
     }
+    opens++;
     return __real_fopen(file, mode);
 }
 static int full_inventory;
@@ -227,7 +228,75 @@ static void hardware(const char *dir)
     full_inventory = 0;
     reg_close_root(r); puts("PASS registry: read-only Hardware, PCI/class summaries, resource extents, full 64-device inventory, generation refresh");
 }
+int reg_profile_settings_path(const char *);
+/* img53L: the personal Desktop root of a session of either layout. A
+ * layout-1 session's CIUKI_PROFILE_SETTINGS (/CiukiOS/Users/<login>/...)
+ * was refused with EACCES and the startup snapshot failed at logon. */
+static void profile_settings(void)
+{
+    assert(reg_profile_settings_path("/Windows/Profiles/u000003e8/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/CiukiUser/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/CiukiAdministrator/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/Guest/Settings/desktop.cfg"));
+    assert(reg_profile_settings_path("/CiukiOS/Users/Mario Rossi/Settings/desktop.cfg"));
+    assert(!reg_profile_settings_path(NULL) && !reg_profile_settings_path("") && !reg_profile_settings_path("/Windows/Profiles/"));
+    assert(!reg_profile_settings_path("/CiukiOS/Users/CiukiUser") && !reg_profile_settings_path("/CiukiOS/Users/CiukiUser/"));
+    assert(!reg_profile_settings_path("/CiukiOS/Users/../System/Settings/desktop.cfg"));
+    assert(!reg_profile_settings_path("/CiukiOS/Users/NUL/Settings/desktop.cfg"));
+    assert(!reg_profile_settings_path("/CiukiOS/System/Settings/desktop.cfg") && !reg_profile_settings_path("/system/settings/desktop.cfg"));
+    puts("PASS registry: personal Desktop root settings of both profile layouts");
+}
+/* fx-animfluid round 4: reg_hold. The trial machine's Control Panel start
+ * read a 20-value sound scheme with 20 refreshes of the root (each a journal
+ * probe and a whole-file read); a held root reads them from one snapshot. */
+static void hold(const char *parent)
+{
+    char *dir = path(parent, "hold"); assert(!mkdir(dir, 0755));
+    struct reg_root *w = reg_open_root_at("Desktop", dir); assert(w);
+    char name[16];
+    for (int i = 0; i < 20; i++) { snprintf(name, sizeof(name), "v%d", i); assert(!reg_set_int32(w, "Desktop\\Sounds", name, i)); }
+    int32_t value;
+    /* Unheld: every read opens the journal and the root again. */
+    struct reg_root *r = reg_open_root_at("Desktop", dir); assert(r);
+    unsigned before = opens;
+    for (int i = 0; i < 20; i++) { snprintf(name, sizeof(name), "v%d", i); assert(!reg_get_int32(r, "Desktop\\Sounds", name, &value) && value == i); }
+    unsigned unheld = opens - before;
+    assert(unheld >= 40);
+    reg_close_root(r);
+    /* Held straight after the open: the open's own load is the snapshot. */
+    r = reg_open_root_at("Desktop", dir); assert(r);
+    before = opens;
+    assert(!reg_hold(r));
+    for (int i = 0; i < 20; i++) { snprintf(name, sizeof(name), "v%d", i); assert(!reg_get_int32(r, "Desktop\\Sounds", name, &value) && value == i); }
+    char child[64]; assert(!reg_enum_keys(r, "Desktop", 0, child, sizeof(child)) && !strcmp(child, "Sounds"));
+    struct reg_value_info info; assert(!reg_enum_values(r, "Desktop\\Sounds", 19, &info) && !strcmp(info.name, "v19"));
+    assert(opens == before);
+    /* Another writer's change is not seen inside the hold, and is seen after it. */
+    assert(!reg_set_int32(w, "Desktop\\Sounds", "v0", 100));
+    before = opens;
+    assert(!reg_hold(r));                                    /* nested: no refresh */
+    assert(!reg_get_int32(r, "Desktop\\Sounds", "v0", &value) && value == 0 && opens == before);
+    reg_release(r);
+    assert(!reg_get_int32(r, "Desktop\\Sounds", "v0", &value) && value == 0 && opens == before);
+    reg_release(r);
+    assert(!reg_get_int32(r, "Desktop\\Sounds", "v0", &value) && value == 100 && opens > before);
+    /* A hold on a handle that has already read refreshes once. */
+    assert(!reg_set_int32(w, "Desktop\\Sounds", "v1", 101));
+    before = opens;
+    assert(!reg_hold(r));
+    unsigned refresh = opens - before; assert(refresh >= 1 && refresh <= 3);
+    assert(!reg_get_int32(r, "Desktop\\Sounds", "v1", &value) && value == 101 && opens == before + refresh);
+    /* A mutation through the held handle still checks the disk and commits. */
+    uint64_t generation = reg_generation(w);
+    assert(!reg_set_int32(r, "Desktop\\Sounds", "v2", 102) && reg_generation(w) == generation + 1);
+    assert(!reg_get_int32(r, "Desktop\\Sounds", "v2", &value) && value == 102);
+    reg_release(r); reg_release(r);                          /* an extra release is ignored */
+    assert(!reg_get_int32(r, "Desktop\\Sounds", "v2", &value) && value == 102);
+    assert(reg_hold(NULL) == -1 && errno == EINVAL); reg_release(NULL);
+    reg_close_root(r); reg_close_root(w); free(dir);
+    printf("PASS registry: reg_hold reads 20 values with 0 file opens (unheld: %u)\n", unheld);
+}
 int main(int argc, char **argv)
 {
-    assert(argc == 2); roundtrip(argv[1]); parser(argv[1]); recover(argv[1]); limits(argv[1]); hardware(argv[1]); return 0;
+    assert(argc == 2); profile_settings(); roundtrip(argv[1]); parser(argv[1]); recover(argv[1]); limits(argv[1]); hardware(argv[1]); hold(argv[1]); return 0;
 }

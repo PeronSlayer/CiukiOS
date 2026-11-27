@@ -49,7 +49,7 @@ static uint32_t cmi_model_read(void *cookie,uint16_t port,unsigned width)
 {
     struct cmi_model *h=cookie;
     if (port==0xcfc) return h->cfg[(h->cfg_address&255)/4];
-    if (port==0x4d0 || port==0x4d1) return 255;
+    if (port==0x4d0 || port==0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     CHECK(port>=audio_dma.base && port+width<=audio_dma.base+256);
     unsigned off=port-audio_dma.base;
     if (h->disconnected) return width==1 ? 255 : width==2 ? 65535 : UINT32_MAX;
@@ -149,6 +149,7 @@ static void cmi_setup(unsigned device,unsigned signature)
     second_pci_count=0; second_claim_next=12; second_claim_failure=-1;
     dma_selected=true; audio.backend_name=d->name; audio.backend_pci=d->pci;
     audio.error=0; audio.ready=audio.running=audio.quarantined=false;
+    audio.master_in_hardware=false;
     audio.master=(struct ciuki_mixer_master){.left=20,.right=20};
 }
 static void cmi_dispose_quarantine(void)
@@ -157,6 +158,25 @@ static void cmi_dispose_quarantine(void)
     for (unsigned i=0;i<8;i++) { pmm_free(audio_dma.phys+i*PAGE_SIZE); pmm_free(audio_dma.cmi.phys+i*PAGE_SIZE); }
     audio.commitment_pages=0;
     cmi_pins=cmi_unpins=0; memset(backend_pins,0,sizeof(backend_pins));
+}
+static void cmi_irq_not_ready(void)
+{
+    struct audio_dma_device *d=&audio_dma;
+    bool ready=d->state.ready;
+    d->state.ready=false;
+    CHECK(d->irq_attached && !d->proving);
+    uint32_t serial=cmi_model_reg(&cmi_hw,0xc,4), control=cmi_model_reg(&cmi_hw,0,4);
+    cmi_model_store(&cmi_hw,0x10,1,4);
+    CHECK(backend_irq(11,d->name) && !(cmi_model_reg(&cmi_hw,0x10,4)&1));
+    CHECK(!backend_irq(11,d->name));
+    CHECK(cmi_model_reg(&cmi_hw,0xc,4)==serial && cmi_model_reg(&cmi_hw,0,4)==control);
+    d->irq_attached=false;
+    unsigned writes=cmi_hw.writes;
+    cmi_model_store(&cmi_hw,0x10,1,4);
+    CHECK(!backend_irq(11,d->name) && cmi_hw.writes==writes && (cmi_model_reg(&cmi_hw,0x10,4)&1));
+    d->irq_attached=true;
+    CHECK(backend_irq(11,d->name) && !(cmi_model_reg(&cmi_hw,0x10,4)&1));
+    d->state.ready=ready;
 }
 static void test_cmipci(void)
 {
@@ -173,10 +193,11 @@ static void test_cmipci(void)
         CHECK(cmipci_match(&d->pci,&kind) && kind==AUDIO_CMIPCI);
         uint8_t saved[256]; memcpy(saved,cmi_hw.mixer,256);
         CHECK(!backend_dma_init(d) && d->state.ready && !d->state.running && !d->cmi.running);
+        cmi_irq_not_ready(); /* READY revoked before shutdown's halt */
         CHECK(d->cmi.model==(k<2 ? 0 : k==5 ? 55 : k==6 ? 37 : k==7 ? 33 : 39));
         CHECK(pages_used==baseline+16 && audio.commitment_pages==16 && cmi_pins==2 && !cmi_unpins && audio.caps.backend==12 && audio.caps.output_rate==48000);
         CHECK(cmi_hw.starts[0]==1 && cmi_hw.starts[1]==1 && !cmi_hw.legacy_writes);
-        CHECK(cmi_hw.mixer[0x30]==0xf8 && cmi_hw.mixer[0x32]==0xf8 && cmi_hw.mixer[0x3c]==0);
+        CHECK(cmi_hw.mixer[0x30]==0xc0 && cmi_hw.mixer[0x32]==0xf8 && cmi_hw.mixer[0x3c]==0);
         CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.mute=1}) && cmi_hw.regs[0x24]==0xc0);
         CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.left=20,.right=80}) && cmi_hw.regs[0x24]==0x80);
         for (unsigned i=0;i<8;i++) CHECK(!audio_backend_publish(marker));
@@ -215,14 +236,17 @@ static void test_cmipci(void)
         memset(captured,0x5a,sizeof(captured)); cmi_model_sleep(&cmi_hw,171);
         CHECK(cmipci_capture_read(d,captured)==-EIO && d->cmi.failed && captured[0].left==0x5a5a);
         unsigned sleep_pages=pages_used; uint32_t sleep_phys=d->phys;
-        CHECK(!audio_backend_suspend() && !audio_backend_resume());
+        CHECK(!audio_backend_suspend());
+        cmi_irq_not_ready(); /* suspended, resources and member retained */
+        CHECK(!audio_backend_resume());
+        cmi_irq_not_ready(); /* resume before READY publication */
         CHECK(d->state.ready && d->phys==sleep_phys && pages_used==sleep_pages);
         audio_backend_shutdown();
         CHECK(!audio.quarantined && pages_used==baseline && !audio.commitment_pages && cmi_unpins==2 && !(cmi_hw.cfg[1]&4));
         CHECK(!memcmp(saved,cmi_hw.mixer,256) && cmi_hw.regs[0x24]==0xc0 && cmi_hw.regs[0x25]==0xf0);
         writes=cmi_hw.writes;
         CHECK(!cmipci_capture_stop(d) && cmipci_capture_start(d,48000)==-EIO &&
-              audio_backend_master(&(struct ciuki_mixer_master){0})==-EIO && cmi_hw.writes==writes);
+              audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100})==-EIO && cmi_hw.writes==writes);
     }
     /* Failures before first mutation: firmware siblings/decoders, unreadable,
      * newer silicon and claim/allocation admission failures. */
@@ -307,7 +331,8 @@ static void test_cmipci(void)
     }
     dma_selected=false; memset(d,0,sizeof(*d)); memset(&ac97,0,sizeof(ac97));
     audio.backend_pci=(struct pci_func){0}; audio.backend_name=0; audio.backend_touched=false;
-    audio.error=0; audio.ready=audio.running=audio.quarantined=false; memset(&audio.caps,0,sizeof(audio.caps));
+    audio.error=0; audio.ready=audio.running=audio.quarantined=false;
+    audio.master_in_hardware=false; memset(&audio.caps,0,sizeof(audio.caps));
     CHECK(pages_used==baseline);
     puts("CMI8338/8738: native PCM/mixer, 8 capture rates, duplex, wrap, decoder isolation, stop and permanent quarantine PASS");
 }
@@ -318,6 +343,23 @@ static void test_cmipci_public(void)
     cmi_setup(0x111,0x05000000);
     struct audio_dma_device *d=&audio_dma;
     CHECK(!backend_dma_init(d)); audio.ready=true;
+    uint8_t old_cd[2]={cmi_hw.mixer[0x36],cmi_hw.mixer[0x37]},old_route=cmi_hw.mixer[0x3c],old_boost=cmi_hw.regs[0x25];
+    struct ciuki_mixer_line cd={.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD,.left=55,.right=67};
+    CHECK(!audio_line_control(&cd,true) && cd.available && (cmi_hw.mixer[0x3c]&6)==6);
+    cd=(struct ciuki_mixer_line){.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD};
+    CHECK(!audio_line_control(&cd,false) && cd.left==55 && cd.right==67 && !cd.mute);
+    struct ciuki_mixer_line mic={.version=1,.size=sizeof(mic),.line=CIUKI_MIXER_MIC,.left=80,.right=80};
+    CHECK(!audio_line_control(&mic,true) && mic.available && (cmi_hw.mixer[0x3c]&1));
+    CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=50}));
+    CHECK((cmi_hw.mixer[0x3a]>>3)==24);
+    CHECK((cmi_hw.mixer[0x36]>>3)==17 && (cmi_hw.mixer[0x37]>>3)==20 &&
+        (cmi_hw.mixer[0x30]>>3)==31 && (cmi_hw.mixer[0x31]>>3)==28);
+    cd=(struct ciuki_mixer_line){.version=1,.size=sizeof(cd),.line=CIUKI_MIXER_CD};
+    CHECK(!audio_line_control(&cd,false) && cd.left==55 && cd.right==67);
+    struct ciuki_mixer_line boost={.version=1,.size=sizeof(boost),.line=CIUKI_MIXER_MIC_BOOST,.left=100,.right=100};
+    CHECK(!audio_line_control(&boost,true) && !(cmi_hw.regs[0x25]&1));
+    CHECK(!audio_lines_restore() && cmi_hw.mixer[0x36]==old_cd[0] && cmi_hw.mixer[0x37]==old_cd[1] &&
+        cmi_hw.mixer[0x3c]==old_route && cmi_hw.regs[0x25]==old_boost);
     uint16_t selectors=(uint16_t)cmi_hw.mixer[0x3d] | (uint16_t)cmi_hw.mixer[0x3e]<<8;
     uint32_t token=0;
     int fd=file_open(client,"/dev/audio",O_RDONLY,0); CHECK(fd>=0);

@@ -1,6 +1,7 @@
 /* User-session startup: private USER state, no raw authoritative hive I/O.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "registry.h"
+#include "../../src/shared/native_locations.h"
 #if defined(__CIUKIOS__) && !defined(__linux__)
 #include "../../sdk/libreg/transport.h"
 #include "../../sdk/private/registry_protocol.h"
@@ -34,7 +35,8 @@ int wr_user_start(struct wr_server *s,struct wr_io *io,char directory[160],uint6
     if(n!=272||user_get32(reply)!=1||user_get32(reply+4)!=272||user_get32(reply+8)!=c.uid||user_get32(reply+12)||
        !memchr(reply+32,0,64))return start_fail("profile-reply",(int)n);
     const char *root=(const char *)reply+32;
-    if(strncmp(root,"/Windows/Profiles/",18)||strstr(root,"/../")||strstr(root,"/./"))return start_fail("profile-root",0);
+    /* fx-layout L5: the committed root of either layout. */
+    if((strncmp(root,"/Windows/Profiles/",18)&&!nl_location_native_path(root))||strstr(root,"/../")||strstr(root,"/./"))return start_fail("profile-root",0);
     int written=snprintf(directory,160,"%s/Settings/Win32",root);if(written<0||written>=160)return 0;
     if(mkdir(directory,0700)&&errno!=EEXIST)return start_fail("settings-mkdir",errno);wr_posix_io(io,directory);
     memset(s,0,sizeof(*s));s->io=*io;s->now=now;s->session_only=1;s->subject.uid=c.uid;s->subject.session=c.session_id;

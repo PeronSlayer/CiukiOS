@@ -1,0 +1,52 @@
+{
+  "version": "Linux v6.1.100",
+  "url": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/tree/drivers/char/agp?h=v6.1.100",
+  "paths": {
+    "arch/x86/include/asm/agp.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/arch/x86/include/asm/agp.h?h=v6.1.100",
+    "drivers/char/agp/agp.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/agp.h?h=v6.1.100",
+    "drivers/char/agp/backend.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/backend.c?h=v6.1.100",
+    "drivers/char/agp/generic.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/generic.c?h=v6.1.100",
+    "drivers/char/agp/intel-agp.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/intel-agp.c?h=v6.1.100",
+    "drivers/char/agp/intel-agp.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/intel-agp.h?h=v6.1.100",
+    "drivers/char/agp/intel-gtt.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/intel-gtt.c?h=v6.1.100",
+    "drivers/char/agp/isoch.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/isoch.c?h=v6.1.100",
+    "drivers/char/agp/nvidia-agp.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/nvidia-agp.c?h=v6.1.100",
+    "drivers/char/agp/via-agp.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/char/agp/via-agp.c?h=v6.1.100",
+    "drivers/gpu/drm/drm_agpsupport.c": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/drivers/gpu/drm/drm_agpsupport.c?h=v6.1.100",
+    "include/drm/intel-gtt.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/include/drm/intel-gtt.h?h=v6.1.100",
+    "include/linux/agp_backend.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/include/linux/agp_backend.h?h=v6.1.100",
+    "include/linux/agpgart.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/include/linux/agpgart.h?h=v6.1.100",
+    "include/linux/pci_ids.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/include/linux/pci_ids.h?h=v6.1.100",
+    "include/uapi/linux/agpgart.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/include/uapi/linux/agpgart.h?h=v6.1.100",
+    "include/uapi/linux/pci_regs.h": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/plain/include/uapi/linux/pci_regs.h?h=v6.1.100"
+  },
+  "original_files": {
+    "arch/x86/include/asm/agp.h": "c0b96fa1391ad7625ac171126e5127f672e69852693dbc37a654f42b98b78a26",
+    "drivers/char/agp/agp.h": "7c8e0a55c52c34f0565f37bf6731c1d3a4fa0496c4cf9bf0ab15c4e778d2df8b",
+    "drivers/char/agp/backend.c": "372fb95cf646a82ecf8068600d3ffaf0f9f3a88a5f9c99052c5a50b49583c20d",
+    "drivers/char/agp/generic.c": "dfcaa501ade49423f2618298bc98dc2961df634d7d667d5d275c09622ac4e0f7",
+    "drivers/char/agp/intel-agp.c": "5169501d2cee242e660b8d47e9110e5ba86fba7c353eaf3edc8da9bcc305598f",
+    "drivers/char/agp/intel-agp.h": "d8f9a3a0e9484d001529eb7ab1845b499db3585a8799922b6dbfaf769b19febf",
+    "drivers/char/agp/intel-gtt.c": "c6cb629e0a41da22b61d2b888ee8c438959c444afba01740b519cd43d0906152",
+    "drivers/char/agp/isoch.c": "fc1437118add707024e9b073554add67b2ced06843b52be292e83a38f5e6e115",
+    "drivers/char/agp/nvidia-agp.c": "e5ba0662004f346285201e6dc494fef6295275c1bf49324de5f8345f22aa9e95",
+    "drivers/char/agp/via-agp.c": "4b33a603885075d82bb0978f8716cec12d3834ac67eb368b960fcc9b4e66cfe4",
+    "drivers/gpu/drm/drm_agpsupport.c": "700baaad587a95af9618e80142ef8c2b14e2bfe1bdf3e4343b08489c95014172",
+    "include/drm/intel-gtt.h": "95444a943e4dff4fae1f905ba39f3fedb9283b0a0066cf91e4cb1f5b8638e2e1",
+    "include/linux/agp_backend.h": "3d214acc1421a3d92a8e305f8f8ff28d644433ef36a9d89b6be58489ff03e370",
+    "include/linux/agpgart.h": "5788cc733104772b94a9a47de551423668e540e13570557db9fc7ca14aafdf30",
+    "include/linux/pci_ids.h": "e3131b110b1da18ab34e23231b33a4ee2e6630be8a55852748c41759839955a5",
+    "include/uapi/linux/agpgart.h": "2a2e8ed59d1c35ecf8aff8bc312efe5292d0294d493dbcd405995a69a18e8c40",
+    "include/uapi/linux/pci_regs.h": "478d833202c71397923bda057c20aa72e98edfe2250e0af55cbc3f613f9b6bca"
+  },
+  "ciuki_changes": {
+    "drivers/char/agp/nvidia-agp.c": "nvidia_tlbflush: after the upstream 3 s warning, CIUKI_AGP_PORT calls ciuki_agp_bug and leaves the loop (a write-back that never completes is a device fault, never a hang)",
+    "drivers/char/agp/intel-gtt.c": "fx-legacydrm round 6 (2026-11-25, docs/design/mesa-drm-port.md L.12.5), four CIUKI_AGP_PORT hunks for an integrated i81x requester: i810_setup keeps the firmware's live table (no alloc_gatt_pages, no PGETBL_CTL write; ciuki_agp_i81x_table checks it is enabled, S1); i810_cleanup neither clears PGETBL_CTL nor frees the table (S1); intel_fake_agp_insert_entries clears only the range the display owner gave (ciuki_agp_i81x_owned, S2). The desktop scans out the VBE framebuffer through the firmware's entries: CiukiOS has no i810 mode-setting DDX that would allocate its own front buffer in agpgart memory. Fourth hunk: intel_gtt_teardown_scratch_page clears intel_private.scratch_page after the free (an upstream double free contained: removing the fake AGP bridge runs intel_gtt_cleanup from agp_backend_cleanup, then intel_gmch_remove frees the scratch page again)."
+  },
+  "not_ported": {
+    "drivers/char/agp/frontend.c": "/dev/agpgart userspace interface (CONFIG_DRM_LEGACY frontend): CiukiOS exports no AGP mapping or ioctl to processes",
+    "drivers/char/agp/compat_ioctl.c": "32-bit compat of the frontend",
+    "other chipset backends": "ali, amd-k7, amd64, ati, efficeon, i460, parisc, sis, sworks, uninorth, alpha, hp: not in docs/design/hardware-baseline.md"
+  },
+  "build": "src/kernel/drivers/agp/build.py compiles the upstream .c files unmodified (except the listed hunk) against src/kernel/drivers/agp/include (Linux service headers) and links them with linux_port.c into one object exporting only ciuki_agp_*; platform: src/kernel/drivers/agpgart.c"
+}

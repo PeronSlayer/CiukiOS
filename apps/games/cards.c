@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Playing cards: the Microsoft deal numbering, shuffles and vector drawing. */
 #include "games.h"
+#include "l10n.h"
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
@@ -102,4 +103,11 @@ void card_draw_slot(struct du_canvas *c, int x, int y, const char *mark)
     du_outline(c, (struct du_rect){x, y, CARD_W, CARD_H}, 0x006000u);
     du_fill(c, (struct du_rect){x + 1, y + 1, CARD_W - 2, CARD_H - 2}, 0x007000u);
     if (mark && *mark) du_text(c, x + (CARD_W - du_text_width(mark)) / 2, y + CARD_H / 2 - 6, mark, 0x00a000u);
+}
+
+/* fx-l10n: translates the labels of a menu copied from a static template (catalog strings live for the process). */
+void games_translate_items(struct du_menu_item *items, unsigned count, const char *context)
+{
+    for (unsigned i = 0; i < count; i++)
+        if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label);
 }

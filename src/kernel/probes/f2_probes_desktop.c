@@ -10,6 +10,10 @@
 #include <ciuki/entropy.h>
 #include <ciuki/entropy_pool.h>
 #include "selector.h"
+#include "play_observer.h"
+#include "browser_progress.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
+#pragma weak play_runtime_window
 
 extern bool probes_operator_mode;
 extern bool probes_operator_wait(bool (*)(void *), uint64_t (*)(uint32_t),
@@ -94,14 +98,27 @@ static bool desktop_pause(struct process *survivor)
 
 #endif
 
+/* fx-accmisc: a thread still inside a kernel call when the bound expires
+ * (diagnostic line only; the ledger record reports the failure). */
+static void desktop_remove_overdue(const struct process *p)
+{
+    unsigned in_call=0;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (t && t->process==p && t->task && task_alive(t->task) && t->in_syscall) in_call++;
+    }
+    klog("[probe] teardown overdue pid=%u state=%u live_threads=%u in_call=%u bound_ms=%u",
+         p->pid,(unsigned)p->state,p->live_threads,in_call,PROBE_TEARDOWN_MS);
+}
 static void desktop_remove(struct process *parent, struct process *p)
 {
     if (!p) return;
     uint32_t pid=p->pid;
     if (p->state != PROC_ZOMBIE) proc_stop(p, 0, 0);
-    uint64_t deadline = g_ticks + 1000;
+    uint64_t deadline = g_ticks + PROBE_TEARDOWN_MS;
     while ((p=proc_find(pid)) && p->state != PROC_ZOMBIE && g_ticks < deadline) { proc_collect(); task_sleep_ms(1); }
     if (p && p->state == PROC_ZOMBIE) proc_reap(parent, p);
+    else if (p) desktop_remove_overdue(p);
 }
 static bool desktop_ledgers_equal(const struct desktop_ledger *a, const struct desktop_ledger *b)
 {
@@ -123,6 +140,22 @@ static bool desktop_ledgers_equal(const struct desktop_ledger *a, const struct d
 #include "../../probes/win32_kernel32/controller.h"
 #include "../../probes/win32_core/controller.h"
 #include <ciuki/shell_probe.h>
+#include <ciuki/boot_buffers.h>
+struct native_handle_baseline {uint32_t pid;uint8_t kind[CIUKI_OPEN_MAX];};
+static struct desktop_probe_buffers {
+    struct native_handle_baseline handles[CIUKI_PROCESS_MAX];
+    struct ciuki_proc_record snapshots[11][CIUKI_PROCESS_MAX];
+    uint8_t installer_bytes[4096], restart_link_bytes[4096];
+    char title_identity[4096];
+} *desktop_probe_storage;
+#define native_handles (desktop_probe_storage->handles)
+int desktop_probe_buffers_reserve(void)
+{
+    if (desktop_probe_storage) return 0;
+    desktop_probe_storage=kpages_alloc(sizeof(*desktop_probe_storage));
+    return desktop_probe_storage ? 0 : -ENOMEM;
+}
+
 extern int supervisor_spawn_desktop_probe(struct process **out);
 extern bool probes_desktop_v3_selected(const char *,unsigned,uint32_t);
 extern int probes_crash_server(const char *, unsigned, uint32_t, bool, bool);
@@ -151,12 +184,14 @@ static struct {
     uint32_t installer_child;
     /* f5-15C installers tier: armed by probe_title only (installer_title_probe.inc). */
     bool title;
+    bool play,play_ready;
     unsigned core_fixture; /* shared fixture ID + 1; zero leaves the gate unarmed */
     uint32_t core_child;
     /* f6-18 f6:browser: the desktop names the browser it spawned (GATE_BROWSER);
      * the browser then reports one page outcome through probe call 3. */
     bool browser, browser_done;
     uint32_t browser_child, page_status, page_bytes;
+    struct browser_progress download_progress;
     char page_tls[17], page_url[97];
 } native_reports;
 static bool installer_report_stage(unsigned,unsigned,unsigned);
@@ -248,7 +283,7 @@ static bool native_report(struct process *p, const char *line, unsigned length)
         /* Forward only fully validated summaries. The desktop already
          * coalesces input reports at 100 ms; unchanged command reports need
          * no serial traffic. The first summary supplies the zero baseline. */
-        if (publish_input) {
+        if (publish_input && !native_reports.play) {
             /* The f6:browser probe shares this controller: its records carry
              * the active probe's name, or the runner refuses the run. */
             rec_emit(native_reports.browser ? "browser" : "crash-isolation","DATA",
@@ -303,6 +338,14 @@ static bool native_report(struct process *p, const char *line, unsigned length)
             checkpoint.ui_keys==ui_keys,"installer_checkpoint");
         NATIVE_REQUIRE(stage!=2 || ui_keys>=2,"installer_pages");
         NATIVE_REQUIRE(installer_report_stage(stage,code,errors),"installer_order");
+    } else if (server && native_reports.play && !strncmp(line,"case=play-frame ",16)) {
+        uint32_t pid,sources;
+        NATIVE_REQUIRE(report_unsigned(line,"pid",&pid) && pid &&
+            report_unsigned(line,"sources",&sources) && sources && sources<=3,"play_frame_fields");
+        if (play_runtime_window) play_runtime_window(pid,sources);
+    } else if (server && native_reports.play && !strncmp(line,"case=play-ready",16)) {
+        NATIVE_REQUIRE(!native_reports.play_ready,"play_ready_repeat");
+        native_reports.play_ready=true;
     } else if (server && native_reports.title && !strncmp(line,"case=w32-title ",15)) {
         NATIVE_REQUIRE(title_report(p,line),"title_report");
     } else if (server && native_reports.core_fixture && !strncmp(line,"case=w32-fixture ",17)) {
@@ -320,6 +363,11 @@ static bool native_report(struct process *p, const char *line, unsigned length)
         struct process *peer=proc_find(child);
         NATIVE_REQUIRE(peer && peer->ppid==p->pid && peer->personality==PROC_NATIVE && peer->state==PROC_LIVE,"browser_identity");
         native_reports.browser_child=child;
+    } else if (browser && !strncmp(line,"case=browser-download ",22)) {
+        uint32_t phase,bytes;
+        NATIVE_REQUIRE(report_unsigned(line,"phase",&phase) && phase<=1,"download_phase");
+        NATIVE_REQUIRE(report_unsigned(line,"bytes",&bytes) && bytes<=256u*1024u*1024u,"download_bytes");
+        (void)browser_progress_update(&native_reports.download_progress,phase,bytes,g_ticks);
     } else if (browser && !strncmp(line,"case=browser-page ",18)) {
         /* One outcome per case; every field is re-validated here so that no
          * browser text reaches the record grammar unchecked. */
@@ -441,10 +489,7 @@ static bool native_proc_equal(const struct proc_ledger *a,const struct proc_ledg
 }
 /* Diagnostic only: retain kinds, never references or a tolerance in the ledger.
  * Static storage avoids putting the 64 x 128 slot map on the kernel stack. */
-static struct native_handle_baseline {
-    uint32_t pid;
-    uint8_t kind[CIUKI_OPEN_MAX];
-} native_handles[CIUKI_PROCESS_MAX];
+
 static uint8_t native_handle_kind(struct process *p, unsigned fd)
 {
     if (!p || !p->fds || !p->fds[fd].object) return 0;
@@ -458,6 +503,7 @@ static const char *native_handle_name(uint8_t kind)
     switch (kind) {
     case 0: return "none";
     case 1+PX_MEDIA: return "media";
+    case 1+PX_SESSION: return "session";
     case 1+PX_NET: return "net";
     case 1+PX_MIXER: return "mixer";
     case 1+PX_AUDIO: return "audio";
@@ -469,11 +515,13 @@ static const char *native_handle_name(uint8_t kind)
     case 32+DESKTOP_CHANNEL: return "channel";
     case 32+DESKTOP_DISPLAY: return "display";
     case 32+DESKTOP_INPUT: return "input";
+    case 32+DESKTOP_LISTEN: return "listen";
     default: return "other";
     }
 }
 static void native_handles_snapshot(void)
 {
+    if (!desktop_probe_storage) return;
     memset(native_handles,0,sizeof(native_handles));
     for (unsigned slot=0;slot<CIUKI_PROCESS_MAX;slot++) {
         struct process *p=proc_at_slot(slot);
@@ -485,6 +533,7 @@ static void native_handles_snapshot(void)
 }
 static void native_handles_record(unsigned cycle)
 {
+    if (!desktop_probe_storage) return;
     for (unsigned slot=0;slot<CIUKI_PROCESS_MAX;slot++) {
         struct process *p=proc_at_slot(slot);
         const struct native_handle_baseline *b=&native_handles[slot];
@@ -502,10 +551,13 @@ static void native_handles_record(unsigned cycle)
 }
 static int native_crash_isolation(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="crash-isolation";
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial); proc_snapshot(&before);
@@ -679,7 +731,7 @@ cleanup:
         /* f2-33: programs the desktop launched during a scripted interaction
          * (Task Manager, menu children) are its test children too. Collect them
          * before the desktop so they are not adopted by PID 1 past the ledger. */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[0];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -718,6 +770,7 @@ finished:
 static void w32_fixture_remove_tree(struct process *,struct process *);
 static int probe_w32_fixture(unsigned kind)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     bool media=kind==1,gl=kind==2;
     const char *name=gl ? "w32-gl" : media ? "w32-media" : "w32-dialogs";
     rec_emit(name,"BEGIN",0);
@@ -734,6 +787,8 @@ static int probe_w32_fixture(unsigned kind)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial); proc_snapshot(&before);
@@ -803,7 +858,7 @@ cleanup:
     else if (server) {
         /* The fixture and w32srv are the desktop's children: collect them
          * before the desktop so nothing is adopted past the ledger. */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[1];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -841,6 +896,7 @@ CIUKI_F5_PROBE("w32-gl",probe_w32_gl);
 #define BROWSER_FIXTURE_ADDRESS ((uint32_t)10 | (uint32_t)0 << 8 | (uint32_t)2 << 16 | (uint32_t)100 << 24)
 static int probe_browser(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="browser";
     rec_emit(name,"BEGIN",0);
     struct probe_selection selected;
@@ -856,6 +912,8 @@ static int probe_browser(void)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     /* The user network's DHCP (slirp) answers within seconds; 30 s bound. */
     uint64_t start=g_ticks; uint32_t ip=0; int port=net_stack_primary();
     while (port>=0 && g_ticks-start<30000) { net_stack_address((unsigned)port,&ip); if (ip) break; task_sleep_ms(50); }
@@ -908,9 +966,11 @@ static int probe_browser(void)
     pass=child && child->ppid==server->pid && child->personality==PROC_NATIVE && !native_reports.invalid;
     rec_emit(name,"DATA","case=fixture path=/Programs/netsurf pid=%u server_pid=%u url=%s now=%u",child_pid,server->pid,selected.url,now);
     if (!pass) { failure=native_reports.invalid ? native_reports.invalid_check : "browser_identity"; goto cleanup; }
-    /* DNS override, TLS handshake, redirects and the 64 KiB body under TCG: 120 s bound. */
+    /* Page/setup is bounded; a download renews only on increasing payload
+     * counts from the identified browser child, never polling or log spam. */
     deadline=g_ticks+120000;
-    while (g_ticks<deadline && native_live(server) && !native_reports.browser_done && !native_reports.invalid &&
+    while (g_ticks<browser_progress_deadline(&native_reports.download_progress,deadline) &&
+           native_live(server) && !native_reports.browser_done && !native_reports.invalid &&
            (child=proc_find(child_pid)) && child->state==PROC_LIVE) task_sleep_ms(5);
     child=proc_find(child_pid);
     pass=native_reports.browser_done && !native_reports.invalid;
@@ -923,7 +983,7 @@ cleanup:
     if (server) {
         /* The browser is the desktop's child: collect it before the desktop
          * so nothing is adopted past the ledger (as the w32 fixtures). */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[2];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -944,9 +1004,10 @@ CIUKI_F6_PROBE("browser",probe_browser);
  * The registered wrappers live in f5_probes_observers.c. */
 static void w32_fixture_remove_tree(struct process *owner,struct process *server)
 {
+    if (!desktop_probe_storage) return;
     /* Capture the crash coordinator's descendants before parent exit adopts
      * them to PID 1. Stop every captured process, including on a timeout. */
-    static struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
+    struct ciuki_proc_record *records=desktop_probe_storage->snapshots[3];
     static unsigned depth[CIUKI_PROCESS_MAX];
     unsigned count=proc_list_snapshot(records,CIUKI_PROCESS_MAX,0);
     memset(depth,0,sizeof(depth));
@@ -969,19 +1030,22 @@ static void w32_fixture_remove_tree(struct process *owner,struct process *server
     }
     desktop_remove(owner,server);
     /* proc_collect adopts descendants to PID 1 and reaps them. Do not keep
-     * pointers to their old parents across a collection or scheduling point. */
-    uint64_t deadline=g_ticks+1000;
+     * pointers to their old parents across a collection or scheduling point.
+     * fx-accmisc: the same teardown bound as desktop_remove (ciuki/probe.h). */
+    uint64_t deadline=g_ticks+PROBE_TEARDOWN_MS;
     for(;;) {
         proc_collect();
-        bool present=false;
-        for(unsigned i=0;i<count;i++)if(depth[i] && proc_find(records[i].pid)){present=true;break;}
-        if(!present || g_ticks>=deadline)break;
+        struct process *left=0;
+        for(unsigned i=0;i<count;i++)if(depth[i] && (left=proc_find(records[i].pid)))break;
+        if(!left)break;
+        if(g_ticks>=deadline){desktop_remove_overdue(left);break;}
         task_sleep_ms(1);
     }
 }
 static int w32_fixture_restart_server(struct process *desktop)
 {
-    static struct ciuki_proc_record records[CIUKI_PROCESS_MAX];
+    if (!desktop_probe_storage) return -ENOMEM;
+    struct ciuki_proc_record *records=desktop_probe_storage->snapshots[4];
     unsigned count=proc_list_snapshot(records,CIUKI_PROCESS_MAX,0),matches=0;
     uint32_t pid=0;
     for(unsigned i=0;i<count;i++)
@@ -1011,6 +1075,8 @@ int probes_w32_core_fixture(unsigned id)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if(gate){rec_emit(name,"END","status=FAIL reason=write_gate");return 1;}
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial);proc_snapshot(&before);
@@ -1107,6 +1173,7 @@ finished:
 static struct w32_upper_result upper_result;
 static int probe_w32_upper_dlls(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="w32-upper-dlls";
     rec_emit(name,"BEGIN",0);
     const struct fb_device *display=fbdev_get();
@@ -1117,6 +1184,8 @@ static int probe_w32_upper_dlls(void)
     int gate=storage_enable_write(storage_get(),2);
     rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if (gate) { rec_emit(name,"END","status=FAIL reason=write_gate"); return 1; }
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;
     struct proc_ledger before,after;
     desktop_snapshot(&initial); proc_snapshot(&before);
@@ -1176,7 +1245,7 @@ cleanup:
     if (server) {
         /* The fixture and w32srv are the desktop's children: collect them
          * before the desktop so nothing is adopted past the ledger. */
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[5];
         unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for (unsigned i=0;i<listed;i++)
             if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
@@ -1206,6 +1275,7 @@ CIUKI_F5_PROBE("win32-heroes3-demo",probe_title_heroes3);
 CIUKI_F5_PROBE("win32-rct-demo",probe_title_rct);
 CIUKI_F5_PROBE("win32-jazz2-shareware",probe_title_jazz2);
 CIUKI_F5_PROBE("win32-ta-demo",probe_title_ta);
+CIUKI_F5_PROBE("win32-play",probe_title_play);
 
 int supervisor_spawn_standin(struct process *parent, struct process **out)
 {

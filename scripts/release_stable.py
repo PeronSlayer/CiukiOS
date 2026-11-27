@@ -2,7 +2,10 @@
 """Package an owner-approved canonical image and Setup CD as a SemVer release.
 
 No builds or guest execution. --dry-run performs the audits without network or
-release output. See docs/release-process.md for the approval and source contract.
+release output. Without the --approved-* hashes it runs as a candidate dry run
+(fx-relbeta): the canonical build outputs are audited and every artifact's
+manifest is printed, but nothing can be published. See docs/release-process.md
+for the approval and source contract and docs/validation/fx-relbeta.md.
 """
 
 from __future__ import annotations
@@ -28,10 +31,13 @@ import xml.etree.ElementTree as ET
 import zipfile
 
 import ciuki_version
+import report_destination
 
 import build_cd
 import build_dos_image
 import build_games_disk
+import build_games_edition
+import private_payloads
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -47,6 +53,26 @@ VSSD = "http://schemas.dmtf.org/wbem/wscim/1/cim-schema/2/CIM_VirtualSystemSetti
 DISK_FORMAT = "http://www.vmware.com/interfaces/specifications/vmdk.html#streamOptimized"
 PRIVATE_ROOTS = ("legacy/local", "third_party/mswin98rskt", "third_party/drivers")
 MAX_AUDIT_DEPTH = 6
+# fx-relbeta: tester-facing documents and the corresponding-source inventory,
+# both read from the built commit.
+TESTER_README = "docs/beta-testers.md"
+RELEASE_SOURCES = "config/release-sources.json"
+SHIPPED = ("binary", "data", "no", "reference")
+REPORT_PLACEHOLDER = re.compile(r"\[REPORT-DESTINATION(?::[^\]\n]*)?\]")
+EMAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}")
+README_HEADINGS = ("Minimum hardware", "Install from the Setup CD", "Install the raw disk image",
+                   "Run in a virtual machine", "Games edition", "Collect logs", "Send the logs")
+README_TERMS = ("Collect logs for CiukiOS", "CIUKILOG.ZIP", "CMOV", "128 MB", "VBE 2.0", "E820", "IDE", "PS/2",
+                "SHA256SUMS")
+# Private data in installed bytes (never in the upstream source archives, whose
+# test keys and paths are public): private keys, the owner's logs, and paths of
+# a build host's home directory.
+PRIVATE_KEY = re.compile(rb"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----|PuTTY-User-Key-File-[0-9]+:")
+HOST_PATH = re.compile(rb"/home/[a-z_][a-z0-9_.-]{0,31}/")
+KEY_NAME = re.compile(r"id_(?:rsa|dsa|ecdsa|ed25519)|.+_host_key|.+\.ppk", re.IGNORECASE)
+OWNER_LOG = re.compile(r"BOOT[0-9]?\.(?:LOG|L[0-9]{2})|BOOTLOG\.TXT|SELFTEST\.LOG|SCANDISK\.LOG|SFC\.LOG|"
+                       r"SETUP\.(?:LOG|STS)|SSH\.LOG|NETSURF\.LOG|W?CRASH[0-9]+\.TXT|CIUKILOG\.(?:ZIP|GZ|TMP)|"
+                       r"CIUKIREP\.TXT|AREAREPORT\.TXT|HARDWARE\.TXT", re.IGNORECASE)
 
 
 class Refusal(ValueError):
@@ -72,6 +98,27 @@ def digest(path: Path, algorithm: str = "sha256") -> str:
         for block in iter(lambda: stream.read(1024 * 1024), b""):
             result.update(block)
     return result.hexdigest()
+
+
+def digest_scan(path: Path) -> tuple[str, set[str]]:
+    """SHA-256 plus the private-data kinds found in the bytes (fx-relbeta).
+    Blocks overlap by 64 bytes so a marker across a boundary is still seen."""
+    result, kinds, tail = hashlib.sha256(), set(), b""
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            result.update(block)
+            window = tail + block
+            if PRIVATE_KEY.search(window):
+                kinds.add("private key")
+            if HOST_PATH.search(window):
+                kinds.add("build-host home path")
+            tail = window[-64:]
+    return result.hexdigest(), kinds
+
+
+def blank(path: Path) -> bool:
+    with path.open("rb") as stream:
+        return all(not block.strip(b"\0") for block in iter(lambda: stream.read(1024 * 1024), b""))
 
 
 def git_bytes(root: Path, commit: str, path: str) -> bytes:
@@ -142,11 +189,21 @@ class PayloadAudit:
     Hash private files lazily by matching size. Short generic files are excluded
     from the content guard, as in build_dos_image; reserved names still apply.
     Scratch storage lives on disk, never in the host's tmpfs.
+
+    fx-relbeta: installed bytes (scan=True: everything except the upstream
+    source archives under \\SOURCES) are also scanned for private keys, the
+    owner's logs and build-host home paths. Those hits are collected in
+    `findings` (paths only, never content) so one dry run reports all of them;
+    `installed` holds the SHA-256 of every scanned file for the notice check.
     """
 
-    def __init__(self, root: Path, private_roots: list[str], free: set[str]):
+    def __init__(self, root: Path, private_roots: list[str], free: set[str],
+                 allowed_text: set[str] | frozenset[str] = frozenset()):
         self.root = root
         self.free = free
+        self.allowed_text = set(allowed_text)
+        self.findings: list[str] = []
+        self.installed: set[str] = set()
         self.private: dict[int, list[Path]] = {}
         self.private_digests: dict[int, set[str]] = {}
         for relative in set(PRIVATE_ROOTS + build_dos_image.LOCAL_PAYLOAD_DIRS + tuple(private_roots)):
@@ -157,11 +214,23 @@ class PayloadAudit:
                 if path.is_file() and not path.is_symlink() and path.stat().st_size >= 64:
                     self.private.setdefault(path.stat().st_size, []).append(path)
 
-    def file(self, path: Path, name: str, scratch: Path, depth: int = 0) -> None:
+    def file(self, path: Path, name: str, scratch: Path, depth: int = 0,
+             scan: bool = True, where: str = "") -> None:
         require(depth <= MAX_AUDIT_DEPTH, "payload nesting limit exceeded")
         name = safe_name(name)
         base = PurePosixPath(name).name.upper()
-        sha = digest(path)
+        if scan:
+            sha, kinds = digest_scan(path)
+            self.installed.add(sha)
+            label = where + name
+            if sha not in self.free and sha not in self.allowed_text:
+                self.findings += [f"{kind} in installed file: {label}" for kind in sorted(kinds)]
+                if KEY_NAME.fullmatch(PurePosixPath(name).name):
+                    self.findings.append(f"private key file name: {label}")
+                if OWNER_LOG.fullmatch(base) and not blank(path):
+                    self.findings.append(f"owner log on the media: {label}")
+        else:
+            sha = digest(path)
         require(not build_dos_image.REGISTERED_DATA.fullmatch(base),
                 f"commercial game data: {name}")
         require(base not in build_dos_image.LOCAL_PAYLOAD_NAMES or sha in self.free,
@@ -172,8 +241,9 @@ class PayloadAudit:
                 self.private_digests[size] = {digest(p) for p in self.private[size]}
             require(sha not in self.private_digests[size] or sha in self.free,
                     f"private payload content: {name}")
+        inner = where + name + ":"
         if fat_volume(path) is not None:
-            self.fat(path, scratch, depth=depth + 1)
+            self.fat(path, scratch, depth=depth + 1, scan=scan, where=inner)
         elif zipfile.is_zipfile(path):
             with zipfile.ZipFile(path) as archive:
                 names = set()
@@ -184,7 +254,7 @@ class PayloadAudit:
                     require(not stat.S_ISLNK(entry.external_attr >> 16), "archive symlink refused")
                     if not entry.is_dir():
                         with archive.open(entry) as source:
-                            self.member(source, entry.filename, scratch, depth + 1)
+                            self.member(source, entry.filename, scratch, depth + 1, scan, inner)
         elif name.lower().endswith((".tar", ".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.bz2")):
             with tarfile.open(path, "r|*") as archive:
                 names = set()
@@ -206,17 +276,18 @@ class PayloadAudit:
                         safe_name(target)
                     elif entry.isfile():
                         with archive.extractfile(entry) as source:
-                            self.member(source, child, scratch, depth + 1)
+                            self.member(source, child, scratch, depth + 1, scan, inner)
 
-    def member(self, source, name: str, scratch: Path, depth: int) -> None:
+    def member(self, source, name: str, scratch: Path, depth: int,
+               scan: bool = True, where: str = "") -> None:
         with tempfile.TemporaryDirectory(dir=scratch, prefix="member-") as temporary:
             path = Path(temporary) / "payload"
             with path.open("wb") as dest:
                 shutil.copyfileobj(source, dest, 1024 * 1024)
-            self.file(path, name, scratch, depth)
+            self.file(path, name, scratch, depth, scan, where)
 
     def fat(self, image: Path, scratch: Path, expected: list[dict] | None = None,
-            depth: int = 0) -> dict[str, dict]:
+            depth: int = 0, scan: bool = True, where: str = "") -> dict[str, dict]:
         require(depth <= MAX_AUDIT_DEPTH, "FAT nesting limit exceeded")
         volume = fat_volume(image)
         require(volume is not None, "payload is not a FAT image")
@@ -233,7 +304,7 @@ class PayloadAudit:
                 path = Path(temporary) / "payload"
                 command("mcopy", "-i", volume, "::/" + name, str(path), root=self.root)
                 found[key] = {"path": "/" + name, "size": path.stat().st_size, "sha256": digest(path)}
-                self.file(path, name, scratch, depth)
+                self.file(path, name, scratch, depth, scan, where)
         if expected is not None:
             wanted = records(expected)
             require(found.keys() == wanted.keys(), "FAT files differ from manifest (missing/unlisted files)")
@@ -259,19 +330,21 @@ def source_files(root: Path, commit: str, includes: list[str]) -> dict[str, tupl
     return files
 
 
-def verify_source_zip(path: Path, root: Path, commit: str, config: dict) -> None:
+def verify_source_archive(path: Path, root: Path, commit: str, config: dict) -> None:
     wanted = source_files(root, commit, config["source_tree"]["include"])
-    with zipfile.ZipFile(path) as archive:
-        require(set(archive.namelist()) == wanted.keys() and len(archive.infolist()) == len(wanted),
-                "source ZIP entries differ from built commit")
-        for entry in archive.infolist():
-            mode, oid = wanted[entry.filename]
-            require(entry.external_attr >> 16 == int(mode, 8), "source ZIP mode differs from Git")
-            blob = hashlib.sha1(f"blob {entry.file_size}\0".encode())
-            with archive.open(entry) as stream:
+    with tarfile.open(path, "r:xz") as archive:
+        entries = archive.getmembers()
+        require({e.name for e in entries} == wanted.keys() and len(entries) == len(wanted),
+                "source archive entries differ from built commit")
+        for entry in entries:
+            mode, oid = wanted[entry.name]
+            require(entry.isfile() and entry.mode == (int(mode, 8) & 0o777),
+                    "source archive mode/type differs from Git")
+            blob = hashlib.sha1(f"blob {entry.size}\0".encode())
+            with archive.extractfile(entry) as stream:
                 for block in iter(lambda: stream.read(1024 * 1024), b""):
                     blob.update(block)
-            require(blob.hexdigest() == oid, f"source ZIP differs from built commit: {entry.filename}")
+            require(blob.hexdigest() == oid, f"source archive differs from built commit: {entry.name}")
         # The release policy specifically requires the whole Wine recipe, pins and patches.
         for prefix in ("ciukios/scripts/win32/", "ciukios/third_party/wine/patches/"):
             require(any(n.startswith(prefix) for n in wanted), f"missing corresponding source: {prefix}")
@@ -283,25 +356,47 @@ def clean(value: object) -> bool:
     return value is False or (type(value) is int and value == 0)
 
 
-def inputs(root: Path, version: str, approved_sha: str) -> dict:
+def inputs(root: Path, version: str, approved_sha: str | None,
+           approved_games_sha: str | None = None) -> dict:
+    """Release inputs. approved_sha None selects the candidate mode of the
+    dry run (fx-relbeta): no owner approval is read or required, the manifest
+    hashes become the candidate hashes and every other binding still holds.
+    Publication always needs the approved mode (release() refuses otherwise)."""
     try:
         identity_info = ciuki_version.identity(version)
     except ValueError as error:
         raise Refusal(str(error)) from error
     channel = identity_info["stage"]
-    require(SHA256.fullmatch(approved_sha), "approval must name a full lowercase SHA-256")
+    candidate = approved_sha is None
+    require(not candidate or approved_games_sha is None,
+            "a games-edition approval needs the base approval too")
     policy = json.loads((root / "config/release-policy.json").read_text())["stable"]
-    require(policy.get("requires_owner_approval") is True and policy.get("owner_approved") is True
-            and isinstance(policy.get("approval_record"), str) and policy["approval_record"].strip(),
-            "explicit owner approval record required")
-    require(policy.get("approved_image_sha256") == approved_sha, "policy approval SHA-256 mismatch")
+    games_sha = None
+    if not candidate:
+        require(SHA256.fullmatch(approved_sha), "approval must name a full lowercase SHA-256")
+        require(policy.get("requires_owner_approval") is True and policy.get("owner_approved") is True
+                and isinstance(policy.get("approval_record"), str) and policy["approval_record"].strip(),
+                "explicit owner approval record required")
+        require(policy.get("approved_image_sha256") == approved_sha, "policy approval SHA-256 mismatch")
+        games_sha = policy.get("approved_games_image_sha256")
+        require(isinstance(games_sha, str) and SHA256.fullmatch(games_sha),
+                "explicit games-edition SHA-256 approval required")
+        require(approved_games_sha is None or approved_games_sha == games_sha,
+                "games-edition approval SHA-256 mismatch")
     directory = root / "build/f0"
     image, iso = directory / "ciukios.img", directory / "ciukios-setup.iso"
     disk_path, cd_path = directory / "build-manifest.json", directory / "cd-manifest.json"
     disk, cd = json.loads(disk_path.read_text()), json.loads(cd_path.read_text())
+    if candidate:
+        approved_sha = disk.get("image_sha256")
+        require(isinstance(approved_sha, str) and SHA256.fullmatch(approved_sha),
+                "build-manifest.json has no valid image_sha256")
+    # fx-privpayload: private payloads never leave this workstation; no opt-in here.
+    require(not private_payloads.found(disk), "disk image manifest contains private payloads; a release never carries them")
+    require(not private_payloads.found(cd), "Setup CD manifest contains private payloads; a release never carries them")
     commit = disk.get("git_revision", "")
     require(isinstance(commit, str) and COMMIT.fullmatch(commit), "invalid source commit")
-    require(policy.get("source_commit") == commit, "policy source commit mismatch")
+    require(candidate or policy.get("source_commit") == commit, "policy source commit mismatch")
     build = cd["build"]
     require(build.get("git_revision") == commit and build.get("source_revision") == commit
             and build.get("source_matches_build") is True, "disk/CD source commit mismatch")
@@ -319,6 +414,25 @@ def inputs(root: Path, version: str, approved_sha: str) -> dict:
             "release version differs from built source")
     verify_file(image, {"sha256": approved_sha, "size": image.stat().st_size})
     verify_file(iso, {"sha256": cd["iso"]["sha256"], "size": cd["iso"]["bytes"]})
+    games_image = root / "build/games-edition/ciukios.img"
+    games_manifest = games_image.parent / "build-manifest.json"
+    games_disk = json.loads(games_manifest.read_text())
+    if candidate:
+        games_sha = games_disk.get("image_sha256")
+        require(isinstance(games_sha, str) and SHA256.fullmatch(games_sha),
+                "games build-manifest.json has no valid image_sha256")
+    require(not private_payloads.found(games_disk), "games image manifest contains private payloads; a release never carries them")
+    require(games_disk.get("schema_version") == 1, "unsupported games manifest schema")
+    require(games_disk.get("git_revision") == commit, "games/base source commit mismatch")
+    require(clean(games_disk.get("git_dirty")), "dirty or unknown games build source")
+    require(games_disk.get("version") == version and games_disk.get("version_full") == full,
+            "games/base version or build metadata mismatch")
+    require(games_disk.get("image_sha256") == games_sha, "games manifest image approval mismatch")
+    require(games_disk.get("edition") == "games" and
+            games_disk.get("base_image_sha256") == approved_sha, "games/base image binding mismatch")
+    require(games_image.stat().st_size >= image.stat().st_size and
+            games_image.stat().st_size % 512 == 0, "games disk size/alignment")
+    verify_file(games_image, {"sha256": games_sha, "size": games_image.stat().st_size})
     config = git_json(root, commit, "config/cd-components.json")
     changelog = git_bytes(root, commit, "CHANGELOG.md").decode()
     section = changelog_section(changelog, version)
@@ -330,7 +444,9 @@ def inputs(root: Path, version: str, approved_sha: str) -> dict:
             "disk_manifest": disk_path, "cd_manifest": cd_path, "commit": commit,
             "version": version, "sha256": approved_sha, "config": config,
             "policy": policy, "changelog": section, "channel": channel,
-            "channel_notes": channel_notes}
+            "channel_notes": channel_notes, "games_image": games_image, "games_disk": games_disk,
+            "games_manifest": games_manifest, "games_sha256": games_sha, "approved": not candidate,
+            "findings": []}
 
 
 def changelog_section(changelog: str, version: str) -> str:
@@ -357,7 +473,10 @@ def shareware_hashes(root: Path, commit: str) -> set[str]:
 def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path]]:
     root, cd, disk, config = (info[k] for k in ("root", "cd", "disk", "config"))
     free = shareware_hashes(root, info["commit"])
-    audit = PayloadAudit(root, info["policy"].get("private_roots", []), free)
+    inventory = load_inventory(info)
+    info["private_roots"] = list(info["policy"].get("private_roots", [])) + list(inventory.get("private_roots", []))
+    info["allowed_text"] = set(inventory.get("allowed_host_text", []))
+    audit = PayloadAudit(root, info["private_roots"], free, info["allowed_text"])
     audit.fat(info["image"], scratch, disk["payloads"])
     tree = scratch / "iso"
     command("xorriso", "-osirrox", "on", "-indev", str(info["iso"]), "-extract", "/", str(tree), root=root)
@@ -372,7 +491,8 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     require(found.keys() == expected.keys(), "ISO files differ from manifest (missing/unlisted files)")
     for name, path in found.items():
         verify_file(path, expected[name])
-        audit.file(path, name, scratch)
+        # Upstream source archives are public; only installed bytes are scanned.
+        audit.file(path, name, scratch, scan=not name.startswith("sources/"))
     boot = found[safe_name(cd["boot_image"]["iso_path"]).casefold()]
     audit.fat(boot, scratch, cd["boot_image"]["files"])
     # Enforce the component catalogue recorded at the built commit for both media.
@@ -390,7 +510,7 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
         path = found[("sources/" + name).casefold()]
         verify_file(path, row)
         if spec["kind"] == "source-tree":
-            verify_source_zip(path, root, info["commit"], config)
+            verify_source_archive(path, root, info["commit"], config)
         elif spec["kind"] == "pinned":
             pin = git_json(root, info["commit"], spec["pin"])
             for key in spec["key"].split("."):
@@ -417,12 +537,361 @@ def audit_inputs(info: dict, scratch: Path) -> tuple[Path, list[Path], list[Path
     for row in disk["payloads"]:
         if row["path"].casefold().startswith("/system/licenses/"):
             require(row["sha256"] in notice_hashes, f"missing installed notice: {row['path']}")
+    games_notices = audit_games(info, scratch, free, notice_hashes)
+    info["games_notices"] = games_notices
+    # fx-relbeta: findings are collected, not raised one by one, so a single
+    # dry run lists every private-data, source, notice and README problem.
+    games_audit = info["games_audit"]
+    installed = audit.installed | games_audit.installed
+    installed_paths = {r["path"].casefold().lstrip("/") for r in disk["payloads"]}
+    source_findings, summary = check_release_sources(info, inventory, sources, installed, installed_paths)
+    readme = tester_readme(info)
+    info["corresponding_source"] = summary
+    # The manifests are distributed artifacts of their own (base/games groups).
+    for path in (info["disk_manifest"], info["cd_manifest"], info["games_manifest"]):
+        audit.findings += [f"{kind} in distributed manifest: {path.name}" for kind in sorted(digest_scan(path)[1])]
+    findings = (audit.findings + games_audit.findings + source_findings
+                + (check_tester_readme(readme.decode("utf-8", "replace"), info) if readme is not None
+                   else [f"missing tester README {TESTER_README} at the source commit"]))
+    info["findings"] = list(dict.fromkeys(findings))   # one line per distinct finding
     return tree, sources, notices
+
+
+def audit_games(info: dict, scratch: Path, free: set[str], base_notices: set[str]) -> list[Path]:
+    """Audit variant bytes against the catalogue at the approved source commit."""
+    root, commit = info["root"], info["commit"]
+    catalogue = git_json(root, commit, build_games_edition.CATALOG)
+    pins = git_json(root, commit, build_games_edition.PINS)
+    titles = build_games_edition.validate_catalogue(catalogue, pins)
+    disk = info["games_disk"]
+    expected = records(disk["payloads"])
+    base = records(info["disk"]["payloads"])
+    replaced = {"system/dos/unified.img", "system/dos/unified.sha"}
+    require(all(name in expected and all(expected[name][k] == row[k] for k in ("sha256", "size"))
+                for name, row in base.items() if name not in replaced), "games edition changes a base payload")
+    free = free | {r["sha256"] for t, _ in titles for r in t["installed"]["files"]}
+    title_notices = {t["id"]: build_games_edition.notice_pins(t, p,
+                     lambda name: git_json(root, commit, name)) for t, p in titles}
+    free |= {r["sha256"] for rows in title_notices.values() for r in rows}
+    audit = PayloadAudit(root, info.get("private_roots", info["policy"].get("private_roots", [])), free,
+                         info.get("allowed_text", frozenset()))
+    info["games_audit"] = audit
+    audit.fat(info["games_image"], scratch, disk["payloads"])
+    metadata = disk.get("games_edition", {})
+    require(metadata.get("catalogue_sha256") == hashlib.sha256(git_bytes(root, commit, build_games_edition.CATALOG)).hexdigest(),
+            "games catalogue differs from source commit")
+    nested = scratch / "games-dos.img"
+    command("mcopy", "-i", fat_volume(info["games_image"]), "::/system/dos/UNIFIED.IMG", str(nested), root=root)
+    installed = audit.fat(nested, scratch)
+    original = scratch / "base-dos.img"
+    command("mcopy", "-i", fat_volume(info["image"]), "::/system/dos/UNIFIED.IMG", str(original), root=root)
+    original_rows = audit.fat(original, scratch)
+    require(all(name in installed and all(installed[name][k] == row[k] for k in ("size", "sha256"))
+                for name, row in original_rows.items()), "games edition changes a base DOS payload")
+    sidecar = scratch / "games-dos.sha"
+    command("mcopy", "-i", fat_volume(info["games_image"]), "::/system/dos/UNIFIED.SHA", str(sidecar), root=root)
+    require(sidecar.read_bytes() == (digest(nested) + "\n").encode(), "games DOS sidecar mismatch")
+    for title, _ in titles:
+        for row in title["installed"]["files"]:
+            name = build_games_edition.install_path(title, row["path"]).casefold().lstrip("/")
+            require(name in installed and all(installed[name][k] == row[k] for k in ("sha256", "size")),
+                    f"games edition installed pin mismatch: {title['id']}/{row['path']}")
+        link = f"windows/start menu/programs/games/{title['target']}.lnk".casefold()
+        data = build_games_edition.shortcut(title)
+        require(link in expected and expected[link]["sha256"] == hashlib.sha256(data).hexdigest() and
+                expected[link]["size"] == len(data), f"missing Games menu/registration: {title['id']}")
+    documents = disk.get("games_edition", {}).get("notices", [])
+    require(documents and {r["title"] for r in documents} == {t["id"] for t, _ in titles},
+            "missing games-edition title notices")
+    folder = scratch / "games-notices"
+    folder.mkdir()
+    notices = []
+    volume = fat_volume(info["games_image"])
+    for title, pin in titles:
+        rows = [r for r in documents if r["title"] == title["id"]]
+        required = title_notices[title["id"]]
+        require({r["sha256"] for r in rows} >= {r["sha256"] for r in required},
+                f"missing pinned game terms: {title['id']}")
+        for row in rows:
+            name = safe_name(row["path"])
+            require(name.startswith(f"system/licenses/games/{title['id']}/"), "game notice outside title licenses")
+            target = folder / name.removeprefix("system/licenses/")
+            require(not target.exists() and not target.is_symlink(), "duplicate game notice path")
+            target.parent.mkdir(parents=True, exist_ok=True)
+            command("mcopy", "-i", volume, "::/" + name, str(target), root=root)
+            verify_file(target, row)
+            notices.append(target)
+    hashes = base_notices | {digest(p) for p in notices}
+    for row in disk["payloads"]:
+        if row["path"].casefold().startswith("/system/licenses/"):
+            require(row["sha256"] in hashes, f"missing games installed notice: {row['path']}")
+    return notices
+
+
+def load_inventory(info: dict) -> dict:
+    """config/release-sources.json at the built commit (schema 1)."""
+    try:
+        inventory = git_json(info["root"], info["commit"], RELEASE_SOURCES)
+    except (Refusal, KeyError, ValueError) as error:
+        raise Refusal(f"missing or invalid {RELEASE_SOURCES} at the source commit: {error}") from error
+    require(isinstance(inventory, dict) and inventory.get("schema_version") == 1
+            and all(isinstance(inventory.get(k), dict) for k in ("vendored", "external", "downloads")),
+            f"unsupported {RELEASE_SOURCES} schema")
+    for relative in inventory.get("private_roots", []):
+        require(isinstance(relative, str) and not Path(relative).is_absolute() and ".." not in Path(relative).parts,
+                "inventory private roots must be repository-relative")
+    require(all(isinstance(s, str) and SHA256.fullmatch(s) for s in inventory.get("allowed_host_text", [])),
+            "allowed_host_text holds full SHA-256 values only")
+    return inventory
+
+
+def tracked_imports(root: Path, commit: str) -> list[str]:
+    """Top-level third_party/ directories of the built commit."""
+    listing = command("git", "ls-tree", "-d", "--name-only", commit, "third_party/", root=root)
+    return sorted(line.removeprefix("third_party/") for line in listing.splitlines() if line.strip())
+
+
+def check_release_sources(info: dict, inventory: dict, sources: list[Path], installed: set[str],
+                          installed_paths: set[str]) -> tuple[list[str], list[dict]]:
+    """Corresponding source and notices of every import (config/release-sources.json).
+
+    An import compiled into a shipped binary needs its source in a verified
+    \\SOURCES archive: CIUKIOS.TXZ through a source_tree include, or the pinned
+    archive the inventory names, which must be the exact pin of the CD catalogue.
+    Its notices must be installed byte-for-byte (disk, Games disk or CD
+    \\LICENSES). Unclassified imports and downloads fail closed.
+    """
+    root, commit, config = info["root"], info["commit"], info["config"]
+    findings: list[str] = []
+    summary: list[dict] = []
+    present = {p.name.upper() for p in sources}
+    tree_archive = config["source_tree"].get("archive", "CIUKIOS.TXZ")
+    includes = config["source_tree"]["include"]
+    vendored, external = inventory["vendored"], inventory["external"]
+    tracked = tracked_imports(root, commit)
+    findings += [f"unclassified import third_party/{n}/: add it to {RELEASE_SOURCES}"
+                 for n in sorted(set(tracked) - set(vendored))]
+    findings += [f"{RELEASE_SOURCES} names an absent import: third_party/{n}/"
+                 for n in sorted(set(vendored) - set(tracked))]
+
+    def covered(path: str) -> bool:
+        return any(path == entry or (entry.endswith("/") and path.startswith(entry)) for entry in includes)
+
+    def check(label: str, row: dict, default_paths: list[str]) -> str:
+        shipped = row.get("shipped")
+        if shipped not in SHIPPED:
+            findings.append(f"{label}: unknown disposition {shipped!r}")
+            return "finding"
+        if shipped in ("no", "reference"):
+            if not str(row.get("reason", "")).strip():
+                findings.append(f"{label}: not shipped without a reason")
+                return "finding"
+            return "not shipped"
+        before = len(findings)
+        if not (row.get("notices") or row.get("installed_notices") or str(row.get("notices_via", "")).strip()):
+            findings.append(f"{label}: shipped without notices")
+        for name in row.get("notices", []):
+            try:
+                data = git_bytes(root, commit, name)
+            except (Refusal, KeyError):
+                findings.append(f"{label}: notice {name} is absent at the source commit")
+                continue
+            if hashlib.sha256(data).hexdigest() not in installed:
+                findings.append(f"{label}: notice {name} is not installed on the media (disk, Games disk or CD \\LICENSES)")
+        for name in row.get("installed_notices", []):
+            if name.casefold().lstrip("/") not in installed_paths:
+                findings.append(f"{label}: installed notice {name} is absent from the Base disk")
+        if shipped == "binary":
+            archive = row.get("source")
+            if not isinstance(archive, str):
+                findings.append(f"{label}: shipped binary without a corresponding-source archive")
+            elif archive.upper() not in present:
+                findings.append(f"{label}: corresponding source {archive} is not on the Setup CD (\\SOURCES)")
+            elif archive.upper() == tree_archive.upper():
+                for path in row.get("paths", default_paths):
+                    if not covered(path):
+                        findings.append(f"{label}: {path} is not in {tree_archive} (config/cd-components.json source_tree)")
+            elif default_paths:
+                findings.append(f"{label}: vendored source must be in {tree_archive}")
+            else:
+                spec = config["archives"].get(archive, {})
+                if spec.get("kind") != "pinned" or (spec.get("pin"), spec.get("key")) != (row.get("pin"), row.get("key")):
+                    findings.append(f"{label}: {archive} is not the CD's pinned copy of {row.get('pin')}:{row.get('key')}")
+        return "ok" if len(findings) == before else "finding"
+
+    for name in sorted(vendored):
+        row = vendored[name]
+        status = check(f"third_party/{name}", row, [f"third_party/{name}/"])
+        summary.append({"import": f"third_party/{name}/", "licence": row.get("licence"), "shipped": row.get("shipped"),
+                        "in": row.get("in", []), "source": row.get("source"), "status": status,
+                        "copyleft": "GPL" in str(row.get("licence", "")) or "General Public License" in str(row.get("licence", ""))})
+    for name in sorted(external):
+        row = external[name]
+        status = check(f"external {name}", row, [])
+        summary.append({"import": name, "file": row.get("file"), "licence": row.get("licence"), "shipped": row.get("shipped"),
+                        "in": row.get("in", []), "source": row.get("source"), "status": status,
+                        "copyleft": "GPL" in str(row.get("licence", ""))})
+    # Local build inputs: every build/downloads entry of this workstation is classified.
+    downloads = root / "build/downloads"
+    mapping = inventory["downloads"]
+    entries = sorted(p.name for p in downloads.iterdir()) if downloads.is_dir() else []
+    for entry in entries:
+        rule = mapping.get(entry)
+        if not isinstance(rule, dict):
+            findings.append(f"unclassified build input build/downloads/{entry}: add it to {RELEASE_SOURCES}")
+        elif "external" in rule:
+            for row_name in rule["external"]:
+                row = external.get(row_name)
+                if row is None or not str(row.get("file", "")).startswith(f"build/downloads/{entry}"):
+                    findings.append(f"build/downloads/{entry}: maps to an unknown or mismatched external row {row_name}")
+        elif rule.get("shipped") not in SHIPPED or not str(rule.get("reason", "")).strip():
+            findings.append(f"build/downloads/{entry}: needs a disposition and a reason")
+    return findings, summary
+
+
+def tester_readme(info: dict) -> bytes | None:
+    try:
+        data = git_bytes(info["root"], info["commit"], TESTER_README)
+    except (Refusal, KeyError):
+        return None
+    info["tester_readme"] = data
+    return data
+
+
+def media_suffixes(info: dict) -> list[str]:
+    """'-base-setup.iso' style names of the installable artifacts."""
+    stem = "ciukios-" + info["version"]
+    return [name[len(stem):] for group in edition_artifacts(info).values() for name in group
+            if name.endswith(("disk.zip", "setup.iso", "qemu.zip", "vmware.zip", "virtualbox.zip", "appliance.ova"))]
+
+
+def check_tester_readme(text: str, info: dict) -> list[str]:
+    """The tester README (docs/beta-testers.md): install steps for every
+    artifact, minimum hardware, Collect logs and the send step with the
+    owner's manual upload destination."""
+    findings = []
+    headings = {line.lstrip("#").strip().casefold() for line in text.splitlines() if line.startswith("#")}
+    findings += [f"tester README lacks the section '{h}'" for h in README_HEADINGS if h.casefold() not in headings]
+    flat = " ".join(text.split())   # Markdown wraps lines; terms are matched across them
+    findings += [f"tester README does not name {t}" for t in (*media_suffixes(info), *README_TERMS) if t not in flat]
+    if REPORT_PLACEHOLDER.search(text):
+        findings.append("tester README contains an unresolved report destination placeholder")
+    destination = report_destination.report_url()
+    for term in ("[report-destination]: " + destination, "through the form", "by hand", "description", "report page is linked"):
+        if term not in flat:
+            findings.append(f"tester README lacks manual report destination instruction: {term}")
+    if EMAIL.search(text):
+        findings.append("tester README contains an e-mail address; use the manual report form")
+    forbidden = PUBLIC_FORBIDDEN.search(text)
+    if forbidden:
+        findings.append(f"tester README names a specific PC model: {forbidden[0]}")
+    return findings
+
+
+def text_row(name: str, text: str) -> dict:
+    data = text.encode("utf-8")
+    return {"name": name, "sha256": hashlib.sha256(data).hexdigest(), "size": len(data)}
+
+
+def file_row(name: str, path: Path) -> dict:
+    return {"name": name, "sha256": digest(path), "size": path.stat().st_size}
+
+
+def artifact_manifest(info: dict, sources: list[Path], notices: list[Path], converted: Path | None = None) -> dict:
+    """The manifest of every tester-facing artifact, from the canonical outputs.
+
+    Copies (ISO, manifests, TESTERS.md) carry their final SHA-256. ZIP and OVA
+    containers are written at packaging (SHA256SUMS then binds them); their
+    members are listed with the hashes that are fixed now. Converted VM disks
+    have hashes only when the conversions ran (--with-conversions).
+    """
+    stem = "ciukios-" + info["version"]
+    image, games = info["image"], info["games_image"]
+    readme = info.get("tester_readme")
+    conv = {}
+    if converted is not None:
+        conv = {p.name: file_row(p.name, p) for p in converted.iterdir()
+                if p.name in ("ciukios.qcow2", "ciukios.vdi", "ciukios.vmdk", "ciukios-stream.vmdk")}
+
+    def disk_member(name: str) -> dict:
+        return conv.get(name, {"name": name, "sha256": None, "size": None,
+                               "note": "qemu-img conversion at packaging, compared sector-for-sector with the Base disk"})
+
+    shell, cmd = qemu_launchers()
+    vbox_sh, vbox_cmd = vbox_scripts()
+    rows = []
+    for edition, names in edition_artifacts(info).items():
+        for name in names:
+            suffix = name[len(stem) + len(edition) + 2:]
+            row = {"artifact": name, "edition": edition, "sha256": None, "size": None}
+            if suffix == "disk.zip":
+                source = games if edition == "games" else image
+                row.update(kind="raw-disk-zip", derived_from=str(source.relative_to(info["root"])),
+                           members=[file_row("ciukios.img", source), text_row("README.txt", DISK_README)],
+                           install="TESTERS.md: Install the raw disk image" + (" / Games edition" if edition == "games" else ""))
+            elif suffix == "setup.iso":
+                row.update(kind="setup-iso", sha256=info["cd"]["iso"]["sha256"], size=info["cd"]["iso"]["bytes"],
+                           derived_from=str(info["iso"].relative_to(info["root"])), install="TESTERS.md: Install from the Setup CD")
+            elif suffix == "build-manifest.json":
+                path = info["games_manifest"] if edition == "games" else info["disk_manifest"]
+                row.update(kind="manifest", sha256=digest(path), size=path.stat().st_size)
+            elif suffix == "cd-manifest.json":
+                row.update(kind="manifest", sha256=digest(info["cd_manifest"]), size=info["cd_manifest"].stat().st_size)
+            elif suffix == "qemu.zip":
+                row.update(kind="vm-qemu", members=[disk_member("ciukios.qcow2"), text_row("run-qemu.sh", shell),
+                                                    text_row("run-qemu.cmd", cmd), text_row("README.txt", VM_README)],
+                           install="TESTERS.md: Run in a virtual machine")
+            elif suffix == "vmware.zip":
+                row.update(kind="vm-vmware", members=[disk_member("ciukios.vmdk"), text_row("ciukios.vmx", vmx()),
+                                                      text_row("README.txt", VM_README)],
+                           install="TESTERS.md: Run in a virtual machine")
+            elif suffix == "virtualbox.zip":
+                row.update(kind="vm-virtualbox", members=[disk_member("ciukios.vdi"), text_row("create-vm.sh", vbox_sh),
+                                                          text_row("create-vm.cmd", vbox_cmd), text_row("README.txt", VBOX_README)],
+                           install="TESTERS.md: Run in a virtual machine")
+            elif suffix == "appliance.ova":
+                members = [disk_member("ciukios-stream.vmdk")]
+                if converted is not None and (converted / "ciukios-stream.vmdk").is_file():
+                    ovf = ovf_descriptor(converted / "ciukios-stream.vmdk", image.stat().st_size, info["version"])
+                    members.insert(0, {"name": "ciukios.ovf", "sha256": hashlib.sha256(ovf).hexdigest(), "size": len(ovf)})
+                row.update(kind="vm-ova", members=members, install="TESTERS.md: Run in a virtual machine")
+            elif suffix == "sources.zip":
+                row.update(kind="corresponding-source", members=[file_row("SOURCES/" + p.name, p) for p in sources])
+            elif suffix == "notices.zip":
+                members = [file_row("LICENSES/" + p.name, p) for p in notices]
+                if edition == "games":
+                    members += [file_row("LICENSES/" + p.name, p) for p in info.get("games_notices", [])]
+                row.update(kind="notices", members=members)
+            elif suffix == "NOTES.md":
+                if info["approved"]:
+                    row.update(text_row(name, edition_notes(info, edition)), kind="notes")
+                    row.pop("name")
+                else:
+                    row.update(kind="notes", note="generated at packaging from the owner's approval record")
+            elif suffix == "TESTERS.md":
+                row.update(kind="tester-readme", source=TESTER_README,
+                           sha256=hashlib.sha256(readme).hexdigest() if readme is not None else None,
+                           size=len(readme) if readme is not None else None)
+            elif suffix == "SHA256SUMS":
+                row.update(kind="checksums", note="written at packaging over this group")
+            rows.append(row)
+    return {"schema_version": 1, "version": info["version"], "source_commit": info["commit"],
+            "mode": "approved" if info["approved"] else "candidate (no owner approval; publication refused)",
+            "inputs": {"base_image": {"path": str(image.relative_to(info["root"])), "sha256": info["sha256"],
+                                      "size": image.stat().st_size},
+                       "games_image": {"path": str(games.relative_to(info["root"])), "sha256": info["games_sha256"],
+                                       "size": games.stat().st_size},
+                       "setup_iso": {"path": str(info["iso"].relative_to(info["root"])),
+                                     "sha256": info["cd"]["iso"]["sha256"], "size": info["cd"]["iso"]["bytes"]}},
+            "artifacts": rows, "corresponding_source": info.get("corresponding_source", []),
+            "findings": info.get("findings", [])}
 
 
 def release_tags(root: Path, version: str, remote: bool) -> list[str]:
     tag = "v" + version
-    tags = command("git", "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/" + tag, root=root).splitlines()
+    identities = [tag, tag + "-games", tag + "-vm"]
+    tags = command("git", "for-each-ref", "--format=%(refname:strip=2)",
+                   *("refs/tags/" + name for name in identities), root=root).splitlines()
     if remote:
         refs = json.loads(command("gh", "api", f"repos/{REPO}/git/matching-refs/tags/{tag}", root=root))
         tags += [r["ref"].removeprefix("refs/tags/") for r in refs]
@@ -430,10 +899,18 @@ def release_tags(root: Path, version: str, remote: bool) -> list[str]:
 
 
 def artifacts(info: dict) -> list[str]:
+    return [name for group in edition_artifacts(info).values() for name in group] + [
+        "RELEASE-NOTES.md", "SHA256SUMS"]
+
+
+def edition_artifacts(info: dict) -> dict[str, list[str]]:
     stem = "ciukios-" + info["version"]
-    return [stem + suffix for suffix in ("-disk.zip", "-setup.iso", "-qemu.zip", "-vm.ova",
-                                        "-vmware.zip", "-virtualbox.zip", "-sources.zip", "-notices.zip")] + [
-        "build-manifest.json", "cd-manifest.json", "RELEASE-NOTES.md", "SHA256SUMS"]
+    media = {"base": ["disk.zip", "setup.iso", "build-manifest.json", "cd-manifest.json"],
+             "games": ["disk.zip", "build-manifest.json"],
+             "vm": ["qemu.zip", "vmware.zip", "virtualbox.zip", "appliance.ova"]}
+    return {edition: [stem + "-" + edition + "-" + name for name in names +
+                     ["sources.zip", "notices.zip", "NOTES.md", "TESTERS.md", "SHA256SUMS"]]
+            for edition, names in media.items()}
 
 
 def conversion_commands(image: Path, directory: Path) -> list[list[str]]:
@@ -651,58 +1128,122 @@ and VirtualBox/VMware runtime qualification must be recorded separately.
 def notes(info: dict) -> str:
     return (f"# {info['title']}\n\nSource commit: `{info['commit']}`\n\n"
             f"Approved disk SHA-256: `{info['sha256']}`\n\n"
+            f"Approved Games disk SHA-256: `{info['games_sha256']}`\n\n"
             f"Owner approval: {info['policy']['approval_record']}\n\n"
             + ("This is a pre-release (" + info["channel"] + " channel): expect rough edges; see the known issues below.\n\n"
              if ciuki_version.identity(info["version"])["prerelease_number"] is not None else "")
             + (info["channel_notes"].rstrip() + "\n\n" if info.get("channel_notes") else "")
             + "## Try this release\n\n"
+            "Three GitHub releases share this version: Base (five bundled DOS titles and Setup CD), "
+            "Games (twenty calibrated DOS titles), and VM (Base only). Each group includes "
+            "sources, notices, notes and its own SHA256SUMS. The -games and -vm tag suffixes "
+            "label editions of the same SemVer identity.\n\n"
             "Verify SHA256SUMS before use. Extract the disk ZIP for Rufus (DD mode), "
             "balenaEtcher or dd; writing it erases the destination disk. "
             "The Setup ISO is an El Torito hard-disk-emulation CD, not a hybrid USB image; "
             "burn it to a CD or attach it as an IDE CD-ROM. Use the raw disk for USB writing.\n\n"
             + VM_README + "\nCorresponding sources and component notices accompany this release "
-            "in the sources and notices ZIPs and on the Setup CD.\n\n"
+            "in the sources and notices ZIPs and on the Setup CD. CIUKIOS.TXZ and UNIDOS.TXZ "
+            "are tar.xz archives (XZ preset 9 extreme). Extract with 7-Zip on Windows or "
+            "tar -xJf CIUKIOS.TXZ on Linux/macOS; original upstream archives are unchanged.\n\n"
             "## Hardware scope\n\n" + DISK_README + "\n## Changelog\n\n" + info["changelog"] + "\n")
+
+
+def edition_notes(info: dict, edition: str) -> str:
+    text = {"base": "Base edition: the canonical disk and Setup CD, with the five bundled DOS titles.",
+            "games": "Games edition: the twenty pinned original DOS installations with their calibrated sound settings.",
+            "vm": "VM packages: QEMU, VMware, VirtualBox and OVA of the Base edition only."}[edition]
+    return text + "\n\n" + notes(dict(info, **release_identities(info)[edition]))
 
 
 def package(info: dict, directory: Path, scratch: Path, sources: list[Path], notices: list[Path]) -> None:
     version, root = info["version"], info["root"]
     stem = "ciukios-" + version
     convert_disks(info["image"], scratch, root)
-    zip_bundle(directory / (stem + "-disk.zip"), [(info["image"], "ciukios.img")], {"README.txt": DISK_README})
-    shutil.copyfile(info["iso"], directory / (stem + "-setup.iso"))
-    shell, cmd = qemu_launchers()
-    zip_bundle(directory / (stem + "-qemu.zip"), [(scratch / "ciukios.qcow2", "ciukios.qcow2")],
-               {"run-qemu.sh": shell, "run-qemu.cmd": cmd, "README.txt": VM_README})
-    make_ova(scratch, directory / (stem + "-vm.ova"), info["image"].stat().st_size, version)
-    zip_bundle(directory / (stem + "-vmware.zip"), [(scratch / "ciukios.vmdk", "ciukios.vmdk")],
-               {"ciukios.vmx": vmx(), "README.txt": VM_README})
-    shell_vbox, cmd_vbox = vbox_scripts()
-    zip_bundle(directory / (stem + "-virtualbox.zip"), [(scratch / "ciukios.vdi", "ciukios.vdi")],
-               {"create-vm.sh": shell_vbox, "create-vm.cmd": cmd_vbox, "README.txt": VBOX_README})
-    zip_bundle(directory / (stem + "-sources.zip"), [(p, "SOURCES/" + p.name) for p in sources])
-    zip_bundle(directory / (stem + "-notices.zip"), [(p, "LICENSES/" + p.name) for p in notices])
-    shutil.copyfile(info["disk_manifest"], directory / "build-manifest.json")
-    shutil.copyfile(info["cd_manifest"], directory / "cd-manifest.json")
-    require(json.loads((directory / "build-manifest.json").read_text()) == info["disk"]
-            and json.loads((directory / "cd-manifest.json").read_text()) == info["cd"],
-            "input manifests changed during packaging")
+    groups = edition_artifacts(info)
+    for edition in groups:
+        prefix = stem + "-" + edition + "-"
+        if edition in ("base", "games"):
+            image = info["games_image"] if edition == "games" else info["image"]
+            zip_bundle(directory / (prefix + "disk.zip"), [(image, "ciukios.img")], {"README.txt": DISK_README})
+            manifest = info["games_manifest"] if edition == "games" else info["disk_manifest"]
+            shutil.copyfile(manifest, directory / (prefix + "build-manifest.json"))
+            require(json.loads(manifest.read_text()) == info["games_disk" if edition == "games" else "disk"],
+                    "input manifest changed during packaging")
+        if edition == "base":
+            shutil.copyfile(info["iso"], directory / (prefix + "setup.iso"))
+            shutil.copyfile(info["cd_manifest"], directory / (prefix + "cd-manifest.json"))
+            require(json.loads(info["cd_manifest"].read_text()) == info["cd"], "CD manifest changed during packaging")
+        if edition == "vm":
+            shell, cmd = qemu_launchers()
+            zip_bundle(directory / (prefix + "qemu.zip"), [(scratch / "ciukios.qcow2", "ciukios.qcow2")],
+                       {"run-qemu.sh": shell, "run-qemu.cmd": cmd, "README.txt": VM_README})
+            make_ova(scratch, directory / (prefix + "appliance.ova"), info["image"].stat().st_size, version)
+            zip_bundle(directory / (prefix + "vmware.zip"), [(scratch / "ciukios.vmdk", "ciukios.vmdk")],
+                       {"ciukios.vmx": vmx(), "README.txt": VM_README})
+            shell_vbox, cmd_vbox = vbox_scripts()
+            zip_bundle(directory / (prefix + "virtualbox.zip"), [(scratch / "ciukios.vdi", "ciukios.vdi")],
+                       {"create-vm.sh": shell_vbox, "create-vm.cmd": cmd_vbox, "README.txt": VBOX_README})
+        zip_bundle(directory / (prefix + "sources.zip"), [(p, "SOURCES/" + p.name) for p in sources])
+        documents = [(p, "LICENSES/" + p.name) for p in notices]
+        if edition == "games":
+            documents += [(p, "LICENSES/" + p.relative_to(scratch / "games-notices").as_posix())
+                          for p in info["games_notices"]]
+        require(len({name for _, name in documents}) == len(documents), "duplicate notice archive path")
+        zip_bundle(directory / (prefix + "notices.zip"), documents)
+        (directory / (prefix + "NOTES.md")).write_text(edition_notes(info, edition), encoding="utf-8")
+        # fx-relbeta: the tester README of the built commit, byte for byte.
+        (directory / (prefix + "TESTERS.md")).write_bytes(info["tester_readme"])
+        sums = "".join(f"{digest(directory / name)}  {name}\n" for name in groups[edition]
+                       if not name.endswith("-SHA256SUMS"))
+        (directory / (prefix + "SHA256SUMS")).write_text(sums, encoding="ascii")
     (directory / "RELEASE-NOTES.md").write_text(notes(info), encoding="utf-8")
-    # Detect input changes during packaging before finalising or publishing.
-    require(digest(info["image"]) == info["sha256"] and digest(info["iso"]) == info["cd"]["iso"]["sha256"],
-            "release input changed during packaging")
-    for text in (DISK_README, VM_README, (directory / "RELEASE-NOTES.md").read_text(encoding="utf-8")):
+    require(digest(info["image"]) == info["sha256"] and digest(info["iso"]) == info["cd"]["iso"]["sha256"]
+            and digest(info["games_image"]) == info["games_sha256"], "release input changed during packaging")
+    for text in (DISK_README, VM_README, *(p.read_text(encoding="utf-8") for p in directory.glob("*.md"))):
         found = PUBLIC_FORBIDDEN.search(text)
         require(not found, f"public text names a specific PC model: {found and found[0]}")
+        require(not REPORT_PLACEHOLDER.search(text), "public text contains an unresolved report destination placeholder")
     sums = "".join(f"{digest(p)}  {p.name}\n" for p in sorted(directory.iterdir()))
     (directory / "SHA256SUMS").write_text(sums, encoding="ascii")
+    for edition, names in groups.items():
+        control = directory / edition; control.mkdir()
+        text = edition_notes(info, edition)
+        (control / "RELEASE-NOTES.md").write_text(text, encoding="utf-8")
+        sums = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        sums += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
+        (control / "SHA256SUMS").write_text(sums, encoding="ascii")
 
 
-def publication_command(info: dict, directory: Path) -> list[str]:
-    return ["gh", "release", "create", info["tag"],
-            *(str(directory / name) for name in artifacts(info)),
-            "--target", info["commit"], "--title", info["title"],
-            "--notes-file", str(directory / "RELEASE-NOTES.md"), "-R", REPO,
+def release_identities(info: dict) -> dict[str, dict[str, str]]:
+    title = release_title(info["version"])
+    return {edition: {"tag": "v" + info["version"] + suffix, "title": title + label}
+            for edition, suffix, label in (("base", "", ""),
+                ("games", "-games", " – Games edition"), ("vm", "-vm", " – Virtual machines"))}
+
+
+def prepared_releases(info: dict, directory: Path) -> None:
+    """All three complete, bound packages are required before the first upload."""
+    for edition, names in edition_artifacts(info).items():
+        control = directory / edition
+        for name in (*names, "RELEASE-NOTES.md", "SHA256SUMS"):
+            path = directory / name if name in names else control / name
+            require(path.is_file() and not path.is_symlink(), f"{edition} release not prepared: {name}")
+        expected = "".join(f"{digest(directory / name)}  {name}\n" for name in names)
+        expected += f"{digest(control / 'RELEASE-NOTES.md')}  RELEASE-NOTES.md\n"
+        require((control / "SHA256SUMS").read_text() == expected, f"{edition} release checksum mismatch")
+    stem = "ciukios-" + info["version"]
+    require(len({digest(directory / f"{stem}-{e}-sources.zip") for e in edition_artifacts(info)}) == 1,
+            "edition corresponding sources differ")
+
+
+def publication_command(info: dict, directory: Path, edition: str = "base") -> list[str]:
+    identity = release_identities(info)[edition]
+    return ["gh", "release", "create", identity["tag"],
+            *(str(directory / name) for name in edition_artifacts(info)[edition]),
+            str(directory / edition / "SHA256SUMS"), str(directory / edition / "RELEASE-NOTES.md"),
+            "--target", info["commit"], "--title", identity["title"],
+            "--notes-file", str(directory / edition / "RELEASE-NOTES.md"), "-R", REPO,
             *(["--prerelease"] if ciuki_version.identity(info["version"])["prerelease_number"] is not None else [])]
 
 
@@ -722,12 +1263,23 @@ def release_lock(root: Path):
         yield
 
 
-def release(root: Path, version: str, approved_sha: str, dry_run: bool) -> Path:
+def release(root: Path, version: str, approved_sha: str | None, dry_run: bool,
+            approved_games_sha: str | None = None, manifest_out: Path | None = None,
+            conversions: bool = False) -> Path:
+    require(approved_sha is not None or dry_run,
+            "publication needs the owner's approval: pass --approved-image-sha256 and --approved-games-image-sha256")
+    require(manifest_out is None or dry_run, "--manifest-out belongs to the dry run")
     with release_lock(root):
-        info = inputs(root, version, approved_sha)
+        info = inputs(root, version, approved_sha, approved_games_sha)
         tag = "v" + version
-        require(tag not in release_tags(root, version, not dry_run), "release tag already exists locally or remotely")
+        existing = release_tags(root, version, not dry_run)
+        require(all(r["tag"] not in existing for r in release_identities(info).values()),
+                "release tag already exists locally or remotely")
         info.update(tag=tag, title=release_title(version))
+        for public in (DISK_README, VM_README, *(edition_notes(info, e) for e in edition_artifacts(info) if info["approved"])):
+            found = PUBLIC_FORBIDDEN.search(public)
+            require(not found, f"public text names a specific PC model: {found and found[0]}")
+            require(not REPORT_PLACEHOLDER.search(public), "public text contains an unresolved report destination placeholder")
         releases = root / "build/releases"
         destination = releases / info["tag"]
         require(not destination.exists(), "release destination already exists; inspect it before retrying")
@@ -738,37 +1290,78 @@ def release(root: Path, version: str, approved_sha: str, dry_run: bool) -> Path:
         with tempfile.TemporaryDirectory(dir=scratch_parent, prefix="stable-audit-") as temporary:
             scratch = Path(temporary)
             _, sources, notices = audit_inputs(info, scratch)
+            converted = None
+            if conversions:
+                converted = scratch / "converted"
+                converted.mkdir()
+                convert_disks(info["image"], converted, root)
+            manifest = artifact_manifest(info, sources, notices, converted)
             print(json.dumps({"tag": info["tag"], "title": info["title"], "source_commit": info["commit"],
-                              "approved_image_sha256": approved_sha, "artifacts": artifacts(info),
+                              "mode": manifest["mode"],
+                              "approved_image_sha256": info["sha256"] if info["approved"] else None,
+                              "approved_games_image_sha256": info["games_sha256"] if info["approved"] else None,
+                              "candidate_image_sha256": info["sha256"], "candidate_games_image_sha256": info["games_sha256"],
+                              "editions": edition_artifacts(info), "artifacts": artifacts(info),
+                              "releases": release_identities(info),
                               "sources": [p.name for p in sources], "notices": [p.name for p in notices],
-                              "remove_previous": [p.name for p in old]}, indent=2))
+                              "remove_previous": [p.name for p in old], "findings": info["findings"]}, indent=2))
+            if manifest_out is not None:
+                target = Path(manifest_out).resolve()
+                require(not target.is_relative_to((root / "build/releases").resolve()),
+                        "the dry-run manifest never goes to build/releases")
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+                print(f"[stable-release] artifact manifest: {target}")
+            else:
+                print(json.dumps({"artifact_manifest": manifest}, indent=2))
             for args in conversion_commands(info["image"], scratch):
                 print(shlex.join(args))
-            print(shlex.join(publication_command(info, destination)))
+            if not info["approved"]:
+                print("# publication commands: refused until the owner approves both disk hashes")
+            for edition in edition_artifacts(info):
+                print(shlex.join(publication_command(info, destination, edition)))
+            if info["findings"]:
+                print("[stable-release] findings:", *info["findings"], sep="\n  ")
+                shown = "; ".join(info["findings"][:5]) + ("; ..." if len(info["findings"]) > 5 else "")
+                raise Refusal(f"{len(info['findings'])} release finding(s): {shown}")
             if dry_run:
-                print("[stable-release] dry run: audits passed; no network or release output")
+                print("[stable-release] dry run: audits passed; no network or release output"
+                      + ("" if info["approved"] else " (candidate: owner approval still required)"))
                 return destination
             releases.mkdir(parents=True, exist_ok=True)
             staging = scratch / "release"
             staging.mkdir()
             package(info, staging, scratch, sources, notices)
+            prepared_releases(info, staging)
             staging.rename(destination)
         # Preparation succeeded; retain just this release, even if upload fails.
         for previous in old:
             shutil.rmtree(previous)
-        command(*publication_command(info, destination), root=root)
-        print(f"[stable-release] published {info['tag']}: {destination}")
+        prepared_releases(info, destination)
+        for edition, identity in release_identities(info).items():
+            command(*publication_command(info, destination, edition), root=root)
+            print(f"[stable-release] published {identity['tag']}: {destination}")
         return destination
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", required=True)
-    parser.add_argument("--approved-image-sha256", required=True)
+    parser.add_argument("--approved-image-sha256",
+                        help="owner-approved Base disk SHA-256; omit for a candidate dry run")
+    parser.add_argument("--approved-games-image-sha256",
+                        help="owner-approved Games disk SHA-256; omit for a candidate dry run")
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--manifest-out", type=Path,
+                        help="dry run: write the artifact manifest JSON here (default: printed)")
+    parser.add_argument("--with-conversions", action="store_true",
+                        help="dry run: also convert the VM disks under build/codex and record their hashes")
     args = parser.parse_args()
+    if (args.approved_image_sha256 is None) != (args.approved_games_image_sha256 is None):
+        parser.error("pass both approved hashes, or neither for a candidate dry run")
     try:
-        release(ROOT, args.version, args.approved_image_sha256, args.dry_run)
+        release(ROOT, args.version, args.approved_image_sha256, args.dry_run, args.approved_games_image_sha256,
+                args.manifest_out, args.with_conversions)
     except (Refusal, OSError, KeyError, TypeError, ValueError, zipfile.BadZipFile, tarfile.TarError) as error:
         raise SystemExit(f"[stable-release] refused: {error}") from error
 

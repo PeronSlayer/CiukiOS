@@ -14,12 +14,17 @@
  *
  *  Documentation publicly available.
  */
-/* Ciuki adaptation of Linux v6.12 drivers/ata/pata_amd.c: NVIDIA UDMA only.
+/* Ciuki adaptation of Linux v6.12 drivers/ata/pata_amd.c: NVIDIA admission.
  * Original notice in docs/licenses/ata-chipset-NOTICES.txt.
  */
 #include <ciuki/ata_chipset.h>
 void ata_nv_detect(struct ata_chipset *s)
 {
+    s->maximum = -1;
+    s->cable80 = false;
+    if (!s->pci || s->pci->vendor != 0x10de || s->channel >= 2 ||
+        s->pci->class_code != 1 || s->pci->subclass != 1 ||
+        (s->pci->header_type & 0x7f) || !(s->pci->command & 1)) return;
     s->family = ATA_CHIP_NV;
     switch (s->pci->device) {
     case 0x01bc: s->maximum = 5; break;
@@ -27,20 +32,14 @@ void ata_nv_detect(struct ata_chipset *s)
         s->maximum = 6; break;
     default: return;
     }
+    s->layout = s->maximum == 5 ? 3 : 4;
     if (!(ata_chip_read(s, 0x50, 1) & (2u >> s->channel))) {
         s->maximum = -1; s->reason = "channel_disabled"; return;
     }
     for (unsigned u = 0; u < 2; u++) {
         s->saved_udma[u] = (uint8_t)ata_chip_read(s, 0x63 - 2 * s->channel - u, 1);
-        /* pata_amd's BIOS mode filter is the host-side cable evidence.
-         * Without ACPI GTM or a high BIOS mode, cap this drive at UDMA2. */
+        /* Diagnostic only; admission uses each drive's BIOS byte. */
         if ((s->saved_udma[u] & 0xc0) == 0xc0 && (s->saved_udma[u] & 7) >= 4) s->cable80 = true;
     }
     s->reason = "ready";
-}
-bool ata_nv_plan(struct ata_chipset *s, unsigned u, unsigned m, struct ata_timing_plan *p)
-{
-    /* 33.333 MHz PCI; 15 ns UDMA clock and the donor's mode5/6 overrides. */
-    static const unsigned encoding[] = {0xc2,0xc1,0xc0,0xc4,0xc5,0xc6,0xc7};
-    return ata_plan_add(p, 0x63 - 2 * s->channel - u, 0xff, encoding[m]);
 }

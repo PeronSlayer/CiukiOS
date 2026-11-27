@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "title": "wolf3d",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 7
+    },
+    "ret",
+    {
+      "wait": 7
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 30
+    },
+    "ctrl"
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "f10",
+    {
+      "wait": 2
+    },
+    "y"
+  ],
+  "region": [
+    18,
+    328,
+    246,
+    64
+  ],
+  "verified": true,
+  "idle": [
+    "f10",
+    {
+      "wait": 2
+    }
+  ],
+  "gameplay_note": "fx-acc25: capture live Up/Ctrl and mouse input, then open F10's quit confirmation before the audio observation. The img25 failure screenshots show lives falling from 3 to 2 with health restored to 100%; leaving combat running can put the quit keys in the death/restart path. Keep the existing music and delivered-audio checks in the blocking confirmation, then send Y without reopening gameplay. This candidate needs fresh lead review of survival, the F10 dialog, sustained audio, natural return and cleanup; do not promote from the old checkpoint alone."
+}

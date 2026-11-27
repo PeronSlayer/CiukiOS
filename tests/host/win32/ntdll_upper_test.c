@@ -58,6 +58,9 @@ BOOLEAN W32API RtlFreeHeap(void *h, ULONG f, void *p) {
 /* Copied-record transport model. */
 static int32_t transport_status;
 static DWORD injected, closed, vm_flags;
+static DWORD wait_result = 258, wait_error, wait_calls, wait_ms, wait_count, wait_alert, wait_handle;
+static int64_t wait_clock = 0x01dc000012345678ll;
+static DWORD apc_registered;
 int32_t w32_ciuki_call(void *record, uint32_t n) {
   struct ciuki_w32_header *h = record;
   if (transport_status)
@@ -80,9 +83,25 @@ int32_t w32_ciuki_call(void *record, uint32_t n) {
   }
   if (h->operation == W32_SYSTEM) {
     struct ciuki_w32_system_args *a = record;
+    if (a->action == W32_S_YIELD) return 0;
     CHECK(a->action == W32_S_TIME);
-    a->low = 0x12345678;
-    a->high = 0x01dc0000;
+    a->low = (DWORD)wait_clock;
+    a->high = (DWORD)((uint64_t)wait_clock >> 32);
+    return 0;
+  }
+  if (h->operation == W32_WAIT) {
+    struct ciuki_w32_wait_args *a = record;
+    CHECK(n == sizeof(*a));
+    wait_calls++; wait_ms = a->timeout; wait_count = a->count; wait_alert = a->alertable;
+    wait_handle = a->count ? *(const DWORD *)(uintptr_t)a->handles : 0;
+    wait_clock += (int64_t)a->timeout * 10000;
+    a->result = wait_result; a->error = wait_error;
+    return 0;
+  }
+  if (h->operation == W32_APC) {
+    struct ciuki_w32_apc_args *a = record;
+    CHECK(n == sizeof(*a) && a->action == W32_APC_REGISTER && a->routine);
+    apc_registered++;
     return 0;
   }
   CHECK(h->operation == W32_FILE);
@@ -213,6 +232,8 @@ DECL(NTSTATUS, NtDeleteKey, (void *));
 DECL(NTSTATUS, NtClose, (void *));
 DECL(NTSTATUS, NtAllocateVirtualMemory, (void *, void **, ULONG, ULONG *, ULONG, ULONG));
 DECL(NTSTATUS, NtQuerySystemTime, (int64_t *));
+DECL(NTSTATUS, NtDelayExecution, (BOOLEAN, const int64_t *));
+DECL(NTSTATUS, NtWaitForSingleObject, (void *, BOOLEAN, const int64_t *));
 DECL(BOOLEAN, RtlTimeToSecondsSince1970, (const int64_t *, ULONG *));
 DECL(NTSTATUS, NtQueryInformationFile, (void *, void *, void *, ULONG, ULONG));
 struct bitmap {
@@ -328,6 +349,35 @@ static void native(void) {
   int64_t now = 0;
   CHECK(!NtQuerySystemTime(&now) && now == 0x01dc000012345678ll);
   CHECK(NtQuerySystemTime(0) == (NTSTATUS)0xc0000005);
+  {
+    int64_t timeout = -1;
+    CHECK(!NtDelayExecution(0, &timeout) && wait_ms == 1 && !wait_count);
+    timeout = -10001;
+    CHECK(NtWaitForSingleObject((void *)0x40, 0, &timeout) == 258 && wait_ms == 2 &&
+          wait_count == 1 && wait_handle == 0x40);
+    wait_result = 0;
+    CHECK(!NtWaitForSingleObject((void *)0x40, 1, 0) && wait_ms == 0xffffffffu && wait_alert);
+    wait_result = 192;
+    CHECK(NtDelayExecution(1, &timeout) == 192 && wait_alert && !wait_count);
+    CHECK(apc_registered == 2);
+    wait_error = 6;
+    CHECK(NtWaitForSingleObject((void *)0x40, 0, &timeout) == (NTSTATUS)0xc0000008);
+    wait_error = 0; wait_result = 258;
+    timeout = 0;
+    CHECK(!NtDelayExecution(0, &timeout) && wait_ms == 0);
+    CHECK(NtDelayExecution(0, 0) == (NTSTATUS)0xc0000005);
+    timeout = wait_clock + 25000001;
+    DWORD calls = wait_calls;
+    CHECK(!NtDelayExecution(0, &timeout) && wait_calls == calls + 3 && wait_ms == 501);
+    timeout = -(int64_t)(0xffffffffull * 10000 + 1);
+    calls = wait_calls;
+    CHECK(!NtDelayExecution(0, &timeout) && wait_calls == calls + 2 && wait_ms == 2);
+    timeout = INT64_MIN;
+    wait_result = 0;
+    CHECK(!NtWaitForSingleObject((void *)0x40, 0, &timeout) && wait_ms == 0xfffffffeu);
+    wait_result = 258;
+    puts("PASS D3D NT waits: relative/absolute rounding long waits APC errors and zero");
+  }
   ULONG seconds = 7;
   int64_t epoch = 116444736000000000ll, later = epoch + 17608500000000000ll;
   CHECK(RtlTimeToSecondsSince1970(&epoch, &seconds) && seconds == 0);

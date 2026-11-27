@@ -7,6 +7,7 @@ host renders of the classic look, not Windows captures.
 """
 # SPDX-License-Identifier: LGPL-2.1-or-later
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -91,8 +92,10 @@ class DialogTests(unittest.TestCase):
         # f5-10C2: the w32-dialogs guest fixture's own resources (IDs 600/601).
         exercise_res = OUT/'exercise.res'
         subprocess.run(['llvm-rc', '/fo', str(exercise_res), str(EXERCISE/'exercise.rc')], check=True)
+        edit_res = OUT/'editmenu.res'
+        subprocess.run(['llvm-rc', '/fo', str(edit_res), str(ROOT/'sdk/win32/user32/editmenu.rc')], check=True)
         (OUT/'resources.h').write_text(resources_header(parse_res(res.read_bytes()) +
-                                                        parse_res(exercise_res.read_bytes())))
+                                                        parse_res(exercise_res.read_bytes()) + parse_res(edit_res.read_bytes())))
         session = json.loads((ROOT/'tests/host/win32/user32/session.json').read_text())
         vectors = []
         for layout in ('us', 'it'):
@@ -102,6 +105,24 @@ class DialogTests(unittest.TestCase):
             vectors.append('static const unsigned vk_'+key+'[]={'+','.join(map(str, session['virtual_keys'][key]))+'};')
         (OUT/'session.h').write_text('\n'.join(vectors)+'\n')
         user32.icon_header(OUT)
+        # Deterministic conversions of the approved Tango family for the
+        # authored directory-dialog application's WM_DRAWITEM handler.
+        spec = importlib.util.spec_from_file_location('dlgdir_icons', ROOT/'apps/desktop/convert_icons.py')
+        converter = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(converter)
+        icons = []
+        for key, name in (('folder', 'places-folder'), ('disk', 'devices-drive-harddisk'),
+                          ('cd', 'devices-media-optical')):
+            w, h, pixels = converter.png_rgba((ROOT/f'assets/icons/sources/{name}.png').read_bytes())
+            bitmap = bytearray()
+            for y in reversed(range(16)):
+                for x in range(16):
+                    at = ((y*h//16)*w + x*w//16)*4
+                    r, g, b, alpha = pixels[at:at+4]
+                    bitmap.extend((b, g, r, alpha))
+            raw = struct.pack('<IiiHHIIiiII', 40, 16, 32, 1, 32, 0, 1024, 0, 0, 0, 0) + bitmap + bytes(64)
+            icons.append(f'static const unsigned char dlgdir_{key}_bits[] = {{'+','.join(map(str, raw))+'};')
+        (OUT/'dlgdir-icons.h').write_text('\n'.join(icons)+'\n')
         # fx-exeicons: icon files the USER extraction checks copy to C: (upper.inc).
         sys.path.insert(0, str(ROOT/'tests/host/desktop'))
         import icon_fixtures as fx
@@ -122,10 +143,10 @@ class DialogTests(unittest.TestCase):
         bridge = OUT/'kernel.o'
         subprocess.run([*flags, '-c', str(ROOT/'tests/host/win32/user32/kernel_bridge.c'), '-o', str(bridge)], check=True)
         objects.append(bridge)
-        user_sources = sorted((ROOT/'sdk/win32/user32').glob('*.c')) + [
+        user_sources = sorted((ROOT/'sdk/win32/user32').glob('*.c')) + user32.RICH_SOURCES + [
             ROOT/'apps/libdeskui/v3.c', ROOT/'apps/libdeskui/iconx.c', ROOT/'apps/libdeskui/clipstore.c',
             ROOT/'apps/desktop/protocol.c', ROOT/'apps/desktop/keymap.c',
-            ROOT/'sdk/win32/services/bytes.c', HERE/'harness.c', EXERCISE/'exercise.c',
+            ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/win32/mpr/router.c', ROOT/'sdk/win32/mpr/dialog.c', HERE/'harness.c', EXERCISE/'exercise.c',
             *[ROOT/'apps/w32srv'/n for n in ('registry.c', 'storage.c', 'directory.c', 'defaults.c', 'protocol.c', 'posix_io.c', 'progman.c', 'restart.c', 'shell_fs.c')]]
         for i, source in enumerate(user_sources):
             obj = OUT/f'u{i}.o'
@@ -136,7 +157,8 @@ class DialogTests(unittest.TestCase):
                             '-DVirtualAlloc=dialogs_entry_alloc', '-DSleep=dialogs_entry_sleep',
                             '-DExitProcess=dialogs_entry_exit', '-DGetModuleHandleA=dialogs_entry_module']
                            if source == EXERCISE/'exercise.c' else [])
-            subprocess.run([*flags, '-DW32_HOST_MODEL', '-DW32_DIALOGS_HOST', '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(OUT),
+            rich_flags = ['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES else []
+            subprocess.run([*flags, *rich_flags, '-DW32_HOST_MODEL', '-DW32_DIALOGS_HOST', '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(OUT),
                             '-I'+str(ROOT/'tests/host/win32/user32'), *entry_flags,
                             '-c', str(source), '-o', str(obj)], check=True)
             objects.append(obj)
@@ -176,6 +198,12 @@ class DialogTests(unittest.TestCase):
         subprocess.run(['clang', '-std=c17', '-O1', '-w', '-c', str(table), '-o', str(obj)], check=True)
         objects.append(obj)
         cls.program = OUT/'dialogs'
+        # Independent application-side RTF decoder also detects a private
+        # USER model accidentally exporting the application's wp_* symbols.
+        for source in user32.RICH_SOURCES:
+            obj = OUT/('independent-'+source.stem+'.o')
+            subprocess.run([*flags, '-c', str(source), '-o', str(obj)], check=True)
+            objects.append(obj)
         subprocess.run([*flags, '-no-pie', *map(str, objects), str(ROOT/'src/kernel/fs/path.c'),
                         str(ROOT/'tests/host/proc/signal_legacy.c'), str(ROOT/'tests/host/proc/desktop_legacy.c'),
                         str(cls.fontlib), '-pthread', '-o', str(cls.program)], check=True)
@@ -193,6 +221,18 @@ class DialogTests(unittest.TestCase):
         self.assertIn('PASS '+mode, text)
         return text
 
+    def test_orbz_installer_text(self):
+        text = self.execute('orbz')
+        self.assertIn('PASS fx-orbz text:', text)
+        for a,b in (('controls-hidden','controls-reference'),('ansi','unicode')):
+            self.assertEqual((OUT/f'frames/orbz-{a}.bin').read_bytes(),
+                             (OUT/f'frames/orbz-{b}.bin').read_bytes())
+        review=ROOT/'build/codex/fx-orbz-frames'
+        review.mkdir(parents=True,exist_ok=True)
+        for name in re.findall(r'^FRAME (orbz-\S+) ',text,re.M):
+            raw=(OUT/f'frames/{name}.bin').read_bytes()
+            (review/f'{name}.png').write_bytes(png(640,480,raw))
+
     def test_font_selection_metrics_aliases_resources_and_budget(self):
         text = self.execute('fonts')
         stats = re.search(r'FONTSTATS (.*)', text).group(1)
@@ -200,6 +240,68 @@ class DialogTests(unittest.TestCase):
         self.assertLessEqual(int(values['total_peak']), 2*1024*1024)
         self.assertGreater(int(values['evictions']), 0)
         print(text[text.find('FONT'):][:4000])
+
+    def test_mpr_network_dialogs(self):
+        self.execute('mpr')
+        a=(OUT/'frames/mpr-map-masked.bin').read_bytes()
+        b=(OUT/'frames/mpr-map-mask-equivalent.bin').read_bytes()
+        self.assertEqual(a,b)
+        expected=json.loads((HERE/"mpr-goldens.json").read_text())
+        self.assertEqual({n:hashlib.sha256((OUT/("frames/"+n+".bin")).read_bytes()).hexdigest() for n in expected},expected)
+        REVIEW.mkdir(parents=True,exist_ok=True)
+        for name in ('mpr-map-masked','mpr-disconnect','mpr-disconnect-busy','mpr-browse','mpr-restore',
+                     'mpr-password-masked','mpr-password-retry','mpr-capture-printer-port',
+                     'mpr-password-masked-it','mpr-password-retry-it','mpr-capture-printer-port-it'):
+            raw=(OUT/('frames/'+name+'.bin')).read_bytes()
+            (REVIEW/(name+'.png')).write_bytes(png(800,600,raw))
+
+    def test_syscolor_scheme_frames(self):
+        """fx-syscolor: a Notepad-class window, the dialog with every standard control and a
+        tabbed property sheet under Ciuki Blue, Platinum, High Contrast Black (the dark scheme)
+        and accessibility High Contrast White, from the records the desktop sends USER."""
+        dump = OUT/'syscolor-dump'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-I'+str(ROOT/'apps/desktop'),
+                        str(ROOT/'tests/host/desktop/syscolor_dump.c'), str(ROOT/'apps/desktop/settings.c'),
+                        str(ROOT/'apps/desktop/theme.c'), '-o', str(dump)], check=True)
+        schemes = subprocess.run([str(dump)], check=True, capture_output=True, text=True).stdout.strip()
+        (OUT/'frames').mkdir(exist_ok=True)
+        log = OUT/'schemes.log'
+        with log.open('w') as f:
+            p = subprocess.run([str(self.program), 'schemes'], stdout=f, stderr=subprocess.STDOUT,
+                               env=dict(self.env, CIUKI_SYSCOLOR_SCHEMES=schemes), timeout=300)
+        text = log.read_text()
+        self.assertEqual(p.returncode, 0, text[-6000:])
+        self.assertIn('PASS schemes 4 schemes, 12 frames', text)
+        review = ROOT/'build/codex/fx-syscolor-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        colours = {m[0]: {k: int(v, 16) for k, v in re.findall(r'(\w+)=([0-9a-f]{6})', m[1])}
+                   for m in re.findall(r'^SCHEME (\S+) (.*)$', text, re.M)}
+        self.assertEqual(set(colours), {'ciuki-blue', 'platinum', 'hc-black', 'hc-white'})
+        record = {}
+        for name, width, height in re.findall(r'^FRAME (scheme-\S+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            width, height = int(width), int(height)
+            self.assertEqual(len(raw), width*height*4)
+            record[name] = hashlib.sha256(raw).hexdigest()
+            (review/(name+'.png')).write_bytes(png(width, height, raw))
+            pixels = {}
+            for i in range(0, len(raw), 4):
+                c = raw[i] | raw[i+1] << 8 | raw[i+2] << 16
+                pixels[c] = pixels.get(c, 0) + 1
+            tag = next(t for t in colours if name.startswith('scheme-'+t+'-'))
+            want = colours[tag]
+            # The scheme's own face (menu bar, dialog, sheet) and window colours are drawn.
+            self.assertGreater(pixels.get(want['face'], 0) + pixels.get(want['menu'], 0), 2000, name)
+            self.assertGreater(pixels.get(want['window'], 0), 1000, name)
+            if name.endswith('-notepad'):
+                self.assertGreater(pixels.get(want['highlight'], 0), 200, name)   # the edit's selection
+        self.assertEqual(len(record), 12)
+        self.assertEqual(len(set(record.values())), 12)
+        goldens = HERE/'syscolor-goldens.json'
+        if os.environ.get('CIUKI_SYSCOLOR_PIN_FRAMES') == '1':
+            goldens.write_text(json.dumps(record, indent=2, sort_keys=True)+'\n')
+        self.assertEqual(record, json.loads(goldens.read_text()))
 
     def test_font_parser_bounds(self):
         self.execute('parser')
@@ -239,23 +341,135 @@ class DialogTests(unittest.TestCase):
     def test_modal_loop_keyboard_navigation_and_default_buttons(self):
         self.execute('keyboard')
 
+    def test_dialog_keys_with_readonly_edit_and_rich_edit_focus(self):
+        self.execute('dlgkeys')
+
     def test_edit_caret_selection_and_undo(self):
         self.execute('edit')
 
+    def test_native_rich_edit_stream_format_input_and_lifetime(self):
+        self.execute('rich-edit')
+
+    def test_rich_plain_insertion_preserves_font_and_color(self):
+        self.execute('rich-plain-format')
+
+    def test_rich_printing_fits_and_clips_to_format_rectangle(self):
+        text = self.execute('rich-print-bounds')
+        review = ROOT/'build/codex/fx-bc-w32a-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        manifest = {}
+        for name, width, height in re.findall(r'^FRAME (rich-print-page-\d+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            width, height = int(width), int(height)
+            self.assertEqual(len(raw), width*height*4)
+            encoded = png(width, height, raw)
+            (review/(name+'.png')).write_bytes(encoded)
+            manifest[name] = {'width': width, 'height': height,
+                              'sha256': hashlib.sha256(encoded).hexdigest()}
+        self.assertEqual(set(manifest), {'rich-print-page-0', 'rich-print-page-1'})
+        (review/'rich-print-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+
+    def test_native_property_sheet_wizard97_notifications_and_lifetime(self):
+        self.execute('property-sheet')
+
+    def test_installer_license_destination_cancel_and_finish_contract(self):
+        text = self.execute('installer-contract')
+        review = ROOT/'build/codex/fx-bc-w32a-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        manifest = {}
+        for name, width, height in re.findall(r'^FRAME (installer-contract-\S+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            width, height = int(width), int(height)
+            self.assertEqual(len(raw), width*height*4)
+            encoded = png(width, height, raw)
+            (review/(name+'.png')).write_bytes(encoded)
+            manifest[name] = {'width': width, 'height': height,
+                              'sha256': hashlib.sha256(encoded).hexdigest()}
+        self.assertEqual(set(manifest), {'installer-contract-640x480', 'installer-contract-800x600'})
+        (review/'installer-manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+
     def test_list_combo_and_scroll_bars(self):
         self.execute('lists')
+
+    def test_classic_directory_dialog_english_italian(self):
+        text = self.execute('dlgdir')
+        review = ROOT/'build/codex/fx-dlgdir-frames'
+        review.mkdir(parents=True, exist_ok=True)
+        manifest = {}
+        for name, width, height in re.findall(r'^FRAME (dlgdir-\S+) (\d+) (\d+)$', text, re.M):
+            raw = (OUT/'frames'/(name+'.bin')).read_bytes()
+            encoded = png(int(width), int(height), raw)
+            (review/(name+'.png')).write_bytes(encoded)
+            manifest[name] = hashlib.sha256(encoded).hexdigest()
+        self.assertEqual(set(manifest), {'dlgdir-en', 'dlgdir-it', 'dlgdir-drives-en', 'dlgdir-drives-it'})
+        (review/'manifest.json').write_text(json.dumps(manifest, indent=2)+'\n')
+        self.assertIn('PASS dlgdir navigation filtering selection clipping A/W', text)
+
+    def test_programmatic_text_sends_no_user_edit_notifications(self):
+        # fx-bc-w32q: Wine COMDLG32 ChooseFont recursed without bound.
+        self.execute('edit-notify')
+
+    def test_get_combo_box_info_parts_and_states(self):
+        # fx-bc-w32q: Windows 98 USER GetComboBoxInfo (Wine ComboBoxEx uses it).
+        self.execute('combo-info')
+
+    def test_synthesized_input_win_events_and_menu_bar_info(self):
+        # fx-bc-w32q round 2: keybd_event, SendInput, WinEvents, GetMenuBarInfo.
+        self.execute('win98-input')
+
+    def test_custom_nonclient_area_and_256_top_level_windows(self):
+        # fx-bc-w32q round 3: WM_NCCALCSIZE results and DESK_CLIENT_SLOTS;
+        # round 4: 256 top-level windows, no descriptor held per window.
+        self.execute('nonclient')
+
+    def test_windows_98_system_metrics_wine_lacked_here(self):
+        # fx-bc-w32q round 4: SM_CYEDGE, SM_CYDRAG, SM_CLEANBOOT, SM_CXMENUCHECK, virtual screen.
+        self.execute('metrics')
+
+    def test_windows_98_window_creation_activation_and_control_rules(self):
+        # fx-bc-w32q round 5: created size held to the tracking size, implicit
+        # top-level styles, activation order, owner = top-level ancestor, atom
+        # properties, combo list style, edit limit, scroll bar font, frameless
+        # tool pop-ups, text from WM_NCCREATE, WM_SETREDRAW visibility.
+        self.execute('win98-windows')
+
+    def test_userr7_review_regressions(self):
+        for finding in (*range(3, 20), 21, 23, 24):
+            with self.subTest(finding=finding):
+                self.execute(f'userr7-{finding}')
+
+    def test_windows_98_paint_model_z_order_and_captionless_popups(self):
+        # fx-bc-w32q round 6: child z-order at creation and tab order,
+        # WM_NCPAINT and its region, erase under an unpainted parent, the
+        # parent's exposed strip after a child move, window DCs and GetDCEx
+        # regions, NULL window procedure, captionless pop-up desktop styles.
+        self.execute('win98-paint')
+
+    def test_window_scroll_bars_fit_and_change_only_on_new_values(self):
+        # fx-bc-w32q round 3: Wine set_scroll_info / handle_nc_calc_size rules.
+        self.execute('scrollbars')
 
     def test_menus_accelerators_and_system_menu(self):
         self.execute('menus')
 
     def test_message_boxes(self):
-        self.execute('msgbox')
+        text = self.execute('msgbox')
+        self.assertIn('api=MessageBox title="Question" text="Save changes before closing?" buttons=000000c4 result=7', text)
+        self.assertIn('api=MessageBox title="Error" text="'+''.join(' ' if i % 7 == 6 else chr(ord('a')+i % 26) for i in range(160))+'" buttons=00000006 result=2', text)
+
+    def test_bounded_ui_evidence(self):
+        text = self.execute('ui-evidence')
+        self.assertIn('event=show title="Evidence Title" class="#32770"', text)
+        self.assertNotRegex(text, r'\[win32\] ui [^\n]*PASSWORD_MUST_NOT_APPEAR')
 
     def test_g15_wm_help_f1_and_whats_this(self):
         self.execute('help')
 
     def test_installer_style_pages(self):
         self.execute('installer')
+
+    def test_native_printer_properties_with_production_user_and_gdi(self):
+        self.execute('printer')
 
     def test_vise_wizard_pages(self):
         """q3exec2: Installer VISE pages and the desktop wire after DestroyWindow."""

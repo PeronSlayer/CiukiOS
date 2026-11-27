@@ -1,6 +1,9 @@
 /* GL 1.1 ABI personality over TinyGL and the scalar fragment backend.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#ifndef CIUKI_GL_NATIVE
+#include "mesa.h"
+#endif
 #include "../../libgl/software/profile.h"
 static int clampi(int x, int a, int b) { return x < a ? a : x > b ? b : x; }
 static float compat_clamp(float x, float a, float b) {
@@ -82,8 +85,13 @@ void gl_triangle(GLContext *tiny, GLVertex *a, GLVertex *b, GLVertex *d) {
         dzdx = -dzdx;
       if (dzdy < 0)
         dzdy = -dzdy;
+      /* fx-t31: units scale by the device's minimum resolvable depth
+       * difference r (OpenGL 1.1 4.1.4; a Savage D24 target resolves
+       * 2^(24-16) steps near the camera), so glPolygonOffset decals and
+       * marks separate on hardware as they do on an exact depth buffer. */
+      float unit = c->depth_bits == 24 && c->depth_unit > 1 ? (float)c->depth_unit : 1.0f;
       c->sw.offset = (int)compat_clamp(
-          (float)(c->offset_units +
+          (float)(c->offset_units * unit +
                   c->offset_factor * (dzdx > dzdy ? dzdx : dzdy)),
           c->depth_bits == 24 ? -16777215 : -65535,
           c->depth_bits == 24 ? 16777215 : 65535);
@@ -282,12 +290,16 @@ int gl_record(struct gl_context *c, unsigned id, const union gl_arg *a) {
       pointer = 6;
     }
     int b = gl_pixel_bytes(f, type);
+    if (id == ID_glDrawPixels && f == GL_DEPTH_COMPONENT)
+      b = type == GL_UNSIGNED_SHORT ? 2 :
+          type == GL_UNSIGNED_INT || type == GL_FLOAT ? 4 : -1;
     if (w < 0 || h < 0 || w > 2048 || h > 2048 || b <= 0) {
       gl_error(c, GL_INVALID_VALUE);
       return 1;
     }
-    uint64_t n = (uint64_t)gl_pixel_stride(c->unpack[1] ? c->unpack[1] : w, f,
-                                           type, c->unpack[0]) *
+    unsigned pitch = ((unsigned)(c->unpack[1] ? c->unpack[1] : w) * b + c->unpack[0] - 1)
+        & ~(unsigned)(c->unpack[0] - 1);
+    uint64_t n = (uint64_t)pitch *
                      (h ? h - 1 + c->unpack[2] : 0) +
                  (uint64_t)(c->unpack[3] + w) * b;
     if (n > 16 * 1024 * 1024) {
@@ -827,6 +839,9 @@ union gl_arg w32_gl_dispatch(unsigned id, const union gl_arg *a) {
   struct gl_context *c = gl_current();
   if (!c)
     return result;
+#ifndef CIUKI_GL_NATIVE
+  if(gl_mesa_dispatch(c,id,a,&result)) return result;
+#endif
   if (!c->tiny.in_begin && id != ID_glGetError &&
       !gl_refresh_target(c, c->dc)) {
     gl_error(c, GL_INVALID_OPERATION);

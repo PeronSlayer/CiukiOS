@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* File-backed device with volatile write cache and sector-level undo.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "fake.h"

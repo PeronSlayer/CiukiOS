@@ -1,9 +1,12 @@
 /* SPDX-License-Identifier: MIT
  * Themes, settings file, anti-aliased text and integer paint helpers. */
 #include "theme.h"
+#include "high_contrast.h"
 #include <stdio.h>
 #include <string.h>
 #include "ui_fonts.h"
+#include "l10n.h"   /* fx-l10n */
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 /* Built-in themes. Ciuki Blue is the default. Platinum: platinum greys with a blue
  * accent, pinstriped active title bars over a soft vertical gradient,
@@ -14,7 +17,7 @@
  * boxes) is the same in every theme, so hit areas never move with the theme. */
 static const struct desk_theme themes[] = {
     {
-        .name = "Platinum", .description = "Platinum greys, pinstriped title bars and a blue accent",
+        .name = "Platinum", .description = N_("Platinum greys, pinstriped title bars and a blue accent"),   /* l10n-ignore: the name is an identity (msgid in settings.c) */
         .desktop = 0x375564u, .desktop_label = 0xf6dfb6u,
         .topbar = 0xdcdcdcu, .topbar_edge = 0x8a8a8au, .topbar_text = 0x161616u, .topbar_accent = 0x31639cu,
         .taskbar = 0xbfbfbfu, .taskbar_text = 0x161616u, .start = 0xf2f2f2u, .start_open = 0xb9b9b9u,
@@ -34,11 +37,11 @@ static const struct desk_theme themes[] = {
         .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE,
     },
     {
-        .name = "Ciuki Blue", .description = "Blue gradient captions, cool bevels and Ciuki's tan accent",
+        .name = "Ciuki Blue", .description = N_("Blue gradient captions, cool bevels and Ciuki's tan accent"),   /* l10n-ignore: identity */
         .desktop = 0x2b4a63u, .desktop_label = 0xf6dfb6u,
         .topbar = 0x203a50u, .topbar_edge = 0x0f1e2au, .topbar_text = 0xf5f8fbu, .topbar_accent = 0xf0c27au,
-        .taskbar = 0xb8c9d9u, .taskbar_text = 0x101a24u, .start = 0xe5c189u, .start_open = 0xd6ae6cu,
-        .start_text = 0x2a1a08u, .task_active = 0xb8cbddu, .task_active_text = 0x101a24u,
+        .taskbar = 0xb8c9d9u, .taskbar_text = 0x101a24u, .start = 0x3b6a9cu, .start_open = 0x2c5884u,
+        .start_text = 0xffffffu, .task_active = 0xb8cbddu, .task_active_text = 0x101a24u,
         .face = 0xdce4ecu, .light = 0xedf2f7u, .hilite = 0xffffffu, .shadow = 0x8193a5u, .dark = 0x41566bu,
         .outline = 0x2b3e50u, .face_top = 0xf5f8fbu, .face_bottom = 0xcbd7e3u, .hover = 0xe3eef8u,
         .window = 0xffffffu, .ink = 0x101a24u, .gray = 0x526475u, .select = 0x245780u, .select_ink = 0xffffffu,
@@ -54,30 +57,60 @@ static const struct desk_theme themes[] = {
         .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE,
     },
 };
-/* G25 high-contrast schemes (Windows 98 Resource Kit appendix H: high-contrast mode is a global flag that asks
- * Windows and programs to use the scheme "with a high degree of contrast"). They are not listed among the
- * selectable themes (desk_theme_count stays 2); high-contrast mode names one of them and the desktop, the
- * toolkit and the Control Panel follow it through the theme key (settings.c cfg_effective_theme).
- * Colours are flat: text and every edge in one ink on one background, a distinct selection and accent. */
-#define HC_THEME(NAME, DESC, BG, FG, DIS, SEL, SELINK, ACC) { \
-    .name = NAME, .description = DESC, .desktop = BG, .desktop_label = FG, \
-    .topbar = BG, .topbar_edge = FG, .topbar_text = FG, .topbar_accent = ACC, \
-    .taskbar = BG, .taskbar_text = FG, .start = BG, .start_open = SEL, .start_text = FG, .task_active = SEL, .task_active_text = SELINK, \
-    .face = BG, .light = FG, .hilite = FG, .shadow = FG, .dark = FG, .outline = FG, .face_top = BG, .face_bottom = BG, .hover = SEL, \
-    .window = BG, .ink = FG, .gray = DIS, .select = SEL, .select_ink = SELINK, .accent = ACC, .focus = ACC, \
-    .frame = FG, .frame_inactive = DIS, .title = {SEL, SEL}, .title_inactive = {BG, BG}, \
-    .title_text = SELINK, .title_text_inactive = DIS, .stripe_light = BG, .stripe_dark = FG, .drop_shadow = 0x000000u, \
-    .title_style = DESK_TITLE_FLAT, .title_center = 0, .control_style = 0, .focus_style = DESK_FOCUS_RING, .text_aa = 1, \
-    .radius = 0, .shadow_size = 0, .button = 15, .icon_small = 16, .icon_toolbar = 22, .icon_large = 32, \
-    .font_ui = DESK_FONT_UI, .font_bold = DESK_FONT_BOLD, .font_title = DESK_FONT_TITLE, \
-    .font_mono = DESK_FONT_MONO, .font_mono_bold = DESK_FONT_MONO_BOLD, .font_large = DESK_FONT_LARGE }
-static const struct desk_theme contrast_themes[] = {
-    HC_THEME("High Contrast Black", "White on black, cyan selection", 0x000000u, 0xffffffu, 0x3ff23fu, 0x1aebffu, 0x000000u, 0xffff00u),
-    HC_THEME("High Contrast White", "Black on white, deep purple selection", 0xffffffu, 0x000000u, 0x600000u, 0x37006eu, 0xffffffu, 0x00009fu),
-    HC_THEME("High Contrast #1", "Yellow on black, blue selection", 0x000000u, 0xffff00u, 0x00ff00u, 0x0000ffu, 0xffffffu, 0xffffffu),
-    HC_THEME("High Contrast #2", "Green on black, yellow selection", 0x000000u, 0x00ff00u, 0xc0c0c0u, 0xffff00u, 0x000000u, 0x00ffffu),
-};
-#define CONTRAST_THEMES (int)(sizeof(contrast_themes) / sizeof(contrast_themes[0]))
+/* High Contrast selections share the exact classic COLOR_* table with USER. */
+static struct desk_theme contrast_themes[HC_COUNT];
+/* b: the skin's own appearance, or NULL. A group the appearance leaves at
+ * the skin's value keeps the skin's richer colours (shell bars, gradient
+ * faces, hover and focus tints) instead of one flat system colour. */
+static void theme_colours(struct desk_theme *t,const struct appearance *a,const struct appearance *b)
+{
+    const struct ap_item *v=a->item;
+#define SKIN(i,f) (b && v[i].f==b->item[i].f)
+    t->desktop=v[AP_DESKTOP].colour;
+    if(!SKIN(AP_ICON,text)) t->desktop_label=v[AP_ICON].text;
+    t->title[0]=v[AP_ACTIVE_TITLE].colour; t->title[1]=v[AP_ACTIVE_TITLE].gradient;
+    t->title_inactive[0]=v[AP_INACTIVE_TITLE].colour; t->title_inactive[1]=v[AP_INACTIVE_TITLE].gradient;
+    t->title_text=v[AP_ACTIVE_TITLE].text; t->title_text_inactive=v[AP_INACTIVE_TITLE].text;
+    if(!(SKIN(AP_3D,colour) && SKIN(AP_3D,text))) {
+        t->face=t->face_top=t->face_bottom=v[AP_3D].colour;
+        t->taskbar=t->topbar=t->start=v[AP_3D].colour;
+        t->taskbar_text=t->topbar_text=t->start_text=v[AP_3D].text;
+    }
+    if(!(b && a->edge[AP_EDGE_FRAME]==b->edge[AP_EDGE_FRAME])) t->topbar_edge=a->edge[AP_EDGE_FRAME];
+    t->outline=a->edge[AP_EDGE_FRAME];
+    t->light=a->edge[AP_EDGE_LIGHT]; t->hilite=a->edge[AP_EDGE_HILITE];
+    t->shadow=a->edge[AP_EDGE_SHADOW]; t->dark=a->edge[AP_EDGE_DARK];
+    t->window=v[AP_WINDOW].colour; t->ink=v[AP_WINDOW].text;
+    t->frame=v[AP_ACTIVE_BORDER].colour; t->frame_inactive=v[AP_INACTIVE_BORDER].colour;
+    t->gray=v[AP_DISABLED].text;
+    if(!(SKIN(AP_SELECTED,colour) && SKIN(AP_SELECTED,text))) {
+        t->hover=t->start_open=t->task_active=v[AP_SELECTED].colour;
+        t->task_active_text=v[AP_SELECTED].text;
+        /* fx-themes: a hot button of a classic scheme lightens its face, as
+         * the Windows 98 flat toolbar raises it; the selection colour under
+         * the button's dark text was unreadable. High-contrast faces (black,
+         * white) keep the selection colour, whose ink is the scheme's. */
+        uint32_t face=v[AP_3D].colour; unsigned luma=((face>>16&255)*77+(face>>8&255)*150+(face&255)*29)>>8;
+        if(b && luma>=80 && luma<250) t->hover=desk_mix(a->edge[AP_EDGE_HILITE],face,128);
+    }
+    t->select=v[AP_SELECTED].colour; t->select_ink=v[AP_SELECTED].text;
+    if(!SKIN(AP_HOT,text)) t->focus=t->accent=t->topbar_accent=v[AP_HOT].text;
+#undef SKIN
+}
+static void contrast_init(void)
+{
+    static int ready;
+    if(ready) return;
+    for(unsigned i=0;i<HC_COUNT;i++) {
+        struct appearance a; ap_default(&a,0); hc_appearance(&a,i);
+        struct desk_theme *t=&contrast_themes[i]; *t=themes[1];
+        t->name=hc_palettes[i].name; t->description=hc_palettes[i].description;
+        theme_colours(t,&a,NULL);
+        t->title_style=DESK_TITLE_FLAT; t->title_center=t->control_style=0;
+        t->radius=t->shadow_size=0; t->focus_style=DESK_FOCUS_DOTTED;
+    }
+    ready=1;
+}
 #define THEMES (int)(sizeof(themes) / sizeof(themes[0]))
 const struct desk_theme *desk_theme = &themes[1];
 
@@ -85,30 +118,77 @@ struct appearance desk_appearance;
 int desk_appearance_active;
 static int logical;
 static struct desk_theme customised;
+/* The skin in force (never the customised copy) and its own appearance. */
+static const struct desk_theme *skin = &themes[1];
+static struct appearance skin_base;
+static int skin_based;
 void desk_theme_logical(int on) { logical=on; }
 int desk_scale(int x) { return desk_appearance_active && !logical ? ap_scale(&desk_appearance,x) : x; }
-int desk_metric(int item,int fallback) { return desk_scale(desk_appearance_active ? desk_appearance.item[item].size : fallback); }
-int desk_item_font(int item) { return desk_appearance_active ? DESK_FONTS+item : desk_theme->font_ui; }
+int desk_item_native(int item,unsigned what)
+{
+    if(!desk_appearance_active) return 1;
+    if(!skin_based || item<0 || item>=AP_ITEMS) return 0;
+    const struct ap_item *v=&desk_appearance.item[item], *b=&skin_base.item[item];
+    if((what&DESK_NATIVE_SIZE) && v->size!=b->size) return 0;
+    if((what&DESK_NATIVE_FONT) && (v->font!=b->font || v->points!=b->points || v->style!=b->style)) return 0;
+    if((what&DESK_NATIVE_COLOUR) && (v->colour!=b->colour || v->gradient!=b->gradient || v->text!=b->text)) return 0;
+    return 1;
+}
+int desk_surface_native(int item)
+{
+    return desk_item_native(item,DESK_NATIVE_COLOUR) && (item==AP_TOOLTIP || desk_item_native(AP_3D,DESK_NATIVE_COLOUR));
+}
+/* The item's size, or `fallback` while no appearance is active. The skin has
+ * no single menu height (19 px items, 20 px bar, 22 px shell rows) and its
+ * icon cell is the user's icon spacing: an appearance that leaves those three
+ * at the skin's value also gets the caller's own figure. */
+int desk_metric(int item,int fallback)
+{
+    int skin_figure=item==AP_MENU || item==AP_ICON_X || item==AP_ICON_Y;
+    if(!desk_appearance_active || (skin_figure && desk_item_native(item,DESK_NATIVE_SIZE))) return desk_scale(fallback);
+    /* fx-xprocwin round 6 (lead decision 4): the menu item is Windows' iMenuHeight in every scheme; a row is
+     * SM_CYMENU, the item plus one line (Wine 10.0 win32u/sysparams.c get_system_metrics: SM_CYMENU =
+     * iMenuHeight + 1), as the skin's 19 px rows are its iMenuHeight 18. */
+    if(item==AP_MENU) return desk_scale(desk_appearance.item[item].size+1);
+    return desk_scale(desk_appearance.item[item].size);
+}
+/* fx-xprocwin round 6 (lead decision 4): border + iCaptionHeight + SM_CYBORDER, one figure at the dpi. */
+int desk_frame_title(void)
+{
+    if(!desk_appearance_active) return 24;
+    return desk_scale(desk_appearance.item[AP_ACTIVE_TITLE].size+desk_appearance.item[AP_ACTIVE_BORDER].size+1);
+}
+/* fx-xprocwin round 6: a native menu bar, one pixel below its rows as the skin's 20 px bar under 19 px rows. */
+int desk_menu_bar(void)
+{
+    if(!desk_appearance_active || desk_item_native(AP_MENU,DESK_NATIVE_SIZE)) return desk_scale(20);
+    return desk_scale(desk_appearance.item[AP_MENU].size+2);
+}
+int desk_item_font(int item)
+{ return desk_item_native(item,DESK_NATIVE_FONT) ? item==AP_ICON ? DESK_FONT_LABEL : desk_theme->font_ui : DESK_FONTS+item; }
 void desk_appearance_apply(const struct appearance *a)
 {
-    if(!a || !ap_valid(a)) { desk_appearance_active=0; return; }
-    desk_appearance=*a; desk_appearance_active=1; customised=*desk_theme;
-    const struct ap_item *v=a->item;
-    customised.desktop=v[AP_DESKTOP].colour; customised.desktop_label=v[AP_ICON].text;
-    customised.title[0]=v[AP_ACTIVE_TITLE].colour; customised.title[1]=v[AP_ACTIVE_TITLE].gradient;
-    customised.title_inactive[0]=v[AP_INACTIVE_TITLE].colour; customised.title_inactive[1]=v[AP_INACTIVE_TITLE].gradient;
-    customised.title_text=v[AP_ACTIVE_TITLE].text; customised.title_text_inactive=v[AP_INACTIVE_TITLE].text;
-    customised.title_style=DESK_TITLE_HGRADIENT;
-    customised.face=customised.face_top=customised.face_bottom=v[AP_3D].colour;
-    customised.taskbar=customised.topbar=v[AP_3D].colour;
-    customised.taskbar_text=customised.topbar_text=v[AP_3D].text;
-    customised.window=v[AP_WINDOW].colour; customised.ink=v[AP_WINDOW].text;
-    customised.frame=v[AP_ACTIVE_BORDER].colour; customised.frame_inactive=v[AP_INACTIVE_BORDER].colour;
-    customised.gray=v[AP_DISABLED].text; customised.select=v[AP_SELECTED].colour;
-    customised.select_ink=v[AP_SELECTED].text;
-    customised.font_ui=(uint8_t)desk_item_font(AP_MESSAGE);
-    customised.font_title=(uint8_t)desk_item_font(AP_ACTIVE_TITLE);
-    customised.font_bold=(uint8_t)desk_item_font(AP_MENU);
+    if(!a || !ap_valid(a)) { desk_appearance_active=0; desk_theme=skin; return; }
+    desk_appearance=*a; desk_appearance_active=1;
+    int contrast=hc_index(skin->name);
+    if(contrast>=0) {
+        contrast_init();
+        hc_appearance(&desk_appearance,(unsigned)contrast);
+        customised=contrast_themes[contrast]; skin_based=0;
+        theme_colours(&customised,&desk_appearance,NULL);
+    } else {
+        (void)desk_skin_appearance_migrate(skin,&desk_appearance);
+        desk_skin_appearance(skin,&skin_base,desk_appearance.item[AP_DESKTOP].colour); skin_based=1;
+        customised=*skin;
+        /* Changed caption colours are drawn as the two-colour gradient the
+         * Appearance page edits; the skin's own keep the skin's caption. */
+        if(!desk_item_native(AP_ACTIVE_TITLE,DESK_NATIVE_COLOUR) || !desk_item_native(AP_INACTIVE_TITLE,DESK_NATIVE_COLOUR))
+            customised.title_style=DESK_TITLE_HGRADIENT;
+        theme_colours(&customised,&desk_appearance,&skin_base);
+    }
+    if(!desk_item_native(AP_MESSAGE,DESK_NATIVE_FONT)) customised.font_ui=(uint8_t)(DESK_FONTS+AP_MESSAGE);
+    if(!desk_item_native(AP_ACTIVE_TITLE,DESK_NATIVE_FONT)) customised.font_title=(uint8_t)(DESK_FONTS+AP_ACTIVE_TITLE);
+    if(!desk_item_native(AP_MENU,DESK_NATIVE_FONT)) customised.font_bold=(uint8_t)(DESK_FONTS+AP_MENU);
     customised.text_aa=!!(a->effects&AP_SMOOTH);
     customised.icon_large=(a->effects&AP_LARGE_ICONS) ? 48 : 32;
     desk_theme=&customised;
@@ -118,12 +198,28 @@ const struct desk_theme *desk_theme_role(struct desk_theme *storage,int item)
 {
     const struct desk_theme *old=desk_theme;
     if(desk_appearance_active) {
-        *storage=*old; storage->font_ui=(uint8_t)desk_item_font(item); storage->font_bold=storage->font_ui;
-        if(item==AP_MESSAGE) {
+        *storage=*old;
+        if(!desk_item_native(item,DESK_NATIVE_FONT)) { storage->font_ui=(uint8_t)(DESK_FONTS+item); storage->font_bold=storage->font_ui; }
+        if((item==AP_MESSAGE || item==AP_MENU || item==AP_TOOLTIP) && !desk_surface_native(item)) {
             storage->ink=desk_appearance.item[item].text;
             storage->face=storage->face_top=storage->face_bottom=desk_appearance.item[item].colour;
             storage->window=storage->face;
         }
+        desk_theme=storage;
+    }
+    return old;
+}
+int desk_bar_font(int bold)
+{
+    int font=bold ? desk_theme->font_bold : desk_theme->font_ui;
+    if(!desk_appearance_active || desk_font_line(font)<=desk_scale(17)) return font;
+    return bold ? skin->font_bold : skin->font_ui;
+}
+const struct desk_theme *desk_theme_bar(struct desk_theme *storage)
+{
+    const struct desk_theme *old=desk_theme;
+    if(desk_appearance_active && (desk_bar_font(0)!=old->font_ui || desk_bar_font(1)!=old->font_bold)) {
+        *storage=*old; storage->font_ui=(uint8_t)desk_bar_font(0); storage->font_bold=(uint8_t)desk_bar_font(1);
         desk_theme=storage;
     }
     return old;
@@ -145,7 +241,8 @@ static int same_name(const char *a, const char *b)
 const struct desk_theme *desk_theme_named(const char *name)
 {
     for (int i = 0; name && i < THEMES; i++) if (same_name(themes[i].name, name)) return &themes[i];
-    for (int i = 0; name && i < CONTRAST_THEMES; i++) if (same_name(contrast_themes[i].name, name)) return &contrast_themes[i];
+    contrast_init();
+    for (unsigned i = 0; name && i < HC_COUNT; i++) if (same_name(contrast_themes[i].name, name)) return &contrast_themes[i];
     return NULL;
 }
 
@@ -153,8 +250,43 @@ int desk_theme_use(const char *name)
 {
     const struct desk_theme *t = desk_theme_named(name);
     if (!t) return -1;
-    desk_theme = t; desk_appearance_active=0;
+    desk_theme = skin = t; desk_appearance_active=0; skin_based=0;
+    int contrast=hc_index(t->name);
+    if(contrast>=0) {
+        struct appearance a; ap_default(&a,0);
+        desk_appearance_apply(&a);
+    }
     return 0;
+}
+
+int desk_win32_appearance(struct appearance *out, const char *theme, const struct appearance *saved, int set,
+                          const uint32_t *desktop)
+{
+    const struct desk_theme *t=desk_theme_named(theme);
+    if(!t) t=desk_theme_named(DESK_THEME_DEFAULT);
+    int contrast=t ? hc_index(t->name) : -1;
+    if(set && saved && ap_valid(saved)) *out=*saved;
+    else {
+        if(contrast>=0 || !t) ap_default(out,0);
+        else desk_skin_appearance(t,out,desktop ? *desktop&0xffffffu : t->desktop);
+        /* Text size (dpi) and the effects are the user's even while no scheme item is changed. */
+        if(saved && saved->dpi>=48 && saved->dpi<=240 && !(saved->effects&~31u)) { out->dpi=saved->dpi; out->effects=saved->effects; }
+    }
+    if(contrast>=0) { hc_appearance(out,(unsigned)contrast); return DESK_WIN32_SKIN_CAPTION; }   /* as desk_appearance_apply draws it */
+    if(!t) return DESK_WIN32_SKIN_CAPTION;
+    struct appearance skin, windows;
+    desk_skin_appearance(t,&skin,out->item[AP_DESKTOP].colour); ap_default(&windows,0);
+    struct ap_item *v=out->item; const struct ap_item *s=skin.item, *w=windows.item;
+    if(v[AP_ICON].size==s[AP_ICON].size && v[AP_ICON].font==s[AP_ICON].font && v[AP_ICON].points==s[AP_ICON].points) {
+        v[AP_ICON].size=w[AP_ICON].size; v[AP_ICON].font=w[AP_ICON].font; v[AP_ICON].points=w[AP_ICON].points;
+    }
+    /* fx-syscolor round 2 (lead decision 2): the title item is Windows' iCaptionHeight and USER answers
+     * SM_CYCAPTION = iCaptionHeight + SM_CYBORDER (Wine 10.0 win32u/sysparams.c). fx-xprocwin round 6 (lead
+     * decision 4): every record holds the title and menu in those units (the skins' 24 px band is
+     * iCaptionHeight 20 over the 3 px border, their 19 px rows iMenuHeight 18; the desktop draws border +
+     * caption + 1 and rows of iMenuHeight + 1 for every scheme), so they reach Win32 unchanged and a value a
+     * program sets reads back as set. */
+    return DESK_WIN32_SKIN_CAPTION;
 }
 
 const char *desk_theme_preference(const char *name)
@@ -172,7 +304,7 @@ const char *desk_theme_preference(const char *name)
 }
 
 /* ---- fonts ---- */
-const struct desk_font *desk_font(int id) {
+static const struct desk_font *font_plain(int id) {
     if(desk_appearance_active && id>=DESK_FONTS && id<DESK_FONTS+AP_ITEMS) {
         const struct ap_item *v=&desk_appearance.item[id-DESK_FONTS];
         id=v->font;
@@ -180,13 +312,48 @@ const struct desk_font *desk_font(int id) {
     }
     return &desk_fonts[id >= 0 && id < DESK_FONTS ? id : DESK_FONT_UI];
 }
-int desk_font_scale(int id,int x) {
-    if(!desk_appearance_active) return x;
+/* Pixel size a plain font id is drawn at. */
+static int font_pixels(int id) {
+    const struct desk_font *f=font_plain(id);
+    if(!desk_appearance_active) return f->size;
     int points=id>=DESK_FONTS && id<DESK_FONTS+AP_ITEMS ? desk_appearance.item[id-DESK_FONTS].points : 0;
-    int pixels=points ? (points*96+36)/72 : desk_font(id)->size;
+    int pixels=points ? (points*96+36)/72 : f->size;
+    /* fx-themes: the faces are fixed-size atlases. A size one pixel from the
+     * atlas (8 pt: 11 px against Inter 12) is drawn at the atlas size, as the
+     * Windows 98 font mapper picks the nearest size of a raster face, instead
+     * of resampling every glyph by 11/12 into a blur. */
+    if(points && pixels-f->size>=-1 && pixels-f->size<=1) pixels=f->size;
     if(!logical) pixels=desk_scale(pixels);
-    int size=desk_font(id)->size;
-    return x<0 ? -((-x*pixels+size/2)/size) : (x*pixels+size/2)/size;
+    return pixels;
+}
+static int text_zoom=100;
+void desk_text_zoom_set(int percent) { text_zoom=percent<50 ? 50 : percent>200 ? 200 : percent; }
+int desk_text_zoom(void) { return text_zoom; }
+int desk_font_zoomed(int id) { return text_zoom==100 || id<0 || id>=DESK_FONTS+AP_ITEMS ? id : DESK_FONT_ZOOMED+id; }
+static int zoom_base(int id) { return id>=DESK_FONT_ZOOMED && id<DESK_FONT_ZOOMED+DESK_FONTS+AP_ITEMS ? id-DESK_FONT_ZOOMED : -1; }
+static int zoom_pixels(int base) { int p=font_pixels(base)*text_zoom; return p>=50 ? (p+50)/100 : 1; }
+/* Sibling atlases of one family: a zoomed face whose size is another face's
+ * atlas size draws that atlas as it is (no resampling blur). */
+static const struct desk_font *zoom_face(int base) {
+    static const uint8_t sibling[][2]={{DESK_FONT_UI,DESK_FONT_LABEL},{DESK_FONT_LABEL,DESK_FONT_UI},
+                                       {DESK_FONT_BOLD,DESK_FONT_TITLE},{DESK_FONT_TITLE,DESK_FONT_BOLD},
+                                       {DESK_FONT_BOLD,DESK_FONT_LARGE},{DESK_FONT_TITLE,DESK_FONT_LARGE}};
+    const struct desk_font *f=font_plain(base);
+    int pixels=zoom_pixels(base);
+    for(unsigned i=0;i<sizeof sibling/sizeof sibling[0];i++)
+        if(f==&desk_fonts[sibling[i][0]] && desk_fonts[sibling[i][1]].size==pixels) return &desk_fonts[sibling[i][1]];
+    return f;
+}
+const struct desk_font *desk_font(int id) {
+    int base=zoom_base(id);
+    return base>=0 ? zoom_face(base) : font_plain(id);
+}
+static int scaled(int x,int pixels,int size) { return x<0 ? -((-x*pixels+size/2)/size) : (x*pixels+size/2)/size; }
+int desk_font_scale(int id,int x) {
+    int base=zoom_base(id);
+    if(base>=0) return scaled(x,zoom_pixels(base),zoom_face(base)->size);
+    if(!desk_appearance_active) return x;
+    return scaled(x,font_pixels(id),font_plain(id)->size);
 }
 
 static int glyph_index(unsigned c)
@@ -199,26 +366,89 @@ int desk_font_cap(int id) { return desk_font_scale(id,-desk_font(id)->glyphs['H'
 int desk_font_line(int id) { return desk_font_scale(id,desk_font(id)->ascent + desk_font(id)->descent); }
 int desk_text_advance(int font, unsigned c) { return desk_font_scale(font,desk_font(font)->glyphs[glyph_index(c)].advance); }
 
+static unsigned emoji_decode(const char *, size_t, size_t *);
 unsigned desk_utf8_decode(const char *s, size_t *used)
+{ return emoji_decode(s,(size_t)-1,used); }
+
+#include "emoji_runtime.inc"
+
+int desk_text_cluster_advance(int font, const char *s, size_t *used)
 {
-    const unsigned char *p = (const unsigned char *)s;
-    unsigned c = p[0], n = c < 0x80 ? 0 : c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
-    if (c >= 0x80 && c < 0xc0) { *used = 1; return '?'; }
-    c = n == 0 ? c : n == 1 ? c & 0x1f : n == 2 ? c & 0x0f : c & 0x07;
-    for (unsigned i = 1; i <= n; i++) {
-        if ((p[i] & 0xc0) != 0x80) { *used = i; return '?'; }
-        c = (c << 6) | (p[i] & 0x3f);
+    /* filesperf: printable ASCII that cannot begin a keycap is one cluster of
+     * one glyph; skip the emoji lookup and the second decode (T23 hot path:
+     * every list row is measured on each update). */
+    unsigned char c=(unsigned char)s[0];
+    if (c>=0x20 && c<0x7f && ((c!='#' && c!='*' && (c<'0' || c>'9')) || (unsigned char)s[1]<0x80)) {
+        *used=1; return desk_text_advance(font,c);
     }
-    *used = n + 1;
-    return c;
+    int cell=du_emoji_lookup(s,(size_t)-1,used);
+    size_t scalar; unsigned cp=desk_utf8_decode(s,&scalar);
+    return cell>=0 ? desk_emoji_size(font) : desk_text_advance(font,cp);
+}
+
+/* filesperf2: the scaled advances of printable ASCII for one font, kept per thread and keyed by
+ * exactly what desk_text_advance reads (the face, and the zoom or appearance scale's pixels and
+ * atlas size), so a measure is one table read per character instead of the zoom/appearance
+ * resolution per glyph (desk_font_scale, glyph_index: 49% of a Files layout on the host twin).
+ * Results are identical: each entry is desk_text_advance(font, c). */
+struct ascii_advances { const struct desk_font *face; int font, pixels, size, plain; int16_t advance[0x7f - 0x20]; };
+/* Per process: the host replay models processes with threads, so the host build keeps one copy per
+ * thread (as client.c and clipboard.c); CiukiOS has no compiler TLS and each process has its own copy. */
+#ifndef DU_PROCESS_LOCAL
+#ifdef __linux__
+#define DU_PROCESS_LOCAL _Thread_local
+#else
+#define DU_PROCESS_LOCAL
+#endif
+#endif
+static DU_PROCESS_LOCAL struct ascii_advances ascii_memo[8];
+static int ascii_safe(const char *s)
+{
+    unsigned char c=(unsigned char)s[0];
+    return c>=0x20 && c<0x7f && ((c!='#' && c!='*' && (c<'0' || c>'9')) || (unsigned char)s[1]<0x80);
+}
+static const int16_t *ascii_advances(int font)
+{
+    int base=zoom_base(font), pixels=0, size=0, plain=0;
+    const struct desk_font *face;
+    if (base>=0) { face=zoom_face(base); pixels=zoom_pixels(base); size=face->size; }
+    else if (!desk_appearance_active) { face=font_plain(font); plain=1; }
+    else { face=font_plain(font); pixels=font_pixels(font); size=face->size; }
+    struct ascii_advances *m=&ascii_memo[(unsigned)font%8u];
+    if (m->face!=face || m->font!=font || m->pixels!=pixels || m->size!=size || m->plain!=plain) {
+        for (unsigned c=0x20;c<0x7f;c++) m->advance[c-0x20]=(int16_t)desk_text_advance(font,c);
+        m->face=face; m->font=font; m->pixels=pixels; m->size=size; m->plain=plain;
+    }
+    return m->advance;
+}
+
+/* filesperf4: a key of everything a text measure of this font reads (the ascii_advances inputs, the emoji
+ * cell and the line height): a cached measure of a string is valid while the key is unchanged. */
+uint64_t desk_text_metrics_key(int font)
+{
+    int base=zoom_base(font), pixels=0, size=0, plain=0;
+    const struct desk_font *face;
+    if (base>=0) { face=zoom_face(base); pixels=zoom_pixels(base); size=face->size; }
+    else if (!desk_appearance_active) { face=font_plain(font); plain=1; }
+    else { face=font_plain(font); pixels=font_pixels(font); size=face->size; }
+    uint64_t h=1469598103934665603ull;
+    uint64_t parts[6]={(uint64_t)(uintptr_t)face,(uint64_t)(unsigned)font,(uint64_t)(unsigned)pixels,
+                       (uint64_t)(unsigned)size,(uint64_t)(unsigned)plain,
+                       ((uint64_t)(unsigned)desk_emoji_size(font)<<32)|(uint64_t)(unsigned)desk_font_line(font)};
+    for (unsigned i=0;i<6;i++) { h^=parts[i]; h*=1099511628211ull; h^=h>>29; }
+    return h|1;
 }
 
 int desk_text_measure_n(int font, const char *s, size_t chars)
 {
-    int w = 0;
+    int w = 0; const int16_t *ascii = NULL;
     for (size_t n = 0; *s && n < chars; n++) {
-        size_t used; unsigned c = desk_utf8_decode(s, &used);
-        w += desk_text_advance(font, c); s += used;
+        if (ascii_safe(s)) {
+            if (!ascii) ascii = ascii_advances(font);
+            w += ascii[(unsigned char)*s - 0x20]; s++; continue;
+        }
+        size_t used;
+        w += desk_text_cluster_advance(font,s,&used); s += used;
     }
     return w;
 }
@@ -227,10 +457,11 @@ int desk_text_measure(int font, const char *s) { return desk_text_measure_n(font
 
 size_t desk_text_fit_chars(int font, const char *s, int width)
 {
-    size_t n = 0; int w = 0;
+    size_t n = 0; int w = 0; const int16_t *ascii = NULL;
     while (*s) {
-        size_t used; unsigned c = desk_utf8_decode(s, &used);
-        int a = desk_text_advance(font, c);
+        size_t used = 1; int a;
+        if (ascii_safe(s)) { if (!ascii) ascii = ascii_advances(font); a = ascii[(unsigned char)*s - 0x20]; }
+        else a = desk_text_cluster_advance(font,s,&used);
         if (w + a > width) break;
         w += a; s += used; n++;
     }
@@ -329,6 +560,23 @@ void desk_paint_bar(struct desk_paint *p, int x, int y, int w, int h, uint32_t b
     }
 }
 
+/* fx-startbar: the top bar is desk_paint_bar's face with a 1 px outline as
+ * its bottom row; the same outline runs around the Start tab's curve
+ * (shell.c draw_start), so the bar's edge wraps the tab. A scheme whose
+ * frame edge does not stand out from the bar (High Contrast) outlines in
+ * the bar's text colour. */
+static unsigned theme_luma(uint32_t c) { return ((c>>16&255)*77+(c>>8&255)*150+(c&255)*29)>>8; }
+uint32_t desk_topbar_outline(const struct desk_theme *t)
+{
+    unsigned a=theme_luma(t->topbar_edge), b=theme_luma(t->topbar);
+    return (a>b ? a-b : b-a)>=24 ? t->topbar_edge : t->topbar_text;
+}
+void desk_paint_topbar(struct desk_paint *p, int w, int h, const struct desk_theme *t, int rgb565)
+{
+    desk_paint_bar(p,0,0,w,h,t->topbar,rgb565);
+    if (h>1) desk_paint_fill(p,0,h-1,w,1,desk_topbar_outline(t));
+}
+
 void desk_paint_shadow(struct desk_paint *p, int x, int y, int w, int h, int size, uint32_t colour)
 {
     /* Soft drop shadow of the box offset by (size/3, size/2), falling off
@@ -353,6 +601,75 @@ void desk_paint_shadow(struct desk_paint *p, int x, int y, int w, int h, int siz
     }
 }
 
+/* Exact box coverage, in units of 1/destination_size. Source dimensions are bytes:
+ * sum <= 255 * w * h <= 16,581,375, including both edge overlaps. Use 32-bit
+ * arithmetic so i686 never calls the 64-iteration software division helpers. */
+struct glyph_span { uint8_t first, last, first_weight, last_weight; };
+static struct glyph_span glyph_span(unsigned src, unsigned dst, unsigned at)
+{
+    unsigned lo = at * src, hi = lo + src;
+    unsigned first = lo / dst, last = (hi - 1) / dst;
+    unsigned end = (first + 1) * dst, start = last * dst;
+    return (struct glyph_span){first, last, (end < hi ? end : hi) - lo,
+                              hi - (start > lo ? start : lo)};
+}
+static unsigned glyph_coverage(const uint8_t *bits, unsigned w, unsigned h, unsigned dw, unsigned dh,
+                               struct glyph_span x, struct glyph_span y)
+{
+    unsigned sum = 0, area = w * h;
+    for (unsigned r = y.first; r <= y.last; r++) {
+        unsigned oy = r == y.first ? y.first_weight : r == y.last ? y.last_weight : dh;
+        for (unsigned c = x.first; c <= x.last; c++) {
+            unsigned ox = c == x.first ? x.first_weight : c == x.last ? x.last_weight : dw;
+            sum += bits[r * w + c] * ox * oy;
+        }
+    }
+    return (sum + area / 2) / area;
+}
+
+/* Per-process, allocation-free cache: 64 KiB of colour-independent coverage and
+ * 128 keys. Flush on either limit; no Appearance/theme invalidation is needed
+ * because immutable face, glyph and destination dimensions fully identify ink.
+ * Oversize glyphs retain exact coverage through the uncached fallback. */
+#define GLYPH_CACHE_BYTES (64u * 1024u)
+#define GLYPH_CACHE_SLOTS 128u
+#define GLYPH_CACHE_SIDE 256u
+static uint8_t glyph_cache_bits[GLYPH_CACHE_BYTES];
+static struct glyph_cache_entry {
+    const struct desk_font *face;
+    const struct desk_glyph *glyph;
+    unsigned w, h, offset;
+} glyph_cache[GLYPH_CACHE_SLOTS];
+static unsigned glyph_cache_count, glyph_cache_used;
+static const uint8_t *scaled_glyph(const struct desk_font *f, const struct desk_glyph *g, unsigned w, unsigned h)
+{
+    if (!w || !h || !g->w || !g->h) return NULL;
+    if (w == g->w && h == g->h) return f->alpha + g->offset;
+    if (w > GLYPH_CACHE_SIDE || h > GLYPH_CACHE_SIDE) return NULL;
+    for (unsigned k = 0; k < glyph_cache_count; k++) {
+        const struct glyph_cache_entry *e = &glyph_cache[k];
+        if (e->face == f && e->glyph == g && e->w == w && e->h == h) return glyph_cache_bits + e->offset;
+    }
+    unsigned bytes = w * h;
+    if (glyph_cache_count == GLYPH_CACHE_SLOTS || bytes > GLYPH_CACHE_BYTES - glyph_cache_used)
+        glyph_cache_count = glyph_cache_used = 0;
+    uint8_t *bits = glyph_cache_bits + glyph_cache_used;
+    struct glyph_span xs[GLYPH_CACHE_SIDE], ys[GLYPH_CACHE_SIDE];
+    for (unsigned x = 0; x < w; x++) xs[x] = glyph_span(g->w, w, x);
+    for (unsigned y = 0; y < h; y++) ys[y] = glyph_span(g->h, h, y);
+    for (unsigned y = 0; y < h; y++) for (unsigned x = 0; x < w; x++)
+        bits[y * w + x] = (uint8_t)glyph_coverage(f->alpha + g->offset, g->w, g->h, w, h, xs[x], ys[y]);
+    glyph_cache[glyph_cache_count++] = (struct glyph_cache_entry){f, g, w, h, glyph_cache_used};
+    glyph_cache_used += bytes;
+    return bits;
+}
+static unsigned scaled_glyph_alpha(const uint8_t *cached, const uint8_t *source,
+                                   unsigned w, unsigned h, unsigned dw, unsigned dh, unsigned x, unsigned y)
+{
+    return cached ? cached[y * dw + x] : glyph_coverage(source, w, h, dw, dh,
+                                                      glyph_span(w, dw, x), glyph_span(h, dh, y));
+}
+
 int desk_paint_text_n(struct desk_paint *p, int font, int x, int baseline, const char *s, size_t chars, uint32_t colour)
 {
     return desk_paint_text_n_aa(p,font,x,baseline,s,chars,colour,desk_theme->text_aa);
@@ -360,15 +677,23 @@ int desk_paint_text_n(struct desk_paint *p, int font, int x, int baseline, const
 int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, const char *s, size_t chars, uint32_t colour, int aa)
 {
     const struct desk_font *f = desk_font(font);
+    DESK_TEXT_AUDIT("draw", s, chars, x, baseline, desk_text_measure_n(font, s, chars), desk_font_line(font), p->cx, p->cy, p->cw, p->ch);
     int start = x;
     for (size_t n = 0; *s && n < chars; n++) {
-        size_t used; unsigned c = desk_utf8_decode(s, &used);
-        s += used;
+        size_t used, scalar; int cell=du_emoji_lookup(s,(size_t)-1,&used);
+        unsigned c=desk_utf8_decode(s,&scalar); s+=used;
+        if(cell>=0) {
+            int size=desk_emoji_size(font); desk_emoji_paint(p,cell,x,baseline,size,colour); x+=size;
+            if(x>p->cx+p->cw+64) break;
+            continue;
+        }
         const struct desk_glyph *g = &f->glyphs[glyph_index(c)];
         int gx = x + desk_font_scale(font,g->left), gy = baseline + desk_font_scale(font,g->top), w = desk_font_scale(font,g->w), h = desk_font_scale(font,g->h);
-        if(desk_appearance_active && font>=DESK_FONTS && font<DESK_FONTS+AP_ITEMS && (desk_appearance.item[font-DESK_FONTS].style&2)) {
+        int item=zoom_base(font)>=0 ? zoom_base(font) : font;
+        if(desk_appearance_active && item>=DESK_FONTS && item<DESK_FONTS+AP_ITEMS && (desk_appearance.item[item-DESK_FONTS].style&2)) {
+            const uint8_t *coverage = w > 0 && h > 0 ? scaled_glyph(f, g, (unsigned)w, (unsigned)h) : NULL;
             for(int yy=0;yy<h;yy++) for(int xx=0;xx<w;xx++) {
-                unsigned a=f->alpha[g->offset+(size_t)(yy*g->h/h)*g->w+xx*g->w/w];
+                unsigned a=scaled_glyph_alpha(coverage,f->alpha+g->offset,g->w,g->h,w,h,xx,yy);
                 if(!aa) a=a>=104 ? 255 : 0;
                 if(a) desk_paint_blend(p,gx+xx+(h-yy)/4,gy+yy,1,1,colour,a);
             }
@@ -380,11 +705,11 @@ int desk_paint_text_n_aa(struct desk_paint *p, int font, int x, int baseline, co
          * between the box and the pen must still receive those pixels, or
          * a repainted strip differs from a full repaint. */
         if (w && h && gx < p->cx + p->cw && clip(p, &vx, &vy, &vw, &vh)) {
+            const uint8_t *coverage = scaled_glyph(f, g, (unsigned)w, (unsigned)h);
             for (int r = vy; r < vy + vh; r++) {
-                const uint8_t *src = f->alpha + g->offset + (size_t)((r-gy)*g->h/h)*g->w;
                 uint32_t *dst = p->pixels + (size_t)r * (size_t)p->width + (size_t)vx;
                 for (int i = 0; i < vw; i++) {
-                    unsigned a = src[(vx+i-gx)*g->w/w];
+                    unsigned a = scaled_glyph_alpha(coverage, f->alpha + g->offset, g->w, g->h, w, h, vx+i-gx, r-gy);
                     if (!aa) a = a >= 104 ? 255 : 0;
                     if (a) dst[i] = desk_mix(colour, dst[i], a);
                 }
@@ -408,6 +733,7 @@ int desk_paint_text_ellipsis(struct desk_paint *p, int font, int x, int baseline
     if (!clip(p,&vx,&vy,&vw,&vh)) return 0;
     clipped.cx=vx; clipped.cy=vy; clipped.cw=vw; clipped.ch=vh;
     if (desk_text_measure(font,s)<=width) return desk_paint_text(&clipped,font,x,baseline,s,colour);
+    DESK_TEXT_AUDIT("ellipsis", s, (size_t)-1, x, baseline, desk_text_measure(font, s), desk_font_line(font), x, p->cy, width, p->ch);
     int ellipsis=desk_text_advance(font,0x2026);
     if (ellipsis>width) return 0;
     size_t chars=desk_text_fit_chars(font,s,width-ellipsis);
@@ -788,7 +1114,7 @@ static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const 
         ffill(&f, x + 1, y + 1, w - 2, 1, platinum ? t->hilite : desk_mix(0xffffffu, a0, 80));
     }
     int left = x + 6, has_icon = !platinum && s->icon;
-    if (has_icon) { desk_paint_icon(&f.p, x + 6, y + 4, s->icon, 16); left = x + 28; }
+    if (has_icon) { desk_paint_icon(&f.p, x + 6, y + (T - 16) / 2, s->icon, 16); left = x + 28; }   /* fx-themes: centred in any caption height */
     int tx = t->title_center ? x + (w - tw) / 2 : left + 4;
     if (tx + tw > right - 6) tx = right - 6 - tw;
     if (tx < left + 4) tx = left + 4;
@@ -805,8 +1131,10 @@ static void paint_frame(struct desk_paint *p, int x, int y, int w, int h, const 
     }
     struct desk_paint tp = sub(&f.p, left, y, right - left, T);
     uint32_t emboss = platinum ? desk_mix(t->hilite, a1, 200) : desk_mix(0x000000u, a1, 120);
-    if (!horizontal) desk_paint_text(&tp, font, tx, y + 17, title, emboss);
-    desk_paint_text(&tp, font, tx, y + 16, title, ink);
+    /* fx-themes: capitals centred in the caption, y + 16 in the 24 px one. */
+    int baseline = y + (T - 1 + desk_font_cap(font)) / 2;
+    if (!horizontal) desk_paint_text(&tp, font, tx, baseline + 1, title, emboss);
+    desk_paint_text(&tp, font, tx, baseline, title, ink);
 
     for (int k = 0; k < 4; k++) {
         if (boxes[k][2] <= 0) continue;
@@ -850,17 +1178,11 @@ static size_t span(const char *s, size_t a, size_t b, size_t *end)
     return a;
 }
 
-/* The exact name of a high-contrast scheme, or NULL. */
-static const char *contrast_name(const char *name)
-{
-    for (int i = 0; i < CONTRAST_THEMES; i++) if (!strcmp(contrast_themes[i].name, name)) return contrast_themes[i].name;
-    return NULL;
-}
-
 int desk_settings_theme(const char *text, size_t length, char *name, size_t size)
 {
     int found = 0;
-    char contrast[40] = "";     /* the last valid "access_contrast=<flags>,<scheme>" line that is switched on */
+    uint32_t flags=0; unsigned scheme=0;
+    int contrast=hc_settings(text,(unsigned)length,&flags,&scheme);
     for (size_t at = 0; at < length;) {
         size_t stop = at, k0, k1, v0, v1;
         while (stop < length && text[stop] != '\n') stop++;
@@ -873,21 +1195,6 @@ int desk_settings_theme(const char *text, size_t length, char *name, size_t size
         if (eq == k1) continue;
         k0 = span(text, k0, eq, &k1);
         v0 = span(text, eq + 1, stop, &v1);
-        if (k1 - k0 == 15 && !memcmp(text + k0, "access_contrast", 15) && v1 - v0 < 64) {
-            /* Flags are hexadecimal: bit 0 is HCF_HIGHCONTRASTON. */
-            char value[64]; memcpy(value, text + v0, v1 - v0); value[v1 - v0] = 0;
-            char *comma = strchr(value, ',');
-            contrast[0] = 0;
-            if (comma) {
-                *comma = 0;
-                unsigned long flags = 0; int digits = 0;
-                for (const char *c = value; (*c >= '0' && *c <= '9') || ((*c | 32) >= 'a' && (*c | 32) <= 'f'); c++, digits++)
-                    flags = flags << 4 | (unsigned long)(*c <= '9' ? *c - '0' : (*c | 32) - 'a' + 10);
-                const char *scheme = contrast_name(comma + 1);
-                if (digits && digits < 9 && (flags & 1) && scheme) snprintf(contrast, sizeof(contrast), "%s", scheme);
-            }
-            continue;
-        }
         if (k1 - k0 != 5 || memcmp(text + k0, "theme", 5) || v1 - v0 >= size || v1 - v0 >= 64) continue;
         char value[64];
         memcpy(value, text + v0, v1 - v0); value[v1 - v0] = 0;
@@ -896,7 +1203,9 @@ int desk_settings_theme(const char *text, size_t length, char *name, size_t size
         snprintf(name, size, "%s", canonical);
         found = 1;
     }
-    if (contrast[0] && strlen(contrast) < size) { snprintf(name, size, "%s", contrast); return 0; }
+    if (contrast && (flags&1) && strlen(hc_palettes[scheme].name)<size) {
+        snprintf(name,size,"%s",hc_palettes[scheme].name); return 0;
+    }
     return found ? 0 : -1;
 }
 
@@ -906,14 +1215,15 @@ int desk_theme_poll(const char *path, uint64_t now)
      * compare the theme name, so a same-size rewrite within one second is
      * still seen. Missing file or key: the default theme. */
     static uint64_t next; static int started;
-    static char last[32] = "\001";
-    static char text[32768];
+    static char last[CLASSIC_NAME_MAX] = "\001";
+    static char text[AP_SETTINGS_MAX];
     static uint32_t last_hash;
     if (started && now < next) return 0;
     started = 1; next = now + 2000000000ull;
-    char name[32] = "";
+    char name[CLASSIC_NAME_MAX] = "";
     struct appearance appearance; int found=0; uint32_t hash=2166136261u;
-    FILE *f = fopen(path, "rb");
+    char spelled[160]; /* fx-folderids: this session's SETTINGS folder */
+    FILE *f = fopen(ciuki_settings_path(path, spelled, sizeof(spelled)), "rb");
     if (f) {
         size_t n = fread(text, 1, sizeof(text), f);
         if (!ferror(f)) {

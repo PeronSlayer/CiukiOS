@@ -12,6 +12,12 @@ class DisplayCommandTests(unittest.TestCase):
     def test_commands(self):
         self.run_host(['tests/host/display_commands_test.c'])
 
+    def test_swdib_row_replays(self):
+        # fx-deskmotion: WRITE/FILL replays by rows equal the per-pixel loop
+        # byte for byte (four layouts, clips, unaligned rows); prints the
+        # replay time of both paths as a TIMING line (diagnostic).
+        self.run_host(['tests/host/swdib_rows_test.c','src/kernel/drivers/video/swdib.c'])
+
     def test_sdk_wrappers(self):
         folder=model.ROOT/'build/host'; folder.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='command-sdk-',dir=folder) as tmp:

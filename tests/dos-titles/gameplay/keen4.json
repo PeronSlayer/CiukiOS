@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "title": "keen4",
+  "profile": "qemu-t23",
+  "start": [
+    {
+      "wait": 45
+    },
+    "ret",
+    {
+      "wait": 3
+    }
+  ],
+  "enter": [
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "esc",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "ret",
+    {
+      "wait": 12
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 3
+    },
+    "esc",
+    {
+      "wait": 2
+    },
+    "y"
+  ],
+  "region": [
+    16,
+    8,
+    162,
+    64
+  ],
+  "verified": true
+}

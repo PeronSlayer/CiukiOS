@@ -10,6 +10,7 @@
 #ifndef CIUKI_SPLASH_H
 #define CIUKI_SPLASH_H
 #include <stdbool.h>
+#include "ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stdint.h>
 
 enum splash_phase {
@@ -51,11 +52,13 @@ static inline int splash_storage_phase(unsigned kind)
 /* Thread context with IF=1. Stores the phase and draws the bar at once when
  * the splash is on screen; a no-op on verbose boots and after the handover. */
 void console_splash_phase(enum splash_phase phase);
+/* Update transaction progress, independent of the ordinary boot phases. */
+void console_splash_update(const char *text, uint32_t permille);
 
 /* f1-97/f2-92: the 2D accelerator state, drawn under the bar by the console
  * worker: `2D engine: NO (<reason>)`, `2D engine: OK (drawing: software)`
  * until the engine has drawn a presenter's request, then
  * `2D acceleration: YES`. Thread context; a no-op off screen. */
-void console_splash_accel(bool accelerated, bool used, const char *reason);
+CKM_EXPORT void console_splash_accel(bool accelerated, bool used, const char *reason);
 
 #endif

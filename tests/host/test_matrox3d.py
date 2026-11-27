@@ -34,6 +34,12 @@ class Matrox3DTests(unittest.TestCase):
         binary = self.build('fullsize', ['tests/host/matrox3d_test.c', *COMMON])
         subprocess.run([str(binary), 'fullsize'], check=True)
 
+    def test_precision_not_gated(self):
+        # fx-trust-hw, owner decision 2026-11-10: reference mismatches are
+        # diagnostics with matrox3d_precision_gate off; real faults still refuse.
+        binary = self.build('nogate', ['tests/host/matrox3d_test.c', *COMMON])
+        subprocess.run([str(binary), 'nogate'], check=True)
+
     def test_service(self):
         binary = self.build('service', ['tests/host/matrox3d_service_test.c', *COMMON,
                                         VIDEO+'render3d_native.c'])
@@ -43,8 +49,12 @@ class Matrox3DTests(unittest.TestCase):
         binary = self.build('owner', ['tests/host/matrox3d_owner_test.c', *COMMON,
             VIDEO+'matrox/matrox3d_owner.c', VIDEO+'render3d_native.c',
             VIDEO+'attempt.c', 'src/kernel/lib/fmt.c'])
-        for variant in range(18):
+        # fx-q3exit: 18 a quarantined, idle consumer at the stop (claim released).
+        for variant in range(19):
             subprocess.run([str(binary), str(variant)], check=True)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
+            subprocess.run([str(binary), '16'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
 
     def test_target(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -62,6 +72,7 @@ class Matrox3DTests(unittest.TestCase):
         self.assertEqual(len(symbols), len(set(symbols)), result)
         print('PASS Matrox four i686 objects: frame <=4096, no FP/SIMD, unique external symbols')
 
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_H1") == "1", "i386 H1: lead reruns outside sandbox")
     def test_h1(self):
         # Reuse the exact H1 workload, production GL/GDI/provider/wire and
         # measurement hooks; replace only the family backend and fake silicon.

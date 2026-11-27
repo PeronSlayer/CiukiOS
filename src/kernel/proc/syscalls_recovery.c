@@ -10,6 +10,11 @@
 #include <ciuki/bootstat.h>
 #include <ciuki/storage.h>
 #include "../fs/fs_port.h"
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_report
+#pragma weak hangdiag_provoke
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_dump_call
 
 /* Storage results are negative FS_* codes (fs_port.h). */
 static int fs_errno(int e)
@@ -30,6 +35,25 @@ int32_t recovery_syscall_subject(struct process *p, const struct security_subjec
     int32_t serviced;
     if (sysvc_syscall && sysvc_syscall(p, (struct security_subject *)subject, tf, &serviced)) return serviced;
     /* end sec-sysvc */
+    if (op == CIUKI_RECOVERY_SCAN_PROGRESS) {
+        struct ciuki_scan_progress r;
+        if (tf->edx!=sizeof(r)) return -EINVAL;
+        if (copy_from_user(&r,tf->ecx,sizeof(r))) return -EFAULT;
+        if (r.version!=CIUKI_SCAN_PROGRESS_VERSION || r.size!=sizeof(r) ||
+            r.drive>=26 || r.action>CIUKI_SCAN_START) return -EINVAL;
+        struct storage *storage=storage_get();
+        if (!storage || !storage->ready) return -ENODEV;
+        if (r.action!=CIUKI_SCAN_QUERY) {
+            if (!authority) return -EPERM;
+            vfs_lock(&storage->vfs,0);
+            int e=security_storage_broker(subject,storage,r.drive);
+            vfs_unlock(&storage->vfs);
+            if (e) return e;
+        }
+        int e=storage_scan_progress(storage,r.drive,&r);
+        if (e) return fs_errno(e);
+        return copy_to_user(tf->ecx,&r,sizeof(r)) ? -EFAULT : 0;
+    }
     if (op == CIUKI_RECOVERY_SCANDISK || op == CIUKI_RECOVERY_REPORT) {
         struct ciuki_scandisk r;
         if (tf->edx != sizeof(r)) return -EINVAL;
@@ -55,6 +79,35 @@ int32_t recovery_syscall_subject(struct process *p, const struct security_subjec
             e = 0; /* the check's own outcome is r.result */
         }
         if (e) return fs_errno(e);
+        return copy_to_user(tf->ecx, &r, sizeof(r)) ? -EFAULT : 0;
+    }
+    /* fx-hangdiag: the previous boot's end and this boot's lockup counts,
+     * read-only for every process (core/hangdiag.c). */
+    if (op == CIUKI_RECOVERY_HANG) {
+        struct ciuki_hang_report r;
+        if (tf->edx != sizeof(r)) return -EINVAL;
+        if (!hangdiag_report) return -ENOSYS;
+        hangdiag_report(&r);
+        return copy_to_user(tf->ecx, &r, sizeof(r)) ? -EFAULT : 0;
+    }
+    /* fx-hangdiag2: the qualification's deliberate lockup (administrators;
+     * core/hangdiag.c stops storage first and never returns on success). */
+    if (op == CIUKI_RECOVERY_HANG_PROVOKE) {
+        if (!authority) return -EPERM;
+        if (tf->edx != CIUKI_HANG_PROVOKE_SOFT && tf->edx != CIUKI_HANG_PROVOKE_HARD) return -EINVAL;
+        if (!hangdiag_provoke) return -ENOSYS;
+        return hangdiag_provoke(tf->edx);
+    }
+    /* fx-hungdump: the task-state dump (administrators; core/hungtask.c). */
+    if (op == CIUKI_RECOVERY_TASK_DUMP) {
+        struct ciuki_task_dump r;
+        if (tf->edx != sizeof(r)) return -EINVAL;
+        if (!authority) return -EPERM;
+        if (copy_from_user(&r, tf->ecx, sizeof(r))) return -EFAULT;
+        if (r.version != CIUKI_TASK_DUMP_VERSION || r.size != sizeof(r)) return -EINVAL;
+        if (!hungtask_dump_call) return -ENOSYS;
+        int e = hungtask_dump_call(&r, r.buffer);
+        if (e) return e;
         return copy_to_user(tf->ecx, &r, sizeof(r)) ? -EFAULT : 0;
     }
     struct ciuki_recovery_status s;

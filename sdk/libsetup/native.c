@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -21,6 +22,20 @@ int ciuki_devctl(int,uint32_t,void *,uint32_t);
 static int map_fd=-1;
 static char map_path[272];
 static struct ciuki_setup_fat map_record;
+static char install_drive;
+static unsigned install_layout;
+void st_native_install_layout(char drive, unsigned layout)
+{ install_drive=drive; install_layout=layout; }
+const char *st_install_path(unsigned layout,const char *path)
+{
+    static char mapped[280];
+    if(layout && !strncasecmp(path,"System",6) && (!path[6] || path[6]=='/') &&
+       strcasecmp(path,"System/BOOT.CFG")) {
+        snprintf(mapped,sizeof(mapped),"CiukiOS/System%s",path+6);
+        return mapped;
+    }
+    return path;
+}
 void st_native_cleanup(void) { if (map_fd>=0) close(map_fd); map_fd=-1; }
 static int path_of(char *out,size_t cap,char drive,const char *rel)
 {
@@ -86,7 +101,8 @@ static int n_cluster(void *ctx,char drive,const char *path,uint32_t index,uint64
 struct configure_context { char drive; };
 static int config_read(void *ctx,const char *path,void *out,unsigned cap,unsigned *bytes)
 {
-    struct configure_context *c=ctx; int h=n_open(NULL,c->drive,path,false); if(h<0)return h;
+    struct configure_context *c=ctx; path=st_install_path(c->drive==install_drive ? install_layout : 0,path);
+    int h=n_open(NULL,c->drive,path,false); if(h<0)return h;
     unsigned n=0; int e=0;
     while(n<cap) { int r=n_read(NULL,h,(char *)out+n,cap-n); if(r<0){e=r;break;} if(!r)break; n+=(unsigned)r; }
     if(!e && n==cap) { char extra; int r=n_read(NULL,h,&extra,1); if(r)e=r<0 ? r : -E2BIG; }
@@ -95,13 +111,14 @@ static int config_read(void *ctx,const char *path,void *out,unsigned cap,unsigne
 static int config_write(void *ctx,const char *path,const void *data,unsigned bytes)
 {
     struct configure_context *c=ctx;char full[272],temporary[288];
+    path=st_install_path(c->drive==install_drive ? install_layout : 0,path);
     int e=path_of(full,sizeof(full),c->drive,path);if(e)return e;
     int n=snprintf(temporary,sizeof(temporary),"%s.new",full);
     if(n<0 || (size_t)n>=sizeof(temporary))return -ENAMETOOLONG;
     return -cfg_write_at(full,temporary,data,bytes);
 }
 static int config_mkdir(void *ctx,const char *path)
-{ struct configure_context *c=ctx; return n_mkdir(NULL,c->drive,path); }
+{ struct configure_context *c=ctx; return n_mkdir(NULL,c->drive,st_install_path(c->drive==install_drive ? install_layout : 0,path)); }
 static int config_network(void *ctx,struct net_config_identity ids[2])
 {
     (void)ctx; memset(ids,0,sizeof(*ids)*2);
@@ -117,7 +134,7 @@ static int config_network(void *ctx,struct net_config_identity ids[2])
 }
 static int config_clock(void *ctx,int64_t seconds,int16_t offset,bool local)
 {
-    struct configure_context *c=ctx; int h=n_open(NULL,c->drive,"system/settings/clock.cfg",false); if(h<0)return h;
+    struct configure_context *c=ctx; int h=n_open(NULL,c->drive,st_install_path(c->drive==install_drive ? install_layout : 0,"system/settings/clock.cfg"),false); if(h<0)return h;
     struct ciuki_setup_clock q={.version=CIUKI_SETUP_FAT_VERSION,.size=sizeof(q),.seconds=seconds,.offset_minutes=offset,.rtc_local=local};
     int e=ciuki_devctl(h,CIUKI_SETUP_CLOCK_SET,&q,sizeof(q))<0 ? -errno : 0; int close_error=n_close(NULL,h);
     return e ? e : close_error;
@@ -138,12 +155,13 @@ static int preflight(void *ctx,const struct setup_answers *a)
 }
 int st_native_media(void *,bool,bool *,uint32_t *);
 int st_native_restart(void *);
+int st_native_power_query(void *);
 static uint64_t n_ms(void *ctx)
 { (void)ctx; struct timespec t={0}; if(clock_gettime(CLOCK_MONOTONIC,&t))return 0; return (uint64_t)t.tv_sec*1000+(uint64_t)t.tv_nsec/1000000; }
 static void n_sleep(void *ctx,unsigned ms)
 { (void)ctx; struct timespec t={.tv_sec=ms/1000,.tv_nsec=(long)(ms%1000)*1000000}; while(nanosleep(&t,&t) && errno==EINTR) {} }
 const struct st_platform *st_native_platform(void)
 {
-    static const struct st_platform p={NULL,preflight,n_open,n_read,n_write,n_seek,n_sync,n_close,n_info,n_mkdir,n_attrib,n_cluster,n_configure,st_native_media,n_ms,n_sleep,st_native_restart};
+    static const struct st_platform p={NULL,preflight,n_open,n_read,n_write,n_seek,n_sync,n_close,n_info,n_mkdir,n_attrib,n_cluster,n_configure,st_native_media,n_ms,n_sleep,st_native_restart,st_native_power_query};
     return &p;
 }

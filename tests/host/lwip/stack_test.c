@@ -11,6 +11,7 @@
 #include "lwip/memp.h"
 #include "lwip/stats.h"
 #include "lwip/mem.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include <ciuki/net_stack.h>
 #include <ciuki/net_control.h>
 #include <ciuki/ipx_config.h>
@@ -24,21 +25,38 @@
 #include <string.h>
 #include <pthread.h>
 #include <stdatomic.h>
+#include <setjmp.h>
 #define CHECK(e) do { if (!(e)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#e); abort(); } } while (0)
 struct task *g_current;
 struct desktop_ledger desktop_objects;
+static bool workspace_refused;
+static unsigned workspace_allocations;
+void *cu_test_calloc(size_t count, size_t bytes)
+{
+    CHECK(count == 1 && bytes == sizeof(struct cu_workspace));
+    workspace_allocations++;
+    return workspace_refused ? NULL : calloc(count, bytes);
+}
 static struct process client;
 static struct proc_fd fds[CIUKI_OPEN_MAX];
 static _Thread_local struct proc_thread thread;
 static _Thread_local bool caught;
+static _Thread_local _Atomic bool *poll_interrupted;
+static _Thread_local void (*signal_hook)(void);
 static _Atomic unsigned live_pins;
 static struct file_description regular, directory;
 static struct desktop_description input_description, unsupported_description;
 static struct desktop_description *channel_description;
+bool desktop_object_is_channel(const struct proc_object *o)
+{ return channel_description && o==&channel_description->object; }
 static _Atomic unsigned input_pending;
 struct proc_thread *proc_thread_for(const struct task *t) { (void)t; thread.process=&client; return &thread; }
 struct process *proc_current(void) { return &client; }
-bool proc_signal_caught(struct proc_thread *t) { return t->pending || (t==&thread && caught); }
+bool proc_signal_caught(struct proc_thread *t)
+{
+    if (signal_hook) signal_hook();
+    return t->pending || (t==&thread && (caught || (poll_interrupted && atomic_load(poll_interrupted))));
+}
 void proc_signal_pipe(struct proc_thread *t) { (void)t; }
 struct proc_object *file_fd_object(const struct process *p,int32_t fd) { return fd<0 || fd>=CIUKI_OPEN_MAX ? NULL : p->fds[fd].object; }
 int file_fd_slot(const struct process *p,unsigned start) { for (unsigned i=start;i<CIUKI_OPEN_MAX;i++) if (!p->fds[i].object) return (int)i; return -EMFILE; }
@@ -82,12 +100,22 @@ static unsigned get16(const unsigned char *p) { return (unsigned)p[0]*256+p[1]; 
 static void put16(unsigned char *p,unsigned n) { p[0]=(unsigned char)(n>>8); p[1]=(unsigned char)n; }
 static void put32(unsigned char *p,uint32_t n) { p[0]=(unsigned char)(n>>24);p[1]=(unsigned char)(n>>16);p[2]=(unsigned char)(n>>8);p[3]=(unsigned char)n; }
 static _Atomic unsigned dhcp_discover, dhcp_request, dns_queries, arp_requests;
-static _Atomic bool dns_drop, dhcp_drop, dhcp_nak, arp_conflict;
+static _Atomic bool dns_drop, dhcp_drop, dhcp_nak, arp_conflict, dhcp_node_requested;
 static unsigned char last_dns[1514];
 static unsigned last_dns_bytes;
 static _Atomic unsigned dhcp_declines;
 static unsigned lease_dns_count=2;
 static unsigned wire_syns, wire_packets, wire_data_transmits;
+static _Atomic bool wire_blackhole;
+/* fx-dplaylan round 5: a vanished peer (blackhole) counts the copies of the
+ * first data segment it swallowed; a zero-window receiver accepts the first
+ * data segment and then answers every probe with the same acknowledgement
+ * and a zero window; a reset peer (its process killed, its machine still up)
+ * answers data with RST. */
+static _Atomic unsigned wire_lost_copies, wire_zero_probes;
+static uint32_t wire_lost_seq, wire_zero_ack;
+static _Atomic bool wire_zero_window, wire_zero_open, wire_reset_data;
+static unsigned wire_resets;
 static uint32_t wire_ack, wire_first_seq;
 static unsigned wire_first_count;
 static unsigned char output_frame[1514];
@@ -152,7 +180,7 @@ static void tcp_reply(const unsigned char *request,uint32_t sequence,uint32_t ac
     unsigned char *ip=f+14;ip[0]=0x45;put16(ip+2,20+h+bytes);ip[8]=64;ip[9]=6;
     memcpy(ip+12,request+30,4);memcpy(ip+16,request+26,4);uint16_t check=inet_chksum(ip,20);memcpy(ip+10,&check,2);
     unsigned char *tcp=ip+20;memcpy(tcp,request+36,2);memcpy(tcp+2,request+34,2);
-    put32(tcp+4,sequence);put32(tcp+8,ack);tcp[12]=(unsigned char)(h<<2);tcp[13]=(unsigned char)flags;put16(tcp+14,wire_options?64240:16384);
+    put32(tcp+4,sequence);put32(tcp+8,ack);tcp[12]=(unsigned char)(h<<2);tcp[13]=(unsigned char)flags;put16(tcp+14,wire_zero_window?0:wire_options?64240:16384);
     if(h==32){const unsigned char options[]={2,4,5,180,1,3,3,7,1,1,4,2};memcpy(tcp+20,options,sizeof(options));}
     if(bytes)memcpy(tcp+h,data,bytes);
     struct pbuf *p=pbuf_alloc(PBUF_RAW,(u16_t)(h+bytes),PBUF_RAM);CHECK(p && pbuf_take(p,tcp,(u16_t)(h+bytes))==ERR_OK);
@@ -160,6 +188,8 @@ static void tcp_reply(const unsigned char *request,uint32_t sequence,uint32_t ac
     check=inet_chksum_pseudo(p,6,(u16_t)(h+bytes),&src,&dst);memcpy(tcp+16,&check,2);pbuf_free(p);
     net_stack_input(0,f,34+h+bytes);
 }
+static int netlog_frame(const unsigned char *,unsigned);
+static _Atomic unsigned netlog_arp;
 int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
 {
     if(index==1)return 0;
@@ -176,11 +206,28 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
             memcpy(a+14,f+14,6);put16(a+20,2);memcpy(a+22,server_mac,6);put32(a+28,0xc0000201);
             memcpy(a+32,f+22,10);arp_requests++;net_stack_input(0,a,60);
         }
+        /* fx-ota netlog: the collector 10.0.2.2 on the private test LAN. */
+        if (bytes>=42 && get16(f+20)==1 && !memcmp(f+38,"\x0a\x00\x02\x02",4)) {
+            unsigned char a[60]={0}; memcpy(a,f+6,6);memcpy(a+6,server_mac,6);put16(a+12,0x806);
+            memcpy(a+14,f+14,6);put16(a+20,2);memcpy(a+22,server_mac,6);put32(a+28,0x0a000202);
+            memcpy(a+32,f+22,10);netlog_arp++;net_stack_input(0,a,60);
+        }
         return 0;
     }
     if(get16(f+12)==0x800 && bytes>=54 && f[23]==6 && get16(f+36)==33334) {
         CHECK(inet_chksum(f+14,20)==0);wire_packets++;
         unsigned flags=f[47],headers=(f[46]>>4)*4,length=get16(f+16)-20-headers;
+        if(flags&4)wire_resets++;
+        if(wire_reset_data && length && !(flags&4)) { tcp_reply(f,get32(f+42),0,0x04,NULL,0);return 0; }
+        if(wire_zero_window && length && !(flags&6)) {
+            if(!wire_zero_open) { wire_zero_open=true;wire_zero_ack=get32(f+38)+length; }
+            else wire_zero_probes++;
+            tcp_reply(f,1001,wire_zero_ack,0x10,NULL,0);return 0;
+        }
+        if(wire_blackhole && !(flags&2)) {
+            if(length) { uint32_t seq=get32(f+38);if(!wire_lost_copies)wire_lost_seq=seq;if(seq==wire_lost_seq)wire_lost_copies++; }
+            return 0;
+        }
         if(flags&2) { wire_syns++;if(wire_syns>1)tcp_reply(f,1000,get32(f+38)+1,0x12,NULL,0); }
         else if(length) {
             if(!wire_data_transmits){wire_first_seq=get32(f+38);wire_ack=wire_first_seq;}
@@ -194,6 +241,7 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
     if (get16(f+12)!=0x800 || bytes<42 || f[23]!=17) return 0;
     CHECK(inet_chksum(f+14,20)==0);
     unsigned port=get16(f+36), length=get16(f+38); if (length<8 || length>bytes-34) return 0;
+    if (port==5514) return netlog_frame(f,bytes);
     const unsigned char *body=f+42; unsigned size=length-8;
     if (port==67 && size>=240) {
         unsigned type=dhcp_type(body,size); if(type==4)dhcp_declines++;if (type!=1 && type!=3) return 0;
@@ -209,6 +257,12 @@ int net_stack_transmit(unsigned index,const void *data,unsigned bytes)
         } else if (!lease_dns_count) {
             memmove(b+261,b+267,n-267);n-=6;
         }
+        /* RFC 2132 options 44/46/47, independently encoded before END
+         * (46: node type, here 4 = M-node). */
+        for(unsigned at=240;at+1<size && body[at]!=255;at+=body[at]?2u+body[at+1]:1u)
+            if(body[at]==55)for(unsigned k=0;k<body[at+1] && at+2+k<size;k++)if(body[at+2+k]==46)dhcp_node_requested=true;
+        const unsigned char nb[]={44,8,192,0,2,44,192,0,2,45,46,1,4,47,7,'E','X','A','M','P','L','E',255};
+        memcpy(b+n-1,nb,sizeof(nb));n+=sizeof(nb)-1;
         /* Truncated option length: rejected without installing an offer. */
         unsigned char bad[320];memcpy(bad,b,n);bad[241]=250;udp_reply(f,67,68,bad,243,true);
         udp_reply(f,67,68,b,n,true);
@@ -256,6 +310,7 @@ static void arch_tests(void)
     CHECK(sys_arch_sem_wait(&sem,0)!=SYS_ARCH_TIMEOUT);cu_host_join(id);
     sys_sem_signal(&sem);sys_sem_signal(&sem);CHECK(sys_arch_sem_wait(&sem,1)!=SYS_ARCH_TIMEOUT);
     CHECK(sys_arch_sem_wait(&sem,1)==SYS_ARCH_TIMEOUT);sys_sem_free(&sem);CHECK(!sys_sem_valid(&sem));
+    CHECK(!cu_arch_init()); /* fx-bootmap: cu_workspace_init's mailbox pool */
     sys_mbox_t box;CHECK(sys_mbox_new(&box,2)==ERR_OK);
     CHECK(sys_mbox_trypost(&box,NULL)==ERR_OK);CHECK(sys_mbox_trypost(&box,(void *)(uintptr_t)2)==ERR_OK);
     CHECK(sys_mbox_trypost(&box,(void *)(uintptr_t)3)==ERR_MEM);
@@ -289,6 +344,12 @@ static void udp_tests(void)
     struct ciuki_socket_io io={.size=40,.version=1,.fd=b,.buffer=1,.bytes=2};memcpy(user+4096,&io,sizeof(io));
     CHECK(call(CIUKI_SYS_RECVFROM,4096,0,0,0)==-EFAULT);
     io.buffer=8192;memcpy(user+4096,&io,sizeof(io));CHECK(call(CIUKI_SYS_RECVFROM,4096,0,0,0)==2 && !memcmp(user+8192,"ab",2));
+    /* 2026-11-14: a recv larger than one transfer (64 KiB) returns what is there,
+     * as POSIX/Linux/Winsock do, instead of EINVAL (native Telegram client). */
+    memcpy(user+4096,&sendio,40);CHECK(call(CIUKI_SYS_SENDTO,4096,0,0,0)==5);
+    p.revents=0;CHECK(net_poll(&client,&p,1,1000,NULL)==1 && (p.revents&POLLIN));
+    io.buffer=16384;io.bytes=65536;memcpy(user+4096,&io,sizeof(io));
+    CHECK(call(CIUKI_SYS_RECVFROM,4096,0,0,0)==5 && !memcmp(user+16384,"abcde",5));
     CHECK(net_socket_io(&client,b,text,16,MSG_DONTWAIT,NULL,false,NULL)==-EAGAIN);
     CHECK(net_socket_io(&client,a,text,0,0,&target,true,NULL)==0);p.revents=0;CHECK(net_poll(&client,&p,1,1000,NULL)==1);
     CHECK(net_socket_io(&client,b,text,16,0,NULL,false,NULL)==0);
@@ -317,6 +378,21 @@ static void tcp_tests(void)
     CHECK(net_socket_io(&client,receiver,text,5,MSG_PEEK,NULL,false,NULL)==5 && !memcmp(text,"hello",5));
     CHECK(net_socket_io(&client,receiver,text,3,0,NULL,false,NULL)==3 && !memcmp(text,"hel",3));
     CHECK(net_socket_io(&client,receiver,text,128,0,NULL,false,NULL)==8 && !memcmp(text,"lo world",8));
+    /* Separate queued sends must be drained in one receive/credit update,
+     * without waiting for future packets or consuming anything for PEEK. */
+    CHECK(net_socket_io(&client,sender,"abc",3,0,NULL,true,NULL)==3);
+    CHECK(net_socket_io(&client,sender,"def",3,0,NULL,true,NULL)==3);
+    unsigned queued=0;uint64_t queued_until=cu_now()+1000;
+    do {
+        unsigned length=sizeof(queued);
+        CHECK(!net_socket_option(&client,receiver,0,SOL_SOCKET,SO_RX_BYTES,&queued,&length,NULL));
+        if(queued==6)break;
+        cu_sleep(1);
+    } while(cu_now()<queued_until);
+    CHECK(queued==6);
+    CHECK(net_socket_io(&client,receiver,text,3,MSG_PEEK,NULL,false,NULL)==3 && !memcmp(text,"abc",3));
+    CHECK(net_socket_io(&client,receiver,text,128,0,NULL,false,NULL)==6 && !memcmp(text,"abcdef",6));
+    CHECK(net_socket_io(&client,receiver,text,128,MSG_DONTWAIT,NULL,false,NULL)==-EAGAIN);
     CHECK(net_socket_io(&client,sender,text,0,0,NULL,true,NULL)==0);
     CHECK(net_socket_io(&client,receiver,text,0,0,NULL,false,NULL)==0);
     CHECK(!net_socket_shutdown(&client,sender,SHUT_WR,NULL));
@@ -338,8 +414,26 @@ static void refusal_tests(void)
         security_fixture_identity(&client,uid,1,false,0);
         for (unsigned op=CIUKI_NETCTL_SET;op<=CIUKI_NETCTL_RELEASE;op++) CHECK(call(CIUKI_SYS_NETCTL,op,0,0,0)==-EPERM);
     }
+    /* fx-net-scope review MEDIUM 3: Direct Cable Connection host mode (an
+     * incoming-connection server) needs an administrator; the guest role and
+     * the other Dial-Up operations stay with the interactive session. This
+     * harness links no Dial-Up provider, so an admitted call ends -ENODEV. */
+    struct ciuki_dialup cable={.version=CIUKI_DUN_VERSION,.size=sizeof(cable),.port=1,.baud=115200,.flags=CIUKI_DUN_CABLE_HOST};
+    memcpy(user+8192,&cable,sizeof(cable));
+    security_fixture_identity(&client,1001,1,false,0);
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-EPERM);
+    /* fx-bc-nw5: the Dial-Up Server answers incoming calls: administrators only. */
+    cable.flags=CIUKI_DUN_ANSWER;memcpy(user+8192,&cable,sizeof(cable));
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-EPERM);
+    cable.flags=CIUKI_DUN_CABLE_GUEST;memcpy(user+8192,&cable,sizeof(cable));
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-ENODEV);
+    cable.flags=CIUKI_DUN_CABLE_HOST;memcpy(user+8192,&cable,sizeof(cable));
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_GET,8192,sizeof(cable),0)==-ENODEV);
     security_fixture_identity(&client,1000,1,true,0);
     CHECK(call(CIUKI_SYS_NETCTL,CIUKI_NETCTL_SET,0,0,0)==-EINVAL); /* administrator reaches the bounds */
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-ENODEV); /* administrator may host */
+    cable.flags=CIUKI_DUN_ANSWER;memcpy(user+8192,&cable,sizeof(cable));
+    CHECK(call(CIUKI_SYS_NETCTL,CIUKI_DUN_CONNECT,8192,sizeof(cable),0)==-ENODEV); /* and answer calls */
     struct ciuki_pollfd entries[3]={{-1,POLLIN,7},{127,POLLIN,7},{127,POLLOUT,7}};
     CHECK(net_poll(&client,entries,3,0,NULL)==2 && !entries[0].revents && entries[1].revents==POLLNVAL);
     entries[0].events=0x200;CHECK(net_poll(&client,entries,1,0,NULL)==-EINVAL);
@@ -524,6 +618,11 @@ static void dns_dhcp_tests(void)
     int checking=find_record(first,"[net] dhcp state=checking iface=en0 ip=192.0.2.100 gw=192.0.2.1 dns=192.0.2.1 server=192.0.2.1",NULL);
     int bound=find_record(first,"[net] dhcp state=bound iface=en0 ip=192.0.2.100 gw=192.0.2.1 dns=192.0.2.1,192.0.2.2 mask=255.255.255.0 lease=240 ",NULL);
     CHECK(start>=0 && discover>start && offer>discover && checking>offer && bound>checking);
+    extern unsigned net_stack_wins(uint32_t *,char *);
+    uint32_t wins[12]={0};char scope[64]={0};CHECK(net_stack_wins(wins,scope)==2);
+    extern unsigned net_stack_netbios(uint32_t *,char *,unsigned *);unsigned node=0;
+    CHECK(net_stack_netbios(wins,scope,&node)==2 && node==4 && dhcp_node_requested); /* fx-bc-nw6: option 46 requested and kept */
+    CHECK(wins[0]==PP_HTONL(0xc000022c) && wins[1]==PP_HTONL(0xc000022d) && !strcmp(scope,"EXAMPLE"));
     unsigned bound_records=count_records(first,"[net] dhcp state=bound ");
     watch_pass();
     CHECK(find_record(first,"[net] stack ifaces=1 en0 link=up ip=192.0.2.100 gw=192.0.2.1 dns=192.0.2.1 dhcp=bound rx=41 tx=42 errors=3 dropped=1 in=",NULL)>=0);
@@ -532,6 +631,8 @@ static void dns_dhcp_tests(void)
     int status=-1;uint32_t answer=0;unsigned resolver_from=records_now();
     CHECK(!net_resolve(&client,"fixture.example",&answer,&status));
     CHECK(!status && answer==PP_HTONL(0xcb007109) && dns_queries && arp_requests);
+    /* dns_done publishes the result before its core-thread diagnostic. */
+    CHECK(tcpip_callback_wait(core_barrier,NULL)==ERR_OK);
     CHECK(find_record(resolver_from,"[net] resolver first_answer ip=203.0.113.9 servers=192.0.2.1,192.0.2.2 elapsed_ms=",NULL)>=0);
     CHECK(!strstr(records[find_record(resolver_from,"[net] resolver ",NULL)],"fixture.example")); /* no name */
     CHECK(net_resolve(&client,"bad..name",&answer,&status)==-EINVAL);
@@ -633,25 +734,66 @@ static void cycles(void)
 #include "ipx_sockets.inc"
 #include "netctl.inc"
 #include "f624.inc"
+#include "winsock_suite.inc"
+#include "poll_concurrency.inc"
+#include "ppp.inc"
+#include "netlog.inc"
+#include "sntp.inc"
 int main(int argc,char **argv)
 {
+    CHECK(!lwip_buffers_reserve());
     setvbuf(stdout,NULL,_IOLBF,0);
     client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
     security_fixture_identity(&client,1000,1,true,0);arch_tests();
+    if (argc == 2 && !strcmp(argv[1], "--fx-bootmap")) {
+        workspace_refused = true;
+        CHECK(net_stack_init() == -ENOMEM);
+        CHECK(!cu_workspace && !ciuki_lwip_heap && workspace_allocations == 1);
+        CHECK(net_socket_rw(&client, 0, 0, 1, false) == -ENOMEM);
+        CHECK(net_stack_init() == -ENOMEM && workspace_allocations == 1);
+        /* Failure returned the pre-start semaphore and started no core. */
+        sys_sem_t available[128];
+        for (unsigned i = 0; i < 128; i++) CHECK(sys_sem_new(&available[i], 0) == ERR_OK);
+        for (unsigned i = 0; i < 128; i++) sys_sem_free(&available[i]);
+        cu_host_shutdown();
+        puts("PASS fx-bootmap: workspace refusal before core startup; no publication, retry or semaphore leak");
+        return 0;
+    }
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
+    CHECK(cu_workspace && ciuki_lwip_heap == cu_workspace->heap && workspace_allocations == 1);
+    CHECK(!net_stack_init() && !cu_workspace_init() && workspace_allocations == 1);
     CHECK(entropy_before_transport);
+    if(argc==2 && !strcmp(argv[1],"--fx-dialup-ppp")) {
+        CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
+        dialup_ppp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--q3logoff")) {
+        concurrent_poll_tests();refusal_tests();mixed_tests();lifecycle_tests();preparation_races();
+        CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--f6-24")){
         CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
         f624_tcp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
+    if(argc==2 && !strcmp(argv[1],"--fx-sntp")) {
+        sntp_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--fx-ota-netlog")) {
+        netlog_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
     if(argc==2 && !strcmp(argv[1],"--f6-25")) {
         ipx_socket_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--fx-beta-winsock")) {
+        CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));
+        winsock_tests();CHECK(!live_pins);cu_host_shutdown();return 0;
     }
     if(argc>1) {
         CHECK(!net_stack_attach(0,client_mac,true));retry_acquisition();netctl_tests();cu_host_shutdown();return 0;
     }
+    concurrent_poll_tests();
     raw_tests();refusal_tests();limits_tests();mixed_tests();udp_tests();tcp_tests();lifecycle_tests();
-    preparation_races();queue_races();connect_error_race();shutdown_close_tests();
+    preparation_races();queue_races();nonblocking_timeouts();connect_error_race();shutdown_close_tests();
     cycles();dns_dhcp_tests();f624_tcp_tests();dos_bridge_pool_test();ipx_socket_tests();CHECK(!live_pins);
     extern unsigned cu_arch_bytes(void),cu_socket_bytes(void),cu_socket_object_bytes(void),cu_request_bytes(void);
     printf("MEASURE host pbuf=%zu tcp_pcb=%zu udp_pcb=%zu netconn=%zu socket=%u mbox=%u arch=%u socket_metadata=%u request=%u\n",

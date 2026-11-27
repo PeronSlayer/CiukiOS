@@ -10,6 +10,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 CFLAGS = ["-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
           "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
 
@@ -58,7 +61,7 @@ class AccessTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             binary = folder / "access_control"
             icons = load("access_icons", ROOT / "tests/host/desktop/icon_assets.py")
-            sources = ["tests/host/desktop/access_control_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c",
+            sources = ["tests/host/desktop/access_control_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c",
                        "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
                        "apps/desktop/protocol.c",
                        *(f"apps/desktop/{n}.c" for n in ("settings", "sounds", "wallpaper", "image", "compositor", "theme")),
@@ -67,13 +70,13 @@ class AccessTests(unittest.TestCase):
             library = ft.host()
             subprocess.run(["clang", *CFLAGS, *icons.defines(), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "tests/host/desktop"),
-                            "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *ft.includes(), "-pthread",
+                            "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *CONTROL_INCLUDES, *ft.includes(), "-pthread",
                             *(str(ROOT / s) for s in sources), str(library), "-lm", "-o", str(binary)], check=True, env=env)
             frames = folder / "frames"
             frames.mkdir()
             out = self.run_binary([str(binary), icons.portrait(), str(frames)], env)
             self.assertIn("PASS accessibility options", out)
-            self.assertEqual(len(list(frames.glob("access-*.xrgb"))), 9)
+            self.assertEqual(len(list(frames.glob("access-*.xrgb"))), 17)   # fx-bc-acc1 round 2: access-wizard-save, access-acw-confirm
             keep = os.environ.get("CIUKI_ACCESS_FRAMES")   # review copies, never committed
             if keep:
                 image = load("access_png", ROOT / "tests/host/desktop/test_desktop.py")

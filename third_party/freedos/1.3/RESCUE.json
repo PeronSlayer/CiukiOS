@@ -1,0 +1,19 @@
+[
+  {
+    "archive": "xcdrom.zip",
+    "sha256": "16d0b22bb687012bb48e098da2479ff5ee0d9a7643d4cb9ecd73b8502d2b0ddc",
+    "members": {
+      "XCDROM.SYS": "5844fe7693be8659582d8829e60bc93bbf0b9fd32d97e150dccddaf8d0dfdb3d",
+      "README.TXT": "8e575344c3b7d3ec4b478cb7afdc2ad779c0b14ff41349b2aa2f75afcc6acfa5",
+      "GNU_GPL.TXT": "26f36970642c0d6c17dfaeb81b4e0739b563b36d45158ad1c5c5ec6240f23b55"
+    }
+  },
+  {
+    "archive": "shsucdx.zip",
+    "sha256": "aff2f2589c91fbf1fc84a4e4987dc1a516a159533bdce344ef1da9def86f3833",
+    "members": {
+      "shsucdx.com": "961e63ca3354e5b5a1bb4f35cd6b9831f77faaef3473cad44282ef1ccc8fb2c5",
+      "shsucdx.txt": "8723643da649665513ad99d458701f8edfc6a708181103e509e56212136d12ed"
+    }
+  }
+]

@@ -7,6 +7,7 @@
  * the boot qualification, not proven here. SPDX-License-Identifier: GPL-2.0-only */
 #include "mach64_3d_model.h"
 #include <assert.h>
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -203,6 +204,7 @@ static void triangle(void)
             }
         } else assert(!((scale>>11)&3) && ((scale>>16)&63)==1);
         result|=alpha_mux((al>>8)&7,frag>>24,old>>24)<<24;
+        if (M.color_bias) { unsigned red=result>>16&255; red=red>=128 ? red-M.color_bias : red+M.color_bias; result=(result&~0xff0000u)|(red<<16); }
         store(ca,result,4);
         if ((zc&1) && (zc&0x100)) store(za,depth,2);
         M.fragments++;
@@ -297,6 +299,60 @@ void m64m_free(void *ctx,void *p)
     for (unsigned i=0;i<live_count;i++) if (live[i]==p) { live[i]=live[--live_count]; free(p); return; }
     assert(0);
 }
+/* fx-gap61 (mach64ddx): in the kernel the 2D owner is the X.Org DDX
+ * (driver.c, ddx.c). This test double stands in for it with the register
+ * writes the f7-27 probe expects of a 2D owner: a FRGD-colour fill and a
+ * left-to-right/top-to-bottom blit in the owner's pixel format, each with
+ * FIFO room proved first and an idle wait afterwards. */
+static int owner_wait_idle(void)
+{
+    for (unsigned polls=0;polls<64;polls++) {
+        uint32_t fifo=read_io(0,FIFO);
+        if (fifo==UINT32_MAX || (fifo&0x80000000u)) return -EIO;
+        if (!(fifo&0xffffu) && !(read_io(0,GUI)&1)) return 0;
+    }
+    return -ETIMEDOUT;
+}
+static int owner_finish(struct m64_engine *s)
+{
+    int e=owner_wait_idle();
+    if (e) { m64_quarantine(s,e==-ETIMEDOUT ? "engine_timeout" : "engine_fault"); return e; }
+    s->commands++; s->cpu_safe=true;
+    return 0;
+}
+static int owner_fill(void *ctx,const struct fb_rect *r,uint32_t colour)
+{
+    struct m64_engine *s=ctx;
+    if (!s->active || s->quarantined) return -EIO;
+    if ((read_io(0,FIFO)&0xffffu)) return -ETIMEDOUT;
+    write_io(0,SRC,0x100); write_io(0,FRGD,colour); write_io(0,MIX,0x70003); write_io(0,DST_CN,0x23);
+    write_io(0,DST_YX,((uint32_t)r->x<<16)|(uint32_t)r->y);
+    s->cpu_safe=false;
+    write_io(0,DST_HW,((uint32_t)r->width<<16)|(uint32_t)r->height);
+    return owner_finish(s);
+}
+static int owner_copy(void *ctx,const struct fb_rect *r,int32_t dx,int32_t dy)
+{
+    struct m64_engine *s=ctx;
+    if (!s->active || s->quarantined) return -EIO;
+    if (dx>r->x || dy>r->y) return -EOPNOTSUPP; /* the probe copies in place */
+    if ((read_io(0,FIFO)&0xffffu)) return -ETIMEDOUT;
+    write_io(0,SRC,0x300); write_io(0,MIX,0x70000); write_io(0,DST_CN,0x23);
+    write_io(0,SRC_YX,((uint32_t)r->x<<16)|(uint32_t)r->y);
+    write_io(0,SRC_HW,((uint32_t)r->width<<16)|(uint32_t)r->height);
+    write_io(0,DST_YX,((uint32_t)dx<<16)|(uint32_t)dy);
+    s->cpu_safe=false;
+    write_io(0,DST_HW,((uint32_t)r->width<<16)|(uint32_t)r->height);
+    return owner_finish(s);
+}
+static int owner_idle(struct m64_engine *s) { (void)s; return owner_wait_idle(); }
+static int owner_hide(struct m64_engine *s)
+{
+    (void)s;
+    if (!M.locks) return 0; /* the double hides only inside a 3D window */
+    write_io(0,GEN_TEST,reg(GEN_TEST)&~0x80u);
+    return 0;
+}
 void m64m_init(unsigned w,unsigned h)
 {
     free(M.vram);
@@ -307,7 +363,10 @@ void m64m_init(unsigned w,unsigned h)
     m64_attach(&M.engine,&fb,&io,0,0);
     M.engine.active=M.engine.cpu_safe=M.engine.touched=true; M.engine.reason="active";
     M.engine.vram_bytes=M64M_VRAM;
-    /* Registers as the 2D driver's m64_configure leaves them (32 bpp). */
+    M.engine.ops.ctx=&M.engine; M.engine.ops.fill_rect=owner_fill; M.engine.ops.copy_rect=owner_copy;
+    M.engine.idle=owner_idle; M.engine.hide=owner_hide;
+    /* Registers as a 2D owner leaves them at 32 bpp (the retired engine's
+     * m64_configure values, which the DDX's XAA context matches). */
     M.regs[CHIP/4]=0x00004c4du;
     M.regs[DST_OP/4]=M.regs[SRC_OP/4]=(w/8)<<22;
     M.regs[DST_CN/4]=0x23; M.regs[PIX/4]=0x01060606u; M.regs[FRGD/4]=UINT32_MAX; M.regs[WMASK/4]=UINT32_MAX;

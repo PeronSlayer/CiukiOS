@@ -2,6 +2,7 @@
  * WinHelp 3.1/4 topic text reader. Format research: Wine winhlp32/hlpfile.c.
  * All offsets use checked integer ranges; no cast of disk data to a struct. */
 #include "helpfile.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -182,6 +183,92 @@ static int append_text(char *body,size_t *used,const uint8_t *text,size_t n)
     for (size_t i=0;i<n;i++) body[(*used)++]=text[i]=='\r' ? '\n' : text[i] ? (char)text[i] : ' ';
     return 0;
 }
+/* Classic FONT descriptors; later MVB/new descriptors are explicitly refused. */
+static int fonts(struct hlp *h)
+{
+    struct span s; int e=subfile(h,"|FONT",&s); if (e==-ENOENT) return 0; if (e) return e;
+    if (s.n<8) return -EINVAL;
+    unsigned faces=hf_u16(s.p),count=hf_u16(s.p+2),names=hf_u16(s.p+4),desc=hf_u16(s.p+6);
+    if (names>=12) return -ENOSYS;
+    if (!faces || !count || count>256 || names<8 || desc<names ||
+        (desc-names)%faces || !(desc-names) || !hf_range(s.n,desc,count*11u)) return -EINVAL;
+    for (unsigned i=0;i<count;i++) {
+        const uint8_t *f=s.p+desc+i*11;
+        h->d->fonts[i]=(struct hf_style){(uint32_t)f[5]<<16|(uint32_t)f[6]<<8|f[7],
+            (f[1] ? (unsigned)f[1]*2/3 : 16),(f[0]&15)|(f[2]==1 ? HF_MONO : 0)};
+    }
+    h->d->font_count=count; return 0;
+}
+static int rle(struct span s,uint8_t *out,size_t n)
+{
+    size_t used=0;
+    while (s.n) {
+        unsigned code=*s.p++; s.n--; size_t count=code&127;
+        if (count>n-used) return -EINVAL;
+        if (code&128) { if (count>s.n) return -EINVAL; memcpy(out+used,s.p,count); consume(&s,count); }
+        else { if (!s.n) return -EINVAL; memset(out+used,*s.p++,count); s.n--; }
+        used+=count;
+    }
+    return used==n ? 0 : -EINVAL;
+}
+static void put32(uint8_t *p,uint32_t n)
+{ for (unsigned i=0;i<4;i++) p[i]=(uint8_t)(n>>(8*i)); }
+static int bitmap(struct hlp *h,struct hf_page *page,size_t position,struct span group)
+{
+    if (group.n<8 || !hf_u16(group.p+2)) return -EINVAL;
+    unsigned count=hf_u16(group.p+2); if (!hf_range(group.n,4,count*4u)) return -EINVAL;
+    size_t start=hf_u32(group.p+4); if (!hf_range(group.n,start,2) || start<4+count*4u) return -EINVAL;
+    struct span s={group.p+start,group.n-start}; const uint8_t *beg=s.p;
+    unsigned type=s.p[0],packing=s.p[1]; consume(&s,2);
+    if (type!=6 || packing>3) return -ENOSYS;
+    int32_t values[10];
+    for (unsigned i=0;i<10;i++) if (packed(&s,i!=2 && i!=3,0,&values[i]) || values[i]<0) return -EINVAL;
+    unsigned planes=(unsigned)values[2],bpp=(unsigned)values[3],w=(unsigned)values[4],height=(unsigned)values[5],colors=(unsigned)values[6];
+    size_t compressed=(unsigned)values[8];
+    if (s.n<8) return -EINVAL;
+    size_t offset=hf_u32(s.p); consume(&s,8);
+    if (planes!=1 || (bpp!=1 && bpp!=4 && bpp!=8 && bpp!=24 && bpp!=32)) return -ENOSYS;
+    if (!w || !height || w>1024 || height>1024 || w*height>HF_IMAGE_PIXELS) return -EFBIG;
+    if (!colors && bpp<=8) colors=1u<<bpp;
+    if (colors>256 || (bpp<=8 && colors>(1u<<bpp)) || (bpp>8 && colors)) return -EINVAL;
+    size_t palette=colors*4u, stride=((w*bpp+31u)/32u)*4u, bytes=stride*height;
+    if (!hf_range(s.n,0,palette) || !hf_range(group.n-start,offset,compressed) ||
+        offset<(size_t)(s.p-beg)+palette) return -EINVAL;
+    if ((size_t)w*height*4>HF_STORAGE_LIMIT-h->d->storage) return -EFBIG;
+    size_t head=54+palette; uint8_t *bmp=calloc(1,head+bytes); if (!bmp) return -ENOMEM;
+    bmp[0]='B'; bmp[1]='M'; put32(bmp+2,(uint32_t)(head+bytes)); put32(bmp+10,(uint32_t)head);
+    put32(bmp+14,40); put32(bmp+18,w); put32(bmp+22,height); bmp[26]=1; bmp[28]=(uint8_t)bpp; put32(bmp+46,colors);
+    memcpy(bmp+54,s.p,palette);
+    struct span pixels={beg+offset,compressed}; int e=0;
+    if (!packing) { if (compressed!=bytes) e=-EINVAL; else memcpy(bmp+head,pixels.p,bytes); }
+    else if (packing==1) e=rle(pixels,bmp+head,bytes);
+    else if (packing==2) { size_t expanded; e=lz77(pixels,bmp+head,bytes,&expanded); if (!e && expanded!=bytes) e=-EINVAL; }
+    else {
+        size_t expanded; size_t cap=bytes*2; uint8_t *tmp=malloc(cap);
+        if (!tmp) e=-ENOMEM;
+        else { e=lz77(pixels,tmp,cap,&expanded); if (!e) e=rle((struct span){tmp,expanded},bmp+head,bytes); free(tmp); }
+    }
+    if (!e) e=hf_image_add(page,position,"",_("HLP bitmap"));
+    if (!e) e=hf_image_decode(h->d,&page->images[page->image_count-1],bmp,head+bytes);
+    if (!e && values[7]==1 && colors) {
+        struct hf_image *image=&page->images[page->image_count-1]; const uint8_t *last=s.p+(colors-1)*4;
+        for (size_t i=0;i<(size_t)w*height;i++) {
+            uint8_t *pixel=image->rgba+i*4; if (pixel[0]==last[2] && pixel[1]==last[1] && pixel[2]==last[0]) pixel[3]=0;
+        }
+    }
+    free(bmp); return e;
+}
+static int graphic_decode(struct hlp *h,struct hf_page *page,size_t position,struct span data)
+{
+    if (data.n<4) return -EINVAL;
+    unsigned type=hf_u16(data.p);
+    if (!type) {
+        char name[32]; snprintf(name,sizeof(name),"|bm%u",hf_u16(data.p+2));
+        struct span group; int e=subfile(h,name,&group); return e ? e : bitmap(h,page,position,group);
+    }
+    if (type==1) return bitmap(h,page,position,(struct span){data.p+2,data.n-2});
+    return -ENOSYS;
+}
 static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,size_t length,const uint8_t *text,size_t n,uint32_t *extent)
 {
     unsigned type=record[20]; size_t header=hf_u32(record+16);
@@ -199,8 +286,10 @@ static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,s
         if (!columns || ((layout==0 || layout==2) && consume(&format,2)) || consume(&format,4u*columns)) return -EINVAL;
     }
     char *body=malloc(HF_PAGE_LIMIT+1); if (!body) return -ENOMEM;
+    size_t metadata=hf_page_metadata(topic);
     size_t old=topic->length,used=old,at=0; int active=-1,e=0;
     if (old) memcpy(body,topic->text,old);
+    if (!topic->run_count) e=hf_run_add(topic,used,h->d->font_count ? h->d->fonts[0] : (struct hf_style){0x202020,16,0});
     for (unsigned col=0;col<columns && !e;col++) {
         if (type==0x23) {
             if (format.n<2) { e=-EINVAL; break; }
@@ -227,7 +316,11 @@ static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,s
             unsigned code=format.p[0]; size_t skip=1;
             if (code==0xff) { consume(&format,1); break; }
             if (code==0x20) skip=5;
-            else if (code==0x21 || code==0x80 || code==0x84) skip=3;
+            else if (code==0x80) {
+                if (format.n<3) { e=-EINVAL; break; }
+                unsigned index=hf_u16(format.p+1); if (index>=h->d->font_count) { e=-EINVAL; break; }
+                e=hf_run_add(topic,used,h->d->fonts[index]); skip=3;
+            } else if (code==0x21 || code==0x84) skip=3;
             else if (code==0x81 || code==0x82 || code==0x83 || code==0x8b || code==0x8c) {
                 uint8_t c=code==0x83 ? '\t' : code==0x8b ? ' ' : code==0x8c ? '-' : '\n';
                 e=append_text(body,&used,&c,1);
@@ -239,13 +332,30 @@ static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,s
                 unsigned graphic=format.p[1]; consume(&format,2);
                 if (packed(&format,1,1,&value) || value<0) { e=-EINVAL; break; }
                 size_t bytes=(size_t)value;
-                if ((graphic==0x22 && packed(&format,0,0,&value)) || consume(&format,bytes)) { e=-EINVAL; break; }
-                e=append_text(body,&used,(const uint8_t *)"[Image]",7); continue;
+                if ((graphic==0x22 && packed(&format,0,0,&value)) || bytes>format.n) { e=-EINVAL; break; }
+                if (graphic!=3 && graphic!=0x22) e=-ENOSYS;
+                else {
+                    unsigned images=topic->image_count;
+                    e=graphic_decode(h,topic,used,(struct span){format.p,bytes});
+                    if (e && e!=-ENOMEM && images<HF_IMAGES) {
+                        int image_error=e;
+                        if (topic->image_count==images) e=hf_image_add(topic,used,"",image_error==-EINVAL ? _("Invalid HLP graphic") : _("Unsupported HLP graphic"));
+                        else e=0;
+                        if (!e) topic->images[topic->image_count-1].error=image_error;
+                    }
+                }
+                if (e==-ENOSYS && topic->image_count<HF_IMAGES) {
+                    e=hf_image_add(topic,used,"",_("Unsupported active HLP object"));
+                    if (!e) topic->images[topic->image_count-1].error=-ENOSYS;
+                }
+                if (e) break;
+                consume(&format,bytes);
+                e=append_text(body,&used,(const uint8_t *)"\1",1); continue;
             } else {
                 char target[256]="";
                 if (code==0xe0 || code==0xe1 || code==0xe2 || code==0xe3 || code==0xe6 || code==0xe7) {
                     if (format.n<5) { e=-EINVAL; break; }
-                    snprintf(target,sizeof(target),"hash:%u",hf_u32(format.p+1)); skip=5;
+                    snprintf(target,sizeof(target),"%shash:%u",(code&1) ? "" : "popup:",hf_u32(format.p+1)); skip=5;
                 } else if (code==0xc8 || code==0xcc) {
                     if (format.n<3) { e=-EINVAL; break; }
                     unsigned len=hf_u16(format.p+1); skip=3u+len;
@@ -261,8 +371,8 @@ static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,s
                     if ((kind==4 || kind==6) && name<skip) { const uint8_t *zero=memchr(format.p+name,0,skip-name); if (!zero) { e=-EINVAL; break; } name=(size_t)(zero-format.p)+1; }
                     if (name<skip && memchr(format.p+name,0,skip-name)) {
                         const char *file=(const char *)format.p+name;
-                        if (!*file) snprintf(target,sizeof(target),"hash:%u",hf_u32(format.p+4));
-                        else snprintf(target,sizeof(target),"external:%u:%.220s",hf_u32(format.p+4),file);
+                        if (!*file) snprintf(target,sizeof(target),"%shash:%u",(code&1) ? "" : "popup:",hf_u32(format.p+4));
+                        else snprintf(target,sizeof(target),"%sexternal:%u:%.212s",(code&1) ? "" : "popup:",hf_u32(format.p+4),file);
                     }
                 }
                 if (target[0] && topic->link_count<HF_LINKS) {
@@ -283,10 +393,10 @@ static int paragraph(struct hlp *h,struct hf_page *topic,const uint8_t *record,s
         while (at<n && !e) { size_t size=0; while (size<n-at && text[at+size]) size++; e=append_text(body,&used,text+at,size); at+=size; if (at<n) at++; }
     }
     if (!e && (used==0 || body[used-1]!='\n')) e=append_text(body,&used,(const uint8_t *)"\n",1);
-    if (!e && used-old>HF_STORAGE_LIMIT-h->d->storage) e=-EFBIG;
+    if (!e && (used-old>HF_STORAGE_LIMIT-h->d->storage || hf_page_metadata(topic)-metadata>HF_STORAGE_LIMIT-h->d->metadata)) e=-EFBIG;
     if (!e) {
         char *small=realloc(body,used+1); if (!small) e=-ENOMEM;
-        else { small[used]=0; free(topic->text); topic->text=small; topic->length=used; h->d->storage+=used-old; return 0; }
+        else { small[used]=0; free(topic->text); topic->text=small; topic->length=used; h->d->storage+=used-old; h->d->metadata+=hf_page_metadata(topic)-metadata; return 0; }
     }
     free(body); return e;
 }
@@ -358,7 +468,7 @@ static int context_entry(struct span *s,void *ctx)
     if (s->n<8 || d->hash_count==HF_KEYWORDS) return -EINVAL;
     d->hashes[d->hash_count++]=(struct hf_context){hf_u32(s->p),hf_u32(s->p+4)}; s->p+=8; s->n-=8; return 0;
 }
-struct keyword_tree { struct hf_document *d; struct span data; };
+struct keyword_tree { struct hf_document *d; struct span data; char table; };
 static int keyword_entry(struct span *s,void *ctx)
 {
     struct keyword_tree *k=ctx; const uint8_t *zero=memchr(s->p,0,s->n); if (!zero) return -EINVAL;
@@ -367,7 +477,7 @@ static int keyword_entry(struct span *s,void *ctx)
     if (!hf_range(k->data.n,at,4u*count)) return -EINVAL;
     for (unsigned i=0;i<count;i++) {
         int p=address_page(k->d,hf_u32(k->data.p+at+i*4)); if (p<0) return -EINVAL;
-        int e=hf_add_keyword(k->d,(const char *)s->p,(unsigned)p); if (e) return e;
+        int e=hf_add_table_keyword(k->d,k->table,(const char *)s->p,(unsigned)p); if (e) return e;
     }
     s->p+=len+6; s->n-=len+6; return 0;
 }
@@ -387,7 +497,8 @@ int hf_hlp_open(struct hf_document *d)
         if (type==3 && len==4) home=hf_u32(s.p+at);
         at+=len;
     }
-    e=dictionary(&h);
+    e=fonts(&h);
+    if (!e) e=dictionary(&h);
     if (!e) e=topics(&h,h.version>16 && flags!=0);
     free(h.phrases); free(h.phrase_text); free(h.topics); free(h.blocks);
     if (e) return e;
@@ -404,9 +515,14 @@ int hf_hlp_open(struct hf_document *d)
         d->contexts=calloc(count+1,sizeof(*d->contexts)); if (!d->contexts) return -ENOMEM;
         for (unsigned i=0;i<count;i++) d->contexts[d->context_count++]=(struct hf_context){hf_u32(s.p+2+i*8),hf_u32(s.p+6+i*8)};
     } else if (e!=-ENOENT) return e;
-    e=subfile(&h,"|KWBTREE",&s);
-    if (!e) { struct keyword_tree k={.d=d}; e=subfile(&h,"|KWDATA",&k.data); if (!e) e=tree(s,keyword_entry,&k); if (e) return e; }
-    else if (e!=-ENOENT) return e;
+    /* fx-bc-acc1 HP-5: every keyword table, |xWBTREE with |xWDATA for footnote letter x (helpdeco helpfile.txt;
+     * the .hpj MULTIKEY option): K is the Index, A the ALink table, the others serve HELP_MULTIKEY. */
+    for (const char *letter="KAaBbCcDdEeFfGgHhIiJjkLlMmNnOoPpQqRrSsTtUuVvWwXxYyZz";*letter;letter++) {
+        char btree[]="|xWBTREE",data[]="|xWDATA"; btree[1]=data[1]=*letter;
+        e=subfile(&h,btree,&s);
+        if (!e) { struct keyword_tree k={.d=d,.table=*letter}; e=subfile(&h,data,&k.data); if (!e) e=tree(s,keyword_entry,&k); if (e) return e; }
+        else if (e!=-ENOENT) return e;
+    }
     for (unsigned i=0;i<d->count;i++) if (!d->pages[i].text) { e=hf_page_text(d,i,d->pages[i].title,strlen(d->pages[i].title)); if (e) return e; }
     for (unsigned i=0;i<d->count;i++) if (d->pages[i].link_count) {
         struct hf_link *links=realloc(d->pages[i].links,d->pages[i].link_count*sizeof(*links));

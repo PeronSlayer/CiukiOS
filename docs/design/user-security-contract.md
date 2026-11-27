@@ -224,6 +224,16 @@ the last ordinary uid is 0xfffffffe. SYSTEM has primary gid 0 and group set [0],
 and is absent from interactive account records. Administrators/Standard have
 primary gid 545, Guest 546, consistently with the frozen ABI.
 
+> **fx-accounts2 amendment (owner decision 2026-11-14, `docs/validation/fx-accounts2.md`).**
+> Names follow MS-SAMR's sAMAccountName rule: 1-20 characters (at most 31
+> bytes of UTF-8), spaces and accented letters allowed, none of
+> `" / \ [ ] : ; | = , + * ? < >`, no control, no leading/trailing blank, no
+> final '.'; stored older names of up to 31 bytes stay valid. Passwords are
+> any 0-127 bytes of printable UTF-8, blank included (console logon only:
+> SSH refuses blank accounts); no minimum length. A second enabled account,
+> or renaming or retyping CiukiUser, ends the ready image's automatic logon
+> instead of being refused. The rules below are superseded where they differ.
+
 Names are 1-31 ASCII bytes from `[A-Za-z0-9_-]`, compared case-insensitively,
 preserving spelling. Reject duplicates and reserved names SYSTEM,
 CiukiAdministrator, CiukiUser, Guest, Administrators, Users and Guests for custom
@@ -748,8 +758,13 @@ flags=0, state_generation=1, explicit origin/volume/hash. Enrollment uses its
 manifest's next_uid bound. State replacement uses .new/.txn/.bak and the same
 fsync/intent protocol as accounts; validate every candidate, intent and checksum.
 States and flags never regress. SID_READY persists the generated SID and its
-protected `machine.sid` copy before any owner/account publication. The SID must be a nonzero entropy-backed
-installation identity, never a build-time constant. Its transition
+protected `machine.sid` copy before any owner/account publication. The SID must be a nonzero per-install
+identity, never a build-time constant. The fx-entropysid directive amends
+the original entropy-only generation rule: prefer credited kernel entropy,
+then permit the bounded, explicitly labelled public-identity fallback in
+[kernel entropy Amendment 6](kernel-entropy.md#amendment-6-first-boot-identity-fx-entropysid).
+This exception also covers the ready seed's empty-password salt, never real
+credential randomness. Its transition
 also seals the reserved G and complete account staging digest, including the
 fresh ready empty verifier, so recovery resumes that same recipe/output rather
 than accepting a new blank account from a copied seed; never regenerate
@@ -1697,6 +1712,24 @@ private directory is an error, never a writable global Windows/TEMP or /tmp
 fallback. Clear stale per-session temp/console handles at logoff; private
 persistent crash reports remain bound to their owner.
 
+*fx-w32console amendment:* interactive Win32 console text/input now lives only
+in the authenticated session's w32srv memory, presented by its attested desktop;
+AllocConsole creates no backing file and obtains no TEMP or SYSTEM log fd.
+This supersedes the file-backed interactive-console requirement above. Ordinary
+diagnostic and application temporary files retain the private-profile rules.
+H11 delegates console isolation, ordinary stdio routing, sharing and cleanup to
+the production client/service oracle in `tests/host/win32/test_console.py`;
+`docs/design/win32-console.md` records the protocol and privileged-operation
+census. The channel's existing peer credential/session check remains mandatory.
+Round 2 adds a desktop change-notification sink enrolled by transferring one
+channel descriptor on that same authenticated connection. Its sender must be
+the kernel-attested desktop; malformed/untrusted transferred descriptors are
+closed. Control/input wakeups reuse the existing per-thread W32SRV latch, whose
+kernel notification validates the retained client link and target thread.
+Service exit latches surviving Win32 peers before removing their links, so an
+infinite control wait also observes a disconnect. No new kernel operation or
+cross-session authority is introduced.
+
 *sec-sysvc2 amendment (2026-10-28):* the one location of a session's own
 logs and crash reports is `<profile>\Local Settings\Application Data\CiukiOS\Logs`
 (the kernel LOG service's USER scope: NetSurf's `NETSURF.LOG`, `CRASHn.TXT`
@@ -1791,6 +1824,24 @@ creator-owned root folder such as `C:\\GAME`; other Users receive read/execute
 and Guest read-only. This route is shared-readable, unlike a private profile.
 
 ### 8.4 Native libc and DOS
+
+**fx-dosrebase amendment (owner decision, 2026-11-15):**
+[fx-dosrebase](../directives/fx-dosrebase.md) supersedes this section's
+read-only host-view policy and the historical A1-7/H06 summaries below.
+C: remains private FAT16. User-session D: (host C:) and E: (the existing
+removable/optical mapping) permit exactly the file operations authorized for
+that user's native process, through the same retained subject, VFS and cache.
+SEALED/SECRET paths, foreign profiles, Guest limits and physically read-only
+media still refuse writes with DOS error 05h. Internal/system VM host views
+remain read-only. The gate filters names and rechecks held objects; it does
+not grant additional authority. INT25/26/7305 and physical-disk restrictions
+remain as specified below. No drive remapping or memory-limit change.
+
+Old private-C journals retain their verified content-addressed base across
+system updates. Properties / Program / **Update CiukiDOS** explicitly migrates
+user files, empty directories and FAT metadata onto the current base, leaving
+the old journal archived. Source and implementation decisions are in
+[the validation record](../validation/fx-dosrebase.md).
 
 Provide getuid/geteuid with equal 32-bit values from immutable credentials;
 getgid/getegid give Users (545) for ordinary administrators/Standard, Guests (546)

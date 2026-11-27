@@ -9,6 +9,8 @@ static uint64_t now;
 static bool stopped;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr,"barrier request line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
 static uint64_t clock_now(void *arg) { (void)arg; return now; }
+/* The cache's own clock (barrier ms evidence) follows the fixture clock. */
+uint32_t fs_host_clock_ms(void) { return (uint32_t)(now/1000); }
 static bool request_stopped(void *arg) { (void)arg; return stopped; }
 static void pause_request(void *arg) { (void)arg; now+=1000; }
 static int read_blocks(struct blkdev *d,uint64_t lba,uint32_t count,void *buffer) {
@@ -47,6 +49,7 @@ static void cancelled_wait(enum wait_case which,bool cancel) {
     else error=cache_barrier_record(&cache,&dev,&completion);
     CHECK(error==expected && now==(cancel ? begin : request.deadline));
     CHECK(writes==old_writes && flushes==old_flushes && !state->error);
+    CHECK(!state->durability_lost);
     CHECK(state->accepted==1 && !state->durable && state->frontier==1 && cache.dirty_bytes==512);
     CHECK(successor==99 && cache.batch_busy==(which==OWN_BATCH));
     CHECK(state->barrier_active==(!locked && which!=OWN_BATCH));
@@ -61,13 +64,65 @@ static void cancelled_wait(enum wait_case which,bool cancel) {
     CHECK(!cache.dirty_bytes && !state->barrier_active && state->frontier==1);
     CHECK(completion.accepted==1 && completion.durable==1 && completion.generation==7);
     CHECK(writes==old_writes+1 && flushes==old_flushes+1);
+    CHECK(!completion.incomplete && !state->durability_lost);
     CHECK(!cache_group_begin(&cache,&dev,&successor) && successor==2);
+    cache_destroy(&cache);
+}
+static int flush_error;
+static int delayed_flush(struct blkdev *d) {
+    (void)d; flushes++;
+    if (!flush_error || flush_error==-VFS_ETIMEOUT || fs_error_device(flush_error)) now+=3000000;
+    if (flush_error==-VFS_ECANCELLED) stopped=true;
+    return flush_error;
+}
+static void interrupted_flush(int error,bool already_durable) {
+    struct block_cache cache;
+    struct blkdev dev={.read=read_blocks,.write=write_blocks,.flush=delayed_flush,
+        .capacity=8192,.sector_size=512,.media_generation=7,.write_cache_state=BLKDEV_CACHE_ENABLED};
+    CHECK(!cache_init(&cache,65536));
+    uint8_t bytes[512]={0x68}; CHECK(!cache_write(&cache,&dev,100,bytes));
+    flush_error=0;
+    if (already_durable) CHECK(!cache_barrier(&cache,&dev));
+    struct fs_flush_evidence flushed={0};
+    struct vfs_request request={.deadline=now+2000000,.now=clock_now,.cancelled=request_stopped,.pause=pause_request,.flush_evidence=&flushed};
+    stopped=false; flush_error=error;
+    struct fs_request_scope scope; fs_request_enter(&scope,&request);
+    struct cache_completion completion;
+    int e=cache_barrier_record(&cache,&dev,&completion);
+    if (e!=(error ? error : -VFS_ETIMEOUT)) fprintf(stderr,"delayed flush injected=%d result=%d\n",error,e);
+    CHECK(e==(error ? error : -VFS_ETIMEOUT));
+    CHECK(flushed.bytes==(already_durable ? 0u : 512u));
+    CHECK(flushed.ms==((!error || error==-VFS_ETIMEOUT || fs_error_device(error))?3000u:0u));
+    struct cache_device *state=&cache.devices[0];
+    CHECK(!state->barrier_active);
+    CHECK(state->durability_lost==fs_error_device(error));
+    CHECK(state->error==(fs_error_device(error) ? error : 0));
+    fs_request_leave(&scope);
+    if (!fs_error_device(error)) {
+        flush_error=0;
+        if (error) {
+            CHECK(!cache_completion(&cache,&dev,&completion) && completion.incomplete);
+            CHECK(!cache_writeback_tick(&cache,fs_now_ms()));
+            CHECK(!cache_completion(&cache,&dev,&completion) && !completion.incomplete);
+        }
+        CHECK(!cache_write(&cache,&dev,101,bytes));
+        CHECK(!cache_barrier_record(&cache,&dev,&completion));
+        CHECK(completion.accepted==completion.durable && !completion.incomplete);
+        CHECK(!state->barrier_pending && !state->durability_lost);
+    }
     cache_destroy(&cache);
 }
 int main(void) {
     for (unsigned which=WRITE_ADMISSION;which<=OWN_BATCH;which++) {
         cancelled_wait((enum wait_case)which,false);
         cancelled_wait((enum wait_case)which,true);
+    }
+    for (unsigned clean=0;clean<2;clean++) {
+        interrupted_flush(0,clean);
+        interrupted_flush(-VFS_ETIMEOUT,clean);
+        interrupted_flush(-VFS_ECANCELLED,clean);
+        interrupted_flush(-FS_EAGAIN,clean);
+        interrupted_flush(-FS_EIO,clean);
     }
     CHECK(!blk_request_pool_host_cleanup());
     printf("PASS cache publication/request integration checks=%u waits=14 dirty/version/frontier/owner/successor preserved\n",checks);

@@ -40,7 +40,11 @@ static void prepare(unsigned w,unsigned h,bool full)
     model_reset(); engine=model_engine();
     device=(struct matrox3d_device){.engine=&engine,.generation=42,.heap={model.first,model.bytes},
         .texture_bytes=512*1024,.encoding=1,.g400=true,.qualified=true,.fullsize_testing=true,.perspective_qualified=true,
-        .mode_width=w,.mode_height=h,.memory={&model,model_read_memory,model_write_memory,model_enter,model_leave}};
+        .mode_width=w,.mode_height=h,
+        /* fx-legacydrm round 6 added park/resume (both or neither): this
+         * render3d model has no retained Mesa ring, so neither (fx-xddxinteg
+         * round 3: the fixture compiled again under -Wmissing-field-initializers). */
+        .memory={&model,model_read_memory,model_write_memory,model_enter,model_leave,NULL,NULL}};
     resources(&hardware,w,h,true,full); resources(&reference,w,h,false,full); device.consumer=&hardware;
 }
 static void finish(void)
@@ -135,6 +139,9 @@ static void minimum(bool dropped,bool g400,unsigned reject_encoding)
     int e=matrox3d_probe(&device);
     if (!dropped && e) fprintf(stderr,"minimum e=%d phase=%u exp=%08x got=%08x\n",e,device.failed_phase,device.expected,device.actual);
     assert(dropped ? e==-EILSEQ && !device.qualified : !e && device.qualified);
+    /* fx-3dquar: a restored numeric mismatch is a contained refusal. */
+    assert(dropped ? device.refused && device.contained && !device.dirty && engine.active && !engine.quarantined :
+        !device.refused);
     if (!dropped && reject_encoding==1) assert(device.encoding==0);
     assert(!device.lost && engine.cpu_safe && !model.locks); *t=saved; finish();
 }
@@ -205,10 +212,23 @@ static void fuzz_and_faults(void)
         model.step=1;
         assert(!b->enter(&device)); int e=b->execute(&device,&request,r); b->leave(&device);
         assert(e<0 && !model.locks);
-        if (fault!=3) assert(device.lost && engine.quarantined);
-        else { assert(e==-EIO && engine.cpu_safe && device.guard_offset==model.first+508); b->quarantine(&device); }
+        if (fault!=3) assert(device.lost && engine.quarantined && !device.contained);
+        else {
+            assert(e==-EIO && engine.cpu_safe && device.guard_offset==model.first+508); b->quarantine(&device);
+            /* fx-3dquar: a guard overrun is never contained. */
+            assert(device.lost && !device.contained && engine.quarantined && !engine.active);
+        }
         finish();
     }
+    /* fx-3dquar: a run-time failure before any drawing register (a guard
+     * read that runs out of time) on an idle engine loses 3D only. */
+    prepare(64,64,false); device.fullsize_testing=false; scene(); refs(&hardware,r);
+    model.read_delay=1000; model.step=1;
+    assert(!b->enter(&device)); int e=b->execute(&device,&request,r); b->leave(&device);
+    assert(e==-ETIMEDOUT && !device.dirty && engine.cpu_safe && !model.locks);
+    b->quarantine(&device);
+    assert(device.lost && device.contained && !device.refused && engine.active && !engine.quarantined && engine.cpu_safe);
+    finish();
     puts("Matrox validator: 10000 hostile records; FIFO/engine/dead MMIO/guard/restore faults and containment PASS");
 }
 static void packet_fuzz(void)
@@ -255,8 +275,42 @@ static void formats(void)
     }
     puts("Matrox G200/G400: all six canonical texture formats and admitted combiners PASS");
 }
+/* fx-trust-hw, owner decision 2026-11-10: with matrox3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (perspective stays
+ * qualified); with it on the same difference refuses; a real fault (a wedged
+ * engine, a guard overrun) still disables 3D either way. */
+static void nogate(void)
+{
+    for (unsigned gate=0;gate<2;gate++) {
+        matrox3d_precision_gate=gate;
+        prepare(640,480,true); device.fullsize_testing=false; device.perspective_qualified=false;
+        model.color_bias=6;
+        int e=matrox3d_fullsize_probe(&device,&reference);
+        printf("Matrox nogate gate=%u: e=%d full=%u perspective=%u mismatches=%u channel_error=%u expected=%08x actual=%08x\n",
+            gate,e,device.fullsize_qualified,device.perspective_qualified,device.oracle_mismatches,
+            device.max_channel_error,device.expected,device.actual);
+        if (gate) assert(e==-EILSEQ && !device.fullsize_qualified && !device.perspective_qualified);
+        else assert(!e && device.fullsize_qualified && device.perspective_qualified && !device.lost &&
+            device.oracle_mismatches && device.max_channel_error>2 && !device.precision_samples);
+        finish();
+    }
+    matrox3d_precision_gate=false;
+    for (unsigned fault=0;fault<2;fault++) {
+        prepare(640,480,true); device.fullsize_testing=false; device.perspective_qualified=false;
+        if (fault) model.corrupt=true; else model.wedge_launch=true;
+        model.step=1;
+        int e=matrox3d_fullsize_probe(&device,&reference);
+        assert(e && device.lost && !device.fullsize_qualified && !device.perspective_qualified && engine.quarantined && !model.locks);
+        finish();
+    }
+    puts("Matrox owner decision 2026-11-10: reference mismatch is diagnostics, wedge/guard faults still disable 3D PASS");
+}
 int main(int argc,char **argv)
 {
+    /* The existing cases test the oracle itself; "nogate" runs the owner's
+     * 2026-11-10 default (fx-trust-hw). */
+    matrox3d_precision_gate=true;
+    if (argc>1 && !strcmp(argv[1],"nogate")) { nogate(); return 0; }
     if (argc>1 && !strcmp(argv[1],"fullsize")) { fullsize(640,480,true); fullsize(1024,768,true); fullsize(640,480,false); return 0; }
     differential(); formats(); minimum(false,true,0); minimum(false,true,1); minimum(false,false,0);
     minimum(true,true,0); fuzz_and_faults(); packet_fuzz(); return 0;

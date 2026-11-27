@@ -76,17 +76,28 @@ int w32_kernel32_fixed_alloc(void) {
   puts("PASS kernel32 fixed VirtualAlloc exact rounding collision=487 invalid=87 zero RW release");
   return 0;
 }
+/* fx-bc-w32q round 4: byte comparison without the C library (PE builds). */
+static int same7(const char *a, const char *b, unsigned n) {
+  for (unsigned i = 0; i < n; i++)
+    if (a[i] != b[i])
+      return 0;
+  return 1;
+}
 int w32_kernel32_runtime(void) {
   static RTL_CRITICAL_SECTION cs;
   RtlInitializeCriticalSection(&cs);
   host.peb.FastPebLock = &cs;
   SetLastError(0xabc);
   CHECK(GetLastError() == 0xabc);
-  CHECK(GetVersion() == 0x88ae0a04u);
+  /* fx-installers: Windows 98 SE packs 0xC0000A04 and 0x040A08AE. */
+  CHECK(GetVersion() == 0xc0000a04u);
   OSVERSIONINFOA version = {.size = sizeof(version)};
   CHECK(GetVersionExA(&version));
-  CHECK(version.major == 4 && version.minor == 10 && version.build == 2222 &&
+  CHECK(version.major == 4 && version.minor == 10 && version.build == 0x040a08ae &&
         version.platform == 1 && !w32_strcmp(version.csd, " A "));
+  OSVERSIONINFOEXA version_ex = {.base = {.size = sizeof(version_ex), .major = 0x5a5a}};
+  CHECK(!GetVersionExA(&version_ex.base) && GetLastError() == 87 &&
+        version_ex.base.major == 0x5a5a);
   version.size = 1;
   version.major = 0x12345678;
   CHECK(!GetVersionExA(&version) && version.major == 0x12345678 &&
@@ -109,6 +120,8 @@ int w32_kernel32_runtime(void) {
   CHECK(!WriteProcessMemory(K32_INVALID,dst,src,2,&copied)&&GetLastError()==299&&!copied&&dst[0]=='C');
   CHECK(!ReadProcessMemory((HANDLE)0xdead,src,src,2,&copied)&&GetLastError()==6&&!copied);
   CHECK(VirtualFree(p,0,0x8000));
+  extern HANDLE W32API GetProcessHeap(void);
+  CHECK(GetProcessHeap()); /* fx-q3cpu: the process heap first, as in a process (Wine 10.0 heap) */
   HANDLE heap = HeapCreate(0, 4096, 0);
   CHECK(heap);
   uint8_t *b = HeapAlloc(heap, 8, 31);
@@ -147,7 +160,6 @@ int w32_kernel32_runtime(void) {
   extern void *W32API GlobalWire(HANDLE);
   extern BOOL W32API GlobalUnWire(HANDLE);
   extern DWORD W32API HeapCompact(HANDLE, DWORD);
-  extern HANDLE W32API GetProcessHeap(void);
   CHECK(GlobalCompact(0) == HeapCompact(GetProcessHeap(), 0) &&
         LocalCompact(4096) == GlobalCompact(4096) && LocalShrink(0, 0) == GlobalCompact(0));
   g = GlobalAlloc(2, 16);
@@ -168,6 +180,21 @@ int w32_kernel32_runtime(void) {
   CHECK(lstrcpyW(wide_text, wide_ab) == wide_text && lstrcatW(wide_text, wide_ab) == wide_text &&
         lstrlenW(wide_text) == 4 && wide_text[2] == 'a');
   CHECK(lstrcpynW(wide_text, wide_ab, 2) == wide_text && wide_text[0] == 'a' && !wide_text[1]);
+  /* fx-wormsauto: the ANSI family survives NULL as Windows' does (the
+   * InstallShield 5.76 engine calls lstrcpyA(buffer, NULL)). */
+  extern char *W32API lstrcpyA(char *, const char *);
+  extern char *W32API lstrcatA(char *, const char *);
+  extern char *W32API lstrcpynA(char *, const char *, int);
+  extern int W32API lstrlenA(const char *);
+  extern int W32API lstrcmpA(const char *, const char *);
+  extern int W32API lstrcmpiA(const char *, const char *);
+  char narrow[8] = "keep";
+  SetLastError(0);
+  CHECK(!lstrcpyA(narrow, 0) && GetLastError() == 87 && !w32_strcmp(narrow, "keep"));
+  CHECK(!lstrcatA(narrow, 0) && !lstrcpyA(0, "x") && !lstrcpynA(narrow, 0, 4) && !w32_strcmp(narrow, "keep"));
+  CHECK(lstrcpynA(narrow, 0, 0) == narrow && !lstrlenA(0) && lstrlenA(narrow) == 4);
+  CHECK(!lstrcmpA(0, 0) && lstrcmpA(0, "a") < 0 && lstrcmpA("a", 0) > 0 && lstrcmpiA(0, "A") < 0);
+  CHECK(lstrcpyA(narrow, "ab") == narrow && lstrcatA(narrow, "c") == narrow && !w32_strcmp(narrow, "abc"));
   HANDLE event = CreateEventA(0, 0, 0, 0);
   CHECK(event);
   CHECK(WaitForSingleObject(event, 0) == 258);
@@ -211,8 +238,12 @@ int w32_kernel32_runtime(void) {
     CHECK(TlsFree(i));
   WCHAR out[5] = {0xaaaa, 0xaaaa, 0xaaaa, 0xaaaa, 0xaaaa};
   CHECK(MultiByteToWideChar(1252, 0, "\x80\xe9", -1, 0, 0) == 3);
+  /* fx-bc-w32q round 4: a short buffer is filled up to its size before the
+   * error, as Windows and Wine 10.0 mbstowcs_sbcs (this checked the old
+   * no-write behaviour). */
   CHECK(!MultiByteToWideChar(1252, 0, "\x80\xe9", -1, out, 2) &&
-        GetLastError() == 122 && out[0] == 0xaaaa);
+        GetLastError() == 122 && out[0] == 0x20ac && out[1] == 0xe9 && out[2] == 0xaaaa);
+  out[0] = out[1] = 0xaaaa;
   CHECK(MultiByteToWideChar(1252, 0, "\x80\xe9", -1, out, 5) == 3 &&
         out[0] == 0x20ac && out[1] == 0xe9 && out[2] == 0 && out[3] == 0xaaaa);
   char ansi[5] = {1, 2, 3, 4, 5};
@@ -222,6 +253,71 @@ int w32_kernel32_runtime(void) {
   out[0] = 0x2603;
   CHECK(WideCharToMultiByte(437, 0, out, 1, ansi, 5, 0, &used) == 1 &&
         ansi[0] == '?' && used);
+  /* fx-bc-w32q round 3: CP_UTF8 (Wine 10.0 utf8_mbstowcs/utf8_wcstombs):
+   * BOM, two- and three-byte sequences, a surrogate pair, U+FFFD for an
+   * invalid byte unless MB_ERR_INVALID_CHARS, and the buffer checks. */
+  WCHAR wide[8] = {0};
+  CHECK(MultiByteToWideChar(65001, 0, "\xef\xbb\xbf" "A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80", 13, wide, 8) == 6 &&
+        wide[0] == 0xfeff && wide[1] == 'A' && wide[2] == 0xe9 && wide[3] == 0x20ac &&
+        wide[4] == 0xd83d && wide[5] == 0xde00);
+  CHECK(MultiByteToWideChar(65001, 0, "\xc3\xa9", -1, 0, 0) == 2);
+  CHECK(MultiByteToWideChar(65001, 0, "a\xff" "b", 3, wide, 8) == 3 && wide[1] == 0xfffd);
+  CHECK(!MultiByteToWideChar(65001, 8, "a\xff" "b", 3, wide, 8) && GetLastError() == 1113);
+  CHECK(!MultiByteToWideChar(65001, 0, "abc", 3, wide, 2) && GetLastError() == 122);
+  char utf8[16] = {0};
+  WCHAR text[] = {'A', 0xe9, 0x20ac, 0xd83d, 0xde00, 0};
+  static const char encoded[] = "A\xc3\xa9\xe2\x82\xac\xf0\x9f\x98\x80";
+  CHECK(WideCharToMultiByte(65001, 0, text, -1, utf8, 16, 0, 0) == 11);
+  for (unsigned i = 0; i < 11; i++)
+    CHECK(utf8[i] == encoded[i]);
+  CHECK(WideCharToMultiByte(65001, 0, text, 5, 0, 0, 0, 0) == 10);
+  CHECK(!WideCharToMultiByte(65001, 0, text, 5, utf8, 4, 0, 0) && GetLastError() == 122);
+  /* fx-bc-w32q round 4: CP_UTF7 (Wine 10.0 kernelbase mbstowcs_utf7 and
+   * wcstombs_utf7); vectors from Wine dlls/kernel32/tests/codepage.c
+   * test_utf7_encoding and test_utf7_decoding. */
+  {
+    extern BOOL W32API IsValidCodePage(DWORD);
+    extern BOOL W32API GetCPInfo(DWORD, void *);
+    uint8_t info7[20] = {0};
+    CHECK(IsValidCodePage(65000) && GetCPInfo(65000, info7) && info7[0] == 5);
+  }
+  WCHAR hanzi[] = {0x4F60, 0x597D, 0x5417, 0};
+  char seven[16];
+  for (unsigned i = 0; i < sizeof(seven); i++)
+    seven[i] = 0x55;
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, -1, seven, 15, 0, 0) == 11 && same7(seven, "+T2BZfVQX-", 11));
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, -2, seven, 15, 0, 0) == 11);
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, -1, 0, 0, 0, 0) == 11);
+  CHECK(!WideCharToMultiByte(65000, 0, hanzi, -1, seven, 10, 0, 0) && GetLastError() == 122);
+  CHECK(WideCharToMultiByte(65000, 0, hanzi, 2, seven, 15, 0, 0) == 8 && same7(seven, "+T2BZfQ-", 8));
+  WCHAR one[] = {0x4F60, 0};
+  CHECK(!WideCharToMultiByte(65000, 0, one, -1, seven, 4, 0, 0) && GetLastError() == 122 && same7(seven, "+T2", 3));
+  WCHAR plus[] = {'+', 'a', 0};
+  CHECK(WideCharToMultiByte(65000, 0, plus, -1, seven, 15, 0, 0) == 4 && same7(seven, "+-a", 4));
+  BOOL used7 = 0;
+  CHECK(!WideCharToMultiByte(65000, 0, plus, -1, seven, 15, "?", 0) && GetLastError() == 87);
+  CHECK(!WideCharToMultiByte(65000, 0, plus, -1, seven, 15, 0, &used7) && GetLastError() == 87);
+  CHECK(!WideCharToMultiByte(65000, 1, plus, -1, seven, 15, 0, 0) && GetLastError() == 1004);
+  WCHAR back[16];
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", -1, back, 15) == 3 && back[0] == 0x4F60 && back[1] == 0x597D && !back[2]);
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", -2, back, 15) == 3);
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", -1, 0, 0) == 3);
+  CHECK(!MultiByteToWideChar(65000, 0, "+T2BZfQ-", -1, back, 2) && GetLastError() == 122);
+  CHECK(MultiByteToWideChar(65000, 0, "+T-+T-+T-hello", -1, back, 15) == 6 && back[0] == 'h');
+  CHECK(MultiByteToWideChar(65000, 0, "+T2B-+T2B-+T2B-hello", -1, back, 15) == 9 &&
+        back[2] == 0x4F60 && back[3] == 'h');
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZ-\x82\xFE", -1, back, 15) == 4 && back[1] == 0x82 && back[2] == 0xFE);
+  CHECK(MultiByteToWideChar(65000, 0, "+T2BZfQ-", 4, back, 15) == 1 && back[0] == 0x4F60);
+  CHECK(MultiByteToWideChar(65000, 0, "a+-b", 4, back, 15) == 3 && back[1] == '+');
+  /* A short buffer is filled before the error (Wine mbstowcs_sbcs/wcstombs_sbcs). */
+  WCHAR four[4] = {0};
+  CHECK(!MultiByteToWideChar(1252, 0, "abcdef", -1, four, 4) && GetLastError() == 122 &&
+        four[0] == 'a' && four[3] == 'd');
+  char three[3] = {0};
+  WCHAR wide6[] = {'x', 'y', 'z', 'w', 0};
+  CHECK(!WideCharToMultiByte(1252, 0, wide6, -1, three, 3, 0, 0) && GetLastError() == 122 &&
+        three[0] == 'x' && three[2] == 'z');
+  CHECK(!MultiByteToWideChar(65000, 1, "a", 1, back, 15) && GetLastError() == 1004);
   SYSTEMTIME date = {.year = 2000,
                      .month = 2,
                      .day = 29,

@@ -209,23 +209,49 @@ int w32_pe_resource_lookup(struct w32_pe *p, const struct w32_resource_key *keys
 int w32_pe_validate(struct w32_pe *p) {
     return resources(p, 0) && pe_validate_mechanism(p) && tls(p);
 }
+static ULONG page_protection(const struct w32_pe *p, ULONG page) {
+    ULONG protection = page < p->headers ? W32_PROT_READ : 0;
+    for (ULONG i = 0; i < p->section_count; i++) {
+        const struct w32_section *a = &p->sections[i];
+        if (a->span && page < a->rva + a->span && page + 4096 > a->rva) {
+            if (a->flags & 0x40000000)
+                protection |= W32_PROT_READ;
+            if (a->flags & 0x80000000)
+                protection |= W32_PROT_WRITE;
+            if (a->flags & 0x20000000)
+                protection |= W32_PROT_EXEC;
+        }
+    }
+    return protection;
+}
 int w32_pe_protect(struct w32_pe *p, const struct w32_services *s) {
     ULONG total = (p->size + 4095) & ~4095u;
-    for (ULONG page = 0; page < total; page += 4096) {
-        ULONG protection = page < p->headers ? W32_PROT_READ : 0;
-        for (ULONG i = 0; i < p->section_count; i++) {
-            struct w32_section *a = &p->sections[i];
-            if (a->span && page < a->rva + a->span && page + 4096 > a->rva) {
-                if (a->flags & 0x40000000)
-                    protection |= W32_PROT_READ;
-                if (a->flags & 0x80000000)
-                    protection |= W32_PROT_WRITE;
-                if (a->flags & 0x20000000)
-                    protection |= W32_PROT_EXEC;
-            }
-        }
-        if (!s->protect(s->opaque, p->image + page, 4096, protection))
+    for (ULONG page = 0; page < total;) {
+        ULONG start = page, protection = page_protection(p, page);
+        /* VirtualProtect accepts a committed region within one reservation.
+         * Keep the page union for low SectionAlignment/shared header pages,
+         * including NOACCESS holes; only combine identical neighbours. */
+        do { page += 4096; }
+        while (page < total && page_protection(p, page) == protection);
+        if (!s->protect(s->opaque, p->image + start, page - start, protection))
             return fail(p, "image-protect-failed");
     }
     return 1;
+}
+/* Programs written for Windows 95/98 modify their own resources in place
+ * (dialog templates, strings) through LockResource. Windows keeps this
+ * working although the resource section is read-only: kernel32's
+ * UnhandledExceptionFilter (BasepCheckForReadOnlyResource) makes a
+ * read-only image page inside the resource directory writable after a
+ * write fault and continues the faulting write. One page per fault, as
+ * there; any other fault is left to the normal unhandled path. */
+int w32_pe_resource_write(struct w32_pe *p, const struct w32_services *s, uintptr_t address) {
+    struct w32_directory d = p->dirs[2];
+    uintptr_t base = (uintptr_t)p->image;
+    if (!s || !s->protect || !base || !d.size || address < base || address - base >= p->size)
+        return 0;
+    ULONG rva = (ULONG)(address - base), page = rva & ~4095u;
+    if (rva < d.rva || rva - d.rva >= d.size || page_protection(p, page) != W32_PROT_READ)
+        return 0;
+    return s->protect(s->opaque, p->image + page, 4096, W32_PROT_READ | W32_PROT_WRITE);
 }

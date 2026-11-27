@@ -1,0 +1,25 @@
+Bound CHM navigation URL construction and compare the current archive prefix for HH_SYNC.
+Base: Wine 10.0 plus help patches 0026-0036; LGPL-2.1-or-later.
+
+--- a/dlls/hhctrl.ocx/help.c
++++ b/dlls/hhctrl.ocx/help.c
+@@ -247,7 +247,9 @@
+         return FALSE;
+     }
+ 
+-    wsprintfW(buf, url_format, full_path, (!index || index[0] == '/') ? empty : slash, index);
++    if (wcslen(full_path) + (index ? wcslen(index) : 0) + 17 >= INTERNET_MAX_URL_LENGTH)
++        return FALSE;
++    wsprintfW(buf, url_format, full_path, (!index || index[0] == '/') ? empty : slash, index ? index : empty);
+     return TRUE;
+ }
+ 
+@@ -285,7 +287,7 @@
+         return;
+     }
+ 
+-    if (lstrcmpiW(buf, url) > 0)
++    if (!_wcsnicmp(buf, url, lstrlenW(buf)))
+     {
+         static const WCHAR delimW[] = {':',':','/',0};
+         const WCHAR *index;

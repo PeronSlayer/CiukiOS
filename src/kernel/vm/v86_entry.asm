@@ -1,4 +1,4 @@
-; Intel SDM Vol. 3B 23.2.5/23.3.1, extended IRET frame, VME disabled:
+; Intel SDM Vol. 3B 23.2.5/23.3.1, extended IRET frame, per-session VME:
 ; https://cdrdv2-public.intel.com/874250/253669-090-sdm-vol-3b.pdf
 ; SPDX-License-Identifier: GPL-2.0-only
 bits 32

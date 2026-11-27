@@ -35,6 +35,48 @@ retain a backup and a durable intent record instead of unlinking the old root.
 Control Panel; querying Hardware must never probe or configure a device.
 `libdeskui` already implements tree/list views, input and file dialogs.
 
+## Single-shot Win32 broker exchange (fx-regrpc)
+
+Research: Microsoft's [RegQueryValueExA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regqueryvalueexa)
+and [RegEnumValueA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regenumvaluea)
+return value data and its exact length; application buffer errors must remain
+distinct from transport paging. [RegSetValueExA](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regsetvalueexa)
+changes a value, while [RegFlushKey](https://learn.microsoft.com/en-us/windows/win32/api/winreg/nf-winreg-regflushkey)
+waits for hive persistence. These API references describe current Windows;
+the owner's Windows 98 Resource Kit `wrkc31_4.htm` supplies the historical
+key/value/type model. Neither specifies Ciuki's private RPC framing.
+
+Repository comparison: ntdll's `registry_broker.h` always used
+BEGIN/PART/COMMIT/READ; libreg's `reg_remote_win32` used `RB_WIN32` only for
+fixed-size replies. Both can use a single `RB_WIN32` for every request up to
+`RB_BODY_MAX`. The broker dispatches once into its existing bounded reply
+buffer, returns the whole reply if it fits, and otherwise retains it on the
+authenticated link and returns the existing 32-byte COMMIT descriptor.
+Clients distinguish that descriptor from a Win32 reply (at least 40 bytes)
+and fetch only `RB_WIN32_READ` pages. A transport failure closes the link
+without replay. Larger requests keep the staged upload. All pages keep the
+existing current-identity check; disconnect releases the retained reply.
+An unfinished reply or upload prevents a second operation on the link.
+
+This is a private protocol extension; the public ABI is unchanged. Preserve
+`win32_dispatch`, role/profile checks, Win32 errors, the lazy writer and
+explicit FLUSH, and every [C2 durability boundary](win98-class-resource-management.md#c2-ordering-errors-and-removable-media-s05s07s08).
+No fsync or publication rule changes are part of this transport optimization.
+This extends the earlier fixed-reply restriction in
+[startup-programs.md](startup-programs.md) to variable replies too.
+
+The production ntdll/broker host fixture performs 200 repetitions of
+OPEN/SET/QUERY/ENUM_VALUE/CLOSE: 1,000 calls used 4,000 logical RPCs before
+the change and 1,000 afterwards (4.00 to 1.00 RPCs/call). Channel fragments
+are not counted as independent RPCs. ntdll records `registry-rpc` diagnostics
+every 256 calls with `calls=256,rpcs=N`; the fixture verifies the one-RPC
+records. The production desktop/ACCOUNTS/REGISTRY fixture reports 11 registry
+and 86 account RPCs for empty startup under administrator, Standard and Guest.
+Functional assertions completed, but these two ASan/UBSan harnesses cannot
+exit green here: LeakSanitizer's final process inspection is blocked by the
+sandbox. Keep leak detection enabled and rerun them on the lead's host before
+integration; these measurements do not qualify an image or its timing.
+
 ## Namespace and bounds
 
 Roots: System, Desktop, Programs, Users (persistent), Hardware (volatile,
@@ -109,6 +151,35 @@ therefore apply edits to the latest root without losing unrelated values. The
 committed generation increases once per mutation, including import; creating an
 existing key is a no-op;
 UINT64_MAX is reserved as the polling error result. Readers refresh on access.
+
+**Grouped reads (`reg_hold`, fx-animfluid round 4).** A refresh is not free:
+it runs the recovery checks (the `.txn` journal, the `.bak` and `.new`
+files: four path operations that normally fail) and reads the whole root
+file. A reader that takes many values of one root in a row therefore paid one
+refresh a value; the trial machine's Control Panel read its 20-value sound
+scheme that way before its first frame (`tests/host/registry_test.c` `hold`:
+40 file opens for 20 unheld reads, 0 held). `reg_hold(root)` refreshes once
+(not at all on a handle that was just opened and has not been read) and,
+until the matching `reg_release`, `reg_get_*` and `reg_enum_*` answer from
+that loaded tree. Holds nest; closing a held root needs no release.
+Mutations and `reg_generation` still refresh and check the disk generation,
+so the one-writer rule and the EAGAIN retry are unchanged. A held handle can
+miss another writer's change for the length of the hold, exactly as two
+unheld reads can between each other: hold for a group of reads, never across
+a wait for the user. Users: the sound scheme (`sound_storage.c`), the saved
+mixer levels (`master_storage.c`), the StartUp selections (`startup.c`), the
+AutoPlay choices (`autoplay_registry.c`), the Control Panel's registered
+owner (`apps/control/main.c`), and since fx-animfluid round 5 the first-boot
+check of the bundled games (`apps/desktop/firstboot_games.c`: four values a
+game on the `Programs` root; the writes stay outside the hold) and the Welcome
+window's settings (`apps/accessories/welcome_main.c`: three values). The
+Registry Editor keeps reading unheld: refreshing on every read is its point.
+
+`reg_hold`/`reg_release` are part of the public SDK header
+`<ciuki/registry.h>` (lead decision 2026-11-22): any program that reads a
+group of values of one root may use them, under the rules above. A failed
+`reg_hold` (it returns -1 with errno, no hold taken) leaves the reads unheld,
+so a caller may simply read on.
 
 There is no interprocess lock: **one writer per root at a time** is mandatory,
 including the Registry Editor and the owning application. The generation check

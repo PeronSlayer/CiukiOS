@@ -14,6 +14,18 @@
 #define ATA_FLUSH_MS 60000u
 #define ATAPI_COMMAND_MS 2000u
 #define ATAPI_START_MS 10000u
+/* fx-hlautorun: a medium-access packet (READ(10), READ CD, READ TOC, READ
+ * CAPACITY, READ SUB-CHANNEL, PLAY AUDIO MSF, PAUSE/RESUME) may have to spin
+ * an idle drive up first; the drive keeps BSY meanwhile (MMC power
+ * conditions). Linux sr uses SR_TIMEOUT 30 s for these commands, old ide-cd
+ * ATAPI_WAIT_PC 60 s. The 2 s ordinary deadline quarantined the channel of
+ * a drive that had idled for two minutes (beta-img13, LBA 29199). */
+#define ATAPI_MEDIUM_MS 30000u
+/* A medium-access packet answered with NOT READY 04/01 (becoming ready) is
+ * repeated after this pause, within ATAPI_MEDIUM_MS (Linux scsi_lib
+ * ACTION_DELAYED_RETRY; the USB storage bind uses the same 100 ms). */
+#define ATAPI_BECOMING_READY_MS 100u
+uint32_t atapi_packet_deadline_ms(const uint8_t *packet, unsigned length);
 #define ATAPI_MAX_BYTES 65536u
 enum atapi_media { ATAPI_UNKNOWN, ATAPI_READY, ATAPI_NO_MEDIUM, ATAPI_NOT_READY, ATAPI_CHANGED };
 /* f5-12B2: READ TOC format 0 (LBA) cached per media_generation. CONTROL
@@ -70,6 +82,8 @@ struct ata_device {
     bool raid_checked, raid_member;
     const char *raid_reason;
     uint8_t udma_mode;
+    struct ata_timing_plan power_timing;
+    bool power_timing_valid;
     int8_t firmware_udma;            /* measured before the discovery SRST */
     uint64_t dma_requests, dma_bytes, dma_bounces, dma_errors;
     /* f1-92: interrupt edges that were not this command's completion, issued
@@ -77,6 +91,13 @@ struct ata_device {
      * requests repeated once through PIO. Records are bounded per unit. */
     uint32_t early_irqs, interrupted_inflight, dma_retries;
     uint8_t packet_bytes, packet_type, sense_key, asc, ascq;
+    /* fx-dosvideo: ATAPI bus-master DMA for READ(10)/READ CD. packet_dmadir
+     * is IDENTIFY PACKET word 62 bit 15 on an ATA/ATAPI-7 device (Features
+     * bit 2 then names the device-to-host direction, libata
+     * atapi_id_dmadir); packet_dma_reason is why a packet unit stays PIO. */
+    bool packet_dmadir;
+    const char *packet_dma_reason;
+    uint64_t packet_dma_commands, packet_pio_commands;
     const char *ready_stage;
     int ready_error;
     enum atapi_media media;
@@ -98,6 +119,8 @@ struct ata_device {
  * Synthetic channels have native=false: no PIC, registry or physical I/O.
  * Setup/rearming is exclusively for a fresh synthetic device or boot. */
 struct ata_channel {
+    struct sata_native_port *sata; /* private native SATA transport, no syscall ABI */
+    bool sata_sff; /* combined PATA/ATAPI channel delegated to the F1 transport */
     struct ata_chipset chipset;
     const struct pci_func *pci;
     const struct ata_addin_ops *addin_ops;
@@ -136,6 +159,13 @@ struct ata_channel {
     const char *fault_cause;        /* f1-92: cause carried from DMA to channel fault */
     bool native, stopped, discovered, quiescing;
     bool sleeping;
+    struct {
+        uint32_t bars[6];
+        uint16_t command;
+        uint8_t config[32];
+        uint32_t native[10];
+        bool saved;
+    } power_context;
     struct task *sleep_owner;
 };
 
@@ -150,6 +180,14 @@ int ata_channel_discover(struct ata_channel *channel);
 void ata_channel_irq(struct ata_channel *channel);
 bool ata_channel_idle(struct ata_channel *channel);
 bool ata_channel_fence_empty(struct ata_channel *channel); /* a confirmed-empty channel: stop bus master and IRQ, no status read */
+/* fx-hlautorun: the power-off fence of one channel. 0 when it proved idle,
+ * or when an earlier fault stopped it, it holds only packet devices (no
+ * write cache to lose) and its bus master is stopped or revoked with no
+ * owner left; -FS_EBUSY otherwise. Terminal, like ata_channel_idle. */
+int ata_channel_power_fence(struct ata_channel *channel);
+/* The channel index and cause of the last channel that refused the power
+ * fence (UINT32_MAX and NULL when none refused). */
+uint32_t ata_power_refused_channel(const char **cause);
 bool ata_registry_idle(int handle, gen_t generation); /* registry_quiesce proof */
 int ata_init(void);                 /* thread context, after kwork_init */
 struct ata_device *ata_device_get(unsigned channel, unsigned unit);

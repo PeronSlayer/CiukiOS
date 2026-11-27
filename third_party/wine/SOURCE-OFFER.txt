@@ -27,7 +27,11 @@ The CiukiOS image (build/f0/ciukios.img, built by make build-full)
 distributes sixteen reused P4 PEs built from Wine 10.0: advpack.dll,
 cabinet.dll, combase.dll, comctl32.dll, comdlg32.dll, coml2.dll, msvcrt.dll,
 ole32.dll, oleaut32.dll, riched20.dll, riched32.dll, rpcrt4.dll, setupapi.dll,
-shcore.dll, shell32.dll and shlwapi.dll under /System/Win32. Their complete
+shcore.dll, shell32.dll and shlwapi.dll under /System/Win32 (with the later
+qualified additions recorded in config/wine-upper.json, such as actxprxy.dll,
+and msi.dll, mspatcha.dll and odbccp32.dll, which are also copied to
+/WINDOWS/SYSTEM), and rpcss.exe (fx-bc-oleoop) and msiexec.exe (fx-inst-msi)
+under /WINDOWS/SYSTEM. Their complete
 corresponding source consists of the exact Wine 10.0 archive (SHA-256 in
 config/wine-pin.json), third_party/wine/patches/ (applied in the order of
 PATCHES.md; 0006 is the recorded SHELL32 icon filter, applied by
@@ -51,3 +55,55 @@ and the documented failure for unavailable TLS). They are LGPL-2.1-or-later.
 Their qualification status is recorded in config/wine-upper.json; a build
 alone does not authorize distribution as a qualified system DLL. The exact
 patch, archive, recipe and notices are part of their corresponding source.
+
+The fx-winhelp production recipe installs Wine 10.0 winhlp32.exe and hh.exe
+under /WINDOWS, and hhctrl.ocx, itss.dll, urlmon.dll, propsys.dll, wininet.dll
+in the builtin store (also visible in /WINDOWS/SYSTEM). SHCORE comes from
+the existing qualified upper build.
+Their corresponding source includes the same pinned archive and upper patch
+set, patches 0026-0038, scripts/win32/wine_help.py, sdk/win32/help/,
+apps/w32srv/help_defaults.inc and the hosted NetSurf port (sdk/netsurf/,
+including patch 0032-help-hosted-view.patch). build/win32/help/build.json
+records every PE, patch and overlay hash; help-deployment.json records the
+installed providers and states runtime qualification separately. Retain the
+source archive, complete recipe and glue with any binary distribution. The
+native NetSurf renderer has its own GPL-2.0 source and library notices in
+the NetSurf source component; it is a separate hosted process.
+The acceptance payload's complete source is scripts/win32/help_fixture.py,
+tests/host/desktop/help_fixtures.py, tests/host/win32/wine/help_fixtures.py
+and tests/host/win32/wine/whole_viewer.c; the CD source archive includes
+these individual files as well.
+
+The fx-bc-d3d recipe builds unqualified WineD3D, D3D8, D3D9 and DirectDraw
+candidates from the same pinned archive. They are not staged in an OS image.
+Their corresponding source includes that complete archive, patches 0019–0022
+after the upper patch set, scripts/win32/wine_d3d.py and the shared build
+helpers, config/wine-d3d.json and tests/host/win32/d3d/. Retain the bundled
+VKD3D notices (vkd3d-AUTHORS.txt and vkd3d-COPYING.txt) and musl-COPYRIGHT.txt
+alongside Wine's notices with any future binary distribution. The LGPL
+source/replaceability obligations above apply to these candidates as well;
+a local build or URL alone is not a corresponding-source distribution.
+
+The fx-bc scripting recipe additionally builds jscript.dll, vbscript.dll,
+scrrun.dll, wshom.ocx, wscript.exe and cscript.exe from that exact archive.
+Its corresponding source also includes scripts/win32/wsh.py,
+scripts/win32/wsh_registration.py, sdk/win32/wsh_*.inc, and the generated
+apps/w32srv/wsh_defaults.inc. The recipe records every source adaptation and
+helper hash in build/win32/wsh/build.json and every linked import and binary
+hash in imports.json. Source and objects remain in that build directory.
+The authored COM workers use sdk/win32/reconcile.c and ole_object.c (MIT),
+with the Wine startup support and toolchain from the same archive/recipe.
+These source files, the exact archive, pin, recipes and original notices
+must accompany distribution under the same source-supply terms above.
+Build/import/deployment checks do not establish guest runtime qualification;
+the scripting build record reports that status explicitly.
+
+The fx-bc recipe additionally builds Wine 10.0 twain_32.dll and the authored
+twainscan.exe worker. Its corresponding source includes the same archive
+and pin, scripts/win32/wsh.py, sdk/win32/twain_scan.c, twain_pixels.inc and
+twain_discovery.inc, together with their retained notices. OLE operations
+add sdk/win32/ole_object_ops.inc and ole_object_edit.inc; WSH host options add
+wsh_options.inc.
+The authored TWAIN client/pixel conversion and OLE client code are MIT;
+the DSM adaptation and WSH options are LGPL-2.1-or-later. These files must
+accompany any distribution under the source-supply terms above.

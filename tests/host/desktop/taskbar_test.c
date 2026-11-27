@@ -7,6 +7,12 @@
 #include "fake.h"
 #include "replay_base.h"
 #include <deskui.h>
+#include "../../../apps/libdeskui/internal.h"
+#include "../../../apps/libdeskui/clipboard.h"
+#include "../../../apps/libdeskui/clipstore.h"
+#include "../../../apps/desktop/clipboard.h"
+#include "../../../apps/desktop/folder.h"
+#include "../../../apps/w32srv/console_protocol.h"
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -22,9 +28,47 @@
 #define KEY_F6 0x40
 #define KEY_M 0x32
 static struct desktop d;
+static struct clip_store live_clip;
+static int live_clip_transport(void *ctx,struct desk_clip_wire *q,const void *data,struct desk_clip_wire *r,void **out)
+{return clip_request(ctx,DESK_CLIENTS+1,q,data,r,out);}
+static void foreign_clip_text(const char *text)
+{
+    struct desk_clip_wire q={.op=DESK_CLIP_OPEN},r;void *out=NULL,*data=NULL;uint32_t bytes=0;
+    assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));q.op=DESK_CLIP_EMPTY;
+    assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));assert(!clip_text_encode(text,strlen(text),&data,&bytes));
+    q.op=DESK_CLIP_PUT;q.format=DESK_CF_UNICODETEXT;q.bytes=bytes;assert(!clip_request(&live_clip,42,&q,data,&r,&out));
+    free(data);q.op=DESK_CLIP_CLOSE;q.bytes=0;assert(!clip_request(&live_clip,42,&q,NULL,&r,&out));du_clip_observe(live_clip.sequence);
+}
+
+int ciuki_surface_create(uint32_t width,uint32_t height,uint32_t format)
+{
+    assert(format==CIUKI_SURFACE_XRGB8888);
+    for(int fd=200;fd<FAKE_FDS;fd++)if(fake_fd_free(fd)) {fake_surface(fd,width,height,0);return fd;}
+    return -1;
+}
 static unsigned checked;
 static char launched[64], launched_arg[96];
 static unsigned launch_count;
+static unsigned console_active,console_chars;
+void desk_console_poll(struct desktop *);
+uint32_t desk_w32_exchange(const void *input,uint32_t bytes,void *output,uint32_t capacity,uint32_t *used)
+{
+    (void)bytes;
+    if (!console_active) return 1062;
+    const struct w32r_request *request=input;
+    struct w32r_reply reply={.version=1};
+    if (request->index==W32C_ENUM) {
+        if (request->key) reply.error=259; else { reply.key=77; reply.type=1; }
+    } else if (request->index==W32C_INJECT) {
+        INPUT_RECORD record; memcpy(&record,(const char *)input+sizeof(*request)+2,sizeof(record));
+        if (record.Event.KeyEvent.uChar.UnicodeChar==0x20ac) {
+            assert(record.Event.KeyEvent.bKeyDown && !record.Event.KeyEvent.wVirtualKeyCode);
+            console_chars++;
+        }
+    }
+    assert(capacity>=sizeof(reply)); memcpy(output,&reply,sizeof(reply)); *used=sizeof(reply); return 0;
+}
+static char last_launch_args[2][CFG_PATH_MAX];
 
 static void event(unsigned type,int code,int value,int value2)
 {
@@ -48,18 +92,25 @@ static void frame_matches(const char *what)
     fake_presents=0; assert(!desk_redraw(&d));
     uint32_t *saved=malloc((size_t)W*H*4); assert(saved); memcpy(saved,d.pixels,(size_t)W*H*4);
     desk_composite(&d,(struct desk_box){0,0,W,H});
+    (void)desk_animation_held_restore(&d,d.pixels,saved);   /* fx-deskmotion2: rows still revealed in slices */
     if (memcmp(saved,d.pixels,(size_t)W*H*4)) { fprintf(stderr,"frame differs from a full redraw: %s\n",what); abort(); }
     free(saved); checked++;
 }
 static int fake_launch(struct desktop *dd,const struct desk_program *p)
 {
+    snprintf(last_launch_args[launch_count%2],CFG_PATH_MAX,"%s",dd->launch_arg ? dd->launch_arg : "");
     snprintf(launched,sizeof(launched),"%s",p->name);
     snprintf(launched_arg,sizeof(launched_arg),"%s",dd->launch_arg ? dd->launch_arg : "");
+    /* fx-bc-ux1: desk_task_launch_args (Explore, Map Network Drive): the arguments joined by spaces. */
+    for (unsigned k=0;!dd->launch_arg && k<CIUKI_ARGV_MAX && dd->launch_argv[k];k++) {
+        size_t n=strlen(launched_arg); snprintf(launched_arg+n,sizeof(launched_arg)-n,"%s%s",k ? " " : "",dd->launch_argv[k]);
+    }
     return (int)(100+ ++launch_count);
 }
 static int next_channel=10;
 static void setup(void)
 {
+    clip_init(&live_clip);du_clip_bind(live_clip_transport,&live_clip);
     next_channel=10; fake_reset(); desk_init(&d,&fake_ops,W,H); desk_shell_enable(&d);
     d.pixels=calloc((size_t)W*H,4); assert(d.pixels); d.output=0;
     d.now_ns=1000000000ull; d.launch=fake_launch;
@@ -73,8 +124,11 @@ static void setup(void)
 }
 static void clean(void)
 {
+    du_clip_bind(NULL,NULL);clip_destroy(&live_clip);
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
-    desk_render_release(&d); free(d.sh.icons); d.sh.icons=NULL; free(d.pixels); assert(!fake_live());
+    desk_clip_destroy(&d);desk_shell_reset(&d);
+    desk_render_release(&d); sh_icons_free(&d); free(d.pixels); assert(!fake_live());
+    free(d.sh.autoplay.workspace); d.sh.autoplay.workspace=NULL;   /* fx-redsd: desk_shell_enable's AutoPlay workspace */
 }
 static int window_new(unsigned pid,const char *application)
 {
@@ -82,6 +136,9 @@ static int window_new(unsigned pid,const char *application)
     fake_channel(channel); int i=desk_add_client(&d,channel); assert(i>=0);
     struct ciuki_message m; desk_message(&m,DESK_HELLO,4); m.sender_pid=pid; m.data[0]=2; m.data[2]=1;
     desk_receive(&d,i,&m); fake_surface(surface,320,240,0x426a83);
+    /* fx-xprocwin round 2 (foreground lock): these programs are the user's launches; the shell's launch carries
+     * the foreground right as desktop.c launch_bind grants it (fx-redsui). */
+    desk_fg_grant(&d,pid);
     desk_message(&m,DESK_CREATE_WINDOW,48); m.data[0]=2; m.data[2]=1; m.sender_pid=pid;
     m.fd_count=1; m.fds[0]=surface;
     desk_put32(m.data+4,320); desk_put32(m.data+8,240); desk_put32(m.data+12,4); memcpy(m.data+16,"Test",4);
@@ -103,7 +160,7 @@ static unsigned key_messages(int i,int code)
     }
     return n;
 }
-static struct desk_box work(void) { return (struct desk_box){0,DESK_BAR,W,H-2*DESK_BAR}; }
+static struct desk_box work(void) { return (struct desk_box){0,DESK_TOPBAR,W,H-DESK_BARS}; }
 static int inside(struct desk_box f,struct desk_box w)
 { return f.x>=w.x && f.y>=w.y && f.x+f.w<=w.x+w.w && f.y+f.h<=w.y+w.h; }
 static int menu_item(const char *label)
@@ -290,13 +347,13 @@ static void taskbar_menu(void)
     struct desk_box t=desk_task_button(&d,b); right(t.x+4,t.y+4); assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASK); tap(DU_KEY_ESC);
     /* the empty part of the taskbar, and of the top bar between the Start button and the tray */
     right(empty_bar_x(),H-16);
-    assert(task_menu_visible() && d.sh.menus[0].box.y+d.sh.menus[0].box.h<=H-DESK_BAR);
+    assert(task_menu_visible() && d.sh.menus[0].box.y+d.sh.menus[0].box.h<=H-DESK_TASKBAR_H);
     const char *expected[]={"Cascade Windows","Tile Windows Horizontally","Tile Windows Vertically","Minimize All Windows"};
     for (unsigned k=0;k<4;k++) assert(!strcmp(d.sh.menus[0].items[k].label,expected[k]) && !(d.sh.menus[0].items[k].flags&SH_ITEM_DISABLED));
     assert(d.sh.menus[0].items[4].flags&SH_ITEM_SEPARATOR && !strcmp(d.sh.menus[0].items[5].label,"Properties"));
     frame_matches("taskbar menu");
     tap(DU_KEY_ESC);
-    right(300,10); assert(task_menu_visible() && d.sh.menus[0].box.y>=DESK_BAR); tap(DU_KEY_ESC);
+    right(300,10); assert(task_menu_visible() && d.sh.menus[0].box.y>=DESK_TOPBAR); tap(DU_KEY_ESC);
     /* the Start button and left clicks on the empty bar do nothing */
     left(empty_bar_x(),H-16); assert(!d.sh.levels);
     /* Cascade Windows by mouse; the menu then offers Undo Cascade */
@@ -382,16 +439,16 @@ static void windows_keys(void)
     win(KEY_M); assert(d.clients[a].minimized);   /* nothing more to minimise */
     key(DU_KEY_LSHIFT,1); win(KEY_M); key(DU_KEY_LSHIFT,0); assert(!d.clients[a].minimized && !d.clients[b].minimized && d.focus==b);
     /* Win+E: Computer */
-    win(0x12); assert(!strcmp(launched,"files") && !strcmp(launched_arg,"Computer"));
+    win(0x12); assert(!strcmp(launched,"files") && !strcmp(launched_arg,"--explore Computer"));   /* fx-bc-ux1: the two-pane Explorer */
     /* Win+R */
     win(0x13); assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_RUN); desk_request_close(&d,d.focus);
     /* G4's chord reaches G7 Files Find; Find Computer stays separate. */
     unsigned before=launch_count;
     win(0x21); assert(launch_count==before+1 && !strcmp(launched,"files") && !strcmp(launched_arg,"find:"));
     assert(!d.sh.levels && !d.sh.logo_keys);
+    /* fx-bc-fm2: Win+Ctrl+F opens Files' Find Computer. */
     key(KEY_WIN,1); key(DU_KEY_LCTRL,1); tap(0x21); key(DU_KEY_LCTRL,0); key(KEY_WIN,0);
-    assert(strstr(d.sh.message_title,"Computer") && d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE);
-    desk_request_close(&d,d.focus);
+    assert(launch_count==before+2 && !strcmp(launched,"files") && !strcmp(launched_arg,"computer:"));
     /* Win+Break: System Properties */
     win(KEY_PAUSE); assert(!strcmp(launched,"control") && !strcmp(launched_arg,"--panel=system"));
     /* Win+F1: Help */
@@ -408,6 +465,63 @@ static void windows_keys(void)
     /* a cut input stream releases the Windows keys */
     setup(); window_new(42,"files"); key(KEY_WIN,1); assert(d.sh.logo_keys==1); event(CIUKI_INPUT_RESYNC,0,0,0); assert(!d.sh.logo_keys && !d.sh.logo_down);
     tap(KEY_WIN); assert(d.menu_open);
+    clean();
+}
+
+/* ---- fx-t31-ui: an activation closes the Start menu (WM_CANCELMODE) ----- */
+static void start_menu_activation(void)
+{
+    setup(); int a=window_new(42,"files");
+    desk_focus(&d,a);
+    /* T23 img31c: the Quake III setup's window appeared under an open Start
+     * menu; closing the menu later gave the focus back to Files. */
+    tap(KEY_WIN); assert(d.menu_open && d.sh.levels && d.focus<0 && d.menu_focus==a);
+    int b=window_new(43,"setup");
+    assert(!d.menu_open && !d.sh.levels && d.focus==b);
+    frame_matches("a new window closes the Start menu");
+    tap(DU_KEY_ESC); assert(d.focus==b && !d.menu_open);
+    /* fx-t31-ui review: a background window closing while the menu is open
+     * activates nothing, so the menu stays; if it was the window the menu
+     * will give the focus back to, the menu gives it to the next one */
+    { int c2=window_new(45,"calc"); desk_focus(&d,b); tap(KEY_WIN); assert(d.menu_open && d.menu_focus==b);
+      desk_drop_client(&d,c2); assert(d.menu_open && d.sh.levels && d.focus<0 && d.menu_focus==b);
+      int c3=window_new(46,"calc"); assert(!d.menu_open && d.focus==c3);   /* a new window still closes it */
+      tap(KEY_WIN); assert(d.menu_open && d.menu_focus==c3);
+      desk_drop_client(&d,c3); assert(d.menu_open && d.focus<0 && d.menu_focus>=0 && d.menu_focus!=c3 && d.clients[d.menu_focus].window);
+      tap(DU_KEY_ESC); assert(!d.menu_open && d.focus>=0 && d.clients[d.focus].window); desk_focus(&d,b); }
+    /* Ctrl+Esc opens it; another program's activation closes it and keeps
+     * that program active */
+    with(DU_KEY_LCTRL,DU_KEY_ESC); assert(d.menu_open && d.focus<0 && d.menu_focus==b);
+    desk_focus(&d,a); assert(!d.menu_open && !d.sh.levels && d.focus==a);
+    frame_matches("an activation closes the Start menu");
+    /* a window menu closes when another window is activated, not when its
+     * own window is activated again */
+    struct desk_box f=d.clients[a].frame;
+    right(f.x+f.w/2,f.y+4); assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASK && d.focus==a);
+    desk_focus(&d,a); assert(d.sh.levels);
+    desk_focus(&d,b); assert(!d.sh.levels && d.focus==b);
+    /* Windows key and Ctrl+Esc toggle; Home is a navigation key (Windows 98
+     * keyboard shortcuts), never a Start-menu key */
+    tap(KEY_WIN); assert(d.menu_open); tap(KEY_WIN); assert(!d.menu_open && d.focus==b);
+    /* Windows 98 Keyboard Guide: Windows key then Esc closes the menu (no
+     * Start-button focus); Ctrl+Esc then Esc focuses the Start button */
+    tap(KEY_WIN); tap(DU_KEY_ESC); assert(!d.menu_open && !d.sh.taskbar_key);
+    desk_focus(&d,b); assert(d.focus==b);
+    tap(DU_KEY_HOME); assert(!d.menu_open && !d.sh.levels && key_messages(b,DU_KEY_HOME)==2);
+    with(DU_KEY_LCTRL,DU_KEY_ESC); assert(d.menu_open); with(DU_KEY_LCTRL,DU_KEY_ESC); assert(!d.menu_open && d.focus==b);
+    /* fx-t31-ui (owner): Win down, R, Win up opens Run and never toggles the
+     * Start menu (a chord is not a tap) */
+    key(KEY_WIN,1); tap(0x13); assert(!d.menu_open); key(KEY_WIN,0);
+    assert(!d.menu_open && !d.sh.levels && d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_RUN);
+    unsigned r_keys=key_messages(b,0x13); desk_request_close(&d,d.focus); assert(key_messages(b,0x13)==r_keys);
+    /* Ctrl+Shift+Esc starts Tasks, never the Start menu, whatever has the focus */
+    desk_focus(&d,b); unsigned started=launch_count, escapes=key_messages(b,DU_KEY_ESC);
+    key(DU_KEY_LCTRL,1); key(DU_KEY_LSHIFT,1); tap(DU_KEY_ESC); key(DU_KEY_LSHIFT,0); key(DU_KEY_LCTRL,0);
+    assert(launch_count==started+1 && !strcmp(launched,"tasks") && !d.menu_open && key_messages(b,DU_KEY_ESC)==escapes);
+    /* with Tasks running it comes to the front instead of a second copy */
+    int t=window_new(44,"tasks"); d.clients[t].taskman=1; desk_focus(&d,b);
+    key(DU_KEY_LCTRL,1); key(DU_KEY_LSHIFT,1); tap(DU_KEY_ESC); key(DU_KEY_LSHIFT,0); key(DU_KEY_LCTRL,0);
+    assert(launch_count==started+1 && d.focus==t && !d.menu_open);
     clean();
 }
 
@@ -497,8 +611,9 @@ static void context_keys(void)
     /* Check state is separate from the label and painted without an atlas glyph. */
     for (int state=0;state<2;state++) {
         d.sh.cfg.desktop_icons=state; d.sh.cfg.icon_auto_arrange=state; desk_shell_apply(&d);
+        /* fx-area-shell: both toggles live in Arrange Icons; the background menu is Windows 98's. */
         for (unsigned kind=0;kind<2;kind++) {
-            desk_menu_open(&d,kind ? SH_MENU_ARRANGE : SH_MENU_DESKTOP,300,150);
+            desk_menu_open(&d,SH_MENU_ARRANGE,300,150);
             unsigned found=0;
             for (int i=0;i<d.sh.menus[0].count;i++) {
                 const struct sh_item *it=&d.sh.menus[0].items[i];
@@ -507,6 +622,9 @@ static void context_keys(void)
                 assert(!!(it->flags&SH_ITEM_CHECKED)==state); found++;
             }
             assert(found==1); frame_matches("desktop menu check state"); desk_menu_close(&d);
+            desk_menu_open(&d,SH_MENU_DESKTOP,300,150);
+            for (int i=0;i<d.sh.menus[0].count;i++) assert(d.sh.menus[0].items[i].action!=SH_ACT_ICONS_SHOW && d.sh.menus[0].items[i].action!=SH_ACT_ICON_AUTO);
+            desk_menu_close(&d);
         }
     }
     tap(KEY_MENU); assert(d.sh.levels && d.sh.menus[0].kind==SH_MENU_DESKTOP); tap(DU_KEY_ESC);
@@ -636,11 +754,409 @@ static void v3_zoom_limits(void)
 
 
 #include "taskbar_custom_test.h"
+#include "start_context_test.h"
+static void native_window_flags(int i,unsigned flags)
+{
+    struct ciuki_message m;desk_message(&m,DESK_SET_WINDOW_FLAGS,8);
+    m.data[0]=2;m.data[2]=d.clients[i].minor;
+    m.sender_pid=d.clients[i].pid;desk_put32(m.data+4,flags);desk_receive(&d,i,&m);
+    assert(d.clients[i].window && d.clients[i].native_flags==flags);
+}
+static void topmost_bands(void)
+{
+    setup();
+    int a=window_new(42,"clock"), b=window_new(43,"tasks");
+    native_window_flags(a,DESK_NATIVE_TOPMOST|DESK_NATIVE_TOPMOST_MENU);
+    native_window_flags(b,DESK_NATIVE_TOPMOST|DESK_NATIVE_TOPMOST_MENU);
+    assert(d.clients[b].order>d.clients[a].order && !desk_taskbar_above(&d,b));
+    frame_matches("native topmost creation");
+    desk_focus(&d,a);assert(d.clients[a].order>d.clients[b].order);
+    assert(!desk_arrangeable(&d,a));frame_matches("native topmost activation");
+    desk_taskbar_raise(&d);assert(desk_taskbar_above(&d,a));frame_matches("taskbar activates above native band");
+    desk_focus(&d,a);assert(!desk_taskbar_above(&d,a));frame_matches("same focused window raises above taskbar");
+    int v=v3_window(400,410,200,150);struct desk_client *c=&d.clients[v];struct ciuki_message m;
+    v3_msg(&m,DESK_V3_WINDOW_ORDER,20,c->v3_id,c->v3_generation);
+    desk_put32(m.data+16,DESK_V3_ORDER_Z);desk_put32(m.data+20,DESK_V3_ORDER_TOPMOST);
+    assert(!desk_v3_receive(&d,v3_root,&m));
+    desk_focus(&d,v);assert(d.clients[v].order>d.clients[a].order && !desk_taskbar_above(&d,v));
+    frame_matches("Win32 HWND_TOPMOST joins native band");
+    desk_taskbar_raise(&d);assert(desk_taskbar_above(&d,v));frame_matches("taskbar above Win32 band");
+    desk_focus(&d,b);assert(d.clients[b].order>d.clients[v].order && !desk_taskbar_above(&d,b));
+    desk_minimize(&d,b);assert(d.clients[b].v3_style&DESK_V3_TOPMOST);
+    desk_minimize(&d,b);assert(!d.clients[b].minimized && d.clients[b].v3_style&DESK_V3_TOPMOST);
+    frame_matches("native restore retains band");
+    desk_minimize(&d,v);desk_minimize(&d,v);assert(c->v3_style&DESK_V3_TOPMOST);
+    frame_matches("Win32 restore retains band");
+    /* Clicks follow the same stack as painting at an overlap with the bar. */
+    desk_focus(&d,v);assert(desk_hit(&d,450,H-10)==v);frame_matches("Win32 covers taskbar");
+    desk_taskbar_raise(&d);assert(desk_hit(&d,450,H-10)<0);frame_matches("taskbar covers Win32");
+    d.sh.cfg.taskbar_top=0;desk_shell_geometry(&d);assert(!desk_taskbar_above(&d,v));
+    frame_matches("Taskbar Properties Always on top off");
+    d.sh.cfg.taskbar_top=1;d.sh.cfg.taskbar_autohide=1;desk_shell_geometry(&d);
+    desk_taskbar_raise(&d);assert(!desk_taskbar_above(&d,a) && !desk_taskbar_above(&d,v));
+    frame_matches("auto hide leaves topmost band");
+    d.sh.cfg.taskbar_autohide=0;desk_shell_geometry(&d);desk_taskbar_raise(&d);
+    assert(desk_taskbar_above(&d,v));frame_matches("Taskbar Properties restores band");
+    desk_focus(&d,v);desk_menu_open(&d,SH_MENU_START,0,0);
+    assert(desk_taskbar_above(&d,v));frame_matches("Start activation raises taskbar and menu above band");
+    desk_menu_close(&d);
+    desk_focus(&d,a);d.sh.menu_owner=a;desk_menu_open(&d,SH_MENU_TASK,200,120);
+    int k=menu_item("Always on Top");assert(k>=0 && d.sh.menus[0].items[k].flags&SH_ITEM_CHECKED);
+    frame_matches("checked native window menu above band");
+    g20_menu_click("Always on Top");assert(!(d.clients[a].v3_style&DESK_V3_TOPMOST));
+    d.sh.menu_owner=a;desk_menu_open(&d,SH_MENU_TASK,200,120);
+    assert(!(d.sh.menus[0].items[menu_item("Always on Top")].flags&SH_ITEM_CHECKED));
+    g20_menu_click("Always on Top");assert(d.clients[a].v3_style&DESK_V3_TOPMOST);
+    frame_matches("window menu toggles topmost twice");
+    native_window_flags(a,0);d.sh.menu_owner=a;desk_menu_open(&d,SH_MENU_TASK,200,120);
+    assert(menu_item("Always on Top")<0);desk_menu_close(&d);
+    /* Ctrl+Alt+Del's Close Program list outranks the whole band, until dismissed. */
+    native_window_flags(b,0);d.clients[b].taskman=1;desk_focus(&d,v);
+    key(DU_KEY_LCTRL,1);key(DU_KEY_LALT,1);tap(0x153);key(DU_KEY_LALT,0);key(DU_KEY_LCTRL,0);
+    assert(d.sh.close_program && d.focus==b && d.clients[b].order>c->order && !desk_taskbar_above(&d,b));
+    frame_matches("Close Program above topmost band");desk_focus(&d,v);assert(!d.sh.close_program);
+    frame_matches("Close Program dismissed restores ordinary band");
+    /* Malformed flags/version/attachments/direction are rejected. */
+    struct desk_packet packet;desk_message(&m,DESK_SET_WINDOW_FLAGS,8);m.data[0]=2;desk_put32(m.data+4,4);
+    assert(!desk_parse(&m,1,NULL,&packet));desk_put32(m.data+4,3);
+    assert(desk_parse(&m,1,NULL,&packet) && !desk_parse(&m,0,NULL,&packet));
+    m.fd_count=1;assert(!desk_parse(&m,1,NULL,&packet));m.fd_count=0;
+    m.data[0]=1;assert(!desk_parse(&m,1,NULL,&packet));m.data[0]=2;m.length=9;assert(!desk_parse(&m,1,NULL,&packet));
+    clean();v3_root=-1;
+    puts("PASS fx-topmost: native/Win32/taskbar activation bands, menus, properties, auto hide, minimize/restore, Close Program and malformed requests");
+}
+/* fx-bc-ux1: SM-1/SM-5 CiukiOS Update in Start and Settings, DT-7 system-icon menus. */
+static int menu_find(const struct sh_menu *m,const char *label)
+{ for (int k=0;k<m->count;k++) if (!strcmp(m->items[k].label,label)) return k; return -1; }
+static void pick(const char *label)
+{
+    int k=menu_find(&d.sh.menus[d.sh.levels-1],label); assert(k>=0);
+    d.sh.menus[d.sh.levels-1].hot=k; tap(DU_KEY_ENTER);
+}
+static void ux1_shell(void)
+{
+    setup();
+    desk_menu_open(&d,SH_MENU_START,0,0); assert(d.sh.levels && menu_find(&d.sh.menus[0],"CiukiOS Update")<0); desk_menu_close(&d);
+    desk_menu_open(&d,SH_MENU_SETTINGS,0,0); assert(menu_find(&d.sh.menus[0],"CiukiOS Update...")<0); desk_menu_close(&d);
+    snprintf(d.programs[5].name,sizeof(d.programs[5].name),"update"); snprintf(d.programs[5].path,sizeof(d.programs[5].path),"/Programs/update");
+    d.program_count=6;
+    /* Windows Update heads the Start menu, above Programs, with its separator. */
+    desk_menu_open(&d,SH_MENU_START,0,0);
+    const struct sh_menu *m=&d.sh.menus[0]; int k=menu_find(m,"CiukiOS Update");
+    assert(k==0 && (m->items[1].flags&SH_ITEM_SEPARATOR) && !strcmp(m->items[2].label,"Programs"));
+    d.action=-1; pick("CiukiOS Update"); assert(d.action==5);
+    desk_menu_close(&d);
+    desk_menu_open(&d,SH_MENU_SETTINGS,0,0); m=&d.sh.menus[0];
+    k=menu_find(m,"CiukiOS Update..."); assert(k>menu_find(m,"Folder Options") && menu_find(m,"Folder Options")>=0);
+    d.action=-1; pick("CiukiOS Update..."); assert(d.action==5);
+    desk_menu_close(&d);
+    /* My Computer: Open, Explore, Find..., Map/Disconnect Network Drive. */
+    assert(d.sh.icon_count>=3);
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); m=&d.sh.menus[0];
+    assert(menu_find(m,"Open")==0 && menu_find(m,"Explore")==1 && menu_find(m,"Find...")==2 && menu_find(m,"Map Network Drive...")>2 &&
+           menu_find(m,"Disconnect Network Drive...")>menu_find(m,"Map Network Drive..."));
+    pick("Explore"); assert(!strcmp(launched,"files") && !strcmp(launched_arg,"--explore Computer"));
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); pick("Map Network Drive...");
+    assert(!strcmp(launched,"files") && !strcmp(launched_arg,"--map-drive Computer"));
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); pick("Disconnect Network Drive...");
+    assert(!strcmp(launched_arg,"--disconnect-drive Computer"));
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_ICON,10,10); pick("Find...");
+    assert(!strcmp(launched,"files") && !strcmp(launched_arg,"find:"));
+    /* Recycle Bin: Open, Explore, Empty Recycle Bin; no drive commands. */
+    d.sh.menu_owner=2; desk_menu_open(&d,SH_MENU_ICON,10,10); m=&d.sh.menus[0];
+    assert(menu_find(m,"Explore")==1 && menu_find(m,"Map Network Drive...")<0 && menu_find(m,"Empty Recycle Bin")>1);
+    pick("Explore"); assert(!strcmp(launched,"files") && !strncmp(launched_arg,"--explore ",10));
+    desk_menu_close(&d);
+    /* WM-22, fx-deskopen: a launched window is out of the scene until its
+     * first frame (never half drawn); a program that draws nothing for
+     * DESK_OPEN_PLACEHOLDER_NS shows its frame with the client area erased
+     * to the window colour; its first frame then replaces that. */
+    int a=window_new(50,"ciuknote"); d.clients[a].awaiting_frame=1; d.clients[a].window_ns=d.now_ns; desk_focus(&d,a);
+    desk_damage_add(&d.damage,desk_outer(&d.clients[a]),W,H);
+    struct desk_box content=desk_content(&d.clients[a]);
+    int cx=content.x+content.w/2, cy=content.y+content.h/2;
+    assert(!desk_redraw(&d)); assert(!desk_scene_visible(&d,&d.clients[a]) && d.pixels[(size_t)cy*W+cx]!=desk_theme->face);
+    frame_matches("new window not shown before its first frame");
+    d.now_ns+=DESK_OPEN_PLACEHOLDER_NS; desk_animation_tick(&d);
+    assert(d.clients[a].placeholder && desk_scene_visible(&d,&d.clients[a]));
+    assert(!desk_redraw(&d)); assert(d.pixels[(size_t)cy*W+cx]==desk_theme->face);
+    frame_matches("erased placeholder after 3 s");
+    struct ciuki_message dm; desk_message(&dm,DESK_DAMAGE,24); dm.data[0]=2; dm.data[2]=1; dm.sender_pid=50;
+    desk_put32(dm.data+4,0); desk_put32(dm.data+8,0); desk_put32(dm.data+12,8); desk_put32(dm.data+16,8);
+    desk_receive(&d,a,&dm); assert(d.clients[a].window && d.clients[a].pixels && !d.clients[a].awaiting_frame);
+    assert(!desk_redraw(&d));
+    /* fx-deskopen: already on the screen as its placeholder: no zoom over it. */
+    assert(!d.animation.active);
+    desk_animation_finish(&d); assert(!desk_redraw(&d));
+    const uint32_t *src=(const uint32_t *)d.clients[a].pixels;
+    assert((d.pixels[(size_t)cy*W+cx]&0xffffffu)==(src[(size_t)(cy-content.y)*320+(cx-content.x)]&0xffffffu));
+    frame_matches("first frame replaces the erased client area");
+    clean();
+    puts("PASS fx-bc-ux1 shell: CiukiOS Update in Start and Settings, Windows+E Explorer, My Computer and Recycle Bin menus");
+}
+static void gaps_input(void)
+{
+    setup();
+    assert(d.sh.icon_count>0);
+    struct desk_box icon=d.sh.icons[0].box;
+    unsigned launches=launch_count;
+    key(DU_KEY_LSHIFT,1);left(icon.x+icon.w/2,icon.y+16);left(icon.x+icon.w/2,icon.y+16);key(DU_KEY_LSHIFT,0);
+    assert(launch_count>launches && !strcmp(launched,"files"));
+    assert(!strcmp(launched_arg,"--explore Computer"));
+    d.sh.folder=calloc(1,sizeof(*d.sh.folder));assert(d.sh.folder);d.sh.folder->editing=-1;
+    d.sh.icon_selected=0;tap(DU_KEY_F2);assert(d.sh.icon_editing==0);
+    d.sh.cfg.keyboard=CFG_KEYS_IT;tap(0x1a);assert(!strcmp(d.sh.icon_edit,"è"));
+    tap(DU_KEY_BACKSPACE);assert(!d.sh.icon_edit[0]);tap(0x27);assert(!strcmp(d.sh.icon_edit,"ò"));
+    tap(DU_KEY_LEFT);assert(!d.sh.icon_edit_cursor);tap(DU_KEY_RIGHT);assert(d.sh.icon_edit_cursor==2);
+    tap(DU_KEY_ENTER);assert(!strcmp(d.sh.icons[0].label,"ò"));
+    char *settings=malloc(CFG_TEXT_MAX);struct ciuki_settings *loaded=malloc(sizeof(*loaded));assert(settings && loaded);
+    size_t length=cfg_format(&d.sh.cfg,settings,CFG_TEXT_MAX);cfg_defaults(loaded);assert(length && !cfg_parse(loaded,settings,length));
+    char label[64];assert(cfg_icon_label(loaded,"/Computer",label,sizeof(label)) && !strcmp(label,"ò"));
+    free(settings);free(loaded);
+    d.sh.icon_selected=1;d.now_ns+=2000000000ull;tap(0x27);assert(d.sh.icon_selected==0);
+    free(d.sh.folder);d.sh.folder=NULL;
+    int a=window_new(42,"ciuknote"),b=window_new(42,"ciuknote");
+    d.clients[b].owner_id=d.clients[a].window_id;d.clients[b].owned_sub=1;
+    desk_focus(&d,a);alt(KEY_F6);assert(d.focus==b);
+    alt(KEY_F6);assert(d.focus==a);
+    /* Numeric Alt reaches the native channel as committed Unicode, once. */
+    unsigned before=fake_sent;
+    key(DU_KEY_LALT,1);tap(0x52);tap(0x4f);tap(0x4f);tap(0x4b); /* 0114 = r */
+    key(DU_KEY_LALT,0);desk_flush(&d,a);
+    unsigned chars=0;
+    for(unsigned k=before;k<fake_sent;k++) {
+        struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));
+        if(p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_TEXT) {assert(p.event.code=='r' && p.event.source==2);chars++;}
+    }
+    assert(chars==1 && !d.sh.levels);
+    for(unsigned ansi=0;ansi<2;ansi++) {
+        before=fake_sent;
+        key(DU_KEY_LALT,1);if(ansi)tap(0x52);tap(0x4f);tap(0x50);tap(0x48);key(DU_KEY_LALT,0);desk_flush(&d,a);
+        unsigned found=0;
+        for(unsigned k=before;k<fake_sent;k++) {struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));
+            if(p.opcode==DESK_KEY && p.event.type==CIUKI_INPUT_TEXT) {assert(p.event.code==(ansi ? 0x20ac : 0xc7));found++;}}
+        assert(found==1);
+    }
+    before=fake_sent;
+    key(DU_KEY_LALT,1);tap(0x4f);tap(0x48);event(CIUKI_INPUT_RESYNC,0,0,0);key(DU_KEY_LALT,0);desk_flush(&d,a);
+    for(unsigned k=before;k<fake_sent;k++) {struct desk_packet p;assert(desk_parse(&fake_messages[k],0,NULL,&p));assert(p.opcode!=DESK_KEY || p.event.type!=CIUKI_INPUT_TEXT);}
+    d.clients[a].version=DESK_V3_VERSION;desk_focus(&d,a);alt(DU_KEY_SPACE);assert(d.sh.levels);tap(DU_KEY_ESC);
+    d.clients[a].v3_win32_hwnd=101;alt(DU_KEY_SPACE);assert(!d.sh.levels);d.clients[a].v3_win32_hwnd=0;
+    d.clients[a].version=DESK_VERSION;
+    d.sh.cfg.access.sticky|=ACC_ON;d.sh.cfg.access.status_floating=1;d.sh.cfg.access.status_size=3;
+    unsigned queued=d.clients[a].tx_count;
+    d.v3_lease_state=1;d.v3_lease_window=d.clients[a].window_id;d.v3_lease_pid=d.clients[a].pid;
+    d.v3_pointer_window=a+1;d.keys[0x1e]=1;
+    desk_access_tick(&d);
+    int indicator=-1;for(int k=0;k<DESK_CLIENTS;k++)if(d.clients[k].internal==DESK_INTERNAL_ACCESS_STATUS)indicator=k;
+    assert(indicator>=0 && d.focus==a && d.clients[indicator].info.width==80);
+    assert(d.clients[a].tx_count==queued && d.v3_lease_state==1 && d.v3_pointer_window==a+1 && d.keys[0x1e]);
+    d.v3_lease_state=0;d.v3_pointer_window=0;d.keys[0x1e]=0;
+    frame_matches("large floating accessibility status");
+    d.sh.cfg.access.status_size=1;desk_access_settings_changed(&d);assert(d.clients[indicator].info.width==48);frame_matches("small floating accessibility status");
+    desk_move(&d,indicator,123,140);assert(d.clients[indicator].frame.x==123);frame_matches("moved accessibility status");
+    desk_drop_client(&d,indicator);assert(!d.sh.cfg.access.status_floating);
+    clean();
+    puts("PASS fx-gaps-a raw Alt+numpad, resync cancellation, owned Alt+F6 and USER system-menu routing");
+}
+static void numeric_euro(void)
+{ key(DU_KEY_LALT,1);tap(0x52);tap(0x4f);tap(0x50);tap(0x48);key(DU_KEY_LALT,0); }
+static void numeric_internal_fields(void)
+{
+    setup();
+    d.sh.folder=calloc(1,sizeof(*d.sh.folder));assert(d.sh.folder);d.sh.folder->editing=-1;
+    desk_folder_shortcut_begin(&d);assert(d.sh.folder->wizard==1);
+    numeric_euro();assert(!strcmp(d.sh.folder->shortcut_target,"\xe2\x82\xac"));
+    tap(DU_KEY_BACKSPACE);assert(!d.sh.folder->shortcut_target[0]);
+    d.sh.folder->wizard=2;numeric_euro();assert(!strcmp(d.sh.folder->shortcut_name,"\xe2\x82\xac"));
+    d.sh.folder->picker=calloc(1,sizeof(*d.sh.folder->picker));assert(d.sh.folder->picker);
+    d.sh.folder->wizard=3;numeric_euro();assert(!strcmp(d.sh.folder->picker_path,"\xe2\x82\xac"));
+    d.sh.folder->wizard=1;desk_folder_shortcut_close(&d);
+    int run=desk_internal_open(&d,DESK_INTERNAL_RUN);assert(run>=0);
+    alt(0x30);assert(d.sh.run && d.sh.run->browser);
+    struct du_ui *browser=d.sh.run->browser;
+    browser->dialog.focus=5;numeric_euro();assert(!strcmp(browser->dialog.items[5].text,"\xe2\x82\xac"));
+    tap(DU_KEY_ESC);assert(!d.sh.run->browser);desk_drop_client(&d,run);
+    console_active=1;console_chars=0;d.console_dirty=1;desk_console_poll(&d);
+    assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_CONSOLE);
+    numeric_euro();assert(console_chars==1);console_active=0;
+    clean();puts("PASS fx-rfix-gaps raw numeric Alt reaches console INPUT_RECORD, wizard target/name/path and Run Browse filename");
+}
+static void properties_gestures(void)
+{
+    setup();
+    /* Raw mouse and keyboard must inspect the same desktop object. */
+    for (int style=0;style<2;style++) for (int i=0;i<3;i++) {
+        d.sh.cfg.folder_single_click=style;
+        struct desk_box b=d.sh.icons[i].box;
+        d.sh.click_icon=-1; d.now_ns+=1000000000ull;
+        unsigned before=launch_count;
+        key(DU_KEY_LALT,1); left(b.x+b.w/2,b.y+20); d.now_ns+=20000000ull;
+        left(b.x+b.w/2,b.y+20); key(DU_KEY_LALT,0);
+        assert(launch_count==before+1);
+        char program[64],argument[96]; strcpy(program,launched); strcpy(argument,launched_arg);
+        alt(DU_KEY_ENTER);
+        assert(launch_count==before+2 && !strcmp(program,launched) && !strcmp(argument,launched_arg));
+    }
+    d.sh.cfg.folder_single_click=0;
+    /* Start's selected launcher wins over the selected desktop icon. */
+    desk_menu_open(&d,SH_MENU_PROGRAMS,10,10);
+    struct sh_menu *m=&d.sh.menus[d.sh.levels-1]; int found=-1;
+    for (int i=0;i<m->count;i++) if (m->items[i].action==SH_ACT_LAUNCH &&
+        !strcmp(d.programs[m->items[i].arg].name,"ciuknote")) { found=i; break; }
+    assert(found>=0); m->hot=found; unsigned before=launch_count;
+    alt(DU_KEY_ENTER);
+    assert(launch_count==before+1 && !d.sh.levels && !strcmp(launched,"files") && strstr(launched_arg,"--builtin-properties") && strstr(launched_arg,"--builtin-program=ciuknote"));
+    /* Menu key and Shift+F10 expose the same launcher menu. */
+    for (int shift=0;shift<2;shift++) {
+        desk_menu_open(&d,SH_MENU_PROGRAMS,10,10); d.sh.menus[d.sh.levels-1].hot=found;
+        if (shift) with(DU_KEY_LSHIFT,DU_KEY_F10); else tap(KEY_MENU);
+        assert(d.sh.levels>1 && d.sh.menus[d.sh.levels-1].kind==SH_MENU_BUILTIN_ITEM);
+        pick("Properties"); assert(strstr(launched_arg,"--builtin-program=ciuknote"));
+    }
+    /* Persisted Start entries use their own source through every key route. */
+    assert(!d.sh.custom);d.sh.custom=calloc(1,sizeof(*d.sh.custom));assert(d.sh.custom);
+    d.sh.custom->count=1;d.sh.custom->entries[0].folder=-1;
+    strcpy(d.sh.custom->entries[0].path,"/Documents/Start/Editor.lnk");
+    for (int route=0;route<3;route++) {
+        desk_menu_open(&d,SH_MENU_PROGRAMS,10,10);m=&d.sh.menus[d.sh.levels-1];
+        m->count=1;m->hot=0;m->items[0]=(struct sh_item){.action=SH_ACT_SHELL_ITEM,.arg=0};
+        if (!route) alt(DU_KEY_ENTER);
+        else {
+            if (route==1) tap(KEY_MENU); else with(DU_KEY_LSHIFT,DU_KEY_F10);
+            assert(d.sh.menus[d.sh.levels-1].kind==SH_MENU_START_ITEM);pick("Properties");
+        }
+        assert(!strcmp(launched_arg,"--properties=/Documents/Start/Editor.lnk"));
+    }
+    free(d.sh.custom);d.sh.custom=NULL;
+    /* A fallback desktop launcher gets the same persisted editor as Start. */
+    int icon=d.sh.icon_count++;d.sh.icons=realloc(d.sh.icons,(size_t)d.sh.icon_count*sizeof(*d.sh.icons));assert(d.sh.icons);
+    d.sh.icons[icon]=(struct sh_icon){.action=SH_ACT_LAUNCH,.box={400,400,90,80}};d.sh.icon_capacity=d.sh.icon_count;sh_icon_text(&d.sh.icons[icon].argument,"");
+    strcpy(d.sh.icons[icon].program,"ciuknote");sh_icon_text(&d.sh.icons[icon].label,"Editor");   /* fx-bigfolders: heap label */
+    d.sh.click_icon=-1;d.now_ns+=1000000000ull;
+    key(DU_KEY_LALT,1);left(445,420);d.now_ns+=20000000ull;left(445,420);key(DU_KEY_LALT,0);
+    assert(!strcmp(launched,"files") && strstr(launched_arg,"--builtin-properties") && strstr(launched_arg,"--builtin-program=ciuknote"));
+    clean(); puts("PASS fx-w98func desktop Alt+double-click and Alt+Enter, Start Alt+Enter and both context keys inspect the selected object");
+}
+static void task_creation_order(void)
+{
+    setup();int a=window_new(42,"files"),b=window_new(43,"calc"),c=window_new(44,"ciuknote");
+    desk_drop_client(&d,a);int reused=window_new(45,"files");assert(reused==a);
+    assert(desk_task_button(&d,b).x<desk_task_button(&d,c).x && desk_task_button(&d,c).x<desk_task_button(&d,reused).x);
+    uint64_t sequence=d.clients[c].task_order;desk_minimize(&d,c);desk_focus(&d,b);
+    assert(d.clients[c].task_order==sequence && desk_task_button(&d,c).x<desk_task_button(&d,reused).x);
+    with(DU_KEY_LCTRL,DU_KEY_ESC);tap(DU_KEY_ESC);tap(DU_KEY_TAB);assert(d.sh.task_pick==b);
+    tap(DU_KEY_RIGHT);assert(d.sh.task_pick==c);tap(DU_KEY_RIGHT);assert(d.sh.task_pick==reused);
+    tap(DU_KEY_LEFT);assert(d.sh.task_pick==c);tap(DU_KEY_ESC);
+    /* Force overflow without changing the image or rebuilding. The keyboard
+     * selected task must stay visible after it has parked window focus. */
+    int last=reused;for (unsigned n=0;n<8;n++)last=window_new(50+n,"files");
+    d.width=180;desk_focus(&d,last);assert(desk_task_button(&d,last).w && !desk_task_button(&d,b).w);
+    win(DU_KEY_TAB);assert(d.sh.task_pick==b && desk_task_button(&d,b).w);
+    tap(DU_KEY_END);assert(d.sh.task_pick==last && desk_task_button(&d,last).w && !desk_task_button(&d,b).w);
+    tap(DU_KEY_ESC);d.width=W;
+    clean();puts("PASS fx-w98func taskbar creation order, reused slots, minimize/activation stability, keyboard traversal and overflow focus");
+}
+/* fx-animfluid round 3: opening and closing the Start menu repaints what
+ * changes (the menu, the Start tab, the task button that loses or regains
+ * the activation, the overlap of a window whose order against the bar
+ * changed), not the whole taskbar. The same sequence is run twice: as the
+ * desktop does it, and with the whole taskbar damaged at every step (what
+ * desk_taskbar_raise and desk_focus did before). Every frame of both runs
+ * equals a full redraw, the two runs' frames are identical, and the first
+ * composes fewer pixels. */
+#define SMD_STEPS 10
+static unsigned long long smd_step(int whole,uint32_t **keep,const char *what)
+{
+    if (whole) desk_damage_add(&d.damage,desk_taskbar(&d),W,H);
+    d.frame_stats.scene_px=0; fake_presents=0; assert(!desk_redraw(&d));
+    unsigned long long px=d.frame_stats.scene_px;
+    frame_matches(what);
+    *keep=malloc((size_t)W*H*4); assert(*keep); memcpy(*keep,d.pixels,(size_t)W*H*4);
+    return px;
+}
+static unsigned smd_run(int whole,uint32_t *frames[SMD_STEPS],unsigned long long px[SMD_STEPS])
+{
+    unsigned n=0; struct desk_box overlap;
+    setup(); int a=window_new(42,"files");
+    desk_focus(&d,a); frame_matches("Start damage: one window");
+    assert(!desk_intersect(desk_outer(&d.clients[a]),desk_taskbar(&d),&overlap));
+    /* 1-4: no window touches the bar. Pointer, then keyboard. */
+    desk_menu_open(&d,SH_MENU_START,0,0); assert(d.menu_open && d.sh.bar_raised);
+    px[n]=smd_step(whole,&frames[n],"Start opens over a free bar"); n++;
+    desk_menu_close(&d); assert(!d.menu_open && d.focus==a && !d.sh.bar_raised);
+    px[n]=smd_step(whole,&frames[n],"Start closes over a free bar"); n++;
+    tap(KEY_WIN); assert(d.menu_open);
+    px[n]=smd_step(whole,&frames[n],"Windows key opens Start"); n++;
+    tap(DU_KEY_ESC); assert(!d.menu_open && d.focus==a);
+    px[n]=smd_step(whole,&frames[n],"Esc closes Start"); n++;
+    /* 5-8: a focused window lies over the bar; the menu's activation
+     * raises the bar above it and the close gives the window back. */
+    /* The bar is always on top: only a topmost window activates above it. */
+    int v=v3_window(400,410,200,150);
+    { struct desk_client *c=&d.clients[v]; struct ciuki_message m;
+      v3_msg(&m,DESK_V3_WINDOW_ORDER,20,c->v3_id,c->v3_generation);
+      desk_put32(m.data+16,DESK_V3_ORDER_Z); desk_put32(m.data+20,DESK_V3_ORDER_TOPMOST);
+      assert(!desk_v3_receive(&d,v3_root,&m)); }
+    desk_focus(&d,v);
+    assert(desk_intersect(desk_outer(&d.clients[v]),desk_taskbar(&d),&overlap) && !desk_taskbar_above(&d,v));
+    frame_matches("Start damage: window over the bar");
+    desk_menu_open(&d,SH_MENU_START,0,0); assert(d.menu_open && desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"Start opens, bar rises above a window"); n++;
+    desk_menu_close(&d); assert(!d.menu_open && d.focus==v && !desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"Start closes, window back above the bar"); n++;
+    desk_menu_open(&d,SH_MENU_START,0,0);
+    px[n]=smd_step(whole,&frames[n],"Start opens again"); n++;
+    desk_focus(&d,a); assert(!d.menu_open && d.focus==a);
+    px[n]=smd_step(whole,&frames[n],"another activation closes Start"); n++;
+    /* 9-10: the empty bar is clicked (raise without a menu), then a window. */
+    desk_taskbar_raise(&d); assert(desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"bar raised alone"); n++;
+    point(10,H/2); desk_focus(&d,v); assert(!desk_taskbar_above(&d,v));
+    px[n]=smd_step(whole,&frames[n],"window activated above the bar"); n++;
+    assert(n==SMD_STEPS);
+    v3_root=-1; clean();
+    return n;
+}
+static void start_menu_damage(void)
+{
+    static const char *const names[SMD_STEPS]={"open","close","win-open","esc-close","open-over-window",
+        "close-over-window","open-again","activation-close","bar-raise","window-raise"};
+    uint32_t *now[SMD_STEPS],*old[SMD_STEPS]; unsigned long long px[SMD_STEPS],was[SMD_STEPS];
+    unsigned long long total=0,total_was=0;
+    unsigned n=smd_run(0,now,px); assert(smd_run(1,old,was)==n);
+    setup(); unsigned long long bar=(unsigned long long)desk_taskbar(&d).w*(unsigned long long)desk_taskbar(&d).h; clean();
+    for (unsigned k=0;k<n;k++) {
+        if (memcmp(now[k],old[k],(size_t)W*H*4)) { fprintf(stderr,"Start damage: step %s differs from the whole-bar repaint\n",names[k]); abort(); }
+        printf("fx-animfluid start-damage step=%s scene_px=%llu whole_bar_px=%llu\n",names[k],px[k],was[k]);
+        assert(px[k]<=was[k]);
+        total+=px[k]; total_was+=was[k]; free(now[k]); free(old[k]);
+    }
+    /* Over a free bar the bar's own pixels were the difference: at least
+     * half of it is no longer composed at the opening and at the close. */
+    assert(was[0]-px[0]>=bar/2 && was[1]-px[1]>=bar/2);
+    printf("PASS fx-animfluid Start menu damage: %u steps pixel-identical to the whole-taskbar repaint, scene_px %llu (was %llu), taskbar %llu px at %dx%d\n",
+           n,total,total_was,bar,W,H);
+}
+#include "w98func2_test.h"
 int main(void)
 {
+    if(getenv("CIUKI_REVFIX_CASE")) {revfix_cases();puts("PASS G4 taskbar review regressions");return 0;}
+    revfix_cases();w98func2_cases();
+    const char *regression=getenv("CIUKI_RFIX_CASE");
+    if (regression && !strcmp(regression,"numeric")) { numeric_internal_fields(); return 0; }
+    if (regression && !strcmp(regression,"indicator")) { gaps_input(); return 0; }
+    properties_gestures();
+    task_creation_order();
+    numeric_internal_fields();
+    gaps_input();
+    ux1_shell();
+    topmost_bands();
     g20_all();
-    cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); taskbar_focus();
+    sc_cases();
+    start_menu_damage();
+    cascade(); tile(); exclusions(); minimize_all(); taskbar_menu(); mnemonics(); windows_keys(); start_menu_activation(); taskbar_focus();
     alt_keys(); context_keys(); caption_icon(); v3_zoom_limits();
-    printf("PASS G4 taskbar: cascade and tile geometry, exclusions, undo, minimize all and Show Desktop, taskbar menu, access keys, Windows-key shortcuts, taskbar keyboard focus, Alt shortcuts, context-menu keys, caption icon, Win32 maximised state and track limits; %u frames equal to a full redraw\n",checked);
+    printf("PASS G4 taskbar: cascade and tile geometry, exclusions, undo, minimize all and Show Desktop, taskbar menu, access keys, Windows-key shortcuts, Start menu closed by an activation, taskbar keyboard focus, Alt shortcuts, context-menu keys, caption icon, Win32 maximised state and track limits; %u frames equal to a full redraw\n",checked);
     return 0;
 }

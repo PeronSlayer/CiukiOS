@@ -15,7 +15,10 @@ static int test_close(int);
 static int test_unmap(void *,size_t);
 #define close test_close
 #define munmap test_unmap
+/* replay_base.h brings <sys/socket.h>; keep the module's static send apart. */
+#define send dosbox_clipboard_send
 #include "../../../apps/dosbox/clipboard.c"
+#undef send
 #undef close
 #undef munmap
 #include <assert.h>
@@ -24,7 +27,23 @@ static struct clip_store store;
 static struct ciuki_message replies[128]; static unsigned head,tail;
 static struct { void *p; struct ciuki_surface_info info; } surfaces[32];
 static int paused,text_mode=1,backpressure;
-static unsigned enters,alts,keys;
+static unsigned enters,alts,keys,page=437,releases;
+static struct dosbox_key emitted[4096];
+static unsigned emitted_count;
+static int reject_at=-1;
+static int alias_failure;
+int desk_w32_dos_media(void){return 3;} /* mounted host D: is guest E: */
+int ciuki_file_info_get(const char *path,struct ciuki_file_info *out)
+{
+    if(alias_failure){errno=ENODEV;return -1;}
+    memset(out,0,sizeof(*out));out->mask=CIUKI_FILE_INFO_SHORT_NAME;
+    if(!strcmp(path,"/") || !strcmp(path,"/Games") || !strcmp(path,"/mnt/d") || !strcmp(path,"/mnt/d/Data"))out->attributes=CIUKI_ATTR_DIRECTORY;
+    const char *base=strrchr(path,'/');base=base?base+1:path;
+    if(!strcmp(base,"two words.txt"))base="TWOWOR~2.TXT";
+    snprintf(out->short_name,sizeof(out->short_name),"%s",base);
+    for(char *p=out->short_name;*p;p++)if(*p>='a' && *p<='z')*p-=32;
+    return 0;
+}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t f)
 {
     for (unsigned i=1;i<32;i++) if (!surfaces[i].p) {
@@ -50,6 +69,7 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 { (void)fd;(void)flags; if (head==tail) { errno=EAGAIN; return -1; } *m=replies[head++%128]; return 1; }
 int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
 {
+    if(op==CIUKI_DOSVM_SESSION){c->text.code_page=page;return 0;}
     if (op==CIUKI_DOSVM_MARK) { paused=c->focused; return 0; }
     if (op==CIUKI_DOSVM_TEXT) {
         if (!text_mode) { errno=EOPNOTSUPP; return -1; }
@@ -57,6 +77,9 @@ int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
     }
     assert(op==CIUKI_DOSVM_INPUT);
     if (backpressure) { backpressure=0; errno=EAGAIN; return -1; }
+    if(reject_at>=0 && emitted_count==(unsigned)reject_at){reject_at=-1;errno=EAGAIN;return -1;}
+    if(c->event.type==CIUKI_INPUT_RESYNC){releases++;return 0;}
+    emitted[emitted_count++]=(struct dosbox_key){.code=(uint16_t)c->event.code,.down=(uint8_t)c->event.value};
     keys++; if (c->event.value && c->event.code==CIUKI_KEY_ENTER) enters++;
     if (c->event.value && c->event.code==CIUKI_KEY_LEFTALT) alts++;
     return 0;
@@ -65,6 +88,22 @@ int main(void)
 {
     uint32_t *pixels=malloc(640*480*4); assert(pixels); for (unsigned i=0;i<640*480;i++) pixels[i]=i;
     clip_init(&store); dos_clip_init(3,pixels); dos_clip_vm(1,1,9);
+    char dropped[]="build/host/g5/drop-XXXXXX";int dropped_fd=mkstemp(dropped);assert(dropped_fd>=0);
+    FILE *drop=fopen(dropped,"wb");assert(drop);
+    assert(fputs("X\nF/Games/two words.txt\nD/mnt/d/Data\n",drop)>=0 && !fclose(drop));
+    assert(!close(dropped_fd));
+    assert(!dos_clip_drop(dropped) && !strcmp((char *)state.paste,"\"D:\\GAMES\\TWOWOR~2.TXT\" \"E:\\DATA\""));
+    assert(dos_clip_drop(dropped)==-EBUSY && !enters);
+    dos_clip_policy(1);
+    for(unsigned i=0;i<200 && state.paste;i++){state.next_key=0;dos_clip_tick(1);}
+    assert(!state.paste && !enters);emitted_count=keys=0;
+    alias_failure=1;assert(dos_clip_drop(dropped)==-ENODEV && !state.paste && !keys);alias_failure=0;
+    drop=fopen(dropped,"wb");assert(drop);assert(fputs("X\nF/good.txt\nF/bad\rname.txt\n",drop)>=0 && !fclose(drop));
+    assert(dos_clip_drop(dropped)==-EINVAL && !state.paste && !keys);
+    drop=fopen(dropped,"wb");assert(drop);assert(fputs("X\nF/Network/share/file.txt\n",drop)>=0 && !fclose(drop));
+    assert(dos_clip_drop(dropped)==-EOPNOTSUPP && !state.paste);
+    assert(!unlink(dropped));dos_clip_policy(0);
+    puts("PASS fx-bc DOS file drops: quoted drive paths, no Enter, busy, invalid tail and UNC refusal");
     assert(!dos_clip_action(1) && paused && dos_clip_marking());
     state.x0=state.y0=0; state.x1=3; state.y1=1; assert(dos_clip_dirty());
     assert(!dos_clip_action(2) && !paused && !dos_clip_marking()); assert(!strcmp(du_system_clipboard_text_get(),"dog\nx"));
@@ -72,12 +111,58 @@ int main(void)
     dos_clip_tick(1); assert(!state.key_at && !keys);
     for (unsigned i=0;i<100 && state.paste;i++) { state.next_key=0; dos_clip_tick(1); }
     assert(!state.paste && enters==1 && alts==1 && keys==14);
+    /* Both toolbar and menu call this same production action. Compare the
+     * complete guest event stream for Unicode, CRLF, tabs and punctuation. */
+    const char *payload="A\r\n\t\xc3\xa9;>&";
+    assert(!du_system_clipboard_text_set(payload,strlen(payload)));
+    emitted_count=0;assert(!dos_clip_action(3));dos_clip_policy(1);
+    for(unsigned i=0;i<100 && state.paste;i++){state.next_key=0;dos_clip_tick(1);}
+    assert(!state.paste);unsigned first_count=emitted_count;struct dosbox_key first[256];
+    assert(first_count<256);memcpy(first,emitted,first_count*sizeof(*first));
+    emitted_count=0;reject_at=3;assert(!dos_clip_action(3));
+    for(unsigned i=0;i<100 && state.paste;i++){state.next_key=0;dos_clip_tick(1);}
+    assert(emitted_count==first_count && !memcmp(first,emitted,first_count*sizeof(*first)));
+    /* CP850 differs from CP437 for o-slash. Validate before admitting any key. */
+    assert(!du_system_clipboard_text_set("\xc3\xb8",2));page=437;
+    unsigned before=keys;assert(dos_clip_action(3)==-EILSEQ && !state.paste && keys==before);
+    page=850;assert(!dos_clip_action(3));state.next_key=0;dos_clip_policy(0);dos_clip_tick(1);
+    assert(state.key_at==1 && state.keys[0].code==CIUKI_KEY_LEFTALT);
+    dos_clip_focus(0);assert(!state.key_at);dos_clip_tick(0);assert(keys==before+1);
+    state.next_key=0;dos_clip_tick(1);assert(state.key_at==1);
+    backpressure=1;assert(dos_clip_cancel()==-EAGAIN && state.paste && state.cancelling);
+    unsigned admitted=keys;dos_clip_tick(1);
+    assert(!state.paste && releases==1 && keys==admitted);
+    page=932;assert(dos_clip_action(3)==-EOPNOTSUPP);page=437;
+    assert(!du_system_clipboard_text_set("\xf0\x9f\x90\xb6",4));assert(dos_clip_action(3)==-EILSEQ);
+    page=850;assert(!dos_clip_action(1));state.cells[0]=0x9b;
+    state.x0=state.x1=state.y0=state.y1=0;assert(!dos_clip_action(2));
+    assert(!strcmp(du_system_clipboard_text_get(),"\xc3\xb8"));
+    emitted_count=0;assert(!dos_clip_action(3));dos_clip_policy(1);
+    for(unsigned i=0;i<100 && state.paste;i++){state.next_key=0;dos_clip_tick(1);}
+    assert(!state.paste && emitted[0].code==CIUKI_KEY_LEFTALT && emitted[0].down);
+    assert(emitted[1].code==0x4f && emitted[3].code==0x4c && emitted[5].code==0x4c); /* Alt+155 */
+    page=437;
+    /* Mark pauses a partial paste. Cancel leaves no held Shift/Alt. */
+    assert(!du_system_clipboard_text_set("A",1));assert(!dos_clip_action(3));
+    dos_clip_policy(0);state.next_key=0;dos_clip_tick(1);assert(state.key_at==1);
+    assert(!dos_clip_action(1));state.next_key=0;dos_clip_tick(1);assert(!state.key_at);
+    assert(!dos_clip_action(0));assert(!dos_clip_cancel() && !state.paste);
+    /* OEM<->Unicode round trips for both guest pages, including non-Latin
+     * CP437 glyphs and the CP850-only o-slash. */
+    for(unsigned which=0;which<2;which++) {
+        unsigned cp=which?850:437;unsigned char raw[]={0x82,which?0x9b:0xe0,0};
+        void *wide=NULL;uint32_t bytes=0,n=0;unsigned char *round=NULL;
+        assert(!db_oem_decode(cp,raw,sizeof(raw),&wide,&bytes));
+        assert(!db_oem_encode(cp,wide,bytes,&round,&n,1));
+        assert(n==sizeof(raw) && !memcmp(raw,round,n));free(wide);free(round);
+    }
     text_mode=0; assert(!dos_clip_action(1)); state.x0=1; state.x1=2; state.y0=1; state.y1=2; assert(!dos_clip_action(2));
     void *dib=NULL; uint32_t bytes; assert(!du_clip_open() && !du_clip_get(8,&dib,&bytes) && !du_clip_close());
     uint32_t *rgb=NULL; unsigned w,h; assert(!clip_dib_decode(dib,bytes,&rgb,&w,&h) && w==2 && h==2 && rgb[0]==pixels[641]); free(rgb); free(dib);
     assert(!dos_clip_action(4)); struct desk_packet event={.opcode=DESK_BUTTON,.event={.code=1,.value=1}};
     assert(dos_clip_input(&event) && paused); event=(struct desk_packet){.opcode=DESK_KEY,.event={.code=CIUKI_KEY_ESCAPE,.value=1}};
     assert(dos_clip_input(&event) && !paused);
+    state.service_page=437;
     unsigned char buffer[128]="DOS\x82"; uint32_t size=5;
     assert(dos_clip_execute(3,7,buffer,&size)==-EPERM);
     assert(!dos_clip_execute(1,0,buffer,&size)); assert(dos_clip_execute(1,0,buffer,&size)==-EBUSY);

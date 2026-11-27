@@ -448,6 +448,8 @@ static void test_int17(void)
         assert(!dosvm_lpt_init(&guests[i]));
         /* This fixture exercises an explicit physical-device policy. */
         guests[i].print_capture.enabled=false;
+        for (unsigned slot=0;slot<2;slot++) guests[i].print_capture_extra[slot].enabled=false;
+        assert(!dosvm_lpt_bda(&guests[i]));
     }
     uint16_t base,equipment; memcpy(&base,guest_memory[0]+0x408,2); memcpy(&equipment,guest_memory[0]+0x410,2);
     assert(base==0x378 && equipment==0x4823 && !guest_memory[0][0x40e]);

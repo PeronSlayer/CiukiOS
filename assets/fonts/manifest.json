@@ -27,7 +27,11 @@
     "upstream/roboto/OFL.txt": "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
     "upstream/roboto/Roboto[wdth,wght].ttf": "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134",
     "upstream/worksans/OFL.txt": "749aca05078664ce682dce1b1b10096ac397cb088c1a6df4e1bb56f0092a9272",
-    "upstream/worksans/WorkSans[wght].ttf": "f50f61f2ba738e239442d40bf1069adb195c224b6a5a73a581fc2f3ed62a9f63"
+    "upstream/worksans/WorkSans[wght].ttf": "f50f61f2ba738e239442d40bf1069adb195c224b6a5a73a581fc2f3ed62a9f63",
+    "upstream/freedos/EGA.CPI": "a162b31df52b233e29079093baa9933a2283bda22df9b786660a436cd950fe51",
+    "upstream/freedos/README.TXT": "1e4ab7b7d9cf36b36eb06afd37b6995ce3ba394da630402ca0f8f2e8a9de681c",
+    "upstream/freedos/COPYING.TXT": "edc9945e0af7d456a06bd84a4492cff4cb2d47e046dc0c8a33a1690f6f500fc1",
+    "upstream/freedos/UPSTREAM.json": "f547ab3e56ceb5b660f49f351ae39a80218bf094b1552799d1f6c2188143d2f0"
   },
   "fonts": [
     {
@@ -150,5 +154,27 @@
       ],
       "sha256": "1f9b866334bb4d37e2d863b1804ec34215b1ac0512bc40741edf867184be6208"
     }
-  ]
+  ],
+  "dos_cp437": {
+    "name": "FreeDOS CPIDOS v3.0 CP437",
+    "copyright": "Copyright (C) 2002-2011 Henrique Peron",
+    "licence": "GPL-2.0-or-later",
+    "licence_file": "upstream/freedos/COPYING.TXT",
+    "upstream": "https://gitlab.com/FreeDOS/base/cpidos",
+    "mirror": "https://github.com/dosbox-staging/dosbox-staging/blob/a722af9d015dd3162c4ad95e0a469b7e77040bb9/resources/freedos-cpi/EGA.CPI",
+    "git_blob": "447131cce547e889a9b273e83a3d70b436aabbe4",
+    "generator": "scripts/build_cp437.py",
+    "output": "src/kernel/vm/cp437_font.inc",
+    "sizes": [
+      8,
+      14,
+      16
+    ]
+  },
+  "console_latin1": {
+    "file": "INCONLAT.CFN",
+    "first": 160,
+    "count": 96,
+    "sha256": "8e89cd3fc1cc1f8d00d969b666e6a4194c39072d7c9c565b2b158bd8fa142e05"
+  }
 }

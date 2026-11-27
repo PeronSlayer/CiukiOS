@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import unittest
 from scripts.win32 import ddraw, gdi32, census
@@ -75,6 +76,56 @@ def game_oracle(bpp,fullscreen):
     result[at:at+depth//8]=((1<<min(depth,24))-1).to_bytes(depth//8,'little')
     return bytes(result)
 
+def worms_cab():
+    """data1.cab of the owner's Worms Armageddon CD (local only, never tracked)."""
+    configured = os.environ.get('CIUKI_WORMS_CD')
+    bases = [Path(configured)] if configured else \
+        [base/'legacy/local/worms-cd/full' for base in (ROOT, ROOT.parent/'CiukiOS', Path.home()/'Desktop/CiukiOS')]
+    return next((b/'Install/data1.cab' for b in bases if (b/'Install/data1.cab').is_file()), None)
+
+def is5_extract(cab, wanted, root):
+    """InstallShield 5 cabinet (header inside data1.cab, as unshield's
+    libunshield/header.c and file.c read it: common header, cab descriptor,
+    file table of directory then file descriptor offsets; compressed files
+    are 16-bit-length chunks of raw deflate). wanted maps (lower-case
+    directory, lower-case name) to a path below root. Returns the paths written."""
+    import struct, zlib
+    data = cab.read_bytes()
+    _, _, _, descriptor, _ = struct.unpack_from('<5I', data, 0)
+    table = descriptor + struct.unpack_from('<I', data, descriptor + 0x0c)[0]
+    directories = struct.unpack_from('<I', data, descriptor + 0x1c)[0]
+    files = struct.unpack_from('<I', data, descriptor + 0x28)[0]
+    offsets = struct.unpack_from('<%dI' % (directories + files), data, table)
+    def text(at):
+        return data[at:data.index(b'\0', at)].decode('latin-1')
+    names = [text(table + offsets[i]).lower() for i in range(directories)]
+    written = []
+    for i in range(files):
+        at = table + offsets[directories + i]
+        name_at, directory, flags, expanded, compressed = struct.unpack_from('<IIHII', data, at)
+        offset = struct.unpack_from('<I', data, at + 0x26)[0]
+        try:
+            key = (names[directory] if directory < len(names) else '', text(table + name_at).lower())
+        except ValueError:
+            continue
+        if key not in wanted:
+            continue
+        body = data[offset:offset + compressed]
+        if flags & 4:
+            out, p = b'', 0
+            while p < len(body):
+                n = struct.unpack_from('<H', body, p)[0]
+                out += zlib.decompressobj(-15).decompress(body[p + 2:p + 2 + n])
+                p += 2 + n
+            body = out
+        if len(body) != expanded:
+            continue
+        target = root/wanted[key]
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        written.append(wanted[key])
+    return written
+
 class DirectDrawTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -83,26 +134,110 @@ class DirectDrawTests(unittest.TestCase):
         units=[ROOT/'sdk/win32/ddraw'/s for s in ddraw.SOURCES if s!='native.c']
         units += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if s not in ('compiler.c','compiler.S')]
         units += [ROOT/'sdk/win32/services/bytes.c',HERE/'support.c',ROOT/'tests/host/win32/no_environment.c',HERE/'shim.c',HERE/'replay.c',ROOT/'apps/desktop/protocol.c',HERE/'engine.c']
+        units += [ROOT/'apps/desktop/clipboard.c',ROOT/'apps/libdeskui/clipstore.c']
+        units += [ROOT/'tests/win32/ddraw/scene.c']
         cls.env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(cls.out))
         cls.units=units
-        cls.flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-fno-builtin','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include')]
+        cls.flags=['-std=c17','-D_GNU_SOURCE','-DW32_HOST_MODEL','-O2','-g','-fno-builtin','-fno-vectorize','-fno-slp-vectorize','-Wall','-Wextra','-Werror','-ffunction-sections','-fdata-sections','-Wl,--gc-sections','-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),'-I'+str(ROOT/'src/kernel/include')]
         subprocess.run(['clang',*cls.flags,'-fsanitize=address,undefined','-fno-sanitize-recover=all',*map(str,units),'-pthread','-o',str(cls.binary)],check=True,env=cls.env)
     def execute(self,mode,*args):
         result=subprocess.run([str(self.binary),mode,*map(str,args)],capture_output=True,text=True,env=self.env,timeout=60)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS',result.stdout)
         return result.stdout
+    def test_com_classes_initialization_and_lifetime(self):self.execute('com')
+    def test_public_direct3d_bridge_and_stateblock_identity(self):self.execute('public-bridge')
+    def test_private_provider_resource_bridge(self):self.execute('provider-resources')
+    def test_private_provider_inflight_lifetime_and_detach_wait(self):self.execute('provider-concurrency')
+    def test_factory_direct3d_families(self):self.execute('d3d-families')
+    def test_creation_interface_surface_parent_and_release_order(self):self.execute('surface-parents')
+    def test_creation_interface_palette_parent_and_display_lifetime(self):self.execute('palette-parents')
+    def test_exclusive_clipboard_pixels(self):self.execute('clipboard')
+    def test_span_blt_matches_the_per_pixel_reference(self):
+        # fx-gamesquit: blit.c's span transfer against the earlier per-pixel loop.
+        self.assertIn('PASS blt-differential',self.execute('blt-differential'))
+    def test_failed_mode_retires_the_old_primary_before_returning(self):self.execute('failed-mode')
+    def test_team17_directx2d_close_reopen_cycles(self):
+        # fx-wormsrun: Worms Armageddon's DirectX2D.dll display sequence.
+        self.assertIn('PASS fx-wormsrun Team17 DirectX2D',self.execute('team17'))
+    def test_flip_override_exchanges_front_and_target(self):
+        # fx-wormsflick: Wine 9.0 ddraw2 test_flip (Windows-run) and DirectX2D's 3-buffer swaps.
+        out=self.execute('flip-override')
+        self.assertIn('PASS fx-wormsflick Flip override:',out)
+        self.assertIn('Windows-run) replay: 0 wrong buffer contents',out)
+        self.assertIn('48 frames, 0 stale element-frames',out)
+    def test_palette_goes_with_its_frame(self):
+        # fx-wormsflick: StepFade's entries with the Flip that follows, retrace frames at the panel's rate.
+        out=self.execute('wormsflick')
+        self.assertIn('PASS fx-wormsflick palette with its frame:',out)
+        self.assertIn('last change before a present: frame shown with its own entries',out)
+        self.assertIn('[ddraw] lease-sync window_ms=2000',out)
+    def test_3ddevice_caps_class(self):
+        self.assertIn('PASS fx-wormsrun 3DDEVICE caps class',self.execute('caps-class'))
+    def test_direct3d_without_hal_after_the_gl_refused_handover(self):
+        # fx-d3dsav round 2: Wine's DirectDraw switches it on (lead decision 2).
+        self.assertIn('PASS fx-d3dsav Direct3D without a HAL',self.execute('direct3d-no-hal'))
+    def test_authored_caps_window_rendering(self):
+        # fx-d3dsav round 14 (lead decision 1 on round 13): a DirectDraw-first program's GetCaps asks
+        # gl_caps_window as Wine's DirectDraw does (sdk/win32/ddraw/glcaps.c).
+        out=self.execute('window-caps')
+        self.assertIn('PASS fx-d3dsav authored DDCAPS2_CANRENDERWINDOWED',out)
+        self.assertEqual(len(re.findall(r'^GLCAPS ',out,re.M)),7)
+    def test_direct3d_decided_at_queryinterface(self):
+        # fx-wormsdd: a 2D session (Worms Armageddon's DirectX2D.dll sequence) never reaches Wine's
+        # DirectDraw; QueryInterface(IID_IDirect3D*) on a pristine object hands it over.
+        self.assertIn('PASS fx-d3dquery late public QI',self.execute('direct3d-handover'))
     def test_generation_layout_dispatch_refcounts_and_cap_sizes(self):self.execute('abi')
     def test_locks_dc_flip_loss_and_ten_regrants_without_leaks(self):
         session=json.loads((HERE/'session.json').read_text())
         recording=self.out/'session.bin';recording.write_bytes(b''.join(bytes.fromhex(m) for m in session['messages']))
         self.execute('state',recording)
     def test_palette_partial_updates_present_without_flip(self):self.execute('palettes')
+    def test_indexed_generations_pixels_ten_focus_reuploads_and_baselines(self):
+        from scripts.test import indexed_ddraw_cases
+        folder=self.out/'indexed';folder.mkdir(exist_ok=True)
+        session=json.loads((HERE/'session.json').read_text())
+        recording=folder/'session.bin'
+        recording.write_bytes(b''.join(bytes.fromhex(m) for m in session['messages']))
+        self.execute('indexed',folder,recording)
+        try:
+            for generation in (1,2,4,7):
+                for width,height in ((320,200),(640,480)):
+                    for stage in range(12):
+                        actual=(folder/f'indexed-{generation}-{width}-{stage}.rgb').read_bytes()
+                        self.assertEqual(actual,indexed_ddraw_cases.logical_pixels(width,height,stage!=0),
+                                         (generation,width,stage))
+        finally:
+            for path in folder.glob('*.rgb'):path.unlink()
     def test_windowed_primary_clipping_and_gamma(self):self.execute('windowed')
     def test_modes_private_data_client_storage_and_bltfast(self):self.execute('operations')
+    def test_detected_native_modes_and_indexed_desktop(self):self.execute('edid')
     def test_reentrant_user_publication_release_and_pacing_worker_lifetime(self):self.execute('callback-lifetime')
     def test_concurrent_surface_and_interface_lifetime(self):self.execute('concurrency')
+    def test_primary_damage_and_unlocked_frames(self):
+        # fx-scperf: Wine 10.0 front-buffer rectangles; the kernel frame
+        # runs without the DirectDraw lock; Flip waits for it.
+        out=self.execute('damage')
+        self.assertIn('PASS fx-scperf primary damage',out)
+        self.assertIn('PASS fx-scperf frame without the DirectDraw lock',out)
+    def test_pacing_on_the_kernel_grid(self):
+        # fx-scperf round 2: ddraw's slot grid is the kernel FRAME's own
+        # (cvp_present_deadline, from the completion tick), so no FRAME call
+        # sleeps in the kernel's pacing wait; the cadence record.
+        out=self.execute('pacing')
+        self.assertIn('PASS fx-scperf pacing on the kernel',out)
+        self.assertIn('kernel_waits=0 ',out)
+    def test_pacing_worker_sleeps_until_work(self):
+        # fx-wormsmatch round 2: the pacing worker sleeps until a frame or palette slot with work,
+        # a record window's end or a signal (trial upd12r: 1 ms polling, ~980 sleeps a second).
+        out=self.execute('worker')
+        self.assertIn('PASS fx-wormsmatch pacing worker:',out)
+        self.assertIn('TRACE fx-wormsmatch pacing worker, nothing to present for 10 s:',out)
+    def test_process_exit_detach_never_calls_application_iunknown(self):self.execute('exit-private')
+    def test_process_termination_detach_touches_no_state(self):self.execute('exit-terminate')
     def test_windowed_and_555_shims(self):self.execute('shims')
+    def test_555_conversion_exhaustive(self):
+        self.assertIn('PASS fx-hlfix 555 shim',self.execute('convert555'))
     def test_memory_exhaustion_recovery_and_allocation_failures(self):self.execute('memory')
     def test_independent_pixels_and_pinned_digests(self):
         folder=self.out/'frames';folder.mkdir(exist_ok=True)
@@ -158,3 +293,94 @@ class DirectDrawTests(unittest.TestCase):
         coverage=json.loads((self.out/'builtin/ddraw-coverage.json').read_text())
         self.assertTrue(coverage['exports'])
         self.assertTrue(all(e['status']=='implemented' for e in coverage['exports']))
+
+    def test_real_team17_directx2d_frontend_and_dxmfc_fonts(self):
+        """fx-gworms: the owner's DirectX2D.dll in the i386 PE replay (pe_dx2d.c)."""
+        import signal
+        import shutil
+        from tests.host.win32.adapter import build
+        cab = worms_cab()
+        if not cab:
+            self.skipTest('no local Worms Armageddon CD (legacy/local/worms-cd/full or $CIUKI_WORMS_CD)')
+        out = self.out/'dx2d-pe';shutil.rmtree(out, ignore_errors=True);out.mkdir(parents=True)
+        run = out/'run'
+        try:
+            # Private files: extracted under build/ only, removed below.
+            wanted = {('', 'directx2d.dll'): 'DirectX2D.dll', ('graphics', 'backdrop.bmp'): 'Graphics/backdrop.bmp',
+                      ('graphics\\background stuff', 'stars.bmp'): 'Graphics/Background Stuff/stars.bmp',
+                      ('graphics', 'stdfont.bmp'): 'Graphics/StdFont.bmp', ('graphics', 'medfont.bmp'): 'Graphics/MedFont.bmp',
+                      ('graphics', 'bigfont.bmp'): 'Graphics/BigFont.bmp', ('graphics', 'smlfont.bmp'): 'Graphics/SmlFont.bmp'}
+            found = is5_extract(cab, wanted, run)
+            self.assertEqual(sorted(found), sorted(wanted.values()))
+            host = build.build(out/'core')
+            shutil.copyfile(out/'core/i686-pc-windows-msvc/ntdll.dll', out/'ntdll.dll')
+            sources = [ROOT/'sdk/win32/ddraw'/s for s in ddraw.SOURCES if s != 'native.c']
+            sources += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if not s.startswith('compiler')]
+            sources += [ROOT/'sdk/win32/services/bytes.c', ROOT/'sdk/win32/kernel32/compiler.c',
+                        ROOT/'sdk/win32/kernel32/compiler.S', ROOT/'tests/host/win32/no_environment.c',
+                        HERE/'shim.c', HERE/'pe_support.c', HERE/'pe_dx2d.c']
+            objects = []
+            for i, source in enumerate(sources):
+                obj = out/f'{i}.obj'
+                subprocess.run(['clang', *gdi32.FLAGS, '-ffunction-sections', '-fdata-sections',
+                                '-I'+str(ROOT/'sdk/win32/include'), '-I'+str(ROOT/'src/kernel/include'),
+                                '-c', str(source), '-o', str(obj)], check=True)
+                objects.append(str(obj))
+            image = out/'dx2d-replay.exe'
+            # /opt:noref: with reference elimination lld bound the replay's
+            # locally defined KERNEL32 stand-ins that gdi32 imports (HeapCreate,
+            # MapViewOfFile...) to the image base; CreateDIBSection jumped to 400000h.
+            subprocess.run(['lld-link', '/machine:x86', '/entry:entry@0', '/nodefaultlib', '/safeseh:no',
+                            '/ignore:4217', '/timestamp:0', '/incremental:no', '/opt:noref', '/base:0x400000',
+                            '/subsystem:console,4.0', '/out:'+str(image), *objects,
+                            str(out/'core/i686-pc-windows-msvc/ntdll.lib')], check=True)
+            probe = subprocess.run([host, 'validate', image], capture_output=True, text=True, timeout=10)
+            if probe.returncode == -signal.SIGSYS:
+                self.skipTest('Sandbox denies baseline Linux i386 adapter syscall (SIGSYS); PE execution unverified')
+            self.assertEqual(probe.returncode, 0, probe.stdout+probe.stderr)
+            # The replay opens DirectX2D.dll and Graphics\\... relative to its directory, as wa.exe does.
+            result = subprocess.run([host, 'exec-core', image, out], capture_output=True, text=True, timeout=120, cwd=run)
+            (self.out/'dx2d-pe.log').write_text(result.stdout+result.stderr)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertIn('RESULT 0', result.stdout)
+            self.assertIn('PASS fx-gworms real DirectX2D.dll', result.stdout)
+            # fx-wormsflick: the real _reDisplaySwapBuffers flips with the back buffer as target.
+            self.assertIn('PASS fx-wormsflick real DirectX2D.dll SwapBuffers', result.stdout)
+        finally:
+            shutil.rmtree(run, ignore_errors=True)
+
+    def test_indexed_actual_pe_replay_loss_order_pixels_and_allocations(self):
+        import signal
+        import shutil
+        from tests.host.win32.adapter import build
+        out=self.out/'indexed-pe';out.mkdir(parents=True,exist_ok=True)
+        host=build.build(out/'core')
+        shutil.copyfile(out/'core/i686-pc-windows-msvc/ntdll.dll',out/'ntdll.dll')
+        sources=[ROOT/'sdk/win32/ddraw'/s for s in ddraw.SOURCES if s!='native.c']
+        sources += [ROOT/'sdk/win32/gdi32'/s for s in gdi32.SOURCES if not s.startswith('compiler')]
+        sources += [ROOT/'sdk/win32/services/bytes.c',ROOT/'sdk/win32/kernel32/compiler.c',
+                    ROOT/'sdk/win32/kernel32/compiler.S',ROOT/'tests/host/win32/no_environment.c',
+                    ROOT/'tests/win32/ddraw/scene.c',HERE/'shim.c',HERE/'pe_support.c',HERE/'pe_indexed.c']
+        objects=[]
+        for i,source in enumerate(sources):
+            obj=out/f'{i}.obj'
+            subprocess.run(['clang',*gdi32.FLAGS,'-ffunction-sections','-fdata-sections',
+                            '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+                            '-c',str(source),'-o',str(obj)],check=True)
+            objects.append(str(obj))
+        image=out/'indexed-replay.exe'
+        subprocess.run(['lld-link','/machine:x86','/entry:entry@0','/nodefaultlib','/safeseh:no',
+                        # The PE replay links its transport stubs into the EXE;
+                        # production GDI declarations still mark them dllimport.
+                        '/ignore:4217','/timestamp:0','/incremental:no','/base:0x400000','/subsystem:console,4.0',
+                        '/out:'+str(image),*objects,str(out/'core/i686-pc-windows-msvc/ntdll.lib')],check=True)
+        self.assertEqual(census.inspect(image.read_bytes())['machine'],'i386')
+        probe=subprocess.run([host,'validate',image],capture_output=True,text=True,timeout=10)
+        if probe.returncode==-signal.SIGSYS:
+            self.skipTest('Sandbox denies baseline Linux i386 adapter syscall (SIGSYS); PE execution unverified')
+        self.assertEqual(probe.returncode,0,probe.stdout+probe.stderr)
+        result=subprocess.run([host,'exec-core',image,out],capture_output=True,text=True,timeout=60)
+        (out/'trace.log').write_text(result.stdout+result.stderr)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('RESULT 0',result.stdout)
+        self.assertIn('PASS load',result.stdout)

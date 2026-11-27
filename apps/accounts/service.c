@@ -6,6 +6,18 @@
 #include <stdio.h>
 #include <string.h>
 
+extern int acct_cache_barrier(int begin) __attribute__((weak));
+int acct_publish_db(struct acct_service *s,const struct acct_db *db)
+{
+    int e=acct_cache_barrier ? acct_cache_barrier(1) : 0;
+    if(!e) {
+        s->db=*db;
+        e=acct_cache_barrier ? acct_cache_barrier(0) : 0;
+    }
+    if(e) { s->available=0; s->faulted=1; }
+    return e;
+}
+
 static int try_lock(atomic_flag *f)
 { return !atomic_flag_test_and_set_explicit(f, memory_order_acquire); }
 static void unlock(atomic_flag *f)
@@ -31,6 +43,20 @@ static int pictures_valid(const struct acct_kernel *k, const struct acct_db *d)
 {
     for (unsigned i = 0; i < d->count; ++i)
         if (!k->picture_valid(k->ctx, d->records[i].uid, d->records[i].picture)) return 0;
+    return 1;
+}
+/* fx-acctpics: a recovered database keeps working when a chosen picture has
+ * left the catalogue (an update renamed it, an administrator deleted the
+ * file): the record still names a catalogue-relative path, only its file is
+ * gone, and the UI shows the account's default picture (Windows XP shows
+ * its default tile when the user's picture file is missing). Refusing the
+ * whole database there (-EIO) locked every account out. The catalogue's
+ * presence is still checked when a picture is chosen (ACCT_PICTURE/UPDATE)
+ * and for a provisioning seed. */
+static int pictures_syntax(const struct acct_db *d)
+{
+    for (unsigned i = 0; i < d->count; ++i)
+        if (!acct_picture_syntax(d->records[i].picture)) return 0;
     return 1;
 }
 int acct_service_open(struct acct_service *s, const struct acct_store *store, int host_test)
@@ -63,12 +89,16 @@ int acct_service_resume(struct acct_service *s)
     s->store.firstboot_step=ACCT_BOOT_RECOVER;
     int e = s->store.owner.authenticate(s->store.owner.ctx);
     if (!e) e = acct_store_recover(&s->store, &s->db);
-    if (!e && !pictures_valid(&s->store.kernel, &s->db)) e = -EIO;
+    if (!e) e = acct_store_allocations(&s->store, &s->db);
+    if (!e && !pictures_syntax(&s->db)) e = -EIO;
     if (!e) e=acct_results_open(s);
     if (!e) s->available = 1;
     else if (e != -ENOENT) return e;
     e=acct_enrollment_recover(s);
     if(e) { s->available=0; return e; }
+    /* A database recovered at service startup also publishes the ACCOUNT
+     * stamp. Without this, caching would stay disabled until the first edit. */
+    if(s->available && (e=acct_publish_db(s,&s->db))) return e;
     s->next_ticket = 1;
     return 0;
 }
@@ -76,9 +106,14 @@ void acct_service_close(struct acct_service *s)
 {
     if (!s) return;
     struct acct_kernel *k = &s->store.kernel;
+    if(s->mutation) {
+        acct_wipe(s->mutation,sizeof(*s->mutation));
+        k->deallocate(k->ctx,s->mutation,sizeof(*s->mutation));
+    }
     if (s->active.occupied) { k->exchange_end(k->ctx,&s->active.subject); k->release_peer(k->ctx, &s->active.subject); }
     if (s->pending.occupied) { k->exchange_end(k->ctx,&s->pending.subject); k->release_peer(k->ctx, &s->pending.subject); }
     acct_attempts_clear(s);
+    acct_recovery_release(s,&s->recovery);   /* fx-bc-st2 */
     if(s->results) { acct_wipe(s->results,sizeof(*s->results)); k->deallocate(k->ctx,s->results,sizeof(*s->results)); }
     acct_store_close(&s->store);
     if (s->leased) k->lease_release(k->ctx);
@@ -114,12 +149,15 @@ int acct_service_bootstrap(struct acct_service *s, const void *seed, size_t byte
     }
     if (!e && d->origin == ACCT_READY) {
         struct acct_record *r = &d->records[2];
-        e = acct_boot_result(&s->store,ACCT_BOOT_ENTROPY_SALT,k->entropy(k->ctx, r->salt, 16));
+        /* The ready seed's empty password carries no secret. Only this salt
+         * and the public machine identity may use bounded bootstrap material. */
+        e = k->bootstrap_material ? k->bootstrap_material(k->ctx,s->store.volume,r->salt,16) : k->entropy(k->ctx,r->salt,16);
+        e = acct_boot_result(&s->store,ACCT_BOOT_ENTROPY_SALT,e);
         if (!e) e = acct_derive("", r->salt, ACCT_ITERATIONS, r->verifier);
         if (!e) { r->kdf = 1; r->iterations = ACCT_ITERATIONS; r->flags |= ACCT_PASSWORD_SET; }
     }
     if (!e) e = acct_store_bootstrap(&s->store, d);
-    if (!e) { s->db = *d; e=acct_results_open(s); if(!e) s->available=1; }
+    if (!e) { e=acct_publish_db(s,d); if(!e) e=acct_results_open(s); if(!e) s->available=1; }
     if (d) { acct_wipe(d, sizeof(*d)); k->deallocate(k->ctx, d, sizeof(*d)); }
     unlock(&s->worker_lock);
     return e;
@@ -138,6 +176,8 @@ static int authentication(unsigned op)
  * but never waits for the failed-authentication retry delay. */
 static int throttled(unsigned op)
 { return (authentication(op) && op != ACCT_ENROLL_SOURCE) || op == ACCT_PASSWORD; }
+static int management(unsigned op)
+{ return (op>=ACCT_CREATE && op<=ACCT_PICTURE) || op==ACCT_UPDATE; }
 static uint32_t retry_ms(struct acct_service *s)
 {
     uint64_t now = s->store.kernel.monotonic_ms(s->store.kernel.ctx);
@@ -152,10 +192,10 @@ int acct_submit(struct acct_service *s, int endpoint, struct acct_request *q, si
     if (!q || bytes != sizeof(*q)) return out->error = -EINVAL;
     int e = 0;
     if (!s->leased || s->faulted || (!s->available && !(authentication(q->operation) || q->operation==ACCT_LIST))) e = -EIO;
-    else if (q->operation < ACCT_LIST || q->operation > ACCT_ENROLL_SOURCE || /* sec-user-04 */
+    else if (q->operation < ACCT_LIST || q->operation > ACCT_RECOVERY_THAW || /* sec-user-04, fx-bc-st2 */
              !memchr(q->name, 0, 32) || !memchr(q->picture, 0, 96) ||
-             !acct_password_valid(q->password, 1) || !acct_password_valid(q->confirm, 1) ||
-             !acct_password_valid(q->old_password, 1)) e = -EINVAL;
+             !acct_password_valid(q->password) || !acct_password_valid(q->confirm) ||
+             !acct_password_valid(q->old_password)) e = -EINVAL;
     struct acct_subject subject = {0};
     struct acct_kernel *k = &s->store.kernel;
     if (!e) e = k->retain_peer(k->ctx, endpoint, &subject);
@@ -190,6 +230,10 @@ int acct_submit(struct acct_service *s, int endpoint, struct acct_request *q, si
             unlock(&s->queue_lock);
         }
     }
+    if(e && management(q->operation)) {
+        if(k->manage_note) k->manage_note(k->ctx,acct_audit_operation(q),"admit-request",e,0);
+        if(k->audit) k->audit(k->ctx,acct_audit_operation(q),subject.uid,q->uid,"-",e);
+    }
     if (retained) k->release_peer(k->ctx, &subject);
     clear_passwords(q);
     out->error = e;
@@ -215,8 +259,10 @@ static void snapshot(const struct acct_db *d, const struct acct_subject *subject
             !(subject->service==ACCT_ENDPOINT_AUTH && subject->safe_mode && r->uid == 500 && (r->flags & ACCT_PASSWORD_SET))) continue;
         struct acct_public *p = &out->records[out->count++];
         p->uid = r->uid; p->flags = (r->flags & ACCT_ENABLED) | (r->groups == ACCT_ADMIN ? 2u : 0u); p->groups = r->groups;
-        if (subject->service==ACCT_ENDPOINT_AUTH && (r->flags & ACCT_READY_BLANK))
-            p->flags |= ACCT_PUBLIC_BLANK_LOGON;
+        /* fx-accounts2: every blank-password account, for the Welcome
+         * screen (log on with Enter), User Accounts (Remove Password) and
+         * the network services (console logon only). */
+        if (acct_blank(r)) p->flags |= ACCT_PUBLIC_BLANK_LOGON;
         memcpy(p->name, r->name, 32); memcpy(p->picture, r->picture, 96);
     }
 }
@@ -242,44 +288,88 @@ static int has_administrator(const struct acct_db *d)
 }
 int acct_set_password(struct acct_service *s, struct acct_record *r, const char *password)
 {
+    acct_manage_step(&s->store,"entropy-salt");
     int e = s->store.kernel.entropy(s->store.kernel.ctx, r->salt, 16);
+    if(!e) acct_manage_step(&s->store,"password-derive");
     if (!e) e = acct_derive(password, r->salt, ACCT_ITERATIONS, r->verifier);
     if (!e) {
         r->kdf = 1; r->iterations = ACCT_ITERATIONS;
-        r->flags = (r->flags | ACCT_PASSWORD_SET) & ~(ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED);
+        r->flags = (r->flags | ACCT_PASSWORD_SET) & ~(ACCT_READY_BLANK | ACCT_CHANGE_REQUIRED | ACCT_BLANK);
+        if (!password[0]) r->flags |= ACCT_BLANK;   /* fx-accounts2: removed (blank) password */
     }
     return e;
 }
 static void retire_blank(struct acct_db *next, struct acct_record *r)
 {
     next->flags |= ACCT_AUTO_RETIRED; next->auto_logon_uid = 0;
+    int had=!!(r->flags & ACCT_READY_BLANK);
     r->flags &= ~ACCT_READY_BLANK;
     if (!(r->flags & ACCT_ENABLED) && !(r->flags & ACCT_PASSWORD_SET)) {
         r->kdf = r->iterations = 0; memset(r->salt,0,16); memset(r->verifier,0,32);
-    }
+    } else if (had && (r->flags & ACCT_PASSWORD_SET)) r->flags |= ACCT_BLANK;   /* still the empty verifier */
+}
+/* fx-accounts2: an account turned on without a password gets the empty one
+ * (Windows XP: an account need not have a password). An account still to be
+ * converted from the old user list (CHANGE_REQUIRED) is not. */
+static int enable_blank(struct acct_service *s, struct acct_record *r)
+{
+    if (r->flags & ACCT_CHANGE_REQUIRED) return -EINVAL;
+    return (r->flags & ACCT_PASSWORD_SET) ? 0 : acct_set_password(s, r, "");
 }
 static int skip_occupied_roots(struct acct_service *s, const struct acct_request *q)
 {
-    int skipped=0;
+    acct_manage_step(&s->store,"profile-root");
+    int skipped=0, layout=acct_store_layout(&s->store);
+    if(layout<0) return layout;
+    if(layout) {
+        /* fx-layout R3-6: the folder is named after the login; an occupied
+         * name takes the uid suffix and an occupied suffix refuses the
+         * request here, before any reservation. No uid is skipped. */
+        char root[64];
+        return s->store.high_uid==UINT32_MAX?-ENOSPC:acct_store_profile_root(&s->store,s->store.high_uid,q->name,NULL,root);
+    }
     while(s->store.high_uid!=UINT32_MAX) {
-        char root[64]; snprintf(root,sizeof(root),"/Windows/Profiles/u%08x",s->store.high_uid);
+        char root[64]; int made=acct_profile_root(0,s->store.high_uid,NULL,NULL,root); if(made) return made;
         int occupied=s->store.owner.root_occupied(s->store.owner.ctx,s->store.volume,root);
         if(occupied<0) return occupied;
         if(!occupied) return skipped?acct_results_replan(s,q):0;
         if(s->store.high_generation==UINT64_MAX) return -EOVERFLOW;
         uint32_t next=s->store.high_uid==ACCT_LAST_UID?UINT32_MAX:s->store.high_uid+1;
         int e=acct_store_reserve_generation(&s->store,s->db.sid,s->store.high_generation+1,next);
-        if(e) { s->available=0; s->faulted=1; return e; }
+        if(e) { if(e!=-EAGAIN) { s->available=0; s->faulted=1; } return e; }
         skipped=1;
     }
     return -ENOSPC;
 }
+static int commit_mutation(struct acct_service *s, struct acct_job *job)
+{
+    struct acct_db *next=s->mutation;
+    s->store.subject=&job->subject;
+    int e=acct_store_write_resume(&s->store);
+    if(!e) e=s->store.pending_commit?acct_store_continue(&s->store):
+        (job->request.operation==ACCT_CREATE || job->request.operation==ACCT_DELETE)?
+        acct_store_commit(&s->store,&s->db,next,NULL,0):acct_store_local_commit(&s->store,&s->db,next);
+    if(e==-EAGAIN) return e;
+    if(!e) e=acct_publish_db(s,next);
+    else if(e!=-ESRCH && e!=-ECANCELED) { s->available=0; s->faulted=1; }
+    acct_wipe(next,sizeof(*next)); s->store.kernel.deallocate(s->store.kernel.ctx,next,sizeof(*next));
+    s->mutation=NULL;
+    return e;
+}
 static int mutate(struct acct_service *s, struct acct_job *job)
 {
+    if(s->mutation) return commit_mutation(s,job);
+    int resumed=acct_store_write_resume(&s->store);
+    if(resumed) {
+        if(resumed!=-EAGAIN) { s->available=0; s->faulted=1; }
+        return resumed;
+    }
     struct acct_request *q = &job->request;
     const struct acct_subject *subject = &job->subject;
     struct acct_kernel *k = &s->store.kernel;
+    acct_manage_step(&s->store,"generation");
     if (q->generation != s->db.generation) return -EAGAIN;
+    acct_manage_step(&s->store,"authorize");
     int is_admin = admin(subject), index = find_uid(&s->db,q->uid);
     int self = subject->uid == q->uid;
     if(q->operation==ACCT_UPDATE && (q->selectors&2048) && self) return -EPERM;
@@ -287,9 +377,9 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         if (!is_admin) return -EPERM;
         if (!q->groups) q->groups=ACCT_STANDARD;
         if (s->db.count==ACCT_MAX || s->store.high_uid==UINT32_MAX) return -ENOSPC;
-        if (!acct_name_valid(q->name) || acct_reserved_name(q->name) || find_name(&s->db,q->name)>=0 ||
+        if (!acct_name_new_valid(q->name) || acct_reserved_name(q->name) || find_name(&s->db,q->name)>=0 ||
             (q->groups!=ACCT_ADMIN && q->groups!=ACCT_STANDARD) || (q->flags&~ACCT_ENABLED) ||
-            !acct_password_valid(q->password,0) || strcmp(q->password,q->confirm)) return -EINVAL;
+            !acct_password_valid(q->password) || strcmp(q->password,q->confirm)) return -EINVAL;
     } else {
         if (index<0) return -ENOENT;
         /* sec-k08 (lead decision U4-5): a Standard user or Guest changes
@@ -315,10 +405,14 @@ static int mutate(struct acct_service *s, struct acct_job *job)
     if(next->next_uid==UINT32_MAX) next->flags|=ACCT_EXHAUSTED;
     struct acct_record *r=index<0?NULL:&next->records[index]; int e=0;
     int was_blank=r && (r->flags&ACCT_READY_BLANK);
-    /* Prerequisite applies to the committed input, including compound UPDATE.
-     * Password+rename or password+enable is not an implicit bypass. */
+    /* fx-accounts2: renaming the first-boot automatic-logon account or
+     * changing its type ends the automatic logon (the database allows it
+     * only for CiukiUser, an administrator); the account keeps its empty
+     * password and logs on from the Welcome screen. Owner 2026-11-14:
+     * rename and type change work without a password first. */
     if(was_blank && (q->operation==ACCT_RENAME || q->operation==ACCT_ROLE ||
-        (q->operation==ACCT_UPDATE && (q->selectors&(512|1024))))) e=-EPERM;
+        (q->operation==ACCT_UPDATE && (q->selectors&(512|1024))))) { retire_blank(next,r); was_blank=0; }
+    acct_manage_step(&s->store,"validate-change");
     switch(e?0:q->operation) {
     case ACCT_CREATE:
         r=&next->records[next->count++]; memset(r,0,sizeof(*r)); r->uid=next->next_uid;
@@ -333,7 +427,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         memmove(r,r+1,(next->count-(unsigned)index-1)*sizeof(*r)); memset(&next->records[--next->count],0,sizeof(*r));
         break;
     case ACCT_ENABLE:
-        if((q->flags&~1u) || (q->flags && (!(r->flags&ACCT_PASSWORD_SET) || (r->flags&ACCT_CHANGE_REQUIRED)))) { e=-EINVAL; break; }
+        if((q->flags&~1u) || (q->flags && (e=enable_blank(s,r)))) { if(!e) e=-EINVAL; break; }
         r->flags=(r->flags&~1u)|q->flags;
         if(was_blank && !q->flags) { r->flags&=~ACCT_PASSWORD_SET; retire_blank(next,r); }
         break;
@@ -342,11 +436,11 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         r->groups=q->groups; break;
     case ACCT_RENAME:
         if(r->flags&ACCT_BUILTIN) { e=-EPERM; break; }
-        if(!acct_name_valid(q->name) || acct_reserved_name(q->name) ||
+        if(!acct_name_new_valid(q->name) || acct_reserved_name(q->name) ||
             (find_name(next,q->name)>=0 && !acct_name_equal(r->name,q->name))) { e=-EINVAL; break; }
         memset(r->name,0,32); strcpy(r->name,q->name); break;
     case ACCT_PASSWORD:
-        if(!acct_password_valid(q->password,0) || strcmp(q->password,q->confirm)) { e=-EINVAL; break; }
+        if(!acct_password_valid(q->password) || strcmp(q->password,q->confirm)) { e=-EINVAL; break; }
         if(self && !acct_verify(r,q->old_password)) { e=-EACCES; break; }
         e=acct_set_password(s,r,q->password); if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
         break;
@@ -355,7 +449,7 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         memset(r->picture,0,96); strcpy(r->picture,q->picture); break;
     case ACCT_UPDATE:
         if(q->selectors&256) {
-            if((q->flags&1) && (!(r->flags&ACCT_PASSWORD_SET) || (r->flags&ACCT_CHANGE_REQUIRED))) { e=-EINVAL; break; }
+            if((q->flags&1) && (e=enable_blank(s,r))) break;
             r->flags=(r->flags&~1u)|(q->flags&1);
             if(was_blank && !(q->flags&1)) { r->flags&=~ACCT_PASSWORD_SET; retire_blank(next,r); }
         }
@@ -364,12 +458,12 @@ static int mutate(struct acct_service *s, struct acct_job *job)
             r->groups=(q->flags&2)?ACCT_ADMIN:ACCT_STANDARD;
         }
         if(q->selectors&1024) {
-            if((r->flags&ACCT_BUILTIN) || !acct_name_valid(q->name) || acct_reserved_name(q->name) ||
+            if((r->flags&ACCT_BUILTIN) || !acct_name_new_valid(q->name) || acct_reserved_name(q->name) ||
                 (find_name(next,q->name)>=0 && !acct_name_equal(r->name,q->name))) { e=-EINVAL; break; }
             memset(r->name,0,32); strcpy(r->name,q->name);
         }
         if(q->selectors&2048) {
-            if(!acct_password_valid(q->password,0)) { e=-EINVAL; break; }
+            if(!acct_password_valid(q->password)) { e=-EINVAL; break; }
             e=acct_set_password(s,r,q->password); if(!e && r->uid==1000 && next->origin==ACCT_READY) retire_blank(next,r);
         }
         if(q->selectors&4096) {
@@ -379,16 +473,28 @@ static int mutate(struct acct_service *s, struct acct_job *job)
         break;
     default: if(!e) e=-EINVAL;
     }
+    /* fx-accounts2 root cause of "cannot create a user": the database keeps
+     * the first-boot automatic-logon account (READY_BLANK CiukiUser) only as
+     * the single enabled account, so creating or turning on any other
+     * account failed validation (EINVAL) until CiukiUser had a password.
+     * Like Windows XP, which skips the Welcome screen only while one account
+     * without a password exists, a second enabled account ends the automatic
+     * logon; CiukiUser keeps its empty password and logs on with Enter. */
+    if(!e) {
+        unsigned enabled=0; int ready=-1;
+        for(unsigned i=0;i<next->count;++i) {
+            enabled+=!!(next->records[i].flags&ACCT_ENABLED);
+            if(next->records[i].flags&ACCT_READY_BLANK) ready=(int)i;
+        }
+        if(ready>=0 && enabled>1) retire_blank(next,&next->records[ready]);
+    }
     /* Complete-vector validation happens before the first persistent write. */
     if(!e && !has_administrator(next)) e=-EPERM;
-    if(!e) e=acct_validate(next,0);
-    if(!e && !k->peer_alive(k->ctx,subject)) e=-ESRCH;
+    if(!e) { acct_manage_step(&s->store,"validate-database"); e=acct_validate(next,0); }
+    if(!e) { acct_manage_step(&s->store,"caller-live"); if(!k->peer_alive(k->ctx,subject)) e=-ESRCH; }
     if(!e) {
-        s->store.subject=subject;
-        e=(q->operation==ACCT_CREATE || q->operation==ACCT_DELETE)?
-            acct_store_commit(&s->store,&s->db,next,NULL,0):acct_store_local_commit(&s->store,&s->db,next);
-        s->store.subject=NULL;
-        if(!e) s->db=*next; else { s->available=0; s->faulted=1; }
+        s->mutation=next;
+        return commit_mutation(s,job);
     }
     acct_wipe(next,sizeof(*next)); k->deallocate(k->ctx,next,sizeof(*next)); return e;
 }
@@ -396,6 +502,14 @@ static int profile(struct acct_service *s, struct acct_job *job, struct acct_res
 {
     struct acct_request *q=&job->request; int i=q->uid?find_uid(&s->db,q->uid):find_name(&s->db,q->name);
     int trusted=job->subject.role==ACCT_ROLE_LOGON || job->subject.role==ACCT_ROLE_ACCOUNT;
+    /* SSH needs the committed HOME before SPAWN_REMOTE. Only the retained
+     * SYSTEM service role may query, and only for remotely eligible accounts.
+     * uid zero, an inherited user role or a session alone grants nothing. */
+    if (job->subject.ssh_profile) {
+        if (job->subject.uid || job->subject.session_id || i<0 ||
+            !(s->db.records[i].flags&ACCT_ENABLED) || s->db.records[i].groups!=ACCT_ADMIN) return -EACCES;
+        trusted=1;
+    }
     /* The sealed SYSTEM broker resolves the private hive of its retained
      * caller. uid 0 by itself remains untrusted, as for all account APIs. */
     if (job->subject.role==ACCT_ROLE_REGISTRY && !job->subject.uid && !job->subject.session_id) trusted=1;
@@ -423,9 +537,12 @@ static int profile(struct acct_service *s, struct acct_job *job, struct acct_res
 static int execute(struct acct_service *s, struct acct_job *job, struct acct_response *out)
 {
     struct acct_kernel *k=&s->store.kernel; struct acct_request *q=&job->request;
+    if(!s->manage_phase && !s->admission_pending && !s->reserve_pending) acct_manage_step(&s->store,"dispatch");
     if(s->faulted) return -EIO;
-    if(!k->peer_alive(k->ctx,&job->subject)) {
+    if(!k->peer_alive(k->ctx,&job->subject) && !s->manage_phase && !s->admission_pending && !s->reserve_pending) {
+        s->store.subject=&job->subject;
         int e=job->subject.service==2?acct_results_cancel(s,job):0;
+        if(e==-EAGAIN && s->cancel_pending) out->retry_after_ms=100;
         return e?e:-ESRCH;
     }
     if(authentication(q->operation)) return acct_auth_execute(s,job,out);
@@ -450,10 +567,59 @@ static int execute(struct acct_service *s, struct acct_job *job, struct acct_res
         return 0;
     }
     if(q->operation==ACCT_PROFILE) return profile(s,job,out);
-    if(q->operation==ACCT_STATUS || q->operation==ACCT_RESERVE) return acct_results_execute(s,job,out);
-    int cached=0; int e=acct_results_admit(s,job,out,&cached); if(e || cached) return e;
-    e=mutate(s,job);
-    return acct_results_finish(s,q,e);
+    if(q->operation==ACCT_STATUS || q->operation==ACCT_RESERVE) {
+        s->store.subject=&job->subject;
+        int e=acct_results_execute(s,job,out);
+        if(e==-EAGAIN && s->reserve_pending) out->retry_after_ms=100;
+        return e;
+    }
+    /* fx-bc-st2: an ST-14 capture holds ACCOUNT/OWNER at one generation pair
+     * while REGISTRY and FILES are captured; management waits (EAGAIN). */
+    if(q->operation>=ACCT_RECOVERY_FREEZE) return acct_recovery_execute(s,job,out);
+    if(s->recovery_barrier && !acct_recovery_expire(s)) { out->retry_after_ms=1000; return -EAGAIN; }
+    s->store.subject=&job->subject;
+    int e=0;
+    if(!s->manage_phase) {
+        int cached=0; e=acct_results_admit(s,job,out,&cached);
+        if(e || cached) {
+            if(e==-EAGAIN && s->admission_pending) out->retry_after_ms=100;
+            return e;
+        }
+        s->manage_phase=1;
+    }
+    if(s->manage_phase==1) {
+        if(!s->mutation && !k->peer_alive(k->ctx,&job->subject)) {
+            acct_manage_step(&s->store,"caller-live"); e=-ESRCH;
+        } else e=mutate(s,job);
+        if(e==-EAGAIN && strcmp(s->store.manage_step,"generation")) {
+            out->retry_after_ms=100; return e;
+        }
+        s->manage_result=e; strcpy(s->manage_failure,s->store.manage_step); s->manage_phase=2;
+    }
+    e=acct_results_finish(s,q,s->manage_result);
+    if(e==-EAGAIN && s->finish_pending) out->retry_after_ms=100;
+    else if(e==s->manage_result) acct_manage_step(&s->store,s->manage_failure);
+    return e;
+}
+/* fx-acc10: the audited operation of a management request. The public wire
+ * has no enable, type, rename, picture or administrator-reset operation:
+ * User Accounts sends each as UPDATE (wire 4) with one selector. Windows
+ * XP audits each as its own account-management event (626/629 enabled or
+ * disabled, 628 password set by another user, 685 renamed; 642 for any
+ * other change), so an UPDATE carrying exactly one selector is recorded
+ * under that selector's operation; a compound UPDATE stays "update". */
+unsigned acct_audit_operation(const struct acct_request *q)
+{
+    if (!q) return 0;
+    if (q->operation != ACCT_UPDATE) return q->operation;
+    switch (q->selectors) {
+    case 256: return ACCT_ENABLE;
+    case 512: return ACCT_ROLE;
+    case 1024: return ACCT_RENAME;
+    case 2048: return ACCT_PASSWORD;
+    case 4096: return ACCT_PICTURE;
+    default: return ACCT_UPDATE;
+    }
 }
 /* sec-user-06: the management audit record (adapter.h audit). The new
  * account of a committed CREATE is the database's last record. */
@@ -461,14 +627,20 @@ static void audit_management(const struct acct_service *s, int status)
 {
     const struct acct_request *q = &s->active.request;
     unsigned op = q->operation;
-    if (!s->store.kernel.audit || (op != ACCT_CREATE && op != ACCT_DELETE && op != ACCT_RENAME && op != ACCT_ENABLE &&
-                                   op != ACCT_ROLE && op != ACCT_PASSWORD && op != ACCT_PICTURE && op != ACCT_UPDATE)) return;
+    if (op != ACCT_CREATE && op != ACCT_DELETE && op != ACCT_RENAME && op != ACCT_ENABLE &&
+                                   op != ACCT_ROLE && op != ACCT_PASSWORD && op != ACCT_PICTURE && op != ACCT_UPDATE) return;
+    if(s->store.kernel.manage_note && (status || s->manage_retries))
+        s->store.kernel.manage_note(s->store.kernel.ctx,acct_audit_operation(q),s->store.manage_step,status,s->manage_retries);
+    if(!s->store.kernel.audit) return;
     uint32_t target = q->uid, groups = q->groups;
     if (op == ACCT_CREATE && !status && s->db.count) target = s->db.records[s->db.count - 1].uid;
+    /* The type comes from the database (after the commit) except for CREATE
+     * and a direct ROLE request, which carry the new groups themselves; a
+     * type change sent as UPDATE carries none, so it reads the record. */
     for (uint32_t i = 0; op != ACCT_CREATE && op != ACCT_ROLE && i < s->db.count; i++)
         if (s->db.records[i].uid == target) groups = s->db.records[i].groups;
     const char *type = (groups & 1u) ? "admin" : groups == ACCT_GUEST ? "guest" : groups ? "standard" : "-";
-    s->store.kernel.audit(s->store.kernel.ctx, op, s->active.subject.uid, target, type, status);
+    s->store.kernel.audit(s->store.kernel.ctx, acct_audit_operation(q), s->active.subject.uid, target, type, status);
 }
 int acct_work(struct acct_service *s, struct acct_response *out)
 {
@@ -477,6 +649,11 @@ int acct_work(struct acct_service *s, struct acct_response *out)
     if (!try_lock(&s->worker_lock)) return -EBUSY;
     if (!try_lock(&s->queue_lock)) { unlock(&s->worker_lock); return -EAGAIN; }
     if (!s->active.occupied) { unlock(&s->queue_lock); unlock(&s->worker_lock); return 0; }
+    uint64_t now=s->store.kernel.monotonic_ms(s->store.kernel.ctx);
+    if(s->manage_retry_at>now) {
+        out->retry_after_ms=(uint32_t)(s->manage_retry_at-now);
+        unlock(&s->queue_lock); unlock(&s->worker_lock); return -EAGAIN;
+    }
     uint32_t retry = s->completed ? 0 : retry_ms(s);
     if (!s->faulted && retry && throttled(s->active.request.operation)) {
         out->retry_after_ms = retry;
@@ -489,6 +666,18 @@ int acct_work(struct acct_service *s, struct acct_response *out)
         memset(&s->completion, 0, sizeof(s->completion));
         s->completion.ticket = job.ticket;
         s->completion.error = execute(s, &job, &s->completion);
+        s->store.subject=NULL;
+        if(s->completion.error==-EAGAIN && s->completion.retry_after_ms && !s->faulted &&
+           (s->manage_phase || s->admission_pending || s->reserve_pending || s->cancel_pending)) {
+            if(s->manage_retries!=UINT32_MAX) s->manage_retries++;
+            if(s->store.kernel.manage_note)
+                s->store.kernel.manage_note(s->store.kernel.ctx,acct_audit_operation(&job.request),
+                                           s->store.manage_step,-EAGAIN,s->manage_retries);
+            now=s->store.kernel.monotonic_ms(s->store.kernel.ctx);
+            s->manage_retry_at=now>UINT64_MAX-100?UINT64_MAX:now+100;
+            *out=s->completion;
+            acct_wipe(&job,sizeof(job)); unlock(&s->worker_lock); return -EAGAIN;
+        }
         if(s->faulted) acct_attempts_clear(s);
         if (!s->completion.error && !s->completion.generation) s->completion.generation = s->db.generation;
         s->completed = 1;
@@ -498,6 +687,7 @@ int acct_work(struct acct_service *s, struct acct_response *out)
         if (!try_lock(&s->queue_lock)) { unlock(&s->worker_lock); return -EAGAIN; }
     }
     if (!s->store.kernel.peer_alive(s->store.kernel.ctx, &s->active.subject)) {
+        acct_manage_step(&s->store,"caller-live");
         memset(&s->completion, 0, sizeof(s->completion));
         s->completion.ticket = s->active.ticket; s->completion.error = -ESRCH;
     }
@@ -510,6 +700,9 @@ int acct_work(struct acct_service *s, struct acct_response *out)
     struct acct_subject subject = s->active.subject;
     uint32_t wire_operation=s->active.request.wire_operation;
     audit_management(s, out->error);   /* sec-user-06 */
+    s->manage_phase=s->manage_retries=0; s->manage_retry_at=0;
+    s->manage_result=s->admission_pending=s->reserve_pending=s->finish_pending=s->cancel_pending=0;
+    s->manage_failure[0]=0; acct_manage_step(&s->store,NULL);
     acct_wipe(&s->active, sizeof(s->active));
     s->active = s->pending;
     acct_wipe(&s->pending, sizeof(s->pending));

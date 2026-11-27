@@ -34,11 +34,31 @@ int main(int argc, char **argv) {
   status("status c media present", "true"); status("status c ready", "true"); status("status c mode", "stopped");
   status("status c type track 1", "other"); status("status c type track 2", "audio");
   status("status c position start", "00:02:00"); status("status c position track 2", "00:02:08");
-  status("status c length track 2", "00:00:36"); status("status c length", "00:00:74");
+  /* fx-hlacc3 round 3: the disc length is one frame shorter than the TOC
+   * difference, as Windows reports it (Wine MCICDA_Status). */
+  status("status c length track 2", "00:00:36"); status("status c length", "00:00:73");
+  status("status c length track 3", "00:00:29"); /* last track: 74 - 44 - 1 */
   status("status c time format", "msf");
   command("info c product", 0); assert(!strcmp(result, "CiukiOS CD Audio"));
+  /* Identity follows the refreshed complete TOC, not the device handle,
+   * time format or the fact that media is still present. Keep trace stable. */
+  char identity[32], same[32];
+  assert(!mciSendStringA("info c identity", identity, sizeof(identity), 0));
+  assert(strlen(identity)==16);
+  assert(mciSendStringA("info c identity", same, 16, 0)==MCIERR_PARAM_OVERFLOW);
+  struct ciuki_media_cd_toc original_toc=cd_model.toc;
+  for (unsigned field=0;field<3;field++) {
+    if (field==0) cd_model.toc.leadout_lba++;
+    else if (field==1) cd_model.toc.tracks[1].start_lba++;
+    else cd_model.toc.tracks[1].control^=4;
+    changed();
+    assert(!mciSendStringA("info c identity", same, sizeof(same), 0) && strcmp(identity,same));
+    cd_model.toc=original_toc; changed();
+    assert(!mciSendStringA("info c identity", same, sizeof(same), 0) && !strcmp(identity,same));
+  }
   command("set c time format bytes", MCIERR_BAD_TIME_FORMAT);
   command("set c time format tmsf", 0);
+  assert(!mciSendStringA("info c identity", same, sizeof(same), 0) && !strcmp(identity,same));
   status("status c position track 2", "02:00:00:00"); status("status c length track 2", "00:00:36");
   command("seek c to 2", 0); status("status c position", "02:00:00:00");
   uint32_t reads = cd_model.reads;
@@ -48,6 +68,7 @@ int main(int argc, char **argv) {
   /* First track's complete samples: independent authored square-wave oracle. */
   capture = malloc(4); capture_cap = 1; capture_frames = 0;
   command("play c from 2 to 3 notify", 0); cd_tick(); cd_tick();
+    assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   assert(cd_model.reads == reads + 2 && !cd_model.positions);
   advance(100); command("pause c", 0); status("status c mode", "paused");
   status("status c position", "02:00:00:07");
@@ -79,6 +100,7 @@ int main(int argc, char **argv) {
   command("seek c to 2107", 0); command("set c time format msf", 0);
   status("status c position", "00:02:09");
   command("set c door open", 0); status("status c media present", "false");
+  assert(mciSendStringA("info c identity", same, sizeof(same), 0)==MCIERR_DEVICE_NOT_READY);
   command("play c", MCIERR_DEVICE_NOT_READY); command("set c door closed", 0);
   status("status c media present", "true"); finish();
 

@@ -38,6 +38,11 @@ struct fake {
     uint8_t checkpoint_digest[32];
     uint32_t logon_generation, account_generation, authentication_epoch;
     unsigned reserve_calls;
+    /* fx-ownertimeout: the next lose_replies[op] OWNER batch calls of that
+     * operation are executed and then answer ETIMEDOUT, as the production
+     * transport does when the kernel finishes after the client's deadline. */
+    unsigned lose_replies[8];
+    unsigned orphans_timeouts; /* the next ORPHANS queries answer ETIMEDOUT */
     int replace_root, change_tree, corrupt_manifest, deny_enrollment, locked, reserve_create;
     unsigned char manifest[ACCT_MANIFEST_MAX];
     size_t manifest_bytes;
@@ -53,6 +58,7 @@ struct fake {
     struct fake_peer peers[FAKE_PEERS];
     uint64_t owner_generation, now;
     unsigned allocations, fail_alloc, outstanding, entropy_calls, fail_entropy;
+    int pictures_removed;   /* fx-acctpics: the catalogue lost its files after they were chosen */
     unsigned event, cut, failed, owner_used, sid_nonce;
     unsigned prepare_calls, commit_calls, abort_calls;
     uint32_t active_uid;
@@ -60,6 +66,12 @@ struct fake {
     int cancel_on_prepare;
     int write_error;
     char write_error_name[32];
+    /* fx-layout: the layout OWNER reports (0 legacy, 1 native) and folders
+     * that exist on the volume without an OWNER record (leftovers, short
+     * names): layout 1 compares roots case-insensitively, as the kernel. */
+    int layout;
+    char occupied[8][64];
+    unsigned occupied_count;
     pthread_mutex_t peer_lock;
 };
 void fake_init(struct fake *);

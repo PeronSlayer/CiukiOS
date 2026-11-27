@@ -1547,7 +1547,7 @@
               "flags": {
                 "eq": 3
               },
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },
@@ -1576,7 +1576,7 @@
               "flags": {
                 "eq": 0
               },
-              "digest": "c4ac397792548fb0228a889fd7567275dd8148637fa48405fef5386851fdf12c"
+              "digest": "5936936cf5db4fe502aaf07b8a6b41a3fe5f0ce03c5b43d39bcece213eb0a939"
             },
             "exact_count": 1
           },
@@ -1844,7 +1844,7 @@
               "flags": {
                 "eq": 3
               },
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },
@@ -1873,7 +1873,7 @@
               "flags": {
                 "eq": 0
               },
-              "digest": "c4ac397792548fb0228a889fd7567275dd8148637fa48405fef5386851fdf12c"
+              "digest": "5936936cf5db4fe502aaf07b8a6b41a3fe5f0ce03c5b43d39bcece213eb0a939"
             },
             "exact_count": 1
           },
@@ -2141,7 +2141,7 @@
               "flags": {
                 "eq": 3
               },
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },
@@ -2170,7 +2170,7 @@
               "flags": {
                 "eq": 0
               },
-              "digest": "c4ac397792548fb0228a889fd7567275dd8148637fa48405fef5386851fdf12c"
+              "digest": "5936936cf5db4fe502aaf07b8a6b41a3fe5f0ce03c5b43d39bcece213eb0a939"
             },
             "exact_count": 1
           },
@@ -2365,7 +2365,7 @@
           640,
           480
         ],
-        "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+        "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
       },
       "actions": [
         {
@@ -2925,7 +2925,7 @@
               "flags": {
                 "eq": 3
               },
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },
@@ -2935,7 +2935,7 @@
               "action": "window_screen"
             },
             "fields": {
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },
@@ -3043,7 +3043,7 @@
           640,
           480
         ],
-        "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+        "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
       },
       "actions": [
         {
@@ -3603,7 +3603,7 @@
               "flags": {
                 "eq": 3
               },
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },
@@ -3613,7 +3613,7 @@
               "action": "window_screen"
             },
             "fields": {
-              "digest": "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de"
+              "digest": "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2"
             },
             "exact_count": 1
           },

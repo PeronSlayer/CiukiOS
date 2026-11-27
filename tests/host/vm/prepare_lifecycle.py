@@ -19,12 +19,29 @@ source = (root / "src/kernel/drivers/ac97.c").read_text()
 helpers = source[source.index("static unsigned ac97_offset("):source.index("static void raw_wr(")]
 cursor = source[source.index("int ac97_observe("):source.index("int ac97_publish(")]
 (out / "dosvm_audio_cursor.inc").write_text(helpers + cursor)
-# f3-02: the exact bytes src/kernel/arch/font.asm includes (offset 64,
-# 95 widths + 95 glyphs x 16 u16 rows), for the VM's synthetic ROM fonts.
-font = (root / "assets/fonts/native/INCONSOL.CFN").read_bytes()[64:64 + 95 + 95 * 32]
-assert len(font) == 95 + 95 * 32
-rows = ",\n".join(", ".join(str(b) for b in font[i:i + 24]) for i in range(0, len(font), 24))
-(out / "dosvm_font.inc").write_text("const uint8_t font_cfn_regular[%d] = {\n%s\n};\n" % (len(font), rows))
+# Ensure generated runtime tables cannot silently drift from their source.
+subprocess.run([sys.executable, str(root / "scripts/build_cp437.py"), "--check"], check=True)
+subprocess.run([sys.executable, str(root / "scripts/build_cp437.py"), "--page", "850", "--check"], check=True)
+# Independent CPI fixture: CP437 is the first entry of the hash-pinned EGA.CPI.
+# Fixed offsets below are checked against its native font record headers.
+import hashlib
+import struct
+font = (root / "assets/fonts/upstream/freedos/EGA.CPI").read_bytes()
+assert hashlib.sha256(font).hexdigest() == "a162b31df52b233e29079093baa9933a2283bda22df9b786660a436cd950fe51"
+assert struct.unpack_from("<H", font, 41)[0] == 437
+fixture = ""
+for height, start in ((16, 65), (14, 4167), (8, 7757)):
+    assert struct.unpack_from("<BBBBH", font, start - 6) == (height, 8, 0, 0, 256)
+    bitmap = font[start:start + 256 * height]
+    fixture += "static const uint8_t expected_cp437_%d[] = {" % height
+    fixture += ",".join(str(b) for b in bitmap) + "};\n"
+# CP850 is the second entry, with the same three native record shapes.
+assert struct.unpack_from("<H", font, 9821)[0] == 850
+for height, start in ((16, 9845), (14, 13947), (8, 17537)):
+    assert struct.unpack_from("<BBBBH", font, start - 6) == (height, 8, 0, 0, 256)
+    fixture += "static const uint8_t expected_cp850_%d[] = {" % height
+    fixture += ",".join(str(b) for b in font[start:start + 256 * height]) + "};\n"
+(out / "dosvm_font.inc").write_text(fixture)
 # F3-25: execute the exact DOS MZ relocation validator, without assembling
 # a kernel or an image. The harness supplies ES:0 through the private disk.
 source = (root / "src/boot/floppy_stage1.asm").read_text()
@@ -46,3 +63,23 @@ data = boot.read_bytes()
 assert len(data) == 512 and data[510:] == b"\x55\xaa"
 (out / "dosvm_boot.inc").write_text("static const uint8_t startup_boot_sector[] = {" +
     ",".join(str(b) for b in data) + "};\n")
+# fx-gameport amendment 4: replay the production scheduler beside the real
+# VM harness. Namespace its public functions to retain the ordinary harness
+# transports; copy policy/functions verbatim, as test_kernel_latency.py does.
+import re
+source = (root / "src/kernel/core/task.c").read_text()
+scheduler = source[source.index("static struct task *rq_head"):source.index("void task_stack_init")]
+for name in ("schedule", "sched_tick", "task_start", "sched_tasks", "kpreempt_point"):
+    match = re.search(r"^(?:static )?[^\n]+\b" + name + r"\([^\n]*\)\s*\{", source, re.M)
+    assert match, name
+    depth, end = 1, match.end()
+    while depth:
+        depth += (source[end] == "{") - (source[end] == "}")
+        end += 1
+    scheduler += source[match.start():end] + "\n"
+declarations = re.findall(r"^((?!static |extern )\w[^\n]*?\b(\w+)\([^\n]*\))\s*\{", scheduler, re.M)
+namespace = "".join("#define %s replay_%s\n" % (name, name) for _, name in declarations)
+prototypes = "".join(signature + ";\n" for signature, _ in declarations)
+sync = (root / "src/kernel/core/sync.c").read_text()
+timers = sync[sync.index("/* F0-46 timers:"):sync.index("/* End F0-46 timers. */")]
+(out / "dosvm_scheduler.inc").write_text(namespace + prototypes + scheduler + timers)

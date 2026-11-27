@@ -1,0 +1,284 @@
+"""Pinned one-title Games build/readback and canonical-input immutability."""
+from copy import deepcopy
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_games_edition as edition
+from games_edition_fixture import installed_fixture
+
+
+def run(*args):
+    result = subprocess.run([str(a) for a in args], capture_output=True)
+    if result.returncode:
+        raise AssertionError(f"{args}: {result.stderr.decode(errors='replace')}")
+    return result
+
+
+class ShortcutTests(unittest.TestCase):
+    def test_fullscreen_start_option(self):
+        data=edition.shortcut({"name": "Fixture", "target": "FIX0", "executable": "GAME.EXE"})
+        self.assertEqual(data[:8], b"CIUKLNK3")
+        fields=struct.unpack_from("<7Ii",data,8)
+        start=40
+        strings=[]
+        for size in fields[2:7]:
+            strings.append(data[start:start+size].decode("utf-8")); start+=size
+        self.assertEqual(strings[1],"/Programs/dosbox")
+        self.assertEqual(strings[2], '\"--name=Fixture\" --screen=full \"C:\\GAME\\FIX0\\GAME.EXE\"')
+        self.assertEqual(start,len(data))
+
+    def test_fullscreen_shortcut_inventory_and_removal(self):
+        parent=ROOT/"build/host"; parent.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=parent,prefix="fullscreen-shortcut-") as tmp:
+            native=Path(tmp)/"native"
+            for name in ("Games","Programs","Windows/Start Menu/Programs/Games","System","system/settings"):
+                (native/name).mkdir(parents=True,exist_ok=True)
+            link=native/"Windows/Start Menu/Programs/Games/FIX0.lnk"
+            link.write_bytes(edition.shortcut({"name":"Fixture","target":"FIX0","executable":"GAME.EXE"}))
+            helper=Path(tmp)/"inventory-test"
+            run("clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
+                "-fsanitize=undefined","-fno-sanitize-recover=undefined","-include",ROOT/"tests/host/desktop/replay_base.h",
+                "-I"+str(ROOT/"src/kernel/include"),ROOT/"apps/control/programs.c",ROOT/"apps/desktop/protocol.c",
+                ROOT/"tests/host/desktop/games_edition_test.c","-o",helper)
+            self.assertIn(b"PASS",run(helper,native).stdout)
+
+
+@unittest.skipUnless(all(shutil.which(t) for t in ("mkfs.fat", "mcopy", "mmd", "mdir", "fsck.fat", "mattrib")), "requires FAT tools")
+class GamesEditionTests(unittest.TestCase):
+    def setUp(self):
+        parent = ROOT / "build/host"; parent.mkdir(parents=True, exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(dir=parent, prefix="games-edition-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.titles, self.pins = installed_fixture(self.root)
+
+    def payloads(self):
+        return edition.payloads(self.root / "stage", self.root, expected_count=1)
+
+    def check_title(self, sanitizer):
+        sources, _, metadata = self.payloads()
+        image = self.root / "dos.img"
+        with image.open("wb") as stream: stream.truncate(16 * 1024**2)
+        run("mkfs.fat", "--invariant", "-F", "16", image)
+        installed = {n: p for n, p in sources.items() if n.startswith("/GAME/")}
+        edition.seed_dos(image, installed)
+        for row in self.titles[0]["installed"]["files"]:
+            data = run("mcopy", "-i", image, "::/GAME/FIX0/" + row["path"], "-").stdout
+            self.assertEqual(hashlib.sha256(data).hexdigest(), row["sha256"])
+        self.assertEqual(run("mcopy", "-i", image, "::/GAME/FIX0/SOUND.CFG", "-").stdout, b"port=220 irq=7\n")
+        self.assertEqual(metadata["registrations"], [{"title": "fixture0", "kind": "DOSC", "location": "dosc:C:\\GAME\\FIX0"}])
+        notice = sources["/system/licenses/games/fixture0/LICENSE.TXT"]
+        self.assertEqual(edition.digest(notice), self.pins[0]["licence"]["sha256"])
+        native = self.root / "native"
+        for name in ("Games", "Programs", "Windows/Start Menu/Programs/Games", "System", "system/settings"):
+            (native / name).mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(sources["/Windows/Start Menu/Programs/Games/FIX0.lnk"], native / "Windows/Start Menu/Programs/Games/FIX0.lnk")
+        helper = self.root / "inventory-test"
+        flags = ["-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
+                 "-include", ROOT / "tests/host/desktop/replay_base.h", "-fno-sanitize-recover=undefined",
+                 "-I" + str(ROOT / "src/kernel/include"), ROOT / "apps/control/programs.c",
+                 ROOT / "apps/desktop/protocol.c", ROOT / "tests/host/desktop/games_edition_test.c", "-o", helper]
+        run("clang", "-fsanitize=" + sanitizer, *flags)
+        result = run(helper, native)
+        self.assertIn(b"PASS", result.stdout)
+
+    def test_one_title_bytes_menu_notice_and_uninstall(self):
+        self.check_title("undefined")
+
+    def test_one_title_with_asan_and_lsan(self):
+        self.check_title("address,undefined")
+
+    def test_real_catalogue_and_original_notice_pins(self):
+        read = lambda name: json.loads((ROOT / name).read_text())
+        titles = edition.validate_catalogue(read(edition.CATALOG), read(edition.PINS))
+        self.assertEqual(len(titles), 20)
+        for title, pin in titles:
+            with self.subTest(title=title["id"]):
+                self.assertTrue(edition.notice_pins(title, pin, read))
+
+    def test_missing_changed_extra_or_linked_pin_names_title(self):
+        source = self.root / self.titles[0]["installed"]["directory"] / "SOUND.CFG"
+        original = source.read_bytes()
+        for case in ("missing", "changed", "extra", "symlink"):
+            with self.subTest(case=case):
+                source.write_bytes(original)
+                extra = source.parent / "EXTRA.TXT"
+                if case == "missing": source.unlink()
+                elif case == "changed": source.write_bytes(b"wrong settings")
+                elif case == "extra": extra.write_text("unlisted")
+                else:
+                    source.unlink(); source.symlink_to(source.parent / "GAME.EXE")
+                with self.assertRaisesRegex(ValueError, "fixture0"):
+                    self.payloads()
+                if source.is_symlink(): source.unlink()
+                extra.unlink(missing_ok=True)
+        source.write_bytes(original)
+        self.payloads()
+
+    def test_missing_catalogue_pins_or_terms_refused(self):
+        for field in ("files", "sha256", "terms_reviewed"):
+            titles, pins = deepcopy(self.titles), deepcopy(self.pins)
+            if field == "files": titles[0]["installed"]["files"] = []
+            elif field == "sha256": pins[0]["sha256"] = None
+            else: titles[0][field] = False
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "fixture0"):
+                edition.validate_catalogue({"schema_version": 1, "titles": titles}, {"schema_version": 1, "titles": pins}, 1)
+
+    def test_original_notice_from_pinned_archive_keeps_installed_copy(self):
+        original = b"Original package distribution terms\n"
+        folder = self.root / "third_party/games/fixture-package"; folder.mkdir(parents=True)
+        archive = folder / "fixture.zip"
+        with zipfile.ZipFile(archive, "w") as stream: stream.writestr("LICENSE.TXT", original)
+        pin = self.pins[0]
+        pin.update(package="fixture-package", archive=archive.name, size=archive.stat().st_size,
+                   sha256=edition.digest(archive))
+        pin["licence"]["sha256"] = hashlib.sha256(original).hexdigest()
+        (self.root / edition.PINS).write_text(json.dumps({"schema_version": 1, "titles": self.pins}))
+        sources, _, _ = self.payloads()
+        self.assertEqual(sources["/system/licenses/games/fixture0/LICENSE.TXT"].read_bytes(), original)
+        installed = sources["/GAME/FIX0/LICENSE.TXT"]
+        self.assertEqual(edition.digest(installed), self.titles[0]["installed"]["files"][-1]["sha256"])
+        archive.unlink()
+        with self.assertRaisesRegex(ValueError, "fixture0"):
+            self.payloads()
+
+    def test_capacity_refusal_before_installation(self):
+        image = self.root / "small.img"
+        with image.open("wb") as stream: stream.truncate(16 * 1024**2)
+        run("mkfs.fat", "--invariant", "-F", "16", image)
+        source = self.root / "huge"
+        with source.open("wb") as stream: stream.truncate(17 * 1024**2)
+        before = edition.digest(image)
+        with self.assertRaisesRegex(ValueError, "Insufficient DOS capacity"):
+            edition.seed_dos(image, {"/GAME/FIX0/HUGE.DAT": source})
+        self.assertEqual(edition.digest(image), before)
+
+    def test_larger_c_preserves_boot_and_files_and_seeds_above_128_mib(self):
+        image = self.root / "larger.img"
+        with image.open("wb") as stream: stream.truncate(128 * 1024**2)
+        run("mkfs.fat", "--invariant", "-F", "16", "-s", "8", "-g", "16/63", image)
+        marker = self.root / "BASE.TXT"; marker.write_bytes(b"Base contents preserved\n")
+        run("mcopy", "-i", image, marker, "::/BASE.TXT")
+        with image.open("rb") as stream: before_boot = stream.read(512)
+        geometry = edition.build_dos_image.resize_fat16(image, edition.GAMES_DOS_SECTORS)
+        self.assertEqual(geometry["disk_sectors"], 524288)
+        self.assertEqual(run("mcopy", "-i", image, "::/BASE.TXT", "-").stdout, marker.read_bytes())
+        with image.open("rb") as stream: after_boot = stream.read(512)
+        self.assertEqual(before_boot[62:], after_boot[62:])
+        huge = self.root / "HUGE.DAT"
+        with huge.open("wb") as stream: stream.truncate(129 * 1024**2)
+        capacity = edition.seed_dos(image, {"/GAME/FIX0/HUGE.DAT": huge}, edition.SAVE_HEADROOM)
+        self.assertGreater(capacity["required_bytes"], 128 * 1024**2)
+        self.assertGreaterEqual(capacity["available_bytes_after"], edition.SAVE_HEADROOM)
+        self.assertEqual(image.stat().st_size, 256 * 1024**2)
+        before = edition.digest(image)
+        with self.assertRaisesRegex(ValueError, "128–504"):
+            edition.build_dos_image.resize_fat16(image, edition.build_dos_image.MAX_SECTORS + 1)
+        self.assertEqual(edition.digest(image), before)
+
+    def test_partition_chs_tracks_resized_lba_endpoints(self):
+        volume = self.root / "base.part"
+        with volume.open("wb") as stream:
+            stream.truncate((262144 - 63) * 512)
+        run("mkfs.fat", "--invariant", "-F", "16", "-s", "8", "-g", "16/63", "-h", "63", volume)
+        marker = self.root / "BASE.TXT"; marker.write_bytes(b"Partition contents preserved\n")
+        run("mcopy", "-i", volume, marker, "::/BASE.TXT")
+        original = bytearray(512)
+        original[:16] = b"MBR bootstrap!!!"
+        original[446:462] = bytes((0x80, 1, 1, 0, 0x0e, 1, 0x41, 4)) + struct.pack("<II", 63, 262144 - 63)
+        original[510:] = b"\x55\xaa"
+        for sectors, endpoint in ((262144, (260, 1, 1)), (524288, (520, 2, 2)),
+                                  (edition.build_dos_image.MAX_SECTORS, (1023, 15, 63))):
+            with self.subTest(sectors=sectors):
+                image = self.root / "partition.img"
+                with image.open("wb") as dest, volume.open("rb") as source:
+                    dest.write(original); dest.seek(63 * 512)
+                    shutil.copyfileobj(source, dest)
+                edition.build_dos_image.resize_fat16(image, sectors)
+                with image.open("rb") as stream:
+                    mbr = stream.read(512)
+                def decode(at):
+                    head, packed, cylinder = mbr[at:at + 3]
+                    return cylinder | ((packed & 0xc0) << 2), head, packed & 0x3f
+                self.assertEqual(decode(447), (0, 1, 1))
+                self.assertEqual(decode(451), endpoint)
+                cylinder, head, sector = decode(451)
+                self.assertEqual((cylinder * 16 + head) * 63 + sector - 1, sectors - 1)
+                self.assertEqual(struct.unpack_from("<II", mbr, 454), (63, sectors - 63))
+                self.assertEqual(mbr[:447], original[:447])
+                self.assertEqual(mbr[450], original[450])
+                self.assertEqual(mbr[462:], original[462:])
+                self.assertEqual(run("mcopy", "-i", str(image) + "@@32256", "::/BASE.TXT", "-").stdout,
+                                 marker.read_bytes())
+                if sectors == 262144:
+                    self.assertEqual(mbr, original)
+                image.unlink()
+
+    def test_variant_fixture_preserves_canonical_bytes_and_manifest(self):
+        # The real builder, with only the clean-Git oracle and expected title count replaced.
+        nested = self.root / "dos.img"
+        with nested.open("wb") as stream: stream.truncate(16 * 1024**2)
+        run("mkfs.fat", "--invariant", "-F", "16", "-g", "16/63", "-h", "63", nested)
+        marker = self.root / "BASE.TXT"; marker.write_bytes(b"Original DOS payload\n")
+        run("mcopy", "-i", nested, marker, "::/BASE.TXT")
+        partitioned = self.root / "partitioned.img"
+        with partitioned.open("wb") as stream, nested.open("rb") as source:
+            mbr = bytearray(512); mbr[446] = 0x80; mbr[450] = 0x0e
+            struct.pack_into("<II", mbr, 454, 63, nested.stat().st_size // 512)
+            mbr[510:] = b"\x55\xaa"; stream.write(mbr); stream.seek(63 * 512)
+            shutil.copyfileobj(source, stream)
+        partitioned.replace(nested)
+        volume = self.root / "outer.fat"
+        with volume.open("wb") as stream: stream.truncate(320 * 1024**2)
+        run("mkfs.fat", "--invariant", "-a", "-F", "32", "-s", "8", "-R", "160", volume)
+        run("mmd", "-i", volume, "::/system"); run("mmd", "-i", volume, "::/system/dos")
+        run("mcopy", "-i", volume, nested, "::/system/dos/UNIFIED.IMG")
+        sidecar = self.root / "dos.sha"; sidecar.write_text(edition.digest(nested) + "\n")
+        run("mcopy", "-i", volume, sidecar, "::/system/dos/UNIFIED.SHA")
+        run("mcopy", "-i", volume, marker, "::/system/dos/BASE.TXT")
+        run("mattrib", "-i", volume, "+r", "::/system/dos/BASE.TXT")
+        folder = self.root / "build/f0"; folder.mkdir(parents=True)
+        base = folder / "ciukios.img"
+        with base.open("wb") as stream, volume.open("rb") as source:
+            mbr = bytearray(512); mbr[450] = 0x0c
+            struct.pack_into("<II", mbr, 454, 2048, volume.stat().st_size // 512); mbr[510:] = b"\x55\xaa"
+            stream.write(mbr); stream.seek(2048 * 512); shutil.copyfileobj(source, stream)
+        payloads = [{"path": n, "size": p.stat().st_size, "sha256": edition.digest(p)} for n, p in
+                    (("/system/dos/UNIFIED.IMG", nested), ("/system/dos/UNIFIED.SHA", sidecar),
+                     ("/system/dos/BASE.TXT", marker))]
+        payloads[-1]["attributes"] = 33
+        manifest = folder / "build-manifest.json"
+        manifest.write_text(json.dumps({"schema_version": 1, "git_revision": "a" * 40, "git_dirty": False,
+            "version": "1.0.0-beta.1", "image_sha256": edition.digest(base), "payloads": payloads}))
+        before = {p: edition.digest(p) for p in (base, manifest)}
+        real_payloads = edition.payloads
+        with patch.object(edition.build_image, "git_identity", return_value=("a" * 40, False)), \
+             patch.object(edition.build_image, "IMAGE_BYTES", base.stat().st_size), \
+             patch.object(edition, "payloads", side_effect=lambda stage, root: real_payloads(stage, root, expected_count=1)):
+            output = edition.build(self.root)
+        self.assertEqual({p: edition.digest(p) for p in before}, before)
+        record = json.loads((output / "build-manifest.json").read_text())
+        self.assertEqual(record["base_image_sha256"], before[base])
+        self.assertNotEqual(record["image_sha256"], before[base])
+        self.assertEqual(record["image_sha256"], edition.digest(output / "ciukios.img"))
+        self.assertEqual(record["games_edition"]["geometry"]["disk_sectors"], 524288)
+        self.assertEqual(record["games_edition"]["geometry"]["partition_start"], 63)
+        attributes = run("mattrib", "-i", edition.volume_name(output / "ciukios.img"), "::/system/dos/BASE.TXT").stdout.decode()
+        self.assertIn("R", attributes.split("::")[0])
+        self.assertGreaterEqual(record["games_edition"]["capacity"]["available_bytes_after"], edition.SAVE_HEADROOM)
+        self.assertEqual(record["games_edition"]["outer_capacity"]["disk_bytes"], (output / "ciukios.img").stat().st_size)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -9,6 +9,20 @@ int is5_join(char *p,const char *dir,const char *name) {
     unsigned at=0,n=length(dir);
     return append(p,IS5_PATH,&at,dir) && (!n || dir[n-1]=='\\' || dir[n-1]=='/' || append(p,IS5_PATH,&at,"\\")) && append(p,IS5_PATH,&at,name);
 }
+/* fx-wormsauto: the support DLLs keep the runtime (second) name of their
+ * archive member, which differs per engine version: ZDataI51.dll and
+ * _WUTL951.DLL for IS 5.1, ZDATAI5.DLL and _WUTL50.DLL for the 5.5/5.76
+ * engine of the Worms Armageddon CD (the original NE stub writes these;
+ * the 5.76 engine loads ZDATAI5.DLL beside itself and quits without it).
+ * WHICH 0 is the zdata member, 1 the WUTL member: a plain 8.3 leaf with the
+ * family prefix and a .dll extension, nothing else. */
+int is5_support_name(const char *leaf,unsigned which) {
+    const char *prefix=which?"_wutl":"zdata";unsigned n=length(leaf),p=length(prefix);
+    if(n<p+4 || n>12)return 0;
+    for(unsigned i=0;i<p;i++){char c=leaf[i]>='A'&&leaf[i]<='Z'?(char)(leaf[i]|32):leaf[i];if(c!=prefix[i])return 0;}
+    for(unsigned i=0;i<n-4;i++){char c=leaf[i];if(!((c>='0'&&c<='9')||((c|32)>='a'&&(c|32)<='z')||c=='_'))return 0;}
+    return leaf[n-4]=='.' && (leaf[n-3]|32)=='d' && (leaf[n-2]|32)=='l' && (leaf[n-1]|32)=='l';
+}
 int is5_arguments(char *p,unsigned cap,const char *source,const char *temp,const char *ini,const char *user) {
     unsigned at=0;
     /* IS5's private -f/-x1 operands are concatenated, including spaces. */

@@ -1,0 +1,104 @@
+/* Real object-table final retirement over production VFS/FAT. Only the
+ * transport/device and unrelated object families are fixture boundaries.
+ * SPDX-License-Identifier: GPL-2.0-only */
+#define FD_TABLE_STACK_TEST
+#include "../proc/files_test.c"
+#include <ciuki/w32_objects.h>
+#include <ciuki/w32_core.h>
+#include "../../../src/kernel/proc/win32/objects.c"
+#include "../../../src/kernel/proc/win32/records.c"
+/* f5-19b: this backend runs no NE launch; the Win16 group ledger has its
+ * own production tests (win16_kernel_test.c), so no process is a member. */
+void w32_win16_process_init(struct process *p) { (void)p; }
+void w32_win16_process_cleanup(struct process *p) { (void)p; }
+void w32_snapshot_destroy(struct w32_object *o) { (void)o; CHECK(false); }
+void w32_section_destroy(struct w32_object *o) { (void)o; CHECK(false); }
+void w32_queue_destroy(struct w32_object *o) { (void)o; CHECK(false); }
+void w32_messages_thread_died(struct proc_thread *t) { (void)t; }
+void w32_apc_contexts_cleanup(struct proc_thread *t) { (void)t; }
+void w32_diagnostic_exit(struct process *p) { (void)p; }
+void w32_diagnostic_cleanup(struct process *p) { (void)p; }
+void w32_services_cleanup(struct process *p) { (void)p; }
+void w32_views_cleanup(struct process *p) { (void)p; }
+void w32_changed_wake(void) {}
+void w32_timer_changed(void) {}
+void w32_wait_pump(void) { CHECK(false); }
+uint64_t w32_system_time(void) { CHECK(false);return 0; }
+static bool inject_close;
+static uint32_t saved_handle;
+uint32_t close_save_open(void)
+{
+    int fd=file_open(client,"/shortcut.lnk",O_CREAT|O_TRUNC|O_RDWR,0666); CHECK(fd>=0);
+    struct file_description *d=file_fd(client,fd);
+    struct w32_object *o=w32_object_new(W32_OBJ_FILE); CHECK(o);
+    d->object.retain(&d->object); o->u.file.description=d;
+    CHECK(!file_close(client,fd));
+    CHECK(!w32_handle_install(client,o,~0u,false,&saved_handle)); w32_release(o);
+    return saved_handle;
+}
+uint32_t close_save_write(uint32_t h,const void *buffer,uint32_t bytes)
+{
+    struct w32_object *o=w32_lookup(client_thread,h,W32_OBJ_FILE); CHECK(o);
+    size_t done=0; vfs_lock(&vfs,0);
+    int err=file_io_locked(o->u.file.description,(void *)buffer,bytes,true,false,0,&done);
+    vfs_unlock(&vfs); CHECK(!err && done==bytes);
+    CHECK(bytes>40 && !memcmp(buffer,"CIUKLNK3",8));
+    return (uint32_t)done;
+}
+int32_t close_save_dispatch(void *record,uint32_t bytes)
+{
+    struct ciuki_w32_object_args *a=record;
+    CHECK(bytes==sizeof(*a) && a->header.operation==W32_OBJECT && a->action==W32_OBJ_CLOSE);
+    struct w32_object *o=w32_lookup(client_thread,a->handle,W32_OBJ_FILE); CHECK(o);
+    if (inject_close) {
+        /* Force a real final-close directory publication. The pending delete
+         * and failed device flush are fault injection; the close error is
+         * produced by FAT, never synthesized by the transport or facade. */
+        o->u.file.description->delete_on_close=true;
+        disk[0].fail_flush=true;
+    }
+    return (int32_t)w32_object_call(client_thread,a);
+}
+extern void close_save_shell(uint32_t expected);
+static void duplicate_retirement(void)
+{
+    uint32_t first=close_save_open(),second;
+    struct w32_object *o=w32_lookup(client_thread,first,W32_OBJ_FILE); CHECK(o);
+    CHECK(!w32_handle_install(client,o,~0u,false,&second));
+    CHECK(close_save_write(first,"CIUKLNK3........................................",48)==48);
+    o->u.file.description->delete_on_close=true;
+    disk[0].fail_flush=true;
+    CHECK(!w32_handle_close(client,first));
+    CHECK(w32_lookup(client_thread,second,W32_OBJ_FILE));
+    unsigned flushes=disk[0].flush_calls;
+    CHECK(w32_handle_close(client,second)==1117 && disk[0].flush_calls>flushes);
+    CHECK(!w32_lookup(client_thread,second,W32_OBJ_FILE) && w32_handle_close(client,second)==6);
+}
+int main(int argc,char **argv)
+{
+    CHECK(argc==2); ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram);
+    controller.state=T_RUNNING;g_current=&controller;proc_init();
+    for (unsigned which=0;which<3;which++) {
+        CHECK(!fake_open(&disk[0],argv[1]));disk[0].undo_enabled=true;
+        CHECK(!cache_init(&cache,0));vfs_init(&vfs);
+        CHECK(!fat_mount(&volumes[0],&cache,&disk[0].dev,0,disk[0].dev.capacity,true));
+        CHECK(!vfs_attach(&vfs,2,&volumes[0]) && !files_attach(&vfs,&space));
+        client_thread=make_process(proc_supervisor(),&client);g_current=client_thread->task;g_current->state=T_RUNNING;
+        client->cwd=space->root;px_retain(client->cwd);client->cwd_retain=px_retain;client->cwd_release=px_release;
+        CHECK(!w32_process_init(client));
+        inject_close=which==1;
+        unsigned descriptions=file_description_count(),flushes=disk[0].flush_calls;
+        if (which<2) close_save_shell(inject_close?1117:0); else duplicate_retirement();
+        CHECK(!w32_lookup(client_thread,saved_handle,W32_OBJ_FILE));
+        CHECK(w32_handle_close(client,saved_handle)==6);
+        CHECK(file_description_count()==descriptions && !client->w32->handles);
+        if (which) CHECK(volumes[0].readonly && disk[0].flush_calls>flushes);
+        w32_process_cleanup(client);stop_collect(client);
+        CHECK(!w32_accounts.objects && !w32_accounts.handles && !w32_accounts.metadata_bytes);
+        vfs_destroy(&vfs);cache_destroy(&cache);fake_reset(&disk[0]);fake_close(&disk[0]);
+        CHECK(!pages_used && heap_blocks==1);
+    }
+    free(ram);
+    puts("PASS final-close publication: FAT flush failure -> CloseHandle ERROR_IO_DEVICE -> Save HRESULT; duplicate defers retirement; handles/descriptions released on success and failure");
+    return 0;
+}

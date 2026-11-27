@@ -415,7 +415,8 @@ def run_identity_text(row, context):
     lines = ['CiukiOS f5-15C run parameters', 'workload=' + row['id'], 'probe=' + context['probe'],
              'tier=' + context['tier'], 'scene=' + context['scene'], 'payload_sha256=' + context['payload_sha256'],
              'image_sha256=' + context['image_sha256'], 'calibrate=' + (context.get('calibrate') or 'none')]
-    return ('\r\n'.join(lines) + '\r\n').encode('ascii')
+    extra = context.get('observer_parameters', '')
+    return ('\r\n'.join(lines) + '\r\n' + extra).encode('ascii')
 
 
 def run_disk(row, fixture, directory, index, root, context):
@@ -427,8 +428,11 @@ def run_disk(row, fixture, directory, index, root, context):
     for key in ('payload_sha256', 'image_sha256'):
         if not re.fullmatch('[0-9a-f]{64}', context[key]):
             raise ValueError('run parameter disk needs a SHA-256 ' + key)
-    _, guest = operator_program.load(row['id'], root)
-    program = operator_program.compile_program(row['id'], guest, 'install' if context.get('calibrate') == 'install' else 'full')
+    if context['tier'] == 'titles':
+        guest, program = {'status': 'host-driven'}, ''
+    else:
+        _, guest = operator_program.load(row['id'], root)
+        program = operator_program.compile_program(row['id'], guest, 'install' if context.get('calibrate') == 'install' else 'full')
     staging = Path(directory) / ('win32-run-%d' % index)
     staging.mkdir()
     try:
@@ -469,7 +473,8 @@ def generate(fixture, directory, index=0, root=ROOT, context=None):
     directory = dos_fixtures.check_output(directory, root)
     directory.mkdir(parents=True, exist_ok=True)
     identity = payload_identity(scanned['files'])
-    text = identity_text(row['id'], media, identity)
+    text = (run_identity_text(row, {**context, 'payload_sha256': context.get('payload_sha256') or identity})
+            if context and context.get('tier') == 'titles' else identity_text(row['id'], media, identity))
     manifest = {'generator': GENERATOR, 'workload': row['id'], 'title': row['title'], 'media': media,
                 'source': source_kind, 'source_directory': str(source), 'redistribution': REDISTRIBUTION,
                 'licence_class': row['licence']['class'], 'disc_requirement': row['disc']['requirement'],

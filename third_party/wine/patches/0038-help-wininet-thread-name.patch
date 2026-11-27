@@ -1,0 +1,14 @@
+CiukiOS Help: omit the NT-only diagnostic name of WININET's collector.
+LGPL-2.1-or-later. Windows 98 has no SetThreadDescription; the upstream
+call ignores its result and has no connection-cache semantics.
+
+--- a/dlls/wininet/http.c
++++ b/dlls/wininet/http.c
+@@ -249,7 +249,6 @@
+ {
+     BOOL remaining_conns;
+ 
+-    SetThreadDescription(GetCurrentThread(), L"wine_wininet_collect_connections");
+     do {
+         /* FIXME: Use more sophisticated method */
+         Sleep(5000);

@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <sys/time.h>
+#include <unistd.h>
 #include "../../../sdk/libciuki/tz.c"
 #include "../../../src/kernel/lib/tzrule.c"
 #include <ciuki/tzdata.h>
@@ -16,6 +18,32 @@
 #undef mktime
 #undef tzset
 
+/* Exercise the production time() -> clock_gettime(CLOCK_REALTIME) path
+ * alongside localtime(). Host time records omit the target ABI's reserved
+ * padding word; the unused third initializer is ignored in this shim. */
+#define clock_gettime cu_clock_gettime
+#define clock_getres cu_clock_getres
+#define nanosleep cu_nanosleep
+#define sleep cu_sleep
+#define usleep cu_usleep
+#define time cu_time
+#define gettimeofday cu_gettimeofday
+#define _gettimeofday_r cu_gettimeofday_r
+#define clock cu_clock
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wexcess-initializers"
+#include "../../../sdk/libciuki/time.c"
+#pragma clang diagnostic pop
+#undef clock_gettime
+#undef clock_getres
+#undef nanosleep
+#undef sleep
+#undef usleep
+#undef time
+#undef gettimeofday
+#undef _gettimeofday_r
+#undef clock
+
 static unsigned checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s)\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
 
@@ -23,7 +51,7 @@ char *cu__tzname[2];
 long cu__timezone;
 int cu__daylight;
 static struct tm reent_tm;
-static struct _reent reent = {&reent_tm};
+static struct _reent reent = {._localtime_buf = &reent_tm};
 struct _reent *__getreent(void) { return &reent; }
 void __tz_lock(void) {}
 void __tz_unlock(void) {}
@@ -35,6 +63,15 @@ static char system_rule_text[64] = "CET-1CEST,M3.5.0,M10.5.0/3";
 static uint32_t system_flags = CIUKI_TIME_AUTO_DST;
 static int service_up = 1;
 static unsigned calls;
+static int64_t system_utc;
+uint32_t shim_clock_call(uint32_t clock, uintptr_t record)
+{
+    CHECK(clock == CLOCK_REALTIME);
+    *(struct timespec *)record = (struct timespec){.tv_sec = system_utc, .tv_nsec = 0};
+    return 0;
+}
+uint32_t shim_sleep_call(uintptr_t request, uintptr_t remaining)
+{ (void)request; (void)remaining; return (uint32_t)-38; }
 uint32_t shim_time_call(uintptr_t record, uint32_t size)
 {
     calls++;
@@ -72,6 +109,18 @@ static void compare(const char *tz)
 
 int main(void)
 {
+    /* Installed Italian zero-zone migration: the kernel now supplies UTC,
+     * while libc and the taskbar's UTC+offset display keep the RTC wall time. */
+    unsetenv("TZ"); cu_ready = 0;
+    system_utc = 1794601798;  /* trial wall calendar 21:29:58 -> 20:29:58 UTC */
+    time_t utc = 0;
+    CHECK(cu_time(&utc) == system_utc && utc == system_utc && cu_time(NULL) == utc);
+    struct tm wall, universal;
+    CHECK(cu_localtime_r(&utc, &wall) && wall.tm_hour == 21 && wall.tm_min == 29 && wall.tm_sec == 58);
+    CHECK(gmtime_r(&utc, &universal) && universal.tm_hour == 20 && universal.tm_min == 29);
+    system_utc = 1782900000;  /* summer: UTC 10:00, unchanged RTC/local 12:00 */
+    utc = cu_time(NULL);
+    CHECK(cu_localtime_r(&utc, &wall) && wall.tm_hour == 12 && wall.tm_isdst == 1);
     for (unsigned z = 0; z < CIUKI_TZ_ZONE_COUNT; z++) compare(ciuki_tz_zones[z].tz);
     compare("UTC0");
     /* Rome on both 2026 change days, by hand. */

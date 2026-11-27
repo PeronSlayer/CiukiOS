@@ -13,6 +13,20 @@ struct blkdev_stats {
     uint64_t dma, pio;
     uint32_t service[4], service_max_ms;
 };
+/* fx-dosvm-beta1: FAT sectors fat.c read through a logical provider, which
+ * has no block cache in front of FAT; shared by the volume and its private
+ * reader views. The device's fat_seq counts writes (fat.c's and the
+ * provider's own, blkdev_fat_changed); a slot is valid only for the fat_seq
+ * and media generation it was read under.
+ * fx-fatwindow: the window is not part of the device (1,088 bytes in every
+ * blkdev grew the kernel BSS by 173 KiB: system_storage, USB hosts[], ATA
+ * channels[]). The owner of a logical mount attaches its own window for the
+ * mount's lifetime and detaches it before the storage goes away; production
+ * owner: struct dos_file_volume (open .. close/discard/abandon). Without a
+ * window fat.c reads FAT through the provider, as before fx-dosvm-beta1. */
+#define BLKDEV_FAT_WINDOW 2u
+struct blkdev_fat_slot { uint32_t version, seq, generation; bool valid; uint64_t lba; uint8_t data[512]; };
+struct blkdev_fat_window { uint32_t next, hits, reads; struct blkdev_fat_slot slot[BLKDEV_FAT_WINDOW]; };
 struct blkdev {
     /* One sector, bounded polling, no locks/allocation/scheduler. Optional
      * emergency crash recorder only; failure is never retried. */
@@ -27,6 +41,14 @@ struct blkdev {
     int (*media_check)(struct blkdev *dev); /* optional, sleepable readiness */
     uint64_t capacity;                 /* number of sectors, not last LBA */
     uint32_t sector_size;              /* FAT/partition: 512; ATAPI: 2048 */
+    /* fx-usbstick r2 (I1): the medium's logical block size in bytes; 0 or 512
+     * means 512. As Linux bdev_logical_block_size (include/linux/blkdev.h,
+     * drivers/scsi/sd.c sd_read_capacity, v6.12): addressing (lba, count,
+     * capacity) stays in 512-byte units like Linux's sector_t
+     * (logical_to_sectors), but partition tables are read in logical blocks
+     * (block/partitions/msdos.c, efi.c) and a file system whose own sector is
+     * smaller than the logical block is refused (vfat, exfat, ntfs3). */
+    uint32_t logical_block_size;
     uint32_t media_generation;         /* zero for fixed disks; never recycled */
     enum blkdev_cache_state write_cache_state;
     bool quarantined;
@@ -48,7 +70,25 @@ struct blkdev {
      * retain value snapshots, never pointers to removable devices. */
     struct blkdev_stats stats;
     unsigned stats_unit; /* ATA master/slave; other single-device queues use 0 */
+    struct blkdev_fat_window *fat_window; /* not owned; see blkdev_fat_window_attach */
+    uint32_t fat_seq;
 };
+static inline void blkdev_fat_changed(struct blkdev *d) { __atomic_add_fetch(&d->fat_seq,1,__ATOMIC_RELEASE); }
+/* Before the mount that uses it: a stale pointer left by an earlier owner is
+ * replaced, never followed. Detach only removes the caller's own window. */
+static inline void blkdev_fat_window_attach(struct blkdev *d, struct blkdev_fat_window *w) {
+    memset(w,0,sizeof(*w)); __atomic_store_n(&d->fat_window,w,__ATOMIC_RELEASE); blkdev_fat_changed(d);
+}
+static inline void blkdev_fat_window_detach(struct blkdev *d, struct blkdev_fat_window *w) {
+    struct blkdev_fat_window *expected=w;
+    (void)__atomic_compare_exchange_n(&d->fat_window,&expected,(struct blkdev_fat_window *)0,false,__ATOMIC_ACQ_REL,__ATOMIC_RELAXED);
+}
+/* fx-usbstick r2 (I1): the medium's logical block size in bytes (512 when
+ * unset), Linux bdev_logical_block_size; a power of two from 512 to 4096
+ * (Linux sd_read_capacity accepts 512, 1024, 2048 and 4096). */
+static inline uint32_t blkdev_logical_block_size(const struct blkdev *d) {
+    return d && d->logical_block_size > 512 ? d->logical_block_size : 512;
+}
 static inline int blkdev_range(struct blkdev *d, uint64_t lba, uint32_t n) {
     if (!d || (d->sector_size != 512 && d->sector_size != 2048) || !n || lba >= d->capacity || n > d->capacity-lba) return -FS_EINVAL;
     return d->quarantined ? -FS_EQUARANTINED : 0;
@@ -112,11 +152,23 @@ struct blk_queue {
     uint32_t last_record, max_bytes, limit_bytes;
     uint32_t floor_bytes; /* f1-96: adaptive split never goes below this */
     bool busy, stopped, record_dirty;
+    /* fx-idlework: the counters of the last published record. A trickle of
+     * completed requests (fewer than BLK_RECORD_BURST, nothing cancelled,
+     * timed out or refused) waits for the BLK_RECORD_IDLE_MS heartbeat. */
+    struct blk_queue_stats recorded;
     struct task *worker;
     struct ktimer report_timer;
     uint32_t report_generation;
     const char *name;
 };
+/* fx-idlework: the boot log's own publication (one aligned write and its
+ * barrier, a few requests) marked the queue dirty, its 5 s record was a
+ * protected line that started the next immediate log write, and an idle
+ * system wrote the disk every 5-10 s for ever. Only queued work, a burst or
+ * an abnormal counter keeps the 5 s cadence. */
+#define BLK_RECORD_MS 5000u
+#define BLK_RECORD_BURST 16u
+#define BLK_RECORD_IDLE_MS 600000u
 void blk_queue_init(struct blk_queue *, const char *name, uint32_t max_bytes);
 /* f1-96: a controller whose single command cannot meet the reader budget
  * (a full-speed USB 64 KiB command takes about 65 ms) pins its admitted

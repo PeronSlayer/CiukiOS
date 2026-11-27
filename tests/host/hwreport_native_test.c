@@ -105,11 +105,16 @@ int main(int argc,char **argv)
     generation=7; assert(!unlink(p));
     path(p,"/CIUKILOG.TMP"); f=fopen(p,"wb"); assert(f && fputs("keep archive",f)>=0 && !fclose(f));
     assert(!hr_native_save(n,"replacement\n",12) && n->archive_result==-EEXIST);
-    n->pci_names=strdup("{\"8086:1237\": \"PCI name\"}"); n->usb_names=strdup("{\"1234:0001\": \"USB name\"}");
+    /* fx-areafix2 item 8: a subsystem entry names the device only when both subsystem ids match. */
+    n->pci_names=strdup("{\"8086:1237:1014:022d\": \"Subsystem name\", \"8086:1237\": \"PCI name\"}");
+    n->usb_names=strdup("{\"1234:0001\": \"USB name\"}");
     assert(n->pci_names && n->usb_names);
-    char product[64]; assert(!device_name(n,1,0x8086,0x1237,product,sizeof(product)) && !strcmp(product,"PCI name"));
-    assert(!device_name(n,3,0x1234,1,product,sizeof(product)) && !strcmp(product,"USB name"));
-    assert(device_name(n,1,0,0,product,sizeof(product))==-ENOENT);
+    char product[64]; assert(!device_name(n,1,0x8086,0x1237,0,0,product,sizeof(product)) && !strcmp(product,"PCI name"));
+    assert(!device_name(n,1,0x8086,0x1237,0x1014,0x022d,product,sizeof(product)) && !strcmp(product,"Subsystem name"));
+    assert(!device_name(n,1,0x8086,0x1237,0x1014,0x0209,product,sizeof(product)) && !strcmp(product,"PCI name"));
+    assert(!device_name(n,1,0x8086,0x1237,0x022d,0x1014,product,sizeof(product)) && !strcmp(product,"PCI name"));
+    assert(!device_name(n,3,0x1234,1,0,0,product,sizeof(product)) && !strcmp(product,"USB name"));
+    assert(device_name(n,1,0,0,0,0,product,sizeof(product))==-ENOENT);
     /* /System/BUILD.TXT: missing, present, exactly at the bound, and oversized. */
     {
         char build[HR_BUILD_MAX+1]; size_t length=99;

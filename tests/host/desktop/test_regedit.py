@@ -18,7 +18,7 @@ class RegeditTests(unittest.TestCase):
             directory = work / "registry"
             directory.mkdir()
             env = dict(os.environ, TMPDIR=str(work), ASAN_OPTIONS="detect_leaks=0")
-            sources = [ROOT / "tests/host/desktop/regedit_test.c", ROOT / "apps/regedit/app.c",
+            sources = [ROOT / "tests/host/desktop/regedit_test.c", ROOT / "apps/regedit/app.c", ROOT / "apps/regedit/cmdline.c",
                        *sorted((ROOT / "sdk/libreg").glob("*.c")),
                        *(ROOT / "apps/libdeskui" / (s + ".c") for s in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")),
                        ROOT / "apps/desktop/compositor.c", ROOT / "apps/desktop/theme.c"]
@@ -27,7 +27,10 @@ class RegeditTests(unittest.TestCase):
                             "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                             "-I", str(work / "include"), "-I", str(ROOT / "src/kernel/include"), *map(str, sources),
                             "-o", str(binary)], check=True, env=env)
-            subprocess.run([str(binary), str(directory)], check=True, env=env)
+            result = subprocess.run([str(binary), str(directory)], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr[-4000:])
+            self.assertIn("PASS fx-rtfm round 3 REGEDIT command line:", result.stdout)
+            self.assertIn("PASS fx-rtfm round 4 REGEDIT message boxes:", result.stdout)
 
 if __name__ == "__main__":
     unittest.main()

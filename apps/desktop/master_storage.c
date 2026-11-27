@@ -16,6 +16,7 @@
 #include <pthread.h>
 #include "master_registry.h"
 #include "sound_storage.h"
+#include "personal_dir.h"
 
 #define MASTER_WORK_BYTES (4u * 1024u * 1024u)
 union master_block { struct { size_t bytes; int available; } h; max_align_t alignment; };
@@ -91,21 +92,30 @@ struct rt *reg_hardware(uint64_t previous)
 
 /* sec-user-05 (user-security-contract.md K-Q8): mixer levels are a session
  * preference. A profile session saves them in its own personal Desktop root
- * (CIUKI_PROFILE_SETTINGS, owner-writable, under the committed profile) and
+ * (the directory of CIUKI_PROFILE_SETTINGS, <profile>/Settings/Desktop.reg,
+ * owner-writable, under the committed profile; fx-endsave) and
  * the desktop applies them again when the session starts. The machine
  * default (System\Audio, read by the kernel at boot, and SYSTEM/AUDIO.CFG) is
  * never written by an ordinary session; only a profile-less bootstrap
  * desktop keeps the machine root, which the registry broker admits for
  * administrators alone. */
 #define PERSONAL_AUDIO_KEY "Desktop\\Audio"
-static const char *personal_settings(void)
+#define PERSONAL_DIRECTORY_MAX 256u
+/* fx-endsave: CIUKI_PROFILE_SETTINGS is the desktop.cfg file; the personal
+ * root is the directory holding it (reg_settings_directory), never the file
+ * name itself, which sec-user-05 turned into a directory. */
+static const char *personal_settings(char out[PERSONAL_DIRECTORY_MAX])
 {
-    const char *s=getenv("CIUKI_PROFILE_SETTINGS");
-    return s && s[0]=='/' && strlen(s)<200 ? s : NULL;
+    /* fx-settings-save: CIUKI_PROFILE_SETTINGS (session desktop), else the
+     * CIUKI_SETTINGS a program started by the desktop receives
+     * (personal_dir.h); never the machine settings file. */
+    const char *s=desk_personal_settings();
+    if (!s) return NULL;
+    return reg_settings_directory(s,out,PERSONAL_DIRECTORY_MAX) ? NULL : out;
 }
-static struct reg_root *preference_root(const char *directory,const char **key)
+static struct reg_root *preference_root(const char *directory,const char **key,char personal_dir[PERSONAL_DIRECTORY_MAX])
 {
-    const char *personal=personal_settings();
+    const char *personal=personal_settings(personal_dir);
     *key=personal ? PERSONAL_AUDIO_KEY : CIUKI_MASTER_KEY;
     return personal ? reg_open_root_at("Desktop",personal) : reg_open_root_at("System",directory);
 }
@@ -120,8 +130,8 @@ int master_preference_save(const char *directory,unsigned left,unsigned right,un
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
     workspace_reset();
-    const char *key;
-    struct reg_root *r=preference_root(directory,&key);
+    const char *key; char personal[PERSONAL_DIRECTORY_MAX];
+    struct reg_root *r=preference_root(directory,&key,personal);
     int result=r ? reg_set_int32(r,key,CIUKI_MASTER_VALUE,ciuki_master_pack(left,right,mute)) : -1;
     error=errno; reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock); errno=error; return result;
@@ -130,55 +140,162 @@ int master_preference_save(const char *directory,unsigned left,unsigned right,un
 /* Each source preference is one registry transaction, using the same bounded
  * private libreg instance as the master. No partially updated stereo pair. */
 #include <ciuki/abi.h>
-static int line_value_name(char key[16],unsigned line,unsigned recording)
+/* Private on-disk record: version, selected mixer line (0 keeps the current
+ * mux), then packed Mic/Line/CD/Mix stereo levels. -1 means no saved level. */
+struct recording_preferences { uint32_t version, selected; int32_t levels[4]; };
+static const unsigned recording_lines[]={CIUKI_MIXER_MIC,CIUKI_MIXER_LINE,CIUKI_MIXER_CD,CIUKI_MIXER_WAVE};
+static void recording_preferences_load(struct reg_root *r,const char *key,struct recording_preferences *out)
 {
-    if (recording) snprintf(key,16,"Recording");
-    else snprintf(key,16,"Source%u",line);
-    return 0;
+    *out=(struct recording_preferences){.version=1,.levels={-1,-1,-1,-1}};
+    struct recording_preferences saved; size_t n=sizeof(saved);
+    if (!reg_get_binary(r,key,"RecordingLevels",&saved,&n) && n==sizeof(saved) && saved.version==1 &&
+        (!saved.selected || saved.selected==CIUKI_MIXER_MIC || saved.selected==CIUKI_MIXER_LINE ||
+         saved.selected==CIUKI_MIXER_CD || saved.selected==CIUKI_MIXER_WAVE)) {
+        *out=saved; return;
+    }
+    /* Upgrade the former shared Recording value, without changing its mux. */
+    int32_t packed; unsigned l,right,mute;
+    if (reg_get_int32(r,key,"Recording",&packed) ||
+        !ciuki_master_unpack(packed&0xffffff,&l,&right,&mute)) return;
+    unsigned source=((uint32_t)packed>>24)&7u;
+    for (unsigned i=0;i<4;i++) if (recording_lines[i]==source) {
+        out->selected=source; out->levels[i]=packed&0xffffff;
+    }
 }
 int line_preference_save(const char *directory,const struct ciuki_mixer_line *line)
 {
-    if (!line || line->line<1 || line->line>5 || line->recording>1 || (line->recording && line->line==CIUKI_MIXER_MIDI) || line->left>100 || line->right>100 || line->mute>1 || line->selected>1) { errno=EINVAL; return -1; }
+    if (!line || line->line<1 || line->line>CIUKI_MIXER_TREBLE || line->recording>1 || (line->recording && (line->line==CIUKI_MIXER_MIDI || line->line>=CIUKI_MIXER_MIC_BOOST)) || line->left>100 || line->right>100 || line->mute>1 || line->selected>1) { errno=EINVAL; return -1; }
+    if(line->line==CIUKI_MIXER_MIC_BOOST && (line->recording || line->mute || line->selected ||
+        line->left!=line->right || (line->left!=0 && line->left!=100))){errno=EINVAL;return -1;}
+    if (line->line>=CIUKI_MIXER_BASS && (line->mute || line->selected || line->left!=line->right)) { errno=EINVAL;return -1; }
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
     workspace_reset();
-    char name[16]; line_value_name(name,line->line,line->recording);
-    int32_t value=ciuki_master_pack(line->left,line->right,line->mute) | (line->recording ? (int32_t)(line->line<<24) : 0);
-    const char *key;
-    struct reg_root *r=preference_root(directory,&key);
-    int result=r ? reg_set_int32(r,key,name,value) : -1;
+    const char *key; char personal[PERSONAL_DIRECTORY_MAX];
+    struct reg_root *r=preference_root(directory,&key,personal);
+    int result=-1;
+    if (r && line->recording) {
+        struct recording_preferences saved; recording_preferences_load(r,key,&saved);
+        for (unsigned i=0;i<4;i++) if (recording_lines[i]==line->line)
+            saved.levels[i]=ciuki_master_pack(line->left,line->right,line->mute);
+        if (line->selected) saved.selected=line->line;
+        result=reg_set_binary(r,key,"RecordingLevels",&saved,sizeof(saved));
+        /* audio_lines_load() restores the machine's recording source at boot
+         * from the legacy packed value: keep it for the selected line. */
+        for (unsigned i=0;!result && saved.selected && i<4;i++)
+            if (recording_lines[i]==saved.selected && saved.levels[i]>=0)
+                result=reg_set_int32(r,key,"Recording",saved.levels[i]|(int32_t)(saved.selected<<24));
+    } else if (r) {
+        char name[16]; snprintf(name,sizeof(name),"Source%u",line->line);
+        result=reg_set_int32(r,key,name,ciuki_master_pack(line->left,line->right,line->mute));
+    }
     error=errno; reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock); errno=error; return result;
 }
 /* sec-user-05: the session's saved levels, applied through the desktop's
- * designated mixer control fd (session scope, never a machine save). Absent
+ * designated mixer descriptor (observer for recording, delegated control
+ * for playback/master; session scope, never a machine save). Absent
  * values keep the current machine default. Returns the number of levels
  * applied, or -1 with errno when the personal root cannot be read. */
 int mixer_preferences_restore(int fd,int (*apply)(int,unsigned,void *,size_t))
 {
-    const char *personal=personal_settings();
+    char directory[PERSONAL_DIRECTORY_MAX];
+    const char *personal=personal_settings(directory);
     if (!personal || fd<0 || !apply) return 0;
     int error=pthread_mutex_lock(&workspace_lock);
     if (error) { errno=error; return -1; }
     workspace_reset();
     struct reg_root *r=reg_open_root_at("Desktop",personal);
     int applied=0; error=r ? 0 : errno;
+    /* fx-animfluid round 4: the master, every line and the recording levels
+     * from the open's snapshot; unheld, each value refreshed the root (a
+     * dozen whole-file reads at every session start). A failed hold only
+     * leaves the reads unheld. */
+    if (r) (void)reg_hold(r);
     int32_t packed; unsigned left, right, mute;
     if (r && !reg_get_int32(r,PERSONAL_AUDIO_KEY,CIUKI_MASTER_VALUE,&packed) && ciuki_master_unpack(packed,&left,&right,&mute)) {
         struct ciuki_mixer_master m={.version=1,.size=sizeof(m),.left=left,.right=right,.mute=mute};
         if (!apply(fd,0,&m,sizeof(m))) applied++;
     }
-    for (unsigned i=0; r && i<6; i++) {
-        char name[16]; line_value_name(name,i<5 ? i+1 : 0,i==5);
-        if (reg_get_int32(r,PERSONAL_AUDIO_KEY,name,&packed)) continue;
-        unsigned source=i<5 ? i+1 : ((uint32_t)packed>>24)&7u;
-        if (!ciuki_master_unpack(packed&0xffffff,&left,&right,&mute) || source<1 || source>5) continue;
-        struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=source,.recording=i==5,
-            .left=left,.right=right,.mute=mute,.selected=i==5};
+    for (unsigned i=1; r && i<=CIUKI_MIXER_TREBLE; i++) {
+        char name[16]; snprintf(name,sizeof(name),"Source%u",i);
+        if (reg_get_int32(r,PERSONAL_AUDIO_KEY,name,&packed) ||
+            !ciuki_master_unpack(packed,&left,&right,&mute)) continue;
+        struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=i,
+            .left=left,.right=right,.mute=mute};
         if (!apply(fd,1,&line,sizeof(line))) applied++;
+    }
+    if (r) {
+        struct recording_preferences saved; recording_preferences_load(r,PERSONAL_AUDIO_KEY,&saved);
+        for (unsigned i=0;i<4;i++) {
+            if (!ciuki_master_unpack(saved.levels[i],&left,&right,&mute)) continue;
+            struct ciuki_mixer_line line={.version=1,.size=sizeof(line),.line=recording_lines[i],.recording=1,
+                .left=left,.right=right,.mute=mute,.selected=saved.selected==recording_lines[i]};
+            if (!apply(fd,1,&line,sizeof(line))) applied++;
+        }
     }
     reg_close_root(r);
     pthread_mutex_unlock(&workspace_lock);
     if (error) { errno=error; return -1; }
     return applied;
+}
+
+/* fx-endsave: repair a profile written by the sec-user-05 layout defect.
+ * Its personal Desktop root was created as <settings>/Desktop.reg, which made
+ * the settings FILE name (<profile>/Settings/desktop.cfg) a directory; every
+ * later replacement of desktop.cfg then failed with EISDIR (POSIX rename:
+ * "newpath is an existing directory, but oldpath is not a directory"), so
+ * the desktop said "Settings not saved: Is a directory (21)" at each log-off
+ * and could not read its settings at the next session start.
+ *
+ * The stray root is first recovered by libreg (an interrupted commit is
+ * completed or rolled back), then moved to its place beside desktop.cfg
+ * unless a root already lives there (that one is newer: only fixed code
+ * writes it). The emptied directory is removed; a directory still holding
+ * anything else is renamed aside to "<settings>.old", never deleted, so the
+ * settings file can be written again. Returns 1 repaired, 0 nothing to do,
+ * -1 with errno. Called at session start before any reader or writer. */
+int personal_root_repair(const char *settings)
+{
+    struct stat st;
+    if (!settings || settings[0]!='/' || strlen(settings)>=200) { errno=EINVAL; return -1; }
+    if (stat(settings,&st)) return errno==ENOENT ? 0 : -1;
+    if (!S_ISDIR(st.st_mode)) return 0;
+    char parent[PERSONAL_DIRECTORY_MAX], stray[PERSONAL_DIRECTORY_MAX+16], target[PERSONAL_DIRECTORY_MAX+16];
+    if (reg_settings_directory(settings,parent,sizeof(parent))) return -1;
+    snprintf(stray,sizeof(stray),"%s/Desktop.reg",settings);
+    snprintf(target,sizeof(target),"%s/Desktop.reg",parent);
+    int error=pthread_mutex_lock(&workspace_lock);
+    if (error) { errno=error; return -1; }
+    workspace_reset();
+    struct reg_root *r=reg_open_root_at("Desktop",settings);   /* reg_load runs reg_recover */
+    int recovered=r!=NULL;
+    reg_close_root(r);
+    pthread_mutex_unlock(&workspace_lock);
+    if (recovered && !stat(stray,&st) && S_ISREG(st.st_mode)) {
+        if (stat(target,&st)) {
+            if (errno!=ENOENT) return -1;
+            if (rename(stray,target)) return -1;
+            (void)sync_installed(target);
+        }
+    }
+    if (!rmdir(settings)) { (void)sync_directory(settings); return 1; }
+    if (errno!=ENOTEMPTY && errno!=EEXIST) return -1;
+    char aside[PERSONAL_DIRECTORY_MAX+8];
+    /* A previous repair may have kept unrelated content. Never replace its
+     * backup (even an empty directory); use the next free bounded name. The
+     * profile startup owns this migration before its writers are started. */
+    unsigned slot;
+    for (slot=0;slot<100;slot++) {
+        if (slot) snprintf(aside,sizeof(aside),"%s.old.%u",settings,slot);
+        else snprintf(aside,sizeof(aside),"%s.old",settings);
+        if (stat(aside,&st)) {
+            if (errno!=ENOENT) return -1;
+            break;
+        }
+    }
+    if (slot==100) { errno=EEXIST; return -1; }
+    if (rename(settings,aside)) return -1;
+    (void)sync_directory(settings);
+    return 1;
 }

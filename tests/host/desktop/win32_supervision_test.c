@@ -13,6 +13,7 @@
 #include "host_socket_undef.h"
 #undef SOCK_RAW
 #undef MSG_TRUNC
+#undef MSG_OOB
 #undef MSG_PEEK
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL
@@ -25,8 +26,11 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 /* This fixture exercises the real registry transport/supervision, never UI
  * or process launching. ASan retains the restart callback table as a root. */
 int ciuki_channel_pair(int *fds){(void)fds;assert(0);return -1;}
-void desk_shell_message(struct desktop *d,const char *title,const char *text,int error)
+void desk_shell_notice(struct desktop *d,const char *title,const char *text,int error)
 {(void)d;(void)title;(void)text;(void)error;assert(0);}
+void desk_shell_notice_dialog(struct desktop *d,const char *title,const char *text,int icon,int kind,uint32_t pid,uint32_t flags,const char *details)
+{(void)d;(void)title;(void)text;(void)icon;(void)kind;(void)pid;(void)flags;(void)details;assert(0);}
+
 int ciuki_proc_list(void *p,uint32_t n){(void)p;(void)n;assert(0);return -1;}
 static const char *binary,*directory;
 static int endpoint=-1;

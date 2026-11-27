@@ -21,6 +21,8 @@
  * read-only parser below feeds the ACPI S5 register fallback
  * (core/power_acpi_s5.c), consulted only after the active provider.
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/bootstat.h>
+#pragma weak bootstat_clean_shutdown
 #include <ciuki/abi.h>
 #include <ciuki/power.h>
 #include <ciuki/boot_info.h>
@@ -40,8 +42,26 @@
 #include <ciuki/blackbox.h>
 #include <ciuki/uaddr.h>
 #include <ciuki/power_source.h>
+#include <ciuki/power_sleep.h>
 #include <ciuki/ata_power.h>
+#include <ciuki/power_stage.h>
 #pragma weak blackbox_checkpoint
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_shutdown
+#pragma weak hangdiag_stop
+/* fx-t34-reboot (core/power_stage.c, drivers/video/attempt.c, fbdev.c),
+ * weak for the harnesses without them. */
+#pragma weak power_watchdog_arm
+#pragma weak power_previous_shutdown_report
+#pragma weak reboot_discover
+#pragma weak reboot_plan_report
+extern void display_attempt_shutdown(bool) __attribute__((weak));
+extern unsigned display_attempts_open(void) __attribute__((weak));
+extern void fbdev_attempts_shutdown(bool) __attribute__((weak));
+extern bool fbdev_attempts_busy(void) __attribute__((weak));
+extern void fbdev_attempts_settle(bool, uint32_t) __attribute__((weak));
+extern int fbdev_power_stop(uint32_t bound_ms) __attribute__((weak));
+extern void dosvm_image_end_session(bool ending) __attribute__((weak));
 #endif
 
 #define ACPI_TABLE_MAX   (256u * 1024u)   /* a DSDT above this is refused */
@@ -294,6 +314,57 @@ static const uint8_t *fadt_locate(acpi_map_fn map, void *ctx, uint32_t rsdp_phys
     *root = (struct acpi_root){table_root, len, width};
     return fadt;
 }
+int acpi_reset_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
+                     struct acpi_reset_register *out, const char **why)
+{
+    struct acpi_root root;
+    uint32_t len = 0;
+    *out = (struct acpi_reset_register){0};
+    const uint8_t *fadt = fadt_locate(map, ctx, rsdp_phys, &root, &len, why);
+    if (!fadt) return -ENOTSUP;
+    *why = "reset-absent";
+    if (fadt[8] < 2 || len < 129 || !(rd32(fadt + 112) & (1u << 10))) return -ENOTSUP;
+    *why = "reset-gas";
+    if (fadt[117] != 8 || fadt[118] || fadt[119] > 1) return -ENOTSUP;
+    struct acpi_reset_register r = {
+        .address = rd32(fadt + 120) | (uint64_t)rd32(fadt + 124) << 32,
+        .space = fadt[116], .value = fadt[128]
+    };
+    *why = "reset-address";
+    if (r.space == 0) {
+        /* This kernel maps physical device addresses below 4 GiB. */
+        if (!r.address || r.address > UINT32_MAX) return -ENOTSUP;
+    } else if (r.space == 1) {
+        if (!r.address || r.address > 0xffffu) return -ENOTSUP;
+    } else if (r.space == 2) {
+        /* GAS PCI address: segment=0, device@32, function@16, byte@0.
+         * Only conventional bus-0 configuration is reachable via CF8/CFC. */
+        if ((r.address >> 32) > 31 || ((r.address >> 16) & 0xffffu) > 7 ||
+            (r.address & 0xffffu) > 255) return -ENOTSUP;
+    } else return -ENOTSUP;
+    *out = r;
+    *why = "ok";
+    return 0;
+}
+/* fx-brightset: the DSDT alone (RSDP, RSDT or XSDT, FACP and DSDT checked
+ * as acpi_soft_off_parse does), for read-only AML signature checks. */
+int acpi_dsdt_locate(acpi_map_fn map, void *ctx, uint32_t rsdp_phys, const uint8_t **dsdt, uint32_t *dsdt_len,
+                     const char **why)
+{
+    struct acpi_root tables;
+    uint32_t fadt_len = 0;
+    *dsdt = 0; *dsdt_len = 0;
+    const uint8_t *fadt = fadt_locate(map, ctx, rsdp_phys, &tables, &fadt_len, why);
+    if (!fadt) return -ENOTSUP;
+    uint32_t phys = rd32(fadt + 40);
+    if (!phys && fadt_len >= 148 && !rd32(fadt + 144)) phys = rd32(fadt + 140);
+    *why = "dsdt";
+    const uint8_t *t = table(map, ctx, phys, "DSDT", 36, ACPI_TABLE_MAX, dsdt_len);
+    if (!t) return -ENOTSUP;
+    *dsdt = t;
+    *why = "ok";
+    return 0;
+}
 int acpi_soft_off_parse(acpi_map_fn map, void *ctx, uint32_t rsdp_phys,
                         struct acpi_soft_off *out, const char **why)
 {
@@ -424,7 +495,17 @@ bool acpi_firmware_extent(const struct ciuki_e820 *map, unsigned count, uint32_t
 
 #if !defined(POWER_HOST) || defined(POWER_HOST_RUNTIME)
 extern int power_devices_quiesce_terminal(void) __attribute__((weak));
+/* fx-ota netlog: the last records, the storage flush's included, reach the
+ * LAN collector before the network is quiesced (bounded; nothing waits when
+ * netlog is off). */
+extern int netlog_flush(uint32_t) __attribute__((weak));
+#define POWER_NETLOG_FLUSH_MS 1000u
 extern int ata_power_quiesce(void) __attribute__((weak));
+/* fx-hlautorun (core/power_quiesce.c, weak for the harnesses without it):
+ * which quiesce step refused, and the read-only preflight that logs the
+ * step expected to refuse while the boot log still reaches the disk. */
+extern void power_devices_refusal(struct power_refusal *) __attribute__((weak));
+extern int power_devices_quiesce_preflight(struct power_refusal *) __attribute__((weak));
 extern int audio_settings_flush(void) __attribute__((weak));
 /* fx-acpioff: the ACPI S5 register fallback (core/power_acpi_s5.c), weak so
  * host harnesses without it keep the two-provider behaviour. Provider order
@@ -443,7 +524,49 @@ static uint32_t power_progress;
 static void power_checkpoint(void)
 { if (blackbox_checkpoint) (void)blackbox_checkpoint(); }
 void power_discover(void)
-{ klog("[power] ACPI/APM ownership and soft-off qualification belong to the power_source provider"); }
+{
+    klog("[power] ACPI/APM ownership and soft-off qualification belong to the power_source provider");
+    /* fx-t34-reboot: where the previous boot's shutdown stopped. */
+    if (power_previous_shutdown_report) power_previous_shutdown_report();
+    if (reboot_discover) reboot_discover();
+}
+/* fx-t34-reboot: past the storage stop every stage first leaves a durable
+ * black-box record (the raw sectors stay writable until the ATA fence, the
+ * last step), so the next boot names the stage a hang stopped at
+ * (power_stage.c). Also called by core/power_quiesce.c for each step. */
+static const char *power_stage_kind = "reboot";
+void power_shutdown_stage(const char *name)
+{
+    /* Last opportunity for a durable method plan. It is deliberately not
+     * described as an attempt: the disk fence and the reset are later. */
+    if (power_stage_kind[0] == 'r' && name[0] == 'd' && name[1] == 'i' && name[2] == 's' && name[3] == 'k' &&
+        !name[4] && reboot_plan_report) reboot_plan_report();
+    klog("[power] shutdown stage=%s kind=%s", name, power_stage_kind);
+    power_checkpoint();
+}
+/* standby, called by core/power_quiesce.c after every reversible restore. */
+void power_resume_record(int ata, int usb, int audio, int net, int result)
+{
+    klog("[power] devices resume ata=%d usb=%d audio=%d net=%d result=%d", ata, usb, audio, net, result);
+}
+/* fx-t34-reboot, called by core/power_quiesce.c after the DOS display owner
+ * returned: a restart returns the accelerator to its firmware state (engine
+ * idle, command interface off, firmware registers), as before a VBE mode
+ * change (fx-q3vbe: the T23's video BIOS must find the chip the way it left
+ * it), so a CPU-only reset's video POST runs on a known chip. Best effort
+ * and bounded: a failed stop is recorded, never a refusal; the hard reset
+ * follows. A power off keeps the display: the desktop still shows "It is
+ * now safe to turn off your computer" when no soft-off exists. */
+#define POWER_DISPLAY_STOP_MS 2000u
+static bool display_stop_wanted;
+void power_shutdown_display(void)
+{
+    if (!display_stop_wanted || !fbdev_power_stop) return;
+    display_stop_wanted = false;
+    power_shutdown_stage("display");
+    int e = fbdev_power_stop(POWER_DISPLAY_STOP_MS);
+    klog("[power] display stop result=%d", e);
+}
 #ifndef POWER_HOST
 int32_t power_status_query(uint32_t address, uint32_t bytes)
 {
@@ -458,21 +581,116 @@ int32_t power_status_query(uint32_t address, uint32_t bytes)
 #endif
 /* fx-5: call 73 is one sequence. A concurrent request is refused with EBUSY
  * (nothing changed; the desktop retries). Completed stages are latched so a
- * repeated request resumes after them: storage once durable is not flushed
+ * repeated request resumes after them: a completed storage phase is not run
  * again, and a stopped machine goes straight to reset or soft-off. */
-static bool power_running, storage_flushed;
+static bool power_running, storage_flushed; /* storage phase completed, including a failed terminal barrier */
+static int storage_flush_error;
+static const char *storage_state(void)
+{ return storage_flushed ? storage_flush_error ? "failed" : "durable" : "pending"; }
 static uint32_t power_requests;
+/* fx-hlautorun: the component (CIUKI_POWER_COMPONENT_*) and instance that
+ * refused the last REBOOT/OFF, reported in QUERY bits 8-23, so the logon
+ * screen and the desktop can name it; cleared by each new attempt. */
+static uint32_t power_refused_bits;
+static const char *power_component_name(uint32_t component)
+{
+    switch (component) {
+    case CIUKI_POWER_COMPONENT_STORAGE: return "storage";
+    case CIUKI_POWER_COMPONENT_NETWORK: return "network";
+    case CIUKI_POWER_COMPONENT_AUDIO: return "audio";
+    case CIUKI_POWER_COMPONENT_USB: return "usb";
+    case CIUKI_POWER_COMPONENT_DISK: return "ata";
+    case CIUKI_POWER_COMPONENT_PROVIDER: return "provider";
+    default: return "none";
+    }
+}
+static void power_refused(const char *stage, uint32_t component, uint32_t instance, int error)
+{
+    power_refused_bits = (component << CIUKI_POWER_REFUSED_SHIFT & CIUKI_POWER_REFUSED_MASK) |
+                         (instance << CIUKI_POWER_INSTANCE_SHIFT & CIUKI_POWER_INSTANCE_MASK);
+    klog("[power] shutdown refused stage=%s component=%s instance=%u error=%d",
+         stage, power_component_name(component), instance, error);
+}
+/* fx-reboot-busy: the request's remaining deadline bounds every storage
+ * wait (fs/mount.c storage_sync_within); UINT32_MAX keeps their own bounds. */
+extern int storage_sync_within(uint32_t budget_ms) __attribute__((weak));
+static uint32_t flush_budget_ms = UINT32_MAX;
 static int flush_storage(void)
 {
     if (storage_flushed) return 0;
     struct storage *s = storage_get();
     if (!s || !s->ready) return 0;
-    int e = storage_sync();
-    if (e) { klog("[power] storage flush failed: %d", e); power_checkpoint(); }
-    else storage_flushed = true;
+    int e = storage_sync_within && flush_budget_ms != UINT32_MAX ? storage_sync_within(flush_budget_ms) : storage_sync();
+    if (e) { power_refused("flush", CIUKI_POWER_COMPONENT_STORAGE, 0, e); klog("[power] storage flush failed: %d", e); power_checkpoint(); }
+    /* fx-shutdownL: a failed final barrier may already have stopped the
+     * writer and detached the pager. Returning to the caller strands the
+     * machine. Preserve the failure and finish device stop/reset/soft-off;
+     * FAT's dirty/error flags must not be described as a clean dismount. */
+    if (!e || s->stopped) {
+        storage_flushed = true;
+        storage_flush_error = e;
+        if (e) klog("[power] storage is stopped with error=%d; continuing shutdown with dirty volumes",e);
+        return 0;
+    }
     return e;
 }
-static int power_sequence(bool off)
+/* fx-reboot-busy (proc/power_end.c, weak for the harnesses without the
+ * process table): the Windows 98/XP ExitWindowsEx model asks every program,
+ * remote session and service to end (SIGTERM, then SIGKILL past the grace)
+ * before the final flush, within a budget that keeps the desktop's call
+ * under its 15 s timeout, and retries the flush when a holder remains,
+ * naming it; only then is the restart refused, and every refusal or failure
+ * reopens process creation and restarts the console session. Only a caller
+ * with the shutdown right starts it. */
+extern int power_end_quiesce_storage(struct process *, int (*)(uint32_t)) __attribute__((weak));
+extern void power_end_release(int, const char *) __attribute__((weak));
+extern int power_shutdown_right(struct process *, uint32_t) __attribute__((weak));
+/* fx-t34-reboot: an acceleration attempt still between its durable BEGIN and CLEAR
+ * markers when storage stops would be read at the next boot as a failed
+ * attempt and turn acceleration off. Before the first flush, after the
+ * programs ended, no new attempt may begin (attempt.c refuses BEGIN), a 3D
+ * qualification in progress is cancelled (its cancellation clears its
+ * marker), and the shutdown waits, bounded, for the attempts in progress to
+ * end. A refused shutdown reopens both (power_syscall). */
+#define POWER_ATTEMPT_SETTLE_MS 2000u
+static bool attempts_settled;
+static void settle_display_attempts(uint32_t bound_ms)
+{
+    if (attempts_settled || !display_attempt_shutdown) return;
+    attempts_settled = true;
+    display_attempt_shutdown(true);
+    if (fbdev_attempts_shutdown) fbdev_attempts_shutdown(true);
+    uint64_t end = deadline_after_ms(bound_ms);
+    unsigned waited = 0;
+    bool busy = fbdev_attempts_busy && fbdev_attempts_busy();
+    while (busy && !deadline_passed(end)) {
+        task_sleep_ms(10); waited += 10;
+        busy = fbdev_attempts_busy();
+    }
+    /* fx-q3cpu round 8: the runtime attempts a driver keeps while its engine
+     * runs (the Savage shadow=1 status area) end here, the programs ended. */
+    if (fbdev_attempts_settle) fbdev_attempts_settle(true, bound_ms > waited ? bound_ms - waited : 10u);
+    klog("[accel] shutdown attempts busy=%u open=%u waited_ms=%u bound_ms=%u", busy,
+         display_attempts_open ? display_attempts_open() : 0, waited, bound_ms);
+}
+static void release_display_attempts(void)
+{
+    if (!attempts_settled) return;
+    attempts_settled = false;
+    display_attempt_shutdown(false);
+    if (fbdev_attempts_shutdown) fbdev_attempts_shutdown(false);
+    if (fbdev_attempts_settle) fbdev_attempts_settle(false, POWER_ATTEMPT_SETTLE_MS);
+}
+static int flush_within(uint32_t remaining_ms)
+{
+    if (!storage_flushed)
+        settle_display_attempts(remaining_ms / 4 < POWER_ATTEMPT_SETTLE_MS ? remaining_ms / 4 : POWER_ATTEMPT_SETTLE_MS);
+    flush_budget_ms = remaining_ms;
+    int e = flush_storage();
+    flush_budget_ms = UINT32_MAX;
+    return e;
+}
+static int power_sequence(bool off, struct process *caller)
 {
     int e;
     if (!(power_progress & CIUKI_POWER_STOPPED)) {
@@ -483,35 +701,103 @@ static int power_sequence(bool off)
             int a = audio_settings_flush();
             if (a) klog("[power] audio settings not saved: %d", a);
         }
-        e = flush_storage();
-        /* EBUSY before any irreversible step: the session continues intact. */
-        if (e) { if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN; return e; }
+        /* fx-hlautorun: the flush below shuts BOOT.LOG down; a step the
+         * quiesce will refuse whatever happens is logged now, while the
+         * record still reaches the disk. The sequence itself is unchanged. */
+        if (power_devices_quiesce_preflight && !storage_flushed) {
+            struct power_refusal r = {0};
+            if (power_devices_quiesce_preflight(&r))
+                klog("[power] preflight refusal expected stage=quiesce component=%s instance=%u error=%d",
+                     power_component_name(r.component), r.instance, r.error);
+        }
+        /* The end stage and up to three flushes, all inside the request's
+         * one deadline (12 s from the console, 60 s remote). */
+        if (!power_end_quiesce_storage && !storage_flushed) settle_display_attempts(POWER_ATTEMPT_SETTLE_MS);
+        e = power_end_quiesce_storage && !storage_flushed ? power_end_quiesce_storage(caller, flush_within) : flush_storage();
+        /* EBUSY after the last attempt is still a refusal before any storage
+         * change: the requester (desktop Force, the remote shell) may ask
+         * again, and new programs may start again meanwhile. */
+        if (e) {
+            if (e != -EBUSY) power_progress = CIUKI_POWER_UNCERTAIN;
+            return e;
+        }
+        /* fx-t34-reboot: the point of no return. A restart must now end in
+         * a reset whatever a later stage does: the watchdog bounds them all
+         * (a power off keeps its safe-to-turn-off end state instead). */
+        power_stage_kind = off ? "off" : "reboot";
+        if (!off && power_watchdog_arm) power_watchdog_arm(POWER_RESTART_WATCHDOG_MS);
+        /* fx-hangdiag: the breadcrumb names the orderly end before the
+         * last records leave. fx-hangdiag2: the TCO and the NMI detector
+         * stop here (the restart watchdog above bounds a restart). */
+        if (hangdiag_shutdown) hangdiag_shutdown(off);
+        /* Review L5: after the storage flush, so its records reach the LAN
+         * too; before the quiesce stops the network. At most 1 s. */
+        power_shutdown_stage("netlog");
+        if (netlog_flush) (void)netlog_flush(POWER_NETLOG_FLUSH_MS);
+        /* fx-ota L2: an orderly shutdown of an unconfirmed (held) start is
+         * not a failed start for the loader's Last Known Good count. */
+        power_shutdown_stage("bootstat");
+        if (bootstat_clean_shutdown) bootstat_clean_shutdown();
         power_progress = CIUKI_POWER_UNCERTAIN;
+        /* fx-t34-reboot: a restart also stops the display accelerator
+         * (power_shutdown_display, inside the terminal quiesce). */
+        display_stop_wanted = !off;
         e = power_devices_quiesce_terminal ? power_devices_quiesce_terminal() : -ENOTSUP;
-        if (e) { klog("[power] native quiesce failed: %d", e); power_checkpoint(); return -EBUSY; }
+        if (e) {
+            struct power_refusal r = {0};
+            if (power_devices_refusal) power_devices_refusal(&r);
+            power_refused("quiesce", r.component, r.instance, r.error ? r.error : e);
+            klog("[power] native quiesce failed: %d", e);
+            power_checkpoint();
+            /* fx-reboot-busy: past the point of no return (storage flushed
+             * and stopped) nothing restarts from the stopped disk. A restart
+             * resets anyway (the hard PCI reset first, it stops the bus
+             * masters the failed stop left); a power off ends in Windows 98's
+             * "It is now safe to turn off your computer". */
+            if (!off) {
+                klog("[power] point of no return: storage is stopped and the device stop failed (error %d); restarting anyway", e);
+                power_checkpoint();
+                int h = kernel_reboot_pci_only();
+                klog("[power] stage=reset after hard reset result=%d fallback=8042-triple-fault", h); power_checkpoint();
+                kernel_reboot();
+            }
+            klog("[power] point of no return: storage is %s and stopped, the device stop failed (error %d); it is now safe to turn off your computer", storage_state(), e);
+            /* fx-hangdiag2: an end state (Linux SYS_HALT stops watchdogs too). */
+            if (hangdiag_stop) hangdiag_stop("off");
+            power_progress = CIUKI_POWER_STOPPED;
+            power_checkpoint(); return -ENOTSUP;
+        }
         power_progress = CIUKI_POWER_STOPPED;
         /* The orderly-shutdown proof for every provider: ACPI S5 and APM Off. */
         power_source_mark_stopped();
     }
+    /* The record text is anchored by the acceptance suites; kernel_reboot
+     * uses the bounded ACPI/8042/CF9/triple fallback (fx-reboot43). */
     if (!off) { klog("[power] stage=reset fallback=8042-triple-fault"); power_checkpoint(); kernel_reboot(); }
     struct power_source_snapshot provider; power_source_snapshot(&provider);
     const char *name = provider.provider == POWER_SOURCE_ACPI ? "acpi" : provider.provider == POWER_SOURCE_APM ? "apm" : "none";
     bool active = power_source_can_off(), fallback = s5_fallback_ready();
     if (!active && !fallback) {
         klog("[power] no qualified soft-off provider=%s acpi_s5=%s; devices stopped, safe to turn off", name, s5_fallback_state());
+        if (hangdiag_stop) hangdiag_stop("off");   /* fx-hangdiag2: an end state, as above */
         power_checkpoint(); return -ENOTSUP;
     }
+    /* fx-hangdiag: no reset may interrupt the soft-off (Linux stops the
+     * watchdog for SYS_POWER_OFF too). */
+    if (hangdiag_stop) hangdiag_stop("off");
     if (active) {
         klog("[power] stage=%s-off state=quiescent", name); power_checkpoint();
         e = power_source_soft_off();
+        if (e && !fallback) power_refused("soft-off", CIUKI_POWER_COMPONENT_PROVIDER, 0, e);
         klog("[power] %s soft-off returned error=%d; stopped devices and leases retained", name, e); power_checkpoint();
         if (!fallback) return e;
         klog("[power] stage=acpi-s5-off provider=fallback after=%s error=%d", name, e);
     } else klog("[power] stage=acpi-s5-off provider=fallback state=quiescent unqualified=%s", name);
     power_checkpoint();
     int fallback_error = power_s5_fallback_off(false);
-    klog("[power] acpi s5 fallback returned error=%d; stopped devices and leases retained", fallback_error); power_checkpoint();
     if (!active || fallback_error != -ENOTSUP) e = fallback_error;
+    if (e && e != -ENOTSUP) power_refused("soft-off", CIUKI_POWER_COMPONENT_PROVIDER, 0, e);
+    klog("[power] acpi s5 fallback returned error=%d; stopped devices and leases retained", fallback_error); power_checkpoint();
     return e;
 }
 /* T23 trial c42f556e (docs/validation/t23-win32-hang-shutdown-2026-10-25.md):
@@ -532,20 +818,21 @@ static int power_sequence(bool off)
 static int power_force(bool off, uint32_t pid)
 {
     klog("[power] forced %s requested by pid %u running=%u progress=%u storage=%s", off ? "power off" : "reboot",
-         pid, power_running, power_progress, storage_flushed ? "durable" : "pending");
+         pid, power_running, power_progress, storage_state());
     if (!storage_flushed) {
         uint64_t end = deadline_after_ms(POWER_FORCE_FLUSH_MS);
         int e;
         while ((e = storage_sync_bounded(end)) == -EAGAIN && !deadline_passed(end)) task_sleep_ms(10);
         klog("[power] forced flush result=%d", e == -EAGAIN ? -ETIMEDOUT : e);
     }
+    if (netlog_flush) (void)netlog_flush(POWER_NETLOG_FLUSH_MS);
     int fence;
     {
         uint64_t end = deadline_after_ms(POWER_FORCE_QUIESCE_MS);
         while ((fence = power_source_quiesce_dma(end)) == -EAGAIN && !deadline_passed(end)) task_sleep_ms(10);
         if (fence == -EAGAIN) fence = -ETIMEDOUT;
-        /* Review 4, finding 5: the platform step is the suspend-capable stop
-         * (network, audio, USB); the ATA storage fence is terminal and runs
+        /* The platform step is the terminal stop (network, audio, USB),
+         * separate from APM critical suspend. The ATA fence runs
          * here, on the forced path only, whatever the platform step said. */
         int devices = fence;
         int disks = ata_power_quiesce ? ata_power_quiesce() : 0;
@@ -573,8 +860,16 @@ static int power_force(bool off, uint32_t pid)
         }
     }
     bool active = power_source_can_off(), fallback = s5_fallback_ready();
-    if (!active && !fallback) { klog("[power] forced off: no soft-off provider acpi_s5=%s", s5_fallback_state()); return -ENOTSUP; }
+    if (!active && !fallback) {
+        klog("[power] forced off: no soft-off provider acpi_s5=%s", s5_fallback_state());
+        if (hangdiag_stop) hangdiag_stop("off");   /* fx-hangdiag2: devices fenced, an end state */
+        return -ENOTSUP;
+    }
     if (fence) { klog("[power] forced off refused: devices not quiescent (error %d); turn the computer off with its power button", fence); return -EBUSY; }
+    /* fx-hangdiag2: no watchdog reset may interrupt the forced soft-off (the
+     * orderly path stops it the same way). The phase is kept: a forced end
+     * is not an orderly shutdown for the next boot's report. */
+    if (hangdiag_stop) hangdiag_stop("off");
     power_source_mark_emergency_stopped();
     int e = -ENOTSUP;
     if (active) {
@@ -594,8 +889,14 @@ static int power_force(bool off, uint32_t pid)
 }
 /* Session desktop coordinates local actions, including Guest. SYSTEM Setup
  * and the fixed logon roles have their separate, bounded power routes. */
+extern bool security_sshd_lineage(const struct process *) __attribute__((weak)); /* fx-ota ssh */
+#include <ciuki/power_system.h>   /* fx-sshfix round 2: power_sleep_now, power_system_slept */
+#include <ciuki/session_events.h> /* fx-sshfix round 3: power_settings_changed */
 static bool power_authorized(const struct process *caller)
 {
+    /* fx-ota ssh: the SSH service lineage (reboot/shutdown commands of the
+     * remote shell) shares the bounded SYSTEM route (REBOOT, OFF). */
+    if (security_sshd_lineage && security_sshd_lineage(caller)) return true;
     return security_device_desktop(caller) ||
         (security_device_setup(caller) && setup_mode && setup_mode()) ||
         (security_device_system(caller) && (security_role(caller) == CIUKI_SECURITY_ROLE_LOGON ||
@@ -626,13 +927,20 @@ int power_policy_apply(struct ciuki_power_policy *p)
          p->disk_seconds, p->applied_seconds, p->disks, p->refused, p->error, e);
     return e;
 }
+/* fx-sshfix round 3: saves of the machine's power.cfg (power_system.h). */
+static uint32_t power_settings_saves;
+void power_settings_changed(void)
+{
+    uint32_t f = irq_save(); power_settings_saves++; irq_restore(f);
+    if (session_event_signal) session_event_signal(SESSION_POWER);
+}
 void power_events_fill(struct ciuki_power_events *out)
 {
     struct power_source_counters c; power_source_counters(&c);
     out->sleep_requests = c.sleep_requests; out->battery_low = c.battery_low; out->critical = c.critical;
     out->resumes = c.resumes; out->status_changes = c.status_changes;
     out->standby_reason = power_source_standby_reason();
-    out->disk_seconds = disk_seconds; out->reserved = 0;
+    out->disk_seconds = disk_seconds; out->settings = power_settings_saves;
 }
 /* Stand by only where the provider and every native DMA driver qualified
  * (power_source_standby_reason); the provider's standby owns the device
@@ -716,27 +1024,72 @@ int32_t power_record_call(uint32_t action, uint32_t address, uint32_t bytes)
     return copy_to_user(address, &p, sizeof(p));
 }
 #endif
+/* The body of call 73 STANDBY, CANCEL_STANDBY and HIBERNATE: one power
+ * transition at a time, never after the stop latch. fx-sshfix round 2: also
+ * the system power manager's own sleep when nobody is logged on
+ * (proc/power_system.c), with QUERY's sleep capability bits. */
+static int32_t power_sleep_run(uint32_t action, bool *ran)
+{
+    if (action != CIUKI_POWER_STANDBY && action != CIUKI_POWER_CANCEL_STANDBY && action != CIUKI_POWER_HIBERNATE) return -EINVAL;
+    uint32_t f=irq_save(); bool busy=power_running || power_progress;
+    if (!busy) power_running=true;
+    irq_restore(f);
+    if (busy) return -EBUSY;
+    if (ran) *ran=true;
+    int e=action==CIUKI_POWER_CANCEL_STANDBY ? power_source_cancel_standby() :
+        action==CIUKI_POWER_HIBERNATE ? power_source_hibernate() : power_standby();
+    f=irq_save(); power_running=false; irq_restore(f);
+    return e;
+}
+int32_t power_sleep_now(uint32_t action) { return power_sleep_run(action, 0); }
+int32_t power_syscall(uint32_t action);
+uint32_t power_sleep_capabilities(void)
+{
+    return (uint32_t)power_syscall(CIUKI_POWER_QUERY) & (CIUKI_POWER_CAN_STANDBY | CIUKI_POWER_CAN_HIBERNATE);
+}
 int32_t power_syscall(uint32_t action)
 {
     struct process *caller = proc_current();
     /* Both take the same orderly path below: storage flush, native device
      * quiesce, the stopped latch, then reset or the active provider's
      * soft-off (ACPI S5 or APM Off). */
+    /* fx-reboot-busy: LOGON names the logged-off session it acts for. */
+    uint32_t session = action >> CIUKI_POWER_SESSION_SHIFT;
+    action &= CIUKI_POWER_ACTION_MASK;
+    if (session && action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF) return -EINVAL;
     if (action == CIUKI_POWER_QUERY)
-        return power_progress | CIUKI_POWER_CAN_REBOOT | (power_can_off() ? CIUKI_POWER_CAN_OFF : 0) |
+        return power_progress | power_refused_bits | CIUKI_POWER_CAN_REBOOT | (power_can_off() ? CIUKI_POWER_CAN_OFF : 0) |
                (!(power_progress & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN)) &&
-                power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE ? CIUKI_POWER_CAN_STANDBY : 0);
+                power_source_standby_reason() == CIUKI_POWER_STANDBY_AVAILABLE ? CIUKI_POWER_CAN_STANDBY : 0) |
+               (!(power_progress & (CIUKI_POWER_STOPPED | CIUKI_POWER_UNCERTAIN)) &&
+                power_source_can_hibernate() ? CIUKI_POWER_CAN_HIBERNATE : 0);
     if (!power_authorized(caller)) return -EPERM;
     if (security_device_system(caller) && !security_device_setup(caller) &&
-        action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF) return -EPERM;
-    if (action == CIUKI_POWER_STANDBY || action == CIUKI_POWER_CANCEL_STANDBY) {
-        uint32_t f=irq_save(); bool busy=power_running || power_progress;
-        if (!busy) power_running=true;
+        action != CIUKI_POWER_REBOOT && action != CIUKI_POWER_OFF &&
+        action != CIUKI_POWER_END_SESSION && action != CIUKI_POWER_CANCEL_END_SESSION) return -EPERM;
+    if (action == CIUKI_POWER_END_SESSION || action == CIUKI_POWER_CANCEL_END_SESSION) {
+        uint32_t f = irq_save();
+        bool busy = power_running || power_progress;
+        if (!busy && dosvm_image_end_session) dosvm_image_end_session(action == CIUKI_POWER_END_SESSION);
         irq_restore(f);
-        if (busy) return -EBUSY;
-        int e=action==CIUKI_POWER_CANCEL_STANDBY ? power_source_cancel_standby() : power_standby();
-        f=irq_save(); power_running=false; irq_restore(f);
+        return busy ? -EBUSY : 0;
+    }
+    if (action == CIUKI_POWER_STANDBY || action == CIUKI_POWER_CANCEL_STANDBY || action == CIUKI_POWER_HIBERNATE) {
+        bool ran = false;
+        int32_t e = power_sleep_run(action, &ran);
+        /* fx-sshfix round 2: the system power request this desktop claimed
+         * (proc/power_system.c) learns that its sleep ran and how it ended. */
+        if (ran && action != CIUKI_POWER_CANCEL_STANDBY && power_system_slept) power_system_slept(caller, action, e);
         return e;
+    }
+    /* fx-reboot-busy (Windows XP SeShutdownPrivilege): Guest never, a remote
+     * caller only as an administrator, a standard user only while no other
+     * user's session or remote shell would be ended. */
+    if (session && !(security_device_system(caller) && security_role(caller) == CIUKI_SECURITY_ROLE_LOGON)) return -EPERM;
+    if ((action == CIUKI_POWER_REBOOT || action == CIUKI_POWER_OFF || action == CIUKI_POWER_FORCE_REBOOT ||
+         action == CIUKI_POWER_FORCE_OFF) && power_shutdown_right) {
+        int right = power_shutdown_right(caller, session);
+        if (right) return right;
     }
     if (action == CIUKI_POWER_FORCE_REBOOT || action == CIUKI_POWER_FORCE_OFF)
         return power_force(action == CIUKI_POWER_FORCE_OFF, caller->pid);
@@ -749,8 +1102,22 @@ int32_t power_syscall(uint32_t action)
     irq_restore(f);
     if (busy) { klog("[power] %s request by pid %u refused: sequence in progress", off ? "power off" : "reboot", caller->pid); return -EBUSY; }
     klog("[power] %s requested by pid %u attempt=%u progress=%u storage=%s", off ? "power off" : "reboot", caller->pid,
-         attempt, power_progress, storage_flushed ? "durable" : "pending");
-    int e = power_sequence(off);
+         attempt, power_progress, storage_state());
+    power_refused_bits = 0;
+    int e = power_sequence(off, caller);
+    /* fx-reboot-busy: a refusal before the storage flush completed reopens
+     * process creation and restarts the services and the console session.
+     * Past the point of no return (storage flushed and stopped) nothing
+     * restarts from the stopped disk: the caller shows the safe-to-turn-off
+     * end state. A successful reset never returns here. */
+    struct storage *volumes = storage_get();
+    bool stopped = storage_flushed || (volumes && volumes->stopped);
+    if (e && !stopped) {
+        release_display_attempts();
+        if (power_end_release)
+            power_end_release(e, power_component_name((power_refused_bits & CIUKI_POWER_REFUSED_MASK) >> CIUKI_POWER_REFUSED_SHIFT));
+    } else if (e)
+        klog("[power] point of no return: storage is stopped; programs are not restarted (error %d)", e);
     f = irq_save(); power_running = false; irq_restore(f);
     return e;
 }

@@ -4,9 +4,35 @@
 #include "../user32/user32_test.c"
 #undef main
 #include "input_tables.h"
+#include "layout_vectors.h"
+#include "../../../../apps/desktop/keymap.h"
+#include "../../../../apps/desktop/input_vk.h"
 #include <w32/dinput.h>
 #include <w32/input_bridge.h>
+#include <stdbool.h>
 static unsigned notifications;
+static unsigned play_queued,play_state,play_buffered;
+extern void observer_bridge_begin(unsigned,unsigned,unsigned);
+extern void observer_bridge_input(const char *);
+extern bool observer_bridge_delivered(void);
+extern bool observer_bridge_pending(void);
+static bool observe_lifecycle;
+void host_play_input_observe(const char *event,const char *module,const char *detail)
+{
+  if (strcmp(event,"play") || strcmp(module,"dinput.dll")) return;
+  if (!strncmp(detail,"queue-",6)) play_queued++;
+  else if (!strncmp(detail,"state-",6)) play_state++;
+  else if (!strncmp(detail,"input-",6)) play_buffered++;
+  else if (!strncmp(detail,"clear-",6)) {}
+  else CHECK(0);
+  if (observe_lifecycle) observer_bridge_input(detail);
+}
+static unsigned language_changes;
+static uintptr_t language_hkl;
+static LRESULT W32API layout_procedure(HWND h,UINT m,WPARAM wp,LPARAM lp) {
+  if(m==0x51) {language_changes++;language_hkl=(uintptr_t)lp;}
+  return procedure(h,m,wp,lp);
+}
 BOOL W32API SetEvent(HANDLE h) {
   CHECK(h == (HANDLE)77);
   notifications++;
@@ -24,6 +50,19 @@ static void di_event(HWND h, UINT opcode, UINT type, UINT code, int x, int y,
   w32_copy(values, &e, 40);
   event(w, opcode, values, 10);
   u32_pump();
+}
+/* The same packet left in the channel for the next USER pump. */
+static void di_event_queued(HWND h, UINT opcode, UINT type, UINT code, int x,
+                            int y, DWORD stamp) {
+  struct u32_window *w = u32_window(h);
+  struct ciuki_input_event e = {.type = type,
+                                .code = code,
+                                .value = x,
+                                .value2 = y,
+                                .monotonic_ns = (uint64_t)stamp * 1000000};
+  UINT values[10] = {0};
+  w32_copy(values, &e, 40);
+  event(w, opcode, values, 10);
 }
 static unsigned enum_count, enum_size;
 static BOOL W32API count_object(const void *record, void *context) {
@@ -72,6 +111,9 @@ static void layouts(void) {
     CHECK(MapVirtualKeyA('Q', 0) == 0x10 && MapVirtualKeyA('Q', 2) == 'Q');
     CHECK(MapVirtualKeyA(0x36, 3) == 161 && MapVirtualKeyA(0xe01d, 3) == 163);
     CHECK(MapVirtualKeyA(165, 0) == 0x38);
+    /* fx-l10n: key names follow the thread's layout (kbdit names in Italian);
+     * the loop above leaves the Italian layout selected, these are kbdus. */
+    u32_layout = 0;
     CHECK(GetKeyNameTextA(0x11d0000, name, 64) && !strcmp(name, "Right Ctrl"));
     CHECK(GetKeyNameTextA(0x37 << 16 | 1u << 24, name, 64) &&
           !strcmp(name, "Print Screen"));
@@ -92,10 +134,132 @@ static void layouts(void) {
   puts("PASS pinned US/Italian scan VK DIK lParam characters; spacing accents "
        "and dead-key composition");
 }
+static void extended_layouts(void) {
+  uintptr_t list[CIUKI_LAYOUT_COUNT];WCHAR out[2];uint16_t ansi;uint8_t keys[256]={0};
+  shared_input[DESK_INPUT_INSTALLED-1]=CIUKI_LAYOUT_ALL;
+  u32_input_snapshot(shared_input);
+  ActivateKeyboardLayout(0x04090409,0x100);
+  CHECK(GetKeyboardLayoutList(0,0)==CIUKI_LAYOUT_COUNT);
+  CHECK(GetKeyboardLayoutList(CIUKI_LAYOUT_COUNT,list)==CIUKI_LAYOUT_COUNT);
+  for(UINT k=0;k<sizeof(source_layouts)/sizeof(source_layouts[0]);k++) {
+    const struct layout_identity *r=&source_layouts[k];
+    const struct ciuki_layout_info *info=ciuki_keymap_info(r->layout);
+    CHECK(info->klid==r->klid && info->hkl==r->hkl);
+    BOOL found=0;
+    for(UINT i=0;i<CIUKI_LAYOUT_COUNT;i++)if(list[i]==r->hkl)found=1;
+    CHECK(found);
+  }
+  CHECK(GetKeyboardLayoutList(1,list)==1 && !GetKeyboardLayoutList(-1,list));
+  for(UINT k=0;k<CIUKI_LAYOUT_COUNT;k++) {
+    uintptr_t old=GetKeyboardLayout(0),h=ciuki_keymap_info(k)->hkl;
+    for (UINT scan=0;scan<=0x200;scan++)
+      CHECK(u32_scan_vk(k,scan)==ciuki_input_vk(k,scan));
+    unsigned before=language_changes;
+    CHECK(ActivateKeyboardLayout(h,0)==old && GetKeyboardLayout(0)==h);
+    CHECK(old==h || (language_changes>before && language_hkl==h));
+    char name[9],expected[9];snprintf(expected,sizeof(expected),"%08X",ciuki_keymap_info(k)->klid);
+    CHECK(GetKeyboardLayoutNameA(name) && !strcmp(name,expected));
+  }
+  CHECK(ActivateKeyboardLayout(1,0)==ciuki_keymap_info(CIUKI_LAYOUT_COUNT-1)->hkl);
+  CHECK(GetKeyboardLayout(0)==ciuki_keymap_info(0)->hkl);
+  CHECK(ActivateKeyboardLayout(0,0)==ciuki_keymap_info(0)->hkl);
+  CHECK(GetKeyboardLayout(0)==ciuki_keymap_info(CIUKI_LAYOUT_COUNT-1)->hkl);
+  CHECK(!ActivateKeyboardLayout(0xdeadbeef,0));
+  CHECK(MapVirtualKeyExA(0x15,1,0x04070407)=='Z');
+  CHECK(MapVirtualKeyExA(0x10,1,0x040c040c)=='A');
+  CHECK(MapVirtualKeyExA('M',0,0x040c040c)==0x27);
+  CHECK(MapVirtualKeyExA(0x32,1,0x040c040c)==0xbc);
+  CHECK(ToUnicodeEx(0xdd,0,keys,out,2,0,0x040c040c)==-1 && out[0]=='^');
+  CHECK(ToUnicodeEx(32,0x39,keys,out,2,0,0x040c040c)==1);
+  for(UINT k=0;k<sizeof(source_chars)/sizeof(source_chars[0]);k++) {
+    const struct layout_character *r=&source_chars[k];uintptr_t h=ciuki_keymap_info(r->layout)->hkl;
+    memset(keys,0,sizeof(keys));keys[16]=r->mods&1 ? 128 : 0;
+    keys[165]=r->mods&2 ? 128 : 0;keys[20]=r->mods&4 ? 1 : 0;
+    /* Non-character scan positions have separate VK/control semantics. */
+    if(!r->cp)continue;
+    UINT vk=u32_scan_vk(r->layout,r->scan);
+    CHECK(ToUnicodeEx(vk,r->scan,keys,out,2,0,h)==(r->dead ? -1 : 1) && out[0]==r->cp);
+    if(r->dead) {
+      uint8_t plain[256]={0};CHECK(ToUnicodeEx(32,0x39,plain,out,2,0,h)==1 && out[0]==r->cp);
+    }
+    CHECK(ToAsciiEx(vk,r->scan,keys,&ansi,0,h)==(r->dead ? -1 : 1) && ansi==u32_ansi(r->cp));
+    if(r->dead) {uint8_t plain[256]={0};CHECK(ToUnicodeEx(32,0x39,plain,out,2,0,h)==1);}
+  }
+  for(UINT k=0;k<sizeof(source_pairs)/sizeof(source_pairs[0]);k++) {
+    const struct layout_pair *r=&source_pairs[k];
+    u32_thread()->dead_accent=r->accent;u32_thread()->dead_layout=r->layout+1;
+    memset(keys,0,sizeof(keys));uintptr_t h=ciuki_keymap_info(r->layout)->hkl;
+    BOOL found=0;
+    for(UINT mods=0;mods<8 && !found;mods++)for(UINT scan=1;scan<0x74;scan++) {
+      if(ciuki_keymap_char((int)r->layout,scan,mods)!=r->base)continue;
+      keys[16]=mods&1 ? 128 : 0;keys[165]=mods&2 ? 128 : 0;keys[20]=mods&4 ? 1 : 0;
+      CHECK(ToUnicodeEx(u32_scan_vk(r->layout,scan),scan,keys,out,2,0,h)==1 && out[0]==r->result);
+      found=1;break;
+    }
+    CHECK(found);
+  }
+  memset(keys,0,sizeof(keys));ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_US_INTL)->hkl,0);
+  CHECK(ToUnicode(0xde,0x28,keys,out,2,0)==-1 && out[0]==0x27);
+  CHECK(ToUnicode('X',0x2d,keys,out,2,0)==2 && out[0]==0x27 && out[1]=='x');
+  CHECK(ToUnicode('A',0x1e,keys,out,0,0)==0);
+  CHECK(ToUnicode('A',0x801e,keys,out,2,0)==0);
+  unsigned owner=ui_kernel_current();DWORD tid=ui_kernel_tid();
+  uintptr_t main_layout=GetKeyboardLayout(0);
+  ui_kernel_switch(1);DWORD other=ui_kernel_tid();
+  CHECK(GetKeyboardLayout(0)==0x04090409 && GetKeyboardLayout(tid)==main_layout);
+  CHECK(ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_DE)->hkl,0)==0x04090409);
+  CHECK(GetKeyboardLayout(tid)==main_layout);
+  ui_kernel_switch(owner);
+  CHECK(GetKeyboardLayout(0)==main_layout && GetKeyboardLayout(other)==0x04070407);
+  CHECK(!GetKeyboardLayout(0xffffffffu));
+  ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_FR)->hkl,0x100);
+  CHECK(GetKeyboardLayout(0)==0x040c040c && GetKeyboardLayout(other)==0x040c040c);
+  ActivateKeyboardLayout(0x04090409,0x100);
+  ActivateKeyboardLayout(0x409,0);CHECK(GetKeyboardLayout(0)==0x04090409);
+  shared_input[0]=0;shared_input[DESK_INPUT_INSTALLED-1]=3;u32_input_snapshot(shared_input);u32_layout=0;
+  CHECK(!ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_DE)->hkl,0));
+  puts("PASS fx-layouts: installed HKL list, activation, KLIDs, all source characters, ANSI, Unicode and dead compositions");
+  puts("PASS fx-layouts independent thread HKLs, TID query and process activation");
+}
 static MSG next_key(HWND h) {
   MSG m;
   CHECK(PeekMessageA(&m, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE));
   return m;
+}
+static void extended_messages(HWND h) {
+  shared_input[0]=CIUKI_LAYOUT_DE;shared_input[DESK_INPUT_INSTALLED-1]=3|(1u<<CIUKI_LAYOUT_DE)|(1u<<CIUKI_LAYOUT_US_INTL);
+  u32_input_snapshot(shared_input);
+  CHECK(language_hkl==0x04070407);
+  u32_clear_input();MSG msg;
+  while(PeekMessageA(&msg,0,WM_KEYDOWN,WM_SYSKEYUP,PM_REMOVE)) {}
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x29,1,0,190);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,'^',0,0,190);
+  msg=next_key(h);CHECK(msg.message==WM_KEYDOWN && TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,0x103,0x103,PM_REMOVE) && msg.wParam=='^');
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x29,0,0,191);(void)next_key(h);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,192);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,'a',0,0,192);
+  msg=next_key(h);CHECK(msg.message==WM_KEYDOWN && TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,WM_CHAR,WM_CHAR,PM_REMOVE) && msg.wParam==0xe2);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,193);(void)next_key(h);
+  ActivateKeyboardLayout(ciuki_keymap_info(CIUKI_LAYOUT_US_INTL)->hkl,0);
+  /* The desktop supplies German ä, but this thread selected US-International. */
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x28,1,0,194);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,0xe4,0,0,194);
+  msg=next_key(h);CHECK(TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,0x103,0x103,PM_REMOVE) && msg.wParam==0x27);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x28,0,0,195);(void)next_key(h);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,196);
+  di_event(h,DESK_KEY,CIUKI_INPUT_TEXT,'a',0,0,196);
+  msg=next_key(h);CHECK(TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg,h,WM_CHAR,WM_CHAR,PM_REMOVE) && msg.wParam==0xe1);
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,197);(void)next_key(h);
+  shared_input[DESK_INPUT_INSTALLED-1]&=~(1u<<CIUKI_LAYOUT_US_INTL);
+  u32_input_snapshot(shared_input);CHECK(GetKeyboardLayout(0)==0x04070407);
+  CHECK(language_hkl==0x04070407);
+  shared_input[0]=0;shared_input[DESK_INPUT_INSTALLED-1]=3;u32_input_snapshot(shared_input);
+  puts("PASS fx-layouts WM_INPUTLANGCHANGE, German WM_DEADCHAR and composed WM_CHAR");
+  puts("PASS fx-layouts thread-local text translation and removal of an activated layout");
 }
 static void message_edges(HWND h) {
   MSG msg;
@@ -189,6 +353,75 @@ static IDirectInputDevice *device(IDirectInput *input, const GUID *guid,
   CHECK(d->lpVtbl->SetDataFormat(d, f) == DI_OK);
   CHECK(d->lpVtbl->SetCooperativeLevel(d, h, coop) == DI_OK);
   return d;
+}
+static void observer_devices(IDirectInput *input,HWND h) {
+  DIOBJECTDATAFORMAT escape_object={&GUID_Key,0,DIDFT_BUTTON|DIDFT_MAKEINSTANCE(1),0};
+  DIDATAFORMAT escape={sizeof(escape),sizeof(escape_object),DIDF_RELAXIS,1,1,&escape_object};
+  IDirectInputDevice *a=device(input,&GUID_SysKeyboard,&c_dfDIKeyboard,h,
+                               DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+  IDirectInputDevice *b=device(input,&GUID_SysKeyboard,&escape,h,
+                               DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+  DIPROPDWORD buffer={{20,16,0,0},8};
+  CHECK(a->lpVtbl->SetProperty(a,DIPROP_BUFFERSIZE,&buffer.diph)==DI_OK);
+  CHECK(b->lpVtbl->SetProperty(b,DIPROP_BUFFERSIZE,&buffer.diph)==DI_OK);
+  CHECK(a->lpVtbl->Acquire(a)==DI_OK && b->lpVtbl->Acquire(b)==DI_OK);
+  uint8_t keys[256],escape_state=255;
+  DIDEVICEOBJECTDATA records[8]; DWORD count;
+
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1041);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(b->lpVtbl->Unacquire(b)==DI_OK);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(a->lpVtbl->GetDeviceState(a,256,keys)==DI_OK && keys[0x1e]==128);
+  CHECK(observer_bridge_delivered());
+  observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1042);
+  CHECK(a->lpVtbl->Unacquire(a)==DI_OK && a->lpVtbl->Acquire(a)==DI_OK);
+  CHECK(b->lpVtbl->Acquire(b)==DI_OK);
+  puts("PASS fx-playobs two keyboards: clearing B preserves A's unread edge");
+
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1043);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(b->lpVtbl->GetDeviceState(b,1,&escape_state)==DI_OK && !escape_state);
+  CHECK(!observer_bridge_delivered());
+  count=8;
+  CHECK(b->lpVtbl->GetDeviceData(b,sizeof(*records),records,&count,0)==DI_OK && !count);
+  CHECK(!observer_bridge_delivered());
+  CHECK(b->lpVtbl->Release(b)==0 && observer_bridge_pending());
+  count=8;
+  CHECK(a->lpVtbl->GetDeviceData(a,sizeof(*records),records,&count,DIGDD_PEEK)==DI_OK && count==1);
+  CHECK(!observer_bridge_delivered());
+  count=8;
+  CHECK(a->lpVtbl->GetDeviceData(a,sizeof(*records),records,&count,0)==DI_OK && count==1 &&
+        records[0].dwOfs==0x1e && records[0].dwData==128);
+  CHECK(observer_bridge_delivered());
+  observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1044);
+  CHECK(a->lpVtbl->Unacquire(a)==DI_OK && a->lpVtbl->Acquire(a)==DI_OK);
+  puts("PASS fx-playobs two formats: B's zero state/empty buffer cannot acknowledge A; A's buffered read does");
+
+  /* Both devices can retain the same edge. Clearing either one must leave
+   * the other's actual unread receipt available, regardless of queue order. */
+  b=device(input,&GUID_SysKeyboard,&c_dfDIKeyboard,h,DISCL_BACKGROUND|DISCL_NONEXCLUSIVE);
+  CHECK(b->lpVtbl->Acquire(b)==DI_OK);
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1045);
+  CHECK(b->lpVtbl->Unacquire(b)==DI_OK && observer_bridge_pending());
+  CHECK(a->lpVtbl->GetDeviceState(a,256,keys)==DI_OK && keys[0x1e]==128);
+  CHECK(observer_bridge_delivered());
+  observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1046);
+  CHECK(b->lpVtbl->Acquire(b)==DI_OK);
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,1,0,1047);
+  CHECK(a->lpVtbl->Unacquire(a)==DI_OK && observer_bridge_pending());
+  CHECK(b->lpVtbl->GetDeviceState(b,256,keys)==DI_OK && keys[0x1e]==128);
+  CHECK(observer_bridge_delivered()); observe_lifecycle=false;
+  di_event(h,DESK_KEY,CIUKI_INPUT_KEY,0x1e,0,0,1048);
+  CHECK(a->lpVtbl->Release(a)==0 && b->lpVtbl->Release(b)==0);
+  puts("PASS fx-playobs duplicate device edges remain independent in either clear order");
 }
 static void versions(HWND h) {
   const GUID *iids[] = {&IID_IDirectInputA,  &IID_IDirectInputW,
@@ -390,6 +623,61 @@ static void stream(HWND h) {
   count = 8;
   CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
         data[0].dwSequence > first);
+  /* fx-q3mesa: Quake III's IN_DIMouse reads one record per call. A request
+   * the buffer satisfies returns without a USER pump; the first request it
+   * cannot satisfy pumps, so later arrivals follow older records. */
+  count = DI_INFINITE;
+  CHECK(vt->GetDeviceData(mouse, 20, 0, &count, 0) == DI_OK);
+  di_event_queued(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 1, 0, 1020);
+  di_event_queued(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 2, 0, 1021);
+  unsigned queued = notifications;
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
+        data[0].dwOfs == 0 && data[0].dwData == 1 && notifications == queued + 2);
+  di_event_queued(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 3, 0, 1022);
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
+        data[0].dwData == 2 && notifications == queued + 2);
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 1 &&
+        data[0].dwData == 3 && notifications == queued + 3);
+  count = 1;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_OK && count == 0);
+  puts("PASS fx-q3mesa DirectInput buffered reads pump only when the buffer is short");
+  /* fx-cxkeys supersedes the transition-eviction policy: a full buffer
+   * preserves the unread samples (including after peek) and drops incoming
+   * button events. GetDeviceState still reports current buttons and motion. */
+  count = DI_INFINITE;
+  CHECK(vt->GetDeviceData(mouse, 20, 0, &count, 0) == DI_OK);
+  di_event(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 1, 0, 1030);
+  di_event(h, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, 2, 0, 1031);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, 1032);   /* the buffer is full: X, X */
+  count = 8;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, DIGDD_PEEK) ==
+            DI_BUFFEROVERFLOW &&
+        count == 2);
+  CHECK(data[0].dwOfs == 0 && data[0].dwData == 1 && data[1].dwOfs == 0 &&
+        data[1].dwData == 2);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1033);   /* full again */
+  count = 8;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_BUFFEROVERFLOW &&
+        count == 2);
+  CHECK(data[0].dwOfs == 0 && data[0].dwData == 1 && data[1].dwOfs == 0 &&
+        data[1].dwData == 2 && data[0].dwTimeStamp == 1030 && data[1].dwTimeStamp == 1031);
+  CHECK(vt->GetDeviceState(mouse, 20, &state) == DI_OK && !state.rgbButtons[0]);
+  /* Full of transitions: the newest transition is the one given up (the
+   * program's immediate state, GetDeviceState, stays exact). */
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, 1034);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1035);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, 1036);
+  count = 8;
+  CHECK(vt->GetDeviceData(mouse, 20, data, &count, 0) == DI_BUFFEROVERFLOW &&
+        count == 2 && data[0].dwData == 128 && data[1].dwData == 0);
+  CHECK(vt->GetDeviceState(mouse, 20, &state) == DI_OK && state.rgbButtons[0] == 128);
+  di_event(h, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, 1037);
+  count = 8;
+  (void)vt->GetDeviceData(mouse, 20, data, &count, 0);
+  puts("PASS fx-cxkeys DirectInput overflow preserves samples and immediate button state");
   CHECK(vt->Unacquire(mouse) == DI_OK && GetClipCursor(&actual) &&
         !memcmp(&actual, &ordinary, sizeof(actual)));
   CHECK(GetCapture() == h);
@@ -454,6 +742,23 @@ static void stream(HWND h) {
             keyboard, h, DISCL_BACKGROUND | DISCL_EXCLUSIVE) ==
         DIERR_UNSUPPORTED);
   CHECK(keyboard->lpVtbl->Acquire(keyboard) == DI_OK);
+  /* A key edge discarded by Unacquire must not be acknowledged by the
+   * all-zero state after a release while unacquired and a fresh Acquire. */
+  observer_bridge_begin(2,65537,0x1e); observe_lifecycle=true;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 1024);
+  CHECK(observer_bridge_pending() && !observer_bridge_delivered());
+  CHECK(keyboard->lpVtbl->Unacquire(keyboard)==DI_OK);
+  CHECK(!observer_bridge_pending());
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 1025);
+  CHECK(keyboard->lpVtbl->Acquire(keyboard)==DI_OK);
+  uint8_t stale_keys[256];
+  CHECK(keyboard->lpVtbl->GetDeviceState(keyboard,256,stale_keys)==DI_OK && !stale_keys[0x1e]);
+  CHECK(!observer_bridge_delivered());
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 1026);
+  CHECK(keyboard->lpVtbl->GetDeviceState(keyboard,256,stale_keys)==DI_OK && stale_keys[0x1e]==128);
+  CHECK(observer_bridge_delivered()); observe_lifecycle=false;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 1027);
+  puts("PASS fx-playobs DirectInput-to-observer unacquire/release/reacquire invalidates stale edge");
   di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x200, 1, 0, 1028);
   uint8_t pause_keys[256];
   CHECK(keyboard->lpVtbl->GetDeviceState(keyboard, 256, pause_keys) == DI_OK &&
@@ -487,6 +792,7 @@ static void stream(HWND h) {
         vt->GetDeviceState(mouse, 12, packed) == DIERR_NOTACQUIRED);
   CHECK(vt->Release(mouse) == 0);
   CHECK(keyboard->lpVtbl->Release(keyboard) == 0);
+  observer_devices(input,h);
   CHECK(input->lpVtbl->Release(input) == 0);
   ClipCursor(0);
   ReleaseCapture();
@@ -494,6 +800,351 @@ static void stream(HWND h) {
        "counts independent of warp");
   puts("PASS foreground exclusive loss/reacquire/resync and background "
        "nonexclusive cleared state");
+}
+/* fx-gamekeys: repeat counts, released keys after a cut stream, and a full
+ * DirectInput keyboard buffer that must keep every release. */
+static DWORD gamekeys_records(IDirectInputDevice *k, DIDEVICEOBJECTDATA *r, HRESULT *hr) {
+  DWORD count = 16;
+  *hr = k->lpVtbl->GetDeviceData(k, sizeof(*r), r, &count, 0);
+  return count;
+}
+static MSG gk_next(HWND h, int line) {
+  MSG m;
+  if (!PeekMessageA(&m, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE)) {
+    fprintf(stderr, "fx-gamekeys: no key message at line %d\n", line);
+    CHECK(0);
+  }
+  return m;
+}
+static void gamekeys_session(HWND h) {
+  MSG msg;
+  u32_clear_input();
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  /* WM_KEYDOWN: first press bit 30 clear, autorepeat bit 30 set, a folded
+   * autorepeat's count in bits 0-15; its WM_CHAR carries the same lParam;
+   * WM_KEYUP bits 30 and 31. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 300);
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x001e0001);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 0, 301);
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x401e0001);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 9, 302);
+  di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'a', 0, 0, 302);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYDOWN && (DWORD)msg.lParam == 0x401e000a && TranslateMessage(&msg));
+  CHECK(PeekMessageA(&msg, h, WM_CHAR, WM_CHAR, PM_REMOVE) && (DWORD)msg.lParam == 0x401e000a);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 0xfffe, 303);    /* the largest count */
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x401effff);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 304);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYUP && (DWORD)msg.lParam == 0xc01e0001);
+  CHECK(!(GetAsyncKeyState('A') & 0x8000));
+  puts("PASS fx-gamekeys WM_KEYDOWN/WM_CHAR repeat count and bit 30/31 for press, autorepeat, folded autorepeats, release");
+
+  /* USER's deferred queue (a window being created; Quake III's second
+   * thread draining the channel for the main thread): 300 autorepeats with
+   * their TEXT fold into one counted autorepeat, and the release arrives. */
+  struct u32_window *w = u32_window(h);
+  w->creating = 1;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 305);
+  di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'a', 0, 0, 305);
+  for (UINT i = 0; i < 300; i++) {
+    di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 2, 0, 306);
+    di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'a', 0, 0, 306);
+  }
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 307);
+  CHECK(!PeekMessageA(&msg, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE));
+  struct u32_thread *owner = u32_thread_for(w->tid);
+  CHECK(owner && owner->event_count == 5);
+  w->creating = 0;
+  u32_pump();
+  CHECK((DWORD)gk_next(h, __LINE__).lParam == 0x001e0001);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYDOWN && (DWORD)msg.lParam == 0x401e012c);
+  msg = gk_next(h, __LINE__);
+  CHECK(msg.message == WM_KEYUP);
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  /* A full deferred queue of characters still takes a key's release. */
+  w->creating = 1;
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x11, 1, 0, 308);
+  for (UINT i = 0; i < 300; i++) di_event(h, DESK_KEY, CIUKI_INPUT_TEXT, 'w', 0, 0, 308);
+  CHECK(owner->event_count == 256);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x11, 0, 0, 309);
+  CHECK(owner->event_count == 257);
+  w->creating = 0;
+  u32_pump();
+  BOOL up = 0;
+  while (PeekMessageA(&msg, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE)) up = msg.message == WM_KEYUP && msg.wParam == 'W';
+  CHECK(up && !(GetAsyncKeyState('W') & 0x8000));
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  SetLastError(0);
+  puts("PASS fx-gamekeys USER deferred queue: autorepeats fold into one counted WM_KEYDOWN, a release passes a full queue");
+
+  IDirectInput *input = 0;
+  CHECK(DirectInput8Create(0, 0x800, &IID_IDirectInput8A, (void **)&input, 0) == DI_OK);
+  IDirectInputDevice *k = device(input, &GUID_SysKeyboard, &c_dfDIKeyboard, h,
+                                 DISCL_BACKGROUND | DISCL_NONEXCLUSIVE);
+  DIPROPDWORD buffer = {{20, 16, 0, 0}, 8};
+  CHECK(k->lpVtbl->SetProperty(k, DIPROP_BUFFERSIZE, &buffer.diph) == DI_OK);
+  CHECK(k->lpVtbl->Acquire(k) == DI_OK);
+  DIDEVICEOBJECTDATA r[16];
+  HRESULT hr;
+  uint8_t keys[256];
+  /* RESYNC with W and Ctrl held: USER posts their WM_KEYUP, DirectInput
+   * records their releases; nothing stays held anywhere. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x11, 1, 0, 310);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1d, 1, 0, 311);
+  (void)gk_next(h, __LINE__); (void)gk_next(h, __LINE__);
+  CHECK(gamekeys_records(k, r, &hr) == 2 && hr == DI_OK);
+  di_event(h, DESK_KEY, CIUKI_INPUT_RESYNC, 0, 0, 0, 312);
+  unsigned ups = 0;
+  while (PeekMessageA(&msg, h, WM_KEYDOWN, WM_SYSKEYUP, PM_REMOVE)) {
+    CHECK(msg.message == WM_KEYUP && (msg.lParam & 0xc0000000u) == 0xc0000000u);
+    ups++;
+  }
+  CHECK(ups == 2 && !(GetAsyncKeyState('W') & 0x8000) && !(GetKeyState(VK_CONTROL) & 0x8000));
+  CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK && !keys[0x11] && !keys[0x1d]);
+  DWORD n = gamekeys_records(k, r, &hr);
+  CHECK(n == 2 && !r[0].dwData && !r[1].dwData && r[0].dwOfs != r[1].dwOfs);
+  puts("PASS fx-gamekeys RESYNC releases held keys: WM_KEYUP and DirectInput release records");
+
+  /* A: a release overflows unread presses; preserve every unread press. */
+  for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 320);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x10, 0, 0, 321);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x10 + i && r[i].dwData == 128);
+  CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK && !keys[0x10] && keys[0x11] == 128);
+  for (UINT c = 0x11; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 322);
+  CHECK(gamekeys_records(k, r, &hr) == 7 && hr == DI_OK);
+  /* B: a release cannot delete complete unread taps. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 330);
+  CHECK(gamekeys_records(k, r, &hr) == 1);
+  for (UINT c = 0x20; c < 0x24; c++) {
+    di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 331);
+    di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 331);
+  }
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 332);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x20 + i/2 && r[i].dwData == (i%2 ? 0u : 128u));
+  /* C: a release cannot replace the newest unread press either. */
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 1, 0, 340);
+  CHECK(gamekeys_records(k, r, &hr) == 1);
+  for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 1, 0, 341);
+  di_event(h, DESK_KEY, CIUKI_INPUT_KEY, 0x1e, 0, 0, 342);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(hr == DI_BUFFEROVERFLOW && n == 8);
+  for (DWORD i = 0; i < n; i++) CHECK(r[i].dwOfs == 0x10 + i && r[i].dwData == 128);
+  for (UINT c = 0x10; c < 0x18; c++) di_event(h, DESK_KEY, CIUKI_INPUT_KEY, c, 0, 0, 343);
+  n = gamekeys_records(k, r, &hr);
+  CHECK(n == 8 && hr == DI_OK);
+  CHECK(k->lpVtbl->GetDeviceState(k, 256, keys) == DI_OK);
+  for (UINT c = 0; c < 256; c++) CHECK(!keys[c]);
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x103, PM_REMOVE)) {}
+  CHECK(k->lpVtbl->Release(k) == 0);
+  CHECK(input->lpVtbl->Release(input) == 0);
+  u32_clear_input();
+  puts("PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps");
+}
+/* fx-q3keys: Quake III 1.11 (the demo's quake3.exe, "Q3 1.11"): the keyboard
+ * through WM_KEYDOWN/WM_SYSKEYDOWN and WM_KEYUP/WM_SYSKEYUP, each key named
+ * by MapKey(lParam) from the scan code and the extended bit (win_wndproc.c),
+ * its message loop PeekMessage(PM_NOREMOVE), GetMessage, TranslateMessage,
+ * DispatchMessage (win_main.c Sys_GetEvent); the mouse through DirectInput,
+ * exclusive foreground, a 16-record buffer read one record per call, then
+ * GetDeviceState for the motion (win_input.c IN_DIMouse). The trial (upd12o
+ * boot 63) delivered 7485 routed mouse events, 46 key presses, 46 releases
+ * and 25 autorepeats, and overflowed this buffer once. */
+static uint8_t q3_down[512];
+static unsigned q3_presses, q3_releases, q3_repeats;
+static int q3_mapkey(LPARAM lp) {
+  return (int)((((DWORD)lp >> 16) & 255) | ((DWORD)lp & (1u << 24) ? 256u : 0u));
+}
+static LRESULT W32API q3_procedure(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  switch (m) {
+  case WM_SYSKEYDOWN:
+    if (wp == 13)
+      return 0; /* Alt+Enter: vid_restart */
+    /* fall through */
+  case WM_KEYDOWN:
+    if ((DWORD)lp & (1u << 30))
+      q3_repeats++;
+    else
+      q3_presses++;
+    q3_down[q3_mapkey(lp)] = 1;
+    break;
+  case WM_SYSKEYUP:
+  case WM_KEYUP:
+    if (q3_down[q3_mapkey(lp)])
+      q3_releases++;
+    q3_down[q3_mapkey(lp)] = 0;
+    break;
+  default:
+    break;
+  }
+  return DefWindowProcA(h, m, wp, lp);
+}
+static unsigned q3_mouse_down, q3_mouse_presses, q3_mouse_releases, q3_mouse_overflows;
+static int64_t q3_motion_x, q3_motion_y;
+static void q3_frame(IDirectInputDevice *mouse) {
+  MSG msg;
+  BOOL overflow = 0;
+  unsigned spins = 0;
+  while (PeekMessageA(&msg, 0, 0, 0, PM_NOREMOVE)) {
+    CHECK(++spins < 100000);   /* a message that never leaves the queue */
+    if (!GetMessageA(&msg, 0, 0, 0))
+      break;
+    TranslateMessage(&msg);
+    DispatchMessageA(&msg);
+  }
+  for (;;) {
+    DIDEVICEOBJECTDATA od;
+    DWORD n = 1;
+    HRESULT hr = mouse->lpVtbl->GetDeviceData(mouse, 16, &od, &n, 0);   /* DirectX 3-7 record */
+    if (hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED) {
+      mouse->lpVtbl->Acquire(mouse);
+      return;
+    }
+    if (hr == DI_BUFFEROVERFLOW) {overflow = 1; q3_mouse_overflows++;}
+    if (hr < 0 || !n)
+      break;
+    if (od.dwOfs >= 12 && od.dwOfs < 15) {   /* DIMOFS_BUTTON0..2 */
+      unsigned bit = 1u << (od.dwOfs - 12);
+      if (od.dwData & 0x80) {
+        if (!(q3_mouse_down & bit)) q3_mouse_presses++;
+        q3_mouse_down |= bit;
+      } else {
+        if (q3_mouse_down & bit) q3_mouse_releases++;
+        q3_mouse_down &= ~bit;
+      }
+    }
+  }
+  DIMOUSESTATE state;
+  /* fx-cxkeys: overflow is truncated success, not lost acquisition. This
+   * host consumer reconciles buttons from current state after draining;
+   * an unmodified application may instead tolerate the missing events. */
+  /* Quake III passes sizeof(DIDEVICEOBJECTDATA) of its DirectX 3 headers,
+   * 16 bytes, which is also sizeof(DIMOUSESTATE). */
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, 16, &state) == DI_OK);
+  if (overflow) {
+    q3_mouse_down = 0;
+    for (UINT i=0;i<3;i++) if (state.rgbButtons[i] & 128) q3_mouse_down |= 1u << i;
+  }
+  q3_motion_x += state.lX;
+  q3_motion_y += state.lY;
+}
+static void q3keys_session(HWND h) {
+  WNDCLASSA cls = {.lpfnWndProc = q3_procedure, .lpszClassName = "Quake 3: Arena"};
+  CHECK(RegisterClassA(&cls));
+  HWND q3 = CreateWindowExA(0, "Quake 3: Arena", "Quake 3: Arena", WS_POPUP | WS_VISIBLE | WS_SYSMENU,
+                            0, 0, 64, 48, 0, 0, 0, 0);
+  CHECK(q3);
+  UINT on[] = {1, 1};
+  event(u32_window(q3), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  u32_clear_input();
+  MSG msg;
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x109, PM_REMOVE) || PeekMessageA(&msg, 0, 0x200, 0x20e, PM_REMOVE)) {}
+  IDirectInput *input = 0;
+  CHECK(DirectInput8Create(0, 0x800, &IID_IDirectInput8A, (void **)&input, 0) == DI_OK);
+  IDirectInputDevice *mouse = device(input, &GUID_SysMouse, &c_dfDIMouse, q3, DISCL_EXCLUSIVE | DISCL_FOREGROUND);
+  DIPROPDWORD buffer = {{20, 16, 0, 0}, 16};   /* DINPUT_BUFFERSIZE */
+  CHECK(mouse->lpVtbl->SetProperty(mouse, DIPROP_BUFFERSIZE, &buffer.diph) == DI_OK);
+  CHECK(mouse->lpVtbl->Acquire(mouse) == DI_OK);
+  /* default.cfg bindings: W/A/S/D and the arrows (extended) move, Space
+   * +moveup, C +movedown, Ctrl +attack, Shift +speed, Alt +strafe, Tab +scores. */
+  static const UINT keys[] = {0x11, 0x1f, 0x1e, 0x20, 0x39, 0x2e, 0x1d, 0x2a, 0x0f,
+                              0x148, 0x150, 0x14b, 0x14d, 0x38};
+  const UINT nkeys = sizeof(keys) / sizeof(keys[0]);
+  q3_presses = q3_releases = q3_repeats = 0;
+  q3_mouse_down = q3_mouse_presses = q3_mouse_releases = q3_mouse_overflows = 0;
+  q3_motion_x = q3_motion_y = 0;
+  w32_fill(q3_down, 0, sizeof(q3_down));
+  int64_t sent_x = 0, sent_y = 0;
+  unsigned events = 0, presses = 0, repeats = 0, clicks = 0;
+  DWORD stamp = 5000;
+  UINT held = 0;
+  for (unsigned step = 0; events < 7485; step++) {
+    /* A level load or a vid_restart: the game reads nothing for 150 events. */
+    BOOL stalled = (step % 600) >= 450;
+    int dx = (int)(step % 7) - 3, dy = (int)(step % 5) - 2;
+    if (!dx && !dy)
+      dx = 1;
+    di_event(q3, DESK_V3_RELATIVE_EVENT, CIUKI_INPUT_MOTION, 0, dx, dy, stamp++);
+    sent_x += dx;
+    sent_y += dy;
+    events++;
+    if (step % 40 == 20 && events < 7485 - 4) {   /* a click (+attack) */
+      di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+      di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+      events += 2;
+      clicks++;
+    }
+    if (step % 50 == 10 && presses < 46) {   /* a key held for a while... */
+      held = keys[(step / 50) % nkeys];
+      di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, held, 1, 0, stamp++);
+      events++;
+      presses++;
+    } else if (held && step % 50 == 30) {
+      if (repeats < 25) {
+        di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, held, 2, 0, stamp++);
+        events++;
+        repeats++;
+      }
+      if (step % 100 == 30 && presses < 46) {   /* ...with another tapped meanwhile */
+        UINT tapped = keys[(step / 50 + 5) % nkeys];
+        if (tapped == held) tapped = keys[(step / 50 + 6) % nkeys];
+        di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, tapped, 1, 0, stamp++);
+        di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, tapped, 0, 0, stamp++);
+        events += 2;
+        presses++;
+      }
+      di_event(q3, DESK_KEY, CIUKI_INPUT_KEY, held, 0, 0, stamp++);
+      events++;
+      held = 0;
+    }
+    if (!stalled && step % 3 == 2)   /* about 30 frames a second at a 100 Hz mouse */
+      q3_frame(mouse);
+  }
+  CHECK(!held && presses == 46 && repeats == 25);
+  /* A buffer full of clicks: Mouse1 down and read, then the game stalls while
+   * the right button is tapped eight times (16 records); the release of
+   * Mouse1 is lost from buffered delivery; immediate state is still up. */
+  q3_frame(mouse);
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 1, 0, stamp++);
+  q3_frame(mouse);
+  CHECK(q3_mouse_down == 1);
+  for (UINT i = 0; i < 8; i++) {
+    di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 2, 1, 0, stamp++);
+    di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 2, 0, 0, stamp++);
+  }
+  di_event(q3, DESK_BUTTON, CIUKI_INPUT_BUTTON, 1, 0, 0, stamp++);
+  q3_frame(mouse);
+  q3_frame(mouse);
+  if (q3_mouse_down || q3_presses != 46 || q3_releases != 46 || q3_repeats != 25)
+    fprintf(stderr, "fx-q3keys: mouse=%#x presses=%u releases=%u repeats=%u clicks=%u/%u\n", q3_mouse_down,
+            q3_presses, q3_releases, q3_repeats, q3_mouse_presses, q3_mouse_releases);
+  CHECK(!q3_mouse_down && q3_mouse_overflows);   /* truncated clicks need not balance */
+  CHECK(q3_presses == 46 && q3_releases == 46 && q3_repeats == 25);
+  for (UINT k = 0; k < 512; k++)
+    CHECK(!q3_down[k]);
+  CHECK(q3_motion_x == sent_x && q3_motion_y == sent_y);   /* GetDeviceState stays exact */
+  DIMOUSESTATE state;
+  CHECK(mouse->lpVtbl->GetDeviceState(mouse, sizeof(state), &state) == DI_OK &&
+        !state.rgbButtons[0] && !state.rgbButtons[1] && !state.rgbButtons[2]);
+  for (UINT k = 0; k < nkeys; k++)
+    CHECK(!(GetAsyncKeyState((int)u32_scan_vk(0, keys[k])) & 0x8000));
+  CHECK(mouse->lpVtbl->Release(mouse) == 0);
+  CHECK(input->lpVtbl->Release(input) == 0);
+  CHECK(DestroyWindow(q3));
+  CHECK(UnregisterClassA("Quake 3: Arena", 0));
+  event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
+  u32_pump();
+  u32_clear_input();
+  while (PeekMessageA(&msg, 0, WM_KEYDOWN, 0x109, PM_REMOVE) || PeekMessageA(&msg, 0, 0x200, 0x20e, PM_REMOVE)) {}
+  printf("PASS fx-q3keys Quake III session: %u routed events, 46 presses, 46 releases, 25 repeats, %u clicks "
+         "through a 16-record DirectInput buffer overflowed by stalls; keys balanced, buttons reconciled from state, motion exact\n",
+         events, clicks);
 }
 static void input_run(void) {
   ui_kernel_init();
@@ -504,10 +1155,12 @@ static void input_run(void) {
   CHECK(wr_init(&server, &io, 0));
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
-                                surface,        drop,          ui_kernel_pause};
+                                surface,        drop,          ui_kernel_pause,
+                                release_descriptor, 0 /* fx-hlplay yield: none in this fixture */,
+                                fixture_queue_status /* fx-q3msg: as user32_test.c */};
   u32_set_backend(&backend);
   u32_set_gdi(&test_gdi);
-  WNDCLASSA cls = {.lpfnWndProc = procedure, .lpszClassName = "input fixture"};
+  WNDCLASSA cls = {.lpfnWndProc = layout_procedure, .lpszClassName = "input fixture"};
   CHECK(RegisterClassA(&cls));
   HWND h = CreateWindowExA(0, "input fixture", "Input", WS_VISIBLE | WS_CAPTION,
                            10, 10, 100, 100, 0, 0, 0, 0);
@@ -516,11 +1169,18 @@ static void input_run(void) {
   event(u32_window(h), DESK_V3_ACTIVATE, on, 2);
   u32_pump();
   layouts();
+  extended_layouts();
+  extended_messages(h);
   message_edges(h);
+  gamekeys_session(h);
+  q3keys_session(h);
   versions(h);
   stream(h);
   CHECK(DestroyWindow(h));
   CHECK(UnregisterClassA("input fixture", 0));
+  /* fx-cxkeys: input storage now belongs to the USER thread heap. Exercise
+   * its production teardown before requiring zero remaining allocations. */
+  w32_user_thread_cleanup(ui_kernel_tid());
   wr_destroy(&server);
   for (UINT i = 0; i < 2; i++) {
     char path[256];
@@ -530,6 +1190,7 @@ static void input_run(void) {
   rmdir(dir);
   CHECK(!allocations);
   ui_kernel_finish();
+  CHECK(play_queued && play_state && play_buffered);
   puts("PASS INPUT production USER/v3 DirectInput");
 }
 int main(void) {

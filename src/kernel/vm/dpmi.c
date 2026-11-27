@@ -34,6 +34,44 @@ static void mark(struct dosvm *v, unsigned ax, bool ok)
     w[r / 32] |= 1u << (r % 32);
 }
 
+struct dpmi_refusal { const char *check; uint32_t page; int pin_error; };
+static void failure_record(struct dosvm *v, unsigned ax, const struct v86_frame *input,
+                           const struct v86_frame *output, const struct dpmi_refusal *why)
+{
+    int row = dpmi_row(ax);
+    unsigned bucket = row < 0 ? DPMI_FAIL_BUCKETS - 1 : (unsigned)row;
+    struct dpmi_fail_log *log = &v->dpmi_fail;
+    uint64_t now = g_ticks;
+    /* Every function gets its first record, then at most three repeats,
+     * at least one second apart. Unknown functions share one budget. */
+    if (log->emitted[bucket] >= 4 ||
+        (log->emitted[bucket] && now - log->tick[bucket] < 1000)) return;
+    log->emitted[bucket]++;
+    log->tick[bucket] = now;
+    uint32_t state = dosvm_pool_page_state(v, why->page << 12);
+    const char *name = why->page < DOSVM_PAGES ? "low" :
+        state == VM_PAGE_ZERO ? "zero" : state == VM_PAGE_RESIDENT ? "resident" :
+        state == VM_PAGE_SWAPPED ? "swapped" : "outside";
+    klog("[dpmi] fail vm=%u fn=%04x bx=%08x cx=%08x dx=%08x si=%08x di=%08x error=%04x check=%s page=%08x state=%s pinned=%u limit=%u rc=%d",
+         v->info.key.id, ax, input->tf.ebx, input->tf.ecx, input->tf.edx,
+         input->tf.esi, input->tf.edi, (uint16_t)output->tf.eax, why->check,
+         why->page << 12, name,
+         v->memory.pool.pinned, v->memory.pool.pages, why->pin_error);
+    if (ax == 0x0501) {
+        uint32_t largest, total;
+        dosvm_pool_query(v, &largest, &total);
+        unsigned handles = 0;
+        for (unsigned i = 0; i < DPMI_BLOCKS; i++) handles += v->dpmi.block[i].b.used;
+        /* Same bounded budget as the refusal above. Preserve the last
+         * successful query so the next title replay can compare sizes. */
+        klog("[dpmi] memory vm=%u request=%08x queries=%u reported=%08x largest=%08x free=%08x room=%08x handles=%u/%u commit=%u reserve=%u",
+             v->info.key.id, ((uint32_t)(uint16_t)input->tf.ebx << 16) | (uint16_t)input->tf.ecx,
+             v->perf.memory.queries, v->perf.memory.largest, largest, total,
+             dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes), handles, DPMI_BLOCKS,
+             v->memory.pool.commit, v->memory.pool.reserve);
+    }
+}
+
 /* ROM stubs: "INT FEh; HLT; HLT" real-mode entries at F000:1040h-11FFh and
  * HLT-only protected-mode stubs at F1200h-F13FFh (page F1000h is shared
  * with the EMS entry F100:0000 and the INT 33h continuation F000:1020). */
@@ -100,7 +138,18 @@ void dpmi_reload_debug(struct dosvm *v)
     }
     if (dr7) dr7 |= 1u << 8;            /* LE: exact data breakpoints */
     d->dr7 = dr7;
-    if (g_current == v->task) arch_debug_load(address, dr7);
+    /* fx-kfix-r7 (review P2-1): Protected's return breakpoint (V86, only
+     * while the DOS pages are open) in a slot no client watchpoint or return
+     * checkpoint holds. It stays out of d->dr7, which gates the DPMI fast
+     * paths and the client's DR6 view (dpmi_debug_status). */
+    v->wp.bp_slot = DPMI_WATCH; v->wp.bp_dr7 = 0;
+    if (v->wp.bp_linear)
+        for (unsigned i = 0; i < DPMI_WATCH; i++) if (!d->watch[i].used && i != d->return_slot) {
+            v->wp.bp_slot = (uint8_t)i; v->wp.bp_dr7 = 1u << (i * 2);   /* local, execute, length 1 */
+            d->watch[i].addr = address[i] = v->wp.bp_linear;
+            break;
+        }
+    if (g_current == v->task) arch_debug_load(address, dr7 | v->wp.bp_dr7);
     irq_restore(flags);
 }
 
@@ -128,16 +177,17 @@ static void reset(struct dosvm *v)
     for (uint32_t p = DOSVM_PAGES; p < DPMI_LOCK_PAGES; p++) lock_clear(v, p);
     for (unsigned i = 0; i < DPMI_BLOCKS; i++)
         if (d->block[i].b.used) dosvm_pool_free(v, &d->block[i].b);
+    v->memory.dpmi_bytes = 0;   /* fx-pif: nothing is held against the DPMI limit */
     if (d->hstack.used) {
         dosvm_pool_unpin(v, d->hstack.base, d->hstack.pages);
         dosvm_pool_free(v, &d->hstack);
     }
     memset(d, 0, sizeof(*d));
     d->stats = stats;
-    if (g_current == v->task) {
-        arch_ldt_load(0, 0);
-        arch_debug_load((const uint32_t[4]){0}, 0);
-    }
+    if (g_current == v->task) arch_ldt_load(0, 0);
+    /* fx-kfix-r7 review P2-1: the client's watchpoints are gone, Protected's
+     * return breakpoint (v->wp) is not; reload instead of clearing DR7. */
+    dpmi_reload_debug(v);
 }
 void dpmi_close(struct dosvm *v)
 {
@@ -165,8 +215,10 @@ static int activate(struct dosvm *v, bool bits32)
     for (unsigned i = 0; i < 32; i++) d->exc[i] = (struct dpmi_vec){DPMI_PM_EXC + i, DPMI_HOST_CS};
     d->lock_top = DPMI_HSTACK_BYTES;
     d->rstack_top = DPMI_RSTACK_BYTES;
+    d->tlb_top = DPMI_TLB_BYTES;
     d->rm_a20 = v->a20;
     if (g_current == v->task) arch_ldt_load(d->ldt, DPMI_LDT_ENTRIES);
+    dpmi_reload_debug(v);
     return 0;
 }
 
@@ -270,7 +322,28 @@ int dpmi_entry_complete(struct dosvm *v, struct v86_frame *f, uint16_t psp)
     return 0;
 }
 
-/* One cleanup path for 4Ch/00h/31h/INT 20h/27h from either mode and for
+/* fx-dosvm-beta1: INT 21h/31h (terminate and stay resident) from the
+ * current client. The host advertises the MS-DOS extensions (168Ah), whose
+ * section 8.2.2 keeps "all protected mode memory allocated through Int 31h
+ * or protected mode calls to DOS function 48h": the client's memory,
+ * descriptors, callbacks and vectors stay, so its resident real-mode code
+ * can re-enter it through the raw switch (Borland RTM.000 goes resident,
+ * then JAZZ.EXE's loader calls F000:104Ch and F000:1048h). Only the
+ * abandoned protected-mode call stack is unwound. No guest code runs. */
+void dpmi_resident(struct dosvm *v)
+{
+    struct dpmi *d = &v->dpmi;
+    if (!d->clients) return;
+    d->decode_valid = false;
+    dpmi_cli_sites_reset(v);
+    uint8_t id = (uint8_t)d->clients;
+    if (d->return_steps && d->return_client == id) dpmi_return_cancel(v);
+    struct dpmi_client *cl = &d->client[d->clients - 1];
+    dpmi_unwind(v, cl->depth_base);
+    cl->resident = true;
+    klog("[dpmi] resident vm=%u client=%u psp=%04x selectors_kept=1 memory_kept=1", v->info.key.id, id, cl->psp);
+}
+/* One cleanup path for 4Ch/00h/INT 20h/27h from either mode and for
  * fault termination: records, memory, callbacks, watchpoints, selectors,
  * the environment pointer and the parent's vectors. No guest code runs. */
 int dpmi_terminate(struct dosvm *v, bool from_pm)
@@ -282,9 +355,27 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     dpmi_cli_sites_reset(v);
     unsigned c = d->clients - 1;
     v->vbe_mapped[c]=false;
+    memset(v->vbe_map_address[c],0,sizeof(v->vbe_map_address[c]));
+    memset(v->vbe_map_refs[c],0,sizeof(v->vbe_map_refs[c]));
     uint8_t id = (uint8_t)(c + 1);
     if (d->return_steps && d->return_client == id) dpmi_return_cancel(v);
     struct dpmi_client *cl = &d->client[c];
+    /* fx-dosvm-beta1: a client that ends inside its own hardware interrupt
+     * handler (an extender's crash path) leaves that IRQ in service: no
+     * EOI is invented (VPICD keeps a VM's unacknowledged virtual IRQ in
+     * service too), but the record names it for the next run.
+     * fx-descent2 round 3 (lead decision): such an end ran no shutdown code
+     * either; it counts as an abnormal end, and the outer EXEC return
+     * resets the audio devices (dosvm.c, dosvm_audio_abnormal_reset). The
+     * innermost such handler is the one recorded. */
+    for (unsigned i = cl->depth_base; i < d->depth; i++) {
+        const struct dpmi_record *r = &d->rec[i];
+        if (!(r->flags & DPMI_RF_HWINT) || r->isr_irq >= 16) continue;
+        uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
+        klog("[dpmi] exit_in_irq vm=%u client=%u irq=%u depth=%u/%u isr=%04x exceptions=%u",
+             v->info.key.id, c + 1, r->isr_irq, i, d->depth, isr, d->stats.exceptions);
+        v->audio.abnormal_irq = (uint8_t)(r->isr_irq + 1u);
+    }
     dpmi_unwind(v, cl->depth_base);
     dosvm_mouse_callback_free(v, 0xF000, DPMI_RM_CALLBACK + 4 * c * DPMI_CALLBACKS, 4 * DPMI_CALLBACKS);
     if (cl->env_sel) dosvm_write(v, ((uint32_t)cl->psp << 4) + 0x2C, &cl->env, 2);
@@ -292,6 +383,7 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
         if (d->block[i].b.used && d->block[i].owner == id) {
             uint32_t first = d->block[i].b.base >> 12;
             for (uint32_t p = 0; p < d->block[i].b.pages && first + p < DPMI_LOCK_PAGES; p++) lock_clear(v, first + p);
+            v->memory.dpmi_bytes -= d->block[i].b.bytes;
             dosvm_pool_free(v, &d->block[i].b);
             memset(&d->block[i], 0, sizeof(d->block[i]));
         }
@@ -306,6 +398,11 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
     memset(cl, 0, sizeof(*cl));
     d->clients--;
     d->stats.terminations++;
+    /* fx-tfleak: the ended client's loose tokens and its own TF state. */
+    unsigned loose = 0;
+    for (unsigned i = 0; i < d->if_loose; i++) if (d->loose[i].client <= d->clients) d->loose[loose++] = d->loose[i];
+    d->if_loose = (uint8_t)loose;
+    d->client_tf = false;
     if (!d->clients) { dpmi_unwind(v, 0); reset(v); }
     else {
         d->if_armed = d->client[d->clients - 1].suspended_if_armed;
@@ -313,6 +410,23 @@ int dpmi_terminate(struct dosvm *v, bool from_pm)
         dpmi_reload_debug(v);
     }
     return 0;
+}
+
+/* fx-jazznp: one record per client termination (INT 20h/27h, INT 21h
+ * 00h/4Ch, from either mode): the exit code the program's runtime chose
+ * (Borland Pascal's is its run-time error number, 216 = D8h after a GP
+ * fault) and the last exception of the VM, written or suppressed. Jazz
+ * Jackrabbit's start-up exits (a99e03ba, 78cd2fa9) left neither. */
+void dpmi_exit_record(struct dosvm *v, uint8_t vector, uint16_t ax, bool from_pm)
+{
+    struct dpmi *d = &v->dpmi;
+    const struct dpmi_exc_note *e = &d->exc_last;
+    bool any = d->stats.exceptions != 0;
+    klog("[dpmi] exit vm=%u client=%u mode=%s int=%02x ax=%04x code=%02x exceptions=%u suppressed=%u last=%02x error=%08x cs=%04x eip=%08x ss=%04x esp=%08x depth=%u age_ms=%llu",
+         v->info.key.id, d->clients, from_pm ? "pm" : "v86", vector, ax,
+         vector == 0x21 && (ax >> 8) == 0x4C ? (uint8_t)ax : 0, (unsigned)d->stats.exceptions, d->exc_suppressed,
+         any ? e->vector : 0xFFu, e->error, e->cs, e->eip, e->ss, e->esp, e->depth,
+         any ? (unsigned long long)(g_ticks - e->tick) : 0ull);
 }
 
 /* Terminating DOS call issued by the client in protected mode (directly,
@@ -328,19 +442,24 @@ int dpmi_terminate_int(struct dosvm *v, struct v86_frame *f, uint8_t vector, con
         n.tf.eax = f->tf.eax; n.tf.ebx = f->tf.ebx; n.tf.ecx = f->tf.ecx; n.tf.edx = f->tf.edx;
         n.tf.esi = f->tf.esi; n.tf.edi = f->tf.edi; n.tf.ebp = f->tf.ebp;
     }
-    uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u);
+    uint16_t image = (uint16_t)((f->tf.eflags & 0x0CD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u);
     /* The DOS call carries the program's own return CS:IP (its entry far
      * return): CIUKIDOS selects the COM or MZ termination trampoline from
      * the INT 21h caller's CS (int21 exit path, current_com_load_seg). */
     uint16_t rcs = d->clients ? d->client[d->clients - 1].rm_cs : 0xF000;
     uint16_t rip = d->clients ? d->client[d->clients - 1].rm_ip : DPMI_RM_RETURN;
     dpmi_set_pm(v, false);
-    dpmi_terminate(v, true);
+    if (vector == 0x21 && (uint8_t)(n.tf.eax >> 8) == 0x31) dpmi_resident(v);
+    else { dpmi_exit_record(v, vector, (uint16_t)n.tf.eax, true); dpmi_terminate(v, true); }
     uint16_t ss = DPMI_RSTACK_SEG, sp = DPMI_RSTACK_BYTES;
     if (d->active && dpmi_rm_stack(v, &ss, &sp)) { ss = DPMI_RSTACK_SEG; sp = DPMI_RSTACK_LEVEL; }
     n.tf.user_ss = ss;
     n.tf.user_esp = sp;
     if (dpmi_real_int(v, &n, vector, image)) return -EFAULT;
+    /* fx-claude-vme: the kernel's IRET to the parent's EXEC frame must trap.
+     * The record holds the caller level of the frame just pushed. */
+    struct v86_frame caller = n; caller.tf.user_esp = (uint16_t)(n.tf.user_esp + 6);
+    dosvm_observe_arm(v, &caller, false); dosvm_observe_termination(v);
     /* Replace the host return address dpmi_real_int pushed (IP, CS). */
     uint32_t frame = ((uint32_t)ss << 4) + (uint16_t)n.tf.user_esp;
     if (dosvm_write(v, frame, &rip, 2) || dosvm_write(v, frame + 2, &rcs, 2)) return -EFAULT;
@@ -452,6 +571,10 @@ int dpmi_dos_complete(struct dosvm *v, struct v86_frame *f, struct dpmi_record *
         mark(v, 0x0102, !cf);
     }
     dpmi_carry(f, cf);
+    if (cf) {
+        const struct dpmi_refusal why = {"dos_memory", 0, 0};
+        failure_record(v, (uint16_t)rec->saved.tf.eax, &rec->saved, f, &why);
+    }
     return 0;
 }
 
@@ -467,20 +590,46 @@ static uint32_t new_handle(struct dosvm *v, unsigned slot)
 { return ((++v->dpmi.serial & 0xFFFFFFu) << 8) | (slot + 1); }
 static void put32(uint32_t *hi, uint32_t *lo, uint32_t value) { dpmi_low(hi, value >> 16); dpmi_low(lo, value); }
 static uint32_t get32(uint32_t hi, uint32_t lo) { return ((uint32_t)(uint16_t)hi << 16) | (uint16_t)lo; }
+static int block_slot(const struct dpmi *d)
+{
+    for (unsigned i = 0; i < DPMI_BLOCKS; i++) if (!d->block[i].b.used) return (int)i;
+    return -1;
+}
 
-static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
+static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
     struct dpmi *d = &v->dpmi;
     if (ax == 0x0500) {
         uint32_t lin, largest, total, info[12];
         if (!dpmi_client_ptr(v, f, (uint16_t)f->tf.es, f->tf.edi, sizeof(info), true, &lin)) return 1;
         dosvm_pool_query(v, &largest, &total);
+        /* fx-pif: the PIF DPMI limit caps what a client may still take. */
+        uint32_t room = dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes) & ~(PAGE_SIZE - 1);
+        uint32_t span = dosvm_limit_bytes(v->memory.dpmi_kb);
+        if (span > v->memory.quota) span = v->memory.quota;
+        if (largest > room) largest = room;
+        if (total > room) total = room;
+        /* fx-dosvm-beta1: Terminal Velocity's DOS/4GW (host replay of
+         * GAME.EXE) allocates seven blocks after this query, then asks for
+         * the reported size minus their byte total rounded up to one page.
+         * The pool gives each block whole pages (332 against 330), so the
+         * request missed by 8 KiB (343a6682: 0501h 01621000h refused with
+         * 0161F000h free). Windows grows its swap file under that figure;
+         * this pool cannot, so it reports DPMI_QUERY_RESERVE less. The
+         * reported block itself always allocates; 0501h may use it all. */
+        if (largest > 2 * DPMI_QUERY_RESERVE) {
+            largest -= DPMI_QUERY_RESERVE;
+            total = total > DPMI_QUERY_RESERVE ? total - DPMI_QUERY_RESERVE : 0;
+        }
+        /* 0501h also needs a handle, even with committed free pool pages.
+         * Keep free-space totals separate from the largest allocation. */
+        if (block_slot(d) < 0) largest = 0;
         for (unsigned i = 0; i < 12; i++) info[i] = 0xFFFFFFFFu;
         info[0] = largest;
         info[1] = info[2] = largest / PAGE_SIZE;
-        info[3] = v->memory.quota / PAGE_SIZE;
+        info[3] = span / PAGE_SIZE;
         info[5] = total / PAGE_SIZE;
-        info[6] = v->memory.quota / PAGE_SIZE;
+        info[6] = span / PAGE_SIZE;
         info[7] = total / PAGE_SIZE;
         if (dosvm_write(v, lin, info, sizeof(info))) return 1;
         uint32_t flags = irq_save();
@@ -492,9 +641,16 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     }
     uint32_t size = get32(f->tf.ebx, f->tf.ecx), handle = get32(f->tf.esi, f->tf.edi);
     if (ax == 0x0501) {
-        int slot = -1;
-        for (unsigned i = 0; i < DPMI_BLOCKS && slot < 0; i++) if (!d->block[i].b.used) slot = (int)i;
-        if (!size || slot < 0 || !dosvm_pool_alloc(v, &d->block[slot].b, size)) return 1;
+        int slot = block_slot(d);
+        if (!size) { why->check = "memory_size"; return 1; }
+        if (slot < 0) { why->check = "memory_handles"; return 1; }
+        if (size > dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes)) {
+            why->check = "memory_limit"; return 1;
+        }
+        if (!dosvm_pool_alloc(v, &d->block[slot].b, size)) {
+            why->check = "memory_pool"; return 1;
+        }
+        v->memory.dpmi_bytes += d->block[slot].b.bytes;
         d->block[slot].owner = dpmi_id(v);
         d->block[slot].handle = new_handle(v, (unsigned)slot);
         /* Reporting only: keep the allocator, handles and returned registers
@@ -514,18 +670,22 @@ static int memory_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     uint32_t first = b->b.base >> 12, pages = b->b.pages;
     if (ax == 0x0502) {
         for (uint32_t p = 0; p < pages; p++) lock_clear(v, first + p);
+        v->memory.dpmi_bytes -= b->b.bytes;
         dosvm_pool_free(v, &b->b);
         memset(b, 0, sizeof(*b));
         return 0;
     }
     if (ax == 0x0503) {
-        if (!size || !dosvm_pool_resize(v, &b->b, size)) return 1;
+        uint32_t before = b->b.bytes;
+        if (!size || (size > before && size - before > dosvm_limit_room(v->memory.dpmi_kb, v->memory.dpmi_bytes)) ||
+            !dosvm_pool_resize(v, &b->b, size)) return 1;
+        v->memory.dpmi_bytes = v->memory.dpmi_bytes - before + b->b.bytes;
         uint32_t now = b->b.base >> 12;
         if (now != first) {
             /* Locks follow the relocated pages: pin the new page before
              * the old one's pin returns (a failed pin drops that lock). */
             for (uint32_t p = 0; p < pages && p < b->b.pages; p++) {
-                uint8_t n = d->lock[first + p];
+                uint32_t n = d->lock[first + p];
                 if (n && !dosvm_pool_pin(v, (now + p) << 12, 1)) d->lock[now + p] = n;
                 lock_clear(v, first + p);
             }
@@ -564,41 +724,62 @@ static struct dpmi_block *block_of(struct dosvm *v, uint32_t lin, uint32_t size)
     }
     return 0;
 }
-static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
+static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
     struct dpmi *d = &v->dpmi;
     uint32_t lin = get32(f->tf.ebx, f->tf.ecx), size = get32(f->tf.esi, f->tf.edi), first, last;
+    why->page = lin >> 12;
     if (ax == 0x0604) { dpmi_low(&f->tf.ebx, 0); dpmi_low(&f->tf.ecx, PAGE_SIZE); return 0; }
     if (!size) return 0;                /* empty region: nothing to validate or change */
     if (ax == 0x0602 || ax == 0x0603) {
         /* Real-mode region: below 1 MiB; only whole pages change state. */
-        if (!size || lin >= 0x100000u || size > 0x100000u - lin) return 1;
-        uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = (lin + size) >> 12;
+        uint32_t end = lin + size;      /* same modulo end as 0600h/0601h */
+        if (lin >= 0x100000u || end > 0x100000u) { why->check = "range"; return 1; }
+        uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = end >> 12;
         for (uint32_t p = lo; p < hi; p++) {
             if (ax == 0x0602) d->pageable[p / 8] |= (uint8_t)(1u << (p % 8));
             else d->pageable[p / 8] &= (uint8_t)~(1u << (p % 8));
         }
         return 0;
     }
-    if (!range(lin, size, &first, &last)) return 1;
-    for (uint32_t p = first; p <= last; p++) if (!page_valid(v, p)) return 1;
+    if (ax == 0x0600 || ax == 0x0601) {
+        /* CWSDPMI r7's forward loop uses a modulo-32-bit end after
+         * aligning the start. Descent's -4 length touches one page, while
+         * an end behind that page touches none. Never iterate across the
+         * address-space boundary. Research: fx-dpmiconf-host.md. */
+        uint32_t end = lin + size;
+        first = lin >> 12;
+        if (first >= DPMI_LOCK_PAGES) { why->check = "range"; return 1; }
+        if (end <= (lin & ~(PAGE_SIZE - 1u))) return 0;
+        last = (end - 1u) >> 12;
+        if (last >= DPMI_LOCK_PAGES) { why->check = "range"; return 1; }
+    } else if (!range(lin, size, &first, &last)) { why->check = "range"; return 1; }
+    for (uint32_t p = first; p <= last; p++) if (!page_valid(v, p)) {
+        why->check = "page_invalid"; why->page = p; return 1;
+    }
     switch (ax) {
     case 0x0600:
-        for (uint32_t p = first; p <= last; p++) if (d->lock[p] == 255) return 1;
+        for (uint32_t p = first; p <= last; p++) if (d->lock[p] == DPMI_LOCK_MAX) {
+            why->check = "lock_saturated"; why->page = p; return 1;
+        }
         /* f3-46: a first lock pins (resolving) the pool page; on any
          * failure none of the region is locked (DPMI 0.9, 0600h). */
-        for (uint32_t p = first; p <= last; p++)
-            if (!d->lock[p] && p >= DOSVM_PAGES && dosvm_pool_pin(v, p << 12, 1)) {
+        for (uint32_t p = first; p <= last; p++) {
+            int error = !d->lock[p] && p >= DOSVM_PAGES ? dosvm_pool_pin(v, p << 12, 1) : 0;
+            if (error) {
                 for (uint32_t q = first; q < p; q++)
                     if (!d->lock[q] && q >= DOSVM_PAGES) dosvm_pool_unpin(v, q << 12, 1);
+                why->check = "pin_failed"; why->page = p; why->pin_error = error;
                 return 1;
             }
+        }
         for (uint32_t p = first; p <= last; p++) d->lock[p]++;
         return 0;
     case 0x0601:
-        for (uint32_t p = first; p <= last; p++) if (!d->lock[p]) return 1;
+        /* Tolerate cleanup of an already pageable region (CWSDPMI).
+         * Counted locks still require matching unlocks; zero never wraps. */
         for (uint32_t p = first; p <= last; p++)
-            if (!--d->lock[p] && p >= DOSVM_PAGES) dosvm_pool_unpin(v, p << 12, 1);
+            if (d->lock[p] && !--d->lock[p] && p >= DOSVM_PAGES) dosvm_pool_unpin(v, p << 12, 1);
         return 0;
     case 0x0702: {
         /* Advisory: whole pages become early replacement candidates;
@@ -610,7 +791,7 @@ static int paging_service(struct dosvm *v, struct v86_frame *f, unsigned ax)
     case 0x0703: {
         /* Discard whole pages of the client's own memory blocks only;
          * partial edge pages keep their contents (0.9 15.3). */
-        if (!block_of(v, lin, size)) return 1;
+        if (!block_of(v, lin, size)) { why->check = "not_owned"; return 1; }
         uint32_t lo = (lin + PAGE_SIZE - 1) >> 12, hi = (lin + size) >> 12;
         /* f3-46: locked pages are not discarded (0.9, 0703h); others
          * return to demand-zero, releasing frame and pager slot. */
@@ -656,16 +837,36 @@ static bool vector_ok(struct dosvm *v, uint16_t sel, uint32_t off, uint32_t base
 static void put_offset(struct dosvm *v, uint32_t *reg, uint32_t value)
 { if (v->dpmi.bits32) *reg = value; else dpmi_low(reg, value); }
 
+/* fx-dosvm-beta1: what BX named when a descriptor service fails, so a
+ * refused 0001h/000Bh says why (DOS/4GW's selector sweep frees 0100h and
+ * 0002h selectors too and ignores the refusal). */
+static const char *selector_check(const struct dosvm *v, uint16_t sel)
+{
+    unsigned i = sel >> 3;
+    if (!(sel & ~3u)) return "selector:null";
+    if (!(sel & 4) || i >= DPMI_LDT_ENTRIES) return "selector:gdt";
+    static const char *const kinds[] = {"selector:free", "selector", "selector:fixed", "selector:dos",
+                                        "selector:alias", "selector:host"};
+    unsigned k = v->dpmi.kind[i];
+    if (k == DPMI_CLIENT && v->dpmi.owner[i] != dpmi_id(v)) return "selector:other_client";
+    return k < sizeof(kinds) / sizeof(kinds[0]) ? kinds[k] : "selector";
+}
 /* Returns 0 success, 1 failure (CF), 2 transition started, <0 VM fault. */
-static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
+static int service(struct dosvm *v, struct v86_frame *f, unsigned ax, struct dpmi_refusal *why)
 {
     struct dpmi *d = &v->dpmi;
     uint8_t bl = (uint8_t)f->tf.ebx;
     uint16_t cx = (uint16_t)f->tf.ecx, dx = (uint16_t)f->tf.edx;
     switch (ax >> 8) {
-    case 0x00: return dpmi_ldt_service(v, f, ax);
-    case 0x01: return ax <= 0x0102 ? dos_memory(v, f, ax) : 1;
+    case 0x00:
+        if (ax <= 0x000D && ax != 0x0004 && ax != 0x0005)
+            why->check = ax == 0x0000 || ax == 0x0002 || ax == 0x0003 ? "selector" : selector_check(v, (uint16_t)f->tf.ebx);
+        return dpmi_ldt_service(v, f, ax);
+    case 0x01:
+        if (ax <= 0x0102) { why->check = "dos_memory"; return dos_memory(v, f, ax); }
+        return 1;
     case 0x02:
+        why->check = ax <= 0x0205 ? "vector" : "unsupported";
         switch (ax) {
         case 0x0200: {
             uint16_t ivt[2];
@@ -702,10 +903,11 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         default: return 1;              /* 0210h-0213h are DPMI 1.0 */
         }
     case 0x03:
+        why->check = ax <= 0x0306 ? "translation" : "unsupported";
         switch (ax) {
         case 0x0300: case 0x0301: case 0x0302: {
             int e = dpmi_translation(v, f, ax);
-            return e == 0 ? 2 : e;
+            return e == 0 ? 2 : e == 3 ? 0 : e;
         }
         case 0x0303: {
             uint32_t lin, off = dpmi_off(v, f->tf.esi), soff = dpmi_off(v, f->tf.edi);
@@ -747,15 +949,26 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         f->tf.ecx = (f->tf.ecx & ~0xFFu) | arch_cpu_family();
         dpmi_low(&f->tf.edx, ((uint16_t)v->monitor.pic[0].base << 8) | v->monitor.pic[1].base);
         return 0;
-    case 0x05: return ax <= 0x0503 ? memory_service(v, f, ax) : 1;
-    case 0x06: return ax <= 0x0604 ? paging_service(v, f, ax) : 1;
-    case 0x07: return ax == 0x0702 || ax == 0x0703 ? paging_service(v, f, ax) : 1;
-    case 0x08: return dosvm_vbe_map(v,f,ax); /* only the private VBE token */
+    case 0x05:
+        if (ax <= 0x0503) { why->check = "memory"; return memory_service(v, f, ax, why); }
+        if (ax == 0x0506 || ax == 0x0507) {
+            /* DPMI 1.0 page attributes require 0504h blocks. Win9x and
+             * this host report 0.9; do not touch the buffer or reinterpret
+             * a 0501h handle. See docs/validation/fx-dpmi10.md. */
+            why->check = "version:0.9";
+            dpmi_low(&f->tf.eax, 0x8001);
+        }
+        return 1;
+    case 0x06: return ax <= 0x0604 ? paging_service(v, f, ax, why) : 1;
+    case 0x07: return ax == 0x0702 || ax == 0x0703 ? paging_service(v, f, ax, why) : 1;
+    case 0x08:
+        if (ax == 0x0800 || ax == 0x0801) why->check = "vbe_mapping";
+        return dosvm_vbe_map(v,f,ax); /* only the private VBE token */
     case 0x09: {
         if (ax > 0x0902) return 1;
-        bool old = v->monitor.vif;
+        bool old = v86_vif(&v->monitor);
         if (ax == 0x0900) {
-            v->monitor.vif = false;
+            v86_set_vif(&v->monitor, false);
             d->if_waiting = false;
             d->if_steps = 0;
         }
@@ -763,8 +976,18 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
         f->tf.eax = (f->tf.eax & ~0xFFu) | (old ? 1u : 0u);
         return 0;
     }
-    case 0x0A: return 1;                /* no vendor extension */
-    case 0x0B: return ax <= 0x0B03 ? watch_service(v, f, ax) : 1;
+    case 0x0A:
+        if (ax != 0x0A00) return 1;
+        if (dpmi_vendor_entry(v, f)) return 0;
+        /* A supported lookup can legitimately find no matching vendor.
+         * Preserve ES:(E)DI and use the documented extension-not-found
+         * result, rather than classifying the opcode as unimplemented. */
+        why->check = "vendor:not_found";
+        dpmi_low(&f->tf.eax, 0x8001);
+        return 1;
+    case 0x0B:
+        if (ax <= 0x0B03) { why->check = "watchpoint"; return watch_service(v, f, ax); }
+        return 1;
     default: return 1;                  /* unknown and 1.0-only: CF, no state change */
     }
 }
@@ -772,14 +995,18 @@ static int service(struct dosvm *v, struct v86_frame *f, unsigned ax)
 int dpmi_int31(struct dosvm *v, struct v86_frame *f)
 {
     unsigned ax = (uint16_t)f->tf.eax;
-    int r = service(v, f, ax);
+    const struct v86_frame input = *f;
+    struct dpmi_refusal why = {"unsupported", 0, 0};
+    int r = service(v, f, ax, &why);
     if (r < 0) return r;
     if (r == 2) {                       /* completion sets CF and marks DOS rows */
         if (ax > 0x0102) mark(v, ax, true);
         return 0;
     }
     dpmi_carry(f, r != 0);
+    if (r && !strncmp(why.check, "unsupported", sizeof("unsupported"))) dpmi_low(&f->tf.eax, 0x8001);
     mark(v, ax, r == 0);
+    if (r) failure_record(v, ax, &input, f, &why);
     return 0;
 }
 
@@ -822,10 +1049,16 @@ int dpmi_v86_stub(struct dosvm *v, struct v86_frame *f)
     uint32_t at = f->tf.eip - 2;
     if (f->tf.cs != 0xF000 || at < DPMI_RM_ENTRY || at >= DPMI_RM_END || (at & 3)) return -ENOSYS;
     if (at == DPMI_RM_ENTRY) return dpmi_entry(v, f);
+    /* fx-dosvm-beta1: 0305h reports a zero state size, so the real-mode
+     * save/restore routine is a plain far return (DPMI 0.9, INT 31h 0305h:
+     * called with a FAR CALL, AL=0 save / AL=1 restore). It holds no host
+     * state and must not depend on one: Borland RTM's loader calls it after
+     * its client has terminated (Jazz Jackrabbit, 739f5e99: the VM stopped
+     * with #GP at F000:104Ch). */
+    if (at == DPMI_RM_SAVE) return dpmi_far_return(v, f);
     if (!v->dpmi.active) return -V86_EPERM;
     if (at == DPMI_RM_RETURN) return dpmi_v86_return(v, f);
     if (at == DPMI_RM_RAW) return dpmi_raw_to_pm(v, f);
-    if (at == DPMI_RM_SAVE) return dpmi_far_return(v, f);
     if (at >= DPMI_RM_CALLBACK) return dpmi_callback_enter(v, f, (at - DPMI_RM_CALLBACK) / 4);
     return -V86_EPERM;
 }

@@ -372,12 +372,41 @@ static void test_firmware_pm_blocks(void)
     CHECK(power_firmware_pm_blocks(NULL) == -EINVAL);
     puts("PASS sec-wire firmware FADT blocks: QEMU blocks, windows released, silent without RSDP, damaged FADT named");
 }
+static unsigned dsdt_seen;
+static int dsdt_cb(void *arg, const uint8_t *d, uint32_t n)
+{ (*(unsigned *)arg)++; return n >= 36 && !memcmp(d, "DSDT", 4) ? 7 : -1; }
 int main(void)
 {
     test_parse_and_state();
     test_off_sequence();
     test_review_round_1();
     test_firmware_pm_blocks();
+    /* fx-reboot43: reset discovery uses independent boot-only firmware
+     * windows and releases every successful mapping on either outcome. */
+    tables(no_s5, sizeof(no_s5), 0, 0xB2, 0xF1); rsdp_phys=RSDP;
+    header(FADT,"FACP",129,2); put32(FADT+112,1u<<10);
+    mem[FADT+116]=1; mem[FADT+117]=8; put32(FADT+120,0xcf9); mem[FADT+128]=6; seal(FADT);
+    struct acpi_reset_register rr; const char *why;
+    unsigned m0=maps,u0=unmaps;
+    CHECK(!power_firmware_reset(&rr,&why) && rr.address==0xcf9 && rr.value==6);
+    CHECK(maps>m0 && maps-m0==unmaps-u0);
+    mem[FADT+9]++; m0=maps; u0=unmaps;
+    CHECK(power_firmware_reset(&rr,&why)==-ENOTSUP && !rr.address && !strcmp(why,"fadt"));
+    CHECK(maps-m0==unmaps-u0);
+    rsdp_phys=0; m0=maps;
+    CHECK(power_firmware_reset(&rr,&why)==-ENOTSUP && !rr.address && maps==m0);
+    puts("PASS reset firmware windows: byte description without S5, balanced maps on success/failure, no RSDP");
+    /* fx-brightset: one DSDT scan through its own windows, all released. */
+    seal(FADT);   /* the reset case above left its checksum damaged */
+    rsdp_phys = RSDP; m0 = maps; u0 = unmaps; dsdt_seen = 0;
+    CHECK(power_firmware_dsdt_scan(dsdt_cb, &dsdt_seen, &why) == 7 && dsdt_seen == 1 && maps > m0 && maps - m0 == unmaps - u0);
+    mem[FADT + 9]++; m0 = maps; u0 = unmaps; dsdt_seen = 0;
+    CHECK(power_firmware_dsdt_scan(dsdt_cb, &dsdt_seen, &why) == -ENOTSUP && !strcmp(why, "fadt") && !dsdt_seen &&
+          maps - m0 == unmaps - u0);
+    mem[FADT + 9]--; rsdp_phys = 0; m0 = maps;
+    CHECK(power_firmware_dsdt_scan(dsdt_cb, &dsdt_seen, &why) == -ENOENT && !strcmp(why, "rsdp") && maps == m0);
+    CHECK(power_firmware_dsdt_scan(NULL, NULL, &why) == -EINVAL);
+    puts("PASS dsdt scan windows: callback on the checked DSDT, balanced maps, damaged FADT named, no RSDP");
     printf("power s5 fallback: %u failures\n", failures);
     return failures ? 1 : 0;
 }

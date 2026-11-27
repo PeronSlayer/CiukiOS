@@ -8,6 +8,7 @@
  * SPDX-License-Identifier: MIT */
 #include "rich.h"
 #include "ole.h"
+#include "image.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -117,6 +118,29 @@ static void test_word97_other(void)
     assert(load_word(&d, dir_fx, "w97-old.doc", &r) == -ENOTSUP && strstr(r.reason, "before Word 6")); wp_free(&d);
 }
 
+static void test_metafile_metadata(const char *name)
+{
+    struct wp_doc d,copy;struct wp_report r;
+    assert(!load_word(&d,dir_fx,name,&r) && r.kept_pictures==1);
+    struct wp_pic *p=wp_pic_at(&d,0);assert(p && p->kind==WP_PIC_WMF);
+    uint32_t *px=NULL;unsigned w=0,h=0;
+    assert(!wp_image_metafile(p,&px,&w,&h) && w==100 && h==50);
+    for (unsigned y=0;y<h;y++) for (unsigned x=0;x<w;x++)
+        assert(px[y*w+x]==(x>=10 && x<80 && y>=5 && y<40?0xff0000:0xffffff));
+    free(px);
+    assert(p->meta_mode==1 && p->meta_x==100 && p->meta_y==50);
+    size_t bytes;uint8_t *source=slurp(dir_fx,"header-only.wmf",&bytes);
+    assert(p->len==bytes && !memcmp(p->data,source,bytes));
+    char *rtf;size_t n;assert(!wp_rtf_write(&d,&rtf,&n));
+    assert(strstr(rtf,"\\wmetafile1\\picw100\\pich50"));
+    assert(!wp_init(&copy) && !wp_rtf_read(&copy,rtf,n,NULL));free(rtf);
+    struct wp_pic *q=wp_pic_at(&copy,0);
+    assert(q && q->meta_mode==1 && q->meta_x==100 && q->meta_y==50 &&
+           q->goalw==p->goalw && q->goalh==p->goalh && q->len==bytes && !memcmp(q->data,source,bytes));
+    assert(!wp_image_metafile(q,&px,&w,&h) && w==100 && h==50 && px[10*w+20]==0xff0000);
+    free(px);free(source);wp_free(&copy);wp_free(&d);
+}
+
 static void test_word6(void)
 {
     struct wp_doc d; struct wp_report r;
@@ -215,11 +239,90 @@ static void damage(const char *folder, const char *name)
     free(b);
 }
 
+static void export_roundtrip(void)
+{
+    struct wp_doc d,r;assert(!wp_init(&d));assert(!wp_init(&r));
+    struct wp_cattr c=wp_default_cattr();c.flags=WP_BOLD|WP_ITALIC|WP_UNDERLINE;c.size=28;
+    c.font=(uint8_t)wp_font_add(&d,"Courier New",WP_MONO);
+    assert(!wp_append(&d,"Euro \xe2\x82\xac\nsecond\nlast",strlen("Euro \xe2\x82\xac\nsecond\nlast"),&c));
+    d.paras[0].a.align=WP_RIGHT;d.paras[0].a.left=720;d.paras[0].a.first=-360;
+    d.paras[0].a.ntabs=2;d.paras[0].a.tabs[0]=1440;d.paras[0].a.tabs[1]=2880;
+    d.paras[0].a.tab_align[0]=WP_TAB_RIGHT;d.paras[0].a.tab_align[1]=WP_TAB_DECIMAL;
+    for (int word=0;word<2;word++) {
+        char *data=NULL;size_t n=0;struct wp_report report;
+        assert(!(word ? wp_word_write(&d,&data,&n) : wp_write_write(&d,&data,&n)));
+        assert(n && data);
+        assert(!(word ? wp_word_read(&r,(uint8_t *)data,n,&report) : wp_write_read(&r,(uint8_t *)data,n,&report)));
+        assert(r.len==d.len && !memcmp(r.text,d.text,d.len));
+        struct wp_cattr got=wp_attr_of(&r,0);assert(got.flags==c.flags && got.size==28);
+        assert(!strcmp(r.fonts[got.font].name,"Courier New"));
+        assert(r.paras[0].a.align==WP_RIGHT && r.paras[0].a.left==720 && r.paras[0].a.first==-360);
+        assert(r.paras[0].a.ntabs==2 && r.paras[0].a.tabs[1]==2880);
+        assert(r.paras[0].a.tab_align[1]==WP_TAB_DECIMAL);
+        const char *review=getenv("CIUKI_EXPORT_REVIEW");
+        if (review) { char path[1024];snprintf(path,sizeof(path),"%s/export.%s",review,word ? "doc" : "wri");FILE *f=fopen(path,"wb");assert(f && fwrite(data,1,n,f)==n && !fclose(f)); }
+        free(data);
+    }
+    assert(!wp_append(&d,"\xe6\x97\xa5",3,&c));
+    char *data=(char *)1;size_t n=99;
+    assert(wp_word_write(&d,&data,&n)==-EILSEQ && !data && !n);
+    assert(wp_write_write(&d,&data,&n)==-EILSEQ && !data && !n);
+    wp_free(&d);wp_free(&r);
+}
+static void compressed_metafile(void)
+{
+    struct wp_doc d;struct wp_report report;
+    assert(!load_word(&d,dir_fx,"w97-meta-compressed.doc",&report) && report.kept_pictures==1);
+    struct wp_pic *p=wp_pic_at(&d,0);size_t n;uint8_t *expected=slurp(dir_fx,"header-only.wmf",&n);
+    assert(p && p->kind==WP_PIC_WMF && p->len==n && !memcmp(p->data,expected,n));
+    assert(p->meta_mode==8 && p->meta_x==100 && p->meta_y==50);free(expected);wp_free(&d);
+    assert(!load_word(&d,dir_fx,"w97-meta-bad-checksum.doc",&report) && !report.kept_pictures && report.skipped_pictures==1);wp_free(&d);
+    const char *prms[]={"w97-simple-prm.doc","w6-simple-prm.doc"};
+    for(unsigned i=0;i<2;i++) {
+        assert(!load_word(&d,dir_fx,prms[i],&report) && text_is(&d,"bold"));
+        assert(wp_attr_of(&d,0).flags&WP_BOLD);assert(d.paras[0].a.align==WP_CENTER);wp_free(&d);
+    }
+}
+static void picture_export(void)
+{
+    const char *fixtures[]={"w6-picture.doc","write-meta-header.wri","w97-picture.doc","w97-dib.doc"};
+    for(unsigned fixture=0;fixture<4;fixture++) {
+        struct wp_doc source,copy;struct wp_report report;
+        int e=load_word(&source,dir_fx,fixtures[fixture],&report);
+        assert(!e && report.kept_pictures && !wp_init(&copy));
+        char *data;size_t size;int exported=wp_word_write(&source,&data,&size);if(exported)fprintf(stderr,"picture export %s: %d\n",fixtures[fixture],exported);assert(!exported);
+        assert(!wp_word_read(&copy,(const uint8_t *)data,size,&report) && report.kept_pictures==1);
+        assert(copy.len==source.len && !memcmp(copy.text,source.text,source.len));
+        struct wp_pic *a=NULL,*b=NULL;
+        for(size_t at=0;at<source.len;at=wp_next(&source,at))if((a=wp_pic_at(&source,at))) { b=wp_pic_at(&copy,at);break; }
+        assert(a && b && b->kind==WP_PIC_WMF && a->goalw==b->goalw && a->goalh==b->goalh);
+        if(a->kind==WP_PIC_WMF)assert(a->len==b->len && !memcmp(a->data,b->data,a->len));
+        else {
+            uint32_t *ap,*bp;unsigned aw,ah,bw,bh;
+            assert(!wp_image_decode(a->kind,a->data,a->len,&ap,&aw,&ah));
+            assert(!wp_image_metafile(b,&bp,&bw,&bh));
+            assert(aw==bw && ah==bh && !memcmp(ap,bp,(size_t)aw*ah*4));free(ap);free(bp);
+        }
+        free(data);
+        if(fixture==1) {
+            assert(!wp_write_write(&source,&data,&size));
+            assert(!wp_write_read(&copy,(const uint8_t *)data,size,&report) && report.kept_pictures==1);
+            assert(copy.len==source.len && !memcmp(copy.text,source.text,source.len));free(data);
+        }
+        wp_free(&copy);wp_free(&source);
+    }
+}
 int main(int argc, char **argv)
 {
-    assert(argc == 3);
+    assert(argc == 3 || argc == 4);
     dir_fx = argv[1]; dir_repo = argv[2];
+    if(argc==4 && !strcmp(argv[3],"round2")) { compressed_metafile();puts("PASS round2 compressed metafile and simple PRM");return 0; }
+    if (argc==4) { test_metafile_metadata(argv[3]);puts("PASS wordpad metafile import metadata");return 0; }
+    test_metafile_metadata("w6-meta-header.doc");test_metafile_metadata("write-meta-header.wri");
     test_ole(); test_word97_basic(); test_word97_other(); test_word6(); test_write(); test_libreoffice_file();
+    export_roundtrip();
+    picture_export();
+    compressed_metafile();
     static const char *const fixtures[] = {"w97-basic.doc", "w97-table-field.doc", "w97-lists.doc", "w97-unicode.doc", "w97-complex.doc",
         "w97-picture.doc", "w97-dib.doc", "w97-loops.doc", "w6-basic.doc", "w6-picture.doc", "w6-complex.doc", "write-basic.wri", "write-picture.wri", "write-header.wri"};
     for (unsigned i = 0; i < sizeof(fixtures) / sizeof(*fixtures); i++) damage(dir_fx, fixtures[i]);

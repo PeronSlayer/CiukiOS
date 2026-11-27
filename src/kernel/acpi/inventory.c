@@ -3,8 +3,52 @@
 #include "runtime.h"
 #include "accommon.h"
 #include "acinterp.h"
+#include <ciuki/edid.h>
+extern int display_monitor_acpi(const uint8_t *,unsigned,unsigned) __attribute__((weak));
+static unsigned ddc_devices;
+static bool ddc_complete;
+/* ACPI Appendix B: _DDC is a buffer-returning output-device method. Never
+ * turn on an output or change _DOS/_DSS just to obtain its description. */
+static void monitor_ddc(ACPI_HANDLE h)
+{
+    if (!display_monitor_acpi || ddc_complete || ddc_devices>=4 || !fw_has(h,"_DDC")) return;
+    uint32_t state=0;
+    if (fw_has(h,"_DCS") && (fw_integer(h,"_DCS",&state) || !(state&2))) return;
+    uint32_t adr=0,panel=0;
+    if (!fw_integer(h,"_ADR",&adr) && (adr==0x110 || ((adr&0x80000000u) && ((adr>>8)&15)==4)))
+        panel=CIUKI_MONITOR_PANEL|((state&2) ? CIUKI_MONITOR_PANEL_ACTIVE : 0);
+    ddc_devices++;
+    unsigned blocks=1;
+    for (unsigned pass=0;pass<2;pass++) {
+        ACPI_OBJECT arg={.Integer={.Type=ACPI_TYPE_INTEGER,.Value=blocks}};
+        ACPI_OBJECT_LIST args={1,&arg};
+        ACPI_BUFFER buffer={ACPI_ALLOCATE_BUFFER,NULL};
+        fw_budget_stage("_DDC",h);
+        ACPI_STATUS s=fw_eval(h,"_DDC",&args,&buffer);
+        ACPI_OBJECT *o=buffer.Pointer;
+        if (s || !o || o->Type!=ACPI_TYPE_BUFFER || o->Buffer.Length<blocks*128 ||
+            !o->Buffer.Pointer || !ciuki_edid_valid(o->Buffer.Pointer)) {
+            AcpiOsFree(buffer.Pointer);break;
+        }
+        unsigned want=o->Buffer.Pointer[126]+1u;
+        if (want>4) want=4;
+        /* Keep a valid base even when the larger request is unsupported. */
+        if (!pass && want>1) {
+            (void)display_monitor_acpi(o->Buffer.Pointer,128,panel);
+            blocks=want;AcpiOsFree(buffer.Pointer);continue;
+        }
+        int accepted=display_monitor_acpi(o->Buffer.Pointer,blocks*128,panel);
+        AcpiOsFree(buffer.Pointer);
+        if (accepted>=0) ddc_complete=true;
+        break;
+    }
+}
 
-static struct ciuki_firmware_record records[FW_MAX];
+/* fx-bootmap: the inventory records (about 36 KB) are a NORMAL page run taken
+ * by the first record of the firmware walk (a task) and kept for the boot;
+ * never image storage in the 16 MiB boot map. No run: the walk is marked
+ * truncated, as when FW_MAX is reached. */
+static struct ciuki_firmware_record *records;
 static ACPI_HANDLE handles[FW_MAX];
 static uint32_t count, flags = CIUKI_FIRMWARE_PENDING, status, generation = 1, high_water;
 static bool complete;
@@ -17,6 +61,7 @@ static void text(char *dst, size_t size, const char *src, struct ciuki_firmware_
 static struct ciuki_firmware_record *append(void)
 {
     if (count == FW_MAX) { flags |= CIUKI_FIRMWARE_TRUNCATED; return NULL; }
+    if (!records && !(records = fw_inventory_storage(FW_MAX * sizeof(*records)))) { flags |= CIUKI_FIRMWARE_TRUNCATED; return NULL; }
     struct ciuki_firmware_record *r = &records[count++];
     memset(r, 0, sizeof(*r)); r->id = count;
     r->state = CIUKI_FIRMWARE_DISCOVERED; return r;
@@ -215,6 +260,7 @@ void fw_pnp_discover(void)
 static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool power)
 {
     complete = false; count = 0; flags = 0; status = 0; memset(handles, 0, sizeof(handles));
+    ddc_devices=0;ddc_complete=false;
     fw_bind(ops); fw_runtime = power;
     fw_scan_begin();
     fw_classes_reset();
@@ -259,6 +305,10 @@ static ACPI_STATUS inventory_run(const struct fw_ops *ops, uint32_t rsdp, bool p
             if (!status) { fw_budget_stage("takeover", NULL); status = fw_power_takeover(); }
             if (status) { fw_power.error = status; fw_power_stop(); }
         }
+        /* _DDC can depend on the EC. Collect after the owned power/EC
+         * services are available, while namespace handles are still live. */
+        if (!status) for (unsigned i=0;i<count;i++)
+            if (handles[i] && handles[i]!=AcpiGbl_RootNode) monitor_ddc(handles[i]);
         uint32_t live; fw_alloc_stats(&live, &high_water);
         if (initialized && !fw_owned) (void)AcpiTerminate();
     }

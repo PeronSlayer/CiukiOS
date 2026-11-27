@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from test_local import recipe
+from tests.host.netsurf.test_local import recipe
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
@@ -158,18 +158,19 @@ class CustomPropertyTests(unittest.TestCase):
                             (5, 35, 0xddf0e2), (5, 55, 0x78e6a3),
                             (5, 75, 0xfafbf8), (5, 85, 0x110e35)):
             self.assertEqual(pixel(x, y + origin), color, (x, y + origin))
-        # Independent legacy color values + explicit block layout for the
-        # permitted grid fallback, retaining the unsupported track/span rules.
-        equivalent = html.replace("display: grid", "display: block")
+        # Independent legacy color values.  fx-browser2-grid: the grid is laid
+        # out for real now (it used to fall back to a block), so the oracle
+        # keeps display: grid and only replaces the variables and mixes.
+        equivalent = html
         equivalent = equivalent.replace("var(--paper)", "#fafbf8").replace("var(--ink)", "#110e35")
         equivalent = equivalent.replace("var(--accent)", "#78e6a3").replace("var(--space)", "8px")
         equivalent = equivalent.replace("color-mix(in srgb, var(--surface) 84%, #78e6a3)", "#ddf0e2")
         equivalent = equivalent.replace("var(--surface)", "#f0f2ee")
         oracle, _ = self.render(equivalent)
-        self.assertEqual(raw, oracle, "grid fallback or computed variable/mix colors differ")
+        self.assertEqual(raw, oracle, "computed variable/mix colors differ")
         golden = json.loads((HERE / "goldens.json").read_text())["modern-layout"]
         self.assertEqual(hashlib.sha256(raw).hexdigest(), golden)
-        print("PASS variables/mix/flex gaps and readable grid block fallback", flush=True)
+        print("PASS variables/mix/flex gaps and the grid with literal equivalents", flush=True)
 
     def test_flex_gap_axes(self):
         cases = (
@@ -200,17 +201,20 @@ class CustomPropertyTests(unittest.TestCase):
         print("PASS flex gap rows/columns, both reverse directions and wrapping", flush=True)
 
     def test_module_scripts(self):
-        effect = "document.write('<div style=\"height:40px;background:#ff0000\">module</div>');"
+        # fx-browser2-js: QuickJS-ng runs modules (after the parse) and nomodule scripts are skipped.
+        # The detailed checks are in test_browser2.JsTests; this keeps the original fixture's outcome.
+        effect = "document.body.appendChild(Object.assign(document.createElement('div'), {}));"
         html = ('<title>Module fixture</title><style>html,body{margin:0;background:white}</style>'
-                '<script type="module">' + effect + '</script>'
+                '<script type="module">const d = document.createElement("div"); d.setAttribute("style", "height:40px;background:#ff0000"); document.body.appendChild(d);</script>'
                 '<script type="MoDuLe" src="external.js"></script>'
                 '<script nomodule>document.write(\'<div style="height:40px;background:#00ff00">classic</div>\');</script>')
-        raw, log = self.render(html, scripts={"external.js": effect})
+        raw, log = self.render(html, scripts={"external.js": "const d = document.createElement('div'); d.setAttribute('style', 'height:40px;background:#0000ff'); document.body.appendChild(d);"})
         pixels = [x[0] & 0xffffff for x in struct.iter_unpack("<I", raw)]
-        self.assertEqual(pixels.count(0xff0000), 0, "a module executed as classic JavaScript")
-        self.assertGreater(pixels.count(0x00ff00), 1000, "classic nomodule script did not execute")
+        self.assertGreater(pixels.count(0xff0000), 1000, "the inline module did not run")
+        self.assertGreater(pixels.count(0x0000ff), 1000, "the external module did not run")
+        self.assertEqual(pixels.count(0x00ff00), 0, "a nomodule script ran")
         self.assertNotIn("Uncaught error in JS", log)
-        print("PASS inline/external module ignored; classic nomodule script executes", flush=True)
+        print("PASS inline/external module scripts run after the parse; nomodule scripts are skipped", flush=True)
 
     @unittest.skipUnless(os.environ.get("CIUKI_NETSURF_SITE_SNAPSHOTS"),
                          "requires the lead's untracked site snapshots")
@@ -253,15 +257,20 @@ class CustomPropertyTests(unittest.TestCase):
         bundle = Path(os.environ["CIUKI_NETSURF_SITE_SNAPSHOTS"]) / "www.alcybercloud.it/app.js"
         self.assertEqual(hashlib.sha256(bundle.read_bytes()).hexdigest(),
                          "b4ed8c863edb2e463e248da37d7131bea1abdb0b22d3aab602a682af6ce32ebc")
-        source = self.base / "source/netsurf"
-        engine = source / "content/handlers/javascript/duktape"
+        # fx-browser2-js: QuickJS-ng compiles the bundle as a module (Duktape could not: ES5.1)
+        q = ROOT / "third_party/quickjs-ng"
         binary = self.out / "js-compile"
+        objects = []
+        for name in ("quickjs", "libregexp", "libunicode", "dtoa"):
+            obj = self.out / (name + "-asan.o")
+            subprocess.run(["clang", "-std=gnu17", "-O1", "-g", "-w", "-D_GNU_SOURCE", '-DCONFIG_VERSION="0.18.0"',
+                            "-Dalloca=__builtin_alloca", "-I" + str(q), "-c", str(q / (name + ".c")), "-o", str(obj)], check=True)
+            objects.append(str(obj))
         subprocess.run([
             "clang", "-std=c17", "-D_DEFAULT_SOURCE", "-DCIUKI_HOST", "-O1", "-g",
             "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
-            "-I" + str(ROOT), "-I" + str(source), "-I" + str(source / "include"),
-            "-I" + str(engine), str(HERE / "js_compile_test.c"),
-            str(ROOT / "sdk/netsurf/port/js_memory.c"), str(engine / "duktape.c"),
+            "-I" + str(ROOT), "-I" + str(q), str(HERE / "js_compile_test.c"),
+            str(ROOT / "sdk/netsurf/port/js_memory.c"), str(ROOT / "sdk/netsurf/port/duk_qjs.c"), *objects,
             "-lm", "-o", str(binary)
         ], check=True)
         result = subprocess.run([binary, bundle], capture_output=True, text=True, timeout=60,

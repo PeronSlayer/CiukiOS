@@ -17,31 +17,35 @@ OUT = ROOT / 'build/host/render3d'
 VIDEO = ROOT / 'src/kernel/drivers/video'
 
 class RenderTests(unittest.TestCase):
+    def test_qualification_deadlines(self):
+        self.build_run('qualification-deadlines', ['tests/host/render3d_qualify_test.c'])
+
     def test_probe_cost_model(self):
-        # The repository's PIII-933 coefficients, rounded into conservative
-        # per-fragment scalar classes: 1400 cycles dual bilinear, 4500 with
-        # finite-difference mip/tri-linear sampling, 420 on early depth reject.
-        # These are analytic estimates, never measured T23 read bandwidth.
-        for w,h in ((640,480),(800,600),(1024,768)):
-            pixels=w*h
-            sampled=w*((h-1)//16+1+bool((h-1)%16))
-            bus=(sampled*10+5*8192*2)/(100*1024*1024)*1000
-            print(f'PROBE MODEL {w}x{h} samples={sampled} readback_bytes={sampled*10} '
-                  f'guard_read_bound=81920 assumed_read_ms={bus:.3f}')
-            total=0
-            for name,cycles,work,count in (
-                ('fullsize-1',1400,pixels,1),('fullsize-2',420,pixels,1),
-                ('fullsize-3',4500,pixels,1),('fullsize-4',1400,32768,1),
-                ('precision-bilinear',1400,pixels,10),('precision-mip',4500,pixels,13)):
-                old_ms=work*cycles/933000
-                new_ms=0 if name.startswith('precision') else old_ms*sampled/pixels
-                total+=count*old_ms
-                print(f'PROBE PHASE {w}x{h} phase={name} count={count} '
-                      f'old_reference_ms={old_ms:.3f} sampled_reference_ms={new_ms:.3f} '
-                      f'old_reference_plus_reads_ms={old_ms+bus:.3f}')
-            self.assertLess(sampled,pixels/14)
-            print(f'PROBE TOTAL {w}x{h} old_reference_ms={total:.3f} '
-                  'excludes precision envelope search, GPU raster, uploads, allocation, storage, scheduling')
+        # Actual compiler-helper traffic replaces the former 1400-cycle
+        # estimate, which never accounted for the i386 64-step divide loop.
+        subprocess.run(['python3', '-B', str(ROOT/'tests/host/test_savage_cost.py')], check=True)
+
+    def test_probe_cost_record_bounds(self):
+        # Exercise the production format strings with the widest counters,
+        # independent of the clock/work fixture's ordinary zero fields.
+        source=(VIDEO/'s3savage/savage3d_owner.c').read_text()
+        formats=re.findall(r'klog\("(\[3d\] probe cost[^"\n]+)"',source)
+        self.assertEqual(len(formats),4)
+        for fmt in formats:
+            expanded=fmt.replace('%s','fullsize_prepare').replace('%llu',str(2**64-1)).replace('%u',str(2**32-1))
+            self.assertNotIn('%',expanded)
+            self.assertLessEqual(len(expanded),254,expanded)
+            print(f'{fmt.split("=")[0]} maximum payload={len(expanded)} PASS')
+        fields=' '.join(formats)
+        for key in ('elapsed_us','scalar_us','upload_us','engine_us','read_us','compare_us',
+                    'yields','yield_us','ref','slices','max_slice_us'):
+            self.assertEqual(fields.count(' '+key+'='),1,key)
+        costs=re.findall(r'klog\("(\[3d\] mesa cost[^"\n]+)"',source)
+        self.assertEqual(len(costs),1)
+        expanded=costs[0].replace('%llu',str(2**64-1))
+        self.assertNotIn('%',expanded)
+        self.assertLessEqual(len(expanded),254,expanded)
+        print(f'Mesa runtime cost maximum payload={len(expanded)} PASS')
 
     def test_submission_cost_model(self):
         # Explicit assumptions, not a host timing extrapolation to silicon.
@@ -50,13 +54,13 @@ class RenderTests(unittest.TestCase):
         # match the existing single/two-pass Quake-like GL replay workloads.
         mhz = 1000
         self.assertEqual(256*28,7168)
-        self.assertLess(28804,65536)
+        self.assertLess(28820,65536)
         for triangles in (1024,3000,4600):
             batches=(triangles+255)//256
             # Draw: 17 state, write-mask setup/restore, bitmap restore and events.
             small_words,events=18*2+18*2+5,38
             # Final color-to-linear copy, write mask and complete state restore.
-            present_words=8+2+18*2+5+21*2
+            present_words=9+2+18*2+5+21*2
             words=triangles*28+batches*(small_words+events*2)+present_words
             observations=(triangles*28+7)//8+batches*events*2+19*2
             submit_us=(words*120+observations*250)/mhz
@@ -83,6 +87,11 @@ class RenderTests(unittest.TestCase):
                  '-fsanitize='+sanitizer, '-fno-sanitize-recover=undefined',
                  '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                  '-I', str(ROOT/'src/kernel/include'), '-I', str(ROOT/'tests/host'), '-I', str(OUT)]
+        if any('savage2d_fixture.inc' in (ROOT/p).read_text() or
+               'savage3d_backend_fixture.inc' in (ROOT/p).read_text() for p in sources if str(p).endswith('.c')):
+            sources=list(sources)+[str(p.relative_to(ROOT)) for p in runpy.run_path(str(ROOT/'tests/host/test_savage_owner.py'))['sources']()]
+        elif any(Path(p).name=='savage3d_owner.c' or 'savage3d_owner.c' in (ROOT/p).read_text() for p in sources if str(p).endswith('.c')):
+            sources=list(sources)+['src/kernel/drivers/video/xddx/dri1.c']
         binary = OUT/name
         subprocess.run(command+list(flags)+[str(ROOT/p) for p in sources]+['-lm','-o',str(binary)],check=True)
         subprocess.run([str(binary),*args],check=True)
@@ -94,12 +103,25 @@ class RenderTests(unittest.TestCase):
 
     def test_worker(self):
         self.build_run('worker', ['tests/host/render3d_worker_test.c',
+            'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_transport.c'])
         subprocess.run([str(OUT/'worker'),'budget'],check=True)
 
+    def test_admission_atomic_context(self):
+        # fx-hlpanic (upd12r T23 boot 73): the production QUERY paths, the
+        # production native hook and the production sync.c checks; the
+        # owner's admission answer takes the presenter kmutex, as both
+        # owners do. 710c8242e stopped here with "sync: blocking operation
+        # outside thread context" in all three scenarios.
+        self.build_run('admission_atomic', ['tests/host/render3d_atomic_test.c',
+            'tests/host/render3d_atomic_sync.c','tests/host/render3d_no_drm_lease.c',
+            'src/kernel/drivers/video/drm/drm.c','src/kernel/drivers/video/render3d.c',
+            'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/render3d_transport.c'])
+
     def test_worker_scheduling(self):
         self.build_run('scheduling', ['tests/host/render3d_scheduling_test.c',
+            'tests/host/render3d_no_drm_lease.c','src/kernel/drivers/video/drm/drm.c',
             'sdk/win32/gdi32/render3d.c','sdk/win32/services/bytes.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_transport.c'],
@@ -113,7 +135,7 @@ class RenderTests(unittest.TestCase):
         keys=['sizeof.ciuki_r3d_draw','offsetof.ciuki_r3d_draw.uv1',
               'offsetof.ciuki_r3d_draw.vertices','rows.ciuki_r3d_draw.uv1',
               'components.ciuki_r3d_draw.uv1','strideof.ciuki_r3d_draw.uv1']
-        expected=(28804,1124,7268,768,2,8)
+        expected=(28820,1124,7268,768,2,8)
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
         OUT.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=OUT) as tmp:
@@ -165,6 +187,21 @@ class RenderTests(unittest.TestCase):
             'src/kernel/drivers/video/render3d_native.c',
             'src/kernel/drivers/video/s3savage/savage3d.c'])
 
+        subprocess.run([str(OUT/'backend'),'gate-policy'],check=True)
+
+    def test_q3_savage(self):
+        # fx-q3-savage (T23 982b2c54): Mesa's heap texture limit, hardware
+        # scissor and clip-box clears against the scalar path, and the 640x480
+        # colour + D24S8 transfers sliced instead of failing the context.
+        OUT.mkdir(parents=True, exist_ok=True)
+        source=(ROOT/'tests/host/savage2d_test.c').read_text()
+        (OUT/'savage2d_fixture.inc').write_text(source.replace('\nint main(void)\n','\nint frozen_2d_main(void)\n'))
+        self.build_run('backend-q3',['tests/host/savage3d_backend_test.c','src/kernel/lib/fmt.c',
+            'sdk/libgl/software/renderer.c',
+            'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
+            'src/kernel/drivers/video/render3d_native.c',
+            'src/kernel/drivers/video/s3savage/savage3d.c'],args=['q3'])
+
     def test_owner(self):
         OUT.mkdir(parents=True, exist_ok=True)
         # The marker deadline is checked through the real block-request scope
@@ -180,17 +217,90 @@ class RenderTests(unittest.TestCase):
         # owner's decisions after a qualified minimum; others call them.
         wraps = ['-Wl,--wrap='+n for n in ('savage3d_probe', 'savage3d_fullsize_probe',
                                            'savage3d_color565_probe', 'savage3d_depth24_probe')]
-        self.build_run('owner',['tests/host/savage3d_owner_test.c','src/kernel/lib/fmt.c',
+        # Run a real owner while its real fbdev pin is held, then switch to
+        # the lease caller. Localize the second fixture's hardware namespace.
+        bridge_objects=[]
+        for i,source in enumerate(('tests/host/render3d_mode_bridge.c','tests/host/render3d_cds_bridge.c','src/kernel/core/display_present.c',
+                                  'src/kernel/vm/vga_presenter.c','src/kernel/vm/virtual_vga.c','apps/desktop/protocol.c',
+                                  'sdk/win32/user32/desktop.c')):
+            obj=OUT/f'owner_mode_{i}.o'; bridge_objects.append(str(obj))
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                '-fsanitize='+sanitizer,'-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections',
+                *(['-Du32_wire=owner_mode_unused_wire'] if source=='sdk/win32/user32/desktop.c' else []),
+                '-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),
+                '-I',str(ROOT/'src/kernel/include'),'-c',str(ROOT/source),'-o',str(obj)],check=True)
+        bridge=OUT/'owner_mode.o'
+        subprocess.run(['ld','-r',*bridge_objects,'-o',str(bridge)],check=True)
+        definitions=subprocess.run(['nm','--defined-only','--extern-only','-j',str(bridge)],
+                                   check=True,capture_output=True,text=True).stdout.split()
+        subprocess.run(['objcopy',*['--localize-symbol='+n for n in definitions if not n.startswith('owner_mode_')],str(bridge)],check=True)
+        self.build_run('owner',['tests/host/savage3d_owner_test.c','tests/host/render3d_enumeration_test.c',
+            'sdk/win32/gdi32/pixelformat.c','sdk/win32/gdi32/render3d.c','sdk/win32/services/bytes.c','src/kernel/lib/fmt.c',
             'src/kernel/drivers/video/attempt.c','src/kernel/drivers/video/render3d.c',
             'src/kernel/drivers/video/render3d_scalar.c','src/kernel/drivers/video/s3savage/savage3d.c',
-            'src/kernel/drivers/video/s3savage/savage3d_owner.c',str(blkreq)], args=['0'],
-            flags=['-pthread',*wraps])
-        for variant in range(1,28):
+            'src/kernel/drivers/video/s3savage/savage3d_owner.c',
+            'src/kernel/drivers/video/drm/drm.c','src/kernel/drivers/video/s3savage/mesa_drm.c',str(blkreq),str(bridge)], args=['0'],
+            flags=['-pthread','-DW32_HOST_MODEL','-I',str(ROOT/'sdk/win32/include'),*wraps])
+        # perfgl expiries (31–36), slow UART (37–38,42), early qualification,
+        # client waits, pacing, frozen clock and obsolete boot mode (39–44),
+        # actual format enumeration (45–46) and CDS during a pinned probe (47).
+        # Slow CPU/reference/compare >20 s, with hardware phase/total faults
+        # after CPU credit (49–51), real CDS cancellation (52), and populated
+        # wide cost counters (53) exercise the production callbacks. Variants
+        # 54-56 cover a continuously runnable normal competitor and actual
+        # upload/readback cancellation, followed by desktop requalification.
+        # fx-t26: 57-58 a genuine hang in the first optional gate, the CR66
+        # reset proving idle (minimum kept, re-validated after the 2D
+        # recovery) or not (3D off for this boot only).
+        # fx-t29: 59-60 the img29 full-size hang whose reset leaves 07c00000:
+        # minimum kept, re-run after the 2D recovery (passing / failing).
+        # fx-t30: 61 the img30 cached minimum whose first checkpoint yields
+        # 86 ms to a loading game (qualified; the 50 ms bound is engine time).
+        # fx-t34: 62 the img34 640x480 fullsize_prepare whose 30 yields at
+        # P_IDLE took 511 ms (qualified; preparation is CPU work); 63 the
+        # 528d22de 1024x768 minimum whose 38 yields took 515 ms (qualified);
+        # 64 the 863c29ad minimum spent in yields: contention, deferred, qualified.
+        # 65: the owner's 2026-11-10 default, oracles off (trusted targets).
+        # fx-q3native: 72 the img55 Quake III DRM_OPEN during the lease's 2D
+        # activation (client waits for the display pin, bounded timeout).
+        # fx-agpport: 73 runs with both display3d.cfg switches off (no agpgart
+        # call); 74 with agp=1 and present_overlap=1 (AGP heap); 75 with agp=1
+        # and no bridge. fx-savageagp: 76 with an AGP attempt an earlier boot
+        # left (fallback to agp=0, display3d.cfg rewritten).
+        # fx-q3cpu round 6: 77 agp=0 with the shadow status page (driver
+        # load, durable shadow attempt), 78 a shadow attempt an earlier boot
+        # left (shadow=0 written), 79 shadow=0, 80 both fallbacks at once,
+        # 81 an attempt left earlier in the same boot with the page on.
+        # fx-q3cpu round 7: 82 both fallbacks after a DISPLAY3D change made
+        # earlier in the boot (display3d.cfg read back, only their keys).
+        # fx-anim3d round 2: 83 the desktop's animation client (lazy texture
+        # heap zeroing, write-combined uploads at 1024x768x32).
+        # fx-q3cpu round 8: 84 the shadow=1 area's fallback edit (shadow one notch
+        # down, 1 -> auto; 0 and auto never raised).
+        # fx-q3exit: 85 the trial's Quake III closes (upd12o boot 62): the
+        # display worker's reap and the revoke's accelerator stop closing one
+        # client in both orders (no re-entry, no quarantine), then a
+        # quarantined service whose stop releases its claims on a proven-idle
+        # engine (the desktop's framebuffer never held by a dead 3D service).
+        # Round 2: the stop's close owes its attempt marker ENDs (written by
+        # the next activation, game open or shutdown settle, never under the
+        # presenter); a quarantine from a refused close alone is re-qualified
+        # at the next mode, a fault keeps 3D off. 86: a 3D fault during the
+        # game (device lost, claims quarantined): the stop takes the claims
+        # back through the registry's takeover and ends them.
+        # fx-glqual: 87 the upd12p order (game 1's exit owing its END, the
+        # desktop's stale revalidation, game 2's QUERY before its lease's 2D
+        # activation): the worker answers at once, admission_pending says
+        # transient until the lease's activation is reported and admitted.
+        for variant in range(1,92):
             subprocess.run([str(OUT/'owner'),str(variant)],check=True)
         # Initial service/resources, both full-size services, texture staging,
         # and texture copies all fail once, with bounded heap fidelity active.
         for failure in range(24):
             subprocess.run([str(OUT/'owner'),'23',str(failure)],check=True)
+
+    def test_restore_faults(self):
+        self.run_shader_case('restore-faults')
 
     def test_fullsize(self):
         OUT.mkdir(parents=True, exist_ok=True)
@@ -208,6 +318,20 @@ class RenderTests(unittest.TestCase):
     def test_optional_formats(self):
         self.run_shader_case("formats")
 
+    def test_mesa_transfers(self):
+        self.run_shader_case("mesa-transfer")
+
+    def test_mesa_submission(self):
+        self.run_shader_case("mesa-submit")
+
+    def test_mesa_async(self):
+        self.run_shader_case("mesa-async")
+
+    def test_glperf2(self):
+        # fx-glperf2: one blit per frame (deferred presentation copy, front
+        # on the scanout) and native jobs on the retained ring.
+        self.run_shader_case("glperf2")
+
     def test_review4(self):
         self.run_shader_case("review4")
 
@@ -216,6 +340,41 @@ class RenderTests(unittest.TestCase):
 
     def test_t23_formats(self):
         self.run_shader_case("t23")
+
+    def test_t23_state_block_power(self):
+        # fx-savage3d: MM485xx all-ones, MM48C24 vendor clock configuration.
+        self.run_shader_case("power")
+
+    def test_t23_probe_command_golden(self):
+        self.run_shader_case("probe2")
+
+    def test_color_boundary(self):
+        self.run_shader_case("color-boundary")
+
+    def test_t23_img26_admission(self):
+        self.run_shader_case("img26")
+
+    def test_t23_img29_stream_windows(self):
+        # fx-t29: the 256-triangle full-size list across a 25 ms CPU stall.
+        self.run_shader_case("img29")
+
+    def test_t23_img30_edge_and_fence(self):
+        # fx-t30: the hardware's sample point on the 256-triangle hypotenuses,
+        # a 1024x768 full-screen list drawn for 24 ms after its fence, and
+        # (review F1) refused engine entries whose retry yields are enter_us.
+        self.run_shader_case("img30")
+        self.run_shader_case("img30-power")
+
+    def test_precision_not_gated(self):
+        # Owner decision 2026-11-10 (Windows 98 / Mesa savage model): the
+        # functional gates decide; precision mismatches are diagnostics.
+        self.run_shader_case("nogate")
+
+    def test_t23_img34_unmipped_level(self):
+        # fx-t34: T23 img34 read level 2 of a non-mipmapped texture under
+        # EML=0 with MAX D LEVEL 15 (precision refused at phase 1, row 0);
+        # Mesa's dMax 0 keeps level 0 and the precision gate qualifies.
+        self.run_shader_case("img34")
 
     def test_cache_epoch(self):
         self.run_shader_case("cache")
@@ -234,35 +393,69 @@ class RenderTests(unittest.TestCase):
             'sdk/libgl/software/renderer.c',
             'src/kernel/drivers/video/render3d.c','src/kernel/drivers/video/render3d_scalar.c',
             'src/kernel/drivers/video/render3d_native.c',
-            'src/kernel/drivers/video/s3savage/savage3d.c'],args=[case])
+            'src/kernel/drivers/video/s3savage/savage3d.c',
+            'src/kernel/drivers/video/drm/drm.c'],args=[case],
+            flags=['-DSAVAGE_ASYNC_TEST'] if case in ('mesa-async','glperf2') else [])
 
     def test_registry(self):
+        # Backend directive order; registration never implies qualification.
         status = {
-            'tdfx': 'R3D_NOT_IMPLEMENTED',
-            'rage128': 'R3D_NOT_IMPLEMENTED',
-            'radeon2d': 'R3D_UNQUALIFIED',
-            'mach64': 'R3D_UNQUALIFIED',
-            'matrox': 'R3D_UNQUALIFIED',
-            'i740': 'R3D_NOT_IMPLEMENTED',
-            'i810': 'R3D_NOT_IMPLEMENTED',
-            'intel2d': 'R3D_NOT_IMPLEMENTED',
             's3savage': 'R3D_UNQUALIFIED',
-            's3virge': 'R3D_NOT_IMPLEMENTED',
-            'sis': 'R3D_NOT_IMPLEMENTED',
-            'unichrome': 'R3D_NOT_IMPLEMENTED',
-            'riva128': 'R3D_NOT_IMPLEMENTED',
-            'nv2d': 'R3D_SOFTWARE_ONLY',
-            'trident': 'R3D_NOT_IMPLEMENTED',
+            'i810': 'R3D_UNQUALIFIED',
+            'intel2d': 'R3D_UNQUALIFIED',
+            'rage128': 'R3D_UNQUALIFIED',
+            'radeon2d': 'R3D_UNQUALIFIED',
+            'matrox': 'R3D_UNQUALIFIED',
+            'mach64': 'R3D_UNQUALIFIED',
+            'tdfx': 'R3D_UNQUALIFIED',
+            'sis': 'R3D_UNQUALIFIED',
+            'unichrome': 'R3D_UNQUALIFIED',
             'vmwaresvga': 'R3D_UNQUALIFIED',
+            'i740': 'R3D_NOT_IMPLEMENTED',
+            'riva128': 'R3D_NOT_IMPLEMENTED',
+            'nv2d': 'R3D_UNQUALIFIED',
+            'trident': 'R3D_NOT_IMPLEMENTED',
         }
         expected=set(status)
+        # Static Mesa family registry (sdk/mesa/drivers.c): nomination requires
+        # a backend, but still grants no current-mode hardware qualification.
+        mesa_backends = {
+            's3savage': 'savage3d_backend',
+            'matrox': 'matrox3d_backend',
+            'sis': 'sis3d_backend',
+            'i810': 'i8103d_backend',
+            'unichrome': 'uc3d_backend',
+            'rage128': 'r1283d_backend',
+            'nv2d': 'family_backend',  # runtime architecture dispatch to classic or NV30 DRM
+        }
         found=set()
         for folder in expected:
             descriptors=[p for p in (VIDEO/folder).glob('*.c') if 'render_family =' in p.read_text()]
             self.assertEqual(len(descriptors),1,folder)
             source=descriptors[0].read_text()
             self.assertIn(status[folder], source)
-            self.assertRegex(source,r'render3d=&render_family|S3_RENDER_FAMILY \(&render_family\)')
+            if folder in mesa_backends:
+                self.assertRegex(source, r'render_family\s*=\s*\{\s*(?:/\*.*?\*/\s*)?'
+                    r'\.status=R3D_UNQUALIFIED,[^}]*\.backend\s*=\s*'+mesa_backends[folder]+r'\s*\}')
+            if folder=='nv2d':
+                self.assertIn('board_port==NV2D_3D_NV61',source)
+                self.assertIn('nv2d_nv61_backend()',source)
+                self.assertIn('return render3d_nouveau_backend();',source)
+            if folder=='intel2d':
+                self.assertRegex(source,r'render_family\s*=\s*\{\s*\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
+                # fx-i915 round 5: gen3 registers the same DRM-only backend
+                # (the i915 module through intel2d/i915_platform.c), which
+                # admits nothing until this boot's hardware probe passed.
+                self.assertRegex(source,r'gen3_family\s*=\s*\{\.status=R3D_UNQUALIFIED,[^}]*\.backend=i915_backend\}')
+                self.assertIn('.render3d=&family,',source)
+                self.assertIn('intel2d_gen2_driver={ADAPTER(gen2_matches,0,render_family)}',source)
+                self.assertIn('intel2d_gen3_driver={ADAPTER(gen3_matches,2,gen3_family)}',source)
+            elif folder=='sis':
+                self.assertIn('"sis300.cfg",&render_family',source)   # fx-folderids: a leaf of the SETTINGS folder
+                self.assertIn('"sis315.cfg",&software_family',source)
+                self.assertIn('.status=R3D_SOFTWARE_ONLY',source)
+            else:
+                self.assertRegex(source,r'render3d *= *&render_family|S3_RENDER_FAMILY \(&render_family\)')
             found.add(folder)
         self.assertEqual(found,expected)
         for folder in ('cirrus','chipshiqv','neomagic','s3trio64'):
@@ -282,15 +475,57 @@ class RenderTests(unittest.TestCase):
         OUT.mkdir(parents=True,exist_ok=True)
         changed=subprocess.check_output(['git','diff','--name-only'],cwd=ROOT,text=True).splitlines()
         new=['src/kernel/drivers/video/'+n for n in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c',
-            's3savage/savage3d.c','s3savage/savage3d_owner.c')]
+            's3savage/savage3d.c','s3savage/savage3d_owner.c','i810/i8103d.c','i810/i8103d_runtime.c','i810/i8103d_probe.c','i810/i8103d_owner.c')]
         new += ['src/kernel/core/'+n for n in ('render3d_transport.c','display_present.c','display.c')]
         new += ['src/kernel/proc/win32/'+n for n in ('syscall.c','records.c')]
         objects=[]
+        # fx-kmod K2: the shared X server's units (xddx/build.py server_sources:
+        # xserver.c, server.c, ...) build only with the server recipe's flags and
+        # include paths (scripts/build_kernel.py xddx_server_objects);
+        # tests/host/test_xddx.py SharedServerTests compiles them so.
+        server_units={Path(p).resolve() for p in
+                      runpy.run_path(str(ROOT/'src/kernel/drivers/video/xddx/build.py'))['server_sources']()}
         for rel in sorted(set(changed+new)):
-            if not rel.startswith('src/kernel/') or not rel.endswith('.c'): continue
+            if not rel.startswith('src/kernel/') or not rel.endswith('.c') or not (ROOT/rel).is_file(): continue
+            if (ROOT/rel).resolve() in server_units: continue
+            # fx-powerdisp: src/kernel/acpi/*.c build only with the ACPICA
+            # recipe flags (scripts/build_kernel.py); tests/host/acpi/
+            # compile_target.py compiles every one of them with those flags.
+            if rel.startswith('src/kernel/acpi/'): continue
+            # fx-folderids: the lwIP-facing net sources include lwIP's headers, which
+            # only the kernel build's lwip recipe provides (scripts/build_kernel.py).
+            if rel == 'src/kernel/net/network_tcp.c': continue
+            # fx-bootmap: the same for src/kernel/net/lwip/ (sockets, sys_arch,
+            # PPP, workspace); tests/host/lwip/run.py and
+            # test_kernel_boot_statics.py compile them with the lwIP recipe.
+            if rel.startswith('src/kernel/net/lwip/'): continue
+            # fx-gq3b: the AGP port (src/kernel/drivers/agp/) builds only with
+            # its recipe's Linux include paths (drivers/agp/build.py);
+            # tests/host/test_agpgart.py test_kernel_objects compiles it so.
+            if rel.startswith('src/kernel/drivers/agp/'): continue
+            # fx-q3cpu round 5: the Linux DRM ports of these directories build
+            # only with their recipe's flags and include paths (their build.py,
+            # run by scripts/build_kernel.py); test_mesa_radeon.py
+            # kernel_objects and test_nouveau_port.py kernel_object compile
+            # the radeon2d and nv2d ones so, test_mesa_tdfx.py and
+            # test_mesa_mach64.py the others; fx-i915: tests/host/
+            # test_i915_port.py kernel_object compiles intel2d/i915/ so;
+            # fx-i915 round 4: the shared Linux DRM layer's library units
+            # (linuxdrm/build.py GLUE and upstream) likewise, by
+            # test_linuxdrm.py and every whole-module runner (adapter.c and
+            # kernel.c are ordinary kernel files and stay here).
+            if rel.startswith(tuple('src/kernel/drivers/video/'+d for d in
+                                    ('radeon2d/mesa/','nv2d/mesa/','tdfx/linux/','mach64/mesa/','intel2d/i915/'))): continue
+            if rel.startswith('src/kernel/drivers/video/linuxdrm/') and rel.rsplit('/',1)[1] not in ('adapter.c','kernel.c'): continue
             obj=OUT/(rel.removeprefix('src/kernel/').replace('/','_')+'.o')
+            extra=[]
+            if rel.startswith('src/kernel/drivers/video/xddx/'):
+                # Shared X server units need their own dialect/header view,
+                # with the same stack bound as the production recipe.
+                recipe=runpy.run_path(str(VIDEO/'xddx/build.py'))
+                extra=[*recipe['server_flags'](env['KERNEL_FRAME_LIMIT']),*recipe['server_includes']()]
             subprocess.run(['clang',*env['CFLAGS'],'-I',str(ROOT/'src/kernel/include'),
-                            '-c',str(ROOT/rel),'-o',str(obj)],check=True)
+                            *extra,'-c',str(ROOT/rel),'-o',str(obj)],check=True)
             objects.append(obj)
         # No FPU/SIMD in new renderer objects, and no duplicated public symbols.
         definitions={}
@@ -301,10 +536,22 @@ class RenderTests(unittest.TestCase):
                 if len(parts)!=3 or parts[1].upper()=='W': continue
                 self.assertNotIn(parts[2],definitions,(parts[2],obj,definitions.get(parts[2])))
                 definitions[parts[2]]=obj
-        for name in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage_savage3d.c','s3savage_savage3d_owner.c'):
+        for name in ('render3d.c','render3d_scalar.c','render3d_native.c','render3d_transport.c','s3savage_savage3d.c','s3savage_savage3d_owner.c','i810_i8103d.c','i810_i8103d_runtime.c','i810_i8103d_probe.c','i810_i8103d_owner.c'):
             obj=OUT/('drivers_video_'+name+'.o')
-            dis=subprocess.check_output(['objdump','-d',str(obj)],text=True)
-            self.assertNotRegex(dis,r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
+            dis=subprocess.check_output(['objdump','-d','--no-show-raw-insn',str(obj)],text=True)
+            # Inspect the instruction text only: an address column or a
+            # branch target is hexadecimal and can spell 'fadd' (fx-t31:
+            # precision_search+0xfadd in savage3d.c.o failed the old
+            # whole-listing regex with no x87 code present). Any x87/FPU
+            # mnemonic (f-prefixed, incl. flds/fstpl/faddp) or MMX/SSE/AVX
+            # register is refused.
+            for line in dis.splitlines():
+                match=re.match(r'^\s*[0-9a-f]+:\t(.*)$',line)
+                if not match: continue
+                instruction=re.sub(r'<[^>]*>','',match.group(1)).strip()
+                mnemonic=instruction.split()[0] if instruction else ''
+                self.assertFalse((mnemonic.startswith('f') and mnemonic!='fs') or re.search(r'%[xyz]?mm\d',instruction),
+                                 (obj.name,line))
         print(f'i686: {len(objects)} production objects, {len(definitions)} unique external definitions; stack limit and renderer FP/SIMD checks PASS')
 
 if __name__=='__main__': unittest.main()

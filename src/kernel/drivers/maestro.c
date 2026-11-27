@@ -20,16 +20,13 @@
 
 #define MAESTRO_FRAMES (AUDIO_HW_SLOTS * AUDIO_QUANTUM)
 #define MAESTRO_MODE 0x00f0u
-static struct {
-    struct audio_dma_device *owner;
-    uint16_t shadow[32], base[6], config[5], ring[3], record[2], dock[7];
-    uint32_t clock, capture_rate, capture_generation;
-    uint64_t capture_observation, capture_produced, capture_consumed;
-    unsigned capture_frame;
-    bool saved, record_saved, dock_saved, e500, capture_running;
-} maestro;
+#define maestro (audio_dma.maestro_engine) /* primary register fixtures */
 static const unsigned maestro_config_regs[] = {0x40,0x50,0x52,0x58,0x60};
 static const unsigned maestro_dock_regs[] = {0xc0,0xc3,0xc4,0xc6,0xc8,0xcf,0xd0};
+static int maestro_input_start(struct audio_dma_device *);
+static int maestro_input_halt(struct audio_dma_device *);
+static int maestro_input_cursor(struct audio_dma_device *,unsigned *);
+static struct audio_frame maestro_input_sample(struct audio_dma_device *,unsigned);
 
 bool maestro_kind(enum audio_backend_kind kind)
 { return kind == AUDIO_MAESTRO1 || kind == AUDIO_MAESTRO2 || kind == AUDIO_MAESTRO2E; }
@@ -47,14 +44,14 @@ bool maestro_match(const struct pci_func *p, enum audio_backend_kind *kind)
 static void maestro_index_write(struct audio_dma_device *d, unsigned reg, uint16_t value)
 {
     audio_hw_write(d,2,reg,2); audio_hw_write(d,0,value,2);
-    maestro.shadow[reg] = value;
+    d->maestro_engine.shadow[reg] = value;
 }
 static uint16_t maestro_index_read(struct audio_dma_device *d, unsigned reg)
 {
     if (0x64003fu & (1u << reg)) {
         audio_hw_write(d,2,reg,2); return audio_hw_read(d,0,2);
     }
-    return maestro.shadow[reg];
+    return d->maestro_engine.shadow[reg];
 }
 static int maestro_apu(struct audio_dma_device *d, unsigned voice, unsigned reg, uint16_t *value, bool write)
 {
@@ -146,7 +143,7 @@ static int maestro_voice(struct audio_dma_device *d, unsigned voice, unsigned of
     int e=maestro_wave(d,voice<<3,((address-0x10)&0xfff8) | (playback ? 2 : 0));
     uint32_t pa=(offset>>1) | 0x400000;
     if (playback) { if (voice&1) pa|=0x800000; pa>>=1; }
-    maestro.base[voice]=pa;
+    d->maestro_engine.base[voice]=pa;
     for (unsigned reg=0; !e && reg<16; reg++) e=maestro_set(d,voice,reg,0);
     if (!e) e=maestro_set(d,voice,4,((pa>>16)&255)<<8);
     if (!e) e=maestro_set(d,voice,5,pa);
@@ -172,7 +169,7 @@ static int maestro_position(struct audio_dma_device *d, unsigned voice, unsigned
     uint16_t value;
     int e=maestro_get(d,voice,5,&value);
     if (e) return e;
-    unsigned delta=(uint16_t)(value-maestro.base[voice]);
+    unsigned delta=(uint16_t)(value-d->maestro_engine.base[voice]);
     if (delta>=MAESTRO_FRAMES) return -EIO;
     *frame=delta; return 0;
 }
@@ -197,7 +194,17 @@ static void maestro_inhibit(struct audio_dma_device *d)
 }
 static int maestro_halt(struct audio_dma_device *d)
 {
-    maestro.capture_running=false; maestro.capture_generation=0;
+    if(d->capture.running) {
+        /* WaveCache and input APUs retain their arena lease. */
+        for(unsigned voice=0;voice<2;voice++)if(maestro_mode(d,voice,0))return -EIO;
+        uint16_t a[2],b[2],mode;
+        for(unsigned i=0;i<2;i++)if(maestro_get(d,i,5,&a[i]))return -EIO;
+        d->io.sleep(d->io.cookie,2);
+        for(unsigned i=0;i<2;i++)if(maestro_get(d,i,5,&b[i]) || a[i]!=b[i] ||
+            maestro_get(d,i,0,&mode) || (mode&MAESTRO_MODE))return -EIO;
+        maestro_timer(d,false);d->state.running=false;return 0;
+    }
+    d->maestro_engine.capture_running=false; d->maestro_engine.capture_generation=0;
     maestro_inhibit(d);
     uint64_t end=audio_hw_deadline(d,500);
     do {
@@ -227,7 +234,7 @@ static int maestro_start(struct audio_dma_device *d, bool proof)
     int e=maestro_wave(d,0x1fc,d->phys>>12);
     for (unsigned voice=0; !e && voice<2; voice++) {
         e=maestro_voice(d,voice,MAESTRO_PLAY_OFFSET,MAESTRO_FRAMES,0,true);
-        if (!e) e=maestro_frequency(d,voice,(uint32_t)(((uint64_t)d->state.rate<<16)/maestro.clock));
+        if (!e) e=maestro_frequency(d,voice,(uint32_t)(((uint64_t)d->state.rate<<16)/d->maestro_engine.clock));
     }
     if (!e) e=maestro_pci_word(d,4,d->command|5);
     if (!e) {
@@ -249,9 +256,17 @@ static bool maestro_ack(struct audio_dma_device *d)
     audio_hw_write(d,4,1,2); audio_hw_write(d,0x1a,4,1);
     return true; /* leave unrelated ASSP/MIDI/volume causes untouched */
 }
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): Linux
+ * v6.12 sound/pci/es1968.c es1968_measure_clock() never fails the probe. It
+ * rescales the 48 kHz clock only for a measurement within 40000..50000 Hz
+ * and otherwise keeps the default ("clocking to %d"). Without this gate a
+ * measurement outside that window, or a sleep that the scheduler stretched
+ * outside 50..100 ms, keeps 48000 Hz as Linux does; only a DMA position that
+ * never moved (a real fault) refuses the device. Set: the former refusal. */
+bool maestro_clock_gate;
 static int maestro_measure_clock(struct audio_dma_device *d)
 {
-    maestro.clock=48000; d->state.rate=48000;
+    d->maestro_engine.clock=48000; d->state.rate=48000;
     int e=maestro_start(d,true);
     uint64_t begin=d->io.now(d->io.cookie);
     d->io.sleep(d->io.cookie,50);
@@ -261,9 +276,20 @@ static int maestro_measure_clock(struct audio_dma_device *d)
     int stop=maestro_halt(d);
     if (stop) { d->state.quarantine=true; return stop; }
     if (e) return e;
-    if (elapsed<50 || elapsed>100 || !frame) return -ETIMEDOUT;
-    maestro.clock=frame*1000/(unsigned)elapsed;
-    if (maestro.clock<40000 || maestro.clock>50000) return -EIO;
+    if (!frame) return -ETIMEDOUT;
+    if (elapsed<50 || elapsed>100) {
+        if (maestro_clock_gate) return -ETIMEDOUT;
+        klog("[audio] maestro clock measurement elapsed_ms=%llu frame=%u: keeping 48000 Hz (es1968.c model)",
+            (unsigned long long)elapsed,frame);
+        return 0;
+    }
+    unsigned measured=frame*1000/(unsigned)elapsed;
+    if (measured<40000 || measured>50000) {
+        if (maestro_clock_gate) { d->maestro_engine.clock=measured; return -EIO; }
+        klog("[audio] maestro clock measured=%u outside 40000..50000: keeping 48000 Hz (es1968.c model)",measured);
+        return 0;
+    }
+    d->maestro_engine.clock=measured;
     return 0;
 }
 static int maestro_prepare(struct audio_dma_device *d)
@@ -272,8 +298,8 @@ static int maestro_prepare(struct audio_dma_device *d)
     if ((d->phys&(MAESTRO_ARENA_BYTES-1)) || !d->phys || d->phys>0x10000000u-MAESTRO_ARENA_BYTES ||
         d->dma_pages*4096u!=MAESTRO_ARENA_BYTES) { d->reason="dma_window"; return -EINVAL; }
     if (!(d->command&1)) { d->reason="firmware_state_unreadable"; return -ENODEV; }
-    memset(&maestro,0,sizeof(maestro)); maestro.owner=d;
-    maestro.e500=d->kind==AUDIO_MAESTRO2E && d->pci.sub_vendor==0x0e11 && d->pci.sub_device==0xb112;
+    memset(&d->maestro_engine,0,sizeof(d->maestro_engine)); d->maestro_engine.owner=d;
+    d->maestro_engine.e500=d->kind==AUDIO_MAESTRO2E && d->pci.sub_vendor==0x0e11 && d->pci.sub_device==0xb112;
     /* Register selection writes are protected by the claimed BAR. Refusal
      * leaves firmware modes/BME/GPIO/IRQ controls unchanged. */
     for (unsigned voice=0; voice<64; voice++) {
@@ -286,22 +312,22 @@ static int maestro_prepare(struct audio_dma_device *d)
         audio_hw_read(d,0x38,2)&0x20 || audio_hw_read(d,0x18,2)&~0x104u) {
         d->reason="firmware_link_dependency"; return -EBUSY;
     }
-    for (unsigned i=0;i<5;i++) maestro.config[i]=audio_pci_read(&d->io,&d->pci,maestro_config_regs[i])>>((maestro_config_regs[i]&2)*8);
-    for (unsigned i=0;i<3;i++) maestro.ring[i]=audio_hw_read(d,0x34+i*2,2);
-    if (maestro.e500) for (unsigned i=0;i<7;i++) maestro.dock[i]=audio_hw_read(d,maestro_dock_regs[i],1);
-    maestro.saved=true; maestro.dock_saved=maestro.e500;
+    for (unsigned i=0;i<5;i++) d->maestro_engine.config[i]=audio_pci_read(&d->io,&d->pci,maestro_config_regs[i])>>((maestro_config_regs[i]&2)*8);
+    for (unsigned i=0;i<3;i++) d->maestro_engine.ring[i]=audio_hw_read(d,0x34+i*2,2);
+    if (d->maestro_engine.e500) for (unsigned i=0;i<7;i++) d->maestro_engine.dock[i]=audio_hw_read(d,maestro_dock_regs[i],1);
+    d->maestro_engine.saved=true; d->maestro_engine.dock_saved=d->maestro_engine.e500;
     d->touched=true;
     int e=maestro_pci_word(d,4,d->command&~4u);
     if (!e) e=maestro_halt(d);
     if (e) { d->state.quarantine=true; return e; }
-    e=maestro_pci_word(d,0x40,(maestro.config[0]|0x8000)&~0x401fu);
-    if (!e) e=maestro_pci_word(d,0x50,(maestro.config[1]&~0x6f22u)|0xc0);
-    if (!e) e=maestro_pci_word(d,0x52,(maestro.config[2]&~0xc12fu)|0x10);
-    if (!e) e=maestro_pci_word(d,0x60,maestro.config[4]&~1u);
-    if (!e && maestro.e500) e=maestro_pci_word(d,0x58,(maestro.config[3]|0xc)&~0x800u);
+    e=maestro_pci_word(d,0x40,(d->maestro_engine.config[0]|0x8000)&~0x401fu);
+    if (!e) e=maestro_pci_word(d,0x50,(d->maestro_engine.config[1]&~0x6f22u)|0xc0);
+    if (!e) e=maestro_pci_word(d,0x52,(d->maestro_engine.config[2]&~0xc12fu)|0x10);
+    if (!e) e=maestro_pci_word(d,0x60,d->maestro_engine.config[4]&~1u);
+    if (!e && d->maestro_engine.e500) e=maestro_pci_word(d,0x58,(d->maestro_engine.config[3]|0xc)&~0x800u);
     if (e) return e;
     audio_hw_write(d,0x34,0xc090,2); audio_hw_write(d,0x36,0x3000,2);
-    audio_hw_write(d,0x38,maestro.ring[2]&~0x10u,2);
+    audio_hw_write(d,0x38,d->maestro_engine.ring[2]&~0x10u,2);
     if (audio_hw_read(d,0x34,2)!=0xc090 || audio_hw_read(d,0x36,2)!=0x3000) return -EIO;
     /* Firmware GPIO is deliberately preserved: no reset pulse or NEC quirk. */
     for (unsigned i=0;i<32 && !e;i++) e=maestro_wave(d,0x1d0+i,0);
@@ -311,8 +337,8 @@ static int maestro_prepare(struct audio_dma_device *d)
     maestro_index_write(d,10,0x8000); maestro_index_write(d,11,0x3f37);
     maestro_index_write(d,12,0x8598); maestro_index_write(d,13,0x7632);
     irq_restore(flags);
-    if (maestro.e500) for (unsigned i=0;i<7;i++) {
-        unsigned value=i==0 ? maestro.dock[0]|0x20 : i<5 ? 0xff : 0x3f;
+    if (d->maestro_engine.e500) for (unsigned i=0;i<7;i++) {
+        unsigned value=i==0 ? d->maestro_engine.dock[0]|0x20 : i<5 ? 0xff : 0x3f;
         audio_hw_write(d,maestro_dock_regs[i],value,1);
         if (audio_hw_read(d,maestro_dock_regs[i],1)!=value) e=-EIO;
     }
@@ -322,9 +348,11 @@ static int maestro_prepare(struct audio_dma_device *d)
     if (!e) e=maestro_measure_clock(d);
     if (!e) e=maestro_mute(d,audio.master.mute);
     if (e) { if (!d->reason) d->reason="codec_or_clock"; return e; }
+    static const struct audio_capture_ops input={maestro_input_start,maestro_input_halt,maestro_input_cursor,maestro_input_sample};
+    d->capture_ops=&input;d->voice_codec_read=maestro_codec_read;d->voice_codec_write=maestro_codec_write;
     klog("[audio] maestro chip=%04x:%04x subsystem=%04x:%04x clock=%u eapd=%u ready=%x board=%s analog=unqualified",
-         d->pci.vendor,d->pci.device,d->pci.sub_vendor,d->pci.sub_device,maestro.clock,
-         (d->state.power>>15)&1,d->state.power&15,maestro.e500 ? "e500" : "generic");
+         d->pci.vendor,d->pci.device,d->pci.sub_vendor,d->pci.sub_device,d->maestro_engine.clock,
+         (d->state.power>>15)&1,d->state.power&15,d->maestro_engine.e500 ? "e500" : "generic");
     return 0;
 }
 int maestro_restore(struct audio_dma_device *d)
@@ -333,27 +361,82 @@ int maestro_restore(struct audio_dma_device *d)
     if (d->codec_changed) {
         static const unsigned regs[]={2,0x18,0x26,0x2a};
         static const unsigned order[]={3,1,0,2};
-        if (maestro.record_saved) for (unsigned i=0;i<2;i++) {
-            int e=maestro_codec_write(d,0x1a+i*2,maestro.record[i]); if (e) return e;
+        if (d->maestro_engine.record_saved) for (unsigned i=0;i<2;i++) {
+            int e=maestro_codec_write(d,0x1a+i*2,d->maestro_engine.record[i]); if (e) return e;
         }
         for (unsigned i=0;i<4;i++) {
             unsigned at=order[i]; int e=maestro_codec_write(d,regs[at],d->codec_saved[at]); if (e) return e;
         }
         d->codec_changed=false;
     }
-    if (maestro.dock_saved) for (unsigned i=0;i<7;i++) {
-        audio_hw_write(d,maestro_dock_regs[i],maestro.dock[i],1);
-        if (audio_hw_read(d,maestro_dock_regs[i],1)!=maestro.dock[i]) return -EIO;
+    if (d->maestro_engine.dock_saved) for (unsigned i=0;i<7;i++) {
+        audio_hw_write(d,maestro_dock_regs[i],d->maestro_engine.dock[i],1);
+        if (audio_hw_read(d,maestro_dock_regs[i],1)!=d->maestro_engine.dock[i]) return -EIO;
     }
-    if (maestro.saved) {
-        for (unsigned i=0;i<3;i++) audio_hw_write(d,0x34+i*2,maestro.ring[i],2);
+    if (d->maestro_engine.saved) {
+        for (unsigned i=0;i<3;i++) audio_hw_write(d,0x34+i*2,d->maestro_engine.ring[i],2);
         for (unsigned i=0;i<5;i++) {
-            int e=maestro_pci_word(d,maestro_config_regs[i],maestro.config[i]); if (e) return e;
+            int e=maestro_pci_word(d,maestro_config_regs[i],d->maestro_engine.config[i]); if (e) return e;
         }
     }
     return 0;
 }
 const struct audio_dma_ops maestro_ops={maestro_prepare,maestro_start,maestro_halt,maestro_cursor,maestro_mute,maestro_ack,maestro_inhibit};
+
+/* Public copied input borrows the already pinned planar arena. Unlike the
+ * diagnostic API, it may start without playback and feeds the common 48-kHz
+ * converter. register_lock is held throughout every operation. */
+static int maestro_input_start(struct audio_dma_device *d)
+{
+    if(d->maestro_engine.owner!=d || d->maestro_engine.capture_running)return -EBUSY;
+    int e=maestro_wave(d,0x1fc,d->phys>>12);
+    memset(P2V(d->phys+MAESTRO_MIX_OFFSET),0,1024);
+    unsigned step=(unsigned)(((uint64_t)47999<<16)/d->maestro_engine.clock);
+    if(step==0x10000)step--;
+    d->capture.rate=(uint32_t)(((uint64_t)step*d->maestro_engine.clock)>>16);
+    for(unsigned voice=2;!e && voice<6;voice++) {
+        bool input=voice>=4;
+        unsigned offset=input ? MAESTRO_MIX_OFFSET+(voice-4)*512 : MAESTRO_CAPTURE_OFFSET+(voice-2)*MAESTRO_FRAMES*2;
+        e=maestro_voice(d,voice,offset,input ? 256 : MAESTRO_FRAMES,input ? 0x14+voice-4 : voice+2,false);
+        if(!e)e=maestro_frequency(d,voice,input ? 0x10000 : step);
+    }
+    if(!e)e=maestro_pci_word(d,4,d->command|5);
+    if(!e)audio_hw_write(d,0x14,0xa1a0,2);
+    for(unsigned voice=2;!e && voice<6;voice++)e=maestro_mode(d,voice,voice>=4 ? 9 : 11);
+    return e;
+}
+static int maestro_input_cursor(struct audio_dma_device *d,unsigned *frame)
+{
+    unsigned left,right;int e=maestro_position(d,2,&left);
+    if(!e)e=maestro_position(d,3,&right);
+    if(e)return e;
+    unsigned diff=(left+MAESTRO_FRAMES-right)%MAESTRO_FRAMES;
+    if(diff>1 && diff<MAESTRO_FRAMES-1)return -EAGAIN;
+    *frame=(diff==1 ? right : left)&~1u;return 0;
+}
+static struct audio_frame maestro_input_sample(struct audio_dma_device *d,unsigned at)
+{
+    const volatile int16_t *p=(const volatile int16_t *)d->capture.pcm;
+    return (struct audio_frame){p[at],p[at+MAESTRO_FRAMES]};
+}
+static int maestro_input_halt(struct audio_dma_device *d)
+{
+    for(unsigned i=2;i<6;i++)if(maestro_mode(d,i,0))return -EIO;
+    uint64_t end=audio_hw_deadline(d,100);
+    do {
+        uint16_t a[4],b,mode;bool idle=true;
+        for(unsigned i=2;i<6;i++)if(maestro_get(d,i,5,&a[i-2]) || maestro_get(d,i,0,&mode) || (mode&MAESTRO_MODE))idle=false;
+        d->io.sleep(d->io.cookie,2);
+        if(idle)for(unsigned i=2;i<6;i++)if(maestro_get(d,i,5,&b) || b!=a[i-2])idle=false;
+        if(idle) {
+            if(d->state.running)return 0;
+            d->capture.running=false;int e=maestro_halt(d);
+            if(e)d->capture.running=true;
+            return e;
+        }
+    }while((int64_t)(d->io.now(d->io.cookie)-end)<0);
+    return -EIO;
+}
 
 /* The playback-only public ABI stays frozen. These copied kernel calls are
  * generation checked, and never expose guest/user addresses to the engine. */
@@ -361,22 +444,22 @@ int maestro_capture_start(struct audio_dma_device *d, unsigned rate, unsigned so
 {
     if (!token || rate<4000 || rate>47999 || (source!=0 && source!=4)) return -EINVAL;
     kmutex_lock(&d->register_lock);
-    if (maestro.owner!=d || !d->state.ready || d->state.quarantine || d->inhibited || !d->state.running || maestro.capture_running) {
+    if (d->maestro_engine.owner!=d || !d->state.ready || d->state.quarantine || d->inhibited || !d->state.running || d->maestro_engine.capture_running || d->capture.generation || d->capture_reserved) {
         kmutex_unlock(&d->register_lock); return -EBUSY;
     }
     uint32_t generation=gen_alloc();
     if (!generation) { kmutex_unlock(&d->register_lock); return -ENOMEM; }
     int e=0;
-    if (!maestro.record_saved) {
-        e=maestro_codec_read(d,0x1a,&maestro.record[0]);
-        if (!e) e=maestro_codec_read(d,0x1c,&maestro.record[1]);
-        if (!e) maestro.record_saved=true;
+    if (!d->maestro_engine.record_saved) {
+        e=maestro_codec_read(d,0x1a,&d->maestro_engine.record[0]);
+        if (!e) e=maestro_codec_read(d,0x1c,&d->maestro_engine.record[1]);
+        if (!e) d->maestro_engine.record_saved=true;
     }
     if (!e) e=maestro_codec_write(d,0x1a,source|(source<<8));
     if (!e) e=maestro_codec_write(d,0x1c,0); /* unity capture, monitor stays untouched */
     memset((uint8_t *)d->pcm-MAESTRO_PLAY_OFFSET+MAESTRO_MIX_OFFSET,0,1024);
     memset((uint8_t *)d->pcm-MAESTRO_PLAY_OFFSET+MAESTRO_CAPTURE_OFFSET,0,AUDIO_HW_BYTES);
-    uint32_t step=(uint32_t)(((uint64_t)rate<<16)/maestro.clock);
+    uint32_t step=(uint32_t)(((uint64_t)rate<<16)/d->maestro_engine.clock);
     if (step==0x10000) step--; /* SRC cannot run at the unity encoding */
     for (unsigned voice=2;!e && voice<6;voice++) {
         bool input=voice>=4;
@@ -387,10 +470,10 @@ int maestro_capture_start(struct audio_dma_device *d, unsigned rate, unsigned so
     uint32_t flags=irq_save();
     for (unsigned voice=2;!e && voice<6;voice++) e=maestro_mode(d,voice,voice>=4 ? 9 : 11);
     if (!e) {
-        maestro.capture_rate=(uint32_t)(((uint64_t)step*maestro.clock)>>16);
-        maestro.capture_generation=generation; maestro.capture_running=true;
-        maestro.capture_produced=maestro.capture_consumed=maestro.capture_frame=0;
-        maestro.capture_observation=d->io.now(d->io.cookie); *token=generation;
+        d->maestro_engine.capture_rate=(uint32_t)(((uint64_t)step*d->maestro_engine.clock)>>16);
+        d->maestro_engine.capture_generation=generation; d->maestro_engine.capture_running=true;
+        d->maestro_engine.capture_produced=d->maestro_engine.capture_consumed=d->maestro_engine.capture_frame=0;
+        d->maestro_engine.capture_observation=d->io.now(d->io.cookie); *token=generation;
     }
     irq_restore(flags);
     if (e) { d->inhibited=true; maestro_inhibit(d); }
@@ -401,13 +484,13 @@ int maestro_capture_read(struct audio_dma_device *d, uint32_t token, struct audi
     if (!output || !count || count>AUDIO_QUANTUM) return -EINVAL;
     kmutex_lock(&d->register_lock);
     int e=0;
-    if (maestro.owner!=d || !token || token!=maestro.capture_generation || !maestro.capture_running ||
+    if (d->maestro_engine.owner!=d || !token || token!=d->maestro_engine.capture_generation || !d->maestro_engine.capture_running ||
         d->state.quarantine || d->inhibited) {
         kmutex_unlock(&d->register_lock); return -EIO;
     }
     unsigned left=0,right=0;
     uint64_t now=d->io.now(d->io.cookie);
-    if (!e && now-maestro.capture_observation >= MAESTRO_FRAMES*1000/maestro.capture_rate) e=-EIO;
+    if (!e && now-d->maestro_engine.capture_observation >= MAESTRO_FRAMES*1000/d->maestro_engine.capture_rate) e=-EIO;
     uint32_t flags=irq_save();
     if (!e) e=maestro_position(d,2,&left);
     if (!e) e=maestro_position(d,3,&right);
@@ -416,23 +499,23 @@ int maestro_capture_read(struct audio_dma_device *d, uint32_t token, struct audi
     irq_restore(flags);
     if (!e) {
         left=(diff==1 ? right : left)&~1u;
-        maestro.capture_produced+=(left+MAESTRO_FRAMES-maestro.capture_frame)%MAESTRO_FRAMES;
-        maestro.capture_frame=left; maestro.capture_observation=now;
-        uint64_t available=maestro.capture_produced-maestro.capture_consumed;
+        d->maestro_engine.capture_produced+=(left+MAESTRO_FRAMES-d->maestro_engine.capture_frame)%MAESTRO_FRAMES;
+        d->maestro_engine.capture_frame=left; d->maestro_engine.capture_observation=now;
+        uint64_t available=d->maestro_engine.capture_produced-d->maestro_engine.capture_consumed;
         if (available>=MAESTRO_FRAMES-AUDIO_QUANTUM) e=-EIO; /* copy guard against DMA lapping */
         else {
             if (count>available) count=available;
             const int16_t *samples=(const int16_t *)((const uint8_t *)d->pcm-MAESTRO_PLAY_OFFSET+MAESTRO_CAPTURE_OFFSET);
             __asm__ volatile("" ::: "memory");
             for (unsigned i=0;i<count;i++) {
-                unsigned at=(unsigned)(maestro.capture_consumed+i)%MAESTRO_FRAMES;
+                unsigned at=(unsigned)(d->maestro_engine.capture_consumed+i)%MAESTRO_FRAMES;
                 output[i]=(struct audio_frame){samples[at],samples[at+MAESTRO_FRAMES]};
             }
             /* A preemption during the copy may consume the guard. Never
              * return potentially overwritten samples as valid input. */
             uint64_t copy_ms=d->io.now(d->io.cookie)-now;
-            if (copy_ms >= (MAESTRO_FRAMES-(unsigned)available)*1000/maestro.capture_rate) e=-EIO;
-            else maestro.capture_consumed+=count;
+            if (copy_ms >= (MAESTRO_FRAMES-(unsigned)available)*1000/d->maestro_engine.capture_rate) e=-EIO;
+            else d->maestro_engine.capture_consumed+=count;
         }
     }
     if (e && e!=-EAGAIN) { d->inhibited=true; maestro_inhibit(d); }
@@ -441,10 +524,10 @@ int maestro_capture_read(struct audio_dma_device *d, uint32_t token, struct audi
 int maestro_capture_stop(struct audio_dma_device *d, uint32_t token)
 {
     kmutex_lock(&d->register_lock);
-    if (!token || maestro.owner!=d || token!=maestro.capture_generation) {
+    if (!token || d->maestro_engine.owner!=d || token!=d->maestro_engine.capture_generation) {
         kmutex_unlock(&d->register_lock); return -EIO;
     }
-    maestro.capture_running=false; maestro.capture_generation=0;
+    d->maestro_engine.capture_running=false; d->maestro_engine.capture_generation=0;
     for (unsigned voice=2;voice<6;voice++) (void)maestro_mode(d,voice,0);
     uint64_t end=audio_hw_deadline(d,500);
     do {
@@ -469,30 +552,29 @@ int maestro_capture_stop(struct audio_dma_device *d, uint32_t token)
 
 /* Retain boot rollback context and the diagnostic capture token across the
  * shared playback/capture engine reset performed by prepare. */
-static __typeof__(maestro) sleep_maestro;
-static unsigned sleep_capture_source;
+
 int maestro_power_save(struct audio_dma_device *d)
 {
-    sleep_maestro=maestro;
+    d->maestro_sleep=d->maestro_engine;
     uint16_t source=0;
-    int e=maestro.capture_running ? maestro_codec_read(d,0x1a,&source) : 0;
-    sleep_capture_source=source&7;
+    int e=d->maestro_engine.capture_running ? maestro_codec_read(d,0x1a,&source) : 0;
+    d->maestro_sleep_capture_source=source&7;
     return e;
 }
 bool maestro_capture_active(const struct audio_dma_device *d)
-{ return maestro.owner==d && maestro.capture_running; }
+{ return d->maestro_engine.owner==d && d->maestro_engine.capture_running; }
 int maestro_power_resume(struct audio_dma_device *d)
 {
-    uint32_t clock=maestro.clock;
-    maestro=sleep_maestro; maestro.clock=clock;
-    maestro.capture_running=false; maestro.capture_generation=0;
-    if (!sleep_maestro.capture_running) return 0;
+    uint32_t clock=d->maestro_engine.clock;
+    d->maestro_engine=d->maestro_sleep; d->maestro_engine.clock=clock;
+    d->maestro_engine.capture_running=false; d->maestro_engine.capture_generation=0;
+    if (!d->maestro_sleep.capture_running) return 0;
     static const struct audio_frame silence[AUDIO_QUANTUM];
     int e=0;
     for (unsigned i=0;i<8 && !e;i++) e=audio_dma_publish(d,silence);
     if (!e) e=audio_dma_start(d);
     uint32_t token=0;
-    if (!e) e=maestro_capture_start(d,sleep_maestro.capture_rate,sleep_capture_source,&token);
-    if (!e) maestro.capture_generation=sleep_maestro.capture_generation;
+    if (!e) e=maestro_capture_start(d,d->maestro_sleep.capture_rate,d->maestro_sleep_capture_source,&token);
+    if (!e) d->maestro_engine.capture_generation=d->maestro_sleep.capture_generation;
     return e;
 }

@@ -40,7 +40,8 @@ static int failures;
 static void test_div(void)
 {
     uint64_t vals[] = { 0, 1, 7, 10, 0xFFFFFFFFull, 0x100000000ull, 0x123456789ABCDEFull, ~0ull };
-    uint64_t divs[] = { 1, 3, 10, 0xFFFFFFFFull, 0x100000001ull, ~0ull };
+    uint64_t divs[] = { 1, 2, 3, 10, 65536, 0xFFFFFFFFull, 0x100000000ull,
+        0x100000001ull, 0x300000000ull, 0x4000000080000000ull, 0x8000000000000000ull, ~0ull };
     for (unsigned i = 0; i < sizeof(vals) / 8; i++)
         for (unsigned j = 0; j < sizeof(divs) / 8; j++) {
             CHECK(t_udivdi3(vals[i], divs[j]) == vals[i] / divs[j]);
@@ -49,6 +50,23 @@ static void test_div(void)
     CHECK(t_divdi3(-7, 2) == -3);
     CHECK(t_moddi3(-7, 2) == -1);
     CHECK(t_divdi3(7, -2) == -3);
+    CHECK(t_divdi3(INT64_MIN, -1) == INT64_MIN);
+    CHECK(t_moddi3(INT64_MIN, -1) == 0);
+    uint64_t state=0x7e321b6a84f91209ull;
+    for (unsigned i=0;i<100000;i++) {
+        state^=state<<13; state^=state>>7; state^=state<<17;
+        uint64_t n=state;
+        state^=state<<13; state^=state>>7; state^=state<<17;
+        uint64_t d=state|1;
+        /* Exercise every factor-of-two shift and narrow/normalized path. */
+        d<<=i%64;
+        CHECK(t_udivdi3(n,d)==n/d);
+        CHECK(t_umoddi3(n,d)==n%d);
+        int64_t sn=(int64_t)n,sd=(int64_t)d;
+        if (sn==INT64_MIN && sd==-1) continue;
+        CHECK(t_divdi3(sn,sd)==sn/sd);
+        CHECK(t_moddi3(sn,sd)==sn%sd);
+    }
 }
 
 static void test_fmt(void)
@@ -105,9 +123,13 @@ static void test_bootinfo(void)
     uint8_t *v1 = malloc(CIUKI_BOOT_INFO_V1_SIZE);
     CHECK(v1 != 0); memcpy(v1, &bi, CIUKI_BOOT_INFO_V1_SIZE);
     CHECK(bootinfo_validate((const struct ciuki_boot_info *)v1, &why) == 0); free(v1);
+    good_info(&bi);bi.version=2;bi.size=CIUKI_BOOT_INFO_V2_SIZE;bi.display.size=596;
+    uint8_t *v2=malloc(CIUKI_BOOT_INFO_V2_SIZE);
+    CHECK(v2!=0);memcpy(v2,&bi,CIUKI_BOOT_INFO_V2_SIZE);
+    CHECK(bootinfo_validate((const struct ciuki_boot_info *)v2,&why)==0);free(v2);
     NEG(bi.display.tag = 0, "display_tag_size");
     NEG(bi.display.size--, "display_tag_size");
-    NEG(bi.display.mode_count = 33, "display_count");
+    NEG(bi.display.mode_count = CBI_DISPLAY_MAX+1, "display_count");
     NEG(memset(bi.display.oem, 'x', 64), "display_string_nul");
     NEG(bi.display.vendor[0] = 0x7f, "display_string_ascii");
     NEG(bi.display.vbe_version = 0x100, "display_controller_copy");
@@ -116,14 +138,27 @@ static void test_bootinfo(void)
     bi.flags |= CBI_F_VBE_CTRL_VALID; bi.vbe_ctrl[5] = 3; bi.vbe_ctrl[19] = 1;
     bi.display.vbe_version = 0x300; bi.display.vram_bytes = 16 * 1024 * 1024;
     bi.display.mode_count = 2;
-    bi.display.modes[0] = (struct ciuki_boot_display_mode){0x118,1024,768,32,4096,1,0};
-    bi.display.modes[1] = (struct ciuki_boot_display_mode){0x111,640,480,16,1280,1,0};
+    bi.display.modes[0] = (struct ciuki_boot_display_mode){0x118,1024,768,32,4096,1,8};
+    bi.display.modes[1] = (struct ciuki_boot_display_mode){0x111,640,480,16,1280,1,6};
     CHECK(bootinfo_validate(&bi, &why) == 0);
+    /* fx-hlplay round 5: green_size is a mask size (0-8), 0 for indexed modes. */
+    bi.display.modes[1].green_size = 9;
+    CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
+    bi.display.modes[1].green_size = 5;
+    CHECK(bootinfo_validate(&bi, &why) == 0);
+    bi.display.modes[1].bpp = 8; bi.display.modes[1].pitch = 640;
+    CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
+    bi.display.modes[1].green_size = 0;
+    CHECK(bootinfo_validate(&bi, &why) == 0);
+    bi.display.modes[1].bpp = 16; bi.display.modes[1].pitch = 1280; bi.display.modes[1].green_size = 6;
     bi.display.modes[1].id = 0x118;
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_duplicate"));
     bi.display.modes[1].id = 0x111; bi.display.modes[1].pitch = 1279;
     CHECK(bootinfo_validate(&bi, &why) != 0 && !strcmp(why, "display_mode"));
-    NEG(bi.version = 3, "version");
+    NEG(bi.version = 4, "version");
+    NEG(bi.edid_blocks=CBI_EDID_BLOCKS+1,"monitor_handoff");
+    NEG(bi.edid_port=4,"monitor_handoff");
+    NEG(bi.panel_width=1024,"monitor_handoff");
     NEG(bi.size = 0x1000, "size");
     /* fx-selftest defined bit 23 (CBI_F_SELF_TEST), the last undefined flag
      * bit: every flag bit is now defined and a self-test boot validates. */
@@ -132,10 +167,11 @@ static void test_bootinfo(void)
     NEG(bi.flags &= ~CBI_F_A20_MASK, "a20_method");
     NEG(bi.reserved1[3] = 1, "reserved_nonzero");
     NEG(bi.uart_state = CBI_UART_BUDGET + 1, "uart_state");
-    for (unsigned version = 1; version <= 2; version++)
+    for (unsigned version = 1; version <= CIUKI_BOOT_INFO_VER; version++)
         for (unsigned state = CBI_UART_UNKNOWN; state <= CBI_UART_BUDGET; state++) {
             good_info(&bi); bi.version = version;
-            bi.size = version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : CIUKI_BOOT_INFO_SIZE;
+            bi.size = version == 1 ? CIUKI_BOOT_INFO_V1_SIZE : version==2 ? CIUKI_BOOT_INFO_V2_SIZE : CIUKI_BOOT_INFO_SIZE;
+            if (version==2) bi.display.size=596;
             bi.uart_state = state;
             CHECK(bootinfo_validate(&bi, &why) == 0);
         }

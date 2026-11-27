@@ -89,7 +89,7 @@ static void record_link(struct acct_kernel_link *l, const struct ciuki_security_
     *l=(struct acct_kernel_link){ .fd=r->endpoint_fd, .endpoint_generation=r->endpoint_generation,
         .service=r->service, .service_generation=r->service_generation, .peer_pid=r->peer_pid,
         .peer_process_generation=r->peer_process_generation, .peer_role=r->peer_role,
-        .session_id=r->session_id, .occupied=1 };
+        .session_id=r->session_id, .flags=r->flags, .occupied=1 };
 }
 static void drop_logon(struct acct_kernel_adapter *k)
 {
@@ -228,6 +228,7 @@ static int retain_peer(void *ctx, int fd, struct acct_subject *s)
     s->retained=((uintptr_t)lease->serial<<8)|(uintptr_t)((lease-k->leases)+1);
     s->uid=c.uid; s->group_count=c.group_count; memcpy(s->groups,c.groups,sizeof(s->groups));
     s->session_id=c.session_id; s->safe_mode=k->safe_mode;
+    s->ssh_profile=!!(l->flags&CIUKI_SECURITY_LINK_SSH_PROFILE);
     s->role=l->peer_role; s->service=l->service; s->endpoint_generation=l->endpoint_generation;
     s->service_generation=l->service_generation; s->role_generation=peer_role_generation(k,l);
     return 0;
@@ -274,6 +275,8 @@ static int active_uid(void *ctx, uint32_t uid)
 { (void)ctx; return uid==CIUKI_UID_INVALID ? -EINVAL : live_session(uid); }
 static uint64_t monotonic_ms(void *ctx) { (void)ctx; return acct_sys_monotonic_ms(); }
 static int entropy(void *ctx, void *p, size_t n) { (void)ctx; return acct_sys_entropy(p,n); }
+static int bootstrap_material(void *ctx, uint64_t volume, void *p, size_t n)
+{ (void)ctx; return acct_sys_bootstrap_material(volume,p,n); }
 static void *allocate(void *ctx, size_t n)
 {
     void *p=malloc(n);
@@ -490,23 +493,43 @@ static void audit(void *ctx, unsigned operation, uint32_t caller, uint32_t targe
              (unsigned)caller,(unsigned)target,type ? type : "-",status);
     acct_sys_log(line);
 }
+static void manage_note(void *ctx, unsigned operation, const char *step, int status, unsigned retries)
+{
+    (void)ctx;
+    if (!acct_sys_log) return;
+    char line[192];
+    snprintf(line,sizeof(line),"[accounts] manage-detail operation=%u step=%s result=%d retries=%u",
+             operation,step?step:"dispatch",status,retries);
+    acct_sys_log(line);
+}
+extern int acct_sys_network_logon(uint32_t,uint64_t,const char *,const char *,int) __attribute__((weak));
+static int network_logon(void *ctx,uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel)
+{
+    (void)ctx;
+    /* A successful AUTH while a console session already exists is the
+     * administrator's forced-logoff proof, not a new interactive logon. */
+    if(!cancel && live_session(CIUKI_UID_INVALID)==1)return 0;
+    return acct_sys_network_logon ? acct_sys_network_logon(uid,attempt,name,password,cancel) : 0;
+}
 int acct_kernel_adapter_init(struct acct_kernel_adapter *k, struct acct_kernel *out)
 {
     if (!k || !out) return -EINVAL;
     memset(k,0,sizeof(*k));
     k->binding.context=k; k->binding.same_link=same_link_backend;
-    k->logon.fd=-1;
+    k->logon.fd=-1; k->listen_fd[0]=k->listen_fd[1]=-1;
     for (unsigned i=0;i<ACCT_KERNEL_LINKS;i++) k->links[i].fd=-1;
     memcpy(k->picture_root,ACCT_KERNEL_PICTURES,sizeof(ACCT_KERNEL_PICTURES));
     *out=(struct acct_kernel){ .ctx=&k->binding, .real=1,
         .lease_acquire=lease_acquire, .lease_release=lease_release, .retain_peer=retain_peer,
         .subject_get=subject_get, .peer_alive=peer_alive, .same_link=ciuki_accounts_same_link,
         .release_peer=release_peer, .active_uid=active_uid, .monotonic_ms=monotonic_ms, .entropy=entropy,
+        .bootstrap_material=bootstrap_material,
+        .manage_note=manage_note,
         .allocate=allocate, .deallocate=deallocate, .picture_valid=picture_valid, .auth_binding=auth_binding,
         .gate_state=gate_state, .role_generations=role_generations, .auth_outcome=auth_outcome,
         .enrollment_authorized=enrollment_authorized, .session_lock=session_lock, .service_link=service_link,
         .exchange_begin=exchange_begin, .deliver_reply=deliver_reply, .exchange_end=exchange_end,
-        .audit=audit };   /* sec-user-06 */
+        .audit=audit, .network_logon=network_logon };   /* sec-user-06 */
     return 0;
 }
 int acct_kernel_adapter_accept(struct acct_kernel_adapter *k, uint32_t service, int *fd)
@@ -545,5 +568,30 @@ unsigned acct_kernel_adapter_fds(const struct acct_kernel_adapter *k, int *fds, 
         if (k->links[i].occupied && !k->links[i].retiring) fds[n++]=k->links[i].fd;
     return n;
 }
+int acct_kernel_adapter_slot_free(const struct acct_kernel_adapter *k)
+{
+    for (unsigned i=0;k && i<ACCT_KERNEL_LINKS;i++) if (!k->links[i].occupied) return 1;
+    return 0;
+}
+unsigned acct_kernel_adapter_listeners(struct acct_kernel_adapter *k, int *fds, unsigned capacity)
+{
+    static const uint32_t services[2]={ CIUKI_SECURITY_SERVICE_AUTH, CIUKI_SECURITY_SERVICE_ACCOUNTS };
+    unsigned n=0;
+    for (unsigned i=0;acct_kernel_adapter_slot_free(k) && i<2 && n<capacity;i++) {
+        if (k->listen_fd[i]<0) {
+            struct ciuki_security_link in={ .version=1, .size=64, .service=services[i] }, out;
+            struct ciuki_security_args a={0};
+            if (security(CIUKI_SECURITY_SERVICE_LISTEN,&a,&in,64,&out,64)) continue; /* retried next pass */
+            if (out.service!=services[i] || out.server_role!=CIUKI_SECURITY_ROLE_ACCOUNT) { acct_sys_close(out.endpoint_fd); continue; }
+            k->listen_fd[i]=out.endpoint_fd;
+        }
+        fds[n++]=k->listen_fd[i];
+    }
+    return n;
+}
 void acct_kernel_adapter_shutdown(struct acct_kernel_adapter *k)
-{ if (k) drop_logon(k); }
+{
+    if (!k) return;
+    drop_logon(k);
+    for (unsigned i=0;i<2;i++) if (k->listen_fd[i]>=0) { acct_sys_close(k->listen_fd[i]); k->listen_fd[i]=-1; }
+}

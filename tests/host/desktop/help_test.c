@@ -3,12 +3,14 @@
  * SPDX-License-Identifier: MIT */
 #include "help.h"
 #include "acc_test.h"
+#include "l10n.h"
 #include <errno.h>
 #include <strings.h>
 int setenv(const char *, const char *, int);
 static const char *const program_topics[] = {
     "files", "ciuknote", "ciukide", "paint", "tasks", "control", "calc", "clock", "viewer", "mixer", "charmap", "music",
-    "regedit", "hwreport", "terminal", "gfxdemo", "dosbox", "lua", "netsurf", "demo",
+    "regedit", "hwreport", "terminal", "gfxdemo", "dosbox", "lua", "netsurf", "demo", "serial",
+    "mail", "telnet",   /* fx-bc-net7: Mail and News, Telnet */
     "wordpad", "wordpad-formatting", "wordpad-ruler", "wordpad-pictures", "wordpad-files", "wordpad-printing",
     "welcome", "start", "desktop", "keys", "help", "disk", "dos", "sound", "troubleshooting", "about", "credits" };
 static void topics(void)
@@ -29,9 +31,9 @@ static void topics(void)
     assert(help_topic_find("nonesuch") < 0 && help_topic_find(NULL) < 0 && help_topic_find("") < 0);
     assert(help_topic_argument("topic:files") == help_topic_find("files") && help_topic_argument("topic:zz") < 0 &&
            help_topic_argument("/tmp/x") < 0 && help_topic_argument(NULL) < 0);
-    int dedication = 0;
-    for (unsigned i = 0; i < help_topic_count; i++) dedication |= strstr(help_topics[i].text, "In loving memory of Ciuk (Ciuki)") != NULL;
-    assert(dedication);
+    /* fx-aboutui: the About CiukiOS topic points to the desktop's one About window (which carries the dedication to Ciuki). */
+    const char *about_text = help_topics[help_topic_find("about")].text;
+    assert(strstr(about_text, "The About CiukiOS window") && strstr(about_text, "Help > About") && !strstr(about_text, "pre-alpha"));
     /* The topics of one book are contiguous. */
     unsigned books = help_book_count(); assert(books >= 3 && books <= HELP_BOOKS_MAX);
     for (unsigned b = 0; b < books; b++) {
@@ -78,6 +80,10 @@ static void index_and_search(void)
     c = help_search("volume", hits, HELP_HITS_MAX);
     assert(c >= 3);
     int mixer = 0; for (unsigned i = 0; i < c && i < 3; i++) mixer |= !strcmp(help_topics[hits[i].topic].id, "mixer");
+    assert(help_topic_find("recorder")>=0);
+    assert(strstr(help_topics[help_topic_find("recorder")].text,"Paste Insert"));
+    assert(strstr(help_topics[help_topic_find("recorder")].text,"Convert Now"));
+    assert(strstr(help_topics[help_topic_find("mixer")].text,"Advanced buttons"));
     assert(mixer);                                                                      /* titled topics rank first */
 }
 static int launches; static char launched[64];
@@ -89,8 +95,46 @@ static void type(struct du_ui *u, const char *s)
     static const int base[] = {0x10, 0x1e, 0x2c};
     for (; *s; s++) for (int r = 0; r < 3; r++) for (int k = 0; rows[r][k]; k++) if (rows[r][k] == *s) at_tap(u, base[r] + k);
 }
+static unsigned printed;
+static void print_topic(void *ctx,const char *title,const char *text,size_t n)
+{ (void)ctx; assert(title[0] && n==strlen(text) && strstr(text,"CiukiOS")); printed++; }
+static int about_calls;
+static void count_about(void *host) { assert(host==&about_calls); about_calls++; }
+static void help_options(struct help_app *a,struct du_ui *u)
+{
+    int first=help_topic_find("help"),second=help_topic_find("keys");
+    help_show_topic(a,first); du_ta_select(&a->ta,2,8); a->ta.top=1;
+    help_show_topic(a,second); help_back(a);
+    assert(a->topic==first && a->ta.anchor==2 && a->ta.cursor==8 && a->forward_count);
+    help_forward(a); assert(a->topic==second);
+    help_back(a); help_show_topic(a,0); assert(!a->forward_count);
+    a->printing=print_topic;
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PRINT},a); assert(printed==1);
+    int x=du_get(u,H_TEXT)->box.x;
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PANE},a);
+    assert(a->pane_hidden && du_get(u,H_TABS)->hidden && du_get(u,H_TEXT)->box.x<x);
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_LOCATE},a);
+    assert(!a->pane_hidden && !du_get(u,H_TREE)->hidden && du_focused(u)==H_TREE);
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_REFRESH},a);
+    assert(a->topic==0 && u->menu_count==4);
+    /* Keyboard route specified in Windows 98 General.txt: Alt+O, then T. */
+    at_key(u,DU_KEY_LALT,1); at_tap(u,0x18); at_key(u,DU_KEY_LALT,0); at_tap(u,0x14);
+    assert(a->pane_hidden); help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_PANE},a);
+    a->printing=NULL;
+    /* fx-aboutui: Help > About CiukiOS and the About topic open the desktop's one About window, never a second About. */
+    int topic=a->topic; about_calls=0;
+    help_show_topic(a,help_topic_find("about")); assert(about_calls==0 && a->topic==help_topic_find("about"));   /* no host: the topic text */
+    help_show_topic(a,topic);
+    a->about=count_about; a->host=&about_calls;
+    help_event(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=H_M_ABOUT},a); assert(about_calls==1 && a->topic==topic);
+    help_show_topic(a,help_topic_find("about")); assert(about_calls==2 && a->topic==topic);
+    help_show_topic(a,help_topic_find("keys")); assert(about_calls==2 && a->topic==help_topic_find("keys"));
+    a->about=NULL; a->host=NULL;
+    puts("PASS fx-gaps-b Y01/Y02: printing callback, Options mnemonic, Forward, preserved selection, pane toggle, Locate and Refresh");
+}
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc >= 2);
     const char *scratch = argv[1], *folder = argc > 2 ? argv[2] : NULL;
     setenv("HOME", scratch, 1);
@@ -133,24 +177,35 @@ int main(int argc, char **argv)
     type(&ui, "calc"); assert(!strcmp(du_get(&ui, H_INDEX_EDIT)->text, "calc"));
     struct du_widget *list = du_get(&ui, H_INDEX_LIST);
     assert(list->active < app.index_count && !strncasecmp(app.index[list->active].keyword, "calc", 4));
+    int selected_topic=app.topic;
+    help_event(&ui,&(struct du_event){.type=DU_EV_SELECT,.id=H_INDEX_LIST,.index=(int)list->active},&app);
+    assert(app.topic==selected_topic && !du_get(&ui,H_DISPLAY)->hidden && !du_get(&ui,H_DISPLAY)->disabled);
+    at_click_widget(&ui,H_DISPLAY); assert(app.topic==help_topic_find("calc"));
+    du_focus(&ui,H_INDEX_EDIT);
     at_tap(&ui, DU_KEY_ENTER); assert(app.topic == help_topic_find("calc"));
     du_render(&ui); at_save(folder, "help-index", &ui);
-    /* The Search tab: Enter and the button run the query; a click on a hit reads it. */
+    /* Search: Enter/List Topics run the query; selecting a hit leaves the
+     * current topic alone until Display, Enter on the list or double-click. */
     help_tab(&app, HELP_TAB_SEARCH);
     assert(du_focused(&ui) == H_SEARCH_EDIT && !du_get(&ui, H_SEARCH_GO)->hidden);
     type(&ui, "volume"); at_tap(&ui, DU_KEY_ENTER);
     assert(app.hit_count >= 3 && du_get(&ui, H_SEARCH_LIST)->count == app.hit_count && strstr(du_get(&ui, H_STATUS)->text, "topics found"));
     at_click_widget(&ui, H_SEARCH_GO); assert(app.hit_count >= 3);
     du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); du_focus(&ui, H_SEARCH_EDIT); type(&ui, "xyzzy"); at_click_widget(&ui, H_SEARCH_GO);
-    assert(app.hit_count == 0 && strstr(du_get(&ui, H_STATUS)->text, "No topics"));
+    assert(app.hit_count == 0 && strstr(du_get(&ui, H_STATUS)->text, "No topics") && du_get(&ui,H_DISPLAY)->disabled);
     du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); du_focus(&ui, H_SEARCH_EDIT); type(&ui, "mute"); at_tap(&ui, DU_KEY_ENTER);
     assert(app.hit_count >= 1);
     du_render(&ui); at_save(folder, "help-search", &ui);
     du_get(&ui, H_SEARCH_LIST)->active = 0;
+    selected_topic=app.topic;
     help_event(&ui, &(struct du_event){.type = DU_EV_SELECT, .id = H_SEARCH_LIST, .index = 0}, &app);
+    assert(app.topic==selected_topic && !du_get(&ui,H_DISPLAY)->disabled);
+    at_click_widget(&ui,H_DISPLAY);
     assert(app.topic == (int)app.hits[0].topic);
-    du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); help_search_run(&app); assert(app.hit_count == 0);
+    du_focus(&ui,H_SEARCH_LIST); at_tap(&ui,DU_KEY_ENTER); assert(app.topic==(int)app.hits[0].topic);
+    du_set_text(du_get(&ui, H_SEARCH_EDIT), ""); help_search_run(&app); assert(app.hit_count == 0 && du_get(&ui,H_DISPLAY)->disabled);
     help_tab(&app, HELP_TAB_CONTENTS); assert(!du_get(&ui, H_TREE)->hidden && du_get(&ui, H_SEARCH_LIST)->hidden);
+    assert(du_get(&ui,H_DISPLAY)->hidden && du_get(&ui,H_INDEX_LABEL)->hidden && du_get(&ui,H_SEARCH_LABEL)->hidden);
     /* F1 inside Help shows "Using Help" here and never starts another window. */
     help_show_topic(&app, help_topic_find("files"));
     launches = 0; at_tap(&ui, DU_KEY_F1);
@@ -186,7 +241,16 @@ int main(int argc, char **argv)
     assert(du_get(&ui, H_STATUS)->box.y == 500 && du_get(&ui, H_STATUS)->box.h == 20);
     du_render(&ui); assert(large[760 * 520] == 0xdeadbeef);
     du_resize(&ui, pixels, HELP_W, HELP_H); free(large);
+    help_options(&app,&ui);
     help_detach(&app);
-    puts("help: PASS");
+    for (unsigned language=0;language<2;language++) {
+        assert(!ciuki_intl_set_language(language ? "it" : "en"));
+        memset(&app,0,sizeof(app));du_init(&ui,pixels,HELP_W,HELP_H);
+        assert(!du_theme_use(&ui,"Ciuki Blue") && !help_attach(&app,&ui));
+        help_show_topic(&app,help_topic_find("recorder"));
+        du_render(&ui);at_save(folder,language ? "help-recorder-it" : "help-recorder-en",&ui);help_detach(&app);
+    }
+    assert(!ciuki_intl_set_language("en"));
+    puts("help: PASS");fflush(stdout);
     return 0;
 }

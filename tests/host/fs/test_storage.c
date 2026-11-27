@@ -12,7 +12,10 @@
 #include "fake.h"
 #include "scan.h"
 #include <stdio.h>
+#include <errno.h>
+#include <time.h>
 #include "../storage_ledger_fixture.h"
+#include "../bootlog_paths.h" /* fx-folderids */
 
 static unsigned checks, records, max_record;
 static unsigned fixture_present, fixture_absent;
@@ -40,8 +43,12 @@ static char writeback_record[256];
 static char writeback_progress_record[512];
 static char shutdown_record[256];
 static char busy_record[256];
+static char power_log[4096]; /* fx-reboot-busy: every "[power] " record (test_power_end.c) */
+static char update_space_record[256]; /* fx-sshdisk: the last "[update] space " record (test_update_apply.c) */
 void klog(const char *fmt, ...) {
     char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap);
+    if (!strncmp(line,"[power] ",8) && strlen(power_log)+strlen(line)+2<sizeof(power_log)) { strcat(power_log,line); strcat(power_log,"\n"); }
+    if (!strncmp(line,"[update] space ",15)) snprintf(update_space_record,sizeof(update_space_record),"%s",line);
     if (!strncmp(line,"[storage] shutdown ",19)) memcpy(shutdown_record,line,sizeof(shutdown_record));
     if (!strncmp(line,"[storage] shutdown busy ",24)) memcpy(busy_record,line,sizeof(busy_record));
     if (!strncmp(line,"[storage] readonly ",19)) { readonly_reports++; memcpy(readonly_record,line,sizeof(readonly_record)); }
@@ -135,6 +142,60 @@ static struct storage *start(void) {
     struct storage *s=storage_get(); disk_init(0); OK(storage_setup(s,0)); OK(storage_add_disk(s,0,&disks[0].dev));
     host_mount_snapshot(s);
     OK(vfs_table_init(&s->vfs,&table,2)); return s;
+}
+/* Two disks, each with two primaries and one EBR logical drive. Sector
+ * views reuse the read-only formatted fixture without copying an image. */
+static int ordered_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *data)
+{
+    uint64_t n=media[0].dev.capacity;
+    const uint64_t starts[]={2048,n+4096,2*n+8192};uint8_t *b=data;
+    for(unsigned j=0;j<count;j++,lba++,b+=512) {
+        if(!lba || lba==2*n+6144) {
+            memset(b,0,512);fs_wr16(b+510,0xaa55);
+            if(!lba) {
+                b[446]=0x80;
+                for(unsigned i=0;i<3;i++) {
+                    uint8_t *p=b+446+i*16;p[4]=i==2?0x0f:(!i && dev->ctx)?7:0x0c;
+                    fs_wr32(p+8,(uint32_t)(i==2?2*n+6144:starts[i]));
+                    fs_wr32(p+12,(uint32_t)(n+(i==2?2048:0)));
+                }
+            } else {b[450]=0x0c;fs_wr32(b+454,2048);fs_wr32(b+458,(uint32_t)n);}
+            continue;
+        }
+        bool found=false;
+        for(unsigned i=0;i<3;i++)if(lba>=starts[i] && lba-starts[i]<n) {
+            int e=media[0].dev.read(&media[0].dev,lba-starts[i],1,b);if(e)return e;found=true;break;
+        }
+        if(!found)return -FS_EIO;
+    }
+    (void)dev;return 0;
+}
+static void drive_order_tests(void)
+{
+    const unsigned disks_expected[]={0,1,0,1,0,1},parts_expected[]={1,1,3,3,2,2};
+    unsigned writes=media[0].writes,flushes=media[0].flushes;
+    for(unsigned boot=0;boot<4;boot++) {
+        struct storage *s=storage_get();OK(storage_setup(s,0));
+        struct blkdev dev[2];struct blkdev *devices[STORAGE_DISKS]={0};
+        for(unsigned d=0;d<2;d++) {
+            dev[d]=(struct blkdev){.read=ordered_read,.capacity=3*media[0].dev.capacity+8192,.sector_size=512,.ctx=boot==3 && d?(void *)1:0};devices[d]=&dev[d];
+        }
+        unsigned first=boot==2?4:2;
+        if(boot==2){s->setup_mode=true;s->next_drive=4;}
+        OK(storage_add_disks(s,devices));
+        unsigned count=boot==3?5:6;
+        for(unsigned i=0;i<count;i++) {
+            struct storage_volume *v=storage_volume(s,first+i);
+            unsigned part=boot==3 && i==1?2:parts_expected[i];
+            CHECK(v && !v->error && v->fat.mounted && v->fat.readonly && v->disk==disks_expected[i] && v->partition==part);
+            CHECK(s->vfs.volumes[first+i]==&v->fat);
+        }
+        CHECK(!s->disk_errors[0] && !s->disk_errors[1] && s->next_drive==first+count);
+        CHECK(storage_add_disks(s,devices)==-FS_EINVAL);
+        storage_destroy(s);
+    }
+    CHECK(media[0].writes==writes && media[0].flushes==flushes);
+    puts("PASS fx-hlfix fixed-drive order twice across boot: C/D first primaries, E/F logical, G/H remaining primaries; Setup E: onward, non-NTFS 07h skipped, no writes");
 }
 static void stop(struct storage *s,bool clean) {
     vfs_table_destroy(&table); if(clean) OK(storage_shutdown(s)); storage_destroy(s);
@@ -314,7 +375,7 @@ static void reserved_log_io(void) {
     uint32_t dir_sector=v->data_sector+(node->entry.parent-2)*v->spc+(node->entry.index/16)%v->spc;
     unsigned events=media[0].events, writes=media[0].writes;
     bootlog_capture("reserved log data\n",18); OK(bootlog_drain());
-    CHECK(media[0].writes-writes==BOOTLOG_BATCH/512);
+    CHECK(media[0].writes-writes==4096u/512);
     CHECK(v->free_clusters==free_before && node->entry.first==first && node->entry.size==18);
     for(unsigned i=events;i<media[0].events;i++) if(media[0].trace[i].kind=='W') {
         CHECK(media[0].trace[i].lba>=v->data_sector);
@@ -329,6 +390,23 @@ static void reserved_log_io(void) {
     }
     reset();
     puts("PASS reserved log: exactly 64 data sectors/drain, zero FAT/directory writes, stable chain/free space, rate limit, clean final scans");
+}
+static void log_writer_wakeup(void) {
+    struct storage *s=start(); OK(storage_enable_write(s,2));
+    storage_boot_services_start(s,true,false);
+    struct bootlog_stats before,after; bootlog_snapshot(&before); CHECK(before.active);
+    CHECK(!__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    bootlog_capture("fullscreen checkpoint\n",22);
+    CHECK(!__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    CHECK(bootlog_try_sync()==-FS_EAGAIN);
+    CHECK(__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    cache_writer_wait(&s->cache,0);
+    CHECK(!__atomic_load_n(&s->cache.writer_requested,__ATOMIC_ACQUIRE));
+    OK(bootlog_drain()); bootlog_snapshot(&after);
+    CHECK(after.active && after.writes>before.writes && after.storage_calls>before.storage_calls);
+    OK(bootlog_shutdown());
+    stop(s,true); reset();
+    puts("PASS fx-war2b: production boot-services binds the active FAT logger to its cache writer; explicit watermark wakes and drains, ordinary capture stays batched");
 }
 static void log_tests(void) {
     struct storage *s=start(); struct bootlog_stats st;
@@ -492,7 +570,11 @@ static void cfg_tests(void) {
     CHECK(strstr(bytes,request) && strstr(bytes,"safe=0 serial=1\nmode=0x0118\n"));
     CHECK(s->volumes[2].fat.readonly);
     unsigned flushes=media[0].flushes;
+    /* fx-chainwalk round 3: the read-only gate's remount keeps the identity
+     * epochs, so it keeps the chain stamps too (no generation is reissued). */
+    uint64_t stamp=s->volumes[2].fat.chain_stamp; CHECK(stamp);
     OK(storage_boot_cfg(s,NULL)); CHECK(media[0].flushes>flushes && s->volumes[2].fat.readonly);
+    CHECK(s->volumes[2].fat.chain_stamp>=stamp);
     memset(bytes,0,sizeof(bytes)); h=vfs_open(&table,"C:/SYSTEM/BOOT.CFG",VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0);
     OK(vfs_read(&table,h,bytes,127,&done)); OK(vfs_close(&table,h));
     CHECK(!strstr(bytes,"probe=") && strstr(bytes,"mode=0x0118"));
@@ -692,8 +774,12 @@ static struct vfs_table bg_table;
 static int bg_reader=-1;
 static unsigned bg_mode, bg_stops, bg_resumes;
 extern uint32_t storage_shutdown_wait_ms;
+/* fx-reboot-busy: a power request's deadline may shorten the wait (never
+ * lengthen it); mode 3 is a reader that never stops, consuming the wait. */
+static uint32_t bg_last_wait;
 int dosvm_image_shutdown(uint32_t wait_ms) {
-    bg_stops++; CHECK(wait_ms==storage_shutdown_wait_ms);
+    bg_stops++; CHECK(wait_ms<=storage_shutdown_wait_ms); bg_last_wait=wait_ms;
+    if (bg_mode==3) { struct timespec t={wait_ms/1000,(long)(wait_ms%1000)*1000000L}; nanosleep(&t,0); return -FS_EBUSY; }
     if (bg_reader<0 || bg_mode==0) return 0;
     if (bg_mode==1) return -FS_EBUSY;
     OK(vfs_close(&bg_table,bg_reader)); bg_reader=-1; vfs_table_destroy(&bg_table);
@@ -712,6 +798,7 @@ static void shutdown_background_reader_tests(void) {
     bg_mode=0;
     CHECK(storage_sync()==-FS_EBUSY && !s->stopped && strstr(busy_record,"drive=C holder=open"));
     CHECK(strstr(shutdown_record,"refused stage=volumes result=-16") && bg_stops==stops+1 && bg_resumes==resumes+1);
+    CHECK(bg_last_wait==storage_shutdown_wait_ms);   /* no power deadline: the full bound */
     char text[16]; OK(vfs_read(&bg_table,bg_reader,text,sizeof(text),&n)); CHECK(n==8); /* still reading */
     /* 1: the reader does not stop in time: refused, nothing changed, resumed. */
     bg_mode=1;
@@ -837,10 +924,99 @@ static void stall_record_tests(void) {
     vfs_destroy(&st.vfs);
     printf("PASS T23 2ca3b0b6 storage writer stall record: due at 5 s, every 10 s, reset by progress, C: owners named, <=240 bytes\n");
 }
+static void idle_writer_deadlines(void)
+{
+    static struct storage st;
+    memset(&st,0,sizeof(st)); vfs_init(&st.vfs); st.ready=true;
+    CHECK(storage_writer_wait_ms(&st,1000)==250);
+    struct storage_volume *v=&st.volumes[2];
+    v->present=v->fat.mounted=true;
+    v->fat.census=(void *)(uintptr_t)1; /* deadline query never dereferences the census */
+    v->census_next_ms=1020;
+    CHECK(storage_writer_wait_ms(&st,1000)==20);
+    CHECK(storage_writer_wait_ms(&st,1020)==1);
+    v->census_next_ms=1400;
+    CHECK(storage_writer_wait_ms(&st,1000)==250);
+    v->census_next_ms=12;
+    CHECK(storage_writer_wait_ms(&st,UINT32_MAX-12)==25);
+    v->fat.census=NULL;
+    CHECK(storage_writer_wait_ms(&st,1000)==250);
+    v->present=v->fat.mounted=false;
+    vfs_destroy(&st.vfs);
+    puts("fx-idle43 writer: idle 100->4 timer wakes/s, active census keeps 20ms/wrap deadline PASS");
+}
+#ifdef IS5HL_MEDIA_TEST
+static pthread_mutex_t cd_gate=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cd_changed=PTHREAD_COND_INITIALIZER;
+static bool cd_stall,cd_entered,cd_resume,cd_timed_out;
+static int hint_optical_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
+{
+    OK(blkdev_range(d,lba,count));
+    pthread_mutex_lock(&cd_gate);
+    if (cd_stall) {
+        cd_entered=true; pthread_cond_broadcast(&cd_changed);
+        struct timespec deadline; OK(clock_gettime(CLOCK_REALTIME,&deadline)); deadline.tv_sec+=2;
+        while (!cd_resume) if (pthread_cond_timedwait(&cd_changed,&cd_gate,&deadline)==ETIMEDOUT) {
+            cd_timed_out=true; break; /* bound the regression on the old implementation */
+        }
+    }
+    pthread_mutex_unlock(&cd_gate);
+    memset(out,0x98,(size_t)count*d->sector_size); return 0;
+}
+static void *hint_cd_reader(void *arg)
+{
+    struct cdview *cd=arg; uint8_t sector[512];
+    OK(cd->dev.read(&cd->dev,4,1,sector)); return NULL;
+}
+static void namespace_hint_media(void)
+{
+    static struct storage st;
+    OK(storage_setup(&st,8192));
+    struct blkdev optical={.read=hint_optical_read,.capacity=64,.sector_size=2048,.media_generation=7};
+    OK(cdview_bind(&st.boot_cd,&optical,0,128));
+    struct storage_volume *v=&st.volumes[2];
+    struct partition extent={.start=0,.count=128};
+    OK(blkpart_init(&v->part,&st.boot_cd.dev,&extent));
+    v->io=v->part.block; v->optical=true;
+    uint8_t sector[512]; OK(cache_read(&st.cache,&v->io,0,sector));
+    uint64_t accepted; uint32_t epoch;
+    vfs_lock(&st.vfs,0);
+    CHECK(cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    fs_lock_take(&st.cache.lock);
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    fs_lock_drop(&st.cache.lock);
+    optical.quarantined=true;
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    CHECK(!v->io.quarantined && !st.boot_cd.dev.quarantined);
+    optical.quarantined=false; optical.media_generation++;
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    optical.media_generation--; v->part.block.media_generation++;
+    CHECK(!cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    v->part.block.media_generation--;
+    vfs_unlock(&st.vfs);
+    cd_stall=true; pthread_t reader; OK(pthread_create(&reader,0,hint_cd_reader,&st.boot_cd));
+    pthread_mutex_lock(&cd_gate);
+    while (!cd_entered) pthread_cond_wait(&cd_changed,&cd_gate);
+    pthread_mutex_unlock(&cd_gate);
+    /* Same namespace-owned C: hint query as the native resolver, while
+     * the real CD-view reader holds its mutex across stalled transport. */
+    vfs_lock(&st.vfs,0);
+    CHECK(cache_lookup_version(&st.cache,&v->io,&accepted,&epoch));
+    vfs_unlock(&st.vfs);
+    pthread_mutex_lock(&cd_gate);
+    CHECK(!cd_timed_out && !cd_resume); cd_resume=true;
+    pthread_cond_broadcast(&cd_changed); pthread_mutex_unlock(&cd_gate);
+    OK(pthread_join(reader,0)); storage_destroy(&st);
+    puts("PASS IS5 Setup C: namespace hint completes before stalled CD transport resumes; published parent quarantine/generation fence hits");
+}
+#endif
 int main(int argc,char **argv) {
     CHECK(argc==4);
     for(unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
-    baseline(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests();
+    baseline(); drive_order_tests(); superfloppy_tests(); mount_tests(); dirty_recovery_tests(); reserved_log_io(); log_tests(); log_writer_wakeup(); failure_tests(); writeback_isolation(); cfg_tests(); sweep_write_tests(); unsupported_flush_views(); cache_fault_recorder(); shutdown_recorder(); shutdown_busy_tests(); shutdown_background_reader_tests(); probe_tests(); mount_probe_tests(); stall_record_tests(); idle_writer_deadlines();
+#ifdef IS5HL_MEDIA_TEST
+    namespace_hint_media();
+#endif
     for(unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("STORAGE RESULT checks=%u records=%u max_record=%u failures=0 ASan/UBSan=enabled\n",checks,records,max_record);
     return 0;

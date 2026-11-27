@@ -1,5 +1,10 @@
 # F2-49 scalable fonts
 
+Fonts-folder install/remove and its Windows 98 registry/notification path are
+specified in [font installation](font-installation.md) (fx-shell-gaps3 C).
+The twelve pinned system faces remain protected; extra fonts use the existing
+Win32 install store or a full source-path registration with copying disabled.
+
 Research and implementation contract, 2026-10-13. Host evidence only; the lead
 owns QEMU, LCD readability and Pentium III qualification.
 
@@ -381,6 +386,12 @@ or two READ fragments for user-interface sizes, measured on the host), keeps
 four code-point pages per face, and retries a reply larger than its 4 KiB
 stack buffer once with a 64 KiB heap buffer (large sizes only).
 
+The Fonts-folder no-copy path additionally admits canonical absolute `.ttf`
+paths readable by the session-user `w32srv`, with the same table validation and
+budget. It never opens such a path as SYSTEM; see
+[font installation](font-installation.md). Standard store-only fixtures retain
+the stricter default unless their private `wf_config.external` is enabled.
+
 **Orientation.** `w32_gdi_glyph.top`, the wire `top` and GetGlyphOutline's
 `gmptGlyphOrigin.y` are the distance from the baseline up to the first
 coverage row: Microsoft
@@ -444,3 +455,197 @@ copyright. The pinned font sources and licences are unchanged. The system-string
 audit parses all apps C string literals, including UTF-8 hex/octal escapes; control
 characters and byte-order signatures are not UI glyphs. Converter checks reject
 missing additional glyphs, with Inconsolata U+2011 using ordinary hyphen ink.
+
+## Fonts folder views (fx-shell-gaps5 C, 2026-10-29)
+
+Research: Windows 98 Resource Kit, chapter 11, **Manual Matching** and
+**Installing Fonts**, local `build/rskt/wrkc11_3.htm` (lines 130–166), requires
+View → List Fonts By Similarity and closest-first ordering. Microsoft's
+[OS/2 table specification](https://learn.microsoft.com/en-us/typography/opentype/spec/os2)
+defines PANOSE, `sFamilyClass`, `usWeightClass` and `fsSelection`; its
+[PANOSE reference](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-panose)
+defines the classification digits, including Any and No Fit. These sources
+do not specify the Windows 98 shell's exact distance function. The following
+bounded, deterministic approximation is the CiukiOS policy.
+
+The Fonts applet's View popup offers **Hide Variations (Bold, Italic, etc.)**
+and **List Fonts By Similarity**. The latter enables the **List fonts by
+similarity to** chooser, which includes every installed face, even hidden
+variations. Hide Variations groups by case-insensitive family name and chooses
+the upright face closest to weight 400 (then alphabetic style/file order).
+A family without a regular face remains visible with its closest available
+representative. Filtering and sorting use an index map over the installed
+inventory; preview selection follows the face, or its family representative
+when hidden. Both toggles persist while the applet is open, including page
+navigation and asynchronous enumeration; neither changes installed files.
+
+`ciuki_font_get_classification` exposes ten PANOSE bytes, the OS/2 family
+class, weight and selection bits without changing the existing metrics record.
+Optional OS/2 data is length-checked separately (42 bytes for classification,
+64 for selection). Without OS/2, family class/PANOSE are zero; weight and
+slant come from the face's style flags. Invalid weight values use 400/700.
+
+Similarity puts the reference face first if visible, then compares distance,
+then family/style/file. With defined PANOSE family kinds (2–5), different
+kinds cost 4096; equal kinds compare digits 1–9 with mismatch costs
+512, 64, 256, 32, 32, 32, 32, 32, 32. Any/No Fit digits (0/1) do not
+contribute. When either face lacks a defined family kind, fallback costs
+2048 for differing known family classes, 256 for differing known subclasses
+within the same class, plus absolute weight difference and 128 for differing
+slant. Unknown class zero is not interpreted as a known classification.
+These scores are a UI ordering heuristic, not a Windows font-mapper API.
+
+Inspection of the twelve pinned Liberation 2.1.5 files found **no faces
+without PANOSE**. All have family kind 2. Family class is 0x0805 for Mono
+and Sans and 0x0105 for Serif; Regular/Italic weigh 400 and Bold/BoldItalic
+700. Mono PANOSE starts 2,7; Sans 2,11; Serif 2,2. Host tests exercise all
+twelve references and both views together, plus absent/partial PANOSE and
+the family-class/weight fallback.
+
+### Combined installation and views (fx-fontviews-merge)
+
+The merged applet retains the File menu's Install New Font and Delete alongside
+both View commands. The system store includes the shipped fallback faces;
+registered installed faces join the same sorted inventory with their actual
+classification. Install/delete completion rebuilds the view index map using the
+current toggles, selected face and similarity reference. Face identity uses path
+and registration, rather than the old inventory index. A removed reference falls
+back to the first remaining face; a hidden variation previews its family
+representative. Completion on another page adopts data without repainting it.
+
+The Resource Kit and Microsoft sources above were rechecked for this merge;
+[WM_FONTCHANGE](https://learn.microsoft.com/en-us/windows/win32/gdi/wm-fontchange)
+requires notification of top-level windows after font-pool changes. The existing
+installation service and notification path are retained unchanged. The merge
+adds no new similarity algorithm or persistent view preference.
+## fx-fonts-fallback research and implementation contract
+
+Research checked on 2026-10-29; this section supersedes the earlier absence of
+fallback and refusal of raster resources. No Windows pixel-parity claim.
+
+- [Microsoft font linking and substitution](https://learn.microsoft.com/en-us/globalization/fonts-layout/fonts):
+  SystemLink is an ordered REG_MULTI_SZ of `filename,family` entries; earlier
+  faces retain their glyphs. FontSubstitutes replaces the selected family.
+  Use the NT-named compatibility key for configurable GDI linking; this is
+  distinct from the Windows 98 registry font-installation mechanism.
+- [LOGFONT](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/ns-wingdi-logfonta),
+  [CreateFontIndirect](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-createfontindirecta)
+  and [font mapping in Font Creation and Selection](https://learn.microsoft.com/en-us/windows/win32/gdi/font-creation-and-selection):
+  retain the existing charset, pitch, family, face and style mapper. Real
+  installed bitmap families take precedence over emulated aliases; choose the
+  largest strike no taller than the requested cell/em, otherwise the smallest.
+  Raster drawing stays at that strike, with existing bold/italic simulation.
+- [Microsoft OpenType symbol recommendations](https://learn.microsoft.com/en-us/typography/opentype/otspec170/recom):
+  platform 3/encoding 0 maps symbol byte codes through U+F000. Try the PUA
+  mapping first, then the plain byte for old symbol cmaps. Do not interpret
+  Wingdings bytes as Unicode Greek or reuse Symbol's different encoding.
+- [Microsoft SDK Developer Notes Q65123](https://ftp.zx.net.nz/pub/Patches/ftp.microsoft.com/MISC/KB/en-us/65/123.HTM)
+  (archived Microsoft documentation) and [font resources](https://learn.microsoft.com/en-us/windows/win32/menurc/resource-file-formats):
+  FNT 2.0/3.0 have 118/148-byte headers, 16/32-bit glyph offsets, and
+  column-major one-bit raster data; NE RT_FONT resources contain whole FNTs.
+  Validate every range, strike, glyph and bounded resource count before use.
+  Accept fixed/proportional one-bit strikes (including DFF_1COLOR); refuse
+  vector, ROM-addressed, ABC-spacing and multi-colour formats. Ship no
+  Microsoft raster files.
+- [Wine win32u font implementation](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/win32u/font.c)
+  and [gdi32 wrappers](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/gdi32/text.c)
+  are behavioral references. No Wine C implementation is copied. Use the free
+  Wine Symbol/Wingdings outlines, retaining licences and corresponding SFDs.
+- [GetGlyphIndicesW](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-getglyphindicesw)
+  tests coverage of the selected font. It returns 0xffff for a missing glyph
+  with GGI_MARK_NONEXISTING_GLYPHS, even when TextOutW can use a linked face;
+  returning a foreign glyph index would break ETO_GLYPH_INDEX round trips.
+
+The Windows 98 Resource Kit, `wrkc11_3.htm`, “How Windows 98 Loads Fonts”
+and “How Windows 98 Matches Fonts”, confirms resolution-dependent raster
+fonts, registry installation, and charset/pitch/family matching. The code
+currently has only a TrueType parser and virtual raster aliases. Add a
+bounded GDI raster decoder and use the existing coverage cache/synthesis;
+there is no need to expand FreeType's format modules or the native bridge.
+
+Native runs use `System\Fonts\SystemLink` in the native registry: each
+family value is REG_BINARY containing the same UTF-8 `filename,family` MULTI_SZ
+entries used by GDI. Native and Win32 registries have separate namespaces.
+The default is DejaVu Sans; relative files resolve beside the base face, then
+in `/System/fonts`. libreg imports are weak so SDK programs without a registry
+still use the default. Paths are restricted to plain store file names. At most
+16 links are snapshotted on the first missing character, with one linked
+FreeType engine resident at a time; absent files are remembered. Measure and
+paint share this selection, and kerning never crosses faces. GDI reads SystemLink at realization, falls back to DejaVu Sans when
+no value exists, and preserves the base face's advances and text metrics;
+only coverage comes from the linked face. Glyph indices remain face-local.
+The shared GDI 2 MiB resident budget and 256 KiB glyph budget remain binding.
+Image staging uses font_payloads with hashed faces, source and notices.
+The free Wine replacement fonts and their corresponding sources are pinned to
+[Wine 11.20](https://github.com/wine-mirror/wine/tree/wine-11.20/fonts), under
+LGPL-2.1-or-later. The distribution-built TTFs are independently hashed; no
+reproducible FontForge output or complete Wingdings repertoire is claimed.
+Wine Wingdings has 50 glyphs, including the tested bullet; Symbol has 192.
+`GetGlyphIndices` for bitmap faces returns their ANSI character code, matching
+Wine's bitmap path; indexes are not sfnt glyph numbers. Removal and re-addition
+retain all strikes of a referenced NE resource until its last realization ends.
+
+## fx-os-symbols semantic repertoire
+
+Research checked on 2026-11-04. This supersedes the 50-glyph Wingdings limit
+above. [Microsoft's Wingdings family description](https://learn.microsoft.com/en-us/typography/font-list/wingdings)
+identifies document/control pictograms, checkboxes, arrows, bullets and ornaments;
+it does not license the proprietary outlines. The
+[OpenType symbol recommendations](https://learn.microsoft.com/en-us/typography/opentype/otspec170/recom#non-standard-symbol-fonts)
+require a Windows platform 3/encoding 0, format 4 cmap using the F000 offset.
+The Resource Kit `wrkc11_3.htm`, “How Windows 98 Matches Fonts”, prioritizes
+charset, pitch and family when matching. Existing GDI `face_glyph` and libfont
+symbol selection already implement the required byte/PUA mapping; retain them.
+
+The independently published source-reference table in Unicode's
+[N4384 / L2/12-368, section 7, pp. 68–71](https://www.unicode.org/L2/L2012/12368-n4384.pdf)
+defines 221 Wingdings pictogram identities (decimal references 1033–1254,
+excluding 1127). Add space for 222 supported byte codes. The checked-in
+`assets/fonts/fallback/wingdings-map.tsv` records those identities and names;
+the host coverage oracle is separately checked in under `tests/host/font/`.
+Controls 00–1F, 7F and FF stay missing. FF is a proprietary Windows logo with
+no semantic Unicode mapping, so neither another logo nor an arbitrary symbol
+is an acceptable replacement. This does not add Wingdings 2/3. fx-bc-acc1 (FT-6) adds the OFL Webdings
+replacement on the same terms (`assets/fonts/fallback/README.md`).
+
+Build `wingding.ttf` entirely from Noto Sans Symbols 2 version 2.008 and
+Noto Sans Symbols version 2.003, under
+[SIL OFL 1.1](https://github.com/notofonts/symbols/blob/main/OFL.txt).
+Keep hashed original font inputs, attribution, the license and an offline
+FontTools recipe with the payload. Do not merge LGPL Wine outlines into the
+OFL derivative. Its compatibility family name remains Wingdings; its unique
+and PostScript names identify Ciuki Semantic Symbols. Wine Symbol is unchanged;
+the Wine Wingdings SFD remains documented as the previous replacement source.
+
+Retain the previous Wine replacement's 2048 units/em, ascender/descender,
+line spacing, maximum advance (2186) and advances of all 49 previously mapped codes. Fit each Noto
+outline uniformly within that code's cell and the existing ascent/descent,
+with no proprietary outline matching claim. New codes use scaled Noto
+advances capped at the existing maximum. The font has only the symbol cmap, so Unicode semantic equivalents
+are build-time identities, not a new runtime text interpretation or a linked
+font index. GDI/libfont fallback policy and memory budgets remain unchanged.
+`test_fallback.py` checks exact coverage, all byte/PUA pairs, missing results,
+face-local glyph-index round trips, source/hash provenance, layout metrics,
+and real document text drawing against reviewed raster goldens.
+`test_symbol_sources.py` independently verifies every pictogram against its
+licensed Noto source: contour topology and a uniformly scaled/translated
+outline must match within integer-coordinate rounding. It uses the reviewed
+oracle rather than the production map or builder, and requires FontTools.
+
+The fx-os-symbols review follow-up preserves the previous replacement's OS/2
+decoration and script metrics as explicit build inputs: strikeout size/position
+102/530; subscript size 1331/1433 and offset 0/286; superscript size 1331/1433
+and offset 0/983 (design units). The previous TTF's SHA-256 matches
+`wingdings-metrics.json`'s `previous_sha256`; these are numeric metrics, with
+no previous outlines incorporated. Microsoft's
+[OS/2 metric definitions](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#ysubscriptxsize)
+specify script sizes and offsets in design units, with positive strikeout
+positions above the baseline. At a 20 px em, GDI must retain a 1 px strikeout
+5 px above the baseline and nonzero script sizes. Explicitly preserve
+`fsType = 0` (installable embedding): the
+[OS/2 embedding specification](https://learn.microsoft.com/en-us/typography/opentype/spec/os2#fstype)
+distinguishes that from value 4, which limits documents to Preview & Print.
+The retained OFL license permits embedding. Never inherit these fields from
+FontBuilder defaults. Regressions assert raw OS/2 and GDI outline metrics,
+compare a struck Wingdings run to its plain pixels plus the expected bar,
+and rebuild twice byte-for-byte; existing symbol/document goldens stay fixed.

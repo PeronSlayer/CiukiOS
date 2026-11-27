@@ -471,6 +471,11 @@ struct tsf_channel
 {
 	unsigned short presetIndex, bank, pitchWheel, midiPan, midiVolume, midiExpression, midiRPN, midiData : 14, sustain : 1;
 	float panOffset, gainDB, pitchRange, tuning;
+#ifdef TSF_CIUKI_MODULATORS
+	/* CiukiOS: SF2.01 sections 8.4.3/8.4.4 default modulators. Channel
+	 * pressure and CC1 each add up to 50 cents of vibrato LFO pitch depth. */
+	float vibratoCents;
+#endif
 };
 
 struct tsf_channels
@@ -630,7 +635,7 @@ static void tsf_region_operator(struct tsf_region* region, tsf_u16 genOper, unio
 			case GEN_FLOAT:      ((       float*)region)[offset]  = amount->shortAmount;     return;
 			case GEN_INT:        ((         int*)region)[offset]  = amount->shortAmount;     return;
 			case GEN_UINT_ADD:   ((unsigned int*)region)[offset] += amount->shortAmount;     return;
-			case GEN_UINT_ADD15: ((unsigned int*)region)[offset] += amount->shortAmount<<15; return;
+			case GEN_UINT_ADD15: ((unsigned int*)region)[offset] += (unsigned int)((int)amount->shortAmount * 32768); return;
 			case GEN_KEYRANGE:   region->lokey = amount->range.lo; region->hikey = amount->range.hi; return;
 			case GEN_VELRANGE:   region->lovel = amount->range.lo; region->hivel = amount->range.hi; return;
 			case GEN_LOOPMODE:   region->loop_mode       = ((amount->wordAmount&3) == 3 ? TSF_LOOPMODE_SUSTAIN : ((amount->wordAmount&3) == 1 ? TSF_LOOPMODE_CONTINUOUS : TSF_LOOPMODE_NONE)); return;
@@ -834,11 +839,18 @@ static int tsf_load_presets(tsf* res, struct tsf_hydra *hydra, unsigned int font
 								zoneRegion.loop_end += pshdr->endLoop;
 								if (pshdr->endLoop > 0) zoneRegion.loop_end -= 1;
 								if (zoneRegion.loop_end > fontSampleCount) zoneRegion.loop_end = fontSampleCount;
-								if (zoneRegion.pitch_keycenter == -1) zoneRegion.pitch_keycenter = pshdr->originalPitch;
+								/* CiukiOS (SoundFont 2.01 7.10): an illegal (128-254) or unpitched (255) originalPitch means key 60. */
+								if (zoneRegion.pitch_keycenter == -1) zoneRegion.pitch_keycenter = (pshdr->originalPitch > 127 ? 60 : pshdr->originalPitch);
 								zoneRegion.tune += pshdr->pitchCorrection;
 								zoneRegion.sample_rate = pshdr->sampleRate;
 								if (zoneRegion.end && zoneRegion.end < fontSampleCount) zoneRegion.end++;
 								else zoneRegion.end = fontSampleCount;
+								/* CiukiOS: adversarial address generators may wrap. Keep
+								 * linear interpolation and loop reads inside smpl. */
+								if (zoneRegion.end >= fontSampleCount) zoneRegion.end = fontSampleCount - 1;
+								if (zoneRegion.offset >= zoneRegion.end) { zoneRegion.lokey = 1; zoneRegion.hikey = 0; }
+								if (zoneRegion.loop_start >= zoneRegion.loop_end || zoneRegion.loop_end >= zoneRegion.end)
+									zoneRegion.loop_mode = TSF_LOOPMODE_NONE;
 
 								preset->regions[region_index] = zoneRegion;
 								region_index++;
@@ -1248,7 +1260,12 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 	// Cache some values, to give them at least some chance of ending up in registers.
 	TSF_BOOL updateModEnv = (region->modEnvToPitch || region->modEnvToFilterFc);
 	TSF_BOOL updateModLFO = (v->modlfo.delta && (region->modLfoToPitch || region->modLfoToFilterFc || region->modLfoToVolume));
-	TSF_BOOL updateVibLFO = (v->viblfo.delta && (region->vibLfoToPitch));
+#ifdef TSF_CIUKI_MODULATORS
+	float channelVibrato = (f->channels && v->playingChannel >= 0 && v->playingChannel < f->channels->channelNum ? f->channels->channels[v->playingChannel].vibratoCents : 0.0f);
+#else
+	float channelVibrato = 0.0f;
+#endif
+	TSF_BOOL updateVibLFO = (v->viblfo.delta && (region->vibLfoToPitch || channelVibrato != 0.0f));
 	TSF_BOOL isLooping    = (v->loopStart < v->loopEnd);
 	unsigned int tmpLoopStart = v->loopStart, tmpLoopEnd = v->loopEnd;
 	double tmpSampleEndDbl = (double)region->end, tmpLoopEndDbl = (double)tmpLoopEnd + 1.0;
@@ -1258,7 +1275,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 	TSF_BOOL dynamicLowpass = (region->modLfoToFilterFc || region->modEnvToFilterFc);
 	float tmpSampleRate = f->outSampleRate, tmpInitialFilterFc, tmpModLfoToFilterFc, tmpModEnvToFilterFc;
 
-	TSF_BOOL dynamicPitchRatio = (region->modLfoToPitch || region->modEnvToPitch || region->vibLfoToPitch);
+	TSF_BOOL dynamicPitchRatio = (region->modLfoToPitch || region->modEnvToPitch || region->vibLfoToPitch || updateVibLFO);
 	double pitchRatio;
 	float tmpModLfoToPitch, tmpVibLfoToPitch, tmpModEnvToPitch;
 
@@ -1268,7 +1285,7 @@ static void tsf_voice_render(tsf* f, struct tsf_voice* v, float* outputBuffer, i
 	if (dynamicLowpass) tmpInitialFilterFc = (float)region->initialFilterFc, tmpModLfoToFilterFc = (float)region->modLfoToFilterFc, tmpModEnvToFilterFc = (float)region->modEnvToFilterFc;
 	else tmpInitialFilterFc = 0, tmpModLfoToFilterFc = 0, tmpModEnvToFilterFc = 0;
 
-	if (dynamicPitchRatio) pitchRatio = 0, tmpModLfoToPitch = (float)region->modLfoToPitch, tmpVibLfoToPitch = (float)region->vibLfoToPitch, tmpModEnvToPitch = (float)region->modEnvToPitch;
+	if (dynamicPitchRatio) pitchRatio = 0, tmpModLfoToPitch = (float)region->modLfoToPitch, tmpVibLfoToPitch = (float)region->vibLfoToPitch + channelVibrato, tmpModEnvToPitch = (float)region->modEnvToPitch;
 	else pitchRatio = v->constantPitchRatio, tmpModLfoToPitch = 0, tmpVibLfoToPitch = 0, tmpModEnvToPitch = 0;
 
 	if (dynamicGain) tmpModLfoToVolume = (float)region->modLfoToVolume * 0.1f;
@@ -1841,6 +1858,9 @@ static struct tsf_channel* tsf_channel_init(tsf* f, int channel)
 		c->midiRPN = 0xFFFF;
 		c->midiData = c->sustain = 0;
 		c->panOffset = 0.0f;
+#ifdef TSF_CIUKI_MODULATORS
+		c->vibratoCents = 0.0f;
+#endif
 		c->gainDB = 0.0f;
 		c->pitchRange = 2.0f;
 		c->tuning = 0.0f;
@@ -2133,4 +2153,3 @@ TSFDEF float tsf_channel_get_tuning(tsf* f, int channel)
 #endif
 
 #endif //TSF_IMPLEMENTATION
-

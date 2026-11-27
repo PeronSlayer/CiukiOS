@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Copyright 2026 CiukiOS contributors. */
 #include "linux.h"
+#include <w32/shims.h> /* fx-d3dinteg: w32_shims, W32_SH_DDRAW_WINED3D */
+void w32_stub_vm_teardown(void); /* services/ciuki_stub.c (fx-q3cpu) */
+int w32_builtin_version(const char *, uint16_t[4]); /* ntdll/ldr_exports.c */
 #ifdef W32_HOST_MODEL
 #include <pthread.h>
 #include <sched.h>
@@ -38,7 +41,13 @@ static int heap_stress(void) {
             for (ULONG k = 0; k < length[i]; k++)
                 if (slot[i][k] != (uint8_t)(i + k))
                     return 0;
-            if (RtlSizeHeap(h, 0, slot[i]) != length[i])
+            /* Exact on i386 (the CiukiOS target, the real-i386 run). fx-q3cpu:
+             * on 64-bit host models Wine's layout (BLOCK_ALIGN 16, 8-byte
+             * header) lets an in-place LFH shrink keep a larger bin, so
+             * HeapSize may exceed the request by less than one bin step. */
+            ULONG reported = RtlSizeHeap(h, 0, slot[i]);
+            if (reported != length[i] &&
+                !(sizeof(void *) == 8 && reported > length[i] && reported - length[i] < 256))
                 return 0;
             if (kind & 1) {
                 if (!RtlFreeHeap(h, 0, slot[i]))
@@ -68,12 +77,19 @@ static int heap_stress(void) {
             return 0;
         else
             slot[i] = 0;
-    /* Everything free: only the initial segment remains. */
-    if (!RtlValidateHeap(h, 0, 0) || host.allocations != start)
+    /* Everything free: the initial segment plus the wholly free growth segments the production heap
+     * retains (fx-q3mesa round 2, at most RETAINED_FREE = 1 MiB, so at most 256 pages-mappings);
+     * RtlDestroyHeap returns all of them (heaps() checks the baseline after it). */
+    if (!RtlValidateHeap(h, 0, 0) || host.allocations < start || host.allocations - start > 256)
         return 0;
     return !RtlDestroyHeap(h);
 }
 static int heaps(void) {
+    /* fx-q3cpu: the heap is Wine 10.0's, whose first heap is the main
+     * process heap (never destroyed); the loader creates it first. */
+    if (!host.peb.ProcessHeap)
+        host.peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    REQUIRE(host.peb.ProcessHeap);
     ULONG baseline = host.allocations;
     void *h = RtlCreateHeap(HEAP_GROWABLE, 0, 0, 0, 0, 0);
     REQUIRE(h);
@@ -93,7 +109,7 @@ static int heaps(void) {
     REQUIRE(!RtlWalkHeap(h, &e) && e.Flags == 2);
     ULONG busy = 0, freed = 0, walked = 0;
     while (!RtlWalkHeap(h, &e) && walked++ < 1000) {
-        if (e.Flags == 1) {
+        if (e.Flags & W32_HEAP_ENTRY_BUSY) { /* Wine/NT: BUSY | BLOCK | COMMITTED */
             busy++;
             REQUIRE(e.DataAddress == b && e.DataSize == 170);
         } else if (!e.Flags)
@@ -105,8 +121,11 @@ static int heaps(void) {
     REQUIRE(!RtlFreeHeap(h, 0, b + 8) && !RtlFreeHeap(h, 0, b + 1));
     REQUIRE(RtlSizeHeap(h, 0, b) == 170);
     REQUIRE(RtlFreeHeap(h, 0, 0));
+    b[100] = 0x72;
     REQUIRE(RtlFreeHeap(h, 0, b));
-    REQUIRE(b[0] == 0x72);
+    /* Freed bytes are not zeroed or poisoned; the first 8 hold the free
+     * list's links (Wine's struct entry, NT's FreeList entry). */
+    REQUIRE(b[100] == 0x72);
     REQUIRE(!RtlFreeHeap(h, 0, b));
     REQUIRE(!RtlReAllocateHeap(h, 0, 0, 32));
     REQUIRE(RtlValidateHeap(h, 0, 0));
@@ -118,20 +137,23 @@ static int heaps(void) {
     REQUIRE(h);
     a = RtlAllocateHeap(h, 0, 1000);
     REQUIRE(a);
-    REQUIRE(!RtlAllocateHeap(h, 0, 5000));
-    REQUIRE(!RtlReAllocateHeap(h, HEAP_REALLOC_IN_PLACE_ONLY, a, 5000));
+    /* fx-q3cpu: 9000 bytes exceed the bounded region on 32- and 64-bit hosts
+     * (Wine rounds regions to 0x400 * sizeof(void *)). */
+    REQUIRE(!RtlAllocateHeap(h, 0, 9000));
+    REQUIRE(!RtlReAllocateHeap(h, HEAP_REALLOC_IN_PLACE_ONLY, a, 9000));
     REQUIRE(RtlSizeHeap(h, 0, a) == 1000);
     REQUIRE(!RtlDestroyHeap(h));
+    /* Wine 10.0, as NT, takes tail and free checking from the global flags
+     * only (CiukiOS has none): requested at creation they change nothing. */
     h = RtlCreateHeap(HEAP_GROWABLE | HEAP_TAIL_CHECKING_ENABLED | HEAP_FREE_CHECKING_ENABLED, 0, 0,
                       0, 0, 0);
     REQUIRE(h);
     a = RtlAllocateHeap(h, 0, 16);
-    REQUIRE(a && w32_u32(a) == 0xbaadf00d);
+    REQUIRE(a && w32_u32(a) != 0xbaadf00d);
     a[16] = 0;
-    REQUIRE(!RtlValidateHeap(h, 0, a));
-    REQUIRE(!RtlFreeHeap(h, 0, a));
-    a[16] = 0xab;
-    REQUIRE(RtlFreeHeap(h, 0, a) && w32_u32(a) == 0xfeeefeee);
+    REQUIRE(RtlValidateHeap(h, 0, a));
+    a[0] = 0x11;
+    REQUIRE(RtlFreeHeap(h, 0, a) && w32_u32(a) != 0xfeeefeee);
     REQUIRE(!RtlDestroyHeap(h));
     h = RtlCreateHeap(HEAP_GROWABLE | HEAP_NO_SERIALIZE, 0, 0, 0, 0, 0);
     REQUIRE(h);
@@ -159,6 +181,15 @@ static void *contender(void *arg) {
     RtlLeaveCriticalSection(&shared_cs);
     return 0;
 }
+/* enters the section and keeps it until the main thread has left it on its behalf */
+static void *holder(void *arg) {
+    (void)arg;
+    RtlEnterCriticalSection(&shared_cs);
+    __atomic_store_n(&entered, 1, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&release_child, __ATOMIC_ACQUIRE))
+        sched_yield();
+    return 0;
+}
 #endif
 static int critical(void) {
     REQUIRE(!RtlInitializeCriticalSection(&shared_cs));
@@ -183,6 +214,21 @@ static int critical(void) {
     __atomic_store_n(&release_child, 1, __ATOMIC_RELEASE);
     REQUIRE(!pthread_join(t, 0));
     REQUIRE(shared_cs.LockCount == -1);
+    /* fx-inst-engines: a section is released by whichever thread leaves it (Windows retail and Wine 10.0
+     * keep no owner check): NSIS 2.0's threaded LZMA decoder enters the section in one thread and the
+     * extractor leaves it from another. */
+    __atomic_store_n(&entered, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&release_child, 0, __ATOMIC_RELEASE);
+    REQUIRE(!pthread_create(&t, 0, holder, 0));
+    while (!__atomic_load_n(&entered, __ATOMIC_ACQUIRE))
+        sched_yield();
+    REQUIRE(shared_cs.RecursionCount == 1 && shared_cs.OwningThread);
+    REQUIRE(!RtlLeaveCriticalSection(&shared_cs));
+    REQUIRE(!shared_cs.OwningThread && shared_cs.LockCount == -1 && !shared_cs.RecursionCount);
+    REQUIRE(!RtlEnterCriticalSection(&shared_cs)); /* free again */
+    REQUIRE(!RtlLeaveCriticalSection(&shared_cs));
+    __atomic_store_n(&release_child, 1, __ATOMIC_RELEASE);
+    REQUIRE(!pthread_join(t, 0));
 #endif
     REQUIRE(!RtlDeleteCriticalSection(&shared_cs));
     host_print("PASS critical\n");
@@ -451,6 +497,94 @@ static int loaders(const char *directory) {
     host_print("PASS loader-lifecycle\n");
     return 0;
 }
+/* fx-exitq3 (acc-quake3 beta-img16): Quake III's audio worker (the winmm
+ * mixer thread, which owns the mixer and callback state) is terminated by
+ * ExitProcess without DLL_THREAD_DETACH (kernel W32_S_EXIT_THREADS) and the
+ * kernel releases its TEB. The old process detach then unmapped every image,
+ * the EXE included, and wrote ThreadLocalStoragePointer in that freed TEB:
+ * the fault went to the CRT's _except_handler3 in the unmapped EXE, which
+ * faulted again, recursively, until the process crashed. Windows
+ * (LdrShutdownProcess; Wine 10.0 process_detach) only calls the detach
+ * notifications and leaves the images to process termination. The test
+ * also covers a new thread that gets the released TEB address back. */
+static int process_exit(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    w32_copy_string(loader.exe_directory, sizeof(loader.exe_directory), directory);
+    REQUIRE(w32_ldr_thread_attach(&loader, &host.teb));
+    /* The EXE has static TLS and TLS callbacks; the DLLs have DllMain. */
+    struct w32_module *exe, *dll;
+    REQUIRE(load_file(directory, "compiled-tls.exe", W32_LOAD_EXECUTABLE, &exe));
+    REQUIRE(exe->tls_index < W32_MAX_TLS);
+    REQUIRE(load_file(directory, "consumer-dll.dll", 0, &dll));
+    ULONG slot = exe->tls_index;
+    void **main_tls = host.teb.ThreadLocalStoragePointer;
+    REQUIRE(main_tls && main_tls[slot]);
+    /* CreateThread: the worker's TEB is its own page (kernel w32_map_system). */
+    struct w32_teb *worker = host.services.alloc(&host, sizeof(*worker));
+    REQUIRE(worker);
+    trace_count = 0;
+    REQUIRE(w32_ldr_thread_attach(&loader, worker));
+    REQUIRE(worker->ThreadLocalStoragePointer && worker->ThreadLocalStoragePointer[slot]);
+    ULONG thread_attaches = 0;
+    for (ULONG i = 0; i < trace_count; i++)
+        thread_attaches += callback_trace[i].reason == 2 && callback_trace[i].dll;
+    REQUIRE(thread_attaches);
+    /* TerminateThread: no DLL_THREAD_DETACH. The kernel releases the TEB and
+     * maps a fresh, zero-filled one at the same address for the next thread
+     * (CreateThread). It is a new thread, with its own TLS array and
+     * DLL_THREAD_ATTACH, not the dead one's record. */
+    w32_fill(worker, 0, sizeof(*worker));
+    struct w32_teb *mixer = worker;
+    trace_count = 0;
+    REQUIRE(w32_ldr_thread_attach(&loader, mixer));
+    REQUIRE(mixer->ThreadLocalStoragePointer && mixer->ThreadLocalStoragePointer[slot]);
+    REQUIRE(((uint8_t *)mixer->ThreadLocalStoragePointer[slot])[0] ==
+            ((uint8_t *)main_tls[slot])[0]);
+    ULONG again = 0;
+    for (ULONG i = 0; i < trace_count; i++)
+        again += callback_trace[i].reason == 2 && callback_trace[i].dll;
+    REQUIRE(again == thread_attaches);
+    /* ExitProcess terminates the mixer thread (W32_S_EXIT_THREADS) and the
+     * kernel releases its TEB before the detach runs. */
+    host.services.free(&host, mixer, sizeof(*mixer));
+    ULONG dlls = 0, mappings = host.mappings, modules = loader.module_count;
+    for (struct w32_module *m = loader.modules; m; m = m->next)
+        dlls += (m->pe.flags & 0x2000) && m->pe.entry && m->initialization_order;
+    REQUIRE(dlls);
+    trace_count = 0;
+    w32_ldr_process_detach(&loader); /* faulted in the freed TEB before */
+    ULONG detaches = 0;
+    for (ULONG i = 0; i < trace_count; i++) {
+        REQUIRE(callback_trace[i].reason == 0);
+        REQUIRE(callback_trace[i].base != (ULONG)(uintptr_t)exe->pe.image || !callback_trace[i].dll);
+        detaches += callback_trace[i].dll;
+    }
+    REQUIRE(detaches == dlls);
+    /* The images stay mapped and listed until the process ends: the exit
+     * thread's SEH frames in the EXE stay callable, a crash record still
+     * names the module, and the exit thread keeps its TLS. */
+    REQUIRE(host.mappings == mappings && loader.module_count == modules && loader.main == exe);
+    REQUIRE(host.peb.ImageBaseAddress == exe->pe.image);
+    REQUIRE(((uint8_t *)exe->pe.image)[0] == 'M' && ((uint8_t *)exe->pe.image)[1] == 'Z');
+    REQUIRE(host.teb.ThreadLocalStoragePointer == main_tls && main_tls[slot]);
+    /* After the detach (Wine: process_detaching stays TRUE): FreeLibrary
+     * unmaps nothing, LoadLibrary attaches nothing, and a nested ExitProcess
+     * notifies no module twice. */
+    trace_count = 0;
+    struct w32_module *provider;
+    REQUIRE(w32_ldr_load(&loader, "provider.dll", 0, &provider));
+    REQUIRE(w32_ldr_free(&loader, provider) && w32_ldr_free(&loader, dll));
+    w32_ldr_process_detach(&loader);
+    REQUIRE(!trace_count && host.mappings == mappings && loader.module_count == modules);
+    /* A host teardown afterwards writes no dead thread's TEB either. */
+    w32_ldr_shutdown(&loader);
+    REQUIRE(!host.teb.ThreadLocalStoragePointer);
+    host_print("PASS process-exit-detach: worker terminated and TEB released, images kept mapped, "
+               "each DLL detached once, no dead TEB written, reused TEB attached afresh\n");
+    return 0;
+}
 static int relocations(const char *directory) {
     const char *names[] = {"reloc-highlow.exe", "reloc-high.exe", "reloc-low.exe",
                            "reloc-highadj.exe"};
@@ -528,6 +662,9 @@ static void *heap_contender(void *h) {
 }
 static int heap_exceptions(void) {
     host.services.terminate = stub_terminate;
+    if (!host.peb.ProcessHeap) /* fx-q3cpu: as the loader, before any private heap */
+        host.peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    REQUIRE(host.peb.ProcessHeap);
     void *h = RtlCreateHeap(HEAP_GENERATE_EXCEPTIONS, 0, 4096, 4096, 0, 0);
     REQUIRE(h);
     void *p = RtlAllocateHeap(h, 0, 32);
@@ -575,6 +712,245 @@ static int graphs(const char *directory) {
     host_print("PASS cyclic-imports-forwarders\n");
     return 0;
 }
+/* fx-hlplay-gl: the loader's ddraw.dll records under the shim. */
+static char ddraw_record[64];
+static void capture_ddraw_record(void *o, const char *event, const char *module, const char *detail) {
+    (void)o;
+    /* The first one: locate()'s choice precedes the missing-file error. */
+    if (!ddraw_record[0] && !w32_strcmp(event, "load") && !w32_stricmp(module, "ddraw.dll"))
+        w32_copy_string(ddraw_record, sizeof(ddraw_record), detail);
+}
+/* fx-hlplay-gl round 2: every load record of the importer and of wineddraw.dll. */
+static char delay_records[512];
+static void capture_delay_records(void *o, const char *event, const char *module, const char *detail) {
+    (void)o;
+    if (w32_strcmp(event, "load") || (w32_stricmp(module, "hw.dll") && w32_stricmp(module, "wineddraw.dll")))
+        return;
+    ULONG n = w32_strlen(delay_records);
+    if (n + w32_strlen(module) + w32_strlen(detail) + 3 < sizeof(delay_records)) {
+        w32_copy_string(delay_records + n, sizeof(delay_records) - n, module);
+        n = w32_strlen(delay_records);
+        delay_records[n++] = '/';
+        w32_copy_string(delay_records + n, sizeof(delay_records) - n, detail);
+        n = w32_strlen(delay_records);
+        delay_records[n++] = ';';
+        delay_records[n] = 0;
+    }
+}
+static int delay_contains(const char *text) {
+    for (const char *p = delay_records; *p; p++) {
+        ULONG i = 0;
+        while (text[i] && p[i] == text[i]) i++;
+        if (!text[i]) return 1;
+    }
+    return 0;
+}
+/* fx-hlplay-gl round 2: the ddraw-wined3d importer's DirectDraw binding is a
+ * delay load. Loading the importer (hw.dll; DIRECTORY/exe/hw.dll imports
+ * ddraw.dll!DirectDrawCreate) maps no Wine module; its IAT holds ntdll's
+ * thunk; the thunk's first resolution loads wineddraw.dll (an exports image
+ * whose one export is named DirectDrawCreate) once and returns the export;
+ * without the hook (or for an import with no thunk) the binding is eager. */
+static int delayed_ddraw(const char *directory, const char *absent, const char *hash) {
+    char wine[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(wine, directory, n);
+    w32_copy_string(wine + n, sizeof(wine) - n, "/wine-ddraw.dll");
+    struct w32_builtin set[2] = {{"ddraw.dll", absent, hash, 0x70020000, 0x4000, {4, 10, 0, 1}},
+                                 {"wineddraw.dll", wine, hash, 0x70040000, 0x4000, {9, 0, 0, 2}}};
+    loader.builtins = set;
+    loader.builtin_count = 2;
+    REQUIRE(w32_builtin_validate(set, 2, &loader.error));
+    REQUIRE(loader.delay_import == w32_delay_import);
+    const struct w32_services *saved = w32_get_services();
+    struct w32_services capture = *saved;
+    capture.diagnostic = capture_delay_records;
+    w32_set_services(&capture);
+    REQUIRE(w32_shim_list("ddraw-wined3d@1(hw.dll)", &w32_shims));
+    delay_records[0] = 0;
+    struct w32_module *m, *again;
+    REQUIRE(w32_ldr_load(&loader, "hw.dll", 0, &m));
+
+    /* (The module DDRAW.DLL of the alias case above is a resident builtin.) */
+    REQUIRE(!w32_ldr_module(&loader, "wineddraw.dll"));
+    REQUIRE(m->dependency_count == 0);
+    unsigned index = w32_delay_index("wineddraw.dll", "DirectDrawCreate");
+    void *thunk = w32_delay_import(&loader, "WINEDDRAW.DLL", "DirectDrawCreate");
+    REQUIRE(thunk && index < 16 && w32_u32(m->pe.image + 0x2120) == (ULONG)(uintptr_t)thunk);
+    REQUIRE(!w32_delay_import(&loader, "wineddraw.dll", "FixtureValue"));
+    REQUIRE(!w32_delay_import(&loader, "ddraw.dll", "DirectDrawCreate"));
+    REQUIRE(delay_contains("hw.dll/ddraw.dll:wineddraw.dll-delayed;"));
+    REQUIRE(!delay_contains("hw.dll/ddraw.dll:wineddraw.dll;"));
+    /* The first call: one load of wineddraw.dll, the export's address. */
+    void *target = w32_delay_target(&loader, index);
+    struct w32_module *wine_module = w32_ldr_module(&loader, "wineddraw.dll");
+    REQUIRE(target && wine_module && wine_module->pe.base == 0x70040000 &&
+            target == wine_module->pe.image + 0x1000 && wine_module->references == 1);
+    REQUIRE(delay_contains("wineddraw.dll/delay-load:DirectDrawCreate;"));
+    REQUIRE(w32_delay_target(&loader, index) == target && wine_module->references == 1);
+    REQUIRE(!w32_delay_target(&loader, 99));
+    /* A second importer session reuses the thunk; the loaded module stays. */
+    REQUIRE(w32_ldr_free(&loader, m));
+    REQUIRE(w32_ldr_module(&loader, "wineddraw.dll") == wine_module);
+    /* Without the hook the importer binds wineddraw.dll at load time. */
+    loader.delay_import = 0;
+    delay_records[0] = 0;
+    REQUIRE(w32_ldr_load(&loader, "hw.dll", 0, &again));
+    REQUIRE(again->dependency_count == 1 && again->dependencies[0] == wine_module);
+    REQUIRE(w32_u32(again->pe.image + 0x2120) == (ULONG)(uintptr_t)target);
+    REQUIRE(delay_contains("hw.dll/ddraw.dll:wineddraw.dll;"));
+    REQUIRE(w32_ldr_free(&loader, again));
+    loader.delay_import = w32_delay_import;
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    w32_set_services(saved);
+    host_print("PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load: no Wine module until the first DirectDraw call, "
+               "one load, cached target, eager without the hook\n");
+    return 0;
+}
+/* fx-wormsdd: the loader classifies no module as a Direct3D client
+ * (fx-d3dsav rounds 1-3 did, from IID_IDirect3D* bytes in an image and from
+ * Direct3DCreate8/9 imports; Worms Armageddon's DirectX2D.dll, which holds
+ * the whole dxguid table and uses 2D DirectDraw only, was moved to WineD3D).
+ * The authored DirectDraw decides at QueryInterface(IID_IDirect3D*)
+ * (sdk/win32/ddraw/direct3d.c). DIRECTORY holds authored-ddraw.dll (the
+ * authored DirectDraw stand-in: the exports image, its export renamed
+ * DirectDrawCreate, based 0x70020000) and wine-ddraw.dll (Wine's, based
+ * 0x70040000); DIRECTORY/exe holds d3dexe.exe (ddraw.dll!DirectDrawCreate,
+ * then d3dlib.dll!FixtureValue: IID_IDirect3D7 in d3dlib's header padding),
+ * d3dro.exe (the same with its import table in a read-only section),
+ * d3d8exe.exe (then d3d8.dll!Direct3DCreate8), ddexe.exe (then plain.dll),
+ * and dx2dlike.dll (the hw.dll importer of ddraw.dll!DirectDrawCreate with
+ * IID_IDirect3D, 2, 3 and 7 DWORD-aligned in its header padding, as
+ * DirectX2D.dll's dxguid table, based 0x10300000). */
+static char auto_records[512];
+static void capture_auto_records(void *o, const char *event, const char *module, const char *detail) {
+    (void)o;
+    if (w32_strcmp(event, "load"))
+        return;
+    ULONG n = w32_strlen(auto_records);
+    if (n + w32_strlen(module) + w32_strlen(detail) + 3 < sizeof(auto_records)) {
+        w32_copy_string(auto_records + n, sizeof(auto_records) - n, module);
+        n = w32_strlen(auto_records);
+        auto_records[n++] = '/';
+        w32_copy_string(auto_records + n, sizeof(auto_records) - n, detail);
+        n = w32_strlen(auto_records);
+        auto_records[n++] = ';';
+        auto_records[n] = 0;
+    }
+}
+static int auto_contains(const char *text) {
+    for (const char *p = auto_records; *p; p++) {
+        ULONG i = 0;
+        while (text[i] && p[i] == text[i]) i++;
+        if (!text[i]) return 1;
+    }
+    return 0;
+}
+static int ddraw_start_case(const char *directory, const char *exe, const char *entries, struct w32_module **out) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    static char wine[W32_PATH_MAX], authored[W32_PATH_MAX];
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    ULONG n = w32_strlen(directory);
+    w32_copy(wine, directory, n);
+    w32_copy_string(wine + n, sizeof(wine) - n, "/wine-ddraw.dll");
+    w32_copy(authored, directory, n);
+    w32_copy_string(authored + n, sizeof(authored) - n, "/authored-ddraw.dll");
+    static struct w32_builtin set[2];
+    set[0] = (struct w32_builtin){"ddraw.dll", authored, hash, 0x70020000, 0x4000, {4, 10, 0, 1}};
+    set[1] = (struct w32_builtin){"wineddraw.dll", wine, hash, 0x70040000, 0x4000, {9, 0, 0, 2}};
+    loader.builtins = set;
+    loader.builtin_count = 2;
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    if (entries)
+        REQUIRE(w32_shim_list(entries, &w32_shims));
+    char path[W32_PATH_MAX];
+    w32_copy(path, directory, n);
+    w32_copy_string(path + n, sizeof(path) - n, "/exe/");
+    w32_copy_string(path + n + 5, sizeof(path) - n - 5, exe);
+    auto_records[0] = 0;
+    *out = 0;
+    REQUIRE(w32_ldr_start_process(&loader, path, out) == STATUS_SUCCESS && *out);
+    return 0;
+}
+static void ddraw_start_end(void) {
+    w32_ldr_shutdown(&loader);
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    if (host.peb.ProcessHeap)
+        RtlDestroyHeap(host.peb.ProcessHeap);
+    host.peb.ProcessHeap = 0;
+}
+/* M's ddraw.dll!DirectDrawCreate slot (RVA 2120h) holds the authored
+ * DirectDraw's export and M depends on that module; Wine's is not mapped. */
+static int bound_authored(struct w32_module *m) {
+    struct w32_module *authored = w32_ldr_module(&loader, "ddraw.dll");
+    REQUIRE(authored && authored->builtin && authored->pe.base == 0x70020000);
+    REQUIRE(w32_u32(m->pe.image + 0x2120) == (ULONG)(uintptr_t)(authored->pe.image + 0x1000));
+    int depends = 0;
+    for (ULONG i = 0; i < m->dependency_count; i++)
+        depends |= m->dependencies[i] == authored;
+    REQUIRE(depends && !w32_ldr_module(&loader, "wineddraw.dll"));
+    return 0;
+}
+static int ddraw_binding(const char *directory) {
+    const struct w32_services *saved = w32_get_services();
+    struct w32_services capture = host.services;
+    capture.diagnostic = capture_auto_records;
+    host.services = capture;
+    struct w32_module *m;
+    WCHAR wide[] = {'d', 'd', 'r', 'a', 'w', '.', 'd', 'l', 'l', 0}, upper[] = {'D', 'D', 'R', 'A', 'W', '.', 'D', 'L', 'L', 0};
+    WCHAR dx2d[] = {'d', 'x', '2', 'd', 'l', 'i', 'k', 'e', '.', 'd', 'l', 'l', 0};
+    UNICODE_STRING name, other, library;
+    RtlInitUnicodeString(&name, wide);
+    RtlInitUnicodeString(&other, upper);
+    RtlInitUnicodeString(&library, dx2d);
+    /* Process start: an executable whose closure holds IID_IDirect3D7 (in a
+     * DLL mapped after the ddraw.dll descriptor), the same with a read-only
+     * import table, one importing d3d8!Direct3DCreate8 and a DirectDraw-only
+     * one: every ddraw.dll import is the authored DirectDraw. */
+    static const char *const starts[] = {"d3dexe.exe", "d3dro.exe", "d3d8exe.exe", "ddexe.exe"};
+    for (ULONG k = 0; k < 4; k++) {
+        REQUIRE(!ddraw_start_case(directory, starts[k], 0, &m));
+        REQUIRE(!bound_authored(m));
+        void *base = 0, *handle = 0;
+        struct w32_module *authored = w32_ldr_module(&loader, "ddraw.dll");
+        REQUIRE(!LdrLoadDll(0, 0, &name, &base) && base == authored->pe.image);
+        REQUIRE(!LdrGetDllHandle(0, 0, &other, &handle) && handle == authored->pe.image);
+        REQUIRE(w32_ldr_authored_ddraw() == authored->pe.image); /* Wine's GL-refused fallback */
+        if (k == 0) {
+            /* A DLL loaded at run time, as wa.exe loads DirectX2D.dll: its
+             * dxguid-style IID_IDirect3D/2/3/7 constants change nothing. */
+            void *dll = 0;
+            REQUIRE(!LdrLoadDll(0, 0, &library, &dll) && dll);
+            struct w32_module *x = w32_ldr_module(&loader, "dx2dlike.dll");
+            REQUIRE(x && x->pe.image == dll && !bound_authored(x));
+        }
+        REQUIRE(!auto_contains("direct3d") && !auto_contains("wineddraw"));
+        ddraw_start_end();
+    }
+    /* Explicit entries still decide: an importer list binds that importer's
+     * imports to Wine's DirectDraw (delay-load thunk) while LoadLibrary
+     * ("ddraw.dll") stays the authored module; the opt-out keeps it everywhere. */
+    REQUIRE(!ddraw_start_case(directory, "ddexe.exe", "ddraw-wined3d@1(dx2dlike.dll)", &m));
+    REQUIRE(!bound_authored(m));
+    void *dll = 0;
+    REQUIRE(!LdrLoadDll(0, 0, &library, &dll) && dll);
+    struct w32_module *x = w32_ldr_module(&loader, "dx2dlike.dll");
+    void *thunk = w32_delay_import(&loader, "wineddraw.dll", "DirectDrawCreate");
+    REQUIRE(x && thunk && w32_u32(x->pe.image + 0x2120) == (ULONG)(uintptr_t)thunk);
+    REQUIRE(auto_contains("dx2dlike.dll/ddraw.dll:wineddraw.dll-delayed;") && !auto_contains("direct3d"));
+    ddraw_start_end();
+    REQUIRE(!ddraw_start_case(directory, "d3dexe.exe", "ddraw-wined3d@1(ddraw.dll)", &m));
+    REQUIRE(!bound_authored(m) && !auto_contains("wineddraw") && !auto_contains("direct3d"));
+    ddraw_start_end();
+    host.services = *saved;
+    w32_set_services(saved);
+    host_print("PASS fx-wormsdd no load-time Direct3D classification: IID_IDirect3D* constants (start closure, "
+               "run-time DLL with a dxguid table, read-only IAT) and Direct3DCreate8 imports bind the authored "
+               "DirectDraw, LoadLibrary/GetModuleHandle/w32_ldr_authored_ddraw name it, explicit entries decide\n");
+    return 0;
+}
 static int search_order(const char *directory, const char *expected) {
     host.services.invoke = quiet_invoke;
     w32_ldr_init(&loader, &host.services, &host.peb);
@@ -620,9 +996,125 @@ static int search_order(const char *directory, const char *expected) {
     REQUIRE(loader.module_count == 1);
     struct w32_builtin bad[2] = {builtin, builtin};
     REQUIRE(!w32_builtin_validate(bad, 2, &loader.error));
+    /* fx-d3dinteg: the ddraw-wined3d shim selects the builtin file
+     * wineddraw.dll for module ddraw.dll. The authored record names a file
+     * that does not exist, so a load succeeds only through the alias; the
+     * Wine record names wine-known.dll (based 0x70030000 by the driver). */
+    char absent[W32_PATH_MAX], wine[W32_PATH_MAX];
+    n = w32_strlen(directory);
+    w32_copy(wine, directory, n);
+    w32_copy_string(wine + n, sizeof(wine) - n, "/wine-known.dll");
+    n = w32_strlen(directory);
+    w32_copy(absent, directory, n);
+    w32_copy_string(absent + n, sizeof(absent) - n, "/no-authored-ddraw.dll");
+    struct w32_builtin pair[2] = {{"ddraw.dll", absent, hash, 0x70020000, 0x4000, {4, 10, 0, 1}},
+                                  {"wineddraw.dll", wine, hash, 0x70030000, 0x4000, {9, 0, 0, 2}}};
+    loader.builtins = pair;
+    loader.builtin_count = 2;
+    REQUIRE(w32_builtin_validate(pair, 2, &loader.error));
+    uint16_t version[4] = {0};
+    w32_shims.mask = 0;
+    REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "ddraw.dll"), "ddraw.dll"));
+    REQUIRE(w32_builtin_version("C:\\WINDOWS\\SYSTEM\\DDRAW.DLL", version) && version[0] == 4);
+    REQUIRE(!w32_ldr_load(&loader, "ddraw.dll", 0, &m) && loader.error.code == 126);
+    w32_fill(&loader.error, 0, sizeof(loader.error));
+    {
+        /* fx-hlplay-gl: with an importer list the module ddraw.dll is the
+         * authored one by design (upd12a read "wined3d-unavailable" for
+         * hl.exe's own import); without the Wine builtin the whole-process
+         * form is really unavailable. The authored record's file is absent,
+         * so both loads fail after locate() has recorded its choice. */
+        const struct w32_services *saved = w32_get_services();
+        struct w32_services capture = *saved;
+        capture.diagnostic = capture_ddraw_record;
+        w32_set_services(&capture);
+        REQUIRE(w32_shim_list("ddraw-wined3d@1(hw.dll)", &w32_shims));
+        ddraw_record[0] = 0;
+        REQUIRE(!w32_ldr_load(&loader, "ddraw.dll", 0, &m));
+        REQUIRE(!w32_strcmp(ddraw_record, "authored-ddraw-scoped"));
+        w32_fill(&loader.error, 0, sizeof(loader.error));
+        REQUIRE(w32_shim_list("ddraw-wined3d@1", &w32_shims));
+        loader.builtin_count = 1;
+        ddraw_record[0] = 0;
+        REQUIRE(!w32_ldr_load(&loader, "ddraw.dll", 0, &m));
+        REQUIRE(!w32_strcmp(ddraw_record, "wined3d-unavailable"));
+        w32_fill(&loader.error, 0, sizeof(loader.error));
+        loader.builtin_count = 2;
+        w32_fill(&w32_shims, 0, sizeof(w32_shims));
+        w32_set_services(saved);
+    }
+    w32_shims.mask = W32_SHIM_BIT(W32_SH_DDRAW_WINED3D);
+    REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "DDRAW.DLL"), "wineddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "d3d8.dll"), "d3d8.dll"));
+    REQUIRE(w32_builtin_version("ddraw.dll", version) && version[0] == 9 && version[3] == 2);
+    REQUIRE(w32_ldr_load(&loader, "C:\\WINDOWS\\SYSTEM\\DDRAW.DLL", 0, &m));
+    REQUIRE(m->builtin && !w32_stricmp(m->name, "ddraw.dll") && m->pe.base == 0x70030000);
+    REQUIRE(w32_ldr_module(&loader, "DDRAW.DLL") == m && !w32_ldr_module(&loader, "wineddraw.dll"));
+    REQUIRE(w32_ldr_free(&loader, m));
+    /* Importer-scoped form: only hw.dll's static ddraw.dll imports bind to the
+     * separate module wineddraw.dll; the executable keeps the authored one. */
+    REQUIRE(w32_shim_list("ddraw-wined3d@1(hw.dll)", &w32_shims));
+    REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "ddraw.dll"), "ddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_import_name(&loader, "HW.DLL", "DDRAW.dll"), "wineddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_import_name(&loader, "hl.exe", "ddraw.dll"), "ddraw.dll"));
+    REQUIRE(!w32_strcmp(w32_ldr_import_name(&loader, "hw.dll", "opengl32.dll"), "opengl32.dll"));
+    REQUIRE(w32_builtin_version("ddraw.dll", version) && version[0] == 4);
+    loader.builtin_count = 1; /* no wineddraw.dll in the store: the authored DirectDraw stays */
+    REQUIRE(!w32_strcmp(w32_ldr_import_name(&loader, "hw.dll", "ddraw.dll"), "ddraw.dll"));
+    w32_fill(&w32_shims, 0, sizeof(w32_shims));
+    w32_shims.mask = W32_SHIM_BIT(W32_SH_DDRAW_WINED3D);
+    REQUIRE(!w32_strcmp(w32_ldr_store_name(&loader, "ddraw.dll"), "ddraw.dll"));
+    w32_shims.mask = 0;
+    REQUIRE(!delayed_ddraw(directory, absent, hash));
     w32_ldr_shutdown(&loader);
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS search-order-builtin\n");
+    host_print("PASS fx-d3dinteg ddraw-wined3d alias: wineddraw.dll as module ddraw.dll only under the shim\n");
+    host_print("PASS fx-d3dinteg ddraw-wined3d(hw.dll): only the named importer binds wineddraw.dll\n");
+    return 0;
+}
+/* fx-inst-engines: a builtin first mapped by a load that then fails stays registered. The production services
+ * never release a builtin view (services/ciuki.c unmap); with the rollback forgetting the module, the next load of
+ * that builtin found its own view in the way (relocation-base-collision). */
+static void (*plain_unmap)(void *, void *, ULONG);
+static void production_unmap(void *opaque, void *p, ULONG n) {
+    if ((uintptr_t)p >= 0x70000000u && (uintptr_t)p < 0x7ffe0000u)
+        return;
+    plain_unmap(opaque, p, n);
+}
+static int builtin_rollback(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    plain_unmap = host.services.unmap;
+    host.services.unmap = production_unmap;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char known[W32_PATH_MAX], consumer[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(known, directory, n);
+    known[n] = '/';
+    w32_copy(consumer, known, n + 1);
+    w32_copy_string(known + n + 1, sizeof(known) - n - 1, "known.dll");
+    w32_copy_string(consumer + n + 1, sizeof(consumer) - n - 1, "consumer.exe");
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    struct w32_builtin builtin = {"known.dll", known, hash, 0x70010000, 0x4000, {4, 10, 0, 0}};
+    loader.builtins = &builtin;
+    loader.builtin_count = 1;
+    struct w32_module *m;
+    REQUIRE(!w32_ldr_load(&loader, consumer, 0, &m));
+    REQUIRE(!w32_strcmp(loader.error.reason, "missing-export"));
+    if (!w32_ldr_load(&loader, "known.dll", 0, &m)) {
+        host_print("FAIL reload ");
+        host_print(loader.error.reason ? loader.error.reason : "-");
+        host_print("\n");
+        return 1;
+    }
+    REQUIRE(m->builtin && m->pe.base == 0x70010000);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_ldr_shutdown(&loader);
+    host.services.unmap = plain_unmap;
+    plain_unmap(&host, (void *)(uintptr_t)0x70010000u, 0x4000);   /* the view production keeps */
+    REQUIRE(!host.allocations && !host.mappings);
+    host_print("PASS builtin-rollback-retained\n");
     return 0;
 }
 static int altered_search(const char *directory) {
@@ -653,6 +1145,32 @@ static int altered_search(const char *directory) {
     REQUIRE(w32_ldr_free(&loader,m));w32_ldr_shutdown(&loader);
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS alternate import folder, normal/basename order, failure restoration and cleanup\n");return 0;
+}
+/* fx-wormsauto: a program DLL based in the builtin system-DLL region
+ * (0x70000000 and up). With relocations it is relocated below that region
+ * (the Worms Armageddon CD's Windows NT IMAGEHLP.DLL, base 0x76ac0000);
+ * without relocations it stays refused. */
+static int reserved_base(const char *directory) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char path[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    REQUIRE(n + 32 < W32_PATH_MAX);
+    w32_copy(loader.exe_directory, directory, n + 1);
+    struct w32_module *m;
+    w32_copy(path, directory, n);
+    w32_copy_string(path + n, sizeof(path) - n, "/highbase.dll");
+    REQUIRE(w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(m->pe.preferred == 0x76ac0000 && (uintptr_t)m->pe.image < 0x70000000u);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_copy_string(path + n, sizeof(path) - n, "/highfixed.dll");
+    REQUIRE(!w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(loader.error.code == 193 && !w32_strcmp(loader.error.reason, "image-address-range"));
+    w32_ldr_shutdown(&loader);
+    REQUIRE(!host.allocations && !host.mappings);
+    host_print("PASS reserved-base: relocatable program DLL relocated below the system region, fixed one refused\n");
+    return 0;
 }
 static int invalid_relocation(const char *image) {
     w32_ldr_init(&loader, &host.services, &host.peb);
@@ -698,6 +1216,24 @@ static int resources_and_start(const char *directory) {
     /* Tagged DATAFILE handle (NT style) and language fallback to 0x409. */
     REQUIRE(resource_bytes((uint8_t *)base + 1, 10, 1, 0x810, "\1\2\3"));
     REQUIRE(resource_bytes(base, 10, (uintptr_t)named, 0, "\4\5\6"));
+    /* fx-l10n: a LANG_NEUTRAL request follows the UI languages kernel32
+     * publishes (Wine find_entry order); explicit languages are unchanged. */
+    uint16_t ui = 0;
+    REQUIRE(!NtQueryDefaultUILanguage(&ui) && ui == 0x409 && !NtQueryInstallUILanguage(&ui) && ui == 0x409);
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\1\2\3"));
+    w32_set_ui_languages(0x410, 0x409);
+    REQUIRE(!NtQueryDefaultUILanguage(&ui) && ui == 0x410);
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\7\10\11"));
+    REQUIRE(resource_bytes(base, 10, 1, 0x400, "\7\10\11"));
+    REQUIRE(resource_bytes(base, 10, 1, 0x800, "\1\2\3"));   /* SUBLANG_SYS_DEFAULT: the system language */
+    REQUIRE(resource_bytes(base, 10, 1, 1033, "\1\2\3"));
+    REQUIRE(resource_bytes(base, 10, (uintptr_t)named, 0, "\4\5\6"));
+    w32_set_ui_languages(0x409, 0x410);
+    REQUIRE(resource_bytes(base, 10, 1, 0x800, "\7\10\11"));
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\1\2\3"));       /* the user's English before the machine's Italian */
+    w32_set_ui_languages(0, 0);
+    REQUIRE(!NtQueryInstallUILanguage(&ui) && ui == 0x409);
+    REQUIRE(resource_bytes(base, 10, 1, 0, "\1\2\3"));
     struct resource_info info = {10, (uintptr_t)none, 0};
     void *p;
     REQUIRE(LdrFindResource_U(base, (void *)&info, 3, &p) == (NTSTATUS)0xc000008b && !p);
@@ -744,8 +1280,11 @@ static int resources_and_start(const char *directory) {
     REQUIRE(!w32_strcmp(loader.error.reason, "expected-executable"));
     REQUIRE(!w32_ldr_start_message(&loader, path, message, sizeof(message)));
     w32_ldr_shutdown(&loader);
-    REQUIRE(host.peb.ProcessHeap && !RtlDestroyHeap(host.peb.ProcessHeap));
+    /* fx-q3cpu: Wine 10.0 never destroys the main process heap; its regions
+     * go back at process exit (the stub transport's teardown). */
+    REQUIRE(host.peb.ProcessHeap && RtlDestroyHeap(host.peb.ProcessHeap) == host.peb.ProcessHeap);
     host.peb.ProcessHeap = 0;
+    w32_stub_vm_teardown();
     REQUIRE(!host.allocations && !host.mappings);
     host_print("PASS resources-start\n");
     return 0;
@@ -765,6 +1304,44 @@ static int ciuki_stub(const char *directory) {
     host_print("PASS ciuki-stub-fail-closed\n");
     return 0;
 }
+/* fx-inst-engines: the builtin ADVPACK's DoInfInstall follows the Windows 9x
+ * BOOL convention (TRUE on success) although the Wine PE returns an HRESULT;
+ * a copy that is not the builtin keeps its own result. Needs real i386
+ * execution: the fixture's export is a stdcall function returning EXPECTED. */
+static int win9x_convention(const char *directory, const char *mode, const char *expected) {
+    host.services.invoke = quiet_invoke;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_ldr_bind(&loader);
+    char path[W32_PATH_MAX];
+    ULONG n = w32_strlen(directory);
+    w32_copy(path, directory, n);
+    path[n++] = '/';
+    w32_copy_string(path + n, sizeof(path) - n, "advpack.dll");
+    static const char hash[] = "0000000000000000000000000000000000000000000000000000000000000000";
+    struct w32_builtin builtin = {"advpack.dll", path, hash, 0x70010000, 0x4000, {4, 10, 0, 0}};
+    int as_builtin = !w32_strcmp(mode, "builtin");
+    if (as_builtin) {
+        loader.builtins = &builtin;
+        loader.builtin_count = 1;
+    }
+    struct w32_module *m;
+    REQUIRE(w32_ldr_load(&loader, path, 0, &m));
+    REQUIRE(m->builtin == as_builtin);
+    LONG (W32API *call)(void *) = (LONG (W32API *)(void *))w32_ldr_proc(&loader, m, "DoInfInstall", 0, 0xffffffffu);
+    REQUIRE(call);
+    LONG result = call(0);
+    LONG want = 0;
+    for (const char *c = expected; *c; c++)
+        want = want * 10 + (*c - '0');
+    host_print("RESULT ");
+    host_number((ULONG)result);
+    host_print("\n");
+    REQUIRE(result == want);
+    REQUIRE(w32_ldr_free(&loader, m));
+    w32_ldr_shutdown(&loader);
+    host_print("PASS win9x-convention\n");
+    return 0;
+}
 #endif
 int host_main(int argc, char **argv) {
     if (argc < 2)
@@ -779,6 +1356,8 @@ int host_main(int argc, char **argv) {
         return seh();
     if (!w32_strcmp(argv[1], "loader") && argc >= 3)
         return loaders(argv[2]);
+    if (!w32_strcmp(argv[1], "process-exit") && argc >= 3)
+        return process_exit(argv[2]);
     if (!w32_strcmp(argv[1], "relocations") && argc >= 3)
         return relocations(argv[2]);
     if (!w32_strcmp(argv[1], "graphs") && argc >= 3)
@@ -789,11 +1368,19 @@ int host_main(int argc, char **argv) {
         return resources_and_start(argv[2]);
     if (!w32_strcmp(argv[1], "search") && argc >= 4)
         return search_order(argv[2], argv[3]);
+    if (!w32_strcmp(argv[1], "ddraw-binding") && argc >= 3)
+        return ddraw_binding(argv[2]);
     if (!w32_strcmp(argv[1], "altered-search") && argc >= 3)
         return altered_search(argv[2]);
+    if (!w32_strcmp(argv[1], "builtin-rollback") && argc >= 3)
+        return builtin_rollback(argv[2]);
+    if (!w32_strcmp(argv[1], "reserved-base") && argc >= 3)
+        return reserved_base(argv[2]);
 #ifndef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "ciuki-stub") && argc >= 3)
         return ciuki_stub(argv[2]);
+    if (!w32_strcmp(argv[1], "win9x-convention") && argc >= 5)
+        return win9x_convention(argv[2], argv[3], argv[4]);
 #endif
 #ifdef W32_HOST_MODEL
     if (!w32_strcmp(argv[1], "stubs"))

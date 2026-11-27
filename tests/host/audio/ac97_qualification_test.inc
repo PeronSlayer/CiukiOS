@@ -4,8 +4,11 @@ static void test_ac97_layout_matrix(void)
     static const struct { uint16_t vendor, device; unsigned bytes; } ids[]={
         {0x8086,0x2415,64},{0x8086,0x2425,64},{0x8086,0x2445,64},
         {0x8086,0x2485,64},{0x8086,0x24c5,128},{0x8086,0x24d5,128},
+        {0x8086,0x25a6,128},{0x8086,0x266e,128},{0x8086,0x27de,128},
+        {0x8086,0x2698,128},{0x8086,0x7195,64},{0x1022,0x7445,64},{0x1022,0x746d,64},
         {0x1039,0x7012,128},{0x10de,0x01b1,128},{0x10de,0x006a,128},
-        {0x10de,0x008a,128},{0x10de,0x00da,128},{0x10de,0x00ea,128}
+        {0x10de,0x008a,128},{0x10de,0x00da,128},{0x10de,0x00ea,128},
+        {0x10de,0x003a,128},{0x10de,0x0059,128},{0x10de,0x026b,128}
     };
     static struct ac97_bd bdl[32]; static struct audio_frame buffers[32][256];
     for(unsigned n=0;n<ARRAY_SIZE(ids);n++) {
@@ -34,13 +37,22 @@ static void test_ac97_layout_matrix(void)
         CHECK(!ac97_progress(&ac97) && ac97.fetched==64);
         hw.sr=AC97_BCIS; CHECK(ac97_irq(11,"ac97") && !hw.sr);
         CHECK(!ac97_irq(11,"ac97")); hw.sr=0xffff; CHECK(!ac97_irq(11,"ac97")); hw.sr=0;
+        /* Last completion during pause/shutdown, before member detach. */
+        ac97.ready=false;ac97.stopping=true;ac97.irq_attached=true;
+        hw.sr=AC97_BCIS;
+        CHECK(ac97_irq(11,"ac97") && !hw.sr && !ac97_irq(11,"ac97"));
+        ac97.irq_attached=false;hw.sr=AC97_BCIS;
+        CHECK(!ac97_irq(11,"ac97") && hw.sr==AC97_BCIS);
+        hw.sr=0;ac97.ready=true;
         CHECK(!ac97_stop(&ac97) && !ac97_codec_restore(&ac97));
         struct ac97_device bad=ac97;
         bad.pci.bar[1]=0x10001; CHECK(!controller_layout(&bad,0));
         bad.pci.bar[1]=0x200; CHECK(!controller_layout(&bad,0));
     }
     struct pci_func p={.vendor=0x10b9,.device=0x5451,.class_code=4,.subclass=1}; CHECK(!supported(&p));
-    p.vendor=0x10de; p.device=0x0059; CHECK(!supported(&p)); /* outside directed generation */
+    /* fx-audioroute supersedes f1-107's generation limit: complete baseline. */
+    p.vendor=0x10de; p.device=0x0059; CHECK(supported(&p));
+    p.device=0x005a; CHECK(!supported(&p));
     memset(&ac97,0,sizeof(ac97));
     puts("f1-107 ICH0-5/SiS/nForce1-3: literal BDBAR/SR/PICB, units, silent proof, sibling refusal, own IRQ and stop PASS");
 }
@@ -128,6 +140,10 @@ struct ali_model {
     uint8_t cr[11], sr[11], civ, piv, lvi;
     uint16_t remaining;
     uint32_t bdbar;
+    uint32_t input_bdbar;
+    uint8_t input_civ,input_lvi;
+    uint16_t input_remaining;
+    bool input_stop_stuck;
     uint64_t tick, completion_at;
     bool busy, ready_stuck, completion_stuck, stop_stuck, reset_stuck, start_stuck, no_progress;
     unsigned completion, starts, resets, writes, nam_accesses;
@@ -154,6 +170,12 @@ static uint32_t ali_model_read(void *cookie,uint16_t port,unsigned width)
         unsigned i=(off-0x40)/16, reg=off & 15;
         if(reg==11) { CHECK(width==1); return h->cr[i]; }
         if(reg==6) { CHECK(width==1); return h->sr[i]; }
+        if(i==0) {
+            if(reg==0) { CHECK(width==4); return h->input_bdbar; }
+            if(reg==4) { CHECK(width==1); return h->input_civ; }
+            if(reg==5) { CHECK(width==1); return h->input_lvi; }
+            if(reg==8) { CHECK(width==2); return h->input_remaining; }
+        }
         if(i==1) {
             if(reg==0) { CHECK(width==4); return h->bdbar; }
             if(reg==4) { CHECK(width==1); return h->civ; }
@@ -176,7 +198,7 @@ static void ali_model_write(void *cookie,uint16_t port,uint32_t value,unsigned w
     if(off==0xc || off==0x1c || off==0x2c) { CHECK(width==4); h->fifo[off==0xc ? 0 : off==0x1c ? 1 : 2]=value; return; }
     if(off==0x10) { CHECK(width==4); h->interface=value; return; }
     if(off==0x14) { CHECK(width==4 && !value); return; }
-    if(off==0x18) { CHECK(width==4 && value==(1u<<17)); h->interrupts&=~value; return; }
+    if(off==0x18) { CHECK(width==4 && !(value & ~((1u<<16)|(1u<<17)))); h->interrupts&=~value; return; }
     if(off==0x20) { CHECK(width==2); h->command_value=value; return; }
     if(off==0x22) {
         CHECK(width==2 && !(value & ~255u)); unsigned reg=value & 0x7e;
@@ -187,23 +209,30 @@ static void ali_model_write(void *cookie,uint16_t port,uint32_t value,unsigned w
     }
     if(off==8) {
         CHECK(width==4 && !(value & ~0x07ff07ffu));
-        h->dma=value;
-        if((value & 0x20002)==2) {
+        uint32_t previous=h->dma; h->dma=value;
+        if((value & 0x20002)==2 && (previous & 0x20002)!=2) {
             CHECK(h->command & 4); h->starts++;
             if(!h->start_stuck) { h->sr[1]=0; h->remaining=512; h->piv=1; }
         }
         if((value & (1u<<17)) && !h->stop_stuck)h->sr[1]|=1;
+        if((value & 0x10001)==1 && (previous & 0x10001)!=1) {
+            CHECK(h->interface & 1);
+            h->sr[0]=0; h->input_remaining=512;
+        }
+        if((value & (1u<<16)) && !h->input_stop_stuck) h->sr[0]|=1;
         return;
     }
     if(off>=0x40 && off<=0xeb) {
         unsigned i=(off-0x40)/16, reg=off & 15;
         if(reg==11) {
             CHECK(width==1 && !(value & 1)); /* Intel RUN is forbidden */
-            if(value & 2) { CHECK(h->sr[i] & 1); h->cr[i]=h->reset_stuck ? 2 : 0; if(i==1) {h->civ=h->piv=h->lvi=0;h->remaining=0;} }
+            if(value & 2) { CHECK(h->sr[i] & 1); h->cr[i]=h->reset_stuck ? 2 : 0; if(i==1) {h->civ=h->piv=h->lvi=0;h->remaining=0;} if(i==0) { h->input_civ=0;h->input_remaining=0; } }
             else h->cr[i]=value;
             return;
         }
         if(reg==6) { CHECK(width==1 && !(value & ~0x1cu)); h->sr[i]&=~value; return; }
+        if(i==0 && reg==0) { CHECK(width==4); h->input_bdbar=value; return; }
+        if(i==0 && reg==5) { CHECK(width==1); h->input_lvi=value; return; }
         if(i==1 && reg==0) { CHECK(width==4); h->bdbar=value; return; }
         if(i==1 && reg==5) { CHECK(width==1); h->lvi=value; return; }
     }
@@ -214,6 +243,20 @@ static void ali_model_sleep(void *cookie,uint32_t ms)
 {
     struct ali_model *h=cookie; h->tick+=ms;
     if(!h->no_progress && !(h->sr[1] & 1) && (h->dma & 0x20002)==2 && h->remaining>ms*96)h->remaining-=ms*96;
+    if(!(h->sr[0]&1) && (h->dma & 0x10001)==1) {
+        struct ac97_bd *bd=P2V(h->input_bdbar);
+        for(unsigned i=0;i<ms*48;i++) {
+            CHECK(bd[h->input_civ].length==512);
+            unsigned frame=(512-h->input_remaining)/2;
+            struct audio_frame *pcm=P2V(bd[h->input_civ].address);
+            pcm[frame]=(struct audio_frame){(int16_t)(h->input_civ*256+frame),-456};
+            h->input_remaining-=2;
+            if(!h->input_remaining) {
+                if(h->input_civ==h->input_lvi) {h->sr[0]|=1;break;}
+                h->input_civ=(h->input_civ+1)%32;h->input_remaining=512;
+            }
+        }
+    }
 }
 static void ali_setup(void)
 {
@@ -233,6 +276,7 @@ static void ali_setup(void)
 }
 static void test_ali_layout(void)
 {
+    unsigned pages_before=pages_used;
     ali_setup(); CHECK(ac97.ali && !ac97.nam_bytes && ac97.nabm_bytes==256 && controller_idle(&ac97));
     ali_hw.sr[10]=0; CHECK(!controller_idle(&ac97)); ali_hw.sr[10]=1;
     ali_hw.dma=1<<9; CHECK(!controller_idle(&ac97)); ali_hw.dma=0;
@@ -245,6 +289,21 @@ static void test_ali_layout(void)
     ali_hw.interrupts=(1u<<17) | (1u<<18); ali_hw.sr[1]=AC97_BCIS;
     CHECK(ac97_irq(11,"ac97") && ali_hw.interrupts==(1u<<18) && !ali_hw.sr[1]);
     CHECK(!ac97_irq(11,"ac97"));
+    ac97_capture_attach(); second_claim_next=12; second_claim_failure=-1;
+    uint32_t input_generation; unsigned playback_starts=ali_hw.starts;
+    CHECK(audio_dma.capture_ops && !audio_capture_open(&audio_dma,&input_generation));
+    CHECK((ali_hw.dma & 0x30003)==3 && ali_hw.interface==3 && !ali_hw.cr[0]);
+    CHECK(ali_hw.cr[1]==0x10 && ali_hw.starts==playback_starts);
+    CHECK(!audio_capture_source(&audio_dma,input_generation,CIUKI_CAPTURE_MIC));
+    CHECK(ali_hw.codec[0x1a/2]==0);
+    ali_model_sleep(&ali_hw,15);struct audio_frame input[128];
+    CHECK(audio_capture_read(&audio_dma,input_generation,input,128)==128);
+    CHECK(input[127].left==127 && input[127].right==-456);
+    ali_hw.interrupts=(1u<<16)|(1u<<18);
+    CHECK(!audio_capture_close(&audio_dma,input_generation));
+    CHECK(ali_hw.interface==2 && ali_hw.interrupts==(1u<<18));
+    CHECK((ali_hw.dma&0x20002)==2 && ali_hw.cr[1]==0x10 && !(ali_hw.sr[1]&1));
+    CHECK(pages_used==pages_before && !voice_pins);
     CHECK(!ac97_stop(&ac97) && !ac97_codec_restore(&ac97));
     ali_setup(); ali_hw.busy=true; uint16_t value; unsigned writes=ali_hw.writes;
     CHECK(ac97_codec_read(&ac97,2,&value,1000)==-ETIMEDOUT && ali_hw.tick==100 && ali_hw.writes==writes);
@@ -267,7 +326,7 @@ static void test_ali_layout(void)
 }
 static void test_ac97_via_qualification(void)
 {
-    static const unsigned revisions[]={0x20,0x30,0x40,0x50,0x60};
+    static const unsigned revisions[]={0x00,0x10,0x20,0x30,0x40,0x50,0x60,0x70,0xff};
     for(unsigned i=0;i<ARRAY_SIZE(revisions);i++) {
         second_setup(AUDIO_VIA8233,revisions[i]); enum audio_backend_kind kind;
         CHECK(via82xx_match(&audio_dma.pci,&kind) && kind==AUDIO_VIA8233);
@@ -277,7 +336,11 @@ static void test_ac97_via_qualification(void)
         audio_backend_shutdown(); CHECK(pages_used==before);
     }
     second_setup(AUDIO_VIA8233,0x70); enum audio_backend_kind kind;
-    CHECK(!via82xx_match(&audio_dma.pci,&kind));
+    CHECK(via82xx_match(&audio_dma.pci,&kind));
+    for(unsigned rev=0;rev<256;rev++) {
+        audio_dma.pci.revision=rev;
+        CHECK(via82xx_match(&audio_dma.pci,&kind) && kind==AUDIO_VIA8233);
+    }
     second_setup(AUDIO_VIA8233,0x60); second.regs[0x60/4]=0x80;
     CHECK(via_prepare(&audio_dma)==-EBUSY && !audio_dma.touched);
     second_setup(AUDIO_VIA8233,0x60); second.codec[0x7c/2]=0x414c; second.codec[0x7e/2]=0x4760;
@@ -335,6 +398,7 @@ static void test_ac97_route_qualification(void)
 static void test_ac97_qualification(void)
 {
     unsigned before=pages_used;
+    test_route_admission(); test_new_pir_routes(); test_route_elcr(); test_d30_routes(); test_440mx_playback_cache();
     test_ac97_layout_matrix(); test_ac97_codec_matrix(); test_ac97_partial_quirks(); test_ali_layout(); test_ac97_via_qualification(); test_ac97_route_qualification();
     CHECK(pages_used==before);
 }

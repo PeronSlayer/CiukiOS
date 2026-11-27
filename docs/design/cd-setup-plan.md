@@ -22,8 +22,13 @@ Review findings are referenced as F1…F15; lead decisions as D1…D14.
 
 - One bootable CD image (`build/f0/ciukios-setup.iso`) built by the canonical
   build beside the disk image, from the same payload set and pins, within the
-  capacity of a 74-minute CD-R: **333,000 sectors of 2,048 bytes =
-  681,984,000 bytes** ("650 MB"). The check runs on the completed ISO (F5).
+  capacity of an 80-minute CD-R: **360,000 sectors of 2,048 bytes =
+  737,280,000 bytes** ("700 MB"). The check runs on the completed ISO (F5).
+  Amendment 2026-11-07 (lead): the 1.0 beta payload (Win16, Direct3D,
+  NTFS write, SMB, WSH and the real-mode CiukiDOS restart) exceeded the
+  74-minute limit (333,000 sectors) by about 1.7 MB; 80-minute CD-R media
+  were the common blank since 1999 and every ATAPI drive of the hardware
+  baseline reads them.
 - Booting the CD on a machine of the hardware baseline
   (`hardware-baseline.md`: i686 with CMOV, BIOS with E820 and INT 13h
   extensions, ≥ 128 MiB, PATA disk, ATAPI CD-ROM, VBE 2.0+, PS/2) runs
@@ -236,6 +241,79 @@ cluster (34 MB image) — against the unchanged-loader decision and still
 leaves 485 MB on the tree (fits: ≈ 571 MB). The directive texts below are
 written for O1-A where the two differ and say so; the lead's answer fixes
 them before f9-01 launches.
+
+### 3.5 Shared boot/component storage (fx-cdfit, lead decision 2026-11-16)
+
+The unified DOS image (`/System/dos/UNIFIED.IMG`) occupies one data
+range on the CD, inside `CIUKBOOT.IMG`. Its `COMPONEN/F*.BIN` ISO directory
+entry addresses those same blocks, with the original file length. These are
+ordinary ISO files, without symlinks, compression or a runtime format change.
+Other component sources, including the full optional GM bank, keep their
+existing storage. The boot-image planner retains its 5% reserve and geometry.
+
+The owner directive fx-cdfit removes the Quake III demo from the disk and CD.
+The optional full GM bank now uses SF3 (Vorbis quality 0.6); the reduced SF2
+remains required. CiukiOS source repacks use CIUKIOS.TXZ and UNIDOS.TXZ with
+deterministic XZ preset 9 extreme; upstream source archives remain unchanged.
+
+The builder stages an empty ISO entry for this catalogue source, retains
+the real sources for hashes/content-digest accounting, and builds the complete
+FAT boot image. `mkfs.fat`'s normal cluster alignment (without `-a`) aligns the
+FATs and data region to CD blocks while keeping the 160 reserved sectors and
+eight-sector clusters. Explicit `-g 255/63` pins the BPB geometry. Normal
+formatting rounds the filesystem length down to a track; fewer than 63 trailing
+partition sectors may lie outside the filesystem. This is within the loader's
+existing BPB-total ≤ partition-total rule. The planner budgets aligned FATs and
+up to 62 tail sectors before image rounding, preserving the planned reserve.
+After population, `mshowfat` must report one contiguous
+cluster range of exactly the required length for each selected file. Its
+physical native-layout path, when present, is used. The builder checks bounds,
+CD-block alignment and a streamed SHA-256 of the actual range against the
+catalogue source; fragmentation, misalignment or mismatches fail the build.
+
+After xorriso masters the ISO, the builder patches only the extent and length
+fields (both byte orders) of the selected empty ISO directory records. The
+extent is the boot-image LBA plus the verified FAT byte offset / 2048. It never
+rewrites boot-image bytes or the boot catalogue. The manifest records the ISO
+path, logical/physical boot path, byte offset, length and SHA-256, so the
+relationship is auditable without duplicating data. The independent media
+check verifies that relationship in the completed ISO, the complete boot-image
+hash, and xorriso extraction of every file against its real source. The final
+completed ISO still must pass the 360,000-sector CD-R gate.
+
+El Torito and ciukldr continue to see the complete MBR/loader/FAT image. Setup's
+boot manifest retains both files with their original paths, sizes and hashes;
+its existing FAT/CD-view copy and verification path is unchanged. On the
+installed system, Control Panel still reads `COMPONEN/F*.BIN` from the mounted
+ISO and verifies the catalogue size/hash before installation. Catalogue
+numbering and dependency rules are unchanged. No payload or required sources,
+licences, games, drivers or firmware are removed.
+
+Primary sources checked against `scripts/build_cd.py`, `scripts/setup_components.py`,
+`src/kernel/fs/iso9660.c`, `src/kernel/fs/cdview.c` and `apps/control/components.c`:
+
+- [ECMA-119 fourth edition, §§6.4.1, 6.4.4–6.4.5, 6.5.1, 7.3.3, 9.1.3–9.1.4, 10.1](https://www.ecma-international.org/wp-content/uploads/ECMA-119_4th_edition_june_2019.pdf):
+  files reference contiguous logical blocks and explicit lengths; directory
+  records carry both-endian extent/length fields. Each alias remains one file
+  section, within the encompassing boot-image extent.
+- [Microsoft FAT specification, §§4, 6, 7](https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf):
+  FAT32 cluster chains determine file storage; the first data sector and
+  cluster number determine the byte offset. An ISO alias requires a verified
+  consecutive chain, rather than assuming allocation is contiguous.
+- [dosfstools 4.2 mkfs.fat upstream source](https://raw.githubusercontent.com/dosfstools/dosfstools/v4.2/src/mkfs.fat.c):
+  normal structure alignment rounds FAT sizes to cluster boundaries; `-a`
+  disables it. Retain normal alignment to make nested data CD-addressable.
+- [El Torito 1.0, §§2.2, 3, 4.1](https://www.ardent-tool.com/storage/specscdrom.pdf)
+  and [SeaBIOS 1.16.3 `cdemu_read`/`cdrom_boot`](https://raw.githubusercontent.com/coreboot/seabios/rel-1.16.3/src/cdrom.c):
+  the catalogue addresses the complete emulated image, whose 512-byte sectors
+  map onto CD blocks. ISO aliases do not change that mapping or its geometry.
+
+Host acceptance covers both layout modes, non-block-aligned file lengths,
+raw alias reads through the production ISO driver, independent extraction,
+Setup verification, component remove/add and corrupt-source refusal,
+fragmentation/alignment/hash/bounds rejection, deterministic rebuilds, and
+projected capacity with the actual staged payload sizes. A completed canonical
+ISO and boot validation remain the lead's integration evidence.
 
 ## 4. Setup program (`apps/setup/`)
 
@@ -613,9 +691,9 @@ required, and the decision reference.
 
 | Component | Class | Conditions recorded |
 | --- | --- | --- |
-| System (kernel, loader, native programs, libdeskui, SDK runtime) | copyleft GPL-2.0-only (kernel `SPDX-License-Identifier`), MIT/BSD parts | complete corresponding source of the exact build on the ISO (`\SOURCES\CIUKIOS.ZIP`: `src/`, `sdk/`, `apps/`, `scripts/`, `config/`, `patches/`, `Makefile`, `LICENSE`, the build pins) |
-| DOS personality (unified DOS kernel fork, FreeCOM, tools) | copyleft GPL-2.0-or-later (dev diary 2026-10-21-04, `unified-dos-licenses.tsv`) | the f3-55 corresponding-source archive (fork, patches, interface files, build scripts) on the ISO (`\SOURCES\UNIDOS.ZIP`) **whenever the kernel binary ships**, independent of the "install the source archives" checkbox |
-| Windows personality (Wine-derived DLLs, LGPL-2.1-or-later; CiukiOS DLLs) | copyleft LGPL | the pinned Wine 10.0 source archive and the CiukiOS sources (`\SOURCES\WINE100.TXZ`, part of `CIUKIOS.ZIP`), `SOURCE-OFFER.txt` and `COPYING.LIB` in `\LICENSES` (see O3) |
+| System (kernel, loader, native programs, libdeskui, SDK runtime) | copyleft GPL-2.0-only (kernel `SPDX-License-Identifier`), MIT/BSD parts | complete corresponding source of the exact build on the ISO (`\SOURCES\CIUKIOS.TXZ`: `src/`, `sdk/`, `apps/`, `scripts/`, `config/`, `patches/`, `Makefile`, `LICENSE`, the build pins) |
+| DOS personality (unified DOS kernel fork, FreeCOM, tools) | copyleft GPL-2.0-or-later (dev diary 2026-10-21-04, `unified-dos-licenses.tsv`) | the f3-55 corresponding-source archive (fork, patches, interface files, build scripts) on the ISO (`\SOURCES\UNIDOS.TXZ`) **whenever the kernel binary ships**, independent of the "install the source archives" checkbox |
+| Windows personality (Wine-derived DLLs, LGPL-2.1-or-later; CiukiOS DLLs) | copyleft LGPL | the pinned Wine 10.0 source archive and the CiukiOS sources (`\SOURCES\WINE100.TXZ`, part of `CIUKIOS.TXZ`), `SOURCE-OFFER.txt` and `COPYING.LIB` in `\LICENSES` (see O3) |
 | NetSurf, lwIP, BearSSL, FreeType, TinyGL, stb, minimp3, newlib, Lua, Liberation fonts, Tango icons, FluidR3 | permissive / FTL / OFL / public domain | notices and licence texts in `\LICENSES` and on the installed `\system\licenses`; jitterentropy ships under its BSD option with both texts |
 | DOOM 1.9 shareware | `bundled-shareware` (`dos-title-battery.md`) | the four `DMFAQ66*.TXT` files stay excluded; the unmodified archive is installed as today, never re-expanded wholesale |
 | Quake 1.06 shareware | `bundled-shareware` | `SLICNSE.TXT` §6–7: whole unmodified package, free of charge, agreement accompanying it; the engine's later GPL release does not cover the data; recorded as the owner's bundling decision |
@@ -758,7 +836,7 @@ Before the CD is called distributable, on the recorded ISO SHA-256:
 
 - O1: variant A, the payload lives in the boot image's data clusters (ISO ≈ 546 MB); the ISO tree keeps `\LICENSES`, `\SOURCES`, `\SETUP.INF.sample`.
 - O2: the `setup=1` token is parsed by the loader with the ~24-byte addition inside f9-01, after f0-54 frees the budget (f9-01 may stage it last).
-- O3: the Wine 10.0 source archive ships on the ISO under `\SOURCES` with the other copyleft sources (`CIUKIOS.ZIP` plus `SOURCE-OFFER.txt` remain as the written offer for anything the ISO cannot carry).
+- O3: the Wine 10.0 source archive ships on the ISO under `\SOURCES` with the other copyleft sources (`CIUKIOS.TXZ` plus `SOURCE-OFFER.txt` remain as the written offer for anything the ISO cannot carry).
 - O4: owners are Claude agents while Codex is unavailable; ioctl numbers `0x4401`–`0x440F` reserved for the disk lease group; the reserved CD signature `0x4B554943` and the 1 GiB minimum destination are accepted; Setup-mode drive letters as the plan states; the frozen `setup_txn.h` is reviewed by the lead at the f9-03/f9-04 launch.
 
 ## f9-04b binding integration amendment

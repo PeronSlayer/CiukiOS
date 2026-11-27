@@ -19,16 +19,25 @@ static int flush_error, stop_error, firmware_error, storage_init_error;
 static bool fail_task, broker_dead;
 static uint16_t next_event, firmware_caps;
 static unsigned device_sleeps, device_resumes, standby_calls, cancel_calls;
-static int device_sleep_error;
+static int device_sleep_error, device_resume_error;
+/* standby: how the model BIOS returns from Set Power State standby:
+ * 0 clean, 1 CF set with AX untouched (AH=53h, Linux APM_NO_ERROR),
+ * 2 CF set with AH=60h (unable to enter the requested state). */
+static int standby_return;
+static char log_all[4096];
 static uint64_t ticks;
 static char log_line[256];
 static struct task fake_tasks[8];
 struct task *g_current;
 struct ciuki_boot_info g_boot;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "FAIL %d: %s\n", __LINE__, #x); failures++; } } while (0)
+/* fx-rclick: every APM BIOS call that ran is followed by the UHCI legacy
+ * re-check (the call's SMI may re-arm USB legacy support). */
+static unsigned apm_calls, legacy_rechecks;
 int biosvm_apm_call(struct biosvm_regs *r, uint32_t ms)
 {
     CHECK(r->interrupt == 0x15 && ms && ms <= 2000);
+    apm_calls++;
     uint32_t fn = r->eax;
     if (fn == 0x5304) disconnects++;
     if (broker_dead) return -EIO;
@@ -50,7 +59,10 @@ int biosvm_apm_call(struct biosvm_regs *r, uint32_t ms)
         break;
     case 0x5307:
         CHECK(r->ebx == 1);
-        if (r->ecx == 1) standby_calls++;
+        if (r->ecx == 1) {
+            standby_calls++;
+            if (standby_return) { r->flags = 1; if (standby_return == 2) r->eax = 0x6000; }
+        }
         else if (r->ecx == 2) { acks++; CHECK(stops); }
         else if (r->ecx == 3) offs++;
         else if (r->ecx==5) cancel_calls++; else CHECK(r->ecx==4);
@@ -67,7 +79,7 @@ struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg,
 }
 void task_start(struct task *t) { CHECK(t != NULL); }
 int power_devices_suspend(void) { device_sleeps++; return device_sleep_error; }
-int power_devices_resume(void) { device_resumes++; return 0; }
+int power_devices_resume(void) { device_resumes++; return device_resume_error; }
 int storage_power_init(void) { return storage_init_error; }
 int storage_sync_bounded(uint64_t end) { CHECK(end >= ticks || flush_error); return flush_error; }
 uint64_t deadline_after_ms(uint32_t ms) { return ticks + ms; }
@@ -77,6 +89,8 @@ static int recover(void *ctx, uint16_t event, uint16_t info) { (void)ctx; (void)
 void klog(const char *fmt, ...)
 {
     va_list ap; va_start(ap, fmt); vsnprintf(log_line, sizeof(log_line), fmt, ap); va_end(ap);
+    size_t n = strlen(log_all);
+    if (n + strlen(log_line) + 2 < sizeof(log_all)) { strcat(log_all, log_line); strcat(log_all, "\n"); }
 }
 /* fx-18 seams: the BIOS VM window and its counters, a millisecond clock. */
 #include <ciuki/apm_ports.h>
@@ -92,6 +106,7 @@ bool power_devices_resume_ready(void) { return true; }
 static unsigned resume_locks;
 void security_attention_resume(void) { resume_locks++; }
 #include "../../src/kernel/core/apm_platform.c"
+void usb_legacy_recheck(const char *when) { legacy_rechecks++; CHECK(when && !strcmp(when, "apm")); }
 void task_sleep_ms(uint32_t ms) { ticks += ms; service_once(); }
 int main(void)
 {
@@ -120,7 +135,7 @@ int main(void)
     CHECK(tasks == 2 && strstr(log_line, "reason=worker")); fail_task = false;
 
     CHECK(power_source_set_platform(NULL) == -EINVAL);
-    const struct power_source_platform platform = {.quiesce_dma=quiesce, .resume=recover};
+    const struct power_source_platform platform = {.suspend_dma=quiesce, .quiesce_dma=quiesce, .resume=recover};
     CHECK(!power_source_set_platform(&platform));
     CHECK(power_source_set_platform(&platform) == -EBUSY);
     g_current = &fake_tasks[0]; apm_worker = &fake_tasks[1];
@@ -157,11 +172,29 @@ int main(void)
     next_event = 3; ticks += 1000; service_once(); CHECK(resume_locks == 1);
     next_event = 4; ticks += 1000; service_once(); CHECK(resume_locks == 2);
     next_event = 6; ticks += 1000; service_once(); CHECK(resume_locks == 2);
+    /* standby (docs/validation/standby.md, "Stand by failed - I/O error (5)"): a BIOS
+     * that returns from standby with CF set and no return code (AX still
+     * 5307h, AH=53h) slept; Linux apm_32.c treats APM_NO_ERROR as success.
+     * The old code mapped every CF to -EIO, with no record of AH. */
+    log_all[0]=0; standby_return=1;
+    CHECK(!power_source_standby() && standby_calls==2 && device_resumes==2);
+    CHECK(strstr(log_all,"[apm] set_power_state state=1 cf=1 ah=53 result=0") != NULL);
+    CHECK(strstr(log_all,"[power] standby firmware=0 devices=0 result=0") != NULL);
+    /* A real refusal stays an error, named; devices are restored anyway. */
+    log_all[0]=0; standby_return=2;
+    CHECK(power_source_standby()==-EIO && standby_calls==3 && device_resumes==3);
+    CHECK(strstr(log_all,"[apm] set_power_state state=1 cf=1 ah=60 result=-5") != NULL);
+    CHECK(strstr(log_all,"[power] standby firmware=-5 devices=0 result=-5") != NULL);
+    /* A device still lost after its own reset is the outcome, named. */
+    log_all[0]=0; standby_return=0; device_resume_error=-EIO;
+    CHECK(power_source_standby()==-EIO && standby_calls==4 && device_resumes==4);
+    CHECK(strstr(log_all,"[power] standby firmware=0 devices=-5 result=-5") != NULL);
+    device_resume_error=0;
     backend.sleep_request=1;CHECK(!power_source_cancel_standby() && !backend.sleep_request && cancel_calls==1);
     flush_error=-VFS_ETIMEOUT;
-    CHECK(power_source_standby()==-ETIMEDOUT && device_sleeps==1 && standby_calls==1);
+    CHECK(power_source_standby()==-ETIMEDOUT && device_sleeps==4 && standby_calls==4);
     flush_error=0;device_sleep_error=-EBUSY;
-    CHECK(power_source_standby()==-EBUSY && device_sleeps==2 && standby_calls==1);
+    CHECK(power_source_standby()==-EBUSY && device_sleeps==5 && standby_calls==4);
     device_sleep_error=0;firmware_caps=0;backend.capabilities_due=true;service_once();
     CHECK(power_source_can_off());
     CHECK(power_source_soft_off() == -EBUSY && !offs);
@@ -193,6 +226,7 @@ int main(void)
     CHECK(power_source_activate(POWER_SOURCE_APM) == -EBUSY);
     power_source_release(POWER_SOURCE_NONE, false, 0);
     power_source_snapshot(&snap); CHECK(snap.provider == POWER_SOURCE_APM);
+    CHECK(apm_calls && legacy_rechecks == apm_calls);
     printf("APM production provider: %u checks, %u failures\n", checks, failures);
     return failures != 0;
 }

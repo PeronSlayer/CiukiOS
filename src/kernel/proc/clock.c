@@ -6,9 +6,51 @@
 #include <ciuki/signal.h>
 
 static struct clock_seed clock_source;
+static int32_t clock_fraction_ms;
+static int64_t clock_slew_ms;
+static uint64_t clock_slew_tick;
+/* 500 ppm: one millisecond of correction per 2000 monotonic ms. */
+static int64_t slew_at(uint64_t tick)
+{
+    uint64_t amount = (tick - clock_slew_tick) / 2000;
+    uint64_t total = (uint64_t)(clock_slew_ms < 0 ? -clock_slew_ms : clock_slew_ms);
+    if (amount > total) amount = total;
+    return clock_slew_ms < 0 ? -(int64_t)amount : (int64_t)amount;
+}
+/* Convert a realtime interval to monotonic ticks while a slew is active.
+ * Binary search only the at-most-1000 ms remaining correction window. */
+uint64_t file_clock_realtime_wait(uint64_t ms)
+{
+    uint32_t flags = irq_save();
+    uint64_t now = g_ticks;
+    int64_t already = slew_at(now);
+    uint64_t remaining = (uint64_t)(clock_slew_ms < 0 ? -clock_slew_ms : clock_slew_ms) -
+        (uint64_t)(already < 0 ? -already : already);
+    uint64_t lo = ms > remaining ? ms - remaining : 0, hi = ms + remaining;
+    while (lo < hi) {
+        uint64_t mid = lo + (hi - lo) / 2;
+        int64_t elapsed = (int64_t)mid + slew_at(now + mid) - already;
+        if (elapsed < (int64_t)ms) lo = mid + 1; else hi = mid;
+    }
+    irq_restore(flags); return lo;
+}
+void file_clock_adjust_ms(int64_t offset, bool slew)
+{
+    uint32_t flags = irq_save();
+    uint64_t tick = g_ticks;
+    int64_t ms = clock_source.utc * 1000 + (int64_t)(tick - clock_source.tick) +
+        clock_fraction_ms + slew_at(tick) + (slew ? 0 : offset);
+    clock_source.utc = ms / 1000; clock_fraction_ms = (int32_t)(ms % 1000);
+    clock_source.tick = tick; clock_source.source = 1;
+    clock_source.valid = clock_source.qualified = true;
+    clock_slew_ms = slew ? offset : 0; clock_slew_tick = tick;
+    irq_restore(flags);
+    proc_clock_seed(clock_source.utc, tick);
+}
 /* Provider extension required because fs_timestamp hides invalid samples. */
 extern bool fs_calendar_sample(uint16_t *, uint16_t *, uint8_t *) __attribute__((weak));
 extern int file_clock_rtc_offset(void) __attribute__((weak));
+extern int file_clock_rtc_offset_at(int64_t) __attribute__((weak));
 /* G1: the system time zone (proc/timezone.c); absent in host harnesses
  * that link no zone, where local time is UTC as before. */
 extern int32_t timezone_offset_at(int64_t utc) __attribute__((weak));
@@ -25,8 +67,8 @@ void file_clock_start(int64_t build_epoch, bool rtc_qualified)
     uint64_t tick = g_ticks;
     irq_restore(flags);
     file_clock_init(build_epoch, rtc_qualified, valid, date, time, tenths, tick);
-    if (clock_source.source && file_clock_rtc_offset) {
-        clock_source.utc-=file_clock_rtc_offset();
+    if (clock_source.source && (file_clock_rtc_offset_at || file_clock_rtc_offset)) {
+        clock_source.utc-=file_clock_rtc_offset_at ? file_clock_rtc_offset_at(clock_source.utc) : file_clock_rtc_offset();
         proc_clock_seed(clock_source.utc,clock_source.tick);
     }
     /* G1: FAT stamps local time from the running clock, not the RTC. */
@@ -37,6 +79,7 @@ void file_clock_set_utc(int64_t seconds)
 {
     uint32_t flags=irq_save();
     clock_source.utc=seconds; clock_source.tick=g_ticks;
+    clock_fraction_ms=0; clock_slew_ms=0; clock_slew_tick=g_ticks;
     clock_source.source=1; clock_source.valid=true; clock_source.qualified=true;
     irq_restore(flags);
     proc_clock_seed(seconds,clock_source.tick);
@@ -55,6 +98,7 @@ bool file_clock_resync(void)
     if (file_clock_rtc_offset) seconds -= file_clock_rtc_offset();
     uint32_t flags = irq_save();
     clock_source.utc = seconds; clock_source.tick = g_ticks;
+    clock_fraction_ms=0; clock_slew_ms=0; clock_slew_tick=g_ticks;
     uint64_t tick = clock_source.tick;
     irq_restore(flags);
     proc_clock_seed(seconds, tick);
@@ -130,6 +174,7 @@ void file_clock_init(int64_t build_epoch, bool qualified, bool valid,
 {
     int64_t seconds;
     valid = valid && tenths < 200 && clock_fat_civil(date, time, &seconds);
+    clock_fraction_ms = 0; clock_slew_ms = 0; clock_slew_tick = tick;
     clock_source = (struct clock_seed){ .utc = build_epoch, .qualified = qualified, .valid = valid };
     if (qualified && valid) {
         clock_source.utc = seconds + tenths / 100;
@@ -154,11 +199,15 @@ int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespe
     uint32_t flags = irq_save();
     uint64_t ticks = clock == CLOCK_PROCESS_CPUTIME_ID ? (p ? p->cpu_ticks : 0) : g_ticks;
     struct clock_seed seed = clock_source;
+    int64_t correction = clock_fraction_ms + slew_at(g_ticks);
     irq_restore(flags);
     int64_t seconds = 0;
     if (clock == CLOCK_REALTIME) {
         ticks -= seed.tick;
         seconds = seed.utc;
+        int64_t adjusted = (int64_t)ticks + correction;
+        if (adjusted < 0) { seconds--; adjusted += 1000; }
+        ticks = (uint64_t)adjusted;
     }
     int64_t elapsed = (int64_t)(ticks / 1000);
     if (seconds > INT64_MAX - elapsed) {
@@ -214,6 +263,9 @@ int file_nanosleep(uint32_t request_va, uint32_t remaining_va)
             break;
         }
         ktimer_wait_task(g_current, deadline);
+        g_current->wait_kind = HT_WAIT_SLEEP; /* fx-hungdump: clock_nanosleep */
+        g_current->wait_site = 0;
+        g_current->wait_object = 0;
         g_current->state = T_BLOCKED;
         irq_restore(flags);
         schedule();

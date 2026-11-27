@@ -160,12 +160,16 @@ int main(void)
     put16(peer_ecb+38,0x600); put16(peer_ecb+40,100); command(&guest[1],&peer_f,4,0x2000);
     command(v,&f,3,0x3000); dosvm_network_service(v,2000); dosvm_network_service(&guest[1],2000);
     CHECK(wire_count==1 && !send_ecb[8] && !send_ecb[9] && !peer_ecb[8] && !peer_ecb[9]);
-    CHECK(!memcmp(wire_copy+6,n->ne.assigned,6) && !memcmp(low[1]+0x6000,wire_copy+14,50));
-    memcpy(wire_copy,n->ne.assigned,6); memcpy(wire_copy+24,n->ne.assigned,6);
-    memset(wire_copy+6,0x22,6); memcpy(wire_copy+36,wire_copy+6,6);
+    /* f6-27: Auto framing with no RIP answer transmits 802.2 (802.3 length,
+     * DSAP/SSAP E0h, UI 03h); the IPX packet follows the 3-byte LLC header. */
+    enum { LLC_IPX=14+3 };
+    CHECK(wire_copy[12]==0 && wire_copy[13]==53 && wire_copy[14]==0xe0 && wire_copy[15]==0xe0 && wire_copy[16]==3);
+    CHECK(!memcmp(wire_copy+6,n->ne.assigned,6) && !memcmp(low[1]+0x6000,wire_copy+LLC_IPX,50));
+    memcpy(wire_copy,n->ne.assigned,6); memcpy(wire_copy+LLC_IPX+10,n->ne.assigned,6);
+    memset(wire_copy+6,0x22,6); memcpy(wire_copy+LLC_IPX+22,wire_copy+6,6);
     put16(e+4,0); put16(e+6,0); command(v,&f,4,0x2000);
-    frame_tap(d,wire_copy,64,&port); dosvm_network_service(v,2000);
-    CHECK(!e[8] && !e[9] && !memcmp(low[0]+0x6000,wire_copy+14,50) && wire_count==1);
+    frame_tap(d,wire_copy,LLC_IPX+50,&port); dosvm_network_service(v,2000);
+    CHECK(!e[8] && !e[9] && !memcmp(low[0]+0x6000,wire_copy+LLC_IPX,50) && wire_count==1);
     host_flags=0; dosvm_network_service(v,3000); CHECK(n->host_ms==2000); host_flags=0x200;
     command(v,&f,4,0x2000); d->link=NET_LINK_DOWN; dosvm_network_service(v,3000);
     CHECK(!e[8] && e[9]==0xfe && n->ipx.ticks==interval_ticks(3000) && !pool.used);

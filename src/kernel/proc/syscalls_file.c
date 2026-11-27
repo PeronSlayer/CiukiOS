@@ -4,6 +4,9 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/files.h>
+#include <ciuki/desktop.h>
+#pragma weak channel_is_pipe
+#pragma weak desktop_fd_syscall
 #include <ciuki/clock.h>
 #include <ciuki/signal.h>
 #include <ciuki/audio.h>
@@ -14,6 +17,13 @@
 #pragma weak display_monitor_query
 #pragma weak display_refresh_query
 #pragma weak grant_display_info
+/* fx-ota ssh: the SSH service lineage's panel snapshot (display_present.c).
+ * security_sshd_lineage is the kernel's (security.c, always linked); the
+ * pragma keeps host fixtures that compile this file without security.c
+ * linking, since only the capture branch calls it. */
+int display_capture_system(struct process *, uint32_t) __attribute__((weak));
+#include <ciuki/security.h>
+#pragma weak security_sshd_lineage
 #pragma weak com_devctl
 #pragma weak com_rw_user
 #include <ciuki/lpt.h>
@@ -25,8 +35,12 @@
 #pragma weak net_devctl
 bool net_socket_object(struct proc_object *) __attribute__((weak));
 int32_t net_socket_rw(struct process *, int, uint32_t, uint32_t, bool) __attribute__((weak));
+int drm_devctl(struct process *,uint32_t,uint32_t) __attribute__((weak));
 int media_devctl(struct process *, int32_t, uint32_t, uint32_t, uint32_t);
 #pragma weak media_devctl
+#include <ciuki/session_events.h>
+#pragma weak session_devctl
+#pragma weak file_dir_watch
 int grant_input_devctl(struct process *, int32_t, uint32_t, uint32_t, uint32_t) __attribute__((weak));
 int file_setup_fat(struct process *, struct file_description *, uint32_t, struct ciuki_setup_fat *) __attribute__((weak));
 int file_setup_clock(struct process *, const struct ciuki_setup_clock *) __attribute__((weak));
@@ -164,6 +178,7 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
     bool write = tf->eax == CIUKI_SYS_WRITE || tf->eax == CIUKI_SYS_PWRITE;
     bool positioned = tf->eax == CIUKI_SYS_PREAD || tf->eax == CIUKI_SYS_PWRITE;
     struct file_description *d = op->description;
+    if(d->node->kind==PX_DRM) return -EBADF;
     if (d->node->kind == PX_DISK) return disk_byte_io(op, tf, write, positioned);
     vfs_lock(d->node->space->vfs,d->node->ro ? vfs_drive_mask(d->node->drive) : 0);
     vfs_tag_locked(d->node->space->vfs,write ? "write" : "read");
@@ -172,12 +187,12 @@ static int byte_io(struct file_operation *op, const struct trap_frame *tf)
         (d->node->drive<26 && d->node->volume->mounted && !d->node->volume->dev->quarantined &&
          d->node->space->vfs->volumes[d->node->drive]==d->node->volume &&
          d->node->space->vfs->generation[d->node->drive]==d->node->generation ? 0 : -EIO) : px_ro_check_locked(d->node);
-    if (!media_error && write && d->node->ro) media_error=-EROFS;
+    if (!media_error && write && d->node->ro && VFS_IO(d->node->space->vfs,fs_ro_writable(d->node->ro))) media_error=-EROFS; /* fx-bc-ntfsw */
     vfs_unlock(d->node->space->vfs);
     if (media_error) return media_error;
     uint32_t mode = d->flags & O_ACCMODE;
     if (write ? mode == O_RDONLY : mode == O_WRONLY) return -EBADF;
-    if (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA) {
+    if (d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION) {
         if (positioned) return -ESPIPE;
         if (d->node->kind == PX_MIXER || !write) return -EBADF;
         return -EBADF; /* audio write dispatch owns its own cancellable operation */
@@ -240,7 +255,7 @@ static int fd_call(struct file_operation *op, const struct trap_frame *tf)
     int err = 0;
     if (tf->eax == CIUKI_SYS_GETDENTS && d->node->kind != PX_DIRECTORY &&
         d->node->kind != PX_MNT && d->node->kind != PX_DEV) return -ENOTDIR;
-    if (tf->eax == CIUKI_SYS_LSEEK64 && (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_DISK)) return -ESPIPE;
+    if (tf->eax == CIUKI_SYS_LSEEK64 && (d->node->kind == PX_NULL || d->node->kind == PX_CONSOLE || d->node->kind == PX_AUDIO || d->node->kind == PX_MIXER || d->node->kind == PX_NET || d->node->kind == PX_MEDIA || d->node->kind == PX_SESSION || d->node->kind == PX_DISK)) return -ESPIPE;
     if (tf->eax == CIUKI_SYS_LSEEK64)
         err = output_pin(op, tf->edi, sizeof(int64_t), true);
     else if (tf->eax == CIUKI_SYS_FSTAT)
@@ -250,7 +265,8 @@ static int fd_call(struct file_operation *op, const struct trap_frame *tf)
         if (!err) { op->buffer = fs_page_alloc(); if (!op->buffer) err = -ENOMEM; }
     }
     if (err) return err;
-    vfs_lock(d->node->space->vfs,(d->node->volume || d->node->ro) ? vfs_drive_mask(d->node->drive) : 0);
+    bool memory_seek=tf->eax==CIUKI_SYS_LSEEK64 && d->node->volume && !d->node->ro;
+    vfs_lock(d->node->space->vfs,!memory_seek && (d->node->volume || d->node->ro) ? vfs_drive_mask(d->node->drive) : 0);
     if (tf->eax != CIUKI_SYS_LSEEK64 && caught()) err = -EINTR;
     if (!err) switch (tf->eax) {
     case CIUKI_SYS_LSEEK64: {
@@ -304,8 +320,43 @@ static int fd_call(struct file_operation *op, const struct trap_frame *tf)
  * resolved; GET pins the output before the namespace lock (as stat does). */
 static int file_info_call(struct file_operation *op, const struct trap_frame *tf)
 {
+    uint32_t header[3];
+    int err = copy_from_user(header, tf->ecx, sizeof(header));
+    if (err) return err;
+    if (header[2] == CIUKI_FILE_INFO_REMOVE_MATCH) {
+        struct ciuki_file_remove match;
+        if (tf->edx != sizeof(match) || header[0] != CIUKI_FILE_INFO_VERSION || header[1] != sizeof(match)) return -EINVAL;
+        err = copy_from_user(&match, tf->ecx, sizeof(match));
+        if (err) return err;
+        if (match.version != header[0] || match.size != header[1] || match.operation != header[2]) return -EINVAL;
+        struct px_namespace *s = op->cwd->space;
+        vfs_lock(s->vfs,0);
+        err = caught() ? -EINTR : px_remove_match_as_locked(s,op->cwd,op->path[0],&match,px_process_subject(op->process));
+        vfs_unlock(s->vfs);
+        return err;
+    }
+    if (header[2] == CIUKI_FILE_INFO_COMPRESSION_STEP) {
+        /* fx-ntfswrite round 4: one bounded compression step; the record
+         * returns the next position (pinned before the lock, as GET). */
+        struct ciuki_compression_step step;
+        if (tf->edx != sizeof(step) || header[0] != CIUKI_FILE_INFO_VERSION || header[1] != sizeof(step)) return -EINVAL;
+        err = copy_from_user(&step, tf->ecx, sizeof(step));
+        if (err) return err;
+        if (step.version != header[0] || step.size != header[1] || step.operation != header[2] ||
+            (step.flags & ~(CIUKI_COMPRESSION_STEP_COMPRESS | CIUKI_COMPRESSION_STEP_FORCE)) ||
+            ((step.flags & CIUKI_COMPRESSION_STEP_FORCE) && !(step.flags & CIUKI_COMPRESSION_STEP_COMPRESS))) return -EINVAL;
+        err = output_pin(op, tf->ecx, sizeof(step), true);
+        if (err) return err;
+        struct px_namespace *s = op->cwd->space;
+        vfs_lock(s->vfs,0);
+        err = caught() ? -EINTR : px_compression_step_as_locked(s,op->cwd,op->path[0],&step,px_process_subject(op->process));
+        if (!err) err = copy_to_user(tf->ecx, &step, sizeof(step));
+        vfs_unlock(s->vfs);
+        return err;
+    }
+    if (tf->edx != sizeof(struct ciuki_file_info)) return -EINVAL;
     struct ciuki_file_info record;
-    int err = copy_from_user(&record, tf->ecx, sizeof(record));
+    err = copy_from_user(&record, tf->ecx, sizeof(record));
     if (!err) err = px_file_info_check(&record);
     if (!err && record.operation == CIUKI_FILE_INFO_GET) err = output_pin(op, tf->ecx, sizeof(record), true);
     if (err) return err;
@@ -314,10 +365,13 @@ static int file_info_call(struct file_operation *op, const struct trap_frame *tf
     if (caught()) err = -EINTR;
     else if (record.operation == CIUKI_FILE_INFO_SET)
         err = px_file_info_set_as_locked(s, op->cwd, op->path[0], &record, px_process_subject(op->process));
+    else if (record.operation == CIUKI_FILE_INFO_CHECK_REMOVE)
+        err = px_remove_check_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process));
     else {
         struct px_path result; /* sec-k03: READ through the subject's resolver */
         err = px_resolve_as_locked(s, op->cwd, op->path[0], false, px_process_subject(op->process), &result);
         if (!err) err = px_file_info_get_locked(result.node, &record);
+        if (!err && result.view) record.flags |= CIUKI_FILE_INFO_NAMESPACE_VIEW;
         if (!err) err = copy_to_user(tf->ecx, &record, sizeof(record));
     }
     vfs_unlock(s->vfs);
@@ -376,6 +430,11 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
 {
     uint32_t nr = tf->eax;
     if (nr == CIUKI_SYS_DEVCTL) {
+        if (tf->ecx==DISPLAY_GET_CAPTURE) {
+            if (tf->edi || tf->ebp || tf->esi!=sizeof(struct ciuki_display_capture)) return -EINVAL;
+            if (!security_sshd_lineage(p)) return -EPERM;
+            return display_capture_system ? display_capture_system(p,tf->edx) : -ENOTTY;
+        }
         if(tf->ecx==DISPLAY_GET_MONITOR || tf->ecx==DISPLAY_GET_REFRESH) {
             if(tf->edi || tf->ebp) return -EINVAL;
             struct ciuki_framebuffer_info fb;
@@ -394,9 +453,17 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             if(!e) e=display_refresh_query ? display_refresh_query(&q) : -ENOTTY;
             return e ? e : copy_to_user(tf->edx,&q,sizeof(q));
         }
-        /* sec-k04 device dispatch: merge this block together. */
-        if (tf->ecx==INPUT_KEYBOARD_SET || tf->ecx==INPUT_HID_GET_CAPS || tf->ecx==INPUT_HID_GET_STATE ||
-            tf->ecx==INPUT_HID_CALIBRATE || tf->ecx==INPUT_JOY_CONTROL) {
+        /* sec-k04 device dispatch: merge this block together.
+         * fx-hlmenu: every command grant_input_devctl handles is listed here
+         * (tests/host/abi_devctl_unique.py checks it). INPUT_LEASE_ROUTE was
+         * missing since fx-dinputdirect: the desktop's first arm got
+         * -ENOTTY from the fallthrough and turned the route off for the
+         * session ("[desktop] lease ... route=unavailable"), so every
+         * full-screen game's mouse input kept going through the desktop. */
+        if (tf->ecx==INPUT_POINTER_GET || tf->ecx==INPUT_POINTER_SET || tf->ecx==INPUT_POINTER_TRACK ||
+            tf->ecx==INPUT_TOUCHPAD_GET || tf->ecx==INPUT_TOUCHPAD_SET || tf->ecx==INPUT_KEYBOARD_SET || tf->ecx==INPUT_HID_GET_CAPS || tf->ecx==INPUT_HID_GET_STATE ||
+            tf->ecx==INPUT_HID_CALIBRATE || tf->ecx==INPUT_JOY_CONTROL || tf->ecx==INPUT_FORCE_CONTROL ||
+            tf->ecx==INPUT_LEASE_ROUTE) {
             if (tf->edi || tf->ebp) return -EINVAL;
             return grant_input_devctl ? grant_input_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         }
@@ -404,6 +471,10 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
          * below. net_devctl checks the SYSTEM Setup role and boot mode. */
         /* end sec-k04 device dispatch */
         struct file_description *d = file_fd(p, (int32_t)tf->ebx);
+        if(d && d->node->kind==PX_DRM) {
+            if(tf->edi || tf->ebp || tf->ecx!=W32_RENDER3D) return -EINVAL;
+            return drm_devctl ? drm_devctl(p,tf->edx,tf->esi) : -ENOTTY;
+        }
         if (d && d->node->kind==PX_LPT)
             return lpt_devctl ? lpt_devctl(p,(int32_t)tf->ebx,tf->ecx,tf->edx,tf->esi) : -ENOTTY;
         if (d && d->node->kind==PX_COM)
@@ -435,6 +506,11 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
             return media_devctl ? media_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
         if (d && d->node->kind == PX_NET)
             return net_devctl ? net_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
+        /* fx-idlework2: /dev/session and the native directory watch. */
+        if (d && d->node->kind == PX_SESSION)
+            return session_devctl ? session_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
+        if (d && tf->ecx == CIUKI_DIR_WATCH)
+            return file_dir_watch ? file_dir_watch(p, d, tf->edx, tf->esi) : -ENOTTY;
         if (d && d->node->kind == PX_DISK)
             return disk_devctl ? disk_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) : -ENOTTY;
         return audio_devctl ? audio_devctl(p, (int32_t)tf->ebx, tf->ecx, tf->edx, tf->esi) :
@@ -444,7 +520,8 @@ static int file_dispatch(struct process *p, struct trap_frame *tf)
     /* Flags/structure checks precede descriptor and pointer validation. */
     if (nr == CIUKI_SYS_OPEN) { int err = file_open_flags(tf->ecx, tf->edx); if (err) return err; }
     if (nr == CIUKI_SYS_MKDIR && (tf->ecx & ~0777u)) return -EINVAL;
-    if (nr == CIUKI_SYS_FILE_INFO && (tf->edx != sizeof(struct ciuki_file_info) || tf->esi || tf->edi)) return -EINVAL;
+    if (nr == CIUKI_SYS_FILE_INFO && ((tf->edx != sizeof(struct ciuki_file_info) && tf->edx != sizeof(struct ciuki_file_remove) &&
+                                       tf->edx != sizeof(struct ciuki_compression_step)) || tf->esi || tf->edi)) return -EINVAL;
     if ((nr == CIUKI_SYS_READ || nr == CIUKI_SYS_WRITE || nr == CIUKI_SYS_PREAD || nr == CIUKI_SYS_PWRITE) && tf->edx > CIUKI_IO_MAX) return -EINVAL;
     if (nr == CIUKI_SYS_GETDENTS && (tf->edx < CIUKI_GETDENTS_MIN || tf->edx > CIUKI_GETDENTS_MAX)) return -EINVAL;
     if (nr == CIUKI_SYS_LSEEK64 && tf->esi > SEEK_END) return -EINVAL;
@@ -528,6 +605,7 @@ bool file_syscall(struct trap_frame *tf)
     if ((tf->eax < CIUKI_SYS_OPEN || tf->eax > CIUKI_SYS_NANOSLEEP) && tf->eax != CIUKI_SYS_UNAME && tf->eax != CIUKI_SYS_DEVCTL &&
         tf->eax != CIUKI_SYS_FILE_INFO) return false;
     struct process *p = proc_current();
+    if(p&&channel_is_pipe&&desktop_fd_syscall&&channel_is_pipe(desktop_fd(p,(int32_t)tf->ebx))&&desktop_fd_syscall(tf))return true;
     tf->eax = (uint32_t)(p ? file_dispatch(p, tf) : -ENOSYS);
     return true;
 }

@@ -5,6 +5,9 @@
 #define CIUKI_DOSVM_H
 #include <ciuki/v86.h>
 #define DOSVM_LIMIT 4u
+/* Boot only, after vmm_init and before scheduling; permanent NORMAL backing.
+ * Failure leaves hooks empty and creation returns -ENOMEM. */
+int dosvm_init(void);
 #define DOSVM_LINEAR_END 0x0010FFF0u
 #define DOSVM_LOW_CAP (8u * 1024u * 1024u)
 #define DOSVM_RESIDENT_CAP (48u * 1024u * 1024u)
@@ -25,9 +28,9 @@ struct dosvm_config {
     bool disable_umb;
     const char *probe; /* record owner for admission/stop/guest rows; NULL = "vm-boot" */
     bool dpmi;         /* f3-04 staged testing: answer INT 2Fh/1687h before DOSVM_DPMI_PUBLIC */
-    /* f3-06: read-only base image (VFS path, the private FAT16 geometry:
-     * DOSVM_SECTORS sectors, or fewer when its trailing zero sectors were
-     * cut, which then read as zeros); NULL selects C:\SYSTEM\DOS\UNIFIED.IMG.
+    /* Read-only managed FAT16 disk (VFS path): capacity is validated from
+     * its BPB/partition at open. Omitted trailing zero sectors read as zeros;
+     * NULL selects C:\SYSTEM\DOS\UNIFIED.IMG.
      * sec-k05: the writable overlay and per-title data live in the owner's
      * profile (dos_identity.h); C:\SYSTEM\DOS only for internal VMs and the
      * interim bootstrap session (any base volume). */
@@ -38,8 +41,20 @@ struct dosvm_config {
      * Resource Kit table 25.2 xml/eml): the pool is backed eagerly at
      * creation and stays resident. Default: demand-zero, pageable pool. */
     bool memory_locked;
+    bool disable_vme; /* per-program compatibility; disables native VME and guarded PVI */
+    /* fx-pif (Windows 98 PIF Memory page, CREATE limits): the conventional
+     * total in KB (0: 640), and EMS/XMS/DPMI caps in KB (0: automatic, the
+     * shared pool; CIUKI_DOSVM_LIMIT_NONE: no EMS/XMS memory). They only
+     * lower what the existing pool and quotas provide. */
+    uint32_t conventional_kb, ems_kb, xms_kb, dpmi_kb;
+    uint32_t environment_bytes;
+    uint16_t country; /* fx-l10n: 0/1 United States, 39 Italy (CIUKI_DOSVM_BOOT_ITALIAN) */
+    bool no_hma;
+    bool slow_video, retain_video;
+    bool protect; /* fx-bc-dos2: PIF Protected (CIUKI_DOSVM_BOOT_PROTECT, dos_unified.h) */
     void (*record_observer)(struct dosvm *,const char *,unsigned,void *);
     void *record_arg; /* selected controller only, lifetime through destroy */
+    uint32_t port_routes; /* explicit per-program routes, applied after catalogue defaults */
     uint8_t serial[4]; /* trusted launch: 0=null, 1..8=native COM1..8 */
     /* fx-4: true once the creating owner is stopping; polled between the
      * blocks of the cold base identity hash, which then returns EINTR.
@@ -62,9 +77,27 @@ struct dosvm_key dosvm_focused_key(void);
 /* Internal result: 0 entered, DISPLAY_FULLSCREEN_WINDOWED refused safely,
  * negative on failure. The owner syscall translates windowed to success. */
 int dosvm_fullscreen_enter(struct dosvm_key);
+/* fx-accfail: whether dosvm_fullscreen_enter would admit this VM now (the
+ * same refusals, no display transaction). A VBE information call uses it to
+ * answer with the full-screen inventory without taking the screen. */
+bool dosvm_fullscreen_admissible(struct dosvm_key);
 int dosvm_fullscreen_leave(struct dosvm_key, bool background);
 bool dosvm_fullscreen_active(struct dosvm_key);
+/* fx-gamesquit round 3: a full-screen session's packed VBE mode and, at 8 bpp,
+ * the XRGB8888 colour the DAC shows per index (dosvm_fullscreen.c). */
+int dosvm_fullscreen_capture_info(uint16_t *mode, uint32_t lut[256]);
+/* fx-gamesquit round 4: snapshots of full screens whose picture only the
+ * adapter holds (dosvm_fullscreen.c), the owner parked briefly. capture_info
+ * returns 1 (mode set, table not filled) for an 8-bit VBE owner holding the
+ * DAC ports: dac_snapshot fills it. vga_snapshot: a VGA-mode full screen
+ * into caller storage of vga_snapshot_bytes(), then its rows as XRGB8888. */
+int dosvm_fullscreen_dac_snapshot(uint32_t lut[256]);
+struct dosvm_vga_snapshot;
+size_t dosvm_vga_snapshot_bytes(void);
+int dosvm_fullscreen_vga_snapshot(struct dosvm_vga_snapshot *, unsigned *width, unsigned *height);
+int dosvm_vga_snapshot_row(struct dosvm_vga_snapshot *, unsigned y, uint32_t *xrgb);
 void dosvm_fullscreen_poll(void);
+void dosvm_sound_played(struct dosvm_key) __attribute__((weak));
 void dosvm_fullscreen_checkpoint(struct dosvm *);
 void dosvm_fullscreen_stopping(struct dosvm *);
 void dosvm_fullscreen_switch(const struct task *);
@@ -143,6 +176,7 @@ int dosvm_read(struct dosvm *, uint32_t linear, void *, unsigned bytes);
 /* f3-46: resident frames only (virtual DMA in the clock work): never pages
  * in or allocates; -EAGAIN when a pool page is not resident. */
 int dosvm_read_resident(struct dosvm *, uint32_t linear, void *, unsigned bytes);
+int dosvm_write_resident(struct dosvm *, uint32_t linear, const void *, unsigned bytes);
 int dosvm_write(struct dosvm *, uint32_t linear, const void *, unsigned bytes);
 int dosvm_set_a20(struct dosvm *, bool enabled);
 typedef int (*dosvm_port_handler)(struct dosvm *, uint16_t, unsigned, bool, uint32_t *, void *);
@@ -190,6 +224,11 @@ void dosvm_client_poll(void);
  * the SYSTEM teardown context after the session left ACTIVE. Returns the
  * number of VMs still retained for a later retry. */
 unsigned dosvm_session_revoke(uint32_t session);
+/* fx-sessionr3: VMs of the session not yet contained (guest may run, task
+ * alive, full-screen owner or input focus); nonblocking. A busy binding is
+ * contained by dosvm_session_revoke (stopped, unfocused, revoked) and its
+ * resources wait for the owner's call to return. */
+unsigned dosvm_session_running(uint32_t session);
 struct dosvm *dosvm_client_first(uint32_t *owner_pid);
 void dosvm_expect(struct dosvm *, const char *name);   /* resets the verdict latch */
 /* f3-06: the 80x25 text cells latched when the expected verdict line

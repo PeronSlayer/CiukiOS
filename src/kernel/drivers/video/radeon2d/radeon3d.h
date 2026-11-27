@@ -4,6 +4,7 @@
 #ifndef CIUKI_RADEON3D_PRIVATE_H
 #define CIUKI_RADEON3D_PRIVATE_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "engine.h"
 /* D16 pipeline only: shared stencil flags are not implemented here. */
 #define RADEON3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
@@ -19,7 +20,13 @@ struct radeon3d_memory {
     int (*enter)(void *, uint32_t);
     void (*leave)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, precision
+ * probe) and the envelopes they qualified (1/16-pixel grid, 1/w range, mip
+ * gradient) gate features only when set (host tests); diagnostics otherwise. */
+extern bool radeon3d_precision_gate;
 struct radeon3d_device {
+    struct render3d_qualification *qualification;
     struct radeon_engine *engine;
     struct radeon3d_memory memory;
     struct render3d_extent heap;
@@ -34,14 +41,31 @@ struct radeon3d_device {
     uint32_t mode_width, mode_height;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us;
     struct render3d_service *consumer;
+    /* fx-gap61: the Linux DRI1 radeon port (mesa_owner.h), absent until the
+     * CP firmware and chip identity are prepared for this generation. */
+    struct radeon_mesa_owner *mesa_owner;
     void (*lost_notify)(void *);
     uint64_t writes, triangles, copies, fifo_waits;
     uint64_t slice_started;
     uint32_t failed_phase, expected, actual, guard_offset;
     uint32_t saved[RADEON3D_STATE_MAX], saved_2d[6];
+    /* fx-3dquar (render3d_contained): RADEON3D_DIRTY_STATE while the saved
+     * 3D state list and the six 2D GMC registers may differ from the saved
+     * values (phase 3 until restore_state verified them after an idle
+     * proof). refused: a contained qualification failure (3D off for this
+     * boot, 2D and claims kept); contained: the last loss or refusal left
+     * the engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained;
+    /* The job found the state unreadable (all ones) before any write: no
+     * idle proof of the shared engine, so its failure is not contained. */
+    bool unproved;
 };
+#define RADEON3D_DIRTY_STATE 1u
 /* Vertex serialization fixtures (no hardware access). */
 uint32_t radeon3d_fixed_ieee(uint32_t value, unsigned fractional);
 uint32_t radeon3d_signed_ieee(int32_t value);
@@ -65,4 +89,8 @@ void radeon3d_bind_vfs(struct vfs *);
 void radeon3d_boot_diagnostic(struct radeon_engine *, const struct fb_device *);
 int radeon3d_owner_stop(struct radeon_engine *);
 int radeon3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+/* fx-gap61: the Mesa DRM port shares this owner's qualified heap mapping. */
+struct vfs;
+volatile uint8_t *radeon3d_owner_heap(uint32_t, struct render3d_extent *, struct radeon_engine **, struct vfs **);
+void radeon3d_owner_bind_mesa(struct radeon_mesa_owner *);
 #endif

@@ -7,8 +7,8 @@ ntfs-3g tools' manifest (ntfsls/ntfscat), never with the parser's own output.
 
 SPDX-License-Identifier: GPL-2.0-only
 """
+import ctypes
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shutil
@@ -20,6 +20,9 @@ OUT = ROOT / "build/host/ntfs"
 WORK = ROOT / "build/host/ntfs-vfs"
 SPEC = importlib.util.spec_from_file_location("ntfs_fixtures", ROOT / "scripts/test/ntfs_fixtures.py")
 FIX = importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(FIX)
+# fx-ntfswrite: the chkdsk-style checker of the NTFS write tests.
+SPEC_CHK = importlib.util.spec_from_file_location("ntfs_chkdsk", ROOT / "tests/host/ntfs_chkdsk.py")
+CHK = importlib.util.module_from_spec(SPEC_CHK); SPEC_CHK.loader.exec_module(CHK)
 
 SOURCES = ["tests/host/fs/test_ntfs.c", "src/kernel/fs/fs_port.c", "src/kernel/fs/blkreq.c", "src/kernel/fs/cache.c",
            "src/kernel/fs/partition.c", "src/kernel/fs/path.c", "src/kernel/fs/fat.c",
@@ -37,12 +40,8 @@ class NtfsVfs(unittest.TestCase):
     def setUpClass(cls):
         absent = [t for t in (*FIX.TOOLS, "clang") if not shutil.which(t)]
         if absent: raise unittest.SkipTest("NTFS fixture tools missing: " + ", ".join(absent))
-        script_hash = FIX.sha(ROOT / "scripts/test/ntfs_fixtures.py")
-        marker = OUT / "generator.sha256"
-        if not marker.exists() or marker.read_text().strip() != script_hash:
-            cls.manifest = FIX.build(OUT)
-            marker.write_text(script_hash + "\n")
-        else: cls.manifest = json.loads((OUT / "manifest.json").read_text())
+        # Built once per generator under a lock shared with the other NTFS modules.
+        cls.manifest = FIX.shared(OUT)
         cls.fixtures = {r["kind"]: r for r in cls.manifest["fixtures"]}
         WORK.mkdir(parents=True, exist_ok=True)
         cls.binary = WORK / "test_ntfs"
@@ -83,7 +82,9 @@ class NtfsVfs(unittest.TestCase):
         return rows
 
     def test_trees_hashes_and_listings_match_independent_manifest(self):
-        for kind in ("clean", "fragmented", "negative", "mft-fragmented", "tail", "names", "attributes", "cluster-512"):
+        # fx-ntfswrite round 2: the compressed kind too (LZNT1 read).
+        for kind in ("clean", "fragmented", "negative", "mft-fragmented", "tail", "names", "attributes", "cluster-512",
+                     "compressed"):
             with self.subTest(kind=kind):
                 actual = self.tree(kind); self.assertEqual((actual["M"]["error"], actual["M"]["diagnostic"]), (0, "ntfs"))
                 expected, omitted = FIX.vfs_view(self.fixtures[kind])
@@ -108,7 +109,7 @@ class NtfsVfs(unittest.TestCase):
         self.assertTrue(actual["F"]["/" + "n" * 240 + ".txt"]["alias"].startswith("NNNNNN~"))
 
     def test_unsupported_and_damaged_files_are_listed_but_never_opened(self):
-        for kind, name, status in (("compressed", "/compressed.bin", -95), ("encrypted", "/allocated.bin", -95),
+        for kind, name, status in (("encrypted", "/allocated.bin", -95),
                                    ("reparse", "/allocated.bin", -95), ("runlist", "/allocated.bin", -5),
                                    ("attribute-list", "/fragment.bin", -5)):
             with self.subTest(kind=kind):
@@ -120,10 +121,134 @@ class NtfsVfs(unittest.TestCase):
         actual = self.tree("sparse")
         self.assertEqual(actual["L"]["/huge.bin"], (1 << 32) + 65537)
 
-    def test_large_directory_exceeds_view_bound_explicitly(self):
+    def test_large_directory_lists_every_entry(self):
+        # fx-usbstick round 2: no directory entry limit (f4-04 refused /many
+        # with ENOSPC); every entry is listed, hashed and matches ntfs-3g.
         actual = self.tree("large")
-        self.assertEqual(actual["E"]["/many"], -28)           # ENOSPC, never a truncated listing
-        self.assertEqual(actual["M"]["error"], 0)
+        self.assertEqual((actual["M"]["error"], actual["E"]), (0, {}))
+        expected, omitted = FIX.vfs_view(self.fixtures["large"])
+        expected = {path: oracle for path, oracle in expected.items() if oracle != "directory"}
+        self.assertEqual(sorted(actual["F"]), sorted(expected))
+        self.assertEqual(sum(path.startswith("/many/") for path in actual["F"]), self.fixtures["large"]["entries"])
+        for path, oracle in expected.items():
+            if oracle is not None:
+                self.assertEqual({"size": actual["F"][path]["size"], "sha256": actual["F"][path]["sha256"]}, oracle, path)
+
+    def test_ten_thousand_entry_directory(self):
+        """fx-usbstick round 2: 10,000 files in one folder, written by
+        libntfs-3g into a mkntfs image (50 with a stored DOS name), listed
+        through the production view exactly once and checked against ntfsls;
+        then a listing continues while files are created and removed through
+        the VFS, and ntfsls/ntfsfix -n read the result back."""
+        work = ROOT / "build/host/bigdir"; work.mkdir(parents=True, exist_ok=True)
+        volume, disk, names = work / "ntfs-10000.vol", work / "ntfs-10000.disk", work / "ntfs-10000.txt"
+        with volume.open("wb") as f: f.truncate(64 << 20)
+        subprocess.run(["mkntfs", "-F", "-q", "-T", "-s", "512", "-c", "4096", "-p", "0", "-H", "16", "-S", "63",
+                        str(volume)], check=True, capture_output=True)
+        host = FIX.HostNtfs(volume); lib = host.lib; aliases = {}; files = []; with_data = []
+        host.directory("many"); parent = host.inode("/many")
+        for i in range(10000):
+            name = (f"Fotograf\u00eda \u00f1 {i:05d}.jpg" if i % 1000 == 999 else
+                    f"Holiday photo {i:05d}.jpeg" if i % 2 else f"DSC{i:05d}.JPG")
+            files.append(name)
+            if i % 1000 == 0: with_data.append((name, f"entry {i:05d}\n".encode())); continue  # ntfscp below
+            utf = ctypes.create_string_buffer(name.encode("utf-16le"))
+            node = lib.ntfs_create(parent, 0, utf, len(name), 0o100000)
+            self.assertTrue(node, name)
+            if i % 200 == 1:
+                dos = f"HP{i:06d}.JPE"; aliases[name] = dos
+                # Closes both inodes (ntfs-3g dir.h); the parent is reopened.
+                self.assertEqual(lib.ntfs_set_ntfs_dos_name(node, parent, dos.encode(), len(dos), 0), 0, name)
+                parent = host.inode("/many")
+            else: self.assertEqual(lib.ntfs_inode_close(node), 0)
+        self.assertEqual(lib.ntfs_inode_close(parent), 0); host.close()
+        for name, data in with_data: FIX.populate(volume, work / "payload.tmp", "/many/" + name, data)
+        def ntfsls(dos=False):  # ntfs-3g's own listing, without "." and ".."
+            return [r["name"] for r in FIX.listing(volume, "/many", dos=dos) if r["name"] not in (".", "..")]
+        self.assertEqual(sorted(ntfsls()), sorted(files))
+        stored = set(ntfsls(dos=True))
+        self.assertTrue(set(aliases.values()) <= stored)
+        names.write_text("".join(f"A\t{n}\t{aliases[n]}\n" if n in aliases else n + "\n" for n in files), encoding="utf-8")
+        FIX.disk_image(volume, disk)
+        env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"}
+        result = subprocess.run([str(self.binary), str(disk), "bigdir", str(names)], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertIn("PASS bigdir", result.stdout)
+        result = subprocess.run([str(self.binary), str(disk), "bigdir-rw", str(names)], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:])
+        self.assertIn("PASS bigdir-rw", result.stdout)
+        with disk.open("rb") as src, volume.open("wb") as dst:
+            src.seek(2048 * 512); shutil.copyfileobj(src, dst)
+        ordered = sorted(files, key=lambda n: n.encode())
+        expected = sorted({*files, *(f"zz new {k:02d}.txt" for k in range(50))} - set(ordered[6000:6050]) - set(ordered[100:150]))
+        self.assertEqual(sorted(ntfsls()), expected)
+        check = subprocess.run(["ntfsfix", "-n", str(volume)], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        shutil.rmtree(work)
+
+    def test_seventy_thousand_entry_directory(self):
+        """fx-usbstick round 2: a folder past the NTFS core's former limits
+        (65,536 index entries walked, 4,096 index blocks): 70,000 files with
+        66-character names written by libntfs-3g, listed exactly once through
+        the production view (mode bigdir), checked against ntfsls."""
+        work = ROOT / "build/host/bigdir70k"; work.mkdir(parents=True, exist_ok=True)
+        volume, disk, names = work / "ntfs-70000.vol", work / "ntfs-70000.disk", work / "ntfs-70000.txt"
+        with volume.open("wb") as f: f.truncate(320 << 20)
+        subprocess.run(["mkntfs", "-F", "-q", "-T", "-s", "512", "-c", "4096", "-p", "0", "-H", "16", "-S", "63",
+                        str(volume)], check=True, capture_output=True)
+        host = FIX.HostNtfs(volume); lib = host.lib; files = []
+        host.directory("many"); parent = host.inode("/many")
+        for i in range(70000):
+            name = "DSC00000.JPG" if not i else f"Holiday photo from the summer trip to the seaside number {i:05d}.jpeg"
+            files.append(name)
+            if not i: continue  # ntfscp below, with data
+            utf = ctypes.create_string_buffer(name.encode("utf-16le"))
+            node = lib.ntfs_create(parent, 0, utf, len(name), 0o100000)
+            self.assertTrue(node, name)
+            self.assertEqual(lib.ntfs_inode_close(node), 0)
+        self.assertEqual(lib.ntfs_inode_close(parent), 0); host.close()
+        FIX.populate(volume, work / "payload.tmp", "/many/DSC00000.JPG", b"entry 00000\n")
+        listed = [r["name"] for r in FIX.listing(volume, "/many") if r["name"] not in (".", "..")]
+        self.assertEqual(sorted(listed), sorted(files))
+        # More index blocks than the former 4,096 (16 MiB of $I30 at 4 KiB).
+        info = subprocess.run(["ntfsinfo", "-F", "/many", str(volume)], capture_output=True, text=True)
+        names.write_text("".join(n + "\n" for n in files), encoding="utf-8")
+        FIX.disk_image(volume, disk)
+        env = {**os.environ, "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1", "UBSAN_OPTIONS": "halt_on_error=1"}
+        result = subprocess.run([str(self.binary), str(disk), "bigdir", str(names)], capture_output=True, text=True, env=env)
+        self.assertEqual(result.returncode, 0, result.stdout[-3000:] + result.stderr[-3000:] + info.stdout[-2000:])
+        self.assertIn("PASS bigdir", result.stdout)
+        self.assertIn("listed=70000 once=70000", result.stdout)
+        # libntfs-3g moved this folder's $INDEX_ROOT to an extension record
+        # (attribute list). fx-ntfswrite: the write engine edits the root in
+        # the record that holds it (round 2 refused these changes with
+        # EOPNOTSUPP): create and delete there succeed, other folders stay
+        # writable, and the volume checks clean (ntfsfix, the checker).
+        d = CHK.Volume(str(volume))
+        try:
+            number = next(r["inode"] for r in FIX.listing(volume, "/") if r["name"] == "many")
+            base = d.raw_record(number)
+            self.assertFalse(d.attr(base, 0x90, "$I30"), "root still in the base record")
+        finally: d.close()
+        harness = work / "ntfs_rw_harness"
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                        "-DFS_HOST", "-D_POSIX_C_SOURCE=200809L", "-I", str(ROOT / "src/kernel/include"),
+                        str(ROOT / "tests/host/fs/ntfs_rw_harness.c"), str(ROOT / "src/kernel/fs/ntfs_ro.c"),
+                        str(ROOT / "src/kernel/lib/sha256.c"), "-o", str(harness)], check=True, capture_output=True)
+        run = subprocess.run([str(harness), str(volume), "create", "/many/zz new.txt",
+                              "rm", "/many/" + files[1], "create", "/elsewhere.txt", "umount"],
+                             capture_output=True, text=True, env=env)
+        self.assertEqual([l for l in run.stdout.splitlines() if l.startswith(("OK ", "ERR "))],
+                         ["OK create 0", "OK rm 0", "OK create 0", "OK umount 0"], run.stdout[-2000:] + run.stderr[-2000:])
+        check = subprocess.run(["ntfsfix", "-n", str(volume)], capture_output=True, text=True)
+        self.assertEqual(check.returncode, 0, check.stdout + check.stderr)
+        listed = {r["name"] for r in FIX.listing(volume, "/many")} - {".", ".."}
+        self.assertEqual(listed, (set(files) - {files[1]}) | {"zz new.txt"})
+        # Problems only: DSC00000.JPG was written by ntfscp, and libntfs-3g
+        # (inode.c ntfs_inode_sync_file_name) refreshes the index copy of its
+        # duplicated information but only the allocated size of the record's.
+        self.assertEqual(CHK.check(str(volume))[0], [])
+        shutil.rmtree(work)
 
     def test_behaviors(self):
         for kind in ("clean", "names", "attributes", "compressed", "encrypted", "reparse", "runlist",

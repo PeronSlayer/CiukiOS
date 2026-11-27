@@ -48,6 +48,8 @@ int usleep(useconds_t);
 int getpagesize(void);
 long sysconf(int);
 int getentropy(void *,size_t);
+/* fx-threadprio: POSIX nice(); <sys/resource.h> documents the mapping. */
+int nice(int);
 int pipe(int [2]);
 int chown(const char *,uid_t,gid_t);
 int setuid(uid_t);

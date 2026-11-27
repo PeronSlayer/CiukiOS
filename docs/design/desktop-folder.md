@@ -1,5 +1,36 @@
 # Desktop folder (f2-42)
 
+## FX acceptance round 2 E: AutoPlay with an open application
+
+Research checked 2026-10-29: Microsoft's
+[Enabling and Disabling AutoRun](https://learn.microsoft.com/en-us/windows/win32/shell/autoplay-reg)
+describes explicit cancellation by the foreground application through
+`QueryCancelAutoPlay` (Shell 4.70 and later), or Shift during insertion.
+Foreground focus itself is not cancellation. Its
+[Using and Configuring AutoPlay](https://learn.microsoft.com/en-us/windows/win32/shell/autoplay2k-using)
+describes media insertion triggering content discovery and the configured
+handler or choice dialog. The Windows 98 Resource Kit, appendix G,
+`wrkappg_1.htm`, also documents Shift to bypass AutoRun. The choice dialog
+remains CiukiOS's existing XP-style policy; this change adds no cancellation API.
+
+In acceptance run `e8ea717e`, serial lines 571–599 show generation 4 ejecting
+the first disc, generation 5 mounting the volume-sequence-0 disc successfully,
+and the desktop announcing the new disc. Files retains focus after CD Player's
+late not-responding/modal-window activity; the unconditional `focus >= 0`
+check in `autoplay.c:input_owned` prevents even submitting the next probe.
+The volume descriptor diagnostic is nonfatal. The worker is not stuck and
+the eject generation is already propagated.
+
+Decision: ordinary native/Win32 application focus must allow AutoPlay discovery,
+the prompt, and the selected action. Preserve deferral for focused shell
+windows, DOS windows, menus, active shell commands, drags and the existing
+five-second launch feedback interval. This retains command-input protection
+without requiring every ordinary application to close before another disc
+can be processed. The production AutoPlay host regression keeps Files open
+across eject/reinsert, verifies three-entry probes and a prompt for each new
+generation, and verifies a selected action with Files still focused. Existing
+launch-input, Shift, stale-generation and preference tests remain applicable.
+
 ## F2-80: asynchronous browser and media snapshots
 
 Research before implementation (2026-10-17): POSIX

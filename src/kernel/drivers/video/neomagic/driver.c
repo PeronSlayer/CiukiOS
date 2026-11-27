@@ -1,11 +1,13 @@
 /* Native registry/lifecycle glue; SPDX-License-Identifier: GPL-2.0-only.
  * Engine/cursor origins and complete notices: engine.c, cursor.c, regs.h. */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "neo.h"
 
 static struct neo_engine engine;
@@ -26,9 +28,9 @@ static bool safe_extent(uint32_t base,uint32_t size)
 {
     if (base<0x100000 || !size || size>UINT32_MAX-base) return false;
     uint64_t end=(uint64_t)base+size;
-    if (base<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (base<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && base<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -48,7 +50,7 @@ static const struct pci_func *qualified(const struct fb_device *d)
     const struct display_driver *const table[]={&neomagic_driver};
     if (display_driver_select(d,table,1,&p)!=&neomagic_driver || !probe(p) ||
         !neo_geometry(d) || d->size>neo_vram(p->device) ||
-        d->size>g_boot.display.vram_bytes) return NULL;
+        d->size>bootinfo_get()->display.vram_bytes) return NULL;
     uint32_t mmio=p->bar[1]&~15u, fb=p->bar[0]&~15u;
     if (!safe_extent(mmio,NEO_MMIO_BYTES) || !safe_extent(fb,neo_vram(p->device)) ||
         (mmio<(uint64_t)fb+neo_vram(p->device) && (uint64_t)mmio+NEO_MMIO_BYTES>fb)) return NULL;
@@ -69,9 +71,9 @@ static void write_register(void *ctx,unsigned reg,uint32_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
     uint64_t cycles=ktime_cycles();
-    return cycles/g_tsc_per_ms*1000+cycles%g_tsc_per_ms*1000/g_tsc_per_ms;
+    return cycles/ktime_tsc_per_ms()*1000+cycles%ktime_tsc_per_ms()*1000/ktime_tsc_per_ms();
 }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static bool hide_cursor(void *ctx)
@@ -120,7 +122,7 @@ static bool transport(const struct pci_func *p,const struct fb_device *d)
     /* Cursor address permutation has twelve 1 KiB address bits. Keep the
      * cursor below 4 MiB also on NM2380; never trust guessed firmware VRAM. */
     uint32_t limit=neo_vram(p->device);
-    if (limit>g_boot.display.vram_bytes) limit=g_boot.display.vram_bytes;
+    if (limit>bootinfo_get()->display.vram_bytes) limit=bootinfo_get()->display.vram_bytes;
     if (limit>0x400000u) limit=0x400000u;
     if (limit>=PAGE_SIZE) {
         cursor_offset=PAGE_ALIGN_DOWN(limit-PAGE_SIZE);
@@ -237,34 +239,35 @@ static void record(void)
 }
 /* Keep the Part A legacy marker fail-closed. A nonempty legacy marker from
  * ANY driver is retained. Keyed storage/migration remains Part B's job. */
-#define ATTEMPT_PATH "C:/system/settings/accel.cfg"
-static struct vfs_table marker_table;
+#define ATTEMPT_LEAF "accel.cfg" /* in the SETTINGS folder (system_settings_path) */
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2);
+    char path[80]; if (!system_settings_path(path,sizeof(path),"C:",ATTEMPT_LEAF)) return -EINVAL;
+    int e=vfs_table_open(vfs,&marker_table,2);
     if (e) return e;
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&marker_table,ATTEMPT_PATH,&entry);
+        e=vfs_stat(marker_table,path,&entry);
         if (!e && entry.size) { reason="previous_attempt"; e=-EIO; goto out; }
         if (e && e!=-FS_ENOENT) goto out;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto out; }
-    int fd=vfs_open(&marker_table,ATTEMPT_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto out; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         static const char value[]="accel=attempt\ndriver=neomagic\n";
         size_t done=0;
-        e=vfs_write(&marker_table,fd,value,sizeof(value)-1,&done);
+        e=vfs_write(marker_table,fd,value,sizeof(value)-1,&done);
         if (!e && done!=sizeof(value)-1) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 out:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)
@@ -299,7 +302,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned step=0;step<4 && !e;step++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!step) e=ops->cursor_set(ops->ctx,&transparent);
         else if (step==1) e=ops->cursor_move(ops->ctx,-1,-1);
         else e=ops->cursor_show(ops->ctx,step==2);
@@ -307,8 +310,19 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     int hidden=ops->cursor_show(ops->ctx,false);
     return e ? e : hidden;
 }
+/* fx-kmod K2 (KM3, KM10.5, section 11): NEOMAGIC.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across starts (the register window and the cursor page). The settled stop already
+ * revoked every alias and released the claims; an unsettled stop keeps the
+ * binding QUARANTINED and never reaches exit, and the guard keeps the windows then. */
+void neomagic_module_exit(void)
+{
+    if (registers || cursor_mapping || reg_claim>=0 || port_claim>=0 || cursor_claim>=0) return;
+    if (register_window) vmm_release_mmio(register_window,NEO_MMIO_BYTES);
+    if (cursor_window) vmm_release_mmio(cursor_window,PAGE_SIZE);
+    register_window=cursor_window=0;
+}
 const struct display_driver neomagic_driver={
-    .id="neomagic",.attempt_files={ATTEMPT_PATH},.name="NeoMagic MagicGraph",.matches=matches,.match_count=ARRAY_SIZE(matches),
+    .id="neomagic",.attempt_files={ATTEMPT_LEAF},.name="NeoMagic MagicGraph",.matches=matches,.match_count=ARRAY_SIZE(matches),
     .framebuffer_bar=0,.probe=probe,.eligible=eligible,.start=start,.fallback=fallback,
     .attempt_begin=attempt_begin,.attempt_end=attempt_end,.attempt_failed=attempt_failed,
     .record=record,.quarantine=quarantine,.summary=summary,.snapshot=snapshot,

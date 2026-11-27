@@ -1,0 +1,16 @@
+fx-browser2-ui round 5 (CiukiOS, 2026-11-19): the page's icon in the tab strip.
+
+The framebuffer front end did not provide gui_window_table.set_icon, so the core's favicon (browser_window_favicon_callback:
+the <link rel="icon"> or /favicon.ico fetch, and set_icon(window, NULL) when a navigation starts) went to the core's no-op
+default. The table now names ciuki_chrome_icon (sdk/netsurf/port/chrome.c), which keeps the icon, reduced to 16x16, with the
+tab that owns the window; the tab strip draws it before the title, dimmed for an unloaded tab.
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -2482,6 +2482,7 @@
+ 	.event = gui_window_event,
+ 
+ 	.set_title = ciuki_chrome_title,
++	.set_icon = ciuki_chrome_icon,
+     .file_gadget_open = ciuki_chrome_file,
+ 	.set_url = gui_window_set_url,
+ 	.set_status = gui_window_set_status,

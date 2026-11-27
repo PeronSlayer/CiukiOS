@@ -59,19 +59,36 @@ struct gl_texgen {
 };
 struct gl_context {
   struct gl_census *census;
+  void *mesa_private;
+  unsigned capability; /* Private, read-only driver capability context. */
+  unsigned mesa_selected; /* Provider selection is permanent for this HGLRC. */
+  /* fx-voodoo12 round 3: a context of WineD3D's second adapter, the 3D
+   * add-in board (gl_caps_context_board, gl_board_context): served only by
+   * the board's module, never by the primary adapter's or the software
+   * provider. */
+  unsigned board_adapter;
   struct gl_hw_context *hardware;
   unsigned hardware_failed; /* Permanent for this HGLRC, including resize/rebind. */
+  const char *path_reason;
+  unsigned path_hardware;
   struct gl_snapshot *attributes, *client_attributes;
   unsigned attribute_depth, client_depth;
   HGLRC handle;
   HDC dc;
   unsigned tid, format;
-  unsigned depth_bits, stencil_bits, doublebuffer, clear_stencil;
+  unsigned depth_bits, stencil_bits, alpha_bits, doublebuffer, clear_stencil;
+  /* fx-t31: polygon-offset unit of the qualified device for this context's
+   * 24-bit depth (gl_hw_caps.depth_unit), 1 for one step. Once a hardware
+   * target was used its depth words have the device's resolution, so the
+   * unit and the scalar path's matching quantization (sw.depth24_bits)
+   * stay for the context's life. */
+  unsigned depth_unit;
   unsigned draw_buffer, read_buffer;
   uint32_t *back_color, *front_color;
   GLContext tiny;
   ZBuffer *zb;
   struct sw_state sw;
+  struct sw_statistics sw_statistics;
   struct gl_share *share;
   unsigned active, client;
   struct sw_texture defaults[2][2], *binding[2][2];
@@ -98,7 +115,22 @@ struct gl_context {
   M4 *texture_base[2], *texture_ptr[2];
   int primitive, locked_first, locked_count;
   unsigned frames, leased_window;
-  unsigned gamma_registered, gamma_valid, gamma_serial, gamma_token, gamma_generation;
+  /* fx-glwindow: the window's GPU region (user32 w32_user_gl_window):
+   * state 0 none, 1 granted, 2 swapping; off after a refusal or a frame the
+   * GPU could not swap (the window stays on the RAM path). */
+  unsigned gpu_window_state, gpu_window_off, gpu_window_handle, gpu_window_generation;
+  unsigned gpu_window_w, gpu_window_h;
+  /* fx-glwindow: the static-Mesa context swaps into the window's GPU
+   * region (its DRM token is the drawable handle, not a lease). */
+  unsigned mesa_window;
+  unsigned mesa_present_source;
+  unsigned mesa_independent_planes;
+  unsigned logged_present_path;
+  uint64_t logged_presents;
+  unsigned gamma_registered, gamma_blocked, gamma_valid, gamma_serial, gamma_token, gamma_generation;
+  /* fx-d3dsav round 2: the kernel refused the hardware ramp on the Mesa
+   * lease gamma_token/gamma_generation (not retried for that lease). */
+  unsigned gamma_hw_refused;
   HBITMAP back;
   /* f7-14 completion accounting shared by SwapBuffers and the native frame
    * boundary: draws/clears executed by the provider versus the scalar path,
@@ -106,14 +138,50 @@ struct gl_context {
    * frame_* counts reset at each frame boundary. */
   uint64_t hardware_draws, software_draws, refusals, fallbacks;
   uint64_t frame_hardware_draws, frame_software_draws;
+  /* fx-gl-fallback (Mesa classic-driver Fallback / swrast model): a state
+   * the provider cannot express is drawn on the CPU for that draw only;
+   * the hardware context stays. refused_draws counts those draws,
+   * transitions the hardware-to-CPU switches they caused (each costs a
+   * synchronised copy and a later re-upload). cpu_frame: the current frame
+   * runs whole on the CPU (hysteresis), cpu_frames frames remain of it,
+   * cpu_backoff is the next length (doubling to a bound, never permanent).
+   * frame_base/window_base: counter snapshots at the last frame boundary
+   * and at the start of the per-second record window. refused_state:
+   * signatures of the distinct refused states already logged. */
+  uint64_t refused_draws, transitions, cpu_frame_count;
+  unsigned cpu_frame, cpu_frames, cpu_backoff;
+  uint64_t frame_base[4], window_base[5], window_ms, frame_log_ms;
+  unsigned window_frames;
+  uint32_t refused_state[32];
+  unsigned refused_states, refused_states_unlogged;
+  /* fx-q3-savage: back-pressure losses (a bounded wait or transfer that
+   * still answered ETIMEDOUT/EAGAIN/EBUSY on a healthy device): the context
+   * is closed, replayed and reopened at the next call instead of retiring
+   * the hardware path. transient_losses counts them since the last proven
+   * completion; past GL_HW_TRANSIENT_LOSSES the device counts as hung. */
+  unsigned transient_losses;
+  uint64_t losses;
 };
 int gl_target(HDC, unsigned *, unsigned *, unsigned *);
 void gl_census_open(struct gl_context *);
+void gl_wgl_record(const char *, const char *, HDC, HGLRC, unsigned);
+void gl_sw_record(const struct gl_context *, int);
+void gl_hw_loss_record(const struct gl_context *, unsigned line, int code, int permanent);
+void gl_hw_refusal_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);
+void gl_hw_refused_state_record(struct gl_context *, unsigned, const struct sw_vertex *, const char *);
+void gl_hw_draw_record(struct gl_context *, uint64_t now, const uint64_t delta[5]);
+void gl_hw_frame_record(struct gl_context *, uint64_t hardware, uint64_t refused, uint64_t transitions);
+uint64_t gl_now_ms(void);
+/* fx-glqual: a bounded pause of the calling thread (no clock: no pause). */
+void gl_pause_ms(unsigned);
+void gl_hw_admission_record(const struct gl_context *, const char *, unsigned, uint64_t);
 void gl_census_draw(struct gl_context *, const struct sw_vertex *);
 void gl_census_clear(struct gl_context *, unsigned);
 void gl_census_frame(struct gl_context *);
 void gl_census_other(struct gl_context *);
 void gl_census_close(struct gl_context *);
+void gl_census_exit(struct gl_context *);
+void gl_debug_write(const char *, unsigned);
 void gl_prepare_present(struct gl_context *, HDC);
 int gl_refresh_target(struct gl_context *, HDC);
 void gl_select_buffer(struct gl_context *);
@@ -125,6 +193,11 @@ void gl_render_size(unsigned *, unsigned *);
 void gl_release_present(struct gl_context *);
 BOOL gl_present(struct gl_context *, int);
 struct gl_context *gl_current(void);
+void *gl_wgl_extension(const char *);
+int gl_swap_wait(struct gl_context *);
+void gl_swap_completed(struct gl_context *);
+void gl_swap_shutdown(void);
+
 void gl_error(struct gl_context *, unsigned);
 void *gl_alloc(unsigned);
 void gl_dealloc(void *);

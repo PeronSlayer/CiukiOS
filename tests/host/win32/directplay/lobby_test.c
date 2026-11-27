@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <setjmp.h>
 #define COBJMACROS
 #define INITGUID
 #include "lobby-under-test.c"
@@ -46,7 +47,9 @@ struct os_object { int refs,signal,kind; };
 struct os_handle { int live,object,remote; };
 static struct os_object objects[256];
 static struct os_handle os[256];
-static int os_count,failure,reserved,terminated;
+static int os_count,failure,reserved,terminated,module_refs;
+static jmp_buf worker_done;
+static HANDLE lobby_notification;
 static DWORD launched_id;
 static LPTHREAD_START_ROUTINE worker_callback;
 static void *worker_argument;
@@ -76,12 +79,32 @@ DWORD WINAPI ResumeThread(HANDLE thread) {os_get(thread);assert(reserved&&saved_
 HANDLE WINAPI CreateThread(SECURITY_ATTRIBUTES *a,SIZE_T stack,LPTHREAD_START_ROUTINE callback,void *arg,DWORD flags,DWORD *id) {
  (void)a;(void)stack;(void)flags;if(failure==7)return NULL;assert(!worker_callback);worker_callback=callback;worker_argument=arg;*id=99;return os_new(3);
 }
+DWORD WINAPI WaitForSingleObject(HANDLE handle,DWORD timeout) {
+ assert(timeout==0);return objects[os_get(handle)->object].signal?WAIT_OBJECT_0:WAIT_TIMEOUT;
+}
 DWORD WINAPI WaitForMultipleObjects(DWORD count,const HANDLE *handles,BOOL all,DWORD timeout) {
- assert(!all&&timeout==INFINITE&&(count==2||count==3));for(unsigned i=0;i<count;i++){struct os_handle *h=os_get(handles[i]);if(objects[h->object].signal)return WAIT_OBJECT_0+i;}
+ assert(!all&&timeout==INFINITE&&(count==3||count==4));for(unsigned i=0;i<count;i++){struct os_handle *h=os_get(handles[i]);if(objects[h->object].signal)return WAIT_OBJECT_0+i;}
  return WAIT_OBJECT_0+count-1; /* Child reads settings, then exits in the model. */
 }
+BOOL WINAPI GetModuleHandleExW(DWORD flags,const WCHAR *address,HMODULE *module) {
+ assert(flags==GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS && address);if(failure==10)return FALSE;
+ module_refs++;*module=(HMODULE)123;return TRUE;
+}
+BOOL WINAPI FreeLibrary(HMODULE module) {assert(module==(HMODULE)123&&module_refs);module_refs--;return TRUE;}
+void WINAPI FreeLibraryAndExitThread(HMODULE module,DWORD code) {assert(!code);FreeLibrary(module);longjmp(worker_done,1);}
 BOOL DPLAYX_AnyLobbiesWaitingForConnSettings(void) {return FALSE;}
 BOOL DPLAYX_CreateLobbyApplication(DWORD id) {assert(id==launched_id);if(failure==2)return FALSE;assert(!reserved);reserved=1;return TRUE;}
+HRESULT DPLAYX_SetLobbyMessageEvent(DWORD flags,DWORD id,HANDLE event) {
+ assert(!flags && id==launched_id && reserved);if(event)os_get(event);lobby_notification=event;return DP_OK;
+}
+BOOL DPLAYX_LobbySystemMessage(DWORD id,DWORD type) {
+ assert(id==launched_id);assert(type==DPLSYS_CONNECTIONSETTINGSREAD||type==DPLSYS_APPTERMINATED);
+ /* The channel harness verifies the queued messages. This model retains the
+  * launch helper's externally visible notification and completed lifetime. */
+ if(lobby_notification)SetEvent(lobby_notification);
+ if(type==DPLSYS_APPTERMINATED)reserved=0;
+ return TRUE;
+}
 void DPLAYX_ReleaseLobbyApplication(DWORD id) {assert(id==launched_id);reserved=0;memset(&saved_connection,0,sizeof(saved_connection));}
 BOOL DPLAYX_SetLobbyHandles(DWORD id,HANDLE start,HANDLE death,HANDLE read) {assert(reserved&&id==launched_id);os_get(start);os_get(death);os_get(read);return failure!=6;}
 BOOL DPLAYX_SetLobbyMsgThreadId(DWORD id,DWORD thread) {assert(reserved&&id==launched_id&&thread==99);return failure!=8;}
@@ -92,9 +115,9 @@ HRESULT DPLAYX_SetConnectionSettingsA(DWORD flags,DWORD id,const DPLCONNECTION *
 }
 DPSESSIONDESC2 *DP_DuplicateSessionDesc(const DPSESSIONDESC2 *session,BOOL from,BOOL to) {(void)from;(void)to;DPSESSIONDESC2 *copy=malloc(sizeof(*copy));if(copy)*copy=*session;return copy;}
 static void finish_worker(void) {
- if(worker_callback){LPTHREAD_START_ROUTINE callback=worker_callback;worker_callback=NULL;callback(worker_argument);worker_argument=NULL;}
+ if(worker_callback){LPTHREAD_START_ROUTINE callback=worker_callback;worker_callback=NULL;if(!setjmp(worker_done))callback(worker_argument);worker_argument=NULL;}
  for(unsigned i=0;i<256;i++)if(os[i].live&&os[i].remote)CloseHandle((HANDLE)(ULONG_PTR)(i+4096));
- assert(!reserved&&!os_count);
+ assert(!reserved&&!os_count&&!module_refs);
 }
 static void launches(IDirectPlayLobbyImpl *lobby) {
  DPSESSIONDESC2 session={.dwSize=sizeof(session),.guidApplication=expected};
@@ -102,13 +125,13 @@ static void launches(IDirectPlayLobbyImpl *lobby) {
  char address[]="connection bytes";DPLCONNECTION connection={.dwSize=sizeof(connection),.lpSessionDesc=&session,.lpPlayerName=&player,.lpAddress=address,.dwAddressSize=sizeof(address)};
  DWORD id=0;assert(IDirectPlayLobby3AImpl_RunApplication(&lobby->IDirectPlayLobby3A_iface,0,&id,&connection,NULL)==DP_OK);
  assert(id==launched_id&&reserved&&!strcmp(saved_short,"player")&&!memcmp(address,saved_address,sizeof(address)));finish_worker();
- for(failure=1;failure<=9;failure++) {
+ for(failure=1;failure<=10;failure++) {
   id=77;assert(FAILED(IDirectPlayLobby3AImpl_RunApplication(&lobby->IDirectPlayLobby3A_iface,0,&id,&connection,NULL)));assert(!id);finish_worker();assert(!open_handles);
  }
  failure=0;
  HANDLE notification=CreateEventW(NULL,TRUE,FALSE,NULL);
  assert(IDirectPlayLobby3AImpl_RunApplication(&lobby->IDirectPlayLobby3A_iface,0,&id,&connection,notification)==DP_OK);
- LPTHREAD_START_ROUTINE notify_worker=worker_callback;worker_callback=NULL;notify_worker(worker_argument);worker_argument=NULL;
+ LPTHREAD_START_ROUTINE notify_worker=worker_callback;worker_callback=NULL;if(!setjmp(worker_done))notify_worker(worker_argument);worker_argument=NULL;
  assert(objects[os_get(notification)->object].signal);CloseHandle(notification);finish_worker();
  player.lpszShortName=L"wide player";
  assert(IDirectPlayLobby3Impl_RunApplication(&lobby->IDirectPlayLobby3_iface,0,&id,&connection,NULL)==DP_OK);assert(!strcmp(saved_short,"wide player"));finish_worker();
@@ -130,5 +153,5 @@ int main(void) {
  assert(DPL_Unregister(0,&expected)==DP_OK);assert(!open_handles);
  app.lpszApplicationName=L"invalid\\child";assert(DPL_Register(0,&app,FALSE)==DPERR_INVALIDPARAMS);
  assert(DPL_Register(0,NULL,FALSE)==DPERR_INVALIDPARAMS);assert(DPL_Unregister(1,&expected)==DPERR_INVALIDPARAMS);
- puts("PASS patched Wine lobby: A/W registration, fields/GUIDs, enumeration/callback stop, unregistration, A/W RunApplication/settings handoff, worker/remote handle lifetime, nine launch failure stages, and key lifetime");fflush(stdout);return 0;
+ puts("PASS patched Wine lobby: A/W registration, fields/GUIDs, enumeration/callback stop, unregistration, A/W RunApplication/settings handoff, worker/remote handle lifetime, ten launch failure stages, and key lifetime");fflush(stdout);return 0;
 }

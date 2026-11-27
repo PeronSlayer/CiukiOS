@@ -15,7 +15,9 @@
 #define sw_base_format reference_base_format
 unsigned reference_base_format(unsigned);
 #define mip_lod reference_unused_mip_lod
+#define SW_SCALAR_ONLY 1
 #include "../../../../sdk/libgl/software/renderer.c"
+#undef SW_SCALAR_ONLY
 #undef mip_lod
 /* Retain the division-based footprint/LOD oracle from before amendment 1. */
 static int mip_lod(const struct sw_texture *t, const struct gradient g[2],
@@ -282,7 +284,91 @@ void raster_reference_triangle(struct sw_state *s, const struct sw_vertex *a,
 
 /* Exercise threshold boundaries independently of the triangle traversal and
  * sampler shared above, including large-Q products and sliver fallbacks. */
+static void span_row_reset(struct sw_texture *texture) {
+  uint32_t actual[32*32]={0},expected[32*32]={0};
+  struct sw_vertex v[3]={
+    {.x=-64,.y=-16,.qw={1048576,1048576}},
+    {.x=1024,.y=-16,.uv={{365000,0}},.qw={1048576,1048576}},
+    {.x=512,.y=64,.qw={423576,423576}}};
+  struct sw_state s={.width=32,.height=32,.color=actual,.color_mask=~0u,
+    .scissor=1,.box={0,0,32,1},
+    .unit={{.enabled=1,.mode=GL_REPLACE,.texture=texture}}};
+#ifdef SW_PROFILE
+  extern uint64_t gl_profile_work(enum sw_work);
+  uint64_t individual=0;
+  for (unsigned y=0;y<3;y++) {
+    s.box[1]=y;
+    uint64_t bounds=gl_profile_work(SW_LOD_BOUND),lod=gl_profile_work(SW_LOD);
+    sw_triangle(&s,v,v+1,v+2);
+    assert(gl_profile_work(SW_LOD_BOUND)==bounds+1);
+    uint64_t evaluations=gl_profile_work(SW_LOD)-lod;
+    assert((evaluations!=0)==(y==1)); /* certified / fallback / certified */
+    individual+=evaluations;
+  }
+  uint64_t before=gl_profile_work(SW_LOD);
+#endif
+  memset(actual,0,sizeof(actual)); s.box[1]=0; s.box[3]=3;
+  sw_triangle(&s,v,v+1,v+2);
+#ifdef SW_PROFILE
+  assert(gl_profile_work(SW_LOD)==before+individual);
+#endif
+  s.color=expected; raster_reference_triangle(&s,v,v+1,v+2);
+  assert(!memcmp(actual,expected,sizeof(actual)));
+  puts("PASS perfgl production consecutive rows: certified/fallback/certified, independent pixels and per-row work");
+}
+static void span_thresholds(void) {
+  const unsigned filters[]={GL_NEAREST,GL_LINEAR,GL_NEAREST_MIPMAP_NEAREST,
+    GL_LINEAR_MIPMAP_NEAREST,GL_NEAREST_MIPMAP_LINEAR,GL_LINEAR_MIPMAP_LINEAR};
+  const unsigned thresholds[]={256,257,362,363,364,511,512,513,725,726,727,1023,1024,1025};
+  uint32_t pixels[4][64];
+  const uint32_t colors[]={0xffff0000u,0xff00ff00u,0xff0000ffu,0xffffffffu};
+  for (unsigned l=0;l<4;l++) for (unsigned x=0;x<64;x++)
+    pixels[l][x]=l || x%2 ? colors[l] : 0xff800000u;
+  unsigned certified=0,fallback=0,transitions=0;
+  for (unsigned f=0;f<6;f++) for (unsigned mag=0;mag<2;mag++) {
+    struct sw_texture t={.target=GL_TEXTURE_2D,.min=filters[f],
+      .mag=mag ? GL_LINEAR : GL_NEAREST,.wrap_s=GL_REPEAT,.wrap_t=GL_REPEAT};
+    for (unsigned l=0;l<4;l++) t.image[l]=(struct sw_image){
+      .w=8u>>l,.h=8u>>l,.pixels=pixels[l],.internal=GL_RGBA};
+    if (f==2 && !mag) span_row_reset(&t);
+    for (unsigned n=0;n<sizeof(thresholds)/sizeof(thresholds[0]);n++) {
+      int q=1048576,rho=(int)thresholds[n];
+      int uv[2]={0},out[4],expected[4];
+      struct gradient constant[2]={{{rho*32,0},0},{{0,0},0}};
+      int lod=span_lod(&t,constant,uv,uv,q);
+      assert(lod>=0); certified++;
+      sample(&t,0,0,lod,out);
+      sample(&t,0,0,mip_lod(&t,constant,uv,q),expected);
+      assert(!memcmp(out,expected,sizeof(out)));
+      if (f==2 && mag && rho==362) assert(out[0]>=128 && !out[1] && !out[2]);
+      if (f==2 && mag && rho==363) assert(!out[0] && out[1]==255 && !out[2]);
+      /* Three consecutive synthetic rows: constant decision, threshold
+       * crossing, constant decision. No row may inherit its predecessor's
+       * certificate. The row-varying Q derivative crosses rho +/- 1. */
+      struct gradient cross[2]={{{0,0},0},{{(rho-1)*32,0},q}};
+      int first[2]={0},last[2]={-64,0};
+      int lo=mip_lod(&t,cross,first,q),hi=mip_lod(&t,cross,last,q);
+      int crossed=span_lod(&t,cross,first,last,q);
+      if (sample_lod(&t,lo)!=sample_lod(&t,hi)) { assert(crossed<0); fallback++; }
+      else assert(crossed>=0);
+      int row_lods[]={lod,crossed,span_lod(&t,constant,uv,uv,q)};
+      for (unsigned row=0;row<3;row++) for (int x=0;x<=16;x++) {
+        int point[2]={row==1 ? -4*x : 0,0};
+        const struct gradient *g=row==1 ? cross : constant;
+        int per_pixel=mip_lod(&t,g,point,q);
+        int chosen=row_lods[row]<0 ? per_pixel : row_lods[row];
+        sample(&t,point[0],0,chosen,out); sample(&t,point[0],0,per_pixel,expected);
+        assert(!memcmp(out,expected,sizeof(out)));
+      }
+      transitions++;
+    }
+  }
+  assert(fallback>20 && certified==168 && transitions==168);
+  printf("PASS perfgl LOD thresholds: %u certified, %u crossing fallbacks, %u certified/fallback/certified sequences, distinct mip colors\n",
+    certified,fallback,transitions);
+}
 void raster_reference_lod_tests(void) {
+  span_thresholds();
   static const int filters[] = {GL_NEAREST, GL_LINEAR,
       GL_NEAREST_MIPMAP_NEAREST, GL_LINEAR_MIPMAP_NEAREST,
       GL_NEAREST_MIPMAP_LINEAR, GL_LINEAR_MIPMAP_LINEAR};
@@ -323,4 +409,59 @@ void raster_reference_lod_tests(void) {
     t.image[0].h = 1u << ((trial / 12) % 12);
     assert(reference_unused_mip_lod(&t, g, uv, q) == mip_lod(&t, g, uv, q));
   }
+  /* Independent per-fragment division LOD versus each certified span.
+   * Include both Q signs, 1D/2D, all six filters, border clamping, signed
+   * endpoint coordinates, scaled slivers and the final 1x1 mip level. */
+  uint32_t pixels[64];
+  for (unsigned i=0;i<64;i++) pixels[i]=0xff000000u|i*123457u;
+  unsigned certified=0;
+  for (unsigned trial=0;trial<6000;trial++) {
+    struct sw_texture t={.target=trial%2 ? GL_TEXTURE_1D : GL_TEXTURE_2D,
+      .min=filters[trial%6], .mag=trial%3 ? GL_LINEAR : GL_NEAREST,
+      .wrap_s=trial%5 ? GL_REPEAT : GL_CLAMP, .wrap_t=GL_CLAMP_TO_EDGE,
+      .border_color=0xff123456};
+    unsigned size=1u<<(trial%4);
+    for (unsigned l=0;l<4;l++) {
+      t.image[l]=(struct sw_image){.w=size,.h=t.target==GL_TEXTURE_1D ? 1u : size,
+        .pixels=pixels,.internal=GL_RGBA};
+      if (size>1) size>>=1;
+    }
+    int first[2],last[2],q=(int)(trial*7919u%(1<<25))+1;
+    if (trial%2) q=-q;
+    struct gradient g[2];
+    for (unsigned k=0;k<2;k++) {
+      rng^=rng<<13; rng^=rng>>17; rng^=rng<<5;
+      first[k]=(int)(rng%(1<<25))-(1<<24);
+      last[k]=first[k]+(int)(rng%100001)-50000;
+      g[k].q=trial%3 ? (int)(rng%(1<<20))-(1<<19) : 0;
+      g[k].u[0]=(int)(rng%(1<<20))-(1<<19);
+      g[k].u[1]=(int)((rng>>3)%(1<<20))-(1<<19);
+    }
+    if (trial%17==0) g[0].u[0]*=1LL<<20; /* fallback for scaled slivers */
+    int lod=span_lod(&t,g,first,last,q);
+    if (lod<0) continue;
+    certified++;
+    for (unsigned x=0;x<=16;x++) {
+      int uv[2],projected[2],expected[4],actual[4];
+      for (unsigned k=0;k<2;k++) {
+        uv[k]=first[k]+(last[k]-first[k])*(int)x/16;
+        projected[k]=coordinate((int64_t)uv[k]*1048576/q,k ? t.wrap_t : t.wrap_s);
+      }
+      sample(&t,projected[0],projected[1],mip_lod(&t,g,uv,q),expected);
+      sample(&t,projected[0],projected[1],lod,actual);
+      assert(!memcmp(expected,actual,sizeof(actual)));
+    }
+  }
+  assert(certified>2000);
+  struct sw_texture one={.target=GL_TEXTURE_2D,.min=GL_NEAREST_MIPMAP_NEAREST,
+    .mag=GL_LINEAR,.wrap_s=GL_CLAMP,.wrap_t=GL_CLAMP,.border_color=0xff123456};
+  one.image[0]=(struct sw_image){.w=1,.h=1,.pixels=pixels,.internal=GL_RGBA};
+  struct gradient g[2]={{{1048576,0},0},{{0,1048576},0}};
+  int uv[2]={0},expected[4],actual[4];
+  int lod=span_lod(&one,g,uv,uv,1048576);
+  assert(lod>128); /* clamped level 0 must still use the minification filter */
+  sample(&one,0,0,mip_lod(&one,g,uv,1048576),expected);
+  sample(&one,0,0,lod,actual);
+  assert(!memcmp(expected,actual,sizeof(actual)));
+  printf("PASS perfgl 6000 span bounds: %u certified, division-based samples identical, 1x1 min/mag preserved\n",certified);
 }

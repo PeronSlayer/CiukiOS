@@ -8,6 +8,7 @@
 #include <ciuki/setup_mode.h>
 #include <ciuki/kernel.h>
 #include "fs/fake.h"
+#include "native_namespace.h"
 #include "../../apps/setup/setup_info.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -303,6 +304,44 @@ static void test_identify(const char *iso)
 
 static uint64_t fake_writes(struct fake *f) { return f->writes + f->flushes; }
 
+static void test_shared_component_views(struct vfs_table *table)
+{
+    char catalogue[16384]; size_t done = 0;
+    int h = vfs_open(table, "C:/system/SETUP.LST", VFS_READ, VFS_DENY_NONE, 0);
+    CHECK(h >= 0);
+    if (h < 0) return;
+    CHECK(!vfs_read(table, h, catalogue, sizeof(catalogue)-1, &done));
+    CHECK(!vfs_close(table, h)); catalogue[done] = 0;
+    char *save = NULL; unsigned shared = 0;
+    for (char *line = strtok_r(catalogue, "\n", &save); line; line = strtok_r(NULL, "\n", &save)) {
+        char component[32], name[13], hash[65], path[250]; unsigned size;
+        if (sscanf(line, "F\t%31[^\t]\t%12[^\t]\t%u\t%64[^\t]\t%249[^\n]",
+                   component, name, &size, hash, path) != 5) continue;
+        if (strcmp(path, "/System/dos/UNIFIED.IMG")) continue;
+        char source[280], alias[64];
+        snprintf(source, sizeof(source), "C:%s", path);
+        snprintf(alias, sizeof(alias), "D:/COMPONEN/%s", name);
+        int a = vfs_open(table, source, VFS_READ, VFS_DENY_NONE, 0);
+        int b = vfs_open(table, alias, VFS_READ, VFS_DENY_NONE, 0);
+        CHECK(a >= 0 && b >= 0);
+        if (a >= 0 && b >= 0) {
+            unsigned total = 0;
+            for (;;) {
+                char fat[4096], iso[4096]; size_t na = 0, nb = 0;
+                int ea = vfs_read(table, a, fat, sizeof(fat), &na);
+                int eb = vfs_read(table, b, iso, sizeof(iso), &nb);
+                CHECK(!ea && !eb && na == nb && !memcmp(fat, iso, na));
+                total += (unsigned)na;
+                if (ea || eb || na != nb || !na) break;
+            }
+            CHECK(total == size); shared++;
+        }
+        if (a >= 0) CHECK(!vfs_close(table, a));
+        if (b >= 0) CHECK(!vfs_close(table, b));
+    }
+    CHECK(shared == 1);
+}
+
 static void test_setup_storage(const char *iso, const char *blank, const char *fat_disk, const char *ntfs_disk, const char *expected)
 {
     struct optical o; optical_open(&o, iso);
@@ -328,6 +367,8 @@ static void test_setup_storage(const char *iso, const char *blank, const char *f
     /* Reads through the VFS: C:, D:, E:; a write attempt on C: and E: fails. */
     struct vfs_table table;
     CHECK(!vfs_table_init(&s->vfs, &table, 2));
+    CHECK(native_layout_probe(&s->vfs,2)>=0);
+    test_shared_component_views(&table);
     char buffer[200] = { 0 }; size_t done = 0;
     int h = vfs_open(&table, "C:/SYSTEM/BOOT.CFG", VFS_READ, VFS_DENY_NONE, 0);
     CHECK(h >= 0 && !vfs_read(&table, h, buffer, sizeof(buffer) - 1, &done) && !strcmp(buffer, options));
@@ -352,6 +393,7 @@ static void test_setup_storage(const char *iso, const char *blank, const char *f
     h = vfs_open(&table, "E:/OCCUPIED.TXT", VFS_READ | VFS_WRITE, VFS_DENY_NONE, 0);
     if (h >= 0) { size_t wrote = 0; CHECK(vfs_write(&table, h, "x", 1, &wrote) != 0 || wrote == 0); vfs_close(&table, h); }
     vfs_table_destroy(&table);
+    native_layout_release(&s->vfs);
     (void)storage_writeback(s, fs_now_ms() + 60000);   /* nothing may become dirty */
     CHECK(!storage_shutdown(s));
     for (unsigned i = 0; i < 3; i++) CHECK(fake_writes(&disks[i]) == 0);

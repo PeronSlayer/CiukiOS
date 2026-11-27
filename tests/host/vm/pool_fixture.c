@@ -6,10 +6,18 @@
 #include "lwip/memp.h"
 #include "lwip/tcpip.h"
 #include "lwip/priv/tcp_priv.h"
+#include "../../../src/kernel/net/lwip/workspace.h"
 #include <stdlib.h>
 struct tcp_pcb *tcp_active_pcbs;
+/* fx-vbefull: sys_arch.c lwip_buffers_reserve (fx-bootmap3) sizes the two
+ * private PPP pools, which netif/ppp defines; that module is not part of
+ * this allocator-only fixture, so every DOS VM host test stopped linking.
+ * The pool shapes of lwipopts.h (MEMP_NUM_PPP_PCB 3,
+ * MEMP_NUM_PPPOS_INTERFACES 2); weak, for a link that has the real ones. */
+__attribute__((weak)) struct memp_desc memp_PPP_PCB = {.size=64,.num=3};
+__attribute__((weak)) struct memp_desc memp_PPPOS_PCB = {.size=32,.num=2};
 void tcp_free_ooseq(struct tcp_pcb *pcb) { (void)pcb; abort(); }
 err_t tcpip_try_callback(tcpip_callback_fn fn, void *arg)
 { (void)fn; (void)arg; return ERR_MEM; }
 __attribute__((constructor)) void pool_fixture_start(void)
-{ mem_init(); memp_init(); }
+{ if (cu_workspace_init()) abort(); mem_init(); memp_init(); }

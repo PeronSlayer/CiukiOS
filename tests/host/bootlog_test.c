@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production logger on a bounded byte-addressed VFS model. Real FAT reopen
  * and qualification checks remain in fs/test_storage.c. */
 #include <stdio.h>
@@ -11,6 +12,17 @@ static uint32_t model_now;
 static uint32_t model_now_ms(void) { return model_now; }
 #define fs_now_ms model_now_ms
 #include "../../src/kernel/core/bootlog.c"
+#include "folder_fixture.h" /* fx-folderids: both layouts */
+
+static struct block_cache writer_cache;
+static unsigned writer_notifications,writer_served;
+void cache_writer_kick(struct block_cache *cache)
+{
+    CHECK(cache==&writer_cache);
+    /* Notifications run after releasing the logger's RAM lock. */
+    CHECK(!pthread_mutex_trylock(&ram_lock)); CHECK(!pthread_mutex_unlock(&ram_lock));
+    writer_notifications++;
+}
 
 static char old_records[65536];
 static size_t old_length;
@@ -28,7 +40,7 @@ void bootlog_host_yield(void)
     batch_yields++;
 }
 static uint32_t published_size;
-static int fail_seek, fail_write, fail_truncate,fail_commit;
+static int fail_seek, fail_write, fail_truncate,fail_commit,commit_result;
 static bool short_write;
 static void (*device_write)(const char *,unsigned);
 static void (*commit_hook)(void);
@@ -44,21 +56,77 @@ static void storage_call(void)
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { storage_call(); CHECK(v == &fs && drive == 2); t->vfs = v; return 0; }
 void vfs_table_destroy(struct vfs_table *t) { storage_call(); CHECK(t->vfs == &fs); }
+/* fx-t23logs D2: segment files BOOT.L01..BOOT.L12 are handles 101..112;
+ * the model stores the first SEG_FILES of them. BOOT.LOG stays handle 1. */
+#define SEG_FILES 3u
+static unsigned char seg_disk[SEG_FILES][BOOTLOG_SEGMENT];
+static uint32_t seg_disk_size[BOOTLOG_SEGMENTS + 1], seg_disk_position[BOOTLOG_SEGMENTS + 1], seg_published[BOOTLOG_SEGMENTS + 1];
+static bool seg_exists[BOOTLOG_SEGMENTS + 1], seg_opened[BOOTLOG_SEGMENTS + 1];
+static unsigned seg_rotations, seg_deletes, seg_commits, seg_final_publications;
+static uint64_t model_free;           /* vfs_free_space: 0 keeps the single-file wrap */
+static int fail_segment_open;
+static unsigned segment_index(const char *path)
+{
+    const char *dir = fixture_folder(FOLDER_ID_LOGS, "BOOT.L"); /* fx-folderids */
+    size_t n = strlen(dir);
+    if (strncmp(path, dir, n) || strlen(path) != n + 2 || path[n] < '0' || path[n] > '9' || path[n + 1] < '0' || path[n + 1] > '9') return 0;
+    unsigned i = (unsigned)(path[n] - '0') * 10 + (unsigned)(path[n + 1] - '0');
+    CHECK(i >= 1 && i <= BOOTLOG_SEGMENTS); return i;
+}
+static unsigned seg_of(int h) { return h > 100 && h <= 100 + (int)BOOTLOG_SEGMENTS ? (unsigned)h - 100 : 0; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned mode, enum vfs_share share, uint8_t attr)
-{ storage_call(); CHECK(t->vfs == &fs && !strcmp(path, BOOTLOG_PATH)); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr); return 1; }
+{
+    storage_call(); CHECK(mode == (VFS_READ|VFS_WRITE|VFS_CREATE) && share == VFS_DENY_WRITE && !attr && t->vfs == &fs);
+    unsigned i = segment_index(path);
+    if (!i) { CHECK(!strcmp(path, fixture_folder(FOLDER_ID_LOGS, BOOTLOG_LEAF))); return 1; }
+    if (fail_segment_open) return fail_segment_open;
+    CHECK(i <= SEG_FILES && !seg_opened[i]);
+    if (!seg_exists[i]) { seg_exists[i] = true; seg_disk_size[i] = seg_published[i] = 0; }
+    seg_opened[i] = true; seg_disk_position[i] = 0; return 100 + (int)i;
+}
+int vfs_delete(struct vfs_table *t, const char *path)
+{
+    storage_call(); CHECK(t->vfs == &fs);
+    unsigned i = segment_index(path); CHECK(i && !seg_opened[i]);
+    if (!seg_exists[i]) return -FS_ENOENT;
+    seg_exists[i] = false; seg_disk_size[i] = seg_published[i] = 0; seg_deletes++; return 0;
+}
+int vfs_free_space(struct vfs_table *t, unsigned drive, uint64_t *bytes, uint32_t *cluster)
+{ storage_call(); CHECK(t->vfs == &fs && drive == 2); *bytes = model_free; *cluster = 4096; return 0; }
 int vfs_log_rotate(struct vfs_table *t, const char *a, const char *b, const char *c, uint32_t capacity)
 {
-    storage_call(); CHECK(t->vfs==&fs && !strcmp(a,BOOTLOG_PATH) &&
-        !strcmp(b,BOOTLOG_PREVIOUS) && !strcmp(c,BOOTLOG_OLDEST) && capacity==BOOTLOG_LIMIT);
-    return 0; /* Names/chain recovery are tested against real FAT fixtures. */
+    storage_call(); CHECK(t->vfs==&fs);
+    if (!strcmp(a,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_LEAF))) {
+        CHECK(!strcmp(b,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_PREVIOUS_LEAF)) &&
+              !strcmp(c,fixture_folder(FOLDER_ID_LOGS,BOOTLOG_OLDEST_LEAF)) && capacity==BOOTLOG_LIMIT);
+        return 0; /* Names/chain recovery are tested against real FAT fixtures. */
+    }
+    /* The earlier boots' segments move with their BOOT.LOG, every name. */
+    unsigned i = segment_index(a); CHECK(i == seg_rotations % BOOTLOG_SEGMENTS + 1 && capacity == BOOTLOG_SEGMENT);
+    /* fx-folderids: the segments are leaves of the LOGS folder, like BOOT.LOG. */
+    char want[16]; snprintf(want, sizeof(want), "BOOT1.L%02u", i); CHECK(!strcmp(b, fixture_folder(FOLDER_ID_LOGS, want)));
+    snprintf(want, sizeof(want), "BOOT2.L%02u", i); CHECK(!strcmp(c, fixture_folder(FOLDER_ID_LOGS, want)));
+    seg_exists[i] = false; seg_rotations++; return 0;
 }
 int vfs_seek(struct vfs_table *t, int h, int64_t offset, enum vfs_whence whence, uint64_t *at)
-{ (void)t; storage_call(); CHECK(h == 1 && whence == VFS_SEEK_SET && offset >= 0 && offset <= BOOTLOG_LIMIT); if (fail_seek) return -FS_EIO; *at = disk_position = (uint32_t)offset; return 0; }
+{
+    (void)t; storage_call(); CHECK(whence == VFS_SEEK_SET && offset >= 0);
+    if (seg_of(h)) { CHECK(seg_opened[seg_of(h)] && offset <= BOOTLOG_SEGMENT); *at = seg_disk_position[seg_of(h)] = (uint32_t)offset; return 0; }
+    CHECK(h == 1 && offset <= BOOTLOG_LIMIT); if (fail_seek) return -FS_EIO; *at = disk_position = (uint32_t)offset; return 0;
+}
 int vfs_truncate(struct vfs_table *t, int h, uint64_t size)
 { (void)t; storage_call(); CHECK(h == 1 && (size == 0 || size == BOOTLOG_PROTECTED)); if (fail_truncate) return -FS_EIO; if (size > disk_size) memset(disk + disk_size, 0, (size_t)size - disk_size); disk_size = (uint32_t)size; truncations++; return 0; }
 int vfs_log_write(struct vfs_table *t, int h, const void *data, size_t size, uint32_t logical_size, size_t *done)
 {
-    (void)t; storage_call(); CHECK(h == 1 && size && size == BOOTLOG_BATCH && disk_position + size <= BOOTLOG_LIMIT);
+    if (seg_of(h)) {
+        unsigned i = seg_of(h); uint32_t *at = &seg_disk_position[i];
+        storage_call(); CHECK(seg_opened[i] && size && size <= BOOTLOG_BATCH && !(size % BOOTLOG_ALIGNMENT) && !(*at % BOOTLOG_ALIGNMENT) &&
+                              *at + size <= BOOTLOG_SEGMENT && logical_size <= *at + size && logical_size <= BOOTLOG_SEGMENT);
+        if (fail_write) { *done = 0; return -FS_EIO; }
+        memcpy(seg_disk[i - 1] + *at, data, size); *at += (uint32_t)size; seg_disk_size[i] = logical_size;
+        *done = size; return 0;
+    }
+    (void)t; storage_call(); CHECK(h == 1 && size && size <= BOOTLOG_BATCH && !(size % BOOTLOG_ALIGNMENT) && !(disk_position % BOOTLOG_ALIGNMENT) && disk_position + size <= BOOTLOG_LIMIT);
     *done = 0; if (fail_write) return -FS_EIO;
     if (short_write) size--;
     if (disk_position > disk_size) memset(disk + disk_size, 0, disk_position - disk_size);
@@ -73,6 +141,10 @@ int vfs_log_write(struct vfs_table *t, int h, const void *data, size_t size, uin
 }
 int vfs_log_reserve(struct vfs_table *t, int h, uint32_t capacity)
 {
+    if (seg_of(h)) {
+        storage_call(); CHECK(capacity == BOOTLOG_SEGMENT && seg_opened[seg_of(h)] && !seg_disk_size[seg_of(h)]);
+        memset(seg_disk[seg_of(h) - 1], 0, BOOTLOG_SEGMENT); return 0;
+    }
     (void)t; storage_call(); CHECK(h == 1 && capacity == BOOTLOG_LIMIT);
     if (fail_truncate) return -FS_EIO;
     memset(disk, 0, sizeof(disk)); disk_size = disk_position = published_size = 0;
@@ -80,22 +152,38 @@ int vfs_log_reserve(struct vfs_table *t, int h, uint32_t capacity)
 }
 int vfs_read(struct vfs_table *t, int h, void *data, size_t size, size_t *done)
 {
+    if (seg_of(h)) {
+        unsigned i = seg_of(h); storage_call(); CHECK(seg_opened[i] && seg_disk_position[i] + size <= seg_disk_size[i]);
+        memcpy(data, seg_disk[i - 1] + seg_disk_position[i], size); seg_disk_position[i] += (uint32_t)size; *done = size; return 0;
+    }
     (void)t; storage_call(); CHECK(h == 1 && disk_position + size <= disk_size);
     memcpy(data, disk + disk_position, size); disk_position += (uint32_t)size; *done = size; return 0;
 }
 int vfs_log_publish(struct vfs_table *t, int h, bool finish)
 {
+    if (seg_of(h)) {
+        unsigned i = seg_of(h); storage_call(); CHECK(seg_opened[i]);
+        seg_published[i] = seg_disk_size[i]; seg_final_publications += finish; return 0;
+    }
     (void)t; (void)finish; storage_call(); CHECK(h == 1);
     publications++; published_size = disk_size; return fail_commit ? -FS_EIO : 0;
 }
-int vfs_commit(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); commits++;if (commit_hook) commit_hook();return fail_commit ? -FS_EIO : 0; }
-int vfs_close(struct vfs_table *t, int h) { (void)t; storage_call(); CHECK(h == 1); return 0; }
+int vfs_commit(struct vfs_table *t, int h)
+{
+    if (seg_of(h)) { storage_call(); CHECK(seg_opened[seg_of(h)]); seg_commits++; return 0; }
+    (void)t; storage_call(); CHECK(h == 1); commits++;if (commit_hook) commit_hook();return fail_commit ? -FS_EIO : commit_result;
+}
+int vfs_close(struct vfs_table *t, int h)
+{
+    if (seg_of(h)) { storage_call(); CHECK(seg_opened[seg_of(h)]); seg_opened[seg_of(h)] = false; return 0; }
+    (void)t; storage_call(); CHECK(h == 1); return 0;
+}
 static struct bootlog_stats snapshot(void) { struct bootlog_stats s; bootlog_snapshot(&s); return s; }
 static void drain(void)
 {
     while (snapshot().queued) {
         uint64_t writes = snapshot().writes;
-        model_now += BOOTLOG_DRAIN_MS;
+        model_now += BOOTLOG_SPARSE_MS;
         CHECK(!bootlog_drain()); CHECK(snapshot().writes > writes && snapshot().writes <= writes + BOOTLOG_TURN_BLOCKS);
         turns++;
     }
@@ -105,8 +193,41 @@ static void reset_model(void)
     bootlog_reset(); old_length=0; memset(&fs, 0, sizeof(fs)); memset(&volume, 0, sizeof(volume));
     fs.volumes[2] = &volume;
     calls = turns = commits = truncations = disk_position = publications = model_now = 0;
-    fail_seek = fail_write = fail_truncate = fail_commit = 0; short_write = false;
+    fail_seek = fail_write = fail_truncate = fail_commit = commit_result = 0; short_write = false;
     sync_waiting=storage_turn=service_sync=produce_during_sync=false;device_write=NULL;commit_hook=NULL;
+    memset(seg_disk_size,0,sizeof(seg_disk_size)); memset(seg_disk_position,0,sizeof(seg_disk_position));
+    memset(seg_published,0,sizeof(seg_published)); memset(seg_exists,0,sizeof(seg_exists)); memset(seg_opened,0,sizeof(seg_opened));
+    seg_rotations=seg_deletes=seg_commits=seg_final_publications=0; model_free=0; fail_segment_open=0;
+}
+/* fx-ota netlog: every captured record is offered to the LAN stream, with
+ * its class, also when this sink is disabled (storage failure or after
+ * shutdown) and when a statistic is suppressed by the window budget. */
+static unsigned netlog_calls, netlog_periodic, netlog_verbose;
+static size_t netlog_bytes;
+void netlog_capture(const char *s, size_t n, bool periodic, bool verbose)
+{
+    CHECK(s && n); netlog_calls++; netlog_bytes += n; netlog_periodic += periodic; netlog_verbose += verbose;
+}
+static void netlog_feed(void)
+{
+    reset_model(); netlog_calls = netlog_periodic = netlog_verbose = 0; netlog_bytes = 0;
+    bootlog_capture("[a] one\n", 8); bootlog_capture_ring("[cpu] task=x\n", 13); bootlog_capture_verbose("[v]\n", 4);
+    CHECK(netlog_calls == 3 && netlog_bytes == 25 && netlog_periodic == 2 && netlog_verbose == 1);
+    /* A budget-suppressed statistic still reaches the LAN copy. */
+    model_now = 1;
+    for (unsigned i = 0; i < BOOTLOG_DUMP_LINES * 3; i++) bootlog_capture_ring("[cpu] task=y\n", 13);
+    CHECK(netlog_calls == 3 + BOOTLOG_DUMP_LINES * 3 && snapshot().budget_dropped_lines);
+    /* A disabled disk sink (failed storage) never silences the stream. */
+    disabled = true; uint64_t captured = snapshot().captured;
+    bootlog_capture("[storage] failure drive=C\n", 26);
+    CHECK(netlog_calls == 4 + BOOTLOG_DUMP_LINES * 3 && snapshot().captured == captured);
+    /* A bulk w32_log record arrives whole (the disk sink slices it). */
+    char bulk[1500]; memset(bulk, 'w', sizeof(bulk)); bulk[sizeof(bulk) - 1] = '\n';
+    disabled = false; size_t before = netlog_bytes; unsigned calls = netlog_calls;
+    bootlog_capture(bulk, sizeof(bulk));
+    CHECK(netlog_calls == calls + 1 && netlog_bytes == before + sizeof(bulk));
+    reset_model();
+    puts("PASS bootlog -> netlog: every record with its class, budget-suppressed and disabled-sink records included");
 }
 static void retention(void)
 {
@@ -156,6 +277,80 @@ static void retention(void)
     bootlog_capture("NEXT BOOT\n", 10); CHECK(!bootlog_activate(&fs, true, 20));
     CHECK(!bootlog_shutdown() && disk_size == 10 && !memcmp(disk, "NEXT BOOT\n", 10));
     puts("bootlog: protected pre-mount bytes, periodic routing, 320KiB boundary/two wraps, zero padding, fresh qualified boot/shutdown PASS");
+}
+/* fx-t23logs D2 (lead decision 2026-11-22): the boot log covers the whole
+ * boot. Trial upd12n boot 58 kept 0-2 and 40-46 minutes of 46: each wrap cut
+ * BOOT.LOG back to its prefix ("rotations=2", the seam at the 2:00/40:54
+ * jump). Now BOOT.LOG keeps the prefix and the first lap, the ring goes on
+ * in BOOT.Lnn segments (whole records, a sequence header), the oldest
+ * segment is dropped first, and a segment that cannot be opened keeps the
+ * old wrap. */
+static void segment_line(char line[256], unsigned k)
+{
+    memset(line, 'x', 256); char head[16]; int n = snprintf(head, sizeof(head), "S%07u ", k);
+    memcpy(line, head, (size_t)n); line[255] = '\n';
+}
+static unsigned segment_check(unsigned i, unsigned seq, unsigned first)
+{
+    const unsigned char *b = seg_disk[i - 1]; uint32_t size = seg_disk_size[i];
+    char want[64]; int n = snprintf(want, sizeof(want), "[bootlog] segment seq=%u ms=", seq);
+    CHECK(size && !memcmp(b, want, (size_t)n));
+    const unsigned char *nl = memchr(b, '\n', size); CHECK(nl);
+    uint32_t at = (uint32_t)(nl - b) + 1, count = 0;
+    for (; at < size; at += 256, count++) {
+        if (size - at == 7) { CHECK(!memcmp(b + at, "S-sync\n", 7)); at += 7; break; }   /* the sync probe, last */
+        char line[256]; segment_line(line, first + count);
+        CHECK(at + 256 <= size && !memcmp(b + at, line, 256));   /* whole, in order, nothing lost */
+    }
+    CHECK(at == size && seg_published[i] == size);
+    return count;
+}
+static void segments(void)
+{
+    reset_model(); model_free = (uint64_t)BOOTLOG_SEGMENT_SHARE * 3u * SEG_FILES * BOOTLOG_SEGMENT;
+    bootlog_capture("FIRST BOOT\n", 11);
+    CHECK(!bootlog_activate(&fs, true, 1));
+    CHECK(seg_rotations == BOOTLOG_SEGMENTS && snapshot().segment_max == SEG_FILES && !snapshot().segment_error);
+    const unsigned lap = BOOTLOG_RING / 256, per_segment = BOOTLOG_SEGMENT / 256 - 1;   /* the header takes one record's room */
+    const unsigned total = lap + 4 * per_segment + 1000;                                  /* into the fifth segment */
+    static char line[256];
+    for (unsigned k = 0; k < total;) {
+        for (unsigned j = 0; j < 128 && k < total; j++, k++) { segment_line(line, k); bootlog_capture_ring(line, 256); }
+        drain();
+    }
+    struct bootlog_stats st = snapshot();
+    CHECK(st.segments == 5 && st.segment_reuses == 2 && !st.rotations && !st.dropped && seg_deletes == 2);
+    /* A sync reaches the segment's data too. */
+    bootlog_capture_ring("S-sync\n", 7); CHECK(bootlog_try_sync() == -FS_EAGAIN); drain();
+    while (bootlog_try_sync() == -FS_EAGAIN) { model_now += BOOTLOG_SPARSE_MS; CHECK(!bootlog_drain()); }
+    CHECK(seg_commits >= 1);
+    CHECK(!bootlog_shutdown() && seg_final_publications >= 5 && !seg_opened[1] && !seg_opened[2] && !seg_opened[3]);
+    /* BOOT.LOG: the prefix, then the boot's first lap, whole. */
+    CHECK(!memcmp(disk, "FIRST BOOT\n", 11) && disk_size == BOOTLOG_LIMIT && published_size == BOOTLOG_LIMIT);
+    for (unsigned k = 0; k < lap; k++) { segment_line(line, k); CHECK(!memcmp(disk + BOOTLOG_PROTECTED + k * 256u, line, 256)); }
+    /* Segments 1 and 2 were dropped (their names reused by 4 and 5); 3, 4, 5 follow on without a gap. */
+    unsigned first3 = lap + 2 * per_segment;
+    CHECK(segment_check(3, 3, first3) == per_segment);
+    CHECK(segment_check(1, 4, first3 + per_segment) == per_segment);
+    unsigned last = segment_check(2, 5, first3 + 2 * per_segment);
+    CHECK(first3 + 2 * per_segment + last == total && !memcmp(seg_disk[1] + seg_disk_size[2] - 7, "S-sync\n", 7));
+
+    /* A segment that cannot be created keeps the single-file wrap. */
+    reset_model(); model_free = (uint64_t)BOOTLOG_SEGMENT_SHARE * 3u * SEG_FILES * BOOTLOG_SEGMENT; fail_segment_open = -FS_ENOSPC;
+    bootlog_capture("FIRST BOOT\n", 11); CHECK(!bootlog_activate(&fs, true, 2));
+    for (unsigned k = 0; k < lap + 10;) {
+        for (unsigned j = 0; j < 128 && k < lap + 10; j++, k++) { segment_line(line, k); bootlog_capture_ring(line, 256); }
+        drain();
+    }
+    st = snapshot();
+    CHECK(st.segment_error == -FS_ENOSPC && !st.segment_max && st.rotations == 1 && st.size == BOOTLOG_PROTECTED + 10 * 256u);
+    CHECK(!bootlog_shutdown() && !memcmp(disk, "FIRST BOOT\n", 11));
+    /* Too little free space for one segment share: the wrap, as before. */
+    reset_model(); model_free = (uint64_t)BOOTLOG_SEGMENT_SHARE * 3u * BOOTLOG_SEGMENT - 1;
+    CHECK(!bootlog_activate(&fs, true, 3) && !snapshot().segment_max && !snapshot().segment_error && seg_rotations == BOOTLOG_SEGMENTS);
+    CHECK(!bootlog_shutdown());
+    reset_model();
+    printf("PASS fx-t23logs D2 boot-log segments: prefix + first lap kept, %u records over 5 segments (oldest 2 dropped), whole lines, sync/shutdown publish, failed open keeps the wrap\n", total);
 }
 static void errors(void)
 {
@@ -209,13 +404,65 @@ static void synchronous_records(void)
     puts("bootlog: USB watermark wait, storage-only drain/commit, cancellable writer/VFS contention without lock theft PASS");
 }
 static bool never_cancel(void *ctx) { (void)ctx;return false; }
+static void notified_storage(void *ctx)
+{
+    (void)ctx; model_now++;
+    /* An idle worker has no periodic turn for another 250 ms. Only an
+     * explicit notification allows this model to service it immediately. */
+    if (writer_notifications!=writer_served) {
+        writer_served=writer_notifications; storage_turn=true;
+        CHECK(!bootlog_drain()); storage_turn=false;
+    }
+}
+static void checkpoint_notifications(void)
+{
+    reset_model(); writer_notifications=writer_served=0;
+    CHECK(!bootlog_activate(&fs,true,1));
+    bootlog_capture("before bind",11);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && !writer_notifications);
+    static struct vfs unrelated;
+    bootlog_bind_writer(&unrelated,&writer_cache); CHECK(!writer_notifications);
+    bootlog_bind_writer(&fs,&writer_cache); CHECK(writer_notifications==1);
+    notified_storage(NULL); CHECK(commits==1);
+    for (unsigned step=0;step<20;step++) {
+        unsigned before=writer_notifications,io=calls;
+        bootlog_capture("fullscreen checkpoint",21);
+        CHECK(writer_notifications==before); /* ordinary capture stays batched */
+        uint32_t began=model_now; sync_waiting=true;
+        CHECK(!bootlog_sync(never_cancel,notified_storage,NULL)); sync_waiting=false;
+        CHECK(model_now-began==1 && writer_notifications==before+1 && calls>io);
+        CHECK(!bootlog_try_sync() && writer_notifications==before+1);
+    }
+    /* A watermark larger than one bounded worker turn must request its
+     * continuation rather than falling back to the 250 ms idle timer. */
+    static char large[BOOTLOG_PROTECTED+BOOTLOG_BATCH]; memset(large,'L',sizeof(large));
+    unsigned prior=writer_notifications; uint32_t began=model_now;
+    bootlog_capture(large,sizeof(large)); sync_waiting=true;
+    CHECK(!bootlog_sync(never_cancel,notified_storage,NULL)); sync_waiting=false;
+    CHECK(model_now-began==2 && writer_notifications==prior+2);
+    unsigned before=writer_notifications;
+    bootlog_capture_ring("queued",6);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && writer_notifications==before+1);
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && writer_notifications==before+1);
+    notified_storage(NULL); CHECK(!bootlog_try_sync());
+    CHECK(!bootlog_shutdown());
+    CHECK(bootlog_try_sync()==-FS_EAGAIN && writer_notifications==before+1);
+    reset_model(); CHECK(!log_writer);
+    CHECK(!bootlog_activate(&fs,true,1)); bootlog_bind_writer(&fs,&writer_cache);
+    bootlog_capture("failed checkpoint",17); CHECK(bootlog_try_sync()==-FS_EAGAIN);
+    before=writer_notifications; fail_commit=1;
+    CHECK(bootlog_drain()==-FS_EIO && writer_notifications==before);
+    CHECK(bootlog_try_sync()==-FS_EIO && writer_notifications==before);
+    CHECK(bootlog_shutdown()==-FS_EIO); reset_model();
+    puts("PASS fx-war2b: 20 checkpoints wake in one tick, large watermark continues in two turns, no per-record/retry/error wakes, active-sink binding and pre-bind request preserved");
+}
 static void sync_bounds(void)
 {
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
     static char bytes[8192];memset(bytes,'Z',sizeof(bytes));bootlog_capture(bytes,sizeof(bytes));
     service_sync=true;sync_pauses=0;CHECK(!sync_records() && sync_pauses==1 && commits==1);
     /* Already-written bytes still need a commit and a visible storage turn. */
-    bootlog_capture("written",7);model_now += BOOTLOG_DRAIN_MS; CHECK(!bootlog_drain());
+    bootlog_capture("written",7);model_now += BOOTLOG_SPARSE_MS; CHECK(!bootlog_drain());
     CHECK(!snapshot().queued);sync_pauses=0;CHECK(!sync_records() && sync_pauses==1 && commits==2);
     bootlog_capture("next",4);service_sync=false;sync_pauses=0;
     unsigned before=calls;
@@ -236,8 +483,10 @@ static unsigned overlap_turns;
 static void overlap_storage(void *ctx)
 {
     (void)ctx;overlap_turns++;storage_turn=true;
+    unsigned wakes=writer_notifications;
     CHECK(!bootlog_drain());storage_turn=false;
     CHECK(commits==overlap_turns);
+    CHECK(writer_notifications==wakes+(overlap_turns<3 ? 1u : 0u));
 }
 static void second_waiter(void *ctx)
 {
@@ -255,9 +504,11 @@ static void first_waiter(void *ctx)
 static void overlapping_watermarks(void)
 {
     reset_model();CHECK(!bootlog_activate(&fs,true,1));bootlog_capture("first",5);
+    writer_notifications=writer_served=0; bootlog_bind_writer(&fs,&writer_cache);
     overlap_turns=0;sync_waiting=true;
     CHECK(!bootlog_sync(never_cancel,first_waiter,NULL));sync_waiting=false;
     CHECK(commits==3 && overlap_turns==3 && !snapshot().queued);
+    CHECK(writer_notifications==6);
     for(unsigned i=0;i<SYNC_WAITERS;i++)CHECK(!sync_waiters[i]);
     CHECK(!bootlog_shutdown());
     puts("bootlog: three overlapping bind watermarks commit at each captured byte target; later binders cannot extend earlier waits PASS");
@@ -271,10 +522,10 @@ static void nonblocking_records(void)
     CHECK(!bootlog_drain() && commits==1 && !snapshot().queued);
     before=calls;CHECK(!bootlog_try_sync() && calls==before);
     /* A watermark with no queued bytes still schedules a commit-only turn. */
-    bootlog_capture("written",7);before=calls;
+    bootlog_capture("[cpu] ",6);before=calls;
     CHECK(!bootlog_due(model_now) && !bootlog_drain() && calls==before);
-    /* Ordinary drains obey f0-22's one-second cadence. */
-    model_now+=BOOTLOG_DRAIN_MS;
+    /* An ordinary sparse tail waits for its coalescing deadline. */
+    model_now+=BOOTLOG_SPARSE_MS;
     CHECK(bootlog_due(model_now) && !bootlog_drain());
     CHECK(!snapshot().queued && commits==1);before=calls;
     uint64_t writes=snapshot().writes;
@@ -289,34 +540,101 @@ static void nonblocking_records(void)
     CHECK(bootlog_shutdown()==-FS_EIO);
     puts("bootlog: nonblocking stage watermark, no producer I/O, commit-only turn, inactive/failed sink status PASS");
 }
+/* fx-testerlogs: "Start with diagnostic logging" drains every record at once
+ * (a statistic tail does not wait for its 10 s window) and reset clears it. */
+static void diagnostic_logging(void)
+{
+    reset_model(); CHECK(!bootlog_diagnostic()); CHECK(!bootlog_activate(&fs, true, 1));
+    bootlog_capture("first\n", 6); CHECK(!bootlog_drain());
+    bootlog_capture("[cpu] \n", 7); model_now = 999; CHECK(!bootlog_due(model_now));
+    CHECK(!bootlog_shutdown());
+    reset_model(); bootlog_set_diagnostic(true); CHECK(bootlog_diagnostic()); CHECK(!bootlog_activate(&fs, true, 1));
+    bootlog_capture("first\n", 6); CHECK(bootlog_due(model_now) && !bootlog_drain());
+    bootlog_capture("[cpu] \n", 7); CHECK(bootlog_due(model_now)); CHECK(!bootlog_drain());
+    CHECK(!snapshot().queued && !memcmp(disk, "first\n[cpu] \n", 13));
+    bootlog_capture_verbose("[usb] hid poll result=0\n", 24); CHECK(bootlog_due(model_now)); CHECK(!bootlog_drain());
+    /* A verbose record bypasses the prefix: it is in the runtime ring, on disk already. */
+    int found = 0;
+    for (size_t at = 0; !found && at + 24 <= BOOTLOG_PROTECTED + 4096; at++) found = !memcmp(disk + at, "[usb] hid poll result=0\n", 24);
+    CHECK(!snapshot().queued && found);
+    CHECK(!bootlog_shutdown());
+    reset_model(); CHECK(!bootlog_diagnostic());
+    puts("bootlog: fx-testerlogs diagnostic logging drains statistic and verbose records at once; reset clears it PASS");
+}
 static void batching_and_cadence(void)
 {
     reset_model(); CHECK(!bootlog_activate(&fs, true, 1));
     bootlog_capture("first\n", 6); CHECK(bootlog_due(model_now)); CHECK(!bootlog_drain());
-    CHECK(snapshot().writes == 1 && snapshot().bytes_written == BOOTLOG_BATCH);
+    CHECK(snapshot().writes == 1 && snapshot().bytes_written == BOOTLOG_ALIGNMENT);
     CHECK(!publications && !published_size && truncations == 1);
-    bootlog_capture("second\n", 7);
+    bootlog_capture("[cpu] \n", 7);
     model_now = 999; unsigned before = calls;
     CHECK(!bootlog_due(model_now) && !bootlog_drain() && calls == before);
-    model_now = 1000; CHECK(bootlog_due(model_now) && !bootlog_drain());
-    CHECK(snapshot().writes == 2 && !publications && truncations == 1);
-    CHECK(!memcmp(disk, "first\nsecond\n", 13) && disk[13] == 0);
-    model_now = 4999; CHECK(!bootlog_due(model_now));
-    model_now = 5000; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    model_now = 1000; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_METADATA_MS; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_SPARSE_MS-1; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_SPARSE_MS; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    CHECK(snapshot().writes == 2 && publications == 1 && truncations == 1);
+    CHECK(!memcmp(disk, "first\n[cpu] \n", 13) && disk[13] == 0);
+    model_now += BOOTLOG_METADATA_MS; CHECK(!bootlog_due(model_now));
     CHECK(publications == 1 && published_size == 13 && snapshot().writes == 2);
     static char flood[BOOTLOG_HIGH_WATER]; memset(flood, 'H', sizeof(flood));
     bootlog_capture_ring(flood, sizeof(flood));
     CHECK(bootlog_due(model_now) && !bootlog_drain()); /* high water bypasses rate */
-    CHECK(!snapshot().ring_queued && publications == 1);
+    CHECK(!snapshot().ring_queued && publications == 2);
     CHECK(!bootlog_shutdown() && published_size == snapshot().size);
-    CHECK(snapshot().bytes_written == snapshot().writes * BOOTLOG_BATCH);
+    CHECK(snapshot().bytes_written % BOOTLOG_ALIGNMENT == 0);
     CHECK(truncations == 1);
     reset_model(); model_now = UINT32_MAX - 500;
     CHECK(!bootlog_activate(&fs, true, 2)); bootlog_capture("a", 1); CHECK(!bootlog_drain());
-    bootlog_capture("b", 1); model_now = 498; CHECK(!bootlog_due(model_now));
-    model_now = 499; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    bootlog_capture("[cpu] b\n", 8); model_now = BOOTLOG_SPARSE_MS-502; CHECK(!bootlog_due(model_now));
+    model_now = BOOTLOG_SPARSE_MS-501; CHECK(bootlog_due(model_now) && !bootlog_drain());
     CHECK(!bootlog_shutdown());
-    puts("bootlog: 32KiB physical blocks, one-second rate/high water, five-second metadata, shutdown EOF and clock wrap PASS");
+    /* A full batch is useful device work even before the sparse deadline. */
+    reset_model(); CHECK(!bootlog_activate(&fs,true,3));
+    bootlog_capture("a",1); CHECK(!bootlog_drain());
+    for (unsigned i=0;i<BOOTLOG_BATCH/BOOTLOG_RECORD_BYTES;i++) {
+        char full[BOOTLOG_RECORD_BYTES]; memset(full,'F',sizeof(full));
+        memcpy(full,"[cpu] ",6); bootlog_capture(full,sizeof(full));
+    }
+    model_now=BOOTLOG_DRAIN_MS-1; CHECK(!bootlog_due(model_now));
+    model_now=BOOTLOG_DRAIN_MS; CHECK(bootlog_due(model_now) && !bootlog_drain());
+    CHECK(!snapshot().ring_queued && snapshot().writes==2);
+    CHECK(!bootlog_shutdown());
+    puts("bootlog: 4KiB-aligned physical writes, one-second full batches, 10-second statistic tails/high water, metadata, shutdown EOF and clock wrap PASS");
+}
+/* fx-fsload: every drain write's barrier is itself logged (cache.c,
+ * "[storage] barrier ... error=0", coalescible). A protected line asks for
+ * the bytes up to its mark; the barrier records after it wait for the next
+ * pressure, a full batch or their own ten-second window. */
+static unsigned self_barriers;
+static void barrier_record(const char *data, unsigned n)
+{
+    (void)data;(void)n;self_barriers++;
+    static const char line[]="[storage] barrier task=storage-writer#15 start_ms=1 end_ms=2 ms=1 bytes=4096 error=0\n";
+    bootlog_capture_ring(line,sizeof(line)-1);
+}
+static void self_barrier_pressure(void)
+{
+    reset_model(); CHECK(!bootlog_activate(&fs,true,1));
+    static char prefix[BOOTLOG_PROTECTED]; memset(prefix,'P',sizeof(prefix)); prefix[sizeof(prefix)-1]='\n';
+    bootlog_capture(prefix,sizeof(prefix)); /* the protected prefix is full, as at runtime */
+    while (snapshot().queued) { model_now+=BOOTLOG_SPARSE_MS; CHECK(!bootlog_drain()); }
+    device_write=barrier_record; self_barriers=0;
+    uint64_t writes=snapshot().writes; unsigned events=0;
+    /* One protected periodic line every 5 s ([net] stack), the storage
+     * writer's 10 ms cadence, one minute. */
+    for (unsigned pass=0;pass<6000;pass++) {
+        model_now+=10;
+        if (pass%500==0) { static const char net[]="[net] stack ifaces=1 rx=1 tx=1\n"; bootlog_capture_ring(net,sizeof(net)-1); events++; }
+        if (bootlog_due(model_now)) CHECK(!bootlog_drain());
+    }
+    unsigned physical=(unsigned)(snapshot().writes-writes);
+    /* One write per pressure event; each sparse barrier tail joins the next. */
+    CHECK(events==12 && physical<=events+1 && self_barriers==physical);
+    device_write=NULL; /* the production cap: 8 barrier records a device per 2 s */
+    CHECK(!bootlog_shutdown() && !snapshot().queued);
+    printf("PASS fx-fsload self-barrier: protected_events=%u physical_writes=%u (one per event, no barrier-record chain)\n",events,physical);
 }
 static void stalled_metadata(void)
 {
@@ -579,25 +897,66 @@ static void statistic_budget(void)
     /* Capacity: three logs keep at least 8 MiB, batch-aligned, within budget. */
     CHECK((uint64_t)BOOTLOG_LIMIT*3>=8u*1024u*1024u && BOOTLOG_LIMIT%BOOTLOG_BATCH==0);
     CHECK((uint64_t)BOOTLOG_LIMIT*3+3*65536u<=BOOTLOG_BUDGET && BOOTLOG_RING>BOOTLOG_RAM);
-    /* Summary format and the overall/per-kind limits. */
+    /* Summary format and the overall/per-kind limits: `full` kinds fill the
+     * window exactly; two more kinds (the last two lines longer) are dropped. */
+    const unsigned per=BOOTLOG_BUDGET_KIND_LINES, full=BOOTLOG_BUDGET_LINES/BOOTLOG_BUDGET_KIND_LINES, kinds=full+2;
+    CHECK(full*per==BOOTLOG_BUDGET_LINES && kinds<=10);
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
-    for (unsigned k=0;k<10;k++) for (unsigned i=0;i<8+(k==9?2:0);i++) {
+    /* fx-t31-ui review: spend the boot's complete-dump allowance first (one
+     * overflowing kind per window), so the window below has the ordinary
+     * limits; it starts within a minute of the last complete dump. */
+    for (unsigned w=0;w<BOOTLOG_DUMP_FULL;w++) {
+        for (unsigned i=0;i<BOOTLOG_BUDGET_KIND_LINES+1;i++) { int n=snprintf(line,sizeof(line),"[cpu] spend=%u\n",i);bootlog_capture_ring(line,(size_t)n); }
+        model_now+=BOOTLOG_BUDGET_WINDOW_MS;
+    }
+    CHECK(!snapshot().budget_dropped_lines);   /* all complete */
+    unsigned base_windows=snapshot().budget_windows;   /* the next line closes the last window */
+    unsigned bytes=0, lost=0;
+    for (unsigned k=0;k<kinds;k++) for (unsigned i=0;i<per+(k==kinds-1?2:0);i++) {
         int n=snprintf(line,sizeof(line),"[cpu] k%u=%u\n",k,i);bootlog_capture_ring(line,(size_t)n);
+        if (k>=full) { bytes+=(unsigned)n; lost++; }
     }
     struct bootlog_stats st=snapshot();
-    CHECK(st.budget_dropped_lines==42 && !st.dropped && !st.budget_windows);
-    model_now=2000;
+    CHECK(lost==2*per+2 && st.budget_dropped_lines==lost && !st.dropped && st.budget_windows==base_windows);
+    model_now+=BOOTLOG_BUDGET_WINDOW_MS;
     bootlog_capture_ring("[cpu] task=next\n",16);   /* closes the window, opens the next */
-    st=snapshot();CHECK(st.budget_windows==1 && st.budget_dropped_lines==42);
+    st=snapshot();CHECK(st.budget_windows==base_windows+1 && st.budget_dropped_lines==lost);
     CHECK(!bootlog_shutdown());
-    unsigned bytes=0;
-    for (unsigned k=5;k<10;k++) bytes+=(unsigned)snprintf(line,sizeof(line),"[cpu] k%u=0\n",k)*8+(k==9?2*(unsigned)strlen("[cpu] k9=0\n"):0);
     char expect[256];
-    snprintf(expect,sizeof(expect),"[bootlog] budget_dropped window_ms=2000 limit=40/8 kept=40 dropped=42 bytes=%u "
-        "kinds=cpu/k5:8,cpu/k6:8,cpu/k7:8,cpu/k8:8,cpu/k9:10\n",bytes);
+    snprintf(expect,sizeof(expect),"[bootlog] budget_dropped window_ms=2000 limit=%u/%u kept=%u dropped=%u bytes=%u "
+        "kinds=cpu/k%u:%u,cpu/k%u:%u\n",BOOTLOG_BUDGET_LINES,BOOTLOG_BUDGET_KIND_LINES,BOOTLOG_BUDGET_LINES,lost,bytes,
+        full,per,full+1,per+2);
     CHECK(disk_count(expect)==1);
-    CHECK(disk_count("[cpu] k0=7\n")==1 && disk_count("[cpu] k4=7\n")==1 && !disk_count("[cpu] k5=0\n"));
+    snprintf(expect,sizeof(expect),"[cpu] k0=%u\n",per-1);CHECK(disk_count(expect)==1);
+    snprintf(expect,sizeof(expect),"[cpu] k%u=%u\n",full-1,per-1);CHECK(disk_count(expect)==1);
+    snprintf(expect,sizeof(expect),"[cpu] k%u=0\n",full);CHECK(!disk_count(expect));
     CHECK(disk_count("[cpu] task=next\n")==1);
+    /* fx-t31-ui review: whole stall dumps of 70 tasks for the first
+     * BOOTLOG_DUMP_FULL windows, then cut to the ordinary per-kind limit
+     * until a minute has passed since the last whole one. */
+    reset_model();CHECK(!bootlog_activate(&fs,true,1));
+    unsigned window_ms=0, dumps=0;
+    for (unsigned w=0;w<BOOTLOG_DUMP_FULL+2;w++) {
+        unsigned before=snapshot().budget_dropped_lines;
+        for (unsigned i=0;i<70;i++) { int n=snprintf(line,sizeof(line),"[cpu] task=t%u#%u dump=%u\n",i,w,w);bootlog_capture_ring(line,(size_t)n); }
+        unsigned dropped=snapshot().budget_dropped_lines-before;
+        if (w<BOOTLOG_DUMP_FULL) { CHECK(!dropped); dumps++; }
+        else CHECK(dropped==70-BOOTLOG_BUDGET_KIND_LINES);
+        drain();   /* the storage task drains between windows (RAM queue) */
+        model_now+=BOOTLOG_BUDGET_WINDOW_MS; window_ms+=BOOTLOG_BUDGET_WINDOW_MS;
+    }
+    model_now+=BOOTLOG_DUMP_INTERVAL_MS;   /* a minute later: whole again, once */
+    for (unsigned w=0;w<2;w++) {
+        unsigned before=snapshot().budget_dropped_lines;
+        for (unsigned i=0;i<70;i++) { int n=snprintf(line,sizeof(line),"[cpu] task=t%u#%u late=%u\n",i,w,w);bootlog_capture_ring(line,(size_t)n); }
+        CHECK(snapshot().budget_dropped_lines-before==(w ? 70-BOOTLOG_BUDGET_KIND_LINES : 0u));
+        drain(); model_now+=BOOTLOG_BUDGET_WINDOW_MS;
+    }
+    bootlog_capture_ring("[cpu] task=close\n",17);
+    CHECK(!bootlog_shutdown() && dumps==BOOTLOG_DUMP_FULL && window_ms);
+    CHECK(disk_count("[cpu] task=t69#7 dump=7\n")==1 && !disk_count("[cpu] task=t69#8 dump=8\n"));
+    CHECK(disk_count("[cpu] task=t69#0 late=0\n")==1 && !disk_count("[cpu] task=t69#1 late=1\n"));
+    CHECK(disk_count(" limit=40/8 kept=8 dropped=62 ")>=1);   /* the cut dumps are summarised */
     /* A flood of statistics across many windows never drops protected lines. */
     reset_model();CHECK(!bootlog_activate(&fs,true,1));
     for (unsigned w=0;w<300;w++) {
@@ -615,7 +974,8 @@ static void statistic_budget(void)
     }
     drain();CHECK(!bootlog_shutdown());
     st=snapshot();
-    CHECK(!st.dropped_protected && !st.records_dropped_protected && st.budget_windows==75 && st.budget_dropped_lines>50000);
+    CHECK(!st.dropped_protected && !st.records_dropped_protected && st.budget_windows==75 &&
+          st.budget_dropped_lines>50000);
     /* The ring wrapped (2.75 MiB log): the last protected lines are present. */
     for (unsigned w=299;w>=290;w--) {
         snprintf(line,sizeof(line),"[user 46] stderr w=%04u\n",w);CHECK(disk_count(line)==1);
@@ -653,7 +1013,8 @@ static void statistic_budget(void)
     long us=(b.tv_sec-a.tv_sec)*1000000L+(b.tv_nsec-a.tv_nsec)/1000;
     CHECK(us/400000<50 && calls==io_before); /* mean < 50 us per call (sanitizers), zero storage I/O */
     bootlog_resume_drain();CHECK(!bootlog_shutdown());
-    puts("PASS bootlog f0-56: statistic budget 40 lines/2 s (8 per kind) with one summary line, protected classes survive a flood and a saturated queue, 3 x 2.75 MiB retention, producers never block on disk");
+    printf("PASS bootlog f0-56/fx-t31-ui: statistic budget %u lines/2 s (%u per kind; the first %u stall dumps and then one a minute whole) with one summary line, protected classes survive a flood and a saturated queue, 3 x %u KiB retention, producers never block on disk\n",
+           BOOTLOG_BUDGET_LINES,BOOTLOG_BUDGET_KIND_LINES,BOOTLOG_DUMP_FULL,BOOTLOG_LIMIT/1024u);
 }
 
 static void report_snapshot(void)
@@ -713,4 +1074,18 @@ static void shutdown_drain_owner(void)
     CHECK(!bootlog_shutdown() && !shutdown_pauses && !snapshot().active && !memcmp(disk,line,sizeof(line)-1));
     puts("bootlog: shutdown waits for the storage task's drain turn (39 ms T23 case), bounded refusal changes nothing, retry seals the log PASS");
 }
-int main(void) { report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();runtime_summaries(); return 0; }
+static void terminal_shutdown_errors(void)
+{
+    const int errors[]={-FS_EBUSY,-VFS_ETIMEOUT,-VFS_ECANCELLED};
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) {
+        reset_model(); CHECK(!bootlog_activate(&fs,true,1));
+        bootlog_capture("last record\n",12); commit_result=errors[i];
+        int expected=errors[i]==-FS_EBUSY ? -FS_EIO : errors[i];
+        CHECK(bootlog_shutdown()==expected);
+        CHECK(snapshot().error==errors[i] && !snapshot().active && !attached && handle<0 && !draining);
+        CHECK(bootlog_shutdown()==expected); /* retired error never becomes owner busy */
+    }
+    reset_model();
+    puts("PASS shutdown terminal errors: VFS busy, timeout and cancellation retire the sink, preserve the original error, never impersonate a live owner");
+}
+int main(void) { segments(); checkpoint_notifications();netlog_feed(); self_barrier_pressure();report_snapshot();statistic_budget(); stalled_metadata();bounded_pause();class_pressure();turn_budget();commit_race();pressure_watermarks();throughput(4000000);throughput(300000);recovered_prefix(); retention(); errors(); shutdown_drain_owner(); terminal_shutdown_errors(); synchronous_records();sync_bounds();overlapping_watermarks();nonblocking_records();batching_and_cadence();diagnostic_logging();runtime_summaries(); return 0; }

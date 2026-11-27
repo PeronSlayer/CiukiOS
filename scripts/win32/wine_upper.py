@@ -36,8 +36,29 @@ MODULES = ('comctl32', 'comdlg32', 'shell32', 'shlwapi', 'ole32', 'combase',
            # are eager imports of those modules.
            'coml2', 'shcore',
            # f6-26: DirectPlay 2/3/4, legacy exports and LAN provider.
-           'dplayx', 'dplay', 'dpwsockx', 'oledlg', 'wininet')
-PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patch',
+           'dplayx', 'dplay', 'dpwsockx', 'oledlg', 'wininet',
+           # fx-bc-oleoop: the standard proxies of IServiceProvider and the other
+           # ActiveX interfaces; a local server's class object reaches its
+           # client through IServiceProvider (combase rpc_get_local_class_object).
+           'actxprxy',
+           # fx-inst-msi: Windows Installer 2.0 (the whole Wine engine; the
+           # custom action server is MSIEXEC.EXE, PROGRAMS) with the two helper
+           # DLLs Windows 98 SE carries for it: MSPATCHA (patch deltas, which
+           # InstMsiA 2.0 installs) and ODBCCP32 (ODBC driver/data source setup,
+           # MDAC 2.1 of Windows 98 SE), and the rest of InstMsiA 2.0's file set:
+           # MSIMSG (the engine's message resources) and MSISIP (the MSI
+           # signature SIP provider).
+           'msi', 'mspatcha', 'odbccp32', 'msimsg', 'msisip',
+           # fx-gap61 (g61w32r3, W32-2): CryptoAPI 1.0 of the Windows 98 ADVAPI32
+           # (ADVCRYPT, the upstream advapi32 crypt.c as its own module, which the
+           # authored ADVAPI32 forwards to), the Microsoft Base Cryptographic
+           # Provider image (RSAENH) with the BCRYPT hashes it calls, and SERIALUI,
+           # the port configuration provider of KERNEL32's CommConfigDialog and
+           # Get/SetDefaultCommConfig. Appended so that no recorded base moves.
+           'advcrypt', 'bcrypt', 'rsaenh', 'serialui')
+# fx-bc-oleoop: 0001 keeps rpcrt4's local transports (ncacn_np, ncalrpc) over
+# the Win32 named pipes; 0002 starts RPCSS as the Windows 9x process.
+PATCHES = ('0001-local-rpc-transport.patch', '0002-rpcss-process-activation.patch',
            '0003-setupdi-unsupported.patch', '0004-single-msvcrt-crt.patch',
            '0005-builtin-region-base.patch',
            # f5-14B amendment 2: deterministic resource filter, not a text
@@ -49,9 +70,73 @@ PATCHES = ('0001-in-process-rpc-only.patch', '0002-disable-rpcss-activation.patc
            # f5-20C, found by the H1 DllMain run: MSVCRT's C locale code page.
            '0010-msvcrt-sbcs-code-page.patch',
            '0011-directplay-lan.patch', '0012-directplay-lobby.patch',
-           '0013-directplay-enumeration.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0016-wininet-no-tls.patch')
+           '0013-directplay-enumeration.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0016-wininet-no-tls.patch',
+           '0017-comdlg32-mru-multiselect.patch', '0018-directplay-lobby-messages.patch',
+           # fx-t31-ddraw: the Windows 3.1-style Directories list as Windows draws it.
+           '0023-comdlg32-fd31-folder-tree.patch',
+           # fx-bc-w32q: RichEdit20W/RichEdit50W are Unicode classes under the 9x version.
+           '0024-riched20-unicode-class.patch',
+           # fx-bc-oleoop: ACTXPRXY links the one system MSVCRT (as 0004 does).
+           '0025-actxprxy-msvcrt.patch',
+           # fx-dlgdir: initial destination paths, uncreated paths and drive labels
+           # (held out 2026-11-16 until a re-recorded wine-upper.json; restored by
+           # fx-sshchk round 6 with 0047, re-recorded together by the lead).
+           '0039-comdlg32-destination-browse.patch',
+           # fx-inst-ikernel: an STA's IPIDs name it by a per-process tag, not a
+           # truncated 32-bit thread id (out-of-process calls into IKernel.exe).
+           '0040-combase-apartment-ipid-tag.patch',
+           # fx-inst-msi: MSI/MSIEXEC as Windows Installer 2.0 for Windows 9x.
+           '0041-msi-windows-installer-2.patch',
+           # fx-inst-ikernel: IClassFactory::LockServer through a proxy is sent as
+           # RemoteLockServer (unknwn.idl call_as), not answered E_NOTIMPL.
+           '0042-ole32-classfactory-lockserver.patch',
+           # fx-gap61 (g61w32r3): ADVCRYPT/BCRYPT/RSAENH/SERIALUI (see MODULES).
+           '0043-advcrypt-module.patch', '0044-bcrypt-hash-only.patch',
+           '0045-rsaenh-no-dpapi.patch', '0046-serialui-msvcrt.patch',
+           # fx-sshchk: shell views, Open/Save As and Browse For Folder follow
+           # Folder Options (HKCU\...\Explorer\Advanced), as ReactOS and Windows.
+           '0047-shell32-comdlg32-folder-options.patch',
+           # fx-scinst: "User Shell Folders" values on %USERPROFILE% expand
+           # with the session's environment (SHGetDesktopFolder, StarCraft).
+           '0049-shell32-profile-environment.patch',
+           # fx-dplaylan: the DirectPlay name server answers a join
+           # (AddForwardRequest -> AddForward/Ack -> SuperEnumPlayersReply).
+           '0050-directplay-host-join.patch',
+           # fx-dplaylan round 2: DPSP_MSG_DELETEPLAYER (DestroyPlayer, Close,
+           # a machine whose connection is lost) and per-member group sends.
+           '0051-directplay-delete-player.patch',
+           # fx-dplaylan round 3: group traffic after the join (CREATEGROUP,
+           # DELETEGROUP, member and shortcut changes, REQUESTGROUPID) ...
+           '0052-directplay-group-messages.patch',
+           # ... and session control: KEEPALIVE loss detection and the Ping
+           # Timer, host migration (IAMNAMESERVER, DPSYS_HOST), DPSYS_SESSIONLOST.
+           '0053-directplay-session-control.patch')
+# fx-bc-oleoop: Wine programs built with the upper DLLs. RPCSS.EXE (the COM
+# class table, running object table and endpoint mapper) runs from the
+# Windows 9x system directory, C:\WINDOWS\SYSTEM, as on Windows 98.
+PROGRAMS = ('rpcss',
+            # fx-inst-msi: the Windows Installer front end and custom action
+            # server, in C:\WINDOWS\SYSTEM as InstMsiA 2.0 installs it.
+            'msiexec')
+# fx-inst-ikernel: the OLE Automation type libraries, Wine's data-only
+# stdole32.tlb (version 1.0, widl --oldtlb) and stdole2.tlb (2.0), installed
+# where Windows 98 keeps them. Every typelib-marshalled (PSOAInterface)
+# interface derived from IDispatch or IUnknown imports one of them: without
+# them OLEAUT32 could build no proxy or stub for InstallShield's IKernel.
+TYPELIBS = ('stdole2.tlb', 'stdole32.tlb')
+TYPELIB_INSTALL = {'stdole2.tlb': '/WINDOWS/SYSTEM/STDOLE2.TLB', 'stdole32.tlb': '/WINDOWS/SYSTEM/STDOLE32.TLB'}
 CFLAGS = '-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident'
 LDFLAGS = '--no-default-config -Wl,-timestamp:0'
+# fx-gamesquit round 4 (lead decision 1): every DLL and program of the recipe
+# links with an lld-link map beside its PE (pe/<stem>.map), which the image
+# build's symbol map (scripts/symbol_map.py) reads instead of the export
+# table. winegcc passes an unrecognised -Wl, option to the linker unchanged
+# (Wine 10.0 tools/winegcc/winegcc.c, as -Wl,-timestamp:0), and lld-link's
+# /map is a side file: the PE bytes, and so the recorded hashes, do not move
+# (tests/host/win32/wine/test_wine_upper.py checks this on a real link). Kept
+# out of LDFLAGS, which the other Wine lanes (wsh, wine_help, wine9_d3d) key
+# their own caches on.
+MAP = '-Wl,-map:pe/<stem>.map'
 # Fixed CiukiOS builtin-region bases, packed in MODULES order with 64 KiB
 # granularity above the authored builtins (which end below 0x71000000). The
 # production loader maps a builtin only at its manifest base.
@@ -167,6 +252,20 @@ def apply_filter(path, source):
     return icon_trim(spec, source)[1]
 
 
+def map_flag(path):
+    """The link option writing PATH as the link's map (MAP). winegcc splits a
+    -Wl, argument at commas, and make variables at blanks: neither may occur."""
+    path = Path(path).resolve()
+    if re.search(r'[,\s]', str(path)):
+        raise ValueError('a Wine link map path cannot hold commas or blanks: ' + str(path))
+    return ' -Wl,-map:' + str(path)
+
+
+def map_path(pe_dir, filename):
+    """pe/<stem>.map: beside the PE, where scripts/symbol_map.py looks."""
+    return Path(pe_dir) / (Path(filename).stem + '.map')
+
+
 def run(args, cwd, log):
     env = dict(os.environ, LC_ALL='C', TZ='UTC', SOURCE_DATE_EPOCH='1737417600')
     # All tools and target compilation are sequential and low priority.
@@ -174,7 +273,16 @@ def run(args, cwd, log):
                    stdout=log, stderr=subprocess.STDOUT, check=True)
 
 
-def build(output, archive=None):
+def build(output, archive=None, *, modules=MODULES, patches=PATCHES,
+          base=UPPER_BASE, limit=UPPER_LIMIT, programs=None, overlays=None):
+    """Build a pinned PE set; separate candidate sets never alter P4 records.
+
+    Candidate lanes use the same extraction, tools, flags and upstream
+    build rules, with their own modules, patches and address interval.
+    `programs` maps upstream program names to their intended install paths.
+    Defaults retain the canonical upper-DLL recipe and module ordering.
+    """
+    region_base = base
     output = Path(output).resolve()
     archive = Path(archive or ARCHIVE).resolve()
     source = ROOT / 'build/external/wine-10.0'
@@ -200,40 +308,77 @@ def build(output, archive=None):
     work.mkdir()
     pe_dir = output / 'pe'
     pe_dir.mkdir(exist_ok=True)
-    for name in MODULES:
-        (pe_dir / (name + '.dll')).unlink(missing_ok=True)
+    if programs is None:
+        programs = {name: PROGRAM_INSTALL[name + '.exe'] for name in PROGRAMS} if modules is MODULES else {}
+    stems = [Path(module_filename(name)).stem.casefold() for name in modules] + [name.casefold() for name in programs]
+    if len(set(stems)) != len(stems):
+        raise ValueError('two upper PEs would share one link map name')
+    for name in modules:
+        (pe_dir / module_filename(name)).unlink(missing_ok=True)
+        map_path(pe_dir, module_filename(name)).unlink(missing_ok=True)
+    for name in programs:
+        (pe_dir / (name + '.exe')).unlink(missing_ok=True)
+        map_path(pe_dir, name + '.exe').unlink(missing_ok=True)
+    typelibs = TYPELIBS if modules is MODULES else ()
+    for name in typelibs:
+        (pe_dir / name).unlink(missing_ok=True)
     patch_hashes, filters = {}, {}
     with (output / 'build.log').open('w') as log:
-        for name in PATCHES:
+        for name in patches:
             path = ROOT / 'third_party/wine/patches' / name
             patch_hashes[name] = sha(path)
             if name.endswith('.patch'):
                 run(['patch', '--batch', '--fuzz=0', '-p1', '-i', path], patched, log)
             else:
                 filters[name] = apply_filter(path, patched)
+        overlay_hashes = {}
+        for destination, original in (overlays or {}).items():
+            target = (patched / destination).resolve()
+            if not target.is_relative_to(patched.resolve()):
+                raise ValueError('Wine overlay escapes source tree: ' + destination)
+            original = Path(original)
+            overlay_hashes[destination] = sha(original)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(original, target)
         run(['../source/configure', '--enable-archs=i386', '--disable-win16',
              '--disable-tests', '--disable-build-id', '--with-mingw=clang',
              '--without-x', '--without-wayland', '--without-freetype',
              '--without-fontconfig', '--without-vulkan', '--without-opengl',
              '--without-gnutls', 'CC=clang', 'CXX=clang++',
              'i386_CFLAGS=' + CFLAGS, 'i386_LDFLAGS=' + LDFLAGS], work, log)
-        base = UPPER_BASE
-        for name in MODULES:
-            target = f'dlls/{name}/i386-windows/{name}.dll'
-            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + f' -Wl,-base:{base:#x}', target], work, log)
+        for name in modules:
+            filename = module_filename(name)
+            target = f'dlls/{name}/i386-windows/{filename}'
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + f' -Wl,-base:{base:#x}' +
+                 map_flag(map_path(pe_dir, filename)), target], work, log)
+            if not map_path(pe_dir, filename).is_file():
+                raise ValueError(f'{filename}: the link wrote no map ({MAP})')
             # winegcc always appends -debug:dwarf outside macOS, which keeps a
             # COFF symbol table beyond SizeOfImage; strip it (no mapped bytes).
-            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / (name + '.dll')], work, log)
-            pe = census.PE((pe_dir / (name + '.dll')).read_bytes())
+            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / filename], work, log)
+            pe = census.PE((pe_dir / filename).read_bytes())
             if pe.base != base:
-                raise ValueError(f'{name}.dll linked at {pe.base:#x}, expected {base:#x}')
+                raise ValueError(f'{filename} linked at {pe.base:#x}, expected {base:#x}')
             base = (base + pe.size + 0xffff) & ~0xffff
-            if base > UPPER_LIMIT:
+            if base > limit:
                 raise ValueError('upper DLLs exceed the reserved builtin region')
-            print('Built ' + name + '.dll', flush=True)
+            print('Built ' + filename, flush=True)
+        for name in programs:
+            target = f'programs/{name}/i386-windows/{name}.exe'
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS + map_flag(map_path(pe_dir, name + '.exe')), target],
+                work, log)
+            if not map_path(pe_dir, name + '.exe').is_file():
+                raise ValueError(f'{name}.exe: the link wrote no map ({MAP})')
+            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / (name + '.exe')], work, log)
+            print('Built ' + name + '.exe', flush=True)
+        for name in typelibs:
+            target = f'dlls/{name}/i386-windows/{name}'
+            run(['make', '-j1', 'i386_LDFLAGS=' + LDFLAGS, target], work, log)
+            run(['llvm-objcopy', '--strip-all', work / target, pe_dir / name], work, log)
+            print('Built ' + name, flush=True)
     records = {}
-    for name in MODULES:
-        path = pe_dir / (name + '.dll')
+    for name in modules:
+        path = pe_dir / module_filename(name)
         pe = census.PE(path.read_bytes())
         records[path.name] = {'sha256': sha(path), 'file_bytes': path.stat().st_size,
                               'base': pe.base, 'size_of_image': pe.size,
@@ -242,27 +387,51 @@ def build(output, archive=None):
                               'qualified': False}
     result = {'wine_commit': pin['commit'], 'archive_sha256': pin['archive_sha256'],
               'patches': patch_hashes, 'filters': filters, 'cflags': CFLAGS, 'ldflags': LDFLAGS,
-              'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all',
+              'base_region': [region_base, limit], 'strip': 'llvm-objcopy --strip-all', 'map': MAP,
               'dlls': records, 'memory_model': upper_dlls.MEMORY_MODEL,
+              'programs': {name + '.exe': program_record(pe_dir / (name + '.exe'), install)
+                           for name, install in programs.items()},
+              'typelibs': {name: {'sha256': sha(pe_dir / name), 'file_bytes': (pe_dir / name).stat().st_size,
+                                  'wine_reused': True, 'license': 'LGPL-2.1-or-later',
+                                  'install': TYPELIB_INSTALL[name]} for name in typelibs},
               'status': 'PE build evidence only; import/load gates required'}
+    if overlays:
+        result['overlays'] = overlay_hashes
     dump(output / 'build.json', result)
     return result
 
 
+def module_filename(name):
+    """Wine module directories use the full name for OCX controls."""
+    return name if name.endswith('.ocx') else name + '.dll'
+
+
+def program_record(path, install=None):
+    pe = census.PE(Path(path).read_bytes())
+    return {'sha256': sha(path), 'file_bytes': Path(path).stat().st_size, 'base': pe.base,
+            'size_of_image': pe.size, 'wine_reused': True, 'license': 'LGPL-2.1-or-later',
+            'install': PROGRAM_INSTALL[Path(path).name] if install is None else install}
+
+
+# Where each built program is installed in the image (Windows 98 locations).
+PROGRAM_INSTALL = {'rpcss.exe': '/WINDOWS/SYSTEM/RPCSS.EXE', 'msiexec.exe': '/WINDOWS/SYSTEM/MSIEXEC.EXE'}
+
+
 RECORD = ROOT / 'config/wine-upper.json'
 # Built and measured, but not reused (decision recorded in the record).
-NOT_REUSED = {'imm32.dll': 'The CiukiOS IMM32 W21 placeholder is smaller (3,072 file bytes, '
-              '20,480 SizeOfImage versus 102,400) with the same no-IME behaviour; the Wine '
-              'build also needs twelve WIN32U system-call exports that only Wine and '
-              'Windows 10 provide.'}
+NOT_REUSED = {'imm32.dll': 'fx-beta-imm: the authored IMM32 facade forwards bounded context '
+              'association and no-active-IME calls to USER32 and its lifetime cleanup. '
+              'The measured Wine candidate remains unqualified and needs twelve WIN32U '
+              'system-call exports unavailable in CiukiOS.'}
 # Build candidates stay out of the image until the lead can execute their
 # DllMains and qualify the runtime paths. H0 binding is insufficient.
-PENDING_QUALIFICATION = {
-    name + '.dll': 'f6-26: H0 binds; H1 execution is blocked by sandbox SIGSYS; '
-                   'DirectPlay end-to-end and Windows 98 interoperability gates remain'
-    for name in ('dplayx', 'dplay', 'dpwsockx')}
-PENDING_QUALIFICATION.update({name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
-                              for name in ('oledlg', 'wininet')})
+# A rebuilt candidate (fx-dplay2, fx-dplay3) returns here until the lead
+# reruns exact-hash H1; the DirectPlay trio was requalified on 2026-11-04.
+# fx-inst-engines round 3: OLEDLG qualified on its recorded evidence (import closure complete: 79 imports from
+# advapi32, comdlg32, kernel32, msvcrt, ole32 and user32, none missing; H0 bound; H1 loaded with 13 clean
+# attach/detach DllMains on the recorded PE hash 55cc29b4...). Setup Factory 5's product imports it (OleUIBusyA).
+PENDING_QUALIFICATION = {name + '.dll': 'fx-hlutils: import closure and H0/H1 qualification required'
+                         for name in ('wininet',)}
 # Reused PEs that join the image's builtin store once their recorded host
 # evidence passes (record 'load': H0 binding and H1 DllMain attach/detach on
 # the PE with this exact hash; qualified_by_evidence). f5-20D (the cached
@@ -314,8 +483,10 @@ RULES = {
     'w21-nt-security': 'NT token/ACL services (file ACLs, privileges, user tokens, SID '
                        'strings) are absent from Windows 9x and FAT; Windows 9x fails with '
                        'ERROR_CALL_NOT_IMPLEMENTED; W21 stub with that failure.',
-    'w21-msi': 'Windows Installer descriptors (advertised shortcuts) need MSI, which '
-               'CiukiOS refuses (W32_REFUSE_MSI); W21 stub returning ERROR_CALL_NOT_IMPLEMENTED.',
+    'w21-msi': 'Windows Installer descriptors (advertised shortcuts): the reused Wine 10.0 MSI '
+               '(fx-inst-msi) creates advertised shortcuts as ordinary links to the key file '
+               '(action.c ITERATE_CreateShortcuts) and stubs MsiProvideComponentFromDescriptor, '
+               'so CommandLineFromMsiDescriptor stays a W21 stub returning ERROR_CALL_NOT_IMPLEMENTED.',
     'w21-dpi': 'Per-monitor DPI internals (Windows 8.1+) reached only through SHCORE '
                'forwarders; W21 stub failing, callers fall back to 96 DPI.',
     'core-security-structures': 'Security descriptors and ACLs are plain data structures: '
@@ -349,6 +520,10 @@ RULES = {
                           'DLL returns the documented failure per function (stub signatures), '
                           'so delay binding succeeds and the caller sees failure (no theme, '
                           'codec, trust provider or network).',
+    'absent-dll-application-probe': 'Export of an absent-DLL W21 stub that no reused DLL imports '
+                                    'but programs look up after LoadLibrary succeeds; it answers '
+                                    'as Windows without visual styles (FALSE/0, last error kept) '
+                                    '(fx-bc-w32q lead decision; upper_dlls.APPLICATION_PROBES).',
     'absent-forwarder-dll': 'Export forwarder into a DLL absent from CiukiOS; forwarders bind '
                             'lazily, so the DLL loads and a binder of this export gets the W21 '
                             'missing-export diagnostic.',
@@ -372,7 +547,7 @@ ACTIONS = {'not-reused': 'not-reused', 'wine-private': 'wine-patch-remove',
            'core-security-structures': 'core-implement', 'core-uniscribe': 'core-implement',
            'w21-actctx': 'core-w21-stub', 'w21-wow64': 'core-w21-stub',
            'w21-thread-description': 'core-w21-stub', 'ciukios-stub-dll': 'core-w21-stub',
-           'absent-delayed-dll': 'w21-stub-dll',
+           'absent-delayed-dll': 'w21-stub-dll', 'absent-dll-application-probe': 'w21-stub-dll',
            'kernelbase-retarget': 'wine-retarget', 'kernelbase-to-shlwapi': 'wine-retarget',
            'kernelbase-shlwapi-compile-in': 'wine-compile-in',
            'kernelbase-internal': 'wine-compile-in',
@@ -633,15 +808,47 @@ def audit(output, core):
     specs = wine_audit.validate(json.loads(wine_audit.AUDIT.read_text()), pin)
     decisions = decide(rows, providers, specs)
     result = {'imports': summarize(rows), 'decisions': decisions, 'core_pe_sha256': core_pe_hashes(core),
-              'w21_bound': w21_bound(rows, core_stub_status(core))}
+              'w21_bound': w21_bound(rows, core_stub_status(core)),
+              'programs': program_imports(output, providers)}
     dump(output / 'import-audit.json', rows)
     dump(output / 'decisions.json', result)
     return result
 
 
-def closure(entry, rows):
+def program_imports(output, providers):
+    """fx-bc-oleoop: the eager and delayed imports of each built program,
+    resolved against the core and the reused DLLs. A program exports nothing
+    and gets no decision rows: every import must resolve (validate)."""
+    images = upper_dlls.read_images(providers)
+    index = {name: upper_dlls.export_index(meta) for name, (_, meta) in images.items()}
+    result = {}
+    for name in PROGRAMS:
+        path = Path(output) / 'pe' / (name + '.exe')
+        if not path.is_file():
+            continue
+        pe = census.PE(path.read_bytes())
+        imports = {}
+        for delayed in (False, True):
+            for item in pe.imports(delayed):
+                provider = item['dll'].lower()
+                required = sorted(set(item['symbols']))
+                imports[provider + (' (delayed)' if delayed else '')] = {
+                    'required': len(required),
+                    'missing': [s for s in required if upper_dlls.resolve(index, provider, s)['error']]}
+        result[name + '.exe'] = imports
+    return result
+
+
+def closure(entry, rows, w21_bound=None):
     """How one f5-14B decision closed in the current build (or 'open: ...')."""
     action = entry['action']
+    description=CLOSURE[action]
+    # Preserve the frozen decision's action, but describe today's binding.
+    # An implemented export must not still be reported as a typed failure.
+    if action=='core-w21-stub' and w21_bound is not None:
+        key=lambda e: tuple(e[k] for k in ('importer','kind','linked','symbol'))
+        if not any(key(e)==key(entry) for e in w21_bound):
+            description='implemented core export'
     if action == 'not-reused':
         return 'closed: ' + CLOSURE[action]
     row = rows[entry['importer']]
@@ -650,7 +857,7 @@ def closure(entry, rows):
         if not match:
             return 'closed: forwarder removed'
         if not match[0]['error']:
-            return 'closed: ' + CLOSURE[action] + ' -> ' + match[0]['chain'][-1]
+            return 'closed: ' + description + ' -> ' + match[0]['chain'][-1]
         if action == 'w21-unresolved-forwarder':
             return 'closed: ' + CLOSURE[action]
         return 'open: forwarder ' + match[0]['error'] + ' ' + match[0]['chain'][-1]
@@ -663,7 +870,7 @@ def closure(entry, rows):
         return 'closed: no longer imported'
     if found[0]['error']:
         return 'open: ' + found[0]['error'] + ' ' + found[0]['chain'][-1]
-    return 'closed: ' + CLOSURE[action] + ' -> ' + found[0]['chain'][-1]
+    return 'closed: ' + description + ' -> ' + found[0]['chain'][-1]
 
 
 def implemented_rows(rows):
@@ -849,11 +1056,21 @@ def baseline_of(old):
             'dlls': {n: r['sha256'] for n, r in sorted(old['dlls'].items())}}
 
 
+def probe_rows():
+    """fx-bc-w32q: decision rows of the absent-DLL stub exports that programs,
+    not reused DLLs, look up (upper_dlls.APPLICATION_PROBES); audit fx-bc."""
+    return [{'importer': None, 'kind': 'application', 'linked': dll, 'symbol': name, 'provider': dll,
+             'name': name, 'owner': dll, 'retarget': None, 'rule': 'absent-dll-application-probe',
+             'action': 'w21-stub-dll', 'audit': 'fx-bc',
+             'fx_bc': 'no visual styles on Windows 98: ' + failure}
+            for dll, names in sorted(upper_dlls.APPLICATION_PROBES.items()) for name, failure in sorted(names.items())]
+
+
 def assemble_decisions(old_decisions, rows, current):
     """The record's decision rows: the frozen f5-14B rows with their closure
     in this build, the f5-20B outside-table rows, the re-audit's residual and
     W21-bound rows and the f5-20C implementation rows."""
-    history = [dict(e, audit='f5-14b', f5_20c=closure(e, rows))
+    history = [dict(e, audit='f5-14b', f5_20c=closure(e, rows,current['w21_bound']))
                for e in old_decisions if e.get('audit', 'f5-14b') == 'f5-14b']
     decided = {(e['importer'], e['owner'], e['name']) for e in history}
     residual = [dict(e, audit='f5-20c') for e in current['decisions']]
@@ -861,7 +1078,7 @@ def assemble_decisions(old_decisions, rows, current):
               'owner': e['provider'], 'retarget': None, 'rule': 'core-census-w21',
               'action': ACTIONS['core-census-w21'], 'audit': 'f5-20c', 'f5_20c': e['status']}
              for e in current['w21_bound'] if (e['importer'], e['provider'], e['name']) not in decided]
-    return history + outside_rows(rows) + residual + bound + implemented_rows(rows)
+    return history + outside_rows(rows) + residual + bound + implemented_rows(rows) + probe_rows()
 
 
 def record(output, sdk, runs):
@@ -873,7 +1090,9 @@ def record(output, sdk, runs):
     output = Path(output)
     build_record = json.loads((output / 'build.json').read_text())
     for other in runs:
-        if json.loads(Path(other).read_text())['dlls'] != build_record['dlls']:
+        again = json.loads(Path(other).read_text())
+        if (again['dlls'] != build_record['dlls'] or again.get('programs') != build_record.get('programs') or
+                again.get('typelibs') != build_record.get('typelibs')):
             raise ValueError('upper builds differ between runs: ' + str(other))
     current = json.loads((output / 'decisions.json').read_text())
     rows = json.loads((output / 'import-audit.json').read_text())
@@ -881,13 +1100,16 @@ def record(output, sdk, runs):
     surface = libc_surface(rows)
     result = {'schema': 2, 'wine_commit': build_record['wine_commit'],
               'archive_sha256': build_record['archive_sha256'],
-              'recipe': {k: build_record[k] for k in ('cflags', 'ldflags', 'strip', 'base_region',
-                                                      'patches', 'filters')},
+              'recipe': {k: build_record[k] for k in ('cflags', 'ldflags', 'strip', 'map', 'base_region',
+                                                      'patches', 'filters') if k in build_record},
               'modules': list(MODULES), 'identical_runs': 1 + len(runs),
               'dlls': {n: {**{k: r[k] for k in ('sha256', 'file_bytes', 'base', 'size_of_image',
                                                  'memory', 'license', 'qualified')},
                            'resource_entries': resource_entries((output / 'pe' / n).read_bytes())}
                        for n, r in sorted(build_record['dlls'].items())},
+              'programs': {n: {**r, 'imports': current.get('programs', {}).get(n, {})}
+                           for n, r in sorted(build_record.get('programs', {}).items())},
+              'typelibs': dict(sorted(build_record.get('typelibs', {}).items())),
               'not_reused': NOT_REUSED, 'rules': RULES,
               'pending_qualification': PENDING_QUALIFICATION,
               'baseline': baseline_of(old),
@@ -899,6 +1121,11 @@ def record(output, sdk, runs):
               'status': 'built twice identically with the recorded patches; re-audited against the '
                         'core; unqualified until record-evidence qualifies the PEs whose H0 binding '
                         'and H1 DllMain evidence passes (T1 rejects the others)'}
+    # Sections other lanes maintain by hand (fx-bc-d3d's candidate pointer)
+    # are not build outputs and stay.
+    for key in ('direct3d_candidates',):
+        if key in old:
+            result[key] = old[key]
     # Evidence of earlier PEs is not carried over: rerun the load and
     # conformance tests, then record-evidence.
     validate(result)
@@ -935,6 +1162,8 @@ def record_evidence(output):
         for dll, digest in evidence[key]['pe_sha256'].items():
             if data['dlls'][dll]['sha256'] != digest:
                 raise ValueError(f'{name} ran on another {dll}')
+    # The reviewed candidate list is part of the policy this step applies.
+    data['pending_qualification'] = PENDING_QUALIFICATION
     data['load'] = {**evidence, 'adapter': 'H0: native production-loader model, DllMain observed. '
                     'H1: i386 Linux adapter, production loader and core PEs, every DllMain executed; '
                     'PE ntdll with the H1 transport (identity, w32srv atoms, console), seccomp-confined.'}
@@ -972,8 +1201,9 @@ def recipe_key():
     """SHA-256 of the patch set (names in order, file hashes) and of the
     recipe parameters that shape the PE bytes."""
     parts = {'patches': [[name, sha(ROOT / 'third_party/wine/patches' / name)] for name in PATCHES],
-             'modules': list(MODULES), 'cflags': CFLAGS, 'ldflags': LDFLAGS,
-             'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all'}
+             'modules': list(MODULES), 'programs': list(PROGRAMS), 'typelibs': list(TYPELIBS),
+             'cflags': CFLAGS, 'ldflags': LDFLAGS,
+             'base_region': [UPPER_BASE, UPPER_LIMIT], 'strip': 'llvm-objcopy --strip-all', 'map': MAP}
     return hashlib.sha256(json.dumps(parts, sort_keys=True).encode()).hexdigest(), parts
 
 
@@ -993,7 +1223,9 @@ def pes_match(output, data=None):
     """Every PE of the cache equals the record's hash."""
     data = data or json.loads(RECORD.read_text())
     pe = Path(output) / 'pe'
-    return all((pe / n).is_file() and sha(pe / n) == r['sha256'] for n, r in data['dlls'].items())
+    return all((pe / n).is_file() and sha(pe / n) == r['sha256']
+               for n, r in [*data['dlls'].items(), *data.get('programs', {}).items(),
+                            *data.get('typelibs', {}).items()])
 
 
 def record_differences(output, data=None):
@@ -1032,6 +1264,11 @@ def record_differences(output, data=None):
             closure_text = e.get('f5_20c')
             diffs.append(f'{what}: {k[1] or k[3]} {k[2]} {k[3]}!{k[4]} ({e["rule"]}' +
                          (f', {closure_text}' if closure_text else '') + ')')
+    recorded_programs = {n: r.get('imports') for n, r in data.get('programs', {}).items()}
+    if current.get('programs', {}) != recorded_programs:
+        diffs.append('program imports changed: ' + ', '.join(sorted(
+            n for n in set(current.get('programs', {})) | set(recorded_programs)
+            if current.get('programs', {}).get(n) != recorded_programs.get(n))))
     if current['w21_bound'] != data['w21_bound']:
         now = {(e['importer'], e['linked'], e['symbol']) for e in current['w21_bound']}
         was = {(e['importer'], e['linked'], e['symbol']) for e in data['w21_bound']}
@@ -1120,7 +1357,7 @@ def cached_build(output=CACHE, core=CORE_DIR, archive=ARCHIVE, keep=False, log=p
         if (built.get('archive_sha256') == archive_sha and built.get('patches') == dict(recipe['patches'])
                 and built.get('cflags') == CFLAGS and built.get('ldflags') == LDFLAGS
                 and built.get('base_region') == recipe['base_region'] and built.get('strip') == recipe['strip']
-                and pes_match(output, data)):
+                and built.get('map') == recipe['map'] and pes_match(output, data)):
             actions.append(reason + ': the recipe output already present is adopted')
         else:
             if not present:
@@ -1133,7 +1370,9 @@ def cached_build(output=CACHE, core=CORE_DIR, archive=ARCHIVE, keep=False, log=p
         if not keep:
             for name in ('source', 'objects'):
                 shutil.rmtree(output / name, ignore_errors=True)
-        wrong = sorted(n for n, r in data['dlls'].items() if sha(output / 'pe' / n) != r['sha256'])
+        wrong = sorted(n for n, r in [*data['dlls'].items(), *data.get('programs', {}).items(),
+                                      *data.get('typelibs', {}).items()]
+                       if not (output / 'pe' / n).is_file() or sha(output / 'pe' / n) != r['sha256'])
         if wrong:
             raise ValueError('the upper build does not reproduce config/wine-upper.json: ' + ', '.join(wrong) +
                              ' (pinned toolchain changed, or the record needs wine_upper.py record '
@@ -1204,6 +1443,7 @@ def refresh_audit(output=CACHE, core=CORE_DIR, log=print):
     data['decisions'] = assemble_decisions(data['decisions'], rows, current)
     data['imports'], data['w21_bound'] = current['imports'], current['w21_bound']
     data['core_pe_sha256'] = current['core_pe_sha256']
+    data['rules'] = RULES
     validate(data)
     dump(RECORD, data)
     write_document(data)
@@ -1243,6 +1483,22 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
         raise ValueError('built module set differs from the recipe')
     if data.get('pending_qualification') != PENDING_QUALIFICATION:
         raise ValueError('pending qualification differs from the reviewed candidates')
+    # fx-bc-oleoop: built programs, their image location and resolved imports.
+    programs = data.get('programs', {})
+    if set(programs) != {p + '.exe' for p in PROGRAMS}:
+        raise ValueError('built program set differs from the recipe')
+    for name, entry in programs.items():
+        if entry.get('install') != PROGRAM_INSTALL[name] or entry.get('license') != 'LGPL-2.1-or-later':
+            raise ValueError('program install path or licence: ' + name)
+        if not entry.get('imports') or any(row['missing'] for row in entry['imports'].values()):
+            raise ValueError('program import unresolved or not audited: ' + name)
+    # fx-inst-ikernel: the data-only OLE Automation type libraries.
+    typelibs = data.get('typelibs', {})
+    if set(typelibs) != set(TYPELIBS):
+        raise ValueError('built type library set differs from the recipe')
+    for name, entry in typelibs.items():
+        if entry.get('install') != TYPELIB_INSTALL[name] or entry.get('license') != 'LGPL-2.1-or-later':
+            raise ValueError('type library install path or licence: ' + name)
     low, high = data['recipe']['base_region']
     spans = sorted((r['base'], r['base'] + r['size_of_image'], n) for n, r in data['dlls'].items())
     for (start, end, name), following in zip(spans, spans[1:] + [(high, high, '')]):
@@ -1260,7 +1516,7 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
         seen.add(key)
         if entry['rule'] not in RULES or ACTIONS[entry['rule']] != entry['action']:
             raise ValueError('unknown decision rule/action: ' + repr(key))
-        if entry['audit'] not in ('f5-14b', 'f5-20b', 'f5-20c'):
+        if entry['audit'] not in ('f5-14b', 'f5-20b', 'f5-20c', 'fx-bc'):
             raise ValueError('decision without a known audit: ' + repr(key))
     by_audit = lambda name: [e for e in data['decisions'] if e['audit'] == name]
     # f5-14B: one decision per missing entry of the frozen baseline audit.
@@ -1274,6 +1530,9 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
     for entry in by_audit('f5-14b'):
         if not str(entry.get('f5_20c', '')).startswith('closed: '):
             raise ValueError('f5-14B decision not closed: ' + repr((entry['importer'], entry['symbol'])))
+    # fx-bc application probes: exactly the listed stub exports.
+    if [e for e in data['decisions'] if e['audit'] == 'fx-bc'] != probe_rows():
+        raise ValueError('fx-bc application-probe decisions differ from upper_dlls.APPLICATION_PROBES')
     # f5-20B outside-table exports: every listed name has a row, nothing else.
     outside = {(e['owner'], e['name']) for e in by_audit('f5-20b')}
     if outside != {(o, n) for o, names in F5_20B_OUTSIDE.items() for n in names}:
@@ -1309,12 +1568,20 @@ def validate(data, patches=ROOT / 'third_party/wine/patches'):
 # shell32 Drag*/SH*/ShellExecute*/Shell_NotifyIcon, ole32 Co*/Ole* init);
 # riched20 has no census function: its windowless text services unit.
 CONFORMANCE = {
-    'comctl32': ('imagelist',),
-    'comdlg32': ('finddlg', 'printdlg', 'filedlg'),
+    'comctl32': ('animate', 'button', 'combo', 'datetime', 'edit', 'header',
+                 'imagelist', 'ipaddress', 'listbox', 'listview', 'misc', 'monthcal',
+                 'pager', 'progress', 'propsheet', 'rebar', 'static', 'status',
+                 'tab', 'toolbar', 'tooltips', 'trackbar', 'treeview', 'updown'),
+    'comdlg32': ('finddlg', 'fontdlg', 'printdlg', 'filedlg'),
     'shell32': ('shellole', 'shlfolder', 'shellpath', 'shlfileop', 'shelllink', 'shlexec',
                 'brsfolder', 'systray'),
     'ole32': ('compobj', 'ole2'),
-    'riched20': ('txtsrv',),
+    'riched20': ('editor', 'richole', 'txtsrv'),
+    # fx-gap61 (g61w32r3): the CryptoAPI client (ADVCRYPT, through the authored ADVAPI32's
+    # forwarders), the Base provider image and the port configuration provider.
+    'advapi32': ('crypt',),
+    'rsaenh': ('rsaenh',),
+    'serialui': ('confdlg',),
 }
 
 
@@ -1412,7 +1679,8 @@ def render(data):
            f"Wine `{data['wine_commit']}`, archive SHA-256 `{data['archive_sha256']}`, "
            f"{data['identical_runs']} consecutive runs with identical hashes. "
            f"CFLAGS `{data['recipe']['cflags']}`, LDFLAGS `{data['recipe']['ldflags']}`, "
-           f"`{data['recipe']['strip']}`.", '',
+           f"`{data['recipe']['strip']}`" +
+           (f", link maps `{data['recipe']['map']}`" if data['recipe'].get('map') else '') + '.', '',
            '| DLL | Base | File bytes | SizeOfImage | Seed pages | COW pages | Resource entries | SHA-256 (prefix) | Use |',
            '| --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |']
     for name in [m + '.dll' for m in data['modules']]:

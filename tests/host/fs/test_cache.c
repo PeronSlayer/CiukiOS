@@ -274,7 +274,40 @@ static void lock_order(void) {
     fs_lock_destroy(&ns); fs_lock_destroy(&vol); fs_lock_destroy(&cache);
     puts("PASS pthread lock-order assertions: namespace -> volume -> cache accepted; inversion aborts");
 }
+static uint64_t evidence_now(void *p){(void)p;return (uint64_t)fs_now_ms()*1000;}
+static void attributed_hits(void)
+{
+    struct mem m;mem_init(&m,7,512,64);struct block_cache c;
+    CHECK(!cache_init(&c,1024*1024));uint8_t buf[1024];
+    CHECK(!cache_read(&c,&m.dev,0,buf) && !cache_read(&c,&m.dev,1,buf));
+    struct fs_read_evidence a={.bytes=1024},b={.bytes=512};
+    struct vfs_request ra={.deadline=UINT64_MAX,.now=evidence_now,.read_evidence=&a},rb=ra;rb.read_evidence=&b;
+    struct fs_request_scope sa,sb;fs_request_enter(&sa,&ra);
+    CHECK(!cache_read(&c,&m.dev,0,buf) && a.hits==1);
+    fs_read_chain_step(); CHECK(a.chain_steps==1);
+    fs_request_enter(&sb,&rb);CHECK(!cache_read(&c,&m.dev,0,buf) && b.hits==1 && a.hits==1);
+    fs_read_chain_step(); fs_read_chain_step(); CHECK(b.chain_steps==2 && a.chain_steps==1);
+    fs_request_leave(&sb); fs_read_evidence_finish(&b);
+    CHECK(a.chain_steps==3 && a.hits==2 && a.bytes==1024 && b.bytes==512);
+    CHECK(!cache_read_run(&c,&m.dev,0,2,buf) && a.hits==4 && b.hits==1);
+    /* Known grandchild contributions retire through the child exactly
+     * once; requested bytes stay local and hits saturate rather than wrap. */
+    struct fs_read_evidence child={.bytes=128,.hits=3,.chain_steps=7};
+    struct fs_read_evidence grandchild={.bytes=64,.hits=5,.chain_steps=11};
+    rb.read_evidence=&child; fs_request_enter(&sb,&rb);
+    fs_read_evidence_finish(&grandchild);
+    CHECK(child.hits==8 && child.chain_steps==18 && child.bytes==128 && a.hits==4 && a.chain_steps==3);
+    fs_request_leave(&sb); fs_read_evidence_finish(&child);
+    CHECK(a.hits==12 && a.chain_steps==21 && a.bytes==1024);
+    struct fs_read_evidence excess={.hits=3};
+    a.hits=UINT32_MAX-2; fs_read_evidence_finish(&excess);
+    CHECK(a.hits==UINT32_MAX && a.bytes==1024);
+    CHECK(!cache_read(&c,&m.dev,0,buf) && a.hits==UINT32_MAX);
+    fs_request_leave(&sa);cache_destroy(&c);mem_free(&m);
+    puts("PASS fx-chaincache nested evidence: exact parent/child/grandchild hits and steps, separate bytes, saturated hits");
+}
 int main(void) {
+    attributed_hits();
     lock_order(); concurrent_fill(false,false,0); concurrent_fill(true,false,0); concurrent_fill(false,2,0); concurrent_fill(true,2,0); concurrent_fill(false,128,0); concurrent_fill(true,128,0);
     for (unsigned cancel=1;cancel<=3;cancel++) { concurrent_fill(false,false,cancel); concurrent_fill(false,2,cancel); concurrent_fill(false,128,cancel); }
     budget(); attach_on_demand(); mixed_pressure(); dirty_writeback_on_conversion(); minimum_cache_rule(); failed_victim_read(); explicit_errors();

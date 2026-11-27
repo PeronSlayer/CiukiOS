@@ -43,6 +43,8 @@ therefore a raw sector of the system partition's reserved area, like the
 black box (`docs/boot.md`, sectors 8 and 32–159): **partition sector 9**,
 which `scripts/build_image.py` initializes and Setup's formatter
 (`sdk/libdisk/disk.c`, range `DISK_R_RESERVED` 9–31) leaves zero.
+Sectors 10 and 11 of the same range hold the `CKA1` attempt store of
+loadable modules (below, after the class list).
 
 Layout `CBS1` (little-endian, 512 bytes; `src/kernel/include/ciuki/bootstat.h`):
 
@@ -61,11 +63,15 @@ Layout `CBS1` (little-endian, 512 bytes; `src/kernel/include/ciuki/bootstat.h`):
 | 20 | 4 | `boots` |
 | 24 | 4 | `completed` |
 | 28 | 32 | `skipped_at[8]`: the boot number at which ASD skipped each class |
-| 60 | 448 | zero |
+| 60 | 8 | fx-ota (`docs/design/ciukios-update.md` 5): `update_state`, reserved, `update_limit`, flags (trial, rollback set), `update_generation` |
+| 68 | 440 | zero |
 | 508 | 4 | CRC-32 (zlib polynomial) of bytes 0–3 and 5–507 |
 
 Byte 4 is outside the checksum so the loader can change it without
-computing a CRC. The loader never changes any other byte.
+computing a CRC. The loader never changes any other byte. fx-ota uses the
+rest of byte 4 for the loader's Last Known Good count: bit 0 stays "start in
+progress", bits 4–6 count the failed starts of an armed update and bit 7 asks
+the kernel for the rollback set; bits 1–3 are reserved (set: foreign data).
 
 **Driver classes** (bit = class number; the same bit order is boot flag bits 24–31):
 
@@ -99,7 +105,13 @@ without the magic or with a bad CRC disables the feature for that boot.
 With `CBI_F_BOOT_FAILED` the classes in `active` are blamed:
 `fail_count[c]++`, and at two the class is added to `skipped` (and to this
 boot's flags, before its activation runs) with `[asd] skip class=<name>
-failures=2 boot=<n>`; `failures++`. Without it `failures = 0`. `active`
+failures=2 boot=<n>`; `failures++`. The display class is blamed but never
+counted or skipped here (fx-glacc round 2, `BOOTSTAT_KEYED_CLASSES`): its ASD
+count is the per-device DM8 record (`display-driver-model.md` DM8), as Windows
+98 ASD records the device that failed. A display skip an older kernel
+recorded is dropped from the record at bind and lifted for that start unless
+selective startup (`disabled`) or Step-by-step may have set the same bit
+(`[asd] class=display handed to its device record skipped=1 this_start=0|1`). Without it `failures = 0`. `active`
 is then cleared and `boots++`. Before each class activation the kernel
 sets its `active` bit and writes the sector synchronously (flushed when the
 device cache is on), so a hang inside it is attributed. The end of an
@@ -117,8 +129,28 @@ Class activations wrapped this way: sound (`audio_init`), network
 (`net_init`), USB (`usb_init`), ports (COM, LPT, game port and joystick
 settings, floppy), power (`power_platform_start`, `apm_start`, and the ACPI
 inventory thread's power run), display (from `fbdev_accel_schedule` to the
-end of the marker worker's attempt). The display class keeps its own
-per-driver attempt marker (DM8) as well.
+end of the marker worker's attempt). The display class's own per-driver
+attempt marker and record (DM8) decide its Automatic Skip Driver state; the
+user's retry (Control Panel > Display, `CIUKI-ACCEL RETRY`) resets it.
+
+**Sectors 10 and 11 (fx-kmod K1, `CKA1`).** The reserved range that
+`scripts/build_image.py` writes as zero and Setup's formatter leaves zero
+(`DISK_R_RESERVED` 9-31) now has one more owner: the device-keyed attempt
+store of loadable audio and network modules
+(`src/kernel/core/keyed_attempt.c`, `docs/design/kernel-modules.md` KM11,
+owner decision R2-2). **Partition sectors 10 and 11** hold two copies of one
+record, `CKA1`: sequence-numbered, CRC-32 protected, written alternately
+(the non-current copy first, then a flush), so a cut leaves the old or the
+new record. It binds with `bootstat` (same device and partition, same
+conditions: no test request, a durable device, a black-box descriptor) and
+is evaluated by the same Automatic Skip Driver policy as DM8
+(`src/kernel/include/ciuki/keyed_attempt.h`): two failed attempts hold the
+key, one exemption per run of failures for an unrelated panic, the user's
+retry clears it. A damaged record is repaired from the other copy or rebuilt
+empty with `recovered` set, and `recovered` clears at the first completed
+boot (the same completion as above). Sectors 12-31 stay reserved. The
+loader never reads or writes sectors 10 and 11, and no system call writes
+raw sectors of the system volume.
 
 ### 2.2 Startup menu (loader)
 
@@ -134,7 +166,7 @@ CiukiOS 1.0.0 alpha Startup Menu
 ================================
 
   1. Normal
-  2. Logged (boot log on screen)
+  2. Logged (start with diagnostic logging)
   3. Safe mode
   4. Step-by-step confirmation
   5. Command prompt only
@@ -289,7 +321,11 @@ ScanDisk reports are appended to SCANDISK.LOG by the kernel as SYSTEM
 baseline): one `sha256 size path` line for every payload under
 `/Programs` and `/System`, except mutable files (registry, logs, settings,
 `BOOT.CFG`, `BUILD.TXT`, the page file and the list itself), from the
-same records as `build-manifest.json`. `apps/sysrecovery/sfc.c` reports
+same records as `build-manifest.json`. Under fx-sfoptional the required
+`/system/SoundFonts/FluidR3_Ciuki.sf2` remains in this baseline. The optional
+full FluidR3 bank is catalogued by Setup but excluded from mandatory SFC and
+normal update diffs; user-added banks are also excluded. This supersedes the
+earlier fx-cp-setup-r3 inclusion of both banks. `apps/sysrecovery/sfc.c` reports
 changed and deleted files, and per file: update the verification
 information (`/System/SFC.DAT` overrides), restore from a source folder
 (the current file first copied to `/System/Helpdesk/SFC`), or ignore;
@@ -336,6 +372,15 @@ Step-by-step, the ScanDisk message and the boot-status code the fixed
 1.0.0 alpha version string; it had 775). The menu stage's progress
 deadline is 5 minutes (5,461 ticks).
 
+fx-ota (2026-11-09): `raw_map` (the E820 scratch, 3,072 bytes) and
+`mode_list` (1,024 bytes) moved from the fixed file to the loader BSS on the
+same rule (`memory_collect` writes every entry it counts before
+`map_normalize` reads them; `video_select` copies `mode_bytes` before the
+ranking loop), after `fw_file`, so `mode_scores` and `selector_buffer` keep
+their addresses. With the update agent's loader code (Startup menu item 0,
+the count in byte 4, `rollback_kernel`) the image has **4,487 free bytes**
+(1.0.1 alpha version string).
+
 ## 5. Tests
 
 Host only (no QEMU): the loader model and the assembled loader run in the
@@ -350,6 +395,16 @@ Files drive sheet's Check Now (`files_properties_test.c`, frame
 `g6-tools`), and the ABI rows.
 
 ## 6. Not delivered (gaps)
+
+The fixed-volume dirty-check and Skip behavior below is superseded by
+[fx-scandiskboot](../validation/fx-scandiskboot.md) (live progress query and a
+ScanDisk resume action) and then by [fx-diskresize](../validation/fx-diskresize.md):
+Skip omits the repair but not the read-only consistency proof, so a consistent
+dirty volume is writable (dirty indication kept, ScanDisk offered at the next
+start) as in Windows 98; a volume that fails the proof is reported, and LOGON
+offers "Run ScanDisk now" (online repair) or "Restart and repair" instead of a
+silent read-only C:. The loader discards type-ahead before its ScanDisk
+message and runs a scheduled check without it.
 
 - The kernel's own dirty-mount repair still frees lost clusters when the
   user skipped ScanDisk (Esc, `autoscan=0`); only the ScanDisk engine

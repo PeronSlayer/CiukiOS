@@ -92,7 +92,19 @@ int biosvm_apm_call(struct biosvm_regs *r, uint32_t ms)
     if (fn != 0x5300) { e = port(0xb2, 1, true, fn & 0xff, fn); if (e) return e; } /* software SMI */
     switch (fn) {
     case 0x5300: r->eax = 0x0102; r->ebx = 0x504d; r->ecx = 0x0003; break;
-    case 0x5301: connects++; break;
+    case 0x5301:
+        /* fx-powerdisp: on every trial since fx-18 the T23 BIOS's Connect
+         * wrote SMI_EN's low byte (port 1030h, one byte, AL=23h:
+         * GBL_SMI_EN|EOS|APMC_EN) and the read-only chipset rule denied it,
+         * so APM never connected. */
+        e = port(0x1030, 1, true, 0x07000023, fn);
+        if (e) {
+            failure = (struct biosvm_failure){.error = e, .function = fn, .interrupt = 0x15, .reason = "port_denied",
+                .cs = 0xf000, .ip = 0x676d, .port = 0x1030, .width = 1, .write = true, .elapsed_ms = 0,
+                .deadline_ms = ms, .budget_ms = ms};
+            return e;
+        }
+        connects++; break;
     case 0x5304: disconnects++; break;
     case 0x5310: CHECK(!r->ebx); r->ecx=0; break;
     case 0x530e: r->eax = 0x0102; break;
@@ -158,6 +170,7 @@ bool registry_smi_snapshot(struct registry_smi *out)
     memset(out, 0, sizeof(*out));
     if (!chip_present) return false;
     out->supported = out->decoded = true; out->lpc_id = 0x248c8086u; out->base = 0x1000; out->pm1_cnt = pm1_cnt;
+    out->smi_en = 0x00004023u; /* T23 SMI_EN after the f1-94 mitigation (LEGACY_USB_EN cleared) */
     return true;
 }
 
@@ -197,7 +210,7 @@ int main(void)
 {
     g_boot.acpi_rsdp_phys = 0xf6f10; /* the T23 has ACPI tables */
     g_current = &fake_tasks[1]; apm_worker = &fake_tasks[0];
-    const struct power_source_platform platform = {.quiesce_dma = quiesce, .resume = recover};
+    const struct power_source_platform platform = {.suspend_dma = quiesce, .quiesce_dma = quiesce, .resume = recover};
     CHECK(!power_source_set_platform(&platform));
     /* The ACPI inventory settled firmware-owned (T23: passive cooling). */
     power_source_acpi_settled(CIUKI_POWER_FIRMWARE);
@@ -250,8 +263,25 @@ int main(void)
     CHECK(apm_port_check(&window, 0x1005, 1, true, 0x20, 0x5307, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_PM1_CNT);
     CHECK(apm_port_check(&window, 0x1008, 4, false, 0, 0x530a, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_PM_TMR);
     CHECK(apm_port_check(&window, 0x1008, 4, true, 0, 0x530a, &k, &why) == APM_PORT_DENY);
-    CHECK(apm_port_check(&window, 0x1030, 4, false, 0, 0x530a, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_CHIPSET);
-    CHECK(apm_port_check(&window, 0x1030, 4, true, 0, 0x530a, &k, &why) == APM_PORT_DENY && !strcmp(why, "read_only"));
+    CHECK(apm_port_check(&window, 0x1030, 4, false, 0, 0x530a, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_SMI_EN);
+    CHECK(apm_port_check(&window, 0x1034, 4, false, 0, 0x530a, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_CHIPSET);
+    CHECK(apm_port_check(&window, 0x1030, 4, true, 0, 0x530a, &k, &why) == APM_PORT_DENY && !strcmp(why, "smi_en_clear"));
+    /* fx-powerdisp: SMI_EN admits the BIOS's write-back of the enables it
+     * found, never a new source (the mitigated LEGACY_USB_EN, BIOS_RLS) and
+     * never GBL_SMI_EN/APMC_EN off; the other PMBASE registers stay read only. */
+    CHECK(apm_port_check(&window, 0x1030, 1, true, 0x07000023, 0x5301, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_SMI_EN);
+    CHECK(apm_port_check(&window, 0x1030, 4, true, 0x4023, 0x5301, &k, &why) == APM_PORT_ALLOW);
+    CHECK(apm_port_check(&window, 0x1030, 1, true, 0x21, 0x5301, &k, &why) == APM_PORT_ALLOW); /* EOS not policed */
+    CHECK(apm_port_check(&window, 0x1030, 1, true, 0x2b, 0x5301, &k, &why) == APM_PORT_DENY && !strcmp(why, "smi_en_set"));
+    CHECK(apm_port_check(&window, 0x1030, 1, true, 0xa3, 0x5301, &k, &why) == APM_PORT_DENY && !strcmp(why, "smi_en_set"));
+    CHECK(apm_port_check(&window, 0x1030, 1, true, 0x03, 0x5301, &k, &why) == APM_PORT_DENY && !strcmp(why, "smi_en_clear"));
+    CHECK(apm_port_check(&window, 0x1030, 1, true, 0x22, 0x5301, &k, &why) == APM_PORT_DENY && !strcmp(why, "smi_en_clear"));
+    CHECK(apm_port_check(&window, 0x1031, 1, true, 0x40, 0x5301, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_SMI_EN);
+    CHECK(apm_port_check(&window, 0x1031, 1, true, 0x00, 0x5301, &k, &why) == APM_PORT_ALLOW); /* PERIODIC_EN off: the BIOS's choice */
+    CHECK(apm_port_check(&window, 0x1032, 2, true, 0x0001, 0x5301, &k, &why) == APM_PORT_DENY && !strcmp(why, "smi_en_set"));
+    CHECK(apm_port_check(&window, 0x1034, 4, true, 0, 0x5301, &k, &why) == APM_PORT_DENY && !strcmp(why, "read_only"));
+    CHECK(apm_port_check(&window, 0x102f, 2, true, 0, 0x5301, &k, &why) == APM_PORT_DENY);
+    CHECK(strstr(logs, "smi_en=00004023 smi_en_allowed=00004023"));
     CHECK(apm_port_check(&window, 0x1028, 2, true, 0x1000, 0x530a, &k, &why) == APM_PORT_ALLOW && k == APM_PORT_GPE);
     CHECK(apm_port_check(&window, 0x1080, 1, false, 0, 0x530a, &k, &why) == APM_PORT_DENY);
     CHECK(apm_port_check(&window, 0x62, 1, false, 0, 0x530a, &k, &why) == APM_PORT_DENY && k == APM_PORT_NONE);

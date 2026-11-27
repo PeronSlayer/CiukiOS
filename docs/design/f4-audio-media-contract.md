@@ -401,6 +401,44 @@ qualified path. A later acceleration directive must satisfy the device contract.
 
 ## DOS VM audio path
 
+**[fx-audioevid]** Every boot records these bounded VM-lifetime discovery
+lines through the safe VM worker, with the existing spelling and field order:
+
+```text
+[vm-audio] vm=<id> gen=<generation> attach=<result> base=220 irq=7 dma=1,5 dsp=4.05
+[vm-audio] vm=<id> play_dma=<channel> hz=<rate> units=<DSP sample units>
+[vm-audio] vm=<id> gen=<generation> opl_writes=<count> key_writes=<count>
+```
+
+Emit attach once (including a negative backend-attachment error), the first
+DSP play once, and OPL activity once after musical register activity; timer
+probing alone is insufficient. The play snapshot is captured at `sb_begin`,
+before later effects can replace its rate or units. `play_dma` is the virtual
+8237 channel (normally 1 or 5), not the sample bit depth. The Creative
+[hardware guide](https://pdos.csail.mit.edu/6.828/2018/readings/hardware/SoundBlaster.pdf),
+§§3-4, 3-25–3-28 and chapter 6, distinguishes programmed rate, DSP sample
+units and DMA byte/word counts; retain those existing meanings. Keep the
+existing `dosvm_opl.c` musical-activity counter rather than treating timer
+probing as music. The guide defines device behavior; the bounded log policy
+is the CiukiOS contract.
+
+The acceptance `digital` step in `scripts/test/dos_games.py` uses the exact
+play line, a positive rate and unit count, and channel 1 or 5. Gameplay
+calibration consuming that case uses the same evidence. Attach and play show
+backend-attachment status and DSP programming, respectively; neither alone
+proves audible physical output. Keep the play format stable.
+
+In ordinary boots, only the first play enters the discovery queue; reset,
+version, DMA and state snapshots remain verbose-only. Drain discovery after
+the attach line even if the physical consumer could not attach. No ordinary
+sound effect can refill this queue after the first play, and DSP reset or
+consumer detach/reattach must not renew the lifetime budget. Verbose boots
+retain four discovery records per kind, the existing bounded state queue,
+first MIDI activity, environment and diagnostic records. Existing cadence
+records keep their independent policy. Formatting/output remains outside
+device/timer paths and complete guest IRQ chains, with physical IF enabled
+and the existing 100 ms worker throttle.
+
 **[F4]** Consume the per-VM DSP/mixer/DMA and OPL state delivered by f3-05;
 never forward SB/OPL ports or guest DMA to hardware. F3 remains responsible
 for device discovery and its command matrix. F4 MUST connect every advertised
@@ -671,6 +709,8 @@ reusing the drive letter. Existing handles fail `EIO`; they cannot read a
 replacement disc. No medium reports unavailable with no ghost mount. Every
 write/create/truncate/metadata mutation returns `EROFS` (DOS write-protection
 mapping); read-only close/sync issues no media writes. Free space reports zero.
+(Amended 2026-11-23, "Existing names on read-only volumes" below: an
+OPEN_ALWAYS open with read access is not a mutation.)
 Public drive letters follow the existing VFS enumeration policy.
 
 ## NTFS read-only mount: driver and license
@@ -727,7 +767,8 @@ mount results through `MEDIA_GET_NTFS_STATUS` (one bounded copied record per
 slot, including refused partitions) and explains recovery/hibernation in
 Computer. The query does not issue disk I/O or expose a refused namespace.
 
-All mutating VFS operations fail `EROFS`. Partition/mount generation and
+All mutating VFS operations fail `EROFS` (an OPEN_ALWAYS read open is not one:
+amendment of 2026-11-23 below). Partition/mount generation and
 shared DOS routing use the same rules as other host volumes. The driver owns
 no private block cache; read workspaces are bounded and charged.
 
@@ -940,3 +981,33 @@ is pinned in `tests/host/win32/media/traces/cdaudio.txt`, alongside the existing
 waveaudio/sequencer and AVI traces; its PCM is checked independently sample
 for sample. Exact commands and sandbox limitations are in
 `build/codex/f5-12b-report.md`.
+
+## Existing names on read-only volumes (fx-redsd, lead amendment 2026-11-23)
+
+Lead decisions D1 and D2 of `docs/directives/fx-redsd.md` (round 2); sources
+and host evidence in `docs/validation/fx-redsd.md`.
+
+**ISO 9660/Joliet and NTFS mounted read-only (`fs_ro` volumes).** A create
+disposition on an *existing* name without exclusivity is an open of that file:
+`VFS_READ|VFS_CREATE` (Win32 `CreateFile` `OPEN_ALWAYS` with read access, DOS
+`6Ch` action `11h`, native `O_RDONLY|O_CREAT` without `O_EXCL`) opens it with
+status 1 ("opened"), as NT CDFS `CdCommonCreate` does for `FILE_OPEN_IF` on a
+found name and Linux `lookup_open` does for `O_CREAT` on an existing dentry.
+A directory answers `EISDIR`. Everything that would change the volume still
+returns `EROFS`: write access, truncation, a create of a missing name, a
+create-new of an existing name (`VFS_EXCLUSIVE`/`VFS_FAIL_EXISTING`,
+`O_CREAT|O_EXCL`; CDFS refuses `FILE_CREATE` before the name walk), MKDIR of
+any name (fx-redsd round 1), and the metadata, rename and delete mutations.
+The f4-media probe's mutation operation 1 is accordingly the create-new of the
+existing name, and its `case=open_if` record requires the OPEN_ALWAYS read
+open to answer as a plain read open of the same file.
+
+**Write-protected and read-only FAT volumes.** An existing name is reported
+before the protection, as NT FASTFAT (`FatCommonCreate`: a found entry takes
+the open-existing path; the write-protect test is on the not-found path) and
+Linux (`filename_create`): MKDIR and create-new of an existing name are
+`EEXIST` (Win32 `ERROR_ALREADY_EXISTS`; DOS MKDIR error 05h and create-new
+error 50h, with no INT 24h), an OPEN_ALWAYS read open opens the file, and only
+a change of a missing name (or of the file's data) is the write-protect
+refusal (`EROFS`, DOS error 13h through INT 24h). A request that writes
+nothing does not mark the volume write-protected.

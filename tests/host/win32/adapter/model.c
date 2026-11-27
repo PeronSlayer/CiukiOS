@@ -91,7 +91,7 @@ static int open_file(void *opaque, const char *path, struct w32_file *f) {
     close(fd);
     if (p == MAP_FAILED)
         return 0;
-    *f = (struct w32_file){p, st.st_size, p};
+    *f = (struct w32_file){p, st.st_size, p, 0};
     return 1;
 }
 static void close_file(void *opaque, struct w32_file *f) {
@@ -139,7 +139,9 @@ void host_init(void) {
     host.observer = 1;
     host.services = (struct w32_services){&host,     allocate,   release,    map,       protect,
                                           unmap,     open_file,  close_file, tid,       wait_word,
-                                          wake_word, diagnostic, 0,          terminate, observer, 0, 0, 0, 0, 0, 0};
+                                          wake_word, diagnostic, 0,          terminate, observer, 0, 0, 0, 0, 0, 0,
+                                          0 /* fx-exitproc process_exit: never */,
+                                          0 /* fx-dllcache open_image: open */};
     host.teb.Tib.ExceptionList = (void *)~(uintptr_t)0;
     uintptr_t sp = (uintptr_t)&sp;
     host.teb.Tib.StackBase = (void *)(sp + 1024 * 1024);

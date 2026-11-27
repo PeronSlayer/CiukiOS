@@ -63,6 +63,11 @@ static void idle(void *ctx)
     if(du_job_ready(&job)){du_job_finish(&job);assert(result==42);adopted++;window.closing=1;}
 }
 void event_channel_fail(int);
+void event_channel_hold(void);
+void event_channel_wait_sender(void);
+void event_channel_release_sender(void);
+static void *notify_once(void *ctx) { du_completion_notify(ctx);return NULL; }
+static void contention_work(void *ctx) { (void)ctx;result=73; }
 static void setup(void)
 {
     ui=(struct du_ui){0};window=(struct du_window){.channel=-1,.configured=1,.ui=&ui,.completion=&completion};
@@ -95,6 +100,20 @@ int main(void)
     assert(du_window_wait(&window,UINT64_MAX)==-1 && errno==EIO);cleanup();
     assert(du_wait_ms(0,UINT64_MAX)==-1 && du_wait_ms(100,100)==0 && du_wait_ms(0,1000001)==2);
     assert(du_wait_ms(0,UINT64_MAX-1)==INT_MAX);
+    /* A token was consumed while its sender is preempted before returning.
+     * A second job publishes then notifies. Joining that ready job must not
+     * wait for the first sender, and its wake must survive consumption of
+     * the first token (the release/reclaim notification race). */
+    model=0;setup();event_channel_hold();pthread_t sender;
+    assert(!pthread_create(&sender,NULL,notify_once,&completion));event_channel_wait_sender();
+    assert(!du_window_wait(&window,UINT64_MAX));
+    assert(!du_job_start_ui(&job,contention_work,NULL,&ui));
+    while (!du_job_ready(&job)) {struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);}
+    uint64_t before=du_now();du_job_finish(&job);
+    assert(du_now()-before<20000000ull && result==73);
+    event_channel_release_sender();assert(!pthread_join(sender,NULL));
+    assert(!du_window_wait(&window,UINT64_MAX));cleanup();
+    puts("PASS fx-t26 completion: ready-job join below 20 ms while sender paused; consumed-token race retains second wake");
     puts("PASS native event waits: 10 s zero idle wakeups, exact timer, input/completion one turn, publication races, full/error/HUP");
     return 0;
 }

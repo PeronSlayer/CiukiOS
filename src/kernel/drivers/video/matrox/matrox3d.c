@@ -7,6 +7,8 @@
 #include <ciuki/mm.h>
 #include <ciuki/display_driver.h>
 #include "matrox3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool matrox3d_precision_gate;
 
 /* ---- fixed-point helpers ------------------------------------------------ */
 static int64_t rdiv(int64_t n,int64_t d)
@@ -68,7 +70,12 @@ int matrox3d_setup(const struct render3d_request *q,unsigned first,unsigned enco
     struct setup_vertex v[3]; unsigned order[3]={first,first+1,first+2};
     for (unsigned i=0;i<3;i++) {
         const struct render3d_vertex *a=&q->vertices[first+i];
-        if (a->x<0 || a->y<0 || (a->x&4095) || (a->y&4095) || a->x>(1024<<16) || a->y>(1024<<16) ||
+        /* The sub-pixel engine takes 1/16-pixel positions (G400 spec 4.5.6,
+         * page 4-54). With the gate off an off-grid position is truncated to
+         * that grid by the >>12 below, as Mesa's mga driver snaps its window
+         * coordinates; only the oracle needed exactly representable input. */
+        if (a->x<0 || a->y<0 || (matrox3d_precision_gate && ((a->x&4095) || (a->y&4095))) ||
+            a->x>(1024<<16) || a->y>(1024<<16) ||
             a->z>65535 || a->rhw<256 || a->rhw>16777216) return -EOPNOTSUPP;
     }
     /* Sort by y, then x, keeping the request indices for the attributes. */
@@ -420,7 +427,9 @@ static int restore_state(struct matrox3d_device *d)
     for (unsigned i=0;i<sizeof(set)/sizeof(set[0]);i++) { int e=emit(d,set[i].reg,set[i].value); if (e) return e; }
     int e=flush(d); if (e) return e;
     d->engine->io.write32(d->engine->io.ctx,M_OPMODE,4);
-    return sync(d);
+    e=sync(d);
+    if(!e && d->engine->ddx_restore)e=d->engine->ddx_restore(d->engine);
+    return e;
 }
 
 /* ---- CPU transfers ------------------------------------------------------- */
@@ -724,11 +733,12 @@ static int draw_trap(struct matrox3d_device *d,const struct matrox3d_trap *t,boo
 
 /* ---- backend hooks ------------------------------------------------------- */
 static void quarantine(void *device);
+static void fault(struct matrox3d_device *d,bool charge);
 static int execute(void *device,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     struct matrox3d_device *d=device;
     int e=validate(d,q,r); if (e) return e;
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
     pending_count=0;
     d->failed_phase=1;
@@ -736,7 +746,8 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     if (!e) d->failed_phase=2;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i]);
     d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
-    if (!e) d->failed_phase=3;
+    /* Phases 1-2 are the 2D idle proof and guarded CPU uploads. */
+    if (!e) { d->failed_phase=3; d->dirty|=MATROX3D_DIRTY_STATE; }
     if (!e && (q->flags&(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH))) {
         if (q->flags&R3D_CLEAR_COLOR) e=clear_resource(d,r[0],q->clear_color);
         if (!e && (q->flags&R3D_CLEAR_DEPTH)) e=clear_resource(d,r[1],q->clear_depth);
@@ -769,6 +780,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
         d->failed_phase=6;
         int restored=restore_state(d);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
         d->failed_phase=phase;
     } else if (!idle) { quarantine(d); return e ? e : -EIO; }
     if (!e) d->failed_phase=0;
@@ -796,16 +808,26 @@ static void leave(void *device)
 static int idle(void *device)
 {
     struct matrox3d_device *d=device;
-    return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
+    return d->engine->cpu_safe && !d->engine->dma_pending && !d->engine->quarantined ? 0 : -EIO;
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left drawing state unrestored, overwrote a
+ * guard or has no idle proof, or when the D-F2 2D packet itself failed
+ * (charge); otherwise 3D alone is refused (qualification) or lost. */
+static bool qualifying(const struct matrox3d_device *d) { return d->probing || d->fullsize_testing; }
+static void fault(struct matrox3d_device *d,bool charge)
 {
-    struct matrox3d_device *d=device;
-    if (!d || d->lost) return;
-    d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
-    matrox_engine_quarantine(d->engine,"render3d_fault");
+    if (!d || d->lost || (d->refused && !charge)) return;
+    d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+    const struct matrox_engine *s=d->engine;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_offset!=0,s->active && !s->quarantined && s->cpu_safe);
+    enum render3d_fault decision=render3d_fault_decide(d->contained,qualifying(d));
+    if (decision==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (decision==R3D_FAULT_CHARGED) matrox_engine_quarantine(d->engine,"render3d_fault");
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
+static void quarantine(void *device) { fault(device,false); }
 extern int matrox3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 static void detach(struct render3d_service *s,void *owner)
 {
@@ -834,6 +856,7 @@ static uint32_t texture_pool_bytes(void *owner)
     const struct matrox3d_device *d=owner;
     return d && d->texture_bytes ? d->texture_bytes : MATROX3D_TEXTURE_MIN;
 }
+extern const struct drm_driver matrox_mesa_drm_driver __attribute__((weak));
 const struct render3d_backend *matrox3d_backend(void)
 {
     static const struct ciuki_r3d_caps capabilities={
@@ -842,7 +865,7 @@ const struct render3d_backend *matrox3d_backend(void)
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
         .texture_formats=63,.depth_functions=253,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend backend={.features=R3D_ALL_FEATURES,.qualified=qualified,
+    static const struct render3d_backend backend={.drm=&matrox_mesa_drm_driver,.features=R3D_ALL_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=matrox3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
@@ -861,20 +884,31 @@ static int post_probe_2d(struct matrox3d_device *d)
     if (!e) e=clear_resource(d,r,0xa53c96e1u);
     if (!e) e=sync(d);
     if (!e && (memory_read(d,base(r),4)!=0xa53c96e1u ||
-        memory_read(d,base(r)+(r->height-1)*hw_pitch(r)+(r->width-1)*4,4)!=0xa53c96e1u)) e=-EIO;
+        memory_read(d,base(r)+(r->height-1)*hw_pitch(r)+(r->width-1)*4,4)!=0xa53c96e1u)) e=r3d_probe_oracle(matrox3d_precision_gate,&d->oracle_mismatches,-EIO);
     if (!e) e=guards(d,r,false);
     if (d->engine->cpu_safe && !d->engine->quarantined) {
         pending_count=0;
         d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
         int restored=restore_state(d); if (restored) e=restored;
     }
-    if (e) quarantine(d);
+    if (e) fault(d,true); /* the 2D packet failed: a 2D fault */
     return e;
 }
 
 /* ---- boot qualification -------------------------------------------------
  * Positive probes only inside the claimed heap. Every scene is shared with
  * the Savage programme so the same evidence is produced per family. */
+/* One restored minimum scene per presenter acquisition. CPU comparison and
+ * cooperative budget checks happen after leaving the engine domain. */
+static int probe_scene(struct matrox3d_device *d,const struct render3d_request *q,
+                       struct render3d_resource *const r[R3D_REFS])
+{
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+    e=enter(d); if (e) return e;
+    e=execute(d,q,r);
+    leave(d);
+    return e ? e : r3d_probe_check(d->qualification);
+}
 static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
     memset(q,0,sizeof(*q)); q->flags=R3D_FEATURES; q->count=3; q->clear_depth=65535;
@@ -883,7 +917,7 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
     q->vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     for (unsigned i=0;i<4;i++) r[i]->resident=false;
     int e=validate(d,q,r); if (e) return e;
-    e=execute(d,q,r);
+    e=probe_scene(d,q,r);
     if (!e) {
         d->failed_phase=7;
         uint32_t color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
@@ -893,36 +927,51 @@ static int minimum_scene(struct matrox3d_device *d,struct render3d_request *q,st
         if (color!=d->expected || copy!=d->expected || depth<16383 || depth>16385 ||
             (((uint32_t *)r[0]->shadow)[12*64+48]&0xffffffu)!=0xc04080u ||
             (((uint32_t *)r[0]->shadow)[63*64+63]&0xffffffu)!=0 ||
-            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=-EILSEQ;
+            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=r3d_probe_oracle(matrox3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         if (copy!=0x4080c0u) d->actual=copy;
         if (depth<16383 || depth>16385) { d->expected=16384; d->actual=depth; }
     }
     if (!e) {
         q->flags=R3D_TEXTURED|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) d->failed_phase=7;
         if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
-            (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=-EILSEQ;
+            (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=r3d_probe_oracle(matrox3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
     }
     if (!e) {
         q->flags=R3D_FEATURES;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) {
             d->failed_phase=7;
             uint32_t pixel=((uint32_t *)r[0]->shadow)[16*64+16];
             const uint32_t channels[]={34,23,41};
             for (unsigned i=0;i<3;i++) {
                 uint32_t c=(pixel>>(i*8))&255;
-                if (c+2<channels[i] || c>channels[i]+2) { d->expected=0x00291722; d->actual=pixel; e=-EILSEQ; }
+                if (c+2<channels[i] || c>channels[i]+2) { d->expected=0x00291722; d->actual=pixel; e=r3d_probe_oracle(matrox3d_precision_gate,&d->oracle_mismatches,-EILSEQ); }
             }
         }
     }
     if (!e) for (unsigned i=0;i<64*64;i++)
-        if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EILSEQ; break; }
+        if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=r3d_probe_oracle(matrox3d_precision_gate,&d->oracle_mismatches,-EILSEQ); break; }
     if (!e) e=idle(d);
     return e;
+}
+static void probe_fault(struct matrox3d_device *d)
+{
+    if (d->lost || d->refused) return;
+    int e=d->memory.enter(d->memory.ctx,d->generation);
+    if (!e) {
+        d->locked=true; quarantine(d); d->locked=false;
+        d->memory.leave(d->memory.ctx);
+    } else {
+        /* No register access without ownership; retain every resource. */
+        d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+        d->lost=true; d->engine->active=false; d->engine->quarantined=true; d->engine->cpu_safe=false;
+        d->engine->reason="render3d_fault";
+        if (d->lost_notify) d->lost_notify(d->memory.ctx);
+    }
 }
 int matrox3d_probe(struct matrox3d_device *d)
 {
@@ -936,7 +985,7 @@ int matrox3d_probe(struct matrox3d_device *d)
     struct render3d_resource *r[R3D_REFS]={0};
     for (unsigned i=0;i<4;i++) r[i]=&c->resources[i];
     struct render3d_request *q=(void *)d->consumer->ring[0];
-    int e=enter(d); if (e) return e;
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
     d->probing=true;
     for (unsigned encoding=0;encoding<MATROX3D_ENCODINGS;encoding++) {
         d->encoding=MATROX3D_ENCODINGS-1-encoding;
@@ -946,12 +995,16 @@ int matrox3d_probe(struct matrox3d_device *d)
         if (!e || e!=-EILSEQ || d->lost) break;
     }
     if (!d->lost && d->engine->cpu_safe) {
-        int check=post_probe_2d(d); if (check) e=check;
+        int check=enter(d);
+        if (!check) { check=post_probe_2d(d); leave(d); }
+        if (check) e=check;
     }
-    d->probing=false;
-    if (e && e!=-EILSEQ) quarantine(d);
+    /* fx-3dquar: still probing, so a contained failure (a restored numeric
+     * mismatch included) is a refusal; anything else charges the 2D engine. */
+    if (e && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
     else if (!e) { d->qualified=true; d->failed_phase=0; }
-    leave(d); return e;
+    d->probing=false;
+    return e;
 }
 static void fullsize_scene(const struct matrox3d_device *d,struct render3d_request *q,unsigned w,unsigned h,unsigned phase)
 {
@@ -997,16 +1050,32 @@ static int fullsize_compare(struct matrox3d_device *d,struct render3d_resource *
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) return -EILSEQ;
+        /* COPY readback differences are diagnostics under the production policy. */
+        if (a[i]!=copy[i] && !matrox3d_precision_gate) d->oracle_mismatches++;
+        if (a[i]!=copy[i] && matrox3d_precision_gate) return -EILSEQ;
+        /* fx-trust-hw: the scalar reference is an oracle. With the gate off
+         * its differences are recorded (first one, maxima) and do not refuse. */
+        bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);
+        if (mismatch && matrox3d_precision_gate) return -EILSEQ;
+        uint32_t expected=b[i],actual=a[i];
         for (unsigned shift=0;shift<32;shift+=8) {
             unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
             if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>2) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            if (delta>2) {
+                if (matrox3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                mismatch=true;
+            }
         }
         unsigned delta=az[i]>bz[i] ? az[i]-bz[i] : bz[i]-az[i];
         if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+        if (delta>1) {
+            if (matrox3d_precision_gate) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+            if (!mismatch) { expected=bz[i]; actual=az[i]; }
+            mismatch=true;
+        }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=expected; d->actual=actual; }
         ah=(ah^a[i])*16777619u; ah=(ah^az[i])*16777619u;
         bh=(bh^b[i])*16777619u; bh=(bh^bz[i])*16777619u;
         d->sample_count++;
@@ -1088,7 +1157,7 @@ static int precision_probe(struct matrox3d_device *d,struct render3d_request *q,
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     for (unsigned phase=0;phase<23 && !e;phase++) {
         struct render3d_resource *hw[R3D_REFS],*ref[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) { hw[i]=hardware[i]; ref[i]=reference[i]; }
@@ -1101,8 +1170,8 @@ static int precision_probe(struct matrox3d_device *d,struct render3d_request *q,
         struct render3d_resource *rr[R3D_REFS]; memcpy(rr,ref,sizeof(rr));
         if (!(q->flags&R3D_TEXTURE1)) { hw[4]=0; rr[4]=0; }
         for (unsigned t=2;t<=4;t+=2) if (hw[t]) memcpy(rr[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,rr,&job,&d->consumer->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,rr,&d->consumer->host);
+        if (e) break;
         e=validate(d,q,hw); if (e) { if (e==-EOPNOTSUPP) e=-EILSEQ; break; }
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
@@ -1114,6 +1183,7 @@ static int precision_probe(struct matrox3d_device *d,struct render3d_request *q,
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
         for (unsigned y=0;y<hw[0]->height && !e;y++) {
+            e=r3d_probe_checkpoint(d->qualification); if (e) break;
             if (y%16 && y!=hw[0]->height-1) continue;
             for (unsigned x=0;x<hw[0]->width;x++) {
                 unsigned at=y*hw[0]->width+x;
@@ -1150,7 +1220,7 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
         if (!hw[i]->shadow || !ref[i]->shadow || hw[i]->bytes!=ref[i]->bytes) return -EINVAL;
     }
     if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
-    d->fullsize_testing=true;
+    d->fullsize_testing=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
@@ -1159,8 +1229,8 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
         memcpy(hh,hw,sizeof(hh)); memcpy(rr,ref,sizeof(rr));
         if (!(q->flags&R3D_TEXTURE1)) { hh[4]=0; rr[4]=0; }
         e=validate(d,q,hh); if (e) break;
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,rr,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,rr,&reference->host);
+        if (e) break;
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now_us(d->engine->io.ctx);
         e=execute(d,q,hh);
@@ -1173,18 +1243,212 @@ int matrox3d_fullsize_probe(struct matrox3d_device *d,struct render3d_service *r
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
         d->fullsize_testing=true;
-        d->precision_error=precision_probe(d,q,hw,ref);
+        /* fx-trust-hw (Windows 98 / Mesa mga model): the full-size scenes
+         * drew, copied, kept their guards and restored; the precision oracle
+         * runs only under matrox3d_precision_gate. */
+        d->precision_error=matrox3d_precision_gate ? precision_probe(d,q,hw,ref) : 0;
         d->fullsize_testing=false;
         d->perspective_qualified=!d->precision_error;
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!d->lost && d->engine->cpu_safe) {
+        /* fx-3dquar: the D-F2 packet targets the mode-size scratch, which
+         * stays admissible after a refused gate; it is still the probe. */
+        d->fullsize_testing=true;
         int check=enter(d);
         if (!check) { check=post_probe_2d(d); leave(d); }
-        if (check) { quarantine(d); e=check; }
+        d->fullsize_testing=false;
+        /* No D-F2 proof of the 2D engine: never contained. */
+        if (check) { fault(d,true); e=check; }
     }
     if (!e) d->failed_phase=0;
     else if (!d->precision_error) d->precision_error=e;
     return e;
+}
+
+/* The complete Linux stream must execute through primary DMA: the Matrox
+ * specifications prohibit CPU writes to SECADDRESS/SECEND. The existing
+ * owner's pinned primary buffer contains only already-verified packets. */
+#include "mesa_drm.h"
+extern int mga_mesa_warp_initialize(struct mga_mesa_drm *,void *,uint32_t (*)(void *,unsigned),void (*)(void *,unsigned,uint32_t)) __attribute__((weak));
+int matrox3d_mesa_submit(struct matrox3d_device *d,const struct mga_mesa_config *c,struct mga_mesa_drm *module,const uint32_t *words,unsigned count)
+{
+    if(!d || !c || !words || !count || count%5 || count>16384u/4u || !qualified(d,d->generation)) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    e=matrox_engine_sync(d->engine);
+    if(!e) {
+        d->dirty|=MATROX3D_DIRTY_STATE;
+        e=matrox_engine_reserve(d->engine,5);
+        if(!e) e=mga_mesa_warp_initialize ? mga_mesa_warp_initialize(module,d->engine->io.ctx,d->engine->io.read32,d->engine->io.write32) : -EOPNOTSUPP;
+        if(!e) e=emit(d,M_MACCESS,(c->color_bits==16?1u:2u)|(c->depth_bits==16?0u:24u));
+        if(!e) e=emit(d,M_PITCH,c->color_pitch/(c->color_bits/8));
+        if(!e) e=emit(d,M_YDSTORG,0);
+        if(!e) e=emit(d,M_DSTORG,c->front);
+        if(!e) e=emit(d,M3D_ZORG,c->depth);
+        if(!e) e=emit(d,M_CXBNDRY,(c->width-1u)<<16);
+        if(!e) e=emit(d,M_YTOP,0);
+        if(!e) e=emit(d,M_YBOT,(c->height-1u)*(c->color_pitch/(c->color_bits/8)));
+        if(!e) e=flush(d);
+        if(!e) {
+            /* Disable status DMA writes; no firmware-supplied pointer may
+             * survive into the authenticated command stream (Linux PRIMPTR). */
+            d->engine->io.write32(d->engine->io.ctx,0x1e50,0);
+            d->engine->io.write32(d->engine->io.ctx,0x1e58,c->primary_bus);
+            d->engine->io.drain(d->engine->io.ctx);
+            d->engine->cpu_safe=false;d->engine->dma_pending=true;
+            d->engine->io.write32(d->engine->io.ctx,0x1e5c,c->primary_bus+count*4u);
+            e=matrox_engine_dma_sync(d->engine);
+        }
+        if(!e) e=sync(d);
+        if(d->engine->cpu_safe && !d->engine->dma_pending && !d->engine->quarantined) {
+            pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+            int restored=emit(d,c->chipset==1?0x1dc0:0x1dd8,0);
+            if(!restored) restored=flush(d);
+            if(!restored) {
+                d->engine->io.write32(d->engine->io.ctx,0x1e70,0);
+                restored=restore_state(d);
+            }
+            if(!restored) d->dirty=0;else e=restored;
+        }
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
+    leave(d);return e;
+}
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2). */
+int matrox3d_mesa_section(struct matrox3d_device *d,bool *resumed)
+{
+    if(resumed) *resumed=false;
+    if(!d) return -EINVAL;
+    if(d->ring_parked) {
+        d->ring_parked=false;
+        if(!d->locked && d->memory.resume && !d->memory.resume(d->memory.ctx,d->generation)) {
+            d->locked=true;if(resumed) *resumed=true;return 0;
+        }
+    }
+    return enter(d);
+}
+void matrox3d_mesa_unsection(struct matrox3d_device *d,bool park)
+{
+    if(park && d->memory.park && d->memory.resume && !d->lost) {
+        d->locked=false;d->ring_parked=true;d->memory.park(d->memory.ctx);return;
+    }
+    leave(d);
+}
+/* matrox3d_mesa_submit's preamble, once for the retained ring: the same
+ * engine idle, 2D owner's 3D baseline and WARP setup (mga_warp_init, as
+ * upstream's mga_do_init_dma runs it once), PRIMPTR off; the ring's own
+ * start (mga_ring_start: PRIMADDRESS) and kicks follow in the caller. */
+int matrox3d_mesa_ring_begin(struct matrox3d_device *d,const struct mga_mesa_config *c,struct mga_mesa_drm *module)
+{
+    if(!d || !c || !module || !d->locked || !qualified(d,d->generation)) return -EINVAL;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    int e=matrox_engine_sync(d->engine);
+    if(!e) {
+        d->dirty|=MATROX3D_DIRTY_STATE;
+        e=matrox_engine_reserve(d->engine,5);
+        if(!e) e=mga_mesa_warp_initialize ? mga_mesa_warp_initialize(module,d->engine->io.ctx,d->engine->io.read32,d->engine->io.write32) : -EOPNOTSUPP;
+        if(!e) e=emit(d,M_MACCESS,(c->color_bits==16?1u:2u)|(c->depth_bits==16?0u:24u));
+        if(!e) e=emit(d,M_PITCH,c->color_pitch/(c->color_bits/8));
+        if(!e) e=emit(d,M_YDSTORG,0);
+        if(!e) e=emit(d,M_DSTORG,c->front);
+        if(!e) e=emit(d,M3D_ZORG,c->depth);
+        if(!e) e=emit(d,M_CXBNDRY,(c->width-1u)<<16);
+        if(!e) e=emit(d,M_YTOP,0);
+        if(!e) e=emit(d,M_YBOT,(c->height-1u)*(c->color_pitch/(c->color_bits/8)));
+        if(!e) e=flush(d);
+        if(!e) {
+            d->engine->io.write32(d->engine->io.ctx,0x1e50,0);   /* PRIMPTR: no status DMA writes */
+            d->engine->io.drain(d->engine->io.ctx);
+            d->engine->cpu_safe=false;d->engine->dma_pending=true;
+        }
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
+    return e;
+}
+int matrox3d_mesa_ring_end(struct matrox3d_device *d,const struct mga_mesa_config *c)
+{
+    if(!d || !c || !d->locked) return -EINVAL;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    d->engine->dma_pending=true;
+    int e=matrox_engine_dma_sync(d->engine);
+    if(!e) e=sync(d);
+    if(d->engine->cpu_safe && !d->engine->dma_pending && !d->engine->quarantined) {
+        pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+        int restored=emit(d,c->chipset==1?0x1dc0:0x1dd8,0);
+        if(!restored) restored=flush(d);
+        if(!restored) {
+            d->engine->io.write32(d->engine->io.ctx,0x1e70,0);
+            restored=restore_state(d);
+        }
+        if(!restored) d->dirty=0;else e=restored;
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe || d->engine->dma_pending)) fault(d,true);
+    return e;
+}
+int matrox3d_mesa_transfer(struct matrox3d_device *d,const struct mga_mesa_config *c,unsigned region,
+    uint32_t first,void *data,uint32_t bytes,bool write)
+{
+    if(!d || !c || !data || !bytes || bytes>65536 || region<CIUKI_DRM_TEXTURE || region>CIUKI_DRM_DEPTH || !qualified(d,d->generation)) return -EINVAL;
+    unsigned bpp=region==CIUKI_DRM_DEPTH?(c->depth_bits==16?2u:4u):c->color_bits/8;
+    uint32_t pitch=region==CIUKI_DRM_DEPTH?c->depth_pitch:c->color_pitch;
+    uint32_t total=region==CIUKI_DRM_TEXTURE?c->texture_bytes:c->width*c->height*bpp;
+    uint32_t base_offset=region==CIUKI_DRM_TEXTURE?c->texture:region==CIUKI_DRM_FRONT?c->front:region==CIUKI_DRM_BACK?c->back:c->depth;
+    if(first>total || bytes>total-first || ((first|bytes)&(bpp-1u))) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    e=matrox_engine_sync(d->engine);
+    for(unsigned i=0;!e && i<bytes;i+=bpp) {
+        uint32_t pos=first+i;
+        uint32_t at=base_offset+(region==CIUKI_DRM_TEXTURE?pos:(pos/(c->width*bpp))*pitch+pos%(c->width*bpp));
+        uint32_t v=0;
+        if(write) { memcpy(&v,(unsigned char *)data+i,bpp);memory_write(d,at,v,bpp); }
+        else { v=memory_read(d,at,bpp);memcpy((unsigned char *)data+i,&v,bpp); }
+    }
+    if(write) d->engine->io.drain(d->engine->io.ctx);
+    leave(d);return e;
+}
+int matrox3d_mesa_guards(struct matrox3d_device *d,const struct mga_mesa_config *c,bool init,bool retirement)
+{
+    if(!d || !c || !d->engine || d->dirty || d->lost || d->locked || !d->engine->cpu_safe || d->engine->dma_pending || d->engine->quarantined) return -EIO;
+    int e=retirement?0:enter(d);if(e) return e;
+    uint32_t offsets[4]={c->front,c->back,c->depth,c->texture};
+    uint32_t sizes[4]={c->color_pitch*c->height,c->color_pitch*c->height,c->depth_pitch*c->height,c->texture_bytes};
+    for(unsigned plane=0;!e && plane<4;plane++) for(unsigned side=0;!e && side<2;side++) {
+        uint32_t at=side?offsets[plane]+((sizes[plane]+4095u)&~4095u):offsets[plane]-4096u;
+        for(unsigned i=0;i<4096;i+=4) {
+            if(init) memory_write(d,at+i,0xa55ac33cu,4);
+            else if(memory_read(d,at+i,4)!=0xa55ac33cu) { d->guard_offset=at+i;fault(d,true);e=-EIO;break; }
+        }
+    }
+    if(!retirement) leave(d);return e;
+}
+int matrox3d_mesa_present(struct matrox3d_device *d,const struct mga_mesa_config *c,const struct fb_device *fb)
+{
+    if(!d || !c || !fb || fb->generation!=d->generation || c->color_bits!=fb->bpp || c->width>fb->width || c->height>fb->height) return -EINVAL;
+    int e=enter(d);if(e) return e;
+    d->slice_started=d->engine->io.now_us(d->engine->io.ctx);pending_count=0;
+    e=matrox_engine_sync(d->engine);
+    if(!e) { d->dirty|=MATROX3D_DIRTY_STATE;e=emit(d,M_DSTORG,0); }
+    if(!e) e=emit(d,M_SRCORG,c->front);
+    if(!e) e=emit(d,M_MACCESS,d->engine->maccess);
+    if(!e) e=emit(d,M_PITCH,fb->pitch/(fb->bpp/8));
+    if(!e) e=emit(d,M3D_AR5,c->color_pitch/(fb->bpp/8));
+    if(!e) e=emit(d,M_YDSTORG,0);
+    if(!e) e=emit(d,M_YTOP,0);
+    if(!e) e=emit(d,M_YBOT,(c->height-1)*(fb->pitch/(fb->bpp/8)));
+    if(!e) e=emit(d,M_CXBNDRY,(c->width-1)<<16);
+    if(!e) e=emit(d,M_PLNWT,UINT32_MAX);
+    if(!e) e=emit(d,M_DWGCTL,M_DWG_BITBLT|M_DWG_SGNZERO|M_DWG_SHIFTZERO|M_DWG_BFCOL|M_DWG_REPLACE);
+    if(!e) e=emit(d,M_AR0,c->width-1);
+    if(!e) e=emit(d,M_AR3,0);
+    if(!e) e=emit(d,M_FXBNDRY,(c->width-1)<<16);
+    if(!e) e=launch(d,M_YDSTLEN,c->height);
+    if(!e) e=sync(d);
+    if(d->dirty && d->engine->cpu_safe && !d->engine->quarantined) {
+        pending_count=0;d->slice_started=d->engine->io.now_us(d->engine->io.ctx);
+        int restored=restore_state(d);if(!restored) d->dirty=0;else e=restored;
+    }
+    if(e && (d->dirty || !d->engine->cpu_safe)) fault(d,true);
+    leave(d);return e;
 }

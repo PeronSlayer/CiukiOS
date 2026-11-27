@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <signal.h>
 /* abi.h also defines __CIUKIOS__ in Linux replay fixtures. Select the
@@ -141,7 +142,7 @@ static __attribute__((noinline)) int lock_users(const char *root,const char *loc
     snprintf(record_path,sizeof(record_path),"%s/owner-%s",claim,token);
     int fd=open(record_path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
     if (fd<0) { e=-errno; (void)rmdir(claim); return e; }
-    char record[112]; int n=snprintf(record,sizeof(record),"CUSR1 %u %s\n",(unsigned)getpid(),boot);
+    char record[112]; int n=snprintf(record,sizeof(record),"CUSR1 %u %s\n",(unsigned)getpid(),boot); /* l10n-ignore */
     e=write(fd,record,(size_t)n)==n && !fsync(fd) ? 0 : -EIO;
     if (close(fd) && !e) e=-EIO;
     if (!e && rename(claim,lock)) e=errno==EEXIST || errno==ENOTEMPTY || errno==ENOTDIR ? -EBUSY : -errno;
@@ -168,10 +169,10 @@ static int dirs(const char *path)
     }
     return 0;
 }
-static int copy_default(const char *root,const char *destination)
+static int copy_default(const char *root,const char *destination,int native)
 {
     char from[512], to[512], temp[512]; struct stat st;
-    snprintf(from,sizeof(from),"%s/system/settings/desktop.cfg",root);
+    snprintf(from,sizeof(from),"%s%s/desktop.cfg",root,native?"/CiukiOS/System/Settings":"/system/settings");
     snprintf(to,sizeof(to),"%s%s",root,destination);
     if (!stat(to,&st)) return 0;
     if (errno!=ENOENT) return -errno;
@@ -182,19 +183,51 @@ static int copy_default(const char *root,const char *destination)
     if (!e) e=-cfg_write_at(to,temp,text,n);
     free(text); return e;
 }
+int users_prepare_profile(const char *root,const struct user_profile *p)
+{
+    if (!root || strlen(root)>300 || !p || !memchr(p->root,0,sizeof(p->root)) ||
+        !memchr(p->name,0,sizeof(p->name)) || !p->root[0]) return -EINVAL;
+    struct user_profile expected;
+    if (users_profile_at(&expected,p->name,p->root) || memcmp(&expected,p,sizeof(expected))) return -EINVAL;
+    int native=!strncmp(p->root,"/CiukiOS/Users/",15);
+    char path[512];
+    /* fx-deskbasics: the standard set of profile_folders.h (Videos too);
+     * fx-layout: on a native profile Music, Pictures and Videos are the
+     * profile's own folders and Application Data is AppData/Roaming. */
+    const char *const paths[]={p->desktop,p->programs,"Favorites","Documents/Music","Documents/Pictures","Documents/Videos",
+        "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp"}; /* l10n-ignore */
+    for (unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++) {
+        if (i<2) snprintf(path,sizeof(path),"%s%s",root,paths[i]);
+        else if (native && i>=3 && i<=6) {
+            const char *suffix=i==3?"Music":i==4?"Pictures":i==5?"Videos":"AppData/Roaming";
+            snprintf(path,sizeof(path),"%s%s/%s",root,p->root,suffix);
+        } else snprintf(path,sizeof(path),"%s%s/%s",root,p->root,paths[i]);
+        int e=dirs(path); if (e) return e;
+    }
+    if (native) {
+        static const char *const extra[]={"Documents/Saves","Pictures","Music","Videos","Downloads", /* l10n-ignore: profile directory names */
+            "AppData/Local/Temp","AppData/Local/CiukiOS/Logs","AppData/Local/Temporary Internet Files", /* l10n-ignore: profile directory names */
+            "AppData/Local/Cookies","AppData/Local/History","NetHood","PrintHood","Settings"};
+        for (unsigned i=0;i<sizeof(extra)/sizeof(*extra);i++) {
+            snprintf(path,sizeof(path),"%s%s/%s",root,p->root,extra[i]);
+            int e=dirs(path); if (e) return e;
+        }
+    }
+    return copy_default(root,p->settings,native);
+}
 static __attribute__((noinline)) int prepare(const char *root,const struct users_record *r,unsigned flags)
 {
     if (!(flags&USERS_PROFILES)) return 0;
-    struct user_profile p; users_profile(&p,r->name,r->id,flags);
-    char path[512];
-    const char *const paths[]={p.desktop,p.programs,"Favorites","Documents/Music","Documents/Pictures",
-        "Application Data","Recent","SendTo","Templates","Start Menu/Programs/StartUp"};
-    for (unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++) {
-        if (i<2) snprintf(path,sizeof(path),"%s%s",root,paths[i]);
-        else snprintf(path,sizeof(path),"%s%s/%s",root,p.root,paths[i]);
-        int e=dirs(path); if (e) return e;
-    }
-    return copy_default(root,p.settings);
+    struct user_profile p;
+    const char *committed=getenv("USERPROFILE");
+    if (committed && !strncmp(committed,"/CiukiOS/Users/",15)) {
+        /* The old local database cannot create a kernel account or select
+         * someone else's committed native profile. */
+        const char *user=getenv("USER");
+        if (!user || strcasecmp(user,r->name)) return -EACCES;
+        int e=users_profile_at(&p,r->name,committed); if (e) return e;
+    } else users_profile(&p,r->name,r->id,flags);
+    return users_prepare_profile(root,&p);
 }
 int users_execute(const char *root,const struct users_request *q,struct users_view *v)
 {

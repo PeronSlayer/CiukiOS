@@ -45,6 +45,8 @@ static void temp_selection_and_safety(void)
     int cross = old_file("/tmp/foreign", 30); fake_nodes[cross].meta.dev = 90;
     fake_create("/TEMP", FM_DIR); old_file("/TEMP/old", 40);
     fake_create("/system", FM_DIR); fake_create("/system/TEMP", FM_DIR); old_file("/system/TEMP/old", 50);
+    int view=fake_create("/tmp/namespace-view",FM_DIR); fake_nodes[view].meta.attributes=FM_ATTR_VIEW;
+    old_file("/tmp/namespace-view/keep",100);
     struct fm_cleanup *p = scan('C');
     const struct fm_cleanup_category *c = fm_cleanup_category(p, FM_CLEAN_TEMP);
     assert(c->available && c->items == 4 && c->bytes == 120);
@@ -57,11 +59,29 @@ static void temp_selection_and_safety(void)
     struct fm_cleanup_progress progress; fm_cleanup_progress(p, &progress);
     assert(progress.state == FM_CLEAN_DONE && progress.bytes == 120 && progress.items == 4 && !progress.errors);
     assert(fake_lookup("/tmp/old") < 0 && fake_lookup("/tmp/sub/old") < 0);
+    assert(fake_lookup("/tmp/namespace-view/keep") >= 0);
     assert(fake_lookup("/tmp/sub") >= 0 && fake_lookup("/tmp/recent") >= 0);
     assert(fake_lookup("/tmp/future") >= 0 && fake_lookup("/tmp/unknown") >= 0);
     assert(fake_lookup("/tmp/readonly") >= 0 && fake_lookup("/tmp/system") >= 0);
     assert(fake_lookup("/tmp/link") >= 0 && fake_lookup("/tmp/foreign") >= 0);
     fm_cleanup_destroy(p); fake_assert_clean();
+}
+static int cache_root(void *ctx,char out[FM_PATH])
+{ (void)ctx;strcpy(out,"/Profiles/Alice/Application Data/NetSurf/Cache");return 0; }
+static void internet_selection(void)
+{
+    fake_reset();fake_create("/Profiles",FM_DIR);fake_create("/Profiles/Alice",FM_DIR);
+    fake_create("/Profiles/Alice/Application Data",FM_DIR);fake_create("/Profiles/Alice/Application Data/NetSurf",FM_DIR);
+    fake_create("/Profiles/Alice/Application Data/NetSurf/Cache",FM_DIR);
+    fake_file("/Profiles/Alice/Application Data/NetSurf/Cache/object",123,1);
+    fake_file("/Profiles/Alice/Application Data/NetSurf/Cookies",9,1);
+    struct fm_vfs fs=fake_vfs;fs.internet_cache=cache_root;struct fm_cleanup *p;
+    assert(!fm_cleanup_scan(&fs,'C',NOW,&p));
+    const struct fm_cleanup_category *category=fm_cleanup_category(p,FM_CLEAN_INTERNET);
+    assert(category->available && category->bytes==123 && category->items==1);
+    assert(!fm_cleanup_start(p,FM_CLEAN_MASK(FM_CLEAN_INTERNET)));finish(p);fm_cleanup_destroy(p);
+    assert(fake_lookup("/Profiles/Alice/Application Data/NetSurf/Cache/object")<0);
+    assert(fake_lookup("/Profiles/Alice/Application Data/NetSurf/Cookies")>=0);fake_assert_clean();
 }
 static void snapshot_and_cancel(void)
 {
@@ -139,11 +159,11 @@ static void recycle_snapshot(void)
 static void low_disk(void)
 {
     uint32_t seen = 0; const uint64_t mib = 1024ull * 1024;
-    assert(fm_cleanup_low_threshold(512 * mib) == 25 * mib);
-    assert(fm_cleanup_low_threshold(1280 * mib) == 45 * mib);
-    assert(fm_cleanup_low_threshold(2048 * mib) == 65 * mib);
-    assert(fm_cleanup_low_threshold(UINT64_MAX) == 65 * mib);
-    assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 25 * mib) == FM_SPACE_OK);
+    assert(fm_cleanup_low_threshold(512 * mib) == 512 * mib / 10);
+    assert(fm_cleanup_low_threshold(1280 * mib) == 1280 * mib / 40);
+    assert(fm_cleanup_low_threshold(2048 * mib) == 2048 * mib / 40);
+    assert(fm_cleanup_low_threshold(UINT64_MAX) == UINT64_MAX / 1000);
+    assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 52 * mib) == FM_SPACE_OK);
     assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 24 * mib) == FM_SPACE_LOW);
     assert(fm_cleanup_space_warning(&seen, 'C', 512 * mib, 1) == FM_SPACE_OK);
     assert(fm_cleanup_space_warning(&seen, 'D', 512 * mib, 1) == FM_SPACE_LOW);
@@ -166,6 +186,7 @@ static void nofollow_adapter(void)
 }
 int main(void)
 {
+    internet_selection();
     temp_selection_and_safety(); snapshot_and_cancel(); scan_failures(); drive_isolation();
     recycle_snapshot(); low_disk(); nofollow_adapter();
     puts("PASS G29 Disk Cleanup model"); return 0;

@@ -1,3 +1,4 @@
+#include "tabnav_walk.h"
 /* SPDX-License-Identifier: MIT
  * f2-32: CiukNote application logic against a fake file system, driven through
  * the production libdeskui input path (du_input) and renderer.
@@ -7,6 +8,10 @@
  *   ciuknote_test replay <script> replay a key script (K <set-1 code> <0|1> per line) in test mode
  */
 #include "app.h"
+#ifdef CN_REAL_FONTS
+#include "fonts.h"
+#include <ciuki/font.h>
+#endif
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -103,6 +108,9 @@ static void reset(int test_mode)
     app.fs = &fake_fs; app.now = host_now; app.quit = host_quit; app.portrait = host_portrait; app.test = test_mode;
     if (test_mode) app.checkpoint = host_checkpoint;
     assert(!cn_attach(&app, &ui));
+    assert(!strcmp(app.dir,"/Documents")); /* S02: a fresh editor uses My Documents. */
+    /* The historical file-workflow replays explicitly start at the drive root. */
+    snprintf(app.dir,sizeof(app.dir),"/");
 }
 static void ev(int type, int code, int value, int value2)
 {
@@ -171,6 +179,7 @@ static void click(int x, int y) { click_button(1, x, y); }
 static void screen(const char *name)
 {
     settle();
+    tabnav_walk(&ui,name);
     if (!dump_prefix) return;
     char path[1040]; snprintf(path, sizeof(path), "%s-%s.xrgb", dump_prefix, name);
     FILE *f = fopen(path, "wb"); assert(f); assert(fwrite(canvas, 4, sizeof(canvas) / 4, f) == sizeof(canvas) / 4); fclose(f);
@@ -186,6 +195,14 @@ static int dialog_is(int id) { return ui.dialog.kind && ui.dialog.id == id; }
 static unsigned rows(void) { return ui.dialog.items[4].count; }
 static int row_is(int index, const char *name) { return (unsigned)index < rows() && !strcmp(ui.dialog.items[4].items[index].text[0], name); }
 enum { SUB_NONE, SUB_CONFIRM, SUB_MESSAGE, SUB_NEWDIR };   /* ui.dialog.sub of the file dialog's confirmation panel */
+/* fx-uismall: the file dialog's prompt is an owned message box (a modal child) over the parked file dialog, which
+ * keeps the request (sub); `id` is the parked dialog's. 0 while no prompt is up. */
+static int file_prompt(int id)
+{
+    if (!ui.dialog_depth || ui.dialog.kind != DU_DLG_MESSAGE) return 0;
+    const struct du_dialog *o = &ui.dialog_stack[ui.dialog_depth - 1]->dialog;
+    return (o->kind == DU_DLG_OPEN || o->kind == DU_DLG_SAVE) && o->id == id ? o->sub : 0;
+}
 static int widget_visible(int id) { return !W(id)->hidden; }
 static int focus_is(int id) { return du_focused(&ui) == id; }
 static void select_range(size_t a, size_t b) { du_ta_select(&app.ta, a, b); cn_refresh(&app); settle(); }
@@ -337,10 +354,10 @@ static void test_save_errors_and_replace(void)
 {
     reset(0);
     type("data"); CTRL(0x1f); type("/system/hello"); ENTER;                    /* default extension -> hello.txt exists */
-    assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_CONFIRM && ui.dialog.items[ui.dialog.focus].id == -9401);   /* the toolkit asks: default button No */
+    assert(file_prompt(D_SAVE) == SUB_CONFIRM && ui.dialog.items[ui.dialog.focus].id == -1001);   /* the toolkit asks: default button No */
     ENTER;                                                                      /* the default is No: back to the dialog */
     assert(dialog_is(D_SAVE) && !ui.dialog.sub && !strcmp(ui.dialog.items[5].text, "/system/hello") && expect_file("/system/hello.txt", "hello"));
-    ENTER; assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_CONFIRM); press(0x15); assert(!ui.dialog.kind);  /* "&Yes" replaces */
+    ENTER; assert(file_prompt(D_SAVE) == SUB_CONFIRM); press(0x15); assert(!ui.dialog.kind);  /* "&Yes" replaces */
     assert(expect_file("/system/hello.txt", "data") && !strcmp(app.path, "/system/hello.txt") && !app.ta.modified);
     /* Failures leave the document modified and report the error; the dialog comes back with the name. */
     reset(0); type("x"); CTRL(0x1f); type("/lost.txt"); fail_save = -ENOSPC; ENTER;
@@ -348,7 +365,7 @@ static void test_save_errors_and_replace(void)
     ENTER; fail_save = 0; assert(!ui.dialog.kind); CTRL(0x1f); type("/lost.txt"); ENTER; assert(!ui.dialog.kind && expect_file("/lost.txt", "x"));
     /* A missing folder fails and keeps the document modified. */
     reset(0); type("x"); CTRL(0x1f); type("/nowhere/file.txt"); ENTER;                 /* the dialog reports it and stays */
-    assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_MESSAGE && app.ta.modified); ENTER; ESC; assert(!ui.dialog.kind && app.ta.modified);
+    assert(file_prompt(D_SAVE) == SUB_MESSAGE && app.ta.modified); ENTER; assert(dialog_is(D_SAVE) && !ui.dialog.sub); ESC; assert(!ui.dialog.kind && app.ta.modified);
     /* A folder name navigates instead of saving. */
     reset(0); type("x"); CTRL(0x1f); type("system"); ENTER; assert(dialog_is(D_SAVE) && !strcmp(ui.dialog.folder, "/system") && !ui.dialog.items[5].text[0]);
     type("n.txt"); ENTER; assert(expect_file("/system/n.txt", "x"));
@@ -367,7 +384,7 @@ static void test_find_replace(void)
     ENTER; assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Cannot find \"the\"")); ENTER; assert(!ui.dialog.kind);
     assert(!strcmp(W(W_FIND)->text, "the") && !strcmp(status_pos(), "Ln 1, Col 29"));
     /* Match case through its button, direction through the other. */
-    click_widget(W_FCASE); assert(app.match_case && !strcmp(W(W_FCASE)->text, "[x] Match &case"));
+    click_widget(W_FCASE); assert(app.match_case && W(W_FCASE)->kind == DU_CHECKBOX && W(W_FCASE)->value);   /* fx-w98audit: a check box */
     select_range(0, 0); du_focus(&ui, W_FIND); ENTER; du_ta_selection(&app.ta, &a, &b); assert(a == 12 && b == 15);
     click_widget(W_FDIR); assert(app.find_up && !strcmp(W(W_FDIR)->text, "&Up"));
     click_widget(W_FNEXT); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "Cannot find \"the\"")); ENTER;   /* nothing before it, case-sensitive */
@@ -586,9 +603,9 @@ static void test_file_dialogs(void)
     CTRL(0x18); type("Alpha.TXT"); ENTER; assert(!ui.dialog.kind && has_text("Alpha\nline two\n") && app.crlf);
     CTRL(0x18); type("beta"); ENTER; assert(!ui.dialog.kind && has_text("lf only\nsecond\n") && !app.crlf);
     CTRL(0x18); type("nothing"); ENTER;                                       /* "File not found" in the dialog, which stays open */
-    assert(dialog_is(D_OPEN) && ui.dialog.sub == SUB_MESSAGE); ENTER; ESC; assert(!ui.dialog.kind && has_text("lf only\nsecond\n"));
+    assert(file_prompt(D_OPEN) == SUB_MESSAGE); ENTER; assert(dialog_is(D_OPEN) && !ui.dialog.sub); ESC; assert(!ui.dialog.kind && has_text("lf only\nsecond\n"));
     CTRL(0x18); type("../hello"); ENTER; assert(!ui.dialog.kind && has_text("hello"));
-    CTRL(0x18); type("a:b"); ENTER; assert(dialog_is(D_OPEN) && ui.dialog.sub == SUB_MESSAGE); ENTER; ESC;
+    CTRL(0x18); type("a:b"); ENTER; assert(file_prompt(D_OPEN) == SUB_MESSAGE); ENTER; assert(dialog_is(D_OPEN) && !ui.dialog.sub); ESC;
     CTRL(0x18); assert(!strcmp(ui.dialog.folder, "/system")); type("tests"); ENTER; assert(dialog_is(D_OPEN) && !strcmp(ui.dialog.folder, "/system/tests")); ESC;
     /* Folder errors are reported. */
     fail_list = -EACCES; CTRL(0x18); assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "The folder could not be opened:")); ENTER; fail_list = 0;
@@ -605,7 +622,7 @@ static void test_file_dialogs(void)
     /* Saving over a folder name is refused. */
     reset(0); type("x"); CTRL(0x1f); type("/system/tests"); ENTER; assert(dialog_is(D_SAVE)); type("sub"); ENTER; assert(dialog_is(D_SAVE)); ESC;
     reset(0); type("x"); CTRL(0x1f); type("/Documents/sub.txt"); fail_save = -EIO; ENTER; assert(dialog_is(D_INFO)); fail_save = 0; ENTER;
-    add_dir("/Documents/dir.txt"); CTRL(0x1f); type("/Documents/dir"); ENTER; assert(dialog_is(D_SAVE) && ui.dialog.sub == SUB_MESSAGE); ENTER; ESC;
+    add_dir("/Documents/dir.txt"); CTRL(0x1f); type("/Documents/dir"); ENTER; assert(file_prompt(D_SAVE) == SUB_MESSAGE); ENTER; assert(dialog_is(D_SAVE) && !ui.dialog.sub); ESC;
     /* The Save As dialog's own cancel button keeps the document and the prompt chain stops. */
     reset(0); type("x"); CTRL(0x31); ENTER; assert(dialog_is(D_SAVE) && app.after == CN_AFTER_NEW); ESC; assert(!ui.dialog.kind && app.after == CN_AFTER_NONE && has_text("x"));
 }
@@ -809,11 +826,115 @@ static void test_wordpad_handoff(void)
     assert(dialog_is(D_INFO) && strstr(ui.dialog.text, "could not be opened") && strstr(ui.dialog.text, "File too large") && wordpad_calls == 3); ENTER;
 }
 
+#ifdef CN_REAL_FONTS
+static void choose_font(const char *family,unsigned points,unsigned style,int cancel)
+{
+    struct du_font_choice c={.points=points,.style=style};strcpy(c.family,family);
+    char text[160];du_font_format(text,sizeof(text),&c);
+    cn_event(&ui,&(struct du_event){.type=DU_EV_DIALOG,.id=D_FONT,.index=cancel,.text=text},&app);
+    settle();
+}
+static int real_fonts(const char *directory)
+{
+    reset(0);add_dir("/system/settings");
+    assert(!cn_fonts_setup(&app,directory,"/system/settings/ciuknote.font"));
+    assert(!app.fonts->apply(app.font_ctx,&app.ta,&app.font_choice));
+    const char *names[32];assert(app.fonts->families(app.font_ctx,names,32)>=2);
+    choose_font("Liberation Mono",9,0,0);
+    assert(!strcmp(app.font_choice.family,"Liberation Mono") && app.ta.font.width);
+    fresh_text("WiWicaf\xc3\xa9");select_range(0,0);
+    struct du_rect box=W(W_TEXT)->box,first=du_ta_caret(&app.ta,box);
+    unsigned mono=app.ta.font.width(app.ta.font.ctx,"W",1);
+    assert(mono==app.ta.font.width(app.ta.font.ctx,"i",1));
+    du_ta_move(&app.ta,DU_TA_RIGHT,0);struct du_rect next=du_ta_caret(&app.ta,box);
+    assert(next.x-first.x==(int)mono);
+    assert(du_ta_hit(&app.ta,box,next.x+1,next.y)==1);
+    unsigned old_height=app.ta.font.line_height;
+    choose_font("Liberation Sans",18,DU_FONT_ITALIC,0);
+    assert(!strcmp(app.font_choice.family,"Liberation Sans") && app.font_choice.points==18 && app.font_choice.style==DU_FONT_ITALIC);
+    assert(app.ta.font.line_height>old_height);
+    unsigned wide=app.ta.font.width(app.ta.font.ctx,"W",1),narrow=app.ta.font.width(app.ta.font.ctx,"i",1);
+    assert(wide>narrow && wide>mono);
+    uint32_t painted[320*120],expected[320*120];struct du_textarea probe;
+    struct du_rect bounds={0,0,320,120};struct du_canvas pc={painted,320,120,bounds},ec={expected,320,120,bounds};
+    memset(painted,0,sizeof(painted));memset(expected,0,sizeof(expected));
+    assert(!du_ta_init(&probe,32));du_ta_set_font(&probe,&app.ta.font);
+    assert(!du_ta_set_text(&probe,"Wi",2));du_ta_draw(&pc,bounds,&probe,0);
+    assert(!du_ta_set_text(&probe,"",0));du_ta_draw(&ec,bounds,&probe,0);
+    probe.font.draw(probe.font.ctx,&ec,4,4+(int)probe.font.ascent,"W",1,DU_INK);
+    probe.font.draw(probe.font.ctx,&ec,4+(int)wide,4+(int)probe.font.ascent,"i",1,DU_INK);
+    assert(!memcmp(painted,expected,sizeof(painted)));du_ta_free(&probe);
+    /* Compare layout advance to the backend actually painted. */
+    char font_path[512];snprintf(font_path,sizeof(font_path),"%s/LiberationSans-Italic.ttf",directory);
+    struct ciuki_font_face *face;int32_t measured;
+    assert(!ciuki_font_open(font_path,&face));assert(!ciuki_font_measure(face,18*256/3,"W",1,&measured));
+    assert(wide==(unsigned)(measured+32)/64);ciuki_font_close(face);
+    fresh_text("WiWicaf\xc3\xa9"); select_range(0,0);first=du_ta_caret(&app.ta,box);
+    unsigned x=0;
+    for (size_t at=0;at<app.ta.len;) {
+        size_t len=(unsigned char)app.ta.text[at]>=0xc0 ? 2 : 1;
+        x+=app.ta.font.width(app.ta.font.ctx,app.ta.text+at,len);at+=len;
+        du_ta_select(&app.ta,at,at);next=du_ta_caret(&app.ta,box);
+        assert(next.x-first.x==(int)x && du_ta_hit(&app.ta,box,next.x+1,next.y)==at);
+    }
+    select_range(7,9);assert(du_ta_has_selection(&app.ta));settle();
+    assert(du_active_text_caret(&ui).w==0);CTRL(0x2e);assert(!strcmp(du_clipboard_get(),"\xc3\xa9"));
+    /* Proportional wrapping and scrolling retain character boundaries. */
+    char long_text[4096];memset(long_text,'W',sizeof(long_text)-1);long_text[sizeof(long_text)-1]=0;
+    fresh_text(long_text);du_ta_set_wrap(&app.ta,1);du_ta_fit(&app.ta,box);
+    assert(du_ta_visual_lines(&app.ta)>20);
+    assert(app.ta.vl[1]==app.ta.cols/wide);
+    du_ta_move(&app.ta,DU_TA_DOC_END,0);assert(app.ta.top>0);
+    du_ta_set_wrap(&app.ta,0);du_ta_fit(&app.ta,box);du_ta_reveal(&app.ta);
+    assert(app.ta.left>0);struct du_rect horizontal=du_ta_caret(&app.ta,box);
+    assert(horizontal.w && du_ta_hit(&app.ta,box,horizontal.x+1,horizontal.y)==app.ta.len);
+    du_ta_set_wrap(&app.ta,1);du_ta_fit(&app.ta,box);du_ta_reveal(&app.ta);assert(app.ta.top>0 && !app.ta.left);
+    struct du_rect active=du_active_text_caret(&ui);assert(active.w==1 && active.h>0);
+    ui.input_caret_on=0;
+    struct du_rect blink=du_active_text_caret(&ui);assert(!memcmp(&active,&blink,sizeof(active)));
+    ui.focused_window=0;assert(!du_active_text_caret(&ui).w);ui.focused_window=1;
+    choose_font("Liberation Mono",8,0,1);assert(app.font_choice.points==18);
+    fail_save=-EIO;choose_font("Liberation Mono",8,0,0);
+    assert(app.font_choice.points==18 && dialog_is(D_INFO));ESC;fail_save=0;
+    /* Cancel must leave both the persisted choice and metrics unchanged. */
+    cn_fonts_shutdown(&app);assert(!cn_fonts_setup(&app,directory,"/system/settings/ciuknote.font"));
+    assert(app.font_choice.points==18 && !strcmp(app.font_choice.family,"Liberation Sans"));
+    assert(!app.fonts->apply(app.font_ctx,&app.ta,&app.font_choice));
+    cn_fonts_shutdown(&app);
+    f_save(NULL,"/system/settings/ciuknote.font","Missing Face|3|14|0|0|000000",strlen("Missing Face|3|14|0|0|000000"));
+    assert(!cn_fonts_setup(&app,directory,"/system/settings/ciuknote.font"));
+    assert(!app.fonts->apply(app.font_ctx,&app.ta,&app.font_choice));
+    assert(!strcmp(app.font_choice.family,"Liberation Mono") && app.font_choice.points==14);
+    menu_pick(0x18,1);assert(!ui.dialog.items[3].disabled && !ui.dialog.items[9].disabled);ESC;
+    /* Existing document, print and unsaved-close operations still apply. */
+    app.printing=host_print;unsigned printed=print_requests,saved_count=saves;
+    size_t bytes=app.ta.len;cn_event(&ui,&(struct du_event){.type=DU_EV_ACTIVATE,.id=M_PRINT},&app);
+    assert(print_requests==printed+1 && app.ta.len==bytes && saves==(int)saved_count && app.font_choice.points==14);
+    print_requests=0;app.printing=NULL;
+    assert(app.ta.modified && !cn_close_request(&app) && dialog_is(D_CHANGES));ESC;
+    cn_fonts_shutdown(&app);du_ta_set_font(&app.ta,NULL);
+    test_print_commands();test_unsaved_prompt();test_wordpad_handoff();test_typing();
+    cn_detach(&app);app.ui=NULL;fs_reset();du_clipboard_set("");
+    puts("PASS readable editor fonts: faces, sizes, style, advances, UTF-8 hit/selection, wrap, scroll, persistence, fallback, Cancel and regressions");
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
+#ifdef CN_REAL_FONTS
+    if (argc==3 && !strcmp(argv[1],"fonts")) return real_fonts(argv[2]);
+#endif
     if (argc == 4 && !strcmp(argv[1], "replay")) return replay(argv[2], argv[3]);
     dump_prefix = argc > 1 ? argv[1] : NULL;
-    test_startup(); test_typing(); test_clipboard_and_undo(); test_save_and_open(); test_unsaved_prompt();
+    test_startup();
+    reset(0);
+    struct ciuki_input_event committed={.type=CIUKI_INPUT_TEXT,.source=2,.code=0x20ac};
+    du_input(&ui,&committed);
+    assert(!ui.dialog.kind && has_text("\xe2\x82\xac"));
+    puts("PASS fx-rfix-gaps committed Alt+0128 inserts in production CiukNote without Save As");
+    test_typing(); test_clipboard_and_undo(); test_save_and_open(); test_unsaved_prompt();
     test_save_errors_and_replace(); test_find_replace(); test_goto_wrap_status(); test_time_log_encoding();
     test_limits(); test_open_argument(); test_file_dialogs(); test_menus_and_context(); test_mouse_text();
     test_wrap_navigation(); test_screens(); test_resize(); test_random_input(); test_print_commands(); test_wordpad_handoff();

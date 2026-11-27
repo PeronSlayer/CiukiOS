@@ -1,14 +1,19 @@
+#include "../pixel_diagnostic.h"
 /* Native Ciuki adapter for Linux v6.12 Matrox engine recipes in engine.c.
  * No upstream OS glue is copied. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/mtrr.h>
 #include <ciuki/timing.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 #include "matrox.h"
+#include "ddx.h"
 
 #include "../render3d.h"
+#include "../accel_recovery.h"
 /* f7-25: the host-programmed trapezoid backend lives beside this adapter.
  * Weak references keep the fixtures that compile this file alone inert. */
 extern const struct render3d_backend *matrox3d_backend(void) __attribute__((weak));
@@ -27,10 +32,11 @@ static int reg_claim=-1, cursor_claim=-1;
 static gen_t reg_generation, cursor_generation;
 static bool blocked, armed;
 static const char *reason="pending";
-static struct vfs_table marker_table;
+static struct vfs_table *marker_table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
 static struct matrox_io activation_io;
-#define MARKER_PATH "C:/system/settings/mga2d.cfg"
-#define LEGACY_PATH "C:/system/settings/accel.cfg"
+/* leaves of the SETTINGS folder (system_settings_path; attempt_files grammar) */
+#define MARKER_LEAF "mga2d.cfg"
+#define LEGACY_LEAF "accel.cfg"
 
 static uint32_t read32(void *ctx,unsigned reg)
 { (void)ctx; return *(volatile uint32_t *)(registers+reg); }
@@ -43,17 +49,17 @@ static void write8(void *ctx,unsigned reg,uint8_t value)
 static uint64_t now_us(void *ctx)
 {
     (void)ctx;
-    if (!g_cpu_tsc || !g_tsc_per_ms) return g_ticks*1000;
-    return read_tsc_serialized()/(g_tsc_per_ms/1000 ? g_tsc_per_ms/1000 : 1);
+    if (!cpu_tsc_available() || !ktime_tsc_per_ms()) return ktime_ticks()*1000;
+    return read_tsc_serialized()/(ktime_tsc_per_ms()/1000 ? ktime_tsc_per_ms()/1000 : 1);
 }
 static void drain(void *ctx) { (void)ctx; framebuffer_write_drain(); }
 static bool extent(uint32_t start,uint32_t bytes)
 {
     if (start<0x100000 || !bytes || bytes>UINT32_MAX-start) return false;
     uint64_t end=(uint64_t)start+bytes;
-    if (start<g_boot.kernel_end && end>g_boot.kernel_start) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *e=&g_boot.e820[i];
+    if (start<bootinfo_get()->kernel_end && end>bootinfo_get()->kernel_start) return false;
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *e=&bootinfo_get()->e820[i];
         if (e->type==CBI_E820_RAM && start<e->base+e->length && end>e->base) return false;
     }
     return true;
@@ -67,9 +73,9 @@ static const struct pci_func *qualified(const struct fb_device *fb)
         !p->bar[0] || !p->bar[1] || (p->bar[0]&7u) || (p->bar[1]&7u) ||
         (p->bar[0]&~15u)!=fb->phys || ((p->bar[1]&~15u)&(MATROX_MMIO_BYTES-1)) ||
         !extent(p->bar[1]&~15u,MATROX_MMIO_BYTES) ||
-        !g_boot.display.vram_bytes || fb->size>g_boot.display.vram_bytes ||
-        !extent(fb->phys,g_boot.display.vram_bytes) ||
-        overlap(fb->phys,g_boot.display.vram_bytes,p->bar[1]&~15u,MATROX_MMIO_BYTES)) return 0;
+        !bootinfo_get()->display.vram_bytes || fb->size>bootinfo_get()->display.vram_bytes ||
+        !extent(fb->phys,bootinfo_get()->display.vram_bytes) ||
+        overlap(fb->phys,bootinfo_get()->display.vram_bytes,p->bar[1]&~15u,MATROX_MMIO_BYTES)) return 0;
     /* Recheck the exact active LFB lease even though registry selection
      * already established it; activation must not accept a stale mode. */
     const struct resource *r=fb->handle>=0 ? registry_get((unsigned)fb->handle) : 0;
@@ -91,34 +97,37 @@ static bool eligible(const struct fb_device *fb)
 static int marker(struct vfs *vfs,bool clear)
 {
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
-    int e=vfs_table_init(vfs,&marker_table,2); if (e) return e;
+    char marker_file[80], legacy_file[80];
+    if (!system_settings_path(marker_file,sizeof(marker_file),"C:",MARKER_LEAF) ||
+        !system_settings_path(legacy_file,sizeof(legacy_file),"C:",LEGACY_LEAF)) return -EINVAL;
+    int e=vfs_table_open(vfs,&marker_table,2); if (e) return e;
     if (!clear) {
-        const char *paths[]={LEGACY_PATH,MARKER_PATH};
+        const char *paths[]={legacy_file,marker_file};
         for (unsigned i=0;i<ARRAY_SIZE(paths);i++) {
             struct fat_entry entry;
-            e=vfs_stat(&marker_table,paths[i],&entry);
+            e=vfs_stat(marker_table,paths[i],&entry);
             if (!e && entry.size) { e=-EIO; goto done; }
             if (e && e!=-FS_ENOENT) goto done;
         }
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&marker_table,MARKER_PATH,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(marker_table,marker_file,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&marker_table,fd,0);
+    if (clear) e=vfs_truncate(marker_table,fd,0);
     else {
         const struct pci_func *p=display_driver_owner();
         char text[80];
         int n=ksnprintf(text,sizeof(text),"driver=matrox pci=%04x:%04x revision=%02x attempt\n",
                          p->vendor,p->device,p->revision);
         size_t written=0;
-        e=vfs_write(&marker_table,fd,text,(size_t)n,&written);
+        e=vfs_write(marker_table,fd,text,(size_t)n,&written);
         if (!e && written!=(size_t)n) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&marker_table,fd);
-    int closed=vfs_close(&marker_table,fd);
+    if (!e) e=vfs_commit(marker_table,fd);
+    int closed=vfs_close(marker_table,fd);
     if (!e) e=closed;
 done:
-    vfs_table_destroy(&marker_table);
+    vfs_table_close(&marker_table);
     return e;
 }
 static int attempt_begin(struct vfs *vfs)
@@ -134,7 +143,7 @@ static int attempt_end(struct vfs *vfs)
 {
     if (!armed || !engine.active || engine.quarantined || !engine.cpu_safe) return -EIO;
     int e=marker(vfs,true); armed=false;
-    if (e) { blocked=true; reason="marker_clear_failed"; }
+    if (e) { klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged"); }
     return e;
 }
 static int attempt_failed(struct vfs *vfs)
@@ -162,7 +171,9 @@ static bool registers_idle(int handle,gen_t gen)
 static int release_claim(int *handle,gen_t gen,registry_idle_proof_fn proof)
 {
     if (*handle<0) return 0;
-    int e=registry_quiesce(*handle,gen,proof);
+    const struct resource *r=registry_get((unsigned)*handle);
+    int e=r && r->generation==gen && r->state==RS_CLAIMED ?
+        (proof(*handle,gen) ? 0 : -EIO) : registry_quiesce(*handle,gen,proof);
     if (!e) e=registry_release(*handle,gen);
     if (!e) *handle=-1;
     return e;
@@ -177,16 +188,17 @@ static int runtime_sync(void *ctx)
 static int runtime_stop(void *ctx)
 {
     (void)ctx;
-    if (matrox3d_owner_stop) {
-        int stopped=matrox3d_owner_stop(&engine); if (stopped) return stopped;
-    }
-    engine.active=false; engine.shape=false;
     int e=registers ? matrox_engine_prove(&engine) : engine.cpu_safe ? 0 : -EIO;
     if (e) {
         if (registers) matrox_engine_quarantine(&engine,"stop_unproved");
         else { engine.quarantined=true; engine.reason="stop_unproved"; }
         blocked=true; return e;
     }
+    if (matrox3d_owner_stop) {
+        int stopped=matrox3d_owner_stop(&engine); if (stopped) return stopped;
+    }
+    if (engine.ddx_restore) { e=matrox_ddx_stop(&engine); if(e)return e; }
+    engine.active=false; engine.shape=false;
     e=release_claim(&cursor_claim,cursor_generation,cursor_idle);
     if (!e) e=release_claim(&reg_claim,reg_generation,registers_idle);
     if (e) { blocked=true; reason="release_failed"; return e; }
@@ -219,7 +231,10 @@ static int activate(void *ctx)
 {
     const struct fb_device *fb=ctx;
     volatile uint8_t *cursor=engine.cursor;
-    int e=matrox_engine_init(&engine,fb,&activation_io,cursor,engine.cursor_offset);
+    const struct pci_func *p=display_driver_owner();
+    uint32_t ram=bootinfo_get()->display.vram_bytes;
+    if(ram>16u*1024*1024)ram=16u*1024*1024;
+    int e=matrox_ddx_start(&engine,fb,&activation_io,registers,cursor,engine.cursor_offset,p,ram);
     runtime_ops=engine.ops; runtime_ops.stop=runtime_stop; runtime_ops.sync=runtime_sync;
     if (e) return e;
     /* Native-only saved block, under fbdev's presenter and drawing claim.
@@ -232,7 +247,7 @@ static int activate(void *ctx)
     struct fb_rect block={0,0,2,2};
     e=engine.ops.fill_rect(&engine,&block,colour);
     if (!e) for (unsigned y=0;y<2;y++) for (unsigned x=0;x<2;x++)
-        if (pixel_read(fb,x,y)!=colour) e=-EIO;
+        if (pixel_read(fb,x,y)!=colour) video_pixel_mismatch();
     if (!e || !matrox_engine_prove(&engine)) {
         for (unsigned y=0;y<2;y++) for (unsigned b=0;b<2*bytes;b++) fb->mapped[y*fb->pitch+b]=saved[y*2*bytes+b];
         framebuffer_write_drain();
@@ -261,7 +276,7 @@ static const struct accel_ops *start_with_io(const struct fb_device *fb,struct v
     }
     /* Reserve a full page disjoint from the exact active fbdev lease; never
      * steal visible pixels or guess VRAM by probing. DAC base is 24 bits. */
-    uint32_t usable=g_boot.display.vram_bytes;
+    uint32_t usable=bootinfo_get()->display.vram_bytes;
     if (usable>16u*1024*1024) usable=16u*1024*1024;
     bool second_head=(p->device==0x0525 || p->device==0x2527) &&
         (activation_io.read32(activation_io.ctx,M_C2CTL)&1u);
@@ -291,6 +306,26 @@ static const struct accel_ops *start(const struct fb_device *fb,struct vfs *vfs)
     const struct matrox_io io={0,read32,write32,read8,write8,now_us,drain};
     return start_with_io(fb,vfs,&io);
 }
+/* Only a shared-3D-owner charge earns a bounded fresh production activation.
+ * fbdev calls recover only after our stop has proved idle and released access. */
+static unsigned recoveries;
+static bool recoverable(const char *trigger,const char **why)
+{
+    (void)trigger;
+    return accel_recovery_allowed(engine.quarantined,engine.reason,"render3d_fault",
+        blocked,recoveries,why);
+}
+static int recover(const char **why)
+{
+    if (!recoverable("mode_change",why)) return -EPERM;
+    if (!engine.cpu_safe || registers || reg_claim>=0 || cursor_claim>=0) {
+        *why="unproven_stop"; return -EIO;
+    }
+    recoveries++;
+    engine.quarantined=false; engine.active=false; engine.reason=0;
+    *why="render3d_fault";
+    return 0;
+}
 static bool summary(bool *ready,bool *used,const char **why)
 {
     *ready=engine.active && !engine.quarantined; *used=false;
@@ -304,12 +339,13 @@ static void snapshot(struct ciuki_accel_info *out)
         .quarantined=engine.quarantined,.generation=engine.fb.generation,
         .operations=engine.operations,.idle_waits=engine.waits,.fallbacks=engine.failures};
 }
+extern void matrox3d_desktop_presented(uint32_t) __attribute__((weak));
 static void record(void)
 {
     const struct pci_func *p=display_driver_owner();
     const char *chip=p && p->device==0x0525 ? (p->revision<=0x80 ? "G400" : "G450") :
         p && p->device==0x2527 ? "G550" : "G200";
-    klog("[accel] driver=matrox family=%s ready=%u cpu_safe=%u quarantined=%u reason=%s",
+    klog("[accel] driver=matrox ddx=xf86-video-mga-2.0.1 family=%s ready=%u cpu_safe=%u quarantined=%u reason=%s",
          chip,engine.active,engine.cpu_safe,engine.quarantined,engine.quarantined ? engine.reason : reason);
     /* Outside the presenter lock, after activation, like the 2D record. */
     if (matrox3d_boot_diagnostic && engine.active && !engine.quarantined) matrox3d_boot_diagnostic(&engine,fbdev_get());
@@ -320,7 +356,7 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     struct accel_cursor transparent={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(ctx))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(ctx))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=ops->cursor_show(ops->ctx,false);
         else if (i==1) e=ops->cursor_set(ops->ctx,&transparent);
         else if (i==2) e=ops->cursor_move(ops->ctx,0,0);
@@ -329,15 +365,55 @@ static int cursor_test(const struct accel_ops *ops,uint64_t deadline,bool (*canc
     int hidden=ops->cursor_show(ops->ctx,false);
     return e ? e : hidden;
 }
+bool matrox_ddx_allowed(void) { return !blocked && !engine.quarantined; }
 static const struct display_match matches[]={
     {0x102b,0x0520,3,255},{0x102b,0x0521,3,255},
     {0x102b,0x0525,3,255},{0x102b,0x2527,3,255}
 };
+/* fx-kmod K2 (KM3, KM10.5, section 11): MATROX.CKM's exit returns the kernel MMIO windows this
+ * load reserved once and kept across stops: the register and cursor windows of start(), the DDX
+ * glue's and the 3D owner's (their release functions). The settled stop already revoked the
+ * aliases and released the claims; an unsettled stop never reaches exit (QUARANTINED). */
+extern void matrox_ddx_module_release(void), matrox3d_module_release(void);
+/* KM10.4 step 4.3, KM10.5 step 9: the 3D qualification worker has left and is reaped before
+ * anything else (lane unbind's join; never under a guard, so no unload leaves a zombie task). */
+extern int matrox3d_probe_join(void);
+void matrox_module_exit(void)
+{
+    (void)matrox3d_probe_join();
+    if (!registers && !engine.cursor && reg_claim<0 && cursor_claim<0) {
+        if (register_window) vmm_release_mmio(register_window,MATROX_MMIO_BYTES);
+        if (cursor_window) vmm_release_mmio(cursor_window,PAGE_SIZE);
+        register_window=cursor_window=0;
+    }
+    matrox_ddx_module_release();
+    matrox3d_module_release();
+}
 const struct display_driver matrox_driver={
-    .render3d=&render_family,
-    .id="matrox",.attempt_files={LEGACY_PATH,MARKER_PATH,"C:/system/settings/accel-3d-matrox-102b-%04x.cfg"},.name="Matrox G200/G400/G450/G550",.matches=matches,
+    .render3d=&render_family,.modes=&matrox_ddx_modes,.mode_adapter=matrox_probe,
+    .id="matrox",.attempt_files={LEGACY_LEAF,MARKER_LEAF,"accel-3d-matrox-102b-%04x.cfg"},.attempt_3d_mask=1u<<2,.name="Matrox G200/G400/G450/G550",.matches=matches,
     .match_count=ARRAY_SIZE(matches),.framebuffer_bar=0,.probe=matrox_probe,.eligible=eligible,
     .start=start,.fallback=fallback,.attempt_begin=attempt_begin,.attempt_end=attempt_end,
-    .attempt_failed=attempt_failed,.record=record,.quarantine=quarantine,
-    .summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
+    .attempt_failed=attempt_failed,.desktop_presented=matrox3d_desktop_presented,.record=record,.quarantine=quarantine,
+    .recoverable=recoverable,.recover=recover,.summary=summary,.snapshot=snapshot,.cursor_test=cursor_test
 };
+
+/* One already-qualified PCI owner; 16-bit config writes never acknowledge
+ * adjacent W1C status. Restore its exact command only after DMA idle proof. */
+int matrox_dma_master(struct matrox_engine *s,bool enable,uint16_t *saved)
+{
+    const struct pci_func *p=display_driver_owner();
+    if(s!=&engine || !p || !saved || !engine.active || engine.quarantined) return -ENODEV;
+    uint32_t flags=irq_save();
+    outl(0xcf8,0x80000004u|((uint32_t)p->bus<<16)|((uint32_t)p->dev<<11)|((uint32_t)p->fn<<8));
+    uint16_t command=cpu_inw(0xcfc);
+    int e=0;
+    if(command==0xffff || (command&3)!=3) e=-EIO;
+    else {
+        uint16_t value=enable?(uint16_t)(command|4u):*saved;
+        if(enable) *saved=command;
+        cpu_outw(0xcfc,value);
+        if(cpu_inw(0xcfc)!=value) e=-EIO;
+    }
+    irq_restore(flags);return e;
+}

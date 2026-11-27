@@ -1,7 +1,7 @@
 # CiukiOS overview
 
 Longer background that used to live in the README: what the project wants to
-be, where the two code lines stand, the plan F0–F8, what the 1.0.0 alpha does
+be, where the two code lines stand, the development steps, what the 1.0.0 beta implements
 and the older screenshot sets. Status text below is dated; the current state
 is in the [README](../README.md), the [Changelog](../CHANGELOG.md) and the
 [development diary](../dev_diary/README.md).
@@ -23,8 +23,10 @@ narrower and more useful today:
   the player's own copy;
 - **LAN play**, for DOS and Windows games alike, with the network cards
   those machines have;
-- later, **3D acceleration** on a chosen set of graphics chips and, only
-  where it adds value, optional native ports of engines with public source.
+- **3D acceleration** on the graphics chips of those years, through complete
+  upstream Mesa and Linux DRM driver ports, with software rendering as the
+  fallback, and, only where it adds value, optional native ports of engines
+  with public source.
 
 "Modern" means modern engineering, not a modern look: isolated processes,
 a kernel that owns the hardware, automated tests, and evidence for every
@@ -37,145 +39,117 @@ The project is small and is meant to stay active for years. Each step of
 the plan adds capabilities that can be tested and shown, so there is
 always something concrete to bring to a retro computing fair.
 
-## Where the project is (22 October 2026)
+## Where the project is (1.0.0-beta.1)
 
 There are two lines of code:
 
 | Line | Branch | What it is | State |
 | --- | --- | --- | --- |
 | **0.8** | [`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8) | The DOS-based system in the screenshots below: CiukiDOS kernel, graphical desktop, DOS games in windows, CiukWeb browser. | Frozen. Last release: prerelease **0.8.3 build 849** with a [Windows portable bundle](windows-portable-release.md). |
-| **Ciuki VMM** | `main` | **1.0.0 alpha.** A 32-bit protected-mode kernel with paging, priority scheduling and fault containment, whose disk, memory, cache and real-time management follow the Windows 98/ME model (dynamic block cache, asynchronous I/O queues, memory objects, page replacement and a swap file); drivers for ATA with UDMA, FAT32, PS/2 and USB input, USB sticks, ATAPI CD-ROM, NTFS read-only, the framebuffer with native 2D drivers, AC'97 and other audio chips and several network cards; native processes with a POSIX-subset libc, Lua and an on-board C compiler; a ring-3 desktop (top bar with the Ciuki orb, window bar, Files, CiukNote, Music, Terminal, Registry Editor, Control Panel, accessories); DOS virtual machines (V86, XMS/EMS/UMB, a kernel DPMI host, Sound Blaster 16 and OPL3, in a window or full screen) whose DOS file calls are handed to the kernel's file system (merged, host-tested); the first libraries of a Win32 personality. DOOM, Wolfenstein 3D and Quake shareware are pre-installed. | Unreleased. DOS games start on the unified DOS kernel by default since 21 October (see DOS games below). QEMU: the last campaign (image `f56fcbf5…`, 2026-10-19) passed the F0–F4 gate cases and the F5 kernel-core cases, except four known red cases; the owner then suspended the QEMU gates for the hardware trial cycle, so what was merged after it (resource management, DOS file API, Win32 libraries) has host-test evidence only. Hardware: only the reference laptop has run this line, in owner trials of more than twenty images between 13 and 19 October and of the five 1.0.0 alpha images between 21 and 22 October (the last one `a4d9454e…`, trial of 22 October: stutter, browser and cursor defects open); other laptops and generic PCs have not run it. Main prereleases are suspended. |
+| **Ciuki VMM** | `main` | **1.0.0-beta.1.** Protected-mode kernel, Windows 98-class resource management, native desktop, unified CiukiDOS, Win32 and Win16 compatibility, TCP/IP, NetSurf, OpenGL and Direct3D. Kernel-enforced accounts and private profiles apply across native, DOS and Windows programs. | Unreleased pending release-image acceptance and self-test approval. Base supplies disk/Setup media, Games edition adds twenty DOS titles, and VM packages derive from Base. Host tests, runtime harnesses and image-specific acceptance evidence have different scopes; physical and VM-host qualification remain incomplete. See the [release notes](release-notes-1.0-beta.md). |
 
 **Regressions of 20 October 2026, fixed.** The first QEMU boot of the
 integrated image found three regressions (application windows, wallpaper, DOS
 games stuck at "Preparing..."); all three were bisected and fixed the same
-day (see the [changelog](../CHANGELOG.md)). Since f3-51c a DOS game reaches its
+day (see the [changelog](../CHANGELOG.md)). A DOS game reaches its
 start-up screen within 15 s under QEMU TCG, and a relaunch skips the disk hash.
 
 The 0.8 line ran a real-mode DOS kernel under a third-party V86 monitor and
 a 16-bit desktop. It worked on emulators but not reliably on the real
-laptops it targets. On 9 October 2026 the owner decided to rebuild on a
-kernel that owns the machine, with DOS as a guest. The decision, the review
-by a second AI agent and the design contracts are in the
+laptops it targets. The 32-bit rebuild began on 9 October 2026, with a kernel
+that owns the machine and runs DOS as a guest. The design records are in the
 [development diary](../dev_diary/README.md) and in [`docs/design/`](README.md).
 
 ## The plan, one step at a time
 
-Nine steps, F0 to F8, in the order the owner set on 13 October 2026. Each
-one adds capabilities that can be tested and demonstrated. A step is done
-only when its tests pass on QEMU **and** on the real hardware. During the
-current hardware trial cycle the owner has suspended the QEMU gates
-(19 October): changes are merged with green host suites and a canonical
-build, and the hardware qualifies the final image of the programme.
+Nine steps, F0 to F8, define the programme. Merged functionality is separate
+from qualification of a particular image and physical machine. Host suites
+and the canonical build remain integration requirements. Automated acceptance
+and the unattended self-test are required before a hardware image; authorised
+network, 3D and DOS campaigns provide additional image-specific evidence.
 
-| Step | What you get | Status (22 October 2026) |
+| Step | What you get | Beta status |
 | --- | --- | --- |
-| F0 Foundations | Kernel boots, isolates processes, survives faults, reports its own tests; memory and real-time management on the Windows 98/ME model | QEMU: `f0-core` 92/92 on five profiles; `f0-smoke` 4/4 on the delivered images up to the last campaign (2026-10-19). Real time (R1–R3) and memory management with a swap file (M1–M4) merged 19–20 October with host tests only. Real hardware: the nine non-fatal probes pass in the sweeps; the hardware-check page runs and its power-cut repair check passes. Other laptops and generic PCs: open |
-| F1 Drivers and disk | Keyboard, mouse, display, hard disk, FAT32, safe mode; USB input and sticks, CD-ROM; a disk cache and I/O on the Windows 98/ME model | QEMU: storage, FAT32, input, USB and optical cases pass on the last campaign. Hardware trials: UDMA disk, PS/2 and USB keyboard and mouse, USB stick, data CD. The background cache writeback was on the last hardware image; asynchronous I/O, staged FAT updates and the adaptive cache have host tests only. Not done until hardware passes |
-| F2 Native programs | POSIX-compatible API, a desktop that survives application crashes | QEMU: `libc-smoke`, `fd-table` and `desktop-shell` (with its 100-cycle crash-isolation probe) pass on the last campaign; the full F2 batch last ran green in the 0.9.0 integration. The desktop was redesigned (top bar with the Ciuki orb, window bar) and gained Terminal, Registry Editor, Music, CiukPaint and CiukIDE with a C compiler; Hardware trials run it. Not done until hardware passes |
-| F3 DOS | DOS programs and games in virtual machines, with DPMI (DOOM, Wolfenstein 3D, Quake…); DOS file calls served by the kernel | QEMU: VM boot, video, window, DPMI and DOS/4GW cases pass on the last campaign; the full-screen and Quake cases stay red under QEMU TCG for recorded reasons. Real hardware: DOOM, Wolfenstein 3D and Quake run in a window and full screen, with defects still open in the last trials. DOS file API in the kernel merged with host tests; its FreeDOS-referenced conformance battery has not run yet. Pageable DOS VMs: in progress |
-| F4 Sound and media | Sound Blaster for DOS games, AC'97 and other audio chips, CD-ROM, NTFS read-only, a music player | QEMU: the whole `f4-audio` suite (7/7, including DOS VM audio on three profiles) plus ES1370 and Sound Blaster 16 cases pass on the last campaign; NTFS read-only passed in the 0.9.0 integration. Real hardware: native AC'97 audio is heard; DOS game audio and MP3 playback work with defects still open in the last trial. ESS (another laptop): planned only |
-| F5 Windows games | Windows games of 1996–2004, their installers and the Windows applications of the era, through a compatible Win32 API (DirectX 7 level 2D, sound and input); Win16 installers and programs | Contract written and cross-reviewed with the owner's decisions (13–14 October). QEMU: the kernel personality core runs self-authored Win32 test programs (`f5-core` 2/2). Merged 19 October with host tests only: PE loader and ntdll, kernel objects, kernel32, registry service, presenter, desktop protocol v3, user32, gdi32, DirectDraw, DirectSound/waveOut/MIDI, DirectInput, shims and crash reports, Wine 10.0 DLL builds. In progress: dialogs and controls, multimedia and CD audio, installers, end-session and restart, the acceptance runner, Win16, the core exports the reused Wine DLLs need. No original Windows game, installer or application has run yet |
-| F6 Network | TCP/IP, DHCP, network cards, IPX for DOS games: **LAN parties** | Ahead of the step: eight network card drivers, `/dev/net` and the tray icon are merged; the Intel e100 case passes on QEMU and the reference laptop detects its cable being plugged in; contract draft. TCP/IP, DHCP and IPX: not started |
-| F7 3D | OpenGL on chosen graphics chips (SuperSavage, Rage Mobility, Voodoo, TNT…): Quake 3 natively | Contract draft for native Savage 3D (review pending); a software OpenGL subset (TinyGL) and the Graphics Demo are merged. Hardware 3D: not started |
-| F8 Native ports (optional) | Engines with public source built for CiukiOS only where that adds value over the Windows version | Not started |
+| F0 Foundations | Isolated processes, memory and real-time management | Implemented with host and earlier runtime evidence; final hardware qualification continues |
+| F1 Drivers and disk | Input, framebuffer, FAT32, ATA, USB and optical storage | Implemented; supported controllers and firmware need configuration-specific qualification |
+| F2 Native programs | POSIX-subset libc, desktop and applications | Implemented, with accounts, private profiles and improved launch/menu/Files behaviour |
+| F3 DOS | Unified FreeDOS-based kernel, V86, DPMI, XMS/EMS, sound and persistent files | Twenty-title catalogue; sixteen promoted gameplay calibrations in the reviewed beta history, four still incomplete |
+| F4 Sound and media | Native and DOS sound, CD, music, NTFS | Implemented paths and host evidence, including the PCI sound-card families of 1998–2004; physical sound/device qualification continues |
+| F5 Windows games | Win32, installers, DirectDraw, DirectSound and DirectInput | Original installers and the menu and first map of a commercial 3D game run in host harnesses; full release-image play qualification remains separate. Win16 programs run through a protected-mode Win16 subsystem, limited to tested installers and programs |
+| F6 Network | TCP/IP, DHCP, DNS, HTTPS, NetSurf, DOS/Windows IPX and DirectPlay | Implemented with host and focused runtime tests; LAN and live-site compatibility require their own evidence |
+| F7 3D | OpenGL with software fallback and guarded device backends; Direct3D through wined3d | Software OpenGL and the Mesa/DRM ports of the families listed in the hardware support list are implemented; functional bring-up and supported states determine acceleration, with configuration-specific qualification still required |
+| F8 Native ports (optional) | Native ports where useful | Optional later work |
 
 Details and gates: [Roadmap](../Roadmap.md).
 
-## What the 1.0.0 alpha does today
+## What the 1.0.0 beta implements
 
-Only what is merged on `main`. Each item says how far its evidence goes:
-**real hardware** (seen in an owner trial on the reference laptop, always on an earlier
-image), **QEMU** (passed on a QEMU campaign; the last one ran on image
-`f56fcbf5…` on 2026-10-19), **host** (implemented and passing host tests,
-not yet run in the guest).
+- **Boot and hardware:** BIOS/E820, i686 with CMOV, VBE 2.0+ linear framebuffer,
+  PS/2 and parallel ATA form the baseline for late-1990s/early-2000s PCs,
+  with one image for every machine. Current acceptance requires at least
+  128 MiB RAM; VM packages use 512 MiB. Graphics, audio, network, IDE,
+  selected native SATA/AHCI and USB drivers cover the common chips of 1998–2004; the per-ID support tiers and
+  evidence are in [`config/hardware-support.json`](../config/hardware-support.json)
+  (see [the hardware baseline](design/hardware-baseline.md#hardware-evidence)).
+  The original Ciuki photograph remains the splash; Safe Mode, diagnostics,
+  an unattended self-test and **Collect logs for CiukiOS** (a privacy-filtered
+  `CIUKILOG.ZIP` for tester reports) support recovery and hardware trials.
+- **Desktop:** the Ciuki portrait, Tango icons, themes, FreeType fonts,
+  Start menu, taskbar, Control Panel, Files, Trash, Terminal, Registry Editor,
+  WordPad, CiukPaint, Music, Task Manager, Classic Games and CiukIDE.
+  Launch feedback, wrapped icon labels and buffered menu input improve use
+  during disk activity. Account settings and desktop preferences follow the
+  active profile. Shut Down, Restart and Log Off notify Windows programs,
+  respect refusals and offer End Task for unresponsive windows, following
+  the Windows 98 end-session protocol.
+- **Resources and storage:** Windows 98/ME-class memory and scheduling,
+  asynchronous disk queues, a dynamic cache, transactional FAT32, pagefile,
+  USB sticks, CD-ROM, exFAT and NTFS (written only on clean volumes). Faster FAT chain walks and bounded
+  DOS save commits reduce installer overhead and improve recovery.
+- **DOS:** one CiukiDOS kernel for the prompt and games, native IFS binding,
+  long-file-name calls, private persistent C: volumes, DPMI, XMS/EMS/UMB,
+  Sound Blaster 16, OPL3, mouse and virtual networking. Graphics games start
+  full screen by default; Alt+Enter returns to a window, with remembered
+  per-program choices. Close-on-exit batch windows remain open for PAUSE
+  and other key waits until the command has finished. Base retains five DOS shareware/demo games; Games
+  edition adds the twenty-title catalogue with its notices and shortcuts.
+- **Windows programs:** PE loader, Wine 10.0 components, dialogs, controls,
+  registry and file APIs, shell integration, DirectDraw, DirectSound,
+  DirectInput and OpenGL. Original installers and the menu and first map of
+  a commercial 3D game have host-harness evidence. Win16 programs and
+  installers use the protected-mode Win16 subsystem. Win32 adds cross-process
+  input attachment, DDEML and raw DDE, MIDI input/thru and right-to-left GDI
+  layout. Direct3D queries preserve live DirectDraw surfaces and other objects. Commercial game data is not included, and
+  a working harness is not release-image or hardware qualification.
+- **Network and browser:** lwIP TCP/IP, DHCP and DNS; NetSurf 3.11 with
+  BearSSL TLS 1.2, Duktape JavaScript and improved modern CSS support.
+  DOS and Windows IPX/SPX share the kernel hub; DirectPlay providers support
+  TCP/IP and IPX. Internet Options supplies explicit PAC proxy configuration,
+  optional automatic dial-up and persistent Temporary Internet Files for
+  Work Offline. Client for Microsoft Networks supports Windows NT domain
+  validation, NETLOGON batch scripts and remembered drive mappings, with
+  local logon fallback unless policy requires validation. Current websites,
+  domain servers and LAN games need configuration-specific qualification.
+- **Graphics:** one loadable kernel module per graphics family, loaded for
+  detected hardware; Device Manager offers Disable per device. NVIDIA 2D
+  uses X.Org nouveau with Linux 6.1.100 nouveau; Intel i915 and VIA
+  DRM/OpenChrome run in their family modules. Upstream Mesa supplies OpenGL,
+  with Direct3D through wined3d. Radeon R300/R400, Intel gen3 and NVIDIA
+  GeForce FX/6/7 have linked implementations with partial support. Voodoo
+  Graphics/Voodoo2 add-in boards provide Glide, fxMesa OpenGL and a secondary
+  Direct3D adapter. Check the per-ID/function support list; software fallback
+  can be slow and merged code does not establish board qualification.
+- **Accounts and Setup:** Administrator, Standard and Guest roles, private
+  profiles, ownership checks, logon/logoff and locks. Ready images start as
+  password-less administrator CiukiUser; set a password in User Accounts.
+  Setup creates the first administrator and requires a recovery password.
+  The Setup CD fits a CD-R and offers Rescue, including log collection to a
+  USB stick.
 
-- **Boot.** The loader menu (N Normal, S Safe, L Log, H Hardware, P Probe),
-  then a quiet boot with the original Ciuki photograph until the desktop.
-  H opens a hardware-check page (disk, power-cut repair, USB stick and
-  mouse, keyboard and volume keys, timer, serial port, graphics engine,
-  audio). The disk log keeps the last three boots (`BOOT.LOG`, `BOOT1.LOG`,
-  `BOOT2.LOG`) and a black box in reserved sectors outside the file system,
-  and the system volume repairs itself after a forced power-off. *QEMU
-  (normal boot); real hardware (hardware-check page with its power-cut repair check,
-  log rotation, black box).*
-- **Desktop.** A top bar with the Ciuki orb (the approved portrait), tray,
-  notifications, date and time; a bottom bar with the open windows; themes
-  Ciuki Blue (default) and Platinum; one Tango 0.8.90 icon family; the
-  owner's wallpaper scenes (Ciuk2 by default); FreeType text with the
-  Liberation fonts; the DMZ-White cursor set; windows resizable from every
-  edge; text selection in text fields, lists and the terminal; the desktop
-  is a folder (`C:\Documents\Desktop`) with a Trash; AutoPlay for USB sticks
-  and CDs and safe removal of sticks; a Control Panel in seven categories
-  with Display Properties. *Host tests and pinned frames; QEMU desktop-shell
-  case; the two-bar interface was seen on the reference laptop.*
-- **Programs.** Files (copy, move and delete on a worker thread with
-  progress dialogs), CiukNote, Task Manager, Terminal, Registry Editor, Music
-  (WAV, MP3, Ogg Vorbis, M3U playlists), Image Viewer, CiukPaint, a Graphics
-  Demo on a software OpenGL subset, CiukIDE with the Tiny C Compiler, Device
-  Manager, accessories, DOS Box and Lua. *Host tests; Files, Music, CiukPaint,
-  CiukIDE, the Control Panel, the Graphics Demo and DOS Box were used in real hardware
-  trials.*
-- **Hardware support.** ATA with UDMA, USB 1.1 (UHCI/OHCI) keyboards, mice
-  with wheel and USB sticks, ATAPI CD-ROM, AC'97 audio plus the ES1370/1371,
-  Sound Blaster 16, VIA, SiS and nForce audio families, S3 Savage/SuperSavage
-  (2D engine and a native full-screen mode for DOS games), laptop volume
-  keys, shared PCI interrupts, and drivers for eight network card families
-  (TCP/IP, DHCP and DNS come from lwIP). *Real hardware: UDMA disk, USB input and stick, AC'97 audio,
-  SuperSavage full screen, volume keys. QEMU: USB input, ES1370, Sound
-  Blaster 16, e100. The other drivers: host.*
-- **Disk, memory and real-time management on the Windows 98/ME model**
-  (owner decision 2026-10-19, contract
-  [`win98-class-resource-management.md`](design/win98-class-resource-management.md)):
-  a block cache that grows and shrinks with memory pressure, writes back in
-  the background and reads ahead; asynchronous request queues per controller
-  with fair readers; staged FAT updates and byte-range locks; one memory
-  ledger with pinning; memory objects with demand-zero pages; global page
-  replacement; a swap file `C:\SYSTEM\PAGEFILE.SWP` with idle prewrite; 32
-  priority levels with boosts and priority donation; short interrupt
-  handlers, deferred work and a timer queue. *Host, merged 19–20 October;
-  only the background writeback was on the last hardware image.*
-- **DOS games.** DOOM 1.9, Wolfenstein 3D 1.4 and Quake 1.06, shareware
-  releases, are pre-installed on `C:\GAMES\CIUKIGAM.IMG` and start from
-  Programs > Games in a DOS window with the kernel DPMI host and Sound
-  Blaster 16/OPL3 emulation; a game switches to full screen on the real
-  VGA hardware at its first graphics mode and Alt+Enter returns it to the
-  window (remembered per program), as Windows 98 did. Since the owner decision of 21 October
-  the **unified DOS kernel** (the CiukiDOS fork of FreeDOS kernel 2043 with
-  the native file-system binding) is the sole DOS kernel for games and the
-  interactive shell. The DOS Box has no configuration panel. The
-  shareware licence texts are in `third_party/games`; Wolfenstein 3D stays
-  pre-installed (owner decision 2026-10-21). *QEMU: DOS VM, DPMI and DOS/4GW cases. Real hardware: the
-  three games run in a window and full screen, with defects still open.*
-- **DOS file calls in the kernel**: INT 21h file and directory calls are
-  handed to the kernel's file system through the native IFS binding, as
-  Windows 9x did with its IFS manager (the unified kernel reports `DFV2 IFS
-  active`); a conformance battery compares the results with FreeDOS. *Host;
-  on QEMU the unified kernel starts DOOM and reads its WAD through the IFS,
-  but the windowed run stays frozen under TCG single-step tracing; the
-  verdict is left to the reference laptop.*
-- **Network and browser.** lwIP 2.2.1 with DHCP and DNS, eight network card
-  families (the e100 receive filter was fixed on 22 October and DHCP now
-  gets a lease on the reference laptop), BearSSL for HTTPS and the NetSurf 3.11 browser
-  port. *Real hardware: DHCP works; the browser opens but cannot be used properly yet.*
-- **2D acceleration.** A universal display registry selects native 2D drivers,
-  with a synchronized software renderer for visible framebuffers. The
-  splash, the tray and the log show `2D acceleration: YES` or `NO (reason)`
-  (`2D engine: OK (drawing: software)` until the engine has been used).
-  `accel=0` in `BOOT.CFG` disables native 2D drivers. Driver families and
-  scope are listed in [the display model](design/display-driver-model.md). *Real hardware: engine used, no gain in
-  compositor work yet (f2-95 rebuilds the compositor).*
-- **Win32 personality (F5, in progress).** The kernel side of a Windows
-  process (memory, exceptions, objects, sections), a PE loader with ntdll,
-  kernel32, a registry service, user32, gdi32, DirectDraw, DirectSound,
-  waveOut and MIDI, DirectInput, compatibility shims with crash reports, and
-  a desktop protocol for Win32 windows. *QEMU: the kernel core with
-  self-authored test programs. The rest: host. No original Windows game,
-  installer or application has run yet.*
-- **File names.** Programs see a POSIX view of the drives (`/` is `C:\`,
-  `/Programs`, `/Documents`, `/system`, `/tmp`, synthetic `/dev` and `/mnt`);
-  users see `C:\Programs`, `C:\Documents`, `C:\System` and `C:\Games`.
-
+The [release notes](release-notes-1.0-beta.md) contain the three download
+choices, exact bundled-game list, installation steps and known limits.
+Evidence remains tied to the image SHA-256 that produced it; hardware and
+VM-host qualification are still incomplete.
 
 ## 0.9.0 pre-alpha in pictures (2026-10-12)
 
@@ -218,12 +192,8 @@ Actual Linux QEMU captures of 0.8.3 ([capture details](screenshots/0.8.3/README.
 
 ## How it is made
 
-The project is developed by its owner with AI agents: Claude Code directs
-(plan, written directives, reviews, integration, evidence, commits) and
-OpenAI Codex writes the code from those directives and cross-reviews plans
-and diffs; Claude subagents took over tasks when Codex was out of credit.
-Disagreements are recorded and decided by the owner ([AGENTS.md](../AGENTS.md)).
-Nothing is claimed without a recorded test, and a QEMU result never
-qualifies a physical PC.
+The [contributor workflow](../AGENTS.md) describes implementation, review
+and validation responsibilities. Recorded tests distinguish host behaviour,
+QEMU results and real hardware; a QEMU result never qualifies a physical PC.
 
-The 1.0.0 alpha screenshots taken on the 0.9.2 pre-alpha desktop are in [screenshots/0.9.2](screenshots/0.9.2/README.md).
+The 1.0 beta captures are in [screenshots/1.0-beta](screenshots/1.0-beta/README.md); the 1.0.0 alpha screenshots taken on the 0.9.2 pre-alpha desktop are in [screenshots/0.9.2](screenshots/0.9.2/README.md).

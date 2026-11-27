@@ -1,0 +1,1501 @@
+fx-browser2-js round 4 (CiukiOS, 2026-11-19): the layout runs in layout units, 1/64 px, and is rounded to device pixels once.
+
+NetSurf 3.11 lays out in whole pixels: every length, line height and text advance is rounded when it is converted, so the
+sum of a page's blocks drifts from a browser with fractional layout (Firefox keeps 1/60 px, Blink 1/64 px; on the owner's
+site the total height of the home page was 7 px short and the sections 1-2 px high or low by the first screen).  The layout
+code (html/layout.c, layout_flex.c, layout_grid.c, table.c) now counts in 1/64 px, the unit of Blink's LayoutUnit and of
+FreeType's 26.6 advances:
+
+* html/layout_units.h: CIUKI_LU, ciuki_fixlu (libcss 22.10 pixels to layout units), ciuki_border_lu (a border is a whole
+  number of pixels, at least one), ciuki_lu2px, 64-bit products.  css/utils.h: nscss_pct_tolu, the percentage/calc()
+  resolution in layout units.
+* Text is measured and split in layout units (frontends/framebuffer/ciuki/font.c: ciuki_font_width_lu, ciuki_font_split_lu;
+  the pixel entry points of the portable layout table round them for the toolkit widgets).  Intrinsic sizes of images are
+  multiplied by 64, scroll bars are SCROLLBAR_WIDTH * 64, the 400x300 default of an iframe and the 4 px list marker gap
+  likewise; objects are reformatted with whole pixels.
+* layout_snap_box() rounds the finished box tree to whole pixels: the four edges of the padding box and of the content box
+  of every box are rounded as absolute positions (the snapping of nsLayoutUtils::RoundGfxRectToAppRect and Blink's
+  PixelSnappedIntRect) and the integer fields are the differences, so nothing accumulates down the tree.  After it the
+  box tree is in pixels as before (descendant boxes, painting, hit testing and the DOM geometry are unchanged code).
+  min_width/max_width stay in layout units; a text box's measured width and the width of the space after it are reset
+  before every layout (layout_forget_measures) because the snapped values are pixels.
+* layout_flex.c: the flex distribution uses 64-bit products (a main size in layout units overflowed 22.10 fixed point at
+  32768 px).
+
+Found by the site replay against Firefox, same patch:
+
+* layout_grid.c: first-baseline alignment in layout units (ciuki_font_baseline_lu); a stretched flex container item gets a definite
+  height from the grid (layout_flex_stretched, css-align-3 7.1).
+* layout.c: layout_minmax_block follows CSS 2.1 10.3.2 for a replaced element with a given height and an auto width, and keeps
+  negative margins in the margin-box contribution (css-sizing-3 5.1); layout_snap_box also records, for a text box, the baseline
+  (box->fx_baseline, rounded once from layout units) and the remainder of its x position (box->fx_xfrac).
+* redraw.c: the text painter uses those two (the baseline instead of one derived from the snapped height, and the sub-pixel origin
+  handed to the font module), object-position is rounded to the nearest pixel.
+* box.h: the two new text-box fields.
+
+--- a/netsurf/content/handlers/css/utils.h
++++ b/netsurf/content/handlers/css/utils.h
+@@ -138,4 +138,27 @@
+ 	return FIXTOINT(FDIV((value * base), F_100));
+ }
+ 
++/**
++ * fx-browser2-js round 4: layout units.  The layout engine works in 1/64 px
++ * (the unit of Blink's LayoutUnit and of FreeType's 26.6 advances) and
++ * rounds to device pixels once, when the box tree is handed to the painter
++ * (layout_snap() in html/layout.c).  This resolves a percentage-like length
++ * against a basis in layout units and returns layout units.
++ */
++static inline int nscss_pct_tolu(const css_computed_style *style,
++		const css_unit_ctx *unit_len_ctx, css_fixed value,
++		css_unit unit, int base)
++{
++	if (base > (1 << 26)) base = 1 << 26;
++	if (base < -(1 << 26)) base = -(1 << 26);
++	if (unit == CSS_UNIT_CALC) {
++		/* the calculator works in 22.10 pixels: 1/64 px = 16 units */
++		int64_t v = css_unit_calc_device_px(style, unit_len_ctx,
++				value, (css_fixed) (base * 16));
++		return (int) ((v + 8) >> 4);
++	}
++	return (int) (((int64_t) value * base) / F_100);
++}
++
+ #endif
++
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -72,8 +72,21 @@
+ #include "html/redraw_fx.h"
+ #include "html/table.h"
+ 
++/* fx-browser2-js round 4: sizes of replaced content in layout units */
++static inline int ciuki_content_w(struct hlcache_handle *h)
++{
++	int v = content_get_width(h);
++	return v > (1 << 24) ? (1 << 30) : v * CIUKI_LU;
++}
++static inline int ciuki_content_h(struct hlcache_handle *h)
++{
++	int v = content_get_height(h);
++	return v > (1 << 24) ? (1 << 30) : v * CIUKI_LU;
++}
++
+ /** Array of per-side access functions for computed style margins. */
+ const css_len_func margin_funcs[4] = {
++
+ 	[TOP]    = css_computed_margin_top,
+ 	[RIGHT]  = css_computed_margin_right,
+ 	[BOTTOM] = css_computed_margin_bottom,
+@@ -156,7 +169,7 @@
+ 			if (*width == AUTO && *height != AUTO)
+ 				*width = (int) (*height * FIXTOFLT(ratio) + 0.5f);
+ 			else if (*width == AUTO)
+-				*width = content_get_width(box->object);
++				*width = ciuki_content_w(box->object);
+ 			if (*height == AUTO)
+ 				*height = (int) (*width / FIXTOFLT(ratio) + 0.5f);
+ 		}
+@@ -166,8 +179,8 @@
+ 		/* No given dimensions */
+ 
+ 		bool scaled = false;
+-		int intrinsic_width = content_get_width(box->object);
+-		int intrinsic_height = content_get_height(box->object);
++		int intrinsic_width = ciuki_content_w(box->object);
++		int intrinsic_height = ciuki_content_h(box->object);
+ 
+ 		/* use intrinsic dimensions */
+ 		*width = intrinsic_width;
+@@ -185,8 +198,7 @@
+ 
+ 		if (scaled && (intrinsic_width != 0)) {
+ 			/* Update height */
+-			*height = (*width * intrinsic_height) /
+-					intrinsic_width;
++			*height = ciuki_lu_mul_div(*width, intrinsic_height, intrinsic_width);
+ 		}
+ 
+ 		scaled = false;
+@@ -202,19 +214,17 @@
+ 
+ 		if (scaled && (intrinsic_height != 0)) {
+ 			/* Update width */
+-			*width = (*height * intrinsic_width) /
+-					intrinsic_height;
++			*width = ciuki_lu_mul_div(*height, intrinsic_width, intrinsic_height);
+ 		}
+ 
+ 	} else if (*width == AUTO) {
+ 		/* Have given height; width is calculated from the given height
+ 		 * and ratio of intrinsic dimensions */
+-		int intrinsic_width = content_get_width(box->object);
+-		int intrinsic_height = content_get_height(box->object);
++		int intrinsic_width = ciuki_content_w(box->object);
++		int intrinsic_height = ciuki_content_h(box->object);
+ 
+ 		if (intrinsic_height != 0)
+-			*width = (*height * intrinsic_width) /
+-					intrinsic_height;
++			*width = ciuki_lu_mul_div(*height, intrinsic_width, intrinsic_height);
+ 		else
+ 			*width = intrinsic_width;
+ 
+@@ -226,8 +236,8 @@
+ 	} else if (*height == AUTO) {
+ 		/* Have given width; height is calculated from the given width
+ 		 * and ratio of intrinsic dimensions */
+-		int intrinsic_width = content_get_width(box->object);
+-		int intrinsic_height = content_get_height(box->object);
++		int intrinsic_width = ciuki_content_w(box->object);
++		int intrinsic_height = ciuki_content_h(box->object);
+ 
+ 		if (min_width >  0 && min_width > *width)
+ 			*width = min_width;
+@@ -235,8 +245,7 @@
+ 			*width = max_width;
+ 
+ 		if (intrinsic_width != 0)
+-			*height = (*width * intrinsic_height) /
+-					intrinsic_width;
++			*height = ciuki_lu_mul_div(*width, intrinsic_height, intrinsic_width);
+ 		else
+ 			*height = intrinsic_height;
+ 	}
+@@ -260,7 +269,7 @@
+ 	css_computed_text_indent(style, &value, &unit);
+ 
+ 	if (nscss_is_pct(unit, value)) {
+-		return nscss_pct_toint(style, unit_len_ctx, value, unit, width);
++		return nscss_pct_tolu(style, unit_len_ctx, value, unit, width);
+ 	} else {
+ 		return CIUKI_FIXROUND(css_unit_len2device_px(style, unit_len_ctx,
+ 				value, unit));
+@@ -599,7 +608,7 @@
+ 
+ 			if (b->next) {
+ 				if (b->space == UNKNOWN_WIDTH) {
+-					font_func->width(&fstyle, " ", 1,
++					ciuki_lu_width(font_func, &fstyle, " ", 1,
+ 							 &b->space);
+ 				}
+ 				max += b->space;
+@@ -635,7 +644,7 @@
+ 							data.select.items; o;
+ 							o = o->next) {
+ 						int opt_width;
+-						font_func->width(&fstyle,
++						ciuki_lu_width(font_func, &fstyle,
+ 								o->text,
+ 								strlen(o->text),
+ 								&opt_width);
+@@ -646,10 +655,10 @@
+ 
+ 					b->width = opt_maxwidth;
+ 					if (nsoption_bool(core_select_menu))
+-						b->width += SCROLLBAR_WIDTH;
++						b->width += CIUKI_PX2LU(SCROLLBAR_WIDTH);
+ 
+ 				} else {
+-					font_func->width(&fstyle, b->text,
++					ciuki_lu_width(font_func, &fstyle, b->text,
+ 						b->length, &b->width);
+ 					b->flags |= MEASURED;
+ 				}
+@@ -657,7 +666,7 @@
+ 			max += b->width;
+ 			if (b->next) {
+ 				if (b->space == UNKNOWN_WIDTH) {
+-					font_func->width(&fstyle, " ", 1,
++					ciuki_lu_width(font_func, &fstyle, " ", 1,
+ 							 &b->space);
+ 				}
+ 				max += b->space;
+@@ -684,7 +693,7 @@
+ 					for (j = i; j != b->length &&
+ 							b->text[j] != ' '; j++)
+ 						;
+-					font_func->width(&fstyle, b->text + i,
++					ciuki_lu_width(font_func, &fstyle, b->text + i,
+ 							 j - i, &width);
+ 					if (min < width)
+ 						min = width;
+@@ -778,7 +787,7 @@
+ 		} else if (b->flags & IFRAME) {
+ 			/* TODO: handle percentage widths properly */
+ 			if (width == AUTO)
+-				width = 400;
++				width = CIUKI_PX2LU(400);
+ 
+ 			fixed = frac = 0;
+ 			if (bs == CSS_BOX_SIZING_BORDER_BOX) {
+@@ -831,7 +840,7 @@
+ 		/* todo: handle percentage values properly */
+ 		/* todo: handle text-indent interaction with floats */
+ 		int text_indent = layout_text_indent(&content->unit_len_ctx,
+-				first->parent->parent->style, 100);
++				first->parent->parent->style, CIUKI_PX2LU(100));
+ 		min = (min + text_indent < 0) ? 0 : min + text_indent;
+ 		max = (max + text_indent < 0) ? 0 : max + text_indent;
+ 	}
+@@ -1001,7 +1010,25 @@
+ 			min = html_get_box_tree(block->object)->min_width;
+ 			max = html_get_box_tree(block->object)->max_width;
+ 		} else {
+-			min = max = content_get_width(block->object);
++			min = max = ciuki_content_w(block->object);
++			/* fx-browser2-js round 4: CSS 2.1 section 10.3.2, an auto
++			 * width with a given height follows the intrinsic ratio
++			 * (a flex item's content size, e.g. `img{height:28px}`). */
++			if (block->style != NULL && wtype == CSS_WIDTH_AUTO) {
++				css_fixed hv;
++				css_unit hu;
++				int ih = ciuki_content_h(block->object);
++				if (ih > 0 && css_computed_height(block->style,
++						&hv, &hu) == CSS_HEIGHT_SET &&
++						!nscss_is_pct(hu, hv)) {
++					int h = CIUKI_FIXROUND(
++						css_unit_len2device_px(
++						block->style,
++						&content->unit_len_ctx,
++						hv, hu));
++					min = max = ciuki_lu_mul_div(h, min, ih);
++				}
++			}
+ 			/* fx-browser2-replaced: a replaced element with a
+ 			 * percentage width or max-width is compressible: its
+ 			 * min-content contribution is zero (css-sizing-3
+@@ -1173,7 +1200,7 @@
+ 		css_fixed value = 0;
+ 
+ 		if (wtype == CSS_WIDTH_SET && !nscss_is_pct(wunit, width)) {
+-			min = max = FIXTOINT(
++			min = max = CIUKI_FIXROUND(
+ 					css_unit_len2device_px(block->style,
+ 					&content->unit_len_ctx, width, wunit));
+ 			using_max_border_box = border_box;
+@@ -1236,8 +1263,8 @@
+ 	calculate_mbp_width(&content->unit_len_ctx, block->style, RIGHT,
+ 			true, false, false, &extra_fixed, &extra_frac);
+ 
+-	if (extra_fixed < 0)
+-		extra_fixed = 0;
++	/* fx-browser2-js round 4: a negative margin reduces the margin-box
++	 * contribution (css-sizing-3 section 5.1); only the sum is clamped. */
+ 	if (extra_frac < 0)
+ 		extra_frac = 0;
+ 	if (1.0 <= extra_frac)
+@@ -1253,6 +1280,10 @@
+ 		block->min_width = (min + extra_fixed) / (1.0 - extra_frac);
+ 		block->max_width = (max + extra_fixed) / (1.0 - extra_frac);
+ 	}
++	if (block->min_width < 0)
++		block->min_width = 0;
++	if (block->max_width < 0)
++		block->max_width = 0;
+ 
+ 	assert(0 <= block->min_width);
+ 	assert(block->min_width <= block->max_width);
+@@ -1712,8 +1743,10 @@
+ 		/* make space for scrollbar, unless height is AUTO */
+ 		if (box->height != AUTO &&
+ 				(overflow_x == CSS_OVERFLOW_SCROLL ||
+-				box_hscrollbar_present(box))) {
+-			box->padding[BOTTOM] += SCROLLBAR_WIDTH;
++				box->padding[LEFT] + box->width + box->padding[RIGHT] +
++				box->border[RIGHT].width <
++				CIUKI_PX2LU(box->descendant_x1))) {
++			box->padding[BOTTOM] += CIUKI_PX2LU(SCROLLBAR_WIDTH);
+ 		}
+ 
+ 	} else if (which == RIGHT &&
+@@ -1730,9 +1763,12 @@
+ 		if (which == RIGHT && box->width != AUTO &&
+ 				htype == CSS_HEIGHT_SET &&
+ 				(overflow_y == CSS_OVERFLOW_SCROLL ||
+-				box_vscrollbar_present(box))) {
+-			box->width -= SCROLLBAR_WIDTH;
+-			box->padding[RIGHT] += SCROLLBAR_WIDTH;
++				box->padding[TOP] + box->height + box->padding[BOTTOM] +
++				box->border[BOTTOM].width <
++				CIUKI_PX2LU(box->descendant_y1))) {
++
++			box->width -= CIUKI_PX2LU(SCROLLBAR_WIDTH);
++			box->padding[RIGHT] += CIUKI_PX2LU(SCROLLBAR_WIDTH);
+ 		}
+ 	}
+ }
+@@ -1838,12 +1874,12 @@
+ 				if (overflow_x == CSS_OVERFLOW_SCROLL ||
+ 						overflow_x ==
+ 						CSS_OVERFLOW_AUTO) {
+-					c->padding[BOTTOM] += SCROLLBAR_WIDTH;
++					c->padding[BOTTOM] += CIUKI_PX2LU(SCROLLBAR_WIDTH);
+ 				}
+ 				if (overflow_y == CSS_OVERFLOW_SCROLL ||
+ 						overflow_y ==
+ 						CSS_OVERFLOW_AUTO) {
+-					c->padding[RIGHT] += SCROLLBAR_WIDTH;
++					c->padding[RIGHT] += CIUKI_PX2LU(SCROLLBAR_WIDTH);
+ 				}
+ 			}
+ 		}
+@@ -1867,7 +1903,7 @@
+ 	wtype = css_computed_width(style, &value, &unit);
+ 	if (wtype == CSS_WIDTH_SET) {
+ 		if (nscss_is_pct(unit, value)) {
+-			table_width = nscss_pct_toint(style, &content->unit_len_ctx, value, unit, available_width);
++			table_width = nscss_pct_tolu(style, &content->unit_len_ctx, value, unit, available_width);
+ 		} else {
+ 			table_width =
+ 				CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -1933,7 +1969,7 @@
+ 				css_unit cb_unit = CSS_UNIT_PX;
+ 
+ 				/* fx-browser2-cssmath: keep the table's own
+-				 * unit; nscss_pct_toint() needs it below. */
++				 * unit; nscss_pct_tolu() needs it below. */
+ 				htype = css_computed_height(
+ 						containing_block->style,
+ 						&ignored, &cb_unit);
+@@ -1947,7 +1983,7 @@
+ 				/* Table is absolutely positioned or its
+ 				 * containing block has a valid specified
+ 				 * height. (CSS 2.1 Section 10.5) */
+-				min_height = nscss_pct_toint(style, &content->unit_len_ctx, value, unit,
++				min_height = nscss_pct_tolu(style, &content->unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 			}
+ 		} else {
+@@ -2392,7 +2428,7 @@
+ 					 * containing block has a valid
+ 					 * specified height. (CSS 2.1
+ 					 * Section 10.5) */
+-					h = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
++					h = nscss_pct_tolu(box->style, unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 					if (h < box->height) {
+ 						box->height = h;
+@@ -2427,7 +2463,7 @@
+ 					 * containing block has a valid
+ 					 * specified height. (CSS 2.1
+ 					 * Section 10.5) */
+-					h = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
++					h = nscss_pct_tolu(box->style, unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 					if (h > box->height) {
+ 						box->height = h;
+@@ -2474,7 +2510,7 @@
+ 	      hlcache_handle_get_url(block->object), block->width);
+ 
+ 	if (content_can_reformat(block->object)) {
+-		content_reformat(block->object, false, block->width, 1);
++		content_reformat(block->object, false, ciuki_lu2px(block->width), 1);
+ 	} else {
+ 		/* Non-HTML objects */
+ 		/* this case handled already in
+@@ -2553,7 +2589,7 @@
+ 		/* We're need to add a space, and we don't know how big
+ 		 * it's to be, OR we have a space of unknown width anyway;
+ 		 * Calculate space width */
+-		font_func->width(fstyle, " ", 1, &space_width);
++		ciuki_lu_width(font_func, fstyle, " ", 1, &space_width);
+ 	}
+ 
+ 	if (split_box->space == UNKNOWN_WIDTH)
+@@ -2642,11 +2678,11 @@
+ 	int scrollbar_width_x =
+ 			(overflow_x == CSS_OVERFLOW_SCROLL ||
+ 			 overflow_x == CSS_OVERFLOW_AUTO) ?
+-			SCROLLBAR_WIDTH : 0;
++			CIUKI_PX2LU(SCROLLBAR_WIDTH) : 0;
+ 	int scrollbar_width_y =
+ 			(overflow_y == CSS_OVERFLOW_SCROLL ||
+ 			 overflow_y == CSS_OVERFLOW_AUTO) ?
+-			SCROLLBAR_WIDTH : 0;
++			CIUKI_PX2LU(SCROLLBAR_WIDTH) : 0;
+ 
+ 	layout_find_dimensions(unit_len_ctx, available_width, -1, box, style,
+ 			&width, &height, &max_width, &min_width,
+@@ -2891,7 +2927,7 @@
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_computed_style *style)
+ {
+-	return FIXTOINT(line_height_exact(unit_len_ctx, style) + INTTOFIX(1) / 2);
++	return ciuki_fixlu(line_height_exact(unit_len_ctx, style));
+ }
+ 
+ 
+@@ -3058,7 +3094,7 @@
+ 		} else if (b->type == BOX_INLINE_END) {
+ 			b->width = 0;
+ 			if (b->space == UNKNOWN_WIDTH) {
+-				font_func->width(&fstyle, " ", 1, &b->space);
++				ciuki_lu_width(font_func, &fstyle, " ", 1, &b->space);
+ 				/** \todo handle errors */
+ 			}
+ 			space_after = b->space;
+@@ -3097,7 +3133,7 @@
+ 							data.select.items; o;
+ 							o = o->next) {
+ 						int opt_width;
+-						font_func->width(&fstyle,
++						ciuki_lu_width(font_func, &fstyle,
+ 								o->text,
+ 								strlen(o->text),
+ 								&opt_width);
+@@ -3107,9 +3143,9 @@
+ 					}
+ 					b->width = opt_maxwidth;
+ 					if (nsoption_bool(core_select_menu))
+-						b->width += SCROLLBAR_WIDTH;
++						b->width += CIUKI_PX2LU(SCROLLBAR_WIDTH);
+ 				} else {
+-					font_func->width(&fstyle, b->text,
++					ciuki_lu_width(font_func, &fstyle, b->text,
+ 							b->length, &b->width);
+ 					b->flags |= MEASURED;
+ 				}
+@@ -3122,14 +3158,14 @@
+ 			if (b->text && (x + b->width < x1 - x0) &&
+ 					!(b->flags & MEASURED) &&
+ 					b->next) {
+-				font_func->width(&fstyle, b->text,
++				ciuki_lu_width(font_func, &fstyle, b->text,
+ 						 b->length, &b->width);
+ 				b->flags |= MEASURED;
+ 			}
+ 
+ 			x += b->width;
+ 			if (b->space == UNKNOWN_WIDTH) {
+-				font_func->width(&fstyle, " ", 1, &b->space);
++				ciuki_lu_width(font_func, &fstyle, " ", 1, &b->space);
+ 				/** \todo handle errors */
+ 			}
+ 			space_after = b->space;
+@@ -3155,9 +3191,9 @@
+ 		} else if (b->flags & IFRAME) {
+ 			/* TODO: should we look at the content dimensions? */
+ 			if (b->width == AUTO)
+-				b->width = 400;
++				b->width = CIUKI_PX2LU(400);
+ 			if (b->height == AUTO)
+-				b->height = 300;
++				b->height = CIUKI_PX2LU(300);
+ 
+ 			/* We reformat the iframe browser window to new
+ 			 * dimensions in pass 2 */
+@@ -3177,17 +3213,17 @@
+ 
+ 		/* Reformat object to new box size */
+ 		if (b->object && content_can_reformat(b->object) &&
+-				b->width !=
++				ciuki_lu2px(b->width) !=
+ 				content_get_available_width(b->object)) {
+ 			css_fixed value = 0;
+ 			css_unit unit = CSS_UNIT_PX;
+ 			enum css_height_e htype = css_computed_height(b->style,
+ 					&value, &unit);
+ 
+-			content_reformat(b->object, false, b->width, b->height);
++			content_reformat(b->object, false, ciuki_lu2px(b->width), ciuki_lu2px(b->height));
+ 
+ 			if (htype == CSS_HEIGHT_AUTO)
+-				b->height = content_get_height(b->object);
++				b->height = ciuki_content_h(b->object);
+ 		}
+ 
+ 		if (height < b->height)
+@@ -3265,7 +3301,7 @@
+ 							&content->unit_len_ctx,
+ 							b->style, &fstyle);
+ 					/** \todo handle errors */
+-					font_func->width(&fstyle, " ", 1,
++					ciuki_lu_width(font_func, &fstyle, " ", 1,
+ 							 &b->space);
+ 				}
+ 				space_after = b->space;
+@@ -3419,7 +3455,7 @@
+ 			font_plot_style_from_css(&content->unit_len_ctx,
+ 					split_box->style, &fstyle);
+ 			/** \todo handle errors */
+-			font_func->split(&fstyle,
++			ciuki_lu_split(font_func, &fstyle,
+ 					 split_box->text,
+ 					 split_box->length,
+ 					 x1 - x0 - x - space_before,
+@@ -3478,15 +3514,15 @@
+ 				      left->y,
+ 				      left->height);
+ 
+-				used_height = left->y + left->height - cy + 1;
++				used_height = left->y + left->height - cy + CIUKI_LU;
+ 
+ 				NSLOG(layout, DEBUG,  "used_height %i",
+ 				      used_height);
+ 
+ 			}
+ 			if (right && used_height <
+-					right->y + right->height - cy + 1)
+-				used_height = right->y + right->height - cy + 1;
++					right->y + right->height - cy + CIUKI_LU)
++				used_height = right->y + right->height - cy + CIUKI_LU;
+ 
+ 			if (used_height < 0)
+ 				used_height = 0;
+@@ -3756,36 +3792,36 @@
+ {
+ 	unsigned lines = 0, trial;
+ 	int avail = inline_container->width;
+-	int lo, hi;
++	int lo, hi, best;
++
+ 
+ 	if (!layout_inline_container_lines(inline_container, width, avail,
+ 			cont, cx, cy, content, &lines))
+ 		return false;
+-	if (lines < 2 || lines > 10 || avail < 2 ||
++	if (lines < 2 || lines > 10 || avail < 2 * CIUKI_LU ||
+ 			!layout_balance_wanted(inline_container))
+ 		return true;
+ 
++	/* bisection in whole pixels: the line breaks do not depend on a finer step */
+ 	lo = 1;
+-	hi = avail;
++	hi = avail / CIUKI_LU;
++	best = avail;
+ 	while (lo < hi) {
+ 		int mid = lo + (hi - lo) / 2;
+ 		trial = 0;
+ 		if (!layout_inline_container_lines(inline_container, width,
+-				mid, cont, cx, cy, content, &trial))
++				CIUKI_PX2LU(mid), cont, cx, cy, content, &trial))
+ 			return false;
+-		if (trial <= lines)
++		if (trial <= lines) {
+ 			hi = mid;
+-		else
++			best = CIUKI_PX2LU(mid);
++		} else {
+ 			lo = mid + 1;
++		}
+ 	}
+-	if (hi == avail) {
+-		/* already the narrowest; the last trial was another width */
+-		trial = 0;
+-		return layout_inline_container_lines(inline_container, width,
+-				avail, cont, cx, cy, content, &trial);
+-	}
++	/* the last trial was another width: lay out again at the chosen one */
+ 	trial = 0;
+-	return layout_inline_container_lines(inline_container, width, hi, cont,
++	return layout_inline_container_lines(inline_container, width, best, cont,
+ 			cx, cy, content, &trial);
+ }
+ 
+@@ -4119,14 +4155,14 @@
+ 				if (!left && !right)
+ 					break;
+ 				else if (!left)
+-					y = right->y + right->height + 1;
++					y = right->y + right->height + CIUKI_LU;
+ 				else if (!right)
+-					y = left->y + left->height + 1;
++					y = left->y + left->height + CIUKI_LU;
+ 				else if (left->y + left->height <
+ 						right->y + right->height)
+-					y = left->y + left->height + 1;
++					y = left->y + left->height + CIUKI_LU;
+ 				else
+-					y = right->y + right->height + 1;
++					y = right->y + right->height + CIUKI_LU;
+ 			}
+ 			box->x += x0 - cx;
+ 			cx = x0;
+@@ -4286,9 +4322,10 @@
+ 				block->style, &fstyle);
+ 		fstyle.background = NS_TRANSPARENT;
+ 		textarea_set_layout(block->gadget->data.text.ta,
+-				&fstyle, ta_width, ta_height,
+-				block->padding[TOP], block->padding[RIGHT],
+-				block->padding[BOTTOM], block->padding[LEFT]);
++				&fstyle, ciuki_lu2px(ta_width), ciuki_lu2px(ta_height),
++				ciuki_lu2px(block->padding[TOP]), ciuki_lu2px(block->padding[RIGHT]),
++				ciuki_lu2px(block->padding[BOTTOM]), ciuki_lu2px(block->padding[LEFT]));
++
+ 	}
+ 
+ 	return true;
+@@ -4698,10 +4735,10 @@
+ 			}
+ 			if (marker->object) {
+ 				marker->width =
+-					content_get_width(marker->object);
++					ciuki_content_w(marker->object);
+ 				marker->x = -marker->width;
+ 				marker->height =
+-					content_get_height(marker->object);
++					ciuki_content_h(marker->object);
+ 				marker->y = (line_height(
+ 						&content->unit_len_ctx,
+ 						marker->style) -
+@@ -4713,7 +4750,7 @@
+ 							&content->unit_len_ctx,
+ 							marker->style,
+ 							&fstyle);
+-					content->font_func->width(&fstyle,
++					ciuki_lu_width(content->font_func, &fstyle,
+ 							marker->text,
+ 							marker->length,
+ 							&marker->width);
+@@ -4731,7 +4768,7 @@
+ 				marker->height = 0;
+ 			}
+ 			/* Gap between marker and content */
+-			marker->x -= 4;
++			marker->x -= CIUKI_PX2LU(4);
+ 		}
+ 		layout_lists(content, child);
+ 	}
+@@ -4773,7 +4810,7 @@
+ 	type = css_computed_left(box->style, &value, &unit);
+ 	if (type == CSS_LEFT_SET) {
+ 		if (nscss_is_pct(unit, value)) {
+-			*left = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
++			*left = nscss_pct_tolu(box->style, unit_len_ctx, value, unit,
+ 					containing_block->width);
+ 		} else {
+ 			*left = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -4788,7 +4825,7 @@
+ 	type = css_computed_right(box->style, &value, &unit);
+ 	if (type == CSS_RIGHT_SET) {
+ 		if (nscss_is_pct(unit, value)) {
+-			*right = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
++			*right = nscss_pct_tolu(box->style, unit_len_ctx, value, unit,
+ 					containing_block->width);
+ 		} else {
+ 			*right = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -4803,7 +4840,7 @@
+ 	type = css_computed_top(box->style, &value, &unit);
+ 	if (type == CSS_TOP_SET) {
+ 		if (nscss_is_pct(unit, value)) {
+-			*top = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
++			*top = nscss_pct_tolu(box->style, unit_len_ctx, value, unit,
+ 					containing_block->height);
+ 		} else {
+ 			*top = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -4818,7 +4855,7 @@
+ 	type = css_computed_bottom(box->style, &value, &unit);
+ 	if (type == CSS_BOTTOM_SET) {
+ 		if (nscss_is_pct(unit, value)) {
+-			*bottom = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
++			*bottom = nscss_pct_tolu(box->style, unit_len_ctx, value, unit,
+ 					containing_block->height);
+ 		} else {
+ 			*bottom = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -5682,9 +5719,138 @@
+ }
+ 
+ 
++/**
++ * fx-browser2-js round 4: forget the layout-unit measurements that survive in
++ * the box tree.  A text box keeps its measured width, and the width of the
++ * space after it, between layouts; both are layout units until layout_snap()
++ * turns them into pixels for the painter and the text selection, so the next
++ * layout measures them again (the font module caches the measurement).
++ * min_width/max_width stay layout units for good: nothing outside the layout
++ * code reads them.
++ */
++static void layout_forget_measures(struct box *box)
++{
++	for (; box != NULL; box = box->next) {
++		if (box->type == BOX_TEXT) {
++			box->width = UNKNOWN_WIDTH;
++			box->flags &= ~MEASURED;
++		}
++		if (box->space != 0)
++			box->space = UNKNOWN_WIDTH;
++		if (box->list_marker != NULL) {
++			struct box *m = box->list_marker;
++			if (m->text != NULL && !m->object)
++				m->width = UNKNOWN_WIDTH;
++			m->flags &= ~MEASURED;
++			if (m->space != 0)
++				m->space = UNKNOWN_WIDTH;
++		}
++		if (box->children != NULL)
++			layout_forget_measures(box->children);
++	}
++}
++
++static inline int snap_lu(int lu)
++{
++	return (lu + CIUKI_LU / 2) >> CIUKI_LU_SHIFT;
++}
++
++static inline int snap_len(int lu)
++{
++	return (lu == AUTO || lu == UNKNOWN_WIDTH) ? lu : snap_lu(lu);
++}
++
++/**
++ * fx-browser2-js round 4: convert the laid-out box tree from layout units
++ * (1/64 px) to device pixels.
++ *
++ * A box's x and y are the position of its padding edge in the frame of its
++ * parent (of the box that holds it in float_children, for a float).  The
++ * frame origin is known twice: exactly (fx, fy, in layout units) and
++ * snapped (fsx, fsy, in pixels).  Each of the four edges of the box that the
++ * painter needs (padding box and content box, both axes) is rounded as an
++ * absolute position, and the integer fields are the differences of the
++ * rounded edges, so that the painter, which adds the integers up, lands on
++ * the rounded absolute edge and no rounding error accumulates down the tree
++ * (the snapping of Gecko's nsLayoutUtils::RoundGfxRectToAppRect and of
++ * Blink's PixelSnappedIntRect).  Border widths are whole pixels already.
++ */
++/* the unit context of the document being snapped (layout is not reentrant) */
++static const css_unit_ctx *snap_unit_ctx;
++extern int ciuki_font_baseline_lu(const plot_font_style_t *style, int height);
++
++static void layout_snap_box(struct box *box, int fx, int fy, int fsx, int fsy)
++{
++	struct box *child;
++	int bx = fx + box->x, by = fy + box->y;
++	int w = box->width, h = box->height;
++	int p0x = snap_lu(bx), p0y = snap_lu(by);
++	int i;
++
++	if (w == UNKNOWN_WIDTH || w == AUTO)
++		w = 0;
++	if (h == UNKNOWN_WIDTH || h == AUTO)
++		h = 0;
++	/* The baseline of a text run is placed in layout units (the half
++	 * leading is not a whole number) and rounded once, as the paint of
++	 * Gecko and Blink does (CSS 2.1 section 10.8.1). */
++	if (box->text != NULL && box->style != NULL && snap_unit_ctx != NULL &&
++			h > 0) {
++		plot_font_style_t fs;
++		font_plot_style_from_css(snap_unit_ctx, box->style, &fs);
++		box->fx_baseline = snap_lu(by + ciuki_font_baseline_lu(&fs, h)) -
++				p0y + 1;
++		box->fx_xfrac = bx - p0x * CIUKI_LU;
++	} else {
++		box->fx_baseline = 0;
++		box->fx_xfrac = 0;
++	}
++	{
++		int c0x = snap_lu(bx + box->padding[LEFT]);
++		int c1x = snap_lu(bx + box->padding[LEFT] + w);
++		int p1x = snap_lu(bx + box->padding[LEFT] + w + box->padding[RIGHT]);
++		int c0y = snap_lu(by + box->padding[TOP]);
++		int c1y = snap_lu(by + box->padding[TOP] + h);
++		int p1y = snap_lu(by + box->padding[TOP] + h + box->padding[BOTTOM]);
++
++		box->x = p0x - fsx;
++		box->y = p0y - fsy;
++		if (box->width != UNKNOWN_WIDTH && box->width != AUTO)
++			box->width = c1x - c0x;
++		if (box->height != UNKNOWN_WIDTH && box->height != AUTO)
++			box->height = c1y - c0y;
++		box->padding[LEFT] = c0x - p0x;
++		box->padding[RIGHT] = p1x - c1x;
++		box->padding[TOP] = c0y - p0y;
++		box->padding[BOTTOM] = p1y - c1y;
++	}
++	for (i = 0; i != 4; i++) {
++		box->margin[i] = snap_len(box->margin[i]);
++		box->border[i].width = snap_lu(box->border[i].width);
++	}
++	if (box->space > 0 && box->space != UNKNOWN_WIDTH) {
++		box->space = snap_lu(box->space);
++		if (box->space == 0)
++			box->space = 1;
++	}
++
++	if (box->flags & REPLACE_DIM)
++		return;
++	for (child = box->children; child != NULL; child = child->next) {
++		if (child->type == BOX_FLOAT_LEFT || child->type == BOX_FLOAT_RIGHT)
++			continue;
++		layout_snap_box(child, bx, by, p0x, p0y);
++	}
++	for (child = box->float_children; child != NULL; child = child->next_float)
++		layout_snap_box(child, bx, by, p0x, p0y);
++	if (box->list_marker != NULL)
++		layout_snap_box(box->list_marker, bx, by, p0x, p0y);
++}
++
+ /* exported function documented in html/layout.h */
+ static bool ciuki_layout_document(html_content *content, int width, int height)
+ {
++
+     /* fx-14: the box ledger (docmem.h) instead of 8192 boxes, depth 64,
+      * 8192-byte runs, 64 columns and 128 KiB of text. */
+     struct box *node=content->layout;
+@@ -5711,6 +5877,12 @@
+ 			width, height, nsurl_access(content_get_url(
+ 					&content->base)));
+ 
++	/* fx-browser2-js round 4: the layout works in 1/64 px */
++	width = CIUKI_PX2LU(width);
++	if (height >= 0)
++		height = CIUKI_PX2LU(height);
++	layout_forget_measures(doc);
++
+ 	layout_minmax_block(doc, font_func, content);
+     if (ciuki_layout_expired()) return false;
+ 
+@@ -5751,8 +5923,12 @@
+ 	layout_position_absolute(doc, doc, 0, 0, content);
+ 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
+ 
++	snap_unit_ctx = &content->unit_len_ctx;
++	layout_snap_box(doc, 0, 0, 0, 0);
++	snap_unit_ctx = NULL;
+ 	layout_calculate_descendant_bboxes(&content->unit_len_ctx, doc);
+ 
++
+ 	return ret;
+ }
+ 
+--- a/netsurf/content/handlers/html/layout_internal.h
++++ b/netsurf/content/handlers/html/layout_internal.h
+@@ -31,12 +31,8 @@
+ /* Fixed point percentage (a) of an integer (b), to an integer */
+ #define FPCT_OF_INT_TOINT(a, b) (FIXTOINT(FDIV((a * b), F_100)))
+ 
+-/* fx-browser2-flexfix experiment: a length resolves to the nearest device pixel, as the paint of a fractional layout does */
+-static inline int ciuki_fixround(css_fixed v)
+-{
+-	return FIXTOINT(v + (v < 0 ? -(1 << 9) : (1 << 9)));
+-}
+-#define CIUKI_FIXROUND(x) ciuki_fixround(x)
++#include "html/layout_units.h"
++#include "framebuffer/ciuki/font_lu.h"
+ 
+ /**
+  * Layout a block formatting context.
+@@ -80,6 +76,10 @@
+ 		int available_width,
+ 		html_content *content);
+ 
++/* fx-browser2-js round 4: a flex container stretched by its grid to a definite height */
++bool layout_flex_stretched(struct box *flex, int available_width,
++		html_content *content, int height);
++
+ /* fx-browser2-flexfix: main-axis gap for min/max-content widths */
+ int layout_flex_minmax_gap(const struct box *flex,
+ 		const css_unit_ctx *unit_len_ctx);
+@@ -365,7 +365,7 @@
+ 		if (lh__have_border(side, style)) {
+ 			border_width_funcs[side](style, &value, &unit);
+ 
+-			*fixed += CIUKI_FIXROUND(css_unit_len2device_px(
++			*fixed += ciuki_border_lu(css_unit_len2device_px(
+ 					style, unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -475,7 +475,7 @@
+ 
+ 		if (wtype == CSS_WIDTH_SET) {
+ 			if (nscss_is_pct(unit, value)) {
+-				*width = nscss_pct_toint(style, unit_len_ctx, value, unit, available_width);
++				*width = nscss_pct_tolu(style, unit_len_ctx, value, unit, available_width);
+ 			} else {
+ 				*width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+@@ -559,14 +559,14 @@
+ 					 * containing block has a valid
+ 					 * specified height.
+ 					 * (CSS 2.1 Section 10.5) */
+-					*height = nscss_pct_toint(style, unit_len_ctx, value, unit,
++					*height = nscss_pct_tolu(style, unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 				} else if ((!box->parent ||
+ 						!box->parent->parent) &&
+ 						viewport_height >= 0) {
+ 					/* If root element or it's child
+ 					 * (HTML or BODY) */
+-					*height = nscss_pct_toint(style, unit_len_ctx, value, unit,
++					*height = nscss_pct_tolu(style, unit_len_ctx, value, unit,
+ 							viewport_height);
+ 				} else {
+ 					/* precentage height not permissible
+@@ -597,7 +597,7 @@
+ 
+ 		if (type == CSS_MAX_WIDTH_SET) {
+ 			if (nscss_is_pct(unit, value)) {
+-				*max_width = nscss_pct_toint(style, unit_len_ctx, value, unit,
++				*max_width = nscss_pct_tolu(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+ 				*max_width = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -624,7 +624,7 @@
+ 
+ 		if (type == CSS_MIN_WIDTH_SET) {
+ 			if (nscss_is_pct(unit, value)) {
+-				*min_width = nscss_pct_toint(style, unit_len_ctx, value, unit,
++				*min_width = nscss_pct_tolu(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+ 				*min_width = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -706,7 +706,7 @@
+ 
+ 			if (type == CSS_MARGIN_SET) {
+ 				if (nscss_is_pct(unit, value)) {
+-					margin[i] = nscss_pct_toint(style, unit_len_ctx, value, unit,
++					margin[i] = nscss_pct_tolu(style, unit_len_ctx, value, unit,
+ 							available_width);
+ 				} else {
+ 					margin[i] = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -725,7 +725,7 @@
+ 			padding_funcs[i](style, &value, &unit);
+ 
+ 			if (nscss_is_pct(unit, value)) {
+-				padding[i] = nscss_pct_toint(style, unit_len_ctx, value, unit,
++				padding[i] = nscss_pct_tolu(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+ 				padding[i] = CIUKI_FIXROUND(css_unit_len2device_px(
+@@ -753,10 +753,11 @@
+ 				/* spec unclear: following Mozilla */
+ 				border[i].width = 0;
+ 			else
+-				border[i].width = FIXTOINT(css_unit_len2device_px(
++				border[i].width = ciuki_border_lu(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 
++
+ 			/* Special case for border-collapse: make all borders
+ 			 * on table/table-row-group/table-row zero width. */
+ 			if (css_computed_border_collapse(style) ==
+--- a/netsurf/content/handlers/html/layout_units.h
++++ b/netsurf/content/handlers/html/layout_units.h
+@@ -0,0 +1,47 @@
++/*
++ * fx-browser2-js round 4: layout units.
++ *
++ * This file is part of NetSurf (CiukiOS port), GPL v2 as the rest of NetSurf.
++ */
++#ifndef NETSURF_HTML_LAYOUT_UNITS_H
++#define NETSURF_HTML_LAYOUT_UNITS_H
++
++#include <stdint.h>
++#include "css/utils.h"
++
++/* fx-browser2-js round 4: layout units.  Every length inside the layout
++ * engine (box geometry, margins, text advances, intrinsic image sizes) is an
++ * integer count of 1/64 px, as in Blink's LayoutUnit and FreeType's 26.6
++ * advances; layout_snap() rounds the finished box tree to whole device
++ * pixels for the painter.  libcss lengths are 22.10 fixed point pixels
++ * (1/1024 px): a layout unit is 16 of them. */
++#define CIUKI_LU 64
++#define CIUKI_LU_SHIFT 6
++#define CIUKI_PX2LU(px) ((px) * CIUKI_LU)
++static inline int ciuki_fixlu(css_fixed v)
++{
++	return (int) (((int64_t) v + 8) >> 4);
++}
++#define CIUKI_FIXROUND(x) ciuki_fixlu(x)
++/* a border width is a whole number of device pixels, at least one when
++ * there is a border (css-backgrounds-3 section 4.3 "snapped as a border
++ * width"; Gecko and Blink floor it) */
++static inline int ciuki_border_lu(css_fixed v)
++{
++	int px = v >> 10;
++	if (px <= 0 && v > 0)
++		px = 1;
++	return px < 0 ? 0 : px * CIUKI_LU;
++}
++/* rounding of a layout length to a device pixel */
++static inline int ciuki_lu2px(int lu)
++{
++	return (lu + CIUKI_LU / 2) >> CIUKI_LU_SHIFT;
++}
++/* a 64-bit product of two layout lengths (an aspect ratio, a percentage) */
++static inline int ciuki_lu_mul_div(int a, int b, int c)
++{
++	return c ? (int) (((int64_t) a * b) / c) : 0;
++}
++
++#endif
+--- a/netsurf/content/handlers/html/layout_flex.c
++++ b/netsurf/content/handlers/html/layout_flex.c
+@@ -311,13 +311,13 @@
+ 			 * used for columns before, so `flex: 1` (basis 0%) in an
+ 			 * auto-height column gave its item no height at all. */
+ 			if (ctx->horizontal)
+-				item->base_size = nscss_pct_toint(b->style,
++				item->base_size = nscss_pct_tolu(b->style,
+ 						ctx->unit_len_ctx,
+ 						item->basis_length,
+ 						item->basis_unit,
+ 						available_width);
+ 			else if (ctx->flex->height != AUTO)
+-				item->base_size = nscss_pct_toint(b->style,
++				item->base_size = nscss_pct_tolu(b->style,
+ 						ctx->unit_len_ctx,
+ 						item->basis_length,
+ 						item->basis_unit,
+@@ -596,8 +596,8 @@
+ 	}
+ 
+ 	if (*unfrozen_factor_sum < F_1) {
+-		int free_space = FIXTOINT(FMUL(INTTOFIX(initial_free_main),
+-				*unfrozen_factor_sum));
++		int free_space = (int)(((int64_t)initial_free_main *
++				*unfrozen_factor_sum) >> CSS_RADIX_POINT);
+ 
+ 		if (free_space < remaining_free_main) {
+ 			remaining_free_main = free_space;
+@@ -694,10 +694,12 @@
+ 	size_t item_count = line->first + line->count;
+ 
+ 	if (grow) {
+-		css_fixed remainder = 0;
++		/* fx-browser2-js round 4: sizes are layout units (1/64 px);
++		 * the products need 64 bits */
++		int64_t remainder = 0;
+ 		for (size_t i = line->first; i < item_count; i++) {
+ 			struct flex_item_data *item = &ctx->item.data[i];
+-			css_fixed result;
++			int64_t result;
+ 			css_fixed ratio;
+ 
+ 			if (item->freeze) {
+@@ -705,36 +707,35 @@
+ 			}
+ 
+ 			ratio = FDIV(item->grow, unfrozen_factor_sum);
+-			result = FMUL(INTTOFIX(remaining_free_main), ratio) +
++			result = (int64_t)remaining_free_main * ratio +
+ 					remainder;
+ 
+ 			item->target_main_size = item->base_size +
+-					FIXTOINT(result);
+-			remainder = FIXFRAC(result);
++					(int)(result >> CSS_RADIX_POINT);
++			remainder = result & ((1 << CSS_RADIX_POINT) - 1);
+ 		}
+ 	} else {
+-		css_fixed scaled_shrink_factor_sum = 0;
+-		css_fixed remainder = 0;
++		int64_t scaled_shrink_factor_sum = 0;
++		int64_t remainder = 0;
+ 
+ 		for (size_t i = line->first; i < item_count; i++) {
+ 			struct flex_item_data *item = &ctx->item.data[i];
+-			css_fixed scaled_shrink_factor;
++			int64_t scaled_shrink_factor;
+ 
+ 			if (item->freeze) {
+ 				continue;
+ 			}
+ 
+-			scaled_shrink_factor = FMUL(
+-					item->shrink,
+-					INTTOFIX(item->base_size));
++			scaled_shrink_factor = ((int64_t)item->shrink *
++					item->base_size) >> CSS_RADIX_POINT;
+ 			scaled_shrink_factor_sum += scaled_shrink_factor;
+ 		}
+ 
+ 		for (size_t i = line->first; i < item_count; i++) {
+ 			struct flex_item_data *item = &ctx->item.data[i];
+-			css_fixed scaled_shrink_factor;
+-			css_fixed result;
+-			css_fixed ratio;
++			int64_t scaled_shrink_factor;
++			int64_t result;
++			int64_t ratio;
+ 
+ 			if (item->freeze) {
+ 				continue;
+@@ -744,17 +745,16 @@
+ 				continue;
+ 			}
+ 
+-			scaled_shrink_factor = FMUL(
+-					item->shrink,
+-					INTTOFIX(item->base_size));
+-			ratio = FDIV(scaled_shrink_factor,
+-			             scaled_shrink_factor_sum);
+-			result = FMUL(INTTOFIX(abs(remaining_free_main)),
+-			              ratio) + remainder;
++			scaled_shrink_factor = ((int64_t)item->shrink *
++					item->base_size) >> CSS_RADIX_POINT;
++			ratio = (scaled_shrink_factor * (1 << CSS_RADIX_POINT)) /
++			             scaled_shrink_factor_sum;
++			result = (int64_t)abs(remaining_free_main) * ratio +
++					remainder;
+ 
+ 			item->target_main_size = item->base_size -
+-					FIXTOINT(result);
+-			remainder = FIXFRAC(result);
++					(int)(result >> CSS_RADIX_POINT);
++			remainder = result & ((1 << CSS_RADIX_POINT) - 1);
+ 		}
+ 	}
+ }
+@@ -1201,8 +1201,8 @@
+ 		 * percentage part to zero. */
+ 		int base = dimension == AUTO || dimension == UNKNOWN_WIDTH ?
+ 				0 : dimension;
+-		pixels = FIXTOINT(css_unit_calc_device_px(ctx->flex->style,
+-				ctx->unit_len_ctx, length, INTTOFIX(base)));
++		pixels = ciuki_fixlu(css_unit_calc_device_px(ctx->flex->style,
++				ctx->unit_len_ctx, length, (css_fixed)(base * 16)));
+ 	} else if (unit == CSS_UNIT_PCT) {
+ 		pixels = dimension == AUTO || dimension == UNKNOWN_WIDTH ? 0 :
+ 				(int64_t)length * dimension / (100 * (1 << CSS_RADIX_POINT));
+@@ -1210,7 +1210,7 @@
+ 		pixels = CIUKI_FIXROUND(css_unit_len2device_px(ctx->flex->style,
+ 				ctx->unit_len_ctx, length, unit));
+ 	}
+-	int limit = 32767 / (ctx->item.count + 1);
++	int limit = 32767 * CIUKI_LU / (ctx->item.count + 1);
+ 	return pixels < 0 ? 0 : pixels > limit ? limit : (int)pixels;
+ }
+ 
+@@ -1233,18 +1233,35 @@
+ 	if (unit == CSS_UNIT_PCT)
+ 		return 0;
+ 	if (unit == CSS_UNIT_CALC)
+-		pixels = FIXTOINT(css_unit_calc_device_px(flex->style,
++		pixels = ciuki_fixlu(css_unit_calc_device_px(flex->style,
+ 				unit_len_ctx, length, INTTOFIX(0)));
+ 	else
+ 		pixels = CIUKI_FIXROUND(css_unit_len2device_px(flex->style,
+ 				unit_len_ctx, length, unit));
+-	return pixels < 0 ? 0 : pixels > 4096 ? 4096 : (int)pixels;
++	return pixels < 0 ? 0 : pixels > 4096 * CIUKI_LU ? 4096 * CIUKI_LU : (int)pixels;
++
++}
++
++/* fx-browser2-js round 4: css-align-3 section 7.1 stretch of a flex container that is a grid item: the grid has
++ * decided the height, so the container is laid out with a definite height (its auto margins and flex-grow then
++ * distribute the free space).  Consumed by the next layout_flex call. */
++static int ciuki_flex_forced_height = -1;
++
++bool layout_flex_stretched(struct box *flex, int available_width,
++		html_content *content, int height)
++{
++	bool ok;
++	ciuki_flex_forced_height = height;
++	ok = layout_flex(flex, available_width, content);
++	ciuki_flex_forced_height = -1;
++	return ok;
+ }
+ 
+ bool layout_flex(struct box *flex, int available_width,
+ 		html_content *content)
+ {
+ 	int max_height, min_height;
++	int forced_height = ciuki_flex_forced_height;
+ 	struct flex_ctx *ctx;
+ 	bool success = false;
+ 
+@@ -1268,6 +1285,10 @@
+ 			NULL, NULL, &max_height, &min_height,
+ 			flex->margin, flex->padding, flex->border);
+ 
++	ciuki_flex_forced_height = -1;
++	if (forced_height >= 0 && flex->height == AUTO)
++		flex->height = forced_height;
++
+ 	available_width = min(available_width, flex->width);
+ 
+ 	if (ctx->horizontal) {
+--- a/netsurf/content/handlers/html/layout_grid.c
++++ b/netsurf/content/handlers/html/layout_grid.c
+@@ -122,7 +122,7 @@
+ 	if (nscss_is_pct((css_unit) b->unit, b->value)) {
+ 		if (basis == AUTO || basis == UNKNOWN_WIDTH || basis < 0)
+ 			return false;
+-		*px = nscss_pct_toint(g->grid->style, g->unit_len_ctx,
++		*px = nscss_pct_tolu(g->grid->style, g->unit_len_ctx,
+ 				b->value, (css_unit) b->unit, basis);
+ 	} else {
+ 		*px = CIUKI_FIXROUND(css_unit_len2device_px(g->grid->style,
+@@ -868,7 +868,8 @@
+ 	return size < 0 ? 0 : size;
+ }
+ 
+-static bool grid_layout_item(struct grid_ctx *g, struct box *b, int width)
++static bool grid_layout_item(struct grid_ctx *g, struct box *b, int width,
++		int stretch /* a definite height from the grid, or AUTO */)
+ {
+ 	bool ok;
+ 	switch (b->type) {
+@@ -882,7 +883,8 @@
+ 		break;
+ 	case BOX_FLEX:
+ 		b->float_container = b->parent;
+-		ok = layout_flex(b, width, g->content);
++		ok = stretch != AUTO ? layout_flex_stretched(b, width, g->content, stretch) :
++				layout_flex(b, width, g->content);
+ 		b->float_container = NULL;
+ 		break;
+ 	default:
+@@ -920,12 +922,13 @@
+ 		return 0;
+ 	if (nscss_is_pct(unit, length))
+ 		px = (basis == AUTO || basis == UNKNOWN_WIDTH) ? 0 :
+-				nscss_pct_toint(g->grid->style, g->unit_len_ctx,
++				nscss_pct_tolu(g->grid->style, g->unit_len_ctx,
+ 				length, unit, basis);
+ 	else
+ 		px = CIUKI_FIXROUND(css_unit_len2device_px(g->grid->style,
+ 				g->unit_len_ctx, length, unit));
+-	return px < 0 ? 0 : px > 4096 ? 4096 : px;
++	return px < 0 ? 0 : px > 4096 * CIUKI_LU ? 4096 * CIUKI_LU : px;
++
+ }
+ 
+ /* The minimum contribution of an item (section 11.5, "minimum
+@@ -1082,7 +1085,7 @@
+  * line of text, or -1 when it has no text line.  Child coordinates are
+  * relative to the parent's padding box, so the chain of y values plus the text
+  * box's own baseline offset gives the baseline from the item's padding top. */
+-extern int ciuki_font_baseline(const plot_font_style_t *style, int height);
++extern int ciuki_font_baseline_lu(const plot_font_style_t *style, int height);
+ 
+ static int grid_first_baseline(const struct box *b, const css_unit_ctx *ctx,
+ 		unsigned depth)
+@@ -1099,7 +1102,7 @@
+ 					plot_font_style_t fs;
+ 					font_plot_style_from_css(ctx, t->style, &fs);
+ 					return c->y + t->y + t->padding[TOP] +
+-						ciuki_font_baseline(&fs, t->height);
++						ciuki_font_baseline_lu(&fs, t->height);
+ 				}
+ 				if ((t->type == BOX_INLINE_BLOCK || t->type == BOX_INLINE_FLEX ||
+ 						t->object != NULL) && t->height > 0)
+@@ -1187,7 +1190,7 @@
+ 			b->width = min_w;
+ 		if (b->width < 0)
+ 			b->width = 0;
+-		if (!grid_layout_item(&g, b, b->width))
++		if (!grid_layout_item(&g, b, b->width, AUTO))
+ 			goto done;
+ 		it->outer_height = b->height + lh__delta_outer_height(b);
+ 	}
+@@ -1309,7 +1312,7 @@
+ 			if (auto_height && !lh__box_is_replace(b) &&
+ 					it->outer_height < ah) {
+ 				b->height = ah - lh__delta_outer_height(b);
+-				if (!grid_layout_item(&g, b, b->width))
++				if (!grid_layout_item(&g, b, b->width, b->height))
+ 					goto done;
+ 			}
+ 			break;
+--- a/netsurf/content/handlers/html/table.c
++++ b/netsurf/content/handlers/html/table.c
+@@ -31,6 +31,8 @@
+ 
+ #include "html/box.h"
+ #include "html/table.h"
++#include "html/layout_units.h"
++
+ 
+ /* Define to enable verbose table debug */
+ #undef TABLE_DEBUG
+@@ -503,7 +505,7 @@
+ 	/* a now contains the used left border for the cell */
+ 	cell->border[LEFT].style = a.style;
+ 	cell->border[LEFT].c = a.c;
+-	cell->border[LEFT].width = FIXTOINT(css_unit_len2device_px(
++	cell->border[LEFT].width = ciuki_border_lu(css_unit_len2device_px(
+ 			cell->style, unit_len_ctx, a.width, a.unit));
+ }
+ 
+@@ -604,7 +606,7 @@
+ 	/* a now contains the used top border for the cell */
+ 	cell->border[TOP].style = a.style;
+ 	cell->border[TOP].c = a.c;
+-	cell->border[TOP].width = FIXTOINT(css_unit_len2device_px(
++	cell->border[TOP].width = ciuki_border_lu(css_unit_len2device_px(
+ 			cell->style, unit_len_ctx, a.width, a.unit));
+ }
+ 
+@@ -707,7 +709,7 @@
+ 	/* a now contains the used right border for the cell */
+ 	cell->border[RIGHT].style = a.style;
+ 	cell->border[RIGHT].c = a.c;
+-	cell->border[RIGHT].width = FIXTOINT(css_unit_len2device_px(
++	cell->border[RIGHT].width = ciuki_border_lu(css_unit_len2device_px(
+ 			cell->style, unit_len_ctx, a.width, a.unit));
+ }
+ 
+@@ -802,7 +804,7 @@
+ 	/* a now contains the used bottom border for the cell */
+ 	cell->border[BOTTOM].style = a.style;
+ 	cell->border[BOTTOM].c = a.c;
+-	cell->border[BOTTOM].width = FIXTOINT(css_unit_len2device_px(
++	cell->border[BOTTOM].width = ciuki_border_lu(css_unit_len2device_px(
+ 			cell->style, unit_len_ctx, a.width, a.unit));
+ }
+ 
+@@ -857,7 +859,7 @@
+ 				if (col[i].type != COLUMN_WIDTH_FIXED &&
+ 				    type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT) {
+ 					col[i].type = COLUMN_WIDTH_FIXED;
+-					col[i].width = FIXTOINT(css_unit_len2device_px(
++					col[i].width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 							cell->style,
+ 							unit_len_ctx,
+ 							value, unit));
+@@ -925,7 +927,7 @@
+ 				if (type == CSS_WIDTH_SET && unit != CSS_UNIT_PCT &&
+ 				    fixed_columns + unknown_columns ==
+ 				    cell->columns) {
+-					int width = (FIXTOFLT(css_unit_len2device_px(
++					int width = (CIUKI_LU * FIXTOFLT(css_unit_len2device_px(
+ 							cell->style,
+ 							unit_len_ctx,
+ 							value, unit)) -
+@@ -1002,7 +1004,7 @@
+ 					       &cell->border[LEFT].c);
+ 		css_computed_border_left_width(cell->style, &width, &unit);
+ 		cell->border[LEFT].width =
+-			FIXTOINT(css_unit_len2device_px(
++			ciuki_border_lu(css_unit_len2device_px(
+ 					cell->style, unit_len_ctx,
+ 					width, unit));
+ 
+@@ -1013,7 +1015,7 @@
+ 					      &cell->border[TOP].c);
+ 		css_computed_border_top_width(cell->style, &width, &unit);
+ 		cell->border[TOP].width =
+-			FIXTOINT(css_unit_len2device_px(
++			ciuki_border_lu(css_unit_len2device_px(
+ 					cell->style, unit_len_ctx,
+ 					width, unit));
+ 
+@@ -1024,7 +1026,7 @@
+ 						&cell->border[RIGHT].c);
+ 		css_computed_border_right_width(cell->style, &width, &unit);
+ 		cell->border[RIGHT].width =
+-			FIXTOINT(css_unit_len2device_px(
++			ciuki_border_lu(css_unit_len2device_px(
+ 					cell->style, unit_len_ctx,
+ 					width, unit));
+ 
+@@ -1035,7 +1037,7 @@
+ 						 &cell->border[BOTTOM].c);
+ 		css_computed_border_bottom_width(cell->style, &width, &unit);
+ 		cell->border[BOTTOM].width =
+-			FIXTOINT(css_unit_len2device_px(
++			ciuki_border_lu(css_unit_len2device_px(
+ 					cell->style, unit_len_ctx,
+ 					width, unit));
+ 	} else {
+--- a/netsurf/content/handlers/html/box.h
++++ b/netsurf/content/handlers/html/box.h
+@@ -291,6 +291,14 @@
+ 	 * Height of content box (excluding padding etc.).
+ 	 */
+ 	int height;
++	/**
++	 * fx-browser2-js round 4: for a text box, 1 + the distance in whole
++	 * pixels from its padding-box top to the text baseline, rounded from
++	 * the layout-unit position (0: not computed).
++	 */
++	int fx_baseline;
++	/** fx-browser2-js round 4: for a text box, the layout-unit remainder (1/64 px) of its x position after rounding */
++	int fx_xfrac;
+ 
+ 	/* These four variables determine the maximum extent of a box's
+ 	 * descendants. They are relative to the x,y coordinates of the box.
+--- a/netsurf/content/handlers/html/redraw.c
++++ b/netsurf/content/handlers/html/redraw.c
+@@ -67,6 +67,13 @@
+ 
+ /* fx-browser2-flexfix: CSS 2.1 10.8.1 baseline (frontends/framebuffer/ciuki/font.c) */
+ int ciuki_font_baseline(const plot_font_style_t *style, int height);
++/* fx-browser2-js round 4: the layout's own baseline of the text box being drawn (0: derive it from the height) */
++static int text_fx_baseline;
++extern int ciuki_text_origin_lu;
++static int text_baseline(const plot_font_style_t *style, int height)
++{
++	return text_fx_baseline > 0 ? text_fx_baseline - 1 : ciuki_font_baseline(style, height);
++}
+ 
+ 
+ bool html_redraw_debug = false;
+@@ -254,7 +261,7 @@
+ 			    (ctx->plot->text(ctx,
+ 					     &plot_fstyle,
+ 					     x,
+-					     y + (int)(ciuki_font_baseline(fstyle, height) * scale),
++					     y + (int)(text_baseline(fstyle, height) * scale),
+ 					     utf8_text,
+ 					     start_idx) != NSERROR_OK))
+ 				return false;
+@@ -300,7 +307,7 @@
+ 			    (ctx->plot->text(ctx,
+ 					     &fstyle_hback,
+ 					     x,
+-					     y + (int)(ciuki_font_baseline(fstyle, height) * scale),
++					     y + (int)(text_baseline(fstyle, height) * scale),
+ 					     utf8_text,
+ 					     endtxt_idx) != NSERROR_OK)) {
+ 				return false;
+@@ -325,7 +332,7 @@
+ 					res = ctx->plot->text(ctx,
+ 							      &plot_fstyle,
+ 							      x,
+-							      y + (int)(ciuki_font_baseline(fstyle, height) * scale),
++							      y + (int)(text_baseline(fstyle, height) * scale),
+ 							      utf8_text,
+ 							      utf8_len);
+ 					if (res != NSERROR_OK) {
+@@ -345,7 +352,7 @@
+ 		res = ctx->plot->text(ctx,
+ 				      &plot_fstyle,
+ 				      x,
+-				      y + (int)(ciuki_font_baseline(fstyle, height) * scale),
++				      y + (int)(text_baseline(fstyle, height) * scale),
+ 				      utf8_text,
+ 				      utf8_len);
+ 		if (res != NSERROR_OK) {
+@@ -1145,7 +1152,9 @@
+ 	font_plot_style_from_css(&html->unit_len_ctx, box->style, &fstyle);
+ 	fstyle.background = current_background_color;
+ 
+-	if (!text_redraw(box->text,
++	text_fx_baseline = box->fx_baseline;
++	ciuki_text_origin_lu = box->fx_xfrac;
++	bool drawn = text_redraw(box->text,
+ 			 box->length,
+ 			 box->byte_offset,
+ 			 box->space,
+@@ -1157,7 +1166,10 @@
+ 			 excluded,
+ 			 (struct content *)html,
+ 			 html->sel,
+-			 ctx))
++			 ctx);
++	text_fx_baseline = 0;
++	ciuki_text_origin_lu = 0;
++	if (!drawn)
+ 		return false;
+ 
+ 	return true;
+@@ -1260,13 +1272,13 @@
+ 	css_computed_object_position(box->style, &px, &pxu, &py, &pyu);
+ 	int ox, oy;
+ 	if (pxu == CSS_UNIT_PCT)
+-		ox = (int) ((width - dw) * FIXTOFLT(px) / 100.0f);
++		ox = (int) floorf((width - dw) * FIXTOFLT(px) / 100.0f + 0.5f);
+ 	else
+ 		ox = (int) (FIXTOFLT(css_unit_len2device_px(box->style,
+ 				&html->unit_len_ctx,
+ 				px, pxu)) * scale);
+ 	if (pyu == CSS_UNIT_PCT)
+-		oy = (int) ((height - dh) * FIXTOFLT(py) / 100.0f);
++		oy = (int) floorf((height - dh) * FIXTOFLT(py) / 100.0f + 0.5f);
+ 	else
+ 		oy = (int) (FIXTOFLT(css_unit_len2device_px(box->style,
+ 				&html->unit_len_ctx,

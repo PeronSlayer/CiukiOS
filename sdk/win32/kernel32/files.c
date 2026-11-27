@@ -1,6 +1,144 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
+extern BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *) __attribute__((weak));
+extern BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *) __attribute__((weak));
+extern BOOL W32API GetConsoleMode(HANDLE,DWORD *) __attribute__((weak));
+extern int k32_console_handle(HANDLE) __attribute__((weak));
 extern int k32_from_utf8(const char *, char *, DWORD);
+/* fx-bc-ax8 (AX-17): native standard streams (w32/console.h). Windows
+ * semantics on top of the native descriptor: ReadFile at the end of a pipe
+ * fails with ERROR_BROKEN_PIPE, WriteFile to a pipe without a reader fails
+ * with ERROR_NO_DATA, a file at its end reads 0 bytes successfully. */
+/* ebx, ecx, edx of the native call: a descriptor or a pointer first. */
+#ifdef W32_HOST_MODEL
+extern int32_t k32_native_host_gate(uint32_t, uintptr_t, uintptr_t, uint32_t) __attribute__((weak));
+#endif
+static int32_t native_gate(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) {
+#ifdef W32_HOST_MODEL
+  return k32_native_host_gate ? k32_native_host_gate(op, ebx, ecx, edx) : -38;
+#else
+  int32_t result;
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                   : "=a"(result)
+                   : "a"(op), "b"(ebx), "c"(ecx), "d"(edx), "S"(0), "D"(0)
+                   : "memory", "cc");
+  return result;
+#endif
+}
+/* fx-bc-ax8 round 4: the named pipe layer (npipe.c) shares the gate. */
+int32_t k32_native_call(uint32_t op, uintptr_t ebx, uintptr_t ecx, uint32_t edx) { return native_gate(op, ebx, ecx, edx); }
+extern void k32_comm_opened(const char *, HANDLE, DWORD) __attribute__((weak));
+/* fx-gap61 w32r4: ReadFile/WriteFile on a COM port KERNEL32 opened (comm.c). */
+extern int k32_comm_io(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int, BOOL *) __attribute__((weak));
+extern int k32_npipe_name(const char *) __attribute__((weak));
+extern HANDLE k32_npipe_open(const char *, DWORD, SECURITY_ATTRIBUTES *, DWORD) __attribute__((weak));
+extern int k32_npipe_is(HANDLE) __attribute__((weak));
+extern BOOL k32_npipe_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) __attribute__((weak));
+extern void k32_npipe_forget(int) __attribute__((weak));
+extern void k32_npipe_closing(int) __attribute__((weak));
+extern BOOL k32_npipe_flush(int) __attribute__((weak));
+/* fx-gap61 w32r3: mailslots (mailslot.c) share the native descriptor handles. */
+extern int k32_mailslot_name(const char *) __attribute__((weak));
+extern HANDLE k32_mailslot_open(const char *, DWORD, DWORD, SECURITY_ATTRIBUTES *, DWORD) __attribute__((weak));
+extern int k32_mailslot_is(HANDLE) __attribute__((weak));
+extern BOOL k32_mailslot_rw(HANDLE, void *, DWORD, DWORD *, OVERLAPPED *, int) __attribute__((weak));
+extern void k32_mailslot_forget(int) __attribute__((weak));
+extern void k32_mailslot_closing(int) __attribute__((weak));
+extern BOOL k32_overlapped_result(OVERLAPPED *, DWORD *, BOOL) __attribute__((weak));
+static void npipe_forget(int fd) { if (k32_npipe_forget) k32_npipe_forget(fd); }
+static DWORD native_error(int32_t e) {
+  return e == -32 ? 232 : e == -9 ? 6 : e == -14 ? 998 : e == -22 ? 87 : e == -28 ? 112 : e == -5 ? 1117 : 31;
+}
+int k32_native_std(HANDLE h) {
+  uint32_t v = (uint32_t)(uintptr_t)h;
+  return v >= W32_NATIVE_STD_BASE && v < W32_NATIVE_STD_HANDLE(W32_NATIVE_FD_MAX) && !(v & 3) ? (int)((v - W32_NATIVE_STD_BASE) / 4) : -1;
+}
+static HANDLE native_handle(int32_t fd) { return (HANDLE)(uintptr_t)W32_NATIVE_STD_HANDLE(fd); }
+/* HANDLE_FLAG_INHERIT is the descriptor's FD_CLOEXEC, inverted. */
+static BOOL native_inherit(int fd, BOOL inherit) {
+  int32_t r = native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_SETFD, inherit ? 0 : FD_CLOEXEC);
+  if (r) { SetLastError(native_error(r)); return 0; }
+  return 1;
+}
+int k32_native_inheritable(HANDLE h) {
+  int fd = k32_native_std(h);
+  int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_FCNTL, (uint32_t)fd, F_GETFD, 0);
+  return r < 0 ? r : !(r & FD_CLOEXEC);
+}
+BOOL k32_native_set_inherit(HANDLE h, BOOL inherit) {
+  int fd = k32_native_std(h);
+  if (fd < 0) { SetLastError(6); return 0; }
+  return native_inherit(fd, inherit);
+}
+/* DuplicateHandle within this process: a new descriptor of the same pipe or
+ * file (dup), with its own inheritance; DUPLICATE_CLOSE_SOURCE closes h. */
+BOOL k32_native_duplicate(HANDLE h, HANDLE *out, BOOL inherit, DWORD options) {
+  int fd = k32_native_std(h);
+  int32_t copy = fd < 0 ? -9 : native_gate(CIUKI_SYS_DUP, (uint32_t)fd, 0, 0);
+  if (copy < 0) { SetLastError(native_error(copy)); return 0; }
+  if ((uint32_t)copy >= W32_NATIVE_FD_MAX) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); SetLastError(4); return 0; }
+  if (!native_inherit(copy, inherit)) { native_gate(CIUKI_SYS_CLOSE, (uint32_t)copy, 0, 0); return 0; }
+  if (options & 1) { if (k32_npipe_closing) k32_npipe_closing(fd); if (k32_mailslot_closing) k32_mailslot_closing(fd); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0); }
+  npipe_forget(copy);
+  if (k32_mailslot_forget) k32_mailslot_forget(copy);
+  if (out) *out = native_handle(copy);
+  return 1;
+}
+/* CreatePipe: an anonymous pipe over the kernel byte pipe (one direction,
+ * 4096-byte ring; the size is a hint, as Windows treats it). Handles are
+ * inheritable when the security attributes say so. */
+BOOL W32API CreatePipe(HANDLE *read, HANDLE *write, SECURITY_ATTRIBUTES *sa, DWORD size) {
+  (void)size;
+  if (!read || !write) { SetLastError(87); return 0; }
+  int32_t fds[2] = {-1, -1};
+  int32_t r = native_gate(CIUKI_SYS_CHANNEL_PAIR, (uintptr_t)fds, CIUKI_CHANNEL_PIPE, 0);
+  if (r) { SetLastError(r == -24 ? 4 : native_error(r)); return 0; }
+  BOOL inherit = sa && sa->inherit;
+  if ((uint32_t)fds[0] >= W32_NATIVE_FD_MAX || (uint32_t)fds[1] >= W32_NATIVE_FD_MAX ||
+      !native_inherit(fds[0], inherit) || !native_inherit(fds[1], inherit)) {
+    native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[0], 0, 0); native_gate(CIUKI_SYS_CLOSE, (uint32_t)fds[1], 0, 0);
+    SetLastError(4); return 0;
+  }
+  npipe_forget(fds[0]); npipe_forget(fds[1]);
+  *read = native_handle(fds[0]); *write = native_handle(fds[1]);
+  return 1;
+}
+/* 0 failure, else FILE_TYPE_DISK/CHAR/PIPE from the descriptor's mode. */
+static DWORD native_type(int fd) {
+  struct ciuki_stat st;
+  if (native_gate(CIUKI_SYS_FSTAT, (uint32_t)fd, (uintptr_t)&st, 0)) return 0;
+  uint32_t kind = st.st_mode & 0170000u;
+  return kind == 0010000u ? 3 : kind == 0020000u ? 2 : 1;
+}
+static BOOL native_io(int fd, void *data, DWORD n, DWORD *done, OVERLAPPED *ov, int write) {
+  if (done) *done = 0;
+  if (ov || !done || (!data && n)) { SetLastError(87); return 0; }
+  if (!n) return 1;
+  DWORD total = 0;
+  for (;;) {
+    int32_t r = native_gate(write ? CIUKI_SYS_WRITE : CIUKI_SYS_READ, (uint32_t)fd,
+                           (uintptr_t)((uint8_t *)data + total), n - total);
+    if (r == -4) continue;                                       /* EINTR */
+    if (r < 0) { if (total) break; SetLastError(native_error(r)); return 0; }
+    if (!r) {
+      if (write && !total) { SetLastError(1117); return 0; }
+      if (!write && native_type(fd) == 3) { SetLastError(109); return 0; }   /* ERROR_BROKEN_PIPE */
+      break;
+    }
+    total += (DWORD)r;
+    if (!write || total == n) break;                             /* a read returns what is available */
+  }
+  *done = total;
+  return 1;
+}
+BOOL k32_native_close(HANDLE h) {
+  int fd = k32_native_std(h);
+  if (fd >= 0 && k32_npipe_closing) k32_npipe_closing(fd);   /* closing cancels pending pipe I/O */
+  if (fd >= 0 && k32_mailslot_closing) k32_mailslot_closing(fd);
+  int32_t r = fd < 0 ? -9 : native_gate(CIUKI_SYS_CLOSE, (uint32_t)fd, 0, 0);
+  if (r) { SetLastError(native_error(r)); return 0; }
+  return 1;
+}
 int k32_file(struct ciuki_w32_file_args *a) {
   a->header = K32_HEADER(W32_FILE, *a);
   if (!k32_status(w32_ciuki_call(a, sizeof(*a))))
@@ -11,10 +149,17 @@ int k32_file(struct ciuki_w32_file_args *a) {
   }
   return 1;
 }
+#include "network_file.inc"
 HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                           SECURITY_ATTRIBUTES *sa, DWORD disposition,
                           DWORD flags, HANDLE template) {
   (void)template;
+  if (k32_npipe_name && k32_npipe_name(name)) return k32_npipe_open(name, access, sa, flags);
+  if (k32_mailslot_name && k32_mailslot_name(name)) return k32_mailslot_open(name, access, share, sa, flags);
+  char captured[778];
+  if (file_captured(name,captured)) name=captured;
+  DWORD prepared=file_prepare_drive(name);
+  if(prepared){SetLastError(prepared);return K32_INVALID;}
   char path[778];
   if (!k32_path(name, path))
     return K32_INVALID;
@@ -25,10 +170,18 @@ HANDLE W32API CreateFileA(const char *name, DWORD access, DWORD share,
                                   .disposition = disposition,
                                   .flags = (flags & ~0x10000u) |
                                            (sa && sa->inherit ? 0x10000u : 0)};
-  if (!k32_file(&a))
-    return K32_INVALID;
+  if (!k32_file(&a)) {
+    DWORD error=GetLastError();
+    if (error!=5 && error!=86 && error!=2250 && error!=1201) return K32_INVALID;
+    DWORD restored=file_authenticate(name,access);
+    if (restored) { SetLastError(restored==1223?1223:error);return K32_INVALID; }
+    a.error=0;a.result=0;
+    if (!k32_file(&a)) return K32_INVALID;
+  }
   if (disposition == 2 || disposition == 4)
     SetLastError(a.error);
+  if (k32_comm_opened)   /* COM ports: COMMTIMEOUTS, overlapped I/O with FILE_FLAG_OVERLAPPED */
+    k32_comm_opened(name, (HANDLE)(uintptr_t)a.result, flags);
   return (HANDLE)(uintptr_t)a.result;
 }
 static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
@@ -62,20 +215,32 @@ static BOOL io(HANDLE h, void *data, DWORD n, DWORD *done, OVERLAPPED *ov,
   return ok;
 }
 BOOL W32API ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *ov) {
+  if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,p,n,done,ov,0);
+  if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,p,n,done,ov,0);
+  if(k32_native_std(h)>=0)return native_io(k32_native_std(h),p,n,done,ov,0);
+  if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return ReadConsoleA(h,p,n,done,0);}
+  BOOL comm;
+  if (k32_comm_io && k32_comm_io(h, p, n, done, ov, 0, &comm)) return comm;
   return io(h, p, n, done, ov, W32_F_READ);
 }
 BOOL W32API WriteFile(HANDLE h, const void *p, DWORD n, DWORD *done,
                       OVERLAPPED *ov) {
+  if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_rw(h,(void *)p,n,done,ov,1);
+  if(k32_native_std(h)>=0 && k32_mailslot_is && k32_mailslot_is(h))return k32_mailslot_rw(h,(void *)p,n,done,ov,1);
+  if(k32_native_std(h)>=0)return native_io(k32_native_std(h),(void *)p,n,done,ov,1);
+  if(k32_console_handle && k32_console_handle(h)){if(ov){SetLastError(87);return 0;}return WriteConsoleA(h,p,n,done,0);}
+  BOOL comm;
+  if (k32_comm_io && k32_comm_io(h, (void *)p, n, done, ov, 1, &comm)) return comm;
   return io(h, (void *)p, n, done, ov, W32_F_WRITE);
 }
 BOOL W32API GetOverlappedResult(HANDLE h, OVERLAPPED *ov, DWORD *done,
                                 BOOL wait) {
   (void)h;
-  (void)wait;
   if (!ov || !done) {
     SetLastError(87);
     return 0;
   }
+  if (k32_overlapped_result) return k32_overlapped_result(ov, done, wait);
   if (ov->internal) {
     SetLastError(ov->internal == 259 ? 996
                  : (ov->internal & 0xffff0000u) == 0xc0070000u
@@ -107,7 +272,11 @@ static BOOL handle_call(HANDLE h, DWORD op) {
   return k32_file(&a);
 }
 BOOL W32API SetEndOfFile(HANDLE h) { return handle_call(h, W32_F_TRUNCATE); }
-BOOL W32API FlushFileBuffers(HANDLE h) { return handle_call(h, W32_F_FLUSH); }
+BOOL W32API FlushFileBuffers(HANDLE h) {
+  if(k32_native_std(h)>=0 && k32_npipe_is && k32_npipe_is(h))return k32_npipe_flush(k32_native_std(h));
+  if(k32_native_std(h)>=0){if(native_type(k32_native_std(h)))return 1;SetLastError(6);return 0;}   /* pipes and devices hold no cache */
+  return handle_call(h, W32_F_FLUSH);
+}
 static BOOL range_lock(HANDLE h, DWORD flags, DWORD low, DWORD high,
                        DWORD bytes, DWORD upper, DWORD action) {
   struct ciuki_w32_file_args a = {.action=action,.handle=K32_PTR(h),
@@ -143,21 +312,33 @@ BOOL W32API UnlockFileEx(HANDLE h, DWORD reserved, DWORD n, DWORD upper,
                          OVERLAPPED *ov) {
   return range_ex(h,0,reserved,n,upper,ov,W32_F_UNLOCK);
 }
+/* fx-scrun: api (W32_STAT_*) names the asking API in the kernel's
+ * [win32] file-fail record of a failing handle query. */
+static int stat_handle(HANDLE h, struct ciuki_w32_file_info *f, DWORD api) {
+  struct ciuki_w32_file_args a = {.action = W32_F_STAT,
+                                  .handle = K32_PTR(h),
+                                  .flags = api,
+                                  .buffer = K32_PTR(f),
+                                  .bytes = sizeof(*f)};
+  return k32_file(&a);
+}
 static int stat_file(HANDLE h, const char *name,
                      struct ciuki_w32_file_info *f) {
   char path[778];
-  if (name && !k32_path(name, path))
+  if (!name)
+    return stat_handle(h, f, W32_STAT_INFORMATION);
+  if (!k32_path(name, path))
     return 0;
   struct ciuki_w32_file_args a = {.action = W32_F_STAT,
                                   .handle = K32_PTR(h),
-                                  .path = name ? K32_PTR(path) : 0,
+                                  .path = K32_PTR(path),
                                   .buffer = K32_PTR(f),
                                   .bytes = sizeof(*f)};
   return k32_file(&a);
 }
 DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_SIZE))
     return ~0u;
   if (high)
     *high = f.size_high;
@@ -166,8 +347,20 @@ DWORD W32API GetFileSize(HANDLE h, DWORD *high) {
   return f.size_low;
 }
 DWORD W32API GetFileType(HANDLE h) {
+  if(k32_native_std(h)>=0){DWORD t=native_type(k32_native_std(h));if(!t)SetLastError(6);return t;}
+  if(k32_console_handle && k32_console_handle(h)){DWORD mode;return GetConsoleMode(h,&mode)?2:0;}
+  /* fx-scrun: NULL and INVALID_HANDLE_VALUE are no handle: FILE_TYPE_UNKNOWN
+   * with ERROR_INVALID_HANDLE (Microsoft GetFileType: "You can distinguish
+   * between a 'valid' return of FILE_TYPE_UNKNOWN and its return due to a
+   * calling error ... by calling GetLastError"). The C runtime's _ioinit asks
+   * it for each NULL standard handle of a GUI process: no kernel call and no
+   * file-fail record (StarCraft logged six per start). */
+  if (!h || h == K32_INVALID) {
+    SetLastError(6);
+    return 0;
+  }
   struct ciuki_w32_file_info f;
-  return stat_file(h, 0, &f) ? 1 : 0;
+  return stat_handle(h, &f, W32_STAT_TYPE) ? 1 : 0;
 }
 DWORD W32API GetFileAttributesA(const char *name) {
   struct ciuki_w32_file_info f;
@@ -226,7 +419,7 @@ BOOL W32API CopyFileA(const char *from, const char *to, BOOL fail) {
     return 0;
   }
   struct ciuki_w32_file_info metadata;
-  BOOL ok = stat_file(in, 0, &metadata);
+  BOOL ok = stat_handle(in, &metadata, W32_STAT_COPY);
   DWORD err = ok ? 0 : GetLastError();
   char *buffer = ok ? k32_alloc(65536) : 0;
   if (ok && !buffer) {
@@ -315,38 +508,6 @@ DWORD W32API GetFullPathNameA(const char *p, DWORD n, char *out, char **file) {
   }
   return r;
 }
-static DWORD directory(const char *s, DWORD n, char *out) {
-  DWORD length = w32_strlen(s);
-  if (n <= length)
-    return length + 1;
-  if (!out) {
-    SetLastError(87);
-    return 0;
-  }
-  w32_copy(out, s, length + 1);
-  return length;
-}
-DWORD W32API GetWindowsDirectoryA(char *p, DWORD n) {
-  return directory("C:\\WINDOWS", n, p);
-}
-DWORD W32API GetSystemDirectoryA(char *p, DWORD n) {
-  return directory("C:\\WINDOWS\\SYSTEM", n, p);
-}
-DWORD W32API GetTempPathA(DWORD n, char *out) {
-  char value[260];
-  const char *vars[] = {"TMP", "TEMP", "USERPROFILE"};
-  for (unsigned i = 0; i < 3; i++) {
-    DWORD r = GetEnvironmentVariableA(vars[i], value, sizeof(value));
-    if (r && r < 259) {
-      if (value[r - 1] != '\\' && value[r - 1] != '/') {
-        value[r++] = '\\';
-        value[r] = 0;
-      }
-      return directory(value, n, out);
-    }
-  }
-  return directory("C:\\WINDOWS\\TEMP\\", n, out);
-}
 DWORD W32API GetTempFileNameA(const char *path, const char *prefix,
                               DWORD unique, char *out) {
   if (!path || !prefix || !out) {
@@ -412,7 +573,7 @@ static BOOL fat_fields(const FILETIME *utc, uint16_t *date, uint16_t *time, SYST
 BOOL W32API GetFileTime(HANDLE h, FILETIME *create, FILETIME *access,
                         FILETIME *write) {
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_TIME))
     return 0;
   int64_t bias = k32_current_bias();
   FILETIME c = fattime_bias(f.create_date, f.create_time, bias),
@@ -509,15 +670,32 @@ BOOL W32API FindNextFileA(HANDLE h, WIN32_FIND_DATAA *out) {
   return k32_file(&a) && find_data(&info, out);
 }
 BOOL W32API FindClose(HANDLE h) { return CloseHandle(h); }
-static BOOL disk_info(const char *root, struct ciuki_w32_disk_info *info) {
+static BOOL disk_query(const char *root, struct ciuki_w32_disk_info *info, DWORD flags) {
   char path[778];
   if (root && !k32_path(root, path))
     return 0;
   struct ciuki_w32_file_args a = {.action = W32_F_DISK,
+                                  .flags = flags,
                                   .path = root ? K32_PTR(path) : 0,
                                   .buffer = K32_PTR(info),
                                   .bytes = sizeof(*info)};
   return k32_file(&a);
+}
+static BOOL disk_info(const char *root, struct ciuki_w32_disk_info *info) {
+  return disk_query(root, info, 0);
+}
+static BOOL disk_root(const char *p) {
+  if (!p) return 1;
+  DWORD n=w32_strlen(p);
+  if (n && (p[n-1]=='\\' || p[n-1]=='/')) {
+    if (n==1 || (n==3 && p[1]==':')) return 1;
+    if (n>4 && (p[0]=='\\' || p[0]=='/') && (p[1]=='\\' || p[1]=='/')) {
+      unsigned parts=0;
+      for (DWORD i=2;i<n;i++) if (p[i]=='\\' || p[i]=='/') parts++;
+      if (parts==2) return 1;
+    }
+  }
+  SetLastError(3); return 0;
 }
 /* fx-emptydrive: an empty CD-ROM or floppy drive answers ERROR_NOT_READY
  * (21) with its record filled: the drive exists (GetLogicalDrives bit,
@@ -528,7 +706,7 @@ static int disk_present(const char *root, struct ciuki_w32_disk_info *info) {
   *info = (struct ciuki_w32_disk_info){0};
   if (disk_info(root, info))
     return 1;
-  if (GetLastError() != 21 || !info->type)
+  if ((GetLastError() != 21 && !(GetLastError() == 50 && info->type == 4)) || !info->type)
     return 0;
   SetLastError(saved);
   return 1;
@@ -539,7 +717,7 @@ DWORD W32API GetLogicalDrives(void) {
 }
 DWORD W32API GetDriveTypeA(const char *p) {
   struct ciuki_w32_disk_info i;
-  return disk_present(p, &i) ? i.type : 1;
+  return disk_root(p) && disk_present(p, &i) ? i.type : 1;
 }
 DWORD W32API GetLogicalDriveStringsA(DWORD cap, char *out) {
   DWORD bits = GetLogicalDrives(), n = 0;
@@ -570,7 +748,7 @@ BOOL W32API GetDiskFreeSpaceA(const char *p, DWORD *spc, DWORD *bps,
     return 0;
   }
   struct ciuki_w32_disk_info i;
-  if (!disk_info(p, &i))
+  if (!disk_root(p) || !disk_info(p, &i))
     return 0;
   uint64_t f = ((uint64_t)i.free_high << 32) | i.free_low,
            t = ((uint64_t)i.total_high << 32) | i.total_low;
@@ -578,16 +756,20 @@ BOOL W32API GetDiskFreeSpaceA(const char *p, DWORD *spc, DWORD *bps,
     f = 0x7fffffff;
   if (t > 0x7fffffff)
     t = 0x7fffffff;
-  *spc = i.cluster_bytes / i.sector_bytes;
+  /* Microsoft KB 231497: every 95/98 version caps cluster counts at
+   * 65536, adjusting the reported geometry for FAT32 compatibility. */
+  uint64_t cluster=i.cluster_bytes;
+  while (t / cluster > 65536u) cluster*=2;
+  *spc = (DWORD)(cluster / i.sector_bytes);
   *bps = i.sector_bytes;
-  *free_clusters = (DWORD)(f / i.cluster_bytes);
-  *total_clusters = (DWORD)(t / i.cluster_bytes);
+  *free_clusters = (DWORD)(f / cluster);
+  *total_clusters = (DWORD)(t / cluster);
   return 1;
 }
 BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
                                 uint64_t *total, uint64_t *free) {
   struct ciuki_w32_disk_info i;
-  if (!disk_info(p, &i))
+  if (!disk_query(p, &i, W32_DISK_DIRECTORY))
     return 0;
   uint64_t f = ((uint64_t)i.free_high << 32) | i.free_low,
            t = ((uint64_t)i.total_high << 32) | i.total_low;
@@ -599,11 +781,13 @@ BOOL W32API GetDiskFreeSpaceExA(const char *p, uint64_t *available,
     *free = f;
   return 1;
 }
+/* FILE_* capabilities are supplied by the mounted filesystem. In
+ * particular, Joliet sets FILE_UNICODE_ON_DISK and plain ISO does not. */
 BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
                                   DWORD *serial, DWORD *component, DWORD *flags,
                                   char *fs, DWORD fs_size) {
   struct ciuki_w32_disk_info i;
-  if (!disk_info(p, &i))
+  if (!disk_root(p) || !disk_info(p, &i))
     return 0;
   if ((label && w32_strlen(i.label) >= label_size) ||
       (fs && w32_strlen(i.filesystem) >= fs_size)) {
@@ -619,7 +803,7 @@ BOOL W32API GetVolumeInformationA(const char *p, char *label, DWORD label_size,
   if (component)
     *component = i.max_component;
   if (flags)
-    *flags = 2u | 4u | (i.type == 5 ? 0x80000u : 0);
+    *flags = i.filesystem_flags;
   return 1;
 }
 
@@ -656,7 +840,8 @@ BOOL W32API GetFileAttributesExA(const char *name, DWORD level, void *out) {
   w32_copy(out, &d, sizeof(d));
   return 1;
 }
-/* FAT descriptions supply the retained VFS identity; other providers use zero. */
+/* FAT descriptions supply the retained VFS identity; a file on a read-only
+ * provider (CD, NTFS) its volume's serial and node id (fx-scrun). */
 BOOL W32API GetFileInformationByHandle(HANDLE h, BY_HANDLE_FILE_INFORMATION *out) {
   if (!out) {
     SetLastError(87);
@@ -682,7 +867,7 @@ BOOL W32API GetFileSizeEx(HANDLE h, int64_t *out) {
     return 0;
   }
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_SIZE))
     return 0;
   *out = (int64_t)(((uint64_t)f.size_high << 32) | f.size_low);
   return 1;
@@ -704,24 +889,66 @@ BOOL W32API SetFilePointerEx(HANDLE h, int64_t distance, int64_t *out,
     *out = (int64_t)(((uint64_t)a.high << 32) | a.low);
   return 1;
 }
+/* fx-ntfswrite round 4: FSCTL_GET_COMPRESSION / FSCTL_SET_COMPRESSION on a
+ * file handle reach the NTFS compression of the kernel (W32_F_FSCTL), as
+ * Windows XP answers them (Wine 10.0 kernelbase DeviceIoControl sends
+ * FILE_DEVICE_FILE_SYSTEM codes to NtFsControlFile; [MS-FSA] v20250909
+ * 2.1.5.10.9/2.1.5.10.30: a USHORT COMPRESSION_FORMAT_* state, a buffer
+ * under two bytes STATUS_INVALID_PARAMETER, a volume without compression
+ * STATUS_INVALID_DEVICE_REQUEST = ERROR_INVALID_FUNCTION). SET is
+ * synchronous: it returns when the whole file is converted. */
+static BOOL fsctl_compression(HANDLE h, DWORD code, void *in, DWORD in_size, void *out, DWORD out_size, DWORD *done) {
+  uint16_t state = 0;
+  if (code == W32_FSCTL_SET_COMPRESSION) {
+    if (in_size < sizeof(state)) { SetLastError(87); return 0; }
+    if (!in) { SetLastError(998); return 0; }
+    w32_copy(&state, in, sizeof(state));
+  } else {
+    if (out_size < sizeof(state)) { SetLastError(87); return 0; }
+    if (!out) { SetLastError(998); return 0; }
+  }
+  struct ciuki_w32_file_args a = {.action = W32_F_FSCTL, .handle = K32_PTR(h), .flags = code, .low = state};
+  if (!k32_file(&a))
+    return 0;
+  if (code == W32_FSCTL_GET_COMPRESSION) {
+    state = (uint16_t)a.result;
+    w32_copy(out, &state, sizeof(state));
+    if (done) *done = sizeof(state);
+  }
+  return 1;
+}
 /* Windows 98 answers device I/O only on VxD handles (\\.\name), which the
  * CiukiOS facade refuses to open; a file handle gets ERROR_NOT_SUPPORTED. */
 BOOL W32API DeviceIoControl(HANDLE h, DWORD code, void *in, DWORD in_size,
                             void *out, DWORD out_size, DWORD *done,
                             OVERLAPPED *ov) {
-  (void)code;
-  (void)in;
-  (void)in_size;
-  (void)out;
-  (void)out_size;
   (void)ov;
   if (done)
     *done = 0;
+  if (code == W32_FSCTL_GET_COMPRESSION || code == W32_FSCTL_SET_COMPRESSION)
+    return fsctl_compression(h, code, in, in_size, out, out_size, done);
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_DEVICE))
     return 0;
   SetLastError(50);
   return 0;
+}
+/* fx-ntfswrite round 4: a compressed or sparse NTFS file's size on disk,
+ * any other file's size (Microsoft GetCompressedFileSizeW remarks; Wine 10.0
+ * kernelbase returns the file size because it supports no compression).
+ * INVALID_FILE_SIZE with the high part and NO_ERROR is a valid size. */
+DWORD W32API GetCompressedFileSizeA(const char *name, DWORD *high) {
+  char path[778];
+  if (!k32_path(name, path))
+    return ~0u;
+  struct ciuki_w32_file_args a = {.action = W32_F_COMPRESSED_SIZE, .path = K32_PTR(path)};
+  if (!k32_file(&a))
+    return ~0u;
+  if (high)
+    *high = a.high;
+  if (a.low == ~0u)
+    SetLastError(0);
+  return a.low;
 }
 /* Vista API: flags are validated, the handle must be an open file; the VFS
  * keeps no path for an open description, so the query itself answers
@@ -735,7 +962,7 @@ DWORD W32API GetFinalPathNameByHandleW(HANDLE h, WCHAR *out, DWORD cap,
     return 0;
   }
   struct ciuki_w32_file_info f;
-  if (!stat_file(h, 0, &f))
+  if (!stat_handle(h, &f, W32_STAT_FINAL_PATH))
     return 0;
   SetLastError(50);
   return 0;

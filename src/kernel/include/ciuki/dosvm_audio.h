@@ -19,7 +19,7 @@
  * stall closes a segment); COMPLETE marks the block's last segment. */
 #define DOSVM_BLOCK_COMPLETE    0x01u /* SB block boundary reached; cause is valid */
 #define DOSVM_BLOCK_SILENCE     0x02u /* DSP 80h: silent frames by design */
-#define DOSVM_BLOCK_UNSUPPORTED 0x04u /* Creative ADPCM: timing and IRQs kept, silence produced */
+#define DOSVM_BLOCK_UNSUPPORTED 0x04u /* unsupported payload; decoded Creative ADPCM does not set this */
 #define DOSVM_BLOCK_OVERRUN     0x08u /* frames dropped: queue full (consumer late) */
 #define DOSVM_BLOCK_LATE        0x10u /* previous IRQ still asserted at the preceding block boundary */
 #define DOSVM_BLOCK_STALE       0x20u /* two boundaries unserviced: guest data possibly stale */
@@ -47,6 +47,7 @@ struct dosvm_audio_block {
 #define DOSVM_EVENT_DAC 2u /* DSP 10h direct DAC level (8-bit unsigned) */
 #define DOSVM_EVENT_GAP 3u /* events were lost (overflow): resynchronise from the register file */
 #define DOSVM_EVENT_MIDI 4u /* independent MIDI FM register, never guest AdLib */
+#define DOSVM_EVENT_MIDI_BYTE 5u /* UART byte; reg=1 cancels the external port */
 struct dosvm_audio_event {
     uint64_t clock;      /* timeline frame of the guest write */
     uint32_t generation; /* VM generation */
@@ -90,4 +91,6 @@ bool dosvm_audio_info(struct dosvm_key, struct dosvm_audio_info *out);
 /* The authoritative OPL3 register file (index 000h-1FFh) at timeline *clock. */
 bool dosvm_audio_opl_registers(struct dosvm_key, uint8_t regs[512], uint64_t *clock);
 bool dosvm_audio_midi_registers(struct dosvm_key, uint8_t regs[512], uint64_t *clock);
+/* Additional GM synthesis bank; the original snapshot remains bank zero. */
+bool dosvm_audio_midi_bank(struct dosvm_key, unsigned bank, uint8_t regs[512], uint64_t *clock);
 #endif

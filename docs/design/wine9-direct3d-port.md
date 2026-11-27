@@ -1,0 +1,563 @@
+# Wine 9 Direct3D platform port
+
+The fx-d3d amendments select the complete Wine 9.0 graphics stack (WineD3D,
+DirectDraw including Direct3D 1/2/3/7, D3D8 and D3D9), retaining Wine 10.0 for
+other modules. The candidate remains unqualified. Every upstream graphics translation
+unit and backend is retained; changes are an independently recorded patch.
+
+The later fx-d3dcaps directive supersedes the missing-combiner refusal described
+in the historical rounds below. [Legacy texture environment support](direct3d-limited-texture-env.md)
+records the primary sources, exact supported equations, caps and validation
+policy. Its host evidence is in `build/codex/fx-d3dcaps-report.md`; it does not
+qualify SiS 315, original Windows driver caps, silicon pixels or retail titles.
+
+## Primary-source comparison and decisions
+
+- [Wine 9 adapter selection](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/adapter_gl.c)
+  retains fixed function, ARB, ATI and NV paths. Keep automatic shader selection
+  so the actual driver determines its shader capabilities. Default to GL,
+  legacy contexts capped at GL 1.5, backbuffer offscreen rendering and
+  synchronous submission. The [upstream settings](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/wined3d_main.c)
+  retain the `none` and `arb` shader options and registry/environment overrides.
+  An API version does not imply pixel-shader hardware.
+- [Wine's FFP handlers](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/state.c)
+  and [sampler helper](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/utils.c)
+  mutually defer dimension activation when both texture-operation and sampler
+  states are dirty. Remove that double deferral in the sampler helper and
+  activate its mapped unit. This repairs a dependency in the existing backend;
+  it adds no state translation. The gate requires texture uploads, commands,
+  zero driver fallback, zero software spans, and zero GL errors consumed by
+  Wine during the scene. Successful calls and triangle packets alone are not
+  acceptance evidence.
+- [DirectDraw surface allocation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c)
+  retries non-texture resources without shader binding, but omitted that retry
+  for the separate draw texture. Apply the same fallback there, preserving
+  D16/depth-stencil binding. A non-sampleable depth buffer remains usable as a
+  depth buffer. This fixes the D3D7 Clear failure; it does not qualify Flip.
+- [Wine backbuffer switching](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/context_gl.c)
+  preloads an offscreen target into a texture before switching to the swapchain.
+  The complete Mesa MGA driver has no hardware Read/CopyPixels or CopyTexImage
+  implementation (`mgastate.c`, `mgatexmem.c`). The real D3D7 Flip reaches this
+  copy and the strict no-CPU-span gate refuses it. Silently skipping the copy
+  would lose orientation/resource-lifetime semantics and is not implemented.
+- [Microsoft lost-device rules](https://learn.microsoft.com/en-us/windows/win32/direct3d9/lost-devices)
+  require Present loss propagation and successful Reset before recovery;
+  managed resources retain their contents. Preserve Wine's default-pool checks
+  and its different D3D8/D3D9 Reset error results. Source comparison includes
+  [Wine's D3D8 Reset tests](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/d3d8/tests/device.c).
+  Synchronous WGL failure enters Reset-required state without overwriting
+  focus loss; 9Ex uses device removal. Host fixtures exercise lease loss,
+  blocked Reset, resource release, recovery and managed texture contents.
+- The official [Mesa 7.11.2 archive](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+  was checked against the pinned driver tables. MGA, i810 and VIA advertise
+  texture-env-combine. **Savage, SiS and Rage 128 do not.** In particular,
+  `sis/sis_context.c:card_extensions` and
+  `r128/r128_context.c:card_extensions` contradict the amendment's assumption
+  that those two families have combiners. Wine issues GL_INVALID_ENUM for its
+  combiner operations on them. Leave Wine's behavior intact, as directed for
+  Savage, and report the additional source discrepancy to the lead. No
+  extension is fabricated. Their packet emission is not a valid D3D pass.
+- The supplied Resource Kit `wrkc12_1.htm`, Overview of Multimedia / DirectX,
+  distinguishes DirectDraw blitting/flipping from Direct3D rendering. Its
+  private text is not copied or redistributed. No retail title is qualified.
+
+The independent i810 packet observer now decodes both MI2 dimension encodings
+(log2 and exact dimension minus one), as defined by Mesa's `i810_3d_reg.h` and
+`i810texstate.c`. Its old log2-only decoder falsely reported an out-of-range
+texture in D3D7's offscreen copy. The extent bounds and production verifier
+remain intact; this does not relax the no-span or GL-error acceptance gates.
+
+[ARB_texture_rectangle](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_rectangle.txt)
+has only level zero and no mipmapping. Mesa 7.11 rejects MAX_LEVEL changes on
+that target; Wine 9's blit helper set it unconditionally, producing two GL
+errors on i810. Skip this inapplicable parameter for rectangle blits, retaining
+Wine's complete rectangle copy and coordinate path. Other texture targets
+keep their level clamps.
+
+Other narrow safety fixes preserve upstream behavior: nullable empty-tree
+iteration; ARB private-data clearing during Reset destruction; null guards for
+unbound buffer-resource comparisons; empty rectangle copies; and integer
+encoding of buffer offsets. Mesa's typed enum comparison callbacks are adapted
+at build time to the actual `bsearch(const void *, const void *)` signature;
+the pristine source and all its tables stay intact. Meta state is initialized
+and freed for drivers which omit it. VIA keeps its drawable alive while its
+context retires texture breadcrumbs. These adaptations are compiler/lifetime
+fixes, not new hardware features.
+
+Round 3 ASan exposed a second VIA lifetime edge. The official
+[Mesa 7.11.2 source](https://archive.mesa3d.org/older-versions/7.x/7.11.2/)
+(`via_context.c`, `via_screen.c`, `main/framebuffer.c`) embeds the hardware
+renderbuffers inside `via_context`, but the drawable owns another framebuffer
+reference. Destroying the context before the drawable leaves its attachments
+pointing into freed context storage; destroying the drawable first breaks
+retirement's drawable access. The platform loader therefore detaches the
+retiring framebuffer's attachments and cached depth/stencil references while
+the context is alive, retains the drawable/framebuffer shell for upstream
+retirement, then releases that shell after context destruction. The other five
+platform destructors already release their drawable before the context. SiS
+also embeds renderbuffers (`sis_dd.c`), but its earlier framebuffer release
+keeps those references within the context lifetime; MGA/i810/Savage/Rage 128
+use separately allocated DRI renderbuffers. Pristine Mesa source is unchanged.
+
+## Private capability query
+
+`CIUKI_R3D_DRM / CIUKI_DRM_QUERY` returns the nominated, qualified driver's
+`ciuki_drm_info` layout without a display lease, client handle, heap reservation,
+clear, DMA allocation or command submission. It validates process, mode
+bounds, readiness and generation, accepts a zero generation, and grants no
+OPEN/CONTROL/UPLOAD/PRESENT authority. It can run while another client owns the
+lease. QUERY branches in the nominated owner perform only layout planning.
+The copied worker dispatch bypasses presentation ownership for QUERY only;
+OPEN and all mutable calls still revalidate the real lease. Neither DRM nor
+legacy render3d metadata queries start qualification through `native_prepare`.
+Existing records/constants are reused; no public SDK or kernel ABI layout
+changes are introduced.
+
+The private stdcall `opengl32!gl_caps_context(HDC)` creates a capability-only
+WGL context for a hidden overlapped window; it creates no visible popup and
+requests no lease. It constructs the complete nominated Mesa driver over a
+process-local clone of the queried layout. Only the read-only QUERY crosses
+the kernel boundary. Private `gl_caps_format(HDC,int)` queries each pixel
+format's real color/depth layout, including Wine's fallback ChoosePixelFormat
+path. This prevents i810 from selecting D24 merely because the generic GDI
+format table contains it. D16 plus stencil is not admitted by this contract.
+
+Rendering/copy commands are refused on capability contexts, including extension
+entry points. Client-side constructor register writes are discarded for SiS,
+VIA and Savage (with local retirement fences); SiS format probing allocates only clone RAM. The transport rejects
+hardware commands and uploads from the clone. A capability context cannot be
+promoted to a rendering context or share the global rendering device. A real
+rendering context must acquire a live lease and open a separate client.
+
+## Limits and evidence boundary
+
+Round 3 follows the lead's final decisions: SiS and Rage 128 share Savage's
+missing-combiner policy. No replacement state translator or fabricated
+extension is permitted. Wine's DirectDraw Flip/resource renaming and blitter
+remain intact, and presentation must use the existing exclusive lease path.
+
+Source tracing of `ddraw_surface1_Flip` ->
+`ddraw_surface_update_frontbuffer` -> `ffp_blitter_blit` shows that Wine loads
+the renamed offscreen source as a texture before drawing its presentation
+quad. `wined3d_context_gl_setup_target` also preserves that source on target
+switch. The pinned Mesa MGA `mgastate.c:829` explicitly lacks hardware
+Read/CopyPixels and CopyTexImage. Mesa's retained meta CopyTexImage and
+CopyTexSubImage helpers call `Driver.ReadPixels`. Therefore the final
+GPU-visible copy alone does not establish a zero-readback D3D7 Flip. Removing
+the preceding load, aliasing DirectDraw resources to the drawable or admitting
+CPU spans would change the stipulated behavior/gate; none is approved here.
+
+The format checks use the actual Direct3D APIs. Microsoft's
+[CheckDeviceFormat](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3d9-checkdeviceformat)
+tests resource usage, while
+[CheckDepthStencilMatch](https://learn.microsoft.com/en-us/windows/win32/api/d3d9/nf-d3d9-idirect3d9-checkdepthstencilmatch)
+tests the color/depth pairing. Enumeration is recorded separately from actual
+sampled draws. [ARB_texture_compression](https://registry.khronos.org/OpenGL/extensions/ARB/ARB_texture_compression.txt)
+does not itself imply S3TC. The driver tables and Wine's format queries must
+admit DXTn; codec availability cannot be inferred from a chipset name.
+For DirectDraw recovery,
+[Restore](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-restore)
+restores implicit flip-chain surfaces but explicit depth attachments need
+their own restoration. Managed texture contents are checked separately.
+
+MGA/i810/VIA D3D8/9 scene/lifecycle results are recorded by exact command in the
+implementation report. They are native C -> production WGL -> complete Mesa
+-> copied DRM/verifier evidence, not PE32 execution or silicon pixels.
+D3D7 remains blocked by its offscreen/presentation path. Missing combiners on
+Savage/SiS/Rage 128 prevent claiming arbitrary FFP state correctness even when
+Wine returns success. None of Unreal/Quake3 D3D modes, Need for Speed,
+Half-Life D3D, Max Payne or GTA III is certified: their exact renderer/state
+sets need title evidence, and shader-dependent configurations require the
+actual advertised shader hardware. No unsupported retail-title matrix is
+invented from game names.
+
+Windowed hardware rendering remains restricted by the existing fullscreen
+lease model. Windowed-rendering and fullscreen-gamma capability bits stay clear;
+GDI software gamma cannot claim the GPU route. DXT conversion code remains
+upstream, but DXTn rendering/conversion is not qualified and the Mesa build's
+external DXTn codec remains disabled. Capabilities are not inflated to bypass
+those limits. Image, H0/H1 PE execution, retail-title and physical validation
+remain lead-owned gates.
+
+## Round 3 qualification matrix
+
+The COM format APIs were exercised on all six driver fixtures. D3D8/9 query
+results are identical between versions. The six sampled RGB/alpha inputs are
+ARGB8888, XRGB8888, RGB565, XRGB1555, ARGB1555 and ARGB4444. Each selected
+format executes single-texture, two-texture MODULATE, source-alpha blending,
+lease loss and recovery, plus a hardware draw/presentation after Reset.
+Both XYZ vertices with identity world/view/projection matrices and
+pretransformed XYZRHW vertices are exercised: 156 format/geometry/depth/version
+jobs pass, including D3D7's explicitly draw-only Restore checks.
+
+| Family | Sampled D3D8/9 textures/depth | D3D7 | Enumerated DXT1-5 |
+| --- | --- | --- | --- |
+| Matrox G400 | Six inputs, D16 and D24X8: pass | Six D16 inputs, draw/Restore: pass; full Flip: fail | NOTAVAILABLE |
+| i810 | Six inputs, D16: pass; D24X8 rejected | Six D16 inputs, draw/Restore: pass; full Flip: fail | NOTAVAILABLE |
+| VIA UniChrome | Six inputs, D16 and D24X8: pass | Six D16 inputs, draw/Restore: pass; full Flip: fail | NOTAVAILABLE |
+| Savage, SiS, Rage 128 | All three measured FFP states fail | Same scene failure before Flip | NOTAVAILABLE |
+
+Every fixture rejects D15S1, D24S8, D24X4S4 and D32 in the D3D8/9 format
+queries. D3D7 enumerates D16 and, except on i810, two packed representations
+of 24-bit depth without stencil; only D16 draw/Restore was exercised there.
+These results concern the nominated fixture configurations, not every chipset
+or color-depth configuration of the family.
+
+The missing-combiner failures are measured independently in versions 7/8/9:
+single texture uses COLOROP and ALPHAOP MODULATE, ARG1 TEXTURE and ARG2
+DIFFUSE, with stage 1 disabled (21 GL errors). Multitexture adds stage 1
+MODULATE with TEXTURE/CURRENT, and the alpha scene also uses
+SRCALPHA/INVSRCALPHA blending (28 errors each). Wine's own calls and handlers
+remain intact. Those counts are failed states, not emulated success.
+
+The [S3TC specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt)
+defines compressed block inputs independently from general texture compression.
+Mesa 7.11's `main/texcompress_s3tc.c` requires external libtxc_dxtn to populate
+its software fetch/compression hooks; this build disables that dependency.
+The three combiner-capable drivers also lack explicit S3TC cases in their
+texture-format selectors. Wine's builtin DXT blit decompressor is not proof
+of an admitted sampled-texture path. Thus DXTn is measured unsupported here;
+the directive's requested compression/conversion path remains open.
+
+Retail qualification is still empty: Unreal D3D renderers, Need for Speed
+(version unspecified), Half-Life D3D, Max Payne and GTA III need their actual
+renderer/configuration and title execution. Matching one of the failed states
+above rules out that configuration on the missing-combiner families; passing
+these state fixtures alone does not qualify a title. The released
+[Quake III Windows renderer](https://github.com/id-Software/Quake-III-Arena/blob/master/code/win32/win_glimp.c)
+uses WGL/OpenGL; a requested Quake3-engine Direct3D mode needs the specific
+game/renderer rather than being inferred from the engine name. Shader-required
+settings remain unavailable when the queried pixel-shader version is zero.
+
+## Round 4 readback and compression contract
+
+The final lead amendment permits an application's render-target Lock to use
+Wine's own readback. Source comparison with
+[Wine 9 surface Lock](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c)
+and [texture mapping](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/texture.c)
+confirms that this differs from rasterizing a primitive on the CPU. The host
+fixture will scope attachment access to that explicit API operation, verify
+the returned bytes independently of the command observer, and continue to
+reject attachment access during draws. Mesa's paired span-end synchronization
+must preserve the read-only attachment contents. Its total span counter stays
+visible; explicitly requested readback is accounted for separately.
+
+Wine's internal Flip target switch also calls CopyTexSubImage; the retained
+Mesa `drivers/common/meta.c` implementation calls Driver.ReadPixels. This is
+an internal resource-preservation copy rather than an application Lock. The
+request to clarify whether that internal readback is also permitted remains
+separate; it does not authorize silently widening the application-Lock gate.
+
+The DXT amendment resolves the previous codec decision: only real
+`GL_EXT_texture_compression_s3tc` / `GL_S3_s3tc` support permits advertised
+DXT formats. [Wine's format table](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/utils.c)
+already keys the DXT entries to S3TC. The
+[S3TC specification](https://registry.khronos.org/OpenGL/extensions/EXT/EXT_texture_compression_s3tc.txt)
+distinguishes these formats from generic texture compression. Tests must
+compare actual Mesa extension strings with the COM format queries/enumeration;
+there is no fabricated decompression path or requirement to enable a codec on
+the fixtures that do not advertise S3TC.
+
+The new Lock test exposes an upstream i810 span-initialization mismatch:
+`common/drirenderbuffer.c` overrides the two-byte color format to RGB565 and
+sets InternalFormat to GL_RGB, while `i810span.c:i810SetSpanFunctions` only
+installs its RGB565 callbacks for GL_RGBA. The official Mesa archive confirms
+both branches. The loader must invoke that original RGB565 callback installer
+for the actual RGB565 front/back attachments, retaining their real metadata.
+This supplies existing read functions; it implements no pixel conversion or
+rendering path of its own. The full draw/Reset and WGL gates must still pass.
+
+VIA's Lock path received the correct synchronized attachment bytes but returned
+zeros because its embedded color renderbuffer still had Width/Height zero.
+The original `viaMakeCurrent` resizes the framebuffer before adding those
+embedded attachments in `calculate_buffer_parameters`. The platform loader
+therefore calls Mesa's existing `_mesa_resize_framebuffer` after MakeCurrent,
+so its original AllocStorage callbacks receive the drawable dimensions. This
+fixes clipping metadata and also covers the newly attached depth buffer; no
+readback/conversion algorithm or vendor-source change is added.
+
+After the VIA size repair, Wine restores the locked target using its existing
+GPU quad. The independent host packet observer assumed every triangle packet
+was an unconnected triangle list. Mesa's original `via_tris.c` and
+`via_3d_reg.h` also encode triangle strips/fans using AFP vertex cycling. Decode
+those actual command bits and count N-2 triangles for those modes; retain the
+list multiple-of-three check and reject unknown modes. The production command
+verifier is unchanged. This is an observer correction, not a fallback waiver.
+
+The final UBSan matrix has 174 passing jobs: 120 D3D8/9 sampled-scene/Reset
+jobs, 36 separate D3D7 draw/Lock/Restore jobs, and 18 format enumerations.
+The sampled inputs, two geometry paths and supported depth pairings are the
+same as in round 3. Each D3D7 readback job checks all returned transport pixels
+after each scene and again after Restore. D3D8/9 and ordinary D3D7 draw jobs
+still require zero attachment access; only the explicitly scoped application
+Lock accounts for its readback spans. That mode cannot run with Flip enabled.
+
+All six fixtures lack S3TC and DXT1-5 remain absent from their actual D3D
+format capabilities. Under the final compression decision, this is supported
+enumeration behavior rather than an outstanding codec implementation request.
+The native fixtures still do not establish silicon pixels or retail titles.
+
+Complete default D3D7 Flip still fails the independent attachment-access gate
+on Matrox, i810 and VIA, while their D3D8/9 complete default gates pass. No
+internal Flip readback is implicitly permitted by the application-Lock test.
+Savage/SiS/Rage 128 retain their documented missing-combiner failures.
+
+The broader VIA owner regression still expected QUERY to require a lease,
+contrary to the already approved private query contract. Its assertion now
+checks successful lease-free metadata access with zero allocations, MMIO,
+client and handle changes, and separately checks that OPEN still requires a
+lease. No production permission or validation rule changed for that repair.
+
+## Round 5 GPU presentation contract
+
+The 06:45 lead decision prohibits internal Flip readback. Comparing
+[Wine's surface rotation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/ddraw/surface.c),
+[drawable selection](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/texture.c)
+and [target activation](https://github.com/wine-mirror/wine/blob/wine-9.0/dlls/wined3d/context_gl.c)
+shows that calling SwapBuffers on an independent offscreen target would also
+lose its orientation and retained contents. Microsoft's
+[Flip contract](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdrawsurface7-flip)
+requires the previous front allocation to become the back allocation. A
+copy-only WGL swap cannot implement that exchange by overwriting one plane.
+
+Platform glue therefore binds the two allocations of a compatible exclusive
+DirectDraw flip chain to the existing GL_FRONT/GL_BACK drawable planes before
+rendering. Wine keeps its resource and parent rotation. A private source-aware
+swapchain presentation selects the plane of the newly visible allocation;
+opengl32's existing SwapBuffers path finishes Mesa and issues DRM PRESENT for
+that plane, without the intermediate back-to-front copy. Both allocations
+remain intact. Ordinary D3D8/9 presentation retains the regular WGL swap path.
+No texture/state translation, software copy or extension fabrication is added.
+
+The additive PRESENT_PLANE opcode uses the existing `resource` field to select
+CIUKI_DRM_FRONT or CIUKI_DRM_BACK. Older kernels reject this opcode, so a mixed
+runtime cannot silently present the wrong plane. Legacy PRESENT stays intact.
+The dispatcher rejects other selectors. A private optional
+driver callback admits the second plane only where the existing GPU presenter
+can copy it to the visible surface. The same lease, owner, handle and generation
+checks apply. Selected-plane presentation never changes the guarded allocation
+layout. Matrox, i810 RGB565 and VIA supply this callback; unsupported providers
+fail rather than reading pixels or drawing with GDI. The upstream Mesa driver
+renderbuffer selection and rendering code remain unchanged.
+
+The private opengl32 selector is per-context, one-shot and consumed even on
+failed SwapBuffers. Capability contexts and software contexts reject it.
+Application Lock retains Wine's separate, explicitly requested readback path.
+Bindings are detached before swapchain destruction. Only matching two-plane,
+single-level, same-format exclusive chains use this route. Unmatched 3D flip
+chains return UNSUPPORTED before any source load or legacy presentation.
+The GL swapchain's backup-DC/partial-copy GDI path returns NOTAVAILABLE rather
+than downloading the attachment. Explicit application Lock remains separate.
+
+The packet oracle also exposed an MGA drawable-address bug in the retained
+Mesa snapshot. `mgastate.c:mgaDDDrawBuffer` selects the correct destination,
+but `mga_set_cliprects` immediately replaces it with `drawOffset`, which the
+driver only initializes at context creation. Consequently GL_FRONT draws
+still reached the back allocation. The loader now flushes the pending batch,
+binds the correct front/back drawable address, then invokes the original
+DrawBuffer callback. All state/cliprect/packet generation remains upstream;
+the vendored bytes are unchanged. The three family gates inspect independently
+decoded destination addresses as well as the presentation selector, so a
+correct PRESENT request cannot conceal drawing into the wrong allocation.
+
+VIA's owner guard layout includes scratch storage relative to the original
+front allocation. Its selected-plane presenter therefore takes the source
+separately while checking the original layout, rather than swapping the layout
+fields. The owner fixture caught this distinction and now verifies both planes
+and their retained bytes through the actual GPU blitter. i810's selected-plane
+route explicitly rejects the existing CPU conversion to a 32-bit desktop.
+
+Final round 5 host evidence has 213 passing UBSan jobs: 36 complete D3D7
+Flip/recovery jobs, 36 separate application-Lock jobs, 120 D3D8/9 sampled
+scene/Reset jobs, 18 capability enumerations and three unmatched-chain
+rejections without presentation/readback. Matrox G400, RGB565 i810 and
+VIA pass the six sampled formats and both XYZ/XYZRHW paths. The first two
+families use independent register/ring decoders; VIA also verifies both
+retained source allocations through its owner engine model. No native fixture
+certifies silicon pixels, PE32 execution or a retail title.
+
+All 24 native ASan/UBSan paths and three WGL regressions reach their teardown
+assertions without address/undefined-behavior diagnostics, then fail the
+default LeakSanitizer scan under the sandbox's ptrace restriction. The required
+ABI section likewise passes all 4,242 contract assertions before LSan fails;
+its separate UBSan oracle and devctl uniqueness check pass. These process
+failures are not leak-clean acceptance. No leak option or sandbox policy was
+changed. The graphics candidates remain unqualified until that evidence and
+the lead-owned integration/runtime/title/hardware gates are complete.
+
+## fx-d3dsav (2026-11-22)
+
+Direct3D through DirectDraw is selected automatically for Direct3D clients,
+with a per-process fallback to the authored DirectDraw when the GL provider
+refuses WineD3D; Savage exposes S3TC (libtxc_dxtn linked into Mesa) and the
+legacy texture-environment validator accepts DXT1-5. Design record:
+[direct3d-savage-qualification.md](direct3d-savage-qualification.md).
+
+Round 2 (lead decisions 2-5): the process start classifies the executable and
+its static DLL closure (IID_IDirect3D* or the Direct3DCreate8/9 imports) and
+gives a Direct3D process Wine's DirectDraw for every `ddraw.dll`, also
+`LoadLibrary`; with the GL provider refused, Direct3D 8/9 objects exist over
+NO3D (`D3DERR_NOTAVAILABLE` at device creation) and the authored DirectDraw
+offers Direct3D without a HAL; windowed rendering is advertised and
+full-screen gamma goes to the S3 Savage colormap; the Savage fixture models
+the trial machine's texture heaps (Mesa's 1024 maximum). Same design record.
+
+Round 3 (2026-11-23): `d3dsav.exe` gains windowed Direct3D 7 (`7 [frames] w`,
+the DirectX 7 SDK windowed framework) and bounded runs (exception filter and
+watchdog records); the loader's deferred `ddraw.dll` binding reopens
+read-only IAT pages through its own services; `wined3d/utils.c`
+`sampler_texdim` follows the legacy texture-environment decision after a
+blit. Windowed Direct3D 7 still reads its render target back at every Blt in
+backbuffer offscreen mode (no FBOs): measured, readback-free present proposed
+in the same design record (section 6).
+
+Round 4 (2026-11-23, lead decision 1 on round 3): a windowed Direct3D 7
+target of the window's client size is bound to the window drawable's back
+buffer (`wined3d_swapchain_bind_window_target`, at device creation, where the
+family presents windows: `cm_driver.window_present`, asked through
+`opengl32!gl_present_source(dc, 0)`), and DirectDraw presents a full-window
+`Blt` of it with the drawable's own swap (the DRI1 back-to-front copy, then
+the front plane to the window's visible boxes) instead of reading it back.
+`wined3d_context_gl_setup_target` reads it out of `GL_BACK` before another
+target draws there; families without window presents keep the round 3
+route. Design record section 7; the measurements there come from the Savage
+fixture (`--windowed`, `--no-window-present`).
+
+Round 6 (2026-11-23, lead decision 1 on round 5): windowed rendering is
+reported only where it reaches the screen. The private
+`opengl32!gl_caps_window(HDC)` answers, over the read-only capability
+context, whether the nominated family presents windows
+(`cm_driver.window_present`, Savage) on a desktop of the window region's
+depth (32 bpp); WineD3D keeps it as `ciuki_window_rendering`, sets
+`WINED3DCAPS2_CANRENDERWINDOWED` / `WINEDDCAPS2_CANRENDERWINDOWED` only then,
+answers `CheckDeviceType` with `Windowed` TRUE `WINED3DERR_NOTAVAILABLE`
+otherwise and refuses a windowed GL swapchain before any context or window
+region; DirectDraw refuses `CreateDevice` without a swapchain
+(`DDERR_OUTOFMEMORY`) and no longer destroys the application's window when
+its swapchain is refused. The DirectDraw emulation adapter (NO3D) keeps the
+upstream bit. Design record section 9.1.
+
+Round 7 (2026-11-23, lead decision 1 on round 6): on an adapter without
+windowed rendering, a full-screen Direct3D 8/9 device's `Reset` (or
+`ResetEx`) to `Windowed` TRUE fails with `D3DERR_INVALIDCALL` before
+anything changes and leaves the device "not reset" (the Windows state after
+a failed Reset, Wine `tests/device.c` `test_reset`); a full-screen Reset
+restores it. `d3d8.dll` and `d3d9.dll` re-recorded. Outside the Wine tree:
+the Mach64 Mesa adapter answers a capability context's `DRM_MACH64_FLUSH`
+and `DRM_MACH64_IDLE` as the module's idle ring does, so WineD3D's adapter
+probe no longer exits the process on a Mach64. Design record section 10.
+
+Round 8 (2026-11-23, lead decisions on round 7): a full-screen Direct3D 7
+program's `SetCooperativeLevel` while its device exists. Every level change
+replaces WineD3D's swapchain (upstream); the device's flip chain (or window
+target) is now bound to the new swapchain at the end of the level change and
+after `SetDisplayMode` resizes it (before: every later Flip
+`DDERR_UNSUPPORTED`). Where the adapter cannot render windowed, a change to
+the normal level keeps the device's full-screen swapchain, parked (its state
+windowed through `wined3d_swapchain_state_set_fullscreen` without a mode
+change, nothing presented through it, no further device on it) instead of
+leaving the device without one (before: a NULL dereference at its next
+draw); `SetCooperativeLevel` answers `DD_OK` and the exclusive surfaces are
+lost, as on Windows (`tests/ddraw7.c` `test_lost_device`). A plane bound
+again starts current in the new drawable with undefined contents. One
+upstream undefined-behaviour fix (`context_resource_released`, NULL
+`current_rt`). `ddraw.dll` and `wined3d.dll` re-recorded. The fixture also
+runs a Direct3D 9Ex device through `ResetEx` (Windows: no not-reset state
+after a refused `ResetEx`, `tests/d3d9ex.c` `test_reset_ex`). Design record
+section 11; section 11.3 records the open case of a normal-level DirectDraw
+without a device on those families (no swapchain, 2D operations crash).
+
+Round 9 (2026-11-23, lead decisions on round 8): DirectDraw at the normal
+level without a device on an adapter without windowed rendering (11.3)
+runs WineD3D's own CPU path. DirectDraw asks the GL adapter for the
+upstream no3d swapchain (private `WINED3D_SWAPCHAIN_CIUKI_CPU`: GDI
+presentation of a system-memory front buffer into the swapchain window's
+DC, the authored DirectDraw's route), and the GL device, while that
+swapchain exists or while it has no 3D at all, acquires a context without
+GL, blits and clears with the upstream CPU blitter, keeps textures and
+buffers in system memory (the no3d location operations) and allocates no
+buffer object. Lock, Blt, stretching, colour fill, GetDC, the primary
+through its clipper window, Restore and SetDisplayMode work there with no
+GPU client; Direct3D devices stay refused there; a device released while
+its swapchain is parked leaves the same state. Back at full screen the GL
+swapchain's device uploads those surfaces from system memory. Two latent
+upstream defects found on the way (a freed declaration array freed again
+by the next swapchain without 3D; a stale render window taken for
+DirectDraw's own and destroyed) and NULL guards for a failed swapchain
+creation. `ddraw.dll` and `wined3d.dll` re-recorded. `d3dsav.exe` gains
+"c" (the cooperative level set again with the live device; the normal level
+and back where the HAL cannot render windowed). Design record section 12.
+
+Round 10 (2026-11-23, lead decisions on round 9): DirectDraw 2D at the
+normal level while a Direct3D device keeps its full-screen swapchain parked
+(round 8) on an adapter without windowed rendering. DirectDraw marks the
+parked swapchain in WineD3D (private export `wined3d_swapchain_ciuki_park`);
+while it is the implicit swapchain, Blt, colour fills, Lock/Unlock and
+surface DCs run in a CPU scope of the device (round 9's CPU context, CPU
+blitter and system-memory locations; no GL call), and the primary is drawn
+through GDI into its clipper window, as the authored DirectDraw and the
+GDI-presented swapchain do. The device's draws keep the GL context
+(invisible on these families). Ownership rule: the map binding is the CPU
+path's, the drawable the device's; GPU-only contents are not read (no lease;
+Windows loses those surfaces at the level change), the drawable stays valid
+under CPU writes, and the device's clears of a drawable-current target stay
+on its context. The end of a parked swapchain keeps a current map binding
+(upstream discarded it, so a Blt from a surface written at the normal level
+did nothing after the device's release) and marks device-drawn targets as
+having left their drawable. `d3dsav.exe` gains "2" (2D at the normal level
+without a device, read back through Lock and the window DC) and
+acceptance case `acc-d3dsav-d3d7-2d`. Design record section 13.
+
+Round 11 (2026-11-23, lead decisions on round 10): a primary created at the
+exclusive level while a Direct3D device lives keeps the device's state,
+render target, depth view and a stateblock being recorded (saved and
+restored around upstream's `wined3d_device_reset` exactly as upstream's
+`ddraw_set_cooperative_level` does; Windows keeps them across the level
+change in Wine's `test_coop_level_d3d_state`), record
+`direct3d:primary-device-state-kept`. `SetRenderTarget` applies
+CreateDevice's binding rule to the new target, so a flip chain created after
+the level change for a device created on a window or offscreen target is
+bound and its Flips present instead of `DDERR_UNSUPPORTED`. A target whose
+drawable contents a resource unload discards is marked as having left its
+drawable (round 8), so its next clear stays on the GPU. The same reset still
+discards the contents of every video-memory surface (upstream resource
+unload; open decision). `ddraw.dll` and `wined3d.dll` re-recorded. Design
+record section 14.
+
+Round 12 (2026-11-23, lead decisions on round 11): upstream Wine 9.12 commit
+`69138c85` ("ddraw: Preserve d3d device state in ddraw_surface_create()",
+backported): a primary created at the exclusive level resizes the swapchain
+with `wined3d_device_reset(..., reset_state = FALSE)` and no stateblock reset,
+as Wine's conformance test `test_d3d_state_reset` (commit `8911dd0b`) records
+for Windows. WineD3D therefore unloads nothing there: video-memory surfaces
+keep their contents (a texture loaded before the primary is no longer
+sampled uninitialised), with no readback. Round 11's stateblock save/restore
+is dropped; its render-target/depth-view restore stays (the reset still
+unbinds the views). Record `direct3d:primary-contents-kept`. `d3dsav.exe 7
+<frames> r` and `acc-d3dsav-d3d7-retarget` give the trial machine's evidence.
+Only `ddraw.dll` is re-recorded. Design record section 15.
+
+fx-wormsdd (2026-11-23) supersedes the load-time selection of rounds 1-3: the
+loader classifies no module (an IID constant in an image is no proof of use:
+Worms Armageddon's DirectX2D.dll carries the dxguid table and draws in 2D);
+the authored DirectDraw hands a pristine object to Wine's DirectDraw at the
+program's `QueryInterface(IID_IDirect3D*)` and later objects of that process
+are Wine's. `config/wine9-d3d.json` `selection` still describes the round-2
+rule until the next Wine record (its text lives in `scripts/win32/wine9_d3d.py`,
+part of the recipe hash). Design record section 16.
+
+Round 14 (2026-11-24, lead decisions on round 13): (1) the authored
+DirectDraw's `DDCAPS2_CANRENDERWINDOWED` asks the windowed-rendering question
+Wine's DirectDraw asks (`sdk/win32/ddraw/glcaps.c`: opengl32's
+`gl_caps_window` over a capability context of a hidden window at the object's
+display depth), so a program that reads the caps before its first
+`QueryInterface(IID_IDirect3D*)` sees what Wine's DirectDraw reports after the
+hand-over. (3) Upstream Wine fixes after 9.0 (driver method rule 3), batches
+B1-B8 of fx-cxwinefix's selection, backported as they are into the platform
+patch with their conformance hunks; focused regressions in
+`tests/host/win32/d3d9/backport.c` where upstream has none; the record's
+`selection` text now states fx-wormsdd's QueryInterface rule. (4) A separate
+test build of the Wine 9 ddraw/d3d8/d3d9 conformance programs
+(`tests/host/win32/d3d9/conformance.py`, the PE recipe keeps
+`--disable-tests`) and their H1 run (`test_conformance.py`). Per-commit list:
+`third_party/wine9-d3d/README.md`; design record section 18.

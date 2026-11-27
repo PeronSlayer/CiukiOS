@@ -8,6 +8,9 @@ EXPORTS
     RtlEnterCriticalSection
     RtlLeaveCriticalSection
     RtlTryEnterCriticalSection
+    RtlIsCriticalSectionLockedByThread
+    NtDelayExecution
+    NtWaitForSingleObject
     RtlCreateHeap
     RtlDestroyHeap
     RtlAllocateHeap
@@ -16,10 +19,19 @@ EXPORTS
     RtlSizeHeap
     RtlValidateHeap
     RtlWalkHeap
+    RtlCompactHeap
+    RtlGetProcessHeaps
+    RtlQueryHeapInformation
+    RtlSetHeapInformation
+    RtlGetUserInfoHeap
+    RtlSetUserValueHeap
+    RtlSetUserFlagsHeap
     RtlLockHeap
     RtlUnlockHeap
     RtlInitAnsiString
     RtlInitUnicodeString
+    RtlIpv6StringToAddressW
+    RtlIpv6AddressToStringExW
     RtlAnsiStringToUnicodeString
     RtlUnicodeStringToAnsiString
     RtlFreeAnsiString
@@ -49,8 +61,12 @@ EXPORTS
     LdrDisableThreadCalloutsForDll
     LdrLockLoaderLock
     LdrUnlockLoaderLock
+    RtlDllShutdownInProgress
     LdrFindResource_U
     LdrFindResourceDirectory_U
+    NtQueryDefaultUILanguage
+    NtQueryInstallUILanguage
+    w32_set_ui_languages
     LdrAccessResource
     RtlImageNtHeader
     RtlImageDirectoryEntryToData
@@ -82,15 +98,20 @@ EXPORTS
     w32_put32
     w32_diag
     w32_builtin_version
+    w32_ldr_authored_ddraw
     w32_terminate
     memcpy
     memset
     CiukiThreadAttach
     CiukiThreadDetach
     CiukiProcessDetach
+    CiukiProcessExit
     w32_server_exchange
+    w32_server_exchange_modal
     ; sec-user-05: per-install machine SID over the existing REGISTRY link
     w32_registry_machine
+    ; fx-xf5 round 3: a W32R_HIVE request with the open hive files handed over that link
+    w32_registry_hive_exchange
     ; f5-20A: NT native API and compiler helpers the reused Wine DLLs import
     LdrAddRefDll
     NtAllocateVirtualMemory
@@ -107,6 +128,7 @@ EXPORTS
     RtlImageRvaToVa
     RtlInitializeBitMap
     RtlIsTextUnicode
+    RtlComputeCrc32
     RtlRandom
     RtlSetBits
     RtlTimeToSecondsSince1970
@@ -118,5 +140,6 @@ EXPORTS
     _vsnwprintf
     _allrem
     _aulldiv
+    _aullrem
     _chkstk
     w32_registry_forget

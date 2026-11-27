@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <cstdio> of the i686 profiles' C++ subset (README.md):
+// the C header, its names also in std.
+#ifndef CIUKI_CXX_CSTDIO
+#define CIUKI_CXX_CSTDIO
+#include <stdio.h>
+namespace std {
+using ::FILE; using ::fprintf; using ::printf; using ::snprintf; using ::sprintf; using ::vsnprintf;
+}
+#endif

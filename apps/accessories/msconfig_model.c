@@ -1,13 +1,14 @@
 /* SPDX-License-Identifier: MIT
  * System Configuration state <-> call 99 and BOOT.CFG (pure: host-tested). */
 #include "msconfig.h"
+#include "l10n.h"
 
 const char *msconfig_class_label(unsigned c)
 {
-    static const char *const labels[MC_CLASSES] = { "Load the accelerated display driver", "Load the sound drivers",
-        "Load the network drivers", "Load the USB drivers", "Load the serial, parallel, floppy and game ports",
-        "Load power management (APM and ACPI)", "Run the startup programs" };
-    return c < MC_CLASSES ? labels[c] : "";
+    static const char *const labels[MC_CLASSES] = { N_("Load the accelerated display driver"), N_("Load the sound drivers"),
+        N_("Load the network drivers"), N_("Load the USB drivers"), N_("Load the serial, parallel, floppy and game ports"),
+        N_("Load power management (APM and ACPI)"), N_("Run the startup programs") };
+    return c < MC_CLASSES ? _(labels[c]) : "";
 }
 void msconfig_from_status(const struct ciuki_recovery_status *s, const char *bootcfg, size_t n, struct msconfig_state *out)
 {

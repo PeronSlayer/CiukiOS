@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "title": "jazz",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 25
+    },
+    "up",
+    {
+      "wait": 3
+    },
+    "ret",
+    {
+      "wait": 20
+    },
+    "esc",
+    {
+      "wait": 10
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 8
+    },
+    "ret",
+    {
+      "wait": 90
+    },
+    "ret",
+    {
+      "wait": 20
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 6
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "ret",
+    {
+      "wait": 10
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "down",
+    {
+      "wait": 1
+    },
+    "ret",
+    {
+      "wait": 15
+    },
+    "esc",
+    {
+      "wait": 10
+    }
+  ],
+  "region": [
+    0,
+    362,
+    400,
+    36
+  ],
+  "verified": true
+}

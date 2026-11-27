@@ -2,12 +2,15 @@
  * Research/decisions: docs/validation/f3-49-vmm-dos-file-api.md.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "dos_file_hook.h"
+#include "dos_storage_request.h"
+#include "dos_drive.h"
 #define BAD_POINTER (-207)
 #define BAD_DRIVE (-208)
 #define BAD_MODE (-209)
 #define NO_MORE (-210)
 #define BAD_PARENT (-211)
 #define CURRENT_DIRECTORY (-212)
+#define LFN_BAD_LENGTH (-213) /* DOS 24: 71A0h name buffer too small */
 static bool request_cancelled(void *);
 static unsigned device_kind(const char *);
 static int device_index(struct dos_file *d,const char *path) {
@@ -27,11 +30,13 @@ static uint64_t owner(struct dos_file *d,uint16_t psp) {
     return ((uint64_t)d->generation<<32) | ((uint64_t)d->id<<16) | psp;
 }
 static uint32_t address(struct dos_file *d,struct dos_file_far p) {
+    if(d->protected_address)return d->protected_address(d->ops.arg,p.seg,p.off);
     uint32_t linear=((uint32_t)p.seg<<4)+p.off;
     return d->a20 ? linear : linear&0xfffffu;
 }
 static bool check(struct dos_file *d,struct dos_file_far p,size_t n,bool write) {
     if (n>65536u-p.off) return false;
+    if(d->protected_check && !d->protected_check(d->ops.arg,p.seg,p.off,n,write))return false;
     uint32_t linear=address(d,p); size_t first=n;
     if (!d->a20 && first>0x100000u-linear) first=0x100000u-linear;
     return d->ops.check(d->ops.arg,linear,first,write) &&
@@ -185,6 +190,7 @@ void dos_file_error_from_fs(struct dos_file_error *e,int error,bool write) {
     case -CURRENT_DIRECTORY: *e=(struct dos_file_error){16,3,3,2}; break;
     case FS_EXDEV: *e=(struct dos_file_error){17,9,3,2}; break;
     case -NO_MORE: *e=(struct dos_file_error){18,8,3,2}; break;
+    case -LFN_BAD_LENGTH: *e=(struct dos_file_error){24,7,4,1}; break;
     case FS_EROFS: *e=(struct dos_file_error){19,11,7,2}; break;
     case FS_EIO: case FS_EUCLEAN: case FS_EQUARANTINED: case VFS_ETIMEOUT: case VFS_ECANCELLED:
         *e=(struct dos_file_error){write ? 29 : 30,5,1,2}; break;
@@ -239,7 +245,7 @@ int dos_file_register_device(struct dos_file *d,const char *name,struct dos_file
 }
 int dos_file_register_dpb(struct dos_file *d,unsigned drive,struct dos_file_far pointer) {
     int e=drive>=26 || !d->view[drive].table ? BAD_DRIVE :
-        !check(d,pointer,0x21,false) ? BAD_POINTER : 0;
+        !check(d,pointer,0x21,true) ? BAD_POINTER : 0;
     if (!e) d->dpb[drive]=pointer;
     d->ops.release(d->ops.arg); return e;
 }
@@ -442,19 +448,32 @@ void dos_file_observe_return(struct dos_file *d,const struct dos_file_frame *f) 
               d->ops.monitor(d->ops.arg)-best->monitor,best->bytes); best->used=false;
     }
 }
+#include "dos_file_network.inc"
 bool dos_file_serves(unsigned vector,uint16_t ax) {
     if (vector==0x2f) return ax==0x1000 || ax==0x1203 || ax==0x1216 || ax==0x1220 || ax==0x1226 || ax==0x122d;
     if (vector!=0x21) return false;
     unsigned ah=ax>>8;
-    if (ah==0x43 || ah==0x57 || ah==0x5c) return (ax&255)<=1;
+    if (ah==0x57) return (ax&255)<=1 || ((ax&255)>=4 && (ax&255)<=7);   /* fx-bc-nw4: MS-DOS 7 times */
+    if (ah==0x43 || ah==0x5c) return (ax&255)<=1;
+    if (ah==0x5f) return (ax&255)>=2 && (ax&255)<=4;
     if (ah==0x6c) return ax==0x6c00;
-    return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x2f || ah==0x36 ||
+    return (ah>=0x0f && ah<=0x17) || (ah>=0x21 && ah<=0x24) || ah==0x27 || ah==0x28 || ah==0x29 || ah==0x38 || ah==0x65 || ah==0x66 || ah==0x0d || ah==0x0e || ah==0x19 || ah==0x1a || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32 || ah==0x2f || ah==0x36 ||
         (ah>=0x39 && ah<=0x47) || ah==0x4e || ah==0x4f || ah==0x56 || ah==0x57 || ah==0x59 ||
-        ah==0x5a || ah==0x5b || ah==0x5c || ah==0x60 || ah==0x67 || ah==0x68 || ah==0x6c;
+        ah==0x5a || ah==0x5b || ah==0x5c || ah==0x60 || ah==0x67 || ah==0x68 || ah==0x69 || ah==0x6c;
 }
 static int route(struct dos_file *d,const char *path,struct vfs_table **table,char native[FS_PATH_BYTES],unsigned *guest,bool write) {
     unsigned g=d->drive; const char *s=path;
     if (s[0] && s[1]==':') { g=(unsigned)(path_upper((uint8_t)s[0])-'A'); s+=2; }
+    struct vfs_table *nt=network_table(d);
+    if(!nt && (path[0]=='/' || path[0]=='\\') && (path[1]=='/' || path[1]=='\\')) return -FS_EOPNOTSUPP;
+    if(nt && vfs_network_resolve) {
+        char *unc=fs_contig_alloc(NP_PATH); if(!unc) return -FS_ENOMEM;
+        int net=vfs_network_resolve(nt,path,unc); fs_contig_free(unc,NP_PATH);
+        if(net<0) return net;
+        if(net>0) { if(strlen(path)>=FS_PATH_BYTES) return -FS_ENAMETOOLONG;
+            memcpy(native,path,strlen(path)+1); *table=nt; *guest=g;
+            nt->owner=owner(d,d->selected); nt->request=&d->request; d->active_drive=(uint8_t)g; return 0; }
+    }
     if (g>=26 || !d->view[g].table) return BAD_DRIVE;
     struct dos_file_view *v=&d->view[g];
     if (v->generation!=v->table->vfs->generation[v->drive] || !vfs_drive_present(v->table->vfs,v->drive)) return -FS_EAGAIN;
@@ -489,6 +508,7 @@ static unsigned device_kind(const char *path) {
         (n==4 && (name[3]>='1' && name[3]<='9') && ((!memcmp(name,"COM",3)) || !memcmp(name,"LPT",3)))) return DOS_FILE_DEVICE;
     return DOS_FILE_REGULAR;
 }
+static int path_error(struct vfs_table *,char *,int);
 static int open_file(struct dos_file *d,struct dos_file_process *p,const char *path,unsigned mode,unsigned flags,uint8_t attr,unsigned *status) {
     if ((mode&0xf)>2 || (mode&0x70)>0x40 || mode&~0x60ffu) return BAD_MODE;
     int h=flags&VFS_FAIL_EXISTING ? 0 : free_handle(p); if (h<0) return h;
@@ -496,12 +516,21 @@ static int open_file(struct dos_file *d,struct dos_file_process *p,const char *p
     if (index==d->binding.sft_count) { if (flags&VFS_FAIL_EXISTING) index=0; else return -FS_EMFILE; }
     struct dos_file_description *s=&d->sft[index]; unsigned kind=device_kind(path),g=d->drive;
     struct vfs_table *table=0; int fd=-1,e=0,dev=0;
+    unsigned opened=1; if (!status) status=&opened;
     if (kind==DOS_FILE_REGULAR) {
         char native[FS_PATH_BYTES];
         unsigned access=(mode&3)==0 ? VFS_READ : (mode&3)==1 ? VFS_WRITE : VFS_READ|VFS_WRITE;
-        e=route(d,path,&table,native,&g,!(flags&VFS_FAIL_EXISTING) && ((access&VFS_WRITE)!=0 || (flags&(VFS_CREATE|VFS_TRUNCATE))!=0)); if (e) return e;
+        /* fx-redsd D1: 6Ch action 11h (open, create if missing) for reading is
+         * an open of an existing file on a read-only view, as the unified
+         * IFS's 6Ch/716Ch answer (dos_unified_ifs.c, dos_unified_lfn.inc);
+         * only the create of a missing name is refused there. */
+        bool open_first=!(access&VFS_WRITE) && (flags&(VFS_CREATE|VFS_TRUNCATE|VFS_EXCLUSIVE|VFS_FAIL_EXISTING))==VFS_CREATE;
+        e=route(d,path,&table,native,&g,!open_first && !(flags&VFS_FAIL_EXISTING) &&
+                ((access&VFS_WRITE)!=0 || (flags&(VFS_CREATE|VFS_TRUNCATE))!=0)); if (e) return e;
         static const enum vfs_share shares[]={VFS_DENY_ALL,VFS_DENY_ALL,VFS_DENY_WRITE,VFS_DENY_READ,VFS_DENY_NONE};
-        fd=vfs_open_claim(table,native,access|flags,shares[(mode>>4)&7],attr,(mode>>4)&7,status);
+        bool readonly_view=open_first && d->view[g].readonly;
+        fd=vfs_open_claim(table,native,access|(readonly_view ? 0 : flags),shares[(mode>>4)&7],attr,(mode>>4)&7,status);
+        if (readonly_view && fd==-FS_ENOENT) { e=path_error(table,native,fd); return e==-FS_ENOENT ? -FS_EACCES : e; }
         if (fd<0) return fd;
     } else {
         if (flags&VFS_FAIL_EXISTING) return -FS_EEXIST;
@@ -509,7 +538,12 @@ static int open_file(struct dos_file *d,struct dos_file_process *p,const char *p
         if (status) *status=1;
     }
     *s=(struct dos_file_description){.refs=1,.kind=kind,.mode=mode,.table=table,.handle=fd,.owner=p->psp,
-        .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[d->view[g].drive] : 0};
+        .drive=(uint8_t)g,.device=(uint8_t)dev,.generation=table ? table->vfs->generation[table->handles[fd]->node->drive] : 0,
+        /* fx-redsd: written only when the open created or replaced the file
+         * (status 2/3); an OPEN_ALWAYS open of an existing one (status 1)
+         * changed nothing, so its close commits nothing (a write-protected
+         * volume raised INT 24h at that close). */
+        .written=kind==DOS_FILE_REGULAR && (flags&(VFS_CREATE|VFS_TRUNCATE))!=0 && *status!=1};
     p->handles[h]=(uint8_t)index; return h;
 }
 /* A missing ancestor is not the same DOS error as a missing final component. */
@@ -520,15 +554,19 @@ static int path_error(struct vfs_table *t,char *native,int error) {
     char save=*leaf; *leaf=0; struct fat_entry ent; int e=vfs_stat(t,native,&ent); *leaf=save;
     return e==-FS_ENOENT || e==-FS_ENOTDIR ? BAD_PARENT : error;
 }
-static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f,bool first) {
-    if (!check(d,p->dta,43,true)) return BAD_POINTER;
-    struct dos_file_cursor *c=0; uint8_t bytes[43]; struct fat_entry entry; int e=0; uint32_t first_position=0;
-    read_guest(d,p->dta,bytes,43);
+/* A cursor whose drive was remounted or remapped is dead (DTA, FCB and LFN alike). */
+static void reap_cursors(struct dos_file *d) {
     for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) {
         struct dos_file_cursor *old=&d->cursor[i];
         if (old->used && (old->find.generation!=old->table->vfs->generation[old->find.drive] ||
             d->view[old->drive].generation!=old->find.generation)) old->used=false;
     }
+}
+static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f,bool first) {
+    if (!check(d,p->dta,43,true)) return BAD_POINTER;
+    struct dos_file_cursor *c=0; uint8_t bytes[43]; struct fat_entry entry; int e=0; uint32_t first_position=0;
+    read_guest(d,p->dta,bytes,43);
+    reap_cursors(d);
     if (first) {
         char path[FS_PATH_BYTES],native[FS_PATH_BYTES]; struct vfs_table *t; unsigned g;
         e=guest_string(d,f->ds,f->dx,path); if (e) return e;
@@ -541,7 +579,7 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
         for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) {
             struct dos_file_cursor *old=&d->cursor[i];
             if (!old->used && !c) c=old;
-            if (old->used && !old->fcb && old->psp==p->psp && old->table==t && old->drive==g &&
+            if (old->used && !old->fcb && !old->lfn && old->psp==p->psp && old->table==t && old->drive==g &&
                 old->find.directory==find.directory && old->find.ro_directory==find.ro_directory &&
                 old->find.generation==find.generation && old->find.attr_mask==find.attr_mask &&
                 !strncmp(old->find.pattern,find.pattern,sizeof(find.pattern))) {
@@ -553,7 +591,7 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
             .psp=p->psp,.drive=(uint8_t)g,.find=find,.table=t};
     } else {
         if (fs_rd16(bytes)!=0x49df || fs_rd32(bytes+10)!=d->generation || fs_rd16(bytes+14)!=p->psp) return NO_MORE;
-        for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) if (d->cursor[i].used && !d->cursor[i].fcb && d->cursor[i].id==fs_rd32(bytes+2) &&
+        for (unsigned i=0;i<DOS_FILE_SEARCHES;i++) if (d->cursor[i].used && !d->cursor[i].fcb && !d->cursor[i].lfn && d->cursor[i].id==fs_rd32(bytes+2) &&
             (d->cursor[i].nonce ^ (fs_rd32(bytes+16)*0x9e3779b1u))==fs_rd32(bytes+6) && d->cursor[i].psp==p->psp) { c=&d->cursor[i]; break; }
         if (!c) return NO_MORE;
         /* Each copied DTA has its own cursor position. The bounded live record
@@ -577,9 +615,11 @@ static int search(struct dos_file *d,struct dos_file_process *p,struct dos_file_
 }
 #include "dos_file_fcb.inc"
 #include "dos_file_nls.inc"
+#include "dos_file_lfn.inc"
 static __attribute__((noinline)) int handle_service(struct dos_file *d,struct dos_file_process *p,struct dos_file_frame *f) {
     unsigned ah=f->ax>>8,al=f->ax&255; int e=0; char path[FS_PATH_BYTES],native[FS_PATH_BYTES];
     struct vfs_table *t=0; unsigned g=0; struct fat_entry ent;
+    if (ah==0x5f) return network_service(d,f);
     if (ah==0x59) {
         if (f->bx) return -FS_EOPNOTSUPP;
         f->ax=p->error.code; f->bx=(uint16_t)((p->error.class_<<8)|p->error.action); f->cx=(uint16_t)((f->cx&255)|(p->error.locus<<8)); return 0;
@@ -598,20 +638,56 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         write_guest(d,(struct dos_file_far){0x32,p->psp},b,6); return 0;
     }
     if (ah==0x4e || ah==0x4f) return search(d,p,f,ah==0x4e);
-    if (ah==0x36 || ah==0x1b || ah==0x1c) {
-        g=ah==0x1b || !(f->dx&255) ? d->drive : (f->dx&255)-1;
+    if (ah==0x69 || (ah==0x44 && (al==0xd || al==0x11))) {
+        unsigned category=ah==0x69 ? 8 : f->cx>>8;
+        unsigned minor=ah==0x69 ? (al ? 0x46 : 0x66) : f->cx&255;
+        /* Physical lock/unlock use BH for the drive, BL for the level. */
+        unsigned drive=ah==0x44 && (minor==0x4b || minor==0x6b) ? f->bx>>8 : f->bx&255;
+        g=drive ? drive-1 : d->drive;
+        if (g>=26 || !d->view[g].table) return BAD_DRIVE;
+        if (ah==0x69 && (al>1 || f->bx>>8)) return -FS_EOPNOTSUPP;
+        unsigned n=dos_drive_packet_bytes(category,minor);
+        if (ah==0x44 && al==0x11) return n ? 0 : -FS_EOPNOTSUPP;
+        if (!n) return dos_drive_control_error(category,minor);
+        struct dos_file_far packet={f->dx,f->ds}; uint8_t b[92]={0};
+        /* AH=69h supplies the info level in BH, not in the output buffer.
+         * Keep IOCTL packet input validation separate from that ABI. */
+        unsigned input=ah==0x69 ? 0 : minor==0x60 ? 1 : 2;
+        if (!check(d,packet,n,true) || (input && !check(d,packet,input,false))) return BAD_POINTER;
+        if (input) read_guest(d,packet,b,input);
+        t=d->view[g].table; t->request=&d->request; t->owner=owner(d,p->psp); d->active_drive=(uint8_t)g;
+        e=dos_drive_packet(t,d->view[g].drive,d->view[g].generation,category,minor,b);
+        if (!e) write_guest(d,packet,b,n);
+        return e;
+    }
+    if (ah==0x36 || ah==0x1b || ah==0x1c || ah==0x1f || ah==0x32) {
+        g=ah==0x1b || ah==0x1f || !(f->dx&255) ? d->drive : (f->dx&255)-1;
         if (g>=26 || !d->view[g].table) { f->ax=ah==0x36 ? 65535 : (uint16_t)((f->ax&0xff00)|255); return 0; }
         t=d->view[g].table; struct fat_volume *vol=t->vfs->volumes[d->view[g].drive];
-        if (!vol) return -FS_EOPNOTSUPP;
+        /* fx-bc-ntfsw: an fs_ro volume (NTFS, CD) has geometry and free
+         * space from its driver, and no DOS drive parameter block. */
+        struct fs_ro_volume *ro=vol ? 0 : t->vfs->ro_volumes[d->view[g].drive];
+        if (!vol && !ro) return -FS_EOPNOTSUPP;
+        if (!vol && (ah==0x32 || ah==0x1f)) { f->ax=(uint16_t)((f->ax&0xff00)|255); return 0; }
         t->request=&d->request; t->owner=owner(d,p->psp); d->active_drive=(uint8_t)g;
         uint64_t bytes; uint32_t cb; e=vfs_free_space(t,d->view[g].drive,&bytes,&cb); if (e) return e;
-        if (ah==0x36) { f->ax=vol->spc; f->cx=512; f->bx=(uint16_t)(vol->free_clusters>65535 ? 65535 : vol->free_clusters);
-            f->dx=(uint16_t)(vol->clusters>65535 ? 65535 : vol->clusters); }
+        if (!cb) cb=512;
+        uint32_t spc=vol ? vol->spc : (cb>=512 ? cb/512 : 1),
+                 total=vol ? vol->clusters : (uint32_t)(ro->sectors*ro->dev->sector_size/cb),avail=(uint32_t)(bytes/cb);
+        if (ah==0x32 || ah==0x1f) {
+            struct dos_file_far pointer=d->dpb[g]; uint8_t b[61]={0};
+            if (!pointer.off && !pointer.seg) { f->ax=(uint16_t)((f->ax&0xff00)|255); return 0; }
+            if (!check(d,pointer,33,true)) return BAD_POINTER;
+            read_guest(d,pointer,b,33); dos_drive_dpb(b,g,vol,total,avail,spc);
+            write_guest(d,pointer,b,33); f->ax&=0xff00; f->ds=pointer.seg; f->bx=pointer.off; return 0;
+        }
+        dos_drive_space(&spc,&total,&avail);
+        if (ah==0x36) { f->ax=(uint16_t)spc; f->cx=512; f->bx=(uint16_t)avail; f->dx=(uint16_t)total; }
         else {
-            uint8_t media=vol->media; struct dos_file_far pointer=plus(d->binding.media,g);
+            uint8_t media=vol ? vol->media : 0xf8; struct dos_file_far pointer=plus(d->binding.media,g);
             if (!check(d,pointer,1,true)) return BAD_POINTER;
-            write_guest(d,pointer,&media,1); f->ax=(uint16_t)((f->ax&0xff00)|vol->spc);
-            f->cx=512; f->dx=(uint16_t)(vol->clusters>65535 ? 65535 : vol->clusters);
+            write_guest(d,pointer,&media,1); f->ax=(uint16_t)((f->ax&0xff00)|spc);
+            f->cx=512; f->dx=(uint16_t)total;
             f->ds=pointer.seg; f->bx=pointer.off;
         }
         return 0;
@@ -622,7 +698,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             for (unsigned j=0;j<i;j++) if (d->view[j].table==d->view[i].table && d->view[j].drive==d->view[i].drive && !d->view[j].readonly) duplicate=true;
             if (duplicate) continue;
             d->view[i].table->request=&d->request; d->active_drive=(uint8_t)i;
-            e=vfs_flush_drive(d->view[i].table,d->view[i].drive); if (e) return e;
+            e=dos_storage_flush_drive(d->view[i].table,d->view[i].drive,&d->request); if (e) return e;
         }
         return 0;
     }
@@ -633,7 +709,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             if (g>=26 || !d->view[g].table) return BAD_DRIVE;
             t=d->view[g].table; bool removable=(t->vfs->drive_flags[d->view[g].drive]&VFS_DRIVE_REMOVABLE)!=0;
             if (al==8) f->ax=removable ? 0 : 1;
-            else if (al==9) f->dx=0;
+            else if (al==9) f->dx=0x200;
             else f->ax=(uint16_t)(f->ax&0xff00); return 0;
         }
     }
@@ -641,7 +717,13 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         struct dos_file_description *s=get_handle(d,p,f->bx); if (!s) return -FS_EBADF;
         d->active_drive=s->drive;
         if ((e=handle_live(s))) return e;
-        if (ah==0x3e) return release_slot(d,p,f->bx);
+        if (ah==0x3e) {
+            if (s->kind!=DOS_FILE_REGULAR) return release_slot(d,p,f->bx);
+            struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
+            if (s->written) e=vfs_commit(s->table,s->handle);
+            if (!e) e=release_slot(d,p,f->bx);
+            dos_storage_leave(&scope); return e;
+        }
         if (ah==0x45 || ah==0x46) {
             int target=ah==0x45 ? free_handle(p) : f->cx;
             if (target<0) return target; if ((unsigned)target>=p->count) return -FS_EBADF;
@@ -669,12 +751,24 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
             return -FS_EOPNOTSUPP;
         }
         t=s->table;
-        if (ah==0x68) return vfs_commit(t,s->handle);
+        if (ah==0x68) return dos_storage_commit(t,s->handle,&d->request);
         if (ah==0x5c) { if (al>1) return -FS_EOPNOTSUPP; return vfs_lock_range(t,s->handle,((uint32_t)f->cx<<16)|f->dx,((uint32_t)f->si<<16)|f->di,al==1); }
         if (ah==0x57) {
-            if (al>1) return -FS_EOPNOTSUPP;
-            if (al==1) return vfs_handle_times(t,s->handle,f->dx,f->cx);
-            e=vfs_handle_stat(t,s->handle,&ent,0); if (!e) { f->cx=ent.times.write_time; f->dx=ent.times.write_date; } return e;
+            if (al>1 && (al<4 || al>7)) return -FS_EOPNOTSUPP;
+            if (al==1) { e=vfs_handle_times(t,s->handle,f->dx,f->cx); if (!e) s->written=true; return e; }
+            /* fx-bc-nw4: 5705h (CX, a time, unsupported: ignored) / 5707h. */
+            if (al==5 || al==7) {
+                if (d->view[s->drive].readonly) return -FS_EACCES;
+                if (al==7 && f->si>199) return -FS_EINVAL;
+                struct fat_times times={.access_date=f->dx,.create_date=f->dx,.create_time=f->cx,.create_tenths=(uint8_t)f->si};
+                e=vfs_handle_set_times(t,s->handle,&times,al==5 ? VFS_TIME_ACCESS : VFS_TIME_CREATE);
+                if (!e) s->written=true; return e;
+            }
+            e=vfs_handle_stat(t,s->handle,&ent,0);
+            if (!e && al==0) { f->cx=ent.times.write_time; f->dx=ent.times.write_date; }
+            else if (!e && al==4) { f->cx=0; f->dx=ent.times.access_date; }
+            else if (!e) { f->cx=ent.times.create_time; f->dx=ent.times.create_date; f->si=ent.times.create_tenths; }
+            return e;
         }
         uint64_t position; e=vfs_handle_stat(t,s->handle,&ent,&position); if (e) return e;
         if (ah==0x42) {
@@ -690,10 +784,10 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (writing && d->view[s->drive].readonly) return -FS_EACCES;
         struct dos_file_far data={f->dx,f->ds};
         if (writing && !f->cx) {
-            e=vfs_truncate(t,s->handle,position);
+            e=vfs_dos_resize(t,s->handle,position);
             if (!e) {
                 f->ax=0; s->written=true;
-                if (s->mode&0x4000) { e=vfs_commit(t,s->handle); d->pending_commit=e!=0; }
+                if (s->mode&0x4000) { e=dos_storage_commit(t,s->handle,&d->request); d->pending_commit=e!=0; }
             }
             return e;
         }
@@ -714,7 +808,7 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (writing && total) s->written=true;
         if (writing && total && e) { dos_file_error_from_fs(&p->error,e,true); f->ax=(uint16_t)total; return 0; }
         if (!e) f->ax=(uint16_t)total;
-        if (!e && writing && (s->mode&0x4000)) { e=vfs_commit(t,s->handle); d->pending_commit=e!=0; }
+        if (!e && writing && (s->mode&0x4000)) { e=dos_storage_commit(t,s->handle,&d->request); d->pending_commit=e!=0; }
         return e;
     }
     if (ah==0x47) {
@@ -768,7 +862,13 @@ static __attribute__((noinline)) int handle_service(struct dos_file *d,struct do
         if (e<0) return e; f->ax=(uint16_t)e; if (ah==0x6c) f->cx=(uint16_t)status; return 0;
     }
     e=route(d,path,&t,native,&g,ah==0x39 || ah==0x3a || ah==0x41 || ah==0x56 || (ah==0x43 && al==1)); if (e) return e;
-    if (ah==0x39) e=vfs_mkdir(t,native,0);
+    if (ah==0x39) {
+        /* fx-redsd D2: MKDIR of an existing name is "access denied" (05h,
+         * Ralf Brown's list AH=39h: errors 03h/05h; MS-DOS and Windows 98),
+         * as the unified IFS's MKDIR (dos_unified_ifs.c do_dir) answers. */
+        e=vfs_mkdir(t,native,0);
+        if (e==-FS_EEXIST) return -FS_EACCES;
+    }
     else if (ah==0x3a) {
         e=vfs_stat(t,native,&ent);
         if (!e && t->cwd_cluster[d->view[g].drive] && ent.first==t->cwd_cluster[d->view[g].drive]) return CURRENT_DIRECTORY;
@@ -799,6 +899,7 @@ static int service(struct dos_file *d,struct dos_file_process *p,struct dos_file
         int status=fcb_service(d,p,f); d->adapter_depth--; return status; }
     if (ah==0x29) return fcb_parse(d,p,f);
     if (ah==0x65 || ah==0x66 || ah==0x38) return nls_service(d,p,f);
+    if (ah==0x71) return lfn_service(d,p,f);
     return handle_service(d,p,f);
 }
 static void clear_requests(struct dos_file *d) {
@@ -843,9 +944,10 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
     if (!e && retry && d->pending_commit) {
         struct dos_file_description *s=get_handle(d,p,f->bx);
         e=!s ? -FS_EBADF : handle_live(s);
-        if (!e) e=vfs_commit(s->table,s->handle);
+        if (!e) e=dos_storage_commit(s->table,s->handle,&d->request);
         if (!e) { d->pending_commit=false; output.ax=(uint16_t)d->transferred; }
     } else if (!e) e=service(d,p,&output);
+    d->deadline=d->request.deadline;
     clear_requests(d);
     if (memory_ok && !retry && (e==-VFS_ECRITICAL_SHARE || (e==-VFS_ELOCK && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40)))) {
         for (unsigned attempt=0;attempt<d->retry_count && e;attempt++) {
@@ -853,7 +955,7 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
             if (until>d->deadline) until=d->deadline;
             while (d->ops.wall(d->ops.arg)<until && !vfs_request_check(&d->request)) d->ops.pause(d->ops.arg);
             if (vfs_request_check(&d->request)) break;
-            output=*f; e=service(d,p,&output); clear_requests(d);
+            output=*f; e=service(d,p,&output); d->deadline=d->request.deadline; clear_requests(d);
             if (e!=-VFS_ECRITICAL_SHARE && e!=-VFS_ELOCK) break;
         }
     }
@@ -866,9 +968,9 @@ static enum dos_file_result execute_request(struct dos_file *d,struct dos_file_f
             output.ax=(uint16_t)((f->ax&0xff00)|255); output.flags=f->flags;
         }
         if (e==-VFS_ESHARE || e==-VFS_ECRITICAL_SHARE) output.ax=5;
-        bool critical=e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EAGAIN || e==-FS_ENXIO || e==-FS_EROFS ||
+        bool critical=e==-VFS_ECRITICAL_SHARE || e==-FS_EIO || e==-FS_EAGAIN || e==-FS_ENXIO || e==-FS_EROFS || e==-VFS_ETIMEOUT ||
             (e==-VFS_ELOCK && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40));
-        bool no_critical=(f->ax==0x6c00 && (f->bx&0x2000));
+        bool no_critical=(f->ax==0x6c00 && (f->bx&0x2000)) || (f->ax>>8)==0x69;
         unsigned ah=f->ax>>8;
         if ((ah==0x3f || ah==0x40 || ah==0x68 || ah==0x57) && f->bx<p->count && p->handles[f->bx]!=255)
             no_critical|=(d->sft[p->handles[f->bx]].mode&0x2000)!=0;
@@ -918,6 +1020,15 @@ enum dos_file_result dos_file_dispatch(struct dos_file *d,struct dos_file_frame 
     /* Device transfers enter the guest driver in the original interrupt frame. */
     struct dos_file_process *p=process(d,d->selected);
     bool chain=!dos_file_serves(vector,f->ax);
+    /* The Win16 host serves the Windows 9x LFN search/volume calls itself; a
+     * V86/DPMI guest reaches them through the IFS, so they stay chained there. */
+    if (chain && origin==DOS_FILE_HOST && vector==0x21 && lfn_served(f->ax)) chain=false;
+    if (vector==0x21 && ((f->ax>>8)==0x69 || f->ax==0x440d || f->ax==0x4411)) {
+        unsigned minor=f->cx&255;
+        unsigned drive=f->ax==0x440d && (minor==0x4b || minor==0x6b) ? f->bx>>8 : f->bx&255;
+        unsigned g=drive ? drive-1 : d->drive;
+        if (g<26 && !d->view[g].table) chain=true; /* real guest floppy */
+    }
     if (vector==0x21 && (f->ax>>8)==0x59 && f->bx) chain=true;
     if (!chain && p && vector==0x21 && ((f->ax>>8)==0x3f || (f->ax>>8)==0x40)) {
         struct dos_file_description *s=get_handle(d,p,f->bx); if (s && s->kind!=DOS_FILE_REGULAR && s->kind!=DOS_FILE_NUL) chain=true;

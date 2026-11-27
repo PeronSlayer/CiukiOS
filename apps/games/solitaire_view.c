@@ -2,6 +2,7 @@
  * Solitaire window: the table, drag and drop of card runs, the stock click,
  * double and right click to the foundation, the Game menu and the status bar. */
 #include "solitaire.h"
+#include "l10n.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,9 +75,9 @@ int sol_hit(const struct sol_app *a, int x, int y, int *pile, int *index)
 static void status(struct sol_app *a)
 {
     char text[96]; const struct solitaire *g = &a->game;
-    if (g->scoring == SOL_SCORE_NONE) snprintf(text, sizeof(text), "%sNo scoring   Moves: %d", g->won ? "You won!   " : "", g->s.moves);
-    else snprintf(text, sizeof(text), "%sScore: %d", g->won ? "You won!   " : "", g->s.score);
-    if (g->timed) { size_t n = strlen(text); snprintf(text + n, sizeof(text) - n, "   Time: %d", g->s.seconds); }
+    if (g->scoring == SOL_SCORE_NONE) snprintf(text, sizeof(text), g->won ? _("You won!   No scoring   Moves: %d") : _("No scoring   Moves: %d"), g->s.moves);
+    else snprintf(text, sizeof(text), g->won ? _("You won!   Score: %d") : _("Score: %d"), g->s.score);
+    if (g->timed) { size_t n = strlen(text); snprintf(text + n, sizeof(text) - n, _("   Time: %d"), g->s.seconds); }
     du_set_text(du_get(a->ui, 20), text);
     du_invalidate_widget(a->ui, 20);
 }
@@ -104,11 +105,11 @@ void sol_paint(struct du_ui *u, void *user)
     }
 }
 static const struct du_menu_item game_template[] = {
-    {"&Deal", SL_DEAL, DU_KEY_F2, 0, 0}, {"&Undo", SL_UNDO, 0x2c, DU_CTRL, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
-    {"Draw &One", SL_DRAW1, 0, 0, DU_ITEM_RADIO | DU_ITEM_CHECKED}, {"Draw &Three", SL_DRAW3, 0, 0, DU_ITEM_RADIO},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Standard scoring", SL_SCORING, 0, 0, DU_ITEM_CHECKED}, {"T&imed game", SL_TIMED, 0, 0, 0},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", SL_EXIT, 0, 0, 0} };
-static const struct du_menu_item help_template[] = { {"&Help Topics", SL_HELP, DU_KEY_F1, 0, 0}, {"&About Solitaire", SL_ABOUT, 0, 0, 0} };
+    {NC_("menu:sol-game", "&Deal"), SL_DEAL, DU_KEY_F2, 0, 0}, {NC_("menu:sol-game", "&Undo"), SL_UNDO, 0x2c, DU_CTRL, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR},
+    {NC_("menu:sol-game", "Draw &One"), SL_DRAW1, 0, 0, DU_ITEM_RADIO | DU_ITEM_CHECKED}, {NC_("menu:sol-game", "Draw &Three"), SL_DRAW3, 0, 0, DU_ITEM_RADIO},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:sol-game", "&Standard scoring"), SL_SCORING, 0, 0, DU_ITEM_CHECKED}, {NC_("menu:sol-game", "T&imed game"), SL_TIMED, 0, 0, 0},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:sol-game", "E&xit"), SL_EXIT, 0, 0, 0} };
+static const struct du_menu_item help_template[] = { {NC_("menu:sol-help", "&Help Topics"), SL_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:sol-help", "&About Solitaire"), SL_ABOUT, 0, 0, 0} };
 static void sync_menu(struct sol_app *a)
 {
     const struct solitaire *g = &a->game;
@@ -124,8 +125,10 @@ void sol_attach(struct sol_app *a, struct du_ui *u)
     if (!a->game.s.pile[SOL_STOCK].count && !a->game.s.pile[SOL_TAB0].count) sol_init(&a->game, 1);
     memcpy(a->game_items, game_template, sizeof(game_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Game", a->game_items, 10};
-    a->menus[1] = (struct du_menu){"&Help", a->help_items, 2};
+    games_translate_items(a->game_items, sizeof(game_template) / sizeof(*game_template), "menu:sol-game");
+    games_translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:sol-help");
+    a->menus[0] = (struct du_menu){C_("menu:sol-bar", "&Game"), a->game_items, 10};
+    a->menus[1] = (struct du_menu){C_("menu:sol-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 2;
     du_add(u, DU_CANVAS, SL_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "");
     du_add(u, DU_STATUS, 20, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
@@ -149,8 +152,8 @@ static void after_move(struct sol_app *a, int was_won)
     redraw(a);
     if (g->won && !was_won) {
         du_timer_stop(a->ui, SL_TIMER);
-        char text[96]; snprintf(text, sizeof(text), "Congratulations, you won!\nScore: %d", g->s.score);
-        du_message(a->ui, SL_DEAL, "Solitaire", text, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        char text[96]; snprintf(text, sizeof(text), _("Congratulations, you won!\nScore: %d"), g->s.score);
+        du_message(a->ui, SL_DEAL, _("Solitaire"), text, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
     }
 }
 static void pointer(struct sol_app *a, const struct du_event *e)
@@ -203,9 +206,11 @@ void sol_event(struct du_ui *u, const struct du_event *e, void *user)
         else if (e->id == SL_TIMED) { a->game.timed = !a->game.timed; deal(a); }
         else if (e->id == SL_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == SL_HELP)
-            du_message(u, 1, "Solitaire Help", "Drag cards, or runs of alternating colours, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
-        else if (e->id == SL_ABOUT)
-            du_message(u, 2, "About Solitaire", "CiukiOS Solitaire - Classic computing, one woof at a time.\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, 1, _("Solitaire Help"), _("Drag cards, or runs of alternating colours, down the columns; build the four foundations from ace to king in suit.\nClick the stock to draw; click the empty stock to turn the waste over.\nDouble click, or right click, sends a card to a foundation.\nF2 deals again; Ctrl+Z undoes the last move.\nStandard scoring: waste to column +5, to foundation +10, turning a card +5, foundation to column -15."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        else if (e->id == SL_ABOUT) {
+            if (du_about(u, _("Solitaire"), _("Build the four foundations from ace to king.\nCode: MIT.")))
+                du_message(u, 2, _("About Solitaire"), _("CiukiOS Solitaire - Classic computing, one woof at a time.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         return;
     default: return;
     }

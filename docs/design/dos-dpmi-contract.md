@@ -5,6 +5,13 @@ after the Claude–Codex cross-review, 2026-10-09.
 
 ## Decision
 
+**Owner amendment, 2026-11-15:** [fx-dosrebase](../directives/fx-dosrebase.md)
+supersedes the read-only host-view policy below for unified user sessions.
+D:/E: use native user permissions through the retained subject and shared
+VFS/cache; internal VMs and read-only media remain read-only. Private C:
+journals retain their verified base and support explicit file-level migration
+through Properties / Program. See [contract 8.4](user-security-contract.md#84-native-libc-and-dos).
+
 Implements D7 of the
 [foundations decision](../../dev_diary/2026-10-09-06-decisione-fondamenta-32bit.md):
 Ciuki VMM owns protection, scheduling and DPMI; CIUKIDOS supplies each VM's
@@ -184,6 +191,10 @@ Amendment accepted by the lead at the f3-04 merge (2026-10-11): within the
 `C0000–C7FFF` reservation, `C6000–C7FFF` is the DPMI host's real-mode
 stack (writable guest pages, `DPMI_RSTACK_PAGE`); `C8000–C8FFF` holds the
 read-only XMS entry stub, so UMB RAM starts at `C9000`.
+fx-dpmi21 amendment (2026-10-31): `C2000–C5FFF` is the DPMI host's MS-DOS
+translation buffer (writable guest pages, `DPMI_TLB_PAGE`, 16 KiB below the
+real-mode stack); `C0000–C1FFF` stays read-only. Neither area is UMB RAM or
+conventional memory, so no program loses memory to it.
 Conventional free memory MUST be measured after CIUKIDOS boot, not reported
 as an unconditional 640 KiB.
 
@@ -193,6 +204,14 @@ validation; version advertisement requires the complete declared function
 matrix to pass. Until then EMS discovery MUST report absent. EMS MUST NOT
 provide VCPI through INT 67h/DE00h.
 ([LIM specification](https://www.phatcode.net/res/218/files/limems40.txt).)
+fx-biomquit amendment: no frame window is ever a not-present page to the
+guest. An unmapped window (creation, logical page FFFFh, an unmapped entry
+of a restored map) maps the VM's own low page at its address, as Jemm and
+DOSBox unmap and as the Windows VMM's NUL page fills unused V86 regions; a
+window whose pages are released (AH=45h) or cut by AH=51h keeps their bytes
+in that low page, as MS EMM386, Jemm and DOSBox leave released pages mapped.
+Bio Menace reads its quit screen from the frame after releasing it.
+Sources and evidence: `docs/validation/fx-biomquit.md`.
 
 **[F3] Budget (f3-47 Amendment 2, lead decision 2026-10-19):** a VM MUST have
 a 48 MiB default commitment and total resident cap: at most 24 MiB shared by
@@ -256,10 +275,16 @@ and the Committee specifications above.
 | 0702, 0703 | Paging hint; discard validated complete pages, preserving partial edges. |
 | 0800, 0801 | F3-37: resolve/release only the private VBE token. Other addresses fail with CF set. |
 | 0900, 0901, 0902 | Disable/enable/query virtual IF with specified previous-state result. |
-| 0A00 | Vendor lookup: CF set when no matching extension exists. |
+| 0A00 | Vendor lookup: the checked `MS-DOS` entry shared with 168Ah; CF set/AX=8001h when no matching extension exists. |
 | 0B00, 0B01, 0B02, 0B03 | VM-local watchpoint allocation/release/query/reset. |
 | 0004, 0005, 0700, 0701 | Reserved; fail. |
 | 000E–000F, 0210–0213, 0401, 0504–050B, 0C00–0C01, 0D00–0D03, 0E00–0E01 | 1.0-only; unsupported through F4. |
+
+**fx-dpmi10 clarification.** 0506h/0507h remain unsupported under the
+advertised 0.9 host, before inspecting handles or page-attribute buffers.
+Their bounded refusal records use `check=version:0.9`; an unknown vendor
+uses `check=vendor:not_found`. These expected probes do not imply a missing
+0.9 function. See [research and img18 audit](../validation/fx-dpmi10.md).
 
 **[F3]** Failure MUST set CF, preserve unspecified registers and use the
 0.9-defined outputs, including DOS allocation errors. Unknown functions
@@ -267,6 +292,17 @@ MUST fail without state mutation. Nonpageable memory does not excuse
 unvalidated locking/discard calls. Watchpoints MUST switch with VM state
 and never target kernel memory. Refusing 0800h is explicitly permitted for
 protection by [DPMI 0.9 §16](https://github.com/OpenRakis/Spice86/wiki/DPMI-0.9-Specs).
+
+**fx-dpmiconf compatibility clarification.** Unsupported functions return CF
+set and AX=8001h. 0601h tolerates zero lock counts on valid pages, without
+underflow; positive counts still nest, with one pool pin per nonzero logical
+count. 0600h–0603h use a modulo-32-bit end and a bounded forward interval:
+Descent's 0021169Ch/FFFFFFFCh locks one page; reversed page intervals are
+empty. Real-mode services retain whole-page/below-1-MiB checks, and
+0702h/0703h retain strict ranges. This is a documented CWSDPMI compatibility
+exception to strict unmatched-unlock refusal, not a measured claim about
+Windows' undocumented arithmetic. Sources, independent probes and remaining
+reference-host evidence: [fx-dpmiconf validation](../validation/fx-dpmiconf-host.md).
 
 **[F3]** Mode transitions MUST stay under kernel paging/IDT ownership.
 Raw switches MUST implement the published register and state-save contracts;
@@ -278,6 +314,20 @@ otherwise terminates only the VM. No VFS or allocator lock may survive guest
 execution. Callbacks use the specified IRET return; exception handlers use
 the specified far-return frame. Guest-edited return frames MUST be validated.
 ([DPMI 0.9, stacks and translation services](https://github.com/OpenRakis/Spice86/wiki/DPMI-0.9-Specs).)
+
+**[F3] fx-irqstack (2026-10-31, reviewed and accepted by the lead 2026-10-31).** A client may run on
+a 16-bit SS:
+- the host's locked stack of a 16-bit client;
+- a 0100h DOS-memory stack that a 32-bit ISR switches to, as the Apogee
+  Sound System does;
+- any stack chosen through raw switches.
+
+Every return from the host to such a stack MUST leave ESP[31:16]=0, the
+Windows 95/98 behaviour. It MUST NOT leave the high word of the kernel
+stack, which a plain IRET would leave there. `trap_return` implements
+this with the ESPFIX segment described in the execution-abi.md
+amendment. Host code reading a 16-bit stack uses SP. Evidence and tests:
+[fx-irqstack validation](../validation/fx-irqstack.md).
 
 **[F3]** Protected-mode CLI/STI and 090xh MUST share virtual IF. PUSHF can
 expose physical IF; POPF at IOPL=0 does not reliably trap or restore virtual
@@ -304,6 +354,18 @@ Reflection MUST preserve registers and honor the virtual PIC's in-service
 and EOI rules. DOS API pointer translation belongs to the
 extender/personality boundary, not an assumption that selectors are real
 segments. ([Open Watcom DPMI services](https://open-watcom.github.io/open-watcom-1.9/pguide.html).)
+fx-dpmi21 amendment (2026-10-31): the host advertises the MS-DOS extensions
+(INT 2Fh/168Ah `MS-DOS`, fx-dpmi16), so the host is that boundary for a
+client's protected-mode INT 21h, as Windows 98's DPMI host is. Pointer
+arguments reach DOS through the translation buffer (file buffers below
+1 MiB by their own segment), DOS segment and pointer results return as
+selectors, 25h/35h use the protected-mode vectors and 48h-4Ah client
+memory, 3Fh/40h take ECX/return EAX for 32-bit clients, and the calls the
+extension document lists as unsupported fail without reaching DOS
+(`[dpmi] dos_refused`). Register-only and unknown functions keep the default
+reflection, with DS=ES=0, never a selector as a segment. Function table,
+sources and decisions: `docs/validation/fx-dpmi21.md`
+([MS-DOS API Extensions for DPMI Hosts 0.04, sections 5-8](https://docs.pcjs.org/specs/dpmi/1991_03_11-MSDOS_DPMI_EXTENSIONS.pdf)).
 
 **[F3]** DOS/4GW MUST select Ciuki VMM as its host; no external HDPMI or
 VCPI installation is allowed. Unsupported extenders MUST receive truthful
@@ -606,6 +668,25 @@ Proposed for the lead's decision with the fx-doomwin merge
    trap entry, a subset of `vm_perf_remap lean=`; the remap row has no room
    under the 240-byte record bound); a #DB of the STI-shadow step is
    attributed `pm_shadow` in the step-owner diagnostics.
+
+### fx-q1track amendment: the unsettled seed demand lapses (2026-11-02, proposed)
+
+Proposed for the lead's decision with the fx-q1track merge
+(`validation/fx-q1track.md`; T23 trial 93d20d3f, DOS Quake). The fx-16
+clause "or before any site was proven since the client started" now holds
+for `DPMI_SEED_IDLE_MS` (1 s) after `dpmi_cli_sites_reset` (client entry,
+termination, TSR). Every flags-saving candidate CLI either caches a site
+(settled) or restarts the demand by its miss (fx-doomwin rule 1), so an
+unsettled client past that second has executed no candidate CLI, and no
+seed can serve a proof. DJGPP v2 clients (DOS Quake) change the virtual
+interrupt flag only through INT 31h 0900h/0901h (DPMI 0.9 section 17),
+which the host performs itself: no PM CLI, no flags image, no site. Before,
+their demand never lapsed and every PM trap re-seeded the return tracker
+for the whole run (trial gen=58564: 27,793 checkpoint #DB exits and 41,700
+armed predictions per 5 s, `lean=0`). A first candidate CLI after the
+second still arms through the pattern rule, or misses once and restarts
+the demand. The tracker, its fallback steps and every fx-tfleak ownership
+rule are unchanged.
 
 ## DOS personality and VFS bridge
 
@@ -1654,6 +1735,60 @@ high-loaded parent EXECing a child, file I/O from a high-loaded program):
 H57 has no UMB arena or published range, so that case needs the QEMU/T23
 DOS Box or a UMB-capable H56 variant.
 
+### DOS Box memory: the query DPB bank in the UMBs (fx-dosmem, 2026-11-01)
+
+**Regression.** The fx-dosdrive and fx-lfn2 changes lowered the block a
+program gets at the prompt from 8ED2h to 8E56h, below the 8E80h floor above.
+Three things grew:
+
+- the 26 × 61-byte query DPB bank in kernel data: DGROUP +63h paragraphs;
+- the fx-dosdrive `HMA_TEXT` code, which is the conventional `SC` block
+  with DOS=LOW: +13h;
+- the fx-lfn2 `CIUKIDF.SYS` critical path: +6h.
+
+**Decision.**
+
+- The kernel allocates the bank at the late bind as DOS system data: an RBIL
+  01633 `E` sub-block of an `SD` block. With DOS=UMB it goes in the UMB
+  arena, as FreeDOS `DOSDATA=UMB` places DOS data. Without UMBs it goes in
+  conventional memory.
+- The final bind accepts that sub-block in conventional memory or in the
+  published UMB window, disjoint from kernel data and text, or the earlier
+  static bank inside kernel data. Kernel text and data, SDA, SFT, CDS,
+  device headers, NLS tables and the root PSP stay conventional, so the rule
+  of 2026-10-25 holds.
+- `CIUKIDF.SYS` runs its once-only bind code from the bottom of its private
+  stack, before any gate can use that stack, and keeps one copy of its
+  duplicated gate and critical-error code.
+- The 122Bh copy-back keeps only the registers 44xxh changes (AX, DX).
+
+| | Beta line | After |
+| --- | --- | --- |
+| Kernel low area / `SD` / `SC` | 2A6h / 364h / A68h | 243h / 34Dh / A64h |
+| Upper memory | SHARE, FreeCOM environment | + `SD` 65h at C900h (bank) |
+| UMB free after boot | 1486h | 1420h |
+| Block a program gets at the prompt | ~8E56h (583008 B) | ~8ED4h (585024 B); Wolf3D margin 57712 B |
+
+Measurements, sources and the per-module attribution are in
+[fx-dosmem.md](../validation/fx-dosmem.md).
+
+### DOS Box memory: the EMMXXXX0 device loaded high (fx-emmhigh, 2026-11-01)
+
+**Decision.** `CIUKIEMM.SYS` loads with `DEVICEHIGH=C:\CIUKIEMM.SYS`, after
+`DEVICE=C:\CIUKIDF.SYS`. FreeDOS 2043 links a pending DOS=UMB only at the
+end of `LoadDevice()`, so the `DEVICE=` line comes first. The final bind
+accepts a device header in the published UMB arena
+([unified-dos-contract.md](unified-dos-contract.md), fx-emmhigh amendment).
+Without DOS=UMB the driver loads low, as `DEVICEHIGH` does.
+
+| | fx-dosmem | After |
+| --- | --- | --- |
+| `SD` low / `SD` at C900h | 34Dh / 65h (bank) | 346h / 6Ch (`D` EMMXXXX0 at C902h, `E` bank) |
+| UMB free after boot | 1420h | 1419h |
+| Block a program gets at the prompt | ~8ED4h (585024 B); Wolf3D margin 57712 B | ~8EDBh (585136 B); Wolf3D margin 57824 B |
+
+Measurements and sources are in [fx-emmhigh.md](../validation/fx-emmhigh.md).
+
 ### Boot-time check: the image's version is pinned (2026-10-24)
 
 QEMU runs of image 56e58374: every boot ended the background check with
@@ -1828,6 +1963,70 @@ and the review's `POP ECX / AND ECX,200h / STI / SUB ESP,20h` sequence,
 including the inner POPFD/NOP and subsequent ADD ESP. Both fail on the
 reviewed `af5ecf11a`; verification commands, results and the DOOM replay
 comparison are recorded in `build/codex/war2fix-report.md` for lead review.
+
+### fx-tfleak amendment: every planted TF keeps an owner (2026-10-31)
+
+Accepted by the lead with the fx-tfleak merge on 2026-10-31, with the
+1 s token window unchanged (`validation/fx-tfleak.md`; Duke Nukem 3D calibration `5dd86ddd` on Beta
+image `847d5a3b`). The rule above, "forgotten at the next arm or owned
+trap", dropped the owner of an image whose TF it could not take out. Three
+rules replace it; the f3-06 arming, the liveness rule and the existing owners
+(f3-15 recovery step, F3-34 return step, STI-shadow step) are unchanged.
+
+1. **A forgotten image leaves a loose token** unless `armed_unplant` took
+   the TF out of the intact image. This covers register images, images
+   popped into a register, changed images and the eighth-level eviction.
+   The token holds the client, the record depth at planting and a time. It
+   does not count as armed, so IF recovery, boundary seeds, bursts and lean
+   exits keep their f3-06/fx-16 behaviour. It only claims a single step
+   (BS, or a fault entering with TF) that no other owner claims, in the same
+   client and depth within `DPMI_IF_LOOSE_MS` (1 s), at most eight tokens,
+   oldest dropped. It restores virtual IF as `flags_restored` does.
+   Evidence: Apogee's `TS_SetTaskRate` (`DisableInterrupts` =
+   `pushfd; pop eax; cli`, kept in ESI across `TS_SetClockSpeed` and
+   `TS_SetTimerToMaxTaskRate`, then `RestoreInterrupts` = `push eax; popfd`).
+   IRQ 0 is pending while the PIT is reprogrammed, and the F3-15 2 ms bound
+   forces virtual IF inside the region. The inner `DisableInterrupts`,
+   otherwise reached with IF clear, then arms (consistent with
+   `cli_learned` 9 -> 11 in that window), the prune drops the register
+   image, and the outer POPFD's trap after `POP ESI` reached the client.
+2. **IRQ entry retires a loaded image.** Suppose a planted image's POPF or
+   IRET has retired (TF live, its step one instruction away) where the host
+   is about to save the frame in a record: an IRQ, mouse or IPX callback
+   while virtual IF is already set. The restore then belongs to that
+   boundary, because POPF has no interrupt shadow (Intel SDM: only STI and
+   MOV/POP SS inhibit). The newest image or a loose token is retired, and
+   TF is cleared before the frame is saved. This completes F3-34's "IRQ
+   entry clears owned live TF before constructing guest frames" for
+   saved-image TF. No guest memory is touched (callers may run with IF
+   clear). The handler's own arms and owned traps formerly forgot the image
+   while the record held its TF.
+3. **A PUSHF stepped by a planted TF does not keep it.** Code that inlines
+   `RestoreInterrupts(flags); flags = DisableInterrupts();` back to back
+   runs PUSHF as the instruction after the POPF: PUSHF saves all of EFLAGS,
+   including TF (Intel SDM Vol. 2B, PUSHF). At the owned BS, if CS:EIP-1 is
+   9Ch and the word at SS:(E)SP equals the live flags, TF is taken out of
+   that copy. Its CLI is not armed (the copy no longer matches the live
+   flags, and the boundary between PUSHF and POP r proves nothing), and its
+   POPF otherwise loaded an unowned TF.
+
+**The client's own TF.** A client exception handler that returns its frame
+with TF set (the DPMI 0.9 way a debugger steps: section 10, the handler may
+modify the frame it returns) sets `client_tf`. Until a frame returns without
+TF, every single step is the client's: armed images and loose tokens claim
+none, and IRQ entry does not retire them. TF set by the client's own POPF
+remains the documented limitation: while an image is armed, or a loose token
+of the same client and depth is younger than 1 s, its first step is taken as
+the host's.
+
+The live host steps were checked at the same boundaries. Each clears its TF
+on its own trap or IRQ before any record or exception frame is built:
+`if_recovery_trap`/`if_recovery_end`, `return_unstep` (also in
+`dpmi_deliver` and `dpmi_to_real_call`), and `shadow_trap` with delivery
+refused under the shadow. `dpmi_irq_resync`'s native-return path cannot
+meet one in protected mode, because a PM handler's frame returns to the
+host stub and never holds the interrupted context. `cadence_clock` adds
+`tf_loose` and `tf_claimed`. Tests: `tests/host/dosvm_tfleak_test.inc`.
 
 ### VBE modes in the DOS window (2026-10-25)
 

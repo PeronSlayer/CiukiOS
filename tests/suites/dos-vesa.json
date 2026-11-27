@@ -1,0 +1,956 @@
+{
+ "schema_version": 1,
+ "image": "full",
+ "acceptance": true,
+ "directive": "fx-dosvesa: Duke Nukem 3D VESA SVGA; lead runtime only, existing image and private pinned media",
+ "cases": [
+  {
+   "id": "acc-dos-duke3d-svga-640x480",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "item": 3,
+   "title": "Duke Nukem 3D full screen, sound and gameplay VESA 640x480x8",
+   "timeout": 2400,
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "dos_game": {
+    "title": "duke3d",
+    "role": "single",
+    "video_mode": [
+     640,
+     480
+    ]
+   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error=",
+    "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "menu-refresh",
+     "check": "menu",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p"
+       ],
+       "pause": 1
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "esc",
+        "esc"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "launch",
+     "check": "menu",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p",
+        "g",
+        "ret",
+        "t",
+        "ret"
+       ],
+       "pause": 1
+      }
+     ],
+     "note": "Start > Programs > Games > Trial Duke Nukem 3D; the only Trial entry in this private overlay"
+    },
+    {
+     "name": "vm",
+     "check": "menu",
+     "timeout": 240,
+     "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Duke\\ Nukem\\ 3D$"
+    },
+    {
+     "name": "graphics",
+     "check": "fullscreen",
+     "timeout": 900,
+     "wait": "^\\[dosvm\\] fullscreen_request vm=(?P<game_vm>\\d+) generation=(?P<game_gen>\\d+) mode=\\d+$"
+    },
+    {
+     "name": "fullscreen",
+     "check": "fullscreen",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] fullscreen=1 vm=<<game_vm>> generation=<<game_gen>> mode=\\d+$"
+    },
+    {
+     "name": "enter-game",
+     "check": "gameplay",
+     "settle": 5,
+     "actions": [
+      {
+       "sleep": 25
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      }
+     ]
+    },
+    {
+     "name": "svga-mode",
+     "check": "fullscreen",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] vbe_scanout vm=<<game_vm>> generation=<<game_gen>> width=640 height=480 bpp=8 pitch=\\d+ bytes=\\d+ provider=firmware$"
+    },
+    {
+     "name": "digital",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
+    },
+    {
+     "name": "opl",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
+    },
+    {
+     "name": "gameplay",
+     "check": "gameplay",
+     "settle": 10,
+     "screen": {
+      "desktop": false
+     },
+     "note": "precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role"
+    },
+    {
+     "name": "play",
+     "check": "gameplay",
+     "timeout": 300,
+     "actions": [
+      {
+       "keys": [
+        "up",
+        "ctrl"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "mouse": {
+        "dx": 40,
+        "dy": -12,
+        "button": "left"
+       },
+       "pause": 1
+      },
+      {
+       "mouse": {
+        "dx": -40,
+        "dy": 12
+       },
+       "pause": 1
+      },
+      {
+       "sleep": 30
+      }
+     ]
+    },
+    {
+     "name": "quit",
+     "check": "exit",
+     "actions": [
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      }
+     ]
+    },
+    {
+     "name": "returned",
+     "check": "exit",
+     "timeout": 120,
+     "wait": "^\\[console\\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$"
+    },
+    {
+     "name": "cleanup",
+     "check": "cleanup",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<game_vm>> generation=<<game_gen>> result=0 data_loss=0 retained=0$"
+    },
+    {
+     "name": "desktop",
+     "check": "cleanup",
+     "settle": 3,
+     "dismiss_low_resources": "cleanup",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "acc-dos-duke3d-svga-800x600",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "item": 3,
+   "title": "Duke Nukem 3D full screen, sound and gameplay VESA 800x600x8",
+   "timeout": 2400,
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "dos_game": {
+    "title": "duke3d",
+    "role": "single",
+    "video_mode": [
+     800,
+     600
+    ]
+   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error=",
+    "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "menu-refresh",
+     "check": "menu",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p"
+       ],
+       "pause": 1
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "esc",
+        "esc"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "launch",
+     "check": "menu",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p",
+        "g",
+        "ret",
+        "t",
+        "ret"
+       ],
+       "pause": 1
+      }
+     ],
+     "note": "Start > Programs > Games > Trial Duke Nukem 3D; the only Trial entry in this private overlay"
+    },
+    {
+     "name": "vm",
+     "check": "menu",
+     "timeout": 240,
+     "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Duke\\ Nukem\\ 3D$"
+    },
+    {
+     "name": "graphics",
+     "check": "fullscreen",
+     "timeout": 900,
+     "wait": "^\\[dosvm\\] fullscreen_request vm=(?P<game_vm>\\d+) generation=(?P<game_gen>\\d+) mode=\\d+$"
+    },
+    {
+     "name": "fullscreen",
+     "check": "fullscreen",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] fullscreen=1 vm=<<game_vm>> generation=<<game_gen>> mode=\\d+$"
+    },
+    {
+     "name": "enter-game",
+     "check": "gameplay",
+     "settle": 5,
+     "actions": [
+      {
+       "sleep": 25
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      }
+     ]
+    },
+    {
+     "name": "svga-mode",
+     "check": "fullscreen",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] vbe_scanout vm=<<game_vm>> generation=<<game_gen>> width=800 height=600 bpp=8 pitch=\\d+ bytes=\\d+ provider=firmware$"
+    },
+    {
+     "name": "digital",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
+    },
+    {
+     "name": "opl",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
+    },
+    {
+     "name": "gameplay",
+     "check": "gameplay",
+     "settle": 10,
+     "screen": {
+      "desktop": false
+     },
+     "note": "precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role"
+    },
+    {
+     "name": "play",
+     "check": "gameplay",
+     "timeout": 300,
+     "actions": [
+      {
+       "keys": [
+        "up",
+        "ctrl"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "mouse": {
+        "dx": 40,
+        "dy": -12,
+        "button": "left"
+       },
+       "pause": 1
+      },
+      {
+       "mouse": {
+        "dx": -40,
+        "dy": 12
+       },
+       "pause": 1
+      },
+      {
+       "sleep": 30
+      }
+     ]
+    },
+    {
+     "name": "quit",
+     "check": "exit",
+     "actions": [
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      }
+     ]
+    },
+    {
+     "name": "returned",
+     "check": "exit",
+     "timeout": 120,
+     "wait": "^\\[console\\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$"
+    },
+    {
+     "name": "cleanup",
+     "check": "cleanup",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<game_vm>> generation=<<game_gen>> result=0 data_loss=0 retained=0$"
+    },
+    {
+     "name": "desktop",
+     "check": "cleanup",
+     "settle": 3,
+     "dismiss_low_resources": "cleanup",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    }
+   ]
+  },
+  {
+   "id": "acc-dos-duke3d-svga-1024x768",
+   "kind": "acceptance",
+   "probe": "acceptance",
+   "profile": "qemu-t23",
+   "item": 3,
+   "title": "Duke Nukem 3D full screen, sound and gameplay VESA 1024x768x8",
+   "timeout": 2400,
+   "expected": {
+    "evidence_kind": "acceptance"
+   },
+   "dos_game": {
+    "title": "duke3d",
+    "role": "single",
+    "video_mode": [
+     1024,
+     768
+    ]
+   },
+   "forbid": [
+    "^\\[dosvm\\] create refused ",
+    "^\\[launch\\] name=dosbox pid=\\d+ error=",
+    "^\\[dosvm\\] fullscreen_(?:refused|transport_fault) vm=\\d+ ",
+    "^\\[dosvm\\] lifecycle stage=stop vm=\\d+ generation=\\d+ reason=[234] "
+   ],
+   "steps": [
+    {
+     "template": "boot",
+     "prefix": "b1",
+     "check": "boot",
+     "settle": 15
+    },
+    {
+     "name": "menu-refresh",
+     "check": "menu",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p"
+       ],
+       "pause": 1
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "esc",
+        "esc"
+       ]
+      }
+     ]
+    },
+    {
+     "name": "launch",
+     "check": "menu",
+     "actions": [
+      {
+       "keys": [
+        "ctrl+esc",
+        "p",
+        "g",
+        "ret",
+        "t",
+        "ret"
+       ],
+       "pause": 1
+      }
+     ],
+     "note": "Start > Programs > Games > Trial Duke Nukem 3D; the only Trial entry in this private overlay"
+    },
+    {
+     "name": "vm",
+     "check": "menu",
+     "timeout": 240,
+     "wait": "^\\[launch-stage\\] name=dosbox pid=(?P<game_pid>\\d+) stage=vm-create window=Duke\\ Nukem\\ 3D$"
+    },
+    {
+     "name": "graphics",
+     "check": "fullscreen",
+     "timeout": 900,
+     "wait": "^\\[dosvm\\] fullscreen_request vm=(?P<game_vm>\\d+) generation=(?P<game_gen>\\d+) mode=\\d+$"
+    },
+    {
+     "name": "fullscreen",
+     "check": "fullscreen",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] fullscreen=1 vm=<<game_vm>> generation=<<game_gen>> mode=\\d+$"
+    },
+    {
+     "name": "enter-game",
+     "check": "gameplay",
+     "settle": 5,
+     "actions": [
+      {
+       "sleep": 25
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 5
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 90
+      }
+     ]
+    },
+    {
+     "name": "svga-mode",
+     "check": "fullscreen",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] vbe_scanout vm=<<game_vm>> generation=<<game_gen>> width=1024 height=768 bpp=8 pitch=\\d+ bytes=\\d+ provider=firmware$"
+    },
+    {
+     "name": "digital",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> play_dma=[15] hz=[1-9]\\d* units=[1-9]\\d*$"
+    },
+    {
+     "name": "opl",
+     "check": "sound",
+     "since": "boot",
+     "timeout": 120,
+     "wait": "^\\[vm-audio\\] vm=<<game_vm>> gen=<<game_gen>> opl_writes=[1-9]\\d* key_writes=[1-9]\\d*$"
+    },
+    {
+     "name": "gameplay",
+     "check": "gameplay",
+     "settle": 10,
+     "screen": {
+      "desktop": false
+     },
+     "note": "precheck replaces this screen with the lead-reviewed gameplay region/hash for this image and role"
+    },
+    {
+     "name": "play",
+     "check": "gameplay",
+     "timeout": 300,
+     "actions": [
+      {
+       "keys": [
+        "up",
+        "ctrl"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "mouse": {
+        "dx": 40,
+        "dy": -12,
+        "button": "left"
+       },
+       "pause": 1
+      },
+      {
+       "mouse": {
+        "dx": -40,
+        "dy": 12
+       },
+       "pause": 1
+      },
+      {
+       "sleep": 30
+      }
+     ]
+    },
+    {
+     "name": "quit",
+     "check": "exit",
+     "actions": [
+      {
+       "keys": [
+        "esc"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 4
+      },
+      {
+       "keys": [
+        "up"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 2
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 3
+      },
+      {
+       "keys": [
+        "y"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      },
+      {
+       "keys": [
+        "ret"
+       ],
+       "pause": 1,
+       "hold": 0.2
+      },
+      {
+       "sleep": 8
+      }
+     ]
+    },
+    {
+     "name": "returned",
+     "check": "exit",
+     "timeout": 120,
+     "wait": "^\\[console\\] dosbox: program returned vm=<<game_vm>> generation=<<game_gen>> early=0$"
+    },
+    {
+     "name": "cleanup",
+     "check": "cleanup",
+     "timeout": 120,
+     "wait": "^\\[dosvm\\] lifecycle stage=cleanup vm=<<game_vm>> generation=<<game_gen>> result=0 data_loss=0 retained=0$"
+    },
+    {
+     "name": "desktop",
+     "check": "cleanup",
+     "settle": 3,
+     "dismiss_low_resources": "cleanup",
+     "screen": {
+      "geometry": [
+       1024,
+       768
+      ],
+      "desktop": true
+     }
+    }
+   ]
+  }
+ ]
+}

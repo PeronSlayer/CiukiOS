@@ -98,17 +98,31 @@ static uint32_t sample3d(unsigned stage,long double u,long double v,long double 
     unsigned filter=tc&3,max=tc>>12&15;
     CHECK(filter!=2 && ((tc>>3)&511)==((tc&4) ? 10 : 8)); /* pinned Mesa mip LOD offset */
     long double l=(tc&4) && rho>1 ? log2l(rho) : 0;
+    /* fx-t34 (T23 img34 kind=mip: level 3 at GL LOD 3.09/2.77/2.42):
+     * savage_mip models the SuperSavage, which adds MIPMAP LEVEL BIAS
+     * (RE046-B p. 190-191, S4.4 signed) to its LOD and samples the single
+     * level floor(LOD), without blending. Otherwise the chip is GL's. */
+    bool savage_mip=(tc&4) && sampling3d.savage_mip;
+    if (savage_mip && rho>1) { int bias=(int)((tc>>3)&511); if (bias>255) bias-=512; l+=bias/16.0L; }
     if (gpu3d.fullsize_qualified && gpu3d.fullsize_testing) l+=probe_lod_bias3d;
+    if (gpu3d.fullsize_testing && !gpu3d.precision_phase) l+=gate_lod_bias3d; /* fx-t31 */
+    /* Stage 0 only: the recorded words' green (stage 1, 0c/0d at row 0)
+     * fits its level 0 within one level; their red is the level-2 texel. */
+    bool eml_t23=!stage && !(tc&4) && sampling3d.eml_level && (u<0 || u>1 || v<0 || v>1);
+    if (eml_t23) l=sampling3d.eml_level; /* fx-t34: img34 profile model */
+    if (l<0) l=0;
     if (l>max) l=max;
-    unsigned level=filter==3 ? (unsigned)l : (unsigned)(l+.5L);
-    bool linear=filter!=0;
+    unsigned level=savage_mip || filter==3 ? (unsigned)l : (unsigned)(l+.5L);
+    bool linear=filter!=0 && !(eml_t23 && level);
     uint32_t out=0;
     for (unsigned shift=0;shift<32;shift+=8) {
         long double c=sample_channel3d(stage,level,u,v,shift,linear);
-        if (filter==3 && level<max) c=c*(1-(l-level))+sample_channel3d(stage,level+1,u,v,shift,true)*(l-level);
+        if (filter==3 && level<max && !savage_mip) c=c*(1-(l-level))+sample_channel3d(stage,level+1,u,v,shift,true)*(l-level);
         out|=(uint32_t)(c+.5L)<<shift;
     }
-    return out;
+    /* RE046-B ETT (MM4858C/90 bit 21). Mesa explicitly enables this
+     * for texture alpha testing/blending, as does ICD 6957d9e7. */
+    return (tc&0x00200000u) ? out : out|0xff000000u;
 }
 static unsigned argument3d(unsigned selector,bool second,uint32_t diffuse,uint32_t current,uint32_t tex,unsigned shift)
 {
@@ -134,7 +148,7 @@ static uint32_t combine3d(uint32_t diffuse,uint32_t current,uint32_t tex,unsigne
     uint32_t bc=m.reg[(0x4859c+stage*4)/4],out=0;
     /* Inversion, bias, diffuse postmultiply and shifts are not emitted. */
     CHECK(!(bc&0xe400c0e0u));
-    CHECK(!(m.reg[(0x4858c+stage*4)/4]&0xfff00000u));
+    CHECK(!(m.reg[(0x4858c+stage*4)/4]&0xffd00000u));
     for (unsigned shift=0;shift<32;shift+=8) {
         bool alpha=shift==24;
         unsigned ctl=alpha ? bc>>16 : bc;

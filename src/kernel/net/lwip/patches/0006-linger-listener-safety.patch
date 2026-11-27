@@ -1,0 +1,13 @@
+--- a/src/api/api_msg.c
++++ b/src/api/api_msg.c
+@@ -982,8 +982,8 @@
+     /* check linger possibilities before calling tcp_close */
+     err = ERR_OK;
+     /* linger enabled/required at all? (i.e. is there untransmitted data left?) */
+-    if ((conn->linger >= 0) && (conn->pcb.tcp->unsent || conn->pcb.tcp->unacked)) {
+-      if ((conn->linger == 0)) {
++    if ((tpcb->state != LISTEN) && (conn->linger >= 0) && (tpcb->unsent || tpcb->unacked)) {
++      if (conn->linger == 0) {
+         /* data left but linger prevents waiting */
+         tcp_abort(tpcb);
+         tpcb = NULL;

@@ -1,7 +1,7 @@
 /* F3-25: real bundled FAT16 coordinates and Quake 1.06 MZ header; sparse
  * sector transport, production disk/BIOS and assembled DOS validator.
  * No image construction or guest boot. SPDX-License-Identifier: GPL-2.0-only */
-#define QSTART_SECTORS 52656u
+#define QSTART_SECTORS (54u * 1024u * 1024u / 512u + 48u)
 #define QSTART_EXE_LBA 48089u
 static const uint8_t quake_mz_header[] = {
     0x4D,0x5A,0x00,0x00,0x04,0x00,0x00,0x00,0x20,0x00,0x28,0x00,
@@ -16,6 +16,7 @@ static void quake_base_sector(uint32_t lba, void *data)
     if (!lba) {
         memset(b, 0, 512); w16(b + 11, 512); b[13] = 8;
         w16(b + 14, 73); b[16] = 2; w16(b + 17, 512);
+        b[21]=0xf8; w16(b+24,63); w16(b+26,16);
         w16(b + 22, 128); w32(b + 32, DOSVM_SECTORS); w16(b + 510, 0xAA55);
     } else if (lba == 329 || lba == 377) {
         memset(b, 0, 512);
@@ -96,6 +97,19 @@ static void test_quake_start(void)
     memset(expected, 0x5A, sizeof(expected));
     CHECK(!dosvm_disk_write(v, 48128, expected) && !dosvm_disk_read(v, 48128, sector) && !memcmp(sector, expected, 512));
     CHECK(!dosvm_disk_read(v, 48129, sector)); quake_sector_check(sector, 48129);
+    /* Full-width keys: these windows alias if a byte offset is truncated
+     * at the old 16 MiB resident-cache capacity. Force LRU replacement
+     * across the whole cut base, then read each boundary again. */
+    for (unsigned pass=0;pass<2;pass++) {
+        for (unsigned mb=16;mb<=32;mb+=16) for (int delta=-1;delta<=1;delta++) {
+            uint32_t lba=mb*2048u+delta;
+            CHECK(!dosvm_disk_read(v,lba,sector)); quake_sector_check(sector,lba);
+        }
+        if (!pass) for (unsigned lba=0;lba<QSTART_SECTORS;lba+=DOSVM_READ_SECTORS) {
+            CHECK(!dosvm_disk_read(v,lba,sector));
+            if (lba!=48128) quake_sector_check(sector,lba);
+        }
+    }
     /* The real cut-image end is 48 sectors into its final cache window. */
     CHECK(!dosvm_disk_read(v, QSTART_SECTORS - 1, sector)); quake_sector_check(sector, QSTART_SECTORS - 1);
     CHECK(v->read_cache[v->read_recent].count == DOSVM_READ_SECTORS);
@@ -114,7 +128,8 @@ static void test_quake_start(void)
     v = create();
     CHECK(v->info.key.id == old.id && v->info.key.generation != old.generation);
     CHECK(!dosvm_disk_read(v, QSTART_EXE_LBA, sector) && sector[0] == QSTART_EXE_LBA % 251);
-    puts("f3-25 disk: FAT16 root=329 data=361 exe=48089 clusters=99; BIOS window crossing, COW overwrite, EOF=52656, image/generation isolation PASS");
+    puts("fx-quakepak disk: full-width 16/32 MiB keys, LRU eviction over 54 MiB, cut-base zero tail and image/generation isolation PASS");
+    puts("f3-25 disk: FAT16 root=329 data=361 exe=48089 clusters=99; BIOS window crossing, COW overwrite, image/generation isolation PASS");
 #ifdef CIUKI_DOSVM_GUEST_CPU
     bool accepted = quake_mz_accepts(v, header);
     printf("f3-25 EXEC: Quake header relocations=%u offset=%04x header_bytes=%u accepted=%u\n",

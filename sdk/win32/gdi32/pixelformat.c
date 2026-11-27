@@ -54,15 +54,71 @@ static PIXELFORMATDESCRIPTOR describe(int n,unsigned accelerated) {
   p.cGreenShift = (n & 1) ? 8 : 5;
   return p;
 }
+/* fx-hlplay-gl round 2: the colour depth of the full-screen mode this
+ * process set with ChangeDisplaySettings (or DirectDraw's SetDisplayMode,
+ * which USER records the same way); 0 with no such mode. Read fresh: a game
+ * calls ChoosePixelFormat right after its mode change. */
+static unsigned screen_depth(void) {
+  DWORD mode[3] = {0, 0, 0};
+  BOOL(W32API * full)(DWORD *) = 0;
+#ifdef W32_HOST_MODEL
+  full = w32_user_display_mode;
+#else
+  void *m = GetModuleHandleA("user32.dll");
+  full = m ? GetProcAddress(m, "w32_user_display_mode") : 0;
+#endif
+  if (!full || !full(mode))
+    return 0;
+  return mode[2] == 16 || mode[2] == 15 ? 16 : mode[2] >= 24 ? 32 : 0;
+}
+/* fx-hlplay-gl round 2 (lead decision 4): the formats the driver offers as
+ * accelerated are those of the current display depth, as a Windows 98 ICD
+ * offers them: its formats belong to the display mode, every other format
+ * is Microsoft's generic implementation (PFD_GENERIC_FORMAT). Applied while
+ * the program holds a full-screen mode it set: a program on the desktop
+ * (and WineD3D's adapter enumeration, made on the desktop before a game's
+ * mode change) keeps the driver's whole set, unchanged. A program in
+ * a 16 bpp mode therefore gets RGB565 formats from ChoosePixelFormat and
+ * sees only RGB565 formats accelerated when it enumerates them with
+ * DescribePixelFormat (Quake III's GLW_ChoosePFD skips generic formats), in
+ * a 32 bpp mode XRGB8888; neither is moved to the other depth by a second
+ * mode switch. The indices never change; a format of the other depth stays
+ * selectable (closest match) and renders, as Windows' generic formats do.
+ * Only a qualified driver's set is narrowed (no driver: nothing is
+ * accelerated and nothing is described generic, as before), and only when
+ * the driver accelerates some format of the current depth (an RGB565-only
+ * chip on a 32 bpp desktop keeps its RGB565 formats).
+ * Sources: Microsoft, ChoosePixelFormat ("the closest pixel format the
+ * device context supports"; a request for more colour bits than the device
+ * offers gets the depth it offers) and PIXELFORMATDESCRIPTOR
+ * (PFD_GENERIC_FORMAT, PFD_GENERIC_ACCELERATED); OpenGL FAQ 5.030
+ * "Microsoft Windows Specifics" (hardware acceleration depends on the
+ * desktop colour depth); Khronos forum "PixelFormat enumeration" (the
+ * accelerated formats enumerated have the colour depth of the current
+ * display mode). */
+static unsigned offered_formats(HDC h, struct dc *d, unsigned *depth_out) {
+  unsigned mask = accelerated_formats(h, d), depth = screen_depth(), same = 0;
+  for (int n = 0; depth && n < FORMAT_COUNT; n++)
+    if (formats[n].color == depth && (mask & (1u << n)))
+      same |= 1u << n;
+  if (depth_out)
+    *depth_out = depth;
+  return same ? same : mask;
+}
 int W32API DescribePixelFormat(HDC h, int n, unsigned size,
                                PIXELFORMATDESCRIPTOR *out) {
   GDI_GUARD;
-  if (!gdi_dc(h) || n < 1 || n > FORMAT_COUNT)
+  if (!gdi_dc(h))
+    return 0;
+  /* A NULL descriptor asks only for the count (WineD3D uses index zero). */
+  if (!out)
+    return FORMAT_COUNT;
+  if (n < 1 || n > FORMAT_COUNT)
     return 0;
   if (out) {
     if (size < 40)
       return 0;
-    *out = describe(n,accelerated_formats(h,gdi_dc(h)));
+    *out = describe(n,offered_formats(h,gdi_dc(h),0));
   }
   return FORMAT_COUNT;
 }
@@ -80,7 +136,7 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
     return 0;
   unsigned required = p->dwFlags & (PFD_DRAW_TO_WINDOW | PFD_DRAW_TO_BITMAP |
                                      PFD_SUPPORT_OPENGL | PFD_SUPPORT_GDI);
-  unsigned accelerated=accelerated_formats(h,gdi_dc(h));
+  unsigned depth_now=0, accelerated=offered_formats(h,gdi_dc(h),&depth_now);
   unsigned best_class=~0u;
   unsigned best_cost = ~0u;
   int best = 0;
@@ -99,7 +155,20 @@ int W32API ChoosePixelFormat(HDC h, const PIXELFORMATDESCRIPTOR *p) {
                                           p->cDepthBits ? p->cDepthBits : 16);
     unsigned stencil = precision_cost(candidate.cStencilBits, p->cStencilBits);
     unsigned cost = (color * 512 + depth) * 512 + stencil;
-    unsigned implementation=accelerated && !(accelerated&(1u<<(n-1))) ? 1u : 0u;
+    /* Accelerated first, then the mode's depth (also when no driver is
+     * qualified: the closest match to the display), then precision. */
+    unsigned implementation=accelerated && !(accelerated&(1u<<(n-1))) ? 4u : 0u;
+    if (depth_now && candidate.cColorBits != depth_now) implementation+=2u;
+    /* q3gl16: in a 16 bpp mode the hardware GL (Mesa) draws 16-bit colour
+     * with a 16-bit depth buffer. Mesa 7.11 savage_xmesa.c savageInitScreen
+     * (savageFillInModes(cpp*8, cpp==2 ? 16 : 24, ...)), mga_xmesa.c,
+     * r128_screen.c and i810screen.c pair an RGB565 screen with Z16 only;
+     * CiukiOS's Savage DRM refuses RGB565 with D24 (savage3d_owner.c
+     * mesa_open). The qualification above is the render3d encoder's, which
+     * may also be pending while the new mode's 3D admission runs, so a
+     * 24/32-bit depth request (Half-Life's hw.dll) took RGB565 D24 and
+     * fell to the CPU. Z16 ranks first among a 16 bpp mode's formats. */
+    if (depth_now == 16 && candidate.cColorBits == 16 && candidate.cDepthBits != 16) implementation++;
     if (implementation<best_class || (implementation==best_class && cost < best_cost)) {
       best_class=implementation;
       best_cost = cost;
@@ -166,13 +235,14 @@ BOOL W32API SwapBuffers(HDC h) {
  * (W32_DISPLAY_GAMMA). The composed desktop of a windowed program has no
  * device ramp. So the ramp exists while USER reports a full-screen display
  * mode for this process and a presenter (opengl32/ddraw) has registered that
- * it applies the ramp on its lease (w32_gdi_gamma_presenter); otherwise both
+ * it applies the ramp on its lease (w32_gdi_gamma_presenter), with no active
+ * GPU presenter lacking device-ramp support; otherwise both
  * calls fail with ERROR_NOT_SUPPORTED and the program uses its own software
  * gamma (Quake III: "GAMMA: software w/ 0 overbright bits"). The presenter
  * reads the ramp and its serial with w32_gdi_gamma and sends it again after
  * every grant (the kernel resets the lease ramp to identity). */
 static uint16_t gamma_ramp[3][256];
-static DWORD gamma_serial, gamma_presenters;
+static DWORD gamma_serial, gamma_presenters, gamma_blockers;
 static int gamma_ready;
 static int display_full_screen(void) {
   DWORD mode[3] = {0, 0, 0};
@@ -198,7 +268,7 @@ static int gamma_device(HDC h, const void *ramp) {
     SetLastError(87);
     return 0;
   }
-  if (!gamma_presenters || !display_full_screen()) {
+  if (!gamma_presenters || gamma_blockers || !display_full_screen()) {
     SetLastError(50); /* ERROR_NOT_SUPPORTED */
     return 0;
   }
@@ -243,6 +313,14 @@ DWORD W32API GDI_GAMMA_SEAM w32_gdi_gamma_presenter(BOOL on) {
   else if (gamma_presenters)
     gamma_presenters--;
   return gamma_presenters;
+}
+/* A direct GPU presenter without a qualified device-ramp path prevents
+ * advertising software lease gamma as hardware device gamma. */
+DWORD W32API GDI_GAMMA_SEAM w32_gdi_gamma_blocker(BOOL on) {
+  GDI_GUARD;
+  if(on) gamma_blockers++;
+  else if(gamma_blockers) gamma_blockers--;
+  return gamma_blockers;
 }
 /* Copies the current ramp (identity until SetDeviceGammaRamp) into out
  * (768 WORDs, red, green, blue) and returns its serial (0: never set). */

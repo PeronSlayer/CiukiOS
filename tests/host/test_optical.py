@@ -201,6 +201,40 @@ class OpticalHarness(unittest.TestCase):
 
 
 class RootRecords(OpticalHarness):
+    def test_zero_serial_and_mounted_unicode_capability(self):
+        for joliet in (False,True):
+            with self.subTest(joliet=joliet):
+                manifest=root_record_fixture(self.directory,joliet=joliet)
+                image=Path(manifest['path']); data=bytearray(image.read_bytes())
+                # Cancel each byte lane in the selected descriptor's unused
+                # application area. A valid zero checksum must not fall back
+                # to the nonzero PVD identity.
+                offset=(17 if joliet else 16)*BLOCK
+                for lane in range(4):
+                    data[offset+1024+lane]=(-sum(data[offset+lane:offset+BLOCK:4]))&255
+                image.write_bytes(data)
+                output=self.check_image(manifest)
+                self.assertIn('VOLUME\tserial=0\tflags='+str(0x80004 if joliet else 0x80000),output)
+
+    def test_recording_timestamp_reaches_native_stat_and_handle(self):
+        a=root_record_fixture(self.directory)
+        p=Path(a['path']); original=p.read_bytes()
+        # 2000-01-02 04:04:06 at UTC+01:00 -> 03:04:06 UTC. Also cover
+        # negative offsets and an unspecified/invalid optional calendar.
+        for date,expected in ((bytes([100,1,2,4,4,6,4]),125912558460000000),
+                              (bytes([100,1,2,2,4,6,252]),125912558460000000),
+                              (bytes(7),0),(bytes([100,2,30,4,4,6,0]),0)):
+            data=bytearray(original)
+            for descriptor in descriptors(data):
+                if data[descriptor] in (1,2):
+                    for record in directory_records(data,descriptor): data[record+18:record+25]=date
+            p.write_bytes(data)
+            output=self.check_image(a)
+            stamps=[line.split('\t') for line in output.splitlines() if line.startswith('T\t')]
+            self.assertTrue(stamps)
+            for stamp in stamps:
+                self.assertEqual(tuple(map(int,stamp[2:])),(expected,0x2822 if expected else 0,0x1883 if expected else 0))
+
     def test_reserved_directory_flags_are_diagnostic(self):
         for joliet in (False,True):
             a=root_record_fixture(self.directory,(),joliet)
@@ -557,5 +591,44 @@ class OpticalDrives(unittest.TestCase):
                 disks=[d for d in drives if '.img,' in d]
                 self.assertEqual(len(disks),len(case['fixtures'])-1)
                 self.assertTrue(all(f'index={n},' in d for n,d in zip(range(1,3),disks)))
+
+class LargeMedium(unittest.TestCase):
+    """fx-cdread: the T23 INSTALL.EXE (625,753,278 bytes) and 4 GiB files
+    through the production fs_port/blkreq/cache/fs_ro/iso9660/vfs path on a
+    generated 8,000,000-block medium whose blocks name their LBA
+    (tests/host/fs/test_cd_large_read.c); removal of the disc mid-file, a bad
+    block and cache aliasing. No image file is written."""
+    CASES={'scp':'PASS fx-cdread scp: 625753278 bytes in 2048- and 65,535-byte reads, LBA 15000..320543',
+           'offsets':'PASS fx-cdread offsets:','multi':'PASS fx-cdread multi:',
+           'eject':'PASS fx-cdread eject:','eject-io':'PASS fx-cdread eject-io:',
+           'badblock':'PASS fx-cdread badblock:','aliasing':'PASS fx-cdread aliasing: 6000 random reads, cache 4096 KiB'}
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which('clang'): raise unittest.SkipTest('optical host compiler absent')
+        out=ROOT/'build/host/optical'
+        out.mkdir(parents=True,exist_ok=True)
+        cls.binary=out/'test_cd_large_read'
+        sources=['tests/host/fs/test_cd_large_read.c','src/kernel/fs/fs_port.c','src/kernel/fs/blkreq.c','src/kernel/fs/cache.c',
+                 'src/kernel/fs/path.c','src/kernel/fs/fat.c','src/kernel/fs/vfs.c',
+                 'src/kernel/fs/fs_ro.c','src/kernel/fs/iso9660.c','src/kernel/lib/sha256.c']
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-fsanitize=address,undefined',
+                        '-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-pthread','-Isrc/kernel/include','-Isrc/kernel/fs',
+                        *sources,'-o',str(cls.binary)],cwd=ROOT,check=True,capture_output=True)
+
+    def test_cases(self):
+        for case,line in self.CASES.items():
+            with self.subTest(case=case):
+                result=subprocess.run([str(self.binary),case],capture_output=True,text=True,timeout=600,
+                                      env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1'})
+                self.assertEqual(result.returncode,0,result.stdout[-4000:]+'\n'+result.stderr[-4000:])
+                self.assertIn(line,result.stdout)
+                self.assertNotIn('FAIL',result.stderr)
+
+    def test_eject_reaches_no_empty_drive(self):
+        result=subprocess.run([str(self.binary),'eject'],capture_output=True,text=True,timeout=600,
+                              env={**os.environ,'ASAN_OPTIONS':'detect_leaks=0','UBSAN_OPTIONS':'halt_on_error=1'})
+        self.assertEqual(result.returncode,0,result.stderr[-4000:])
+        self.assertIn('COUNTERS\treads=',result.stdout)
+        self.assertIn('\tafter_removal=0',result.stdout)
 
 if __name__=='__main__':unittest.main()

@@ -22,6 +22,7 @@
 #include "accounts.h"
 #include "kernel_sys.h"
 #include "wire.h"
+#include "../../src/shared/native_locations.h"
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
 #include <errno.h>
@@ -34,6 +35,21 @@
 #define OWNER_ROLE 4u
 #define QUERY_BYTES 160u
 #define RPC_TIMEOUT_MS 5000u /* CIUKI_SECURITY_SERVICE_TIMEOUT_MS */
+/* fx-ownertimeout: an exchange the kernel OWNER has admitted is worked on by
+ * PID 1 until it replies; the kernel's own 5 s bound covers only admission
+ * and reply draining (src/kernel/proc/channel.c channel_security_timeout:
+ * an unadmitted request is revoked, and every receive here runs that check,
+ * so a request PID 1 never took ends in ESRCH at about 5 s). Batch
+ * operations 1..7, ORPHANS (owner_recover) and SNAPSHOT hash the staged
+ * profile trees (owner_manifest_validate: RESERVE twice, PREPARE, COMMIT,
+ * recovery), each digest up to four bounded passes, the later ones under
+ * the drive's writer turn (fx-ownerlivelock). On a busy boot under TCG that
+ * is well beyond 5 s, and a client that gave up at 5 s abandoned a
+ * reservation the kernel completed anyway. Those operations keep waiting
+ * while the link stays live, bounded by OWNER_WORK_TIMEOUT_MS; the wait is
+ * sliced so a revoked link is seen promptly. */
+#define OWNER_WORK_TIMEOUT_MS 60000u
+#define RPC_WAIT_SLICE_MS 250u
 #define STAGING_ROOT "/System/Security/Staging"
 #define SNAPSHOT_FILE "/System/Security/Owner/snapshot"
 #define TREE_NODES 8192u
@@ -64,6 +80,9 @@ static int link_connect(struct acct_owner_link *l)
     l->fd=out.endpoint_fd; l->endpoint=out.endpoint_generation; l->peer_pid=out.peer_pid;
     return 0;
 }
+/* fx-ownertimeout: the reply bound of one operation (see OWNER_WORK_TIMEOUT_MS). */
+static unsigned rpc_timeout_ms(unsigned op)
+{ return (op>=1 && op<=7) || op==Q_ORPHANS || op==Q_SNAPSHOT ? OWNER_WORK_TIMEOUT_MS : RPC_TIMEOUT_MS; }
 /* One request/reply exchange. A transport failure closes the link (the next
  * call reconnects); a status reply leaves it usable. Durable OWNER STATUS
  * resolves a reply lost after admission (contract 3.5). */
@@ -73,7 +92,8 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
     if (!n || n>CIUKI_SECURITY_SERVICE_BODY_MAX) return -EINVAL;
     int e=link_connect(l); if (e) return e;
     if (l->serial==UINT64_MAX) { link_close(l); return -EOVERFLOW; }
-    uint64_t id=++l->serial, deadline=acct_sys_monotonic_ms()+RPC_TIMEOUT_MS;
+    uint64_t id=++l->serial, started=acct_sys_monotonic_ms(), deadline=started+rpc_timeout_ms(op);
+    const char *phase="send"; size_t received=0;
     struct ciuki_message m;
     for (size_t at=0;at<n;) {
         memset(&m,0,sizeof(m)); uint8_t *h=m.data; size_t take=n-at>192?192:n-at;
@@ -85,13 +105,15 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
         if (e) goto fail;
         at+=take;
     }
+    phase="reply";
     size_t at=0, total=0; int first=1;
     while (first || at<total) {
         int got=acct_sys_channel_recv(l->fd,&m,0);
         if (got==-EAGAIN) {
             uint64_t now=acct_sys_monotonic_ms();
             if (now>=deadline) { e=-ETIMEDOUT; goto fail; }
-            int fds[1]={l->fd}, w=acct_sys_wait_readable(fds,1,(unsigned)(deadline-now));
+            uint64_t left=deadline-now; if (left>RPC_WAIT_SLICE_MS) left=RPC_WAIT_SLICE_MS;
+            int fds[1]={l->fd}, w=acct_sys_wait_readable(fds,1,(unsigned)left);
             if (w<0) { e=w; goto fail; }
             continue;
         }
@@ -103,15 +125,32 @@ static int rpc(struct acct_owner_link *l, unsigned op, const void *in, size_t n,
         int32_t status=(int32_t)a32(h+48);
         if (status) {
             if (status>0 || at || length || count) { e=-EIO; goto fail; }
+            char line[160];
+            snprintf(line,sizeof(line),"[accounts] OWNER refused op=%u phase=reply result=%d elapsed_ms=%llu",
+                     op,(int)status,(unsigned long long)(acct_sys_monotonic_ms()-started));
+            acct_sys_log(line);
             return status;
         }
         if (first) { total=length; first=0; if (total>cap) { e=-EIO; goto fail; } }
         else if (total!=length) { e=-EIO; goto fail; }
         if (count>total-at || (!count && total)) { e=-EIO; goto fail; }
-        memcpy((uint8_t *)out+at,h+64,count); at+=count;
+        memcpy((uint8_t *)out+at,h+64,count); at+=count; received=at;
     }
     *used=at; return 0;
 fail:
+    if (e==-ETIMEDOUT) {
+        /* Identify the blocked protocol step without logging credentials or
+         * account contents. The management audit alone only says CREATE. */
+        char line[160];
+        snprintf(line,sizeof(line),"[accounts] OWNER timeout op=%u phase=%s request_bytes=%u received_bytes=%u elapsed_ms=%llu",
+                 op,phase,(unsigned)n,(unsigned)received,(unsigned long long)(acct_sys_monotonic_ms()-started));
+        acct_sys_log(line);
+    } else {
+        char line[160];
+        snprintf(line,sizeof(line),"[accounts] OWNER transport op=%u phase=%s result=%d elapsed_ms=%llu",
+                 op,phase,e,(unsigned long long)(acct_sys_monotonic_ms()-started));
+        acct_sys_log(line);
+    }
     link_close(l); return e;
 }
 static int query(struct acct_owner_link *l, unsigned op, uint64_t volume, uint32_t uid, uint64_t transaction,
@@ -125,15 +164,28 @@ static int query(struct acct_owner_link *l, unsigned op, uint64_t volume, uint32
     if (path) { size_t n=strlen(path); if (n>=64) return -ENAMETOOLONG; memcpy(q+80,path,n); }
     size_t used=0; int e=rpc(l,op,q,sizeof(q),reply,QUERY_BYTES,&used);
     if (!e && (used!=QUERY_BYTES || a32(reply)!=1 || a32(reply+4)!=QUERY_BYTES || a32(reply+8)!=op ||
-               a32(reply+12)>2 || (op!=Q_IDENTITY && a64(reply+16)!=volume) || !azero(reply+136,24))) e=-EIO;
+               a32(reply+12)>2 || (op!=Q_IDENTITY && a64(reply+16)!=volume) ||
+               /* fx-layout R3-5: only IDENTITY carries the volume's layout (0 or 1) at 136 */
+               (op==Q_IDENTITY?a32(reply+136)>1:a32(reply+136)!=0) || !azero(reply+140,20))) e=-EIO;
     return e;
 }
 int acct_owner_kernel_identity(struct acct_owner_link *l, uint64_t *volume, uint32_t *store_open)
 {
     uint8_t r[QUERY_BYTES]; int e=query(l,Q_IDENTITY,0,0,0,0,0,NULL,NULL,r);
     if (!e && !a64(r+16)) e=-EIO;
-    if (!e) { l->volume=a64(r+16); if (volume) *volume=l->volume; if (store_open) *store_open=a32(r+12); }
+    if (!e) {
+        l->volume=a64(r+16); l->layout=a32(r+136); l->identified=1;
+        if (volume) *volume=l->volume; if (store_open) *store_open=a32(r+12);
+    }
     return e;
+}
+/* The kernel decides the layout once, at the system volume's mount; one
+ * answered IDENTITY is kept for the life of this service process. */
+static int k_layout(void *ctx)
+{
+    struct acct_owner_link *l=ctx;
+    if (!l->identified) { int e=acct_owner_kernel_identity(l,NULL,NULL); if (e) return e; }
+    return (int)l->layout;
 }
 
 /* ---- acct_owner callbacks ---- */
@@ -184,6 +236,37 @@ static int read_whole(const struct acct_tree_io *t, const char *path, uint8_t *p
         at+=got;
     }
     return 0;
+}
+static int k_profile_names(void *ctx,const char *root,uint8_t short_name[11],char old_root[64])
+{
+    struct acct_owner_link *l=ctx;const struct acct_tree_io *t=l->tree;
+    if(!t->short_name || !nl_location_native_path(root)) return -EINVAL;
+    memset(old_root,0,64);
+    int e=t->short_name(t->ctx,root,short_name);if(e) return e;
+    const char *marker="/System/Update/NATIVE.LAY";int directory=0;uint64_t n=0;
+    e=t->inspect(t->ctx,marker,&directory,&n);if(e) return e;
+    if(directory || n<25 || n>65536) return -EIO;
+    char *text=malloc((size_t)n+1);if(!text) return -ENOMEM;
+    e=read_whole(t,marker,(uint8_t *)text,(size_t)n);text[n]=0;
+    if(!e && (memcmp(text,"CIUKI-NATIVE-LAYOUT 1\n",22) || memchr(text,0,(size_t)n))) e=-EIO;
+    for(char *line=text;!e && *line;) {
+        char *end=strchr(line,'\n');if(!end) { e=-EIO;break; }*end=0;
+        char *tab=NULL;
+        if(!strncmp(line,"view\t/Windows/Profiles/",23)) {
+            char *target=strchr(line+5,'\t');
+            if(!target) { e=-EIO;break; }tab=target;*target++=0;
+            const char *source=line+5;
+            if(!strcmp(target,root) && !strchr(source+18,'/')) {
+                size_t length=strlen(source);
+                if(length>=64 || (old_root[0] && strcmp(old_root,source))) { e=-EIO;break; }
+                memcpy(old_root,source,length+1);
+            }
+        }
+        if(tab) *tab='\t';*end='\n';
+        line=end+1;
+    }
+    if(!e) e=t->profile_fixup?t->profile_fixup(t->ctx,root,text,(size_t)n):-ENOSYS;
+    free(text);return e;
 }
 /* The candidate image goes through OWNER's SYSTEM-only snapshot file; the
  * reply's size and digest authenticate the bytes read back here. */
@@ -383,9 +466,48 @@ static int copy_tree(const struct acct_tree_io *t, const char *from, const char 
 }
 /* The window server's profile shell folders (apps/w32srv/storage.c
  * profile_folders) and the protected Settings anchor (k06 personal hive,
- * w32srv Settings/Win32, k05 Settings/DOS). */
-static const char *const skeleton[]={ "Application Data", "Documents", "Documents/Desktop", "Favorites", "Recent",
+ * w32srv Settings/Win32, k05 Settings/DOS). fx-deskbasics: the complete
+ * standard set of apps/desktop/profile_folders.h, including My Documents'
+ * Pictures, Music and Videos that the desktop and Start menu open; the
+ * session desktop repairs the same set at logon. Parents precede children. */
+static const char *const skeleton[]={ "Application Data", "Documents", "Documents/Desktop", "Documents/Pictures",
+    "Documents/Music", "Documents/Videos", "Favorites", "Recent",
     "SendTo", "Settings", "Start Menu", "Start Menu/Programs", "Start Menu/Programs/StartUp", "Templates" };
+/* fx-layout R3-6: the native folder set of a profile below /CiukiOS/Users
+ * (native-layout-contract.md folder IDs; the suffixes come from the shared
+ * table). Intermediate folders without an ID of their own are created too. */
+static const uint8_t native_folders[]={ 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+    23, 24, 25, 26, 27, 28, 29, 30, 31, 32 };
+#define NATIVE_DIRECTORIES 40u
+#define NATIVE_RELATIVE 64u
+static int stage_native(const struct acct_tree_io *t, const char *staged)
+{
+    char (*list)[NATIVE_RELATIVE]=calloc(NATIVE_DIRECTORIES,NATIVE_RELATIVE);
+    if (!list) return -ENOMEM;
+    unsigned count=0; int e=0;
+    for (unsigned i=0;!e && i<sizeof(native_folders);i++) {
+        const char *suffix=nl_name_profile_suffix(native_folders[i],true);
+        if (!suffix || suffix[0]!='/' || strlen(suffix)>=NATIVE_RELATIVE) { e=-EIO; break; }
+        const char *relative=suffix+1;
+        for (const char *end=relative;!e && end;) {
+            end=strchr(end+1,'/');
+            size_t n=end?(size_t)(end-relative):strlen(relative);
+            unsigned at=0; while (at<count && (strlen(list[at])!=n || memcmp(list[at],relative,n))) at++;
+            if (at<count) continue;
+            if (count==NATIVE_DIRECTORIES) { e=-ENOSPC; break; }
+            memcpy(list[count++],relative,n);
+        }
+    }
+    for (unsigned i=0;!e && i<count;i++) {
+        char path[TREE_PATH]; e=join(path,staged,list[i]);
+        if (!e) { e=t->mkdir(t->ctx,path); if (e==-EEXIST) e=-EIO; }
+    }
+    for (unsigned i=count;!e && i;i--) {
+        char path[TREE_PATH]; e=join(path,staged,list[i-1]); if (!e) e=t->sync(t->ctx,path);
+    }
+    free(list);
+    return e;
+}
 static int stage_fresh(const struct acct_tree_io *t, const char *staged)
 {
     int e=0;
@@ -426,17 +548,24 @@ static void prune_staging(const struct acct_tree_io *t, const char *current)
 }
 static void staged_path(char out[64], uint64_t g, uint32_t uid)
 { snprintf(out,64,STAGING_ROOT "/g%016llx/p%08x",(unsigned long long)g,(unsigned)uid); }
-static int parse_old(const char *root, uint32_t *old)
+/* A retained G32 root: the legacy numeric root of a nonzero old id. */
+static int parse_old(const char root[64], uint32_t *old)
 {
-    static const char prefix[]="/Windows/Profiles/u";
-    if (strncmp(root,prefix,sizeof(prefix)-1) || strlen(root)!=sizeof(prefix)-1+8) return -EINVAL;
-    uint32_t v=0;
-    for (const char *p=root+sizeof(prefix)-1;*p;p++) {
-        unsigned d=*p>='0' && *p<='9'?(unsigned)(*p-'0'):*p>='a' && *p<='f'?(unsigned)(*p-'a'+10):16u;
-        if (d==16) return -EINVAL;
-        v=v<<4|d;
-    }
-    *old=v; return v?0:-EINVAL;
+    uint32_t id=0; int e=acct_profile_root_legacy_id(root,&id);
+    if (!e && !id) e=-EINVAL;
+    if (!e) *old=id;
+    return e;
+}
+/* The users folder itself exists on every layout-1 volume; it is created
+ * only where it is missing (a volume no account has used yet). */
+static int native_parent(const struct acct_tree_io *t, const char *root)
+{
+    char parent[64]; const char *leaf=strrchr(root,'/');
+    if (!leaf || leaf==root) return -EINVAL;
+    memcpy(parent,root,(size_t)(leaf-root)); parent[leaf-root]=0;
+    int directory=0; uint64_t size=0; int e=t->inspect(t->ctx,parent,&directory,&size);
+    if (e==-ENOENT) return make_parents(t,parent);
+    return e?e:directory?0:-ENOTDIR;
 }
 static int k_tree_digest(void *ctx, uint64_t transaction, uint32_t uid, uint8_t digest[32]);
 static int k_stage(void *ctx, const struct acct_owner_request *q, void *manifest, size_t capacity, size_t *bytes)
@@ -459,16 +588,22 @@ static int k_stage(void *ctx, const struct acct_owner_request *q, void *manifest
     for (unsigned i=0;!e && i<q->count;i++) {
         const struct acct_owner_binding *b=&q->bindings[i]; uint8_t *r=p+64+256*i;
         char staged[64], fresh[64]; staged_path(staged,q->transaction,b->uid);
-        snprintf(fresh,sizeof(fresh),"/Windows/Profiles/u%08x",(unsigned)b->uid);
+        /* fx-layout R3-6: a native root is always a new allocation of a
+         * layout-1 volume and receives the native folder set; a legacy root
+         * is new when it is this uid's own numeric root, else a retained one. */
+        int native=nl_location_native_root(b->root);
+        e=acct_profile_root(0,b->uid,NULL,NULL,fresh);
         uint32_t old=0, flags=1;
-        if (b->action==ACCT_OWNER_CREATE && strcmp(b->root,fresh)) {
+        if (e) break;
+        if (b->action==ACCT_OWNER_CREATE && !native && strcmp(b->root,fresh)) {
             /* Enrollment retains the G32 root: its proven old tree is staged. */
             e=parse_old(b->root,&old); flags=2;
             if (!e) e=copy_tree(t,b->root,staged,0);
         } else {
             e=t->mkdir(t->ctx,staged);
-            if (!e && b->action==ACCT_OWNER_CREATE) e=stage_fresh(t,staged);
+            if (!e && b->action==ACCT_OWNER_CREATE) e=native?stage_native(t,staged):stage_fresh(t,staged);
             if (!e) e=t->sync(t->ctx,staged);
+            if (!e && b->action==ACCT_OWNER_CREATE && native) e=native_parent(t,b->root);
         }
         w32(r,b->uid); w32(r+4,old); w32(r+8,b->action); w32(r+12,flags);
         memcpy(r+16,b->root,strlen(b->root));
@@ -530,7 +665,7 @@ int acct_owner_kernel(struct acct_owner_link *l, const struct acct_tree_io *tree
     *out=(struct acct_owner){ .ctx=l, .real=1, .authenticate=k_authenticate, .generation=k_generation,
         .binding=k_binding, .root_occupied=k_root_occupied, .stage=k_stage, .tree_digest=k_tree_digest,
         .validate_stage=k_validate_stage, .snapshot=k_snapshot, .recover_orphans=k_recover_orphans,
-        .checkpoint_floor=k_checkpoint_floor, .call=k_call };
+        .checkpoint_floor=k_checkpoint_floor, .call=k_call, .layout=k_layout, .profile_names=k_profile_names };
     return 0;
 }
 
@@ -541,7 +676,10 @@ int acct_dos_saves_migrate(const struct acct_tree_io *t, const char *profile_roo
     unsigned done=0, left=0;
     if (moved) *moved=0;
     if (kept) *kept=0;
-    if (!t || !profile_root || strncmp(profile_root,"/Windows/Profiles/",18)) return -EINVAL;
+    if (!t || !profile_root) return -EINVAL;
+    size_t length=strlen(profile_root); if(length>=64) return -EINVAL;
+    char committed[64]={0}; memcpy(committed,profile_root,length);
+    if(!acct_profile_root_valid(committed)) return -EINVAL;
     int directory=0; uint64_t size=0;
     int e=t->inspect(t->ctx,DOS_LEGACY_STORE,&directory,&size);
     if (e==-ENOENT) return 0;

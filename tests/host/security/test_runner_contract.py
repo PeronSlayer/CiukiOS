@@ -12,6 +12,7 @@ Run: python3 -B -m unittest discover -s tests/host/security -p test_runner_contr
 """
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -31,6 +32,20 @@ import test_acceptance as ta  # noqa: E402  (FakeQMP, drive, case, ppm: helpers 
 OUT = ROOT / 'build/host/security/runner-contract'
 CLANG = ['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
          '-fsanitize=address,undefined', '-fno-sanitize-recover=all']
+
+# Beta gates merged after the original four-boot budget census. Keep their
+# individual existing ceilings explicit; they cannot spend baseline slack.
+_BETA_CASE_TIMEOUTS = {
+    **dict.fromkeys(('beta-download-small', 'beta-download-large', 'beta-download-chunked',
+                     'beta-download-cancel', 'beta-download-truncated', 'beta-download-duplicate',
+                     'beta-download-denied', 'beta-download-full', 'beta-download-cancel-save'), 180),
+    **dict.fromkeys(('acc-indexed-ddraw-320', 'acc-indexed-ddraw-640'), 900),
+    'acc-dos-extenders': 600,
+    **dict.fromkeys(('acc-https-trusted', 'acc-https-wrong-host', 'acc-https-untrusted',
+                     'acc-https-expired', 'acc-https-future', 'acc-https-malformed-chain',
+                     'acc-https-bad-clock', 'acc-https-entropy-unready'), 300),
+    'acc-win16-install': 2400,   # fx-betacases (beta item 12): a 16-bit setup and its program from a CD
+}
 
 
 def load(name):
@@ -118,11 +133,36 @@ class SuiteWiring(unittest.TestCase):
         self.assertEqual(case['resets'], 1)
         self.assertEqual([s['wait_event'] for s in steps.values() if 'wait_event' in s], ['RESET', 'SHUTDOWN'])
         total = sum(c['timeout'] for c in self.acc['cases'])
-        # Games, LAN guests (f6-28), and installer/sound setup (fx-games20c)
-        # retain their separate 2,400 s bounds.
-        extra = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-install-')]
-        self.assertTrue(all(c['timeout'] <= 2400 for c in extra))
-        self.assertLessEqual(total, 7200 * 4 + 2400 * len(extra))
+        # Games and LAN guests (f6-28) retain their separate 2,400 s bounds. An
+        # installer/sound setup replay (fx-games20c) is bounded by its promoted
+        # run (lead 2026-10-30): min(7200, max(2400, ceil(1.5 * measured_seconds)));
+        # a pending one keeps 2,400 s.
+        # fx-accuninst: each uninstall case is one more bounded run (2,400 s).
+        games = [c for c in self.acc['cases'] if 'dos_game' in c or 'guests' in c or c['id'].startswith('acc-uninstall-')]
+        installs = [c for c in self.acc['cases'] if c['id'].startswith('acc-install-')]
+        self.assertTrue(all(c['timeout'] <= 2400 for c in games))
+        for case in installs:
+            with self.subTest(case=case['id']):
+                if 'dos_install' in case:
+                    measured = case['dos_install']['measured_seconds']
+                    self.assertEqual(case['timeout'], min(7200, max(2400, math.ceil(1.5 * measured))))
+                else:
+                    self.assertLessEqual(case['timeout'], 2400)
+        extras = {c['id']: c for c in self.acc['cases'] if c['id'] in _BETA_CASE_TIMEOUTS}
+        self.assertEqual(set(extras), set(_BETA_CASE_TIMEOUTS))
+        for name, limit in _BETA_CASE_TIMEOUTS.items():
+            self.assertLessEqual(extras[name]['timeout'], limit, name)
+        self.assertLessEqual(total, 7200 * 4 + 2400 * len(games) +
+                             sum(c['timeout'] for c in installs) + sum(_BETA_CASE_TIMEOUTS.values()))
+
+    def test_beta_case_timeouts_cannot_spend_baseline_slack(self):
+        for name, excessive in (('beta-download-small', 181), ('acc-indexed-ddraw-320', 901),
+                                ('acc-dos-extenders', 601), ('acc-https-trusted', 301)):
+            with self.subTest(case=name):
+                altered = dict(self.acc, cases=[dict(c) for c in self.acc['cases']])
+                next(c for c in altered['cases'] if c['id'] == name)['timeout'] = excessive
+                with patch.object(self, 'acc', altered), self.assertRaises(AssertionError):
+                    self.test_owner_security_items_in_acc_t23()
 
     def test_contract_cases_are_covered(self):
         """SU-01..14 and each runtime case the directive names have a case or a
@@ -268,7 +308,7 @@ class RecordFormats(unittest.TestCase):
                    line('[logon] authenticated uid=', ['u'], u=1001))
         self.match(acceptance.logon_steps('bob', 'c', 'Bob', 'x' * 8)[3]['wait'][0],
                    line('[logon] session %u created uid=', ['s', 'u'], s=2, u=1001), bob_uid='1001')
-        self.match(acceptance.logon_steps('bob', 'c', 'Bob', 'x' * 8)[3]['wait'][2],
+        self.match(acceptance.logon_steps('bob', 'c', 'Bob', 'x' * 8)[4]['wait'][1],
                    line('[logon] session %u running uid=', ['s', 'u', 'ms'], s=2, u=1001, ms=812), bob_session='2', bob_uid='1001')
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'autologon-requested')['pattern'],
                    line('[logon] automatic logon requested'))
@@ -338,6 +378,14 @@ class RecordFormats(unittest.TestCase):
         self.assertIn('"admin" : groups == ACCT_GUEST ? "guest" : groups ? "standard"', types)
         self.match(self.steps['guest-pw-done']['wait'], line.replace('create', 'password').replace('1001', '501').replace('standard', 'guest'))
         self.match(self.steps['cp1-pw-done']['wait'], line.replace('create', 'password').replace('1001', '1000').replace('standard', 'admin'))
+        # fx-acc10 (run 0d64560f): User Accounts resets another account's
+        # password and turns it on through UPDATE (wire 4) with one selector;
+        # the record names the selector's operation, as the case waits for.
+        self.match(self.steps['guest-on-done']['wait'], line.replace('create', 'enable').replace('1001', '501').replace('standard', 'guest'))
+        self.assertIn('acct_audit_operation(q), s->active.subject.uid', types)
+        client = (ROOT / 'apps/control/accounts_client.c').read_text()
+        self.assertIn('else flags=SEL_PASSWORD;', client)
+        self.assertIn('case CPA_ENABLE: flags=SEL_ENABLE', client)
         opened = '[user 6] ' + render('apps/accounts/server.c', 'open; account database available')
         self.match(self.sec['su-13-crash']['assertions'][0]['pattern'], '[user 6] [accounts] open; account database available')
         self.assertIn('open; account database available', opened)
@@ -348,7 +396,7 @@ class RecordFormats(unittest.TestCase):
         self.match(self.steps['saver-start']['wait'][1], start)
         self.match(next(a for a in self.acc['assertions'] if a['name'] == 'saver-locked-before-desktop')['pattern'], wake)
         launch = '[user 7] ' + render('apps/desktop/desktop.c', 'launch name=%.40s pid=', ['n', 'p', 'e'], n='sectest', p=42, e=0)
-        self.match(self.steps['stbob-done']['wait'][0], launch)
+        self.match(next(a for a in self.acc['assertions'] if a['name'] == 'stbob-launched')['pattern'], launch)
         self.match(self.steps['cp1-window']['wait'][0], launch.replace('sectest', 'control'))
         focus = '[user 7] ' + render('apps/desktop/input.c', 'focus pid=', ['pid', 'w', 'titled', 'internal', 'app'],
                                      pid=42, w=3, titled=1, internal=0, app='control')
@@ -369,9 +417,13 @@ class RecordFormats(unittest.TestCase):
         self.assertEqual(begin, '[console] sectest begin version=1 uid=1001 gid=545 session=3 groups=545 role=standard '
                                 'expect=standard profile=u000003e9 result=0 verdict=pass')
         done = self.steps['stbob-done']
-        self.match(done['wait'][1], begin, newbob_uid='1001')
+        self.match(done['wait'][0], begin, newbob_uid='1001')
         end = '[console] ' + render(source, 'sectest end role=', ['role', 'c', 'p', 'f', 's'], role='standard', c=13, p=13, f=0, s=0)
-        self.match(done['wait'][2], end)
+        self.match(done['wait'][1], end)
+        # sectest may print begin before the desktop logs the completed spawn
+        # (acc-t23 run 92201630): the launch is an assertion over the step range.
+        launched = next(a for a in self.acc['assertions'] if a['name'] == 'stbob-launched')
+        self.assertEqual((launched['from'], launched['to'], launched['min']), ('stbob-type', 'stbob-done', 1))
         failed = '[console] ' + render(source, 'sectest check=%s expect=%s result=%d verdict=%s reason=',
                                        ['c', 'e', 'r', 'v', 'why'], c='programs', e='deny', r=0, v='fail', why='allowed')
         self.assertRegex(failed, pattern(done['fail'][2]))
@@ -449,8 +501,8 @@ class Replay(unittest.TestCase):
                   '[user 5] [logon] session 1 created uid=1000',
                   '[security] session 1 w32srv pid=7 pgid=7 uid=1000 gid=545 groups=544,545',
                   '[security] session 1 desktop pid=8 pgid=8 uid=1000 gid=545 groups=544,545',
-                  '[user 5] [logon] session 1 running uid=1000 start_ms=900',
-                  '[user 9] [desktop] display start mode=280 1024x768x32 saved=0 safe=0']
+                  '[user 9] [desktop] display start mode=280 1024x768x32 saved=0 safe=0',
+                  '[user 5] [logon] session 1 running uid=1000 start_ms=900']
 
     def test_autologon_boot_template(self):
         c = ta.case(steps=[{'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 0.1}],
@@ -469,8 +521,8 @@ class Replay(unittest.TestCase):
         auth = ['[user 5] [logon] authenticated uid=1001; starting session', '[user 5] [logon] session 2 created uid=1001',
                 '[security] session 2 w32srv pid=21 pgid=21 uid=1001 gid=545 groups=545',
                 '[security] session 2 desktop pid=22 pgid=22 uid=1001 gid=545 groups=545',
-                '[user 5] [logon] session 2 running uid=1001 start_ms=1300',
-                '[user 23] [desktop] display start mode=280 1024x768x32 saved=0 safe=0']
+                '[user 23] [desktop] display start mode=280 1024x768x32 saved=0 safe=0',
+                '[user 5] [logon] session 2 running uid=1001 start_ms=1300']
         c = ta.case(steps=[{'template': 'logon', 'prefix': 'bob', 'check': 'logon', 'user': 'Bob', 'password': 'Bob-pass-2026',
                             'settle': 0.1}])
         s, qmp = self.session(c, on_key={'ret#1': [typed], 'ret#3': auth})
@@ -495,7 +547,8 @@ class Replay(unittest.TestCase):
                                                       's1-desktop', 's1-display'])
         self.assertEqual(steps[0]['actions'], [{'keys': 'f5'}])
         self.assertEqual(steps[3]['actions'], [{'text': 'CiukiUser'}, {'keys': 'ret', 'pause': 0.5}, {'keys': 'ret'}])
-        self.assertTrue(steps[-1]['wait'].endswith('safe=1$'))
+        self.assertTrue(steps[-1]['wait'][0].endswith('safe=1$'))
+        self.assertIn('session <<s1_session>> running uid=<<s1_uid>>', steps[-1]['wait'][1])
         recovery = acceptance.expand_steps([{'template': 'boot-safe-logon', 'prefix': 's1', 'check': 'safe',
                                              'user': 'CiukiAdministrator', 'password': 'Admin-pass-2026'}])
         self.assertEqual(recovery[3]['actions'][2], {'text': 'Admin-pass-2026'})
@@ -619,7 +672,8 @@ class SectestModel(unittest.TestCase):
         self.assertLess(sysvc.index('if (!sysvc_admin(s)) return -EPERM;'), sysvc.index('char *text = buffer_alloc(r.length);'))
         self.assertEqual(table['machine-setting'], {'admin': 'none', 'standard': 'deny', 'guest': 'deny'})
         lease = (ROOT / 'src/kernel/fs/disklease.c').read_text()
-        self.assertIn('if (!c->system && system_disk(s,disk)) return -EPERM;', lease)
+        self.assertIn('if (!l->partition_tool && !c->system && system_disk(s,disk)) return -EPERM;', lease)
+        self.assertIn('editor_table_io(s,disk,write,lba,buffer)', lease)
         self.assertEqual(table['raw-disk'], table['account-store'])
 
     def test_kdf_equals_the_account_service_and_pbkdf2(self):

@@ -30,7 +30,8 @@ Primary sources read for this implementation:
 ## Shared appearance value
 
 `apps/desktop/appearance.h` is an internal, allocation-free model shared with
-USER32 and GDI. It contains DPI, four Effects bits and 20 element records.
+USER32 and GDI. It contains DPI, four Effects bits, 20 element records, six
+distinct frame/bevel colours and four additional nonclient dimensions.
 Each element has two background colours, a text colour, logical size, pinned
 raster font face, point size and bold/italic flags. Families are the existing
 Inter and Inconsolata raster faces; user fonts remain viewable in the Fonts
@@ -38,12 +39,31 @@ applet. No new font or identity artwork is generated.
 
 The active value is a validated hexadecimal `appearance=` line in the existing
 `desktop.cfg`. Invalid values retain the preceding/default value. Numeric
-limits prevent oversized frames and invalid font indexes. Six built-ins are
-Windows Standard, High Contrast Black, High Contrast White, Desert, Rainy Day
-and Ciuki Blue. Eight user schemes support Save As (replace the same user
+limits prevent oversized frames and invalid font indexes. Round 2 supplies
+33 classic Appearance selections (including twelve High Contrast normal/large/extra large
+choices) plus Ciuki Blue, with their published colour, size and font-style records.
+Sources, retained licences and historical qualification limits are in
+[classic-appearance-schemes.md](classic-appearance-schemes.md). Extended records retain
+distinct bevel colours and nonclient width/height values; old records remain readable.
+Selecting a built-in preserves the global DPI and Effects. Proportional source fonts
+map to installed Inter, with rounded point sizes and styles; original glyphs are not claimed.
+Eight user schemes support Save As (replace the same user
 name), Delete and selection. Built-ins cannot be overwritten or deleted.
 The existing Platinum/Ciuki Blue theme key continues to select the base skin.
 Old files retain the original default look until an appearance is edited.
+
+fx-themes (2026-11-13, [validation record](../validation/fx-themes.md)): an
+appearance is the skin plus the items that differ from it. `desk_skin_appearance`
+states the skin as an appearance value; an item left at that value is drawn
+by the skin's own path (shell bar colours, gradient faces, native fonts and
+metrics), so the scheme "Ciuki Blue" is the original Ciuki Blue at any DPI
+and with any other item changed. The untouched skin is stored as "no
+appearance" (`cfg_appearance_normalise`), as on a fresh installation; the
+value written by earlier images is recognised and migrated. Selecting a
+scheme, supplied or saved, replaces colours, sizes and fonts and keeps DPI
+and Effects. A scheme font within one pixel of its atlas size is drawn at the
+atlas size; USER keeps the Windows figures (SM_CXICON 32, SM_CYMENU 18)
+where the skin's own Icon and Menu items stand.
 
 The editor previews an item and edits its colours, size, font, point size and
 styles. Desktop title gradients, frame geometry, menus, message boxes, icon
@@ -105,6 +125,15 @@ existing raster, a bounded deterministic enlargement, or inverted mask/image
 colours. Package selection and its name persist. External Microsoft `.theme`
 file import/export is not implemented or claimed by this native package format.
 
+fx-themes: a supplied theme sets scheme, wallpaper with placement and
+pattern, pointers, desktop icon pictures and icon size, each to a fixed value
+(`cfg_builtin_theme_use`); it leaves the screen saver and the DPI alone. A
+package also records its scheme name and wallpaper pattern. The first theme
+chosen in a visit of the Themes page saves the desktop as it was as the
+package "Previous settings" (Windows 98 "Current Windows settings"), unless
+the four packages are in use. Themes and schemes never write icon positions,
+taskbar settings or Start-menu customisations.
+
 ## Monitor and refresh ABI
 
 The existing loader (`src/boot/ciukldr/video.inc`, `.edid`) already performs
@@ -143,3 +172,62 @@ Every new ABI field and constant has a literal layout-oracle row. Public SDK
 display headers stay identical, and `gen_api_reference.py` regenerates the API
 reference. Host verification and environment limitations are recorded in
 `build/codex/g23-report.md`; this work does not provide QEMU or hardware evidence.
+
+## fx-hicontrast precedence and catalogue limit
+
+With the accessibility High Contrast flag on, a saved Appearance value still
+supplies G23 fonts, sizes, DPI and Effects, but its normal colours cannot
+replace the accessibility palette. Control Panel Apply, Cancel and startup
+select the effective accessibility theme. Turning the feature off restores
+the saved appearance. USER follows the same palette through its desktop
+snapshot; see [accessibility.md](accessibility.md) for API sources and tests.
+
+The six G23 built-ins are not claimed as Windows 98's complete historical
+catalogue. The Resource Kit names the counts (12 high-contrast selections,
+27 custom schemes) without listing their RGB/name records. Those tables and
+the eight missing size selections remain a source-data gap. G23's 120 DPI
+and custom 48–240 DPI machinery already exist; no new DPI engine is needed.
+
+## fx-shotfix1 item 1: scaled glyphs keep their first and last row
+
+Defect (QEMU session, High Contrast #2): "Eggplant" drew as "Fqqplant", "Bold" as "Rold", "000000" as "CCCCCC".
+Cause: `desk_paint_text_n_aa` (apps/desktop/theme.c) draws a glyph bitmap of `g->w x g->h` at the scheme's point size by
+sampling source row `y*g->h/h`. For a reduction (8 pt Microsoft Sans Serif: 11 px from a 12 px face) the floor never reaches
+the last source row, so the bottom stroke of E, B, 0 and the descender hook of g vanished; the bar of H went the same way.
+Line height was already taken from `desk_font_line` (ascent + descent); the loss was in the rasteriser, not in box sizes.
+Fix: an exact box filter (`scaled_glyph_alpha`), every destination pixel averages the source area it covers, so ink is
+conserved and no edge row is skipped. Unscaled glyphs are copied unchanged.
+Test: `tests/host/desktop/glyph_scale_test.c` (run by `test_appearance.py`): for every built-in scheme, including all High
+Contrast sizes, and every item font, each printable glyph keeps its first and last row and its total coverage within 5 %
+of the area-scaled source. The desktop icon labels and the Control Panel share this rasteriser.
+Windows 98 reference: the font-size scaling of Display Properties > Appearance is GDI font mapping, which renders the
+requested size from outlines and never drops a row; recorded as behaviour, no upstream text is copied.
+
+Display Properties > Settings (item 5): the sentence "Retry re-arms the boot test; restart is required." replaced the
+"Advanced font size:" label and was clipped at 232 px; it is now the tip of the Retry button.
+
+### fx-shotfix1 lead amendment 1: bounded scaled-glyph coverage
+
+The exact box filter remains the coverage rule. The original implementation used 64-bit division per pixel;
+on i686 that calls the software helpers in `sdk/newlib/helpers.c`. Source bitmap dimensions are bytes,
+so the maximum weighted sum is `255 * 255 * 255 = 16,581,375`; the rounding term also fits in 32 bits.
+The scaler now precomputes each axis's source span and edge weights on a cache miss, using 32-bit arithmetic.
+It caches coverage by immutable face, glyph and destination width/height. Colour, AA thresholding, italic
+shear and clipping remain drawing operations outside the cache, so changing these does not invalidate ink.
+
+Each process has a fixed 64 KiB coverage arena and 128 metadata records (2,560 bytes on i686, plus two
+32-bit counters). Exhausting either limit flushes the cache. Unscaled glyphs read the original bitmap;
+dimensions above 256 pixels use an exact uncached fallback. There are no allocations or new failure paths.
+The cache-miss geometry scratch space is 2 KiB. The limits bound storage, not the supported font sizes.
+
+Research: the [Intel Architecture Optimization Reference Manual, 245127-001](https://download.intel.com/design/PentiumII/manuals/24512701.pdf),
+chapters 1 and 2, supplies the Pentium II/III execution and code-optimization context. Avoiding repeated helper
+calls and reusing converted glyphs is the implementation decision; no hardware timing improvement is claimed.
+The owner's Windows 98 Resource Kit, Appendix H, `wrkapph_3.htm` (read from the main checkout's `build/rskt/`),
+documents selecting custom High Contrast displays; it does not specify bitmap resampling. Exact coverage is
+CiukiOS's rendering choice. No Resource Kit content is copied into the repository.
+
+Host checks: `glyph_cache_test.c` compares coverage to an independent unit-grid oracle and exercises cache
+reuse, distinct keys, both eviction limits, maximum source coverage, oversize fallback and colour/AA/clip reuse.
+`test_appearance.py` also compiles the production i686 object and rejects wide division/remainder helpers
+in its undefined symbols. The existing all-scheme glyph-edge/ink-conservation checks remain in place.

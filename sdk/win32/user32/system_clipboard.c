@@ -5,7 +5,8 @@
 struct clip_rpc {
   struct clip_rpc *next;
   struct desk_clip_wire reply;
-  DWORD serial;
+  DWORD serial, tid;
+  struct u32_surface surface;
   BOOL done;
   void *data;
 };
@@ -15,25 +16,43 @@ static DWORD render_tid;
 static DWORD render_depth;
 BOOL u32_clip_rendering(void) { return render_depth && render_tid==u32_tid(); }
 static HWND owner_window;
+/* USER holds its lock while publishing/removing records and delivering replies.
+ * Cleanup runs on a surviving thread after the victim has stopped. */
+static void free_rpc(struct clip_rpc *r) {
+  if (r->surface.fd >= 0) u32_backend.drop_surface(&r->surface);
+  HeapFree(GetProcessHeap(), 0, r->data);
+  u32_free(r);
+}
+void u32_clip_rpc_cleanup(DWORD tid) {
+  struct clip_rpc **at = &pending;
+  while (*at) {
+    struct clip_rpc *r = *at;
+    if (!tid || r->tid == tid) { *at = r->next; free_rpc(r); }
+    else at = &r->next;
+  }
+}
 BOOL u32_clip_rpc(struct desk_clip_wire *w, const void *data,
                 struct desk_clip_wire *reply, void **out) {
   if (!u32_connect()) return 0;
-  struct u32_surface surface = {.fd = -1};
+  struct clip_rpc *request = u32_alloc(sizeof(*request));
+  if (!request) return u32_fail(8);
+  *request = (struct clip_rpc){.next = pending, .tid = u32_tid(), .surface = {.fd = -1}};
+  pending = request;
   if (w->bytes) {
     DWORD width, height;
     desk_clip_dims(w->bytes, &width, &height);
-    if (!u32_backend.surface(width, height, &surface)) return 0;
-    w32_copy(surface.pixels, data, w->bytes);
+    if (!u32_backend.surface(width, height, &request->surface)) {
+      pending = request->next; free_rpc(request); return 0;
+    }
+    w32_copy(request->surface.pixels, data, w->bytes);
   }
   w->serial = ++u32_desktop.request;
   if (!w->serial) w->serial = ++u32_desktop.request;
+  request->serial = w->serial;
   struct ciuki_message message;
-  if (desk_clip_message(&message, 3, 1, w, surface.fd)) {
-    if (surface.fd >= 0) u32_backend.drop_surface(&surface);
-    return u32_fail(87);
+  if (desk_clip_message(&message, 3, 1, w, request->surface.fd)) {
+    pending = request->next; free_rpc(request); return u32_fail(87);
   }
-  struct clip_rpc request = {.next = pending, .serial = w->serial};
-  pending = &request;
   DWORD start = u32_ticks();
   int sent;
   for (;;) {
@@ -41,24 +60,27 @@ BOOL u32_clip_rpc(struct desk_clip_wire *w, const void *data,
     if (sent>=0 || (sent!=-11 && sent!=-4) || (DWORD)(u32_ticks()-start)>=3000) break;
     u32_pump(); UINT saved=u32_suspend(); u32_backend.pause(1); u32_resume(saved);
   }
-  if (surface.fd >= 0) u32_backend.drop_surface(&surface);
-  while (sent >= 0 && !request.done && !u32_desktop.disconnected &&
+  if (request->surface.fd >= 0) u32_backend.drop_surface(&request->surface);
+  request->surface.fd = -1;
+  while (sent >= 0 && !request->done && !u32_desktop.disconnected &&
          (DWORD)(u32_ticks() - start) < 3000) {
     u32_pump();
-    if (!request.done) {
+    if (!request->done) {
       UINT saved = u32_suspend(); u32_backend.pause(1); u32_resume(saved);
     }
   }
   struct clip_rpc **at = &pending;
-  while (*at && *at != &request) at = &(*at)->next;
-  if (*at) *at = request.next;
-  if (!request.done || request.reply.result) {
-    HeapFree(GetProcessHeap(),0,request.data);
-    return u32_fail(!request.done ? 1460 : request.reply.result == -16 ? 5 :
-                    request.reply.result == -12 ? 8 : 87);
+  while (*at && *at != request) at = &(*at)->next;
+  if (*at) *at = request->next;
+  if (!request->done || request->reply.result) {
+    DWORD error = !request->done ? 1460 : request->reply.result == -16 ? 5 :
+                  request->reply.result == -12 ? 8 : 87;
+    free_rpc(request);
+    return u32_fail(error);
   }
-  *reply = request.reply;
-  if (out) *out = request.data; else HeapFree(GetProcessHeap(),0,request.data);
+  *reply = request->reply;
+  if (out) { *out = request->data; request->data = 0; }
+  free_rpc(request);
   return 1;
 }
 static UINT to_wire(UINT f) {
@@ -130,10 +152,23 @@ void *u32_clip_fetch(UINT f, DWORD *bytes) {
 }
 UINT u32_clip_enum(UINT previous) {
   struct desk_clip_wire r; if (!query(&r)) return 0;
-  UINT wire=previous ? to_wire(previous) : 0;
+  /* Win98 enumerates the available metafile counterpart after its source.
+   * Preserve explicit insertion order and never emit an explicit format twice. */
+  UINT list[DESK_CLIP_LIST_MAX], count=0;
   for (UINT i=0;i<r.count;i++) {
-    if (!previous) return from_wire(r.formats[i]);
-    if (r.formats[i]==wire) { if (i+1<r.count) return from_wire(r.formats[i+1]); break; }
+    UINT f=r.formats[i], counterpart=f==3 ? 14 : f==14 ? 3 : 0;
+    BOOL seen=0; for (UINT j=0;j<count;j++) if (list[j]==f) seen=1;
+    if (!seen && count<DESK_CLIP_LIST_MAX) list[count++]=f;
+    if (counterpart) {
+      seen=0; for (UINT j=0;j<r.count;j++) if (r.formats[j]==counterpart) seen=1;
+      for (UINT j=0;j<count;j++) if (list[j]==counterpart) seen=1;
+      if (!seen && count<DESK_CLIP_LIST_MAX) list[count++]=counterpart;
+    }
+  }
+  UINT wire=previous ? to_wire(previous) : 0;
+  for (UINT i=0;i<count;i++) {
+    if (!previous) return from_wire(list[i]);
+    if (list[i]==wire) { if (i+1<count) return from_wire(list[i+1]); break; }
   }
   SetLastError(0); return 0;
 }
@@ -190,7 +225,11 @@ void u32_clip_render_all(HWND hwnd, BOOL callbacks) {
 }
 
 int W32API CountClipboardFormats(void) {
-  U32_GUARD; struct desk_clip_wire r; return query(&r) ? (int)r.count : 0;
+  U32_GUARD; struct desk_clip_wire r;
+  if (!query(&r)) return 0;
+  BOOL wmf=0,emf=0;
+  for (UINT i=0;i<r.count;i++) { if (r.formats[i]==3) wmf=1; if (r.formats[i]==14) emf=1; }
+  return (int)r.count+(wmf!=emf);
 }
 int W32API GetPriorityClipboardFormat(const UINT *formats, int count) {
   U32_GUARD;

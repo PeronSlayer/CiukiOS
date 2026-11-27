@@ -82,6 +82,7 @@ bool crit_begin_inactive(void) { return false; }
 void crit_label(const char *section) { (void)section; }
 #define switch_context(old, next) ((void)(old), (void)(next))
 #define task_set_class timing_task_set_class
+#define task_set_base timing_task_set_base   /* fx-threadprio: defined in the task.c slice too */
 #define task_focus timing_task_focus
 #define task_input_delivered timing_task_input_delivered
 #define task_device_deadline timing_task_device_deadline
@@ -98,6 +99,7 @@ void task_start(struct task *);
 #include <deadline_timers.inc>
 #include <signal_scheduler.inc>
 #undef task_set_class
+#undef task_set_base
 #undef task_focus
 #undef task_input_delivered
 #undef task_device_deadline
@@ -473,6 +475,29 @@ static void send_while_waiting(void)
         ww_wake(&key, 1);
     }
 }
+/* f5-19b (review 1025 #1): the Win16 frame re-check follows every hook
+ * that can block on the return path (a Win32 suspension parks the thread in
+ * w32_user_return), so a selector freed meanwhile ends RUN by name. */
+static void destroy_signal_process(struct process *p);
+static unsigned return_order, w32_return_step, win16_resume_step;
+void w32_user_return(struct proc_thread *t, struct trap_frame *tf) { (void)t; (void)tf; w32_return_step = ++return_order; }
+void w32_win16_resume(struct trap_frame *tf) { (void)tf; win16_resume_step = ++return_order; }
+static void test_win16_resume_after_blocking_hooks(void)
+{
+    struct process *p;
+    struct proc_thread *t = signal_process(proc_supervisor(), &p);
+    select_task(t);
+    struct trap_frame tf = user_frame(t);
+    p->personality = PROC_WIN32; t->task->w16_run = true;
+    proc_signal_return_to_user(&tf);
+    CHECK(w32_return_step == 1 && win16_resume_step == 2);
+    t->task->w16_run = false; return_order = w32_return_step = win16_resume_step = 0;
+    proc_signal_return_to_user(&tf);                     /* outside RUN: no re-check */
+    CHECK(w32_return_step == 1 && !win16_resume_step);
+    p->personality = PROC_NATIVE;
+    destroy_signal_process(p);
+    puts("signal win16: frame re-check after the blocking Win32 return hook, none outside RUN PASS");
+}
 static void test_delivery(void)
 {
     struct process *p;
@@ -809,7 +834,7 @@ int main(int argc, char **argv)
     controller.state = T_RUNNING; g_current = &controller; proc_init();
     g_cpu_fxsr = true; fpu_init();
     test_pending(); test_frames(); test_fp(); test_fault_mapping(); test_decisions();
-    test_delivery(); test_syscalls(); test_fatal();
+    test_win16_resume_after_blocking_hooks(); test_delivery(); test_syscalls(); test_fatal();
     if (argc == 2) test_signal_payload(argv[1]);
     test_focused_budget();
     g_current = &controller;

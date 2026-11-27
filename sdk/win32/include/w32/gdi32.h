@@ -38,6 +38,7 @@ BOOL W32API UpdateColors(HDC);
 BOOL W32API GetCharWidthFloatA(HDC,unsigned,unsigned,float *);
 BOOL W32API GetCharABCWidthsFloatA(HDC,unsigned,unsigned,void *);
 HDC W32API ResetDCA(HDC,const void *);
+HDC W32API ResetDCW(HDC,const void *);
 int W32API ExtEscape(HDC,int,int,const char *,int,char *);
 int W32API DrawEscape(HDC,int,int,const char *);
 int W32API Escape(HDC,int,int,const char *,void *);
@@ -308,12 +309,26 @@ BOOL w32_dib_blt(struct w32_dib *, int, int, int, int, const struct w32_dib *,
 HDC W32API w32_gdi_surface_dc(const struct w32_dib *, POINT,
                               void (*)(void *, const RECT *), void *);
 BOOL W32API w32_gdi_bind_surface(HDC, const struct w32_dib *);
+/* fx-hlplay round 2: convert FROM into TO and move FROM's window DCs to TO. */
+BOOL W32API w32_gdi_move_surface(const struct w32_dib *, const struct w32_dib *);
+/* fx-hlplay round 3: convert the area of the first surface into the second
+ * (same size) under the GDI lock; no DC changes surface. */
+BOOL W32API w32_gdi_copy_surface(const struct w32_dib *, const struct w32_dib *, const RECT *);
 /* Absolute screen origin is separate from the buffer offset. */
 BOOL W32API w32_gdi_set_screen_origin(HDC, POINT);
 BOOL W32API w32_gdi_set_visible_region(HDC, HRGN);
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *);
 BOOL W32API w32_gdi_window_shape(HDC, HRGN);
 void W32API w32_gdi_palette_hook(void (*)(void *, HDC, unsigned), void *);
+/* fx-hlplay: USER's hook, run after a thread's outermost GDI call released
+ * the GDI lock (a window DC's drawing reaches the screen from there). */
+void W32API w32_gdi_unlock_hook(void(W32API *)(void));
+/* fx-syscolor: USER's GetSysColorBrush brush. The first call makes a solid
+ * brush system-owned (DeleteObject succeeds and keeps it, as Microsoft Learn
+ * GetSysColorBrush says); every call sets its colour, so the handle a program
+ * kept follows the scheme ("System color brushes track changes in system
+ * colors"). FALSE for anything but a solid brush. */
+BOOL W32API w32_gdi_system_brush(HBRUSH, COLORREF);
 void W32API w32_gdi_process_exit(void);
 DWORD W32API w32_gdi_live_objects(void);
 DWORD W32API w32_gdi_surface_bytes(void);
@@ -540,6 +555,7 @@ BOOL W32API GetTextExtentExPointW(HDC, const WCHAR *, int, int, int *, int *,
 #define NTM_ITALIC 1
 #define NTM_BOLD 0x20
 #define NTM_REGULAR 0x40
+#define GGI_MARK_NONEXISTING_GLYPHS 1
 #define GGO_METRICS 0
 #define GGO_BITMAP 1
 #define GGO_NATIVE 2
@@ -690,6 +706,8 @@ BOOL W32API GetCharWidthW(HDC, unsigned, unsigned, int *);
 BOOL W32API GetCharABCWidthsA(HDC, unsigned, unsigned, ABC *);
 BOOL W32API GetCharABCWidthsW(HDC, unsigned, unsigned, ABC *);
 unsigned W32API GetOutlineTextMetricsA(HDC, unsigned, OUTLINETEXTMETRICA *);
+DWORD W32API GetGlyphIndicesW(HDC, const WCHAR *, int, uint16_t *, DWORD);
+DWORD W32API GetGlyphIndicesA(HDC, const char *, int, uint16_t *, DWORD);
 DWORD W32API GetGlyphOutlineA(HDC, unsigned, unsigned, GLYPHMETRICS *, DWORD,
                               void *, const MAT2 *);
 DWORD W32API GetGlyphOutlineW(HDC, unsigned, unsigned, GLYPHMETRICS *, DWORD,

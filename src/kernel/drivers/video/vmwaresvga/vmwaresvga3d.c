@@ -6,6 +6,8 @@
 #include <ciuki/abi.h>
 #include <ciuki/display_driver.h>
 #include "vmwaresvga3d.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool vmsvga3d_precision_gate;
 
 #define FIFO(s,r) ((s)->io.fifo_read((s)->io.ctx,4u*(r)))
 #define IEEE_ONE 0x3f800000u
@@ -379,6 +381,11 @@ static int validate(void *device,const struct render3d_request *q,struct render3
         (q->state.source>R3D_INV_SRC_ALPHA || q->state.destination>R3D_INV_SRC_ALPHA)) return -EOPNOTSUPP;
     for (unsigned first=0;first<q->count;first+=3) {
         if (!varying_w(q,first)) continue;
+        /* fx-trust-hw: the grid, 1/w range, 4x ratio and uniform colour below
+         * keep the scalar oracle exact; SVGA3D takes IEEE positions and the
+         * host GPU interpolates colour perspective-correctly as OpenGL does. */
+        if (!vmsvga3d_precision_gate) { if (!(q->flags&R3D_TEXTURED) || d->fullsize_testing) continue;
+            if (!d->perspective_qualified) return -EOPNOTSUPP; continue; }
         /* Hosts interpolate colour perspective-correctly; the render3d
          * contract interpolates it affinely. Only uniform colour is exact. */
         if (!q->state.flat && (q->vertices[first].color!=q->vertices[first+1].color ||
@@ -394,7 +401,7 @@ static int validate(void *device,const struct render3d_request *q,struct render3
         }
         if (hi>4*lo) return -EOPNOTSUPP;
     }
-    if (d->fullsize_qualified && !d->fullsize_testing)
+    if (vmsvga3d_precision_gate && d->fullsize_qualified && !d->fullsize_testing)
       for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
           q->state.sampler[stage].filter>=R3D_NEAREST_MIP)
         for (unsigned first=0;first<q->count;first+=3)
@@ -725,8 +732,9 @@ static uint32_t next_fence(struct vmsvga3d_device *d)
 static void quarantine(void *device);
 static int submit(struct vmsvga3d_device *d,unsigned words,unsigned wait_us)
 {
+    d->dirty|=VMSVGA3D_DIRTY_FIFO;
     int e=vmsvga_engine_submit3d(d->engine,d->commands,words,next_fence(d),wait_us);
-    if (!e) d->batches++;
+    if (!e) { d->batches++; d->dirty=0; } /* fenced: the batch is retired */
     else if (d->engine->quarantined || !d->engine->cpu_safe) quarantine(d);
     return e;
 }
@@ -734,7 +742,7 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 {
     struct vmsvga3d_device *d=device;
     int e=validate(d,q,r); if (e) return e; /* nothing is written for refused work */
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost || !d->context_live) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused || !d->context_live) return -ENODEV;
     d->slice_started=now(d);
     d->failed_phase=1;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i] && !(i==4 && r[4]==r[2])) {
@@ -802,15 +810,24 @@ static int idle(void *device)
     struct vmsvga3d_device *d=device;
     return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO;
 }
-static void quarantine(void *device)
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when a batch never passed its fence, a guard was overwritten,
+ * the engine has no idle proof, or the owner's 2D self-test or context
+ * teardown failed (charge); otherwise 3D alone is refused or lost. */
+void vmsvga3d_fault(struct vmsvga3d_device *d,bool charge)
 {
-    struct vmsvga3d_device *d=device;
-    if (!d || d->lost) return;
+    if (!d || d->lost || (d->refused && !charge)) return;
     d->qualified=d->fullsize_qualified=d->perspective_qualified=d->minimum_passed=false;
-    d->lost=true; d->combine=0;
-    if (!d->engine->quarantined) vmsvga_engine_quarantine(d->engine,"render3d_fault");
+    d->combine=0;
+    const struct vmsvga_engine *s=d->engine;
+    d->contained=!charge && render3d_contained(d->dirty,d->guard_offset!=0,s->active && !s->quarantined && s->cpu_safe);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,d->probing || d->fullsize_testing);
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->refused=false; d->lost=true;
+    if (fault==R3D_FAULT_CHARGED && !d->engine->quarantined) vmsvga_engine_quarantine(d->engine,"render3d_fault");
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
+static void quarantine(void *device) { vmsvga3d_fault(device,false); }
 extern int vmsvga3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
 static void detach(struct render3d_service *s,void *owner)
 {
@@ -861,7 +878,7 @@ const struct render3d_backend *vmsvga3d_backend(void)
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=vmsvga3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
-        .resident_bytes=(sizeof(struct vmsvga3d_device)+4095u)&~4095u,.whole_context_fallback=true};
+        .resident_bytes=(sizeof(struct vmsvga3d_device)+4095u)&~4095u};
     return &backend;
 }
 
@@ -869,6 +886,7 @@ static bool budget_left(struct vmsvga3d_device *d)
 { return !d->qualification_started || now(d)-d->qualification_started<VMSVGA3D_QUALIFY_US; }
 static int run(struct vmsvga3d_device *d,const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS])
 {
+    int check=r3d_probe_checkpoint(d->qualification); if (check) return check;
     if (!budget_left(d)) return -ETIMEDOUT;
     int e=validate(d,q,r); if (e) return e;
     e=enter(d); if (e) return e;
@@ -915,7 +933,7 @@ int vmsvga3d_probe(struct vmsvga3d_device *d)
         d->expected=0x4080c0u; d->actual=color;
         if (color!=d->expected || copy!=d->expected || depth<16383 || depth>16385 ||
             (pixel(r[0],48,12)&0xffffffu)!=0xc04080u || (pixel(r[0],63,63)&0xffffffu)!=0 ||
-            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=-EILSEQ;
+            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=r3d_probe_oracle(vmsvga3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         if (copy!=0x4080c0u) d->actual=copy;
         if (depth<16383 || depth>16385) { d->expected=16384; d->actual=depth; }
     }
@@ -924,7 +942,7 @@ int vmsvga3d_probe(struct vmsvga3d_device *d)
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
         e=run(d,q,r);
         if (!e && ((pixel(r[0],16,16)&0xffffffu)!=0x4080c0u || (pixel(r[3],16,16)&0xffffffu)!=0x4080c0u)) {
-            d->failed_phase=7; e=-EILSEQ;
+            d->failed_phase=7; e=r3d_probe_oracle(vmsvga3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         }
     }
     if (!e) {
@@ -936,7 +954,7 @@ int vmsvga3d_probe(struct vmsvga3d_device *d)
             const uint32_t channels[]={34,23,41};
             for (unsigned i=0;i<3;i++) {
                 uint32_t ch=(value>>(i*8))&255;
-                if (ch+2<channels[i] || ch>channels[i]+2) { d->failed_phase=7; d->expected=0x00291722; d->actual=value; e=-EILSEQ; }
+                if (ch+2<channels[i] || ch>channels[i]+2) { d->failed_phase=7; d->expected=0x00291722; d->actual=value; e=r3d_probe_oracle(vmsvga3d_precision_gate,&d->oracle_mismatches,-EILSEQ); }
             }
         }
     }
@@ -946,11 +964,13 @@ int vmsvga3d_probe(struct vmsvga3d_device *d)
         e=run(d,q,r);
         uint32_t alpha=pixel(r[0],16,16)>>24;
         if (!e && (alpha+2<0x80 || alpha>0x82 || (pixel(r[0],16,16)&0xffffffu)!=0x4080c0u)) {
-            d->failed_phase=7; d->expected=0x804080c0u; d->actual=pixel(r[0],16,16); e=-EILSEQ;
+            d->failed_phase=7; d->expected=0x804080c0u; d->actual=pixel(r[0],16,16); e=r3d_probe_oracle(vmsvga3d_precision_gate,&d->oracle_mismatches,-EILSEQ);
         }
     }
     if (!e) for (unsigned i=0;i<64*64;i++)
-        if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=7; e=-EILSEQ; break; }
+        if (((uint32_t *)r[0]->shadow)[i]!=((uint32_t *)r[3]->shadow)[i]) { d->failed_phase=7; e=r3d_probe_oracle(vmsvga3d_precision_gate,&d->oracle_mismatches,-EILSEQ); break; }
+    /* fx-3dquar: a restored numeric mismatch is a contained refusal. */
+    if (e==-EILSEQ) quarantine(d);
     d->probing=false;
     if (!e) { d->minimum_passed=true; d->failed_phase=0; }
     return e;
@@ -1002,16 +1022,32 @@ static int fullsize_compare(struct vmsvga3d_device *d,struct render3d_resource *
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* COPY readback differences are diagnostics under the production policy. */
+        if (a[i]!=copy[i] && !vmsvga3d_precision_gate) d->oracle_mismatches++;
+        if (a[i]!=copy[i] && vmsvga3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        /* fx-trust-hw: the scalar reference is an oracle. With the gate off
+         * its differences are recorded (first one, maxima) and do not refuse. */
+        bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);
+        if (mismatch && vmsvga3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+        uint32_t expected=b[i],actual=a[i];
         for (unsigned shift=0;shift<32;shift+=8) {
             unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
             if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>2) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            if (delta>2) {
+                if (vmsvga3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                mismatch=true;
+            }
         }
         unsigned delta=az[i]>bz[i] ? az[i]-bz[i] : bz[i]-az[i];
         if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+        if (delta>1) {
+            if (vmsvga3d_precision_gate) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+            if (!mismatch) { expected=bz[i]; actual=az[i]; }
+            mismatch=true;
+        }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=expected; d->actual=actual; }
         ah=(ah^a[i])*16777619u; ah=(ah^az[i])*16777619u;
         bh=(bh^b[i])*16777619u; bh=(bh^bz[i])*16777619u;
         d->sample_count++;
@@ -1089,7 +1125,7 @@ static int precision_probe(struct vmsvga3d_device *d,struct render3d_request *q,
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     for (unsigned phase=0;phase<23 && !e;phase++) {
         struct render3d_resource *hw[R3D_REFS],*ref[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) { hw[i]=hardware[i]; ref[i]=reference[i]; }
@@ -1100,13 +1136,14 @@ static int precision_probe(struct vmsvga3d_device *d,struct render3d_request *q,
         d->precision_phase=phase+1;
         precision_scene(q,hw,phase);
         for (unsigned t=2;t<=4;t+=2) memcpy(ref[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
+        if (e) break;
         e=run(d,q,hw);
         if (e) break;
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
         for (unsigned y=0;y<hw[0]->height && !e;y++) {
+            e=r3d_probe_checkpoint(d->qualification); if (e) break;
             if (y%16 && y!=hw[0]->height-1) continue;
             for (unsigned x=0;x<hw[0]->width;x++) {
                 unsigned at=y*hw[0]->width+x;
@@ -1158,9 +1195,8 @@ static int combiner_phase(struct vmsvga3d_device *d,struct render3d_request *q,
         texture->resident=false;
         memcpy(ref[t]->shadow,texture->shadow,texture->bytes);
     }
-    struct render3d_job job={0};
-    while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
-    int e=run(d,q,hw);
+    int e=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
+    if (!e) e=run(d,q,hw);
     if (!e) e=fullsize_compare(d,hw,ref);
     for (unsigned t=2;t<=4;t+=2) hw[t]->format=ref[t]->format=R3D_ARGB8888;
     return e;
@@ -1201,25 +1237,29 @@ int vmsvga3d_fullsize_probe(struct vmsvga3d_device *d,struct render3d_service *r
         if (!hw[i]->shadow || !ref[i]->shadow || hw[i]->bytes!=ref[i]->bytes) return -EINVAL;
     }
     if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
-    d->fullsize_testing=d->probing=true;
+    d->fullsize_testing=d->probing=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&reference->host);
+        if (e) break;
         e=run(d,q,hw);
         if (!e) { d->failed_phase=9; e=fullsize_compare(d,hw,ref); }
     }
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
-        d->precision_error=precision_probe(d,q,hw,ref);
+        /* fx-trust-hw (Mesa svga model: the SVGA3D caps are trusted): the
+         * full-size scenes drew, copied and restored; the precision oracle
+         * runs only under vmsvga3d_precision_gate. */
+        d->precision_error=vmsvga3d_precision_gate ? precision_probe(d,q,hw,ref) : 0;
         d->perspective_qualified=!d->precision_error;
         /* A clean numeric or budget refusal only reduces claims. */
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!e && !d->lost) e=combiner_trials(d,q,hw,ref);
+    if (e==-EILSEQ) quarantine(d); /* fx-3dquar: contained refusal */
     d->fullsize_testing=d->probing=false;
     if (e) { d->fullsize_qualified=d->perspective_qualified=false; d->combine=0; }
     if (!e) d->failed_phase=0;

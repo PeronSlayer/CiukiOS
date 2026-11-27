@@ -8,12 +8,30 @@
 #include <ciuki/security.h>
 extern void w32_snapshot_destroy(struct w32_object *);
 extern void w32_find_destroy(struct w32_object *) __attribute__((weak));
+extern void w32_change_destroy(struct w32_object *) __attribute__((weak));
 extern void w32_file_handle_close(struct process *,struct w32_object *) __attribute__((weak));
 void w32_apc_contexts_cleanup(struct proc_thread *t);
 struct w32_account w32_accounts;
 struct w32_object *w32_objects;
+/* Only these types carry thread-owned state. A sliced walker must never
+ * retain a file cursor: doing so could defer CloseHandle's final publication
+ * and lose its filesystem error, or run an unrelated destructor in a slice. */
+static struct w32_object *thread_objects;
 struct kwait w32_changed;
 static struct w32_process *w32_processes;
+#pragma weak w32_status_process
+#pragma weak w32_status_forget
+#pragma weak w32_status_unmap
+/* fx-q3msg: process flags of every queue status page, from w32_changed_wake
+ * (one descriptor lookup and poll per Win32 process with a page). */
+void w32_status_refresh(void)
+{
+    if (!w32_status_process) return;
+    uint32_t f = irq_save();
+    for (struct w32_process *s = w32_processes; s; s = s->next)
+        if (s->status_frame) w32_status_process(s->owner);
+    irq_restore(f);
+}
 struct process *w32_process_for_memory(struct uaddr *u)
 {
     for (struct w32_process *s = w32_processes; s; s = s->next)
@@ -66,7 +84,7 @@ uint64_t w32_now(void)
 }
 struct w32_object *w32_object_new(uint32_t type)
 {
-    if (type < W32_OBJ_PROCESS || type > W32_OBJ_TOKEN || w32_accounts.objects >= W32_OBJECT_MAX)
+    if (type < W32_OBJ_PROCESS || type > W32_OBJ_CHANGE || w32_accounts.objects >= W32_OBJECT_MAX)
         return 0;
     struct w32_object *o = w32_alloc(sizeof(*o));
     if (!o)
@@ -79,7 +97,15 @@ struct w32_object *w32_object_new(uint32_t type)
     o->refs = 1;
     o->exit_code = 259;
     o->next = w32_objects;
+    if (o->next)
+        o->next->prev = o;
     w32_objects = o;
+    if (type == W32_OBJ_MUTEX || type == W32_OBJ_TIMER) {
+        o->thread_next = thread_objects;
+        if (thread_objects)
+            thread_objects->thread_prev = o;
+        thread_objects = o;
+    }
     w32_accounts.objects++;
     return o;
 }
@@ -88,23 +114,34 @@ void w32_retain(struct w32_object *o)
     if (o)
         o->refs++;
 }
-void w32_release(struct w32_object *o)
+static int w32_retire(struct w32_object *o)
 {
     if (!o || --o->refs)
-        return;
-    struct w32_object **at = &w32_objects;
-    while (*at && *at != o)
-        at = &(*at)->next;
-    if (*at)
-        *at = o->next;
+        return 0;
+    int error = 0;
+    if (o->prev)
+        o->prev->next = o->next;
+    else
+        w32_objects = o->next;
+    if (o->next)
+        o->next->prev = o->prev;
+    if (o->type == W32_OBJ_MUTEX || o->type == W32_OBJ_TIMER) {
+        if (o->thread_prev)
+            o->thread_prev->thread_next = o->thread_next;
+        else
+            thread_objects = o->thread_next;
+        if (o->thread_next)
+            o->thread_next->thread_prev = o->thread_prev;
+    }
     if (o->type == W32_OBJ_SNAPSHOT) w32_snapshot_destroy(o);
     if (o->type == W32_OBJ_FIND && w32_find_destroy) w32_find_destroy(o);
+    if (o->type == W32_OBJ_CHANGE && w32_change_destroy) w32_change_destroy(o);
     if (o->type == W32_OBJ_SECTION)
         w32_section_destroy(o);
     if (o->type == W32_OBJ_QUEUE)
         w32_queue_destroy(o);
     if (o->type == W32_OBJ_FILE && o->u.file.description)
-        o->u.file.description->object.release(&o->u.file.description->object);
+        error = file_description_close(o->u.file.description);
     if (o->name) {
         uint32_t words = 1;
         while (o->name[words - 1])
@@ -113,6 +150,11 @@ void w32_release(struct w32_object *o)
     }
     w32_accounts.objects--;
     w32_free(o, sizeof(*o));
+    return error;
+}
+void w32_release(struct w32_object *o)
+{
+    (void)w32_retire(o);
 }
 int w32_process_init(struct process *p)
 {
@@ -132,6 +174,7 @@ int w32_process_init(struct process *p)
     s->next = w32_processes;
     w32_processes = s;
     p->w32 = s;
+    w32_win16_process_init(p); /* f5-19b P6: membership from the spawner */
     return 0;
 }
 int w32_thread_objects_init(struct proc_thread *t)
@@ -170,6 +213,17 @@ static struct w32_handle_entry *entry(struct process *p, uint32_t h)
     struct w32_handle_entry *chunk = p->w32->chunks[slot / 64];
     struct w32_handle_entry *e = chunk ? &chunk[slot % 64] : 0;
     return e && e->object ? e : 0;
+}
+/* fx-xf5 round 3 (fdtable.c file_handover_object, call 101
+ * CIUKI_SECURITY_SERVICE_FILE): the open file behind Win32 file handle `h`
+ * of process p, retained; NULL for any other kind of handle. */
+struct file_description *w32_file_description(struct process *p, uint32_t h)
+{
+    struct w32_handle_entry *e = p ? entry(p, h) : 0;
+    struct w32_object *o = e ? e->object : 0;
+    struct file_description *d = o && o->type == W32_OBJ_FILE ? o->u.file.description : 0;
+    if (d) d->object.retain(&d->object);
+    return d;
 }
 struct w32_object *w32_lookup(struct proc_thread *t, uint32_t h, uint32_t type)
 {
@@ -251,8 +305,17 @@ uint32_t w32_handle_close(struct process *p, uint32_t h)
     p->w32->handles--;
     w32_accounts.handles--;
     if (o->type==W32_OBJ_FILE && w32_file_handle_close) w32_file_handle_close(p,o);
-    w32_release(o);
-    return 0;
+    /* The table entry is already gone, including when the final filesystem
+     * retirement fails. Duplicate handles/section references defer retirement
+     * naturally; only its final owner receives the publication error. */
+    int error=w32_retire(o);
+    switch (error) {
+    case 0: return 0;
+    case -EIO: return 1117; /* ERROR_IO_DEVICE */
+    case -ENOSPC: return 112;
+    case -EROFS: return 19;
+    default: return w32_last_error(w32_status(error));
+    }
 }
 uint32_t w32_handles_inherit(struct process *child, const struct process *parent)
 {
@@ -530,7 +593,10 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                     o->signalled = !!a->value;
                     if (o->type == W32_OBJ_MUTEX) {
                         o->signalled = false;
-                        if (a->value) {
+                        /* fx-exitq3b: a thread admitted for termination
+                         * never returns to user mode; owning a new mutex
+                         * would block its waiters until the call drains. */
+                        if (a->value && !(t->w32 && t->w32->terminate_requested)) {
                             o->u.mutex.owner = t->tid;
                             o->u.mutex.recursion = 1;
                             w32_retain(o);
@@ -611,6 +677,9 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
             a->flags = e ? e->inherit : 0;
             a->type = o->type;
             a->result = o->exit_code;
+            /* Stable identity for self-termination through duplicated handles.
+             * Keep result as the exit code for GetExitCodeThread/Process. */
+            a->value = o->type == W32_OBJ_THREAD ? o->id : 0;
             break;
         }
         case W32_OBJ_SET_INHERIT: {
@@ -645,6 +714,7 @@ uint32_t w32_object_call(struct proc_thread *t, struct ciuki_w32_object_args *a)
                 o->u.timer.tid = t->tid;
                 o->u.timer.armed = true;
                 o->signalled = false;
+                w32_timer_changed();
             }
             break;
         case W32_OBJ_TIMER_CANCEL:
@@ -663,25 +733,79 @@ done:
     w32_changed_wake();
     return 0;
 }
-void w32_thread_died(struct proc_thread *t)
+/* The thread's Win32 identity ends: its thread object is signalled with the
+ * exit code, the mutexes it owns are abandoned and its timer APCs dropped.
+ * The signal is published once; the mutex pass is repeated by
+ * w32_thread_died, so a mutex acquired after w32_thread_terminated is still
+ * abandoned at the real death.
+ * R1: 32 visits at a conservative 20 us/visit (including a final named
+ * mutex retirement) is 640 us. See docs/validation/fx-exitq3c.md. */
+enum { THREAD_EXIT_OBJECT_SLICE = 32 };
+static void thread_identity_end(struct proc_thread *t, uint32_t code, bool sliced)
 {
-    if (!t->w32 || t->w32->ending)
-        return;
-    w32_messages_thread_died(t);
-    t->w32->ending = true;
-    t->w32->identity->signalled = true;
-    t->w32->identity->exit_code = t->value;
-    for (struct w32_object *o = w32_objects, *next; o; o = next) {
-        next = o->next;
-        if (o->type == W32_OBJ_MUTEX && o->u.mutex.owner == t->tid) {
+    if (!t->w32->identity->signalled) {
+        t->w32->identity->signalled = true;
+        t->w32->identity->exit_code = code;
+    }
+    /* A draining peer may finish and be reaped at a safe point. Keep only
+     * its value identity, and retain the list cursor while other tasks run.
+     * Those tasks may close handles and unlink any unretained list node. */
+    uint32_t tid = t->tid;
+    unsigned work = 0;
+    if (sliced)
+        kpreempt_point();
+    struct w32_object *o = thread_objects;
+    w32_retain(o);
+    while (o) {
+        if (o->type == W32_OBJ_MUTEX && o->u.mutex.owner == tid) {
             o->u.mutex.owner = 0;
             o->u.mutex.recursion = 0;
             o->abandoned = true;
             w32_release(o);
-        } else if (o->type == W32_OBJ_TIMER && o->u.timer.tid == t->tid)
+        } else if (o->type == W32_OBJ_TIMER && o->u.timer.tid == tid)
             o->u.timer.routine = 0;
+        struct w32_object *next = o->thread_next;
+        w32_retain(next);
+        w32_release(o);
+        o = next;
+        if (sliced && ++work == THREAD_EXIT_OBJECT_SLICE) {
+            work = 0;
+            kpreempt_point();
+        }
     }
+    if (sliced && work)
+        kpreempt_point();
     w32_changed_wake();
+}
+/* fx-exitq3b: logical termination of a thread ExitProcess admitted that is
+ * still inside a kernel call (system.c exit_threads). It can never return to
+ * user mode, so it is terminated for every Win32 observer now (Microsoft,
+ * ExitProcess remarks, step 2: the threads "become signaled" before the
+ * DLL_PROCESS_DETACH notifications): WaitForSingleObject on its handle
+ * returns, GetExitCodeThread reports the code, its mutexes are abandoned.
+ * Its kernel state (send records, queue, stack, TEB) is released only when
+ * the call returns and the thread really dies (w32_thread_died), because
+ * that call may still be using it. */
+void w32_thread_terminated(struct proc_thread *t, uint32_t code)
+{
+    if (!t->w32 || t->w32->ending || t->w32->identity->signalled)
+        return;
+    thread_identity_end(t, code, true);
+}
+bool w32_thread_signalled(const struct proc_thread *t)
+{
+    return t->w32 && (t->w32->ending || t->w32->identity->signalled);
+}
+extern void w32_fail_flush(struct task *) __attribute__((weak)); /* fx-scrun: files.c */
+void w32_thread_died(struct proc_thread *t)
+{
+    if (!t->w32 || t->w32->ending)
+        return;
+    if (w32_fail_flush)
+        w32_fail_flush(t->task);
+    w32_messages_thread_died(t);
+    t->w32->ending = true;
+    thread_identity_end(t, t->value, false);
 }
 void w32_process_died(struct process *p)
 {
@@ -706,11 +830,13 @@ void w32_thread_objects_cleanup(struct proc_thread *t)
     }
     w32_free(s->context, sizeof(*s->context));
     w32_apc_contexts_cleanup(t);
+    if (w32_status_forget) w32_status_forget(t);   /* fx-q3msg */
     w32_release(s->queue);
     w32_release(s->identity);
     w32_free(s, sizeof(*s));
     t->w32 = 0;
 }
+#pragma weak w32_image_cache_process_exit
 void w32_process_cleanup(struct process *p)
 {
     if (!p->w32)
@@ -725,9 +851,11 @@ void w32_process_cleanup(struct process *p)
         }
     }
     w32_process_died(p);
+    w32_win16_process_cleanup(p); /* f5-19b P6: ledger, attached members, the LDT */
     w32_diagnostic_cleanup(p);
     for(unsigned d=0;d<26;d++)if(p->w32->drive_cwd[d]&&p->cwd_release)p->cwd_release(p->w32->drive_cwd[d]);
     w32_services_cleanup(p);
+    if (w32_image_cache_process_exit) w32_image_cache_process_exit(p); /* fx-dllcache: held headers */
     w32_views_cleanup(p);
     for (unsigned c = 0; c < 64; c++)
         if (p->w32->chunks[c]) {
@@ -738,6 +866,7 @@ void w32_process_cleanup(struct process *p)
             }
             w32_free(p->w32->chunks[c], 64 * sizeof(struct w32_handle_entry));
         }
+    if (w32_status_unmap) w32_status_unmap(p);   /* fx-q3msg */
     struct w32_process **at = &w32_processes;
     while (*at && *at != p->w32)
         at = &(*at)->next;

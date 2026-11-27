@@ -1,0 +1,396 @@
+/* SPDX-License-Identifier: MIT
+ * No client GPU mapping: texture dirtiness uploads only the changed object;
+ * software span access synchronizes attachments only when Mesa requests it. */
+#include "device.h"
+#include "driver.h"
+#include <ciuki/present_abi.h>
+#include <stdlib.h>
+#include <string.h>
+#ifndef CIUKI_MESA_PE
+#include <sys/mman.h>
+#endif
+struct cm_device {
+    const struct cm_driver *driver;
+    cm_exchange exchange;
+    void *opaque;
+    struct ciuki_w32_render3d_args request;
+    struct ciuki_drm_info info;
+    struct cm_display display;
+    unsigned char *scratch;
+    unsigned char *staging; /* fx-q3mesa3: retained wire record (cm_device_staging) */
+    size_t staging_bytes;
+    int error,probe;
+    /* q3vid: the lease this device was opened on is gone (cm_device_follow). */
+    int lost;
+    unsigned rebinds;
+    uint32_t refused_token,refused_generation; /* a lease whose layout differs: not reopened again */
+    int last_follow_error;
+    uint64_t replayed_bytes;
+    unsigned char *touched[2]; /* 64 KiB granules of the card / AGP texture heaps ever uploaded */
+    /* fx-anim3d: lazily committed RAM images (cm_device_open_lazy): their
+     * mapping sizes, and whether the aperture became accessible. */
+    int lazy,aperture_ready;
+    size_t framebuffer_map,aperture_map;
+};
+/* fx-anim3d: the RAM images of a lazy device. Native: one anonymous mapping,
+ * inaccessible (no backing reserved, CiukiOS execution ABI: PROT_NONE may
+ * omit backing until access is enabled) except [rw_first, bytes). */
+static void *image_map(size_t bytes,size_t rw_first)
+{
+#ifndef CIUKI_MESA_PE
+    void *p=mmap(NULL,bytes,PROT_NONE,MAP_PRIVATE|MAP_ANONYMOUS,-1,0);
+    if(p==MAP_FAILED) return NULL;
+    rw_first&=~(size_t)4095u;
+    if(rw_first<bytes && mprotect((unsigned char *)p+rw_first,bytes-rw_first,PROT_READ|PROT_WRITE)) { munmap(p,bytes); return NULL; }
+    return p;
+#else
+    (void)rw_first; return calloc(1,bytes);
+#endif
+}
+static void image_unmap(void *p,size_t bytes)
+{
+    if(!p) return;
+#ifndef CIUKI_MESA_PE
+    munmap(p,bytes);
+#else
+    (void)bytes; free(p);
+#endif
+}
+static int aperture_access(struct cm_device *d)
+{
+    if(!d->lazy || d->aperture_ready) return 0;
+#ifndef CIUKI_MESA_PE
+    if(mprotect(d->display.aperture,d->aperture_map,PROT_READ|PROT_WRITE)) return -12;
+#endif
+    d->aperture_ready=1; return 0;
+}
+#define CM_GRANULE 65536u
+/* q3vid: a DRM operation on a lease that is no longer the display's (the
+ * kernel's EACCES: w32_render3d_call display_present_drm_live, drm_dispatch
+ * token/generation) is lock contention, not a device failure. On Linux a DRI1
+ * client never reaches the DRM without the hardware lock: while the X server
+ * is switched away (VT switch) it holds the lock and the client sleeps in
+ * drmGetLock (libdrm xf86drm.c, Mesa 7.11.2 savage_xmesa.c savageGetLock),
+ * so the upstream drivers treat every ioctl error as fatal and call exit(1)
+ * (savageioctl.c savageFlushCmdBufLocked "cmdbuf ioctl returned",
+ * savageEmitEventLocked, savageWaitEvent). A Win32 game cannot sleep there:
+ * its activation (the lease's return) comes through its own message loop.
+ * So while the lease is gone the device does no hardware work and reports
+ * success, as a DRI1 client whose work never reached the chip; the program's
+ * next lease of the same layout reopens it (cm_device_follow). Only for a
+ * family that can restore its device memory on the new lease
+ * (cm_driver.rebound); the others keep the error, as before. */
+static int lease_bound(unsigned kind) {
+    return kind!=CIUKI_DRM_OPEN && kind!=CIUKI_DRM_QUERY && kind!=CIUKI_DRM_CLOSE;
+}
+static int exchange(struct cm_device *d,struct ciuki_w32_render3d_args *a,void *data) {
+    if(d->probe) return -13; /* No hardware operation on capability contexts. */
+    if(d->error && a->kind!=CIUKI_DRM_CLOSE) return d->error;
+    if(d->lost && a->kind!=CIUKI_DRM_CLOSE) return 0;
+    a->header=(struct ciuki_w32_header){1,sizeof(*a),W32_RENDER3D,0};
+    a->action=CIUKI_R3D_DRM; a->context=d->request.context;
+    a->token=d->request.token; a->generation=d->request.generation;
+    a->width=d->request.width; a->height=d->request.height;
+    int e=d->exchange(d->opaque,a,data);
+    if(e==-13 && d->request.context && lease_bound(a->kind) && d->driver && d->driver->rebound) { d->lost=1; return 0; }
+    return e;
+}
+static void touch(struct cm_device *d,unsigned heap,uint32_t offset,uint32_t bytes) {
+    if(!d->touched[heap] || !bytes) return;
+    for(uint32_t g=offset/CM_GRANULE;g<=(offset+bytes-1)/CM_GRANULE;g++) d->touched[heap][g/8]|=(unsigned char)(1u<<(g%8));
+}
+/* fx-q3mesa3: each record is one W32_RENDER3D system call, one display
+ * worker job and, on Savage, one engine barrier and drawing claim. Records
+ * use the family's kernel bound (Savage 256 KiB: a 256x256 RGBA8888 mip
+ * chain is 2 records instead of 6); 64 KiB for every other family. */
+static int transfer(struct cm_device *d,unsigned plane,unsigned offset,void *data,unsigned bytes,int write) {
+    unsigned char *p=data;
+    unsigned limit=d->driver->transfer_bytes;
+    if(limit<4096 || limit>262144) limit=65536;
+    while(bytes) {
+        unsigned n=bytes>limit?limit:bytes;
+        struct ciuki_w32_render3d_args a={.kind=write?CIUKI_DRM_UPLOAD:CIUKI_DRM_READ,
+            .resource=offset,.format=plane,.bytes=n};
+        int e=exchange(d,&a,p); if(e) return e;
+        offset+=n; p+=n; bytes-=n;
+    }
+    return 0;
+}
+static int upload(void *opaque,uint32_t offset,const void *data,uint32_t bytes) {
+    struct cm_device *d=opaque;
+    const struct ciuki_drm_info *i=&d->info;
+    if(offset>=i->texture && bytes<=i->texture_bytes && offset-i->texture<=i->texture_bytes-bytes) {
+        touch(d,0,offset-i->texture,bytes);
+        return transfer(d,CIUKI_DRM_TEXTURE,offset-i->texture,(void *)data,bytes,1);
+    }
+    /* fx-agpport: a texture Mesa placed in its AGP heap (SAVAGE_AGP_HEAP). */
+    if(i->agp_texture_bytes && offset>=i->agp_texture && bytes<=i->agp_texture_bytes &&
+       offset-i->agp_texture<=i->agp_texture_bytes-bytes) {
+        touch(d,1,offset-i->agp_texture,bytes);
+        return transfer(d,CIUKI_DRM_AGP_TEXTURE,offset-i->agp_texture,(void *)data,bytes,1);
+    }
+    return -22;
+}
+static int spans_planes(void *opaque,int write,unsigned planes) {
+    struct cm_device *d=opaque;
+    int ready=aperture_access(d); if(ready) return ready;
+    unsigned width=d->info.width,height=d->info.height,pitch=d->info.aperture_pitch;
+    unsigned plane_bytes=height*pitch;
+    for(unsigned plane=0;plane<3;plane++) {
+        if(!(planes&(1u<<plane))) continue;
+        unsigned bpp=plane==2?(d->info.depth_bits==16?2:4):d->info.color_bits/8;
+        unsigned row=width*bpp,rows_per=65536/row;
+        for(unsigned y=0;y<height;) {
+            unsigned rows=height-y<rows_per?height-y:rows_per;
+            unsigned char *alias=d->display.aperture+plane*plane_bytes+y*pitch;
+            if(write) for(unsigned i=0;i<rows;i++) memcpy(d->scratch+i*row,alias+i*pitch,row);
+            int e=transfer(d,CIUKI_DRM_FRONT+plane,y*row,d->scratch,rows*row,write);
+            if(e) return e;
+            if(!write) for(unsigned i=0;i<rows;i++) memcpy(alias+i*pitch,d->scratch+i*row,row);
+            y+=rows;
+        }
+    }
+    return 0;
+}
+static int spans(void *opaque,int write) { return spans_planes(opaque,write,7u); }
+/* fx-q3mesa3: a family's wire encoder copies each command buffer into one
+ * record (Savage: ~22 a frame in Quake III, up to 320 KiB). The record is
+ * retained and grown to the largest size used instead of a malloc/free
+ * pair per control through Wine msvcrt's private heap. Controls of one
+ * device are serialized by its caller (WGL lock / native GL ownership). */
+void *cm_device_staging(void *opaque,size_t bytes) {
+    struct cm_device *d=opaque;
+    if(!d || !bytes) return NULL;
+    if(bytes>d->staging_bytes) {
+        unsigned char *larger=malloc(bytes); if(!larger) return NULL;
+        free(d->staging); d->staging=larger; d->staging_bytes=bytes;
+    }
+    return d->staging;
+}
+static int control_exchange(void *opaque,struct ciuki_w32_render3d_args *a,void *data)
+{ return exchange(opaque,a,data); }
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the client (drmWaitVBlank). */
+static int wait_vblank(void *opaque,struct ciuki_drm_wait_vblank *w)
+{
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_WAIT_VBLANK,.bytes=sizeof(*w)};
+    return exchange(opaque,&a,w);
+}
+/* fx-legacydrm round 5: CIUKI_DRM_AGES (pointer-free, copied out). */
+static int ages(void *opaque,struct ciuki_drm_ages *g)
+{
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_AGES,.bytes=sizeof(*g)};
+    return exchange(opaque,&a,g);
+}
+static int control(void *opaque,unsigned command,void *data,size_t bytes)
+{
+    struct cm_device *d=opaque;
+    return d->driver->wire_control(d,control_exchange,command,data,bytes);
+}
+/* fx-gpuplat round 2: a buffer-object family (cm_driver.buffer_objects).
+ * The lease is checked as for every family; the layout must carry no heap,
+ * texture heap, AGP heap or aperture, so nothing is allocated besides the
+ * device: the GEM objects live in the kernel module and the libdrm
+ * personality reaches them through display.ioctl. */
+static struct cm_device *bo_device_open(struct cm_device *d,const struct ciuki_w32_render3d_args *request,int probe) {
+    const struct ciuki_drm_info *i=&d->info;
+    if(i->version!=CIUKI_DRM_VERSION || (!probe && i->generation!=request->generation) ||
+        i->width!=request->width || i->height!=request->height || i->color_bits!=request->format ||
+        i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
+        i->heap_first || i->heap_bytes || i->texture || i->texture_bytes || i->agp_texture || i->agp_texture_bytes ||
+        i->aperture_pitch) { cm_device_close(d); return NULL; }
+    /* fx-r300 round 7: front and color_pitch are the family's own words
+     * (no heap offset here): for CG_FAMILY_R300 the GEM flink name of the
+     * owner's scanout object and its pitch, which the family imports for
+     * its GPU present (sdk/gallium/r300.c); 0 when not offered (svga's
+     * layout leaves both 0). */
+    d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.read_only=probe,.front=i->front,
+        .color_pitch=i->color_pitch,.opaque=d,.ioctl=control};
+    return d;
+}
+static struct cm_device *device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *request,int probe,int lazy) {
+    if(!call || !request) return NULL;
+    struct cm_device *d=calloc(1,sizeof(*d)); if(!d) return NULL;
+    d->exchange=call; d->opaque=opaque; d->request=*request; d->lazy=lazy && !probe;
+    struct ciuki_w32_render3d_args a=*request;
+    a.kind=probe?CIUKI_DRM_QUERY:CIUKI_DRM_OPEN; a.bytes=sizeof(d->info);
+    if(exchange(d,&a,&d->info)) { free(d); return NULL; }
+    d->request.context=a.context; d->probe=probe;
+    const struct ciuki_drm_info *i=&d->info;
+    for(unsigned n=0;cm_drivers[n];n++) if(cm_drivers[n]->id==i->driver) d->driver=cm_drivers[n];
+    if(d->driver && d->driver->buffer_objects) return bo_device_open(d,request,probe);
+    uint64_t end=(uint64_t)i->heap_first+i->heap_bytes;
+    uint64_t alias=(uint64_t)i->aperture_pitch*i->height*5;
+    if(i->version!=CIUKI_DRM_VERSION || !d->driver || (!probe && i->generation!=request->generation) ||
+        i->width!=request->width || i->height!=request->height || i->color_bits!=request->format ||
+        i->depth_bits!=request->levels || !i->width || !i->height || i->width>2048 || i->height>2048 ||
+        !i->aperture_pitch || i->aperture_pitch<i->width*4u || end>32u*1024u*1024u ||
+        alias>80u*1024u*1024u || i->agp_texture_bytes>256u*1024u*1024u ||
+        (!i->agp_texture_bytes && i->agp_texture) || ((i->agp_texture|i->agp_texture_bytes)&4095u) ||
+        (uint64_t)i->agp_texture+i->agp_texture_bytes>0x100000000ull) { cm_device_close(d); return NULL; }
+    d->display=(struct cm_display){.driver=i->driver,.chipset=i->chipset,.width=i->width,.height=i->height,
+        .color_bits=i->color_bits,.depth_bits=i->depth_bits,.front=i->front,.back=i->back,.depth=i->depth,
+        .color_pitch=i->color_pitch,.depth_pitch=i->depth_pitch,.texture=i->texture,.texture_bytes=i->texture_bytes,
+        .framebuffer_bytes=(uint32_t)end,.aperture_bytes=(uint32_t)alias,.aperture_pitch=i->aperture_pitch,
+        .read_only=probe,.opaque=d,.ioctl=control,.upload=probe?NULL:upload,.span=probe?NULL:spans,.span_planes=probe?NULL:spans_planes,
+        .wait_vblank=probe?NULL:wait_vblank,.ages=probe?NULL:ages,
+        .agp_texture=i->agp_texture,.agp_texture_bytes=i->agp_texture_bytes,
+        .page_flip=!probe && (i->flags&CIUKI_DRM_INFO_PAGE_FLIP)};   /* fx-legacydrm round 5 */
+    if(d->lazy) {
+        d->framebuffer_map=(size_t)end; d->aperture_map=(size_t)alias;
+        d->display.framebuffer=image_map((size_t)end,i->texture);
+        d->display.aperture=image_map((size_t)alias,(size_t)alias);
+    } else {
+        d->display.framebuffer=calloc(1,(size_t)end);
+        d->display.aperture=calloc(1,(size_t)alias);
+    }
+    d->scratch=malloc(65536);
+    if(!probe) {
+        d->touched[0]=calloc(1,i->texture_bytes/CM_GRANULE/8+1);
+        d->touched[1]=calloc(1,i->agp_texture_bytes/CM_GRANULE/8+1);
+        if(!d->touched[0] || !d->touched[1]) { cm_device_close(d); return NULL; }
+    }
+    /* The RAM image of the AGP heap Mesa writes textures into; only
+     * dirty texture objects are copied to the kernel (cm_texture_update). */
+    if(i->agp_texture_bytes) d->display.agp=calloc(1,i->agp_texture_bytes);
+    if(!d->display.framebuffer || !d->display.aperture || !d->scratch ||
+       (i->agp_texture_bytes && !d->display.agp)) { cm_device_close(d); return NULL; }
+    return d;
+}
+/* fx-d3dsav round 2: the nominated family presents device gamma on its lease. */
+int cm_device_lease_gamma(const struct cm_device *d) { return d && d->driver && d->driver->lease_gamma; }
+/* fx-d3dsav round 4: the family's kernel driver presents windowed clients. */
+int cm_device_window_present(const struct cm_device *d) { return d && d->driver && d->driver->window_present; }
+struct cm_device *cm_device_open(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,0); }
+struct cm_device *cm_device_probe(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,1,0); }
+struct cm_device *cm_device_open_lazy(cm_exchange call,void *opaque,const struct ciuki_w32_render3d_args *r) { return device_open(call,opaque,r,0,1); }
+const struct ciuki_drm_info *cm_device_info(const struct cm_device *d) { return d ? &d->info : NULL; }
+void cm_device_close(struct cm_device *d) {
+    if(!d) return;
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_CLOSE};
+    if(!d->probe) (void)exchange(d,&a,NULL);
+    free(d->touched[0]); free(d->touched[1]);
+    free(d->staging); free(d->scratch); free(d->display.agp);
+    if(d->lazy) { image_unmap(d->display.aperture,d->aperture_map); image_unmap(d->display.framebuffer,d->framebuffer_map); }
+    else { free(d->display.aperture); free(d->display.framebuffer); }
+    free(d);
+}
+struct cm_context *cm_device_context(struct cm_device *d,struct cm_context *share,int double_buffer,unsigned alpha,unsigned stencil) {
+    if(!d) return NULL;
+    struct cm_display display=d->display; display.double_buffer=double_buffer;
+    display.alpha_bits=alpha;display.stencil_bits=stencil;
+    return cm_create(&display,share);
+}
+int cm_device_present(struct cm_device *d) {
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT}; return exchange(d,&a,NULL);
+}
+/* fx-glwindow: the windowed DRI1 swap: the named intact plane (the private
+ * front after Mesa's SAVAGE_CMD_SWAP) copied by the kernel into the
+ * window's visible boxes. out (optional): boxes copied, drawable stamp,
+ * drawable width, height. */
+int cm_device_present_window(struct cm_device *d,unsigned plane,unsigned out[4]) {
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -22;
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_WINDOW,.resource=plane};
+    int e=exchange(d,&a,NULL);
+    if(!e && out) { out[0]=a.levels; out[1]=a.ordinal_lo; out[2]=a.width; out[3]=a.height; }
+    return e;
+}
+/* fx-anim3d: the desktop client's plane into screen boxes (the kernel checks
+ * the record: inside the screen, pairwise disjoint, the client's size). */
+int cm_device_present_boxes(struct cm_device *d,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied) {
+    return cm_device_present_boxes_async(d,plane,boxes,count,copied,NULL);
+}
+/* fx-anim3d round 3: queued (optional) asks for CIUKI_DRM_PRESENT_ASYNC and
+ * says whether the copies stay queued (1) or completed (0); no box is the
+ * finish (abi.h). */
+int cm_device_present_boxes_async(struct cm_device *d,unsigned plane,const int32_t (*boxes)[4],unsigned count,unsigned *copied,
+                                  int *queued) {
+    if(copied) *copied=0;
+    if(queued) *queued=0;
+    if(!d || (plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) || count>CIUKI_DRAWABLE_BOXES || (count && !boxes)) return -22;
+    struct ciuki_present_drawable r={.version=CIUKI_DRAWABLE_VERSION,.size=sizeof(r),
+        .width=d->info.width,.height=d->info.height,.count=count};
+    for(unsigned i=0;i<count;i++) r.boxes[i]=(struct ciuki_drawable_box){boxes[i][0],boxes[i][1],boxes[i][2],boxes[i][3]};
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_BOXES,.resource=plane,.bytes=sizeof(r),
+        .format=queued && count ? CIUKI_DRM_PRESENT_ASYNC : 0};
+    int e=exchange(d,&a,&r);
+    if(!e && copied) *copied=a.levels;
+    if(!e && queued) *queued=(a.format&CIUKI_DRM_PRESENT_ASYNC)!=0;
+    return e;
+}
+int cm_device_present_plane(struct cm_device *d,unsigned plane) {
+    if(plane!=CIUKI_DRM_FRONT && plane!=CIUKI_DRM_BACK) return -22;
+    struct ciuki_w32_render3d_args a={.kind=CIUKI_DRM_PRESENT_PLANE,.resource=plane};
+    return exchange(d,&a,NULL);
+}
+/* q3vid: the device's memory as the client last wrote it. The kernel frees
+ * a lease's card and AGP texture memory when it is revoked (the desktop's
+ * own offscreen use reclaims it); every texture granule ever uploaded is
+ * written again from the RAM images the driver keeps (display.framebuffer at
+ * the card heap, display.agp), so the driver finds its textures where it
+ * left them, as a DRI1 client does after the X server returns the lock.
+ * Colour and depth buffers are redrawn by the next frame. */
+static int replay(struct cm_device *d) {
+    const struct ciuki_drm_info *i=&d->info;
+    for(unsigned heap=0;heap<2;heap++) {
+        uint32_t size=heap?i->agp_texture_bytes:i->texture_bytes;
+        const unsigned char *image=heap?d->display.agp:d->display.framebuffer+i->texture;
+        for(uint32_t at=0;at<size;at+=CM_GRANULE) {
+            uint32_t g=at/CM_GRANULE;
+            if(!(d->touched[heap][g/8]&(1u<<(g%8)))) continue;
+            uint32_t n=size-at<CM_GRANULE?size-at:CM_GRANULE;
+            int e=transfer(d,heap?CIUKI_DRM_AGP_TEXTURE:CIUKI_DRM_TEXTURE,at,(void *)(image+at),n,1);
+            if(e) return e;
+            d->replayed_bytes+=n;
+        }
+    }
+    return 0;
+}
+static int same_layout(const struct ciuki_drm_info *a,const struct ciuki_drm_info *b) {
+    struct ciuki_drm_info x=*a,y=*b; x.generation=y.generation=0;
+    return !memcmp(&x,&y,sizeof(x));
+}
+int cm_device_follow(struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
+    if(!d || !a || d->probe) return -1;
+    /* A family whose device memory cannot be written again (no rebound
+     * hook) keeps the lease it opened with, as before. */
+    if(!d->driver || !d->driver->rebound) return cm_device_matches(d,a)?1:-1;
+    if(d->request.width!=a->width || d->request.height!=a->height || d->request.format!=a->format ||
+       d->request.levels!=a->levels) return -1;
+    if(d->request.token==a->token && d->request.generation==a->generation) return d->lost?0:1;
+    if(d->refused_token==a->token && d->refused_generation==a->generation) return -1;
+    /* Another lease of the same layout: open it (DRM_OPEN on the new
+     * tuple). Until that succeeds the device keeps its own lease; an
+     * operation the kernel refuses for it marks it lost (exchange). */
+    struct ciuki_drm_info info={0};
+    struct ciuki_w32_render3d_args o=*a;
+    o.header=(struct ciuki_w32_header){1,sizeof(o),W32_RENDER3D,0};
+    o.action=CIUKI_R3D_DRM; o.kind=CIUKI_DRM_OPEN; o.context=0; o.bytes=sizeof(info);
+    int e=d->exchange(d->opaque,&o,&info);
+    d->last_follow_error=e;
+    if(e) return d->lost?0:1;   /* still activating (EBUSY/ETIMEDOUT) or already gone: the next call asks again */
+    if(info.version!=CIUKI_DRM_VERSION || info.generation!=a->generation || !same_layout(&info,&d->info)) {
+        struct ciuki_w32_render3d_args c=o; c.kind=CIUKI_DRM_CLOSE; c.context=o.context; c.bytes=0;
+        (void)d->exchange(d->opaque,&c,NULL);
+        d->refused_token=a->token; d->refused_generation=a->generation; d->last_follow_error=-22;
+        return -1;
+    }
+    d->request.token=a->token; d->request.generation=a->generation; d->request.context=o.context;
+    d->info.generation=info.generation;
+    d->lost=0; d->rebinds++;
+    e=replay(d);
+    if(e) { d->last_follow_error=e; return 0; }
+    if(d->driver->rebound) d->driver->rebound(d);
+    return 2;
+}
+int cm_device_can_follow(const struct cm_device *d) { return d && !d->probe && d->driver && d->driver->rebound; }
+void cm_device_state(const struct cm_device *d,struct cm_device_status *out) {
+    *out=(struct cm_device_status){0};
+    if(!d) return;
+    out->lost=d->lost; out->rebinds=d->rebinds; out->token=d->request.token; out->generation=d->request.generation;
+    out->replayed_bytes=d->replayed_bytes; out->error=d->last_follow_error;
+}
+int cm_device_matches(const struct cm_device *d,const struct ciuki_w32_render3d_args *a) {
+    return d && d->request.token==a->token && d->request.generation==a->generation &&
+        d->request.width==a->width && d->request.height==a->height && d->request.format==a->format && d->request.levels==a->levels;
+}

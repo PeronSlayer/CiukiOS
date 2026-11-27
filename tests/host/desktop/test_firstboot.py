@@ -18,11 +18,13 @@ class FirstbootTests(unittest.TestCase):
                 (inc/name).write_bytes((ROOT/'sdk/sysroot-overlay/include/ciuki'/name).read_bytes())
             binary=d/'native-test'
             sources=['tests/host/desktop/firstboot_native_test.c','apps/desktop/firstboot.c','apps/desktop/firstboot_games.c',
-                     'apps/desktop/sounds.c','sdk/libreg/registry.c','sdk/libreg/storage.c','sdk/libreg/hardware.c','sdk/libreg/transport.c']
+                     'apps/desktop/sounds.c','sdk/libreg/registry.c','sdk/libreg/storage.c','sdk/libreg/hardware.c','sdk/libreg/transport.c',
+                     'apps/libdeskui/screen.c','apps/libdeskui/draw.c','apps/libdeskui/iconx.c','apps/desktop/compositor.c',
+                     'apps/desktop/protocol.c','apps/desktop/theme.c','apps/logon/logon_proto.c']
             subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
                             '-fsanitize='+os.environ.get('CIUKI_FIRSTBOOT_SANITIZERS','address,undefined'),
                             '-fno-sanitize-recover=undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
-                            '-Wl,--wrap=fsync',f'-DFB_ROOT="{d}"','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
+                            '-Wl,--wrap=fsync','-Wl,--wrap=lgn_client_call',f'-DFB_ROOT="{d}"','-include',str(ROOT/'tests/host/desktop/replay_base.h'),
                             '-I'+str(d/'include'),'-I'+str(ROOT/'src/kernel/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
             subprocess.run([binary],check=True)
@@ -48,6 +50,8 @@ class FirstbootTests(unittest.TestCase):
                             *map(lambda s:str(ROOT/s),sources),'-o',str(binary)],check=True)
             subprocess.run([binary,d/'registry',portrait],check=True)
             actual={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted((d/'registry').glob('*.frame'))}
+            # fx-redsui (2026-11-24): 'summary' re-pinned for fx-uismall's text ("Installation complete. Records: SETUP.LOG and
+            # HARDWARE.TXT in the system folder." instead of the C:\\SYSTEM path); diff confined to that paragraph, reviewed.
             golden=ROOT/'tests/host/desktop/firstboot-goldens.json'
             if os.environ.get('CIUKI_RECORD_FIRSTBOOT'):
                 golden.write_text(json.dumps(actual,indent=2,sort_keys=True)+'\n')

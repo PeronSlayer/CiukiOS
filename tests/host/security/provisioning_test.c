@@ -94,13 +94,17 @@ static void codec(const char *seed_path, const char *state_path, unsigned long l
     assert(d.records[0].flags == 6 && d.records[1].flags == 2 && d.records[2].flags == 5 && !strcmp(d.records[2].name, "Alice"));
     assert(memcmp(d.records[0].salt, d.records[2].salt, 16) && acct_verify(&d.records[2], "alicepass1") && acct_verify(&d.records[0], "recovery12"));
     assert(!acct_verify(&d.records[0], "alicepass1") && !acct_verify(&d.records[2], ""));
-    static const char *const refused[] = {"CiukiUser", "ciukiuser", "Guest", "SYSTEM", "Administrators", "CiukiAdministrator", "Users", "Guests", "", "bad name"};
+    static const char *const refused[] = {"CiukiUser", "ciukiuser", "Guest", "SYSTEM", "Administrators", "CiukiAdministrator", "Users", "Guests", "", "bad/name", "Ventuno caratteri qui", " Alice"};
     unsigned state = 1;
     for (unsigned i = 0; i < sizeof(refused) / sizeof(*refused); ++i)
         assert(st_seed_build(setup, refused[i], "alicepass1", "recovery12", test_entropy, &state) == -EINVAL);
-    assert(st_seed_build(setup, "Alice", "short", "recovery12", test_entropy, &state) == -EINVAL);
-    assert(st_seed_build(setup, "Alice", "alicepass1", "1234567", test_entropy, &state) == -EINVAL);
-    char long_password[65]; memset(long_password, 'x', 64); long_password[64] = 0;
+    /* fx-accounts2: any password of 0..127 bytes, Windows-like names. */
+    assert(!st_seed_build(setup, "Alice Rossi", "1", "", test_entropy, &state));
+    assert(!acct_decode(&d, 1, setup, CIUKI_PROVISION_SEED_BYTES) && acct_verify(&d.records[2], "1") && acct_verify(&d.records[0], "") &&
+           (d.records[0].flags & ACCT_BLANK) && !(d.records[2].flags & ACCT_BLANK));
+    assert(st_seed_build(setup, "Alice", "bad\x01pass", "recovery12", test_entropy, &state) == -EINVAL);
+    assert(st_seed_build(setup, "Alice", "alicepass1", "tab\tpass", test_entropy, &state) == -EINVAL);
+    char long_password[129]; memset(long_password, 'x', 128); long_password[128] = 0;
     assert(st_seed_build(setup, "Alice", long_password, "recovery12", test_entropy, &state) == -EINVAL);
     assert(st_seed_build(setup, "Alice", "alicepass1", "recovery12", test_entropy, NULL) == -EAGAIN);
     for (unsigned i = 0; i < CIUKI_PROVISION_SEED_BYTES; ++i) assert(!setup[i]); /* nothing survives a refusal */
@@ -171,6 +175,53 @@ static struct outcome promotion(int ready)
         fake_destroy(&f);
     }
     return o;
+}
+/* fx-entropysid: only bootstrap uses the new material seam. Model the
+ * kernel deadline here; the production kernel policy has its own fixture. */
+static unsigned bootstrap_calls, credential_calls;
+static int bootstrap_material(void *ctx, uint64_t volume, void *out, size_t n)
+{
+    struct fake *f=ctx; assert(volume==VOLUME && (n==12 || n==16)); bootstrap_calls++;
+    if (f->now<5000) return -EAGAIN;
+    memset(out,n==12?0x53:0x17,n); return 0;
+}
+static int unavailable_credentials(void *ctx, void *out, size_t n)
+{ (void)ctx; (void)out; (void)n; credential_calls++; return -EAGAIN; }
+static void bootstrap_fallback(void)
+{
+    uint8_t seed[ACCT_FILE_MAX]; size_t n=ready_seed(seed);
+    struct fake f; fake_init(&f); stage(&f,seed,n,1);
+    struct acct_store st=fake_store(&f); struct acct_service s;
+    st.kernel.bootstrap_material=bootstrap_material; st.kernel.entropy=unavailable_credentials;
+    assert(!acct_service_open(&s,&st,1) && !s.available);
+    for (f.now=0;f.now<5000;f.now+=2000) {
+        assert(acct_firstboot_promote(&s)==-EAGAIN && !s.available && !present(&f,"machine.sid") && !present(&f,"accounts.db"));
+    }
+    assert(f.now==6000 && acct_firstboot_promote(&s)==ACCT_FIRSTBOOT_PROMOTED);
+    check_promoted(&f,&s,1); assert(!credential_calls && bootstrap_calls==5);
+    uint32_t sid[3];memcpy(sid,s.db.sid,12);
+    assert(!memcmp(sid,(uint8_t[12]){[0 ... 11]=0x53},12));
+    /* A password change never uses the bootstrap fallback: without strong
+     * credential entropy it stays pending. fx-acct53L made a readiness
+     * refusal retriable inside the service (worker timer, 100 ms, the job
+     * kept) instead of a terminal EAGAIN reply, so the worker is polled
+     * here as server_work polls it (fx-ownertimeout: the old fake_run
+     * expectation of one terminal EAGAIN predates that contract). */
+    struct acct_request q;struct acct_response r;
+    fake_request(&q,ACCT_PASSWORD,s.db.generation,1000,NULL,"new password");
+    q.service=ACCT_ENDPOINT_ACCOUNTS; assert(!fake_reserve(&s,1,&q));
+    uint64_t generation=s.db.generation; uint8_t salt[16]; memcpy(salt,s.db.records[2].salt,16);
+    assert(!acct_submit(&s,1,&q,sizeof(q),&r));
+    for (unsigned i=1;i<=3;i++) {
+        assert(acct_work(&s,&r)==-EAGAIN && r.retry_after_ms==100 && s.active.occupied && !s.completed);
+        assert(credential_calls==i && bootstrap_calls==5 && s.db.generation==generation && !memcmp(s.db.records[2].salt,salt,16));
+        f.now+=100;
+    }
+    acct_service_close(&s);fake_powercut(&f);
+    st=fake_store(&f);st.kernel.bootstrap_material=bootstrap_material;st.kernel.entropy=unavailable_credentials;
+    assert(!acct_service_open(&s,&st,1) && s.available && !memcmp(s.db.sid,sid,12) && bootstrap_calls==5);
+    check_promoted(&f,&s,1);acct_service_close(&s);fake_destroy(&f);
+    puts("PASS fx-entropysid provisioning: bounded bootstrap wait, SID and blank salt only, durable SID reused after restart, password change stays pending (EAGAIN retries, no fallback salt) without strong entropy");
 }
 
 /* ---- missing/contradictory evidence: closed, nothing published ---- */
@@ -342,7 +393,7 @@ static void repair(void)
     unsigned before = f.event;
     assert(!st_repair_inspect(&st.io, &info) && f.event == before && info.generation == 1 && info.count == 3 && info.recovery_configured);
     unsigned entropy = 500;
-    assert(st_repair_execute(&st.io, "short", test_entropy, &entropy, &info) == -EINVAL && f.event == before);
+    assert(st_repair_execute(&st.io, "bad\x01", test_entropy, &entropy, &info) == -EINVAL && f.event == before);
     assert(st_repair_execute(&st.io, "freshrecovery", test_entropy, NULL, &info) == -EAGAIN);
     assert(!present(&f, "accounts.local"));
     before = f.event;
@@ -393,7 +444,8 @@ int main(int argc, char **argv)
             printf("PASS H08 %s seed promotion: exact published records, one machine SID, seed removed, no residual replay, all %u cuts (%u recovered, %u safely closed)\n",
                    ready ? "ready" : "Setup", o.boundaries, o.recovered, o.closed);
         }
-    } else if (!strcmp(argv[1], "contradictory")) contradictory();
+    } else if (!strcmp(argv[1], "bootstrap-fallback")) bootstrap_fallback();
+    else if (!strcmp(argv[1], "contradictory")) contradictory();
     else if (!strcmp(argv[1], "migration")) migration();
     else if (!strcmp(argv[1], "repair")) repair();
     else return 2;

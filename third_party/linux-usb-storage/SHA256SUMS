@@ -1,0 +1,3 @@
+534dc65a8d957023b259db472b2e054e24ad97b7b236e8868965b5bdfddef0fb  drivers/usb/storage/unusual_devs.h
+353a294081395eb9feb93e46464b2714cde5c6a44a1e52ffe64df2b070ec5e2b  include/linux/usb/storage.h
+6318f0c0e03479d6987114c48f65eb803461e871f78ad2462cba3a83c323f8c6  include/linux/usb_usual.h

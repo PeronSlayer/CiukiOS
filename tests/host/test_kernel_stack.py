@@ -18,6 +18,11 @@ def function(source, signature):
 class KernelStackTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        payload = ROOT / "build/f0/files-payload.elf"
+        if not payload.is_file():
+            # The fixture payloads are assembled by the canonical kernel build.
+            raise unittest.SkipTest(f"{payload.relative_to(ROOT)} is absent (a fresh worktree); "
+                                    "it is produced by scripts/build_kernel.py (make build-full)")
         scratch = ROOT / "build/host"
         scratch.mkdir(parents=True, exist_ok=True)
         cls.temp = tempfile.TemporaryDirectory(prefix="kernel-stack-", dir=scratch)
@@ -72,10 +77,11 @@ class KernelStackTests(unittest.TestCase):
 
     def run_stack(self, size, mode):
         # Independent mkfs/mtools fixtures, reset by the C harness's sector undo.
-        subprocess.run(["python3", str(ROOT / "tests/host/fs/fixtures.py")], check=True,
+        # fx-redssys: a private set; fake.c writes the images in place.
+        subprocess.run(["python3", str(ROOT / "tests/host/fs/fixtures.py"), "--out", str(self.work / "fat")], check=True,
                        env=self.env, capture_output=True, text=True)
-        return subprocess.run([str(self.binary), str(ROOT / "build/host/fs/fat32.img"),
-                               str(ROOT / "build/host/fs/fat16.img"), str(ROOT / "build/f0/files-payload.elf"),
+        return subprocess.run([str(self.binary), str(self.work / "fat" / "fat32.img"),
+                               str(self.work / "fat" / "fat16.img"), str(ROOT / "build/f0/files-payload.elf"),
                                str(size), mode], env=self.env, capture_output=True, text=True, timeout=30)
 
     def test_fd_cases_with_interrupt(self):

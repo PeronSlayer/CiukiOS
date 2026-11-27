@@ -1,0 +1,145 @@
+fx-browser2-ui (CiukiOS, 2026-11-18): frame-paced smooth scrolling and the
+per-tab scroll offset of the framebuffer front end.
+
+The wheel, the arrow keys and the page keys move the page by a step that is
+eased: every 16 ms the page covers 3/8 of the distance left (at least one
+pixel, never past the target), through the same pan machinery an immediate
+scroll uses (pixel copy of what stays visible, redraw of the uncovered
+strip). Consecutive steps add up. Scrollbar drags, absolute positions, the
+host capture and the frame bench scroll immediately, so no test or
+measurement depends on timers. ciuki_window_scroll_get/set save and restore
+the offset when the chrome switches tabs. The pending tick is cancelled
+when its window is destroyed.
+
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -47,6 +47,7 @@
+ 
+ #include "framebuffer/gui.h"
+ #include "framebuffer/ciuki/chrome.h"
++#include "framebuffer/ciuki/smooth.h"
+ #include "framebuffer/ciuki/fetch_ciuki.h"
+ #include "content/content.h"
+ #include "content/hlcache.h"
+@@ -88,6 +89,10 @@
+ 			    * needs to pan the window.
+ 			    */
+ 	int panx, pany; /**< Panning required. */
++
++	/* fx-browser2-ui: frame-paced scrolling */
++	int smooth_target; /**< document offset being scrolled to */
++	bool smooth_active; /**< a smooth_tick is scheduled */
+ };
+ 
+ static struct gui_drag {
+@@ -166,7 +171,7 @@
+ 
+ /* queue a window scroll */
+ static void
+-widget_scroll_y(struct gui_window *gw, int y, bool abs)
++widget_scroll_y_now(struct gui_window *gw, int y, bool abs)
+ {
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
+ 	int content_width, content_height;
+@@ -202,6 +207,83 @@
+ 	fbtk_set_scroll_position(gw->vscroll, bwidget->scrolly + bwidget->pany);
+ }
+ 
++/*
++ * fx-browser2-ui: smooth scrolling. The wheel, the arrow and page keys move
++ * the page by a step; it is eased: every 16 ms the page covers 3/8 of the
++ * distance left (at least one pixel), so a 100 px wheel detent takes about
++ * 190 ms (12 frames) and consecutive detents add up. The pan machinery (a pixel copy of
++ * what stays visible and a redraw of the strip uncovered) is the same one
++ * an immediate scroll uses. Scrollbar drags and scroll positions set by the
++ * core or the chrome are immediate.
++ */
++static void smooth_tick(void *p)
++{
++	struct gui_window *gw = p;
++	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
++	int before = bwidget->scrolly + bwidget->pany, rest, step;
++
++	rest = bwidget->smooth_target - before;
++	if (rest == 0) {
++		bwidget->smooth_active = false;
++		return;
++	}
++	step = ciuki_smooth_step(rest);
++	widget_scroll_y_now(gw, step, false);
++	if (bwidget->scrolly + bwidget->pany == before ||
++			bwidget->smooth_target == bwidget->scrolly + bwidget->pany) {
++		/* at an end of the page, or arrived */
++		bwidget->smooth_active = false;
++		return;
++	}
++	framebuffer_schedule(CIUKI_SMOOTH_FRAME_MS, smooth_tick, gw);
++}
++
++static void
++widget_scroll_y(struct gui_window *gw, int y, bool abs)
++{
++	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
++	int content_width, content_height, height, target;
++
++	if (abs || ciuki_capture_path != NULL || ciuki_frame_bench) {
++		bwidget->smooth_active = false;
++		widget_scroll_y_now(gw, y, abs);
++		return;
++	}
++	if (!bwidget->smooth_active)
++		bwidget->smooth_target = bwidget->scrolly + bwidget->pany;
++	target = bwidget->smooth_target + y;
++	browser_window_get_extents(gw->bw, true, &content_width, &content_height);
++	height = fbtk_get_height(gw->browser);
++	if (target > content_height - height)
++		target = content_height - height;
++	if (target < 0)
++		target = 0;
++	bwidget->smooth_target = target;
++	if (!bwidget->smooth_active && target != bwidget->scrolly + bwidget->pany) {
++		bwidget->smooth_active = true;
++		smooth_tick(gw);
++	}
++}
++
++/* fx-browser2-ui: the scroll offset the chrome saves and restores per tab */
++int ciuki_window_scroll_get(void)
++{
++	struct gui_window *gw = window_list;
++	struct browser_widget_s *bwidget;
++
++	if (gw == NULL)
++		return 0;
++	bwidget = fbtk_get_userpw(gw->browser);
++	return bwidget->scrolly + bwidget->pany;
++}
++
++void ciuki_window_scroll_set(int y)
++{
++	struct gui_window *gw = window_list;
++	if (gw != NULL)
++		widget_scroll_y_now(gw, y, true);
++}
++
+ /* queue a window scroll */
+ static void
+ widget_scroll_x(struct gui_window *gw, int x, bool abs)
+@@ -243,7 +325,7 @@
+  * queued redraw of part of the browser widget. */
+ void ciuki_frame_bench_scroll(struct gui_window *gw, int dy)
+ {
+-	widget_scroll_y(gw, dy, false);
++	widget_scroll_y_now(gw, dy, false);
+ }
+ 
+ void ciuki_frame_bench_queue(struct gui_window *gw, int x0, int y0, int x1, int y1)
+@@ -1959,6 +2041,8 @@
+ gui_window_destroy(struct gui_window *gw)
+ {
+ 	ciuki_chrome_caret_clear(gw->browser);
++	/* fx-browser2-ui: no smooth_tick may run on a freed window */
++	(void) framebuffer_schedule(-1, smooth_tick, gw);
+ 	gui_window_remove_from_window_list(gw);
+ 
+ 	fbtk_destroy_widget(gw->window);

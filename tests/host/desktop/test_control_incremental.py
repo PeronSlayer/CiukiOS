@@ -10,6 +10,9 @@ import unittest
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
@@ -25,7 +28,7 @@ class ControlIncrementalTests(unittest.TestCase):
         icons = module("ci_icons", ROOT / "tests/host/desktop/icon_assets.py")
         ft = module("ci_ft", ROOT / "sdk/freetype/build.py")
         library = ft.host()
-        sources = ["tests/host/desktop/control_incremental_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c",
+        sources = ["tests/host/desktop/control_incremental_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c",
                    "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
                    *(f"apps/desktop/{n}.c" for n in ("settings", "sounds", "wallpaper", "image", "compositor", "theme")),
@@ -37,7 +40,7 @@ class ControlIncrementalTests(unittest.TestCase):
                             "-include", str(ROOT / "tests/host/desktop/replay_base.h"), *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"),
                             "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
             result = subprocess.run([binary], text=True, capture_output=True, env={"ASAN_OPTIONS": "detect_leaks=0"})
             print(result.stdout, end="", flush=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

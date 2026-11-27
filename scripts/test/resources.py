@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import time
 
@@ -39,7 +40,7 @@ class ExclusiveLock:
 
 
 SLOT_DEFAULT=2
-SLOT_MAX=4
+SLOT_MAX=8   # owner 2026-10-29: parallel DOS calibrations while memory allows (1.5 GiB per guest scope)
 SCOPE_PREFIX='ciuki-test-'
 
 
@@ -127,18 +128,83 @@ def available_memory():
     return int(match[1])*1024
 
 
+# fx-acc10: FUSE mountpoints of the runner's qemu-storage-daemon exports.
+def _mountinfo_path(field):
+    """/proc/self/mountinfo escapes space, tab, newline and backslash as octal."""
+    return re.sub(r'\\([0-7]{3})',lambda m:chr(int(m[1],8)),field)
+
+
+def fuse_mounted(target,mountinfo=Path('/proc/self/mountinfo')):
+    """True when target is a FUSE mountpoint. os.path.ismount cannot tell: on a
+    dead connection its lstat fails with ENOTCONN and it answers False."""
+    target=os.path.abspath(target)
+    try:text=Path(mountinfo).read_text(errors='replace')
+    except OSError:return False
+    for line in text.splitlines():
+        fields=line.split(' ')
+        if '-' not in fields or len(fields)<5:continue
+        kind=fields[fields.index('-')+1]
+        if _mountinfo_path(fields[4])==target and (kind=='fuse' or kind.startswith('fuse.')):return True
+    return False
+
+
+def fuse_detach(target):
+    """Lazily detach a FUSE mountpoint this user owns; True when it is gone."""
+    for tool in ('fusermount3','fusermount'):
+        if not shutil.which(tool):continue
+        try:subprocess.run([tool,'-u','-z','--',str(target)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=10)
+        except (OSError,subprocess.SubprocessError):continue
+        if not fuse_mounted(target):return True
+    return not fuse_mounted(target)
+
+
+def fuse_mounts_below(root,mountinfo=Path('/proc/self/mountinfo')):
+    """FUSE mountpoints at or below root (a pruned run's stale export)."""
+    root=os.path.abspath(root);found=[]
+    try:text=Path(mountinfo).read_text(errors='replace')
+    except OSError:return found
+    for line in text.splitlines():
+        fields=line.split(' ')
+        if '-' not in fields or len(fields)<5:continue
+        kind=fields[fields.index('-')+1];path=_mountinfo_path(fields[4])
+        if (kind=='fuse' or kind.startswith('fuse.')) and (path==root or path.startswith(root+os.sep)):found.append(path)
+    return found
+
+
+def _entries(root):
+    """(path, lstat) of everything below root. Parallel runs create and delete
+    files while another slot walks (a live run replaces pace.ppm every second;
+    prune removes whole run directories): an entry that vanished between its
+    listing and its lstat is skipped, never an error of the walking run
+    (2026-10-30: a calibration failed on another live run's pace.ppm). So is
+    an entry that cannot be inspected at all, as the earlier Path.is_file()
+    walk did: another slot's FUSE export answers ENOTCONN while it unmounts
+    (2026-10-30: wolf3d failed on 08e033cf/check-volume.raw)."""
+    for top,dirs,files in os.walk(root):     # os.walk skips directories removed meanwhile
+        for name in dirs+files:
+            path=os.path.join(top,name)
+            try: yield path,os.lstat(path)
+            except OSError: continue
+
+
 def usage(root):
     logical=allocated=0
-    for p in Path(root).rglob('*'):
-        if p.is_symlink(): raise Refusal('symlink in test-runs')
-        if p.is_file():
-            stat=p.stat();logical+=stat.st_size;allocated+=stat.st_blocks*512
+    for _,st in _entries(root):
+        if stat.S_ISLNK(st.st_mode): raise Refusal('symlink in test-runs')
+        if stat.S_ISREG(st.st_mode):
+            logical+=st.st_size;allocated+=st.st_blocks*512
     return {'logical':logical,'allocated':allocated}
+
+
+def run_budget():
+    """2 GiB of test-run artifacts per configured runner slot (owner 2026-10-29:
+    parallel calibrations each stage a partition view before their guest starts)."""
+    return 2*GIB*slot_count()
 
 
 def check_budget(root):
     sizes=usage(root)
-    if max(sizes.values()) >= 2*GIB: raise Refusal('test-runs disk budget reached (2 GiB)')
+    if max(sizes.values()) >= run_budget(): raise Refusal(f'test-runs disk budget reached ({run_budget()//GIB} GiB)')
     return sizes
 
 
@@ -158,9 +224,27 @@ def preflight(root, wait_seconds=1200):
     return memory
 
 
-def prune(suite_root, keep=5):
-    runs=sorted((p for p in Path(suite_root).iterdir() if p.is_dir()),key=lambda p:p.stat().st_mtime_ns,reverse=True)
-    for p in runs[keep:]: shutil.rmtree(p)
+def prune(suite_root, keep=5, active_seconds=1800):
+    """Keep the newest runs; never remove a run another slot is still writing
+    (owner 2026-10-29: parallel calibrations; a directory's own mtime does not
+    move while its serial log grows, so the newest file inside decides)."""
+    def newest(p,own):
+        return max([own]+[st.st_mtime for _,st in _entries(p) if stat.S_ISREG(st.st_mode)])
+    def vanished(function,path,error):
+        if not isinstance(error,FileNotFoundError): raise error   # another slot pruned it first
+    now=time.time();runs=[]
+    for p in Path(suite_root).iterdir():
+        try: st=os.lstat(p)
+        except FileNotFoundError: continue
+        if stat.S_ISDIR(st.st_mode): runs.append((st.st_mtime_ns,st.st_mtime,p))
+    runs.sort(key=lambda r:r[0],reverse=True)
+    for _,own,p in runs[keep:]:
+        if now-newest(p,own) < active_seconds: continue
+        # fx-acc10: an export daemon killed before its unmount left the run's
+        # check-volume.raw mounted (ENOTCONN); rmtree cannot unlink a
+        # mountpoint (EBUSY). The run is inactive, so detach it first.
+        for mount in fuse_mounts_below(p): fuse_detach(mount)
+        shutil.rmtree(p,onexc=vanished)
 
 
 def scope_properties(unit):

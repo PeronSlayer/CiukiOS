@@ -173,7 +173,8 @@ rule. These decisions follow [CSS Syntax 3](https://www.w3.org/TR/css-syntax-3/)
 Registration syntax and descriptors remain unsupported and ignored.
 
 Limits are 1,024 tokens per value/expansion, 65,536 retained tokens and 8,192
-deferred declarations per sheet, 128 locally declared variable names per element,
+deferred declarations per sheet, locally declared variable names admitted by the
+shared byte budget (fx-nswiki supersedes the former 128-name per-element cap),
 64 dependency/substitution levels, 4,096 matched styles and 262,144 work units per
 selection. Allocation / admission failures use `CSS_NOMEM`; excessive expansion
 invalidates the value. [Variables 1 section 3.3](https://www.w3.org/TR/css-variables-1/#long-variables)

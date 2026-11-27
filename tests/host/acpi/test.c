@@ -2,10 +2,21 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+/* fx-bootmap: platform.c's NORMAL run for the inventory records. */
+void *fw_inventory_storage(size_t bytes);
+void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <string.h>
 #include <sys/mman.h>
 #include "internal.h"
 #include <ciuki/registry.h>
+static unsigned ddc_copies,ddc_bytes;
+int display_monitor_acpi(const uint8_t *e,unsigned bytes,unsigned panel_flags)
+{
+    assert(e && bytes>=128 && bytes<=512 && e[18]==1 && e[19]==4);
+    unsigned sum=0;for (unsigned i=0;i<128;i++) sum+=e[i];assert(!(sum&255));
+    assert(panel_flags==36); /* PANEL | PANEL_ACTIVE, standard internal LCD _ADR */
+    ddc_copies++;ddc_bytes=bytes;return 1;
+}
 
 static unsigned char *rom;
 static uint64_t now;
@@ -51,9 +62,9 @@ static ACPI_STATUS access(unsigned space, uint64_t a, unsigned width, UINT64 *v,
 }
 /* Read-only inventory: no writes, routes or ACPI/APM power provider seam. */
 static const struct fw_ops ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, stall_us, thread, lock, unlock, access,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
 static const struct fw_ops run_ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, stall_us, thread, lock, unlock, access,
-    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, run_clock, NULL};
+    NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, run_clock, NULL, NULL, NULL, NULL};
 static void callback(void *p) { (*(int *)p)++; }
 static void osl(void)
 {
@@ -208,7 +219,13 @@ int main(int argc, char **argv)
             }
             assert(found);
         }
-        if (!strcmp(scenario, "inventory") || !strcmp(scenario, "ssdt") || !strcmp(scenario, "page") || !strcmp(scenario, "pnp") || !strcmp(scenario, "rsdt")) {
+        if (!strncmp(scenario,"ddc",3)) {
+            assert(!s);
+            if (!strcmp(scenario,"ddc-short") || !strcmp(scenario,"ddc-checksum") || !strcmp(scenario,"ddc-inactive")) assert(!ddc_copies);
+            else if (!strcmp(scenario,"ddc-extensions")) assert(ddc_copies==2 && ddc_bytes==256);
+            else assert(ddc_copies==1 && ddc_bytes==128);
+            printf("PASS acpi %s: copied=%u bytes=%u, namespace buffers freed\n",scenario,ddc_copies,ddc_bytes);
+        } else if (!strcmp(scenario, "inventory") || !strcmp(scenario, "ssdt") || !strcmp(scenario, "page") || !strcmp(scenario, "pnp") || !strcmp(scenario, "rsdt")) {
             /* ACPICA's predefined _SB_ and _TZ_ device containers are part
              * of the hierarchy, in addition to the seven fixture devices. */
             assert(!s); assert(p.total == (!strcmp(scenario, "pnp") ? 11u : 10u));

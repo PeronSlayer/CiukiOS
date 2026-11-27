@@ -59,6 +59,7 @@ struct audio_vm_stats {
     uint32_t blocks, segments, streams, holds, skips, reanchors, seq_gaps;
     uint32_t late_blocks, stale_blocks, overrun_blocks, unsupported_blocks;
     uint32_t opl_events, late_events, opl_resyncs, dac_events, foreign_events, revoked;
+    uint32_t quiet_releases, held_records; /* fx-dosaudioidle: bounded-silence releases, held-sound records */
     int32_t lead, lead_min, lead_max; /* timeline-to-output latency in frames at each quantum */
     int32_t lag, lag_min;             /* VM clock minus the next rendered timeline frame */
     uint32_t opl_head_digest, opl_head_frames;
@@ -87,6 +88,9 @@ void audio_vm_ring(struct audio_vm_tap *out);
 void audio_vm_mix(int64_t (*sums)[2], unsigned frames);
 void audio_vm_tap(const struct audio_frame *out, unsigned frames);
 bool audio_vm_active(void);
+/* fx-opl3-adaptive: the OPL3 mode the refill worker wants now (true: light),
+ * one policy decision per window while FM renders (vm_source.c). */
+bool audio_opl_adapt(void);
 bool audio_vm_playing(void); /* read-only snapshot for mixer diagnostics */
 unsigned audio_vm_playing_count(void);
 /* Any VM source attached (refill policy, audio_refill_lead). */

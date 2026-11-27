@@ -18,22 +18,26 @@ detection throughout.
 # SPDX-License-Identifier: MIT
 import importlib.util
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 OUT = ROOT / 'build/host/security/control_panel_accounts'
 WARN = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-ffunction-sections', '-fdata-sections']
 SANITIZE = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 INCLUDE = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'apps/logon'), '-I', str(ROOT / 'sdk/private'),
            '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'apps/control'), '-I', str(ROOT / 'src/kernel/include')]
 ACCOUNT = ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service', 'migration', 'persist', 'results',
-           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'kernel_adapter', 'server', 'firstboot')
+           'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'recovery', 'kernel_adapter', 'server', 'firstboot')
 USER = ('sdk/private/accounts_link.c', 'tests/host/security/fake.c', 'apps/desktop/users.c',
         'apps/logon/logon_proto.c', 'apps/logon/links.c', 'apps/logon/coordinator.c', 'apps/control/accounts_client.c')
 # The Control Panel process, as tests/host/desktop/test_control_jobs.py builds it.
 PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps/desktop/power_policy.c',
+         'apps/control/printing.c', 'apps/control/provider.c','apps/control/dialup.c', 'apps/libprint/print.c', 'apps/libprint/render.c', 'apps/libprint/dialog.c',
          'apps/systools/devctl.c', 'apps/systools/profiles.c', 'apps/control/driver_pack_ui.c', 'apps/control/display.c',
          'apps/control/fonts.c', 'apps/libdeskui/client.c', 'apps/libdeskui/clipboard.c', 'apps/libdeskui/clipstore.c',
          'apps/desktop/client.c', 'apps/desktop/shell.c', 'apps/desktop/input.c', 'apps/desktop/keymap.c',
@@ -42,12 +46,21 @@ PANEL = ['tests/host/security/control_panel_test.c', 'apps/control/app.c', 'apps
          *(f'apps/libdeskui/{n}.c' for n in ('draw', 'widgets', 'list', 'menu', 'dialog', 'controls', 'commdlg', 'textarea',
                                              'icons', 'icon_map', 'iconx', 'fileicon'))]
 
-PANEL += ['tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/driver_pack.c',
+PANEL += ['apps/control/fonts_service.c', 'apps/desktop/win32_launch.c',
+          'apps/desktop/soundfont.c',  # integrated Control Panel SoundFont/MIDI worker
+          'tests/host/security/control_desktop_test.c', 'apps/control/decoder.c', 'apps/control/programs.c', 'apps/control/default_programs.c', 'apps/control/components.c', 'apps/control/driver_pack.c',
           'apps/control/driver_pack_io.c', 'src/kernel/ndis/package.c', 'apps/desktop/users_io.c',
-          'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c',
-          'apps/files/model.c', 'apps/files/vfs.c', 'apps/files/clipboard.c', 'apps/files/registry_transport.c',
+          'apps/desktop/sound_storage.c', 'apps/desktop/autoplay_registry.c', 'apps/desktop/win32_native.c','apps/desktop/win32_registry.c',
+          'apps/files/model.c', 'apps/files/vfs.c', 'apps/files/smb_client.c', 'apps/files/clipboard.c', 'apps/files/registry_transport.c',
+          'apps/desktop/win32_restart.c',
           'apps/desktop/win32_service.c', 'apps/desktop/win32_syscall.c', 'sdk/libreg/hardware.c',
           'sdk/libreg/registry.c', 'sdk/libreg/storage.c', 'sdk/libreg/transport.c']
+
+PANEL += ['apps/control/certificates.c', *runpy.run_path(str(ROOT/'apps/control/certificate_sources.py'))['CRYPTO']]
+# fx-bc-cp provider.c links the integrated nw2 share store (apps/netshare).
+PANEL += [f'apps/netshare/{n}.c' for n in ('config', 'secrets', 'auth')]
+PANEL += ['third_party/bearssl/src/symcipher/des_ct_cbcenc.c']  # des_ct/des_support come with CRYPTO
+INCLUDE += ["-I"+str(ROOT/"third_party/bearssl/inc"),"-I"+str(ROOT/"third_party/bearssl/src")]
 
 
 def _module(name, path):
@@ -73,17 +86,28 @@ class ControlPanelAccountsTests(unittest.TestCase):
         icons = _module('control_panel_icons', ROOT / 'tests/host/desktop/icon_assets.py')
         ft = _module('control_panel_ft', ROOT / 'sdk/freetype/build.py')
         library = ft.host()
+        font_includes = ft.includes()  # validate the pinned source once per build
         include = OUT / 'include'
         include.mkdir(exist_ok=True)
-        if not (include / 'ciuki').exists():
-            (include / 'ciuki').symlink_to(ROOT / 'sdk/sysroot-overlay/include/ciuki', target_is_directory=True)
+        ciuki = include / 'ciuki'
+        if ciuki.is_symlink():
+            ciuki.unlink()
+        ciuki.mkdir(exist_ok=True)
+        for header in (ROOT / 'sdk/sysroot-overlay/include/ciuki').iterdir():
+            if header.name != 'runtime.h' and not (ciuki / header.name).exists():
+                (ciuki / header.name).symlink_to(header, target_is_directory=header.is_dir())
+        # Native glue needs the syscall declaration, not newlib's i386 TLS.
+        (ciuki / 'runtime.h').write_text(
+            '#include <stdint.h>\n'
+            'uint32_t ciuki_syscall(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);\n')
         for source in PANEL:
             obj = OUT / (source.replace('/', '_') + '.o')
             subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE,
                             '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
                             f'-DDOSBOX_SETTINGS_DIR="{OUT / "settings"}"', *icons.defines(),
-                            '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'sdk/win32/include'),
-                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *ft.includes(),
+                            '-I', str(include), '-I', str(ROOT / 'src/kernel/include'), *CONTROL_INCLUDES,
+                            '-idirafter', str(ROOT / 'sdk/sysroot-overlay/include'), *font_includes,
+                            '-I'+str(ROOT/'third_party/bearssl/inc'),'-I'+str(ROOT/'third_party/bearssl/src'),
                             '-c', str(ROOT / source), '-o', str(obj)], check=True, env=cls.env)
             objects.append(str(obj))
         cls.program = OUT / 'control_panel_accounts'
@@ -106,6 +130,15 @@ class ControlPanelAccountsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('H10 logon service control-panel: PASS', result.stdout)
         for marker in ('H12 Control Panel administrator:', 'H12 Control Panel Standard user:', 'H12 Control Panel Guest:'):
+            self.assertIn(marker, result.stdout)
+
+    def test_simple_passwords_through_the_page(self):   # fx-accounts2
+        result = subprocess.run([str(self.program), 'control-panel-accounts2'], capture_output=True, text=True,
+                                env=self.env, timeout=900)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('H10 logon service control-panel-accounts2: PASS', result.stdout)
+        for marker in ('H12 Control Panel fx-accounts2 administrator:', 'H12 Control Panel fx-accounts2 Standard user:'):
             self.assertIn(marker, result.stdout)
 
     def test_first_password_completion_reaches_logon(self):

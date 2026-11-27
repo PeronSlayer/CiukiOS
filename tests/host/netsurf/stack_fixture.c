@@ -5,7 +5,7 @@
 #include <netinet/in.h>
 #include <netdb.h>
 #include <arpa/inet.h>
-#include <poll.h>
+#include <sys/poll.h> /* The kernel port also has a private poll.h. */
 #include <fcntl.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -46,6 +46,7 @@ struct peer {
     char request[CIUKI_SOCKET_IO_MAX*3+1];size_t request_bytes;
     unsigned char response[40000];size_t response_bytes,response_sent;
     bool tls,waiting,close_after,unsolicited,hold_record,reset_after;
+    unsigned ntlm; /* fx-bc-nw5: NTLM leg reached on this connection */
     size_t record_prefix;
     br_ssl_server_context *server;
     unsigned char *io;
@@ -96,6 +97,134 @@ static void site_response(struct peer *p,const char *request_name)
     }
     p->response_bytes=used;
 }
+/* fx-bc-nw5: origin authentication peers, verified independently of
+ * sdk/netsurf/port/httpauth.c with BearSSL: Basic (RFC 7617), Digest MD5
+ * with qop=auth and a stale nonce (RFC 7616 3.3), and NTLMv2 over HTTP on
+ * one keep-alive connection (MS-NTHT; MS-NLMP 4.2.4 user, domain, password
+ * and NTOWFv2, so no MD4 is needed here). */
+static char digest_nonce[8]="n1";
+static unsigned digest_posts;
+static int header_value(const char *request,const char *name,char *out,size_t cap)
+{
+    const char *h=strstr(request,name);if(!h)return -1;
+    h+=strlen(name);size_t n=strcspn(h,"\r");if(n>=cap)return -1;
+    memcpy(out,h,n);out[n]=0;return 0;
+}
+static int param(const char *value,const char *name,char *out,size_t cap)
+{
+    char key[32];snprintf(key,sizeof(key),"%s=",name);
+    for(const char *p=value;(p=strstr(p,key));p++) {
+        if(p!=value && p[-1]!=' ' && p[-1]!=',')continue;
+        p+=strlen(key);bool quoted=*p=='"';if(quoted)p++;
+        size_t n=quoted?strcspn(p,"\""):strcspn(p,", ");if(n>=cap)return -1;
+        memcpy(out,p,n);out[n]=0;return 0;
+    }
+    return -1;
+}
+static void md5_hex(const char *text,char out[33])
+{
+    br_md5_context c;unsigned char d[16];br_md5_init(&c);br_md5_update(&c,text,strlen(text));br_md5_out(&c,d);
+    for(unsigned i=0;i<16;i++)sprintf(out+2*i,"%02x",d[i]);
+}
+static int unbase64(const char *s,unsigned char *out,size_t cap)
+{
+    static const char d[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t n=0;unsigned bits=0,count=0;
+    for(;*s && *s!='=';s++) {
+        const char *v=strchr(d,*s);if(!v || !*s)return -1;bits=bits<<6|(unsigned)(v-d);
+        if(++count==4) { if(n+3>cap)return -1;out[n++]=(unsigned char)(bits>>16);out[n++]=(unsigned char)(bits>>8);out[n++]=(unsigned char)bits;bits=count=0; }
+    }
+    if(count==2) { if(n+1>cap)return -1;out[n++]=(unsigned char)(bits>>4); }
+    if(count==3) { if(n+2>cap)return -1;out[n++]=(unsigned char)(bits>>10);out[n++]=(unsigned char)(bits>>2); }
+    return (int)n;
+}
+static void base64(const unsigned char *in,size_t n,char *out)
+{
+    static const char d[]="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t at=0;
+    for(size_t i=0;i<n;i+=3) {
+        unsigned a=in[i],b=i+1<n?in[i+1]:0,c=i+2<n?in[i+2]:0;
+        out[at++]=d[a>>2];out[at++]=d[((a&3)<<4)|(b>>4)];out[at++]=i+1<n?d[((b&15)<<2)|(c>>6)]:'=';out[at++]=i+2<n?d[c&63]:'=';
+    }
+    out[at]=0;
+}
+static const unsigned char ntlm_server_challenge[8]={0x01,0x23,0x45,0x67,0x89,0xab,0xcd,0xef};
+static const unsigned char ntlm_info[48]={2,0,12,0,'D',0,'o',0,'m',0,'a',0,'i',0,'n',0,1,0,12,0,'S',0,'e',0,'r',0,'v',0,'e',0,'r',0,
+    7,0,8,0,0x11,0x22,0x33,0x44,0x55,0x66,0x77,0x88,0,0,0,0};
+static bool ntlm_valid_authenticate(const unsigned char *m,int n)
+{
+    if(n<88 || memcmp(m,"NTLMSSP",8) || m[8]!=3)return false;
+    unsigned len=(unsigned)(m[20]|m[21]<<8),off=(unsigned)(m[24]|m[25]<<8|m[26]<<16);
+    unsigned ulen=(unsigned)(m[36]|m[37]<<8),uoff=(unsigned)(m[40]|m[41]<<8),dlen=(unsigned)(m[28]|m[29]<<8),doff=(unsigned)(m[32]|m[33]<<8);
+    if(off+len>(unsigned)n || len<16+28+sizeof(ntlm_info) || uoff+ulen>(unsigned)n || doff+dlen>(unsigned)n)return false;
+    if(ulen!=8 || memcmp(m+uoff,"U\0s\0e\0r\0",8) || dlen!=12 || memcmp(m+doff,"D\0o\0m\0a\0i\0n\0",12))return false;
+    const unsigned char *temp=m+off+16;size_t temp_bytes=len-16;
+    /* The server's timestamp and target info are echoed in temp. */
+    if(temp[0]!=1 || temp[1]!=1 || memcmp(temp+8,ntlm_info+36,8) || memcmp(temp+28,ntlm_info,sizeof(ntlm_info)))return false;
+    static const unsigned char key[16]={0x0c,0x86,0x8a,0x40,0x3b,0xfd,0x7a,0x93,0xa3,0x00,0x1e,0xf2,0x2e,0xf0,0x2e,0x3f};
+    br_hmac_key_context kc;br_hmac_context hc;unsigned char proof[16];
+    br_hmac_key_init(&kc,&br_md5_vtable,key,16);br_hmac_init(&hc,&kc,0);
+    br_hmac_update(&hc,ntlm_server_challenge,8);br_hmac_update(&hc,temp,temp_bytes);br_hmac_out(&hc,proof);
+    /* LmChallengeResponse is Z(24) with a server timestamp (MS-NLMP 3.1.5.1.2). */
+    unsigned lmoff=(unsigned)(m[16]|m[17]<<8);static const unsigned char zero[24];
+    return !memcmp(proof,m+off,16) && lmoff+24<=(unsigned)n && !memcmp(m+lmoff,zero,24);
+}
+static void auth_response(struct peer *p,const char *method,const char *path)
+{
+    char authorization[2048]="",value[256];
+    bool has=!header_value(p->request,"\r\nAuthorization: ",authorization,sizeof(authorization));
+    const char *ok="HTTP/1.1 200 OK\r\nX-Final: 1\r\nContent-Length: 5\r\n\r\nCiuki";
+    const char *wire=NULL;static char built[4096];
+    if(!strcmp(path,"/auth-basic")) {
+        wire=has && !strcmp(authorization,"Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==")?ok:
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: Basic realm=\"Ciuki intranet\"\r\nX-Challenge: 1\r\n"
+            "Set-Cookie: challenge=seen; Path=/\r\nContent-Length: 12\r\n\r\nUnauthorized";
+    } else if(!strcmp(path,"/auth-digest")) {
+        char user[64],realm[64],nonce[16],uri[128],cnonce[64],nc[16],qop[16],response[40],opaque[32];
+        bool valid=false,stale=false;
+        if(has && !strncmp(authorization,"Digest ",7) && !param(authorization,"username",user,sizeof(user)) &&
+           !param(authorization,"realm",realm,sizeof(realm)) && !param(authorization,"nonce",nonce,sizeof(nonce)) &&
+           !param(authorization,"uri",uri,sizeof(uri)) && !param(authorization,"cnonce",cnonce,sizeof(cnonce)) &&
+           !param(authorization,"nc",nc,sizeof(nc)) && !param(authorization,"qop",qop,sizeof(qop)) &&
+           !param(authorization,"response",response,sizeof(response)) && !param(authorization,"opaque",opaque,sizeof(opaque)) &&
+           !strcmp(user,"Mufasa") && !strcmp(realm,"Ciuki intranet") && !strcmp(uri,path) && !strcmp(qop,"auth") && !strcmp(opaque,"0paque")) {
+            char text[512],ha1[33],ha2[33],expected[33];
+            md5_hex("Mufasa:Ciuki intranet:Circle of Life",ha1);
+            snprintf(text,sizeof(text),"%s:%s",method,uri);md5_hex(text,ha2);
+            snprintf(text,sizeof(text),"%s:%s:%s:%s:auth:%s",ha1,nonce,nc,cnonce,ha2);md5_hex(text,expected);
+            if(!strcmp(expected,response) && strlen(nc)==8) {
+                if(!strcmp(nonce,"n1") && !strcmp(digest_nonce,"n1")) { stale=true;strcpy(digest_nonce,"n2"); }
+                else if(!strcmp(nonce,digest_nonce))valid=true;
+            }
+        }
+        if(valid) { wire=ok;if(!strcmp(method,"POST"))digest_posts++; }
+        else {
+            snprintf(built,sizeof(built),"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"Ciuki intranet\", qop=\"auth,auth-int\", "
+                "nonce=\"%s\", opaque=\"0paque\"%s\r\nX-Challenge: 1\r\nContent-Length: 0\r\n\r\n",digest_nonce,stale?", stale=true":"");
+            wire=built;
+        }
+    } else if(!strcmp(path,"/auth-ntlm") || !strcmp(path,"/auth-ntlm-close")) {
+        unsigned char message[1024];int n=-1;
+        if(has && !strncmp(authorization,"NTLM ",5))n=unbase64(authorization+5,message,sizeof(message));
+        if(n>=32 && !memcmp(message,"NTLMSSP",8) && message[8]==1) {
+            unsigned char challenge[48+sizeof(ntlm_info)]={0};memcpy(challenge,"NTLMSSP",8);challenge[8]=2;
+            challenge[16]=48;challenge[20]=0x35;challenge[21]=0x82;challenge[22]=0x89;challenge[23]=0xe2; /* UNICODE|OEM|REQUEST_TARGET|NTLM|ALWAYS_SIGN|ESS|TARGET_INFO */
+            memcpy(challenge+24,ntlm_server_challenge,8);
+            challenge[40]=sizeof(ntlm_info);challenge[42]=sizeof(ntlm_info);challenge[44]=48;memcpy(challenge+48,ntlm_info,sizeof(ntlm_info));
+            char token[200];base64(challenge,sizeof(challenge),token);
+            bool closing=!strcmp(path,"/auth-ntlm-close");
+            snprintf(built,sizeof(built),"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: NTLM %s\r\nX-Challenge: 1\r\n%sContent-Length: 0\r\n\r\n",token,closing?"Connection: close\r\n":"");
+            wire=built;p->ntlm=1;if(closing)p->close_after=true;
+        } else if(n>0 && p->ntlm==1 && ntlm_valid_authenticate(message,n)) { wire=ok;p->ntlm=2; }
+        else { wire="HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Negotiate\r\nWWW-Authenticate: NTLM\r\nX-Challenge: 1\r\nContent-Length: 0\r\n\r\n";p->ntlm=0; }
+    } else if(!strcmp(path,"/auth-language")) {
+        /* Internet Options > Languages: the header IE 5 sends. */
+        wire=!header_value(p->request,"\r\nAccept-Language: ",value,sizeof(value)) && !strcmp(value,"it-IT,en-US;q=0.5")?ok:
+            "HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\n\r\n";
+    } else wire="HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n";
+    size_t n=strlen(wire);CHECK(n<sizeof(p->response));memcpy(p->response,wire,n);p->response_bytes=n;
+}
+unsigned fixture_digest_posts(void) { return digest_posts; }
 static void response(struct peer *p)
 {
     char method[16],path[4097];CHECK(sscanf(p->request,"%15s %4096s",method,path)==2);
@@ -114,6 +243,7 @@ static void response(struct peer *p)
         CHECK(strstr(p->request,"\r\n\r\ndog=Ciuki&step=M2"));
     }
     if(!strcmp(path,"/loop"))loop_requests++;
+    if(!strncmp(path,"/auth-",6)) { auth_response(p,method,path);p->response_sent=0;p->request_bytes=0;return; }
     const char *wire="HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nCiuki";
     if(!strcmp(path,"/wan")){
         size_t header=(size_t)snprintf((char *)p->response,sizeof(p->response),"HTTP/1.1 200 OK\r\nContent-Length: 32768\r\n\r\n");
@@ -412,6 +542,7 @@ static unsigned char *load(const char *name,size_t *bytes)
 void fixture_begin(const char *mode,const char *cert,const char *key)
 {
     fixture_mode=mode;wan=wire_options=!strcmp(mode,"web-http")||!strcmp(mode,"tls-web");client=(struct process){.pid=1,.state=PROC_LIVE,.fds=fds};
+    security_fixture_identity(&client,1000,1,true,0);
     for(unsigned i=0;i<32;i++)fds[i].object=&reserved;
     ciuki_lwip_seed(0x12345678);CHECK(!net_stack_init());
     CHECK(!net_stack_attach(0,client_mac,true));check_address(PP_HTONL(0xc0000264));

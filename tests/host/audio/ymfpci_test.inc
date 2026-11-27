@@ -16,7 +16,7 @@ struct ymf_model {
 static struct ymf_model ym;
 int mm_pin(struct mm_pin *pin)
 {
-    if (audio_dma.kind==AUDIO_YMFPCI) {
+    if (audio_dma.kind==AUDIO_YMFPCI && pin!=&audio_dma.capture.pin) {
         unsigned at=ym.pin_calls++;
         CHECK(at<2 && pin==&backend_pins[at] && !pin->ticket);
         CHECK(pin->address_mask==UINT32_MAX && pin->generation==audio_dma.generations[1]);
@@ -30,7 +30,7 @@ int mm_pin(struct mm_pin *pin)
 int mm_unpin(struct mm_pin *pin,uint32_t generation)
 {
     CHECK(pin->ticket && pin->generation==generation);
-    if (audio_dma.kind==AUDIO_YMFPCI) {
+    if (audio_dma.kind==AUDIO_YMFPCI && pin!=&audio_dma.capture.pin) {
         unsigned at=pin==&backend_pins[0] ? 0 : 1;
         CHECK(!ym.active && !audio_dma.state.quarantine && (ym.pinned_mask&(1u<<at)));
         ym.pinned_mask&=~(1u<<at); ym.unpin_calls++;
@@ -39,16 +39,24 @@ int mm_unpin(struct mm_pin *pin,uint32_t generation)
 }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
 {
+    if(audiomore_mmio(audio_dma.kind))return audiomore_model_map(phys,bytes,uncached);
+    if(routing_mmio) {
+        CHECK(phys==0xfe003000 && bytes==4096 && uncached);
+        routing_maps++; return routing_map_failure ? 0 : routing_registers;
+    }
+    if(crystal_kind(audio_dma.kind))return crystal_model_map(phys,bytes,uncached);
     CHECK(phys==0xe1000000 && bytes==32768 && uncached);
     CHECK(audio_resources[audio_dma.claims[0]].state==RS_ACTIVE);
     ym.maps++; return ym.map_failure ? 0 : ym.regs;
 }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
-{ CHECK(ptr==ym.regs && bytes==32768 && !ym.active); ym.revokes++; }
+{ if(audiomore_mmio(audio_dma.kind)){audiomore_model_revoke(ptr,bytes);return;}
+  if(routing_mmio){CHECK(ptr==routing_registers && bytes==4096);routing_revokes++;return;}
+  if(crystal_kind(audio_dma.kind)){crystal_model_revoke(ptr,bytes);return;} CHECK(ptr==ym.regs && bytes==32768 && !ym.active); ym.revokes++; }
 static uint32_t ym_io_read(void *cookie,uint16_t port,unsigned width)
 {
     struct ymf_model *h=cookie;
-    if (port==0x4d0 || port==0x4d1) return 255;
+    if (port==0x4d0 || port==0x4d1) return port==0x4d0 ? 0xf8 : 0xde;
     CHECK(port==0xcfc && width==4);
     return h->cfg[(h->address&255)/4];
 }
@@ -101,11 +109,11 @@ static void ym_write(void *cookie,unsigned off,uint32_t value,unsigned width)
     if (off==0x108 && value==3) {
         CHECK(h->regs[0x114/4]==1 && (h->cfg[1]&6)==6);
         CHECK(h->regs[0x158/4]==audio_dma.desc_phys && h->regs[0x164/4]==audio_dma.desc_phys+0x600);
-        CHECK(h->regs[0x14c/4]==256 && !h->regs[0x150/4] && !h->regs[0x154/4]);
+        CHECK(h->regs[0x14c/4]==256 && !(h->regs[0x150/4]&~2u) && !h->regs[0x154/4]);
         if (!h->active) {
             h->starts++;
             const uint32_t *table=P2V(h->regs[0x158/4]);
-            const uint32_t *bank=P2V(table[1]); h->frame=bank[18];
+            if(table[1]){const uint32_t *bank=P2V(table[1]); h->frame=bank[18];}
         }
         h->active=true; h->regs[0x100/4]|=2;
     }
@@ -123,7 +131,17 @@ static void ym_step(unsigned frames)
     if (!ym.active || ym.no_progress) return;
     CHECK((ym.cfg[1]&4) && ym.regs[0x114/4]==1);
     const uint32_t *table=P2V(ym.regs[0x158/4]);
-    CHECK(table[0]==64 && table[1] && table[2]);
+    CHECK(table[0]==64);
+    if(ym.regs[0x150/4]&2) {
+        uint32_t *b=(uint32_t *)((uint8_t *)audio_dma.desc+0x420+(ym.selected^1)*16);
+        CHECK(b[0]==audio_dma.capture.phys && b[1]==32768 && ym.regs[0xc0/4]==4095 && ym.regs[0xc8/4]==2 && ym.regs[0xa8/4]==0x3fff3fff);
+        unsigned at=b[2]/4;
+        struct audio_frame *p=P2V(b[0]);
+        for(unsigned i=0;i<frames;i++)p[(at+i)%8192]=(struct audio_frame){4321,-1234};
+        unsigned next=(at+frames)%8192;
+        for(unsigned k=0;k<2;k++)((uint32_t *)((uint8_t *)audio_dma.desc+0x420+k*16))[2]=next*4;
+    }
+    if(!table[1] || !table[2]){ym.selected^=1;return;}
     for (unsigned i=3;i<=64;i++) CHECK(!table[i]);
     uint32_t *banks[2];
     unsigned next=ym.selected^1;
@@ -211,11 +229,37 @@ static void test_ymfpci(void)
         CHECK(k!=4 || ym.codec_reads>=600);
         CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.mute=1}));
         CHECK(!ym.regs[0x84/4] && (ym.codec[1]&0x8000) && (ym.codec[12]&0x8000));
-        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){0}));
+        CHECK(!audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100}));
         CHECK(ym.regs[0x84/4]==0x3fff3fff && !ym.codec[1] && ym.codec[12]==0x0808);
         for (unsigned i=0;i<8;i++) CHECK(!audio_backend_publish(marker));
         ym.rendered=0; ym.frame=0;
         CHECK(!audio_backend_start() && ym.starts==2);
+        uint32_t capture_gen;
+        CHECK(audio_dma.capture_ops && !audio_capture_open(&audio_dma,&capture_gen));
+        unsigned playback_mode=ym.regs[0x108/4];
+        ym_sleep(&ym,20); struct audio_frame captured[128];
+        CHECK(audio_capture_read(&audio_dma,capture_gen,captured,128)==128);
+        CHECK(captured[0].left==4321 && captured[127].right==-1234);
+        CHECK(!audio_capture_close(&audio_dma,capture_gen) && ym.active && ym.regs[0x108/4]==playback_mode && pages_used==baseline+9);
+        /* Restore a fresh playback frontier for the existing wrap test. */
+        CHECK(!audio_backend_stop());
+        for(unsigned i=0;i<8;i++)CHECK(!audio_backend_publish(marker));
+        CHECK(!audio_backend_start());
+        CHECK(!audio_capture_open(&audio_dma,&capture_gen));
+        CHECK(!audio_backend_stop() && ym.active && audio_dma.capture.running);
+        ym_sleep(&ym,10);
+        CHECK(audio_capture_read(&audio_dma,capture_gen,captured,128)==128);
+        CHECK(!audio_capture_close(&audio_dma,capture_gen) && !ym.active);
+        CHECK(!audio_capture_open(&audio_dma,&capture_gen) && ym.active);
+        CHECK(!audio_capture_source(&audio_dma,capture_gen,CIUKI_CAPTURE_CD));
+        CHECK(!audio_backend_suspend() && !audio_backend_resume() && audio_dma.capture.running);
+        CHECK(ym.codec[0x1a/2]==0x0101);
+        ym_sleep(&ym,10);
+        CHECK(audio_capture_read(&audio_dma,capture_gen,captured,128)==128);
+        CHECK(!audio_capture_close(&audio_dma,capture_gen) && !ym.active);
+        for(unsigned i=0;i<8;i++)CHECK(!audio_backend_publish(marker));
+        CHECK(!audio_backend_start());
+        ym.rendered=0;ym.samples_checked=0;
         for (unsigned i=1;i<=96;i++) {
             ym_step(256); ym.tick+=5;
             CHECK(backend_irq(11,"ymfpci") && !backend_irq(11,"ymfpci"));
@@ -247,16 +291,17 @@ static void test_ymfpci(void)
      * the DSP's 48 kHz source clock or receives access to physical SB ports. */
     ym_setup(18,3); CHECK(!backend_dma_init(&audio_dma)); audio.ready=true;
     audio.master.left=50; audio.master.right=25;
+    CHECK(!audio_backend_master(&audio.master) && ym.codec[1]==0x0408);
     vm_attached_hook=vm_active_hook=vm_nonzero_hook=true;
     struct audio_stream *stream; CHECK(!audio_stream_open(&stream));
     for (unsigned i=0;i<8;i++) CHECK(audio_stream_enqueue(stream,marker,sizeof(marker))==sizeof(marker));
     static struct audio_frame mixed[256];
     for (unsigned period=0;period<8;period++) {
         audio_mix(mixed,256);
-        for (unsigned i=0;i<256;i++) CHECK(mixed[i].left==6617 && mixed[i].right==2413);
+        for (unsigned i=0;i<256;i++) CHECK(mixed[i].left==13234 && mixed[i].right==9655);
         CHECK(!audio_backend_publish(mixed));
     }
-    ym.expected_left=6617; ym.expected_right=2413; ym.rendered=ym.frame=0;
+    ym.expected_left=13234; ym.expected_right=9655; ym.rendered=ym.frame=0;
     CHECK(!audio_backend_start()); ym_step(256); ym.tick+=6;
     CHECK(!audio_backend_progress() && ym.samples_checked==256);
     CHECK(stream->consumed==2048 && stream->rate==48000 && !stream->queued);
@@ -380,7 +425,7 @@ static void test_ymfpci(void)
         CHECK(ym.resets==resets && ym.starts==starts && pages_used==held && !ym.revokes);
         CHECK(audio_backend_init()==-EIO && backend_dma_init(&audio_dma)==-EIO);
         CHECK(audio_backend_start()==-EIO && audio_backend_publish(marker)==-EAGAIN);
-        CHECK(audio_backend_master(&(struct ciuki_mixer_master){0})==-EIO);
+        CHECK(audio_backend_master(&(struct ciuki_mixer_master){.left=100,.right=100})==-EIO);
         unsigned writes=ym.writes;
         CHECK(audio_backend_stop()==-EIO && audio_backend_progress()==-EIO && audio_dma_prove(&audio_dma)==-EIO);
         CHECK(ym.writes==writes && ((uint32_t *)audio_dma.desc)[0]==64 && ym.pinned_mask==3 && audio_dma.pcm[0].left==1234);

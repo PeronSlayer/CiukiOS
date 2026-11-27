@@ -13,18 +13,38 @@
 #include "dos_title_model.h"
 #include "../vm/dosvm_internal.h"
 #include "../vm/dos_file_volume.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
-static struct d53_plan title_plan;
-static uint8_t title_wire[D53_V2_BYTES];
+#include <ciuki/boot_buffers.h>
+static struct title_probe_buffers {
+    struct d53_plan plan;
+    uint8_t wire[D53_V2_BYTES], rgb[DOSVM_VIDEO_WIDTH*3], buffer[4096];
+    uint16_t text[2000];
+    struct {char path[101];uint32_t size;bool dir;} tree[128];
+    struct vfs_find find;
+    struct fat_entry entry;
+} *title_probe_storage;
+#define title_plan (title_probe_storage->plan)
+#define title_wire (title_probe_storage->wire)
+#define title_rgb (title_probe_storage->rgb)
+#define title_buffer (title_probe_storage->buffer)
+#define title_text (title_probe_storage->text)
+#define title_tree (title_probe_storage->tree)
+#define title_find (title_probe_storage->find)
+#define title_entry (title_probe_storage->entry)
+int title_probe_buffers_reserve(void)
+{
+    if (title_probe_storage) return 0;
+    title_probe_storage=kpages_alloc(sizeof(*title_probe_storage));
+    return title_probe_storage ? 0 : -ENOMEM;
+}
 static unsigned title_wire_size;
-static struct vfs_table title_table;
+static struct vfs_table *title_table;
 static const char *const title_checks[]={"boot","menu","gameplay"};
-static uint8_t title_rgb[DOSVM_VIDEO_WIDTH*3];
-static uint16_t title_text[2000];
 static int title_write(int fd,const void *data,size_t bytes)
 {
     size_t done=0;
-    int error=vfs_write(&title_table,fd,data,bytes,&done);
+    int error=vfs_write(title_table,fd,data,bytes,&done);
     return error ? error : done==bytes ? 0 : -EIO;
 }
 static int title_capture_row(void *arg,unsigned y,const void *pixels,unsigned bytes)
@@ -42,33 +62,33 @@ static int title_capture_row(void *arg,unsigned y,const void *pixels,unsigned by
 static int title_capture(struct dosvm *v,const char *base,unsigned checkpoint,struct dosvm_frame *frame)
 {
     struct storage *s=storage_get();
-    int error=s ? vfs_table_init(&s->vfs,&title_table,2) : -EIO;
+    int error=s ? vfs_table_open(&s->vfs, &title_table,2) : -EIO;
     if (error) return error;
     char path[24]; ksnprintf(path,sizeof(path),"%c:\\%s.PPM",base[0],title_checks[checkpoint]);
-    int fd=vfs_open(&title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
     if (fd<0) error=fd;
     else {
         memcpy(title_text,dosvm_text(v,0),sizeof(title_text));
         static const char header[]="P6\n640 480\n255\n";
         error=title_write(fd,header,sizeof(header)-1);
         if (!error) error=dosvm_frame_capture(v,0,frame,title_capture_row,&fd);
-        if (!error) error=vfs_commit(&title_table,fd);
-        int closed=vfs_close(&title_table,fd);
+        if (!error) error=vfs_commit(title_table,fd);
+        int closed=vfs_close(title_table,fd);
         if (!error) error=closed;
     }
     if (!error) {
         ksnprintf(path,sizeof(path),"%c:\\%s.TXT",base[0],title_checks[checkpoint]);
-        fd=vfs_open(&title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+        fd=vfs_open(title_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
         if (fd<0) error=fd;
         else {
             /* Raw LE16 VGA cells retain attributes as well as text. */
             error=title_write(fd,title_text,sizeof(title_text));
-            if (!error) error=vfs_commit(&title_table,fd);
-            int closed=vfs_close(&title_table,fd);
+            if (!error) error=vfs_commit(title_table,fd);
+            int closed=vfs_close(title_table,fd);
             if (!error) error=closed;
         }
     }
-    vfs_table_destroy(&title_table);
+    vfs_table_close(&title_table);
     return error;
 }
 
@@ -134,8 +154,9 @@ static bool title_same(const struct dosvm_ledger *a,const struct dosvm_ledger *b
 /* Bounded enumeration of the actual private installed tree, including hidden
  * files. Sort relative 8.3 paths; hash names, LE32 sizes and content digests.
  * Use the existing VFS/mount rather than a second FAT reader. */
-static struct { char path[101]; uint32_t size; bool dir; } title_tree[128];
-static uint8_t title_buffer[4096];
+/* The search state lives beside the tree it fills (one title run at a time):
+ * struct vfs_find carries a namespace-sized view_parent path, so on the stack
+ * it put this frame over the kernel's 2048-byte limit. */
 static __attribute__((noinline)) int title_tree_hash(struct dosvm *v,const char *target,char hex[65],unsigned *files,uint64_t until)
 {
     if (!v->file_volume) return -EIO;
@@ -145,19 +166,20 @@ static __attribute__((noinline)) int title_tree_hash(struct dosvm *v,const char 
     for (unsigned i=0;i<count;i++) if (title_tree[i].dir) {
         char path[128];
         ksnprintf(path,sizeof(path),"C:\\%s%s%s\\*",target,title_tree[i].path[0] ? "\\" : "",title_tree[i].path);
-        struct vfs_find find={0}; struct fat_entry entry;
-        int e=vfs_find_first(table,path,0x37,&find,&entry);
+        struct vfs_find *find=&title_find; struct fat_entry *entry=&title_entry;
+        memset(find,0,sizeof(*find));
+        int e=vfs_find_first(table,path,0x37,find,entry);
         while (!e) {
             if (deadline_passed(until)) return -V86_ETIMEDOUT;
-            if (strncmp(entry.name,".",sizeof(entry.name)) && strncmp(entry.name,"..",sizeof(entry.name)) && !(entry.attr&FAT_ATTR_VOLUME)) {
+            if (strncmp(entry->name,".",sizeof(entry->name)) && strncmp(entry->name,"..",sizeof(entry->name)) && !(entry->attr&FAT_ATTR_VOLUME)) {
                 if (count==ARRAY_SIZE(title_tree)) return -EINVAL;
-                unsigned n=strlen(entry.name);
+                unsigned n=strlen(entry->name);
                 if (!n || n>12 || strlen(title_tree[i].path)+n+1>100) return -EINVAL;
-                ksnprintf(title_tree[count].path,sizeof(title_tree[count].path),"%s%s%s",title_tree[i].path,title_tree[i].path[0] ? "/" : "",entry.name);
-                title_tree[count].dir=(entry.attr&FAT_ATTR_DIR)!=0;
-                title_tree[count++].size=entry.size;
+                ksnprintf(title_tree[count].path,sizeof(title_tree[count].path),"%s%s%s",title_tree[i].path,title_tree[i].path[0] ? "/" : "",entry->name);
+                title_tree[count].dir=(entry->attr&FAT_ATTR_DIR)!=0;
+                title_tree[count++].size=entry->size;
             }
-            e=vfs_find_next(table,&find,&entry);
+            e=vfs_find_next(table,find,entry);
         }
         if (e!=-FS_ENOENT) return e;
     }
@@ -231,6 +253,7 @@ static __attribute__((noinline)) int title_install(struct dosvm *v,const char *i
 }
 static int title_run(void)
 {
+    if (!title_probe_storage) return -ENOMEM;
     struct probe_selection selected;
     if (!probes_parse_selector(g_boot.test_request,g_boot.test_request_len,g_boot.flags,&selected)) return 1;
     const char *id=selected.title;
@@ -240,21 +263,21 @@ static int title_run(void)
     struct storage *s=storage_get();
     if (!error && (!s || !s->ready)) error=-EIO;
     if (!error) error=storage_enable_write(s,2);
-    if (!error) error=vfs_table_init(&s->vfs,&title_table,2);
+    if (!error) error=vfs_table_open(&s->vfs, &title_table,2);
     if (!error) {
         ksnprintf(path,sizeof(path),"%c:\\DTITLE.PLN",base[0]);
-        int fd=vfs_open(&title_table,path,VFS_READ,VFS_DENY_WRITE,0);
+        int fd=vfs_open(title_table,path,VFS_READ,VFS_DENY_WRITE,0);
         size_t got=0;
         if (fd<0) error=fd;
         else {
             struct fat_entry entry;
-            error=vfs_stat(&title_table,path,&entry);
+            error=vfs_stat(title_table,path,&entry);
             if (!error && entry.size!=D53_PLAN_BYTES && entry.size!=D53_V2_BYTES) error=-EINVAL;
-            if (!error) { title_wire_size=entry.size; error=vfs_read(&title_table,fd,title_wire,title_wire_size,&got); }
-            int closed=vfs_close(&title_table,fd);
+            if (!error) { title_wire_size=entry.size; error=vfs_read(title_table,fd,title_wire,title_wire_size,&got); }
+            int closed=vfs_close(title_table,fd);
             if (!error && (closed || got!=title_wire_size)) error=-EIO;
         }
-        vfs_table_destroy(&title_table);
+        vfs_table_close(&title_table);
     }
     if (!error && (!d53_parse(title_wire,title_wire_size,&title_plan) || strncmp(id,title_plan.title,24))) error=-EINVAL;
     if (error) {

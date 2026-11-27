@@ -150,6 +150,30 @@ int cvp_surface_blit(const struct ciuki_present_surface *, const void *source,
                      const uint32_t palette[256], const struct ciuki_present_gamma *,
                      const cvp_format *, unsigned scale, const cvp_rect *clip,
                      void *target, size_t capacity);
+/* fx-swpresent: one-pass row converter. cvp_surface_lut_init folds gamma,
+ * palette and the target channel layout into per-channel tables once per
+ * frame; cvp_surface_convert then produces exactly the bytes of
+ * cvp_surface_row (same first/count/scale meaning). identity is set for an
+ * XRGB8888 source on an x8r8g8b8 target with identity gamma: the row is the
+ * source with X cleared. dest may equal src only for identity at scale 1. */
+struct cvp_surface_lut {
+    uint32_t red[256], green[256], blue[256], index[256];
+    uint32_t width;
+    uint8_t format, source_bytes, bytes, identity;
+    /* fx-hlplay round 2-3: the source bytes are the native bytes (RGB565,
+     * XRGB1555 or XRGB8888 on the same target layout, identity gamma): no
+     * conversion pass. */
+    uint8_t exact;
+    /* fx-hlplay round 3: the same tables indexed by a 16-bit source's 5/6-bit
+     * fields (red[(r<<3)|(r>>2)] and so on), one lookup per field. */
+    uint32_t r5[32], g5[32], g6[64], b5[32];
+};
+int cvp_surface_lut_init(struct cvp_surface_lut *, const struct ciuki_present_surface *,
+                         const uint32_t palette[256], const struct ciuki_present_gamma *,
+                         const cvp_format *);
+int cvp_surface_convert(const struct cvp_surface_lut *, const uint8_t *source_row,
+                        unsigned scale, unsigned first, unsigned count,
+                        uint8_t *dest, size_t capacity);
 int cvp_palette_update(uint32_t palette[256], unsigned first, unsigned count,
                         const uint32_t *entries);
 /* First frame may run immediately; subsequent deadlines use an absolute

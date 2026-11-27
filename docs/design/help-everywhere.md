@@ -105,22 +105,69 @@ Microsoft documentation named below); the decisions follow it.
 
 ## Remaining compatibility work
 
-HP-5 stays partial: original HLP fonts, bitmap placement, tables and context
-popup geometry; arbitrary help-defined toolbar/menu macros, conditional macros,
-marks and commands which execute programs; binary CHM indexes and active HTML;
-HtmlHelp embedding, positioning and a true foreign viewer HWND. These need
-additional rendering/API work rather than successful-return stubs. The small
-navigation subset above returns an explicit unsupported-command error for
-other macros. Cross-file navigation currently resets Back history; Windows 3.0
-TOMap compatibility is not qualified. G16 owns the file dialogs' caption ?
-buttons. Programs without a Help menu still have F1.
-The Win32 bridge currently requires an existing desktop window/transport;
-HWND-less programs need a broker path. CHM text uses plain text rather than a
-browser's CSS, image and full Unicode rendering. Standard Help command tails
-are bounded by the existing 160-byte launch argument. The SDK's `off_t` is
-64-bit; both native and host decoder recipes use `SIZEOF_OFF_T=8`, with the
-documented warning-only upstream portability patch. Prefix decoding is capped
-at 32 MiB independently of the output allocation limit.
+### fx-os-help implementation contract
+
+Research checked against the reader and viewer on 2026-11-04:
+[Microsoft WinHelpA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa)
+distinguishes HELP_CONTEXTPOPUP from normal topic navigation and tracks callers
+until HELP_QUIT. The owner-provided Resource Kit `wrkc27_1.htm`, read in place,
+requires Start Help, Contents and selection of a troubleshooting topic.
+[Wine's primary HLP reader](https://raw.githubusercontent.com/wine-mirror/wine/master/programs/winhlp32/hlpfile.c)
+documents classic 11-byte font descriptors, the 0x80 font switch, bitmap groups
+and the even/odd popup/jump hotspot distinction. Microsoft's
+[HTML Help executable reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/htmlhelp/about-the-html-help-executable-program)
+describes authored Contents and Index as part of the viewer.
+
+Implementation decisions: retain bounded text offsets for links and anchors,
+and add style runs and inline raster objects to the same page model. Render
+passive pages in a clipped, scrollable native canvas; use the existing raster
+decoder for CHM images. Classic HLP bitmap decoding must validate packed fields,
+palette, dimensions and expanded sizes before allocation. Context popups are
+transient surfaces over the current page and do not consume Back entries.
+Back records include file, page and position, reopening files on demand rather
+than retaining multiple decoded archives. HWND-less requests use the existing
+authenticated desktop service connection with window/generation zero, limited
+to Help; they cannot launch arbitrary programs or browser URLs. No public SDK
+or kernel ABI additions are needed. Macros remain a navigation-only allowlist;
+active HTML receives an explicit unsupported-content notice.
+
+The authored PE32 host probe keeps Windows x86 argument passing; its Linux
+bridge is compiled with `-mstackrealign`. Without it, the PE's four-byte-aligned
+stdcall call reaches Linux-targeted `dispatch` with a misaligned stack, where
+the compiler emits `movaps` stores. Disassembly confirms stack realignment
+before those stores with the flag. See Microsoft's
+[x86 calling conventions](https://learn.microsoft.com/en-us/cpp/cpp/argument-passing-and-naming-conventions?view=msvc-170)
+and Clang's [stack realignment option](https://clang.llvm.org/docs/ClangCommandLineReference.html#cmdoption-clang-mstackrealign).
+This corrects the host probe's ABI boundary; no SDK calling convention changes.
+The existing authored-PE-to-context-42 test remains the execution regression;
+SIGSYS from sandbox-denied i386 syscalls is a skip, never execution evidence.
+
+The fx-os-help page surface renders classic HLP size/color/bold/italic/underline/
+strike/monospace runs, inline DIB bitmaps (stored, RLE, LZ77 and LZ77+RLE),
+and passive CHM headings, emphasis and PNG/JPEG/BMP/GIF images. The renderer
+substitutes system raster faces for original HLP font names. Normal and popup
+hotspots differ; context popups dismiss on a key, a click or loss of focus and
+retain the underlying page and Back history. CHM member anchors are validated
+before navigation. Cross-file HLP hotspots and CHM `file.chm::member#anchor`
+links retain file, page and position in Back; a failed reopen retains the entry.
+The authenticated v3 connection permits Help-only HWND-less requests and matching
+results with window/generation zero, after HELLO and sender PID validation.
+Other per-window operations still require live IDs. HELP_QUIT tracks callers;
+popup-only callers do not retain the viewer.
+
+HP-5 remains partial for exact original font faces, full HLP table/float layout,
+device-dependent bitmaps, metafiles, new/MVB font descriptors, binary CHM indexes,
+full CSS/Unicode, HtmlHelp embedding/positioning and a true foreign viewer HWND.
+Arbitrary toolbar/menu, conditional, mark and execution macros stay unsupported;
+only the existing navigation allowlist is accepted. Cross-file navigation macros
+outside that allowlist and Windows 3.0 TOMap are not qualified. Images or active
+HTML that cannot be displayed have explicit error/unsupported notices. Existing
+limits remain: 160-byte launch arguments, 16 MiB input, 8 MiB decoded storage,
+1 MiB page text and a 32 MiB compressed-prefix budget; raster decoding additionally
+bounds each image to 1024 by 1024. Raster buffers are loaded for displayed pages
+and can be evicted and reloaded within that storage budget. Metadata is separately
+bounded to 8 MiB. Native and host CHM builds retain `SIZEOF_OFF_T=8` and the pinned
+upstream portability patch. G16 owns file dialogs' caption ? buttons.
 
 The owner-local Resource Kit media were read in place for host validation;
 their text and binaries were not copied into this repository. Both CHMs and
@@ -157,3 +204,67 @@ current page. HLP rendering preserves readable text rather than original GDI
 font/bitmap layout. Troubleshooters ask questions, provide Back/Next/Cancel and
 record answers only in memory. Toolkit control defaults supply help by control
 type and action name, with program-specific strings taking precedence.
+
+## fx-os-help follow-up review
+
+Checked 2026-11-04 against the committed viewer and the lead's three P2
+findings. The directive's [WinHelpA reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa)
+still defines topic/context/popup routing and caller lifetime. The read-only
+Resource Kit `wrkc27_1.htm`, “Checking for Common Issues”, requires navigating
+Help to troubleshoot a component. Microsoft's [HTML Help viewer reference](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/htmlhelp/about-the-html-help-viewer)
+describes separate navigation and selected-topic panes. Search must preserve
+the selected topic's presentation: decoding search candidates must not evict
+its raster data. Search will parse uncached CHM candidates into one bounded
+temporary page, release that page after matching, and leave the document's
+text/raster cache unchanged.
+
+The external canvas will retain the existing read-only textarea's selection
+model and clipboard commands. Pointer hit testing and selection highlighting
+use the styled page layout; Shift/arrow and Ctrl selection use the existing
+text offsets. A selection drag across a link must not activate that link.
+
+Cross-file Back will queue an immutable history location through Help's
+existing single background job. The worker opens/parses the file and prepares
+the selected page and images; the UI adopts it only if both the request and
+page revisions still match. Successful adoption consumes the history entry;
+failed or superseded requests keep it. This follows Microsoft's general
+[responsive UI guidance](https://learn.microsoft.com/en-us/previous-versions/windows/win32/win7appqual/preventing-hangs-in-windows-applications)
+for moving blocking file work off the UI thread. That guidance documents newer
+Windows; it is engineering support for the existing CiukiOS job design, not
+evidence of a Windows 98 internal implementation. No new public ABI is needed.
+
+## fx-bc-acc1 round 2: the WinHelp and HTML Help command tables (2026-11-11)
+
+Sources: Microsoft [WinHelpA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-winhelpa)
+(command semantics and dwData), the numbers in Wine 10.0 `include/winuser.rh` and `include/htmlhelp.h`,
+Wine `dlls/user32/winhelp.c` (dwData sizing: strings for HELP_KEY/PARTIALKEY/COMMAND, `mkSize` for
+HELP_MULTIKEY, `wStructSize` for HELP_SETWINPOS), Wine `programs/winhlp32/winhelp.c` (HELP_CONTENTS,
+HELP_SETCONTENTS, HELP_FINDER handling), Microsoft [MULTIKEYHELPA](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-multikeyhelpa),
+helpdeco `helpfile.txt` ([Debian 2.1.3](https://sources.debian.org/src/helpdeco/2.1.3-3/helpfile.txt), `|xWBTREE`/`|xWDATA`
+keyword tables per footnote letter) and Wine `dlls/hhctrl.ocx/hhctrl.c` (HtmlHelp command dispatch).
+
+Defect corrected: user32 and the viewer treated command 3 (HELP_CONTENTS/HELP_INDEX, dwData ignored) as a
+keyword search and refused dwData 0 with ERROR_INVALID_PARAMETER; HELP_KEY (0x101) was refused; 0xd
+(HELP_SETPOPUP_POS, a position) was read as a control map, and 0xa (HELP_CONTEXTMENU) was missing. The whole
+table now follows winuser.h:
+
+- user32 resolves HELP_SETCONTENTS (per-process contents topic per file, used by later HELP_CONTENTS),
+  HELP_HELPONHELP (the built-in "Using Help" topic), HELP_CONTEXTMENU (a "What's This?" menu, then the
+  control's pop-up), HELP_WM_HELP (control map), HELP_SETPOPUP_POS (accepted) and the HELP_TCARD bit;
+  HELP_TCARD_DATA/OTHER_CALLER fail with ERROR_CALL_NOT_IMPLEMENTED (no training cards).
+- The viewer receives CONTEXT, CONTENTS, CONTEXTPOPUP, FORCEFILE, FINDER, KEY, PARTIALKEY, COMMAND,
+  MULTIKEY (table letter + keyword) and SETWINPOS. Keyword strings are semicolon lists; exactly one topic
+  opens it, none or several keep the page and show the Index with the keyword typed; HELP_PARTIALKEY ""
+  shows the Index. HELP_FINDER selects the Contents tab; HELP_FORCEFILE on the open file and
+  HELP_SETWINPOS do not navigate.
+- HLP keyword tables: every `|xWBTREE`/`|xWDATA` pair is read with its letter; the Index lists only K
+  keywords; the ALink/AL macro searches the A table, KLink/KL the K table.
+- HtmlHelp: HH_KEYWORD_LOOKUP and HH_ALINK_LOOKUP (HH_AKLINK, keyword list, Index on failure),
+  HH_SAFE_DISPLAY_TOPIC, HH_GET_WIN_HANDLE (the proxy), HH_INITIALIZE (cookie)/HH_UNINITIALIZE,
+  HH_PRETRANSLATEMESSAGE (returns 0, not handled), HH_GET_LAST_ERROR (S_OK). Window types, text pop-ups
+  (HH_DISPLAY_TEXT_POPUP), HH_TP_HELP_* and information types fail with ERROR_CALL_NOT_IMPLEMENTED.
+- `.hlp` and `.chm` files open in Help from Files and the desktop (catalog association), as Winhlp32 and
+  HH.EXE do.
+
+Limits kept: pop-up position (HELP_SETPOPUP_POS) is not applied, HELP_SETWINPOS does not size the window,
+and a `fIndexOnFail` of FALSE still shows the Index. No new wire opcode or public ABI record.

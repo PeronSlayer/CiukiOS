@@ -71,7 +71,7 @@ identity assets in this research directive. Its separate fix needs a directive.
 | --- | ---: | ---: | --- |
 | ATI Radeon, all generations in the pack | 197 | 0 | R100/R200/R300/R400 dominate the in-scope ATI candidates, but the pack also contains R500/Xpress and later refreshes. No Mach64 or Rage128 models. |
 | NVIDIA TNT through GeForce6 lineage | 140 | 140 | TNT/TNT2 6; GeForce2 7; GeForce3 4; GeForce4 32; FX 40; GeForce6 51. No Riva128 or GeForce256 model. Includes Quadro/mobile/rebadged and later same-lineage products. |
-| NVIDIA GeForce7/later | 27 | 27 | Excluded from the requested engine families; not retro-baseline demand. |
+| NVIDIA GeForce7/later | 27 | 27 | Excluded from the requested engine families; not retro-baseline demand. fx-nv30 round 5 (owner decision 2026-11-25: every graphics-card family): the GeForce 7 rows of `NVKnownChipsets` (G70/G71/G72/G73, 016a), the AGP-bridged G7x 02e0–02e4 and the nForce IGP rows (C61 03d0–03d5, MCP67/68 0531–053e, declined for unproved UMA ownership) joined nv2d's table; G80 and later stay excluded. |
 | Intel i830/i845/i855/i865/i915G | 6 | 6 | `3577 2562 3582 2572 2582 2782`; the last is the i915G secondary function, not another board. |
 | Intel later/mobile915GM and newer | 14 | 14 | Kept separate from the explicitly requested 1998–2004 set. |
 | VIA UniChrome proper (`1106`) | 4 | 2 | `3108 3118 3122 7205`; labels include UniChrome Pro. |
@@ -206,6 +206,16 @@ provider work. A zero pack count does not justify dropping this laptop.
 | CiukiOS result | Commands | Evidence | Remaining |
 | --- | --- | --- | --- |
 | f2-114, `mach64`, ATI Mach64 / Rage Mobility, [port details](mach64-2d.md) | F/C/Y at RGB565/XRGB8888; legacy 32x32 cursor when a separate page is available; I awaits part C | Host fake-register traces and swdib goldens; generic DM9 wired, current firmware mode preserved | Lead integration and E500 physical qualification; no hardware claim |
+| fx-gap61 mach64ddx/mach64ddx2, `mach64`, xf86-video-mach64 6.9.7 DDX, [port details](mach64-ddx-port.md) | F/C/Y + 8x8 pattern, 64x64 cursor, DPMS on the firmware's kept mode; native application/DOS modes 0x101/0x111/0x114 through the mode provider | Host register model (E500-like Mobility, LT Pro, XL, Rage Pro, Rage IIc, tail-MMIO 264VT-B), 77 golden digests native and soft-float, driver.c fixture with registry/fbdev | E500 physical qualification |
+
+**Whitelist amendment (lead decision 2026-11-20, fx-gap61 mach64ddx2).** The
+Mach64 whitelist is now every id of upstream xf86-video-mach64 6.9.7
+`Mach64PciChipsets`/`mach64_device_match` (34 ids, GX/CX through Rage
+Mobility, including the LT Pro `4c42 4c44 4c49 4c50 4c51` and the Rage XL
+`474c 474d 474e 474f 4752 4753`), with upstream's quirks
+([mach64-ddx-port.md](mach64-ddx-port.md) "Chips"). This supersedes the
+f2-114 restriction "broader Mach64 extensions only with their own accepted
+whitelist" for this driver; the E500 stays the required target.
 
 ### ATI Rage 128 / Rage 128 Pro — choose H
 
@@ -388,6 +398,11 @@ software replay. Host tests exercise the new transport independently.
   NVIDIA ID, including the donor's endian normalization, and must name an
   exact FX/6 entry. No alias determines architecture by its PCI prefix.
   Integrated 024x remains refused for unproved UMA ownership. No GF7 IDs.
+  fx-nv30 round 5 (owner decision 2026-11-25): the GeForce 7 entries of
+  `NVKnownChipsets` (016a, 009x, 01dx, 029x, 039x) and their NVLoadStateExt
+  branches join; the 02e0–02e4 AGP bridges resolve through BAR0+1800 like
+  the 00f ones; the C61 (03dx) and MCP67/68 (053x) IGP entries join and are
+  refused with 024x (`nv2d_uma`). See f7-family-nvidia-nv30.md section 17.5.
 - **Ownership/reservation:** retain the sole-display BAR1/VBE ownership and
   UC BAR0 claims. NV30 reserves the final 128 KiB: scratch at +0, the 32 KiB
   ring at +16 KiB, cursor at +64 KiB. NV40 reserves the final 1 MiB; it keeps
@@ -514,7 +529,7 @@ No inference that a generic VGA QEMU model implements this engine.
 
 | CiukiOS result | Commands / interface | Evidence / remaining gate |
 | --- | --- | --- |
-| f2-117, `tdfx`, 121a:0005/0009 single-chip | Part A FILL/COPY/SYNC and 32x32 mono cursor; VBE modes; native name from registry; INVERT awaits part C hook | [Port and safety decisions](tdfx-2d.md); host fake-register and swdib goldens. Physical Voodoo3 and single-chip VSA-100 qualification remain separate. SLI/multifunction configurations refuse. |
+| f2-117, `tdfx`, 121a:0005/0009 single-chip | **Superseded** (fx-gap61 tdfxddx): the 2D owner is the X.Org xf86-video-tdfx 1.5.0 DDX on xddx for 121a:0003/0004/0005/0007/0009 single chip ([tdfx-ddx-port.md](tdfx-ddx-port.md)); was: Part A FILL/COPY/SYNC and 32x32 mono cursor | [Port and safety decisions](tdfx-2d.md) (historical); `tests/host/test_tdfx_ddx.py`, `test_tdfx.py`. Physical Voodoo3 and single-chip VSA-100 qualification remain separate. SLI/multifunction configurations refuse. fx-tdfxall (2026-11-25): multichip Voodoo5 boards outside SLI/AA run on the master die, as upstream; boards in SLI/AA state refuse ([fx-tdfxall](../validation/fx-tdfxall.md)). |
 
 ### S3 Trio64 / ViRGE — choose H, separate native backends
 
@@ -1311,7 +1326,7 @@ The owner first allowed GPL-3.0 sources ("includi anche GPL-3") and then all lic
 | VIA UniChrome / UniChrome Pro | f2-108: native FILL/COPY/SYNC, staged WRITE when UMA scratch is proved; VBE modes, software cursor; shared `1023:8400/8500` belong exclusively to Trident f2-113. Host evidence only; see [port record](via-unichrome.md). |
 | SiS 300/540/630; separate SiS 315/330 and 550/650/660 derivatives | f2-109 native MMIO FILL/COPY/SYNC, PATTERN and legacy monochrome cursor; private INVERT; host model and hardware gates in [validation](../validation/f2-109-sis.md) |
 | S3 Trio64 / Trio64V+ / UV+ / V2 (`s3trio64`) | f2-118: separate Haiku r1beta5 RGB565 backend; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
-| S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ (`s3virge`) | f2-118: separate Haiku r1beta5 RGB565 backend, optional mono cursor; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
+| S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ / Trio3D / Trio3D/2X (`s3virge`) | fx-s3virge: complete X.Org xf86-video-s3virge 1.10.4 DDX on the shared `xddx` layer (mode setting, 2D, cursor, DPMS, VT switch); no 3D upstream; `f7-family-s3-virge.md`; hardware qualification pending |
 | NeoMagic MagicGraph | [f2-121](neomagic-2d.md): NM2200/2230/2360/2380, Linux v6.12 F/C/Y/W, X.Org monochrome cursor, native-only activation check; older chips and 32 bpp use software; physical qualification pending |
 | ATI Mach64 / Rage Mobility | f2-114: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](mach64-2d.md); physical qualification pending. |
 | 3dfx Voodoo3 / single-chip VSA-100 | f2-117: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](tdfx-2d.md); physical qualification pending. |
@@ -1323,3 +1338,22 @@ family ownership, format, idle and saved-pixel activation proofs.
 The HiQV PCI examples above are corrected to `00e0/00e4/00e5` from the
 original 65555 manual and pinned X.Org table, as established in
 [chips-hiqv.md](chips-hiqv.md). The rejected `00c*` values are not aliases.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+Every registered family, 2D/3D descriptor, Mesa/Gallium/Glide client, historical client and video/overlay service was audited. The implementation inventory and incomplete ports are listed in the audit report. Native-only Trio64, NeoMagic, HiQV, i740, RIVA128, Cirrus, Trident and VESA keep their existing implementation limits; no unimplemented 3D/video path is fabricated. NV04–NV20 is reserved for fx-nvvieux. Upstream register-readback, aperture ownership, chipset flush and memory guards detect real functional faults; they are distinct from raster-reference oracles.

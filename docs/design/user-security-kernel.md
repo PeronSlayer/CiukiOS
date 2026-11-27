@@ -275,6 +275,86 @@ An issued write may complete to its original object during draining; there is
 no false promise of undoing committed disk bytes. If a device cannot be
 fenced, retain its buffers and deny a new interactive session until containment
 is established. Error/status is recoverable, never a new panic.
+
+#### Forced session end and contained leftovers (fx-sessionr3 amendment, 2026-11-20)
+
+This amends step 4's last sentence ("Only after teardown is complete...") and the sec-k07 note
+under the secure-console transition table. Windows 98 ends the programs of a logoff that do not
+end by themselves (ExitWindowsEx: WaitToKillAppTimeout 20000 ms, then HungAppTimeout 5000 ms;
+docs/validation/fx-reboot-busy.md) and frees what an ended Win32 program owned (Resource Kit
+ch. 25). CiukiOS keeps that bounded end but never trades containment for it:
+
+1. **Deadlines.** T is the moment the session entered CLOSING. At T+20 s the kernel kills every
+   member still LIVE or PREPARING (SIGKILL) and re-interrupts every thread of a STOPPING member
+   that is still inside a kernel call: its word wait is cancelled and a blocked task is made
+   runnable again, so a wake-up lost before the thread blocked is repeated. At T+25 s the end is
+   *forced*.
+2. **A forced end does not skip containment.** The session stays CLOSING until all of these hold:
+   (a) the console fence is complete: no restore or present lease of the session is pending, and
+   a failed fence keeps the neutral kernel-owned screen and the session CLOSING
+   (SECURE_ENTER rule above; point 6); (b) no member is LIVE or PREPARING and no child is under
+   construction; (c) every DOS VM of the session is contained: its guest is stopped (state
+   STOPPING or DEAD, guest task ended), it does not own the full screen, its input focus is
+   withdrawn and its binding is marked revoked, so the owner's in-flight call releases it when
+   it returns and no later call, Alt+Enter or full-screen entry can reach it. A VM still being
+   created has its boot cancelled: `dosvm_boot` re-checks the cancellation and the identity's
+   liveness with interrupts off at the commit to BOOTING, so no guest of an ended session ever
+   starts or takes the input focus.
+3. **Leftovers that may outlive DEAD**, after a forced end only:
+   - L1: a member process in STOPPING whose thread is still inside a kernel call. Its subject is
+     revoked (no authority check passes) and it can never return to user mode. Every user-domain
+     grant description of the session it holds is detached at the DEAD transition, whatever its
+     owner pid, so it holds no console grant and cannot block the next session's launch. PID 1
+     repeats the interruption of its in-call threads about every 5 s.
+   - L2: a contained DOS VM (point 2c), including one still inside its creating call, whose
+     address space, private disk overlay and binding wait for the owner's in-flight call to
+     return or for a retryable destroy.
+   - L3: Win32 session objects tagged with the dead session id that are still referenced.
+     Session ids are never reused, so they match no later credential.
+   The subject references of L1 (the process) and L2 (the VM's identity) keep the DEAD session
+   record, one of the `CIUKI_SECURITY_SESSION_MAX` slots, until they go. Nothing else may
+   outlive DEAD.
+4. **Accounting.** At the DEAD transition of a forced end the kernel records one leftover entry
+   (session id; processes, DOS VMs and Win32 objects left) and counts the forced end. PID 1
+   repeats the drain of every entry on its passes; an entry whose three counts reach zero is
+   cleared. If the entry table is full the forced end is not tracked and an overflow flag is
+   set; it stays set until restart. `secure_console_stats` exposes the forced ends, the
+   outstanding entries and their per-kind sums, the overflow flag, the entries released, the
+   logons refused and the logons delayed. A query about a DEAD or unknown session (the
+   power-end drain, for example) never creates a drain record.
+5. **Admission.** There is no reserved slot. Besides EBUSY while any session is ACTIVE or
+   CLOSING, a new interactive session (SESSION_CREATE and the interim bootstrap):
+   - is refused with ENOSPC, "restart required", when leftovers are the cause: the overflow flag
+     is set, the outstanding leftovers reach a limit (8 entries, 8 processes, 2 DOS VMs = half of
+     `DOSVM_LIMIT`, 1024 Win32 objects = one eighth of `W32_OBJECT_MAX`), or there is no free
+     session slot and every DEAD record in the table is held by a leftover;
+   - answers EBUSY when there is no free slot because ordinary holders still reference DEAD
+     records (a DOS identity being released, a channel peer, a settings store). These go away
+     by themselves; LOGON retries EBUSY within its create window and shows no restart message.
+   The refusal lasts until PID 1 clears enough entries or the machine restarts. LOGON shows the
+   restart-required message (English and Italian) only for ENOSPC, on the trusted logon screen
+   whose top bar keeps Turn Off Computer with Restart and Shut Down, and never starts a desktop
+   for that logon.
+6. **The neutral picture of an orphaned present lease.** When a full-screen lease outlives its
+   desktop, the kernel returns the display itself and releases the lease (and with it the
+   fence) only after a neutral picture is proven inside the recovery transaction, while the
+   switch is held: a direct-colour graphics mode is filled black by the CPU and read back; a
+   palette mode, a banked mode (its mapping is a RAM shadow) or a read-back that stays non-black
+   is no proof, and the recovery goes at once to VGA text, whose notice the CPU writes and reads
+   back cell by cell. The old desktop's mode is never set under a later desktop. What the user
+   sees and can do:
+   - graphics proven: the black frame, then LOGON's trusted screen (Welcome, with Restart and
+     Shut Down in its top bar);
+   - text proven: the kernel's notice, in English and Italian together (the kernel has no session
+     language at this point and reads no settings inside the transaction), saying that the
+     session has ended, graphics could not be restored and the computer must be restarted with
+     its power or reset button; no program draws or reads input meanwhile;
+   - nothing proven (even VGA text fails): the fence stays for good. The display hardware keeps
+     whatever it last showed, no program can draw, all input stays in the trusted domain and
+     LOGON remains in "Logging off". The only way out is the computer's power or reset button,
+     as with any display the firmware cannot drive. The kernel retries the return every 5 s and
+     releases the fence if a later attempt proves a picture.
+
 Lock-screen operation does not mint a new credential or session: SYSTEM
 owns the secure input/display transition and verifies unlock credentials.
 An untrusted desktop overlay alone is insufficient protection.
@@ -524,6 +604,7 @@ SYSTEM descriptor is handed out and the rule table is unchanged, except that
 | LOG LIST/READ/APPEND/REPLACE, USER | Every interactive user | The caller's own logs, `<profile>\Local Settings\Application Data\CiukiOS\Logs` (A1-10), opened as the caller; a session without a committed profile (only the interim administrator session of a first boot) holds them in `C:\SYSTEM\LOGS\Users\u<uid>`. Names are 8.3; APPEND starts the file over past its limit. |
 | DRIVER_PACK (7) INSTALL/REMOVE | Administrators | Stages `C:\SYSTEM\DRIVERS\<package>.stage`, copies the sealed manifest's files from the caller's folder hashing every byte, verifies with the NDIS gate's `ndp_verify`, renames into place; removal records `remove.ndp` before `manifest.ndp` goes and finishes interrupted removals. Qualified packages need the lead qualification and a stopped host. |
 | SFC_RESTORE (8) | Administrators | Restores a file of the sealed baseline `C:\SYSTEM\SFC.LST` from the caller's original (size and SHA-256 checked), after copying the current file to `C:\SYSTEM\Helpdesk\SFC`, with one replacing rename. |
+| FONT (11) INSTALL/CHECK/REMOVE/NOTIFY/AUTHORIZE | Administrators or SYSTEM | Frozen source read as the retained caller; exclusive TrueType copy to `C:\WINDOWS\FONTS\<leaf>`, or validation for no-copy registration. REMOVE accepts only a leaf in that install store; `/System/fonts` is never a target. The existing REGISTRY broker separately checks HKLM writes. NOTIFY wakes every live Win32 UI thread, which posts WM_FONTCHANGE to its top-level windows. See [font installation](font-installation.md); H16 `test_fonts` and `fonts_install_test.c`. |
 
 Programs that are not SYSTEM never write `C:\SYSTEM\LOGS`: NetSurf's log and
 the crash reports of a session's programs (`CRASHn.TXT` native, `WCRASHn.TXT`
@@ -637,6 +718,16 @@ prevents new leases and drains old ones. A write admitted before closure
 may finish, but no fresh request receives the old user's authority.
 
 ### Removable media, DOS and Win32
+
+**Owner amendment, fx-dosrebase (2026-11-15):**
+[fx-dosrebase](../directives/fx-dosrebase.md) supersedes the read-only D:/E:
+host-view statements below and historical A1-7. User VM host-file operations
+receive the user's native VFS permissions on the retained subject-bound table,
+including writes, creates, deletes, renames and directory changes. The shared
+VFS/cache provides native/DOS coherence. SEALED/SECRET and foreign-profile
+denials map to DOS 05h; Guest and read-only-media limits remain. Internal VMs
+retain read-only views. Raw-sector denial and private C: isolation remain.
+See [the validation record](../validation/fx-dosrebase.md).
 
 Removable media is shared local data: Users may read/write files; enabled
 Guest has read-only access (M-Q7). Both may launch programs as themselves,
@@ -811,6 +902,7 @@ refer to the exact CIUKI_SECURITY_ names here.
 | CIUKI_SECURITY_SERVICE_CONNECT | 12 |
 | CIUKI_SECURITY_SERVICE_ACCEPT | 13 |
 | CIUKI_SECURITY_SERVICE_CANCEL | 14 |
+| CIUKI_SECURITY_SERVICE_LISTEN | 15 |
 | CIUKI_SECURITY_LAUNCH_DESKTOP | 1 |
 | CIUKI_SECURITY_LAUNCH_W32SRV | 2 |
 | CIUKI_SECURITY_LAUNCH_PREPARING | 1 |
@@ -1032,7 +1124,9 @@ all padding are zero, input selector fields are preserved.
 
 A second ACTIVE console session or a still-unfenced CLOSING one returns EBUSY
 on CREATE. Four retained slots include unpublished construction and draining
-records; exhaustion returns EAGAIN. A failed spawn leaves the session admitted
+records; a table without a free slot answers as the forced-end amendment's
+admission rule says (EBUSY while ordinary holders reference DEAD records,
+ENOSPC when leftovers hold them); id exhaustion returns EAGAIN. A failed spawn leaves the session admitted
 but launches nothing; LOGON must end it before returning to
 LOGON. GROUP/uid fields are trusted only on the SYSTEM LOGON CREATE route,
 never on public spawn/exec/Win32 records. No operation changes a live token.
@@ -1078,12 +1172,67 @@ must hold an actual endpoint/subject reference across asynchronous work;
 QUERY_PEER's copied answer alone is not a revocation-proof authorization lease.
 Sec-k01 provides retained-subject primitives; later brokers use them.
 
+**fx-instexit round 3 amendment (2026-11-27; design review
+`build/codex/instexit-channel-review.md`, findings P2-1 and P2-2), to the
+subject-exit rule above ("or with the subject's exit"), for ends of anonymous
+pipes (`CIUKI_CHANNEL_PIPE`) only.** Windows keeps a pipe while any process
+has a handle to it, and a duplicated or inherited handle is the same object
+as its creator's: "An anonymous pipe exists until all pipe handles, both read
+and write, have been closed" ([Anonymous Pipe Operations](https://learn.microsoft.com/en-us/windows/win32/ipc/anonymous-pipe-operations));
+"A duplicated or inherited handle is a unique value, but it refers to the
+same object as the original handle" ([Handle Inheritance](https://learn.microsoft.com/en-us/windows/win32/sysinfo/handle-inheritance)).
+The end of the process that created the pipe closes that process's handles
+and nothing else.
+
+1. A side of an anonymous pipe is **held** while one of these exists, each
+   for the credential the side is bound to (the whole 64-byte credential,
+   session id included):
+   - a descriptor of the end in another live process with that credential
+     (inherited at spawn, or received as a channel attachment);
+   - the end queued as a channel attachment on an endpoint that can still
+     receive it: open, not revoked, bound subject live. The send admitted it
+     only towards an endpoint bound to the end's own credential
+     (`execution-abi.md`, fx-instexit amendment);
+   - the end retained by a send that still waits for queue space, while the
+     sending process is live and not stopping.
+2. **Exit.** The bound subject's exit does not revoke a held side. The side
+   stays bound to the ended subject: every read, write, inheritance and
+   kernel use still requires a live caller with exactly that credential, so
+   the exit transfers nothing to another credential or session and widens
+   no right. No later close revokes the side (no holder is its bound
+   subject); it closes at its last release, and the other side then sees the
+   end of file or EPIPE as for any closed pipe.
+3. **Revocation kept.** A side that nothing in (1) holds is revoked at the
+   exit as before. A process with another credential, a process that is
+   stopping, and every member of a session that is CLOSING (not live) are no
+   holders, so logoff step 3 and the end of a REMOTE session revoke as
+   before. Message endpoints, whose peer identity is one process, and
+   service links are revoked at the subject's exit as before. Named pipes and
+   mailslots are not on the subject-exit list and are unchanged.
+4. **Close.** The close rule (sec-wire above) uses the same holders. A send
+   that waits for queue space therefore holds its attached ends against a
+   close of the sender's last descriptor, from before it retains the first
+   end until the message is queued (the queue holds them) or the send is
+   given up (signal, peer gone, sender stopping). When it is given up, an end
+   its process holds through no descriptor any more is closed by the close
+   rule at that moment: the held-back close takes effect.
+
+Pipe sides handed to a remote shell by `proc_spawn_remote` are bound to that
+shell (`channel_endpoint_handoff`), so (2) applies to them too: the shell's
+children of the same REMOTE credential keep their standard handles after the
+shell ends, until they close them or the REMOTE session ends.
+Code: `src/kernel/proc/channel.c` `channel_end_held`, `channel_end_closed`,
+`channel_security_revoke`, `pending_sends`. Host tests:
+`tests/host/proc/pipe_test.c` `pipe_attachment_waits`, `pipe_creator_exit`;
+record: [fx-instexit validation](../validation/fx-instexit.md), Round 3.
+
 Privilege-family denial is EPERM before target-dependent side effects;
 object/profile/target-scope denial EACCES, absent permitted pid/session ESRCH,
 invalid fd EBADF, malformed record/flags EINVAL, unsupported version
 EOPNOTSUPP, invalid span EFAULT, transient generation/slot/id exhaustion
 EAGAIN, active/closing session or mapping barrier EBUSY, allocation ENOMEM,
-persistent owner capacity ENOSPC, corrupt/unavailable committed metadata EIO.
+persistent owner capacity ENOSPC, session admission refused until restart because of
+forced-end leftovers (fx-sessionr3) ENOSPC, corrupt/unavailable committed metadata EIO.
 No silent success, partial record output, uid truncation or new panic path.
 All returned values use the existing errno constants, not a private numbering.
 Existing file/worker APIs must additionally permit EACCES after revocation;
@@ -1248,7 +1397,9 @@ sec-user-03; LOGON is notified through LOGON_UI, which receives
 CIUKI_INPUT_ATTENTION on its trusted input grant and relays LOCK_EVENT.
 Concealing a visible session also waits for a neutral kernel frame; SECURE_ENTER
 returns EBUSY until then. END_COLLECT stays CLOSING until PID 1 has ended the
-session's DOS VMs and no Win32 object of the session remains.)
+session's DOS VMs and no Win32 object of the session remains. fx-sessionr3: after a
+forced end, END_COLLECT may report DEAD with the contained leftovers L1-L3 of
+"Forced session end and contained leftovers" above, never before containment.)
 
 Mandatory H01/H09 sequences, repeated with service generations/process/fd reuse:
 (1) pending launch -> SECURE_ENTER(LOCK) -> both ready -> LAUNCH_POLL: READY and
@@ -1304,7 +1455,20 @@ peer pid/process generation/role, caller session_id and service_generation.
 No server: ESRCH. Forbidden role/scope: EPERM/EACCES. SERVICE_ACCEPT uses the same
 input/output shape and registered service id; only that server role/generation
 may accept. Empty backlog EAGAIN. It returns the server fd and actual retained
-client metadata, with server_role naming itself. Refuse before allocating if no
+client metadata, with server_role naming itself.
+SERVICE_LISTEN (15, fx-acceptwake) uses the same input/output shape and the
+same registered-server check as ACCEPT. It installs a noninheritable,
+close-on-exec listening descriptor and returns it in endpoint_fd, with
+service, server_role, session_id and service_generation. Following POSIX
+accept()/poll() for a listening socket, poll (call 88) reports POLLIN on it
+exactly while ACCEPT would return a link to the polling process, and never
+POLLHUP or POLLERR. Its readiness re-checks the role on every poll, so the
+descriptor carries no authority. Every CONNECT wakes poll waiters
+(`channel_service_offered`), as a delivered message does. A server includes
+the descriptor in its wait set while it has a free link slot, accepts in the
+pass that poll reports it, and keeps idle timeouts only for its own timers.
+The Win32 service namespace has the same descriptor (W32_SVC_LISTEN, 10)
+for the registered native desktop/w32srv. Refuse before allocating if no
 live registration, slot or capacity. Endpoint pairs are connected and both sides
 bound before publication with one shared endpoint_generation per pair,
 noninheritable/nontransferable even to a same-uid child.
@@ -1622,8 +1786,8 @@ not a statement that credentials already exist.
 | 60 CIUKI_SYS_PRESENT | Exclusive owner-bound display/input fd. | own-session compositor/grant owner; SYSTEM secure UI; no admin bypass of ownership | src/kernel/include/ciuki/abi.h:729; src/kernel/proc/syscalls_desktop.c:80; docs/design/execution-abi.md:1393 |
 | 61 CIUKI_SYS_INPUT_READ | Exclusive owner-bound display/input fd. | own-session compositor/grant owner; SYSTEM secure UI; no admin bypass of ownership | src/kernel/include/ciuki/abi.h:730; src/kernel/proc/syscalls_desktop.c:80; docs/design/execution-abi.md:1393 |
 | 62 CIUKI_SYS_CHANNEL_PAIR | Owned endpoints; copied surface attachments; hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:731; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
-| 63 CIUKI_SYS_CHANNEL_SEND | Owned endpoints; copied surface attachments; hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:732; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
-| 64 CIUKI_SYS_CHANNEL_RECV | Owned endpoints; copied surface attachments; hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:733; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
+| 63 CIUKI_SYS_CHANNEL_SEND | Owned endpoints; copied surface attachments and, towards the same credential, ends of anonymous pipes (fx-instexit, execution-abi.md amendment); hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:732; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
+| 64 CIUKI_SYS_CHANNEL_RECV | Owned endpoints; copied surface attachments and, towards the same credential, ends of anonymous pipes (fx-instexit, execution-abi.md amendment); hints require input grant. | own-session; cross-session links only explicit SYSTEM broker endpoints | src/kernel/include/ciuki/abi.h:733; src/kernel/proc/syscalls_desktop.c:96; docs/design/execution-abi.md:554 |
 | 65 CIUKI_SYS_THREAD_JOIN | Own process/thread/address space; native personality restrictions. | own-session; self, no credential changes | src/kernel/include/ciuki/abi.h:734; src/kernel/proc/syscalls_proc.c:286 |
 | 66 CIUKI_SYS_THREAD_DETACH | Own process/thread/address space; native personality restrictions. | own-session; self, no credential changes | src/kernel/include/ciuki/abi.h:735; src/kernel/proc/syscalls_proc.c:286 |
 | 67 CIUKI_SYS_DISPLAY_INFO | Exclusive owner-bound display/input fd. | own-session compositor/grant owner; SYSTEM secure UI; no admin bypass of ownership | src/kernel/include/ciuki/abi.h:736; src/kernel/proc/syscalls_desktop.c:80; docs/design/execution-abi.md:1393 |
@@ -1736,8 +1900,25 @@ checks, including accesses through poll, mmap/sections, dup and inheritance.
 | AUDIO_CAPTURE_CAPS, AUDIO_CAPTURE_ACQUIRE, AUDIO_CAPTURE_RELEASE, AUDIO_CAPTURE_START, AUDIO_CAPTURE_READ, AUDIO_CAPTURE_STOP | Readable capture fd plus exclusive reservation; abi.h:1604–1607, :1646–1647; audio/audio_dev.c:1020–1081 | own-session active local capture owner; release/revoke at logoff before the next session. |
 | MIXER_GET_MASTER, MIXER_GET_DIAGNOSTICS, MIXER_GET_LINE | Public mixer read; abi.h:1638, :1640, :1662; audio/audio_dev.c:1101 and :1163–1171 | anyone nonsecret hardware state. |
 | MIXER_SET_MASTER, MIXER_REFRESH_MASTER, MIXER_SET_LINE | Supervisor-installed mixer_control; abi.h:1639, :1641, :1663; audio/audio_dev.c:1102, :1168–1173 | own-session designated mixer owner; administrator/SYSTEM only for persistent machine default. |
+| MIXER_SYNTH_CONTROL (fx-midisf) | Designated desktop or SYSTEM identity on a mixer fd; abi.h MIXER_SYNTH_CONTROL; audio/audio_dev.c, audio/midi_service.c | one system synth renderer; clients reach it only through their own MIDI stream or DOS VM; events are copied and bounded; the renderer handle's close restores FM. |
+| MIXER_MIDI_INPUT (fx-integfix9 census) | Live caller with a mixer fd; audio/audio_dev.c and audio/midi_input.inc | own-session MIDI RX; enumerate admitted ports, acquire an independent exclusive input owner per description, copy bounded bytes, and release on close/session retirement. Another description cannot read or control the input owner. `tests/host/audio/audiomore_test.c` covers ownership, bounded reads and close during suspend. |
+| NET_LOGON_CONTROL (fx-integfix9 census) | Live caller with a net fd; drivers/net_dev.c and fs/vfs_network.c; network-gaps.md Round 2 | sealed SYSTEM ACCOUNT prepares/cancels an attempt; SYSTEM LOGON alone binds its authenticated uid to the new session; QUERY is limited to the caller's own live uid/session. Credentials stay kernel-only and are erased on retirement. `tests/host/net/network_logon_runtime_test.c` covers role, uid/session and dead-caller refusals. |
 
 ### Display/accelerator actions (call 77)
+
+The fx-cp-setup application-action census adds `CP_COMPONENT_REMOVE` and
+`CP_COMPONENT_ADD` (private Control Panel API). Both require a live administrator
+query before preflight and before each file operation, plus the existing VFS
+rights on every destination. The catalogue is public inventory, never a grant.
+`tests/host/desktop/components_test.c` bypasses the UI and checks Standard-user
+refusal for both operations. `tests/host/desktop/control_test.c` also sends a
+forged Apply event to the disabled Standard-user controls. Startup Disk's
+Create Disk action checks administrator status before confirmation and again
+before starting the worker. The worker rechecks authority before opening the
+media device. The existing `MEDIA_FLOPPY_WRITE` kernel administrator check,
+exact generation/capacity, boot-sector-last publication and readback remain
+in force. The payload is the qualified unified kernel; no new raw-write grant
+or account-repair bypass is introduced.
 
 All rows currently require the owned writable display grant, including
 queries (proc/syscalls_desktop.c:13–67). All proposed rows are own-session
@@ -1786,6 +1967,7 @@ and actual native owner, not a guest PSP or matching uid alone.
 | CIUKI_DOSVM_SAVE_QUERY (14) | Public save-state query | own-session current uid's save tree; no other user's names/usage disclosure. |
 | CIUKI_DOSVM_SAVE_RESET (15) | programs_capability, idle title | own-session current user's saves and confirmation; never machine-wide implicit deletion. |
 | CIUKI_DOSVM_SAVE_EXPORT (16) | programs_capability, idle title | own-session current user's saves; destination must also pass path policy. |
+| CIUKI_DOSVM_SAVE_MIGRATE (29) | own-session, idle namespace; 0 desktop or bundled title | fx-dosrebase: file-level migration from a verified retained base; old journal preserved as archive. |
 | CIUKI_DOSVM_IMAGE_QUERY (17) | Public verification state | anyone; does not confer image modification permission. |
 | CIUKI_DOSVM_TEXT (18) | Flag + owner | own-session; no cross-user screen text. |
 | CIUKI_DOSVM_MARK (19) | Flag + owner | own-session. |
@@ -1830,12 +2012,16 @@ uid/session security.
 | W32_SYSTEM: THREAD_PRIORITY, PROCESS_PRIORITY, QUERY_PRIORITY | Handle/priority validation; w32_core.h:60–62; proc/win32/system.c:117 | own-session permitted normal/idle settings; administrator for any already-supported HIGH request; unsupported REALTIME/TIME_CRITICAL stay rejected. |
 | W32_SYSTEM: READ_MEMORY, WRITE_MEMORY | Handle must name self; w32_core.h:63–64; proc/win32/system.c:21–26; execution-abi.md:2665 | own-session self only; no new debugger or SYSTEM memory access. |
 | W32_SYSTEM: TIME_ZONE | Same call-97 time_capability check; w32_core.h:65–69; proc/win32/system.c:48–60 | anyone GET; administrator setters/acknowledge. |
+| W32_SYSTEM: ERROR_MODE (fx-peimage round 2) | Calling process only (SetErrorMode/GetErrorMode); documented SEM_* bits | own process self; a child inherits it at CreateProcess unless CREATE_DEFAULT_ERROR_MODE; no other process's mode. |
 | W32_PROCESS (0x10B): CreateProcess/startup/inherit/suspended creation | Existing atomic PE preparation and handle inheritance; w32_core.h:8, :93–99; execution-abi.md:2427 | own-session inherited credential; all startup/image/cwd/handle fields checked as child; no elevation by EXE name. |
 | W32_SNAPSHOT (0x10C): create(1), first(2), next(3) | Held immutable Toolhelp snapshot, process/thread/module collection; w32_core.h:9, :100–110; proc/win32/records.c:128–131; proc/win32/snapshot.c:65 and :129 | anyone nonsecret process/thread summaries; module enumeration remains self-only (the existing narrower supported scope); private paths require own-session rights. Administrator status does not add unsupported remote module walking. Filter before storing snapshot. |
 | W32_COMPAT (0x10D): action 1 snapshot digest/identity, action 2 copied settings | Own original executable snapshot/shim settings; w32_diagnostics.h:5; execution-abi.md:2569 | own-session self; global AppCompat override writes administrator, immutable builtins SYSTEM. |
+| W32_COMPAT: action 3 compatibility attributes (fx-peimage round 2) | Own spawn source only (the retained entry, the snapshot or the caller's own buffer), as action 1; headers and version resource of the caller's own EXE; w32_diagnostics.h `W32_COMPAT_ATTRIBUTES` | own-session self; no other process's image, no file path. |
 | W32_REPORT (0x10E): CRASH(1), REFUSE(2), REASON(5) | Caller report/restart reason; w32_diagnostics.h:29–30; execution-abi.md:2570; proc/win32/diagnostics.c:156–159 | own-session self; reason is not permission to restart other users or the machine. |
 | W32_REPORT: NEXT(3), CLOSE(4) | Delegated desktop PID; w32_diagnostics.h:29–30; proc/win32/diagnostics.c:143–145 | own-session compositor and faulting target; administrator can request permitted Task Manager termination but cannot silently dequeue another session's registers. SYSTEM may collect trusted diagnostics. |
 | W32_REPORT_NATIVE_FAULT (6) | Result kind, explicitly not action; w32_diagnostics.h:26–30 | No callable grant. Native crash records carry the same session privacy as Win32 records. |
+| W32_REPORT_HARD_ERROR (8), kind only (fx-peimage round 2) | Queued by the kernel for a faulting thread of the caller's session ("insert the disk"); never an action | No callable grant; the record names the program, drive, volume serial and label only, with the session privacy of crash records. |
+| W32_REPORT: ANSWER (9) (fx-peimage round 2) | Delegated desktop PID (as NEXT/CLOSE); the prompt's id; Retry or Cancel only | own-session compositor answering a prompt of a process of the same user (`security_same`); an answer for another user is ACCESS_DENIED; a stale id does nothing. |
 | W32_SERVICE (0x200): REGISTER, ACCEPT | Exact path-delegated native role; w32_transport.h:13, :165, :167; proc/win32/service.c:45–57 and :182 | SYSTEM assigns session service role; own-session registered owner operates it. Public REGISTER cannot create the role. |
 | W32_SERVICE: CONNECT | Win32, or exact native desktop/control exception; w32_transport.h:166; proc/win32/service.c:215–226 | own-session authenticated peer to the correct service; native programs can request only supported service operations, subject to credentials. |
 | W32_SERVICE: PRIORITY | Own normal/idle, high/realtime/time-critical refused; w32_transport.h:168; proc/win32/service.c:243–261 | own-session and same restrictions; no SYSTEM privilege via priority. |
@@ -1935,3 +2121,43 @@ implementation, target KDF measurements, runtime security/installer evidence and
 hardware qualification remain outstanding. The proposed security QEMU suite
 still needs the lead's existing policy authorization before execution; this
 document grants none. No runtime evidence is claimed by the design.
+
+
+fx-cp-setup-r2 extends call 99 with CIUKI_RECOVERY_COMPONENT (12; 11 stays CIUKI_RECOVERY_FONT), and the
+REMOVE/ADD actions. A live administrator or SYSTEM is required before parsing
+and again before mutation. SETUP.LST and SFC.CMP are POLICY_SEALED; direct writes
+are refused even to administrators. Round 4 also seals the fixed SFC.PND,
+SFC.PNT and SFC.CPN recovery/staging names through the existing fixed-name
+policy path without consuming trie slots. The SYSTEM job publishes a
+checksummed removal intent before deleting, commits verification afterward,
+and replays the retained intent before the next job (including recovery of a
+torn CMP). Read-only consumers reconcile pending removal with actual presence.
+Caller-owned profile markers retain unfinished shortcut callbacks without
+giving the applet baseline-editing privileges. SYSTEM checks membership in the sealed
+catalogue and preserves modified files; ADD reads the caller's source using the
+retained caller subject and verifies the sealed size and SHA-256. File mutation
+and its bounded, catalogue-bound SFC removal bit share the same SYSTEM job.
+The applet receives no SYSTEM descriptor or baseline-editing API. Census rows
+cover the call, both service actions and both private applet actions. H16 tests
+run the production adapter/VFS/policy and SFC scanner together for removal,
+re-addition, Standard/Guest refusal, sealed direct routes and invalid state.
+
+
+### fx-bc cp provider and Dial-Up census
+
+These additive operations keep the existing mandatory logon model; a network
+password is not a local account credential or a new elevation path.
+
+| Boundary | Authority and retained data | Verification |
+| --- | --- | --- |
+| Call 90 DUN GET/CONNECT/DISCONNECT (16..18) | Verified live interactive session; retain the subject through worker cleanup. Generation check; writable result pinned before connect/hangup. Other sessions cannot inspect active or retained previous connection details. Exclusive existing COM lease; no logger/mouse/VM takeover. | `tests/host/lwip/dialup_run.py`; syscall/i686 checks |
+| NET_NETBIOS (0x4306) | Any process with a `/dev/net` description: one NCB in the description's own NetBIOS environment (names, sessions, commands end with it); buffers are bounded kernel copies; NCBCANCEL reaches only the same environment. Password-list controls (`CIUKI_NETWORK_CACHE_*` on NET_PROVIDER_CONTROL) act on the caller's own logon session; share passwords (type 6) are never returned. | `tests/host/net/netbios_test.c`, `tests/host/net/network_provider_test.c` |
+| NET_PROVIDER_ADMIN (0x4305), GET | Live credential; nonsecret machine client/binding/WINS snapshot. | `tests/host/net/control_admin_run.py` |
+| NET_PROVIDER_ADMIN SET | Live SYSTEM or Administrator group. No interactive profile required for SYSTEM machine policy. Check generation and refuse active network resources; persist before publication. Standard/Guest controls are disabled with a reason, and forged events/kernel requests are refused. | native policy write/flush/rename cut fixture and real toolkit |
+| NET_PROVIDER_ADMIN PASSWORD | Verified live UID/session; remote provider proves the supplied old secret. Never saved locally; invalidate only matching session/server/user cached credentials after success; no uncertain replay. | real SMB/RAP peer and router fixture |
+| Phonebook save/remove and codec properties/install | Own profile for phonebook; no password persisted. Codec helper/installer executes with the existing caller's rights, with no native DLL load or SYSTEM descriptor handed to the panel. | `test_control_extensions.py`, independent authored PE fixture |
+
+Kernel and applet secret copies are erased on completion/page change. Native
+machine policy uses the protected C:/system/settings tree and existing FAT
+commit/rename transaction. No new account bypass, impersonation interface,
+policy opcode or privileged descriptor is created.

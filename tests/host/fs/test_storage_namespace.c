@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Native namespace over the production F1 storage harness. Only process,
  * scheduler and memory services are faked; storage/path/fd code is linked.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -58,6 +59,8 @@ static void *host_page(uint32_t page)
 #define V2P(ptr) ((void)(ptr), PAGE_SIZE)
 bool clock_fat_utc(uint16_t date, uint16_t time, int64_t *seconds)
 { (void)date; (void)time; *seconds = 0; return false; }
+bool clock_utc_fat(int64_t seconds, uint16_t *date, uint16_t *time)
+{ (void)seconds; *date = 0; *time = 0; return false; }
 int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespec *out)
 { (void)clock; (void)p; memset(out, 0, sizeof(*out)); return 0; }
 #include "../../../src/kernel/proc/posixpath.c"
@@ -780,6 +783,15 @@ static void floppy_namespace_tests(void)
     CHECK(!sp.flags && sp.total_clusters==s->volumes[0].fat.clusters && sp.free_clusters==s->volumes[0].fat.free_clusters && sp.cluster_bytes);
     sp=(struct ciuki_media_space){.version=CIUKI_MEDIA_VERSION,.size=sizeof(sp),.drive=1};
     CHECK(media_devctl(&supervisor,control,MEDIA_GET_SPACE,1,sizeof(sp))==-ENOENT);
+    struct ciuki_media_filesystem filesystem={.version=CIUKI_MEDIA_VERSION,.size=sizeof(filesystem),.drive=0}; media_user=&filesystem;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem)));
+    CHECK(!strcmp(filesystem.name,"FAT12") && filesystem.generation==s->vfs.generation[0]);
+    filesystem=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(filesystem),.drive=2};
+    OK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))); CHECK(!strcmp(filesystem.name,"FAT32"));
+    filesystem=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(filesystem),.drive=1};
+    CHECK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))==-ENOENT);
+    filesystem.drive=26; CHECK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))==-EINVAL);
+    filesystem.drive=2; filesystem.name[15]=1; CHECK(media_devctl(&supervisor,control,MEDIA_GET_FILESYSTEM,1,sizeof(filesystem))==-EINVAL);
     OK(file_close(&supervisor,control));
     int dir=file_open(&supervisor,"/mnt",O_RDONLY|O_DIRECTORY,0);CHECK(dir>=3);
     struct ciuki_dirent ent;char first[8]="";unsigned seen=0;
@@ -847,10 +859,129 @@ static void empty_drive_namespace_tests(void)
     namespace_stop(s,true);
     puts("PASS fx-emptydrive namespace: empty CD-ROM D: and floppy B: reserved, /dev/media type without medium bit, ENXIO/FS_ENXIO paths (open, create, chdir, find, mkdir), no /mnt root, USB stick at F: after the reserved D:/E:");
 }
+/* fx-usbstick round 2 (I2): a USB card reader without a card. The reader
+ * forwards to the fake card in its slot; usb_storage_media_poll (usb.h, the
+ * driver's TEST UNIT READY poll) is modelled: Retry finds the card the test
+ * put in (reader_next) and publishes it through storage_removable_media_changed. */
+struct reader_model { struct blkdev dev; struct fake *card, *next; struct storage *s; unsigned polls; };
+static struct reader_model reader;
+static int reader_read(struct blkdev *d,uint64_t lba,uint32_t n,void *b)
+{ int e=blkdev_range(d,lba,n); return e ? e : reader.card ? reader.card->dev.read(&reader.card->dev,lba,n,b) : -FS_EIO; }
+static int reader_write(struct blkdev *d,uint64_t lba,uint32_t n,const void *b)
+{ int e=blkdev_range(d,lba,n); return e ? e : reader.card ? reader.card->dev.write(&reader.card->dev,lba,n,b) : -FS_EIO; }
+static int reader_flush(struct blkdev *d) { (void)d; return reader.card ? reader.card->dev.flush(&reader.card->dev) : -FS_EIO; }
+static void reader_card(struct fake *card)
+{ reader.card=card; reader.dev.capacity=card ? card->dev.capacity : 0; reader.dev.media_generation++; }
+int usb_storage_media_poll(struct blkdev *dev,uint32_t timeout_ms)
+{
+    reader.polls++;
+    if (dev!=&reader.dev || !timeout_ms) return -FS_EINVAL;
+    if (reader.card!=reader.next) {
+        reader_card(reader.next);
+        int e=storage_removable_media_changed(reader.s,dev,0,0,0); if (e) return e;
+    }
+    return reader.card ? 0 : -FS_ENXIO;
+}
+static void reader_namespace_tests(void)
+{
+    struct px_namespace *space;struct storage *s=namespace_start(&space);(void)space;
+    reader=(struct reader_model){.dev={.read=reader_read,.write=reader_write,.flush=reader_flush,.sector_size=512,
+        .write_cache_state=BLKDEV_CACHE_ENABLED,.media_generation=40},.s=s};
+    OK(storage_add_removable(s,&reader.dev));
+    CHECK(vfs_drive_slot(&s->vfs,4)==VFS_SLOT_REMOVABLE && !vfs_drive_present(&s->vfs,4));
+    int control=file_open(&supervisor,"/dev/media",O_RDONLY,0);CHECK(control>=0);
+    /* /dev/media: a removable drive without media, as the empty CD-ROM and
+     * floppy drives: type without the medium bit; the generation names the
+     * reader (Safely Remove). */
+    struct ciuki_media_state st={.version=CIUKI_MEDIA_VERSION,.size=sizeof(st)};media_user=&st;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_STATE,1,sizeof(st)));
+    CHECK(st.type[4]==CIUKI_MEDIA_USB && !(st.removable_mask&(1u<<4)) && st.generation[4]==40);
+    struct ciuki_media_volume vol={.version=CIUKI_MEDIA_VERSION,.size=sizeof(vol),.drive=4};media_user=&vol;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_VOLUME,1,sizeof(vol)));CHECK(!vol.flags && !vol.generation);
+    /* Paths answer "not ready" like an empty floppy drive; /mnt lists no root. */
+    CHECK(file_open(&supervisor,"/mnt/e",O_RDONLY|O_DIRECTORY,0)==-ENXIO);
+    CHECK(file_open(&supervisor,"/mnt/e/SHORT.BIN",O_RDONLY,0)==-ENXIO);
+    CHECK(file_open(&supervisor,"/mnt/e/NEW.TXT",O_CREAT|O_RDWR,0666)==-ENXIO);
+    CHECK(px_chdir(&supervisor,"/mnt/e")==-ENXIO);
+    CHECK(vfs_open(&table,"E:/SHORT.BIN",VFS_READ,VFS_DENY_NONE,0)==-FS_ENXIO);
+    /* Retry ("Please insert a disk into drive E:"): MEDIA_FLOPPY_LOAD polls
+     * the reader; no card is ENXIO and publishes nothing. */
+    struct ciuki_media_remove load={CIUKI_MEDIA_VERSION,sizeof(load),4,0};media_user=&load;
+    CHECK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load))==-ENXIO && reader.polls==1);
+    CHECK(!vfs_drive_present(&s->vfs,4));
+    load.drive=3;CHECK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load))==-ENODEV && reader.polls==1);
+    load.drive=2;CHECK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load))==-EINVAL);
+    load.drive=26;CHECK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load))==-EINVAL);
+    load.drive=4;
+    (void)media_poll_events(file_fd(&supervisor,control));
+    st=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(st)};media_user=&st;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_STATE,1,sizeof(st)));CHECK(!media_poll_events(file_fd(&supervisor,control)));
+    /* A card in, then Retry: mounted on E: as a stick inserted now. */
+    media[2].dev.quarantined=false; reader.next=&media[2]; media_user=&load;
+    OK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load)));CHECK(reader.polls==2);
+    CHECK(media_poll_events(file_fd(&supervisor,control))==POLLIN); /* arrival (WM_DEVICECHANGE) */
+    st=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(st)};media_user=&st;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_STATE,1,sizeof(st)));
+    CHECK(st.type[4]==CIUKI_MEDIA_USB && (st.removable_mask&(1u<<4)) && st.generation[4]==reader.dev.media_generation);
+    vol=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(vol),.drive=4};media_user=&vol;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_VOLUME,1,sizeof(vol)));
+    CHECK(vol.flags==CIUKI_MEDIA_REMOVABLE && vol.generation==s->vfs.generation[4]); /* AutoPlay's key */
+    int fd=file_open(&supervisor,"/mnt/e/SHORT.BIN",O_RDONLY,0);CHECK(fd>=3);
+    /* Retry on a letter whose card is mounted answers at once. */
+    media_user=&load;OK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load)));CHECK(reader.polls==2);
+    /* The card leaves with a file open: the descriptor expires, E: is empty. */
+    reader.next=0; reader_card(0); OK(storage_removable_media_changed(s,&reader.dev,0,0,0));
+    uint8_t bytes[512];size_t done;CHECK(native_read(file_fd(&supervisor,fd),bytes,&done)<0);
+    OK(file_close(&supervisor,fd));
+    st=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(st)};media_user=&st;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_STATE,1,sizeof(st)));
+    CHECK(st.type[4]==CIUKI_MEDIA_USB && !(st.removable_mask&(1u<<4)) && st.generation[4]==reader.dev.media_generation);
+    CHECK(file_open(&supervisor,"/mnt/e/SHORT.BIN",O_RDONLY,0)==-ENXIO);
+    /* Quick removal leaves fixed volumes alone: a write to C:, then the
+     * writer's pass far past the quiet period: no write, no state. */
+    OK(storage_enable_write(s,2));
+    int h=vfs_open(&table,"C:/QUIET.BIN",VFS_CREATE|VFS_WRITE,VFS_DENY_NONE,0);CHECK(h>=0);
+    OK(vfs_write(&table,h,bytes,sizeof(bytes),&done));OK(vfs_close(&table,h));
+    uint64_t c_writes=s->volumes[2].writes;
+    CHECK(!storage_quiet_service(s,fs_now_ms()) && !storage_quiet_service(s,fs_now_ms()+10*STORAGE_QUIET_MS));
+    CHECK(s->volumes[2].writes==c_writes && !s->volumes[2].quiet_armed && !s->volumes[2].quiet_cleans);
+    OK(vfs_delete(&table,"C:/QUIET.BIN"));
+    /* Unplugged: the letter goes; no other state for E:. */
+    OK(storage_remove_removable(s,&reader.dev,true));
+    st=(struct ciuki_media_state){.version=CIUKI_MEDIA_VERSION,.size=sizeof(st)};media_user=&st;
+    OK(media_devctl(&supervisor,control,MEDIA_GET_STATE,1,sizeof(st)));
+    CHECK(st.type[4]==CIUKI_MEDIA_NONE && !(st.removable_mask&(1u<<4)) && !vfs_drive_slot(&s->vfs,4));
+    CHECK(file_open(&supervisor,"/mnt/e",O_RDONLY|O_DIRECTORY,0)==-ENOENT);
+    media_user=&load;CHECK(media_devctl(&supervisor,control,MEDIA_FLOPPY_LOAD,1,sizeof(load))==-ENODEV);
+    OK(file_close(&supervisor,control));
+    media[2].dev.quarantined=false;
+    namespace_stop(s,true);
+    puts("PASS fx-usbstick card reader namespace: empty E: in /dev/media (USB type, no medium bit, reader generation), ENXIO paths, Retry (MEDIA_FLOPPY_LOAD) polls the reader, card mounted with AutoPlay key, card removal expires descriptors, fixed C: untouched by quick removal, unplug removes the letter");
+}
 static void ntfs_status_tests(void)
 {
     struct px_namespace *space; struct storage *s=namespace_start(&space); (void)space;
     int fd=file_open(&supervisor,"/dev/media",O_RDONLY,0); CHECK(fd>=0);
+    /* Filesystem identity reads mount metadata only: a device with no I/O
+     * operations is sufficient, including the read-only foreign providers. */
+    struct blkdev device={.media_generation=7};
+    struct fs_ro_volume ro={.mounted=true,.dev=&device,.mount_generation=7,.ops=&ntfs_ops};
+    struct fat_volume fat16={.mounted=true,.dev=&device,.type=16};
+    s->vfs.volumes[24]=&fat16; s->vfs.generation[24]=123;
+    struct ciuki_media_filesystem identity={.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24}; media_user=&identity;
+    OK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity)));
+    CHECK(!strcmp(identity.name,"FAT16") && identity.generation==123);
+    s->vfs.volumes[24]=NULL; s->vfs.ro_volumes[24]=&ro;
+    identity=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24};
+    OK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))); CHECK(!strcmp(identity.name,"NTFS"));
+    ro.ops=&iso9660_ops;
+    identity=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24};
+    OK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))); CHECK(!strcmp(identity.name,"CDFS"));
+    identity=(struct ciuki_media_filesystem){.version=CIUKI_MEDIA_VERSION,.size=sizeof(identity),.drive=24};
+    device.media_generation++; CHECK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))==-ENOENT);
+    device.media_generation--; device.quarantined=true;
+    CHECK(media_devctl(&supervisor,fd,MEDIA_GET_FILESYSTEM,1,sizeof(identity))==-ENOENT);
+    s->vfs.ro_volumes[24]=NULL;
     for (unsigned i=0;i<3;i++) {
         struct storage_ntfs *n=&s->ntfs[i];
         n->present=true; n->disk=1; n->partition=i+1;
@@ -880,7 +1011,7 @@ int main(int argc, char **argv)
     harness_system(&supervisor);
     baseline(); media[2].undo_enabled = true;
     ntfs_status_tests();
-    latency_tests(); healthy_writer_reservation_test(); writer_shutdown_test(); bounded_shutdown_test(); cancelled_wait_test(); cwd_tests(); busy_tests(); removable_namespace_tests(); detach_tests(); namespace_probe_tests(); floppy_namespace_tests(); empty_drive_namespace_tests();
+    latency_tests(); healthy_writer_reservation_test(); writer_shutdown_test(); bounded_shutdown_test(); cancelled_wait_test(); cwd_tests(); busy_tests(); removable_namespace_tests(); detach_tests(); namespace_probe_tests(); floppy_namespace_tests(); empty_drive_namespace_tests(); reader_namespace_tests();
     for (unsigned i = 0; i < 3; i++) fake_close(&media[i]);
     printf("STORAGE NAMESPACE RESULT checks=%u records=%u failures=0 ASan/UBSan=enabled\n", checks, records);
     return 0;

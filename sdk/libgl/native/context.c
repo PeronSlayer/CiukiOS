@@ -7,12 +7,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef CIUKI_GL_HOST_MODEL
 /* The kernel ABI header spells these for the SDK; the host libc had them. */
 #undef WIFEXITED
 #undef WEXITSTATUS
 #undef WIFSIGNALED
 #undef WTERMSIG
+#undef CLOCKS_PER_SEC
 #endif
 #include "../../win32/opengl32/internal.h"
 #include "../include/ciuki/gl.h"
@@ -62,6 +64,20 @@ void gl_prepare_present(struct gl_context *c, HDC dc) { (void)c; (void)dc; }
  * glFinish complete the engine's work and the application presents. */
 BOOL gl_present(struct gl_context *c, int front) { (void)c; (void)front; return 1; }
 const char *ciuki_gl_native_option(const char *name) { return getenv(name); }
+/* fx-gl-fallback: monotonic milliseconds for the once-per-second records. */
+uint64_t ciuki_gl_native_now_ms(void) {
+  struct timespec t;
+  if (clock_gettime(CLOCK_MONOTONIC, &t)) return 0;
+  return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u + 1u;
+}
+/* fx-glqual: the bounded pause of a selection point's admission wait. */
+void ciuki_gl_native_pause_ms(unsigned ms) {
+  struct timespec t;
+  memset(&t, 0, sizeof(t));
+  t.tv_sec = (time_t)(ms / 1000u);
+  t.tv_nsec = (long)(ms % 1000u) * 1000000L;
+  (void)nanosleep(&t, 0);
+}
 void ciuki_gl_native_log(const char *line, unsigned bytes) {
   (void)bytes;
   fprintf(stderr, "%s\n", line);
@@ -179,6 +195,7 @@ static void account(struct gl_context *c) {
   else if (c->frame_software_draws) software_frames++;
   c->frame_hardware_draws = c->frame_software_draws = 0;
   c->frames++;
+  gl_hw_frame(c);
   if (c->census) gl_census_frame(c);
   extern void ciuki_gl_native_frame(void);
   ciuki_gl_native_frame();
@@ -257,6 +274,28 @@ int ciuki_gl_status(struct ciuki_gl_status *out) {
   }
   out->presents = presents; out->hardware_presents = hardware_presents;
   return 0;
+}
+/* fx-glwindow: the windowed GPU swap (gl.h). */
+int ciuki_gl_present_window(struct ciuki_gl_window *w) {
+  struct gl_context *c = current;
+  if (!c || c->tiny.in_begin) return -EINVAL;
+  if (!w || w->size != sizeof(*w) || !w->handle || !w->generation ||
+      w->width != c->sw.width || w->height != c->sw.height) {
+    ciuki_gl_finish();
+    return -EINVAL;
+  }
+  unsigned out[4] = {0, 0, 0, 0};
+  int gpu = gl_hw_present_window(c, w->handle, w->generation, w->width, w->height, out);
+  if (gpu > 0) {
+    w->stamp = out[0]; w->boxes = out[1]; w->drawable_width = out[2]; w->drawable_height = out[3];
+    account(c); presents++; hardware_presents++; gpu_presented = 1;
+    return 1;
+  }
+  /* Not on the GPU: the frame completes into the caller's pixels. */
+  gl_hw_sync(c);
+  copy_out(c);
+  account(c);
+  return gpu < 0 ? gpu : 0;
 }
 /* The present lease frame path: the same W32_DISPLAY record and kernel
  * authority checks the Win32 personality uses (token, generation, holder). */

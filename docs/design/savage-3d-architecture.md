@@ -394,7 +394,8 @@ Worktree `wt/fx-t30-3d`; paths are relative to
   681–745).
 - Idle mask `00e1ffff/00e00000` (`savage2d.c` 168–191).
 - At most 32 FIFO entries without a COB (`savage2d.c` 605–660).
-- No DMA and no COB.
+- No DMA. Since fx-savagecob the upstream COB is enabled and the PIO credit
+  is `cob_size + 32` entries (Linux `savage_bci_wait_fifo_s4`).
 - Watermarks `1818h`/`4F000000h` with both flush bits (`savage3d.c` 874,
   894).
 - Texture address bit 1 set (`savage3d.c` 883–884).
@@ -406,6 +407,9 @@ Worktree `wt/fx-t30-3d`; paths are relative to
 - Linear scanout, so the broken tiled scanout is avoided.
 - Every SetRegister packet fenced to idle, a stricter rule than RE046's
   "Global" rule.
+  (fx-glperf2 amendment: runtime native jobs with `present_overlap=1` use
+  the retained ring instead; see
+  [savage-async-submission.md](savage-async-submission.md#native-render3d-jobs-and-the-one-copy-presentation-fx-glperf2-2026-11-20).)
 - MESA's sub-pixel bias (`savage3d.c` 160).
 - Reversed depth with a reversed compare (`savage3d.c` 845).
 - The minimum job reproduces all of this on hardware (BOOT.LOG 386–429).
@@ -521,3 +525,95 @@ Worktree `wt/fx-t30-3d`; paths are relative to
       DMA-based submission locks it (§8).
     - CiukiOS avoids DMA and tiled scanout, the two known causes. No
       document covers anything beyond them.
+
+## 10. fx-t34 update (img34, 2026-11-10)
+
+Evidence: the img34 real-hardware session log, four qualification attempts
+and one complete run (`docs/validation/fx-t34-3d.md`). This section
+records what the T23 measured against §6, §7 and §9.
+
+- **MAX D LEVEL for non-mipmapped samplers.**
+  - RE046-B p. 190–191: TexCtrl bit 2 EML "0 = Treat texture as a single
+    map level (if MIPmapped, use level 0 only)"; bits 15–12 MAX D LEVEL
+    "Maximum D level"; bits 11–3 MIPMAP LEVEL BIAS "(S4.4)".
+  - Mesa 7.7 programs `dMax = lastLevel − firstLevel` for each unit
+    (`savagetex.c` 1388, 1575); `driCalculateTextureFirstLastLevel` sets
+    both to the base level for GL_NEAREST and GL_LINEAR (`dri/common/
+    texmem.c` 1267–1271), so a non-mipmapped texture runs with dMax 0.
+  - CiukiOS wrote dMax 15 with EML 0 (`savage3d.c` `state()`).
+  - **The SuperSavage does not honour EML 0 alone.** The img34 profiles
+    read the stage-0 ramp from level 2 (64 texels; the level-2 texel
+    values 4, 8, 12, … at 1024x768) wherever its coordinates left [0,1],
+    and level 0 when magnified. This is the precision phase-1 refusal at
+    72:0, 227:0 and 286:0, and the img31c "sample position" deviations.
+  - Now: dMax 0 for every non-mipmapped sampler, as Mesa. To be confirmed
+    by the next `kind=affine` profile (level-0 ramp 5, 6, 7, 8 at x=0..3 at
+    1024x768).
+- **LOD bias and level selection (round 2).** Mesa 7.7 and CiukiOS write
+  the same TexCtrl for each GL min filter (Mesa `savage4_set_filter_mode`,
+  `savagetex.c` 1120–1152: NEAREST point, LINEAR bilinear, *_MIPMAP_NEAREST
+  point/bilinear with EML, *_MIPMAP_LINEAR trilinear with EML; dBias =
+  LodBias·32 + 10 at 1371–1380; dMax = levels − 1): only dMax for
+  non-mipmapped filters differed (fixed above). RE046-B p. 190–191 gives
+  the bias as S4.4, so 10 is +0.625 level (Mesa's comment assumes ×32,
+  0.3125, `savagetex.c` 52–55). `kind=mip` (TRILINEAR, level-coded
+  texture) read level 3 at all 16 points of 640x480, 800x600 and
+  1024x768, where the GL LOD is 3.09, 2.77 and 2.42: the chip selects
+  floor(LOD + 0.625) and does not blend (GL+0.625 blended would read
+  67/62/57). RE046-B documents the bias, not the level rounding or a blend
+  fraction; the measurement decides those. The gate's reference accepts a
+  pixel under GL's rule or, as a whole model, under this one
+  (`SAVAGE3D_MIP_LOD_BIAS_Q8`, `precision_mip_rule`); the fixture chip
+  models it with `savage_mip`. `mip_persp`/`mip_nearest` check it along a falling LOD on
+  the next boot; BILINEAR_MIP is assumed to use the same level rule.
+- **Sample point and D24 (round 2).** CiukiOS sends Mesa's SUBPIXEL_X
+  −0.5 and SUBPIXEL_Y −0.375 (`savagecontext.h` 318–319, `savageCalcViewport`
+  `savagestate.c` 696–698), so the chip evaluates attributes 1/8 pixel
+  above the reference's centre. RE046-B documents no sample point. The
+  D24S8 phase-5 refusal is exactly that (15527 against 124407/8 = 15551).
+  The D24 comparison now also accepts the reference word moved to that
+  sample point, per triangle plane (`depth24_shift`).
+- **Position allowance retired (lead decision, round 2).** The fx-t31
+  one-pixel sample-position search is gone: its only evidence was the
+  level-2 read. The gate checks the exact pixel centre, with the per-pixel
+  step guard (2^24). A refusal now costs about 11 k oracle steps (≈66 ms
+  on the T23) instead of ~1 M.
+§9 differences, updated:
+
+- Item 3 (fill convention, precision phases never run on the T23): the
+  first precision phase ran on img34 and refused because of dMax, not of
+  a convention.
+- New, high: dMax 15 for non-mipmapped samplers (fixed above).
+- New, medium: the LOD bias unit and trilinear blending (modelled from
+  RE046-B and the img34 profile; confirmed by `mip_persp`/`mip_nearest`).
+- New, low: the D24 comparison ignored the programmed 1/8-pixel Y bias
+  (modelled).
+
+## 11. fx-savagefam (2026-11-25): the other chip classes
+
+The Savage3D/MX/IX and the Savage4 family (Savage4, ProSavage, Twister,
+ProSavage DDR) now run the upstream Mesa 7.11.2 / Linux 6.1.100 stack as the
+X.Org DDX admits them, without this document's SuperSavage probe. Contract,
+sources and per-class table: [savage-family-3d.md](savage-family-3d.md). The
+facts this document lists for the SuperSavage that differ on those classes:
+
+- **Status and event registers.** The Savage3D series reads STATUS_WORD0
+  MM48C00 (`(s & 0x0008ffff) == 0x00080000` idle) and the event tag from
+  STATUS_WORD1 MM48C04 (Linux `savage_bci_wait_event_reg`); RE046-B's MM48C64
+  "same information" is a Savage4-family register (§3). The Savage4 family keeps
+  MM48C60/MM48C64 as the SuperSavage.
+- **3D register set and vertex.** Savage3D/MX/IX use the S3D set 0x18-0x38 and
+  an 8-dword vertex (no U1/V1); the Savage4 family uses the S4 set as the
+  SuperSavage (§1).
+- **Bitmap descriptors of the 3D buffers.** TILE_16BPP/TILE_32BPP (2/3) through
+  the Savage4, TILE_DEST (1) on ProSavage, Twister, ProSavage DDR and SuperSavage
+  (Linux `savage_do_init_bci`; §6 named only the SuperSavage value).
+- **Tiled CPU aperture.** MM48C40 offset `>> 5` on the Savage4 family, stride
+  field and unshifted offset on the Savage3D series (§6 named `>> 6` for the
+  SuperSavage); aperture at the framebuffer BAR + 32 MiB, pitch 0x2000 on the
+  Savage3D series.
+- **MM48C24 (§5)** stays untouched on every class but the SuperSavage, as in
+  every upstream driver.
+- **DMA (§8).** Upstream's default is command DMA on the Savage4 family and
+  vertex DMA on the Savage3D series; CiukiOS runs the upstream `DmaMode "None"`
+  (faked DMA through the PIO owner) on every class (savage-family-3d.md §5, D1).

@@ -1,0 +1,698 @@
+/* Actual DDX platform provider, registry/VMM and firmware boundary model.
+ * SPDX-License-Identifier: MIT */
+#define main ddx_reference_fixture_main
+#include "savage_ddx_test.c"
+#undef main
+#include <ciuki/kernel.h>
+#include <ciuki/abi.h>
+#include <ciuki/registry.h>
+#include <ciuki/cpu.h>
+#include <ciuki/mm.h>
+#include "src/kernel/drivers/video/xddx/include/bios.h"
+#include <stdarg.h>
+static struct model card_model;
+static struct resource ledger[64]; /* fx-wormsflick round 2: room for the retrace-wait claims */
+static unsigned ledger_count,bios_calls,map_calls,revoke_calls,fail_claim,fail_map,fail_bios,fail_release;
+static void *allocations[64];static unsigned allocation_count;
+static uint8_t aperture_bytes[0x20000];
+struct ciuki_boot_info g_boot;
+volatile uint64_t g_ticks;
+struct task *g_current;
+bool g_cpu_tsc;
+uint64_t g_tsc_per_ms;
+static struct fb_device current_fb;
+const struct fb_device *fbdev_get(void){return &current_fb;}
+static struct pci_func pci={.class_code=3,.vendor=0x5333,.device=0x8c2e,.command=3,
+    .bar={0xe1000000,0xe0000000,0xe2000000}};
+unsigned pci_count(void){return 1;}
+const struct pci_func *pci_get(unsigned i){return i?NULL:&pci;}
+const struct resource *registry_get(unsigned i){return i<ledger_count?&ledger[i]:NULL;}
+int registry_claim(enum res_type t,uint32_t start,uint32_t end,const char *owner,bool share)
+{
+    assert(!share && start<end);
+    if(ledger_count==fail_claim)return -16;
+    for(unsigned i=0;i<ledger_count;i++)if(ledger[i].state!=RS_RELEASED && ledger[i].type==t && start<ledger[i].end && ledger[i].start<end)return -22;
+    assert(ledger_count<64);unsigned h=ledger_count++;
+    ledger[h]=(struct resource){t,start,end,owner,100+h,RS_CLAIMED,false};return (int)h;
+}
+int registry_activate(int h,gen_t g){assert(ledger[h].generation==g);ledger[h].state=RS_ACTIVE;return 0;}
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof){assert(ledger[h].generation==g);if(!proof(h,g))return -5;ledger[h].state=RS_QUIESCING;return 0;}
+int registry_release(int h,gen_t g){assert(ledger[h].generation==g);if((unsigned)h==fail_release)return -5;ledger[h].state=RS_RELEASED;return 0;}
+int registry_quarantine(int h,gen_t g){assert(ledger[h].generation==g);ledger[h].state=RS_QUARANTINED;return 0;}
+void *vmm_reserve_mmio(uint32_t bytes)
+{
+    assert(allocation_count<64);void *p=calloc(1,bytes);assert(p);allocations[allocation_count++]=p;return p;
+}
+/* fx-kmod K2 (KM10.5): a larger lease gives the smaller window back (platform_alias) and
+ * SAVAGE.CKM's exit (savage_platform_module_release) the last one. The windows stay in
+ * allocations[] (reset_platform frees them); the count is checked. */
+static unsigned window_releases;
+void vmm_release_mmio(void *w,uint32_t cap)
+{
+    bool known=false;for(unsigned i=0;i<allocation_count;i++)known|=allocations[i]==w;
+    assert(known && cap);window_releases++;
+}
+void *vmm_replace_mmio(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
+{
+    assert(bytes<=cap);if(++map_calls==fail_map)return NULL;
+    if(physical==0xa0000)return aperture_bytes;
+    if(physical==(pci.bar[0]&~15u))return card_model.mmio;
+    return w;
+}
+void *vmm_replace_framebuffer(void *w,uint32_t cap,uint32_t physical,uint32_t bytes)
+{ (void)physical;assert(bytes<=cap);if(++map_calls==fail_map)return NULL;return w; }
+void vmm_revoke_mmio(void *p,uint32_t bytes){assert(p && bytes);revoke_calls++;}
+bool vmm_cache_alias_ok(uint32_t physical,uint32_t bytes,uint32_t flags){(void)physical;(void)bytes;return !flags;}
+void framebuffer_write_drain(void){}
+uint64_t deadline_after_ms(uint32_t ms){return g_ticks+ms;}
+bool deadline_passed(uint64_t d){return g_ticks>=d;}
+/* The kernel's udelay (core/sync.c): a busy wait of at most 1000 us, -EINVAL
+ * above it without waiting (fx-q3front: the earlier mock accepted any length,
+ * so upstream's usleep(10000) in SavageGEReset never met the bound). */
+static unsigned delay_calls,fail_delay_at=UINT32_MAX;
+int udelay(uint32_t us)
+{
+    if(us>1000)return -EINVAL;
+    if(++delay_calls==fail_delay_at)return -EFAULT;
+    card_model.delay+=us;return 0;
+}
+/* fx-q3audio: the busy wait between two kernel safe points (core/task.c
+ * kpreempt_point); upstream usleep() gives the CPU away, the port must offer
+ * a safe point at least every 1000 us (f0-42 R1). */
+static uint64_t point_delay,point_gap_max;static unsigned points;
+void kpreempt_point(void)
+{
+    uint64_t gap=card_model.delay-point_delay;if(gap>point_gap_max)point_gap_max=gap;
+    point_delay=card_model.delay;points++;
+}
+int biosvm_video_prepare(void){return 0;}
+/* owner.c (linked for the shared savage2d symbols) and the platform glue log
+ * through klog; the fixture keeps every line for the step assertions. */
+static char klog_text[16384];static unsigned klog_used;
+void klog(const char *fmt,...)
+{
+    va_list ap;va_start(ap,fmt);char line[512];int n=vsnprintf(line,sizeof(line),fmt,ap);va_end(ap);
+    if(n<0)return;if((unsigned)n>=sizeof(line))n=sizeof(line)-1;
+    if(klog_used+(unsigned)n+2<sizeof(klog_text)){memcpy(klog_text+klog_used,line,(size_t)n);klog_used+=(unsigned)n;klog_text[klog_used++]='\n';klog_text[klog_used]=0;}
+}
+uint64_t ktime_cycles(void){return g_ticks;}
+void task_yield(void){}
+int registry_offer_takeover(int h,gen_t g,const char *successor,registry_idle_proof_fn proof)
+{(void)h;(void)g;(void)successor;(void)proof;return -95;}
+int biosvm_xddx_quarantine(const struct xddx_bios_lease *l)
+{for(unsigned i=0;i<4;i++)registry_quarantine(l->handles[i],l->generations[i]);return 0;}
+/* fx-q3lease: the trial machine's video BIOS catalogue (bios_count=37 in
+ * its boot log; the 28 linear modes the boot loader listed are reproduced). */
+static const struct {uint16_t id,w,h,bpp;} panel_modes[]={
+    {0x100,640,400,8},{0x101,640,480,8},{0x103,800,600,8},{0x105,1024,768,8},{0x10e,320,200,16},
+    {0x10f,320,200,32},{0x111,640,480,16},{0x112,640,480,32},{0x114,800,600,16},{0x115,800,600,32},
+    {0x117,1024,768,16},{0x118,1024,768,32},{0x12e,320,200,8},{0x131,320,240,8},{0x133,320,240,16},
+    {0x134,320,240,32},{0x141,400,300,8},{0x143,400,300,16},{0x144,400,300,32},{0x151,512,384,8},
+    {0x153,512,384,16},{0x154,512,384,32},{0x171,720,480,8},{0x173,720,480,16},{0x175,720,480,32},
+    {0x17c,720,576,8},{0x17e,720,576,16},{0x17f,720,576,32}};
+#define PANEL_MODES (sizeof(panel_modes)/sizeof(panel_modes[0]))
+/* Listed by 4F00h but refused by 4F01h on the panel (status 014Fh). */
+static const uint16_t panel_refused[]={0x107,0x11a,0x11b};
+static bool panel_catalogue;
+static int panel_firmware(struct xddx_regs *r,void *data,unsigned bytes)
+{
+    uint8_t *p=data;
+    if(r->ax==0x4f00){
+        memset(p,0,bytes);
+        unsigned n=0;
+        for(unsigned i=0;i<PANEL_MODES;i++,n++)memcpy(p+512+n*2,&panel_modes[i].id,2);
+        for(unsigned i=0;i<3;i++,n++)memcpy(p+512+n*2,&panel_refused[i],2);
+        uint16_t last=0xffff;memcpy(p+512+n*2,&last,2);r->ax=0x4f;return 0;
+    }
+    if(r->ax==0x4f01){
+        memset(p,0,bytes);r->ax=0x14f;
+        for(unsigned i=0;i<PANEL_MODES;i++)if(panel_modes[i].id==(r->cx&0x1ff)){
+            unsigned w=panel_modes[i].w,h=panel_modes[i].h,bpp=panel_modes[i].bpp,pitch=w*(bpp/8);
+            p[0]=0x9b;p[16]=(uint8_t)pitch;p[17]=(uint8_t)(pitch>>8);
+            p[18]=(uint8_t)w;p[19]=(uint8_t)(w>>8);p[20]=(uint8_t)h;p[21]=(uint8_t)(h>>8);
+            p[24]=1;p[25]=(uint8_t)bpp;p[27]=bpp==8?4:6;r->ax=0x4f;
+        }
+        return record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);
+    }
+    if(r->ax==0x4f14 && r->bx==0x0201){r->ax=0x4f;r->di=60;r->dx=0;return record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);}
+    /* The panel's refresh is fixed: the S3 set-refresh call answers 014Fh. */
+    if(r->ax==0x4f14 && r->bx==0x0001){int e=record(&card_model,BIOS,r->ax,r->bx,r->cx,r->dx);r->ax=0x14f;return e;}
+    return bios(&card_model,r);
+}
+static unsigned broker_refusals;
+static int model_firmware(struct xddx_regs *r,void *data,unsigned bytes);
+/* fx-q3native: the register contract of the real broker (vm/biosvm.c
+ * biosvm_xddx_call): the request allowlist refuses with -EINVAL before any
+ * execution; a data call runs with ES:DI on the broker scratch (DI=0800h,
+ * which the BIOS preserves) and every segment register returns zero. The
+ * earlier mock asserted the allowlist on the caller's registers but left
+ * DI as the caller passed it, so the 4F01h -> 4F14h/0201h sequence of
+ * SavageGetBIOSModes never met the DI the hardware returned. */
+static int mock_firmware(void *arg,struct xddx_regs *r,void *data,unsigned bytes)
+{
+    const struct xddx_bios_lease *l=arg;
+    struct biosvm_regs call={.interrupt=r->num,.eax=r->ax,.ebx=r->bx,.ecx=r->cx,.edx=r->dx,.edi=r->di};
+    if(!xddx_bios_request(&call,bytes)){broker_refusals++;return -EINVAL;}
+    assert(l->deadline_ms>g_ticks);
+    for(unsigned i=0;i<4;i++)assert(ledger[l->handles[i]].generation==l->generations[i] && ledger[l->handles[i]].state==RS_ACTIVE);
+    if(++bios_calls==fail_bios)return -5;
+    if(bytes)r->di=0x800;
+    int e=model_firmware(r,data,bytes);
+    r->es=0;return e;
+}
+static int model_firmware(struct xddx_regs *r,void *data,unsigned bytes)
+{
+    if(panel_catalogue)return panel_firmware(r,data,bytes);
+    if(r->ax==0x4f00){
+        uint8_t *p=data;memset(p,0,bytes);
+        for(unsigned i=0;i<9;i++){uint16_t id=(uint16_t)(0x100+i);memcpy(p+512+i*2,&id,2);}
+        uint16_t last=0xffff;memcpy(p+530,&last,2);r->ax=0x4f;return 0;
+    }
+    return bytes?catalogue_info(&card_model,r,data,bytes):catalogue_bios(&card_model,r);
+}
+void biosvm_xddx_services(const struct xddx_bios_lease *l,struct xddx_services *out)
+{*out=(struct xddx_services){.ctx=(void *)l,.int10_data=mock_firmware};}
+static uint8_t host_in(uint16_t port){return vin(&card_model,port);}
+static void host_out(uint16_t port,uint8_t v){vout(&card_model,port,v);}
+static uint16_t host_inw(uint16_t port){return host_in(port)|(uint16_t)host_in(port+1)<<8;}
+static void host_outw(uint16_t port,uint16_t v){host_out(port,(uint8_t)v);host_out(port+1,(uint8_t)(v>>8));}
+#define inb host_in
+#define outb host_out
+#define cpu_inw host_inw
+#define cpu_outw host_outw
+#include "src/kernel/drivers/video/s3savage/platform.c"
+#undef inb
+#undef outb
+#undef cpu_inw
+#undef cpu_outw
+static struct fb_device initial(void)
+{
+    return (struct fb_device){.width=1024,.height=768,.pitch=4096,.size=3145728,.phys=0xe0000000,
+        .present=true,.bpp=32,.mode_id=0x108,.handle=0,.generation=42};
+}
+static void reset_platform(void)
+{
+    assert(!ddx);
+    for(unsigned i=0;i<RESOURCE_COUNT;i++)resources[i]=(struct xddx_resource){.handle=-1};
+    for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);allocation_count=0;
+    linear_window=NULL;linear_mapping=NULL;linear_capacity=0;gpu=NULL;published=away=power_saved=false;strikes=0;
+    strikes8=0;lease8=false;lease8_bits=0;
+    ledger_count=1;bios_calls=map_calls=revoke_calls=0;fail_claim=fail_map=fail_bios=fail_release=UINT32_MAX;
+    struct fb_device f=initial();current_fb=f;ledger[0]=(struct resource){RES_MMIO,f.phys,f.phys+f.size,"fbdev",42,RS_QUIESCING,false};
+    memset(&g_boot,0,sizeof(g_boot));g_boot.display.tag=CBI_DISPLAY_TAG;g_boot.display.vram_bytes=16u<<20;
+    g_boot.display.mode_count=9;
+    for(unsigned i=0;i<9;i++)g_boot.display.modes[i]=(struct ciuki_boot_display_mode){(uint16_t)(0x100+i),
+        (uint16_t)(i/3==0?640:i/3==1?800:1024),(uint16_t)(i/3==0?480:i/3==1?600:768),
+        (uint16_t)(i%3==0?8:i%3==1?16:32),(uint16_t)((i/3==0?640:i/3==1?800:1024)*(i%3==0?1:i%3==1?2:4)),1,0};
+    init_model(&card_model,0x8c2e,true);g_ticks=0;
+}
+static void panel_platform(void)
+{
+    /* fx-q3lease: the trial machine. SuperSavage/IX with BAR0 MMIO, BAR1
+     * linear framebuffer and no BAR2, 15532032 bytes of VRAM, a 1024x768 TFT
+     * panel without EDID, the desktop in BIOS mode 118h. */
+    reset_platform();panel_catalogue=true;
+    pci.bar[0]=0xc0100000;pci.bar[1]=0xe8000008;pci.bar[2]=0;pci.command=7;
+    struct fb_device f=initial();f.phys=0xe8000000;f.mode_id=0x118;current_fb=f;
+    ledger[0]=(struct resource){RES_MMIO,f.phys,f.phys+f.size,"fbdev",42,RS_QUIESCING,false};
+    g_boot.display.vram_bytes=15532032;g_boot.display.mode_count=PANEL_MODES;
+    for(unsigned i=0;i<PANEL_MODES;i++)g_boot.display.modes[i]=(struct ciuki_boot_display_mode){panel_modes[i].id,
+        panel_modes[i].w,panel_modes[i].h,panel_modes[i].bpp,(uint16_t)(panel_modes[i].w*(panel_modes[i].bpp/8)),1,0};
+    init_model(&card_model,0x8c2e,true);
+}
+static void panel_restore(void)
+{
+    panel_catalogue=false;pci.bar[0]=0xe1000000;pci.bar[1]=0xe0000000;pci.bar[2]=0xe2000000;pci.command=3;
+}
+static void panel_lease(void);
+static void q3front_cases(void);
+static void savagecob_cases(void);
+static void lease8_cases(void);
+static void lease_gamma_cases(void); /* fx-d3dsav round 2 */
+static void all_released(void)
+{for(unsigned i=1;i<ledger_count;i++)assert(ledger[i].state==RS_RELEASED);}
+static void exit_release_cases(void);
+int main(void)
+{
+    setvbuf(stdout,NULL,_IONBF,0);reset_platform();struct fb_device f=initial();
+    assert(savage_display_supported(&f,0x111));assert(!savage_display_prepare(&f,0x111));
+    assert(!savage_display_begin(0x111));struct display_lfb lfb;
+    assert(!savage_display_lfb(&lfb) && lfb.width==640 && lfb.bpp==16 && lfb.pitch==1280);
+    assert(!savage_display_set_mode(0x105));assert(!savage_display_lfb(&lfb) && lfb.bpp==32 && lfb.width==800);
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(revoke_calls>=4);
+    puts("Runtime Savage DDX: resource-backed ScreenInit/SwitchMode/VT restore, BIOS enumeration and 16/32-bpp LFB PASS");
+    reset_platform();assert(!savage_display_supported(&f,3) && !savage_display_supported(&f,0x13));
+    assert(!savage_display_prepare(&f,0x100) && !savage_display_begin(0x100));
+    assert(!savage_display_lfb(&lfb) && lfb.bpp==8 && savage_ddx_dac_bits(ddx)==8);
+    unsigned before_bios=bios_calls;struct biosvm_regs private_call={.interrupt=0x10,.eax=0x4f14,.ebx=1};
+    assert(savage_display_vbe(&private_call,NULL,0)==-EOPNOTSUPP && bios_calls==before_bios);
+    struct biosvm_regs mode_info={.interrupt=0x10,.eax=0x4f01,.ecx=0x100};uint8_t mode_bytes[256];
+    assert(!savage_display_vbe(&mode_info,mode_bytes,sizeof(mode_bytes)) && mode_info.eax==0x4f && mode_bytes[25]==8);
+    uint8_t crtc[59]={0};const unsigned totals[]={800,656,752,525,490,492};
+    for(unsigned i=0;i<6;i++){crtc[i*2]=(uint8_t)totals[i];crtc[i*2+1]=(uint8_t)(totals[i]>>8);}
+    uint32_t clock=25175000;memcpy(crtc+13,&clock,4);crtc[12]=12;
+    assert(!savage_display_set_timing(0x100,crtc));
+    crtc[0]=1;crtc[1]=0;before_bios=bios_calls;
+    assert(savage_display_set_timing(0x100,crtc)==-EINVAL && bios_calls==before_bios);
+    assert(!savage_display_end());all_released();
+    puts("Runtime Savage DDX: verified 8-bit DAC/palette, explicit timing validation, guest VBE query and private-service refusal PASS");
+    reset_platform();assert(!savage_display_prepare(&f,0x111));assert(!savage_display_begin(0x111));
+    struct fb_device next;assert(!savage_display_publish(&next));all_released();assert(!linear_mapping && next.bpp==16);
+    current_fb=next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    puts("Runtime Savage DDX: publish revokes aliases, new resource generations restore the retained desktop snapshot PASS");
+    reset_platform();assert(!savage_display_dpms(&f,3));assert(ddx);assert(!savage_display_dpms(&f,0));all_released();
+    reset_platform();assert(!savage_display_power(&f,false));assert(away && power_saved);assert(!savage_display_power(&f,true));all_released();
+    puts("Runtime Savage DDX: DPMS and suspend/resume use upstream hooks PASS");
+    for(unsigned kind=0;kind<3;kind++){
+        reset_platform();if(kind==0)fail_claim=2;if(kind==1)fail_map=2;if(kind==2)fail_bios=1;
+        assert(!savage_display_prepare(&f,0x111));assert(savage_display_begin(0x111)<0);assert(!savage_display_end());all_released();
+    }
+    reset_platform();assert(!savage_display_prepare(&f,0x111));assert(!savage_display_begin(0x111));
+    fail_release=resources[REGISTERS].handle;assert(savage_display_end()==-5);assert(!ddx && !resources[REGISTERS].mapped);
+    assert(ledger[fail_release].state==RS_QUARANTINED);
+    reset_platform();fail_bios=1;klog_used=0;klog_text[0]=0;
+    assert(!savage_display_prepare(&f,0x111));assert(savage_display_begin(0x111)<0);
+    assert(strstr(klog_text,"[savage-ddx] step=vbe-info mode=273 error=-5"));assert(!savage_display_end());all_released();
+    puts("Runtime Savage DDX: partial claims/maps, firmware failure and release quarantine PASS");
+    panel_lease();
+    q3front_cases();
+    savagecob_cases();
+    lease8_cases();
+    lease_gamma_cases();
+    exit_release_cases();
+    reset_platform();for(unsigned i=0;i<allocation_count;i++)free(allocations[i]);return 0;
+}
+/* fx-kmod K2 (KM10.5, section 11 "Unload returns the MMIO windows"): before K2 a larger lease
+ * reserved a new window and kept the smaller one for the boot, so an unload returned only the
+ * last window and every reload repeated the loss. */
+static void exit_release_cases(void)
+{
+    reset_platform();window_releases=0;struct fb_device f=initial();
+    assert(!savage_display_prepare(&f,0x111) && !savage_display_begin(0x111));      /* 640x480x16 */
+    void *small=linear_window;unsigned small_capacity=linear_capacity;
+    assert(small && linear_mapping && store);
+    savage_platform_module_release();                                                /* in use: kept */
+    assert(linear_window==small && store && !window_releases);
+    assert(!savage_display_set_mode(0x105));                                         /* 800x600x32 grows */
+    assert(linear_capacity>small_capacity && linear_window!=small && window_releases==1);
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    assert(!ddx && !linear_mapping);
+    savage_platform_module_release();
+    assert(!linear_window && !linear_capacity && !store && window_releases==2);       /* the last window and the store */
+    savage_platform_module_release();assert(window_releases==2);                     /* nothing left to give back */
+    puts("Runtime Savage DDX: a growing lease returns the smaller window; the module exit returns the last one and the store PASS");
+}
+
+static void panel_lease(void)
+{
+    static const uint16_t leases[]={0x112,0x111,0x115,0x114,0x118,0x117};
+    for(unsigned i=0;i<sizeof(leases)/sizeof(leases[0]);i++){
+        panel_platform();struct fb_device f=current_fb;uint16_t id=leases[i];
+        assert(savage_display_supported(&f,id));assert(!savage_display_prepare(&f,id));
+        klog_used=0;klog_text[0]=0;
+        int e=savage_display_begin(id);
+        if(e){printf("panel lease %#x begin=%d\n%s",id,e,klog_text);abort();}
+        struct fb_device next;e=savage_display_publish(&next);
+        if(e){printf("panel lease %#x publish=%d\n%s",id,e,klog_text);abort();}
+        const struct ciuki_boot_display_mode *b=NULL;
+        for(unsigned j=0;j<PANEL_MODES;j++)if(g_boot.display.modes[j].id==id)b=&g_boot.display.modes[j];
+        assert(b);
+        if(next.width!=b->width || next.height!=b->height || next.bpp!=b->bpp || next.pitch!=b->pitch){
+            printf("panel lease %#x published %ux%ux%u pitch %u, listed %ux%ux%u pitch %u\n",id,next.width,next.height,
+                next.bpp,next.pitch,b->width,b->height,b->bpp,b->pitch);abort();}
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;
+        ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        klog_used=0;klog_text[0]=0;
+        assert(!savage_display_end());savage_display_complete(true);all_released();assert(!ddx && !strikes);
+        char want[64];snprintf(want,sizeof(want),"[savage-ddx] step=leave_vt mode=%u error=0",id);
+        assert(strstr(klog_text,want));
+        assert(!broker_refusals);
+    }
+    /* fx-q3native: img55 trial log, step=screen-init mode=274/280 error=-22.
+     * The same sequence with the desktop left in a text mode (saved CR31
+     * without bits 1/3): LeaveVT restores through SavageSetTextMode, whose
+     * AX=0083h the allowlist refused as well. */
+    panel_platform();card_model.cr[0][0x31]=0x04;
+    {
+        struct fb_device f=current_fb;
+        assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+        if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+        unsigned before=bios_calls;klog_used=0;klog_text[0]=0;
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        assert(strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=0") && bios_calls>before);
+        assert(!broker_refusals && !ddx && !strikes);
+        bool text=false;
+        for(unsigned i=0;i<card_model.count;i++)if(card_model.events[i].type==BIOS && card_model.events[i].offset==0x83)text=true;
+        assert(text);
+    }
+    panel_restore();
+    puts("Runtime Savage DDX: panel app leases 640x480/800x600/1024x768 at 16/32 bpp on a BIOS-desktop SuperSavage/IX PASS");
+}
+
+/* fx-q3front, trial log q3-upd5 / q3-stuck-boot1 (SuperSavage/IX, desktop
+ * 118h, Quake III lease 112h through the native DDX). */
+static void q3front_lease(uint16_t id,struct fb_device *next)
+{
+    panel_platform();struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,id));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(id)){printf("%s",klog_text);abort();}
+    assert(!savage_display_publish(next));
+    current_fb=*next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next->size;
+    /* The 2D/3D engines ran during the lease: the graphics engine is
+     * enabled (CR66 bit 0), so upstream LeaveVT resets it (SavageGEReset,
+     * usleep(10000) per step) before restoring; status idle as on the
+     * trial machine (ALT_STATUS_WORD0 07e00000). */
+    card_model.cr[0][0x66]|=1;card_model.cr[1][0x66]|=1;card_model.mmio[0x48c60/4]=0x07e00000;
+    klog_used=0;klog_text[0]=0;
+}
+static void q3front_cases(void)
+{
+    /* 1. Black screen: a 32 bpp native mode enables the CLUT in the pixel
+     * path (SR1B=18h) and restores an all-black DAC; the TrueColor ramp
+     * must follow, as xf86HandleColormaps loads it under X. */
+    panel_platform();struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+    assert((card_model.sr[0x1b]&0x18)==0x18);
+    for(unsigned i=0;i<256;i++)for(unsigned c=0;c<3;c++)if(card_model.dac[i*3+c]!=i){
+        printf("32 bpp lease CLUT entry %u channel %u = %u (expected the unit ramp)\n%s",i,c,card_model.dac[i*3+c],klog_text);abort();}
+    assert(strstr(klog_text,"[savage-ddx] step=colormap mode=274 bpp=32 kind=truecolor-ramp error=0"));
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    puts("Runtime Savage DDX: 32 bpp native lease loads the TrueColor ramp into the enabled CLUT PASS");
+
+    /* 2. LeaveVT after the engine ran: upstream usleep(10000) is waited in
+     * udelay-sized steps instead of failing -EINVAL (step=leave_vt -22). */
+    struct fb_device next;q3front_lease(0x112,&next);
+    uint64_t before=card_model.delay;
+    point_delay=card_model.delay;point_gap_max=0;points=0;
+    int e=savage_display_end();
+    if(e || !strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=0")){printf("end=%d\n%s",e,klog_text);abort();}
+    assert(card_model.delay-before>=10000); /* the GE reset waited its 10 ms steps */
+    /* fx-q3audio: the same waits offer a kernel safe point every udelay
+     * step. The fx-q3front loop held the CPU for the whole GE reset (one
+     * 40 ms stretch here, 161-174 ms on the trial machine), and the audio
+     * refill missed its lead at every Quake III lease return. */
+    if(point_gap_max>1000 || card_model.delay-point_delay>1000 || points<40){
+        printf("LeaveVT busy wait without safe point: max_gap_us=%llu tail_us=%llu points=%u waited_us=%llu\n",
+            (unsigned long long)point_gap_max,(unsigned long long)(card_model.delay-point_delay),points,
+            (unsigned long long)(card_model.delay-before));abort();}
+    {char want[96];snprintf(want,sizeof(want),"waited_us=%llu points=",(unsigned long long)(card_model.delay-before));
+     if(!strstr(klog_text,want)){printf("leave_vt record without %s\n%s",want,klog_text);abort();}}
+    savage_display_complete(true);all_released();assert(!ddx && !strikes && !broker_refusals);
+    puts("Runtime Savage DDX: LeaveVT after 3D (CR66 GE reset, 10 ms upstream waits) restores the desktop PASS");
+    puts("Runtime Savage DDX: fx-q3audio LeaveVT waits offer a kernel safe point every <= 1000 us and record waited_us/points PASS");
+
+    /* 3. A LeaveVT that still fails (a device fault in the restore) gives
+     * the desktop back through the video BIOS on the same pinned lease. */
+    q3front_lease(0x112,&next);delay_calls=0;fail_delay_at=1;
+    unsigned bios_before=card_model.count;
+    e=savage_display_end();fail_delay_at=UINT32_MAX;
+    if(e){printf("end=%d\n%s",e,klog_text);abort();}
+    assert(strstr(klog_text,"[savage-ddx] step=leave_vt mode=274 error=-14"));
+    assert(strstr(klog_text,"[savage-ddx] step=firmware-restore mode=280 ax=004f"));
+    bool restored=false;
+    for(unsigned i=bios_before;i<card_model.count;i++)
+        if(card_model.events[i].type==BIOS && card_model.events[i].offset==0x4f02 && card_model.events[i].width==(0x118u|0xc000u))restored=true;
+    assert(restored);
+    savage_display_complete(true);all_released();assert(!ddx && !broker_refusals);
+    puts("Runtime Savage DDX: failed native return falls back to the firmware desktop mode PASS");
+
+    /* 4. Neither restore works: the provider lets go of the head (resources
+     * quarantined) and answers -ENODEV, so the display recovery continues
+     * instead of retrying this end for ever (q3-stuck: end-claim -16 loop). */
+    q3front_lease(0x112,&next);delay_calls=0;fail_delay_at=1;fail_bios=bios_calls+1;
+    e=savage_display_end();fail_delay_at=UINT32_MAX;fail_bios=UINT32_MAX;
+    assert(e<0 && strstr(klog_text,"[savage-ddx] step=abandon mode=274"));
+    assert(!ddx && savage_display_end()==-ENODEV);
+    for(unsigned i=0;i<RESOURCE_COUNT;i++)assert(resources[i].handle<0 && !resources[i].mapped);
+    savage_display_complete(false);ddx=NULL;
+    /* The next lease starts clean. */
+    q3front_lease(0x112,&next);assert(!abandoned);
+    assert(!savage_display_end());savage_display_complete(true);
+    panel_restore();
+    puts("Runtime Savage DDX: unrecoverable native return abandons the head with -ENODEV for display recovery PASS");
+}
+
+/* fx-savagecob: the trial machine's firmware reports 15532032 bytes; CR36
+ * CONFG_REG1 says 16 MiB (RamSavageMX code 3). Upstream PreInit sizes the
+ * memory from CR36 and leaves DisableCOB off, so the 128 KiB COB sits at
+ * 0xFE0000 (cobIndex 2) while the cursor and usable framebuffer keep their
+ * firmware-total placement. The old glue requested DisableCOB. */
+static void savagecob_cases(void)
+{
+    panel_platform();card_model.cr[0][0x36]=card_model.cr[1][0x36]=0x06;card_model.cr[0][0x38]=0x00;
+    struct fb_device f=current_fb;
+    assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+    if(!strstr(klog_text,"[savage-ddx] step=cob mode=274 offset=00fe0000 entries=32768 index=2 installed=16777216 firmware=15532032 cr36=06")){
+        printf("%s",klog_text);abort();}
+    assert(card_model.mmio[0x48c14/4]==((0xfe0000u>>11)|(2u<<29)));
+    assert((card_model.mmio[0x48c18/4]&0x0cu)==0x0cu);
+    bool claimed=false,cursor=false;
+    for(unsigned i=1;i<ledger_count;i++){
+        if(ledger[i].owner && !strcmp(ledger[i].owner,"savage-ddx-cob")){
+            assert(ledger[i].start==0xe8000000u+0xfe0000u && ledger[i].end==ledger[i].start+0x20000u && ledger[i].state==RS_ACTIVE);
+            claimed=true;
+        }
+        /* The cursor page stays inside the firmware-reported memory. */
+        if(ledger[i].owner && !strcmp(ledger[i].owner,"savage-ddx-cursor") && ledger[i].state==RS_ACTIVE){
+            assert(ledger[i].end<=0xe8000000u+15532032u);cursor=true;
+        }
+    }
+    assert(claimed && cursor);
+    struct fb_device next;assert(!savage_display_publish(&next));
+    current_fb=next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!ddx && !strikes);
+    /* A probe below the firmware total is not trusted: the firmware total
+     * gives no 4 MiB-aligned COB end, so DisableCOB (upstream option). */
+    panel_platform();card_model.cr[0][0x36]=card_model.cr[1][0x36]=0x00;f=current_fb;
+    assert(!savage_display_prepare(&f,0x112));klog_used=0;klog_text[0]=0;
+    if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+    assert(strstr(klog_text,"[savage-ddx] step=cob mode=274 offset=00000000 entries=0 index=0 installed=2097152 firmware=15532032 cr36=00"));
+    assert(!(card_model.mmio[0x48c18/4]&4u));
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    panel_restore();
+    puts("Runtime Savage DDX: fx-savagecob upstream COB over the CR36-probed 16 MiB on a 15532032-byte firmware total, DisableCOB only when none fits PASS");
+}
+
+/* fx-ddraw8b: 8-bpp Win32 present leases through the native DDX on the trial
+ * machine's SuperSavage/IX (panel BIOS catalogue, mode 101h 640x480x8). */
+static struct fb_device lease8_desktop;
+static void lease8_publish(uint16_t id,struct fb_device *next)
+{
+    struct fb_device f=current_fb;lease8_desktop=f;
+    int e=savage_display_lease_prepare(&f,id);
+    if(e){printf("lease8 prepare=%d\n%s",e,klog_text);abort();}
+    klog_used=0;klog_text[0]=0;
+    e=savage_display_begin(id);
+    if(e){printf("lease8 begin=%d\n%s",e,klog_text);abort();}
+    e=savage_display_publish(next);
+    if(e){printf("lease8 publish=%d\n%s",e,klog_text);abort();}
+    current_fb=*next;current_fb.handle=0;current_fb.generation=44;
+    ledger[0].generation=44;ledger[0].end=ledger[0].start+next->size;
+}
+static void lease8_return(void)
+{
+    klog_used=0;klog_text[0]=0;
+    int e=savage_display_end();
+    if(e){printf("lease8 end=%d\n%s",e,klog_text);abort();}
+    savage_display_complete(true);all_released();assert(!ddx);
+    current_fb=lease8_desktop; /* the display service commits the desktop again */
+    ledger[0].generation=current_fb.generation;ledger[0].end=ledger[0].start+current_fb.size;
+}
+static void dac_expect(unsigned first,unsigned count,const uint8_t *bgr0,unsigned bits)
+{
+    for(unsigned i=0;i<count;i++)for(unsigned c=0;c<3;c++){
+        unsigned v=bgr0[i*4+2-c],want=bits==8?v:(v*63u+127u)/255u,got=card_model.dac[(first+i)*3+c];
+        if(got!=want){printf("DAC entry %u channel %u = %u, expected %u (%u-bit)\n",first+i,c,got,want,bits);abort();}
+    }
+}
+/* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a published
+ * 32 bpp lease goes into the CLUT that upstream enabled in the pixel path
+ * (SR1B = 18h) through the upstream LoadPalette, registers claimed only for
+ * the load; a 16 bpp lease (SR1B without bit 3) or no lease refuses without
+ * touching the DAC; the next mode transaction loads the unit ramp again. */
+static void lease_gamma_cases(void)
+{
+    uint8_t ramp[1024];
+    for(unsigned i=0;i<256;i++){ramp[i*4]=(uint8_t)(i/2);ramp[i*4+1]=(uint8_t)i;ramp[i*4+2]=(uint8_t)(255-i);ramp[i*4+3]=0;}
+    panel_platform();
+    unsigned writes=card_model.dac_entry_writes;
+    assert(savage_display_lease_gamma(ramp)==-EOPNOTSUPP && card_model.dac_entry_writes==writes); /* no lease */
+    struct fb_device next;q3front_lease(0x112,&next);
+    assert(next.bpp==32 && (card_model.sr[0x1b]&0x18)==0x18);
+    all_released();writes=card_model.dac_entry_writes;unsigned before_ledger=ledger_count;
+    int e=savage_display_lease_gamma(ramp);
+    if(e){printf("lease gamma=%d\n%s",e,klog_text);abort();}
+    dac_expect(0,256,ramp,8);
+    assert(card_model.dac_entry_writes-writes==256*3); /* one SavageLoadPalette pass */
+    all_released();assert(ledger_count>before_ledger);
+    assert(!strstr(klog_text,"lease-gamma"));
+    assert(savage_display_lease_gamma(NULL)==-EINVAL);
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
+    /* A 16 bpp lease: SR1B = 10h upstream, the CLUT is bypassed. */
+    q3front_lease(0x111,&next);writes=card_model.dac_entry_writes;
+    assert(next.bpp==16 && savage_display_lease_gamma(ramp)==-EOPNOTSUPP && card_model.dac_entry_writes==writes);
+    assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
+    /* The next 32 bpp lease starts from the unit TrueColor ramp. */
+    q3front_lease(0x112,&next);
+    for(unsigned i=0;i<256;i++)for(unsigned c=0;c<3;c++)assert(card_model.dac[i*3+c]==i);
+    assert(!savage_display_end());savage_display_complete(true);all_released();
+    panel_restore();
+    puts("Runtime Savage DDX: fx-d3dsav 32 bpp lease device gamma through SavageLoadPalette into the SR1B=18h CLUT, "
+         "16 bpp and no lease refused, unit ramp at the next lease PASS");
+}
+static void lease8_cases(void)
+{
+    uint8_t colors[64*4];
+    for(unsigned i=0;i<64;i++){colors[i*4]=(uint8_t)(i*4);colors[i*4+1]=(uint8_t)(255-i);colors[i*4+2]=(uint8_t)(i*3+7);colors[i*4+3]=0;}
+    for(unsigned bits=6;bits<=8;bits+=2){
+        /* 1. The lease: own prepare, ScreenInit in BIOS mode 101h, the system
+         * palette at the DAC precision, read back, the RGB332 index layout
+         * fbdev commits, and SetEntries loads while the lease is published. */
+        panel_platform();
+        /* Upstream SavageSetVESAMode selects the 8-bit CLUT (SR1B = 10h)
+         * after the BIOS call; the 6-bit case models a DAC without it. */
+        card_model.dac_six_only=bits==6;
+        struct fb_device f=current_fb;assert(savage_display_supported(&f,0x101));
+        struct fb_device next;lease8_publish(0x101,&next);
+        char want[160];
+        snprintf(want,sizeof(want),"[savage-ddx] step=colormap mode=257 bpp=8 kind=system-palette error=0 dac_bits=%u",bits);
+        if(!strstr(klog_text,want)){printf("missing %s\n%s",want,klog_text);abort();}
+        assert(lease8 && lease8_bits==bits);
+        assert(next.bpp==8 && next.width==640 && next.height==480 && next.pitch==640);
+        assert(next.red_size==3 && next.red_pos==5 && next.green_size==3 && next.green_pos==2 && next.blue_size==2 && !next.blue_pos);
+        uint8_t system[1024];ciuki_indexed_palette(system);
+        for(unsigned i=0;i<1024;i++)if((i&3)!=3)system[i]=dac_scale(system[i],6,8);
+        dac_expect(0,256,system,bits);
+        all_released(); /* published: no register or framebuffer claim retained */
+        unsigned writes=card_model.dac_entry_writes;unsigned before_ledger=ledger_count;
+        klog_used=0;klog_text[0]=0;
+        int e=savage_display_lease_palette(0x40,64,colors);
+        if(e){printf("lease palette=%d\n%s",e,klog_text);abort();}
+        dac_expect(0x40,64,colors,bits);
+        assert(card_model.dac_entry_writes-writes==64*3); /* one upstream LoadPalette pass */
+        all_released();assert(ledger_count>before_ledger);
+        assert(!strstr(klog_text,"lease-palette"));
+        /* fx-wormsflick: the lease CRTC's retrace (upstream VerticalRetraceWait
+         * against the model's toggling 3DAh bit 3): registers claimed and
+         * released, no DAC write, no record. */
+        writes=card_model.dac_entry_writes;before_ledger=ledger_count;
+        assert(!savage_display_lease_vblank());
+        assert(card_model.dac_entry_writes==writes && ledger_count>before_ledger && !strstr(klog_text,"lease-vblank"));
+        all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT);
+        /* fx-wormsflick round 2 (review finding 3): no retrace observed is
+         * no success. A stopped CRTC (CR17 bit 7 clear: upstream's macro
+         * does not wait) answers -ENODEV, a 3DAh bit 3 stuck in or out of
+         * retrace (upstream's loops run out) -ETIMEDOUT; upstream's
+         * savage_ddx_wait_vblank answered 0 for all three. No DAC write, no
+         * strike, no fault, registers released, one record each. */
+        {
+            unsigned g=iga(&card_model);uint8_t cr17=card_model.cr[g][0x17];
+            card_model.cr[g][0x17]=(uint8_t)(cr17&~0x80u);klog_used=0;klog_text[0]=0;
+            assert(savage_display_lease_vblank()==-ENODEV && strstr(klog_text,"step=lease-vblank mode=257 error=-19 outcome=crtc-off"));
+            all_released();card_model.cr[g][0x17]=cr17;
+            static const unsigned stuck[]={0,8};
+            for(unsigned k=0;k<2;k++){
+                card_model.frozen_status=true;card_model.status=stuck[k];klog_used=0;klog_text[0]=0;
+                assert(savage_display_lease_vblank()==-ETIMEDOUT && strstr(klog_text,"outcome=timeout"));
+                all_released();card_model.frozen_status=false;
+            }
+            assert(card_model.dac_entry_writes==writes && savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT && !strikes && !strikes8);
+            assert(!savage_display_lease_vblank()); /* the CRTC runs again: observed */
+            all_released();
+        }
+        lease8_return();assert(!strikes && !strikes8);
+        printf("Runtime Savage DDX: fx-ddraw8b 8-bpp native lease 101h (%u-bit DAC): system palette scaled and read back, "
+               "RGB332 index layout published, SetEntries through SavageLoadPalette during the lease, registers released PASS\n",bits);
+    }
+    /* 2. Qualification failure (the DAC does not read back): begin fails
+     * before publish, the desktop is restored, only the 8-bpp path is
+     * disabled; the next 8-bpp lease is refused cleanly (video BIOS), the
+     * 16/32-bpp native leases keep working. */
+    panel_platform();card_model.dac_read_broken=true;
+    {
+        struct fb_device f=current_fb;
+        assert(!savage_display_lease_prepare(&f,0x101));klog_used=0;klog_text[0]=0;
+        int e=savage_display_begin(0x101);
+        if(e!=-EIO || !strstr(klog_text,"[savage-ddx] step=palette-verify mode=257 entry=1 bits=8 error=-5") ||
+            !strstr(klog_text,"[savage-ddx] step=lease8-disabled where=begin mode=257 error=-5 path=firmware-vbe")){
+            printf("verify begin=%d\n%s",e,klog_text);abort();}
+        assert(!savage_display_end());savage_display_complete(true);all_released();
+        assert(strikes8==1 && !strikes);
+        assert(savage_display_lease_prepare(&f,0x101)==-EOPNOTSUPP);
+        assert(savage_display_supported(&f,0x111) && savage_display_supported(&f,0x112));
+        card_model.dac_read_broken=false;
+        /* Same session (strikes8 kept): a 32-bpp native lease. */
+        assert(!savage_display_prepare(&f,0x112));
+        if(savage_display_begin(0x112)){printf("%s",klog_text);abort();}
+        struct fb_device next;assert(!savage_display_publish(&next) && next.bpp==32);
+        current_fb=next;current_fb.handle=0;current_fb.generation=44;
+        ledger[0].generation=44;ledger[0].end=ledger[0].start+next.size;
+        assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && strikes8==1);
+    }
+    puts("Runtime Savage DDX: fx-ddraw8b failed 8-bpp DAC qualification disables only the 8-bpp lease path, 16/32-bpp leases unaffected PASS");
+    /* 3. A DAC load that fails during the lease (register claim refused):
+     * the lease keeps the screen, the failure disables only later 8-bpp
+     * native leases; no device fault, no 16/32-bpp strike. */
+    panel_platform();
+    {
+        struct fb_device next;lease8_publish(0x101,&next);
+        fail_claim=ledger_count;klog_used=0;klog_text[0]=0;
+        int e=savage_display_lease_palette(0,16,colors);fail_claim=UINT32_MAX;
+        assert(e<0 && strstr(klog_text,"[savage-ddx] step=lease-palette mode=257 first=0 count=16 error=-16"));
+        assert(strstr(klog_text,"[savage-ddx] step=lease8-disabled where=lease-palette"));
+        all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT);
+        lease8_return();assert(strikes8==1 && !strikes);
+        struct fb_device f=current_fb;assert(savage_display_lease_prepare(&f,0x101)==-EOPNOTSUPP);
+    }
+    /* 3b. fx-wormsflick: a retrace wait that fails (register claim refused)
+     * is recorded and never strikes the 8-bpp path: the DAC load and the
+     * frame still go (only not at the retrace). */
+    panel_platform();
+    {
+        struct fb_device next;lease8_publish(0x101,&next);
+        fail_claim=ledger_count;klog_used=0;klog_text[0]=0;
+        int e=savage_display_lease_vblank();fail_claim=UINT32_MAX;
+        assert(e<0 && strstr(klog_text,"[savage-ddx] step=lease-vblank mode=257 error="));
+        assert(!strstr(klog_text,"lease8-disabled"));
+        all_released();assert(savage_ddx_state(ddx)!=SAVAGE_DDX_FAULT && !strikes8 && !strikes);
+        assert(!savage_display_lease_palette(0,16,colors)); /* the load still goes */
+        all_released();
+        lease8_return();assert(!strikes8 && !strikes);
+    }
+    /* 4. A failed return of an 8-bpp lease (complete(false)) is charged to
+     * the 8-bpp path; the same failure after a 16-bpp lease still counts. */
+    panel_platform();
+    {
+        struct fb_device next;lease8_publish(0x101,&next);
+        assert(!savage_display_end());savage_display_complete(false);all_released();
+        assert(strikes8==1 && !strikes);
+        current_fb=lease8_desktop;ledger[0].generation=current_fb.generation;ledger[0].end=ledger[0].start+current_fb.size;
+        struct fb_device f=current_fb;assert(!savage_display_prepare(&f,0x111));assert(!savage_display_begin(0x111));
+        assert(!lease8);assert(!savage_display_end());savage_display_complete(false);assert(strikes==1);
+    }
+    /* 5. Outside a published 8-bpp lease the DAC hook refuses without
+     * touching the hardware (a 16-bpp lease, or no lease at all). */
+    panel_platform();
+    {
+        unsigned writes=card_model.dac_entry_writes;
+        assert(savage_display_lease_palette(0,1,colors)==-EBUSY);
+        assert(savage_display_lease_vblank()==-EBUSY); /* fx-wormsflick */
+        struct fb_device next;q3front_lease(0x111,&next);writes=card_model.dac_entry_writes;
+        assert(savage_display_lease_palette(0,1,colors)==-EBUSY && card_model.dac_entry_writes==writes);
+        unsigned claims=ledger_count;
+        assert(savage_display_lease_vblank()==-EBUSY && ledger_count==claims); /* no claim outside an 8-bpp lease */
+        assert(savage_display_lease_palette(255,2,colors)==-EINVAL);
+        assert(!savage_display_end());savage_display_complete(true);all_released();assert(!strikes && !strikes8);
+        struct fb_device f=current_fb;assert(savage_display_lease_prepare(&f,0x111)==-EOPNOTSUPP); /* not 8 bpp */
+    }
+    panel_restore();
+    puts("Runtime Savage DDX: fx-ddraw8b in-lease DAC failure and failed 8-bpp return charge only the 8-bpp path; DAC hook refuses outside an 8-bpp lease PASS");
+    puts("Runtime Savage DDX: fx-wormsflick 8-bpp lease retrace wait (VerticalRetraceWait) claims and releases the registers only, refuses outside an 8-bpp lease, a failed wait never strikes the 8-bpp path PASS");
+    puts("Runtime Savage DDX: fx-wormsflick round 2 lease retrace wait answers 0 only for an observed retrace: CRTC off -ENODEV, stuck 3DAh -ETIMEDOUT, no fault, no strike PASS");
+}

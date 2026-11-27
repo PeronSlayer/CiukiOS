@@ -29,7 +29,10 @@ from run import selector as runner_selector
 LOADER_BYTES = 24576
 CONSOLE_HARNESS = r'''
 #define main framebuffer_fixture_main
+/* Supply the console harness's sleep stub instead of the framebuffer stub. */
+#define FBDEV_FIXTURE_SLEEP
 #include "tests/host/fbdev_test.c"
+#undef FBDEV_FIXTURE_SLEEP
 #undef main
 #undef GUARD
 #define CIUKI_CPU_H
@@ -39,9 +42,18 @@ static uint32_t irq_save(void) { unsigned old = host_if; host_if = 0; return old
 static void irq_restore(uint32_t flags) { host_if = flags; }
 const uint8_t font_cfn_regular[95+95*32] = { [95+('a'-32)*32+1] = 0x80 };
 const uint8_t font_cfn_sans[95+95*32] = { 0 };       /* f0-55 tagline font */
+const uint8_t font_cfn_latin1[96+96*32] = { 0 };     /* fx-doscp850 console Latin-1 glyphs */
 void serial_write(const char *s, size_t n) { CHECK(s && n); }
 void kpreempt_point(void) { }
 void task_sleep_ms(uint32_t ms) { CHECK(ms == 100); }
+/* fx-updateux: console_splash_update formats the "CiukiOS Update" caption. */
+int ksnprintf(char *buf, size_t size, const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt);
+    int n = vsnprintf(buf, size, fmt, ap);
+    va_end(ap);
+    return n;
+}
 /* f0-55b: the console worker's class while the splash is up. */
 void task_set_base(struct task *t, enum task_prio prio, unsigned level) { (void)t; (void)prio; (void)level; }
 static void *console_map(uint32_t phys, uint32_t size)
@@ -126,18 +138,20 @@ class LoaderTests(unittest.TestCase):
                             '-o', str(binary)], cwd=ROOT, check=True)
             data = binary.read_bytes()
         entry, = struct.unpack_from('<H', data, 12)
-        # Decode the entire straight-line entry prefix, including ES=CS and
-        # CLD; no BIOS call/branch/interrupt can precede REP STOSB.
-        prefix = bytes.fromhex('fa fc 31c0 8ed0 66bc007c0000 8ee0 8cc8 8ed8 8ec0 31c0 bf')
+        # Decode the entire straight-line entry prefix, including the stale
+        # real-mode cookie invalidation, ES=CS and CLD. No BIOS call, branch
+        # or interrupt can precede REP STOSB.
+        prefix = bytes.fromhex('fa fc 31c0 8ed0 66bc007c0000 8ee0 64a3e205 '
+                               '8cc8 8ed8 8ec0 31c0 bf')
         self.assertEqual(data[entry:entry + len(prefix)], prefix)
         offset = entry + len(prefix)
         boot_info, = struct.unpack_from('<H', data, offset)
-        self.assertEqual(data[offset + 2:offset + 8], bytes.fromhex('b94413 f3aa fb'))
+        self.assertEqual(data[offset + 2:offset + 8], bytes.fromhex('b95419 f3aa fb'))
         self.assertEqual(data[offset + 8:offset + 12], b'\x88\x16' + struct.pack('<H', boot_info + 0xC))
-        self.assertEqual(data[boot_info:boot_info + 0x1344], bytes(0x1344))
+        self.assertEqual(data[boot_info:boot_info + 0x1954], bytes(0x1954))
         # Every field, including the C/NASM policy byte at 0x00E, is cleared
         # on cold entry and re-entry after stale in-memory state.
-        self.assertLess(boot_info + 0x1344, LOADER_BYTES)
+        self.assertLess(boot_info + 0x1954, LOADER_BYTES)
 
     def test_e500_detection_sets_provenance_before_a20_unless_forced(self):
         loader = (ROOT / 'src/boot/ciukldr.asm').read_text()
@@ -327,7 +341,14 @@ class LoaderParserTests(unittest.TestCase):
                    '3d=probe', 'safe=0 serial=1 3d=probe', '3d=probe\r\nsafe=1',
                    'serial=0 3d=probe\n', '3d=probeX', 'x3d=probe', '3d=', '3d=off',
                    # G14 Startup menu and AutoScan tokens.
-                   'menu=1', 'autoscan=0', 'autoscan=2', 'safe=0 serial=1 menu=1 autoscan=2\n', 'menu=0', 'autoscan=1', 'menu=11')
+                   'menu=1', 'autoscan=0', 'autoscan=2', 'safe=0 serial=1 menu=1 autoscan=2\n', 'menu=0', 'autoscan=1', 'menu=11',
+                   # fx-ota netlog collector token.
+                   'netlog=10.0.2.2', 'safe=0 serial=1 netlog=192.168.100.200:5514\r\n', 'netlog=broadcast', 'netlog=0',
+                   'netlog=255.255.255.255:65535', 'netlog=255.255.255.255:655351', 'netlog=', 'xnetlog=1', 'netlog=a\tb',
+                   'netlog', 'netlog=10.0.2.2 3d=probe',
+                   # fx-bright ThinkPad brightness method tokens.
+                   'tpbright=0', 'tpbright=ucms', 'tpbright=ec', 'safe=0 tpbright=ec\r\necpoll=1',
+                   'tpbright=1', 'tpbright=', 'tpbright=ecx', 'xtpbright=ec', 'tpbright=uc', 'tpbright=00')
         for flags in (0, 1, 2, 3):
             for text in options:
                 with self.subTest(flags=flags, text=text):
@@ -362,10 +383,38 @@ class LoaderParserTests(unittest.TestCase):
         start=0x20000+self.machine.info+0x0a8  # CBI options, independent wire offset
         self.assertEqual(self.machine.mem[start:start+len(text)+1],text.encode()+b'\0')
 
+    def test_assembled_tpbright_tokens_reach_kernel(self):
+        """fx-bright: tpbright=0 (fx-brightset's off switch) was not in the
+        loader's table, so a BOOT.CFG carrying it stopped the boot."""
+        for token in ('tpbright=0', 'tpbright=ucms', 'tpbright=ec'):
+            with self.subTest(token=token):
+                text = 'safe=0 serial=1 ' + token
+                at = self.machine.initial.find(token.encode() + b'\0')
+                self.assertGreaterEqual(at, 0x20000)
+                self.assertLess(at, 0x26000)
+                self.machine.initial[at] = ord('x')
+                try:
+                    self.assertFalse(self.machine.config(text, 2))   # the old fatal path
+                finally:
+                    self.machine.initial[at] = ord('t')
+                self.assertTrue(self.machine.config(text, 2))
+                start = 0x20000 + self.machine.info + 0x0a8  # CBI options
+                self.assertEqual(self.machine.mem[start:start+len(text)+1], text.encode() + b'\0')
+
+    def test_assembled_netlog_token_reaches_kernel(self):
+        """fx-ota: the old loader refused the token (fatal SELECT_ERROR)."""
+        text='safe=0 serial=1 netlog=10.0.2.2:5514'
+        self.assertTrue(self.machine.config(text, 2))
+        start=0x20000+self.machine.info+0x0a8  # CBI options
+        self.assertEqual(self.machine.mem[start:start+len(text)+1],text.encode()+b'\0')
+        self.assertFalse(self.machine.config('netlog=' + 'x' * 22, 2))
+
     def test_elf_fills_shared_scratch_before_first_header_validation(self):
         m = self.machine
         self.assertEqual(m.symbols['ph_table'], m.symbols['raw_map'])
-        self.assertEqual(self.loader_extent, 0x1e000)  # G29D converter index plus G30B retained profile bytes
+        # G29D converter index plus G30B retained profile bytes (1E000h), then the
+        # fx-vbefull capture: 128 firmware ModeInfoBlocks and the 64-byte revision string.
+        self.assertEqual(self.loader_extent, 0x1e000 + 128 * 256 + 64)
         for count in (1, 32):
             m.reset()
             header = bytearray(52)
@@ -576,6 +625,73 @@ int main(void)
         self.assertIn('runpy.run_path(str(ROOT / "scripts/convert_splash.py"))["build"](OUT / "splash.rgb565")', build)
         self.assertIn("f'-DCIUKI_SPLASH_BIN=\"{splash}\"',", build)
 
+    def test_desktop_credential_follows_volume_policy(self):
+        """fx-acc27: img26 beta-download-denied ran the f6 browser probe's
+        desktop (uid 1000, bootstrap credential) without the system volume
+        policy, so NetSurf created /System/Services/beta-denied.txt. Every
+        supervisor desktop spawn binds OWNER/policy before the credential."""
+        supervisor = (ROOT / 'src/kernel/proc/supervisor.c').read_text()
+        body = supervisor.split('static int spawn_process(const char *path, const char *const argv[], const char *cwd,\n'
+                                '                         bool desktop, bool setup, uint32_t role, struct process **out)\n{', 1)[1]
+        body = body.split('\n}\n', 1)[0]
+        self.assertIn('if (desktop) {', body)
+        self.assertLess(body.index('owner_system_boot();'), body.index('security_bootstrap_desktop(p)'))
+        self.assertLess(body.index('owner_system_boot();'), body.index('files->open('))
+        owner = (ROOT / 'src/kernel/fs/owner_system.c').read_text()
+        attach = owner.split('int owner_system_attach(', 1)[1].split('\n}', 1)[0]
+        self.assertIn('sys.vfs) return -EINVAL;', attach)  # once per boot: a second call is inert
+        policy = (ROOT / 'src/kernel/fs/security_policy.c').read_text()
+        self.assertIn('{"/System/Services",POLICY_SEALED}', policy)
+
+    def test_probe_desktops_wait_for_first_account_batch(self):
+        """fx-acc28: img27c beta-download-denied still saved
+        /System/Services/BETA-D~1.TXT. fx-acc27's attach found the ready
+        image UNPROVISIONED ("unmanaged until the first account batch"): no
+        ACCOUNT service runs in a probe boot, and the contract leaves such a
+        volume administrator-writable. Every probe that issues the interim
+        desktop credential first completes the batch through the sealed
+        ACCOUNT service (bootstrap.state CONSUMED), after its write gate and
+        before the ledgers it compares; spawn_process keeps the same wait."""
+        supervisor = (ROOT / 'src/kernel/proc/supervisor.c').read_text()
+        body = supervisor.split('static int spawn_process(const char *path, const char *const argv[], const char *cwd,\n'
+                                '                         bool desktop, bool setup, uint32_t role, struct process **out)\n{', 1)[1]
+        body = body.split('\n}\n', 1)[0]
+        self.assertLess(body.index('owner_system_boot();'), body.index('supervisor_probe_system_volume();'))
+        self.assertLess(body.index('supervisor_probe_system_volume();'), body.index('security_bootstrap_desktop(p)'))
+        helper = supervisor.split('int supervisor_probe_system_volume(void)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('owner_system_provisioning()', helper)
+        self.assertIn('supervisor_spawn_account_service(&account)', helper)
+        self.assertIn('SUPERVISOR_PROVISION_MS', helper)
+        owner = (ROOT / 'src/kernel/fs/owner_system.c').read_text()
+        consumed = owner.split('static bool boot_consumed(void)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('fs_rd32(s+16)==5', consumed)          # CONSUMED
+        self.assertIn('(fs_rd32(s+108)&1u)', consumed)       # seed_consumed
+        provisioning = owner.split('bool owner_system_provisioning(void)\n{', 1)[1].split('\n}\n', 1)[0]
+        self.assertIn('OWNER_SYSTEM_UNPROVISIONED', provisioning)
+        self.assertIn('sys.fresh && !boot_consumed()', provisioning)
+        spawns = ('supervisor_spawn_desktop_probe(&', 'supervisor_spawn("/Programs/desktop"')
+        sites = 0
+        for path in sorted((ROOT / 'src/kernel/probes').glob('*.[ci]*')):
+            text = path.read_text()
+            for spawn in spawns:
+                at = text.find(spawn)
+                while at >= 0:
+                    start = text.rfind('\n}\n', 0, at)
+                    prefix = text[start if start >= 0 else 0:at]
+                    if 'supervisor_spawn_desktop_probe(struct process' not in prefix:
+                        sites += 1
+                        where = f'{path.name}:{text.count(chr(10), 0, at) + 1}'
+                        self.assertIn('supervisor_probe_system_volume();', prefix, where)
+                        call = prefix.rindex('supervisor_probe_system_volume();')
+                        gate = prefix.rfind('storage_enable_write(')
+                        self.assertLess(gate, call, where)
+                        for snapshot in ('proc_snapshot(', 'desktop_snapshot('):
+                            last = prefix.rfind(snapshot)
+                            if last >= 0:
+                                self.assertLess(call, last, f'{where}: {snapshot} before the batch')
+                    at = text.find(spawn, at + 1)
+        self.assertGreaterEqual(sites, 12)
+
     def test_wake_points_and_quiet_decision(self):
         main = (ROOT / 'src/kernel/core/main.c').read_text()
         self.assertLess(main.index('console_set_quiet(!text && cbi_quiet_console(g_boot.flags));'),
@@ -600,7 +716,7 @@ int main(void)
     def test_power_call_wiring_and_sdk_wrapper(self):
         abi = (ROOT / 'src/kernel/include/ciuki/abi.h').read_text()
         self.assertRegex(abi, r'CIUKI_SYS_DOSVM = 72,\n    CIUKI_SYS_POWER = 73,\n    CIUKI_SYS_DISPLAY = 74,\n    CIUKI_SYS_LAUNCH_MARK = 75,\n    CIUKI_SYS_DEVICES = 76,\n    CIUKI_SYS_DISPLAY_ACCEL = 77,\n    CIUKI_SYS_SOCKET = 78,\n    CIUKI_SYS_BIND = 79,\n    CIUKI_SYS_CONNECT = 80,\n    CIUKI_SYS_LISTEN = 81,\n    CIUKI_SYS_ACCEPT = 82,\n    CIUKI_SYS_SENDTO = 83,\n    CIUKI_SYS_RECVFROM = 84,\n    CIUKI_SYS_SHUTDOWN = 85,\n    CIUKI_SYS_SOCKNAME = 86,\n    CIUKI_SYS_SOCKOPT = 87,\n    CIUKI_SYS_POLL = 88,\n    CIUKI_SYS_RESOLVE4 = 89,\n    CIUKI_SYS_NETCTL = 90,\n    CIUKI_SYS_GETENTROPY = 91,\n')
-        self.assertRegex(abi, r'CIUKI_SYS_TIME = 97,\n    CIUKI_SYS_FILE_INFO = 98,\n    CIUKI_SYS_RECOVERY = 99,\n    CIUKI_SYS_NET_INFO = 100,\n    CIUKI_SYS_SECURITY = 101,\n};')
+        self.assertRegex(abi, r'CIUKI_SYS_TIME = 97,\n    CIUKI_SYS_FILE_INFO = 98,\n    CIUKI_SYS_RECOVERY = 99,\n    CIUKI_SYS_NET_INFO = 100,\n    CIUKI_SYS_SECURITY = 101,\n    /\* [^\n]*\*/\n    CIUKI_SYS_NPIPE = 102,\n    /\* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_SURFACE_REOPEN = 103,\n    /\* [^\n]*\*/\n    CIUKI_SYS_PRIORITY = 104,\n    /\* [^\n]*\n     \* [^\n]*\n     \* [^\n]*\*/\n    CIUKI_SYS_MAILSLOT = 105,\n    /\* [^}]*\*/\n    CIUKI_SYS_DRIVER_CONTROL = 106,\n};')  # fx-kmod K1 adds 106
         for name, value in (('REBOOT', 1), ('OFF', 2), ('QUERY', 3), ('CAN_REBOOT', 1), ('CAN_OFF', 2)):
             self.assertIn(f'#define CIUKI_POWER_{name} {value}u', abi)
         syscall = (ROOT / 'src/kernel/core/syscall.c').read_text()
@@ -616,9 +732,11 @@ int main(void)
         # sec-k04: the desktop is recognized by its retained device identity, not its pid.
         self.assertIn('security_device_desktop(caller)', power.split('static bool power_authorized(', 1)[1].split('}', 1)[0])
         # fx-5: call 73 runs one serialized sequence after the caller check.
-        self.assertLess(body.index('CIUKI_POWER_QUERY'), body.index('power_sequence(off)'))
-        sequence = power.split('static int power_sequence(bool off)', 1)[1].split('int32_t power_syscall(uint32_t action)', 1)[0]
+        self.assertLess(body.index('CIUKI_POWER_QUERY'), body.index('power_sequence(off, caller)'))
+        sequence = power.split('static int power_sequence(bool off, struct process *caller)', 1)[1].split('int32_t power_syscall(uint32_t action)', 1)[0]
         self.assertLess(sequence.index('flush_storage()'), sequence.index('kernel_reboot()'))
+        # fx-reboot-busy: the end stage and the flush attempts (proc/power_end.c) under one deadline.
+        self.assertLess(sequence.index('power_end_quiesce_storage(caller, flush_within)'), sequence.index('power_source_mark_stopped()'))
         # One soft-off path for both providers (ACPI S5, APM Off), after the stopped latch.
         self.assertLess(sequence.index('flush_storage()'), sequence.index('power_source_mark_stopped()'))
         self.assertLess(sequence.index('power_source_mark_stopped()'), sequence.index('power_source_soft_off()'))

@@ -47,6 +47,17 @@ enum acct_firstboot_result {
  * Returns enum acct_firstboot_result or -errno. legacy may be NULL (no G32). */
 int acct_firstboot_prepare(const struct acct_store *store, const struct acct_legacy_io *legacy);
 int acct_firstboot_promote(struct acct_service *service);
+/* fx-ownertimeout: a first-boot or open result that a later attempt can
+ * cure (lock or entropy contention, a busy OWNER, an OWNER exchange that
+ * timed out or whose link was revoked, transient memory). The server keeps
+ * retrying these with acct_firstboot_backoff_ms and never leaves the
+ * service open without a database because of one; every other result is
+ * evidence (EIO, EINVAL, ...) and keeps its existing handling. */
+int acct_firstboot_transient(int error);
+/* Delay before the next attempt: EAGAIN keeps the fixed 100 ms cadence
+ * (ACCT_SERVER_FIRSTBOOT_RETRY_MS); other transient results back off
+ * 100 ms doubling per consecutive failure, at most 5 s. */
+unsigned acct_firstboot_backoff_ms(int error, unsigned consecutive);
 /* POSIX binding of acct_legacy_io for /System/Settings (firstboot_posix.c). */
 int acct_legacy_io_posix(struct acct_legacy_io *out);
 #endif

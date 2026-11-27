@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* H07 sec-sysvc2: Registry Checker in the production SYSTEM registry broker
  * (apps/registry/broker.c, checker.c) driven through the production client
  * (apps/sysrecovery/regcheck.c, built with RC_REMOTE_TEST so root "" is a
@@ -13,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 #include "../../../apps/registry/broker.h"
 #include "../../../apps/registry/checker.h"
@@ -39,13 +41,36 @@ static int storage_write(void *p, unsigned root_id, const char *v, size_t n, uin
 static struct rb_broker broker;
 static unsigned slot[PEERS];
 static int client = ADMIN;
+static void pause_ms(unsigned ms) { struct timespec t = { 0, (long)ms * 1000000L }; nanosleep(&t, NULL); }
+/* fx-w32fix round 3: the service loop's part (apps/registry/server.c
+ * resume_parked): a request parked behind the backup job (-EINPROGRESS) is
+ * answered once rb_parked_next names its link. */
+static int settle(unsigned link, int e, void *out, size_t cap, size_t *used)
+{
+    for (unsigned waited = 0; e == -EINPROGRESS && waited < 30000;) {
+        int next = rb_parked_next(&broker);
+        if (next < 0) { pause_ms(1); waited++; continue; }
+        CHECK((unsigned)next == link);
+        if ((unsigned)next != link) return -EIO;
+        e = rb_resume(&broker, link, out, cap, used);
+    }
+    return e;
+}
 /* The client's transport (sdk/libreg/transport.h) reaches the broker on the
  * slot of the current peer. */
-void reg_remote_close(struct reg_remote *r) { r->fd = -1; }
+static unsigned checker_connections,checker_closes;
+void reg_remote_close(struct reg_remote *r)
+{ if(r->fd>=0){rb_disconnect(&broker,(unsigned)r->fd);checker_closes++;}r->fd=-1; }
 int reg_registry_rpc(struct reg_remote *r, unsigned op, const void *in, size_t n, void *out, size_t cap, size_t *used)
 {
-    (void)r;
-    int e = rb_exchange(&broker, slot[client], op, in, n, out, cap, used);
+    /* Every operation must start with a fresh authenticated link. A cached
+     * startup lease would fail here before the later self-test backup. */
+    CHECK(r->fd==-1);
+    unsigned fresh=0;int e=rb_connect(&broker,(uintptr_t)client+1,&fresh);
+    if(e)return reg_fail(-e);
+    r->fd=(int)fresh;checker_connections++;
+    e = rb_exchange(&broker, fresh, op, in, n, out, cap, used);
+    e = settle(fresh, e, out, cap, used);
     return e ? reg_fail(-e) : 0;
 }
 struct rt *reg_hardware(uint64_t previous) { (void)previous; reg_fail(EROFS); return NULL; }
@@ -261,8 +286,309 @@ static void test_wire(void)
     puts("H07 sec-sysvc2 checker: wire header/tail validation, reply capacity, revoked peer, broker without Registry Checker PASS");
 }
 
+static void test_immutable_snapshot(void)
+{
+    uint8_t in[32]={0},out[RB_BODY_MAX];size_t used=0;
+    /* The export never rotates ScanReg's recovery points: the same backup
+     * set (names and times) exists before and after every BEGIN. */
+    struct rc_backup before[8],after[8];int listed=rc_list(root,before,8);CHECK(listed>=1);
+    rb_put32(in,1);
+    CHECK(rb_exchange(&broker,slot[STANDARD],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used)==-EPERM);
+    CHECK(!settle(slot[ADMIN],rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used),out,sizeof(out),&used));
+    CHECK(used==RB_SNAPSHOT_HEADER && rb_get32(out)==1 && rb_get64(out+24)==42);
+    uint64_t token=rb_get64(out+16);uint32_t bytes=rb_get32(out+4);
+    CHECK(token && bytes>68 && broker.links[slot[ADMIN]].snapshot);
+    uint8_t *expected=malloc(bytes);CHECK(expected);memcpy(expected,broker.links[slot[ADMIN]].snapshot,bytes);
+    /* Mutating the live hive after capture cannot alter exported bytes. */
+    put(RC_MACHINE "/System.reg","; ciuki-registry generation=100\n[System]\n");
+    rb_put64(in+16,token);rb_put32(in+8,1);
+    CHECK(rb_exchange(&broker,slot[SYSTEM],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-EAGAIN);
+    rb_put32(in+4,1);
+    CHECK(rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-EINVAL);
+    uint32_t at=0;
+    while(at<bytes) {
+        uint32_t take=bytes-at;if(take>97)take=97;
+        rb_put32(in+4,at);rb_put32(in+8,take);
+        CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used));
+        CHECK(used==RB_SNAPSHOT_HEADER+take && !memcmp(out+RB_SNAPSHOT_HEADER,expected+at,take));
+        at+=take;
+    }
+    rb_put32(in+4,0);rb_put32(in+8,0);
+    CHECK(!rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_END,in,32,out,sizeof(out),&used));
+    CHECK(!broker.links[slot[ADMIN]].snapshot);
+    rb_put64(in+16,0);
+    CHECK(!settle(slot[ADMIN],rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used),out,sizeof(out),&used));
+    rb_put64(in+16,rb_get64(out+16));rb_put32(in+8,1);
+    peers[ADMIN].account_generation++;
+    CHECK(rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-EAGAIN);
+    CHECK(!broker.links[slot[ADMIN]].snapshot);peers[ADMIN].account_generation--;
+    memset(in,0,32);rb_put32(in,1);
+    CHECK(!settle(slot[ADMIN],rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_BEGIN,in,32,out,sizeof(out),&used),out,sizeof(out),&used));
+    rb_put64(in+16,rb_get64(out+16));rb_put32(in+8,1);live[ADMIN]=0;
+    CHECK(rb_exchange(&broker,slot[ADMIN],RB_SNAPSHOT_READ,in,32,out,sizeof(out),&used)==-ESRCH);
+    CHECK(!broker.links[slot[ADMIN]].snapshot);live[ADMIN]=1;
+    CHECK(rc_list(root,after,8)==listed);
+    for(int i=0;i<listed && i<8;i++)CHECK(!strcmp(before[i].name,after[i].name) && before[i].created==after[i].created);
+    free(expected);
+    puts("ST-14 registry export: retained administrator, immutable pages, link-bound token, generation/revocation wipe PASS");
+}
+/* ---- fx-w32fix round 3 (lead decision 2): backups as a background job ----
+ * The broker keeps a secured Win32 machine hive in memory (its slot files
+ * live in this fake store, not on the fixture drive), so a backup's hive
+ * entry can only come from the broker's memory (wr_hive_image). The worker
+ * is held at its gate while other links are served. */
+static struct { char path[160]; uint8_t *bytes; size_t size; } mem[8];
+static unsigned mem_writes, mem_syncs;
+static unsigned mem_find(const char *name, int create)
+{
+    for (unsigned i = 0; i < 8; i++) if (!strcmp(mem[i].path, name)) return i;
+    if (create) for (unsigned i = 0; i < 8; i++) if (!mem[i].path[0]) { snprintf(mem[i].path, sizeof(mem[i].path), "%s", name); return i; }
+    return 8;
+}
+static int mem_read(void *p, const char *name, uint8_t **out, size_t *n)
+{ (void)p; unsigned i = mem_find(name, 0); if (i == 8) return 0; *out = malloc(mem[i].size + 1); if (!*out) return -1; memcpy(*out, mem[i].bytes, mem[i].size); *n = mem[i].size; return 1; }
+static int mem_write(void *p, const char *name, const void *v, size_t n)
+{ (void)p; unsigned i = mem_find(name, 1); if (i == 8) return -1; free(mem[i].bytes); mem[i].bytes = malloc(n + 1); if (!mem[i].bytes) return -1; memcpy(mem[i].bytes, v, n); mem[i].size = n; mem_writes++; return 0; }
+static int mem_patch(void *p, const char *name, size_t at, const void *v, size_t n)
+{
+    (void)p; unsigned i = mem_find(name, 0); if (i == 8) return -1;
+    if (at + n > mem[i].size) { uint8_t *b = realloc(mem[i].bytes, at + n); if (!b) return -1; mem[i].bytes = b; mem[i].size = at + n; }
+    memcpy(mem[i].bytes + at, v, n); if (at == 0) mem_writes++; return 0;
+}
+static int mem_sync(void *p, const char *name) { (void)p; (void)name; mem_syncs++; return 0; }
+static void mem_log(void *p, const char *line) { (void)p; (void)line; }
+static int gate_open = 1, gate_reached;
+static void gate(void *p) { (void)p; __atomic_store_n(&gate_reached, 1, __ATOMIC_RELEASE); while (!__atomic_load_n(&gate_open, __ATOMIC_ACQUIRE)) pause_ms(1); }
+static void gate_set(int open) { __atomic_store_n(&gate_open, open, __ATOMIC_RELEASE); if (!open) __atomic_store_n(&gate_reached, 0, __ATOMIC_RELEASE); }
+static uint32_t w32(int who, unsigned op, uint32_t key, const char *path, const char *name, const char *text, uint32_t *out_key)
+{
+    size_t pl = strlen(path) + 1, nl = strlen(name) + 1, dl = text ? strlen(text) + 1 : 0, n = sizeof(struct w32r_request) + pl + nl + dl;
+    uint8_t in[512], out[2048]; size_t used = 0;
+    struct w32r_request r = { .version = 1, .op = op, .key = key, .access = 0xf003f, .path_bytes = (uint32_t)pl, .name_bytes = (uint32_t)nl,
+                              .type = op == W32R_SET ? 1 : 0, .data_bytes = (uint32_t)dl };
+    memcpy(in, &r, sizeof(r)); memcpy(in + sizeof(r), path, pl); memcpy(in + sizeof(r) + pl, name, nl); if (dl) memcpy(in + sizeof(r) + pl + nl, text, dl);
+    int e = rb_exchange(&broker, slot[who], RB_WIN32, in, n, out, sizeof(out), &used);
+    CHECK(!e && used >= sizeof(struct w32r_reply)); if (e) return 1016;
+    struct w32r_reply reply; memcpy(&reply, out, sizeof(reply)); if (out_key) *out_key = reply.key; return reply.error;
+}
+static int job_wait(int state) { for (unsigned i = 0; i < 30000; i++) { if (rb_checker_job(&checker) == state) return 1; pause_ms(1); } return 0; }
+/* The archive's entry `path` (pointing into a static copy of the CRB). */
+static const uint8_t *crb_entry(const char *name, const char *path, uint32_t *bytes)
+{
+    char f[600]; snprintf(f, sizeof(f), "%s/System/SysBckup/%s", root, name);
+    FILE *i = fopen(f, "rb"); if (!i) return NULL;
+    static uint8_t b[1 << 20]; size_t n = fread(b, 1, sizeof(b), i); fclose(i);
+    if (n < 64) return NULL;
+    uint32_t count = rb_get32(b + 16), off = 64 + count * 104;
+    for (uint32_t e = 0; e < count; e++) {
+        const uint8_t *en = b + 64 + e * 104; uint32_t size = rb_get32(en + 96);
+        if (!strcmp((const char *)en, path) && off + size <= n) { *bytes = size; return b + off; }
+        off += size;
+    }
+    return NULL;
+}
+static int has(const uint8_t *p, uint32_t n, const char *text)
+{ size_t k = strlen(text); for (uint32_t i = 0; i + k <= n; i++) if (!memcmp(p + i, text, k)) return 1; return 0; }
+/* A valid backup with this comment exists (several share the fixture's second). */
+static int listed_with(const char *comment)
+{
+    struct rc_backup list[8]; int n = rc_list(root, list, 8), seen = 0;
+    for (int i = 0; i < n; i++) seen |= list[i].valid && !strcmp(list[i].comment, comment);
+    return seen;
+}
+/* fx-w32fix round 4 (lead decision 2): System Backup's export (RB_SNAPSHOT_BEGIN)
+ * is a Registry Checker job too. BEGIN copies the hive from the broker's
+ * memory and parks; the worker (held at its gate) adds the configuration
+ * files and builds the CRB while other links are served; nothing is
+ * committed. Before round 4 BEGIN committed the hives (fake store writes and
+ * syncs) and read the slot file of the fixture drive, so the image held the
+ * drive's old slot instead of the broker's hive, and BEGIN answered at once. */
+static const uint8_t *image_entry(const uint8_t *b, size_t n, const char *prefix, uint32_t *bytes)
+{
+    if (n < 68 || memcmp(b, "CRB1", 4) || crc(b, n - 4) != rb_get32(b + n - 4)) return NULL;
+    uint32_t count = rb_get32(b + 16); size_t off = 64 + (size_t)count * 104;
+    for (uint32_t e = 0; e < count; e++) {
+        const uint8_t *en = b + 64 + e * 104; uint32_t size = rb_get32(en + 96);
+        if (!strncmp((const char *)en, prefix, strlen(prefix)) && off + size <= n - 4) { *bytes = size; return b + off; }
+        off += size;
+    }
+    return NULL;
+}
+static void test_background_export(struct wr_server *w, uint32_t key)
+{
+    uint8_t in[32] = { 0 }, out[RB_BODY_MAX]; size_t used = 0; rb_put32(in, 1);
+    unsigned failed = failures;
+    /* A fresh link: the orderly stop before (rb_checker_join) left the "Stop"
+     * request parked, as the service ends there. */
+    rb_disconnect(&broker, slot[ADMIN]); CHECK(!rb_connect(&broker, (uintptr_t)ADMIN + 1, &slot[ADMIN]));
+    CHECK(!w32(SYSTEM, W32R_SET, key, "", "Export", "four", NULL) && w->hive[0].dirty);   /* uncommitted at the copy */
+    unsigned writes = mem_writes, syncs = mem_syncs;
+    gate_set(0); checker.job_gate = gate;
+    CHECK(rb_exchange(&broker, slot[ADMIN], RB_SNAPSHOT_BEGIN, in, 32, out, sizeof(out), &used) == -EINPROGRESS && !used);
+    CHECK(broker.links[slot[ADMIN]].parked == 2 && rb_checker_job(&checker) == 1 && rb_parked_waiting(&broker));
+    CHECK(!broker.links[slot[ADMIN]].snapshot && mem_writes == writes && mem_syncs == syncs);   /* no hive commit */
+    for (unsigned i = 0; i < 5000 && !__atomic_load_n(&gate_reached, __ATOMIC_ACQUIRE); i++) pause_ms(1);
+    CHECK(__atomic_load_n(&gate_reached, __ATOMIC_ACQUIRE));
+    /* While the worker builds the image every other link is served. */
+    CHECK(!rb_exchange(&broker, slot[STANDARD], RB_MACHINE_ID, NULL, 0, out, sizeof(out), &used) && used == 32);
+    CHECK(!w32(SYSTEM, W32R_SET, key, "", "Later", "five", NULL));                       /* after the copy */
+    /* A backup and a second export asked meanwhile queue behind it. */
+    char comment[RC_COMMENT] = "Behind the export";
+    CHECK(request(INTERIM, RB_CHECKER_BACKUP, comment, sizeof(comment), out, sizeof(out), &used) == -EINPROGRESS);
+    CHECK(rb_exchange(&broker, slot[SYSTEM], RB_SNAPSHOT_BEGIN, in, 32, out, sizeof(out), &used) == -EINPROGRESS);
+    CHECK(broker.links[slot[INTERIM]].parked == 1 && broker.links[slot[SYSTEM]].parked == 1 && rb_parked_next(&broker) == -1);
+    CHECK(mem_writes == writes && mem_syncs == syncs);
+    gate_set(1); CHECK(job_wait(2));
+    /* The export's own request first: the 64-byte header, then its pages. */
+    CHECK(rb_parked_next(&broker) == (int)slot[ADMIN]);
+    CHECK(!rb_resume(&broker, slot[ADMIN], out, sizeof(out), &used) && used == RB_SNAPSHOT_HEADER && rb_get32(out) == 1);
+    uint32_t bytes = rb_get32(out + 4); uint64_t token = rb_get64(out + 16);
+    CHECK(token && bytes > 68 && rb_get32(out + 8) == 0 && rb_get32(out + 12) == 0 && rb_get64(out + 24) == 42);
+    CHECK(broker.links[slot[ADMIN]].snapshot && broker.links[slot[ADMIN]].snapshot_bytes == bytes);
+    uint8_t *image = calloc(1, bytes ? bytes : 1); CHECK(image);
+    for (uint32_t at = 0; image && at < bytes;) {
+        uint32_t take = bytes - at; if (take > RB_BODY_MAX - RB_SNAPSHOT_HEADER) take = RB_BODY_MAX - RB_SNAPSHOT_HEADER;
+        memset(in, 0, 32); rb_put32(in, 1); rb_put32(in + 4, at); rb_put32(in + 8, take); rb_put64(in + 16, token);
+        int e = rb_exchange(&broker, slot[ADMIN], RB_SNAPSHOT_READ, in, 32, out, sizeof(out), &used);
+        CHECK(!e && used == RB_SNAPSHOT_HEADER + take); if (e) break;
+        memcpy(image + at, out + RB_SNAPSHOT_HEADER, take); at += take;
+    }
+    memset(in, 0, 32); rb_put32(in, 1); rb_put64(in + 16, token);
+    CHECK(!rb_exchange(&broker, slot[ADMIN], RB_SNAPSHOT_END, in, 32, out, sizeof(out), &used) && !broker.links[slot[ADMIN]].snapshot);
+    /* Its hive entry is the broker's memory when BEGIN was taken: the
+     * uncommitted value in, the later one out, as the record the next commit
+     * writes (CRG1 header and text CRCs valid). The worker added the files. */
+    uint32_t size = 0;
+    const uint8_t *hive = image ? image_entry(image, bytes, RC_MACHINE "/SYSTEM.CRG.", &size) : NULL;
+    CHECK(hive && size > 40 && !memcmp(hive, "CRG1", 4) && rb_get32(hive + 32) == 0x43524731u);
+    CHECK(hive && rb_get32(hive + 20) == size - 40 && rb_get32(hive + 24) == crc(hive + 40, size - 40) && rb_get32(hive + 28) == crc(hive, 28));
+    CHECK(hive && has(hive, size, "Export") && has(hive, size, "Dirty") && !has(hive, size, "Later"));
+    CHECK(hive && rb_get32(hive + 12) == w->hive[0].sequence + 1);
+    CHECK(image && image_entry(image, bytes, "/system/BOOT.CFG", &size) && image_entry(image, bytes, RC_MACHINE "/System.reg", &size));
+    free(image);
+    /* Then the queued requests in arrival order: the backup (its own job),
+     * then the second export. */
+    CHECK(rb_parked_next(&broker) == (int)slot[INTERIM]);
+    CHECK(rb_resume(&broker, slot[INTERIM], out, sizeof(out), &used) == -EINPROGRESS);
+    CHECK(settle(slot[INTERIM], -EINPROGRESS, out, sizeof(out), &used) == 0 && used == 32 + RC_WIRE);
+    CHECK(rb_parked_next(&broker) == (int)slot[SYSTEM]);
+    CHECK(rb_resume(&broker, slot[SYSTEM], out, sizeof(out), &used) == -EINPROGRESS);
+    CHECK(settle(slot[SYSTEM], -EINPROGRESS, out, sizeof(out), &used) == 0 && used == RB_SNAPSHOT_HEADER && broker.links[slot[SYSTEM]].snapshot);
+    rb_disconnect(&broker, slot[SYSTEM]); CHECK(!rb_connect(&broker, (uintptr_t)SYSTEM + 1, &slot[SYSTEM]));
+    /* A requester that leaves: its image is dropped. */
+    gate_set(0); memset(in, 0, 32); rb_put32(in, 1);
+    CHECK(rb_exchange(&broker, slot[ADMIN], RB_SNAPSHOT_BEGIN, in, 32, out, sizeof(out), &used) == -EINPROGRESS);
+    rb_disconnect(&broker, slot[ADMIN]); CHECK(!broker.job_link && rb_parked_waiting(&broker));
+    gate_set(1); CHECK(job_wait(2) && rb_parked_next(&broker) == -1 && !rb_checker_job(&checker));
+    CHECK(!rb_connect(&broker, (uintptr_t)ADMIN + 1, &slot[ADMIN]));
+    CHECK(mem_writes == writes && mem_syncs == syncs);   /* no export committed anything */
+    printf("fx-w32fix round 4 checker: System Backup's export copies the hive from the broker's memory when BEGIN is taken (uncommitted change in, later one out), commits nothing, is built by the worker while other links are served, answers BEGIN by its header, queues a backup and a second export behind it, and drops the image of a requester that left %s\n",
+           failures == failed ? "PASS" : "FAIL");
+}
+static void test_background_backup(const struct rb_authority *a, const struct rb_storage *storage)
+{
+    for (int i = 0; i < PEERS; i++) rb_disconnect(&broker, slot[i]);
+    rb_destroy(&broker);
+    struct wr_server w; struct wr_io io = { NULL, mem_read, mem_write, mem_patch, mem_sync, mem_log };
+    CHECK(wr_init_secure(&w, &io, 0));
+    CHECK(!rb_init(&broker, a, storage, &w)); broker.checker = &checker;
+    for (int i = 0; i < PEERS; i++) CHECK(!rb_connect(&broker, (uintptr_t)i + 1, &slot[i]));
+    /* The machine hive: one committed value, then one change not yet committed. */
+    uint32_t key = 0;
+    CHECK(!w32(SYSTEM, W32R_CREATE, W32R_HKLM, "Software\\Ciuki", "", NULL, &key) && key);
+    CHECK(!w32(SYSTEM, W32R_SET, key, "", "Before", "one", NULL) && !rb_flush(&broker) && !w.hive[0].dirty);
+    unsigned committed = w.hive[0].slot; uint64_t sequence = w.hive[0].sequence;
+    CHECK(sequence >= 1);
+    CHECK(!w32(SYSTEM, W32R_SET, key, "", "Dirty", "two", NULL) && w.hive[0].dirty);
+    unsigned writes = mem_writes, syncs = mem_syncs;
+    /* The administrator's backup: parked, the worker held at its gate. */
+    gate_set(0); checker.job_gate = gate; started = 1;
+    char comment[RC_COMMENT] = "Background"; uint8_t out[RB_BODY_MAX]; size_t used = 0;
+    CHECK(request(ADMIN, RB_CHECKER_BACKUP, comment, sizeof(comment), out, sizeof(out), &used) == -EINPROGRESS && !used);
+    CHECK(broker.links[slot[ADMIN]].parked == 2 && rb_checker_job(&checker) == 1 && rb_parked_waiting(&broker));
+    for (unsigned i = 0; i < 5000 && !__atomic_load_n(&gate_reached, __ATOMIC_ACQUIRE); i++) pause_ms(1);
+    CHECK(__atomic_load_n(&gate_reached, __ATOMIC_ACQUIRE));
+    /* Every other link is served meanwhile, without waiting for the disk. */
+    uint8_t in[32] = { 0 }; rb_put32(in, 1);
+    CHECK(!rb_exchange(&broker, slot[STANDARD], RB_MACHINE_ID, NULL, 0, out, sizeof(out), &used) && used == 32);
+    CHECK(!rb_exchange(&broker, slot[GUEST], RB_CHECKER_STATUS, in, 32, out, sizeof(out), &used) && used == 80);
+    CHECK(!w32(SYSTEM, W32R_SET, key, "", "After", "three", NULL) && w.hive[0].dirty);   /* after the copy */
+    CHECK(mem_writes == writes && mem_syncs == syncs);   /* the backup committed nothing */
+    /* Requests that use the backup directory queue behind the job. */
+    CHECK(rb_exchange(&broker, slot[INTERIM], RB_CHECKER_LIST, in, 32, out, sizeof(out), &used) == -EINPROGRESS);
+    CHECK(rb_exchange(&broker, slot[GUEST], RB_CHECKER_DAILY, in, 32, out, sizeof(out), &used) == -EINPROGRESS);
+    CHECK(broker.links[slot[INTERIM]].parked == 1 && broker.links[slot[GUEST]].parked == 1);
+    CHECK(rb_exchange(&broker, slot[GUEST], RB_CHECKER_STATUS, in, 32, out, sizeof(out), &used) == -EBUSY);   /* one at a time per link */
+    CHECK(rb_parked_next(&broker) == -1);
+    gate_set(1); CHECK(job_wait(2));
+    /* The job's own request first, then the queued ones in arrival order. */
+    CHECK(rb_parked_next(&broker) == (int)slot[ADMIN]);
+    CHECK(!rb_resume(&broker, slot[ADMIN], out, sizeof(out), &used) && used == 32 + RC_WIRE && rb_get32(out + 4) == 1);
+    struct rc_backup made; rc_wire_get(&made, out + 32);
+    CHECK(made.valid && made.started && !strcmp(made.comment, "Background") && made.created == clock_now && made.files == 6);
+    CHECK(rb_parked_next(&broker) == (int)slot[INTERIM]);
+    CHECK(!rb_resume(&broker, slot[INTERIM], out, sizeof(out), &used) && rb_get32(out + 4) >= 1);
+    { int seen = 0; for (uint32_t i = 0; i < rb_get32(out + 4); i++) { struct rc_backup b; rc_wire_get(&b, out + 32 + i * RC_WIRE); seen |= !strcmp(b.name, made.name); }
+      CHECK(seen); }   /* the listing ran after the job: it holds the new backup */
+    CHECK(rb_parked_next(&broker) == (int)slot[GUEST]);
+    CHECK(rb_resume(&broker, slot[GUEST], out, sizeof(out), &used) == -EINPROGRESS && rb_checker_job(&checker));   /* the daily job */
+    CHECK(job_wait(2) && rb_parked_next(&broker) == (int)slot[GUEST]);
+    CHECK(!rb_resume(&broker, slot[GUEST], out, sizeof(out), &used) && used == 32 && rb_get32(out + 4) == 0);   /* today's backup exists */
+    CHECK(rb_parked_next(&broker) == -1 && !rb_parked_waiting(&broker));
+    CHECK(backups() <= RC_MAX_BACKUPS);
+    /* The archive's hive is the broker's memory at the copy: the uncommitted
+     * change, not the later one; as the record the next commit writes. */
+    char next[64], same[64];
+    snprintf(next, sizeof(next), RC_MACHINE "/SYSTEM.CRG.%u", 1 - committed);
+    snprintf(same, sizeof(same), RC_MACHINE "/SYSTEM.CRG.%u", committed);
+    uint32_t size = 0;
+    const uint8_t *image = crb_entry(made.name, next, &size);
+    CHECK(image && size > 40 && !memcmp(image, "CRG1", 4) && rb_get32(image + 12) == sequence + 1 && rb_get32(image + 32) == 0x43524731u);
+    CHECK(image && has(image, size, "Before") && has(image, size, "Dirty") && !has(image, size, "After"));
+    CHECK(image && rb_get32(image + 20) == size - 40 && rb_get32(image + 24) == crc(image + 40, size - 40) && rb_get32(image + 28) == crc(image, 28));
+    CHECK(!crb_entry(made.name, same, &size));
+    /* A clean hive's entry is its committed record, slot and sequence. */
+    CHECK(!rb_flush(&broker) && !w.hive[0].dirty && w.hive[0].slot == 1 - committed);
+    strcpy(comment, "Clean");
+    CHECK(settle(slot[ADMIN], request(ADMIN, RB_CHECKER_BACKUP, comment, sizeof(comment), out, sizeof(out), &used), out, sizeof(out), &used) == 0);
+    rc_wire_get(&made, out + 32);
+    size = 0; image = crb_entry(made.name, next, &size);
+    uint8_t *clean = malloc(size + 1); CHECK(image && clean); if (image && clean) memcpy(clean, image, size);
+    { char live[96]; snprintf(live, sizeof(live), "/System/Security/Registry/Machine/SYSTEM.CRG.%u", 1 - committed); unsigned m = mem_find(live, 0);
+      CHECK(image && m < 8 && size <= mem[m].size && !memcmp(clean, mem[m].bytes, size) && has(clean, size, "After")); }
+    /* The restore of that archive at the next start installs the slot. */
+    char name[16] = { 0 }; memcpy(name, made.name, sizeof(name));
+    CHECK(request(ADMIN, RB_CHECKER_RESTORE, name, sizeof(name), out, sizeof(out), &used) == 0);
+    rb_checker_boot(&checker);
+    CHECK(!strcmp(checker.applied, made.name) && !checker.boot_error && !exists(same));
+    { char f[600]; path_of(f, next); FILE *i = fopen(f, "rb"); uint8_t *b = malloc(size + 64); size_t n = i && b ? fread(b, 1, size + 64, i) : 0; if (i) fclose(i);
+      CHECK(n == size && b && clean && !memcmp(b, clean, n)); free(b); }
+    free(clean);
+    /* A requester that leaves: the backup is still written, its reply dropped. */
+    gate_set(0); strcpy(comment, "Orphan");
+    CHECK(request(ADMIN, RB_CHECKER_BACKUP, comment, sizeof(comment), out, sizeof(out), &used) == -EINPROGRESS);
+    rb_disconnect(&broker, slot[ADMIN]); CHECK(!broker.job_link && rb_parked_waiting(&broker));
+    gate_set(1); CHECK(job_wait(2) && rb_parked_next(&broker) == -1 && !rb_checker_job(&checker));
+    CHECK(listed_with("Orphan"));
+    CHECK(!rb_connect(&broker, (uintptr_t)ADMIN + 1, &slot[ADMIN]));
+    /* An orderly stop waits for a backup being written. */
+    strcpy(comment, "Stop");
+    CHECK(request(ADMIN, RB_CHECKER_BACKUP, comment, sizeof(comment), out, sizeof(out), &used) == -EINPROGRESS);
+    rb_checker_join(&checker); CHECK(!rb_checker_job(&checker));
+    CHECK(listed_with("Stop"));
+    test_background_export(&w, key);   /* fx-w32fix round 4 */
+    checker.job_gate = NULL;
+    for (int i = 0; i < PEERS; i++) rb_disconnect(&broker, slot[i]);
+    rb_destroy(&broker); wr_destroy(&w);
+    for (unsigned i = 0; i < 8; i++) free(mem[i].bytes);
+    memset(mem, 0, sizeof(mem));
+    CHECK(!rb_init(&broker, a, storage, NULL)); broker.checker = &checker;
+    for (int i = 0; i < PEERS; i++) CHECK(!rb_connect(&broker, (uintptr_t)i + 1, &slot[i]));
+    puts("fx-w32fix round 3 checker: a backup is copied from the broker's memory (uncommitted hive changes in, later ones out; a clean hive as its committed record) and written by a worker while other links are served; queued checker requests answered in order; a leaving requester's backup still written; an orderly stop waits for it PASS");
+}
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     if (argc != 2) return 2;
     setvbuf(stdout, NULL, _IONBF, 0);
     root = argv[1]; checker.root = root;
@@ -277,7 +603,7 @@ int main(int argc, char **argv)
         if (i == STANDARD) strcpy(peers[i].profile, "/Windows/Profiles/u000003e9");
         if (i == GUEST) strcpy(peers[i].profile, "/Windows/Profiles/u000001f5");
     }
-    struct rb_authority a = { NULL, role, retain, release, inspect };
+    struct rb_authority a = { NULL, role, retain, release, inspect, NULL, NULL, NULL, NULL };
     struct rb_storage s = { .read = storage_read, .write = storage_write };
     CHECK(!rb_init(&broker, &a, &s, NULL));
     broker.checker = &checker;
@@ -289,6 +615,9 @@ int main(int argc, char **argv)
     test_backup_and_restore();
     test_damaged_roots();
     test_wire();
+    test_immutable_snapshot();
+    test_background_backup(&a, &s);
+    CHECK(checker_connections==checker_closes);
     for (int i = 0; i < PEERS; i++) rb_disconnect(&broker, slot[i]);
     rb_destroy(&broker);
     printf("H07 sec-sysvc2 Registry Checker broker: checks=%u failures=%u\n", checks, failures);

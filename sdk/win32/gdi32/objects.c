@@ -11,6 +11,8 @@ G23_IMPORT void *W32API CreateFileA(const char *,DWORD,DWORD,void *,DWORD,DWORD,
 G23_IMPORT BOOL W32API ReadFile(void *,void *,DWORD,DWORD *,void *);
 G23_IMPORT BOOL W32API CloseHandle(void *);
 G23_IMPORT DWORD W32API GetTickCount(void);
+G23_IMPORT DWORD W32API GetLastError(void);
+G23_IMPORT DWORD W32API GetEnvironmentVariableA(const char *,char *,DWORD); /* fx-settings-save-2 */
 #define SLOTS 4095u
 static struct {
   struct object *object;
@@ -22,19 +24,113 @@ static int initialized;
 static volatile DWORD lock_owner;
 static unsigned lock_depth;
 static struct w32_dib desktop;
+/* fx-hlplay round 2: GDI's own memory (objects, region bands, saved DC
+ * states, clip intersections, blit snapshots, font data, render3d requests)
+ * comes from a private growable heap of gdi32's own, created once per
+ * process. Windows 98 GDI keeps its objects in GDI's own heaps, not in the
+ * application's (Windows 98 Resource Kit ch. 26, "Understanding System
+ * Performance": regions, physical and logical objects and DCs "formerly
+ * stored in the 16-bit graphics device interface (GDI) and User heaps are
+ * now stored in 32-bit heaps"); Wine
+ * 10.0 win32u allocates objects and region rectangles with malloc (gdiobj.c,
+ * region.c). It used to come straight from the services page allocator:
+ * every CreateRectRgn, CombineRgn, GetClipBox (4), SaveDC, IntersectClipRect
+ * (3) or visible-region update (12) was a W32_VM_ALLOC/W32_VM_FREE pair
+ * with a demand-zero fault (upd12a, Half-Life pid 23: 100-550 of each per
+ * second during play, 430-735 faults per second). The heap (Wine 10.0's,
+ * ntdll/heap.c since fx-q3cpu) reuses freed blocks inside committed subheaps
+ * and maps blocks of 512 KiB and more privately. A private heap also keeps
+ * GDI's blocks out of the program's HeapWalk/HeapValidate and accounting.
+ * The choice is made once per process, so a block is always freed by the
+ * allocator that made it; a process without HeapCreate (host fixtures)
+ * keeps the services allocator. DIB-section bits stay whole pages
+ * (gdi_alloc_pages). */
+#if defined(_WIN32) && !defined(W32_HOST_MODEL)
+G23_IMPORT void *W32API HeapCreate(DWORD, DWORD, DWORD);
+G23_IMPORT BOOL W32API HeapDestroy(void *);
+G23_IMPORT void *W32API HeapAlloc(void *, DWORD, DWORD);
+G23_IMPORT BOOL W32API HeapFree(void *, DWORD, void *);
+#define GDI_HEAP_LINKED 1
+#else
+extern void *W32API HeapCreate(DWORD, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapDestroy(void *) __attribute__((weak));
+extern void *W32API HeapAlloc(void *, DWORD, DWORD) __attribute__((weak));
+extern BOOL W32API HeapFree(void *, DWORD, void *) __attribute__((weak));
+#define GDI_HEAP_LINKED (HeapCreate && HeapDestroy && HeapAlloc && HeapFree)
+#endif
+static void *volatile gdi_heap_handle;
+static volatile LONG gdi_heap_mode; /* 0 undecided, 1 GDI heap, 2 services */
+static void *gdi_heap(void) {
+  LONG mode = __atomic_load_n(&gdi_heap_mode, __ATOMIC_ACQUIRE);
+  if (!mode) {
+    void *heap = GDI_HEAP_LINKED ? HeapCreate(0, 0, 0) : 0, *none = 0;
+    if (heap && !__atomic_compare_exchange_n(&gdi_heap_handle, &none, heap, 0,
+                                             __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+      HeapDestroy(heap); /* another thread's heap won */
+    LONG expected = 0;
+    __atomic_compare_exchange_n(&gdi_heap_mode, &expected,
+                                __atomic_load_n(&gdi_heap_handle, __ATOMIC_ACQUIRE) ? 1 : 2, 0,
+                                __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    mode = __atomic_load_n(&gdi_heap_mode, __ATOMIC_ACQUIRE);
+  }
+  return mode == 1 ? gdi_heap_handle : 0;
+}
+/* fx-gap61 w32r4: FreeLibrary of GDI32 (DllMain detach, lpReserved NULL)
+ * releases every object first (w32_gdi_process_exit), so no block of the
+ * private heap is live any more: the heap itself goes too, and a later load
+ * makes a new one. Before, the heap header and its first segment outlived
+ * the DLL (the H1 attach/detach census counted allocations=4 for every DLL
+ * that loads GDI32 through comctl32: two KERNEL32 command-line buffers and
+ * this heap). Microsoft Learn, DllMain: on DLL_PROCESS_DETACH after
+ * FreeLibrary "the DLL should free ... resources"; on process termination
+ * (lpReserved non-NULL) the system reclaims them and nothing is freed. */
+static void gdi_heap_release(void) {
+  void *heap = __atomic_exchange_n(&gdi_heap_handle, (void *)0, __ATOMIC_ACQ_REL);
+  __atomic_store_n(&gdi_heap_mode, 0, __ATOMIC_RELEASE);
+  if (heap && GDI_HEAP_LINKED)
+    HeapDestroy(heap);
+}
 void *gdi_alloc(DWORD n) {
+  if (!n)
+    return 0;
+  void *heap = gdi_heap();
+  if (heap)
+    return HeapAlloc(heap, 8 /* HEAP_ZERO_MEMORY */, n);
+  const struct w32_services *s = w32_get_services();
+  void *p = s->alloc(s->opaque, n);
+  if (p)
+    w32_fill(p, 0, n);
+  return p;
+}
+void gdi_free(void *p, DWORD n) {
+  if (!p)
+    return;
+  void *heap = gdi_heap();
+  if (heap) {
+    HeapFree(heap, 0, p);
+    return;
+  }
+  const struct w32_services *s = w32_get_services();
+  s->free(s->opaque, p, n);
+}
+void *gdi_alloc_pages(DWORD n) {
   const struct w32_services *s = w32_get_services();
   void *p = n ? s->alloc(s->opaque, n) : 0;
   if (p)
     w32_fill(p, 0, n);
   return p;
 }
-void gdi_free(void *p, DWORD n) {
+void gdi_free_pages(void *p, DWORD n) {
   if (p) {
     const struct w32_services *s = w32_get_services();
     s->free(s->opaque, p, n);
   }
 }
+/* fx-q3mesa: waiters are counted, so an uncontended unlock issues no
+ * W32_WORD wake (each one was an int 0x80). A waiter counts itself before
+ * its CAS; the owner clears the word with XCHG and then reads the count, so
+ * a waiter it does not see finds the word free (see ntdll/critical.c). */
+static volatile uint32_t lock_waiters;
 void gdi_lock(void) {
   const struct w32_services *s = w32_get_services();
   DWORD tid = s->thread_id ? s->thread_id(s->opaque) : 1;
@@ -44,23 +140,55 @@ void gdi_lock(void) {
     lock_depth++;
     return;
   }
+  if (__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
+    lock_depth = 1;
+    return;
+  }
+  __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   for (;;) {
     DWORD owner = __sync_val_compare_and_swap(&lock_owner, 0, tid);
     if (!owner)
       break;
+    /* fx-exitproc: an owner other than the ExitProcess thread is dead. */
+    if (owner != tid && w32_exit_takeover() &&
+        __sync_bool_compare_and_swap(&lock_owner, owner, tid))
+      break;
     if (s->wait_word)
       s->wait_word(s->opaque, &lock_owner, owner);
   }
+  __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   lock_depth = 1;
+}
+/* fx-hlplay: Wine 10.0 dlls/win32u/dibdrv/dc.c unlock_surface flushes a
+ * window surface from the drawing thread once the GDI call is done ("gdi_lock
+ * should not be locked"). USER registers HOOK; it runs after the outermost
+ * GDI call of a thread has released the GDI lock, so it may take USER's lock
+ * without inverting the USER -> GDI order. */
+static void(W32API *volatile unlock_hook)(void);
+void W32API w32_gdi_unlock_hook(void(W32API *hook)(void)) {
+  __atomic_store_n(&unlock_hook, hook, __ATOMIC_SEQ_CST);
+}
+BOOL W32API w32_gdi_system_brush(HBRUSH h, COLORREF colour) {
+  GDI_GUARD;
+  struct object *o = gdi_object(h, GDI_BRUSH);
+  if (!o || o->u.brush.log.lbStyle != BS_SOLID || (o >= stocks && o < stocks + 21))   /* never a stock object */
+    return 0;
+  o->stock = 1;   /* never freed: the selection count no longer matters */
+  o->refs = 0;
+  o->u.brush.log.lbColor = colour & 0xffffffu;
+  return 1;
 }
 void gdi_unlock(int *unused) {
   (void)unused;
   if (--lock_depth)
     return;
-  __atomic_store_n(&lock_owner, 0, __ATOMIC_RELEASE);
+  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
   const struct w32_services *s = w32_get_services();
-  if (s->wake_word)
+  if (s->wake_word && __atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
     s->wake_word(s->opaque, &lock_owner);
+  void(W32API *hook)(void) = __atomic_load_n(&unlock_hook, __ATOMIC_SEQ_CST);
+  if (hook)
+    hook();
 }
 static void init(void) {
   if (initialized)
@@ -178,15 +306,7 @@ static void state_refs(struct dc_state *s, int delta) {
   gdi_ref(s->bitmap, delta);
   gdi_ref(s->palette, delta);
 }
-static HDC new_dc(int memory, const struct w32_dib *surface) {
-  HDC h;
-  struct object *o = gdi_new(memory ? GDI_MEMDC : GDI_DC, &h);
-  if (!o)
-    return 0;
-  struct dc *d = &o->u.dc;
-  d->memory = memory;
-  if (surface)
-    d->surface = *surface;
+static void dc_defaults(struct dc *d) {
   d->s = (struct dc_state){.pen = stock_handle(7),
                            .brush = stock_handle(0),
                            .font = stock_handle(13),
@@ -204,6 +324,23 @@ static HDC new_dc(int memory, const struct w32_dib *surface) {
                            .map = MM_TEXT,
                            .window_ext = {1, 1},
                            .viewport_ext = {1, 1}};
+}
+void gdi_dc_reset_state(struct dc *d) {
+  gdi_path_free(d);state_refs(&d->s,-1);gdi_region_free(&d->s.clip);gdi_region_free(&d->s.meta);
+  while(d->saved){struct saved *s=d->saved;d->saved=s->next;state_refs(&s->state,-1);
+    gdi_region_free(&s->state.clip);gdi_region_free(&s->state.meta);gdi_path_destroy(s->path);gdi_free(s,sizeof(*s));}
+  d->level=0;dc_defaults(d);
+}
+static HDC new_dc(int memory, const struct w32_dib *surface) {
+  HDC h;
+  struct object *o = gdi_new(memory ? GDI_MEMDC : GDI_DC, &h);
+  if (!o)
+    return 0;
+  struct dc *d = &o->u.dc;
+  d->memory = memory;
+  if (surface)
+    d->surface = *surface;
+  dc_defaults(d);
   return h;
 }
 HDC W32API CreateCompatibleDC(HDC ref) {
@@ -277,6 +414,57 @@ BOOL W32API w32_gdi_bind_surface(HDC h, const struct w32_dib *s) {
   d->surface = layout;
   return 1;
 }
+/* fx-hlplay round 2: USER moves a window's drawing between its XRGB8888
+ * window surface and the leased screen's RGB565 surface (the primary
+ * surface of a 16-bit full-screen mode, where Windows 98 GDI draws window
+ * DCs directly). The pixels are converted once, FROM to TO, by the SRCCOPY
+ * row path, and every window DC that draws on FROM draws on TO from then on.
+ * Both happen under the GDI lock, so a drawing thread's blit lands wholly
+ * before the move (and is converted) or wholly after it (on TO). */
+BOOL W32API w32_gdi_move_surface(const struct w32_dib *from, const struct w32_dib *to) {
+  GDI_GUARD;
+  init();
+  struct w32_dib a, b;
+  if (!surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
+      a.height != b.height || a.bits == b.bits)
+    return 0;
+  struct gdi_dib_copy copy;
+  if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
+                            (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
+    return 0;
+  gdi_dib_copy_rect(&copy, &(RECT){0, 0, (LONG)b.width, (LONG)b.height});
+  for (unsigned i = 21; i < SLOTS; i++) {
+    struct object *o = slots[i].object;
+    if (o && o->type == GDI_DC && !o->u.dc.memory && o->u.dc.surface.bits == a.bits)
+      o->u.dc.surface = b;
+  }
+  return 1;
+}
+/* fx-hlplay round 3: the back-to-front copy of a double-buffered primary
+ * surface. AREA of FROM is converted into TO (same size) under the GDI lock,
+ * so a drawing thread's blit into FROM is wholly before or wholly after the
+ * copy; no DC changes surface. A same-format area is a row copy (Wine 10.0
+ * dibdrv primitives.c copy_rect_16/copy_rect_32: memmove per row). */
+BOOL W32API w32_gdi_copy_surface(const struct w32_dib *from, const struct w32_dib *to,
+                                 const RECT *area) {
+  GDI_GUARD;
+  init();
+  struct w32_dib a, b;
+  if (!area || !surface_layout(&a, from) || !surface_layout(&b, to) || a.width != b.width ||
+      a.height != b.height || a.bits == b.bits)
+    return 0;
+  RECT r = {area->left < 0 ? 0 : area->left, area->top < 0 ? 0 : area->top,
+            area->right > (LONG)b.width ? (LONG)b.width : area->right,
+            area->bottom > (LONG)b.height ? (LONG)b.height : area->bottom};
+  if (r.left >= r.right || r.top >= r.bottom)
+    return 1;
+  struct gdi_dib_copy copy;
+  if (!gdi_dib_copy_prepare(&copy, &b, 0, 0, (int)b.width, (int)b.height, &a, 0, 0,
+                            (int)a.width, (int)a.height, 3 /* COLORONCOLOR */))
+    return 0;
+  gdi_dib_copy_rect(&copy, &r);
+  return 1;
+}
 BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   GDI_GUARD;
   struct w32_dib layout;
@@ -285,10 +473,24 @@ BOOL W32API w32_gdi_set_desktop(const struct w32_dib *s) {
   desktop = layout;
   return 1;
 }
+/* fx-d3dsav round 2: CreateDC's lpszDriver is "either DISPLAY or the name of
+ * a specific display device" (Microsoft, CreateDCA/CreateDCW), the name
+ * EnumDisplayDevices returns: USER's single display is \\.\DISPLAY1
+ * (user32 display.c). Wine's WineD3D opens that name to set and read the
+ * device gamma ramp (dlls/wined3d/directx.c wined3d_output_set_gamma_ramp);
+ * it was taken for a printer driver. lpszDevice must then be NULL or the same
+ * device name. */
+static int display_driver(const char *driver, const char *device) {
+  if (!driver)
+    return 0;
+  if (!w32_stricmp(driver, "DISPLAY"))
+    return 1;
+  return !w32_stricmp(driver, "\\\\.\\DISPLAY1") && (!device || !*device || !w32_stricmp(device, driver));
+}
 HDC W32API CreateDCA(const char *driver, const char *device, const char *output,
                      const void *mode) {
   GDI_GUARD;
-  if (!driver || w32_stricmp(driver, "DISPLAY"))
+  if (!display_driver(driver, device))
     return gdi_printer_create(driver, device, output, mode, 0);
   if (output || !w32_dib_validate(&desktop))
     return 0;
@@ -312,7 +514,7 @@ HDC W32API CreateDCW(const WCHAR *driver, const WCHAR *device,
     }
     names[n][i] = 0;
   }
-  if (!driver || w32_stricmp(names[0], "DISPLAY")) {
+  if (!driver || !display_driver(names[0], device ? names[1] : 0)) {
     GDI_GUARD;
     return gdi_printer_create(driver ? names[0] : 0, device ? names[1] : 0,
                               output ? names[2] : 0, mode, 1);
@@ -330,6 +532,7 @@ BOOL W32API DeleteDC(HDC h) {
   gdi_path_free(d);
   state_refs(&d->s, -1);
   gdi_region_free(&d->s.clip);
+  gdi_region_free(&d->s.meta);
   gdi_region_free(&d->visible);
   gdi_region_free(&d->shape);
   while (d->saved) {
@@ -337,6 +540,7 @@ BOOL W32API DeleteDC(HDC h) {
     d->saved = s->next;
     state_refs(&s->state, -1);
     gdi_region_free(&s->state.clip);
+    gdi_region_free(&s->state.meta);
     gdi_path_destroy(s->path);
     gdi_free(s, sizeof(*s));
   }
@@ -356,13 +560,16 @@ int W32API SaveDC(HDC h) {
     return 0;
   s->state = d->s;
   s->state.clip = (struct region){0};
-  if (!gdi_region_copy(&s->state.clip, &d->s.clip)) {
+  s->state.meta = (struct region){0};
+  if (!gdi_region_copy(&s->state.clip, &d->s.clip) ||
+      !gdi_region_copy(&s->state.meta, &d->s.meta)) { /* fx-gap61 w32r4: the meta region is saved too */
+    gdi_region_free(&s->state.clip);
     gdi_free(s, sizeof(*s));
     return 0;
   }
   s->path=gdi_path_clone(d->path);
   if(d->path && !s->path) {
-    gdi_region_free(&s->state.clip);gdi_free(s,sizeof(*s));return 0;
+    gdi_region_free(&s->state.clip);gdi_region_free(&s->state.meta);gdi_free(s,sizeof(*s));return 0;
   }
   state_refs(&s->state, 1);
   s->level = ++d->level;
@@ -388,6 +595,7 @@ BOOL W32API RestoreDC(HDC h, int index) {
     if (s->level == target) {
       state_refs(&d->s, -1);
       gdi_region_free(&d->s.clip);
+      gdi_region_free(&d->s.meta);
       d->s = s->state;
       gdi_path_free(d);d->path=s->path;
       d->level = target - 1;
@@ -396,6 +604,7 @@ BOOL W32API RestoreDC(HDC h, int index) {
     }
     state_refs(&s->state, -1);
     gdi_region_free(&s->state.clip);
+    gdi_region_free(&s->state.meta);
     gdi_path_destroy(s->path);
     gdi_free(s, sizeof(*s));
   }
@@ -460,6 +669,8 @@ BOOL W32API DeleteObject(HGDIOBJ h) {
   if (o->type == GDI_BITMAP) {
     if (o->u.bitmap.section)
       UnmapViewOfFile(o->u.bitmap.allocation);
+    else if (o->u.bitmap.dib_section)
+      gdi_free_pages(o->u.bitmap.allocation, o->u.bitmap.alloc_size);
     else
       gdi_free(o->u.bitmap.allocation, o->u.bitmap.alloc_size);
   }
@@ -534,11 +745,30 @@ void W32API w32_gdi_process_exit(void) {
   desktop = (struct w32_dib){0};
   gdi_palette_reset();
 }
+/* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
+ * terminated, perhaps inside GDI with an object half updated. Microsoft,
+ * DllMain: when the process is terminating "it is not safe for the DLL to
+ * clean up the resources. Instead, the DLL should allow the operating
+ * system to reclaim the memory"; Wine 10.0 gdi32's DllMain does nothing at
+ * detach. GDI frees no object, font or DC then. The one effect outside the
+ * process, an open print job's spool files, is still removed, and only when
+ * no terminated thread held the GDI lock: otherwise the printer table may be
+ * half updated and nothing is touched. FreeLibrary (lpReserved NULL) still
+ * releases everything. */
+static void gdi_process_terminate(void) {
+  if (__atomic_load_n(&lock_owner, __ATOMIC_ACQUIRE))
+    return;
+  GDI_GUARD;
+  gdi_printer_exit();
+}
 BOOL W32API GdiDllMain(void *module, DWORD reason, void *reserved) {
   (void)module;
-  (void)reserved;
-  if (!reason)
+  if (!reason && reserved)
+    gdi_process_terminate();
+  else if (!reason) {
     w32_gdi_process_exit();
+    gdi_heap_release();
+  }
   return 1;
 }
 int W32API GetObjectA(HGDIOBJ h, int bytes, void *out) {
@@ -621,18 +851,29 @@ static unsigned display_dpi(void) {
   if(dpi && (DWORD)(now-last)<1000) return dpi;
   if(!dpi) dpi=96;
   last=now;
-  char *text=gdi_alloc(32769); if(!text) return dpi;
-  void *file=CreateFileA("C:\\system\\settings\\desktop.cfg",0x80000000u,7,0,3,0,0);
+  char *text=gdi_alloc(AP_SETTINGS_MAX+1); if(!text) return dpi;
+  /* fx-settings-save-2: the user's own Settings\desktop.cfg (where USER's
+   * SystemParametersInfo and the Control Panel write), else the machine
+   * default, as regional_io.h reads the regional formats. */
+  void *file=(void *)(intptr_t)-1;
+  char own[224]; DWORD saved=GetLastError(), length=GetEnvironmentVariableA("USERPROFILE",own,sizeof(own)-24);
+  if(length && length<sizeof(own)-24) {
+    static const char leaf[]="\\Settings\\desktop.cfg";
+    for(unsigned i=0;i<sizeof(leaf);i++) own[length+i]=leaf[i];
+    file=CreateFileA(own,0x80000000u,7,0,3,0,0);
+  }
+  if(file==(void *)(intptr_t)-1) file=CreateFileA("C:\\system\\settings\\desktop.cfg",0x80000000u,7,0,3,0,0);
+  SetLastError(saved);
   DWORD n=0;
   if(file!=(void *)(intptr_t)-1) {
-    if(ReadFile(file,text,32768,&n,0) && n<=32768) {
+    if(ReadFile(file,text,AP_SETTINGS_MAX,&n,0) && n<=AP_SETTINGS_MAX) {
       text[n]=0;
       struct appearance a;
       if(ap_settings_decode(&a,text,n)) { dpi=a.dpi; display_effects=a.effects; }
     }
     CloseHandle(file);
   }
-  gdi_free(text,32769); return dpi;
+  gdi_free(text,AP_SETTINGS_MAX+1); return dpi;
 }
 int gdi_smoothing(void) { (void)display_dpi(); return !!(display_effects&AP_SMOOTH); }
 /* f7: a display DC (the screen DC of GetDC(NULL), a window DC or a memory
@@ -848,7 +1089,10 @@ DWORD W32API GetBoundsRect(HDC h, RECT *r, DWORD flags) {
 void gdi_damage(struct dc *d, RECT r) {
   if (d && d->bounds_enabled)
     bounds_add(&d->bounds, r);
-  gdi_repaint(d, r);
+  /* Drawing cannot change pixels outside the DC clip. Palette changes
+   * still use gdi_repaint: they can change the entire backing surface. */
+  if (d && d->damage)
+    gdi_clip_rects(d, r, d->damage, d->opaque);
 }
 void gdi_repaint(struct dc *d, RECT r) {
   struct w32_dib *s = gdi_target(d);
@@ -914,7 +1158,7 @@ INT_ACCESS(PolyFillMode, fill, 1, 2, 0x0106u)
 int W32API GetMapMode(HDC h) {
   GDI_GUARD;
   struct dc *d = gdi_dc(h);
-  return d ? d->s.map : 0;
+  return d ? ((d->s.layout & 1) && d->s.map == 1 ? 8 : d->s.map) : 0;
 }
 int W32API SetMapMode(HDC h, int mode) {
   GDI_GUARD;
@@ -1015,8 +1259,177 @@ POINT_ACCESS(BrushOrg, brush_org, 0)
   }
 SIZE_ACCESS(ViewportExt, viewport_ext, 0x020eu)
 SIZE_ACCESS(WindowExt, window_ext, 0x020cu)
+/* fx-inst-sysfacts round 2: world transforms (Windows 98/NT GDI;
+ * Microsoft "SetGraphicsMode", "SetWorldTransform", "ModifyWorldTransform";
+ * semantics after Wine 10.0 dlls/win32u/dc.c set_graphics_mode,
+ * NtGdiGetTransform 0x203 and dlls/win32u/mapping.c
+ * NtGdiModifyWorldTransform/combine_transform). Floats are converted by
+ * their IEEE 754 bits: GDI32 is built without the x87 FPU. */
+#define XF_ONE 65536LL
+static int float_fixed(uint32_t bits, int64_t *out) {
+  int exponent = (int)((bits >> 23) & 255);
+  int64_t mantissa = (int64_t)(bits & 0x7fffffu) | 0x800000;
+  if (exponent == 255)
+    return 0;                                   /* infinity or NaN */
+  if (!exponent) {
+    *out = 0;                                   /* zero and denormals */
+    return 1;
+  }
+  int shift = exponent - 134;                   /* 2^(e-127-23) in 16.16 */
+  int64_t v;
+  if (shift >= 0) {
+    if (shift > 38)
+      return 0;
+    v = mantissa << shift;
+  } else
+    v = -shift >= 63 ? 0 : mantissa >> -shift;
+  *out = (bits >> 31) ? -v : v;
+  return 1;
+}
+static uint32_t fixed_float(int64_t v) {
+  if (!v)
+    return 0;
+  uint32_t sign = v < 0 ? 0x80000000u : 0;
+  uint64_t a = v < 0 ? (uint64_t)-v : (uint64_t)v;
+  int top = 63;
+  while (!(a >> top))
+    top--;
+  uint64_t mantissa = top > 23 ? a >> (top - 23) : a << (23 - top);
+  return sign | (uint32_t)(top - 16 + 127) << 23 | (uint32_t)(mantissa & 0x7fffffu);
+}
+static const uint32_t xform_identity_bits[6] = {0x3f800000u, 0, 0, 0x3f800000u, 0, 0};
+static void world_identity(struct dc *d) {
+  d->s.world = 0;
+  for (int i = 0; i < 6; i++)
+    d->s.xform_bits[i] = xform_identity_bits[i];
+  d->s.xform[0] = d->s.xform[3] = XF_ONE;
+  d->s.xform[1] = d->s.xform[2] = d->s.xform[4] = d->s.xform[5] = 0;
+}
+static int world_store(struct dc *d, const int64_t m[6]) {
+  for (int i = 0; i < 6; i++) {
+    d->s.xform[i] = m[i];
+    d->s.xform_bits[i] = fixed_float(m[i]);
+  }
+  d->s.world = !(m[0] == XF_ONE && m[3] == XF_ONE && !m[1] && !m[2] && !m[4] && !m[5]);
+  return 1;
+}
+/* result = a * b (Wine combine_transform); 16.16 operands. */
+static int combine(int64_t r[6], const int64_t a[6], const int64_t b[6]) {
+  int64_t t[6];
+  t[0] = (a[0] * b[0] + a[1] * b[2]) / XF_ONE;
+  t[1] = (a[0] * b[1] + a[1] * b[3]) / XF_ONE;
+  t[2] = (a[2] * b[0] + a[3] * b[2]) / XF_ONE;
+  t[3] = (a[2] * b[1] + a[3] * b[3]) / XF_ONE;
+  t[4] = (a[4] * b[0] + a[5] * b[2]) / XF_ONE + b[4];
+  t[5] = (a[4] * b[1] + a[5] * b[3]) / XF_ONE + b[5];
+  for (int i = 0; i < 6; i++)
+    r[i] = t[i];
+  return 1;
+}
+static int world_point(const struct dc *d, POINT p, int reverse, POINT *out) {
+  const int64_t *m = d->s.xform;
+  int64_t x, y;
+  if (!reverse) {
+    x = ((int64_t)p.x * m[0] + (int64_t)p.y * m[2] + m[4]) / XF_ONE;
+    y = ((int64_t)p.x * m[1] + (int64_t)p.y * m[3] + m[5]) / XF_ONE;
+  } else {
+    int64_t det = (m[0] * m[3] - m[1] * m[2]) / XF_ONE;  /* 16.16 */
+    if (!det)
+      return 0;
+    int64_t X = (int64_t)p.x * XF_ONE - m[4], Y = (int64_t)p.y * XF_ONE - m[5];
+    x = (X * m[3] - Y * m[2]) / XF_ONE / det;
+    y = (Y * m[0] - X * m[1]) / XF_ONE / det;
+  }
+  if (x < -GDI_LIMIT || x > GDI_LIMIT || y < -GDI_LIMIT || y > GDI_LIMIT)
+    return 0;
+  *out = (POINT){(LONG)x, (LONG)y};
+  return 1;
+}
+int W32API GetGraphicsMode(HDC h) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  return d ? (d->s.graphics_mode ? d->s.graphics_mode : 1) : 0;
+}
+int W32API SetGraphicsMode(HDC h, int mode) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  if (!d)
+    return 0;
+  int previous = d->s.graphics_mode ? d->s.graphics_mode : 1;
+  if (mode == previous)
+    return previous;
+  if (mode <= 0 || mode > 2)              /* GM_COMPATIBLE 1, GM_ADVANCED 2 (GM_LAST) */
+    return 0;
+  /* As Windows (Wine set_graphics_mode): returning to GM_COMPATIBLE does
+   * not reset the world transform. */
+  d->s.graphics_mode = mode;
+  return previous;
+}
+BOOL W32API GetWorldTransform(HDC h, uint32_t *xform) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  if (!d || !xform)
+    return 0;
+  for (int i = 0; i < 6; i++)
+    xform[i] = d->s.world || d->s.xform_bits[0] ? d->s.xform_bits[i] : xform_identity_bits[i];
+  return 1;
+}
+static BOOL modify_world(HDC h, const uint32_t *xform, DWORD mode) {
+  if (!xform && mode != 1)
+    return 0;
+  struct dc *d = gdi_dc(h);
+  if (!d)
+    return 0;
+  int64_t m[6], current[6];
+  if (mode == 1) {                         /* MWT_IDENTITY */
+    world_identity(d);
+    return 1;
+  }
+  for (int i = 0; i < 6; i++)
+    if (!float_fixed(xform[i], &m[i]))
+      return 0;
+  for (int i = 0; i < 6; i++)
+    current[i] = d->s.world || d->s.xform_bits[0] ? d->s.xform[i] : (i == 0 || i == 3 ? XF_ONE : 0);
+  switch (mode) {
+  case 2:                                  /* MWT_LEFTMULTIPLY: xform * world */
+    return combine(m, m, current) && world_store(d, m);
+  case 3:                                  /* MWT_RIGHTMULTIPLY: world * xform */
+    return combine(m, current, m) && world_store(d, m);
+  case 4:                                  /* MWT_SET (SetWorldTransform) */
+    if (d->s.graphics_mode != 2 || m[0] * m[3] == m[1] * m[2])
+      return 0;
+    world_store(d, m);
+    for (int i = 0; i < 6; i++)
+      d->s.xform_bits[i] = xform[i];      /* the caller's exact values */
+    return 1;
+  }
+  return 0;
+}
+/* MWT_SET (4) is Wine's internal mode for SetWorldTransform only. */
+BOOL W32API ModifyWorldTransform(HDC h, const uint32_t *xform, DWORD mode) {
+  GDI_GUARD;
+  return mode >= 1 && mode <= 3 ? modify_world(h, xform, mode) : 0;
+}
+BOOL W32API SetWorldTransform(HDC h, const uint32_t *xform) {
+  GDI_GUARD;
+  return xform ? modify_world(h, xform, 4) : 0;
+}
+DWORD W32API SetLayout(HDC h, DWORD layout) {
+  GDI_GUARD;
+  struct dc *d=gdi_dc(h);
+  if (!d) return 0xffffffffu;
+  DWORD previous=d->s.layout;
+  d->s.layout=layout;
+  return previous;
+}
 static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
                          int buffer) {
+  int rtl=(d->s.layout & 1)!=0;
+  struct w32_dib *target=gdi_target(d);
+  int64_t mirror=target ? (int64_t)target->width-1 : 0;
+  if (reverse && rtl) p.x=(LONG)(mirror-p.x);
+  if (d->s.world && !reverse && !world_point(d, p, 0, &p))
+    return 0;
   POINT a = reverse ? d->s.viewport_org : d->s.window_org,
         b = reverse ? d->s.window_org : d->s.viewport_org;
   SIZE from = reverse ? d->s.viewport_ext : d->s.window_ext,
@@ -1026,9 +1439,12 @@ static int transform_one(struct dc *d, POINT p, int reverse, POINT *out,
               b.x + (reverse ? 0 : ox),
           y = ((int64_t)p.y - a.y - (reverse ? oy : 0)) * to.cy / from.cy +
               b.y + (reverse ? 0 : oy);
+  if (!reverse && rtl) x=mirror-x;
   if (x < -GDI_LIMIT || x > GDI_LIMIT || y < -GDI_LIMIT || y > GDI_LIMIT)
     return 0;
   *out = (POINT){(LONG)x, (LONG)y};
+  if (d->s.world && reverse)
+    return world_point(d, *out, 1, out);
   return 1;
 }
 static int map_points(struct dc *d, POINT *p, int count, int reverse,
@@ -1060,7 +1476,16 @@ RECT gdi_rect(struct dc *d, RECT r) {
   POINT p[2] = {{r.left, r.top}, {r.right, r.bottom}};
   if (!gdi_transform(d, p, 2, 0))
     return (RECT){0};
+  if (d->s.layout & 1) { p[0].x++; p[1].x++; }
   return (RECT){
       p[0].x < p[1].x ? p[0].x : p[1].x, p[0].y < p[1].y ? p[0].y : p[1].y,
       p[0].x > p[1].x ? p[0].x : p[1].x, p[0].y > p[1].y ? p[0].y : p[1].y};
+}
+
+/* fx-w32exports: Windows 9x GDI32 exports SetObjectOwner, which hands a GDI
+ * object to another 16-bit task. CiukiOS objects belong to their process;
+ * Wine 10.0 dlls/gdi32/objects.c SetObjectOwner likewise does nothing. */
+void W32API SetObjectOwner(void *object, void *owner) {
+  (void)object;
+  (void)owner;
 }

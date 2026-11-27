@@ -30,7 +30,9 @@ class KernelLoaderTests(unittest.TestCase):
         subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/kernel_loader_bridge.c'),'-o',str(cls.bridge)],check=True)
         sdk=ROOT/'sdk/win32';objects=[cls.bridge]
         common=[*flags,'-DW32_HOST_MODEL','-DW32_KERNEL_MODEL','-ffreestanding','-fno-builtin',
-            '-I'+str(sdk/'include'),'-I'+str(ROOT/'tests/host/win32/adapter')]
+            '-I'+str(sdk/'include'),'-I'+str(ROOT/'tests/host/win32/adapter'),
+            # fx-q3cpu: Wine 10.0 heap.c through its glue.
+            '-I'+str(sdk/'ntdll/wine_heap'),'-I'+str(ROOT/'third_party/wine/ntdll/include')]
         sources=sorted((sdk/'ldr').glob('*.c'))+sorted((sdk/'ntdll').glob('*.c'))+sorted((sdk/'kernel32').glob('*.c'))+[
             sdk/'services/ciuki.c',sdk/'services/start.c',ROOT/'tests/host/win32/adapter/model.c',
             ROOT/'tests/host/win32/adapter/main.c',ROOT/'tests/host/win32/kernel_loader_main.c',ROOT/'tests/host/win32/kernel32_runtime.c']
@@ -44,8 +46,8 @@ class KernelLoaderTests(unittest.TestCase):
             '-pthread','-o',str(cls.program)],check=True)
         cls._prepared = True
 
-    def command(self,mode,image,expected=0):
-        result=subprocess.run([self.program,self.images,mode,'/'+image.name,'/','observe'],
+    def command(self,mode,image,expected=0,root=None):
+        result=subprocess.run([self.program,self.images if root is None else root,mode,'/'+image.name,'/','observe'],
             capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,expected,result.stdout+result.stderr)
         self.assertIn('KERNEL_MODEL teardown PASS',result.stdout)
@@ -70,11 +72,87 @@ class KernelLoaderTests(unittest.TestCase):
         (self.out/'corpus-results.json').write_text(json.dumps(results,indent=2)+'\n')
         print(f'kernel personality corpus: {len(results)}/137; peak bytes {min(peaks)}..{max(peaks)}')
 
+    def test_corpus_through_image_cache(self):
+        """fx-dllcache: the same 137 outcomes when every DLL goes through
+        W32_LDR_HEADERS (header-only snapshot parsed by the real ntdll
+        loader) and W32_LDR_IMAGE|W32_LDR_CACHED, kernel-relocated images
+        included; the cache is empty again at teardown."""
+        import re
+        env=dict(self.env,W32_MODEL_IMAGE_CACHE='1')
+        totals={'hits':0,'misses':0,'relocations':0};results=0
+        for spec in fixtures.manifests():
+            image=next(self.images/n for n in self.hashes if Path(n).stem==spec['id'])
+            error=spec['census'].get('error')
+            refusal=(error,193) if error else test_loader.LoaderTests.RUNTIME_REFUSALS.get(spec['id'])
+            with self.subTest(image=image.name):
+                result=subprocess.run([self.program,self.images,'load','/'+image.name,'/','observe'],
+                    capture_output=True,text=True,env=env,timeout=30)
+                out=result.stdout+result.stderr
+                self.assertEqual(result.returncode,1 if refusal else 0,out)
+                self.assertIn(f'REFUSE {refusal[0]} {refusal[1]}' if refusal else 'PASS load',out)
+                self.assertIn('KERNEL_MODEL teardown PASS',out)
+                stats=re.search(r'IMAGE_CACHE hits=(\d+) misses=(\d+) relocations=(\d+)',out)
+                self.assertIsNotNone(stats,out)
+                for key,value in zip(('hits','misses','relocations'),stats.groups()):totals[key]+=int(value)
+                results+=1
+        self.assertEqual(results,137)
+        self.assertGreater(totals['misses'],0)
+        print(f"image cache corpus: 137/137 same outcomes; misses={totals['misses']} hits={totals['hits']} "
+              f"kernel relocations={totals['relocations']}")
+
     def test_stub_records_have_process_budget_and_keep_fatal_load_diagnostics(self):
         out=self.command('diagnostics',self.images/'console.exe')
         self.assertEqual(out.count('[win32] stub fixture.dll!FixtureMissing'),1)
         self.assertIn('[win32] load check=missing-export',out)
         self.assertIn('pid=2 tid=1',out)
+        import re
+        self.assertEqual(re.findall(r'\[win32\] startup pid=2 tid=1 stage=(\w+) tick_ms=\d+',out),
+                         ['begin','mapped','bound','ready'])
+
+    def test_fully_raw_image_protection_bounds_pte_work(self):
+        # All 2049 image pages have file backing: no sparse virtual tail can
+        # bypass the shared-COW rebind work after a batched protection call.
+        raw = fixtures.template()
+        fixtures.put(raw, 0x86, 1, 2)  # one section
+        # Keep the exact preferred address beyond the large source snapshot.
+        for offset, value in ((4, 0x800000), (8, 0), (28, 0x10000000),
+                              (56, 0x801000), (60, 0x1000)):
+            fixtures.put(raw, fixtures.O + offset, value)
+        for offset, value in ((8, 0x800000), (16, 0x800000), (20, 0x1000)):
+            fixtures.put(raw, fixtures.TABLE + offset, value)
+        raw = raw[:0x1000] + bytes(0x800000)
+        image = self.images/'fully-raw.exe'
+        image.write_bytes(raw)
+        out = self.command('raw-protect', image)
+        self.assertIn('PASS fully raw image permissions COW isolation and bounded PTE work', out)
+        self.assertIn('protect_calls=5 ', out)  # two final runs + three COW transitions
+        self.assertIn('RAW_PROTECT pages=2049 ', out)
+        print(out, end='')
+
+    def test_play_demand_actual_loader_named_ordinal_missing_and_deduplicated(self):
+        out=self.command('play-demand',self.images/'console.exe')
+        self.assertEqual(out.count('op=begin version=1'),1)
+        self.assertEqual(out.count('op=lookup dll=provider.dll symbol=FixtureValue ok=1'),1)
+        self.assertIn('op=lookup dll=provider.dll symbol=#7 ok=1',out)
+        self.assertIn('op=lookup dll=provider.dll symbol=#65535 ok=0',out)
+        self.assertIn('op=lookup dll=provider.dll symbol=Optional ok=0',out)
+        self.assertIn('op=library dll=absent.dll symbol=- ok=0',out)
+        self.assertIn('op=end count=6 dropped=0',out)
+
+    def test_play_demand_overflow_is_explicit_and_storage_is_released(self):
+        out=self.command('play-demand-overflow',self.images/'console.exe')
+        self.assertEqual(out.count('op=lookup '),4096)
+        self.assertEqual(out.count('op=overflow'),1)
+        self.assertIn('op=end count=4096 dropped=1',out)
+
+    def test_play_stub_overflow_and_unrepresentable_symbols_cannot_hide_demand(self):
+        out=self.command('play-stub-overflow',self.images/'console.exe')
+        self.assertEqual(out.count('stub fixture.dll!Symbol'),4096)
+        self.assertEqual(out.count('op=overflow'),1)
+        self.assertIn('op=end count=0 dropped=1',out)
+        out=self.command('play-demand-encoding',self.images/'console.exe')
+        self.assertEqual(out.count('op=overflow'),1)
+        self.assertIn('op=end count=0 dropped=1',out)
 
     def test_kernel32_wrappers_on_kernel_model(self):
         out=self.command("kernel32",self.images/"console.exe")
@@ -92,6 +170,7 @@ class KernelLoaderTests(unittest.TestCase):
         out=self.dialogs_fixture_output()
         self.assertIn('PASS dialogs startup old result collision=487 new result free commit RW zero GetModuleHandleA',out)
         self.assertIn('PASS dialogs compiled PE FindResource LoadResource LockResource SizeofResource',out)
+        self.assertIn('PASS resource recovery current READONLY image only; NOACCESS GUARD modifiers and query failure keep filter',out)
 
     def test_restart_fixture_startup_and_result_page_on_kernel_model(self):
         import shutil
@@ -126,14 +205,34 @@ class KernelLoaderTests(unittest.TestCase):
 
     def test_gl_result_page_is_free_after_actual_imports(self):
         import shutil
-        builtins.build(self.images/'System/Win32')
-        target=self.images/'System/Win32/Fixtures';target.mkdir(exist_ok=True)
-        image='gl-exercise.exe'
-        shutil.copyfile(self.images/'System/Win32/fixtures'/image,target/image)
-        out=self.command('gl-startup',target/image)
-        self.assertIn('new result free commit RW zero GetModuleHandleA',out)
-        store=json.loads((self.images/'System/Win32/builtin-store.json').read_text())
-        self.assertEqual(sum(d['name']=='opengl32.dll' for d in store['dlls']),1)
+        from scripts.win32 import upper_dlls
+        # Mesa's merged OpenGL provider imports the qualified Wine CRT.
+        # Use the image's verified stager, including its real dependency
+        # closure, rather than bind against an incomplete core-only store.
+        record=json.loads(upper_dlls.UPPER_RECORD.read_text())
+        qualified={n for n,r in record['dlls'].items() if r['qualified'] is True}
+        if not all((upper_dlls.UPPER_PE/n).is_file() for n in qualified):
+            self.skipTest('qualified Wine upper providers required for Mesa OpenGL; tests do not rebuild them')
+        # Core rebuilds reject unlisted PEs. Keep staged Wine providers out
+        # of the shared core store used by subsequent loader/dialog tests.
+        with tempfile.TemporaryDirectory(prefix='gl-imports-',dir=self.out) as name:
+            root=Path(name)
+            folder=root/'System/Win32'
+            builtins.build(folder)
+            store=json.loads((folder/'builtin-store.json').read_text())
+            _,staged=upper_dlls.stage_reused(folder,store)
+            self.assertIsNotNone(staged)
+            for path in staged.iterdir():
+                shutil.copyfile(path,folder/path.name)
+            target=folder/'Fixtures';target.mkdir(exist_ok=True)
+            image='gl-exercise.exe'
+            shutil.copyfile(folder/'fixtures'/image,target/image)
+            out=self.command('gl-startup',target/image,root=root)
+            self.assertIn('new result free commit RW zero GetModuleHandleA',out)
+            store=json.loads((folder/'builtin-store.json').read_text())
+            self.assertEqual(sum(d['name']=='opengl32.dll' for d in store['dlls']),1)
+            self.assertEqual(sum(d['name']=='glu32.dll' for d in store['dlls']),1)
+            self.assertIn('PASS GLU builtin static import closure and kernel32 GetProcAddress; NURBS absent',out)
 
     def test_fixed_address_virtualalloc_on_kernel_model(self):
         self.assertIn('PASS kernel32 fixed VirtualAlloc exact rounding collision=487 invalid=87 zero RW release',
@@ -150,6 +249,39 @@ class KernelLoaderTests(unittest.TestCase):
         builtins.build(self.images/'System/Win32')
         self.assertIn("PASS kernel32 kernel CreateProcess",self.command("spawn",self.images/'console.exe'))
 
+    def test_win16_host_starts_on_kernel_spawn_and_takes_is5_fallback(self):
+        """fx-is5win16b: a Windows NE launched through the real CreateProcess
+        transaction starts the Win16 host, and the real ntdll start binds
+        the host PE from that process's retained snapshot (the old kernel
+        kept the NE there: pe-signature, error 193, "SETUP.EXE is not a
+        valid Win32 application", acc-installshield5). The host then reads
+        its NE by path and takes the IS5 fallback: one record, is5boot as
+        a child of the host, member of its group."""
+        import shutil
+        from scripts.win16 import host as win16host
+        builtins.build(self.images/'System/Win32')
+        root=self.out/'win16-root';shutil.rmtree(root,ignore_errors=True)
+        shutil.copytree(self.images/'System/Win32',root/'System/Win32')
+        win16host.build(self.out/'win16-host')
+        (root/'System/Win16').mkdir(parents=True)
+        shutil.copyfile(self.out/'win16-host/win16host.exe',root/'System/Win16/win16host.exe')
+        shutil.copyfile(self.images/'console.exe',root/'System/Win32/is5boot.exe')
+        # The acc-installshield5 medium itself: a header-only Windows NE
+        # (no code) beside SETUP.INS and an _INST32I.EX_ engine archive.
+        from scripts.test import iso_fixtures
+        for name,data in iso_fixtures.is5_files().items():(root/name).write_bytes(data)
+        out=self.command('win16-host',root/'SETUP.EXE',root=root)
+        self.assertRegex(out,r'\[win32\] is5 path=win16 pid=\d+')
+        self.assertRegex(out,r'\[win32\] win16 host pid=\d+ group=\d+ gen=\d+ arena=00010000\+90000')
+        self.assertIn('PASS win16 host start main=00400000 image=/SETUP.EXE',out)
+        self.assertIn('PASS win16 host reads its NE by path',out)
+        self.assertRegex(out,r'\[win32\] is5 path=fallback reason=win16-load-error:11 module=SETUP.EXE pid=\d+')
+        self.assertIn('WIN16_CHILD',out)
+        self.assertIn('PASS win16 host IS5 fallback record and bootstrap child',out)
+        self.assertNotIn('pe-signature',out)
+        self.assertNotIn('error=193',out)
+        shutil.rmtree(root,ignore_errors=True)
+
     def test_kernel32_search_and_spawn_exit_races(self):
         builtins.build(self.images/'System/Win32')
         source=self.out/'native-child.c';source.write_text('void _start(void) { for (;;) {} }\n')
@@ -164,10 +296,75 @@ class KernelLoaderTests(unittest.TestCase):
         self.assertIn('PASS kernel heap critical waits SEH filter',self.command('runtime',self.images/'console.exe'))
         out=self.command('startup',self.images/'compiled-tls.exe')
         self.assertIn('PASS kernel startup parameters TLS DATAFILE',out)
+        for stage in ('begin','mapped','bound','ready'):
+            self.assertEqual(out.count('stage='+stage+' '),1)
         self.assertIn('PASS kernel forced relocation COW',out)
         out=self.command('attach-fail',self.images/'consumer.exe')
         self.assertIn('PASS kernel attach failure start status rollback',out)
         self.assertIn('[win32] load check=dllmain-attach-failed',out)
+
+    def test_shipped_programs_and_builtins_import_closure(self):
+        """Every static import of every shipped builtin and authored program
+        (the image copies fixtures.json to /System/Win32 and /WINDOWS) names
+        an export of that builtin DLL. The loader corpus, which resolves
+        against its own provider DLLs or is malformed on purpose, keeps its
+        oracle in the corpus tests. img27: CDPLAYER.EXE, MPLAYER.EXE and
+        CODECS.EXE bound RegisterClassA to advapi32.dll and refused to start."""
+        from scripts.win32 import census,upper_dlls,wsh
+        folder=self.images/'System/Win32'
+        builtins.build(folder)
+        store=json.loads((folder/'builtin-store.json').read_text())
+        # The image's store: qualified reused Wine PEs and WSH staged exactly
+        # as the image builder's win32_payloads does, when their caches exist.
+        record=json.loads(upper_dlls.UPPER_RECORD.read_text())
+        qualified={n for n,r in record['dlls'].items() if r['qualified'] is True}
+        staged_dir=None
+        if all((upper_dlls.UPPER_PE/n).is_file() for n in qualified) and (wsh.CACHE/'build.json').is_file():
+            store,staged_dir=upper_dlls.stage_reused(folder,store)
+            if staged_dir:
+                store=wsh.stage(staged_dir,store)
+        def path(dll):
+            if staged_dir and (dll.get('wine_reused') is True or dll.get('wine_wsh') is True):
+                return staged_dir/dll['path']
+            return folder/dll['path']
+        exports={}
+        for dll in store['dlls']:
+            table={}
+            for e in census.inspect(path(dll).read_bytes())['exports']:
+                for name in [*e['names'],'#'+str(e['ordinal'])]:
+                    table[name]=e
+            exports[dll['name'].lower()]=table
+        def unresolved(dll,symbol,depth=0):
+            dll=dll.lower()
+            if dll in qualified and not staged_dir:
+                return None  # census placeholder until the Wine PE is staged
+            entry=exports.get(dll,{}).get(symbol)
+            if entry is None or depth>=16:
+                return 'absent'
+            target,_,name=(entry.get('forwarder') or '').partition('.')
+            return unresolved(target+'.dll',name,depth+1) if target else None
+        corpus={spec['id'] for spec in fixtures.manifests()}
+        shipped=json.loads((folder/'fixtures.json').read_text())['files']
+        images=[path(d) for d in store['dlls']]
+        images+=[folder/'fixtures'/n for n in sorted(shipped)
+                 if Path(n).stem not in corpus and Path(n).suffix.lower() in ('.exe','.dll')]
+        if staged_dir:
+            images+=[staged_dir/n for n in ('wscript.exe','cscript.exe','reconcile.exe','oleobject.exe',
+                                            'twainscan.exe','twain_32.dll')]
+        self.assertIn(folder/'fixtures/cdplayer.exe',images)
+        # fx-tapi: Phone Dialer, the Telephony/Modems helper and the TAPI
+        # client fixture bind tapi32.dll, a builtin with no census placeholder.
+        for name in ('dialer.exe','telephon.exe','tapiclient.exe'):
+            self.assertIn(folder/'fixtures'/name,images)
+        self.assertIn('tapi32.dll',exports)
+        self.assertIn('lineMakeCallA',exports['tapi32.dll'])
+        missing=[]
+        for image in images:
+            for row in census.inspect(image.read_bytes())['imports']:
+                if row['kind']!='static':
+                    continue
+                missing+=[f"{image.name}: {row['dll']}!{s}" for s in row['symbols'] if unresolved(row['dll'],s)]
+        self.assertEqual(missing,[])
 
     def test_production_builtin_store_through_kernel_loader(self):
         builtins.build(self.images/'System/Win32')
@@ -179,8 +376,11 @@ class KernelLoaderTests(unittest.TestCase):
         for source in ('docs/design/research/win32-layer-2026-10-14.md','docs/design/win32-census/fixtures.txt'):
             expected.update(stubs.imports((ROOT/source).read_text()).get('kernel32.dll',set()))
         expected.update(stubs.acceptance_imports('kernel32.dll'))  # f5-15B acceptance installers
+        from scripts.win32 import win98_exports  # fx-w32exports: Windows 98 SE KERNEL32 4.10
+        expected.update(win98_exports.names('kernel32.dll')|set(win98_exports.KERNEL32_ALIASES))
         self.assertEqual({e['name'] for e in coverage['exports']},expected)
-        self.assertTrue(expected<=exports)
+        self.assertTrue(expected-set(win98_exports.KERNEL32_ORDINALS)<=exports)
+        self.assertTrue({'VerLanguageNameA','VerLanguageNameW','GetVersion','GetVersionExA','GetVersionExW'}<=exports)
         self.assertEqual(coverage['deferred_vfs'],[])
         self.assertEqual(set(coverage['required_vfs']),{'LockFile','LockFileEx','UnlockFile','UnlockFileEx'})
         self.assertTrue(set(coverage['required_vfs'])<=exports)
@@ -229,6 +429,26 @@ class KernelLoaderTests(unittest.TestCase):
 
     def test_builtin_image_payload_rules_without_image_build(self):
         import importlib.util
+        # The qualified reused Wine PEs come from the cached upper build
+        # (make upper), which a fresh worktree lacks and which goes stale when
+        # config/wine-upper.json is re-pinned. That is an environment state,
+        # not a product defect: skip with the remedy instead of failing
+        # obscurely inside the image builder.
+        import hashlib
+        from scripts.win32 import upper_dlls, wine_help, help_fixture
+        record=json.loads((ROOT/'config/wine-upper.json').read_text())
+        stale=sorted(n for n,r in record['dlls'].items() if r['qualified'] is True and
+                     (not (upper_dlls.UPPER_PE/n).is_file() or
+                      hashlib.sha256((upper_dlls.UPPER_PE/n).read_bytes()).hexdigest()!=r['sha256']))
+        if stale:
+            self.skipTest(f'cached reused Wine PEs in build/win32/upper/pe are missing or differ from '
+                          f'config/wine-upper.json ({len(stale)}, first {stale[0]}); run "make upper" '
+                          '(scripts/win32/wine_upper.py cached-build) to rebuild them')
+        try:
+            wine_help.verify_candidates(wine_help.OUTPUT)
+            help_fixture.verify(wine_help.OUTPUT)
+        except (OSError, ValueError):
+            self.skipTest('complete Help/acceptance payload absent or stale; run the upper build')
         spec=importlib.util.spec_from_file_location('image_builder',ROOT/'scripts/build_image.py')
         image=importlib.util.module_from_spec(spec);spec.loader.exec_module(image)
         with tempfile.TemporaryDirectory(dir=self.out) as temporary:
@@ -240,7 +460,26 @@ class KernelLoaderTests(unittest.TestCase):
             self.assertEqual(sources['/System/Win32/is5boot.exe'],folder/'is5boot.exe')
             self.assertIn('/system/licenses/IS5-blast.txt',sources)
             self.assertEqual((folder/'is5boot.exe').read_bytes()[:2],b'MZ')
-            self.assertFalse(any(p.startswith('/WINDOWS/SYSTEM/') for p in sources))
+            # fx-dosfromwin: the DOS agent the kernel starts for MS-DOS programs.
+            self.assertEqual(sources['/System/Win32/dosagent.exe'],folder/'dosagent.exe')
+            self.assertEqual((folder/'dosagent.exe').read_bytes()[:2],b'MZ')
+            # fx-bc-ax: Windows Script Host and TWAIN place their components in
+            # C:\WINDOWS\SYSTEM as Windows 98 does. The complete Help DLLs
+            # also have Windows aliases; their builtin paths stay in the store.
+            system={p for p in sources if p.startswith('/WINDOWS/SYSTEM/')}
+            wsh_twain={'/WINDOWS/SYSTEM/'+n for n in ('jscript.dll','vbscript.dll','scrrun.dll','wshom.ocx','twain_32.dll')}
+            # fx-bc-oleoop: RPCSS.EXE, the COM service process, is a program
+            # (scripts/win32/wine_upper.py PROGRAM_INSTALL), not a builtin.
+            programs=system&{'/WINDOWS/SYSTEM/RPCSS.EXE'}
+            system-=programs
+            help_names={d['name'] for d in meta['builtins'] if d.get('wine_help') is True}
+            help_system={'/WINDOWS/SYSTEM/'+n for n in help_names}
+            # fx-instaccept: Windows Installer 2.0 and its OLE type libraries live in
+            # C:\WINDOWS\SYSTEM as on Windows 98 (config/cd-components.json Wine component).
+            msi_system={'/WINDOWS/SYSTEM/'+n for n in ('MSI.DLL','MSIEXEC.EXE','MSIHND.DLL','MSIMSG.DLL','MSISIP.DLL',
+                                                       'MSPATCHA.DLL','ODBCCP32.DLL','STDOLE2.TLB','STDOLE32.TLB')}
+            self.assertEqual(system,wsh_twain|help_system|(msi_system&system))
+            self.assertEqual(msi_system&system,msi_system)
             combined=directories|{'/System','/system/licenses'}
             self.assertEqual(len(combined),len({d.casefold() for d in combined}))
             # f5-20C: 32 + nine absent-DLL W21 stubs (+ mciavi32.dll, f5-12B);
@@ -251,8 +490,18 @@ class KernelLoaderTests(unittest.TestCase):
             core=json.loads((folder/'builtin-store.json').read_text())['dlls']
             replaced={d['name'] for d in core if d['name'] in staged}
             # Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help.
-            self.assertEqual(len(core),49)  # fx-hlutils: three WinINet optional providers
-            self.assertEqual(len(meta['builtins']),len(core)-len(replaced)+len(staged))
+            self.assertEqual(len(core),60)  # 60 after the 2026-11-19 lane merges (iccvid from fx-area3d among them); fx-beta-glu GLU; then imm32, mpr (fx-bc-nw1), netapi32 (fx-bc-nw3), tapi32 (fx-tapi), winspool.drv (printing), wab32 (fx-bc-net7 round 4); the test skips in a worktree without the upper cache, so the count went stale
+            # fx-bc-d3d: the recorded Wine 9 graphics PEs (wined3d, wineddraw, d3d8, d3d9)
+            # are staged after the upper build when its cache is current (wine9_d3d.stage).
+            wine_d3d={d['name'] for d in meta['builtins'] if d.get('wine_d3d') is True}
+            expected_names={d['name'] for d in core}|staged|help_names|{Path(p).name for p in wsh_twain}|wine_d3d
+            self.assertEqual({d['name'] for d in meta['builtins']},expected_names)
+            self.assertEqual(len(meta['builtins']),len(expected_names))
+            for name in ('/WINDOWS/WINHLP32.EXE','/WINDOWS/HH.EXE',
+                         '/System/Win32/Fixtures/Help/whole-viewer.exe',
+                         '/System/Win32/Fixtures/Help/authored.hlp',
+                         '/System/Win32/Fixtures/Help/authored.chm'):
+                self.assertIn(name,sources)
             self.assertIn('/System/Win32/ws2_32.dll',sources)
             self.assertIn('/System/Win32/hhctrl.ocx',sources)
             self.assertIn('/System/Win32/opengl32.dll',sources)

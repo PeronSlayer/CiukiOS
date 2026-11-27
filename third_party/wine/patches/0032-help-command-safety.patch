@@ -1,0 +1,84 @@
+CiukiOS help API argument corrections and bounded macro parsing.
+Base: Wine 10.0 plus help patches 0026-0031; LGPL-2.1-or-later.
+
+--- a/dlls/hhctrl.ocx/hhctrl.c
++++ b/dlls/hhctrl.ocx/hhctrl.c
+@@ -171,7 +171,7 @@
+ 
+     if (command==HH_SAFE_DISPLAY_TOPIC) command=HH_DISPLAY_TOPIC;
+     if (command==HH_DISPLAY_TEXT_POPUP) return HH_TextPopup(caller,filename,(const HH_POPUPW *)data);
+-    if (command==HH_INITIALIZE) { if (data) *(DWORD_PTR *)data=1; return NULL; }
++    if (command==HH_INITIALIZE) { if (data) *(DWORD *)data=1; return NULL; }
+     if (command==HH_UNINITIALIZE) return NULL;
+     switch (command)
+     {
+@@ -327,13 +327,9 @@
+         return NULL;
+     }
+     case HH_GET_WIN_HANDLE: {
+-        HHInfo *info;
+-        WCHAR *window=NULL;
+-        if (filename && resolve_filename(filename,fullname,MAX_PATH,NULL,&window) && window) {
+-            info=find_window(window); free(window);
+-            return info ? info->WinType.hwndHelp : NULL;
+-        }
+-        free(window); return NULL;
++        const WCHAR *name=(const WCHAR *)data;
++        HHInfo *info=name ? find_window(name) : NULL;
++        return info ? info->WinType.hwndHelp : NULL;
+     }
+     case HH_KEYWORD_LOOKUP: case HH_ALINK_LOOKUP: {
+         const HH_ALINKW *link=(const HH_ALINKW *)data;
+--- a/programs/winhlp32/macro.lex.l
++++ b/programs/winhlp32/macro.lex.l
+@@ -74,19 +74,24 @@
+         /* opening a new one */
+         if (lex_data->quote_stk_idx == 0)
+         {
+-            assert(lex_data->cache_used < ARRAY_SIZE(lex_data->cache_string));
+-            lex_data->strptr = lex_data->cache_string[lex_data->cache_used] = malloc(strlen(lex_data->macroptr) + 1);
++            if (lex_data->cache_used >= ARRAY_SIZE(lex_data->cache_string)) return IDENTIFIER;
++            lex_data->strptr = malloc(strlen(lex_data->macroptr) + 1);
++            if (!lex_data->strptr) return IDENTIFIER;
++            lex_data->cache_string[lex_data->cache_used] = lex_data->strptr;
+             yylval.string = lex_data->strptr;
+             lex_data->cache_used++;
+             BEGIN(quote);
+         }
+         else *lex_data->strptr++ = yytext[0];
++        if (lex_data->quote_stk_idx >= ARRAY_SIZE(lex_data->quote_stack)) {
++            BEGIN INITIAL;
++            return IDENTIFIER;
++        }
+         lex_data->quote_stack[lex_data->quote_stk_idx++] = yytext[0];
+-        assert(lex_data->quote_stk_idx < ARRAY_SIZE(lex_data->quote_stack));
+     }
+     else
+     {
+-        if (yytext[0] == '`') assert(0);
++        if (yytext[0] == '`') { BEGIN INITIAL; return IDENTIFIER; }
+         /* close the current quote */
+         if (--lex_data->quote_stk_idx == 0)
+         {
+@@ -100,7 +105,7 @@
+ 
+ <quote>.                *lex_data->strptr++ = yytext[0];
+ <quote>\\.	        *lex_data->strptr++ = yytext[1];
+-<quote><<EOF>>	        return 0;
++<quote><<EOF>>	        { BEGIN INITIAL; return IDENTIFIER; }
+ 
+ " "
+ .			return yytext[0];
+@@ -334,7 +339,11 @@
+         {
+         case VOID_FUNCTION:
+             WINE_TRACE("got type void func(%s)\n", debugstr_a(yylval.proto));
+-            MACRO_CallVoidFunc(yylval.function, yylval.proto);
++            if (!MACRO_CallVoidFunc(yylval.function, yylval.proto)) {
++                ret = FALSE;
++                YY_FLUSH_BUFFER;
++                goto done;
++            }
+             break;
+         case BOOL_FUNCTION:
+             WINE_WARN("got type bool func(%s)\n", debugstr_a(yylval.proto));

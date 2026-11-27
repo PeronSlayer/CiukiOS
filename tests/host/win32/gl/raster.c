@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: MIT */
 #include "../../../../sdk/libgl/software/extensions.h"
 #include "../../../../sdk/libgl/software/renderer.h"
+#include "../../../../sdk/libgl/software/profile.h"
 #include "../../../../sdk/libgl/vendor/include/GL/gl.h"
 #include <assert.h>
 #include <stdio.h>
@@ -71,7 +72,22 @@ void gl_raster_tests(void) {
       for (unsigned j = 0; j < 3; j++)
         for (unsigned t = 0; t < 2; t++) v[j].qw[t] = q[t];
     }
-    struct sw_state s = {.width = 32,
+    /* Exercise the optimized horizontal-Q spans with both Q signs,
+     * independent units, all filters and signed UVs. The retained oracle
+     * computes LOD at every fragment using division. */
+    if (trial % 5 == 0) {
+      v[0].x=v[2].x=-4*16; v[0].y=v[1].y=-3*16;
+      v[1].x=v[2].y=40*16;
+      for (unsigned t=0;t<2;t++) {
+        int q=(int)(random_value()%(1<<20))+4096;
+        if (trial%10) q=-q;
+        v[0].qw[t]=v[1].qw[t]=q; v[2].qw[t]=q*3/4;
+        for (unsigned j=0;j<3;j++)
+          for (unsigned k=0;k<2;k++)
+            v[j].uv[t][k]=(int)(random_value()%(6*65536))-3*65536;
+      }
+    }
+    struct sw_state s = {.cpu = sw_cpu_detect(1), .width = 32,
                          .height = 32,
                          .depth_test = trial % 2,
                          .depth_write = trial % 3 != 0,
@@ -163,14 +179,22 @@ void gl_raster_tests(void) {
                        .depth_test = 1,
                        .depth_func = GL_LESS,
                        .color_mask = 0xffffffff};
-  textures[0].min = textures[0].mag = GL_LINEAR;
+  textures[0].min = GL_LINEAR_MIPMAP_NEAREST; textures[0].mag = GL_LINEAR;
+  c.qw[0] /= 2; /* candidate horizontal-Q spans, entirely depth-rejected */
   s.unit[0] = (struct sw_unit){
       .enabled = 1, .mode = GL_MODULATE, .texture = &textures[0]};
   memset(depth16[0], 0, sizeof(depth16[0]));
+#ifdef SW_PROFILE
+  extern uint64_t gl_profile_work(enum sw_work);
+  uint64_t bounds = gl_profile_work(SW_LOD_BOUND);
+#endif
   uint64_t start = now();
   for (unsigned i = 0; i < 400; i++)
     sw_triangle(&s, &a, &b, &c);
   uint64_t fast = now() - start;
+#ifdef SW_PROFILE
+  assert(gl_profile_work(SW_LOD_BOUND) == bounds);
+#endif
   start = now();
   for (unsigned i = 0; i < 400; i++)
     raster_reference_triangle(&s, &a, &b, &c);

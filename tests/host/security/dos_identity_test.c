@@ -90,9 +90,10 @@ static int c_read(struct blkdev *d,uint64_t lba,uint32_t n,void *b)
 { int e=blkdev_range(d,lba,n); if (!e) memcpy(b,c_disk+lba*512u,(size_t)n*512u); return e; }
 static int c_write(struct blkdev *d,uint64_t lba,uint32_t n,const void *b)
 { int e=blkdev_range(d,lba,n); if (!e) memcpy(c_disk+lba*512u,b,(size_t)n*512u); return e; }
-static int c_flush(struct blkdev *d) { (void)d; return 0; }
+static unsigned c_flushes;
+static int c_flush(struct blkdev *d) { (void)d; c_flushes++; return 0; }
 static struct blkdev CPROV={.read=c_read,.write=c_write,.flush=c_flush,.capacity=C_SECTORS,.sector_size=512,
-    .write_cache_state=BLKDEV_CACHE_DISABLED,.logical=true};
+    .write_cache_state=BLKDEV_CACHE_ENABLED,.logical=true};
 static void c_format(void)
 {
     const unsigned fat_sectors=C_SECTORS/256u; memset(c_disk,0,sizeof(c_disk)); uint8_t *b=c_disk;
@@ -103,6 +104,7 @@ static void c_format(void)
     for (unsigned i=0;i<2;i++) { fs_wr16(c_disk+(1+i*fat_sectors)*512,0xfff8); fs_wr16(c_disk+(1+i*fat_sectors)*512+2,0xffff); }
 }
 static struct vfs_table *host;           /* the native table D:/E: views use */
+static struct vfs_table vm_native;       /* production: a subject-bound table per VM */
 static struct dos_file_volume cvol;
 static struct dos_unified U;
 static struct dfv2_ifs IFS;
@@ -110,13 +112,14 @@ static struct dfv2_backend BACK;
 static struct dos_identity VMID;
 static struct dos_host_gate GATE;
 static bool e_present;
+static unsigned e_native=3;              /* fx-acc28: E: may be the CD */
 static int h_mount(void *a,struct dfv2_ifs *s)
 {
     (void)a;
     int e=dos_file_volume_open(&cvol,&cache,&CPROV,true);
     if (!e) e=dfv2_ifs_map(s,2,&cvol.table,2,false);            /* VM-private C: */
-    if (!e) e=dfv2_ifs_map_host(s,3,host,2,&GATE);               /* D: system view */
-    if (!e && e_present) e=dfv2_ifs_map_host(s,4,host,3,&GATE);  /* E: removable */
+    if (!e) e=dfv2_ifs_map_host(s,3,&vm_native,2,&GATE);
+    if (!e && e_present) e=dfv2_ifs_map_host(s,4,&vm_native,e_native,&GATE);
     if (e) (void)dos_file_volume_close(&cvol);
     return e;
 }
@@ -124,10 +127,15 @@ static void h_unmount(void *a,struct dfv2_ifs *s) { (void)a; (void)s; CHECK(!dos
 static void vm_start(struct actor *owner)
 {
     CHECK(!dos_identity_capture(&VMID,&owner->process)); dos_identity_gate(&VMID,&GATE);
+    CHECK(!vfs_table_init(host->vfs,&vm_native,2) && !dos_identity_bind(&VMID,&vm_native));
     memset(guest,0,sizeof(guest)); memset(&U,0,sizeof(U));
     struct dfv2_layout *l=&U.layout;
     l->sda=(struct dos_file_far){0,SDA_SEG}; l->sda_bytes=0x300; l->cds=(struct dos_file_far){0,CDS_SEG};
     l->cds_count=26; l->cds_stride=88; l->sft_count=SFT_SLOTS; l->driver_seg=0x600;
+    l->drive_dpb=(struct dos_file_far){0,0x0700};
+    l->lol=(struct dos_file_far){0,0x0800};
+    l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,SDA_SEG};
+    l->field[DFV2_PSP]=(struct dos_file_far){DFV2_SDA_PSP,SDA_SEG};
     for (unsigned i=0;i<SFT_SLOTS;i++) l->slot[i]=(struct dos_file_far){(uint16_t)(i*59),SFT_SEG};
     uint32_t c=lin(CDS_SEG,2*88); guest[c]='C'; guest[c+1]=':'; guest[c+2]='\\'; put16(c+0x43,0x4000); put16(c+0x4f,2);
     struct dos_file_ops ops={.check=g_check,.read=g_read,.write=g_write,.release=g_release,.wall=g_wall,.monitor=g_wall,
@@ -139,10 +147,54 @@ static void vm_start(struct actor *owner)
     U.staged=0;
     CHECK(IFS.active && IFS.owned==((1u<<2)|(1u<<3)|(e_present ? 1u<<4 : 0)));
     put16(lin(SDA_SEG,DFV2_SDA_PSP),0x60);
+    guest[lin(SDA_SEG,0x16)]=2;
+    /* fx-dosdrive: query the actual FAT16 private C:, FAT32 system D:
+     * and optional removable E: through the live backend. */
+    for (unsigned g=2;g<5;g++) if (IFS.view[g].table && IFS.view[g].table->vfs->volumes[IFS.view[g].drive]) {
+        struct dfv2_call k={.ax=0x3200,.dx=(uint16_t)(g+1)};
+        struct dfv2_critical crit={0};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !(k.ax&255));
+        const uint8_t *b=guest+lin(k.ds,k.bx);
+        struct fat_volume *v=IFS.view[g].table->vfs->volumes[IFS.view[g].drive]; CHECK(v);
+        CHECK(b[0]==g && fs_rd16(b+2)==512 && b[4]==v->spc-1 && b[8]==v->fats && b[0x17]==v->media);
+        CHECK(fs_rd32(b+0x29)==v->data_sector && fs_rd32(b+0x2d)==v->clusters+1);
+        CHECK(fs_rd32(b+0x31)==v->fat_sectors && fs_rd32(b+0x35)==(v->type==32 ? v->root : 0));
+        CHECK(fs_rd16(b+0xd)==(v->type==32 ? 0 : v->clusters+1));
+        if (v->type==32) CHECK(fs_rd16(b+0xf)==0 && fs_rd16(b+0x25)==v->fsinfo && fs_rd16(b+0x27)==v->backup);
+        k=(struct dfv2_call){.ax=0x4409,.bx=(uint16_t)(g+1)};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !(k.dx&0x1000) && (k.dx&0x200));
+        /* Amendment 1: actual FAT32 D: and removable E: BPBs and IDs,
+         * over the original gates, without metadata mutation authority. */
+        uint8_t *packet=guest+lin(DATA_SEG,0);
+        memset(packet,0xa5,96); packet[0]=0;
+        k=(struct dfv2_call){.ax=0x440d,.bx=(uint16_t)(g+1),.cx=v->type==32 ? 0x4860 : 0x0860,.ds=DATA_SEG};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        CHECK(fs_rd16(packet+7)==512 && packet[9]==v->spc && packet[12]==v->fats && packet[17]==v->media);
+        CHECK(fs_rd16(packet+10)==v->reserved && fs_rd16(packet+13)==v->root_entries);
+        CHECK(fs_rd16(packet+2)==((g==4 && e_native==3) ? 0 : 1));
+        if (v->type==32) {
+            CHECK(fs_rd16(packet+18)==0 && fs_rd32(packet+32)==v->fat_sectors && fs_rd32(packet+40)==v->root);
+            CHECK(fs_rd16(packet+44)==v->fsinfo && fs_rd16(packet+46)==v->backup);
+            CHECK(packet[92]==0xa5);
+            for (unsigned i=60;i<92;i++) CHECK(!packet[i]);
+        } else CHECK(packet[32]==0xa5);
+        memset(packet,0,25);
+        k=(struct dfv2_call){.ax=0x440d,.bx=(uint16_t)(g+1),.cx=0x0866,.ds=DATA_SEG};
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        CHECK(fs_rd32(packet+2)==v->volume_serial && !memcmp(packet+17,v->type==32 ? "FAT32   " : "FAT16   ",8));
+        uint8_t id[25]; memcpy(id,packet,25); memset(packet,0,25);
+        k.ax=0x6900; k.cx=0x1234;
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==0x1234);
+        CHECK(!memcmp(id,packet,25));
+        k.ax=0x6901;
+        CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5);
+        CHECK(!memcmp(id,packet,25));
+    }
 }
 static void vm_stop(void)
 {
     BACK.destroy(BACK.arg); CHECK(!dfv2_ifs_held(&IFS) && !IFS.mounted);
+    vfs_table_destroy(&vm_native);
     dos_identity_release(&VMID);
     host->request=0; host->owner=0;   /* production gives each VM its own native table */
 }
@@ -224,6 +276,8 @@ static void record_profile(struct owner_store *owners,unsigned index,const struc
 
 static struct actor alice,bob,admin,guest_actor;
 static char a_alias[16],b_alias[16];
+static bool identity_native;
+bool native_layout_active(void) { return identity_native; }
 
 static void test_identity_capture(void)
 {
@@ -269,7 +323,17 @@ static void test_identity_capture(void)
     boot.subject.session->refs++; boot.process=(struct process){.pid=950,.state=PROC_LIVE,.subject=&boot.subject}; boot.session=sid;
     CHECK(!dos_identity_capture(&id,&boot.process) && id.admin && !id.profile[0]);
     CHECK(!dos_identity_root(&id,DOS_ROOT_STORE,root,sizeof(root)) && !strcmp(root,DOS_SAVE_ROOT));
-    dos_identity_release(&id); logoff(&boot);
+    dos_identity_release(&id);
+    identity_native=true;
+    CHECK(dos_identity_capture(&id,&boot.process)==-EACCES && !id.subject);
+    CHECK(boot.subject.refs==1);
+    struct dos_identity internal;dos_identity_internal(&internal);
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_STORE,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\System\\Temp\\DOS\\Saves"));
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_SCRATCH,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\System\\Temp\\DOS"));
+    CHECK(!dos_identity_root(&internal,DOS_ROOT_EXPORT,root,sizeof(root)) && !strcmp(root,"C:\\CiukiOS\\Shared\\Documents\\Saves"));
+    CHECK(!dos_identity_export_name(&internal,"C:\\CiukiOS\\Shared\\Documents\\Saves\\G1-0",name) && !strcmp(name,"Shared\\Documents\\Saves\\G1-0"));
+    dos_identity_release(&internal);
+    identity_native=false;logoff(&boot);
     c=credential_of(&BOB); none.uid=1001; CHECK(!session_reserve(&c,&none,&sid));
     struct actor plain={.subject={.credential=session_find(sid)->credential,.session=session_find(sid),.refs=1,.live=true}};
     plain.subject.session->refs++; plain.process=(struct process){.pid=951,.state=PROC_LIVE,.subject=&plain.subject}; plain.session=sid;
@@ -278,6 +342,60 @@ static void test_identity_capture(void)
     puts("H06 identity: PASS (interactive session only, retained-root profile locations, own reference/copy, owner = credential+live session, revocation at logoff, Guest own profile, bootstrap legacy, Standard without profile refused)");
 }
 
+static struct dfv2_call identity_lfn(uint16_t ax,const char *name,uint16_t bx,uint16_t cx)
+{
+    if (name) { CHECK(strlen(name)<256); strcpy((char *)guest+lin(DATA_SEG,0),name); }
+    struct dfv2_call k={.ax=ax,.ds=DATA_SEG,.es=DATA_SEG,.di=0x200,.bx=bx,.cx=cx,.si=ax==0x7160 ? 0 : 1};
+    struct dfv2_critical c={0};
+    CHECK(BACK.request(BACK.arg,DFV2_ROLE_DIRECT,&k,&c)==DOS_FILE_DONE && !c.raise);
+    return k;
+}
+static void identity_lfn_views(void)
+{
+    char name[256];
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s\\..\\%s\\PRIVATE.TXT",b_alias,a_alias);
+    struct dfv2_call k=identity_lfn(0x7143,name,0,0); CHECK((k.flags&1) && k.ax==5);
+    k=identity_lfn(0x7160,name,0,2); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s\\PRIVATE.TXT",b_alias);
+    k=identity_lfn(0x7143,name,0,0); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s\\*",b_alias);
+    k=identity_lfn(0x714e,name,0,0x37); CHECK((k.flags&1) && k.ax==5);
+    /* An authorized parent with no matching leaf still retains then drops
+     * its namespace reference. Repeat after warming the resolver. */
+    k=identity_lfn(0x714e,"D:\\WINDOWS\\PROFILES\\NoSuchLongFile*",0,0x37);
+    CHECK((k.flags&1) && k.ax==18);
+    const struct dos_host_gate *parent_gate=IFS.view[3].gate; void *parent_ref=0;
+    CHECK(!parent_gate->retain(parent_gate,IFS.view[3].table,"C:\\WINDOWS\\PROFILES",POLICY_READ,-1,&parent_ref));
+    uint32_t before_refs=((struct px_node *)parent_ref)->refs;
+    unsigned before_pages=pages_used,before_heap=heap_blocks;
+    for (unsigned i=0;i<32;i++) {
+        k=identity_lfn(0x714e,"D:\\WINDOWS\\PROFILES\\NoSuchLongFile*",0,0x37);
+        CHECK((k.flags&1) && k.ax==18 && pages_used==before_pages && heap_blocks==before_heap);
+        CHECK(((struct px_node *)parent_ref)->refs==before_refs);
+    }
+    parent_gate->release(parent_gate,IFS.view[3].table,parent_ref);
+    unsigned held=dfv2_ifs_held(&IFS);
+    k=identity_lfn(0x714e,"D:\\WINDOWS\\PROFILES\\*",0,0x37); CHECK(!(k.flags&1));
+    uint16_t handle=k.ax; unsigned seen=0;
+    while (!(k.flags&1)) {
+        const char *longname=(char *)guest+lin(DATA_SEG,0x200+0x2c);
+        CHECK(strcmp(longname,BOB.root+18) && strcmp(longname,ADMIN.root+18));
+        seen++; CHECK(seen<=3); k=identity_lfn(0x714f,0,handle,0);
+    }
+    CHECK(k.ax==18 && seen==3);
+    k=identity_lfn(0x71a1,0,handle,0); CHECK(!(k.flags&1) && dfv2_ifs_held(&IFS)==held);
+    k=identity_lfn(0x7143,"D:\\WINDOWS\\WIN.INI",0,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x7143,"D:\\WINDOWS\\WIN.INI",1,0); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s",b_alias);
+    k=identity_lfn(0x71aa,name,24,0); CHECK((k.flags&1) && k.ax==5);
+    snprintf(name,sizeof(name),"D:\\WINDOWS\\PROFILES\\%s",a_alias);
+    k=identity_lfn(0x71aa,name,24,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x7143,"X:\\PRIVATE.TXT",0,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x7139,"X:\\Own Directory",0,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x713a,"X:\\Own Directory",0,0); CHECK(!(k.flags&1));
+    k=identity_lfn(0x71aa,0,0x118,0); CHECK(!(k.flags&1));
+    puts("fx-lfn identity: PASS protected ancestors, long/short name filtering, FindClose and metadata policy");
+}
 static void test_host_views(void)
 {
     char text[128],names[512],path[160];
@@ -305,6 +423,7 @@ static void test_host_views(void)
     CHECK(!dos_list("D:\\WINDOWS\\PROFILES\\*.*",names,sizeof(names)));
     char expect[64]; snprintf(expect,sizeof(expect),". .. %s",a_alias);
     CHECK(!strcmp(names,expect) && IFS.stats.hidden>=hidden+2);
+    identity_lfn_views();
     CHECK(!dos_list("D:\\SYSTEM\\*.*",names,sizeof(names)) && !strstr(names,"SECURITY"));
     CHECK(dos_open("D:\\SYSTEM\\SECURITY\\ACCOUNTS.DB",2)==5);
     /* Public system content stays readable; D: is never writable, including
@@ -316,13 +435,35 @@ static void test_host_views(void)
     CHECK(ifs(0x1106,0,0,3)==5 && dfv2_ifs_held(&IFS)==held-1);
     CHECK(!vfs_stat(host,"C:\\Windows\\WIN.INI",&after) && after.times.write_date==before.times.write_date &&
           after.times.write_time==before.times.write_time);
-    CHECK(dos_create("D:\\WINDOWS\\PROFILES\\NEW.TXT",4)==5 && dos_create("D:\\NEW.TXT",4)==5);
+    CHECK(dos_create("D:\\WINDOWS\\PROFILES\\NEW.TXT",4)==5);
     snprintf(path,sizeof(path),"D:\\WINDOWS\\PROFILES\\%s\\NEW.TXT",a_alias);
-    CHECK(dos_create(path,4)==5 && dos_path(0x1103,"D:\\WORK")==5 && dos_path(0x1113,"D:\\WINDOWS\\WIN.INI")==5);
+    CHECK(!dos_create(path,4) && !dos_write(4,"from DOS"));
+    char native[160]; snprintf(native,sizeof(native),"C:%s",path+2);
+    struct fat_entry visible; CHECK(!vfs_stat(host,native,&visible) && visible.size==8);
+    int live=vfs_open(host,native,VFS_READ,VFS_DENY_NONE,0); CHECK(live>=0); size_t got=0;
+    CHECK(!vfs_read(host,live,text,sizeof(text),&got) && got==8 && !memcmp(text,"from DOS",8));
+    CHECK(!vfs_close(host,live) && !ifs(0x1106,0,0,4));
+    CHECK(!dos_open(path,4)); file_put(native,"from Files");
+    CHECK(!dos_read(4,32,text) && !strcmp(text,"from Files") && !ifs(0x1106,0,0,4));
+    char renamed[160]; snprintf(renamed,sizeof(renamed),"D:\\WINDOWS\\PROFILES\\%s\\MOVED.TXT",a_alias);
+    fn1(path); memcpy(guest+lin(SDA_SEG,DFV2_SDA_FN2),renamed,strlen(renamed)+1);
+    CHECK(!ifs(0x1111,0,0,0) && vfs_stat(host,native,&visible)==-FS_ENOENT);
+    CHECK(!dos_path(0x1113,renamed));
+    snprintf(path,sizeof(path),"D:\\WINDOWS\\PROFILES\\%s\\NEWDIR",a_alias);
+    CHECK(!dos_path(0x1103,path) && !dos_path(0x1101,path));
+    CHECK(dos_path(0x1103,"D:\\SYSTEM\\DENIED")==5 && dos_path(0x1113,"D:\\WINDOWS\\WIN.INI")==5);
     /* The private C: is the VM's own FAT16: short work/temp paths, writable,
      * never the host system volume. */
     CHECK(!dos_path(0x1103,"C:\\WORK") && !dos_path(0x1103,"C:\\TEMP"));
-    CHECK(!dos_create("C:\\TEMP\\SETUP.TMP",5) && !dos_write(5,"extracted") && last_cx==9 && !ifs(0x1106,0,0,5));
+    CHECK(!dos_create("C:\\TEMP\\SETUP.TMP",5) && !dos_write(5,"extracted") && last_cx==9);
+    unsigned close_flushes=c_flushes;
+    /* Guest metadata cannot suppress the native dirty bit. Non-final DOS
+     * handle/FCB close commits before decrementing the guest SFT count. */
+    uint32_t private_sft=lin(SFT_SEG,5*59);
+    put16(private_sft,2); put16(private_sft+5,(uint16_t)(get16(private_sft+5)|0x40));
+    CHECK(!ifs(0x1106,0,0,5) && c_flushes>close_flushes && get16(private_sft)==1);
+    close_flushes=c_flushes;
+    CHECK(!ifs(0x1106,0,0,5) && c_flushes==close_flushes);
     CHECK(!dos_open("C:\\TEMP\\SETUP.TMP",5) && !dos_read(5,32,text) && !strcmp(text,"extracted") && !ifs(0x1106,0,0,5));
     struct fat_entry entry; CHECK(vfs_stat(host,"C:\\TEMP\\SETUP.TMP",&entry)==-FS_ENOENT && vfs_stat(host,"C:\\WORK",&entry)==-FS_ENOENT);
     /* Revocation: a handle opened while ACTIVE reads nothing after logoff. */
@@ -336,23 +477,48 @@ static void test_host_views(void)
     logon(&admin,&ADMIN,3); c_format(); vm_start(&admin);
     snprintf(path,sizeof(path),"D:\\WINDOWS\\PROFILES\\%s\\PRIVATE.TXT",b_alias);
     CHECK(!dos_open(path,1) && !dos_read(1,64,text) && !strcmp(text,"bob private") && !ifs(0x1106,0,0,1));
-    CHECK(dos_open("D:\\SYSTEM\\SECURITY\\ACCOUNTS.DB",2)==5 && dos_create("D:\\ADMIN.TXT",2)==5);
+    CHECK(dos_open("D:\\SYSTEM\\SECURITY\\ACCOUNTS.DB",2)==5);
+    CHECK(!dos_create("D:\\ADMIN.TXT",2) && !ifs(0x1106,0,0,2) && !dos_path(0x1113,"D:\\ADMIN.TXT"));
     CHECK(!dos_list("D:\\SYSTEM\\*.*",names,sizeof(names)) && !strstr(names,"SECURITY"));
     vm_stop(); logoff(&admin);
-    puts("H06 D: view: PASS (own alias readable, other profile/secret denied with DOS 5 and no native open, unauthorized ancestor not collapsed, filtered 8.3 enumeration, read-only, private C:\\WORK/C:\\TEMP not on the host, per-transfer revocation at logoff, administrator scope)");
+    puts("H06 D: view: PASS (own alias read/write/create/rename/delete/mkdir, immediate native/DOS coherence, foreign profile/secret/sealed denial with DOS 5, filtered 8.3 names, private C:\\WORK/C:\\TEMP, revocation at logoff, administrator scope)");
 }
 
+static void test_host_e_policy(void)
+{
+    /* Exercise E:'s mapper on a managed volume as well: permissions belong
+     * to the native object, irrespective of the guest drive letter. */
+    e_present=true; e_native=2; logon(&alice,&ALICE,1); c_format(); vm_start(&alice);
+    char path[160],to[160],native[160];
+    snprintf(path,sizeof(path),"E:\\WINDOWS\\PROFILES\\%s\\EFILE.TXT",a_alias);
+    snprintf(to,sizeof(to),"E:\\WINDOWS\\PROFILES\\%s\\EFILE.DAT",a_alias);
+    CHECK(!dos_create(path,2) && !dos_write(2,"shared E") && !ifs(0x1106,0,0,2));
+    snprintf(native,sizeof(native),"C:%s",path+2); struct fat_entry visible;
+    CHECK(!vfs_stat(host,native,&visible) && visible.size==8);
+    fn1(path); memcpy(guest+lin(SDA_SEG,DFV2_SDA_FN2),to,strlen(to)+1);
+    CHECK(!ifs(0x1111,0,0,0) && !dos_path(0x1113,to));
+    snprintf(path,sizeof(path),"E:\\WINDOWS\\PROFILES\\%s\\EDIR",a_alias);
+    CHECK(!dos_path(0x1103,path) && !dos_path(0x1101,path));
+    CHECK(dos_create("E:\\WINDOWS\\WIN.INI",2)==5 && dos_path(0x1113,"E:\\WINDOWS\\WIN.INI")==5);
+    CHECK(dos_path(0x1103,"E:\\SYSTEM\\DENIED")==5 && dos_open("E:\\SYSTEM\\SECURITY\\ACCOUNTS.DB",2)==5);
+    fn1("E:\\WINDOWS\\WIN.INI"); memcpy(guest+lin(SDA_SEG,DFV2_SDA_FN2),"E:\\WINDOWS\\EVIL.INI",20);
+    CHECK(ifs(0x1111,0,0,0)==5);
+    vm_stop(); logoff(&alice); e_present=false; e_native=3;
+    puts("PASS fx-dosrebase E: managed-object write/create/delete/rename/mkdir policy, sealed/secret refusal");
+}
 static void test_removable_view(void)
 {
     char text[64],names[256];
     /* E: present, its volume not yet bound: an unmanaged removable volume
      * (user-security-kernel.md rule table, "Unmanaged removable"; the k03
-     * resolver's unmanaged_check). The live session reads; the read-only
-     * provider still never writes. */
+     * resolver's unmanaged_check). A Standard session reads and writes. */
+    unsigned saved_flags=vfs.drive_flags[3]; vfs.drive_flags[3]|=VFS_DRIVE_REMOVABLE;
     e_present=true; logon(&bob,&BOB,2); c_format(); vm_start(&bob);
     CHECK(!dos_open("E:\\SHORT.BIN",1) && !dos_read(1,4,text) && !ifs(0x1106,0,0,1));
     CHECK(!dos_list("E:\\*.*",names,sizeof(names)) && strstr(names,"SHORT.BIN"));
-    CHECK(dos_create("E:\\BOB.TXT",2)==5 && dos_path(0x1103,"E:\\DIR")==5);
+    CHECK(!dos_create("E:\\BOB.TXT",2) && !dos_write(2,"host E") && !ifs(0x1106,0,0,2));
+    struct fat_entry visible; CHECK(!vfs_stat(host,"D:\\BOB.TXT",&visible) && visible.size==6);
+    CHECK(!dos_path(0x1113,"E:\\BOB.TXT") && !dos_path(0x1103,"E:\\DIR") && !dos_path(0x1101,"E:\\DIR"));
     vm_stop();
     struct policy_volume *removable=calloc(1,sizeof(*removable)); CHECK(removable);
     CHECK(!policy_init(removable,33,3,false,true,false,0));
@@ -360,14 +526,47 @@ static void test_removable_view(void)
     c_format(); vm_start(&bob);
     CHECK(!dos_open("E:\\SHORT.BIN",1) && !dos_read(1,4,text) && !ifs(0x1106,0,0,1));
     CHECK(!dos_list("E:\\*.*",names,sizeof(names)) && strstr(names,"SHORT.BIN"));
-    /* Security never widens the read-only removable provider. */
-    CHECK(dos_create("E:\\BOB.TXT",2)==5 && dos_path(0x1103,"E:\\DIR")==5);
+    /* The bound removable policy also permits Standard writes. */
+    CHECK(!dos_create("E:\\BOB.TXT",2) && !ifs(0x1106,0,0,2) && !dos_path(0x1113,"E:\\BOB.TXT"));
+    CHECK(!dos_path(0x1103,"E:\\DIR") && !dos_path(0x1101,"E:\\DIR"));
     vm_stop(); logoff(&bob);
     logon(&guest_actor,&GUEST,4); c_format(); vm_start(&guest_actor);
     CHECK(!dos_open("E:\\SHORT.BIN",1) && !ifs(0x1106,0,0,1) && dos_create("E:\\GUEST.TXT",2)==5);
     vm_stop(); logoff(&guest_actor);
-    vfs_lock(&vfs,0); policy_unbind_locked(&vfs,3); vfs_unlock(&vfs); free(removable); e_present=false;
-    puts("H06 E: view: PASS (unbound removable readable by the live session, bound removable read for Standard/Guest, read-only provider never widened)");
+    vfs_lock(&vfs,0); policy_unbind_locked(&vfs,3); vfs_unlock(&vfs); free(removable); e_present=false; vfs.drive_flags[3]=saved_flags;
+    puts("H06 E: view: PASS (unbound/bound removable Standard read/write/create/delete/mkdir, Guest read-only)");
+}
+
+/* fx-acc28: a CD as the DOS session's E: (dos_file_vm.c dos_e_drive): the
+ * ISO 9660 fs_ro volume opens through the identity gate and lists per directory through the live
+ * IFS; every mutation is DOS error 5, including the rename an Apogee/3D
+ * Realms zip-sfx INSTALL.EXE performs on its own archive (so the recipe
+ * copies the media to C: first). */
+static FILE *optical_file;
+static int optical_read(struct blkdev *b,uint64_t lba,uint32_t count,void *out)
+{
+    int e=blkdev_range(b,lba,count); if (e) return e;
+    return fseek(optical_file,(long)(lba*2048),SEEK_SET) || fread(out,2048,count,optical_file)!=count ? -FS_EIO : 0;
+}
+static void test_optical_view(const char *iso)
+{
+    optical_file=fopen(iso,"rb"); CHECK(optical_file);
+    CHECK(!fseek(optical_file,0,SEEK_END)); long size=ftell(optical_file);
+    struct blkdev b={.read=optical_read,.capacity=(uint64_t)size/2048,.sector_size=2048,.media_generation=1};
+    struct fs_ro_volume *ro=calloc(1,sizeof(*ro)); CHECK(ro);
+    CHECK(!fs_ro_mount(ro,&iso9660_ops,&cache,&b,0,b.capacity)); CHECK(!vfs_attach_ro(&vfs,4,ro));
+    char text[64],names[256];
+    e_native=4; e_present=true; logon(&bob,&BOB,2); c_format(); vm_start(&bob);
+    CHECK(!dos_open("E:\\SW\\README.TXT",1) && !dos_read(1,13,text) && !strncmp(text,"Ciuki CD seed",13) && !ifs(0x1106,0,0,1));
+    /* The root search stays live in its slot: a second search with the same
+     * pattern in another CD directory must not resume the root's. */
+    CHECK(!dos_list("E:\\*.*",names,sizeof(names)) && !strcmp(names,"SW"));
+    CHECK(!dos_list("E:\\SW\\*.*",names,sizeof(names)) && strstr(names,"SWSW12.SHR") && strstr(names,"README.TXT"));
+    CHECK(dos_create("E:\\SW\\NEW.TXT",2)==5 && dos_path(0x1103,"E:\\DIR")==5 && dos_path(0x1113,"E:\\SW\\SWSW12.SHR")==5);
+    vm_stop(); logoff(&bob);
+    e_present=false; e_native=3;
+    CHECK(!vfs_detach(&vfs,4)); free(ro); fclose(optical_file); optical_file=0;
+    puts("H06 E: CD view: PASS (ISO 9660 opened through the identity gate, read and listed per directory by the live session; create, mkdir and delete refused with DOS 5)");
 }
 
 static void test_gate_swap(void)
@@ -415,6 +614,17 @@ static void test_private_stores(void)
     uint8_t got[512]; CHECK(dos_save_read(&save,100,got)==-FS_ENOENT);
     dos_save_release(&save); CHECK(!vfs_close(host,file.fd));
     CHECK(gate.check(&gate,host,cow_a,POLICY_READ)==-FS_EACCES);           /* Bob: Alice's overlay */
+    /* A real subject-bound table must propagate Bob's refused store open,
+     * rather than classify the authorization denial as another DOS window. */
+    struct vfs_table refused; CHECK(!vfs_table_init(host->vfs,&refused,2));
+    CHECK(!dos_identity_bind(&b,&refused));
+    char alice_root[DOS_IDENTITY_PATH];
+    size_t root_bytes=(size_t)(strrchr(cow_a,'\\')-cow_a);
+    CHECK(root_bytes<sizeof(alice_root)); memcpy(alice_root,cow_a,root_bytes); alice_root[root_bytes]=0;
+    struct dos_save denied={0}; struct dos_save_file denied_file={.table=&refused};
+    CHECK(dos_save_store_open(&denied_file,&denied,&title,alice_root,path,&archived)==-FS_EACCES);
+    CHECK(denied_file.fd<0 && !denied.index_pages && !archived);
+    vfs_table_destroy(&refused);
     dos_identity_release(&b); logoff(&bob);
     logon(&guest_actor,&GUEST,4); struct dos_identity g; CHECK(!dos_identity_capture(&g,&guest_actor.process));
     dos_identity_gate(&g,&gate); CHECK(gate.check(&gate,host,cow_a,POLICY_READ)==-FS_EACCES);
@@ -431,6 +641,53 @@ static void test_private_stores(void)
     dos_save_release(&save); CHECK(!vfs_close(host,file.fd));
     dos_identity_release(&a); logoff(&alice);
     puts("H06 stores: PASS (Alice/Bob separate COW under their own profiles, persistence across sessions, Bob/Guest denied Alice's overlay, administrator file management)");
+}
+
+/* fx-acc12 B: the VM's own subject-bound table (dosvm_disk.c desktop-c
+ * step) reopens an existing desktop C: journal whose file is longer than
+ * its last commit: the zero capacity vfs_journal_write leaves (the kernel's
+ * title removal writes so) or an uncommitted tail of a forced end. Replay
+ * trims that tail; before fx-acc12 it went through the SYSTEM-only
+ * vfs_pagefile_trim and every such reopen failed with EACCES. */
+static int desktop_open(struct dos_identity *id,struct vfs_table *t,struct dos_save *save,struct dos_save_file *file,
+                        char root[DOS_IDENTITY_PATH],char path[DOS_SAVE_PATH])
+{
+    struct dos_save_identity desk={.game=DOS_SAVE_DESKTOP,.kernel=2}; memset(desk.base,'b',64); desk.base[64]=0;
+    unsigned archived=0; *save=(struct dos_save){0}; *file=(struct dos_save_file){.table=t};
+    CHECK(!vfs_table_init(host->vfs,t,2) && !dos_identity_bind(id,t));
+    CHECK(!dos_identity_root(id,DOS_ROOT_STORE,root,DOS_IDENTITY_PATH) && !dos_identity_prepare(id,t,DOS_ROOT_STORE));
+    int e=dos_save_store_open(file,save,&desk,root,path,&archived);
+    if (e) printf("fx-acc12 desktop reopen: store open error %d\n",e);
+    CHECK(!archived);
+    return e;
+}
+static void journal_close(struct vfs_table *t,struct dos_save *save,struct dos_save_file *file)
+{ dos_save_release(save); CHECK(!vfs_close(t,file->fd)); vfs_table_destroy(t); }
+static uint32_t journal_bytes(const char *path)
+{ struct fat_entry e; CHECK(!vfs_stat(host,path,&e)); return e.size; }
+static void test_desktop_reopen(void)
+{
+    static struct dos_save save; struct dos_save_file file; struct vfs_table t;
+    char root[DOS_IDENTITY_PATH],path[DOS_SAVE_PATH]; uint8_t sector[512],got[512]; memset(sector,0x6b,sizeof(sector));
+    logon(&alice,&ALICE,1); struct dos_identity a; CHECK(!dos_identity_capture(&a,&alice.process));
+    CHECK(!desktop_open(&a,&t,&save,&file,root,path));
+    CHECK(!dos_save_write(&save,200,sector) && !dos_save_commit(&save,true));
+    uint32_t committed=save.committed; journal_close(&t,&save,&file);
+    CHECK(journal_bytes(path)>committed);            /* zero capacity past the commit */
+    /* The next DOS Box of the same session trims it and sees the record. */
+    CHECK(!desktop_open(&a,&t,&save,&file,root,path)); CHECK(save.rows==1);
+    CHECK(!dos_save_read(&save,200,got) && !memcmp(got,sector,512)); CHECK(journal_bytes(path)==committed);
+    /* A forced end: a record written, never committed. */
+    sector[0]=0x6c; CHECK(!dos_save_write(&save,201,sector)); journal_close(&t,&save,&file);
+    CHECK(journal_bytes(path)>committed);
+    dos_identity_release(&a); logoff(&alice);
+    /* A new logon (restart): the replay drops the uncommitted tail. */
+    logon(&alice,&ALICE,1); CHECK(!dos_identity_capture(&a,&alice.process));
+    CHECK(!desktop_open(&a,&t,&save,&file,root,path)); CHECK(save.rows==1 && save.recovered_bytes>=512);
+    CHECK(dos_save_read(&save,201,got)==-FS_ENOENT && journal_bytes(path)==committed);
+    journal_close(&t,&save,&file);
+    dos_identity_release(&a); logoff(&alice);
+    puts("fx-acc12 desktop reopen: PASS (user-bound journal with zero capacity or an uncommitted tail reopens in the same and a later session)");
 }
 
 #ifdef CIUKI_POLICY_COVERAGE
@@ -500,7 +757,7 @@ static void h13_dos(void)
         h13_refused("system log",0x1116,"D:\\SYSTEM\\LOGS\\BOOT.LOG",1);
         h13_refused("machine hive",0x1116,"D:\\WINDOWS\\USER.CRG",1);
         h13_refused("security folder",0x1105,"D:\\SYSTEM\\SECURITY",0);
-        /* The sealed boot/service set (D: is read-only for every VM). */
+        /* The sealed boot/service set remains protected on writable D:. */
         static const char *const sealed[]={"D:\\SYSTEM\\VMM.ELF","D:\\SYSTEM\\BOOT.CFG","D:\\SYSTEM\\SERVICES\\LOGON.ELF"};
         for (unsigned i=0;i<3;i++) {
             h13_refused("sealed delete",0x1113,sealed[i],0); h13_refused("sealed create",0x1117,sealed[i],4);
@@ -517,7 +774,7 @@ static void h13_dos(void)
 #endif
 int main(int argc,char **argv)
 {
-    CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
+    CHECK(argc==3 || argc==4); setvbuf(stdout,0,_IONBF,0);
     ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); controller.state=T_RUNNING; g_current=&controller; proc_init();
     CHECK(!fake_open(&disk[0],argv[1]) && !fake_open(&disk[1],argv[2])); disk[0].undo_enabled=disk[1].undo_enabled=true;
     CHECK(!cache_init(&cache,0)); vfs_init(&vfs);
@@ -544,9 +801,12 @@ int main(int argc,char **argv)
     CHECK(!owner_security_bind(owners));
     test_identity_capture();
     test_host_views();
+    test_host_e_policy();
     test_removable_view();
+    if (argc==4) test_optical_view(argv[3]);
     test_gate_swap();
     test_private_stores();
+    test_desktop_reopen();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_dos();   /* sec-k08 */
 #endif

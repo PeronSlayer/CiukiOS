@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 #include <ciuki/kheap_limits.h>
 #ifdef APP_GATE_KHEAP_LEDGER_TEST
 #include <stdio.h>
@@ -61,6 +62,9 @@ void panic(const char *fmt, ...) { (void)fmt; abort(); }
 bool clock_fat_utc(uint16_t date, uint16_t time, int64_t *seconds)
 { (void)date; (void)time; *seconds=0; return false; }
 int fat_unmount(struct fat_volume *volume) { volume->mounted=false; return 0; }
+/* posixpath.c stamps ctime when a legacy entry changes (fx-diskmgmt2). */
+int file_clock_now(uint32_t clock, const struct process *p, struct ciuki_timespec *out)
+{ (void)clock; (void)p; *out=(struct ciuki_timespec){0}; return 0; }
 #include "../../../src/kernel/proc/posixpath.c"
 int main(void)
 {
@@ -70,6 +74,12 @@ int main(void)
     if (vfs_attach(&vfs,2,&volume) || files_attach(&vfs,&space)) abort();
     struct file_ledger before, after, detached;
     files_snapshot(space,&before);
+    /* fx-mesasavage's two resident identities account for the baseline
+     * increase; neither is an extra lookup allocation or an orphan. */
+    if (!space->dri || !space->drm || space->dri->parent != space->dev ||
+        space->drm->parent != space->dri || space->dri->kind != PX_DEV ||
+        space->drm->kind != PX_DRM || strcmp(space->dri->entry.name,"dri") ||
+        strcmp(space->drm->entry.name,"card0")) abort();
     /* Same node creation/reuse used by a file lookup in the gate; no open
      * references survive. Repeated lookups must reuse the named identity. */
     struct fat_entry entry = {.parent=2,.index=7};
@@ -266,6 +276,11 @@ int supervisor_spawn_standin(struct process *owner, struct process **out)
     const char *argv[]={"desktop",0};
     int result=supervisor_spawn("/Programs/desktop",argv,0,true,out); (*out)->ppid=owner->pid; return result;
 }
+/* fx-acc28: the probe provisions the system volume through the sealed
+ * ACCOUNT service after its write gate. This controller model links no
+ * owner_system, for which the production helper (proc/supervisor.c) is a
+ * no-op that returns 0 before touching any process or clock. */
+int supervisor_probe_system_volume(void) { return 0; }
 static void output(unsigned stream, const char *text)
 {
     /* Exercise tokens split across writes; the real observer binds the task. */

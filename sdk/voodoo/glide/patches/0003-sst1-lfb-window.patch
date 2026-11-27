@@ -1,0 +1,56 @@
+CiukiOS listed change to Glide3x (sezero/glide 2f226f0f9225ce8ee83e6a4a7042981e719d19ee),
+2026-11-25, fx-voodoo12 round 2; see sdk/voodoo/glide/PATCHES.md.
+Glide3x sst1: grLfbLock asks the glue whether a direct lock can be reproduced
+exactly before any register write and reports the lock's result; grLfbUnlock
+hands the stores made through the LFB pointer to the glue.
+
+--- a/glide3x/sst1/glide3/src/glfb.c
++++ b/glide3x/sst1/glide3/src/glfb.c
+@@ -1,3 +1,8 @@
++/* CiukiOS listed change, 2026-11-25 (sdk/voodoo/glide/PATCHES.md, patch 0003):
++ * grLfbLock/grLfbUnlock call the CiukiOS LFB window hooks under CIUKI_GLIDE_SEAM.
++ * Notice required by the 3DFX GLIDE Source Code General Public License,
++ * section 3.2(d): this file was changed by the CiukiOS project on the date
++ * above; the change is listed in sdk/voodoo/glide/PATCHES.md. */
+ /*
+ ** THIS SOFTWARE IS SUBJECT TO COPYRIGHT PROTECTION AND IS OFFERED ONLY
+ ** PURSUANT TO THE 3DFX GLIDE GENERAL PUBLIC LICENSE. THERE IS NO RIGHT
+@@ -165,6 +170,13 @@
+ 
+   lockIdle = !(type & GR_LFB_NOIDLE);
+   type = type & ~(GR_LFB_NOIDLE);
++#ifdef CIUKI_GLIDE_SEAM
++  /* CiukiOS (notice at the top of this file): a direct lock the glue cannot
++   * reproduce exactly is refused before any register is written. */
++  if (!ciuki_glide_lfb_allowed(type, buffer, writeMode, origin, pixelPipeline, 0)) {
++    GR_RETURN(FXFALSE);
++  }
++#endif /* CIUKI_GLIDE_SEAM */
+   
+ #if ( GLIDE_PLATFORM & GLIDE_HW_SST1 )
+   {
+@@ -445,6 +457,12 @@
+   /* We HAVE to idle on Jr., as out-of-order LFBs are unacceptable */
+   if (lockIdle || (_GlideRoot.hwConfig.SSTs[_GlideRoot.current_sst].type == GR_SSTTYPE_SST96))
+     grFinish();
++#ifdef CIUKI_GLIDE_SEAM
++  /* CiukiOS (notice at the top of this file): on success the LFB window of
++   * the lock holds the locked buffer's pixels (read back through the
++   * kernel); called after every lock attempt the glue allowed. */
++  ciuki_glide_lfb_locked(rv, type, buffer, gc->state.fbi_config.lfbMode, info, 0);
++#endif /* CIUKI_GLIDE_SEAM */
+   GR_RETURN( rv );
+ } /* grLfbLock */
+     
+@@ -486,6 +504,11 @@
+ #if ( GLIDE_PLATFORM & GLIDE_HW_SST1 )  
+   if ( gc->lockPtrs[type] == (FxU32)buffer ) {
+     rval = FXTRUE;
++#ifdef CIUKI_GLIDE_SEAM
++    /* CiukiOS (notice at the top of this file): the stores made through
++     * the lock's LFB pointer go to the kernel as verified records. */
++    ciuki_glide_lfb_unlock(type, buffer, 0);
++#endif /* CIUKI_GLIDE_SEAM */
+ 
+     if ( gc->scanline_interleaved == FXTRUE ) {
+       GR_SET_EXPECTED_SIZE( 12 );

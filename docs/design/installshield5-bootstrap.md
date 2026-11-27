@@ -30,7 +30,11 @@ contains u32 compressed offset, u32 compressed size, u32 expanded size,
 eight reserved bytes, u16 first-name length and bytes, then u16 second-name
 length and bytes. Offsets are absolute. The second names are the runtime
 names: INSTALL.EXE becomes a unique `_INSnnnn._MP`, zdata.dll becomes
-ZDataI51.dll and WUTL95i.DLL becomes _WUTL951.DLL. BOOT16.EXE is unused.
+ZDataI51.dll and WUTL95i.DLL becomes _WUTL951.DLL for the 5.1 engine; the
+5.5/5.76 engine (Worms Armageddon CD) names them ZDATAI5.DLL and _WUTL50.DLL
+and loads ZDATAI5.DLL beside itself, so the bootstrap writes each support DLL
+under its member's runtime name (fx-wormsauto; a plain 8.3 `zdata*.dll` or
+`_wutl*.dll` leaf, nothing else). BOOT16.EXE is unused.
 Validate every directory entry's ranges, names and overlaps, and the three
 used members' expanded sizes and DCL end markers before publishing output.
 The format has no checksum. Bounds are 16 members, 63-byte leaf names,
@@ -333,3 +337,50 @@ disc (`test_is5boot.LocalEngineTests`): the disc menu, install click and
 engine's first dialog in a profile session; the failure box visible and
 recorded with a missing TEMP; the opt-in complete install from the disc menu
 (166 s, 115 files, about 401 MB, the same as the direct `D:\SETUP.EXE` run).
+
+## The original stub first (fx-is5win16, 2026-11-17)
+
+The bootstrap is now the fallback, not the path. An admitted stub runs on
+the Win16 host (the Win16 contract's original-execution gate), which
+expands the engine and writes the handoff files itself; the kernel records
+`[win32] is5 path=win16 pid=N`. The bootstrap starts only when the kernel
+cannot hand the stub to the host (`reason=win16-refused`,
+`win16-member-launch`, `win16-host-missing`) or when the host finds a
+builtin import of the stub or its `_SETUP.DLL` it does not export, or the
+Win16 loader refuses the stub (`reason=missing-import:MODULE.entry`,
+`win16-load-error:N`, recorded once by the host process). The host waits
+for the bootstrap and ends with its exit code, so a waiting CreateProcess
+caller sees the same lifetime as before. Host traces of original stubs
+(1996–97 IS5 versions) show a second handoff form: `_INS0432.INI` with a
+`[CommandLine]` section, or the engine arguments on its command line; the
+original stub writes whichever its version uses. See
+`docs/validation/fx-is5win16.md`.
+
+## The Win16 host on the real kernel (fx-is5win16b, 2026-11-17)
+
+QEMU acceptance showed that no Win16 program had ever started on the real
+kernel: the spawn retained the NE as the process's loader snapshot, ntdll
+loaded it as the EXE and refused it (`pe-signature`, error 193, "SETUP.EXE
+is not a valid Win32 application"). The retained snapshot is now the host
+image the kernel mapped; the image path stays the stub's. The host also takes
+the fallback when it stops before the stub runs, naming the step:
+`reason=win16-host-init:N`, `win16-host-bind:N`, `win16-open-error:N`,
+besides `win16-load-error:N` and `missing-import:MODULE.entry`. See
+`docs/validation/fx-is5win16b.md`.
+
+## The host's LDT and stop records (fx-wormsw16, 2026-11-17)
+
+On the trial machine the Worms Armageddon stub (`D:\Install\install.exe`,
+started by the CD's Setup.exe) ended with exit code 8 and no record: the
+kernel built the host's 1,024-entry LDT table (8 KiB) with `kzalloc`, whose
+small heap refuses requests above 2040 bytes, so `W32_LDT_CREATE` failed
+with 8 for every Win16 host. The tables now come from `w32_alloc`. Every
+stop of the host, for any Win16 program, writes one record before the exit
+or the IS5 fallback:
+`[win32] win16 host-stop reason=STEP:N[:is5] module=NAME pid=P` (steps
+`win16-host-init`, `win16-host-bind`, `win16-open-error`,
+`win16-load-error`, `win16-execute`, `win16-destroy`, `win16-parameters`,
+and `win16-stub-exit:CODE:is5` when an IS5 stub ends without starting its
+32-bit engine). A `win16-execute` failure of an IS5 stub that has not
+started its engine also takes the bootstrap fallback. See
+`docs/validation/fx-wormsw16.md`.

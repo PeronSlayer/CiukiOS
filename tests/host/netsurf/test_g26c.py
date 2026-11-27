@@ -3,12 +3,19 @@ from pathlib import Path
 import os
 import subprocess
 import unittest
+from tests.host.netsurf.test_local import recipe
 ROOT=Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 class BrowserIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if 'CIUKI_NETSURF_BASE' not in os.environ:
+            recipe().build(host=True)
+
     def test_document_printing(self):
         base=Path(os.environ.get('CIUKI_NETSURF_BASE',ROOT/'build/external/netsurf-host'))
-        if not (base/'source/netsurf').is_dir():
-            base=Path('/home/peronslayer/Desktop/CiukiOS/build/external/netsurf-host')
         source=base/'source/netsurf'
         self.assertTrue((source/'include/netsurf/browser_window.h').is_file(),'prepared upstream headers required')
         out=ROOT/'build/host/g26c';out.mkdir(parents=True,exist_ok=True)
@@ -28,13 +35,13 @@ class BrowserIntegration(unittest.TestCase):
         sources=['tests/host/desktop/control_test.c','apps/control/app.c','apps/desktop/power_policy.c',
                  'apps/systools/devctl.c','apps/systools/profiles.c','apps/control/driver_pack_ui.c',
                  'apps/control/display.c','apps/control/fonts.c','sdk/libfont/font.c','apps/libdeskui/text_ttf.c',
-                 'apps/desktop/protocol.c']
+                 'apps/desktop/protocol.c','src/kernel/lib/sha256.c']
         sources += ['apps/desktop/'+name+'.c' for name in ('settings','sounds','wallpaper','image','compositor','theme')]
         sources += ['apps/libdeskui/'+name+'.c' for name in ('draw','widgets','list','menu','dialog','controls','commdlg','textarea','icons','icon_map','iconx','fileicon')]
         subprocess.run(['clang','-std=c17','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',*icons.defines(),
                         '-I'+str(ROOT/'apps/control'),'-I'+str(ROOT/'src/kernel/include'),
-                        '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*ft.includes(),
+                        '-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),*CONTROL_INCLUDES, *ft.includes(),
                         *[str(ROOT/p) for p in sources],str(library),'-pthread','-lm','-o',str(out/'internet')],check=True)
         result=subprocess.run([out/'internet','--internet-only'],capture_output=True,text=True)
         print(result.stdout,end='');self.assertEqual(result.returncode,0,result.stdout+result.stderr)

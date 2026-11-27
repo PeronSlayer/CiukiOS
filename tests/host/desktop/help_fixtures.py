@@ -1,6 +1,8 @@
 """Authored tiny HLP/CHM containers; no proprietary help content."""
 # SPDX-License-Identifier: MIT
 import struct
+import zlib
+import binascii
 
 def u16(n): return struct.pack('<H', n)
 def u32(n): return struct.pack('<I', n)
@@ -25,7 +27,12 @@ def tree(entries, kind=b'z4', multi=False):
         pages.append(u16(size-8-len(data))+u16(len(rows))+u16(0xffff if not i else i-1)+u16(i+1 if i+1<len(leaves) else 0xffff)+data+bytes(size-8-len(data)))
     root=0
     if multi:
-        root=len(pages); pages.append(u16(size-6)+u16(0)+u16(0)+bytes(size-6))
+        # A directory root needs the first key of the second leaf and its
+        # child number. An empty root only reaches leaf zero in Wine's real
+        # B+ tree search, although the native sequential enumerator accepts it.
+        separator=leaves[1][0].split(b'\0',1)[0]+b'\0'+u16(1)
+        root=len(pages)
+        pages.append(u16(size-6-len(separator))+u16(1)+u16(0)+separator+bytes(size-6-len(separator)))
     struct.pack_into('<H',header,26,root)
     struct.pack_into('<H',header,30,len(pages))
     struct.pack_into('<H',header,32,2 if multi else 1)
@@ -35,7 +42,7 @@ def tree(entries, kind=b'z4', multi=False):
 def lz_literals(data):
     return b''.join(b'\0'+data[i:i+8] for i in range(0,len(data),8))
 
-def hlp(phrases40=False, topic_compressed=False):
+def hlp(phrases40=False, topic_compressed=False, rich=False, image_packing=0, keywords=False):
     phrase=b'An authored phrase for the Help parser. '
     text=b'\0'+phrase*4+b'\0\0'
     if phrases40:
@@ -50,6 +57,14 @@ def hlp(phrases40=False, topic_compressed=False):
         encoded=b'\0'+b'\x01\x00'*4+b'\0\0'
     second_text=b'Second topic. A related destination.\0'
     formats=b'\x00\x80'+(bytes([len(text)*2]) if len(text)<128 else u16(len(text)*2+1))+bytes(6)+b'\xe3'+u32(context_hash('second'))+b'\x89\xff'
+    if rich:
+        graphic=b'\x86\x03'+u16(0x8000+4*2)+u16(0)+u16(0)
+        segments=[(b'',b'\x80'+u16(1)),(b'Styled title',b'\x81'),
+                  (b'',b'\x80'+u16(2)),(b'Bold red words',b'\x80'+u16(0)),
+                  (b'',graphic),(b' after bitmap.',b'\x81'),
+                  (b'',b'\xe2'+u32(context_hash('second'))),(b'Popup target',b'\x89'),(b'',b'\xff')]
+        text=b''.join(t+b'\0' for t,_ in segments); encoded=text
+        formats=b'\x00\x80'+bytes([len(text)*2])+bytes(6)+b''.join(f for _,f in segments)
     records=[]
     def record(kind,body,expanded,extra=b''):
         return u32(21+len(extra)+len(body))+u32(expanded)+u32(0)+u32(0)+u32(21+len(extra))+bytes([kind])+extra+body
@@ -68,6 +83,27 @@ def hlp(phrases40=False, topic_compressed=False):
            '|CTXOMAP':u16(2)+u32(41)+u32(0)+u32(42)+u32(len(text)),
            '|KWBTREE':tree([b'Overview\0'+u16(1)+u32(0),b'Second\0'+u16(1)+u32(4)]),
            '|KWDATA':u32(0)+u32(len(text)),**dictionaries}
+    if keywords:
+        # fx-bc-acc1 HP-5: a K keyword on both topics (HELP_KEY shows the Index), an ALink (A) table and a
+        # MULTIKEY table V, as |xWBTREE/|xWDATA (helpdeco helpfile.txt).
+        files['|KWBTREE']=tree([b'Both\0'+u16(2)+u32(8),b'Overview\0'+u16(1)+u32(0),b'Second\0'+u16(1)+u32(4)])
+        files['|KWDATA']=u32(0)+u32(len(text))+u32(0)+u32(len(text))
+        files['|AWBTREE']=tree([b'Anchor\0'+u16(1)+u32(0)])
+        files['|AWDATA']=u32(len(text))
+        files['|VWBTREE']=tree([b'Volume\0'+u16(1)+u32(0)])
+        files['|VWDATA']=u32(len(text))
+    if rich:
+        desc=lambda flags,size,rgb: bytes([flags,size,3])+u16(0)+bytes(rgb)+bytes([255,255,255])
+        files['|FONT']=u16(1)+u16(3)+u16(8)+u16(40)+b'Helv\0'.ljust(32,b'\0')+desc(0,24,(32,32,32))+desc(1,42,(32,32,32))+desc(7,24,(200,20,30))
+        # One uncompressed 24bpp DIB in a bitmap group. Packed unsigned
+        # dimensions and signed topic object length are deliberately separate.
+        pixels=bytes([255,0,0])*4+bytes([0,0,255])*4
+        rle=b'\x00\x00'+bytes([128+len(pixels)])+pixels  # valid zero-length operation
+        encoded_pixels=(pixels,rle,lz_literals(pixels),lz_literals(rle))[image_packing]
+        fields=[96,96,1,24,4,2,0,0,len(encoded_pixels),0]
+        header=bytes([6,image_packing])+b''.join((bytes([v*2]) if i in (2,3) else u16(v*2)) for i,v in enumerate(fields))
+        header+=u32(len(header)+8)+u32(0)
+        files['|bm0']=u16(0x506c)+u16(1)+u32(8)+header+encoded_pixels
     data=bytearray(16); entries=[]
     for name,contents in sorted(files.items()):
         entries.append(name.encode()+b'\0'+u32(len(data)))
@@ -82,17 +118,40 @@ def encint(n):
     while n: out.insert(0,128|(n&127)); n>>=7
     return bytes(out)
 
-def chm(compressed=False):
+def rgba_png():
+    def chunk(kind,data):
+        return struct.pack('>I',len(data))+kind+data+struct.pack('>I',binascii.crc32(kind+data)&0xffffffff)
+    pixels=bytes([255,0,0,128, 0,255,0,255, 0,0,255,255, 255,255,255,0])
+    raw=b'\0'+pixels[:8]+b'\0'+pixels[8:]
+    return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',2,2,8,6,0,0,0))+chunk(b'IDAT',zlib.compress(raw))+chunk(b'IEND',b'')
+
+def chm(compressed=False, rich=False, pressure=False, extras=None):
     members={'/first.htm':b'<html><h1>First topic</h1><p>Authored &amp; readable.</p><a href="sub/second.htm">Second topic</a><script>hidden script</script></html>',
              '/sub/second.htm':b'<p>Introduction.</p><h1 id="target">Second topic</h1><p>Related destination.</p><a href="../first.htm">First topic</a>',
              '/contents.hhc':b'<UL><LI><OBJECT type="text/sitemap"><param name="Name" value="Guide book"></OBJECT><UL><LI><OBJECT type="text/sitemap"><param name="Name" value="Welcome page"><param name="Local" value="first.htm"></OBJECT><LI><OBJECT type="text/sitemap"><param name="Name" value="Destination"><param name="Local" value="sub/second.htm"></OBJECT></UL></UL>',
              '/index.hhk':b'<OBJECT type="text/sitemap"><param name="Name" value="Overview"><param name="Local" value="first.htm"></OBJECT><OBJECT type="text/sitemap"><param name="Name" value="Second"><param name="Local" value="sub/second.htm"></OBJECT>'}
+    if rich:
+        members['/first.htm']=b'<html><img src="pictures/sample.bmp" width="8" height="4"><h1>Styled title</h1><p><b>Bold</b> <i>Italic</i> <u>Underlined</u> <font color="#c8141e">Red</font></p><a href="sub/second.htm#target">Destination</a><p><img src="pictures/alpha.png"><img src="missing.gif" alt="Missing illustration"></p><script>hidden script</script></html>'
+        members['/pictures/alpha.png']=rgba_png()
+        # A 4 by 2, bottom-up BMP: top red, bottom blue.
+        pixels=bytes([255,0,0])*4+bytes([0,0,255])*4
+        members['/pictures/sample.bmp']=b'BM'+u32(54+len(pixels))+bytes(4)+u32(54)+u32(40)+u32(4)+u32(2)+u16(1)+u16(24)+bytes(24)+pixels
+    if pressure:
+        # 4 MiB decoded raster plus eight independently searchable 600 KB
+        # topics exceed the document cache, while the stored CHM stays <16 MiB.
+        members['/first.htm']=b'<img src="large.bmp" width="32" height="32"><p>Displayed illustration.</p>'
+        pixels=bytes([0,0,255])*1024*1024
+        members['/large.bmp']=b'BM'+u32(54+len(pixels))+bytes(4)+u32(54)+u32(40)+u32(1024)+u32(1024)+u16(1)+u16(24)+bytes(24)+pixels
+        for i in range(8):
+            members[f'/pressure{i}.htm']=b'<p>'+bytes([ord('a')+i])*600000+b' needle</p>'
     system=u32(3)
     for kind,name in ((0,'contents.hhc'),(1,'index.hhk'),(2,'first.htm')):
         system+=u16(kind)+u16(len(name)+1)+name.encode()+b'\0'
     members['/#SYSTEM']=system
     members['/#STRINGS']=b'sub/second.htm\0'
     members['/#IVB']=u32(8)+u32(42)+u32(0)
+    if extras:
+        members.update(extras)
     raw=bytearray(); items=[]
     for name,contents in sorted(members.items()):
         items.append((name,1 if compressed else 0,len(raw),len(contents))); raw+=contents

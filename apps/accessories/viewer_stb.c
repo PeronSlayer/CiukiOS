@@ -26,3 +26,13 @@
 #pragma clang diagnostic ignored "-Wdouble-promotion"
 #pragma clang diagnostic ignored "-Wcast-qual"
 #include "../../third_party/stb/stb_image.h"
+
+/* The same vendored callback encoders used by Paint. This translation unit is
+ * already linked by Viewer and Quick View; unused writers are collected there.
+ * Match Paint's isolated upstream JPEG signed bit-buffer shift exception;
+ * keep ASan and all other UBSan checks on the writer and the caller. */
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_WRITE_NO_STDIO
+#pragma clang attribute push(__attribute__((no_sanitize("shift"))), apply_to = function)
+#include "../../third_party/stb/stb_image_write.h"
+#pragma clang attribute pop

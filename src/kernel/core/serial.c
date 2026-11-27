@@ -8,9 +8,11 @@
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/work.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 extern bool com_legacy_attach(unsigned, irq_handler_t) __attribute__((weak));
 
-#define UART_POLL_LIMIT 20000u   /* panic only */
+#define UART_POLL_LIMIT 20000u   /* panic or final reset drain only */
 #define UART_INIT_POLL_LIMIT 4096u
 #define UART_DEAD_LIMIT 8u
 #define UART_LSR_THRE 0x20u
@@ -27,13 +29,23 @@ static uint16_t uart_base;
 static enum serial_probe_result uart_probe_result;
 static bool uart_ok, uart_irq_started, uart_armed, uart_panic_mode, uart_evidence;
 static unsigned uart_irq, uart_fifo_bytes = 1;
-static char uart_log[UART_LOG_BYTES];
+static char early_uart_log[16384], *uart_log=early_uart_log;
+static unsigned uart_capacity=sizeof(early_uart_log);
 static uint16_t uart_records[UART_RECORD_SLOTS];
 static uint64_t uart_accepted, uart_sent;
 static unsigned uart_head, uart_used, uart_dropped;
 static unsigned uart_periodic_dropped, uart_evidence_dropped;
 static unsigned uart_record_head, uart_record_count;
 static struct kwait uart_space;
+int serial_reserve(void)
+{
+    if (uart_log!=early_uart_log) return 0;
+    char *storage=kpages_alloc(UART_LOG_BYTES);
+    if (!storage) return -ENOMEM;
+    for (unsigned i=0;i<uart_used;i++) storage[i]=uart_log[(uart_head+i)%uart_capacity];
+    uart_log=storage;uart_head=0;uart_capacity=UART_LOG_BYTES;
+    return 0;
+}
 
 void serial_init(uint16_t base, uint16_t divisor)
 {
@@ -133,7 +145,7 @@ static void serial_submit(unsigned count)
     if (count > uart_used) count = uart_used;
     for (unsigned i = 0; i < count; i++) {
         outb(uart_base, (uint8_t)uart_log[uart_head]);
-        uart_head = (uart_head + 1) % UART_LOG_BYTES;
+        uart_head = (uart_head + 1) % uart_capacity;
         uart_used--;
         if (!--uart_records[uart_record_head]) {
             /* Ticket completion means FIFO submission, not remote receipt. */
@@ -193,7 +205,7 @@ static bool serial_room(void *arg)
 {
     size_t bytes = *(const size_t *)arg;
     return !uart_ok || uart_panic_mode ||
-        (bytes <= UART_LOG_BYTES - uart_used && uart_record_count < UART_RECORD_SLOTS);
+        (bytes <= uart_capacity - uart_used && uart_record_count < UART_RECORD_SLOTS);
 }
 
 uint32_t serial_evidence_begin(size_t bytes)
@@ -214,7 +226,7 @@ uint32_t serial_evidence_begin(size_t bytes)
     }
 }
 
-/* Panic alone polls, with IF already clear. No cursor rollback or FIFO reset. */
+/* Terminal polling, with IF already clear. No cursor rollback or FIFO reset. */
 static void serial_drain(void)
 {
     unsigned polls = 0;
@@ -248,7 +260,7 @@ uint64_t serial_write_ticket(const char *s, size_t n)
         irq_restore(f);
         return 0;
     }
-    unsigned capacity = evidence ? UART_LOG_BYTES : UART_LOG_BYTES - UART_EVIDENCE_BYTES;
+    unsigned capacity = evidence ? uart_capacity : uart_capacity - UART_EVIDENCE_BYTES;
     unsigned slots = evidence ? UART_RECORD_SLOTS : UART_RECORD_SLOTS - UART_EVIDENCE_SLOTS;
     uint64_t ticket = 0;
     if (n > SERIAL_RECORD_MAX || bytes > capacity || uart_used > capacity - bytes ||
@@ -262,10 +274,10 @@ uint64_t serial_write_ticket(const char *s, size_t n)
         uart_record_count++;
         for (size_t i = 0; i < n; i++) {
             if (s[i] == '\n') {
-                uart_log[(uart_head + uart_used) % UART_LOG_BYTES] = '\r';
+                uart_log[(uart_head + uart_used) % uart_capacity] = '\r';
                 uart_used++;
             }
-            uart_log[(uart_head + uart_used) % UART_LOG_BYTES] = s[i];
+            uart_log[(uart_head + uart_used) % uart_capacity] = s[i];
             uart_used++;
         }
     }
@@ -275,6 +287,17 @@ uint64_t serial_write_ticket(const char *s, size_t n)
 }
 void serial_write(const char *s, size_t n) { (void)serial_write_ticket(s, n); }
 void serial_buffered(bool enabled) { (void)enabled; }
+
+void serial_flush(void)
+{
+    /* fx-acc2-safe: TEMT alone says nothing about the software queue.
+     * Take over its one cursor before resetting, even without a TX IRQ. */
+    uint32_t f = irq_save();
+    if (uart_ok) outb(uart_base + 1, 0);
+    uart_armed = false;
+    serial_drain();
+    irq_restore(f);
+}
 
 void serial_panic(void)
 {

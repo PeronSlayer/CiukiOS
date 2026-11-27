@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include <errno.h>
+#include "l10n.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,18 +9,18 @@
 #include "app.h"
 
 static const struct du_menu_item project_menu[]={
-    {"New Project: Hello &window...",IDE_NEW_WINDOW,0,0,0},
-    {"New Project: Hello &console...",IDE_NEW_CONSOLE,0,0,0},
-    {"&Open Project...",IDE_OPEN,0x18,DU_CTRL,0}, {"&Save",IDE_SAVE,0x1f,DU_CTRL,0},
-    {NULL,0,0,0,DU_ITEM_SEPARATOR}, {"&Build",IDE_BUILD,0x41,0,0}, {"&Run",IDE_RUN,DU_KEY_F5,0,0},
-    {"Open project.&cfg",IDE_FILES,0,0,0}};
+    {NC_("menu:ide-project", "New Project: Hello &window..."),IDE_NEW_WINDOW,0,0,0},
+    {NC_("menu:ide-project", "New Project: Hello &console..."),IDE_NEW_CONSOLE,0,0,0},
+    {NC_("menu:ide-project", "&Open Project..."),IDE_OPEN,0x18,DU_CTRL,0}, {NC_("menu:ide-project", "&Save"),IDE_SAVE,0x1f,DU_CTRL,0},
+    {NULL,0,0,0,DU_ITEM_SEPARATOR}, {NC_("menu:ide-project", "&Build"),IDE_BUILD,0x41,0,0}, {NC_("menu:ide-project", "&Run"),IDE_RUN,DU_KEY_F5,0,0},
+    {NC_("menu:ide-project", "Open project.cf&g"),IDE_FILES,0,0,0}};
 static const struct du_menu_item edit_menu[]={
-    {"&Undo",IDE_UNDO,0x2c,DU_CTRL,0}, {"Cu&t",IDE_CUT,0x2d,DU_CTRL,0},
-    {"&Copy",IDE_COPY,0x2e,DU_CTRL,0}, {"&Paste",IDE_PASTE,0x2f,DU_CTRL,0}, {"Select &all",IDE_ALL,0x1e,DU_CTRL,0}};
-static const struct du_menu_item help_menu[]={{"Developer &guide",IDE_GUIDE,0,0,0}};
+    {NC_("menu:ide-edit", "&Undo"),IDE_UNDO,0x2c,DU_CTRL,0}, {NC_("menu:ide-edit", "Cu&t"),IDE_CUT,0x2d,DU_CTRL,0},
+    {NC_("menu:ide-edit", "&Copy"),IDE_COPY,0x2e,DU_CTRL,0}, {NC_("menu:ide-edit", "&Paste"),IDE_PASTE,0x2f,DU_CTRL,0}, {NC_("menu:ide-edit", "Select &all"),IDE_ALL,0x1e,DU_CTRL,0}};
+static const struct du_menu_item help_menu[]={{NC_("menu:ide-help", "Developer &guide"),IDE_GUIDE,0,0,0}};
 static void failure(struct ide_app *a,int r)
 {
-    char text[256]; snprintf(text,sizeof(text),"%s (error %d)",strerror(r<0 ? -r : r),r<0 ? -r : r);
+    char text[256]; snprintf(text,sizeof(text),_("%s (error %d)"),ciuki_strerror(r<0 ? -r : r),r<0 ? -r : r);
     du_message(a->ui,IDE_MESSAGE,"CiukIDE",text,DU_DLG_ICON_ERROR,NULL,0,0,0);
 }
 static int path(char *out,size_t cap,const char *folder,const char *name)
@@ -134,9 +135,9 @@ int ide_new_project(struct ide_app *a,const char *folder,int window)
 }
 /* Win98-style frame: icon toolbar, captioned panes, tabbed status bar. */
 static const struct { int id; const char *icon; const char *tip; } ide_tools[]={
-    {IDE_OPEN,"document-open","Open Project (Ctrl+O)"}, {IDE_SAVE,"document-save","Save (Ctrl+S)"},
-    {IDE_BUILD,"applications-system","Build (F7)"}, {IDE_RUN,"media-playback-start","Run (F5)"},
-    {IDE_GUIDE,"help-browser","Developer Guide"}};
+    {IDE_OPEN,"document-open",N_("Open Project (Ctrl+O)")}, {IDE_SAVE,"document-save",N_("Save (Ctrl+S)")},
+    {IDE_BUILD,"applications-system",N_("Build (F7)")}, {IDE_RUN,"media-playback-start",N_("Run (F5)")},
+    {IDE_GUIDE,"help-browser",N_("Developer Guide")}};
 static void layout(struct du_ui *u,void *ctx)
 {
     (void)ctx; int w=u->canvas.width,h=u->canvas.height;
@@ -169,12 +170,14 @@ void ide_refresh(struct ide_app *a)
     }
     struct du_widget *list=du_get(a->ui,IDE_ERROR_LIST); list->items=a->errors; list->count=count;
     if (list->active>=count) list->active=0;
-    static const char *states[]={"Open or create a project", "Building...", "Build succeeded - F5 to run", "Build failed", "Starting...", "Program launched"};
+    static const char *states[]={N_("Open or create a project"), N_("Building..."), N_("Build succeeded - F5 to run"), N_("Build failed"), N_("Starting..."), N_("Program launched")};
     unsigned line,col; du_ta_line_col(&a->editor,a->editor.cursor,&line,&col);
     /* Panels: build state, document, cursor, diagnostics (tab separated). */
-    char status[DU_TEXT_MAX]; snprintf(status,sizeof(status),"%s\t%.60s%s\tLn %u, Col %u\t%u errors, %u warnings%s",
-        states[m->state],a->file[0] ? a->file : "No file",a->editor.modified ? " *" : "",line,col,m->errors,m->warnings,
-        m->log_truncated || m->dropped ? " (output limited)" : "");
+    char pos[48],diag[64]; snprintf(pos,sizeof(pos),_("Ln %u, Col %u"),line,col);
+    snprintf(diag,sizeof(diag),_("%u errors, %u warnings"),m->errors,m->warnings);
+    char status[DU_TEXT_MAX]; snprintf(status,sizeof(status),"%s\t%.60s%s\t%s\t%s%s",
+        _(states[m->state]),a->file[0] ? a->file : _("No file"),a->editor.modified ? " *" : "",pos,diag,
+        m->log_truncated || m->dropped ? _(" (output limited)") : "");
     if (strcmp(du_get(a->ui,IDE_STATUS)->text,status)) { du_set_text(du_get(a->ui,IDE_STATUS),status); du_invalidate_widget(a->ui,IDE_STATUS); }
     int busy=m->state==IDE_BUILDING || m->state==IDE_LAUNCHING;
     du_get(a->ui,IDE_BUILD)->disabled=busy || !m->project.source_count;
@@ -235,9 +238,9 @@ void ide_event(struct du_ui *u,const struct du_event *e,void *ctx)
         switch(e->id) {
         case IDE_NEW_WINDOW: case IDE_NEW_CONSOLE:
             a->template_window=e->id==IDE_NEW_WINDOW;
-            du_input_box(u,IDE_NEW_DIALOG,"New Project", "Create a new folder under /Documents:",
+            du_input_box(u,IDE_NEW_DIALOG,_("New Project"), _("Create a new folder in Documents:"),
                          a->template_window ? "/Documents/HelloWindow" : "/Documents/HelloConsole"); break;
-        case IDE_OPEN: du_input_box(u,IDE_OPEN_DIALOG,"Open Project","Folder containing project.cfg:",
+        case IDE_OPEN: du_input_box(u,IDE_OPEN_DIALOG,_("Open Project"),_("Folder containing project.cfg:"),
                                    a->folder[0] ? a->folder : "/Documents/Developer/Samples/HelloWindow"); break;
         case IDE_FILES: if (a->folder[0]) r=open_file(a,"project.cfg"); break;
         case IDE_SAVE: r=ide_save(a); break;
@@ -278,20 +281,24 @@ int ide_attach(struct ide_app *a,struct du_ui *u)
     a->output.readonly=1; du_ta_set_wrap(&a->output,1);
     memcpy(a->project_menu,project_menu,sizeof(project_menu)); memcpy(a->edit_menu,edit_menu,sizeof(edit_menu));
     memcpy(a->help_menu,help_menu,sizeof(help_menu));
-    a->menus[0]=(struct du_menu){"&Project",a->project_menu,8};
-    a->menus[1]=(struct du_menu){"&Edit",a->edit_menu,5}; a->menus[2]=(struct du_menu){"&Help",a->help_menu,1};
+    for (unsigned i=0;i<sizeof(project_menu)/sizeof(project_menu[0]);++i) if (a->project_menu[i].label) a->project_menu[i].label=C_("menu:ide-project",project_menu[i].label);
+    for (unsigned i=0;i<sizeof(edit_menu)/sizeof(edit_menu[0]);++i) a->edit_menu[i].label=C_("menu:ide-edit",edit_menu[i].label);
+    a->help_menu[0].label=C_("menu:ide-help",help_menu[0].label);
+    a->menus[0]=(struct du_menu){C_("menu:ide-bar","&Project"),a->project_menu,8};
+    a->menus[1]=(struct du_menu){C_("menu:ide-bar","&Edit"),a->edit_menu,5}; a->menus[2]=(struct du_menu){C_("menu:ide-bar","&Help"),a->help_menu,1};
     u->menus=a->menus; u->menu_count=3;
     du_add(u,DU_SEPARATOR,IDE_BAND1,(struct du_rect){0},""); du_add(u,DU_SEPARATOR,IDE_BAND2,(struct du_rect){0},"");
     for (unsigned i=0;i<sizeof(ide_tools)/sizeof(ide_tools[0]);++i) {
         struct du_widget *b=du_add(u,DU_TOOLBUTTON,ide_tools[i].id,(struct du_rect){0},"");
         b->icon=du_icon_argb(ide_tools[i].icon,22); b->icon_size=22;
-        snprintf(b->tip,sizeof(b->tip),"%s",ide_tools[i].tip);
+        snprintf(b->tip,sizeof(b->tip),"%s",_(ide_tools[i].tip));
     }
     du_add(u,DU_SEPARATOR,IDE_TSEP1,(struct du_rect){0},""); du_add(u,DU_SEPARATOR,IDE_TSEP2,(struct du_rect){0},"");
-    du_add(u,DU_HEADER,IDE_HDR_PROJECT,(struct du_rect){0},"Project"); du_add(u,DU_HEADER,IDE_HDR_EDITOR,(struct du_rect){0},"Editor");
-    du_add(u,DU_HEADER,IDE_HDR_ERRORS,(struct du_rect){0},"Errors"); du_add(u,DU_HEADER,IDE_HDR_OUTPUT,(struct du_rect){0},"Output");
+    du_add(u,DU_HEADER,IDE_HDR_PROJECT,(struct du_rect){0},_("Project")); du_add(u,DU_HEADER,IDE_HDR_EDITOR,(struct du_rect){0},_("Editor"));
+    du_add(u,DU_HEADER,IDE_HDR_ERRORS,(struct du_rect){0},_("Errors")); du_add(u,DU_HEADER,IDE_HDR_OUTPUT,(struct du_rect){0},_("Output"));
     du_add(u,DU_LISTVIEW,IDE_FILES,(struct du_rect){0},"")->view=DU_LIST;
-    du_add(u,DU_TEXTAREA,IDE_EDITOR,(struct du_rect){0},"")->data=&a->editor;
+    struct du_widget *editor = du_add(u,DU_TEXTAREA,IDE_EDITOR,(struct du_rect){0},"");
+    editor->data=&a->editor; editor->accepts_tab=1;
     du_add(u,DU_LISTVIEW,IDE_ERROR_LIST,(struct du_rect){0},"")->view=DU_LIST;
     du_add(u,DU_TEXTAREA,IDE_OUTPUT,(struct du_rect){0},"")->data=&a->output;
     struct du_widget *st=du_add(u,DU_STATUS,IDE_STATUS,(struct du_rect){0},"");

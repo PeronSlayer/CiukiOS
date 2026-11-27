@@ -85,6 +85,9 @@ class SplashProgressTests(unittest.TestCase):
             self.assertNotIn('splash_report(', body[at:report], phase)
             self.assertLess(len(body[at:report]), 400, phase)
             position = report
+        diagnostic = body.index('bootlog_set_diagnostic(true);')
+        self.assertLess(body.index('splash_report(SPLASH_PHASE_DRIVERS);'), diagnostic)
+        self.assertLess(diagnostic, body.index('state.fb_sequence = 2;'))
         self.assertLess(body.index('splash_report(SPLASH_PHASE_ATA);'), body.index('storage_init();'))
         add = init.split('static void activation_add(struct activation_entry entry)', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('int phase = splash_storage_phase(entry.kind);', add)
@@ -131,8 +134,10 @@ class SplashProgressTests(unittest.TestCase):
         self.assertIn('console_worker_init();', task.split('void sched_init(void)', 1)[1].split('\n}\n', 1)[0])
         init = (ROOT / 'src/kernel/core/init.c').read_text()
         drivers = init.split('void drivers_init(void)', 1)[1]
+        # fx-kmod K1: the call is guarded (weak, not on hardware-check or self-test boots) and
+        # passes the system volume only once storage is bound; the order is what this checks.
         self.assertLess(drivers.index('splash_report(SPLASH_PHASE_DEVICES);'),
-                        drivers.index('fbdev_accel_schedule(&storage_get()->vfs);'))
+                        drivers.index('fbdev_accel_schedule((storage_get() ? &storage_get()->vfs : 0));'))
         probes = (ROOT / 'src/kernel/probes/probes.c').read_text()
         self.assertIn('struct task *t = task_create_kernel("probes", probes_main, 0, P_INTERACTIVE);', main)
         normal = probes.split('if (!(g_boot.flags & CBI_F_TEST_REQUEST)) {', 1)[1]
@@ -160,10 +165,17 @@ class SplashProgressTests(unittest.TestCase):
     def test_accelerator_summary_record_and_indicator_sources(self):
         # f1-97: one protected record, the splash line drawn by the console
         # worker (never by the decision's caller), the desktop notice.
-        savage = (ROOT / 'src/kernel/drivers/video/s3savage/savage2d.c').read_text()
+        savage = (ROOT / 'src/kernel/drivers/video/s3savage/owner.c').read_text()
         self.assertEqual(savage.count('klog("[accel] summary accelerated=%u driver=savage reason=%s used=%u"'), 1)
         decline = savage.split('static const struct accel_ops *decline(const char *reason)\n{', 1)[1]
-        self.assertTrue(decline.lstrip().startswith('summary(false, reason);'))
+        # fx-q3lease2 item 3: a framebuffer_absent decline during a mode
+        # transaction is a deferral (no quarantine, no session summary);
+        # every other reason records the unaccelerated summary first.
+        deferral, rest = decline.split('\n    }\n', 1)
+        self.assertTrue(deferral.lstrip().startswith('if (reason == framebuffer_absent) {'))
+        self.assertNotIn('summary(', deferral)
+        self.assertIn('return 0;', deferral)
+        self.assertTrue(rest.lstrip().startswith('summary(false, reason);'))
         ready = savage.split('klog("[accel] savage ready', 1)[1].split('return &engine.ops;', 1)[0]
         self.assertIn('summary(true, 0);', ready)
         console = (ROOT / 'src/kernel/core/console.c').read_text()
@@ -174,16 +186,26 @@ class SplashProgressTests(unittest.TestCase):
         self.assertIn('splash_accel_update(true);', service)
         fbdev = (ROOT / 'src/kernel/drivers/fbdev.c').read_text()
         # Part A moved disabled-mode policy/summary into the generic registry.
-        self.assertIn('if (display_accel_disabled(&reason)) { display_driver_software(reason); return; }', fbdev)
+        # fx-kmod K2 (KM8 load-only attempt, KM11): the disabled policy still reports the
+        # registry's reason first; a module stub is then loaded load-only, except in Safe
+        # Mode or a skipped class, which return before any load.
+        disabled = fbdev.split('if (display_accel_disabled(&reason)) {', 1)[1].split('\n    }\n', 1)[0]
+        self.assertTrue(disabled.lstrip().startswith('display_driver_software(reason);'))
+        self.assertIn('(g_boot.flags & (CBI_F_SAFE_MODE | (1u << CBI_F_SKIP_SHIFT)))) return;', disabled)
+        self.assertIn('load_only = true;', disabled)
         registry = (ROOT / 'src/kernel/drivers/video/registry.c').read_text()
         self.assertIn('if (g_boot.flags & CBI_F_SAFE_MODE) { if (reason) *reason = "safe_mode"; return true; }', registry)
         desktop = (ROOT / 'apps/desktop/desktop.c').read_text()
         self.assertIn('(accel_noticed=accel_notice(d))', desktop)
-        self.assertIn('d->sh.notification.expires=d->now_ns+10000000000ull;', desktop)
+        self.assertIn('accel_notice_log(text);', desktop)
+        notice = desktop.split('static int accel_notice(struct desktop *d)', 1)[1].split('static uint32_t storage_watched', 1)[0]
+        self.assertNotIn('desk_shell_notify_timed', notice)
+        self.assertNotIn('accel_noticed=0;', desktop.split('if (d->accel_lost && accel_noticed)', 1)[1])
+        self.assertIn('fprintf(stderr,"[desktop] graphics-acceleration %s\\n",text);', desktop)
         # f2-92: the engine-use record of the 2 s performance window.
         self.assertIn('"[desktop] accel fills=%llu copies=%llu writes=%llu fallback=%llu cache_rows=%llu', desktop)
         # fx-doswin3: the same 2 s window prices composition and presentation.
-        self.assertIn('composite_us=%llu present_us=%llu presents=%llu scene_px=%llu direct_px=%llu\\n"', desktop)
+        self.assertIn('composite_us=%llu present_us=%llu presents=%llu scene_px=%llu direct_px=%llu ptrack=%s ptrack_errors=%u\\n"', desktop)
         sample = desktop.split('static void performance_sample(struct desktop *d, uint64_t now)\n{', 1)[1].split('\n}\n', 1)[0]
         self.assertIn('accel_record(d,now);', sample)
         self.assertLess(sample.index('desk_stats_sample(d);'), sample.index('accel_record(d,now);'))

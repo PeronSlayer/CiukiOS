@@ -62,6 +62,8 @@ static struct sched_stats scheduler_stats;
 #define DEVICE_BUDGET 4u
 #define FOCUS_PERIOD 10u
 #define FOCUS_BUDGET 8u
+/* fx-dossched: the focus budget is a variable (full share for a foreground full-screen VM). */
+static unsigned focus_budget = FOCUS_BUDGET;
 uint32_t g_starvation_boosts;
 uint64_t g_idle_ticks;   /* f2-33: the extracted sched_tick counts idle ticks */
 volatile bool g_need_resched;
@@ -309,7 +311,8 @@ def controller_source(source):
     tick = 'void sched_tick(void)' + scheduler.split('void sched_tick(void)', 1)[1].split('struct task *sched_tasks(void)', 1)[0]
     # f3-00 added optional DOS VM hooks to the production scheduler as weak symbols.
     tick = ('extern void dosvm_tick(void) __attribute__((weak));\n'
-            'extern void serial_tick(void) __attribute__((weak));\n' + tick)
+            'extern void serial_tick(void) __attribute__((weak));\n'
+            'extern void w32_activity_tick(struct task *) __attribute__((weak));\n' + tick)
     return (HARNESS.replace('RESULT_LAYOUT', layout).replace('CONTROLLER', controller)
             .replace('RELEASE_INJECTION', release).replace('TIMERS', timers).replace('SCHED_TICK', tick))
 

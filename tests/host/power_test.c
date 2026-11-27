@@ -242,8 +242,60 @@ static void test_seabios(void)
     CHECK(acpi_firmware_extent(acpi3, 2, 0x1FFE1000, 36, false));            /* T23/VirtualBox shape unchanged */
     puts("PASS sec-wire SeaBIOS tables: RSDT/FADT/DSDT in the E820 reserved RAM tail parsed for S5 and the APM window (604h admitted for 5307 only); device windows, oversize, non-adjacent and straddling ranges refused");
 }
+static void reset_register_tests(void)
+{
+    struct acpi_reset_register r;
+    const char *why;
+    static const uint8_t empty[] = {0};
+    tables(empty, 0, 0x604, 0);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP && !strcmp(why, "reset-absent"));
+    header(FADT, "FACP", 129, 2);
+    put32(FADT + 112, 1u << 10);
+    mem[FADT + 116] = 1; mem[FADT + 117] = 8;
+    put32(FADT + 120, 0xcf9); mem[FADT + 128] = 6; seal(FADT);
+    CHECK(!acpi_reset_parse(map, NULL, RSDP, &r, &why) && r.space == 1 && r.address == 0xcf9 && r.value == 6);
+    /* Reset is independent of PM blocks, S5 and even the DSDT. */
+    put32(FADT + 40, 0); put32(FADT + 64, 0); seal(FADT);
+    CHECK(!acpi_reset_parse(map, NULL, RSDP, &r, &why));
+    mem[FADT + 119] = 1; seal(FADT);
+    CHECK(!acpi_reset_parse(map, NULL, RSDP, &r, &why));
+    for (unsigned field = 0; field < 3; field++) {
+        unsigned at = FADT + 117 + field; uint8_t old = mem[at]; mem[at] = 2; seal(FADT);
+        CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP && !r.address);
+        mem[at] = old; seal(FADT);
+    }
+    mem[FADT + 8] = 1; seal(FADT);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    mem[FADT + 8] = 2; put32(FADT + 112, 0); seal(FADT);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    put32(FADT + 112, 1u << 10); put32(FADT + 4, 128); seal(FADT);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    put32(FADT + 4, 129); seal(FADT);
+    put32(FADT + 120, 0x10000); seal(FADT);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    mem[FADT + 116] = 0; put32(FADT + 120, 0xfed00042); seal(FADT);
+    CHECK(!acpi_reset_parse(map, NULL, RSDP, &r, &why) && r.address == 0xfed00042);
+    put32(FADT + 120, UINT32_MAX); seal(FADT);
+    CHECK(!acpi_reset_parse(map, NULL, RSDP, &r, &why) && r.address == UINT32_MAX);
+    put32(FADT + 124, 1); seal(FADT);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    mem[FADT + 116] = 2; put32(FADT + 124, 31); put32(FADT + 120, 7u << 16 | 255u); seal(FADT);
+    CHECK(!acpi_reset_parse(map, NULL, RSDP, &r, &why) && r.space == 2);
+    const uint64_t bad[] = {32ull << 32, 8u << 16, 256, 1ull << 48};
+    for (unsigned i = 0; i < sizeof(bad)/sizeof(*bad); i++) {
+        put32(FADT + 120, (uint32_t)bad[i]); put32(FADT + 124, (uint32_t)(bad[i] >> 32)); seal(FADT);
+        CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    }
+    mem[FADT + 116] = 3; seal(FADT);
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP);
+    mem[FADT + 116] = 1; put32(FADT + 120, 0xcf9); put32(FADT + 124, 0); seal(FADT);
+    mem[FADT + 9]++;
+    CHECK(acpi_reset_parse(map, NULL, RSDP, &r, &why) == -ENOTSUP && !r.address);
+    puts("PASS FADT reset: revision/flag/length/checksum, byte GAS, IO/MMIO/bus-0 PCI bounds, independent of S5");
+}
 int main(void)
 {
+    reset_register_tests();
     struct acpi_soft_off r;
     const char *why;
     /* QEMU: Scope(\) { Name(_S5, Package(4){Zero, Zero, Zero, Zero}) }. */
@@ -252,6 +304,14 @@ int main(void)
     CHECK(parse(&r, &why) == 0 && !strcmp(why, "ok"));
     CHECK(r.pm1a_cnt == 0x604 && r.pm1b_cnt == 0 && r.slp_typa == 0 && r.slp_typb == 0);
     CHECK(r.smi_cmd == 0xB2 && r.acpi_enable == 0xF1 && r.fadt_revision == 1);
+    /* fx-brightset: the checked DSDT alone, header included. */
+    { const uint8_t *d = 0; uint32_t n = 0;
+      CHECK(acpi_dsdt_locate(map, 0, RSDP, &d, &n, &why) == 0 && !strcmp(why, "ok") && d == mem + DSDT &&
+            n == 36 + sizeof(qemu) && !memcmp(d + 36, qemu, sizeof(qemu)));
+      mem[DSDT + 40]++;   /* checksum broken */
+      CHECK(acpi_dsdt_locate(map, 0, RSDP, &d, &n, &why) == -ENOTSUP && !strcmp(why, "dsdt") && !d && !n);
+      mem[DSDT + 40]--;
+      CHECK(acpi_dsdt_locate(map, 0, 0, &d, &n, &why) == -ENOTSUP && !strcmp(why, "rsdp") && !d); }
 
     /* ICH style: Name(\_S5, Package(4){0x07, 0x07, Zero, Zero}), after a
      * method that only references \_S5_ (no NameOp: skipped). */

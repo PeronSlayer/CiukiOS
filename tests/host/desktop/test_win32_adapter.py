@@ -40,7 +40,7 @@ class Win32AdapterTests(unittest.TestCase):
         subprocess.run([*common,'-Dwr_posix_io=host_posix_io','-c',str(ROOT/'apps/w32srv/posix_io.c'),
                         '-Wno-unused-command-line-argument','-o',str(io_object)],check=True,env=env)
         server=work/'real-w32srv'
-        server_sources=['apps/w32srv/'+n+'.c' for n in ('registry','storage','directory','defaults','protocol','progman','restart','shell_fs','main')]
+        server_sources=['apps/w32srv/'+n+'.c' for n in ('registry','storage','directory','defaults','protocol','progman','restart','shell_fs','identity','main')]
         server_sources+=['tests/host/desktop/w32_platform.c','apps/desktop/protocol.c']
         base=['-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-I'+str(ROOT/'src/kernel/include'),
               '-idirafter',str(ROOT/'sdk/sysroot-overlay/include')]
@@ -75,6 +75,23 @@ class Win32AdapterTests(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         (ROOT/'build/codex/f5-09b-launcher.log').write_text(result.stdout+result.stderr)
 
+    def test_dos_run_launch(self):
+        """fx-dosfromwin: DOS_RUN's DOS Box arguments (win32_launch.c)."""
+        work=ROOT/'build/host/desktop-win32';work.mkdir(parents=True,exist_ok=True)
+        env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(work))
+        binary=work/'dosrun-test'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
+                        '-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-fsanitize=address,undefined',
+                        '-I'+str(ROOT/'apps/desktop'),'-I'+str(ROOT/'src/kernel/include'),
+                        '-I'+str(ROOT/'sdk/win32/include'),'-idirafter',str(ROOT/'sdk/sysroot-overlay/include'),
+                        str(ROOT/'apps/desktop/win32_launch.c'),str(ROOT/'apps/desktop/protocol.c'),
+                        str(ROOT/'tests/host/desktop/win32_dosrun_test.c'),'-o',str(binary)],check=True,env=env)
+        with tempfile.TemporaryDirectory(dir=work) as directory:
+            result=subprocess.run([binary,directory],env=env,capture_output=True,text=True,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-dosfromwin DOS_RUN launch',result.stdout)
+        print(result.stdout,end='')
+
     def test_native_desktop_service_and_shutdown_wiring(self):
         work=ROOT/'build/host/desktop-win32';work.mkdir(parents=True,exist_ok=True)
         env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0',TMPDIR=str(work))
@@ -89,6 +106,7 @@ class Win32AdapterTests(unittest.TestCase):
                         *(str(ROOT/s) for s in sources),'-pthread','-o',str(binary)],check=True,env=env)
         result=subprocess.run([binary],env=env,capture_output=True,text=True,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-xprocwin round 3 Win32 launches',result.stdout)
         (ROOT/'build/codex/f5-09b-native-lifecycle.log').write_text(result.stdout+result.stderr)
 
     def test_profile_temp_folder_created_at_logon(self):

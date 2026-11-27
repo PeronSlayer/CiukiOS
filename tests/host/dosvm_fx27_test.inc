@@ -82,7 +82,9 @@ static unsigned fx27_run(struct dosvm *v, uint32_t end, unsigned budget, bool sc
  * (fx-16: no seed demand), PM flat 32-bit client or V86. */
 static struct dosvm *fx27_vm(bool pm)
 {
-    struct dosvm *v = dpmi_vm(true);
+    /* Some replays select VBE after entering DPMI: leave room for both
+     * the 4 MiB aperture and the host stack. This is a fixture quota. */
+    struct dosvm *v = dpmi_vm_commitment(true,DOSVM_LOW_CAP+8u*1024*1024);
     v86_start();
     if (pm) {
         enter(v, true); CHECK(in_pm());
@@ -309,7 +311,7 @@ static void test_fx27_lean(void)
             if (k == 0) cur.tf.eflags |= V86_TF;
             if (k == 1) v->network_attached = true;
             if (k == 2) v->idle.depth = 1;
-            if (k == 3) v->dpmi.cli_settled = false;
+            if (k == 3) { v->dpmi.cli_settled = false; v->dpmi.cli_reset_tick = g_ticks; }  /* fx-q1track: first second */
             cur.tf.eip = fx27_code(pm); cur.tf.edx = 0x3C5; cur.tf.eax = 2;
             if (k == 4) {
                 if (pm) { v->dpmi.shadow = true; v->dpmi.shadow_cs = 1; }
@@ -466,10 +468,20 @@ static void test_fx27_vbe(void)
         CHECK(!dosvm_write(v, v->vbe_buffer.base + at, &byte, 1));
         *vbe_pte(v, at / PAGE_SIZE) |= 0x40;            /* the CPU's D bit for that store */
         CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 40, &d) == 1);
-        unsigned page_rows = PAGE_SIZE / mode->pitch + 2;
-        /* Pre-fx-27: 480 rows converted for any dirty page. */
-        CHECK(v->perf.rows - rows <= page_rows * 480 / mode->height + 1 &&
-              v->perf.converted_bytes - converted <= (page_rows + 1) * mode->width * (mode->bpp / 8));
+        unsigned contributors=mode->height==600 ? 2 : 1, dependent=0;
+        unsigned page_start=at&~(PAGE_SIZE-1),page_end=page_start+PAGE_SIZE;
+        for (unsigned y=0;y<480;y++) {
+            unsigned source=y*mode->height/480;
+            bool intersects=false;
+            for (unsigned n=0;n<contributors;n++)
+                intersects|=(source+n)*mode->pitch<page_end &&
+                            (source+n)*mode->pitch+mode->width*(mode->bpp/8)>page_start;
+            dependent+=intersects;
+        }
+        /* fx-dosfit: both source rows contribute at 800x600. Bound the
+         * exact page dependencies, rather than a sampled-row estimate. */
+        CHECK(v->perf.rows - rows <= dependent &&
+              v->perf.converted_bytes - converted <= dependent*contributors*mode->width*(mode->bpp/8));
         /* The changed source row is presented, exactly as a full redraw. */
         memcpy(reference_buffer, frame_buffer, sizeof(frame_buffer));
         v->video_presented = false;

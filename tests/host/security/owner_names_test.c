@@ -168,7 +168,7 @@ int main(int argc,char **argv)
     file_create(table,"C:/Systematic/public.txt"); file_create(table,"C:/Program Files/tool.exe"); file_create(table,"C:/École/élève.txt");
     struct owner_store *owners=calloc(1,sizeof(*owners)); CHECK(owners); owners->ready=true; owners->volume=31; owners->sequence=1;
     owners->profile_count=2; profile_record(owners,0,1007,dirs[2]); profile_record(owners,1,1001,dirs[3]);
-    struct policy_volume policy,data; CHECK(!policy_init(&policy,31,1,true,false,false,owners)); CHECK(policy.count<=32);
+    struct policy_volume policy,data; CHECK(!policy_init(&policy,31,1,true,false,false,owners)); CHECK(policy.count<=POLICY_RULES); /* fx-census: 48 since img34 (fx-ota) */
     struct owner_store *data_owners=calloc(1,sizeof(*data_owners)); CHECK(data_owners); data_owners->ready=true; data_owners->volume=32;
     CHECK(!policy_init(&data,32,2,false,false,false,data_owners));
     vfs_lock(&vfs,0); CHECK(!policy_bind_locked(&vfs,2,&policy)); CHECK(!policy_bind_locked(&vfs,3,&data)); vfs_unlock(&vfs);

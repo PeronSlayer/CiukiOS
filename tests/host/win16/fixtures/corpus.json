@@ -3552,12 +3552,11 @@
     "id": "segment-32bit",
     "kind": "synthetic-ne",
     "rules": [
-      "malformed",
-      "segment-32bit"
+      "use32-policy"
     ],
     "expect": {
-      "parse": "segment-32bit-unsupported",
-      "load": "ok",
+      "parse": "ok",
+      "load": "segment-32bit-unsupported",
       "imports": [],
       "exports": [
         {
@@ -3572,7 +3571,7 @@
         }
       ]
     },
-    "evidence": "host-only; NE execution pending",
+    "evidence": "host parser records USE32; default loader policy refuses it",
     "mutations": [
       {
         "offset": 4,

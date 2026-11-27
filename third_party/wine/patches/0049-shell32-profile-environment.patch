@@ -1,0 +1,86 @@
+CiukiOS Wine 10.0: shell32 expands the session's own profile variables.
+
+This patch is free software; you can redistribute it and/or modify it under
+the terms of the GNU Lesser General Public License as published by the Free
+Software Foundation; either version 2.1 of the License, or (at your option)
+any later version. It is distributed WITHOUT ANY WARRANTY; without even the
+implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+See Wine's COPYING.LIB for the full LGPL-2.1-or-later license.
+
+fx-scinst (2026-11-23): the StarCraft installer's install-directory dialog
+called SHGetDesktopFolder and stopped with "exp1:Error 2" on the trial
+machine. CiukiOS publishes a native profile's "User Shell Folders" as
+REG_EXPAND_SZ on %USERPROFILE% (as Windows 2000/XP do), and Windows expands
+them with the user's environment. Wine's _SHExpandEnvironmentStrings does
+not read USERPROFILE: it builds ProfileList\ProfilesDirectory (C:\users when
+absent, which it also writes into HKLM) + GetUserNameW, so the desktop folder
+was C:\users\<name>\Desktop, which does not exist; ISF_Desktop_Constructor
+then returned E_UNEXPECTED, and the wrong path was written back into HKCU
+"Shell Folders". With this patch a leading %VARIABLE% that the process's
+environment defines expands through ExpandEnvironmentStringsW; Wine's
+derivation remains for a process without it. A failed GetUserNameW no
+longer leaves an uninitialized buffer as the user name.
+Modified by CiukiOS, 2026-11-23. LGPL-2.1-or-later.
+
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -2522,6 +2522,21 @@
+     return hr;
+ }
+ 
++/* CiukiOS: whether the variable szSrc starts with ("%NAME%...") is defined in
++ * this process's environment. */
++static BOOL _SHLeadingVariableIsSet(LPCWSTR szSrc)
++{
++    WCHAR name[64], value[MAX_PATH];
++    unsigned int i;
++
++    for (i = 1; szSrc[i] && szSrc[i] != '%' && i < ARRAY_SIZE(name); i++)
++        name[i - 1] = szSrc[i];
++    if (i == 1 || szSrc[i] != '%')
++        return FALSE;
++    name[i - 1] = 0;
++    return GetEnvironmentVariableW(name, value, ARRAY_SIZE(value)) != 0;
++}
++
+ /* Attempts to expand environment variables from szSrc into szDest, which is
+  * assumed to be MAX_PATH characters in length.  Before referring to the
+  * environment, handles a few variables directly, because the environment
+@@ -2551,6 +2566,27 @@
+         hr = S_OK;
+         goto end;
+     }
++    /* CiukiOS: Windows expands a "User Shell Folders" value with the user's
++     * environment (ExpandEnvironmentStringsForUser), and CiukiOS's kernel
++     * gives every process of a logged-on session USERPROFILE,
++     * ALLUSERSPROFILE, APPDATA and LOCALAPPDATA from the committed profile
++     * root (C:\CiukiOS\Users\<name> on the native layout). A variable the
++     * session defines therefore expands through the environment; the
++     * derivation below (the ProfileList ProfilesDirectory, C:\users by
++     * default, and the user name) named a profile that does not exist, and
++     * also wrote that default into HKLM. It stays for a process without the
++     * variable. */
++    if (_SHLeadingVariableIsSet(szSrc))
++    {
++        DWORD ret = ExpandEnvironmentStringsW(szSrc, szDest, MAX_PATH);
++
++        if (ret && ret <= MAX_PATH)
++        {
++            hr = S_OK;
++            goto end;
++        }
++        *szDest = 0;
++    }
+     /* Get the profile prefix, we'll probably be needing it */
+     hr = _SHOpenProfilesKey(&key);
+     if (SUCCEEDED(hr))
+@@ -2622,7 +2658,8 @@
+             DWORD userLen = MAX_PATH;
+ 
+             lstrcpyW(szDest, szProfilesPrefix);
+-            GetUserNameW(userName, &userLen);
++            /* CiukiOS: no stack bytes as a user name when there is none. */
++            if (!GetUserNameW(userName, &userLen)) userName[0] = 0;
+             PathAppendW(szDest, userName);
+             PathAppendW(szDest, szTemp + lstrlenW(L"%USERPROFILE%"));
+         }

@@ -47,10 +47,7 @@ static int watermark(struct acct_service *s, int write)
     uint8_t p[96]={0}; memcpy(p,"CIUKIOPS",8); w64(p+8,s->store.volume); memcpy(p+16,s->db.sid,12);
     w64(p+32,s->results->high); w64(p+40,s->results->floor); sha256(p,64,p+64);
     const char *name=best==0?"accounts.ops.1":"accounts.ops.0";
-    int e=s->store.io.write(s->store.io.ctx,name,p,96);
-    if(!e) e=s->store.io.flush(s->store.io.ctx,name);
-    if(!e) e=s->store.io.barrier(s->store.io.ctx);
-    return e;
+    return acct_store_durable(&s->store,name,p,96);
 }
 static int save(struct acct_service *s)
 {
@@ -136,6 +133,16 @@ int acct_results_execute(struct acct_service *s, struct acct_job *job, struct ac
         if(x && x->requester!=job->subject.uid) return -EACCES;
         public_receipt(x,q->client_operation_id,out->body); out->body_bytes=80; return 0;
     }
+    if(s->reserve_pending) {
+        acct_manage_step(&s->store,"result-reserve");
+        int e=acct_store_write_resume(&s->store);
+        if(!e) e=watermark(s,1);
+        if(!e) e=save(s);
+        if(e && e!=-EAGAIN) { s->available=0; s->faulted=1; }
+        if(e) return e;
+        s->reserve_pending=0;
+        w64(out->body,r->high); w64(out->body+8,s->db.generation); out->body_bytes=16; return 0;
+    }
     unsigned op=q->flags;
     if(op<2 || op>5 || !job->subject.uid || (op!=2 && op!=4 && !admin(&job->subject))) return -EPERM;
     if(azero(q->request_digest,32)) return -EINVAL;
@@ -152,13 +159,22 @@ int acct_results_execute(struct acct_service *s, struct acct_job *job, struct ac
     if(r->high==UINT64_MAX) return -EOVERFLOW;
     struct acct_receipt *x=&r->receipts[r->count++]; memset(x,0,sizeof(*x));
     x->id=++r->high; x->requester=job->subject.uid; x->operation=op; x->state=1; memcpy(x->digest,q->request_digest,32);
+    s->reserve_pending=1; acct_manage_step(&s->store,"result-reserve");
     int e=watermark(s,1);
-    if(!e) e=save(s); if(e) { s->available=0; s->faulted=1; return e; }
+    if(!e) e=save(s); if(e) { if(e!=-EAGAIN) { s->available=0; s->faulted=1; } return e; }
+    s->reserve_pending=0;
     w64(out->body,x->id); w64(out->body+8,s->db.generation); out->body_bytes=16; return 0;
 }
 int acct_results_admit(struct acct_service *s, struct acct_job *job, struct acct_response *out, int *cached)
 {
     *cached=0; struct acct_request *q=&job->request;
+    acct_manage_step(&s->store,"result-admit");
+    if(s->admission_pending) {
+        int e=save(s);
+        if(!e) s->admission_pending=0;
+        else if(e!=-EAGAIN) { s->available=0; s->faulted=1; }
+        return e;
+    }
     if(!q->client_operation_id) return -EINVAL;
     struct acct_receipt *x=find(s->results,q->client_operation_id);
     if(!x) return q->client_operation_id<=s->results->high?-EAGAIN:-ESRCH;
@@ -171,7 +187,9 @@ int acct_results_admit(struct acct_service *s, struct acct_job *job, struct acct
     if(q->generation!=s->db.generation) return -EAGAIN;
     if(s->store.high_generation==UINT64_MAX) return -EOVERFLOW;
     x->state=2; x->target=q->uid; x->planned_generation=s->store.high_generation+1;
-    e=save(s); if(e) { s->available=0; s->faulted=1; } return e;
+    s->admission_pending=1;
+    e=save(s); if(!e) s->admission_pending=0;
+    else if(e!=-EAGAIN) { s->available=0; s->faulted=1; } return e;
 }
 int acct_results_replan(struct acct_service *s, const struct acct_request *q)
 {
@@ -179,23 +197,33 @@ int acct_results_replan(struct acct_service *s, const struct acct_request *q)
     if(!x || x->state!=ACCT_RECEIPT_PENDING) return -EIO;
     if(s->store.high_generation==UINT64_MAX) return -EOVERFLOW;
     x->planned_generation=s->store.high_generation+1;
-    int e=save(s); if(e) { s->available=0; s->faulted=1; } return e;
+    int e=save(s); if(e && e!=-EAGAIN) { s->available=0; s->faulted=1; } return e;
 }
 int acct_results_finish(struct acct_service *s, const struct acct_request *q, int result)
 {
-    struct acct_receipt *x=find(s->results,q->client_operation_id); if(!x || x->state!=2) return -EIO;
+    acct_manage_step(&s->store,"result-finish");
+    struct acct_receipt *x=find(s->results,q->client_operation_id);
+    if(!x || (x->state!=2 && !(s->manage_phase==2 && (x->state==3 || x->state==4)))) return -EIO;
     if(result && !s->available) return result; /* recovery settles the authorized intent */
     x->state=result?4:3; x->status=result; x->generation=result?0:s->db.generation;
-    int e=save(s); if(e) { s->available=0; s->faulted=1; } return e?e:result;
+    int e=save(s); s->finish_pending=e==-EAGAIN;
+    if(e && e!=-EAGAIN) { s->available=0; s->faulted=1; } return e?e:result;
 }
 
 int acct_results_cancel(struct acct_service *s, const struct acct_job *job)
 {
+    acct_manage_step(&s->store,"result-cancel");
+    if(s->cancel_pending) {
+        int e=save(s); s->cancel_pending=e==-EAGAIN;
+        if(e && e!=-EAGAIN) { s->available=0; s->faulted=1; }
+        return e;
+    }
     if(!s->results || !job->request.client_operation_id) return 0;
     struct acct_receipt *x=find(s->results,job->request.client_operation_id);
     if(!x || x->state!=1 || x->requester!=job->subject.uid) return 0;
     uint8_t digest[32]; int e=acct_management_digest(&job->request,digest);
     if(e || memcmp(digest,x->digest,32) || x->operation!=job->request.wire_operation) return 0;
     x->state=4; x->status=-ECANCELED;
-    e=save(s); if(e) { s->available=0; s->faulted=1; } return e;
+    e=save(s); s->cancel_pending=e==-EAGAIN;
+    if(e && e!=-EAGAIN) { s->available=0; s->faulted=1; } return e;
 }

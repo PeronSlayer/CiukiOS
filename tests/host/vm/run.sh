@@ -12,8 +12,8 @@ clang "${flags[@]}" "$root/tests/host/vm/bridge_test.c" "$root/src/kernel/net/br
 clang "${flags[@]}" "$root/tests/host/vm/ne2000_test.c" "$root/src/kernel/vm/dosvm_ne2000.c" -o "$out/ne2000_test"
 clang "${flags[@]}" "$root/tests/host/vm/ipx_test.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/net/bridge.c" "${pool_flags[@]}" -o "$out/ipx_test"
 clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/tap_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/tap_test"
-clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/port_test.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/port_test"
-clang "${flags[@]}" "$root/tests/host/vm/primary_test.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/primary_test"
+clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/port_test.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/net/ipx_config.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/port_test"
+clang "${flags[@]}" "$root/tests/host/vm/primary_test.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/net/ipx_config.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/primary_test"
 clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/identity_test.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/identity_test"
 clang "${flags[@]}" -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/fs" \
     "$root/tests/host/vm/identity_vfs_test.c" "$root/src/kernel/net/bridge_identity.c" \
@@ -21,8 +21,9 @@ clang "${flags[@]}" -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/k
     "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/vfs.c" \
     "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" -o "$out/identity_vfs_test"
 clang "${flags[@]}" "$root/tests/host/vm/settings_test.c" -o "$out/settings_test"
-clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/network_test.c" "$root/src/kernel/net/bridge.c" \
-    "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/network_test"
+clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/network_test.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/net/ipx_config.c" \
+    "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c" "$root/src/kernel/vm/v86.c" \
+    "$root/src/kernel/vm/dosvm_pic.c" "$root/src/kernel/lib/fmt.c" "${pool_flags[@]}" -o "$out/network_test"
 clang "${flags[@]}" "$root/tests/host/vm/irq_test.c" "$root/src/kernel/vm/dosvm_ne2000.c" \
     "$root/src/kernel/vm/v86.c" "$root/src/kernel/vm/dosvm_pic.c" -o "$out/irq_test"
 clang "${flags[@]}" "${gc[@]}" "$root/tests/host/vm/receive_mode_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/receive_mode_test"

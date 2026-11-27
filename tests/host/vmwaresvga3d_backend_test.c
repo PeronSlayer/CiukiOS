@@ -243,6 +243,10 @@ static void faults(unsigned variant)
     CHECK(e && !M.device.minimum_passed && !M.locks);
     if (variant==3) CHECK(e==-EILSEQ && !M.device.lost && M.engine.active && !M.engine.quarantined);
     else CHECK(M.device.lost && M.engine.quarantined && !M.engine.active);
+    /* fx-3dquar: wrong pixels from fenced batches are a contained refusal;
+     * a hang, a wrong fence or a guard overrun is never contained. */
+    if (variant==3) CHECK(M.device.refused && M.device.contained && !M.device.dirty);
+    else CHECK(!M.device.contained && !M.device.refused);
     if (variant==0 || variant==4) CHECK(e==-ETIMEDOUT && M.delay_calls<=VMSVGA3D_DEFINE_WAIT_US/10u+2u);
     if (variant==1 || variant==2) CHECK(e==-EIO);
     CHECK(!vmsvga3d_backend()->qualified(&M.device,42));
@@ -258,6 +262,14 @@ static void faults(unsigned variant)
     }
     CHECK(writes==M.fifo_writes && memory==M.memory_writes);
     CHECK(!render3d_close(&hardware)); svga_model_destroy();
+    if (variant==3) {
+        /* fx-3dquar: a run-time loss with every batch fenced and the 2D
+         * engine idle is contained: 3D lost, 2D kept. */
+        svga_model_init(64,64,SVGA_HOST_VMWARE);
+        vmsvga3d_backend()->quarantine(&M.device);
+        CHECK(M.device.lost && M.device.contained && M.engine.active && !M.engine.quarantined);
+        svga_model_destroy();
+    }
     printf("PASS SVGA3D fault %u: error=%d; bounded wait, %s\n",variant,e,variant==3 ? "clean numeric refusal" : "both domains quarantined");
 }
 static void hosts(void)
@@ -403,19 +415,20 @@ static void service(void)
         if (flags&R3D_COPY) CHECK(!render3d_destroy_resource(&hardware,7,c,request.copy_target));
     }
     CHECK(M.draws==draws+63 && hardware.contexts[0].hardware);
-    /* ADD is unqualified here: the whole context retires to software, with
-     * no further FIFO batch for it. */
+    /* ADD is unqualified here: fx-gl-fallback draws that job on the scalar
+     * path (no FIFO batch) and keeps the context on the hardware; the next
+     * MODULATE job is a FIFO batch again. */
     uint64_t batches=M.batches;
     request.state.sampler[0].combine=R3D_ADD; request.flags=R3D_TEXTURED|R3D_CLEAR_COLOR; request.depth=request.copy_target=0;
     struct render3d_fence f; CHECK(!render3d_submit(&hardware,7,c,&request,sizeof(request),&f));
     while (hardware.queued) CHECK(render3d_step(&hardware)==1);
-    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches==batches && !hardware.contexts[0].hardware);
+    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches==batches && hardware.contexts[0].hardware);
     request.state.sampler[0].combine=R3D_MODULATE;
     CHECK(!render3d_submit(&hardware,7,c,&request,sizeof(request),&f));
     while (hardware.queued) CHECK(render3d_step(&hardware)==1);
-    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches==batches);
+    CHECK(!render3d_wait(&hardware,7,c,f,0) && M.batches>batches && hardware.contexts[0].hardware);
     CHECK(!render3d_close(&hardware)); svga_model_destroy();
-    puts("PASS SVGA3D service: unqualified software, 63 flag combinations fenced on the model, refused ADD retires the whole context with zero batches");
+    puts("PASS SVGA3D service: unqualified software, 63 flag combinations fenced on the model, refused ADD drawn on the scalar path for that job only, hardware resumed");
 }
 static void eviction(void)
 {
@@ -506,9 +519,44 @@ static void layouts(void)
     svga_model_destroy();
     printf("PASS SVGA3D layout: %u tight mip chains with guards, mode-gated targets, staging plan above the scanout lease\n",n);
 }
+/* fx-trust-hw, owner decision 2026-11-10: with vmsvga3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (full size,
+ * perspective and every combiner the SVGA3D caps advertise stay in hardware);
+ * with it on the same difference refuses; a hang or guard overrun still
+ * disables 3D. */
+static void nogate(void)
+{
+    for (unsigned variant=0;variant<4;variant++) {
+        vmsvga3d_precision_gate=variant==1;
+        svga_model_init(256,64,SVGA_HOST_VMWARE);
+        svga_model_resources(&hardware,64,64,true,false); M.device.consumer=&hardware;
+        CHECK(!vmsvga3d_probe(&M.device)); CHECK(!render3d_close(&hardware));
+        M.device.fullsize_testing=true;
+        svga_model_resources(&hardware,256,64,true,true); svga_model_resources(&reference,256,64,false,true);
+        M.device.fullsize_testing=false; M.device.consumer=&hardware;
+        if (variant<2) M.color_bias=6;
+        if (variant==2) M.hang=true;
+        if (variant==3) M.corrupt_guard=true;
+        int e=vmsvga3d_fullsize_probe(&M.device,&reference);
+        printf("SVGA3D nogate variant=%u: e=%d full=%u perspective=%u combine=%x mismatches=%u channel_error=%u lost=%u\n",variant,e,
+            M.device.fullsize_qualified,M.device.perspective_qualified,M.device.combine,M.device.oracle_mismatches,
+            M.device.max_channel_error,M.device.lost);
+        uint32_t all=VMSVGA3D_COMBINE_REPLACE0|VMSVGA3D_COMBINE_REPLACE1|VMSVGA3D_COMBINE_ADD|VMSVGA3D_COMBINE_DECAL;
+        if (variant==0) CHECK(!e && M.device.fullsize_qualified && M.device.perspective_qualified && M.device.combine==all &&
+            M.device.oracle_mismatches && M.device.max_channel_error>2 && !M.device.precision_samples && !M.device.lost);
+        else CHECK(e && !M.device.fullsize_qualified && !M.device.perspective_qualified);
+        if (variant>=2) CHECK(M.device.lost && M.engine.quarantined);
+        CHECK(!M.locks);
+        CHECK(!render3d_close(&hardware)); CHECK(!render3d_close(&reference)); svga_model_destroy();
+    }
+    puts("PASS SVGA3D owner decision 2026-11-10: reference mismatch is diagnostics, hang/guard faults still disable 3D");
+}
 int main(int argc,char **argv)
 {
     const char *mode=argc>1 ? argv[1] : "differential";
+    /* The existing modes test the oracle itself (fx-trust-hw). */
+    vmsvga3d_precision_gate=strcmp(mode,"nogate")!=0;
+    if (!strcmp(mode,"nogate")) { nogate(); return 0; }
     if (!strcmp(mode,"differential")) { differential(SVGA_HOST_VMWARE); differential(SVGA_HOST_VBOX_GL); }
     else if (!strcmp(mode,"qualification")) {
         qualify(SVGA_HOST_VMWARE,256,64,false); qualify(SVGA_HOST_VMWARE,640,480,false); qualify(SVGA_HOST_VMWARE,1024,768,false);

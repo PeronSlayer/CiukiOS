@@ -1,0 +1,60 @@
+/* SPDX-License-Identifier: GPL-2.0-only
+ * fx-mesanv stage 2: private state behind the Linux services of
+ * include/ciuki_nouveau_linux.h, shared by port.c and device.c. Never
+ * exported from the combined object. */
+#ifndef CIUKI_NV_PORT_H
+#define CIUKI_NV_PORT_H
+#include "drmP.h"
+#include "nv_mesa.h"
+
+#define CIUKI_NV_WINDOWS 8u
+#define CIUKI_NV_BAR0_BYTES 0x01000000u
+struct ciuki_nv_window { const void *base; uint32_t bytes; int writable; };
+struct nouveau_bo;
+
+struct ciuki_nv_port {
+    const struct nv_mesa_io *io;
+    struct nv_mesa_config cfg;
+    struct pci_dev pdev;
+    struct drm_driver *driver;          /* registered by drm_pci_init (nouveau_drv.c) */
+    struct pci_driver *pci_driver;
+    struct drm_device *dev;             /* drm_get_pci_dev */
+    struct drm_minor primary;
+    struct list_head works;             /* queued work items */
+    struct ciuki_nv_window windows[CIUKI_NV_WINDOWS];
+    unsigned nwindows;
+    int fault;
+    int irq_installed, in_irq, in_step, in_work;
+    int lost;
+    uint64_t start_ns;
+    /* Owner VRAM outside the heap, pinned when TTM's VRAM manager starts. */
+    struct nouveau_bo *reserve_low, *reserve_high;
+    int reserve_error;
+    struct nv_mesa_stats stats;
+    /* fx-q3cpu round 5: inside nv_mesa_control_ref, the caller's memory
+     * ranges an original handler may copy (checked before the kernel
+     * windows) and the transport's copies; reloc_* is the CiukiOS index
+     * check of GEM_PUSHBUF relocations (device.c pushbuf), made on the
+     * single copy u_memcpya takes. */
+    const struct nv_mesa_user *user;
+    struct ciuki_nv_window user_windows[3];
+    unsigned nuser;
+    uintptr_t reloc_user;
+    uint32_t reloc_bytes, reloc_buffers;
+    int reloc_refused;
+};
+
+/* The single port instance (one display owner, one operation at a time). */
+extern struct ciuki_nv_port *ciuki_nv_current;
+void ciuki_nv_enter(struct ciuki_nv_port *);
+void ciuki_nv_leave(void);
+/* Copy windows: the copied wire payload and the glue's result records are
+ * the only "user" memory an original handler may read or write. */
+void ciuki_nv_window(const void *, uint32_t, int);
+void ciuki_nv_windows_clear(void);
+/* fx-q3cpu round 5: a range of the calling process's memory (by its user
+ * address) for the current CONTROL_REF; cleared with the windows. */
+void ciuki_nv_user_window(uint64_t, uint32_t, int);
+/* Runs every due work item once (ttm delayed destroy and friends). */
+void ciuki_nv_run_work(int force);
+#endif

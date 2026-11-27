@@ -3,7 +3,15 @@
 static int g19_external_count;
 static struct desk_launch_record g19_external_record;
 static int g19_external(struct desktop *desktop, const struct desk_launch_record *record)
-{ (void)desktop; g19_external_count++; g19_external_record=*record; return 0; }
+{
+    (void)desktop;
+    /* The shell queues nested links unchanged; the launch worker resolves
+     * them. Exercise that production resolver at this fixture boundary. */
+    struct desk_launch_record resolved=*record;
+    int error=fm_launch_record_resolve_ex(&fake_vfs,&resolved,NULL);
+    if (error) return error;
+    g19_external_count++; g19_external_record=resolved; return 0;
+}
 /* An installed G26C resolver remains authoritative even when it is busy. */
 static int g19_busy_path(struct desktop *desktop, const char *path)
 {
@@ -36,7 +44,8 @@ static void g19_cases(void)
 {
     close_message(); d.focus=-1;
     strcpy(d.programs[4].name,"control"); strcpy(d.programs[4].path,"/Programs/control");
-    strcpy(d.programs[5].name,"netsurf"); strcpy(d.programs[5].path,"/Programs/netsurf"); d.program_count=6;
+    strcpy(d.programs[5].name,"netsurf"); strcpy(d.programs[5].path,"/Programs/netsurf");
+    strcpy(d.programs[6].name,"netshare"); strcpy(d.programs[6].path,"/Programs/netshare"); d.program_count=7;   /* fx-bc-nw2 */
     command(DF_SHORTCUT,-1); assert(d.sh.folder->wizard==1); capture("g19-shortcut-target");
     du_clipboard_set("/Documents"); key(DU_KEY_LCTRL); /* press/release alone leaves no modifier */
     desk_shell_key(&d,DU_KEY_LCTRL,1); key(0x2f); desk_shell_key(&d,DU_KEY_LCTRL,0);
@@ -89,9 +98,16 @@ static void g19_cases(void)
     const char *extensions[]={"exe","com","bat","pif"};
     for (unsigned i=0;i<4;i++) {
         char target[128],link[64]; snprintf(target,sizeof(target),DESK_FOLDER "/g19.%s",extensions[i]);
-        snprintf(link,sizeof(link),"G19 %s.lnk",extensions[i]); fake_file(target,20,0); g19_link(link,target); command(DF_REFRESH,-1);
+        snprintf(link,sizeof(link),"G19 %s.lnk",extensions[i]);
+        const char *expected=target;
+        if (!strcmp(extensions[i],"pif")) {
+            uint8_t pif[369]={0}; strcpy((char *)pif+36,DESK_FOLDER "/g19.com");
+            assert(!fm_write_new(&fake_vfs,target,pif,sizeof(pif)));
+            expected=DESK_FOLDER "/g19.com";
+        } else fake_file(target,20,0);
+        g19_link(link,target); command(DF_REFRESH,-1);
         int before=g19_external_count; for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0; d.sh.focus_unselected=0; d.sh.icon_selected=named(link); d.focus=-1; key(DU_KEY_ENTER);
-        assert(g19_external_count==before+1 && !strcmp(g19_external_record.target,target));
+        assert(g19_external_count==before+1 && !strcmp(g19_external_record.target,expected));
     }
     fake_file(DESK_FOLDER "/native-no-extension",8,0);
     int elf=fake_lookup(DESK_FOLDER "/native-no-extension"); memcpy(fake_nodes[elf].data,"\177ELF",4);
@@ -123,17 +139,20 @@ static void g19_cases(void)
     fake_nodes[node].data[0]='X'; assert(desk_folder_link_read(&d,DESK_FOLDER "/G19 document.lnk",&record)<0);
     /* Stable system identities survive user label overrides. */
     g19_context(0,"Properties"); assert(!strcmp(program,"control") && !strcmp(launched,"--panel=system"));
-    g19_context(1,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"--properties=/Documents"));
+    g19_context(1,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"--documents-properties"));
     assert(cfg_icon_label_set(&d.sh.cfg,"/Trash","My bin")); desk_folder_changed(&d);
     g19_context(2,"Properties"); assert(!strcmp(program,"files") && !strcmp(launched,"recycle:properties"));
     int network=named("Network Neighborhood"); assert(network>=3);
     g19_context(network,"Properties"); assert(!strcmp(program,"control") && !strcmp(launched,"--panel=network"));
-    g19_context(network,"Open"); assert(!strcmp(program,"control"));
+    g19_context(network,"Open"); assert(!strcmp(program,"netshare"));   /* fx-bc-nw2 */
     /* Hide and show from the actual background menu, with a persisted flag. */
     for (unsigned visible=0;visible<2;visible++) {
+        /* fx-area-shell: background menu > Arrange Icons > Show Desktop Icons. */
         desk_menu_open(&d,SH_MENU_DESKTOP,500,200); int row=-1;
-        for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_ICONS_SHOW) row=i;
-        assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER); assert(d.sh.cfg.desktop_icons==(int)visible); cache_equivalent();
+        for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_SUBMENU && d.sh.menus[0].items[i].arg==SH_MENU_ARRANGE) row=i;
+        assert(row>=0); d.sh.menus[0].hot=row; key(DU_KEY_ENTER); assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_ARRANGE); row=-1;
+        for (int i=0;i<d.sh.menus[1].count;i++) if (d.sh.menus[1].items[i].action==SH_ACT_ICONS_SHOW) row=i;
+        assert(row>=0); d.sh.menus[1].hot=row; key(DU_KEY_ENTER); assert(d.sh.cfg.desktop_icons==(int)visible); cache_equivalent();
     }
     /* Link drops create references and leave source bytes unchanged. */
     char *paths[]={DESK_FOLDER "/g19.txt"};
@@ -141,8 +160,10 @@ static void g19_cases(void)
     assert(fake_lookup(DESK_FOLDER "/Shortcut to g19.txt.lnk")>=0 && fake_lookup(paths[0])>=0);
     assert(!desk_folder_link_read(&d,DESK_FOLDER "/Shortcut to g19.txt.lnk",&record) && !strcmp(record.target,paths[0]));
     /* Drop a document onto an executable: launch with quoted arguments, no move. */
-    assert(cfg_icon_move_at(&d.sh.cfg,"g19.txt",d.width,d.height,300,200));
-    assert(cfg_icon_move_at(&d.sh.cfg,"g19.exe",d.width,d.height,600,200)); desk_shell_apply(&d);
+    /* fx-startbar: both in a free column; with the 24 px bar the grid moved 8 px up and put dnd-a.txt
+     * and DndFolder under the old press and drop points (300,200) and (600,200). */
+    assert(cfg_icon_move_at(&d.sh.cfg,"g19.txt",d.width,d.height,820,420));
+    assert(cfg_icon_move_at(&d.sh.cfg,"g19.exe",d.width,d.height,820,200)); desk_shell_apply(&d);
     int ax,ay,bx,by; dnd_at("g19.txt",&ax,&ay); dnd_at("g19.exe",&bx,&by);
     dnd_click(ax,ay,0,1); d.now_ns+=1000000000ull; d.mouse_x=ax; d.mouse_y=ay; desk_shell_button(&d,1,1); dnd_move(bx,by);
     assert(d.sh.dnd.kind==SH_DROP_PROGRAM && d.sh.dnd.effect==FM_EFFECT_COPY);

@@ -143,10 +143,215 @@ static void test_probe_budgets(void)
     assert(desk_autoplay_enabled(&slow,AP_FOLDER) && desk_autoplay_enabled(&slow,AP_NOTHING));
     assert(!desk_autoplay_enabled(&slow,AP_MUSIC) && !desk_autoplay_enabled(&slow,AP_PICTURES) && !desk_autoplay_enabled(&slow,AP_RUN));
     for (int i=0;i<DESK_CLIENTS;i++) if (slow.clients[i].internal) desk_drop_client(&slow,i);
-    desk_autoplay_stop(&slow); desk_render_release(&slow); free(slow.sh.icons); free(slow.sh.autoplay.workspace);
+    desk_autoplay_stop(&slow); desk_render_release(&slow); sh_icons_free(&slow); free(slow.sh.autoplay.workspace);
     printf("PASS F2-79 probe: root=256 sub=64 sniff<=8, generic fallback, phases; slow popup_ms=%llu entries=%u\n",
         (unsigned long long)(elapsed/1000000ull),slow.sh.autoplay.content.entries);
 }
+/* fx-acc-autoplay: desk_w32_poll marks LOGON-server transports as awaiting
+ * a remote first frame. A retained/hidden client must not block every later
+ * insertion. Exercise the real mailbox, probe, dialog and profile hive. */
+static void test_session_launch_feedback(void)
+{
+    const char *base=registry_dir;
+    char profiles[2][512];
+    for (unsigned i=0;i<2;i++) {
+        assert(snprintf(profiles[i],sizeof(profiles[i]),"%s/profile%u",base,i)>0);
+        assert(!mkdir(profiles[i],0700));
+    }
+    fake_tree_reset();
+    assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0);
+    file("/mnt/d/one.txt","one"); file("/mnt/d/two.txt","two"); file("/mnt/d/three.txt","three");
+    for (unsigned session=0;session<3;session++) {
+        registry_dir=profiles[session==2];
+        fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+        d.logon_session=1; d.presents=1;
+        d.autoplay_fs=&fake_vfs; d.autoplay_preference=preference;
+        assert(!desk_autoplay_prepare(&d));
+        fake_channel(60); int slot=desk_add_client(&d,60); assert(slot>=0);
+        struct desk_client *c=&d.clients[slot];
+        c->pid=701; c->launch_feedback_remote=session!=2; c->launched_ns=1000000000ull;
+        c->awaiting_frame=session!=1; c->launch_frame_pending=session==1;
+        struct ciuki_media_volume media[26]={0};
+        media[3]=(struct ciuki_media_volume){.version=CIUKI_MEDIA_VERSION,.size=sizeof(media[3]),
+            .drive=3,.flags=CIUKI_MEDIA_OPTICAL,.generation=42};
+        strcpy(media[3].id,"iso-1234"); strcpy(media[3].label,"CIUKI_STD");
+        d.now_ns=c->launched_ns+5000000000ull-1;
+        desk_autoplay_update(&d,media); desk_autoplay_service(&d);
+        /* fx-animfluid round 4: the starting program holds the prompt, not
+         * the worker's probe of the disc, which runs meanwhile. */
+        assert(!d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.open);
+        /* Actual input ownership still holds the prompt (a shell dialog). */
+        assert(desk_internal_open(&d,DESK_INTERNAL_RUN)>=0);
+        autoplay_drain(&d); desk_autoplay_service(&d);
+        assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
+        assert(d.sh.autoplay.held && !strcmp(d.sh.autoplay.held,"shell-window"));
+        /* fx-animfluid round 5: the starting program (still inside its 5 s
+         * launch feedback) does not: the prompt opens once Run closes. */
+        key(DU_KEY_ESC);
+        autoplay_drain(&d);
+        assert(!d.sh.autoplay.waiting && d.sh.autoplay.content.entries==3);
+        assert(d.sh.autoplay.open==(session!=1));
+        assert(c->awaiting_frame || c->launch_frame_pending); /* no fabricated frame */
+        if (session==0) {
+            select_action(AP_NOTHING); key(DU_KEY_SPACE); key(DU_KEY_ENTER);
+            autoplay_drain(&d);
+            assert(ap_preference_get(registry_dir,"iso-1234")==AP_NOTHING);
+        } else if (session==2) {
+            assert(ap_preference_get(registry_dir,"iso-1234")==-1);
+            key(DU_KEY_ESC);
+        }
+        for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+        desk_autoplay_stop(&d); desk_render_release(&d);
+        sh_icons_free(&d); free(d.sh.autoplay.workspace);
+        assert(!fake_live()); fake_assert_clean();
+    }
+    registry_dir=base;
+    puts("PASS fx-acc-autoplay: remote/native launch flags never hold the prompt (fx-animfluid round 5), Run retains input, logoff/new logon, per-user choices, CD probe entries=3");
+}
+/* e8ea717e: the first disc's Files window survives a late CD Player dialog.
+ * A successful mount/eject/reinsert must still reach the real probe mailbox
+ * and prompt, even though ordinary application focus never returns to -1. */
+static void test_second_cd_autoplay(void)
+{
+    fake_reset(); fake_tree_reset(); memset(volumes,0,sizeof(volumes));
+    desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d); d.presents=1;
+    d.autoplay_fs=&fake_vfs; d.autoplay_preference=preference; d.launch=launch;
+    assert(!desk_autoplay_prepare(&d));
+    strcpy(d.programs[0].name,"files"); strcpy(d.programs[0].path,"/Programs/files"); d.program_count=1;
+    assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0);
+    file("/mnt/d/one.txt","one"); file("/mnt/d/two.txt","two"); file("/mnt/d/three.txt","three");
+    mounted(3,3,"iso-acc2-std","CIUKI_STD",CIUKI_MEDIA_OPTICAL);
+    assert(d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
+    unsigned before=launches;
+    key(DU_KEY_ENTER); autoplay_drain(&d);
+    assert(launches==before+1 && !strcmp(argument,"/mnt/d"));
+    fake_channel(60); int files=desk_add_client(&d,60); assert(files>=0);
+    struct desk_client *c=&d.clients[files];
+    c->window=1; c->window_id=++d.next_window_id; c->pid=11; c->program=1;
+    strcpy(c->application,"files"); c->frame=desk_frame(320,200,10,50);
+    c->launched_ns=1000000000ull; d.now_ns=10000000000ull;
+    desk_focus(&d,files);
+    eject(3);
+    assert(d.focus==files && !d.sh.autoplay.seen[3] && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_IDLE);
+    for (unsigned generation=5;generation<=9;generation+=2) {
+        /* Both native and Win32 windows have ordinary focus. Retained launch
+         * feedback older than five seconds must not extend that ownership. */
+        c->dosbox=generation==9;
+        c->launch_feedback_remote=generation==7; c->launch_frame_pending=1;
+        mounted(3,generation,"iso-acc2-vs0","CIUKI_VS0",CIUKI_MEDIA_OPTICAL);
+        assert(d.sh.autoplay.open && !d.sh.autoplay.waiting);
+        assert(d.sh.autoplay.active.generation==generation && d.sh.autoplay.content.entries==3);
+        assert(d.focus==files && c->channel==60 && c->window);
+        int prompt=window(); assert(prompt>=0 && d.clients[prompt].tray_flash && !d.clients[prompt].flash && !d.clients[prompt].owner_id);
+        assert(d.clients[prompt].order<c->order);
+        desk_autoplay_update(&d,volumes); autoplay_drain(&d);
+        assert(d.sh.autoplay.open && d.sh.autoplay.active.generation==generation);
+        /* Only the user activates the newly arrived background prompt. */
+        struct desk_box button=desk_task_button(&d,prompt);
+        d.mouse_x=button.x+button.w/2; d.mouse_y=button.y+button.h/2;
+        struct ciuki_input_event click={.type=CIUKI_INPUT_BUTTON,.code=CIUKI_BUTTON_LEFT,.value=1};
+        desk_input(&d,&click); click.value=0; desk_input(&d,&click);
+        assert(d.focus==prompt && !d.clients[prompt].flash && !d.clients[prompt].tray_flash && !d.clients[prompt].notice_flash_ns);
+        if (generation!=7) key(DU_KEY_ESC);
+        else {
+            key(DU_KEY_ENTER); desk_autoplay_service(&d);
+            assert(d.sh.autoplay.phase==AP_LAUNCH_PENDING && d.focus==files);
+            autoplay_drain(&d);
+            assert(launches==before+2 && !strcmp(argument,"/mnt/d"));
+        }
+        assert(!d.sh.autoplay.open && d.focus==files);
+        eject(3);
+        assert(!d.sh.autoplay.seen[3] && !d.sh.autoplay.waiting && d.sh.autoplay.phase==AP_IDLE);
+    }
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_autoplay_stop(&d); desk_render_release(&d);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace);
+    assert(!fake_live()); fake_assert_clean();
+    puts("PASS fx-acc2-cd: Files focus survives eject/reinsert, native/Win32 focus permits three-entry probes and prompts, selected action runs after focus returns to Files");
+}
+/* fx-animfluid round 4: a disc that is in the drive when the session starts
+ * (the trial machine's drive D at every boot: prompt 1.1-1.8 s after the
+ * desktop). The worker probes it as soon as the desktop knows the volume,
+ * before the first presented frame; the prompt opens in the first turn after
+ * that frame, its first-frame record counts from the frame (the earliest a
+ * user can see it) and not from an unrelated key; "[desktop] autoplay
+ * timing" says where the time went. A later arrival counts from its
+ * observation. */
+static void test_session_start(void)
+{
+    fake_reset(); fake_tree_reset(); memset(volumes,0,sizeof(volumes));
+    desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    d.autoplay_fs=&fake_vfs; d.autoplay_preference=preference;
+    assert(!desk_autoplay_prepare(&d) && !d.presents);
+    assert(fake_create("/mnt",FM_DIR)>=0 && fake_create("/mnt/d",FM_DIR)>=0);
+    file("/mnt/d/one.txt","one"); file("/mnt/d/two.txt","two"); file("/mnt/d/three.txt","three");
+    d.now_ns=3000000000ull; d.last_input_ns=2900000000ull;   /* the logon's Enter key */
+    volumes[3]=(struct ciuki_media_volume){.version=1,.size=96,.drive=3,.flags=CIUKI_MEDIA_OPTICAL,.generation=5};
+    strcpy(volumes[3].id,"iso-session-start"); strcpy(volumes[3].label,"GAME");
+    desk_autoplay_update(&d,volumes);
+    assert(d.sh.autoplay.seen_ns[3]==3000000000ull && d.sh.autoplay.waiting==(1u<<3));
+    desk_autoplay_service(&d);
+    /* Before round 4 nothing happened until the first present. */
+    assert(d.sh.autoplay.phase==AP_PROBING && !d.sh.autoplay.waiting && !d.sh.autoplay.open);
+    assert(d.sh.autoplay.submit_ns==3000000000ull && d.sh.autoplay.event_ns==3000000000ull);
+    autoplay_drain(&d); d.now_ns=3400000000ull; desk_autoplay_service(&d);
+    assert(d.sh.autoplay.phase==AP_READY && !d.sh.autoplay.open && d.sh.autoplay.content.entries==3);
+    assert(!strcmp(d.sh.autoplay.held,"first-frame") && !d.sh.autoplay.visible_ns && window()<0);
+    d.now_ns=5000000000ull; d.presents=1;                    /* the desktop's first frame */
+    desk_autoplay_service(&d);
+    assert(d.sh.autoplay.open && d.sh.autoplay.visible_ns==5000000000ull);
+    int prompt=window(); assert(prompt>=0);
+    /* Counted from the frame that made the desktop visible: 0 ms to the window. */
+    assert(d.clients[prompt].launch_input_ns==5000000000ull && d.clients[prompt].launched_ns==5000000000ull);
+    key(DU_KEY_ESC); assert(!d.sh.autoplay.open);
+    /* A disc inserted later: counted from its observation, whatever was typed before. */
+    memset(&volumes[3],0,sizeof(volumes[3])); desk_autoplay_update(&d,volumes); autoplay_drain(&d);
+    d.now_ns=9000000000ull; d.last_input_ns=8000000000ull;
+    volumes[3]=(struct ciuki_media_volume){.version=1,.size=96,.drive=3,.flags=CIUKI_MEDIA_OPTICAL,.generation=6};
+    strcpy(volumes[3].id,"iso-session-start"); strcpy(volumes[3].label,"GAME");
+    desk_autoplay_update(&d,volumes); desk_autoplay_service(&d);
+    assert(d.sh.autoplay.phase==AP_PROBING);
+    d.now_ns=9120000000ull; autoplay_drain(&d);            /* the probe's result arrives 120 ms later */
+    assert(d.sh.autoplay.open);
+    prompt=window(); assert(prompt>=0);
+    assert(d.clients[prompt].launch_input_ns==9000000000ull && d.clients[prompt].launched_ns==9120000000ull);
+    key(DU_KEY_ESC);
+    for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
+    desk_autoplay_stop(&d); desk_render_release(&d);
+    sh_icons_free(&d); free(d.sh.autoplay.workspace);
+    assert(!fake_live()); fake_assert_clean();
+    puts("PASS fx-animfluid autoplay: probe before the first frame, prompt in the first turn after it (0 ms), later arrival counted from its observation");
+}
+static void test_remembered_fullscreen(void)
+{
+    fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    d.presents=1; d.autoplay_fs=&fake_vfs; d.launch=launch;
+    const char *programs[]={"files","music","viewer","dosbox"};
+    for (unsigned i=0;i<4;i++) snprintf(d.programs[i].name,64,"%s",programs[i]);
+    d.program_count=4; assert(!desk_autoplay_prepare(&d));
+    struct desk_autoplay *a=&d.sh.autoplay;
+    for (unsigned exclusive=0;exclusive<2;exclusive++) for (int action=0;action<AP_NOTHING;action++) {
+        unsigned before=launches;
+        a->phase=AP_READY; a->saved=action; a->always=0; a->active.drive=4;
+        a->active.generation=a->seen[4]=78; a->content.run_kind=1;
+        strcpy(a->content.root,"/mnt/e"); strcpy(a->content.music,"/mnt/e/Music");
+        strcpy(a->content.picture,"/mnt/e/Pictures"); strcpy(a->content.command,"E:\\GAME.EXE");
+        d.sh.lowres.memory.fullscreen=!exclusive; d.v3_lease_state=exclusive;
+        desk_autoplay_service(&d); assert(a->phase==AP_READY && !a->open && launches==before);
+        assert(!desk_autoplay_launch(&d) && launches==before);
+        d.sh.lowres.memory.fullscreen=d.v3_lease_state=0;
+        desk_autoplay_service(&d); assert(a->phase==AP_LAUNCH_PENDING && a->selected==action);
+        /* Fullscreen may begin after selection, before the deferred launch. */
+        d.sh.lowres.memory.fullscreen=!exclusive; d.v3_lease_state=exclusive;
+        assert(!desk_autoplay_launch(&d) && a->phase==AP_LAUNCH_PENDING && launches==before);
+        d.sh.lowres.memory.fullscreen=d.v3_lease_state=0;
+        assert(desk_autoplay_launch(&d)==100 && launches==before+1 && a->phase==AP_IDLE);
+    }
+    desk_autoplay_stop(&d); desk_render_release(&d); sh_icons_free(&d); free(d.sh.autoplay.workspace);
+    assert(!fake_live()); fake_assert_clean();
+    puts("PASS fx-lowdisk remembered AutoPlay: all launch actions stay pending across DOS fullscreen and exclusive display, then resume exactly once");
+}
+
 int main(int argc,char **argv)
 {
     assert(argc==2); registry_dir=argv[1];
@@ -299,7 +504,10 @@ int main(int argc,char **argv)
     desk_autoplay_update(&d,volumes); autoplay_drain(&d);
     /* New media must not steal input from the failed-launch error dialog. */
     assert(d.focus>=0 && d.clients[d.focus].internal==DESK_INTERNAL_MESSAGE && !d.sh.autoplay.open);
-    assert(d.sh.autoplay.waiting==((1u<<4)|(1u<<6)));
+    /* fx-animfluid round 4: the first arrival is probed meanwhile (the worker's
+     * disc reads need no input); its prompt and the second arrival wait. */
+    assert(d.sh.autoplay.waiting==(1u<<6) && d.sh.autoplay.phase==AP_READY && d.sh.autoplay.active.drive==4);
+    assert(d.sh.autoplay.held && !strcmp(d.sh.autoplay.held,"shell-window"));
     key(DU_KEY_ESC); autoplay_drain(&d); assert(d.sh.autoplay.active.drive==4);
     eject(6); key(DU_KEY_ESC); autoplay_drain(&d); assert(!d.sh.autoplay.open); eject(4);
     struct ap_inf inf;
@@ -337,9 +545,13 @@ int main(int argc,char **argv)
     cd[1].generation=43; desk_autoplay_cd_update(&d,cd); autoplay_drain(&d); autoplay_drain(&d); assert(d.sh.autoplay.open);
     cd[1].state=CIUKI_CD_NO_MEDIUM; desk_autoplay_cd_update(&d,cd); autoplay_drain(&d);
     assert(!d.sh.autoplay.open && cd_launches==1);
-    desk_autoplay_stop(&d); free(d.sh.autoplay.workspace);
+    desk_autoplay_stop(&d); free(d.sh.autoplay.workspace); sh_icons_free(&d);   /* fx-redsd: the first desktop's icons */
     free(d.pixels); d.pixels=NULL; desk_render_release(&d); assert(!fake_live()); fake_assert_clean();
     test_probe_budgets();
+    test_session_launch_feedback();
+    test_second_cd_autoplay();
+    test_session_start();
+    test_remembered_fullscreen();
     puts("PASS AutoPlay: mount music/CD/pictures, typed DOS launch, Windows PE and IS5 NE autoruns from the disc root (fx-autorun), refusal/failure wording, missing program, Shift skip, LE/OS2 as DOS, drive verb record, registry across letters, cancellation/eject/replacement/queue, sounds seam, bounded parser");
     return 0;
 }

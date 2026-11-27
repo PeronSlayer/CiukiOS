@@ -138,7 +138,7 @@ static void groups_text(const struct st_identity *id, char *out, size_t size)
 static int run_check(const struct st_ops *ops, const struct st_options *o, int role, enum st_check c)
 {
     switch (c) {
-    case ST_ENVIRONMENT: { char leaf[16]; return ops->environment(ops->ctx, leaf, sizeof(leaf)); }
+    case ST_ENVIRONMENT: { char leaf[ST_PROFILE_LEAF]; return ops->environment(ops->ctx, leaf, sizeof(leaf)); }
     case ST_OWN_PROFILE: return ops->own_profile(ops->ctx);
     case ST_OTHER_PROFILE: return ops->other_profile(ops->ctx);
     case ST_PROGRAMS: return ops->programs(ops->ctx);
@@ -165,9 +165,9 @@ int st_run(const struct st_ops *ops, const struct st_options *o, struct st_summa
     s->role = e ? ST_UNKNOWN : st_role_of(&id);
     s->system = !e && s->role == ST_SYSTEM;
     int identity_ok = !e && !s->system && s->role != ST_UNKNOWN && (o->expect < 0 || o->expect == s->role);
-    char leaf[16] = "-";
+    char leaf[ST_PROFILE_LEAF] = "-";
     if (!e && ops->environment(ops->ctx, leaf, sizeof(leaf)) == -ENOENT) snprintf(leaf, sizeof(leaf), "-");
-    emit(ops, "sectest begin version=1 uid=%u gid=%u session=%u groups=%s role=%s expect=%s profile=%s result=%d verdict=%s",
+    emit(ops, "sectest begin version=1 uid=%u gid=%u session=%u groups=%s role=%s expect=%s profile=%s result=%d verdict=%s", /* l10n-ignore: sectest console diagnostics */
          (unsigned)id.uid, (unsigned)id.gid, (unsigned)id.session, groups, st_role_name(s->role),
          o->expect < 0 ? "-" : st_role_name(o->expect), leaf[0] ? leaf : "-", e, identity_ok ? "pass" : "fail");
     s->checks++;
@@ -181,7 +181,7 @@ int st_run(const struct st_ops *ops, const struct st_options *o, struct st_summa
         s->checks++;
         if (want == ST_NOT_ATTEMPTED) {
             s->skipped++;
-            emit(ops, "sectest check=%s expect=none result=0 verdict=skip reason=not_attempted_for_%s", name, st_role_name(s->role));
+            emit(ops, "sectest check=%s expect=none result=0 verdict=skip reason=not_attempted_for_%s", name, st_role_name(s->role)); /* l10n-ignore: sectest console diagnostics */
             continue;
         }
         int r = run_check(ops, o, s->role, (enum st_check)c);
@@ -194,16 +194,16 @@ int st_run(const struct st_ops *ops, const struct st_options *o, struct st_summa
             verdict = "fail"; s->failed++;
             reason = want == ST_ALLOW ? (st_denied(r) ? "refused" : "error") : (r == 0 ? "allowed" : "error");
         }
-        if (reason) emit(ops, "sectest check=%s expect=%s result=%d verdict=%s reason=%s", name, want == ST_ALLOW ? "allow" : "deny", r, verdict, reason);
-        else emit(ops, "sectest check=%s expect=%s result=%d verdict=%s", name, want == ST_ALLOW ? "allow" : "deny", r, verdict);
+        if (reason) emit(ops, "sectest check=%s expect=%s result=%d verdict=%s reason=%s", name, want == ST_ALLOW ? "allow" : "deny", r, verdict, reason); /* l10n-ignore: sectest console diagnostics */
+        else emit(ops, "sectest check=%s expect=%s result=%d verdict=%s", name, want == ST_ALLOW ? "allow" : "deny", r, verdict); /* l10n-ignore: sectest console diagnostics */
     }
-    emit(ops, "sectest end role=%s checks=%u passed=%u failed=%u skipped=%u", st_role_name(s->role),
+    emit(ops, "sectest end role=%s checks=%u passed=%u failed=%u skipped=%u", st_role_name(s->role), /* l10n-ignore: sectest console diagnostics */
          s->checks, s->passed, s->failed, s->skipped);
     return s->failed ? 1 : 0;
 }
 int st_saver(const struct st_ops *ops)
 {
     int r = ops->saver(ops->ctx);
-    emit(ops, "sectest saver result=%d", r);
+    emit(ops, "sectest saver result=%d", r); /* l10n-ignore: sectest console diagnostics */
     return r ? 1 : 0;
 }

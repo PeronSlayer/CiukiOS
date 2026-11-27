@@ -37,6 +37,7 @@ struct st_platform {
     uint64_t (*milliseconds)(void *);
     void (*sleep_ms)(void *, unsigned);
     int (*restart)(void *);
+    int (*power_query)(void *);  /* call 73 QUERY bits or -errno */
 };
 void st_set_platform(const struct st_platform *); /* host injection; NULL native */
 const struct st_platform *st_native_platform(void);
@@ -44,6 +45,7 @@ void st_native_cleanup(void);
 int setup_restart(enum setup_restart);
 struct st_record {
     char path[260]; uint64_t size; uint8_t sha[32], attr;
+    char physical_path[260];
     uint32_t component; char drive; bool directory, has_attr;
 };
 struct st_manifest {
@@ -51,7 +53,12 @@ struct st_manifest {
     char boot_template[128], boot_template_sha[65];
     uint64_t boot_image_bytes;
     unsigned files, directories;
+    unsigned image_layout;
 };
+void st_native_install_layout(char, unsigned);
+/* Configuration writers still name logical System children; fresh volumes
+ * have no views. Only the destination adapter applies this private mapping. */
+const char *st_install_path(unsigned, const char *);
 typedef int (*st_record_fn)(void *, const struct st_record *);
 typedef int (*st_source_retry_fn)(void *, int, const char *, unsigned *);
 int st_manifest_read(const struct st_platform *, struct st_manifest *, st_record_fn, void *, st_source_retry_fn);

@@ -22,7 +22,7 @@ import unified_dos as u  # noqa: E402
 FORK = u.VENDOR / "ciuki/fork.json"
 IDENTITY = "CIUKIDOS K2043 3"
 MODIFICATION = ("CiukiDOS fork: patch 0001 (reproducible date), patch 0002 "
-                "(DFV2 binding, lifecycle, FCB and NLS) and added fork files")
+                "(DFV2 binding, lifecycle, FCB, NLS and native layout views) and added fork files")
 
 
 def sha(data):
@@ -138,6 +138,67 @@ def source_hashes(work, members):
     return {name: u.digest(Path(work) / name) for name in members}
 
 
+INIT_RULE = re.compile(r"(?m)^(\w+)\.obj:[^\n]*\n\s+\$\(CC\) \$\(INITCFLAGS\)")
+MAP_GROUP = re.compile(r"(?m)^DGROUP\s+([0-9a-f]{4}):([0-9a-f]{4})\s+([0-9a-f]{8})\s*$")
+MAP_SYMBOL = re.compile(r"(?m)^([0-9a-f]{4}):([0-9a-f]{4})[*+s]?\s+(\w+)\s*$")
+WDIS_OPERAND = re.compile(r"(?:\b(?P<seg>[c-gs]s):)?(?<![\w$])(?P<sym>_\w+)")
+
+
+def dgroup_symbols(kernel_map):
+    """Public symbols the Wlink map places inside the resident DGROUP."""
+    group = MAP_GROUP.search(kernel_map)
+    if not group:
+        raise ValueError("kernel map has no DGROUP")
+    base = int(group[1], 16) * 16 + int(group[2], 16)
+    end = base + int(group[3], 16)
+    return {name for seg, off, name in MAP_SYMBOL.findall(kernel_map)
+            if base <= int(seg, 16) * 16 + int(off, 16) < end}
+
+
+def ds_relative_resident(disassembly, resident):
+    """INIT-code instructions that address a resident DGROUP symbol through
+    DS. FreeDOS runs INIT_TEXT with DS on its own I_GROUP (makefile
+    INITCFLAGS -ndI); resident data must be reached as DOSFAR (a segment
+    fixup, as config.c does for HaltCpuWhileIdle) or through LoL's segment
+    (DOSDATA, dyninit.c). A near access lands elsewhere: the fx-doscp850
+    store `nlsInfo.sysCodePage = 850` wrote 0352h into nlsCollHardcoded."""
+    found, code = [], False
+    for line in disassembly.splitlines():
+        if line.startswith("Segment:"):
+            code = line.split()[1].endswith("_TEXT")
+            continue
+        if not code:
+            continue
+        text = re.sub(r"^[0-9A-F]{4}\s+(?:[0-9A-F]{2} )*\s*", "", line).strip()
+        mnemonic, _, operands = text.partition(" ")
+        if not mnemonic or not mnemonic.islower() or mnemonic.startswith(("j", "call", "loop")):
+            continue
+        for match in WDIS_OPERAND.finditer(operands):
+            before = operands[:match.start()]
+            if (match["sym"] in resident and match["seg"] in (None, "ds") and
+                    not re.search(r"\b(?:offset|seg)\s+$", before)):
+                found.append(line.strip())
+    return found
+
+
+def init_data_audit(work, env):
+    """Every INIT C module of the built kernel, against its own link map."""
+    work = Path(work).resolve()
+    resident = dgroup_symbols((work / "kernel/kernel.map").read_text(encoding="latin-1"))
+    modules = INIT_RULE.findall((work / "kernel/makefile").read_text(encoding="latin-1"))
+    if "ciukinit" not in modules:
+        raise ValueError("INIT module rules not found in kernel/makefile")
+    faults = []
+    for module in modules:
+        listing = subprocess.run(["wdis", str(work / "kernel" / (module + ".obj"))], cwd=work, env=env,
+                                 check=True, capture_output=True, stdin=subprocess.DEVNULL,
+                                 preexec_fn=u.no_core).stdout.decode("latin-1")
+        faults += [module + ".obj: " + line for line in ds_relative_resident(listing, resident)]
+    if faults:
+        raise ValueError("INIT code addresses resident data through DS: " + "; ".join(faults))
+    return sorted(module + ".obj" for module in modules)
+
+
 def build_fork(output, *, mtime=u.EPOCH):
     output = u.build_path(output)
     if output.exists():
@@ -176,7 +237,8 @@ def build_fork(output, *, mtime=u.EPOCH):
             if row["source"] in data["added"] or row["source"] in data["changed"]:
                 row.update(ledger=str(FORK.relative_to(ROOT)), reason="CiukiDOS fork source, hash-pinned in fork.json")
         evidence["linked_objects"] = rows
-        kernel = (work / "bin/kernel.sys").read_bytes()
+        evidence["init_data_audit"] = init_data_audit(work, env)
+        kernel =(work / "bin/kernel.sys").read_bytes()
         if kernel != (work / "kernel/kernel.sys").read_bytes():
             raise ValueError("flattened/installed kernel bytes disagree")
         if not 1024 <= len(kernel) <= 134 * 1024 or IDENTITY.encode() not in kernel:

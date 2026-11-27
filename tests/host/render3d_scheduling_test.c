@@ -44,7 +44,13 @@ static void park_worker(uint64_t deadline)
 }
 bool scheduling_wait(struct kwait *q,kwait_cond_fn cond,void *arg,uint64_t deadline)
 {
-    assert(in_worker);
+    if (!in_worker) {
+        while (!cond(arg) && g_ticks<deadline) {
+            if (runnable || deadline_passed(wake_at)) run_worker();
+            else g_ticks=wake_at<deadline ? wake_at : deadline;
+        }
+        return cond(arg);
+    }
     if (inject_before_wait) { inject_before_wait=false; display_worker_wake(); }
     if (cond(arg)) { immediate_waits++; return true; }
     sleep_queue=q; sleep_condition=cond; sleep_argument=arg;
@@ -64,6 +70,10 @@ void scheduling_sleep(uint32_t ms)
     if (runnable || deadline_passed(wake_at)) run_worker();
 }
 static void worker_entry(void) { watchdog_main(0); }
+static unsigned owner_sets;
+/* owner_sets counts the job queue's owner (set once); fx-q3cpu round 3:
+ * the service reservation (render3d_transport.c) sets its own per holder. */
+void kwait_set_owner(struct kwait *q,struct task *owner) { q->owner=owner; if (q==&job_completions) owner_sets++; }
 void *desktop_buffer_alloc(uint32_t n,enum mm_owner owner)
 { (void)owner; return calloc(1,(n+PAGE_SIZE-1)&~(PAGE_SIZE-1)); }
 void desktop_buffer_free(void *p,uint32_t n,enum mm_owner owner)
@@ -106,6 +116,8 @@ int main(void)
     uint64_t before=g_ticks;
     assert(!gdi->query(1,&f,&caps));
     assert(g_ticks-before<=1 && native_inits==1 && notifications);
+    /* fx-q3mesa: the waiting caller donates to the production worker task. */
+    assert(job_completions.owner==display_worker_task() && job_completions.owner && owner_sets==1);
     unsigned sleeps=caller_sleeps, switches=switches_to_worker;
     double start=seconds(); before=g_ticks;
     for (unsigned i=0;i<100000;i++) {

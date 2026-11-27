@@ -4,12 +4,14 @@
 #include <ciuki/cpu.h>
 
 bool g_cpu_fxsr, g_cpu_sse, g_cpu_pse, g_cpu_pge, g_cpu_tsc;
+bool g_cpu_vme;
 char g_cpu_vendor[13];
 uint32_t g_cpu_signature;
 
 void cpu_detect(void)
 {
     uint32_t a, b, c, d;
+    g_cpu_vme = false;
     cpuid(0, &a, &b, &c, &d);
     memcpy(g_cpu_vendor, &b, 4);
     memcpy(g_cpu_vendor + 4, &d, 4);
@@ -19,6 +21,10 @@ void cpu_detect(void)
         return;
     cpuid(1, &a, &b, &c, &d);
     g_cpu_signature = a;
+    /* Intel SDM 23.3/23.4: the same CPUID bit qualifies VME and PVI.
+     * The TSS is initialized before main enables VME. DPMI enables PVI
+     * only in guarded CLI/STI runs (validation/fx-t20-dospm.md). */
+    g_cpu_vme = !!(d & (1u << 1));
     g_cpu_tsc = d & (1u << 4);
     g_cpu_pse = d & (1u << 3);
     g_cpu_pge = d & (1u << 13);

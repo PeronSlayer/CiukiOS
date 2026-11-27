@@ -10,10 +10,13 @@
 #include <ciuki/display.h>
 #include <ciuki/registry.h>
 #include <ciuki/biosvm.h>
+#include <ciuki/panel.h> /* fx-panelbios round 2: the boot sync fixture fills ciuki_panel_fix */
+#pragma weak biosvm_video_prepare
+#pragma weak biosvm_video_switch
 #include <ciuki/supervisor.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/cpu.h>
-#include "../../src/kernel/drivers/video/s3savage/supersavage_display.h"
+#include "../../src/kernel/drivers/video/s3savage/platform.h"
 #include <ciuki/display_driver.h>
 #include <ciuki/dos_video_modes.h>
 #undef irq_save
@@ -30,8 +33,17 @@ static struct task timer;
 static struct resource resources[16];
 static unsigned resource_count, generation, frames, switches, copies;
 static bool prepare_failure, suspended, fs_begin_failure, fs_end_failure;
+static int prepare_error;
 static bool accel_ports_owned;
 static unsigned accel_stops;
+static int accel_stop_error;
+static bool accel_safe=true,reset_repairs;
+static int hardware_reset_error,broker_reset_error;
+static unsigned hardware_reset_calls;
+static char revoke_record[256], recover_record_line[256];
+static const char *entry_steps[32];
+static int entry_results[32];
+static unsigned entry_step_count,failed_revoke_commits;
 static bool is_supersavage,log_active=true;
 static int log_sync_error;
 static unsigned log_syncs;
@@ -41,14 +53,27 @@ static int blackbox_error;
 int blackbox_checkpoint(void) { blackbox_syncs++; return blackbox_error; }
 static bool native_supported;
 static int native_begin_error,native_end_error;
-static unsigned native_prepares,native_begins,native_ends,native_completes,native_publishes;
+static bool ddx_fixture;
+static unsigned ddx_timings,ddx_vbe_calls;
+static unsigned native_prepares,native_begins,native_ends,native_completes,native_publishes,native_mode_sets;
 static int native_publish_error;
 static bool native_recovered;
 static char native_results[256],return_timing[256],frame_timing[256],mode_paths[256];
 static char mode_failure_record[256];
+/* fx-hlcursor: the lease's [display] lease-cursor-hw record (display_present.c revoke). */
+static char lease_cursor_hw_record[256];
+static char present_cadence_record[256]; /* fx-scperf round 2 */
+static char present_palette_record[256]; /* fx-wormsflick */
+static char present_palette_sync_record[256], revoke_loader_record[256]; /* fx-wormsflick round 2 */
 void bootlog_snapshot(struct bootlog_stats *s) { memset(s,0,sizeof(*s));s->active=log_active; }
 int bootlog_sync(bool (*cancel)(void *),void (*pause)(void *),void *arg)
-{ assert(cancel && pause && !cancel(arg)); log_syncs++; return log_sync_error; }
+{
+    assert(cancel && pause && !cancel(arg)); log_syncs++;
+    if (!log_sync_error && entry_step_count &&
+        !strcmp(entry_steps[entry_step_count-1],"desktop-revoke") && entry_results[entry_step_count-1]<0)
+        failed_revoke_commits++;
+    return log_sync_error;
+}
 int bootlog_try_sync(void) { log_requests++; return log_sync_error; }
 extern bool display_present_active(void) __attribute__((weak));
 extern void display_present_poll(void) __attribute__((weak));
@@ -68,25 +93,32 @@ void dosvm_fullscreen_poll(void){
     if(delegated_dos_request){delegated_dos_request=false;assert(!display_fullscreen_begin(0x13));}
 }
 static bool owner = true, busy, fail_firmware, fail_restore, bad_info, fail_window, check_boot;
-static bool fail_framebuffer_claim;
-static uint8_t *aperture, *window;
+static bool fail_framebuffer_claim,fail_desktop_only,fail_safe_only;
+static uint16_t fail_selected_mode;
+static uint8_t *aperture, *window, *bank_aperture;
 static uint8_t *firmware_window;
 static uint32_t window_size;
-static uint16_t called[16];
-static unsigned sequence[64], sequence_count;
-static unsigned char user[1024];
-static void event(unsigned n) { assert(sequence_count < 64); sequence[sequence_count++] = n; }
-bool supersavage_display_supported(const struct fb_device *f,uint16_t mode)
-{ (void)f;return is_supersavage && native_supported && (mode==3 || mode==0x13 || dos_video_mode(mode)); }
-int supersavage_display_write(uint32_t offset,const void *p,uint32_t bytes)
+static uint16_t called[64];
+static unsigned sequence[256], sequence_count;
+static unsigned char user[8192];
+static void event(unsigned n) { assert(sequence_count < ARRAY_SIZE(sequence)); sequence[sequence_count++] = n; }
+bool savage_display_supported(const struct fb_device *f,uint16_t mode)
+{ (void)f;return is_supersavage && native_supported && (!ddx_fixture || (mode>=0x100 && native_begins==native_ends)) && (mode==3 || mode==0x13 || dos_video_native_legacy(mode)); }
+int savage_display_write(uint32_t offset,const void *p,uint32_t bytes)
 { (void)offset;(void)p;(void)bytes;return 0; }
-int supersavage_display_prepare(const struct fb_device *f,uint16_t mode)
-{ assert(f->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_prepares++; return native_supported ? 0 : -EOPNOTSUPP; }
-int supersavage_display_begin(uint16_t mode)
+int savage_display_prepare(const struct fb_device *f,uint16_t mode)
+{
+    assert(f->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_prepares++;
+    /* The DDX provider (platform.c) prepares only through its supported()
+     * check: standard VGA modes belong to the video BIOS. */
+    if (ddx_fixture && !savage_display_supported(f,mode)) return -EOPNOTSUPP;
+    return native_supported ? 0 : -EOPNOTSUPP;
+}
+int savage_display_begin(uint16_t mode)
 { (void)mode; assert(suspended && !fbdev_get()->present && !accel_ports_owned); native_begins++; event(11); return native_begin_error; }
-int supersavage_display_end(void)
+int savage_display_end(void)
 { assert(suspended && !fbdev_get()->present); native_ends++; event(12); return native_end_error; }
-void supersavage_display_complete(bool recovered)
+void savage_display_complete(bool recovered)
 { native_completes++;native_recovered=recovered; }
 static int native_publish(struct fb_device *out)
 {
@@ -97,12 +129,54 @@ static int native_publish(struct fb_device *out)
         .red_size=5,.red_pos=11,.green_size=6,.green_pos=5,.blue_size=5};
     return 0;
 }
+static int native_set_mode(uint16_t mode)
+{ assert(suspended && !fbdev_get()->present && (mode==3 || mode==0x13 || dos_video_mode(mode))); native_mode_sets++; return 0; }
+static int ddx_timing(uint16_t mode,const uint8_t crtc[59])
+{assert(crtc);ddx_timings++;return native_set_mode(mode);}
+static int ddx_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{(void)data;(void)bytes;ddx_vbe_calls++;r->eax=0x004f;return 0;}
+static const struct display_mode_provider ddx_modes={
+    savage_display_supported,savage_display_prepare,savage_display_begin,
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,true,ddx_timing,ddx_vbe,NULL,NULL,NULL,NULL,NULL}; /* fx-d3dsav round 2: no lease_gamma; fx-wormsflick: no lease_vblank */
 static const struct display_mode_provider fixture_modes = {
-    supersavage_display_supported,supersavage_display_prepare,supersavage_display_begin,
-    supersavage_display_write,supersavage_display_end,supersavage_display_complete,NULL,native_publish,8
+    savage_display_supported,savage_display_prepare,savage_display_begin,
+    savage_display_write,savage_display_end,savage_display_complete,NULL,native_publish,8,native_set_mode,false,NULL,NULL,NULL,NULL,NULL,NULL,NULL
 };
+/* fx-ddraw8b: a provider with the 8-bpp lease hooks (Savage platform.c). */
+static bool indexed_fixture;
+static unsigned lease_prepares,lease_palettes,lease_palette_first,lease_palette_count;
+static int lease_prepare_error,lease_palette_error;
+static uint16_t indexed_begun;
+static bool indexed_supported(const struct fb_device *f,uint16_t mode)
+{ (void)f;return is_supersavage && native_supported && mode>=0x100; }
+static int indexed_prepare(const struct fb_device *f,uint16_t mode)
+{ assert(f->present && mode==0x105 && !native_prepares);lease_prepares++;return lease_prepare_error; }
+static int indexed_begin(uint16_t mode)
+{ indexed_begun=mode;return savage_display_begin(mode); }
+static int indexed_publish(struct fb_device *out)
+{
+    if (indexed_begun!=0x105) return native_publish(out);
+    assert(suspended && !fbdev_get()->present); native_publishes++;
+    *out=(struct fb_device){.mode_id=0x105,.phys=0xE0000000,.size=640*480,.width=640,.height=480,.pitch=640,.bpp=8,
+        .red_size=3,.red_pos=5,.green_size=3,.green_pos=2,.blue_size=2};
+    return 0;
+}
+static int indexed_palette(unsigned first,unsigned count,const uint8_t *bgr0)
+{ assert(bgr0 && suspended && fbdev_get()->present);lease_palettes++;lease_palette_first=first;lease_palette_count=count;return lease_palette_error; }
+/* fx-gamesquit round 3: the lease's DAC precision (Savage: SR1B at begin). */
+static unsigned indexed_dac_now=6;
+static unsigned indexed_dac_bits(void) { return indexed_dac_now; }
+/* fx-wormsflick: the lease CRTC's retrace wait (Savage platform.c lease_vblank). */
+static unsigned lease_vblanks;
+static int lease_vblank_error;
+static int indexed_vblank(void)
+{ assert(suspended && fbdev_get()->present);lease_vblanks++;return lease_vblank_error; }
+static const struct display_mode_provider indexed_modes={
+    indexed_supported,savage_display_prepare,indexed_begin,savage_display_write,savage_display_end,savage_display_complete,
+    NULL,indexed_publish,8,native_set_mode,false,NULL,NULL,indexed_prepare,indexed_palette,indexed_dac_bits,NULL,indexed_vblank};
 const struct display_mode_provider *display_driver_modes(const struct fb_device *fb)
-{ (void)fb; return is_supersavage ? &fixture_modes : NULL; }
+{ (void)fb; return is_supersavage ? indexed_fixture ? &indexed_modes : ddx_fixture?&ddx_modes:&fixture_modes : NULL; }
+const struct display_driver *display_driver_bound(void) { return 0; } /* fx-t30-dosvga: no bound driver here */
 int display_driver_mode_bind(const struct fb_device *fb,const struct display_mode_provider **out)
 { *out=display_driver_modes(fb); return 0; }
 static void wr16(uint8_t *p, uint16_t v) { p[0] = v; p[1] = v >> 8; }
@@ -111,16 +185,83 @@ static void mode_info(uint16_t id, uint8_t m[256])
 {
     memset(m, 0, 256); wr16(m, 0x91); m[24] = 1; m[27] = 6;
     uint16_t w = id == 0x118 || id == 0x117 ? 1024 : 640, h = id == 0x118 || id == 0x117 ? 768 : 480;
-    m[25] = id == 0x118 || id == 0x112 ? 32 : 16;
+    if (id==0x115) { w=800;h=600; }
+    m[25] = id == 0x118 || id == 0x112 || id==0x115 ? 32 : 16;
     wr16(m + 18, w); wr16(m + 20, h); wr16(m + 50, w * (m[25] / 8) + (id==0x117 ? 0 : 16));
     wr32(m + 40, id == 0x118 ? 0xE0000000 : 0xE1000003);
     if (m[25] == 32) { m[54] = m[56] = m[58] = m[60] = 8; m[55] = 16; m[57] = 8; m[61] = 24; }
     else { m[54] = 5; m[55] = 11; m[56] = 6; m[57] = 5; m[58] = 5; }
+    /* fx-hlplay round 3: a 640x480 RGB555 mode (5:10 5:5 5:0, 16 bpp). */
+    if (id==0x110) { m[55] = 10; m[56] = 5; }
+    if (id==0x105) {
+        m[25]=8;m[27]=4;wr16(m+50,640);memset(m+54,0,8);
+    }
 }
+static int text_error;
+static unsigned text_calls;
+void console_init_text(void) { assert(!fbdev_get()->present && !accel_ports_owned); }
+void console_write(const char *s,size_t n) { assert(n && strstr(s,"session is still running")); }
+/* fx-sessionr3: the orphaned lease's neutral text screen (console.c). */
+static int text_neutral_error;
+unsigned text_neutral_calls; /* read by display_present_modes_test.c */
+int console_text_neutral(const char *s)
+{
+    /* fx-sessionr3 H: English and Italian together, Latin-1 e grave. */
+    assert(!fbdev_get()->present && strstr(s,"The session has ended") && strstr(s,"La sessione \xe8 terminata") &&
+           strstr(s,"power or reset button") && !strstr(s,"still running"));
+    for (const char *l=s,*n;*l;l=*n ? n+1 : n) { n=strchr(l,'\n'); if (!n) n=l+strlen(l); assert(n-l<=80); }
+    text_neutral_calls++; return text_neutral_error;
+}
+/* fx-sessionr3: VRAM keeps the last frame across a mode set; a fresh
+ * aperture starts with this byte instead of zero when set. */
+static uint8_t aperture_fill;
+int biosvm_video_text(void) { assert(fbdev_firmware_ready() && text_calls<16); text_calls++; return text_error; }
 static int dpms_error;
+static int dpms_off_error;
 static unsigned dpms_state, dpms_calls;
-int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return dpms_error; }
-int biosvm_video_prepare(void) { return prepare_failure ? -EPERM : 0; }
+int biosvm_video_dpms(unsigned state) { assert(suspended); dpms_calls++; dpms_state=state; return state && dpms_off_error ? dpms_off_error : dpms_error; }
+/* fx-panelbios: the boot's BIOS synchronization runs inside a firmware
+ * display transaction (accelerator stopped, scanout revoked). */
+static unsigned panel_sync_calls;
+static int panel_sync_error,panel_sync_transport;
+int biosvm_video_panel_sync(bool stale, struct ciuki_panel_fix *out)
+{
+    assert(stale && out && fbdev_firmware_ready() && !fbdev_get()->present);
+    panel_sync_calls++;
+    /* Round 2: a 4F14h that did not complete is the transaction's result,
+     * the register fallback has run (biosvm.c). */
+    out->transport_error=panel_sync_transport;
+    out->method=panel_sync_transport ? CIUKI_PANEL_METHOD_REGISTER : CIUKI_PANEL_METHOD_BIOS;
+    return panel_sync_transport ? panel_sync_transport : panel_sync_error;
+}
+/* fbdev's optional firmware entry points are weak in the included source.
+ * Declare the same attributes before these fixture definitions. */
+int biosvm_video_prepare(void) __attribute__((weak));
+int biosvm_video_switch(uint16_t id, uint8_t m[256]) __attribute__((weak));
+int biosvm_video_prepare(void) { return prepare_error ? prepare_error : prepare_failure ? -EPERM : 0; }
+int biosvm_video_reset(const char *successor,int (*reset)(void),bool *reset_done)
+{
+    assert(!strcmp(successor,"test-reset") && reset);
+    int e=reset();
+    if(reset_done)*reset_done=!e;
+    if (!e && reset_repairs) prepare_failure=fail_desktop_only=fail_safe_only=false;
+    if(!e && broker_reset_error) {
+        prepare_failure=fail_desktop_only=fail_safe_only=true;text_error=-EIO;
+        return broker_reset_error;
+    }
+    return e;
+}
+static int power_state_error;
+static unsigned power_state_saves,power_state_restores;
+static unsigned power_failed_rollbacks;
+void power_devices_resume_failed(void) __attribute__((weak));
+void power_devices_resume_failed(void) { power_failed_rollbacks++; }
+static bool kept_firmware_check; /* fx-legacydrm round 5: firmware video allowed by the power transaction */
+bool fbdev_firmware_ready(void);
+int biosvm_video_power_state(bool restore) {
+    assert(suspended);if(kept_firmware_check)assert(fbdev_firmware_ready());
+    if(restore)power_state_restores++;else power_state_saves++;return power_state_error;
+}
 int biosvm_video_switch(uint16_t id, uint8_t m[256])
 {
     assert(!accel_ports_owned);
@@ -129,15 +270,55 @@ int biosvm_video_switch(uint16_t id, uint8_t m[256])
     if (is_supersavage) assert(native_ends>=native_begins && suspended);
     event(4); assert(!fbdev_get()->present && !fbdev_get()->mapped);
     assert(resources[fbdev_get()->handle].state == RS_QUIESCING || resources[fbdev_get()->handle].state == RS_RELEASED);
-    assert(switches < 16); called[switches++] = id;
+    assert(switches < ARRAY_SIZE(called)); called[switches++] = id;
+    if (id==fail_selected_mode) return -EIO;
+    if ((fail_desktop_only && id==0x118) || (fail_safe_only && id!=0x118)) return -EIO;
     if (fail_restore || fail_firmware) { fail_firmware = false; return -EIO; }
     mode_info(id, m);
     if (bad_info) { bad_info = false; wr32(m + 40, 0x100000); }
     return 0;
 }
+static uint8_t programmed_timing[59];
+static uint32_t programmed_rate, normalized_rate;
+int biosvm_video_switch_timing(uint16_t id,const uint8_t crtc[59],uint8_t m[256],uint32_t *rate)
+{
+    assert(crtc && rate);memcpy(programmed_timing,crtc,59);programmed_rate=*rate;
+    if(normalized_rate)*rate=normalized_rate;
+    return biosvm_video_switch(id,m);
+}
+/* fx-panelbios round 2: the boot sync's records (panel_detect.c
+ * display_panel_record is the success record; display.c writes the
+ * failure, commit and recovery lines). */
+static unsigned panel_power_successes;
+static char panel_failure_line[256],panel_commit_line[256],panel_recovery_line[256];
+/* fx-kmod K1: the [kmod] records of the display class (kmod_display_test.c). */
+static char kmod_records[8][200];
+static unsigned kmod_record_count;
 void klog(const char *fmt, ...) {
+    if (!strncmp(fmt,"[kmod] ",7)) {
+        va_list ap;va_start(ap,fmt);
+        vsnprintf(kmod_records[kmod_record_count++%8],sizeof(kmod_records[0]),fmt,ap);va_end(ap);
+    }
     if (strstr(fmt,"fullscreen_log error=")) log_errors++;
-    char *out=strstr(fmt,"mode_failure mode=") ? mode_failure_record :
+    if (strstr(fmt,"panel_power phase=%s source=savage-registers")) panel_power_successes++;
+    if (strstr(fmt,"fullscreen_step=%s")) {
+        va_list ap;va_start(ap,fmt);
+        const char *step=va_arg(ap,const char *); int result=va_arg(ap,int);
+        va_end(ap);
+        if (entry_step_count<ARRAY_SIZE(entry_steps)) {
+            entry_steps[entry_step_count]=step; entry_results[entry_step_count++]=result;
+        }
+    }
+    char *out=strstr(fmt,"phase=boot-bios step=recovery") ? panel_recovery_line :
+        strstr(fmt,"phase=boot-bios step=commit") ? panel_commit_line :
+        strstr(fmt,"panel_power phase=boot-bios method=") ? panel_failure_line :
+        strstr(fmt,"mode_failure mode=") ? mode_failure_record :
+        strstr(fmt,"lease-cursor-hw ") ? lease_cursor_hw_record :
+        strstr(fmt,"present-cadence ") ? present_cadence_record :
+        strstr(fmt,"present-palette ") ? present_palette_record :
+        strstr(fmt,"present-palette-sync ") ? present_palette_sync_record :
+        strstr(fmt,"present_lease=revoke-loader ") ? revoke_loader_record :
+        strstr(fmt,"revoke_failed ") ? revoke_record : strstr(fmt,"[accel] recover ") ? recover_record_line :
         strstr(fmt,"native_result=") ? native_results : strstr(fmt,"mode_path ") ? mode_paths :
         strstr(fmt,"lease_return_ms=") ? return_timing :
         strstr(fmt,"desktop_frame_ms=") ? frame_timing : NULL;
@@ -145,8 +326,11 @@ void klog(const char *fmt, ...) {
 }
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 void kmutex_init(struct kmutex *m) { m->owner = 0; }
-void kmutex_lock(struct kmutex *m) { assert(!m->owner); m->owner = &timer; }
+/* fx-swpresent: display_present_frames_test.c counts lock holds per frame. */
+static void (*lock_observer)(struct kmutex *);
+void kmutex_lock(struct kmutex *m) { assert(!m->owner); m->owner = &timer; if (lock_observer) lock_observer(m); }
 void kmutex_unlock(struct kmutex *m) { assert(m->owner == &timer); m->owner = 0; }
+unsigned registry_check_leaks(const char *owner_name) { (void)owner_name; return 0; }
 unsigned registry_count(void) { return resource_count; }
 const struct resource *registry_get(unsigned i) { return i < resource_count ? &resources[i] : 0; }
 bool registry_valid(int h, gen_t g) { return h >= 0 && (unsigned)h < resource_count && resources[h].generation == g && resources[h].state != RS_QUARANTINED && resources[h].state != RS_RELEASED; }
@@ -166,25 +350,39 @@ int registry_claim(enum res_type type, uint32_t start, uint32_t end, const char 
     int h = (int)resource_count++;
     resources[h] = (struct resource){type, start, end, owner_name, ++generation, RS_CLAIMED, false}; return h;
 }
-void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached) { (void)phys; assert(uncached); aperture = calloc(1, bytes); assert(aperture); return aperture; }
+void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached) {
+    assert(uncached);
+    if (phys==0xA0000 && bytes==0x20000) {
+        if (!bank_aperture) bank_aperture=calloc(1,bytes);
+        assert(bank_aperture);return bank_aperture;
+    }
+    aperture = calloc(1, bytes); assert(aperture);
+    if (aperture_fill) memset(aperture, aperture_fill, bytes);
+    return aperture;
+}
 bool g_cpu_tsc;
 uint64_t g_tsc_per_ms;
 static unsigned drain_calls;
 void framebuffer_write_drain(void) { drain_calls++; }
 uint64_t framebuffer_cycles(void) { return 0; }
 void *vmm_map_framebuffer(uint32_t phys, uint32_t bytes) { return vmm_map_mmio(phys, bytes, true); }
+/* fx-hlplay round 4: a flip fixture's own window (the second page's alias). */
+static void *(*reserve_hook)(uint32_t cap);
+static void *(*replace_hook)(void *p, uint32_t cap, uint32_t phys, uint32_t bytes);
 void *vmm_reserve_mmio(uint32_t cap) {
     if (fail_window) return 0;
+    if (reserve_hook) { void *r=reserve_hook(cap); if (r) return r; }
     if (cap==DOS_VBE_BYTES) { assert(!firmware_window); firmware_window=calloc(1,cap); assert(firmware_window); return firmware_window; }
     window_size = cap; window = calloc(1, cap); assert(window); return window;
 }
 void vmm_revoke_mmio(void *p, uint32_t bytes) { assert(p && bytes); event(3); }
 void *vmm_replace_framebuffer(void *p, uint32_t cap, uint32_t phys, uint32_t bytes) {
-    if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==cap && phys==0xE0000000); event(7); return p; }
+    if (replace_hook) { void *r=replace_hook(p,cap,phys,bytes); if (r) return r; }
+    if (p==firmware_window) { assert(cap==DOS_VBE_BYTES && bytes==g_boot.display.vram_bytes && phys==0xE0000000); event(7); return p; }
     assert(p == window && cap == window_size && (uint64_t)bytes + (phys & 4095) <= cap); event(7); return window + (phys & 4095);
 }
 bool vmm_cache_alias_ok(uint32_t phys,uint32_t bytes,uint32_t flags)
-{ assert(phys==0xE0000000 && bytes==DOS_VBE_BYTES); return flags==(PTE_PCD|PTE_PWT); }
+{ assert(phys==0xE0000000 && bytes==g_boot.display.vram_bytes); return flags==(PTE_PCD|PTE_PWT); }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
 bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t deadline)
@@ -205,41 +403,102 @@ void kwait_wake_all(struct kwait *q) {
 #endif
 }
 bool deadline_passed(uint64_t d) { return g_ticks - d < (UINT64_C(1) << 63); }
+/* fx-acc4: the full-screen entry may wait (bounded) for a desktop present
+ * in flight; present_sleeps counts those 1 ms waits and busy_sleeps ends the
+ * modelled present after that many. Any other sleep is still a test bug. */
+static unsigned present_sleeps, busy_sleeps, present_step;
+static const unsigned irregular_steps[]={3,17,90,4,136};
+static bool present_wait;
+static void (*probe_sleep)(void);
 void task_sleep_ms(uint32_t ms) {
+    if (probe_sleep) { assert(ms==1); g_ticks++; probe_sleep(); return; }
 #ifdef DISPLAY_WORKER_SCHEDULING
     extern void scheduling_sleep(uint32_t);
-    scheduling_sleep(ms);
-#else
-    (void)ms; assert(0);
+    if (!present_wait) { scheduling_sleep(ms); return; }
 #endif
+    assert(present_wait && ms == 1);
+    g_ticks += present_step==UINT32_MAX ? irregular_steps[present_sleeps%5] : present_step ? present_step : ms;
+    present_sleeps++;
+    if (busy_sleeps && !--busy_sleeps) busy = false;
 }
 static unsigned workers_created, workers_started;
-struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return &timer; }
+static bool worker_create_failure;
+struct task *task_create_kernel(const char *n, void (*fn)(void *), void *a, enum task_prio p) { assert(!strcmp(n, "display-watchdog") && fn && !a && p == P_NORMAL); workers_created++; return worker_create_failure ? NULL : &timer; }
 void task_start(struct task *t) { assert(t == &timer); workers_started++; }
 struct process *proc_current(void) { return current; }
 struct process *proc_find(uint32_t pid) { return pid==desktop.pid ? &desktop : pid==other.pid ? &other : 0; }
-int grants_display_suspend(bool on) { if (on && (busy || suspended)) return -EBUSY; suspended=on; return 0; }
+int grants_display_suspend(bool on) {
+    if (on && suspended) return -EBUSY;
+    suspended=on;
+    if (!on) return 0;
+    uint64_t start=g_ticks; unsigned sleeps=0;
+    while (busy && sleeps<250 && g_ticks-start<250) { task_sleep_ms(1); sleeps++; }
+    if (busy) { suspended=false; return -EBUSY; }
+    return 0;
+}
 static unsigned firmware_bad_layout;
+static bool firmware_banked;
+static unsigned banked_writes;
+static int banked_write_error;
+static void banked_reply(uint8_t info[256])
+{
+    wr16(info,0x1b);info[2]=7;wr16(info+4,16);wr16(info+6,64);wr16(info+8,0xa000);
+    wr16(info+16,(uint16_t)(info[50]|(unsigned)info[51]<<8));
+    memcpy(info+31,info+54,8);wr32(info+40,0);
+}
+int biosvm_video_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
+{
+    assert(suspended && firmware_banked && !fbdev_get()->present && firmware_window);
+    assert(offset<=DOS_VBE_BYTES && bytes<=DOS_VBE_BYTES-offset);banked_writes++;
+    if (banked_write_error) return banked_write_error;
+    if (data) memcpy(firmware_window+offset,data,bytes);
+    else memset(firmware_window+offset,0,bytes);
+    return 0;
+}
 int biosvm_video_fullscreen_begin(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && !accel_ports_owned && (mode==3 || mode==0x13 || dos_video_mode(mode)));
     const struct dos_video_mode *m=dos_video_mode(mode);
     if (m) {
         memset(info,0,256); wr16(info,0x91); info[24]=1; info[25]=m->bpp; info[27]=m->bpp==8 ? 4 : 6;
         wr16(info+18,m->width); wr16(info+20,m->height); wr16(info+50,m->pitch); wr32(info+40,0xE0000000);
+        for (unsigned i=0;i<g_boot.display.mode_count;i++)
+            if (g_boot.display.modes[i].id==mode && !g_boot.display.modes[i].linear) {
+                wr16(info,0x1B);info[2]=7;wr16(info+4,16);wr16(info+6,64);
+                wr16(info+8,0xA000);wr16(info+16,m->pitch);
+            }
         if (m->bpp==16) { info[54]=5; info[55]=11; info[56]=6; info[57]=5; info[58]=5; }
         if (firmware_bad_layout==1) wr16(info+50,m->pitch+16);
         if (firmware_bad_layout==2) wr32(info+40,0x100000);
         if (firmware_bad_layout==3) info[25]=32;
         if (firmware_bad_layout==4) info[24]=2;
         if (firmware_bad_layout==5) info[54]=8;
+        if (firmware_banked) {
+            banked_reply(info);
+            if (firmware_bad_layout==6) info[9]=0xc0;
+            if (firmware_bad_layout==7) info[2]=3;
+            if (firmware_bad_layout==8) wr16(info+6,128);
+        }
     }
     event(9); return fs_begin_failure ? -EIO : 0;
 }
+int biosvm_video_fullscreen_set_mode(uint16_t mode,uint8_t info[256])
+{ return biosvm_video_fullscreen_begin(mode,info); }
+int biosvm_video_fullscreen_timing(uint16_t mode,const uint8_t crtc[59],uint8_t info[256])
+{ (void)crtc;return biosvm_video_fullscreen_set_mode(mode,info); }
+int biosvm_video_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    (void)data;(void)bytes;
+    r->eax=0x004F;return 0;
+}
+static int fs_end_error;
 int biosvm_video_fullscreen_end(uint16_t mode,uint8_t info[256]) {
     assert(suspended && !fbdev_get()->present && mode==0x118); event(10);
+    if (fs_end_error) return fs_end_error;
     if (fs_end_failure) return -EIO;
-    mode_info(mode,info); return 0;
+    mode_info(mode,info); if (firmware_banked) banked_reply(info); return 0;
 }
+int biosvm_video_handoff_finish(uint16_t mode)
+{ uint8_t info[256]; return biosvm_video_fullscreen_end(mode,info); }
 uint32_t supervisor_desktop_pid(void) { return 2; }
 /* sec-k04: display.c asks the retained subject (security_device.h). The
  * fixture models the k01 interim desktop: one interactive session, no roles. */
@@ -273,15 +532,45 @@ int copy_to_user(uint32_t dst, const void *src, uint32_t n) { copies++; if (dst 
 #include "../../src/kernel/drivers/fbdev.c"
 #include "display_driver_software_fixture.h"
 #include "../../src/kernel/core/display.c"
+/* The base panel-port fix made monitor logging use this metadata helper.
+ * The early physical detector is never called by this host fixture. */
+#include "../../src/kernel/drivers/video/panelprobe/panel_detect.c"
 
 static int stop_accel(void *ctx)
 {
     assert(ctx==&accel_ports_owned && changing && presenter.owner && accel_ports_owned);
-    event(0); accel_stops++; accel_ports_owned=false;
+    event(0); accel_stops++;
+    if (accel_stop_error) return accel_stop_error;
+    accel_ports_owned=false;
     return 0;
 }
 static unsigned test_accel_caps(void *ctx) { (void)ctx;return 0; }
-static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,.capabilities=test_accel_caps};
+static int test_accel_sync(void *ctx) { assert(ctx==&accel_ports_owned);return 0; }
+static bool test_accel_ready(void *ctx) { assert(ctx==&accel_ports_owned);return accel_safe; }
+static const struct accel_ops test_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
+    .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready};
+/* fx-legacydrm round 5 (mesa-drm-port.md L.11): an accelerator with
+ * accel_ops.power. It runs under the presenter inside the transaction, never
+ * while firmware video is allowed. */
+static unsigned kept_suspends,kept_resumes;
+static int kept_suspend_error,kept_resume_error;
+static int kept_power(void *ctx,bool resume)
+{
+    assert(ctx==&accel_ports_owned && changing && presenter.owner && accel_ports_owned && !fbdev_firmware_ready());
+    if(resume){kept_resumes++;return kept_resume_error;}
+    kept_suspends++;return kept_suspend_error;
+}
+static const struct accel_ops kept_acceleration={.ctx=&accel_ports_owned,.stop=stop_accel,
+    .capabilities=test_accel_caps,.sync=test_accel_sync,.cpu_ready=test_accel_ready,.power=kept_power};
+static int test_hardware_reset(const struct fb_device *fb)
+{
+    assert(fb==fbdev_get() && changing && presenter.owner);
+    assert(++hardware_reset_calls<=2);
+    if (hardware_reset_error) return hardware_reset_error;
+    accel_ports_owned=false;accel_stop_error=0;accel_safe=true;return 0;
+}
+static const struct display_driver reset_driver __attribute__((unused))={.id="test-reset",.reset_access="test-reset",
+    .display_reset=test_hardware_reset};
 
 void console_framebuffer_revoke(void) { event(2); }
 void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped && f->present); event(8); }
@@ -289,11 +578,20 @@ void console_framebuffer_changed(const struct fb_device *f) { assert(f->mapped &
 
 static void fixture(void)
 {
+    kms_provider=0; kms_fullscreen=false;
+    power_kms=false;
+    kms_changing=kms_locked=kms_drawing=kms_view=kms_blocked=kms_firmware=false;
+    monitor_acpi_blocks=0;dos_mode_cache_ready=false;memset(dos_mode_cache,0,sizeof(dos_mode_cache));
     free(aperture); free(window); aperture = window = 0;
+    free(bank_aperture);bank_aperture=NULL;
     free(firmware_window); firmware_window=0; fullscreen_window=0;
     memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb)); firmware_bad_layout=0;
+    fullscreen_banked=firmware_banked=false;banked_writes=0;banked_write_error=0;
     fullscreen_display=fullscreen_native=awaiting_native_frame=suspended=fs_begin_failure=fs_end_failure=false;
     native_supported=false;native_begin_error=native_end_error=native_publish_error=0;
+    ddx_fixture=false;ddx_timings=ddx_vbe_calls=0;fs_end_error=0;
+    indexed_fixture=false;lease_prepares=lease_palettes=lease_palette_first=lease_palette_count=0;
+    lease_prepare_error=lease_palette_error=0;indexed_begun=0;
     present_provider=0; native_publishes=0;
     fullscreen_return_timed=false;fullscreen_return_tick=0;
     fullscreen_recovering=fullscreen_log_failed=false;
@@ -303,15 +601,26 @@ static void fixture(void)
     is_supersavage=false;log_active=true;log_sync_error=0;log_syncs=0;
     log_requests=log_errors=0;
     awaiting_restored_frame=awaiting_present_frame=false;
+    current_refresh=current_refresh_request=requested_refresh=previous_refresh=0;programmed_rate=0;
+    normalized_rate=0;power_state_error=0;power_state_saves=power_state_restores=0;
+    power_failed_rollbacks=0;
+    dpms_error=dpms_off_error=0;
+    delegated_saved=false;delegated_mode=0;delegated_refresh=0;
+    recovery=(struct ciuki_display_recovery){.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
+    text_error=0;text_calls=0;fail_selected_mode=0;
+    text_neutral_error=0;text_neutral_calls=0;aperture_fill=0;
+    recovery_retry_pending=recovery_retry_running=false;recovery_retry_after=0;
     initialized = changing = switching = awaiting_frame = check_display = check_boot = check_sweeping = false;
     check_result=0; check_deadline=0;
-    acceleration=0; accel_ports_owned=false; accel_stops=0;
+    acceleration=0; accel_ports_owned=false; accel_stops=0; accel_stop_error=0;
+    accel_safe=true;reset_repairs=false;hardware_reset_error=broker_reset_error=0;hardware_reset_calls=0;adapter=NULL;
+    entry_step_count=failed_revoke_commits=0; revoke_record[0]=0;
     delegated_test=delegated_dos_request=false;delegated_revokes=0;
     change_window = 0; change_capacity = changes = drawing = 0; watchdog = 0;
     resource_count = generation = 1; sequence_count = switches = copies = frames = 0;
     g_ticks = 100; current = &desktop; owner = true;
     prepare_failure = busy = fail_firmware = fail_restore = bad_info = fail_window = false;
-    fail_framebuffer_claim=false;
+    fail_framebuffer_claim=fail_desktop_only=fail_safe_only=false;
     g_boot = (struct ciuki_boot_info){.version = 2, .flags = CBI_F_VBE_CTRL_VALID, .vbe_mode = 0x118,
         .fb_phys = 0xE0000000, .fb_width = 1024, .fb_height = 768, .fb_bpp = 32, .fb_pitch = 4112,
         .fb_red_size = 8, .fb_red_pos = 16, .fb_green_size = 8, .fb_green_pos = 8, .fb_blue_size = 8, .fb_rsvd_size = 8,
@@ -324,16 +633,24 @@ static void fixture(void)
     resources[0] = (struct resource){RES_MMIO, g_boot.fb_phys, g_boot.fb_phys + g_boot.fb_pitch * g_boot.fb_height, "boot-framebuffer", 1, RS_FIRMWARE, false};
     assert(!fbdev_init());
 }
+static void dos_physical_fixture(void)
+{
+    const uint16_t modes[]={0x101,0x103,0x111,0x114};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        const struct dos_video_mode *m=dos_video_mode(modes[i]);
+        g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){m->number,m->width,m->height,m->bpp,m->pitch,1,0};
+    }
+}
 static void query_tests(void)
 {
     fixture();
     is_supersavage=true;
-    struct ciuki_display_info q = {.version = 1, .size = sizeof(q)};
+    struct ciuki_display_info q = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(q)};
     assert(!display_query(&q) && q.mode_count == 2 && q.width == 1024 && q.bpp == 32 && q.pitch == 4112);
     assert(q.modes[0].current && !q.modes[1].current && q.pci_vendor == 0x5333 && q.pci_device == 0x8C2E);
     assert(!strcmp(q.oem, "S3 BIOS") && q.vram_bytes == 16 * 1024 * 1024 && q.vbe_version == 0x300);
-    q.version = 2; assert(display_query(&q) == -EINVAL);
-    q.version = 1; q.size--; assert(display_query(&q) == -EINVAL);
+    q.version = 99; assert(display_query(&q) == -EINVAL);
+    q.version = CIUKI_DISPLAY_VERSION; q.size--; assert(display_query(&q) == -EINVAL);
     struct trap_frame t = {.ebx = CIUKI_DISPLAY_QUERY, .ecx = 16};
     memset(user, 0xA5, sizeof(user)); q.size = sizeof(q); memcpy(user + 16, &q, 8);
     current = &other; assert(!display_syscall(&t)); memcpy(&q, user + 16, sizeof(q)); assert(q.mode_count == 2);
@@ -343,10 +660,10 @@ static void query_tests(void)
     t.ebx = CIUKI_DISPLAY_SET; t.ecx = 0x10000; assert(display_syscall(&t) == -EINVAL);
     t.ecx = 0x111; assert(display_syscall(&t) == -EPERM);
     current = &desktop; t.edx = 1; assert(display_syscall(&t) == -EINVAL);
-    g_boot.version = 1; q.version = 1; q.size = sizeof(q); assert(!display_query(&q) && !q.mode_count && !q.oem[0]);
+    g_boot.version = 1; q.version = CIUKI_DISPLAY_VERSION; q.size = sizeof(q); assert(!display_query(&q) && !q.mode_count && !q.oem[0]);
     /* G23: real copied boot EDID, independently decoded, no invented scanout rate. */
     fixture();
-    struct ciuki_monitor_info monitor={.version=1,.size=sizeof(monitor)};
+    struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
     assert(!display_monitor_query(&monitor) && !monitor.flags && !monitor.timing_count);
     uint8_t *edid=g_boot.edid;
     memset(edid,0,128); edid[1]=edid[2]=edid[3]=edid[4]=edid[5]=edid[6]=255;
@@ -364,10 +681,10 @@ static void query_tests(void)
     assert(monitor.minimum_hz==50 && monitor.maximum_hz==85 && monitor.manufacture_year==2000);
     assert(monitor.timing_count==1 && monitor.timings[0].width==1024 && monitor.timings[0].height==768);
     assert(monitor.timings[0].refresh_millihz==60004 && monitor.timings[0].flags==CIUKI_TIMING_PREFERRED);
-    struct ciuki_display_refresh refresh={.version=1,.size=sizeof(refresh),.mode_id=0x118};
+    struct ciuki_display_refresh refresh={.version=CIUKI_MONITOR_VERSION,.size=sizeof(refresh),.mode_id=0x118};
     assert(!display_refresh_query(&refresh) && !refresh.current_millihz && refresh.supported_count==1 && refresh.rates_millihz[0]==60004);
     refresh.mode_id=0x777; assert(display_refresh_query(&refresh)==-EINVAL);
-    monitor.version=2; assert(display_monitor_query(&monitor)==-EINVAL); monitor.version=1;
+    monitor.version=99; assert(display_monitor_query(&monitor)==-EINVAL); monitor.version=CIUKI_MONITOR_VERSION;
     edid[127]^=1; assert(!display_monitor_query(&monitor) && !monitor.flags && !monitor.timing_count);
     edid[127]^=1;
     edid[0]=1; edid[127]--; /* Wrong header with a valid checksum. */
@@ -382,7 +699,7 @@ static void query_tests(void)
     assert(!display_refresh_query(&refresh) && refresh.supported_count==1);
     edid[71]|=128; edid[89]|=128;
     sum=0; for(unsigned i=0;i<127;i++) sum+=edid[i]; edid[127]=(uint8_t)-sum;
-    assert(!display_monitor_query(&monitor) && monitor.timing_count==2);
+    assert(!display_monitor_query(&monitor) && monitor.timing_count==1);
     assert(monitor.timings[0].height==1536 && monitor.timings[0].vertical_total==1613);
     assert(monitor.timings[0].flags==(CIUKI_TIMING_PREFERRED|CIUKI_TIMING_INTERLACED));
     t=(struct trap_frame){.ebx=CIUKI_DISPLAY_MONITOR,.ecx=16};
@@ -426,8 +743,85 @@ static void present_mode_tests(void)
         if (publish) native_publish_error=-EIO; else native_begin_error=-EIO;
         assert(display_set_for_present(&desktop,0x111,true)==-EIO);
         assert(!switches && native_ends==1 && native_recovered && fbdev_get()->present && !present_provider);
+        assert(display_change_counter()); /* desktop must learn the rollback mapping's generation */
     }
+    /* fx-q3lease item 4: with the video BIOS available, a native entry or
+     * publication failure that the driver rolled back cleanly is not a
+     * refused request: the firmware sets the same app mode at once. */
+    for (unsigned publish=0;publish<2;publish++) {
+        fixture(); is_supersavage=native_supported=suspended=true;
+        g_boot.display.modes[1].pitch=1280;
+        if (publish) native_publish_error=-EIO; else native_begin_error=-EIO;
+        assert(!display_set_for_present(&desktop,0x111,true));
+        assert(switches==1 && called[0]==0x111 && native_ends==1 && native_recovered && !present_provider);
+        assert(fbdev_get()->present && fbdev_get()->mode_id==0x111 && strstr(mode_paths,"native-failed-firmware-vbe"));
+        assert(!display_set_for_present(&desktop,0x118,true) && switches==2 && called[1]==0x118 && native_ends==1);
+    }
+    puts("PASS fx-q3lease present: a cleanly rolled-back native failure falls back to firmware VBE for the same request");
     puts("PASS fx-biosvm present: layout alias skips all mode sets; geometry/pitch changes require transactions; native packed grant/restore and failed-entry rollback with BIOS unavailable");
+}
+/* fx-ddraw8b: an 8-bpp present lease goes to the native provider only
+ * through its own lease_prepare; the DAC route follows the lease's owner. */
+static void indexed_lease_setup(void)
+{
+    fixture(); is_supersavage=native_supported=suspended=true;
+    g_boot.display.modes[1].pitch=1280;
+    g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){0x105,640,480,8,640,1,0};
+}
+static void present_indexed_tests(void)
+{
+    uint8_t dac[16]={0};const char *route=NULL;
+    /* A provider without the hooks: the video BIOS sets the 8-bpp lease. */
+    indexed_lease_setup();
+    assert(!display_set_for_present(&desktop,0x105,true));
+    assert(switches==1 && called[0]==0x105 && !native_prepares && !native_begins && !present_provider);
+    assert(fbdev_get()->bpp==8 && strstr(mode_paths,"mode=261 path=firmware-vbe"));
+    assert(display_present_palette(0,4,dac,&route)==-ENOSYS && !strcmp(route,"vbe-4f09"));
+    /* fx-wormsflick: a BIOS lease has no retrace wait here. */
+    assert(display_present_vblank()==-EOPNOTSUPP && !display_present_vblank_ready() && !lease_vblanks);
+    /* fx-gamesquit round 3: the VBE route's precision is the VESA driver's
+     * DAC width (biosvm_video_dac_bits; absent here: unknown). */
+    assert(display_present_dac_bits()==0);
+    assert(!display_set_for_present(&desktop,0x118,true) && fbdev_get()->mode_id==0x118);
+    /* The hooks: lease_prepare, begin, publish of the 8-bpp layout; the DAC
+     * goes through the provider while it holds the lease, never during a
+     * mode transaction; the return is the ordinary native return. */
+    indexed_lease_setup();indexed_fixture=true;
+    assert(!display_set_for_present(&desktop,0x105,true));
+    assert(!switches && lease_prepares==1 && !native_prepares && native_begins==1 && native_publishes==1);
+    assert(present_provider==&indexed_modes && fbdev_get()->bpp==8 && fbdev_get()->pitch==640);
+    assert(strstr(mode_paths,"mode=261 path=native-driver result=0"));
+    assert(!display_present_palette(16,4,dac,&route) && !strcmp(route,"native-dac"));
+    assert(lease_palettes==1 && lease_palette_first==16 && lease_palette_count==4);
+    /* fx-gamesquit round 3: the provider's lease precision, else its packed one. */
+    indexed_dac_now=6;assert(display_present_dac_bits()==6);
+    indexed_dac_now=8;assert(display_present_dac_bits()==8);
+    indexed_dac_now=0;assert(display_present_dac_bits()==0);indexed_dac_now=6;
+    switching=true;assert(display_present_palette(0,1,dac,&route)==-EBUSY && lease_palettes==1);switching=false;
+    /* fx-wormsflick: the provider's retrace wait while it holds the lease,
+     * never during a mode transaction; its error is the caller's. */
+    assert(display_present_vblank_ready() && !display_present_vblank() && lease_vblanks==1);
+    switching=true;assert(display_present_vblank()==-EBUSY && lease_vblanks==1);switching=false;
+    lease_vblank_error=-ETIMEDOUT;assert(display_present_vblank()==-ETIMEDOUT && lease_vblanks==2);lease_vblank_error=0;
+    lease_palette_error=-EIO;assert(display_present_palette(0,1,dac,&route)==-EIO);
+    assert(!display_set_for_present(&desktop,0x118,true));
+    assert(native_ends==1 && native_recovered && !present_provider && fbdev_get()->mode_id==0x118);
+    assert(display_present_palette(0,1,dac,&route)==-ENOSYS && !strcmp(route,"vbe-4f09"));
+    assert(display_present_vblank()==-EOPNOTSUPP && !display_present_vblank_ready() && lease_vblanks==2);
+    /* The provider's 8-bpp path is disabled (or refuses): clean refusal,
+     * the video BIOS sets the same request. */
+    indexed_lease_setup();indexed_fixture=true;lease_prepare_error=-EOPNOTSUPP;
+    assert(!display_set_for_present(&desktop,0x105,true));
+    assert(switches==1 && lease_prepares==1 && !native_begins && !present_provider);
+    assert(strstr(mode_paths,"mode=261 path=firmware-vbe"));
+    assert(!display_set_for_present(&desktop,0x118,true));
+    /* 16-bpp leases on the same provider keep the ordinary prepare. */
+    indexed_lease_setup();indexed_fixture=true;
+    assert(!display_set_for_present(&desktop,0x111,true));
+    assert(!lease_prepares && native_prepares==1 && native_begins==1 && present_provider==&indexed_modes);
+    assert(!display_set_for_present(&desktop,0x118,true) && !present_provider);
+    puts("PASS fx-ddraw8b present: 8-bpp leases reach a native provider only through lease_prepare, DAC loads follow the lease owner (native-dac / vbe-4f09), refusal falls back to the video BIOS, 16-bpp leases unchanged");
+    puts("PASS fx-wormsflick present: the lease CRTC's retrace wait goes to the native provider that set the 8-bpp lease (never during a mode transaction), none on a BIOS lease");
 }
 static void switch_tests(void)
 {
@@ -440,7 +834,7 @@ static void switch_tests(void)
     const unsigned expected[] = {1,2,3,4,5,6,7,8};
     assert(sequence_count == 8 && !memcmp(sequence, expected, sizeof(expected)));
     assert(fbdev_get()->mode_id == 0x111 && fbdev_get()->phys == 0xE1000003 && fbdev_get()->bpp == 16 && display_change_counter() == 1);
-    struct ciuki_display_info q = {.version = 1, .size = sizeof(q)}; assert(!display_query(&q) && q.modes[1].current);
+    struct ciuki_display_info q = {.version = CIUKI_DISPLAY_VERSION, .size = sizeof(q)}; assert(!display_query(&q) && q.modes[1].current);
     assert(display_set(&desktop, 0x118) == -EBUSY);
     display_frame_complete(fbdev_get()->generation - 1, true); assert(awaiting_frame);
     display_frame_complete(fbdev_get()->generation, false); assert(awaiting_frame);
@@ -464,6 +858,17 @@ static void switch_tests(void)
     fixture(); fail_window = true;
     assert(display_set(&desktop, 0x111) == -EIO && !switches && fbdev_get()->present);
     assert(strstr(mode_failure_record,"stage=framebuffer-begin error=-12"));
+    const int transient[]={-ETIMEDOUT,-EAGAIN,-EINTR,-EBUSY};
+    for(unsigned i=0;i<ARRAY_SIZE(transient);i++) {
+        fixture(); prepare_error=transient[i];
+        assert(display_set_for_present(&desktop,0x111,true)==transient[i]);
+        assert(!switches && fbdev_get()->mode_id==0x118 && fbdev_get()->present);
+        prepare_error=0;
+        fixture(); acceleration=&test_acceleration;accel_ports_owned=true;accel_stop_error=transient[i];accel_safe=false;
+        assert(display_set_for_present(&desktop,0x111,true)==transient[i]);
+        assert(!switches && fbdev_get()->mode_id==0x118 && fbdev_get()->present);
+    }
+    puts("PASS fx-hlmode admission: delegated BIOS/framebuffer transient errors preserved before programming scanout");
     fixture(); acceleration=&test_acceleration; accel_ports_owned=true;
     assert(!display_set(&desktop,0x111) && accel_stops==1 && !accel_ports_owned);
     const unsigned with_accel[]={0,1,2,3,4,5,6,7,8};
@@ -483,7 +888,7 @@ static void watchdog_tests(void)
 }
 static void panel_firmware_tests(void)
 {
-    fixture();is_supersavage=native_supported=suspended=true;native_begin_error=-EOPNOTSUPP;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=suspended=true;native_begin_error=-EOPNOTSUPP;
     assert(!display_set_for_present(&desktop,0x111,true));
     assert(switches==1 && called[0]==0x111 && native_begins==1 && !native_publishes && !present_provider);
     assert(native_ends==1 && native_recovered && fbdev_get()->present);
@@ -492,7 +897,7 @@ static void panel_firmware_tests(void)
      * no native SuperSavage path implements: the video BIOS sets it (4F02)
      * without a native provider ever touching the head, and the record says
      * so (biosvm_video_switch itself records nothing when it succeeds). */
-    fixture();is_supersavage=native_supported=suspended=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=suspended=true;
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
     assert(!display_set_for_present(&desktop,0x112,true));
@@ -501,7 +906,7 @@ static void panel_firmware_tests(void)
     assert(strstr(mode_paths,"mode_path mode=274 path=firmware-vbe result=0"));
     assert(!display_set_for_present(&desktop,0x118,true) && switches==2 && called[1]==0x118);
     assert(strstr(mode_paths,"mode_path mode=280 path=firmware-vbe result=0"));
-    fixture();is_supersavage=native_supported=suspended=true;fail_firmware=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=suspended=true;fail_firmware=true;
     g_boot.display.mode_count=3;
     g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
     assert(display_set_for_present(&desktop,0x112,true)==-EIO && fbdev_get()->present && fbdev_get()->mode_id==0x118);
@@ -509,17 +914,17 @@ static void panel_firmware_tests(void)
 
     const uint16_t modes[]={0x101,0x103,0x111,0x114};
     for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
-        fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;
+        fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;
         acceleration=&test_acceleration;accel_ports_owned=true;
         assert(!display_fullscreen_begin(modes[i]) && !fullscreen_native && suspended);
         assert(display_fullscreen_dac_bits()==6);
-        assert(native_begins==1 && native_ends==1 && native_completes==1 && native_recovered);
+        assert(!native_begins && !native_ends && !native_completes);
         struct display_lfb lfb;
         assert(!display_fullscreen_lfb(&lfb) && lfb.mapped==firmware_window);
         assert(lfb.pitch==dos_video_mode(modes[i])->pitch && lfb.cache_flags==(PTE_PCD|PTE_PWT));
         uint8_t pixel=0xAB;
-        assert(!display_fullscreen_write(DOS_VBE_BYTES-1,&pixel,1) && firmware_window[DOS_VBE_BYTES-1]==pixel);
-        assert(display_fullscreen_write(DOS_VBE_BYTES,&pixel,1)==-EINVAL);
+        assert(!display_fullscreen_write(lfb.bytes-1,&pixel,1) && firmware_window[lfb.bytes-1]==pixel);
+        assert(display_fullscreen_write(lfb.bytes,&pixel,1)==-EINVAL);
         assert(display_fullscreen_write(UINT32_MAX,&pixel,2)==-EINVAL);
         assert(!display_fullscreen_end() && fbdev_get()->present && !suspended && !fullscreen_lfb.mapped);
         assert(!display_fullscreen_dac_bits());
@@ -527,38 +932,150 @@ static void panel_firmware_tests(void)
         /* The temporary LFB alias is revoked before firmware restores. */
         unsigned restore_at=0;
         while (restore_at<sequence_count && sequence[restore_at]!=10) restore_at++;
-        assert(restore_at && restore_at<sequence_count && sequence[restore_at-1]==3);
+        assert(restore_at>=3 && restore_at<sequence_count && sequence[restore_at-3]==3 && sequence[restore_at-2]==1 && sequence[restore_at-1]==5);
     }
     for (unsigned bad=1;bad<=5;bad++) {
-        fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;firmware_bad_layout=bad;
+        fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;firmware_bad_layout=bad;
         assert(display_fullscreen_begin(0x111)==DISPLAY_FULLSCREEN_WINDOWED && fbdev_get()->present && !suspended);
-        assert(!fullscreen_lfb.mapped && native_begins==1 && native_ends==1);
+        assert(!fullscreen_lfb.mapped && !native_begins && !native_ends);
     }
-    fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;fs_begin_failure=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;fs_begin_failure=true;
     assert(display_fullscreen_begin(0x101)==DISPLAY_FULLSCREEN_WINDOWED && fbdev_get()->present);
-    assert(native_begins==1 && native_ends==1); /* never retry unqualified native programming */
-    fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;native_end_error=-EIO;
-    assert(display_fullscreen_begin(0x101)==DISPLAY_FULLSCREEN_WINDOWED && !fullscreen_lfb.mapped);
-    puts("PASS Review round 1 panel routing: Win32 firmware fallback, fx-q3vise 112h lease by the video BIOS with its mode_path record; DOS BIOS VBE 101/103/111/114, checked aperture/format, bounded copies, direct LFB metadata, revoke-before-restore, bad layouts and firmware failure stay windowed");
+    assert(!native_begins && !native_ends); /* BIOS path is selected before native programming. */
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;native_end_error=-EIO;
+    assert(!display_fullscreen_begin(0x101) && fullscreen_lfb.mapped);
+    assert(!display_fullscreen_end());
+    puts("PASS Review round 1 panel routing: Win32 firmware fallback, fx-q3vise 112h lease by the video BIOS with its mode_path record; DOS physical BIOS VBE 101/103/111/114, checked aperture/format, bounded copies, direct LFB metadata, revoke-before-restore, bad layouts and firmware failure stay windowed");
+}
+/* fx-accellost: the bound driver decides whether the resumed window may
+ * re-run its activation; this one records the trigger and refuses. */
+static const char *recover_trigger;
+static unsigned recover_asks;
+static bool test_recoverable(const char *trigger,const char **why)
+{ recover_trigger=trigger; recover_asks++; *why="test_refused"; return false; }
+static int test_recover(const char **why) { *why="unexpected"; assert(0); return -EIO; }
+static const struct display_driver recover_driver={.id="test",.recoverable=test_recoverable,.recover=test_recover};
+/* fx-accellost (b): a driver abandoned after an unprovable stop gives up its
+ * VGA port lease in its quarantine hook (savage2d_quarantine, hw_fault). */
+static unsigned t23_quarantines;
+static void t23_quarantine(const char *reason)
+{ assert(!strcmp(reason,"stop_failed") && presenter.owner); t23_quarantines++; accel_ports_owned=false; }
+static const struct display_driver t23_driver={.id="s3savage",.quarantine=t23_quarantine};
+static void savage_revoke_tests(void)
+{
+    static const char *steps[]={"vm-park","vga-save","request","grant-suspend","desktop-revoke","desktop-revoke"};
+    /* fx-accellost (b)(c), T23 74f361b1 disk log: after the runtime 3D probe
+     * failed at its minimum phase (capabilities 0), the lost-device owner
+     * refused every accelerator stop with EIO, so the Warcraft II full screen
+     * and every later Win32 lease (Quake III 274/273) failed at
+     * framebuffer-begin for three hours. Both the fixed driver (its stop
+     * succeeds) and a driver that still refuses (abandoned, recorded) now
+     * enter and leave the full screen and then set 274 and 273. */
+    for (unsigned refusing=0;refusing<2;refusing++) {
+        fixture();dos_physical_fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
+        g_boot.display.mode_count=3;
+        g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x112,640,480,32,2576,1,0};
+        acceleration=&test_acceleration; accel_ports_owned=true; accel_stop_error=refusing ? -EIO : 0;
+        adapter=&t23_driver; t23_quarantines=0;
+        display_fullscreen_entry_request();
+        assert(!display_fullscreen_checkpoint("vm-park",0));
+        assert(!display_fullscreen_checkpoint("vga-save",0));
+        assert(!display_fullscreen_begin(0x13));
+        assert(fullscreen_display && !accel_ports_owned && accel_stops==1 && !acceleration);
+        if (refusing) assert(strstr(revoke_record,"step=accel-stop driver=s3savage error=-5 continuation=abandon") &&
+                             accel_blocked && t23_quarantines==1);
+        else assert(!revoke_record[0] && !t23_quarantines);
+        assert(!display_fullscreen_end() && fbdev_get()->present);
+        display_frame_complete(fbdev_get()->generation,true);
+        suspended=true; /* the Win32 present lease holds the grants */
+        assert(!display_set_for_present(&desktop,0x112,true) && fbdev_get()->width==640 && fbdev_get()->bpp==32);
+        assert(strstr(mode_paths,"mode_path mode=274 path=firmware-vbe result=0"));
+        assert(!display_set_for_present(&desktop,0x118,true) && fbdev_get()->width==1024);
+        assert(!display_set_for_present(&desktop,0x111,true) && fbdev_get()->width==640 && fbdev_get()->bpp==16);
+        assert(!mode_failure_record[0] && accel_stops==1);
+        adapter=0;
+    }
+    puts("PASS fx-accellost T23 sequence: 3D-faulted accelerator, refused or fixed stop, full screen 13h in and out, Win32 274 and 273 set");
+    /* fx-accellost (b): only a busy owner still refuses the revoke; an EIO
+     * stop is abandoned (the T23 sequence above). */
+    const int errors[]={-EBUSY};
+    for (unsigned failure=0;failure<ARRAY_SIZE(errors);failure++) {
+        fixture();dos_physical_fixture(); is_supersavage=native_supported=true;
+        acceleration=&test_acceleration; accel_ports_owned=true; accel_stop_error=errors[failure];
+        adapter=&recover_driver; recover_asks=0; recover_trigger=0; recover_record_line[0]=0;
+        gen_t original=fbdev_get()->generation;
+        display_fullscreen_entry_request();
+        assert(!display_fullscreen_checkpoint("vm-park",0));
+        assert(!display_fullscreen_checkpoint("vga-save",0));
+        assert(display_fullscreen_begin(0x13)==-EBUSY);
+        assert(entry_step_count==ARRAY_SIZE(steps));
+        for (unsigned i=0;i<entry_step_count;i++) {
+            assert(!strcmp(entry_steps[i],steps[i]));
+            assert(entry_results[i]==(i+1==entry_step_count ? errors[failure] : 0));
+        }
+        assert(failed_revoke_commits==1 && blackbox_syncs==entry_step_count);
+        assert(!fullscreen_refusals && !native_begins && !native_ends && !switches);
+        assert(!fullscreen_display && !switching && !changing && !suspended);
+        assert(fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->generation==original);
+        assert(acceleration==&test_acceleration && accel_ports_owned && accel_stops==1);
+        assert(strstr(revoke_record,"step=accel-stop"));
+        assert(strstr(revoke_record,"error=-16 continuation=refused"));
+        /* fx-accellost: the resumed window asks the driver to recover once. */
+        assert(recover_asks==1 && !strcmp(recover_trigger,"refused_stop"));
+        assert(strstr(recover_record_line,"[accel] recover trigger=refused_stop driver=test result=refused reason=test_refused"));
+        struct fb_rect pixel={16,16,1,1};
+        assert(!fbdev_fill(&pixel,0x123456)); /* window drawing resumes */
+        accel_stop_error=0; native_begin_error=-EOPNOTSUPP;
+        assert(!display_fullscreen_begin(0x13)); /* no poisoned entry state */
+        assert(!display_fullscreen_end());
+        display_frame_complete(fbdev_get()->generation,true);
+        adapter=0;
+    }
+    fixture();dos_physical_fixture(); is_supersavage=native_supported=true; native_begin_error=-EOPNOTSUPP;
+    const uint16_t modes[]={0x13,0x101,0x13,0x101};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        entry_step_count=sequence_count=0;
+        acceleration=&test_acceleration; accel_ports_owned=true;
+        display_fullscreen_entry_request();
+        assert(!display_fullscreen_checkpoint("vm-park",0));
+        assert(!display_fullscreen_checkpoint("vga-save",0));
+        assert(!display_fullscreen_begin(modes[i]));
+        assert(entry_step_count==5);
+        for (unsigned step=0;step<entry_step_count;step++)
+            assert(!strcmp(entry_steps[step],steps[step]) && !entry_results[step]);
+        assert(fullscreen_display && !fullscreen_native && !fbdev_get()->present && !accel_ports_owned);
+        assert(native_begins==i/2+1 && native_ends==i/2+1 && fullscreen_last_provider==2);
+        if (modes[i]==0x101) {
+            struct display_lfb lfb;
+            assert(!display_fullscreen_lfb(&lfb) && lfb.width==640 && lfb.height==480 && lfb.bpp==8);
+            const uint8_t pixels[]={1,2,3,4};
+            assert(!display_fullscreen_write(0,pixels,sizeof(pixels)));
+            for (unsigned p=0;p<sizeof(pixels);p++) assert(lfb.mapped[p]==pixels[p]);
+        }
+        assert(!display_fullscreen_end() && !suspended && fbdev_get()->present);
+        display_frame_complete(fbdev_get()->generation,true);
+        assert(!awaiting_frame && !fullscreen_display && !fullscreen_lfb.mapped);
+    }
+    puts("PASS fx-war2fs recorded revoke sequence: raw stop errno and durable failure, drawing/retry, repeated firmware 13h/101h entry/copy/return");
 }
 static void fullscreen_tests(void)
 {
-    fixture();is_supersavage=true;
+    fixture();dos_physical_fixture();is_supersavage=true;
     acceleration=&test_acceleration;accel_ports_owned=true;
     assert(!display_fullscreen_begin(0x13) && suspended && fullscreen_display && !fullscreen_native);
     assert(!switches && accel_stops==1 && !accel_ports_owned && !fbdev_get()->present);
     assert(!display_fullscreen_end());
-    fixture();log_active=false;
+    fixture();dos_physical_fixture();log_active=false;
     assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !sequence_count && fbdev_get()->present);
-    fixture();log_sync_error=-EIO;
+    fixture();dos_physical_fixture();log_sync_error=-EIO;
     assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !sequence_count && fbdev_get()->present);
-    fixture();blackbox_error=-EIO;
+    fixture();dos_physical_fixture();blackbox_error=-EIO;
     assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !sequence_count && blackbox_syncs==1 && fbdev_get()->present);
-    fixture();g_boot.flags|=CBI_F_SMBIOS_QEMU;log_active=false;
+    fixture();dos_physical_fixture();g_boot.flags|=CBI_F_SMBIOS_QEMU;log_active=false;
     assert(!display_fullscreen_begin(3) && !log_syncs);
     assert(!display_fullscreen_end());
     puts("PASS f3-26 display: SuperSavage refusal before hardware mutation, durable hardware checkpoints, missing/failed log refusal, QEMU serial-only timing");
-    fixture();is_supersavage=native_supported=prepare_failure=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=prepare_failure=true;
     acceleration=&test_acceleration;accel_ports_owned=true;
     assert(!display_fullscreen_begin(0x13) && suspended && fullscreen_native && native_prepares==1 && native_begins==1);
     assert(!switches && accel_stops==1 && !fbdev_get()->present);
@@ -570,11 +1087,11 @@ static void fullscreen_tests(void)
     const unsigned native_sequence[]={0,1,2,3,11,12,5,6,7,8};
     assert(sequence_count==ARRAY_SIZE(native_sequence) && !memcmp(sequence,native_sequence,sizeof(native_sequence)));
     g_ticks+=10000; display_watchdog_poll(); assert(!switches && fbdev_get()->present);
-    fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EOPNOTSUPP;
     assert(!display_fullscreen_begin(3) && suspended && !fullscreen_native && native_ends==1 && !switches);
     assert(!display_fullscreen_end() && fbdev_get()->present);
-    fixture();is_supersavage=native_supported=true;
-    assert(!display_fullscreen_begin(0x101));
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;
+    assert(!display_fullscreen_begin(0x13));
     assert(fullscreen_native && display_fullscreen_dac_bits()==8);
     native_end_error=-EIO;
     display_fullscreen_return_request();g_ticks+=1180;
@@ -589,60 +1106,76 @@ static void fullscreen_tests(void)
     display_frame_complete(fbdev_get()->generation, true);
     assert(!awaiting_frame && strstr(frame_timing,"budget_ms=2000 overrun=0"));
     g_ticks+=10000;display_watchdog_poll();assert(switches==1);
-    fixture();is_supersavage=native_supported=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13));native_end_error=-EIO;fail_restore=true;
     assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && !fbdev_get()->mapped && switches==1);
     assert(!suspended && !fullscreen_display && !awaiting_frame);
     assert(native_completes==1 && !native_recovered);
     assert(strstr(native_results,"native_result=-5 fallback_attempted=1 fallback_result=-5 result=-5"));
     g_ticks+=10000;display_watchdog_poll();assert(switches==1);
-    fixture();is_supersavage=native_supported=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13));native_end_error=-EIO;bad_info=true;
     assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && switches==1 && !suspended);
-    fixture();is_supersavage=native_supported=true;native_begin_error=-EIO;native_end_error=-EIO;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;native_begin_error=-EIO;native_end_error=-EIO;
     assert(display_fullscreen_begin(0x13)==DISPLAY_FULLSCREEN_WINDOWED && fbdev_get()->present && !suspended && switches==1);
-    fixture();is_supersavage=native_supported=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13));display_fullscreen_return_request();g_ticks+=1180;
     assert(!display_fullscreen_end() && strstr(return_timing,"budget_ms=2000 overrun=0 result=0"));
     g_ticks+=821;display_frame_complete(fbdev_get()->generation, true);
     assert(strstr(frame_timing,"desktop_frame_ms=2001 budget_ms=2000 overrun=1") && !awaiting_frame);
-    fixture();is_supersavage=native_supported=true;
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;
     assert(!display_fullscreen_begin(0x13));fail_framebuffer_claim=true;
     assert(!display_fullscreen_end() && fbdev_get()->present && switches==1 && !suspended);
     assert(strstr(native_results,"native_result=0 fallback_attempted=1 fallback_result=0 result=0"));
     const unsigned packed_modes[]={0x101,0x103,0x111,0x114};
     for (unsigned i=0;i<ARRAY_SIZE(packed_modes);i++) for (unsigned failure=0;failure<2;failure++) {
-        fixture();is_supersavage=native_supported=true;
+        fixture();dos_physical_fixture();is_supersavage=native_supported=true;
         assert(display_fullscreen_supported(packed_modes[i]));
         assert(display_fullscreen_write(0,"x",1)==-EIO);
         assert(!display_fullscreen_begin(packed_modes[i]));
         assert(!display_fullscreen_write(0,"x",1));
-        native_end_error=failure ? -EIO : 0;
+        fs_end_failure=failure;
         assert(!display_fullscreen_end() && fbdev_get()->present && fbdev_get()->mapped && !suspended);
-        assert(switches==failure && native_ends==1);
+        assert(switches==failure && !native_ends);
         assert(display_fullscreen_write(0,"x",1)==-EIO);
         display_frame_complete(fbdev_get()->generation, true);
         assert(!awaiting_frame && !awaiting_native_frame);
     }
-    puts("PASS f3-37 display: all four packed modes retain native success / mediated VBE fallback, returned grant and first desktop frame; writes confined to active transaction");
+    puts("PASS f3-37 display: all four packed modes use physical VBE and retain firmware restoration, returned grant and first desktop frame; writes confined to active transaction");
     puts("PASS f3-39 display: safe refusal/recovered entry returns windowed; final recovery result reaches native strike policy");
     puts("PASS f3-36 display: native failure -> bounded mediated VBE fallback, both results logged, lease/remap/presents/frame resume, invalid/failed fallback stays unavailable without retry, entry rollback, measured return/frame budgets");
-    fixture(); acceleration=&test_acceleration; accel_ports_owned=true;
+    fixture();dos_physical_fixture(); acceleration=&test_acceleration; accel_ports_owned=true;
     assert(!display_fullscreen_begin(0x13) && suspended && display_fullscreen_active());
     assert(!fbdev_get()->present && !fbdev_get()->mapped && accel_stops==1);
-    assert(display_set(&desktop,0x111)==-EBUSY && display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED);
+    assert(display_set(&desktop,0x111)==-EBUSY && display_fullscreen_begin(3)==-EBUSY);
     assert(!display_fullscreen_end() && !suspended && fbdev_get()->present && awaiting_frame);
     const unsigned expected[]={0,1,2,3,9,10,5,6,7,8};
     assert(sequence_count==ARRAY_SIZE(expected) && !memcmp(sequence,expected,sizeof(expected)));
     assert(!display_fullscreen_end());
     display_frame_complete(fbdev_get()->generation, true); assert(!awaiting_frame);
-    fixture(); fs_begin_failure=true;
+    fixture();dos_physical_fixture(); fs_begin_failure=true;
     assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !suspended && fbdev_get()->present);
-    fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=true;
+    fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=true;
     assert(!display_fullscreen_end() && !suspended && fbdev_get()->present && switches==1);
-    fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=fail_restore=true;
+    fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(3)); fs_end_failure=fail_restore=true;
     assert(display_fullscreen_end()==-EIO && !fbdev_get()->present && !fbdev_get()->mapped);
-    fixture(); busy=true; assert(display_fullscreen_begin(3)==DISPLAY_FULLSCREEN_WINDOWED && !suspended);
+    /* fx-acc4: a desktop present still in flight after 250 ms refuses as before
+     * (one 1 ms wait per check); one that ends meanwhile is waited for. */
+    fixture();dos_physical_fixture(); busy=true; present_wait=true; present_sleeps=0;
+    assert(display_fullscreen_begin(3)==-EBUSY && !suspended && present_sleeps==250);
+    fixture();dos_physical_fixture(); busy=true; busy_sleeps=3; present_sleeps=0;
+    assert(!display_fullscreen_begin(3) && suspended && fullscreen_display && present_sleeps==3);
+    assert(!display_fullscreen_end() && !suspended);
+    /* An oversleep must consume elapsed time, not 250 scheduler turns. */
+    fixture();dos_physical_fixture();busy=true;present_step=300;present_sleeps=0;
+    uint64_t began=g_ticks;
+    assert(display_fullscreen_begin(3)==-EBUSY && present_sleeps==1 && g_ticks-began==300);
+    fixture();dos_physical_fixture();busy=true;present_step=UINT32_MAX;present_sleeps=0;began=g_ticks;
+    assert(display_fullscreen_begin(3)==-EBUSY && present_sleeps==5 && g_ticks-began==250);
+    fixture();dos_physical_fixture();busy=true;busy_sleeps=3;present_sleeps=0;
+    assert(!display_fullscreen_begin(3) && present_sleeps==3);
+    assert(!display_fullscreen_end());
+    present_wait=false;busy_sleeps=present_step=0;
     puts("PASS full-screen lease: accelerator stop, grant suspend, LFB revoke, firmware save, restore/remap/repaint, rollback and failed restore");
 }
 /* f3-21: the worker that polls queued DOS full-screen requests must exist
@@ -702,7 +1235,9 @@ static void return_logging_tests(void)
         /* fx-22: return steps wait (bounded) for the FAT watermark the
          * storage worker commits; still no raw-trail sync on the caller. */
         assert(blackbox_syncs==raws);
-        assert(log_syncs-syncs==(failure==2 ? 0u : 4u) && !log_requests);
+        /* watchdog-return, guest-revoke, desktop-restore, native-restore
+         * (fx-q3lease item 6) and desktop-restored. */
+        assert(log_syncs-syncs==(failure==2 ? 0u : 5u) && !log_requests);
         assert(log_errors==(failure ? 1u : 0u));
         assert(g_ticks-start<=50 && g_ticks-start<=NATIVE_RETURN_MS);
         printf("F1-80 display return log failure=%u watchdog-return->desktop-restored=%llums synchronous_io=0 errors=%u PASS\n",
@@ -793,6 +1328,15 @@ static void monitor_test(void)
     dpms_error=0;
     assert(!monitor_power(&desktop,1) && dpms_state==1);
     assert(!monitor_power(&desktop,-1) && dpms_state==0);
+    fixture();dpms_error=dpms_off_error=-EIO;
+    assert(monitor_power(&desktop,2)==-EIO && monitor_asleep && switching && suspended && changing);
+    assert(!fbdev_get()->present && !fbdev_get()->mapped);
+    dpms_error=dpms_off_error=0;
+    assert(!monitor_power(&desktop,-1) && !monitor_asleep && !switching && !suspended && !changing);
+    assert(fbdev_get()->present && fbdev_get()->mapped);
+    fixture();dpms_off_error=-EIO;
+    assert(monitor_power(&desktop,2)==-EIO && !monitor_asleep && !switching && !suspended && !changing);
+    assert(fbdev_get()->present && fbdev_get()->mapped);
     fixture();
     delegated_test=true;
     struct ciuki_screen_control delegated={.version=1,.size=sizeof(delegated)};
@@ -808,9 +1352,468 @@ static void monitor_test(void)
     q.action=0; assert(!screen_control(&desktop,&q) && !q.inhibited);
     puts("PASS G10 monitor: DPMS off/on/low-power, serialized ownership, failed-wake retry, unsupported entry rollback, fullscreen exclusion");
 }
-int main(void)
+static void refresh_fixture(void)
 {
+    fixture();
+    uint8_t *e=g_boot.edid;
+    memset(e,0,128);for(unsigned i=1;i<7;i++)e[i]=255;
+    e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=3;
+    e[35]=0x20; /* This fixture also switches to the supported 640x480@60 mode. */
+    uint8_t *d=e+54;d[0]=0x64;d[1]=0x19;d[3]=0x40;d[4]=0x41;d[6]=38;d[7]=0x30;
+    d[8]=24;d[9]=136;d[10]=0x36;d[17]=0x18;
+    unsigned sum=0;for(unsigned i=0;i<127;i++)sum+=e[i];e[127]=(uint8_t)-sum;
+    g_boot.flags|=CBI_F_EDID_VALID;
+}
+static void refresh_programming_tests(void)
+{
+    refresh_fixture();
+    assert(display_set_refresh(&other,0x118,60004)==-EPERM);
+    assert(display_set_refresh(&desktop,0x118,75000)==-EOPNOTSUPP && !switches);
+    g_boot.display.vbe_version=0x200;
+    assert(display_set_refresh(&desktop,0x118,60004)==-EOPNOTSUPP && !switches);
+    g_boot.display.vbe_version=0x300;
+    assert(!display_set_refresh(&desktop,0x118,60004) && switches==1 && programmed_rate==60004);
+    assert(programmed_timing[0]==0x40 && programmed_timing[1]==5 && programmed_timing[12]==12);
+    assert(vbe_timing_u32(programmed_timing+13)==65000000);
+    struct ciuki_display_refresh q={.version=CIUKI_MONITOR_VERSION,.size=sizeof(q),.mode_id=0x118};
+    assert(!display_refresh_query(&q) && q.current_millihz==60004);
+    assert(display_set_refresh(&desktop,0x118,0)==-EBUSY);
+    display_frame_complete(fbdev_get()->generation,true);
+    assert(!display_set_for_present(&desktop,0x111,true) && !current_refresh);
+    assert(!display_set_for_present(&desktop,0x118,true) && current_refresh==60004 && programmed_rate==60004);
+    assert(!display_set_refresh(&desktop,0x118,0) && switches==4);
+    assert(!display_refresh_query(&q) && !q.current_millihz);
+    display_frame_complete(fbdev_get()->generation,true);
+    fail_firmware=true;
+    assert(display_set_refresh(&desktop,0x118,60004)==-EIO && fbdev_get()->present && !current_refresh);
+    puts("PASS refresh: real EDID CRTC encoding, same-layout programming, VBE2/foreign/unsupported refusal, frame barrier, default and failed-set rollback");
+}
+static void rounded_refresh_tests(void)
+{
+    refresh_fixture();normalized_rate=60013;
+    assert(!display_set_refresh(&desktop,0x118,60004) && current_refresh==60013);
+    struct ciuki_display_refresh query={.version=CIUKI_MONITOR_VERSION,.size=sizeof(query),.mode_id=0x118};
+    memcpy(user+16,&query,sizeof(query));
+    struct trap_frame tf={.ebx=CIUKI_DISPLAY_REFRESH_REQUEST,.ecx=16};
+    assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
+    assert(query.current_millihz==60004 && current_refresh==60013);
+    tf.ebx=CIUKI_DISPLAY_REFRESH;assert(!display_syscall(&tf));memcpy(&query,user+16,sizeof(query));
+    assert(query.current_millihz==60013);
+    tf.ebx=CIUKI_DISPLAY_REFRESH_REQUEST;tf.ecx=sizeof(user)-8;assert(display_syscall(&tf)==-EFAULT);
+    display_frame_complete(fbdev_get()->generation,true);
+    assert(!display_set_for_present(&desktop,0x111,true));
+    assert(!display_set_for_present(&desktop,0x118,true));
+    assert(current_refresh==60013 && programmed_rate==60004 && fbdev_get()->present && fbdev_get()->mapped);
+    /* Set/preview rollback, frame timeout, hardware-check restore and DOS
+     * native/firmware fallback all save the same validated request. */
+    power_state_error=0;
+    sequence_count=0;
+    fail_firmware=true;
+    assert(display_set(&desktop,0x111)==-EIO && current_refresh==60013 && programmed_rate==60004);
+    assert(!display_set(&desktop,0x111));
+    g_ticks=frame_deadline;display_watchdog_poll();
+    assert(fbdev_get()->mode_id==0x118 && current_refresh==60013 && programmed_rate==60004);
+    sequence_count=0;
+    g_boot.flags|=CBI_F_HW_CHECK;check_boot=true;
+    assert(!display_check_begin(0x111) && !display_check_end());check_boot=false;
+    assert(current_refresh==60013 && programmed_rate==60004);
+    assert(!display_fullscreen_begin(0x13));fs_end_failure=true;
+    assert(!display_fullscreen_end() && current_refresh==60013 && programmed_rate==60004);
+    display_frame_complete(fbdev_get()->generation,true);
+    refresh_fixture();normalized_rate=60013;
+    assert(!display_set_refresh(&desktop,0x118,60004));
+    display_frame_complete(fbdev_get()->generation,true);
+    is_supersavage=native_supported=prepare_failure=suspended=true;
+    g_boot.display.modes[1].pitch=1280;
+    assert(!display_set_for_present(&desktop,0x111,true) && present_provider);
+    assert(!current_refresh && !current_refresh_request);
+    assert(!display_set_for_present(&desktop,0x118,true) && !present_provider);
+    assert(current_refresh==60013 && current_refresh_request==60004 && fbdev_get()->present);
+    prepare_failure=suspended=is_supersavage=false;
+    power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend() && !display_power_resume());
+    assert(current_refresh==60013 && programmed_rate==60004 && fbdev_get()->present && fbdev_get()->mapped);
+    puts("PASS rounded refresh: delegated return and sleep fallback reuse EDID request, retain actual rate and mapping");
+}
+static void power_display_tests(void)
+{
+    fixture();unsigned before=display_change_counter();
+    assert(!display_power_suspend() && suspended && switching && power_state_saves);
+    assert(display_power_suspend()==-EBUSY && display_set(&desktop,0x111)==-EBUSY);
+    assert(!display_power_resume() && !suspended && !switching && power_state_restores);
+    assert(display_change_counter()!=before && !display_power_resume());
+    fixture();power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend() && !display_power_resume() && !suspended && switches==1);
+    fixture();power_state_error=-EIO;before=display_change_counter();
+    uint32_t old_generation=fbdev_get()->generation;
+    assert(display_power_suspend()==-EIO && !suspended && !switching);
+    assert(fbdev_get()->present && fbdev_get()->mapped && !changing);
+    assert(display_change_counter()!=before && fbdev_get()->generation!=old_generation);
+    assert(!fbdev_fill(&(struct fb_rect){.width=1,.height=1},0x123456));
+    fixture();power_state_error=-EIO;fail_framebuffer_claim=true;
+    assert(display_power_suspend()<0 && !suspended && !switching && !changing && !fbdev_get()->present);
+    assert(power_failed_rollbacks==1);
+    assert(!power_display_saved && !display_power_resume());
+    fixture();power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend());fail_restore=true;
+    assert(display_power_resume()==-EIO && !suspended && !switching && !changing && !fbdev_get()->present);
+    unsigned attempts=switches;assert(!display_power_resume() && switches==attempts);
+    power_state_error=0;
+    puts("PASS deep-sleep display: quiesced firmware save/restore, no concurrent mode change, optional-save reprogram fallback, failed-save rollback");
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
+ * the bound accelerator's power op keeps the mode, the framebuffer claim and
+ * its generation (no stop, no commit), so its DRI1 client stays open; every
+ * case it cannot keep falls back to today's stop path. */
+static void kept_fixture(void)
+{
+    fixture();acceleration=&kept_acceleration;accel_ports_owned=true;kept_firmware_check=true;
+    kept_suspends=kept_resumes=0;kept_suspend_error=kept_resume_error=0;
+}
+static void power_kept_tests(void)
+{
+    kept_fixture();
+    uint32_t gen=fbdev_get()->generation;unsigned before=display_change_counter();
+    assert(!fbdev_firmware_ready());
+    assert(!display_power_suspend() && suspended && switching && changing && power_state_saves==1);
+    assert(kept_suspends==1 && !kept_resumes && !accel_stops && accel_ports_owned);
+    assert(fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->generation==gen && acceleration==&kept_acceleration);
+    assert(fbdev_firmware_ready() && fbdev_render3d_enter(gen)==-EBUSY);   /* P1: no 3D section meanwhile */
+    assert(display_power_suspend()==-EBUSY && display_set(&desktop,0x111)==-EBUSY);
+    assert(!display_power_resume() && !suspended && !switching && !changing && power_state_restores==1);
+    assert(kept_resumes==1 && !accel_stops && acceleration==&kept_acceleration && fbdev_get()->generation==gen);
+    assert(display_change_counter()!=before && !fbdev_firmware_ready() && !display_power_resume());
+    /* The client cannot be kept (-EBUSY, e.g. a page-flipping one): the stop path. */
+    kept_fixture();kept_suspend_error=-EBUSY;
+    assert(!display_power_suspend() && kept_suspends==1 && !kept_resumes && accel_stops==1 && !accel_ports_owned);
+    assert(!display_power_resume() && !suspended && !switching && !changing);
+    /* No firmware state to restore the same mode with: the kept path is
+     * undone (the accelerator resumed) and the stop path reprograms. */
+    kept_fixture();power_state_error=-EOPNOTSUPP;
+    assert(!display_power_suspend() && kept_suspends==1 && kept_resumes==1 && accel_stops==1);
+    assert(!display_power_resume() && !suspended && !switching && !changing);
+    /* A failed resume of the accelerator: the display comes back on the
+     * CPU path (quarantined accelerator), the generation kept. */
+    kept_fixture();kept_resume_error=-EIO;gen=fbdev_get()->generation;
+    assert(!display_power_suspend() && !display_power_resume() && kept_resumes==1);
+    assert(!acceleration && !switching && !changing && fbdev_get()->generation==gen && fbdev_get()->present);
+    kept_firmware_check=false;
+    puts("PASS kept power: accelerator power op inside one transaction, mode/framebuffer/generation kept, no 3D "
+         "section meanwhile, firmware only while parked, stop-path fallback for a refused client or no firmware state, "
+         "failed resume to the CPU path");
+}
+/* fx-panelbios: display_panel_boot_sync (init.c, before the 2D activation)
+ * runs only when the boot lit a Savage panel by its register, inside one
+ * firmware transaction on the unchanged mode, and gives the scanout back. */
+static void panel_boot_sync_tests(void)
+{
+    fixture();panel_sync_calls=0;panel_sync_error=0;
+    uint32_t panel_source=g_boot.panel_source;
+    bool was_check_boot=check_boot;check_boot=true; /* before the desktop: no display owner */
+    g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=false;
+    display_panel_boot_sync();assert(!panel_sync_calls); /* healthy boot: nothing */
+    panel_bios_stale=true;g_boot.panel_source=CBI_PANEL_NEOMAGIC;
+    display_panel_boot_sync();assert(!panel_sync_calls);  /* not a Savage panel */
+    g_boot.panel_source=CBI_PANEL_SAVAGE;
+    const struct fb_device before=*fbdev_get();unsigned changes=display_change_counter();
+    display_panel_boot_sync();
+    assert(panel_sync_calls==1 && !switching && !changing && fbdev_get()->present && fbdev_get()->mapped);
+    assert(fbdev_get()->mode_id==before.mode_id && fbdev_get()->width==before.width && fbdev_get()->pitch==before.pitch);
+    assert(display_change_counter()!=changes);
+    assert(!fbdev_fill(&(struct fb_rect){.width=1,.height=1},0x123456));
+    /* A refused BIOS call still gives the scanout back. */
+    panel_sync_error=-EIO;display_panel_boot_sync();
+    assert(panel_sync_calls==2 && !switching && !changing && fbdev_get()->present && fbdev_get()->mapped);
+    panel_sync_error=0;
+    /* A busy display (a mode transaction in progress) is never entered. */
+    switching=true;display_panel_boot_sync();assert(panel_sync_calls==2);switching=false;
+    prepare_error=-EIO;display_panel_boot_sync();assert(panel_sync_calls==2);prepare_error=0;
+    /* Once a desktop owns the display the boot sync never runs. */
+    check_boot=false;display_panel_boot_sync();assert(panel_sync_calls==2);
+    check_boot=was_check_boot;
+    g_boot.panel_source=panel_source;panel_bios_stale=false;
+    puts("PASS fx-panelbios boot sync: only a register-lit Savage panel, one firmware transaction on the unchanged mode, scanout given back on success and refusal, busy/unprepared/owned display skipped");
+}
+/* fx-panelbios round 2 (Codex design review findings 2 and 3). */
+static void panel_boot_sync_round2_tests(void)
+{
+    uint32_t panel_source=g_boot.panel_source;
+    bool was_check_boot=check_boot;
+    /* Success: one success record, nothing else. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_sync_calls=0;panel_sync_error=panel_sync_transport=0;panel_power_successes=0;
+    panel_failure_line[0]=panel_commit_line[0]=panel_recovery_line[0]=0;
+    display_panel_boot_sync();
+    assert(panel_sync_calls==1 && panel_power_successes==1 && !panel_failure_line[0] && !panel_commit_line[0]);
+    /* Finding 2: the broker's transport failure is a failure record, never
+     * a success one; the scanout is still given back. */
+    panel_sync_transport=-V86_ETIMEDOUT;panel_power_successes=0;
+    display_panel_boot_sync();
+    assert(panel_sync_calls==2 && !panel_power_successes && strstr(panel_failure_line,"reason=transport") &&
+        strstr(panel_failure_line,"method=register"));
+    assert(!switching && !changing && fbdev_get()->present && fbdev_get()->mapped && !panel_commit_line[0]);
+    panel_sync_transport=0;
+    /* Finding 3: the same layout cannot be committed back (the frame-
+     * buffer's claim fails): no success record, the recovery ladder runs at
+     * once and its firmware desktop step gives the mode back. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_power_successes=0;panel_failure_line[0]=panel_commit_line[0]=panel_recovery_line[0]=0;
+    unsigned before_switches=switches;
+    fail_framebuffer_claim=true;
+    display_panel_boot_sync();
+    assert(!panel_power_successes && strstr(panel_commit_line,"step=commit") && strstr(panel_recovery_line,"step=recovery"));
+    assert(switches==before_switches+1 && called[switches-1]==0x118 && recovery.state==CIUKI_DISPLAY_RECOVERY_NORMAL);
+    assert(!switching && !changing && fbdev_get()->present && fbdev_get()->mapped && fbdev_get()->mode_id==0x118);
+    assert(!fbdev_fill(&(struct fb_rect){.width=1,.height=1},0x123456) && !text_calls);
+    /* ... and when no graphics mode can be set any more, the VGA text
+     * console with its notice: bounded, recorded, no success record. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_power_successes=0;panel_failure_line[0]=panel_commit_line[0]=panel_recovery_line[0]=0;
+    fail_framebuffer_claim=fail_desktop_only=fail_safe_only=true;
+    display_panel_boot_sync();
+    assert(!panel_power_successes && panel_commit_line[0] && strstr(panel_recovery_line,"result=0"));
+    assert(text_calls==1 && recovery.state==CIUKI_DISPLAY_RECOVERY_TEXT && !switching && !changing && !fbdev_get()->present);
+    fail_desktop_only=fail_safe_only=false;
+    /* ... and if even the text console fails, the recovery is recorded as
+     * blocked (the desktop's F5 retry path) and still no success record. */
+    fixture();check_boot=true;g_boot.panel_source=CBI_PANEL_SAVAGE;panel_bios_stale=true;
+    panel_power_successes=0;panel_recovery_line[0]=0;
+    fail_framebuffer_claim=fail_desktop_only=fail_safe_only=true;text_error=-EIO;
+    display_panel_boot_sync();
+    assert(!panel_power_successes && strstr(panel_recovery_line,"result=-") && recovery.state==CIUKI_DISPLAY_RECOVERY_BLOCKED);
+    assert(!switching && !changing);
+    fail_desktop_only=fail_safe_only=false;text_error=0;
+    check_boot=was_check_boot;g_boot.panel_source=panel_source;panel_bios_stale=false;
+    puts("PASS fx-panelbios round 2 boot sync: a broker transport failure is recorded as a failure; a failed commit of the unchanged layout runs the recovery ladder (firmware desktop, else VGA text, else blocked) with no success record");
+}
+static void detected_inventory_tests(void)
+{
+    fixture();g_boot.version=CIUKI_BOOT_INFO_VER;
+    g_boot.panel_width=1024;g_boot.panel_height=768;g_boot.panel_source=CBI_PANEL_SAVAGE;
+    g_boot.display.mode_count=5;
+    g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x117,1024,768,16,2048,1,0};
+    g_boot.display.modes[3]=(struct ciuki_boot_display_mode){0x105,1024,768,8,1024,1,0};
+    g_boot.display.modes[4]=(struct ciuki_boot_display_mode){0x119,1280,1024,32,5120,1,0};
+    struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    assert(!display_query(&d) && d.mode_count==4);
+    assert(!display_monitor_query(&m) && !(m.flags&CIUKI_MONITOR_EDID_VALID));
+    assert(m.native_width==1024 && m.native_height==768 && (m.flags&CIUKI_MONITOR_PANEL_ACTIVE));
+    for (unsigned i=0;i<d.mode_count;i++) {
+        const struct dos_video_mode *v=0;
+        for (unsigned number=DOS_VBE_DETECTED_FIRST;number<0x200;number++) {
+            const struct dos_video_mode *candidate=dos_video_mode(number);
+            if (candidate && candidate->width==d.modes[i].width && candidate->height==d.modes[i].height &&
+                candidate->bpp==d.modes[i].bpp && dos_video_hardware_available(number)) { v=candidate;break; }
+        }
+        assert(v);
+    }
+    for (unsigned number=DOS_VBE_DETECTED_FIRST;number<0x200;number++) {
+        const struct dos_video_mode *v=dos_video_mode(number);
+        if (v && v->width==1024 && v->bpp==15) {
+            assert(!v->firmware_mode && !display_fullscreen_supported(number));
+            assert(display_fullscreen_begin(number)==DISPLAY_FULLSCREEN_WINDOWED && !switches);
+        }
+        if (v && v->width==1280) {
+            assert(!dos_video_hardware_available(number));
+            assert(!display_fullscreen_supported(number));
+            assert(display_fullscreen_begin(number)==DISPLAY_FULLSCREEN_WINDOWED && !switches);
+        }
+    }
+    assert(display_set(&desktop,0x119)==-EINVAL && !switches);
+    /* The firmware panel-ID service describes an internal panel but does
+     * not prove active routing: do not discard external-CRT modes. */
+    g_boot.panel_source=CBI_PANEL_VBE;
+    assert(!display_query(&d) && d.mode_count==5);
+    fixture();uint8_t e[256]={0};memset(e+1,255,6);e[8]=0x4c;e[9]=0x2d;e[18]=1;e[19]=4;
+    e[126]=1;e[128]=2;e[129]=3;e[130]=6;e[132]=0x41;e[133]=16;
+    for (unsigned block=0;block<2;block++) {
+        unsigned sum=0;for (unsigned i=0;i<127;i++) sum+=e[block*128+i];e[block*128+127]=(uint8_t)-sum;
+    }
+    assert(display_monitor_acpi(e,256,0)==1);
+    assert(!display_monitor_query(&m) && (m.flags&CIUKI_MONITOR_ACPI) && !(m.flags&CIUKI_MONITOR_DDC));
+    assert(m.timing_count==1 && m.timings[0].width==1920 && m.timings[0].height==1080);
+    e[127]^=1;assert(display_monitor_acpi(e,256,0)==-EINVAL);
+    monitor_acpi_blocks=0;
+    fixture();g_boot.display.mode_count=3;
+    g_boot.display.modes[2]=(struct ciuki_boot_display_mode){0x105,640,480,8,640,1,0};
+    assert(!display_set(&desktop,0x105));
+    const struct fb_device *f=fbdev_get();
+    assert(f->present && f->bpp==8 && f->red_size==3 && f->red_pos==5 && f->green_size==3 && f->blue_size==2);
+    struct fb_rect pixel={0,0,1,1};
+    swdib_fill(f,&pixel,swdib_pack(f,0xff0000));assert(f->mapped[0]==0xe0);
+    puts("PASS fx-edid inventory: no-EDID native panel, common desktop/DOS tuples, active-panel limits, current retention, inactive VBE panel and copied ACPI/CTA data");
+}
+static void fullscreen_mode_tests(void)
+{
+    fixture();dos_physical_fixture();
+    g_boot.display.modes[g_boot.display.mode_count++]=(struct ciuki_boot_display_mode){0x130,640,480,8,640,0,0};
+    assert(display_fullscreen_supported(0x130));
+    firmware_banked=true;
+    assert(!display_fullscreen_begin(0x130) && fullscreen_banked);
+    struct display_lfb banked;
+    assert(!display_fullscreen_lfb(&banked) && !banked.physical && !banked.mapped && banked.bytes);
+    uint8_t pixels[50000];for (unsigned i=0;i<sizeof(pixels);i++) pixels[i]=(uint8_t)(i*17);
+    assert(!display_fullscreen_write(65000,pixels,sizeof(pixels)) && banked_writes==2);
+    assert(!memcmp(firmware_window+65000,pixels,sizeof(pixels)));
+    assert(!display_fullscreen_write(115000,pixels,16) && banked_writes==3);
+    assert(display_fullscreen_write(banked.bytes,pixels,1)==-EINVAL);
+    banked_write_error=-EIO;assert(display_fullscreen_write(0,pixels,1)==-EIO && !switching);
+    banked_write_error=0;
+    assert(!display_fullscreen_end() && !fullscreen_banked && fbdev_get()->present);
+    puts("PASS fx-dosvideo banked-only: retained firmware mode, no LFB lease, broker copy transport, cross-window writes, bounds and desktop restoration");
+    fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+    assert(!display_fullscreen_begin(0x101) && fullscreen_native);
+    struct fb_device desktop_snapshot=previous;
+    assert(!display_fullscreen_vbe_prepare(0x101) && fullscreen_native && !native_ends);
+    struct biosvm_regs ddx_query={.eax=0x4f01,.ecx=0x101};uint8_t ddx_info[256];
+    assert(!display_fullscreen_vbe(&ddx_query,ddx_info,sizeof(ddx_info)) && ddx_vbe_calls==1);
+    struct biosvm_regs dac_query={.eax=0x4f08,.ebx=0x600};
+    assert(!display_fullscreen_vbe(&dac_query,NULL,0) && display_fullscreen_dac_bits()==6);
+    unsigned ddx_sets=native_mode_sets;
+    assert(!display_fullscreen_set_mode(0x101) && native_mode_sets==ddx_sets+1 && !native_ends && fullscreen_native && display_fullscreen_dac_bits()==8);
+    uint8_t ddx_crtc[59]={0};
+    assert(!display_fullscreen_vbe_mode(0x101,ddx_crtc) && ddx_timings==1);
+    assert(!memcmp(&previous,&desktop_snapshot,sizeof(previous)) && suspended);
+    assert(ddx_timings==1);
+    assert(!display_fullscreen_set_mode(3) && !fullscreen_native && native_ends==1);
+    assert(!memcmp(&previous,&desktop_snapshot,sizeof(previous)));
+    assert(!display_fullscreen_end() && native_ends==1 && !suspended);
+    puts("PASS Savage DDX DOS VBE routing: retained provider, SwitchMode, broker pass-through and original desktop snapshot");
+    /* fx-q3lease item 6: the trial machine's sequence on a DDX-owned desktop
+     * (Duke Nukem 3D: VESA 101h, then 103h, back to text, hotkey return),
+     * repeated, then a text-only guest. The DDX gives the head back
+     * (LeaveVT, provider end) before the firmware sets any mode, the return
+     * records which owner restores the desktop, and every cycle restores. */
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+        struct fb_device desktop_mode=*fbdev_get();
+        assert(!display_fullscreen_begin(0x101) && fullscreen_native && !native_ends);
+        assert(!display_fullscreen_set_mode(0x103) && fullscreen_native && !native_ends);
+        unsigned before=sequence_count;
+        assert(!display_fullscreen_set_mode(3) && !fullscreen_native && native_ends==1);
+        bool left=false,firmware_after_leave=false;
+        for (unsigned i=before;i<sequence_count;i++) {
+            if (sequence[i]==12) left=true;
+            if (sequence[i]==9) { assert(left); firmware_after_leave=true; }
+        }
+        assert(firmware_after_leave);
+        entry_step_count=0;
+        assert(!display_fullscreen_end() && !suspended && fbdev_get()->present);
+        bool restored_by_firmware=false;
+        for (unsigned i=0;i<entry_step_count;i++) {
+            assert(strcmp(entry_steps[i],"native-restore"));
+            if (!strcmp(entry_steps[i],"firmware-restore")) restored_by_firmware=true;
+        }
+        assert(restored_by_firmware && native_ends==1);
+        assert(fbdev_get()->mode_id==desktop_mode.mode_id && fbdev_get()->pitch==desktop_mode.pitch);
+    }
+    fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+    for (unsigned cycle=0;cycle<3;cycle++) {
+        /* A text guest on the DDX desktop: the video BIOS owns text modes;
+         * the DDX never began a head, so none is left owned. */
+        assert(!display_fullscreen_begin(3) && !fullscreen_native && !native_begins);
+        entry_step_count=0;
+        assert(!display_fullscreen_end() && !suspended && fbdev_get()->present && !native_begins);
+        bool firmware_restore=false;
+        for (unsigned i=0;i<entry_step_count;i++) if (!strcmp(entry_steps[i],"firmware-restore")) firmware_restore=true;
+        assert(firmware_restore);
+        g_ticks+=16; display_frame_complete(fbdev_get()->generation,false); /* the desktop repainted */
+    }
+    /* A broker that does not answer within its bound (biosvm returns
+     * -ETIMEDOUT, logged there) is a failed primary restore: the fallback
+     * runs and the return completes with a result instead of waiting. */
+    fixture();dos_physical_fixture();is_supersavage=native_supported=ddx_fixture=true;
+    assert(!display_fullscreen_begin(0x101) && !display_fullscreen_set_mode(3) && !fullscreen_native);
+    fs_end_error=-ETIMEDOUT;
+    assert(!display_fullscreen_end() && !fullscreen_display && !switching && !suspended && fbdev_get()->present);
+    puts("PASS fx-q3lease DOS return on a DDX desktop: LeaveVT before firmware, VESA 103h/text guests repeated, named restore owner, bounded broker fallback");
+    fixture();dos_physical_fixture();is_supersavage=native_supported=true;
+    assert(!display_fullscreen_begin(0x13) && fullscreen_native);
+    struct fb_device original=previous;
+    assert(!display_fullscreen_vbe_prepare(0x13) && !fullscreen_native && native_ends==1);
+    struct biosvm_regs query={.eax=0x4F01,.ecx=0x101};uint8_t info[256];
+    assert(!display_fullscreen_vbe(&query,info,sizeof(info)) && (uint16_t)query.eax==0x004F);
+    assert(!memcmp(&previous,&original,sizeof(original)) && suspended);
+    assert(!display_fullscreen_end() && fbdev_get()->present && !suspended);
+
+    for (unsigned native=0;native<2;native++) {
+        fixture();dos_physical_fixture(); is_supersavage=native_supported=native!=0;
+        assert(!display_fullscreen_begin(0x13));
+        struct fb_device snapshot=previous;
+        unsigned ends=native_ends,stops=accel_stops,sets=native_mode_sets;
+        const uint16_t chain[]={0x101,0x13,0x101,3};
+        for (unsigned i=0;i<ARRAY_SIZE(chain);i++) {
+            assert(!display_fullscreen_set_mode(chain[i]));
+            assert(fullscreen_display && suspended && !fbdev_get()->present);
+            assert(!memcmp(&previous,&snapshot,sizeof(snapshot)));
+            assert(native_ends==ends+(native ? 1u : 0u) && accel_stops==stops && !awaiting_frame);
+        }
+        if (native) assert(native_mode_sets==sets);
+        assert(!display_fullscreen_end() && fbdev_get()->present && !suspended);
+    }
+    fixture();dos_physical_fixture(); assert(!display_fullscreen_begin(0x13));
+    fs_begin_failure=true;
+    assert(display_fullscreen_set_mode(0x101)==-EIO && fullscreen_display && suspended);
+    fs_begin_failure=false; assert(!display_fullscreen_end());
+    puts("PASS fx-dosfsmode display: firmware/native mode chains keep desktop snapshot, suspension and lease; only explicit end restores");
+}
+static void banked_lease_tests(void)
+{
+    const uint16_t modes[]={0x101,0x103,0x111,0x114};
+    for (unsigned i=0;i<ARRAY_SIZE(modes);i++) {
+        fixture();dos_physical_fixture();firmware_banked=true;
+        for (unsigned j=0;j<g_boot.display.mode_count;j++) g_boot.display.modes[j].linear=0;
+        /* A RAM-backed desktop; its mapping must never be revoked as MMIO. */
+        device.windowed=true;window_base=device.mapped;window_phys=device.phys;window_bytes=device.size;
+        struct fb_device saved=device;
+        assert(display_fullscreen_supported(modes[i]) && !display_fullscreen_begin(modes[i]));
+        assert(fullscreen_banked && banked_writes==1 && suspended);
+        struct display_lfb lfb;
+        assert(!display_fullscreen_lfb(&lfb) && !lfb.physical && !lfb.mapped && lfb.bytes==DOS_VBE_BYTES);
+        uint8_t bytes[4096];memset(bytes,0x3c,sizeof(bytes));
+        assert(!display_fullscreen_write(65536-128,bytes,sizeof(bytes)));
+        assert(!memcmp(firmware_window+65536-128,bytes,sizeof(bytes)));
+        assert(!display_fullscreen_write(lfb.bytes-1,bytes,1));
+        assert(display_fullscreen_write(lfb.bytes,bytes,1)==-EINVAL);
+        assert(display_fullscreen_write(UINT32_MAX,bytes,2)==-EINVAL);
+        assert(display_fullscreen_write(0,NULL,1)==-EINVAL);
+        banked_write_error=-EIO;assert(display_fullscreen_write(0,bytes,1)==-EIO);banked_write_error=0;
+        assert(!display_fullscreen_set_mode(modes[(i+1)%ARRAY_SIZE(modes)]) && fullscreen_banked);
+        assert(!display_fullscreen_set_mode(0x13) && !fullscreen_banked);
+        assert(display_fullscreen_lfb(&lfb)==-EOPNOTSUPP);
+        assert(!display_fullscreen_set_mode(modes[i]) && fullscreen_banked);
+        assert(!display_fullscreen_end() && !fullscreen_banked && !suspended);
+        assert(fbdev_get()->windowed && fbdev_get()->mapped==saved.mapped && fbdev_get()->phys==saved.phys);
+        assert(!display_fullscreen_active() && display_fullscreen_write(0,bytes,1)==-EIO);
+    }
+    for (unsigned bad=6;bad<=8;bad++) {
+        fixture();dos_physical_fixture();firmware_banked=true;firmware_bad_layout=bad;
+        for (unsigned j=0;j<g_boot.display.mode_count;j++) g_boot.display.modes[j].linear=0;
+        device.windowed=true;window_base=device.mapped;window_phys=device.phys;window_bytes=device.size;
+        assert(display_fullscreen_begin(0x101)==DISPLAY_FULLSCREEN_WINDOWED && !fullscreen_display && !banked_writes);
+    }
+    puts("PASS banked DOS leases: 8/16-bit modes, metadata without LFB, clear, cross-bank/offscreen writes and bounds, failures, packed/VGA chains and RAM desktop restoration");
+}
+int main(int argc,char **argv)
+{
+    if (fbdev_buffers_reserve()) return 1;
+    if(argc==2) {
+        if(!strcmp(argv[1],"power-save")) { power_display_tests();power_kept_tests(); }
+        else if(!strcmp(argv[1],"banked-lease"))banked_lease_tests();
+        else {assert(!strcmp(argv[1],"rounded-refresh"));rounded_refresh_tests();}
+        free(aperture);free(window);free(firmware_window);return 0;
+    }
+    fullscreen_mode_tests();
+    rounded_refresh_tests();
+    power_display_tests();
+    power_kept_tests();
+    panel_boot_sync_tests();
+    panel_boot_sync_round2_tests();
+    refresh_programming_tests();
+    savage_revoke_tests();
     present_mode_tests();
+    present_indexed_tests();
     screen_policy_test(); monitor_test();
     delegated_takeover_tests();
     native_upload_tests();
@@ -864,6 +1867,6 @@ int main(void)
     puts("PASS f1-69 display check watchdog: independent restore, late sweep refusal, lease pin, unsafe writer refusal, failed restore not retried");
     puts("PASS hardware display check: H-only access, no owner, 16bpp switch and verified original mode restore");
     worker_tests();
-    fullscreen_tests(); panel_firmware_tests(); query_tests(); switch_tests(); watchdog_tests(); free(aperture); free(window); free(firmware_window);
+    fullscreen_tests(); panel_firmware_tests(); query_tests(); detected_inventory_tests(); switch_tests(); watchdog_tests(); free(aperture); free(window); free(firmware_window);
     puts("display host tests: PASS"); return 0;
 }

@@ -714,6 +714,18 @@
     "status": "retained"
   },
   {
+    "icon": "tango-accessibility-wizard",
+    "label": "Accessibility Wizard",
+    "object": "applet:accwiz",
+    "previous": "preferences-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "replaced stand-in"
+  },
+  {
     "icon": "preferences-desktop-peripherals",
     "label": "Add New Hardware",
     "object": "applet:addhw",
@@ -738,6 +750,42 @@
     "status": "retained"
   },
   {
+    "icon": "applications-other",
+    "label": "Default Programs",
+    "object": "applet:default-programs",
+    "previous": "applications-other",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "user-desktop",
+    "label": "Desktop Web",
+    "object": "applet:desktop-web",
+    "previous": "user-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "applications-system",
+    "label": "Device Manager",
+    "object": "applet:devices",
+    "previous": "applications-system",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-wallpaper",
     "label": "Display",
     "object": "applet:display",
@@ -750,8 +798,44 @@
     "status": "retained"
   },
   {
-    "icon": "internet-web-browser",
-    "label": "Internet",
+    "icon": "package-x-generic",
+    "label": "Drivers",
+    "object": "applet:drivers",
+    "previous": "package-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-visual-effects",
+    "label": "Visual Effects",
+    "object": "applet:effects",
+    "previous": "applications-graphics",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "preferences-desktop-font",
+    "label": "Fonts",
+    "object": "applet:fonts",
+    "previous": "preferences-desktop-font",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-internet-options",
+    "label": "Internet Options",
     "object": "applet:internet",
     "previous": "internet-web-browser",
     "previous_derived_sizes": [
@@ -759,7 +843,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "input-gaming",
@@ -774,10 +858,22 @@
     "status": "retained"
   },
   {
-    "icon": "input-keyboard",
+    "icon": "preferences-desktop-keyboard-shortcuts",
     "label": "Keyboard",
     "object": "applet:keyboard",
-    "previous": "input-keyboard",
+    "previous": "preferences-desktop-keyboard-shortcuts",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-transmit-receive",
+    "label": "Modems",
+    "object": "applet:modems",
+    "previous": "network-transmit-receive",
     "previous_derived_sizes": [
       48
     ],
@@ -799,7 +895,7 @@
   },
   {
     "icon": "preferences-desktop-multimedia",
-    "label": "Multimedia",
+    "label": "Sounds and Audio Devices",
     "object": "applet:multimedia",
     "previous": "preferences-desktop-multimedia",
     "previous_derived_sizes": [
@@ -822,10 +918,46 @@
     "status": "retained"
   },
   {
-    "icon": "system-shutdown",
-    "label": "Power",
+    "icon": "dialog-information",
+    "label": "Notifications",
+    "object": "applet:notifications",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "utilities-system-monitor",
+    "label": "Performance",
+    "object": "applet:performance",
+    "previous": "utilities-system-monitor",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-power-management",
+    "label": "Power Management",
     "object": "applet:power",
     "previous": "system-shutdown",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "printer",
+    "label": "Printers",
+    "object": "applet:printers",
+    "previous": "printer",
     "previous_derived_sizes": [
       48
     ],
@@ -859,7 +991,7 @@
   },
   {
     "icon": "audio-card",
-    "label": "Sounds and Audio",
+    "label": "System Sounds",
     "object": "applet:sounds",
     "previous": "audio-card",
     "previous_derived_sizes": [
@@ -896,6 +1028,30 @@
     "label": "Taskbar & Start Menu",
     "object": "applet:taskbar",
     "previous": "preferences-system-windows",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-address-book",
+    "label": "Telephony",
+    "object": "applet:telephony",
+    "previous": "x-office-address-book",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop-theme",
+    "label": "Desktop Themes",
+    "object": "applet:themes",
+    "previous": "preferences-desktop-theme",
     "previous_derived_sizes": [
       48
     ],
@@ -1145,17 +1301,6 @@
     "status": "retained"
   },
   {
-    "icon": "audio-input-microphone",
-    "object": "apps/desktop/catalog.h:audio-input-microphone",
-    "previous": "audio-input-microphone",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
     "icon": "audio-volume-high",
     "object": "apps/desktop/catalog.h:audio-volume-high",
     "previous": "audio-volume-high",
@@ -1167,42 +1312,9 @@
     "status": "retained"
   },
   {
-    "icon": "audio-x-generic",
-    "object": "apps/desktop/catalog.h:audio-x-generic",
-    "previous": "audio-x-generic",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "drive-harddisk",
-    "object": "apps/desktop/catalog.h:drive-harddisk",
-    "previous": "drive-harddisk",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "edit-paste",
-    "object": "apps/desktop/catalog.h:edit-paste",
-    "previous": "edit-paste",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "emblem-favorite",
-    "object": "apps/desktop/catalog.h:emblem-favorite",
-    "previous": "emblem-favorite",
+    "icon": "document-print-preview",
+    "object": "apps/desktop/catalog.h:document-print-preview",
+    "previous": "document-print-preview",
     "previous_derived_sizes": [
       48
     ],
@@ -1220,63 +1332,9 @@
     "status": "retained"
   },
   {
-    "icon": "haiku-log-viewer",
-    "object": "apps/desktop/catalog.h:haiku-log-viewer",
-    "previous": "haiku-log-viewer",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
     "icon": "haiku-mines",
     "object": "apps/desktop/catalog.h:haiku-mines",
     "previous": "haiku-mines",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-registry",
-    "object": "apps/desktop/catalog.h:haiku-registry",
-    "previous": "haiku-registry",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-resource-meter",
-    "object": "apps/desktop/catalog.h:haiku-resource-meter",
-    "previous": "haiku-resource-meter",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-serial",
-    "object": "apps/desktop/catalog.h:haiku-serial",
-    "previous": "haiku-serial",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-system-info",
-    "object": "apps/desktop/catalog.h:haiku-system-info",
-    "previous": "haiku-system-info",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-system-monitor",
-    "object": "apps/desktop/catalog.h:haiku-system-monitor",
-    "previous": "haiku-system-monitor",
     "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/catalog.h",
@@ -1294,20 +1352,9 @@
     "status": "retained"
   },
   {
-    "icon": "image-x-generic",
-    "object": "apps/desktop/catalog.h:image-x-generic",
-    "previous": "image-x-generic",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "input-gaming",
-    "object": "apps/desktop/catalog.h:input-gaming",
-    "previous": "input-gaming",
+    "icon": "internet-mail",
+    "object": "apps/desktop/catalog.h:internet-mail",
+    "previous": "internet-mail",
     "previous_derived_sizes": [
       48
     ],
@@ -1327,9 +1374,9 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-desktop-peripherals",
-    "object": "apps/desktop/catalog.h:preferences-desktop-peripherals",
-    "previous": "preferences-desktop-peripherals",
+    "icon": "network-workgroup",
+    "object": "apps/desktop/catalog.h:network-workgroup",
+    "previous": "network-workgroup",
     "previous_derived_sizes": [
       48
     ],
@@ -1360,12 +1407,230 @@
     "status": "retained"
   },
   {
-    "icon": "video-display",
-    "object": "apps/desktop/catalog.h:video-display",
-    "previous": "video-display",
+    "icon": "start-here",
+    "object": "apps/desktop/catalog.h:start-here",
+    "previous": "start-here",
     "previous_derived_sizes": [
       48
     ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "apps/desktop/catalog.h:system-software-update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-briefcase",
+    "object": "apps/desktop/catalog.h:tango-briefcase",
+    "previous": "tango-briefcase",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-clipboard-viewer",
+    "object": "apps/desktop/catalog.h:tango-clipboard-viewer",
+    "previous": "tango-clipboard-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-direct-cable",
+    "object": "apps/desktop/catalog.h:tango-direct-cable",
+    "previous": "tango-direct-cable",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-disk-management",
+    "object": "apps/desktop/catalog.h:tango-disk-management",
+    "previous": "tango-disk-management",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-dos-game",
+    "object": "apps/desktop/catalog.h:tango-dos-game",
+    "previous": "tango-dos-game",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-freecell",
+    "object": "apps/desktop/catalog.h:tango-freecell",
+    "previous": "tango-freecell",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-graphics-demo",
+    "object": "apps/desktop/catalog.h:tango-graphics-demo",
+    "previous": "tango-graphics-demo",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-hardware-report",
+    "object": "apps/desktop/catalog.h:tango-hardware-report",
+    "previous": "tango-hardware-report",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-hearts",
+    "object": "apps/desktop/catalog.h:tango-hearts",
+    "previous": "tango-hearts",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-image-viewer",
+    "object": "apps/desktop/catalog.h:tango-image-viewer",
+    "previous": "tango-image-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-log-viewer",
+    "object": "apps/desktop/catalog.h:tango-log-viewer",
+    "previous": "tango-log-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-media-player",
+    "object": "apps/desktop/catalog.h:tango-media-player",
+    "previous": "tango-media-player",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-music-player",
+    "object": "apps/desktop/catalog.h:tango-music-player",
+    "previous": "tango-music-player",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-registry-editor",
+    "object": "apps/desktop/catalog.h:tango-registry-editor",
+    "previous": "tango-registry-editor",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-resource-meter",
+    "object": "apps/desktop/catalog.h:tango-resource-meter",
+    "previous": "tango-resource-meter",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-scandisk",
+    "object": "apps/desktop/catalog.h:tango-scandisk",
+    "previous": "tango-scandisk",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-serial-terminal",
+    "object": "apps/desktop/catalog.h:tango-serial-terminal",
+    "previous": "tango-serial-terminal",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-sound-recorder",
+    "object": "apps/desktop/catalog.h:tango-sound-recorder",
+    "previous": "tango-sound-recorder",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-system-configuration",
+    "object": "apps/desktop/catalog.h:tango-system-configuration",
+    "previous": "tango-system-configuration",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-system-information",
+    "object": "apps/desktop/catalog.h:tango-system-information",
+    "previous": "tango-system-information",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-system-monitor",
+    "object": "apps/desktop/catalog.h:tango-system-monitor",
+    "previous": "tango-system-monitor",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-telnet",
+    "object": "apps/desktop/catalog.h:tango-telnet",
+    "previous": "tango-telnet",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-wordpad",
+    "object": "apps/desktop/catalog.h:tango-wordpad",
+    "previous": "tango-wordpad",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/catalog.h",
     "status": "retained"
@@ -1374,17 +1639,6 @@
     "icon": "x-office-calendar",
     "object": "apps/desktop/catalog.h:x-office-calendar",
     "previous": "x-office-calendar",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/catalog.h",
-    "status": "retained"
-  },
-  {
-    "icon": "x-office-document",
-    "object": "apps/desktop/catalog.h:x-office-document",
-    "previous": "x-office-document",
     "previous_derived_sizes": [
       48
     ],
@@ -1411,6 +1665,28 @@
     "status": "retained"
   },
   {
+    "icon": "applications-other",
+    "object": "apps/desktop/settings_catalog.h:applications-other",
+    "previous": "applications-other",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "applications-system",
+    "object": "apps/desktop/settings_catalog.h:applications-system",
+    "previous": "applications-system",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "audio-card",
     "object": "apps/desktop/settings_catalog.h:audio-card",
     "previous": "audio-card",
@@ -1426,6 +1702,17 @@
     "object": "apps/desktop/settings_catalog.h:ciuki",
     "previous": "ciuki",
     "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-information",
+    "object": "apps/desktop/settings_catalog.h:dialog-information",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/settings_catalog.h",
     "status": "retained"
@@ -1453,17 +1740,6 @@
     "status": "retained"
   },
   {
-    "icon": "input-keyboard",
-    "object": "apps/desktop/settings_catalog.h:input-keyboard",
-    "previous": "input-keyboard",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/settings_catalog.h",
-    "status": "retained"
-  },
-  {
     "icon": "input-mouse",
     "object": "apps/desktop/settings_catalog.h:input-mouse",
     "previous": "input-mouse",
@@ -1475,9 +1751,9 @@
     "status": "retained"
   },
   {
-    "icon": "internet-web-browser",
-    "object": "apps/desktop/settings_catalog.h:internet-web-browser",
-    "previous": "internet-web-browser",
+    "icon": "network-transmit-receive",
+    "object": "apps/desktop/settings_catalog.h:network-transmit-receive",
+    "previous": "network-transmit-receive",
     "previous_derived_sizes": [
       48
     ],
@@ -1508,9 +1784,42 @@
     "status": "retained"
   },
   {
+    "icon": "package-x-generic",
+    "object": "apps/desktop/settings_catalog.h:package-x-generic",
+    "previous": "package-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop-accessibility",
     "object": "apps/desktop/settings_catalog.h:preferences-desktop-accessibility",
     "previous": "preferences-desktop-accessibility",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop-font",
+    "object": "apps/desktop/settings_catalog.h:preferences-desktop-font",
+    "previous": "preferences-desktop-font",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "preferences-desktop-keyboard-shortcuts",
+    "object": "apps/desktop/settings_catalog.h:preferences-desktop-keyboard-shortcuts",
+    "previous": "preferences-desktop-keyboard-shortcuts",
     "previous_derived_sizes": [
       48
     ],
@@ -1585,6 +1894,17 @@
     "status": "retained"
   },
   {
+    "icon": "printer",
+    "object": "apps/desktop/settings_catalog.h:printer",
+    "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
     "icon": "system-installer",
     "object": "apps/desktop/settings_catalog.h:system-installer",
     "previous": "system-installer",
@@ -1596,9 +1916,9 @@
     "status": "retained"
   },
   {
-    "icon": "system-shutdown",
-    "object": "apps/desktop/settings_catalog.h:system-shutdown",
-    "previous": "system-shutdown",
+    "icon": "system-users",
+    "object": "apps/desktop/settings_catalog.h:system-users",
+    "previous": "system-users",
     "previous_derived_sizes": [
       48
     ],
@@ -1607,9 +1927,67 @@
     "status": "retained"
   },
   {
-    "icon": "system-users",
-    "object": "apps/desktop/settings_catalog.h:system-users",
-    "previous": "system-users",
+    "icon": "tango-accessibility-wizard",
+    "object": "apps/desktop/settings_catalog.h:tango-accessibility-wizard",
+    "previous": "tango-accessibility-wizard",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-internet-options",
+    "object": "apps/desktop/settings_catalog.h:tango-internet-options",
+    "previous": "tango-internet-options",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-power-management",
+    "object": "apps/desktop/settings_catalog.h:tango-power-management",
+    "previous": "tango-power-management",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-visual-effects",
+    "object": "apps/desktop/settings_catalog.h:tango-visual-effects",
+    "previous": "tango-visual-effects",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "user-desktop",
+    "object": "apps/desktop/settings_catalog.h:user-desktop",
+    "previous": "user-desktop",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "utilities-system-monitor",
+    "object": "apps/desktop/settings_catalog.h:utilities-system-monitor",
+    "previous": "utilities-system-monitor",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/settings_catalog.h",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-address-book",
+    "object": "apps/desktop/settings_catalog.h:x-office-address-book",
+    "previous": "x-office-address-book",
     "previous_derived_sizes": [
       48
     ],
@@ -1731,6 +2109,28 @@
     "icon": "audio-volume-high",
     "object": "apps/desktop/shell.c:audio-volume-high",
     "previous": "audio-volume-high",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "audio-volume-low",
+    "object": "apps/desktop/shell.c:audio-volume-low",
+    "previous": "audio-volume-low",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "audio-volume-medium",
+    "object": "apps/desktop/shell.c:audio-volume-medium",
+    "previous": "audio-volume-medium",
     "previous_derived_sizes": [
       48
     ],
@@ -1867,6 +2267,17 @@
     "status": "retained"
   },
   {
+    "icon": "document-print-preview",
+    "object": "apps/desktop/shell.c:document-print-preview",
+    "previous": "document-print-preview",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "document-properties",
     "object": "apps/desktop/shell.c:document-properties",
     "previous": "document-properties",
@@ -1947,17 +2358,6 @@
     "icon": "edit-undo",
     "object": "apps/desktop/shell.c:edit-undo",
     "previous": "edit-undo",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "emblem-favorite",
-    "object": "apps/desktop/shell.c:emblem-favorite",
-    "previous": "emblem-favorite",
     "previous_derived_sizes": [
       48
     ],
@@ -2052,63 +2452,9 @@
     "status": "retained"
   },
   {
-    "icon": "haiku-log-viewer",
-    "object": "apps/desktop/shell.c:haiku-log-viewer",
-    "previous": "haiku-log-viewer",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
     "icon": "haiku-mines",
     "object": "apps/desktop/shell.c:haiku-mines",
     "previous": "haiku-mines",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-registry",
-    "object": "apps/desktop/shell.c:haiku-registry",
-    "previous": "haiku-registry",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-resource-meter",
-    "object": "apps/desktop/shell.c:haiku-resource-meter",
-    "previous": "haiku-resource-meter",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-serial",
-    "object": "apps/desktop/shell.c:haiku-serial",
-    "previous": "haiku-serial",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-system-info",
-    "object": "apps/desktop/shell.c:haiku-system-info",
-    "previous": "haiku-system-info",
-    "previous_derived_sizes": [],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-system-monitor",
-    "object": "apps/desktop/shell.c:haiku-system-monitor",
-    "previous": "haiku-system-monitor",
     "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/shell.c",
@@ -2170,9 +2516,9 @@
     "status": "retained"
   },
   {
-    "icon": "internet-web-browser",
-    "object": "apps/desktop/shell.c:internet-web-browser",
-    "previous": "internet-web-browser",
+    "icon": "internet-mail",
+    "object": "apps/desktop/shell.c:internet-mail",
+    "previous": "internet-mail",
     "previous_derived_sizes": [
       48
     ],
@@ -2181,9 +2527,9 @@
     "status": "retained"
   },
   {
-    "icon": "media-floppy",
-    "object": "apps/desktop/shell.c:media-floppy",
-    "previous": "media-floppy",
+    "icon": "internet-web-browser",
+    "object": "apps/desktop/shell.c:internet-web-browser",
+    "previous": "internet-web-browser",
     "previous_derived_sizes": [
       48
     ],
@@ -2280,17 +2626,6 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-desktop-accessibility",
-    "object": "apps/desktop/shell.c:preferences-desktop-accessibility",
-    "previous": "preferences-desktop-accessibility",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/desktop/shell.c",
-    "status": "retained"
-  },
-  {
     "icon": "preferences-desktop-keyboard-shortcuts",
     "object": "apps/desktop/shell.c:preferences-desktop-keyboard-shortcuts",
     "previous": "preferences-desktop-keyboard-shortcuts",
@@ -2302,9 +2637,9 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-desktop-peripherals",
-    "object": "apps/desktop/shell.c:preferences-desktop-peripherals",
-    "previous": "preferences-desktop-peripherals",
+    "icon": "preferences-desktop-multimedia",
+    "object": "apps/desktop/shell.c:preferences-desktop-multimedia",
+    "previous": "preferences-desktop-multimedia",
     "previous_derived_sizes": [
       48
     ],
@@ -2368,6 +2703,17 @@
     "status": "retained"
   },
   {
+    "icon": "start-here",
+    "object": "apps/desktop/shell.c:start-here",
+    "previous": "start-here",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "system-file-manager",
     "object": "apps/desktop/shell.c:system-file-manager",
     "previous": "system-file-manager",
@@ -2423,12 +2769,338 @@
     "status": "retained"
   },
   {
+    "icon": "system-software-update",
+    "object": "apps/desktop/shell.c:system-software-update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
     "icon": "system-users",
     "object": "apps/desktop/shell.c:system-users",
     "previous": "system-users",
     "previous_derived_sizes": [
       48
     ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-accessibility-wizard",
+    "object": "apps/desktop/shell.c:tango-accessibility-wizard",
+    "previous": "tango-accessibility-wizard",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-briefcase",
+    "object": "apps/desktop/shell.c:tango-briefcase",
+    "previous": "tango-briefcase",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-c-compiler",
+    "object": "apps/desktop/shell.c:tango-c-compiler",
+    "previous": "tango-c-compiler",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-cd-player",
+    "object": "apps/desktop/shell.c:tango-cd-player",
+    "previous": "tango-cd-player",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-clipboard-viewer",
+    "object": "apps/desktop/shell.c:tango-clipboard-viewer",
+    "previous": "tango-clipboard-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-direct-cable",
+    "object": "apps/desktop/shell.c:tango-direct-cable",
+    "previous": "tango-direct-cable",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-disk-maintenance",
+    "object": "apps/desktop/shell.c:tango-disk-maintenance",
+    "previous": "tango-disk-maintenance",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-disk-management",
+    "object": "apps/desktop/shell.c:tango-disk-management",
+    "previous": "tango-disk-management",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-dos-prompt",
+    "object": "apps/desktop/shell.c:tango-dos-prompt",
+    "previous": "tango-dos-prompt",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-find-computer",
+    "object": "apps/desktop/shell.c:tango-find-computer",
+    "previous": "tango-find-computer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-find-internet",
+    "object": "apps/desktop/shell.c:tango-find-internet",
+    "previous": "tango-find-internet",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-find-people",
+    "object": "apps/desktop/shell.c:tango-find-people",
+    "previous": "tango-find-people",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-freecell",
+    "object": "apps/desktop/shell.c:tango-freecell",
+    "previous": "tango-freecell",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-graphics-demo",
+    "object": "apps/desktop/shell.c:tango-graphics-demo",
+    "previous": "tango-graphics-demo",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-hardware-report",
+    "object": "apps/desktop/shell.c:tango-hardware-report",
+    "previous": "tango-hardware-report",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-hearts",
+    "object": "apps/desktop/shell.c:tango-hearts",
+    "previous": "tango-hearts",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-image-viewer",
+    "object": "apps/desktop/shell.c:tango-image-viewer",
+    "previous": "tango-image-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-input-demo",
+    "object": "apps/desktop/shell.c:tango-input-demo",
+    "previous": "tango-input-demo",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-library-test",
+    "object": "apps/desktop/shell.c:tango-library-test",
+    "previous": "tango-library-test",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-log-viewer",
+    "object": "apps/desktop/shell.c:tango-log-viewer",
+    "previous": "tango-log-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-magnifier",
+    "object": "apps/desktop/shell.c:tango-magnifier",
+    "previous": "tango-magnifier",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-media-player",
+    "object": "apps/desktop/shell.c:tango-media-player",
+    "previous": "tango-media-player",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-music-player",
+    "object": "apps/desktop/shell.c:tango-music-player",
+    "previous": "tango-music-player",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-phone-dialer",
+    "object": "apps/desktop/shell.c:tango-phone-dialer",
+    "previous": "tango-phone-dialer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-registry-editor",
+    "object": "apps/desktop/shell.c:tango-registry-editor",
+    "previous": "tango-registry-editor",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-resource-meter",
+    "object": "apps/desktop/shell.c:tango-resource-meter",
+    "previous": "tango-resource-meter",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-scandisk",
+    "object": "apps/desktop/shell.c:tango-scandisk",
+    "previous": "tango-scandisk",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-serial-terminal",
+    "object": "apps/desktop/shell.c:tango-serial-terminal",
+    "previous": "tango-serial-terminal",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-sound-recorder",
+    "object": "apps/desktop/shell.c:tango-sound-recorder",
+    "previous": "tango-sound-recorder",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-system-configuration",
+    "object": "apps/desktop/shell.c:tango-system-configuration",
+    "previous": "tango-system-configuration",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-system-information",
+    "object": "apps/desktop/shell.c:tango-system-information",
+    "previous": "tango-system-information",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-system-monitor",
+    "object": "apps/desktop/shell.c:tango-system-monitor",
+    "previous": "tango-system-monitor",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-task-manager",
+    "object": "apps/desktop/shell.c:tango-task-manager",
+    "previous": "tango-task-manager",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-telnet",
+    "object": "apps/desktop/shell.c:tango-telnet",
+    "previous": "tango-telnet",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-wordpad",
+    "object": "apps/desktop/shell.c:tango-wordpad",
+    "previous": "tango-wordpad",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/shell.c",
     "status": "retained"
@@ -2522,9 +3194,9 @@
     "status": "retained"
   },
   {
-    "icon": "video-display",
-    "object": "apps/desktop/shell.c:video-display",
-    "previous": "video-display",
+    "icon": "video-x-generic",
+    "object": "apps/desktop/shell.c:video-x-generic",
+    "previous": "video-x-generic",
     "previous_derived_sizes": [
       48
     ],
@@ -2577,6 +3249,266 @@
     "status": "retained"
   },
   {
+    "icon": "audio-volume-high",
+    "object": "apps/desktop/shell_notify.h:audio-volume-high",
+    "previous": "audio-volume-high",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "battery",
+    "object": "apps/desktop/shell_notify.h:battery",
+    "previous": "battery",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "battery-caution",
+    "object": "apps/desktop/shell_notify.h:battery-caution",
+    "previous": "battery-caution",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "ciuki",
+    "object": "apps/desktop/shell_notify.h:ciuki",
+    "previous": "ciuki",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "ciuki-computer",
+    "object": "apps/desktop/shell_notify.h:ciuki-computer",
+    "previous": "ciuki-computer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "computer",
+    "object": "apps/desktop/shell_notify.h:computer",
+    "previous": "computer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-error",
+    "object": "apps/desktop/shell_notify.h:dialog-error",
+    "previous": "dialog-error",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-information",
+    "object": "apps/desktop/shell_notify.h:dialog-information",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "dialog-warning",
+    "object": "apps/desktop/shell_notify.h:dialog-warning",
+    "previous": "dialog-warning",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "document-save",
+    "object": "apps/desktop/shell_notify.h:document-save",
+    "previous": "document-save",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "drive-harddisk",
+    "object": "apps/desktop/shell_notify.h:drive-harddisk",
+    "previous": "drive-harddisk",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "drive-removable-media",
+    "object": "apps/desktop/shell_notify.h:drive-removable-media",
+    "previous": "drive-removable-media",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "internet-group-chat",
+    "object": "apps/desktop/shell_notify.h:internet-group-chat",
+    "previous": "internet-group-chat",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "mail-message-new",
+    "object": "apps/desktop/shell_notify.h:mail-message-new",
+    "previous": "mail-message-new",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-error",
+    "object": "apps/desktop/shell_notify.h:network-error",
+    "previous": "network-error",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-offline",
+    "object": "apps/desktop/shell_notify.h:network-offline",
+    "previous": "network-offline",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-transmit-receive",
+    "object": "apps/desktop/shell_notify.h:network-transmit-receive",
+    "previous": "network-transmit-receive",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "network-wired",
+    "object": "apps/desktop/shell_notify.h:network-wired",
+    "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "printer",
+    "object": "apps/desktop/shell_notify.h:printer",
+    "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "printer-error",
+    "object": "apps/desktop/shell_notify.h:printer-error",
+    "previous": "printer-error",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "software-update-available",
+    "object": "apps/desktop/shell_notify.h:software-update-available",
+    "previous": "software-update-available",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-software-update",
+    "object": "apps/desktop/shell_notify.h:system-software-update",
+    "previous": "system-software-update",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "system-users",
+    "object": "apps/desktop/shell_notify.h:system-users",
+    "previous": "system-users",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
+    "icon": "video-display",
+    "object": "apps/desktop/shell_notify.h:video-display",
+    "previous": "video-display",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/desktop/shell_notify.h",
+    "status": "retained"
+  },
+  {
     "icon": "application-x-executable",
     "object": "apps/desktop/taskbar_custom.inc:application-x-executable",
     "previous": "application-x-executable",
@@ -2596,6 +3528,72 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/desktop/taskbar_custom.inc",
+    "status": "retained"
+  },
+  {
+    "icon": "audio-x-generic",
+    "object": "apps/files/app.c:audio-x-generic",
+    "previous": "audio-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "image-x-generic",
+    "object": "apps/files/app.c:image-x-generic",
+    "previous": "image-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "network-wired",
+    "object": "apps/files/app.c:network-wired",
+    "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "printer",
+    "object": "apps/files/app.c:printer",
+    "previous": "printer",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "video-x-generic",
+    "object": "apps/files/app.c:video-x-generic",
+    "previous": "video-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
+    "status": "retained"
+  },
+  {
+    "icon": "x-office-calendar",
+    "object": "apps/files/app.c:x-office-calendar",
+    "previous": "x-office-calendar",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/files/app.c",
     "status": "retained"
   },
   {
@@ -2657,17 +3655,6 @@
     "icon": "drive-removable-media",
     "object": "apps/libdeskui/dialog.c:drive-removable-media",
     "previous": "drive-removable-media",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/libdeskui/dialog.c",
-    "status": "retained"
-  },
-  {
-    "icon": "folder",
-    "object": "apps/libdeskui/dialog.c:folder",
-    "previous": "folder",
     "previous_derived_sizes": [
       48
     ],
@@ -2745,6 +3732,17 @@
     "icon": "media-floppy",
     "object": "apps/libdeskui/dialog.c:media-floppy",
     "previous": "media-floppy",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/dialog.c",
+    "status": "retained"
+  },
+  {
+    "icon": "video-x-generic",
+    "object": "apps/libdeskui/dialog.c:video-x-generic",
+    "previous": "video-x-generic",
     "previous_derived_sizes": [
       48
     ],
@@ -3310,6 +4308,17 @@
     "status": "retained"
   },
   {
+    "icon": "applications-internet",
+    "object": "menu:communications",
+    "previous": "applications-internet",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "preferences-desktop",
     "object": "menu:control-panel",
     "previous": "preferences-desktop",
@@ -3343,6 +4352,17 @@
     "status": "retained"
   },
   {
+    "icon": "applications-multimedia",
+    "object": "menu:entertainment",
+    "previous": "applications-multimedia",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "system-file-manager",
     "object": "menu:files",
     "previous": "system-file-manager",
@@ -3365,7 +4385,7 @@
     "status": "retained"
   },
   {
-    "icon": "input-gaming",
+    "icon": "tango-dos-game",
     "object": "menu:game",
     "previous": "input-gaming",
     "previous_derived_sizes": [
@@ -3373,7 +4393,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "applications-games",
@@ -3539,7 +4559,7 @@
     "status": "retained"
   },
   {
-    "icon": "utilities-system-monitor",
+    "icon": "tango-task-manager",
     "object": "menu:tasks",
     "previous": "utilities-system-monitor",
     "previous_derived_sizes": [
@@ -3547,7 +4567,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "folder",
@@ -3790,9 +4810,9 @@
     "status": "generic fallback"
   },
   {
-    "icon": "accessories-calculator",
-    "object": "program:calc",
-    "previous": "accessories-calculator",
+    "icon": "applications-system",
+    "object": "program:areatest",
+    "previous": "applications-system",
     "previous_derived_sizes": [
       48
     ],
@@ -3801,7 +4821,29 @@
     "status": "retained"
   },
   {
-    "icon": "media-optical",
+    "icon": "tango-briefcase",
+    "object": "program:briefcase",
+    "previous": "folder",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "accessories-calculator",
+    "object": "program:calc",
+    "previous": "accessories-calculator",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-cd-player",
     "object": "program:cdplayer",
     "previous": "media-optical",
     "previous_derived_sizes": [
@@ -3809,7 +4851,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "accessories-character-map",
@@ -3845,7 +4887,7 @@
     "status": "retained"
   },
   {
-    "icon": "edit-paste",
+    "icon": "tango-clipboard-viewer",
     "object": "program:clipbrd",
     "previous": "edit-paste",
     "previous_derived_sizes": [
@@ -3853,7 +4895,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "haiku-clock",
@@ -3878,7 +4920,18 @@
     "status": "retained"
   },
   {
-    "icon": "input-keyboard",
+    "icon": "tango-direct-cable",
+    "object": "program:dcc",
+    "previous": "network-wired",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-input-demo",
     "object": "program:demo",
     "previous": "input-keyboard",
     "previous_derived_sizes": [
@@ -3886,7 +4939,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "user-desktop",
@@ -3900,7 +4953,40 @@
     "status": "retained"
   },
   {
-    "icon": "media-floppy",
+    "icon": "tango-phone-dialer",
+    "object": "program:dialer",
+    "previous": "x-office-address-book",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-disk-maintenance",
+    "object": "program:diskmaint",
+    "previous": "drive-harddisk",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-disk-management",
+    "object": "program:diskmgmt",
+    "previous": "drive-harddisk",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-dos-prompt",
     "object": "program:dosbox",
     "previous": "media-floppy",
     "previous_derived_sizes": [
@@ -3908,7 +4994,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "system-file-manager",
@@ -3922,9 +5008,9 @@
     "status": "retained"
   },
   {
-    "icon": "applications-games",
+    "icon": "tango-freecell",
     "object": "program:freecell",
-    "previous": "face-glasses",
+    "previous": "applications-games",
     "previous_derived_sizes": [
       48
     ],
@@ -3933,7 +5019,7 @@
     "status": "replaced stand-in"
   },
   {
-    "icon": "video-display",
+    "icon": "tango-graphics-demo",
     "object": "program:gfxdemo",
     "previous": "video-display",
     "previous_derived_sizes": [
@@ -3941,10 +5027,10 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
-    "icon": "emblem-favorite",
+    "icon": "tango-hearts",
     "object": "program:hearts",
     "previous": "emblem-favorite",
     "previous_derived_sizes": [
@@ -3952,7 +5038,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "face-wink",
@@ -3977,31 +5063,9 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-desktop-peripherals",
+    "icon": "tango-hardware-report",
     "object": "program:hwreport",
     "previous": "preferences-desktop-peripherals",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
-  },
-  {
-    "icon": "package-x-generic",
-    "object": "program:libc_smoke",
-    "previous": "package-x-generic",
-    "previous_derived_sizes": [
-      48
-    ],
-    "previous_missing_runtime_sizes": [],
-    "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
-  },
-  {
-    "icon": "haiku-log-viewer",
-    "object": "program:logview",
-    "previous": "x-office-spreadsheet",
     "previous_derived_sizes": [
       48
     ],
@@ -4010,9 +5074,40 @@
     "status": "replaced stand-in"
   },
   {
+    "icon": "tango-library-test",
+    "object": "program:libc_smoke",
+    "previous": "package-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-log-viewer",
+    "object": "program:logview",
+    "previous": "haiku-log-viewer",
+    "previous_derived_sizes": [],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
     "icon": "weather-clear-night",
     "object": "program:lua",
     "previous": "weather-clear-night",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "internet-mail",
+    "object": "program:mail",
+    "previous": "internet-mail",
     "previous_derived_sizes": [
       48
     ],
@@ -4043,7 +5138,18 @@
     "status": "retained"
   },
   {
-    "icon": "preferences-system",
+    "icon": "tango-media-player",
+    "object": "program:mplayer",
+    "previous": "video-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-system-configuration",
     "object": "program:msconfig",
     "previous": "preferences-system",
     "previous_derived_sizes": [
@@ -4051,12 +5157,23 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
-    "icon": "audio-x-generic",
+    "icon": "tango-music-player",
     "object": "program:music",
     "previous": "audio-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "network-workgroup",
+    "object": "program:netshare",
+    "previous": "network-workgroup",
     "previous_derived_sizes": [
       48
     ],
@@ -4098,7 +5215,18 @@
     "status": "retained"
   },
   {
-    "icon": "audio-input-microphone",
+    "icon": "document-print-preview",
+    "object": "program:quickview",
+    "previous": "document-print-preview",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "tango-sound-recorder",
     "object": "program:recorder",
     "previous": "audio-input-microphone",
     "previous_derived_sizes": [
@@ -4106,32 +5234,28 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
-    "icon": "haiku-registry",
+    "icon": "tango-registry-editor",
     "object": "program:regedit",
-    "previous": "x-office-address-book",
-    "previous_derived_sizes": [
-      48
-    ],
+    "previous": "haiku-registry",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
     "status": "replaced stand-in"
   },
   {
-    "icon": "haiku-resource-meter",
+    "icon": "tango-resource-meter",
     "object": "program:resmeter",
-    "previous": "applications-system",
-    "previous_derived_sizes": [
-      48
-    ],
+    "previous": "haiku-resource-meter",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
     "status": "replaced stand-in"
   },
   {
-    "icon": "drive-harddisk",
+    "icon": "tango-scandisk",
     "object": "program:scandisk",
     "previous": "drive-harddisk",
     "previous_derived_sizes": [
@@ -4139,7 +5263,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "x-office-calendar",
@@ -4164,12 +5288,10 @@
     "status": "retained"
   },
   {
-    "icon": "haiku-serial",
+    "icon": "tango-serial-terminal",
     "object": "program:serial",
-    "previous": "network-wired",
-    "previous_derived_sizes": [
-      48
-    ],
+    "previous": "haiku-serial",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
     "status": "replaced stand-in"
@@ -4197,29 +5319,25 @@
     "status": "retained"
   },
   {
-    "icon": "haiku-system-info",
+    "icon": "tango-system-information",
     "object": "program:sysinfo",
-    "previous": "document-properties",
-    "previous_derived_sizes": [
-      48
-    ],
+    "previous": "haiku-system-info",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
     "status": "replaced stand-in"
   },
   {
-    "icon": "haiku-system-monitor",
+    "icon": "tango-system-monitor",
     "object": "program:sysmon",
-    "previous": "network-transmit-receive",
-    "previous_derived_sizes": [
-      48
-    ],
+    "previous": "haiku-system-monitor",
+    "previous_derived_sizes": [],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
     "status": "replaced stand-in"
   },
   {
-    "icon": "utilities-system-monitor",
+    "icon": "tango-task-manager",
     "object": "program:tasks",
     "previous": "utilities-system-monitor",
     "previous_derived_sizes": [
@@ -4227,10 +5345,10 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
-    "icon": "text-x-script",
+    "icon": "tango-c-compiler",
     "object": "program:tcc",
     "previous": "text-x-script",
     "previous_derived_sizes": [
@@ -4238,7 +5356,18 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-telnet",
+    "object": "program:telnet",
+    "previous": "applications-internet",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
   },
   {
     "icon": "utilities-terminal",
@@ -4252,9 +5381,9 @@
     "status": "retained"
   },
   {
-    "icon": "image-x-generic",
-    "object": "program:viewer",
-    "previous": "image-x-generic",
+    "icon": "system-software-update",
+    "object": "program:update",
+    "previous": "system-software-update",
     "previous_derived_sizes": [
       48
     ],
@@ -4263,7 +5392,29 @@
     "status": "retained"
   },
   {
-    "icon": "x-office-document",
+    "icon": "tango-image-viewer",
+    "object": "program:viewer",
+    "previous": "image-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "start-here",
+    "object": "program:welcome",
+    "previous": "dialog-information",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-wordpad",
     "object": "program:wordpad",
     "previous": "x-office-document",
     "previous_derived_sizes": [
@@ -4271,7 +5422,7 @@
     ],
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
-    "status": "retained"
+    "status": "replaced stand-in"
   },
   {
     "icon": "preferences-system",
@@ -4362,9 +5513,9 @@
     "status": "retained"
   },
   {
-    "icon": "input-keyboard",
+    "icon": "preferences-desktop-keyboard-shortcuts",
     "object": "settings:keyboard",
-    "previous": "input-keyboard",
+    "previous": "preferences-desktop-keyboard-shortcuts",
     "previous_derived_sizes": [
       48
     ],
@@ -4811,6 +5962,61 @@
     "previous_missing_runtime_sizes": [],
     "source": "apps/libdeskui/icon_map.c",
     "status": "retained"
+  },
+  {
+    "icon": "drive-harddisk",
+    "object": "tool:*",
+    "previous": "drive-harddisk",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "generic fallback"
+  },
+  {
+    "icon": "tango-backup",
+    "object": "tool:backup",
+    "previous": "system-file-manager",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-disk-cleanup",
+    "object": "tool:cleanup",
+    "previous": "system-file-manager",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-drive-converter",
+    "object": "tool:convert",
+    "previous": "system-file-manager",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
+  },
+  {
+    "icon": "tango-defragmenter",
+    "object": "tool:defrag",
+    "previous": "system-file-manager",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "replaced stand-in"
   },
   {
     "icon": "text-x-generic-template",
@@ -5429,6 +6635,17 @@
     "status": "retained"
   },
   {
+    "icon": "text-x-script",
+    "object": "type:.js",
+    "previous": "text-x-script",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
     "icon": "emblem-system",
     "object": "type:.json",
     "previous": "emblem-system",
@@ -5903,6 +7120,17 @@
   },
   {
     "icon": "audio-x-generic",
+    "object": "type:.rmi",
+    "previous": "audio-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "audio-x-generic",
     "object": "type:.rol",
     "previous": "audio-x-generic",
     "previous_derived_sizes": [
@@ -6070,6 +7298,17 @@
     "icon": "text-x-generic",
     "object": "type:.txt",
     "previous": "text-x-generic",
+    "previous_derived_sizes": [
+      48
+    ],
+    "previous_missing_runtime_sizes": [],
+    "source": "apps/libdeskui/icon_map.c",
+    "status": "retained"
+  },
+  {
+    "icon": "text-x-script",
+    "object": "type:.vbs",
+    "previous": "text-x-script",
     "previous_derived_sizes": [
       48
     ],

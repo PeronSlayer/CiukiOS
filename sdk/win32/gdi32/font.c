@@ -59,6 +59,7 @@ struct face {
   char family[LF_FACESIZE], style[32], full[64];
   unsigned upem, weight, num_glyphs, num_hmetrics, id;
   int italic, fixed, symbol, installed, resources, copied, remove_pending;
+  int managed, catalog_seen;
   uint8_t pitch_family, panose[10];
   int hhea_ascent, hhea_descent, hhea_gap, typo_ascent, typo_descent,
       typo_gap, caret_rise, caret_run;
@@ -70,6 +71,10 @@ struct face {
   int16_t lsb[256];
   struct kern *kerns;
   unsigned kern_count;
+  int raster;
+  unsigned raster_height, raster_internal, raster_default;
+  uint8_t raster_charset;
+  DWORD raster_offset[256];
   DWORD file_size;
   void *native_face;
   DWORD resident, last_use, retry_wait;
@@ -120,7 +125,8 @@ static const char *const system_files[] = {
     "LiberationSerif-Regular.ttf",   "LiberationSerif-Bold.ttf",
     "LiberationSerif-Italic.ttf",    "LiberationSerif-BoldItalic.ttf",
     "LiberationMono-Regular.ttf",    "LiberationMono-Bold.ttf",
-    "LiberationMono-Italic.ttf",     "LiberationMono-BoldItalic.ttf"};
+    "LiberationMono-Italic.ttf",     "LiberationMono-BoldItalic.ttf",
+    "DejaVuSans.ttf", "symbol.ttf", "wingding.ttf", "webdings.ttf"};   /* fx-bc-acc1 FT-6 */
 static const uint16_t cp1252[32] = {
     0x20ac, 0x81,   0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021,
     0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0x8d,   0x17d,  0x8f,
@@ -138,11 +144,13 @@ struct realized {
   unsigned em26;
   int ascent, descent, internal, external, average, maximum, weight, italic;
   int bold_synth, italic_synth, flags;
+  struct face *links[16];
+  unsigned link_count;
   uint8_t charset, pitch_family;
 };
 enum { G_BOLD = 1, G_ITALIC = 2, G_UNDERLINE = 4, G_STRIKE = 8, G_MONO = 16 };
 struct gentry {
-  unsigned face, em26, flags, glyph, stamp, pins;
+  unsigned face, em26, flags, glyph, stamp, pins, base;
   int used, next;
   struct w32_gdi_glyph g;
   DWORD bytes;
@@ -315,6 +323,9 @@ static struct {
   reg_delete_t remove;
   reg_close_t close;
   profile_t profile;
+  void *(W32API *find_first)(const char *, void *);
+  BOOL (W32API *find_next)(void *, void *);
+  BOOL (W32API *find_close)(void *);
 } R;
 static const char FONTS_KEY[] = "Software\\Microsoft\\Windows\\CurrentVersion\\Fonts";
 static const char ORIGIN_KEY[] = "Software\\CiukiOS\\Win32\\Fonts";
@@ -335,8 +346,12 @@ static void registry(void) {
     *(void **)&R.close = GetProcAddress(a, "RegCloseKey");
   }
   void *k = LoadLibraryA("kernel32.dll");
-  if (k)
+  if (k) {
     *(void **)&R.profile = GetProcAddress(k, "GetProfileStringA");
+    *(void **)&R.find_first = GetProcAddress(k, "FindFirstFileA");
+    *(void **)&R.find_next = GetProcAddress(k, "FindNextFileA");
+    *(void **)&R.find_close = GetProcAddress(k, "FindClose");
+  }
 }
 static void *key_open(const char *path, int create) {
   registry();
@@ -461,9 +476,92 @@ static void name_string(const uint8_t *t, DWORD bytes, unsigned id, char *out,
 }
 /* Parses the metadata the selection layer needs. Every table range is
  * checked; truncated or overlong tables reject the file. */
+/* Microsoft Q65123: little-endian FNT 2/3 and NE RT_FONT resources.
+ * Offsets are checked before arithmetic/reads; vector/colour fonts are refused.
+ * Glyph bytes stay on disk and enter the existing bounded coverage cache. */
+static unsigned le16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
+static DWORD le32(const uint8_t *p) { return le16(p) | (DWORD)le16(p + 2) << 16; }
+static int raster_resource(const uint8_t *d, DWORD n, unsigned wanted,
+                           DWORD *offset, DWORD *bytes, unsigned *total) {
+  *total = 0;
+  if (n >= 2 && (le16(d) == 0x200 || le16(d) == 0x300)) {
+    *total = 1; *offset = 0; *bytes = n; return wanted == 0;
+  }
+  if (n < 64 || d[0] != 'M' || d[1] != 'Z') return 0;
+  DWORD ne = le32(d + 60);
+  if (!span(n, ne, 64) || d[ne] != 'N' || d[ne + 1] != 'E') return 0;
+  DWORD start = le16(d + ne + 36), end = le16(d + ne + 38);
+  if (start < 64 || end <= start || !span(n - ne, start, end - start)) return 0;
+  DWORD at = ne + start, limit = ne + end;
+  if (!span(limit, at, 2)) return 0;
+  unsigned shift = le16(d + at); at += 2;
+  if (shift > 16) return 0;
+  int found = 0;
+  for (unsigned types = 0; types < 256 && span(limit, at, 2); types++) {
+    unsigned type = le16(d + at);
+    if (!type) return found;
+    if (!span(limit, at, 8)) return 0;
+    unsigned count = le16(d + at + 2); at += 8;
+    if (!span(limit, at, count * 12u)) return 0;
+    for (unsigned i = 0; i < count; i++, at += 12) {
+      DWORD off = (DWORD)le16(d + at) << shift;
+      DWORD len = (DWORD)le16(d + at + 2) << shift;
+      if (!span(n, off, len)) return 0;
+      if (type == 0x8008) {
+        if (*total >= FACES_MAX) return 0;
+        if ((*total)++ == wanted) { *offset = off; *bytes = len; found = 1; }
+      }
+    }
+  }
+  return 0;
+}
+static int raster_parse(const uint8_t *data, DWORD n, unsigned index, struct face *f) {
+  DWORD off = 0, bytes = 0; unsigned count;
+  if (!raster_resource(data, n, index, &off, &bytes, &count) || bytes < 118) return 0;
+  const uint8_t *d = data + off;
+  unsigned version = le16(d), header = version == 0x200 ? 118 : 148;
+  DWORD size = le32(d + 2);
+  if ((version != 0x200 && version != 0x300) || size > bytes || size < header ||
+      le16(d + 66) & 5) return 0;
+  if (version == 0x300 && (le32(d + 118) & ~0x13u)) return 0;
+  unsigned height = le16(d + 88), ascent = le16(d + 74), internal = le16(d + 76);
+  unsigned first = d[95], last = d[96], entry = version == 0x200 ? 4 : 6;
+  DWORD name = le32(d + 105);
+  if (!height || height > 128 || ascent > height || internal >= height || first > last ||
+      !span(size, header, (last - first + 2) * entry) || name >= size) return 0;
+  unsigned len = 0;
+  while (len < LF_FACESIZE && span(size, name, len + 1) && d[name + len]) len++;
+  if (!len || len == LF_FACESIZE || !span(size, name, len + 1)) return 0;
+  w32_fill(f, 0, sizeof(*f));
+  w32_copy(f->family, d + name, len); copy(f->full, sizeof(f->full), f->family);
+  f->raster = 1; f->raster_height = height; f->raster_internal = internal;
+  f->raster_charset = d[85]; f->symbol = d[85] == SYMBOL_CHARSET;
+  f->raster_default = first + d[97];
+  if (f->raster_default > last) return 0;
+  f->upem = height - internal; f->num_glyphs = 256; f->weight = le16(d + 83);
+  f->italic = !!d[80]; f->fixed = le16(d + 86) != 0;
+  f->pitch_family = (d[90] & 0xf0) | (f->fixed ? FIXED_PITCH : VARIABLE_PITCH);
+  f->hhea_ascent = (int)ascent; f->hhea_descent = -(int)(height - ascent);
+  f->win_ascent = ascent; f->win_descent = height - ascent;
+  f->hhea_gap = le16(d + 78); f->avg_width = le16(d + 91); f->max_advance = le16(d + 93);
+  f->underline_pos = -1; f->underline_size = f->strike_size = 1; f->strike_pos = (int)ascent / 2;
+  f->first_char = first; f->last_char = last; f->file_size = n;
+  copy(f->style, sizeof(f->style), f->italic ? "Italic" : "Regular");
+  for (unsigned c = first; c <= last; c++) {
+    const uint8_t *e = d + header + (c - first) * entry;
+    unsigned width = le16(e);
+    DWORD bits = version == 0x200 ? le16(e + 2) : le32(e + 2);
+    if (width > 512 || !span(size, bits, ((width + 7) / 8) * height)) return 0;
+    f->glyph[c] = (uint16_t)c; f->advance[c] = (uint16_t)width;
+    f->raster_offset[c] = off + bits;
+  }
+  return 1;
+}
 int gdi_font_parse(const uint8_t *d, DWORD n, struct face *f) {
   if (!d || n < 12 || n > FILE_MAX)
     return 0;
+  if (le16(d) == 0x200 || le16(d) == 0x300 || (d[0] == 'M' && d[1] == 'Z'))
+    return raster_parse(d, n, 0, f);
   uint32_t version = be32(d);
   unsigned count = be16(d + 4);
   if ((version != 0x00010000u && version != 0x74727565u) || !count ||
@@ -692,8 +790,12 @@ int gdi_font_validate(const void *data, DWORD size) {
   if (!f)
     return 0;
   int ok = gdi_font_parse(data, size, f);
-  if (f->kerns && ok)
-    gdi_free(f->kerns, f->kern_count * sizeof(struct kern));
+  if (ok && f->kerns) gdi_free(f->kerns, f->kern_count * sizeof(struct kern));
+  if (ok && f->raster) {
+    DWORD off, bytes; unsigned count;
+    ok = raster_resource(data, size, 0, &off, &bytes, &count);
+    for (unsigned i = 1; ok && i < count; i++) ok = raster_parse(data, size, i, f);
+  }
   gdi_free(f, sizeof(*f));
   return ok;
 }
@@ -722,6 +824,7 @@ static int inside(const char *path, const char *dir) {
       return 0;
   return path[n] == '\\' && path[n + 1] && base_name(path) == path + n + 1;
 }
+static void enforce_budget(struct face *, DWORD);
 static struct face *load_face(const char *win32, const char *native,
                               int installed) {
   if (S.count >= FACES_MAX)
@@ -730,58 +833,121 @@ static struct face *load_face(const char *win32, const char *native,
   uint8_t *data = read_file(win32, &n);
   if (!data)
     return 0;
-  struct face *f = gdi_alloc(sizeof(*f));
-  int ok = f && gdi_font_parse(data, n, f);
-  gdi_free(data, n);
-  if (!ok) {
-    if (f)
-      gdi_free(f, sizeof(*f));
-    return 0;
+  DWORD off, bytes; unsigned count = 1;
+  int bitmap = raster_resource(data, n, 0, &off, &bytes, &count);
+  if (!bitmap) count = 1;
+  if (count > FACES_MAX - S.count) { gdi_free(data, n); return 0; }
+  unsigned before = S.count;
+  struct face *first = 0;
+  for (unsigned i = 0; i < count; i++) {
+    struct face *f = gdi_alloc(sizeof(*f));
+    int ok = f && (bitmap ? raster_parse(data, n, i, f) : gdi_font_parse(data, n, f));
+    if (!ok) {
+      if (f) gdi_free(f, sizeof(*f));
+      while (S.count > before) face_free(S.faces[--S.count]);
+      S.stats.faces = S.count;
+      gdi_free(data, n); return 0;
+    }
+    copy(f->win32, sizeof(f->win32), win32);
+    copy(f->native, sizeof(f->native), native);
+    f->installed = installed; f->id = ++S.next_id;
+    S.faces[S.count++] = f; S.stats.store_bytes += sizeof(*f);
+    if (!first) first = f;
   }
-  copy(f->win32, sizeof(f->win32), win32);
-  copy(f->native, sizeof(f->native), native);
-  f->installed = installed;
-  f->id = ++S.next_id;
-  S.faces[S.count++] = f;
   S.stats.faces = S.count;
-  S.stats.store_bytes += sizeof(*f);
-  return f;
+  enforce_budget(0, 0);
+  gdi_free(data, n);
+  return first;
 }
+/* WIN32_FIND_DATAA layout is private here; use kernel32 dynamically like
+ * the registry APIs so early bootstrap without kernel32 still works. */
+static void discover_rasters(void) {
+  struct { DWORD attr, times[6], size[2], reserved[2]; char name[260], alternate[14]; } entry;
+  registry();
+  if (!R.find_first || !R.find_next || !R.find_close) return;
+  char pattern[PATH_MAX_W32]; join(pattern, S.install_win32, "*.*", '\\');
+  void *h = R.find_first(pattern, &entry);
+  if (!h || h == INVALID_FILE) return;
+  for (unsigned seen = 0; seen < 4096; seen++) {
+    entry.name[259] = 0;
+    unsigned n = w32_strlen(entry.name);
+    if (!(entry.attr & 16) && n > 4 &&
+        (same(entry.name + n - 4, ".fon") || same(entry.name + n - 4, ".fnt")) &&
+        base_name(entry.name) == entry.name) {
+      char win32[PATH_MAX_W32], native[PATH_MAX_W32];
+      join(win32, S.install_win32, entry.name, '\\');
+      join(native, S.install_native, entry.name, '/');
+      int known = 0;
+      for (unsigned i = 0; i < S.count; i++) known |= same(S.faces[i]->win32, win32);
+      if (!known) load_face(win32, native, 1);
+    }
+    if (!R.find_next(h, &entry)) break;
+  }
+  R.find_close(h);
+}
+static int in_use(const struct face *);
+static void finish_remove(struct face *);
 static void store_load(void) {
-  if (S.loaded)
-    return;
-  S.loaded = 1;
-  for (unsigned i = 0; i < sizeof(system_files) / sizeof(*system_files);
-       i++) {
+  if (!S.loaded) {
+    S.loaded = 1;
+    for (unsigned i = 0; i < sizeof(system_files) / sizeof(*system_files); i++) {
     char win32[PATH_MAX_W32], native[PATH_MAX_W32];
     join(win32, S.system_win32, system_files[i], '\\');
     join(native, S.system_native, system_files[i], '/');
     load_face(win32, native, 0);
+    }
   }
-  /* Faces installed in earlier sessions: HKLM\...\Fonts values. */
+  /* Also refresh after an installation in another process. Existing realized
+   * fonts keep their face; an unregistered face no longer participates in
+   * new selections. Never infer removal from a failed registry read. */
+  for(unsigned i=0;i<S.count;i++)S.faces[i]->catalog_seen=0;
   void *key = key_open(FONTS_KEY, 0);
+  int complete=0;
   for (DWORD i = 0; key && R.enumerate && i < 256; i++) {
-    char value[128], data[PATH_MAX_W32];
+    char value[160], data[PATH_MAX_W32];
     DWORD vn = sizeof(value), dn = sizeof(data) - 1, type = 0;
-    if (R.enumerate(key, i, value, &vn, 0, &type, (uint8_t *)data, &dn))
-      break;
+    DWORD status=R.enumerate(key, i, value, &vn, 0, &type, (uint8_t *)data, &dn);
+    if(status) { complete=status==259; break; }
     if (type != 1 || !dn)
       continue;
+    value[sizeof(value)-1]=0;
     data[dn < sizeof(data) ? dn : sizeof(data) - 1] = 0;
     const char *file = base_name(data);
     char win32[PATH_MAX_W32], native[PATH_MAX_W32];
-    join(win32, S.install_win32, file, '\\');
-    join(native, S.install_native, file, '/');
-    int known = 0;
-    for (unsigned k = 0; k < S.count; k++)
-      known |= same(S.faces[k]->win32, win32);
-    struct face *f = known ? 0 : load_face(win32, native, 1);
-    if (f) {
-      f->copied = 1;
-      key_string(ORIGIN_KEY, file, f->origin, sizeof(f->origin));
+    if(file==data) {
+      join(win32, S.install_win32, file, '\\');
+      join(native, S.install_native, file, '/');
+    } else {
+      /* No-copy Fonts-folder registrations contain a full DOS path. */
+      unsigned drive=lower((uint8_t)data[0]);
+      if(drive<'a' || drive>'z' || data[1]!=':' || (data[2]!='\\' && data[2]!='/'))continue;
+      copy(win32,sizeof(win32),data);
+      if(drive=='c')copy(native,sizeof(native),data+2);
+      else { copy(native,sizeof(native),"/mnt/a");native[5]=(char)drive;append(native,sizeof(native),data+2); }
+      for(unsigned k=0;native[k];k++)if(native[k]=='\\')native[k]='/';
     }
+    struct face *f=0;
+    for (unsigned k = 0; k < S.count; k++)if(same(S.faces[k]->win32,win32)) { f=S.faces[k];break; }
+    if(!f) {
+      f=load_face(win32,native,1);
+      if(f) {
+        f->managed=1;
+        /* Preserve the existing AddFontResource ownership/refcount path. */
+        if(key_string(ORIGIN_KEY,file,f->origin,sizeof(f->origin))) { f->managed=0;f->copied=1; }
+      }
+    }
+    if(f) { f->catalog_seen=1;if(f->managed)f->remove_pending=0; }
   }
   key_close(key);
+  discover_rasters();
+  if(complete)for(unsigned i=0;i<S.count;) {
+    struct face *f=S.faces[i];
+    if(f->managed && !f->catalog_seen) {
+      f->remove_pending=1;
+      if(!in_use(f)) { finish_remove(f);continue; }
+    }
+    i++;
+  }
 }
 
 /* ---- backend faces and the shared budget --------------------------------- */
@@ -831,7 +997,7 @@ static void face_account(struct face *f) {
   peaks();
 }
 static int face_open(struct face *f) {
-  if (!S.backend || !f)
+  if (!S.backend || !f || f->raster)
     return 0;
   f->last_use = ++S.clock;
   if (f->native_face)
@@ -870,6 +1036,7 @@ static struct face *physical(const char *family, int bold, int italic) {
   int score = -1;
   for (unsigned i = 0; i < S.count; i++) {
     struct face *f = S.faces[i];
+    if(f->remove_pending)continue;
     if (!same(f->family, family))
       continue;
     int s = (f->italic == italic ? 2 : 0) + ((f->weight >= 600) == bold);
@@ -879,13 +1046,17 @@ static struct face *physical(const char *family, int bold, int italic) {
   return best;
 }
 static int face_charset(const struct face *f) {
-  return f->symbol ? SYMBOL_CHARSET : ANSI_CHARSET;
+  return f->raster ? f->raster_charset : f->symbol ? SYMBOL_CHARSET : ANSI_CHARSET;
 }
 /* Calls fn for every candidate: virtual families first, then physical. */
 static int candidates(int (*fn)(const struct candidate *, void *),
                       void *opaque) {
   for (unsigned a = 0; a < ALIASES; a++)
     for (unsigned style = 0; style < 4; style++) {
+      int shadowed = 0;
+      for (unsigned k = 0; k < S.count; k++)
+        if (S.faces[k]->raster && same(S.faces[k]->family, aliases[a].name)) shadowed = 1;
+      if (shadowed) continue;
       int bold = style & 1, italic = (style >> 1) & 1;
       if (aliases[a].bold_only && !bold)
         continue;
@@ -904,6 +1075,7 @@ static int candidates(int (*fn)(const struct candidate *, void *),
     }
   for (unsigned i = 0; i < S.count; i++) {
     struct face *f = S.faces[i];
+    if(f->remove_pending)continue;
     struct candidate c = {f->family,      0, f, f->italic, (int)f->weight,
                           (uint8_t)face_charset(f), f->pitch_family};
     if (!fn(&c, opaque))
@@ -964,6 +1136,15 @@ static int score(const struct candidate *c, void *opaque) {
   int weight = lf->lfWeight ? (int)lf->lfWeight : FW_NORMAL;
   int diff = weight - c->weight;
   p += P_WEIGHT * (diff < 0 ? -diff : diff) / 10;
+  /* Prefer the largest native strike at/below the requested cell/em.
+   * Oversized strikes lose to every fitting strike, then the smallest wins. */
+  if (c->face->raster) {
+    int h = lf->lfHeight ? (int)lf->lfHeight : -16;
+    unsigned requested = h < 0 ? 0u - (unsigned)h : (unsigned)h;
+    int request = (int)(requested > 128 ? 128 : requested);
+    int actual = h < 0 ? (int)c->face->upem : (int)c->face->raster_height;
+    p += actual > request ? 2000 + actual - request : request - actual;
+  }
   if (!m->best.face || p < m->penalty) {
     m->best = *c;
     m->penalty = p;
@@ -1002,6 +1183,35 @@ static void substitute(const char *name, char *out, unsigned cap,
       *substituted = 1;
       return;
     }
+}
+/* A supplied (even empty) REG_MULTI_SZ overrides the default chain.
+ * Bounded to sixteen faces; scaling extensions are not interpreted. */
+static void link_faces(struct realized *r) {
+  static const char key_name[] = "Software\\Microsoft\\Windows NT\\CurrentVersion\\FontLink\\SystemLink";
+  char list[4096]; DWORD bytes = sizeof(list) - 2, type = 0;
+  void *key = key_open(key_name, 0);
+  int configured = key && R.query &&
+      !R.query(key, r->name, 0, &type, (uint8_t *)list, &bytes) && type == 7 && bytes <= sizeof(list) - 2;
+  key_close(key);
+  if (!configured) {
+    copy(list, sizeof(list), "DejaVuSans.ttf,DejaVu Sans");
+    bytes = w32_strlen(list) + 1;
+  }
+  list[bytes] = list[bytes + 1] = 0;
+  for (DWORD at = 0; at < bytes && list[at] && r->link_count < 16;) {
+    char *file = list + at, *family = 0;
+    DWORD end = at;
+    while (end < bytes && list[end]) end++;
+    if (end == bytes) break;
+    for (DWORD i = at; i < end; i++)
+      if (list[i] == ',') { list[i] = 0; family = list + i + 1; break; }
+    if (family) for (char *p = family; *p; p++) if (*p == ',') { *p = 0; break; }
+    struct face *f = family ? physical(family, r->lf.lfWeight >= 600, !!r->lf.lfItalic) : 0;
+    if (!f) for (unsigned i = 0; i < S.count; i++)
+      if (same(base_name(S.faces[i]->win32), file)) { f = S.faces[i]; break; }
+    if (f && f != r->face && !f->symbol) r->links[r->link_count++] = f;
+    at = end + 1;
+  }
 }
 /* Natural cell of a face at an em, outward rounded (no VDMX in the store). */
 static void cell(const struct face *f, unsigned em26, int *ascent,
@@ -1047,15 +1257,19 @@ static int resolve(struct realized *r) {
   r->charset = m.best.charset;
   r->pitch_family = m.best.pitch_family;
   int height = lf->lfHeight ? (int)lf->lfHeight : -16;
+  unsigned magnitude = height < 0 ? 0u - (unsigned)height : (unsigned)height;
+  unsigned em_height = magnitude > 128 ? 128 : magnitude;
   unsigned plan = a ? a->plan : PLAN_NONE;
-  if (plan == PLAN_SYSTEM || plan == PLAN_FIXEDSYS)
+  if (f->raster)
+    r->em26 = f->upem * 64;
+  else if (plan == PLAN_SYSTEM || plan == PLAN_FIXEDSYS)
     r->em26 = 13 * 64;
   else if (plan == PLAN_TERMINAL)
     r->em26 = 10 * 64;
   else if (plan == PLAN_RASTER)
-    r->em26 = height < 0 ? (unsigned)-height * 64 : raster_em(f, height);
+    r->em26 = height < 0 ? em_height * 64 : raster_em(f, height);
   else if (height < 0)
-    r->em26 = (unsigned)-height * 64;
+    r->em26 = em_height * 64;
   else
     r->em26 = (unsigned)((uint64_t)(unsigned)height * 64 * f->upem /
                          (f->win_ascent + f->win_descent));
@@ -1068,7 +1282,7 @@ static int resolve(struct realized *r) {
     /* Windows 98 System font: 16-pixel cell, dialog base units 8x16. */
     r->ascent = 13;
     r->descent = 3;
-  } else if (height > 0 && plan == PLAN_NONE && height > r->ascent) {
+  } else if (!f->raster && height > 0 && plan == PLAN_NONE && height > r->ascent) {
     r->descent = height - r->ascent;
   }
   int em_px = (int)((r->em26 + 32) / 64);
@@ -1094,6 +1308,7 @@ static int resolve(struct realized *r) {
              (lf->lfUnderline ? G_UNDERLINE : 0) |
              (lf->lfStrikeOut ? G_STRIKE : 0) |
              (lf->lfQuality == NONANTIALIASED_QUALITY ? G_MONO : 0);
+  link_faces(r);
   r->serial = ++S.serial;
   r->failed = 0;
   return 1;
@@ -1244,16 +1459,48 @@ static int synthesize(const struct realized *r, const struct w32_gdi_glyph *in,
   out->coverage = c;
   return 1;
 }
-static unsigned glyph_index(struct realized *r, DWORD cp, int index) {
-  if (index)
-    return cp < r->face->num_glyphs ? cp : 0;
+static unsigned face_glyph(struct face *f, DWORD cp) {
   unsigned g = 0;
-  if (S.backend && r->face->native_face &&
-      S.backend->lookup(r->face->native_face,
-                        r->face->symbol && cp < 256 ? 0xf000u + cp : cp, &g))
-    return g < r->face->num_glyphs ? g : 0;
-  int c = r->charset == OEM_CHARSET && cp < 256 ? (int)cp : ansi_of(cp);
-  return c >= 0 ? r->face->glyph[c] : 0;
+  if (f->symbol) {
+    /* TextOutA converts CP1252 bytes before the provider boundary. */
+    int byte = ansi_of(cp);
+    if (cp >= 256 && byte >= 0) cp = (DWORD)byte;
+    if (cp < 256) cp += 0xf000;
+    if (cp >= 0xf000 && cp <= 0xf0ff && f->raster) cp -= 0xf000;
+  }
+  if (!f->raster && S.backend && f->native_face) {
+    S.backend->lookup(f->native_face, cp, &g);
+    if (!g && f->symbol && cp >= 0xf000 && cp <= 0xf0ff)
+      S.backend->lookup(f->native_face, cp - 0xf000, &g);
+    return g < f->num_glyphs ? g : 0;
+  }
+  int c = face_charset(f) == OEM_CHARSET && cp < 256 ? (int)cp : ansi_of(cp);
+  if (f->symbol && cp >= 0xf000 && cp <= 0xf0ff) c = (int)(cp - 0xf000);
+  return c >= 0 ? f->glyph[c] : 0;
+}
+static unsigned glyph_index(struct realized *r, DWORD cp, int index) {
+  if (index) return cp < r->face->num_glyphs ? cp : 0;
+  return face_glyph(r->face, cp);
+}
+static int raster_glyph(struct face *f, unsigned glyph, struct w32_gdi_glyph *out) {
+  /* GDI bitmap glyph indices are ANSI character codes, not sfnt indices. */
+  unsigned c = glyph ? glyph : f->raster_default;
+  if (c > 255 || !f->glyph[c]) c = f->raster_default;
+  unsigned w = f->advance[c], h = f->raster_height, bytes = ((w + 7) / 8) * h;
+  uint8_t *bits = bytes ? gdi_alloc(bytes) : 0;
+  uint8_t *coverage = w ? gdi_alloc(w * h) : 0;
+  if ((bytes && !bits) || (w && !coverage) ||
+      (bytes && read_range(f->win32, f->raster_offset[c], bits, bytes) != bytes)) {
+    if (bits) gdi_free(bits, bytes);
+    if (coverage) gdi_free(coverage, w * h);
+    return 0;
+  }
+  for (unsigned y = 0; y < h; y++)
+    for (unsigned x = 0; x < w; x++)
+      coverage[y * w + x] = (bits[(x / 8) * h + y] & (0x80u >> (x & 7))) ? 255 : 0;
+  if (bits) gdi_free(bits, bytes);
+  *out = (struct w32_gdi_glyph){w, h, w, 0, (int)f->win_ascent, (int)w * 64, coverage};
+  return 1;
 }
 static int design_advance(const struct face *f, unsigned glyph) {
   for (unsigned c = 0; c < 256; c++)
@@ -1261,32 +1508,59 @@ static int design_advance(const struct face *f, unsigned glyph) {
       return f->advance[c];
   return f->advance[0];
 }
+static struct gentry *store(struct realized *, struct face *, unsigned,
+                            unsigned, unsigned, struct w32_gdi_glyph *, DWORD);
+static int p_raster(void *, unsigned, DWORD, int, struct w32_gdi_glyph *);
+static struct gentry *lookup_entry(const struct realized *r,
+                                   const struct face *draw, unsigned flags,
+                                   unsigned glyph, unsigned b) {
+  for (int i = S.heads[b]; i >= 0; i = S.cache[i].next) {
+    struct gentry *e = &S.cache[i];
+    if (e->base == r->face->id && e->face == draw->id && e->em26 == r->em26 && e->flags == flags &&
+        e->glyph == glyph)
+      return e;
+  }
+  return 0;
+}
 /* Returns a cached glyph, pinned until gdi_font_unpin. */
 static struct gentry *cached(struct realized *r, DWORD cp, int index) {
   if (!resolve(r) || !cache_ready())
     return 0;
   int native = face_open(r->face);
   unsigned glyph = glyph_index(r, cp, index);
-  unsigned flags = r->flags | (native ? 0 : 0x100);
-  unsigned b = bucket(r->face->id, r->em26, flags, glyph);
-  for (int i = S.heads[b]; i >= 0; i = S.cache[i].next) {
-    struct gentry *e = &S.cache[i];
-    if (e->face == r->face->id && e->em26 == r->em26 && e->flags == flags &&
-        e->glyph == glyph) {
-      e->stamp = ++S.clock;
-      S.stats.hits++;
-      return e;
+  struct face *draw = r->face;
+  int base_advance = 0;
+  if (!glyph && !index && cp >= 32 && !r->face->symbol) {
+    struct gentry *base = cached(r, 0, 1);
+    if (!base) return 0;
+    base_advance = base->g.advance;
+    for (unsigned i = 0; i < r->link_count; i++) {
+      struct face *linked = r->links[i];
+      int ready = face_open(linked);
+      unsigned g = face_glyph(linked, cp);
+      if (g && (ready || linked->raster)) { draw = linked; glyph = g; native = ready; break; }
     }
+  }
+  unsigned flags = r->flags | (native ? 0 : 0x100);
+  unsigned b = bucket(draw->id, r->em26, flags, glyph);
+  struct gentry *hit = lookup_entry(r, draw, flags, glyph, b);
+  if (hit) {
+    hit->stamp = ++S.clock;
+    S.stats.hits++;
+    return hit;
   }
   S.stats.misses++;
   struct w32_gdi_glyph raw = {0}, made;
   DWORD bytes = 0;
-  if (native) {
-    if (!S.backend->raster(r->face->native_face, glyph, r->em26, &raw))
+  if (native || draw->raster) {
+    if (draw->raster ? !raster_glyph(draw, glyph, &raw) :
+        !S.backend->raster(draw->native_face, glyph, r->em26, &raw))
       return 0;
+    if (draw != r->face) raw.advance = base_advance - (r->bold_synth ? 64 : 0);
     int ok = synthesize(r, &raw, &made, &bytes);
-    S.backend->free_glyph(r->face->native_face, &raw);
-    face_account(r->face);
+    if (draw->raster) { if (raw.coverage) gdi_free(raw.coverage, raw.width * raw.height); }
+    else S.backend->free_glyph(draw->native_face, &raw);
+    if (!draw->raster) face_account(draw);
     if (!ok)
       return 0;
   } else {
@@ -1296,6 +1570,14 @@ static struct gentry *cached(struct realized *r, DWORD cp, int index) {
     made = (struct w32_gdi_glyph){0, 0, 0, 0, 0,
                                   (adv + (r->bold_synth ? 1 : 0)) * 64, 0};
   }
+  return store(r, draw, glyph, flags, b, &made, bytes);
+}
+/* fx-w32first2: the cache entry of a synthesized glyph (owned by the cache
+ * from here; freed when it cannot be stored). */
+static struct gentry *store(struct realized *r, struct face *draw,
+                            unsigned glyph, unsigned flags, unsigned b,
+                            struct w32_gdi_glyph *made_in, DWORD bytes) {
+  struct w32_gdi_glyph made = *made_in;
   while (S.stats.glyph_bytes + bytes > GLYPH_BUDGET || S.stats.glyphs >= GLYPH_SLOTS)
     if (!evict_one()) {
       if (made.coverage)
@@ -1312,13 +1594,65 @@ static struct gentry *cached(struct realized *r, DWORD cp, int index) {
     return 0;
   }
   struct gentry *e = &S.cache[slot];
-  *e = (struct gentry){r->face->id, r->em26, flags, glyph, ++S.clock, 0, 1,
+  *e = (struct gentry){draw->id, r->em26, flags, glyph, ++S.clock, 0, r->face->id, 1,
                        S.heads[b],   made,     bytes};
   S.heads[b] = slot;
   S.stats.glyph_bytes += bytes;
   S.stats.glyphs++;
   peaks();
   return e;
+}
+/* fx-w32first2: before a string is measured or drawn, its glyphs that the
+ * cache lacks are fetched from the bridge GDI_BRIDGE_BATCH at a time instead
+ * of one request each (bridge.c gdi_bridge_raster_batch). Only the base
+ * face's native glyphs are prefetched; linked fallbacks, bitmap faces and
+ * other backends keep the per-glyph path in cached(), which then finds the
+ * prefetched entries. Prefetched glyphs count as the misses they replace. */
+void gdi_font_prefetch(const struct font *font, const DWORD *cps, unsigned n,
+                       int index) {
+  if (!font || font->provider.raster != p_raster || !n || !S.backend ||
+      S.backend != &gdi_bridge_backend)
+    return;
+  struct realized *r = font->face;
+  if (!resolve(r) || !cache_ready() || r->face->raster || !face_open(r->face))
+    return;
+  unsigned flags = r->flags, missing[64], count = 0;
+  for (unsigned i = 0; i < n && count < 64; i++) {
+    unsigned glyph = glyph_index(r, cps[i], index);
+    if (!glyph)
+      continue;
+    unsigned seen = 0;
+    for (unsigned k = 0; k < count && !seen; k++)
+      seen = missing[k] == glyph;
+    if (!seen && !lookup_entry(r, r->face, flags, glyph,
+                               bucket(r->face->id, r->em26, flags, glyph)))
+      missing[count++] = glyph;
+  }
+  for (unsigned at = 0; at < count;) {
+    struct w32_gdi_glyph raw[GDI_BRIDGE_BATCH];
+    unsigned want = count - at < GDI_BRIDGE_BATCH ? count - at : GDI_BRIDGE_BATCH;
+    /* A single glyph gains nothing from the batch: cached() asks for it. */
+    if (want < 2 || !r->face->native_face)
+      return;
+    unsigned got = gdi_bridge_raster_batch(r->face->native_face, &missing[at],
+                                           want, r->em26, raw);
+    if (!got)
+      return;
+    for (unsigned k = 0; k < got; k++) {
+      struct w32_gdi_glyph made;
+      DWORD bytes = 0;
+      int ok = synthesize(r, &raw[k], &made, &bytes);
+      S.backend->free_glyph(r->face->native_face, &raw[k]);
+      if (!ok)
+        continue;
+      S.stats.misses++;
+      unsigned glyph = missing[at + k];
+      store(r, r->face, glyph, flags, bucket(r->face->id, r->em26, flags, glyph),
+            &made, bytes);
+    }
+    face_account(r->face);
+    at += got;
+  }
 }
 
 /* ---- provider over the f5-10B boundary --------------------------------- */
@@ -1364,6 +1698,7 @@ static void p_retain(void *o) {
 }
 static void finish_remove(struct face *);
 static int in_use(const struct face *);
+static int resource_in_use(const struct face *);
 static void p_release(void *o) {
   struct realized *r = o;
   if (r->stock || --r->refs)
@@ -1373,11 +1708,13 @@ static void p_release(void *o) {
       *at = r->next;
       break;
     }
-  struct face *face = r->face;
   gdi_free(r, sizeof(*r));
-  /* RemoveFontResource on a face still realized completes now. */
-  if (face && face->remove_pending && !in_use(face))
-    finish_remove(face);
+  /* Includes linked faces and all native strikes of a deferred resource. */
+  for (unsigned i = 0; i < S.count;) {
+    struct face *face = S.faces[i];
+    if (face->remove_pending && !resource_in_use(face)) finish_remove(face);
+    else i++;
+  }
 }
 static int p_object(void *o, int bytes, void *out, int wide) {
   struct realized *r = o;
@@ -1414,6 +1751,33 @@ static struct realized *realized_of(HDC h) {
 }
 
 /* ---- public API: creation --------------------------------------------- */
+DWORD W32API GetGlyphIndicesW(HDC h, const WCHAR *s, int count, uint16_t *out, DWORD flags) {
+  GDI_GUARD;
+  struct realized *r = realized_of(h);
+  if (!r || count < 0 || (count && (!s || !out)) || (flags & ~1u)) {
+    SetLastError(87); return 0xffffffffu;
+  }
+  face_open(r->face);
+  for (int i = 0; i < count; i++) {
+    unsigned g = glyph_index(r, s[i], 0);
+    out[i] = g ? (uint16_t)g : flags ? 0xffff : 0;
+  }
+  return (DWORD)count;
+}
+DWORD W32API GetGlyphIndicesA(HDC h, const char *s, int count, uint16_t *out, DWORD flags) {
+  GDI_GUARD;
+  struct realized *r = realized_of(h);
+  if (!r || count < 0 || (count && (!s || !out)) || (flags & ~1u)) {
+    SetLastError(87); return 0xffffffffu;
+  }
+  face_open(r->face);
+  for (int i = 0; i < count; i++) {
+    DWORD cp = r->charset == SYMBOL_CHARSET || r->charset == OEM_CHARSET ? (uint8_t)s[i] : unicode_of((uint8_t)s[i]);
+    unsigned g = glyph_index(r, cp, 0);
+    out[i] = g ? (uint16_t)g : flags ? 0xffff : 0;
+  }
+  return (DWORD)count;
+}
 BOOL W32API w32_gdi_set_face_backend(const struct w32_gdi_face_backend *b) {
   GDI_GUARD;
   if (b && (!b->open || !b->close || !b->lookup || !b->raster ||
@@ -1561,8 +1925,8 @@ static void fill_metrics(const struct realized *r, TEXTMETRICA *tm) {
   tm->tmUnderlined = r->lf.lfUnderline ? 255 : 0;
   tm->tmStruckOut = r->lf.lfStrikeOut ? 255 : 0;
   int fixed = (r->pitch_family & 3) == FIXED_PITCH;
-  tm->tmPitchAndFamily = (uint8_t)((r->pitch_family & 0xf0) | TMPF_TRUETYPE |
-                                   TMPF_VECTOR | (fixed ? 0 : TMPF_FIXED_PITCH));
+  tm->tmPitchAndFamily = (uint8_t)((r->pitch_family & 0xf0) |
+      (f->raster ? 0 : TMPF_TRUETYPE | TMPF_VECTOR) | (fixed ? 0 : TMPF_FIXED_PITCH));
   tm->tmCharSet = r->charset;
 }
 BOOL W32API GetTextMetricsA(HDC h, TEXTMETRICA *tm) {
@@ -1640,6 +2004,25 @@ int W32API GetTextCharsetInfo(HDC h, FONTSIGNATURE *sig, DWORD flags) {
     sig->fsCsb[1] = r->face->ranges[5];
   }
   return r->charset;
+}
+/* fx-inst-engines: GetFontLanguageInfo, a Windows 95/98 GDI32 export (Platform SDK; Inno Setup 5's
+ * Compil32.exe imports it statically and was refused at load). The flags are derived from the selected
+ * font's code page ranges exactly as Wine 10.0 dlls/gdi32/font.c GetFontLanguageInfo does (a Latin face
+ * reports 0); an invalid device context reports GCP_ERROR (0x8000). */
+DWORD W32API GetFontLanguageInfo(HDC h) {
+  GDI_GUARD;
+  if (!gdi_dc(h))
+    return 0x8000;
+  FONTSIGNATURE sig;
+  GetTextCharsetInfo(h, &sig, 0);
+  DWORD result = 0, csb = sig.fsCsb[0];
+  if (csb & 0x003f0000)
+    result |= 1;      /* GCP_DBCS */
+  if (csb & 0x00000040)
+    result |= 0x10;   /* GCP_GLYPHSHAPE */
+  if (csb & 0x00000060)
+    result |= 2;      /* GCP_REORDER */
+  return result;
 }
 DWORD W32API SetMapperFlags(HDC h, DWORD flags) {
   GDI_GUARD;
@@ -1899,7 +2282,7 @@ static int enumerate_one(const struct candidate *c, void *opaque) {
       copy(e->seen[e->seen_count++], LF_FACESIZE, c->family);
   }
   struct realized r = {0};
-  r.lf.lfHeight = 16;
+  r.lf.lfHeight = c->face->raster ? (int)c->face->raster_height : 16;
   r.lf.lfWeight = c->weight;
   r.lf.lfItalic = (uint8_t)c->italic;
   r.lf.lfCharSet = c->charset;
@@ -1955,7 +2338,7 @@ static int enumerate_one(const struct candidate *c, void *opaque) {
     elf.elfLogFont.lfFaceName[LF_FACESIZE - 1] = 0;
   }
   e->result = e->proc(&elf.elfLogFont, (const TEXTMETRICA *)&ntm,
-                      TRUETYPE_FONTTYPE, e->lparam);
+                      f->raster ? RASTER_FONTTYPE : TRUETYPE_FONTTYPE, e->lparam);
   if (!e->result)
     e->stopped = 1;
   return !e->stopped;
@@ -2079,8 +2462,11 @@ int W32API AddFontResourceA(const char *path) {
   store_load();
   struct face *existing = by_path(path);
   if (existing) {
-    existing->resources++;
-    return 1;
+    unsigned count = 0;
+    for (unsigned i = 0; i < S.count; i++) if (same(S.faces[i]->win32, existing->win32)) {
+      S.faces[i]->resources++; S.faces[i]->remove_pending = 0; count++;
+    }
+    return (int)count;
   }
   const char *file = base_name(path);
   char source[PATH_MAX_W32];
@@ -2096,9 +2482,10 @@ int W32API AddFontResourceA(const char *path) {
   }
   struct face probe;
   int ok = gdi_font_parse(data, n, &probe);
+  if (ok && probe.raster) ok = gdi_font_validate(data, n);
   gdi_free(data, n);
   if (!ok) {
-    /* .FON/.FNT raster resources and CFF outlines are not accepted (W21). */
+    /* Invalid raster resources and unsupported outlines are refused. */
     SetLastError(13);
     return 0;
   }
@@ -2147,7 +2534,10 @@ int W32API AddFontResourceA(const char *path) {
     SetLastError(13);
     return 0;
   }
-  f->resources++;
+  unsigned added = 0;
+  for (unsigned i = 0; i < S.count; i++) if (same(S.faces[i]->win32, f->win32)) {
+    S.faces[i]->resources++; S.faces[i]->remove_pending = 0; added++;
+  }
   if (copied) {
     f->copied = 1;
     copy(f->origin, sizeof(f->origin), source);
@@ -2155,17 +2545,24 @@ int W32API AddFontResourceA(const char *path) {
   }
   char value[96];
   copy(value, sizeof(value), f->full);
-  append(value, sizeof(value), " (TrueType)");
+  if (!f->raster) append(value, sizeof(value), " (TrueType)");
   key_put(FONTS_KEY, value, base_name(win32));
-  return 1;
+  return (int)added;
 }
 static int in_use(const struct face *f) {
   for (struct realized *r = S.live; r; r = r->next)
-    if (r->face == f)
-      return 1;
-  for (unsigned i = 0; i < 7; i++)
-    if (stock_fonts[i].face == f)
-      return 1;
+    if (r->face == f) return 1;
+    else for (unsigned i = 0; i < r->link_count; i++) if (r->links[i] == f) return 1;
+  for (unsigned i = 0; i < 7; i++) {
+    if (stock_fonts[i].face == f) return 1;
+    for (unsigned j = 0; j < stock_fonts[i].link_count; j++)
+      if (stock_fonts[i].links[j] == f) return 1;
+  }
+  return 0;
+}
+static int resource_in_use(const struct face *f) {
+  for (unsigned i = 0; i < S.count; i++)
+    if (same(S.faces[i]->win32, f->win32) && in_use(S.faces[i])) return 1;
   return 0;
 }
 BOOL W32API RemoveFontResourceA(const char *path) {
@@ -2178,23 +2575,33 @@ BOOL W32API RemoveFontResourceA(const char *path) {
     SetLastError(2);
     return 0;
   }
-  if (f->resources > 0)
-    f->resources--;
-  if (f->resources)
-    return 1;
-  if (in_use(f)) {
-    f->remove_pending = 1;
+  char file[PATH_MAX_W32]; copy(file, sizeof(file), f->win32);
+  int references = 0;
+  for (unsigned i = 0; i < S.count; i++) if (same(S.faces[i]->win32, file)) {
+    if (S.faces[i]->resources) S.faces[i]->resources--;
+    references |= S.faces[i]->resources != 0;
+  }
+  if (references) return 1;
+  if (resource_in_use(f)) {
+    for (unsigned i = 0; i < S.count; i++) if (same(S.faces[i]->win32, file)) S.faces[i]->remove_pending = 1;
     return 1;
   }
-  finish_remove(f);
+  for (unsigned i = 0; i < S.count;)
+    if (same(S.faces[i]->win32, file)) finish_remove(S.faces[i]);
+    else i++;
   return 1;
 }
 static void finish_remove(struct face *f) {
   char value[96];
   copy(value, sizeof(value), f->full);
-  append(value, sizeof(value), " (TrueType)");
-  key_delete(FONTS_KEY, value);
-  if (f->copied) {
+  if (!f->raster) append(value, sizeof(value), " (TrueType)");
+  if (!f->managed) key_delete(FONTS_KEY, value);
+  int siblings = 0;
+  for (unsigned i = 0; i < S.count; i++) if (S.faces[i] != f && same(S.faces[i]->win32, f->win32)) {
+    siblings = 1; S.faces[i]->copied |= f->copied;
+    if (!S.faces[i]->origin[0]) copy(S.faces[i]->origin, sizeof(S.faces[i]->origin), f->origin);
+  }
+  if (f->copied && !siblings && !f->managed) {
     key_delete(ORIGIN_KEY, base_name(f->win32));
     DeleteFileA(f->win32);
   }
@@ -2207,7 +2614,7 @@ static void finish_remove(struct face *f) {
     }
   if (S.cache)
     for (unsigned i = 0; i < GLYPH_SLOTS; i++)
-      if (S.cache[i].used && S.cache[i].face == f->id && !S.cache[i].pins)
+      if (S.cache[i].used && (S.cache[i].face == f->id || S.cache[i].base == f->id) && !S.cache[i].pins)
         unlink_entry((int)i);
   face_free(f);
   S.stats.faces = S.count;
@@ -2273,5 +2680,5 @@ void gdi_font_exit(void) {
   S.stats.store_bytes = 0;
   R.tried = 0;
   for (unsigned i = 0; i < 7; i++)
-    stock_fonts[i].resolved = 0, stock_fonts[i].face = 0;
+    stock_fonts[i].resolved = 0, stock_fonts[i].face = 0, stock_fonts[i].link_count = 0;
 }

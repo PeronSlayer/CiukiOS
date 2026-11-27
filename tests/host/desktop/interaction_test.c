@@ -7,6 +7,31 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef DESK_CONSOLE_WINDOWS
+#include "../../../apps/w32srv/console_protocol.h"
+void desk_console_poll(struct desktop *);
+static int console_live;
+static INPUT_RECORD console_keys[64];
+static unsigned console_key_count;
+uint32_t desk_w32_exchange(const void *input,uint32_t bytes,void *output,uint32_t cap,uint32_t *used)
+{
+    (void)bytes;const struct w32r_request *a=input;assert(a->op==W32C_OP);
+    struct w32r_reply r={.version=1};
+    if(a->index==W32C_ENUM){if(!a->key&&console_live)r.key=1;else r.error=259;}
+    else if(a->index==W32C_SNAPSHOT){
+        struct w32c_state state={.id=1,.revision=1,.font=16,.processes=1,
+            .info={.dwSize={80,300},.wAttributes=7,.srWindow={0,0,79,24}}};
+        strcpy(state.title,"C:\\Tools\\console.exe");
+        r.data_bytes=sizeof(state)+80*25*sizeof(CHAR_INFO);assert(cap>=sizeof(r)+r.data_bytes);
+        memcpy((char *)output+sizeof(r),&state,sizeof(state));memset((char *)output+sizeof(r)+sizeof(state),0,80*25*sizeof(CHAR_INFO));
+    }else if(a->index==W32C_INJECT){
+        unsigned n=a->data_bytes/sizeof(INPUT_RECORD);assert(console_key_count+n<=64);
+        memcpy(console_keys+console_key_count,(const char *)input+sizeof(*a)+a->path_bytes+a->name_bytes,a->data_bytes);console_key_count+=n;
+    }else if(a->index==W32C_CLOSE)console_live=0;
+    else assert(0);
+    memcpy(output,&r,sizeof(r));*used=sizeof(r)+r.data_bytes;return 0;
+}
+#endif
 static struct desktop d;
 static const char *frames;
 static void event(unsigned type,int code,int value,int value2)
@@ -14,7 +39,13 @@ static void event(unsigned type,int code,int value,int value2)
     struct ciuki_input_event e={.type=type,.code=code,.value=value,.value2=value2,.monotonic_ns=d.now_ns};
     desk_input(&d,&e);
 }
-static void point(int x,int y) { event(CIUKI_INPUT_MOTION,0,x-d.mouse_x,y-d.mouse_y); }
+static void point(int x,int y)
+{
+    /* Geometry destinations are pixels, not accelerated mouse counts. */
+    struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.source=DESK_ACCESS_SOURCE,
+                               .value=x-d.mouse_x,.value2=y-d.mouse_y,.monotonic_ns=d.now_ns};
+    desk_input(&d,&e);
+}
 static void tap(int key) { event(CIUKI_INPUT_KEY,key,1,0); event(CIUKI_INPUT_KEY,key,0,0); }
 static void click(void) { event(CIUKI_INPUT_BUTTON,1,1,0); event(CIUKI_INPUT_BUTTON,1,0,0); }
 static void chord(int key) { event(CIUKI_INPUT_KEY,DU_KEY_LALT,1,0); tap(key); event(CIUKI_INPUT_KEY,DU_KEY_LALT,0,0); }
@@ -121,7 +152,7 @@ static void geometry(void)
     assert(row>=0); d.sh.menus[0].hot=row; tap(DU_KEY_ENTER);
     assert(d.keyboard_geometry==2 && d.drag==i);
     event(CIUKI_INPUT_BUTTON,1,0,0); assert(d.keyboard_geometry==2);
-    tap(DU_KEY_RIGHT); tap(DU_KEY_DOWN); assert(c->frame.w==start.w+8 && c->frame.h==start.h+8);
+    tap(DU_KEY_RIGHT); tap(DU_KEY_DOWN); assert(c->frame.w==start.w+8 && c->frame.h==start.h);
     save("keyboard-size"); tap(DU_KEY_ESC); assert(!memcmp(&start,&c->frame,sizeof(start)));
     desk_geometry_begin(&d,i,0); tap(DU_KEY_LEFT); tap(DU_KEY_UP); tap(DU_KEY_ENTER);
     assert(c->frame.x==start.x-8 && c->frame.y==start.y-8 && d.drag==-1);
@@ -129,10 +160,16 @@ static void geometry(void)
     struct desk_box stepped=c->frame;
     c->step_width=32; c->step_height=24;
     desk_geometry_begin(&d,i,1); tap(DU_KEY_RIGHT); tap(DU_KEY_DOWN);
-    assert(c->frame.w==stepped.w+32 && c->frame.h==stepped.h+24);
+    assert(c->frame.w==stepped.w+32 && c->frame.h==stepped.h);
     event(CIUKI_INPUT_KEY,DU_KEY_LALT,1,0); event(CIUKI_INPUT_KEY,DU_KEY_LALT,0,0);
     assert(!(d.sh.modifiers&DU_ALT)); tap(DU_KEY_ESC);
     assert(!memcmp(&stepped,&c->frame,sizeof(stepped)));
+    desk_geometry_begin(&d,i,1); tap(DU_KEY_DOWN);
+    assert(c->frame.h==stepped.h+24 && c->frame.w==stepped.w);tap(DU_KEY_ESC);
+    desk_geometry_begin(&d,i,1); tap(DU_KEY_LEFT);
+    assert(c->frame.x==stepped.x-32 && c->frame.w==stepped.w+32);tap(DU_KEY_ESC);
+    desk_geometry_begin(&d,i,1); tap(DU_KEY_UP);
+    assert(c->frame.y==stepped.y-24 && c->frame.h==stepped.h+24);tap(DU_KEY_ESC);
     c->step_width=c->step_height=8;
     point(c->frame.x+c->frame.w-1,c->frame.y+c->frame.h-1); event(CIUKI_INPUT_BUTTON,1,1,0);
     point(d.mouse_x+24,d.mouse_y+24); tap(DU_KEY_ESC); event(CIUKI_INPUT_BUTTON,1,0,0);
@@ -142,19 +179,26 @@ static void geometry(void)
 #endif
     desk_menu_close(&d); c->frame=start;
     frame_matches();
+    /* fx-deskopen: each change starts from a presented frame, as on the
+     * running desktop (save() leaves the frame to be repainted whole, and a
+     * hold needs the screen it keeps). Maximise and restore show the window
+     * at its new state only when the bands arrive: the outline frames show the
+     * old screen under the bands. */
     desk_zoom(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("maximize-outline");
-    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); desk_zoom(&d,i);
-    desk_minimize(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("minimize-outline");
-    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); desk_minimize(&d,i);
+    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_zoom(&d,i);
+    frame_matches(); desk_minimize(&d,i); d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("minimize-outline");
+    d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); frame_matches(); desk_minimize(&d,i);
     d.now_ns+=75000000; desk_heartbeat(&d,d.now_ns); save("restore-outline");
 #ifdef DESK_CURSOR_API
-    assert(d.animation.active && d.animation.step==3);
+    assert(d.animation.active && d.animation.step>=1);   /* fx-deskmotion: one position per tick */
     frame_matches();
-    d.now_ns+=25000000; desk_heartbeat(&d,d.now_ns); frame_matches();
-    assert(d.frame_stats.scene_px<30000); /* only old/new outline strips */
+    /* fx-animfluid round 2: a whole repaint (this capture leaves the frame to be
+     * repainted whole) puts the restored window on the screen at once; its image
+     * does not go on growing over it (compositor.c motion_end_now). */
+    assert(!d.animation.active && !d.animation.hold.active && !d.animation.sprite.img);
     d.now_ns+=200000000; desk_heartbeat(&d,d.now_ns); assert(!d.animation.active); frame_matches();
 #endif
-    desk_move(&d,i,-500,-500); assert(c->frame.y>=32); desk_move(&d,i,5000,5000);
+    desk_move(&d,i,-500,-500); assert(c->frame.y>=DESK_TOPBAR); desk_move(&d,i,5000,5000);
     assert(c->frame.y<=568-DESK_TITLE); save("drag-reachable"); clean();
 }
 static void windows(void)
@@ -185,12 +229,17 @@ static void windows(void)
     assert(d.clients[modal].owner_id==d.clients[b].window_id);
     struct desk_box box=d.clients[modal].frame;
     int x=owner.x+(owner.w-box.w)/2, y=owner.y+(owner.h-box.h)/2;
-    if (y<32) y=32;
+    if (y<DESK_TOPBAR) y=DESK_TOPBAR;
     assert(box.x==x && box.y==y);
     desk_focus(&d,b); assert(d.focus==modal);
     chord(DU_KEY_ESC); assert(d.focus!=modal && d.clients[modal].order>d.clients[b].order);
     desk_focus(&d,b); assert(d.focus==modal);
-    desk_minimize(&d,b); assert(!d.clients[b].minimized && d.focus==modal);
+    /* fx-owned-dialogs (Windows 98 taskbar): an inactive task with a modal
+     * dialog is brought forward; the active one minimises with its dialog
+     * and is restored with it. */
+    desk_focus(&d,-1); desk_minimize(&d,b); assert(!d.clients[b].minimized && d.focus==modal);
+    desk_minimize(&d,b); assert(d.clients[b].minimized && d.clients[modal].minimized && d.clients[modal].owner_hidden);
+    desk_minimize(&d,b); assert(!d.clients[b].minimized && !d.clients[modal].minimized && d.focus==modal);
     desk_request_close(&d,modal); assert(d.focus==b);
 #else
     (void)owner; (void)modal;
@@ -226,9 +275,10 @@ static void cursors(void)
     assert(du_cursor_at(&u)==DESK_CURSOR_RESIZE_EW);
     struct du_widget *canvas=du_add(&u,DU_CANVAS,3,(struct du_rect){200,30,180,220},""); canvas->pointer_cursor=DESK_CURSOR_HAND;
     u.mouse_x=240; assert(du_cursor_at(&u)==DESK_CURSOR_HAND);
-    canvas->disabled=1; assert(du_cursor_at(&u)==DESK_CURSOR_FORBIDDEN);
+    canvas->disabled=1; assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);   /* fx-shotfix1: no slashed circle over a disabled control */
     du_message(&u,1,"Modal","Owner blocked",0,NULL,0,0,0); u.mouse_x=1; u.mouse_y=1;
-    assert(du_cursor_at(&u)==DESK_CURSOR_FORBIDDEN);
+    assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);   /* nor outside the modal dialog */
+    u.mouse_x=u.dialog.box.x+4; u.mouse_y=u.dialog.box.y+4; assert(du_cursor_at(&u)==DESK_CURSOR_ARROW);
     struct du_rect old=u.dialog.box; du_resize(&u,pixels,380,280);
     assert(u.dialog.box.x==(380-old.w)/2 && u.dialog.box.y==(280-old.h)/2);
     du_dialog_close(&u); free(pixels);
@@ -246,10 +296,116 @@ static void application_focus(void)
     desk_minimize(&d,b); assert(d.focus==b); clean();
 #endif
 }
+#ifdef DESK_CONSOLE_WINDOWS
+static void console_shortcuts(void)
+{
+    setup();console_live=1;console_key_count=0;d.console_dirty=1;desk_console_poll(&d);
+    int i=d.focus;assert(i>=0&&d.clients[i].internal==DESK_INTERNAL_CONSOLE);
+    chord(DU_KEY_ENTER);
+    assert(console_key_count==2&&console_keys[0].Event.KeyEvent.wVirtualKeyCode==18&&
+        console_keys[1].Event.KeyEvent.wVirtualKeyCode==18&&!console_keys[1].Event.KeyEvent.bKeyDown);
+    assert(d.clients[i].window&&d.clients[i].internal==DESK_INTERNAL_CONSOLE);
+    event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,1,0);tap(0x2e);event(CIUKI_INPUT_KEY,DU_KEY_LCTRL,0,0);
+    assert(console_key_count==6&&console_keys[3].Event.KeyEvent.uChar.UnicodeChar==3&&
+        console_keys[3].Event.KeyEvent.wVirtualKeyCode=='C'&&(console_keys[3].Event.KeyEvent.dwControlKeyState&8));
+    tap(DU_KEY_F1);assert(console_keys[6].Event.KeyEvent.wVirtualKeyCode==0x70);
+    int normal=window_new(10,11,42);
+    desk_focus(&d,i);desk_focus(&d,normal);
+    d.clients[normal].version=DESK_V3_VERSION;desk_v3_restack(&d);d.clients[normal].version=DESK_SHELL_VERSION;
+    assert(d.clients[normal].order>d.clients[i].order&&desk_arrangeable(&d,i)&&desk_minimizable(&d,i));
+    desk_minimize(&d,i);assert(d.clients[i].minimized);desk_minimize(&d,i);assert(!d.clients[i].minimized);
+    clean();assert(!console_live);puts("PASS console shell Alt+Enter, raw modifier/function-key routing and ordinary stacking/minimization");
+}
+#endif
+static void tab_navigation(void)
+{
+    setup(); int a=window_new(10,11,42), b=window_new(12,13,43);
+    desk_focus(&d,-1); d.shell_test=d.tasks_test=d.app_test=0;
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==DESK_CLIENTS);
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==a);
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==b);
+    tap(DU_KEY_TAB); assert(!d.sh.taskbar_key && d.focus<0);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
+    tap(DU_KEY_TAB); assert(d.sh.taskbar_key && d.sh.task_pick==b);
+    tap(DU_KEY_TAB); assert(d.sh.task_pick==a);
+    tap(DU_KEY_TAB); assert(d.sh.task_pick==DESK_CLIENTS);
+    tap(DU_KEY_TAB); assert(!d.sh.taskbar_key && d.focus<0);
+    event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0);
+    /* Application keys still belong to the application. */
+    desk_focus(&d,a); tap(DU_KEY_TAB); assert(d.focus==a && !d.sh.taskbar_key);
+    clean();
+}
+/* fx-deskmotion2 (lead decisions 2026-11-20): the shell's own windows zoom
+ * open and closed (only the "Shutting down" status window appears at once),
+ * and the hover tooltip fades in over SH_TIP_FADE_NS, one step a refresh,
+ * blended over the screen below it (Windows 2000 SPI_SETTOOLTIPFADE), with
+ * the menus' switch, never in Safe Mode. */
+static void motion2(void)
+{
+    setup();
+    assert(!desk_redraw(&d));   /* fx-deskopen: an open zooms from a presented frame (the hold keeps it) */
+    int about=desk_internal_open(&d,DESK_INTERNAL_ABOUT); assert(about>=0);
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_OPEN && d.clients[about].animated && d.animation.hold.active);
+    desk_animation_finish(&d); assert(!d.animation.active);
+    desk_drop_client(&d,about);
+    assert(d.animation.active && d.animation.kind==DESK_ANIM_CLOSE);
+    desk_animation_finish(&d);
+    int power=desk_internal_open(&d,DESK_INTERNAL_POWER);
+    assert(power<0 || !d.animation.active);
+    if (power>=0) desk_drop_client(&d,power);
+    desk_animation_finish(&d); assert(!desk_redraw(&d));
+    /* The tooltip: the frames without it, at the first step and opaque. */
+    struct appearance saved=desk_appearance; int saved_active=desk_appearance_active;
+    ap_default(&desk_appearance,0); desk_appearance.effects|=AP_MENU_ANIMATION; desk_appearance_active=1;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,800,600},800,600); assert(!desk_redraw(&d));
+    uint32_t *before=malloc(800*600*4), *first=malloc(800*600*4); assert(before && first);
+    memcpy(before,d.pixels,800*600*4);
+    struct desk_box clock=desk_shell_clock_box(&d);
+    d.mouse_x=clock.x+2; d.mouse_y=clock.y+2; desk_shell_motion(&d);
+    d.now_ns+=700000000ull; desk_shell_tick(&d);
+    assert(d.sh.tooltip && d.sh.tooltip_shown_ns==d.now_ns && desk_tooltip_fade_step(&d)==1);
+    assert(!desk_redraw(&d)); memcpy(first,d.pixels,800*600*4);
+    unsigned steps=1;
+    for (int k=0;k<20 && d.sh.tooltip_shown_ns;k++) {
+        d.now_ns+=DESK_FRAME_NS; desk_shell_tick(&d);
+        if (d.damage.count) steps++;
+        assert(!desk_redraw(&d));
+    }
+    assert(!d.sh.tooltip_shown_ns && desk_tooltip_fade_step(&d)==SH_TIP_FADE_STEPS && steps>=SH_TIP_FADE_STEPS-1);
+    /* Every pixel the fade still changes lies between the screen below and
+     * the opaque tooltip, near the screen below (step 1 of 9); the rest (the
+     * clock's hover highlight) is final at once. */
+    unsigned tip=0;
+    for (unsigned p=0;p<800*600;p++) {
+        uint32_t a=before[p]&0xffffffu, b=d.pixels[p]&0xffffffu, f=first[p]&0xffffffu;
+        if (f==b) continue;
+        tip++;
+        for (unsigned sh=0;sh<24;sh+=8) {
+            int ca=(int)(a>>sh&255), cb=(int)(b>>sh&255), cf=(int)(f>>sh&255);
+            int lo=ca<cb ? ca : cb, hi=ca<cb ? cb : ca;
+            assert(cf>=lo-1 && cf<=hi+1 && abs(cf-ca)<=abs(cb-ca)/4+1);
+        }
+    }
+    assert(tip>1000);
+    /* Safe Mode: shown opaque at once. */
+    desk_shell_motion(&d); d.mouse_x=400; d.mouse_y=300; desk_shell_motion(&d); d.now_ns+=700000000ull; desk_shell_tick(&d);
+    assert(!d.sh.tooltip);
+    d.safe_mode=1; d.mouse_x=clock.x+2; d.mouse_y=clock.y+2; desk_shell_motion(&d);
+    d.now_ns+=700000000ull; desk_shell_tick(&d);
+    assert(d.sh.tooltip && !d.sh.tooltip_shown_ns && desk_tooltip_fade_step(&d)==SH_TIP_FADE_STEPS);
+    free(before); free(first);
+    desk_appearance=saved; desk_appearance_active=saved_active;
+    clean();
+    puts("PASS fx-deskmotion2 the shell's own windows zoom (not the shutdown status); the tooltip fades in one step a refresh over the screen below, opaque in Safe Mode");
+}
 int main(int argc,char **argv)
 {
     frames=argc>1 ? argv[1] : NULL;
-    geometry(); windows(); cursors(); application_focus();
+    geometry(); windows(); cursors(); application_focus(); tab_navigation();
+    motion2();
+#ifdef DESK_CONSOLE_WINDOWS
+    console_shortcuts();
+#endif
 #ifdef DESK_CURSOR_API
     puts("PASS interaction replay: eight resize directions, stepped screen limits, title maximize/restore, keyboard accept/cancel/resync, outlines, cascade, same-process close focus, modal owner, shortcuts, thirteen cursors and toolkit hit tests");
 #else

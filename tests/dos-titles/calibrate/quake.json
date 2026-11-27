@@ -1,0 +1,519 @@
+{
+  "schema_version": 1,
+  "title": "quake",
+  "profile": "qemu-t23",
+  "source": "docs/validation/fx-games20-playbook-A.md",
+  "source_sha256": "b654031a3dc55f1ef775015a15645e4d7ee52dd3c3a6cdef539915918dff9dbd",
+  "steps": [
+    {
+      "name": "desktop-dosvm-1",
+      "group": "desktop-dosvm",
+      "screen": "DOS prompt ready: nothing typed until the shell waits for a line",
+      "instruction": "Wait for the prompt (idle perf records) before the first command",
+      "source_line": 92,
+      "actions": [],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "desktop-dosvm-2",
+      "group": "desktop-dosvm",
+      "screen": "Plain desktop DOS Box (Run: dosbox), C:\\> prompt; BLASTER of the desktop VM (SB16 220h IRQ7 DMA1/5, MPU 330h)",
+      "instruction": "install20 desktop-dosvm goal; the desktop VM emulates the factory SB16 A220 I7 D1 H5 (src/kernel/vm/dosvm_audio_state.h DOSVM_SB_IRQ 7), so BLASTER names IRQ7, not the draft IRQ5",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "SET BLASTER=A220 I7 D1 H5 P330 T6"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-1",
+      "group": "original-installer",
+      "screen": "MD C:\\GAME",
+      "instruction": "De-ICE creates only the last directory level (INT 21h AH=39h is not recursive)",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "MD C:\\GAME"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-2",
+      "group": "original-installer",
+      "screen": "D:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "D:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-3",
+      "group": "original-installer",
+      "screen": "CD D:\\SYSTEM\\MEDIA\\QUAKE",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "CD D:\\SYSTEM\\MEDIA\\QUAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-4",
+      "group": "original-installer",
+      "screen": "Start INSTALL.BAT",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "INSTALL.BAT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-5",
+      "group": "original-installer",
+      "screen": "Drive C: \"Enter directory name to copy into.\" prefilled with \\QUAKE_SW",
+      "instruction": "Keys: shift+c (one letter, no Enter)",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "C"
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-6",
+      "group": "original-installer",
+      "screen": "Prefilled \\QUAKE_SW erased (9 Backspaces), \\GAME\\QUAKE typed: \"That directory does not exist! Create it?\"",
+      "instruction": "Erase the prefilled field one character at a time, type the target without the drive, Enter",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace",
+            "backspace"
+          ],
+          "pause": 0.4
+        },
+        {
+          "text": "\\GAME\\QUAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "original-installer-7",
+      "group": "original-installer",
+      "screen": "Y: De-ICE copies the parts, the batch runs the self-extractor and its next program",
+      "instruction": "Keys: shift+y",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "Y"
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 20,
+        "timeout": 1200,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-1",
+      "group": "sound-setup",
+      "screen": "\"Prepare to enter Quake!\" pause: Enter starts QUAKE (sound initialization, then demo1 playing)",
+      "instruction": "Keys: ret",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 75,
+        "timeout": 75,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-2",
+      "group": "sound-setup",
+      "screen": "Esc: the MAIN menu (Single Player highlighted)",
+      "instruction": "Keys: esc",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "esc"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 4,
+        "timeout": 4,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-3",
+      "group": "sound-setup",
+      "screen": "Down: Multiplayer highlighted",
+      "instruction": "Keys: down",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 3,
+        "timeout": 3,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-4",
+      "group": "sound-setup",
+      "screen": "Down: Options highlighted",
+      "instruction": "Keys: down",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 3,
+        "timeout": 3,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-5",
+      "group": "sound-setup",
+      "screen": "Down: Help/Ordering highlighted",
+      "instruction": "Keys: down",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 3,
+        "timeout": 3,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-6",
+      "group": "sound-setup",
+      "screen": "Down: Quit highlighted",
+      "instruction": "Keys: down",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "down"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 3,
+        "timeout": 3,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-7",
+      "group": "sound-setup",
+      "screen": "Enter on Quit: a quit confirmation (QUAKE picks one of several messages; Y quits)",
+      "instruction": "Keys: ret",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "ret"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "timeout",
+        "seconds": 3,
+        "timeout": 3,
+        "changed": false
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "sound-setup-8",
+      "group": "sound-setup",
+      "screen": "Y: QUAKE returns to DOS with the shareware order screen",
+      "instruction": "Keys: y",
+      "source_line": 92,
+      "actions": [
+        {
+          "keys": [
+            "y"
+          ],
+          "pause": 0.8,
+          "hold": 0.2
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-1",
+      "group": "installed-return",
+      "screen": "C:",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "C:"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-2",
+      "group": "installed-return",
+      "screen": "CD \\",
+      "instruction": "One command per step; the step ends when the prompt waits again",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "CD \\"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-3",
+      "group": "installed-return",
+      "screen": "DIR /W C:\\GAME\\QUAKE: the installed tree listed",
+      "instruction": "install20 installed-return goal",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "DIR /W C:\\GAME\\QUAKE"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "idle",
+        "seconds": 3,
+        "timeout": 120,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    },
+    {
+      "name": "installed-return-4",
+      "group": "installed-return",
+      "screen": "EXIT: the DOS Box closes in order and seals the desktop C: journal",
+      "instruction": "Orderly close before the teardown (fx-dosc seals the journal at an orderly close)",
+      "source_line": 92,
+      "actions": [
+        {
+          "text": "EXIT"
+        },
+        {
+          "keys": [
+            "ret"
+          ]
+        }
+      ],
+      "settle": {
+        "kind": "quiet",
+        "seconds": 5,
+        "timeout": 60,
+        "changed": true
+      },
+      "expectation": null,
+      "verified": true
+    }
+  ]
+}

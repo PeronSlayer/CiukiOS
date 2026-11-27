@@ -3,8 +3,8 @@
  * (Intel SDM Vol. 3): IOPL-sensitive and privileged instructions trap
  * before execution (#GP(0); INT n through DPL0 gates gives #GP(n*8+2);
  * INT3/INT 80h/ICEBP reach their gates), TF single-step after one
- * instruction with the MOV SS delay, and LAR/LSL/VERR/VERW, which libx86emu
- * lacks or fakes, plus ENTER with mixed operand and stack sizes. Evidence quality: an emulator, not hardware; QEMU and the
+ * instruction with the MOV SS delay, and LAR/LSL/VERR/VERW (register and
+ * memory operands), which libx86emu lacks or fakes, plus ENTER with mixed operand and stack sizes. Evidence quality: an emulator, not hardware; QEMU and the
  * laptops remain the acceptance authority. SPDX-License-Identifier: GPL-2.0-only */
 #include <stdbool.h>
 #include <stdio.h>
@@ -21,11 +21,14 @@ static const struct gcpu_ops *ops;
 static bool fetch(uint32_t lin, uint8_t *b);
 static struct gcpu_event *event;
 static bool fault_pending;
+static bool fault_restart_all;     /* fx-bc-dos3 */
+void gcpu_fault_restartable(void) { fault_restart_all = true; }
 /* GUEST_TCG=1 models two QEMU TCG traits seen on qemu-t23 (2026-10-12):
  * data accesses are not checked against segment limits (translate.c adds
  * the base only) and CPUID leaf 40000000h reports "TCGTCGTCGTCG". */
 static int tcg_mode = -1;
 static bool tcg(void) { if (tcg_mode < 0) tcg_mode = getenv("GUEST_TCG") != 0; return tcg_mode; }
+void gcpu_set_tcg(bool on) { tcg_mode = on; }   /* fx-irqstack: both models in one process */
 static void tcg_descriptor(uint32_t d[2])
 {
     bool data = (d[1] & 0x1800u) == 0x1000u, down = d[1] & 0x400u;
@@ -105,6 +108,26 @@ static bool selector_load(uint32_t lin)
         return false;
     }
 }
+/* fx-dosvm-beta1: libx86emu raises #GP for a segment load whose
+ * descriptor is valid but not present. The CPU raises #NP(selector) for a
+ * data/code segment register and #SS(selector) for SS (Intel SDM Vol. 2,
+ * MOV/POP/LDS: "If the segment is marked not present"). Borland RTM marks
+ * its virtual segments not present and loads them in its #NP handler. */
+static unsigned not_present_vector(uint32_t lin, uint16_t selector)
+{
+    uint32_t d[2] = {0, 0};
+    if (!(selector & ~3u) || !ops->descriptor) return 13;
+    ops->descriptor((uint16_t)(selector & ~3u), false, d);
+    uint8_t access = (uint8_t)(d[1] >> 8);
+    if (!(access & 0x10) || (access & 0x80)) return 13;  /* system or present: a real #GP */
+    uint8_t op = 0, op2 = 0, modrm = 0; unsigned n = 0;
+    for (; n < 14 && fetch(lin + n, &op); n++)
+        if (op != 0x66 && op != 0x67 && op != 0xF0 && op != 0xF2 && op != 0xF3 && op != 0x26 &&
+            op != 0x2E && op != 0x36 && op != 0x3E && op != 0x64 && op != 0x65) break;
+    bool ss = op == 0x17 || (op == 0x8E && fetch(lin + n + 1, &modrm) && ((modrm >> 3) & 7) == 2) ||
+        (op == 0x0F && fetch(lin + n + 1, &op2) && op2 == 0xB2);
+    return ss ? 12 : 11;
+}
 static int intr(x86emu_t *e, u8 num, unsigned type)
 {
     if (!fault_pending) {
@@ -112,6 +135,7 @@ static int intr(x86emu_t *e, u8 num, unsigned type)
         event->vector = num;
         event->err = (type & INTR_MODE_ERRCODE) ? e->x86.intr_errcode : 0;
         if (num == 13) event->err = selector_load(e->x86.R_CS_BASE + e->x86.saved_eip) ? event->err & 0xFFFCu : 0;
+        if (num == 13 && event->err) event->vector = not_present_vector(e->x86.R_CS_BASE + e->x86.saved_eip, (uint16_t)event->err);
         event->fault = true;
         if (!(type & INTR_MODE_RESTART) && (type & 0xFF) == INTR_TYPE_SOFT && num) {
             event->fault = false;           /* executed INT n: should never reach here */
@@ -160,14 +184,20 @@ static bool visible(uint16_t sel, uint32_t d[2])
 }
 static void set_zf(bool on) { if (on) emu->x86.R_EFLG |= 0x40; else emu->x86.R_EFLG &= ~0x40u; }
 
-/* Emulate one descriptor instruction at the current EIP; returns length or 0. */
-static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32)
+static unsigned modrm_ea(uint32_t lin, bool a32, int seg_override, uint32_t *ea);
+/* Emulate one descriptor instruction at the current EIP; returns length or 0.
+ * fx-dpmi21: the selector may also come from memory (Borland RTM.EXE's
+ * lar ax,[bp+4] at 00B7:9316 in Jazz Jackrabbit's start-up). */
+static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32, bool a32, int seg_override)
 {
     uint8_t op2, modrm;
     if (!fetch(lin + prefix_len + 1, &op2) || !fetch(lin + prefix_len + 2, &modrm)) return 0;
-    if ((modrm >> 6) != 3) return 0;          /* memory forms are not used by the payloads */
-    unsigned reg = (modrm >> 3) & 7, rm = modrm & 7;
+    unsigned reg = (modrm >> 3) & 7, rm = modrm & 7, len = 1;
     uint16_t sel = (uint16_t)*reg32(rm);
+    if ((modrm >> 6) != 3) {
+        uint32_t ea;
+        if (!(len = modrm_ea(lin + prefix_len + 2, a32, seg_override, &ea)) || !ops->read(ea, &sel, 2)) return 0;
+    }
     uint32_t d[2];
     bool ok = visible(sel, d);
     uint8_t a = (uint8_t)(d[1] >> 8);
@@ -175,10 +205,10 @@ static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32)
         if (reg == 4) set_zf(ok && (!(a & 8) || (a & 2)));
         else if (reg == 5) set_zf(ok && !(a & 8) && (a & 2));
         else return 0;
-        return prefix_len + 3;
+        return prefix_len + 2 + len;
     }
     set_zf(ok);
-    if (!ok) return prefix_len + 3;
+    if (!ok) return prefix_len + 2 + len;
     uint32_t value;
     if (op2 == 0x03) {
         uint32_t raw = (d[0] & 0xFFFFu) | (d[1] & 0xF0000u);
@@ -187,7 +217,7 @@ static unsigned descriptor_insn(uint32_t lin, unsigned prefix_len, bool op32)
     uint32_t *dst = reg32(reg);
     if (op32) *dst = value;
     else *dst = (*dst & 0xFFFF0000u) | (uint16_t)value;
-    return prefix_len + 3;
+    return prefix_len + 2 + len;
 }
 
 /* Effective address of a ModRM memory operand (16- or 32-bit addressing),
@@ -223,41 +253,150 @@ static unsigned modrm_ea(uint32_t lin, bool a32, int seg_override, uint32_t *ea)
     *ea = seg->base + off;
     return len;
 }
-/* Minimal x87 control/status unit for FPU detection (libx86emu has none).
- * GUEST_NO_X87 (any value) models a machine without a coprocessor (i386 or
- * i486SX, CR0.EM=0): FNINIT/FNCLEX do nothing and FNSTCW/FNSTSW store
- * nothing, so the stored control word keeps the caller's initial value and
- * the usual detection (Open Watcom __x87id, Borland's emulator start-up)
- * reports no 8087. Any other x87 instruction remains an unexpected event. */
-static uint16_t fpu_cw = 0x037F, fpu_sw;
+/* x87 for guest code (libx86emu has none). GUEST_NO_X87 (any value) models a
+ * machine without a coprocessor (i386 or i486SX, CR0.EM=0): FNINIT/FNCLEX do
+ * nothing and FNSTCW/FNSTSW store nothing, so the stored control word keeps
+ * the caller's initial value and the usual detection (Open Watcom __x87id,
+ * Borland's emulator start-up) reports no 8087; any other x87 instruction is
+ * an unexpected event.
+ * With a coprocessor, fx-inst-win16 runs each guest x87 instruction on the
+ * host's own FPU (an installer engine computes percentages and sizes with
+ * FILD/FIDIV/FMUL...): the guest's 108-byte x87 state (FNSAVE format) is
+ * loaded, the one instruction runs with its memory operand moved through a
+ * scratch buffer (the guest address is computed here, from the guest's
+ * registers and segments, and read or written through ops), the state is
+ * saved again, so the host process's own x87 state is never touched.
+ * Not supported (unexpected event): FLDENV/FNSTENV/FRSTOR/FNSAVE (their 16-bit
+ * operand-size layouts), FISTTP and FCMOVcc (instructions of later CPUs). */
 static int fpu_absent = -1;
+static int fpu_subset = -1;
+#if defined(__x86_64__)
+#include <sys/mman.h>
+typedef unsigned (*fpu_fn)(void *);
+static uint8_t fpu_state[112] __attribute__((aligned(16)));
+static uint8_t *fpu_code;
+static int fpu_ready;
+/* Size and direction of the x87 memory forms (Intel SDM Vol. 2, opcodes D8-DF). */
+static int fpu_memory(uint8_t op, unsigned reg, unsigned *bytes, bool *reads, bool *writes)
+{
+    *reads = *writes = false;
+    switch (op) {
+    case 0xD8: case 0xDA: *bytes = 4; *reads = true; return 1;
+    case 0xDC: *bytes = 8; *reads = true; return 1;
+    case 0xDE: *bytes = 2; *reads = true; return 1;
+    case 0xD9:
+        if (reg == 0) { *bytes = 4; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 4; *writes = true; return 1; }
+        if (reg == 5) { *bytes = 2; *reads = true; return 1; }
+        if (reg == 7) { *bytes = 2; *writes = true; return 1; }
+        return 0;
+    case 0xDB:
+        if (reg == 0) { *bytes = 4; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 4; *writes = true; return 1; }
+        if (reg == 5) { *bytes = 10; *reads = true; return 1; }
+        if (reg == 7) { *bytes = 10; *writes = true; return 1; }
+        return 0;
+    case 0xDD:
+        if (reg == 0) { *bytes = 8; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 8; *writes = true; return 1; }
+        if (reg == 7) { *bytes = 2; *writes = true; return 1; }
+        return 0;
+    case 0xDF:
+        if (reg == 0) { *bytes = 2; *reads = true; return 1; }
+        if (reg == 2 || reg == 3) { *bytes = 2; *writes = true; return 1; }
+        if (reg == 4) { *bytes = 10; *reads = true; return 1; }
+        if (reg == 5) { *bytes = 8; *reads = true; return 1; }
+        if (reg == 6) { *bytes = 10; *writes = true; return 1; }
+        if (reg == 7) { *bytes = 8; *writes = true; return 1; }
+        return 0;
+    }
+    return 0;
+}
+/* One instruction: opcode, ModRM, then (for the FCOMI family) PUSHFQ/POP to
+ * return the flags, RET. AX of FNSTSW AX comes back in the low half of EAX. */
+static unsigned fpu_run(uint8_t op, uint8_t modrm, void *operand, bool flags)
+{
+    if (!fpu_code) {
+        fpu_code = mmap(0, 4096, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (fpu_code == MAP_FAILED) { fpu_code = 0; return 0; }
+    }
+    if (!fpu_ready) {
+        __asm__ volatile("fninit\n\tfnsave %0" : "=m"(fpu_state));
+        fpu_ready = 1;
+    }
+    /* fx-redsd: the code starts 16 bytes into its page. clang's
+     * -fsanitize=function (in -fsanitize=undefined for C since clang 17)
+     * reads the 8 bytes before an indirect call's target for a type
+     * signature; with the code at the page start that read faulted below
+     * the mapping (the ASan/UBSan DOS runner, Duke Nukem 3D's FNINIT). */
+    uint8_t *code = fpu_code + 16;
+    code[0] = op; code[1] = modrm;
+    if (flags) { code[2] = 0x9C; code[3] = 0x58; code[4] = 0xC3; }   /* pushf; pop (e/r)ax; ret */
+    else code[2] = 0xC3;
+    __builtin___clear_cache((char *)code, (char *)code + 8);
+    __asm__ volatile("frstor %0" :: "m"(fpu_state) : "memory");
+    unsigned r = ((fpu_fn)code)(operand);
+    __asm__ volatile("fnsave %0\n\tfwait" : "=m"(fpu_state) :: "memory");
+    return r;
+}
+/* fx-inst-win16: the x87 state belongs to a task (Windows saves it per task on a task switch: WIN87EM's
+ * __WinEm87Save/Restore); a harness that runs several tasks on this CPU gives each its 112-byte image.
+ * gcpu_fpu_save copies the current one out, gcpu_fpu_load installs one, gcpu_fpu_reset starts a fresh task
+ * with the initial state (FNINIT). */
+void gcpu_fpu_save(void *image) { memcpy(image, fpu_state, sizeof fpu_state); }
+void gcpu_fpu_load(const void *image) { memcpy(fpu_state, image, sizeof fpu_state); fpu_ready = 1; }
+void gcpu_fpu_reset(void) { fpu_ready = 0; }
+#else
+void gcpu_fpu_save(void *image) { memset(image, 0, 112); }
+void gcpu_fpu_load(const void *image) { (void)image; }
+void gcpu_fpu_reset(void) {}
+#endif
 static int fpu_insn(uint32_t lin, unsigned n, bool a32, int seg_override, uint8_t op)
 {
     uint8_t m;
     if (op == 0x9B) return (int)n + 1;                                   /* FWAIT */
     if (!fetch(lin + n + 1, &m)) return 0;
     if (fpu_absent < 0) fpu_absent = getenv("GUEST_NO_X87") != 0;
+    unsigned reg = (m >> 3) & 7;
     if (fpu_absent) {
         if ((op == 0xDB && (m == 0xE3 || m == 0xE2)) || (op == 0xDF && m == 0xE0)) return (int)n + 2;
-        unsigned reg = (m >> 3) & 7;
         uint32_t ea;
         unsigned len = (m >> 6) == 3 ? 0 : modrm_ea(lin + n + 1, a32, seg_override, &ea);
         if (len && ((op == 0xD9 && (reg == 7 || reg == 5)) || (op == 0xDD && reg == 7))) return (int)(n + 1 + len);
         return 0;
     }
-    if (op == 0xDB && m == 0xE3) { fpu_cw = 0x037F; fpu_sw = 0; return (int)n + 2; } /* FNINIT */
-    if (op == 0xDB && m == 0xE2) { fpu_sw &= 0x7F00; return (int)n + 2; }          /* FNCLEX */
-    if (op == 0xDF && m == 0xE0) { emu->x86.R_AX = fpu_sw; return (int)n + 2; }     /* FNSTSW AX */
-    unsigned reg = (m >> 3) & 7;
-    if ((m >> 6) == 3) return 0;
+    /* fx-redsd: GUEST_X87_SUBSET (any value) keeps the coprocessor but only
+     * its control/status forms, the runner's x87 before fx-inst-win16
+     * (FNINIT, FNCLEX, FNSTSW AX/m16, FNSTCW m16, FLDCW m16): any other x87
+     * instruction is the unexpected event, so a replay can stop at a pinned
+     * frontier (dos_extenders.py: Duke Nukem 3D's first FLDZ). */
+    if (fpu_subset < 0) fpu_subset = getenv("GUEST_X87_SUBSET") != 0;
+    if (fpu_subset && !((op == 0xDB && (m == 0xE3 || m == 0xE2)) || (op == 0xDF && m == 0xE0) ||
+                        ((m >> 6) != 3 && ((op == 0xD9 && (reg == 7 || reg == 5)) || (op == 0xDD && reg == 7)))))
+        return 0;
+#if defined(__x86_64__)
+    if ((m >> 6) == 3) {
+        if ((op == 0xDA || op == 0xDB) && m < 0xE0) return 0;                  /* FCMOVcc */
+        bool compare = (op == 0xDB || op == 0xDF) && ((m & 0xF8) == 0xE8 || (m & 0xF8) == 0xF0);   /* F(U)COMI(P) */
+        unsigned r = fpu_run(op, m, 0, compare);
+        if (op == 0xDF && m == 0xE0) emu->x86.R_AX = (uint16_t)r;           /* FNSTSW AX */
+        else if (compare) emu->x86.R_EFLG = (emu->x86.R_EFLG & ~0x45u) | (r & 0x45u);   /* CF, PF, ZF */
+        return (int)n + 2;
+    }
+    unsigned bytes;
+    bool reads, writes;
+    if (!fpu_memory(op, reg, &bytes, &reads, &writes)) return 0;
     uint32_t ea;
     unsigned len = modrm_ea(lin + n + 1, a32, seg_override, &ea);
     if (!len) return 0;
-    if (op == 0xD9 && reg == 7) { if (!ops->write(ea, &fpu_cw, 2)) return 0; }      /* FNSTCW m16 */
-    else if (op == 0xD9 && reg == 5) { if (!ops->read(ea, &fpu_cw, 2)) return 0; }  /* FLDCW m16 */
-    else if (op == 0xDD && reg == 7) { if (!ops->write(ea, &fpu_sw, 2)) return 0; }  /* FNSTSW m16 */
-    else return 0;
+    uint8_t scratch[16] = {0};
+    if (reads && !ops->read(ea, scratch, bytes)) return 0;
+    fpu_run(op, (uint8_t)((m & 0x38) | 0x07), scratch, false);                 /* [rdi]/[edi] */
+    if (writes && !ops->write(ea, scratch, bytes)) return 0;
     return (int)(n + 1 + len);
+#else
+    return 0;
+#endif
 }
 
 /* Decide whether the next instruction traps before executing. */
@@ -303,7 +442,7 @@ static bool trap_check(struct gcpu_state *s)
         if (op == 0xF0 || op == 0xF2 || op == 0xF3) continue;
         break;
     }
-    if (op == 0x9B || op == 0xD9 || op == 0xDB || op == 0xDD || op == 0xDF) {
+    if (op == 0x9B || (op >= 0xD8 && op <= 0xDF)) {
         int len = fpu_insn(lin, n, a32, seg_override, op);
         if (len > 0) { emu->x86.R_EIP += (uint32_t)len; event->vector = 0; event->executed_descriptor = true; return false; }
         if (op != 0x9B) {
@@ -367,7 +506,7 @@ static bool trap_check(struct gcpu_state *s)
         if (!fetch(lin + n + 1, &op2)) return false;
         if (op2 == 0x00 || op2 == 0x01) { if (!fetch(lin + n + 2, &modrm)) return false; }
         if ((op2 == 0x00 && ((modrm >> 3) & 7) >= 4) || op2 == 0x02 || op2 == 0x03) {
-            unsigned len = descriptor_insn(lin, n, op32);
+            unsigned len = descriptor_insn(lin, n, op32, a32, seg_override);
             if (!len) { event->vector = 6; event->err = 0; event->fault = true; return true; }
             emu->x86.R_EIP += len;
             event->vector = 0; event->executed_descriptor = true;
@@ -422,7 +561,7 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
 {
     memset(ev, 0, sizeof(*ev));
     event = ev;
-    fault_pending = false;
+    fault_pending = false; fault_restart_all = false;
     emu->x86.R_CR0 = s->pm ? 0x80000011u : 0x10u;
     emu->x86.R_GDT_BASE = GDT_FAKE; emu->x86.R_GDT_LIMIT = 0x47;
     emu->x86.R_LDT_BASE = LDT_FAKE; emu->x86.R_LDT_LIMIT = s->ldt_limit;
@@ -467,6 +606,10 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
         }
         bool ss_load = loads_ss(emu->x86.R_CS_BASE + emu->x86.R_EIP);
         uint32_t saved_eip = emu->x86.R_EIP;
+        struct i386_general_regs saved_gen = emu->x86.gen;
+        struct i386_special_regs saved_spc = emu->x86.spc;
+        sel_t saved_seg[8];
+        memcpy(saved_seg, emu->x86.seg, sizeof(saved_seg));
         uint32_t privileged_flags = emu->x86.R_EFLG & 0x3200u;
         bool rf_before = emu->x86.R_EFLG & 0x10000u;
         watch_hits = 0;
@@ -474,7 +617,17 @@ int gcpu_run(struct gcpu_state *s, unsigned max, struct gcpu_event *ev)
         emu->x86.mode &= ~0x80u;               /* clear a previous stop */
         x86emu_run(emu, X86EMU_RUN_MAX_INSTR);
         if (fault_pending) {
-            emu->x86.R_EIP = saved_eip;        /* faults restart the instruction */
+            /* Faults restart the instruction. fx-dpmi21: a segment fault
+             * (#NP/#SS/#GP) also leaves every register as it was (Intel SDM
+             * Vol. 3A 6.5, faults are restartable); libx86emu has already
+             * popped for RETF/IRET/POP sreg or loaded LDS's register when
+             * the selector faults (Borland RTM's RETF into a not-present
+             * JAZZ.EXE segment, then retried with ESP 4 bytes too high). */
+            if ((event->vector >= 11 && event->vector <= 13) || fault_restart_all) {
+                emu->x86.gen = saved_gen; emu->x86.spc = saved_spc;
+                memcpy(emu->x86.seg, saved_seg, sizeof(saved_seg));
+            }
+            emu->x86.R_EIP = saved_eip;
             rc = GCPU_FAULT;
             break;
         }

@@ -191,7 +191,8 @@ static void process_remove(struct process *parent, uint32_t pid)
     struct process *p = proc_find(pid);
     if (!p) return;
     if (p->state != PROC_ZOMBIE) proc_stop(p, 0, 0);
-    uint64_t until = deadline_after_ms(2000);
+    /* fx-accmisc: a stopped process finishes a durable file call first (ciuki/probe.h). */
+    uint64_t until = deadline_after_ms(PROBE_TEARDOWN_MS);
     while ((p = proc_find(pid)) && p->state != PROC_ZOMBIE && !deadline_passed(until)) { proc_collect(); task_sleep_ms(1); }
     if (p && p->state == PROC_ZOMBIE && parent && p->ppid == parent->pid) proc_reap(parent, p);
 }
@@ -224,6 +225,10 @@ static int probe_f3_vm_window(void)
     dosvm_snapshot(&before);
     desktop_snapshot(&objects_before);
     if ((error = storage_enable_write(storage_get(), 2))) goto cleanup;
+    /* fx-acc28: the first account batch before the desktop credential; the
+     * object baseline is taken again after the account service started. */
+    (void)supervisor_probe_system_volume();
+    desktop_snapshot(&objects_before);
     if ((error = proc_prepare(proc_supervisor(), &owner))) { owner = 0; goto cleanup; }
     proc_publish(owner, 0);
     const char *argv[] = {"desktop", "--launch=dosbox", 0};
@@ -417,6 +422,7 @@ static int probe_f3_vm_fullscreen(void)
     struct dosvm *v=0; uint32_t client=0,desktop_pid=0;
     struct dosvm_ledger before,after; dosvm_snapshot(&before);
     if ((error=storage_enable_write(storage_get(),2))) goto cleanup_fs;
+    (void)supervisor_probe_system_volume(); /* fx-acc28 */
     const char *argv[]={"desktop","--test=vm-fullscreen","--launch=dosbox",0};
     int made=supervisor_spawn("/Programs/desktop",argv,0,true,&desktop);
     if (made<0) { error=made; goto cleanup_fs; }
@@ -589,6 +595,7 @@ static int probe_f3_vm_game(void)
     struct dosvm_ledger before,after; dosvm_snapshot(&before);
     static uint16_t last_text[80*25];
     if ((error=storage_enable_write(storage_get(),2))) goto cleanup;
+    (void)supervisor_probe_system_volume(); /* fx-acc28 */
     char game_kernel[32]; ksnprintf(game_kernel,sizeof(game_kernel),"--game-kernel=%s",kernel);
     const char *argv[]={"desktop","--test=vm-fullscreen","--launch-game=DOOM",game_kernel,0};
     int made=supervisor_spawn("/Programs/desktop",argv,0,true,&desktop);

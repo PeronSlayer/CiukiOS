@@ -147,7 +147,7 @@ static void run_demo(const char *portrait,const char *store,const char *theme,un
         (unsigned long long)(total/1130+(bytes+133)/134));
     desk_drop_client(d,client);assert(!fake_live());desk_render_release(d);du_release(ui);
     ciuki_gl_close();free(app);free(ui);free(back);free(scaled);free(demo_scanout);free((void *)d->portrait);free(d->pixels-1);
-    free(d->sh.wall);free(d->sh.background);free(d->sh.icons);free(d);
+    free(d->sh.wall);free(d->sh.background);sh_icons_free(d);free(d->sh.autoplay.workspace);free(d);   /* fx-redsd */
 }
 int main(int argc,char **argv)
 {

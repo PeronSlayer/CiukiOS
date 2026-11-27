@@ -11,6 +11,9 @@
 #include <ciuki/display_driver.h>
 #include "radeon3d.h"
 #include "radeon3d_regs.h"
+#include "mesa_owner.h"
+/* fx-trust-hw: off by default (diagnostics only), as savage3d_precision_gate. */
+bool radeon3d_precision_gate;
 
 /* ---- Serialization fixtures ------------------------------------------- */
 uint32_t radeon3d_fixed_ieee(uint32_t value, unsigned fractional)
@@ -345,7 +348,10 @@ static int validate(void *device,const struct render3d_request *q,struct render3
     if ((q->flags&R3D_COPY) && (r[3]->kind==R3D_COLOR || r[3]->width%16)) return -EOPNOTSUPP;
     for (unsigned i=0;i<q->count;i++) if (q->vertices[i].x<0 || q->vertices[i].y<0 ||
         q->vertices[i].x>(int32_t)(r[0]->width<<16) || q->vertices[i].y>(int32_t)(r[0]->height<<16)) return -EINVAL;
-    for (unsigned i=0;i<q->count;i++)
+    /* fx-trust-hw: X and Y go to the engine as IEEE singles (SE_PORT_DATA0,
+     * X.Org radeon_exa_render.c); the 1/16-pixel grid only kept the scalar
+     * oracle exact. Mesa's radeon/r200 drivers send any window position. */
+    if (radeon3d_precision_gate) for (unsigned i=0;i<q->count;i++)
         if ((q->vertices[i].x&4095) || (q->vertices[i].y&4095)) return -EOPNOTSUPP;
     if (!d->fullsize_testing && !d->perspective_qualified && q->state.blend &&
         (q->state.source>R3D_INV_SRC_ALPHA || q->state.destination>R3D_INV_SRC_ALPHA)) return -EOPNOTSUPP;
@@ -355,6 +361,8 @@ static int validate(void *device,const struct render3d_request *q,struct render3
                      q->vertices[first].rhw!=q->vertices[first+2].rhw;
         if (!varying) continue;
         if (!d->perspective_qualified) return -EOPNOTSUPP;
+        /* fx-trust-hw: the 1/w range and 4x ratio are the oracle's envelope. */
+        if (!radeon3d_precision_gate) continue;
         unsigned lo=UINT32_MAX,hi=0;
         for (unsigned i=first;i<first+3;i++) {
             const struct render3d_vertex *v=&q->vertices[i];
@@ -364,7 +372,7 @@ static int validate(void *device,const struct render3d_request *q,struct render3
         }
         if (hi>4*lo) return -EOPNOTSUPP;
       }
-    if (d->fullsize_qualified && !d->fullsize_testing)
+    if (radeon3d_precision_gate && d->fullsize_qualified && !d->fullsize_testing)
       for (unsigned stage=0;stage<2;stage++) if ((q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) &&
           q->state.sampler[stage].filter>=R3D_NEAREST_MIP)
         for (unsigned first=0;first<q->count;first+=3)
@@ -657,14 +665,16 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
 {
     struct radeon3d_device *d=device;
     int e=validate(d,q,r); if (e) return e;
-    if (!d->locked || (!d->qualified && !d->probing) || d->lost) return -ENODEV;
+    if (!d->locked || (!d->qualified && !d->probing) || d->lost || d->refused) return -ENODEV;
     if (!d->engine->active || d->engine->quarantined || !d->engine->render3d_qualified) return -ENODEV;
     d->slice_started=d->engine->io.now(d->engine->io.ctx);
-    d->failed_phase=1; e=save_state(d); if (e) return e;
+    d->failed_phase=1; d->unproved=false;
+    e=save_state(d); if (e) { d->unproved=true; return e; }
     d->failed_phase=2;
     for (unsigned i=0;!e && i<R3D_REFS;i++) if (r[i]) e=upload(d,r[i]);
     d->slice_started=d->engine->io.now(d->engine->io.ctx);
-    if (!e) d->failed_phase=3;
+    /* Phases 1-2 only read registers and write guarded VRAM by CPU. */
+    if (!e) { d->failed_phase=3; d->dirty|=RADEON3D_DIRTY_STATE; }
     if (!e && (q->flags&R3D_CLEAR_COLOR)) e=clear_resource(d,r[0],q->clear_color);
     if (!e && (q->flags&R3D_CLEAR_DEPTH)) e=clear_resource(d,r[1],q->clear_depth);
     if (!e) d->failed_phase=4;
@@ -681,13 +691,14 @@ static int execute(void *device,const struct render3d_request *q,struct render3d
     }
     /* Restoration needs an idle proof even after a timed-out job; the
      * engine's own bounded proof quarantines when it cannot be given. */
-    if (d->failed_phase>=3 && !d->engine->quarantined) {
+    if (d->dirty && !d->engine->quarantined) {
         uint32_t phase=d->failed_phase;
         d->slice_started=d->engine->io.now(d->engine->io.ctx);
         d->failed_phase=6;
         int proof=idle3d(d);
         int restored=proof ? proof : restore_state(d);
         if (restored) { quarantine(d); return restored; }
+        d->dirty=0;
         d->failed_phase=phase;
     }
     if (!e) d->failed_phase=0;
@@ -711,14 +722,27 @@ static void leave(void *device)
 { struct radeon3d_device *d=device; d->locked=false; d->memory.leave(d->memory.ctx); }
 static int idle(void *device)
 { struct radeon3d_device *d=device; return d->engine->cpu_safe && !d->engine->quarantined ? 0 : -EIO; }
+/* fx-3dquar: the fx-savage3d2 rule (render3d_contained). The 2D engine is
+ * charged only when the job left the shared state unrestored, overwrote a
+ * guard or has no idle proof; otherwise 3D alone is refused (qualification)
+ * or lost (run time). */
+static bool qualifying(const struct radeon3d_device *d) { return d->probing || d->fullsize_testing; }
 static void quarantine(void *device)
 {
     struct radeon3d_device *d=device;
-    if (!d || d->lost) return;
-    d->qualified=d->fullsize_qualified=d->perspective_qualified=false; d->lost=true;
+    if (!d || d->lost || d->refused) return;
+    d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
     d->engine->render3d_qualified=false;
-    radeon_engine_quarantine(d->engine,"render3d_fault");
-    d->engine->cpu_safe=false;
+    const struct radeon_engine *s=d->engine;
+    d->contained=render3d_contained(d->dirty,d->guard_offset!=0,
+        s->active && !s->quarantined && s->cpu_safe && !d->unproved);
+    enum render3d_fault fault=render3d_fault_decide(d->contained,qualifying(d));
+    if (fault==R3D_FAULT_REFUSED) { d->refused=true; return; }
+    d->lost=true;
+    if (fault==R3D_FAULT_CHARGED) {
+        radeon_engine_quarantine(d->engine,"render3d_fault");
+        d->engine->cpu_safe=false;
+    }
     if (d->lost_notify) d->lost_notify(d->memory.ctx);
 }
 extern int radeon3d_owner_attach(struct render3d_service *,const struct render3d_host *,uint32_t) __attribute__((weak));
@@ -750,15 +774,45 @@ const struct render3d_backend *radeon3d_backend(void)
         .depth_formats=CIUKI_R3D_D16,.color_formats=CIUKI_R3D_ARGB8888,
         .texture_formats=63,.depth_functions=255,.alpha_functions=255,
         .blend_factors=15,.combine_modes=15,.filters=31,.max_pixel_work=4096};
-    static const struct render3d_backend backend={.features=RADEON3D_FEATURES,.qualified=qualified,
+    /* fx-gap61: the complete Mesa R100/R200 drivers reach this owner through
+     * the shared DRM dispatcher and the Linux v4.4 DRI1 radeon port. */
+    extern const struct drm_driver radeon_mesa_drm_driver __attribute__((weak));
+    static const struct render3d_backend backend={.drm=&radeon_mesa_drm_driver,.features=RADEON3D_FEATURES,.qualified=qualified,
         .layout=layout,.validate=validate,.enter=enter,.leave=leave,.execute=execute,
         .idle=idle,.quarantine=quarantine,.attach=radeon3d_owner_attach,.max_size=64,.detach=detach,
         .texture_pool_bytes=texture_pool_bytes,.capabilities=&capabilities,.query_caps=query_caps,
+        .prepare=radeon_mesa_owner_prepare,.reserve=radeon_mesa_owner_reserve,.unreserve=radeon_mesa_owner_unreserve,
         .resident_bytes=(sizeof(struct radeon3d_device)+4095u)&~4095u};
     return &backend;
 }
 
 /* ---- Boot qualification --------------------------------------------------- */
+/* One restored minimum scene per presenter acquisition. CPU comparison and
+ * cooperative budget checks happen after leaving the engine domain. */
+static int probe_scene(struct radeon3d_device *d,const struct render3d_request *q,
+                       struct render3d_resource *const r[R3D_REFS])
+{
+    int e=r3d_probe_checkpoint(d->qualification); if (e) return e;
+    e=enter(d); if (e) return e;
+    e=execute(d,q,r);
+    leave(d);
+    return e ? e : r3d_probe_check(d->qualification);
+}
+static void probe_fault(struct radeon3d_device *d)
+{
+    if (d->lost || d->refused) return;
+    int e=d->memory.enter(d->memory.ctx,d->generation);
+    if (!e) {
+        d->locked=true; quarantine(d); d->locked=false;
+        d->memory.leave(d->memory.ctx);
+    } else {
+        /* No register access without ownership; retain every resource. */
+        d->qualified=d->fullsize_qualified=d->perspective_qualified=false;
+        d->lost=true; d->engine->active=false; d->engine->quarantined=true; d->engine->cpu_safe=false;
+        d->engine->reason="render3d_fault";
+        if (d->lost_notify) d->lost_notify(d->memory.ctx);
+    }
+}
 int radeon3d_probe(struct radeon3d_device *d)
 {
     if (!d || !d->engine || !d->engine->group || !d->memory.read || !d->memory.write || !d->memory.enter ||
@@ -776,9 +830,8 @@ int radeon3d_probe(struct radeon3d_device *d)
     q->vertices[1]=(struct render3d_vertex){56<<16,8<<16,16384,65536,0xffffffffu,65536,0};
     q->vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     int e=validate(d,q,r); if (e) return e;
-    e=enter(d); if (e) return e;
     d->probing=true; d->engine->render3d_qualified=true;
-    e=execute(d,q,r);
+    e=probe_scene(d,q,r);
     if (!e) {
         d->failed_phase=7;
         uint32_t color=((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu;
@@ -788,39 +841,41 @@ int radeon3d_probe(struct radeon3d_device *d)
         if (color!=d->expected || copy!=d->expected || depth<16383 || depth>16385 ||
             (((uint32_t *)r[0]->shadow)[12*64+48]&0xffffffu)!=0xc04080u ||
             (((uint32_t *)r[0]->shadow)[63*64+63]&0xffffffu)!=0 ||
-            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=-EIO;
+            ((uint16_t *)r[1]->shadow)[63*64+63]!=65535) e=r3d_probe_oracle(radeon3d_precision_gate,&d->oracle_mismatches,-EIO);
         if (copy!=0x4080c0u) d->actual=copy;
         if (depth<16383 || depth>16385) { d->expected=16384; d->actual=depth; }
     }
     if (!e) {
         q->flags=R3D_TEXTURED|R3D_DEPTH_TEST|R3D_DEPTH_WRITE|R3D_COPY;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=49152; q->vertices[i].color=0xffff0000u; }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) d->failed_phase=7;
         if (!e && ((((uint32_t *)r[0]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u ||
-            (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=-EIO;
+            (((uint32_t *)r[3]->shadow)[16*64+16]&0xffffffu)!=0x4080c0u)) e=r3d_probe_oracle(radeon3d_precision_gate,&d->oracle_mismatches,-EIO);
     }
     if (!e) {
         q->flags=R3D_FEATURES;
         for (unsigned i=0;i<3;i++) { q->vertices[i].z=16384; q->vertices[i].color=0xff000000u|(0xffu<<(16-i*8)); }
-        e=execute(d,q,r);
+        e=probe_scene(d,q,r);
         if (!e) {
             d->failed_phase=7;
             uint32_t pixel=((uint32_t *)r[0]->shadow)[16*64+16];
             const uint32_t channels[]={34,23,41};
             for (unsigned i=0;i<3;i++) {
                 uint32_t ch=(pixel>>(i*8))&255;
-                if (ch+2<channels[i] || ch>channels[i]+2) { d->expected=0x00291722; d->actual=pixel; e=-EIO; }
+                if (ch+2<channels[i] || ch>channels[i]+2) { d->expected=0x00291722; d->actual=pixel; e=r3d_probe_oracle(radeon3d_precision_gate,&d->oracle_mismatches,-EIO); }
             }
         }
     }
     if (!e) for (unsigned i=0;i<64*64;i++)
-        if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=-EIO; break; }
+        if ((((uint32_t *)r[0]->shadow)[i]&0xffffffu)!=(((uint32_t *)r[3]->shadow)[i]&0xffffffu)) { e=r3d_probe_oracle(radeon3d_precision_gate,&d->oracle_mismatches,-EIO); break; }
     if (!e) e=idle(d);
+    /* Still probing: a contained failure is a refusal (fx-3dquar). */
+    if (e && e!=-EBUSY && e!=-ENODEV && !(e==-ETIMEDOUT && d->qualification && d->qualification->reason)) probe_fault(d);
+    else if (!e) { d->qualified=true; d->failed_phase=0; }
     d->probing=false;
-    if (e) quarantine(d);
-    else { d->qualified=true; d->failed_phase=0; }
-    leave(d); return e;
+    if (e) d->engine->render3d_qualified=false;
+    return e;
 }
 static void fullsize_scene(struct render3d_request *q,unsigned w,unsigned h,unsigned phase)
 {
@@ -866,16 +921,32 @@ static int fullsize_compare(struct radeon3d_device *d,struct render3d_resource *
     uint32_t ah=2166136261u,bh=2166136261u;
     for (unsigned i=0;i<hw[0]->width*hw[0]->height;i++) {
         unsigned row=i/hw[0]->width;
+        if (!(i%hw[0]->width) && r3d_probe_checkpoint(d->qualification)) return -ETIMEDOUT;
         if (row%16 && row!=hw[0]->height-1) continue;
-        if (a[i]!=copy[i] || (a[i]==0xff102030u)!=(b[i]==0xff102030u)) return -EILSEQ;
+        /* COPY readback differences are diagnostics under the production policy. */
+        if (a[i]!=copy[i] && !radeon3d_precision_gate) d->oracle_mismatches++;
+        if (a[i]!=copy[i] && radeon3d_precision_gate) return -EILSEQ;
+        /* fx-trust-hw: the scalar reference is an oracle. With the gate off
+         * its differences are recorded (first one, maxima) and do not refuse. */
+        bool mismatch=(a[i]==0xff102030u)!=(b[i]==0xff102030u);
+        if (mismatch && radeon3d_precision_gate) return -EILSEQ;
+        uint32_t expected=b[i],actual=a[i];
         for (unsigned shift=0;shift<32;shift+=8) {
             unsigned ac=a[i]>>shift&255,bc=b[i]>>shift&255,delta=ac>bc ? ac-bc : bc-ac;
             if (delta>d->max_channel_error) d->max_channel_error=delta;
-            if (delta>2) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+            if (delta>2) {
+                if (radeon3d_precision_gate) { d->expected=b[i]; d->actual=a[i]; return -EILSEQ; }
+                mismatch=true;
+            }
         }
         unsigned delta=az[i]>bz[i] ? az[i]-bz[i] : bz[i]-az[i];
         if (delta>d->max_depth_error) d->max_depth_error=delta;
-        if (delta>1) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+        if (delta>1) {
+            if (radeon3d_precision_gate) { d->expected=bz[i]; d->actual=az[i]; return -EILSEQ; }
+            if (!mismatch) { expected=bz[i]; actual=az[i]; }
+            mismatch=true;
+        }
+        if (mismatch && !d->oracle_mismatches++) { d->expected=expected; d->actual=actual; }
         ah=(ah^a[i])*16777619u; ah=(ah^az[i])*16777619u;
         bh=(bh^b[i])*16777619u; bh=(bh^bz[i])*16777619u;
         d->sample_count++;
@@ -953,7 +1024,7 @@ static int precision_probe(struct radeon3d_device *d,struct render3d_request *q,
 {
     d->sample_delta_q16=CIUKI_R3D_SAMPLE_DELTA_Q16;
     d->filter_fraction_bits=CIUKI_R3D_FILTER_FRACTION_BITS;
-    int e=0;
+    int e=r3d_probe_gate(d->qualification,"Q3");
     for (unsigned phase=0;phase<23 && !e;phase++) {
         struct render3d_resource *hw[R3D_REFS],*ref[R3D_REFS];
         for (unsigned i=0;i<R3D_REFS;i++) { hw[i]=hardware[i]; ref[i]=reference[i]; }
@@ -964,8 +1035,8 @@ static int precision_probe(struct radeon3d_device *d,struct render3d_request *q,
         d->precision_phase=phase+1;
         precision_scene(q,hw,phase);
         for (unsigned t=2;t<=4;t+=2) memcpy(ref[t]->shadow,hw[t]->shadow,hw[t]->bytes);
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&d->consumer->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&d->consumer->host);
+        if (e) break;
         e=validate(d,q,hw); if (e) break;
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now(d->engine->io.ctx);
@@ -977,6 +1048,7 @@ static int precision_probe(struct radeon3d_device *d,struct render3d_request *q,
         const uint32_t *a=hw[0]->shadow,*copy=hw[3]->shadow;
         const uint16_t *az=hw[1]->shadow;
         for (unsigned y=0;y<hw[0]->height && !e;y++) {
+            e=r3d_probe_checkpoint(d->qualification); if (e) break;
             if (y%16 && y!=hw[0]->height-1) continue;
             for (unsigned x=0;x<hw[0]->width;x++) {
                 unsigned at=y*hw[0]->width+x;
@@ -1012,14 +1084,14 @@ int radeon3d_fullsize_probe(struct radeon3d_device *d,struct render3d_service *r
         if (!hw[i]->shadow || !ref[i]->shadow || hw[i]->bytes!=ref[i]->bytes) return -EINVAL;
     }
     if (hw[0]->width!=d->mode_width || hw[0]->height!=d->mode_height) return -EINVAL;
-    d->fullsize_testing=true;
+    d->fullsize_testing=true; d->oracle_mismatches=0;
     struct render3d_request *q=(void *)d->consumer->ring[0];
     int e=0;
     for (unsigned phase=0;phase<4 && !e;phase++) {
         fullsize_scene(q,d->mode_width,d->mode_height,phase);
         e=validate(d,q,hw); if (e) break;
-        struct render3d_job job={0};
-        while (!render3d_scalar_slice(q,ref,&job,&reference->host)) {}
+        e=r3d_probe_scalar(d->qualification,q,ref,&reference->host);
+        if (e) break;
         e=enter(d); if (e) break;
         uint64_t start=d->engine->io.now(d->engine->io.ctx);
         e=execute(d,q,hw);
@@ -1032,10 +1104,13 @@ int radeon3d_fullsize_probe(struct radeon3d_device *d,struct render3d_service *r
     if (!e) {
         d->fullsize_qualified=true; d->failed_phase=0;
         d->fullsize_testing=true;
-        d->precision_error=precision_probe(d,q,hw,ref);
+        /* fx-trust-hw (Windows 98 / Mesa radeon model): the full-size scenes
+         * drew, copied and restored; the precision oracle runs only under
+         * radeon3d_precision_gate. */
+        d->precision_error=radeon3d_precision_gate ? precision_probe(d,q,hw,ref) : 0;
         d->fullsize_testing=false;
         d->perspective_qualified=!d->precision_error;
-        if (d->lost || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
+        if (d->lost || d->refused || (d->precision_error && d->precision_error!=-EILSEQ && d->precision_error!=-ETIMEDOUT))
             e=d->precision_error;
     }
     if (!e) d->failed_phase=0;

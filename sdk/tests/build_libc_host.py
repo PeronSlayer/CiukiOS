@@ -22,7 +22,8 @@ def build(lua_files=False):
     inputs=[ROOT/'sdk/newlib/recipe.json',ROOT/'sdk/crt/start.c',ROOT/'sdk/libpthread/pthread.c',
             ROOT/'sdk/tests/libc_host.c',ROOT/'sdk/tests/libc_smoke.c',ROOT/'sdk/tests/regional_smoke.inc',ROOT/'sdk/tests/libc_start64.S',
             ROOT/'sdk/tests/host_runtime.h',Path(__file__),*sorted((ROOT/'sdk/libciuki').glob('*.c')),
-            ROOT/'sdk/libciuki/regional_model.h',*sorted((ROOT/'sdk/newlib/patches').glob('*.patch'))]
+            ROOT/'sdk/libciuki/regional_model.h',ROOT/'sdk/libciuki/regional_file.h',
+            ROOT/'sdk/private/machine_folders.h',ROOT/'src/shared/native_locations.h',ROOT/'src/shared/native_machine_locations.inc',*sorted((ROOT/'sdk/newlib/patches').glob('*.patch'))]
     program='lua-files-host' if lua_files else 'libc-host'
     lua_source=None
     if lua_files:
@@ -101,6 +102,10 @@ def build(lua_files=False):
                            '-include',str(ROOT/'sdk/tests/host_runtime.h')] if path.suffix=='.c' else ['-m64']
             if path.name=='locale.c' and path.parent.name=='libciuki':
                 compile_flags += ['-I',str(source/'newlib/libc/locale')]
+            if path.name=='posix.c' and path.parent.name=='libciuki':
+                # As sdk/build_sdk.py: posix.c alone includes the private, not installed
+                # <ciuki/w32_transport.h> (fx-traysession), after the sysroot headers.
+                compile_flags += ['-I',str(ROOT/'src/kernel/include')]
             if path.name=='libc_smoke.c':
                 compile_flags += ['-DCIUKI_LIBC_HOST_REGIONAL=1','-DCIUKI_LIBC_HOST_STDIO=1']
             if lua_files and path.suffix=='.c':

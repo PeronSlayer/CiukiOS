@@ -302,7 +302,7 @@ static void calibrate(unsigned *loop, unsigned *mem)
         uint64_t begin=music_cycles();
 #if defined(__i386__) || defined(__x86_64__)
         unsigned x=0, n=1024;
-        __asm__ volatile("1:\n\taddl $1, %0\n\tdecl %1\n\tjnz 1b" : "+r"(x), "+r"(n));
+        __asm__ volatile("1:\n\taddl $1, %0\n\tdecl %1\n\tjnz 1b" : "+r"(x), "+r"(n));  /* l10n-ignore */
 #endif
         uint64_t middle=music_cycles();
         volatile uint32_t *b=calibration_buffer; uint32_t sum=0;

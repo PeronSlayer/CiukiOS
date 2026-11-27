@@ -1,13 +1,14 @@
-; ciuki_boot_info version 2 (NASM view). Frozen layout; the authority is
+; ciuki_boot_info version 3 (NASM view). Frozen layout; the authority is
 ; docs/design/boot-memory.md and must match src/kernel/include/ciuki/boot_info.h.
 ; SPDX-License-Identifier: GPL-2.0-only
 
 %define CIUKI_BOOT_MAGIC_EAX  0x4B554943   ; "CIUK"
 %define CIUKI_BOOT_INFO_MAGIC 0x31494243   ; "CBI1"
-%define CIUKI_BOOT_INFO_VER   2
-%define CIUKI_BOOT_INFO_SIZE  0x1344
+%define CIUKI_BOOT_INFO_VER   3
+%define CIUKI_BOOT_INFO_SIZE  0x1954
 %define CBI_DISPLAY_TAG      0x50534944
-%define CBI_DISPLAY_MAX      32
+%define CBI_DISPLAY_MAX      128
+%define CBI_EDID_BLOCKS      4
 %define CIUKI_E820_MAX        128
 %define CIUKI_TEST_REQ_MAX    64
 
@@ -116,6 +117,12 @@ struc ciuki_boot_info
     .vbe_mode_info      resb 256    ; 0x3F0
     .e820               resb 128 * ciuki_e820_size ; 0x4F0
     .display            resb ciuki_boot_display_size ; 0x10F0
+    .edid_blocks        resd 1      ; 0x17C4
+    .edid_port          resd 1
+    .edid_extensions    resb (CBI_EDID_BLOCKS-1) * 128
+    .panel_width        resw 1
+    .panel_height       resw 1
+    .panel_source       resd 1
 endstruc
 
 %if ciuki_boot_info_size != CIUKI_BOOT_INFO_SIZE

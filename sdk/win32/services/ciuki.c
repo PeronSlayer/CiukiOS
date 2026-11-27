@@ -5,6 +5,7 @@
 #include <w32/shims.h>
 #include <w32/server.h>
 #include <ciuki/w32_transport.h>
+#include "../../../src/probes/win32_play/protocol.h"
 static struct ciuki_w32_header header(uint32_t op, uint32_t size) {
     return (struct ciuki_w32_header){1, size, op, 0};
 }
@@ -94,10 +95,32 @@ static int open_file(void *o, const char *path, struct w32_file *f) {
     release(0, copy, n);
     if (status)
         return 0;
-    *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address};
+    *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address, 0};
     return 1;
 }
 static void close_file(void *o, struct w32_file *f) { release(o, f->cookie, f->size); }
+/* fx-dllcache: W32_LDR_HEADERS. Not cacheable (W32_STATUS_NOT_IMPLEMENTED,
+ * or INVALID_PARAMETER from a kernel without the action): the snapshot. */
+static int open_image(void *o, const char *path, struct w32_file *f) {
+    uint32_t n = w32_strlen(path) + 1;
+    if (n > 3 * 259 + 1)
+        return 0;
+    char *copy = alloc(0, n);
+    if (!copy)
+        return 0;
+    w32_copy(copy, path, n);
+    struct ciuki_w32_loader_args a = {.header = header(W32_LOADER, sizeof(a)),
+                                      .action = W32_LDR_HEADERS,
+                                      .path = (uint32_t)(uintptr_t)copy};
+    uint32_t status = (uint32_t)w32_ciuki_call(&a, sizeof(a));
+    release(0, copy, n);
+    if (status == W32_STATUS_NOT_IMPLEMENTED || status == W32_STATUS_INVALID_PARAMETER)
+        return open_file(o, path, f);
+    if (status || !a.address || !a.bytes || a.source < a.bytes)
+        return 0;
+    *f = (struct w32_file){(void *)(uintptr_t)a.address, a.bytes, (void *)(uintptr_t)a.address, a.source};
+    return 1;
+}
 static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, int builtin) {
     (void)o;
     struct ciuki_w32_loader_args a = {.header = header(W32_LOADER, sizeof(a)),
@@ -107,7 +130,8 @@ static void *image(void *o, const struct w32_file *f, uint32_t at, int exact, in
                                       .address = at,
                                       .flags = (exact ? W32_LDR_EXACT : 0) |
                                                ((builtin & 1) ? W32_LDR_BUILTIN : 0) |
-                                               ((builtin & 2) ? W32_LDR_DATAFILE : 0)};
+                                               ((builtin & 2) ? W32_LDR_DATAFILE : 0) |
+                                               (f->file_size ? W32_LDR_CACHED : 0)};
     return w32_ciuki_call(&a, sizeof(a)) ? 0 : (void *)(uintptr_t)a.address;
 }
 static uint32_t tid(void *o) {
@@ -129,6 +153,18 @@ static void wake_word(void *o, volatile uint32_t *p) {
 }
 static void diagnostic(void *o, const char *event, const char *module, const char *detail) {
     (void)o;
+    /* A single query per process; ordinary boots retain no observer state. */
+    static int play_enabled;
+    if (!w32_strcmp(event,"play")) {
+        int enabled=__atomic_load_n(&play_enabled,__ATOMIC_RELAXED);
+        if (!enabled) {
+            struct ciuki_w32_diagnostic query={.header=header(W32_DIAGNOSTIC,sizeof(query)),.kind=1};
+            w32_copy_string((char *)query.payload,sizeof(query.payload),"play-query check=v1 module=ntdll.dll");
+            enabled=!w32_ciuki_call(&query,sizeof(query)) && query.tid==PLAY_QUERY_REPLY ? 1 : -1;
+            __atomic_store_n(&play_enabled,enabled,__ATOMIC_RELAXED);
+        }
+        if (enabled<0) return;
+    }
     struct ciuki_w32_diagnostic a = {.header = header(W32_DIAGNOSTIC, sizeof(a)),
                                      .kind = !w32_strcmp(event, "stub")    ? 3
                                              : !w32_strcmp(event, "crash") ? 2
@@ -136,6 +172,25 @@ static void diagnostic(void *o, const char *event, const char *module, const cha
     if(!w32_strcmp(event,"debug")||!w32_strcmp(event,"dialog"))return;
     const char *base=module?module:"";
     for(const char *p=base;*p;p++)if(*p=='/'||*p=='\\')base=p+1;
+    /* The demand grammar is exact: never silently shorten a DLL/export and
+     * accidentally classify a different symbol. The kernel owns PID/TID. */
+    int demand = !w32_strcmp(event,"library") || !w32_strcmp(event,"library-miss") ||
+                 !w32_strcmp(event,"lookup") || !w32_strcmp(event,"lookup-miss") ||
+                 !w32_strcmp(event,"demand-begin");
+    if (demand) {
+        int valid = base[0] && detail && detail[0];
+        const char *tokens[] = {base, detail};
+        for (unsigned i=0; i<2 && valid; i++) {
+            unsigned n=0;
+            for (const unsigned char *p=(const void *)tokens[i]; *p; p++, n++)
+                if (!((*p>='a'&&*p<='z') || (*p>='A'&&*p<='Z') ||
+                      (*p>='0'&&*p<='9') || *p=='.' || *p=='_' || *p=='-' ||
+                      *p=='@' || *p=='?' || *p=='$' || *p==':' || *p=='#')) valid=0;
+            if (n >= (i ? 128u : 64u)) valid=0;
+        }
+        if (valid && w32_strlen(event)+w32_strlen(base)+w32_strlen(detail)+15 >= sizeof(a.payload)) valid=0;
+        if (!valid) { event="demand-overflow"; base="ntdll.dll"; detail="encoding"; }
+    }
     const char *parts[] = {event, " check=", detail, " module=", base};
     if(a.kind==3){parts[1]=" ";parts[2]=module;parts[3]="!";parts[4]=detail;}
     uint32_t at = 0;
@@ -159,7 +214,26 @@ static int fingerprint(void *o,struct w32_shim_identity *id){
         ok=!w32_ciuki_call(&a,sizeof(a));
     }
     if(ok){id->timestamp=a.timestamp;id->image_size=a.image_size;id->file_size=a.file_size;w32_copy(id->sha256,hash,65);}
-    release(0,hash,65);if(f.cookie)close_file(0,&f);return ok;
+    release(0,hash,65);
+    /* fx-peimage round 2: the Windows compatibility attributes of the same
+     * source (W32_COMPAT action 3: headers and version resource only). An
+     * older kernel or a structural fixture without them keeps the identity
+     * above; an image whose resource pages cannot be read fails the start
+     * as action 1 would. */
+    struct ciuki_w32_compat_attributes *attributes=ok?alloc(0,sizeof(*attributes)):0;
+    if(attributes){
+        uint32_t source=a.source,source_bytes=a.source_bytes;
+        a=(struct ciuki_w32_compat_args){.header=header(W32_COMPAT,sizeof(a)),.action=W32_COMPAT_ATTRIBUTES,
+            .settings=(uint32_t)(uintptr_t)attributes,.bytes=sizeof(*attributes),.source=source,.source_bytes=source_bytes};
+        int32_t status=w32_ciuki_call(&a,sizeof(a));
+        if(!status){
+            id->checksum=attributes->pe_checksum;id->attributes|=W32_SHIM_ID_CHECKSUM;
+            if(attributes->flags&W32_COMPAT_HAS_VERSION)
+                w32_shim_version_info(attributes->version,attributes->version_bytes<=W32_COMPAT_VERSION_BYTES?attributes->version_bytes:0,id);
+        }else if((uint32_t)status==0xC0000006u)ok=0; /* STATUS_IN_PAGE_ERROR */
+        release(0,attributes,sizeof(*attributes));
+    }
+    if(f.cookie)close_file(0,&f);return ok;
 }
 static int configure(void *o,const struct ciuki_w32_compat *settings,const struct w32_shim_identity *id){
     (void)o;(void)id;
@@ -237,6 +311,11 @@ static void terminate(void *o, uint32_t code) {
 #endif
     __builtin_trap();
 }
+/* fx-exitproc: the ExitProcess thread after its peers were terminated. */
+static int process_exit(void *o) {
+    (void)o;
+    return w32_process_exit_current();
+}
 const struct w32_services w32_ciuki_services = {.alloc = alloc,
                                                 .free = release,
                                                 .map = map,
@@ -255,4 +334,6 @@ const struct w32_services w32_ciuki_services = {.alloc = alloc,
                                                 .fingerprint=fingerprint,
                                                 .compat_database=compat_database,
                                                 .configure=configure,
-                                                .report=report};
+                                                .report=report,
+                                                .process_exit=process_exit,
+                                                .open_image=open_image};

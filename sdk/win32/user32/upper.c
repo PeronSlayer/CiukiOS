@@ -16,9 +16,44 @@ static BOOL fail_null(DWORD e) { return u32_fail(e); }
 
 /* ---- window tree ------------------------------------------------------ */
 HWND W32API GetDesktopWindow(void) { return U32_DESKTOP; }
+/* The native desktop owns CiukiOS shell identity, including for PE clients. */
+HWND W32API GetShellWindow(void) { U32_GUARD; return u32_connect() ? U32_DESKTOP : 0; }
+/* fx-xprocwin: GetAncestor of another process's window, from the window
+ * server's tree (Wine 10.0 NtUserGetAncestor asks the server's
+ * get_window_parents for a window of another process). */
+HWND W32API GetAncestor(HWND h, UINT flags);
+static HWND foreign_ancestor(HWND h, UINT flags) {
+  struct w32r_window v;
+  if (!u32_directory_window(h, &v, 0))
+    return 0;
+  if (flags == 1) /* GA_PARENT */
+    return v.parent ? u32_hwnd_of(v.parent) : U32_DESKTOP;
+  if (flags != 2 && flags != 3) {
+    u32_fail(87);
+    return 0;
+  }
+  for (UINT i = 0; i < 64 && v.parent && v.parent != U32_PTR(U32_MESSAGE); i++) {
+    h = u32_hwnd_of(v.parent);
+    if (u32_window(h))
+      return GetAncestor(h, flags);
+    if (!u32_directory_window(h, &v, 0))
+      return 0;
+  }
+  /* GA_ROOTOWNER: the root, then the owners GetParent reports */
+  for (UINT i = 0; flags == 3 && i < 64 && !v.parent && (v.flags & WS_POPUP) && v.owner; i++) {
+    h = u32_hwnd_of(v.owner);
+    if (u32_window(h))
+      return GetAncestor(h, flags);
+    if (!u32_directory_window(h, &v, 0))
+      break;
+  }
+  return h;
+}
 HWND W32API GetAncestor(HWND h, UINT flags) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
+  if (!w && h && h != U32_DESKTOP)
+    return foreign_ancestor(h, flags);
   if (!w || h == U32_DESKTOP) {
     if (h != U32_DESKTOP)
       u32_fail(1400);
@@ -46,8 +81,8 @@ HWND W32API GetAncestor(HWND h, UINT flags) {
 }
 static HWND child_at(HWND parent, POINT p, UINT skip) {
   struct u32_window *w = u32_window(parent);
-  if (!w)
-    return (HWND)(uintptr_t)fail_null(1400);
+  if (!w) /* fx-xprocwin round 3: another process's window (foreign.c) */
+    return IsWindow(parent) ? u32_foreign_child_at(parent, p, skip) : (HWND)(uintptr_t)fail_null(1400);
   RECT client;
   GetClientRect(parent, &client);
   if (!PtInRect(&client, p))
@@ -92,7 +127,8 @@ BOOL W32API GetWindowInfo(HWND h, WINDOWINFO *out) {
   OffsetRect(&out->rcClient, o.x, o.y);
   out->dwStyle = w->style;
   out->dwExStyle = w->exstyle;
-  out->dwWindowStatus = h == u32_foreground ? 1u : 0u; /* WS_ACTIVECAPTION */
+  /* WS_ACTIVECAPTION; fx-mdi: a child's own caption state (MDI child) */
+  out->dwWindowStatus = h == u32_foreground || (w->parent && w->nc_active) ? 1u : 0u;
   out->cxWindowBorders = (UINT)bx;
   out->cyWindowBorders = (UINT)bx;
   out->atomWindowType = w->cls ? w->cls->atom : 0;
@@ -114,15 +150,25 @@ int W32API SetWindowRgn(HWND h, HANDLE region, BOOL redraw) {
     g->delete_object(U32_PTR(w->rgn));
   w->rgn = region;
   if (redraw && (w->style & WS_VISIBLE))
-    InvalidateRect(h, 0, 1);
+    u32_invalidate_frame(h); /* fx-bc-w32q round 6: the frame changes shape too */
   return 1;
 }
 int W32API GetWindowRgn(HWND h, HANDLE out) {
   U32_GUARD;
+  u32_gdi_ensure(); /* fx-bc-w32q: app GDI handles before any DC */
   struct u32_window *w = u32_window(h);
-  if (!w || !w->rgn || !out || !u32_gdi || !u32_gdi->region_rects ||
-      !u32_gdi->region_set)
+  if (!w || !w->rgn || !out)
     return 0; /* ERROR: no region set */
+  /* fx-inst-engines round 3: a copy of the whole region and its type, as Wine 10.0 win32u/window.c
+   * NtUserGetWindowRgnEx does (NtGdiCombineRgn(hrgn, win_rgn, 0, RGN_COPY)). The rectangle copy below
+   * stopped at U32_RECTS (64) and answered ERROR for a larger region: a skin's mask region (Ghost
+   * Installer's GSkinner shapes its wizard and its buttons with ExtCreateRegion) has hundreds. */
+  HANDLE gdi = GetModuleHandleA("gdi32.dll");
+  int(W32API *combine)(HANDLE, HANDLE, HANDLE, int) = gdi ? GetProcAddress(gdi, "CombineRgn") : 0;
+  if (combine)
+    return combine(out, w->rgn, 0, 5 /* RGN_COPY */);
+  if (!u32_gdi || !u32_gdi->region_rects || !u32_gdi->region_set)
+    return 0;
   RECT r[U32_RECTS];
   UINT n = u32_gdi->region_rects(w->rgn, r, U32_RECTS);
   if (n > U32_RECTS || !u32_gdi->region_set(out, r, n))
@@ -308,6 +354,36 @@ static BOOL monitor_info(HANDLE m, void *out, BOOL wide) {
 }
 BOOL W32API GetMonitorInfoA(HANDLE m, void *out) { return monitor_info(m, out, 0); }
 BOOL W32API GetMonitorInfoW(HANDLE m, void *out) { return monitor_info(m, out, 1); }
+BOOL W32API EnumDisplayMonitors(HDC dc, const RECT *clip,
+                                BOOL (W32API *callback)(HANDLE, HDC, RECT *, LPARAM), LPARAM data) {
+  U32_GUARD;
+  if (!callback) return u32_fail(87);
+  RECT r = screen();
+  if (dc) {
+    /* GetClipBox returns logical coordinates; the callback for a DC uses
+     * that same coordinate space (Microsoft EnumDisplayMonitors). */
+    RECT visible;
+    HANDLE gdi = GetModuleHandleA("gdi32.dll");
+    int (W32API *clip_box)(HDC, RECT *) = gdi ? GetProcAddress(gdi, "GetClipBox") : 0;
+    BOOL (W32API *dc_origin)(HDC, POINT *) = gdi ? GetProcAddress(gdi, "GetDCOrgEx") : 0;
+    BOOL (W32API *to_logical)(HDC, POINT *, int) = gdi ? GetProcAddress(gdi, "DPtoLP") : 0;
+    if (!clip_box || !dc_origin || !to_logical || !clip_box(dc, &visible)) return 0;
+    POINT origin = {0, 0};
+    if (!dc_origin(dc, &origin)) return 0;
+    POINT corners[2] = {{r.left - origin.x, r.top - origin.y},
+                        {r.right - origin.x, r.bottom - origin.y}};
+    if (!to_logical(dc, corners, 2)) return 0;
+    r = (RECT){corners[0].x, corners[0].y, corners[1].x, corners[1].y};
+    if (r.left > r.right) { LONG swap = r.left; r.left = r.right; r.right = swap; }
+    if (r.top > r.bottom) { LONG swap = r.top; r.top = r.bottom; r.bottom = swap; }
+    if (!IntersectRect(&r, &r, &visible)) return 1;
+  }
+  if (clip && !IntersectRect(&r, &r, clip)) return 1;
+  UINT depth = u32_suspend();
+  BOOL result = callback(MONITOR, dc, &r, data);
+  u32_resume(depth);
+  return result;
+}
 UINT W32API GetDpiForWindow(HWND h) {
   U32_GUARD;
   if (!IsWindow(h)) {
@@ -337,11 +413,7 @@ BOOL W32API SetProcessDpiAwarenessInternal(int awareness) {
   (void)awareness;
   return dpi_w21("SetProcessDpiAwarenessInternal");
 }
-/* No WinEvent hooks exist (SetWinEventHook is not provided), so there is
- * nobody to notify. */
-void W32API NotifyWinEvent(DWORD event, HWND h, LONG object, LONG child) {
-  (void)event, (void)h, (void)object, (void)child;
-}
+/* NotifyWinEvent, SetWinEventHook and UnhookWinEvent: winevent.c. */
 
 /* ---- mouse ---------------------------------------------------------------- */
 BOOL W32API DragDetect(HWND h, POINT start) {
@@ -360,12 +432,12 @@ BOOL W32API DragDetect(HWND h, POINT start) {
     MSG m;
     if (GetCapture() != h)
       break;
-    if (PeekMessageA(&m, 0, 0x100, 0x109, 1)) { /* keyboard */
+    if (u32_peek(&m, 0, 0x100, 0x109, 1)) { /* keyboard */
       if (m.message == WM_KEYDOWN && m.wParam == 0x1b)
         break;
       continue;
     }
-    if (PeekMessageA(&m, 0, 0x200, 0x20d, 1)) { /* mouse */
+    if (u32_peek(&m, 0, 0x200, 0x20d, 1)) { /* mouse */
       if (m.message == WM_LBUTTONUP || m.message == WM_RBUTTONUP)
         break;
       if (m.message == WM_MOUSEMOVE && !PtInRect(&r, m.pt)) {

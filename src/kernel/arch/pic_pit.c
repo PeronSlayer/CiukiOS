@@ -73,21 +73,41 @@ void pic_mask(unsigned irq)
 static void shared_tick_work(void *arg)
 {
     (void)arg;
-    if (w32_shared_tick) w32_shared_tick(); /* fixed 64 process slots, IF enabled */
+    if (w32_shared_tick) w32_shared_tick(); /* the PID 1 deadline wake, IF enabled */
 }
+/* fx-fsload: the Win32 shared page (tick, interrupt and system time, one
+ * page for every process: win32/counter.c) is a few stores under IF=0 and
+ * is published here on every tick, as the clock interrupt updates
+ * KUSER_SHARED_DATA's tick and interrupt time on Windows NT. Queuing it
+ * woke device-work 1000 times a second: 2000 of the idle desktop's 6250
+ * switches a second and device-work#9 at 47-50 permille in T23 trial
+ * 712f000a. The deferred part, the PID 1 deadline wake, runs every 100 ms. */
+extern void w32_shared_publish(void) __attribute__((weak));
+/* fx-t34-reboot: the restart watchdog of call 73 (core/power_stage.c). */
+extern void power_watchdog_tick(void) __attribute__((weak));
+/* fx-sessionr2: the scheduler stall watchdog (core/sched_watchdog.c). */
+extern void sched_watchdog_tick(const struct trap_frame *) __attribute__((weak));
+/* fx-hangdiag: phases, NMI check, TCO kicks (core/hangdiag.c). */
+extern void hangdiag_tick(const struct trap_frame *) __attribute__((weak));
+#define SHARED_SERVICE_TICKS 100u
 static void timer_irq(struct trap_frame *tf)
 {
-    (void)tf;
     g_ticks++;
+    if (power_watchdog_tick) power_watchdog_tick();   /* past a restart's point of no return only */
     /* f1-94: the PIT top half in marked phases (UART rearm and shared-tick
      * queueing, timing/SMI sample, scheduler accounting, timer transfer). */
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_TICK_SERIAL);
     if (serial_tick) serial_tick();  /* idle TX rearm only; no polling or FIFO writes */
-    if (w32_shared_tick) kwork_queue(shared_tick_work, 0);
+    if (w32_shared_publish) w32_shared_publish();
+    if (w32_shared_tick && !(g_ticks % SHARED_SERVICE_TICKS)) kwork_queue(shared_tick_work, 0);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_TICK_TIMING);
     timing_timer_irq();
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_TICK_SCHED);
     sched_tick();
+    /* fx-sessionr2: name the task that keeps every other one off the CPU
+     * (core/sched_watchdog.c); a few compares per tick otherwise. */
+    if (sched_watchdog_tick) sched_watchdog_tick(tf);
+    if (hangdiag_tick) hangdiag_tick(tf);
 }
 
 void pit_init(void)

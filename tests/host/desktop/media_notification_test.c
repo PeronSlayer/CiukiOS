@@ -1,4 +1,5 @@
 /* Production media notifications over an updating opaque client. SPDX-License-Identifier: MIT */
+#define _POSIX_C_SOURCE 200809L
 #include "fake.h"
 #include "../../../apps/libdeskui/deskui.h"
 #include "../../../apps/desktop/media_notice.h"
@@ -68,7 +69,9 @@ static unsigned usb_balloons(void)
 static void usb_unrecognized(struct ciuki_media_state *m,unsigned width,unsigned height)
 {
     assert(desk_media_text_fits(DESK_USB_UNRECOGNIZED_TEXT,desk_media_notice_body((int)width,(int)height)));
-    if (d.sh.notification.active) {desk_shell_key(&d,DU_KEY_ESC,1);redraw();}
+    /* fx-notify: notifications stack; Esc closes them one at a time. */
+    for (int k=0;k<8 && d.sh.notification.active;k++) desk_shell_key(&d,DU_KEY_ESC,1);
+    settle();
     m->usb_unrecognized++;desk_shell_media_update(&d,m);
     assert(usb_balloons() && d.sh.notification.balloon && d.sh.notification.icon==DU_DLG_ICON_WARNING);
     assert(strstr(d.sh.notification.text,"has malfunctioned") && strstr(d.sh.notification.text,"plug it in again"));
@@ -86,6 +89,49 @@ static void usb_unrecognized(struct ciuki_media_state *m,unsigned width,unsigned
     desk_shell_key(&d,DU_KEY_ESC,1);redraw();desk_shell_media_update(&d,&fresh);assert(!d.sh.notification.active);
     m->removable_mask=0;m->type[4]=0;desk_shell_media_update(&d,m);settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
 }
+/* fx-endsave: the notification's diagnostic record (diag_record.h, stderr on
+ * host builds with CIUKI_DESK_DIAG) captured around one update. */
+/* <unistd.h> clashes with ciuki/abi.h's _SC_* names; POSIX declarations. */
+int dup(int); int dup2(int,int); int close(int);
+static char record[4096];
+static void record_update(const struct ciuki_media_state *m)
+{
+    fflush(stderr);
+    FILE *f=tmpfile(); assert(f);
+    int saved=dup(2); assert(saved>=0 && dup2(fileno(f),2)==2);
+    setenv("CIUKI_DESK_DIAG","1",1);
+    desk_shell_media_update(&d,m);
+    fflush(stderr); unsetenv("CIUKI_DESK_DIAG");
+    assert(dup2(saved,2)==2); close(saved);
+    rewind(f); size_t n=fread(record,1,sizeof(record)-1,f); record[n]=0; fclose(f);
+}
+/* fx-endsave B: a disc that disappears because the kernel quarantined its
+ * CD-ROM drive (MEDIA_CD_STATE fault) is a drive error, never "Disc
+ * ejected"; a real eject keeps its wording. The record's delimiters are
+ * plain double quotes (the trial read title="...' text='...'). */
+static void quarantined_drive(struct ciuki_media_state *m)
+{
+    if (d.sh.notification.active) {desk_shell_key(&d,DU_KEY_ESC,1);redraw();}
+    m->removable_mask=1u<<3;m->type[3]=CIUKI_MEDIA_OPTICAL;m->generation[3]=89;desk_shell_media_update(&d,m);
+    assert(strstr(d.sh.notification.text,"Disc inserted"));settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
+    struct ciuki_media_cd_state cd[4]={{.present=1,.fault=1,.letter=3},{.present=0,.fault=1,.letter=4},{.present=1,.letter=5}};
+    assert(desk_media_fault_mask(cd,4)==1u<<3);   /* absent or healthy drives never count */
+    d.sh.media_fault=desk_media_fault_mask(cd,4);
+    m->removable_mask=0;record_update(m);
+    assert(d.sh.notification.active && strstr(d.sh.notification.text,"D: CD drive stopped responding"));
+    assert(!strstr(d.sh.notification.text,"ejected") && d.sh.notification.icon==DU_DLG_ICON_WARNING);
+    assert(strstr(record,"[desktop] notify icon=warning title=\"Removable media\" text=\"D: CD drive stopped responding\"\n"));
+    assert(!strchr(record,'\''));
+    settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
+    /* The same drive's next disc and its real eject: "Disc ejected" again. */
+    d.sh.media_fault=0;
+    m->removable_mask=1u<<3;m->generation[3]=90;desk_shell_media_update(&d,m);settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
+    m->removable_mask=0;record_update(m);
+    assert(strstr(d.sh.notification.text,"D: Disc ejected") && d.sh.notification.icon==DU_DLG_ICON_INFO);
+    assert(strstr(record,"[desktop] notify icon=info title=\"Removable media\" text=\"D: Disc ejected\"\n"));
+    settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
+    m->generation[3]=88;
+}
 static void replay(const char *dir,unsigned width,unsigned height,unsigned theme)
 {
     fake_reset(); desk_init(&d,&fake_ops,width,height);
@@ -96,7 +142,7 @@ static void replay(const char *dir,unsigned width,unsigned height,unsigned theme
     c->pixels=calloc((size_t)content.w*content.h,4);assert(c->pixels);strcpy(c->title,"Files - E:");
     struct ciuki_media_state m={.version=CIUKI_MEDIA_VERSION,.size=sizeof(m)};desk_shell_media_update(&d,&m);redraw();
     m.removable_mask=1u<<4;m.generation[4]=77;m.type[4]=CIUKI_MEDIA_USB;desk_shell_media_update(&d,&m);
-    assert(d.sh.notification.active && d.sh.notification.slide==20);redraw();
+    assert(d.sh.notification.active && d.sh.notification.slide>0);redraw();   /* fx-notify: sliding in from the right */
     const char *name=theme==0 ? "platinum" : "ciuki-blue";
     capture(dir,name,"attach-enter");settle();capture(dir,name,"attach");
     /* This precise client-only damage used to overwrite the notice. */
@@ -108,7 +154,9 @@ static void replay(const char *dir,unsigned width,unsigned height,unsigned theme
     struct ciuki_media_blockers b={.count=2,.programs={{42,"ciuknote"},{43,"terminal"}}};char text[320];
     desk_media_blocker_text(text,sizeof(text),&b,desk_media_notice_body(width,height));desk_shell_notify(&d,"Drive is in use",text,DU_DLG_ICON_WARNING,SH_NOTIFY_DETAILS);
     settle();capture(dir,name,"busy");
-    assert(desk_shell_key(&d,DU_KEY_ESC,1)&&!d.sh.notification.active);redraw();
+    /* fx-notify: the attach notification is stacked under it; Esc closes both in turn. */
+    assert(desk_shell_key(&d,DU_KEY_ESC,1)&&d.sh.notification.active);desk_shell_key(&d,DU_KEY_ESC,1);
+    assert(!d.sh.notification.active);settle();redraw();
     m.removable_mask=0;m.type[4]=CIUKI_MEDIA_SAFE_REMOVED;desk_shell_media_update(&d,&m);
     assert(strstr(d.sh.notification.text,"Safe to unplug") && !d.sh.notification.balloon);settle();capture(dir,name,"safe");
     uint64_t expires=d.sh.notification.expires;
@@ -119,14 +167,26 @@ static void replay(const char *dir,unsigned width,unsigned height,unsigned theme
     assert(strstr(d.sh.notification.text,"Disc inserted"));
     m.removable_mask=0;desk_shell_media_update(&d,&m);settle();capture(dir,name,"cd-eject");
     assert(strstr(d.sh.notification.text,"Disc ejected"));
-    /* Close affordance dismisses without opening the media menu/dialog. */
-    d.mouse_x=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION).x+SH_TRAY_ICON_SIZE-18;
-    d.mouse_y=DESK_BAR+SH_TRAY_GAP+20;
-    assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));assert(!d.sh.notification.active && !d.sh.media_open);redraw();
+    /* Close affordance dismisses without opening the media menu/dialog
+     * (fx-notify N1: the 7x7 cross 16 px from the right, 9 px down, acting
+     * on the release). */
+    int panel_w=(int)width-16<300 ? (int)width-16 : 300;
+    d.mouse_x=(int)width-8-panel_w+panel_w-13; d.mouse_y=DESK_TOPBAR+6+12;
+    assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,0));
+    /* The Disc inserted panel stacked below moves up; Esc dismisses it. */
+    assert(d.sh.notification.active && strstr(d.sh.notification.text,"Disc inserted") && !d.sh.media_open);settle();redraw();
+    desk_shell_key(&d,DU_KEY_ESC,1);assert(!d.sh.notification.active);settle();redraw();
     desk_shell_notify(&d,"Removable media","A notification to dismiss.",DU_DLG_ICON_INFO,SH_NOTIFY_MEDIA);settle();
-    /* Outside click dismisses without stealing the following ordinary click. */
-    d.mouse_x=0;d.mouse_y=100;desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);assert(!d.sh.notification.active);redraw();
+    /* fx-notify: an outside click leaves the notification (it does not
+     * steal the ordinary click either); Esc dismisses it. */
+    d.mouse_x=0;d.mouse_y=100;desk_shell_button(&d,CIUKI_BUTTON_LEFT,1);assert(d.sh.notification.active);
+    desk_shell_button(&d,CIUKI_BUTTON_LEFT,0);desk_shell_key(&d,DU_KEY_ESC,1);assert(!d.sh.notification.active);settle();redraw();
+    quarantined_drive(&m);
     m.removable_mask=1u<<4;m.type[4]=CIUKI_MEDIA_USB;m.generation[4]++;desk_shell_media_update(&d,&m);
+    m.removable_mask=0;m.type[4]=CIUKI_MEDIA_USB_QUARANTINED;desk_shell_media_update(&d,&m);
+    assert(strstr(d.sh.notification.text,"E: USB drive stopped responding") && d.sh.notification.icon==DU_DLG_ICON_WARNING);
+    settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
+    m.removable_mask=1u<<4;m.type[4]=CIUKI_MEDIA_USB;m.generation[4]++;desk_shell_media_update(&d,&m);settle();desk_shell_key(&d,DU_KEY_ESC,1);redraw();
     m.removable_mask=0;m.type[4]=0;desk_shell_media_update(&d,&m);settle();capture(dir,name,"unsafe");assert(d.sh.notification.balloon);
     blocker_overflow(width,height);
     usb_unrecognized(&m,width,height);

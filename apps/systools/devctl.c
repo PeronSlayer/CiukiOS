@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 
 void dc_init(struct dc_store *s) { memset(s, 0, sizeof(*s)); }
 static struct dc_entry *find(struct dc_store *s, uint32_t id)
@@ -48,45 +49,45 @@ static void say(struct dc_result *r, int error, const char *text)
 void dc_apply(struct dc_store *s, const struct ciuki_device_record *d, int action, const char *arg, struct dc_result *r)
 {
     memset(r, 0, sizeof(*r));
-    if (action < DC_DISABLE || action > DC_UPDATE_DRIVER) { say(r, -EINVAL, "Unknown action."); return; }
-    if (d->state == CIUKI_DEVICE_ABSENT && action != DC_ENABLE) { say(r, -ENODEV, "The device is not present."); return; }
+    if (action < DC_DISABLE || action > DC_UPDATE_DRIVER) { say(r, -EINVAL, _("Unknown action.")); return; }
+    if (d->state == CIUKI_DEVICE_ABSENT && action != DC_ENABLE) { say(r, -ENODEV, _("The device is not present.")); return; }
     struct dc_entry *e = find(s, d->id);
     if (action == DC_DISABLE || action == DC_REMOVE) {
         if (dc_critical(d)) {
-            say(r, -EPERM, action == DC_DISABLE ? "This device is required by the system and cannot be disabled."
-                                                : "This device is required by the system and cannot be removed.");
+            say(r, -EPERM, action == DC_DISABLE ? _("This device is required by the system and cannot be disabled.")
+                                                : _("This device is required by the system and cannot be removed."));
             return;
         }
     }
     if (!e && (action != DC_ENABLE)) {
-        if (s->count >= DC_MAX) { say(r, -ENOSPC, "Too many device settings."); return; }
+        if (s->count >= DC_MAX) { say(r, -ENOSPC, _("Too many device settings.")); return; }
         e = &s->e[s->count++];
         memset(e, 0, sizeof(*e)); e->id = d->id;
     }
     int in_use = d->state == CIUKI_DEVICE_READY;
     switch (action) {
     case DC_DISABLE:
-        if (e->disabled && !e->removed) { say(r, 0, "The device is already disabled."); return; }
+        if (e->disabled && !e->removed) { say(r, 0, _("The device is already disabled.")); return; }
         e->disabled = 1; e->removed = 0;
         r->needs_restart = in_use; r->warn = in_use;
-        say(r, 0, in_use ? "The device is disabled. Restart to release its resources." : "The device is disabled.");
+        say(r, 0, in_use ? _("The device is disabled. Restart to release its resources.") : _("The device is disabled."));
         break;
     case DC_ENABLE:
-        if (!e || (!e->disabled && !e->removed)) { say(r, 0, "The device is already enabled."); return; }
+        if (!e || (!e->disabled && !e->removed)) { say(r, 0, _("The device is already enabled.")); return; }
         e->disabled = 0; e->removed = 0;
         r->needs_restart = 1;
-        say(r, 0, "The device is enabled. Restart to start it.");
+        say(r, 0, _("The device is enabled. Restart to start it."));
         break;
     case DC_REMOVE:
         e->removed = 1; e->disabled = 0;
         r->needs_restart = in_use; r->warn = 1;
-        say(r, 0, "The device is removed. It is detected again at the next restart.");
+        say(r, 0, _("The device is removed. It is detected again at the next restart."));
         break;
     case DC_UPDATE_DRIVER:
-        if (!arg || !valid_driver(arg)) { drop_if_default(s, e); say(r, -EINVAL, "The driver name is not valid."); return; }
+        if (!arg || !valid_driver(arg)) { drop_if_default(s, e); say(r, -EINVAL, _("The driver name is not valid.")); return; }
         snprintf(e->driver, sizeof(e->driver), "%s", arg);
         r->needs_restart = 1;
-        say(r, 0, "The driver is updated. Restart to load it.");
+        say(r, 0, _("The driver is updated. Restart to load it."));
         break;
     }
     if (e) drop_if_default(s, e);
@@ -182,10 +183,10 @@ int aw_select_model(struct aw_wizard *w, int index)
 }
 const char *aw_title(enum aw_page p)
 {
-    static const char *const t[] = { "Add New Hardware Wizard", "Do you want Windows to search for your new hardware?",
-        "Searching for new hardware", "New hardware found", "No new hardware found", "Hardware types", "Select the manufacturer and model",
-        "Finish", "Done" };
-    return p <= AW_DONE ? t[p] : "";
+    static const char *const t[] = { N_("Add New Hardware Wizard"), N_("Do you want Windows to search for your new hardware?"),
+        N_("Searching for new hardware"), N_("New hardware found"), N_("No new hardware found"), N_("Hardware types"), N_("Select the manufacturer and model"),
+        N_("Finish"), N_("Done") };
+    return p <= AW_DONE ? _(t[p]) : "";
 }
 static void push(struct aw_wizard *w, enum aw_page to)
 { if (w->depth < sizeof(w->history) / sizeof(w->history[0])) w->history[w->depth++] = w->page; w->page = to; }
@@ -202,11 +203,11 @@ static int finish(struct aw_wizard *w)
     if (!target && w->devices)
         for (unsigned i = 0; i < w->devices->count && i < CIUKI_DEVICES_MAX; i++)
             if (w->devices->devices[i].class_id == m->class_id && needs_driver(&w->devices->devices[i], w->store)) { target = &w->devices->devices[i]; break; }
-    if (!target) { snprintf(w->summary, sizeof(w->summary), "No %s device is waiting for a driver.", m->name); return -ENODEV; }
+    if (!target) { snprintf(w->summary, sizeof(w->summary), _("No %s device is waiting for a driver."), m->name); return -ENODEV; }
     dc_apply(w->store, target, DC_UPDATE_DRIVER, m->driver, &r);
     if (r.error) { snprintf(w->summary, sizeof(w->summary), "%s", r.message); return r.error; }
     w->restart = r.needs_restart;
-    snprintf(w->summary, sizeof(w->summary), "%s will use the driver %s after restart.", target->name, m->driver);
+    snprintf(w->summary, sizeof(w->summary), _("%s will use the driver %s after restart."), target->name, m->driver);
     return 0;
 }
 int aw_next(struct aw_wizard *w)

@@ -1,6 +1,12 @@
 /* Included by the production desktop launcher harness. SPDX-License-Identifier: MIT */
 static struct desktop shutdown_desktop;
 static unsigned shutdown_calls, shutdown_prepares, shutdown_terms;
+static unsigned shutdown_maintenance_ends, shutdown_maintenance_resumes;
+static void shutdown_maintenance(int ending)
+{
+    if (ending) shutdown_maintenance_ends++;
+    else shutdown_maintenance_resumes++;
+}
 static int shutdown_error, shutdown_busy_left, shutdown_vm_live;
 static int shutdown_in_progress;   /* review P1-1: the call runs on another thread and has not returned */
 static int shutdown_progress;
@@ -66,6 +72,7 @@ static void shutdown_cleanup(void)
     int keep[]={shutdown_desktop.input,shutdown_desktop.display,shutdown_desktop.output,shutdown_desktop.authority_fd};
     for (unsigned i=0; i<sizeof(keep)/sizeof(keep[0]); i++) if (keep[i]>=0) fake_ops.close(keep[i]);
     free(shutdown_desktop.pixels); shutdown_desktop.pixels=NULL;
+    sh_icons_free(&shutdown_desktop);   /* fx-redsd: the icon strings of each shutdown desktop */
     assert(!fake_live());
 }
 static int shutdown_client(uint32_t pid, const char *name, int owned, int version)
@@ -74,13 +81,13 @@ static int shutdown_client(uint32_t pid, const char *name, int owned, int versio
     int i=0;
     while (i<DESK_CLIENTS && d->clients[i].channel>=0) i++;
     assert(i<DESK_CLIENTS);
-    fake_channel(40+i); assert(desk_add_client(d,40+i)==i);
+    fake_channel(FAKE_SLOT_CHANNEL(i)); assert(desk_add_client(d,FAKE_SLOT_CHANNEL(i))==i);
     struct ciuki_message m;
     desk_message(&m,DESK_HELLO,4); m.data[0]=(uint8_t)version; m.sender_pid=pid; desk_receive(d,i,&m);
-    fake_surface(60+i,160,80,0xabcdef);
+    fake_surface(FAKE_SLOT_SURFACE(i),160,80,0xabcdef);
     unsigned n=(unsigned)strlen(name);
     desk_message(&m,DESK_CREATE_WINDOW,16+n); m.data[0]=(uint8_t)version; m.sender_pid=pid;
-    m.fd_count=1; m.fds[0]=60+i;
+    m.fd_count=1; m.fds[0]=FAKE_SLOT_SURFACE(i);
     desk_put32(m.data+4,160); desk_put32(m.data+8,80); desk_put32(m.data+12,n); memcpy(m.data+16,name,n);
     desk_receive(d,i,&m); assert(d->clients[i].window);
     if (owned) d->children[i].pid=pid;
@@ -119,6 +126,16 @@ static int shutdown_display_set(struct desktop *d, uint16_t id)
 static void test_shutdown_sequence(void)
 {
     struct desktop *d=&shutdown_desktop;
+    for (int action=1;action<=2;action++) {
+        shutdown_setup(); d->power_maintenance=shutdown_maintenance;
+        shutdown_maintenance_ends=shutdown_maintenance_resumes=0;
+        desk_power_begin(d,action);
+        assert(shutdown_maintenance_ends==1 && !shutdown_maintenance_resumes && !shutdown_prepares && !shutdown_calls);
+        desk_power_begin(d,action); assert(shutdown_maintenance_ends==1);
+        desk_power_cancel(d); assert(shutdown_maintenance_resumes==1);
+        shutdown_cleanup();
+    }
+    puts("PASS fx-t26 end-session: restart/off fence optional maintenance before cleanup; Cancel resumes it once");
     /* The audio completion seam precedes descriptor cleanup and the power syscall. */
     shutdown_setup(); d->sound_shutdown=shutdown_sound; shutdown_sound_checks=0;
     shutdown_client(210,"Files",1,2);
@@ -169,7 +186,7 @@ static void test_shutdown_sequence(void)
     for (int i=0; i<3; i++) { assert(d->clients[i].closing); desk_flush(d,i); }
     unsigned closes=0;
     for (unsigned i=before; i<fake_sent; i++) if (fake_messages[i].data[1]==DESK_CLOSE_REQUEST || fake_messages[i].data[1]==DESK_CLOSED) {
-        assert(fake_destinations[i]==40+(int)closes);
+        assert(fake_destinations[i]==FAKE_SLOT_CHANNEL((int)closes));
         assert(fake_messages[i].data[1]==(closes==1 ? DESK_CLOSED : DESK_CLOSE_REQUEST));
         closes++;
     }
@@ -289,7 +306,9 @@ static void test_shutdown_sequence(void)
             struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
         }
         assert(last_power_action==(uint32_t)(action==1 ? CIUKI_POWER_REBOOT : CIUKI_POWER_OFF));
-        assert(!d->power.state && strstr(d->sh.message_text,"power interface (call 73)") && strstr(d->sh.message_text,strerror(ENOSYS)));
+        /* fx-area-shell: the user is told what to do, with no internal call number or errno text. */
+        assert(!d->power.state && strstr(d->sh.message_text,action==1 ? "cannot restart this computer" : "cannot turn off this computer") &&
+               strstr(d->sh.message_text,"power button") && !strstr(d->sh.message_text,"call 73") && !strstr(d->sh.message_text,strerror(ENOSYS)));
         shutdown_cleanup();
     }
     shutdown_setup(); shutdown_error=EIO; desk_power_begin(d,2); shutdown_at(1000000000ull);
@@ -306,6 +325,14 @@ static void test_shutdown_sequence(void)
         shutdown_at(2000000000ull); assert(shutdown_calls==1);
         shutdown_cleanup();
     }
+    /* fx-hlautorun: QUERY bits 8-23 name the refusing component (here the
+     * trial's stopped CD-ROM channel, ata1); the terminal text names it. */
+    shutdown_setup(); shutdown_error=EBUSY;
+    shutdown_progress=(int)(CIUKI_POWER_UNCERTAIN|CIUKI_POWER_COMPONENT_DISK<<CIUKI_POWER_REFUSED_SHIFT|1u<<CIUKI_POWER_INSTANCE_SHIFT);
+    desk_power_begin(d,2); shutdown_at(1000000000ull);
+    assert(d->power.state==DESK_POWER_DONE && strstr(d->power.text,"reset button") && strstr(d->power.text,"error 16"));
+    assert(strstr(d->power.text,"It could not stop the disk or CD-ROM controller ata1 safely."));
+    shutdown_cleanup();
     /* fx-acpioff: ENOTSUP after STOPPED (no soft-off method) is a normal
      * ending without an error code; a method that left the machine on
      * (EIO) still names its error. */

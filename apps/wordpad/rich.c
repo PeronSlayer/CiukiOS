@@ -1,9 +1,13 @@
 /* SPDX-License-Identifier: MIT
  * WordPad document model: see rich.h. */
-#include "rich.h"
+#ifdef CIUKI_USER_RICH
+#include "../../sdk/win32/user32/rich_port.h"
+#else
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#endif
+#include "rich.h"
 
 static const uint32_t standard_colors[] = {
     0x000000, 0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0x808080,
@@ -19,7 +23,7 @@ int wp_pattr_eq(const struct wp_pattr *a, const struct wp_pattr *b)
 {
     if (a->align != b->align || a->bullet != b->bullet || a->ntabs != b->ntabs || a->left != b->left ||
         a->first != b->first || a->right != b->right) return 0;
-    for (unsigned i = 0; i < a->ntabs; i++) if (a->tabs[i] != b->tabs[i]) return 0;
+    for (unsigned i = 0; i < a->ntabs; i++) if (a->tabs[i] != b->tabs[i] || a->tab_align[i] != b->tab_align[i]) return 0;
     return 1;
 }
 
@@ -75,6 +79,15 @@ void wp_free(struct wp_doc *d)
     free(d->text); free(d->runs); free(d->paras);
     memset(d, 0, sizeof(*d));
 }
+int wp_page_valid(const struct wp_page_setup *p)
+{
+    if (p->landscape != 0 && p->landscape != 1) return 0;
+    if (p->paper_w < 720 || p->paper_w > 31680 || p->paper_h < 720 || p->paper_h > 31680) return 0;
+    if (p->left < 0 || p->right < 0 || p->top < 0 || p->bottom < 0 ||
+        p->left > 31680 || p->right > 31680 || p->top > 31680 || p->bottom > 31680) return 0;
+    int w = p->landscape ? p->paper_h : p->paper_w, h = p->landscape ? p->paper_w : p->paper_h;
+    return p->left + p->right < w - 720 && p->top + p->bottom < h - 720;
+}
 int wp_reset(struct wp_doc *d)
 {
     uint64_t revision = d->revision + 1;
@@ -86,12 +99,14 @@ int wp_reset(struct wp_doc *d)
     d->npara = 1;
     memset(d->fonts, 0, sizeof(d->fonts));
     strcpy(d->fonts[0].name, "Arial"); d->fonts[0].family = WP_SANS;
-    strcpy(d->fonts[1].name, "Times New Roman"); d->fonts[1].family = WP_SERIF;
-    strcpy(d->fonts[2].name, "Courier New"); d->fonts[2].family = WP_MONO;
+    strcpy(d->fonts[1].name, "Times New Roman"); d->fonts[1].family = WP_SERIF;  /* l10n-ignore */
+    strcpy(d->fonts[2].name, "Courier New"); d->fonts[2].family = WP_MONO;  /* l10n-ignore */
     d->nfonts = 3;
     for (unsigned i = 0; i < sizeof(standard_colors) / sizeof(*standard_colors); i++) d->colors[i] = standard_colors[i];
     d->ncolors = (unsigned)(sizeof(standard_colors) / sizeof(*standard_colors));
     d->revision = revision;
+    d->page = (struct wp_page_setup){12240, 15840, 1080, 1080, 1080, 1080, 0};
+    d->has_page = 0; d->text_encoding = WP_TEXT_UTF8;
     return 0;
 }
 int wp_copy(struct wp_doc *dst, const struct wp_doc *src)
@@ -145,8 +160,8 @@ static int icontains(const char *s, const char *needle)
 }
 unsigned wp_family_for_name(const char *name)
 {
-    static const char *const mono[] = {"courier", "consolas", "mono", "lucida console", "fixed", "terminal", "typewriter", "menlo"};
-    static const char *const serif[] = {"times", "georgia", "cambria", "garamond", "palatino", "book antiqua", "century",
+    static const char *const mono[] = {"courier", "consolas", "mono", "lucida console", "fixed", "terminal", "typewriter", "menlo"};  /* l10n-ignore */
+    static const char *const serif[] = {"times", "georgia", "cambria", "garamond", "palatino", "book antiqua", "century",  /* l10n-ignore */
                                         "roman", "minion", "bookman"};
     if (icontains(name, "sans")) return WP_SANS;
     for (unsigned i = 0; i < sizeof(mono) / sizeof(*mono); i++) if (icontains(name, mono[i])) return WP_MONO;
@@ -480,7 +495,8 @@ int wp_style_paras(struct wp_doc *d, size_t from, size_t to, const struct wp_pst
             for (unsigned k = 0; k < v->ntabs && k < WP_TABS; k++) {
                 int32_t t = v->tabs[k];
                 if (t <= 0 || t > WP_INDENT_MAX || (a->ntabs && t <= a->tabs[a->ntabs - 1])) continue;
-                a->tabs[a->ntabs++] = t;
+                a->tabs[a->ntabs] = t;
+                a->tab_align[a->ntabs++] = v->tab_align[k] <= WP_TAB_DECIMAL ? v->tab_align[k] : WP_TAB_LEFT;
             }
         }
         /* The left margin always keeps the text of a hanging first line on the page. */
@@ -667,11 +683,40 @@ uint8_t *wp_dib_to_bmp(const uint8_t *dib, size_t n, size_t *out)
     return o;
 }
 
+/* Read natural EMF size independently of the bounded preview raster. Explicit
+ * RTF/document goals can override it after creation. Record playback still
+ * validates the complete stream and rejects unsupported drawing operations. */
+static void emf_dimensions(struct wp_pic *p)
+{
+    const uint8_t *b = p->data;
+    if (p->len < 88 || le32(b) != 1 || le32(b + 4) < 88 ||
+        le32(b + 4) > p->len || (le32(b + 4) & 3) ||
+        le32(b + 40) != 0x464d4520 || le32(b + 48) != p->len) return;
+    int64_t l = (int32_t)le32(b + 24), t = (int32_t)le32(b + 28);
+    int64_t r = (int32_t)le32(b + 32), bottom = (int32_t)le32(b + 36);
+    const int limit = 1 << 24; /* same coordinate bound as the native player */
+    if (l < -limit || t < -limit || r > limit || bottom > limit || r < l || bottom < t) return;
+    int64_t fw = r - l, fh = bottom - t;
+    if (fw && fh) {
+        p->goalw = (int32_t)((fw * 1440 + 1270) / 2540);
+        p->goalh = (int32_t)((fh * 1440 + 1270) / 2540);
+        p->pw = (uint32_t)((fw * 96 + 1270) / 2540);
+        p->ph = (uint32_t)((fh * 96 + 1270) / 2540);
+    } else {
+        /* The player's zero-frame fallback includes right/bottom bounds. */
+        fw = (int64_t)(int32_t)le32(b + 16) - (int32_t)le32(b + 8) + 1;
+        fh = (int64_t)(int32_t)le32(b + 20) - (int32_t)le32(b + 12) + 1;
+        if (fw <= 0 || fh <= 0 || fw > 8192 || fh > 8192) return;
+        p->pw = (uint32_t)fw; p->ph = (uint32_t)fh;
+        p->goalw = (int32_t)(fw * 15); p->goalh = (int32_t)(fh * 15);
+    }
+}
+
 struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len)
 {
     struct wp_pic *p = calloc(1, sizeof(*p));
     if (!p) return NULL;
-    p->refs = 1; p->kind = (uint8_t)kind; p->scalex = p->scaley = 100;
+    p->meta_mode = 8; p->refs = 1; p->kind = (uint8_t)kind; p->scalex = p->scaley = 100;
     if (len) {
         p->data = malloc(len);
         if (!p->data) { free(p); return NULL; }
@@ -680,6 +725,7 @@ struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len)
         uint32_t w, h;
         if (kind == WP_PIC_PNG || kind == WP_PIC_JPEG || kind == WP_PIC_DIB) { wp_pic_sniff(p->data, len, &w, &h); if (w <= 65535 && h <= 65535) { p->pw = w; p->ph = h; } }   /* an absurd header is no size */
     }
+    if (kind == WP_PIC_EMF) emf_dimensions(p);
     return p;
 }
 void wp_pic_ref(struct wp_pic *p) { if (p) __atomic_add_fetch(&p->refs, 1, __ATOMIC_RELAXED); }
@@ -758,4 +804,22 @@ unsigned wp_pic_count_used(const struct wp_doc *d)
     unsigned n = 0;
     for (unsigned i = 0; i < d->nruns; i++) if (d->runs[i].a.pic) n += d->runs[i].len / WP_PIC_MARK_LEN;
     return n;
+}
+
+struct wp_pic *wp_pic_from_metafile(unsigned format, const void *data, size_t len)
+{
+    unsigned prefix = format == 3 ? 12 : 0;
+    if ((format != 3 && format != 14) || !data || len <= prefix || len > (16u << 20)) return NULL;
+    const uint8_t *b = data;
+    struct wp_pic *p = wp_pic_new(prefix ? WP_PIC_WMF : WP_PIC_EMF, b + prefix, len - prefix);
+    if (p && prefix) {
+        p->meta_mode = (int32_t)le32(b); p->meta_x = (int32_t)le32(b + 4); p->meta_y = (int32_t)le32(b + 8);
+        static const unsigned units[] = {0,96,254,2540,100,1000,1440,2540,2540};
+        if (p->meta_mode >= 1 && p->meta_mode <= 8 && p->meta_x > 0 && p->meta_y > 0 &&
+            p->meta_x <= (1 << 20) && p->meta_y <= (1 << 20)) {
+            p->goalw = (int32_t)((int64_t)p->meta_x * 1440 / units[p->meta_mode]);
+            p->goalh = (int32_t)((int64_t)p->meta_y * 1440 / units[p->meta_mode]);
+        }
+    }
+    return p;
 }

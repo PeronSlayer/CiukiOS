@@ -1,0 +1,1444 @@
+CiukiOS Wine 10.0: DirectPlay group traffic after the join (CREATEGROUP, DELETEGROUP, ADDPLAYERTOGROUP, DELETEPLAYERFROMGROUP, ADDSHORTCUTTOGROUP, DELETEGROUPFROMGROUP, REQUESTGROUPID; subgroups and shortcuts in the name table)
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-24. LGPL-2.1-or-later. See docs/design/directplay.md.
+
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -62,7 +62,6 @@
+ static BOOL DP_BuildSPCompoundAddr( LPGUID lpcSpGuid, LPVOID* lplpAddrBuf,
+                                     LPDWORD lpdwBufSize );
+ 
+-static DPID DP_GetRemoteNextObjectId(void);
+ static void DP_NS_ReapJoins( IDirectPlayImpl *This, BOOL abort );
+ 
+ static DWORD DP_CopySessionDesc( LPDPSESSIONDESC2 destSessionDesc,
+@@ -539,6 +538,32 @@
+   return result;
+ }
+ 
++/* CiukiOS: a group lists its own subgroups (CreateGroupInGroup: their parent
++ * is the group) and shortcuts to other groups (AddGroupToGroup). Walks over
++ * the session's groups follow subgroups only, so every group is visited once
++ * whatever the shortcuts. */
++static BOOL DP_IsSubgroup( const struct GroupData *parent, const struct GroupData *group )
++{
++  return group->parent == parent->dpid;
++}
++
++static struct GroupData *DP_FindGroupIn( struct GroupData *parent, DPID dpid )
++{
++  struct GroupList *glist;
++  struct GroupData *group;
++
++  for ( glist = DPQ_FIRST( parent->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    if ( !DP_IsSubgroup( parent, glist->lpGData ) )
++      continue;
++    if ( glist->lpGData->dpid == dpid )
++      return glist->lpGData;
++    if ( ( group = DP_FindGroupIn( glist->lpGData, dpid ) ) )
++      return group;
++  }
++  return NULL;
++}
++
+ static DWORD DP_SuperPackedWidth( DWORD value )
+ {
+   return !value ? 0 : value <= 0xff ? 1 : value <= 0xffff ? 2 : 3;
+@@ -563,20 +588,26 @@
+ }
+ 
+ /* [MC-DPL4CS] 2.2.3 DPLAYI_SUPERPACKEDPLAYER: names, player data, SP data,
+- * member ids, parent id; each length with the narrowest width. */
++ * member ids, parent id, shortcut ids; each length with the narrowest width. */
+ static DWORD DP_PutSuperPacked( BYTE *out, DWORD offset, DWORD flags, DPID id,
+         DWORD versionOrSystemPlayerId, const DPNAME *name, const void *data, DWORD dataSize,
+-        const void *spData, DWORD spDataSize, struct GroupData *members, DPID parent )
++        const void *spData, DWORD spDataSize, struct GroupData *members, DPID parent,
++        struct GroupData *shortcuts )
+ {
+   DPLAYI_SUPERPACKEDPLAYER fixed;
+   struct PlayerList *plist;
++  struct GroupList *glist;
+   const WCHAR *shortName = name ? name->lpszShortName : NULL;
+   const WCHAR *longName = name ? name->lpszLongName : NULL;
+-  DWORD start = offset, playerCount = 0;
++  DWORD start = offset, playerCount = 0, shortcutCount = 0;
+ 
+   if ( members )
+     for ( plist = DPQ_FIRST( members->players ); plist; plist = DPQ_NEXT( plist->players ) )
+       ++playerCount;
++  if ( shortcuts )
++    for ( glist = DPQ_FIRST( shortcuts->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++      if ( !DP_IsSubgroup( shortcuts, glist->lpGData ) )
++        ++shortcutCount;
+ 
+   fixed.size = 16;
+   fixed.flags = flags;
+@@ -586,7 +617,8 @@
+                    (DP_SuperPackedWidth( spDataSize ) << 2) |
+                    (DP_SuperPackedWidth( dataSize ) << 4) |
+                    (DP_SuperPackedWidth( playerCount ) << 6) |
+-                   (parent ? DPLAYI_SUPERPACKEDPLAYER_PARENT_ID_PRESENT : 0);
++                   (parent ? DPLAYI_SUPERPACKEDPLAYER_PARENT_ID_PRESENT : 0) |
++                   (DP_SuperPackedWidth( shortcutCount ) << 9);
+   fixed.versionOrSystemPlayerId = versionOrSystemPlayerId;
+   offset += DP_PutBytes( out, offset, &fixed, sizeof( fixed ) );
+   if ( shortName )
+@@ -603,6 +635,11 @@
+       offset += DP_PutBytes( out, offset, &plist->lpPData->dpid, sizeof( DPID ) );
+   if ( parent )
+     offset += DP_PutBytes( out, offset, &parent, sizeof( parent ) );
++  offset += DP_PutWidth( out, offset, DP_SuperPackedWidth( shortcutCount ), shortcutCount );
++  if ( shortcuts )
++    for ( glist = DPQ_FIRST( shortcuts->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++      if ( !DP_IsSubgroup( shortcuts, glist->lpGData ) )
++        offset += DP_PutBytes( out, offset, &glist->lpGData->dpid, sizeof( DPID ) );
+   return offset - start;
+ }
+ 
+@@ -613,6 +650,8 @@
+ 
+   for ( glist = DPQ_FIRST( group->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
+   {
++    if ( !DP_IsSubgroup( group, glist->lpGData ) )
++      continue;
+     for ( plist = DPQ_FIRST( glist->lpGData->players ); plist; plist = DPQ_NEXT( plist->players ) )
+       if ( plist->lpPData->dpid == id )
+         return TRUE;
+@@ -648,20 +687,33 @@
+   return 0;
+ }
+ 
++/* Groups (parents first), or with `shortcuts` the groups holding shortcuts,
++ * each with its shortcut ids ([MC-DPL4CS] 2.2.53: players, groups, then
++ * shortcuts). */
+ static DWORD DP_PutGroups( IDirectPlayImpl *This, BYTE *out, DWORD offset, struct GroupData *parent,
+-        DWORD *count )
++        DWORD *count, BOOL shortcuts )
+ {
+-  struct GroupList *glist;
++  struct GroupList *glist, *inner;
+   DWORD start = offset;
+ 
+   for ( glist = DPQ_FIRST( parent->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
+   {
+     struct GroupData *group = glist->lpGData;
+-    offset += DP_PutSuperPacked( out, offset, group->dwFlags, group->dpid, This->dp2->systemPlayerId,
+-                                 group->name, group->lpRemoteData, group->dwRemoteDataSize, NULL, 0,
+-                                 group, group->parent );
+-    ++*count;
+-    offset += DP_PutGroups( This, out, offset, group, count );
++    BOOL put = !shortcuts;
++
++    if ( !DP_IsSubgroup( parent, group ) )
++      continue;
++    for ( inner = DPQ_FIRST( group->groups ); shortcuts && inner; inner = DPQ_NEXT( inner->groups ) )
++      if ( !DP_IsSubgroup( group, inner->lpGData ) )
++        put = TRUE;
++    if ( put )
++    {
++      offset += DP_PutSuperPacked( out, offset, group->dwFlags, group->dpid, This->dp2->systemPlayerId,
++                                   group->name, group->lpRemoteData, group->dwRemoteDataSize, NULL, 0,
++                                   group, group->parent, shortcuts ? group : NULL );
++      ++*count;
++    }
++    offset += DP_PutGroups( This, out, offset, group, count, shortcuts );
+   }
+   return offset - start;
+ }
+@@ -675,7 +727,7 @@
+   DPSP_MSG_SUPERENUMPLAYERSREPLY reply;
+   DPSESSIONDESC2 desc = *This->dp2->lpSessionDesc;
+   struct PlayerList *plist;
+-  DWORD offset = sizeof( reply ), playerCount = 0, groupCount = 0;
++  DWORD offset = sizeof( reply ), playerCount = 0, groupCount = 0, shortcutCount = 0;
+ 
+   memset( &reply, 0, sizeof( reply ) );
+   desc.dwSize = sizeof( desc );
+@@ -714,17 +766,18 @@
+                                  (flags & DPLAYI_PLAYER_SYSPLAYER) ? DPMSGVER_DP6
+                                                                    : DP_OwnerSystemPlayer( This, player ),
+                                  player->name, player->lpRemoteData, player->dwRemoteDataSize,
+-                                 spData, spSize, NULL, 0 );
++                                 spData, spSize, NULL, 0, NULL );
+     ++playerCount;
+   }
+-  offset += DP_PutGroups( This, out, offset, This->dp2->lpSysGroup, &groupCount );
++  offset += DP_PutGroups( This, out, offset, This->dp2->lpSysGroup, &groupCount, FALSE );
++  offset += DP_PutGroups( This, out, offset, This->dp2->lpSysGroup, &shortcutCount, TRUE );
+ 
+   reply.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
+   reply.envelope.wCommandId = DPMSGCMD_SUPERENUMPLAYERSREPLY;
+   reply.envelope.wVersion = DPMSGVER_DP6;
+   reply.playerCount = playerCount;
+   reply.groupCount = groupCount;
+-  reply.shortcutCount = 0;
++  reply.shortcutCount = shortcutCount;
+   DP_PutBytes( out, 0, &reply, sizeof( reply ) );
+   return offset;
+ }
+@@ -1034,43 +1087,230 @@
+   return DP_OK;
+ }
+ 
+-/* CiukiOS: a deleted player leaves each group it belongs to, and the local
+- * players get DPSYS_DELETEPLAYERFROMGROUP for each (DirectX SDK,
+- * IDirectPlay3::DestroyPlayer and DPMSG_DELETEPLAYERFROMGROUP). Caller holds
++/* CiukiOS: the player leaves the group; the provider is told and the local
++ * players (but excludeId) get DPSYS_DELETEPLAYERFROMGROUP (DirectX SDK,
++ * DeletePlayerFromGroup and DPMSG_DELETEPLAYERFROMGROUP). Caller holds
+  * This->lock. */
+-static void DP_RemovePlayerFromGroups( IDirectPlayImpl *This, struct GroupData *parent, DPID id )
++static BOOL DP_LeaveGroup( IDirectPlayImpl *This, struct GroupData *group, DPID id, DPID excludeId )
++{
++  DPMSG_DELETEPLAYERFROMGROUP msg;
++  struct PlayerList *plist;
++
++  DPQ_REMOVE_ENTRY( group->players, players, lpPData->dpid, ==, id, plist );
++  if ( !plist )
++    return FALSE;
++
++  plist->lpPData->uRef--;
++  free( plist );
++
++  if ( This->dp2->spData.lpCB->RemovePlayerFromGroup )
++  {
++    DPSP_REMOVEPLAYERFROMGROUPDATA data;
++    data.idPlayer = id;
++    data.idGroup = group->dpid;
++    data.lpISP = This->dp2->spData.lpISP;
++    This->dp2->spData.lpCB->RemovePlayerFromGroup( &data );
++  }
++
++  msg.dwType = DPSYS_DELETEPLAYERFROMGROUP;
++  msg.dpIdGroup = group->dpid;
++  msg.dpIdPlayer = id;
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, excludeId, &msg, DP_CopyGeneric, sizeof( msg ) );
++  return TRUE;
++}
++
++/* CiukiOS: DPMSG_CREATEPLAYERORGROUP for a new group: its data, name, parent
++ * and flags, DPGROUP_LOCAL for a local group (DirectX SDK
++ * DPMSG_CREATEPLAYERORGROUP; Wine's test_CreateGroup and test_groups_p2p, run
++ * on Windows). Caller holds This->lock. */
++static void DP_AnnounceGroup( IDirectPlayImpl *This, struct GroupData *group )
++{
++  DPMSG_CREATEPLAYERORGROUP msg;
++
++  msg.dwType = DPSYS_CREATEPLAYERORGROUP;
++  msg.dwPlayerType = DPPLAYERTYPE_GROUP;
++  msg.dpId = group->dpid;
++  msg.dwCurrentPlayers = This->dp2->lpSessionDesc->dwCurrentPlayers;
++  msg.lpData = group->lpRemoteData;
++  msg.dwDataSize = group->dwRemoteDataSize;
++  msg.dpnName = *group->name;
++  msg.dpIdParent = group->parent;
++  msg.dwFlags = group->dwFlags & ( DPGROUP_LOCAL | DPGROUP_STAGINGAREA | DPGROUP_HIDDEN );
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &msg, DP_CopyCreatePlayerOrGroup, 0 );
++}
++
++/* CiukiOS: AddGroupToGroup and DPSP_MSG_ADDSHORTCUTTOGROUP ([MC-DPL4CS]
++ * 3.1.5.23): a shortcut to the group inside the parent, and
++ * DPSYS_ADDGROUPTOGROUP to the local players. A group already in the parent
++ * (its subgroup or a shortcut) stays as it is, without a message, as in
++ * Wine's test_groups_p2p run on Windows. Caller holds This->lock. */
++HRESULT DP_AddShortcut( IDirectPlayImpl *This, DPID parentId, DPID groupId, BOOL *added )
++{
++  struct GroupData *parent, *group;
++  DPMSG_ADDGROUPTOGROUP msg;
++  struct GroupList *glist;
++
++  *added = FALSE;
++  if ( parentId == DPID_SYSTEM_GROUP || groupId == DPID_SYSTEM_GROUP || parentId == groupId )
++    return DPERR_INVALIDGROUP;
++  parent = DP_FindAnyGroup( This, parentId );
++  group = DP_FindAnyGroup( This, groupId );
++  if ( !parent || !group )
++    return DPERR_INVALIDGROUP;
++
++  DPQ_FIND_ENTRY( parent->groups, groups, lpGData->dpid, ==, groupId, glist );
++  if ( glist )
++    return DP_OK;
++
++  glist = calloc( 1, sizeof( *glist ) );
++  if ( !glist )
++    return DPERR_CANTADDPLAYER;
++  group->uRef++;
++  glist->lpGData = group;
++  DPQ_INSERT( parent->groups, glist, groups );
++
++  msg.dwType = DPSYS_ADDGROUPTOGROUP;
++  msg.dpIdParentGroup = parentId;
++  msg.dpIdGroup = groupId;
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &msg, DP_CopyGeneric, sizeof( msg ) );
++  *added = TRUE;
++  return DP_OK;
++}
++
++/* CiukiOS: DeleteGroupFromGroup and DPSP_MSG_DELETEGROUPFROMGROUP
++ * ([MC-DPL4CS] 3.1.5.24): only a shortcut is removed, the group itself stays
++ * (DirectX SDK); the local players get DPSYS_DELETEGROUPFROMGROUP. Caller
++ * holds This->lock. */
++static HRESULT DP_RemoveShortcut( IDirectPlayImpl *This, DPID parentId, DPID groupId )
+ {
++  DPMSG_DELETEGROUPFROMGROUP msg;
++  struct GroupData *parent;
+   struct GroupList *glist;
+ 
++  parent = parentId == DPID_SYSTEM_GROUP ? NULL : DP_FindAnyGroup( This, parentId );
++  if ( !parent )
++    return DPERR_INVALIDGROUP;
+   for ( glist = DPQ_FIRST( parent->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
+-  {
+-    struct GroupData *group = glist->lpGData;
+-    struct PlayerList *plist;
++    if ( glist->lpGData->dpid == groupId && !DP_IsSubgroup( parent, glist->lpGData ) )
++      break;
++  if ( !glist )
++    return DPERR_INVALIDGROUP;
+ 
+-    DPQ_REMOVE_ENTRY( group->players, players, lpPData->dpid, ==, id, plist );
+-    if ( plist )
+-    {
+-      DPMSG_DELETEPLAYERFROMGROUP msg;
++  DPQ_REMOVE( parent->groups, glist, groups );
++  glist->lpGData->uRef--;
++  free( glist );
++
++  msg.dwType = DPSYS_DELETEGROUPFROMGROUP;
++  msg.dpIdParentGroup = parentId;
++  msg.dpIdGroup = groupId;
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &msg, DP_CopyGeneric, sizeof( msg ) );
++  return DP_OK;
++}
+ 
+-      plist->lpPData->uRef--;
+-      free( plist );
++static void DP_DropShortcutsTo( struct GroupData *container, struct GroupData *group )
++{
++  struct GroupList *glist, *next;
+ 
+-      if ( This->dp2->spData.lpCB->RemovePlayerFromGroup )
++  for ( glist = DPQ_FIRST( container->groups ); glist; glist = next )
++  {
++    next = DPQ_NEXT( glist->groups );
++    if ( !DP_IsSubgroup( container, glist->lpGData ) )
++    {
++      if ( glist->lpGData == group )
+       {
+-        DPSP_REMOVEPLAYERFROMGROUPDATA data;
+-        data.idPlayer = id;
+-        data.idGroup = group->dpid;
+-        data.lpISP = This->dp2->spData.lpISP;
+-        This->dp2->spData.lpCB->RemovePlayerFromGroup( &data );
++        DPQ_REMOVE( container->groups, glist, groups );
++        group->uRef--;
++        free( glist );
+       }
+-
+-      msg.dwType = DPSYS_DELETEPLAYERFROMGROUP;
+-      msg.dpIdGroup = group->dpid;
+-      msg.dpIdPlayer = id;
+-      DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, id, &msg, DP_CopyGeneric, sizeof( msg ) );
++      continue;
+     }
++    DP_DropShortcutsTo( glist->lpGData, group );
++  }
++}
++
++/* CiukiOS: DestroyGroup and DPSP_MSG_DELETEGROUP ([MC-DPL4CS] 3.1.5.15).
++ * Subgroups go first, each with its own messages (DirectX SDK,
++ * CreateGroupInGroup); shortcuts inside it or to it are dropped; every member
++ * leaves with DPSYS_DELETEPLAYERFROMGROUP, then the local players get
++ * DPSYS_DESTROYPLAYERORGROUP (DirectX SDK, DestroyGroup). Caller holds
++ * This->lock. */
++static void DP_RemoveGroup( IDirectPlayImpl *This, struct GroupData *group )
++{
++  struct GroupData *parent = DP_FindAnyGroup( This, group->parent );
++  DPMSG_DESTROYPLAYERORGROUP msg;
++  struct GroupList *glist;
+ 
+-    DP_RemovePlayerFromGroups( This, group, id );
++  for ( ;; )
++  {
++    for ( glist = DPQ_FIRST( group->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++      if ( DP_IsSubgroup( group, glist->lpGData ) )
++        break;
++    if ( !glist )
++      break;
++    DP_RemoveGroup( This, glist->lpGData );
++  }
++  while ( ( glist = DPQ_FIRST( group->groups ) ) )
++  {
++    DPQ_REMOVE( group->groups, glist, groups );
++    glist->lpGData->uRef--;
++    free( glist );
++  }
++  DP_DropShortcutsTo( This->dp2->lpSysGroup, group );
++
++  while ( !DPQ_IS_EMPTY( group->players ) )
++    DP_LeaveGroup( This, group, DPQ_FIRST( group->players )->lpPData->dpid, 0 );
++
++  if ( This->dp2->spData.lpCB->DeleteGroup )
++  {
++    DPSP_DELETEGROUPDATA data;
++    data.idGroup = group->dpid;
++    data.dwFlags = 0;
++    data.lpISP = This->dp2->spData.lpISP;
++    This->dp2->spData.lpCB->DeleteGroup( &data );
++  }
++
++  msg.dwType = DPSYS_DESTROYPLAYERORGROUP;
++  msg.dwPlayerType = DPPLAYERTYPE_GROUP;
++  msg.dpId = group->dpid;
++  msg.lpLocalData = group->lpLocalData;
++  msg.dwLocalDataSize = group->dwLocalDataSize;
++  msg.lpRemoteData = group->lpRemoteData;
++  msg.dwRemoteDataSize = group->dwRemoteDataSize;
++  msg.dpnName = *group->name;
++  msg.dpIdParent = group->parent;
++  msg.dwFlags = group->dwFlags & ( DPGROUP_LOCAL | DPGROUP_STAGINGAREA | DPGROUP_HIDDEN );
++  DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, 0, &msg, DP_CopyDestroyPlayerOrGroup, 0 );
++
++  if ( parent )
++  {
++    DPQ_REMOVE_ENTRY( parent->groups, groups, lpGData->dpid, ==, group->dpid, glist );
++    free( glist );
++  }
++  if ( --group->uRef )
++    ERR( "group 0x%08lx still referenced\n", group->dpid );
++
++  TRACE( "Removed group 0x%08lx\n", group->dpid );
++  free( group->lpRemoteData );
++  free( group->lpSPPlayerData );
++  free( group->nameA );
++  free( group->name );
++  free( group );
++}
++
++/* CiukiOS: a deleted player leaves each group it belongs to, and the local
++ * players get DPSYS_DELETEPLAYERFROMGROUP for each (DirectX SDK,
++ * IDirectPlay3::DestroyPlayer and DPMSG_DELETEPLAYERFROMGROUP). Caller holds
++ * This->lock. */
++static void DP_RemovePlayerFromGroups( IDirectPlayImpl *This, struct GroupData *parent, DPID id )
++{
++  struct GroupList *glist;
++
++  for ( glist = DPQ_FIRST( parent->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    if ( !DP_IsSubgroup( parent, glist->lpGData ) )
++      continue;
++    DP_LeaveGroup( This, glist->lpGData, id, id );
++    DP_RemovePlayerFromGroups( This, glist->lpGData, id );
+   }
+ }
+ 
+@@ -1203,6 +1443,103 @@
+   DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, This->dp2->systemPlayerId );
+ }
+ 
++/* CiukiOS: [MC-DPL4CS] 3.1.5.11 DPSP_MSG_CREATEGROUP: a group another machine
++ * created, in its parent group; the local players are told. A known id or a
++ * missing parent leaves the message without effect. */
++static HRESULT DP_HandleCreateGroup( IDirectPlayImpl *This, void *messageBody, DWORD size,
++                                     void *messageHeader )
++{
++  const DPSP_MSG_GROUPCHANGE *msg = messageBody;
++  DPPLAYERINFO groupInfo;
++  DWORD offset;
++  HRESULT hr;
++
++  if ( size < sizeof( *msg ) || msg->createOffset < sizeof( *msg ) || msg->createOffset > size )
++    return DPERR_GENERIC;
++  offset = msg->createOffset;
++  hr = DP_MSG_ReadPackedPlayer( (char *) messageBody, &offset, size, &groupInfo );
++  if ( FAILED( hr ) )
++    return hr;
++
++  EnterCriticalSection( &This->lock );
++
++  if ( !This->dp2->bConnectionOpen || groupInfo.id == DPID_SYSTEM_GROUP ||
++       DP_FindAnyGroup( This, groupInfo.id ) || DP_FindPlayer( This, groupInfo.id ) ||
++       !DP_FindAnyGroup( This, groupInfo.parentId ) )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++
++  hr = DP_CreateGroup( This, messageHeader, &groupInfo.id, &groupInfo.name, groupInfo.playerData,
++                       groupInfo.playerDataLength,
++                       groupInfo.flags & ( DPGROUP_STAGINGAREA | DPGROUP_HIDDEN ),
++                       groupInfo.parentId, FALSE );
++  if ( SUCCEEDED( hr ) )
++    DP_AnnounceGroup( This, DP_FindAnyGroup( This, groupInfo.id ) );
++
++  LeaveCriticalSection( &This->lock );
++  return hr;
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.5.15, 3.1.5.20, 3.1.5.21, 3.1.5.23, 3.1.5.24: a
++ * group removed, a player added to or removed from a group, a shortcut added
++ * or removed by another machine. The change is applied as the local call
++ * would apply it, with the same system messages, and nothing is sent on.
++ * Unknown ids and repeats leave the message without effect. */
++static HRESULT DP_HandleGroupChange( IDirectPlayImpl *This, WORD command, const void *messageBody,
++                                     DWORD size )
++{
++  const DPSP_MSG_GROUPCHANGE *msg = messageBody;
++  struct GroupData *group;
++  struct PlayerList *plist;
++  BOOL added;
++
++  if ( size < sizeof( *msg ) )
++    return DPERR_GENERIC;
++
++  EnterCriticalSection( &This->lock );
++
++  if ( !This->dp2->bConnectionOpen )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++
++  group = msg->groupId == DPID_SYSTEM_GROUP ? NULL : DP_FindAnyGroup( This, msg->groupId );
++  switch ( command )
++  {
++    case DPMSGCMD_DELETEGROUP:
++      if ( group )
++        DP_RemoveGroup( This, group );
++      break;
++
++    case DPMSGCMD_ADDPLAYERTOGROUP:
++      if ( !group || !DP_FindPlayer( This, msg->playerId ) )
++        break;
++      DPQ_FIND_ENTRY( group->players, players, lpPData->dpid, ==, msg->playerId, plist );
++      if ( !plist )
++        DP_AddPlayerToGroup( This, msg->groupId, msg->playerId );
++      break;
++
++    case DPMSGCMD_DELETEPLAYERFROMGROUP:
++      if ( group )
++        DP_LeaveGroup( This, group, msg->playerId, 0 );
++      break;
++
++    case DPMSGCMD_ADDSHORTCUTTOGROUP:
++      DP_AddShortcut( This, msg->groupId, msg->playerId, &added );
++      break;
++
++    case DPMSGCMD_DELETEGROUPFROMGROUP:
++      DP_RemoveShortcut( This, msg->groupId, msg->playerId );
++      break;
++  }
++
++  LeaveCriticalSection( &This->lock );
++  return DP_OK;
++}
++
+ HRESULT DP_HandleMessage( IDirectPlayImpl *This, void *messageBody,
+         DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
+         void **lplpReply, DWORD *lpdwMsgSize )
+@@ -1244,6 +1581,7 @@
+       break;
+ 
+     case DPMSGCMD_REQUESTNEWPLAYERID:
++    case DPMSGCMD_REQUESTGROUPID:
+     {
+       LPCDPMSG_REQUESTNEWPLAYERID lpcMsg = messageBody;
+       const DPSESSIONDESC2 *session;
+@@ -1267,8 +1605,11 @@
+       session = This->dp2->lpSessionDesc;
+       disabled = ( lpcMsg->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) ? DPSESSION_JOINDISABLED
+                                                               : DPSESSION_NEWPLAYERSDISABLED;
+-      if ( ( session->dwFlags & disabled ) ||
+-           ( session->dwMaxPlayers && session->dwCurrentPlayers >= session->dwMaxPlayers ) )
++      /* [MC-DPL4CS] 1.3: groups can still be added when new players are
++       * disabled; groups do not count as players. */
++      if ( wCommandId == DPMSGCMD_REQUESTNEWPLAYERID &&
++           ( ( session->dwFlags & disabled ) ||
++             ( session->dwMaxPlayers && session->dwCurrentPlayers >= session->dwMaxPlayers ) ) )
+         result = DPERR_NONEWPLAYERS;
+       LeaveCriticalSection( &This->lock );
+ 
+@@ -1405,6 +1746,16 @@
+       return DP_HandleDeletePlayer( This, msg->playerId );
+     }
+ 
++    case DPMSGCMD_CREATEGROUP:
++      return DP_HandleCreateGroup( This, messageBody, dwMessageBodySize, messageHeader );
++
++    case DPMSGCMD_DELETEGROUP:
++    case DPMSGCMD_ADDPLAYERTOGROUP:
++    case DPMSGCMD_DELETEPLAYERFROMGROUP:
++    case DPMSGCMD_ADDSHORTCUTTOGROUP:
++    case DPMSGCMD_DELETEGROUPFROMGROUP:
++      return DP_HandleGroupChange( This, wCommandId, messageBody, dwMessageBodySize );
++
+     case DPMSGCMD_JUSTENVELOPE:
+       /* CiukiOS: nothing sends the "message to self" any more. */
+       break;
+@@ -2102,7 +2453,9 @@
+         DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay4( iface );
+-    HRESULT hr;
++    struct GroupData *gdata;
++    struct PlayerList *plist;
++    HRESULT hr = DP_OK;
+ 
+     TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, group, player );
+ 
+@@ -2111,6 +2464,23 @@
+ 
+     EnterCriticalSection( &This->lock );
+ 
++    /* CiukiOS: the system group is no application group; a player already in
++     * the group stays there once, without a message. */
++    if ( group == DPID_SYSTEM_GROUP )
++    {
++        LeaveCriticalSection( &This->lock );
++        return DPERR_INVALIDGROUP;
++    }
++    if ( ( gdata = DP_FindAnyGroup( This, group ) ) && DP_FindPlayer( This, player ) )
++    {
++        DPQ_FIND_ENTRY( gdata->players, players, lpPData->dpid, ==, player, plist );
++        if ( plist )
++        {
++            LeaveCriticalSection( &This->lock );
++            return DP_OK;
++        }
++    }
++
+     hr = DP_AddPlayerToGroup( This, group, player );
+     if ( FAILED( hr ) )
+     {
+@@ -2123,7 +2493,8 @@
+      * Also, if this event was the result of another machine sending it to us,
+      * don't bother rebroadcasting it.
+      */
+-    hr = DP_MSG_SendAddPlayerToGroup( This, DPID_ALLPLAYERS, player, group );
++    if ( This->dp2->bConnectionOpen )
++        hr = DP_MSG_SendAddPlayerToGroup( This, DPID_ALLPLAYERS, player, group );
+     if( FAILED( hr ) )
+     {
+         LeaveCriticalSection( &This->lock );
+@@ -2355,59 +2726,74 @@
+   return DP_OK;
+ }
+ 
+-/* This method assumes that all links to it are already deleted */
+-static void DP_DeleteGroup( IDirectPlayImpl *This, DPID dpid )
++static lpGroupData DP_FindAnyGroup( IDirectPlayImpl *This, DPID dpid )
+ {
+-  lpGroupList lpGList;
+-
+   TRACE( "(%p)->(0x%08lx)\n", This, dpid );
+ 
+-  DPQ_REMOVE_ENTRY( This->dp2->lpSysGroup->groups, groups, lpGData->dpid, ==, dpid, lpGList );
+-
+-  if( lpGList == NULL )
+-  {
+-    ERR( "DPID 0x%08lx not found\n", dpid );
+-    return;
+-  }
+-
+-  if( --(lpGList->lpGData->uRef) )
+-  {
+-    FIXME( "Why is this not the last reference to group?\n" );
+-    DebugBreak();
+-  }
+-
+-  /* Delete player */
+-  free( lpGList->lpGData->lpSPPlayerData );
+-  free( lpGList->lpGData->nameA );
+-  free( lpGList->lpGData->name );
+-  free( lpGList->lpGData );
+-
+-  /* Remove and Delete Player List object */
+-  free( lpGList );
++  /* CiukiOS: subgroups are found too, in their parents' lists. */
++  if( !This->dp2->lpSysGroup || dpid == DPID_SYSTEM_GROUP )
++    return This->dp2->lpSysGroup;
+ 
++  return DP_FindGroupIn( This->dp2->lpSysGroup, dpid );
+ }
+ 
+-static lpGroupData DP_FindAnyGroup( IDirectPlayImpl *This, DPID dpid )
++/* CiukiOS: CreateGroup and CreateGroupInGroup. A joined machine asks the
++ * session host for the id ([MC-DPL4CS] 3.1.4.6), the local players get
++ * DPSYS_CREATEPLAYERORGROUP and the other machines DPSP_MSG_CREATEGROUP. */
++static HRESULT DP_IF_CreateGroupEx( IDirectPlayImpl *This, DPID idParentGroup, DPID *lpidGroup,
++        DPNAME *lpGroupName, void *lpData, DWORD dwDataSize, DWORD dwFlags, BOOL bAnsi )
+ {
+-  lpGroupList lpGroups;
++  struct GroupData *group;
++  BOOL request;
++  HRESULT hr;
+ 
+-  TRACE( "(%p)->(0x%08lx)\n", This, dpid );
++  if( This->dp2->connectionInitialized == NO_PROVIDER )
++    return DPERR_UNINITIALIZED;
+ 
+-  if( dpid == DPID_SYSTEM_GROUP )
++  EnterCriticalSection( &This->lock );
++  if( !DP_FindAnyGroup( This, idParentGroup ) )
+   {
+-    return This->dp2->lpSysGroup;
++    LeaveCriticalSection( &This->lock );
++    return DPERR_INVALIDGROUP;
++  }
++  request = This->dp2->bConnectionOpen && !This->dp2->bHostInterface;
++  LeaveCriticalSection( &This->lock );
++
++  if( request )
++  {
++    hr = DP_MSG_SendRequestGroupId( This, DPLAYI_PLAYER_PLAYERLOCAL, lpidGroup );
++    if( FAILED( hr ) )
++      return hr;
+   }
+   else
++    *lpidGroup = DP_NextObjectId();
++
++  EnterCriticalSection( &This->lock );
++
++  if( !DP_FindAnyGroup( This, idParentGroup ) )
+   {
+-    DPQ_FIND_ENTRY( This->dp2->lpSysGroup->groups, groups, lpGData->dpid, ==, dpid, lpGroups );
++    LeaveCriticalSection( &This->lock );
++    return DPERR_INVALIDGROUP;
+   }
+ 
+-  if( lpGroups == NULL )
++  hr = DP_CreateGroup( This, NULL, lpidGroup, lpGroupName, lpData, dwDataSize,
++                       ( dwFlags & ( DPGROUP_STAGINGAREA | DPGROUP_HIDDEN ) ) | DPGROUP_LOCAL,
++                       idParentGroup, bAnsi );
++  if( FAILED( hr ) )
+   {
+-    return NULL;
++    LeaveCriticalSection( &This->lock );
++    return hr;
+   }
+ 
+-  return lpGroups->lpGData;
++  group = DP_FindAnyGroup( This, *lpidGroup );
++  DP_AnnounceGroup( This, group );
++  if( This->dp2->bConnectionOpen )
++    DP_MSG_SendCreateGroup( This, group->dpid, group->dwFlags, group->name, group->lpRemoteData,
++                            group->dwRemoteDataSize, idParentGroup );
++
++  LeaveCriticalSection( &This->lock );
++
++  return DP_OK;
+ }
+ 
+ static HRESULT DP_IF_CreateGroup( IDirectPlayImpl *This, void *lpMsgHdr, DPID *lpidGroup,
+@@ -2424,63 +2810,18 @@
+     return DPERR_UNINITIALIZED;
+   }
+ 
+-  EnterCriticalSection( &This->lock );
+-
+-  /* If the name is not specified, we must provide one */
+-  if( DPID_UNKNOWN == *lpidGroup )
+-  {
+-    /* If we are the name server, we decide on the group ids. If not, we
+-     * must ask for one before attempting a creation.
+-     */
+-    if( This->dp2->bHostInterface )
+-    {
+-      *lpidGroup = DP_NextObjectId();
+-    }
+-    else
+-    {
+-      *lpidGroup = DP_GetRemoteNextObjectId();
+-    }
+-  }
+-
+-  hr = DP_CreateGroup( This, lpMsgHdr, lpidGroup, lpGroupName, lpData, dwDataSize, dwFlags,
+-                       DPID_NOPARENT_GROUP, bAnsi );
+-
+-  if( FAILED( hr ) )
++  /* CiukiOS: the system group, from Open, is only created here. */
++  if( DPID_SYSTEM_GROUP == *lpidGroup )
+   {
++    EnterCriticalSection( &This->lock );
++    hr = DP_CreateGroup( This, lpMsgHdr, lpidGroup, lpGroupName, lpData, dwDataSize, dwFlags,
++                         DPID_NOPARENT_GROUP, bAnsi );
+     LeaveCriticalSection( &This->lock );
+     return hr;
+   }
+ 
+-  /* Inform all other peers of the creation of a new group. If there are
+-   * no peers keep this event quiet.
+-   * Also if this message was sent to us, don't rebroadcast.
+-   */
+-  if( ( lpMsgHdr == NULL ) &&
+-      This->dp2->lpSessionDesc &&
+-      ( This->dp2->lpSessionDesc->dwFlags & DPSESSION_MULTICASTSERVER ) )
+-  {
+-    DPMSG_CREATEPLAYERORGROUP msg;
+-    msg.dwType = DPSYS_CREATEPLAYERORGROUP;
+-
+-    msg.dwPlayerType     = DPPLAYERTYPE_GROUP;
+-    msg.dpId             = *lpidGroup;
+-    msg.dwCurrentPlayers = 0; /* FIXME: Incorrect? */
+-    msg.lpData           = lpData;
+-    msg.dwDataSize       = dwDataSize;
+-    msg.dpnName          = *lpGroupName;
+-    msg.dpIdParent       = DPID_NOPARENT_GROUP;
+-    msg.dwFlags          = DPMSG_CREATEGROUP_DWFLAGS( dwFlags );
+-
+-    /* FIXME: Correct to just use send effectively? */
+-    /* FIXME: Should size include data w/ message or just message "header" */
+-    /* FIXME: Check return code */
+-    IDirectPlayX_SendEx( &This->IDirectPlay4_iface, DPID_SERVERPLAYER, DPID_ALLPLAYERS, 0, &msg,
+-            sizeof( msg ), 0, 0, NULL, NULL );
+-  }
+-
+-  LeaveCriticalSection( &This->lock );
+-
+-  return DP_OK;
++  return DP_IF_CreateGroupEx( This, DPID_NOPARENT_GROUP, lpidGroup, lpGroupName, lpData,
++                              dwDataSize, dwFlags, bAnsi );
+ }
+ 
+ static HRESULT WINAPI IDirectPlay2AImpl_CreateGroup( IDirectPlay2A *iface, DPID *lpidGroup,
+@@ -3081,13 +3422,6 @@
+                            lpData, dwDataSize, dwFlags, FALSE );
+ }
+ 
+-static DPID DP_GetRemoteNextObjectId(void)
+-{
+-  FIXME( ":stub\n" );
+-
+-  /* Hack solution */
+-  return DP_NextObjectId();
+-}
+ 
+ static HRESULT WINAPI IDirectPlay2AImpl_DeletePlayerFromGroup( IDirectPlay2A *iface, DPID group,
+         DPID player )
+@@ -3128,17 +3462,17 @@
+         DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay4( iface );
+-    HRESULT hr = DP_OK;
+-
+     lpGroupData  gdata;
+-    lpPlayerList plist;
+ 
+     TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, group, player );
+ 
++    if ( This->dp2->connectionInitialized == NO_PROVIDER )
++        return DPERR_UNINITIALIZED;
++
+     EnterCriticalSection( &This->lock );
+ 
+     /* Find the group */
+-    if ( ( gdata = DP_FindAnyGroup( This, group ) ) == NULL )
++    if ( group == DPID_SYSTEM_GROUP || ( gdata = DP_FindAnyGroup( This, group ) ) == NULL )
+     {
+         LeaveCriticalSection( &This->lock );
+         return DPERR_INVALIDGROUP;
+@@ -3151,125 +3485,69 @@
+         return DPERR_INVALIDPLAYER;
+     }
+ 
+-    /* Remove the player shortcut from the group */
+-    DPQ_REMOVE_ENTRY( gdata->players, players, lpPData->dpid, ==, player, plist );
+-
+-    if ( !plist )
++    /* CiukiOS: every local player, the removed one too, gets the system
++     * message; the other machines get DPSP_MSG_DELETEPLAYERFROMGROUP
++     * ([MC-DPL4CS] 3.1.4.13). */
++    if ( !DP_LeaveGroup( This, gdata, player, 0 ) )
+     {
+         LeaveCriticalSection( &This->lock );
+         return DPERR_INVALIDPLAYER;
+     }
+ 
+-    /* One less reference */
+-    plist->lpPData->uRef--;
+-
+-    /* Delete the Player List element */
+-    free( plist );
+-
+-    /* Inform the SP if they care */
+-    if ( This->dp2->spData.lpCB->RemovePlayerFromGroup )
+-    {
+-        DPSP_REMOVEPLAYERFROMGROUPDATA data;
+-
+-        TRACE( "Calling SP RemovePlayerFromGroup\n" );
+-        data.idPlayer = player;
+-        data.idGroup = group;
+-        data.lpISP = This->dp2->spData.lpISP;
+-        hr = (*This->dp2->spData.lpCB->RemovePlayerFromGroup)( &data );
+-    }
+-
+-    /* Need to send a DELETEPLAYERFROMGROUP message */
+-    FIXME( "Need to send a message\n" );
++    if ( This->dp2->bConnectionOpen )
++        DP_MSG_SendGroupChange( This, DPMSGCMD_DELETEPLAYERFROMGROUP, player, group );
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+-    return hr;
+-}
+-
+-typedef struct _DPRGOPContext
+-{
+-  IDirectPlayImpl   *This;
+-  BOOL              bAnsi;
+-  DPID              idGroup;
+-} DPRGOPContext, *lpDPRGOPContext;
+-
+-static BOOL CALLBACK
+-cbRemoveGroupOrPlayer(
+-    DPID            dpId,
+-    DWORD           dwPlayerType,
+-    LPCDPNAME       lpName,
+-    DWORD           dwFlags,
+-    LPVOID          lpContext )
+-{
+-  lpDPRGOPContext lpCtxt = (lpDPRGOPContext)lpContext;
+-
+-  TRACE( "Removing element:0x%08lx (type:0x%08lx) from element:0x%08lx\n",
+-           dpId, dwPlayerType, lpCtxt->idGroup );
+-
+-  if( dwPlayerType == DPPLAYERTYPE_GROUP )
+-  {
+-    if ( FAILED( IDirectPlayX_DeleteGroupFromGroup( &lpCtxt->This->IDirectPlay4_iface,
+-                    lpCtxt->idGroup, dpId ) ) )
+-      ERR( "Unable to delete group 0x%08lx from group 0x%08lx\n", dpId, lpCtxt->idGroup );
+-  }
+-  else if ( FAILED( IDirectPlayX_DeletePlayerFromGroup( &lpCtxt->This->IDirectPlay4_iface,
+-                                                        lpCtxt->idGroup, dpId ) ) )
+-      ERR( "Unable to delete player 0x%08lx from grp 0x%08lx\n", dpId, lpCtxt->idGroup );
+-
+-  return TRUE; /* Continue enumeration */
++    return DP_OK;
+ }
+ 
+ static HRESULT DP_IF_DestroyGroup( IDirectPlayImpl *This, void *lpMsgHdr, DPID idGroup, BOOL bAnsi )
+ {
+   lpGroupData lpGData;
+-  DPRGOPContext context;
+ 
+-  FIXME( "(%p)->(%p,0x%08lx,%u): semi stub\n",
+-         This, lpMsgHdr, idGroup, bAnsi );
++  TRACE( "(%p)->(%p,0x%08lx,%u)\n", This, lpMsgHdr, idGroup, bAnsi );
+ 
+   EnterCriticalSection( &This->lock );
+ 
+-  /* Find the group */
+-  if( ( lpGData = DP_FindAnyGroup( This, idGroup ) ) == NULL )
++  /* CiukiOS: Open removes its system group after a failure; nothing else is
++   * in it then. */
++  if( idGroup == DPID_SYSTEM_GROUP )
+   {
++    lpGData = This->dp2->lpSysGroup;
++    if( lpGData && DPQ_IS_EMPTY( lpGData->players ) && DPQ_IS_EMPTY( lpGData->groups ) )
++    {
++      if( This->dp2->spData.lpCB->DeleteGroup )
++      {
++        DPSP_DELETEGROUPDATA data;
++        data.idGroup = DPID_SYSTEM_GROUP;
++        data.dwFlags = 0;
++        data.lpISP   = This->dp2->spData.lpISP;
++        (*This->dp2->spData.lpCB->DeleteGroup)( &data );
++      }
++      This->dp2->lpSysGroup = NULL;
++      free( lpGData->lpRemoteData );
++      free( lpGData->lpSPPlayerData );
++      free( lpGData->nameA );
++      free( lpGData->name );
++      free( lpGData );
++    }
+     LeaveCriticalSection( &This->lock );
+-    return DPERR_INVALIDPLAYER; /* yes player */
++    return DP_OK;
+   }
+ 
+-  context.This    = This;
+-  context.bAnsi   = bAnsi;
+-  context.idGroup = idGroup;
+-
+-  /* Remove all players that this group has */
+-  IDirectPlayX_EnumGroupPlayers( &This->IDirectPlay4_iface, idGroup, NULL, cbRemoveGroupOrPlayer,
+-          &context, 0 );
+-
+-  /* Remove all links to groups that this group has since this is dp3 */
+-  IDirectPlayX_EnumGroupsInGroup( &This->IDirectPlay4_iface, idGroup, NULL, cbRemoveGroupOrPlayer,
+-          (void*)&context, 0 );
+-
+-  /* Remove this group from the parent group - if it has one */
+-  if( ( idGroup != DPID_SYSTEM_GROUP ) && ( lpGData->parent != DPID_SYSTEM_GROUP ) )
+-    IDirectPlayX_DeleteGroupFromGroup( &This->IDirectPlay4_iface, lpGData->parent, idGroup );
+-
+-  /* Now delete this group data and list from the system group */
+-  DP_DeleteGroup( This, idGroup );
+-
+-  /* Let the SP know that we've destroyed this group */
+-  if( This->dp2->spData.lpCB->DeleteGroup )
++  /* Find the group */
++  if( ( lpGData = DP_FindAnyGroup( This, idGroup ) ) == NULL )
+   {
+-    DPSP_DELETEGROUPDATA data;
+-
+-    FIXME( "data.dwFlags is incorrect\n" );
+-
+-    data.idGroup = idGroup;
+-    data.dwFlags = 0;
+-    data.lpISP   = This->dp2->spData.lpISP;
+-
+-    (*This->dp2->spData.lpCB->DeleteGroup)( &data );
++    LeaveCriticalSection( &This->lock );
++    return DPERR_INVALIDPLAYER; /* yes player */
+   }
+ 
+-  FIXME( "Send out a DESTORYPLAYERORGROUP message\n" );
++  /* CiukiOS: any application may destroy any group (DirectX SDK); the other
++   * machines get DPSP_MSG_DELETEGROUP ([MC-DPL4CS] 3.1.4.7). */
++  DP_RemoveGroup( This, lpGData );
++  if( This->dp2->bConnectionOpen && !lpMsgHdr )
++    DP_MSG_SendGroupChange( This, DPMSGCMD_DELETEGROUP, 0, idGroup );
+ 
+   LeaveCriticalSection( &This->lock );
+ 
+@@ -5410,8 +5688,8 @@
+         DPID group )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay4( iface );
+-    lpGroupData gdata;
+-    lpGroupList glist;
++    BOOL added;
++    HRESULT hr;
+ 
+     TRACE( "(%p)->(0x%08lx,0x%08lx)\n", This, parent, group );
+ 
+@@ -5420,93 +5698,31 @@
+ 
+     EnterCriticalSection( &This->lock );
+ 
+-    if ( !DP_FindAnyGroup(This, parent ) )
+-    {
+-        LeaveCriticalSection( &This->lock );
+-        return DPERR_INVALIDGROUP;
+-    }
+-
+-    if ( ( gdata = DP_FindAnyGroup(This, group ) ) == NULL )
+-    {
+-        LeaveCriticalSection( &This->lock );
+-        return DPERR_INVALIDGROUP;
+-    }
+-
+-    /* Create a player list (ie "shortcut" ) */
+-    glist = calloc( 1, sizeof( *glist ) );
+-    if ( !glist )
+-    {
+-        LeaveCriticalSection( &This->lock );
+-        return DPERR_CANTADDPLAYER;
+-    }
+-
+-    /* Add the shortcut */
+-    gdata->uRef++;
+-    glist->lpGData = gdata;
+-
+-    /* Add the player to the list of players for this group */
+-    DPQ_INSERT( gdata->groups, glist, groups );
+-
+-    /* Send a ADDGROUPTOGROUP message */
+-    FIXME( "Not sending message\n" );
++    /* CiukiOS: the shortcut goes into the parent group ([MC-DPL4CS]
++     * 3.1.4.14), and to the other machines. */
++    hr = DP_AddShortcut( This, parent, group, &added );
++    if ( SUCCEEDED( hr ) && added && This->dp2->bConnectionOpen )
++        DP_MSG_SendGroupChange( This, DPMSGCMD_ADDSHORTCUTTOGROUP, group, parent );
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+-    return DP_OK;
++    return hr;
+ }
+ 
+ static HRESULT DP_IF_CreateGroupInGroup( IDirectPlayImpl *This, void *lpMsgHdr, DPID idParentGroup,
+         DPID *lpidGroup, DPNAME *lpGroupName, void *lpData, DWORD dwDataSize, DWORD dwFlags,
+         BOOL bAnsi )
+ {
+-  HRESULT hr;
+-
+   TRACE( "(%p)->(0x%08lx,%p,%p,%p,0x%08lx,0x%08lx,%u)\n",
+          This, idParentGroup, lpidGroup, lpGroupName, lpData,
+          dwDataSize, dwFlags, bAnsi );
+ 
+-  if( This->dp2->connectionInitialized == NO_PROVIDER )
+-  {
+-    return DPERR_UNINITIALIZED;
+-  }
+-
+-  EnterCriticalSection( &This->lock );
+-
+-  hr = DP_CreateGroup(This, lpMsgHdr, lpidGroup, lpGroupName, lpData, dwDataSize, dwFlags,
+-                      idParentGroup, bAnsi );
+-
+-  if( FAILED( hr ) )
+-  {
+-    LeaveCriticalSection( &This->lock );
+-    return hr;
+-  }
+-
+-  /* Inform all other peers of the creation of a new group. If there are
+-   * no peers keep this quiet.
+-   */
+-  if( This->dp2->lpSessionDesc &&
+-      ( This->dp2->lpSessionDesc->dwFlags & DPSESSION_MULTICASTSERVER ) )
+-  {
+-    DPMSG_CREATEPLAYERORGROUP msg;
+-
+-    msg.dwType = DPSYS_CREATEPLAYERORGROUP;
+-    msg.dwPlayerType = DPPLAYERTYPE_GROUP;
+-    msg.dpId = *lpidGroup;
+-    msg.dwCurrentPlayers = idParentGroup; /* FIXME: Incorrect? */
+-    msg.lpData = lpData;
+-    msg.dwDataSize = dwDataSize;
+-    msg.dpnName = *lpGroupName;
+-
+-    /* FIXME: Correct to just use send effectively? */
+-    /* FIXME: Should size include data w/ message or just message "header" */
+-    /* FIXME: Check return code */
+-    IDirectPlayX_SendEx( &This->IDirectPlay4_iface, DPID_SERVERPLAYER, DPID_ALLPLAYERS, 0, &msg,
+-            sizeof( msg ), 0, 0, NULL, NULL );
+-  }
+-
+-  LeaveCriticalSection( &This->lock );
++  /* CiukiOS: the parent must be an application group. */
++  if( idParentGroup == DPID_SYSTEM_GROUP )
++    return DPERR_INVALIDGROUP;
+ 
+-  return DP_OK;
++  return DP_IF_CreateGroupEx( This, idParentGroup, lpidGroup, lpGroupName, lpData, dwDataSize,
++                              dwFlags, bAnsi );
+ }
+ 
+ static HRESULT WINAPI IDirectPlay3AImpl_CreateGroupInGroup( IDirectPlay3A *iface, DPID parent,
+@@ -5573,41 +5789,23 @@
+         DPID group )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay4( iface );
+-    lpGroupList glist;
+-    lpGroupData parentdata;
++    HRESULT hr;
+ 
+     TRACE("(%p)->(0x%08lx,0x%08lx)\n", This, parent, group );
+ 
+-    EnterCriticalSection( &This->lock );
+-
+-    /* Is the parent group valid? */
+-    if ( ( parentdata = DP_FindAnyGroup(This, parent ) ) == NULL )
+-    {
+-        LeaveCriticalSection( &This->lock );
+-        return DPERR_INVALIDGROUP;
+-    }
+-
+-    /* Remove the group from the parent group queue */
+-    DPQ_REMOVE_ENTRY( parentdata->groups, groups, lpGData->dpid, ==, group, glist );
+-
+-    if ( glist == NULL )
+-    {
+-        LeaveCriticalSection( &This->lock );
+-        return DPERR_INVALIDGROUP;
+-    }
+-
+-    /* Decrement the ref count */
+-    glist->lpGData->uRef--;
++    if ( This->dp2->connectionInitialized == NO_PROVIDER )
++        return DPERR_UNINITIALIZED;
+ 
+-    /* Free up the list item */
+-    free( glist );
++    EnterCriticalSection( &This->lock );
+ 
+-    /* Should send a DELETEGROUPFROMGROUP message */
+-    FIXME( "message not sent\n" );
++    /* CiukiOS: [MC-DPL4CS] 3.1.4.15 */
++    hr = DP_RemoveShortcut( This, parent, group );
++    if ( SUCCEEDED( hr ) && This->dp2->bConnectionOpen )
++        DP_MSG_SendGroupChange( This, DPMSGCMD_DELETEGROUPFROMGROUP, group, parent );
+ 
+     LeaveCriticalSection( &This->lock );
+ 
+-    return DP_OK;
++    return hr;
+ }
+ 
+ static BOOL DP_BuildSPCompoundAddr( LPGUID lpcSpGuid, LPVOID* lplpAddrBuf,
+@@ -6050,6 +6248,9 @@
+         groupFlags = glist->lpGData->dwFlags;
+         groupFlags &= ~(DPENUMGROUPS_LOCAL | DPLAYI_GROUP_DPLAYOWNS);
+         groupFlags |= flags;
++        /* CiukiOS: Wine's test_EnumGroupsInGroup, run on Windows */
++        if ( !DP_IsSubgroup( gdata, glist->lpGData ) )
++            groupFlags |= DPENUMGROUPS_SHORTCUT;
+ 
+         if ( !(*enumplayercb)( glist->lpGData->dpid, DPPLAYERTYPE_GROUP,
+                     ansi ? glist->lpGData->nameA : glist->lpGData->name, groupFlags, context ) )
+--- a/dlls/dplayx/dplay_global.h
++++ b/dlls/dplayx/dplay_global.h
+@@ -243,6 +243,7 @@
+                         const DPNAME *lpName, void *data, DWORD dataSize, DWORD dwFlags,
+                         DPID idParent, BOOL bAnsi );
+ HRESULT DP_AddPlayerToGroup( IDirectPlayImpl *This, DPID group, DPID player );
++HRESULT DP_AddShortcut( IDirectPlayImpl *This, DPID parentId, DPID groupId, BOOL *added );
+ 
+ void DP_FreeConnections(void);
+ 
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -177,7 +177,10 @@
+   return size;
+ }
+ 
+-HRESULT DP_MSG_SendRequestPlayerId( IDirectPlayImpl *This, DWORD dwFlags, DPID *lpdpidAllocatedId )
++/* CiukiOS: [MC-DPL4CS] 2.2.49 REQUESTPLAYERID and 2.2.48 REQUESTGROUPID share
++ * one layout and are both answered by DPSP_MSG_REQUESTPLAYERREPLY. */
++static HRESULT DP_MSG_SendRequestId( IDirectPlayImpl *This, WORD command, DWORD dwFlags,
++                                     DPID *lpdpidAllocatedId )
+ {
+   LPVOID                     lpMsg;
+   void                      *msgHeader;
+@@ -187,7 +190,7 @@
+ 
+   /* Compose dplay message envelope */
+   msgBody.envelope.dwMagic    = DPMSGMAGIC_DPLAYMSG;
+-  msgBody.envelope.wCommandId = DPMSGCMD_REQUESTNEWPLAYERID;
++  msgBody.envelope.wCommandId = command;
+   msgBody.envelope.wVersion   = DPMSGVER_DP6;
+ 
+   /* Compose the body of the message */
+@@ -251,6 +254,17 @@
+   return hr;
+ }
+ 
++HRESULT DP_MSG_SendRequestPlayerId( IDirectPlayImpl *This, DWORD dwFlags, DPID *lpdpidAllocatedId )
++{
++  return DP_MSG_SendRequestId( This, DPMSGCMD_REQUESTNEWPLAYERID, dwFlags, lpdpidAllocatedId );
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.4.6, a group id comes from the session host. */
++HRESULT DP_MSG_SendRequestGroupId( IDirectPlayImpl *This, DWORD flags, DPID *id )
++{
++  return DP_MSG_SendRequestId( This, DPMSGCMD_REQUESTGROUPID, flags, id );
++}
++
+ static HRESULT DP_MSG_ReadString( char *data, DWORD *inoutOffset, DWORD maxSize, WCHAR **string )
+ {
+     DWORD offset = *inoutOffset;
+@@ -661,6 +675,26 @@
+           }
+         }
+       }
++      /* CiukiOS: [MC-DPL4CS] 2.2.53, the groups holding shortcuts follow the
++       * groups, each with the ids of the groups it has shortcuts to. */
++      for( i = 0; i < enumPlayersReply->shortcutCount; ++i )
++      {
++        DPPLAYERINFO playerInfo;
++        DWORD j;
++        BOOL added;
++
++        hr = DP_MSG_ReadSuperPackedPlayer( (char *) enumPlayersReply, &offset, dwMsgSize,
++                                           &playerInfo );
++        if( FAILED( hr ) )
++        {
++          free( msgHeader );
++          free( lpMsg );
++          return hr;
++        }
++
++        for( j = 0; j < playerInfo.shortcutCount; ++j )
++          DP_AddShortcut( This, playerInfo.id, playerInfo.shortcutIds[ j ], &added );
++      }
+     }
+     else if( envelope->wCommandId == DPMSGCMD_GETNAMETABLEREPLY )
+     {
+@@ -852,6 +886,129 @@
+   sendData.idPlayerFrom = This->dp2->systemPlayerId;
+   sendData.lpSendBuffers = buffers;
+   sendData.cBuffers = ARRAYSIZE( buffers );
++  sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
++  sendData.dwPriority = 0;
++  sendData.dwTimeout = 0;
++  sendData.lpDPContext = NULL;
++  sendData.lpdwSPMsgID = NULL;
++
++  hr = (*This->dp2->spData.lpCB->SendToGroupEx)( &sendData );
++  if( FAILED( hr ) )
++  {
++    ERR( "SendToGroupEx failed: %s\n", DPLAYX_HresultToString( hr ) );
++    return hr;
++  }
++
++  return DP_OK;
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.4.7, 3.1.4.12-3.1.4.15: a group membership or
++ * shortcut change, or a removed group, goes to every joined machine; no reply
++ * is expected. playerId is the player or the child group, groupId the group or
++ * the parent group (2.2.12, 2.2.13, 2.2.23, 2.2.24, 2.2.26). */
++HRESULT DP_MSG_SendGroupChange( IDirectPlayImpl *This, WORD command, DPID playerId, DPID groupId )
++{
++  DPSP_SENDTOGROUPEXDATA sendData;
++  DPSP_MSG_GROUPCHANGE msg;
++  SGBUFFER buffers[ 2 ] = { 0 };
++  HRESULT hr;
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = command;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.toId = 0;
++  msg.playerId = playerId;
++  msg.groupId = groupId;
++  msg.createOffset = 0;
++  msg.passwordOffset = 0;
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 0 ].pData = NULL;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++
++  sendData.lpISP = This->dp2->spData.lpISP;
++  sendData.dwFlags = DPSEND_GUARANTEED;
++  sendData.idGroupTo = DPID_ALLPLAYERS;
++  sendData.idPlayerFrom = This->dp2->systemPlayerId;
++  sendData.lpSendBuffers = buffers;
++  sendData.cBuffers = ARRAYSIZE( buffers );
++  sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
++  sendData.dwPriority = 0;
++  sendData.dwTimeout = 0;
++  sendData.lpDPContext = NULL;
++  sendData.lpdwSPMsgID = NULL;
++
++  hr = (*This->dp2->spData.lpCB->SendToGroupEx)( &sendData );
++  if( FAILED( hr ) )
++  {
++    ERR( "SendToGroupEx failed: %s\n", DPLAYX_HresultToString( hr ) );
++    return hr;
++  }
++
++  return DP_OK;
++}
++
++/* CiukiOS: [MC-DPL4CS] 2.2.20 DPSP_MSG_CREATEGROUP: the new group as a
++ * DPLAYI_PACKEDPLAYER (2.2.2) at offset 28, with its parent group (0 for a
++ * top-level group), sent to every joined machine. */
++HRESULT DP_MSG_SendCreateGroup( IDirectPlayImpl *This, DPID id, DWORD flags, const DPNAME *name,
++                                const void *data, DWORD dataSize, DPID parentId )
++{
++  DPSP_SENDTOGROUPEXDATA sendData;
++  DPLAYI_PACKEDPLAYER groupInfo;
++  SGBUFFER buffers[ 6 ] = { 0 };
++  DWORD shortNameLength = 0;
++  DWORD longNameLength = 0;
++  DPSP_MSG_GROUPCHANGE msg;
++  HRESULT hr;
++
++  if ( name && name->lpszShortName )
++    shortNameLength = ( lstrlenW( name->lpszShortName ) + 1 ) * sizeof( WCHAR );
++  if ( name && name->lpszLongName )
++    longNameLength = ( lstrlenW( name->lpszLongName ) + 1 ) * sizeof( WCHAR );
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_CREATEGROUP;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.toId = 0;
++  msg.playerId = id;
++  msg.groupId = 0;
++  msg.createOffset = sizeof( msg );
++  msg.passwordOffset = 0;
++
++  groupInfo.size = sizeof( DPLAYI_PACKEDPLAYER ) + shortNameLength + longNameLength + dataSize;
++  groupInfo.flags = flags;
++  groupInfo.id = id;
++  groupInfo.shortNameLength = shortNameLength;
++  groupInfo.longNameLength = longNameLength;
++  groupInfo.spDataLength = 0;
++  groupInfo.playerDataLength = dataSize;
++  groupInfo.playerCount = 0;
++  groupInfo.systemPlayerId = This->dp2->systemPlayerId;
++  groupInfo.fixedSize = sizeof( DPLAYI_PACKEDPLAYER );
++  groupInfo.version = DPMSGVER_DP6;
++  groupInfo.parentId = parentId;
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 0 ].pData = NULL;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++  buffers[ 2 ].len = sizeof( groupInfo );
++  buffers[ 2 ].pData = (UCHAR *)&groupInfo;
++  buffers[ 3 ].len = shortNameLength;
++  buffers[ 3 ].pData = shortNameLength ? (UCHAR *)name->lpszShortName : NULL;
++  buffers[ 4 ].len = longNameLength;
++  buffers[ 4 ].pData = longNameLength ? (UCHAR *)name->lpszLongName : NULL;
++  buffers[ 5 ].len = dataSize;
++  buffers[ 5 ].pData = (UCHAR *)data;
++
++  sendData.lpISP = This->dp2->spData.lpISP;
++  sendData.dwFlags = DPSEND_GUARANTEED;
++  sendData.idGroupTo = DPID_ALLPLAYERS;
++  sendData.idPlayerFrom = This->dp2->systemPlayerId;
++  sendData.lpSendBuffers = buffers;
++  sendData.cBuffers = ARRAYSIZE( buffers );
+   sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
+   sendData.dwPriority = 0;
+   sendData.dwTimeout = 0;
+--- a/dlls/dplayx/dplayx_messages.h
++++ b/dlls/dplayx/dplayx_messages.h
+@@ -61,6 +61,10 @@
+ HRESULT DP_MSG_SendPingReply( IDirectPlayImpl *This, DPID toId, DPID fromId, DWORD tickCount );
+ HRESULT DP_MSG_SendAddForwardAck( IDirectPlayImpl *This, DPID id );
+ HRESULT DP_MSG_SendDeletePlayer( IDirectPlayImpl *This, DPID toId, DPID playerId );
++HRESULT DP_MSG_SendRequestGroupId( IDirectPlayImpl *This, DWORD flags, DPID *id );
++HRESULT DP_MSG_SendCreateGroup( IDirectPlayImpl *This, DPID id, DWORD flags, const DPNAME *name,
++                                const void *data, DWORD dataSize, DPID parentId );
++HRESULT DP_MSG_SendGroupChange( IDirectPlayImpl *This, WORD command, DPID playerId, DPID groupId );
+ 
+ void DP_MSG_ReplyReceived( IDirectPlayImpl *This, WORD wCommandId,
+                            LPCVOID lpMsgBody, DWORD dwMsgBodySize,
+@@ -98,14 +102,17 @@
+ #define DPMSGCMD_GETNAMETABLEREPLY    3  /* Contains all existing players in session */
+ 
+ #define DPMSGCMD_REQUESTNEWPLAYERID   5
++#define DPMSGCMD_REQUESTGROUPID       6 /* [MC-DPL4CS] 2.2.48 */
+ 
+ #define DPMSGCMD_NEWPLAYERIDREPLY     7
+ #define DPMSGCMD_CREATESESSION        8 /* Might be a create nameserver or new player msg */
+ #define DPMSGCMD_CREATENEWPLAYER      9
++#define DPMSGCMD_CREATEGROUP          9 /* [MC-DPL4CS] 2.2.20 */
+ #define DPMSGCMD_SYSTEMMESSAGE        10
+ #define DPMSGCMD_DELETEPLAYER         11
+ #define DPMSGCMD_DELETEGROUP          12
+ #define DPMSGCMD_ADDPLAYERTOGROUP     13
++#define DPMSGCMD_DELETEPLAYERFROMGROUP 14 /* [MC-DPL4CS] 2.2.26 */
+ 
+ #define DPMSGCMD_GROUPDATACHANGED     17
+ 
+@@ -116,6 +123,8 @@
+ 
+ #define DPMSGCMD_FORWARDADDPLAYERNACK 36
+ 
++#define DPMSGCMD_ADDSHORTCUTTOGROUP   39 /* [MC-DPL4CS] 2.2.13 */
++#define DPMSGCMD_DELETEGROUPFROMGROUP 40 /* [MC-DPL4CS] 2.2.24 */
+ #define DPMSGCMD_SUPERENUMPLAYERSREPLY 41
+ 
+ #define DPMSGCMD_ADDFORWARD           46
+@@ -264,6 +273,12 @@
+   DWORD passwordOffset;
+ } DPSP_MSG_DELETEPLAYER;
+ 
++/* [MC-DPL4CS] 2.2.12 ADDPLAYERTOGROUP, 2.2.23 DELETEGROUP, 2.2.26
++ * DELETEPLAYERFROMGROUP; 2.2.13 ADDSHORTCUTTOGROUP and 2.2.24
++ * DELETEGROUPFROMGROUP carry the child group in playerId and the parent in
++ * groupId. 2.2.20 CREATEGROUP adds a DPLAYI_PACKEDPLAYER at createOffset. */
++typedef DPSP_MSG_DELETEPLAYER DPSP_MSG_GROUPCHANGE;
++
+ typedef struct tagDPMSG_FORWARDADDPLAYER
+ {
+   DPMSG_SENDENVELOPE envelope;

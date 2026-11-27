@@ -12,6 +12,8 @@
 #define DOS_FILE_WAITS 16u
 #define DOS_FILE_DEVICES 22u
 #define DOS_FILE_BUDGET_US 2000000u
+#define DOS_FILE_WRITE_BUDGET_US 30000000u
+#define DOS_FILE_WRITE_LIMIT_US 600000000u
 #define DOS_FILE_FCBS 32u
 struct dos_file_far { uint16_t off, seg; };
 struct dos_file_frame {
@@ -45,6 +47,9 @@ struct dos_file_ops {
     /* Optional notification after PSP removal is validated and irreversible,
      * before releasing files or mirroring the parent can report an error. */
     void (*process_exit)(void *,uint16_t);
+    /* fx-l10n: the guest's country, 1 (United States) or 39 (Italy); the
+     * NLS service uses that country's package: 001/437 or 039/850. */
+    uint16_t country;
 };
 struct dos_file_binding {
     struct dos_file_far sda, lists, sft, indos;
@@ -83,7 +88,9 @@ struct dos_file_description {
 };
 struct dos_file_device { char name[9]; struct dos_file_far header; uint16_t info; bool used; };
 /* FCB cursors own mutable positions; handle authorities admit copied DTAs. */
-struct dos_file_cursor { bool used,fcb; uint32_t id,nonce; uint16_t psp; uint8_t drive;
+/* lfn: a Windows 9x 714Eh/714Fh/71A1h search owned by an explicit handle
+ * (never a DTA); required is its CH attribute mask. Host (Win16) origin only. */
+struct dos_file_cursor { bool used,fcb,lfn; uint32_t id,nonce; uint16_t psp,handle; uint8_t drive,required;
     struct vfs_find find; struct vfs_table *table; };
 struct dos_file_trace {
     struct dos_file_frame frame;
@@ -106,6 +113,7 @@ struct dos_file {
     uint64_t sequence,request_sequence,deadline,token,request_wall,request_monitor;
     enum dos_file_origin origin; uint8_t vector,request_indos;
     uint32_t transferred,search_sequence,temp_sequence;
+    uint16_t lfn_next; /* last 714Eh search handle issued (never 0 or FFFFh) */
     struct dos_file_frame pending,callback;
     struct vfs_request request;
     struct vfs_wait_info wait;
@@ -120,6 +128,9 @@ struct dos_file {
     unsigned trace_head,trace_count; uint32_t dropped;
     struct dos_file_observer observer[DOS_FILE_OBSERVERS];
     uint8_t transfer[4096];
+    /* Win16 frontend; NULL retains V86/0300h paragraph addressing. */
+    uint32_t (*protected_address)(void *,uint16_t,uint16_t);
+    bool (*protected_check)(void *,uint16_t,uint16_t,size_t,bool);
 };
 void dos_file_init(struct dos_file *,uint32_t vm,uint32_t generation,const struct dos_file_ops *);
 int dos_file_bind(struct dos_file *,const struct dos_file_binding *);

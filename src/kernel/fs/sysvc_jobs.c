@@ -20,6 +20,7 @@
  * time zone service's store, read at boot: lead decision S2-5) and the
  * machine power buttons power.cfg (lead decision U4-6).
  * SPDX-License-Identifier: GPL-2.0-only */
+#include <ciuki/update.h>
 #include <ciuki/abi.h> /* before the C library headers (FS_HOST): its macros win */
 #include "sysvc.h"
 #include "vfs.h"
@@ -29,6 +30,7 @@
 #include <ciuki/tzrule.h>
 #include <ciuki/system_settings.h>
 #include <ciuki/ipx_config.h>
+#include <ciuki/power_system.h> /* fx-sshfix round 3: power_settings_changed */
 #ifdef FS_HOST
 #include <stdio.h>
 #define SCANDISK_TEXT_VFORMAT vsnprintf
@@ -105,7 +107,7 @@ static bool lower_hex(const char *p, unsigned n)
     return true;
 }
 /* "driver=<id>\npci=<vvvv>:<dddd>\n": the request attempt.c compares with
- * its own key (display_driver.h DISPLAY_RETRY_PATH). */
+ * its own key (display_driver.h DISPLAY_RETRY_LEAF). */
 static bool retry_request(const char *t, size_t n)
 {
     if (n < 7 || memcmp(t, "driver=", 7)) return false;
@@ -121,7 +123,10 @@ static bool retry_request(const char *t, size_t n)
 }
 /* ---- sec-k08: the machine power buttons (lead decision U4-6). Exactly
  * the power_button= and power_lid= lines of apps/desktop/power_policy.c,
- * each at most once, every line ending in LF, nothing else. */
+ * each at most once, every line ending in LF, nothing else. fx-sshfix
+ * round 3: and power_hibernate=0|1, the computer's "Enable hibernation"
+ * (a machine setting, as Windows 98's Hibernate tab and powercfg
+ * /hibernate), at most once. */
 static bool line_is(const char *t, size_t n, const char *key, const char *const *names, unsigned count)
 {
     size_t k = strlen(key);
@@ -132,16 +137,18 @@ static bool line_is(const char *t, size_t n, const char *key, const char *const 
 }
 static bool power_buttons(const char *t, size_t n)
 {
-    static const char *const button[] = {"shutdown", "standby"}, *const lid[] = {"none", "standby", "shutdown"};
-    bool seen_button = false, seen_lid = false;
+    static const char *const button[] = {"shutdown", "standby", "hibernate"}, *const lid[] = {"none", "standby", "shutdown", "hibernate"},
+                             *const enabled[] = {"0", "1"};
+    bool seen_button = false, seen_lid = false, seen_hibernate = false;
     size_t at = 0;
     if (!n || n > 127) return false;
     while (at < n) {
         size_t end = at;
         while (end < n && t[end] != '\n') end++;
         if (end == n) return false;
-        if (!seen_button && line_is(t + at, end - at, "power_button=", button, 2)) seen_button = true;
-        else if (!seen_lid && line_is(t + at, end - at, "power_lid=", lid, 3)) seen_lid = true;
+        if (!seen_button && line_is(t + at, end - at, "power_button=", button, 3)) seen_button = true;
+        else if (!seen_lid && line_is(t + at, end - at, "power_lid=", lid, 4)) seen_lid = true;
+        else if (!seen_hibernate && line_is(t + at, end - at, "power_hibernate=", enabled, 2)) seen_hibernate = true;
         else return false;
         at = end + 1;
     }
@@ -154,37 +161,87 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
     if (!sysvc_admin(s)) return -EPERM;
     if ((length && !text) || length > CIUKI_SYSTEM_SETTING_MAX) return -EINVAL;
     const char *path = 0; size_t keep = 0;
+    char settings[64];   /* fx-folderids: <machine folder>/<leaf> by the folder ID */
     struct system_perf perf;
     unsigned ipx=CIUKI_IPX_FRAME_AUTO;
     switch (setting) {
+    case CIUKI_SYSTEM_SETTING_DOS_CONFIG:
+    case CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC:
+        if (!sysvc_printable(text,length)) return -EINVAL;
+        if (!folder_path(settings, sizeof(settings), "", FOLDER_ID_DOS,
+                         setting==CIUKI_SYSTEM_SETTING_DOS_CONFIG ? "CONFIG.SYS" : "AUTOEXEC.BAT")) return -ENAMETOOLONG;
+        path=settings;
+        keep=CIUKI_SYSTEM_SETTING_MAX;
+        break;
+    case CIUKI_SYSTEM_SETTING_DOS_BOOT: {
+        if (length!=1 || (text[0]!='0' && text[0]!='1')) return -EINVAL;
+        char record[512]={0}; memcpy(record,"CDOSB0010DOSBOOT",16);record[8]=text[0];
+        return sysvc_system_rewrite("/System/DOSBOOT.CFG",record,sizeof(record),sizeof(record));
+    }
     case CIUKI_SYSTEM_SETTING_HWPROFILES:
         if (!sysvc_printable(text, length)) return -EINVAL;
         path = SYSVC_HWPROFILES; keep = CIUKI_SYSTEM_SETTING_MAX;
         break;
     case CIUKI_SYSTEM_SETTING_PERFORMANCE:
         if (length > 511 || !system_perf_parse(&perf, text, length)) return -EINVAL;
-        path = SYSVC_PERFORMANCE; keep = 511;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_PERFORMANCE_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 511;
         break;
     case CIUKI_SYSTEM_SETTING_ACCEL_RETRY:
         if (!retry_request(text, length)) return -EINVAL;
-        path = SYSVC_ACCEL_RETRY; keep = 47;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_ACCEL_RETRY_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 47;
         break;
     /* sec-k08 (S2-5): clock.cfg, read at boot before any process; the
      * whole record must parse and select a rule, as tz_load requires. */
     case CIUKI_SYSTEM_SETTING_CLOCK: {
         struct tzr_config clock; struct tzr rule;
         if (length > 511 || !tzr_config_parse(text, length, &clock) || !tzr_config_rule(&clock, &rule)) return -EINVAL;
-        path = SYSVC_CLOCK; keep = 511;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_CLOCK_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 511;
         break;
     }
     case CIUKI_SYSTEM_SETTING_POWER:   /* sec-k08 (U4-6) */
         if (!power_buttons(text, length)) return -EINVAL;
-        path = SYSVC_POWER; keep = 127;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSVC_POWER_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
         break;
     case CIUKI_SYSTEM_SETTING_IPX_FRAME:
         if (!ipx_config_parse(text,length,&ipx)) return -EINVAL;
-        path = "/System/Settings/ipx.cfg"; keep = IPX_CONFIG_BYTES;
+        if (!system_settings_path(settings, sizeof(settings), "", IPX_CONFIG_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = IPX_CONFIG_BYTES;
         break;
+    /* fx-ota: the trial configuration read by update_boot.c at every start. */
+    case CIUKI_SYSTEM_SETTING_TRIAL: {
+        struct update_trial trial;
+        if (length > 2047 || !update_trial_parse(text, length, &trial)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", UPDATE_TRIAL_LEAF)) return -ENAMETOOLONG;
+        path = settings; keep = 2047;
+        break;
+    }
+    /* fx-agpport: the 3D hardware-path switches read at boot by
+     * system_settings_load (system_settings.h); agp and present_overlap off
+     * by default, shadow auto (fx-q3cpu round 6). The file goes to the
+     * SETTINGS folder by its folder ID (fx-q3cpu round 6 item 3), the
+     * folder system_settings_load reads it from. */
+    case CIUKI_SYSTEM_SETTING_DISPLAY3D: {
+        struct system_display3d display3d;
+        if (length > 127 || !system_display3d_parse(text, length, &display3d)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_DISPLAY3D_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
+        break;
+    }
+    /* fx-hangdiag2: the hang detectors' switches read at boot by
+     * system_settings_load (system_settings.h); a missing key is the default.
+     * Named through the SETTINGS folder ID like display3d.cfg (fx-q3cpu
+     * round 6 item 3), the folder system_settings_load reads it from. */
+    case CIUKI_SYSTEM_SETTING_WATCHDOG: {
+        struct system_watchdog watchdog;
+        if (length > 127 || !system_watchdog_parse(text, length, &watchdog)) return -EINVAL;
+        if (!system_settings_path(settings, sizeof(settings), "", SYSTEM_WATCHDOG_FILE)) return -ENAMETOOLONG;
+        path = settings; keep = 127;
+        break;
+    }
     default: return -EINVAL;
     }
     bool framing=setting==CIUKI_SYSTEM_SETTING_IPX_FRAME;
@@ -194,6 +251,8 @@ int sysvc_setting_set(struct security_subject *s, unsigned setting, const char *
         if (!e) net_ipx_frame_publish(ipx);
         net_ipx_config_unlock();
     }
+    /* fx-sshfix round 3: the running console desktop re-reads power.cfg. */
+    if (!e && setting == CIUKI_SYSTEM_SETTING_POWER && power_settings_changed) power_settings_changed();
     job_log("[sysvc] setting saved uid=%u setting=%u bytes=%u result=%d", c ? c->uid : 0, setting, (unsigned)length, e);
     return e;
 }

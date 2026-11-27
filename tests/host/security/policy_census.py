@@ -39,7 +39,18 @@ def call101(root):
     sec = _read(root, 'src/kernel/proc/security.c')
     body = _block(sec, 'int security_syscall(struct trap_frame *tf)', '\ndone:')
     body = body[body.index('switch (a.operation)'):]
-    return sorted(set(re.findall(r'case (CIUKI_SECURITY_\w+)', body)))
+    ops = set(re.findall(r'case (CIUKI_SECURITY_\w+)', body))
+    # fx-sshcmd: operations 19..21 (the REMOTE session) have their own dispatcher.
+    remote = _block(sec, 'static int remote_session_call(', '\n}\n')
+    ops |= set(re.findall(r'a->operation == (CIUKI_SECURITY_\w+)', remote))
+    ops |= {'CIUKI_SECURITY_REMOTE_SESSION_QUERY'} if '/* QUERY */' in remote else set()
+    # fx-xf5 round 3: operation 22 (a handed file) has its own dispatcher too.
+    ops |= set(re.findall(r'if \(a\.operation == (CIUKI_SECURITY_\w+)\) return service_file_call\(', sec))
+    # fx-instacc round 4: operation 23 (the path check as an account) too.
+    ops |= set(re.findall(r'if \(a\.operation == (CIUKI_SECURITY_\w+)\) return path_check_call\(', sec))
+    # fx-instacc round 5: operation 24 (the restart pins' marking generation) too.
+    ops |= set(re.findall(r'if \(a\.operation == (CIUKI_SECURITY_\w+)\) return path_pins_call\(', sec))
+    return sorted(ops)
 
 
 def call99(root):
@@ -60,14 +71,17 @@ def call99_actions(root):
     out |= set(re.findall(r'r\.action [!=]= (CIUKI_BOOT_CONFIG_\w+)', sysvc))
     out |= set(re.findall(r'r\.action [!=]= (CIUKI_SYSTEM_SETTING_\w+)', sysvc))
     out |= set(re.findall(r'case (CIUKI_SYSTEM_SETTING_\w+)', jobs))
+    components = _read(root, 'src/kernel/proc/syscalls_components.inc')
+    out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_COMPONENT_\w+)', components))
     out |= set(re.findall(r'job [!=]= (CIUKI_SYSTEM_JOB_\w+)', jobs))
+    out |= set(re.findall(r'r->action\s*[!=]=\s*(CIUKI_SYSTEM_FONT_\w+)', sysvc))
     return sorted(out)
 
 
 def channel(root):
     """(service, operation) pairs: max_op bounds; servers' names where published."""
     abi = _read(root, 'src/kernel/include/ciuki/abi.h')
-    services = {int(v): n for n, v in re.findall(r'#define CIUKI_SECURITY_SERVICE_(AUTH|ACCOUNTS|OWNER|REGISTRY|LOGON|W32SRV) (\d+)u', abi)}
+    services = {int(v): n for n, v in re.findall(r'#define CIUKI_SECURITY_SERVICE_(AUTH|ACCOUNTS|OWNER|REGISTRY|LOGON|W32SRV|DESKTOP) (\d+)u', abi)}
     ch = _read(root, 'src/kernel/proc/channel.c')
     bounds = re.search(r'static const uint32_t max_op\[\]=\{([^}]*)\}', ch).group(1).split(',')
     bounds = [int(b.strip().rstrip('uU'), 0) for b in bounds]
@@ -87,8 +101,8 @@ def channel(root):
     return out
 
 
-DEVCTL = re.compile(r'#define ((?:AUDIO|MIXER|NET|COM|DISK|INPUT|LPT|MEDIA|CIUKI_SETUP|DISPLAY_GET)_\w+)\s+'
-                    r'(0x(?:4[1-9a-d][0-9a-fA-F]{2}|434f01[0-9a-fA-F]{2}|4c5001[0-9a-fA-F]{2}|5354[0-9a-fA-F]{4}))u\b')
+DEVCTL = re.compile(r'#define ((?:AUDIO|MIXER|NET|COM|DISK|INPUT|LPT|MEDIA|CIUKI_SETUP|DISPLAY_GET|SESSION|CIUKI_DIR)_\w+)\s+'
+                    r'(0x(?:4[1-9a-d][0-9a-fA-F]{2}|5301|434f01[0-9a-fA-F]{2}|4c5001[0-9a-fA-F]{2}|5354[0-9a-fA-F]{4}))u\b')
 
 
 def devctl(root):
@@ -98,8 +112,8 @@ def devctl(root):
 
 def vfs(root):
     h = _read(root, 'src/kernel/fs/security_policy.h')
-    access = re.findall(r'(POLICY_[A-Z]+)=\d+u', _block(h, 'enum policy_access {', '};'))
-    kinds = re.findall(r'(POLICY_[A-Z]+)', _block(h, 'enum policy_kind {', '};'))
+    access = re.findall(r'\b(POLICY_[A-Z0-9_]+)=\d+u\b', _block(h, 'enum policy_access {', '};'))
+    kinds = re.findall(r'\bPOLICY_[A-Z0-9_]+\b', _block(h, 'enum policy_kind {', '};'))
     return access, kinds
 
 
@@ -107,7 +121,9 @@ def derive(root):
     access, kinds = vfs(root)
     return {'syscall': syscalls(root), 'call101': call101(root), 'call99': call99(root),
             'call99-action': call99_actions(root), 'channel': channel(root), 'devctl': devctl(root),
-            'vfs-access': access, 'vfs-kind': kinds}
+            'vfs-access': access, 'vfs-kind': kinds,
+            'component-action': re.findall(r'(CP_COMPONENT_(?:REMOVE|ADD))=\d+',
+                _read(root, 'apps/control/components.h'))}
 
 # ---- policy classes ---------------------------------------------------------
 ANY = 'anyone'                         # public or own-process data, bounded copies
@@ -136,6 +152,12 @@ POL = 'tests/host/security/owner_policy_test.c'
 
 LWIP = 'tests/host/lwip/'
 MAP = {
+    'component-action': {
+        'CP_COMPONENT_REMOVE': (ADMIN + '; live query before every file; catalogue-bound SYSTEM mutation and verification',
+                                'tests/host/desktop/components_test.c::CP_COMPONENT_REMOVE'),
+        'CP_COMPONENT_ADD': (ADMIN + '; matching catalogue and checked CD hashes; SYSTEM mutation and verification',
+                             'tests/host/desktop/components_test.c::CP_COMPONENT_ADD'),
+    },
     'syscall': {
         'CIUKI_SYS_EXIT': (OWN + ' (F0)', PROC + '::task_exit'),
         'CIUKI_SYS_YIELD': (OWN + ' (F0)', 'tests/host/proc/report_routing_test.c::task_yield'),
@@ -188,6 +210,8 @@ MAP = {
         'CIUKI_SYS_SURFACE_CREATE': (OWN, DESK + '::surface_create'),
         'CIUKI_SYS_SURFACE_MAP': (OWN, DESK + '::surface_create'),
         'CIUKI_SYS_SURFACE_INFO': (OWN, DESK),
+        'CIUKI_SYS_SURFACE_REOPEN': ('own complete writable surface mapping only; foreign/read-only/partial refused', DESK),
+        'CIUKI_SYS_PRIORITY': ('own threads; other native process: same user or administrator, SYSTEM for SYSTEM, never PID 1; raise above normal: administrator; reads public; compositor/device class kept (fx-threadprio)', PROC + '::test_priority'),
         'CIUKI_SYS_PRESENT': (GRANT, DESK + '::present'),
         'CIUKI_SYS_INPUT_READ': (GRANT, DESK + '::input_read'),
         'CIUKI_SYS_CHANNEL_PAIR': (OWN, DESK + '::channel_pair'),
@@ -227,6 +251,14 @@ MAP = {
         'CIUKI_SYS_RECOVERY': ('per service (call99 family)', SVC),
         'CIUKI_SYS_NET_INFO': ('config/stats/routes anyone; sockets filtered by uid/session (k04)', LWIP + 'raw.inc'),
         'CIUKI_SYS_SECURITY': ('per operation (call101 family)', SVC),
+        # fx-bc-ax8 round 4: one global \\.\pipe\ namespace as in NT (no per-session
+        # pipe namespace); each end is bound to the subject that opened it.
+        'CIUKI_SYS_NPIPE': ('live process; global pipe names; own ends only', 'tests/host/proc/npipe_test.c::npipe_security'),
+        # fx-gap61 w32r3: one global \\.\mailslot\ namespace as in Windows; each end is
+        # bound to the subject that opened it (reader: server end, writers: client ends).
+        'CIUKI_SYS_MAILSLOT': ('live process; global mailslot names; own ends only', 'tests/host/proc/mailslot_test.c::mailslot_security'),
+        # fx-kmod K1 (KM13): the driver control request; the kernel owns the request after submission.
+        'CIUKI_SYS_DRIVER_CONTROL': ('administrator or SYSTEM (as call99 SETTING); QUERY/CANCEL the same', 'tests/host/kmod_request_test.c::kmod_request_call'),
     },
     'call101': {
         'CIUKI_SECURITY_QUERY_SELF': (ANY, CRED + '::security_args(1)'),
@@ -243,10 +275,39 @@ MAP = {
         'CIUKI_SECURITY_SERVICE_CONNECT': ('fixed role endpoints (security_service_allowed); peer retained', H13C + '::CIUKI_SECURITY_SERVICE_CONNECT'),
         'CIUKI_SECURITY_SERVICE_ACCEPT': ('the registered server role', CRED + '::extended_call(server,13'),
         'CIUKI_SECURITY_SERVICE_CANCEL': ('the requesting endpoint, before first dequeue', CRED + '::extended_call(t,14'),
+        'CIUKI_SECURITY_SERVICE_LISTEN': ('the registered server role; readiness re-checks the role (fx-acceptwake)', CRED + '::extended_call(at,15'),
+        'CIUKI_SECURITY_REGISTRY_CACHE_QUERY': ('any live process; no session id, no flags; reports the registry cache readiness bits (fx-regcache)',
+                                                'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_REGISTRY_CACHE_QUERY'),
+        'CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH': ('SYSTEM role with a registry cache bit only; begin/commit pair, EBUSY while writing (fx-regcache)',
+                                                  'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH'),
+        'CIUKI_SECURITY_SPAWN_REMOTE': ('SYSTEM hops of the SSH service lineage only; sessionless Administrators+Users template of the authenticated uid; pipe-only fd map; audited (fx-ota ssh); session_id: a REMOTE session of the calling connection only (fx-sshcmd)',
+                                        CRED + '::test_security_remote_spawn'),
+        # fx-sshcmd (docs/design/ssh-admin.md 5.7): the REMOTE logon session.
+        'CIUKI_SECURITY_REMOTE_SESSION_CREATE': ('SYSTEM process of the SSH service lineage; sessionless Administrators+Users template, account checked in the store; one per connection, CIUKI_SECURITY_REMOTE_SESSION_MAX in all; audited',
+                                                 CRED + '::test_security_remote_session'),
+        'CIUKI_SECURITY_REMOTE_SESSION_END': ('the creating connection, LOGON or PID 1; SIGTERM then SIGKILL after the grace; audited',
+                                              CRED + '::remote_end_call'),
+        'CIUKI_SECURITY_REMOTE_SESSION_QUERY': ('own session, administrator or SYSTEM; reports the ACTIVE console session and its user',
+                                                CRED + '::remote_query_call'),
+        # fx-xf5 round 3: an open file handed over a service link (RegLoadKey's hive in the caller's context).
+        'CIUKI_SECURITY_SERVICE_FILE': ('GIVE: the client end of a live service link, its own local regular file only; TAKE: the server end of the accepted link; the description keeps its opener rights (sec-k03)',
+                                        'tests/host/security/registry_adapter_test.c::CIUKI_SECURITY_SERVICE_FILE'),
+        # fx-instacc round 4: the kernel's resolved decision for a path as an account (the registry broker's WININIT/RunOnce work).
+        'CIUKI_SECURITY_PATH_CHECK': ('a live SYSTEM process with the REGISTRY role only; decision only as the given account with its committed profile (never uid 0), no grant, no retained subject; PIN fences the granted object against every other caller',
+                                      'tests/host/security/file_enforcement_test.c::CIUKI_SECURITY_PATH_CHECK'),
+        # fx-instacc round 5 (D2): the restart pins' marking generation.
+        'CIUKI_SECURITY_PATH_PINS': ('a live SYSTEM process with the REGISTRY role only; BEGIN/COMMIT release pins the broker no longer marks, nothing else',
+                                     'tests/host/security/file_enforcement_test.c::CIUKI_SECURITY_PATH_PINS'),
     },
     'call99': {
         'CIUKI_RECOVERY_STATUS': (ANY + '; authority bit from the credential', DEV),
         'CIUKI_RECOVERY_REPORT': (ANY, DEV),
+        'CIUKI_RECOVERY_SCAN_PROGRESS': (ANY + '; Skip/Start require administrator and storage broker permission', DEV),
+        # fx-hangdiag: the previous start's end and this start's lockup counts (read-only).
+        'CIUKI_RECOVERY_HANG': (ANY + '; read-only report of the hang detectors (fx-hangdiag)', DEV),
+        # fx-hangdiag2: the qualification's deliberate lockup; storage stopped first, ENODEV without an armed TCO.
+        'CIUKI_RECOVERY_HANG_PROVOKE': (ADMIN + '; deliberate lockup ended by the TCO reset (fx-hangdiag2)', DEV),
+        'CIUKI_RECOVERY_TASK_DUMP': (ADMIN + '; Administrators membership or uid 0 with session id 0; task-state dump (fx-hungdump)', DEV),
         'CIUKI_RECOVERY_SET': (ADMIN, DEV),
         'CIUKI_RECOVERY_ENABLE': (ADMIN, DEV),
         'CIUKI_RECOVERY_SCANDISK': (ADMIN + '; system volume through the SYSTEM broker', DEV),
@@ -254,13 +315,25 @@ MAP = {
         'CIUKI_RECOVERY_LOG': ('per action/scope', SVC),
         'CIUKI_RECOVERY_DRIVER_PACK': (ADMIN, SVC),
         'CIUKI_RECOVERY_SFC_RESTORE': (ADMIN, SVC),
+        'CIUKI_RECOVERY_COMPONENT': (ADMIN + '; SYSTEM catalogue-bound mutation and verification state', SVC),
         'CIUKI_RECOVERY_JOB': ('any live session subject or SYSTEM', SVC),
         'CIUKI_RECOVERY_SETTING': (ADMIN, SVC),
+        'CIUKI_RECOVERY_FONT': (ADMIN + '; frozen caller source, fixed install store, protected system fonts', SVC + '::test_fonts'),
+        # fx-census: fx-ota update packages; every action (STATUS too) checked by sysvc_admin before the agent runs.
+        'CIUKI_RECOVERY_UPDATE': (ADMIN + '; every action, STATUS included; package read as the caller (fx-ota)', SVC + '::test_census_refusals'),
     },
     'call99-action': {
+        'CIUKI_SYSTEM_FONT_INSTALL': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_CHECK': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_REMOVE': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_NOTIFY': (ADMIN, SVC + '::test_fonts'),
+        'CIUKI_SYSTEM_FONT_AUTHORIZE': (ADMIN, SVC + '::test_fonts'),
+
         'CIUKI_BOOT_CONFIG_SET': (ADMIN, SVC),
         'CIUKI_SYSTEM_LOG_LIST': ('MACHINE administrator; USER own profile', SVC),
         'CIUKI_SYSTEM_LOG_READ': ('MACHINE administrator; USER own profile', SVC),
+        'CIUKI_COMPONENT_REMOVE': (ADMIN + '; sealed catalogue, preserve modified files, SYSTEM verification update', SVC),
+        'CIUKI_COMPONENT_ADD': (ADMIN + '; source read as caller, sealed size/hash, SYSTEM verification update', SVC),
         'CIUKI_SYSTEM_LOG_APPEND': ('MACHINE administrator (SCANDISK/SFC only); USER own profile', SVC),
         'CIUKI_SYSTEM_LOG_REPLACE': ('USER own profile; MACHINE never', SVC),
         'CIUKI_SYSTEM_LOG_MACHINE': (ADMIN, SVC),
@@ -275,6 +348,15 @@ MAP = {
         'CIUKI_SYSTEM_SETTING_CLOCK': (ADMIN + ' (sec-k08, S2-5)', SVC),
         'CIUKI_SYSTEM_SETTING_IPX_FRAME': (ADMIN, SVC + '::test_settings'),
         'CIUKI_SYSTEM_SETTING_POWER': (ADMIN + ' (sec-k08, U4-6)', SVC),
+        # fx-census: physical CiukiDOS boot inputs and the update trial configuration (sysvc_setting_set).
+        'CIUKI_SYSTEM_SETTING_DOS_CONFIG': (ADMIN + '; sealed /System/DOS/CONFIG.SYS', SVC + '::CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=99'),
+        'CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC': (ADMIN + '; sealed /System/DOS/AUTOEXEC.BAT', SVC + '::CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\\\EVIL'),
+        'CIUKI_SYSTEM_SETTING_DOS_BOOT': (ADMIN + '; sealed one-shot DOSBOOT.CFG', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT'),
+        'CIUKI_SYSTEM_SETTING_TRIAL': (ADMIN + '; trial.cfg read by update_boot.c (fx-ota)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL'),
+        # fx-agpport: the 3D hardware-path switches read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_DISPLAY3D': (ADMIN + '; display3d.cfg read by system_settings.c (fx-agpport)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D'),
+        # fx-hangdiag2: the hang detectors' switches read at boot by system_settings.c.
+        'CIUKI_SYSTEM_SETTING_WATCHDOG': (ADMIN + '; watchdog.cfg read by system_settings.c (fx-hangdiag2)', SVC + '::setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG'),
     },
 }
 
@@ -341,32 +423,83 @@ MAP['channel'] = {
     'REGISTRY:RB_CHECKER_DAILY': ('any session (SYSTEM job, once a day)', 'tests/host/security/registry_checker_test.c::RB_CHECKER_DAILY'),
     'REGISTRY:RB_CHECKER_STATUS': ('any session', 'tests/host/security/registry_checker_test.c::RB_CHECKER_STATUS'),
     'W32SRV:framed': ('connect: own session only (same credential); no framed operation is served', H13C + '::CIUKI_SECURITY_SERVICE_W32SRV'),
+    # fx-sshcmd: the same-user console bridge; served by the console desktop.
+    'DESKTOP:framed': ('connect: a member of the console session or of a REMOTE session of the console user only; refusals audited; the desktop defines its operations',
+                       CRED + '::CIUKI_SECURITY_SERVICE_DESKTOP'),
 }
 
 # Device commands (call 69). Rights on the open device fd are always required.
 AUD = 'tests/host/audio/audio_test.c'
 MED = DEV
 MAP['devctl'] = {
+    # fx-census: endpoint selection is per open description (capture: read-only fd; playback/MIDI: own unconfigured stream).
+    'AUDIO_CAPTURE_SELECT': ('own description (capture fd, before reservation)', AUD + '::AUDIO_CAPTURE_SELECT'),
+    'AUDIO_PLAYBACK_SELECT': ('own stream (audio fd, before configuration)', AUD + '::AUDIO_PLAYBACK_SELECT'),
+    'AUDIO_MIDI_SELECT': ('own stream (audio fd, before the first byte)', 'tests/host/audio/second_set_test.inc::AUDIO_MIDI_SELECT'),
     **{n: ('own stream (audio fd); capture exclusive', AUD + '::' + n) for n in (
         'AUDIO_GET_CAPS', 'AUDIO_SET_FORMAT', 'AUDIO_GET_STATUS', 'AUDIO_SET_GAIN', 'AUDIO_DRAIN', 'AUDIO_RESET',
-        'AUDIO_REFILL_READ', 'AUDIO_GET_PRODUCER', 'AUDIO_CAPTURE_CAPS', 'AUDIO_CAPTURE_START', 'AUDIO_CAPTURE_ACQUIRE',
+        'AUDIO_REFILL_READ', 'AUDIO_GET_PRODUCER', 'AUDIO_SET_PRODUCER_TARGET', 'AUDIO_CAPTURE_CAPS', 'AUDIO_CAPTURE_START', 'AUDIO_CAPTURE_ACQUIRE',
         'AUDIO_CAPTURE_RELEASE', 'AUDIO_SET_SOURCE', 'AUDIO_MIDI_WRITE')},
     'AUDIO_GET_CAPS': ('own stream (audio fd)', 'tests/host/desktop/sound_runtime_test.c::AUDIO_GET_CAPS'),
     'AUDIO_CAPTURE_READ': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_READ'),
     'AUDIO_CAPTURE_STOP': ('exclusive capture owner', 'tests/host/audio/voice_test.inc::AUDIO_CAPTURE_STOP'),
+    'AUDIO_NOTIFY_SOUND': ('own audio stream; kernel supplies caller pid', AUD + '::AUDIO_NOTIFY_SOUND'),
+    **{n: ('designated desktop only (mixer fd; SoundSentry session routing)', AUD + '::' + n)
+       for n in ('MIXER_GET_SOUND', 'MIXER_REPORT_SOUND', 'MIXER_SET_SENTRY')},
     'MIXER_GET_MASTER': (ANY + ' (mixer fd)', AUD + '::MIXER_GET_MASTER'),
     'MIXER_GET_DIAGNOSTICS': (ANY + ' (mixer fd)', AUD + '::MIXER_GET_DIAGNOSTICS'),
     'MIXER_REFRESH_MASTER': (ANY + ' (mixer fd)', AUD + '::MIXER_REFRESH_MASTER'),
     'MIXER_SET_MASTER': ('designated desktop or SYSTEM with the control fd; session value not persisted to the machine (k04)', AUD + '::MIXER_SET_MASTER'),
+    'MIXER_ENUM_ENDPOINT': (ANY + ' (mixer fd, admitted ports only)', AUD + '::audio_endpoint_control'),
+    'MIXER_GET_DEFAULTS': (ANY + ' (mixer fd, session preferences)', AUD + '::audio_defaults_control'),
+    'MIXER_GET_MIDI_MAP': (ANY + ' (mixer fd, session MIDI scheme)', AUD + '::MIXER_GET_MIDI_MAP'),
+    'MIXER_MIDI_INPUT': (OWN + ' (mixer fd; independent exclusive RX owner, bounded copied bytes)',
+                          'tests/host/audio/audiomore_test.c::midi_input_control(&rx,&rx)==-EACCES'),
+    'MIXER_SET_MIDI_MAP': ('designated desktop or SYSTEM with the control fd; session MIDI scheme (fx-midicustom)', AUD + '::MIXER_SET_MIDI_MAP'),
+    'MIXER_SET_DEFAULTS': ('designated desktop or SYSTEM, transient session preferences', AUD + '::MIXER_SET_DEFAULTS'),
+    # fx-midisf: one system synth renderer; clients only reach it through their own MIDI streams/VMs.
+    'MIXER_SYNTH_CONTROL': ('designated desktop or SYSTEM (mixer fd); one renderer, copied bounded events', AUD + '::MIXER_SYNTH_CONTROL'),
     'MIXER_GET_LINE': (ANY + ' (mixer fd)', AUD + '::ciuki_mixer_line'),
-    'MIXER_SET_LINE': ('designated desktop or SYSTEM with the control fd (k04)', AUD + '::ciuki_mixer_line'),
+    'MIXER_SET_LINE': ('designated desktop or SYSTEM; playback needs control fd, recording accepts observer (k04)', AUD + '::ciuki_mixer_line'),
     'NET_GET_STATE': (ANY + ' (net fd, copied state)', FILES + '::NET_GET_STATE'),
+    # fx-idlework2: change serials only (no facts); the facts stay behind their own calls' checks.
+    'SESSION_GET_EVENTS': (ANY + ' (session fd, copied change serials)', FILES + '::SESSION_GET_EVENTS'),
+    # fx-idlework2: FindFirstChangeNotification twin; the description's own READ right (sec-k03).
+    'CIUKI_DIR_WATCH': ('directory fd with the READ right (description rights, sec-k03)', FILES + '::CIUKI_DIR_WATCH'),
     'NET_QUERY_DRIVER_PACK': (ANY + ' (net fd, copied qualification)', H13N + '::NET_QUERY_DRIVER_PACK'),
+    # fx-census: interface counters are public (GetIfEntry); the provider router is per logon session and
+    # its machine policy (SET) administrator-only, the remote password change the caller's own identity.
+    'NET_GET_COUNTERS': (ANY + ' (net fd, copied interface counters)', 'tests/host/net/net_test.c::NET_GET_COUNTERS'),
+    'NET_PROVIDER_CONTROL': ('own logon session (network identity of the caller; other sessions ENOENT)',
+                             'tests/host/net/network_profile_test.c::network_mapping_control(&vfs,other,&q)==-ENOENT'),
+    'NET_LOGON_CONTROL': ('sealed SYSTEM ACCOUNT prepares/cancels; SYSTEM LOGON binds authenticated uid/session; QUERY own live uid/session',
+                          'tests/host/net/network_logon_runtime_test.c::NET_LOGON_CONTROL'),
+    # fx-bc-nw3: one NCB for the caller's own NetBIOS environment (its /dev/net description);
+    # another environment's commands cannot be cancelled or read.
+    'NET_NETBIOS': (ANY + ' (net fd; own NetBIOS environment, copied buffers)',
+                    'tests/host/net/netbios_test.c::submit(a, foreign) == NB_CANOCCR'),
+    'NET_PROVIDER_ADMIN': ('GET live subject; SET ' + ADMIN + '; PASSWORD the caller\'s own network identity',
+                           'tests/host/net/network_policy_test.c::network_admin_control(&v,&user,&q)==-EPERM'),
     **{n: ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::' + n) for n in (
         'COM_GET_OWNER', 'COM_GET_STATUS', 'COM_SET_LINE', 'COM_SET_MODEM')},
     'COM_GET_LINE': ('own-session port owner (COM fd, generation)', 'tests/host/dosvm_uart_seams.inc::COM_GET_LINE'),
     'COM_CLEAR_ERRORS': ('own-session port owner (COM fd, generation)', 'tests/host/win32/hlutils/comm_test.c::COM_CLEAR_ERRORS::ClearCommError'),
     'COM_SET_MOUSE': (ADMIN + ' (machine input binding, k04)', 'tests/host/com_test.c::COM_SET_MOUSE'),
+    # fx-gap61 w32r2: PurgeComm, TransmitCommChar (writer only), SetCommMask and WaitCommEvent on the
+    # caller's own port lease; the wait is cancelled by thread/process termination.
+    **{n: ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::' + n) for n in (
+        'COM_PURGE', 'COM_SET_EVENTS', 'COM_WAIT_EVENT')},
+    'COM_IMMEDIATE': ('own-session port owner with write access (COM fd, generation)',
+                      'tests/host/com_test.c::COM_IMMEDIATE::-EACCES'),
+    # fx-gap61 w32r3: the DCB special characters (EvtChar -> EV_RXFLAG, XonChar, XoffChar).
+    'COM_SET_CHARS': ('own-session port owner with write access (COM fd, generation)',
+                      'tests/host/com_test.c::COM_SET_CHARS::-EACCES'),
+    'COM_GET_CHARS': ('own-session port owner (COM fd, generation)', 'tests/host/com_test.c::COM_GET_CHARS'),
+    # fx-gap61 w32r4: overlapped COM ReadFile/WriteFile steps (W32 file service only; GENERIC_READ/WRITE
+    # by direction, pinned user buffer) and the CancelIo/CloseHandle wake of the caller's own lease.
+    'COM_TRANSFER': ('own-session port owner with read or write access by direction (COM handle, generation)',
+                     'tests/host/com_test.c::COM_TRANSFER::com_transfer_user(&d,&t,cancelled)==-EBADF'),
+    'COM_CANCEL': ('own-session port owner (COM handle, generation)', 'tests/host/com_test.c::COM_CANCEL'),
     'DISK_GET_INFO': (ANY + ' (copied geometry)', 'tests/host/libdisk_test.c::DISK_GET_INFO'),
     'DISK_LEASE_STATE': (ANY + ' (bounded lease state)', 'tests/host/proc/disk_test.c::DISK_LEASE_STATE'),
     'DISK_LEASE_ACQUIRE': (SETUP, DEV + '::DISK_LEASE_ACQUIRE'),
@@ -375,12 +508,23 @@ MAP['devctl'] = {
     'DISK_PUBLISH': (SETUP, 'tests/host/proc/disk_test.c::DISK_PUBLISH'),
     'DISK_SET_PHASE': (SETUP, 'tests/host/fs/test_format.c::DISK_SET_PHASE'),
     'DISK_RECHECK': (SETUP, 'tests/host/libdisk_test.c::DISK_RECHECK'),
-    'DISK_PARTITION_ACQUIRE': (ADMIN + ' on a non-system disk', DEV + '::DISK_PARTITION_ACQUIRE'),
+    'DISK_PARTITION_ACQUIRE': (ADMIN + '; table-only lease preserving mounted/system extents', DEV + '::DISK_PARTITION_ACQUIRE'),
+    'DISK_PARTITION_FORMAT': (ADMIN + '; lease holder, exact unmounted non-system FAT extent', 'tests/host/fs/test_diskmgmt.c::DISK_PARTITION_FORMAT'),
+    'DISK_PARTITION_INFO': (ADMIN + '; exact extent, copied FAT family/label only', 'tests/host/fs/test_diskmgmt.c::DISK_PARTITION_INFO'),
+    'DISK_PARTITION_RESIZE': (ADMIN + '; lease holder, exact unmounted non-system FAT extent, journalled power-loss-safe apply (fx-diskresize)', 'tests/host/fs/test_diskresize_stack.c::DISK_PARTITION_RESIZE'),
+    'DISK_PARTITION_RESCAN': (ADMIN + '; lease holder, exact selected extent; system disk requires restart', 'tests/host/fs/test_diskmgmt.c::DISK_PARTITION_RESCAN'),
     'INPUT_HID_GET_CAPS': (GRANT + ' (input owner)', 'tests/host/usb/hid_abi_test.c::INPUT_HID_GET_CAPS'),
     'INPUT_HID_GET_STATE': (GRANT + ' (input owner)', 'tests/host/usb/hid_abi_test.c::INPUT_HID_GET_STATE'),
     'INPUT_HID_CALIBRATE': (GRANT + '; persistent machine calibration unsupported for users', 'tests/host/security/input_devices_test.c::INPUT_HID_CALIBRATE'),
     'INPUT_JOY_CONTROL': (GRANT + '; persistent mutation EOPNOTSUPP for users', 'tests/host/security/input_devices_test.c::INPUT_JOY_CONTROL'),
+    'INPUT_TOUCHPAD_GET': (GRANT + ' (cached touchpad policy)', 'tests/host/security/input_devices_test.c::INPUT_TOUCHPAD_GET'),
+    'INPUT_TOUCHPAD_SET': (GRANT + ' (transient personal touchpad policy)', 'tests/host/security/input_devices_test.c::INPUT_TOUCHPAD_SET'),
     'INPUT_KEYBOARD_SET': (GRANT + ' (transient keyboard state)', DEV + '::INPUT_KEYBOARD_SET'),
+    'INPUT_POINTER_GET': (GRANT + ' (active input owner; copied screen hotspot only)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_GET'),
+    'INPUT_POINTER_SET': (GRANT + ' (active input owner; generation and screen bounds)', 'tests/host/security/logon_service_test.c::INPUT_POINTER_SET'),
+    'INPUT_FORCE_CONTROL': (GRANT + ' (input owner; force feedback of the owned device)', 'tests/host/security/input_devices_test.c::INPUT_FORCE_CONTROL'),
+    'INPUT_POINTER_TRACK': (GRANT + ' (live input owner; generation, screen, hotspot, speed and clip bounds; fx-t31-ui)', 'tests/host/desktop/pointer_track_test.c::INPUT_POINTER_TRACK'),
+    'INPUT_LEASE_ROUTE': (GRANT + ' (active session desktop, not the trusted grant; the holder must own the active present lease, live Win32, same session; fx-dinputdirect)', 'tests/host/security/logon_service_test.c::INPUT_LEASE_ROUTE'),
     'LPT_GET_CONFIG': ('own-session port owner (LPT fd)', 'tests/host/lpt_test.c::lpt_devctl'),
     'LPT_GET_STATUS': ('own-session port owner (LPT fd)', FILES + '::LPT_GET_STATUS'),
     'LPT_SET_CONFIG': ('writable port owner', 'tests/host/lpt_test.c::LPT_SET_CONFIG'),
@@ -388,9 +532,12 @@ MAP['devctl'] = {
     **{n: (ANY + ' (copied media inventory)', FILES + '::' + n) for n in (
         'MEDIA_GET_STATE', 'MEDIA_GET_VOLUME', 'MEDIA_GET_BLOCKERS', 'MEDIA_GET_LABEL', 'MEDIA_CD_POSITION')},
     'MEDIA_GET_SPACE': (ANY + ' (copied media inventory)', 'tests/host/fs/test_storage_namespace.c::MEDIA_GET_SPACE'),
+    'MEDIA_GET_FILESYSTEM': (ANY + ' (copied mounted-filesystem name)', 'tests/host/fs/test_storage_namespace.c::MEDIA_GET_FILESYSTEM'),
     'MEDIA_GET_NTFS_STATUS': (ANY + ' (copied mount state)', DEV + '::MEDIA_GET_NTFS_STATUS'),
     'MEDIA_GET_FORMAT': (ANY + ' (format progress)', H13N + '::MEDIA_GET_FORMAT'),
     'MEDIA_GET_CONVERT': (ANY + ' (conversion progress)', H13N + '::MEDIA_GET_CONVERT'),
+    'MEDIA_GET_FORMAT_STATUS': (ANY + ' (format progress)', DEV + '::MEDIA_GET_FORMAT_STATUS'),
+    'MEDIA_GET_PAGER': (ANY + ' (copied pager state)', 'tests/host/proc/pwst_test.c::MEDIA_GET_PAGER'),
     'MEDIA_CD_STATE': (ANY + ' (copied state)', DEV + '::MEDIA_CD_STATE'),
     'MEDIA_CD_INFO': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_INFO'),
     'MEDIA_CD_TOC': (ANY + ' (copied state)', 'tests/host/atapi_test.inc::MEDIA_CD_TOC'),
@@ -401,6 +548,7 @@ MAP['devctl'] = {
     'MEDIA_SET_LABEL': ('Guest denied; Users removable; administrator fixed/system', DEV + '::MEDIA_SET_LABEL'),
     'MEDIA_FORMAT': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_FORMAT'),
     'MEDIA_CONVERT': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_CONVERT'),
+    'MEDIA_CANCEL_FORMAT': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_CANCEL_FORMAT'),
     'MEDIA_DEFRAG_ANALYZE': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_DEFRAG_ANALYZE'),
     'MEDIA_DEFRAG_STEP': (ADMIN + '; system volume through the SYSTEM broker', DEV + '::MEDIA_DEFRAG_STEP'),
     'MEDIA_FLOPPY_READ': (ADMIN + ' (raw floppy snapshot)', DEV + '::MEDIA_FLOPPY_READ'),
@@ -411,6 +559,8 @@ MAP['devctl'] = {
     'CIUKI_SETUP_NET_QUERY': (SETUP, DEV + '::CIUKI_SETUP_NET_QUERY'),
     'DISPLAY_GET_MONITOR': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_monitor_query'),
     'DISPLAY_GET_REFRESH': (GRANT + ' (display fd)', 'tests/host/display_test.c::display_refresh_query'),
+    'DISPLAY_GET_CAPTURE': ('the SSH service lineage (security_sshd_lineage: SYSTEM service hops, then administrator-credential children); bounded banded snapshot (fx-ota ssh)',
+                            'tests/host/display_capture_system_test.c::display_capture_system'),
 }
 
 # VFS: the access bits every adapter (native, Win32, DOS) asks policy_check
@@ -437,6 +587,9 @@ MAP['vfs-kind'] = {
     'POLICY_CREATOR': ('creator-owner full control, others read/execute (Q7)', H13N + '::POLICY_CREATOR'),
     'POLICY_REMOVABLE': ('Users read/write; Guest read-only', H13N + '::POLICY_REMOVABLE'),
     'POLICY_READONLY': ('read-only for everyone (EROFS)', H13N + '::POLICY_READONLY'),
+    'POLICY_RECYCLERS': ('managed RECYCLER parent: stat/traverse; Standard users add their own uid directory, administrators enumerate; Guest cannot add', H13N + '::POLICY_RECYCLERS'),
+    'POLICY_RECYCLE': ('managed private bin: matching uid and administrators read/write; Guest read-only; uid root pinned', H13N + '::POLICY_RECYCLE'),
+    'POLICY_LEGACY_BIN': ('managed legacy RECYCLED: SYSTEM and administrators only', H13N + '::POLICY_LEGACY_BIN'),
     'POLICY_DENY': (DENY + ' (every subject, SYSTEM included)', H13N + '::POLICY_DENY'),
 }
 
@@ -489,8 +642,8 @@ def check_defaults(root):
         ('src/kernel/core/syscall.c', 'r = file_syscall(tf) ? (int32_t)tf->eax : desktop_fd_syscall(tf) ? (int32_t)tf->eax : proc_syscall(tf);',
          'native default routes file -> desktop fd -> process'),
         ('src/kernel/proc/syscalls_proc.c', 'default: return -ENOSYS;', 'proc_syscall default ENOSYS'),
-        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > 14) return -EINVAL;', 'call 101 range'),
-        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>6) return -EINVAL;', 'call 101 service range'),
+        ('src/kernel/proc/security.c', 'if (a.operation < 1 || a.operation > CIUKI_SECURITY_PATH_PINS) return -EINVAL;', 'call 101 range'),
+        ('src/kernel/proc/security.c', 'if (input.link.service<1 || input.link.service>CIUKI_SECURITY_SERVICE_DESKTOP) return -EINVAL;', 'call 101 service range'),
         ('src/kernel/proc/syscalls_sysvc.c', 'default: return 0;', 'call 99 SYSTEM services: unknown op not serviced'),
         ('src/kernel/proc/syscalls_recovery.c', 'if (op != CIUKI_RECOVERY_SET && op != CIUKI_RECOVERY_ENABLE) return -EINVAL;', 'call 99 remaining ops EINVAL'),
         ('src/kernel/fs/sysvc_jobs.c', 'default: return -EINVAL;', 'SETTING unknown'),
@@ -503,7 +656,10 @@ def check_defaults(root):
         ('src/kernel/fs/security_policy.c', 'if (!s || !access || (access&~POLICY_ALL)) return -EACCES;', 'VFS unknown access bits'),
         ('src/kernel/fs/security_policy.c', 'if (l->kind>POLICY_DENY) return -EACCES;', 'VFS unknown label kind'),
         ('apps/registry/broker.c', 'if(op!=RB_NATIVE_READ&&op!=RB_NATIVE_PAGE&&op!=RB_NATIVE_COMMIT)return -EOPNOTSUPP;', 'broker native unknown'),
-        ('apps/registry/broker.c', '    return -EOPNOTSUPP;\n}\nint rb_exchange(', 'broker Win32 stream unknown'),
+        # fx-w32fix round 4: anchored on win32_stream's own tail; since round 3 the parked-request
+        # functions sit between it and rb_exchange.
+        ('apps/registry/broker.c', 'if(at+take==total){free(l->reply);l->reply=NULL;l->reply_bytes=0;}return 0;\n    }\n    return -EOPNOTSUPP;\n}',
+         'broker Win32 stream unknown'),
         ('apps/logon/coordinator.c', 'if (!l->operation || l->operation>LGN_OP_ENROLL_SOURCE) { (void)lgn_reply(g,i,-EOPNOTSUPP,NULL,0); return; }', 'LOGON unknown op'),
         ('apps/accounts/protocol.c', 'if(!op || (service==1?op>8:op>9)) return -EOPNOTSUPP;', 'ACCOUNT unknown op'),
     ]
@@ -522,6 +678,71 @@ def check_defaults(root):
         problems.append(f'channel.c max_op LOGON {bounds.get("LOGON")} differs from LGN_OP_ENROLL_SOURCE {lgn}')
     if bounds.get('OWNER') != 14 or not owner_last:
         problems.append('channel.c max_op OWNER differs from the OWNER query table (14)')
-    if len(call101(root)) != 14:
-        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 14')
+    # The range check names the last operation, CIUKI_SECURITY_PATH_PINS (24, fx-instacc round 5).
+    if len(call101(root)) != 24:
+        problems.append(f'security_syscall serves {len(call101(root))} operations, its range check says 24')
+    problems += check_unknown_probes(root)
+    return problems
+
+
+# fx-census: the H13 "unknown selector" probes in system_services_test.c
+# must stay unknown. A lane that assigns the probed number (call 99 op 13
+# became CIUKI_RECOVERY_UPDATE, SETTING 9 became DOS_BOOT, call 101 op 15
+# SERVICE_LISTEN) silently turns a default-branch probe into a malformed
+# request to a served operation; the census reports it instead.
+PROBES = 'tests/host/security/system_services_test.c'
+
+
+def _defines(root, names):
+    text = _read(root, 'src/kernel/include/ciuki/abi.h') + _read(root, 'src/kernel/include/ciuki/input_abi.h')
+    out = {}
+    for n in names:
+        m = re.search(r'#define ' + n + r'\s+(0x[0-9a-fA-F]+|\d+)u?\b', text)
+        if m:
+            out[n] = int(m.group(1), 0)
+    return out
+
+
+def served_values(root):
+    """Numeric values of the served selectors, per probed dispatcher."""
+    abi = _read(root, 'src/kernel/include/ciuki/abi.h')
+    body = _block(abi, 'enum ciuki_syscall {', '};')
+    native = {int(v) for n, v in re.findall(r'(CIUKI_SYS_\w+)\s*=\s*(\d+)', body) if not n.startswith('CIUKI_SYS_RESERVED_')}
+    native |= {int(v) for v in re.findall(r'enum ciuki_w32_syscall \{\s*CIUKI_SYS_W32\s*=\s*(\d+)', abi)}
+    actions = call99_actions(root)
+    jobs = _read(root, 'src/kernel/fs/sysvc_jobs.c')
+    settings = sorted(set(re.findall(r'case (CIUKI_SYSTEM_SETTING_\w+)', jobs)))
+    return {
+        'unknown_nr': native,
+        'unknown_101': set(_defines(root, call101(root)).values()),
+        'unknown_99': set(_defines(root, call99(root)).values()),
+        'setting': set(_defines(root, settings).values()),
+        'job': set(_defines(root, [a for a in actions if a.startswith('CIUKI_SYSTEM_JOB_')]).values()),
+        'devctl': set(_defines(root, devctl(root)).values()),
+    }
+
+
+def probe_values(text):
+    """The literal selector numbers the H13 harness expects to be unknown."""
+    out = {}
+    for name in ('unknown_nr', 'unknown_101', 'unknown_99'):
+        m = re.search(r'static const uint32_t ' + name + r'\[\]\s*=\s*\{([^}]*)\}', text)
+        out[name] = [int(v.strip().rstrip('uU'), 0) for v in m.group(1).split(',') if v.strip()] if m else None
+    out['setting'] = [int(v, 0) for v in re.findall(r'\bsetting\(&\w+,\s*(0x[0-9a-fA-F]+|\d+)\s*,', text)]
+    out['job'] = [int(v, 0) for v in re.findall(r'\bjob\(&\w+,\s*(0x[0-9a-fA-F]+|\d+)\s*,', text)]
+    out['devctl'] = [int(v, 0) for v in re.findall(r'CIUKI_SYS_DEVCTL,\s*[^,]+,\s*(0x[0-9a-fA-F]+)u', text)]
+    return out
+
+
+def check_unknown_probes(root, text=None):
+    text = _read(root, PROBES) if text is None else text
+    served = served_values(root)
+    problems = []
+    for family, values in probe_values(text).items():
+        if values is None:
+            problems.append(f'{PROBES}: probe list {family} not found')
+            continue
+        for v in values:
+            if v in served[family]:
+                problems.append(f'{PROBES}: {family} probe {v:#x} is a served selector, not an unknown one')
     return problems

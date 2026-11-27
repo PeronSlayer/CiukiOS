@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * HTML Help text, anchors and HHC/HHK sitemap objects. No active content. */
 #include "helpfile.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -51,6 +52,18 @@ static char entity(const char *s,size_t n)
     }
     return '?';
 }
+static unsigned dimension(const char *s)
+{
+    unsigned v=0; if (!*s) return 0;
+    for (;*s;s++) { if (*s<'0' || *s>'9' || v>1024) return 0; v=v*10+(unsigned)(*s-'0'); }
+    return v<=1024 ? v : 0;
+}
+static int styled(const char *tag,size_t len)
+{
+    const char *names[]={"b","strong","i","em","u","s","code","pre","h1","h2","h3","font"};
+    for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) if (tag_is(tag,len,names[i])) return 1;
+    return 0;
+}
 int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct hf_document *d)
 {
     char *text=malloc(HF_PAGE_LIMIT+1);
@@ -59,7 +72,11 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
     if (!text || !links || !anchors) { free(text); free(links); free(anchors); return -ENOMEM; }
     size_t used=0; unsigned count=0,anchor_count=0; int anchor=-1,skip=0,error=0;
     char title[128]="",local[256]=""; unsigned depth=0;
-    for (size_t at=0;at<n;) {
+    struct hf_page rich={0};
+    struct hf_style style={0x202020,16,0}, saved[32];
+    char tags[32][12]; unsigned nesting=0; int pre=0;
+    if (!sitemap) error=hf_run_add(&rich,0,style);
+    for (size_t at=0;at<n && !error;) {
         if (input[at]=='<') {
             if (n-at>=4 && !memcmp(input+at,"<!--",4)) {
                 at+=4; while (n-at>=3 && memcmp(input+at,"-->",3)) at++;
@@ -76,6 +93,11 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
             if (at==n) { error=-EINVAL; break; }
             const char *tag=input+start; size_t len=at-start; at++;
             if (tag_is(tag,len,"script") || tag_is(tag,len,"style")) {
+                if (!sitemap && tag_is(tag,len,"script")) {
+                    const char *notice=_("[Unsupported active content]");
+                    if (strlen(notice)>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
+                    memcpy(text+used,notice,strlen(notice)); used+=strlen(notice);
+                }
                 const char *close=tag_is(tag,len,"script") ? "</script>" : "</style>"; size_t size=strlen(close);
                 while (size<=n-at && strncasecmp(input+at,close,size)) at++;
                 at=size<=n-at ? at+size : n; continue;
@@ -110,6 +132,61 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
                 continue;
             }
             if (skip) continue;
+            if (tag_is(tag,len,"object") || tag_is(tag,len,"iframe") || tag_is(tag,len,"embed")) {
+                const char *notice=_("[Unsupported active content]");
+                if (strlen(notice)>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
+                memcpy(text+used,notice,strlen(notice)); used+=strlen(notice);
+            }
+            if (tag_is(tag,len,"img")) {
+                char source[256],alt[128],value[32];
+                int r=attribute(tag,len,"src",source,sizeof(source));
+                int a=attribute(tag,len,"alt",alt,sizeof(alt));
+                if (r<=0 || a<0 || used==HF_PAGE_LIMIT) { error=r<0 || a<0 ? -EFBIG : -EINVAL; break; }
+                if (rich.image_count==HF_IMAGES) {
+                    const char *notice=_("[Image limit reached]");
+                    if (strlen(notice)>HF_PAGE_LIMIT-used) { error=-EFBIG; break; }
+                    memcpy(text+used,notice,strlen(notice)); used+=strlen(notice); continue;
+                }
+                error=hf_image_add(&rich,used,source,alt); if (error) break;
+                struct hf_image *image=&rich.images[rich.image_count-1];
+                if (attribute(tag,len,"width",value,sizeof(value))>0) image->display_width=dimension(value);
+                if (attribute(tag,len,"height",value,sizeof(value))>0) image->display_height=dimension(value);
+                text[used++]='\1';
+            }
+            if (tag[0]=='/' && styled(tag+1,len-1)) {
+                for (unsigned i=nesting;i;i--) if (tag_is(tag+1,len-1,tags[i-1])) {
+                    style=saved[i-1]; nesting=i-1; break;
+                }
+                if (tag_is(tag,len,"/pre")) pre=0;
+                error=hf_run_add(&rich,used,style); if (error) break;
+            } else if (styled(tag,len)) {
+                if (nesting==32) { error=-EFBIG; break; }
+                saved[nesting]=style;
+                size_t z=0; while (z<len && z<11 && !isspace((unsigned char)tag[z]) && tag[z]!='/') z++;
+                memcpy(tags[nesting],tag,z); tags[nesting++][z]=0;
+                if (tag_is(tag,len,"b") || tag_is(tag,len,"strong")) style.flags|=HF_BOLD;
+                if (tag_is(tag,len,"i") || tag_is(tag,len,"em")) style.flags|=HF_ITALIC;
+                if (tag_is(tag,len,"u")) style.flags|=HF_UNDERLINE;
+                if (tag_is(tag,len,"s")) style.flags|=HF_STRIKE;
+                if (tag_is(tag,len,"code") || tag_is(tag,len,"pre")) style.flags|=HF_MONO;
+                if (tag_is(tag,len,"pre")) pre=1;
+                if (tag_is(tag,len,"h1") || tag_is(tag,len,"h2") || tag_is(tag,len,"h3")) {
+                    style.flags|=HF_BOLD; style.size=tag[1]=='1' ? 28 : tag[1]=='2' ? 24 : 20;
+                }
+                if (tag_is(tag,len,"font")) {
+                    char value[32];
+                    if (attribute(tag,len,"color",value,sizeof(value))>0 && value[0]=='#' && strlen(value)==7) {
+                        char *end; unsigned long color=strtoul(value+1,&end,16); if (!*end && color<=0xffffff) style.color=(uint32_t)color;
+                    }
+                    if (attribute(tag,len,"size",value,sizeof(value))>0) {
+                        unsigned v=dimension(value); if (v>=1 && v<=7) style.size=10+v*3;
+                    }
+                }
+                error=hf_run_add(&rich,used,style); if (error) break;
+            }
+            if (tag_is(tag,len,"td") || tag_is(tag,len,"th")) {
+                if (used && text[used-1]!='\n') { if (used==HF_PAGE_LIMIT) { error=-EFBIG; break; } text[used++]='\t'; }
+            }
             if (anchor_count<HF_LINKS) {
                 char name[128]; int r=attribute(tag,len,"id",name,sizeof(name));
                 if (!r && tag_is(tag,len,"a")) r=attribute(tag,len,"name",name,sizeof(name));
@@ -124,7 +201,7 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
                     snprintf(links[anchor].target,sizeof(links[anchor].target),"%s",target);
                 }
             } else if (tag_is(tag,len,"/a") && anchor>=0) { links[anchor].end=used; anchor=-1; }
-            if (tag_is(tag,len,"p") || tag_is(tag,len,"br") || tag_is(tag,len,"/p") || tag_is(tag,len,"li") ||
+            if (tag_is(tag,len,"h1") || tag_is(tag,len,"h2") || tag_is(tag,len,"pre") || tag_is(tag,len,"/pre") || tag_is(tag,len,"p") || tag_is(tag,len,"br") || tag_is(tag,len,"/p") || tag_is(tag,len,"li") ||
                 tag_is(tag,len,"/tr") || tag_is(tag,len,"/h1") || tag_is(tag,len,"/h2") || tag_is(tag,len,"/div")) {
                 if (used && text[used-1]!='\n') { if (used==HF_PAGE_LIMIT) { error=-EFBIG; break; } text[used++]='\n'; }
             }
@@ -135,8 +212,8 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
                 size_t end=at; while (end<n && end-at<12 && input[end]!=';' && input[end]!='<') end++;
                 if (end<n && input[end]==';') { c=(unsigned char)entity(input+at,end-at); at=end+1; }
             }
-            if (isspace(c)) { c=' '; if (!used || text[used-1]==' ' || text[used-1]=='\n') continue; }
-            if (c<32) continue;
+            if (!pre && isspace(c)) { c=' '; if (!used || text[used-1]==' ' || text[used-1]=='\n') continue; }
+            if (c<32 && !(pre && (c=='\n' || c=='\t'))) continue;
             if (used==HF_PAGE_LIMIT) { error=-EFBIG; break; }
             text[used++]=c<127 ? (char)c : '?';
         }
@@ -147,18 +224,19 @@ int hf_markup(struct hf_page *page,const char *input,size_t n,int sitemap,struct
         /* Keep the decoded bytes, not a full maximum-sized allocation for
          * every cached topic. Search may visit hundreds of small pages. */
         char *small=realloc(text,used+1);
-        if (!small) { free(text); free(links); free(anchors); return -ENOMEM; }
+        if (!small) { hf_page_clear(&rich); free(text); free(links); free(anchors); return -ENOMEM; }
         text=small;
         if (count) {
             struct hf_link *p=realloc(links,count*sizeof(*links));
-            if (!p) { free(text); free(links); free(anchors); return -ENOMEM; } links=p;
+            if (!p) { hf_page_clear(&rich); free(text); free(links); free(anchors); return -ENOMEM; } links=p;
         } else { free(links); links=NULL; }
         if (anchor_count) {
             struct hf_anchor *p=realloc(anchors,anchor_count*sizeof(*anchors));
-            if (!p) { free(text); free(links); free(anchors); return -ENOMEM; } anchors=p;
+            if (!p) { hf_page_clear(&rich); free(text); free(links); free(anchors); return -ENOMEM; } anchors=p;
         } else { free(anchors); anchors=NULL; }
-        free(page->text); free(page->links); free(page->anchors);
+        hf_page_clear(page);
+        page->runs=rich.runs; page->run_count=rich.run_count; page->images=rich.images; page->image_count=rich.image_count;
         page->text=text; page->length=used; page->links=links; page->link_count=count; page->anchors=anchors; page->anchor_count=anchor_count; return 0;
     }
-    free(text); free(links); free(anchors); return error;
+    hf_page_clear(&rich); free(text); free(links); free(anchors); return error;
 }

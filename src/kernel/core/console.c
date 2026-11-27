@@ -11,7 +11,12 @@
 #include <ciuki/cpustat.h>
 #include <ciuki/sync.h>
 #include <ciuki/splash.h>
+#include <ciuki/biosvm.h>
+#include <ciuki/abi.h> /* fx-sessionr3: EIO */
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
 
+extern const uint8_t font_cfn_latin1[];    /* A0h-FFh, 96 widths + rows */
 extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) */
 
 #define CELL_W 8
@@ -23,7 +28,8 @@ extern const uint8_t font_cfn_regular[];   /* 95 widths + 95 * 16 rows (u16 LE) 
  * preempt 6; localfault 7; syslife 2 + 12 buffers + 1 summary + 100 cycles
  * + 1 ledger = 116; fpu 5. Total 472 * ceil(240/80) = 1416 lines.
  * 1536 leaves 120 lines for boot/selector logs and margin. The history
- * uses 1536*161 = 247296 bytes; all console static storage is < 256 KiB. */
+ * uses 1536*161 = 247296 bytes in permanent NORMAL pages after the
+ * final map. The first 32 lines have static early backing. */
 #define HIST_LINES 1536
 
 enum { CON_NONE, CON_TEXT, CON_LFB };
@@ -34,8 +40,22 @@ static uint32_t pitch, bpp, width, height;
 static uint32_t fg = 0xE8E8E8, bg = 0x10243C;
 
 /* line history for paging */
-static char hist[HIST_LINES][MAX_COLS + 1];
+static char early_hist[32][MAX_COLS + 1];
+static char (*hist)[MAX_COLS + 1] = early_hist;
+static unsigned hist_capacity = 32;
 static unsigned hist_head, hist_count;
+int console_history_reserve(void)
+{
+    if (hist != early_hist) return 0;
+    char (*storage)[MAX_COLS + 1] = kpages_alloc(HIST_LINES * sizeof(*hist));
+    if (!storage) return -ENOMEM;
+    for (unsigned i = 0; i < hist_count; i++)
+        memcpy(storage[i], hist[(hist_head + hist_capacity - hist_count + i) % hist_capacity], sizeof(*hist));
+    hist = storage;
+    hist_head = hist_count;
+    hist_capacity = HIST_LINES;
+    return 0;
+}
 static char linebuf[MAX_COLS + 1];
 static unsigned linelen;
 static bool draw_enabled;
@@ -51,11 +71,14 @@ static volatile bool display_owned, repaint_pending;
  * desktop failure, watchdog) switches drawing on and repaints the history. */
 static volatile bool quiet;
 static bool panic_drawing, paint_valid;
+static bool panic_window;
 static uint32_t committed, painted_lines;
 static unsigned painted_rows;
 static uint64_t next_paint;
 static const char *pinned_page;
+#ifdef CIUKI_SPLASH_BIN
 static struct task *console_task;          /* the console worker (sched_init) */
+#endif
 /* A service turn paints at most eight cells or one copied scanline. The
  * presenter claim is always released before a scheduling point. */
 #define PAINT_CELLS 8u
@@ -73,7 +96,8 @@ static uint32_t line_begin_as(bool overlay)
 {
     uint32_t flags = irq_save();
     draw_enabled = con_kind != CON_LFB ||
-                   (__atomic_load_n(&fb, __ATOMIC_ACQUIRE) && (overlay || (!display_owned && !quiet)) && fbdev_console_begin());
+                   (__atomic_load_n(&fb, __ATOMIC_ACQUIRE) && (overlay || (!display_owned && !quiet)) &&
+                    (panic_window || fbdev_console_begin()));
     irq_restore(flags); /* presenter claim, not IF, protects the pixels */
     return flags;
 }
@@ -81,7 +105,7 @@ static uint32_t line_begin(void) { return line_begin_as(false); }
 
 static void line_end(uint32_t flags)
 {
-    if (con_kind == CON_LFB && draw_enabled)
+    if (con_kind == CON_LFB && draw_enabled && !panic_window)
         fbdev_console_end();
     irq_restore(flags);
 }
@@ -106,24 +130,42 @@ static void put_px(uint32_t x, uint32_t y, uint32_t c)
 {
     uint8_t *p = fb + y * pitch + x * (bpp / 8);
     switch (bpp) {
+    case 8: *p = (uint8_t)c; break;
     case 32: *(volatile uint32_t *)p = c; break;
     case 24: p[0] = c; p[1] = c >> 8; p[2] = c >> 16; break;
     case 16: case 15: *(volatile uint16_t *)p = (uint16_t)c; break;
     }
 }
 
+/* History is Latin-1; VGA ROM text cells use CP437. Keep conversion at
+ * this boundary so LFB rendering and history retain the original letters. */
+static uint8_t text_character(uint8_t c)
+{
+    static const uint8_t latin1[96]={
+        0xff,0xad,0x9b,0x9c,0x3f,0x9d,0x3f,0x3f,0x3f,0x3f,0xa6,0xae,0xaa,0x3f,0x3f,0x3f,
+        0xf8,0xf1,0xfd,0x3f,0x3f,0xe6,0x3f,0xfa,0x3f,0x3f,0xa7,0xaf,0xac,0xab,0x3f,0xa8,
+        0x3f,0x3f,0x3f,0x3f,0x8e,0x8f,0x92,0x80,0x3f,0x90,0x3f,0x3f,0x3f,0x3f,0x3f,0x3f,
+        0x3f,0xa5,0x3f,0x3f,0x3f,0x3f,0x99,0x3f,0x3f,0x3f,0x3f,0x3f,0x9a,0x3f,0x3f,0xe1,
+        0x85,0xa0,0x83,0x3f,0x84,0x86,0x91,0x87,0x8a,0x82,0x88,0x89,0x8d,0xa1,0x8c,0x8b,
+        0x3f,0xa4,0x95,0xa2,0x93,0x3f,0x94,0xf6,0x3f,0x97,0xa3,0x96,0x81,0x3f,0x3f,0x98,
+    };
+    return c<128 ? c : c>=160 ? latin1[c-160] : '?';
+}
+
 static void draw_cell(unsigned col, unsigned row, char ch)
 {
     if (con_kind == CON_TEXT) {
         volatile uint16_t *vga = (volatile uint16_t *)P2V(0xB8000);
-        vga[row * cols + col] = (uint16_t)(uint8_t)ch | 0x1F00;
+        vga[row * cols + col] = (uint16_t)text_character((uint8_t)ch) | 0x1F00;
         return;
     }
     if (!draw_enabled)
         return;
     uint32_t cf = pack(fg), cb = pack(bg);
     const uint8_t *rowsp = font_cfn_regular + 95;
-    unsigned idx = (ch >= 32 && ch <= 126) ? (unsigned)(ch - 32) : ('?' - 32);
+    unsigned c=(uint8_t)ch;
+    unsigned idx = (c >= 32 && c <= 126) ? c - 32 : ('?' - 32);
+    if (c>=160) { rowsp=font_cfn_latin1+96; idx=c-160; }
     for (unsigned y = 0; y < CELL_H; y++) {
         const uint8_t *r = rowsp + (idx * CELL_H + y) * 2;
         uint16_t bits = (uint16_t)(r[0] | (r[1] << 8));
@@ -602,6 +644,18 @@ static void splash_handover(void)
          splash_bar.claims, splash_bar.deferred, splash_bar.max_claim_pixels, us);
 }
 
+void console_splash_update(const char *text,uint32_t permille)
+{
+    uint32_t f=irq_save();
+    if(quiet && !splash_bar.ended) {
+        ksnprintf(splash_bar.accel,sizeof(splash_bar.accel),"CiukiOS Update: %.45s",text);
+        splash_bar.determinate=true;
+        splash_bar.level=permille>1000 ? 1000 : permille;
+    }
+    bool active=splash_bar.active;
+    irq_restore(f);
+    if(active) { splash_update(true); splash_accel_update(true); }
+}
 void console_splash_phase(enum splash_phase phase)
 {
     uint32_t level = splash_phase_permille(phase);
@@ -657,6 +711,7 @@ static void splash_handover(void) {}
 static uint32_t splash_service(void) { return 100; }
 static void splash_stop(void) {}
 static void splash_worker_class(void) {}
+void console_splash_update(const char *text,uint32_t permille) { (void)text; (void)permille; }
 void console_splash_phase(enum splash_phase phase) { (void)phase; }
 void console_splash_accel(bool accelerated, bool used, const char *reason) { (void)accelerated; (void)used; (void)reason; }
 #endif
@@ -677,8 +732,8 @@ static void commit_line(void)
 {
     linebuf[linelen] = 0;
     memcpy(hist[hist_head], linebuf, linelen + 1);
-    hist_head = (hist_head + 1) % HIST_LINES;
-    if (hist_count < HIST_LINES)
+    hist_head = (hist_head + 1) % hist_capacity;
+    if (hist_count < hist_capacity)
         hist_count++;
     linelen = 0;
     committed++;
@@ -692,6 +747,34 @@ void console_init_text(void)
     cols = 80;
     rows = 25;
     clear_screen();
+}
+
+/* fx-sessionr3: the kernel's neutral text screen after an orphaned
+ * full-screen lease (display.c display_return_orphaned): every cell is
+ * written (grey on black) and read back, so a release of the lease follows
+ * a picture the kernel has proven, not one it assumes. */
+int console_text_neutral(const char *notice)
+{
+    if (con_kind != CON_TEXT || !cols || !rows) return -EIO;
+    volatile uint16_t *vga = (volatile uint16_t *)P2V(0xB8000);
+    int e = 0;
+    uint32_t f = irq_save();
+    for (unsigned pass = 0; pass < 2 && !e; pass++) {
+        const char *line = notice;
+        for (unsigned r = 0; r < rows && !e; r++) {
+            const char *end = line;
+            while (*end && *end != '\n') end++;
+            for (unsigned c = 0; c < cols; c++) {
+                uint16_t cell = line + c < end ? (uint16_t)(text_character((uint8_t)line[c]) | 0x0700) : 0x0720;
+                if (!pass) vga[r * cols + c] = cell;
+                else if (vga[r * cols + c] != cell) { e = -EIO; break; }
+            }
+            line = *end ? end + 1 : end;
+        }
+    }
+    cur_row = rows - 1; cur_col = 0; linelen = 0;
+    irq_restore(f);
+    return e;
 }
 
 bool console_init_lfb(void)
@@ -728,10 +811,12 @@ bool console_init_lfb(void)
 
 /* Revoke the separate early-boot console alias before a VBE transaction.
  * Presenter quiescence prevents even panic/overlay writes while revoked. */
+static bool fb_shadow;
 void console_framebuffer_revoke(void)
 {
     uint8_t *old = __atomic_exchange_n(&fb, 0, __ATOMIC_ACQ_REL);
-    if (con_kind == CON_LFB && old) vmm_revoke_mmio(old, pitch * height);
+    /* fx-vesaddx: a windowed frame is a RAM shadow, not a device window. */
+    if (con_kind == CON_LFB && old && !fb_shadow) vmm_revoke_mmio(old, pitch * height);
 }
 void console_framebuffer_changed(const struct fb_device *d)
 {
@@ -741,6 +826,7 @@ void console_framebuffer_changed(const struct fb_device *d)
     cols = width / CELL_W; if (cols > MAX_COLS) cols = MAX_COLS;
     rows = height / CELL_H; cur_col = cur_row = 0; con_kind = CON_LFB;
     fbdev_console_region(rows * CELL_H);
+    fb_shadow = d->windowed;
     repaint_pending = true; paint_valid = false;
     __atomic_store_n(&fb, d->mapped, __ATOMIC_RELEASE); /* publish after geometry */
 }
@@ -775,13 +861,30 @@ void console_display_owned(bool owned)
 
 /* Panic path: plain stores, no lock; the panic lines repaint the console,
  * also on a quiet boot. */
+/* fx-hlplay round 5: the page the panic lines are drawn into is shown
+ * first (fbdev.h; weak for the host harnesses without fbdev). */
+#pragma weak fbdev_panic_scanout_home
 void console_reclaim(void)
 {
+    if (fbdev_panic_scanout_home) fbdev_panic_scanout_home();
     pinned_page=0;
     splash_stop();
     quiet = false;
     panic_drawing = true;
     console_display_owned(false);
+    if (fb_shadow) {
+        uint32_t bytes=0;
+        uint8_t *window=biosvm_video_window_panic ? biosvm_video_window_panic(&bytes) : 0;
+        /* Use only complete text rows of the already selected bank. Never
+         * enter firmware or wait for the presenter with interrupts off. */
+        fb=0;
+        if (window && pitch && bytes/pitch>=CELL_H) {
+            if (height>bytes/pitch) height=bytes/pitch;
+            rows=height/CELL_H;
+            fb=window;
+            panic_window=true;
+        }
+    }
 }
 
 /* The released LFB still shows the desktop: redraw history and the line in
@@ -811,7 +914,8 @@ static void repaint(void)
     uint32_t target = committed;
     uint8_t *mapping = fb;
     unsigned paint_rows = rows, paint_cols = cols;
-    unsigned head = hist_head, n = hist_count < rows - 1 ? hist_count : rows - 1;
+    unsigned reserve = panic_window && !linelen ? 0 : 1;
+    unsigned head = hist_head, n = hist_count < rows - reserve ? hist_count : rows - reserve;
     char tail[MAX_COLS + 1]; memcpy(tail, linebuf, linelen); tail[linelen] = 0;
     repaint_pending = false;
     irq_restore(f);
@@ -841,7 +945,7 @@ static void repaint(void)
         }
         char row[MAX_COLS + 1];
         f = irq_save();
-        if (r < n) memcpy(row, hist[(head + HIST_LINES - n + r) % HIST_LINES], sizeof(row));
+        if (r < n) memcpy(row, hist[(head + hist_capacity - n + r) % hist_capacity], sizeof(row));
         else if (r == n) memcpy(row, tail, sizeof(row));
         else row[0] = 0;
         irq_restore(f);
@@ -911,7 +1015,7 @@ void console_service(void)
             } else {
                 uint32_t f = irq_save();
                 if (paint.row < paint.count)
-                    memcpy(paint.line, hist[(paint.head + HIST_LINES - paint.count + paint.row) % HIST_LINES], sizeof(paint.line));
+                    memcpy(paint.line, hist[(paint.head + hist_capacity - paint.count + paint.row) % hist_capacity], sizeof(paint.line));
                 else if (paint.row == paint.count) memcpy(paint.line, paint.tail, sizeof(paint.line));
                 else paint.line[0] = 0;
                 irq_restore(f);
@@ -956,7 +1060,9 @@ void console_worker_init(void)
 {
     struct task *t = task_create_kernel("console", console_worker, 0, P_NORMAL);
     if (!t) panic("console: cannot create worker");
+#ifdef CIUKI_SPLASH_BIN
     console_task = t;
+#endif
     splash_worker_class();         /* f0-55b: above init while the splash is up */
     task_start(t);
 }
@@ -979,6 +1085,19 @@ void console_operator_prompt(bool announce)
     line_end(flags);
 }
 
+static uint8_t console_utf8_lead;
+static int console_character(uint8_t c)
+{
+    if (console_utf8_lead) {
+        uint8_t lead=console_utf8_lead; console_utf8_lead=0;
+        if ((c&0xc0)==0x80) {
+            unsigned ch=((lead&31u)<<6)|(c&63u);
+            return ch>=160 ? (int)ch : '?';
+        }
+    }
+    if (c==0xc2 || c==0xc3) { console_utf8_lead=c; return -1; }
+    return c<128 ? c : '?';
+}
 void console_write(const char *s, size_t n)
 {
     if (con_kind == CON_NONE) return;
@@ -988,11 +1107,13 @@ void console_write(const char *s, size_t n)
         if (cur_col >= cols || s[i] == '\n') {
             commit_line(); cur_col = 0;
             if (cur_row < rows - 1) cur_row++;
-            if (s[i] == '\n') i++;
+            if (s[i] == '\n') { console_utf8_lead=0; i++; }
         } else {
             unsigned bytes = 0;
             while (i < n && cur_col < cols && s[i] != '\n' && bytes++ < 64) {
-                char ch = s[i++];
+                int decoded=console_character((uint8_t)s[i++]);
+                if (decoded<0) continue;
+                char ch=(char)decoded;
                 if (ch == '\r') continue;
                 if (linelen < MAX_COLS) linebuf[linelen++] = ch;
                 cur_col++;
@@ -1017,7 +1138,7 @@ void console_show_page(unsigned page, const char *header)
     if (con_kind == CON_NONE)
         return;
     unsigned per = rows - 1;
-    unsigned first = (hist_head + HIST_LINES - hist_count) % HIST_LINES;
+    unsigned first = (hist_head + hist_capacity - hist_count) % hist_capacity;
     uint32_t flags = line_begin_as(true);
     unsigned c = 0;
     for (; c < cols && header[c]; c++)
@@ -1028,7 +1149,7 @@ void console_show_page(unsigned page, const char *header)
     for (unsigned r = 0; r < per; r++) {
         flags = line_begin_as(true);
         unsigned li = page * per + r;
-        const char *s = li < hist_count ? hist[(first + li) % HIST_LINES] : "";
+        const char *s = li < hist_count ? hist[(first + li) % hist_capacity] : "";
         unsigned k = 0;
         for (; k < cols && s[k]; k++)
             draw_cell(k, r + 1, s[k]);

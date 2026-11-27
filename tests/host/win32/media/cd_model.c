@@ -19,6 +19,13 @@ struct cd_model cd_model;
 static void *readers[32];
 static uint8_t *disc;
 static uint32_t disc_bytes;
+static void analog_clock(void) {
+  if (!cd_model.auto_analog || cd_model.audio_status != CIUKI_CD_AUDIO_PLAYING) return;
+  cd_model.absolute = cd_model.play_origin + (now_ms - cd_model.play_ms) * 75 / 1000;
+  if (cd_model.absolute >= cd_model.play_to) {
+    cd_model.absolute = cd_model.play_to; cd_model.audio_status = CIUKI_CD_AUDIO_COMPLETED;
+  }
+}
 int mci_cd_reader_step(void *);
 int mci_test_lock_depth(void);
 void cd_reader_add(void *p) {
@@ -101,16 +108,22 @@ int mci_cd_host_ctl(int fd, uint32_t op, void *data, uint32_t bytes, void *buffe
   if (op == MEDIA_CD_PLAY) {
     struct ciuki_media_cd_play *p = data; assert(bytes == sizeof(*p));
     cd_model.plays++; cd_model.absolute = cd_model.play_from = p->start_lba; cd_model.play_to = p->end_lba;
+    cd_model.play_ms = now_ms; cd_model.play_origin = p->start_lba;
     cd_model.audio_status = CIUKI_CD_AUDIO_PLAYING; return cd_model.play_error;
   }
   if (op == MEDIA_CD_PAUSE) {
     struct ciuki_media_cd_pause *p = data; assert(bytes == sizeof(*p)); cd_model.actions++;
+    analog_clock();
+    if (p->action == CIUKI_CD_ACTION_RESUME) {
+      cd_model.play_origin = cd_model.absolute; cd_model.play_ms = now_ms;
+    }
     cd_model.audio_status = p->action == CIUKI_CD_ACTION_STOP ? CIUKI_CD_AUDIO_COMPLETED :
                             p->action == CIUKI_CD_ACTION_PAUSE ? CIUKI_CD_AUDIO_PAUSED : CIUKI_CD_AUDIO_PLAYING;
     return 0;
   }
   if (op == MEDIA_CD_POSITION) {
     struct ciuki_media_cd_position *p = data; assert(bytes == sizeof(*p)); cd_model.positions++;
+    analog_clock();
     p->audio_status = cd_model.audio_status; p->absolute_lba = cd_model.absolute; return 0;
   }
   assert(0); return -EINVAL;

@@ -4,6 +4,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -14,7 +15,11 @@ SOURCES = [*(f"apps/setup/{n}.c" for n in ("app", "pages", "hw", "catalog", "tex
                                           "accounts")),
            # sec-user-02: the account service's own seed/state/store codecs and POSIX store binding
            *(f"apps/accounts/{n}.c" for n in ("crypto", "codec", "bootstrap", "persist", "storage_posix")), "src/kernel/lib/sha256.c",
-           "sdk/libsetup/fake/fake.c", "src/kernel/lib/tzrule.c", "apps/hwreport/report.c", "apps/hwreport/textlink.c", "tests/host/setup/setup_test.c", "tests/host/setup/native_test.c", "tests/host/setup/link_test.c",
+           # fx-bc-st2: System Recovery and the Registry Checker engine it imports into
+           "apps/setup/recovery.c", "apps/sysrecovery/recovery_offline.c", "apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
+           "sdk/libsetup/fake/fake.c", "src/kernel/lib/tzrule.c", "apps/hwreport/report.c", "apps/hwreport/textlink.c", "apps/hwreport/bundle.c", "apps/hwreport/scrub.c", "apps/hwreport/archive.c",
+           # fx-testerlogs: the rescue test reads CIUKILOG.ZIP back with the XF-6 reader
+           *(f"sdk/libzip/{n}" for n in sorted(p.name for p in (ROOT/"sdk/libzip").glob("*.c"))), "tests/host/setup/setup_test.c", "tests/host/setup/native_test.c", "tests/host/setup/link_test.c",
            *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon")),
            *(f"apps/desktop/{n}.c" for n in ("theme", "settings", "compositor", "sounds"))]
 def main():
@@ -24,20 +29,34 @@ def main():
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
         portrait=folder/"portrait.xrgb";portrait.write_bytes(module.convert(ROOT/"assets/brand/ciuki-logo.png"))
         binary=folder/"setup-test"
+        # fx-bc-st2: the Registry Checker engine and libreg host build, as
+        # tests/host/test_sysrecovery.py compiles them (kernel ABI macros).
+        engine=[]
+        (folder/"include").mkdir()
+        (folder/"include/ciuki").symlink_to(ROOT/"sdk/sysroot-overlay/include/ciuki",target_is_directory=True)
+        for i,source in enumerate(["apps/sysrecovery/regcheck.c",*(f"sdk/libreg/{n}.c" for n in ("registry","storage","hardware","transport"))]):
+            obj=folder/f"engine{i}.o";engine.append(str(obj))
+            subprocess.run(["clang","-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-Wno-macro-redefined",
+                            ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined",
+                            "-ffunction-sections","-fdata-sections","-I",str(folder/"include"),
+                            "-I",str(ROOT/"src/kernel/include"),"-c",str(ROOT/source),"-o",str(obj)],check=True)
         # Keep the historical visual fixture identity independent of production config.
         subprocess.run(["clang",'-DCIUKI_HUMAN_NAME="CiukiOS 1.0 Beta"',"-std=c17","-O1","-g","-Wall","-Wextra","-Werror","-D_POSIX_C_SOURCE=200809L",
-                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid",
+                        ("-fsanitize=undefined" if "--ubsan" in sys.argv else "-fsanitize=address,undefined"),"-fno-sanitize-recover=undefined","-ffunction-sections","-fdata-sections","-Wl,--gc-sections", "-Wl,--wrap=malloc,--wrap=calloc,--wrap=waitpid","-DUSE_FILE32API",
                         f'-DST_NATIVE_ROOT="{temp}"', "-idirafter",str(ROOT/"sdk/sysroot-overlay/include"),
                         "-I",str(ROOT/"src/kernel/include"),"-I",str(ROOT/"sdk/libsetup/include"),
-                        *(str(ROOT/s) for s in SOURCES),"-o",str(binary)],check=True)
+                        *(str(ROOT/s) for s in SOURCES),*engine,"-o",str(binary)],check=True)
         names=[line.split()[-1] for line in subprocess.check_output(["nm","-g","--defined-only",str(binary)],text=True).splitlines() if line.split()]
         assert len(names)==len(set(names)), "duplicate exported symbol"
-        subprocess.run([str(binary),str(portrait),str(folder)],check=True)
+        # fx-l10n: the Italian frames read the compiled catalogs.
+        subprocess.run(["python3","-B",str(ROOT/"scripts/l10n.py"),"compile","--out",str(folder/"locale")],check=True,stdout=subprocess.DEVNULL)
+        subprocess.run([str(binary),str(portrait),str(folder), *(["--reportdest"] if "--reportdest" in sys.argv else [])],check=True,env=dict(os.environ,CIUKI_LOCALE_DIR=str(folder/"locale")))
         review_spec=importlib.util.spec_from_file_location("setup_frame_review",ROOT/"tests/host/desktop/frame_review.py")
         review=importlib.util.module_from_spec(review_spec);review_spec.loader.exec_module(review)
         for frame in folder.glob("*.frame"): review.capture("setup-"+frame.stem,frame.read_bytes(),640,480)
         actual={p.stem:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.glob("*.frame"))}
         gold=ROOT/"tests/host/setup/goldens.json"
+        if "--reportdest" in sys.argv: gold=ROOT/"tests/host/setup/reportdest-goldens.json"
         if "--record" in sys.argv: gold.write_text(json.dumps(actual,indent=2,sort_keys=True)+"\n")
         else:
             expected=json.loads(gold.read_text())

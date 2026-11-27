@@ -1,0 +1,18 @@
+Linux v6.12 ATA source subset, https://github.com/torvalds/linux/tree/v6.12
+
+drivers/ata/pata_amd.c:
+  SPDX-License-Identifier: GPL-2.0-only
+  (C) 2005-2006 Red Hat Inc; author Alan Cox.
+  Based on pata-sil680; errata from data sheets and Vojtech Pavlik's amd74xx.
+
+drivers/ata/libata-pata-timings.c:
+  SPDX-License-Identifier: GPL-2.0-or-later
+  Copyright 2003-2004 Red Hat, Inc. All rights reserved.
+  Copyright 2003-2004 Jeff Garzik.
+  Timing computation originally written by Vojtech Pavlik.
+
+include/linux/pci_ids.h retains its complete upstream heading/notices.
+The complete upstream preferred GPL-2.0 license is preserved under
+upstream/LICENSES/preferred/GPL-2.0; the project LICENSE is also GPL-2.0.
+SHA256SUMS and UPSTREAM.json identify every source file and the archive.
+PATCHES.md lists every adaptation; upstream/ itself is unchanged.

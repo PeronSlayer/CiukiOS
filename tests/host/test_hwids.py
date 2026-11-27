@@ -159,9 +159,98 @@ long="A Long PCI Device Name"
 short="Tiny"
 usb="USB Widget"
 '''
-        found = hwids.parse_inf(inf)
-        self.assertEqual(found, [('pci', '1234:abcd', 'A Long PCI Device Name'),
-                                 ('pci', '1234:abcd', 'Tiny'), ('usb', '0abc:0123', 'USB Widget')])
+        qualified = []
+        found = hwids.parse_inf(inf, qualified=qualified)
+        # fx-areafix2: a SUBSYS-qualified row names only that subsystem, never the pair.
+        self.assertEqual(found, [('usb', '0abc:0123', 'USB Widget')])
+        # SUBSYS_ssssvvvv: subdevice ssss, subvendor vvvv; recorded as "subvendor:subdevice".
+        self.assertEqual(qualified, [('pci', '1234:abcd', 'A Long PCI Device Name', '0000:0000'),
+                                     ('pci', '1234:abcd', 'Tiny', '0001:0000')])
+
+    def test_qualified_ids_never_name_the_pair(self):
+        """fx-areafix2, trial upd12j: e100b325.inf lists IBM's "iSeries 2892 10/100 Ethernet Port" for
+        PCI\\VEN_8086&DEV_1031&SUBSYS_022D1014 beside the bare pair's "Intel(R) PRO/100 VE Network
+        Connection"; the shortest-name rule named every ICH3 PRO/100 VE after IBM's board."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'e100.inf').write_text(r'''[Version]
+Class=Net
+[Manufacturer]
+%Intel%=Intel
+[Intel]
+%IBMFES%=I,PCI\VEN_8086&DEV_1031&SUBSYS_022D1014
+%LOM%=I,PCI\VEN_8086&DEV_1031
+%LOM%=I,PCI\VEN_8086&DEV_1031&SUBSYS_02091014
+%RTL%=I,PCI\VEN_10EC&DEV_8139&REV_20
+%CC%=I,PCI\VEN_1234&DEV_0001&CC_0200
+%MODEM%=I,USB\VID_1410&PID_1400&MI_00
+%PEN%=I,USB\VID_0001&PID_0002&REV_0100
+%PLAIN%=I,USB\VID_0001&PID_0003
+[Strings]
+Intel="Intel"
+IBMFES="iSeries 2892 10/100 Ethernet Port"
+LOM="Intel(R) PRO/100 VE Network Connection"
+RTL="Realtek RTL8139C+ Fast Ethernet NIC"
+CC="Class-qualified"
+MODEM="Modem interface"
+PEN="Revision-qualified"
+PLAIN="Plain USB"
+''')
+            qualified_only, subsystems = {}, {}
+            _infs, pci, usb = hwids.collect(root, scoped=True, allowed={'pci': set(), 'usb': set()},
+                                            qualified_only=qualified_only, subsystems=subsystems)
+            self.assertEqual(pci, {'8086:1031': 'Intel(R) PRO/100 VE Network Connection'})
+            # Only rows qualified by SUBSYS alone name a subsystem (REV/CC/MI rows do not).
+            self.assertEqual(subsystems, {'8086:1031:1014:022d': 'iSeries 2892 10/100 Ethernet Port',
+                                          '8086:1031:1014:0209': 'Intel(R) PRO/100 VE Network Connection'})
+            # Emitted for scoped pairs only, and only where the subsystem's name differs from the pair's.
+            scoped = {'pci': {'network': ['8086:1031']}, 'usb': {}}
+            self.assertEqual(hwids.subsystem_names(pci, subsystems, scoped), {
+                '8086:1031': 'Intel(R) PRO/100 VE Network Connection',
+                '8086:1031:1014:022d': 'iSeries 2892 10/100 Ethernet Port'})
+            self.assertEqual(hwids.subsystem_names(pci, subsystems, {'pci': {}, 'usb': {}}), pci)
+            with self.assertRaises(ValueError):
+                hwids.subsystem_names(pci, {'8086:1031:1014': 'Malformed'}, scoped)
+            self.assertEqual(usb, {'0001:0003': 'Plain USB'})
+            self.assertEqual(qualified_only, {
+                'pci': {'10ec:8139': {'Realtek RTL8139C+ Fast Ethernet NIC'}, '1234:0001': {'Class-qualified'}},
+                'usb': {'1410:1400': {'Modem interface'}, '0001:0002': {'Revision-qualified'}}})
+            # The device line of the public database names a pair known only through qualified rows.
+            public_pci = {'10ec:8139': 'Realtek Semiconductor RTL-8100/8101L/8139 PCI Fast Ethernet', '8086:1031': 'Public loses'}
+            public_usb = {'1410:1400': 'Novatel Wireless Merlin U730/U740 (Vodafone)'}
+            scope = {'pci': {}, 'usb': {}}
+            pci, usb = hwids.database_names(pci, usb, public_pci, public_usb, scope, qualified_only)
+            self.assertEqual(pci, {'10ec:8139': 'Realtek Semiconductor RTL-8100/8101L/8139 PCI Fast Ethernet',
+                                   '8086:1031': 'Intel(R) PRO/100 VE Network Connection'})
+            self.assertEqual(usb, {'0001:0003': 'Plain USB', '1410:1400': 'Novatel Wireless Merlin U730/U740 (Vodafone)'})
+            # No public device line: only a pair the retro scope requires falls back to its qualified rows.
+            qualified_only['pci']['1234:0002'] = {'RADEON 9250 Series - Secondary', 'MOBILITY / RADEON 9200/9250 Series - Secondary'}
+            qualified_only['pci']['1234:0003'] = {'Board A'}
+            scope = {'pci': {'display': ['1234:0002']}, 'usb': {}}
+            pci, _usb = hwids.database_names({}, {}, {}, {}, scope, qualified_only)
+            self.assertEqual(pci, {'1234:0002': 'RADEON 9250 Series - Secondary'})
+        published = json.loads((ROOT / 'assets/hwids/pci-ids.json').read_text())
+        self.assertEqual(published['8086:1031'], 'Intel(R) PRO/100 VE Network Connection')
+        self.assertEqual(published['8086:1031:1014:022d'], 'iSeries 2892 10/100 Ethernet Port')
+        self.assertEqual(published['5333:8c2e:1014:01fc'], 'S3 Graphics SuperSavage/IXC 1014')   # ThinkPad T23
+        for key in published:
+            self.assertRegex(key, r'^[0-9a-f]{4}:[0-9a-f]{4}(:[0-9a-f]{4}:[0-9a-f]{4})?$')
+            if len(key) > 9:
+                self.assertIn(key[:9], published)
+        for key in ('8086:1009', '8086:1011', '8086:1031'):
+            self.assertNotIn('iSeries', published[key], key)
+
+    def test_public_labels_fit_and_keep_subsystem_rows_out(self):
+        text = ('8086  Intel Corporation\n\t1031  82801CAM (ICH3) PRO/100 VE (LOM) Ethernet Controller\n'
+                '\t\t1014 0209  ThinkPad A/T/X Series\n'
+                '1002  Advanced Micro Devices, Inc. [AMD/ATI]\n\t3150  RV380/M24 [Mobility Radeon X600]\n'
+                '10ec  Realtek Semiconductor Co., Ltd.\n\t8139  RTL-8100/8101L/8139 PCI Fast Ethernet Adapter\n')
+        self.assertEqual(hwids.parse_ids(text), {
+            '8086:1031': 'Intel 82801CAM (ICH3) PRO/100 VE (LOM) Ethernet Controller',
+            '1002:3150': 'AMD/ATI RV380/M24 Mobility Radeon X600',
+            '10ec:8139': 'Realtek Semiconductor RTL-8100/8101L/8139 PCI Fast Ethernet'})
+        for name in hwids.parse_ids(text).values():
+            self.assertLessEqual(len(name), 64)
 
     def test_encoding_and_ascii_bound(self):
         text = '[Models]\n%device%=Install, PCI\\VEN_0001&DEV_0002\n[Strings]\ndevice="Café ' + ('Device ' * 12) + 'Name"\n'

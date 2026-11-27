@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "l10n.h"
 
 static int add(struct si_tree *t, int parent, unsigned kind, const char *label, const char *fmt, ...) __attribute__((format(printf, 5, 6)));
 static int add(struct si_tree *t, int parent, unsigned kind, const char *label, const char *fmt, ...)
@@ -17,11 +18,11 @@ static int add(struct si_tree *t, int parent, unsigned kind, const char *label, 
     return (int)t->count++;
 }
 static const char *const class_name[CIUKI_DEVICE_CLASSES] = {
-    "System devices", "Display", "Keyboard", "Mouse", "Disk drives", "CD-ROM", "Sound", "Network", "Ports" };
+    N_("System devices"), N_("Display"), N_("Keyboard"), N_("Mouse"), N_("Disk drives"), "CD-ROM", N_("Sound"), N_("Network"), N_("Ports") };
 static const char *state_text(unsigned s)
 {
-    return s == CIUKI_DEVICE_READY ? "Working properly" : s == CIUKI_DEVICE_ABSENT ? "Not present" :
-           s == CIUKI_DEVICE_QUARANTINED ? "Stopped (problem)" : "Using firmware settings";
+    return s == CIUKI_DEVICE_READY ? _("Working properly") : s == CIUKI_DEVICE_ABSENT ? _("Not present") :
+           s == CIUKI_DEVICE_QUARANTINED ? _("Stopped (problem)") : _("Using firmware settings");
 }
 static int overlap(const struct ciuki_device_resource *a, const struct ciuki_device_resource *b)
 {
@@ -31,23 +32,32 @@ static int overlap(const struct ciuki_device_resource *a, const struct ciuki_dev
     return a->start < be && b->start < ae;
 }
 static const char *res_label(unsigned type)
-{ return type == CIUKI_RESOURCE_IO ? "I/O" : type == CIUKI_RESOURCE_IRQ ? "IRQs" : type == CIUKI_RESOURCE_DMA ? "DMA" : "Memory"; }
+{ return type == CIUKI_RESOURCE_IO ? "I/O" : type == CIUKI_RESOURCE_IRQ ? "IRQs" : type == CIUKI_RESOURCE_DMA ? "DMA" : _("Memory"); }
 
 void si_build(struct si_tree *t, const struct si_input *in)
 {
     memset(t, 0, sizeof(*t));
     const struct ciuki_devices_info *d = in->devices;
     unsigned count = d ? (d->count > CIUKI_DEVICES_MAX ? CIUKI_DEVICES_MAX : d->count) : 0;
-    int sys = add(t, -1, SI_CATEGORY, "System Information", NULL);
-    add(t, sys, SI_ITEM, "System", "%s", in->os_build[0] ? in->os_build : "CiukiOS");
+    int sys = add(t, -1, SI_CATEGORY, _("System Information"), NULL);
+    add(t, sys, SI_ITEM, _("System"), "%s", in->os_build[0] ? in->os_build : "CiukiOS");
     if (d) {
-        add(t, sys, SI_ITEM, "Processor", "%s", d->cpu_brand[0] ? d->cpu_brand : d->cpu_vendor);
-        add(t, sys, SI_ITEM, "CPU family/model/stepping", "%u/%u/%u", d->cpu_family, d->cpu_model, d->cpu_stepping);
+        add(t, sys, SI_ITEM, _("Processor"), "%s", d->cpu_brand[0] ? d->cpu_brand : d->cpu_vendor);
+        add(t, sys, SI_ITEM, _("CPU family/model/stepping"), "%u/%u/%u", d->cpu_family, d->cpu_model, d->cpu_stepping);
+        /* fx-aboutui: the CPUID identity the kernel exports (call 76 version 3) and the build as users read it. */
+        if (d->cpu_signature) add(t, sys, SI_ITEM, _("CPU signature"), _("%08X, brand index %u"), (unsigned)d->cpu_signature, d->cpu_brand_index);
+        if (d->cpu_cache_source != CIUKI_CPU_CACHE_NONE) {
+            if (d->cpu_cache_l1d_kb || d->cpu_cache_l1i_kb)
+                add(t, sys, SI_ITEM, _("L1 cache"), _("%u KB data, %u KB instruction"), d->cpu_cache_l1d_kb, d->cpu_cache_l1i_kb);
+            if (d->cpu_cache_l2_kb) add(t, sys, SI_ITEM, _("L2 cache"), _("%u KB"), d->cpu_cache_l2_kb);
+            if (d->cpu_cache_l3_kb) add(t, sys, SI_ITEM, _("L3 cache"), _("%u KB"), d->cpu_cache_l3_kb);
+        }
+        if (d->build_number) add(t, sys, SI_ITEM, _("Build number"), "%u", d->build_number);
     }
-    add(t, sys, SI_ITEM, "Memory", "%llu KB RAM, %llu KB free", (unsigned long long)in->memory_total_kib,
+    add(t, sys, SI_ITEM, _("Memory"), _("%llu KB RAM, %llu KB free"), (unsigned long long)in->memory_total_kib,
         (unsigned long long)in->memory_free_kib);
-    add(t, sys, SI_ITEM, "System resources", "%u%% free", in->gdi_free_pct < in->user_free_pct ? in->gdi_free_pct : in->user_free_pct);
-    int hw = add(t, -1, SI_CATEGORY, "Hardware Resources", NULL);
+    add(t, sys, SI_ITEM, _("System resources"), _("%u%% free"), in->gdi_free_pct < in->user_free_pct ? in->gdi_free_pct : in->user_free_pct);
+    int hw = add(t, -1, SI_CATEGORY, _("Hardware Resources"), NULL);
     /* Conflicts/Sharing: overlapping I/O or memory, identical DMA; IRQ sharing is listed, not a conflict. */
     int conflicts = add(t, hw, SI_CATEGORY, "Conflicts/Sharing", NULL);
     unsigned n_conf = 0, n_share = 0;
@@ -65,21 +75,21 @@ void si_build(struct si_tree *t, const struct si_input *in)
                                  (unsigned long long)d->devices[i].resources[a].start);
                         if (d->devices[i].resources[a].type == CIUKI_RESOURCE_IRQ) {
                             n_share++;
-                            add(t, conflicts, SI_ITEM, what, "IRQ shared: %s / %s", d->devices[i].name, d->devices[j].name);
+                            add(t, conflicts, SI_ITEM, what, _("IRQ shared: %s / %s"), d->devices[i].name, d->devices[j].name);
                         } else {
                             n_conf++;
-                            add(t, conflicts, SI_ITEM, what, "Conflict: %s / %s", d->devices[i].name, d->devices[j].name);
+                            add(t, conflicts, SI_ITEM, what, _("Conflict: %s / %s"), d->devices[i].name, d->devices[j].name);
                         }
                     }
         }
     t->conflicts = n_conf;
-    if (!n_conf && !n_share) snprintf(t->n[conflicts].value, SI_VALUE, "No conflicts");
-    else snprintf(t->n[conflicts].value, SI_VALUE, "%u conflict(s), %u shared IRQ(s)", n_conf, n_share);
+    if (!n_conf && !n_share) snprintf(t->n[conflicts].value, SI_VALUE, _("No conflicts"));
+    else snprintf(t->n[conflicts].value, SI_VALUE, _("%u conflict(s), %u shared IRQ(s)"), n_conf, n_share);
     for (unsigned type = CIUKI_RESOURCE_IO; type <= CIUKI_RESOURCE_MEMORY; type++) {
         static const unsigned order[] = { CIUKI_RESOURCE_DMA, CIUKI_RESOURCE_IO, CIUKI_RESOURCE_IRQ, CIUKI_RESOURCE_MEMORY };
         unsigned ty = order[type];
         int cat = add(t, hw, SI_CATEGORY, ty == CIUKI_RESOURCE_IO ? "I/O" : ty == CIUKI_RESOURCE_IRQ ? "IRQs" :
-                      ty == CIUKI_RESOURCE_DMA ? "DMA" : "Memory", NULL);
+                      ty == CIUKI_RESOURCE_DMA ? "DMA" : _("Memory"), NULL);
         for (unsigned i = 0; i < count; i++)
             for (unsigned r = 0; r < d->devices[i].resource_count && r < CIUKI_DEVICE_RESOURCES; r++) {
                 const struct ciuki_device_resource *x = &d->devices[i].resources[r];
@@ -91,35 +101,35 @@ void si_build(struct si_tree *t, const struct si_input *in)
                 add(t, cat, SI_ITEM, range, "%s", d->devices[i].name);
             }
     }
-    int comp = add(t, -1, SI_CATEGORY, "Components", NULL);
+    int comp = add(t, -1, SI_CATEGORY, _("Components"), NULL);
     for (unsigned c = 0; c < CIUKI_DEVICE_CLASSES; c++) {
         int cat = -1;
         for (unsigned i = 0; i < count; i++) {
             if (d->devices[i].class_id != c) continue;
-            if (cat < 0) cat = add(t, comp, SI_CATEGORY, class_name[c], NULL);
+            if (cat < 0) cat = add(t, comp, SI_CATEGORY, _(class_name[c]), NULL);
             add(t, cat, SI_ITEM, d->devices[i].name, "%s; driver %s", state_text(d->devices[i].state),
-                d->devices[i].driver[0] ? d->devices[i].driver : "none");
+                d->devices[i].driver[0] ? d->devices[i].driver : C_("driver", "none"));
         }
     }
-    int prob = add(t, comp, SI_CATEGORY, "Problem Devices", NULL);
+    int prob = add(t, comp, SI_CATEGORY, _("Problem Devices"), NULL);
     unsigned problems = 0;
     for (unsigned i = 0; i < count; i++)
         if (d->devices[i].state == CIUKI_DEVICE_QUARANTINED) {
             problems++;
             add(t, prob, SI_ITEM, d->devices[i].name, "%s", d->devices[i].reason[0] ? d->devices[i].reason : state_text(d->devices[i].state));
         }
-    snprintf(t->n[prob].value, SI_VALUE, problems ? "%u device(s)" : "No problems detected", problems);
-    int soft = add(t, -1, SI_CATEGORY, "Software Environment", NULL);
-    int drv = add(t, soft, SI_CATEGORY, "System Drivers", NULL);
+    snprintf(t->n[prob].value, SI_VALUE, problems ? P_("%u device(s)", "%u device(s)", problems) : _("No problems detected"), problems);
+    int soft = add(t, -1, SI_CATEGORY, _("Software Environment"), NULL);
+    int drv = add(t, soft, SI_CATEGORY, _("System Drivers"), NULL);
     if (d)
         for (unsigned i = 0; i < d->driver_count && i < CIUKI_DRIVERS_MAX; i++)
-            add(t, drv, SI_ITEM, d->drivers[i].name, "build %s; %u device(s)", d->drivers[i].build, d->drivers[i].bound_devices);
-    add(t, soft, SI_ITEM, "Running Tasks", "%u", in->processes);
-    int tools = add(t, -1, SI_CATEGORY, "Tools", NULL);
-    add(t, tools, SI_ITEM, "Device Manager", "Control Panel > System");
-    add(t, tools, SI_ITEM, "System Monitor", "Accessories > System Tools");
-    add(t, tools, SI_ITEM, "Resource Meter", "Accessories > System Tools");
-    add(t, tools, SI_ITEM, "Hardware Report", "Accessories > System Tools");
+            add(t, drv, SI_ITEM, d->drivers[i].name, _("build %s; %u device(s)"), d->drivers[i].build, d->drivers[i].bound_devices);
+    add(t, soft, SI_ITEM, _("Running Tasks"), "%u", in->processes);
+    int tools = add(t, -1, SI_CATEGORY, _("Tools"), NULL);
+    add(t, tools, SI_ITEM, _("Device Manager"), _("Control Panel > System"));
+    add(t, tools, SI_ITEM, _("System Monitor"), _("Accessories > System Tools"));
+    add(t, tools, SI_ITEM, _("Resource Meter"), _("Accessories > System Tools"));
+    add(t, tools, SI_ITEM, _("Hardware Report"), _("Accessories > System Tools"));
 }
 int si_find(const struct si_tree *t, const char *label)
 {

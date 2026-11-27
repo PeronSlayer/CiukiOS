@@ -17,7 +17,7 @@ static int devices(void *ctx,struct ciuki_devices_info *out) { (void)ctx;*out=in
 static int begin(void *ctx,unsigned game,const struct game_ports_settings *p)
 {
     (void)ctx;assert(!io_pending);pending=(struct cp_game_result){.game=game,.saved=p!=NULL};
-    if (p) pending.ports=*p;io_pending=1;return 0;
+    if (p) pending.ports=*p; else { pending.devices=inventory;pending.devices_ok=1; } io_pending=1;return 0;
 }
 static int poll_io(void *ctx,struct cp_game_result *r)
 {
@@ -46,10 +46,13 @@ static void deliver(void)
 }
 static void click(int id)
 {
-    struct du_widget *w=du_get(&ui,id);assert(w && !w->disabled);
+    struct du_widget *w=du_get(&ui,id);if(!w || w->disabled) fprintf(stderr,"Disabled game control %d: busy %d/%d discovery %d dirty %d\n",id,app.game_busy,app.joystick_busy,app.game_discovering,app.game_joy_dirty);assert(w && !w->disabled);
     struct ciuki_input_event e={.type=CIUKI_INPUT_MOTION,.value=w->box.x+w->box.w/2,.value2=w->box.y+w->box.h/2};du_input(&ui,&e);
     e.type=CIUKI_INPUT_BUTTON;e.code=CIUKI_BUTTON_LEFT;e.value=1;du_input(&ui,&e);e.value=0;du_input(&ui,&e);
 }
+/* fx-cpfunc: the game and the LPT1 mode are drop-down lists; a choice posts DU_EV_SELECT. */
+static void pick(int id,int index)
+{ struct du_event e={.type=DU_EV_SELECT,.id=id,.index=index}; ui.event(&ui,&e,ui.user); }
 static void frame(const char *dir,const char *name)
 {
     du_render(&ui);char path[512];snprintf(path,sizeof(path),"%s/%s.xrgb",dir,name);
@@ -57,7 +60,7 @@ static void frame(const char *dir,const char *name)
     for (unsigned i=0;i<ui.count;i++) for (unsigned j=i+1;j<ui.count;j++) assert(ui.widgets[i].id!=ui.widgets[j].id);
 }
 static void open_game(unsigned game)
-{ if (joy_pending) deliver();cp_game_open(&app,game);assert(app.game_busy && joy_pending);deliver();cp_tick(&app);assert(app.game_loaded && app.game_joy_ready && !app.game_busy); }
+{ if (joy_pending) deliver();cp_game_open(&app,game);assert(app.game_busy && joy_pending);deliver();while(joy_pending) deliver();cp_tick(&app);assert(app.game_loaded && app.game_joy_ready && !app.game_busy); }
 static void port(unsigned i,const char *name,const char *driver,uint32_t base,const char *why)
 {
     struct ciuki_device_record *d=&inventory.devices[i];*d=(struct ciuki_device_record){.id=i+1,.class_id=CIUKI_DEVICE_PORT,.state=CIUKI_DEVICE_READY,.resource_count=1};
@@ -88,7 +91,8 @@ static void startup_panel(const char *frames)
     assert(du_get(&ui,CP_STARTUP_LIST)->count==2 && du_get(&ui,CP_STARTUP_ENABLED)->value);
     frame(frames,"startup-enabled");
     click(CP_STARTUP_ENABLED); assert(!startup_setting && !app.startup[0].enabled);
-    cp_open(&app,CP_HOME); app.system_tab=6; cp_open(&app,CP_SYSTEM);
+    cp_open(&app,CP_HOME); cp_open(&app,CP_SYSTEM); /* fx-cpia3: from Home the applet opens on General */
+    assert(app.system_tab==0); app.system_tab=6; cp_open(&app,CP_SYSTEM); /* select the Startup tab */
     assert(!du_get(&ui,CP_STARTUP_ENABLED)->value);
     du_render(&ui); du_post(&ui,DU_EV_SELECT,CP_STARTUP_LIST,1);
     assert(du_get(&ui,CP_STARTUP_ENABLED)->value && app.startup_selected==1);
@@ -106,6 +110,7 @@ static void startup_panel(const char *frames)
 }
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     assert(argc==2);assert(!mkdir(DOSBOX_SETTINGS_DIR,0700));
     struct game_ports_settings schema,decoded;game_ports_defaults(&schema);schema.sequence=1;
     char encoded[GAME_PORTS_TEXT_MAX];size_t bytes=game_ports_encode(&schema,encoded);
@@ -118,16 +123,19 @@ int main(int argc,char **argv)
     du_init(&ui,pixels,CP_WIDTH,CP_HEIGHT);ui.focused_window=1;
     app.host=(struct cp_host){.game_begin=begin,.game_poll=poll_io,.joystick=joystick,.joystick_save_game=save_joystick,.devices=devices};
     assert(!cp_attach(&app,&ui,CP_HOME));io_hold=1;cp_game_open(&app,1);deliver();frame(argv[1],"game-loading");
-    assert(du_get(&ui,2209)->disabled);io_hold=0;cp_tick(&app);frame(argv[1],"game-defaults");
+    assert(du_get(&ui,2209)->disabled);while(joy_pending) deliver();io_hold=0;cp_tick(&app);frame(argv[1],"game-defaults");
     assert(app.game_ports.com[0]==1 && !app.game_ports.lpt_mode && !joy_writes);
-    click(2202);assert(app.game_ports.com[0]==0x2f8 && strstr(app.game_note,"Native application"));frame(argv[1],"game-conflict");
-    click(2202);assert(app.game_ports.com[0]==0x3f8);click(2203);assert(app.game_ports.com[1]==0x2f8);click(2203);assert(app.game_ports.com[1]==0x3f8 && strstr(app.game_note,"two guest"));
-    click(2203);assert(!app.game_ports.com[1]);
-    click(2201);assert(app.game_joystick.device==CIUKI_JOY_DISABLED);click(2201);deliver();assert(app.game_joystick.device==257);
-    click(2206);assert(app.game_ports.lpt_mode==1);
-    assert(strstr(du_get(&ui,2206)->text,"Native print spooler") && du_get(&ui,2207)->disabled);
-    click(2206);assert(app.game_ports.lpt_mode==2 && !du_get(&ui,2207)->disabled);frame(argv[1],"game-raw");
-    click(2206);assert(app.game_ports.lpt_mode==3);du_set_text(du_get(&ui,2208),"/Documents/output.prn");frame(argv[1],"game-file");
+    pick(2202,2);assert(app.game_ports.com[0]==0x2f8 && strstr(app.game_note,"Native application"));frame(argv[1],"game-conflict");
+    pick(2202,3);assert(app.game_ports.com[0]==0x3f8);pick(2203,2);assert(app.game_ports.com[1]==0x2f8);pick(2203,3);assert(app.game_ports.com[1]==0x3f8 && strstr(app.game_note,"two guest"));
+    pick(2203,0);assert(!app.game_ports.com[1]);
+    assert(!app.game_joy_dirty && app.game_controller_count==1 && du_get(&ui,2201)->kind==DU_COMBO);
+    assert(du_get(&ui,2202)->kind==DU_COMBO && du_get(&ui,2202)->count==4);
+    pick(2201,1);assert(app.game_joystick.device==CIUKI_JOY_DISABLED);pick(2201,2);assert(app.game_joystick.device==257 && !joy_pending);
+    assert(du_get(&ui,2200)->kind==DU_COMBO && du_get(&ui,2200)->count==DESK_GAME_COUNT && du_get(&ui,2206)->kind==DU_COMBO && du_get(&ui,2206)->count==4);
+    pick(2206,1);assert(app.game_ports.lpt_mode==1);
+    assert(du_get(&ui,2206)->value==1 && du_get(&ui,2207)->disabled);
+    pick(2206,2);assert(app.game_ports.lpt_mode==2 && !du_get(&ui,2207)->disabled);frame(argv[1],"game-raw");
+    pick(2206,3);assert(app.game_ports.lpt_mode==3 && !du_get(&ui,2208)->disabled);du_set_text(du_get(&ui,2208),"/Documents/output.prn");frame(argv[1],"game-file");
     click(2209);assert(io_pending && app.game_busy && !joy_writes);
     assert(!cp_close(&app) && !app.quit);cp_open(&app,CP_HOME);assert(app.page==CP_JOYSTICK);cp_tick(&app);assert(joy_writes==1 && joy_pending);deliver();
     cp_tick(&app);assert(joy_pending);deliver();assert(app.joystick_save_pending);joy_storage_pending=0;cp_tick(&app);deliver();
@@ -135,11 +143,11 @@ int main(int argc,char **argv)
     struct game_ports_settings stored;int rejected;assert(!dosbox_ports_load(1,&stored,&rejected) && stored.com[0]==0x3f8 && stored.com[1]==0 && stored.lpt_mode==3 && !strcmp(stored.path,"/Documents/output.prn"));
     /* Reopen reads stored values, absent devices stay visibly bound to their identity. */
     inventory.count=0;saved_joy[1].attached=3;open_game(1);
-    assert(app.game_joystick.attached==3 && strstr(du_get(&ui,2202)->text,"missing"));frame(argv[1],"game-missing");
-    click(2209);cp_tick(&app);assert(joy_writes==1); /* never persist the fallback as a new joystick choice */
+    assert(app.game_joystick.attached==3 && strstr(du_get(&ui,2202)->items[du_get(&ui,2202)->value].text[0],"missing"));frame(argv[1],"game-missing");
+    assert(du_get(&ui,2209)->disabled);pick(2204,0);click(2209);cp_tick(&app);assert(joy_writes==1); /* never persist the fallback as a new joystick choice */
     open_game(2);assert(app.game_ports.com[0]==1 && !app.game_ports.lpt_mode && !app.game_joystick.attached);frame(argv[1],"game-second");
-    click(2202);click(2210);assert(!app.game_open);open_game(2);assert(app.game_ports.com[0]==1); /* staged edit discarded */
-    io_error=1;click(2209);cp_tick(&app);assert(!app.game_busy && strstr(app.game_note,"could not"));frame(argv[1],"game-save-error");io_error=0;
+    pick(2202,0);click(2210);assert(!app.game_open);open_game(2);assert(app.game_ports.com[0]==1); /* staged edit discarded */
+    pick(2202,0);io_error=1;click(2209);cp_tick(&app);assert(!app.game_busy && strstr(app.game_note,"could not"));frame(argv[1],"game-save-error");io_error=0;
     click(2210);startup_panel(argv[1]);cp_detach(&app);
     /* Byte-level persistence rejects checksum/version/oversize/path corruption. */
     stored.lpt_mode=3;strcpy(stored.path,"/Documents/../system/BOOT.CFG");assert(dosbox_ports_save(2,&stored)==-EINVAL);

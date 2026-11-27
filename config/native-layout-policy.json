@@ -1,0 +1,194 @@
+{
+  "schema": 1,
+  "layout": 1,
+  "rules": [
+    {
+      "path": "/RECYCLER",
+      "kind": "RECYCLERS"
+    },
+    {
+      "path": "/RECYCLED",
+      "kind": "LEGACY_BIN"
+    },
+    {
+      "path": "/CiukiOS",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/Users",
+      "kind": "PROFILES"
+    },
+    {
+      "path": "/CiukiOS/System",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/System/Security",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/Services",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Drivers",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Registry",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/Settings",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/System/Logs",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/Settings/Hardware",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Settings/ShellLinks",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Settings/users.dat",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/Settings/users.new",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/Settings/users.lock",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/PAGEFILE.SWP",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/VMM.ELF",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/BOOT.CFG",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/SFC.LST",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Update",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Rollback",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/SETUP.LST",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/SFC.CMP",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/SysBckup",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/DOS",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Hardware",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/System/Compat/Windows",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/System/Compat/Windows/USER.CRG",
+      "kind": "SECRET"
+    },
+    {
+      "path": "/CiukiOS/System/Profiles/Default",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/System/Applications",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/System/Applications/setup",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/CiukiOS/Shared",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/Shared/Desktop",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/Shared/Start Menu",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CiukiOS/Shared/Documents",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/CiukiOS/Shared/Pictures",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/CiukiOS/Shared/Music",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/CiukiOS/Shared/Videos",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/CiukiOS/Shared/Favorites",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/CiukiOS/Shared/Templates",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/CiukiOS/Shared/AppData",
+      "kind": "SHARED"
+    },
+    {
+      "path": "/Programs",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/Program Files",
+      "kind": "PROGRAM"
+    },
+    {
+      "path": "/CIUKILDR",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/BOOT.CFG",
+      "kind": "SEALED"
+    },
+    {
+      "path": "/System",
+      "kind": "SEALED"
+    }
+  ]
+}

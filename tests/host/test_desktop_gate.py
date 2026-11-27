@@ -17,6 +17,7 @@ Link the native desktop to production channel_pair/fcntl/proc_spawn so a
 permissive fake cannot conceal that rejection or grant inheritance.
 """
 import ctypes
+import errno
 import hashlib
 import importlib.util
 import os
@@ -36,6 +37,19 @@ from evidence import EvidenceError
 
 
 class DesktopGateTests(unittest.TestCase):
+    def test_surface_reopen(self):
+        binary=self.folder/'surfaces'
+        env=dict(os.environ,TMPDIR=str(self.folder),ASAN_OPTIONS='detect_leaks=0')
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
+                        '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+                        '-I',str(ROOT/'src/kernel/include'),
+                        str(ROOT/'tests/host/proc/desktop_test.c'),str(ROOT/'tests/host/proc/signal_legacy.c'),
+                        str(ROOT/'src/kernel/lib/sha256.c'),str(ROOT/'src/kernel/lib/fmt.c'),
+                        str(ROOT/'src/kernel/probes/selector.c'),'-o',str(binary)],check=True,env=env)
+        result=subprocess.run([str(binary),'--surfaces'],capture_output=True,text=True,env=env,timeout=30)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS surface reopen:',result.stdout)
+
     def setUp(self):
         scratch = ROOT/'build/host';scratch.mkdir(parents=True,exist_ok=True)
         self.temp = tempfile.TemporaryDirectory(dir=scratch)
@@ -167,7 +181,9 @@ void klog(const char *f,...) {(void)f;}
             a=self.write_screen('after.ppm',width,height,after)
             observed=runner.observe_desktop_screen(b,a)
             self.assertEqual(observed['ppm_sha256'],hashlib.sha256(a.read_bytes()).hexdigest())
-            self.assertGreater(observed['portrait_pixels_checked'],100);self.assertEqual(observed['portrait_region'][2:],[24,24])
+            # The portrait size comes from the generated orb geometry (fx-t31 C2 pill: 18 px; it was 24 px).
+            size=runner.desktop_orb_geometry()['portrait']['size']
+            self.assertGreater(observed['portrait_pixels_checked'],100);self.assertEqual(observed['portrait_region'][2:],[size,size])
             self.assertTrue(runner.desktop_mark_visible(b));self.assertTrue(runner.desktop_mark_visible(a))
             self.assertGreaterEqual(observed['cursor_changed_pixels'],16)
             with self.assertRaisesRegex(EvidenceError,'cursor'):runner.observe_desktop_screen(b,b)
@@ -194,7 +210,8 @@ void klog(const char *f,...) {(void)f;}
             '-I',str(self.folder/'include'),
             '-I',str(ROOT/'apps/desktop'),'-I',str(ROOT/'src/kernel/include'),
             str(ROOT/'tests/host/desktop/demo_gate_test.c'),str(ROOT/'apps/desktop/protocol.c'),
-            str(ROOT/'apps/desktop/compositor.c'),str(ROOT/'apps/desktop/theme.c'),'-o',str(binary)]
+            str(ROOT/'apps/desktop/compositor.c'),str(ROOT/'apps/desktop/theme.c'),
+            str(ROOT/'apps/libdeskui/iconx.c'),'-o',str(binary)]  # pointer_image.h (fx-cursors)
         subprocess.run(command,check=True,env=env)
         def execute(*args):
             return subprocess.run([str(binary),*args],capture_output=True,text=True,env=env,
@@ -221,36 +238,97 @@ void klog(const char *f,...) {(void)f;}
                 dict(event='DATA',case='interaction',stage='before',**before),
                 dict(event='DATA',case='interaction',stage='after',**after)]
 
-    def test_native_desktop_gate_loop(self):
+    def native_desktop_binary(self,extra_flags=()):
         include=self.folder/'desktop-include/ciuki';include.mkdir(parents=True)
         for name in ('channel.h','surface.h','spawn.h','proc.h','audio.h','power.h','display.h','media.h','net.h','registry.h','audio_preference.h'):
             (include/name).write_bytes((ROOT/'sdk/sysroot-overlay/include/ciuki'/name).read_bytes())
         for name in ('raw.h','runtime.h'):(include/name).write_text('/* declarations supplied by harness */\n')
         binary=self.folder/'desktop-gate-test'
-        env=dict(os.environ,TMPDIR=str(self.folder),ASAN_OPTIONS='detect_leaks=0')
+        env=dict(os.environ,TMPDIR=str(self.folder),
+                 ASAN_OPTIONS=os.environ.get('ASAN_OPTIONS','detect_leaks=0'))
         bridge=self.kernel_spawn_bridge(env)
         subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-            '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',*extra_flags,
             '-I',str(self.folder/'desktop-include'),'-I',str(ROOT/'apps/desktop'),
             '-I',str(ROOT/'src/kernel/include'),str(ROOT/'tests/host/desktop/desktop_gate_test.c'),
             *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
             *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),  # desktop.c's shell icons
-            *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c')),  # desktop shell
+            *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),  # desktop shell
             *bridge,
             '-o',str(binary)],check=True,env=env)
+        return binary,env
+
+    def test_mouse_settings_startup(self):
+        binary,env=self.native_desktop_binary(('-DCIUKI_MOUSE_SETTINGS_HOST',))
+        for mode,error in (('valid',0),('directory',errno.EISDIR),('missing',errno.ENOENT)):
+            root=self.folder/mode
+            (root/'profile').mkdir(parents=True)
+            path=root/'profile/desktop.cfg'
+            if mode=='valid':
+                path.write_text('mouse_threshold1=8\nmouse_threshold2=14\nmouse_acceleration=0\nmouse_spi_speed=5\n')
+            elif mode=='directory':
+                path.mkdir()
+            result=subprocess.run([str(binary),'--mouse-settings',str(root),str(error)],
+                                  capture_output=True,text=True,env=env,timeout=10)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-mouseaccel startup settings',result.stdout)
+            print(result.stdout.strip())
+
+    def test_common_shell_links(self):
+        binary,env=self.native_desktop_binary()
+        result=subprocess.run([str(binary),'--common-links'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS F2-95 shortcut scan:',result.stdout)
+
+    def test_fullscreen_lease_idle_policy(self):
+        binary,env=self.native_desktop_binary()
+        result=subprocess.run([str(binary),'--lease-idle'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS Q3 lease idle policy:',result.stdout)
+        print(result.stdout.strip())
+
+    def test_native_desktop_gate_loop(self):
+        binary,env=self.native_desktop_binary()
         spec=importlib.util.spec_from_file_location('first_frame_portrait',ROOT/'apps/desktop/convert_portrait.py')
         converter=importlib.util.module_from_spec(spec);spec.loader.exec_module(converter)
+        result=subprocess.run([str(binary),'--poll-resource'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS q3logoff desktop:',result.stdout)
+        self.assertEqual(result.stderr.count('[desktop] poll-resource '),1)
+        self.assertEqual(result.stderr.count('[desktop] poll-recovered failures=3 '),1)
+        print(next(line for line in result.stdout.splitlines() if line.startswith('PASS q3logoff desktop:')))
+        result=subprocess.run([str(binary),'--poll-invalid'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(result.returncode,1,result.stdout+result.stderr)
+        self.assertIn('desktop: exit: poll errno=22 ',result.stderr)
         result=subprocess.run([str(binary),'--folder-poll'],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-79 desktop gate',result.stdout)
         # f2-95: idle wake/stall observer (every run) and the shortcut scan policy.
         self.assertIn('PASS F2-95 idle wake: ',result.stdout)
+        self.assertIn('PASS fx-accellost watchdog: ',result.stdout) # turn stamp, labelled shell calls
+        timing=subprocess.run([str(binary),'--startup-timestamps'],capture_output=True,text=True,env=env,timeout=10)
+        self.assertEqual(timing.returncode,0,timing.stdout+timing.stderr)
+        self.assertIn('pid=42 window=7 process_ms=0 window_ms=200 paint_ms=300 present_ms=100 total_ms=600',timing.stderr)
+        self.assertIn('first-stats pid=42 window=7 window_tick_ms=1200 frame_tick_ms=1600',timing.stderr)
+        self.assertIn('composite_us=20000 adapter_us=40000 presents=3 lfb_bytes=100000',timing.stderr)
+        records=timing.stderr.splitlines()
+        self.assertEqual(len(records),9,timing.stderr)   # three records a window: first-frame, first-stats and (fx-deskopen) first-show
+        self.assertTrue(all(len(line.encode())<=240 for line in records),timing.stderr)
+        self.assertEqual(max(len(line.encode()) for line in records),234)  # the widest record (first-stats), all counter/ID widths
+        # klog's 256-byte buffer also holds '[user UINT32_MAX] ' and newline/NUL.
+        self.assertTrue(all(len('[user 4294967295] '+line+'\n\0')<=256 for line in records))
+        for pid,window in ((42,7),(43,8),(4294967295,4294967295)):
+            for kind in ('first-frame name=','first-stats pid=','first-show pid='):
+                self.assertEqual(sum(kind in line and f'pid={pid} window={window} ' in line for line in records),1)
+        self.assertIn('name='+'n'*40+' pid=43 window=8 ',timing.stderr)
+        self.assertIn('presents=18446744073709551615 lfb_bytes=18446744073709551615',timing.stderr)
         result=subprocess.run([str(binary),'--links'],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('PASS F2-95 shortcut scan: ',result.stdout)
         print('\n'.join(line for line in result.stdout.splitlines() if line.startswith('PASS F2-95 ')))
         portrait=converter.convert(ROOT/'assets/brand/ciuki-logo.png')
         source=self.folder/'portrait.xrgb';source.write_bytes(portrait)
+        _,cells=runner.desktop_portrait_model()
         for shifted in (False,True):
             layout_env=dict(env)
             layout_env.pop('CIUKI_DESKTOP_HOST_SHIFTED',None)
@@ -265,17 +343,13 @@ void klog(const char *f,...) {(void)f;}
                     pixels=target.read_bytes();self.assertEqual(len(pixels),320*320*4)
                     checked=0
                     # The released orb: exact shared portrait cells, before any input.
-                    x0,y0,size,_=runner.desktop_portrait_region()
-                    for y in range(size):
-                        for x in range(size):
-                            block=[portrait[(yy*256+xx)*4:(yy*256+xx)*4+3]
-                                   for yy in range(y*256//size,(y+1)*256//size)
-                                   for xx in range(x*256//size,(x+1)*256//size)]
-                            if any(b==bytes((0x64,0x55,0x37)) for b in block):continue
-                            expected=bytes(sum(b[k] for b in block)//len(block) for k in range(3))
-                            off=((y0+y)*320+x0+x)*4
-                            self.assertEqual(pixels[off:off+3],expected,(mode,x,y))
-                            checked+=1
+                    # The runner's evidence model (fx-t31-ui C2 pill: only cells wholly
+                    # inside the medallion's circular mask are exact; the edge blends).
+                    x0,y0,_,_=runner.desktop_portrait_region()
+                    for x,y,rgb in cells:
+                        off=((y0+y)*320+x0+x)*4
+                        self.assertEqual(pixels[off:off+3],rgb[::-1],(mode,x,y))   # XRGB little-endian: B G R
+                        checked+=1
                     self.assertGreater(checked,100)
         result=subprocess.run([str(binary)],capture_output=True,text=True,env=env,timeout=10)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
@@ -329,11 +403,11 @@ void klog(const char *f,...) {(void)f;}
         desktop=self.folder/'desktop';demo=self.folder/'demo';kernel=self.folder/'kernel'
         subprocess.run([*common,str(ROOT/'tests/host/desktop/demo_gate_test.c'),
                         *(str(ROOT/'apps/desktop'/n) for n in ('protocol.c','compositor.c','theme.c')),
-                        '-o',str(demo)],check=True,env=env)
+                        str(ROOT/'apps/libdeskui/iconx.c'),'-o',str(demo)],check=True,env=env)
         subprocess.run([*common,str(ROOT/'tests/host/desktop/desktop_gate_test.c'),
                         *(str(ROOT/'apps/desktop'/n) for n in ('client.c','protocol.c','input.c','compositor.c','theme.c')),
                         *(str(ROOT/'apps/libdeskui'/n) for n in ('icons.c','icon_map.c','iconx.c','fileicon.c','draw.c','widgets.c','list.c','menu.c','dialog.c', 'controls.c', 'commdlg.c','textarea.c','clipboard.c','clipstore.c','clipfile.c')),
-                        *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c')),
+                        *(str(ROOT/'apps/desktop'/n) for n in ('shell.c','autoplay.c','autoplay_content.c','sounds.c','settings.c','settings_io.c','wallpaper.c','wallpaper_io.c','image.c','keymap.c','folder.c','users.c','users_io.c','power_policy.c','clipboard.c','../files/model.c','../files/transfer.c','../files/vfs.c','../files/smb_client.c')),
                         '-fsanitize=address,undefined','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                         *self.kernel_spawn_bridge(env),
                         '-o',str(desktop)],check=True,env=env)

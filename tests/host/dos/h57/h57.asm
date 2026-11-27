@@ -3,7 +3,8 @@
 ; "H57 <test> FAIL <step> ax=<ax>"; port EAh ends the run. Port EBh is the
 ; harness control (00 disarm, 1n n provider read faults, 1F persistent,
 ; 20 sample the native ledger). Mode (first tail character): F full suite,
-; U unowned (activation refused, /LOCAL), A abort child.
+; U unowned (activation refused, /LOCAL), A abort child,
+; P serial queries on the unowned floppy (compared with pristine K2043).
 ; Every result is a genuine DOS call through the fork's own dispatcher.
 ; SPDX-License-Identifier: GPL-2.0-only
 bits 16
@@ -43,12 +44,21 @@ start:
     mov [mode], al
     cmp al, 'A'
     je child_abort
+    cmp al, 'P'
+    je .floppy
     cmp al, 'U'
     jne .full
     TEST t_local, 'local'
     jmp finish
+.floppy:
+    TEST t_floppy_serial, 'serial-floppy'
+    jmp finish
 .full:
     TEST t_classify, 'classify'
+    TEST t_drive_queries, 'local-drive-queries'
+    TEST t_drive_controls, 'local-drive-controls'
+    TEST t_serial, 'serial-output-buffer'
+    TEST t_deice, 'deice-drive-sequence'
     TEST t_files, 'files'
     TEST t_dup, 'dup'
     TEST t_find, 'find'
@@ -177,19 +187,19 @@ t_classify:
     cmp ax, 0x0300
     EXPECT je, 2
     test dx, 0x1000
-    EXPECT jnz, 3
+    EXPECT jz, 3
     mov ax, 0x4408
     mov bl, 3
     int 0x21
-    EXPECT jc, 4
-    cmp ax, 0x000f
+    EXPECT jnc, 4
+    cmp ax, 1
     EXPECT je, 5
     push ds
     mov ah, 0x32
     mov dl, 3
     int 0x21
     pop ds
-    cmp al, 0xff
+    cmp al, 0
     EXPECT je, 6
     mov ax, 0x1100
     int 0x2f
@@ -206,6 +216,391 @@ t_classify:
     EXPECT jnc, 9
     cmp byte [buf2], 0
     EXPECT je, 10
+    xor ax, ax
+    ret
+
+t_drive_queries:
+    ; C: and protected D: are local, fixed, and have query DPBs.
+    mov byte [query_drive], 3
+.drive:
+    mov bl, [query_drive]
+    mov ax, 0x4408
+    int 0x21
+    EXPECT jnc, 1
+    cmp ax, 1
+    EXPECT je, 2
+    mov ax, 0x4409
+    int 0x21
+    EXPECT jnc, 3
+    test dx, 0x1000
+    EXPECT jz, 4
+    mov ax, 0x440e
+    int 0x21
+    EXPECT jnc, 5
+    cmp al, 0
+    EXPECT je, 6
+    push ds
+    mov dl, [query_drive]
+    mov ah, 0x32
+    int 0x21
+    push ds
+    pop es
+    pop ds
+    cmp al, 0
+    EXPECT je, 7
+    cmp word [es:bx+2], 512
+    EXPECT je, 8
+    cmp byte [es:bx+4], 7
+    EXPECT je, 9
+    cmp byte [es:bx+5], 3
+    EXPECT je, 10
+    cmp word [es:bx+6], 73
+    EXPECT je, 11
+    cmp byte [es:bx+8], 2
+    EXPECT je, 12
+    cmp word [es:bx+0xf], 128
+    EXPECT je, 13
+    cmp word [es:bx+0xb], 361
+    EXPECT je, 14
+    cmp byte [es:bx+0x17], 0xf8
+    EXPECT je, 15
+    ; INT 2Fh/1217h returns the same physical/local CDS via the LoL.
+    push ds
+    xor ax, ax
+    mov al, [query_drive]
+    dec ax
+    push ax
+    mov ax, 0x1217
+    int 0x2f
+    pop ax
+    push ds
+    pop es
+    pop ds
+    EXPECT jnc, 16
+    cmp word [es:si+0x43], 0x4000
+    EXPECT je, 17
+    cmp byte [es:si+0x51], 2
+    EXPECT je, 18
+    mov ah, 0x1c
+    mov dl, [query_drive]
+    push ds
+    int 0x21
+    mov dl, [bx]
+    pop ds
+    cmp dl, 0xf8
+    EXPECT je, 19
+    cmp al, 8
+    EXPECT je, 20
+    cmp cx, 512
+    EXPECT je, 21
+    inc byte [query_drive]
+    cmp byte [query_drive], 5
+    jb .drive
+    ; A: uses the real guest floppy device: removable and local.
+    mov bl, 1
+    mov ax, 0x4408
+    int 0x21
+    EXPECT jnc, 22
+    cmp ax, 0
+    EXPECT je, 23
+    mov ax, 0x4409
+    int 0x21
+    EXPECT jnc, 24
+    test dx, 0x1000
+    EXPECT jz, 25
+    push cs
+    pop es
+    xor ax, ax
+    ret
+
+t_drive_controls:
+    mov byte [query_drive], 3
+.drive:
+    push cs
+    pop es
+    mov di, control_packet
+    mov cx, 48
+    xor ax, ax
+    rep stosw
+    xor bx, bx
+    mov bl, [query_drive]
+    mov dx, control_packet
+    mov cx, 0x0860
+    mov ax, 0x440d
+    int 0x21
+    EXPECT jnc, 1
+    cmp byte [control_packet+1], 5
+    EXPECT je, 2
+    cmp word [control_packet+2], 1
+    EXPECT je, 3
+    cmp word [control_packet+7], 512
+    EXPECT je, 4
+    cmp byte [control_packet+17], 0xf8
+    EXPECT je, 5
+    mov word [control_packet], 0
+    mov ax, 0x440d
+    mov cx, 0x0866
+    int 0x21
+    EXPECT jnc, 6
+    cmp word [control_packet+17], 'FA'
+    EXPECT je, 7
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    rep movsb
+    mov word [control_packet], 0
+    mov ax, 0x6900
+    mov cx, 0x1357
+    int 0x21
+    EXPECT jnc, 8
+    cmp cx, 0x1357
+    EXPECT je, 9
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 10
+    mov ax, 0x6901
+    int 0x21
+    EXPECT jc, 11
+    cmp ax, 5
+    EXPECT je, 12
+    mov word [control_packet], 0
+    mov ax, 0x440d
+    mov cx, 0x0867
+    int 0x21
+    EXPECT jnc, 13
+    cmp byte [control_packet+1], 1
+    EXPECT je, 14
+    ; The internal IOCTL entry must see the same locally owned drive.
+    mov word [control_packet], 0
+    push bp
+    mov bp, 0x440d
+    mov cx, 0x0866
+    mov ax, 0x122b
+    int 0x2f
+    pop bp
+    EXPECT jnc, 15
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 16
+    mov si, control_denied
+.denied:
+    lodsb
+    test al, al
+    jz .unsupported
+    xor bx, bx
+    mov bl, [query_drive]
+    cmp al, 0x4b
+    je .physical
+    cmp al, 0x6b
+    jne .logical
+.physical:
+    mov bh, bl
+    xor bl, bl
+.logical:
+    mov cl, al
+    mov ch, 8
+    mov ax, 0x440d
+    int 0x21
+    EXPECT jc, 17
+    cmp ax, 5
+    EXPECT je, 18
+    jmp .denied
+.unsupported:
+    xor bx, bx
+    mov bl, [query_drive]
+    mov ax, 0x440d
+    mov cx, 0x0848
+    int 0x21
+    EXPECT jc, 19
+    cmp ax, 1
+    EXPECT je, 20
+    mov ax, 0x440d
+    mov cx, 0x0868
+    int 0x21
+    EXPECT jc, 21
+    cmp ax, 1
+    EXPECT je, 22
+    inc byte [query_drive]
+    cmp byte [query_drive], 5
+    jb .drive
+    ; An unknown LFN function remains unsupported on every drive.
+    mov byte [control_root], 'A'
+.lfn:
+    mov dx, control_root
+    mov di, control_packet
+    mov cx, 32
+    mov ax, 0x71ff
+    int 0x21
+    EXPECT jc, 23
+    cmp ax, 0x7100
+    EXPECT je, 24
+    cmp byte [control_root], 'D'
+    je .done
+    cmp byte [control_root], 'A'
+    jne .next_lfn
+    inc byte [control_root]        ; A: then C: then D:
+.next_lfn:
+    inc byte [control_root]
+    jmp .lfn
+.done:
+    xor ax, ax
+    ret
+
+t_serial:
+    ; Installer shape: AX=6900h, BH=info level 0, BL=0 or 3,
+    ; DS:DX -> a reused destination whose first word is not an input.
+    ; Also qualify D: and both SET aliases without granting write access.
+    mov byte [query_drive], 0
+.drive:
+    mov ah, 0x0e
+    mov dl, 2
+    int 0x21
+    xor bx, bx
+    mov bl, [query_drive]
+    mov dx, control_id
+    mov word [control_id], 0
+    mov ax, 0x440d
+    mov cx, 0x0866
+    int 0x21
+    EXPECT jnc, 1
+    mov di, control_packet
+    mov cx, 48
+    mov ax, 0xa5a5
+    rep stosw
+    xor bx, bx
+    mov bl, [query_drive]
+    mov dx, control_packet
+    mov cx, 0x1357
+    mov ax, 0x6900
+    int 0x21
+    EXPECT jnc, 2
+    cmp cx, 0x1357
+    EXPECT je, 3
+    cmp word [control_packet], 0
+    EXPECT je, 4
+    cmp byte [control_packet+25], 0xa5
+    EXPECT je, 5
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 6
+    mov ax, 0x6901
+    int 0x21
+    EXPECT jc, 7
+    cmp ax, 5
+    EXPECT je, 8
+    mov si, control_packet
+    mov di, control_id
+    mov cx, 25
+    repe cmpsb
+    EXPECT je, 9
+    cmp byte [control_packet+25], 0xa5
+    EXPECT je, 10
+    cmp byte [query_drive], 4
+    je .done
+    cmp byte [query_drive], 0
+    jne .next
+    mov byte [query_drive], 2
+.next:
+    inc byte [query_drive]
+    jmp .drive
+.done:
+    xor ax, ax
+    ret
+
+t_floppy_serial:
+    ; A: has no media in this fixture. Compare complete errors/packets and
+    ; INT 24h behavior with pristine K2043, outside the no-INT13 C:/D: boot.
+    mov byte [query_drive], 0
+.call:
+    mov al, 3
+    call install24
+    mov di, control_packet
+    mov cx, 48
+    mov ax, 0xa5a5
+    rep stosw
+    mov word [control_packet], 0
+    mov bx, 1                    ; A:, info level zero
+    mov dx, control_packet
+    mov ah, 0x69
+    mov al, [query_drive]
+    int 0x21
+    mov [serial_ax], ax
+    pushf
+    pop ax
+    and ax, 1
+    mov [serial_cf], ax
+    mov si, msg_serial
+    call puts
+    mov ax, [serial_ax]
+    call hex
+    mov ax, [serial_cf]
+    call hex
+    mov ax, [crit_count]
+    call hex
+    mov si, control_packet
+    mov cx, 26
+.packet:
+    xor ax, ax
+    lodsb
+    call hex
+    loop .packet
+    mov si, crlf
+    call puts
+    inc byte [query_drive]
+    cmp byte [query_drive], 2
+    jb .call
+    xor ax, ax
+    ret
+
+t_deice:
+    ; Equivalent to De-ICE's _chdrive/_getdrive/_dos_getdiskfree/getcwd.
+    mov ah, 0x0e
+    mov dl, 2
+    int 0x21
+    cmp al, 3
+    EXPECT jae, 1
+    mov ah, 0x19
+    int 0x21
+    cmp al, 2
+    EXPECT je, 2
+    add al, 'A'
+    mov [deice_path], al
+    mov ah, 0x36
+    mov dl, 3
+    int 0x21
+    cmp ax, 0xffff
+    EXPECT jne, 3
+    cmp bx, dx
+    EXPECT jbe, 4
+    mov ah, 0x47
+    xor dl, dl
+    mov si, buf2
+    int 0x21
+    EXPECT jnc, 5
+    cmp byte [buf2], 0
+    EXPECT je, 6
+    mov dx, deice_path
+    mov ah, 0x39
+    int 0x21
+    EXPECT jnc, 7
+    mov dx, deice_path
+    mov ah, 0x3b
+    int 0x21
+    EXPECT jnc, 8
+    mov dx, sp_root
+    mov ah, 0x3b
+    int 0x21
+    EXPECT jnc, 9
+    mov dx, deice_path
+    mov ah, 0x3a
+    int 0x21
+    EXPECT jnc, 10
     xor ax, ax
     ret
 
@@ -227,6 +622,16 @@ t_files:
     int 0x21
     EXPECT jnc, 2
     mov bx, ax
+    mov ax, 0x4400
+    int 0x21
+    EXPECT jnc, 30
+    test dx, 0x8000
+    EXPECT jz, 31
+    mov ax, 0x440a
+    int 0x21
+    EXPECT jnc, 32
+    test dx, 0x8000
+    EXPECT jz, 33
     mov dx, buf
     mov cx, 1000
     mov ah, 0x40
@@ -772,7 +1177,7 @@ t_readonly:
     int 0x21
     EXPECT jnc, 7
     test dx, 0x1000
-    EXPECT jnz, 8
+    EXPECT jz, 8
     xor ax, ax
     ret
 
@@ -1158,6 +1563,15 @@ t_local:                        ; activation refused with /LOCAL: C: is local FA
     ret
 
 msg_h57 db 'H57 ', 0
+query_drive db 0
+control_denied db 0x46, 0x4a, 0x4b, 0x6a, 0x6b, 0x41, 0x61, 0
+control_root db 'C:\', 0
+control_packet times 96 db 0
+control_id times 25 db 0
+serial_ax dw 0
+serial_cf dw 0
+msg_serial db 'H57 SERIAL ', 0
+deice_path db 'C:\DOOMS', 0
 msg_pass db ' PASS', 13, 10, 0
 msg_fail db ' FAIL ', 0
 msg_ax db ' ax=', 0

@@ -14,8 +14,8 @@ validates a tier case, then drives one boot's Win32 session:
 * the verdict and the evidence summary (`result['win32']`) tying every record
   to the image hash, the title edition and the scene.
 
-Nothing here claims guest support: the probes `win32-<id>` are not registered
-by the kernel yet (docs/directives/f5-17b-acceptance-suite-runner-titles.md).
+Guest registration and measurements are independent of runner validation;
+missing private plans or observations remain blocked or NOT_RUN.
 """
 import hashlib
 import json
@@ -31,6 +31,7 @@ import win32_evidence  # noqa: E402
 import win32_fixtures  # noqa: E402
 import win32_session  # noqa: E402
 import win32_inventory  # noqa: E402
+import win32_play  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
@@ -41,11 +42,16 @@ SCRIPTS = 'tests/win32/scripts'
 FRAMES = 'tests/win32/frames'
 CASE_KEYS = {'id', 'kind', 'probe', 'profile', 'selector', 'timeout', 'expected', 'attempt', 'boot_kind',
              'fixtures', 'win32', 'integration_pending', 'usb', 'i8042', 'device_exceptions',
-             'audio_expectations', '_smoke', '_run_id', '_win32_calibrate'}
+             'audio_expectations', '_smoke', '_run_id', '_win32_calibrate', '_private_capture', '_win32_play_reference'}
 CALIBRATION_MODES = ('install', 'full')
 INSTALLER_SPECS = 'tests/win32/installers'
 WIN32_KEYS = {'workload', 'scene', 'script', 'screens', 'checkpoints', 'focus', 'uninstall', 'exit_codes',
-              'installer_exit_codes', 'launch', 'progress', 'edition'}
+              'installer_exit_codes', 'launch', 'progress', 'edition', 'play_gate', 'private'}
+# fx-bc-q3gate: the generic `f5:win32-play` case names no title. Its input
+# script, screen checks, checkpoints, progress, edition and launch path come
+# from the private plan record (win32_play `capture` and `observer`), and its
+# script and reference frames live in the private play directory.
+PRIVATE_SUPPLIED = ('script', 'screens', 'checkpoints', 'progress', 'edition')
 SCREEN_KEYS = {'region', 'sha256', 'mode', 'channel_delta', 'max_bad_pixels', 'reference', 'role',
                'description', 'timeout_ms', 'poll_ms'}
 ROLES = {'install': 'install_screens', 'menu': 'menu_screen', 'play': 'play_screen',
@@ -72,10 +78,55 @@ def name_ok(value):
     return win32_session.screen_name(value)
 
 
+def is_private(case):
+    return isinstance(case.get('win32'), dict) and case['win32'].get('private') is True
+
+
+def play_record(case, root=ROOT):
+    record = win32_play.load(case['win32']['play_gate'], root)
+    if case.get('_win32_play_reference'):
+        refuse(case['probe'] == 'win32-play' and KINDS[case['kind']] == 'titles', 'private play reference case')
+        path = win32_play.local_file(case['_win32_play_reference'], root, win32_play.PRIVATE)
+        win32_play.require(path.stat().st_size <= 1024*1024, 'play reference request size cap')
+        request = json.loads(path.read_text())
+        win32_play.require(set(request) == {'observer', 'capture'}, 'play reference request fields')
+        win32_play.validate_observer(request['observer'])
+        win32_play.validate_capture(request['capture'])
+        record = {**record, **request}
+    return record
+
+
+def private_case(case, root=ROOT):
+    """The private play record's capture block merged into a generic case.
+
+    Raises ValueError (or OSError) while the private plan, its `capture` or
+    its `observer` is absent; the caller reports play_gate_pending.
+    """
+    if not is_private(case) or case.get('_private_capture'):
+        return case
+    win32 = case['win32']
+    record = play_record(case, root)
+    win32_play.require('capture' in record and 'observer' in record,
+                       'private play record needs capture and observer blocks (QEMU reference run)')
+    capture = win32_play.validate_capture(record['capture'])
+    merged = {k: v for k, v in win32.items() if k != 'private'}
+    merged.update(script=capture['script'], screens=capture['screens'], checkpoints=capture['checkpoints'],
+                  launch={**win32['launch'], 'path': record['observer']['exe']})
+    for key in ('progress', 'edition'):
+        if capture.get(key) is not None:
+            merged[key] = capture[key]
+    return {**case, 'win32': merged, '_private_capture': record['id']}
+
+
 def load_script(case, root=ROOT):
-    path = (Path(root) / case['win32']['script']).resolve()
-    refuse(path.is_relative_to((Path(root) / SCRIPTS).resolve()) and path.is_file(),
-           'win32 script must be a file under ' + SCRIPTS)
+    base = win32_play.PRIVATE if case.get('_private_capture') else SCRIPTS
+    try:
+        path = (win32_play.local_file(case['win32']['script'], root, base) if case.get('_private_capture')
+                else (Path(root) / case['win32']['script']).resolve())
+    except ValueError as error:
+        raise res.Refusal(str(error)) from error
+    refuse(path.is_relative_to((Path(root) / base).resolve()) and path.is_file(),
+           'win32 script must be a file under ' + base)
     try:
         script = win32_session.validate_script(json.loads(path.read_text()))
     except (ValueError, OSError) as error:
@@ -92,6 +143,10 @@ def validate_case(case, root=ROOT):
     refuse(not extra, 'win32 case refuses keys: ' + ', '.join(extra))
     win32 = case.get('win32')
     refuse(isinstance(win32, dict), 'win32 case needs a win32 block')
+    if 'play_gate' in win32:
+        spec = win32['play_gate']
+        refuse(tier == 'titles' and isinstance(spec, dict) and set(spec) == {'manifest', 'record'} and
+               isinstance(spec['manifest'], str) and isinstance(spec['record'], str), 'private play gate reference')
     extra = sorted(set(win32) - WIN32_KEYS)
     refuse(not extra, 'win32 block refuses keys: ' + ', '.join(extra))
     workload, scene = win32.get('workload'), win32.get('scene')
@@ -136,6 +191,19 @@ def validate_case(case, root=ROOT):
     for key in ('exit_codes', 'installer_exit_codes'):
         codes = win32.get(key, [0])
         refuse(isinstance(codes, list) and codes and all(type(c) is int for c in codes), key + ' must list integers')
+    refuse(case.get('_private_capture') is None or isinstance(case['_private_capture'], str), 'private capture identity')
+    if is_private(case) or case.get('_private_capture'):
+        # The tracked generic case: a titles-tier play gate over a private
+        # owner-local workload, launched by command, naming no title data.
+        launch = win32.get('launch')
+        refuse(tier == 'titles' and 'play_gate' in win32 and case['probe'] == 'win32-play' and
+               row['licence']['class'] == 'owner-local' and isinstance(launch, dict) and launch.get('kind') == 'command',
+               'private play case: titles tier, win32-play probe, owner-local workload, command launch')
+    if is_private(case):
+        refuse(win32['launch'].get('path') is None and not any(key in win32 for key in PRIVATE_SUPPLIED),
+               'private play case declares no title-specific script, screens, checkpoints, edition or launch path')
+        return tier
+    frames = win32_play.PRIVATE if case.get('_private_capture') else FRAMES
     screens = win32.get('screens', {})
     refuse(isinstance(screens, dict), 'screens must map names to region checks')
     for name, check in screens.items():
@@ -154,7 +222,7 @@ def validate_case(case, root=ROOT):
             refuse(type(delta) is int and 0 <= delta <= 255 and type(bad) is int and 0 <= bad < region[2] * region[3],
                    'screen tolerance bounds: ' + name)
             reference = check.get('reference')
-            refuse(isinstance(reference, str) and reference.startswith(FRAMES + '/'), 'tolerance needs a reference frame under ' + FRAMES)
+            refuse(isinstance(reference, str) and reference.startswith(frames + '/'), 'tolerance needs a reference frame under ' + frames)
         refuse(check.get('role', 'play') in ROLES, 'screen role: ' + name)
         for key, low in (('timeout_ms', 1000), ('poll_ms', MIN_POLL_MS)):
             value = check.get(key)
@@ -361,18 +429,42 @@ def precheck(case, root=ROOT):
     run of the installers tier (f5-15C) waives the screen pins, the operator
     qualification, the edition and the manifest, which it exists to produce.
     """
+    if is_private(case) and not case.get('_private_capture'):
+        try:
+            case = private_case(case, root)
+            validate_case(case, root)
+        except (OSError, ValueError, res.Refusal) as error:
+            raise Blocked([{'kind': 'play_gate_pending', 'detail': str(error)}]) from error
     path, script = load_script(case, root)
     tier = KINDS[case['kind']]
     spec = installer_spec(case['win32']['workload'], root) if tier == 'installers' else None
     if spec and spec.get('deferred'):
         raise Blocked([{'kind': 'deferred_win16', 'detail': 'deferred (Win16): ' + spec['deferred'].get('reason', '')}])
     calibrate = case.get('_win32_calibrate')
+    if case.get('_win32_play_reference'):
+        validate_case(case, root)
+        found = blockers_of(case, {}, set(), root)
+        if found:
+            raise Blocked(found)
+        record = play_record(case, root)
+        win32_play.static_demand(record, win32_play.resolver_for(record, root), root)
+        win32_play.observer_parameters(record)
+        return
     if calibrate:
         found = [b for b in blockers_of(case, {}, set(), root)]
         if found:
             raise Blocked(found)
         return
     blockers = blockers_of(case, case['win32'].get('screens', {}), needed_screens(case, script), root)
+    if 'play_gate' in case['win32']:
+        try:
+            record = win32_play.load(case['win32']['play_gate'], root)
+            refuse(record['probe'] == case['probe'] and record['scene'] == case['win32']['scene'], 'private play identity mismatch')
+            win32_play.static_demand(record, win32_play.resolver_for(record, root), root)
+            if tier == 'titles':
+                win32_play.observer_parameters(record)
+        except (OSError, ValueError, res.Refusal) as error:
+            blockers.append({'kind': 'play_gate_pending', 'detail': str(error)})
     if tier == 'installers':
         from scripts.win32 import operator_program
         _, guest = operator_program.load(case['win32']['workload'], root)
@@ -395,6 +487,11 @@ def precheck(case, root=ROOT):
 
 class Session:
     def __init__(self, case, run_id, image_sha256, fixtures, directory, root=ROOT, read_frame=None, started_at_ms=0):
+        if is_private(case):
+            try:
+                case = private_case(case, root)
+            except (OSError, ValueError) as error:
+                raise Blocked([{'kind': 'play_gate_pending', 'detail': str(error)}]) from error
         self.case, self.win32 = case, case['win32']
         self.tier = KINDS[case['kind']]
         self.directory, self.root = Path(directory), Path(root)
@@ -413,7 +510,8 @@ class Session:
         self.request = 'f5:%s run=%s' % (case['probe'], run_id)
         self.parser = win32_evidence.Parser(run_id, case['probe'], image_sha256, manifest['payload_sha256'], self.win32['scene'])
         self.player = win32_session.InputPlayer(self.script, self.request, started_at_ms=started_at_ms,
-                                                validated_fw_cfg=True, screen_time=self.screen_time)
+                                                validated_fw_cfg=True, screen_time=self.screen_time,
+                                                deadline_expired=self.script_expired if self.tier == 'titles' else None)
         self.waits = {}           # screen name -> wait state
         self.triggered = set()    # checkpoints whose trigger record was seen
         self.frames = []          # every screendump taken: name, attempt, sha256, match
@@ -422,9 +520,28 @@ class Session:
         self.host_records = []
         # f5-15C: calibration mode, guest UI screenshots, host overlay delta.
         self.calibrate = case.get('_win32_calibrate')
+        self.play_reference = case.get('_win32_play_reference')
+        if self.play_reference:
+            request_path = win32_play.local_file(self.play_reference, self.root, win32_play.PRIVATE)
+            self.reference_sha256 = hashlib.sha256(request_path.read_bytes()).hexdigest()
+            self.reference_record = play_record(case, root)
         self.shots = []
         self.ui_frames = []
         self.host_inventory = None
+
+    def script_expired(self, now_ms):
+        seconds = self.script['timeout_ms'] / 1000
+        return self.parser.guest_time.expired(self.parser.guest_time.host_origin +
+            self.player.started_at / 1000 + seconds, seconds,
+            self.parser.guest_time.host_origin + now_ms / 1000)
+
+    def screen_expired(self, wait, now_ms):
+        if self.tier != 'titles':
+            return now_ms - wait['started_ms'] >= wait['timeout_ms']
+        seconds = wait['timeout_ms'] / 1000
+        origin = self.parser.guest_time.host_origin
+        return self.parser.guest_time.expired(origin + wait['started_ms'] / 1000 + seconds,
+                                              seconds, origin + now_ms / 1000)
 
     # --- screen oracle -------------------------------------------------------
     def wait_for(self, name, now_ms, source):
@@ -452,7 +569,8 @@ class Session:
             return None
         if path not in self.references:
             full = (self.root / path).resolve()
-            if not full.is_relative_to((self.root / FRAMES).resolve()) or not full.is_file():
+            frames = win32_play.PRIVATE if self.case.get('_private_capture') else FRAMES
+            if not full.is_relative_to((self.root / frames).resolve()) or not full.is_file():
                 raise EvidenceError('reference frame missing: ' + path)
             self.references[path] = self.read_frame(full)
         return self.references[path]
@@ -464,7 +582,7 @@ class Session:
         qmp.command('screendump', {'filename': str(shot)})
         wait['attempts'] += 1
         wait['last_poll_ms'] = now_ms
-        if check.get('sha256') is None and self.calibrate:
+        if check.get('sha256') is None and (self.calibrate or self.play_reference):
             # Calibration capture: no pin to compare; record the region digest
             # the lead pins, keep the frame (f5-15C).
             try:
@@ -532,7 +650,7 @@ class Session:
             if wait['last_poll_ms'] is None or now_ms - wait['last_poll_ms'] >= wait['poll_ms']:
                 if self.poll(wait, now_ms, qmp):
                     continue
-                if now_ms - wait['started_ms'] >= wait['timeout_ms']:
+                if self.screen_expired(wait, now_ms):
                     required = any(c['screen'] == wait['name'] and c.get('required', True) for c in self.checkpoints.values()) \
                         or wait['source'] == 'script'
                     wait['failed'] = True
@@ -616,6 +734,20 @@ class Session:
                                       timeout=result['timeout']['occurred'], tier=self.tier,
                                       exit_codes=tuple(self.win32.get('exit_codes', [0])),
                                       installer_exit_codes=tuple(self.win32.get('installer_exit_codes', [0])))
+        play_gate = None
+        if 'play_gate' in self.win32:
+            try:
+                record = self.reference_record if self.play_reference else play_record(self.case, self.root)
+                play_gate = win32_play.evaluate(record, self.parser, host,
+                    win32_play.resolver_for(record, self.root), self.root, focus=self.win32.get('focus', False),
+                    uninstall=self.win32.get('uninstall', False), timeout=result['timeout']['occurred'],
+                    installer_exit_codes=tuple(self.win32.get('installer_exit_codes', [0])))
+                verdict = dict(play_gate['base'])
+            except (OSError, ValueError, EvidenceError) as error:
+                play_gate = {'outcome': 'not_run', 'missing': [str(error)]}
+            if play_gate['outcome'] != 'pass' and verdict['outcome'] != 'fail':
+                verdict['outcome'] = play_gate['outcome']
+                verdict['reason'] = 'sustained_play_gate'
         untriggered = sorted(name for name, c in self.checkpoints.items() if c.get('required', True) and name not in self.triggered)
         if untriggered and verdict['outcome'] != 'fail':
             verdict['outcome'] = 'not_run'
@@ -651,6 +783,7 @@ class Session:
             'frames': self.frames, 'checkpoints_triggered': sorted(self.triggered),
             'input': {'receipts': self.player.observed, 'latency_ids': host.get('input_ids'), 'complete': self.player.complete},
             'installed_inventory': inventory, 'host_checks': host, 'verdict': verdict,
+            'play_gate': play_gate, 'guest_time': self.parser.guest_time.summary(),
             'host_inventory': self.host_inventory, 'ui_frames': self.ui_frames, 'calibration_mode': self.calibrate,
             'clock_domains': {'host': 'monotonic ms since QEMU launch', 'guest_ms': 'guest elapsed ms from the records',
                               'icount': 'TCG instruction count from the records; never converted to host time'}}
@@ -658,4 +791,12 @@ class Session:
             result['outcome'] = verdict['outcome']
             detail = verdict.get('reason') or ('failures=%s missing=%s' % (verdict.get('failures'), verdict.get('missing')))
             result['reason'] = 'win32 %s verdict %s: %s' % (self.tier, verdict['outcome'], detail)
+        if self.play_reference:
+            result['win32']['play_reference'] = {
+                'request': self.play_reference, 'sha256': self.reference_sha256,
+                'observer': self.reference_record['observer'],
+                'capture': self.reference_record['capture']}
+            if result['outcome'] == 'pass':
+                result['outcome'] = 'not_run'
+                result['reason'] = 'private play reference collected; review frames and adopt explicitly'
         return verdict

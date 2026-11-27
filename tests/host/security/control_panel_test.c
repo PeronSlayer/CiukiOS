@@ -26,6 +26,7 @@ static int loop_poll(struct pollfd *, nfds_t, int);
 #define poll loop_poll
 #define main cp_native_main
 #include "../../../apps/control/main.c"
+#include "../../../apps/libdeskui/internal.h"
 #undef main
 #undef poll
 #include "control_panel_test.h"
@@ -106,21 +107,40 @@ int ciuki_channel_recv(int fd, struct ciuki_message *msg, uint32_t flags)
     return n == (ssize_t)sizeof(*msg) ? 1 : -1;
 }
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c) { (void)op; (void)c; return -1; }
+int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp: no backlight here */
+int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
+static void remember_cpt(int fd,uint32_t w,uint32_t h);
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t format)
 {
-    assert(w==CP_WIDTH && h==CP_HEIGHT && format==CIUKI_SURFACE_XRGB8888);
+    /* fx-owned-dialogs: modal dialogs (the first-password prompt) are owned
+     * windows with their own surfaces; any window fits the 4096x4096 bound. */
+    assert(w && h && w<=4096 && h<=4096 && format==CIUKI_SURFACE_XRGB8888);
     char path[512];
     assert(snprintf(path,sizeof(path),"%s/cpt-surface-XXXXXX",getenv("TMPDIR"))<(int)sizeof(path));
     int fd=mkstemp(path); assert(fd>=0); unlink(path);
-    assert(!ftruncate(fd,((off_t)w*h*4+4095)&~(off_t)4095)); return fd;
+    assert(!ftruncate(fd,((off_t)w*h*4+4095)&~(off_t)4095)); remember_cpt(fd,w,h); return fd;
+}
+/* fx-owned-dialogs: each surface keeps its own size (an owned dialog window is
+ * smaller than the Control Panel); fds index a small table. */
+static struct { int fd; uint32_t w, h; } surfaces_cpt[64];
+static void remember_cpt(int fd,uint32_t w,uint32_t h)
+{
+    for (unsigned i=0;i<64;i++) if (!surfaces_cpt[i].w || surfaces_cpt[i].fd==fd) {
+        surfaces_cpt[i].fd=fd; surfaces_cpt[i].w=w; surfaces_cpt[i].h=h; return; }
+    assert(0);
+}
+static void size_cpt(int fd,uint32_t *w,uint32_t *h)
+{
+    *w=CP_WIDTH; *h=CP_HEIGHT;
+    for (unsigned i=0;i<64;i++) if (surfaces_cpt[i].w && surfaces_cpt[i].fd==fd) { *w=surfaces_cpt[i].w; *h=surfaces_cpt[i].h; return; }
 }
 int ciuki_surface_info(int fd,struct ciuki_surface_info *info)
 {
-    (void)fd; *info=(struct ciuki_surface_info){sizeof(*info),CP_WIDTH,CP_HEIGHT,CP_WIDTH*4,
-        CIUKI_SURFACE_XRGB8888,(CP_WIDTH*CP_HEIGHT*4+4095)&~4095u}; return 0;
+    uint32_t w,h; size_cpt(fd,&w,&h);
+    *info=(struct ciuki_surface_info){sizeof(*info),w,h,w*4,CIUKI_SURFACE_XRGB8888,(w*h*4+4095)&~4095u}; return 0;
 }
 void *ciuki_surface_map(int fd,int prot)
-{ return mmap(NULL,(CP_WIDTH*CP_HEIGHT*4+4095)&~4095u,prot,MAP_SHARED,fd,0); }
+{ uint32_t w,h; size_cpt(fd,&w,&h); return mmap(NULL,(w*h*4+4095)&~4095u,prot,MAP_SHARED,fd,0); }
 int ciuki_proc_list(void *out,uint32_t cap) { (void)out; (void)cap; errno=ENOSYS; return -1; }
 
 void cpt_open(const struct lgn_client_sys *sys,const struct lgn_client_sys *desktop_sys,
@@ -163,7 +183,13 @@ const char *cpt_note(void)
     snprintf(note, sizeof(note), "%s%s%s", first ? first : "", second && *second ? " " : "", second ? second : "");
     return note;
 }
-const char *cpt_text(int id) { struct du_widget *w = du_get(&panel->ui, id); return w ? w->text : NULL; }
+static struct du_widget *cpt_widget(int id)
+{
+    for(unsigned i=0;panel->ui.dialog.kind && i<panel->ui.dialog.count;i++)
+        if(panel->ui.dialog.items[i].id==id)return &panel->ui.dialog.items[i];
+    return du_get(&panel->ui,id);
+}
+const char *cpt_text(int id) { struct du_widget *w=cpt_widget(id);return w ? w->text : NULL; }
 int cpt_disabled(int id) { struct du_widget *w = du_get(&panel->ui, id); return w ? w->disabled : -1; }
 unsigned cpt_rows(void) { struct du_widget *w = du_get(&panel->ui, CPT_LIST); return w ? w->count : 0; }
 const char *cpt_row(unsigned index)
@@ -173,12 +199,32 @@ const char *cpt_row(unsigned index)
 }
 int cpt_task(void) { return panel->app.account_task; }
 unsigned cpt_password_notices(void) { return password_notices; }
-void cpt_activate(int id) { du_post(&panel->ui, DU_EV_ACTIVATE, id, 0); }
+void cpt_activate(int id)
+{
+    struct du_ui *u=&panel->ui;
+    if(id==CPT_GO || id==CPT_CANCEL) {
+        assert(u->dialog.kind);
+        u->dialog.focus=id==CPT_CANCEL ? 1 : 0;
+        du_dialog_key(u,DU_KEY_ENTER);return;
+    }
+    if(id>=CPT_TASK0 && id<CPT_TASK0+7 && !du_get(u,id)) {
+        du_post(u,DU_EV_ACTIVATE,CPT_PROPERTIES,0);
+        assert(u->dialog.kind && u->dialog.changed);
+        u->dialog.changed(u,&(struct du_event){.type=DU_EV_ACTIVATE,.id=id},u->dialog.sheet_ctx);return;
+    }
+    du_post(u,DU_EV_ACTIVATE,id,0);
+}
 void cpt_select_row(unsigned index) { du_post(&panel->ui, DU_EV_SELECT, CPT_LIST, (int)index); }
-void cpt_edit(int id, const char *text) { struct du_widget *w = du_get(&panel->ui, id); assert(w); du_set_text(w, text); }
+void cpt_edit(int id, const char *text) { struct du_widget *w=cpt_widget(id);assert(w);du_set_text(w,text); }
 void cpt_type(int id, const char *text)
 {
-    for (const char *p = text; *p; p++) du_emit(&panel->ui, (struct du_event){ .type = DU_EV_KEY, .id = id, .ch = (unsigned char)*p });
+    struct du_ui *u=&panel->ui;assert(u->dialog.kind && u->dialog.on_key);
+    for(unsigned i=4;i<u->dialog.count;i++)if(u->dialog.items[i].id==id)u->dialog.focus=(int)i;
+    for(const char *p=text;*p;) {
+        uint32_t cp; unsigned n=acct_rule_utf8((const unsigned char *)p,strlen(p),&cp); assert(n); p+=n;
+        u->input_text_ready=1;u->input_text_count=1;u->input_text[0]=cp;
+        du_dialog_key(u,0x1e);u->input_text_ready=0;
+    }
 }
 
 void cpt_request_close(void)
@@ -215,6 +261,12 @@ int ciuki_display_query(struct ciuki_display_info *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_display_refresh(struct ciuki_display_refresh *record)
 { (void)record; errno=ENOSYS; return -1; }
+int ciuki_display_refresh_request(struct ciuki_display_refresh *record)   /* fx-bc-pwst refresh programming */
+{ (void)record; errno=ENOSYS; return -1; }
+int ciuki_power(uint32_t action)   /* fx-bc-pwst sleep capabilities */
+{ (void)action; errno=ENOSYS; return -1; }
+int ciuki_sntp(struct ciuki_sntp *record, uint32_t operation)   /* fx-sntp Internet Time (main.c links it since fx-sntp) */
+{ (void)record; (void)operation; errno=ENOSYS; return -1; }
 int ciuki_driver_pack(struct ciuki_driver_pack_job *record)
 { (void)record; errno=ENOSYS; return -1; }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *record)

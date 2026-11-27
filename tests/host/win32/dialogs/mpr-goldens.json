@@ -1,0 +1,14 @@
+{
+  "mpr-map-masked": "befe43bc442be3574393082823328ab776080e111be40f40022e963e36748cde",
+  "mpr-map-mask-equivalent": "befe43bc442be3574393082823328ab776080e111be40f40022e963e36748cde",
+  "mpr-disconnect": "79366f574145ba668f7e669b7c9e0494bb35d61e88201052c8efe14c6c7ee573",
+  "mpr-disconnect-busy": "1775ec66b601f219bb38c4bf76a471d30f07cf6e75c47199c1d29ee532d23153",
+  "mpr-browse": "c4221e872d76b06a4646e2abbeaf9930b81990c4a2028bcd03a54caa21d3e649",
+  "mpr-restore": "8115c34e91d9fa4cf794dadfc4108c3142a3d9735e3dbe7a52a92c4e2a15c91d",
+  "mpr-password-masked": "bd03e377f252a18a9c59def60304b004523b275129917f6bada48cb2e3a12b82",
+  "mpr-password-retry": "e870f4e70367312c7f1dc7f51cf48a06f17d3aa2843a1ffed7d93d9d50f56dca",
+  "mpr-capture-printer-port": "55f82fdd55b01bebc84af8edaf9dd27ba1874ff41078b903f704babad799e5ef",
+  "mpr-password-masked-it": "d3509cc293a799d7d98d8d9ac0ac0fca9a4dc642ebb6b104fe28427d7a93d56d",
+  "mpr-password-retry-it": "b29cf79347b270398763801428bcbd4f63ac675274e49134b545eee7fb918bec",
+  "mpr-capture-printer-port-it": "aea2f74537739ec9b3d95a6ae5639aa667d75d411e31a83efd66d8d62490dca8"
+}

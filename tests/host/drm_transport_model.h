@@ -1,0 +1,120 @@
+/* SPDX-License-Identifier: MIT
+ * fx-q3cpu round 5: the copies of the production transport
+ * (src/kernel/core/render3d_transport.c direct_control) for the WGL host
+ * models, which otherwise call drm_dispatch with the client's own buffer
+ * and so could not see a reply the kernel never copies back:
+ *  - CIUKI_DRM_CONTROL: the record is copied into "kernel" memory, the
+ *    control runs on the copy, and the family's reply bytes
+ *    (drm_control_out, Linux drm_ioctl's out_size) are copied back;
+ *  - CIUKI_DRM_CONTROL_REF: Savage's 28-byte record is passed as read; a
+ *    ciuki_drm_ioctl_ref has its argument copied and its reply bytes copied
+ *    back, and the port copies the data range through drm_user_copy.
+ *  - CIUKI_DRM_WAIT_VBLANK (fx-legacydrm round 5): direct_wait_vblank's
+ *    copy in, drm_wait_vblank on the copy (the client's checks, the
+ *    family's wait) and the copy back after every answer (_IOWR).
+ *  - CIUKI_DRM_AGES (round 5): direct_ages's drm_ages on a kernel record,
+ *    copied out after every answer (_IOR).
+ *  - the rest (OPEN, CLOSE, PRESENT, transfers): a lease's request goes
+ *    through drm_dispatch_lease, as display_present_drm_control's does
+ *    (round 5: an OPEN of the leased mode may be laid out for a page flip).
+ * One address space here: a user address is the pointer itself (only a
+ * 32-bit build sends CONTROL_REF). DRM_MODEL_NO_REPLY=1 in the environment
+ * skips the copy back, as the transport did before round 5, so a test can
+ * show that it depends on the replies. */
+#ifndef CIUKI_DRM_TRANSPORT_MODEL_H
+#define CIUKI_DRM_TRANSPORT_MODEL_H
+#include <assert.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "src/kernel/drivers/video/drm/drm.h"
+static struct {
+    unsigned controls, refs, ioctl_refs, replies, vblank_waits, ages;
+    uint64_t copied, replied, data_read, data_written;
+} drm_model;
+static int drm_model_read(void *ctx, void *dst, uint32_t address, uint32_t bytes)
+{
+    (void)ctx;
+    if (!bytes) return 0;
+    if (!address) return -14;
+    memcpy(dst, (const void *)(uintptr_t)address, bytes);
+    drm_model.data_read += bytes;
+    return 0;
+}
+static int drm_model_write(void *ctx, uint32_t address, const void *src, uint32_t bytes)
+{
+    (void)ctx;
+    if (!bytes) return 0;
+    if (!address) return -14;
+    memcpy((void *)(uintptr_t)address, src, bytes);
+    drm_model.data_written += bytes;
+    return 0;
+}
+static int drm_model_no_reply(void)
+{
+    static int no_reply = -1;
+    if (no_reply < 0) no_reply = getenv("DRM_MODEL_NO_REPLY") != NULL;
+    return no_reply;
+}
+static int drm_model_dispatch(struct render3d_service *s, uint32_t pid, struct ciuki_w32_render3d_args *a, void *data,
+                              const struct fb_device *fb, bool lease)
+{
+    if (a->kind == CIUKI_DRM_CONTROL && a->bytes && data) {
+        void *k = malloc(a->bytes);
+        assert(k);
+        memcpy(k, data, a->bytes);
+        int e = drm_dispatch(s, pid, a, k, a->bytes, fb, lease);
+        uint32_t out = drm_model_no_reply() ? 0 : drm_control_out(s, a->resource, k, a->bytes);
+        if (out) { memcpy(data, k, out); drm_model.replies++; drm_model.replied += out; }
+        drm_model.controls++; drm_model.copied += a->bytes;
+        free(k);
+        return e;
+    }
+    if (a->kind == CIUKI_DRM_CONTROL_REF) {
+        struct drm_user_copy user = {0, drm_model_read, drm_model_write};
+        struct drm_control_ref r = {.user = &user, .record_bytes = a->bytes};
+        void *k = NULL;
+        uint32_t at = 0;
+        if (a->bytes == sizeof(r.ref)) memcpy(&r.ref, data, sizeof(r.ref));
+        else if (a->bytes == sizeof(r.ioctl)) {
+            memcpy(&r.ioctl, data, sizeof(r.ioctl));
+            if (r.ioctl.argument_bytes > CIUKI_DRM_IOCTL_ARGUMENT_MAX) return -22;
+            r.argument_bytes = r.ioctl.argument_bytes;
+            at = r.ioctl.argument_address;
+            if (r.argument_bytes) {
+                k = malloc(r.argument_bytes);
+                assert(k);
+                memcpy(k, (const void *)(uintptr_t)at, r.argument_bytes);
+                r.argument = k;
+                drm_model.copied += r.argument_bytes;
+            }
+            drm_model.ioctl_refs++;
+        } else if (a->bytes) return -22;
+        int e = drm_dispatch(s, pid, a, &r, a->bytes, fb, lease);
+        uint32_t out = drm_model_no_reply() ? 0 : drm_control_out(s, a->resource, k, r.argument_bytes);
+        if (out) { memcpy((void *)(uintptr_t)at, k, out); drm_model.replies++; drm_model.replied += out; }
+        drm_model.refs++;
+        free(k);
+        return e;
+    }
+    if (a->kind == CIUKI_DRM_WAIT_VBLANK) {
+        struct ciuki_drm_wait_vblank w;
+        if (a->bytes != sizeof(w) || !data) return -22;
+        memcpy(&w, data, sizeof(w));
+        /* The service/lease generation pair is drm_wait_vblank's own check here. */
+        int e = drm_wait_vblank(s, pid, a, &w, NULL, NULL);
+        memcpy(data, &w, sizeof(w));
+        drm_model.vblank_waits++;
+        return e;
+    }
+    if (a->kind == CIUKI_DRM_AGES) {
+        struct ciuki_drm_ages g;
+        if (a->bytes != sizeof(g) || !data) return -22;
+        int e = drm_ages(s, pid, a, &g);
+        memcpy(data, &g, sizeof(g));
+        drm_model.ages++;
+        return e;
+    }
+    return lease ? drm_dispatch_lease(s, pid, a, data, a->bytes, fb) : drm_dispatch(s, pid, a, data, a->bytes, fb, false);
+}
+#endif

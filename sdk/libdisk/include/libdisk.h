@@ -73,6 +73,7 @@ struct disk_volume {
     char letter;          /* 'E' ... */
     uint8_t fs;           /* CIUKI_DISK_FS_* value: 12, 16, 32, 7 (NTFS) */
     bool readonly;
+    bool unmounted;       /* retained drive identity, no mounted filesystem */
     uint32_t partition;   /* kernel table order, 1-based */
     char label[12];
 };

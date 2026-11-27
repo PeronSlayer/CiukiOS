@@ -2,7 +2,47 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_SAVAGE3D_PRECISION_H
 #define CIUKI_SAVAGE3D_PRECISION_H
+#include "savage3d.h"
+/* fx-t31 (T23 img31c BOOT.LOG 345, 475): the sample envelope ends with one
+ * level of channel rounding, as savage-fullsize-admission.md round 2
+ * declares. In phase 0 the red channel is the stage-0 bilinear sample of a
+ * 256-texel ramp (one level per texel, white vertices, stage-1 red 255),
+ * so ff0c0d00 at 1:0 of 640x480 (12 against 13..16) and ff040d00 at 0:0 of
+ * 1024x768 (4 against 6..8) are texel POSITION deviations of 2.4 and 2.9
+ * texels (0.4 and 0.7 pixel at that gradient), not colour deviations: a
+ * wider allowance would absorb a real sampling fault on the ramp phases
+ * (commit 4e554abb4 tried three levels; reverted on review). The gate keeps
+ * refusing them; the cause is measured on hardware by the profile
+ * diagnostics drawn before the gate (savage3d.c precision_profile). */
+#define PRECISION_COLOR_ALLOWANCE 1u
+/* fx-t34 (T23 img34): the oracle's work is counted in precision_expired
+ * steps. The T23 spent 6.0 us per step (compare_us - yield_us over 16
+ * steps per compare slice: 640x480 20.01 s / 208196 slices, 1024x768
+ * 20.30 s / 210847, 800x600 21.01 s / 218926, all three refusing at
+ * phase 1). One pixel's witness search is otherwise bounded only by its
+ * candidate count (two axes, up to 2x1024 moved points, twenty fits of up
+ * to ~900 sources each, then the exhaustive centre search): minutes on a
+ * 1 GHz Pentium III. A pixel not explained within PRECISION_PIXEL_STEPS
+ * is refused (capped=1 in the precision record): a guard against a
+ * runaway search, not a time budget. It lies above every explained pixel
+ * measured: 1138464 steps with the scalar reference as the chip (1024x768,
+ * phase 4); the fixture chip whose every sample sits 0.375 px left (fault
+ * 35, accepted by the lead's fx-t31 position allowance) needs more than
+ * 2^21 for one pixel of phase 11 at 1024x768 and 858 M steps for the
+ * 640x480 gate. No bound per phase: that chip needs more than 2^24 steps
+ * in phase 1 alone at 640x480. */
+#define PRECISION_PIXEL_STEPS (1u<<24)
 struct precision_arithmetic { unsigned bits; bool rounded,separable; };
+/* fx-t34: box*width/full with a 32-bit division. Box offsets are at most
+ * the sample delta (4096, Q16 base texels) or the LOD box, and texture
+ * sides at most 2048, so |b*width| < 2^30 and the quotient (truncated
+ * toward zero, as before) is unchanged. The i686 kernel otherwise calls
+ * __divdi3 four times per sample_bounds, up to 96 times per oracle step. */
+static int32_t precision_scale(int32_t b,unsigned width,unsigned full)
+{
+    if (b>-(1<<19) && b<(1<<19) && width<=2048 && full<=2048) return b*(int32_t)width/(int32_t)full;
+    return (int32_t)((int64_t)b*width/full);
+}
 static int32_t sample_floor(int32_t a)
 { return a>=0 ? a/65536 : -1-(-1-a)/65536; }
 static unsigned sample_address(int a,unsigned n,bool repeat)
@@ -47,8 +87,8 @@ static void sample_bounds(const struct render3d_resource *r,const struct render3
     int32_t y=(int32_t)((int64_t)v*height/256)-32768;
     /* A common normalized UV feeds all mip levels; only its per-level
      * filter fractions are quantized. Offsets are base-level texels. */
-    int32_t xs[4]={x+(int64_t)box[stage*3][0]*width/r->width,x+(int64_t)box[stage*3][1]*width/r->width};
-    int32_t ys[4]={y+(int64_t)box[stage*3+1][0]*height/r->height,y+(int64_t)box[stage*3+1][1]*height/r->height};
+    int32_t xs[4]={x+precision_scale(box[stage*3][0],width,r->width),x+precision_scale(box[stage*3][1],width,r->width)};
+    int32_t ys[4]={y+precision_scale(box[stage*3+1][0],height,r->height),y+precision_scale(box[stage*3+1][1],height,r->height)};
     unsigned nx=xs[0]==xs[1] ? 1 : 2,ny=ys[0]==ys[1] ? 1 : 2;
     int32_t boundary=(sample_floor(xs[0])+1)*65536;
     if (boundary<xs[1]) xs[nx++]=boundary;
@@ -92,27 +132,33 @@ static unsigned precision_lod(uint32_t rho,unsigned levels)
     unsigned l=whole*256+frac,max=(levels-1)*256;
     return l>max ? max : l;
 }
-static void precision_mip_bounds(const struct render3d_resource *r,const struct render3d_sampler *s,
-    int32_t u,int32_t v,unsigned shift,const int32_t box[6][2],unsigned stage,const struct precision_arithmetic *arithmetic,unsigned lod,unsigned *lo,unsigned *hi)
+/* One level rule over the LOD box. gl: OpenGL 1.1 3.8.1 (nearest level
+ * round(LOD), trilinear blend of floor(LOD) and the next by its fraction).
+ * Otherwise the SuperSavage's (fx-t34): its LOD plus the programmed MIPMAP
+ * LEVEL BIAS (RE046-B p. 190-191, S4.4: dBias 10 = +0.625, as Mesa 7.7
+ * writes it, savagetex.c 1371-1380), sampling the single level floor(LOD)
+ * without blending: img34 kind=mip read 16*3+8 at all 16 points of
+ * 640/800/1024 (GL LOD 3.09/2.77/2.42), where GL+0.625 would blend to
+ * 67/62/57. RE046-B documents the bias, not the rounding or a blend
+ * fraction; the measurement decides those. */
+static void precision_mip_rule(const struct render3d_resource *r,const struct render3d_sampler *s,
+    int32_t u,int32_t v,unsigned shift,const int32_t box[6][2],unsigned stage,const struct precision_arithmetic *arithmetic,
+    unsigned lod,bool gl,unsigned *lo,unsigned *hi)
 {
-    if (s->filter==R3D_BILINEAR) {
-        sample_bounds(r,s,u,v,shift,box,stage,arithmetic,0,lo,hi);
-        *lo=(*lo+32768)/65536; *hi=(*hi+32768)/65536; return;
-    }
-    int begin=(int)lod+box[stage*3+2][0],end=(int)lod+box[stage*3+2][1];
+    unsigned bias=gl ? 0 : SAVAGE3D_MIP_LOD_BIAS_Q8;
+    int begin=(int)(lod+bias)+box[stage*3+2][0],end=(int)(lod+bias)+box[stage*3+2][1];
     unsigned max=(r->levels-1)*256;
     if (begin<0) begin=0;
     if (begin>(int)max) begin=(int)max;
     if (end<0) end=0;
     if (end>(int)max) end=(int)max;
-    *lo=255; *hi=0;
-    unsigned points[3]={begin,end,((begin/128)+1)*128};
+    unsigned points[3]={begin,end,gl ? ((begin/128)+1)*128 : ((begin/256)+1)*256};
     for (unsigned i=0;i<3;i++) {
         unsigned l=points[i];
         if (l>(unsigned)end) continue;
-        unsigned level=s->filter==R3D_TRILINEAR ? l/256 : (l+128)/256;
+        unsigned level=!gl || s->filter==R3D_TRILINEAR ? l/256 : (l+128)/256;
         unsigned a,b; sample_bounds(r,s,u,v,shift,box,stage,arithmetic,level,&a,&b);
-        if (s->filter==R3D_TRILINEAR && level+1<r->levels) {
+        if (gl && s->filter==R3D_TRILINEAR && level+1<r->levels) {
             unsigned c,d; sample_bounds(r,s,u,v,shift,box,stage,arithmetic,level+1,&c,&d);
             a=(a*(256-l%256)+c*(l%256)+128)/256;
             b=(b*(256-l%256)+d*(l%256)+128)/256;
@@ -121,6 +167,20 @@ static void precision_mip_bounds(const struct render3d_resource *r,const struct 
         if (a<*lo) *lo=a;
         if (b>*hi) *hi=b;
     }
+}
+/* fx-t34: a pixel is explained under GL's rule or, as a whole (every
+ * channel and both stages at one witness), under the SuperSavage's
+ * (precision_position.savage, tried by precision_pixel_controlled). */
+static void precision_mip_bounds(const struct render3d_resource *r,const struct render3d_sampler *s,
+    int32_t u,int32_t v,unsigned shift,const int32_t box[6][2],unsigned stage,const struct precision_arithmetic *arithmetic,unsigned lod,
+    bool savage,unsigned *lo,unsigned *hi)
+{
+    if (s->filter==R3D_BILINEAR) {
+        sample_bounds(r,s,u,v,shift,box,stage,arithmetic,0,lo,hi);
+        *lo=(*lo+32768)/65536; *hi=(*hi+32768)/65536; return;
+    }
+    *lo=255; *hi=0;
+    precision_mip_rule(r,s,u,v,shift,box,stage,arithmetic,lod,!savage,lo,hi);
 }
 static bool precision_compare(unsigned a,unsigned b,unsigned f)
 {
@@ -159,17 +219,24 @@ static void precision_blend(const struct render3d_state *s,unsigned lo,unsigned 
     if (*low>255) *low=255;
     if (*high>255) *high=255;
 }
-struct precision_work { void *ctx; int (*checkpoint)(void *); int error; unsigned steps; };
+struct precision_work {
+    void *ctx; int (*checkpoint)(void *); int error; unsigned steps;
+    /* fx-t34: the step count when the current pixel started, its bound
+     * (0 = none) and whether a bound ended a search. */
+    unsigned pixel_start, pixel_cap; bool capped;
+};
 struct precision_position {
     int32_t uv[2][2]; unsigned lod[2]; struct precision_arithmetic arithmetic;
     struct precision_work *work;
+    bool savage; /* fx-t34: the SuperSavage's mip level rule instead of GL's */
 };
 static bool precision_expired(const struct precision_position *p)
 {
     struct precision_work *w=p->work;
     if (!w || !w->checkpoint) return false;
     if (!w->error && !(w->steps++%16)) w->error=w->checkpoint(w->ctx);
-    return w->error!=0;
+    if (w->pixel_cap && w->steps-w->pixel_start>w->pixel_cap) w->capped=true;
+    return w->error!=0 || (w->pixel_cap && w->capped);
 }
 static void precision_source(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
     const struct precision_position *p,const int32_t box[6][2],unsigned lower[4],unsigned upper[4])
@@ -179,7 +246,7 @@ static void precision_source(const struct render3d_request *q,struct render3d_re
         for (unsigned stage=0;stage<2;stage++) {
             unsigned a,b;
             precision_mip_bounds(r[stage ? 4 : 2],&q->state.sampler[stage],p->uv[stage][0],p->uv[stage][1],
-                                  shift,box,stage,&p->arithmetic,p->lod[stage],&a,&b);
+                                  shift,box,stage,&p->arithmetic,p->lod[stage],p->savage,&a,&b);
             lo=(lo*a+127)/255; hi=(hi*b+127)/255;
         }
         lower[shift/8]=lo; upper[shift/8]=hi;
@@ -198,7 +265,7 @@ static bool precision_outcome(const struct render3d_request *q,const unsigned lo
         if (q->state.blend) precision_blend(&q->state,lo,hi,lower[3],upper[3],
             q->clear_color>>shift&255,q->clear_color>>24,&lo,&hi);
         unsigned c=actual>>shift&255;
-        if (c+1<lo || c>hi+1) return false;
+        if (c+PRECISION_COLOR_ALLOWANCE<lo || c>hi+PRECISION_COLOR_ALLOWANCE) return false;
     }
     return true;
 }
@@ -295,27 +362,28 @@ static bool precision_pixel_controlled(const struct render3d_request *q,struct r
         w[2]=(2*(int64_t)width-xx)*2*height; w[1]=area-w[0]-w[2];
     }
     struct precision_position p={.work=work};
+    /* The coordinate's change over one pixel step along screen x and y
+     * gives the LOD footprint. */
     for (unsigned stage=0;stage<2;stage++) {
         for (unsigned axis=0;axis<2;axis++) p.uv[stage][axis]=precision_coordinate(q,first,w,stage,axis);
         const struct render3d_resource *tex=r[stage ? 4 : 2];
-        if (q->state.sampler[stage].filter!=R3D_BILINEAR) {
-            uint32_t rho=0;
-            for (unsigned axis=0;axis<2;axis++) {
-                int64_t neighbour[3];
-                for (unsigned i=0;i<3;i++) {
-                    const struct render3d_vertex *a=&q->vertices[first+(i+1)%3],*b=&q->vertices[first+(i+2)%3];
-                    int64_t grad=axis ? (b->x-a->x)/65536 : (a->y-b->y)/65536;
-                    neighbour[i]=w[i]+4*grad;
-                }
-                for (unsigned k=0;k<2;k++) {
-                    int32_t diff=precision_coordinate(q,first,neighbour,stage,k)-p.uv[stage][k];
-                    uint32_t footprint=(uint32_t)(((uint64_t)(diff<0 ? -diff : diff)*
-                        (k ? tex->height : tex->width)+255)/256);
-                    if (footprint>rho) rho=footprint;
-                }
+        uint32_t rho=0;
+        for (unsigned axis=0;axis<2;axis++) {
+            int64_t neighbour[3];
+            for (unsigned i=0;i<3;i++) {
+                const struct render3d_vertex *a=&q->vertices[first+(i+1)%3],*b=&q->vertices[first+(i+2)%3];
+                int64_t grad=axis ? (b->x-a->x)/65536 : (a->y-b->y)/65536;
+                neighbour[i]=w[i]+4*grad;
             }
-            p.lod[stage]=precision_lod(rho,tex->levels);
+            for (unsigned k=0;k<2;k++) {
+                int32_t diff=precision_coordinate(q,first,neighbour,stage,k)-p.uv[stage][k];
+                uint32_t footprint=(uint32_t)(((uint64_t)(diff<0 ? -diff : diff)*
+                    (k ? tex->height : tex->width)+255)/256);
+                if (footprint>rho) rho=footprint;
+            }
         }
+        /* GL's LOD; precision_mip_bounds adds the SuperSavage's bias. */
+        if (q->state.sampler[stage].filter!=R3D_BILINEAR) p.lod[stage]=precision_lod(rho,tex->levels);
     }
     int32_t box[6][2];
     for (unsigned stage=0;stage<2;stage++) for (unsigned axis=0;axis<3;axis++) {
@@ -324,18 +392,48 @@ static bool precision_pixel_controlled(const struct render3d_request *q,struct r
         if (axis==2 && q->state.sampler[stage].filter==R3D_BILINEAR) radius=0;
         box[stage*3+axis][0]=-radius; box[stage*3+axis][1]=radius;
     }
-    for (unsigned phase=0;phase<3;phase++) for (unsigned mode=0;mode<10;mode++) {
+    /* A rejected fragment (alpha test) keeps both attachments: the clear
+     * colour with the clear depth is explained by a sample whose alpha
+     * fails the test. */
+    bool rejected_candidate=actual==q->clear_color && z==q->clear_depth && q->state.alpha_test;
+    bool drawn=!(z+1<q->vertices[0].z || z>q->vertices[0].z+1);
+#define PRECISION_MODE(m) (struct precision_arithmetic){.bits=(m)<4 ? bits : (m)<8 ? (bits<=12 ? bits+4 : 16) : 0,\
+        .rounded=((m)&2)!=0,.separable=((m)&1)!=0}
+    /* fx-t34: the SuperSavage's mip level rule, then GL's, each as a
+     * whole model (precision_mip_rule); one rule without mip samplers.
+     * The chip's rule first: a SuperSavage pixel then passes the cheap
+     * check at once (GL first cost ~1000 steps per mip pixel, 244 M for
+     * 1024x768). */
+    unsigned rules=q->state.sampler[0].filter!=R3D_BILINEAR || q->state.sampler[1].filter!=R3D_BILINEAR ? 2 : 1;
+    /* 1. The cheap exact check at the pixel centre (the common case). */
+    for (unsigned rule=0;rule<rules;rule++) {
+        p.savage=rules==2 && rule==0;
+        if (drawn || rejected_candidate) for (unsigned mode=0;mode<10;mode++) {
+            if (precision_expired(&p)) return false;
+            p.arithmetic=PRECISION_MODE(mode);
+            if ((drawn && precision_fit(q,r,&p,box,actual,false,0)) ||
+                (rejected_candidate && precision_fit(q,r,&p,box,actual,true,0))) return true;
+        }
+    }
+    /* fx-t34, lead decision: the fx-t31 sample-position allowance (one
+     * pixel along one screen axis, searched per pixel) is retired. Its
+     * only evidence, img31c's 0.4/0.7 px "position deviations", was the
+     * chip reading mip level 2 under MAX D LEVEL 15 (fx-t34-3d.md); a chip
+     * needing it at every pixel cost 858 M oracle steps at 640x480 (hours
+     * on the T23). The gate is back to the exact pixel centre. */
+    /* 2. The exhaustive exact check at the pixel centre. */
+    for (unsigned rule=0;rule<rules;rule++) for (unsigned phase=0;phase<3;phase++) for (unsigned mode=0;mode<10;mode++) {
+        p.savage=rules==2 && rule==0;
         if (precision_expired(&p)) return false;
-        p.arithmetic=(struct precision_arithmetic){.bits=mode<4 ? bits : mode<8 ? (bits<=12 ? bits+4 : 16) : 0,
-            .rounded=(mode&2)!=0,.separable=(mode&1)!=0};
+        p.arithmetic=PRECISION_MODE(mode);
         unsigned budget=1024;
-        /* Each phase clears first; a rejected fragment preserves both attachments. */
-        if (actual==q->clear_color && z==q->clear_depth && q->state.alpha_test &&
+        if (rejected_candidate &&
             (precision_fit(q,r,&p,box,actual,true,phase) || (phase==2 && precision_search(q,r,&p,box,actual,true,&budget,0)))) return true;
-        if (z+1<q->vertices[0].z || z>q->vertices[0].z+1) continue;
+        if (!drawn) continue;
         budget=1024;
         if (precision_fit(q,r,&p,box,actual,false,phase) || (phase==2 && precision_search(q,r,&p,box,actual,false,&budget,0))) return true;
     }
+#undef PRECISION_MODE
     return false;
 }
 static inline bool precision_pixel(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],

@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Independent HiQV register executor plus real registry/adapter lifecycle.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -17,6 +18,9 @@ static uint32_t irq_save(void);
 static void irq_restore(uint32_t);
 #include "../../src/kernel/drivers/video/chipshiqv/chipshiqv.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/chipshiqv/module.c"
+#include "kmod_family_fixture.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -30,6 +34,7 @@ static unsigned irq_depth, ports, delays, resets, drains, gos, drawing, marker_c
 static uint64_t now;
 static bool busy, dead, reset_works, frozen, ignore_hide, ignore_depth, corrupt_draw, lease_live, stall_go;
 static unsigned busy_reads, probe_calls, pause_calls;
+static int activate_fail_at;
 static int claim_fail_at, commit_error, close_error, stat_error, map_fail, pause_error;
 static unsigned claim_calls, map_calls;
 static uint32_t marker_size;
@@ -92,7 +97,7 @@ const struct resource *registry_get(unsigned i) { return i<resource_used ? &reso
 bool registry_valid(int h,gen_t gen)
 {
     const struct resource *r=h>=0 ? registry_get((unsigned)h) : 0;
-    return lease_live && r && r->generation==gen && (r->state==RS_ACTIVE || r->state==RS_CLAIMED);
+    return lease_live && r && r->generation==gen && (r->state==RS_ACTIVE || r->state==RS_CLAIMED || r->state==RS_QUIESCING);
 }
 int registry_claim(enum res_type type,uint32_t begin,uint32_t end,const char *name,bool share)
 {
@@ -104,7 +109,7 @@ int registry_claim(enum res_type type,uint32_t begin,uint32_t end,const char *na
     resources[h]=(struct resource){type,begin,end,name,(gen_t)(100+h),RS_CLAIMED,false}; return h;
 }
 int registry_activate(int h,gen_t gen)
-{ CHECK(registry_valid(h,gen)); resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK(registry_valid(h,gen) && resources[h].state==RS_CLAIMED); if (h==activate_fail_at) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
 int registry_release(int h,gen_t gen)
 { CHECK(registry_valid(h,gen) && resources[h].state!=RS_ACTIVE); resources[h].state=RS_RELEASED; return 0; }
 int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
@@ -112,8 +117,11 @@ int registry_quiesce(int h,gen_t gen,registry_idle_proof_fn proof)
     CHECK(registry_valid(h,gen));
     resources[h].state=RS_QUIESCING;
     if (!proof(h,gen)) { resources[h].state=RS_QUARANTINED; return -EIO; }
-    resources[h].state=RS_CLAIMED; return 0;
+    return 0;
 }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t bytes)
+{ CHECK(window && (bytes==PAGE_SIZE || bytes==HIQV_SCRATCH_BYTES)); window_releases++; window_released_bytes+=bytes; }
 void *vmm_reserve_mmio(uint32_t bytes) { return bytes==PAGE_SIZE ? (void *)mmio : video+0x80000; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
 {
@@ -178,7 +186,7 @@ int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 { (void)t; fs_call(); CHECK(v==&vfs && drive==2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; fs_call(); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *entry)
-{ (void)t; fs_call(); CHECK(!strcmp(path,"C:/system/settings/accel.cfg")); entry->size=marker_size; return stat_error; }
+{ (void)t; fs_call(); CHECK(!strcmp(path,fixture_settings(ATTEMPT_LEAF))); entry->size=marker_size; return stat_error; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 { (void)t; (void)path; (void)attr; fs_call(); CHECK(flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL); return 3; }
 int vfs_write(struct vfs_table *t,int fd,const void *p,size_t len,size_t *done)
@@ -208,6 +216,7 @@ static void setup(unsigned bpp)
     ports=delays=resets=drains=gos=drawing=marker_calls=busy_reads=probe_calls=pause_calls=0;
     now=g_ticks=0; irq_depth=0; trace_count=0; claim_calls=map_calls=0;
     busy=dead=frozen=ignore_hide=ignore_depth=corrupt_draw=marker_short=stall_go=false; reset_works=lease_live=true;
+    activate_fail_at=-1;
     claim_fail_at=commit_error=close_error=stat_error=map_fail=pause_error=0; marker_size=0;
     attempt_owned=attempt_blocked=false; decline_reason="pending";
     registers=0; scratch=0; port_claim=reg_claim=scratch_claim=-1;
@@ -343,13 +352,18 @@ static void faults_and_markers(void)
         setup(16); CHECK(!hiqv_attempt_begin(&vfs)); claim_fail_at=fail;
         CHECK(!hiqv_start(&fb,0) && !gos && port_claim<0 && reg_claim<0 && !registers);
     }
+    for (int fail=1;fail<=2;fail++) {
+        setup(16); CHECK(!hiqv_attempt_begin(&vfs)); activate_fail_at=fail;
+        CHECK(!hiqv_start(&fb,0) && !gos && port_claim<0 && reg_claim<0 && !registers);
+        for (unsigned i=1;i<resource_used;i++) CHECK(resources[i].state==RS_RELEASED);
+    }
     setup(16); CHECK(!hiqv_attempt_begin(&vfs)); map_fail=1;
     CHECK(!hiqv_start(&fb,0) && port_claim<0 && reg_claim<0 && !gos);
     setup(16); CHECK(!hiqv_attempt_begin(&vfs)); xr_regs[2]=0xff;
     CHECK(!hiqv_start(&fb,0) && !gos && !registers);
     setup(16); CHECK(!hiqv_attempt_begin(&vfs)); corrupt_draw=true;
-    CHECK(!hiqv_start(&fb,0) && engine.quarantined && engine.cpu_safe && marker_size);
-    CHECK(!memcmp(video,saved,fb.size)); CHECK(hiqv_attempt_end(&vfs)<0 && marker_size);
+    CHECK(hiqv_start(&fb,0) && !engine.quarantined && engine.cpu_safe && marker_size);
+    CHECK(!memcmp(video,saved,fb.size)); CHECK(!hiqv_attempt_end(&vfs) && !engine.ops.stop(&engine));
     setup(16); const struct accel_ops *ops=activate();
     busy=true; reset_works=false; frozen=true; engine.ops.set_pause(&engine,pause_test,0);
     unsigned previous=gos, initial_reads=busy_reads; CHECK(ops->sync(ops->ctx)<0);
@@ -405,10 +419,43 @@ static void optional_and_identity(void)
 /* Registry query references generic fbdev APIs; no presenter bypass is used. */
 unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
+/* fx-kmod K2: CHIPSHQV.CKM nominated from the manifest, bound, started, refused while a full screen
+ * is up, stopped, exited (register page + scratch area windows) and reloaded. */
+static const struct kfam_meta metas[]={KFAM_META(chipshiqv_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void module_lifecycle(void)
+{
+    kfam_declarations(&module_copy,0,&metas[0]);
+    setup(24); display_driver_unbind();
+    register_window=scratch_window=0; window_releases=0; window_released_bytes=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==3);
+    CHECK(!strcmp(stub->id,"chipshiqv") && !kfam_enters && !claim_calls && !map_calls && !ports && !probe_calls);
+    CHECK(display_driver_bind(&fb)==&chipshiqv_driver && display_driver_bound()==&chipshiqv_driver);
+    const struct accel_ops *ops=activate();
+    CHECK(ops && register_window && scratch_window && registers && scratch);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    chipshiqv_module_exit(); CHECK(!window_releases);              /* a live binding keeps its windows */
+    CHECK(!ops->stop(ops->ctx) && !registers && !scratch && port_claim<0 && reg_claim<0 && scratch_claim<0);
+    for (unsigned i=0;i<resource_used;i++) CHECK(resources[i].state==RS_RELEASED || i==0);
+    CHECK(!window_releases);
+    chipshiqv_module_exit();
+    CHECK(window_releases==2 && window_released_bytes==PAGE_SIZE+HIQV_SCRATCH_BYTES && !register_window && !scratch_window);
+    chipshiqv_module_exit(); CHECK(window_releases==2);
+    attempt_owned=attempt_blocked=false; decline_reason="pending"; probe_calls=gos=0;
+    ops=activate();                                                /* reload: the windows are reserved again */
+    CHECK(ops && register_window && scratch_window);
+    CHECK(!ops->stop(ops->ctx)); chipshiqv_module_exit(); CHECK(window_releases==4);
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fb)==&chipshiqv_driver && kfam_enters==kfam_leaves);
+}
 int main(void)
 {
+    memcpy(&module_copy,&ckm_module,sizeof(module_copy));
+    kfam_load(&module_copy,metas,1,0,0);
     drawing_tests(16); drawing_tests(24); cursor_tests(); refusal_tests();
-    faults_and_markers(); optional_and_identity();
+    faults_and_markers(); optional_and_identity(); module_lifecycle();
     puts("chipshiqv: register sequences, software goldens, ownership, markers, cursor, quarantine OK");
     return 0;
 }

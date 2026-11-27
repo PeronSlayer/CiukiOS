@@ -86,7 +86,7 @@ static void setup(const char *path)
 {
     fake_image_tree();
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/e", FM_DIR);
-    rb_clock_hook = clock_now; rb_capacity_hook = NULL; rb_time = 1792000000;
+    rb_clock_hook = clock_now; rb_time = 1792000000;
     memset(&app, 0, sizeof(app)); du_init(&ui, pixels, WIDTH, HEIGHT);
     ui.sound = on_sound; sound_count = 0;
     assert(!files_setup(&app, &ui, &fake_vfs, path));
@@ -129,9 +129,11 @@ static void delete_tests(void)
     key(DU_KEY_DELETE);
     assert(!strcmp(ui.dialog.title, "Confirm Multiple File Delete") && strstr(ui.dialog.text, "send these 2 items to the Recycle Bin"));
     yes(); tick();
-    assert(fake_lookup("/RECYCLED/Dc3.dat") >= 0 && fake_lookup("/RECYCLED/Dc2") >= 0 && fake_lookup("/RECYCLED/Dc2/in.txt") >= 0 && app.model.count == 0);
+    assert(fake_lookup("/RECYCLED/Dc3.dat") >= 0 && fake_lookup("/RECYCLED/Dc2") >= 0 && fake_lookup("/RECYCLED/Dc2/in.txt") >= 0 && app.model.count == app.model.shell_count);   /* fx-explorer: only the Desktop's namespace items remain */
     /* Shift+Delete asks about a permanent delete and bypasses the bin. */
     fake_file("/Documents/Desktop/sh.txt", 9, 1);
+    /* Pin the displayed time, independent of temporary/journal lock slots. */
+    fake_nodes[fake_lookup("/Documents/Desktop/sh.txt")].meta.modified=1791700000+40*60;
     assert(!files_navigate(&app, "/Documents/Desktop"));
     select_row(list_find("sh.txt"));
     chord(DU_KEY_LSHIFT, DU_KEY_DELETE);
@@ -186,6 +188,10 @@ static void bin_view_tests(void)
     for (unsigned i = 0; i < 10000 && j->state == FM_RUNNING; i++) fm_job_step(j);
     fm_job_destroy(j); free(j);
     /* Go > Recycle Bin and the typed address both reach it. */
+    for(unsigned i=1;i<32;i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+        fake_file(path,100,17);
+    }
     address("Computer"); assert(!app.model.path[0]);
     address("Recycle Bin");
     assert(!strcmp(app.model.path, FM_RECYCLE) && !strcmp(du_get(&ui, W_ADDRESS)->text, "Recycle Bin") && app.model.count == 3);
@@ -194,7 +200,7 @@ static void bin_view_tests(void)
            !strcmp(LIST()->columns[3].title, "Type") && !strcmp(LIST()->columns[4].title, "Size") && !strcmp(LIST()->columns[5].title, "Modified"));
     int d = row_of("Dir One"), z = row_of("zeta.txt"), pic = row_of("pic.bmp");
     assert(d >= 0 && z >= 0 && pic >= 0);
-    assert(!strcmp(app.rows[d].text[1], "C:\\Documents\\Desktop") && !strcmp(app.rows[d].text[2], "10/14/26 17:46:40")   /* G24: %x %X in the C locale */ &&
+    assert(!strcmp(app.rows[d].text[1], "C:\\Documents\\Desktop") && !strcmp(app.rows[d].text[2], "10/14/26 17:46")   /* G24: %x and %X without seconds (fx-area-shell: TIME_NOSECONDS) in the C locale */ &&
            !strcmp(app.rows[d].text[3], "File Folder") && !strcmp(app.rows[d].text[4], "2 KB"));
     assert(!strcmp(app.rows[pic].text[3], "Bitmap Image") && !strcmp(app.rows[z].text[4], "4 KB") && strcmp(app.rows[z].text[2], app.rows[d].text[2]));
     assert(app.rows[d].icon16 && app.rows[d].icon32 && app.rows[pic].icon16);
@@ -202,8 +208,11 @@ static void bin_view_tests(void)
     assert(du_get(&ui, K_CUT)->disabled && du_get(&ui, K_COPY)->disabled && du_get(&ui, K_PASTE)->disabled && du_get(&ui, K_DELETE)->disabled);
     dump("bin-details");
     /* Items are read-only: no cut, copy, rename, new folder, no drag out. */
-    unsigned ops = (unsigned)fake_operations;
+    /* fx-suitereds: the count starts after the selection click. click() advances the fake clock by 600 ms,
+     * and since filesperf2 (17e452291) that lets the scan worker revalidate the folder on screen (stat of the
+     * system labels and view settings); the commands below never advance the clock. */
     select_row(d);
+    unsigned ops = (unsigned)fake_operations;
     activate(K_CUT); activate(K_COPY); activate(K_RENAME); activate(K_NEW_FOLDER); activate(K_PASTE);
     assert(!app.model.clipboard_count && app.rename_index < 0 && (unsigned)fake_operations == ops && !du_get(&ui, K_DELETE)->disabled);
     /* Sorting by the bin's own headers: Original Location is key 4, Date Deleted key 5. */
@@ -262,14 +271,52 @@ static void bin_view_tests(void)
     int emptied = 0; for (unsigned i = before; i < sound_count; i++) emptied |= sounds[i] == 13;   /* SOUND_EMPTY_RECYCLE */
     assert(emptied);
     int info = fake_lookup("/RECYCLED/INFO2"); assert(info >= 0 && fake_nodes[info].meta.size == RB_HEADER);
+    for(unsigned i=1;i<32;i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+        int node=fake_lookup(path);assert(node>=0 && fake_nodes[node].meta.size==100);
+        for(unsigned k=0;k<100;k++)assert(fake_nodes[node].data[k]==(unsigned char)(17+k));
+    }
     dump("bin-empty");
     activate(K_EMPTY_BIN);
     assert(du_dialog_id(&ui) != D_BIN_EMPTY); key(DU_KEY_ENTER);
     /* The normal File menu returns outside the bin. */
-    assert(!files_navigate(&app, "/Documents")); assert(ui.menus[0].items == app.file_items && ui.menus[0].count == 16);
+    assert(!files_navigate(&app, "/Documents")); assert(ui.menus[0].items == app.file_items && ui.menus[0].count == 14);
     assert(!strcmp(LIST()->columns[1].title, "Size") && LIST()->column_count == 4);
     files_destroy(&app); fake_assert_clean();
     puts("PASS Files Recycle Bin view: columns, original name/location/date, menus, sorting, read-only items, item properties, Restore, Delete, Empty with the sound event");
+}
+
+/* fx-w98audit: the Recycle Bin icon inside a folder (the Desktop folder in
+ * Files): Open, Explore, Empty Recycle Bin, Properties (Windows 98). */
+static void bin_icon_menu_tests(void)
+{
+    setup("/Documents/Desktop");
+    fake_file("/Documents/Desktop/gone.txt", 10, 1);
+    assert(!files_navigate(&app, "/Documents/Desktop"));
+    select_row(list_find("gone.txt")); key(DU_KEY_DELETE); yes(); tick();
+    int bin = list_find("Recycle Bin"); assert(bin >= 0 && fm_entry_shell(&app.model, (unsigned)bin));
+    struct du_rect r = du_list_label(LIST(), (unsigned)bin);
+    clock_ns += 600000000ull; motion(r.x + r.w / 2, r.y + r.h / 2); press(2); release(2);
+    assert(ui.popup && app.model.entries[bin].selected);
+    int empty = -1, props = -1;
+    for (unsigned i = 0; i < app.popup_count; i++) {
+        if (app.popup[i].id == K_EMPTY_BIN) empty = (int)i;
+        if (app.popup[i].id == K_PROPERTIES) props = (int)i;
+    }
+    assert(empty == 2 && props == 4 && !(app.popup[empty].flags & DU_ITEM_DISABLED));
+    dump("bin-icon-menu");
+    key(DU_KEY_ESC);
+    activate(K_EMPTY_BIN);
+    assert(du_dialog_id(&ui) == D_BIN_EMPTY && !strcmp(ui.dialog.text, "Are you sure you want to delete 'gone.txt'?"));
+    yes(); tick();
+    int info = fake_lookup("/RECYCLED/INFO2"); assert(info >= 0 && fake_nodes[info].meta.size == RB_HEADER);
+    assert(list_find("Recycle Bin") >= 0);   /* the folder view stays where it was */
+    activate(K_EMPTY_BIN);   /* now empty: Windows 98 says so */
+    assert(du_dialog_id(&ui) != D_BIN_EMPTY && strstr(ui.dialog.text, "already empty")); key(DU_KEY_ENTER);
+    bin = list_find("Recycle Bin"); select_row(bin);
+    activate(K_PROPERTIES); assert(du_dialog_id(&ui) == D_BIN_PROPS); key(DU_KEY_ESC);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-w98audit Files: Recycle Bin icon menu Open/Explore/Empty Recycle Bin/Properties outside the bin");
 }
 
 static void properties_tests(void)
@@ -280,7 +327,7 @@ static void properties_tests(void)
     assert(du_dialog_id(&ui) == D_BIN_PROPS);
     struct du_dialog *d = &ui.dialog;
     assert(d->items[6].value == 0 && !strcmp(d->items[8].text, "10") && d->items[9].value == 1 && d->items[4].value == 1 && d->items[5].value == 0);
-    assert(strstr(d->items[7].text, "Maximum size") && strstr(d->items[7].text, "51.1 MB"));    /* 10 % of the assumed 512 MiB (the size text truncates) */
+    assert(strstr(d->items[7].text, "Maximum size") && strstr(d->items[7].text, "51.1 MB"));    /* 10 % of the fixture's 512 MiB (the size text truncates) */
     dump("bin-properties");
     /* One setting for all drives: the global values. */
     du_set_text(&d->items[8], "25"); d->items[6].value = 1; d->items[9].value = 0;
@@ -356,13 +403,47 @@ static void drop_tests(void)
     files_destroy(&app); fake_assert_clean();
     puts("PASS Files drop on the Recycle Bin window: move only, Ctrl/Alt refused, confirmation, CD and bin items refused, removable media delete for good");
 }
+static int export_begins;
+static int export_begin(struct files_app *a,int button,unsigned count)
+{ (void)a; assert(button==1 && count==1); export_begins++; return 0; }
+static void export_tests(void)
+{
+    setup("/Documents/Desktop");
+    fake_file("/Documents/Desktop/Original name.txt",24,5);
+    assert(!files_navigate(&app,"/Documents/Desktop"));
+    select_row(list_find("Original name.txt")); activate(K_DELETE); yes(); tick();
+    assert(!files_navigate(&app,"Recycle Bin"));
+    int row=row_of("Original name.txt"); assert(row>=0);
+    select_row(row); app.drag_begin=export_begin;
+    struct du_rect label=du_list_label(LIST(),(unsigned)row);
+    motion(label.x+8,label.y+8); press(1); motion(label.x+24,label.y+8); release(1);
+    assert(export_begins==1);
+    char **paths=NULL,*types=NULL; unsigned count=0;
+    assert(!fm_drag_load(&fake_vfs,&paths,&types,&count) && count==1 && types[0]=='F');
+    assert(strstr(paths[0],"/RECYCLED/Dc") && !strstr(paths[0],"Original name"));
+    fm_drag_free(paths,types,count);
+    assert(!files_navigate(&app,"/mnt/d")); app.drag_status=on_status;
+    struct du_rect body=du_list_body(LIST()); int x=body.x+body.w/2,y=body.y+body.h/2;
+    files_drag_over(&app,101,0,x,y,0);
+    assert(status_effect==FM_EFFECT_MOVE && status_allowed==FM_EFFECT_MOVE);
+    files_drag_over(&app,101,0,x,y,FM_KEY_CTRL); assert(status_effect==FM_EFFECT_NONE);
+    files_drag_over(&app,101,0,x,y,FM_KEY_ALT); assert(status_effect==FM_EFFECT_NONE);
+    files_drag_drop(&app,101,x,y,FM_EFFECT_MOVE); tick();
+    assert(fake_lookup("/mnt/d/Original name.txt")>=0);
+    assert(strstr(app.note,"moved from the Recycle Bin"));
+    struct rb_usage usage; assert(!rb_usage(&fake_vfs,'C',&usage) && !usage.items);
+    dump("bin-drag-out");
+    assert(!files_navigate(&app,"Recycle Bin") && !app.model.count);
+    files_destroy(&app); fake_assert_clean();
+    puts("PASS fx-bc fm2 Recycle Bin drag-out: real mouse threshold, move-only negotiation, cross-drive original name and INFO2 cleanup");
+}
 
 int main(int argc, char **argv)
 {
     out_dir = argc > 1 ? argv[1] : NULL;
     pixels = calloc(WIDTH * HEIGHT + 1, 4); assert(pixels);
     pixels[WIDTH * HEIGHT] = 0xdeadbeefu;
-    delete_tests(); bin_view_tests(); properties_tests(); drop_tests();
+    delete_tests(); bin_view_tests(); bin_icon_menu_tests(); properties_tests(); drop_tests(); export_tests();
     puts("PASS Files Recycle Bin UI");
     return 0;
 }

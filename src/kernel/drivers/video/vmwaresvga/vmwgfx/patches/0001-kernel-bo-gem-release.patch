@@ -1,0 +1,17 @@
+--- a/drivers/gpu/drm/vmwgfx/vmwgfx_bo.c
++++ b/drivers/gpu/drm/vmwgfx/vmwgfx_bo.c
+@@ -396,6 +396,14 @@
+ /* default destructor */
+ static void vmw_bo_default_destroy(struct ttm_buffer_object *bo)
+ {
++	/*
++	 * CiukiOS: vmw_bo_create_kernel initialised the GEM base with
++	 * drm_gem_private_object_init (its reservation object included); release
++	 * it as vmw_bo_bo_free does, so the fences a kernel BO carries at
++	 * destruction (object tables, the MOB command-buffer pool) are put.
++	 * Linux 6.3 commit 668b206601c5 removes raw kernel BOs altogether.
++	 */
++	drm_gem_object_release(&bo->base);
+ 	kfree(bo);
+ }
+ 

@@ -30,9 +30,32 @@ const DDGUID dd_color_iid = {
 const struct dd_backend *dd_backend = &dd_native_backend;
 struct dd_device *dd_devices;
 DWORD dd_bytes, dd_budget;
+uint64_t dd_private_bytes, dd_storage_peak;
+DWORD dd_storage_available(void) {
+  uint64_t used = (uint64_t)dd_bytes + dd_private_bytes;
+  return used < dd_budget ? dd_budget - used : 0;
+}
+BOOL dd_storage_reserve(uint64_t bytes) {
+  if (bytes > dd_storage_available()) return 0;
+  dd_private_bytes += bytes;
+  uint64_t used = (uint64_t)dd_bytes + dd_private_bytes;
+  if (used > dd_storage_peak) dd_storage_peak = used;
+  return 1;
+}
+void dd_storage_return(uint64_t bytes) {
+  dd_private_bytes -= bytes;
+}
 static struct dd_object *objects;
 static volatile DWORD lock_owner;
 static DWORD lock_depth;
+/* fx-q3mesa: counted waiters, as in gdi32/objects.c: no W32_WORD wake
+ * (int 0x80) when nobody waits, on each DirectDraw call of a game frame. */
+static volatile uint32_t lock_waiters;
+static void dd_release_word(const struct w32_services *s) {
+  __atomic_exchange_n(&lock_owner, 0, __ATOMIC_SEQ_CST);
+  if (__atomic_load_n(&lock_waiters, __ATOMIC_SEQ_CST))
+    s->wake_word(s->opaque, &lock_owner);
+}
 void dd_lock(void) {
   const struct w32_services *s = w32_get_services();
   DWORD tid = s->thread_id(s->opaque);
@@ -40,20 +63,27 @@ void dd_lock(void) {
     lock_depth++;
     return;
   }
+  if (__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
+    lock_depth = 1;
+    return;
+  }
+  __atomic_add_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   while (!__sync_bool_compare_and_swap(&lock_owner, 0, tid)) {
     DWORD observed = __atomic_load_n(&lock_owner, __ATOMIC_RELAXED);
+    /* fx-exitproc: the pacing worker or a game thread died holding it. */
+    if (observed && observed != tid && w32_exit_takeover() &&
+        __sync_bool_compare_and_swap(&lock_owner, observed, tid))
+      break;
     if (observed)
       s->wait_word(s->opaque, &lock_owner, observed);
   }
+  __atomic_sub_fetch(&lock_waiters, 1, __ATOMIC_SEQ_CST);
   lock_depth = 1;
 }
 void dd_unlock(int *unused) {
   (void)unused;
-  if (!--lock_depth) {
-    const struct w32_services *s = w32_get_services();
-    __atomic_store_n(&lock_owner, 0, __ATOMIC_RELEASE);
-    s->wake_word(s->opaque, &lock_owner);
-  }
+  if (!--lock_depth)
+    dd_release_word(w32_get_services());
 }
 DWORD dd_suspend(void) {
   const struct w32_services *s = w32_get_services();
@@ -61,8 +91,7 @@ DWORD dd_suspend(void) {
     return 0;
   DWORD depth = lock_depth;
   lock_depth = 0;
-  __atomic_store_n(&lock_owner, 0, __ATOMIC_RELEASE);
-  s->wake_word(s->opaque, &lock_owner);
+  dd_release_word(s);
   return depth;
 }
 void dd_resume(DWORD depth) {
@@ -99,16 +128,19 @@ BOOL dd_equal(const DDGUID *a, const DDGUID *b) {
       return 0;
   return 1;
 }
+/* fx-exitq3b: the object is published on the list only once it is
+ * complete (a release store), so no teardown ever finds an object whose
+ * interface owners are still unset. */
 void dd_init(struct dd_object *o, DWORD kind, DWORD bytes,
              const DWORD *generations, const void *const *const *tables,
              DWORD count) {
-  o->next = objects;
-  objects = o;
   o->kind = kind;
   o->refs = 1;
   o->bytes = bytes;
   for (DWORD i = 0; i < count; i++)
     o->interfaces[i] = (DD){tables[i], o, generations[i], kind};
+  o->next = objects;
+  __atomic_store_n(&objects, o, __ATOMIC_RELEASE);
 }
 DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
   GUARD;
@@ -119,9 +151,13 @@ DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
   if (dd_equal(id, &dd_unknown_iid))
     *out = &o->interfaces[0];
   if (o->kind == 1)
-    for (unsigned i = 0; i < 4; i++)
+    for (unsigned i = 0; i < 4; i++) {
       if (dd_equal(id, &dd_iids[i]))
         *out = &o->interfaces[i];
+      /* fx-wormsdd: a real Direct3D request (direct3d.c). */
+      if (dd_equal(id, &dd_direct3d_iids[i]))
+        return dd_direct3d_query(c, i, id, out);
+    }
   if (o->kind == 2) {
     for (unsigned i = 0; i < 5; i++)
       if (dd_equal(id, &dd_surface_iids[i]))
@@ -134,6 +170,8 @@ DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
   if ((o->kind == 3 && dd_equal(id, &dd_palette_iid)) ||
       (o->kind == 4 && dd_equal(id, &dd_clipper_iid)))
     *out = &o->interfaces[0];
+  if (!*out && o->kind == 2)
+    return dd_bridge_surface_query(c,id,out);
   if (!*out)
     return (DDRESULT)0x80004002u;
   o->refs++;
@@ -141,21 +179,57 @@ DDRESULT API dd_query(DD *c, const DDGUID *id, void **out) {
 }
 DWORD API dd_add(DD *c) {
   GUARD;
+  DD *outer = dd_bridge_outer(c->owner);
+  if (outer) return dd_add(outer);
   return ++((struct dd_object *)c->owner)->refs;
+}
+/* The object's interface by its vtable: a foreign interface (Wine's, in an
+ * explicit ddraw-wined3d process where both DirectDraws live) is never read
+ * as an authored layout (its kind field would be some Wine member). */
+BOOL dd_interface_is(const DD *i, DWORD kind) {
+  if (!i)
+    return 0;
+  const void *const *vt = i->vt;
+  if (kind == 2) {
+    for (unsigned g = 0; g < 5; g++)
+      if (vt == dd_surface_vt[g])
+        return 1;
+    return 0;
+  }
+  return (kind == 3 && vt == dd_palette_vt) || (kind == 4 && vt == dd_clipper_vt);
+}
+BOOL dd_unlink(struct dd_object *o) {
+  struct dd_object **slot = &objects;
+  while (*slot && *slot != o)
+    slot = &(*slot)->next;
+  if (!*slot)
+    return 0;
+  *slot = o->next;
+  return 1;
 }
 DWORD API dd_release(DD *c) {
   GUARD;
   struct dd_object *o = c->owner;
+  DD *outer = dd_bridge_outer(o);
+  if (outer) return dd_release(outer);
   DWORD refs = --o->refs;
   if (refs)
     return refs;
-  struct dd_object **slot = &objects;
-  while (*slot && *slot != o)
-    slot = &(*slot)->next;
-  if (*slot)
-    *slot = o->next;
+  /* Legacy CreateSurface does not AddRef the creating DD1/DD2 interface
+   * (Wine's Windows-run refcount.c). Keep its backing device storage alive
+   * separately so GetDDInterface, loss and cleanup cannot dereference a
+   * freed authored device. Public AddRef/Release counts exclude these pins. */
+  if (o->kind == 1 && ((struct dd_device *)o)->legacy_surface_pins)
+    return 0;
+  dd_bridge_forget(o);
+  dd_provider_forget(o);
+  dd_unlink(o);
+  /* fx-wormsdd: a DD_KIND_FORWARD device reaches here only from process
+   * exit (its own Release is direct3d.c's): Wine's DirectDraw tears its
+   * objects down itself, so its interfaces are not called during detach. */
   if (o->kind == 1) {
     struct dd_device *d = (void *)o;
+    dd_provider_close(d);
     if ((d->mode_set || (d->coop & DDSCL_EXCLUSIVE)) && dd_backend->release)
       dd_backend->release(d->hwnd);
     struct dd_device **p = &dd_devices;
@@ -164,12 +238,26 @@ DWORD API dd_release(DD *c) {
     if (*p)
       *p = d->next;
     dd_device_finalized(d);
-  } else if (o->kind == 2)
+  } else if (o->kind == 6)
+    dd_bridge_destroy(o);
+  else if (o->kind == 2)
     dd_surface_destroy((void *)o);
-  else if (o->kind == 4)
+  else if (o->kind == 3) {
+    struct dd_palette *p = (void *)o;
+    if (p->parent)
+      dd_release(p->parent);
+  } else if (o->kind == 4)
     dd_free(((struct dd_clipper *)o)->rects);
   dd_free(o);
   return 0;
+}
+void dd_device_unpin(struct dd_device *d) {
+  if (--d->legacy_surface_pins || d->base.refs)
+    return;
+  /* The caller owns the DD lock and the final internal pin. Reuse the
+   * normal destructor without exposing a synthetic public reference. */
+  d->base.refs = 1;
+  dd_release(&d->base.interfaces[0]);
 }
 void API w32_ddraw_set_backend(const struct dd_backend *b) {
   GUARD;
@@ -187,9 +275,25 @@ void API w32_ddraw_tick(void) {
     dd_add(&d->base.interfaces[0]);
   while (d) {
     dd_sync(d);
-    if (d->dirty && d->primary && !d->primary->locked && !d->primary->dc &&
-        dd_backend->clock_ns() >= d->next_frame)
+    BOOL sent = 0;
+    uint64_t now = dd_backend->clock_ns();
+    if (d->dirty && d->primary && !d->primary->locked && !d->primary->dc && now >= d->next_frame) {
+      d->in_tick = 1; /* fx-scperf round 2: the cadence record's by_tick */
       dd_present(d->primary, 0, 1);
+      d->in_tick = 0;
+      sent = 1;
+    } else if (d->palette_pending && (d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim &&
+               now >= d->palette_due)
+      /* fx-wormsmatch round 2: entries whose slot came. Only then: a flush
+       * before the slot signals the word, and the worker's own signal
+       * would end its next wait at once. */
+      sent = dd_palette_flush(d);
+    /* fx-wormsmatch round 2: after sending, look again at the next slot;
+     * a pass with nothing left lets only a signal wake the worker. */
+    if (sent)
+      d->linger = 1;
+    else if (!d->dirty && !d->palette_pending)
+      d->linger = 0;
     struct dd_device *next = d->next;
     if (next)
       dd_add(&next->base.interfaces[0]);
@@ -197,15 +301,163 @@ void API w32_ddraw_tick(void) {
     d = next;
   }
 }
+/* fx-scperf round 2: the first device's due "[ddraw] cadence" line into
+ * LINE (0: none due). The caller writes it after the DirectDraw lock is
+ * released, so a log write never holds up the program's Lock or Blt. */
+DWORD dd_cadence_take(char *line, DWORD size) {
+  GUARD;
+  uint64_t now = dd_backend->clock_ns();
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_cadence_line(d, now, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
+}
+/* fx-wormsmatch round 2: the same for the "[ddraw] lease-frames" line. */
+DWORD dd_frames_take(char *line, DWORD size) {
+  GUARD;
+  uint64_t now = dd_backend->clock_ns();
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_frames_line(d, now, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
+}
+/* fx-wormsflick: the "[ddraw] lease-sync" line that follows it. */
+DWORD dd_sync_take(char *line, DWORD size) {
+  GUARD;
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    DWORD n = dd_sync_line(d, line, size);
+    if (n)
+      return n;
+  }
+  return 0;
+}
+/* fx-wormsmatch round 2: the pacing worker's wake word (a sequence every
+ * signal advances) and its sleep (internal.h). A futex handshake: the
+ * worker reads the word, does its pass, publishes its sleep, then waits
+ * only while the word still has the value it read (CIUKI_SYS_WAIT_WORD
+ * compares it in the kernel); a signaller advances the word before it
+ * reads the sleep, so either the worker sees the new value or the
+ * signaller sees the sleep and wakes it (both sequentially consistent). */
+volatile uint32_t dd_pacing_word, dd_pacing_sleep, dd_pacing_until;
+void dd_pacing_signal(uint64_t due) {
+  __atomic_add_fetch(&dd_pacing_word, 1, __ATOMIC_SEQ_CST);
+  uint32_t sleep = __atomic_load_n(&dd_pacing_sleep, __ATOMIC_SEQ_CST);
+  if (!sleep)
+    return; /* awake: it reads the word again before it sleeps */
+  /* Asleep until a time no later than DUE: it comes by then. DUE 0 (the
+   * stop) always wakes it. */
+  if (due && sleep == 1 &&
+      (int32_t)((uint32_t)(due / 1000000u) - __atomic_load_n(&dd_pacing_until, __ATOMIC_SEQ_CST)) >= 0)
+    return;
+  const struct w32_services *s = w32_get_services();
+  s->wake_word(s->opaque, &dd_pacing_word);
+}
+static uint64_t earlier(uint64_t a, uint64_t b) { return a < b ? a : b; }
+uint64_t dd_pacing_due(uint64_t now) {
+  GUARD;
+  uint64_t due = DD_PACING_IDLE;
+  for (struct dd_device *d = dd_devices; d; d = d->next) {
+    struct dd_surface *p = d->primary;
+    BOOL exclusive = (d->coop & DDSCL_EXCLUSIVE) && !d->windowed_shim;
+    if (!p || p->lost || (exclusive && !d->lease.active))
+      continue; /* a lost lease waits for the program's Restore */
+    BOOL presenting = __atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST) != 0;
+    /* A frame left for the worker. A locked primary (Unlock and ReleaseDC
+     * present), a frame in the kernel or a window blit in progress signal
+     * at their end. After a frame or palette load it sent, the worker
+     * looks again at the next slot of either (linger). */
+    if (!p->locked && !p->dc && !p->busy && !presenting &&
+        (d->dirty || (d->linger && d->next_frame > now)))
+      due = earlier(due, d->next_frame);
+    if (exclusive && !presenting && (d->palette_pending || (d->linger && d->palette_due > now)))
+      due = earlier(due, d->palette_due);
+    /* The record windows end (cadence, lease-frames): the lease-frames
+     * window opens at an exclusive frame or palette load and signals its
+     * end (surface.c dd_stats_frame), so frames a program presents from
+     * its own thread are recorded too; a closed window wakes nothing. */
+    if (d->cadence.start && (d->cadence.presents || d->cadence.refused))
+      due = earlier(due, d->cadence.start + DD_CADENCE_NS);
+    if (d->stats.since)
+      due = earlier(due, d->stats.since + DD_FRAMES_NS);
+  }
+  /* Something due that could not go (a refused frame or palette load):
+   * the next slot, never a busy loop. */
+  if (due != DD_PACING_IDLE && due <= now)
+    due = dd_slot_after(now, 1);
+  return due;
+}
 void API w32_ddraw_process_exit(void) {
   if (dd_backend == &dd_native_backend)
     dd_native_stop();
   GUARD;
+  /* fx-scperf: a frame in the kernel runs without this lock (surface.c
+   * dd_present); FreeLibrary waits for it before the storage goes. After
+   * ExitProcess (w32_exit_takeover) its thread is gone: no wait. */
+  while (!w32_exit_takeover()) {
+    struct dd_device *d = dd_devices;
+    while (d && !__atomic_load_n(&d->presenting, __ATOMIC_SEQ_CST))
+      d = d->next;
+    if (!d)
+      break;
+    dd_present_settle(d); /* the list may change meanwhile: scan again */
+  }
+  while (!w32_exit_takeover()) {
+    struct dd_device *d = dd_devices;
+    while (d && !d->provider_busy)
+      d = d->next;
+    if (!d)
+      break;
+    dd_provider_settle(d);
+  }
+  /* Private-data IUnknowns may retain D3D children. Release those edges
+   * before forcing child counts; callbacks run without the authored mutex.
+   * Restart after each callback because it may retire another public object. */
+  for (;;) {
+    struct dd_object *o = objects;
+    while (o && !(o->kind == 2 && ((struct dd_surface *)o)->private_data)) o = o->next;
+    if (!o) break;
+    dd_surface_detach_private((void *)o);
+  }
+  /* fx-wormsrun: orphaned implicit surfaces (their complex root is gone,
+   * surface.c orphan_implicit) are on no device list but still hold their
+   * device; they go first, while that device is alive. */
+  for (;;) {
+    struct dd_object *o = objects;
+    while (o && !(o->kind == 2 && ((struct dd_surface *)o)->orphan))
+      o = o->next;
+    if (!o)
+      break;
+    o->refs = 1;
+    dd_release(&o->interfaces[0]);
+  }
   /* Child references are broken before releasing the device. DLL detach owns
    * the process; application interface pointers are no longer usable. */
+  /* A palette may be unattached or attached to a different device. Remove
+   * its creation-time parent edge before forcing any device's final count;
+   * the later palette destructor must not release a retired device. */
+  for (struct dd_object *o = objects; o; o = o->next)
+    if (o->kind == 3) {
+      struct dd_palette *p = (void *)o;
+      DD *parent = p->parent;
+      p->parent = 0;
+      if (parent)
+        dd_release(parent);
+    }
   while (dd_devices) {
     struct dd_device *d = dd_devices;
     d->base.refs++;
+    dd_bridge_detach(d);
+    for (;;) {
+      struct dd_surface *s = d->surfaces;
+      while (s && !s->depth) s = s->next;
+      if (!s) break;
+      struct dd_surface *depth = s->depth; s->depth = 0;
+      dd_release(&depth->base.interfaces[0]);
+    }
     for (struct dd_surface *s = d->surfaces; s; s = s->next)
       for (DWORD i = 0; i < s->count; i++)
         s->attached[i] = 0;
@@ -223,6 +475,25 @@ void API w32_ddraw_process_exit(void) {
     dd_release(&objects->interfaces[0]);
   }
 }
+/* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
+ * terminated, perhaps inside DirectDraw with an object half built (dd_init)
+ * or a list half updated, and their stacks may be gone. Microsoft, DllMain:
+ * when the process is terminating "it is not safe for the DLL to clean up
+ * the resources. Instead, the DLL should allow the operating system to
+ * reclaim the memory"; Wine 10.0 dlls/ddraw/main.c releases nothing then.
+ * DirectDraw touches no object, surface, application IUnknown or lock: the
+ * pacing worker is already terminated, the heap goes with the address
+ * space, and the desktop revokes the display lease and restores the mode
+ * when the process's window client is dropped (desk_drop_client), as after
+ * TerminateProcess or a crash. FreeLibrary (lpReserved NULL) still tears
+ * everything down. */
+BOOL API DDrawDllMain(void *module, DWORD reason, void *reserved) {
+  (void)module;
+  if (reason == 0 && !reserved)
+    w32_ddraw_process_exit();
+  return 1;
+}
+
 static DDRESULT API palette_caps(DD *c, DWORD *out) {
   GUARD;
   if (!out)
@@ -251,6 +522,9 @@ static DDRESULT API palette_set(DD *c, DWORD flags, DWORD first, DWORD count,
   if (flags || !in || first > 256 || count > 256 - first)
     return DDERR_INVALIDPARAMS;
   struct dd_palette *p = c->owner;
+  if (p->base.provider_busy)
+    return DDERR_SURFACEBUSY;
+  dd_provider_forget(&p->base);
   w32_copy(p->colors + first, in, count * 4);
   dd_palette_update(p, first, count);
   return 0;
@@ -260,7 +534,6 @@ const void *const dd_palette_vt[] = {dd_query,     dd_add,      dd_release,
                                      palette_set};
 DDRESULT dd_create_palette(DD *c, DWORD flags, PALETTEENTRY *entries, DD **out,
                            void *outer) {
-  (void)c;
   if (!out)
     return DDERR_INVALIDPARAMS;
   *out = 0;
@@ -275,6 +548,10 @@ DDRESULT dd_create_palette(DD *c, DWORD flags, PALETTEENTRY *entries, DD **out,
   DWORD gen = 1;
   const void *const *vt = dd_palette_vt;
   dd_init(&p->base, 3, sizeof(*p), &gen, &vt, 1);
+  if (c->generation >= 4) {
+    p->parent = c;
+    dd_add(c);
+  }
   p->flags = flags;
   w32_copy(p->colors, entries, 1024);
   *out = &p->base.interfaces[0];
@@ -304,11 +581,17 @@ static DDRESULT API clip_list(DD *c, RECT *limit, RGNDATA *out, DWORD *bytes) {
   GUARD;
   if (!bytes)
     return DDERR_INVALIDPARAMS;
-  RECT rects[DD_MAX_RECTS];
+  /* fx-wormsflick: the 16 KiB list from the heap (the toolchain's 4 KiB
+   * frame limit), as Blt's since fx-gamesquit. */
+  RECT *rects = dd_alloc(DD_MAX_RECTS * sizeof(RECT));
+  if (!rects)
+    return DDERR_OUTOFMEMORY;
   DWORD n = DD_MAX_RECTS;
   DDRESULT r = dd_clip_rects(c->owner, rects, &n);
-  if (r)
+  if (r) {
+    dd_free(rects);
     return r;
+  }
   DWORD used = 0;
   RECT bounds = {0};
   for (DWORD i = 0; i < n; i++) {
@@ -341,12 +624,13 @@ static DDRESULT API clip_list(DD *c, RECT *limit, RGNDATA *out, DWORD *bytes) {
   }
   DWORD need = sizeof(RGNDATAHEADER) + used * sizeof(RECT), capacity = *bytes;
   *bytes = need;
-  if (!out)
-    return 0;
-  if (capacity < need)
-    return DDERR_MOREDATA;
+  if (!out || capacity < need) {
+    dd_free(rects);
+    return out ? DDERR_MOREDATA : 0;
+  }
   out->rdh = (RGNDATAHEADER){32, 1, used, used * sizeof(RECT), bounds};
   w32_copy(out->Buffer, rects, used * sizeof(RECT));
+  dd_free(rects);
   return 0;
 }
 static DDRESULT API clip_hwnd(DD *c, uintptr_t *out) {
@@ -379,6 +663,8 @@ static DDRESULT API clip_changed(DD *c, BOOL *out) {
 static DDRESULT API clip_set(DD *c, RGNDATA *in, DWORD flags) {
   GUARD;
   struct dd_clipper *p = c->owner;
+  if (p->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (flags)
     return DDERR_INVALIDPARAMS;
   if (p->hwnd)
@@ -401,6 +687,7 @@ static DDRESULT API clip_set(DD *c, RGNDATA *in, DWORD flags) {
         return DDERR_INVALIDRECT;
       }
   }
+  dd_provider_forget(&p->base);
   dd_free(p->rects);
   p->rects = replacement;
   p->count = n;
@@ -412,6 +699,8 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
   if (flags)
     return DDERR_INVALIDPARAMS;
   struct dd_clipper *p = c->owner;
+  if (p->base.provider_busy)
+    return DDERR_SURFACEBUSY;
   if (hwnd) {
     DWORD count = 0;
     DDRESULT r =
@@ -419,6 +708,7 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
     if (r)
       return r;
   }
+  dd_provider_forget(&p->base);
   p->hwnd = hwnd;
   p->changed = 1;
   return 0;
@@ -426,7 +716,7 @@ static DDRESULT API clip_set_hwnd(DD *c, DWORD flags, uintptr_t hwnd) {
 const void *const dd_clipper_vt[] = {dd_query,     dd_add,    dd_release,
                                      clip_list,    clip_hwnd, clip_init,
                                      clip_changed, clip_set,  clip_set_hwnd};
-DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
+static DDRESULT create_clipper(DWORD flags, DD **out, void *outer) {
   GUARD;
   if (!out)
     return DDERR_INVALIDPARAMS;
@@ -445,7 +735,16 @@ DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
   *out = &p->base.interfaces[0];
   return 0;
 }
+/* fx-wormsdd: in a proven Direct3D process without authored objects the
+ * clipper is Wine's, as the DirectDraw objects created then (direct3d.c):
+ * clippers attach to any object's surfaces, and Wine's surfaces accept only
+ * Wine's clippers. IDirectDraw::CreateClipper of an authored object (only
+ * reachable while that object lives, so never beside Wine's objects) and of
+ * a forwarder (Wine's own CreateClipper) are the same function, as in Wine. */
+DDRESULT API DirectDrawCreateClipper(DWORD flags, DD **out, void *outer) {
+  return create_clipper(flags, out, outer);
+}
 DDRESULT dd_create_clipper(DD *c, DWORD flags, DD **out, void *outer) {
   (void)c;
-  return DirectDrawCreateClipper(flags, out, outer);
+  return create_clipper(flags, out, outer);
 }

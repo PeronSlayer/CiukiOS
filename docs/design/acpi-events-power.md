@@ -69,6 +69,18 @@ Research and implementation decisions:
     nothing: no `stopped` latch, the writer keeps serving, and the pager
     resumes. `[storage] shutdown refused stage=…` and `[storage] shutdown
     busy drive=… holder=…` record the cause.
+  - **fx-reboot-busy (2026-11-09, QEMU fx-ota end-to-end, image
+    `acaf5993`).** A REBOOT from the remote SSH shell met `holder=identity`
+    (an open C: file of a still-running program) and was refused for good.
+    Since then the orderly sequence ends the programs itself, as Windows 98's
+    ExitWindowsEx does: before every flush attempt (at most three)
+    `proc/power_end.c` ends every program, then the SYSTEM services, then the
+    SSH service, never the requester's own process chain or the console's
+    LOGON screen, and waits at most 5 s for their descriptors to close; new
+    processes are refused meanwhile. A kept process that a refusal names is
+    ended on the retry (the SSH service last); the requester's own open
+    file stays a refusal. Every refusal names `pid`, `process`, `owner` and
+    `file`. Details and the holder audit: `docs/validation/fx-reboot-busy.md`.
   - Call 73 is one serialized sequence. A request arriving while one runs is
     refused with EBUSY and touches no stage. A repeated request resumes after
     the latched stages: durable storage is not flushed again, and a stopped
@@ -152,6 +164,41 @@ suspend services (`quiesce_dma`, `resume`). QUERY's CAN_OFF is
 `power_source_can_off`: an active provider whose cached qualification (for
 ACPI, an evaluated `\_S5`) allows Off. The Control Panel Power page reads the
 cached record once per second while it is open (no firmware call).
+
+## pwst P2 amendment: reversible critical APM suspend
+
+The owner's P2 round authorizes completing emergency resume. This supersedes
+the terminal critical-suspend limitation in the historical section below.
+The private platform table now has separate suspend_dma and quiesce_dma
+callbacks. Only forced Off uses the latter; its terminal fence is unchanged.
+Critical suspend runs the existing DOS-display hold, VBE state, input and
+reversible device stages on the native device worker.
+
+The APM worker retains its firmware polling and five-second acknowledgement
+budget. Preparation that outlives the deadline is still owned: after firmware
+returns, the same worker unwinds it. APM's RESUME stage retries EAGAIN without
+reissuing Set Power State. PIC/PIT/RTC restore once before native restoration;
+all completed stages resume even if another one fails. ATA context is marked
+lost before restoring its saved settings. An unproved restoration fails the
+provider and removes further sleep readiness. A refused reversible
+preparation (a device owner that cannot suspend, a DOS display that cannot
+be held) is not restoration: once its unwind is proved, the worker falls
+back to the terminal fence, as before this amendment, because firmware
+powers down after a critical notification whatever the OS answers (APM 1.2
+§4.3.9), and no network, audio or USB DMA may cross that transition. The
+refusal stays diagnostic (the emergency error), the provider stays
+connected, and later critical suspends and forced Off reuse the terminal
+result. Only a failed unwind or restoration retires the provider. Provider faults during pending
+preparation request owned cleanup rather than abandon the worker. A proved
+cleanup releases its sleep slot; failed cleanup retains the unavailable state.
+
+Primary sources: [Intel/Microsoft APM 1.2 §4.3.9 and §4.6.8](https://intel-vintage-developer.eu5.org/IAL/POWERMGM/APMV12.PDF),
+Windows 98 Resource Kit wrkc30_4.htm, and
+[Microsoft critical resume](https://learn.microsoft.com/en-us/windows/win32/power/pbt-apmresumecritical).
+The production owner/provider host fixture covers repeated cycles, late
+preparation, active polling during restore, terminal-fence separation,
+device failure and provider failure with cleanup still pending.
+Actual firmware suspend/resume remains lead qualification.
 
 ## APM suspend-service owner (lead decision, 2026-10-23)
 
@@ -897,3 +944,52 @@ behind the exact QEMU E820 map: the old rule fails at `rsdt` as the run
 did; the power rule parses S5 and the blocks; the window admits 604h for
 5307h only; bounds of the tail rule), `tests/host/power_s5_test.c`
 `test_firmware_pm_blocks`, `tests/host/apm_t23_test.c` case 7.
+
+## Amendment fx-powerdisp (2026-11-17): SMI_EN write-back during APM calls
+
+The fx-18 window (rule 2 above) kept the PMBASE block outside the FADT
+blocks read only. On every trial since fx-18 the trial laptop's APM BIOS
+wrote SMI_EN's low byte during Connect (5301h: port 1030h, value 23h, the
+enables already set); the write was denied, the call faulted, the BIOS VM
+was quarantined and APM never connected, so no battery or AC data reached
+the tray or the Power Meter. The host fixture's Connect touched no port, so
+the gap was never exercised. SMI_EN (PMBASE+30h, 4 bytes) now admits a
+write that sets no enable which was not already set when the window was
+built (after the f1-94 mitigation, so LEGACY_USB_EN stays cleared; BIOS_RLS
+never) and clears neither GBL_SMI_EN nor APMC_EN; the rest of the block
+stays read only. The window record adds `smi_en=` and `smi_en_allowed=`.
+Details and sources: `docs/design/power-display.md`; evidence:
+`tests/host/apm_t23_test.c` (the fixture's Connect now performs the write;
+the old rule fails the connection checks).
+
+## Amendment fx-apm2 (2026-11-18): the software SMI runs in the BIOS's context
+
+With the SMI_EN write-back admitted, the trial laptop's Connect (5301h)
+reached the next step and failed there: it wrote APM_CNT (B2h), then spun
+at f000:677b on `JP $` (bytes `7a fe`, FLAGS 0046h: PF set) until the 2 s
+deadline, and the APM family was quarantined. The loop waits for the SMI
+handler to clear PF in the **saved state of the context that executed the
+OUT**: the handler reads the request from, and writes the result into, the
+SMRAM state save (Intel SDM vol. 3C, "System Management Mode", SMRAM state
+save map; coreboot `southbridge/intel/common/smihandler.c`
+`smi_apmc_find_state_save`: synchronous I/O write to APM_CNT with AL = the
+command, result stored into the saved RAX). The BIOS VM trapped that OUT
+and repeated it with `outb` in ring 0, so the SMI saved the monitor's
+registers, the result went into the kernel, and the BIOS never saw it.
+
+Rule (amends item 2 of the fx-18 window): during an APM call, and only
+then, the software-SMI command bytes (APM_CNT B2h, and the FADT SMI_CMD
+when it differs and is not adjacent to a granted byte) are admitted in the
+TSS I/O permission bitmap, so the BIOS's own OUT reaches the chipset and
+the SMI saves and resumes the V86 context, as on bare metal, under DOS with
+EMM386 and in Linux's protected-mode APM calls (`arch/x86/kernel/apm_32.c`).
+APM_STS (B3h) stays trapped and emulated (a data register), and any word or
+dword access to the command port still traps (its neighbour is not
+granted) and is refused by the width rule. A byte write to a command port
+that still reaches the monitor is refused (`reason=apmc_monitor`), never
+replayed from ring 0. Records: `[apm] native count=… port0=… port1=…
+reason=smi_caller_context` when the window is installed; on a failed APM
+call `[biosvm] step=fault_window` (48 code bytes around CS:IP) and
+`[apm] trace …` (the last eight trapped accesses with values and repeat
+counts, then the guest FLAGS and EAX). The 2 s deadline and the family
+quarantine remain the safety net. Details: `docs/validation/fx-apm2.md`.

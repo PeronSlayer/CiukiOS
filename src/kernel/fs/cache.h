@@ -5,6 +5,9 @@
 #define CACHE_DEFAULT_BYTES (8u*1024u*1024u)
 #define CACHE_DEVICES 32u
 #define CACHE_DIRTY_AGE_MS 1000u
+#define CACHE_ORDERED_BYTES (1024u*1024u)
+/* Physical FAT write-behind stages. Ordinary cache users keep stage zero. */
+enum cache_ordered_stage { CACHE_DATA=1, CACHE_CHAIN=2, CACHE_DIRECTORY=3 };
 #define CACHE_WRITEBACK_BLOCKS 64u
 #define CACHE_CLEAN_WAIT_MS 20u
 #define CACHE_FLOOR_BYTES (2u*1024u*1024u)
@@ -13,6 +16,11 @@
 #define CACHE_STEP_PAGES 64u
 #define CACHE_PREFETCH_MIN 16384u
 #define CACHE_PREFETCH_MAX 65536u
+/* fx-dosdisk: while a stream's queued read-ahead has not been issued, the
+ * storage writer's wait is bounded by this retry, the writer's poll period
+ * when the C4 read-ahead policy was qualified (f1-85, cache_writer_wait(c,10)
+ * until fx-idle43). An idle cache keeps the housekeeping wait. */
+#define CACHE_PREFETCH_RETRY_MS 10u
 /* Sector index (fx-launch, T23 trial 2ca3b0b6): at least one bucket per two
  * slots the cache may hold, in whole pages of bucket heads. F1 hashed every
  * slot into 256 fixed buckets, sized for its 8 MiB cache (13,440 slots, about
@@ -51,6 +59,7 @@ struct cache_block {
     uint16_t sector_size, capacity;
     bool dirty:1, busy:1, invalid:1, speculative:1;
     uint8_t waiters;
+    uint8_t ordered_stage;
     uint16_t pins; /* exclusive publication reservation; readers may pass */
     uint64_t order; /* group of these bytes, never the device's latest group */
 };
@@ -67,8 +76,13 @@ struct cache_device {
     uint64_t frontier; /* numbered publication boundary, passed to f1-83 requests */
     uint64_t accepted, durable, buffered_completions, durable_completions;
     uint32_t generation;
-    bool barrier_active, durability_lost;
+    bool barrier_active, durability_lost, barrier_pending;
     bool requested;
+    uint32_t diagnostic_start, diagnostic_count;
+    uint32_t ordered_bytes, ordered_since;
+    uint64_t ordered_group;
+    bool ordered_pending, ordered_tail;
+    uint8_t ordered_drain;
 };
 /* Stack-owned transport reservation; owner waits for joined readers before
  * returning. Covers uncached sectors when a run exceeds the cache capacity. */
@@ -80,17 +94,38 @@ struct block_cache {
     fs_lock lock, workspace_lock;
     struct fs_event changed;
     /* fx-23: the storage writer sleeps on its own event. It is kicked only
-     * when write-back is requested or due now, or a stream queues read-ahead;
+     * for explicit service, when write-back is requested or due now, or a stream queues read-ahead;
      * an ordinary fill, unpin, reservation release or completed write no
      * longer wakes the P_DEVICE writer for a full pass (T23 trial f441c5bd:
      * about 9,000 writer passes per second, 24-40 % CPU). Windows' lazy
      * writer likewise runs on a timer (once a second), not per cache event. */
     struct fs_event writer_kick;
     uint32_t writer_kicks; uint64_t background_fills;
+    /* fx-t31-ui: one wake per writer wait. Set by the first kick after the
+     * writer last began to wait, cleared under the cache lock when it next
+     * waits; later kicks only count (T23 img31c 3ad8ec67: writer_busy
+     * kicks=1558309 in 2 s, a 1788 ms storage-writer stretch). */
+    bool writer_kick_pending;
+    bool writer_requested; /* explicit service demand, retained until the next writer turn */
+    /* fx-dosdisk: a stream holds queued read-ahead that no writer pass has
+     * issued (cache_stream_queue sets it; cache_prefetch_tick republishes it
+     * under the cache lock). Read without the lock by cache_writer_wait_ms;
+     * a stale true costs one bounded writer pass, never a missed window. */
+    bool prefetch_owed;
+    uint32_t writer_wakes;
     struct cache_fill *fills;
     struct cache_page inline_page;  /* first page header: no descriptor page needed */
     struct cache_meta *meta;
-    struct cache_lru lru[2];        /* [0] 512-byte slots, [1] 2048-byte slots */
+    struct cache_lru lru[2];        /* [0] 512-byte slots, [1] 2048-byte slots; clean */
+    /* fx-w32write: dirty slots leave the LRU for their class's dirty list
+     * (oldest dirtied first), so write-back selection, the dirty-age scan and
+     * the last-resort dirty victim walk dirty slots only, never every slot.
+     * dirty_moves counts removals from a dirty list (a walk that crossed a
+     * service point restarts); writeback_visits counts the descriptors those
+     * walks visited. */
+    struct cache_lru dirty_lru[2];
+    uint32_t dirty_moves;
+    uint64_t writeback_visits;
     struct cache_block *hash_inline[CACHE_HASH_INLINE];
     struct cache_block **hash_dir[CACHE_HASH_DIR]; /* bucket pages; none: hash_inline */
     uint32_t hash_mask, hash_pages;
@@ -105,10 +140,14 @@ struct block_cache {
     uint32_t report_time, writeback_pages;
     uint8_t *writeback_buffer;
     bool batch_busy, writer_online; /* online installed at boot/quiescence */
-    /* f1-09: refresh frozen block-view scalars even on cache hits. The
-     * callback must be short, nonblocking and must not enter the cache. */
+    /* f1-09: refresh frozen block-view scalars even on cache hits. Media
+     * readiness may sleep; callers must not hold namespace ownership.
+     * Neither callback may enter the cache. */
     void (*refresh)(void *, struct blkdev *);
     void *refresh_ctx;
+    /* Hint-only validation: published scalars, no locks, refresh or I/O.
+     * False means fall back to the ordinary filesystem resolution path. */
+    bool (*lookup_current)(void *, struct blkdev *);
     uint32_t next_writeback;
     bool writeback_pending;
     bool workspace_in_use; /* reservation only; no mutex held across scan I/O */
@@ -196,6 +235,7 @@ struct cache_reservation {
      * reused only while it is still the device's latest group, so sectors of
      * one group merge in write-back and no later group is overtaken. */
     uint64_t group_hint;
+    uint8_t ordered_stage;
     uint32_t filled; /* slots filled from a fill image: dropped if unpublished */
 };
 struct cache_image { unsigned slot; const void *data; };
@@ -221,8 +261,15 @@ struct cache_completion {
 };
 int cache_barrier_record(struct block_cache *, struct blkdev *, struct cache_completion *);
 int cache_completion(struct block_cache *, struct blkdev *, struct cache_completion *);
+/* Hint validation under namespace ownership: try the metadata lock once;
+ * no lock polling, allocation, refresh, transport or durability wait. */
+bool cache_lookup_version(struct block_cache *, struct blkdev *, uint64_t *accepted, uint32_t *epoch);
 int cache_group_begin(struct block_cache *, struct blkdev *, uint64_t *group);
 int cache_barrier(struct block_cache *, struct blkdev *);
+int cache_write_ordered(struct block_cache *, struct blkdev *, uint64_t, const void *, enum cache_ordered_stage);
+/* Check the 1 MiB/1 second lazy boundary; wake the live writer, or drain
+ * synchronously if none is online. No completion flush. */
+int cache_ordered_tick(struct block_cache *, struct blkdev *);
 /* No transport, no DMA-pin retirement. Cancel queues at the physical owner. */
 void cache_media_lost(struct block_cache *, struct blkdev *);
 int cache_writeback_tick(struct block_cache *, uint32_t now_ms);
@@ -230,7 +277,11 @@ bool cache_writeback_due(const struct block_cache *, uint32_t now_ms);
 /* Writer event sleep (bounded safety poll), never a volume reservation.
  * Set writer_online only with a live service; standalone caches need none. */
 void cache_writer_wait(struct block_cache *, uint32_t max_ms);
-/* fx-23: wake the writer for explicit work (shutdown, census, log). */
+/* Housekeeping delay capped by dirty data, an explicit request (zero means
+ * due) or read-ahead a stream still waits for (CACHE_PREFETCH_RETRY_MS). */
+uint32_t cache_writer_wait_ms(const struct block_cache *, uint32_t now, uint32_t max_ms);
+/* RAM/event notification only: latch explicit work and wake the writer.
+ * Unlike ordinary dirty-block kicks, this survives publication before wait. */
 void cache_writer_kick(struct block_cache *);
 bool cache_writeback_report(struct block_cache *, uint32_t now_ms, struct cache_stats *);
 int cache_error(struct block_cache *, struct blkdev *);

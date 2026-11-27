@@ -36,7 +36,7 @@ static void lat_setup(struct desktop *d, int events)
 }
 static void lat_free(struct desktop *d)
 {
-    desk_render_release(d); free(d->pixels); d->pixels=NULL; free(d->sh.icons); d->sh.icons=NULL;
+    desk_render_release(d); free(d->pixels); d->pixels=NULL; sh_icons_free(d);
     free(d->sh.wall); d->sh.wall=NULL; mixer_available=0; mixer_events=-1;
 }
 /* One run: the master becomes 75 % at change_at; returns the time from the
@@ -129,6 +129,16 @@ static void test_event_latency(void)
     d.sh.want_reload=0; last_ec_preference=ec_candidate; mixer_poll(&d,timer,&timer);
     assert(timer==UINT64_MAX && !d.sh.want_reload);
     ec_candidate=last_ec_preference=-1;
+    /* fx-lowdisk: attention supplies a timed wake in an otherwise idle
+     * desktop, but a suspended shell tick must not spin during shutdown. */
+    assert(!desk_redraw(&d));
+    d.clients[0].window=1; d.clients[0].internal=DESK_INTERNAL_MESSAGE;
+    d.clients[0].notice_flash_ns=lat_now+500000000ull;
+    assert(desktop_pause_ns(&d,lat_now,0,UINT64_MAX)==500000000ull);
+    d.power.state=DESK_POWER_RETRY; d.power.next_try=lat_now+1500000000ull;
+    assert(desktop_pause_ns(&d,lat_now,0,UINT64_MAX)==1500000000ull);
+    d.clients[0].window=d.clients[0].internal=0; d.clients[0].notice_flash_ns=0;
+    d.power.state=0;
     printf("fx-26 volume popup and notification: change -> frame before (250 ms observation) %llu..%llu ms, "
            "fx-26 (mixer poll readiness) %llu..%llu us; with other updates every 20 ms before up to %llu ms, now up to %llu us; idle 10 s: %u mixer queries and %llu loop turns before, %u and %llu now PASS\n",
            (unsigned long long)(best[0]/1000000ull),(unsigned long long)(worst[0]/1000000ull),

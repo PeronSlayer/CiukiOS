@@ -2,12 +2,15 @@
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "../../../../sdk/win32/gdi32/native_font.h"
 #include "support.h"
+#include "../../desktop/metafile_fixture.h"
+#include "../../desktop/legacy_dib_fixtures.h"
 #include <ciuki/font.h>
 #include <assert.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <time.h>
 static unsigned damage_count;
 static RECT last_damage;
@@ -210,6 +213,8 @@ struct info256 {
   BITMAPINFOHEADER h;
   RGBQUAD colors[256];
 };
+/* Exported by GDI32 (upper.c); not declared by the Ciuki SDK header. */
+HPALETTE W32API CreateHalftonePalette(HDC);
 static void bitmaps(void) {
   uint32_t pixels[40 * 30] = {0};
   struct w32_dib surface = test_dib(pixels, 40, 30, 32, 0, 1);
@@ -265,6 +270,58 @@ static void bitmaps(void) {
                      DIB_RGB_COLORS) == 2);
     assert(!memcmp(back, stored, sizeof(stored)));
     assert(DeleteObject(section));
+  }
+  {
+    /* fx-bc-w32q: ppvBits may be NULL (Windows incl. Win98/ME, Wine 10.0
+     * NtGdiCreateDIBSection); Wine COMCTL32 image lists create their
+     * 4/8/16/24/32-bit images this way. The bits stay reachable through
+     * GetObject and GetDIBits works on the section. */
+    BITMAPINFOHEADER nobits = {40, 6, 3, 1, 24, BI_RGB, 0, 0, 0, 0, 0};
+    HBITMAP section =
+        CreateDIBSection(dc, (BITMAPINFO *)&nobits, DIB_RGB_COLORS, 0, 0, 0);
+    assert(section);
+    DIBSECTION described;
+    assert(GetObjectA(section, sizeof(described), &described) ==
+           sizeof(described));
+    assert(described.dsBm.bmBits && described.dsBm.bmWidth == 6 &&
+           described.dsBmih.biBitCount == 24);
+    BITMAPINFOHEADER query = {40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    assert(GetDIBits(dc, section, 0, 0, 0, (BITMAPINFO *)&query,
+                     DIB_RGB_COLORS) == 3);
+    assert(query.biBitCount == 24 && query.biWidth == 6);
+    assert(DeleteObject(section));
+    /* Colour tables (Wine 10.0 NtGdiGetDIBitsInternal): the depth query
+     * reports biClrUsed 0; a DIB section read at its own depth gives its
+     * table; a DDB or another depth gives the default table of the
+     * requested depth: 8 bits = CreateHalftonePalette, 4 bits = the 16 VGA
+     * colours (Wine COMCTL32 image lists build their tables this way). */
+    struct info256 table = {.h = {40, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}};
+    HBITMAP mono = CreateBitmap(1, 1, 1, 1, 0);
+    assert(GetDIBits(dc, mono, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 1);
+    assert(table.h.biBitCount == 1 && table.h.biClrUsed == 0);
+    table.h.biBitCount = 8;
+    assert(GetDIBits(dc, mono, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 1);
+    PALETTEENTRY halftone[256];
+    HPALETTE ht = CreateHalftonePalette(dc);
+    assert(ht && GetPaletteEntries(ht, 0, 256, halftone) == 256);
+    assert(table.h.biClrUsed == 256);
+    for (unsigned i = 0; i < 256; i++)
+      assert(table.colors[i].rgbRed == halftone[i].peRed &&
+             table.colors[i].rgbGreen == halftone[i].peGreen &&
+             table.colors[i].rgbBlue == halftone[i].peBlue);
+    assert(DeleteObject(ht));
+    table.h.biBitCount = 4;
+    table.h.biClrUsed = 0;
+    assert(GetDIBits(dc, bitmap, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 5);
+    assert(table.h.biClrUsed == 16 && table.colors[4].rgbBlue == 0x80 &&
+           table.colors[4].rgbRed == 0 && table.colors[8].rgbRed == 0xc0 &&
+           table.colors[15].rgbGreen == 0xff);
+    table.h.biBitCount = 8;
+    table.h.biClrUsed = 0;
+    assert(GetDIBits(dc, bitmap, 0, 0, 0, (BITMAPINFO *)&table, DIB_RGB_COLORS) == 5);
+    assert(table.colors[3].rgbRed == 9 && table.colors[3].rgbGreen == 8 &&
+           table.colors[3].rgbBlue == 7 && table.colors[200].rgbBlue == 200);
+    assert(DeleteObject(mono));
   }
   assert(CreateBitmap(0, 0, 1, 32, 0));
   assert(CreateBitmap(4, 3, 1, 1, 0));
@@ -414,10 +471,119 @@ static void palettes(void) {
   test_reset();
   puts("PASS palettes");
 }
-static void drawing(void) {
+/* fx-inst-sysfacts: LineDDA (Windows 95/98 GDI32; Inno Setup imports it). */
+static int dda_points[64][2], dda_count;
+static void W32API dda_point(int x, int y, intptr_t data) {
+  assert(data == 77 && dda_count < 64);
+  dda_points[dda_count][0] = x; dda_points[dda_count][1] = y; dda_count++;
+}
+extern BOOL W32API LineDDA(int, int, int, int, void (W32API *)(int, int, intptr_t), intptr_t);
+static void line_dda(void) {
+  dda_count = 0;
+  assert(LineDDA(0, 0, 4, 2, dda_point, 77) && dda_count == 4);   /* end point excluded */
+  static const int horizontal[4][2] = {{0, 0}, {1, 0}, {2, 1}, {3, 1}}; /* Wine objects.c DDA */
+  for (int i = 0; i < 4; i++) assert(dda_points[i][0] == horizontal[i][0] && dda_points[i][1] == horizontal[i][1]);
+  dda_count = 0;
+  assert(LineDDA(5, 5, 5, 1, dda_point, 77) && dda_count == 4 && dda_points[3][0] == 5 && dda_points[3][1] == 2);
+  dda_count = 0;
+  assert(LineDDA(3, 3, 3, 3, dda_point, 77) && dda_count == 0);
+  assert(!LineDDA(0, 0, 1, 1, 0, 77));
+}
+/* fx-inst-sysfacts round 2: graphics mode and world transforms (Windows 98
+ * and Wine 10.0 semantics), GetICMProfile, GetEnhMetaFile. XFORM is six
+ * IEEE singles; the bits are written by hand (the GDI builtin has no FPU,
+ * the test does). */
+extern int W32API GetGraphicsMode(HDC);
+extern int W32API SetGraphicsMode(HDC, int);
+extern BOOL W32API GetWorldTransform(HDC, uint32_t *);
+extern BOOL W32API SetWorldTransform(HDC, const uint32_t *);
+extern BOOL W32API ModifyWorldTransform(HDC, const uint32_t *, DWORD);
+extern BOOL W32API GetICMProfileA(HDC, DWORD *, char *);
+extern BOOL W32API GetICMProfileW(HDC, DWORD *, WCHAR *);
+extern HGDIOBJ W32API GetEnhMetaFileA(const char *);
+extern DWORD W32API GetEnhMetaFileBits(HGDIOBJ, DWORD, void *);
+static uint32_t fbits(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
+static float bitsf(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
+static void world_and_profiles(void) {
   uint32_t pixels[64 * 48] = {0};
   struct w32_dib s = test_dib(pixels, 64, 48, 32, 0, 1);
   HDC dc = dc_for(&s);
+  uint32_t x[6];
+  assert(GetGraphicsMode(dc) == 1);
+  assert(GetWorldTransform(dc, x) && bitsf(x[0]) == 1.0f && bitsf(x[3]) == 1.0f && !x[1] && !x[2] && !x[4] && !x[5]);
+  const uint32_t scale[6] = {fbits(2.0f), 0, 0, fbits(3.0f), fbits(5.0f), fbits(-1.0f)};
+  assert(!SetWorldTransform(dc, scale));                       /* GM_COMPATIBLE: fails */
+  assert(!SetGraphicsMode(dc, 3) && !SetGraphicsMode(dc, 0));   /* > GM_LAST, <= 0 */
+  assert(SetGraphicsMode(dc, 2) == 1 && GetGraphicsMode(dc) == 2);
+  const uint32_t singular[6] = {fbits(1.0f), fbits(2.0f), fbits(2.0f), fbits(4.0f), 0, 0};
+  assert(!SetWorldTransform(dc, singular));                     /* zero determinant */
+  assert(SetWorldTransform(dc, scale));
+  assert(GetWorldTransform(dc, x) && !memcmp(x, scale, sizeof(scale)));
+  POINT q = {10, 10};
+  assert(LPtoDP(dc, &q, 1) && q.x == 25 && q.y == 29);          /* 2*10+5, 3*10-1 */
+  assert(DPtoLP(dc, &q, 1) && q.x == 10 && q.y == 10);
+  /* Wine combine_transform: LEFTMULTIPLY = xform * world. */
+  const uint32_t shift[6] = {fbits(1.0f), 0, 0, fbits(1.0f), fbits(1.0f), fbits(2.0f)};
+  assert(ModifyWorldTransform(dc, shift, 2));
+  assert(GetWorldTransform(dc, x) && bitsf(x[4]) == 7.0f && bitsf(x[5]) == 5.0f);   /* (1,2)*M + (5,-1) */
+  assert(ModifyWorldTransform(dc, shift, 3));                   /* RIGHTMULTIPLY: world * xform */
+  assert(GetWorldTransform(dc, x) && bitsf(x[4]) == 8.0f && bitsf(x[5]) == 7.0f);
+  const uint32_t rotate[6] = {0, fbits(1.0f), fbits(-1.0f), 0, 0, 0};   /* 90 degrees */
+  assert(SetWorldTransform(dc, rotate));
+  q = (POINT){3, 4};
+  assert(LPtoDP(dc, &q, 1) && q.x == -4 && q.y == 3);
+  assert(DPtoLP(dc, &q, 1) && q.x == 3 && q.y == 4);
+  assert(!ModifyWorldTransform(dc, rotate, 4) && !ModifyWorldTransform(dc, 0, 2));
+  assert(ModifyWorldTransform(dc, 0, 1));                       /* MWT_IDENTITY */
+  assert(GetWorldTransform(dc, x) && bitsf(x[0]) == 1.0f && !x[4]);
+  assert(SetGraphicsMode(dc, 1) == 2);
+  /* ICM: the Windows 98 sRGB profile path, Wine's buffer rules. */
+  DWORD size = 0;
+  char name[128];
+  assert(!GetICMProfileA(dc, &size, 0) && size == 53);
+  size = 10;
+  assert(!GetICMProfileA(dc, &size, name) && size == 53);
+  size = sizeof(name);
+  assert(GetICMProfileA(dc, &size, name) && !strcmp(name, "C:\\WINDOWS\\SYSTEM\\COLOR\\sRGB Color Space Profile.icm"));
+  WCHAR wide[128];
+  size = 128;
+  assert(GetICMProfileW(dc, &size, wide) && wide[0] == 'C' && !wide[52] && size == 53);
+  assert(!GetICMProfileA(0, &size, name));
+  /* GetEnhMetaFileA: a metafile written to disk loads back byte for byte;
+   * a file that is not an EMF fails. */
+  HDC meta = CreateEnhMetaFileA(dc, 0, 0, 0);
+  assert(meta && Rectangle(meta, 1, 1, 9, 9));
+  HGDIOBJ emf = CloseEnhMetaFile(meta);
+  DWORD n = GetEnhMetaFileBits(emf, 0, 0);
+  uint8_t *bits = malloc(n), *back = malloc(n);
+  assert(bits && back && GetEnhMetaFileBits(emf, n, bits) == n);
+  char path[512];
+  assert(getcwd(path, 400));
+  strcat(path, "/build/host/win32/gdi32-getenh.emf");
+  FILE *f = fopen(path, "wb");
+  assert(f && fwrite(bits, 1, n, f) == n && !fclose(f));
+  HGDIOBJ loaded = GetEnhMetaFileA(path);
+  assert(loaded && GetEnhMetaFileBits(loaded, n, back) == n && !memcmp(bits, back, n));
+  f = fopen(path, "wb");
+  assert(f && fwrite("not a metafile", 1, 14, f) == 14 && !fclose(f));
+  assert(!GetEnhMetaFileA(path));
+  assert(!GetEnhMetaFileA("/nonexistent/x.emf"));
+  unlink(path);
+  free(bits);
+  free(back);
+  test_reset();
+  puts("PASS fx-inst-sysfacts GDI: graphics mode, world transforms, ICM profile, GetEnhMetaFileA");
+}
+static void drawing(void) {
+  line_dda();
+  world_and_profiles();
+  uint32_t pixels[64 * 48] = {0};
+  struct w32_dib s = test_dib(pixels, 64, 48, 32, 0, 1);
+  HDC dc = dc_for(&s);
+  /* fx-inst-engines: GetFontLanguageInfo (Windows 95/98 GDI32; Inno Setup 5 Compil32.exe imports it). */
+  extern DWORD W32API GetFontLanguageInfo(HDC);
+  assert(GetFontLanguageInfo(dc) == 0);            /* the default (Latin) font */
+  assert(GetFontLanguageInfo((HDC)0) == 0x8000);   /* GCP_ERROR for an invalid device context */
   HBRUSH b = CreateSolidBrush(RGB(80, 120, 160));
   assert(SelectObject(dc, b));
   assert(Rectangle(dc, 2, 2, 20, 20));
@@ -577,11 +743,70 @@ static void font_boundary(void) {
   assert(refs == 0);
   puts("PASS font boundary");
 }
+static DWORD clip_version = 0x80000000u;
+DWORD W32API GetVersion(void) { return clip_version; }
 static int left_clip(void *opaque, int x, int y) {
   (void)opaque;
   return x >= 3 && y >= 2;
 }
 static void child_dc(void) {
+  {
+    extern int32_t W32API D3DKMTCreateDCFromMemory(void *);
+    extern int32_t W32API D3DKMTDestroyDCFromMemory(const void *);
+    struct {
+      void *memory;
+      DWORD format, width, height, pitch;
+      HDC device;
+      const PALETTEENTRY *colors;
+      HDC dc;
+      HBITMAP bitmap;
+    } a = {0};
+    DWORD data[12] = {0};
+    a.memory = data; a.format = 22; a.width = 3; a.height = 2; a.pitch = 24;
+    a.device = CreateCompatibleDC(0);
+    assert(a.device && D3DKMTCreateDCFromMemory(&a) == 0);
+    assert(SetPixel(a.dc, 1, 1, RGB(7, 19, 31)) == RGB(7, 19, 31));
+    assert(data[7] == 0x07131f && data[4] == 0); /* aliases padded rows, top down */
+    data[0] = 0xabcdef;
+    assert(GetPixel(a.dc, 0, 0) == RGB(0xab, 0xcd, 0xef));
+    HGDIOBJ pair[2] = {a.dc, a.bitmap}, bad[2] = {a.device, a.bitmap};
+    assert(D3DKMTDestroyDCFromMemory(bad) < 0 && GetPixel(a.dc, 0, 0) != CLR_INVALID);
+    assert(D3DKMTDestroyDCFromMemory(pair) == 0 && D3DKMTDestroyDCFromMemory(pair) < 0);
+    assert(data[0] == 0xabcdef); /* caller's storage is never freed */
+    a.format = 23; a.width = 2; a.height = 1; a.pitch = 8;
+    assert(!D3DKMTCreateDCFromMemory(&a));
+    assert(SetPixel(a.dc, 0, 0, RGB(255, 0, 0)) == RGB(255, 0, 0));
+    assert(((uint16_t *)data)[0] == 0xf800);
+    pair[0] = a.dc; pair[1] = a.bitmap;
+    assert(!D3DKMTDestroyDCFromMemory(pair));
+    const DWORD formats[] = {20, 21, 22, 24, 25, 26, 30, 41};
+    a.width = a.height = 1; a.pitch = 8;
+    for (unsigned i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+      a.format = formats[i];
+      assert(!D3DKMTCreateDCFromMemory(&a));
+      assert(SetPixel(a.dc, 0, 0, RGB(255, 255, 255)) == RGB(255, 255, 255));
+      assert(GetPixel(a.dc, 0, 0) == RGB(255, 255, 255));
+      pair[0] = a.dc; pair[1] = a.bitmap;
+      assert(!D3DKMTDestroyDCFromMemory(pair));
+    }
+    PALETTEENTRY table[256] = {{255, 0, 0, 0}};
+    a.colors = table; a.format = 41; data[0] = 0;
+    assert(!D3DKMTCreateDCFromMemory(&a) && GetPixel(a.dc, 0, 0) == RGB(255, 0, 0));
+    pair[0] = a.dc; pair[1] = a.bitmap;
+    assert(!D3DKMTDestroyDCFromMemory(pair)); a.colors = 0;
+    long allocated = test_allocations, bytes = test_bytes;
+    for (int fail = 0; fail < 2; fail++) {
+      a.format = 22; a.dc = 0x111; a.bitmap = 0x222; test_fail_after = fail;
+      assert(D3DKMTCreateDCFromMemory(&a) < 0 && a.dc == 0x111 && a.bitmap == 0x222);
+      test_fail_after = -1;
+      assert(test_allocations == allocated && test_bytes == bytes);
+    }
+    a.pitch = 1; a.dc = 0x111; a.bitmap = 0x222;
+    assert(D3DKMTCreateDCFromMemory(&a) < 0 && a.dc == 0x111 && a.bitmap == 0x222);
+    a.pitch = 8; a.format = 0;
+    assert(D3DKMTCreateDCFromMemory(&a) < 0 && a.dc == 0x111);
+    assert(DeleteDC(a.device));
+  }
   DWORD pixels[32 * 24] = {0};
   struct w32_dib s = test_dib(pixels, 32, 24, 32, 0, 1);
   s.masks[0] = s.masks[1] = s.masks[2] = 0;
@@ -599,6 +824,23 @@ static void child_dc(void) {
   assert(GetDCOrgEx(dc, &point) && point.x == 7 && point.y == 9);
   assert(w32_gdi_set_screen_origin(dc, (POINT){107, 209}));
   assert(GetDCOrgEx(dc, &point) && point.x == 107 && point.y == 209);
+  {
+    extern int W32API GetRandomRgn(HDC, HRGN, int);
+    RECT box;
+    assert(GetRandomRgn(dc, out, 4) == 1 && GetRgnBox(out, &box) == SIMPLEREGION);
+    assert(box.left == 0 && box.top == 0 && box.right == 13 && box.bottom == 11);
+    clip_version = 0; /* NT version shims use screen coordinates. */
+    assert(GetRandomRgn(dc, out, 4) == 1 && GetRgnBox(out, &box) == SIMPLEREGION);
+    assert(box.left == 107 && box.top == 209 && box.right == 120 && box.bottom == 220);
+    /* SYSRGN ignores the much smaller application clip above. */
+    assert(PtInRegion(out, 119, 219) && !PtInRegion(out, 106, 209));
+    clip_version = 0x80000000u;
+    assert(GetRandomRgn(dc, out, 1) == 1 && GetRgnBox(out, &box) == SIMPLEREGION);
+    assert(box.left == 8 && box.top == 10 && box.right == 10 && box.bottom == 12);
+    assert(GetRandomRgn(dc, out, 2) == 0 && GetRgnBox(out, &box) == SIMPLEREGION && box.left == 8);
+    assert(GetRandomRgn(0, out, 4) == -1 && GetRandomRgn(dc, 0, 4) == -1);
+    assert(GetRandomRgn(dc, out, 5) == -1 && GetRgnBox(out, &box) == SIMPLEREGION && box.left == 8);
+  }
   assert(SetViewportOrgEx(dc, 1, 2, 0));
   assert(SetPixel(dc, 0, 0, RGB(1, 2, 3)) == RGB(1, 2, 3));
   assert(pixels[11 * 32 + 8] == 0x010203);
@@ -772,6 +1014,32 @@ static void text(const char *font_path) {
   assert(GetTextExtentPoint32A(dc, "A\x80\xe9", 3, &a));
   assert(GetTextExtentPoint32W(dc, (WCHAR[]){'A', 0x20ac, 0xe9}, 3, &b));
   assert(a.cx == b.cx && a.cy == b.cy);
+  /* fx-accents: CP1252 ANSI and UTF-16 must select the same real glyph and
+   * produce identical pixels. Include uppercase accents and smart quotes. */
+  const unsigned char ansi_letters[]={0xe0,0xe8,0xe9,0xec,0xed,0xf2,0xf3,0xf9,0xfa,
+                                    0xc0,0xc8,0xc9,0xcc,0xd2,0xd9,0x92,0xab,0xbb};
+  struct ciuki_font_face *face;
+  assert(!ciuki_font_open(font_path,&face));
+  uint32_t ansi_pixels[160*100];
+  SetTextColor(dc,RGB(255,255,255));SetBkMode(dc,TRANSPARENT);
+  for(unsigned i=0;i<sizeof(ansi_letters);i++) {
+    char ansi_text[2]={(char)ansi_letters[i],0};
+    WCHAR wide_text[2]={ansi_letters[i]==0x92 ? 0x2019 : ansi_letters[i],0};
+    unsigned glyph;assert(!ciuki_font_lookup(face,wide_text[0],&glyph) && glyph);
+    assert(GetTextExtentPoint32A(dc,ansi_text,1,&a));
+    assert(GetTextExtentPoint32W(dc,wide_text,1,&b) && a.cx==b.cx && a.cy==b.cy);
+    memset(pixels,0,sizeof(pixels));assert(TextOutA(dc,16,16,ansi_text,1));
+    memcpy(ansi_pixels,pixels,sizeof(pixels));
+    unsigned ink=0;for(unsigned k=0;k<160*100;k++)ink+=pixels[k]!=0;assert(ink);
+    memset(pixels,0,sizeof(pixels));assert(TextOutW(dc,16,16,wide_text,1));
+    assert(!memcmp(ansi_pixels,pixels,sizeof(pixels)));
+    RECT ra={16,16,150,90},rw=ra;
+    memset(pixels,0,sizeof(pixels));assert(w32_gdi_draw_text(dc,ansi_text,1,&ra,0,0,NULL));
+    memcpy(ansi_pixels,pixels,sizeof(pixels));
+    memset(pixels,0,sizeof(pixels));assert(w32_gdi_draw_text(dc,wide_text,1,&rw,0,1,NULL));
+    assert(!memcmp(ansi_pixels,pixels,sizeof(pixels)));
+  }
+  ciuki_font_close(face);
   assert(SetTextAlign(dc, TA_RIGHT | TA_BASELINE) == 0);
   assert(TextOutA(dc, 100, 30, "Ciuki", 5));
   assert(GetTextAlign(dc) == (TA_RIGHT | TA_BASELINE));
@@ -1179,6 +1447,12 @@ static void quake3(void) {
    * PFD_GENERIC_FORMAT, depth of at least 15 bits (Quake III GLW_ChoosePFD
    * keeps them and takes format 9 for its 32/24/8 request). */
   PIXELFORMATDESCRIPTOR pfd;
+  assert(DescribePixelFormat(window, 0, 0, NULL) == 10);
+  assert(DescribePixelFormat(window, -1, 0, NULL) == 10);
+  assert(DescribePixelFormat(window, 11, 1, NULL) == 10);
+  assert(DescribePixelFormat(0, 0, 0, NULL) == 0);
+  assert(DescribePixelFormat(window, 0, 40, &pfd) == 0);
+  assert(DescribePixelFormat(window, 11, 40, &pfd) == 0);
   assert(DescribePixelFormat(window, 1, 40, &pfd) == 10);
   for (int n = 1; n <= 10; n++) {
     assert(DescribePixelFormat(window, n, 40, &pfd) == 10);
@@ -1227,6 +1501,71 @@ extern DWORD W32API GetEnhMetaFileBits(HGDIOBJ,DWORD,void *);
 static int W32API enum_play(HDC dc,HGDIOBJ *handles,const void *record,int count,intptr_t user) {
   (*(unsigned *)user)++;
   return PlayMetaFileRecord(dc,handles,record,(unsigned)count);
+}
+extern HGDIOBJ W32API SetEnhMetaFileBits(DWORD, const uint8_t *);
+extern HGDIOBJ W32API SetMetaFileBitsEx(DWORD, const uint8_t *);
+extern BOOL W32API PlayMetaFile(HDC, HGDIOBJ);
+static void metafile_units(void) {
+  uint32_t pixels[104 * 106];
+  struct w32_dib surface = test_dib(pixels, 104, 106, 32, 0, 1);
+  HDC dc = dc_for(&surface);
+  /* Units per inch from SetMapMode, independent of the EMF mapper's divisors.
+   * Match the native player's half-inch red square on a white background. */
+  const unsigned units[] = {254, 2540, 100, 1000, 1440};
+  for (unsigned k = 0; k < sizeof(units) / sizeof(*units); k++) {
+    unsigned mode = MM_LOMETRIC + k, unit = units[k], org = unit / 10;
+    struct mf_fixture emf = {.n = 88, .records = 1}, wmf = {.n = 18};
+    mf32(emf.b, 1); mf32(emf.b + 4, 88);
+    mf32(emf.b + 16, 95); mf32(emf.b + 20, 95);
+    mf32(emf.b + 32, 2540); mf32(emf.b + 36, 2540);
+    mf32(emf.b + 40, 0x464d4520); mf32(emf.b + 44, 0x10000);
+    mf16(emf.b + 56, 2);
+    mf32(emf.b + 72, 960); mf32(emf.b + 76, 960);
+    mf32(emf.b + 80, 254); mf32(emf.b + 84, 254);
+    MF_E(&emf, 17, mode); MF_E(&emf, 10, org, org);
+    MF_E(&emf, 12, 0, 96);
+    MF_E(&emf, 39, 1, 0, 255, 0); /* red brush */
+    MF_E(&emf, 37, 1); MF_E(&emf, 37, 0x80000008); /* null pen */
+    MF_E(&emf, 43, org, org + unit / 2, org + unit / 2, org + unit);
+    MF_E(&emf, 14, 0, 0, 20);
+    mf32(emf.b + 48, emf.n); mf32(emf.b + 52, emf.records);
+
+    mf16(wmf.b, 1); mf16(wmf.b + 2, 9); mf16(wmf.b + 4, 0x300);
+    mf16(wmf.b + 10, 2); mf32(wmf.b + 12, 8);
+    MF_W(&wmf, 0x0103, mode); MF_W(&wmf, 0x020b, org, org);
+    MF_W(&wmf, 0x020d, 96, 0);
+    MF_W(&wmf, 0x02fc, 0, 255, 0, 0); /* red brush */
+    MF_W(&wmf, 0x012d, 0);
+    MF_W(&wmf, 0x02fa, PS_NULL, 0, 0, 0, 0); /* null pen */
+    MF_W(&wmf, 0x012d, 1);
+    MF_W(&wmf, 0x041b, org + unit, org + unit / 2, org + unit / 2, org);
+    mf_w(&wmf, 0, NULL, 0); mf32(wmf.b + 6, wmf.n / 2);
+
+    for (unsigned enhanced = 0; enhanced < 2; enhanced++) {
+      for (unsigned i = 0; i < sizeof(pixels) / sizeof(*pixels); i++)
+        pixels[i] = 0xffffff;
+      HGDIOBJ meta = enhanced ? SetEnhMetaFileBits(emf.n, emf.b)
+                             : SetMetaFileBitsEx(wmf.n, wmf.b);
+      assert(meta);
+      RECT frame = {3, 5, 99, 101};
+      assert(enhanced ? PlayEnhMetaFile(dc, meta, &frame) : PlayMetaFile(dc, meta));
+      unsigned left = enhanced ? 3 : 0, top = enhanced ? 5 : 0;
+      for (unsigned y = 0; y < 106; y++)
+        for (unsigned x = 0; x < 104; x++) {
+          uint32_t expected = x >= left && x < left + 48 &&
+                              y >= top && y < top + 48 ? 0xff0000 : 0xffffff;
+          if (pixels[y * 104 + x] != expected)
+            fprintf(stderr, "%s mode %u pixel (%u,%u): %06x != %06x\n",
+                    enhanced ? "EMF" : "WMF", mode, x, y,
+                    pixels[y * 104 + x], expected);
+          assert(pixels[y * 104 + x] == expected);
+        }
+      assert(enhanced ? DeleteEnhMetaFile(meta) : DeleteMetaFile(meta));
+    }
+  }
+  assert(DeleteDC(dc));
+  test_reset();
+  puts("PASS WMF/EMF physical sizes for all five fixed mapping modes");
 }
 static void utility_paths(void) {
   uint32_t pixels[32*24]={0};
@@ -1279,10 +1618,201 @@ static void utility_paths(void) {
   DeleteObject(brush);DeleteDC(dc);w32_gdi_process_exit();
   puts("PASS utility path pixels, mapping, flattening, clips, widening, EMF and WMF callbacks");
 }
+/* Review regressions: holes are write coverage, not palette index zero. */
+static void rle_review(int bands) {
+  uint32_t pixels[12];
+  struct w32_dib surface=test_dib(pixels,6,2,32,0,1);
+  HDC dc=dc_for(&surface);
+  struct { BITMAPINFOHEADER header; DWORD palette[2]; } input={
+      .header={.biSize=40,.biWidth=3,.biHeight=2,.biPlanes=1,.biClrUsed=2},
+      .palette={0,0xff0000}};
+  const BITMAPINFO *info=(const BITMAPINFO *)&input;
+  for (unsigned depth=4;depth<=8;depth+=4) {
+    input.header.biBitCount=depth;
+    input.header.biCompression=depth==4 ? 2 : 1; /* BI_RLE4 : BI_RLE8 */
+    unsigned red=depth==4 ? 0x11 : 1;
+    /* Delta leaves the middle pixel; short EOL leaves two pixels; early
+     * EOB leaves the rest of that row and the next row. Explicit zero is
+     * deliberately written too, to distinguish black from an absent run. */
+    const uint8_t streams[][14]={
+      {1,red,0,2,1,0,1,red,0,0,3,red,0,1},
+      {1,red,0,0,3,red,0,1},
+      {1,red,0,1},
+      {1,0,0,1},
+      {3,red,0,0,3,0,0,1},
+      {1,red,0,2,1,1,1,red,0,1}};
+    const unsigned lengths[]={14,8,4,4,8,10};
+    const uint32_t expected[][6]={
+      {0xff0000,0xff0000,0xff0000,0xff0000,0x00ff00,0xff0000},
+      {0xff0000,0xff0000,0xff0000,0xff0000,0x00ff00,0x00ff00},
+      {0x00ff00,0x00ff00,0x00ff00,0xff0000,0x00ff00,0x00ff00},
+      {0x00ff00,0x00ff00,0x00ff00,0,0x00ff00,0x00ff00},
+      {0,0,0,0xff0000,0xff0000,0xff0000},
+      {0x00ff00,0x00ff00,0xff0000,0xff0000,0x00ff00,0x00ff00}};
+    for (unsigned which=0;which<6;which++) {
+      if (bands ? which!=4 : which==4) continue;
+      input.header.biSizeImage=lengths[which];
+      for (unsigned api=0;api<(bands ? 2u : 3u);api++)
+      for (unsigned trial=0;trial<(bands ? 3u : 1u);trial++) {
+        unsigned start=bands ? (trial==2 ? ~0u : 1) : 0;
+        unsigned lines=bands ? (trial==1 ? 99 : 1) : 2;
+        for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+        void *raw; BITMAPINFO dest={.bmiHeader={.biSize=40,.biWidth=3,.biHeight=-2,
+            .biPlanes=1,.biBitCount=32}};
+        HBITMAP bitmap=CreateDIBSection(dc,&dest,0,&raw,0,0); assert(bitmap);
+        for (unsigned i=0;i<6;i++) ((uint32_t *)raw)[i]=0x00ff00;
+        int count=api==0 ? SetDIBits(dc,bitmap,start,lines,streams[which],info,0)
+            : api==1 ? SetDIBitsToDevice(dc,0,0,3,2,0,0,start,lines,streams[which],info,0)
+            : StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[which],info,0,SRCCOPY);
+        assert(count==2);
+        for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+          assert((api==0 ? ((uint32_t *)raw)[y*3+x] : pixels[y*6+x])==expected[which][y*3+x]);
+        if (bands) {
+          /* Zero scan count remains a no-op even with a compressed source. */
+          assert(!SetDIBits(dc,bitmap,1,0,streams[which],info,0));
+          assert(!SetDIBitsToDevice(dc,0,0,3,2,0,0,1,0,streams[which],info,0));
+          for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+            assert((api==0 ? ((uint32_t *)raw)[y*3+x] : pixels[y*6+x])==expected[which][y*3+x]);
+        }
+        /* Every compressed input API validates before writing, and releases
+         * temporary pixels/coverage both on malformed data and allocation failure. */
+        for (unsigned failure=0;failure<2;failure++) {
+          for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+          for (unsigned i=0;i<6;i++) ((uint32_t *)raw)[i]=0x00ff00;
+          long before=test_bytes;
+          if (failure) test_fail_after=0;
+          else input.header.biSizeImage=lengths[which]-1;
+          assert(!(api==0 ? SetDIBits(dc,bitmap,start,lines,streams[which],info,0)
+              : api==1 ? SetDIBitsToDevice(dc,0,0,3,2,0,0,start,lines,streams[which],info,0)
+              : StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[which],info,0,SRCCOPY)));
+          test_fail_after=-1; input.header.biSizeImage=lengths[which];
+          assert(test_bytes==before);
+          for (unsigned i=0;i<12;i++) assert(pixels[i]==0x00ff00);
+          for (unsigned i=0;i<6;i++) assert(((uint32_t *)raw)[i]==0x00ff00);
+        }
+        assert(DeleteObject(bitmap));
+      }
+    }
+    if (!bands) {
+      input.header.biSizeImage=lengths[0];
+      SetStretchBltMode(dc,COLORONCOLOR);
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(StretchDIBits(dc,0,0,6,2,0,0,3,2,streams[0],info,0,SRCCOPY)==2);
+      for (unsigned y=0;y<2;y++) for (unsigned x=0;x<6;x++)
+        assert(pixels[y*6+x]==expected[0][y*3+x/2]);
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(IntersectClipRect(dc,1,0,3,2));
+      assert(StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[0],info,0,SRCINVERT)==2);
+      const uint32_t xor_expected[]={0x00ff00,0xffff00,0xffff00,0x00ff00,0x00ff00,0xffff00};
+      for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+        assert(pixels[y*6+x]==xor_expected[y*3+x]);
+      assert(SelectClipRgn(dc,0));
+      /* Source-independent ROPs still respect the RLE write coverage. */
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(StretchDIBits(dc,0,0,3,2,0,0,3,2,streams[0],info,0,DSTINVERT)==2);
+      const uint32_t inverted[]={0xff00ff,0xff00ff,0xff00ff,0xff00ff,0x00ff00,0xff00ff};
+      for (unsigned y=0;y<2;y++) for (unsigned x=0;x<3;x++)
+        assert(pixels[y*6+x]==inverted[y*3+x]);
+    } else {
+      /* Whole-image return count and top alignment do not depend on the
+       * destination bitmap height or its storage orientation. */
+      input.header.biSizeImage=lengths[4];
+      for (int h=1;h<=3;h+=2) for (unsigned top_down=0;top_down<2;top_down++) {
+        void *raw; BITMAPINFO dest={.bmiHeader={.biSize=40,.biWidth=3,
+            .biHeight=top_down ? -h : h,.biPlanes=1,.biBitCount=32}};
+        HBITMAP bitmap=CreateDIBSection(dc,&dest,0,&raw,0,0); assert(bitmap);
+        for (int i=0;i<h*3;i++) ((uint32_t *)raw)[i]=0x00ff00;
+        assert(SetDIBits(dc,bitmap,1,1,streams[4],info,0)==2);
+        for (int y=0;y<h;y++) for (unsigned x=0;x<3;x++)
+          assert(((uint32_t *)raw)[(top_down ? y : h-1-y)*3+x]==
+              (y==0 ? 0 : y==1 ? 0xff0000 : 0x00ff00));
+        assert(DeleteObject(bitmap));
+      }
+      for (unsigned i=0;i<12;i++) pixels[i]=0x00ff00;
+      assert(SetDIBitsToDevice(dc,0,0,3,1,0,0,1,1,streams[4],info,0)==2);
+      for (unsigned i=0;i<12;i++) assert(pixels[i]==(i<3 ? 0xff0000u : 0x00ff00u));
+    }
+  }
+  assert(DeleteDC(dc)); test_reset();
+  puts(bands ? "PASS RLE scan-band arguments ignored" : "PASS RLE skips preserve destination");
+}
+static void legacy_dib(void) {
+  uint32_t pixels[21]={0}; struct w32_dib surface=test_dib(pixels,7,3,32,0,1);
+  HDC dc=dc_for(&surface);
+  for (unsigned kind=0;kind<8;kind++) {
+    struct legacy_fixture f=legacy_fixture(kind);
+    const BITMAPINFO *info=(const BITMAPINFO *)f.data;
+    const void *bits=f.data+f.offset;
+    memset(pixels,0,sizeof(pixels));
+    assert(StretchDIBits(dc,0,0,f.width,f.height,0,0,f.width,f.height,bits,info,0,SRCCOPY)==(int)f.height);
+    for (unsigned y=0;y<f.height;y++) for (unsigned x=0;x<f.width;x++)
+      assert((pixels[y*7+x]&0xffffff)==f.rgb[y*f.width+x]);
+    if (kind!=5) {
+      unsigned colors=kind==0 ? 16 : kind==3 ? 2 : kind==4 ? 256 : 4;
+      struct { uint16_t version,count; PALETTEENTRY entry[256]; } logical={.version=0x300,.count=256};
+      logical.entry[2].peRed=255; logical.entry[1].peGreen=255; logical.entry[0].peBlue=255;
+      HPALETTE pal=CreatePalette((const LOGPALETTE *)&logical); assert(pal);
+      HPALETTE old=SelectPalette(dc,pal,0);
+      uint8_t indexed[124+512]={0}; unsigned header=kind==0 || kind==3 || kind==4 ? 12 : 40;
+      memcpy(indexed,f.data,header);
+      for (unsigned i=0;i<colors;i++) fixture16(indexed+header+i*2,i<4 ? 3-i : 3);
+      memset(pixels,0,sizeof(pixels));
+      assert(StretchDIBits(dc,0,0,f.width,f.height,0,0,f.width,f.height,bits,(const BITMAPINFO *)indexed,1,SRCCOPY)==(int)f.height);
+      for (unsigned y=0;y<f.height;y++) for (unsigned x=0;x<f.width;x++)
+        assert((pixels[y*7+x]&0xffffff)==f.rgb[y*f.width+x]);
+      SelectPalette(dc,old,0); assert(DeleteObject(pal));
+    }
+    memset(pixels,0,sizeof(pixels));
+    assert(SetDIBitsToDevice(dc,0,0,f.width,f.height,0,0,0,f.height,bits,info,0)==(int)f.height);
+    for (unsigned y=0;y<f.height;y++) for (unsigned x=0;x<f.width;x++)
+      assert((pixels[y*7+x]&0xffffff)==f.rgb[y*f.width+x]);
+    HBITMAP bitmap=CreateDIBitmap(dc,(const BITMAPINFOHEADER *)info,CBM_INIT,bits,info,0);
+    assert(bitmap);
+    uint32_t readback[21]={0}; BITMAPINFO out={.bmiHeader={.biSize=40,.biWidth=(LONG)f.width,.biHeight=-(LONG)f.height,.biPlanes=1,.biBitCount=32,.biCompression=BI_RGB}};
+    assert(GetDIBits(dc,bitmap,0,f.height,readback,&out,0)==(int)f.height);
+    assert(!memcmp(readback,f.rgb,f.width*f.height*4));
+    assert(DeleteObject(bitmap));
+    HBRUSH brush=CreateDIBPatternBrushPt(f.data,0); assert(brush && DeleteObject(brush));
+    if (kind==1 || kind==2 || kind>=6) {
+      for (unsigned n=1;n<f.bytes-f.offset;n++) {
+        fixture32(f.data+20,n); memset(pixels,0x5a,sizeof(pixels));
+        assert(!StretchDIBits(dc,0,0,7,3,0,0,7,3,bits,info,0,SRCCOPY));
+        for (unsigned i=0;i<21;i++) assert(pixels[i]==0x5a5a5a5a);
+      }
+      fixture32(f.data+20,f.bytes-f.offset);
+      uint8_t first=f.data[f.offset]; f.data[f.offset]=8;
+      memset(pixels,0x5a,sizeof(pixels));
+      assert(!StretchDIBits(dc,0,0,7,3,0,0,7,3,bits,info,0,SRCCOPY));
+      for (unsigned i=0;i<21;i++) assert(pixels[i]==0x5a5a5a5a);
+      DWORD live=w32_gdi_live_objects(); long bytes_before=test_bytes;
+      assert(!CreateDIBitmap(dc,(const BITMAPINFOHEADER *)info,CBM_INIT,bits,info,0));
+      assert(w32_gdi_live_objects()==live && test_bytes==bytes_before);
+      f.data[f.offset]=first;
+      void *section_bits=(void *)1;
+      assert(!CreateDIBSection(dc,info,0,&section_bits,0,0) && !section_bits);
+      test_fail_after=0;
+      assert(!StretchDIBits(dc,0,0,7,3,0,0,7,3,bits,info,0,SRCCOPY));
+      test_fail_after=-1;
+    }
+  }
+  assert(DeleteDC(dc)); test_reset();
+  puts("PASS fx-os-dib GDI CORE/RLE independent pixels, DDB and pattern input, truncated streams atomic and OOM");
+}
+#include "layout_test.inc"
 int main(int argc, char **argv) {
   assert(argc >= 2);
-  if (!strcmp(argv[1], "utility-paths"))
+  if (!strcmp(argv[1], "rtl-layout"))
+    rtl_layout();
+  else if (!strcmp(argv[1], "rle-skips"))
+    rle_review(0);
+  else if (!strcmp(argv[1], "rle-bands"))
+    rle_review(1);
+  else if (!strcmp(argv[1], "legacy-dib"))
+    legacy_dib();
+  else if (!strcmp(argv[1], "utility-paths"))
     utility_paths();
+  else if (!strcmp(argv[1], "metafile-units"))
+    metafile_units();
   else if (!strcmp(argv[1], "lifetime"))
     lifetime();
   else if (!strcmp(argv[1], "regions"))

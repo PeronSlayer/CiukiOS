@@ -1,12 +1,27 @@
 /* Private registry-dispatch implementation. Notifications are relayed by
  * owning USER threads; desktop alone starts/resets the coordinator.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
-struct wr_end_window {struct w32r_window w; unsigned queried,delivered,ended,notified;};
+#include <stdio.h>
+/* fx-endsession: unreachable is set while the kernel refuses the turn's
+ * notification (no such USER thread); retry is when it is tried again. */
+struct wr_end_window {struct w32r_window w; unsigned queried,delivered,ended,notified,unreachable;uint64_t retry;};
 /* G3: a HOLD session (the desktop's Shut Down, Restart, Log Off) has no
  * deadline: the desktop watches the window in turn for hangs and ends a
  * hung process (its windows are then skipped). After every window agreed it
- * waits for COMMIT (WM_ENDSESSION TRUE) or CANCEL (FALSE to the queried). */
-struct wr_end {uint32_t flags,count,at,stage,veto,hold,decided;uint64_t deadline;struct wr_end_window windows[4096];};
+ * waits for COMMIT (WM_ENDSESSION TRUE) or CANCEL (FALSE to the queried).
+ * fx-endsession: refused_pid/refused_hwnd name the window that answered
+ * FALSE (zero after the desktop's CANCEL); turn is the instant a window's
+ * WM_ENDSESSION(FALSE) is passed over (WR_END_HUNG_MS after its turn began). */
+struct wr_end {uint32_t flags,count,at,stage,veto,hold,decided,refused_pid,refused_hwnd;uint64_t deadline,turn;struct wr_end_window windows[4096];};
+/* Windows HungAppTimeout (HKCU\Control Panel\Desktop, default 5000 ms): a
+ * thread that has taken no message for this long is not responding. Nothing
+ * ends with WM_ENDSESSION(FALSE), so a window that does not take it within
+ * this time is passed over and the session's record is released; the
+ * queries and WM_ENDSESSION(TRUE) are watched by the desktop instead
+ * (End Task, WaitToKillAppTimeout). */
+#define WR_END_HUNG_MS 5000u
+#define WR_END_RETRY_MS 250u   /* a refused notification is tried again */
+static void wr_end_log(struct wr_server *s,const char *line){if(s->io.log)s->io.log(s->io.opaque,line);}
 static int wr_end_live(struct wr_server *s,uint32_t pid)
 {for(unsigned i=0;i<s->live_count;i++)if(s->live[i]==pid)return 1;return 0;}
 static void wr_end_advance(struct wr_server *s)
@@ -15,13 +30,25 @@ static void wr_end_advance(struct wr_server *s)
     while(e->stage<2){
         while(e->at<e->count){
             struct wr_end_window *w=&e->windows[e->at];
-            if(!wr_end_live(s,w->w.pid) || (e->stage==1 && !w->queried)){e->at++;continue;}
-            if(s->now>=e->deadline){e->at++;continue;}
+            if(!wr_end_live(s,w->w.pid) || (e->stage==1 && !w->queried)){e->at++;e->turn=0;continue;}
+            if(s->now>=e->deadline){e->at++;e->turn=0;continue;}
+            if(e->stage==1 && e->veto){
+                /* fx-endsession: WM_ENDSESSION(FALSE) never holds the
+                 * session's record behind a thread that does not take it. */
+                if(!e->turn)e->turn=s->now+WR_END_HUNG_MS;
+                if(s->now>=e->turn){
+                    char line[128];
+                    snprintf(line,sizeof(line),"[win32] end-session wm_endsession(0) not taken pid=%u tid=%u hwnd=%08x fetched=%u: passed over",
+                             (unsigned)w->w.pid,(unsigned)w->w.tid,(unsigned)w->w.hwnd,w->delivered);
+                    wr_end_log(s,line);
+                    e->at++;e->turn=0;continue;
+                }
+            }
             return;
         }
         if(!e->stage){
             if(e->hold && !e->decided && !e->veto)return;   /* held: every window agreed */
-            e->stage=1;e->at=0;
+            e->stage=1;e->at=0;e->turn=0;
         }
         else e->stage=2;
     }
@@ -69,7 +96,7 @@ static uint32_t wr_power_call(struct wr_server *s,uint32_t pid,const struct w32r
                 p->windows[p->count++].w=s->power_query->windows[i].w;
         s->power=p;wr_power_advance(s);return 0;
     }
-    uint8_t bytes[24+W32R_NAME];
+    uint8_t bytes[sizeof(struct w32r_window)+W32R_NAME];
     for(unsigned i=0;i<4096;i++){
         struct w32r_request q={.op=W32R_WINDOW_ENUM,.index=i};struct w32r_reply v={0};
         uint32_t err=wr_directory_call(s,pid,&q,"",NULL,&v,bytes);
@@ -111,7 +138,7 @@ static uint32_t wr_end_call(struct wr_server *s,uint32_t pid,const struct w32r_r
         struct wr_end *e=calloc(1,sizeof(*e));if(!e)return 8;
         e->flags=a->flags&0x1fu;e->hold=!!(a->flags&W32R_SESSION_HOLD);
         e->deadline=e->hold?UINT64_MAX:s->now+10000;
-        uint8_t bytes[24+W32R_NAME];
+        uint8_t bytes[sizeof(struct w32r_window)+W32R_NAME];
         for(unsigned i=0;i<4096;i++){
             struct w32r_request q={.op=W32R_WINDOW_ENUM,.index=i};struct w32r_reply v={0};
             uint32_t err=wr_directory_call(s,pid,&q,"",NULL,&v,bytes);
@@ -149,11 +176,17 @@ static uint32_t wr_end_call(struct wr_server *s,uint32_t pid,const struct w32r_r
         }
         wr_end_advance(s);
         if(e && e->stage==2)r->key=e->veto?2:1;
+        /* fx-endsession: a refusal (or the desktop's CANCEL) of a HOLD
+         * session is known at once; WM_ENDSESSION(FALSE) follows on its own. */
+        else if(e && e->hold && e->veto)r->key=W32R_SESSION_REFUSING;
         else if(e && e->hold && !e->stage && !e->veto && e->at>=e->count)r->key=3;
         else r->key=0;
-        if(e && !e->stage && e->at<e->count){   /* the window in turn, for the desktop's hung check */
+        if(e && e->veto){   /* the window that answered FALSE (zero: the desktop cancelled) */
+            r->count=e->refused_pid;r->type=e->refused_hwnd;
+        }else if(e && !e->stage && e->at<e->count){   /* the window in turn, for the desktop's hung check */
             const struct wr_end_window *w=&e->windows[e->at];
-            r->count=w->w.pid;r->type=w->w.hwnd;r->disposition=w->delivered;
+            r->count=w->w.pid;r->type=w->w.hwnd;
+            r->disposition=(w->delivered?W32R_SESSION_FETCHED:0)|(w->unreachable && !w->delivered?W32R_SESSION_UNREACHABLE:0);
         }
         return 0;
     }
@@ -165,20 +198,32 @@ static uint32_t wr_end_call(struct wr_server *s,uint32_t pid,const struct w32r_r
     if(w->w.pid!=pid || w->w.tid!=a->type)return a->index==W32R_SESSION_POLL?0:5;
     if(a->index==W32R_SESSION_POLL){
         if(w->delivered)return 0;
-        w->delivered=1;r->key=w->w.hwnd;r->type=e->stage?0x16:0x11;
+        w->delivered=1;w->unreachable=0;r->key=w->w.hwnd;r->type=e->stage?0x16:0x11;
         r->count=e->stage?!e->veto:0;r->disposition=(e->flags&0xbu)?0:0x80000000u;return 0;
     }
     if(!w->delivered || a->key!=w->w.hwnd || a->flags>1)return 87;
-    if(!e->stage){w->queried=1;if(!a->flags && !(e->flags&4)){e->veto=1;e->at=e->count;}}
+    if(!e->stage){
+        w->queried=1;
+        if(!a->flags && !(e->flags&4)){
+            /* "If any application returns zero, the session is not ended. The
+             * system stops sending WM_QUERYENDSESSION messages as soon as one
+             * application returns zero" (Microsoft, WM_QUERYENDSESSION). */
+            char line[96];
+            snprintf(line,sizeof(line),"[win32] end-session refused pid=%u tid=%u hwnd=%08x asked=%u of=%u",
+                     (unsigned)pid,(unsigned)a->type,(unsigned)w->w.hwnd,(unsigned)e->at+1,(unsigned)e->count);
+            wr_end_log(s,line);
+            e->veto=1;e->refused_pid=pid;e->refused_hwnd=w->w.hwnd;e->at=e->count;
+        }
+    }
     else w->ended=1;
-    w->delivered=0;w->notified=0;e->at++;wr_end_advance(s);return 0;
+    w->delivered=0;w->notified=0;e->at++;e->turn=0;wr_end_advance(s);return 0;
 }
 
 /* Notify the next undelivered turn. The kernel latch coalesces notifications
  * until its owning USER thread consumes one; unrelated threads do no RPC. */
 void wr_session_wake(struct wr_server *s)
 {
-    if (!s->session_notify) return;
+    if (!s->session_notify && !s->session_reach) return;
     wr_end_advance(s);
     struct wr_end *e=s->ending;
     if (e && e->stage<2) {
@@ -190,8 +235,26 @@ void wr_session_wake(struct wr_server *s)
         if (p && p->at<p->count && !p->windows[p->at].delivered)
             p->windows[p->at].notified=0;
         if (e->at<e->count && !e->windows[e->at].delivered && !e->windows[e->at].notified) {
-            e->windows[e->at].notified=1;
-            s->session_notify(e->windows[e->at].w.pid,e->windows[e->at].w.tid);
+            struct wr_end_window *w=&e->windows[e->at];
+            if (s->now>=w->retry) {
+                /* fx-endsession: a notification the kernel refuses (the
+                 * window's thread is not a reachable USER thread) is not a
+                 * delivered turn: it is tried again and STATUS says so, and
+                 * the desktop finds the window not responding. */
+                int refused=0;
+                if (s->session_reach) refused=s->session_reach(w->w.pid,w->w.tid);
+                else if (s->session_notify) s->session_notify(w->w.pid,w->w.tid);
+                if (!refused) {w->notified=1;w->unreachable=0;}
+                else {
+                    if (!w->unreachable) {
+                        char line[112];
+                        snprintf(line,sizeof(line),"[win32] end-session unreachable pid=%u tid=%u hwnd=%08x message=%04x",
+                                 (unsigned)w->w.pid,(unsigned)w->w.tid,(unsigned)w->w.hwnd,e->stage?0x16u:0x11u);
+                        wr_end_log(s,line);
+                    }
+                    w->unreachable=1;w->retry=s->now+WR_END_RETRY_MS;
+                }
+            }
         }
         return;
     }
@@ -199,18 +262,22 @@ void wr_session_wake(struct wr_server *s)
     struct wr_power *p=s->power;
     if (p && p->at<p->count && !p->windows[p->at].delivered && !p->windows[p->at].notified) {
         p->windows[p->at].notified=1;
-        s->session_notify(p->windows[p->at].w.pid,p->windows[p->at].w.tid);
+        if (s->session_notify) s->session_notify(p->windows[p->at].w.pid,p->windows[p->at].w.tid);
     }
 }
 uint64_t wr_deadline(struct wr_server *s)
 {
-    uint64_t deadline=UINT64_MAX;
-    if (!s->session_only)
-        for (unsigned h=0;h<2;h++)
-            if (s->hive[h].dirty && s->hive[h].dirty_since+2000<deadline)
-                deadline=s->hive[h].dirty_since+2000;
+    uint64_t deadline=wr_directory_deadline(s);   /* fx-acc4: the lazy window checkpoint, every mode */
+    if (!s->session_only) {   /* fx-sshchk round 3: mounted user hives too */
+        uint64_t hives=wr_hive_deadline(s);
+        if (hives<deadline) deadline=hives;
+    }
     struct wr_end *e=s->ending;
     if (e && e->stage<2 && e->at<e->count && e->deadline<deadline) deadline=e->deadline;
+    /* fx-endsession: the WM_ENDSESSION(FALSE) bound and a refused notification's retry. */
+    if (e && e->stage==1 && e->veto && e->at<e->count && e->turn && e->turn<deadline) deadline=e->turn;
+    if (e && e->stage<2 && e->at<e->count && e->windows[e->at].unreachable && !e->windows[e->at].delivered &&
+        !e->windows[e->at].notified && e->windows[e->at].retry<deadline) deadline=e->windows[e->at].retry;
     struct wr_power *p=s->power;
     /* Match wr_session_wake: a power deadline cannot advance while a
      * session has priority. The release iteration evaluates it at s->now. */

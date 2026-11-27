@@ -1,0 +1,1508 @@
+{
+  "schema": 1,
+  "variables": {
+    "P": "/CiukiOS/Users/<allocated-name>",
+    "S": "/CiukiOS/Shared",
+    "Y": "/CiukiOS/System",
+    "OLD": "<committed-legacy-profile-root>"
+  },
+  "folders": [
+    {
+      "id": 1,
+      "key": "VOLUME",
+      "path": "/",
+      "english": "System volume",
+      "italian_resource": "folder.volume",
+      "italian": "Volume di sistema",
+      "policy": "ROOT",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 2,
+      "key": "NATIVE",
+      "path": "/CiukiOS",
+      "english": "CiukiOS",
+      "italian_resource": "folder.native",
+      "italian": "CiukiOS",
+      "policy": "SEALED",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 3,
+      "key": "USERS",
+      "path": "/CiukiOS/Users",
+      "english": "Users",
+      "italian_resource": "folder.users",
+      "italian": "Utenti",
+      "policy": "PROFILES",
+      "compatibility": [
+        "/Windows/Profiles"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 4,
+      "key": "PROFILE",
+      "path": "P",
+      "english": "User profile",
+      "italian_resource": "folder.profile",
+      "italian": "Profilo utente",
+      "policy": "PROFILE",
+      "compatibility": [
+        "/Windows/Profiles/<committed-old-name>"
+      ],
+      "csidl": "PROFILE",
+      "known_folder": "Profile",
+      "registry": null,
+      "environment": [
+        "USERPROFILE",
+        "CIUKI_PROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH"
+      ],
+      "view_kind": "data"
+    },
+    {
+      "id": 5,
+      "key": "DESKTOP",
+      "path": "P/Desktop",
+      "english": "Desktop",
+      "italian_resource": "folder.desktop",
+      "italian": "Desktop",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Documents/Desktop"
+      ],
+      "csidl": "DESKTOPDIRECTORY",
+      "known_folder": "Desktop",
+      "registry": "HKCU:Desktop",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 6,
+      "key": "DOCUMENTS",
+      "path": "P/Documents",
+      "english": "Documents",
+      "italian_resource": "folder.documents",
+      "italian": "Documenti",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "PERSONAL",
+      "known_folder": "Documents",
+      "registry": "HKCU:Personal",
+      "environment": [
+        "HOME"
+      ],
+      "view_kind": "data"
+    },
+    {
+      "id": 7,
+      "key": "SAVES",
+      "path": "P/Documents/Saves",
+      "english": "Saved games",
+      "italian_resource": "folder.saves",
+      "italian": "Salvataggi",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 8,
+      "key": "PICTURES",
+      "path": "P/Pictures",
+      "english": "Pictures",
+      "italian_resource": "folder.pictures",
+      "italian": "Immagini",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Documents/Pictures"
+      ],
+      "csidl": "MYPICTURES",
+      "known_folder": "Pictures",
+      "registry": "HKCU:My Pictures",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 9,
+      "key": "MUSIC",
+      "path": "P/Music",
+      "english": "Music",
+      "italian_resource": "folder.music",
+      "italian": "Musica",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Documents/Music"
+      ],
+      "csidl": "MYMUSIC",
+      "known_folder": "Music",
+      "registry": "HKCU:My Music",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 10,
+      "key": "VIDEOS",
+      "path": "P/Videos",
+      "english": "Videos",
+      "italian_resource": "folder.videos",
+      "italian": "Video",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Documents/Videos"
+      ],
+      "csidl": "MYVIDEO",
+      "known_folder": "Videos",
+      "registry": "HKCU:My Video",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 11,
+      "key": "DOWNLOADS",
+      "path": "P/Downloads",
+      "english": "Downloads",
+      "italian_resource": "folder.downloads",
+      "italian": "Download",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": "Downloads",
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 12,
+      "key": "START_MENU",
+      "path": "P/Start Menu",
+      "english": "Start Menu",
+      "italian_resource": "folder.start_menu",
+      "italian": "Menu Start",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "STARTMENU",
+      "known_folder": "StartMenu",
+      "registry": "HKCU:Start Menu",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 13,
+      "key": "USER_PROGRAMS",
+      "path": "P/Start Menu/Programs",
+      "english": "Programs",
+      "italian_resource": "folder.user_programs",
+      "italian": "Programmi",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "PROGRAMS",
+      "known_folder": "Programs",
+      "registry": "HKCU:Programs",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 14,
+      "key": "STARTUP",
+      "path": "P/Start Menu/Programs/StartUp",
+      "english": "Startup",
+      "italian_resource": "folder.startup",
+      "italian": "Esecuzione automatica",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "STARTUP",
+      "known_folder": "Startup",
+      "registry": "HKCU:Startup",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 15,
+      "key": "APPDATA",
+      "path": "P/AppData",
+      "english": "Application data",
+      "italian_resource": "folder.appdata",
+      "italian": "Dati applicazioni",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 16,
+      "key": "ROAMING",
+      "path": "P/AppData/Roaming",
+      "english": "Roaming application data",
+      "italian_resource": "folder.roaming",
+      "italian": "Dati applicazioni mobili",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Application Data"
+      ],
+      "csidl": "APPDATA",
+      "known_folder": "RoamingAppData",
+      "registry": "HKCU:AppData",
+      "environment": [
+        "APPDATA"
+      ],
+      "view_kind": "data"
+    },
+    {
+      "id": 17,
+      "key": "LOCAL",
+      "path": "P/AppData/Local",
+      "english": "Local application data",
+      "italian_resource": "folder.local",
+      "italian": "Dati applicazioni locali",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Local Settings/Application Data"
+      ],
+      "csidl": "LOCAL_APPDATA",
+      "known_folder": "LocalAppData",
+      "registry": "HKCU:Local AppData",
+      "environment": [
+        "LOCALAPPDATA"
+      ],
+      "view_kind": "data"
+    },
+    {
+      "id": 18,
+      "key": "TEMP",
+      "path": "P/AppData/Local/Temp",
+      "english": "Temporary files",
+      "italian_resource": "folder.temp",
+      "italian": "File temporanei",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Local Settings/Temp"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [
+        "TEMP",
+        "TMP",
+        "TMPDIR"
+      ],
+      "view_kind": "data"
+    },
+    {
+      "id": 19,
+      "key": "USER_LOGS",
+      "path": "P/AppData/Local/CiukiOS/Logs",
+      "english": "Logs",
+      "italian_resource": "folder.user_logs",
+      "italian": "Registri",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 20,
+      "key": "CACHE",
+      "path": "P/AppData/Local/Temporary Internet Files",
+      "english": "Internet cache",
+      "italian_resource": "folder.cache",
+      "italian": "Cache Internet",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Temporary Internet Files"
+      ],
+      "csidl": "INTERNET_CACHE",
+      "known_folder": "InternetCache",
+      "registry": "HKCU:Cache",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 21,
+      "key": "COOKIES",
+      "path": "P/AppData/Local/Cookies",
+      "english": "Cookies",
+      "italian_resource": "folder.cookies",
+      "italian": "Cookie",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/Cookies"
+      ],
+      "csidl": "COOKIES",
+      "known_folder": "Cookies",
+      "registry": "HKCU:Cookies",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 22,
+      "key": "HISTORY",
+      "path": "P/AppData/Local/History",
+      "english": "History",
+      "italian_resource": "folder.history",
+      "italian": "Cronologia",
+      "policy": "PROFILE",
+      "compatibility": [
+        "OLD/History"
+      ],
+      "csidl": "HISTORY",
+      "known_folder": "History",
+      "registry": "HKCU:History",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 23,
+      "key": "FAVORITES",
+      "path": "P/Favorites",
+      "english": "Favorites",
+      "italian_resource": "folder.favorites",
+      "italian": "Preferiti",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "FAVORITES",
+      "known_folder": "Favorites",
+      "registry": "HKCU:Favorites",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 24,
+      "key": "RECENT",
+      "path": "P/Recent",
+      "english": "Recent",
+      "italian_resource": "folder.recent",
+      "italian": "Recenti",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "RECENT",
+      "known_folder": "Recent",
+      "registry": "HKCU:Recent",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 25,
+      "key": "SENDTO",
+      "path": "P/SendTo",
+      "english": "SendTo",
+      "italian_resource": "folder.sendto",
+      "italian": "Invia a",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "SENDTO",
+      "known_folder": "SendTo",
+      "registry": "HKCU:SendTo",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 26,
+      "key": "TEMPLATES",
+      "path": "P/Templates",
+      "english": "Templates",
+      "italian_resource": "folder.templates",
+      "italian": "Modelli",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "TEMPLATES",
+      "known_folder": "Templates",
+      "registry": "HKCU:Templates",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 27,
+      "key": "NETHOOD",
+      "path": "P/NetHood",
+      "english": "NetHood",
+      "italian_resource": "folder.nethood",
+      "italian": "Risorse di rete",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "NETHOOD",
+      "known_folder": "NetHood",
+      "registry": "HKCU:NetHood",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 28,
+      "key": "PRINTHOOD",
+      "path": "P/PrintHood",
+      "english": "PrintHood",
+      "italian_resource": "folder.printhood",
+      "italian": "Stampanti",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": "PRINTHOOD",
+      "known_folder": "PrintHood",
+      "registry": "HKCU:PrintHood",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 29,
+      "key": "USER_SETTINGS",
+      "path": "P/Settings",
+      "english": "Settings",
+      "italian_resource": "folder.user_settings",
+      "italian": "Impostazioni",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 30,
+      "key": "USER_REGISTRY",
+      "path": "P/Settings/Registry",
+      "english": "Registry",
+      "italian_resource": "folder.user_registry",
+      "italian": "Registro",
+      "policy": "SECRET",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 31,
+      "key": "RESTART",
+      "path": "P/Settings/Restart",
+      "english": "Restart state",
+      "italian_resource": "folder.restart",
+      "italian": "Stato riavvio",
+      "policy": "SECRET",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 32,
+      "key": "USER_DOS",
+      "path": "P/Settings/DOS",
+      "english": "DOS state",
+      "italian_resource": "folder.user_dos",
+      "italian": "Stato DOS",
+      "policy": "PROFILE",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 33,
+      "key": "SHARED",
+      "path": "/CiukiOS/Shared",
+      "english": "Shared",
+      "italian_resource": "folder.shared",
+      "italian": "Condivisi",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/Profiles/All Users"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [
+        "ALLUSERSPROFILE"
+      ],
+      "view_kind": "data"
+    },
+    {
+      "id": 34,
+      "key": "COMMON_DESKTOP",
+      "path": "S/Desktop",
+      "english": "Desktop",
+      "italian_resource": "folder.common_desktop",
+      "italian": "Desktop",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/Desktop",
+        "/Documents/Desktop"
+      ],
+      "csidl": "COMMON_DESKTOPDIRECTORY",
+      "known_folder": "PublicDesktop",
+      "registry": "HKLM:Common Desktop",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 35,
+      "key": "COMMON_START_MENU",
+      "path": "S/Start Menu",
+      "english": "Start Menu",
+      "italian_resource": "folder.common_start_menu",
+      "italian": "Menu Start",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/Start Menu"
+      ],
+      "csidl": "COMMON_STARTMENU",
+      "known_folder": "CommonStartMenu",
+      "registry": "HKLM:Common Start Menu",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 36,
+      "key": "COMMON_PROGRAMS",
+      "path": "S/Start Menu/Programs",
+      "english": "Programs",
+      "italian_resource": "folder.common_programs",
+      "italian": "Programmi",
+      "policy": "PROGRAM",
+      "compatibility": [],
+      "csidl": "COMMON_PROGRAMS",
+      "known_folder": "CommonPrograms",
+      "registry": "HKLM:Common Programs",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 37,
+      "key": "COMMON_STARTUP",
+      "path": "S/Start Menu/Programs/StartUp",
+      "english": "Startup",
+      "italian_resource": "folder.common_startup",
+      "italian": "Esecuzione automatica",
+      "policy": "PROGRAM",
+      "compatibility": [],
+      "csidl": "COMMON_STARTUP",
+      "known_folder": "CommonStartup",
+      "registry": "HKLM:Common Startup",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 38,
+      "key": "COMMON_DOCUMENTS",
+      "path": "S/Documents",
+      "english": "Documents",
+      "italian_resource": "folder.common_documents",
+      "italian": "Documenti",
+      "policy": "SHARED",
+      "compatibility": [
+        "/Documents"
+      ],
+      "csidl": "COMMON_DOCUMENTS",
+      "known_folder": "PublicDocuments",
+      "registry": "HKLM:Common Documents",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 39,
+      "key": "COMMON_PICTURES",
+      "path": "S/Pictures",
+      "english": "Pictures",
+      "italian_resource": "folder.common_pictures",
+      "italian": "Immagini",
+      "policy": "SHARED",
+      "compatibility": [],
+      "csidl": "COMMON_PICTURES",
+      "known_folder": "PublicPictures",
+      "registry": "HKLM:CommonPictures",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 40,
+      "key": "COMMON_MUSIC",
+      "path": "S/Music",
+      "english": "Music",
+      "italian_resource": "folder.common_music",
+      "italian": "Musica",
+      "policy": "SHARED",
+      "compatibility": [],
+      "csidl": "COMMON_MUSIC",
+      "known_folder": "PublicMusic",
+      "registry": "HKLM:CommonMusic",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 41,
+      "key": "COMMON_VIDEOS",
+      "path": "S/Videos",
+      "english": "Videos",
+      "italian_resource": "folder.common_videos",
+      "italian": "Video",
+      "policy": "SHARED",
+      "compatibility": [],
+      "csidl": "COMMON_VIDEO",
+      "known_folder": "PublicVideos",
+      "registry": "HKLM:CommonVideo",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 42,
+      "key": "COMMON_FAVORITES",
+      "path": "S/Favorites",
+      "english": "Favorites",
+      "italian_resource": "folder.common_favorites",
+      "italian": "Preferiti",
+      "policy": "SHARED",
+      "compatibility": [],
+      "csidl": "COMMON_FAVORITES",
+      "known_folder": "Favorites",
+      "registry": "HKLM:Common Favorites",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 43,
+      "key": "COMMON_TEMPLATES",
+      "path": "S/Templates",
+      "english": "Templates",
+      "italian_resource": "folder.common_templates",
+      "italian": "Modelli",
+      "policy": "SHARED",
+      "compatibility": [],
+      "csidl": "COMMON_TEMPLATES",
+      "known_folder": "CommonTemplates",
+      "registry": "HKLM:Common Templates",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 44,
+      "key": "COMMON_APPDATA",
+      "path": "S/AppData",
+      "english": "Application data",
+      "italian_resource": "folder.common_appdata",
+      "italian": "Dati applicazioni",
+      "policy": "SHARED",
+      "compatibility": [],
+      "csidl": "COMMON_APPDATA",
+      "known_folder": "ProgramData",
+      "registry": "HKLM:Common AppData",
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 45,
+      "key": "SYSTEM",
+      "path": "/CiukiOS/System",
+      "english": "System",
+      "italian_resource": "folder.system",
+      "italian": "Sistema",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 46,
+      "key": "COMMANDS",
+      "path": "Y/Commands",
+      "english": "Commands",
+      "italian_resource": "folder.commands",
+      "italian": "Comandi",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/COMMAND"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 47,
+      "key": "APPLICATIONS",
+      "path": "Y/Applications",
+      "english": "Applications",
+      "italian_resource": "folder.applications",
+      "italian": "Applicazioni",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Programs/<bundled-entry>"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 48,
+      "key": "SERVICES",
+      "path": "Y/Services",
+      "english": "Services",
+      "italian_resource": "folder.services",
+      "italian": "Servizi",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/Services"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 49,
+      "key": "DRIVERS",
+      "path": "Y/Drivers",
+      "english": "Drivers",
+      "italian_resource": "folder.drivers",
+      "italian": "Driver",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/Drivers"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 50,
+      "key": "SETTINGS",
+      "path": "Y/Settings",
+      "english": "Settings",
+      "italian_resource": "folder.settings",
+      "italian": "Impostazioni",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Settings"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 51,
+      "key": "SECURITY",
+      "path": "Y/Security",
+      "english": "Security",
+      "italian_resource": "folder.security",
+      "italian": "Sicurezza",
+      "policy": "SECRET",
+      "compatibility": [
+        "/System/Security"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 52,
+      "key": "REGISTRY",
+      "path": "Y/Registry",
+      "english": "Registry",
+      "italian_resource": "folder.registry",
+      "italian": "Registro",
+      "policy": "SECRET",
+      "compatibility": [
+        "/System/Registry"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 53,
+      "key": "ASSETS",
+      "path": "Y/Assets",
+      "english": "Assets",
+      "italian_resource": "folder.assets",
+      "italian": "Risorse",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Assets"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 54,
+      "key": "ICONS",
+      "path": "Y/Icons",
+      "english": "Icons",
+      "italian_resource": "folder.icons",
+      "italian": "Icone",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Icons"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 55,
+      "key": "FONTS",
+      "path": "Y/Fonts",
+      "english": "Fonts",
+      "italian_resource": "folder.fonts",
+      "italian": "Caratteri",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Fonts"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 56,
+      "key": "LOCALE",
+      "path": "Y/Locale",
+      "english": "Locale",
+      "italian_resource": "folder.locale",
+      "italian": "Lingue",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Locale"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 57,
+      "key": "LICENSES",
+      "path": "Y/Licenses",
+      "english": "Licenses",
+      "italian_resource": "folder.licenses",
+      "italian": "Licenze",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Licenses"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 58,
+      "key": "SOUNDS",
+      "path": "Y/Sounds",
+      "english": "Sounds",
+      "italian_resource": "folder.sounds",
+      "italian": "Suoni",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Sounds"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 59,
+      "key": "CURSORS",
+      "path": "Y/Cursors",
+      "english": "Cursors",
+      "italian_resource": "folder.cursors",
+      "italian": "Puntatori",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Cursors"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 60,
+      "key": "WALLPAPERS",
+      "path": "Y/Wallpapers",
+      "english": "Wallpapers",
+      "italian_resource": "folder.wallpapers",
+      "italian": "Sfondi",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Wallpapers"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 61,
+      "key": "HARDWARE",
+      "path": "Y/Hardware",
+      "english": "Hardware",
+      "italian_resource": "folder.hardware",
+      "italian": "Hardware",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/hwids"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 62,
+      "key": "FIRMWARE",
+      "path": "Y/Firmware",
+      "english": "Firmware",
+      "italian_resource": "folder.firmware",
+      "italian": "Firmware",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Firmware"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 63,
+      "key": "SYSTEM_CACHE",
+      "path": "Y/Cache",
+      "english": "Cache",
+      "italian_resource": "folder.system_cache",
+      "italian": "Cache",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Cache"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 64,
+      "key": "LOGS",
+      "path": "Y/Logs",
+      "english": "Logs",
+      "italian_resource": "folder.logs",
+      "italian": "Registri",
+      "policy": "SECRET",
+      "compatibility": [
+        "/System/Logs"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 65,
+      "key": "UPDATE",
+      "path": "Y/Update",
+      "english": "Update",
+      "italian_resource": "folder.update",
+      "italian": "Aggiornamenti",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/Update"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 66,
+      "key": "ROLLBACK",
+      "path": "Y/Rollback",
+      "english": "Rollback",
+      "italian_resource": "folder.rollback",
+      "italian": "Ripristino",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/Rollback"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 67,
+      "key": "SYSBCKUP",
+      "path": "Y/SysBckup",
+      "english": "SysBckup",
+      "italian_resource": "folder.sysbckup",
+      "italian": "Backup registro",
+      "policy": "SECRET",
+      "compatibility": [
+        "/System/SysBckup"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 68,
+      "key": "SYSTEM_TEMP",
+      "path": "Y/Temp",
+      "english": "Temp",
+      "italian_resource": "folder.system_temp",
+      "italian": "File temporanei",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/tmp"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 69,
+      "key": "SPOOL",
+      "path": "Y/Spool",
+      "english": "Spool",
+      "italian_resource": "folder.spool",
+      "italian": "Coda di stampa",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/SPOOL"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 70,
+      "key": "DOS",
+      "path": "Y/DOS",
+      "english": "DOS",
+      "italian_resource": "folder.dos",
+      "italian": "DOS",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/DOS"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 71,
+      "key": "WIN16",
+      "path": "Y/Win16",
+      "english": "Win16",
+      "italian_resource": "folder.win16",
+      "italian": "Win16",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Win16"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 72,
+      "key": "WIN32",
+      "path": "Y/Win32",
+      "english": "Win32",
+      "italian_resource": "folder.win32",
+      "italian": "Win32",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Win32"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 73,
+      "key": "WEB",
+      "path": "Y/Web",
+      "english": "Web",
+      "italian_resource": "folder.web",
+      "italian": "Web",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Web"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 74,
+      "key": "NETSURF",
+      "path": "Y/NetSurf",
+      "english": "NetSurf",
+      "italian_resource": "folder.netsurf",
+      "italian": "NetSurf",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/NetSurf"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 75,
+      "key": "RESCUE",
+      "path": "Y/Rescue",
+      "english": "Rescue",
+      "italian_resource": "folder.rescue",
+      "italian": "Soccorso",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/System/Rescue"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 76,
+      "key": "DEFAULT_PROFILE",
+      "path": "Y/Profiles/Default",
+      "english": "Default",
+      "italian_resource": "folder.default_profile",
+      "italian": "Profilo predefinito",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/Profiles/Default"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 77,
+      "key": "COMPAT_WINDOWS",
+      "path": "Y/Compat/Windows",
+      "english": "Windows compatibility",
+      "italian_resource": "folder.compat_windows",
+      "italian": "Compatibilità Windows",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows"
+      ],
+      "csidl": "WINDOWS",
+      "known_folder": "Windows",
+      "registry": null,
+      "environment": [
+        "windir",
+        "SystemRoot",
+        "winbootdir"
+      ],
+      "view_kind": "machine"
+    },
+    {
+      "id": 78,
+      "key": "COMPAT_SYSTEM",
+      "path": "Y/Compat/Windows/SYSTEM",
+      "english": "SYSTEM",
+      "italian_resource": "folder.compat_system",
+      "italian": "Sistema compatibile",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/SYSTEM"
+      ],
+      "csidl": "SYSTEM",
+      "known_folder": "System",
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 79,
+      "key": "COMPAT_FONTS",
+      "path": "Y/Compat/Windows/FONTS",
+      "english": "FONTS",
+      "italian_resource": "folder.compat_fonts",
+      "italian": "Caratteri compatibili",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/FONTS"
+      ],
+      "csidl": "FONTS",
+      "known_folder": "Fonts",
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 80,
+      "key": "COMPAT_INF",
+      "path": "Y/Compat/Windows/INF",
+      "english": "INF",
+      "italian_resource": "folder.compat_inf",
+      "italian": "Informazioni installazione",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/INF"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 81,
+      "key": "COMPAT_HELP",
+      "path": "Y/Compat/Windows/HELP",
+      "english": "HELP",
+      "italian_resource": "folder.compat_help",
+      "italian": "Guida",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/HELP"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 82,
+      "key": "COMPAT_MEDIA",
+      "path": "Y/Compat/Windows/MEDIA",
+      "english": "MEDIA",
+      "italian_resource": "folder.compat_media",
+      "italian": "Contenuti multimediali",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/MEDIA"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 83,
+      "key": "COMPAT_CURSORS",
+      "path": "Y/Compat/Windows/CURSORS",
+      "english": "CURSORS",
+      "italian_resource": "folder.compat_cursors",
+      "italian": "Puntatori compatibili",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/CURSORS"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 84,
+      "key": "COMPAT_COMMAND",
+      "path": "Y/Compat/Windows/COMMAND",
+      "english": "COMMAND",
+      "italian_resource": "folder.compat_command",
+      "italian": "Comandi DOS compatibili",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Windows/COMMAND"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [
+        "COMSPEC"
+      ],
+      "view_kind": "machine"
+    },
+    {
+      "id": 85,
+      "key": "PROGRAM_FILES",
+      "path": "/Programs",
+      "english": "Programs",
+      "italian_resource": "folder.program_files",
+      "italian": "Programmi",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Program Files"
+      ],
+      "csidl": "PROGRAM_FILES",
+      "known_folder": "ProgramFiles",
+      "registry": "HKLM:ProgramFilesDir",
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 86,
+      "key": "COMMON_FILES",
+      "path": "/Programs/Common Files",
+      "english": "Common Files",
+      "italian_resource": "folder.common_files",
+      "italian": "File comuni",
+      "policy": "PROGRAM",
+      "compatibility": [
+        "/Program Files/Common Files"
+      ],
+      "csidl": "PROGRAM_FILES_COMMON",
+      "known_folder": "ProgramFilesCommon",
+      "registry": "HKLM:CommonFilesDir",
+      "environment": [],
+      "view_kind": "machine"
+    },
+    {
+      "id": 87,
+      "key": "BOOT",
+      "path": "/",
+      "english": "Boot interfaces",
+      "italian_resource": "folder.boot",
+      "italian": "Interfacce di avvio",
+      "policy": "SEALED",
+      "compatibility": [
+        "/BOOT.CFG",
+        "/CIUKILDR"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 88,
+      "key": "RECYCLE",
+      "path": "/RECYCLER",
+      "english": "Recycle Bin",
+      "italian_resource": "folder.recycle",
+      "italian": "Cestino",
+      "policy": "RECYCLERS",
+      "compatibility": [
+        "/RECYCLED"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 89,
+      "key": "PUBLIC",
+      "path": "/<unmanaged-root>",
+      "english": "Unmanaged data",
+      "italian_resource": "folder.public",
+      "italian": "Dati non gestiti",
+      "policy": "PUBLIC",
+      "compatibility": [],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "data"
+    },
+    {
+      "id": 90,
+      "key": "MODULES",
+      "path": "Y/Modules",
+      "english": "Modules",
+      "italian_resource": "folder.modules",
+      "italian": "Moduli",
+      "policy": "SEALED",
+      "compatibility": [
+        "/System/Modules"
+      ],
+      "csidl": null,
+      "known_folder": null,
+      "registry": null,
+      "environment": [],
+      "view_kind": "machine"
+    }
+  ]
+}

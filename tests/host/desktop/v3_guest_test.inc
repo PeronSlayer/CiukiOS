@@ -11,6 +11,27 @@ uint32_t desk_w32_record(void *,uint32_t);
 static struct desktop_v3_observation guest_observation;
 static struct wr_server guest_registry;
 static unsigned guest_ms,guest_read,guest_surface,guest_frames,guest_seq;
+static unsigned guest_left,guest_returned;
+static void guest_alt_tab(int returning)
+{
+    /* fx-hlvideo: Alt+Tab among the guest's own windows keeps its
+     * application active (Windows 98 WM_ACTIVATEAPP), and so its lease. The
+     * guest leaves through the Start menu (Ctrl+Esc) and returns to its
+     * holder with Alt+Tab. */
+    if(!returning) {key(0x1d,1);key(1,1);key(1,0);key(0x1d,0);return;}
+    key(0x38,1);key(0x0f,1);key(0x0f,0);
+    if(returning) {
+        int holder=-1;
+        for(int i=0;i<DESK_CLIENTS;i++)if(d.clients[i].window && d.clients[i].pid==42 && d.clients[i].v3_id==4)holder=i;
+        assert(holder>=0 && d.sh.switcher);
+        unsigned tabs=0;
+        while(d.sh.switch_list[d.sh.switch_pick]!=holder) {
+            assert(tabs++<(unsigned)d.sh.switch_count);
+            key(0x0f,1);key(0x0f,0);
+        }
+    }
+    key(0x38,0);
+}
 static unsigned guest_registered,guest_spawns,guest_roundtrips;
 static jmp_buf guest_exit;
 static void guest_emit(const char *probe,const char *event,const char *fmt,...)
@@ -54,9 +75,13 @@ intptr_t desktop_v3_host_call(unsigned op,uintptr_t b,uintptr_t c,uintptr_t arg)
     }
     case CIUKI_SYS_NANOSLEEP:
         guest_ms++;d.now_ns=(uint64_t)guest_ms*1000000;
+        /* Service restoration frames and heartbeat recovery, then issue
+         * each keyboard transition once while regrant is pending. */
+        assert(!desk_redraw(&d));
+        desk_heartbeat(&d,d.now_ns);
         desk_v3_fixture_tick(&d);
-        if(guest_observation.phase==2 && guest_frames==1){key(0x38,1);key(0x0f,1);key(0x0f,0);key(0x38,0);desk_v3_fixture_tick(&d);}
-        else if(guest_observation.phase==3){key(0x38,1);key(0x0f,1);key(0x0f,0);key(0x38,0);desk_v3_fixture_tick(&d);}
+        if(guest_observation.phase==2 && guest_frames==1 && !guest_left){guest_left=1;guest_alt_tab(0);desk_v3_fixture_tick(&d);}
+        else if(guest_observation.phase==3 && !guest_returned){guest_returned=1;guest_alt_tab(1);desk_v3_fixture_tick(&d);}
         flush();
         if(guest_observation.phase==8)longjmp(guest_exit,1);
         return 0;

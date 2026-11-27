@@ -24,6 +24,9 @@ CHECK_ID = re.compile(r'[a-z0-9][a-z0-9._-]{0,23}')
 TOKEN = re.compile(r'([a-z][a-z0-9_]*)=([A-Za-z0-9_:.,/+\-]+)')
 STATUS = {'PASS': 'pass', 'FAIL': 'fail', 'SKIP': 'skip'}
 ENVELOPE = ('v', 'run', 'seq', 'probe', 'event')
+# fx-selftest2: the basics a working OS must keep, summarized on one line.
+BASICS = ('display.win32_mode', 'display.accel_after', 'display.pointer', 'desktop.frame_time',
+          'storage.large_read', 'system.idle')
 
 
 class ReportError(ValueError):
@@ -54,8 +57,6 @@ def add_check(report, check_id, status, ms, figures, where):
         raise ReportError(f'{where}: invalid check id {check_id!r}')
     if any(c['id'] == check_id for c in report['checks']):
         report['problems'].append(f'check {check_id} reported twice')
-    if status == 'skip' and 'reason' not in figures:
-        report['problems'].append(f'SKIP {check_id} has no reason')
     report['checks'].append({'id': check_id, 'status': status, 'ms': ms, 'figures': figures})
 
 
@@ -200,7 +201,11 @@ def parse_serial(data, source='serial', run=None):
 
 
 def finish(report):
-    """Totals from the check lines, compared with the summary when present."""
+    """Totals from the check lines, compared with the summary when present.
+    A SKIP reason may arrive in a part=N continuation, so it is checked here."""
+    for c in report['checks']:
+        if c['status'] == 'skip' and 'reason' not in c['figures']:
+            report['problems'].append(f'SKIP {c["id"]} has no reason')
     counts = {s: sum(c['status'] == s for c in report['checks']) for s in STATUS.values()}
     report['counts'] = {'passed': counts['pass'], 'failed': counts['fail'],
                         'skipped': counts['skip'], 'checks': len(report['checks'])}
@@ -256,6 +261,11 @@ def summary_text(report):
     took = f' in {seconds:.1f} s' if seconds is not None else ''
     lines.append(f'Result: {c["passed"]} passed, {c["failed"]} failed, {c["skipped"]} skipped '
                  f'of {c["checks"]} checks{took} ({state})')
+    basics = [check for check in report['checks'] if check['id'] in BASICS]
+    if basics:
+        lines.append('Basics: ' + ', '.join(
+            f'{check["id"]} {check["status"].upper()}' +
+            (f' ({check["figures"]["reason"]})' if 'reason' in check['figures'] else '') for check in basics))
     # Failures with every figure, skips with their reason only.
     for check in report['checks']:
         if check['status'] == 'fail':

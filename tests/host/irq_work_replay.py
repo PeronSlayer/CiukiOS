@@ -48,6 +48,27 @@ int main(int argc,char **argv) {{
     print('\n'.join(line for line in result.stdout.splitlines() if line.startswith(('f0-46 IRQ model', 'f0-46 timer cost', 'f0-46 VM catchup'))), flush=True)
 
 
+def replay_net(folder):
+    """Network-only replay, also used by focused NIC validation."""
+    replay(folder, 'net', 'net/net_test.c',
+           [('netif_irq', 'NIC-common-wrapper', 50),
+            ('e100_interrupt', 'e100', 50), ('rtl_interrupt', 'rtl8139', 50),
+            ('ne_interrupt', 'ne2000', 50), ('pc_interrupt', 'pcnet', 50),
+            ('e1_interrupt', 'e1000', 50), ('rh_interrupt', 'rhine', 50),
+            ('xl_interrupt', '3c90x', 50), ('tu_interrupt', 'tulip', 50),
+            ('nf_interrupt', 'forcedeth', 50)], ['model_read', 'model_write', 'nf_model_read', 'nf_model_write'],
+           ['src/kernel/lib/fmt.c'], text=f'''#include "{HOST / 'net/net_test.c'}"
+/* sec-k04: net_dev.c's Setup query asks the credential predicates. This IRQ
+ * replay issues no device control and links no credentials: fail closed. */
+bool security_process_live(const struct process *p) {{ (void)p;return false; }}
+bool security_system(const struct process *p) {{ (void)p;return false; }}
+uint32_t security_role(const struct process *p) {{ (void)p;return 0; }}
+void serial_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
+void bootlog_capture(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
+void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
+''')
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='irq-work-', dir=OUT) as tmp:
@@ -108,7 +129,8 @@ def main():
                            check=True, env=ENV)
             vm_audio.append(obj)
         vm_source=(HOST / 'dosvm_test.c').read_text()
-        vm_source=vm_source[:vm_source.index('int main(void)')] + 'int main(void) { ram=calloc(HOST_PAGES,PAGE_SIZE); CHECK(ram); test_audio(); test_timer(); test_game_audio(); printf("VM clock coverage checks=%u guest_enters=%u deletes=%u\\n",checks,guest_enters,deletes); free(ram); return 0; }\n'
+        # fx-lowmem: page-aligned RAM and VM slot storage allocated at init, as dosvm_test.c's main does.
+        vm_source=vm_source[:vm_source.index('int main(void)')] + 'int main(void) { ram=aligned_alloc(PAGE_SIZE,HOST_PAGES*PAGE_SIZE); CHECK(ram); memset(ram,0,HOST_PAGES*PAGE_SIZE); init_slot_storage(); test_audio(); test_timer(); test_game_audio(); printf("VM clock coverage checks=%u guest_enters=%u deletes=%u\\n",checks,guest_enters,deletes); free(ram); return 0; }\n'
         vm_source=re.sub(r'(#include ")([^"]+)(")', lambda m:m[1]+str(((HOST / m[2]) if (HOST / m[2]).is_file() else (folder / m[2])).resolve())+m[3],vm_source)
         replay(folder, 'vm-clock', None,
                # fx-9: the PIT top half samples and signals only (R1 100 us);
@@ -128,9 +150,11 @@ def main():
                 '-pthread', '-Wl,-u,pool_fixture_start'], text=vm_source)
         # f1-121's APM cases time with clock_gettime; the model header is
         # included before v86_test.c's own feature macro.
+        # fx-bc-pwst: v86_test.c's main takes argc/argv ("refresh" selects
+        # the refresh-rate cases); no argument runs every case.
         replay(folder, 'firmware-input', 'v86_test.c', [('irq_input', 'BIOS-input-capture', 100)], [],
-               ['src/kernel/core/apm.c'],
-               flags=['-D_POSIX_C_SOURCE=200809L'])
+               ['src/kernel/core/apm.c', 'src/kernel/drivers/video/vesa/ddx.c'],
+               flags=['-D_POSIX_C_SOURCE=200809L'], argc=True)
         source = (HOST / 'i8042_test.c').read_text()
         source = source.replace('!arg && prio == P_DEVICE', '!arg && prio == P_INTERACTIVE')
         source = re.sub(r'(#include ")([^"]+)(")',
@@ -145,22 +169,7 @@ void biosvm_input_snapshot(struct biosvm_input_diag *d) { memset(d,0,sizeof(*d))
                [('input_irq', 'i8042-capture', 93),  # reserve existing 7us data pacing
                 ('input_work', 'i8042-deferred-byte', 1000)],
                ['fake_read', 'fake_write'], ['tests/host/entropy/unavailable_stub.c'], argc=True, text=source)
-        replay(folder, 'net', 'net/net_test.c',
-               [('netif_irq', 'NIC-common-wrapper', 50),
-                ('e100_interrupt', 'e100', 50), ('rtl_interrupt', 'rtl8139', 50),
-                ('ne_interrupt', 'ne2000', 50), ('pc_interrupt', 'pcnet', 50),
-                ('e1_interrupt', 'e1000', 50), ('rh_interrupt', 'rhine', 50),
-                ('xl_interrupt', '3c90x', 50), ('tu_interrupt', 'tulip', 50)], ['model_read', 'model_write'],
-               ['src/kernel/lib/fmt.c'], text=f'''#include "{HOST / 'net/net_test.c'}"
-/* sec-k04: net_dev.c's Setup query asks the credential predicates. This IRQ
- * replay issues no device control and links no credentials: fail closed. */
-bool security_process_live(const struct process *p) {{ (void)p;return false; }}
-bool security_system(const struct process *p) {{ (void)p;return false; }}
-uint32_t security_role(const struct process *p) {{ (void)p;return 0; }}
-void serial_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
-void bootlog_capture(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
-void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
-''')
+        replay_net(folder)
         ata_fs = ['partition', 'fs_port', 'blkreq', 'cache', 'fat', 'path', 'vfs', 'fs_ro', 'iso9660', 'ntfs_fs', 'ntfs_ro', 'mount']
         # The full ATA fixture also checks the optical lifecycle against this
         # small authored data fixture, normally prepared by the enclosing suite.
@@ -182,7 +191,7 @@ void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
                ['-DCIUKI_USB_HOST', '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread'])
         subprocess.run(['python3', str(HOST / 'fs/fixtures.py')], check=True, env=ENV, stdout=subprocess.DEVNULL)
         fs_sources = ['fs_port', 'blkreq', 'cache', 'path', 'fat', 'vfs', 'fs_ro', 'iso9660']
-        audio_source=(HOST / 'audio/audio_test.c').read_text().replace('int main(int argc,char **argv)', 'int irq_fixture_main(int argc,char **argv)').replace('test_service_budget();', '')
+        audio_source=(HOST / 'audio/audio_test.c').read_text().replace('test_service_budget();', '')
         audio_source=re.sub(r'(#include \")([^\"]+)(\")', lambda m:m[1]+str((HOST / 'audio' / m[2]).resolve())+m[3],audio_source)
         replay(folder, 'audio', None,
                [('ac97_irq', 'AC97-period', 100), ('backend_irq', 'ES137x-SB16-period', 100)],
@@ -196,7 +205,8 @@ void console_write(const char *s,size_t n) {{ (void)s;(void)n;abort(); }}
                # that tests/host/audio/run.sh also links (f1-87 amendment 2).
                ['-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-pthread', '-I', str(ROOT / 'src/kernel/fs'),
                 '-Wl,--wrap=fs_lock_acquired'],
-               [OUT / 'fs/fat32.img', OUT / 'fs/fat16.img'], argc=True, text='#undef main\n'+audio_source)
+               [OUT / 'fs/fat32.img', OUT / 'fs/fat16.img'], argc=True,
+               text='#undef main\n#define CIUKI_AUDIO_FIXTURE_MAIN irq_fixture_main\n'+audio_source)
 
 
 if __name__ == '__main__':

@@ -14,8 +14,9 @@ DWORD W32API GetUserDefaultLCID(void) {
 DWORD W32API GetSystemDefaultLCID(void) { return GetUserDefaultLCID(); }
 uint16_t W32API GetUserDefaultLangID(void) { return (uint16_t)GetUserDefaultLCID(); }
 uint16_t W32API GetSystemDefaultLangID(void) { return GetUserDefaultLangID(); }
-uint16_t W32API GetUserDefaultUILanguage(void) { return US; }
-uint16_t W32API GetSystemDefaultUILanguage(void) { return US; }
+/* fx-l10n: the UI language, not the formats (regional_io.h k32_ui_language). */
+uint16_t W32API GetUserDefaultUILanguage(void) { return k32_ui_language(0) ? IT : US; }
+uint16_t W32API GetSystemDefaultUILanguage(void) { return k32_ui_language(1) ? IT : US; }
 DWORD W32API GetThreadLocale(void) { return GetUserDefaultLCID(); }
 /* LOCALE_SYSTEM_DEFAULT, LOCALE_USER_DEFAULT and LOCALE_NEUTRAL become the
  * defaults; a neutral sublanguage becomes SUBLANG_DEFAULT. */
@@ -106,7 +107,8 @@ static const struct field *field(DWORD lcid, DWORD type) {
       {0x6f,0,"Italian (Italy)"},{0x72,0,"Italian (Italy)"},{0x73,0,"italiano (Italia)"},
       {0x78,0,"d MMMM"},{0x79,0,"HH:mm"},{0x7b,0,"it-IT"},
       {0x1001,0,"Italian"},{0x1002,0,"Italy"},{0x1003,0,"HH:mm:ss"},{0x1006,0,"MMMM yyyy"},
-      {0x1007,0,"Euro"},{0x1008,0,"euro"},{0x1012,1,"20280"}};
+      {0x1007,0,"Euro"},{0x1008,0,"euro"},{0x1012,1,"20280"},
+      {0x100a,1,"9"},{0x100c,1,"0"},{0x100d,1,"2"}};
   if (lcid == IT)
     for (unsigned i=0;i<sizeof(italian)/sizeof(*italian);i++)
       if (italian[i].type==type) return &italian[i];
@@ -126,7 +128,7 @@ static const struct field *regional_field(const struct regional *r,DWORD lcid,DW
   if(!f || lcid!=(r->italian?IT:US) || (flags&0x80000000u)) return f;
   static const char *const groups[]={"0","1;0","2;0","3;0","4;0","5;0","6;0","7;0","8;0","9;0"};
   if(type==0x10 || type==0x18) {
-    *scratch=*f; scratch->value=groups[r->value[REG_GROUPING][0]-'0']; return scratch;
+    *scratch=*f; scratch->value=groups[r->value[type==0x10?REG_GROUPING:REG_MON_GROUPING][0]-'0']; return scratch;
   }
   const char *derived=0;
   switch(type) {
@@ -144,6 +146,10 @@ static const struct field *regional_field(const struct regional *r,DWORD lcid,DW
   int index=-1;
   switch(type) {
   case 0x0d:index=REG_MEASURE;break;
+  case 0x0c:index=REG_LIST;break; case 0x12:index=REG_LZERO;break;
+  case 0x50:index=REG_POSSIGN;break; case 0x51:index=REG_NEGSIGN;break;
+  case 0x1006:index=REG_YEARMONTH;break; case 0x100a:index=REG_PAPER;break;
+  case 0x100c:index=REG_FIRSTDAY;break; case 0x100d:index=REG_FIRSTWEEK;break;
   case 0x0e:index=REG_DECIMAL;break; case 0x0f:index=REG_THOUSAND;break;
   case 0x11:index=REG_DIGITS;break; case 0x1010:index=REG_NEGATIVE;break;
   case 0x14:index=REG_SYMBOL;break; case 0x16:index=REG_MON_DECIMAL;break;
@@ -221,6 +227,173 @@ int W32API GetLocaleInfoA(DWORD lcid, DWORD type, char *out, int cap) {
  * (Windows 98 refused the W form; Microsoft Layer for Unicode model). */
 int W32API GetLocaleInfoW(DWORD lcid, DWORD type, WCHAR *out, int cap) {
   return locale_info(lcid, type, out, cap, 1);
+}
+/* fx-gap61 w32r3: SetLocaleInfoA/W. The Windows 98 set is the thirty LCTYPEs of the Platform SDK
+ * (January 1999) SetLocaleInfo reference: ICALENDARTYPE, ICURRDIGITS, ICURRENCY, IDIGITS,
+ * IFIRSTDAYOFWEEK, IFIRSTWEEKOFYEAR, ILZERO, IMEASURE, INEGCURR, INEGNUMBER, IPAPERSIZE, ITIME,
+ * S1159, S2359, SCURRENCY, SDATE, SDECIMAL, SGROUPING, SLIST, SLONGDATE, SMONDECIMALSEP,
+ * SMONGROUPING, SMONTHOUSANDSEP, SNEGATIVESIGN, SPOSITIVESIGN, SSHORTDATE, STHOUSAND, STIME,
+ * STIMEFORMAT, SYEARMONTH.
+ *
+ * Ported from Wine 10.0 dlls/kernelbase/locale.c SetLocaleInfoW: a NULL string is
+ * ERROR_INVALID_PARAMETER, only the low word of the LCTYPE selects the value (flag bits are
+ * ignored), any other LCTYPE (Wine's extra Vista-era types included) is ERROR_INVALID_FLAGS;
+ * SDATE and STIME replace the separators of the short date / time-format picture
+ * (locale_replace_separator, find_format) and ITIME changes the hour field of the time-format
+ * picture between h and H, as Wine does. Wine stores each value in HKCU\Control Panel\International
+ * without checking it. Here the value is checked against the regional model the Control Panel
+ * edits (reg_valid, reg_consistent) and stored through the desktop that owns the profile's
+ * Settings\desktop.cfg (DESK_REGIONAL, k32_regional_store): a value the model cannot hold
+ * (non-ASCII text, a grouping other than one size, a thousands separator outside . , blank) is
+ * ERROR_INVALID_PARAMETER. LCID: the user's regional locale (or the default selectors) only. */
+static const struct { uint16_t type; uint8_t field; } settable_simple[] = {
+    {0x0c, REG_LIST}, {0x0d, REG_MEASURE}, {0x0e, REG_DECIMAL}, {0x0f, REG_THOUSAND},
+    {0x11, REG_DIGITS}, {0x12, REG_LZERO}, {0x14, REG_SYMBOL}, {0x16, REG_MON_DECIMAL},
+    {0x17, REG_MON_THOUSAND}, {0x19, REG_MON_DIGITS}, {0x1b, REG_MON_POSITIVE},
+    {0x1c, REG_MON_NEGATIVE}, {0x1f, REG_DATE}, {0x20, REG_LONG_DATE}, {0x28, REG_AM},
+    {0x29, REG_PM}, {0x50, REG_POSSIGN}, {0x51, REG_NEGSIGN}, {0x1003, REG_TIME},
+    {0x1006, REG_YEARMONTH}, {0x100a, REG_PAPER}, {0x100c, REG_FIRSTDAY}, {0x100d, REG_FIRSTWEEK},
+    {0x1010, REG_NEGATIVE}};
+/* Wine find_format: the first format character of `accept` outside quotes; "ddd"/"dddd" (day names) are skipped. */
+static char *find_format(char *str, const char *accept) {
+  for (; *str; str++) {
+    if (*str == '\'') {
+      for (str++; *str && *str != '\''; str++) {}
+      if (!*str) return 0;
+    } else {
+      const char *a = accept;
+      while (*a && *a != *str) a++;
+      if (*a) {
+        if (str[0] != 'd' || str[1] != 'd' || str[2] != 'd') return str;
+        str += 2;
+        while (str[1] == 'd') str++;
+      }
+    }
+  }
+  return 0;
+}
+/* Wine locale_replace_separator: `buffer` keeps its fields, the text between them becomes `sep`. */
+static int replace_separator(char *buffer, const char *sep) {
+  char res[REG_VALUE * 2];
+  unsigned pos = 0, sl = (unsigned)w32_strlen(sep);
+  char *next, *str = find_format(buffer, "dMyHhms");
+  if (!str) return 1;
+  pos = (unsigned)(str - buffer);
+  w32_copy(res, buffer, pos);
+  for (;;) {
+    if (pos + 2 + sl >= sizeof(res)) return 0;
+    res[pos++] = *str++;
+    while (str[0] == str[-1]) res[pos++] = *str++;   /* copy repeated chars */
+    if (!(next = find_format(str, "dMyHhms"))) break;
+    w32_copy(res + pos, sep, sl);
+    pos += sl;
+    str = next;
+  }
+  unsigned rest = (unsigned)w32_strlen(str);
+  if (pos + rest + 1 > REG_VALUE) return 0;
+  w32_copy(res + pos, str, rest + 1);
+  w32_copy(buffer, res, pos + rest + 1);
+  return 1;
+}
+/* "N" or "N;0" (one group size, 0 = none) -> the model's one digit; the NT list "3;2;0" has no field. */
+static int grouping_digit(const char *s, char *out) {
+  if (s[0] < '0' || s[0] > '9') return 0;
+  if (s[1] && !(s[1] == ';' && s[2] == '0' && !s[3])) return 0;
+  out[0] = s[0]; out[1] = 0;
+  return 1;
+}
+static BOOL set_locale_info(DWORD lcid, DWORD lctype, const char *data) {
+  if (!data) { SetLastError(87); return 0; }
+  DWORD type = lctype & 0xffff;
+  int field = -1, special = 0;
+  for (unsigned i = 0; i < sizeof(settable_simple) / sizeof(*settable_simple); i++)
+    if (settable_simple[i].type == type) field = settable_simple[i].field;
+  if (field < 0) {
+    switch (type) {
+    case 0x10: field = REG_GROUPING; special = 1; break;      /* SGROUPING */
+    case 0x18: field = REG_MON_GROUPING; special = 1; break;  /* SMONGROUPING */
+    case 0x23: field = REG_TIME; special = 2; break;          /* ITIME */
+    case 0x1d: field = REG_DATE; special = 3; break;          /* SDATE */
+    case 0x1e: field = REG_TIME; special = 3; break;          /* STIME */
+    case 0x1009: special = 4; break;                          /* ICALENDARTYPE */
+    default: SetLastError(ERROR_INVALID_FLAGS); return 0;
+    }
+  }
+  struct regional r; k32_regional(&r);
+  if (!(lcid = regional_resolve(lcid, &r)) || lcid != (r.italian ? IT : US)) { SetLastError(87); return 0; }
+  char value[REG_VALUE];
+  if (special == 4) {   /* the Gregorian calendar is the only one the model has */
+    if (data[0] == '1' && !data[1]) return 1;
+    SetLastError(87); return 0;
+  }
+  if (special == 1) {
+    if (!grouping_digit(data, value)) { SetLastError(87); return 0; }
+  } else {
+    unsigned n = 0;
+    while (data[n] && n < REG_VALUE) n++;
+    if (n >= REG_VALUE) { SetLastError(87); return 0; }
+    w32_copy(value, data, n + 1);
+    if (special == 2) {   /* ITIME: "0" is the 12-hour clock (h), "1" the 24-hour one (H) */
+      if ((data[0] != '0' && data[0] != '1') || data[1]) { SetLastError(87); return 0; }
+      w32_copy(value, r.value[REG_TIME], w32_strlen(r.value[REG_TIME]) + 1);
+      char *str = find_format(value, "Hh");
+      if (!str) { SetLastError(87); return 0; }
+      while (*str == 'h' || *str == 'H') *str++ = data[0] == '0' ? 'h' : 'H';
+    } else if (special == 3) {   /* SDATE / STIME: the separators of the date / time picture */
+      w32_copy(value, r.value[field], w32_strlen(r.value[field]) + 1);
+      if (!replace_separator(value, data)) { SetLastError(87); return 0; }
+    }
+  }
+  struct regional trial = r;
+  if (!reg_valid((unsigned)field, value)) { SetLastError(87); return 0; }
+  reg_copy(trial.value[field], value);
+  if (!reg_consistent(&trial)) { SetLastError(87); return 0; }
+  DWORD e = k32_regional_store((unsigned)field, value);
+  if (e) { SetLastError(e); return 0; }
+  return 1;
+}
+BOOL W32API SetLocaleInfoA(DWORD lcid, DWORD lctype, const char *data) {
+  if (!data) { SetLastError(87); return 0; }
+  for (unsigned i = 0; data[i]; i++)
+    if ((uint8_t)data[i] > 126) { SetLastError(87); return 0; }   /* the model holds printable ASCII */
+  return set_locale_info(lcid, lctype, data);
+}
+BOOL W32API SetLocaleInfoW(DWORD lcid, DWORD lctype, const WCHAR *data) {
+  char narrow[REG_VALUE];
+  if (!data) { SetLastError(87); return 0; }
+  unsigned n = 0;
+  for (; data[n]; n++) {
+    if (n >= REG_VALUE - 1 || data[n] > 126) { SetLastError(87); return 0; }
+    narrow[n] = (char)data[n];
+  }
+  narrow[n] = 0;
+  return set_locale_info(lcid, lctype, narrow);
+}
+/* Version resource language IDs are exact IDs, not locale-default selectors.
+ * Unlike GetLocaleInfo, this API returns a truncated string and excludes NUL
+ * from its count. See docs/validation/fx-t23noise.md. */
+static DWORD language_name(DWORD lang, void *out, DWORD cap, int wide) {
+  const char *name = "Language Neutral";
+  if (lang == US || lang == IT || lang == INVARIANT)
+    name = field(lang, 0x02)->value;
+  if (!cap) return 0;
+  if (!out) { SetLastError(87); return 0; }
+  DWORD length = w32_strlen(name), copied = length < cap ? length : cap;
+  for (DWORD i = 0; i < copied; i++) {
+    if (wide) ((WCHAR *)out)[i] = (WCHAR)(uint8_t)name[i];
+    else ((char *)out)[i] = name[i];
+  }
+  if (copied < cap) {
+    if (wide) ((WCHAR *)out)[copied] = 0;
+    else ((char *)out)[copied] = 0;
+  }
+  return copied;
+}
+DWORD W32API VerLanguageNameA(DWORD lang, char *out, DWORD cap) {
+  return language_name(lang, out, cap, 0);
+}
+DWORD W32API VerLanguageNameW(DWORD lang, WCHAR *out, DWORD cap) {
+  return language_name(lang, out, cap, 1);
 }
 /* Locale names: "en-US" (any case), "en" with LOCALE_ALLOW_NEUTRAL_NAMES,
  * "" for the invariant locale, NULL or "!x-sys-default-locale" for the
@@ -344,8 +517,9 @@ typedef struct {
   DWORD code_page;
   WCHAR name[260];
 } CPINFOEXW;
+extern DWORD W32API GetOEMCP(void);
 static DWORD code_page(DWORD cp) {
-  cp = cp == 0 || cp == 3 ? 1252 : cp == 1 ? 437 : cp;
+  cp = cp == 0 || cp == 3 ? 1252 : cp == 1 ? GetOEMCP() : cp;
   return cp == 437 || cp == 850 || cp == 1252 ? cp : 0;
 }
 BOOL W32API GetCPInfoExW(DWORD cp, DWORD flags, CPINFOEXW *out) {
@@ -487,6 +661,34 @@ int W32API CompareStringOrdinal(const WCHAR *a, int n, const WCHAR *b, int m, BO
       return x < y ? 1 : 3;
   }
   return n < m ? 1 : n > m ? 3 : 2;
+}
+/* Ordinal searches use code-unit offsets, including embedded NULs in counted
+ * strings. NLS linguistic flags must not silently become ordinal searches. */
+int W32API FindStringOrdinal(DWORD flags, const WCHAR *source, int n,
+                             const WCHAR *value, int m, BOOL fold) {
+  if (!source || !value || n < -1 || m < -1) {
+    SetLastError(87);
+    return -1;
+  }
+  if (!flags) flags = 0x00400000u;
+  if (flags != 0x00400000u && flags != 0x00800000u &&
+      flags != 0x00100000u && flags != 0x00200000u) {
+    SetLastError(1004);
+    return -1;
+  }
+  if (n == -1) n = (int)k32_wlen(source);
+  if (m == -1) m = (int)k32_wlen(value);
+  SetLastError(0); /* -1 with success means no match. */
+  if (m > n) return -1;
+  int first = flags == 0x00800000u || flags == 0x00200000u ? n - m : 0;
+  int last = flags == 0x00100000u || flags == 0x00200000u ? first :
+             flags == 0x00800000u ? 0 : n - m;
+  int step = flags == 0x00800000u ? -1 : 1;
+  for (int at = first;; at += step) {
+    if (CompareStringOrdinal(source + at, m, value, m, fold) == 2) return at;
+    if (at == last) break;
+  }
+  return -1;
 }
 /* Output assembly for the picture-string formatters. */
 struct text {
@@ -809,7 +1011,7 @@ int W32API GetNumberFormatA(DWORD lcid, DWORD flags, const char *value, const NU
     return 0;
   }
   NUMBERFMTA d = {
-      (DWORD)(regional_name(&r,lcid,0x11,flags)[0]-'0'),1,3,
+      (DWORD)(regional_name(&r,lcid,0x11,flags)[0]-'0'),(DWORD)(regional_name(&r,lcid,0x12,flags)[0]-'0'),3,
       regional_name(&r,lcid,0x0e,flags),regional_name(&r,lcid,0x0f,flags),
       (DWORD)(regional_name(&r,lcid,0x1010,flags)[0]-'0')};
   if(lcid==(r.italian?IT:US) && !(flags&0x80000000u)) d.grouping=(DWORD)(r.value[REG_GROUPING][0]-'0');
@@ -831,11 +1033,11 @@ int W32API GetCurrencyFormatA(DWORD lcid, DWORD flags, const char *value,
   }
   struct field nf,pf;
   CURRENCYFMTA d = {
-      (DWORD)(regional_name(&r,lcid,0x19,flags)[0]-'0'),1,3,
+      (DWORD)(regional_name(&r,lcid,0x19,flags)[0]-'0'),(DWORD)(regional_name(&r,lcid,0x12,flags)[0]-'0'),3,
       regional_name(&r,lcid,0x16,flags),regional_name(&r,lcid,0x17,flags),
       number(regional_field(&r,lcid,0x1c,flags,&nf)),
       number(regional_field(&r,lcid,0x1b,flags,&pf)),regional_name(&r,lcid,0x14,flags)};
-  if(lcid==(r.italian?IT:US) && !(flags&0x80000000u)) d.grouping=(DWORD)(r.value[REG_GROUPING][0]-'0');
+  if(lcid==(r.italian?IT:US) && !(flags&0x80000000u)) d.grouping=(DWORD)(r.value[REG_MON_GROUPING][0]-'0');
   if (fmt)
     d = *fmt;
   if (!d.decimal || !d.thousand || !d.symbol || d.negative > 15 || d.positive > 3) {
@@ -955,4 +1157,382 @@ int W32API GetCurrencyFormatW(DWORD lcid, DWORD flags, const WCHAR *value,
   }
   char a[256];
   return widen_result(GetCurrencyFormatA(lcid, flags, v, pf, c ? a : 0, c), a, out, c);
+}
+/* fx-gap61 G1: the Windows 98 NLS enumerations and calendar queries over the
+ * same locale records (Microsoft Learn EnumDateFormats, EnumTimeFormats,
+ * EnumCalendarInfo, GetCalendarInfo, EnumSystemCodePages, GetCPInfoEx;
+ * behaviour after Wine 10.0 dlls/kernelbase/locale.c Internal_EnumDateFormats,
+ * Internal_EnumTimeFormats, Internal_EnumCalendarInfo, get_calendar_info and
+ * Internal_EnumSystemCodePages). The user's current picture comes first, as
+ * Wine's "first the user override data"; the remaining pictures are the
+ * locale default and the Regional Settings choices (regional_model.h), each
+ * once, so a program enumerates what Control Panel offers. */
+#define K32_ENUM_TEXT 256
+typedef BOOL(W32API *k32_text_a)(char *);
+typedef BOOL(W32API *k32_text_w)(WCHAR *);
+typedef BOOL(W32API *k32_text_id_a)(char *, DWORD);
+typedef BOOL(W32API *k32_text_id_w)(WCHAR *, DWORD);
+struct k32_enum {
+  void *proc;
+  int wide, with_id;
+};
+static BOOL enum_call(const struct k32_enum *e, const char *text, DWORD id) {
+  WCHAR wide[K32_ENUM_TEXT];
+  char narrow[K32_ENUM_TEXT];
+  DWORD n = w32_strlen(text) + 1;
+  if (n > K32_ENUM_TEXT)
+    n = K32_ENUM_TEXT;
+  if (e->wide) {
+    k32_widen(text, wide, n);
+    wide[n - 1] = 0;
+    return e->with_id ? ((k32_text_id_w)e->proc)(wide, id) : ((k32_text_w)e->proc)(wide);
+  }
+  w32_copy(narrow, text, n);
+  narrow[n - 1] = 0;
+  return e->with_id ? ((k32_text_id_a)e->proc)(narrow, id) : ((k32_text_a)e->proc)(narrow);
+}
+static int text_equal(const char *a, const char *b) {
+  while (*a && *a == *b) {
+    a++;
+    b++;
+  }
+  return *a == *b;
+}
+/* type: the LOCALE_S* of the current picture; kind: 0 short date, 1 long date,
+ * 2 time, -1 a single picture (year/month, short time). */
+static BOOL enum_pictures(const struct k32_enum *e, DWORD lcid, DWORD type, int kind) {
+  struct regional r;
+  k32_regional(&r);
+  struct field scratch;
+  DWORD resolved = regional_resolve(lcid, &r);
+  const struct field *current = resolved ? regional_field(&r, resolved, type, 0, &scratch) : 0;
+  if (!e->proc || !current) {
+    SetLastError(87);
+    return 0;
+  }
+  const char *seen[8];
+  unsigned count = 0;
+  seen[count++] = current->value;
+  if (!enum_call(e, current->value, 1))
+    return 1;
+  if (kind < 0)
+    return 1;
+  const char *candidates[8];
+  unsigned total = 0;
+  candidates[total++] = field(resolved, type)->value; /* the locale default */
+  for (unsigned i = 0; reg_pictures_table()[kind][i] && total < 8; i++)
+    candidates[total++] = reg_pictures_table()[kind][i];
+  for (unsigned i = 0; i < total; i++) {
+    int again = 0;
+    for (unsigned k = 0; k < count && !again; k++)
+      again = text_equal(seen[k], candidates[i]);
+    if (again || count == 8)
+      continue;
+    seen[count++] = candidates[i];
+    if (!enum_call(e, candidates[i], 1))
+      return 1;
+  }
+  return 1;
+}
+#define DATE_SHORTDATE 1u
+#define DATE_LONGDATE 2u
+#define DATE_YEARMONTH 8u
+#define LOCALE_USE_CP_ACP 0x40000000u
+static BOOL enum_dates(void *proc, DWORD lcid, DWORD flags, int wide, int ex) {
+  struct k32_enum e = {proc, wide, ex};
+  switch (flags & ~LOCALE_USE_CP_ACP) {
+  case 0:
+  case DATE_SHORTDATE:
+    return enum_pictures(&e, lcid, 0x1f, 0);
+  case DATE_LONGDATE:
+    return enum_pictures(&e, lcid, 0x20, 1);
+  case DATE_YEARMONTH:
+    return enum_pictures(&e, lcid, 0x1006, -1);
+  default: /* Wine: DATE_USE_ALT_CALENDAR and unknown flags */
+    SetLastError(87);
+    return 0;
+  }
+}
+BOOL W32API EnumDateFormatsA(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 0, 0);
+}
+BOOL W32API EnumDateFormatsW(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 1, 0);
+}
+BOOL W32API EnumDateFormatsExA(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 0, 1);
+}
+BOOL W32API EnumDateFormatsExW(void *proc, DWORD lcid, DWORD flags) {
+  return enum_dates(proc, lcid, flags, 1, 1);
+}
+#define TIME_NOSECONDS 2u
+static BOOL enum_times(void *proc, DWORD lcid, DWORD flags, int wide) {
+  struct k32_enum e = {proc, wide, 0};
+  switch (flags & ~LOCALE_USE_CP_ACP) {
+  case 0:
+    return enum_pictures(&e, lcid, 0x1003, 2);
+  case TIME_NOSECONDS:
+    return enum_pictures(&e, lcid, 0x79, -1);
+  default:
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+}
+BOOL W32API EnumTimeFormatsA(void *proc, DWORD lcid, DWORD flags) {
+  return enum_times(proc, lcid, flags, 0);
+}
+BOOL W32API EnumTimeFormatsW(void *proc, DWORD lcid, DWORD flags) {
+  return enum_times(proc, lcid, flags, 1);
+}
+/* Calendars: both locales have the Gregorian calendar only
+ * (LOCALE_ICALENDARTYPE 1, LOCALE_IOPTIONALCALENDAR 0). */
+#define CAL_GREGORIAN 1u
+#define CAL_RETURN_NUMBER 0x20000000u
+#define CAL_NOUSEROVERRIDE 0x80000000u
+#define ENUM_ALL_CALENDARS 0xffffffffu
+/* The calendar value of a CALTYPE: a locale field (LOCALE_*), a number or a
+ * calendar text. 0 when the type is unknown. */
+static int calendar_value(DWORD lcid, DWORD type, const struct regional *r,
+                          struct field *scratch, const char **text, DWORD *number) {
+  DWORD base = type & 0xffffu;
+  int italian = lcid == IT;
+  *text = 0;
+  switch (base) {
+  case 1: /* CAL_ICALINTVALUE */
+    *number = CAL_GREGORIAN;
+    return 2;
+  case 2: /* CAL_SCALNAME */
+    *text = italian ? "Calendario gregoriano" : "Gregorian Calendar";
+    return 1;
+  case 3: /* CAL_IYEAROFFSETRANGE: no era offsets */
+    *number = 0;
+    return 2;
+  case 4: /* CAL_SERASTRING */
+    *text = italian ? "d.C." : "A.D.";
+    return 1;
+  case 0x30: /* CAL_ITWODIGITYEARMAX: 1930-2029, the Windows 98 interpretation */
+    *number = 2029;
+    return 2;
+  }
+  DWORD locale_type = 0;
+  if (base == 5)
+    locale_type = 0x1f; /* CAL_SSHORTDATE */
+  else if (base == 6)
+    locale_type = 0x20; /* CAL_SLONGDATE */
+  else if (base >= 7 && base <= 0x0d)
+    locale_type = 0x2a + base - 7; /* CAL_SDAYNAME1 (Monday) .. 7 */
+  else if (base >= 0x0e && base <= 0x14)
+    locale_type = 0x31 + base - 0x0e; /* CAL_SABBREVDAYNAME1 .. 7 */
+  else if (base >= 0x15 && base <= 0x20)
+    locale_type = 0x38 + base - 0x15; /* CAL_SMONTHNAME1 .. 12 */
+  else if (base == 0x21)
+    locale_type = 0x100e; /* CAL_SMONTHNAME13 */
+  else if (base >= 0x22 && base <= 0x2d)
+    locale_type = 0x44 + base - 0x22; /* CAL_SABBREVMONTHNAME1 .. 12 */
+  else if (base == 0x2e)
+    locale_type = 0x100f; /* CAL_SABBREVMONTHNAME13 */
+  else if (base == 0x2f)
+    locale_type = 0x1006; /* CAL_SYEARMONTH */
+  if (!locale_type)
+    return 0;
+  const struct field *f = regional_field(r, lcid, locale_type, type & CAL_NOUSEROVERRIDE, scratch);
+  if (!f)
+    return 0;
+  *text = f->value;
+  return 1;
+}
+static int calendar_info(DWORD lcid, DWORD calendar, DWORD type, void *out, int cap,
+                         DWORD *value, int wide) {
+  struct regional r;
+  k32_regional(&r);
+  if (type & CAL_RETURN_NUMBER) {
+    if (out || cap || !value) {
+      SetLastError(87);
+      return 0;
+    }
+  } else if (cap < 0 || value || (cap && !out)) {
+    SetLastError(87);
+    return 0;
+  }
+  DWORD resolved = regional_resolve(lcid, &r);
+  if (!resolved || (calendar != CAL_GREGORIAN && (type & 0xffffu) != 0x30)) {
+    SetLastError(87);
+    return 0;
+  }
+  struct field scratch;
+  const char *text;
+  DWORD number = 0;
+  int kind = calendar_value(resolved, type, &r, &scratch, &text, &number);
+  if (!kind) {
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+  if (type & CAL_RETURN_NUMBER) {
+    if (kind != 2) {
+      SetLastError(ERROR_INVALID_FLAGS);
+      return 0;
+    }
+    *value = number;
+    return wide ? 2 : 4; /* Wine cal_return_number: sizeof(DWORD) / sizeof(WCHAR) */
+  }
+  char digits[12];
+  if (kind == 2) {
+    unsigned n = 0;
+    char reverse[12];
+    do
+      reverse[n++] = (char)('0' + number % 10);
+    while ((number /= 10) && n < sizeof(reverse));
+    for (unsigned i = 0; i < n; i++)
+      digits[i] = reverse[n - 1 - i];
+    digits[n] = 0;
+    text = digits;
+  }
+  int n = (int)w32_strlen(text) + 1;
+  if (!cap)
+    return n;
+  if (cap < n) {
+    SetLastError(122);
+    return 0;
+  }
+  if (wide)
+    k32_widen(text, out, (DWORD)n);
+  else
+    w32_copy(out, text, (DWORD)n);
+  return n;
+}
+int W32API GetCalendarInfoA(DWORD lcid, DWORD calendar, DWORD type, char *out, int cap,
+                            DWORD *value) {
+  return calendar_info(lcid, calendar, type, out, cap, value, 0);
+}
+int W32API GetCalendarInfoW(DWORD lcid, DWORD calendar, DWORD type, WCHAR *out, int cap,
+                            DWORD *value) {
+  return calendar_info(lcid, calendar, type, out, cap, value, 1);
+}
+static BOOL enum_calendar(void *proc, DWORD lcid, DWORD calendar, DWORD type, int wide,
+                          int ex) {
+  struct regional r;
+  k32_regional(&r);
+  DWORD resolved = regional_resolve(lcid, &r);
+  if (!proc || !resolved || (calendar != ENUM_ALL_CALENDARS && (calendar == 0 || calendar > 23))) {
+    SetLastError(87);
+    return 0;
+  }
+  /* Wine Internal_EnumCalendarInfo: a calendar the locale lacks gives no
+   * callback but the call succeeds; ENUM_ALL_CALENDARS lists the locale's. */
+  if (calendar != ENUM_ALL_CALENDARS && calendar != CAL_GREGORIAN)
+    return 1;
+  struct field scratch;
+  const char *text;
+  DWORD number = 0;
+  int kind = calendar_value(resolved, type & ~CAL_RETURN_NUMBER, &r, &scratch, &text, &number);
+  if (!kind)
+    return 1;
+  char digits[12];
+  if (kind == 2) {
+    unsigned n = 0;
+    char reverse[12];
+    do
+      reverse[n++] = (char)('0' + number % 10);
+    while ((number /= 10) && n < sizeof(reverse));
+    for (unsigned i = 0; i < n; i++)
+      digits[i] = reverse[n - 1 - i];
+    digits[n] = 0;
+    text = digits;
+  }
+  struct k32_enum e = {proc, wide, ex};
+  enum_call(&e, text, CAL_GREGORIAN);
+  return 1;
+}
+BOOL W32API EnumCalendarInfoA(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 0, 0);
+}
+BOOL W32API EnumCalendarInfoW(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 1, 0);
+}
+BOOL W32API EnumCalendarInfoExA(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 0, 1);
+}
+BOOL W32API EnumCalendarInfoExW(void *proc, DWORD lcid, DWORD calendar, DWORD type) {
+  return enum_calendar(proc, lcid, calendar, type, 1, 1);
+}
+/* EnumSystemLocalesW: the same locales as EnumSystemLocalesA. */
+typedef BOOL(W32API *k32_locale_proc_w)(WCHAR *);
+BOOL W32API EnumSystemLocalesW(k32_locale_proc_w proc, DWORD flags) {
+  if (!proc) {
+    SetLastError(87);
+    return 0;
+  }
+  if ((flags & ~7u) || (flags & 3u) == 3u) {
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+  if (flags == 4u)
+    return 1;
+  WCHAR text[9];
+  k32_widen("00000409", text, 9);
+  if (!proc(text))
+    return 1;
+  k32_widen("00000410", text, 9);
+  proc(text);
+  return 1;
+}
+/* EnumSystemCodePages: CP_INSTALLED 1 and CP_SUPPORTED 2 list the code
+ * pages the conversion core implements (IsValidCodePage), in decimal. */
+extern BOOL W32API IsValidCodePage(DWORD);
+static BOOL enum_code_pages(void *proc, DWORD flags, int wide) {
+  if (!proc) {
+    SetLastError(87);
+    return 0;
+  }
+  if (flags != 1 && flags != 2) {
+    SetLastError(ERROR_INVALID_FLAGS);
+    return 0;
+  }
+  static const uint16_t pages[] = {437, 850, 1252, 65000, 65001};
+  struct k32_enum e = {proc, wide, 0};
+  for (unsigned i = 0; i < sizeof(pages) / sizeof(*pages); i++) {
+    if (!IsValidCodePage(pages[i]))
+      continue;
+    char text[8];
+    unsigned n = 0;
+    char reverse[8];
+    DWORD v = pages[i];
+    do
+      reverse[n++] = (char)('0' + v % 10);
+    while ((v /= 10));
+    for (unsigned k = 0; k < n; k++)
+      text[k] = reverse[n - 1 - k];
+    text[n] = 0;
+    if (!enum_call(&e, text, 0))
+      break;
+  }
+  return 1;
+}
+BOOL W32API EnumSystemCodePagesA(void *proc, DWORD flags) { return enum_code_pages(proc, flags, 0); }
+BOOL W32API EnumSystemCodePagesW(void *proc, DWORD flags) { return enum_code_pages(proc, flags, 1); }
+typedef struct {
+  DWORD max_size;
+  uint8_t default_char[2], lead[12];
+  WCHAR unicode_default;
+  DWORD code_page;
+  char name[260];
+} CPINFOEXA;
+BOOL W32API GetCPInfoExA(DWORD cp, DWORD flags, CPINFOEXA *out) {
+  CPINFOEXW wide;
+  if (!out) {
+    SetLastError(87);
+    return 0;
+  }
+  if (!GetCPInfoExW(cp, flags, &wide))
+    return 0;
+  out->max_size = wide.max_size;
+  w32_copy(out->default_char, wide.default_char, sizeof(out->default_char));
+  w32_copy(out->lead, wide.lead, sizeof(out->lead));
+  out->unicode_default = wide.unicode_default;
+  out->code_page = wide.code_page;
+  unsigned i = 0;
+  for (; i < 259 && wide.name[i]; i++)
+    out->name[i] = (char)wide.name[i];
+  out->name[i] = 0;
+  return 1;
 }

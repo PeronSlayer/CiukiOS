@@ -5,6 +5,8 @@
 #include <ciuki/desktop.h>
 #include <ciuki/display_batch.h>
 #include <ciuki/signal.h>
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_desktop_frame
 struct batch_fence {
     struct batch_fence *next, *recovery_next;
     struct display_batch batch;
@@ -277,6 +279,9 @@ static int submit(struct batch_transport *t, uint32_t address)
     fences=0;
     for (struct batch_fence *p=t->grant->display_fences;p;p=p->next) fences++;
     if (!e && (fences>=64 || t->grant->display_sequence==UINT64_MAX)) e=-ENOSPC;
+    /* Preflight and target reservation can yield across a display handoff.
+     * Do not publish another presenter after the suspend drained to zero. */
+    if (!e) e=grant_batch_authorized(t->process,t->grant);
     if (e) goto refused;
     f->batch.interrupted=interrupted; f->batch.interrupted_arg=t; f->batch.authority=authority;
     t->fence=f;
@@ -295,6 +300,7 @@ static int submit(struct batch_transport *t, uint32_t address)
         goto refused;
     }
     reply_publish(t,&f->batch.reply);
+    if (hungtask_desktop_frame) hungtask_desktop_frame(); /* fx-hungdump: the compositor drew */
     return e;
 refused:
     refused.error=e; reply_publish(t,&refused); return e;

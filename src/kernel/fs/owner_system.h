@@ -22,7 +22,9 @@
  *  40 u32 receipt count  44 u32 result (ROOT_OCCUPIED: 1 occupied)
  *  48 u64 owner key  56 u64 binding generation  64 u32 uid  68 u32 action
  *     (1 live, BINDING)  72 char path[64] (BINDING) or, for SNAPSHOT,
- *     u64 image bytes @72 and the image SHA-256 @80  136 u8 reserved[24]=0
+ *     u64 image bytes @72 and the image SHA-256 @80
+ * 136 u32 layout (IDENTITY only, fx-layout R3-5: 0 legacy, 1 native system
+ *     volume; 0 in every other reply)  140 u8 reserved[20]=0
  * SNAPSHOT writes the checkpoint image to /System/Security/Owner/snapshot
  * (SYSTEM-only) instead of a service body: it may exceed 8192 bytes.
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -46,7 +48,12 @@ int owner_system_attach(struct vfs *, unsigned drive, uint64_t volume, bool read
 /* Kernel boot glue: storage_get()'s C:, normal boots only (not Setup). */
 void owner_system_boot(void);
 int owner_system_state(void);
+/* fx-acc28: true while the first account batch of an UNPROVISIONED
+ * installation has not completed in this boot (bootstrap.state CONSUMED);
+ * an interactive credential must wait for it (supervisor desktop probes). */
+bool owner_system_provisioning(void);
 uint64_t owner_system_volume(void);
+int owner_system_generations(uint64_t *accounts,uint64_t *owners);
 /* Committed live profile descriptor of uid (interim bootstrap session). */
 int owner_system_profile(uint32_t uid, struct ciuki_security_profile *);
 int owner_system_dispatch(const struct security_subject *, const void *, size_t, void *, size_t, size_t *);

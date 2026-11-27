@@ -37,6 +37,9 @@ void supervisor_capture_tail(const struct supervisor_capture *c, uint8_t *out);
 /* Called after drivers and executable VFS/console services are ready. */
 void supervisor_bootstrap(void);
 void supervisor_poll(void);
+/* fx-shutdownfix: one PID 1 iteration (proc/process.c supervisor_main):
+ * supervisor_poll, proc_collect, then always a scheduling point. */
+void supervisor_step(void);
 uint32_t supervisor_desktop_deaths(void);
 /* G13: restarts of the crashed desktop in the current window; a desktop is
  * running or being restarted. */
@@ -56,6 +59,11 @@ int supervisor_spawn(const char *path, const char *const argv[], const char *cwd
 int supervisor_spawn_gate(bool supplement, struct process **out);
 int supervisor_spawn_security_role(uint32_t role, struct process **out);
 int supervisor_spawn_account_service(struct process **out);
+/* fx-acc28: test boots only. Completes a ready image's first account batch
+ * (sealed ACCOUNT service, bootstrap.state CONSUMED) before a probe issues the
+ * interim desktop credential; probes call it after their write gate and
+ * before their ledgers. 0 when consumed, provisioned or without the image. */
+int supervisor_probe_system_volume(void);
 int supervisor_spawn_standin(struct process *parent, struct process **out);
 /* The selected controller owns the observer. Capture associates every byte
  * with the emitting PID, including writes through duplicated console fds. */

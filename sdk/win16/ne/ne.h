@@ -6,7 +6,7 @@
 
 /* Parser work limits, not runtime task/memory quotas. Storage is caller-owned. */
 #define NE_MAX_SEGMENTS 254u
-#define NE_MAX_ENTRIES 1024u
+#define NE_MAX_ENTRIES 4096u /* Visual Basic 4.0 VB40016.DLL has 2010 entry slots */
 #define NE_MAX_NAMES 512u
 #define NE_MAX_MODULES 256u
 #define NE_MAX_RESOURCES 256u
@@ -154,10 +154,27 @@ int ne_parse(const uint8_t *bytes, uint32_t size, struct ne_image *, struct ne_e
 int ne_load_policy(const struct ne_image *, struct ne_error *);
 int ne_load_segment(const struct ne_image *, uint16_t segment, struct ne_buffer,
                     struct ne_error *);
+/* f5-19b: the same operations under an explicit policy. NE_POLICY_SELFLOAD
+ * admits a validated self-loading module (header in segment 1, version
+ * 3041h) for the runtime's guarded self-load bridge; 0 is the policy above. */
+#define NE_POLICY_SELFLOAD 0x1u
+#define NE_POLICY_USE32 0x2u
+/* fx-inst-win16 (contract D-F9): OSFIXUP records (the floating-point
+ * emulator fixups of Microsoft C -f) are recorded and ignored, their bytes
+ * unchanged, as Wine 10.0 dlls/krnl386.exe16/ne_segment.c NE_RelocateSegment
+ * does for NE_RELTYPE_OSFIXUP; the host patches the INT 34h-3Dh forms in
+ * place on their first execution (run.c). Without it they are refused. */
+#define NE_POLICY_OSFIXUP 0x4u
+int ne_load_policy_ex(const struct ne_image *, uint32_t policy, struct ne_error *);
+int ne_load_segment_ex(const struct ne_image *, uint16_t segment, struct ne_buffer, uint32_t policy,
+                       struct ne_error *);
 /* Atomic for one segment. On any failure, no destination byte is changed.
  * Workspace, plan/input and destination stores must not alias. Selectors and
  * resolver results are mock identities, never installed in an LDT by this API. */
 int ne_relocate_segment(const struct ne_image *, uint16_t segment,
                        const struct ne_buffer *store, uint32_t store_count,
                        ne_resolver, void *, struct ne_workspace *, struct ne_error *);
+int ne_relocate_segment_ex(const struct ne_image *, uint16_t segment,
+                          const struct ne_buffer *store, uint32_t store_count,
+                          ne_resolver, void *, struct ne_workspace *, uint32_t policy, struct ne_error *);
 #endif

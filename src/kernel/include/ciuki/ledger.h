@@ -5,12 +5,15 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <ciuki/ckm_export.h>
 
 enum mm_owner {
     MM_RESERVED, MM_KERNEL_IMAGE, MM_KERNEL, MM_HEAP, MM_STACK,
     MM_TABLE, MM_DMA, MM_DEVICE, MM_CACHE_DATA, MM_CACHE_META,
     MM_CACHE_WORK, MM_USER_PRIVATE, MM_USER_SHARED, MM_VM_PRIVATE,
-    MM_VM_POOL, MM_IO_REQUEST, MM_PFN_DESCRIPTORS, MM_PAGER, MM_NET, MM_OWNERS
+    MM_VM_POOL, MM_IO_REQUEST, MM_PFN_DESCRIPTORS, MM_PAGER, MM_NET,
+    MM_MODULE,   /* fx-kmod KM6: loadable module runs and file buffers (kernel internal) */
+    MM_OWNERS
 };
 struct mm_zone_ledger {
     uint32_t usable, free, reserved, resident[MM_OWNERS];
@@ -49,7 +52,7 @@ void ledger_alloc_page(uint32_t pfn);
 void ledger_free_page(uint32_t pfn);
 /* Ownership follows the allocating object, not each alias. The caller knows
  * its old category; transfer and free are performed under the PMM lock. */
-void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to) __attribute__((weak));
+CKM_EXPORT void ledger_move(uint32_t phys, uint32_t pages, enum mm_owner from, enum mm_owner to) __attribute__((weak));
 void ledger_promise(enum mm_owner, int32_t reserved, int32_t committed) __attribute__((weak));
 /* Reserve backing already available after existing promises: RAM plus the
  * pager's published (prevalidated, not failed) slot capacity (f0-49). */
@@ -79,10 +82,10 @@ void ledger_irq_context(bool enter) __attribute__((weak));
  * the token: completion (or proven device stop) performs the final frees.
  * No caller may free a pinned range directly. Tokens are copied into the
  * registry; snapshots never chase client storage. */
-int mm_pin(struct mm_pin *) __attribute__((weak));
-int mm_unpin(struct mm_pin *, uint32_t generation) __attribute__((weak));
+CKM_EXPORT int mm_pin(struct mm_pin *) __attribute__((weak));
+CKM_EXPORT int mm_unpin(struct mm_pin *, uint32_t generation) __attribute__((weak));
 /* Exact live token identity, excluding retired backing; no PFN-only alias test. */
-bool mm_pin_valid(const struct mm_pin *, uint32_t generation) __attribute__((weak));
+CKM_EXPORT bool mm_pin_valid(const struct mm_pin *, uint32_t generation) __attribute__((weak));
 int mm_pin_retire(struct mm_pin *, uint32_t generation, enum mm_owner) __attribute__((weak));
 bool ledger_page_pinned(uint32_t pfn);
 

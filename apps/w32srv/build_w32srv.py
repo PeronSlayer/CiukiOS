@@ -10,19 +10,20 @@ import subprocess
 import sys
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT/'build/apps/w32srv'
-SOURCES = ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','security_io.c','progman.c','restart.c','shell_fs.c','../desktop/protocol.c','main.c')
-GUEST_SOURCES = ('fonts.c',)
+SOURCES = ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','security_io.c','progman.c','restart.c','shell_fs.c','../desktop/protocol.c','../libprint/print.c','main.c')
+GUEST_SOURCES = ('fonts.c','identity.c')
 
 def module(name,path):
     spec=importlib.util.spec_from_file_location(name,path)
     m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
 
 def inputs():
-    paths=[p for d in (ROOT/'apps/w32srv',ROOT/'sdk/win32') for p in d.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
+    paths=[p for d in (ROOT/'apps/w32srv',ROOT/'apps/libprint',ROOT/'sdk/win32') for p in d.rglob('*') if p.is_file() and '__pycache__' not in p.parts]
     paths += [ROOT/'scripts/win32/facades.py',ROOT/'scripts/win32/stubs.py',ROOT/'scripts/win32/stub_signatures.py',ROOT/'scripts/win32/census.py',
               ROOT/'docs/design/research/win32-layer-2026-10-14.md', ROOT/'sdk/libreg/casefold.h',ROOT/'build/tools/ciuki-sdk/manifest.json',
               ROOT/'src/kernel/include/ciuki/abi.h',ROOT/'src/kernel/include/ciuki/w32_transport.h',
-              ROOT/'apps/desktop/shell_link.h',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/protocol.h']
+              ROOT/'apps/desktop/shell_link.h',ROOT/'apps/desktop/input_vk.h',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/protocol.h']
+    paths += [ROOT/'src/shared/native_locations.h',ROOT/'src/shared/native_machine_locations.inc']
     return {str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
 
 def validate_payloads():
@@ -35,7 +36,8 @@ def validate_payloads():
 
 def build_runonce_client():
     definition=OUT/'runonce-kernel32.def'
-    imports={'GetCommandLineA':0,'CreateProcessA':40,'GetLastError':0,'CloseHandle':4,'WaitForSingleObject':8,'ExitProcess':4}
+    imports={'GetCommandLineA':0,'CreateProcessA':40,'GetLastError':0,'CloseHandle':4,'WaitForSingleObject':8,'ExitProcess':4,
+             'GetEnvironmentVariableA':12,'SetEnvironmentVariableA':8}   # fx-instacc round 4: CIUKI_RUNONCE_IMAGE
     definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {name}@{arity}\n' for name,arity in imports.items()))
     library=OUT/'runonce-kernel32.lib'
     subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(library)],check=True)

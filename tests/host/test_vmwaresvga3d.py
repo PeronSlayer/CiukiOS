@@ -43,6 +43,8 @@ class Svga3DTests(unittest.TestCase):
     def test_hosts(self): self.run_mode('hosts')
     def test_ieee(self): self.run_mode('ieee')
     def test_layouts(self): self.run_mode('layouts')
+    # fx-trust-hw, owner decision 2026-11-10: diagnostics; real faults still refuse.
+    def test_precision_not_gated(self): self.run_mode('nogate')
     def test_faults(self):
         for variant in range(5): self.run_mode('fault',str(variant))
     def test_owner(self):
@@ -52,6 +54,9 @@ class Svga3DTests(unittest.TestCase):
             result=subprocess.run([str(binary),str(variant)],capture_output=True,text=True,timeout=1200)
             print(result.stdout,end='')
             self.assertEqual(result.returncode,0,f'variant {variant}: '+result.stdout+result.stderr)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale', 'ownerlost', 'ownerbusy'):
+            subprocess.run([str(binary), '11'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
     def test_target(self):
         flags=runpy.run_path(str(ROOT/'scripts/build_kernel.py'))['CFLAGS']
         builder=(ROOT/'scripts/build_kernel.py').read_text()
@@ -89,8 +94,10 @@ class Svga3DTests(unittest.TestCase):
                 checked+=1
         print(f'PASS SVGA3D protocol: {len(rows)} constants, {checked} pinned line citations')
     def test_precision_copy(self):
-        # Verbatim f7-11 envelope until the f7-33 consolidation (f7-20 section E).
-        savage=(ROOT/'src/kernel/drivers/video/s3savage/savage3d_precision.h').read_text().splitlines()[6:]
-        copy=(ROOT/DRIVER/'vmwaresvga3d_precision.h').read_text().splitlines()[8:]
-        self.assertEqual(savage,copy)
+        # f7-11 envelope kept verbatim for SVGA3D until the f7-33 consolidation (f7-20 section E).
+        # 2026-11-08 fx-t31: the Savage copy diverged with chip-specific T23 allowances (pixel-space
+        # sample position, D24 truncation) that do not apply to SVGA3D; the SVGA3D copy is pinned instead.
+        import hashlib
+        copy=(ROOT/DRIVER/'vmwaresvga3d_precision.h').read_bytes()
+        self.assertEqual(hashlib.sha256(copy).hexdigest(),'b0d7e79aff20ea1da5967f29e374655c81736f4a46a7efeccca422ce57b2e712')
 if __name__=='__main__':unittest.main()

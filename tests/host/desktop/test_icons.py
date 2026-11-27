@@ -10,10 +10,12 @@ under build/host; the contact sheet is kept at build/host/icons/contact-sheet-32
 import hashlib
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import struct
 import sys
 import tarfile
 import tempfile
@@ -32,9 +34,13 @@ FLAGS = ["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_PO
          "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined"]
 # Objects the desktop, its programs and the directive name; identity objects use the portrait.
 REQUIRED = {
-    "program:cdplayer": "media-optical", "program:netsurf": "internet-web-browser",  # f6-19 the browser application
+    "program:cdplayer": "tango-cd-player", "program:netsurf": "internet-web-browser",  # f6-19 the browser application
     "program:files": "system-file-manager", "program:ciuknote": "accessories-text-editor",
-    "program:tasks": "utilities-system-monitor", "program:dosbox": "media-floppy", "program:terminal": "utilities-terminal",
+    # fx-iconaudit: each disk program its own Tango composite (drive-harddisk + a badge).
+    "program:scandisk": "tango-scandisk", "program:diskmgmt": "tango-disk-management", "program:diskmaint": "tango-disk-maintenance",
+    "program:tasks": "tango-task-manager", "program:dosbox": "tango-dos-prompt", "program:terminal": "utilities-terminal",
+    "tool:defrag": "tango-defragmenter", "tool:cleanup": "tango-disk-cleanup", "tool:convert": "tango-drive-converter",
+    "tool:backup": "tango-backup",
     "program:demo": None, "program:hello": None, "program:lua": None, "program:libc_smoke": None,
     "menu:settings": None, "menu:run": None, "menu:help": None, "menu:about": "ciuki", "menu:shutdown": None,
     "menu:restart": None, "menu:logout": None, "menu:start": "ciuki",
@@ -194,14 +200,13 @@ class IconStoreTests(unittest.TestCase):
         programs = set(re.findall(r'"/Programs/([A-Za-z0-9_.-]+)"', (ROOT / "scripts/build_image.py").read_text()))
         self.assertEqual({p for p in programs if f"program:{p}" not in table}, set())
         # Every known program has an explicit icon; no generic executable fallback.
-        # Related card games share the Tango games subject (fx-icons).
+        # fx-iconaudit (owner 2026-11-19): no two programs, disk tools or the bundled DOS games' icon share one.
         owners = {}
         for obj, tango in table.items():
-            if obj.startswith("program:") and obj != "program:*":
+            if obj.startswith(("program:", "tool:")) and not obj.endswith(":*") or obj == "menu:game":
                 self.assertNotEqual(tango, table["type:executable"], obj)
                 owners.setdefault(tango, []).append(obj)
-        self.assertEqual({t: o for t, o in owners.items() if len(o) > 1},
-                         {"applications-games": ["program:solitaire", "program:freecell"]})
+        self.assertEqual({t: o for t, o in owners.items() if len(o) > 1}, {})
         for obj, tango in table.items():
             if tango == "ciuki":
                 self.assertTrue(obj.endswith((":computer", ":about", ":start")), obj)
@@ -214,50 +219,59 @@ class IconStoreTests(unittest.TestCase):
         table = {l.split()[0]: l.split()[1] for l in self.harness("map", env={"ICONS_STORE": str(self.assets.store())}).splitlines()}
         shell = (ROOT / "apps/desktop/shell.c").read_text()
         catalog = (ROOT / "apps/desktop/catalog.h").read_text()
-        programs = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", "(?:programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)
+        # fx-iconaudit: every programs[] row, its sixth field the seeded Start Menu group (NULL: no shortcut).
+        programs = re.findall(r'\{"(\w+)", (?:N_\()?"[^"]+"\)?, "([a-z-]+)", "(?:programs|accessories|communications|entertainment|developer|system-tools|games|hidden)", (?:NULL|"[^"]*"), (?:NULL|"[^"]*")\}', shell)
         accessories = re.findall(r'\{"(\w+)", "[^"]+", "([a-z-]+)", [01], "[^"]*"\}', catalog)
-        self.assertEqual(len(set(programs)), 40)  # integration Programs, G27 games/Serial and G30 tools
-        self.assertEqual(len(accessories), 27)  # integration accessories, G27 games/Serial and G30 tools
+        self.assertEqual(len(set(programs)), 55)  # fx-area-selftest: hidden Area Self-Test row (one icon, program:areatest in icon_map.c); fx-iconaudit: every row (entertainment and hidden ones too, Sound Recorder and Network Neighborhood and Sharing added); fx-bc-ux1 Welcome; fx-bc-net7 Mail and News and Telnet; integration Programs, G27/G30 tools, Disk Management, Briefcase, Phone Dialer (fx-tapi) and Direct Cable Connection (fx-net-scope)
+        self.assertEqual(len(accessories), 37)  # fx-hosttriage: Mail and News and Telnet (fx-bc-net7); fx-bc-ux1 Update and Welcome; integration accessories, G27/G30 tools, Media Player, Quick View, Disk Management, Briefcase, Network Neighborhood and Direct Cable Connection
         for name, tango in programs + accessories:
             self.assertEqual(tango, table[f"program:{name}"], name)
         # f6-19: native application records (name, label, Tango icon, description) agree
         # with the shell's menu row (Programs root) and the icon map; NetSurf is the browser.
         applications = re.findall(r'\{"(\w+)", "([^"]+)", "([a-z-]+)", "([^"]+)"\},', catalog.split("desk_applications[]", 1)[1].split("};", 1)[0])
         self.assertEqual(applications, [("netsurf", "NetSurf", "internet-web-browser", "Web browser")])
-        rows_by_name = {m[0]: m for m in re.findall(r'\{"(\w+)", "([^"]+)", "([a-z-]+)", "(programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*")\}', shell)}
+        rows_by_name = {m[0]: m for m in re.findall(r'\{"(\w+)", (?:N_\()?"([^"]+)"\)?, "([a-z-]+)", "(programs|accessories|developer|system-tools|games)", (?:NULL|"[^"]*"), (?:NULL|"[^"]*")\}', shell)}
         for name, label, tango, _ in applications:
             self.assertEqual(rows_by_name[name], (name, label, tango, "programs"), name)
             self.assertEqual(table[f"program:{name}"], tango, name)
-        games = re.findall(r'\{"[^"]+", "[^"]+", "[^"]+", "([a-z-]+)"\}', catalog)
+        games = re.findall(r'\{"[^"]+", "[^"]+", "[^"]+", "([a-z-]+)", [01]\}', catalog)
         self.assertEqual(len(games), 5)  # Four existing demos plus Duke Nukem 3D
         self.assertEqual(set(games), {table["menu:game"]})
-        rows = dict(re.findall(r'item\(m,\s*"([^"]+)",\s*"([a-z-]+)"', shell))
+        # Keep the final literal fallback for renamed desktop objects and
+        # quoted ternary labels such as Magnifier (on) / Magnifier.
+        rows = dict(re.findall(r'item\(m,\s*(?:[^,\n]+:\s*)?"([^"]+)",\s*"([a-z-]+)"', shell))
+        # fx-l10n: fixed items carry their accelerator in the (translatable) label: item_text(m, C_("menu:x", "&Label"), "icon", ...).
+        rows.update((re.sub(r"&(&?)", r"\1", label), icon) for label, icon in
+                    re.findall(r'item_text\(m,\s*C_\("[^"]+",\s*"([^"]+)"\),\s*"([a-z-]+)"', shell))
+        rows.update(re.findall(r'item\(m,\s*(?:[^,\n]+:\s*)?_\("([^"]+)"\),\s*"([a-z-]+)"', shell))
         settings=(ROOT / "apps/desktop/settings_catalog.h").read_text()
         applets=re.findall(r'\{CP_\w+, CP_CAT_\w+, "[^"]+", "([^"]+)", "([a-z-]+)"\}',settings)
         # sec-user-04: Users and Passwords merged into User Accounts (contract 7.1; "passwords" is a launch alias).
-        self.assertEqual(len(applets),18)  # Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, System
+        self.assertEqual(len(applets),31)  # fx-cpia/cpia3 (one topic per applet): Display, Desktop Themes, Visual Effects, Fonts, Printers, Accessibility Wizard, Desktop Web, Default Programs, Device Manager, Drivers and Performance join the 21 that follow: Display, Taskbar, Sounds, Multimedia, Keyboard, Mouse, Game controllers, Accessibility, Date/Time, Regional, Internet, Network, Modems, Telephony (fx-tapi), Power, Storage, Add Hardware, Add/Remove Programs, User Accounts, Notifications (fx-notify), System
         rows.update(applets)
         objects = {"Programs": "menu:programs", "Documents": "menu:documents", "Settings": "menu:settings", "Help": "menu:help",
                    "Run...": "menu:run", "Shut Down...": "menu:shutdown", "Control Panel": "menu:control-panel", "My Documents": "place:home",
                    "Add/Remove Programs": "settings:installer", "Display": "settings:display", "Mouse": "settings:mouse", "Keyboard": "settings:keyboard",
-                   "Sounds and Audio": "settings:sound", "Accessibility Options": "settings:accessibility", "Date and Time": "settings:date-time", "Task Manager": "program:tasks",
+                   "System Sounds": "settings:sound", "Accessibility Options": "settings:accessibility", "Date and Time": "settings:date-time", "Task Manager": "program:tasks",
                    "Keyboard Shortcuts": "settings:shortcuts", "Refresh": "action:refresh", "Properties": "action:properties",
-                   "Close    Alt+F4": "action:stop", "About CiukiOS": "menu:about"}
+                   "Close\\tAlt+F4": "action:stop", "About CiukiOS": "menu:about"}
         for label, obj in objects.items():
             self.assertEqual(rows[label], table[obj], label)
         for label in ("System Tools", "Accessories", "Games", "Developer"):   # program groups use the folder icon (Windows 98)
             self.assertEqual(rows[label], table["place:folder"], label)
         # G19: the icon argument may be a setting-dependent expression (My Documents, Recycle Bin): the default is the last literal.
-        icons = dict(re.findall(r'icon_add\(d,\s*"([^"]+)",\s*"[^"]*",\s*[^;]*?"([a-z-]+)"\s*,\s*SH_ACT_', shell))
+        icons = dict(re.findall(r'icon_add\(d,\s*(?:_\()?"([^"]+)"\)?,\s*"[^"]*",\s*[^;]*?"([a-z-]+)"\s*,\s*SH_ACT_', shell))
         # f2-42: three fixed icons precede the real Desktop folder entries.
         # f4-07: Pictures is an optional shortcut after those entries.
         self.assertEqual(set(icons) - {"Pictures"}, {"My Computer", "My Documents", "Recycle Bin", "Network Neighborhood"})
         if "Pictures" in icons:
             self.assertEqual(icons["Pictures"], table["place:folder"])
-            self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*"Pictures",\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
+            self.assertRegex(shell, r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"\),\s*"files",\s*path,\s*"folder"')   # G19: under the profile's Documents
         for label, obj in {"My Documents": "place:home", "Recycle Bin": "place:trash", "Network Neighborhood": "place:network"}.items():
             self.assertEqual(icons[label], table[obj], label)
-        self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : cat ? cat->tango : du_icon_file(e->name,0,0)', shell)
+        self.assertIn('e->meta.type==FM_DIR ? "folder" : strlen(e->name)>4 && fm_same_path(e->name+strlen(e->name)-4,".lnk") ? "emblem-symbolic-link" : e->meta.exec ? du_icon_file(e->name,0,1) : desk_document_icon(e->name,cat)', shell)
+        # fx-iconaudit: a document keeps its type's icon; only a type without one shows its default program's.
+        self.assertIn('return cat && type==du_icon_name("type:unknown") ? cat->tango : type;', shell)
         self.assertEqual(icons["My Computer"], "ciuki-computer")    # identity: Tango computer with the approved portrait
         # The shell draws only store sizes: menus and the taskbar 16, dialogs and Alt+Tab 32, desktop icons 48.
         self.assertIn("#define SH_DESKTOP_ICON 48", shell)
@@ -301,6 +315,24 @@ class IconStoreTests(unittest.TestCase):
         self.assertEqual(int(rows["portrait"]["portrait_bytes"]), 262144)
         self.assertIn("PASS lazy cache", out)
         print(out.strip())
+
+    def test_async_icon_storage_isolation(self):
+        binary=self.folder/'icons-async'
+        subprocess.run([*FLAGS,'-pthread','-I',str(ROOT/'apps/libdeskui'),
+                        '-I',str(ROOT/'src/kernel/include'),'-include',str(ROOT/'tests/host/desktop/replay_base.h'),
+                        str(ROOT/'tests/host/desktop/icons_async_test.c'),str(ROOT/'apps/libdeskui/icons.c'),
+                        '-Wl,--wrap=pread,--wrap=pthread_create','-o',str(binary)],check=True,env=self.env)
+        for mode in ('normal','fail'):
+            result=subprocess.run([str(binary),str(self.baseline),str(self.assets.portrait()),mode],
+                                  capture_output=True,text=True,env=self.env,timeout=15)
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            if mode=='normal':
+                rgba=self.icons.parse_store(self.data)['drive-optical'][48]
+                expected=2166136261
+                for i in range(0,len(rgba),4):
+                    for b in (rgba[i+2],rgba[i+1],rgba[i],rgba[i+3]): expected=((expected^b)*16777619)&0xffffffff
+                self.assertIn(f'hash={expected:08x}',result.stdout)
+            print(result.stdout.strip())
 
     def test_positional_read_boundaries(self):
         normal = self.harness("probe", "folder", 32)
@@ -406,6 +438,143 @@ def write_png(ppm, target):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) +
                        chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
+
+class StartupIconTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        from . import icon_assets
+        (ROOT / 'build/host').mkdir(parents=True, exist_ok=True)
+        cls.temp = tempfile.TemporaryDirectory(prefix='startup-icons-', dir=ROOT / 'build/host')
+        cls.folder = Path(cls.temp.name)
+        cls.atlas = cls.folder / 'startup.cia'
+        cls.icons = icon_assets.load('startup_icons', ROOT / 'apps/desktop/system_icons.py')
+        cls.data = cls.icons.startup_atlas()
+        cls.binary = cls.folder / 'probe'
+        # Match this repository runner's existing ASan/UBSan environment.
+        cls.env = dict(os.environ, TMPDIR=cls.temp.name, ASAN_OPTIONS='detect_leaks=0')
+        cls.flags = [f'-DDU_ICON_STORE_PATH="{icon_assets.store()}"',
+                     f'-DDU_ICON_PORTRAIT_PATH="{icon_assets.portrait()}"',
+                     f'-DDU_ICON_STARTUP_PATH="{cls.atlas}"']
+        subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+            '-fsanitize=address,undefined', '-fno-sanitize-recover=all', '-ffunction-sections', '-fdata-sections',
+            '-Wl,--gc-sections', '-include', str(ROOT / 'tests/host/desktop/replay_base.h'),
+            '-I', str(ROOT / 'src/kernel/include'), *cls.flags,
+            str(ROOT / 'tests/host/desktop/startup_icons_test.c'), str(ROOT / 'apps/libdeskui/icons.c'),
+            str(ROOT / 'tests/host/desktop/icon_io.c'), '-Wl,--wrap=pread',
+            '-o', str(cls.binary)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def probe(self, name, size, legacy=False, env=None):
+        result = subprocess.run([str(self.binary), name, str(size), *(['legacy'] if legacy else [])],
+            capture_output=True, text=True, env={**self.env, **(env or {})}, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        lines = result.stdout.splitlines()
+        return lines[0], dict(pair.split('=') for pair in lines[1].split())
+
+    def setUp(self):
+        self.atlas.write_bytes(self.data)
+
+    def test_exact_pixels_and_read_budget(self):
+        self.assertEqual(self.data, self.icons.startup_atlas())
+        count = struct.unpack_from('<I', self.data, 12)[0]
+        self.assertLessEqual(len(self.data), 256 * 1024)
+        for i in range(count):
+            name, size, _, _, _ = struct.unpack_from('<64sIIII', self.data, 32 + 80 * i)
+            name = name.split(b'\0')[0].decode()
+            with self.subTest(name=name, size=size):
+                actual, stats = self.probe(name, size)
+                expected, _ = self.probe(name, size, legacy=True)
+                self.assertEqual(actual, expected)
+                self.assertEqual((stats['reads'], stats['portrait'], stats['decoded']), ('3', '0', '0'))
+                self.assertEqual(int(stats['bytes']), len(self.data))
+                self.assertLessEqual(int(stats['heap']), 256 * 1024)
+        print(f'PASS startup atlas: {count} exact legacy images, {len(self.data)} bytes, three Linux reads, warm hits issue no I/O')
+
+    def test_guest_read_limit_and_miss_before_hit(self):
+        directory = struct.unpack_from('<I', self.data, 16)[0]
+        expected, _ = self.probe('ciuki', 16, legacy=True)
+        actual, stats = self.probe('ciuki', 16, env={'ICONS_IO_LIMIT': '65536'})
+        self.assertEqual(actual, expected)
+        self.assertEqual((stats['reads'], int(stats['bytes']), stats['portrait'], stats['decoded']),
+                         ('5', len(self.data), '0', '0'))
+        # Both an absent name and an absent size must avoid pixel allocation/I/O.
+        for name, size in (('applications-games', 32), ('folder', 48), ('places/folder', 16)):
+            with self.subTest(name=name, size=size):
+                expected, legacy = self.probe(name, size, legacy=True)
+                actual, miss = self.probe(name, size, env={'ICONS_IO_LIMIT': '65536'})
+                self.assertEqual(actual, expected)
+                overhead = 0 if '/' in name else directory
+                self.assertEqual(int(miss['bytes'])-int(legacy['bytes']), overhead)
+                self.assertEqual(int(miss['heap'])-int(legacy['heap']), overhead)
+                self.assertEqual(int(miss['reads'])-int(legacy['reads']), 0 if '/' in name else 2)
+                self.assertEqual(miss['fds'], legacy['fds'])
+        result = subprocess.run([str(self.binary), 'applications-games', '32'], capture_output=True, text=True,
+            env={**self.env, 'ICONS_IO_LIMIT': '65536', 'ICONS_NEXT_HIT': '1'}, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        lines = result.stdout.splitlines()
+        before = dict(pair.split('=') for pair in lines[1].split())
+        after = dict(pair.split('=') for pair in lines[2].split())
+        self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
+        self.assertEqual(int(after['reads'])-int(before['reads']), 3)
+        self.assertEqual(int(after['bytes'])-int(before['bytes']), len(self.data)-directory)
+        self.assertEqual(int(after['heap'])-int(before['heap']), len(self.data)-directory)
+        self.assertEqual(after['decoded'], before['decoded'])
+        result = subprocess.run([str(self.binary), 'applications-games', '32'], capture_output=True, text=True,
+            env={**self.env, 'ICONS_IO_LIMIT': '65536', 'ICONS_NEXT_HIT': '1', 'ICONS_REMOVE_ATLAS': '1'}, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        after = dict(pair.split('=') for pair in result.stdout.splitlines()[2].split())
+        self.assertEqual(after['next'], self.probe('ciuki', 16, legacy=True)[0])
+        self.assertEqual(after['portrait'], '262144')  # failed reopen uses original loader
+        print('PASS guest atlas: five 64 KiB-capped reads; misses retain only directory; later hit loads pixels once')
+
+    def test_missing_corrupt_and_uncached_fallbacks(self):
+        expected, _ = self.probe('ciuki', 16, legacy=True)
+        self.atlas.unlink()
+        self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        for offset, value in ((0, 0), (8, 2), (12, 129), (16, 0), (20, 0), (24, 1),
+                              (32 + 64, 65535), (32 + 68, 1), (32 + 76, 1)):
+            broken = bytearray(self.data)
+            struct.pack_into('<I', broken, offset, value)
+            self.atlas.write_bytes(broken)
+            self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        for data in (b'', self.data[:31], self.data[:-1], bytes(256 * 1024 + 1)):
+            self.atlas.write_bytes(data)
+            self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        for kind in ('unterminated', 'duplicate'):
+            broken = bytearray(self.data)
+            if kind == 'unterminated':
+                broken[32:96] = b'x' * 64
+            else:
+                broken[112:180] = broken[32:100]  # duplicate name/size, retain the next pixel offset
+            self.atlas.write_bytes(broken)
+            self.assertEqual(self.probe('ciuki', 16)[0], expected)
+        # A valid envelope with damaged pixels falls back for that image.
+        broken = bytearray(self.data)
+        name, size, offset, _, _ = struct.unpack_from('<64sIIII', broken, 32)
+        name = name.split(b'\0')[0].decode()
+        broken[offset] ^= 1
+        self.atlas.write_bytes(broken)
+        self.assertEqual(self.probe(name, size)[0], self.probe(name, size, legacy=True)[0])
+        self.atlas.write_bytes(self.data)
+        for name, size in (('folder', 48), ('places/folder', 16), ('applications-games', 32)):
+            self.assertEqual(self.probe(name, size)[0], self.probe(name, size, legacy=True)[0])
+        print('PASS startup atlas: missing, truncated, oversized, corrupt metadata/pixels and uncached icons use the original loader')
+
+    def test_short_interrupted_reads_and_payload_manifest(self):
+        expected, _ = self.probe('ciuki', 16)
+        actual, stats = self.probe('ciuki', 16, env={'ICONS_IO_LIMIT': '257', 'ICONS_IO_INTERRUPT': '1'})
+        self.assertEqual(actual, expected)
+        self.assertGreater(int(stats['reads']), 1)
+        files = self.icons.payloads()
+        self.assertEqual(files['startup.cia'], self.data)
+        self.assertEqual(set(files), set(self.icons.output_names()) | {'tango.cis'})
+        self.assertEqual(json.loads(files['MANIFEST.JSON'])['startup_sha256'], self.icons.sha(self.data))
+        print('PASS startup atlas: interrupted/short reads, image payload inclusion and manifest SHA-256')
+
 
 
 if __name__ == "__main__":

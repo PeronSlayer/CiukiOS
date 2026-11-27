@@ -4,10 +4,15 @@
 #include <ciuki/cpu.h>
 #include <ciuki/process.h>
 #include <ciuki/security.h>
+#include <ciuki/security_device.h>
 #include <ciuki/signal.h>
 
 extern int w32_thread_init(struct proc_thread *, bool) __attribute__((weak));
 extern void w32_thread_cleanup(struct proc_thread *) __attribute__((weak));
+/* f5-19b P1: Win16 host thread limit and the task's host record (proc/win32/win16.c). */
+extern bool w32_win16_host(const struct process *) __attribute__((weak));
+extern bool w32_win16_thread_limit(const struct process *) __attribute__((weak));
+extern void w32_win16_thread_created(struct proc_thread *) __attribute__((weak));
 
 static struct proc_thread *threads[CIUKI_THREAD_MAX];
 static uint32_t next_tid = 1;
@@ -97,6 +102,104 @@ static int allocate_stack(struct proc_thread *t, bool main)
     return 0;
 }
 
+/* fx-threadprio: classes the system gives a thread (the session
+ * compositor's P_INTERACTIVE from proc_compositor_class, device and high
+ * service classes) are not POSIX priorities: the calls never change them.
+ * A TIME_CRITICAL step set through the API is P_INTERACTIVE with a
+ * configured level, so it stays adjustable. */
+static bool priority_system_class(const struct task *task)
+{
+    return task->prio == P_DEVICE || task->prio == P_HIGH ||
+        (task->prio == P_INTERACTIVE && !task->configured_priority);
+}
+
+/* Record the thread's nice value and give its task the class and level of
+ * the shared table (priority.c), as SetThreadPriority does for a Win32
+ * thread of a NORMAL_PRIORITY_CLASS process. */
+int proc_priority_thread_apply(struct proc_thread *t, int nice_value)
+{
+    int relative;
+    if (!proc_priority_nice_step(nice_value, &relative)) return -EINVAL;
+    int level = proc_priority_win32(0x20, relative, false);
+    if (level < 0) return level;
+    t->nice = (int8_t)nice_value;
+    if (t->task && !priority_system_class(t->task))
+        task_set_base(t->task, proc_priority_kind(0x20, relative), (unsigned)level);
+    return 0;
+}
+
+/* Call 104 (abi.h CIUKI_SYS_PRIORITY). Order: arguments (EINVAL), the
+ * caller's personality (EPERM), the target (ESRCH, then EPERM), then the
+ * privilege for a raise (EACCES). GET of another native process is public
+ * (getpriority reads any process); SET follows the kill/terminate rule:
+ * same user or administrator, SYSTEM processes only for SYSTEM, never PID 1. */
+int proc_priority_call(struct process *caller, uint32_t operation, uint32_t scope, uint32_t id,
+                       uint32_t encoding, int32_t value)
+{
+    if (operation == CIUKI_PRIORITY_FRAME) {
+        /* fx-animsmooth (abi.h): the compositor's frame boost. Only its own
+         * thread, which the system put in the compositor class (supervisor.c,
+         * proc_compositor_class); never a thread a priority call configured. */
+        if (scope != CIUKI_PRIORITY_THREAD || id || encoding || value < 0 || (uint32_t)value > CIUKI_PRIORITY_FRAME_MAX_MS)
+            return -EINVAL;
+        if (caller->personality != PROC_NATIVE) return -EPERM;
+        struct proc_thread *self = proc_thread_for(g_current);
+        if (!self || self->process != caller || !self->task || self->task->prio != P_INTERACTIVE ||
+            self->task->configured_priority)
+            return -EPERM;
+        task_frame_boost(self->task, (unsigned)value);
+        return 0;
+    }
+    if (operation > CIUKI_PRIORITY_SET || scope > CIUKI_PRIORITY_THREAD || encoding > CIUKI_PRIORITY_STEP ||
+        (operation == CIUKI_PRIORITY_GET && value))
+        return -EINVAL;
+    int nice_value = 0;
+    if (operation == CIUKI_PRIORITY_SET) {
+        if (encoding == CIUKI_PRIORITY_STEP) {
+            int step;
+            if (!proc_priority_snap(value, &step) || !proc_priority_step_nice(step, &nice_value))
+                return -EINVAL;
+        } else if (value < CIUKI_NICE_MIN || value > CIUKI_NICE_MAX) {
+            return -EINVAL;
+        } else {
+            nice_value = value;
+        }
+    }
+    if (caller->personality != PROC_NATIVE) return -EPERM; /* SetThreadPriority/SetPriorityClass */
+    struct process *target = caller;
+    struct proc_thread *thread = 0;
+    if (scope == CIUKI_PRIORITY_THREAD) {
+        thread = id ? proc_thread_find(caller, id) : proc_thread_for(g_current);
+        if (!thread || thread->process != caller) return -ESRCH;
+    } else if (id && id != caller->pid) {
+        target = proc_find(id);
+        if (!target || target->state != PROC_LIVE) return -ESRCH;
+        if (target->personality != PROC_NATIVE) return -EPERM;
+        if (operation == CIUKI_PRIORITY_SET &&
+            (id == 1 || !security_process_live(caller) ||
+             (security_system(target) && !security_device_system(caller)) ||
+             (!security_same(caller, target) && !security_device_admin(caller))))
+            return -EPERM;
+    }
+    if (operation == CIUKI_PRIORITY_GET) {
+        int current = thread ? thread->nice : target->nice, step = 0;
+        if (encoding == CIUKI_PRIORITY_STEP && proc_priority_nice_step(current, &step)) current = step;
+        return current + CIUKI_PRIORITY_GET_BIAS;
+    }
+    /* Windows (SeIncreaseBasePriorityPrivilege) and Unix (CAP_SYS_NICE) both
+     * reserve raises; any value at or below normal is free. */
+    if (nice_value < 0 && !security_device_admin(caller)) return -EACCES;
+    if (thread) {
+        if (thread->task && priority_system_class(thread->task)) return -EPERM;
+        return proc_priority_thread_apply(thread, nice_value);
+    }
+    target->nice = (int8_t)nice_value;
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+        if (threads[i] && threads[i]->process == target)
+            proc_priority_thread_apply(threads[i], nice_value);
+    return 0;
+}
+
 int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
                         uint32_t trampoline, uint32_t stack_bytes, uint32_t flags,
                         uint64_t mask, bool main, struct proc_thread **out)
@@ -105,7 +208,11 @@ int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
     unsigned slot = 0;
     while (slot < CIUKI_THREAD_MAX && threads[slot])
         slot++;
-    if (slot == CIUKI_THREAD_MAX || p->threads == CIUKI_PROCESS_THREAD_MAX || next_tid > CIUKI_ID_MAX)
+    /* f5-19b P1: a Win16 host may hold W32_WIN16_THREADS_MAX threads (one per
+     * task plus its own); every other process keeps CIUKI_PROCESS_THREAD_MAX. */
+    bool win16_host = w32_win16_host && w32_win16_host(p);
+    if (slot == CIUKI_THREAD_MAX || next_tid > CIUKI_ID_MAX ||
+        (win16_host ? w32_win16_thread_limit(p) : p->threads == CIUKI_PROCESS_THREAD_MAX))
         return -EAGAIN;
     struct proc_thread *t = kzalloc(sizeof(*t));
     if (!t)
@@ -133,6 +240,15 @@ int proc_thread_prepare(struct process *p, uint32_t entry, uint32_t argument,
     }
     if (!err && !(t->task = task_create_native(p, entry, esp)))
         err = -ENOMEM;
+    if (!err && p->personality != PROC_WIN32) {
+        /* fx-threadprio: a new thread starts at its creator's nice value
+         * (Linux/NPTL inherits the creating thread's nice); a main thread
+         * at its process's (inherited from a lower-priority parent). */
+        struct proc_thread *creator = main ? 0 : proc_thread_for(g_current);
+        int nice_value = creator && creator->process == p ? creator->nice : p->nice;
+        if (nice_value) proc_priority_thread_apply(t, nice_value);
+    }
+    if (!err && win16_host) w32_win16_thread_created(t);
     if (err) {
         proc_thread_discard(t);
         return err;
@@ -147,6 +263,22 @@ void proc_share_group(struct process *p)
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
         if (threads[i] && threads[i]->process == p && threads[i]->task)
             task_set_share_group(threads[i]->task, true);
+}
+
+/* fx-t23desk: f1-98 measured and tuned the scheduler with the desktop's
+ * compositor at P_INTERACTIVE (SCHED_FOREGROUND, 9), the class the interim
+ * desktop gets from supervisor.c. The logon session's desktop
+ * (sec-k01, proc_security_launch_prepare) kept P_NORMAL (7), below every
+ * focused application (7+2 foreground) and its input boost (11): on the
+ * trial machine `[cpu] task=desktop#47 class=2 base=7` beside
+ * `files#121 base=9`, and interactive_pm=0 in every window the desktop
+ * worked. Only the threads present at launch (the input/compositor
+ * thread) change; the desktop's later workers stay P_NORMAL. */
+void proc_compositor_class(struct process *p)
+{
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+        if (threads[i] && threads[i]->process == p && threads[i]->task)
+            task_set_class(threads[i]->task, P_INTERACTIVE);
 }
 
 void proc_thread_discard(struct proc_thread *t)

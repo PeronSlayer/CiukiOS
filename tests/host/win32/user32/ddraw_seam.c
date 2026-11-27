@@ -43,6 +43,9 @@ struct seam_hooks {
   DWORD (*lease_token)(void);
   uintptr_t (*cover)(void);
   uint32_t (*pixel)(uintptr_t hwnd, int x, int y);
+  void (*mode_prepare)(void);
+  void (*alttab_leave)(int keep);
+  void (*alttab_back)(int keep);
 };
 static DD *primary(DD *d, DWORD back) {
   DDDESC2 desc = {0};
@@ -70,6 +73,19 @@ static void paint(DD *s, uint32_t value, DWORD bytes_per_pixel) {
   CHECK(UNLOCK(s, 0) == 0);
 }
 static volatile int ticking;
+void *host_ddraw_keep_exclusive(uintptr_t hwnd) {
+  DD *d=0;CHECK(!DirectDrawCreateEx(0,(void **)&d,&dd_iids[3],0));
+  CHECK(!COOP(d,hwnd,DDSCL_EXCLUSIVE|DDSCL_FULLSCREEN));
+  CHECK(!SETMODE(d,640,480,16));return d;
+}
+void host_ddraw_replace_destroyed(void *old,uintptr_t hwnd) {
+  DD *d=host_ddraw_keep_exclusive(hwnd),*previous=old;
+  struct dd_device *retired=previous->owner;
+  CHECK(!(retired->coop&DDSCL_EXCLUSIVE) && !retired->mode_set);
+  CHECK(!RELEASE(previous) && !RELEASE(d));
+  w32_ddraw_process_exit();
+  puts("PASS fx-t23lease DirectDraw: destroyed exclusive window cannot block the next object");
+}
 static void *tick_worker(void *unused) {
   (void)unused;
   /* The pacing worker: polls USER's cached lease through dd_sync. */
@@ -79,10 +95,22 @@ static void *tick_worker(void *unused) {
   return 0;
 }
 void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
+  extern BOOL API IsWindowVisible(uintptr_t);
   DWORD token = 0, generation = 0, refused = 0;
   DD *d = 0;
   CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  /* Half-Life's hidden launcher: default exclusive mode shows/activates
+   * it, whereas NOWINDOWCHANGES leaves the caller responsible for that. */
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | DDSCL_NOWINDOWCHANGES) == 0);
+  CHECK(!IsWindowVisible(hwnd));
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
   CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(IsWindowVisible(hwnd));
+  h->mode_prepare();
+  CHECK(SETMODE(d, 640, 480, 16) == 0);
+  puts("PASS fx-hlmode DirectDraw SetDisplayMode: delayed prepare and answered timeout retries through production USER");
+  CHECK(h->lease_token());
+  CHECK(METHOD(d,19,DDRESULT (*)(DD *))(d)==0); /* RestoreDisplayMode */
   /* SetDisplayMode leases through w32_user_display_lease on this thread. */
   CHECK(SETMODE(d, 320, 200, 8) == 0);
   DWORD first = h->lease_token();
@@ -156,4 +184,322 @@ void host_ddraw_seam(uintptr_t hwnd, const struct seam_hooks *h) {
   printf("TRACE ddraw on USER seam: exclusive lease, flip frames with USER "
          "token, lock-free pacing worker, deactivation loss, same-mode regrant "
          "and Restore, windowed clip list and GDI publication\n");
+}
+/* fx-hlfix: Half-Life's software renderer (sw.dll) in full screen, as on
+ * Windows 98: exclusive cooperative level, the chosen mode, a primary with
+ * one back buffer, then Lock/write/Unlock of the back buffer and
+ * Flip(DDFLIP_WAIT) per frame. Every frame reaches the lease with the
+ * current token through the kernel's own record validator (the USER
+ * fixture's display gate), at 640x480x16, 800x600x16 and 800x600x32. */
+void host_ddraw_hl(uintptr_t hwnd, const struct seam_hooks *h, DWORD width, DWORD height,
+                   DWORD bpp) {
+  DWORD token = 0, generation = 0, refused = 0, refused_before = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, width, height, bpp) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  DDDESC2 desc = {0};
+  desc.old.size = sizeof(desc);
+  CHECK(LOCK(back, 0, &desc.old, DDLOCK_WAIT) == 0);
+  CHECK(desc.old.width == width && desc.old.height == height);
+  CHECK(UNLOCK(back, 0) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused_before);
+  for (unsigned i = 0; i < 10; i++) {
+    paint(back, 0x00102030u + i, bpp / 8);
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  }
+  CHECK(h->frames(&token, &generation, &refused) == frames + 10 &&
+        token == h->lease_token() && refused == refused_before);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  printf("TRACE fx-hlfix DirectDraw software renderer %ux%ux%u: exclusive mode, flip chain, "
+         "10 frames with the lease token, no refusal\n",
+         (unsigned)width, (unsigned)height, (unsigned)bpp);
+}
+/* fx-hlplay round 2: with the ddraw-555 shim the 16-bit primary is RGB555
+ * and every Flip converts it into an RGB565 frame for the lease. That frame
+ * was allocated and released per Flip (a W32_VM_ALLOC, its demand-zero
+ * faults and a W32_VM_FREE on CiukiOS); it is now kept between frames. */
+void host_ddraw_hl555(uintptr_t hwnd, const struct seam_hooks *h) {
+  extern void host_shim_mask(uint32_t);           /* tests/host/win32/ddraw/shim.c */
+  extern unsigned long host_service_allocations; /* gdi_host.c */
+  host_shim_mask(1u << 1); /* W32_SHIM_BIT(W32_SH_DDRAW_555): ciuki/w32_diagnostics.h clashes with unistd.h here */
+  DWORD token = 0, generation = 0, refused = 0, refused_before = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 16) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused_before);
+  paint(back, 0x7c00, 2);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0); /* the first conversion frame */
+  unsigned long allocations = host_service_allocations;
+  for (unsigned i = 0; i < 10; i++) {
+    paint(back, 0x0400u + i, 2);
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  }
+  CHECK(host_service_allocations == allocations);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 11 &&
+        token == h->lease_token() && refused == refused_before);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  host_shim_mask(0);
+  printf("TRACE fx-hlplay round 2 DirectDraw RGB555 primary: 10 flips converted to RGB565 with "
+         "no allocation per frame\n");
+}
+/* fx-hlplay round 4: a 640x480x16 mode leased in its own 5:5:5 layout (the
+ * desktop's lease event says XRGB1555). The primary and its flip chain have
+ * the mode's masks (7C00h/3E0h/1Fh), as on a Windows 98 5:5:5 mode, and
+ * GetDisplayMode reports them; every Flip submits the front buffer itself:
+ * no conversion frame, no allocation. FRAME_ADDRESS is the fixture's last
+ * FRAME record address. */
+void host_ddraw_native555(uintptr_t hwnd, const struct seam_hooks *h, DWORD (*frame_address)(void)) {
+  extern unsigned long host_service_allocations; /* gdi_host.c */
+  DWORD token = 0, generation = 0, refused = 0, refused_before = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 16) == 0);
+  DDDESC2 mode = {0};
+  mode.old.size = sizeof(mode);
+  CHECK(METHOD(d, 12, DDRESULT (*)(DD *, DDDESC *))(d, &mode.old) == 0);
+  CHECK(mode.old.pixel.bits == 16 && mode.old.pixel.red == 0x7c00 && mode.old.pixel.green == 0x3e0 &&
+        mode.old.pixel.blue == 0x1f);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  DDDESC2 lock = {0};
+  lock.old.size = sizeof(lock);
+  CHECK(LOCK(p, 0, &lock.old, DDLOCK_WAIT) == 0);
+  uintptr_t front_bits = (uintptr_t)lock.old.pixels;
+  CHECK(lock.old.pixel.red == 0x7c00 && lock.old.pixel.green == 0x3e0 && lock.old.pixel.blue == 0x1f);
+  CHECK(UNLOCK(p, 0) == 0);
+  CHECK(LOCK(back, 0, &lock.old, DDLOCK_WAIT) == 0);
+  uintptr_t back_bits = (uintptr_t)lock.old.pixels;
+  CHECK(lock.old.pixel.red == 0x7c00 && UNLOCK(back, 0) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused_before);
+  paint(back, 0x7c00, 2);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  unsigned long allocations = host_service_allocations;
+  for (unsigned i = 0; i < 10; i++) {
+    paint(back, 0x0400u + i, 2);
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+    DWORD at = frame_address();
+    CHECK(at == (DWORD)front_bits || at == (DWORD)back_bits); /* the surface itself */
+  }
+  CHECK(host_service_allocations == allocations);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 11 &&
+        token == h->lease_token() && refused == refused_before);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(COOP(d, hwnd, DDSCL_NORMAL) == 0);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  printf("TRACE fx-hlplay round 4 DirectDraw on a 5:5:5 lease: primary and GetDisplayMode report "
+         "7C00/3E0/1F, 10 flips submit the surface itself (no conversion, no allocation)\n");
+}
+/* fx-alttab: StarCraft / Worms Armageddon in full screen (exclusive level,
+ * SetDisplayMode, a primary with one back buffer, Flip), then Alt+Tab as the
+ * production desktop sends it and the taskbar button. DirectDraw's side:
+ * the surfaces are lost while the program is inactive (Restore refused),
+ * restored once it is active again, and the next Flip presents with the new
+ * token. With DDSCL_NOWINDOWCHANGES USER's lease request says KEEP_WINDOW
+ * (the hooks check the request and what the window saw). */
+void host_ddraw_alttab(uintptr_t hwnd, const struct seam_hooks *h, int keep) {
+  extern BOOL API IsWindowVisible(uintptr_t);
+  DWORD token = 0, generation = 0, refused = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN | (keep ? DDSCL_NOWINDOWCHANGES : 0)) == 0);
+  CHECK(IsWindowVisible(hwnd));
+  CHECK(SETMODE(d, 320, 200, 8) == 0);
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  paint(back, 0x44, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  DWORD first = h->lease_token();
+  h->alttab_leave(keep);
+  CHECK(LOST(p) == DDERR_SURFACELOST && LOST(back) == DDERR_SURFACELOST);
+  CHECK(RESTORE(p) == DDERR_NOEXCLUSIVEMODE);
+  h->alttab_back(keep);
+  CHECK(h->lease_token() != first);
+  CHECK(RESTORE(p) == 0 && LOST(back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused);
+  paint(back, 0x55, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 1 &&
+        token == h->lease_token() && !refused);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}
+/* fx-alttab round 2: Worms Armageddon's shape with fx-wormsplay's window
+ * sizing. The cooperative window is a WS_POPUP of the 1024x768 desktop;
+ * SetDisplayMode(640, 480, 8) leaves it 0,0-640,480 (Wine 10.0 ddraw.c
+ * device_parent_mode_changed). Alt+Tab minimises it with its rectangle
+ * kept; the taskbar button gives it back at 0,0 640x480, the mode's size,
+ * never the desktop's: Wine 10.0 wined3d swapchain.c
+ * wined3d_swapchain_activate places it at the output's origin with the
+ * back buffer's size, then sets the mode again (whose WM_DISPLAYCHANGE
+ * places it at the mode's rectangle). After the return Restore succeeds,
+ * Flip presents with the regranted token and a SetDisplayMode to the same
+ * mode leaves the window alone. RECTS receives the window rectangle after
+ * SetDisplayMode, while minimised and after the return. */
+void host_ddraw_alttab_worms(uintptr_t hwnd, const struct seam_hooks *h, RECT rects[3]) {
+  extern BOOL API GetWindowRect(uintptr_t, RECT *);
+  extern BOOL API IsWindowVisible(uintptr_t);
+  extern BOOL API IsIconic(uintptr_t);
+  DWORD token = 0, generation = 0, refused = 0;
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  CHECK(GetWindowRect(hwnd, &rects[0]));
+  DD *p = primary(d, 1), *back = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  paint(back, 0x44, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  DWORD first = h->lease_token();
+  h->alttab_leave(0);
+  CHECK(IsIconic(hwnd) && GetWindowRect(hwnd, &rects[1]));
+  CHECK(LOST(p) == DDERR_SURFACELOST && RESTORE(p) == DDERR_NOEXCLUSIVEMODE);
+  h->alttab_back(0);
+  CHECK(!IsIconic(hwnd) && IsWindowVisible(hwnd) && GetWindowRect(hwnd, &rects[2]));
+  CHECK(h->lease_token() != first);
+  CHECK(RESTORE(p) == 0 && LOST(back) == 0);
+  DWORD frames = h->frames(&token, &generation, &refused);
+  paint(back, 0x55, 1);
+  CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+  CHECK(h->frames(&token, &generation, &refused) == frames + 1 && token == h->lease_token() && !refused);
+  RELEASE(back);
+  RELEASE(p);
+  /* A program that sets its mode again after the return (no surfaces held):
+   * the window already covers it and is left alone. */
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  RECT again;
+  CHECK(GetWindowRect(hwnd, &again) && again.left == rects[2].left && again.top == rects[2].top &&
+        again.right == rects[2].right && again.bottom == rects[2].bottom);
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+}
+/* fx-wormsplay: Worms Armageddon's DirectX2D.dll (wa.exe 483CC0h,
+ * _reDisplayOpenVideo(640, 480, 8, ...)) takes the exclusive full-screen
+ * level on the program's WAGame frame, a WS_POPUP sized to the 1024x768
+ * desktop, then sets 640x480x8. Windows' DirectDraw leaves that window the
+ * size of the new mode (Wine 10.0 dlls/ddraw/tests/ddraw1.c
+ * test_coop_level_mode_set, run on Windows: GetWindowRect(window) is the new
+ * mode right after SetDisplayMode). The object stays exclusive for the
+ * caller's front-end checks; host_ddraw_worms_end releases it. */
+void *host_ddraw_worms(uintptr_t hwnd, RECT *after) {
+  extern BOOL API GetWindowRect(uintptr_t, RECT *);
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  CHECK(GetWindowRect(hwnd, after));
+  /* A second SetDisplayMode to the same mode leaves the window alone. */
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  return d;
+}
+/* fx-wormsmatch: DirectX2D.dll's presentation as the front end uses it
+ * (trial upd12r): an exclusive 640x480x8 primary with one back buffer and a
+ * palette on both, every frame drawn into the back buffer (DXMfc's renderer,
+ * reBitmapBlitToLFB, GDI text through GetDC on the back buffer) and shown by
+ * Flip(DDFLIP_WAIT) (reDisplaySwapBuffers, 100019C0h), a palette fade step
+ * every fourth frame (CDxPalette::StepFade); once, a write to the front
+ * buffer between two Flips. The [ddraw] lease-frames records follow.
+ * fx-wormsmatch round 2: after each Flip the fixture does what the pacing
+ * worker does when a record window ends (dd_frames_take, then the line to
+ * the log); TOTALS sums the records: [0] lines, [1] flips, [2] frames,
+ * [3] palette_sets, [4] dac_loads, [5] front_locks, [6] ticks. */
+static DWORD frames_field(const char *line, const char *key) {
+  const char *at = strstr(line, key);
+  return at ? (DWORD)strtoul(at + strlen(key), 0, 10) : 0;
+}
+static void frames_take(DWORD *totals) {
+  char line[240]; /* CIUKI_DEBUG_WRITE_MAX, the line the worker writes */
+  DWORD n;
+  while ((n = dd_frames_take(line, sizeof(line)))) {
+    printf("%.*s\n", (int)n, line);
+    static const char *const keys[] = {" flips=", " frames=", " palette_sets=", " dac_loads=", " front_locks=",
+                                       " ticks="};
+    totals[0]++;
+    for (unsigned k = 0; k < 6; k++)
+      totals[k + 1] += frames_field(line, keys[k]);
+  }
+}
+DWORD host_ddraw_worms_frames(uintptr_t hwnd, DWORD frames, DWORD *totals) {
+  DD *d = 0;
+  CHECK(DirectDrawCreateEx(0, (void **)&d, &dd_iids[3], 0) == 0);
+  CHECK(COOP(d, hwnd, DDSCL_EXCLUSIVE | DDSCL_FULLSCREEN) == 0);
+  CHECK(SETMODE(d, 640, 480, 8) == 0);
+  DD *p = primary(d, 1), *back = 0, *pal = 0;
+  DWORD caps = DDSCAPS_BACKBUFFER;
+  CHECK(ATTACHED(p, &caps, &back) == 0);
+  PALETTEENTRY entries[256];
+  for (unsigned i = 0; i < 256; i++)
+    entries[i] = (PALETTEENTRY){(uint8_t)i, (uint8_t)i, (uint8_t)i, 0};
+  CHECK(METHOD(d, 5, DDRESULT (*)(DD *, DWORD, PALETTEENTRY *, DD **, void *))(d, 0x44, entries, &pal, 0) == 0);
+  CHECK(METHOD(p, 31, DDRESULT (*)(DD *, DD *))(p, pal) == 0);
+  CHECK(METHOD(back, 31, DDRESULT (*)(DD *, DD *))(back, pal) == 0);
+  DWORD flips = 0;
+  for (DWORD f = 0; f < frames; f++) {
+    DDDESC2 lock = {0};
+    lock.old.size = sizeof(lock);
+    CHECK(LOCK(back, 0, &lock.old, DDLOCK_WAIT) == 0);
+    for (DWORD y = 0; y < lock.old.height; y++)
+      memset((uint8_t *)lock.old.pixels + y * lock.old.pitch, (int)(f & 255), lock.old.width);
+    CHECK(UNLOCK(back, 0) == 0);
+    HDC dc = 0;
+    CHECK(METHOD(back, 17, DDRESULT (*)(DD *, HDC *))(back, &dc) == 0 && dc);
+    CHECK(METHOD(back, 26, DDRESULT (*)(DD *, HDC))(back, dc) == 0);
+    if (!(f % 4)) {
+      entries[1].peRed = (uint8_t)(f * 4);
+      CHECK(METHOD(pal, 6, DDRESULT (*)(DD *, DWORD, DWORD, DWORD, PALETTEENTRY *))(pal, 0, 1, 1, &entries[1]) == 0);
+    }
+    CHECK(FLIP(p, 0, DDFLIP_WAIT) == 0);
+    flips++;
+    if (f == frames / 2) { /* a write to the front buffer between two Flips */
+      DDDESC2 front = {0};
+      front.old.size = sizeof(front);
+      CHECK(LOCK(p, 0, &front.old, DDLOCK_WAIT) == 0);
+      *(uint8_t *)front.old.pixels = 7;
+      CHECK(UNLOCK(p, 0) == 0);
+    }
+    frames_take(totals);
+  }
+  /* The last window, as the worker writes it once it ends (each clock read
+   * of this fixture is 20 ms later). */
+  DWORD lines = totals[0];
+  for (unsigned i = 0; i < 200 && totals[0] == lines; i++)
+    frames_take(totals);
+  CHECK(totals[0] == lines + 1);
+  RELEASE(pal);
+  RELEASE(back);
+  RELEASE(p);
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
+  return flips;
+}
+void host_ddraw_worms_end(void *p) {
+  DD *d = p;
+  CHECK(METHOD(d, 19, DDRESULT (*)(DD *))(d) == 0); /* RestoreDisplayMode */
+  CHECK(!RELEASE(d));
+  w32_ddraw_process_exit();
 }

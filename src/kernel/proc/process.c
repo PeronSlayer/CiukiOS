@@ -2,12 +2,16 @@
  * task has switched away. Only the small process record survives as zombie.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include "../probes/play_observer.h"
+#pragma weak play_runtime_stopping
 #include <ciuki/cpu.h>
 #include <ciuki/process.h>
 #include <ciuki/security.h>
 #include <ciuki/signal.h>
+#pragma weak proc_signal_init
 #include "fd_storage.h"
 #include <ciuki/supervisor.h>
+#pragma weak klog /* fx-shutdownfix supervisor records; host harnesses may link no log sink */
 
 extern void w32_process_cleanup(struct process *) __attribute__((weak));
 extern void w32_process_died(struct process *) __attribute__((weak));
@@ -71,9 +75,16 @@ void proc_snapshot(struct proc_ledger *out)
     }
 }
 
+/* fx-reboot-busy (proc/power_end.c): while an orderly REBOOT/OFF ends the
+ * programs, no new process starts (a respawned desktop, service or remote
+ * session would reopen the files the storage flush waits for). */
+extern bool power_spawn_refused(void) __attribute__((weak));
+extern bool vfs_update_blocked(void) __attribute__((weak));
 int proc_prepare(struct process *parent, struct process **out)
 {
     if (!security_process_live(parent)) return -EACCES;
+    if (power_spawn_refused && power_spawn_refused()) return -EBUSY;
+    if (vfs_update_blocked && vfs_update_blocked()) return -EBUSY;
     unsigned slot = 1;
     while (slot < CIUKI_PROCESS_MAX && processes[slot])
         slot++;
@@ -86,7 +97,14 @@ int proc_prepare(struct process *parent, struct process **out)
     p->pid = next_pid++;
     p->ppid = parent->pid;
     p->pgid = parent->pgid;
+    /* fx-b2acc: the creation-time ancestry, kept when the creator ends. */
+    p->creators[0] = parent->pid;
+    for (unsigned i = 1; i < CIUKI_PROC_CREATORS; i++) p->creators[i] = parent->creators[i - 1];
     p->state = PROC_PREPARING;
+    /* fx-threadprio: a child starts at a lowered parent's nice (Unix
+     * inherits nice; CreateProcess inherits an idle parent class), never
+     * at a raised one: a spawn does not carry the parent's privilege. */
+    p->nice = parent->nice > 0 ? parent->nice : 0;
     processes[slot] = p;                /* private reservation, not findable */
     kwait_init(&p->changed);
     int credential_error = security_process_prepare(p, parent);
@@ -178,6 +196,69 @@ void proc_set_name(struct process *p, const char *path)
     }
 }
 
+static bool update_fold_component(const char *path,const char *name)
+{
+    if(!name[0])return false;
+    for(const char *s=path;*s;s++) if(s==path || s[-1]=='/' || s[-1]=='\\') {
+        unsigned i=0;
+        while(name[i] && s[i] && s[i]!='/' && s[i]!='\\') {
+            char a=s[i],b=name[i]; if(a>='A' && a<='Z')a+=32; if(b>='A' && b<='Z')b+=32;
+            if(a!=b)break; i++;
+        }
+        if(!name[i] && (!s[i] || s[i]=='/' || s[i]=='\\' || i==CIUKI_PROC_NAME_MAX-1))return true;
+    }
+    return false;
+}
+struct proc_update_image { struct proc_update_image *next; char name[160]; };
+/* Called before the Win32 loader opens a DLL source. Keep the basename
+ * until process exit, including a DLL later unloaded: process shutdown is
+ * the safe boundary for a mutually dependent set of libraries. */
+void proc_update_image_used(struct process *p,const char *path)
+{
+    const char *base=path;
+    for(const char *q=path;*q;q++)if(*q=='/' || *q=='\\')base=q+1;
+    size_t n=strlen(base); if(!n)return;
+    unsigned count=0;
+    for(struct proc_update_image *im=p->update_images;im;im=im->next) {
+        if(update_fold_component(base,im->name))return;
+        count++;
+    }
+    if(n>=160 || count>=256) { p->update_images_unknown=true;return; }
+    struct proc_update_image *im=kzalloc(sizeof(*im));
+    if(!im) { p->update_images_unknown=true;return; }
+    memcpy(im->name,base,n+1);im->next=p->update_images;p->update_images=im;
+}
+static bool process_uses_update(const struct process *p,const char *path)
+{
+    if(p->state==PROC_ZOMBIE)return false;
+    bool loaded=false;
+    for(struct proc_update_image *im=p->update_images;im;im=im->next)
+        if(update_fold_component(path,im->name)) { loaded=true;break; }
+    return p->state==PROC_PREPARING || update_fold_component(path,p->name) || loaded ||
+           (p->update_images_unknown && p->personality==PROC_WIN32);
+}
+int proc_update_holders(const char *path,char names[256])
+{
+    names[0]=0;size_t at=0;int result=0;
+    for(unsigned i=0;i<CIUKI_PROCESS_MAX;i++) {
+        struct process *p=processes[i];
+        if(!p || !process_uses_update(p,path))continue;
+        result=-EBUSY;
+        const char *name=p->name[0] ? p->name : "Program starting";
+        size_t n=strlen(name);
+        if(at+n+3>=256)break; /* retry shows remaining holders after these close */
+        if(at){names[at++]=';';names[at++]=' ';}
+        memcpy(names+at,name,n+1);at+=n;
+    }
+    return result;
+}
+/* Single-owner observer kept for process/lifecycle harnesses. */
+int proc_update_holder(const char *path,char name[32])
+{
+    char names[256];int e=proc_update_holders(path,names);unsigned n=0;
+    while(n<31 && names[n] && names[n]!=';'){name[n]=names[n];n++;}name[n]=0;return e;
+}
+
 /* Consistent copy of published processes in ascending PID order (PID
  * allocation is monotonic, so slot order is not). Only timer-owned counters
  * need an IRQ snapshot. Sorting and record construction have no scheduling
@@ -267,16 +348,9 @@ void proc_interrupt(struct proc_thread *t)
     irq_restore(flags);
 }
 
-void proc_stop(struct process *p, int raw_code, uint32_t signal)
+static unsigned stop_threads(struct process *p, int raw_code)
 {
-    if (p == &supervisor || p->state == PROC_STOPPING || p->state == PROC_ZOMBIE)
-        return;
-    if(w32_process_stopping)w32_process_stopping(p,signal);
-    p->state = PROC_STOPPING;            /* no new syscall/creation can publish */
-    security_process_stopping(p);
-    if (net_fd_changed) net_fd_changed(0, 0);
-    p->raw_exit = raw_code;
-    p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
+    unsigned in_call = 0;
     for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
         struct proc_thread *t = proc_thread_slot(i);
         if (t && t->process == p && t->task && t->task != g_current) {
@@ -285,6 +359,7 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
                  * mutex. Let it unwind/drain; the trap boundary cannot return
                  * it to user mode once STOPPING is set. Never destroy a held
                  * kernel mutex by killing its owner's suspended C stack. */
+                in_call++;
                 ww_interrupt(&t->word_wait, -ECANCELED);
                 if (t->task->state == T_BLOCKED) {
                     t->task->wake_tick = 0;
@@ -295,7 +370,33 @@ void proc_stop(struct process *p, int raw_code, uint32_t signal)
             }
         }
     }
+    return in_call;
+}
+void proc_stop(struct process *p, int raw_code, uint32_t signal)
+{
+    if (p == &supervisor || p->state == PROC_STOPPING || p->state == PROC_ZOMBIE)
+        return;
+    if(w32_process_stopping)w32_process_stopping(p,signal);
+    p->state = PROC_STOPPING;            /* no new syscall/creation can publish */
+    p->raw_exit = raw_code;
+    p->status = signal ? (int32_t)(signal & 0x7f) : (raw_code & 0xff) << 8;
+    security_process_stopping(p);
+    if (net_fd_changed) net_fd_changed(0, 0);
+    if (play_runtime_stopping) play_runtime_stopping(p);
+    stop_threads(p, raw_code);
     proc_notify();
+}
+/* fx-sessionr3: a session end's kill step (security.c session_overdue)
+ * finds its members already STOPPING (END_BEGIN stopped them), where
+ * proc_stop returns at once. Repeat the interruption for the threads still
+ * inside a kernel call: a wake-up that arrived before the thread blocked
+ * again is otherwise lost for good. Returns the threads still in a call. */
+unsigned proc_stop_reinterrupt(struct process *p)
+{
+    if (!p || p == &supervisor || p->state != PROC_STOPPING) return 0;
+    unsigned in_call = stop_threads(p, p->raw_exit);
+    proc_notify();
+    return in_call;
 }
 
 bool proc_task_exiting(struct task *task, int code)
@@ -333,13 +434,24 @@ bool proc_task_exiting(struct task *task, int code)
     return true;                        /* FPU release belongs to deferred teardown */
 }
 
+void usb_force_process_exit(struct process *) __attribute__((weak));
+void display_present_process_exit(struct process *) __attribute__((weak));
 void disk_process_exit(struct process *) __attribute__((weak));
 void net_resolve_process_exit(struct process *) __attribute__((weak));
+void display_addin_process_exit(struct process *) __attribute__((weak));  /* fx-voodoo12, fx-integfix6: ciuki/display_addin.h */
 static void close_resources(struct process *p)
 {
+    /* Display ownership is process scoped for native and Win32 clients.
+     * Keep this before fd teardown while the desktop grant can restore. */
+    if (display_present_process_exit) display_present_process_exit(p);
+    /* fx-voodoo12: a 3D add-in board session ends with its process (exit or
+     * crash): the pass-through relay goes back to the VGA, then shutdown. */
+    if (display_addin_process_exit) display_addin_process_exit(p);
     if (channel_process_abort) channel_process_abort(p);
     if(w32_process_cleanup)w32_process_cleanup(p);
+    while(p->update_images) { struct proc_update_image *im=p->update_images; p->update_images=im->next; kfree(im); }
     /* f9-02: death revokes a destination-disk lease (no disk I/O). */
+    if (usb_force_process_exit) usb_force_process_exit(p);
     if (disk_process_exit) disk_process_exit(p);
     if (net_resolve_process_exit) net_resolve_process_exit(p);
     if (p->fds) {
@@ -531,27 +643,77 @@ void proc_task_switch(struct task *next)
     if (arch_w32_fs_switch) arch_w32_fs_switch(t ? t->teb : 0);
 }
 
+/* fx-shutdownfix (T23 upd12f 9d1552db1, owner 2026-11-19 22:35: Shut Down
+ * froze on "Saving your settings"; blackbox, disk log and netlog stopped
+ * together, no 30 s/60 s periodic record for ~150 s). The kernel is not
+ * preemptible (arch/trap.c reschedules only on the way back to user mode),
+ * so PID 1 gives the CPU away only where it blocks. A pass that re-armed
+ * collect_pending used to start the next pass at once. While a closing
+ * session's console fence is pending (security_poll -> session_conceal ->
+ * grants_console_conceal), every pass answers EBUSY and calls proc_notify,
+ * and the fence waits for other tasks: a present in flight (grants.c
+ * `presenting`), the display worker, the exiting desktop's threads. None of
+ * them ran again, nor did LOGON, the log writers or the periodic records.
+ * Windows 98's Process Scheduler gives every runnable thread its time
+ * slice (Resource Kit ch. 28, "Virtual Machine Manager", wrkc28_4.htm:
+ * preemptive multitasking of Win32 threads); a kernel service loop that
+ * never blocks breaks that here, so PID 1 must block between passes.
+ * Every pass now ends at a scheduling point: a re-armed pass yields (an
+ * equal or higher priority task runs first), and SUPERVISOR_SPIN_PASSES
+ * re-armed passes in a row sleep one tick, so any ready task of any
+ * priority runs before PID 1 polls again. */
+#define SUPERVISOR_SPIN_PASSES 4u
+#define SUPERVISOR_SPIN_REPORT_MS 2000u
+static unsigned supervisor_spins;
+static uint64_t supervisor_spin_started, supervisor_spin_sleeps;
+static bool supervisor_spin_reported;
+void supervisor_step(void)
+{
+    supervisor_poll();
+    proc_collect();
+    uint32_t flags = irq_save();
+    bool rearmed = collect_pending;
+    collect_pending = false;
+    irq_restore(flags);
+    if (!rearmed) {
+        if (supervisor_spin_reported && klog)
+            klog("[supervisor] re-armed passes ended after %llu ms sleeps=%llu",
+                 (unsigned long long)(g_ticks - supervisor_spin_started), (unsigned long long)supervisor_spin_sleeps);
+        supervisor_spins = 0; supervisor_spin_sleeps = 0; supervisor_spin_reported = false;
+        supervisor_spin_started = 0;
+        /* Block only if nothing arrived meanwhile (proc_notify starts a
+         * BLOCKED supervisor; the check and the state change are atomic). */
+        flags = irq_save();
+        if (collect_pending) { irq_restore(flags); return; }
+        g_current->state = T_BLOCKED;
+        irq_restore(flags);
+        schedule();
+        return;
+    }
+    if (!supervisor_spin_started) supervisor_spin_started = g_ticks ? g_ticks : 1;
+    if (++supervisor_spins < SUPERVISOR_SPIN_PASSES) {
+        schedule();                 /* T_RUNNING: requeued behind its peers */
+        return;
+    }
+    supervisor_spins = 0; supervisor_spin_sleeps++;
+    if (!supervisor_spin_reported && g_ticks - supervisor_spin_started >= SUPERVISOR_SPIN_REPORT_MS && klog) {
+        supervisor_spin_reported = true;
+        klog("[supervisor] passes keep re-arming for %llu ms (a fence or drain waits on other tasks); PID 1 sleeps between passes",
+             (unsigned long long)(g_ticks - supervisor_spin_started));
+    }
+    task_sleep_ms(1);
+}
 static void supervisor_main(void *arg)
 {
     (void)arg;
-    for (;;) {
-        supervisor_poll();
-        proc_collect();
-        uint32_t flags = irq_save();
-        if (collect_pending) {
-            collect_pending = false;
-        } else {
-            g_current->state = T_BLOCKED;
-            irq_restore(flags);
-            schedule();
-            continue;
-        }
-        irq_restore(flags);
-    }
+    for (;;) supervisor_step();
 }
 
 void proc_init(void)
 {
+    /* Weak: process fixtures link the legacy signal stub without the table. */
+    if (proc_signal_init && proc_signal_init())
+        panic("proc: cannot allocate the signal thread table");
     supervisor.pid = supervisor.ppid = supervisor.pgid = 1;
     security_init(&supervisor);
     proc_set_name(&supervisor, "supervisor");
@@ -570,6 +732,7 @@ void w32_shared_tick(void)
 {
     security_tick();
     /* One page shared by every Win32 process (win32/counter.c): published
-     * once per tick, not once per process. */
+     * once per tick by the PIT top half, not once per process; also here,
+     * every 100 ticks, for callers outside the PIT. */
     if (w32_shared_publish) w32_shared_publish();
 }

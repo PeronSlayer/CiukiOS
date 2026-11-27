@@ -9,13 +9,15 @@ void klog(const char *format,...){
     int n=vsnprintf(diagnostic_log+at,sizeof(diagnostic_log)-at,format,args);va_end(args);
     CHECK(n>=0&&(unsigned)n+at+2<sizeof(diagnostic_log));diagnostic_log[at+(unsigned)n]='\n';diagnostic_log[at+(unsigned)n+1]=0;
 }
-static struct proc_thread *new_win32(struct process **p){
+static struct proc_thread *new_win32_mode(struct process **p,int host){
     CHECK(!proc_prepare(proc_supervisor(),p));(*p)->personality=PROC_WIN32;(*p)->memory->win32=true;
     (*p)->w32_image=0x400000;proc_set_name(*p,"C:\\Games\\fixture.exe");
+    if(host){const char *reason=0;CHECK(!w32_process_init(*p));CHECK(!w32_win16_host_prepare(*p,&reason));}
     struct proc_thread *t;CHECK(!proc_thread_prepare(*p,0x400000,0,0,0,0,0,true,&t));
     struct ciuki_w32_vm a=request(0x400000,4096,W32_MEM_RESERVE|W32_MEM_COMMIT,W32_PAGE_EXECUTE_READWRITE);CHECK(!w32_vm_alloc((*p)->memory,&a));
     (*p)->published=true;(*p)->state=PROC_LIVE;t->task->state=T_RUNNING;t->task->win32=true;g_current=t->task;return t;
 }
+static struct proc_thread *new_win32(struct process **p){return new_win32_mode(p,0);}
 static void destroy_win32(struct process *p){g_current=&controller;proc_stop(p,p->raw_exit,0);proc_collect();}
 static void fault_classes(void){
     const unsigned vectors[]={14,0,13,3,6,14,16,16,16,16,16,16,19};
@@ -94,14 +96,16 @@ static void io_and_refusals(void){
     uint8_t bad[]={0xe4,0x60},word[]={0xed},prefix[]={0x66,0xec};uint32_t ip=tf.eip;
     CHECK(!w32_io_emulate(t,&tf,bad,2)&&!w32_io_emulate(t,&tf,word,1)&&!w32_io_emulate(t,&tf,prefix,2)&&tf.eip==ip);
     w32_fault_count=w32_fault_head=0;struct ciuki_file file;
-    CHECK(w32_loader_open(p,"C:\\title.msi",&file)==-ENOSYS&&w32_fault_queue[0].code==W32_REFUSE_MSI);
-    CHECK(w32_loader_open(p,"msiexec.exe",&file)==-ENOSYS&&w32_loader_open(p,"MSI.DLL",&file)==-ENOSYS);
+    /* fx-inst-msi: Windows Installer images and packages are never refused
+     * by name (no refusal record; any failure is the ordinary open error). */
+    CHECK(w32_loader_open(p,"C:\\title.msi",&file)!=-ENOSYS&&w32_loader_open(p,"msiexec.exe",&file)!=-ENOSYS&&
+          w32_loader_open(p,"MSI.DLL",&file)!=-ENOSYS&&w32_fault_count==0);
     for(unsigned i=2;i<=7;i++)w32_refusal_queue(p,i,"fixture.dll",i==2?5:193);
-    CHECK(w32_fault_count==7);
+    CHECK(w32_fault_count==6);
     w32_fault_count=w32_fault_head=0;destroy_win32(p);diagnostic_log[0]=0;
     make_pe(pe_data,false);put32(pe_data+0x98+96+14*8,0x1000);put32(pe_data+0x98+100+14*8,16);
     struct ciuki_file f={pe_data,sizeof(pe_data),pe_read,0};struct w32_image im;CHECK(w32_pe_validate(&f,&im)==-ENOEXEC&&!strcmp(im.failure,"unsupported-runtime"));
-    puts("PASS virtual PIT/gameport allowlist and monotonic latch, fpu policy and MSI/driver/runtime/loader/server refusals");
+    puts("PASS virtual PIT/gameport allowlist and monotonic latch, fpu policy, no MSI name refusal, driver/runtime/loader/server refusals");
 }
 /* G13 (ER-1, SY-8): a native program killed by a processor fault reaches the
  * desktop mailbox with its registers, stack words and faulting address. */
@@ -137,9 +141,124 @@ static void native_faults(void){
     g_current=&controller;proc_stop(q,0,0);proc_stop(p,0,0);proc_collect();fake_desktop_pid=0;diagnostic_log[0]=0;
     puts("PASS native fault record: registers, stack, address, vector/error packing, one per process, no desktop = log only");
 }
+static void win16_faults(void) {
+    struct process *p;struct proc_thread *t=new_win32(&p);
+    struct ciuki_w32_win16_fault guest={.version=1,.group=0xffffffff,.generation=0xffffffff,
+        .vector=13,.error_code=0x782,.address=0xdead0000,.cs=0x87,.ss=0x8f,.ds=0x97,.es=0x9f,
+        .segment=2,.thunk_ordinal=50};
+    memcpy(guest.module,"FIXTURE",8);memcpy(guest.thunk_module,"KERNEL",7);
+    struct ciuki_w32_context context={.eip=0x12345,.esp=0x18000,.eax=0xdeadbeef};
+    struct ciuki_w32_report_args report={.header={1,sizeof(report),W32_REPORT,0},.action=W32_REPORT_WIN16_FAULT,
+        .buffer=0x400100,.bytes=sizeof(guest),.context=0x400200,.code=0xc0000005};
+    CHECK(!ua_write(p->memory,report.buffer,&guest,sizeof(guest)) && !ua_write(p->memory,report.context,&context,sizeof(context)));
+    CHECK(w32_record_validate(&report,sizeof(report),false)==0);
+    CHECK(w32_report_call(t,&report)==W32_STATUS_ACCESS_DENIED);
+    destroy_win32(p);t=new_win32_mode(&p,1);
+    CHECK(!ua_write(p->memory,report.buffer,&guest,sizeof(guest)) && !ua_write(p->memory,report.context,&context,sizeof(context)));
+    w32_fault_count=w32_fault_head=0;CHECK(!w32_report_call(t,&report));
+    CHECK(w32_fault_count==1 && p->w32->exit_reason==W32_EXIT_CRASH);
+    CHECK(w32_fault_queue[0].eip==0x12345 && w32_fault_queue[0].registers[7]==0x18000 && w32_fault_queue[0].registers[0]==0xdeadbeef);
+    w32_fault_count=w32_fault_head=0;destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS Win16 fault transport: authority, record validation, full USE32 EIP/ESP and crash cleanup");
+}
+static void ui_evidence(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.header={1,sizeof(a),W32_DIAGNOSTIC,0},.kind=CIUKI_W32_DIAG_UI};
+    struct ciuki_w32_ui_diagnostic ui={.event=CIUKI_W32_UI_MESSAGE|CIUKI_W32_UI_RESULT,.hwnd=0x1234,.buttons=(1u<<6)|(1u<<7),.result=7};
+    memset(ui.title,'T',sizeof(ui.title));memset(ui.text,'x',sizeof(ui.text));ui.text[3]='\n';ui.text[4]='"';ui.text[5]='\\';
+    memcpy(a.payload,&ui,sizeof(ui));CHECK(!w32_record_validate(&a,sizeof(a),true));
+    a.pid=99;CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);a.pid=0;
+    w32_diagnostic_record(t,&a);
+    CHECK(strstr(diagnostic_log,"api=MessageBox") && strstr(diagnostic_log,"hwnd=00001234"));
+    CHECK(strstr(diagnostic_log,"buttons=000000c0 result=7") && strstr(diagnostic_log,"xxx   xxx"));
+    CHECK(strchr(diagnostic_log,'\n')==diagnostic_log+strlen(diagnostic_log)-1);
+    ui.event=CIUKI_W32_UI_DIALOG;ui.result=0;memcpy(a.payload,&ui,sizeof(ui));
+    w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"api=DialogBox") && strstr(diagnostic_log,"result=pending"));
+    ui.event=CIUKI_W32_UI_DIALOG|CIUKI_W32_UI_RESULT;ui.result=0x80000000u;memcpy(a.payload,&ui,sizeof(ui));
+    w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"result=-2147483648"));
+    struct w32_diagnostic_state *state=p->w32->diagnostics;
+    for(unsigned i=0;i<140;i++){diagnostic_log[0]=0;w32_diagnostic_record(t,&a);}
+    CHECK(state->ui_dialogs==129);CHECK(!diagnostic_log[0]);
+    ui.event=CIUKI_W32_UI_SHOW;strcpy(ui.text,"#32770");memcpy(a.payload,&ui,sizeof(ui));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"class=\"#32770\""));
+    ui.event=CIUKI_W32_UI_DESTROY;memcpy(a.payload,&ui,sizeof(ui));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"event=destroy"));
+    for(unsigned i=2;i<512;i++){diagnostic_log[0]=0;w32_diagnostic_record(t,&a);}
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(strstr(diagnostic_log,"category=window suppressed"));
+    diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0] && state->ui_windows==513);
+    ui.event=0;memcpy(a.payload,&ui,sizeof(ui));CHECK(w32_record_validate(&a,sizeof(a),true)==-EINVAL);
+    destroy_win32(p);diagnostic_log[0]=0;
+    t=new_win32(&p);ui.event=CIUKI_W32_UI_CREATE;memcpy(a.payload,&ui,sizeof(ui));w32_diagnostic_record(t,&a);
+    CHECK(strstr(diagnostic_log,"api=CreateDialog") && p->w32->diagnostics->ui_dialogs==1);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS typed UI evidence: 160 bytes, full arrays, one sanitized line, kernel PID, independent 128/512 process caps and lifecycle reset");
+}
+/* fx-gamesquit round 4: the loader's record of a module placed away from
+ * its preferred base (sdk/win32/ldr/loader.c module_record). The kernel
+ * writes it only for a range the caller maps itself, with exact hex fields,
+ * at most 64 per process plus one suppression line. */
+static void module_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    strcpy((char *)a.payload,"module check=relocated:7d000000:00400000:00001000 module=C:\\Private\\comcat.dll");
+    w32_diagnostic_record(t,&a);
+    char expect[160];snprintf(expect,sizeof(expect),"[win32] module pid=%u name=comcat.dll preferred=7d000000 base=00400000 size=00001000\n",p->pid);
+    CHECK(!strcmp(diagnostic_log,expect));
+    static const char *const refused[]={
+        "module check=relocated:7d000000:00500000:00001000 module=a.dll",     /* not mapped by the caller */
+        "module check=relocated:7d000000:00400000:00002000 module=a.dll",     /* larger than the mapping */
+        "module check=relocated:00400000:00400000:00001000 module=a.dll",     /* not relocated */
+        "module check=relocated:7d000000:00400000:00000000 module=a.dll",     /* empty */
+        "module check=relocated:7D000000:00400000:00001000 module=a.dll",     /* not the loader's digits */
+        "module check=relocated:7d000000:00400000:0001000 module=a.dll",      /* short field */
+        "module check=relocated:7d000000:00400000:00001000:0 module=a.dll",   /* trailing field */
+        "module check=relocated:7d000000:00400800:00000800 module=a.dll",     /* not a page base */
+        "module check=moved:7d000000:00400000:00001000 module=a.dll",
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    strcpy((char *)a.payload,"module check=relocated:7d000000:00400000:00001000 module=b.dll");
+    for(unsigned i=1;i<70;i++){diagnostic_log[0]=0;w32_diagnostic_record(t,&a);CHECK((i<64)==!!strstr(diagnostic_log,"name=b.dll"));}
+    CHECK(p->w32->diagnostics->modules==65);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS module records: relocated bases of the caller's own mappings, exact fields, 64 per process");
+}
+/* fx-dplaylan round 4: wsock32's record of a failing call ("SITE:ERROR",
+ * sdk/win32/offline/wsock.c fail_at): exact line, wsock32 only, a decimal
+ * error, 64 per process and one suppression line. */
+static void winsock_records(void){
+    struct process *p;struct proc_thread *t=new_win32(&p);diagnostic_log[0]=0;
+    struct ciuki_w32_diagnostic a={.kind=1};
+    strcpy((char *)a.payload,"winsock check=overlapped_io:10040 module=wsock32.dll");
+    w32_diagnostic_record(t,&a);
+    char expect[160];snprintf(expect,sizeof(expect),"[win32] winsock pid=%u tid=%u site=overlapped_io error=10040\n",p->pid,t->tid);
+    CHECK(!strcmp(diagnostic_log,expect));
+    static const char *const refused[]={
+        "winsock check=overlapped_io module=wsock32.dll",        /* no error */
+        "winsock check=:10040 module=wsock32.dll",               /* no site */
+        "winsock check=overlapped_io: module=wsock32.dll",       /* empty error */
+        "winsock check=overlapped_io:10x40 module=wsock32.dll",  /* not decimal */
+        "winsock check=overlapped_io:10040 module=dplayx.dll",   /* not wsock32 */
+        "winsock check=bad\"name:1 module=wsock32.dll",          /* not a token */
+    };
+    for(unsigned i=0;i<sizeof(refused)/sizeof(*refused);i++){
+        diagnostic_log[0]=0;strcpy((char *)a.payload,refused[i]);w32_diagnostic_record(t,&a);CHECK(!diagnostic_log[0]);
+    }
+    strcpy((char *)a.payload,"winsock check=addressed:10061 module=wsock32.dll");
+    for(unsigned i=1;i<70;i++){
+        diagnostic_log[0]=0;w32_diagnostic_record(t,&a);
+        CHECK((i<64)==!!strstr(diagnostic_log,"site=addressed error=10061"));
+        CHECK((i==64)==!!strstr(diagnostic_log," suppressed"));
+        CHECK((i>64)==!diagnostic_log[0]);
+    }
+    CHECK(p->w32->diagnostics->winsock==65);
+    destroy_win32(p);diagnostic_log[0]=0;
+    puts("PASS winsock records: failing wsock32 call site and error, exact fields, 64 per process and one suppression line");
+}
 int main(void){
     ram=calloc(HOST_PAGES,PAGE_SIZE);CHECK(ram);g_current=&controller;controller.state=T_RUNNING;proc_init();
-    fault_classes();malformed_and_budgets();io_and_refusals();native_faults();
+    ui_evidence();module_records();winsock_records();fault_classes();malformed_and_budgets();io_and_refusals();native_faults();win16_faults();
     printf("diagnostic teardown pages=%u mappings=%u heap=%u\n",pages_used,g_user_mappings,heap_blocks);
     CHECK(!pages_used&&!g_user_mappings&&heap_blocks==1);free(ram);return 0;
 }

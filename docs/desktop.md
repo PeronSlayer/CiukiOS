@@ -1,5 +1,94 @@
 # F2 ring-3 desktop and client protocol
 
+## Using the 1.0.0 Beta desktop
+
+CiukiOS is dedicated to Ciuki. *Classic computing, one woof at a time.*
+The desktop and Setup share the approved Ciuki portrait and Tango icon family.
+The technical sections below retain their original protocol/history headings;
+this section describes the current beta's user-visible behaviour.
+
+Ready Base, Games edition and VM images automatically log on as **CiukiUser**,
+an administrator without a password. Set a password in Control Panel > User
+Accounts; Guest starts disabled. Setup instead creates your named first
+administrator and requires a password for the hidden **CiukiAdministrator**
+recovery account. Shut Down, Restart and Log Off notify Windows programs,
+respect application refusals and offer End Task for unresponsive windows,
+following the Windows 98 end-session protocol. Log Off changes sessions;
+Ctrl+Alt+Del opens the trusted security screen. Files, logs, settings and desktop contents follow the active
+profile; historical `/Documents` and system-settings examples below describe
+the earlier single-user layout or fallback paths.
+
+Use the Start menu for applications, Run for a command, Files for folders and
+Task Manager for running programs. Start-menu type-ahead is retained while
+Programs refreshes. Desktop labels wrap, and selecting an icon shows its full
+name. User Accounts, Display, Add/Remove Programs and device settings are in
+Control Panel. Graphics-family drivers load as kernel modules for the
+hardware present; Device Manager offers Disable per device. Internet Options
+provides automatic proxy configuration from a PAC URL, automatic dial-up and
+Temporary Internet Files for Work Offline. Client for Microsoft Networks
+supports Windows NT domain logon and NETLOGON scripts. Privileged operations
+require the appropriate account role.
+Administrators can open **Disk Management** from Programs > Accessories >
+System Tools to use space that is not part of an existing partition. Create a
+partition, format it as FAT32 with a label, or delete a data partition. The
+tool does not resize existing partitions or change a system, active, mounted
+or busy partition. On the system disk, new space can be prepared without
+altering the existing system partition; if CiukiOS cannot attach the new
+volume while running, it asks for a restart before the drive can be used.
+Formatting and deleting erase the selected partition's contents. Back up
+files first and review the disk and partition shown before confirming.
+
+Programs > Games contains native Classic Games and the Base DOS shareware/demo
+set. Games edition adds twenty installed DOS titles and its own shortcuts;
+[release notes](release-notes-1.0-beta.md) list them. Windows installers can add
+Start-menu entries. Add/Remove Programs lists supported Windows installations,
+bundled titles and DOS installations; removal and save choices follow that
+program's registration. Commercial game data is supplied by the user.
+
+DOS Box opens a windowed prompt on the unified CiukiDOS kernel. DOS graphics
+games start full screen by default. Alt+Enter switches between full screen
+and a window, with per-program choices remembered. Set game sound from the
+VM's BLASTER values (normally A220 I7 D1 H5 T6). Type `exit` to close the
+prompt. Close-on-exit batch windows stay open at PAUSE and other key waits
+until the command finishes; an early-ending program may leave a Finished window so its output
+can be read. Game inclusion does not guarantee every sound, gameplay or LAN
+path. Win32/OpenGL, NetSurf and hardware compatibility remain incomplete.
+
+**Collect logs for CiukiOS** (Programs > Accessories > System Tools; also the
+Hardware Report window, Help's Help menu and the Collect logs button of a
+program error or a failed shut down) saves one file, `CIUKILOG.ZIP`, for a
+problem report: the hardware report, the build identity, the boot logs of
+this boot, the previous one and the last one that did not end normally, the
+black box, crash, hang and startup records, the last self-test report and the
+driver states. Choose the destination (USB stick, floppy, another or a mapped
+network drive, Documents); the window shows the size estimate, the progress
+and, afterwards, which parts could not be collected. User, computer and
+network names, user folders and personal document names, addresses, e-mail/IRC/Telegram
+names, typed text, keys pressed, window titles and program output are
+removed before saving. Program, executable, module, symbol and Start-menu/shortcut
+names are kept without requiring an installation record; personal accounts and
+directories in their paths are removed. Nothing is uploaded. The filter is an
+allow-list: each record keeps only the message texts and the values of the
+kinds its format declares (numbers, codes, device identifiers, diagnostic
+program names and paths under the program/system roots; `log_schema.inc`,
+generated from the sources by `scripts/gen_log_schema.py`), a record of an unknown kind
+keeps only its tag. An earlier `CIUKILOG.ZIP` is replaced only
+by a complete new file; where that cannot be done safely (an NTFS disk, a
+network drive) the new file is `CIUKIL01.ZIP` or the next free name, claimed
+before it is written, and the window names it; files an interrupted
+collection left behind are removed by the next one. When the
+system does not start, Safe mode and the Setup CD's Rescue > Collect logs to
+USB save the same file (Rescue shows the expected size first, then the
+progress while reading and while writing to the stick; Cancel or Esc stops
+it with nothing saved), and Rescue's Save report to USB goes through the same
+filter. Startup menu 2
+"Logged (start with diagnostic logging)" keeps the most verbose records on
+disk for an early hang. See the
+[release notes](release-notes-1.0-beta.md) "How to report a problem";
+implementation and evidence: `apps/hwreport/bundle.[ch]`, `scrub.c`,
+`log_schema.inc`, `collect.[ch]`, `collect_ui.c`, `uninstall.c`,
+[validation](validation/fx-testerlogs.md).
+
 ## f2-34 resize research (2026-10-12)
 
 Before implementation, the existing fixed CONFIGURE/client surfaces, frame hit
@@ -258,7 +347,7 @@ and the libdeskui programs, which reuse compositor.c, link without it.
   remain unimplemented.
 - **Built-in windows** (internal clients, framed by the compositor): About
   CiukiOS (540 x 420; tabs General, System from call 70's system record and `uname`,
-  Credits, see [About credits](#about-ciukios-credits-f2-97)), Run (a `/Programs` program and up to six arguments, double quotes
+  Credits, see [About credits](#about-ciukios-and-credits)), Run (a `/Programs` program and up to six arguments, double quotes
   group), Shut Down CiukiOS (radio-button choices for Restart and Shut Down since 2026-10-25, with OK and Cancel) and message boxes.
 - **Shortcuts:** Win (tap) or Ctrl+Esc opens the Start menu; Alt+Tab and
   Shift+Alt+Tab switch windows with an overlay; Alt+F4 sends the v2
@@ -596,37 +685,71 @@ from its 32 px artwork; the Vista desktop list view draws its labels as
 ([`LVS_EX_TRANSPARENTSHADOWTEXT`](https://learn.microsoft.com/en-us/windows/win32/controls/extended-list-view-styles)),
 the model of the halo above.
 
-## About CiukiOS credits (f2-97)
+## About CiukiOS and credits
 
-The Credits tab of the About window (`apps/desktop/shell.c`, `credits_page`) is a
-scrollable page, replacing the former nine-line text:
+One window, `apps/desktop/about_ui.inc` (included by `shell.c`), in the CiukiOS design language
+([section 16](design/ciukios-design-language.md)), for the whole system and for every program, as in Windows 98
+(`ShellAbout`). Start > About CiukiOS, Help > About CiukiOS and the About topic of CiukiOS Help open it as CiukiOS's
+own About; every program's own About entry opens the same window in program mode (below). A second request retargets
+and raises the same window (`desk_about_program`, `DESK_LAUNCH` title `about`, `client.c`).
 
-- **Header (fixed).** The approved Ciuki portrait, unchanged, area-sampled to 56 px in a
-  sunken frame; `CiukiOS` in the large face; the tagline `Classic computing, one woof at a
-  time.`; `Dedicated to Ciuki.  Version <human version>` (the version string of
-  `config/version.json`, which the kernel reports through `uname`, rendered as `1.0.0 Beta 1`).
-  General shows the human name and full `+build.<build id>.g<short commit>` details.
-- **List (scrolling).** One line per component with three columns: name, version or pin,
-  licence. Seven groups in this order: System, DOS, Windows compatibility, Network and
-  browser, Media, Tools, Icons; group names are bold in the theme's selection colour. The
-  rows come from `apps/desktop/credits.inc`, which mirrors [`docs/credits.md`](credits.md);
-  `tests/host/test_credits.py` fails when the two differ or when a version, licence or
-  notice path drifts from the pins in `config/`, `third_party/*/UPSTREAM.json` and the notice
-  files.
-- **Scrolling.** Up, Down, Page Up, Page Down, Home and End; the mouse wheel (three rows
-  per notch, as the toolkit's list views); a click in the thin scroll bar jumps to that
-  position. Leaving the tab resets the scroll. Left, Right and Tab still change tab, Esc and
-  Enter close the window.
-- **Licences.** The `Licences` button (or the L key) asks the desktop to start Files on
-  `/system/licenses`, the folder of the notices installed in the image.
-- **Tests.** `tests/host/desktop/test_about.py` renders the page with the production
-  compositor (modes `about-credits`, `-end`, `-pgdn`, `-wheel` of `compositor_capture.c`,
-  driven through `desk_input` key and wheel events) and pins the four frames by SHA-256; it
-  also checks that the identity header does not move while the list scrolls. The portrait and
-  the Tango icons are not touched.
+- **General.** A Ciuki Blue band (the title gradient) with the approved portrait box-filtered to 72 px
+  from the exact 256 x 256 asset, `CiukiOS` in the large face, the tagline `Classic computing, one woof at
+  a time.` and `Version 1.0.0 Beta 1 (build 5768)`: the version as users read it (the build manifest's
+  `version_display`, from `config/version.json` through `version_name.h`) and the build number (the commit count
+  of the built source, `scripts/build_kernel.py` `build_number()`, call 76 `build_number`; the line is `Version ...`
+  alone when it is 0); the dedication to Ciuki; and the group "Your computer": processor, memory (`511 MB RAM,
+  402 MB free`), display adapter, screen mode, sound, network, free space of C: and up time, in KB/MB/GB. No build
+  hash, path or licence text appears on this page (the hash is in Copy and System Information).
+- **Program mode (Windows 98 ShellAbout).** Every program's About calls `du_about(ui, name, text)` (libdeskui; the
+  program's own box is the fallback when there is no desktop): `DESK_LAUNCH` `about` with the argument
+  `name[\ntext]` (`about_facts.h` `about_app_parse`: name 1-63 bytes, text up to two lines, no control bytes,
+  160 bytes in all). A Win32 program's `ShellAboutA/W` sends `ciukiabout:<name>[\ntext]` over its v3 connection (not `about:`, which is NetSurf's URL)
+  (`sdk/win32/user32`, `client.c`). The window is titled `About <name>`; the header shows the requesting window's own
+  icon (its DESK_V3_WINDOW_ICON when it has one, else its program's icon) and the program's name and text;
+  under the band the page names the system it runs on (`CiukiOS - Version ...` and the tagline); the summary,
+  Credits, Licences, System Information, Copy and OK are the same. Copy then starts with the program's name.
+  Like Windows' ShellAbout it is **modal to the asking window**: the window is owned by it (the owner is disabled,
+  a click on it flashes the About window, the About window is centred on it and closes with it); a Win32 `hIcon`
+  is sent first (`DESK_V3_WINDOW_ICON`, size `32 | DESK_V3_ICON_ABOUT`; with `hWnd` NULL the request carries it as one
+  attached 32 x 32 surface) and shown in the header instead of the window's icon. `ShellAboutA/W` returns when the user
+  closes the About window, as on Windows: the desktop sends `DESK_V3_ABOUT_CLOSED` (119) after the request's reply and
+  user32 keeps the thread's message loop running, owner disabled, until then (see
+  `docs/validation/2026-11-19-aboutui-shellabout.md`).
+- **Where the summary comes from** (`apps/desktop/about_facts.h`, collector `about_read` in `desktop.c`, read
+  once when the window opens; memory and up time follow every refresh): the call 76 device inventory (CPU
+  brand string; for CPUs older than the brand string the Intel Brand ID, family, model and cache sizes or the AMD
+  family and model name the processor, from Intel AP-485 tables 3-3 and 5-1 and AMD 20734 table 3, the Cyrix, IDT/VIA and Am486 signatures from the vendors' own documents, see
+  `docs/validation/2026-11-19-aboutui-cpuid.md`; sound and network records), the call 71 display query (adapter
+  name from the PCI id through `/system/hwids/pci-ids.json`, as Control Panel does, else the VBE product), call 70
+  (memory and up time) and `MEDIA_GET_SPACE` of drive C: (a cached count). A device that is not there reads "Not
+  detected".
+- **Credits** and **Licences.** The rows of `credits.inc` (`docs/credits.md` is their authority; `test_credits.py`
+  keeps both, the pins and the notice files in step and refuses internal tags such as directive ids or
+  "(integrating)" in a name or version), grouped, with the component and its version on Credits and its licence on
+  Licences. Licences also carries the notice that the Ciuki portrait is a separate project asset, and the
+  Licence files button (L) starts Files on `/system/licenses`, the folder of the notices installed in the image.
+- **Buttons.** System Information... (S) starts the detailed hardware report (`/Programs/sysinfo`, the
+  Windows 98 System Properties / MSInfo split); Copy (C) puts an English support report on the clipboard
+  (product, build number and identifier, processor with family/model/stepping, CPUID signature and brand index,
+  cache sizes, memory, display, sound, network, C:, up time); OK closes.
+- **Keyboard.** Tab and Shift+Tab walk tab strip, System Information, Copy, Licence files (Licences page only)
+  and OK; the focused button is the default button, else OK. Left and Right change page while the tab strip has
+  the focus; Ctrl+Tab, Ctrl+Shift+Tab and Ctrl+Page Up/Down change page from anywhere. On Credits and Licences:
+  Up, Down, Page Up, Page Down, Home, End, the wheel (`desk_shell_wheel`, three rows per notch) and a click in
+  the scroll bar. Esc closes; Enter presses the focused button (OK when the tab strip has the focus).
+- **Layout.** Derived from the font metrics and the translated labels (the window height follows the line
+  height); inside the work area at 640x480 to 1024x768 (the window is placed within it); Ciuki Blue, Platinum,
+  the classic schemes (Windows Standard, High Contrast) and DPI settings above 96; English and Italian.
+- **Tests.** `tests/host/desktop/test_about.py` pins the frames of the three pages at 640x480, 800x600 and
+  1024x768 in both languages, the scroll positions, the focus state, a stress case of 64-byte names, Platinum,
+  Windows Standard, High Contrast Black, 120 and 144 DPI and the program-mode window (native and Win32 icon),
+  runs `about_ui_test.c` (keyboard, mouse, actions, placement, protocol, program mode) and `about_facts_test.c`
+  (the summary model, every processor-name row and the program request parser), and checks the Italian Copy
+  report. The portrait and the Tango icons are not touched.
 
 The wheel reaches the window through `desk_shell_wheel` (`input.c`, `CIUKI_INPUT_WHEEL`):
-only a focused About window on its Credits tab consumes it, every other window still gets
+only a focused About window on its Credits or Licences page consumes it, every other window still gets
 the event.
 
 ## Compositor, 2D engine and open defects (status of 2026-10-22)
@@ -1048,18 +1171,16 @@ docs/design/f2-acceptance.md, section F2-33. Details: docs/design/f3-acceptance.
 
 ## Games (owner decision 2026-10-12)
 
-Programs > Games (present with `/Programs/dosbox`) lists the pre-installed
-shareware games of `apps/desktop/catalog.h` (`desk_games`): "Wolfenstein 3D
-(shareware)" and "DOOM (shareware)", Tango `input-gaming` (the Games folder is `applications-games`). Each starts
-`/Programs/dosbox --name=<game> <command>`; dosbox types the command at the DOS
-prompt of its window (`apps/dosbox/autorun.h`: `\DIR\PROGRAM` becomes
-`CD \DIR` and `PROGRAM`) once DOS is ready and the window has the focus. The
-window VM boots the bundled games disk `C:\GAMES\CIUKIGAM.IMG`
-(docs/build-and-run.md, "Pre-installed shareware games"). The Games row
-follows the program rows in the top-aligned Programs submenu, so the
-scripted cases' rows do not move (`tests/host/desktop/shell_menu.py` models
-it; `--regenerate` leaves `f2-desktop.json` unchanged; the scratch `zz-ui.json`
-copy of those cases is no longer tracked).
+Programs > Games lists the Base shareware/demo installations of DOOM,
+Wolfenstein 3D, Quake, Warcraft II and Duke Nukem 3D, plus native Classic Games.
+The larger Windows 3D demo installer is no longer bundled. Games edition adds the
+twenty-title set listed in the [release notes](release-notes-1.0-beta.md).
+
+DOS shortcuts start `/Programs/dosbox` with the game's name and command.
+Every DOS window uses `/system/dos/UNIFIED.IMG`, the unified CiukiDOS base;
+`C:\GAMES\CIUKIGAM.IMG` is an earlier image layout. Private persistent C:
+stores retain installed programs and saves. Programs launched in graphics
+mode start full screen by default; Alt+Enter returns to the window.
 
 ## NetSurf browser (F6)
 
@@ -1526,11 +1647,15 @@ client FPS and ms/frame. Pause freezes scene motion. The window resizes and
 scales its 320×240 scene with nearest-neighbour sampling. The texture is the
 same approved `/system/assets/ciuki-portrait.xrgb` conversion as the desktop.
 
-Win32 programs can load `opengl32.dll` for the implemented OpenGL 1.1 software
-subset. WGL contexts present through the existing desktop/GDI paths; this is
-CPU rendering, not hardware acceleration. The advertised extension list
-contains only implemented extensions. Direct3D through wined3d is planned
-after the 1.0 Beta.
+Win32 programs can load `opengl32.dll`. WGL contexts use the Mesa driver of
+the detected graphics family when its 3D path is admitted and otherwise the
+implemented OpenGL 1.1 software subset, which is CPU rendering. The advertised
+extension list contains only implemented extensions. Direct3D through wined3d
+is part of the 1.0 beta line. Querying Direct3D with existing DirectDraw
+surfaces, palettes and clippers preserves those objects. NVIDIA 2D uses
+X.Org nouveau with Linux 6.1 nouveau; Intel i915 and VIA DRM/OpenChrome
+are carried in their family modules. Check the per-ID hardware support list
+for implemented paths and remaining limits.
 
 Run benchmark briefly fills the display, restores it after each sample, and
 compares screen-size fills, 256×256 copies and 8×8 pattern fills per column.
@@ -1853,6 +1978,16 @@ acceleration and the attempt marker `C:\system\settings\accel.cfg` is empty.
 engine, or the marker was left non-empty by an earlier hang. Control Panel >
 Display offers "Retry acceleration after restart", which only empties that
 marker. The wizard decides nothing per machine model.
+Since fx-glacc (2026-11-24) the marker follows the Windows 98 Automatic Skip
+Driver rule: a marker left by one failed start is tried again once at the next
+start, and only a second consecutive failed start keeps the driver off; a panic
+of another task during the attempt does not count. The retry (Control Panel's
+"Retry after restart" button, or `CIUKI-ACCEL RETRY` at the command prompt and
+over SSH) also clears that record ([DM8](design/display-driver-model.md),
+[fx-glacc](validation/fx-glacc.md)). This record is the display driver's only
+Automatic Skip Driver count: System Configuration never skips the display class
+on its own, so the retry always reaches the driver at the next normal start
+(safe mode, selective startup and Step-by-step still keep it off while chosen).
 
 Records: `C:\SYSTEM\SETUP.LOG`, `C:\SYSTEM\HARDWARE.TXT`, `C:\SYSTEM\SETUP.STATE`
 and `C:\SYSTEM\BUILD.TXT` (source commit, kernel ELF SHA-256, build manifest id,

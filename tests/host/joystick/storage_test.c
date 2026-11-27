@@ -1,8 +1,10 @@
+#include "../boot_buffers_fixture.h"
 /* Real native INI adapter, injected VFS faults and resource ledger.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../desktop/replay_base.h"
 #include <ciuki/files.h>
 #include <ciuki/joystick_settings.h>
+#include "../folder_fixture.h" /* fx-folderids: both layouts */
 static struct vfs fs;
 static struct fat_volume volume;
 static struct joystick_settings_io io;
@@ -19,7 +21,7 @@ int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 void vfs_table_destroy(struct vfs_table *t) { (void)t;CHECK(tables==1 && !handles);tables--; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
-    (void)t;CHECK(tables==1 && !handles && !attr && !strcmp(path,"C:\\SYSTEM\\SETTINGS\\example.ini"));
+    (void)t;CHECK(tables==1 && !handles && !attr && !strcmp(path,fixture_settings("example.ini")));
     if (open_error) return open_error;
     if (flags&VFS_WRITE) { CHECK(flags==(VFS_WRITE|VFS_CREATE|VFS_TRUNCATE) && share==VFS_DENY_ALL);length=0; }
     else CHECK(flags==VFS_READ && share==VFS_DENY_WRITE);
@@ -40,7 +42,7 @@ int vfs_write(struct vfs_table *t,int fd,const void *in,size_t n,size_t *done)
 }
 int vfs_commit(struct vfs_table *t,int fd) { (void)t;CHECK(fd==7 && handles==1);commits++;return commit_error; }
 int vfs_mkdir(struct vfs_table *t,const char *path,uint8_t attr)
-{ (void)t;CHECK(tables==1 && !handles && !attr && !strcmp(path,"C:\\SYSTEM\\SETTINGS"));return mkdir_error; }
+{ (void)t;CHECK(tables==1 && !handles && !attr && !strcmp(path,fixture_dir(50)));return mkdir_error; }
 int main(void)
 {
     fs.volumes[2]=&volume;joystick_storage_init(&fs);joystick_storage_start();

@@ -30,7 +30,7 @@ Its working directory starts at `C:\Documents`. Commands are case insensitive.
 | `SHUTDOWN`, `REBOOT` | Confirm, then ask the desktop to close programs and flush storage before powering off or restarting. |
 | `LUA script.lua [args]`, `script.lua [args]` | Run Lua in this Terminal. |
 | `LUA` | Enter interactive Lua; `.exit` returns to the native prompt. |
-| `RUN program [args]` | Runs a native child, passes arguments and the Terminal environment, redirects its standard streams, waits while pumping the UI, and returns its exit status. Ctrl+C terminates the child. Use START for GUI, DOS and Win32 programs. |
+| `RUN program [args]` | Runs a native child with the Terminal environment and standard streams. Enter sends an edited input line; Ctrl+Z then Enter sends EOF after queued input. Ctrl+C terminates the child. The UI stays responsive while waiting. Use START for GUI, DOS and Win32 programs. |
 | `REG` | Native registry QUERY, ADD, DELETE (/F required), IMPORT and EXPORT through libreg. Example: `REG ADD System\Tools Message STRING "hello world"`; integer/bool/hex literals may omit STRING. Native roots and file format, not Windows hive aliases or REGEDIT4. |
 | `SCANREG [/BACKUP] [/COMMENT=text] [/FIX]` | Registry Checker: check the registry roots, `/FIX` restores a damaged root from the newest good backup, `/BACKUP` writes `C:\SYSTEM\SYSBCKUP\RB00n.CRB` (five kept). |
 | `SCANREG /RESTORE [n]` | List the backups by date, or restore backup `n` (only after a Command prompt only start), then `REBOOT`. |
@@ -101,8 +101,13 @@ limit.
 A command line may be several commands joined by `|`; each command's output is
 the next one's input. `> file` replaces a file with the output, `>> file`
 appends, and `< file` supplies the input. Quotes protect `|`, `<` and `>`.
-Only the filters FIND, SORT, MORE and TYPE (without a file name) read the
-input; other commands ignore it. A stage that fails still passes what it
+The filters FIND, SORT, MORE, TYPE (without a file name) and native RUN read the
+input; other commands ignore it. Redirected and piped RUN input ends at the
+end of the supplied data, including an empty file. With keyboard input, lines
+are queued in order; if the queue is full, Enter keeps the current draft so
+it can be retried when the child consumes more input. Child input does not
+enter shell history or use path completion. Output redirection alone leaves
+keyboard input available. A stage that fails still passes what it
 printed (its error text) on, as COMMAND.COM did, and the line's status is that
 of the last stage. Output is held in memory up to 1 MiB per stage.
 
@@ -116,8 +121,8 @@ runs it as a batch file with `%0` to `%9` and `%*`; `SHIFT` moves the arguments.
 Supported: `@` and `ECHO ON/OFF` (the echoed line shows the folder and a `>`),
 `REM` and `::`, `:label` with `GOTO label` and `GOTO :EOF`, `IF [NOT] EXIST name`
 (wildcards allowed), `IF [NOT] ERRORLEVEL n`, `IF [NOT] a==b`, `FOR %v IN (items
-and wildcards) DO command` (`%%v` in a file), `CALL file args`, `PAUSE` (prints the
-message and goes on: no key is awaited), `EXIT /B n`. Batch files nest 16 deep,
+and wildcards) DO command` (`%%v` in a file), `CALL file args`, `PAUSE` (waits for
+a non-modifier key while servicing the GUI; Ctrl+C cancels the batch), `EXIT /B n`. Batch files nest 16 deep,
 stop after 100000 steps and end with Ctrl+C.
 
 `ATTRIB [+R -R +H -H +S -S +A -A] [files]` shows or changes the FAT attribute bits
@@ -127,8 +132,29 @@ files and hidden files; it repairs nothing (`/F` is refused; ScanDisk does the
 repairs). `IPCONFIG [/ALL]` shows the adapter, link state and IPv4 address. `FORMAT`
 uses G29's generation-checked removable-media formatter: `FORMAT A: /Q /FS:FAT12 /V:DISK YES`.
 Without `/Q`, a full format checks the surface (floppy FORMAT TRACK included).
+`/FS:EXFAT` (fx-usbstick round 4) formats a USB volume exFAT with the ported
+exfatprogs 1.4.5 mkfs.exfat, e.g. `FORMAT E: /Q /FS:EXFAT /V:Stick YES`; an
+exFAT label keeps its case and may have 11 characters of any script
+(fx-usbstick round 5; a FAT label stays at 11 bytes). Without `/V:` the
+volume keeps its own label. Disks over 2 TiB show their whole capacity and
+are offered exFAT only, up to 256 TiB.
 Omit `YES` to query capacity and see the warning without writing. Formatting
 inside a pipeline/output capture is refused. The boot/fixed volume and unsupported
 switches are refused. `PING` uses G26's raw ICMP controller (shared with TRACERT),
 including sequence matching, timeouts and interruption. `RUN` and `REG` use the
 native process and registry services described above.
+
+`FDISK` displays disk and partition information, or creates, deletes and marks
+partitions active. For example, `FDISK 1` displays disk 1; partition changes
+require an explicit confirmation. On disk 0, FDISK can create a partition only
+in unallocated space. It refuses changes to the system partition, active
+partition, mounted or busy volumes, overlapping extents, and space beyond the
+28-bit LBA limit. It does not resize existing partitions. Creating or changing
+partitions can make data inaccessible; back up first. A restart may be needed
+before a changed partition table is mounted.
+
+`FORMAT d:` formats an unmounted fixed FAT data partition when supported;
+`FORMAT A:` continues to format removable media. Formatting the system volume,
+mounted or busy volumes, unsupported filesystems and unsupported switches is
+refused. Use Disk Management for the graphical create, format and delete
+workflow. Standard users and Guest cannot make partition or format changes.

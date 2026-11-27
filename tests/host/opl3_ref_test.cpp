@@ -7,6 +7,10 @@
  * length between writes. Samples must agree exactly: VSBHDA accumulates in
  * int16_t (wrapping), the port in int32_t, so the port's samples are compared
  * modulo 2^16, which addition preserves.
+ * fx-opl3-adaptive: the same scripts run the port's light mode
+ * (opl3_set_light, rendered with opl3_generate_native) against DBOPL's own
+ * Chip::Setup(24000), so the light mode is exactly DBOPL at 24000 Hz before
+ * its interpolation to 48 kHz (tests/host/audio/opl3_adaptive_test.c).
  * SPDX-License-Identifier: GPL-2.0-or-later (links DBOPL) */
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +31,25 @@ static opl3_chip port;
 static int16_t ref_out[4 * 512];
 static int32_t port_out[2 * 512];
 static unsigned long long frames, sounding;
+static unsigned silent_proofs, frozen_proofs;
+static bool light; /* fx-opl3-adaptive: port in light mode, ref at 24000 Hz */
+/* fx-dosaudioidle: opl3_silent is a proof that the port stays at exact zero
+ * until its next register write. Check it on a copy, so the compared stream
+ * is untouched; the port is itself sample-exact against DBOPL above. */
+static opl3_chip probe;
+static int32_t probe_out[2 * 4096];
+static void check_silence_proof(void)
+{
+    bool rising = false;
+    if (!opl3_scan(&port, &rising)) return;
+    CHECK(!rising);
+    std::memcpy(&probe, &port, sizeof(probe));
+    for (unsigned chunk = 0; chunk < 3; chunk++) {
+        opl3_generate(&probe, probe_out, 4096);
+        for (unsigned i = 0; i < 2 * 4096; i++) CHECK(!probe_out[i]);
+    }
+    silent_proofs++;
+}
 
 static void poke(unsigned reg, uint8_t value) { ref->WriteReg(reg, value); opl3_write(&port, reg, value); }
 static void generate(unsigned n)
@@ -35,7 +58,8 @@ static void generate(unsigned n)
     bool stereo = ref->opl3Active != 0;
     CHECK(!stereo == !port.opl3_active);
     ref->Generate(ref_out, n);
-    opl3_generate(&port, port_out, n);
+    if (light) opl3_generate_native(&port, port_out, n);
+    else opl3_generate(&port, port_out, n);
     for (unsigned i = 0; i < n; i++) {
         int16_t l = stereo ? ref_out[i * 2] : ref_out[i], r = stereo ? ref_out[i * 2 + 1] : ref_out[i];
         if ((int16_t)port_out[i * 2] != l || (int16_t)port_out[i * 2 + 1] != r) {
@@ -77,10 +101,48 @@ static void script(bool opl3, unsigned writes)
     for (unsigned i = 0; i < writes; i++) {
         unsigned reg = random_reg(opl3);
         poke(reg, random_value(reg));
-        if (rnd() % 4 == 0) generate(1 + rnd() % 300);
+        if (rnd() % 4 == 0) { generate(1 + rnd() % 300); if (rnd() % 8 == 0) check_silence_proof(); }
         if (rnd() % 997 == 0) poke(0x105, (uint8_t)(rnd() & 1)); /* mode switches mid-stream */
     }
     generate(512);
+    /* Every voice keyed off, rhythm off: whatever decays to silence must be
+     * proven silent; voices frozen by RR=0 may keep sounding. */
+    for (unsigned bank = 0; bank < (opl3 ? 2u : 1u); bank++)
+        for (unsigned c = 0; c < 9; c++) poke(bank * 0x100 + 0xB0 + c, 0);
+    poke(0xBD, 0);
+    for (unsigned i = 0; i < 20; i++) { generate(480); check_silence_proof(); }
+    /* Then release 15 everywhere: every voice must reach a proven silence. */
+    for (unsigned bank = 0; bank < (opl3 ? 2u : 1u); bank++)
+        for (unsigned r = 0x80; r <= 0x95; r++) poke(bank * 0x100 + r, 0x0F);
+    for (unsigned i = 0; i < 20; i++) generate(480);
+    CHECK(opl3_silent(&port));
+    for (unsigned i = 0; i < 20; i++) { generate(480); check_silence_proof(); }
+}
+/* Id Software's SD_Shutdown leaves a keyed-off FM modulator frozen by RR=0
+ * above the envelope limit while its carrier decays to OFF: exact silence
+ * the old every-operator rule never proved. A carrier frozen the same way
+ * keeps sounding and is never called silent. */
+static void frozen(void)
+{
+    static const uint8_t regs[][2] = { {0x21, 0x01}, {0x24, 0x01}, {0x41, 0x10}, {0x44, 0x00}, {0x61, 0xF4},
+        {0x64, 0xF4}, {0x81, 0x40}, {0x84, 0x4F}, {0xC1, 0x00}, {0xA1, 0x44}, {0xB1, 0x32} };
+    for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); i++) poke(regs[i][0], regs[i][1]);
+    bool rising = false;
+    CHECK(!opl3_scan(&port, &rising) && rising); /* attack running */
+    for (unsigned i = 0; i < 10; i++) generate(480);
+    poke(0xB1, 0x00);                            /* key off */
+    for (unsigned i = 0; i < 10; i++) generate(480);
+    /* DBOPL orders chan[] by 4-op pairs: OPL voice 1 is chan[2]. */
+    CHECK(port.chan[2].op[0].state == 1 && port.chan[2].op[0].total_level + port.chan[2].op[0].volume < 384);
+    CHECK(opl3_silent(&port));                   /* frozen modulator, carrier OFF */
+    check_silence_proof(); frozen_proofs++;
+    poke(0x84, 0x40);                            /* the carrier frozen too: */
+    poke(0xB1, 0x32); for (unsigned i = 0; i < 10; i++) generate(480);
+    poke(0xB1, 0x12); for (unsigned i = 0; i < 20; i++) generate(480);
+    CHECK(!opl3_silent(&port));                  /* a held tone, never silent */
+    poke(0x84, 0x4F); generate(480);             /* release 15 again */
+    for (unsigned i = 0; i < 10; i++) generate(480);
+    CHECK(opl3_silent(&port));
 }
 /* A plain 440 Hz sine (AM pair, modulator at TL 63): the f4:vm-audio note. */
 static void note(void)
@@ -99,11 +161,31 @@ int main(void)
         ref->Setup(OPL3_RATE);
         opl3_init(&port);
         generate(64);
-        if (round == 0) note();
+        if (round == 0) { note(); check_silence_proof(); frozen(); }
         else script(round % 2 == 0, 6000);
         delete ref;
     }
     CHECK(sounding > frames / 4);
-    std::printf("OPL3 C port vs pinned DBOPL C++: PASS (%llu frames, %llu sounding, %u checks)\n", frames, sounding, checks);
+    CHECK(silent_proofs > 50 && frozen_proofs == 1);
+    std::printf("OPL3 C port vs pinned DBOPL C++: PASS (%llu frames, %llu sounding, %u silence proofs held for 0.25 s, %u checks)\n",
+                frames, sounding, silent_proofs, checks);
+    /* fx-opl3-adaptive: light mode against DBOPL at 24000 Hz. */
+    unsigned long long exact_frames = frames, exact_sounding = sounding;
+    light = true; frames = sounding = 0;
+    unsigned exact_proofs = silent_proofs;
+    for (unsigned round = 0; round < 6; round++) {
+        ref = new DBOPL::Chip(true);
+        ref->Setup(OPL3_LIGHT_RATE);
+        opl3_init(&port);
+        opl3_set_light(&port, true);
+        generate(64);
+        CHECK(opl3_light(&port) && port.light && port.lfo_add == port.noise_add && port.lfo_add > 8000u);
+        if (round == 0) note();
+        else script(round % 2 == 0, 6000);
+        delete ref;
+    }
+    CHECK(sounding > frames / 4 && silent_proofs > exact_proofs + 50);
+    std::printf("OPL3 C port light mode vs pinned DBOPL C++ Setup(%u): PASS (%llu frames, %llu sounding, %u more silence proofs; exact %llu/%llu)\n",
+                OPL3_LIGHT_RATE, frames, sounding, silent_proofs - exact_proofs, exact_frames, exact_sounding);
     return 0;
 }

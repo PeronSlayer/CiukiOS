@@ -1,0 +1,77 @@
+--- a/src/core/tcp_in.c
++++ b/src/core/tcp_in.c
+@@ -439,6 +439,20 @@
+     /* A return value of ERR_ABRT means that tcp_abort() was called
+        and that the pcb has been freed. If so, we don't do anything. */
+     if (err != ERR_ABRT) {
++      /* CiukiOS: record the urgent mark before the payload (and the header
++         that holds it) is handed to the application. */
++      if ((flags & TCP_URG) && tcphdr->urgp != 0 && pcb->state >= ESTABLISHED) {
++        u32_t up = seqno + lwip_ntohs(tcphdr->urgp);
++        if (TCP_SEQ_GT(up, pcb->rcv_irs + 1) &&
++            (!(pcb->urg_flags & TCP_URG_RCV) || TCP_SEQ_GT(up, pcb->rcv_up))) {
++          pcb->rcv_up = up;
++          pcb->urg_flags |= TCP_URG_RCV;
++        }
++        /* Before delivery, so no read can pass an unannounced mark. */
++        if ((pcb->urg_flags & TCP_URG_RCV) && ciuki_tcp_urgent) {
++          ciuki_tcp_urgent(pcb);
++        }
++      }
+       if (recv_flags & TF_RESET) {
+         /* TF_RESET means that the connection was reset by the other
+            end. We then call the error callback to inform the
+@@ -679,6 +693,7 @@
+     npcb->remote_port = tcphdr->src;
+     npcb->state = SYN_RCVD;
+     npcb->rcv_nxt = seqno + 1;
++    npcb->rcv_irs = seqno;
+     npcb->rcv_ann_right_edge = npcb->rcv_nxt;
+     iss = tcp_next_iss(npcb);
+     npcb->snd_wl2 = iss;
+@@ -869,6 +884,7 @@
+       if ((flags & TCP_ACK) && (flags & TCP_SYN)
+           && (ackno == pcb->lastack + 1)) {
+         pcb->rcv_nxt = seqno + 1;
++        pcb->rcv_irs = seqno;
+         pcb->rcv_ann_right_edge = pcb->rcv_nxt;
+         pcb->lastack = ackno;
+         pcb->snd_wnd = tcphdr->wnd;
+--- a/src/core/tcp_out.c
++++ b/src/core/tcp_out.c
+@@ -1480,6 +1480,19 @@
+    wnd fields remain. */
+   seg->tcphdr->ackno = lwip_htonl(pcb->rcv_nxt);
+ 
++  /* CiukiOS: every segment before a pending send mark carries URG and the
++     offset of that mark (BSD urgent pointer, at most 65535 ahead). */
++  if (pcb->urg_flags & TCP_URG_SND) {
++    u32_t seqno = lwip_ntohl(seg->tcphdr->seqno);
++    if (TCP_SEQ_GT(pcb->snd_up, seqno)) {
++      u32_t offset = pcb->snd_up - seqno;
++      TCPH_SET_FLAG(seg->tcphdr, TCP_URG);
++      seg->tcphdr->urgp = lwip_htons((u16_t)(offset > 0xffffU ? 0xffffU : offset));
++    } else if (TCP_SEQ_GEQ(pcb->lastack, pcb->snd_up)) {
++      pcb->urg_flags &= (u8_t)~TCP_URG_SND;
++    }
++  }
++
+   /* advertise our receive window size in this TCP segment */
+ #if LWIP_WND_SCALE
+   if (seg->flags & TF_SEG_OPTS_WND_SCALE) {
+--- a/src/include/lwip/tcp.h
++++ b/src/include/lwip/tcp.h
+@@ -284,6 +284,13 @@
+   tcpwnd_size_t rcv_wnd;   /* receiver window available */
+   tcpwnd_size_t rcv_ann_wnd; /* receiver window to announce */
+   u32_t rcv_ann_right_edge; /* announced right edge of window */
++  /* CiukiOS: TCP urgent data, BSD interpretation (the urgent pointer names
++     the byte after the urgent byte). rcv_irs is the peer's initial
++     sequence number; rcv_up/snd_up are absolute sequence numbers. */
++  u32_t rcv_irs, rcv_up, snd_up;
++  u8_t urg_flags;
++#define TCP_URG_RCV 0x01U /* rcv_up holds an announced mark */
++#define TCP_URG_SND 0x02U /* snd_up holds a pending send mark */
+ 
+ #if LWIP_TCP_SACK_OUT
+   /* SACK ranges to include in ACK packets (entry is invalid if left==right) */

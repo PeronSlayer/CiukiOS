@@ -41,6 +41,7 @@ static uint64_t off_deadline;
  * call's budget waits for the engine (all of it, up to 500 ms, for
  * disconnect and Set Power State, which must not be skipped); EAGAIN means
  * nothing ran. */
+void usb_legacy_recheck(const char *) __attribute__((weak));
 static int firmware_call(void *ctx, struct biosvm_regs *r, uint32_t ms)
 {
     (void)ctx;
@@ -54,6 +55,9 @@ static int firmware_call(void *ctx, struct biosvm_regs *r, uint32_t ms)
     uint32_t left = spent >= ms ? 1u : ms - (uint32_t)spent;
     int e = biosvm_apm_call(r, left);
     if (acpi_ec_firmware_release) acpi_ec_firmware_release();
+    /* fx-rclick: the call's SMI may re-arm UHCI legacy support; clear it at
+     * once (pci-quirks.c uhci_check_and_reset_hc semantics, usb_core.c). */
+    if (e != -EAGAIN && usb_legacy_recheck) usb_legacy_recheck("apm");
     return e;
 }
 /* fx-18: APM is excluded unless admitted: no ACPI tables, or ACPI settled
@@ -133,8 +137,14 @@ static int request_standby(void *ctx)
      * sleep can last arbitrarily long. The contained BIOS call is bounded
      * while executing; only its worker publishes completion. */
     while (!sleep_done) task_sleep_ms(1);
-    e = power_devices_resume();
-    return sleep_error(e ? e : sleep_result);
+    /* standby: devices are restored whatever the firmware answered (Linux
+     * v6.12 apm_32.c suspend(): dpm_resume_end after an APM error). The
+     * firmware's refusal is the cause when it refused; a device that stays
+     * lost after its own reset is the outcome otherwise. Both are named. */
+    int devices = power_devices_resume();
+    int result = sleep_error(sleep_result ? sleep_result : devices);
+    klog("[power] standby firmware=%d devices=%d result=%d", sleep_result, devices, result);
+    return result;
 }
 static bool sleep_ready(void *ctx) { (void)ctx; return power_devices_resume_ready(); }
 static int request_cancel_standby(void *ctx)
@@ -164,16 +174,18 @@ static int reserve(void *ctx)
     if (e) power_source_release(POWER_SOURCE_APM, false, e);
     return e;
 }
+void power_platform_abort_suspend(void) __attribute__((weak));
 static void release(void *ctx, bool uncertain)
 {
     (void)ctx;
+    if(power_platform_abort_suspend)power_platform_abort_suspend();
     power_source_release(POWER_SOURCE_APM, uncertain, backend.error ? backend.error : -EIO);
 }
 static uint64_t now(void *ctx) { (void)ctx; return deadline_after_ms(0); }
 static int step(void *ctx, enum apm_stage stage, uint64_t end)
 {
     (void)ctx;
-    return stage == APM_FLUSH ? storage_sync_bounded(end) : power_source_quiesce_dma(end);
+    return stage == APM_FLUSH ? storage_sync_bounded(end) : power_source_suspend_dma(end);
 }
 static int resume(void *ctx, uint16_t event, uint16_t info)
 {
@@ -229,13 +241,16 @@ static void install_window(void)
     struct registry_smi chip;
     bool have_chip = registry_smi_snapshot && registry_smi_snapshot(&chip) && chip.decoded && chip.base;
     apm_port_window_build(&window, have_fadt ? &fadt : NULL, have_chip ? chip.base : 0, have_chip ? 128 : 0);
+    /* fx-powerdisp: the BIOS's SMI_EN write-back (Connect, T23 trials). */
+    if (have_chip) apm_port_window_smi_en(&window, chip.base, chip.smi_en);
     if (have_chip) sci_state = chip.pm1_cnt & 1;
     (void)biosvm_apm_set_window(&window);
-    klog("[apm] window ranges=%u source=%s%s pm1_cnt=%04x chipset=%04x sci_en=%s",
+    klog("[apm] window ranges=%u source=%s%s pm1_cnt=%04x chipset=%04x sci_en=%s smi_en=%08x smi_en_allowed=%08x",
          window.count, window.source & APM_PORT_SOURCE_FADT ? "fadt" : "none",
          window.source & APM_PORT_SOURCE_CHIPSET ? "+chipset" : "",
          have_fadt ? fadt.pm1a_cnt : 0, have_chip ? chip.base : 0,
-         sci_state == 0xffff ? "unknown" : sci_state ? "1" : "0");
+         sci_state == 0xffff ? "unknown" : sci_state ? "1" : "0",
+         have_chip ? chip.smi_en : 0, window.smi_en_allowed);
 }
 /* fx-18: with ACPI tables, the first firmware call waits for the ACPI
  * inventory's ownership decision (bounded). */
@@ -351,8 +366,12 @@ static void service_once(void)
         if (r!=-EAGAIN) {uint32_t f=irq_save();cancel_result=r;cancel_pending=false;cancel_done=true;irq_restore(f);}
     }
     if (sleep_pending) {
+        backend.sleep_state = 0; backend.sleep_carry = false; backend.sleep_ah = 0;
         int r = deadline_passed(sleep_deadline) ? -ETIMEDOUT : apm_backend_standby(&backend);
         if (r != -EAGAIN) {
+            /* standby: the BIOS's own answer (CF, AH; 53h = no return code). */
+            klog("[apm] set_power_state state=%u cf=%u ah=%02x result=%d",
+                 backend.sleep_state, backend.sleep_carry, backend.sleep_ah, r);
             uint32_t f = irq_save(); sleep_result = r; sleep_pending = false; sleep_done = true; irq_restore(f);
         }
     }

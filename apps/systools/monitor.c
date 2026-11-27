@@ -4,23 +4,24 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include "l10n.h"
 
 static const struct { const char *name, *category, *unit, *explain; uint64_t scale; } info[SM_COUNTERS] = {
-    [SM_CPU_USAGE] = { "Processor usage", "Kernel", "%", "Percentage of time the processor ran work other than the idle task during the interval.", 100 },
-    [SM_MEM_FREE] = { "Free memory", "Memory Manager", " KB", "Physical memory not allocated to any process or to the kernel.", 0 },
-    [SM_MEM_USED] = { "Allocated memory", "Memory Manager", " KB", "Physical memory in use by processes and the kernel.", 0 },
-    [SM_KHEAP] = { "Kernel heap", "Memory Manager", " KB", "Bytes currently allocated from the kernel heap.", 0 },
-    [SM_PROCESSES] = { "Processes", "Kernel", "", "Number of processes, including the kernel owner.", 0 },
-    [SM_THREADS] = { "Threads", "Kernel", "", "Number of threads in all processes.", 0 },
-    [SM_DISK_READ] = { "Bytes read/second", "File System", " B/s", "Rate of bytes read from disks by the file system.", 0 },
-    [SM_DISK_WRITE] = { "Bytes written/second", "File System", " B/s", "Rate of bytes written to disks by the file system.", 0 },
-    [SM_NET_RX] = { "Packets received/second", "Network", " pkt/s", "Rate of packets received by the network adapter.", 0 },
-    [SM_NET_TX] = { "Packets sent/second", "Network", " pkt/s", "Rate of packets sent by the network adapter.", 0 },
-    [SM_NET_ERRORS] = { "Network errors/second", "Network", " err/s", "Rate of receive and transmit errors reported by all available network adapters.", 0 },
+    [SM_CPU_USAGE] = { N_("Processor usage"), N_("Kernel"), "%", N_("Percentage of time the processor ran work other than the idle task during the interval."), 100 },
+    [SM_MEM_FREE] = { N_("Free memory"), N_("Memory Manager"), " KB", N_("Physical memory not allocated to any process or to the kernel."), 0 },
+    [SM_MEM_USED] = { N_("Allocated memory"), N_("Memory Manager"), " KB", N_("Physical memory in use by processes and the kernel."), 0 },
+    [SM_KHEAP] = { N_("Kernel heap"), N_("Memory Manager"), " KB", N_("Bytes currently allocated from the kernel heap."), 0 },
+    [SM_PROCESSES] = { N_("Processes"), N_("Kernel"), "", N_("Number of processes, including the kernel owner."), 0 },
+    [SM_THREADS] = { N_("Threads"), N_("Kernel"), "", N_("Number of threads in all processes."), 0 },
+    [SM_DISK_READ] = { N_("Bytes read/second"), N_("File System"), " B/s", N_("Rate of bytes read from disks by the file system."), 0 },
+    [SM_DISK_WRITE] = { N_("Bytes written/second"), N_("File System"), " B/s", N_("Rate of bytes written to disks by the file system."), 0 },
+    [SM_NET_RX] = { N_("Packets received/second"), N_("Network"), " pkt/s", N_("Rate of packets received by the network adapter."), 0 },
+    [SM_NET_TX] = { N_("Packets sent/second"), N_("Network"), " pkt/s", N_("Rate of packets sent by the network adapter."), 0 },
+    [SM_NET_ERRORS] = { N_("Network errors/second"), N_("Network"), " err/s", N_("Rate of receive and transmit errors reported by all available network adapters."), 0 },
 };
-const char *sm_name(int c) { return c >= 0 && c < SM_COUNTERS ? info[c].name : ""; }
-const char *sm_category(int c) { return c >= 0 && c < SM_COUNTERS ? info[c].category : ""; }
-const char *sm_explain(int c) { return c >= 0 && c < SM_COUNTERS ? info[c].explain : ""; }
+const char *sm_name(int c) { return c >= 0 && c < SM_COUNTERS ? _(info[c].name) : ""; }
+const char *sm_category(int c) { return c >= 0 && c < SM_COUNTERS ? _(info[c].category) : ""; }
+const char *sm_explain(int c) { return c >= 0 && c < SM_COUNTERS ? _(info[c].explain) : ""; }
 
 void sm_init(struct sm_monitor *m)
 {
@@ -139,7 +140,7 @@ int sm_sample(struct sm_monitor *m, const struct sm_raw *raw, char *log, size_t 
 void sm_format(const struct sm_monitor *m, unsigned i, char *out, size_t cap)
 {
     if (i >= m->count) { if (cap) out[0] = 0; return; }
-    snprintf(out, cap, "%s: %llu%s", info[m->items[i].counter].name, (unsigned long long)m->items[i].value, info[m->items[i].counter].unit);
+    snprintf(out, cap, "%s: %llu%s", _(info[m->items[i].counter].name), (unsigned long long)m->items[i].value, info[m->items[i].counter].unit);
 }
 
 void sm_raw_from_proc(struct sm_raw *out, struct sm_source *src, const struct ciuki_proc_system *sys,

@@ -70,6 +70,10 @@
 #define CIUKI_R128_REGS_H
 #define R128_AUX_SC_CNTL				  0x1660
 #define R128_CONFIG_MEMSIZE 			  0x00f8
+/* fx-deskaccel: xf86-video-r128 6.12.1 src/r128_reg.h (R128WaitForVerticalSync). */
+#define R128_GEN_INT_STATUS				  0x0044
+#define R128_VSYNC_INT_AK				  (1u << 2)
+#define R128_VSYNC_INT					  (1u << 2)
 #define R128_CRTC_GEN_CNTL				  0x0050
 #		define R128_CRTC_CUR_EN 		  (1u << 16)
 #		define R128_CRTC_EXT_DISP_EN	  (1u << 24)

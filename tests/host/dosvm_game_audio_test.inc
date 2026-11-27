@@ -112,6 +112,71 @@ static void game_audio_replay(bool wolf, unsigned rate, bool sb16)
     printf("game audio replay: %s %s physical_rate=%u PCM+FM, actual publications, cursor handoff PASS\n",
            wolf?"Wolf3D":"DOOM-style DMX",sb16?"SB16":"legacy",rate);
 }
+static void test_audio_normal_records(bool backend)
+{
+    vq_begin(); g_boot.flags=0;
+    if (!backend) { audio.ready=false; audio.error=-EIO; }
+    struct dosvm *v=audio_vm_create(); unsigned first=vm_audio_logs;
+    CHECK(!!ainfo(v).consumer==backend);
+    dsp_reset(v); dsp(v,0xE1); CHECK(dsp_read(v)==4 && dsp_read(v)==5);
+    dsp(v,0x41); dsp(v,0x2B); dsp(v,0x11); /* first play: 11025 Hz, 512 units */
+    wolf_segment(v);
+    CHECK(vm_audio_logs==first && v->audio.diag.count==1);
+    /* Repeated effects before the worker runs cannot overwrite the first
+     * snapshot or queue reset/version/DMA/state records, even unattached. */
+    for(unsigned i=0;i<64;i++) {
+        dsp_reset(v); dsp(v,0xE1); CHECK(dsp_read(v)==4 && dsp_read(v)==5);
+        dma16(v,5,0x20000,511,false);
+        dsp(v,0x41); dsp(v,0x56); dsp(v,0x22);
+        dsp(v,0xB0); dsp(v,0x10); dsp(v,63); dsp(v,0);
+    }
+    CHECK(vm_audio_logs==first && v->audio.diag.count==1 && !v->audio.diag.state_count);
+    CHECK(v->audio.diag.used[DOSVM_AUDIO_PLAY]==1 && !v->audio.diag.dropped);
+    CHECK(!v->audio.diag.used[DOSVM_AUDIO_RESET] && !v->audio.diag.used[DOSVM_AUDIO_VERSION] &&
+          !v->audio.diag.used[DOSVM_AUDIO_DMA]);
+    /* The normal path keeps the physical IF and guest IRQ-chain guards. */
+    cpu_flags&=~V86_IF; dosvm_audio_log(v); CHECK(vm_audio_logs==first);
+    cpu_flags|=V86_IF;
+    v->dpmi.depth=1; v->dpmi.rec[0].flags=DPMI_RF_HWINT;
+    dosvm_audio_log(v); CHECK(vm_audio_logs==first);
+    v->dpmi.depth=0;
+    char expected[128];
+    snprintf(expected,sizeof(expected),"[vm-audio] vm=%u gen=%u attach=%d base=220 irq=7 dma=1,5 dsp=4.05",
+             v->info.key.id,v->info.key.generation,backend?0:-ENODEV);
+    dosvm_audio_log(v); CHECK(vm_audio_logs==first+1 && !strcmp(last_vm_audio_log,expected));
+    CHECK(v->audio.diag.count==1);
+    dosvm_audio_log(v); CHECK(vm_audio_logs==first+1);
+    ms(100); dosvm_audio_log(v);
+    snprintf(expected,sizeof(expected),"[vm-audio] vm=%u play_dma=1 hz=11025 units=512",v->info.key.id);
+    CHECK(vm_audio_logs==first+2 && !strcmp(last_vm_audio_log,expected) && v->audio.diag.count==1);
+    /* fx-duke3daudio: the first actual edge has its own bounded timestamp;
+     * a delayed play discovery record cannot establish when DMA started. */
+    ms(100);dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+3 && strstr(last_vm_audio_log,"lifecycle=first-irq tick=") && !v->audio.diag.count);
+    first++;
+    for(unsigned i=0;i<64;i++) { dsp_reset(v); wolf_segment(v); }
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+2 && !v->audio.diag.count && !v->audio.diag.state_count);
+    opl_w(v,0x388,0,2,255); ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+2 && !v->audio.diag.opl_activity);
+    opl_w(v,0x388,0,0xb0,0x20); CHECK(vm_audio_logs==first+2);
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+3 && strstr(last_vm_audio_log,"opl_writes=") && strstr(last_vm_audio_log,"key_writes=1"));
+    opl_w(v,0x388,0,0xb0,0x20);
+    /* fx-mpurec: with no queued event, MPU traffic without a note-on and the
+     * first note-on are still named on a normal boot (Descent II 11003fd0
+     * never showed the mpu record behind the early return). */
+    for (unsigned i=0;i<256;i++) a_in(v,0x331);
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+4 && strstr(last_vm_audio_log,"mpu rd330=0 wr330=0 rd331=256"));
+    a_out(v,0x331,0x3f); a_out(v,0x330,0x90); a_out(v,0x330,60); a_out(v,0x330,100);
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+5 && strstr(last_vm_audio_log,"midi_bytes=3 note_ons=1"));
+    ms(100); dosvm_audio_log(v);
+    CHECK(vm_audio_logs==first+5 && !v->audio.diag.count && !v->audio.diag.state_count && !v->audio.diag.dropped);
+    destroy(v,true); vq_end(); audio.error=0; empty();
+    printf("normal VM audio records: attach/first play/first OPL/MPU/MIDI once, later effects quiet, backend=%u PASS\n",backend);
+}
 static void test_audio_records(void)
 {
     vq_begin(); g_boot.flags=CBI_F_VERBOSE;
@@ -131,7 +196,16 @@ static void test_audio_records(void)
     ms(100); dosvm_audio_log(v); CHECK(strstr(last_vm_audio_log,"blaster=A220_I7_D1_H5_T6 source=guest_env"));
     for(unsigned i=0;i<32;i++) { dsp_reset(v); dma8(v,1,0x20000,511,false); }
     CHECK(v->audio.diag.count<=16 && v->audio.diag.used[DOSVM_AUDIO_RESET]==4);
-    while(v->audio.diag.count) { ms(100); dosvm_audio_log(v); }
+    for(unsigned i=0;i<8;i++) wolf_segment(v);
+    CHECK(v->audio.diag.used[DOSVM_AUDIO_PLAY]==4);
+    unsigned plays=0;
+    while(v->audio.diag.count) {
+        ms(100); dosvm_audio_log(v);
+        if(strstr(last_vm_audio_log,"play_dma=")) {
+            CHECK(strstr(last_vm_audio_log,"play_dma=1 hz=22050 units=512")); plays++;
+        }
+    }
+    CHECK(plays==4);
     while(v->audio.diag.state_count) { ms(100);dosvm_audio_log(v); }
     /* fx-games20: timer/detection traffic is not music; musical activity is
      * emitted once by the safe worker, never synchronously in a port trap. */
@@ -162,6 +236,8 @@ static void test_audio_records(void)
     dsp_reset(v); dsp(v,0x10); dsp(v,255);
     CHECK(!ainfo(v).consumer && ainfo(v).discarded_events==1);
     destroy(v,true); audio.error=0; g_boot.flags=0; empty();
+    test_audio_normal_records(true);
+    test_audio_normal_records(false);
 }
 /* T23 programming evidence: DMA1, 063b60h, 4096 bytes, 11025 Hz and
  * 256-unit DSP blocks. Fresh playback is a control; paused auto-init

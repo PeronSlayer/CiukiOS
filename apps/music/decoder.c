@@ -116,7 +116,7 @@ static unsigned fp_flags_take(void)
 {
 #if defined(__i386__) && !defined(__SSE_MATH__)
     uint16_t sw;
-    __asm__ volatile("fnstsw %0\n\tfnclex" : "=m"(sw) :: "memory");
+    __asm__ volatile("fnstsw %0\n\tfnclex" : "=m"(sw) :: "memory");  /* l10n-ignore */
     return sw&0x12u;
 #elif defined(__x86_64__) || defined(__SSE_MATH__)
     unsigned csr=__builtin_ia32_stmxcsr();

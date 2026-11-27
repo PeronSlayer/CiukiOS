@@ -3,6 +3,7 @@
 #include "test_log_recovery.c"
 #undef LOG_RECOVERY_MAIN
 #include <ciuki/blackbox.h>
+#include "../bootlog_paths.h" /* fx-folderids */
 static void interrupted_turn(void *unused) { (void)unused;(void)bootlog_drain(); }
 static int interrupted_work(struct storage *s,unsigned phase)
 {
@@ -29,13 +30,14 @@ static int interrupted_work(struct storage *s,unsigned phase)
     }
     char settings[1537];memset(settings,'N',sizeof(settings));
     e=vfs_write(&table,h,settings,sizeof(settings),&done);
+    if (!e) e=vfs_commit(&table,h); /* completion sync is the crash frontier */
     int close=vfs_close(&table,h);return e ? e : close;
 }
 static void seed(unsigned phase)
 {
     seed_workload();struct storage *s=start();OK(storage_enable_write(s,2));
     int h=vfs_open(&table,"C:/SYSTEM/SETTINGS.CFG",VFS_WRITE|VFS_CREATE,0,0);CHECK(h>=0);
-    size_t done;OK(vfs_write(&table,h,"old settings\n",13,&done));OK(vfs_close(&table,h));
+    size_t done;OK(vfs_write(&table,h,"old settings\n",13,&done));OK(vfs_commit(&table,h));OK(vfs_close(&table,h));
     if (phase) {
         OK(bootlog_activate(&s->vfs,true,s->sequence));
         bootlog_capture("published boot\n",15);OK(bootlog_sync(log_no_cancel,log_storage_turn,NULL));
@@ -154,9 +156,14 @@ static void reserved_text_cases(void)
     }
     puts("PASS F0-36 reserved text: all three log names, zero-only reservation, short UTF-8/padded text, malformed control/embedded-zero stop, same-cluster extension, unrelated BOOT/OTHER files retain trim");
 }
+static unsigned cutting_phase,cutting_mode,cutting_at;
 static void verify_reboot(uint32_t expected_log)
 {
     struct storage *s=start();
+    if (!s->volumes[2].read_gate || s->volumes[2].error)
+        fprintf(stderr,"C2 settings phase=%u mode=%u cut=%u error=%d gate=%u ro=%x diagnostic=%s\n",
+            cutting_phase,cutting_mode,cutting_at,s->volumes[2].error,s->volumes[2].read_gate,
+            s->volumes[2].fat.ro_reasons,s->volumes[2].fat.diagnostic ? s->volumes[2].fat.diagnostic : "none");
     CHECK(s->volumes[2].read_gate && !s->volumes[2].error);
     /* All reads work before write activation, regardless of dirty/lost state. */
     struct fat_volume *v=&s->volumes[2].fat;struct fat_entry entry;
@@ -171,9 +178,9 @@ static void verify_reboot(uint32_t expected_log)
         CHECK(!scan.lost && !scan.crosslinks && !scan.corrupt && !scan.divergent && !scan.dirty);
     }
 }
-static void all_cuts(void)
+static void all_cuts(unsigned first_phase)
 {
-    for (unsigned phase=0;phase<8;phase++) {
+    for (unsigned phase=first_phase;phase<8;phase++) {
         seed(phase);
         for (unsigned mode=0;mode<(phase>=5 ? 4u : 1u);mode++) {
             media[0].reorder=mode!=0;media[0].cut_mode=mode ? mode-1 : 0;
@@ -181,6 +188,7 @@ static void all_cuts(void)
             OK(interrupted_work(s,phase));unsigned events=media[0].events-base;CHECK(events);
             discard(s);fake_reset(&media[0]);
             for (unsigned cut=1;cut<=events;cut++) {
+                cutting_phase=phase; cutting_mode=mode; cutting_at=cut;
                 s=resume(phase);base=media[0].events;media[0].cut_at=base+cut;
                 int e=interrupted_work(s,phase);
                 CHECK(e<0 && media[0].cut);discard(s);
@@ -230,7 +238,10 @@ static void repair_cuts(void) {
     int h=vfs_open(&table,"C:/SYSTEM/TAIL.CFG",VFS_WRITE|VFS_CREATE,0,0);CHECK(h>=0);
     size_t done;OK(vfs_write(&table,h,"old settings\n",13,&done));
     char appended[1537];memset(appended,'A',sizeof(appended));
-    OK(vfs_write(&table,h,appended,sizeof(appended),&done));OK(vfs_close(&table,h));
+    /* fx-acc26 round 3: ordinary writes complete buffered (VCACHE-style
+     * write-behind); the explicit completion sync makes the allocation and
+     * the new directory length durable, as seed() does. */
+    OK(vfs_write(&table,h,appended,sizeof(appended),&done));OK(vfs_commit(&table,h));OK(vfs_close(&table,h));
     struct fat_entry tail;OK(vfs_stat(&table,"C:/SYSTEM/TAIL.CFG",&tail));
     geometry.next_free=s->volumes[2].fat.next_free;
     discard(s);
@@ -354,10 +365,15 @@ static void raw_integration(void) {
 }
 int main(int argc,char **argv)
 {
-    CHECK(argc==4);for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
-    baseline();unpublished_batches();reserved_text_cases();all_cuts();repair_cuts();unsafe_and_bad_media();imported_rotation();
-    /* Imported history is intentionally retained while seeding game files. */
-    raw_integration();
+    bool settings_only=argc==5 && !strcmp(argv[4],"--settings");
+    CHECK(argc==4 || settings_only);for (unsigned i=0;i<3;i++) OK(fake_open(&media[i],argv[i+1]));
+    baseline();
+    if (settings_only) all_cuts(5);
+    else {
+        unpublished_batches();reserved_text_cases();all_cuts(0);repair_cuts();unsafe_and_bad_media();imported_rotation();
+        /* Imported history is intentionally retained while seeding game files. */
+        raw_integration();
+    }
     for (unsigned i=0;i<3;i++) fake_close(&media[i]);
     printf("POWER CUT RESULT checks=%u failures=0 ASan/UBSan=enabled\n",checks);return 0;
 }

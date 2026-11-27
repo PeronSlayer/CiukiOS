@@ -4,6 +4,7 @@
 #ifndef CIUKI_MATROX3D_PRIVATE_H
 #define CIUKI_MATROX3D_PRIVATE_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "matrox.h"
 #define MATROX3D_TEXTURE_MIN (256u * 1024u)
 #define MATROX3D_BATCH_WORDS 96u
@@ -73,8 +74,16 @@ struct matrox3d_memory {
     void (*write)(void *, uint32_t, uint32_t, unsigned);
     int (*enter)(void *, uint32_t);
     void (*leave)(void *);
+    /* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2), optional,
+     * both or neither: the Mesa client's retained claim (the Savage and
+     * DRI1 model, L.8.1). park leaves the section with the drawing claim
+     * kept (fbdev_render3d_park, nothing the client queued writes the
+     * scanout); resume takes the presenter back (fbdev_render3d_resume). */
+    void (*park)(void *);
+    int (*resume)(void *, uint32_t);
 };
 struct matrox3d_device {
+    struct render3d_qualification *qualification;
     struct matrox_engine *engine;
     struct matrox3d_memory memory;
     struct render3d_extent heap;
@@ -90,13 +99,32 @@ struct matrox3d_device {
     uint32_t mode_width, mode_height;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     uint64_t writes, triangles, copies, clears;
     uint64_t slice_started;
     uint32_t failed_phase, expected, actual, guard_offset;
+    /* fx-3dquar (render3d_contained): MATROX3D_DIRTY_STATE from the first
+     * drawing-register write (phase 3) until restore_state re-wrote the 2D
+     * owner's initialization set and the documented 3D reset values and
+     * the engine proved idle (write-only registers: no readback exists).
+     * refused: a contained qualification failure (3D off for this boot, 2D
+     * and claims kept); contained: the last loss or refusal was contained. */
+    uint32_t dirty;
+    bool refused, contained;
+    /* fx-legacydrm round 6 (L.12.2): the Mesa client's claim is parked
+     * between its requests while its primary DMA runs. */
+    bool ring_parked;
 };
+#define MATROX3D_DIRTY_STATE 1u
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, the
+ * precision probe, the 1/16-pixel vertex grid) gate features only when set
+ * (host tests, investigations); diagnostics otherwise. */
+extern bool matrox3d_precision_gate;
 /* Pure setup for one triangle (first vertex index), both encodings. */
 int matrox3d_setup(const struct render3d_request *, unsigned first, unsigned encoding,
                    struct matrox3d_trap out[2], unsigned *count);
@@ -111,4 +139,21 @@ void matrox3d_bind_vfs(struct vfs *);
 void matrox3d_boot_diagnostic(struct matrox_engine *, const struct fb_device *);
 int matrox3d_owner_stop(struct matrox_engine *);
 int matrox3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
+struct mga_mesa_config;
+struct mga_mesa_drm;
+int matrox3d_mesa_submit(struct matrox3d_device *,const struct mga_mesa_config *,struct mga_mesa_drm *,const uint32_t *,unsigned);
+int matrox3d_mesa_transfer(struct matrox3d_device *,const struct mga_mesa_config *,unsigned,uint32_t,void *,uint32_t,bool);
+int matrox3d_mesa_present(struct matrox3d_device *,const struct mga_mesa_config *,const struct fb_device *);
+int matrox3d_mesa_guards(struct matrox3d_device *,const struct mga_mesa_config *,bool,bool);
+/* fx-legacydrm round 6 (docs/design/mesa-drm-port.md L.12.2): the retained
+ * primary DMA's section (a parked claim resumed, else entered; *resumed
+ * says which), its end (parked while the ring runs, else left), the ring's
+ * begin (matrox3d_mesa_submit's preamble once: the engine idle, the 2D
+ * owner's 3D baseline, the client's WARP setup, PRIMPTR off, then the DMA
+ * owned) and its end (the caller proved the ring drained: the primary DMA
+ * idle proof, the 2D owner's state restored as after a submission). */
+int matrox3d_mesa_section(struct matrox3d_device *,bool *resumed);
+void matrox3d_mesa_unsection(struct matrox3d_device *,bool park);
+int matrox3d_mesa_ring_begin(struct matrox3d_device *,const struct mga_mesa_config *,struct mga_mesa_drm *);
+int matrox3d_mesa_ring_end(struct matrox3d_device *,const struct mga_mesa_config *);
 #endif

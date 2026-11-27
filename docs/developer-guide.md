@@ -40,6 +40,25 @@ operations are excluded or return ENOSYS/EOPNOTSUPP. `system` and `popen` do
 not provide a native shell. Consult `docs/sdk.md`, the installed headers and
 their error returns instead of assuming every POSIX facility is implemented.
 
+## Program icons
+
+To give an installed native program its own icon, place a Windows ICO file
+beside the ELF executable and append `.ico` to its complete filename:
+`/Programs/myapp` uses `/Programs/myapp.ico`, and
+`/Programs/MySuite/myapp` uses `/Programs/MySuite/myapp.ico`. An executable
+suffix is retained (`myapp.elf.ico`). Supply 16, 22, 32 and 48 pixel images
+for the shell's supported sizes; the existing reader can scale other sizes.
+The Start menu, Files, window caption, taskbar, Alt+Tab, Task Manager and
+shortcuts without an explicit icon share this program icon. Explicit window
+and shortcut icons take precedence. Built-in CiukiOS programs retain their
+system icons.
+
+Missing, invalid or oversized icons use the default executable icon. Sidecars
+are limited to 4 MiB and decoded on a background worker with bounded reads;
+the desktop never rereads them on each frame. Use desktop Refresh after
+installing or replacing an icon; reopen Files or Task Manager to clear those
+processes' icon caches.
+
 ## Compile on CiukiOS
 
 The installed compiler is `/Programs/tcc`. Its default SDK is `/System/sdk`:

@@ -7,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 
-def run_ui_replay(test):
+def run_ui_replay(test, mail_route=None):
     parent = ROOT / "build/host"
     parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="g8-ui-", dir=parent) as tmp:
@@ -23,14 +23,20 @@ def run_ui_replay(test):
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-I" + str(ROOT / "src/kernel/include"),
                         "-I" + str(ROOT / "sdk/win32/include"), *icon_assets.defines(),
                         *[str(ROOT / s) for s in sources], "-pthread", "-o", str(binary)], check=True, env=env)
-        result = subprocess.run([str(binary), tmp], capture_output=True, text=True, env=env, timeout=60)
+        result = subprocess.run([str(binary), tmp, *([mail_route] if mail_route else [])], capture_output=True, text=True, env=env, timeout=60)
         from . import frame_review
         for frame in Path(tmp).glob("g8-dialog-*.xrgb"):
             frame_review.capture(frame.stem, frame.read_bytes(), 760, 520)
         test.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        if not mail_route:
+            test.assertIn("PASS fx-rtfm round 4 Files Merge:", result.stdout)
         print(result.stdout, end="")
 
 class FileOperationsTests(unittest.TestCase):
+    def test_native_mail_creation_ownership(self):
+        run_ui_replay(self, "native")
+    def test_mapi_creation_ownership(self):
+        run_ui_replay(self, "mapi")
     def test_ui_replay(self):
         run_ui_replay(self)
     def test_operations_and_shared_hkcr(self):
@@ -46,4 +52,5 @@ class FileOperationsTests(unittest.TestCase):
                             "-I" + str(ROOT / "sdk/win32/include"), *[str(ROOT / s) for s in sources], "-o", str(binary)], check=True, env=env)
             result = subprocess.run([str(binary), tmp], capture_output=True, text=True, env=env, timeout=60)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-rtfm round 4 .reg association:", result.stdout)
             print(result.stdout, end="")

@@ -162,7 +162,7 @@ static void scene_setup(void)
 static void scene_free(void)
 {
     for (int i=0;i<DESK_CLIENTS;i++) desk_drop_client(&d,i);
-    desk_render_release(&d); free(d.pixels); free(d.sh.icons); free(d.sh.wall); free(d.sh.autoplay.workspace);
+    desk_render_release(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace);
     assert(!fake_live());
 }
 /* The service loop's wait: 10 ms idle, the frame slot when damage waits,
@@ -238,7 +238,7 @@ static void music_drag(struct tally *t)
         if (desk_frame_due(&d,vnow) || vnow>=d.next_frame_ns) {
             struct desk_box f=d.clients[music].frame;
             if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
-            if (f.y+dy<DESK_BAR || f.y+f.h+dy>(int)d.height-DESK_BAR) dy=-dy;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
             desk_move(&d,music,f.x+dx,f.y+dy);
             if (d.copy_pending && d.frame_valid) ram+=(uint64_t)d.copy_rect.width*d.copy_rect.height*4;
             assert(!desk_redraw(&d));
@@ -334,7 +334,7 @@ static void drag_with_dos(struct tally *t, uint64_t *worst_input_ns)
             /* PS/2 pointer at 100 Hz: the drag moves the window. */
             struct desk_box f=d.clients[web].frame;
             if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
-            if (f.y+dy<DESK_BAR || f.y+f.h+dy>(int)d.height-DESK_BAR) dy=-dy;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
             desk_move(&d,web,f.x+dx,f.y+dy); events++;
             if (!pending_input) pending_input=vnow;
             next_input+=10000000ull;
@@ -384,7 +384,7 @@ static struct timed timed_drag(int w, int h, int dos_window, unsigned lateness_m
         while (vnow>=next_input) {
             struct desk_box f=d.clients[win].frame;
             if (f.x+dx<0 || f.x+f.w+dx>(int)d.width) dx=-dx;
-            if (f.y+dy<DESK_BAR || f.y+f.h+dy>(int)d.height-DESK_BAR) dy=-dy;
+            if (f.y+dy<DESK_TOPBAR || f.y+f.h+dy>(int)d.height-DESK_TASKBAR_H) dy=-dy;
             desk_move(&d,win,f.x+dx,f.y+dy);
             if (!pending) pending=next_input;
             next_input+=10000000ull;
@@ -458,7 +458,7 @@ static struct op_result timed_ops(unsigned lateness_ms)
                 continue;
             }
             uint64_t wait=wait_ns(next_dos<at && !done ? next_dos : (done ? next_dos : at));
-            uint64_t anim=d.animation.active ? d.animation.started+(d.animation.step+1)*25000000ull : UINT64_MAX;
+            uint64_t anim=d.animation.active ? d.animation.started+((vnow-d.animation.started)/DESK_FRAME_NS+1)*DESK_FRAME_NS : UINT64_MAX;   /* fx-deskmotion: per refresh */
             if (anim>vnow && anim-vnow<wait) wait=anim-vnow;
             rnd=rnd*1103515245u+12345u;
             vnow+=wait+(lateness_ms ? (uint64_t)((rnd>>16)%(lateness_ms*1000u))*1000ull : 0);

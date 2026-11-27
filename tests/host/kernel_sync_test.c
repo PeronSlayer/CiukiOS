@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* T0: production F1 services with fake scheduler and PIC boundaries.
  * Build: scripts/test/host_kernel_tests.sh (ASan/UBSan).
  * SPDX-License-Identifier: GPL-2.0-only */
@@ -52,6 +53,7 @@ static void outb(uint16_t port, uint8_t v) { (void)port; (void)v; writes++; }
 static void outl(uint16_t port, uint32_t v) { (void)port; (void)v; writes++; }
 static uint32_t inl(uint16_t port) { (void)port; return UINT32_MAX; }
 static uint16_t cpu_inw(uint16_t port) { (void)port; return UINT16_MAX; }
+static void cpu_outw(uint16_t port, uint16_t v) { (void)port; (void)v; writes++; }   /* registry.c pci_write16 */
 void *(kzalloc)(size_t n) { if (n > KHEAP_MAX_REQUEST) return 0; return calloc(1, n); }
 void kfree(void *p) { free(p); }
 
@@ -262,7 +264,7 @@ static void test_registry(void)
         CHECK(h == (int)baseline);
         gen_t g = registry_get((unsigned)h)->generation;
         CHECK(g > last && !registry_valid(h, last) && registry_valid(h, g));
-        CHECK(registry_release(h, g) == -EINVAL);
+        CHECK(registry_release(h, g + 1) == -EINVAL);
         CHECK(registry_quiesce(h, g, idle_ok) == -EINVAL);
         CHECK(registry_activate(h, g + 1) == -EINVAL);
         CHECK(registry_activate(h, g) == 0);
@@ -325,6 +327,59 @@ static void test_registry(void)
     CHECK(!registry_valid(0, g));
     CHECK(registry_activate(0, registry_get(0)->generation) == 0);
     printf("kernel services registry: PASS (100 cycles, stale/conflict/quarantine/lease)\n");
+}
+
+/* Exercise the exact production rollback rule for every audited caller class,
+ * across resource kinds, IF=0, reused slots and failed activation generations. */
+static void test_release_rollback(void)
+{
+    static const char *owners[] = {
+        "gameport", "com-isa", "com1", "i8042", "chipshiqv", "unichrome",
+        "unichrome-upload", "matrox-registers", "intel2d", "sis", "tdfx",
+        "riva128", "fdc", "savage-3d", "matrox-3d", "radeon-3d", "sis-3d",
+        "mach64-3d", "tdfx-3d", "vmwaresvga-3d", "unichrome-3d"
+    };
+    registry_init();
+    struct registry_stats before, after;
+    registry_snapshot(&before);
+    unsigned w=writes;
+    for (unsigned o=0; o<ARRAY_SIZE(owners); o++) for (unsigned t=0; t<=RES_MMIO; t++) {
+        uint32_t base=t==RES_PORT ? 0x700 : t==RES_IRQ ? 11 : t==RES_DMA ? 3 : 0xe0000000;
+        flags=0; /* untouched rollback must work before STI */
+        int h=registry_claim(t,base,base+1,owners[o],false);
+        CHECK(h>=0);
+        gen_t g=registry_get(h)->generation;
+        CHECK(registry_activate(h,g+1)==-EINVAL);
+        CHECK(registry_release(h,g+1)==-EINVAL);
+        CHECK(strstr(last_log,"release-failed owner=") && strstr(last_log,owners[o]) &&
+              strstr(last_log,"range=") && strstr(last_log,"state=1 error=-22"));
+        CHECK(!registry_release(h,g) && !flags);
+        CHECK(registry_get(h)->state==RS_RELEASED && !registry_valid(h,g));
+        CHECK(!registry_check_leaks(owners[o]));
+    }
+    flags=0x200;
+    registry_snapshot(&after);
+    CHECK(before.live==after.live && after.releases-before.releases==ARRAY_SIZE(owners)*4);
+    CHECK(writes==w);
+    int h=registry_claim(RES_PORT,0x700,0x701,"panel-detect",false);
+    gen_t g=registry_get(h)->generation;
+    CHECK(registry_check_leaks("panel-detect")==1);
+    CHECK(strstr(last_log,"[registry] leaked-claim owner=panel-detect range=0:700-701 state=1"));
+    CHECK(!registry_activate(h,g));
+    CHECK(registry_check_leaks("panel-detect")==1 && strstr(last_log,"state=2"));
+    CHECK(registry_release(h,g)==-EINVAL); /* ACTIVE cannot bypass proof */
+    CHECK(!registry_quiesce(h,g,idle_ok));
+    CHECK(registry_check_leaks("panel-detect")==1 && strstr(last_log,"state=3"));
+    CHECK(!registry_release(h,g) && !registry_check_leaks("panel-detect"));
+    h=registry_claim(RES_PORT,0x700,0x701,"failed-driver",false);
+    g=registry_get(h)->generation;
+    CHECK(!registry_activate(h,g));
+    CHECK(registry_quiesce(h,g,idle_bad)==-EFAULT);
+    CHECK(strstr(last_log,"quiesce-failed owner=failed-driver") && strstr(last_log,"state=5 error=-14"));
+    CHECK(!registry_check_leaks("failed-driver") && !registry_check_leaks("input"));
+    CHECK(registry_release(h,g)==-EINVAL);
+    CHECK(!registry_check_leaks(0));
+    puts("PASS fx-regrelease: audited owners x 4 resource kinds, IF=0 rollback, stale diagnostics, active/proof/quarantine protection and finished-owner leak checks");
 }
 
 static void test_deadlines(void)
@@ -861,7 +916,7 @@ static void fake_irq(unsigned irq)
     flags = 0;
     eoi_pending = true;
     handlers[irq](&tf);
-    CHECK(masked[irq] == (chains[irq].stats.deferred || chains[irq].stats.quarantined));
+    CHECK(masked[irq] == (chains[irq].stats.deferred || chains[irq].stats.quarantined || chain_threads_pending(&chains[irq])));
     eois++;
     eoi_pending = false;
     flags = 0x200;
@@ -1083,6 +1138,9 @@ static void test_irq_chain(void)
     fake_irq(11);
     CHECK(calls_a == 2 && calls_b == 2);
     gen_t ag = registry_get((unsigned)a)->generation;
+    res[a].state=RS_CLAIMED; /* corrupt caller cannot use rollback around an attached IRQ */
+    CHECK(registry_release(a,ag)==-EINVAL);
+    res[a].state=RS_ACTIVE;
     CHECK(registry_quiesce(a, ag, idle_ok) == 0);
     CHECK(registry_release(a, ag) == -EINVAL); /* handler must be detached */
     drain_work();
@@ -1111,7 +1169,7 @@ static void test_irq_chain(void)
     CHECK(registry_release(b, registry_get((unsigned)b)->generation) == -EINVAL);
     CHECK(registry_claim(RES_IRQ, 11, 12, "new-sharer", true) == -EINVAL);
     CHECK(irq_chain_add(11, irq_b, "irq-b") == -EINVAL);
-    CHECK(irq_chain_remove(11, irq_b, "irq-b") == -EINVAL && masked[11]);
+    CHECK(irq_chain_remove(11, irq_b, "irq-b") == -ENOENT && masked[11]); /* detached by the quarantine */
 
     /* Remaining handlers run in the worker after the aggregate IRQ budget. */
     a = irq_claim(10, "irq-a");
@@ -1141,7 +1199,7 @@ static void test_irq_chain(void)
     CHECK(calls_b == nb + 1 && !masked[10]);
     mask_before = masks; unmask_before = unmasks;
     CHECK(irq_chain_remove(10, irq_a, "irq-a") == 0);
-    CHECK(irq_chain_remove(10, irq_b, "irq-b") == -EINVAL && !masked[10] && !handlers[10]);
+    CHECK(irq_chain_remove(10, irq_b, "irq-b") == -ENOENT && !masked[10] && !handlers[10]); /* already removed */
     CHECK(masks == mask_before && unmasks == unmask_before);
     release_active(a);
 
@@ -1322,6 +1380,38 @@ static void test_takeover(void)
     puts("PASS f3-43 registry: idle-authorized exact port/MMIO takeover only, unsafe/unoffered/foreign/stale rejected, fresh generation and live counters");
 }
 
+static bool thread_member(unsigned irq, const char *owner)
+{
+    CHECK(irq == 12 && !flags && eoi_pending);
+    uint32_t token = !strcmp(owner, "thread-a") ? 41u : 42u;
+    CHECK(irq_chain_thread_hold(irq, owner, token));
+    return false; /* recognition is deferred, not a spurious pass */
+}
+static void test_threaded_line(void)
+{
+    int a = registry_claim(RES_IRQ,12,13,"thread-a",true);
+    int b = registry_claim(RES_IRQ,12,13,"thread-b",true);
+    CHECK(a >= 0 && b >= 0);
+    CHECK(!registry_activate(a,registry_get(a)->generation) && !registry_activate(b,registry_get(b)->generation));
+    CHECK(!irq_chain_add(12,thread_member,"thread-a") && !irq_chain_add(12,thread_member,"thread-b"));
+    CHECK(!irq_chain_thread_hold(12,"thread-a",1)); /* outside callback */
+    unsigned before = unmasks;
+    fake_irq(12);
+    CHECK(masked[12] && !chains[12].stats.deferred && chains[12].stats.pending_passes);
+    CHECK(!irq_chain_thread_complete(12,"thread-a",99,true) && masked[12]);
+    CHECK(irq_chain_thread_complete(12,"thread-a",41,true) && masked[12]);
+    CHECK(irq_chain_thread_complete(12,"thread-b",42,true) && !masked[12] && unmasks==before+1);
+    CHECK(!irq_chain_thread_complete(12,"thread-b",42,true));
+    fake_irq(12);
+    CHECK(masked[12]);
+    CHECK(!irq_chain_remove(12,thread_member,"thread-a") && masked[12]);
+    release_active(a);
+    CHECK(irq_chain_thread_complete(12,"thread-b",42,false) && !masked[12]);
+    CHECK(!irq_chain_thread_complete(12,"thread-a",41,true)); /* removed lifetime */
+    CHECK(!irq_chain_remove(12,thread_member,"thread-b")); release_active(b);
+    puts("shared threaded level IRQ: hold before EOI, two peers, last completion rearms once, stale tokens and removal PASS");
+}
+
 int main(void)
 {
     memset(masked, true, sizeof(masked));
@@ -1341,6 +1431,7 @@ int main(void)
     test_irq_notification();
     test_audio_irq_wake();
     test_irq_chain();
+    test_threaded_line();
     test_three_shared_devices();
     test_async_irq();
     test_claimed_fatal_quarantine();
@@ -1350,6 +1441,7 @@ int main(void)
     test_work_report_bound();
     test_takeover();
     test_vga_ports_with_lpt();
+    test_release_rollback();
     test_generation_exhaustion();
     printf("kernel services: %s (%u failures)\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

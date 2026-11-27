@@ -69,6 +69,10 @@ class BootlogSafeStorageTests(unittest.TestCase):
             mount=(ROOT/'src/kernel/fs/mount.c').read_text()
             begin=mount.index('void storage_init(void)\n')
             end=mount.index('\n}\n',begin)+3
+            # storage_init reads the boot options (autoscan=0, fx-scandiskskip 44c0305c3) through
+            # mount.c's target-only parser, compiled unchanged here as well.
+            option=mount.index('static bool boot_option(const char *token)\n')
+            option_end=mount.index('\n}\n',option)+3
             source=directory/'bootlog-safe.c'
             source.write_text(r'''
 #define main storage_regression_main
@@ -79,7 +83,14 @@ class BootlogSafeStorageTests(unittest.TestCase):
 #undef drivers_mount_get
 #undef rec_emit
 #define storage_init unused_host_storage_init
+/* test_storage.c defines the DOS image reader hooks that mount.c declares weak
+ * (sec-wire); the definitions are strong here, so the weak declarations
+ * after them are ignored and always resolve, as in the storage harness. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wignored-attributes"
+#pragma clang diagnostic ignored "-Wpointer-bool-conversion"
 #include "src/kernel/fs/mount.c"
+#pragma clang diagnostic pop
 #undef storage_init
 #include <ciuki/ata.h>
 #include <ciuki/work.h>
@@ -104,6 +115,8 @@ int kwork_init(void) { CHECK(false); return -FS_EIO; }
 struct task *task_create_kernel(const char *n, void (*fn)(void *), void *arg, enum task_prio p)
 { (void)n; (void)fn; (void)arg; (void)p; CHECK(false); return 0; }
 void task_start(struct task *t) { (void)t; CHECK(false); }
+/* init.c's boot-log checkpoint polls in 1 ms sleeps (as runtime_init_test.c). */
+void task_sleep_ms(uint32_t ms) { CHECK(ms == 1); g_ticks += ms; }
 int ata_init(void) { ata_calls++; return 0; }
 struct ata_device *ata_device_get(unsigned c, unsigned u)
 { CHECK(c < ATA_CHANNELS && u < 2); ata_lookups++; CHECK(!ata_calls); return 0; }
@@ -117,6 +130,7 @@ int i8042_init(void) { return 0; }
 /* Safe boot selects the firmware input boundary; no device I/O here. */
 int biosvm_init(void) { return 0; }
 int fwinput_adapter_init(void) { return 0; }
+unsigned registry_check_leaks(const char *owner) { (void)owner; return 0; }
 unsigned registry_count(void) { CHECK(false); return 0; }
 const struct resource *registry_get(unsigned i) { (void)i; CHECK(false); return 0; }
 void file_clock_start(int64_t epoch, bool rtc) { (void)epoch; CHECK(rtc); }
@@ -129,8 +143,16 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
     printf("CIUKI_TEST v=1 run=12345678 seq=%06u probe=%s event=%s%s%s\n",
            ++sequence,probe,event,fmt ? " " : "",text);
 }
+/* c44737dda: storage_init settles a writable C: before the boot services. Neither mount
+ * here asks for a writable C:; mount.c's own settle is host code since 44c0305c3, so the
+ * storage_init body below calls this seam instead. */
+static void fixture_system_volume_settle(struct storage *s, struct storage_volume *v)
+{ (void)s; (void)v; CHECK(false); }
 #include "src/kernel/core/init.c"
+''' + mount[option:option_end] + r'''
+#define storage_system_volume_settle fixture_system_volume_settle
 ''' + mount[begin:end] + r'''
+#undef storage_system_volume_settle
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);

@@ -2,6 +2,7 @@
  * font, stock icons, button sets, default button and owner disabling.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "classic.h"
+#include <w32/ui_language.h>
 #define ICON_ID 0x14
 #define TEXT_ID 0xffff
 #define MARGIN 12
@@ -13,24 +14,26 @@ struct box {
   BOOL cancel;
   const char *text;
 };
-static const char *button_text(UINT id) {
+/* Italian: Windows 98 Italian edition; the access keys of each button set
+ * stay unique (In&terrompi / &Riprova / &Ignora). */
+static const char *button_text(UINT id, int italian) {
   switch (id) {
   case IDOK:
     return "OK";
   case IDCANCEL:
-    return "Cancel";
+    return italian ? "Annulla" : "Cancel";
   case IDABORT:
-    return "&Abort";
+    return italian ? "In&terrompi" : "&Abort";
   case IDRETRY:
-    return "&Retry";
+    return italian ? "&Riprova" : "&Retry";
   case IDIGNORE:
-    return "&Ignore";
+    return italian ? "&Ignora" : "&Ignore";
   case IDYES:
-    return "&Yes";
+    return italian ? "&S\xec" : "&Yes";
   case IDNO:
     return "&No";
   case IDHELP:
-    return "Help";
+    return italian ? "Guida" : "Help";
   default:
     return "";
   }
@@ -211,7 +214,7 @@ static intptr_t W32API box_proc(HWND dlg, UINT m, WPARAM wp, LPARAM lp) {
 int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
                          UINT type, uint16_t language) {
   U32_GUARD;
-  (void)language;
+  int italian = w32_ui_italian(language); /* wLanguageId: the predefined buttons' language */
   struct box b = {0};
   b.type = type;
   b.text = text ? text : "";
@@ -229,7 +232,7 @@ int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
   t->has_font = 1;
   t->point = 8;
   u32_strcpy(t->face, sizeof(t->face), "MS Sans Serif");
-  u32_strcpy(t->title, sizeof(t->title), caption ? caption : "Error");
+  u32_strcpy(t->title, sizeof(t->title), caption ? caption : italian ? "Errore" : "Error");
   UINT n = 0;
   int icon = icon_for(type);
   if (icon) {
@@ -255,7 +258,7 @@ int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
     it->style = WS_CHILD | WS_VISIBLE | WS_TABSTOP | (i ? 0 : WS_GROUP) |
                 (i == index ? BS_DEFPUSHBUTTON : BS_PUSHBUTTON);
     it->id = b.buttons[i];
-    u32_strcpy(it->text, sizeof(it->text), button_text(b.buttons[i]));
+    u32_strcpy(it->text, sizeof(it->text), button_text(b.buttons[i], italian));
     it->cx = 50;
     it->cy = 14;
   }
@@ -278,6 +281,7 @@ int W32API MessageBoxExA(HWND owner, const char *text, const char *caption,
     }
   }
   MessageBeep(type & MB_ICONMASK);
+  t->diagnostic_kind = CIUKI_W32_UI_MESSAGE;
   HWND dlg = u32_dialog_create(0, t, top, box_proc, (LPARAM)&b, 1);
   u32_free(t);
   if (!dlg) {

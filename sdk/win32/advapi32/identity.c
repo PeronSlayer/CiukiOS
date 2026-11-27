@@ -29,6 +29,7 @@
 #endif
 IMPORT int W32API GetComputerNameA(char *, uint32_t *);
 extern uint32_t w32r_ansi_scalar(uint8_t);
+extern uint8_t w32r_scalar_ansi(uint32_t);
 
 #define TOKEN_QUERY 0x8u
 #define TOKEN_QUERY_SOURCE 0x10u
@@ -544,15 +545,45 @@ static uint32_t lookup_sid(const uint8_t *s, uint32_t n, char name[32], char dom
     *use = SidTypeUser;
     return 0;
 }
+/* fx-accounts2: account names are native UTF-8 (spaces and accented
+ * letters allowed). W functions return UTF-16 and A functions the ANSI code
+ * page (1252; '?' for a character it lacks), as Windows converts SAM names.
+ * Returns the code units including the terminator; out NULL only counts. */
+static uint32_t name_units(const char *text, void *out, int wide)
+{
+    const uint8_t *p = (const uint8_t *)text;
+    uint32_t at = 0;
+    for (uint32_t i = 0;;) {
+        uint32_t c = p[i], n = 1;
+        if (c >= 0xc2 && c <= 0xdf && (p[i + 1] & 0xc0) == 0x80) { c = (c & 0x1f) << 6 | (p[i + 1] & 0x3f); n = 2; }
+        else if (c >= 0xe0 && c <= 0xef && (p[i + 1] & 0xc0) == 0x80 && (p[i + 2] & 0xc0) == 0x80) {
+            c = (c & 0x0f) << 12 | (uint32_t)(p[i + 1] & 0x3f) << 6 | (p[i + 2] & 0x3f); n = 3;
+        } else if (c >= 0xf0 && c <= 0xf4 && (p[i + 1] & 0xc0) == 0x80 && (p[i + 2] & 0xc0) == 0x80 &&
+                   (p[i + 3] & 0xc0) == 0x80) {
+            c = (c & 0x07) << 18 | (uint32_t)(p[i + 1] & 0x3f) << 12 | (uint32_t)(p[i + 2] & 0x3f) << 6 | (p[i + 3] & 0x3f);
+            n = 4;
+        } else if (c >= 0x80) c = '?';
+        if (wide && c >= 0x10000) {
+            if (out) {
+                ((WCHAR *)out)[at] = (WCHAR)(0xd800 + ((c - 0x10000) >> 10));
+                ((WCHAR *)out)[at + 1] = (WCHAR)(0xdc00 + ((c - 0x10000) & 0x3ff));
+            }
+            at += 2;
+        } else {
+            if (out) {
+                if (wide) ((WCHAR *)out)[at] = (WCHAR)c;
+                else ((char *)out)[at] = (char)w32r_scalar_ansi(c);
+            }
+            at++;
+        }
+        if (!c) return at;
+        i += n;
+    }
+}
 static int store_text(void *out, uint32_t *capacity, const char *text, int wide, uint32_t need)
 {
-    (void)capacity;
-    for (uint32_t i = 0; i < need; i++) {
-        if (wide)
-            ((WCHAR *)out)[i] = (WCHAR)w32r_ansi_scalar((uint8_t)text[i]);
-        else
-            ((char *)out)[i] = text[i];
-    }
+    (void)capacity; (void)need;
+    name_units(text, out, wide);
     return 1;
 }
 static int lookup_account_sid(const void *system, const void *sid, void *name, uint32_t *name_count, void *domain,
@@ -569,7 +600,7 @@ static int lookup_account_sid(const void *system, const void *sid, void *name, u
     uint32_t kind = 0, e = lookup_sid(sid, n, found, area, &kind);
     if (e)
         return fail(e);
-    uint32_t need_name = w32_strlen(found) + 1, need_domain = w32_strlen(area) + 1;
+    uint32_t need_name = name_units(found, 0, wide), need_domain = name_units(area, 0, wide);
     if (!name || !domain || *name_count < need_name || *domain_count < need_domain) {
         *name_count = need_name;
         *domain_count = need_domain;
@@ -649,7 +680,7 @@ static int user_name(void *out, uint32_t *count, int wide)
         if (r)
             return fail(r == -12 ? 8 : 1245); /* ERROR_NOT_LOGGED_ON */
     }
-    uint32_t need = w32_strlen(text) + 1;
+    uint32_t need = name_units(text, 0, wide);
     if (!out || *count < need) {
         *count = need;
         return fail(122);

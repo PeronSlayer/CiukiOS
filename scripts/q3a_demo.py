@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Quake III Arena demo installer, vendored whole in third_party/games/q3a-demo-installer.
+"""Historical Q3 demo verifier and shortcut encoder; no image/CD build calls it.
+
+fx-cdfit removes this payload from distribution. The retained layout helper
+supports archive-verification tests; the shortcut encoder is also a host oracle.
 
 The Windows installer (MindVision VISE, not unpackable on the host) is installed unmodified, with its licence
 agreement and README, in the protected installer store /Programs/Installers/Quake III Arena Demo
@@ -56,15 +59,22 @@ def verify(root=ROOT):
     return record
 
 
-def shell_link(label, target, directory, show=1):
+# struct desk_launch_record field sizes (apps/desktop/shell_link.h), terminator included.
+LINK_CAPACITY = (64, 260, 1024, 260, 260)
+
+
+def shell_link(label, target, directory, show=1, *, arguments="", icon="", icon_index=0):
     """CiukiOS .lnk v3 (apps/desktop/shell_link.h desk_link_encode): magic, show,
-    icon index, five u32 lengths, hotkey; then label, target, arguments,
-    working directory and icon, UTF-8 without NULs."""
-    fields = [label.encode(), target.encode(), b"", directory.encode(), b""]
-    for value in fields:
-        if b"\0" in value or any(c < 32 or c == 127 for c in value):
+    signed icon index, five u32 lengths, hotkey; then label, target, arguments,
+    working directory and icon, UTF-8 without NULs. fx-privpayload added the
+    optional arguments, icon and icon index (defaults: the earlier bytes)."""
+    fields = [label.encode(), target.encode(), arguments.encode(), directory.encode(), icon.encode()]
+    for value, capacity in zip(fields, LINK_CAPACITY):
+        if b"\0" in value or any(c < 32 or c == 127 for c in value) or len(value) >= capacity:
             raise ValueError("shortcut field")
-    header = b"CIUKLNK3" + struct.pack("<Ii5II", show, 0, *map(len, fields), 0)
+    if not -2**31 <= icon_index < 2**31:
+        raise ValueError("shortcut icon index")
+    header = b"CIUKLNK3" + struct.pack("<Ii5II", show, icon_index, *map(len, fields), 0)
     data = header + b"".join(fields)
     if len(data) > 4096:
         raise ValueError("shortcut too long")

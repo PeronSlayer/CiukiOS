@@ -7,17 +7,19 @@
 #include <sys/mman.h>
 #include <signal.h>
 struct fake_fd { int live, mapped; struct ciuki_surface_info info; uint32_t *pixels; };
-static struct fake_fd fds[128];
+static struct fake_fd fds[FAKE_FDS];
 unsigned fake_closed, fake_unmapped, fake_sent, fake_presents;
 int fake_block, fake_fail_map, fake_fail_present;
 int fake_closed_peer;
 struct ciuki_message fake_messages[2048];
+uint32_t fake_send_flags[2048];
+unsigned fake_notify_sends, fake_request_sends; /* fx-nsresponsive round 4 */
 int fake_destinations[2048];
 struct ciuki_rect fake_rects[64];
 int fake_present_surfaces[64];
 void fake_reset(void)
 {
-    for (int i=0; i<128; i++) { assert(!fds[i].live && !fds[i].mapped); free(fds[i].pixels); }
+    for (int i=0; i<FAKE_FDS; i++) { assert(!fds[i].live && !fds[i].mapped); free(fds[i].pixels); }
     memset(fds,0,sizeof(fds));
     fake_closed=fake_unmapped=fake_sent=fake_presents=0;
     fake_block=fake_fail_map=fake_fail_present=0;
@@ -35,15 +37,25 @@ void fake_surface(int fd, uint32_t w, uint32_t h, uint32_t colour)
     for (unsigned i=0; i<w*h; i++) fds[fd].pixels[i]=colour;
 }
 /* fx-15b: a descriptor neither open nor mapped, which a long scenario may reuse. */
-int fake_fd_free(int fd) { return fd>=0 && fd<128 && !fds[fd].live && !fds[fd].mapped; }
+int fake_fd_free(int fd) { return fd>=0 && fd<FAKE_FDS && !fds[fd].live && !fds[fd].mapped; }
 unsigned fake_live(void)
 {
-    unsigned n=0; for (int i=0; i<128; i++) n+=(unsigned)fds[i].live+(unsigned)fds[i].mapped;
+    unsigned n=0; for (int i=0; i<FAKE_FDS; i++) n+=(unsigned)fds[i].live+(unsigned)fds[i].mapped;
     return n;
 }
-static int send(int fd, const struct ciuki_message *m, uint32_t flags)
+static int fake_send(int fd, const struct ciuki_message *m, uint32_t flags)
 {
-    assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT)));
+    assert((flags & DONTWAIT) && !(flags & ~(DONTWAIT | CIUKI_CHANNEL_FOCUS | CIUKI_CHANNEL_UNFOCUS | CIUKI_CHANNEL_INPUT |
+                                              CIUKI_CHANNEL_NOTIFY)));
+    /* fx-nsresponsive round 4: every desktop send is a notification except
+     * the four that await the program's answer (client.c desk_awaits_answer),
+     * so the compositor's poll lends its level only for those. */
+    {
+        unsigned op = m->length >= 2 ? m->data[1] : 0;
+        int request = op == DESK_QUERY_END_SESSION || op == DESK_END_SESSION || op == DESK_POWER_EVENT || op == DESK_CLOSE_REQUEST;
+        assert(!!(flags & CIUKI_CHANNEL_NOTIFY) == !request);
+        fake_notify_sends += !request; fake_request_sends += request;
+    }
     if (fd==fake_closed_peer) { raise(SIGPIPE); errno=EPIPE; return -1; }
     if (!fds[fd].live) { errno=EPIPE; return -1; }
     if (fake_block) { errno=EAGAIN; return -1; }
@@ -51,13 +63,14 @@ static int send(int fd, const struct ciuki_message *m, uint32_t flags)
     /* G18: the sole server attachment is a transferred immutable drop
      * snapshot. Delivery is recorded; the fake receiver does not read it. */
     assert(!m->fd_count || (m->fd_count==1 && m->data[0]==DESK_V3_VERSION && m->data[1]==DESK_DROP_FILES));
-    if (m->fd_count) assert(m->fds[0]>=0 && m->fds[0]<128 && fds[m->fds[0]].live && fds[m->fds[0]].pixels);
+    if (m->fd_count) assert(m->fds[0]>=0 && m->fds[0]<FAKE_FDS && fds[m->fds[0]].live && fds[m->fds[0]].pixels);
     struct desk_packet p; assert(desk_parse(m,0,NULL,&p));
+    fake_send_flags[fake_sent]=flags;
     fake_destinations[fake_sent]=fd; fake_messages[fake_sent++]=*m; return 0;
 }
 static int info(int fd, struct ciuki_surface_info *s)
 {
-    if (fd<0 || fd>=128 || !fds[fd].pixels || !fds[fd].live) { errno=EBADF; return -1; }
+    if (fd<0 || fd>=FAKE_FDS || !fds[fd].pixels || !fds[fd].live) { errno=EBADF; return -1; }
     *s=fds[fd].info; return 0;
 }
 static void *map(int fd, int prot)
@@ -68,7 +81,7 @@ static void *map(int fd, int prot)
 }
 static int unmap(void *p, size_t n)
 {
-    for (int fd=0; fd<128; fd++) if (fds[fd].pixels==p) {
+    for (int fd=0; fd<FAKE_FDS; fd++) if (fds[fd].pixels==p) {
         assert(fds[fd].mapped==1 && n==fds[fd].info.allocation_bytes);
         fds[fd].mapped--; fake_unmapped++; return 0;
     }
@@ -76,7 +89,7 @@ static int unmap(void *p, size_t n)
 }
 static int close_fd(int fd)
 {
-    assert(fd>=0 && fd<128 && fds[fd].live); fds[fd].live=0; fake_closed++; return 0;
+    assert(fd>=0 && fd<FAKE_FDS && fds[fd].live); fds[fd].live=0; fake_closed++; return 0;
 }
 static int present(int display, int surface, const struct ciuki_rect *r)
 {
@@ -84,7 +97,7 @@ static int present(int display, int surface, const struct ciuki_rect *r)
     if (fake_fail_present) { errno=EINTR; return -1; }
     assert(fake_presents<64); fake_present_surfaces[fake_presents]=surface; fake_rects[fake_presents++]=*r; return 0;
 }
-const struct desk_ops fake_ops={send,info,map,unmap,close_fd,present};
+const struct desk_ops fake_ops={fake_send,info,map,unmap,close_fd,present};
 
 /* Host shell discovery has no VM; fixtures can override this query. */
 __attribute__((weak)) int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
@@ -92,3 +105,6 @@ __attribute__((weak)) int ciuki_dosvm(uint32_t op,struct ciuki_dosvm_command *c)
     if(op==CIUKI_DOSVM_GAME_QUERY){c->state=1;return 0;}
     errno=ENOSYS;return -1;
 }
+/* fx-aboutui's About facts call the device inventory; the desktop replay has
+ * none (weak: a test with its own inventory keeps it). */
+__attribute__((weak)) int ciuki_devices(struct ciuki_devices_info *out) { (void)out; errno=ENOSYS; return -1; }

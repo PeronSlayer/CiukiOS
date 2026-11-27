@@ -6,6 +6,7 @@
 #define CIUKI_VMWARESVGA3D_H
 #include "engine.h"
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "vmwaresvga3d_protocol.h"
 
 /* The VGPU9 backend qualifies D16 only; shared stencil additions do not
@@ -54,7 +55,14 @@ struct vmsvga3d_memory {
     int (*enter)(void *, uint32_t);
     void (*leave)(void *);
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, precision
+ * probe, combiner trials) and the envelopes they qualified (1/16-pixel grid,
+ * 1/w range, uniform colour under varying W, mip gradient) gate features only
+ * when set (host tests); diagnostics otherwise. */
+extern bool vmsvga3d_precision_gate;
 struct vmsvga3d_device {
+    struct render3d_qualification *qualification;
     struct vmsvga_engine *engine;
     struct vmsvga3d_memory memory;
     struct render3d_extent heap;   /* scratch first, then the service heap */
@@ -71,12 +79,25 @@ struct vmsvga3d_device {
     int32_t precision_error;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us;
     const char *refusal;
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
     uint32_t commands[VMSVGA3D_BATCH_WORDS];
+    /* fx-3dquar (render3d_contained): VMSVGA3D_DIRTY_FIFO while a submitted
+     * batch has not passed its fence (each batch defines and destroys its
+     * own surfaces; only an unfenced batch leaves host state behind).
+     * refused: a contained qualification failure (3D off for this boot, 2D
+     * kept); contained: the last loss or refusal was contained. */
+    uint32_t dirty;
+    bool refused, contained;
 };
+#define VMSVGA3D_DIRTY_FIFO 1u
+/* The containment decision; charge=true for a failed 2D self-test or an
+ * undestroyed host context, which are never contained. */
+void vmsvga3d_fault(struct vmsvga3d_device *, bool charge);
 
 const struct render3d_backend *vmsvga3d_backend(void);
 /* Integer-only IEEE-754 binary32 conversions, round-to-nearest-even. */

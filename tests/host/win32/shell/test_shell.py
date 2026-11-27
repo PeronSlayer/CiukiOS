@@ -61,7 +61,23 @@ class ShellTests(unittest.TestCase):
     def test_command_transcripts_and_conversation_ownership(self):self.run_case('dde')
     def test_wininit_order_faults_bounds_and_interrupted_replay(self):self.run_case('wininit')
     def test_runonce_order_commit_failure_and_deletion(self):self.run_case('runonce')
+    def test_runonceex_sections_between_machine_and_user_runonce(self):self.run_case('runonceex')  # fx-inst-shellreboot
     def test_common_and_personal_program_groups(self):self.run_case('groups')  # sec-user-05
+    def test_secured_session_w32srv_keeps_no_v1_pass(self):self.run_case('secured')  # fx-instacc: acc-installer-restart 1eeb69bb
+    def test_restart_of_a_secured_session_is_processed(self):
+        """fx-instacc round 2 (lead decision 1 (a)): the owned journals process the secured restart on the production
+        broker and desktop driver ("[win32] restart begin flags=2", ONCE.EXE, EX.EXE, "restart complete handed=3");
+        a standard user's restart leaves the machine work pending (notice), an administrator is asked to approve it."""
+        import importlib.util
+        spec=importlib.util.spec_from_file_location('fx_instacc_broker',ROOT/'tests/host/security/test_win32_broker.py')
+        module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
+        out=module.run_restart_work(self,'session','fx-instacc restart journals session: PASS')
+        for line in ('PASS secured restart processed','PASS standard user\'s restart: machine work left pending',
+                     'PASS EWX_REBOOT in a logon session'):
+            self.assertIn(line,out)
+        self.assertRegex(out,r'(?m)^\[user \d+\] \[win32\] restart begin flags=2$')
+        self.assertRegex(out,r'(?m)^\[user \d+\] \[win32\] restart complete handed=3$')
+        self.assertRegex(out,r'(?m)^\[console\] \[win32\] restart complete value=0$')
     def test_end_session_accept_veto_force_timeout_and_desktop(self):self.run_case('session')
 
     def test_restart_guest_fixture_and_predicate_dry_run(self):self.run_case('fixture')

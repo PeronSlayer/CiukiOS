@@ -2,6 +2,7 @@
  * FreeCell window: free cells, foundations and eight columns; select then
  * move, or drag; double and right click send a card on; the Game menu. */
 #include "freecell.h"
+#include "l10n.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +44,7 @@ int fc_hit(const struct fc_app *a, int x, int y, int *loc, int *index)
 static void status(struct fc_app *a)
 {
     char text[128]; const struct freecell *g = &a->game;
-    snprintf(text, sizeof(text), "Game #%u   Moves: %d   Wins: %d  Losses: %d", g->game, g->moves, g->wins, g->losses);
+    snprintf(text, sizeof(text), _("Game #%u   Moves: %d   Wins: %d  Losses: %d"), g->game, g->moves, g->wins, g->losses);
     du_set_text(du_get(a->ui, FCV_STATUS), text);
     du_invalidate_widget(a->ui, FCV_STATUS);
 }
@@ -73,17 +74,19 @@ void fc_paint(struct du_ui *u, void *user)
     }
 }
 static const struct du_menu_item game_template[] = {
-    {"&New Game", FCV_NEW, DU_KEY_F2, 0, 0}, {"&Select Game...", FCV_SELECT, 0x3d, 0, 0}, {"&Restart Game", FCV_RESTART, 0, 0, 0},
-    {"&Undo", FCV_UNDO, DU_KEY_F10, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"E&xit", FCV_EXIT, 0, 0, 0} };
-static const struct du_menu_item help_template[] = { {"&Help Topics", FCV_HELP, DU_KEY_F1, 0, 0}, {"&About FreeCell", FCV_ABOUT, 0, 0, 0} };
+    {NC_("menu:fc-game", "&New Game"), FCV_NEW, DU_KEY_F2, 0, 0}, {NC_("menu:fc-game", "&Select Game..."), FCV_SELECT, 0x3d, 0, 0}, {NC_("menu:fc-game", "&Restart Game"), FCV_RESTART, 0, 0, 0},
+    {NC_("menu:fc-game", "&Undo"), FCV_UNDO, DU_KEY_F10, 0, DU_ITEM_DISABLED}, {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:fc-game", "E&xit"), FCV_EXIT, 0, 0, 0} };
+static const struct du_menu_item help_template[] = { {NC_("menu:fc-help", "&Help Topics"), FCV_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:fc-help", "&About FreeCell"), FCV_ABOUT, 0, 0, 0} };
 void fc_attach(struct fc_app *a, struct du_ui *u)
 {
     a->ui = u; u->event = fc_event; u->user = a; u->paint = fc_paint;
     if (!a->game.game) fc_deal(&a->game, 1);
     memcpy(a->game_items, game_template, sizeof(game_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Game", a->game_items, 6};
-    a->menus[1] = (struct du_menu){"&Help", a->help_items, 2};
+    games_translate_items(a->game_items, sizeof(game_template) / sizeof(*game_template), "menu:fc-game");
+    games_translate_items(a->help_items, sizeof(help_template) / sizeof(*help_template), "menu:fc-help");
+    a->menus[0] = (struct du_menu){C_("menu:fc-bar", "&Game"), a->game_items, 6};
+    a->menus[1] = (struct du_menu){C_("menu:fc-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 2;
     du_add(u, DU_CANVAS, FCV_CANVAS, (struct du_rect){0, 22, u->canvas.width, u->canvas.height - 42}, "");
     du_add(u, DU_STATUS, FCV_STATUS, (struct du_rect){0, u->canvas.height - 20, u->canvas.width, 20}, "");
@@ -109,10 +112,10 @@ static unsigned random_game(struct fc_app *a)
 static void after_move(struct fc_app *a, int was_won)
 {
     redraw(a);
-    if (a->game.won && !was_won) du_message(a->ui, FCV_NEW, "FreeCell", "Congratulations! You won.\nDeal another game?", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+    if (a->game.won && !was_won) du_message(a->ui, FCV_NEW, "FreeCell", _("Congratulations! You won.\nDeal another game?"), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
     else if (!a->game.won && !fc_has_moves(&a->game)) {
         a->game.losses++; status(a);
-        du_message(a->ui, FCV_NEW, "FreeCell", "Sorry, you lose: there are no more moves.", DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+        du_message(a->ui, FCV_NEW, "FreeCell", _("Sorry, you lose: there are no more moves."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
     }
 }
 static int run_count(const struct fc_app *a, int loc, int index)
@@ -170,19 +173,20 @@ void fc_event(struct du_ui *u, const struct du_event *e, void *user)
         if (e->id == FCV_SELECT && e->index == 0 && e->text) {
             char *end; long n = strtol(e->text, &end, 10);
             if (end != e->text && !*end && n >= 1 && n <= FC_GAME_MAX) start(a, (unsigned)n);
-            else du_message(u, FCV_PICK, "FreeCell", "Enter a game number from 1 to 32000.", DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+            else du_message(u, FCV_PICK, "FreeCell", _("Enter a game number from 1 to 32000."), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
         } else if (e->id == FCV_NEW && e->index == 0 && (a->game.won || !fc_has_moves(&a->game))) start(a, random_game(a));
         return;
     case DU_EV_ACTIVATE:
         if (e->id == FCV_NEW) start(a, random_game(a));
-        else if (e->id == FCV_SELECT) { char n[16]; snprintf(n, sizeof(n), "%u", a->game.game); du_input_box(u, FCV_SELECT, "Game Number", "Game number (1 - 32000):", n); }
+        else if (e->id == FCV_SELECT) { char n[16]; snprintf(n, sizeof(n), "%u", a->game.game); du_input_box(u, FCV_SELECT, _("Game Number"), _("Game number (1 - 32000):"), n); }
         else if (e->id == FCV_RESTART) start(a, 0);
         else if (e->id == FCV_UNDO) { fc_undo(&a->game); a->sel_loc = -1; redraw(a); }
         else if (e->id == FCV_EXIT) { if (a->quit) a->quit(a->host); }
         else if (e->id == FCV_HELP)
-            du_message(u, 1, "FreeCell Help", "Build the four foundations from ace to king in suit.\nMove one card at a time to a free cell, or a run of alternating colours down a column; the run length is limited by the free cells and empty columns.\nClick a card, then where it goes, or drag it. Double click or right click sends a card on.\nF2 starts a new game, F3 selects a game number, F10 undoes.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            du_message(u, 1, _("FreeCell Help"), _("Build the four foundations from ace to king in suit.\nMove one card at a time to a free cell, or a run of alternating colours down a column; the run length is limited by the free cells and empty columns.\nClick a card, then where it goes, or drag it. Double click or right click sends a card on.\nF2 starts a new game, F3 selects a game number, F10 undoes."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         else if (e->id == FCV_ABOUT)
-            du_message(u, 2, "About FreeCell", "CiukiOS FreeCell - Classic computing, one woof at a time.\nGame numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT.", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            if (du_about(u, "FreeCell", _("Game numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT.")))
+            du_message(u, 2, _("About FreeCell"), _("CiukiOS FreeCell - Classic computing, one woof at a time.\nGame numbers 1 - 32000 deal like Windows FreeCell.\nCode: MIT."), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         return;
     default: return;
     }

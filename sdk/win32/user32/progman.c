@@ -4,6 +4,7 @@
  * Microsoft Platform SDK, Command-String Interface; Using DDE.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+extern int wsprintfA(char *,const char *,...);
 extern HANDLE W32API GlobalAlloc(DWORD,DWORD);
 extern HANDLE W32API GlobalFree(HANDLE);
 extern void *W32API GlobalLock(HANDLE);
@@ -52,9 +53,53 @@ BOOL W32API FreeDDElParam(UINT m, LPARAM lp)
 }
 LPARAM W32API ReuseDDElParam(LPARAM lp,UINT old,UINT next,uintptr_t lo,uintptr_t hi)
 { FreeDDElParam(old,lp);return PackDDElParam(next,lo,hi); }
+/* Called only by ntdll when a nonblocking packet cannot progress. One
+ * posted message per turn bounds starvation; sent messages and desktop pings
+ * are serviced by PeekMessage on this owning thread. WM_QUIT stays queued. */
+struct modal_wait { DWORD started,timeout; };
+static int modal_pump(void *opaque)
+{
+    struct modal_wait *w=opaque;
+    if((DWORD)(u32_ticks()-w->started)>=w->timeout)return 1;
+    MSG m;
+    if(u32_modal_peek(&m,PM_NOREMOVE) && m.hwnd && m.message!=WM_QUIT &&
+       u32_modal_peek(&m,PM_REMOVE)){
+        TranslateMessage(&m);DispatchMessageA(&m);
+    }
+    if((DWORD)(u32_ticks()-w->started)>=w->timeout)return 1;
+    UINT saved=u32_suspend();u32_backend.pause(1);u32_resume(saved);
+    return (DWORD)(u32_ticks()-w->started)>=w->timeout;
+}
+extern DWORD w32r_exchange_modal(const void *,DWORD,void *,DWORD,DWORD *,int (*)(void *),void *)
+#ifdef W32_HOST_MODEL
+    __attribute__((weak))
+#endif
+    ;
+static void wait_record(const char *topic,DWORD elapsed,DWORD result)
+{
+    static DWORD last;static BOOL logged;
+    DWORD now=u32_ticks();
+    if(elapsed<=250 || (logged && (DWORD)(now-last)<1000))return;
+    logged=1;last=now;
+    char line[240];char safe[161];UINT n=0;
+    for(;topic && topic[n] && n<160;n++){unsigned char c=topic[n];safe[n]=c>32&&c<127?(char)c:'_';}safe[n]=0;if(topic && topic[n] && n)safe[n-1]='~';
+    /* USER has no stdio dependency. wsprintf uses the existing formatter. */
+    wsprintfA(line,"[dde] wait topic=%s ms=%u result=%u",safe,elapsed,result);
+#ifdef W32_HOST_MODEL
+    extern void u32_host_dde_log(const char *) __attribute__((weak));
+    if(u32_host_dde_log)u32_host_dde_log(line);
+#else
+    u32_backend.gate(CIUKI_SYS_DEBUG_WRITE,U32_PTR(line),w32_strlen(line),0);
+#endif
+}
 DWORD u32_progman_rpc(UINT op,DWORD id,const char *path,const char *name,
                       struct w32r_reply *reply,void *data,DWORD cap)
+{return u32_progman_rpc_wait(op,id,path,name,reply,data,cap,30000,"PROGMAN");}
+DWORD u32_progman_rpc_wait(UINT op,DWORD id,const char *path,const char *name,
+                      struct w32r_reply *reply,void *data,DWORD cap,DWORD timeout,const char *topic)
 {
+    struct u32_thread *thread=u32_thread();if(!thread)return 8;
+    if(thread->dde_active)return 170;
     if(!path)path="";if(!name)name="";
     DWORD p=w32_strlen(path)+1,n=w32_strlen(name)+1;
     if(p>W32R_PATH || n>W32R_NAME)return 87;
@@ -63,7 +108,15 @@ DWORD u32_progman_rpc(UINT op,DWORD id,const char *path,const char *name,
     if(!in || !out){u32_free(in);u32_free(out);return 8;}
     struct w32r_request a={.version=1,.op=op,.index=id,.path_bytes=p,.name_bytes=n};
     w32_copy(in,&a,sizeof(a));w32_copy(in+sizeof(a),path,p);w32_copy(in+sizeof(a)+p,name,n);
-    DWORD used=0,e=u32_backend.rpc(in,total,out,W32R_MAX,&used);
+    struct modal_wait wait={u32_ticks(),timeout};thread->dde_active=1;
+    DWORD used=0,e;
+#ifdef W32_HOST_MODEL
+    e=w32r_exchange_modal?w32r_exchange_modal(in,total,out,W32R_MAX,&used,modal_pump,&wait):
+                          u32_backend.rpc(in,total,out,W32R_MAX,&used);
+#else
+    e=w32r_exchange_modal(in,total,out,W32R_MAX,&used,modal_pump,&wait);
+#endif
+    thread->dde_active=0;
     if(!e){
         if(used<sizeof(*reply))e=13;
         else{w32_copy(reply,out,sizeof(*reply));e=reply->error;
@@ -71,6 +124,7 @@ DWORD u32_progman_rpc(UINT op,DWORD id,const char *path,const char *name,
             if(!e && reply->data_bytes)w32_copy(data,out+sizeof(*reply),reply->data_bytes);
         }
     }
+    wait_record(topic,u32_ticks()-wait.started,e?e:reply->key);
     u32_free(in);u32_free(out);return e;
 }
 /* UTF-8 response -> Windows ANSI CF_TEXT, in place (never grows). */
@@ -112,8 +166,10 @@ BOOL u32_progman_message(HWND h,UINT m,WPARAM wp,LPARAM lp,LRESULT *result)
         if(!server){u32_progman_rpc(W32R_PROGMAN_CLOSE,r.key,"","",&r,0,0);return 0;}
         raw[i].server=server;raw[i].client=(HWND)wp;raw[i].id=r.key;raw[i].used=u32_ticks();
         ATOM sa=atom_add(service),ta=atom_add(topic);
+        if(!sa || !ta){if(sa)atom_delete(sa);if(ta)atom_delete(ta);raw_close(i);return 0;}
         SendMessageA((HWND)wp,0x3e4,(WPARAM)server,(LPARAM)((DWORD)sa|((DWORD)ta<<16)));
-        atom_delete(sa);atom_delete(ta);*result=0;return 1;
+        /* WM_DDE_ACK transfers these atom references to the receiver. */
+        *result=0;return 1;
     }
     UINT i;for(i=0;i<16;i++)if(raw[i].server==h && raw[i].client==(HWND)wp)break;
     if(i==16)return 0;

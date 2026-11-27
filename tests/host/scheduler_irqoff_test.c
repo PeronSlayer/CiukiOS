@@ -75,7 +75,7 @@ static void firmware_credit_tests(void)
     cycles+=400; start=cpu_irq_enter(&tf); cpu_irq_leave(start);
     CHECK(refill_charged()-before==2700);
     /* Class totals stay raw; the window record names the credited time. */
-    record_bytes=0; records[0]=0; cpu_emit();
+    record_bytes=0; records[0]=0; forced=true; cpu_emit();
     CHECK(strstr(records,"[sched] firmware_credit count=2 us=2500 max_us=2100\n"));
     /* The pair of one EC transaction: the second SMI starts 50 us after the
      * first RSM. Its missed edge follows the PIT phase (on-time entry T),

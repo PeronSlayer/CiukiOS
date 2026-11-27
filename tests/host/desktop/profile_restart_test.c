@@ -49,8 +49,10 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],co
 }
 /* Unused native lifecycle callbacks can retain these under ASan. */
 int ciuki_channel_pair(int *fds) { (void)fds;assert(0);return -1; }
-void desk_shell_message(struct desktop *d,const char *title,const char *message,int error)
+void desk_shell_notice(struct desktop *d,const char *title,const char *message,int error)
 { (void)d;(void)title;(void)message;(void)error;assert(0); }
+void desk_shell_notice_dialog(struct desktop *d,const char *title,const char *text,int icon,int kind,uint32_t pid,uint32_t flags,const char *details)
+{(void)d;(void)title;(void)text;(void)icon;(void)kind;(void)pid;(void)flags;(void)details;assert(0);}
 static void *publish(void *unused)
 {
     (void)unused;struct user_profile p={0};strcpy(p.name,"Bob");strcpy(p.root,"/Windows/Profiles/u00000002");

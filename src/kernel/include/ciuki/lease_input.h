@@ -1,0 +1,40 @@
+/* fx-dinputdirect: mouse input of the merged queue routed to the full-screen
+ * present-lease holder (proc/lease_input.c, abi.h INPUT_LEASE_ROUTE).
+ * SPDX-License-Identifier: GPL-2.0-only */
+#ifndef CIUKI_LEASE_INPUT_H
+#define CIUKI_LEASE_INPUT_H
+#include <stdbool.h>
+#include <stdint.h>
+struct ciuki_input_lease;
+struct process;
+/* IRQ context, IRQs disabled, merged native queue only, never with the
+ * trusted console: true when the event went to the armed holder. */
+bool lease_input_divert(uint16_t type, uint16_t code, int32_t value, uint64_t tick);
+/* The session desktop's ROUTE (grants.c, input grant checked). */
+int lease_input_route(struct process *desktop, struct ciuki_input_lease *state);
+/* The holder's read (CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_FD). */
+int lease_input_read(struct process *p, uint32_t events, uint32_t capacity);
+/* Disarm without the desktop: secure attention, revoke, holder exit. */
+void lease_input_disarm(const char *reason);
+/* Records are pending for this process (Win32 waits, poll). */
+bool lease_input_pending(const struct process *p);
+/* fx-scperf: the route armed for this process is a COVER route (its target
+ * window covers the leased screen; queue status CIUKI_W32_QUEUE_LEASE_COVER). */
+bool lease_input_cover(const struct process *p);
+/* fx-scperf: the read of CIUKI_INPUT_LEASE_COVER_FD: records only while the
+ * route is a COVER route, -ENODEV otherwise. */
+int lease_input_read_cover(struct process *p, uint32_t events, uint32_t capacity);
+/* fx-wormsmouse: the holder's GetCursorPos/SetCursorPos on the routed
+ * position (CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_CURSOR_FD, record
+ * struct ciuki_input_lease_cursor at address, bytes its size). */
+int lease_input_cursor(struct process *p, uint32_t address, uint32_t bytes);
+/* fx-sclat: the message calls of the holder's threads, for the latency
+ * record's split (proc/lease_input.c): END after the pump of a call that
+ * returns (an empty PeekMessage's W32_S_YIELD_PROCESS, a SELECT that
+ * returned a message), WAIT when a message wait that routed input ends
+ * (W32_WAIT_SERVICES) begins, WOKEN when it returns. tid: the Win32 thread. */
+#define LEASE_CALL_END 0u
+#define LEASE_CALL_WAIT 1u
+#define LEASE_CALL_WOKEN 2u
+void lease_input_message_call(const struct process *p, uint32_t tid, unsigned kind);
+#endif

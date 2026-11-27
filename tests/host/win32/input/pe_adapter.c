@@ -22,6 +22,7 @@ BOOL W32API SetEvent(HANDLE h) {
   signals++;
   return 1;
 }
+DWORD W32API GetTickCount(void) { return 123; }
 DWORD W32API GetCurrentProcessId(void) { return 1; }
 void W32API SetLastError(DWORD n) { NtCurrentTeb()->LastErrorValue = n; }
 BOOL W32API IsWindow(HWND h) { return h == (HWND)1; }
@@ -89,3 +90,8 @@ LONG W32API GetWindowLongA(HWND window, int index) {
   (void)index;
   return WS_VISIBLE;
 }
+
+/* Registration is tested by the native registry boundary fixture. */
+HANDLE W32API LoadLibraryA(const char *s) { (void)s;return 0; }
+BOOL W32API FreeLibrary(HANDLE h) { (void)h;return 1; }
+void *W32API GetProcAddress(HANDLE h,const char *s) { (void)h;(void)s;return 0; }

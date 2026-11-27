@@ -9,9 +9,12 @@ static inline void irq_restore(uint32_t f) { (void)f; }
 #include "../../src/kernel/vm/dosvm_sb16.c"
 #include "../../src/kernel/vm/dosvm_opl.c"
 volatile uint64_t g_ticks;
+volatile bool g_need_resched;
 struct ciuki_boot_info g_boot;
 uint64_t g_tsc_per_ms;
 uint64_t dosvm_perf_clock(void) { return 0; }
+uint64_t dosvm_perf_stamp(void) { return 0; }   /* fx-oplpoll: exit stamps are outside this fixture */
+void dosvm_pit_io_delay(struct dosvm *v, unsigned us) { (void)v; (void)us; } /* ISA access timing is outside this fixture */
 static struct dosvm title_vm;
 #define REQUIRE(c) do { if (!(c)) return __LINE__; } while (0)
 int main(void)

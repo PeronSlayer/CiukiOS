@@ -16,6 +16,11 @@ devices independently of DMA. Slot is `channel * 2 + unit`, so the T23
 secondary master is slot 2; this is not the C: drive index. ATAPI bypasses the
 512-byte MBR/blkpart path and mounts its 2048-byte data session as ISO 9660.
 The f1-44 DMA admission applies only to ATA IDENTIFY, so ATAPI stays on PIO.
+fx-dosvideo (2026-11-19) amends this: on an Intel PIIX/ICH controller the
+packet unit's UDMA mode is negotiated from IDENTIFY PACKET DEVICE, set with
+SET FEATURES 03h and verified, and READ(10)/READ CD move by bus-master DMA;
+other families and every failure stay PIO (`docs/validation/fx-dosvideo.md`,
+section "Intro stutter").
 
 The supplied T23 record reaches the optical readiness/mount sequence and fails
 before a drive letter is published. A failure in initial `atapi_ready`, an ISO
@@ -34,6 +39,18 @@ Start=1, LoEj=0) per generation; later TUR must prove readiness. An empty tray
 is never loaded/closed automatically. Immediate start uses the ordinary
 two-second packet deadline; explicit non-immediate eject/start keeps ten seconds.
 Log command stages, completion status, sense and mount/detach decisions.
+Amendment fx-hlautorun (2026-11-02): medium-access packets (READ(10), READ
+CD, READ TOC, READ CAPACITY, READ SUB-CHANNEL, PLAY AUDIO MSF, PAUSE/RESUME)
+use `ATAPI_MEDIUM_MS` (30 s, Linux sr `SR_TIMEOUT`), because a drive that
+stopped its spindle while idle keeps BSY during spin-up; the real-hardware
+beta-img13 trial quarantined the channel of a drive idle for two minutes at
+2 s. TEST UNIT READY, REQUEST SENSE, INQUIRY, MODE SENSE, PREVENT ALLOW,
+STOP PLAY and the immediate start keep two seconds. A medium-access packet
+answered with NOT READY 04/01 (becoming ready) is repeated every 100 ms
+(`ATAPI_BECOMING_READY_MS`) within the same 30 s, without a new generation
+(Linux `scsi_io_completion_action`, ACTION_DELAYED_RETRY); at the deadline it
+is the old NOT READY result. Transport faults and every other sense are
+still never retried.
 Retain identified empty drives and poll each every 1000 ms from a dedicated
 device task, separate from FAT writeback. Start it only on ordinary boot, so
 the existing explicit ide-cd probe and QMP fixture remain unchanged. A ready,
@@ -263,7 +280,14 @@ Decision:
    opening it shows "Please insert a disk into drive D:" (Files: Retry/Cancel,
    as for fx-17b floppies; dialog: message). Ejecting keeps the row. A disc
    label replaces the name once mounted (`LABEL (D:)`).
-8. DOS VMs: the managed drive model is unchanged (C: private, D: read-only
+8. **Owner amendment, 2026-11-15:** [fx-dosrebase](../directives/fx-dosrebase.md)
+   supersedes this item's read-only host-view policy for unified user sessions:
+   D:/E: receive native user file permissions through the shared VFS/cache.
+   Internal VMs and physically read-only media, including CDs, remain read-only;
+   existing removable/optical drive selection is unchanged. See
+   [contract 8.4](user-security-contract.md#84-native-libc-and-dos).
+
+   Earlier policy: DOS VMs: the managed drive model is unchanged (C: private, D: read-only
    system view, E: the first present USB volume; sec-k05 owns
    `unified_mount`). No DOS letter maps the CD-ROM drive, so "drive not ready"
    on the CD itself needs a DOS drive-model decision; the error mapping above
@@ -343,3 +367,146 @@ multi-phase transfers with canaries, a 16-block READ(10) in sixteen 1024-word
 bursts, the ATA peer intact); the packet fake now serves multi-block READ(10)
 in whole-block DRQ phases within the host byte-count limit. The QEMU
 throughput needs the lead's run.
+
+## fx-ejectui: the tray command outside the drive reservation (2026-11-23)
+
+Evidence (T23, upd12p `boot-000065-at-1500.log`): after right-click > Eject
+in Files, `[optical] media slot=2 stage=eject ... result=0` was followed by
+`vfs_hold drive=D ms=2629 task=files#150 op=metadata blocked_ms=2295` and
+`vfs_wait drive=D ms=2245 task=desktop#55`. `optical_eject` detached the
+volume and then issued PREVENT ALLOW MEDIUM REMOVAL and START STOP UNIT
+(LoEj) inside `VFS_IO`, so the drive reservation of D: was held for the
+mechanical tray time (2.3 s). The waiter was the desktop's folder worker:
+the Recycle Bin check stat'ed `D:\` because the shell's "fixed drives" mask
+was `~removable_mask`, which counts an ejected CD-ROM drive as a fixed disk.
+Files made the call on its window thread, which neither painted nor answered
+for the same time. The `syscall-slow ... name=Service op=512 action=7`
+records are w32srv's idle `W32_SVC_WAIT` (5 s deadline, a deliberate wait;
+the non-blocked part is the scheduling of generic `w32_changed` wakes): not
+part of the eject path.
+
+Sources:
+- SHChangeNotify, SHCNE_MEDIAREMOVED: "Storage media has been removed from a
+  drive" (https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shchangenotify).
+- DBT_DEVICEREMOVECOMPLETE with DBTF_MEDIA for a media removal
+  (https://learn.microsoft.com/en-us/windows/win32/devio/dbt-deviceremovecomplete,
+  https://learn.microsoft.com/en-us/windows/win32/api/dbt/ns-dbt-dev_broadcast_volume).
+- FSCTL_DISMOUNT_VOLUME (the volume is dismounted before the media goes) and
+  IOCTL_STORAGE_EJECT_MEDIA (the device ejects the media)
+  (https://msdn.microsoft.com/en-us/aa364562,
+  https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddstor/ni-ntddstor-ioctl_storage_eject_media).
+- Windows 98 Resource Kit ch. 10 (`wrkc10_6.htm`: software-controlled
+  ejection of removable media; `wrkc10_5.htm`: the Recycle Bin uses space on
+  the hard disk).
+
+Decision: the detach under the reservation is the commit point (the letter
+has no volume and `media_state_changed` tells the observers at once, the
+CiukiOS counterpart of the media-removed notification). The tray command runs
+after `vfs_unlock`, as the readiness poll's TEST UNIT READY already does
+(fx-syswait); the channel mutex orders the packets. The binding's
+`attempted_generation` keeps the ejected generation during the command, so
+the poller cannot publish the disc again; it is cleared afterwards, so a
+refused tray command lets the next readiness pass mount the disc again.
+`MEDIA_SAFE_REMOVE` still returns after the device answered, so a refusal is
+reported. Shell programs make the call off their window thread (the
+desktop's tray already used a job; Files now uses a thread of its own). The
+fixed-drive mask (`rb_fixed_mask`, apps/files/model.h) excludes every letter
+`/dev/media` classifies (CD-ROM, USB medium or empty reader, safely removed,
+quarantined), in the desktop, Files and the NetSurf download recycler.
+USB removal (`usb_storage_eject`) has no mechanical step: its flush under
+the reservation stays, as a volume is locked and flushed before removal.
+
+## fx-cdread: a disc removed during a long read (2026-11-23)
+
+Evidence (T23, upd12o boot 63, `boot-000063-at-1428.log`): `scp -O
+CiukiUser@<t23>:/mnt/d/INSTALL.EXE` (625,753,278 bytes, StarCraft CD,
+generation 11, 320,814 blocks) started at uptime 1279.6 s (`scp pid=86`).
+The `ata1` queue issued about 5,400 requests while the copy ran (about
+60 per 5 s), then stopped. At about 1742.1 s TEST UNIT READY answered
+NOT READY / MEDIUM NOT PRESENT (`key=02 asc=3a`, generation 12, "D: Disc
+ejected"); there is no `[optical] media slot=2 stage=eject` record, so the
+tray was not opened by software. That was 462 s in, when 359.5 MB (file
+sector 175,536) had been sent. The copy went on for the remaining 266 MB at a
+higher rate (net `tx` about 45k, then 70k-81k packets per minute) with no
+further `ata1` request. In the copy, sector 175,536 is followed by that same
+sector to the end.
+
+Cause: the kernel failed every read after the removal (`fs_ro_check`:
+`atapi_check_block` notices 02/3A, a new media generation, `-FS_EIO` with
+`done=0`; old-generation cache blocks are never served). Dropbear's `scp`
+sender (`source()`, an OpenSSH 4.x copy) keeps writing its 2048-byte buffer
+after a failed read "to stay sync'd up" (the SCP header has announced the
+length) and sends the error status line only after the whole length; it
+never clears the buffer, so every remaining block repeats the last block
+read. The port's `config.h` has no `HAVE_STRUCT_STAT_ST_BLKSIZE`, so the
+buffer is always 2048 bytes: one CD sector. The OpenSSH client then prints
+`scp: /mnt/d/INSTALL.EXE: Input/output error` and exits 1, but the file
+already has its full length. The host build of the real `scp.c` reproduces
+the shape (tests/host/test_sshd.py `test_old_sender_repeats_the_last_block`).
+
+Sources:
+- OpenSSH `scp.c` 1.278 (2026/10/01), `source()`: after a failed read the
+  unread bytes are zeroed (`memset(bp->buf + nr, 0, amt - nr)`), and after
+  each error write the buffer is zeroed (`memset(bp->buf, 0, amt)`), under
+  "Keep writing after error to retain sync"
+  (https://raw.githubusercontent.com/openssh/openssh-portable/master/scp.c).
+- Windows 98 Resource Kit ch. 10, "Assigning Drive Letters for Removable
+  Media" (`wrkc10_5.htm`): the volume tracker "ensures that the correct media
+  is in the device and reports improper media removal or insertion"; for
+  write-protected media it keeps the label, serial number and BPB.
+- READ(10): 32-bit LBA in CDB bytes 2-5, 16-bit length in bytes 7-8 (T10
+  SBC-3 / MMC-3; the drive's sense 02/3A is MEDIUM NOT PRESENT). Linux
+  `drivers/scsi/sd.c` `sd_setup_read_write_cmnd` switches to READ(16) past
+  2^32 blocks, as `usb_storage.c` already does.
+- Linux v6.12 `mm/filemap.c`: `filemap_get_pages` starts read-ahead without
+  reporting its errors; a folio left not uptodate goes to
+  `filemap_update_page`, which reads that one folio with `filemap_read_folio`
+  and returns `-EIO` only if it is still not uptodate
+  (`shrink_readahead_size_eio`: "CD/DVDs are error prone")
+  (https://raw.githubusercontent.com/torvalds/linux/v6.12/mm/filemap.c).
+
+Audit of the read path (no truncation found): `atapi_read` refuses an LBA
+past 2^32 - 1 and more than 32 blocks; `blkdev_request` and the cache key
+are 64-bit and generation-tagged; `iso9660.c` maps `extent + extended +
+position / 2048` in 64 bits, multi-extent sizes are 64-bit; `vfs_read`
+positions are 64-bit; the SDK's `off_t` and `st_size` are 64-bit
+(`machine/_types.h`); USB mass storage uses READ(16) past 2^32 blocks and
+refuses a READ(10) LBA that does not fit; FAT32 offsets stay below the 4 GiB
+file size and volume sectors below TotSec32, the partition offset is added
+in 64 bits; NTFS VCN/LCN arithmetic is 64-bit; exFAT is the Linux driver
+with `loff_t`.
+
+Decisions:
+- `apps/sshd/patches/0004-ciukios-scp-read-error.patch` backports the
+  OpenSSH zero fill (the received file holds zeros, never earlier data, after
+  the point of failure), treats a short read without errno as EIO, and on
+  CiukiOS writes `[sshd] scp read failed file=... offset=... size=...
+  zero_filled=... error=...` to the kernel log (the netlog lane), since the
+  client sees the failure only after the whole length. The protocol and the
+  status line stay as upstream: the client still reports the error and exits
+  1.
+- Unchanged, proposed for the lead: `cache_read_ahead` demands only the
+  first block of a run, but a device error anywhere in the run (a damaged
+  block further on, MMC 03/11) fails that demand too, because an issued
+  error is never retried (vfs-storage-contract.md; fx-hlis5 mode 1). Linux
+  reads the demanded folio alone in that case (`filemap_read_folio`). ISO
+  runs stay inside one file section, so the bad block belongs to the same
+  file; `test_cd_large_read.c` `badblock` records the current behaviour.
+- Unchanged: an open file of a removed disc stays failed after the same disc
+  is inserted again (a new mount is required). Windows 98's volume tracker
+  would let the user reinsert the disc and continue; that is a separate
+  feature, not needed for correctness.
+
+Evidence: `tests/host/fs/test_cd_large_read.c` (Python wrapper
+`tests/host/test_optical.py` `LargeMedium`) reads the T23 file size through
+the production fs_port/blkreq/cache/fs_ro/iso9660/vfs path on a generated
+8,000,000-block medium whose blocks name their LBA, in 2048- and 65,535-byte
+reads (every byte compared), samples a 4 GiB - 2 KiB file around 2^31 and its
+end and a multi-extent file past 2^32, removes the disc after file sector
+175,536 (EIO, `done=0`, buffer untouched, no READ to the empty drive, remount
+reads the same offsets), seen first by the media check or by a failing
+READ(10), and checks a bad block (EIO there and for a run reaching it, not
+cached) and cache aliasing with 128 KiB and 4 MiB caches.
+`tests/host/atapi_test.inc` `test_packet_large_lba` checks READ(10) bytes
+2-5 at 2^16, 2^17, 2^18, 2^24, 2^31 and the ends of a 320,814-block and a
+2^32 - 1-block medium.

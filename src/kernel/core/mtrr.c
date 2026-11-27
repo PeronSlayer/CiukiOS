@@ -14,6 +14,7 @@
 #define MTRR_FIXED     (1ull << 10)
 #define MTRR_CAP_FIXED (1ull << 8)
 #define MTRR_CAP_WC    (1ull << 10)
+#define TYPE_UC        0u
 #define TYPE_WC        1u
 #define TYPE_WB        6u
 
@@ -23,11 +24,16 @@ struct mtrr_state {
     uint64_t cap, def;
     struct mtrr_pair pair[256]; /* VCNT is eight bits; no large stack frame */
 };
+/* fx-dosvesa: a VBE aperture is rarely a power of two (the trial adapter
+ * reports 237 x 64 KiB = 15532032 bytes), so one window may need several
+ * aligned power-of-two pairs (Intel SDM Vol. 3A 12.11.3: each variable
+ * range is a power of two, naturally aligned). Eight is the P6/K7 VCNT. */
+#define WC_RANGES 8u
 struct wc_range { uint64_t base, size; unsigned slot; };
-struct wc_plan { unsigned count; struct wc_range range[2]; };
+struct wc_plan { unsigned count; uint64_t covered; struct wc_range range[WC_RANGES]; };
 static struct mtrr_state state;
 static struct wc_plan owned;
-static struct mtrr_pair original[2];
+static struct mtrr_pair original[WC_RANGES];
 static bool attempted, enabled;
 static uint32_t framebuffer_phys, framebuffer_bytes;
 
@@ -79,8 +85,66 @@ static bool range_safe(const struct mtrr_state *s, uint64_t base, uint64_t size,
     return true;
 }
 
+/* fx-tlb: a variable pair matches a granule when (address ^ base) & mask
+ * is zero over the address bits (SDM 12.11.2.3). Inside a size-aligned
+ * block only the mask bits below `size` vary: none set, every granule
+ * shares the block's membership; some set, the block holds both members
+ * and non-members unless its upper bits already miss the pair. Exact for
+ * discontinuous masks too. Without MTRRs (or with them disabled: all UC)
+ * the PTE alone decides. Read-only: no MSR or CR is written. */
+bool mtrr_range_uniform(uint32_t base, uint32_t size)
+{
+    uint32_t a, b, c, d;
+    if (size < PAGE_SIZE || (size & (size - 1)) || (base & (size - 1))) return false;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1) return true;
+    cpuid(1, &a, &b, &c, &d);
+    if (!(d & (1u << 12))) return true;
+    if (!(d & (1u << 5))) return false;         /* MTRRs present but unreadable */
+    uint64_t cap = rdmsr(MTRR_CAP), def = rdmsr(MTRR_DEF);
+    if (!(def & MTRR_ENABLE)) return true;
+    if (base < 0x100000u && (cap & MTRR_CAP_FIXED) && (def & MTRR_FIXED)) return false;
+    uint64_t inside = (uint64_t)size - 1;
+    for (unsigned i = 0; i < (cap & 0xFF); i++) {
+        uint64_t mask = rdmsr(MTRR_BASE + 2 * i + 1);
+        if (!(mask & MTRR_VALID)) continue;
+        mask &= ~0xFFFull;
+        if (!(mask & inside)) continue;
+        if (((base ^ rdmsr(MTRR_BASE + 2 * i)) & mask & ~inside) != 0) continue;
+        return false;
+    }
+    return true;
+}
+
+/* A valid variable pair overlapping [base, base+size) whose type is not UC.
+ * Pages outside every pair take the default type (SDM 12.11.2.1). */
+static bool cacheable_pair(const struct mtrr_state *s, uint64_t base, uint64_t size)
+{
+    for (unsigned i = 0; i < s->count; i++) {
+        uint64_t b, n;
+        if (!(s->pair[i].mask & MTRR_VALID)) continue;
+        if (!decode_pair(s, &s->pair[i], &b, &n) || (overlaps(base, size, b, n) && (s->pair[i].base & 0xFF)))
+            return true;
+    }
+    return false;
+}
+
 /* Pure range planning against a synthetic/BIOS MSR snapshot. No MSR writes
- * occur unless the entire one- or two-pair plan has been accepted. */
+ * occur unless the entire plan has been accepted.
+ *
+ * fx-dosvesa: cover [phys, phys + bytes) with naturally aligned power-of-two
+ * blocks walking up from the base: at each step the remainder is taken in
+ * one padded block when that block is aligned and safe (only the last block
+ * may pad, never past the aperture), otherwise the largest aligned block that
+ * does not pass the end of the frame. Linux's vesafb does the same search
+ * from the top (largest power of two, halving until mtrr_add accepts it;
+ * drivers/video/fbdev/vesafb.c), but keeps only one range; arch_phys_wc_add
+ * (arch/x86/kernel/cpu/mtrr/mtrr.c) also needs one aligned power of two.
+ * When the free pairs run out before the end, the covered prefix is kept
+ * only if the default type is UC and no cacheable pair touches the rest:
+ * the caller maps the whole window with PAT index 0 (WB), so the uncovered
+ * tail stays UC through the MTRR default (SDM Table 12-7: UC MTRR + WB PAT =
+ * UC). The prefix holds the visible frame and the DOS VM's window. */
 static const char *plan_wc(const struct mtrr_state *s, uint32_t phys, uint32_t bytes,
                            uint64_t aperture_bytes, struct wc_plan *p)
 {
@@ -95,45 +159,73 @@ static const char *plan_wc(const struct mtrr_state *s, uint32_t phys, uint32_t b
     if (aperture_bytes < needed) return "aperture-size";
     uint64_t limit = (uint64_t)phys + aperture_bytes;
     if (limit > 0x100000000ull) limit = 0x100000000ull;
-    unsigned free_slots[2], free_count = 0;
+    unsigned free_slots[WC_RANGES], free_count = 0;
     for (unsigned i = 0; i < s->count; i++) {
         if (s->pair[i].mask & MTRR_VALID) {
             uint64_t b, n;
             if (!decode_pair(s, &s->pair[i], &b, &n)) return "invalid-bios-range";
-        } else if (free_count < 2) free_slots[free_count++] = i;
+        } else if (free_count < WC_RANGES) free_slots[free_count++] = i;
     }
     if (!free_count) return "no-free-range";
-    uint64_t whole = round_power(needed);
-    if (range_safe(s, phys, whole, limit)) {
-        p->count = 1;
-        p->range[0] = (struct wc_range){ phys, whole, free_slots[0] };
-        return "ok";
+    struct wc_range blocks[64];
+    unsigned count = 0;
+    uint64_t at = phys, end = (uint64_t)phys + needed;
+    while (at < end) {
+        uint64_t left = end - at, align = at & (0 - at);
+        uint64_t pad = round_power(left);
+        if (count == ARRAY_SIZE(blocks)) return "unsafe-range";
+        if (!(at & (pad - 1)) && range_safe(s, at, pad, limit)) {
+            blocks[count++] = (struct wc_range){ at, pad, 0 };
+            break;
+        }
+        uint64_t size = align;
+        while (size > left) size >>= 1;
+        if (!range_safe(s, at, size, limit)) return "unsafe-range";
+        blocks[count++] = (struct wc_range){ at, size, 0 };
+        at += size;
     }
-    /* The first range ends exactly at a boundary; only the last may pad. */
-    for (uint64_t first = whole >> 1; first >= PAGE_SIZE; first >>= 1) {
-        if (first >= needed || (phys & (first - 1))) continue;
-        uint64_t second = round_power(needed - first);
-        if (!range_safe(s, phys, first, limit) ||
-            !range_safe(s, (uint64_t)phys + first, second, limit)) continue;
-        if (free_count < 2) return "no-free-range";
-        p->count = 2;
-        p->range[0] = (struct wc_range){ phys, first, free_slots[0] };
-        p->range[1] = (struct wc_range){ (uint64_t)phys + first, second, free_slots[1] };
-        return "ok";
+    unsigned used = count < free_count ? count : free_count;
+    uint64_t covered = blocks[used - 1].base + blocks[used - 1].size - phys;
+    if (covered > needed) covered = needed;
+    if (used < count) {
+        /* Partial: the uncovered tail must already be UC by the MTRRs. */
+        if ((s->def & 0xFF) != 0 || cacheable_pair(s, (uint64_t)phys + covered, needed - covered))
+            return "no-free-range";
     }
-    return "unsafe-range";
+    p->count = used;
+    p->covered = covered;
+    for (unsigned i = 0; i < used; i++) {
+        p->range[i] = blocks[i];
+        p->range[i].slot = free_slots[i];
+    }
+    return used < count ? "partial" : "ok";
 }
 
-/* IF is already off. Intel SDM §12.11.8 UP sequence, including globals.
+/* IF is already off. Intel SDM §12.11.8 UP sequence, including globals:
+ * the steps before the MTRR writes (set_begin) and after them (set_end).
  * Preserve CR0, CR4, DEF_TYPE and all BIOS-owned valid pairs. */
+struct set_regs { uint32_t cr0, cr4, cr3; };
+static struct set_regs set_begin(uint64_t def)
+{
+    struct set_regs r = {read_cr0(), read_cr4(), read_cr3()};
+    write_cr0((r.cr0 | CR0_CD) & ~CR0_NW);
+    wbinvd();
+    if (r.cr4 & CR4_PGE) write_cr4(r.cr4 & ~CR4_PGE);
+    else write_cr3(r.cr3);
+    wrmsr(MTRR_DEF, def & ~MTRR_ENABLE);
+    return r;
+}
+static void set_end(uint64_t def, struct set_regs r)
+{
+    wrmsr(MTRR_DEF, def);
+    wbinvd();
+    write_cr3(r.cr3); /* PGE is still clear, so this also flushes global entries */
+    write_cr0(r.cr0);
+    if (r.cr4 & CR4_PGE) write_cr4(r.cr4);
+}
 static bool program_wc(const struct mtrr_state *s, const struct wc_plan *p)
 {
-    uint32_t cr0 = read_cr0(), cr4 = read_cr4(), cr3 = read_cr3();
-    write_cr0((cr0 | CR0_CD) & ~CR0_NW);
-    wbinvd();
-    if (cr4 & CR4_PGE) write_cr4(cr4 & ~CR4_PGE);
-    else write_cr3(cr3);
-    wrmsr(MTRR_DEF, s->def & ~MTRR_ENABLE);
+    struct set_regs regs = set_begin(s->def);
     /* All aliases were revoked. Retire only verified OS-owned pairs. */
     for (unsigned i = 0; i < owned.count; i++) {
         uint32_t msr = MTRR_BASE + 2 * owned.range[i].slot;
@@ -148,11 +240,7 @@ static bool program_wc(const struct mtrr_state *s, const struct wc_plan *p)
         wrmsr(msr, r->base | TYPE_WC);
         wrmsr(msr + 1, (address_mask(s->bits) & ~(r->size - 1)) | MTRR_VALID);
     }
-    wrmsr(MTRR_DEF, s->def);
-    wbinvd();
-    write_cr3(cr3); /* PGE is still clear, so this also flushes global entries */
-    write_cr0(cr0);
-    if (cr4 & CR4_PGE) write_cr4(cr4);
+    set_end(s->def, regs);
     bool ok = rdmsr(MTRR_DEF) == s->def;
     for (unsigned i = 0; i < owned.count; i++) {
         unsigned slot = owned.range[i].slot;
@@ -171,13 +259,31 @@ static bool program_wc(const struct mtrr_state *s, const struct wc_plan *p)
     return ok;
 }
 
+/* The video memory behind the frame: bootinfo v2's extent, else VBE's
+ * TotalMemory, else the page-rounded frame. */
+static uint64_t aperture_extent(uint32_t bytes)
+{
+    uint64_t aperture = ((uint64_t)bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
+    if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
+        uint32_t units = g_boot.vbe_ctrl[18] | (uint32_t)g_boot.vbe_ctrl[19] << 8;
+        if (units) aperture = (uint64_t)units << 16;
+    }
+    if (g_boot.version >= 2 && g_boot.display.tag == CBI_DISPLAY_TAG &&
+        g_boot.display.size == sizeof(g_boot.display) && g_boot.display.vram_bytes)
+        aperture = g_boot.display.vram_bytes;
+    return aperture;
+}
+
 static bool framebuffer_configure(uint32_t phys, uint32_t bytes, bool runtime)
 {
     if (!runtime && ((g_boot.flags & CBI_F_TEXT_MODE) || phys != g_boot.fb_phys || !phys ||
         (uint64_t)g_boot.fb_pitch * g_boot.fb_height != bytes)) return false;
     uint32_t flags = irq_save();
     if (attempted && !runtime) {
-        bool wc = enabled && phys == framebuffer_phys && bytes == framebuffer_bytes;
+        /* fx-animfluid round 4: an extended range (mtrr_framebuffer_extend)
+         * still holds the boot frame. */
+        bool wc = enabled && phys == framebuffer_phys &&
+            (bytes == framebuffer_bytes || (uint64_t)bytes <= owned.covered);
         irq_restore(flags);
         return wc;
     }
@@ -239,25 +345,19 @@ static bool framebuffer_configure(uint32_t phys, uint32_t bytes, bool runtime)
     }
     for (unsigned i = 0; i < owned.count; i++)
         state.pair[owned.range[i].slot] = original[i];
-    uint64_t aperture = ((uint64_t)bytes + PAGE_SIZE - 1) & ~(uint64_t)(PAGE_SIZE - 1);
-    if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
-        uint32_t units = g_boot.vbe_ctrl[18] | (uint32_t)g_boot.vbe_ctrl[19] << 8;
-        if (units) aperture = (uint64_t)units << 16;
-    }
-    if (g_boot.version >= 2 && g_boot.display.tag == CBI_DISPLAY_TAG &&
-        g_boot.display.size == sizeof(g_boot.display) && g_boot.display.vram_bytes)
-        aperture = g_boot.display.vram_bytes;
-    why = plan_wc(&state, phys, bytes, aperture, &plan);
+    why = plan_wc(&state, phys, bytes, aperture_extent(bytes), &plan);
     if (!plan.count) goto done;
     enabled = program_wc(&state, &plan);
     for (unsigned i = 0; i < plan.count; i++)
         original[i] = state.pair[plan.range[i].slot];
     owned = plan;
-    why = enabled ? "ok" : "readback-failed";
+    if (!enabled) why = "readback-failed";
 done:
     irq_restore(flags);
-    klog("[display] mtrr wc base=%08x size=%u result=%s ranges=%u hypervisor=%s",
-         phys, bytes, why, plan.count, hypervisor);
+    /* fx-dosvesa: covered= is the write-combined prefix (all of `size`
+     * unless result=partial); one record per programmed pair follows. */
+    klog("[display] mtrr wc base=%08x size=%u result=%s ranges=%u covered=%llu hypervisor=%s",
+         phys, bytes, why, plan.count, enabled ? plan.covered : 0ull, hypervisor);
     if (enabled) for (unsigned i = 0; i < plan.count; i++)
         klog("[display] mtrr wc base=%08x size=%llu result=ok slot=%u",
              (uint32_t)plan.range[i].base, plan.range[i].size, plan.range[i].slot);
@@ -269,6 +369,265 @@ bool mtrr_framebuffer_enable(uint32_t phys, uint32_t bytes)
 
 bool mtrr_framebuffer_reconfigure(uint32_t phys, uint32_t bytes)
 { return framebuffer_configure(phys, bytes, true); }
+
+/* fx-animfluid round 4: grow the framebuffer's WC range from its base to
+ * [phys, phys + bytes) while aliases of the frame stay mapped: the display
+ * driver's off-screen rows after the scanout (Linux's savage DRM covers the
+ * whole frame buffer with arch_phys_wc_add at runtime, savage_bci.c
+ * savage_driver_firstopen; the X driver maps it write-combined). Only a plan
+ * that covers every byte of the request, and so every byte the current pairs
+ * cover (same base), is programmed: pages already WC stay WC, newly covered
+ * pages have no PAT-0 alias yet, and a UC PTE inside stays UC (PAT UC
+ * overrides MTRR WC, SDM Table 12-7). Same SDM 12.11.8 sequence, interrupts
+ * off; nothing changes when the plan is refused. True when the range is now
+ * write-combined (also when it already was). */
+bool mtrr_framebuffer_extend(uint32_t phys, uint32_t bytes)
+{
+    uint32_t flags = irq_save();
+    const char *why = "not-enabled";
+    struct wc_plan plan = {0};
+    bool done_ok = false, programmed = false, full = false;
+    if (!enabled || phys != framebuffer_phys || !bytes || (uint64_t)phys + bytes > 0x100000000ull) goto done;
+    if ((uint64_t)bytes <= owned.covered) { irq_restore(flags); return true; }
+    why = "caches-disabled";
+    if (read_cr0() & (CR0_CD | CR0_NW)) goto done;
+    state.def = rdmsr(MTRR_DEF);
+    for (unsigned i = 0; i < state.count; i++) {
+        state.pair[i].base = rdmsr(MTRR_BASE + 2 * i);
+        state.pair[i].mask = rdmsr(MTRR_BASE + 2 * i + 1);
+    }
+    for (unsigned i = 0; i < owned.count; i++) {
+        const struct wc_range *r = &owned.range[i];
+        const struct mtrr_pair *pair = &state.pair[r->slot];
+        why = "owned-range-changed";
+        if (r->slot >= state.count || pair->base != (r->base | TYPE_WC) ||
+            pair->mask != ((address_mask(state.bits) & ~(r->size - 1)) | MTRR_VALID)) goto done;
+    }
+    for (unsigned i = 0; i < owned.count; i++)
+        state.pair[owned.range[i].slot] = original[i];
+    why = plan_wc(&state, phys, bytes, aperture_extent(bytes), &plan);
+    full = why[0] == 'o' && why[1] == 'k' && !why[2];   /* plan_wc: "ok", not "partial" */
+    if (!full || plan.covered < bytes || plan.covered < owned.covered) {
+        if (full) why = "smaller";
+        plan.count = 0;
+        goto done;
+    }
+    programmed = true;
+    done_ok = program_wc(&state, &plan);
+    for (unsigned i = 0; i < plan.count; i++)
+        original[i] = state.pair[plan.range[i].slot];
+    owned = plan;
+    framebuffer_bytes = bytes;
+    if (!done_ok) { enabled = false; why = "readback-failed"; }
+done:
+    irq_restore(flags);
+    klog("[display] mtrr wc extend base=%08x size=%u result=%s ranges=%u covered=%llu",
+         phys, bytes, why, programmed ? plan.count : 0u, done_ok ? plan.covered : 0ull);
+    if (done_ok) for (unsigned i = 0; i < plan.count; i++)
+        klog("[display] mtrr wc base=%08x size=%llu result=ok slot=%u",
+             (uint32_t)plan.range[i].base, plan.range[i].size, plan.range[i].slot);
+    return done_ok;
+}
+
+bool mtrr_framebuffer_covers(uint32_t phys, uint32_t bytes)
+{
+    uint32_t flags = irq_save();
+    bool inside = enabled && bytes && phys >= framebuffer_phys &&
+        (uint64_t)phys + bytes <= (uint64_t)framebuffer_phys + owned.covered;
+    irq_restore(flags);
+    return inside;
+}
+
+/* fx-gpuplat round 4 (docs/design/gpu-platform-complete.md 13.1): PAT
+ * index 1 (PTE PWT=1, PCD=0, PAT=0) becomes write-combining, in the layout
+ * Linux v6.1.100 programs for the PAT-erratum parts (arch/x86/mm/pat/
+ * memtype.c pat_init 351-375: Intel family 6 models <= 0xd and family 0xf
+ * models <= 6 use only the lower four entries, WB WC UC- UC, repeated in the
+ * upper four). CiukiOS never sets the PAT bit of an entry, so that layout
+ * serves every CPU of the baseline: indices 0, 2 and 3 keep their power-on
+ * types (WB, UC-, UC; Intel SDM Vol. 3A 12.12.2, Table 12-12), which every
+ * existing kernel encoding (0 or PCD|PWT) uses; index 1 changes from WT to
+ * WC, an encoding no mapping used before (no PWT-only entry exists).
+ * Programmed once: at boot (core/main.c, fx-gpuplat round 5, as Linux's
+ * boot CPU does in mtrr_bp_init), the first request for write-combining
+ * then finds it done; in the sequence Linux runs pat_init in (mtrr_bp_pat_init: prepare_set,
+ * pat_init, post_set; mtrr/generic.c 729-792) and Intel SDM Vol. 3A 12.12.4
+ * requires (the 12.11.8 procedure): interrupts off, CR0.CD set and NW clear,
+ * WBINVD, CR4.PGE clear and a CR3 reload (every TLB entry, globals too),
+ * MTRRs disabled with the default type UC, WBINVD, the PAT write, a CR3
+ * reload, MTRRs, CR0 and CR4 restored. Refused, nothing written, without
+ * CPUID.1:EDX.PAT[16] or MSR[5], with caches disabled, or when entries 0-7
+ * hold another layout than the power-on one (another owner programmed
+ * them). The suspend path saves and restores the MSR (arch/sleep.c). */
+#define PAT_POWER_ON 0x0007040600070406ull
+#define PAT_CIUKI    0x0007010600070106ull
+static int pat_state;   /* 0 not tried, 1 index 1 is WC, -1 refused */
+bool mtrr_pat_write_combining(void)
+{
+    uint32_t flags = irq_save();
+    if (pat_state) { bool wc = pat_state > 0; irq_restore(flags); return wc; }
+    const char *why = "no-cpuid";
+    uint32_t a, b, c, d;
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1) goto done;
+    cpuid(1, &a, &b, &c, &d);
+    why = "no-pat";
+    if (!(d & (1u << 16)) || !(d & (1u << 5))) goto done;
+    why = "caches-disabled";
+    if (read_cr0() & (CR0_CD | CR0_NW)) goto done;
+    uint64_t pat = rdmsr(PAT_MSR);
+    why = "ok";
+    if (pat == PAT_CIUKI) { pat_state = 1; goto done; }
+    why = "pat-layout";
+    if (pat != PAT_POWER_ON) goto done;
+    bool mtrr = !!(d & (1u << 12));
+    uint32_t cr0 = read_cr0(), cr4 = read_cr4(), cr3 = read_cr3();
+    uint64_t def = mtrr ? rdmsr(MTRR_DEF) : 0;
+    write_cr0((cr0 | CR0_CD) & ~CR0_NW);
+    wbinvd();
+    if (cr4 & CR4_PGE) write_cr4(cr4 & ~CR4_PGE);
+    write_cr3(cr3);
+    if (mtrr) wrmsr(MTRR_DEF, def & ~0xCFFull);
+    wbinvd();
+    wrmsr(PAT_MSR, PAT_CIUKI);
+    write_cr3(cr3);
+    if (mtrr) wrmsr(MTRR_DEF, def);
+    write_cr0(cr0);
+    if (cr4 & CR4_PGE) write_cr4(cr4);
+    why = rdmsr(PAT_MSR) == PAT_CIUKI ? "ok" : "readback-failed";
+    if (why[0] == 'o') pat_state = 1;
+done:
+    if (!pat_state) pat_state = -1;
+    bool wc = pat_state > 0;
+    irq_restore(flags);
+    klog("[mm] pat write-combining result=%s", why);
+    return wc;
+}
+
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Kernel:
+ * detection at QUERY and write combining without PAT"): the variable pairs
+ * Glide programs for a Voodoo add-in board, used on CPUs whose PAT cannot
+ * give WC. Glide sst1 sst1InitCachingOn (sst1/init/initvg/sst1init.c:
+ * 872-904): one WC pair over the board's 16 MiB, an existing exact WC pair
+ * reused (pciFindMTRRMatch). Glide cvg sst1InitCaching (cvg/init/
+ * sst1init.c:1135-1215): WC over the first 8 MiB (registers, command FIFO,
+ * LFB) and UC over the first 4 KiB, which takes precedence where they
+ * overlap (Intel SDM Vol. 3A 12.11.4.1), and "we only succeed if we have
+ * them both". Linux v6.1 sstfb.c maps the board with plain ioremap
+ * (:1371-1378) and programs no MTRR. Refused, nothing written, when the
+ * MTRRs or WC are unavailable, a valid pair overlaps the range without
+ * matching it exactly (a BIOS UC pair over the PCI hole would win anyway),
+ * an E820 descriptor other than reserved overlaps it, or too few pairs are
+ * free. One device (the first Voodoo board); a repeated call answers the
+ * first result. Same SDM 12.11.8 sequence as the framebuffer's pairs. */
+static struct mtrr_state device_state;
+static struct { uint32_t phys, wc_bytes, uc_bytes; bool tried, ok; } device;
+static bool exact_pair(const struct mtrr_state *s, const struct mtrr_pair *p, uint64_t base, uint64_t size,
+                       unsigned type)
+{
+    uint64_t b, n;
+    return (p->mask & MTRR_VALID) && decode_pair(s, p, &b, &n) && b == base && n == size && (p->base & 0xFF) == type;
+}
+bool mtrr_device_write_combining(uint32_t phys, uint32_t wc_bytes, uint32_t uc_bytes)
+{
+    uint32_t flags = irq_save();
+    struct mtrr_state *s = &device_state;
+    struct { uint64_t base, size; unsigned type, slot; bool have; } r[2] = {
+        {phys, wc_bytes, TYPE_WC, 0, false}, {phys, uc_bytes, TYPE_UC, 0, false}};
+    unsigned n = uc_bytes ? 2u : 1u, programmed = 0;
+    const char *why = "busy";
+    bool ok = false;
+    uint32_t a, b, c, d;
+    if (device.tried) {
+        ok = device.ok && device.phys == phys && device.wc_bytes == wc_bytes && device.uc_bytes == uc_bytes;
+        irq_restore(flags);
+        return ok;
+    }
+    why = "invalid-range";
+    if (!power_of_two(wc_bytes) || wc_bytes < PAGE_SIZE || (phys & (wc_bytes - 1)) || phys < 0x100000u ||
+        (uint64_t)phys + wc_bytes > 0x100000000ull ||
+        (uc_bytes && (!power_of_two(uc_bytes) || uc_bytes < PAGE_SIZE || uc_bytes > wc_bytes))) goto done;
+    device.tried = true;
+    device.phys = phys; device.wc_bytes = wc_bytes; device.uc_bytes = uc_bytes;
+    why = "no-cpuid";
+    cpuid(0, &a, &b, &c, &d);
+    if (a < 1) goto done;
+    cpuid(1, &a, &b, &c, &d);
+    why = "no-mtrr";
+    if (!(d & (1u << 12))) goto done;
+    why = "no-msr";
+    if (!(d & (1u << 5))) goto done;
+    why = "caches-disabled";
+    if (read_cr0() & (CR0_CD | CR0_NW)) goto done;
+    s->bits = 36;
+    cpuid(0x80000000, &a, &b, &c, &d);
+    if (a >= 0x80000008) { cpuid(0x80000008, &a, &b, &c, &d); s->bits = a & 0xFF; }
+    why = "physical-width";
+    if (s->bits < 32 || s->bits > 52) goto done;
+    s->cap = rdmsr(MTRR_CAP);
+    s->count = s->cap & 0xFF;
+    s->def = rdmsr(MTRR_DEF);
+    why = "no-wc";
+    if (!(s->cap & MTRR_CAP_WC)) goto done;
+    why = "mtrrs-disabled";
+    if (!(s->cap & MTRR_CAP_FIXED) || (s->def & (MTRR_ENABLE | MTRR_FIXED)) != (MTRR_ENABLE | MTRR_FIXED)) goto done;
+    for (unsigned i = 0; i < s->count; i++) {
+        s->pair[i].base = rdmsr(MTRR_BASE + 2 * i);
+        s->pair[i].mask = rdmsr(MTRR_BASE + 2 * i + 1);
+    }
+    for (unsigned i = 0; i < s->count; i++) {
+        if (!(s->pair[i].mask & MTRR_VALID)) continue;
+        uint64_t pb, pn;
+        why = "invalid-bios-range";
+        if (!decode_pair(s, &s->pair[i], &pb, &pn)) goto done;
+        bool matched = false;
+        for (unsigned k = 0; k < n; k++)
+            if (!r[k].have && exact_pair(s, &s->pair[i], r[k].base, r[k].size, r[k].type)) { r[k].have = true; matched = true; }
+        why = "range-in-use";
+        if (!matched && overlaps(phys, wc_bytes, pb, pn)) goto done;
+    }
+    why = "unsafe-range";
+    for (unsigned i = 0; i < g_boot.e820_count; i++) {
+        const struct ciuki_e820 *e = &g_boot.e820[i];
+        if (!e->length || e->type == 2u) continue; /* E820 reserved */
+        if (e->length > UINT64_MAX - e->base || overlaps(phys, wc_bytes, e->base, e->length)) goto done;
+    }
+    for (unsigned i = 0, k = 0; i < s->count && k < n; i++) {
+        if (s->pair[i].mask & MTRR_VALID) continue;
+        while (k < n && r[k].have) k++;
+        if (k < n) { r[k].slot = i; programmed |= 1u << k; k++; }
+    }
+    why = "no-free-range";
+    for (unsigned k = 0; k < n; k++)
+        if (!r[k].have && !(programmed & (1u << k))) goto done;
+    why = "ok";
+    if (programmed) {
+        struct set_regs regs = set_begin(s->def);
+        for (unsigned k = 0; k < n; k++) {
+            if (!(programmed & (1u << k))) continue;
+            uint32_t msr = MTRR_BASE + 2 * r[k].slot;
+            wrmsr(msr + 1, 0); /* disable the free pair before replacing stale fields */
+            wrmsr(msr, r[k].base | r[k].type);
+            wrmsr(msr + 1, (address_mask(s->bits) & ~(r[k].size - 1)) | MTRR_VALID);
+        }
+        set_end(s->def, regs);
+        if (rdmsr(MTRR_DEF) != s->def) why = "readback-failed";
+        for (unsigned k = 0; k < n; k++) {
+            if (!(programmed & (1u << k))) continue;
+            uint32_t msr = MTRR_BASE + 2 * r[k].slot;
+            if (rdmsr(msr) != (r[k].base | r[k].type) ||
+                rdmsr(msr + 1) != ((address_mask(s->bits) & ~(r[k].size - 1)) | MTRR_VALID)) why = "readback-failed";
+        }
+    }
+    ok = why[0] == 'o';
+    device.ok = ok;
+done:
+    irq_restore(flags);
+    klog("[mm] mtrr device wc base=%08x size=%u uc=%u result=%s programmed=%u reused=%u",
+         phys, wc_bytes, uc_bytes, why, (programmed & 1u) + (programmed >> 1 & 1u),
+         (unsigned)r[0].have + (unsigned)(n > 1 && r[1].have));
+    return ok;
+}
 
 void framebuffer_write_drain(void) { if (enabled) cpu_write_drain(); }
 uint64_t framebuffer_cycles(void) { return read_tsc_serialized(); }

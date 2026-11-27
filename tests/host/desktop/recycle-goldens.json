@@ -1,11 +1,13 @@
 {
-  "recycle-bin-confirm-empty.xrgb": "60ac71fc6d255eed524c38b5e20eab50d662bbb85e9be5345fe59bf3a8c30079",
-  "recycle-bin-details.xrgb": "622de2f4e69486bb18bc4e82756c15af3eb4f15e4cabd1d55b0587d9e660006f",
-  "recycle-bin-empty.xrgb": "c13630f4f3c07d014459bdb40457b881ce96d004432ef65b0ce983350589bc05",
-  "recycle-bin-item-properties.xrgb": "43f5bc053748765afe402f579d3dbff6817fd7b398da91f88cba0cd3d3ebc9a5",
-  "recycle-bin-menu-file.xrgb": "4014713e2e53586ad6083ca96f607ccaad486886532c26656fc29a259306d059",
-  "recycle-bin-properties-global.xrgb": "36bcb8a404c4cc19a55a04a220d0372d69489cdb12afd21320fd70ce42977217",
-  "recycle-bin-properties.xrgb": "ce75288b4a3bf1f09b98ba74d5166576b4cc565b10cba6c3e00b78b31ad03e22",
-  "recycle-confirm-permanent.xrgb": "7ea8f40c18437fd9f7cc11cf9e2f223452d3d1a40384cd37e1369c06bae8fd04",
-  "recycle-confirm-recycle.xrgb": "9f5dacdf1f176900c771ca3a8a9779d374e38d80b235ec6bc06d2144bde87be7"
+  "recycle-bin-confirm-empty.xrgb": "6ba6acb33b541f0a7fb7e5e760b10725f4eeef900b6a0cd6400e59b99b8778da",
+  "recycle-bin-details.xrgb": "88e771e8346734f311ce5c134324c9d0547c367f3cb2075dc1de8b02c834f82b",
+  "recycle-bin-drag-out.xrgb": "d5093ba140572a275c1d03edc01f8a061034bdf0e2be2f341faf516c7009fbda",
+  "recycle-bin-empty.xrgb": "9bf52435b9e980c3357efb29877095840f196d5fa95d3bbf740be26bd23589b0",
+  "recycle-bin-icon-menu.xrgb": "fbb71f2d168aaa8e9905fb15918ad7713f68e8932e6e2a19998444977e7d0568",
+  "recycle-bin-item-properties.xrgb": "859c38b8e576957bda3d48b0cd2b659f704bafcb7c9044c20a9d92a4b25a79fc",
+  "recycle-bin-menu-file.xrgb": "4fb95cf9896ba92301569d141d1d22cdff73e6dfc57b6b1242c313159dbc6b56",
+  "recycle-bin-properties-global.xrgb": "c30aa7f8f306e9f27f0fa605cee7cacf1504381f67758bc2c7430fd88f48400d",
+  "recycle-bin-properties.xrgb": "f1d2af8177d90fc576893a40d74061a4496417b72c6768c4c95938dacd2c7048",
+  "recycle-confirm-permanent.xrgb": "8d7d9193ad1a3582eb99124b89b214a8d82f72dc63052d5a6ec06e83000cdd6b",
+  "recycle-confirm-recycle.xrgb": "4aa8c0423e53d40e61a5aa1b66037faa6b1cab053f3fdfb60fe545c3465ce526"
 }

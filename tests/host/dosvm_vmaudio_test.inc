@@ -6,6 +6,7 @@
  * dosvm_audio_test.inc, whose device helpers it uses. */
 #include <ciuki/audio.h>
 #include <ciuki/audio_vm.h>
+#include "../../src/kernel/audio/dosproof.h"
 #include <ciuki/opl3.h>
 #include <time.h>
 
@@ -36,6 +37,7 @@ static void vq_mix_cursor(void)
 {
     audio_mix(vq_out, AUDIO_QUANTUM);
     audio_vm_published(); /* this fake transport accepts the complete period */
+    audio_vm_delivered(vq_out, AUDIO_QUANTUM);
     for (unsigned k = 0; k < AUDIO_QUANTUM; k++) if (vq_n < VQ_CAP) {
         vq_cap[vq_n][0] = vq_out[k].left; vq_cap[vq_n][1] = vq_out[k].right; vq_n++;
     }
@@ -144,11 +146,11 @@ static void test_vm_modes(void)
     dsp(v, 0x10); dsp(v, 0xC0);
     vq_run(30);
     st = vstats(v); CHECK(st.dac_events == 1 && st.pcm.frames == DOSVM_AUDIO_HZ / 10 && st.pcm.peak[0] == 16384 && st.pcm.peak[1] == 16384);
-    /* Creative ADPCM is not advertised: timing and IRQ kept, silence, counted. */
+    /* Creative ADPCM is decoded through the same production mixer path. */
     audio_vm_tap_reset(dosvm_key(v));
     dma8(v, 1, 0x20000, 9, false); dsp(v, 0x74); dsp(v, 9); dsp(v, 0);
     vq_run(8); a_in(v, SB + 0xE); v->monitor.pic[0].irr = 0;
-    st = vstats(v); CHECK(st.unsupported_blocks == 1 && !st.pcm.frames);
+    st = vstats(v); CHECK(!st.unsupported_blocks && st.pcm.frames && st.pcm.peak[0] && st.pcm.peak[1]);
     dsp_reset(v); destroy(v, true); vq_end(); empty();
 }
 
@@ -947,18 +949,18 @@ static void test_sb_cadence_record(void)
     CHECK(c.descheduled && c.parked == 1701 && c.if_clear && v->parked_ms == 1701);
     CHECK(v->audio.clock == 3299ull * DOSVM_AUDIO_PER_MS && v->audio.sb.pos == v->audio.clock);
     dosvm_audio_log(v); /* fx-9: cadence_clock, then the cadence line */
-    CHECK(vm_audio_logs == logs + 2 && !v->audio.diag.cadence_pending);
+    CHECK(vm_audio_logs == logs + 3 && !v->audio.diag.cadence_pending);
     CHECK(strstr(last_vm_audio_log, "cadence blocks=284 late_acks=1 merged=282 ack_max_ms=") &&
           strstr(last_vm_audio_log, "irq_latency_max_us=0 underruns=0 irq_latency_avg_us=0") &&
           strstr(last_vm_audio_log, "descheduled=") && strstr(last_vm_audio_log, "parked=") &&
           strstr(last_vm_audio_log, "if_clear="));
-    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 2);
+    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 3);
     ms(4999); CHECK(!v->audio.diag.cadence_pending);
     ms(1); CHECK(v->audio.diag.cadence_pending);
     v->dpmi.depth = 1; v->dpmi.rec[0].flags = DPMI_RF_HWINT;
-    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 2 && v->audio.diag.cadence_pending);
+    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 3 && v->audio.diag.cadence_pending);
     v->dpmi.depth = 0;
-    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 4 && !v->audio.diag.cadence_pending);
+    dosvm_audio_log(v); CHECK(vm_audio_logs == logs + 6 && !v->audio.diag.cadence_pending);
     /* fx-16: the 1701 ms park shifted the DSP phase by 146.5 blocks. */
     CHECK(v->audio.diag.cadence.blocks == 430 && !v->audio.diag.cadence.late_acks);
     dsp_reset(v); destroy(v, true); empty();
@@ -976,7 +978,7 @@ static void test_vm_midi(void)
     CHECK(!v->audio.opl.regs[0x105] && v->audio.midi_regs[0x105]==1);
     static struct opl3_chip ref; opl3_init(&ref); opl_note(v,&ref);
     uint8_t adlib[512]; memcpy(adlib,v->audio.opl.regs,sizeof(adlib));
-    a_out(v,0x331,0xff); CHECK(a_in(v,0x330)==0xfe);
+    a_out(v,0x331,0xff); CHECK(a_in(v,0x331)==0xbf && a_in(v,0x330)==0xff);
     CHECK(!memcmp(adlib,v->audio.opl.regs,sizeof(adlib)));
     start=vq_n; vq_run(16); CHECK(first_sound(start)<vq_n);
     CHECK(first_sound(vq_n-AUDIO_QUANTUM)<vq_n); /* AdLib outlasts the queued MIDI/reset tail */
@@ -992,8 +994,163 @@ static void test_vm_midi(void)
     CHECK(!memcmp(adlib,v->audio.opl.regs,sizeof(adlib)));
     opl_w(v,0x388,0,0xb0,0x12); vq_run(20); /* leave only the recovered MIDI voice */
     CHECK(first_sound(vq_n-AUDIO_QUANTUM)<vq_n);
+    /* Leave only voices on the second GM chip. Both ordinary events and
+     * overflow reconstruction must render that chip, independently of OPL. */
+    a_out(v,0x330,0xff);
+    /* DMXOPL3 program 13 is a single-layer patch: one voice per note, so 36
+     * notes fill both chips and releasing the first 18 leaves chip two. */
+    a_out(v,0x330,0xc0); a_out(v,0x330,13);
+    for (unsigned n=0;n<36;n++) {
+        a_out(v,0x330,0x90); a_out(v,0x330,40+n); a_out(v,0x330,127);
+    }
+    for (unsigned n=0;n<18;n++) {
+        a_out(v,0x330,0x80); a_out(v,0x330,40+n); a_out(v,0x330,0);
+    }
+    CHECK(v->audio.midi_regs[512+0xb0]&32);
+    for (unsigned i=0;i<DOSVM_EVENTS+8;i++) {
+        a_out(v,0x330,0xb0); a_out(v,0x330,7); a_out(v,0x330,100);
+    }
+    vq_run(40); CHECK(first_sound(vq_n-AUDIO_QUANTUM)<vq_n);
+    a_out(v,0x330,0xff); vq_run(20);
     destroy(v,true); vq_end(); empty();
-    puts("DOS MIDI renderer: audible UART output, independent AdLib mode/voices/reset and overflow snapshot recovery PASS");
+    puts("DOS MIDI renderer: audible UART output, independent AdLib, both GM chips and overflow snapshot recovery PASS");
+}
+
+/* fx-dosaudioidle: a game quits to the DOS prompt leaving its sound state as
+ * id Software's SD_Shutdown does (Wolfenstein 3-D ID_SD.C; Bio Menace on
+ * beta-img14 04bd83ef kept "transport running ... sources=1" at the
+ * C:\GAME\BIOMEN> prompt for the rest of the run). SDL_SBStopSample sends
+ * only D0h (the transfer stays active, paused); SD_MusicOff keys off voices
+ * 1-8 (B1h-BAh = 0), SDL_ShutAL keys off voice 0 and loads a zero
+ * instrument. A music modulator with RR=0 stays frozen above the envelope
+ * limit while its carrier decays to OFF: digital silence, armed registers.
+ * The transport must idle-stop within the bound, stay stopped at the
+ * prompt, restart on the next real sound, and keep a held tone. */
+static unsigned vi_starts;
+static void vi_ms(unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        bool was = vt.running; ms(1); vt_service();
+        if (!was && vt.running) vi_starts++;
+    }
+}
+static unsigned vi_until_stopped(unsigned limit)
+{
+    unsigned t = 0;
+    while (t < limit && vt.running) { vi_ms(1); t++; }
+    return t;
+}
+static void vi_opl(struct dosvm *v, const uint8_t (*r)[2], unsigned n)
+{ for (unsigned i = 0; i < n; i++) opl_w(v, 0x388, 0, r[i][0], r[i][1]); }
+static void sd_shutdown(struct dosvm *v)
+{
+    dsp(v, 0xD0);                                     /* SDL_SBStopSample */
+    opl_w(v, 0x388, 0, 0xBD, 0);                       /* SD_MusicOff */
+    for (uint8_t r = 0xB1; r <= 0xBA; r++) opl_w(v, 0x388, 0, r, 0);
+    opl_w(v, 0x388, 0, 0xBD, 0); opl_w(v, 0x388, 0, 0xB0, 0); /* SDL_ShutAL */
+    static const uint8_t zero[] = { 0x20, 0x40, 0x60, 0x80, 0xE0 }; /* SDL_AlSetFXInst(&alZeroInst) */
+    for (unsigned i = 0; i < ARRAY_SIZE(zero); i++) { opl_w(v, 0x388, 0, zero[i], 0); opl_w(v, 0x388, 0, (uint8_t)(zero[i] + 3), 0); }
+    opl_w(v, 0x388, 0, 0xC0, 0);
+}
+static void test_vm_quit_idle(void)
+{
+    audio.ready = true;
+    audio.caps.output_rate = 48000;
+    audio.master = (struct ciuki_mixer_master){ .version = 1, .size = 32, .left = 100, .right = 100 };
+    audio.output = audio.played_output = 0;
+    memset(&vt, 0, sizeof(vt)); vi_starts = 0;
+    struct dosvm *v = audio_vm_create(); struct dosvm_key key = dosvm_key(v); unity(v); dsp_reset(v);
+    vi_ms(30);
+    CHECK(!vt.running);
+    /* Playing: an FX on voice 0, music on voice 1 (modulator RR=0, carrier
+     * RR=15), digitized sound through 8-bit single-cycle DMA at 8000 Hz. */
+    static const uint8_t music[][2] = { {0x21, 0x01}, {0x24, 0x01}, {0x41, 0x10}, {0x44, 0x00}, {0x61, 0xF4},
+        {0x64, 0xF4}, {0x81, 0x40}, {0x84, 0x4F}, {0xC1, 0x00}, {0xA1, 0x44}, {0xB1, 0x32} };
+    opl_note(v, 0); vi_opl(v, music, ARRAY_SIZE(music));
+    static uint8_t pcm[4000];
+    for (unsigned i = 0; i < sizeof(pcm); i++) pcm[i] = (uint8_t)((i & 8) ? 168 : 88);
+    CHECK(!dosvm_write(v, 0x40000, pcm, sizeof(pcm)));
+    dma8(v, 1, 0x40000, sizeof(pcm) - 1, false);
+    dsp(v, 0x40); dsp(v, 0x83);                        /* 8000 Hz */
+    dsp(v, 0x14); dsp(v, (uint8_t)(sizeof(pcm) - 1)); dsp(v, (uint8_t)((sizeof(pcm) - 1) >> 8));
+    vi_ms(150);
+    CHECK(vt.running && ainfo(v).active && !ainfo(v).paused && vstats(v).opl_events > 20);
+    opl_w(v, 0x388, 0, 0xB0, 0x12);                    /* the FX ends (release 15) */
+    vi_ms(100);
+    CHECK(vt.running && audio_vm_active());
+    /* Quit to the prompt in the middle of the sample, without a DSP reset. */
+    sd_shutdown(v);
+    struct dosvm_audio_info info = ainfo(v);
+    CHECK(info.active && info.paused);
+    uint32_t releases = vstats(v).quiet_releases;
+    unsigned stopped = vi_until_stopped(4000);
+    printf("quit idle: paused DSP + frozen modulator stopped after %u ms (bound %u + tail %u)\n",
+           stopped, 1000u, AUDIO_IDLE_TAIL_MS);
+    CHECK(!vt.running && !audio_vm_active() && !audio_vm_playing());
+    CHECK(stopped <= 1000u + AUDIO_IDLE_TAIL_MS + 50u);
+    CHECK(vstats(v).quiet_releases == releases + 1);
+    /* The prompt stays quiet: no start/idle-stop cycle. */
+    unsigned starts = vi_starts;
+    vi_ms(3000);
+    CHECK(vi_starts == starts && !vt.running && audio_vm_attached());
+    /* D4h continues the paused transfer: queued PCM restarts the transport,
+     * the sample plays out, and the completed transfer leaves it idle again. */
+    audio_vm_tap_reset(key);
+    dsp(v, 0xD4);
+    unsigned t = 0;
+    while (t < 100 && !vt.running) { vi_ms(1); t++; }
+    CHECK(vt.running && t < 20);
+    for (t = 0; t < 2000 && ainfo(v).active; t++) vi_ms(1);
+    CHECK(!ainfo(v).active && vstats(v).pcm.peak[0] > 5000);
+    a_in(v, SB + 0xE); v->monitor.pic[0].irr = 0;
+    stopped = vi_until_stopped(4000);
+    CHECK(!vt.running && stopped <= AUDIO_IDLE_TAIL_MS + 50u);
+    /* The next real sound: a key-on on voice 2 restarts the transport at once
+     * and plays without a gap (an even 440 Hz crossing rate). */
+    static const uint8_t note2[][2] = { {0x22, 0x21}, {0x25, 0x21}, {0x42, 0x3F}, {0x45, 0x00}, {0x62, 0xF0},
+        {0x65, 0xF0}, {0x82, 0x0F}, {0x85, 0x0F}, {0xC2, 0x01}, {0xA2, 0x44}, {0xB2, 0x32} };
+    audio_vm_tap_reset(key);
+    uint64_t silent_until = vt.non_silent;
+    vi_opl(v, note2, ARRAY_SIZE(note2));
+    for (t = 0; t < 100 && vt.non_silent == silent_until; t++) vi_ms(1);
+    CHECK(vt.running && vt.non_silent != silent_until && t < 30);
+    struct audio_vm_stats before = vstats(v);
+    vi_ms(300);
+    struct audio_vm_stats st = vstats(v);
+    uint32_t hz10 = (uint32_t)((uint64_t)st.opl.crossings[0] * 480000u / st.opl.frames);
+    printf("quit idle: restart after %u ms, 440 Hz note hz10=%u starved=%llu skips=%u\n", t, hz10,
+           (unsigned long long)(st.starved - before.starved), st.skips - before.skips);
+    CHECK(hz10 >= 4300 && hz10 <= 4450 && st.skips == before.skips && st.holds == before.holds);
+    /* A held tone at the prompt keeps playing (and is named once after 10 s
+     * without input), whatever the bound. */
+    vi_ms(10200);
+    st = vstats(v);
+    CHECK(vt.running && audio_vm_active() && st.held_records == 1 && st.quiet_releases == releases + 1);
+    opl_w(v, 0x388, 0, 0xB2, 0x12);                    /* key off: release 15 */
+    stopped = vi_until_stopped(4000);
+    CHECK(!vt.running && stopped <= AUDIO_IDLE_TAIL_MS + 100u);
+    /* Auto-init left armed on a masked DMA channel (no DSP reset): the DSP
+     * waits for DREQ and produces nothing; released within the bound, and
+     * unmasking the channel restarts it with the guest's data. */
+    dma8(v, 1, 0x40000, 255, true);
+    dsp(v, 0x48); dsp(v, 127); dsp(v, 0); dsp(v, 0x1C);
+    vi_ms(40);
+    CHECK(vt.running && ainfo(v).active);
+    a_out(v, 0x0A, 4 | 1);                             /* mask channel 1 and quit */
+    releases = vstats(v).quiet_releases;
+    stopped = vi_until_stopped(4000);
+    CHECK(!vt.running && ainfo(v).active && !ainfo(v).paused && stopped <= 1000u + AUDIO_IDLE_TAIL_MS + 50u);
+    CHECK(vstats(v).quiet_releases == releases + 1);
+    starts = vi_starts; vi_ms(2000); CHECK(vi_starts == starts && !vt.running);
+    a_out(v, 0x0A, 1);                                 /* unmask: the transfer continues */
+    for (t = 0; t < 100 && !vt.running; t++) vi_ms(1);
+    CHECK(vt.running && t < 20);
+    dsp_reset(v); a_in(v, SB + 0xE); v->monitor.pic[0].irr = 0;
+    stopped = vi_until_stopped(4000);
+    CHECK(!vt.running && stopped <= AUDIO_IDLE_TAIL_MS + 50u);
+    destroy(v, true);
+    audio.ready = false; empty();
+    puts("DOS VM audio quit idle (fx-dosaudioidle): paused DSP, frozen FM modulator and masked auto-init DMA release the transport within 1 s + tail; D4h, unmasking and a key-on restart it; a held tone keeps it PASS");
 }
 
 static void test_vm_audio(void)
@@ -1001,7 +1158,7 @@ static void test_vm_audio(void)
     test_vm_midi();
     test_doom_late_ack_cadence();
     test_sb_irq_entry_latency(); test_sb_cadence_record();
-    test_fullscreen_audio_cadence(); test_vm_attach(); test_vm_modes(); test_vm_double_buffer(); test_vm_gap(); test_vm_stall(); test_vm_pacing(); test_vm_idle_tail(); test_vm_gains(); test_vm_default_level(); test_vm_opl(); test_vm_physical_rate(); test_vm_source_budget();
+    test_fullscreen_audio_cadence(); test_vm_attach(); test_vm_modes(); test_vm_double_buffer(); test_vm_gap(); test_vm_stall(); test_vm_pacing(); test_vm_idle_tail(); test_vm_quit_idle(); test_vm_gains(); test_vm_default_level(); test_vm_opl(); test_vm_physical_rate(); test_vm_source_budget();
     audio.ready = false;
-    puts("DOS VM audio output: PASS (attach/revoke/release, every PCM layout exact at 2:1, DAC, ADPCM refused, 32 fresh blocks and the 16-bit phase through the mixer, pause gap kept, stalled guest beside native and a second VM, hold/skip/re-anchor without replay, CT1745 and source gains, OPL3 exact against a reference chip, routing, late events, GAP)");
+    puts("DOS VM audio output: PASS (attach/revoke/release, every PCM layout exact at 2:1, DAC, ADPCM decoded, 32 fresh blocks and the 16-bit phase through the mixer, pause gap kept, stalled guest beside native and a second VM, hold/skip/re-anchor without replay, CT1745 and source gains, OPL3 exact against a reference chip, routing, late events, GAP)");
 }

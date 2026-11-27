@@ -53,12 +53,19 @@ class Mach64ThreeDTests(unittest.TestCase):
     def test_fallback(self):
         self.run_backend('fallback')
 
+    def test_precision_not_gated(self):
+        # fx-trust-hw, owner decision 2026-11-10: diagnostics; real faults still refuse.
+        self.run_backend('nogate')
+
     def test_owner(self):
         binary = build('owner', ['tests/host/mach64_3d_owner_test.c', *COMMON,
                                  VIDEO + 'mach64/mach64_3d_owner.c', VIDEO + 'attempt.c',
                                  'src/kernel/lib/fmt.c'])
         for variant in range(21):
             subprocess.run([str(binary), str(variant)], check=True, timeout=900)
+        for scenario in ('phase', 'q2', 'q3', 'total', 'late', 'stale'):
+            subprocess.run([str(binary), '11'], check=True,
+                           env={**os.environ, 'CIUKI_BGQUAL_TEST': scenario})
 
     def test_target(self):
         # Real i686 kernel flags (frame limit included), no link or image.

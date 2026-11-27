@@ -1,0 +1,1031 @@
+# CiukiOS serial: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS serial\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/serial/serial_main.c apps/serial/serial_view.c
+msgid "Serial Terminal"
+msgstr "Terminale seriale"
+
+#: apps/serial/serial_main.c apps/serial/serial_view.c
+msgid "Open Connection"
+msgstr "Apri connessione"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be opened: the port is in use"
+msgstr "Impossibile aprire COM%u: la porta è in uso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be opened: there is no such port"
+msgstr "Impossibile aprire COM%u: la porta non esiste"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be opened: an error occurred"
+msgstr "Impossibile aprire COM%u: si è verificato un errore"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "COM%u could not be set up"
+msgstr "Impossibile configurare COM%u"
+
+#: apps/serial/serial_model.c
+msgid "Call cancelled"
+msgstr "Chiamata annullata"
+
+#: apps/serial/serial_model.c
+msgid "The modem did not accept the DTR hang-up"
+msgstr "Il modem non ha accettato la disconnessione tramite DTR"
+
+#: apps/serial/serial_model.c
+msgid "Transfer cancelled: the port was closed"
+msgstr "Trasferimento annullato: la porta è stata chiusa"
+
+#: apps/serial/serial_model.c
+msgid "No modem is installed. Add one in Control Panel > Modems."
+msgstr "Nessun modem installato. Aggiungerne uno in Pannello di controllo > Modem."
+
+#: apps/serial/serial_model.c
+msgid "The number cannot be dialled with the current dialing properties"
+msgstr "Impossibile comporre il numero con le proprietà di composizione correnti"
+
+#: apps/serial/serial_model.c
+msgid "The modem could not be opened"
+msgstr "Impossibile aprire il modem"
+
+#: apps/serial/serial_model.c
+msgid "Waiting for a call"
+msgstr "In attesa di chiamata"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Dialling %.80s"
+msgstr "Composizione di %.80s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Connected %.40s"
+msgstr "Connesso %.40s"
+
+#: apps/serial/serial_model.c
+msgid "The line is busy"
+msgstr "La linea è occupata"
+
+#: apps/serial/serial_model.c
+msgid "There was no answer"
+msgstr "Nessuna risposta"
+
+#: apps/serial/serial_model.c
+msgid "There is no dial tone"
+msgstr "Manca il segnale di linea"
+
+#: apps/serial/serial_model.c
+msgid "The modem could not connect (NO CARRIER)"
+msgstr "Il modem non è riuscito a connettersi (NO CARRIER)"
+
+#: apps/serial/serial_model.c
+msgid "The modem reported an error"
+msgstr "Il modem ha segnalato un errore"
+
+#: apps/serial/serial_model.c
+msgid "The modem did not respond"
+msgstr "Il modem non risponde"
+
+#: apps/serial/serial_model.c
+msgid "The modem port could not be used"
+msgstr "Impossibile usare la porta del modem"
+
+#: apps/serial/serial_model.c
+msgid "Serial Terminal capture"
+msgstr "Cattura del Terminale seriale"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "The captured text could not be queued for printing: %s"
+msgstr "Impossibile mettere in coda per la stampa il testo catturato: %s"
+
+#: apps/serial/serial_model.c
+msgid "No printer is installed. Add one in Printers first."
+msgstr "Non è installata alcuna stampante. Aggiungerne una in Stampanti."
+
+#: apps/serial/serial_model.c
+msgid "The printer settings could not be read. Open Printers to check them."
+msgstr "Impossibile leggere le impostazioni della stampante. Aprire Stampanti per controllarle."
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer complete: %u bytes"
+msgstr "Trasferimento completato: %u byte"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer cancelled: %u bytes"
+msgstr "Trasferimento annullato: %u byte"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer failed: %u bytes"
+msgstr "Trasferimento non riuscito: %u byte"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer complete: %u file"
+msgid_plural "Transfer complete: %u files"
+msgstr[0] "Trasferimento completato: %u file"
+msgstr[1] "Trasferimento completato: %u file"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer cancelled: %u file"
+msgid_plural "Transfer cancelled: %u files"
+msgstr[0] "Trasferimento annullato: %u file"
+msgstr[1] "Trasferimento annullato: %u file"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer failed: %u file"
+msgid_plural "Transfer failed: %u files"
+msgstr[0] "Trasferimento non riuscito: %u file"
+msgstr[1] "Trasferimento non riuscito: %u file"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Automatic receive: %s"
+msgstr "Ricezione automatica: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer complete: %s"
+msgstr "Trasferimento completato: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer cancelled: %s"
+msgstr "Trasferimento annullato: %s"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Transfer failed: %s"
+msgstr "Trasferimento non riuscito: %s"
+
+#: apps/serial/serial_model.c
+msgid "The port reported a write error"
+msgstr "La porta ha segnalato un errore di scrittura"
+
+#: apps/serial/serial_model.c
+msgid "The port status is unavailable"
+msgstr "Lo stato della porta non è disponibile"
+
+#: apps/serial/serial_model.c
+msgid "Modem: NO CARRIER"
+msgstr "Modem: NO CARRIER"
+
+#: apps/serial/serial_model.c
+msgid "The port reported a read error"
+msgstr "La porta ha segnalato un errore di lettura"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Sending %u bytes"
+msgstr "Invio di %u byte in corso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Receiving %u bytes"
+msgstr "Ricezione di %u byte in corso"
+
+#: apps/serial/serial_model.c
+msgid "Initializing"
+msgstr "Inizializzazione"
+
+#: apps/serial/serial_model.c
+msgid "Calling"
+msgstr "Chiamata in corso"
+
+#: apps/serial/serial_model.c
+#, c-format
+msgid "Disconnected   COM%u %u %s%s%s"
+msgstr "Disconnesso   COM%u %u %s%s%s"
+
+#: apps/serial/serial_model.c
+msgid "Connected"
+msgstr "Connesso"
+
+#: apps/serial/serial_profile.c
+msgid "A HyperTerminal .ht session cannot be read: its format is not public."
+msgstr "Una sessione HyperTerminal .ht non può essere letta: il suo formato non è pubblico."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "Save &As..."
+msgstr "Salva &con nome..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-file"
+msgid "&Print..."
+msgstr "Stam&pa..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Connect"
+msgstr "&Connetti"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Disconnect"
+msgstr "&Disconnetti"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "D&ial..."
+msgstr "Co&mponi..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-call"
+msgid "&Answer Call"
+msgstr "&Rispondi alla chiamata"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send &Text File..."
+msgstr "Invia file di &testo..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (&XMODEM)..."
+msgstr "Invia file (&XMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (XMODEM-&1K)..."
+msgstr "Invia file (XMODEM-&1K)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "&Capture Text..."
+msgstr "&Cattura testo..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "&Receive File (XMODEM)..."
+msgstr "&Ricevi file (XMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Capture to &Printer"
+msgstr "Cattura su stam&pante"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Ca&ncel Transfer"
+msgstr "&Annulla trasferimento"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (YMODEM)..."
+msgstr "Invia file (YMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (YMODEM)..."
+msgstr "Ricevi file (YMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (YMODEM-G)..."
+msgstr "Invia file (YMODEM-G)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (YMODEM-G)..."
+msgstr "Ricevi file (YMODEM-G)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (ZMODEM)..."
+msgstr "Invia file (ZMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (ZMODEM)..."
+msgstr "Ricevi file (ZMODEM)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (ZMODEM with Crash Recovery)..."
+msgstr "Invia file (ZMODEM con ripristino dopo interruzione)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (ZMODEM with Crash Recovery)..."
+msgstr "Ricevi file (ZMODEM con ripristino dopo interruzione)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Send File (Kermit)..."
+msgstr "Invia file (Kermit)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-transfer"
+msgid "Receive File (Kermit)..."
+msgstr "Ricevi file (Kermit)..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&Local echo"
+msgstr "&Eco locale"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&ANSI terminal"
+msgstr "Terminale &ANSI"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "Send line &feed with return"
+msgstr "Invia avanzamento &riga con invio"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "Add line feed to &incoming returns"
+msgstr "Aggiungi avanzamento riga agli &invii in ingresso"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&Clear screen"
+msgstr "&Cancella schermo"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&DTR"
+msgstr "&DTR"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "&RTS"
+msgstr "R&TS"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "CTS/RTS flo&w control"
+msgstr "Controllo di &flusso CTS/RTS"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-view"
+msgid "Automatic &ZMODEM Receive..."
+msgstr "Ricezione automatica &ZMODEM..."
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-help"
+msgid "&About Serial Terminal"
+msgstr "&Informazioni su Terminale seriale"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Call"
+msgstr "&Chiamata"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Transfer"
+msgstr "&Trasferimento"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/serial/serial_view.c
+msgctxt "menu:serial-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/serial/serial_view.c
+msgid "Connection Properties"
+msgstr "Proprietà connessione"
+
+#: apps/serial/serial_view.c
+msgid "&Port (COM 1-8):"
+msgstr "&Porta (COM 1-8):"
+
+#: apps/serial/serial_view.c
+msgid "&Bits per second:"
+msgstr "&Bit al secondo:"
+
+#: apps/serial/serial_view.c
+msgid "&Format (8N1, 7E1...):"
+msgstr "&Formato (8N1, 7E1...):"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "Not enough memory."
+msgstr "Memoria insufficiente."
+
+#: apps/serial/serial_view.c
+msgid "Save Connection As"
+msgstr "Salva connessione con nome"
+
+#: apps/serial/serial_view.c
+msgid "Dial Modem"
+msgstr "Componi numero con il modem"
+
+#: apps/serial/serial_view.c
+msgid "Phone number: digits, * # comma (pause) and W (wait for dial tone),\nor +country (area) number to use the Dialing Properties."
+msgstr "Numero di telefono: cifre, * # virgola (pausa) e W (attesa del segnale di linea),\noppure +paese (prefisso) numero per usare le proprietà di composizione."
+
+#: apps/serial/serial_view.c
+msgid "There is nothing to print."
+msgstr "Non c'è nulla da stampare."
+
+#: apps/serial/serial_view.c
+#, c-format
+msgid "Serial Terminal - COM%u"
+msgstr "Terminale seriale - COM%u"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "CiukiOS Help could not be opened."
+msgstr "Impossibile aprire la Guida di CiukiOS."
+
+#: apps/serial/serial_view.c
+msgid "Send Files"
+msgstr "Invia file"
+
+#: apps/serial/serial_view.c
+msgid "Receive Files"
+msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c
+msgid "Choose the destination folder. A file that was only partly received is continued where it stopped."
+msgstr "Scegliere la cartella di destinazione. Un file ricevuto solo in parte riprende da dove si era interrotto."
+
+#: apps/serial/serial_view.c
+msgid "Send Text File"
+msgstr "Invia file di testo"
+
+#: apps/serial/serial_view.c
+msgid "Automatic ZMODEM Receive"
+msgstr "Ricezione automatica ZMODEM"
+
+#: apps/serial/serial_view.c
+msgid "Choose where to save incoming files. Existing files will be kept."
+msgstr "Scegliere dove salvare i file in arrivo. I file esistenti verranno conservati."
+
+#: apps/serial/serial_view.c
+msgid "Choose the destination folder. Existing files will be kept."
+msgstr "Scegliere la cartella di destinazione. I file esistenti verranno conservati."
+
+#: apps/serial/serial_view.c
+msgid "Send File"
+msgstr "Invia file"
+
+#: apps/serial/serial_view.c
+msgid "Receive File"
+msgstr "Ricevi file"
+
+#: apps/serial/serial_view.c apps/serial/telnet_view.c
+msgid "Select the text to copy first."
+msgstr "Selezionare prima il testo da copiare."
+
+#: apps/serial/serial_view.c
+#, c-format
+msgid "Only %zu of %zu characters could be sent."
+msgstr "Inviati solo %zu caratteri su %zu."
+
+#: apps/serial/serial_view.c
+msgid "Native COM ports, modem calls, TTY/ANSI, X/Y/ZMODEM\nand Kermit. Code: MIT."
+msgstr "Porte COM native, modem, TTY/ANSI, X/Y/ZMODEM\ne Kermit. Codice: MIT."
+
+#: apps/serial/serial_view.c
+msgid "About Serial Terminal"
+msgstr "Informazioni su Terminale seriale"
+
+#: apps/serial/serial_view.c
+msgid "CiukiOS Serial Terminal - Classic computing, one woof at a time.\nNative COM ports, modem calls, TTY/ANSI, text capture,\nX/Y/ZMODEM and Kermit. Code: MIT."
+msgstr "CiukiOS Terminale seriale - Classic computing, one woof at a time.\nPorte COM native, chiamate tramite modem, TTY/ANSI, cattura del testo,\nX/Y/ZMODEM e Kermit. Codice: MIT."
+
+#: apps/serial/telnet_main.c apps/serial/telnet_view.c
+msgid "Telnet - (None)"
+msgstr "Telnet - (Nessuno)"
+
+#: apps/serial/telnet_model.c
+msgid "The connection is not accepting data."
+msgstr "La connessione non accetta dati."
+
+#: apps/serial/telnet_model.c
+#, c-format
+msgid "Could not open a connection to %s: %s"
+msgstr "Impossibile aprire una connessione a %s: %s"
+
+#: apps/serial/telnet_model.c
+msgid "Connection to host lost."
+msgstr "Connessione all'host interrotta."
+
+#: apps/serial/telnet_view.c
+#, c-format
+msgid "Connected to %s (port %u, %s)%s"
+msgstr "Connesso a %s (porta %u, %s)%s"
+
+#: apps/serial/telnet_view.c
+msgid " - logging"
+msgstr " - registrazione"
+
+#: apps/serial/telnet_view.c
+#, c-format
+msgid "Connecting to %s..."
+msgstr "Connessione a %s in corso..."
+
+#: apps/serial/telnet_view.c
+msgid "Not connected. Use Connect > Remote System."
+msgstr "Non connesso. Usare Connetti > Sistema remoto."
+
+#: apps/serial/telnet_view.c
+#, c-format
+msgid "Telnet - %s"
+msgstr "Telnet - %s"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-connect"
+msgid "&Remote System..."
+msgstr "&Sistema remoto..."
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-connect"
+msgid "&Disconnect"
+msgstr "&Disconnetti"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-connect"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-edit"
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-terminal"
+msgid "&Start Logging..."
+msgstr "&Avvia registrazione..."
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-terminal"
+msgid "S&top Logging"
+msgstr "&Interrompi registrazione"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-terminal"
+msgid "&Preferences..."
+msgstr "&Preferenze..."
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-help"
+msgid "&About Telnet"
+msgstr "&Informazioni su Telnet"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-bar"
+msgid "&Connect"
+msgstr "&Connetti"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-bar"
+msgid "&Terminal"
+msgstr "&Terminale"
+
+#: apps/serial/telnet_view.c
+msgctxt "menu:telnet-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/serial/telnet_view.c
+msgid "Connect"
+msgstr "Connetti"
+
+#: apps/serial/telnet_view.c
+msgid "&Host Name:"
+msgstr "Nome &host:"
+
+#: apps/serial/telnet_view.c
+msgid "&Port:"
+msgstr "&Porta:"
+
+#: apps/serial/telnet_view.c
+msgid "&TermType:"
+msgstr "&Tipo terminale:"
+
+#: apps/serial/telnet_view.c
+msgid "Terminal Preferences"
+msgstr "Preferenze terminale"
+
+#: apps/serial/telnet_view.c
+msgid "Terminal Options"
+msgstr "Opzioni terminale"
+
+#: apps/serial/telnet_view.c
+msgid "&Local Echo"
+msgstr "&Eco locale"
+
+#: apps/serial/telnet_view.c
+msgid "&Blinking Text"
+msgstr "&Testo lampeggiante"
+
+#: apps/serial/telnet_view.c
+msgid "Bloc&k Cursor"
+msgstr "Cursore a &blocco"
+
+#: apps/serial/telnet_view.c
+msgid "&VT100 Arrows"
+msgstr "Frecce &VT100"
+
+#: apps/serial/telnet_view.c
+msgid "Buffer &Size:"
+msgstr "&Dimensioni buffer:"
+
+#: apps/serial/telnet_view.c
+msgid "Emulation"
+msgstr "Emulazione"
+
+#: apps/serial/telnet_view.c
+msgid "VT-&52"
+msgstr "VT-&52"
+
+#: apps/serial/telnet_view.c
+msgid "VT-100/&ANSI"
+msgstr "VT-100/&ANSI"
+
+#: apps/serial/telnet_view.c
+msgid "&Fonts..."
+msgstr "&Tipi di carattere..."
+
+#: apps/serial/telnet_view.c
+msgid "Back&ground Color..."
+msgstr "Colore &sfondo..."
+
+#: apps/serial/telnet_view.c
+msgid "Style unavailable"
+msgstr "Stile non disponibile"
+
+#: apps/serial/telnet_view.c
+msgid "Buffer size must be between 25 and 399 lines."
+msgstr "Le dimensioni del buffer devono essere comprese tra 25 e 399 righe."
+
+#: apps/serial/telnet_view.c
+msgid "Enlarge the window to show the whole terminal."
+msgstr "Ingrandire la finestra per visualizzare l'intero terminale."
+
+#: apps/serial/telnet_view.c
+msgid "Telnet"
+msgstr "Telnet"
+
+#: apps/serial/telnet_view.c
+msgid "Type a port number or a service name (telnet, daytime, echo, qotd, chargen)."
+msgstr "Digitare un numero di porta o il nome di un servizio (telnet, daytime, echo, qotd, chargen)."
+
+#: apps/serial/telnet_view.c
+msgid "Type a host name."
+msgstr "Digitare un nome host."
+
+#: apps/serial/telnet_view.c
+#, c-format
+msgid "The log file could not be opened: %s"
+msgstr "Impossibile aprire il file di registro: %s"
+
+#: apps/serial/telnet_view.c
+msgid "Open Log File"
+msgstr "Apri file di registro"
+
+#: apps/serial/telnet_view.c
+msgid "VT100/ANSI and VT52 emulation, logging.\nPer-user preferences. Code: MIT."
+msgstr "Emulazione VT100/ANSI e VT52, registrazione.\nPreferenze per utente. Codice: MIT."
+
+#: apps/serial/telnet_view.c
+msgid "About Telnet"
+msgstr "Informazioni su Telnet"
+
+#: apps/serial/telnet_view.c
+msgid "CiukiOS Telnet - Classic computing, one woof at a time.\nVT100/ANSI and VT52 emulation, logging and per-user preferences. Code: MIT."
+msgstr "CiukiOS Telnet - Classic computing, one woof at a time.\nEmulazione VT100/ANSI e VT52, registrazione e preferenze per utente. Codice: MIT."
+
+#: apps/serial/transfer.c
+msgid "Output overflow"
+msgstr "Overflow del buffer di uscita"
+
+#: apps/serial/transfer.c
+msgid "Packet too large"
+msgstr "Pacchetto troppo grande"
+
+#: apps/serial/transfer.c
+msgid "Retry limit exceeded"
+msgstr "Limite di tentativi superato"
+
+#: apps/serial/transfer.c
+msgid "Invalid file length"
+msgstr "Lunghezza del file non valida"
+
+#: apps/serial/transfer.c
+msgid "File write failed"
+msgstr "Scrittura del file non riuscita"
+
+#: apps/serial/transfer.c
+msgid "Missing remote filename"
+msgstr "Nome file remoto mancante"
+
+#: apps/serial/transfer.c
+msgid "Invalid remote filename"
+msgstr "Nome file remoto non valido"
+
+#: apps/serial/transfer.c
+msgid "File too large"
+msgstr "File troppo grande"
+
+#: apps/serial/transfer.c
+msgid "Invalid file size"
+msgstr "Dimensione del file non valida"
+
+#: apps/serial/transfer.c
+msgid "Cannot open received file"
+msgstr "Impossibile aprire il file ricevuto"
+
+#: apps/serial/transfer.c
+msgid "Cannot save received file"
+msgstr "Impossibile salvare il file ricevuto"
+
+#: apps/serial/transfer.c
+msgid "Cannot open next file"
+msgstr "Impossibile aprire il file successivo"
+
+#: apps/serial/transfer.c
+msgid "Invalid batch filename"
+msgstr "Nome file del gruppo non valido"
+
+#: apps/serial/transfer.c
+msgid "File read failed"
+msgstr "Lettura del file non riuscita"
+
+#: apps/serial/transfer.c
+msgid "Premature end of file"
+msgstr "Fine del file prematura"
+
+#: apps/serial/transfer.c
+msgid "Corrupt block"
+msgstr "Blocco danneggiato"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt blocks"
+msgstr "Troppi blocchi danneggiati"
+
+#: apps/serial/transfer.c
+msgid "Select a new local destination for the next file"
+msgstr "Selezionare una nuova destinazione locale per il file successivo"
+
+#: apps/serial/transfer.c
+msgid "Block out of sequence"
+msgstr "Blocco fuori sequenza"
+
+#: apps/serial/transfer.c
+msgid "Kermit packet too long"
+msgstr "Pacchetto Kermit troppo lungo"
+
+#: apps/serial/transfer.c
+msgid "Filename exceeds negotiated packet size"
+msgstr "Il nome file supera la dimensione del pacchetto concordata"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt packets"
+msgstr "Troppi pacchetti danneggiati"
+
+#: apps/serial/transfer.c
+msgid "Remote Kermit error"
+msgstr "Errore Kermit remoto"
+
+#: apps/serial/transfer.c
+msgid "Invalid Kermit filename"
+msgstr "Nome file Kermit non valido"
+
+#: apps/serial/transfer.c
+msgid "Kermit filename too long"
+msgstr "Nome file Kermit troppo lungo"
+
+#: apps/serial/transfer.c
+msgid "Invalid Kermit repeat count"
+msgstr "Conteggio di ripetizione Kermit non valido"
+
+#: apps/serial/transfer.c
+msgid "Missing Kermit repeated byte"
+msgstr "Byte ripetuto Kermit mancante"
+
+#: apps/serial/transfer.c
+msgid "Missing Kermit eighth-bit byte"
+msgstr "Byte dell'ottavo bit Kermit mancante"
+
+#: apps/serial/transfer.c
+msgid "Invalid Kermit quoting"
+msgstr "Quotatura Kermit non valida"
+
+#: apps/serial/transfer.c
+msgid "Kermit repeat overflow"
+msgstr "Overflow di ripetizione Kermit"
+
+#: apps/serial/transfer.c
+msgid "Packet overflow"
+msgstr "Overflow del pacchetto"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt headers"
+msgstr "Troppe intestazioni danneggiate"
+
+#: apps/serial/transfer.c
+msgid "Remote transfer failed"
+msgstr "Trasferimento remoto non riuscito"
+
+#: apps/serial/transfer.c
+msgid "Invalid restart offset"
+msgstr "Offset di ripresa non valido"
+
+#: apps/serial/transfer.c
+msgid "Receiver skipped the file"
+msgstr "Il ricevente ha saltato il file"
+
+#: apps/serial/transfer.c
+msgid "Too many corrupt subpackets"
+msgstr "Troppi sottopacchetti danneggiati"
+
+#: apps/serial/transfer.c
+msgid "ZMODEM data too long"
+msgstr "Dati ZMODEM troppo lunghi"
+
+#: apps/serial/transfer.c
+msgid "Waiting for peer"
+msgstr "In attesa dell'altro computer"
+
+#: apps/serial/transfer.c
+msgid "Cancelled by peer"
+msgstr "Annullato dall'altro computer"
+
+#: apps/serial/transfer.c
+msgid "Peer timed out"
+msgstr "Tempo scaduto per l'altro computer"
+
+#: apps/serial/transfer.c
+msgid "Transfer cancelled"
+msgstr "Trasferimento annullato"
+
+#: apps/serial/xmodem.c
+msgid "Waiting for the receiver"
+msgstr "In attesa del ricevente"
+
+#: apps/serial/xmodem.c
+msgid "Waiting for the sender"
+msgstr "In attesa del mittente"
+
+#: apps/serial/xmodem.c
+msgid "The file could not be read"
+msgstr "Impossibile leggere il file"
+
+#: apps/serial/xmodem.c
+msgid "Finishing"
+msgstr "Completamento in corso"
+
+#: apps/serial/xmodem.c
+msgid "Too many errors: the transfer was abandoned"
+msgstr "Troppi errori: il trasferimento è stato interrotto"
+
+#: apps/serial/xmodem.c
+msgid "Cancelled by the receiver"
+msgstr "Annullato dal ricevente"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Sending (%s)"
+msgstr "Invio in corso (%s)"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Sent %u blocks"
+msgstr "Inviati %u blocchi"
+
+#: apps/serial/xmodem.c
+msgid "The file could not be written"
+msgstr "Impossibile scrivere il file"
+
+#: apps/serial/xmodem.c
+msgid "Blocks arrived out of order"
+msgstr "Blocchi arrivati in ordine errato"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Receiving block %u"
+msgstr "Ricezione del blocco %u"
+
+#: apps/serial/xmodem.c
+msgid "Cancelled by the sender"
+msgstr "Annullato dal mittente"
+
+#: apps/serial/xmodem.c
+#, c-format
+msgid "Received %u blocks, %llu bytes"
+msgstr "Ricevuti %u blocchi, %llu byte"
+
+#: apps/serial/xmodem.c
+msgid "The receiver did not answer"
+msgstr "Il ricevente non ha risposto"
+
+#: apps/serial/xmodem.c
+msgid "The sender did not answer"
+msgstr "Il mittente non ha risposto"
+
+#: apps/serial/xmodem.c
+msgid "Cancelled"
+msgstr "Annullato"

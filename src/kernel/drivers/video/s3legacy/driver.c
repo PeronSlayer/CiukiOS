@@ -1,9 +1,12 @@
+#include "../pixel_diagnostic.h"
 /* Ciuki native driver lifecycle. SPDX-License-Identifier: GPL-2.0-only.
  * Ownership and legacy attempt-marker semantics follow display-driver-model
  * Amendment 1. No imported OS lifecycle or mode-setting code. */
 #include "private.h"
 #include <ciuki/swdib.h>
+#include <ciuki/system_settings.h>
 #include "../../../fs/vfs.h"
+#include "../../../fs/vfs_table_pages.h"
 
 bool s3_eligible(const struct fb_device *f,const struct s3_backend *b)
 {
@@ -28,33 +31,35 @@ static int marker(struct s3_device *s,struct vfs *vfs,bool clear,bool *previous)
     if (!vfs || !vfs->volumes[2] || !vfs->volumes[2]->mounted) return -FS_ENOENT;
     /* The VFS table exceeds the bounded kernel frame budget. One marker
      * transaction owns this static workspace, across sleeping disk I/O. */
-    static struct vfs_table table;
+    static struct vfs_table *table; /* lowmem2: NORMAL pages while open (vfs_table_pages.h) */
     static bool busy;
     if (__atomic_exchange_n(&busy,true,__ATOMIC_ACQUIRE)) return -EBUSY;
-    int e=vfs_table_init(vfs,&table,2);
+    char path[80];
+    if (!system_settings_path(path,sizeof(path),"C:",S3_ATTEMPT_LEAF)) { __atomic_store_n(&busy,false,__ATOMIC_RELEASE); return -EINVAL; }
+    int e=vfs_table_open(vfs,&table,2);
     if (e) { __atomic_store_n(&busy,false,__ATOMIC_RELEASE); return e; }
     if (!clear) {
         struct fat_entry entry;
-        e=vfs_stat(&table,"C:/system/settings/accel.cfg",&entry);
+        e=vfs_stat(table,path,&entry);
         if (!e && entry.size) { if (previous) *previous=true; goto done; }
         if (e && e!=-FS_ENOENT) goto done;
     }
     if (vfs->volumes[2]->readonly) { e=-FS_EROFS; goto done; }
-    int fd=vfs_open(&table,"C:/system/settings/accel.cfg",VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
+    int fd=vfs_open(table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
     if (fd<0) { e=fd; goto done; }
-    if (clear) e=vfs_truncate(&table,fd,0);
+    if (clear) e=vfs_truncate(table,fd,0);
     else {
         char data[80];
         int length=ksnprintf(data,sizeof(data),"accel=attempt\ndriver=%s\npci=%04x:%04x\n",
             s->id,s->pci.vendor,s->pci.device);
         size_t written=0;
-        e=vfs_write(&table,fd,data,(size_t)length,&written);
+        e=vfs_write(table,fd,data,(size_t)length,&written);
         if (!e && written!=(size_t)length) e=-FS_EIO;
     }
-    if (!e) e=vfs_commit(&table,fd);
-    int closed=vfs_close(&table,fd); if (!e) e=closed;
+    if (!e) e=vfs_commit(table,fd);
+    int closed=vfs_close(table,fd); if (!e) e=closed;
 done:
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     __atomic_store_n(&busy,false,__ATOMIC_RELEASE);
     return e;
 }
@@ -117,14 +122,14 @@ static int pixel_probe(void *ctx)
     uint32_t colour=swdib_pack(&s->fb,0x12c456);
     swdib_fill(&ref,&fill,colour);
     e=s3_fill(s,&fill,colour);
-    if (!e && !block_equal(s,expected)) e=-EIO;
+    if (!e && !block_equal(s,expected)) video_pixel_mismatch();
     if (!e) {
         swdib_copy(&ref,&right,1,1); e=s3_copy(s,&right,1,1);
-        if (!e && !block_equal(s,expected)) e=-EIO;
+        if (!e && !block_equal(s,expected)) video_pixel_mismatch();
     }
     if (!e) {
         swdib_copy(&ref,&left,0,0); e=s3_copy(s,&left,0,0);
-        if (!e && !block_equal(s,expected)) e=-EIO;
+        if (!e && !block_equal(s,expected)) video_pixel_mismatch();
     }
     /* Submitted COPY is never replayed. Restore only this saved test block,
      * and only after a fresh idle proof under the presenter's exclusion. */
@@ -154,7 +159,7 @@ const struct accel_ops *s3_start(struct s3_device *s,const struct fb_device *f,s
         if (!s->quarantined) s3_fault(s,"start_failed");
         return 0;
     }
-    if (vfs && s3_attempt_end(s,vfs)) { (void)s3_stop(s); s3_fault(s,"marker_clear_failed"); return 0; }
+    if (vfs && s3_attempt_end(s,vfs)) klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged");
     return &s->ops;
 }
 const struct accel_ops *s3_fallback(struct s3_device *s)

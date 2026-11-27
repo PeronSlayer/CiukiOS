@@ -13,10 +13,12 @@ class G27BTests(unittest.TestCase):
                                   'tests/host/desktop/transfer_test.c'])
 
     def test_native_terminal(self):
-        self.run_case('terminal-native', ['apps/terminal/native_commands.c', 'apps/terminal/format.c',
-                      'tests/host/desktop/terminal_native_test.c', *map(str, sorted((ROOT/'sdk/libreg').glob('*.c')))],
-                      ['-include', str(ROOT/'tests/host/desktop/replay_base.h'),
-                       '-I'+str(ROOT/'src/kernel/include'), '-idirafter', str(ROOT/'sdk/sysroot-overlay/include')])
+        # Share the production GUI/key-dispatch fixture with Terminal's own suite.
+        # Importable both as tests.host.desktop.test_g27b and as a script.
+        import sys
+        if str(Path(__file__).parent) not in sys.path: sys.path.insert(0, str(Path(__file__).parent))
+        from test_terminal import TerminalTests
+        TerminalTests('test_native_terminal').test_native_terminal()
 
     def test_window_rows(self):
         desktop = ['protocol', 'client', 'input', 'compositor', 'theme', 'shell',

@@ -17,7 +17,9 @@ checks what a real-mode program started at the DOS Box prompt sees
   MCB chain continues there, XMS 10h has nothing left) with SHARE's PSP in it;
 - LIM EMS 4.0 by both LIM EMS 4.0 Appendix B tests: the INT 67h vector
   segment carries EMMXXXX0 (page frame E000h) and the EMMXXXX0 device opens
-  (IOCTL 4400h device bit, 4407h ready, the EMM386 private IOCTL refused);
+  (IOCTL 4400h device bit, 4407h ready, the EMM386 private IOCTL refused),
+  and its header loaded high (fx-emmhigh: DEVICEHIGH of CIUKIEMM.SYS puts it
+  in the UMB arena; a profile without DOS=UMB loads it low, as DEVICEHIGH does);
 
 then runs the pinned Wolfenstein 3-D 1.4 shareware from its directory and
 requires it to stay in its game graphics (mode 13h unchained) instead of
@@ -173,6 +175,15 @@ def guest(ref):
     files["/FDAUTO.BAT"] = unified.fork_auto(ref)
     files["/CIUKISH.COM"] = unified.session_shell()
     files["/CIUKIEMM.SYS"] = unified.ems_device()
+    # fx-batchpause: and one local build of the CiukiDOS shell fork.
+    shell = unified.shell_module()
+    shells = OUT / "shell"
+    if not all((shells / name).is_file() for _, name in shell.LANGUAGES):
+        shutil.rmtree(shells, ignore_errors=True)
+        record = shell.build_shell(shells)
+        if record["status"] != "ok":
+            raise SystemExit("DOSMEM shell fork build blocked: " + record.get("error", "?"))
+    files["/COMMAND.COM"] = (shells / "COMMAND.COM").read_bytes()
     identity["kernel"] = dict(personality="ciukidos-fork", local_build=True)
     identity["profile"] = dict(kernel="unified", ifs=True)
     return files, identity
@@ -205,7 +216,7 @@ def run(cpu, image, name, kernel, args, **extra):
 def records(log):
     """The probe's record-port lines, reassembled from 48-byte parts."""
     text = "".join(re.findall(r"^  guest: (.*)$", log, re.M))
-    return {m.group(1): m.group(2) for m in re.finditer(r"DOSMEM (CONV|MCB end|XMS|EMS|EMMDEV) (.*?)(?=DOSMEM |$)", text)}, \
+    return {m.group(1): m.group(2) for m in re.finditer(r"DOSMEM (CONV|MCB end|XMS|EMS|EMMDEV|EMMHDR) (.*?)(?=DOSMEM |$)", text)}, \
         re.findall(r"([0-9A-F]{4}):([0-9A-F]{4}):([0-9A-F]{4}):(.{8}) ", text)
 
 
@@ -213,20 +224,22 @@ def fields(line):
     return dict(item.split("=", 1) for item in line.split() if "=" in item)
 
 
-def measure(cpu, image, name, kernel):
-    code, log = run(cpu, image, name, kernel, ["\\DOSMEM.COM", "DOSMEM"])
+def measure(cpu, image, name, kernel, **extra):
+    code, log = run(cpu, image, name, kernel, ["\\DOSMEM.COM", "DOSMEM"], **extra)
     check(code == 0 and "-> DOSMEM PASS" in log and "guest runner: PASS" in log, f"{name}: DOSMEM run (exit {code})")
     check("H61 SHELL after DOSMEM exec_pending=0 overflow=0 shell_idle=1" in log,
           f"{name}: the program's return completed its EXEC frame and the shell is idle")
     lines, chain = records(log)
-    conv, xms, ems, device, tail = (fields(lines.get(key, "")) for key in ("CONV", "XMS", "EMS", "EMMDEV", "MCB end"))
+    conv, xms, ems, device, tail, header = (fields(lines.get(key, ""))
+                                            for key in ("CONV", "XMS", "EMS", "EMMDEV", "MCB end", "EMMHDR"))
+    device["at"] = header.get("at", "?")
     blocks = [(int(seg, 16), int(owner, 16), int(size, 16), label.rstrip(".")) for seg, owner, size, label in chain]
     ready = re.search(r"^  guest: DOSREADY \S+ free=([0-9A-F]{4})", log, re.M)
     print(f"DOSMEM {name}: int12={conv.get('k12')}KB largest={conv.get('largest')}h dos={conv.get('dos')} "
           f"flags={conv.get('flags')} link={conv.get('link')}; boot largest={ready.group(1) if ready else '?'}h; "
           f"free low+upper={tail.get('free')}h upper={tail.get('upper')}h; XMS 2F={xms.get('2F')} ver={xms.get('ver')} "
           f"hma={xms.get('hma')} freeKB={xms.get('freeKB')} umb={xms.get('umb')}; EMS {lines.get('EMS', '?')}; "
-          f"EMMXXXX0 {lines.get('EMMDEV', '?')}", flush=True)
+          f"EMMXXXX0 {lines.get('EMMDEV', '?')} header at {device['at']}", flush=True)
     for seg, owner, size, label in blocks:
         print(f"DOSMEM {name}: MCB {seg:04X} owner={owner:04X} paragraphs={size:04X} ({size * 16} bytes) {label}")
     return conv, xms, ems, device, blocks, log
@@ -274,6 +287,12 @@ def main():
     check(device.get("cf") == "0" and device.get("info") == "C0C0" and device.get("ready") == "FF" and
           device.get("ioctl") == "E005" and device.get("close") == "Y",
           f"unified: the EMMXXXX0 device opens, IOCTL 4400h bit 7, 4407h ready, 4402h refused {device}")
+    # fx-emmhigh: DEVICEHIGH=C:\CIUKIEMM.SYS after CIUKIDF.SYS (whose LoadDevice
+    # links the UMBs) puts the EMMXXXX0 header into the arena, and the final
+    # bind accepts it there (H61 IFS boot bound=1).
+    check(UMB_FIRST <= header_segment(device) < UMB_END and "UMBs unavailable!" not in log and
+          "H61 IFS boot kernel=2 bound=1 active=1" in log,
+          f"unified: the EMMXXXX0 header is in the UMB arena and the DFV2 bind holds (at {device.get('at')})")
     shell = [size for seg, owner, size, label in blocks if label.startswith("COMMAND") and owner == seg + 1]
     check(shell and all(size <= 0x100 for size in shell),
           f"unified: FreeCOM swapped to XMS while a program runs (resident COMMAND blocks {shell})")
@@ -284,6 +303,41 @@ def main():
     check(prompt >= PROMPT_FLOOR, f"unified: block at the prompt {prompt:#x} below the DOS=UMB floor {PROMPT_FLOOR:#x}")
     print(f"DOSMEM unified: block a program gets at the prompt ~{prompt:#x} paragraphs ({prompt * 16} bytes, "
           f"{prompt * 16 // 1024} KiB), Wolf3D margin {(prompt - minimum) * 16} bytes", flush=True)
+
+    # fx-pif: a program's PIF conventional total (Memory page) is the VM's
+    # INT 12h and 0040:0013 size, which the DOS kernel reads at boot
+    # (FreeDOS init_oem): at the lowest choice the session still boots, the
+    # probe runs and its block ends below the total. CIUKI_DOSVM_CONVENTIONAL_MIN.
+    conv_min, _, _, _, blocks_min, _ = measure(cpu, image, "unified-160", "unified", GUEST_CONVENTIONAL_KB="160")
+    largest_min = int(conv_min.get("largest", "0"), 16)
+    own_min = [size + 1 for seg, owner, size, label in blocks_min if label.startswith("DOSMEM") and owner == seg + 1]
+    prompt_min = largest_min + (own_min[0] if len(own_min) == 1 else 0)
+    # Every DOS block below the total ends there; the system block from
+    # 27FFh is the DOS=UMB link over the hole to the UMB arena at C900h.
+    check(conv_min.get("k12") == "00A0" and prompt_min >= 0x1000 and
+          all(seg + size + 1 <= 0x2800 for seg, owner, size, label in blocks_min if seg < 0x27FF) and
+          [(seg, label[:2]) for seg, owner, size, label in blocks_min if seg <= 0x27FF and seg + size + 1 > 0x2800] == [(0x27FF, "SC")],
+          f"unified-160: INT 12h 160 KB, the session boots, the arena ends at 2800h, at least 64 KiB at the prompt {conv_min}")
+    print(f"DOSMEM unified-160: PIF conventional total 160 KB, block at the prompt ~{prompt_min:#x} paragraphs "
+          f"({prompt_min * 16 // 1024} KiB)", flush=True)
+
+    # fx-emmhigh fallback: without DOS=UMB, DEVICEHIGH loads the EMMXXXX0
+    # device low (FreeDOS config.c DeviceHigh: "UMBs unavailable!", then
+    # LoadDevice low), EMS users still find it and the final bind holds.
+    low = dict(files)
+    low["/FDCONFIG.SYS"] = files["/FDCONFIG.SYS"].replace(unified.DOS_LINE, b"DOS=LOW\r\n")
+    check(low["/FDCONFIG.SYS"] != files["/FDCONFIG.SYS"] and unified.EMS_DEVICE_LINE in low["/FDCONFIG.SYS"],
+          "unified-noumb: DOS=UMB removed, DEVICEHIGH kept")
+    noumb = OUT / "img/noumb/UNIFIED.IMG"
+    noumb.parent.mkdir(parents=True)
+    ref.build_reference(noumb, programs, ("D48",), None, folder, guest=(low, identity))
+    _, _, _, device_low, blocks_low, log_low = measure(cpu, noumb, "unified-noumb", "unified")
+    check(0 < header_segment(device_low) < 0xA000 and "UMBs unavailable!" in log_low and
+          "H61 IFS boot kernel=2 bound=1 active=1" in log_low and
+          device_low.get("cf") == "0" and device_low.get("info") == "C0C0" and device_low.get("ready") == "FF" and
+          not [b for b in blocks_low if b[0] >= 0xA000],
+          f"unified-noumb: DEVICEHIGH falls back to conventional memory, EMMXXXX0 opens, bind holds {device_low}")
+    print(f"DOSMEM unified-noumb: DOS=LOW, DEVICEHIGH fallback, EMMXXXX0 header at {device_low.get('at')}", flush=True)
 
     # The game itself, started from its directory as the Games menu does. The
     # runner has no x87: GUEST_NO_X87 makes Borland's startup pick its emulator.
@@ -309,7 +363,7 @@ def main():
     ref.build_reference(reference, programs, ("D48",), None, folder)
     conv, xms, _, device, blocks, _ = measure(cpu, reference, "freedos-1.3", "freedos-1.3")
     check(xms.get("2F") == "80", f"freedos-1.3: XMS visible through INT 2Fh/4300h {xms}")
-    check(device.get("cf") == "1" and xms.get("umb", "").startswith("0000/B0/") and
+    check(device.get("cf") == "1" and device.get("at") == "FFFF:FFFF" and xms.get("umb", "").startswith("0000/B0/") and
           not [b for b in blocks if b[0] >= 0xA000],
           f"freedos-1.3: reference profile unchanged (DOS=LOW, no UMB link, no EMMXXXX0 device) {device}")
 
@@ -321,6 +375,11 @@ def main():
           "high, EMS found by both LIM tests, Wolfenstein 3-D 1.4 memory check passed with margin and the game "
           "runs with EMS")
     return 0
+
+
+def header_segment(device):
+    at = device.get("at", "")
+    return int(at[:4], 16) if re.fullmatch(r"[0-9A-F]{4}:[0-9A-F]{4}", at) and at != "FFFF:FFFF" else 0
 
 
 def lines_ems_present(log):

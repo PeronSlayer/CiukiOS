@@ -5,6 +5,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#if !defined(__linux__) && !defined(__APPLE__)
+#include <unistd.h>
+#else
+int close(int);
+#endif
+
+#include "../libdeskui/publish.h"
+int acc_publish_file(const char *stage, const char *path)
+{ return du_publish_file(stage, path); }
 
 int acc_set_wallpaper(struct du_window *window, const char *path)
 {
@@ -20,6 +30,13 @@ int acc_set_wallpaper(struct du_window *window, const char *path)
     return du_window_queue(window,&m);
 }
 
+/* A DOS-style name ("C:\\WINDOWS\\CDPLAYER.EXE", "d:/setup.exe") as the native path the programs open: C: is the root,
+ * the other drives /mnt/<letter> (apps/files/model.c fm_posix_path). Native names and anything else pass unchanged. */
+#include "../libdeskui/native_path.h"
+#include "../libprint/areatest_root.h"
+int acc_native_path(const char *in, char *out, size_t cap)
+{ return du_native_path(in,out,cap); }
+
 int acc_args(int argc, char **argv, const char *test_name, int *channel, int *test, const char **path)
 {
     *channel = 3; *test = 0; *path = NULL;
@@ -31,8 +48,19 @@ int acc_args(int argc, char **argv, const char *test_name, int *channel, int *te
         } else if (!strncmp(argv[i], "--test=", 7)) {
             if (strcmp(argv[i] + 7, test_name)) return 2;
             *test = 1;
+        } else if(!strncmp(argv[i],"--areatest-print=",17)) {
+            if(!cp_areatest_root_valid(argv[i]+17) || setenv("CIUKI_AREATEST_PRINT_ROOT",argv[i]+17,1))return 2;
+        } else if(!strcmp(argv[i],"--areatest-observe")) {
+            if(setenv("CIUKI_AREATEST_OBSERVE","1",1)) return 2;
         } else if (argv[i][0] == '-' || *path) return 2;
         else *path = argv[i];
+    }
+    /* Start > Run and the Terminal hand over the name as typed: "quickview C:\\WINDOWS\\CDPLAYER.EXE". */
+    static char native[512];
+    if (*path) {
+        int converted = acc_native_path(*path, native, sizeof(native));
+        if (converted < 0) return 2;
+        if (converted > 0) *path = native;
     }
     return 0;
 }

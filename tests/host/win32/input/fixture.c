@@ -2,6 +2,17 @@
  * Exact i386 stdcall calls through dinput/dinput8 and their COM vtables.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/dinput.h>
+#include "../../../../src/probes/win32_input/com_activation.h"
+extern HRESULT W32API DllGetClassObject(const GUID *,const GUID *,void **);
+extern HRESULT W32API DllCanUnloadNow(void);
+static HRESULT W32API pe_create(const GUID *cls,void *outer,DWORD context,const GUID *iid,void **out) {
+  if(context!=1)return DIERR_INVALIDPARAM;
+  const GUID id={1,0,0,{0xc0,0,0,0,0,0,0,0x46}};
+  struct di_probe_factory *f=0;
+  HRESULT hr=DllGetClassObject(cls,&id,(void **)&f);
+  if(hr)return hr;
+  hr=f->vt->create(f,outer,iid,out);f->vt->release(f);return hr;
+}
 extern DWORD W32API AdapterInput(DWORD, LONG, LONG, DWORD);
 #define EXPECT(c, n)                                                           \
   do {                                                                         \
@@ -9,6 +20,7 @@ extern DWORD W32API AdapterInput(DWORD, LONG, LONG, DWORD);
       return n;                                                                \
   } while (0)
 int entry(void) {
+  EXPECT(!di_com_probe(pe_create,DllGetClassObject,DllCanUnloadNow,(HINSTANCE)1),27);
   IDirectInput *old = 0, *input = 0;
   EXPECT(DirectInputCreateA(0, 0x300, &old, 0) == DI_OK, 1);
   EXPECT(DirectInput8Create(0, 0x800, &IID_IDirectInput8A, (void **)&input,

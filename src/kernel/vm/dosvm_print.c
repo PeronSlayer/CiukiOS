@@ -6,11 +6,21 @@
 #include <ciuki/process.h>
 #include <ciuki/signal.h>
 #include <ciuki/security.h> /* sec-user-05 */
+#include <ciuki/bootstat.h>
 #include "dosvm_internal.h"
 /* Private on-disk protocol shared with the native spool producer. */
 #include "../../../apps/libprint/print.h"
+#include "../../../apps/libprint/owner.h"
+#pragma weak dosvm_dma_read
+#pragma weak dosvm_dma_write
+#pragma weak dosvm_irq_raise
+#pragma weak dosvm_lpt_service_irq
+#pragma weak dosvm_lpt_service
+#pragma weak bootstat_status
+static int print_default_printer(struct dosvm *,unsigned,uint32_t *);
 
 _Static_assert(sizeof(struct cp_job)==424,"native spool record");
+_Static_assert(sizeof(struct cp_capture)==16,"native capture record");
 /* sec-user-05: a VM with a committed profile (dos_identity.h) captures into
  * its creator's own queue, <profile>\SETTINGS\SPOOL, which that session's
  * print worker services (apps/libprint/print.c); the machine queue
@@ -29,9 +39,8 @@ static void print_path(const struct dosvm *v,char *out,unsigned size,unsigned sl
     char queue[PRINT_PATH]; print_queue(v,queue,sizeof(queue));
     ksnprintf(out,size,"%s\\j%03u%s",queue,slot,leaf);
 }
-static int print_open(struct dosvm *v)
+static int print_open(struct dosvm *v,struct dosvm_print_capture *p,unsigned port)
 {
-    struct dosvm_print_capture *p=&v->print_capture;
     char queue[PRINT_PATH]; print_queue(v,queue,sizeof(queue));
     int e=0;
     if (v->identity.profile[0]) { /* SETTINGS below the committed root, then the queue */
@@ -52,6 +61,20 @@ static int print_open(struct dosvm *v)
         }
         if (!p->slot) return -ENOSPC;
     }
+    if(!p->owner_ready){
+        struct cp_owner owner={.pid=v->owner_pid,.magic=CP_OWNER_MAGIC,.flags=CP_OWNER_DOS,.printer=CP_PRINTERS};
+        struct ciuki_recovery_status status={0};
+        if(bootstat_status){bootstat_status(&status);if(status.flags&CIUKI_RECOVERY_VALID)ksnprintf(owner.boot,sizeof(owner.boot),"boot-%u",status.boots);}
+        e=print_default_printer(v,port,&owner.printer);if(e)return e;
+        print_path(v,path,sizeof(path),p->slot,"\\owner");
+        int fd=vfs_open(&v->disk_table,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_WRITE,0);
+        if(fd<0)return px_error(fd);
+        size_t n=0;e=vfs_write(&v->disk_table,fd,&owner,sizeof(owner),&n);
+        if(!e && n!=sizeof(owner))e=-FS_EIO;
+        if(!e)e=vfs_commit(&v->disk_table,fd);
+        int closed=vfs_close(&v->disk_table,fd);if(e || closed)return px_error(e?e:closed);
+        p->owner_ready=true;
+    }
     print_path(v,path,sizeof(path),p->slot,"\\data");
     int fd=vfs_open(&v->disk_table,path,VFS_WRITE|VFS_CREATE,VFS_DENY_WRITE,0);
     if (fd<0) return px_error(fd);
@@ -62,11 +85,13 @@ static int print_open(struct dosvm *v)
 }
 /* Require a complete fixed record before using its header; an in-progress
  * temporary file may already have a valid header while its body is short. */
-static int print_config_header(struct dosvm *v,const char *path,uint32_t header[3])
+static int print_config_header(struct dosvm *v,const char *path,uint32_t header[3],unsigned port,uint32_t *route,uint32_t captured)
 {
     int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_NONE,0);
     if (fd<0) return px_error(fd);
     uint8_t buffer[64]; size_t at=0; int e=0;
+    struct cp_printer printer;char target[]="/dev/lpt0";target[8]=(char)('0'+port);*route=CP_PRINTERS;
+    bool capture=false;
     while (at<sizeof(struct cp_config)) {
         size_t want=sizeof(struct cp_config)-at,n=0;
         if (want>sizeof(buffer)) want=sizeof(buffer);
@@ -78,38 +103,71 @@ static int print_config_header(struct dosvm *v,const char *path,uint32_t header[
             if (take>n) take=n;
             memcpy((uint8_t *)header+at,buffer,take);
         }
+        /* Stream port routing without placing the complete configuration
+         * on the kernel stack. The first installed printer on that native
+         * port owns it; an unmapped DOS port uses the configured default. */
+        for(unsigned i=0;i<CP_PRINTERS;i++){
+            size_t start=__builtin_offsetof(struct cp_config,printers)+i*sizeof(printer),end=start+sizeof(printer);
+            size_t lo=at>start?at:start,hi=at+n<end?at+n:end;
+            if(hi<=lo)continue;
+            memcpy((uint8_t *)&printer+(lo-start),buffer+(lo-at),hi-lo);
+            if(hi==end && *route==CP_PRINTERS && printer.present &&
+               !strncmp(printer.port,target,sizeof(target)))*route=i;
+            if(hi==end && i==captured && printer.present)capture=true;
+        }
         at+=n;
     }
     int closed=vfs_close(&v->disk_table,fd);
+    /* A captured port (Capture Printer Port) wins while its printer exists. */
+    if(capture)*route=captured;
     return px_error(e ? e : closed);
 }
-static int print_default_printer(struct dosvm *v,uint32_t *printer)
+/* fx-netprint: Windows 98 Capture Printer Port sends a DOS LPT port to a
+ * (network) printer. <queue>\CAPTURE is libprint's struct cp_capture,
+ * written with its .BAK replacement protocol; CP_PRINTERS when absent. */
+static uint32_t print_captured(struct dosvm *v,unsigned port)
 {
-    uint32_t header[3];
-    int e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers",header);
+    static const char *const leaf[]={"\\CAPTURE","\\CAPTURE.BAK"};
+    for (unsigned k=0;k<2;k++) {
+        char path[PRINT_PATH]; print_queue(v,path,sizeof(path));
+        size_t used=strlen(path); ksnprintf(path+used,sizeof(path)-used,"%s",leaf[k]);
+        int fd=vfs_open(&v->disk_table,path,VFS_READ,VFS_DENY_NONE,0);
+        if (fd<0) continue;
+        struct cp_capture c; size_t n=0;
+        int e=vfs_read(&v->disk_table,fd,&c,sizeof(c),&n);
+        (void)vfs_close(&v->disk_table,fd);
+        if (e || n!=sizeof(c) || c.magic!=CP_CAPTURE_MAGIC || port>=3) return CP_PRINTERS;
+        return c.printer[port]<CP_PRINTERS ? c.printer[port] : CP_PRINTERS;
+    }
+    return CP_PRINTERS;
+}
+static int print_default_printer(struct dosvm *v,unsigned port,uint32_t *printer)
+{
+    uint32_t header[3],route,captured=print_captured(v,port);
+    int e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers",header,port,&route,captured);
     if (e==-FS_ENOENT) {
-        e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.bak",header);
+        e=print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.bak",header,port,&route,captured);
         if (e==-FS_ENOENT) { *printer=0; return 0; }
         if (e) return e;
         /* A complete backup proves replacement of an existing config.
          * Only then may a complete temporary config supersede it. */
-        uint32_t replacement[3];
-        if (!print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.tmp",replacement))
-            memcpy(header,replacement,sizeof(header));
+        uint32_t replacement[3],replacement_route;
+        if (!print_config_header(v,"C:\\WINDOWS\\SPOOL\\printers.tmp",replacement,port,&replacement_route,captured)){
+            memcpy(header,replacement,sizeof(header));route=replacement_route;
+        }
     } else if (e) return e;
     if (header[0]!=CP_CONFIG_MAGIC || header[1]!=1 || header[2]>=CP_PRINTERS)
         return -EINVAL;
-    *printer=header[2]; return 0;
+    *printer=route<CP_PRINTERS?route:header[2]; return 0;
 }
-static int print_publish(struct dosvm *v)
+static int print_publish(struct dosvm *v,struct dosvm_print_capture *p,unsigned port)
 {
-    struct dosvm_print_capture *p=&v->print_capture;
     struct cp_job job={.magic=CP_JOB_MAGIC,.version=1,.id=p->slot,
         .bytes=p->bytes,.page={612,792,0,36,36,36,36,1,0,0}};
-    int e=print_default_printer(v,&job.printer);
+    int e=print_default_printer(v,port,&job.printer);
     if (e) return e;
     size_t n=0;
-    ksnprintf(job.title,sizeof(job.title),"DOS LPT1 VM %u",v->info.key.id);
+    ksnprintf(job.title,sizeof(job.title),"DOS LPT%u VM %u",port+1,v->info.key.id);
     char temp[PRINT_PATH],path[PRINT_PATH];
     print_path(v,temp,sizeof(temp),p->slot,"\\job.tmp");
     print_path(v,path,sizeof(path),p->slot,"\\job");
@@ -122,7 +180,7 @@ static int print_publish(struct dosvm *v)
     if (!e) e=closed;
     if (!e) e=vfs_rename(&v->disk_table,temp,path);
     if (e) return px_error(e);
-    p->slot=p->bytes=0; p->finish=p->failed=false;
+    p->slot=p->bytes=0; p->finish=p->failed=p->owner_ready=false;
     return 0;
 }
 /* The spool worker's doorbell (apps/libprint/print.h, cp_service_notify):
@@ -152,25 +210,33 @@ static void print_ring(struct dosvm *v)
     }
     proc_signal_post(p,0,SIGCHLD,0);
 }
-int dosvm_print_byte(struct dosvm *v,uint8_t byte)
+int dosvm_print_byte_port(struct dosvm *v,unsigned port,uint8_t byte)
 {
-    struct dosvm_print_capture *p=&v->print_capture;
-    if (!p->enabled || v->info.state>=DOSVM_STOPPING) return -ENODEV;
+    if(!v || v->info.state>=DOSVM_STOPPING)return -ENODEV;
+    return dosvm_print_pending_byte(v,port,byte);
+}
+/* fx-bc-dos: bytes the guest queued before stop still reach the job. */
+int dosvm_print_pending_byte(struct dosvm *v,unsigned port,uint8_t byte)
+{
+    if(!v || v->info.state==DOSVM_DEAD)return -ENODEV;
+    if(port>=3 || !v->print_capture.enabled)return -ENODEV;
+    struct dosvm_print_capture *p=port?&v->print_capture_extra[port-1]:&v->print_capture;
+    if (!p->enabled) return -ENODEV;
     if (p->busy || p->finish || p->failed || p->used==sizeof(p->buffer)) return -EAGAIN;
     p->buffer[p->used++]=byte; p->last_byte=g_ticks;
     if (byte==12 || p->bytes+p->used==CP_MAX_BYTES) p->finish=true;
     return 0;
 }
-int dosvm_print_flush(struct dosvm *v,bool final)
+int dosvm_print_byte(struct dosvm *v,uint8_t byte){return dosvm_print_byte_port(v,0,byte);}
+static int print_flush_port(struct dosvm *v,struct dosvm_print_capture *p,unsigned port,bool final)
 {
-    struct dosvm_print_capture *p=&v->print_capture;
     if (!p->enabled || (!p->used && !p->slot)) return 0;
     if (!v->table_ready) return -ENODEV;
     if (p->busy) return -EBUSY;
     p->busy=true;
     if (final) p->finish=true;
     int e=0;
-    if (!p->opened && p->used) e=print_open(v);
+    if (!p->opened && p->used) e=print_open(v,p,port);
     if (!e && p->used) {
         size_t n=0;
         e=vfs_write(&v->disk_table,p->fd,p->buffer,p->used,&n);
@@ -190,7 +256,7 @@ int dosvm_print_flush(struct dosvm *v,bool final)
                 e=px_error(closed);
             }
         }
-        if (!e) e=print_publish(v);
+        if (!e) e=print_publish(v,p,port);
         if (!e) print_ring(v);
     }
     p->failed=e!=0;
@@ -198,12 +264,81 @@ int dosvm_print_flush(struct dosvm *v,bool final)
     p->busy=false;
     return e;
 }
+int dosvm_print_flush(struct dosvm *v,bool final)
+{
+    if(!v->print_capture.enabled)return 0;
+    int result=0;
+    /* fx-bc-dos: at shutdown drain the 16-entry ECP FIFO (up to 16*128 RLE
+     * bytes per port) before the final publication; one turn moves 16 entries. */
+    for(unsigned turn=0;turn<(final?129u:1u);turn++){
+        if(dosvm_lpt_service)dosvm_lpt_service(v);
+        bool pending=false;result=0;
+        for(unsigned i=0;i<3;i++){
+            struct dosvm_print_capture *p=i?&v->print_capture_extra[i-1]:&v->print_capture;
+            bool queued=p->fifo_count && (p->ecr>>5)!=6;
+            int e=print_flush_port(v,p,i,final && !queued);if(e && !result)result=e;
+            if(queued)pending=true;
+        }
+        if(result || !pending)break;
+        if(final && turn==128)result=-EAGAIN;
+    }
+    return result;
+}
 void dosvm_print_service(struct dosvm *v)
 {
-    struct dosvm_print_capture *p=&v->print_capture;
-    if (p->failed && g_ticks-p->retry_tick<1000) return;
-    bool aged=g_ticks-p->last_byte>=5000;
-    if (p->finish || p->used==sizeof(p->buffer) ||
-        ((p->used || p->slot) && aged))
-        (void)dosvm_print_flush(v,aged);
+    if(!v->print_capture.enabled)return;
+    if(dosvm_lpt_service)dosvm_lpt_service(v); /* queued ECP FIFO bytes first */
+    for(unsigned i=0;i<3;i++){
+        struct dosvm_print_capture *p=i?&v->print_capture_extra[i-1]:&v->print_capture;
+        if(p->failed && g_ticks-p->retry_tick<1000)continue;
+        unsigned mode=p->ecr>>5;
+        if(!i && v->info.state<DOSVM_STOPPING && (p->ecr&0xc)==8 &&
+           (mode==6 || (mode==3 && (p->control&0x20)))){
+            bool reverse=mode==3 || ((v->audio.dma.ch[3].mode>>2)&3)==1,terminal=false;
+            uint8_t block[16];unsigned available=mode==6?p->test_used:p->reverse_used;
+            unsigned head=mode==6?p->test_read:p->reverse_read;
+            unsigned size=mode==6?sizeof(p->test_fifo):sizeof(p->reverse);
+            uint8_t *fifo=mode==6?p->test_fifo:p->reverse;
+            int n=0;
+            if(reverse && dosvm_dma_write){
+                if(available>sizeof(block))available=sizeof(block);
+                for(unsigned k=0;k<available;k++)block[k]=fifo[(head+k)%size];
+                if(available)n=dosvm_dma_write(v,3,block,available,&terminal);
+                if(n>0 && (unsigned)n<=available){
+                    if(mode==6){p->test_read=(head+n)%size;p->test_used-=(unsigned)n;p->test_last=block[n-1];}
+                    else{p->reverse_read=(head+n)%size;p->reverse_used-=(unsigned)n;}
+                }
+            }else if(!reverse && dosvm_dma_read){
+                unsigned room=size-available;if(room>sizeof(block))room=sizeof(block);
+                if(room)n=dosvm_dma_read(v,3,block,room,&terminal);
+                if(n>0 && (unsigned)n<=room)for(int k=0;k<n;k++)p->test_fifo[(p->test_read+p->test_used++)%sizeof(p->test_fifo)]=block[k];
+            }
+            if(terminal){p->ecr|=4;if(dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,7);}
+        }
+        /* Forward ECP/FIFO DMA is serviced only at this preemptible monitor
+         * boundary. The shared virtual 8237 performs checked guest-memory
+         * reads and terminal-count/masking; page-ins remain its settle work.
+         * Read only into available capture space, never consume a byte that
+         * could subsequently be refused by spooler backpressure. */
+        if(!i && v->info.state<DOSVM_STOPPING && dosvm_dma_read && (p->ecr&0x0c)==8 &&
+           ((p->ecr>>5)==2 || (p->ecr>>5)==3) && !(p->control&0x20) &&
+           !p->busy && !p->finish && !p->failed && !p->fifo_count && p->used<sizeof(p->buffer)){
+            unsigned room=sizeof(p->buffer)-p->used;
+            if(room>CP_MAX_BYTES-p->bytes-p->used)room=CP_MAX_BYTES-p->bytes-p->used;
+            bool terminal=false;
+            int n=room?dosvm_dma_read(v,3,p->buffer+p->used,room,&terminal):0;
+            if(n>0 && (unsigned)n<=room){p->used+=(unsigned)n;p->last_byte=g_ticks;}
+            else if(n<0)p->epp_timeout=true; /* fx-bc-dos: faulting guest DMA buffer */
+            if(terminal){
+                p->ecr|=4;p->finish=p->used || p->slot;
+                if(dosvm_irq_raise)(void)dosvm_irq_raise(v->info.key,7);
+            }
+            if(p->bytes+p->used==CP_MAX_BYTES)p->finish=true;
+        }
+        bool aged=g_ticks-p->last_byte>=5000;
+        if(p->finish || p->used==sizeof(p->buffer) ||
+           (p->repeat && p->repeat>sizeof(p->buffer)-p->used) || ((p->used || p->slot) && aged))
+            (void)print_flush_port(v,p,i,aged);
+        if(dosvm_lpt_service_irq)dosvm_lpt_service_irq(v,i);
+    }
 }

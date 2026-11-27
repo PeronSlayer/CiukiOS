@@ -172,6 +172,12 @@ BOOL W32API GdiAlphaBlend(HDC dst, int x, int y, int w, int h, HDC src, int sx,
     return 0;
   }
   RECT touched = {dp[0].x, dp[0].y, dp[1].x, dp[1].y};
+  /* area3d round 2: unstretched requests through Wine 10.0 blend_rects
+   * (dibdrv_AlphaBlend: Windows' rounding, (s*a + d*(255-a) + 127) / 255). */
+  if (dw == swd && dh == shd && gdi_wine_alpha(d, touched, source, sp[0].x, sp[0].y, blend)) {
+    gdi_damage(d, touched);
+    return 1;
+  }
   for (int j = 0; j < dh; j++)
     for (int i = 0; i < dw; i++) {
       int px = dp[0].x + i, py = dp[0].y + j;
@@ -224,40 +230,49 @@ LONG W32API GetBitmapBits(HBITMAP h, LONG cap, void *out) {
   }
   return (LONG)copied;
 }
-/* Windows 98 has no right-to-left DC layout. */
+/* Arabic/Hebrew Windows 98 supports mirrored DC layout. */
 DWORD W32API GetLayout(HDC h) {
   GDI_GUARD;
-  return gdi_dc(h) ? 0 : GDI_ERROR;
+  struct dc *d = gdi_dc(h);
+  return d ? d->s.layout : GDI_ERROR;
 }
 /* The halftone palette: the 20 static colours, the 6x6x6 colour cube and
- * 20 more grey levels. */
-HPALETTE W32API CreateHalftonePalette(HDC h) {
-  GDI_GUARD;
-  (void)h;
+ * 20 more grey levels, as 0x00RRGGBB. GetDIBits uses the same table as the
+ * default colour table of an 8-bit DIB (Wine 10.0 win32u palette.c builds
+ * both from one table; comctl32 image-list tests compare the two). */
+void gdi_halftone_colors(DWORD *out) {
   static const uint8_t statics[20][3] = {
       {0, 0, 0},       {128, 0, 0},     {0, 128, 0},     {128, 128, 0},
       {0, 0, 128},     {128, 0, 128},   {0, 128, 128},   {192, 192, 192},
       {192, 220, 192}, {166, 202, 240}, {255, 251, 240}, {160, 160, 164},
       {128, 128, 128}, {255, 0, 0},     {0, 255, 0},     {255, 255, 0},
       {0, 0, 255},     {255, 0, 255},   {0, 255, 255},   {255, 255, 255}};
+  unsigned n = 0;
+#define HALFTONE_ENTRY(r, g, b) (out[n++] = ((DWORD)(r) << 16) | ((DWORD)(g) << 8) | (DWORD)(b))
+  for (unsigned i = 0; i < 10; i++)
+    HALFTONE_ENTRY(statics[i][0], statics[i][1], statics[i][2]);
+  for (unsigned r = 0; r < 6; r++)
+    for (unsigned g = 0; g < 6; g++)
+      for (unsigned b = 0; b < 6; b++)
+        HALFTONE_ENTRY(r * 51, g * 51, b * 51);
+  for (unsigned i = 0; i < 20; i++)
+    HALFTONE_ENTRY(8 + i * 12, 8 + i * 12, 8 + i * 12);
+  for (unsigned i = 10; i < 20; i++)
+    HALFTONE_ENTRY(statics[i][0], statics[i][1], statics[i][2]);
+#undef HALFTONE_ENTRY
+}
+HPALETTE W32API CreateHalftonePalette(HDC h) {
+  GDI_GUARD;
+  (void)h;
   struct {
     uint16_t version, count;
     PALETTEENTRY entries[256];
   } p = {0x300, 256, {{0, 0, 0, 0}}};
-  unsigned n = 0;
-  for (unsigned i = 0; i < 10; i++)
-    p.entries[n++] = (PALETTEENTRY){statics[i][0], statics[i][1], statics[i][2], 0};
-  for (unsigned r = 0; r < 6; r++)
-    for (unsigned g = 0; g < 6; g++)
-      for (unsigned b = 0; b < 6; b++)
-        p.entries[n++] = (PALETTEENTRY){(uint8_t)(r * 51), (uint8_t)(g * 51),
-                                        (uint8_t)(b * 51), 0};
-  for (unsigned i = 0; i < 20; i++) {
-    uint8_t v = (uint8_t)(8 + i * 12);
-    p.entries[n++] = (PALETTEENTRY){v, v, v, 0};
-  }
-  for (unsigned i = 10; i < 20; i++)
-    p.entries[n++] = (PALETTEENTRY){statics[i][0], statics[i][1], statics[i][2], 0};
+  DWORD colors[256];
+  gdi_halftone_colors(colors);
+  for (unsigned i = 0; i < 256; i++)
+    p.entries[i] = (PALETTEENTRY){(uint8_t)(colors[i] >> 16), (uint8_t)(colors[i] >> 8),
+                                  (uint8_t)colors[i], 0};
   return CreatePalette((const LOGPALETTE *)&p);
 }
 /* ICM colour spaces: the LOGCOLORSPACE record is validated and kept; no
@@ -560,3 +575,53 @@ int W32API EnumFontFamiliesW(HDC h, const WCHAR *family, FONTENUMPROCW proc,
     lf.lfFaceName[i] = family[i];
   return EnumFontFamiliesExW(h, &lf, proc, lparam, 0);
 }
+/* fx-gap61 w32r4: EnumFontsW (Windows 95/98 GDI32), after Wine 10.0
+ * dlls/gdi32/text.c EnumFontsW -> font_enum(..., unicode, FALSE): the faces
+ * EnumFontsA lists (each face of a family with a name, one per family
+ * without), with LOGFONTW/TEXTMETRICW as EnumFontFamiliesW gives them. */
+int W32API EnumFontsW(HDC h, const WCHAR *face, FONTENUMPROCW proc, intptr_t lparam) {
+  if (!proc)
+    return 0;
+  char name[LF_FACESIZE];
+  unsigned i = 0;
+  for (; face && i + 1 < LF_FACESIZE && face[i]; i++) {
+    int c = gdi_cp1252_ansi(face[i]);
+    name[i] = (char)(c < 0 ? '?' : c);
+  }
+  name[i] = 0;
+  struct enum_w e = {proc, lparam};
+  return EnumFontsA(h, face ? name : 0, enum_thunk, (intptr_t)&e);
+}
+/* fx-inst-sysfacts round 2: GetICMProfileA/W (Windows 95/98 GDI32; Adobe's
+ * AceLite imports it). The profile of every CiukiOS device is the sRGB
+ * profile in the Windows 98 ICM 2.0 colour directory (C:\WINDOWS\SYSTEM\
+ * COLOR); like Windows, the name is returned whether or not ICM is enabled
+ * for the DC. Buffer rules after Wine 10.0 dlls/gdi32/icm.c GetICMProfileA:
+ * no buffer -> the size in characters (with the NUL) and FALSE; a short
+ * buffer -> that size, ERROR_INSUFFICIENT_BUFFER and FALSE. */
+static const char icm_profile[] = "C:\\WINDOWS\\SYSTEM\\COLOR\\sRGB Color Space Profile.icm";
+static BOOL icm_profile_name(HDC h, DWORD *size, void *out, int wide) {
+  GDI_GUARD;
+  if (!h || !size || !gdi_dc(h))
+    return 0;
+  DWORD n = sizeof(icm_profile);
+  if (!out) {
+    *size = n;
+    return 0;
+  }
+  if (*size < n) {
+    *size = n;
+    SetLastError(122);
+    return 0;
+  }
+  for (DWORD i = 0; i < n; i++) {
+    if (wide)
+      ((WCHAR *)out)[i] = (uint8_t)icm_profile[i];
+    else
+      ((char *)out)[i] = icm_profile[i];
+  }
+  *size = n;
+  return 1;
+}
+BOOL W32API GetICMProfileA(HDC h, DWORD *size, char *out) { return icm_profile_name(h, size, out, 0); }
+BOOL W32API GetICMProfileW(HDC h, DWORD *size, WCHAR *out) { return icm_profile_name(h, size, out, 1); }

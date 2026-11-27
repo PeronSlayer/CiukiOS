@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Reuse the existing real RC/HID fixtures, with the production persistence
  * service and a durable byte-store fault adapter. SPDX-License-Identifier: GPL-2.0-only */
 #define main joystick_baseline_main
@@ -119,6 +120,14 @@ static void status(unsigned pending,int error)
 }
 static void fresh(void)
 { memset(&usb,0,sizeof(usb));usb.io.now=usb_now;usb.pci.bus=0;usb.pci.dev=7;usb.pci.fn=2; }
+static struct ciuki_joystick_identity read_identity(unsigned device,unsigned generation)
+{
+    struct ciuki_joystick_identity q={.version=CIUKI_JOY_IDENTITY_VERSION,
+        .size=sizeof(q),.device=device,.generation=generation};
+    unsigned before=writes;
+    CHECK(!joystick_identity_query(&q) && q.flags==CIUKI_JOY_IDENTITY_UNIQUE);
+    CHECK(writes==before);return q;
+}
 int main(void)
 {
     fresh();connect_usb(0,0,10,"stick-A",&reports);connect_usb(1,1,11,"stick-B",&other_reports);
@@ -133,11 +142,20 @@ int main(void)
     saved=request(CIUKI_JOY_GET_GAME,0,0);saved.axis=2;
     CHECK(!joystick_control(&saved) && saved.attached==0 && !saved.device);
     uint8_t id[32], moved_id[32];CHECK(!joystick_identity(1,10,id));
+    struct ciuki_joystick_identity stable=read_identity(1,10);
+    CHECK(!memcmp(stable.identity,id,32));
+    struct ciuki_joystick_identity invalid=stable;
+    CHECK(joystick_identity_query(&invalid)==-EINVAL); /* output is not a request */
+    invalid=(struct ciuki_joystick_identity){.version=1,.size=sizeof(invalid),.device=1};
+    CHECK(joystick_identity_query(&invalid)==-EINVAL);
+    invalid.generation=9;CHECK(joystick_identity_query(&invalid)==-ENODEV);
     /* Full reboot: retain only disk bytes. All live generations, USB slots,
      * addresses and ports change. Serial identity still selects A and B. */
     fresh();connect_usb(2,5,110,"stick-A",&reports);connect_usb(0,2,111,"stick-B",&other_reports);
     joystick_settings_start(&io);joystick_settings_service();
     CHECK(!joystick_identity(1+2*USB_HID_MAX,110,moved_id) && !memcmp(id,moved_id,32));
+    struct ciuki_joystick_identity after=read_identity(1+2*USB_HID_MAX,110);
+    CHECK(!memcmp(stable.identity,after.identity,32));
     CHECK(reports.calibration[0][1]==1000 && other_reports.calibration[0][1]==-1000);
     CHECK(!joystick_settings_game(1,&r) && r.device==1+2*USB_HID_MAX && r.generation==110 &&
         r.second_device==1 && r.second_generation==111 && r.mode==1);
@@ -152,6 +170,8 @@ int main(void)
     saved=request(CIUKI_JOY_GET_GAME,0,0);saved.axis=1;
     CHECK(!joystick_control(&saved) && saved.attached==3 && saved.device==1);
     connect_usb(3,6,112,"stick-A",&moved_reports);joystick_settings_service();
+    after=read_identity(1+3*USB_HID_MAX,112);
+    CHECK(!memcmp(stable.identity,after.identity,32));
     CHECK(moved_reports.calibration[0][1]==1000);
     CHECK(!joystick_settings_game(1,&r) && r.device==1+3*USB_HID_MAX && r.generation==112);
     /* Snapshot already held by a VM does not rebind when source detaches. */
@@ -202,6 +222,9 @@ int main(void)
      * persistence, without disabling the live controller. */
     serial_bad=true;connect_usb(2,2,412,"bad",&reports);serial_bad=false;
     CHECK(joystick_identity(1+2*USB_HID_MAX,412,id)==-EAGAIN);
+    struct ciuki_joystick_identity unavailable={.version=1,.size=sizeof(unavailable),
+        .device=1+2*USB_HID_MAX,.generation=412};
+    CHECK(joystick_identity_query(&unavailable)==-EAGAIN && !unavailable.flags);
     save_game(1,0,0);joystick_settings_service();
     char long_a[127],long_b[127];memset(long_a,'a',126);long_a[126]=0;memcpy(long_b,long_a,sizeof(long_a));long_b[125]='b';
     connect_usb(2,2,413,long_a,&reports);connect_usb(3,3,414,long_b,&moved_reports);
@@ -213,6 +236,9 @@ int main(void)
     joystick_settings_service();
     struct ciuki_joystick_control duplicate=request(CIUKI_JOY_SAVE_GAME,1+2*USB_HID_MAX,413);duplicate.axis=1;
     CHECK(joystick_control(&duplicate)==-ENODEV);
+    struct ciuki_joystick_identity collision={.version=1,.size=sizeof(collision),
+        .device=1+2*USB_HID_MAX,.generation=413};
+    CHECK(!joystick_identity_query(&collision) && collision.flags==CIUKI_JOY_IDENTITY_AMBIGUOUS);
     /* Legacy off migrates; legacy explicit boot locators are recorded and
      * ignored. Corrupt/unsupported versions never become live locators. */
     memset(disk,0,sizeof(disk));files=0;

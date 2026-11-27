@@ -143,11 +143,15 @@ static inline struct opl3_op *chop(struct opl3_chan *ch, unsigned index)
 {
     return &(ch + (index >> 1))->op[index & 1];
 }
+/* fx-opl3-adaptive: the operator's rate-dependent values come from the
+ * 48000 Hz tables (exact) or from DBOPL's Setup(24000) (light). */
+static inline uint32_t freq_scale(const struct opl3_op *o)
+{ return o->light ? OPL3_LIGHT_FREQ_SCALE : OPL3_FREQ_SCALE; }
 static void update_attack(struct opl3_op *o)
 {
     uint8_t rate = o->reg60 >> 4;
     if (rate) {
-        o->attack_add = opl3_attack_rates[(rate << 2) + o->ksr];
+        o->attack_add = (o->light ? opl3_light_attack_rates : opl3_attack_rates)[(rate << 2) + o->ksr];
         o->rate_zero &= (uint8_t)~(1u << S_ATTACK);
     } else {
         o->attack_add = 0;
@@ -158,7 +162,7 @@ static void update_decay(struct opl3_op *o)
 {
     uint8_t rate = o->reg60 & 0xf;
     if (rate) {
-        o->decay_add = opl3_linear_rates[(rate << 2) + o->ksr];
+        o->decay_add = (o->light ? opl3_light_linear_rates : opl3_linear_rates)[(rate << 2) + o->ksr];
         o->rate_zero &= (uint8_t)~(1u << S_DECAY);
     } else {
         o->decay_add = 0;
@@ -169,7 +173,7 @@ static void update_release(struct opl3_op *o)
 {
     uint8_t rate = o->reg80 & 0xf;
     if (rate) {
-        o->release_add = opl3_linear_rates[(rate << 2) + o->ksr];
+        o->release_add = (o->light ? opl3_light_linear_rates : opl3_linear_rates)[(rate << 2) + o->ksr];
         o->rate_zero &= (uint8_t)~(1u << S_RELEASE);
         if (!(o->reg20 & MASK_SUSTAIN)) o->rate_zero &= (uint8_t)~(1u << S_SUSTAIN);
     } else {
@@ -278,7 +282,7 @@ static void write20(struct opl3_op *o, uint8_t val)
     if ((o->reg20 & MASK_SUSTAIN) || !o->release_add) o->rate_zero |= 1u << S_SUSTAIN;
     else o->rate_zero &= (uint8_t)~(1u << S_SUSTAIN);
     if (change & (0xf | MASK_VIBRATO)) {
-        o->freq_mul = OPL3_FREQ_SCALE * freq_create[val & 0xf];
+        o->freq_mul = freq_scale(o) * freq_create[val & 0xf];
         update_frequency(o);
     }
 }
@@ -576,6 +580,7 @@ static struct opl3_chan *block(struct opl3_chip *c, struct opl3_chan *ch, uint32
     default:
         break;
     }
+    c->rendered = 1; /* fx-opl3-adaptive: this call produced samples */
     /* Init the operators with the current vibrato and tremolo values */
     prepare(c, chop(ch, 0));
     prepare(c, chop(ch, 1));
@@ -710,9 +715,8 @@ static void generate_block3(struct opl3_chip *c, uint32_t total, int32_t *output
         output += samples * 2;
     }
 }
-void opl3_generate(struct opl3_chip *c, int32_t *stereo, unsigned frames)
+static void generate_rate(struct opl3_chip *c, int32_t *stereo, unsigned frames)
 {
-    if (!frames) return;
     if (!c->opl3_active) {
         /* Mono into the first half (a percussion handler left from OPL3 mode
          * may write up to twice as far, still inside the stereo buffer), then
@@ -727,16 +731,177 @@ void opl3_generate(struct opl3_chip *c, int32_t *stereo, unsigned frames)
         generate_block3(c, frames, stereo);
     }
 }
-bool opl3_silent(const struct opl3_chip *c)
+static void switch_rates(struct opl3_chip *c, uint8_t l);
+void opl3_generate_native(struct opl3_chip *c, int32_t *stereo, unsigned frames)
 {
-    /* Outside ATTACK the attenuation only grows until the next key on. */
+    if (c->want != c->light) { tables_init(); switch_rates(c, c->want); } /* at once: no fade */
+    if (frames) generate_rate(c, stereo, frames);
+}
+/* fx-opl3-adaptive. Exact: DBOPL at 48000 Hz, unchanged. Light: DBOPL at
+ * 24000 Hz; internal sample s_k has advanced the chip by two 48 kHz frames
+ * and lands on output frame 2k+1, the frame between gets the midpoint
+ * (s_{k-1} + s_k) / 2, where s_{-1} is the last frame already output (in
+ * either mode). An odd request leaves s_k as the pending next frame, so any
+ * chunking keeps the timeline continuous. */
+static void generate_mode(struct opl3_chip *c, int32_t *stereo, unsigned frames)
+{
+    if (c->pending) {
+        stereo[0] = c->last[0]; stereo[1] = c->last[1];
+        c->pending = 0;
+        if (!--frames) return;
+        stereo += 2;
+    }
+    if (!c->light) {
+        generate_rate(c, stereo, frames);
+        c->last[0] = stereo[frames * 2 - 2]; c->last[1] = stereo[frames * 2 - 1];
+        return;
+    }
+    unsigned n = (frames + 1) / 2;
+    c->rendered = 0;
+    generate_rate(c, stereo, n);
+    if (!c->rendered && !c->last[0] && !c->last[1]) {
+        /* Every channel was skipped as silent: zeros, no interpolation. */
+        memset(stereo, 0, sizeof(int32_t) * 2 * frames);
+        c->pending = (uint8_t)(frames & 1);
+        return;
+    }
+    int32_t prev[2] = { c->last[0], c->last[1] };
+    c->last[0] = stereo[n * 2 - 2]; c->last[1] = stereo[n * 2 - 1];
+    c->pending = (uint8_t)(frames & 1);
+    /* Expanded in place from the end: frames 2k and 2k+1 lie at or after
+     * internal sample k, and samples below k are not yet overwritten. */
+    unsigned k = n - 1;
+    int32_t l = stereo[k * 2], r = stereo[k * 2 + 1];
+    if (frames & 1) goto midpoint; /* the last sample's own frame is pending */
+    for (;;) {
+        stereo[k * 4 + 2] = l; stereo[k * 4 + 3] = r;
+    midpoint:
+        if (!k) break;
+        int32_t pl = stereo[k * 2 - 2], pr = stereo[k * 2 - 1];
+        stereo[k * 4] = (pl + l) >> 1; stereo[k * 4 + 1] = (pr + r) >> 1;
+        l = pl; r = pr; k--;
+    }
+    stereo[0] = (prev[0] + l) >> 1; stereo[1] = (prev[1] + r) >> 1;
+}
+/* The rate-dependent state follows the mode; everything else (phases,
+ * envelope levels and states, LFO and noise positions, feedback history) is
+ * kept, so the sound continues where it was. */
+static void switch_rates(struct opl3_chip *c, uint8_t l)
+{
+    c->light = l;
+    c->lfo_add = c->noise_add = l ? OPL3_LIGHT_LFO_ADD : OPL3_LFO_ADD;
     for (unsigned i = 0; i < 18; i++)
         for (unsigned j = 0; j < 2; j++) {
-            const struct opl3_op *o = &c->chan[i].op[j];
-            if (o->state == S_ATTACK || !ENV_SILENT(o->total_level + o->volume)) return false;
+            struct opl3_op *o = &c->chan[i].op[j];
+            o->light = l;
+            o->freq_mul = freq_scale(o) * freq_create[o->reg20 & 0xf];
+            update_frequency(o);
+            update_attack(o); update_decay(o); update_release(o);
         }
-    return true;
 }
+/* A switch is a crossfade of OPL3_FADE_FRAMES: the old mode's continuation
+ * is rendered from a copy of the chip, then the chip changes mode and its
+ * output fades in over it. The two modes model the modulator's one-sample
+ * delay at different rates (21 us and 42 us), so their waveforms differ by
+ * about a frame on steep edges; a cut would show that as a step. The copy
+ * does not see register writes of the next 1.3 ms: a note starting inside
+ * the fade enters with the new mode's weight. The refill worker is the only
+ * caller in the kernel, so one scratch chip serves every source. */
+static struct opl3_chip fade_scratch;
+void opl3_set_light(struct opl3_chip *c, bool light) { c->want = light ? 1 : 0; }
+bool opl3_light(const struct opl3_chip *c) { return c->want != 0; }
+static void begin_fade(struct opl3_chip *c)
+{
+    int32_t cont[OPL3_FADE_FRAMES * 2];
+    memcpy(&fade_scratch, c, sizeof(fade_scratch));
+    generate_mode(&fade_scratch, cont, OPL3_FADE_FRAMES);
+    /* Switched again inside a fade: the old side is what would have been
+     * heard, the running fade included. */
+    for (unsigned i = 0; i < c->fade_left; i++) {
+        unsigned at = OPL3_FADE_FRAMES - c->fade_left + i, w = at + 1;
+        for (unsigned ch = 0; ch < 2; ch++)
+            cont[i * 2 + ch] = (c->fade[at * 2 + ch] * (int32_t)(OPL3_FADE_FRAMES - w) + cont[i * 2 + ch] * (int32_t)w) /
+                               (int32_t)OPL3_FADE_FRAMES;
+    }
+    memcpy(c->fade, cont, sizeof(cont));
+    tables_init();
+    switch_rates(c, c->want);
+    c->fade_left = OPL3_FADE_FRAMES;
+}
+void opl3_generate(struct opl3_chip *c, int32_t *stereo, unsigned frames)
+{
+    if (!frames) return;
+    if (c->want != c->light) begin_fade(c);
+    generate_mode(c, stereo, frames);
+    for (unsigned i = 0; i < frames && c->fade_left; i++) {
+        unsigned at = OPL3_FADE_FRAMES - c->fade_left--, w = at + 1;
+        for (unsigned ch = 0; ch < 2; ch++) {
+            int32_t old = c->fade[at * 2 + ch], now = stereo[i * 2 + ch];
+            stereo[i * 2 + ch] = (old * (int32_t)(OPL3_FADE_FRAMES - w) + now * (int32_t)w) / (int32_t)OPL3_FADE_FRAMES;
+        }
+    }
+}
+/* fx-dosaudioidle: an operator stays inaudible until the next register
+ * write when its attenuation is at or past ENV_LIMIT (get_sample returns 0
+ * there; tremolo only adds attenuation) and its envelope cannot fall: every
+ * state but ATTACK only raises the attenuation or holds it, and ATTACK with
+ * AR=0 holds it too. Unlike op_silent (DBOPL's Operator::Silent, a per-block
+ * shortcut) a decaying or released operator already past the limit counts:
+ * it can only grow quieter. */
+static bool op_inaudible(const struct opl3_op *o)
+{
+    if (!ENV_SILENT(o->total_level + o->volume)) return false;
+    return o->state != S_ATTACK || (o->rate_zero & (1u << S_ATTACK));
+}
+static bool op_rising(const struct opl3_op *o)
+{ return o->state == S_ATTACK && !(o->rate_zero & (1u << S_ATTACK)); }
+/* Walks the channels exactly as generate_block2/3 and block() render them and
+ * looks only at the operators whose samples reach the output: the carrier in
+ * FM, both operators in AM, the 4-op outputs, the five rhythm voices. A
+ * modulator is heard only through its carrier, so a keyed-off modulator with
+ * RR=0 (frozen, never reaching S_OFF) no longer keeps a silent chip "busy". */
+static bool chip_scan(const struct opl3_chip *c, bool *rising)
+{
+    /* fx-opl3-adaptive: the next light frame is a midpoint with last[], and
+     * a pending frame is last[] itself. */
+    bool silent = !((c->light || c->pending) && (c->last[0] || c->last[1])) && !c->fade_left;
+    *rising = false;
+    struct opl3_chan *base = (struct opl3_chan *)c->chan;
+    const struct opl3_chan *end = c->chan + (c->opl3_active ? 18 : 9);
+    for (struct opl3_chan *ch = base; ch < end;) {
+        const struct opl3_op *out[6];
+        unsigned n = 0, step = 1;
+        switch (ch->mode) {
+        case SM_2AM: case SM_3AM: out[n++] = chop(ch, 0); out[n++] = chop(ch, 1); break;
+        case SM_2FM: case SM_3FM: out[n++] = chop(ch, 1); break;
+        case SM_3FMFM: out[n++] = chop(ch, 3); step = 2; break;
+        case SM_3AMFM: out[n++] = chop(ch, 0); out[n++] = chop(ch, 3); step = 2; break;
+        case SM_3FMAM: out[n++] = chop(ch, 1); out[n++] = chop(ch, 3); step = 2; break;
+        case SM_3AMAM: out[n++] = chop(ch, 0); out[n++] = chop(ch, 2); out[n++] = chop(ch, 3); step = 2; break;
+        case SM_2PERC: case SM_3PERC:
+            /* Bass drum carrier (and its modulator in AM), hi-hat, snare,
+             * tom-tom, top cymbal: generate_percussion's five outputs. */
+            out[n++] = chop(ch, 1);
+            if (ch->regC0 & 1) out[n++] = chop(ch, 0);
+            for (unsigned i = 2; i < 6; i++) out[n++] = chop(ch, i);
+            step = 3; break;
+        default:
+            out[n++] = chop(ch, 0); out[n++] = chop(ch, 1); break; /* conservative */
+        }
+        for (unsigned i = 0; i < n; i++) {
+            if (!op_inaudible(out[i])) silent = false;
+            if (op_rising(out[i])) *rising = true;
+        }
+        ch += step;
+    }
+    return silent;
+}
+bool opl3_silent(const struct opl3_chip *c)
+{
+    bool rising;
+    return chip_scan(c, &rising);
+}
+bool opl3_scan(const struct opl3_chip *c, bool *rising) { return chip_scan(c, rising); }
 void opl3_init(struct opl3_chip *c)
 {
     tables_init();
@@ -778,4 +943,36 @@ void opl3_init(struct opl3_chip *c)
         opl3_write(c, i, 0xff);
         opl3_write(c, i, 0x0);
     }
+}
+/* fx-opl3-adaptive policy: pure, so the host tests drive it window by window. */
+bool opl3_policy_window(struct opl3_policy *p, unsigned busy, bool late)
+{
+    bool heavy = late || busy >= OPL3_POLICY_HEAVY_PERMILLE;
+    bool calm = !late && busy <= OPL3_POLICY_CALM_PERMILLE;
+    p->heavy = heavy ? (uint8_t)(p->heavy < 255 ? p->heavy + 1 : 255) : 0;
+    p->calm = calm ? (uint8_t)(p->calm < 255 ? p->calm + 1 : 255) : 0;
+    if (!p->light && (late || p->heavy >= OPL3_POLICY_HEAVY_WINDOWS)) {
+        p->light = true; p->reason = late ? OPL3_REASON_DEADLINE : OPL3_REASON_BUSY;
+        p->calm = 0; p->changes++;
+        return true;
+    }
+    if (p->light && p->calm >= OPL3_POLICY_CALM_WINDOWS) {
+        p->light = false; p->reason = OPL3_REASON_IDLE;
+        p->heavy = 0; p->changes++;
+        return true;
+    }
+    return false;
+}
+const char *opl3_policy_reason_name(unsigned reason)
+{
+    static const char *const names[] = { "none", "busy", "deadline", "idle" };
+    return reason < sizeof(names) / sizeof(names[0]) ? names[reason] : "none";
+}
+unsigned opl3_busy_permille(uint64_t cycles, uint64_t idle)
+{
+    if (!cycles) return 0;
+    if (idle > cycles) idle = cycles;
+    while (cycles >> 22) { cycles >>= 1; idle >>= 1; }
+    uint32_t c = (uint32_t)cycles, busy = c - (uint32_t)idle;
+    return c ? busy * 1000u / c : 0;
 }

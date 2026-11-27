@@ -23,6 +23,20 @@ enum w32r_op {
     W32R_WINDOW_ALLOC, W32R_WINDOW_SET, W32R_WINDOW_GET, W32R_WINDOW_ENUM,
     W32R_WINDOW_FREE, W32R_SHUTDOWN, W32R_COMPAT,
     W32R_PROFILE_ACQUIRE = 24, W32R_PROFILE_RELEASE,
+    /* index=native PID (0=self). Reply key=PID, type/count=start tick low/high,
+     * disposition=current native boot counter (0 when unavailable).
+     * 1168 means absent/zombie; all other failures refuse lock recovery. */
+    W32R_PROCESS_OWNER = 26,
+    W32R_PRINT_NOTIFY = 27, /* empty request: ring this session's print worker */
+    /* fx-xf5: RegLoadKey, RegUnLoadKey, RegSaveKey and RegReplaceKey over the
+     * registry service (index = W32R_HIVE_*), Windows 9x CREG images
+     * (libyal libcreg format). The service never opens a client-named path:
+     * round 3, the calling process opens a hive file and its .LOG with its
+     * own rights and hands the open files with LOAD/UNLOAD (kernel call
+     * 101 CIUKI_SECURITY_SERVICE_FILE, slots 0 and 1); the service reads
+     * and writes the hive through them. SAVE and REPLACE images travel
+     * through a per-client stage. */
+    W32R_HIVE = 28,
     /* Ephemeral clipboard, copied data; key=HWND, index=TID, type=format.
      * Reply key=owner or prior viewer, type=head viewer, disposition=old owner.
      * OPEN/CLOSE are authenticated PID+TID locks, never persisted. */
@@ -30,6 +44,22 @@ enum w32r_op {
     W32R_CLIP_GET, W32R_CLIP_QUERY, W32R_CLIP_OWNER, W32R_CLIP_VIEWER,
     W32R_CLIP_CHAIN, W32R_WINDOW_CLASS,
     W32R_USER_CLEANUP, /* index=TID, or zero for all USER identities of the PID */
+    /* fx-xprocwin: the window server's tree, as Wine 10.0 server/window.c
+     * keeps it for every process (set_window_pos stores the rectangles,
+     * get_window_children lists a parent's children with their class and
+     * text). PLACE (owner only): data = 1..W32R_PLACE_MAX struct
+     * w32r_window_place, applied all or none (87 malformed, 1400 unknown
+     * window, 5 another process's window); never a checkpoint change.
+     * CHILDREN: key = parent (0: the top-level windows, 0xfffffffd:
+     * HWND_MESSAGE's), index = first entry wanted, flags bit 0: every
+     * descendant, each child followed by its own (depth first, at most 64
+     * levels; the order EnumChildWindows reports). Reply type = number of
+     * children, count = entries in this reply; data = count entries of
+     * struct w32r_window, title UTF-8 NUL, class name UTF-8 NUL (empty when
+     * the class atom has no name). Top-level windows in directory order (as
+     * WINDOW_ENUM); a parent's children topmost first, then by z, highest
+     * first (USER's stacking order). 1400 when the parent is unknown. */
+    W32R_WINDOW_PLACE, W32R_WINDOW_CHILDREN,
     /* f5-07B PROGMAN DDE server side (apps/w32srv/progman.c). The client
      * process's USER answers the DDE messages in-process and forwards the
      * conversation's effects here. OPEN: path=service, name=topic, reply key
@@ -62,7 +92,8 @@ enum w32r_op {
  * the broker validates ownership and appends unranked hidden windows.
  * USER POLL(2,index is action, type=TID), REPLY(3,key=HWND,type=TID,
  * flags=query answer). reply POLL: key=HWND,type=message,count=wParam,
- * disposition=lParam. STATUS: key=0 pending,1 accepted,2 vetoed,3 held.
+ * disposition=lParam. STATUS: key=0 pending,1 accepted,2 vetoed,3 held,
+ * 4 vetoed with WM_ENDSESSION(FALSE) still in delivery (HOLD only).
  * Notifications are serialized, delivered on the owning UI thread. */
 #define W32R_SESSION_BEGIN 1u
 #define W32R_SESSION_POLL 2u
@@ -79,6 +110,22 @@ enum w32r_op {
 #define W32R_SESSION_CANCEL 6u
 #define W32R_SESSION_COMMIT 7u
 #define W32R_SESSION_HOLD 0x100u
+/* fx-endsession (HOLD sessions). STATUS key 4: a window answered FALSE, or
+ * the desktop cancelled; the session is not ended and this is known at once
+ * ("the system stops sending WM_QUERYENDSESSION messages as soon as one
+ * application returns zero"), while WM_ENDSESSION(FALSE) is still being
+ * delivered to the windows already asked (key 2 once that is done; a window
+ * that does not take it within the 5 s HungAppTimeout is passed over). With
+ * key 2 or 4, count/type name the window that answered FALSE (both zero
+ * after the desktop's CANCEL). While a query runs, disposition is a bit
+ * mask: FETCHED once the window's USER thread took the message (POLL),
+ * UNREACHABLE while the kernel refuses to notify that thread (it is not a
+ * reachable USER thread; tried again every 250 ms). An unreachable or
+ * unfetched window is never an answer: the desktop finds it not responding
+ * after the HungAppTimeout. */
+#define W32R_SESSION_REFUSING 4u
+#define W32R_SESSION_FETCHED 1u
+#define W32R_SESSION_UNREACHABLE 2u
 /* G11 WM_POWERBROADCAST (docs/design/power-policy.md), desktop only:
  * POWER_BEGIN (type = PBT_* event, flags = lParam) sends it to every
  * top-level window of a live client in turn, on the owning USER thread
@@ -131,6 +178,52 @@ enum w32r_op {
 #define W32R_RESTART_WININIT 1u
 #define W32R_RESTART_RUNONCE 2u
 #define W32R_SESSION_MESSAGE 256u /* InitiateSystemShutdown message bytes, with NUL */
+/* fx-xf5 W32R_HIVE actions (index). Errors are Win32 codes.
+ * STAGE: type = file bytes (1..W32R_HIVE_MAX), access = offset of data in
+ *   it (0 starts a new stage, then contiguous parts); reply count = bytes
+ *   staged. One stage per client, at most W32R_HIVE_STAGES clients at once.
+ * LOAD (round 3): key = HKLM or HKU, path = one new subkey name, data = the
+ *   file's full path (UTF-8, NUL; recorded, never opened), type 0; the hive
+ *   file, opened for reading and writing, handed in slot 0 and its log in
+ *   slot 1 (optional). 183 name in use, 32 file already loaded, 1009 not a
+ *   CREG hive, 5 refused (HKLM: administrators only; the file not
+ *   writable), 87 no file handed, 4 no descriptor left, 120 no file
+ *   transport.
+ * UNLOAD: key = HKLM or HKU, path = the loaded subkey, type 0. flags 0:
+ *   the service writes a changed hive through its files and unloads it
+ *   (1016 when the write fails: it stays loaded). Reply disposition 0:
+ *   unloaded; W32R_HIVE_REOPEN (round 3): a hive restored after a restart
+ *   of the service has no files: data = the recorded path; open it and its
+ *   log and send UNLOAD flags 1 with them handed as for LOAD.
+ *   5 open handles or refused, 87 not a loaded hive, 2 no such key.
+ * SAVE: key = any key; reply count = bytes of the staged CREG image of its
+ *   branch (that hive's keys only).
+ * READ: access = offset; reply data = the next stage bytes (at most
+ *   W32R_DATA), count = image bytes. The last part releases the stage.
+ * REPLACE: key, path = RegReplaceKey's key and subkey. flags 0: reply
+ *   disposition = W32R_HIVE_SYSTEM (the machine hive, applied by the
+ *   service at its next start) or W32R_HIVE_FILE (a loaded hive; data = its
+ *   recorded path); 87 for a user profile hive (Microsoft KB 214775) or a
+ *   volatile root. flags 1: the staged bytes are the new hive (type =
+ *   their size): validated, and for the machine hive kept for the next
+ *   start. flags 2 (loaded hive only): data = the path now backing the
+ *   loaded hive (the backup file the caller renamed it to). */
+#define W32R_HIVE_STAGE 1u
+#define W32R_HIVE_LOAD 2u
+#define W32R_HIVE_UNLOAD 3u
+#define W32R_HIVE_SAVE 4u
+#define W32R_HIVE_READ 5u
+#define W32R_HIVE_REPLACE 6u
+#define W32R_HIVE_SYSTEM 1u
+#define W32R_HIVE_FILE 2u
+#define W32R_HIVE_REOPEN 2u /* round 3: UNLOAD reply disposition, hand the files again */
+#define W32R_HIVE_SLOTS 2u  /* round 3: handed files, slot 0 the hive, slot 1 its log */
+#define W32R_HIVE_MAX (4u * 1024u * 1024u) /* WINREG_FILE_MAX */
+#define W32R_HIVE_STAGES 4u
+/* OPEN/CREATE reply type: the key lies in a RegLoadKey hive. ntdll must not
+ * keep such a handle open after the program closes it (its read-only handle
+ * cache), or the hive could never be unloaded. */
+#define W32R_KEY_LOADED 1u
 /* Win32 orientation: top is the distance from the baseline up to the first
  * coverage row (GLYPHMETRICS.gmptGlyphOrigin.y, FreeType bitmap_top). */
 struct w32r_glyph { uint32_t glyph; uint16_t width, height; int16_t left, top; int32_t advance; };
@@ -158,7 +251,80 @@ struct w32r_reply {
  * HWND generations and atom identities are checkpointed before publication.
  * Atom index selects 0=global or 1=process-local; key carries an atom ID.
  * Names compare case-insensitively; atoms 1..0xbfff are integer atoms. */
-struct w32r_window { uint32_t hwnd, pid, tid, parent, class_atom, flags; };
+struct w32r_window {
+    uint32_t hwnd;
+    uint32_t pid;
+    uint32_t tid;
+    uint32_t parent;
+    uint32_t class_atom;
+    uint32_t flags;
+    /* fx-wormsauto: the owner window (GW_OWNER), 0 for none. Published with
+     * the other fields so another process's GetWindow(GW_OWNER) answers as
+     * Windows does; the directory checkpoint keeps only the first 24 bytes
+     * (owners of a previous session are stale). */
+    uint32_t owner;
+    /* fx-xprocwin: what another process's USER reads (Wine 10.0
+     * win32u/window.c get_window_long_size, get_window_rect and
+     * get_client_rect ask the server for a window of another process).
+     * exstyle, id and instance are GWL_EXSTYLE, GWL_ID and GWL_HINSTANCE;
+     * state bit 0 (W32R_WINDOW_UNICODE) is IsWindowUnicode. The window and
+     * client rectangles are in the parent's client coordinates (screen
+     * coordinates for a top-level window); z orders siblings (higher is
+     * nearer the top). The checkpoint keeps only the first 24 bytes. */
+    uint32_t exstyle;
+    uint32_t id;
+    uint32_t instance;
+    uint32_t state;
+    int32_t window_left;
+    int32_t window_top;
+    int32_t window_right;
+    int32_t window_bottom;
+    int32_t client_left;
+    int32_t client_top;
+    int32_t client_right;
+    int32_t client_bottom;
+    uint32_t z;
+};
+#define W32R_WINDOW_UNICODE 1u
+/* fx-xprocwin round 2: state bits 16..31 are the window's extra bytes
+ * (its class's cbWndExtra, at most 4096): another process's GetWindowLong
+ * and SetWindowLong of an extra-byte offset are checked against it before
+ * the window's thread is asked for the value (Wine 10.0 win32u/window.c
+ * get_window_long_size reads the server's copy; CiukiOS keeps the bytes in
+ * the owning USER). */
+#define W32R_WINDOW_EXTRA_SHIFT 16u
+/* fx-xprocwin: one entry of W32R_WINDOW_PLACE, the geometry fields of the
+ * window's record (same meaning as in struct w32r_window). */
+struct w32r_window_place {
+    uint32_t hwnd;
+    int32_t window_left;
+    int32_t window_top;
+    int32_t window_right;
+    int32_t window_bottom;
+    int32_t client_left;
+    int32_t client_top;
+    int32_t client_right;
+    int32_t client_bottom;
+    uint32_t z;
+};
+#define W32R_PLACE_MAX (W32R_DATA / 40u)
+/* fx-xprocwin round 7: the most reply data the window directory gives to
+ * OP (apps/w32srv/directory.c wr_directory_call): a window record and its
+ * title (titles are under W32R_NAME bytes, wr_name), a class atom's name,
+ * or no data. USER asks for that much instead of W32R_MAX (a lookup of
+ * another process's window was a 70 KiB reply buffer, fx-wormsplay), and
+ * w32srv checks the same bound before it answers. Any other directory
+ * operation keeps W32R_DATA + W32R_NAME. */
+#define W32R_WINDOW_REPLY_MAX ((uint32_t)sizeof(struct w32r_window) + W32R_NAME)
+static inline uint32_t w32r_directory_reply_max(uint32_t op)
+{
+    switch (op) {
+    case W32R_WINDOW_GET: case W32R_WINDOW_ENUM: return W32R_WINDOW_REPLY_MAX;
+    case W32R_WINDOW_CLASS: return W32R_NAME;
+    case W32R_WINDOW_ALLOC: case W32R_WINDOW_SET: case W32R_WINDOW_FREE: return 0;
+    default: return W32R_DATA + W32R_NAME;
+    }
+}
 /* One native message, exactly 256 bytes. Stop-and-wait fragments avoid
  * exhausting the 64-message kernel queue. Each client has one in-flight
  * transaction. BEGIN resets a prior partial transaction; READ pulls replies.
@@ -166,6 +332,19 @@ struct w32r_window { uint32_t hwnd, pid, tid, parent, class_atom, flags; };
 #define W32R_BEGIN 1u
 #define W32R_WRITE 2u
 #define W32R_READ 3u
+/* Optional diagnostic prelude: offset is the caller TID, never authority.
+ * fx-w32first: a client announces it once per connection and calling thread
+ * (the server keeps it across transactions), not before every request. */
+#define W32R_CALLER 4u
+/* fx-w32first: packet version of a client that takes the reply inline. The
+ * server answers every packet with the version it was sent. When the BEGIN
+ * or WRITE fragment that completes a version-2 request is answered, that
+ * answer also carries the first min(total, 232) reply bytes in `bytes`;
+ * READ continues at that offset, and a reply that fit is already released.
+ * A small RPC is then one send and one receive, as a Wine server call is one
+ * write and one read (Wine 10.0 dlls/ntdll/unix/server.c send_request and
+ * wait_reply). Version-1 clients (native tools) keep the READ exchange. */
+#define W32R_PACKET_INLINE 2u
 struct w32r_packet {
     uint32_t version, id, kind, total, offset, error;
     uint8_t bytes[232];
@@ -174,6 +353,8 @@ _Static_assert(sizeof(struct w32r_request) == 40, "registry request");
 _Static_assert(sizeof(struct w32r_reply) == 40, "registry reply");
 _Static_assert(sizeof(struct w32r_packet) == 256, "registry packet");
 _Static_assert(sizeof(struct w32r_glyph) == 16, "font glyph record");
+_Static_assert(sizeof(struct w32r_window) == 80, "window directory record");
+_Static_assert(sizeof(struct w32r_window_place) == 40, "window placement record");
 _Static_assert(sizeof(struct w32r_font_stats) == 48, "font statistics");
 /* Frozen f5-04 service record, repeated without kernel-private declarations.
  * CIUKI_SYS_W32=96, operation=0x200. REGISTER=1 CONNECT=2 ACCEPT=3.
@@ -186,4 +367,7 @@ _Static_assert(sizeof(struct w32r_service) == 40, "service record");
 /* Process-wide serialized transport shared by USER, kernel32 and advapi32.
  * ntdll holds FastPebLock across every fragment, including response reads. */
 uint32_t w32_server_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);
+/* fx-exitproc: ExitProcess's loader-lock step and in-flight abandonment. */
+int w32_server_exit_lock(void);
+void w32_server_exit_abandon(void);
 #endif

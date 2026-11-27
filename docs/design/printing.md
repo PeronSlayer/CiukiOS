@@ -1,5 +1,81 @@
 # Native printing and shared spool queue (G31)
 
+## fx-bc review fixes
+
+Before the first delivery attempt the worker durably records the selected
+port in the job's existing `target` field. File/device/UNC output, retries,
+copies, worker recovery, Restart and Cancel all use that route. Changes through
+native Properties, `cp_config_save` or Win32 SetPrinter affect jobs whose
+delivery has not started. A failed route checkpoint produces no output. Each
+profile worker writes its own job; it need not acquire the machine config
+lock. An older partial job without a recorded target becomes Error and keeps
+its source, including when Resume or Cancel is requested. Explicit Restart
+abandons the unknown delivery progress and selects a route from byte zero;
+it cannot cancel an unidentified old server reservation.
+
+Text and raster EMF replay share the existing 16 MiB output-size check.
+Failed replay deletes its unpublished output. An oversized cached render or
+one shorter than the saved offset is deleted with its temporary file; the
+job becomes Error, retains its source and checkpoint, and the worker
+continues scanning later jobs. Error jobs remain available for queue controls.
+
+The current [fix-round evidence](../validation/fx-bc-pr.md) supersedes the
+historical sanitizer qualification below. The review-1219 host gates pass
+with the session's accepted `ASAN_OPTIONS=detect_leaks=0`; ASan/UBSan stay
+enabled and repository scripts are unchanged. Leak freedom is unverified.
+
+## fx-bc update — round 2
+
+The current implementation and evidence are in [fx-bc-pr validation](../validation/fx-bc-pr.md).
+The G31 narrative below records the starting design; its earlier missing-feature
+lists are superseded by this section.
+
+The common worker replays consecutive standard EMF pages in the background,
+retains the original input and publishes the complete converted output before
+opening a printer. PCL GDI pages use tiled standard DIB records; Generic Text
+GDI pages use standard text records. PostScript and explicitly submitted RAW
+retain RAW output. Malformed or unsupported drawing data remains an Error job,
+with no partial printer output. This internal framing does not import another
+Windows installation's private SPL files.
+
+New native, Win32 and DOS reservations record PID and the current boot epoch.
+The native boot-status counter is authoritative; the Win32 broker returns it
+from its live native state, never from a persisted epoch file. PIDs increase
+monotonically within a boot. Startup and periodic recovery promote complete
+unpublished metadata and discard dead application producers' incomplete jobs.
+Captured DOS RAW data is recovered; aged legacy owner-less reservations are
+migrated only when a DENY_WRITE capture handle does not hold the data. Live or
+unprovable owners are retained. Render snapshots use the same ownership rule.
+The fixed 424-byte job and 2988-byte configuration layouts stay version 1;
+optional owner/details records are private, not kernel ABI records.
+
+The worker still waits for a doorbell or a timed retry. A safety wake performs
+one recovery directory read and one delivery read; it does not poll between
+wakes. Native/DOS doorbells and the session broker's Win32 publication/control
+doorbell wake it immediately. Manual Use Printer Offline is durable and separate
+from printer/job pause. Queue controls include Pause, Resume, Restart, Cancel
+and Cancel All Documents. Delivery checkpoints resume after a worker restart.
+A physical write acknowledged before a lost checkpoint can repeat after a crash.
+
+The native Print dialog has printer selection, Properties, All/Pages with
+From/To, copies and Print to File. Page Setup has paper selection, portrait/
+landscape, dimensions and individual margins. Printer defaults use General,
+Details, Paper and Graphics tabs. The queue has Printer/Document/View/Help
+menus and document, status/progress, owner, pages, size and UTC submission time.
+Cancel restores the parent Print dialog or leaves stored defaults unchanged.
+
+UNC printers use the [private provider seam](printing-network-provider.md).
+Missing/disconnected transports keep jobs Offline. Network requests have a
+persisted random identity, bounded writes, offsets and a completion barrier;
+credentials remain in nw1's session provider. fx-netprint links the SMB
+provider into the worker (redirector open/write/close of `\\server\printer`)
+and adds Add Printer network paths, Connect and Capture Printer Port.
+
+All listed host workloads use the session's explicit `detect_leaks=0` override;
+this provides ASan/UBSan evidence, not LeakSanitizer evidence. Physical printing,
+original application runs and the lead's canonical image/acceptance evidence
+remain integration qualification.
+
 ## Reference behaviour and implementation decision
 
 Windows 98 Resource Kit, chapter 11, `wrkc11_1.htm`, sections Enhanced
@@ -80,7 +156,7 @@ filesystem/device cache contract. Power loss between physical output and
 progress persistence can repeat the last chunk: physical printing cannot be
 transactional. Unpublished slots after a producer crash are deliberately
 retained for diagnosis rather than silently treating partial data as a job.
-No network printers, PPD/minidriver import, binary Windows printer drivers,
+No Point and Print driver download, PPD/minidriver import, binary Windows printer drivers,
 EMF replay or bidirectional printer-language status decoding is implied.
 
 ## Amendment 2026-10-24: event-driven worker

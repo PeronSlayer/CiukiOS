@@ -150,26 +150,28 @@ static void test_menu_pm_devices(void)
         /* Standard DPMI disable: no client IRQ, but DMA/PIT must progress. */
         int31(v, 0x0900); CHECK(!v->monitor.vif);
         ms(100);
-        CHECK(v->pit.channel[0].reload == 8522 && v->pit.edges == 13);
+        CHECK(v->pit.channel[0].reload == 8522 && v->pit.edges == 14);
         CHECK(!v->monitor.stats.delivered[0] && !v->monitor.stats.delivered[1] && !v->monitor.stats.delivered[7]);
         CHECK(v->audio.sb.units >= 1024 && v->audio.sb.units <= 1103 && v->audio.sb.boundaries >= 4);
         CHECK(v->audio.dma.ch[1].count == 4095 - v->audio.sb.units && v->kbd.count == 2);
         int31(v, 0x0901); CHECK(cur.tf.eip == 0x700); /* pending timer has priority */
         uint8_t eoi[] = {0xE6, 0x20}, in[] = {0xE4, 0x60};
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        /* fx-dospic: return releases one already-paced tick owed from the
-         * 100 ms CLI interval. The next owed tick still waits half a period. */
-        CHECK(cur.tf.eip == 0x700 && v->monitor.stats.delivered[0] == 2);
+        /* fx-gameport: PIT catch-up waits after completion, allowing the
+         * already-pending keyboard and SB IRQs to run at this boundary. */
+        CHECK(cur.tf.eip == 0x800 && v->monitor.stats.delivered[0] == 1);
+        /* fx-dukekeys: both queued keyboard bytes precede the lower-priority
+         * SB IRQ. A released Esc must not be held for guest CPU time. */
+        CHECK(cur.tf.eip == 0x800 && !v->monitor.vif);
+        exec(v, in, sizeof(in), 13, 0); CHECK((cur.tf.eax & 255) == 0x01);
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        for (unsigned byte = 0; byte < 2; byte++) {
-            CHECK(cur.tf.eip == 0x800 && !v->monitor.vif);
-            exec(v, in, sizeof(in), 13, 0); CHECK((cur.tf.eax & 255) == (byte ? 0x81 : 0x01));
-            cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        }
-        CHECK(cur.tf.eip == 0x900 && !v->kbd.count && v->kbd.reads == 2);
+        CHECK(cur.tf.eip == 0x800 && v->kbd.count == 1 && v->kbd.reads == 1);
+        exec(v, in, sizeof(in), 13, 0); CHECK((cur.tf.eax & 255) == 0x81);
+        cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
+        CHECK(cur.tf.eip == 0x900 && !v->kbd.count && v->kbd.reads == 2 && !v->kbd.stats.paced);
         a_in(v, SB + 0xE);
         cur.tf.eax = 0x20; exec(v, eoi, sizeof(eoi), 13, 0); pm_iret(v); at_stub(v, DPMI_PM_IRQRET);
-        CHECK(v->monitor.vif && v->monitor.stats.delivered[0] == 2 && v->monitor.stats.delivered[1] == 2 &&
+        CHECK(v->monitor.vif && v->monitor.stats.delivered[0] == 1 && v->monitor.stats.delivered[1] == 2 &&
               v->monitor.stats.delivered[7] == 1 && !v->monitor.pic[0].isr);
         destroy(v, true); empty();
     }

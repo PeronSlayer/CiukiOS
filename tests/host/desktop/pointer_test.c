@@ -1,5 +1,5 @@
 /* f2-96: one pointer on screen. The production compositor against a model of
- * the Savage engine and its hardware cursor (savage2d.c semantics: CURSOR_SET
+ * the Savage engine and its hardware cursor (owner.c semantics: CURSOR_SET
  * hides before loading, SHOW needs a loaded shape, a stopped or quarantined
  * engine hides the cursor, fbdev answers EBUSY/EAGAIN without touching it).
  * After every frame: the scanout is exactly the scene without a pointer or
@@ -38,8 +38,13 @@ static struct {
     unsigned busy_query, busy_set, busy_move, busy_show;
     int refuse_move, lose_on_move;
     unsigned sets, moves, shows, hides, busy;
+    /* fx-accellost: a 3D-owner quarantine without the presenter keeps the
+     * cursor enabled and owes its hide to the next request (cursor_off). */
+    int owed, quarantine_on_upload, quarantine_on_copy;
+    unsigned owed_hides;
 } hw;
 static void engine_lost(void) { hw.caps=0; hw.shown=0; hw.loaded=0; }
+static void engine_quarantined_owed(void) { hw.caps=0; hw.loaded=0; hw.owed=hw.shown; }
 static int service(int display,const struct ciuki_accel_request *q)
 {
     assert(display==7 && q->size==sizeof(*q));
@@ -50,6 +55,7 @@ static int service(int display,const struct ciuki_accel_request *q)
         return (int)hw.caps;
     case CIUKI_ACCEL_OFFSCREEN: return 0;
     case CIUKI_ACCEL_COPY:
+        if (hw.quarantine_on_copy) { hw.quarantine_on_copy=0; engine_quarantined_owed(); return -EIO; }
         if (!(hw.caps&1u)) return -ENODEV;
         for (uint32_t n=0;n<q->rect.height;n++) {
             uint32_t y=q->rect.dst_y>q->rect.src_y ? q->rect.height-1-n : n;
@@ -67,6 +73,7 @@ static int service(int display,const struct ciuki_accel_request *q)
         if (hw.busy_set) { hw.busy_set--; hw.busy++; return -EBUSY; }
         hw.shown=0; /* savage2d cursor_set: cursor_show(false) first */
         memcpy(hw.mask,q->cursor_mask,sizeof(hw.mask)); memcpy(hw.image,q->cursor_image,sizeof(hw.image));
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) { hw.x=q->rect.dst_x; hw.y=q->rect.dst_y; hw.shown=1; hw.moves++; hw.shows++; }   /* fx-t31-ui review */
         hw.fg=q->colour; hw.bg=q->background; hw.loaded=1; hw.sets++;
         return 0;
     case CIUKI_ACCEL_CURSOR_MOVE:
@@ -77,6 +84,7 @@ static int service(int display,const struct ciuki_accel_request *q)
         hw.x=q->rect.dst_x; hw.y=q->rect.dst_y; hw.moves++;
         return 0;
     case CIUKI_ACCEL_CURSOR_SHOW:
+        if (!(hw.caps&2u) && !q->colour && hw.owed) { hw.owed=0; hw.shown=0; hw.owed_hides++; return 0; }
         if (!(hw.caps&2u)) return -EOPNOTSUPP;
         if (hw.busy_show) { hw.busy_show--; hw.busy++; return -EBUSY; }
         if (q->colour && !hw.loaded) return -ENODEV;
@@ -89,6 +97,7 @@ static int service(int display,const struct ciuki_accel_request *q)
 static int upload(int display,int surface,const struct ciuki_rect *r)
 {
     (void)display; (void)surface;
+    if (hw.quarantine_on_upload) { hw.quarantine_on_upload=0; engine_quarantined_owed(); }
     for (uint32_t y=0;y<r->height;y++)
         memcpy(scanout+((uint32_t)r->dst_y+y)*W+(uint32_t)r->dst_x,
                d.pixels+((uint32_t)r->src_y+y)*W+(uint32_t)r->src_x,r->width*4);
@@ -228,6 +237,8 @@ int main(int argc,char **argv)
     /* 7. A client bitmap pointer (v3) needs software; while the hide is busy
      * the hardware cursor stays alone, then the client pointer is drawn. */
     unsigned slot=DESK_CLIENTS-1;
+    if (!d.clients[slot].v3_cursor_pixels) d.clients[slot].v3_cursor_pixels=calloc(4,sizeof(*d.clients[slot].v3_cursor_pixels));
+    assert(d.clients[slot].v3_cursor_pixels);
     for (unsigned y=0;y<32;y++) for (unsigned x=0;x<32;x++)
         d.clients[slot].v3_cursor_pixels[0][y*32+x]=x<14 && y<14 ? (x+y<4 ? 0x80ff00ffu : 0xffff00ffu) : 0;
     d.clients[slot].v3_hot_x[0]=3; d.clients[slot].v3_hot_y[0]=3;
@@ -266,6 +277,18 @@ int main(int argc,char **argv)
     assert(d.hw_cursor && hw.shown); check("19-new-generation-hardware",1);
     /* 15. The window moves under a hardware pointer: engine copies, one pointer. */
     desk_move(&d,i,80,60); settle(); check("20-window-move-hardware",1);
+    /* 16. fx-accellost (T23 74f361b1): the engine is quarantined during a
+     * frame (after its present, or by a failed window copy) and the cursor
+     * stays enabled until asked. The desktop asks before it draws software;
+     * before, these paths assumed the kernel had hidden it: frozen copy. */
+    uint32_t *content=(uint32_t *)d.clients[i].pixels; content[5]^=0xffffffu;
+    desk_damage_add(&d.damage,desk_content(&d.clients[i]),d.width,d.height);
+    hw.quarantine_on_upload=1; settle();
+    assert(!d.hw_cursor && !d.hw_cursor_shown && !hw.shown && !hw.owed && hw.owed_hides==1); check(NULL,1);
+    hw.caps=3; motion(2,2); settle(); assert(d.hw_cursor && hw.shown);
+    hw.quarantine_on_copy=1; desk_move(&d,i,96,70); settle();
+    assert(!d.hw_cursor && !d.hw_cursor_shown && !hw.shown && !hw.owed && hw.owed_hides==2); check(NULL,1);
+    hw.caps=3; motion(-2,-2); settle(); assert(d.hw_cursor && hw.shown);
     printf("PASS f2-96 pointer: %u frames, sets=%u moves=%u shows=%u hides=%u busy=%u retries=%u fallbacks=%u; "
            "never both pointers, busy keeps the owner, refusal hides first, client pointer and engine loss use software, the engine takes it back\n",
            checks,hw.sets,hw.moves,hw.shows,hw.hides,hw.busy,d.hw_cursor_retries,d.hw_cursor_fallbacks);

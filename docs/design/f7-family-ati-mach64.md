@@ -469,3 +469,50 @@ and replay; the newer Savage full-screen lease, direct-scanout assertions
 and lease-reacquisition replay remain unchanged in the default harness.
 Mach64's H1 replay still exercises production GL/GDI/copied transport and
 reports its software fallback, without claiming Savage lease coverage.
+
+
+## f7-bgqual: background qualification (2026-10-29)
+
+This amendment supersedes earlier notes leaving the background-hook adaptation
+pending. `mach64_3d_boot_diagnostic()` in `mach64/mach64_3d_owner.c` captures the owner and mode and queues an
+idle-priority kernel task; it performs no qualification in `record()`. The task
+waits for the first desktop-frame notification and refuses a stale generation
+before touching the engine. It uses the private shared
+`render3d_probe_worker.h`/`render3d_qualify.h` mechanism, following f7-13.
+
+Budgets are five seconds total and 1.5 seconds per gate, including scalar
+reference work and scratch preparation. CPU slices yield outside presenter
+ownership; hardware scenes retain the existing bounded transactions and
+restore proofs. A restored overrun refuses admission, clears the fresh durable
+marker with its own bounded background VFS request, and leaves a healthy engine
+out of quarantine. An unresolved writer still retains its marker/resources.
+The existing `3d=probe` gate, marker identity, formats and silicon restrictions
+are preserved. Qualification scratch is page-backed and charged with backend
+residency under the existing render3d RAM ceiling.
+
+ATI Mach64 keeps **current-mode-only** qualification: it has no device/layout
+raster-evidence cache, and its stop/generation/target-size checks revoke
+admission after a mode change. It does not inherit Savage/VIA's cached Q2/Q3
+results. A short Q1 recheck cannot establish an unmeasured full-size target.
+The host owner fixtures cover deferred execution, stale queued work and
+restored budget refusal; backend models remain host evidence, not silicon
+qualification. See [research and validation](../validation/f7-bgqual.md).
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The 2D activation no longer turns its pixel mismatch counter into EIO. Fill/copy, cursor, idle and restoration errors still refuse admission. The existing Mach64 Mesa transport remains functional admission with precision diagnostics; DMA/IRQ exclusions remain implementation limits.

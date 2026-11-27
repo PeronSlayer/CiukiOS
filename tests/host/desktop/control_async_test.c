@@ -21,6 +21,7 @@
 #include <unistd.h>
 #include <poll.h>
 void cp_channel_host_cleanup(void);
+void cp_test_display_status(void);
 static int real_begin(void *c, const struct cp_preview_req *r) { (void)c; return cp_decoder_begin(r); }
 static int real_take(void *c, struct cp_preview_done *r) { (void)c; return cp_decoder_poll(r); }
 static void real_cancel(void *c) { (void)c; cp_decoder_cancel(); }
@@ -55,10 +56,16 @@ static void cancel(void *c) { (void)c; cancels++; }
 static int display(void *c, struct ciuki_display_info *d) { (void)c; display_fixture(d); return 0; }
 static int engine_slow(void *c, struct ciuki_accel_info *i) { (void)c; (void)i; engine_calls++; return -EAGAIN; }
 static int load(void *c, char *t, size_t s, size_t *n) { (void)c; (void)t; (void)s; (void)n; errno=ENOENT; return -1; }
+static int wallpapers(void *ctx,char names[][CFG_PATH_MAX],unsigned capacity)
+{
+    (void)ctx;assert(capacity>=3);
+    for(unsigned i=0;i<3;i++)snprintf(names[i],CFG_PATH_MAX,"/system/wallpapers/Ciuk%u.png",i+1);
+    return 3;
+}
 static void attach(int page, int engine, int async)
 {
     memset(&a, 0, sizeof(a)); sync_decodes = begins = polls = engine_calls = 0;
-    a.host = (struct cp_host){.load = load, .display = display, .portrait = portrait, .screen_w = 1024, .screen_h = 768, .decode = sync_decode,
+    a.host = (struct cp_host){.wallpapers=wallpapers,.load = load, .display = display, .portrait = portrait, .screen_w = 1024, .screen_h = 768, .decode = sync_decode,
                               .engine = engine ? engine_slow : NULL};
     if (async) { a.host.decode_begin = begin; a.host.decode_poll = poll_done; a.host.decode_cancel = cancel; }
     du_init(&u, pixels, CP_WIDTH, CP_HEIGHT); u.focused_window = 1;
@@ -73,6 +80,7 @@ static void settle(unsigned ticks)
 }
 int main(int argc, char **argv)
 {
+    cp_test_display_status();
     assert(argc == 3);
     static const struct { int engine, async, fails; unsigned slow; } cases[] = {
         {0, 1, 0, 0}, {1, 1, 0, 5}, {1, 1, 0, 40}, {0, 1, 1, 3}};
@@ -100,9 +108,17 @@ int main(int argc, char **argv)
     unsigned before = polls; cancels = 0;
     for (unsigned i = 0; i < 500; i++) du_tick(&u, u.now + 1000000ull);
     assert(polls == before && du_next_deadline(&u) == UINT64_MAX);
-    for (int tab = 1; tab < CP_DISPLAY_TABS; tab++) {
+    /* fx-voodoo12/fx-integfix6: a board page exists only with a board.
+     * Its enum value is not another universal Display/desktop applet. */
+    assert(du_get(&u,CP_DISPLAY_TABS_ID)->count==4);
+    u.event(&u,&(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=CP_BOARD_TAB_INDEX},u.user);
+    assert(a.display_tab==CP_BACKGROUND && !cancels && a.decode_wait);
+    static const int tabs[]={CP_APPEARANCE,CP_SCREEN_SETTINGS,CP_SCREEN_SAVER,CP_EFFECTS,CP_THEMES,CP_WEB};
+    for (unsigned i=0;i<sizeof(tabs)/sizeof(*tabs);i++) {
+        int tab=tabs[i];
         struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
-        u.event(&u, &(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=tab}, u.user);
+        if(tab>=4) cp_open(&a,tab==CP_EFFECTS ? CP_VISUAL_EFFECTS : tab==CP_THEMES ? CP_DESKTOP_THEMES : CP_DESKTOP_WEB);
+        else u.event(&u, &(struct du_event){.type=DU_EV_SELECT,.id=CP_DISPLAY_TABS_ID,.index=tab}, u.user);
         du_render(&u); clock_gettime(CLOCK_MONOTONIC, &t1);
         assert(a.display_tab == tab && cancels == 1);
         assert((t1.tv_sec-t0.tv_sec)*1000000000ll+t1.tv_nsec-t0.tv_nsec < 100000000ll);
@@ -168,6 +184,7 @@ int main(int argc, char **argv)
         attach(CP_DISPLAY, 0, 0);
         a.host.decode_begin = real_begin; a.host.decode_poll = real_take; a.host.decode_cancel = real_cancel;
         snprintf(a.cfg.wallpaper, sizeof(a.cfg.wallpaper), "/system/wallpapers/Ciuk%u.png", i);
+        cp_open(&a,CP_DISPLAY); /* rebuild/sync after this fixture's direct selection */
         du_render(&u); du_tick(&u, u.now + 20000000ull); du_render(&u);
         assert(a.decode_wait);
         struct pollfd p = {.fd = cp_decoder_fd(), .events = POLLIN};

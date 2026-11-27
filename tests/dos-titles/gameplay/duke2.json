@@ -1,0 +1,100 @@
+{
+  "schema_version": 1,
+  "title": "duke2",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 30
+    },
+    "x",
+    {
+      "wait": 8
+    },
+    "x",
+    {
+      "wait": 8
+    },
+    "x",
+    {
+      "wait": 8
+    },
+    "s",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 50
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl",
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    },
+    {
+      "wait": 2
+    },
+    {
+      "key": "alt",
+      "hold": 0.5
+    }
+  ],
+  "quit": [
+    "q",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 12
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "q",
+    {
+      "wait": 3
+    },
+    "y",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    16,
+    338,
+    512,
+    58
+  ],
+  "verified": true,
+  "gameplay_note": "fx-dosreg: the first skip key must land inside the intro movie. On image 5cfff0de (run ba3e9d77) the movie ran from 9.1 to 36.4 kernel seconds after full screen and the old 60 s wait put the key 65 host seconds after full screen, the instant the movie ended (kernel/host rate 0.56): the keys then paged the Story instead of reaching the menu. 30 s puts it near the middle of the movie for rates 0.32 to 0.98. Everything after the first key is unchanged. Lead must explore and review before promotion."
+}

@@ -204,6 +204,7 @@ int cvga_set_bios_mode(cvga_state *v, unsigned mode, int preserve_vram)
     const cvga_mode_params *m = cvga_find_mode(mode);
     if (!m || (mode & ~0x80u) > 0x13) return 0;
     preserve_vram = preserve_vram || (mode & 0x80);
+    v->dac_bits = 6; /* VBE: every mode set restores the VGA DAC width. */
     if (!preserve_vram) {
         zero_bytes(&v->plane[0][0], 4UL * CVGA_PLANE_SIZE);
         fill_bytes(&v->dirty[0][0], 0xff, sizeof(v->dirty));
@@ -255,6 +256,7 @@ static void dac_advance(cvga_state *v)
     if (++v->dac_component == 3) {
         v->dac_component = 0;
         ++v->dac_index;
+        if (!v->dac_read_mode) v->dac_write_index=v->dac_index;
     }
 }
 
@@ -272,7 +274,7 @@ uint8_t cvga_read_port(cvga_state *v, uint16_t port, uint8_t status1)
     case 0x3c5: return v->seq_index < 5 ? v->seq[v->seq_index] : 255;
     case 0x3c6: return v->dac_mask;
     case 0x3c7: return v->dac_read_mode ? 3 : 0;
-    case 0x3c8: return (uint8_t)(v->dac_index + v->dac_read_mode);
+    case 0x3c8: return v->dac_write_index;
     case 0x3c9:
         value = v->dac[v->dac_index][v->dac_component];
         dac_advance(v);
@@ -337,9 +339,15 @@ void cvga_write_port(cvga_state *v, uint16_t port, uint8_t value)
         v->dac_index = value;
         v->dac_component = 0;
         v->dac_read_mode = port == 0x3c7;
+        if (port==0x3c8) v->dac_write_index=value;
         return;
     case 0x3c9:
-        display = set_reg(&v->dac[v->dac_index][v->dac_component], value & 63);
+        /* S3 RE046-B pp. 36-38 (standard VGA DAC): the third component
+         * commits the whole RGB latch. Preserve its prefix across ownership
+         * changes; it cannot be recovered from CLUT readback. */
+        v->dac_pending[v->dac_component] = value & (v->dac_bits == 8 ? 255 : 63);
+        if (v->dac_component==2) for (unsigned k=0;k<3;k++)
+            display |= set_reg(&v->dac[v->dac_index][k],v->dac_pending[k]);
         dac_advance(v);
         break;
     case 0x3ce: v->gc_index = value & 15; return;
@@ -437,7 +445,13 @@ static int direct_window(const cvga_state *v)
 
 int cvga_direct_read_plane(const cvga_state *v)
 {
-    return direct_window(v) ? (int)(v->gc[4] & 3) : -1;
+    /* A native read cannot load the VGA latches. Mode 0 still consumes
+     * them with a partial bit mask or any logical operation: GR08=00 is
+     * a latch copy just like write mode 1. Keep those reads trapped even
+     * when GR04 explicitly selects a read-only plane window. IBM VGA
+     * Function 2-38/2-85/2-88; DOSBox vga_memory.cpp ModeOperation. */
+    return direct_window(v) && v->gc[8] == 0xff && !(v->gc[3] & 0x18) ?
+           (int)(v->gc[4] & 3) : -1;
 }
 
 int cvga_direct_plane(const cvga_state *v)
@@ -550,30 +564,29 @@ static uint8_t attr_colour(const cvga_state *v, unsigned colour)
     return (uint8_t)(index & v->dac_mask);
 }
 
-static uint8_t text_pixel(const cvga_state *v, const cvga_geometry *g,
-                          unsigned base, unsigned x, unsigned glyph_row,
-                          unsigned flags)
+/* One lookup per cell, rather than repeating address/font/attribute work
+ * for each of its eight or nine dots. Low 9 bits are foreground dots;
+ * the next bytes are the already mapped foreground/background indexes. */
+static uint32_t text_cell(const cvga_state *v, unsigned cell, unsigned glyph_row, unsigned flags)
 {
-    unsigned cell, at, ch, attribute, font_a, font_b, bank, dot, fg, bg, on;
-    cell = (base + x / g->char_width) & 65535u;
+    unsigned at, ch, attribute, font_a, font_b, bank, fg, bg, on;
+    cell &= 65535u;
     at = scan_address(v, cell);
     ch = v->plane[0][at];
     attribute = v->plane[1][at];
     font_a = ((v->seq[3] >> 2) & 3) * 2 + ((v->seq[3] >> 5) & 1);
     font_b = (v->seq[3] & 3) * 2 + ((v->seq[3] >> 4) & 1);
     bank = (attribute & 8) ? font_a : font_b;
-    dot = x % g->char_width;
     on = v->plane[2][bank * 8192 + ch * 32 + glyph_row];
-    if (dot < 8) on &= 128u >> dot;
-    else on = ((v->attr[16] & 4) && ch >= 0xc0 && ch <= 0xdf) ? (on & 1) : 0;
-    if ((attribute & 0x77) == 1 && glyph_row == (v->crtc[20] & 31)) on = 1;
+    on = (on << 1) | (((v->attr[16] & 4) && ch >= 0xc0 && ch <= 0xdf) ? (on & 1) : 0);
+    if ((attribute & 0x77) == 1 && glyph_row == (v->crtc[20] & 31)) on = 511;
     if ((v->attr[16] & 8) && (attribute & 128) && !(flags & CVGA_BLINK_VISIBLE)) on = 0;
     if ((flags & CVGA_CURSOR_VISIBLE) && !(v->crtc[10] & 32) &&
         cell == (((unsigned)v->crtc[14] << 8) | v->crtc[15]) &&
-        glyph_row >= (v->crtc[10] & 31) && glyph_row <= (v->crtc[11] & 31)) on = 1;
+        glyph_row >= (v->crtc[10] & 31) && glyph_row <= (v->crtc[11] & 31)) on = 511;
     fg = attribute & (font_a == font_b ? 15 : 7);
     bg = (attribute >> 4) & ((v->attr[16] & 8) ? 7 : 15);
-    return attr_colour(v, on ? fg : bg);
+    return on | ((uint32_t)attr_colour(v, fg) << 9) | ((uint32_t)attr_colour(v, bg) << 17);
 }
 
 /* Scanout addressing of one returned geometry row, shared by rendering and
@@ -635,6 +648,18 @@ unsigned cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
         for (x = 0; x < r.g.width; ++x) dest[x] = 0;
         return r.g.width;
     }
+    if (r.g.text) {
+        for (x = 0; x < r.g.width;) {
+            unsigned dot = x + r.pan, column = dot / r.g.char_width;
+            unsigned bit = dot % r.g.char_width, n = r.g.char_width - bit;
+            if (n > r.g.width - x) n = r.g.width - x;
+            uint32_t cell = text_cell(v, r.base + column, r.subrow, frame_flags);
+            uint8_t fg = (uint8_t)(cell >> 9), bg = (uint8_t)(cell >> 17);
+            for (unsigned i = 0; i < n; i++)
+                dest[x++] = cell & (256u >> (bit + i)) ? fg : bg;
+        }
+        return r.g.width;
+    }
     /* Indexed graphics: four adjacent dots share one CRTC address. Keep
      * setup_row/scan_address authoritative for pan, split and wrap semantics. */
     if (!r.g.text && r.shift >= 2) {
@@ -648,8 +673,7 @@ unsigned cvga_render_row8(const cvga_state *v, unsigned y, uint8_t *dest,
         return r.g.width;
     }
     for (x = 0; x < r.g.width; ++x) {
-        if (r.g.text) dest[x] = text_pixel(v, &r.g, r.base, x + r.pan, r.subrow, frame_flags);
-        else if (r.shift >= 2) {
+        if (r.shift >= 2) {
             at = scan_address(v, r.base + (x + r.pan) / 4);
             dest[x] = v->plane[(x + r.pan) & 3][at] & v->dac_mask;
         } else {
@@ -748,6 +772,42 @@ int cvga_row_reads_dirty(const cvga_state *v, unsigned y,
         }
     }
     return 0;
+}
+
+int CVGA_CALL cvga_scanout_bytes(const cvga_state *v, uint8_t used[4][CVGA_PLANE_SIZE / 8])
+{
+    cvga_geometry g;
+    row_setup r;
+    unsigned y, unit, first, last, at, plane, planes, bank;
+    if (!cvga_get_geometry(v, &g)) return 0;
+    if (g.blank) return 1;
+    planes = g.text ? 2u : 4u;
+    for (y = 0; y < g.height; ++y) {
+        if (!setup_row(v, y, &r)) return 0;
+        /* The units cvga_render_row8 addresses (cvga_row_reads_dirty's walk). */
+        if (r.g.text) {
+            first = r.pan / r.g.char_width;
+            last = (r.g.width - 1 + r.pan) / r.g.char_width;
+        } else if (r.shift >= 2) {
+            first = r.pan / 4;
+            last = (r.g.width - 1 + r.pan) / 4;
+        } else {
+            first = r.pan / 8;
+            last = (r.g.width - 1 + r.pan) / 8;
+        }
+        for (unit = first; unit <= last; ++unit) {
+            at = scan_address(v, r.base + unit);
+            for (plane = 0; plane < planes; ++plane) used[plane][at >> 3] |= (uint8_t)(1u << (at & 7));
+        }
+    }
+    if (g.text) {
+        /* text_cell's two font banks in plane 2 (8 KiB each). */
+        const unsigned banks[2] = {((v->seq[3] >> 2) & 3) * 2 + ((v->seq[3] >> 5) & 1),
+                                   (v->seq[3] & 3) * 2 + ((v->seq[3] >> 4) & 1)};
+        for (bank = 0; bank < 2; ++bank)
+            for (at = banks[bank] * 8192u / 8u; at < (banks[bank] + 1u) * 8192u / 8u; ++at) used[2][at] = 0xFF;
+    }
+    return 1;
 }
 
 int cvga_row_phase_sensitive(const cvga_state *v, unsigned y)

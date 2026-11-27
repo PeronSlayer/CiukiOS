@@ -2,33 +2,55 @@
  * never unmounted, dirtied by hand, or repaired by this diagnostic.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/storage.h>
 #include <ciuki/hardware_check.h>
-#define SCRATCH_PATH "C:/SYSTEM/LOGS/HWCHK.TMP"
+#include <ciuki/folder_path.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
+/* fx-folderids: HWCHK.TMP in the LOGS folder (ID 64) */
+#define SCRATCH_LEAF "HWCHK.TMP"
 #define REPAIR_SECTORS 70000u
 #define REPAIR_FAT 540u
 #define REPAIR_DATA (32u+2u*REPAIR_FAT)
 #define REPAIR_BACKING ((REPAIR_DATA+4u)*512u)
-static struct vfs_table scratch_table;
-static struct block_cache repair_cache;
-static struct fat_volume repair_volume;
-static struct fat_entry repair_entry;
-static uint8_t scratch_sector[512], check_sector[512];
+static struct vfs_table *scratch_table;
+static struct hardware_storage_buffers {
+    struct block_cache cache;
+    struct fat_volume volume;
+    struct fat_entry entry;
+    uint8_t scratch[512], check[512];
+} *hardware_storage;
+#define repair_cache (hardware_storage->cache)
+#define repair_volume (hardware_storage->volume)
+#define repair_entry (hardware_storage->entry)
+#define scratch_sector (hardware_storage->scratch)
+#define check_sector (hardware_storage->check)
+int hardware_storage_reserve(void)
+{
+    if (hardware_storage) return 0;
+    hardware_storage=kpages_alloc(sizeof(*hardware_storage));
+    return hardware_storage ? 0 : -ENOMEM;
+}
 struct check_file { struct vfs_table *table; int fd; uint32_t bytes; };
+static char scratch_file[48];
+static bool scratch_path(void)
+{ return folder_path(scratch_file,sizeof(scratch_file),"C:",FOLDER_ID_LOGS,SCRATCH_LEAF); }
 static int scratch_begin(struct storage *s, struct check_file *f, unsigned bytes)
 {
+    if (!hardware_storage) return -FS_ENOMEM;
     if (!s || !s->ready || !s->vfs.volumes[2]) return -FS_ENOENT;
-    int e=vfs_table_init(&s->vfs,&scratch_table,2);
+    if (!scratch_path()) return -FS_EINVAL;
+    int e=vfs_table_open(&s->vfs, &scratch_table,2);
     if (e) return e;
-    int fd=vfs_open(&scratch_table,SCRATCH_PATH,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
-    if (fd<0) { vfs_table_destroy(&scratch_table); return fd; }
-    *f=(struct check_file){&scratch_table,fd,bytes}; return 0;
+    int fd=vfs_open(scratch_table,scratch_file,VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+    if (fd<0) { vfs_table_close(&scratch_table); return fd; }
+    *f=(struct check_file){scratch_table,fd,bytes}; return 0;
 }
 static int scratch_end(struct check_file *f)
 {
     int e=vfs_close(f->table,f->fd);
-    int d=vfs_delete(f->table,SCRATCH_PATH);
-    vfs_table_destroy(f->table);
+    int d=vfs_delete(f->table,scratch_file);
+    vfs_table_close(&scratch_table); /* f->table is scratch_table */
     return e ? e : d;
 }
 /* The outer file is preallocated and exclusively open. Reserved data writes

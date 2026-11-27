@@ -138,7 +138,8 @@ static void test_speed_accounting(void)
     v->present_samples = 70; v->perf.present_waits = 35;
     v->perf.present_wait_cycles = 35 * 3000; v->perf.present_wait_max_cycles = 9000;
     g_ticks += DOSVM_PERF_INTERVAL; dosvm_perf_report(v);
-    CHECK(disk_records==disk_before+14); /* IF row, two F3-47 disk rows, t23-dosperf presenter row */
+    /* Includes fx-dos26's chain row and fx-war2lag's three IF parts. */
+    CHECK(disk_records==disk_before+18);
     CHECK(v->perf.sample_count == 1 && records == records_before);
     const struct dosvm_perf_sample *s = &v->perf.sample[0];
     CHECK(s->frames == 35 && s->guest_us == 2000 && s->monitor_us == 2000 &&

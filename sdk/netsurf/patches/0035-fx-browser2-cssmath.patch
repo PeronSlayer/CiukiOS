@@ -1,0 +1,1855 @@
+fx-browser2-cssmath (CiukiOS, 2026-11-18): CSS Values and Units 4 math functions
+calc(), min(), max(), clamp() (https://www.w3.org/TR/css-values-4/#math) and
+CSS Logical Properties 1 flow-relative margin/padding/inset shorthands
+(https://www.w3.org/TR/css-logical-1/).
+
+libcss: utils/mathfn.[ch] interns postfix expressions process-wide; a length
+with unit CSS_UNIT_CALC (bytecode UNIT_CALC) carries the expression id.
+Parsing follows the grammar of libcss master css__parse_calc_sum/product/value
+(Daniel Silverstone, 2024) with min()/max()/clamp() and nested functions, type
+checks of section 10.9, bounds of section 10.12 (128 nodes, depth 32, 16384
+expressions, 1 MiB). Constant expressions fold to px at parse time.
+Percentages resolve against the basis supplied by layout
+(css_unit_calc_device_px); font-relative and viewport units resolve like plain
+lengths, at layout, so viewport changes apply. font-size resolves at
+composition against the parent. Includes upstream libcss cbbeaaf (vh and vw
+were swapped in px_per_unit).
+
+NetSurf: nscss_is_pct()/nscss_pct_toint() in content/handlers/css/utils.h;
+every percentage site of layout.c, layout_internal.h and layout_flex.c treats
+a math function with a percentage like a percentage. Logical properties map to
+physical sides for horizontal-tb left-to-right text, the only writing mode
+NetSurf lays out.
+
+--- a/libcss/include/libcss/types.h
++++ b/libcss/include/libcss/types.h
+@@ -109,7 +109,11 @@
+ 	CSS_UNIT_S                  = 0x1a,
+ 
+ 	CSS_UNIT_HZ                 = 0x1b,
+-	CSS_UNIT_KHZ                = 0x1c
++	CSS_UNIT_KHZ                = 0x1c,
++
++	/* fx-browser2-cssmath: the value is a math function expression id;
++	 * resolve it with css_unit_calc_css_px()/css_unit_calc_device_px(). */
++	CSS_UNIT_CALC               = 0x1d
+ } css_unit;
+ 
+ /**
+--- a/libcss/include/libcss/unit.h
++++ b/libcss/include/libcss/unit.h
+@@ -13,6 +13,7 @@
+ {
+ #endif
+ 
++#include <stdbool.h>
+ #include <libcss/types.h>
+ 
+ /**
+@@ -148,6 +149,47 @@
+ 		const css_fixed length,
+ 		const css_unit unit);
+ 
++/**
++ * fx-browser2-cssmath: does a math function (CSS_UNIT_CALC value) contain
++ * a percentage?  Callers treat such values like CSS_UNIT_PCT: they need a
++ * percentage basis and resolve with css_unit_calc_*_px().  Expressions
++ * without percentages resolve through css_unit_len2*_px() directly.
++ *
++ * \param[in] id  The value of a CSS_UNIT_CALC length.
++ * \return true if the expression has a percentage leaf.
++ */
++bool css_unit_calc_has_percentage(css_fixed id);
++
++/**
++ * Resolve a math function to CSS pixels.
++ *
++ * \param[in] style     Computed style (em/ex/ch reference).
++ * \param[in] ctx       Length conversion context.
++ * \param[in] id        The value of a CSS_UNIT_CALC length.
++ * \param[in] pct_base  The percentage basis in CSS pixels.
++ * \return the length in CSS pixels; zero for an invalid expression.
++ */
++css_fixed css_unit_calc_css_px(
++		const css_computed_style *style,
++		const css_unit_ctx *ctx,
++		css_fixed id,
++		css_fixed pct_base);
++
++/**
++ * Resolve a math function to device pixels.
++ *
++ * \param[in] style     Computed style (em/ex/ch reference).
++ * \param[in] ctx       Length conversion context.
++ * \param[in] id        The value of a CSS_UNIT_CALC length.
++ * \param[in] pct_base  The percentage basis in device pixels.
++ * \return the length in device pixels; zero for an invalid expression.
++ */
++css_fixed css_unit_calc_device_px(
++		const css_computed_style *style,
++		const css_unit_ctx *ctx,
++		css_fixed id,
++		css_fixed pct_base);
++
+ #ifdef __cplusplus
+ }
+ #endif
+--- a/libcss/src/bytecode/bytecode.h
++++ b/libcss/src/bytecode/bytecode.h
+@@ -55,6 +55,10 @@
+ 	UNIT_VMIN = (1u << 8) + 15,
+ 	UNIT_VMAX = (1u << 8) + 16,
+ 	UNIT_Q    = (1u << 8) + 17,
++	/* fx-browser2-cssmath: math function; the length is an expression
++	 * id (utils/mathfn.h).  It carries UNIT_LENGTH so that every
++	 * <length> or <length-percentage> unit mask admits it. */
++	UNIT_CALC = (1u << 8) + 31,
+ 
+ 	UNIT_PCT = (1 << 9),
+ 
+--- a/libcss/src/parse/properties/Makefile
++++ b/libcss/src/parse/properties/Makefile
+@@ -38,6 +38,7 @@
+ 	border_spacing.c		\
+ 	border_style.c			\
+ 	border_width.c			\
++	logical.c			\
+ 	clip.c				\
+ 	columns.c			\
+ 	column_rule.c			\
+--- a/libcss/src/parse/properties/font.c
++++ b/libcss/src/parse/properties/font.c
+@@ -45,6 +45,7 @@
+ 	case CSS_UNIT_S:    return UNIT_S;
+ 	case CSS_UNIT_HZ:   return UNIT_HZ;
+ 	case CSS_UNIT_KHZ:  return UNIT_KHZ;
++	case CSS_UNIT_CALC: return UNIT_CALC;
+ 	}
+ 
+ 	return 0;
+--- a/libcss/src/parse/properties/logical.c
++++ b/libcss/src/parse/properties/logical.c
+@@ -0,0 +1,223 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-cssmath: CSS Logical Properties and Values 1
++ * flow-relative margin, padding and inset properties
++ * (https://www.w3.org/TR/css-logical-1/ sections 4.2-4.4).  NetSurf lays
++ * out horizontal-tb, left-to-right text only, so inline-start/end map to
++ * left/right and block-start/end to top/bottom at parse time, exactly as
++ * section 4 specifies for that writing mode.  The shorthands take one or
++ * two values (start, end), like section 4.3.
++ */
++
++#include <assert.h>
++#include <string.h>
++
++#include "bytecode/bytecode.h"
++#include "bytecode/opcodes.h"
++#include "parse/properties/properties.h"
++#include "parse/properties/utils.h"
++
++enum logical_kind { LOGICAL_MARGIN, LOGICAL_PADDING, LOGICAL_INSET };
++
++static css_error logical_parse(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result, enum logical_kind kind,
++		enum css_properties_e start, enum css_properties_e end,
++		uint32_t max_values)
++{
++	int32_t orig_ctx = *ctx;
++	const css_token *token;
++	uint16_t val[2];
++	css_fixed length[2];
++	uint32_t unit[2];
++	uint32_t count = 0;
++	enum flag_value flag_value;
++	css_error error = CSS_OK;
++	bool match;
++
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL)
++		return CSS_INVALID;
++
++	flag_value = get_css_flag_value(c, token);
++	if (flag_value != FLAG_VALUE__NONE) {
++		error = css_stylesheet_style_flag_value(result, flag_value,
++				start);
++		if (error == CSS_OK && end != start)
++			error = css_stylesheet_style_flag_value(result,
++					flag_value, end);
++		if (error == CSS_OK)
++			parserutils_vector_iterate(vector, ctx);
++		return error;
++	}
++
++	while (count < max_values) {
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL)
++			break;
++		if (get_css_flag_value(c, token) != FLAG_VALUE__NONE) {
++			*ctx = orig_ctx;
++			return CSS_INVALID;
++		}
++		if (kind != LOGICAL_PADDING && token->type == CSS_TOKEN_IDENT &&
++				lwc_string_caseless_isequal(token->idata,
++				c->strings[AUTO], &match) == lwc_error_ok &&
++				match) {
++			val[count] = MARGIN_AUTO;	/* == BOTTOM_AUTO */
++			parserutils_vector_iterate(vector, ctx);
++		} else {
++			int32_t before = *ctx;
++			error = css__parse_unit_specifier(c, vector, ctx,
++					UNIT_PX, &length[count], &unit[count]);
++			if (error != CSS_OK) {
++				*ctx = before;
++				break;
++			}
++			if ((unit[count] & (UNIT_LENGTH | UNIT_PCT)) == 0 ||
++					(kind == LOGICAL_PADDING &&
++					 unit[count] != UNIT_CALC &&
++					 length[count] < 0)) {
++				*ctx = orig_ctx;
++				return CSS_INVALID;
++			}
++			val[count] = kind == LOGICAL_PADDING ? PADDING_SET :
++					MARGIN_SET;	/* == BOTTOM_SET */
++		}
++		count++;
++	}
++
++	if (count == 0) {
++		*ctx = orig_ctx;
++		return error != CSS_OK ? error : CSS_INVALID;
++	}
++	if (count == 1) {
++		val[1] = val[0];
++		length[1] = length[0];
++		unit[1] = unit[0];
++	}
++
++	for (uint32_t i = 0; i < 2 && error == CSS_OK; i++) {
++		enum css_properties_e prop = i == 0 ? start : end;
++		if (i == 1 && end == start)
++			break;
++		error = css__stylesheet_style_appendOPV(result, prop, 0, val[i]);
++		if (error == CSS_OK && val[i] != MARGIN_AUTO) {
++			error = css__stylesheet_style_append(result, length[i]);
++			if (error == CSS_OK)
++				error = css__stylesheet_style_append(result,
++						unit[i]);
++		}
++	}
++
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
++
++#define LOGICAL(name, kind, a, b, n)					\
++css_error css__parse_##name(css_language *c,				\
++		const parserutils_vector *vector, int32_t *ctx,		\
++		css_style *result)					\
++{									\
++	return logical_parse(c, vector, ctx, result, kind, a, b, n);	\
++}
++
++LOGICAL(margin_inline, LOGICAL_MARGIN, CSS_PROP_MARGIN_LEFT, CSS_PROP_MARGIN_RIGHT, 2)
++LOGICAL(margin_block, LOGICAL_MARGIN, CSS_PROP_MARGIN_TOP, CSS_PROP_MARGIN_BOTTOM, 2)
++LOGICAL(margin_inline_start, LOGICAL_MARGIN, CSS_PROP_MARGIN_LEFT, CSS_PROP_MARGIN_LEFT, 1)
++LOGICAL(margin_inline_end, LOGICAL_MARGIN, CSS_PROP_MARGIN_RIGHT, CSS_PROP_MARGIN_RIGHT, 1)
++LOGICAL(margin_block_start, LOGICAL_MARGIN, CSS_PROP_MARGIN_TOP, CSS_PROP_MARGIN_TOP, 1)
++LOGICAL(margin_block_end, LOGICAL_MARGIN, CSS_PROP_MARGIN_BOTTOM, CSS_PROP_MARGIN_BOTTOM, 1)
++LOGICAL(padding_inline, LOGICAL_PADDING, CSS_PROP_PADDING_LEFT, CSS_PROP_PADDING_RIGHT, 2)
++LOGICAL(padding_block, LOGICAL_PADDING, CSS_PROP_PADDING_TOP, CSS_PROP_PADDING_BOTTOM, 2)
++LOGICAL(padding_inline_start, LOGICAL_PADDING, CSS_PROP_PADDING_LEFT, CSS_PROP_PADDING_LEFT, 1)
++LOGICAL(padding_inline_end, LOGICAL_PADDING, CSS_PROP_PADDING_RIGHT, CSS_PROP_PADDING_RIGHT, 1)
++LOGICAL(padding_block_start, LOGICAL_PADDING, CSS_PROP_PADDING_TOP, CSS_PROP_PADDING_TOP, 1)
++LOGICAL(padding_block_end, LOGICAL_PADDING, CSS_PROP_PADDING_BOTTOM, CSS_PROP_PADDING_BOTTOM, 1)
++LOGICAL(inset_inline, LOGICAL_INSET, CSS_PROP_LEFT, CSS_PROP_RIGHT, 2)
++LOGICAL(inset_block, LOGICAL_INSET, CSS_PROP_TOP, CSS_PROP_BOTTOM, 2)
++
++/* inset: 1-4 values, like margin (section 4.4). */
++css_error css__parse_inset(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result)
++{
++	int32_t orig_ctx = *ctx;
++	css_style *tmp = NULL;
++	const css_token *token;
++	enum flag_value flag_value;
++	uint16_t val[4];
++	css_fixed length[4];
++	uint32_t unit[4];
++	uint32_t count = 0;
++	css_error error = CSS_OK;
++	bool match;
++	static const enum css_properties_e props[4] = { CSS_PROP_TOP,
++			CSS_PROP_RIGHT, CSS_PROP_BOTTOM, CSS_PROP_LEFT };
++	static const uint8_t map[4][4] = { { 0, 0, 0, 0 }, { 0, 1, 0, 1 },
++			{ 0, 1, 2, 1 }, { 0, 1, 2, 3 } };
++
++	(void) tmp;
++	token = parserutils_vector_peek(vector, *ctx);
++	if (token == NULL)
++		return CSS_INVALID;
++	flag_value = get_css_flag_value(c, token);
++	if (flag_value != FLAG_VALUE__NONE) {
++		for (int i = 0; i < 4 && error == CSS_OK; i++)
++			error = css_stylesheet_style_flag_value(result,
++					flag_value, props[i]);
++		if (error == CSS_OK)
++			parserutils_vector_iterate(vector, ctx);
++		return error;
++	}
++	while (count < 4) {
++		consumeWhitespace(vector, ctx);
++		token = parserutils_vector_peek(vector, *ctx);
++		if (token == NULL)
++			break;
++		if (token->type == CSS_TOKEN_IDENT &&
++				lwc_string_caseless_isequal(token->idata,
++				c->strings[AUTO], &match) == lwc_error_ok &&
++				match) {
++			val[count] = BOTTOM_AUTO;
++			parserutils_vector_iterate(vector, ctx);
++		} else {
++			int32_t before = *ctx;
++			error = css__parse_unit_specifier(c, vector, ctx,
++					UNIT_PX, &length[count], &unit[count]);
++			if (error != CSS_OK) {
++				*ctx = before;
++				break;
++			}
++			if ((unit[count] & (UNIT_LENGTH | UNIT_PCT)) == 0) {
++				*ctx = orig_ctx;
++				return CSS_INVALID;
++			}
++			val[count] = BOTTOM_SET;
++		}
++		count++;
++	}
++	if (count == 0) {
++		*ctx = orig_ctx;
++		return error != CSS_OK ? error : CSS_INVALID;
++	}
++	error = CSS_OK;
++	for (int i = 0; i < 4 && error == CSS_OK; i++) {
++		int k = map[count - 1][i];
++		error = css__stylesheet_style_appendOPV(result, props[i], 0,
++				val[k]);
++		if (error == CSS_OK && val[k] == BOTTOM_SET) {
++			error = css__stylesheet_style_append(result, length[k]);
++			if (error == CSS_OK)
++				error = css__stylesheet_style_append(result,
++						unit[k]);
++		}
++	}
++	if (error != CSS_OK)
++		*ctx = orig_ctx;
++	return error;
++}
+--- a/libcss/src/parse/properties/properties.c
++++ b/libcss/src/parse/properties/properties.c
+@@ -158,7 +158,22 @@
+ 	css__parse_width,
+ 	css__parse_word_spacing,
+ 	css__parse_writing_mode,
+-	css__parse_z_index
++	css__parse_z_index,
++	css__parse_inset,
++	css__parse_inset_block,
++	css__parse_inset_inline,
++	css__parse_margin_block,
++	css__parse_margin_block_end,
++	css__parse_margin_block_start,
++	css__parse_margin_inline,
++	css__parse_margin_inline_end,
++	css__parse_margin_inline_start,
++	css__parse_padding_block,
++	css__parse_padding_block_end,
++	css__parse_padding_block_start,
++	css__parse_padding_inline,
++	css__parse_padding_inline_end,
++	css__parse_padding_inline_start
+ };
+ 
+ /** Mapping from property bytecode index to bytecode unit class mask. */
+--- a/libcss/src/parse/properties/properties.h
++++ b/libcss/src/parse/properties/properties.h
+@@ -460,6 +460,52 @@
+ css_error css__parse_writing_mode(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
++/* fx-browser2-cssmath: CSS Logical Properties 1 (logical.c) */
++css_error css__parse_inset(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_inset_block(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_inset_inline(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_margin_block(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_margin_block_end(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_margin_block_start(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_margin_inline(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_margin_inline_end(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_margin_inline_start(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_padding_block(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_padding_block_end(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_padding_block_start(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_padding_inline(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_padding_inline_end(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
++css_error css__parse_padding_inline_start(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_style *result);
+ css_error css__parse_z_index(css_language *c,
+ 		const parserutils_vector *vector, int32_t *ctx,
+ 		css_style *result);
+--- a/libcss/src/parse/properties/utils.c
++++ b/libcss/src/parse/properties/utils.c
+@@ -15,6 +15,9 @@
+ #include "parse/properties/properties.h"
+ #include "parse/properties/utils.h"
+ #include "utils/parserutilserror.h"
++#include "utils/mathfn.h"
++#include "select/helpers.h"
++#include <stdlib.h>
+ 
+ 
+ /**
+@@ -1067,6 +1070,334 @@
+ 	return CSS_OK;
+ }
+ 
++/* ------------------------------------------------------------------------
++ * CiukiOS fx-browser2-cssmath: CSS Values 4 math functions
++ * (https://www.w3.org/TR/css-values-4/#math, sections 10.1-10.9).
++ * Grammar after libcss master css__parse_calc_sum/product/value, extended
++ * with min(), max(), clamp() and nested functions:
++ *   <calc-sum>     = <calc-product> [ [ '+' | '-' ] <calc-product> ]*
++ *   <calc-product> = <calc-value> [ [ '*' | '/' ] <calc-value> ]*
++ *   <calc-value>   = <number> | <dimension> | <percentage> |
++ *                    ( <calc-sum> ) | <math-function>
++ * Types are checked as in section 10.9: sums need equal types, a product
++ * needs a number on one side, a divisor must be a number.
++ * ------------------------------------------------------------------------ */
++
++#define MF_NUM 1u	/* <number> */
++#define MF_LEN 2u	/* <length-percentage> */
++
++typedef struct mathfn_parse {
++	css_language *c;
++	const parserutils_vector *vector;
++	int32_t *ctx;
++	css_mathfn_node nodes[CSS_MATHFN_MAX_NODES];
++	uint32_t count;
++	uint32_t flags;
++	uint32_t depth;
++} mathfn_parse;
++
++static css_error mathfn_sum(mathfn_parse *p, uint32_t *type);
++
++static css_error mathfn_emit(mathfn_parse *p, uint8_t op, uint8_t unit,
++		uint16_t argc, css_fixed value)
++{
++	if (p->count >= CSS_MATHFN_MAX_NODES)
++		return CSS_INVALID;
++	p->nodes[p->count].op = op;
++	p->nodes[p->count].unit = unit;
++	p->nodes[p->count].argc = argc;
++	p->nodes[p->count].value = value;
++	p->count++;
++	return CSS_OK;
++}
++
++static bool mathfn_name(const css_token *token, const char *name)
++{
++	size_t len = strlen(name);
++	return lwc_string_length(token->idata) == len &&
++			strncasecmp(lwc_string_data(token->idata), name, len) == 0;
++}
++
++static bool mathfn_is_function(const css_token *token)
++{
++	return token != NULL && token->type == CSS_TOKEN_FUNCTION &&
++			(mathfn_name(token, "calc") || mathfn_name(token, "min") ||
++			 mathfn_name(token, "max") || mathfn_name(token, "clamp"));
++}
++
++/* Leaf: a dimension or percentage; absolute units fold to px. */
++static css_error mathfn_leaf(mathfn_parse *p, const css_token *token,
++		uint32_t *type)
++{
++	size_t consumed = 0;
++	css_fixed num = css__number_from_lwc_string(token->idata, false,
++			&consumed);
++	uint32_t bunit;
++	css_unit unit;
++	css_error error;
++
++	if (token->type == CSS_TOKEN_PERCENTAGE) {
++		if (consumed != lwc_string_length(token->idata))
++			return CSS_INVALID;
++		p->flags |= CSS_MATHFN_HAS_PCT;
++		*type = MF_LEN;
++		return mathfn_emit(p, CSS_MATHFN_LEAF, CSS_UNIT_PCT, 0, num);
++	}
++
++	error = css__parse_unit_keyword(lwc_string_data(token->idata) + consumed,
++			lwc_string_length(token->idata) - consumed, &bunit);
++	if (error != CSS_OK || (bunit & UNIT_LENGTH) == 0)
++		return CSS_INVALID;	/* angles, times... are not supported */
++	unit = css__to_css_unit(bunit);
++
++	switch (unit) {
++	case CSS_UNIT_PX: break;
++	case CSS_UNIT_IN: num = FMUL(num, F_96); unit = CSS_UNIT_PX; break;
++	case CSS_UNIT_CM: num = FDIV(FMUL(num, F_96), FLTTOFIX(2.54));
++		unit = CSS_UNIT_PX; break;
++	case CSS_UNIT_MM: num = FDIV(FMUL(num, F_96), FLTTOFIX(25.4));
++		unit = CSS_UNIT_PX; break;
++	case CSS_UNIT_Q: num = FDIV(FMUL(num, F_96), FLTTOFIX(101.6));
++		unit = CSS_UNIT_PX; break;
++	case CSS_UNIT_PT: num = FDIV(FMUL(num, F_96), F_72);
++		unit = CSS_UNIT_PX; break;
++	case CSS_UNIT_PC: num = FMUL(num, INTTOFIX(16));
++		unit = CSS_UNIT_PX; break;
++	default:
++		p->flags |= CSS_MATHFN_HAS_REL;
++		break;
++	}
++	*type = MF_LEN;
++	return mathfn_emit(p, CSS_MATHFN_LEAF, (uint8_t) unit, 0, num);
++}
++
++/* A math function whose FUNCTION token has been consumed. */
++static css_error mathfn_function(mathfn_parse *p, const css_token *name,
++		uint32_t *type)
++{
++	const css_token *token;
++	uint32_t argc = 0, first = 0, t;
++	uint8_t op;
++	css_error error;
++
++	if (mathfn_name(name, "calc")) op = 0;
++	else if (mathfn_name(name, "min")) op = CSS_MATHFN_MIN;
++	else if (mathfn_name(name, "max")) op = CSS_MATHFN_MAX;
++	else op = CSS_MATHFN_CLAMP;
++
++	if (++p->depth > CSS_MATHFN_MAX_DEPTH)
++		return CSS_INVALID;
++
++	do {
++		consumeWhitespace(p->vector, p->ctx);
++		error = mathfn_sum(p, &t);
++		if (error != CSS_OK)
++			return error;
++		if (argc == 0)
++			first = t;
++		else if (t != first)
++			return CSS_INVALID;	/* 10.9: consistent types */
++		argc++;
++		consumeWhitespace(p->vector, p->ctx);
++		token = parserutils_vector_iterate(p->vector, p->ctx);
++		if (token == NULL)
++			return CSS_INVALID;
++		if (tokenIsChar(token, ')'))
++			break;
++		if (op == 0 || !tokenIsChar(token, ','))
++			return CSS_INVALID;
++	} while (argc < 255);
++
++	if ((op == CSS_MATHFN_CLAMP && argc != 3) || (op == 0 && argc != 1))
++		return CSS_INVALID;
++	if (op != 0) {
++		error = mathfn_emit(p, op, 0, (uint16_t) argc, 0);
++		if (error != CSS_OK)
++			return error;
++	}
++	p->depth--;
++	*type = first;
++	return CSS_OK;
++}
++
++static css_error mathfn_value(mathfn_parse *p, uint32_t *type)
++{
++	const css_token *token;
++	css_error error;
++
++	consumeWhitespace(p->vector, p->ctx);
++	token = parserutils_vector_iterate(p->vector, p->ctx);
++	if (token == NULL)
++		return CSS_INVALID;
++
++	if (tokenIsChar(token, '(')) {
++		if (++p->depth > CSS_MATHFN_MAX_DEPTH)
++			return CSS_INVALID;
++		error = mathfn_sum(p, type);
++		if (error != CSS_OK)
++			return error;
++		consumeWhitespace(p->vector, p->ctx);
++		token = parserutils_vector_iterate(p->vector, p->ctx);
++		if (!tokenIsChar(token, ')'))
++			return CSS_INVALID;
++		p->depth--;
++		return CSS_OK;
++	}
++
++	switch (token->type) {
++	case CSS_TOKEN_NUMBER:
++	{
++		size_t consumed = 0;
++		css_fixed num = css__number_from_lwc_string(token->idata,
++				false, &consumed);
++		if (consumed != lwc_string_length(token->idata))
++			return CSS_INVALID;
++		*type = MF_NUM;
++		return mathfn_emit(p, CSS_MATHFN_NUMBER, 0, 0, num);
++	}
++	case CSS_TOKEN_DIMENSION:
++	case CSS_TOKEN_PERCENTAGE:
++		return mathfn_leaf(p, token, type);
++	case CSS_TOKEN_FUNCTION:
++		if (mathfn_is_function(token))
++			return mathfn_function(p, token, type);
++		return CSS_INVALID;
++	default:
++		return CSS_INVALID;
++	}
++}
++
++static css_error mathfn_product(mathfn_parse *p, uint32_t *type)
++{
++	const css_token *token;
++	uint32_t right;
++	css_error error;
++
++	error = mathfn_value(p, type);
++	while (error == CSS_OK) {
++		int32_t save = *p->ctx;
++		consumeWhitespace(p->vector, p->ctx);
++		token = parserutils_vector_peek(p->vector, *p->ctx);
++		if (tokenIsChar(token, '*')) {
++			parserutils_vector_iterate(p->vector, p->ctx);
++			error = mathfn_value(p, &right);
++			if (error != CSS_OK)
++				break;
++			if (*type == MF_LEN && right == MF_LEN)
++				return CSS_INVALID;	/* length * length */
++			if (right == MF_LEN)
++				*type = MF_LEN;
++			error = mathfn_emit(p, CSS_MATHFN_MUL, 0, 0, 0);
++		} else if (tokenIsChar(token, '/')) {
++			parserutils_vector_iterate(p->vector, p->ctx);
++			error = mathfn_value(p, &right);
++			if (error != CSS_OK)
++				break;
++			if (right != MF_NUM)
++				return CSS_INVALID;	/* divisor must be <number> */
++			error = mathfn_emit(p, CSS_MATHFN_DIV, 0, 0, 0);
++		} else {
++			*p->ctx = save;
++			break;
++		}
++	}
++	return error;
++}
++
++static css_error mathfn_sum(mathfn_parse *p, uint32_t *type)
++{
++	const css_token *token;
++	uint32_t right;
++	css_error error;
++
++	error = mathfn_product(p, type);
++	while (error == CSS_OK) {
++		int32_t save = *p->ctx;
++		bool add;
++		consumeWhitespace(p->vector, p->ctx);
++		token = parserutils_vector_peek(p->vector, *p->ctx);
++		if (tokenIsChar(token, '+'))
++			add = true;
++		else if (tokenIsChar(token, '-'))
++			add = false;
++		else {
++			*p->ctx = save;
++			break;
++		}
++		parserutils_vector_iterate(p->vector, p->ctx);
++		error = mathfn_product(p, &right);
++		if (error != CSS_OK)
++			break;
++		if (right != *type)
++			return CSS_INVALID;	/* 10.9: sum of unlike types */
++		error = mathfn_emit(p, add ? CSS_MATHFN_ADD : CSS_MATHFN_SUB,
++				0, 0, 0);
++	}
++	return error;
++}
++
++static double mathfn_px_only(void *pw, css_unit unit, double value)
++{
++	(void) pw;
++	(void) unit;	/* only CSS_UNIT_PX leaves reach a constant fold */
++	return value;
++}
++
++/**
++ * Parse a math function at the current token as a <length-percentage>.
++ *
++ * Constant expressions (absolute lengths and numbers only) fold to a pixel
++ * length; anything else is interned and returned as UNIT_CALC with the
++ * expression id as its length.
++ */
++static css_error css__parse_math_length(css_language *c,
++		const parserutils_vector *vector, int32_t *ctx,
++		css_fixed *length, uint32_t *unit)
++{
++	mathfn_parse *p;
++	const css_token *token;
++	uint32_t type;
++	css_error error;
++
++	token = parserutils_vector_iterate(vector, ctx);
++	if (!mathfn_is_function(token))
++		return CSS_INVALID;
++
++	p = malloc(sizeof(*p));
++	if (p == NULL)
++		return CSS_NOMEM;
++	p->c = c;
++	p->vector = vector;
++	p->ctx = ctx;
++	p->count = 0;
++	p->flags = 0;
++	p->depth = 0;
++
++	error = mathfn_function(p, token, &type);
++	if (error == CSS_OK && type != MF_LEN)
++		error = CSS_INVALID;	/* a bare number is not a length */
++
++	if (error == CSS_OK && (p->flags & (CSS_MATHFN_HAS_PCT |
++			CSS_MATHFN_HAS_REL)) == 0) {
++		double px;
++		if (!css__mathfn_eval(p->nodes, p->count, mathfn_px_only, NULL,
++				0.0, &px) || px > 2000000.0 || px < -2000000.0) {
++			error = CSS_INVALID;
++		} else {
++			*length = FLTTOFIX(px);
++			*unit = UNIT_PX;
++		}
++	} else if (error == CSS_OK) {
++		error = css__mathfn_intern(p->nodes, p->count, p->flags,
++				length);
++		if (error == CSS_OK)
++			*unit = UNIT_CALC;
++	}
++
++	free(p);
++	return error;
++}
++
+ /**
+  * Parse a unit specifier
+  *
+@@ -1095,6 +1426,15 @@
+ 
+ 	consumeWhitespace(vector, ctx);
+ 
++	/* fx-browser2-cssmath: calc(), min(), max(), clamp() */
++	token = parserutils_vector_peek(vector, *ctx);
++	if (mathfn_is_function(token)) {
++		error = css__parse_math_length(c, vector, ctx, length, unit);
++		if (error != CSS_OK)
++			*ctx = orig_ctx;
++		return error;
++	}
++
+ 	token = parserutils_vector_iterate(vector, ctx);
+ 	if (token == NULL || (token->type != CSS_TOKEN_DIMENSION &&
+ 			token->type != CSS_TOKEN_NUMBER &&
+--- a/libcss/src/parse/propstrings.c
++++ b/libcss/src/parse/propstrings.c
+@@ -233,6 +233,21 @@
+ 	SMAP("word-spacing"),
+ 	SMAP("writing-mode"),
+ 	SMAP("z-index"),
++	SMAP("inset"),
++	SMAP("inset-block"),
++	SMAP("inset-inline"),
++	SMAP("margin-block"),
++	SMAP("margin-block-end"),
++	SMAP("margin-block-start"),
++	SMAP("margin-inline"),
++	SMAP("margin-inline-end"),
++	SMAP("margin-inline-start"),
++	SMAP("padding-block"),
++	SMAP("padding-block-end"),
++	SMAP("padding-block-start"),
++	SMAP("padding-inline"),
++	SMAP("padding-inline-end"),
++	SMAP("padding-inline-start"),
+ 
+ 	SMAP("inherit"),
+ 	SMAP("unset"),
+--- a/libcss/src/parse/propstrings.h
++++ b/libcss/src/parse/propstrings.h
+@@ -68,8 +68,10 @@
+ 	TEXT_DECORATION, TEXT_INDENT, TEXT_TRANSFORM, TOP, UNICODE_BIDI,
+ 	VERTICAL_ALIGN, VISIBILITY, VOICE_FAMILY, VOLUME, WHITE_SPACE, WIDOWS,
+ 	WIDTH, WORD_SPACING, WRITING_MODE, Z_INDEX,
++	/* fx-browser2-cssmath: CSS Logical Properties 1 */
++	LP_INSET, LP_INSET_BLOCK, LP_INSET_INLINE, LP_MARGIN_BLOCK, LP_MARGIN_BLOCK_END, LP_MARGIN_BLOCK_START, LP_MARGIN_INLINE, LP_MARGIN_INLINE_END, LP_MARGIN_INLINE_START, LP_PADDING_BLOCK, LP_PADDING_BLOCK_END, LP_PADDING_BLOCK_START, LP_PADDING_INLINE, LP_PADDING_INLINE_END, LP_PADDING_INLINE_START,
+ 
+-	LAST_PROP = Z_INDEX,
++	LAST_PROP = LP_PADDING_INLINE_START,
+ 
+ 	/* Other keywords */
+ 	INHERIT, UNSET, IMPORTANT, NONE, BOTH, FIXED, SCROLL, TRANSPARENT,
+--- a/libcss/src/select/computed.c
++++ b/libcss/src/select/computed.c
+@@ -1164,6 +1164,14 @@
+ 			&size.data.length.value,
+ 			&size.data.length.unit);
+ 
++	/* fx-browser2-cssmath: a font-size math function becomes pixels. */
++	if (size.status == CSS_FONT_SIZE_DIMENSION &&
++			size.data.length.unit == CSS_UNIT_CALC) {
++		size.data.length.value = css__unit_calc_font_size(parent,
++				unit_ctx, size.data.length.value);
++		size.data.length.unit = CSS_UNIT_PX;
++	}
++
+ 	error = css_unit_compute_absolute_font_size(ref_length,
+ 			unit_ctx->root_style,
+ 			unit_ctx->font_size_default,
+@@ -1289,7 +1297,8 @@
+ 	if (error != CSS_OK)
+ 		return error;
+ 
+-	if (style->i.ciuki_row_gap > 0 && style->i.ciuki_row_gap_unit != CSS_UNIT_PCT) {
++	if (style->i.ciuki_row_gap > 0 && style->i.ciuki_row_gap_unit != CSS_UNIT_PCT &&
++			style->i.ciuki_row_gap_unit != CSS_UNIT_CALC) {
+ 		style->i.ciuki_row_gap = css_unit_len2css_px(style, unit_ctx,
+ 				style->i.ciuki_row_gap, style->i.ciuki_row_gap_unit);
+ 		style->i.ciuki_row_gap_unit = CSS_UNIT_PX;
+--- a/libcss/src/select/helpers.h
++++ b/libcss/src/select/helpers.h
+@@ -40,6 +40,7 @@
+ 	case UNIT_S:    return CSS_UNIT_S;
+ 	case UNIT_HZ:   return CSS_UNIT_HZ;
+ 	case UNIT_KHZ:  return CSS_UNIT_KHZ;
++	case UNIT_CALC: return CSS_UNIT_CALC;
+ 	}
+ 
+ 	return 0;
+--- a/libcss/src/select/unit.c
++++ b/libcss/src/select/unit.c
+@@ -9,6 +9,7 @@
+ #include <libcss/stylesheet.h>
+ 
+ #include "utils/utils.h"
++#include "utils/mathfn.h"
+ 
+ #include "propget.h"
+ #include "unit.h"
+@@ -266,17 +267,120 @@
+ 				viewport_height,
+ 				viewport_width);
+ 
++	/* Upstream libcss cbbeaaf (2026-11-06): vh and vw were swapped. */
+ 	case CSS_UNIT_VH:
+-		return FDIV(viewport_width, F_100);
++		return FDIV(viewport_height, F_100);
+ 
+ 	case CSS_UNIT_VW:
+-		return FDIV(viewport_height, F_100);
++		return FDIV(viewport_width, F_100);
+ 
+ 	default:
+ 		return 0;
+ 	}
+ }
+ 
++/* fx-browser2-cssmath: math function resolution ------------------------- */
++
++typedef struct calc_leaf_ctx {
++	const css_unit_ctx *ctx;
++	const css_computed_style *style;	/* em/ex/ch reference */
++	const css_computed_style *root_style;	/* rem reference */
++	double em_px;		/* > 0: explicit em reference (font-size) */
++	int space;		/* CALC_EXACT_CSS, CALC_CSS or CALC_DEVICE */
++} calc_leaf_ctx;
++
++/* Leaf scaling.  CALC_CSS and CALC_DEVICE round the pixels per unit to a
++ * whole number exactly as css_unit_len2css_px() and css_unit_len2device_px()
++ * do, so that calc(10px) lays out like 10px and calc(2em) like 2em. */
++#define CALC_EXACT_CSS 0
++#define CALC_CSS 1
++#define CALC_DEVICE 2
++
++static double css_unit__calc_leaf(void *pw, css_unit unit, double value)
++{
++	const calc_leaf_ctx *l = pw;
++	const css_unit_ctx *ctx = l->ctx;
++	css_fixed per;
++
++	if (l->em_px > 0 && (unit == CSS_UNIT_EM || unit == CSS_UNIT_EX ||
++			unit == CSS_UNIT_CH)) {
++		double f = unit == CSS_UNIT_EM ? 1.0 :
++				unit == CSS_UNIT_EX ? 0.6 : 0.4;
++		return value * l->em_px * f;
++	}
++	per = css_unit__px_per_unit(ctx->measure, l->style, l->root_style,
++			ctx->font_size_default, ctx->font_size_minimum,
++			ctx->viewport_height, ctx->viewport_width, unit, ctx->pw);
++	if (l->space == CALC_DEVICE)
++		per = css_unit_css2device_px(per, ctx->device_dpi);
++	if (l->space != CALC_EXACT_CSS)
++		per = TRUNCATEFIX(per + F_0_5);
++	return value * FIXTOFLT(per);
++}
++
++static css_fixed css_unit__calc(const calc_leaf_ctx *l, css_fixed id,
++		double pct_base)
++{
++	uint32_t count = 0;
++	const css_mathfn_node *nodes = css__mathfn_get(id, &count, NULL);
++	double v;
++
++	if (nodes == NULL || !css__mathfn_eval(nodes, count,
++			css_unit__calc_leaf, (void *) l, pct_base, &v))
++		return 0;
++	/* Saturate to the fixed-point range. */
++	if (v > 2000000.0)
++		v = 2000000.0;
++	else if (v < -2000000.0)
++		v = -2000000.0;
++	return FLTTOFIX(v);
++}
++
++/* Exported function, documented in libcss/unit.h. */
++bool css_unit_calc_has_percentage(css_fixed id)
++{
++	uint32_t flags = 0;
++	if (css__mathfn_get(id, NULL, &flags) == NULL)
++		return false;
++	return (flags & CSS_MATHFN_HAS_PCT) != 0;
++}
++
++/* Exported function, documented in libcss/unit.h. */
++css_fixed css_unit_calc_css_px(
++		const css_computed_style *style,
++		const css_unit_ctx *ctx,
++		css_fixed id,
++		css_fixed pct_base)
++{
++	calc_leaf_ctx l = { ctx, style, ctx->root_style, 0, CALC_CSS };
++	return css_unit__calc(&l, id, FIXTOFLT(pct_base));
++}
++
++/* Exported function, documented in libcss/unit.h. */
++css_fixed css_unit_calc_device_px(
++		const css_computed_style *style,
++		const css_unit_ctx *ctx,
++		css_fixed id,
++		css_fixed pct_base)
++{
++	calc_leaf_ctx l = { ctx, style, ctx->root_style, 0, CALC_DEVICE };
++	return css_unit__calc(&l, id, FIXTOFLT(pct_base));
++}
++
++/* Internal: font-size math function against the parent font size. */
++css_fixed css__unit_calc_font_size(const css_computed_style *parent,
++		const css_unit_ctx *ctx, css_fixed id)
++{
++	double parent_px = FIXTOFLT(css_unit__font_size_px(parent,
++			ctx->font_size_default, ctx->font_size_minimum,
++			ctx->viewport_height, ctx->viewport_width));
++	calc_leaf_ctx l = { ctx, parent, ctx->root_style, parent_px,
++			CALC_EXACT_CSS };
++	css_fixed px = css_unit__calc(&l, id, parent_px);
++	/* CSS Values 4 10.10: clamp to the property's range (>= 0). */
++	return px < 0 ? 0 : px;
++}
++
+ /* Exported function, documented in unit.h. */
+ css_fixed css_unit_len2px_mq(
+ 		const css_unit_ctx *ctx,
+@@ -311,6 +415,12 @@
+ 		const css_fixed length,
+ 		const css_unit unit)
+ {
++	if (unit == CSS_UNIT_CALC) {
++		/* No percentage basis here: percentages resolve to zero.
++		 * Callers that have one use css_unit_calc_*_px(). */
++		return css_unit_calc_css_px(style, ctx, length, 0);
++	}
++
+ 	css_fixed px_per_unit = css_unit__px_per_unit(
+ 			ctx->measure,
+ 			style,
+@@ -337,6 +447,12 @@
+ 		const css_fixed length,
+ 		const css_unit unit)
+ {
++	if (unit == CSS_UNIT_CALC) {
++		/* No percentage basis here: percentages resolve to zero.
++		 * Callers that have one use css_unit_calc_*_px(). */
++		return css_unit_calc_device_px(style, ctx, length, 0);
++	}
++
+ 	css_fixed px_per_unit = css_unit__px_per_unit(
+ 			ctx->measure,
+ 			style,
+--- a/libcss/src/select/unit.h
++++ b/libcss/src/select/unit.h
+@@ -33,6 +33,13 @@
+  * \param[in,out] size           The length to convert.
+  * \return CSS_OK on success, or appropriate error otherwise.
+  */
++/**
++ * fx-browser2-cssmath: resolve a font-size math function to CSS pixels.
++ * em, ex, ch and percentages refer to the parent font size.
++ */
++css_fixed css__unit_calc_font_size(const css_computed_style *parent,
++		const css_unit_ctx *ctx, css_fixed id);
++
+ css_error css_unit_compute_absolute_font_size(
+ 		const css_hint_length *ref_length,
+ 		const css_computed_style *root_style,
+--- a/libcss/src/utils/Makefile
++++ b/libcss/src/utils/Makefile
+@@ -1,4 +1,4 @@
+ # Sources
+-DIR_SOURCES := errors.c utils.c
++DIR_SOURCES := errors.c utils.c mathfn.c
+ 
+ include $(NSBUILD)/Makefile.subdir
+--- a/libcss/src/utils/mathfn.c
++++ b/libcss/src/utils/mathfn.c
+@@ -0,0 +1,247 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-cssmath: process-wide store and evaluator of CSS math
++ * function expressions.  See mathfn.h.
++ */
++
++#include <math.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include <libcss/fpmath.h>
++
++#include "utils/mathfn.h"
++
++typedef struct mathfn_expr {
++	uint32_t hash;
++	uint16_t count;
++	uint16_t flags;
++	css_mathfn_node *nodes;
++} mathfn_expr;
++
++static mathfn_expr *table;	/* index = id - 1 */
++static uint32_t table_used, table_alloc;
++static uint32_t *buckets;	/* open addressing: id or 0 */
++static uint32_t bucket_count;
++static size_t store_bytes;
++
++static uint32_t mathfn_hash(const css_mathfn_node *nodes, uint32_t count)
++{
++	/* FNV-1a over the node fields (not the struct padding). */
++	uint32_t h = 2166136261u;
++	for (uint32_t i = 0; i < count; i++) {
++		uint32_t v[3] = { nodes[i].op | (uint32_t) nodes[i].unit << 8,
++				nodes[i].argc, (uint32_t) nodes[i].value };
++		for (int k = 0; k < 3; k++) {
++			for (int b = 0; b < 4; b++) {
++				h ^= (v[k] >> (8 * b)) & 0xff;
++				h *= 16777619u;
++			}
++		}
++	}
++	return h;
++}
++
++static bool mathfn_equal(const mathfn_expr *e, const css_mathfn_node *nodes,
++		uint32_t count)
++{
++	if (e->count != count)
++		return false;
++	for (uint32_t i = 0; i < count; i++) {
++		if (e->nodes[i].op != nodes[i].op ||
++				e->nodes[i].unit != nodes[i].unit ||
++				e->nodes[i].argc != nodes[i].argc ||
++				e->nodes[i].value != nodes[i].value)
++			return false;
++	}
++	return true;
++}
++
++static bool mathfn_rehash(uint32_t size)
++{
++	uint32_t *fresh = calloc(size, sizeof(*fresh));
++	if (fresh == NULL)
++		return false;
++	for (uint32_t i = 0; i < table_used; i++) {
++		uint32_t slot = table[i].hash & (size - 1);
++		while (fresh[slot] != 0)
++			slot = (slot + 1) & (size - 1);
++		fresh[slot] = i + 1;
++	}
++	free(buckets);
++	buckets = fresh;
++	bucket_count = size;
++	return true;
++}
++
++css_error css__mathfn_intern(const css_mathfn_node *nodes, uint32_t count,
++		uint32_t flags, css_fixed *id)
++{
++	uint32_t hash, slot;
++	size_t need;
++	css_mathfn_node *copy;
++
++	if (count == 0 || count > CSS_MATHFN_MAX_NODES)
++		return CSS_INVALID;
++
++	hash = mathfn_hash(nodes, count);
++	if (bucket_count != 0) {
++		slot = hash & (bucket_count - 1);
++		while (buckets[slot] != 0) {
++			const mathfn_expr *e = &table[buckets[slot] - 1];
++			if (e->hash == hash && mathfn_equal(e, nodes, count)) {
++				*id = (css_fixed) buckets[slot];
++				return CSS_OK;
++			}
++			slot = (slot + 1) & (bucket_count - 1);
++		}
++	}
++
++	need = count * sizeof(css_mathfn_node) + sizeof(mathfn_expr) +
++			2 * sizeof(uint32_t);
++	if (table_used >= CSS_MATHFN_MAX_EXPRS ||
++			store_bytes + need > CSS_MATHFN_MAX_BYTES)
++		return CSS_NOMEM;
++
++	if (table_used == table_alloc) {
++		uint32_t size = table_alloc ? table_alloc * 2 : 64;
++		mathfn_expr *grown = realloc(table, size * sizeof(*grown));
++		if (grown == NULL)
++			return CSS_NOMEM;
++		table = grown;
++		table_alloc = size;
++	}
++	/* Keep the load factor below one half. */
++	if ((table_used + 1) * 2 > bucket_count) {
++		if (!mathfn_rehash(bucket_count ? bucket_count * 2 : 128))
++			return CSS_NOMEM;
++	}
++
++	copy = malloc(count * sizeof(*copy));
++	if (copy == NULL)
++		return CSS_NOMEM;
++	memcpy(copy, nodes, count * sizeof(*copy));
++
++	table[table_used].hash = hash;
++	table[table_used].count = (uint16_t) count;
++	table[table_used].flags = (uint16_t) flags;
++	table[table_used].nodes = copy;
++	table_used++;
++	store_bytes += need;
++
++	slot = hash & (bucket_count - 1);
++	while (buckets[slot] != 0)
++		slot = (slot + 1) & (bucket_count - 1);
++	buckets[slot] = table_used;
++
++	*id = (css_fixed) table_used;
++	return CSS_OK;
++}
++
++const css_mathfn_node *css__mathfn_get(css_fixed id, uint32_t *count,
++		uint32_t *flags)
++{
++	if (id <= 0 || (uint32_t) id > table_used)
++		return NULL;
++	if (count != NULL)
++		*count = table[id - 1].count;
++	if (flags != NULL)
++		*flags = table[id - 1].flags;
++	return table[id - 1].nodes;
++}
++
++void css__mathfn_stats(uint32_t *exprs, size_t *bytes)
++{
++	if (exprs != NULL)
++		*exprs = table_used;
++	if (bytes != NULL)
++		*bytes = store_bytes;
++}
++
++bool css__mathfn_eval(const css_mathfn_node *nodes, uint32_t count,
++		css_mathfn_leaf_px leaf, void *pw, double pct_base, double *out)
++{
++	double stack[CSS_MATHFN_MAX_NODES];
++	uint32_t sp = 0;
++
++	if (nodes == NULL || count == 0 || count > CSS_MATHFN_MAX_NODES)
++		return false;
++
++	for (uint32_t i = 0; i < count; i++) {
++		const css_mathfn_node *n = &nodes[i];
++		double a, b, v;
++
++		switch (n->op) {
++		case CSS_MATHFN_LEAF:
++			v = FIXTOFLT(n->value);
++			if (n->unit == CSS_UNIT_PCT)
++				v = v * pct_base / 100.0;
++			else
++				v = leaf(pw, (css_unit) n->unit, v);
++			stack[sp++] = v;
++			break;
++		case CSS_MATHFN_NUMBER:
++			stack[sp++] = FIXTOFLT(n->value);
++			break;
++		case CSS_MATHFN_ADD:
++		case CSS_MATHFN_SUB:
++		case CSS_MATHFN_MUL:
++		case CSS_MATHFN_DIV:
++			if (sp < 2)
++				return false;
++			b = stack[--sp];
++			a = stack[--sp];
++			if (n->op == CSS_MATHFN_ADD)
++				v = a + b;
++			else if (n->op == CSS_MATHFN_SUB)
++				v = a - b;
++			else if (n->op == CSS_MATHFN_MUL)
++				v = a * b;
++			else {
++				if (b == 0.0)
++					return false;
++				v = a / b;
++			}
++			stack[sp++] = v;
++			break;
++		case CSS_MATHFN_MIN:
++		case CSS_MATHFN_MAX:
++			if (n->argc == 0 || sp < n->argc)
++				return false;
++			v = stack[sp - n->argc];
++			for (uint32_t k = sp - n->argc + 1; k < sp; k++) {
++				if (n->op == CSS_MATHFN_MIN ? stack[k] < v :
++						stack[k] > v)
++					v = stack[k];
++			}
++			sp -= n->argc;
++			stack[sp++] = v;
++			break;
++		case CSS_MATHFN_CLAMP:
++			if (sp < 3)
++				return false;
++			b = stack[--sp];	/* max */
++			v = stack[--sp];	/* value */
++			a = stack[--sp];	/* min */
++			/* CSS Values 4 10.4: max(MIN, min(VAL, MAX)); MIN wins. */
++			if (v > b)
++				v = b;
++			if (v < a)
++				v = a;
++			stack[sp++] = v;
++			break;
++		default:
++			return false;
++		}
++		if (!isfinite(stack[sp - 1]))
++			return false;
++	}
++
++	if (sp != 1)
++		return false;
++	*out = stack[0];
++	return true;
++}
+--- a/libcss/src/utils/mathfn.h
++++ b/libcss/src/utils/mathfn.h
+@@ -0,0 +1,93 @@
++/*
++ * This file is part of LibCSS.
++ * Licensed under the MIT License,
++ *		  http://www.opensource.org/licenses/mit-license.php
++ *
++ * CiukiOS fx-browser2-cssmath: CSS Values 4 math functions (calc(), min(),
++ * max(), clamp()).  Expressions are stored once, process-wide, in postfix
++ * form; a computed length with unit CSS_UNIT_CALC carries the expression id
++ * in its value.  Leaves keep their specified unit so that font-relative and
++ * viewport-relative lengths are resolved where ordinary lengths are (at
++ * layout, against the current viewport), and percentages against the basis
++ * the layout supplies.  Design after libcss master src/select/calc.c
++ * (Daniel Silverstone, 2024), extended with the comparison functions.
++ */
++
++#ifndef css_utils_mathfn_h_
++#define css_utils_mathfn_h_
++
++#include <stdbool.h>
++#include <stddef.h>
++#include <stdint.h>
++
++#include <libcss/errors.h>
++#include <libcss/types.h>
++
++/** Postfix operation codes. */
++enum css_mathfn_op {
++	CSS_MATHFN_LEAF = 0,	/**< push value in unit */
++	CSS_MATHFN_NUMBER,	/**< push plain number */
++	CSS_MATHFN_ADD,
++	CSS_MATHFN_SUB,
++	CSS_MATHFN_MUL,
++	CSS_MATHFN_DIV,
++	CSS_MATHFN_MIN,		/**< argc operands */
++	CSS_MATHFN_MAX,		/**< argc operands */
++	CSS_MATHFN_CLAMP	/**< three operands: min, val, max */
++};
++
++typedef struct css_mathfn_node {
++	uint8_t op;
++	uint8_t unit;		/**< css_unit of a LEAF */
++	uint16_t argc;		/**< operand count of MIN/MAX */
++	css_fixed value;	/**< LEAF/NUMBER value */
++} css_mathfn_node;
++
++/** Expression flags */
++#define CSS_MATHFN_HAS_PCT 0x1	/**< contains a percentage leaf */
++#define CSS_MATHFN_HAS_REL 0x2	/**< contains a font/viewport relative leaf */
++
++/* Bounds (CSS Values 4 section 10.12 asks for bounded expansion). */
++#define CSS_MATHFN_MAX_NODES 128
++#define CSS_MATHFN_MAX_DEPTH 32
++#define CSS_MATHFN_MAX_EXPRS 16384
++#define CSS_MATHFN_MAX_BYTES (1024u * 1024u)
++
++/**
++ * Intern an expression.
++ *
++ * \param nodes  Postfix nodes
++ * \param count  Node count (1..CSS_MATHFN_MAX_NODES)
++ * \param flags  CSS_MATHFN_HAS_* flags
++ * \param id     Receives the expression id (> 0)
++ * \return CSS_OK, CSS_NOMEM when the store bounds are exhausted
++ */
++css_error css__mathfn_intern(const css_mathfn_node *nodes, uint32_t count,
++		uint32_t flags, css_fixed *id);
++
++/** Look up an interned expression; NULL for an unknown id. */
++const css_mathfn_node *css__mathfn_get(css_fixed id, uint32_t *count,
++		uint32_t *flags);
++
++/** Resolve one leaf to CSS pixels. */
++typedef double (*css_mathfn_leaf_px)(void *pw, css_unit unit, double value);
++
++/**
++ * Evaluate an expression.
++ *
++ * \param nodes     Postfix nodes
++ * \param count     Node count
++ * \param leaf      Leaf resolver (non-percentage lengths) to pixels
++ * \param pw        Resolver private word
++ * \param pct_base  Pixel basis of 100%
++ * \param out       Receives the result (pixels, or a plain number)
++ * \return true on success, false for a malformed expression or a
++ *         non-finite intermediate result
++ */
++bool css__mathfn_eval(const css_mathfn_node *nodes, uint32_t count,
++		css_mathfn_leaf_px leaf, void *pw, double pct_base, double *out);
++
++/** Store statistics, for tests and admission records. */
++void css__mathfn_stats(uint32_t *exprs, size_t *bytes);
++
++#endif
+--- a/netsurf/content/handlers/css/dump.c
++++ b/netsurf/content/handlers/css/dump.c
+@@ -115,6 +115,10 @@
+ 	case CSS_UNIT_KHZ:
+ 		fprintf(stream, "kHz");
+ 		break;
++	case CSS_UNIT_CALC:
++		/* fx-browser2-cssmath: the value is an expression id. */
++		fprintf(stream, "(calc)");
++		break;
+ 	case CSS_UNIT_CH:
+ 		fprintf(stream, "ch");
+ 		break;
+--- a/netsurf/content/handlers/css/utils.h
++++ b/netsurf/content/handlers/css/utils.h
+@@ -19,6 +19,7 @@
+ #ifndef NETSURF_CSS_UTILS_H_
+ #define NETSURF_CSS_UTILS_H_
+ 
++#include <stdbool.h>
+ #include <libcss/libcss.h>
+ 
+ #include "netsurf/css.h"
+@@ -103,4 +104,34 @@
+ 	return value;
+ }
+ 
++
++/**
++ * fx-browser2-cssmath: is a length percentage-like?
++ *
++ * True for percentages and for math functions (CSS_UNIT_CALC) that contain
++ * a percentage; both need the percentage basis of their property and are
++ * resolved with nscss_pct_toint().  Math functions without percentages
++ * resolve through css_unit_len2device_px() like any other length.
++ */
++static inline bool nscss_is_pct(css_unit unit, css_fixed value)
++{
++	return unit == CSS_UNIT_PCT || (unit == CSS_UNIT_CALC &&
++			css_unit_calc_has_percentage(value));
++}
++
++/**
++ * fx-browser2-cssmath: resolve a percentage-like length (nscss_is_pct())
++ * against a basis in device pixels.
++ */
++static inline int nscss_pct_toint(const css_computed_style *style,
++		const css_unit_ctx *unit_len_ctx, css_fixed value,
++		css_unit unit, int base)
++{
++	if (unit == CSS_UNIT_CALC) {
++		return FIXTOINT(css_unit_calc_device_px(style, unit_len_ctx,
++				value, INTTOFIX(base)));
++	}
++	return FIXTOINT(FDIV((value * base), F_100));
++}
++
+ #endif
+--- a/netsurf/content/handlers/html/box_special.c
++++ b/netsurf/content/handlers/html/box_special.c
+@@ -1216,9 +1216,9 @@
+ 	htype = css_computed_height(box->style, &value, &hunit);
+ 
+ 	if (wtype == CSS_WIDTH_SET &&
+-	    wunit != CSS_UNIT_PCT &&
++	    wunit != CSS_UNIT_PCT && wunit != CSS_UNIT_CALC &&
+ 	    htype == CSS_HEIGHT_SET &&
+-	    hunit != CSS_UNIT_PCT) {
++	    hunit != CSS_UNIT_PCT && hunit != CSS_UNIT_CALC) {
+ 		/* We know the dimensions the image will be shown at
+ 		 * before it's fetched. */
+ 		box->flags |= REPLACE_DIM;
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -241,8 +241,8 @@
+ 
+ 	css_computed_text_indent(style, &value, &unit);
+ 
+-	if (unit == CSS_UNIT_PCT) {
+-		return FPCT_OF_INT_TOINT(value, width);
++	if (nscss_is_pct(unit, value)) {
++		return nscss_pct_toint(style, unit_len_ctx, value, unit, width);
+ 	} else {
+ 		return FIXTOINT(css_unit_len2device_px(style, unit_len_ctx,
+ 				value, unit));
+@@ -412,7 +412,7 @@
+ 
+ 	/* fixed width takes priority, unless it is too narrow */
+ 	wtype = css_computed_width(table->style, &value, &unit);
+-	if (wtype == CSS_WIDTH_SET && unit != CSS_UNIT_PCT) {
++	if (wtype == CSS_WIDTH_SET && !nscss_is_pct(unit, value)) {
+ 		int width = FIXTOINT(css_unit_len2device_px(
+ 					table->style,
+ 					&content->unit_len_ctx,
+@@ -459,7 +459,7 @@
+ 	assert(b != NULL);
+ 
+ 	type = css_computed_max_width(b->style, &value, &unit);
+-	return ((type == CSS_MAX_WIDTH_SET) && (unit == CSS_UNIT_PCT));
++	return ((type == CSS_MAX_WIDTH_SET) && (nscss_is_pct(unit, value)));
+ }
+ 
+ /**
+@@ -686,7 +686,7 @@
+ 		wtype = css_computed_width(b->style, &value, &unit);
+ 		bs = css_computed_box_sizing(block->style);
+ 		if (wtype == CSS_WIDTH_SET) {
+-			if (unit == CSS_UNIT_PCT) {
++			if (nscss_is_pct(unit, value)) {
+ 				width = AUTO;
+ 			} else {
+ 				width = FIXTOINT(css_unit_len2device_px(
+@@ -1072,7 +1072,7 @@
+ 		css_unit unit = CSS_UNIT_PX;
+ 		css_fixed value = 0;
+ 
+-		if (wtype == CSS_WIDTH_SET && wunit != CSS_UNIT_PCT) {
++		if (wtype == CSS_WIDTH_SET && !nscss_is_pct(wunit, width)) {
+ 			min = max = FIXTOINT(
+ 					css_unit_len2device_px(block->style,
+ 					&content->unit_len_ctx, width, wunit));
+@@ -1081,7 +1081,7 @@
+ 		}
+ 
+ 		min_type = css_computed_min_width(block->style, &value, &unit);
+-		if (min_type == CSS_MIN_WIDTH_SET && unit != CSS_UNIT_PCT) {
++		if (min_type == CSS_MIN_WIDTH_SET && !nscss_is_pct(unit, value)) {
+ 			int val = FIXTOINT(css_unit_len2device_px(block->style,
+ 					&content->unit_len_ctx, value, unit));
+ 
+@@ -1092,7 +1092,7 @@
+ 		}
+ 
+ 		max_type = css_computed_max_width(block->style, &value, &unit);
+-		if (max_type == CSS_MAX_WIDTH_SET && unit != CSS_UNIT_PCT) {
++		if (max_type == CSS_MAX_WIDTH_SET && !nscss_is_pct(unit, value)) {
+ 			int val = FIXTOINT(css_unit_len2device_px(block->style,
+ 					&content->unit_len_ctx, value, unit));
+ 
+@@ -1103,7 +1103,7 @@
+ 		}
+ 	}
+ 
+-	if (htype == CSS_HEIGHT_SET && hunit != CSS_UNIT_PCT &&
++	if (htype == CSS_HEIGHT_SET && !nscss_is_pct(hunit, height) &&
+ 			height > INTTOFIX(0)) {
+ 		block->flags |= MAKE_HEIGHT;
+ 		block->flags |= HAS_HEIGHT;
+@@ -1732,8 +1732,8 @@
+ 	/* find specified table width, or available width if auto-width */
+ 	wtype = css_computed_width(style, &value, &unit);
+ 	if (wtype == CSS_WIDTH_SET) {
+-		if (unit == CSS_UNIT_PCT) {
+-			table_width = FPCT_OF_INT_TOINT(value, available_width);
++		if (nscss_is_pct(unit, value)) {
++			table_width = nscss_pct_toint(style, &content->unit_len_ctx, value, unit, available_width);
+ 		} else {
+ 			table_width =
+ 				FIXTOINT(css_unit_len2device_px(
+@@ -1763,7 +1763,7 @@
+ 	/* Find any table height specified within CSS/HTML */
+ 	htype = css_computed_height(style, &value, &unit);
+ 	if (htype == CSS_HEIGHT_SET) {
+-		if (unit == CSS_UNIT_PCT) {
++		if (nscss_is_pct(unit, value)) {
+ 			/* This is the minimum height for the table
+ 			 * (see 17.5.3) */
+ 			if (css_computed_position(table->style) ==
+@@ -1796,10 +1796,13 @@
+ 
+ 			if (containing_block) {
+ 				css_fixed ignored = 0;
++				css_unit cb_unit = CSS_UNIT_PX;
+ 
++				/* fx-browser2-cssmath: keep the table's own
++				 * unit; nscss_pct_toint() needs it below. */
+ 				htype = css_computed_height(
+ 						containing_block->style,
+-						&ignored, &unit);
++						&ignored, &cb_unit);
+ 			}
+ 
+ 			if (containing_block &&
+@@ -1810,7 +1813,7 @@
+ 				/* Table is absolutely positioned or its
+ 				 * containing block has a valid specified
+ 				 * height. (CSS 2.1 Section 10.5) */
+-				min_height = FPCT_OF_INT_TOINT(value,
++				min_height = nscss_pct_toint(style, &content->unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 			}
+ 		} else {
+@@ -2007,7 +2010,7 @@
+ 			int row_height = 0;
+ 
+ 			htype = css_computed_height(row->style, &value, &unit);
+-			if (htype == CSS_HEIGHT_SET && unit != CSS_UNIT_PCT) {
++			if (htype == CSS_HEIGHT_SET && !nscss_is_pct(unit, value)) {
+ 				row_height = FIXTOINT(css_unit_len2device_px(
+ 						row->style,
+ 						&content->unit_len_ctx,
+@@ -2044,7 +2047,7 @@
+ 						&value, &unit);
+ 
+ 				if (htype == CSS_HEIGHT_SET &&
+-						unit != CSS_UNIT_PCT) {
++						!nscss_is_pct(unit, value)) {
+ 					/* some sites use height="1" or similar
+ 					 * to attempt to make cells as small as
+ 					 * possible, so treat it as a minimum */
+@@ -2245,7 +2248,7 @@
+ 		/* max-height */
+ 		if (css_computed_max_height(box->style, &value, &unit) ==
+ 				CSS_MAX_HEIGHT_SET) {
+-			if (unit == CSS_UNIT_PCT) {
++			if (nscss_is_pct(unit, value)) {
+ 				if (containing_block &&
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(box->style) ==
+@@ -2255,7 +2258,7 @@
+ 					 * containing block has a valid
+ 					 * specified height. (CSS 2.1
+ 					 * Section 10.5) */
+-					h = FPCT_OF_INT_TOINT(value,
++					h = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 					if (h < box->height) {
+ 						box->height = h;
+@@ -2276,7 +2279,7 @@
+ 		/* min-height */
+ 		if (ns_computed_min_height(box->style, &value, &unit) ==
+ 				CSS_MIN_HEIGHT_SET) {
+-			if (unit == CSS_UNIT_PCT) {
++			if (nscss_is_pct(unit, value)) {
+ 				if (containing_block &&
+ 					containing_block->height != AUTO &&
+ 					(css_computed_position(box->style) ==
+@@ -2286,7 +2289,7 @@
+ 					 * containing block has a valid
+ 					 * specified height. (CSS 2.1
+ 					 * Section 10.5) */
+-					h = FPCT_OF_INT_TOINT(value,
++					h = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 					if (h > box->height) {
+ 						box->height = h;
+@@ -4541,8 +4544,8 @@
+ 	/* left */
+ 	type = css_computed_left(box->style, &value, &unit);
+ 	if (type == CSS_LEFT_SET) {
+-		if (unit == CSS_UNIT_PCT) {
+-			*left = FPCT_OF_INT_TOINT(value,
++		if (nscss_is_pct(unit, value)) {
++			*left = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->width);
+ 		} else {
+ 			*left = FIXTOINT(css_unit_len2device_px(
+@@ -4556,8 +4559,8 @@
+ 	/* right */
+ 	type = css_computed_right(box->style, &value, &unit);
+ 	if (type == CSS_RIGHT_SET) {
+-		if (unit == CSS_UNIT_PCT) {
+-			*right = FPCT_OF_INT_TOINT(value,
++		if (nscss_is_pct(unit, value)) {
++			*right = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->width);
+ 		} else {
+ 			*right = FIXTOINT(css_unit_len2device_px(
+@@ -4571,8 +4574,8 @@
+ 	/* top */
+ 	type = css_computed_top(box->style, &value, &unit);
+ 	if (type == CSS_TOP_SET) {
+-		if (unit == CSS_UNIT_PCT) {
+-			*top = FPCT_OF_INT_TOINT(value,
++		if (nscss_is_pct(unit, value)) {
++			*top = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->height);
+ 		} else {
+ 			*top = FIXTOINT(css_unit_len2device_px(
+@@ -4586,8 +4589,8 @@
+ 	/* bottom */
+ 	type = css_computed_bottom(box->style, &value, &unit);
+ 	if (type == CSS_BOTTOM_SET) {
+-		if (unit == CSS_UNIT_PCT) {
+-			*bottom = FPCT_OF_INT_TOINT(value,
++		if (nscss_is_pct(unit, value)) {
++			*bottom = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->height);
+ 		} else {
+ 			*bottom = FIXTOINT(css_unit_len2device_px(
+--- a/netsurf/content/handlers/html/layout_flex.c
++++ b/netsurf/content/handlers/html/layout_flex.c
+@@ -275,10 +275,10 @@
+ 			b, delta_outer_main);
+ 
+ 	if (item->basis == CSS_FLEX_BASIS_SET) {
+-		if (item->basis_unit == CSS_UNIT_PCT) {
+-			item->base_size = FPCT_OF_INT_TOINT(
+-					item->basis_length,
+-					available_width);
++		if (nscss_is_pct(item->basis_unit, item->basis_length)) {
++			item->base_size = nscss_pct_toint(b->style,
++					ctx->unit_len_ctx, item->basis_length,
++					item->basis_unit, available_width);
+ 		} else {
+ 			item->base_size = FIXTOINT(css_unit_len2device_px(
+ 					b->style, ctx->unit_len_ctx,
+@@ -1066,7 +1066,14 @@
+ {
+ 	int64_t pixels;
+ 	if (length <= 0) return 0;
+-	if (unit == CSS_UNIT_PCT) {
++	if (unit == CSS_UNIT_CALC) {
++		/* fx-browser2-cssmath: an indefinite axis resolves the
++		 * percentage part to zero. */
++		int base = dimension == AUTO || dimension == UNKNOWN_WIDTH ?
++				0 : dimension;
++		pixels = FIXTOINT(css_unit_calc_device_px(ctx->flex->style,
++				ctx->unit_len_ctx, length, INTTOFIX(base)));
++	} else if (unit == CSS_UNIT_PCT) {
+ 		pixels = dimension == AUTO || dimension == UNKNOWN_WIDTH ? 0 :
+ 				(int64_t)length * dimension / (100 * (1 << CSS_RADIX_POINT));
+ 	} else {
+--- a/netsurf/content/handlers/html/layout_internal.h
++++ b/netsurf/content/handlers/html/layout_internal.h
+@@ -24,6 +24,8 @@
+ #ifndef NETSURF_HTML_LAYOUT_INTERNAL_H
+ #define NETSURF_HTML_LAYOUT_INTERNAL_H
+ 
++#include "css/utils.h" /* fx-browser2-cssmath: nscss_is_pct() */
++
+ #define AUTO INT_MIN
+ 
+ /* Fixed point percentage (a) of an integer (b), to an integer */
+@@ -337,6 +339,9 @@
+ 			if (unit == CSS_UNIT_PCT) {
+ 				*frac += FIXTOFLT(FDIV(value, F_100));
+ 			} else {
++				/* fx-browser2-cssmath: a math function with a
++				 * percentage contributes its length part here
++				 * (percentages resolve to zero). */
+ 				*fixed += FIXTOINT(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+@@ -361,6 +366,7 @@
+ 		if (unit == CSS_UNIT_PCT) {
+ 			*frac += FIXTOFLT(FDIV(value, F_100));
+ 		} else {
++			/* fx-browser2-cssmath: see margin above. */
+ 			*fixed += FIXTOINT(css_unit_len2device_px(
+ 					style, unit_len_ctx,
+ 					value, unit));
+@@ -457,9 +463,8 @@
+ 		wtype = css_computed_width(style, &value, &unit);
+ 
+ 		if (wtype == CSS_WIDTH_SET) {
+-			if (unit == CSS_UNIT_PCT) {
+-				*width = FPCT_OF_INT_TOINT(
+-						value, available_width);
++			if (nscss_is_pct(unit, value)) {
++				*width = nscss_pct_toint(style, unit_len_ctx, value, unit, available_width);
+ 			} else {
+ 				*width = FIXTOINT(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+@@ -483,7 +488,7 @@
+ 		htype = css_computed_height(style, &value, &unit);
+ 
+ 		if (htype == CSS_HEIGHT_SET) {
+-			if (unit == CSS_UNIT_PCT) {
++			if (nscss_is_pct(unit, value)) {
+ 				enum css_height_e cbhtype;
+ 
+ 				if (css_computed_position(box->style) ==
+@@ -535,14 +540,14 @@
+ 					 * containing block has a valid
+ 					 * specified height.
+ 					 * (CSS 2.1 Section 10.5) */
+-					*height = FPCT_OF_INT_TOINT(value,
++					*height = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						containing_block->height);
+ 				} else if ((!box->parent ||
+ 						!box->parent->parent) &&
+ 						viewport_height >= 0) {
+ 					/* If root element or it's child
+ 					 * (HTML or BODY) */
+-					*height = FPCT_OF_INT_TOINT(value,
++					*height = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 							viewport_height);
+ 				} else {
+ 					/* precentage height not permissible
+@@ -572,8 +577,8 @@
+ 		type = css_computed_max_width(style, &value, &unit);
+ 
+ 		if (type == CSS_MAX_WIDTH_SET) {
+-			if (unit == CSS_UNIT_PCT) {
+-				*max_width = FPCT_OF_INT_TOINT(value,
++			if (nscss_is_pct(unit, value)) {
++				*max_width = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+ 				*max_width = FIXTOINT(css_unit_len2device_px(
+@@ -599,8 +604,8 @@
+ 		type = ns_computed_min_width(style, &value, &unit);
+ 
+ 		if (type == CSS_MIN_WIDTH_SET) {
+-			if (unit == CSS_UNIT_PCT) {
+-				*min_width = FPCT_OF_INT_TOINT(value,
++			if (nscss_is_pct(unit, value)) {
++				*min_width = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+ 				*min_width = FIXTOINT(css_unit_len2device_px(
+@@ -626,7 +631,7 @@
+ 		type = css_computed_max_height(style, &value, &unit);
+ 
+ 		if (type == CSS_MAX_HEIGHT_SET) {
+-			if (unit == CSS_UNIT_PCT) {
++			if (nscss_is_pct(unit, value)) {
+ 				/* TODO: handle percentage */
+ 				*max_height = -1;
+ 			} else {
+@@ -648,7 +653,7 @@
+ 		type = ns_computed_min_height(style, &value, &unit);
+ 
+ 		if (type == CSS_MIN_HEIGHT_SET) {
+-			if (unit == CSS_UNIT_PCT) {
++			if (nscss_is_pct(unit, value)) {
+ 				/* TODO: handle percentage */
+ 				*min_height = 0;
+ 			} else {
+@@ -671,8 +676,8 @@
+ 			type = margin_funcs[i](style, &value, &unit);
+ 
+ 			if (type == CSS_MARGIN_SET) {
+-				if (unit == CSS_UNIT_PCT) {
+-					margin[i] = FPCT_OF_INT_TOINT(value,
++				if (nscss_is_pct(unit, value)) {
++					margin[i] = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 							available_width);
+ 				} else {
+ 					margin[i] = FIXTOINT(css_unit_len2device_px(
+@@ -690,8 +695,8 @@
+ 
+ 			padding_funcs[i](style, &value, &unit);
+ 
+-			if (unit == CSS_UNIT_PCT) {
+-				padding[i] = FPCT_OF_INT_TOINT(value,
++			if (nscss_is_pct(unit, value)) {
++				padding[i] = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+ 				padding[i] = FIXTOINT(css_unit_len2device_px(

@@ -1,0 +1,383 @@
+# CiukiOS sshshell: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS sshshell\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: %s: %s\n"
+msgstr "ciuki-areatest: %s: %s\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: manifest: %s\n"
+msgstr "ciuki-areatest: manifesto: %s\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: unknown option %s\n"
+msgstr "ciuki-areatest: opzione sconosciuta %s\n"
+
+#: apps/sshd/shell/areatest.c
+msgid "ciuki-areatest: invalid only= list (letters, digits, . _ - and commas)\n"
+msgstr "ciuki-areatest: elenco only= non valido (lettere, cifre, . _ - e virgole)\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: self-test %s is still running (pid %u); `ciuki-areatest cancel` stops it\n"
+msgstr "ciuki-areatest: l'autotest %s è ancora in esecuzione (pid %u); `ciuki-areatest cancel` lo interrompe\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: self-test request %s is still pending; `ciuki-areatest cancel` withdraws it\n"
+msgstr "ciuki-areatest: la richiesta di autotest %s è ancora in attesa; `ciuki-areatest cancel` la ritira\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: request %s refused: self-test %s is running\n"
+msgstr "ciuki-areatest: richiesta %s rifiutata: è in esecuzione l'autotest %s\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: the desktop could not start self-test %s\n"
+msgstr "ciuki-areatest: il desktop non ha potuto avviare l'autotest %s\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "Self-test %s started (%s).\n"
+msgstr "Autotest %s avviato (%s).\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "Self-test requested (id %s). The desktop starts it within a few seconds if trial.cfg has ssh=1.\n"
+msgstr "Autotest richiesto (id %s). Il desktop lo avvia entro pochi secondi se trial.cfg contiene ssh=1.\n"
+
+#: apps/sshd/shell/areatest.c
+msgid "ciuki-areatest: no pending or running self-test\n"
+msgstr "ciuki-areatest: nessun autotest in attesa o in esecuzione\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: invalid request id %s\n"
+msgstr "ciuki-areatest: identificativo di richiesta non valido %s\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: self-test %s is neither pending nor running\n"
+msgstr "ciuki-areatest: l'autotest %s non è né in attesa né in esecuzione\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "Self-test request %s withdrawn.\n"
+msgstr "Richiesta di autotest %s ritirata.\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "Self-test %s stopped (%s).\n"
+msgstr "Autotest %s interrotto (%s).\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "Cancel of self-test %s requested; it stops after its current step.\n"
+msgstr "Annullamento dell'autotest %s richiesto; si ferma dopo il passo in corso.\n"
+
+#: apps/sshd/shell/areatest.c
+msgid "ciuki-areatest: no report yet\n"
+msgstr "ciuki-areatest: ancora nessun rapporto\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: self-test %s %s\n"
+msgstr "ciuki-areatest: autotest %s %s\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: no complete report after %u s\n"
+msgstr "ciuki-areatest: nessun rapporto completo dopo %u s\n"
+
+#: apps/sshd/shell/areatest.c
+msgid "ciuki-areatest: the report has no valid header\n"
+msgstr "ciuki-areatest: il rapporto non ha un'intestazione valida\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "ciuki-areatest: BOOT.LOG unreadable (%s); log predicates not evaluated\n"
+msgstr "ciuki-areatest: BOOT.LOG illeggibile (%s); controlli sul registro non valutati\n"
+
+#: apps/sshd/shell/areatest.c
+#, c-format
+msgid "Report: %s (scp it from %s)\n"
+msgstr "Rapporto: %s (copiarlo con scp da %s)\n"
+
+#: apps/sshd/shell/areatest.c
+msgid "usage: ciuki-areatest start [only=<prefixes>] [standby] | wait [seconds] | shots [seconds] | report | run [...] | status | cancel [id]\n"
+msgstr "uso: ciuki-areatest start [only=<prefissi>] [standby] | wait [secondi] | shots [secondi] | report | run [...] | status | cancel [id]\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "CiukiOS remote session commands\n  whoami                    the account and its authority\n  ciuki-status              image/build identity, installed identity, uptime, network\n  ciuki-logs [list|boot|boot1|boot2|ssh|<name>]   BOOT*.LOG and the system logs\n  ciuki-update <args>       the CiukiOS Update command (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <program> [args]  start an installed command or program and relay\n                            its console (Ctrl-C stops it)\n  ciuki-run --list          the tools and programs; ciuki-ps lists the running processes\n  ciuki-ps --wait|--blocked the kernel's task-state dump (every task, or the blocked ones)\n  ciuki-stop <pid|name>     end a process\n  ciuki-screenshot <file>   save the panel as a 24-bit BMP\n  ciuki-areatest run|start|wait|report|status|shots|cancel   the area self-test (trial machines;\n                            report and screenshots in Documents > SelfTest)\n  reboot (ciuki-reboot)     restart the machine now  shutdown   power off now\nEvery other command is the CiukiOS command prompt's (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\nSYSTEMINFO, TZUTIL, REG, ...; command /? for its help); exit ends the session.\nThe session runs under your administrator account: the kernel refuses SECRET system paths and\nwrites to SEALED ones, as at the console (system files change only through ciuki-update).\nscp and ciuki-screenshot read and write wherever your account may (C:\\ as C$), protected paths excepted.\nNo network access in a remote session (sockets and network paths need a console session; beta).\n"
+msgstr "Comandi della sessione remota di CiukiOS\n  whoami                    l'account e la sua autorità\n  ciuki-status              identità di immagine e build, identità installata, tempo di attività, rete\n  ciuki-logs [list|boot|boot1|boot2|ssh|<nome>]   BOOT*.LOG e i log di sistema\n  ciuki-update <argomenti>  il comando di CiukiOS Update (stage|status|confirm|cancel|rollback|trial)\n  ciuki-run <programma> [argomenti]  avvia un comando o programma installato e ne\n                            inoltra la console (Ctrl-C lo arresta)\n  ciuki-run --list          gli strumenti e i programmi; ciuki-ps elenca i processi in esecuzione\n  ciuki-ps --wait|--blocked il dump dello stato dei task del kernel (tutti i task o quelli bloccati)\n  ciuki-stop <pid|nome>     termina un processo\n  ciuki-screenshot <file>   salva lo schermo come BMP a 24 bit\n  ciuki-areatest run|start|wait|report|status|shots|cancel   l'autotest per aree (macchine di prova;\n                            rapporto e schermate in Documenti > SelfTest)\n  reboot (ciuki-reboot)     riavvia subito la macchina  shutdown   la spegne subito\nOgni altro comando è del prompt dei comandi di CiukiOS (HELP, DIR, COPY, TASKLIST, SHUTDOWN /R /T 60,\nSYSTEMINFO, TZUTIL, REG, ...; comando /? per la relativa guida); exit chiude la sessione.\nLa sessione viene eseguita con il proprio account di amministratore: il kernel rifiuta i percorsi di\nsistema SECRET e le scritture su quelli SEALED, come alla console (i file di sistema cambiano solo con ciuki-update).\nscp e ciuki-screenshot leggono e scrivono ovunque l'account possa farlo (C:\\ come C$), tranne i percorsi protetti.\nNessun accesso alla rete in una sessione remota (socket e percorsi di rete richiedono una sessione alla console; beta).\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: %s: protected system path (use ciuki-update for system files, ciuki-logs for logs)\n"
+msgstr "%s: %s: percorso di sistema protetto (usare ciuki-update per i file di sistema, ciuki-logs per i registri)\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "dir: %s: %s\n"
+msgstr "dir: %s: %s\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%u entry\n"
+msgid_plural "%u entries\n"
+msgstr[0] "%u voce\n"
+msgstr[1] "%u voci\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "type: %s: %s\n"
+msgstr "type: %s: %s\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "type: %s: binary file (use scp)\n"
+msgstr "type: %s: file binario (usare scp)\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: administrator account required\n"
+msgstr "%s: è richiesto un account amministratore\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "scp: refused: %s\n"
+msgstr "scp: operazione rifiutata: %s\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "invalid path (.. or no home folder)"
+msgstr "percorso non valido (.. o nessuna cartella personale)"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: requested\n"
+msgstr "%s: operazione richiesta\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s: argument %d refused (\\, : or ..)\n"
+msgstr "%s: argomento %d rifiutato (\\, : o ..)\n"
+
+#: apps/sshd/shell/builtins.c
+#, c-format
+msgid "%s (%s) from %s\n"
+msgstr "%s (%s) da %s\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "administrator"
+msgstr "amministratore"
+
+#: apps/sshd/shell/builtins.c
+msgid "standard account"
+msgstr "account standard"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: type <file>\n"
+msgstr "Sintassi: type <file>\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "cd: the remote shell has no working folder; use full paths\n"
+msgstr "cd: la shell remota non ha una cartella di lavoro; usare percorsi completi\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: ciuki-screenshot <file.bmp>\n"
+msgstr "Sintassi: ciuki-screenshot <file.bmp>\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: ciuki-stop <pid|name>\n"
+msgstr "Sintassi: ciuki-stop <pid|nome>\n"
+
+#: apps/sshd/shell/builtins.c
+msgid "usage: ciuki-run <program> [args] | ciuki-run --list\n"
+msgstr "Sintassi: ciuki-run <programma> [argomenti] | ciuki-run --list\n"
+
+#: apps/sshd/shell/logs.c
+#, c-format
+msgid "ciuki-logs: %s: %s\n"
+msgstr "ciuki-logs: %s: %s\n"
+
+#: apps/sshd/shell/logs.c
+#, c-format
+msgid "ciuki-logs: list: %s\n"
+msgstr "ciuki-logs: list: %s\n"
+
+#: apps/sshd/shell/logs.c
+msgid "ciuki-logs: a log name as `ciuki-logs list` prints it\n"
+msgstr "ciuki-logs: specificare un nome di registro come lo mostra `ciuki-logs list`\n"
+
+#: apps/sshd/shell/main.c
+msgid "ciuki-shell: too many arguments\n"
+msgstr "ciuki-shell: troppi argomenti\n"
+
+#: apps/sshd/shell/main.c
+msgid "ciuki-shell: must run under the authenticated administrator's credential\n"
+msgstr "ciuki-shell: deve essere eseguita con le credenziali dell'amministratore autenticato\n"
+
+#: apps/sshd/shell/main.c
+msgid "ciuki-shell: administrator account required\n"
+msgstr "ciuki-shell: è richiesto un account amministratore\n"
+
+#: apps/sshd/shell/main.c
+#, c-format
+msgid "CiukiOS remote shell. Administrator account %s. Type help for the commands.\n"
+msgstr "Shell remota di CiukiOS. Account amministratore %s. Digitare help per l'elenco dei comandi.\n"
+
+#: apps/sshd/shell/paths.c
+msgid "argument with \\, : or .."
+msgstr "argomento contenente \\, : o .."
+
+#: apps/sshd/shell/paths.c
+msgid "one path only"
+msgstr "un solo percorso consentito"
+
+#: apps/sshd/shell/paths.c
+msgid "option not allowed"
+msgstr "opzione non consentita"
+
+#: apps/sshd/shell/paths.c
+msgid "scp needs -t or -f and a path"
+msgstr "scp richiede -t o -f e un percorso"
+
+#: apps/sshd/shell/paths.c
+msgid "protected destination"
+msgstr "destinazione protetta"
+
+#: apps/sshd/shell/paths.c
+msgid "protected source"
+msgstr "origine protetta"
+
+#: apps/sshd/shell/run.c
+msgid "no such installed command or program"
+msgstr "comando o programma installato inesistente"
+
+#: apps/sshd/shell/run.c
+msgid "invalid program name"
+msgstr "nome di programma non valido"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "%s opens a window: it takes at most one file argument.\n"
+msgstr "%s apre una finestra: accetta al massimo un argomento file.\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "%s: cannot start: %s\n"
+msgstr "%s: impossibile avviare il programma: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "%s: pipe: %s\n"
+msgstr "%s: pipe: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "[%s started, pid %d; Ctrl-C ends it]\n"
+msgstr "[%s avviato, pid %d; Ctrl-C lo termina]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "[%s ended: exit %d]\n"
+msgstr "[%s terminato: uscita %d]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "[%s ended: signal %d]\n"
+msgstr "[%s terminato: segnale %d]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-ps: %s\n"
+msgstr "ciuki-ps: %s\n"
+
+#: apps/sshd/shell/run.c
+msgid "usage: ciuki-ps [--wait | --blocked]\n"
+msgstr "Sintassi: ciuki-ps [--wait | --blocked]\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-ps: %u tasks, %u in a dependent wait; %u hung-task and %u desktop-stall reports this boot; %s\n"
+msgstr "ciuki-ps: %u task, %u in attesa di un altro; %u segnalazioni di task bloccati e %u di desktop fermo in questo avvio; %s\n"
+
+#: apps/sshd/shell/run.c
+msgid "also written to the system logs"
+msgstr "scritto anche nei log di sistema"
+
+#: apps/sshd/shell/run.c
+msgid "not logged (one logged dump every 5 seconds)"
+msgstr "non registrato (un dump registrato ogni 5 secondi)"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-ps: the dump was cut short (%u of %u bytes)\n"
+msgstr "ciuki-ps: il dump è stato troncato (%u di %u byte)\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: %s\n"
+msgstr "ciuki-stop: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: no process named %s\n"
+msgstr "ciuki-stop: nessun processo di nome %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: pid %lu is a SYSTEM process or its credential is unknown; refused\n"
+msgstr "ciuki-stop: il pid %lu è un processo SYSTEM o le sue credenziali sono sconosciute; operazione rifiutata\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: pid %lu: %s\n"
+msgstr "ciuki-stop: pid %lu: %s\n"
+
+#: apps/sshd/shell/run.c
+#, c-format
+msgid "ciuki-stop: SIGTERM sent to pid %lu\n"
+msgstr "ciuki-stop: SIGTERM inviato al pid %lu\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "%s: capture query: %s\n"
+msgstr "%s: richiesta di acquisizione: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "%s: no panel\n"
+msgstr "%s: nessun pannello disponibile\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "%s: out of memory\n"
+msgstr "%s: memoria insufficiente\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "%s: capture: %s\n"
+msgstr "%s: acquisizione: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: write %s: %s\n"
+msgstr "ciuki-screenshot: scrittura di %s: %s\n"
+
+#: apps/sshd/shell/screenshot.c
+#, c-format
+msgid "ciuki-screenshot: %s (%ux%u, %u bytes)\n"
+msgstr "ciuki-screenshot: %s (%ux%u, %u byte)\n"

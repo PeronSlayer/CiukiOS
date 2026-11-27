@@ -14,6 +14,7 @@ struct fake {
     uint8_t pixels[32*160], expected[32*160], cursor[4096];
     struct entry trace[256];
     unsigned count, reads, launches, drains, pauses, step;
+    unsigned vsync_after, vsync_reads; /* fx-deskaccel: GEN_INT_STATUS model */
     uint64_t clock;
     bool valid, busy, cache_busy, dead, wedge, disable_fail, stale_on_pause;
     struct fb_device fb, ref;
@@ -27,6 +28,7 @@ static uint32_t read_mmio(void *ctx, unsigned reg)
     if (m->dead) return UINT32_MAX;
     if (reg==0x1740) return m->busy ? 0x80000000u : 64;
     if (reg==0x184) return m->cache_busy ? 0x80000000u : 0;
+    if (reg==0x44 && m->vsync_after && ++m->vsync_reads>=m->vsync_after) m->regs[0x44/4]|=4u;
     return m->regs[reg/4];
 }
 static void execute(struct fake *m, unsigned width, unsigned height)
@@ -61,6 +63,7 @@ static void write_mmio(void *ctx, unsigned reg, uint32_t value)
     CHECK(m->count<256);
     m->trace[m->count++]=(struct entry){reg,value};
     if (reg==0x50 && m->disable_fail) value|=1u<<16;
+    if (reg==0x44) { m->regs[0x44/4]&=~(value&4u); m->vsync_reads=0; return; } /* write 1 to acknowledge */
     m->regs[reg/4]=value;
     if (reg==0x1598) execute(m,value>>16,value&0xffff);
     if (reg==0x143c) execute(m,value&0xffff,value>>16);
@@ -271,9 +274,76 @@ static void rgb555(void)
     CHECK(!r128_invert(&rgb,&r)); equal_pixels();
     tests++;
 }
+static int dma_fence(void *ctx) { return *(int *)ctx; }
+static void cce_retention(void) {
+    fixture(32,true);int pending=-EBUSY;
+    engine.dma_idle=dma_fence;engine.dma_context=&pending;
+    CHECK(engine.ops.sync(&engine)==-EBUSY && engine.quarantined && !engine.cpu_safe);
+    CHECK(engine.ops.stop(&engine)==-EBUSY && !engine.cpu_safe);
+    pending=0;CHECK(!engine.ops.sync(&engine) && engine.cpu_safe);
+    CHECK(!engine.ops.stop(&engine));tests++;
+}
+/* fx-deskaccel: R128WaitForVerticalSync (xf86-video-r128 6.12.1): acknowledge
+ * then poll GEN_INT_STATUS bit 2; bounded; dead registers quarantine. */
+static void vblank(void)
+{
+    fixture(32,true);
+    CHECK(engine.ops.wait_vblank);
+    f.regs[0x44/4]=4u; f.vsync_after=5;
+    CHECK(!engine.ops.wait_vblank(&engine));
+    trace(0,R128_GEN_INT_STATUS,R128_VSYNC_INT_AK);
+    CHECK(f.count==1 && f.vsync_reads==5 && (f.regs[0x44/4]&4u) && !f.launches);
+    /* Never signalled: the wait ends by time, upstream's silent fall-out. */
+    f.count=0; f.vsync_after=0; f.regs[0x44/4]=0; f.step=1000;
+    engine.pause=pause_mmio; engine.pause_arg=&f; f.pauses=0;
+    CHECK(!engine.ops.wait_vblank(&engine) && engine.active && !engine.quarantined);
+    CHECK(f.pauses>0 && f.clock>=R128_VBLANK_US);
+    /* A dead register file is a fault, as every engine access. */
+    f.dead=true;
+    CHECK(engine.ops.wait_vblank(&engine)==-EIO && engine.quarantined);
+    CHECK(engine.ops.wait_vblank(&engine)==-EOPNOTSUPP);
+    tests++;
+}
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): the panic path's display
+ * start with a Mesa client's planes on the CRTC (r128_cce_flip): register
+ * writes only, the CCE stopped first (r128_do_cce_stop), then the scanout
+ * r128_engine_init qualified (CRTC_OFFSET_CNTL 0, CRTC_OFFSET 0). */
+static void panic_home(void)
+{
+    fixture(32,true);
+    CHECK(engine.ops.panic_home && !engine.ops.flip);
+    f.regs[0x7fc/4]=1u<<30; f.regs[0x704/4]=0x80000000u; f.regs[0x224/4]=0x22f000u; f.regs[0x228/4]=1u<<16;
+    unsigned drains=f.drains; f.count=0;
+    engine.ops.panic_home(&engine);
+    CHECK(f.count==4); trace(0,0x7fc,0); trace(1,0x704,1u<<27); trace(2,0x228,0); trace(3,0x224,0);
+    CHECK(f.drains==drains);
+    tests++;
+}
+/* fx-legacydrm round 5 (mesa-drm-port.md L.11): accel_ops.power. Suspend
+ * idles the engine (no Mesa owner linked here: nothing else); resume after
+ * the firmware restored the mode runs r128_engine_init again: the scanout
+ * proof, the 2D defaults, the cursor hidden for the desktop to set again. */
+static void power_cycle(void)
+{
+    fixture(32,true);
+    CHECK(engine.ops.power);
+    f.count=0;
+    CHECK(!engine.ops.power(&engine,false));
+    engine.cursor_loaded=true;
+    f.regs[0x16e4/4]=0;   /* DEFAULT_PITCH lost in the power cycle */
+    f.count=0;
+    CHECK(!engine.ops.power(&engine,true) && engine.active && !engine.quarantined && !engine.cursor_loaded);
+    CHECK(f.regs[0x16e4/4]==f.fb.pitch/32); /* 8-pixel units at 32 bpp */
+    /* A restored CRTC the 2D owner cannot prove (a moved scanout) fails
+     * the resume; fbdev then quarantines the accelerator. */
+    f.regs[0x224/4]=0x1000;
+    CHECK(engine.ops.power(&engine,true)==-EOPNOTSUPP);
+    tests++;
+}
 int main(void)
 {
-    commands(16); commands(32); refusals(); cursors(16); cursors(32); timeouts(); scanout_refusal(); rgb555();
+    commands(16); commands(32); refusals(); cursors(16); cursors(32); timeouts(); scanout_refusal(); rgb555(); cce_retention(); vblank();
+    panic_home(); power_cycle();
     printf("rage128 engine: %u groups passed\n",tests);
     return 0;
 }

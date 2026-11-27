@@ -2,7 +2,41 @@
  * All security decisions, copying, channels and lifecycle are production C.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define CIUKI_DESKTOP_HOST_MAIN security_unused_desktop_main
+#define CIUKI_HOST_KLOG
 #include "../proc/desktop_test.c"
+#include <stdarg.h>
+static unsigned critical_role_records;
+static char critical_role_record[256];
+static unsigned remote_records;
+static char remote_record[256];
+static unsigned bridge_records;
+static char bridge_record[256];
+static unsigned reclaim_records;   /* fx-sshfix: "slot reclaimed for a new logon" */
+static unsigned power_records;     /* fx-sshfix round 2: "[power] system ..." */
+static char power_record[256];
+void klog(const char *format, ...)
+{
+    if (strstr(format,"slot reclaimed for a new logon")) reclaim_records++;
+    if (!strncmp(format,"[power] system",14)) {
+        va_list args;va_start(args,format);
+        vsnprintf(power_record,sizeof(power_record),format,args);
+        va_end(args);power_records++;return;
+    }
+    if (!strncmp(format,"[security] console bridge refused",33)) { /* fx-sshcmd */
+        va_list args;va_start(args,format);
+        vsnprintf(bridge_record,sizeof(bridge_record),format,args);
+        va_end(args);bridge_records++;return;
+    }
+    if (!strncmp(format,"[security] remote session",25)) { /* fx-ota ssh audit */
+        va_list args;va_start(args,format);
+        vsnprintf(remote_record,sizeof(remote_record),format,args);
+        va_end(args);remote_records++;return;
+    }
+    if (strncmp(format,"[security] critical-role ",25)) return;
+    va_list args;va_start(args,format);
+    vsnprintf(critical_role_record,sizeof(critical_role_record),format,args);
+    va_end(args);critical_role_records++;
+}
 #ifdef CIUKI_ACCOUNTS_LINK_ADAPTER
 #include "adapter.h"
 #include "accounts_link.h"
@@ -141,6 +175,11 @@ static void test_security_records(struct proc_thread *system)
     a=security_args(1);a.version=2;CHECK(invoke(system,&a)==-EOPNOTSUPP);
     a=security_args(1);a.size=63;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(15);CHECK(invoke(system,&a)==-EINVAL);
+    a=security_args(16);CHECK(invoke(system,&a)==-EPERM); /* fx-ota ssh: SSH service lineage only */
+    a=security_args(19);CHECK(invoke(system,&a)==-EPERM); /* fx-sshcmd: REMOTE_SESSION_CREATE, SSH service only */
+    a=security_args(20);CHECK(invoke(system,&a)==-EINVAL); /* END without a session */
+    a=security_args(21);CHECK(invoke(system,&a)==-EINVAL); /* QUERY without its 128-byte record */
+    a=security_args(22);CHECK(invoke(system,&a)==-EINVAL); /* 17/18: registry cache (fx-hlmode); 22 is the first unassigned operation */
     a=security_args(1);a.flags=1;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.output_address++;CHECK(invoke(system,&a)==-EINVAL);
     a=security_args(1);a.output_address=SEC_ARGS;CHECK(invoke(system,&a)==-EINVAL);
@@ -434,7 +473,10 @@ static void test_security_retention(struct proc_thread *system)
         retire(ids[i]);CHECK(!security_subject_live(held[i]));
     }
     struct ciuki_credential c=standard(1200);struct ciuki_security_profile profile=profile_for(c.uid);uint32_t id;
-    CHECK(security_session_create(&c,&profile,&id)==-EAGAIN);
+    /* fx-sessionr3 admission (user-security-kernel.md, forced session end
+     * item 5): no free slot because ordinary holders still reference DEAD
+     * records answers EBUSY (LOGON retries); ENOSPC is only for leftovers. */
+    CHECK(security_session_create(&c,&profile,&id)==-EBUSY);
     for (unsigned i=0;i<4;i++) security_subject_put(held[i]);
     CHECK(!security_session_create(&c,&profile,&id) && id>ids[3]);
     struct process *reserved;CHECK(!proc_prepare(system->process,&reserved));CHECK(!security_session_attach(reserved,id));
@@ -588,7 +630,7 @@ static void test_amendment_environment(struct proc_thread *logon)
     struct credential_copy *copy=kzalloc(sizeof(*copy)); CHECK(copy);
     struct proc_strings *strings=proc_strings_new(); CHECK(strings);
     committed_timezone_error=0; committed_timezone="CET-1CEST,M3.5.0,M10.5.0/3";
-    CHECK(!credential_environment(&strings,copy,&profile,child));
+    CHECK(!credential_environment(&strings,copy,&profile,child,false));
     bool locale=false,tz=false,settings=false,home=false;
     for (unsigned i=0;i<strings->envc;i++) {
         const char *value=(const char *)P2V(strings->pages[strings->envp[i]/PAGE_SIZE])+strings->envp[i]%PAGE_SIZE;
@@ -601,13 +643,41 @@ static void test_amendment_environment(struct proc_thread *logon)
     const char *bad[]={"LC_ALL=en_US","TZ=UTC0","CIUKI_PROFILE_SETTINGS=/System/private","CIUKI_LAUNCH_ID=99"};
     for (unsigned i=0;i<ARRAY_SIZE(bad);i++) {
         strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,bad[i],(uint32_t)strlen(bad[i])+1,true));
-        CHECK(credential_environment(&strings,copy,&profile,child)==-EINVAL); proc_strings_free(strings);
+        CHECK(credential_environment(&strings,copy,&profile,child,false)==-EINVAL); proc_strings_free(strings);
     }
     strings=proc_strings_new(); CHECK(strings);
-    committed_timezone="bad timezone"; CHECK(credential_environment(&strings,copy,&profile,child)==-EINVAL);
-    committed_timezone_error=-EIO; CHECK(credential_environment(&strings,copy,&profile,child)==-EIO);
-    committed_timezone_error=-ENOENT; CHECK(!credential_environment(&strings,copy,&profile,child));
-    proc_strings_free(strings); kfree(copy); proc_discard(child); retire(id);
+    committed_timezone="bad timezone"; CHECK(credential_environment(&strings,copy,&profile,child,false)==-EINVAL);
+    committed_timezone_error=-EIO; CHECK(credential_environment(&strings,copy,&profile,child,false)==-EIO);
+    committed_timezone_error=-ENOENT; CHECK(!credential_environment(&strings,copy,&profile,child,false));
+    proc_strings_free(strings);
+    /* fx-ota ssh: a remote session keeps UTC when the profile's zone cannot
+     * be read, passes the SSH session facts and still refuses kernel keys. */
+    const char *remote_ok[]={"TERM=xterm","CIUKI_SSH_PEER=192.168.1.2","CIUKI_PTY=1","SSH_CONNECTION=a b c d"};
+    for (unsigned i=0;i<ARRAY_SIZE(remote_ok);i++) {
+        strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,remote_ok[i],(uint32_t)strlen(remote_ok[i])+1,true));
+        committed_timezone_error=-EIO; CHECK(!credential_environment(&strings,copy,&profile,child,true)); proc_strings_free(strings);
+    }
+    const char *remote_bad[]={"CIUKI_LAUNCH_ID=99","CIUKI_SESSION_ID=1","HOME=/System","TZ=CET-1"};
+    for (unsigned i=0;i<ARRAY_SIZE(remote_bad);i++) {
+        strings=proc_strings_new(); CHECK(strings && !proc_strings_add(strings,remote_bad[i],(uint32_t)strlen(remote_bad[i])+1,true));
+        CHECK(credential_environment(&strings,copy,&profile,child,true)==-EINVAL); proc_strings_free(strings);
+    }
+    /* Dropbear omits PATH: production generation agrees on both layouts. */
+    for (unsigned native=0;native<2;native++) {
+        memset(profile.path,0,sizeof(profile.path));
+        strcpy(profile.path,native ? "/CiukiOS/Users/OldName" : "/Windows/Profiles/u00000003");
+        const char *path=native ? "PATH=/CiukiOS/System/Commands:/CiukiOS/System/Applications:/Programs" : "PATH=/Programs:/System";
+        strings=proc_strings_new(); CHECK(strings);
+        CHECK(!credential_environment(&strings,copy,&profile,child,true));
+        bool found=false;
+        for(unsigned i=0;i<strings->envc;i++) {
+            const char *value=(const char *)P2V(strings->pages[strings->envp[i]/PAGE_SIZE])+strings->envp[i]%PAGE_SIZE;
+            found|=!strcmp(value,path);
+        }
+        CHECK(found); proc_strings_free(strings);
+    }
+    committed_timezone_error=-ENOENT;
+    kfree(copy); proc_discard(child); retire(id);
     puts("H01 environment: retained target subject, mapped G32 root, LC_ALL/settings/validated TZ, override and corruption refusal PASS");
 }
 static void test_amendment_launch(struct proc_thread *logon)
@@ -686,12 +756,14 @@ static void test_amendment_launch(struct proc_thread *logon)
     int old_console=desk.child_console_fd;
     CHECK(!desktop_close(dp,old_console)); CHECK(safe_install(dp)==old_console);
     CHECK(!poll_call(logon,&desk) && desk.child_console_fd==-1);
-    /* Same-session children retain identity, never role/control/grant fds,
-     * even after the parent clears CLOEXEC on every description. */
+    /* fx-acc-dosfs: same-session children inherit the fresh user console as
+     * stdio, never role/control/grant fds, even with CLOEXEC cleared. */
     for (unsigned fd=0;fd<CIUKI_OPEN_MAX;fd++) dp->fds[fd].flags=0;
     struct process *descendant; CHECK(!proc_prepare(dp,&descendant));
     CHECK(!proc_inherit(descendant,dp,0,0) && !security_role(descendant));
-    for (unsigned fd=0;fd<CIUKI_OPEN_MAX;fd++) CHECK(!descendant->fds[fd].object);
+    for (unsigned fd=0;fd<3;fd++) CHECK(descendant->fds[fd].object==dp->fds[fd].object &&
+        descendant->fds[fd].object==dp->fds[0].object && !descendant->fds[fd].flags);
+    for (unsigned fd=3;fd<CIUKI_OPEN_MAX;fd++) CHECK(!descendant->fds[fd].object);
     proc_discard(descendant);
     for (uint32_t role=2;role<=3;role++) {
         struct process *trusted;role_fixture(role,&trusted);
@@ -926,6 +998,86 @@ static void test_review_service_disconnect(struct proc_thread *logon,struct proc
     }
     puts("H01 review 3 (a): repeated unaccepted disconnects, cancellation, process/session death, timeout and duplicate cleanup reclaim exact server endpoints; retained peers and reused slots survive PASS");
 }
+/* fx-acceptwake: the POSIX listening-endpoint rule on call 101. POSIX
+ * accept(): a listening socket is readable while a connection is pending;
+ * poll() reports POLLIN for it. The listening descriptor's readiness
+ * (channel_listen_poll_events, what native poll() evaluates) must equal
+ * "SERVICE_ACCEPT would return a link", and publishing a link must wake the
+ * pollers. Old kernels have no SERVICE_LISTEN: the first LISTEN fails. */
+static unsigned poll_wakes;
+void net_fd_changed(struct process *p, unsigned fd) { (void)p; (void)fd; poll_wakes++; }
+static int listen_ready(struct process *p, int fd)
+{
+    struct desktop_description *d=desktop_fd(p,fd);
+    CHECK(d && d->kind==DESKTOP_LISTEN);
+    return channel_listen_poll_events(p,d);
+}
+static void test_service_listen(struct proc_thread *logon,struct proc_thread *at,struct proc_thread *uit)
+{
+    struct process *account=at->process;
+    unsigned heap_before=heap_blocks,pages_before=pages_used,descriptions=desktop_objects.descriptions;
+    struct ciuki_security_link in={.version=1,.size=64,.service=2},listener,auth,out;
+    /* The registered server role only; the same record rules as ACCEPT. */
+    CHECK(extended_call(logon,15,0,&in,&listener,64)==-EPERM);
+    CHECK(extended_call(uit,15,0,&in,&listener,64)==-EPERM);
+    in.service=8; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.service=2; /* 7: fx-sshcmd console bridge */
+    in.endpoint_fd=3; CHECK(extended_call(at,15,0,&in,&listener,64)==-EINVAL); in.endpoint_fd=0;
+    struct ciuki_security_args beyond=security_args(22); CHECK(invoke(at,&beyond)==-EINVAL); /* 16: fx-ota SPAWN_REMOTE; 17/18: fx-hlmode registry cache; 19..21: fx-sshcmd REMOTE session */
+    CHECK(desktop_objects.descriptions==descriptions);
+    CHECK(!extended_call(at,15,0,&in,&listener,64));
+    CHECK(listener.service==2 && listener.server_role==3 && listener.endpoint_fd>=0 &&
+          listener.service_generation==security_role_generation(account) && !listener.peer_pid);
+    CHECK(!desktop_fd(account,listener.endpoint_fd)->object.inheritable &&
+          (account->fds[listener.endpoint_fd].flags&FD_CLOEXEC));
+    struct ciuki_security_link auth_in={.version=1,.size=64,.service=1};
+    CHECK(!extended_call(at,15,0,&auth_in,&auth,64) && auth.endpoint_fd!=listener.endpoint_fd);
+    /* Idle: no readiness, no spurious POLLIN. */
+    CHECK(!listen_ready(account,listener.endpoint_fd) && !listen_ready(account,auth.endpoint_fd));
+    CHECK(extended_call(at,13,0,&in,&out,64)==-EAGAIN);
+    /* A connection arrives: the pollers are woken and the listener is
+     * readable; the other service's listener is not. */
+    unsigned wakes=poll_wakes;
+    struct ciuki_security_link client=connect_security(logon,2);
+    CHECK(poll_wakes>wakes);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN && !listen_ready(account,auth.endpoint_fd));
+    /* The description names a service, not an authority: another process
+     * polling it (not the registered server) sees nothing. */
+    CHECK(!channel_listen_poll_events(logon->process,desktop_fd(account,listener.endpoint_fd)));
+    /* Readable exactly while ACCEPT returns a link. */
+    struct ciuki_security_link accepted=accept_security(at,2);
+    CHECK(accepted.peer_pid==logon->process->pid && !listen_ready(account,listener.endpoint_fd));
+    CHECK(extended_call(at,13,0,&in,&out,64)==-EAGAIN);
+    /* Two pending: readable until both are accepted. */
+    struct ciuki_security_link c2=connect_security(logon,2),c3=connect_security(logon,2);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN);
+    struct ciuki_security_link a2=accept_security(at,2);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN);
+    struct ciuki_security_link a3=accept_security(at,2);
+    CHECK(!listen_ready(account,listener.endpoint_fd));
+    /* A client that leaves before ACCEPT withdraws its connection. */
+    struct ciuki_security_link gone=connect_security(logon,2);
+    CHECK(listen_ready(account,listener.endpoint_fd)==POLLIN);
+    CHECK(!desktop_close(logon->process,gone.endpoint_fd));
+    CHECK(!listen_ready(account,listener.endpoint_fd) && extended_call(at,13,0,&in,&out,64)==-EAGAIN);
+    /* Noninheritable even with CLOEXEC cleared; a duplicate reports the same. */
+    account->fds[listener.endpoint_fd].flags=0;
+    struct process *child; CHECK(!proc_prepare(account,&child)); CHECK(!proc_inherit(child,account,0,0));
+    for (unsigned i=0;i<CIUKI_OPEN_MAX;i++) CHECK(child->fds[i].object!=account->fds[listener.endpoint_fd].object);
+    proc_discard(child);
+    int dup=desktop_dup(account,listener.endpoint_fd,0,false,0); CHECK(dup>=0);
+    struct ciuki_security_link late=connect_security(logon,2);
+    CHECK(listen_ready(account,dup)==POLLIN);
+    CHECK(!desktop_close(logon->process,late.endpoint_fd) && !listen_ready(account,dup));
+    CHECK(!desktop_close(account,dup));
+    desktop_select(logon);
+    CHECK(!desktop_close(logon->process,client.endpoint_fd) && !desktop_close(logon->process,c2.endpoint_fd) &&
+          !desktop_close(logon->process,c3.endpoint_fd));
+    CHECK(!desktop_close(account,accepted.endpoint_fd) && !desktop_close(account,a2.endpoint_fd) &&
+          !desktop_close(account,a3.endpoint_fd));
+    CHECK(!desktop_close(account,listener.endpoint_fd) && !desktop_close(account,auth.endpoint_fd));
+    CHECK(heap_blocks==heap_before && pages_used==pages_before && desktop_objects.descriptions==descriptions);
+    puts("fx-acceptwake H01: SERVICE_LISTEN only for the registered server; POLLIN exactly while ACCEPT returns a link (idle, pending, accepted, two pending, client gone, other service, other process); CONNECT wakes pollers; noninheritable, dup, no leak PASS");
+}
 static void test_amendment_service(struct proc_thread *logon)
 {
     struct process *account;struct proc_thread *at=role_fixture(3,&account);
@@ -933,6 +1085,7 @@ static void test_amendment_service(struct proc_thread *logon)
     test_review_same_link(logon,at);
     test_review_service_accept(logon,at);
     test_review_service_disconnect(logon,at);
+    test_service_listen(logon,at,uit);
     for (uint32_t operation=4;operation<=11;operation++) if (operation!=7) {
         struct ciuki_security_args denied=security_args(operation);
         CHECK(invoke(at,&denied)==-EPERM);
@@ -943,6 +1096,23 @@ static void test_amendment_service(struct proc_thread *logon)
     CHECK(!security_subject_acquire_endpoint(account,ar.endpoint_fd,ar.endpoint_generation,&subject));
     CHECK(!security_subject_check(subject,(1u<<16)|5,0) && security_subject_role(subject)==1);
     CHECK(!security_subject_get(subject));security_subject_put(subject);
+    { /* fx-bc-st2: ACCOUNTS 10..13 (ST-14 recovery capture) are REGISTRY-only. */
+        struct process *registry; struct proc_thread *rt=role_fixture(CIUKI_SECURITY_ROLE_REGISTRY,&registry);
+        struct ciuki_security_link cl=connect_security(logon,2),cr=accept_security(at,2);
+        struct ciuki_security_link rl=connect_security(rt,2),rr=accept_security(at,2);
+        struct security_subject *other=0,*broker=0;
+        CHECK(!security_subject_acquire_endpoint(account,cr.endpoint_fd,cr.endpoint_generation,&other));
+        CHECK(!security_subject_acquire_endpoint(account,rr.endpoint_fd,rr.endpoint_generation,&broker));
+        CHECK(!security_subject_check(other,(2u<<16)|6,0) && !security_subject_check(broker,(2u<<16)|6,0));
+        for (uint32_t op=10;op<=13;op++)
+            CHECK(security_subject_check(other,(2u<<16)|op,0)==-EPERM && !security_subject_check(broker,(2u<<16)|op,0));
+        CHECK(security_subject_check(broker,(2u<<16)|14,0)==-EOPNOTSUPP);
+        security_subject_put(other); security_subject_put(broker);
+        CHECK(!desktop_close(logon->process,cl.endpoint_fd) && !desktop_close(account,cr.endpoint_fd));
+        CHECK(!desktop_close(registry,rl.endpoint_fd) && !desktop_close(account,rr.endpoint_fd));
+        stop_collect(registry);
+        puts("fx-bc-st2: ACCOUNTS recovery operations 10..13 only for the REGISTRY role PASS");
+    }
     logon->process->fds[al.endpoint_fd].flags=0;
     struct process *child; CHECK(!proc_prepare(logon->process,&child)); CHECK(!proc_inherit(child,logon->process,0,0));
     for (unsigned i=0;i<CIUKI_OPEN_MAX;i++) CHECK(child->fds[i].object!=logon->process->fds[al.endpoint_fd].object);
@@ -1065,6 +1235,969 @@ static void test_amendment_restart_matrix(struct proc_thread **current)
     puts("H01 restart matrix: LOGON/UI/ACCOUNT before readiness and before LEAVE, fresh control binding, no POLL unlock; failed-fence containment PASS");
 }
 
+/* fx-ota ssh (review B): CIUKI_SECURITY_SPAWN_REMOTE. The SSH service (role
+ * 9, SYSTEM) starts the remote shell under the authenticated administrator's
+ * own credential: the same proc_prepare/credential_environment/cwd/exec path
+ * as SPAWN_CREDENTIAL, a sessionless Administrators+Users template, a
+ * pipe-only descriptor map handed over, and a kernel audit line. Every other
+ * caller and template is refused. Fails on 853cc0aec (no operation 16). */
+/* The kernel's own ACCOUNT store lookup (fs/owner_system.c reads
+ * accounts.db; system_owner_test.c runs the production one): uid, ACCT_*
+ * type, ACCT_* flags. */
+static const struct { uint32_t uid, groups, flags; } fake_accounts[]={
+    {500,3,2}, {501,4,2}, {1000,3,9}, {1001,2,1}, {1004,3,0}, {1006,4,1}, {1010,3,1} };
+int owner_system_account(uint32_t uid, uint32_t *groups, uint32_t *flags)
+{
+    for (unsigned i=0;i<ARRAY_SIZE(fake_accounts);i++)
+        if (fake_accounts[i].uid==uid) { *groups=fake_accounts[i].groups; *flags=fake_accounts[i].flags; return 0; }
+    return -ENOENT;
+}
+static struct ciuki_credential remote_admin(uint32_t uid)
+{
+    return (struct ciuki_credential){ .version=1, .size=64, .uid=uid,
+        .primary_gid=545, .group_count=2, .groups={544,545} };
+}
+static int remote_call(struct proc_thread *t, const struct ciuki_credential *c, const struct ciuki_spawn_args *spawn)
+{
+    CHECK(!ua_write(t->process->memory,SEC_CRED,c,64));
+    if (spawn) CHECK(!ua_write(t->process->memory,SEC_SPAWN,spawn,32));
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_SPAWN_REMOTE);
+    a.credential_address=SEC_CRED; a.spawn_address=SEC_SPAWN;
+    int err=invoke(t,&a);
+    return err ? err : (int)a.result;
+}
+static struct proc_thread *process_thread(struct process *p)
+{
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) if (proc_thread_slot(i) && proc_thread_slot(i)->process==p) return proc_thread_slot(i);
+    return 0;
+}
+static void test_security_remote_spawn(struct proc_thread *logon)
+{
+    struct process *sshd; struct proc_thread *st=role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd);
+    sshd->actions[SIGCHLD].handler=SIG_IGN;
+    CHECK(security_system(sshd) && security_sshd_lineage(sshd));
+    CHECK(security_subject_ssh_profile(sshd->subject));
+    CHECK(!security_subject_ssh_profile(logon->process->subject));
+    /* Dropbear authenticates in a SYSTEM child, not in the listener's role.
+     * The accepted ACCOUNT link carries the kernel's lineage attestation. */
+    struct process *connection; CHECK(!proc_prepare(sshd,&connection));
+    struct ciuki_file image=fixture_file(); struct proc_strings *args=proc_strings_new();
+    CHECK(args && !proc_strings_add(args,"sshd",5,false));
+    CHECK(!prepare_image(connection,&image,args,0)); proc_strings_free(args); proc_publish(connection,0);
+    CHECK(!security_role(connection) && security_subject_ssh_profile(connection->subject));
+    struct process *account; struct proc_thread *at=role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account);
+    struct ciuki_security_link client=connect_security(process_thread(connection),2);
+    struct ciuki_security_link accepted=accept_security(at,2);
+    CHECK(!client.flags && accepted.flags==CIUKI_SECURITY_LINK_SSH_PROFILE && !accepted.peer_role);
+    CHECK(!desktop_close(connection,client.endpoint_fd) && !desktop_close(account,accepted.endpoint_fd));
+    stop_collect(connection); stop_collect(account);
+    const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
+    expected_uid=1000;
+    const uint32_t path=SEC_ARGS+0x500, vector=SEC_ARGS+0x600, argument=SEC_ARGS+0x700;
+    const uint32_t envp=SEC_ARGS+0x800, env=SEC_ARGS+0x900, env2=SEC_ARGS+0xa00, fdmap=SEC_ARGS+0xb00;
+    uint32_t argv[2]={argument,0}, envv[3]={env,env2,0};
+    CHECK(!ua_write(sshd->memory,path,"/Programs/test",15));
+    CHECK(!ua_write(sshd->memory,argument,"ciuki-shell",12));
+    CHECK(!ua_write(sshd->memory,vector,argv,sizeof(argv)));
+    CHECK(!ua_write(sshd->memory,envp,envv,sizeof(envv)));
+    static const char home[]="HOME=/Windows/Profiles/u000003e8/Documents";
+    CHECK(!ua_write(sshd->memory,env,home,sizeof(home)));
+    CHECK(!ua_write(sshd->memory,env2,"CIUKI_SSH_USER=owner",21));
+    struct ciuki_spawn_args spawn={.size=32,.path=path,.argv=vector,.envp=envp,.flags=CIUKI_SPAWN_NEW_GROUP};
+    struct ciuki_credential c=remote_admin(1000);
+
+    /* The pipes of the session: read end to 0, write end to 1 and 2. */
+    int32_t pipe[2];CHECK(!channel_pipe_pair(sshd,pipe));
+    struct ciuki_spawn_fd map[3]={{pipe[0],0},{pipe[1],1},{pipe[1],2}};
+    CHECK(!ua_write(sshd->memory,fdmap,map,sizeof(map)));
+    spawn.fd_list=fdmap;spawn.fd_count=3;
+    unsigned records=remote_records, opened=image_opens;
+    int pid=remote_call(st,&c,&spawn);CHECK(pid>0 && image_opens==opened+1);
+    struct process *child=proc_find((uint32_t)pid);CHECK(child && child->ppid==sshd->pid);
+    const struct ciuki_credential *cc=security_credential(child);
+    CHECK(cc->uid==1000 && cc->primary_gid==545 && cc->group_count==2 && cc->groups[0]==544 && cc->groups[1]==545);
+    CHECK(!cc->session_id && !cc->flags && !child->subject->session && !security_role(child));
+    CHECK(!security_system(child) && security_admin(child) && security_sshd_lineage(child));
+    CHECK(!security_subject_ssh_profile(child->subject));
+    CHECK(desktop_fd(child,0) && desktop_fd(child,1) && desktop_fd(child,1)==desktop_fd(child,2));
+    CHECK(!sshd->fds[pipe[0]].object && !sshd->fds[pipe[1]].object);
+    for (unsigned i=3;i<CIUKI_OPEN_MAX;i++) CHECK(!child->fds[i].object);
+    char expected[128];
+    snprintf(expected,sizeof(expected),"[security] remote session: uid=1000 program=/Programs/test pid=%d by pid=%u",pid,sshd->pid);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected));
+
+    /* The administrator-credential child is in the lineage (reboot, capture)
+     * but can never start a remote session itself: only SYSTEM hops can. */
+    struct proc_thread *ct=process_thread(child);
+    CHECK(ct); spawn.fd_count=0;spawn.fd_list=0;records=remote_records;
+    CHECK(remote_call(ct,&c,&spawn)==-EPERM && remote_records==records+1 &&
+          strstr(remote_record,"uid=1000") && strstr(remote_record,"error=-1: caller is not a SYSTEM process of the SSH service"));
+    stop_collect(child);
+
+    /* No other caller: the LOGON role, SYSTEM but not the SSH lineage. */
+    spawn.fd_count=0;spawn.fd_list=0;
+    records=remote_records;
+    CHECK(remote_call(logon,&c,0)==-EPERM && remote_records==records+1 && strstr(remote_record,"caller is not the SSH service"));
+
+    /* Second re-review: the kernel confirms the account in the ACCOUNT store
+     * itself. A well-formed administrator template is refused for a
+     * standard account, a disabled administrator, an unknown uid and a
+     * Guest-type record, each with its audit line; nothing is opened. */
+    struct { uint32_t uid; const char *why; } accounts[]={
+        {1001,"not an administrator account"}, {500,"account disabled"}, {1004,"account disabled"},
+        {1777,"no such account in the account store"}, {1006,"not an administrator account"} };
+    opened=image_opens;
+    for (unsigned i=0;i<ARRAY_SIZE(accounts);i++) {
+        records=remote_records;
+        struct ciuki_credential who=remote_admin(accounts[i].uid);
+        CHECK(remote_call(st,&who,&spawn)==-EACCES && remote_records==records+1);
+        char uid_text[32];snprintf(uid_text,sizeof(uid_text),"uid=%u by pid=%u error=-13: ",accounts[i].uid,sshd->pid);
+        CHECK(strstr(remote_record,uid_text) && strstr(remote_record,accounts[i].why));
+    }
+    CHECK(image_opens==opened);
+    /* Early record errors are audited as well. */
+    records=remote_records;spawn.size=31;
+    CHECK(remote_call(st,&c,&spawn)==-EINVAL && remote_records==records+1 && strstr(remote_record,"spawn record"));
+    spawn.size=32;
+    records=remote_records;
+    struct ciuki_security_args early=security_args(CIUKI_SECURITY_SPAWN_REMOTE);early.spawn_address=SEC_SPAWN;
+    CHECK(invoke(st,&early)==-EINVAL && remote_records==records+1 && strstr(remote_record,"remote session refused"));
+
+    /* Templates: administrators only, no session, no interactive flag. */
+    struct { uint32_t uid,gid,count,g0,g1,flags,session,version; int error; } bad[]={
+        {0,0,1,0,0,0,0,1,-EINVAL},          /* SYSTEM */
+        {501,546,1,546,0,0,0,1,-EINVAL},    /* Guest */
+        {1001,545,1,545,0,0,0,1,-EINVAL},   /* standard user */
+        {1000,544,2,544,545,0,0,1,-EINVAL}, /* primary group */
+        {1000,545,2,545,544,0,0,1,-EINVAL}, /* group order */
+        {1000,545,2,544,545,1,0,1,-EINVAL}, /* interactive flag */
+        {1000,545,2,544,545,0,7,1,-EINVAL}, /* a session id */
+        {1000,545,2,544,545,0,0,2,-EOPNOTSUPP},
+        {0xffffffffu,545,2,544,545,0,0,1,-EINVAL},
+    };
+    opened=image_opens;
+    for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
+        struct ciuki_credential b=remote_admin(bad[i].uid);
+        b.primary_gid=bad[i].gid;b.group_count=bad[i].count;b.groups[0]=bad[i].g0;b.groups[1]=bad[i].g1;
+        b.flags=bad[i].flags;b.session_id=bad[i].session;b.version=bad[i].version;
+        CHECK(remote_call(st,&b,&spawn)==bad[i].error);
+    }
+    CHECK(image_opens==opened);
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_SPAWN_REMOTE);
+    a.credential_address=SEC_CRED;a.spawn_address=SEC_SPAWN;a.profile_address=SEC_PROFILE;CHECK(invoke(st,&a)==-EINVAL);
+    a.profile_address=0;a.session_id=1;CHECK(invoke(st,&a)==-EINVAL);
+    a.session_id=0;a.credential_address=0;CHECK(invoke(st,&a)==-EINVAL);
+    /* The fixed environment keys are still checked against the profile. */
+    CHECK(!ua_write(sshd->memory,env,"HOME=/System",13));
+    CHECK(remote_call(st,&c,&spawn)==-EINVAL && image_opens==opened);
+    CHECK(!ua_write(sshd->memory,env,home,sizeof(home)));
+    /* Only pipe ends are handed over: a channel or any other object is refused. */
+    int32_t channel[2];CHECK(!channel_pair(sshd,channel));
+    sshd->fds[channel[0]].flags=0; /* inheritable, so only the pipe rule refuses it */
+    struct ciuki_spawn_fd one={channel[0],0};
+    CHECK(!ua_write(sshd->memory,fdmap,&one,sizeof(one)));
+    spawn.fd_list=fdmap;spawn.fd_count=1;
+    /* The ends move only after the image is loaded: the image was opened,
+     * the refused channel end stays in the service's table. */
+    CHECK(remote_call(st,&c,&spawn)==-EPERM && sshd->fds[channel[0]].object && image_opens==opened+1);
+    CHECK(!desktop_close(sshd,channel[0]) && !desktop_close(sshd,channel[1]));
+    spawn.fd_list=0;spawn.fd_count=0;
+    stop_collect(sshd);
+    proc_set_file_ops(0);
+    puts("fx-ota ssh H01 remote session: SSH role only, administrator template, no session, pipe handoff, environment checked, audit line PASS");
+}
+/* fx-sshcmd (docs/design/ssh-admin.md 5.2-5.7): the REMOTE logon session.
+ * CREATE by the SSH connection only (SYSTEM, SSH lineage), the account
+ * checked in the store, the peer text made printable, one per connection and
+ * CIUKI_SECURITY_REMOTE_SESSION_MAX in all; SPAWN_REMOTE into it (credential
+ * session id, no console, no desktop role, children inherit it); QUERY;
+ * the committed profile; the same-user console bridge (SERVICE_DESKTOP);
+ * the end on END, on the creator's exit and on the last member's exit, with
+ * SIGTERM, then SIGKILL after the grace; every audit line. */
+static struct ciuki_security_remote remote_record_for(const char *peer)
+{
+    struct ciuki_security_remote r={.version=1,.size=sizeof(r)};
+    snprintf(r.peer,sizeof(r.peer),"%s",peer);
+    return r;
+}
+static int remote_create_call(struct proc_thread *t, const struct ciuki_credential *c, const struct ciuki_security_remote *r)
+{
+    CHECK(!ua_write(t->process->memory,SEC_CRED,c,64));
+    CHECK(!ua_write(t->process->memory,SEC_SPAWN,r,sizeof(*r)));
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_REMOTE_SESSION_CREATE);
+    a.credential_address=SEC_CRED; a.spawn_address=SEC_SPAWN;
+    int err=invoke(t,&a);
+    return err ? err : (int)a.result;
+}
+static int remote_query_call(struct proc_thread *t, uint32_t id, struct ciuki_security_remote *out)
+{
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_REMOTE_SESSION_QUERY);
+    a.session_id=id; a.output_address=SEC_OUT; a.output_bytes=sizeof(*out);
+    int err=invoke(t,&a);
+    if (!err) CHECK(!ua_read(t->process->memory,out,SEC_OUT,sizeof(*out)));
+    return err;
+}
+static int remote_end_call(struct proc_thread *t, uint32_t id, uint32_t *state)
+{
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_REMOTE_SESSION_END);
+    a.session_id=id;
+    int err=invoke(t,&a);
+    if (!err && state) *state=a.state;
+    return err;
+}
+/* SPAWN_REMOTE of /Programs/test into session (0: sessionless), no descriptors. */
+static int remote_spawn_into(struct proc_thread *t, uint32_t uid, uint32_t session)
+{
+    struct process *p=t->process;
+    const uint32_t path=SEC_ARGS+0x500, vector=SEC_ARGS+0x600, argument=SEC_ARGS+0x700;
+    uint32_t argv[2]={argument,0};
+    CHECK(!ua_write(p->memory,path,"/Programs/test",15));
+    CHECK(!ua_write(p->memory,argument,"ciuki-shell",12));
+    CHECK(!ua_write(p->memory,vector,argv,sizeof(argv)));
+    struct ciuki_spawn_args spawn={.size=32,.path=path,.argv=vector,.flags=CIUKI_SPAWN_NEW_GROUP};
+    CHECK(!ua_write(p->memory,SEC_SPAWN,&spawn,32));
+    struct ciuki_credential c=remote_admin(uid);
+    CHECK(!ua_write(p->memory,SEC_CRED,&c,64));
+    struct ciuki_security_args a=security_args(CIUKI_SECURITY_SPAWN_REMOTE);
+    a.credential_address=SEC_CRED; a.spawn_address=SEC_SPAWN; a.session_id=session;
+    expected_uid=uid;
+    int err=invoke(t,&a);
+    return err ? err : (int)a.result;
+}
+static struct process *ssh_connection(struct process *sshd)
+{
+    struct process *connection; CHECK(!proc_prepare(sshd,&connection));
+    struct ciuki_file image=fixture_file(); struct proc_strings *args=proc_strings_new();
+    CHECK(args && !proc_strings_add(args,"sshd",5,false));
+    CHECK(!prepare_image(connection,&image,args,0)); proc_strings_free(args); proc_publish(connection,0);
+    connection->actions[SIGCHLD].handler=SIG_IGN;
+    return connection;
+}
+static void test_security_remote_session(struct proc_thread *logon)
+{
+    struct process *sshd; struct proc_thread *st=role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd);
+    sshd->actions[SIGCHLD].handler=SIG_IGN;
+    struct process *connection=ssh_connection(sshd); struct proc_thread *ct=process_thread(connection);
+    const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
+    struct ciuki_credential admin=remote_admin(1000);
+    struct ciuki_security_remote record=remote_record_for("192.0.2.7 port 50022\x01");
+    char expected[256];
+
+    /* Refusals, each audited: not the SSH service, a standard account, a
+     * template with a session or the interactive flag, malformed records. */
+    unsigned records=remote_records;
+    CHECK(remote_create_call(logon,&admin,&record)==-EPERM && remote_records==records+1 &&
+          strstr(remote_record,"[security] remote session start refused: uid=4294967295 by pid=") && strstr(remote_record,"caller is not a SYSTEM process of the SSH service"));
+    struct ciuki_credential standard_one=remote_admin(1001);
+    CHECK(remote_create_call(ct,&standard_one,&record)==-EACCES && strstr(remote_record,"not an administrator account"));
+    struct ciuki_credential templated=admin; templated.session_id=3;
+    CHECK(remote_create_call(ct,&templated,&record)==-EINVAL);
+    templated=admin; templated.flags=CIUKI_CRED_INTERACTIVE;
+    CHECK(remote_create_call(ct,&templated,&record)==-EINVAL);
+    struct ciuki_security_remote bad=record; bad.version=2;
+    CHECK(remote_create_call(ct,&admin,&bad)==-EOPNOTSUPP);
+    bad=record; bad.size=96; CHECK(remote_create_call(ct,&admin,&bad)==-EINVAL);
+    bad=record; bad.uid=1000; CHECK(remote_create_call(ct,&admin,&bad)==-EINVAL);
+    bad=record; bad.reserved[6]=1; CHECK(remote_create_call(ct,&admin,&bad)==-EINVAL);
+    bad=record; bad.console_state=CIUKI_SECURITY_CONSOLE_USER; CHECK(remote_create_call(ct,&admin,&bad)==-EINVAL);   /* fx-sshfix: output only */
+    bad=record; memset(bad.peer,'x',sizeof(bad.peer)); CHECK(remote_create_call(ct,&admin,&bad)==-EINVAL && strstr(remote_record,"session record"));
+    { struct ciuki_security_args a=security_args(CIUKI_SECURITY_REMOTE_SESSION_CREATE);
+      a.credential_address=SEC_CRED; a.spawn_address=SEC_SPAWN; a.flags=1; CHECK(invoke(ct,&a)==-EINVAL); }
+
+    /* The session: printable peer, audited start, one per connection. */
+    records=remote_records;
+    int id=remote_create_call(ct,&admin,&record);
+    CHECK(id>0 && remote_records==records+1);
+    snprintf(expected,sizeof(expected),"[security] remote session start: uid=1000 session=%d peer=192.0.2.7.port.50022. by pid=%u",id,connection->pid);
+    CHECK(!strcmp(remote_record,expected));
+    CHECK(security_remote_session((uint32_t)id) && !session_find((uint32_t)id));
+    CHECK(remote_create_call(ct,&admin,&record)==-EBUSY && strstr(remote_record,"already has a remote session"));
+    struct ciuki_security_profile profile;
+    CHECK(!security_session_profile((uint32_t)id,&profile) && profile.uid==1000 && !strcmp(profile.path,"/Windows/Profiles/u000003e8"));
+    struct ciuki_credential seen; CHECK(!security_session_credential((uint32_t)id,&seen) && seen.uid==1000 && seen.session_id==(uint32_t)id && !seen.flags);
+    uint32_t state=0; CHECK(!security_session_query(connection,(uint32_t)id,&state) && state==CIUKI_SECURITY_SESSION_ACTIVE);
+    CHECK(security_session_generation((uint32_t)id)==1 && !security_session_desktop((uint32_t)id));
+
+    /* QUERY: the caller's own (sessionless) record and the session's, with
+     * nobody logged on at the console. */
+    struct ciuki_security_remote q;
+    CHECK(!remote_query_call(ct,0,&q) && q.version==1 && q.size==128 && !q.kind && !q.session_id && !q.uid &&
+          !q.console_session_id && q.console_uid==CIUKI_UID_INVALID);
+    CHECK(!remote_query_call(ct,(uint32_t)id,&q) && q.kind==CIUKI_SECURITY_SESSION_KIND_REMOTE && q.uid==1000 &&
+          q.state==CIUKI_SECURITY_SESSION_ACTIVE && q.creator_pid==connection->pid && !q.members && !strcmp(q.peer,"192.0.2.7.port.50022."));
+    CHECK(remote_query_call(ct,9999,&q)==-ESRCH);
+    { struct ciuki_security_args a=security_args(CIUKI_SECURITY_REMOTE_SESSION_QUERY);
+      a.output_address=SEC_OUT; a.output_bytes=64; CHECK(invoke(ct,&a)==-EINVAL); }
+
+    /* SPAWN_REMOTE into the session: only this connection; the child is a
+     * member (session id, no console session, no desktop, no role). */
+    CHECK(remote_spawn_into(ct,1000,9999)==-EINVAL && strstr(remote_record,"session is not a remote session"));
+    CHECK(remote_spawn_into(st,1000,(uint32_t)id)==-EPERM && strstr(remote_record,"session belongs to another connection"));
+    CHECK(remote_spawn_into(ct,1010,(uint32_t)id)==-EINVAL && strstr(remote_record,"credential does not match the session"));
+    records=remote_records;
+    int pid=remote_spawn_into(ct,1000,(uint32_t)id);
+    CHECK(pid>0 && remote_records==records+1);
+    snprintf(expected,sizeof(expected),"[security] remote session: uid=1000 program=/Programs/test pid=%d by pid=%u session=%d",pid,connection->pid,id);
+    CHECK(!strcmp(remote_record,expected));
+    struct process *member=proc_find((uint32_t)pid); CHECK(member && member->ppid==connection->pid);
+    const struct ciuki_credential *mc=security_credential(member);
+    CHECK(mc->uid==1000 && mc->session_id==(uint32_t)id && !mc->flags && !member->subject->session && !security_role(member));
+    CHECK(security_admin(member) && !security_system(member) && security_sshd_lineage(member) && security_process_live(member));
+    struct proc_thread *mt=process_thread(member);
+    CHECK(!remote_query_call(mt,0,&q) && q.kind==CIUKI_SECURITY_SESSION_KIND_REMOTE && q.session_id==(uint32_t)id && q.members==1);
+    CHECK(!security_session_query(member,(uint32_t)id,&state) && state==CIUKI_SECURITY_SESSION_ACTIVE);
+    /* Its children inherit the session (normal spawn path). */
+    struct process *grandchild; CHECK(!proc_prepare(member,&grandchild));
+    CHECK(security_credential(grandchild)->session_id==(uint32_t)id); proc_discard(grandchild);
+    /* A member is neither the creator nor the system: END refused. */
+    CHECK(remote_end_call(mt,(uint32_t)id,0)==-EPERM);
+    g_current=&controller; security_poll(); CHECK(remote_find((uint32_t)id)->had_members);
+
+    /* The same-user console bridge (SERVICE_DESKTOP 7). Nobody logged on: refused. */
+    unsigned bridges=bridge_records;
+    struct ciuki_security_link bridge_in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_DESKTOP},link_out;
+    CHECK(extended_call(mt,12,0,&bridge_in,&link_out,64)==-EACCES && bridge_records==bridges+1 &&
+          strstr(bridge_record,"another user or nobody is logged on"));
+    CHECK(extended_call(ct,12,0,&bridge_in,&link_out,64)==-EACCES && strstr(bridge_record,"no session"));
+    /* uid 1000 at the console: its desktop serves the bridge for the member. */
+    security_set_grant_ops(&fake_grants); expected_uid=1000;
+    struct ciuki_credential console=standard(1000); struct ciuki_security_profile console_profile=profile_for(1000);
+    uint32_t cid; CHECK(!security_session_create(&console,&console_profile,&cid));
+    struct ciuki_security_launch server,desk;
+    CHECK(!launch_call(logon,cid,2,&server) && !launch_call(logon,cid,1,&desk));
+    struct process *desktop=proc_find(desk.pid); CHECK(desktop && security_role(desktop)==CIUKI_SECURITY_ROLE_DESKTOP);
+    CHECK(security_service_server(CIUKI_SECURITY_SERVICE_DESKTOP,(uint32_t)id)==desktop);
+    CHECK(security_service_server(CIUKI_SECURITY_SERVICE_DESKTOP,cid)==desktop);
+    CHECK(!security_service_server(CIUKI_SECURITY_SERVICE_DESKTOP,0));
+    /* fx-sshfix L5: before LOGON's activation the trusted gate is up (as when
+     * locked): QUERY says so and the client is refused, audited; the
+     * desktop's own server lookup above is unaffected. */
+    CHECK(!remote_query_call(mt,0,&q) && q.console_session_id==cid && q.console_uid==1000 &&
+          q.console_state==CIUKI_SECURITY_CONSOLE_TRUSTED);
+    bridges=bridge_records;
+    CHECK(extended_call(mt,12,0,&bridge_in,&link_out,64)==-EACCES && bridge_records==bridges+1 &&
+          strstr(bridge_record,"the console is locked or at the logon screen"));
+    session_find(cid)->console.state=CIUKI_SECURITY_CONSOLE_USER;   /* LOGON's SECURE_LEAVE (console_activate) */
+    CHECK(!remote_query_call(mt,0,&q) && q.console_state==CIUKI_SECURITY_CONSOLE_USER);
+    struct ciuki_security_link listen_in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_DESKTOP},listener;
+    struct proc_thread *dt=process_thread(desktop);
+    CHECK(!extended_call(dt,15,0,&listen_in,&listener,64) && listener.session_id==cid && listener.server_role==CIUKI_SECURITY_ROLE_DESKTOP);
+    CHECK(extended_call(mt,15,0,&listen_in,&listener,64)==-EPERM);   /* only the desktop listens */
+    struct ciuki_security_link client=connect_security(mt,CIUKI_SECURITY_SERVICE_DESKTOP);
+    struct ciuki_security_link accepted=accept_security(dt,CIUKI_SECURITY_SERVICE_DESKTOP);
+    CHECK(client.server_role==CIUKI_SECURITY_ROLE_DESKTOP && accepted.peer_pid==member->pid && accepted.session_id==(uint32_t)id &&
+          !accepted.peer_role && accepted.service==CIUKI_SECURITY_SERVICE_DESKTOP);
+    /* The desktop learns the peer's credential (QUERY_PEER) and its session (QUERY). */
+    { struct ciuki_security_args a=security_args(CIUKI_SECURITY_QUERY_PEER); a.endpoint_fd=accepted.endpoint_fd;
+      CHECK(!invoke(dt,&a)); struct ciuki_credential peer; CHECK(!ua_read(desktop->memory,&peer,SEC_OUT,64));
+      CHECK(peer.uid==1000 && peer.session_id==(uint32_t)id); }
+    struct security_subject *bridge_subject=0;
+    CHECK(!security_subject_acquire_endpoint(desktop,accepted.endpoint_fd,accepted.endpoint_generation,&bridge_subject));
+    CHECK(!security_subject_check(bridge_subject,(7u<<16)|1,0));
+    security_subject_put(bridge_subject);
+    CHECK(!desktop_close(member,client.endpoint_fd) && !desktop_close(desktop,accepted.endpoint_fd) && !desktop_close(desktop,listener.endpoint_fd));
+    /* A REMOTE session of another administrator (uid 1010) is refused. */
+    struct process *other_connection=ssh_connection(sshd); struct proc_thread *oct=process_thread(other_connection);
+    struct ciuki_credential other_admin=remote_admin(1010);
+    int other=remote_create_call(oct,&other_admin,&record); CHECK(other>0);
+    int other_pid=remote_spawn_into(oct,1010,(uint32_t)other); CHECK(other_pid>0);
+    struct process *other_member=proc_find((uint32_t)other_pid);
+    bridges=bridge_records;
+    CHECK(extended_call(process_thread(other_member),12,0,&bridge_in,&link_out,64)==-EACCES && bridge_records==bridges+1 &&
+          strstr(bridge_record,"uid=1010"));
+    CHECK(!security_service_server(CIUKI_SECURITY_SERVICE_DESKTOP,(uint32_t)other));
+    retire(cid); security_set_grant_ops(0);
+    CHECK(!remote_query_call(mt,0,&q) && !q.console_session_id && q.console_uid==CIUKI_UID_INVALID);
+
+    /* The limit: four sessions at a time. */
+    struct process *extra[2]; int extra_id[2];
+    for (unsigned i=0;i<2;i++) { extra[i]=ssh_connection(sshd); extra_id[i]=remote_create_call(process_thread(extra[i]),&admin,&record); CHECK(extra_id[i]>0); }
+    struct process *fifth=ssh_connection(sshd);
+    CHECK(remote_create_call(process_thread(fifth),&admin,&record)==-EAGAIN && strstr(remote_record,"remote session limit reached"));
+    /* END by the creator of a session without members: DEAD at once. */
+    records=remote_records;
+    CHECK(!remote_end_call(process_thread(extra[0]),(uint32_t)extra_id[0],&state) && state==CIUKI_SECURITY_SESSION_DEAD);
+    snprintf(expected,sizeof(expected),"[security] remote session end: uid=1000 session=%d reason=ended by the SSH service",extra_id[0]);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected) && !remote_find((uint32_t)extra_id[0]));
+    CHECK(!remote_end_call(process_thread(extra[0]),(uint32_t)extra_id[0],&state) && state==CIUKI_SECURITY_SESSION_DEAD);
+    /* The creator's exit ends its session. */
+    stop_collect(extra[1]);
+    snprintf(expected,sizeof(expected),"[security] remote session end: uid=1000 session=%d reason=connection closed",extra_id[1]);
+    CHECK(!strcmp(remote_record,expected) && !remote_find((uint32_t)extra_id[1]));
+    stop_collect(extra[0]); stop_collect(fifth);
+
+    /* The last member's exit ends the session (after the poll saw it). */
+    stop_collect(member);
+    records=remote_records; g_current=&controller; security_poll();
+    snprintf(expected,sizeof(expected),"[security] remote session end: uid=1000 session=%d reason=last process exited",id);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected) && !security_remote_session((uint32_t)id));
+    CHECK(security_session_profile((uint32_t)id,&profile)==-ESRCH && !security_session_query(connection,(uint32_t)id,&state) &&
+          state==CIUKI_SECURITY_SESSION_DEAD);
+
+    /* END with members: SIGTERM, then SIGKILL after the grace. A member that
+     * ignores SIGTERM is killed; one with the default action ends at once. */
+    stop_collect(connection);
+    connection=ssh_connection(sshd); ct=process_thread(connection);
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    int stubborn_pid=remote_spawn_into(ct,1000,(uint32_t)id), polite_pid=remote_spawn_into(ct,1000,(uint32_t)id);
+    struct process *stubborn=proc_find((uint32_t)stubborn_pid), *polite=proc_find((uint32_t)polite_pid);
+    CHECK(stubborn && polite);
+    stubborn->actions[SIGTERM].handler=SIG_IGN;
+    g_current=&controller; security_poll();
+    CHECK(!remote_end_call(ct,(uint32_t)id,&state) && state==CIUKI_SECURITY_SESSION_CLOSING);
+    uint64_t began=g_ticks;
+    g_current=&controller; security_poll();
+    CHECK(remote_find((uint32_t)id)->termed && stubborn->state==PROC_LIVE && polite->state!=PROC_LIVE);
+    proc_collect();
+    g_ticks=began+CIUKI_SECURITY_REMOTE_END_GRACE_MS-1; g_current=&controller; security_poll();
+    CHECK(stubborn->state==PROC_LIVE && !remote_find((uint32_t)id)->killed);
+    g_ticks=began+CIUKI_SECURITY_REMOTE_END_GRACE_MS; g_current=&controller; security_poll();
+    CHECK(remote_find((uint32_t)id)->killed);
+    proc_collect(); records=remote_records; g_current=&controller; security_poll();
+    snprintf(expected,sizeof(expected),"[security] remote session end: uid=1000 session=%d reason=ended by the SSH service",id);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected) && !remote_find((uint32_t)id));
+    /* Shut down (power_end.c) ends every session through security_session_end. */
+    stop_collect(other_member); g_current=&controller; security_poll();
+    CHECK(!remote_find((uint32_t)other));
+    stop_collect(other_connection);
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    CHECK(!security_session_end((uint32_t)id,true,&state) && state==CIUKI_SECURITY_SESSION_DEAD && strstr(remote_record,"reason=system shut down"));
+    stop_collect(connection); stop_collect(sshd);
+    proc_set_file_ops(0);
+    puts("fx-sshcmd H01 remote logon session: SSH connection only, account and template checked, limit, member spawn, QUERY, profile, same-user console bridge, END/creator/last-member end with SIGTERM then SIGKILL, audit lines PASS");
+}
+/* fx-sshfix (docs/directives/fx-sshfix.md): the review findings on the
+ * REMOTE logon session. L7 membership at spawn; L2 a spawn into a session
+ * that has just ended answers ESRCH; L1 no rights during the grace; M1 the
+ * console path's escalation for a member stuck in a kernel call (SIGKILL and
+ * re-interruption at the grace, forced end and contained leftover 5 s later,
+ * re-interrupted again until it unwinds) and an ending session never refuses
+ * a new logon (the reconnect during the grace, four stuck sessions, a full
+ * table reclaimed); L4 LOGON's operation 6 logs its own reason, operation-20
+ * refusals are audited, the lines anyone can cause are rate limited; M2 the
+ * session of each process in call 70 (CIUKI_PROC_LIST_SESSIONS). */
+static struct process *remote_member(struct proc_thread *ct, uint32_t uid, uint32_t id)
+{
+    int pid=remote_spawn_into(ct,uid,id); CHECK(pid>0);
+    struct process *m=proc_find((uint32_t)pid); CHECK(m);
+    return m;
+}
+/* A member blocked in a kernel call that never unwinds (secure_gate_test.c stuck_desktop). */
+static void remote_stuck(struct process *m)
+{
+    struct proc_thread *t=process_thread(m); CHECK(t);
+    t->in_syscall=true; t->task->state=T_BLOCKED;
+}
+static void remote_unstick(struct process *m)
+{
+    struct proc_thread *t=process_thread(m); CHECK(t);
+    g_current=&controller; t->in_syscall=false; task_kill(t->task,0); proc_collect();
+}
+static void remote_poll(void) { g_current=&controller; security_poll(); }
+static void test_security_remote_sshfix(struct proc_thread *logon)
+{
+    struct process *sshd; struct proc_thread *st=role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd); (void)st;
+    sshd->actions[SIGCHLD].handler=SIG_IGN;
+    const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
+    struct ciuki_credential admin=remote_admin(1000);
+    struct ciuki_security_remote record=remote_record_for("192.0.2.9");
+    struct ciuki_security_remote q;
+    char expected[256]; uint32_t state=0; unsigned records;
+    struct process *connection=ssh_connection(sshd); struct proc_thread *ct=process_thread(connection);
+
+    /* L7: a command shorter than PID 1's poll ends the session as soon as the
+     * poll runs (old code: only after a poll had seen a member). */
+    int id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    struct process *member=remote_member(ct,1000,(uint32_t)id);
+    CHECK(remote_find((uint32_t)id)->had_members);
+    stop_collect(member);
+    records=remote_records; remote_poll();
+    snprintf(expected,sizeof(expected),"[security] remote session end: uid=1000 session=%d reason=last process exited",id);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected) && !remote_find((uint32_t)id));
+    /* A spawn whose child is discarded before publication marks nothing. */
+    int quiet=remote_create_call(ct,&admin,&record); CHECK(quiet>0);
+    { struct process *child; CHECK(!proc_prepare(connection,&child)); const char *why;
+      CHECK(!security_credential_attach(child,&admin) && !security_remote_join(child,connection,(uint32_t)quiet,&why));
+      remote_poll(); CHECK(remote_find((uint32_t)quiet) && remote_find((uint32_t)quiet)->state==CIUKI_SECURITY_SESSION_ACTIVE);
+      proc_discard(child); }
+    remote_poll(); CHECK(remote_find((uint32_t)quiet) && !remote_find((uint32_t)quiet)->had_members);
+
+    /* L2: the session ended between the SSH service's check and its spawn:
+     * ESRCH (retry with a fresh session); never a REMOTE session: EINVAL. */
+    records=remote_records;
+    CHECK(remote_spawn_into(ct,1000,(uint32_t)id)==-ESRCH && remote_records==records+1 &&
+          strstr(remote_record,"session is not an active remote session"));
+    CHECK(remote_spawn_into(ct,1000,1)==-EINVAL && strstr(remote_record,"session is not a remote session"));
+    CHECK(remote_spawn_into(ct,1000,99999)==-EINVAL);
+    CHECK(!remote_end_call(ct,(uint32_t)quiet,&state) && state==CIUKI_SECURITY_SESSION_DEAD);
+
+    /* L1: once the end begins a member keeps running for the grace (its
+     * SIGTERM handler) but holds no rights, as a console member. */
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    member=remote_member(ct,1000,(uint32_t)id); struct proc_thread *mt=process_thread(member);
+    member->actions[SIGTERM].handler=SIG_IGN;
+    CHECK(security_process_live(member) && security_subject_live(member->subject));
+    CHECK(!remote_query_call(mt,0,&q) && q.kind==CIUKI_SECURITY_SESSION_KIND_REMOTE && q.session_id==(uint32_t)id);
+    g_ticks+=1000; uint64_t began=g_ticks;
+    CHECK(!remote_end_call(ct,(uint32_t)id,&state) && state==CIUKI_SECURITY_SESSION_CLOSING);
+    CHECK(member->state==PROC_LIVE && !security_process_live(member) && !security_subject_live(member->subject));
+    CHECK(remote_query_call(mt,0,&q)==-EACCES);
+    { struct process *child; CHECK(proc_prepare(member,&child)==-EACCES); }
+    struct ciuki_security_profile profile; CHECK(security_session_profile((uint32_t)id,&profile)==-ESRCH);
+    { struct ciuki_security_link in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_DESKTOP},out;
+      CHECK(extended_call(mt,12,0,&in,&out,64)==-EACCES); }
+    /* An endpoint lease of a remote member follows its origin. */
+
+    /* M1: the member enters STOPPING and blocks in a kernel call. */
+    remote_poll(); CHECK(remote_find((uint32_t)id)->termed && member->state==PROC_LIVE);
+    struct proc_thread *t=process_thread(member);
+    remote_stuck(member); g_current=&controller; proc_stop(member,0,0);
+    CHECK(member->state==PROC_STOPPING && t->task->state==T_READY);
+    t->task->state=T_BLOCKED;
+    g_ticks=began+CIUKI_SECURITY_REMOTE_END_GRACE_MS-1; remote_poll();
+    CHECK(t->task->state==T_BLOCKED && !remote_find((uint32_t)id)->killed);
+    records=remote_records;
+    g_ticks=began+CIUKI_SECURITY_REMOTE_END_GRACE_MS; remote_poll();
+    /* Re-interrupted and woken (old code: a STOPPING member was skipped). */
+    CHECK(t->task->state==T_READY && remote_find((uint32_t)id)->killed && remote_records==records+1 &&
+          strstr(remote_record,"end overdue") && strstr(remote_record,"still in a kernel call: interrupted again") &&
+          strstr(remote_record,"threads_in_call=1"));
+    t->task->state=T_BLOCKED;
+    g_ticks=began+CIUKI_SECURITY_REMOTE_END_GRACE_MS+4999; remote_poll();
+    CHECK(remote_find((uint32_t)id) && remote_find((uint32_t)id)->state==CIUKI_SECURITY_SESSION_CLOSING);
+    records=remote_records;
+    g_ticks=began+CIUKI_SECURITY_REMOTE_END_GRACE_MS+5000; remote_poll();
+    /* Forced: DEAD, slot free, one contained leftover. */
+    snprintf(expected,sizeof(expected),"[security] remote session %d ended with leftovers processes=1",id);
+    CHECK(!remote_find((uint32_t)id) && remote_records==records+3 && !strcmp(remote_record,expected));
+    CHECK(member->state==PROC_STOPPING && !security_process_live(member) && remote_leftovers==1);
+    CHECK(remote_query_call(ct,(uint32_t)id,&q)==-ESRCH);
+    /* PID 1 interrupts the leftover again about every 5 s. */
+    remote_poll(); CHECK(t->task->state==T_BLOCKED);
+    g_ticks+=5000; remote_poll(); CHECK(t->task->state==T_READY);
+    t->task->state=T_BLOCKED;
+    records=remote_records;
+    remote_unstick(member); remote_poll();
+    CHECK(remote_records==records+1 && !strcmp(remote_record,"[security] remote session leftovers released") && !remote_leftovers);
+
+    /* M1: four sessions with a stuck member, all ending: new logons still
+     * start (old code: EAGAIN until restart); only ACTIVE sessions count. */
+    struct process *conns[8]; int ids[8]; struct process *stuck[4];
+    for (unsigned i=0;i<4;i++) {
+        conns[i]=ssh_connection(sshd); ids[i]=remote_create_call(process_thread(conns[i]),&admin,&record); CHECK(ids[i]>0);
+        stuck[i]=remote_member(process_thread(conns[i]),1000,(uint32_t)ids[i]);
+        remote_stuck(stuck[i]); stuck[i]->actions[SIGTERM].handler=SIG_IGN;
+        g_ticks+=10;
+        CHECK(!remote_end_call(process_thread(conns[i]),(uint32_t)ids[i],&state) && state==CIUKI_SECURITY_SESSION_CLOSING);
+    }
+    remote_poll();
+    struct process *fresh[4]; struct process *fresh_member[4];
+    for (unsigned i=0;i<4;i++) {
+        fresh[i]=ssh_connection(sshd); ids[4+i]=remote_create_call(process_thread(fresh[i]),&admin,&record); CHECK(ids[4+i]>0);
+        fresh_member[i]=remote_member(process_thread(fresh[i]),1000,(uint32_t)ids[4+i]);
+    }
+    /* Four ACTIVE: the SSH service's cap, as Dropbear's own. */
+    conns[4]=ssh_connection(sshd);
+    CHECK(remote_create_call(process_thread(conns[4]),&admin,&record)==-EAGAIN && strstr(remote_record,"remote session limit reached"));
+    /* A reconnect while one connection's session is in its grace (old code:
+     * the closing slot refused it, both caps being 4). */
+    fresh_member[0]->actions[SIGTERM].handler=SIG_IGN;
+    g_ticks+=10; stop_collect(fresh[0]);   /* the connection closes; its member ignores SIGTERM */
+    CHECK(remote_find((uint32_t)ids[4])->state==CIUKI_SECURITY_SESSION_CLOSING);
+    /* Every slot taken (four stuck, one in its grace, three ACTIVE): the
+     * oldest ending session is ended by force and its slot reused. */
+    unsigned reclaims=reclaim_records;
+    int reconnect=remote_create_call(process_thread(conns[4]),&admin,&record); CHECK(reconnect>0);
+    CHECK(reclaim_records==reclaims+1 && !remote_find((uint32_t)ids[0]) && strstr(remote_record,"remote session start: uid=1000"));
+    CHECK(remote_find((uint32_t)ids[1]) && remote_find((uint32_t)ids[4]));   /* the oldest ending session only */
+    CHECK(stuck[0]->state==PROC_STOPPING && !security_process_live(stuck[0]) && remote_leftovers>=1);
+    /* Clean up: unstick, end everything. */
+    for (unsigned i=0;i<4;i++) remote_unstick(stuck[i]);
+    stop_collect(fresh_member[0]);
+    for (unsigned i=1;i<4;i++) { stop_collect(fresh_member[i]); stop_collect(fresh[i]); }
+    g_ticks+=20000; for (unsigned i=0;i<4;i++) remote_poll();
+    for (unsigned i=0;i<4;i++) stop_collect(conns[i]);
+    stop_collect(conns[4]); remote_poll();
+    CHECK(!remote_find((uint32_t)reconnect) && !remote_leftovers);
+    for (unsigned i=0;i<REMOTE_SLOTS;i++) CHECK(!remote_sessions[i].state);
+
+    /* L4: LOGON's operation 6 on a REMOTE id logs its own reason (old code:
+     * "system shut down"); END by LOGON through operation 20 too. */
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    { struct ciuki_security_args a=security_args(CIUKI_SECURITY_SESSION_END); a.session_id=(uint32_t)id; a.flags=CIUKI_SECURITY_END_BEGIN;
+      records=remote_records; CHECK(!invoke(logon,&a)); }
+    snprintf(expected,sizeof(expected),"[security] remote session end: uid=1000 session=%d reason=ended by the logon service",id);
+    CHECK(remote_records==records+1 && !strcmp(remote_record,expected));
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    CHECK(!remote_end_call(logon,(uint32_t)id,&state) && state==CIUKI_SECURITY_SESSION_DEAD && strstr(remote_record,"reason=ended by the logon service"));
+    /* Operation-20 refusals are audited. */
+    g_ticks+=AUDIT_LIMIT_MS; remote_poll();
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    member=remote_member(ct,1000,(uint32_t)id); mt=process_thread(member);
+    records=remote_records;
+    CHECK(remote_end_call(mt,(uint32_t)id,0)==-EPERM && remote_records==records+1);
+    snprintf(expected,sizeof(expected),"[security] remote session end refused: session=%d uid=1000 by pid=%u error=%d: caller is neither the creating connection, LOGON nor the system",
+             id,member->pid,-EPERM);
+    CHECK(!strcmp(remote_record,expected));
+    CHECK(remote_end_call(mt,0,0)==-EINVAL && strstr(remote_record,"session=0") && strstr(remote_record,": arguments"));
+    CHECK(remote_end_call(mt,99999,0)==-ESRCH && strstr(remote_record,": no such session"));
+    /* The lines anyone can cause are rate limited: 10 per 5 s, then one line
+     * with the count (operation 19 from a process outside the SSH service). */
+    stop_collect(member); remote_poll(); CHECK(!remote_find((uint32_t)id));
+    g_ticks+=AUDIT_LIMIT_MS; remote_poll();
+    records=remote_records;
+    for (unsigned i=0;i<15;i++) CHECK(remote_create_call(logon,&admin,&record)==-EPERM);
+    CHECK(remote_records==records+AUDIT_LIMIT_BURST);
+    g_ticks+=AUDIT_LIMIT_MS-1; remote_poll(); CHECK(remote_records==records+AUDIT_LIMIT_BURST);
+    g_ticks+=1; remote_poll();
+    CHECK(remote_records==records+AUDIT_LIMIT_BURST+1 && !strcmp(remote_record,"[security] remote session audit: 5 lines suppressed in 5000 ms"));
+    /* Service 7 refusals (a sessionless process): the same limit. */
+    unsigned bridges=bridge_records;
+    struct ciuki_security_link bridge_in={.version=1,.size=64,.service=CIUKI_SECURITY_SERVICE_DESKTOP},link_out;
+    for (unsigned i=0;i<12;i++) CHECK(extended_call(ct,12,0,&bridge_in,&link_out,64)==-EACCES);
+    CHECK(bridge_records==bridges+AUDIT_LIMIT_BURST && strstr(bridge_record,"no session"));
+    g_ticks+=AUDIT_LIMIT_MS; remote_poll();
+    CHECK(bridge_records==bridges+AUDIT_LIMIT_BURST+1 && !strcmp(bridge_record,"[security] console bridge refused: 2 lines suppressed in 5000 ms"));
+
+    /* M2: call 70 with CIUKI_PROC_LIST_SESSIONS names each process's
+     * session (kind 0 for SYSTEM/sessionless, CONSOLE, REMOTE); edx 0 keeps
+     * the 80-byte records; an unknown flag is EINVAL. */
+    id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    member=remote_member(ct,1000,(uint32_t)id); mt=process_thread(member);
+    security_set_grant_ops(&fake_grants); expected_uid=1000;
+    struct ciuki_credential console=standard(1000); struct ciuki_security_profile console_profile=profile_for(1000);
+    uint32_t cid; CHECK(!security_session_create(&console,&console_profile,&cid));
+    struct ciuki_security_launch server,desk;
+    CHECK(!launch_call(logon,cid,2,&server) && !launch_call(logon,cid,1,&desk));
+    struct process *desktop=proc_find(desk.pid); CHECK(desktop);
+    /* Kernel admission of a console-session member (its w32srv) to service
+     * 7: refused while the trusted gate is up, admitted once the desktop
+     * shows, refused again when the console is locked (SECURE_ENTER). */
+    { struct process *w32=proc_find(server.pid); CHECK(w32 && security_credential(w32)->session_id==cid);
+      struct proc_thread *wt=process_thread(w32); CHECK(wt);
+      unsigned before=bridge_records;
+      g_ticks+=AUDIT_LIMIT_MS; remote_poll();
+      CHECK(extended_call(wt,12,0,&bridge_in,&link_out,64)==-EACCES && bridge_records==before+1 &&
+            strstr(bridge_record,"the console is locked or at the logon screen"));
+      session_find(cid)->console.state=CIUKI_SECURITY_CONSOLE_USER;
+      struct ciuki_security_link member_link=connect_security(wt,CIUKI_SECURITY_SERVICE_DESKTOP);
+      CHECK(member_link.server_role==CIUKI_SECURITY_ROLE_DESKTOP && !desktop_close(w32,member_link.endpoint_fd));
+      struct ciuki_security_link remote_link=connect_security(mt,CIUKI_SECURITY_SERVICE_DESKTOP);
+      CHECK(remote_link.server_role==CIUKI_SECURITY_ROLE_DESKTOP && !desktop_close(member,remote_link.endpoint_fd));
+      session_find(cid)->console.state=CIUKI_SECURITY_CONSOLE_TRUSTED;
+      CHECK(extended_call(wt,12,0,&bridge_in,&link_out,64)==-EACCES && extended_call(mt,12,0,&bridge_in,&link_out,64)==-EACCES);
+      struct ciuki_security_remote locked; CHECK(!remote_query_call(mt,0,&locked) && locked.console_state==CIUKI_SECURITY_CONSOLE_TRUSTED);
+      /* The desktop keeps its listener and server lookup while locked. */
+      CHECK(security_service_server(CIUKI_SECURITY_SERVICE_DESKTOP,cid)==desktop); }
+    uint32_t kind=9;
+    CHECK(security_process_session(member,&kind)==(uint32_t)id && kind==CIUKI_SECURITY_SESSION_KIND_REMOTE);
+    CHECK(security_process_session(desktop,&kind)==cid && kind==CIUKI_SECURITY_SESSION_KIND_CONSOLE);
+    CHECK(!security_process_session(connection,&kind) && !kind);
+    desktop_select(mt);
+    struct ciuki_mmap_args map=map_args(2*PAGE_SIZE,PROT_READ|PROT_WRITE);
+    int32_t mapped=ua_mmap(member->memory,&map); CHECK(mapped>0);
+    const uint32_t bytes=CIUKI_PROC_LIST_MIN+CIUKI_PROCESS_MAX*sizeof(struct ciuki_proc_session_record);
+    struct trap_frame tf={.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=bytes,.edx=CIUKI_PROC_LIST_SESSIONS};
+    int n=proc_syscall(&tf); CHECK(n>0);
+    unsigned seen=0;
+    for (int i=0;i<n;i++) {
+        struct ciuki_proc_session_record r;
+        CHECK(!ua_read(member->memory,&r,(uint32_t)mapped+CIUKI_PROC_LIST_MIN+(uint32_t)i*sizeof(r),sizeof(r)));
+        CHECK(r.version==CIUKI_PROC_SESSION_VERSION && r.size==sizeof(r) && !r.reserved[0] && !r.reserved[1]);
+        if (r.pid==member->pid) { CHECK(r.session_id==(uint32_t)id && r.session_kind==CIUKI_SECURITY_SESSION_KIND_REMOTE); seen|=1; }
+        if (r.pid==desktop->pid) { CHECK(r.session_id==cid && r.session_kind==CIUKI_SECURITY_SESSION_KIND_CONSOLE); seen|=2; }
+        if (r.pid==connection->pid) { CHECK(!r.session_id && !r.session_kind); seen|=4; }
+        if (r.pid==1) { CHECK(!r.session_id && !r.session_kind); seen|=8; }
+    }
+    CHECK(seen==15);
+    tf=(struct trap_frame){.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=bytes};
+    CHECK(proc_syscall(&tf)==n);
+    { struct ciuki_proc_record r; CHECK(!ua_read(member->memory,&r,(uint32_t)mapped+CIUKI_PROC_LIST_MIN,sizeof(r)));
+      CHECK(r.version==CIUKI_PROC_VERSION && r.size==sizeof(r)); }
+    tf=(struct trap_frame){.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=bytes,.edx=4};   /* fx-b2acc: 2 is CIUKI_PROC_LIST_CREATORS */
+    CHECK(proc_syscall(&tf)==-EINVAL);
+    /* A short buffer holds whole session records only. */
+    tf=(struct trap_frame){.eax=CIUKI_SYS_PROC_LIST,.ebx=(uint32_t)mapped,.ecx=CIUKI_PROC_LIST_MIN+2*sizeof(struct ciuki_proc_session_record)+50,.edx=CIUKI_PROC_LIST_SESSIONS};
+    CHECK(proc_syscall(&tf)==2);
+    retire(cid); security_set_grant_ops(0);
+    stop_collect(member); remote_poll(); CHECK(!remote_find((uint32_t)id));
+    stop_collect(connection); stop_collect(sshd);
+    proc_set_file_ops(0);
+    puts("fx-sshfix H01 remote session review: membership at spawn, ESRCH for a session ended before the spawn, no rights during the grace, STOPPING member re-interrupted at the grace and forced 5 s later as a contained leftover re-interrupted every 5 s, an ending session never refuses a logon (grace reconnect, four stuck sessions, full table reclaimed), LOGON's own end reason, audited operation-20 refusals, rate-limited audit lines, session of each process in call 70 PASS");
+}
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): the system power
+ * manager's sleep request (call 73 SYSTEM, proc/power_system.c) in every
+ * console state: nobody logged on (the kernel sleeps), the requester's own
+ * console session unlocked and locked, another user's session unlocked and
+ * locked (its desktop claims, runs the sequence and reports), a console
+ * session starting or ending (EBUSY); authority (EPERM for every process
+ * outside the SSH service's administrators, rate limited), one request at a
+ * time, capability, claim timeout, withdrawal, the desktop's end, the sleep
+ * recorded without a report, every action in the kernel log. */
+#include "../../../src/kernel/proc/power_system.c"
+static unsigned psys_signals, psys_sleeps;
+static uint32_t psys_caps=CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE, psys_slept_action;
+static int32_t psys_sleep_result;
+void session_event_signal(enum session_source source) { if (source==SESSION_POWER) psys_signals++; }
+uint32_t power_sleep_capabilities(void) { return psys_caps; }
+int32_t power_sleep_now(uint32_t action) { psys_sleeps++; psys_slept_action=action; return psys_sleep_result; }
+#define PSYS_RECORD (SEC_ARGS + 0x900)
+static int psys_call(struct proc_thread *t, uint32_t op, uint32_t action, uint32_t serial, int32_t result, struct ciuki_power_system *out)
+{
+    struct ciuki_power_system r={.version=1,.size=64,.op=op,.action=action,.serial=serial,.result=result};
+    desktop_select(t);
+    CHECK(!ua_write(t->process->memory,PSYS_RECORD,&r,sizeof(r)));
+    int e=power_system_call(PSYS_RECORD,sizeof(r));
+    if (!e && out) CHECK(!ua_read(t->process->memory,out,PSYS_RECORD,sizeof(*out)));
+    return e;
+}
+/* fx-sshfix round 3: a REQUEST with `flags` (CIUKI_POWER_SYSTEM_FORCE: SHUTDOWN /F). */
+static int psys_request_flags(struct proc_thread *t, uint32_t action, uint32_t flags, struct ciuki_power_system *out)
+{
+    struct ciuki_power_system r={.version=1,.size=64,.op=CIUKI_POWER_SYSTEM_REQUEST,.action=action,.flags=flags};
+    desktop_select(t);
+    CHECK(!ua_write(t->process->memory,PSYS_RECORD,&r,sizeof(r)));
+    int e=power_system_call(PSYS_RECORD,sizeof(r));
+    if (!e && out) CHECK(!ua_read(t->process->memory,out,PSYS_RECORD,sizeof(*out)));
+    return e;
+}
+/* A console session of `uid` with its w32srv and desktop; `state` its console. */
+static uint32_t psys_session(struct proc_thread *logon, uint32_t uid, uint32_t state, struct process **desktop, struct process **server)
+{
+    expected_uid=uid;
+    struct ciuki_credential c=standard(uid); struct ciuki_security_profile p=profile_for(uid);
+    uint32_t cid; CHECK(!security_session_create(&c,&p,&cid));
+    struct ciuki_security_launch w,d;
+    CHECK(!launch_call(logon,cid,2,&w) && !launch_call(logon,cid,1,&d));
+    *desktop=proc_find(d.pid); *server=proc_find(w.pid); CHECK(*desktop && *server);
+    session_find(cid)->console.state=state;
+    return cid;
+}
+static void test_power_system(struct proc_thread *logon)
+{
+    struct process *sshd; (void)role_fixture(CIUKI_SECURITY_ROLE_SSHD,&sshd);
+    sshd->actions[SIGCHLD].handler=SIG_IGN;
+    const struct ciuki_file_ops ops={.open=security_image_open};proc_set_file_ops(&ops);
+    struct ciuki_credential admin=remote_admin(1000);
+    struct ciuki_security_remote record=remote_record_for("192.0.2.10");
+    struct process *connection=ssh_connection(sshd); struct proc_thread *ct=process_thread(connection);
+    int id=remote_create_call(ct,&admin,&record); CHECK(id>0);
+    struct process *member=remote_member(ct,1000,(uint32_t)id); struct proc_thread *mt=process_thread(member);
+    struct ciuki_power_system r; char expected[256]; unsigned records;
+    g_ticks+=PSYS_LIMIT_MS; psys_limit.lines=0;
+
+    /* The record: version, size, reserved, operation. */
+    { struct ciuki_power_system bad={.version=2,.size=64,.op=1,.action=CIUKI_POWER_STANDBY};
+      desktop_select(mt); CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
+      bad.version=1; bad.reserved[1]=1; CHECK(!ua_write(member->memory,PSYS_RECORD,&bad,64)); CHECK(power_system_call(PSYS_RECORD,64)==-EINVAL);
+      CHECK(power_system_call(PSYS_RECORD,60)==-EINVAL); }
+    CHECK(psys_call(mt,9,CIUKI_POWER_STANDBY,0,0,&r)==-EINVAL);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_OFF,0,0,&r)==-EINVAL && strstr(power_record,"neither stand by nor hibernate"));
+
+    /* Authority: only the SSH service's administrators (LOGON, a console
+     * desktop, the console's w32srv refused), every refusal audited. */
+    records=power_records;
+    CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM && power_records==records+1);
+    snprintf(expected,sizeof(expected),"[power] system request refused: op=1 uid=0 pid=%u error=%d: not an administrator of the SSH service",
+             logon->process->pid,-EPERM);
+    CHECK(!strcmp(power_record,expected) && !psys_sleeps);
+
+    /* 1. Nobody logged on: the kernel sleeps itself and the call returns after the resume. */
+    records=power_records;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r));
+    CHECK(r.route==CIUKI_POWER_SYSTEM_DIRECT && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result && r.serial && !r.console_session &&
+          r.console_uid==CIUKI_UID_INVALID && !r.console_state && r.requester_uid==1000 && r.requester_pid==member->pid);
+    CHECK(psys_sleeps==1 && psys_slept_action==CIUKI_POWER_STANDBY && power_records==records+2 && !psys_signals);
+    snprintf(expected,sizeof(expected),"[power] system standby request %u result=0",r.serial);
+    CHECK(!strcmp(power_record,expected));
+    uint32_t serial=r.serial;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result && r.serial==serial);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial+7,0,&r)==-ENOENT);
+    psys_sleep_result=-EIO;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r) && r.route==CIUKI_POWER_SYSTEM_DIRECT &&
+          r.result==-EIO && psys_slept_action==CIUKI_POWER_HIBERNATE && r.serial==serial+1);
+    psys_sleep_result=0;
+    /* Capability: QUERY's bit, before any state changes. */
+    psys_caps=CIUKI_POWER_CAN_STANDBY;
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r)==-ENOTSUP && strstr(power_record,"hibernation is not supported"));
+    psys_caps=0; CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-ENOTSUP);
+    psys_caps=CIUKI_POWER_CAN_STANDBY|CIUKI_POWER_CAN_HIBERNATE; CHECK(psys_sleeps==2);
+
+    /* 2. The requester's own console session, locked (or at the logon,
+     * unlock or Ctrl+Alt+Del screen): posted to its desktop. */
+    security_set_grant_ops(&fake_grants);
+    struct process *desktop,*server;
+    uint32_t cid=psys_session(logon,1000,CIUKI_SECURITY_CONSOLE_TRUSTED,&desktop,&server);
+    struct proc_thread *dt=process_thread(desktop), *wt=process_thread(server);
+    CHECK(security_device_desktop(desktop) && !security_device_desktop(server));
+    unsigned signals=psys_signals; records=power_records;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r));
+    CHECK(r.route==CIUKI_POWER_SYSTEM_DESKTOP && r.state==CIUKI_POWER_SYSTEM_POSTED && r.console_session==cid && r.console_uid==1000 &&
+          r.console_state==CIUKI_SECURITY_CONSOLE_TRUSTED && psys_signals==signals+1 && psys_sleeps==2 && power_records==records+1);
+    serial=r.serial;
+    snprintf(expected,sizeof(expected),"[power] system standby request %u by uid=1000 pid=%u: console session=%u uid=1000 locked, asked the console desktop pid=%u",
+             serial,member->pid,cid,desktop->pid);
+    CHECK(!strcmp(power_record,expected));
+    /* One request at a time. */
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r)==-EBUSY && strstr(power_record,"another system power request is running"));
+    /* Only the console session's desktop claims it. */
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-EPERM && strstr(power_record,"not the console session's desktop"));
+    CHECK(psys_call(wt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-EPERM);
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM);   /* the desktop is not a requester */
+    records=power_records;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.state==CIUKI_POWER_SYSTEM_RUNNING && r.serial==serial &&
+          r.action==CIUKI_POWER_STANDBY && r.requester_uid==1000 && power_records==records+1);
+    snprintf(expected,sizeof(expected),"[power] system standby request %u taken by the console desktop pid=%u",serial,desktop->pid);
+    CHECK(!strcmp(power_record,expected));
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-ENOENT);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_RUNNING);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r)==-EBUSY);   /* the desktop runs it */
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r)==-EPERM);
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial+1,0,&r)==-ENOENT && psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,5,&r)==-EINVAL);
+    /* The desktop's own call 73 STANDBY is recorded, then its report ends it. */
+    records=power_records;
+    power_system_slept(server,CIUKI_POWER_STANDBY,0); CHECK(power_records==records);
+    power_system_slept(desktop,CIUKI_POWER_STANDBY,0); CHECK(power_records==records+1 && strstr(power_record,"called standby result=0"));
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+    snprintf(expected,sizeof(expected),"[power] system standby request %u result=0: reported by the console desktop",serial);
+    CHECK(!strcmp(power_record,expected));
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r)==-ENOENT);
+
+    /* fx-sshfix round 3: /F. FORCE travels with the request to the desktop's
+     * claim and to STATUS, and is in the log; any other bit is refused; a
+     * request without it claims flags 0. */
+    CHECK(psys_request_flags(mt,CIUKI_POWER_STANDBY,2,&r)==-EINVAL && strstr(power_record,"unknown request flags"));
+    CHECK(psys_request_flags(mt,CIUKI_POWER_STANDBY,CIUKI_POWER_SYSTEM_FORCE|4,&r)==-EINVAL);
+    records=power_records;
+    CHECK(!psys_request_flags(mt,CIUKI_POWER_HIBERNATE,CIUKI_POWER_SYSTEM_FORCE,&r) && r.state==CIUKI_POWER_SYSTEM_POSTED &&
+          r.flags==CIUKI_POWER_SYSTEM_FORCE && power_records==records+1);
+    serial=r.serial;
+    snprintf(expected,sizeof(expected),"[power] system hibernate request %u by uid=1000 pid=%u: console session=%u uid=1000 locked, "
+             "asked the console desktop pid=%u (forced: programs are not asked)",serial,member->pid,cid,desktop->pid);
+    CHECK(!strcmp(power_record,expected));
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.serial==serial && r.action==CIUKI_POWER_HIBERNATE &&
+          r.flags==CIUKI_POWER_SYSTEM_FORCE);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.flags==CIUKI_POWER_SYSTEM_FORCE && r.state==CIUKI_POWER_SYSTEM_RUNNING);
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+    CHECK(!psys_request_flags(mt,CIUKI_POWER_STANDBY,0,&r) && !r.flags); serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.serial==serial && !r.flags);
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED);
+    CHECK(!strstr(power_record,"forced"));
+
+    /* 3. The same session unlocked: Hibernate; a program refused. */
+    session_find(cid)->console.state=CIUKI_SECURITY_CONSOLE_USER;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_HIBERNATE,0,0,&r) && r.console_state==CIUKI_SECURITY_CONSOLE_USER &&
+          r.state==CIUKI_POWER_SYSTEM_POSTED && strstr(power_record,"uid=1000 unlocked, asked the console desktop"));
+    serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.action==CIUKI_POWER_HIBERNATE);
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,-ECANCELED,&r) && r.result==-ECANCELED);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.result==-ECANCELED);
+    /* Not claimed within CLAIM_MS: ETIMEDOUT at the requester's next look. */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    g_ticks+=CIUKI_POWER_SYSTEM_CLAIM_MS-1;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_POSTED);
+    g_ticks+=1;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-ETIMEDOUT &&
+          strstr(power_record,"did not take the request"));
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-ENOENT);
+    /* Withdrawn before the claim (Ctrl+C). */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-ECANCELED &&
+          strstr(power_record,"cancelled by the requester"));
+    CHECK(psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r)==-ENOENT);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r)==-EALREADY);   /* ended: STATUS tells how */
+    /* Claimed, slept, never reported: the sleep's result after 30 s awake;
+     * claimed and neither slept nor reported: ETIMEDOUT after 120 s. */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r));
+    power_system_slept(desktop,CIUKI_POWER_STANDBY,-EIO);
+    g_ticks+=PSYS_SLEPT_MS-1; CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_RUNNING);
+    g_ticks+=1; CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-EIO);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r));
+    g_ticks+=PSYS_RUNNING_MS; CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.result==-ETIMEDOUT &&
+                                   strstr(power_record,"did not finish its sequence"));
+    /* Another administrator's REMOTE session cannot read or withdraw it. */
+    struct process *other_connection=ssh_connection(sshd); struct proc_thread *oct=process_thread(other_connection);
+    struct ciuki_credential other_admin=remote_admin(1010);
+    int other=remote_create_call(oct,&other_admin,&record); CHECK(other>0);
+    struct process *other_member=remote_member(oct,1010,(uint32_t)other); struct proc_thread *omt=process_thread(other_member);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)); serial=r.serial;
+    CHECK(psys_call(omt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r)==-EPERM && strstr(power_record,"not the requester"));
+    CHECK(psys_call(omt,CIUKI_POWER_SYSTEM_CANCEL,0,serial,0,&r)==-EPERM);
+    /* The desktop ends before it takes the request: EPIPE. */
+    g_current=&controller; proc_stop(desktop,0,0);
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && r.result==-EPIPE);
+    /* 4. The console session ending (CLOSING): EBUSY until it is gone. */
+    CHECK(session_find(cid)->state==CIUKI_SECURITY_SESSION_CLOSING);
+    CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EBUSY && strstr(power_record,"starting or ending"));
+    retire(cid); proc_collect();
+
+    /* 5. Another user's console session (uid 1001), unlocked and locked:
+     * its desktop claims and reports; the requester stays uid 1000. */
+    for (unsigned locked=0;locked<2;locked++) {
+        cid=psys_session(logon,1001,locked ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER,&desktop,&server);
+        dt=process_thread(desktop);
+        CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r) && r.state==CIUKI_POWER_SYSTEM_POSTED &&
+              r.console_session==cid && r.console_uid==1001 && r.console_state==(locked ? CIUKI_SECURITY_CONSOLE_TRUSTED : CIUKI_SECURITY_CONSOLE_USER));
+        snprintf(expected,sizeof(expected),"console session=%u uid=1001 %s, asked the console desktop pid=%u",cid,locked ? "locked" : "unlocked",desktop->pid);
+        CHECK(strstr(power_record,expected));
+        serial=r.serial;
+        CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_CLAIM,0,0,0,&r) && r.requester_uid==1000 && r.serial==serial);
+        power_system_slept(desktop,CIUKI_POWER_STANDBY,0);
+        CHECK(!psys_call(dt,CIUKI_POWER_SYSTEM_DONE,0,serial,0,&r));
+        CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_STATUS,0,serial,0,&r) && r.state==CIUKI_POWER_SYSTEM_ENDED && !r.result);
+        retire(cid); proc_collect();
+    }
+    CHECK(psys_sleeps==2);   /* the desktops slept, never the kernel's own path */
+    /* 6. A console session starting (LOGON has not launched its desktop): EBUSY. */
+    { expected_uid=1000; struct ciuki_credential c=standard(1000); struct ciuki_security_profile p=profile_for(1000);
+      CHECK(!security_session_create(&c,&p,&cid));
+      CHECK(psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EBUSY && strstr(power_record,"starting or ending"));
+      retire(cid); }
+    /* Nobody again: the kernel's own path. */
+    CHECK(!psys_call(mt,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r) && r.route==CIUKI_POWER_SYSTEM_DIRECT && psys_sleeps==3);
+
+    /* Refusals anyone can cause are rate limited: 10 per 5 s, then one line. */
+    g_ticks+=PSYS_LIMIT_MS; CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_STATUS,0,1,0,&r)==-EPERM);
+    records=power_records;
+    for (unsigned i=0;i<15;i++) CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM);
+    CHECK(power_records==records+PSYS_LIMIT_BURST-1);
+    g_ticks+=PSYS_LIMIT_MS; CHECK(psys_call(logon,CIUKI_POWER_SYSTEM_REQUEST,CIUKI_POWER_STANDBY,0,0,&r)==-EPERM);
+    CHECK(power_records==records+PSYS_LIMIT_BURST+1 && strstr(power_record,"not an administrator of the SSH service"));
+
+    security_set_grant_ops(0);
+    stop_collect(other_member); stop_collect(member); remote_poll(); CHECK(!remote_find((uint32_t)id) && !remote_find((uint32_t)other));
+    stop_collect(other_connection); stop_collect(connection); stop_collect(sshd);
+    proc_set_file_ops(0);
+    puts("fx-sshfix round 3 H01 system power request /F: CIUKI_POWER_SYSTEM_FORCE carried to CLAIM and STATUS and logged, other flag bits EINVAL PASS");
+    puts("fx-sshfix round 2 H01 system power request: nobody logged on (the kernel sleeps), own session locked and unlocked, another user's session unlocked and locked (the console desktop claims, sleeps, reports), session starting or ending EBUSY, authority, one at a time, capability, claim timeout, withdrawal, desktop end, unreported sleep, audit and rate limit PASS");
+}
+static void test_critical_role_exit(struct proc_thread *logon)
+{
+    security_set_grant_ops(&fake_grants);expected_uid=1460;
+    struct ciuki_credential c=standard(expected_uid);struct ciuki_security_profile profile=profile_for(c.uid);
+    for (unsigned purpose=1;purpose<=2;purpose++) for (unsigned fault=0;fault<2;fault++) {
+        uint32_t id;CHECK(!security_session_create(&c,&profile,&id));
+        struct ciuki_security_launch desk,server;
+        CHECK(!launch_call(logon,id,2,&server) && !launch_call(logon,id,1,&desk));
+        struct process *victim=proc_find(purpose==1 ? desk.pid : server.pid);CHECK(victim);
+        int raw=fault ? EXIT_FAULT_BASE+14 : 1;
+        uint32_t signal=fault ? SIGSEGV : 0;
+        int status=fault ? SIGSEGV : 256;
+        unsigned baseline=critical_role_records;
+        proc_stop(victim,raw,signal);
+        CHECK(critical_role_records==baseline+1 && session_find(id)->state==CIUKI_SECURITY_SESSION_CLOSING);
+        char expected[256];
+        snprintf(expected,sizeof(expected),"[security] critical-role role=%s pid=%u session=%u status=%d raw=%d signal=%u action=close-session",
+                 purpose==1 ? "desktop" : "w32srv",victim->pid,id,status,raw,signal);
+        CHECK(!strcmp(critical_role_record,expected));
+        proc_stop(victim,99,0);CHECK(critical_role_records==baseline+1 && victim->status==status);
+        retire(id);CHECK(critical_role_records==baseline+1);
+    }
+    puts("PASS q3logoff security: desktop/w32srv exit and signal status recorded once before paired session drain");
+}
 int main(void)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -1084,10 +2217,11 @@ int main(void)
     test_security_records(system);test_security_templates(system);test_security_inheritance(system);
     test_security_channels(system);test_security_failure(system);test_security_handoff(system);
     test_security_inherited_close(system);
-    test_security_spawn(system);test_security_retention(system);
+    test_security_spawn(system);test_security_remote_spawn(system);test_security_remote_session(system);test_security_remote_sshfix(system);test_power_system(system);test_security_retention(system);
     test_security_boot_service(system);
     test_amendment_environment(system); test_amendment_launch(system); test_amendment_service(system);
     test_amendment_restart_matrix(&system); system_process=system->process;
+    test_critical_role_exit(system);
     stop_collect(system_process);
     CHECK(!pages_used && !g_user_mappings && heap_blocks==1 && owner_calls);
     CHECK(!desktop_objects.channels && !desktop_objects.descriptions && !desktop_objects.messages);

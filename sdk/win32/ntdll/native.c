@@ -62,6 +62,33 @@ NTSTATUS W32API NtAllocateVirtualMemory(void *process, void **base, ULONG zero_b
     *size = (ULONG)(end - a.address);
     return 0;
 }
+/* MEM_DECOMMIT/MEM_RELEASE in the calling process (fx-q3cpu: Wine 10.0's
+ * heap decommits subheap tails and releases subheaps and large blocks).
+ * MEM_RELEASE frees the whole reservation from its base and requires a zero
+ * size, as NT does. The kernel reports no extent: a decommit returns the page
+ * span it covered, a release the base it was given and a zero size. */
+NTSTATUS W32API NtFreeVirtualMemory(void *process, void **base, ULONG *size, ULONG type) {
+    if (process != (void *)(intptr_t)-1)
+        return STATUS_INVALID_HANDLE;
+    if (!base || !size)
+        return STATUS_ACCESS_VIOLATION;
+    if (type != W32_MEM_DECOMMIT && type != W32_MEM_RELEASE)
+        return STATUS_INVALID_PARAMETER_4;
+    ULONG address = W32_PTR(*base), bytes = *size;
+    if (type == W32_MEM_RELEASE && bytes)
+        return STATUS_INVALID_PARAMETER;
+    struct ciuki_w32_vm a = {.header = {1, sizeof(a), W32_VM_FREE, 0},
+                             .address = address, .bytes = bytes, .flags = type};
+    NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+    if (s)
+        return s;
+    if (type == W32_MEM_DECOMMIT && bytes) {
+        uint64_t end = ((uint64_t)address + bytes + 4095) & ~(uint64_t)4095;
+        *base = (void *)(uintptr_t)(address & ~4095u);
+        *size = (ULONG)(end - (address & ~4095u));
+    }
+    return 0;
+}
 NTSTATUS W32API NtClose(void *handle) {
     if (w32_nt_key_close(handle))
         return 0;
@@ -79,6 +106,71 @@ NTSTATUS W32API NtQuerySystemTime(int64_t *out) {
         return s;
     *out = (int64_t)(((uint64_t)a.high << 32) | a.low);
     return 0;
+}
+/* NT waits use signed 100 ns intervals, unlike the millisecond Win32
+ * record. Round upward and split long waits rather than wrapping or
+ * accidentally turning a finite interval into INFINITE. */
+static void W32API native_apc(void *routine, ULONG argument, ULONG low, ULONG high) {
+#ifndef W32_HOST_MODEL
+    /* The same copied APC record serves one-argument Win32 callbacks and
+     * three-argument native/I/O callbacks. Preserve the caller's ESP across
+     * either stdcall cleanup convention, as KERNEL32's dispatcher does. */
+    __asm__ volatile("movl %%esp,%%esi; pushl %3; pushl %2; pushl %1; call *%0; movl %%esi,%%esp"
+        : : "m"(routine), "m"(argument), "m"(low), "m"(high)
+        : "eax", "ecx", "edx", "esi", "memory", "cc");
+#else
+    ((void (*)(ULONG, ULONG, ULONG))routine)(argument, low, high);
+#endif
+    struct ciuki_w32_apc_args a = {.header = {1, sizeof(a), W32_APC, 0}, .action = W32_APC_RETURN};
+    w32_ciuki_call(&a, sizeof(a));
+    __builtin_trap(); /* APC_RETURN restores the interrupted user context. */
+}
+static NTSTATUS native_wait(void *handle, BOOLEAN alertable, const int64_t *timeout, int delay) {
+    uint64_t remaining = ~(uint64_t)0;
+    int absolute = timeout && *timeout >= 0;
+    if (alertable) {
+        struct ciuki_w32_apc_args a = {.header = {1, sizeof(a), W32_APC, 0},
+            .action = W32_APC_REGISTER, .routine = W32_PTR(native_apc)};
+        NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+        if (s || a.error) return s ? s : w32_status_from_error(a.error);
+    }
+    if (timeout && !absolute) remaining = 0 - (uint64_t)*timeout;
+    for (;;) {
+        if (absolute) {
+            int64_t now;
+            NTSTATUS s = NtQuerySystemTime(&now);
+            if (s) return s;
+            remaining = now >= *timeout ? 0 : (uint64_t)*timeout - (uint64_t)now;
+        }
+        uint64_t ms = timeout ? w32_divmod64(remaining, 10000, 2) +
+            (w32_divmod64(remaining, 10000, 3) != 0) : 0xffffffffu;
+        ULONG slice = ms >= 0xfffffffeu && timeout ? 0xfffffffeu : (ULONG)ms;
+        if (absolute && slice > 1000) slice = 1000;
+        if (delay && !slice) {
+            struct ciuki_w32_system_args yield = {.header = {1, sizeof(yield), W32_SYSTEM, 0},
+                .action = W32_S_YIELD};
+            NTSTATUS s = transport(w32_ciuki_call(&yield, sizeof(yield)));
+            if (s || yield.error) return s ? s : w32_status_from_error(yield.error);
+        }
+        ULONG value = W32_PTR(handle);
+        struct ciuki_w32_wait_args a = {.header = {1, sizeof(a), W32_WAIT, 0},
+            .handles = delay ? 0 : W32_PTR(&value), .count = delay ? 0 : 1,
+            .timeout = slice, .alertable = !!alertable};
+        NTSTATUS s = transport(w32_ciuki_call(&a, sizeof(a)));
+        if (s) return s;
+        if (a.error) return w32_status_from_error(a.error);
+        if (a.result != 258) return (NTSTATUS)a.result;
+        if (!timeout) continue;
+        if (ms <= slice) return delay ? 0 : (NTSTATUS)258;
+        if (!absolute) remaining -= (uint64_t)slice * 10000;
+    }
+}
+NTSTATUS W32API NtWaitForSingleObject(void *handle, BOOLEAN alertable, const int64_t *timeout) {
+    return native_wait(handle, alertable, timeout, 0);
+}
+NTSTATUS W32API NtDelayExecution(BOOLEAN alertable, const int64_t *timeout) {
+    if (!timeout) return STATUS_ACCESS_VIOLATION;
+    return native_wait(0, alertable, timeout, 1);
 }
 /* 100 ns intervals from 1601-01-01 to 1970-01-01. */
 #define EPOCH_1970 116444736000000000ull
@@ -143,6 +235,7 @@ NTSTATUS W32API NtQueryInformationFile(void *handle, struct w32_io_status *io, v
     } else {
         struct ciuki_w32_file_info f;
         struct ciuki_w32_file_args a = {.action = W32_F_STAT, .handle = W32_PTR(handle),
+                                        .flags = W32_STAT_NATIVE,   /* fx-scrun: file-fail record */
                                         .buffer = W32_PTR(&f), .bytes = sizeof(f)};
         s = file_record(&a);
         if (!s && info_class == 4) {

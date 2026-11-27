@@ -17,6 +17,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
 
 static struct fake storage;
 static struct acct_service accounts;
@@ -28,6 +29,22 @@ static unsigned caller=1, open_account[FAKE_PEERS], open_registry, serial;
 static struct ciuki_message replies[FAKE_PEERS+1][64], inbound;
 static unsigned heads[FAKE_PEERS+1], tails[FAKE_PEERS+1];
 static int incoming;
+static unsigned registry_calls, account_calls;
+/* fx-q3ping: ACCOUNTS links the registry's identity checks opened, and a
+ * one-shot loss of the established link (EPIPE on its next send). */
+static unsigned registry_account_connects;
+static int drop_account_link;
+static unsigned delayed_receive, delayed_send, readiness_waits, readiness_interrupt, readiness_failure;
+int runtime_poll(struct pollfd *fds,nfds_t n,int timeout)
+{
+    assert(n==1 && timeout>0 && timeout<=5000 && (fds[0].events==POLLIN || fds[0].events==POLLOUT));
+    readiness_waits++;
+    if (readiness_interrupt) { readiness_interrupt=0; errno=EINTR; return -1; }
+    assert(fds[0].fd==504);
+    if(readiness_failure==1)return 0;
+    fds[0].revents=readiness_failure==2 ? POLLHUP : readiness_failure==3 ? POLLNVAL : fds[0].events;
+    return 1;
+}
 static const void *pointers[32];
 uint32_t runtime_pointer(const void *p){unsigned i=++serial%32;pointers[i]=p;return i+1;}
 static void *pointer(uint32_t i){assert(i>=1&&i<=32);return (void *)(uintptr_t)pointers[i-1];}
@@ -51,6 +68,7 @@ int ciuki_security(struct ciuki_security_args *a)
     memset(r,0,sizeof(*r));r->endpoint_generation=++serial;r->service_generation=1;
     if(q->service==2){
         assert(!open_account[caller]);open_account[caller]=1;
+        if(caller==4)registry_account_connects++;
         storage.peers[caller].last_request=0;
         storage.peers[caller].subject.endpoint_generation=r->endpoint_generation;
         r->endpoint_fd=500+(int)caller;r->server_role=CIUKI_SECURITY_ROLE_ACCOUNT;r->peer_pid=5;
@@ -75,9 +93,11 @@ int runtime_close(int fd)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    (void)flags;reset_queue(fd);
-    if(fd==500+FAKE_PEERS){assert(!incoming);inbound=*m;incoming=1;rb_server_step(&registry,0);}
+    (void)flags;if(fd==504 && delayed_send){delayed_send--;errno=EAGAIN;return -1;}reset_queue(fd);
+    if(fd==500+FAKE_PEERS){if(!rb_get32(m->data+56))registry_calls++;assert(!incoming);inbound=*m;incoming=1;rb_server_step(&registry,0);}
     else{
+        if(drop_account_link&&fd==504){drop_account_link=0;errno=EPIPE;return -1;}
+        if(!rb_get32(m->data+56))account_calls++;
         unsigned p=queue_for(fd);struct acct_response result={0};int e=acct_frame(&decoder,&accounts,(int)p,m->data,m->length,&result);
         if(e<0){struct acct_subject s=storage.peers[p].subject;s.retained=1;s.request_id=rb_get64(m->data+24);
             assert(!deliver(NULL,&s,rb_get32(m->data+16),0,e,NULL,0));}
@@ -86,7 +106,7 @@ int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
     return 1;
 }
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
-{(void)flags;unsigned q=queue_for(fd);if(heads[q]==tails[q]){errno=EAGAIN;return -1;}*m=replies[q][heads[q]++];return 1;}
+{(void)flags;unsigned q=queue_for(fd);if(fd==504 && delayed_receive){delayed_receive--;errno=EAGAIN;return -1;}if(heads[q]==tails[q]){errno=EAGAIN;return -1;}*m=replies[q][heads[q]++];return 1;}
 /* REGISTRY's real frame decoder runs in rb_server_step. */
 int acct_sys_channel_recv(int fd,struct ciuki_message *m,int wait)
 {(void)fd;(void)wait;if(!incoming)return -EAGAIN;*m=inbound;incoming=0;return 1;}
@@ -97,6 +117,11 @@ uint64_t acct_sys_monotonic_ms(void){return storage.now;}
 int rb_kernel_live(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;return 0;}
 int rb_kernel_accept(struct rb_kernel *k,uintptr_t *l,int *fd,uint32_t *g){(void)k;(void)l;(void)fd;(void)g;return -EAGAIN;}
 void rb_kernel_retire(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;}
+/* fx-acceptwake: this synchronous seam has no listening descriptor; the
+ * step then takes new links at each pass (rb_kernel_accept above). */
+int rb_kernel_listen(struct rb_kernel *k){(void)k;return -ENOSYS;}
+void rb_kernel_shutdown(struct rb_kernel *k){(void)k;}
+uint32_t rb_kernel_peer_pid(struct rb_kernel *k,uintptr_t l){(void)k;(void)l;return 0;} /* fx-gamesquit */
 /* Persistent machine identity is a storage boundary, not an account reply. */
 FILE *runtime_fopen(const char *path,const char *mode)
 {
@@ -126,7 +151,7 @@ static void registry_init(void)
 {
     struct wr_io io;wr_posix_io(&io,NULL);assert(wr_init_secure(&hive,&io,0));
     memset(&registry,0,sizeof(registry));for(unsigned i=0;i<RB_LINK_MAX;i++)registry.clients[i].fd=-1;
-    struct rb_authority a={NULL,role,retain,release,inspect};struct rb_storage s={.read=read_root,.write=write_root};assert(!rb_init(&registry.broker,&a,&s,&hive));
+    struct rb_authority a={NULL,role,retain,release,inspect,NULL,NULL,NULL,NULL};struct rb_storage s={.read=read_root,.write=write_root};assert(!rb_init(&registry.broker,&a,&s,&hive));
 }
 /* A session registry request hitting the USER endpoint must fail. Registry
  * routing uses the production desk_w32_exchange, not this boundary. */
@@ -136,7 +161,9 @@ int ciuki_proc_list(void *p,uint32_t n){(void)p;(void)n;abort();}
 int ciuki_channel_pair(int p[2]){(void)p;abort();}
 ciuki_pid_t ciuki_spawn(const char *p,char *const a[],char *const e[],const struct ciuki_spawn_fd *f,uint32_t n,uint32_t flags)
 {(void)p;(void)a;(void)e;(void)f;(void)n;(void)flags;abort();}
-void desk_shell_message(struct desktop *d,const char *t,const char *m,int e){(void)d;(void)t;(void)m;(void)e;abort();}
+void desk_shell_notice(struct desktop *d,const char *t,const char *m,int e){(void)d;(void)t;(void)m;(void)e;abort();}
+void desk_shell_notice_dialog(struct desktop *d,const char *t,const char *m,int i,int k,uint32_t p,uint32_t f,const char *x)
+{(void)d;(void)t;(void)m;(void)i;(void)k;(void)p;(void)f;(void)x;abort();}
 int acct_sys_close(int fd){return runtime_close(fd);}
 int __ciuki_account_rpc(uint32_t,const void *,uint32_t,void *,uint32_t,uint32_t *);
 static void selector(uint8_t body[312],uint32_t uid,uint64_t generation)
@@ -297,7 +324,74 @@ int main(int argc,char **argv)
     {
         caller=p;struct wr_server user;struct wr_io io;char directory[160];
         assert(wr_user_start(&user,&io,directory,0)&&user.session_only);wr_destroy(&user);
-        registry_init();assert(!desk_w32_ready());desktop_matrix(p);assert(!desk_w32_flush());
+        registry_init();registry_account_connects=0; /* libc's own per-call links above */
+        unsigned before_registry=registry_calls,before_accounts=account_calls;
+        assert(!desk_w32_ready());
+        struct desk_startup_entry empty[8];assert(ciuki_win32_startup_list(empty,8)==0);
+        printf("first-logon empty startup: registry_calls=%u account_calls=%u\n",
+               registry_calls-before_registry,account_calls-before_accounts);
+        /* Empty HKLM/HKCU snapshot through real desktop transport, broker,
+         * account/profile decoders and dispatcher. Formerly 44/152: control
+         * operations streamed four RPCs before either StartUp folder ran. */
+        assert(registry_calls-before_registry<=17);
+        /* fx-inst-sysfacts (18 Nov) seeds RunServices/RunServicesOnce in every hive, as Windows 9x has them
+         * (KB 179365): the two startup scans that used to end at a missing key now open, size and close
+         * it (+4 registry requests, 11 -> 15; +16 account re-reads, 86 -> 102). The bound keeps the
+         * streaming regression (152) out with a margin of six. */
+        assert(account_calls-before_accounts<108);
+        /* fx-sessionr2: the profile reply is kept per (uid, account
+         * generation), so each request makes one ACCOUNTS round trip (op 1)
+         * instead of two: 102 -> 51 on this scan (+1 first profile). */
+        assert(account_calls-before_accounts<=54);
+        desktop_matrix(p);assert(!desk_w32_flush());
+        /* fx-q3ping: every request above re-read the caller's account, over
+         * one ACCOUNTS link. A new link per check waited for the service's
+         * accept turn (250 ms idle wait): 515 ms per Win32 registry COMMIT. */
+        struct rb_account_stats st;rb_account_stats(&st);
+        printf("fx-q3ping registry ACCOUNTS link: connects=%u lookups=%llu\n",registry_account_connects,(unsigned long long)st.calls);
+        assert(st.calls>=4&&registry_account_connects==1&&st.connects==1);
+        /* fx-sessionr2: machine.sid verified once for the service's life;
+         * one profile round trip per (uid, generation), not per request. */
+        printf("fx-sessionr2 registry caches: machine_reads=%u profile_calls=%u lookups=%llu\n",
+               st.machine_reads,st.profile_calls,(unsigned long long)st.calls);
+        assert(st.machine_reads==1&&st.profile_calls>=1&&st.profile_calls<=4&&st.profile_calls*8<st.calls);
+        /* Foreground HL -> REGISTRY -> ACCOUNTS: an unavailable reply waits
+         * on its real descriptor rather than periodically sleeping. EINTR
+         * retries the readiness wait with the same RPC deadline. */
+        unsigned saved_caller=caller; caller=4; delayed_receive=1; readiness_interrupt=1;
+        struct rb_identity identity; int enabled=0;
+        assert(!rb_account_current(NULL,storage.peers[p].subject.uid,&identity,&enabled) && enabled);
+        assert(!delayed_receive && !readiness_interrupt && readiness_waits==2);
+        caller=saved_caller;
+        puts("fx-hlhang registry dependency: delayed ACCOUNTS reply uses readiness wait, EINTR preserves deadline and identity checks PASS");
+        /* The service drops the idle link (restart, revocation): one new link,
+         * and the request still succeeds. */
+        drop_account_link=1;
+        assert(ciuki_win32_uninstall_registered("Example")==1);
+        rb_account_stats(&st);
+        assert(!drop_account_link&&registry_account_connects==2&&st.connects==2);
+        puts("fx-q3ping registry ACCOUNTS link: persistent, one reconnect after a dropped link PASS");
+        rb_account_close();assert(!open_account[4]);
+        caller=4;
+        for(unsigned failure=1;failure<=3;failure++){
+            struct reg_remote probe={.fd=-1,.service=2};
+            uint8_t request[312],reply[272];size_t used=0;
+            selector(request,storage.peers[p].subject.uid,0);
+            delayed_receive=1;readiness_failure=failure;
+            assert(reg_registry_rpc(&probe,1,request,sizeof(request),reply,sizeof(reply),&used)==-1);
+            assert(errno==(failure==1 ? ETIMEDOUT : failure==2 ? EPIPE : EBADF));
+            assert(probe.fd<0 && !open_account[4] && !delayed_receive);
+            /* Closing a real channel discards an unread reply. The host
+             * queue belongs to that descriptor generation as well. */
+            heads[4]=tails[4]=0;
+        }
+        readiness_failure=0;
+        struct reg_remote probe={.fd=-1,.service=2};uint8_t request[312],reply[272];size_t used=0;
+        selector(request,storage.peers[p].subject.uid,0);delayed_send=delayed_receive=1;
+        assert(!reg_registry_rpc(&probe,1,request,sizeof(request),reply,sizeof(reply),&used) && used==160);
+        assert(!delayed_send && !delayed_receive && readiness_waits==7);
+        reg_remote_close(&probe);caller=saved_caller;
+        puts("fx-hlhang registry readiness: write backpressure/read delay, timeout, hangup and invalid descriptor cleanup PASS");
         /* The native desktop keeps its broker link. Release it through the
          * kernel seam at the end of this isolated caller instance. */
         runtime_close(500+FAKE_PEERS);wr_destroy(&hive);

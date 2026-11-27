@@ -10,17 +10,23 @@
  * "ciuki" is the identity icon: the approved portrait conversion
  * (/system/assets/ciuki-portrait.xrgb, pinned by convert_portrait.py)
  * reduced with the same area filter. Integer arithmetic only, 32-bit
- * intermediates; not thread-safe (call from the UI thread). */
+ * intermediates. After du_icons_async_start, only the icon worker accesses
+ * the decoder/store; callers use a bounded immutable-result mailbox. */
 #ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "deskui.h"
+#include "l10n.h"   /* fx-acctpics: the account pictures' display names */
+#include "../desktop/worker_role.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
+#include "mailbox.h"
 #include <sys/stat.h>
+#include <time.h>
 #ifdef __linux__ /* The native host's unistd enums follow different _SC values. */
 #undef _SC_ARG_MAX
 #undef _SC_OPEN_MAX
@@ -36,6 +42,9 @@
 #ifndef DU_ICON_PORTRAIT_PATH
 #define DU_ICON_PORTRAIT_PATH "/system/assets/ciuki-portrait.xrgb"
 #endif
+#ifndef DU_ICON_STARTUP_PATH
+#define DU_ICON_STARTUP_PATH "/system/icons/startup.cia"
+#endif
 
 #define HEADER 48u
 #define ENTRY 16u
@@ -48,6 +57,7 @@ struct cached { struct du_icon icon; uint32_t pixels[]; };
 
 static const unsigned sizes[4] = {16, 22, 32, 48};
 static struct du_icon unavailable;   /* negative cache marker */
+static int startup_used;
 static struct {
     int state;                      /* 0 not opened, 1 open, -1 unavailable */
     int file;
@@ -60,7 +70,6 @@ static struct {
     struct du_icon_stats stats;
 } S;
 
-void du_icon_snapshot(struct du_icon_stats *out) { if (out) *out = S.stats; }
 static void *allocate(size_t bytes, int zero)
 {
     void *p = zero ? calloc(1, bytes) : malloc(bytes);
@@ -103,7 +112,7 @@ static int slot_of(unsigned size)
 
 int du_icon_paths(const char *store, const char *portrait)
 {
-    if (S.state || S.ciuki[0] || S.ciuki[1] || S.ciuki[2] || S.ciuki[3]) return -1;
+    if (startup_used || S.state || S.ciuki[0] || S.ciuki[1] || S.ciuki[2] || S.ciuki[3]) return -1;
     if ((store && strlen(store) >= sizeof(S.store)) || (portrait && strlen(portrait) >= sizeof(S.portrait))) return -1;
     if (store) strcpy(S.store, store);
     if (portrait) strcpy(S.portrait, portrait);
@@ -245,6 +254,100 @@ static uint32_t fnv(const uint32_t *px, uint32_t count)
     return h;
 }
 
+/* Private, optional decoded working set (system_icons.py). Keep file buffers
+ * process-local: no writable surface or cross-client cache is introduced.
+ * Explicit test/custom asset paths use only those assets, never this atlas. */
+static struct {
+    int state, file;                /* 1 directory only, 2 pixels loaded, -1 failed */
+    uint8_t *index, *pixels;
+    unsigned count, index_bytes, pixel_bytes;
+    struct { const char *name; struct du_icon icon; uint32_t offset, hash; int checked; } entries[128];
+} warm;
+
+static void startup_fail(void)
+{
+    release(warm.index,warm.index_bytes); release(warm.pixels,warm.pixel_bytes);
+    warm.index=warm.pixels=NULL;
+    if (warm.file>=0) close(warm.file);
+    warm.file=-1; warm.state=-1;
+}
+
+static int startup_index(void)
+{
+    warm.state=-1;
+    warm.file=open(DU_ICON_STARTUP_PATH,O_RDONLY|O_CLOEXEC);
+    if (warm.file<0) return -1;
+    struct stat st;
+    uint8_t header[32];
+    if (fstat(warm.file,&st) || st.st_size<32 || st.st_size>256*1024 ||
+        read_range(warm.file,0,header,sizeof(header),0) || memcmp(header,"CIUKIA01",8) ||
+        le32(header+8)!=1 || !le32(header+12) || le32(header+12)>128 ||
+        le32(header+16)!=32+80*le32(header+12) || le32(header+20)!=(unsigned)st.st_size ||
+        le32(header+16)>(unsigned)st.st_size || le32(header+24) || le32(header+28)) goto fail;
+    warm.count=le32(header+12); warm.index_bytes=le32(header+16);
+    warm.pixel_bytes=(unsigned)st.st_size-warm.index_bytes;
+    warm.index=allocate(warm.index_bytes,0);
+    if (!warm.index) goto fail;
+    memcpy(warm.index,header,sizeof(header));
+    if (read_range(warm.file,32,warm.index+32,warm.index_bytes-32,0)) goto fail;
+    unsigned at=warm.index_bytes;
+    for (unsigned i=0;i<warm.count;i++) {
+        const uint8_t *e=warm.index+32+80*i;
+        unsigned n=le32(e+64), off=le32(e+68);
+        if (!e[0] || !memchr(e,0,64) || slot_of(n)<0 || off!=at ||
+            off>(unsigned)st.st_size || n*n*4>(unsigned)st.st_size-off || le32(e+76)) goto fail;
+        for (unsigned j=0;j<i;j++)
+            if (warm.entries[j].icon.size==n && !strcmp(warm.entries[j].name,(const char *)e)) goto fail;
+        warm.entries[i].name=(const char *)e;
+        warm.entries[i].icon.size=n;
+        warm.entries[i].offset=off-warm.index_bytes;
+        warm.entries[i].hash=le32(e+72);
+        at+=n*n*4;
+    }
+    if (at!=(unsigned)st.st_size) goto fail;
+    warm.state=1; startup_used=1;
+    return 0;
+fail:
+    startup_fail(); return -1;
+}
+
+static const struct du_icon *startup_icon(const char *name,unsigned size)
+{
+    /* Qualified names retain the store's context check. A miss must not
+     * allocate/read the decoded pixel working set, even on the first call. */
+    if (S.store[0] || S.portrait[0] || strchr(name,'/')) return NULL;
+    if (!warm.state && startup_index()) return NULL;
+    if (warm.state<0) return NULL;
+    for (unsigned i=0;i<warm.count;i++) if (warm.entries[i].icon.size==size && !strcmp(warm.entries[i].name,name)) {
+        if (warm.state==1) {
+            if (warm.file<0) {
+                struct stat st;
+                warm.file=open(DU_ICON_STARTUP_PATH,O_RDONLY|O_CLOEXEC);
+                if (warm.file<0 || fstat(warm.file,&st) ||
+                    st.st_size!=(off_t)(warm.index_bytes+warm.pixel_bytes)) {
+                    startup_fail(); return NULL;
+                }
+            }
+            warm.pixels=allocate(warm.pixel_bytes,0);
+            if (!warm.pixels || read_range(warm.file,warm.index_bytes,warm.pixels,warm.pixel_bytes,0)) {
+                startup_fail(); return NULL;
+            }
+            close(warm.file); warm.file=-1; warm.state=2;
+            for (unsigned j=0;j<warm.count;j++)
+                warm.entries[j].icon.argb=(const uint32_t *)(warm.pixels+warm.entries[j].offset);
+        }
+        if (!warm.entries[i].checked) {
+            warm.entries[i].checked=fnv(warm.entries[i].icon.argb,size*size)==warm.entries[i].hash ? 1 : -1;
+            if (warm.entries[i].checked>0) S.stats.cached++;
+        }
+        return warm.entries[i].checked>0 ? &warm.entries[i].icon : NULL;
+    }
+    /* Leave the fallback loader its original descriptor budget. Metadata
+     * stays useful for a later hit without keeping this optional file open. */
+    if (warm.file>=0) { close(warm.file); warm.file=-1; }
+    return NULL;
+}
+
 /* Decode stored image k (size x size) into out; scaled images recurse once. */
 static int decode(unsigned k, uint32_t *out, unsigned size, int depth)
 {
@@ -297,10 +400,16 @@ static const struct du_icon *ciuki(int slot)
     return S.ciuki[slot] == &unavailable ? NULL : S.ciuki[slot];
 }
 
-const struct du_icon *du_icon(const char *tango_name, unsigned size)
+static const struct du_icon *icon_load(const char *tango_name, unsigned size)
 {
     int slot = slot_of(size);
     if (!tango_name || slot < 0) return NULL;
+    /* fx-acctpics: "account-picture:<catalogue name>" is an account picture
+     * at an icon size (menus, dialogs, lists): account_picture.inc. */
+    if (!strncmp(tango_name, DU_ICON_ACCOUNT_PREFIX, sizeof(DU_ICON_ACCOUNT_PREFIX) - 1))
+        return du_account_picture(tango_name + sizeof(DU_ICON_ACCOUNT_PREFIX) - 1, 0, size, 0);
+    const struct du_icon *ready=startup_icon(tango_name,size);
+    if (ready) return ready;
     if (!strcmp(tango_name, DU_ICON_CIUKI)) return ciuki(slot);
     if (open_store()) return NULL;
     int n = find(tango_name);
@@ -320,15 +429,155 @@ const struct du_icon *du_icon(const char *tango_name, unsigned size)
     return *cell = &icon->icon;
 }
 
+/* A decoder miss can wait behind a volume reservation even for a 16px icon.
+ * The UI never enters that path after startup. Pixel ownership stays with
+ * the original lifetime cache; the mailbox only publishes stable pointers. */
+#define ASYNC_ICONS 1024u
+struct async_icon { char name[128]; unsigned size, done; const struct du_icon *icon; };
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t changed;
+    pthread_t thread;
+    struct async_icon *entries;
+    unsigned count, next, generation, retry;
+    int enabled, running, stopping, store_ready;
+    void (*wake)(void *);
+    void *ctx;
+    struct du_icon_stats stats;
+} A={.lock=PTHREAD_MUTEX_INITIALIZER,.changed=PTHREAD_COND_INITIALIZER};
+
+static void async_seed(const char *name,unsigned size,const struct du_icon *icon)
+{
+    if (!icon || icon==&unavailable || A.count==ASYNC_ICONS || strlen(name)>=sizeof(A.entries[0].name)) return;
+    struct async_icon *e=&A.entries[A.count++];
+    strcpy(e->name,name); e->size=size; e->done=1; e->icon=icon;
+}
+static void *icons_worker(void *unused)
+{
+    (void)unused;
+    desk_worker_role("system-icons");
+    pthread_mutex_lock(&A.lock);
+    for (;;) {
+        while (A.next==A.count && !A.stopping) pthread_cond_wait(&A.changed,&A.lock);
+        if (A.stopping) break;
+        struct async_icon *e=&A.entries[A.next++];
+        pthread_mutex_unlock(&A.lock);
+        const struct du_icon *icon=icon_load(e->name,e->size);
+        pthread_mutex_lock(&A.lock);
+        e->icon=icon; __atomic_store_n(&e->done,1,__ATOMIC_RELEASE); A.stats=S.stats;
+        __atomic_store_n(&A.store_ready,S.state>0,__ATOMIC_RELEASE);
+        __atomic_add_fetch(&A.generation,1,__ATOMIC_RELEASE);
+        void (*wake)(void *)=A.wake; void *ctx=A.ctx;
+        pthread_mutex_unlock(&A.lock);
+        if (wake) wake(ctx);
+        pthread_mutex_lock(&A.lock);
+    }
+    pthread_mutex_unlock(&A.lock); return NULL;
+}
+int du_icons_async_start(void (*wake)(void *),void *ctx)
+{
+    /* Called once by the desktop after its synchronous startup warmup, before
+     * the first input turn. Failure still enables cache-only UI lookups. */
+    if (__atomic_load_n(&A.enabled,__ATOMIC_ACQUIRE)) return A.running ? 0 : -EIO;
+    pthread_mutex_lock(&A.lock);
+    A.entries=calloc(ASYNC_ICONS,sizeof(*A.entries));
+    A.wake=wake; A.ctx=ctx; A.stats=S.stats;
+    __atomic_store_n(&A.store_ready,S.state>0,__ATOMIC_RELEASE);
+    if (!A.entries) {
+        __atomic_store_n(&A.enabled,1,__ATOMIC_RELEASE);
+        pthread_mutex_unlock(&A.lock); return -ENOMEM;
+    }
+    for (unsigned i=0;i<warm.count;i++) if (warm.entries[i].checked>0)
+        async_seed(warm.entries[i].name,warm.entries[i].icon.size,&warm.entries[i].icon);
+    for (unsigned i=0;i<S.names;i++) for (unsigned s=0;s<4;s++)
+        async_seed(string_at(le32(name_entry(i))),sizes[s],S.cache[i*4+s]);
+    for (unsigned s=0;s<4;s++) async_seed(DU_ICON_CIUKI,sizes[s],S.ciuki[s]);
+    A.next=A.count;
+    A.stats=S.stats;
+    int e=pthread_create(&A.thread,NULL,icons_worker,NULL);
+    A.running=!e;
+    __atomic_store_n(&A.enabled,1,__ATOMIC_RELEASE);
+    pthread_mutex_unlock(&A.lock);
+    return -e;
+}
+unsigned du_icons_async_generation(void)
+{ return __atomic_load_n(&A.generation,__ATOMIC_ACQUIRE); }
+unsigned du_icons_take_retry(void)
+{ return du_mailbox_take_retry(&A.retry); }
+int du_icons_lock_free(void)
+{
+    if (pthread_mutex_trylock(&A.lock)) return 0;
+    pthread_mutex_unlock(&A.lock); return 1;
+}
+void du_icon_snapshot(struct du_icon_stats *out)
+{
+    if (!out) return;
+    if (!__atomic_load_n(&A.enabled,__ATOMIC_ACQUIRE)) { *out=S.stats; return; }
+    pthread_mutex_lock(&A.lock); *out=A.stats; pthread_mutex_unlock(&A.lock);
+}
+void du_icons_async_stop(void)
+{
+    pthread_mutex_lock(&A.lock); A.stopping=1; pthread_cond_signal(&A.changed); pthread_mutex_unlock(&A.lock);
+    if (A.running) pthread_join(A.thread,NULL);
+    A.running=0; A.wake=NULL; A.ctx=NULL;
+    /* Keep published pointers and cache-only mode valid until process exit. */
+}
+const struct du_icon *du_icon(const char *name,unsigned size)
+{
+    if (!__atomic_load_n(&A.enabled,__ATOMIC_ACQUIRE)) return icon_load(name,size);
+    int slot=slot_of(size);
+    if (!name || slot<0 || strlen(name)>=sizeof(A.entries[0].name)) return NULL;
+    if (!A.entries) {
+        /* Allocation failure freezes the existing cache; it never re-enters
+         * a loader, and the warmed portrait remains available. */
+        const struct du_icon *icon=NULL;
+        if (!strcmp(name,DU_ICON_CIUKI)) icon=S.ciuki[slot];
+        if (warm.state==2) for (unsigned i=0;!icon && i<warm.count;i++)
+            if (warm.entries[i].checked>0 && warm.entries[i].icon.size==size && !strcmp(warm.entries[i].name,name)) icon=&warm.entries[i].icon;
+        if (!icon && S.state>0) { int n=find(name); if (n>=0) icon=S.cache[(unsigned)n*4+(unsigned)slot]; }
+        return icon==&unavailable ? NULL : icon;
+    }
+    /* Published names and completed pixels live for the process lifetime.
+     * Cached hits (including the approved portrait) need no worker lock. */
+    unsigned count=__atomic_load_n(&A.count,__ATOMIC_ACQUIRE);
+    for (unsigned k=0;k<count;k++) {
+        const struct async_icon *e=&A.entries[k];
+        if (e->size==size && !strcmp(e->name,name))
+            return __atomic_load_n(&e->done,__ATOMIC_ACQUIRE) ? e->icon : NULL;
+    }
+    /* A new miss must be queued. Even this short owner can be preempted;
+     * the UI retries its paint instead of waiting for its time slice. */
+    if (du_mailbox_trylock(&A.lock,&A.retry)) return NULL;
+    const struct du_icon *icon=NULL;
+    unsigned i=0;
+    for (;i<A.count;i++) if (A.entries[i].size==size && !strcmp(A.entries[i].name,name)) {
+        if (A.entries[i].done) icon=A.entries[i].icon;
+        break;
+    }
+    if (i==A.count && A.count<ASYNC_ICONS && A.running && !A.stopping) {
+        struct async_icon *e=&A.entries[A.count]; strcpy(e->name,name); e->size=size;
+        __atomic_store_n(&A.count,A.count+1,__ATOMIC_RELEASE);
+        pthread_cond_signal(&A.changed);
+    }
+    pthread_mutex_unlock(&A.lock); return icon;
+}
+
 const uint32_t *du_icon_argb(const char *tango_name, unsigned size)
 {
     const struct du_icon *icon = du_icon(tango_name, size);
     return icon ? icon->argb : NULL;
 }
 
-unsigned du_icon_count(void) { return open_store() ? 0 : S.names; }
+static int icon_directory_ready(void)
+{
+    if (__atomic_load_n(&A.enabled,__ATOMIC_ACQUIRE)) return __atomic_load_n(&A.store_ready,__ATOMIC_ACQUIRE) ? 0 : -1;
+    return open_store();
+}
+unsigned du_icon_count(void) { return icon_directory_ready() ? 0 : S.names; }
 
 const char *du_icon_store_name(unsigned index)
-{ return open_store() || index >= S.names ? NULL : string_at(le32(name_entry(index))); }
+{ return icon_directory_ready() || index >= S.names ? NULL : string_at(le32(name_entry(index))); }
 
-const char *du_icon_notice(void) { return open_store() ? NULL : string_at(S.notice); }
+const char *du_icon_notice(void) { return icon_directory_ready() ? NULL : string_at(S.notice); }
+
+#include "account_picture.inc"   /* fx-acctpics: after qoi() and area() */

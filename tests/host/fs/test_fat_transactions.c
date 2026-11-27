@@ -13,6 +13,17 @@ static uint8_t disk[2880*512];
 static pthread_mutex_t disk_lock=PTHREAD_MUTEX_INITIALIZER;
 static atomic_bool in_transfer, release_transfer, peer_started;
 static _Thread_local bool transferring;
+static atomic_uint clock_offset;
+uint32_t fs_host_clock_ms(void) {
+    struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
+    return (uint32_t)((uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000)+atomic_load(&clock_offset);
+}
+static void checkpoint_clock(void *ctx,uint64_t group,enum fat_publication_stage stage,char event,int error) {
+    (void)ctx; (void)group; (void)error;
+    /* Exercise the same public races at a timed C2 checkpoint, rather than
+     * assuming that every 512-byte write forces an immediate device wait. */
+    if (transferring && event=='G' && stage==FAT_P_DATA) atomic_store(&clock_offset,1000);
+}
 static unsigned scenario;
 static int handle, write_error, peer_error;
 static size_t written;
@@ -24,8 +35,12 @@ static void await(atomic_bool *flag) {
 static atomic_bool read_armed, in_read, release_read, guard_watch;
 static atomic_uint guarded_reads, watched_reads;
 static uint64_t stall_lba;
+static uint64_t writer_read_lba=UINT64_MAX;
 static int rd(struct blkdev *d,uint64_t lba,uint32_t n,void *out) {
     assert(!blkdev_range(d,lba,n));
+    if (transferring && lba<=writer_read_lba && writer_read_lba-lba<n && !atomic_load(&release_transfer)) {
+        atomic_store(&in_transfer,true); await(&release_transfer);
+    }
     if (atomic_load(&guard_watch)) {
         atomic_fetch_add(&watched_reads,1);
         if (__atomic_load_n(&space.reserved,__ATOMIC_RELAXED)&(1u<<2) ||
@@ -45,7 +60,19 @@ static int wr(struct blkdev *d,uint64_t lba,uint32_t n,const void *in) {
     }
     pthread_mutex_lock(&disk_lock); memcpy(disk+lba*512,in,n*512); pthread_mutex_unlock(&disk_lock); return 0;
 }
-static int flush(struct blkdev *d) { (void)d; return 0; }
+static unsigned interrupt_flush, seen_flushes;
+static int interrupt_error;
+static uint64_t request_time;
+static bool request_cancelled;
+static int flush(struct blkdev *d) {
+    (void)d;
+    if (++seen_flushes==interrupt_flush) {
+        if (interrupt_error==-VFS_ETIMEOUT) request_time+=3000000;
+        if (interrupt_error==-VFS_ECANCELLED) request_cancelled=true;
+        return interrupt_error;
+    }
+    return 0;
+}
 static struct blkdev dev={.read=rd,.write=wr,.flush=flush,.capacity=2880,
     .sector_size=512,.write_cache_state=BLKDEV_CACHE_DISABLED};
 static void format(void) {
@@ -54,6 +81,56 @@ static void format(void) {
     fs_wr16(disk+17,224); fs_wr16(disk+19,2880); disk[21]=0xf0;
     fs_wr16(disk+22,9); fs_wr16(disk+510,0xaa55);
     for (unsigned f=0;f<2;f++) { uint8_t *fat=disk+(1+f*9)*512; fat[0]=0xf0; fat[1]=fat[2]=0xff; }
+}
+static uint64_t request_now(void *arg) { (void)arg; return request_time; }
+static bool request_stopped(void *arg) { (void)arg; return request_cancelled; }
+static void request_pause(void *arg) { (void)arg; request_time+=1000; }
+static void interrupted_transaction_scenarios(void) {
+    const int errors[]={-VFS_ETIMEOUT,-VFS_ECANCELLED,-FS_EAGAIN,-FS_EIO};
+    dev.write_cache_state=BLKDEV_CACHE_ENABLED;
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) for (unsigned stage=1;stage<=3;stage++) {
+        interrupt_flush=0; format();
+        assert(!cache_init(&cache,65536) && !fat_mount(&volume,&cache,&dev,0,2880,true));
+        vfs_init(&space); assert(!vfs_attach(&space,2,&volume));
+        assert(!vfs_table_init(&space,&writer,2));
+        int fd=vfs_open(&writer,"C:/Interrupted",VFS_CREATE|VFS_READ|VFS_WRITE,VFS_DENY_ALL,0); assert(fd>=0);
+        uint8_t data[512]; memset(data,0x6a,sizeof(data)); size_t done=0;
+        assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
+        assert(!vfs_commit(&writer,fd));
+        assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
+        seen_flushes=0; interrupt_flush=stage; interrupt_error=errors[i];
+        struct vfs_request request={.deadline=request_time+2000000,.now=request_now,.pause=request_pause,.cancelled=request_stopped};
+        struct fs_request_scope scope; fs_request_enter(&scope,&request);
+        int e=vfs_commit(&writer,fd);
+        fs_request_leave(&scope); interrupt_flush=0; request_cancelled=false;
+        if (e!=errors[i]) fprintf(stderr,"interrupted FAT error=%d stage=%u result=%d\n",errors[i],stage,e);
+        assert(e==errors[i]);
+        assert(!volume.transactions && !cache.reserved_bytes);
+        assert(volume.readonly==fs_error_device(e));
+        assert(!!(volume.ro_reasons&FAT_RO_WRITE_ERROR)==fs_error_device(e));
+        if (!fs_error_device(e)) {
+            assert(!cache_error(&cache,&dev));
+            assert(!vfs_commit(&writer,fd));
+            uint64_t pos; assert(!vfs_seek(&writer,fd,512,VFS_SEEK_SET,&pos));
+            assert(!vfs_write(&writer,fd,data,sizeof(data),&done) && done==sizeof(data));
+            assert(!vfs_commit(&writer,fd));
+        }
+        assert(!vfs_close(&writer,fd)); vfs_table_destroy(&writer);
+        /* A real failed volume cannot detach cleanly: simulate a reboot. */
+        if (!fs_error_device(e)) assert(!vfs_detach(&space,2));
+        vfs_destroy(&space); cache_destroy(&cache);
+        assert(!cache_init(&cache,65536) && !fat_mount(&volume,&cache,&dev,0,2880,true));
+        assert(!volume.readonly && !volume.transactions);
+        struct fat_entry found; assert(!fat_lookup(&volume,0,"Interrupted",&found));
+        if (!fs_error_device(e)) {
+            uint8_t got[512]; size_t count;
+            assert(found.size==1024 && !fat_read(&volume,&found,512,got,sizeof(got),&count));
+            assert(count==512 && !memcmp(got,data,512));
+        }
+        assert(!fat_unmount(&volume)); cache_destroy(&cache);
+    }
+    dev.write_cache_state=BLKDEV_CACHE_DISABLED;
+    puts("PASS interrupted FAT C2 stages: timeout/cancel/EAGAIN stay writable and retry; EIO revokes; clean recovery/replay after every stage");
 }
 static void *write_thread(void *unused) {
     (void)unused; uint8_t data[512]; memset(data,0x89,sizeof(data));
@@ -82,7 +159,11 @@ static void *peer_thread(void *unused) {
     vfs_io_end_locked(&space,io);
     if (!peer_error && scenario) {
         if (scenario==2) node->entry=other;
-        else node->entry.index=UINT32_MAX; /* native open-unlinked retention */
+        else {
+            /* This legacy caller already reclaimed the now-accepted chain.
+             * Expire its node copy; a native unlink would retain ownership. */
+            node->entry.index=UINT32_MAX; node->entry.first=node->entry.size=0;
+        }
     }
     vfs_unlock(&space); return 0;
 }
@@ -166,7 +247,7 @@ static void log_bypass_scenario(void) {
     puts("PASS FAT transaction log append bypass: completed while the turn holder was parked, no turn wait, both durable after remount");
 }
 /* f1-89 Amendment 1 item 4: an in-flight open-file reader excludes a
- * publication step. A writer parked in its unguarded data transfer (no
+ * publication step. A writer parked in its unguarded cold partial-sector read (no
  * reservation held) lets a reader start; the reader then parks in the
  * device. Released, the writer's next publication step must not run
  * beside the reader, and must not wait for it while keeping its cache
@@ -195,9 +276,14 @@ static void reader_drain_scenario(void) {
     struct fat_entry source; assert(!fat_lookup(&volume,0,"Source",&source) && source.first>=2);
     drain_handle=vfs_open(&peer,"C:/Source",VFS_READ,VFS_DENY_NONE,0); assert(drain_handle>=0);
     handle=vfs_open(&writer,"C:/Target",VFS_CREATE|VFS_WRITE|VFS_READ,VFS_DENY_NONE,0); assert(handle>=0);
+    assert(!vfs_write(&writer,handle,data,sizeof(data),&done));
+    assert(!vfs_write(&writer,handle,data,sizeof(data),&done));
+    uint64_t position; assert(!vfs_seek(&writer,handle,1,VFS_SEEK_SET,&position));
     assert(!vfs_flush_drive(&writer,2) && !cache.dirty_bytes);
+    struct fat_entry target; assert(!fat_lookup(&volume,0,"Target",&target));
+    writer_read_lba=volume.data_sector+(uint64_t)(target.first-2)*volume.spc;
     cache_invalidate(&cache,&dev,false);
-    scenario=7; /* writer transfer stalls at its first data-area write */
+    scenario=7; /* writer stalls before its first partial-sector publication */
     atomic_store(&in_transfer,false); atomic_store(&release_transfer,false); atomic_store(&drain_write_done,false);
     pthread_t r,w; assert(!pthread_create(&w,0,drain_writer,0)); await(&in_transfer);
     vfs_lock(&space,0); assert(!space.mutating && !space.reserved && !space.publish_waiting[2]); vfs_unlock(&space);
@@ -214,6 +300,7 @@ static void reader_drain_scenario(void) {
     assert(!__atomic_load_n(&cache.reserved_bytes,__ATOMIC_RELAXED)); /* no pins/credits while waiting */
     atomic_store(&release_read,true);
     assert(!pthread_join(r,0) && !pthread_join(w,0));
+    writer_read_lba=UINT64_MAX;
     assert(!drain_read_error && drain_done==512 && !drain_write_error && drain_written==512);
     for (unsigned i=0;i<sizeof(drain_back);i++) assert(drain_back[i]==0x5a);
     vfs_lock(&space,0); assert(!space.readers[2] && !space.publish_waiting[2] && !space.turn_depth[2]); vfs_unlock(&space);
@@ -223,7 +310,7 @@ static void reader_drain_scenario(void) {
     assert(!vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
     assert(!cache_init(&cache,0) && !fat_mount(&volume,&cache,&dev,0,2880,true));
     struct fat_entry found;
-    assert(!volume.readonly && !volume.repaired_lost && !fat_lookup(&volume,0,"Target",&found) && found.size==512);
+    assert(!volume.readonly && !volume.repaired_lost && !fat_lookup(&volume,0,"Target",&found) && found.size==1024);
     assert(!fat_unmount(&volume)); cache_destroy(&cache);
     puts("PASS FAT transaction reader drain: the writer's publication step waited for an in-flight reader with no cache reservation held and new readers gated, then both succeeded; remount clean");
 }
@@ -279,13 +366,16 @@ static void guarded_lookup_scenario(void) {
         warms,file.index/16+1,atomic_load(&watched_reads));
 }
 int main(void) {
+    setvbuf(stdout,0,_IOLBF,0);
     for (scenario=0;scenario<7;scenario++) {
+        atomic_store(&clock_offset,0);
         format(); assert(!cache_init(&cache,0));
         assert(!fat_mount(&volume,&cache,&dev,0,2880,true));
         vfs_init(&space); assert(!vfs_attach(&space,2,&volume));
         assert(!vfs_table_init(&space,&writer,2) && !vfs_table_init(&space,&peer,2));
         handle=vfs_open(&writer,"C:/Target",VFS_CREATE|VFS_WRITE|VFS_READ,0,0); assert(handle>=0);
         uint32_t free_before=volume.free_clusters;
+        volume.publication_observer=checkpoint_clock;
         uint8_t data[512]={0}; size_t done;
         fs_host_page_fail=1; /* the transaction head page (f1-89 Amendment 1 item 3) */
         assert(vfs_write(&writer,handle,data,sizeof(data),&done)==-FS_ENOMEM && !done);
@@ -314,7 +404,7 @@ int main(void) {
         if (scenario==6) {
             /* Completed while the writer is still parked inside its transfer. */
             assert(!pthread_join(b,0) && !peer_error && atomic_load(&in_transfer) && !atomic_load(&release_transfer));
-            assert(observed.size==0 && !observed.first); /* consistent prefix */
+            assert(observed.size==512 && observed.first); /* accepted cache prefix */
         }
         atomic_store(&release_transfer,true);
         assert(!pthread_join(a,0) && (scenario==6 || !pthread_join(b,0)));
@@ -350,8 +440,10 @@ int main(void) {
          * in-place legacy rename of its file (2, same slot) no longer abort
          * it; a legacy remove of its own target still aborts cleanly. */
         bool completes=scenario==0 || scenario==2;
+        if (peer_error || (completes ? write_error!=0 : write_error!=-FS_EAGAIN) || written!=512)
+            fprintf(stderr,"checkpoint race=%u peer=%d writer=%d bytes=%zu readonly=%u\n",scenario,peer_error,write_error,written,volume.readonly);
         if (completes) assert(!peer_error && !write_error && written==512 && !volume.readonly);
-        else assert(!peer_error && write_error==-FS_EAGAIN && !written && !volume.readonly);
+        else assert(!peer_error && write_error==-FS_EAGAIN && written==512 && !volume.readonly);
         assert(!volume.transactions && !cache.reserved_bytes && !cache.dirty_bytes);
         assert(!writer.handles[handle]->node->pins && writer.handles[handle]->refs==1);
         struct fat_entry found; uint32_t cluster;
@@ -362,23 +454,24 @@ int main(void) {
         } else {
             assert(fat_lookup(&volume,0,"Target",&found)==-FS_ENOENT);
             if (scenario==2) assert(!fat_lookup(&volume,0,"Renamed",&found) && found.first==2 && found.size==512);
-            if (scenario>=2) assert(cluster>=0xff8); else assert(!cluster);
+            if (scenario==2) assert(cluster>=0xff8); else assert(!cluster);
         }
         assert(!vfs_close(&writer,handle)); vfs_table_destroy(&writer); vfs_table_destroy(&peer);
         assert(!vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache);
         assert(!cache_init(&cache,0) && !fat_mount(&volume,&cache,&dev,0,2880,true));
         assert(!volume.readonly && !volume.transactions);
-        if (scenario==3) assert(volume.repaired_lost==1 && volume.free_clusters==free_before);
-        assert(!fat_get_cluster(&volume,2,&cluster) && (completes ? cluster>=0xff8 : !cluster) && !volume.repaired_lost==(scenario!=3));
+        if (!completes) assert(volume.free_clusters==free_before);
+        assert(!fat_get_cluster(&volume,2,&cluster) && (completes ? cluster>=0xff8 : !cluster) && !volume.repaired_lost);
         assert(!fat_unmount(&volume)); cache_destroy(&cache);
         printf("PASS FAT transaction race=%u allocation exclusion, %s, pins/credits retired, remount reclaimed=%u\n",scenario,
-            completes ? "legacy create/in-place rename meanwhile: rebase and complete" : "target removed by a legacy caller: clean abort",scenario==3);
+            completes ? "legacy create/in-place rename meanwhile: rebase and complete" : "target removed by a legacy caller: clean abort",0u);
     }
     reader_restart_scenario();
     log_bypass_scenario();
     reader_drain_scenario();
     page_object_scenario();
     guarded_lookup_scenario();
+    interrupted_transaction_scenarios();
     assert(!fs_host_contig_live && !blk_request_pool_host_cleanup());
     return 0;
 }

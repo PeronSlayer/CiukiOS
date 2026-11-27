@@ -30,18 +30,32 @@ void fs_request_leave(struct fs_request_scope *s) {
 }
 const struct vfs_request *fs_request_current(void) {
     uintptr_t f=context_take(), task=executor_id(); const struct vfs_request *r=0;
-    for (struct fs_request_scope *s=contexts;s;s=s->next)
+    unsigned visits=0;
+    for (struct fs_request_scope *s=contexts;s;s=s->next) {
+        visits++;
         if (s->task==task) { r=s->request; break; }
-    context_drop(f); return r;
+    }
+    context_drop(f);
+#ifndef FS_HOST
+    /* fx-q3io: scope entries a measured caller visits (every request check). */
+    if (g_current && g_current->cost) g_current->cost->scopes+=visits;
+#else
+    (void)visits;
+#endif
+    return r;
 }
 uintptr_t fs_task_token(void) { return executor_id(); }
 int fs_request_check(void) {
     const struct vfs_request *r=fs_request_current();
     if (!r) return 0;
     if (r->cancelled && r->cancelled(r->arg)) return -VFS_ECANCELLED;
-    return r->now(r->arg)>=r->deadline ? -VFS_ETIMEOUT : 0;
+    uint64_t now=r->now(r->arg),end=fs_request_deadline(r);
+    return now>=end ? -VFS_ETIMEOUT : 0;
 }
 void fs_request_wait(enum vfs_wait_reason reason,uint64_t begin,int error) {
+#ifndef FS_HOST
+    if (g_current && g_current->win32) g_current->w32_wait_kind=reason;
+#endif
     const struct vfs_request *r=fs_request_current(); if (!r || !r->wait) return;
     uint64_t elapsed=r->now(r->arg)-begin;
     if ((elapsed || error) && (!r->wait->valid || !r->wait->outcome)) {
@@ -53,8 +67,9 @@ bool blk_request_interrupted(void) { return fs_request_check()!=0; }
 uint32_t blk_request_remaining_ms(void) {
     const struct vfs_request *r=fs_request_current(); if (!r) return UINT32_MAX;
     uint64_t now=r->now(r->arg);
-    if (now>=r->deadline || (r->cancelled && r->cancelled(r->arg))) return 0;
-    uint64_t left=(r->deadline-now+999)/1000;
+    uint64_t end=fs_request_deadline(r);
+    if (now>=end || (r->cancelled && r->cancelled(r->arg))) return 0;
+    uint64_t left=(end-now+999)/1000;
     return left>UINT32_MAX ? UINT32_MAX : (uint32_t)left;
 }
 
@@ -111,6 +126,30 @@ static bool terminal(const struct blk_request *r) {
     return r->state==BLK_COMPLETED || r->state==BLK_CANCELLED;
 }
 #ifndef FS_HOST
+/* fx-dosdisk: a controller queue's executor is device service (P_DEVICE:
+ * the reserved high band of contract R2, under the shared 4 ms per 10 ms
+ * device budget and its max-min demotion, f1-90). It issues each command and
+ * continues it after the completion interrupt, which is service of a device
+ * event and not ordinary-thread work (Win95 DDK, Multitasking: "The VMM
+ * often raises the execution priority for a virtual machine that needs to
+ * service a high-priority device event"; the reading already taken in
+ * docs/validation/t23-theme-music-hang-2026-10-25.md).
+ * As an ordinary-priority task (P_NORMAL until fx-dosdisk) it ran at the
+ * level its requester lent, so each of its dispatches for a command (issue,
+ * continuation after the interrupt, and in PIO again after every 2 KiB
+ * burst, ata.c transfer_block) waited its turn among the ready tasks of
+ * that level, or for the 100 ms starvation dispatch below a busier level
+ * (tests/host/fs/wait_latency_test.c). QEMU acc-t23, where the PIIX3
+ * channel is PIO: `[storage] vfs_hold ... task=dosvm op=read ... scope=file`
+ * of 125-350 ms for a 4 KiB read and 50-60 ms for 512 bytes on image
+ * 5cfff0de (50-370 ms on build 04876b55 of 2026-11-05), while barriers of
+ * up to 8 KiB by the storage writer, whose requests are lent 24, took 2 ms
+ * (median). Record: docs/validation/fx-dosdisk.md. A demoted executor keeps
+ * the requester's donation (executor_lend below). The negative control of
+ * the replay builds with -DBLK_EXECUTOR_CLASS=P_NORMAL. */
+#ifndef BLK_EXECUTOR_CLASS
+#define BLK_EXECUTOR_CLASS P_DEVICE
+#endif
 static void queue_timer(void *,uint32_t,unsigned);
 static void queue_worker(void *arg) {
     struct blk_queue *q=arg;
@@ -147,7 +186,7 @@ int blk_queue_start(struct blk_queue *q) {
     initialize(); if (!pool) return -FS_ENOMEM;
 #ifndef FS_HOST
     if (q->worker) return 0;
-    q->worker=task_create_kernel("storage-io",queue_worker,q,P_NORMAL);
+    q->worker=task_create_kernel("storage-io",queue_worker,q,BLK_EXECUTOR_CLASS);
     if (!q->worker) return -FS_ENOMEM;
     q->report_generation=q->worker->generation;
     task_start(q->worker);
@@ -351,6 +390,13 @@ static void unlink_request(struct blk_queue *q,struct blk_request *r) {
     if (*at) *at=r->next;
     r->next=0;
 }
+static int pre_dispatch_error(const struct blk_request *r,uint32_t now) {
+    /* Device invalidation wins even if the waiter cancels before the worker
+     * runs. An undispatched command's queue age alone is not an I/O error. */
+    if (r->generation!=r->device->media_generation || r->device->quarantined) return -FS_EIO;
+    if (r->cancel) return -FS_EAGAIN;
+    return now-r->enqueued>=r->timeout ? -VFS_ETIMEOUT : 0;
+}
 bool blk_queue_run_one(struct blk_queue *q) {
     fs_lock_take(&q->lock);
     if (q->busy || !q->head) { fs_lock_drop(&q->lock); return false; }
@@ -359,10 +405,10 @@ bool blk_queue_run_one(struct blk_queue *q) {
         if (eligible(q,p) && better(q,p,r,now)) r=p;
     if (!r) { fs_lock_drop(&q->lock); return false; }
     unlink_request(q,r);
-    if (r->cancel || r->generation!=r->device->media_generation || r->device->quarantined || now-r->enqueued>=r->timeout) {
-        int e=r->cancel ? -FS_EAGAIN : -FS_EIO;
+    int pre_error=pre_dispatch_error(r,now);
+    if (pre_error) {
         if (now-r->enqueued>=r->timeout) q->stats.timeouts++;
-        q->stats.cancelled++; q->record_dirty=true; finish(r,e); fs_event_wake(&q->changed); fs_lock_drop(&q->lock); return true;
+        q->stats.cancelled++; q->record_dirty=true; finish(r,pre_error); fs_event_wake(&q->changed); fs_lock_drop(&q->lock); return true;
     }
     q->busy=true; q->active=r; r->state=BLK_ISSUED; if (!r->bytes) r->started=now;
     uint32_t bytes=r->length-r->bytes;
@@ -446,8 +492,10 @@ bool blk_queue_run_one(struct blk_queue *q) {
     return true;
 }
 /* T23 trial 2ca3b0b6 (R2 request donation): a queued request is executed
- * by its controller's "storage-io" task, an ordinary-priority (7) worker
- * that must run twice per command (issue, then the continuation after the
+ * by its controller's "storage-io" task, then an ordinary-priority (7)
+ * worker (device class since fx-dosdisk, BLK_EXECUTOR_CLASS above; the
+ * donation now matters while the device budget has demoted it), which
+ * must run twice per command (issue, then the continuation after the
  * completion interrupt). Its waiters slept on an event without an owner, so
  * under a busy CPU the worker waited for the 100 ms starvation dispatch at
  * each step: the trial's ata0 svc_max_ms=105 and usb-storage svc_max_ms=1079
@@ -501,7 +549,7 @@ int blk_request_wait(struct blk_request *r) {
             int e=r->result; fs_lock_drop(&q->lock);
             if (lent) executor_withdraw();
             fs_request_wait(VFS_WAIT_TRANSPORT,begin,interrupted);
-            return interrupted && (e || r->operation==BLK_READ) ? interrupted : e;
+            return interrupted && !fs_error_device(e) && (e || r->operation==BLK_READ) ? interrupted : e;
         }
         if (context) {
             fs_lock_drop(&q->lock);
@@ -535,7 +583,8 @@ bool blk_request_cancel(struct blk_request *r) {
         r->cancel=true;
         if (r->state==BLK_PREPARED) finish(r,-FS_EAGAIN);
         else if (q && r->state==BLK_QUEUED) {
-            unlink_request(q,r); q->stats.cancelled++; q->record_dirty=true; finish(r,-FS_EAGAIN);
+            unlink_request(q,r); q->stats.cancelled++; q->record_dirty=true;
+            finish(r,pre_dispatch_error(r,fs_now_ms()));
         }
     }
     if (q) { fs_event_wake(&q->changed); fs_lock_drop(&q->lock); }
@@ -586,11 +635,24 @@ static void record_queue(struct blk_queue *q,const struct blk_queue_stats *snaps
     }
 #endif
 }
+/* Queue lock held. */
+static bool record_due(const struct blk_queue *q,uint32_t now) {
+    if (!(q->head || q->busy || q->record_dirty) || now-q->last_record<BLK_RECORD_MS) return false;
+    const struct blk_queue_stats *s=&q->stats,*r=&q->recorded;
+    if (q->head || q->busy || s->issued-r->issued>=BLK_RECORD_BURST || s->cancelled!=r->cancelled ||
+        s->timeouts!=r->timeouts || s->backpressure!=r->backpressure || s->split!=r->split || q->limit_bytes!=r->limit_bytes)
+        return true;
+    return now-q->last_record>=BLK_RECORD_IDLE_MS;
+}
+static void record_taken(struct blk_queue *q,uint32_t now,struct blk_queue_stats *s) {
+    q->last_record=now; snapshot_locked(q,s); q->record_dirty=false;
+    q->recorded=q->stats; q->recorded.limit_bytes=q->limit_bytes;
+}
 void blk_queue_poll(struct blk_queue *q) {
     struct blk_queue_stats s; uint32_t now=fs_now_ms();
     fs_lock_take(&q->lock);
-    bool report=(q->head || q->busy || q->record_dirty) && now-q->last_record>=5000;
-    if (report) { q->last_record=now; snapshot_locked(q,&s); q->record_dirty=false; }
+    bool report=record_due(q,now);
+    if (report) record_taken(q,now,&s);
     fs_lock_drop(&q->lock);
     if (report) record_queue(q,&s);
 }
@@ -606,11 +668,11 @@ static void queue_timer(void *arg,uint32_t generation,unsigned kind) {
         ktimer_arm(&q->report_timer,deadline_after_ms(1),0,q,&q->report_generation,queue_timer); return;
     }
     uint32_t now=fs_now_ms();
-    bool report=(q->head || q->busy || q->record_dirty) && now-q->last_record>=5000;
-    if (report) { q->last_record=now; snapshot_locked(q,&s); q->record_dirty=false; }
+    bool report=record_due(q,now);
+    if (report) record_taken(q,now,&s);
     fs_lock_drop(&q->lock);
     if (report) record_queue(q,&s);
-    if (!q->stopped) ktimer_arm(&q->report_timer,deadline_after_ms(5000),0,q,&q->report_generation,queue_timer);
+    if (!q->stopped) ktimer_arm(&q->report_timer,deadline_after_ms(BLK_RECORD_MS),0,q,&q->report_generation,queue_timer);
 }
 #endif
 int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t n,
@@ -648,7 +710,9 @@ int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t 
     }
     fs_lock_drop(&pool_lock);
     uint32_t timeout=op==BLK_FLUSH ? 60000 : 30000;
-    uint32_t remaining=blk_request_remaining_ms(); if (remaining<timeout) timeout=remaining;
+    /* The waiter has a separate deadline/cancel context. Shortening the
+     * device's queue timeout to that deadline would fabricate EIO when a
+     * caller merely ran out of time before its command was dispatched. */
     struct blk_request *r=blk_request_prepare(d,op,lba,op==BLK_FLUSH ? 0 : n*d->sector_size,buf,
         priority,frontier,deadline,timeout);
     if (!r) return -FS_EAGAIN;
@@ -656,7 +720,7 @@ int blkdev_request(struct blkdev *d,enum blk_operation op,uint64_t lba,uint32_t 
     if (!e) e=blk_request_wait(r);
     else blk_request_cancel(r);
     interrupted=fs_request_check();
-    if (interrupted && (e || op==BLK_READ)) e=interrupted;
+    if (interrupted && !fs_error_device(e) && (e || op==BLK_READ)) e=interrupted;
     fs_request_wait(VFS_WAIT_TRANSPORT,begin,interrupted);
     (void)blk_request_release(r); return e;
 }

@@ -1,0 +1,17 @@
+{
+  "linux": "stable v6.1.100",
+  "repository": "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git",
+  "paths": [
+    "drivers/gpu/drm/r128/r128_cce.c",
+    "drivers/gpu/drm/r128/r128_drv.c",
+    "drivers/gpu/drm/r128/r128_drv.h",
+    "drivers/gpu/drm/r128/r128_irq.c",
+    "drivers/gpu/drm/r128/r128_state.c",
+    "drivers/gpu/drm/ati_pcigart.c",
+    "drivers/gpu/drm/ati_pcigart.h",
+    "include/uapi/drm/r128_drm.h"
+  ],
+  "excluded": "r128_ioc32.c: no 64-bit compatibility personality",
+  "hashes": "SHA256SUMS records original supplied upstream bytes, before platform guards",
+  "admission": "Private PCI GART and original CCE lifecycle ported behind the existing owner; no AGP allocation, Linux fd/raw DMA or IRQ extension. Hardware qualification remains lead-owned."
+}

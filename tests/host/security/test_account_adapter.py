@@ -14,7 +14,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
 SERVICE = ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon")
+           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery")
 SANITIZE = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
 WARN = ["-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-ffunction-sections", "-fdata-sections"]
 
@@ -58,6 +58,7 @@ class AccountAdapterTests(unittest.TestCase):
         print(result.stdout, end="")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("sec-int-01 adapter integration: PASS", result.stdout)
+        self.assertIn("fx-acceptwake ACCOUNTS:", result.stdout)
 
 
 if __name__ == "__main__":

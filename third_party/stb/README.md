@@ -1,12 +1,19 @@
 # stb image codecs
 
-`stb_image.h` is the unmodified upstream single-file image loader by Sean
-Barrett, version 2.30, from <https://github.com/nothings/stb> at commit
+`stb_image.h` is the upstream single-file image loader by Sean Barrett,
+version 2.30, from <https://github.com/nothings/stb> at commit
 `f58f558c120e9b32c217290b80bad1a0729fbb2c`
 (`https://raw.githubusercontent.com/nothings/stb/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image.h`).
-SHA-256 of the file: `594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3`
+SHA-256 of the upstream file: `594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3`
 (the same bytes are shipped by the Arch Linux `materialx` package, which was
 used to cross-check the download).
+
+Local change (fx-bc-mm): the three `<stdlib.h>`/`<string.h>` includes are
+wrapped in `#ifndef STBI_NO_LIBC`, so the freestanding ActiveMovie codec DLL
+(`sdk/win32/codecs/active_movie.c`, JPEG only, its own allocator and memory
+routines) can use the decoder without a C library. Without `STBI_NO_LIBC`
+the file behaves exactly as upstream. SHA-256 of the vendored file:
+`aaf6298f81054b7641c54d5d3b192edf285ce0649810ceba8be007f16a2ac0bd`.
 
 The file is dual licensed, at the user's choice, under the MIT licence or as
 Public Domain (Unlicense); the full text is in `LICENSE` and at the end of the
@@ -20,13 +27,24 @@ progressive) and BMP decoders only (`STBI_ONLY_PNG`, `STBI_ONLY_JPEG`,
 reads the file itself, checks the dimensions with `stbi_info_from_memory`
 before decoding and refuses images above 4096 x 4096 or 16 Mpixel.
 
+`apps/libdeskui/fileicon.c` includes `iconpng.inc` for PNG-compressed icon
+entries. This PNG-only, static decoder uses the same header and MIT notice;
+it caps source bytes and each decoder allocation at 1 MiB and dimensions at
+256 x 256. The icon core's positional reader and read budget still apply.
+
 ## stb_image_write
 
 `stb_image_write.h` is Sean Barrett's upstream version 1.16, vendored from
 `/usr/include/MaterialXRender/External/StbImage/stb_image_write.h` (the Arch
-Linux MaterialX package). SHA-256:
+Linux MaterialX package). Original SHA-256:
 `cbd5f0ad7a9cf4468affb36354a1d2338034f2c12473cf1a8e32053cb6914a05`.
-The unmodified file retains its complete MIT/Unlicense text. Upstream API:
+The file retains its complete MIT/Unlicense text. The CiukiOS patch propagates
+PNG compressor allocation failures through checked buffer growth, releases
+partially built hash lists/output on error, and frees the compression buffer
+if the final PNG allocation fails. It introduces no allocator globals or
+longjmp paths. Successful encoding is unchanged. Patched SHA-256:
+`74784c1a723c8f2004ede16947eb0343f96ee30e1edd55f78beaf3ad0d7dee96`.
+Upstream API:
 <https://github.com/nothings/stb/blob/f58f558c120e9b32c217290b80bad1a0729fbb2c/stb_image_write.h>.
 The MIT alternative and copyright notice in `LICENSE` apply to both headers;
 CiukPaint installs a separate copy as `/system/licenses/stb_image_write.txt`.

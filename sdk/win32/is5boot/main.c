@@ -120,8 +120,15 @@ static int cleanup_list(struct state *s) {
         if(prefix!=t || len(b)!=12 || b[0]!='_' || (b[1]|32)!='i' || (b[2]|32)!='n' || (b[3]|32)!='s' || !equal(b+8,"._MP"))return 1;
         for(unsigned i=4;i<8;i++)if(b[i]<'0' || b[i]>'9')return 1;
         for(unsigned i=0;i<t;i++)if((main[i]|32)!=(s->temp[i]|32))return 1;
-        if(!profile(ini,section,"alt0","",alt[0],IS5_PATH) || !equal(alt[0],s->dll[0]) ||
-           !profile(ini,section,"alt1","",alt[1],IS5_PATH) || !equal(alt[1],s->dll[1]))return 1;
+        /* fx-wormsauto: the two support DLLs in TEMP, under any engine
+         * version's runtime names (is5_support_name). */
+        for(unsigned k=0;k<2;k++) {
+            char key[]="alt0";key[3]=(char)('0'+k);
+            if(!profile(ini,section,key,"",alt[k],IS5_PATH))return 1;
+            const char *leaf=base(alt[k]);
+            if((unsigned)(leaf-alt[k])!=t || !is5_support_name(leaf,k))return 1;
+            for(unsigned i=0;i<t;i++)if((alt[k][i]|32)!=(s->temp[i]|32))return 1;
+        }
         if(!wait_engine(main) || !delete_wait(main) || !delete_wait(alt[0]) || !delete_wait(alt[1]))return 1;
         if(!WritePrivateProfileStringA(section,0,0,ini))return 1;
     }
@@ -152,7 +159,6 @@ static int run(struct state *s,const char *stub,const char *user,unsigned *failu
     DWORD n=GetTempPathA(sizeof(s->temp),s->temp);
     if(!n || n>=sizeof(s->temp) || !GetWindowsDirectoryA(s->windows,sizeof(s->windows))){failed(s,"temp-path");return 1;}
     short_spelling(s->temp);short_spelling(s->source);
-    if(!is5_join(s->dll[0],s->temp,"ZDataI51.dll") || !is5_join(s->dll[1],s->temp,"_WUTL951.DLL")){failed(s,"temp-path");return 1;}
     char path[IS5_PATH],cmd[4096],ignored[256];
     if(is5_join(path,s->source,"_SETUP.DLL")) {
         image=read_all(path,&bytes);
@@ -182,6 +188,9 @@ static int run(struct state *s,const char *stub,const char *user,unsigned *failu
         if(selected[which]++){ok=0;break;}
         decoded[which]=allocate(m->expanded);sizes[which]=m->expanded;
         if(!decoded[which] || !is5_dcl(archive+m->offset,m->packed,decoded[which],m->expanded))ok=0;
+        /* fx-wormsauto: the support DLLs under their runtime names. */
+        if(which && (!is5_support_name(m->runtime,(unsigned)which-1) ||
+                     !is5_join(s->dll[which-1],s->temp,m->runtime)))ok=0;
     }
     release(archive);
     for(unsigned i=0;i<3;i++)if(!selected[i])ok=0;
@@ -276,9 +285,24 @@ void W32API entry(void) {
     int quoted=*p=='"';if(quoted)p++;
     while(*p && (quoted?*p!='"':*p!=' ' && *p!='\t')){if(n+1==sizeof(stub))ExitProcess(206);stub[n++]=*p++;}
     stub[n]=0;
+    /* A launcher may start the stub by bare name from its own directory:
+     * Worms Armageddon's CD SETUP.EXE enters INSTALL\ and runs "install.exe"
+     * (lpCurrentDirectory). The kernel's CreateProcess names every searched
+     * image fully qualified in the parent's context (fx-installcompat,
+     * src/kernel/proc/win32/process.c qualified_image), so the stub path
+     * normally arrives absolute; a name that still is relative (a native
+     * launch by bare name) is completed against this process's current
+     * directory before its directory is taken as the source. */
+    if(n){
+        char full[IS5_PATH];DWORD m=GetFullPathNameA(stub,sizeof(full),full,0);
+        if(m && m<sizeof(full)){for(unsigned i=0;i<=m;i++)stub[i]=full[i];}
+    }
     struct state *s=allocate(sizeof(*s));if(!s)ExitProcess(8);
     for(unsigned i=0;i<sizeof(*s);i++)((uint8_t *)s)[i]=0;
     unsigned failure=1;int result=run(s,stub,is5_tail(command),&failure);
+    /* An unreadable or foreign stub is "cannot find the installation engine",
+     * not a temporary-file failure. */
+    if(result==193 && !s->step)failure=0;
     if(result && failure<4)report(s,failure,result);
     release(s);ExitProcess((DWORD)result);
 }

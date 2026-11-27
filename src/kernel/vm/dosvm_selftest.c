@@ -17,19 +17,28 @@
 #include <ciuki/display.h>
 #include <ciuki/selftest.h>
 #include "dosvm_internal.h"
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 #pragma weak display_selftest_info
 #pragma weak biosvm_video_state_snapshot
+#pragma weak dosvm_dos_mode_probe
 
 static struct dosvm *vm;
 static struct dosvm_key key;
 static uint32_t client;
 static struct dosvm_ledger baseline;
 static bool baseline_taken;
+/* Capture before FSTEST can request automatic full screen. An explicit
+ * enter is idempotent when VBE has already acquired the display. */
+static struct fb_device desktop_layout;
 /* The window's temporary copy-on-write file (dosvm_disk.c): dos.return
  * proves the DOS box removed it, so the run leaves no file but its log. */
 static char overlay_path[sizeof(((struct dosvm *)0)->overlay_path)];
-static struct vfs_table overlay_table;
+static struct vfs_table *overlay_table;
+/* fx-selftest2: storage.large_read uses the DOS file path only in a run
+ * that started a DOS VM. */
+static bool dos_ran;
+bool selftest_dos_ran(void) { return dos_ran; }
 
 static uint64_t now(void) { return g_ticks; }
 static bool vm_live(void) { return vm && dosvm_valid(key); }
@@ -82,6 +91,7 @@ void selftest_dos_window(void *ctx, const struct selftest_check *c, uint64_t unt
     (void)ctx; (void)c;
     vm = 0; client = 0; overlay_path[0] = 0;
     if (!supervisor_desktop_pid()) { skip(r, "no_desktop"); return; }
+    desktop_layout = *fbdev_get();
     dosvm_snapshot(&baseline); baseline_taken = true;
     uint64_t t0 = now();
     selftest_request_dosbox();
@@ -92,7 +102,7 @@ void selftest_dos_window(void *ctx, const struct selftest_check *c, uint64_t unt
     }
     selftest_figures(r, "vms_before=%u launch_ms=%llu", baseline.vms, (unsigned long long)(now() - t0));
     if (!v) { selftest_device_running(); fail(r, "no_dos_window"); return; }
-    vm = v; key = dosvm_key(v);
+    vm = v; key = dosvm_key(v); dos_ran = true;
     uint64_t t1 = now();
     while (!at_prompt()) {
         if (!vm_live() || now() + 300 >= until) break;
@@ -127,7 +137,6 @@ static bool layout_same(const struct fb_device *a, const struct fb_device *b)
 /* Enter, hold one second, leave; the window and the desktop mode return. */
 static void fullscreen_round(uint16_t mode, uint64_t until, struct selftest_result *r)
 {
-    const struct fb_device desktop = *fbdev_get();
     struct biosvm_video_state before = {0}, after = {0};
     if (biosvm_video_state_snapshot) biosvm_video_state_snapshot(&before);
     uint64_t t0 = now();
@@ -172,7 +181,7 @@ static void fullscreen_round(uint16_t mode, uint64_t until, struct selftest_resu
     struct display_selftest_info d = {0};
     if (display_selftest_info) display_selftest_info(&d);
     bool windowed = vm_live() && !dosvm_fullscreen_active(key);
-    bool restored = layout_same(fbdev_get(), &desktop);
+    bool restored = layout_same(fbdev_get(), &desktop_layout);
     int error = vm_live() ? vm->fullscreen_error : -ESRCH;
     bool suspended = vm_live() && vm->fullscreen_suspended;
     selftest_token(r->figures, sizeof(r->figures), "provider",
@@ -235,11 +244,11 @@ static int overlay_left(void)
     if (!overlay_path[0]) return 0;
     struct storage *s = storage_get();
     if (!s || !s->ready || !s->vfs.volumes[2]) return -FS_ENOENT;
-    int e = vfs_table_init(&s->vfs, &overlay_table, 2);
+    int e = vfs_table_open(&s->vfs, &overlay_table, 2);
     if (e) return e;
-    int fd = vfs_open(&overlay_table, overlay_path, VFS_READ, VFS_DENY_NONE, 0);
-    if (fd >= 0) (void)vfs_close(&overlay_table, fd);
-    vfs_table_destroy(&overlay_table);
+    int fd = vfs_open(overlay_table, overlay_path, VFS_READ, VFS_DENY_NONE, 0);
+    if (fd >= 0) (void)vfs_close(overlay_table, fd);
+    vfs_table_close(&overlay_table);
     return fd >= 0 ? 1 : fd == -FS_ENOENT ? 0 : fd;
 }
 /* FSTEST waits for one key per stage; a stage that never ran leaves it one
@@ -286,4 +295,27 @@ void selftest_dos_return(void *ctx, const struct selftest_check *c, uint64_t unt
     if (exited && after.vms == baseline.vms && !left) selftest_set(r, SELFTEST_PASS, 0);
     else fail(r, forced ? "exit_forced" : !prompt ? "no_prompt" : after.vms != baseline.vms ? "vm_not_released" :
                  "overlay_left");
+}
+
+/* fx-gap61 DOS-9: what Restart in CiukiDOS mode needs here, without the
+ * reboot (selftest.h). The session itself is proven by a CiukiDOS mode
+ * restart on the machine (docs/validation/fx-gap61-dosmode.md). */
+void selftest_dos_mode(void *ctx, const struct selftest_check *c, uint64_t until, struct selftest_result *r)
+{
+    (void)ctx; (void)c; (void)until;
+    if (!dosvm_dos_mode_probe) { skip(r, "no_service"); return; }
+    struct dosvm_dos_mode_probe p;
+    int e = dosvm_dos_mode_probe(&p);
+    if (e == -5) { skip(r, "no_storage"); return; }   /* FS_EIO: the system volume is not mounted */
+    if (e) { selftest_figures(r, "error=%d", e); fail(r, "storage"); return; }
+    static const char *const selectors[] = { "malformed", "absent", "disarmed", "armed" };
+    selftest_figures(r, "payload_missing=0x%x kernel_bytes=%u selector=%s map_error=%d lba=%llu runs=%u match=%u",
+                     p.missing, p.kernel_bytes, selectors[p.selector + 1], p.map_error,
+                     (unsigned long long)p.lba, p.runs, p.match);
+    if (p.missing) fail(r, "payload_missing");
+    else if (p.selector < 0) fail(r, "selector_malformed");
+    else if (p.selector == 2) fail(r, "selector_armed");
+    else if (p.map_error) fail(r, "map_error");
+    else if (!p.match) fail(r, "physical_mismatch");
+    else selftest_set(r, SELFTEST_PASS, 0);
 }

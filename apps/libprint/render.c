@@ -10,38 +10,120 @@ static unsigned pcl_paper(const struct cp_page *p)
     if(p->width==595 && p->height==842)return 26;
     return 0;
 }
-static int options(const char *r,unsigned *printer,const struct cp_page *p,struct cp_page *out,unsigned *driver)
+/* The paper source of a submission (print.h): the caller's, else the printer's default from its extension record;
+ * a text-only printer has no trays. */
+static unsigned source_of(const char *r,const struct cp_config *c,unsigned printer,unsigned driver,const struct cp_submit_options *o)
+{
+    if(driver==CP_TEXT)return CP_SOURCE_AUTO;
+    if(o && o->source<CP_SOURCES)return o->source;
+    struct cp_ext *x=malloc(sizeof(*x));if(!x)return CP_SOURCE_AUTO;
+    unsigned source=CP_SOURCE_AUTO;
+    if(!cp_ext_load(r,x)){const struct cp_ext_entry *e=cp_ext_for(x,c,printer);if(e)source=e->source;}
+    free(x);return source;
+}
+static int options(const char *r,unsigned *printer,const struct cp_page *p,struct cp_page *out,unsigned *driver,const struct cp_submit_options *o,unsigned *source)
 {
     struct cp_config *c=malloc(sizeof(*c));if(!c)return -1;int e=cp_config_load(r,c);
     if(!e && *printer==CP_PRINTERS)*printer=c->default_printer;
     if(!e && (*printer>=CP_PRINTERS || !c->printers[*printer].present)){errno=EINVAL;e=-1;}
     if(!e){*out=p?*p:c->printers[*printer].page;*driver=c->printers[*printer].driver;if(!cp_page_valid(out) || (*driver==CP_PCL && !pcl_paper(out))){errno=EINVAL;e=-1;}}
+    if(!e)*source=source_of(r,c,*printer,*driver,o);
     free(c);return e;
+}
+/* PostScript setpagedevice and PCL commands for the paper source (print.h). PLRM 3rd ed. 6.2 (ManualFeed,
+ * MediaPosition; PPD InputSlot Upper/Lower/Manual), HP PCL 5 Technical Reference "Paper Source" Esc & l # H:
+ * 1 main (upper) tray, 2 manual feed, 4 alternate (lower) tray. */
+static void ps_source(FILE *f,unsigned source)
+{
+    if(source==CP_SOURCE_MANUAL)fputs("<< /ManualFeed true >> setpagedevice\n",f);
+    else if(source==CP_SOURCE_UPPER)fputs("<< /MediaPosition 0 >> setpagedevice\n",f);
+    else if(source==CP_SOURCE_LOWER)fputs("<< /MediaPosition 1 >> setpagedevice\n",f);
+}
+static void pcl_source(FILE *f,unsigned source)
+{
+    if(source==CP_SOURCE_UPPER)fputs("\033&l1H",f);
+    else if(source==CP_SOURCE_MANUAL)fputs("\033&l2H",f);
+    else if(source==CP_SOURCE_LOWER)fputs("\033&l4H",f);
+}
+/* Page boundaries of the stream being written: [start, end) byte ranges of the printed pages, so that an
+ * uncollated multi-copy job can repeat each page where it stands (CP_SUBMIT uncollated, print.h). */
+struct marks { long (*v)[2]; unsigned n,cap; int open,failed; };
+static void mark_begin(struct marks *m,FILE *f)
+{
+    if(m->failed)return;
+    if(m->n==m->cap){
+        unsigned cap=m->cap?m->cap*2:16;long (*v)[2]=realloc(m->v,cap*sizeof(*v));
+        if(!v){m->failed=1;return;}m->v=v;m->cap=cap;
+    }
+    m->v[m->n][0]=ftell(f);m->open=1;
+}
+static void mark_end(struct marks *m,FILE *f)
+{
+    if(m->failed || !m->open)return;
+    m->v[m->n++][1]=ftell(f);m->open=0;
+}
+static int copy_range(FILE *dst,FILE *src,long from,long to)
+{
+    unsigned char buf[1024];
+    if(fseek(src,from,SEEK_SET))return -1;
+    while(from<to){
+        size_t want=(size_t)(to-from)<sizeof(buf)?(size_t)(to-from):sizeof(buf);
+        size_t got=fread(buf,1,want,src);if(!got || fwrite(buf,1,got,dst)!=got)return -1;from+=(long)got;
+    }
+    return 0;
+}
+/* The stream of *f with every page repeated `copies` times in place; *f/temp become the new stream. 0 or -1. */
+static int uncollate(const char *r,FILE **f,char *temp,size_t cap,struct marks *m,unsigned copies)
+{
+    if(m->failed){errno=ENOMEM;return -1;}
+    if(!m->n)return 0;
+    char out_temp[CP_PATH+96];FILE *out=cp_tempfile(r,out_temp,sizeof(out_temp));if(!out)return -1;
+    fflush(*f);fseek(*f,0,SEEK_END);long size=ftell(*f);
+    int e=copy_range(out,*f,0,m->v[0][0]);
+    for(unsigned i=0;!e && i<m->n;i++)for(unsigned c=0;!e && c<copies;c++)e=copy_range(out,*f,m->v[i][0],m->v[i][1]);
+    if(!e)e=copy_range(out,*f,m->v[m->n-1][1],size);
+    if(e || ferror(out) || fflush(out)){int saved=errno;cp_tempclose(out,out_temp);errno=saved?saved:EIO;return -1;}
+    cp_tempclose(*f,temp);*f=out;snprintf(temp,cap,"%s",out_temp);return 0;
 }
 static int selected(const struct cp_page *p,unsigned n){return (!p->first || n>=p->first) && (!p->last || n<=p->last);}
 static void geometry(const struct cp_page *p,unsigned *w,unsigned *h){*w=p->landscape?p->height:p->width;*h=p->landscape?p->width:p->height;}
-static void ps_begin(FILE *f,const struct cp_page *p,unsigned w,unsigned h)
-{fprintf(f,"%%!PS-Adobe-3.0\n<< /PageSize [%u %u] >> setpagedevice\n/Courier findfont 10 scalefont setfont\n",w,h);(void)p;}
+static void ps_begin(FILE *f,const struct cp_page *p,unsigned w,unsigned h,unsigned source)
+{fprintf(f,"%%!PS-Adobe-3.0\n<< /PageSize [%u %u] >> setpagedevice\n",w,h);ps_source(f,source);fputs("/Courier findfont 10 scalefont setfont\n",f);(void)p;}
 static void ps_line(FILE *f,const char *line,unsigned n,unsigned x,unsigned y)
 {
     fprintf(f,"%u %u moveto (",x,y);
-    for(unsigned i=0;i<n;i++){unsigned c=(unsigned char)line[i];if(c=='(' || c==')' || c=='\\')fputc('\\',f);fputc((int)c,f);}fputs(") show\n",f);
+    for(unsigned i=0;i<n;i++){unsigned c=(unsigned char)line[i];if(c=='(' || c==')' || c=='\\')fputc('\\',f);fputc((int)c,f);}fputs(") show\n",f); /* l10n-ignore: PostScript operators and font names */
 }
 static int finish(FILE *f,const char *temp,const char *r,unsigned printer,const char *title,const struct cp_page *p,const char *target)
 {
     int id=-1;if(!ferror(f) && !fflush(f))id=cp_submit_file(r,printer,title,temp,p,target);cp_tempclose(f,temp);return id;
 }
+/* finish() for a paginated stream: an uncollated multi-copy job is rewritten page by page and queued once. */
+static int finish_pages(FILE *f,char *temp,size_t cap,const char *r,unsigned printer,const char *title,const struct cp_page *p,const char *target,
+                        const struct cp_submit_options *o,struct marks *m)
+{
+    struct cp_page page=*p;
+    if(o && o->uncollated && page.copies>1){
+        if(uncollate(r,&f,temp,cap,m,page.copies)){int saved=errno;cp_tempclose(f,temp);free(m->v);errno=saved;return -1;}
+        page.copies=1;
+    }
+    free(m->v);return finish(f,temp,r,printer,title,&page,target);
+}
 int cp_submit_text(const char *r,unsigned printer,const char *title,const void *v,size_t bytes,const struct cp_page *p,const char *target)
+{return cp_submit_text_ex(r,printer,title,v,bytes,p,target,NULL);}
+int cp_submit_text_ex(const char *r,unsigned printer,const char *title,const void *v,size_t bytes,const struct cp_page *p,const char *target,const struct cp_submit_options *opts)
 {
     if((!v && bytes)||bytes>CP_MAX_BYTES){errno=EINVAL;return -1;}
-    struct cp_page page;unsigned driver,w,h;if(options(r,&printer,p,&page,&driver))return -1;geometry(&page,&w,&h);
+    struct cp_page page;unsigned driver,w,h,source;if(options(r,&printer,p,&page,&driver,opts,&source))return -1;geometry(&page,&w,&h);
     if(page.left+page.right>=w || page.top+page.bottom+12>h){errno=EINVAL;return -1;}
     unsigned cols=(w-page.left-page.right)/6,rows=(h-page.top-page.bottom)/12;
     if(!cols || cols>408 || !rows){errno=EINVAL;return -1;}
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
-    if(driver==CP_POSTSCRIPT)ps_begin(f,&page,w,h);
-    if(driver==CP_PCL)fprintf(f,"\033E\033&l%uO\033&l%uA\033&l6D\033&l0E\033&u300D\033(s0p10h12v0s0b3T",page.landscape,pcl_paper(&page));
+    if(driver==CP_POSTSCRIPT)ps_begin(f,&page,w,h,source);
+    if(driver==CP_PCL){fprintf(f,"\033E\033&l%uO\033&l%uA",page.landscape,pcl_paper(&page));pcl_source(f,source);fputs("\033&l6D\033&l0E\033&u300D\033(s0p10h12v0s0b3T",f);}
+    struct marks marks={0};
     const unsigned char *s=v;size_t at=0;unsigned number=1,row=0;int active=selected(&page,number),any=0;
+    if(active)mark_begin(&marks,f);
     while(at<bytes || (!bytes && !any)){
         char line[409];unsigned n=0;int eject=0;
         while(at<bytes && n<cols){unsigned c=s[at++];if(c=='\r'){if(at<bytes && s[at]=='\n')at++;break;}if(c=='\n')break;if(c=='\f'){eject=1;break;}if(c=='\t'){unsigned spaces=8-n%8;while(spaces-- && n<cols)line[n++]=' ';}else line[n++]=(char)(c>=32 && c<127?c:'?');}
@@ -51,30 +133,48 @@ int cp_submit_text(const char *r,unsigned printer,const char *title,const void *
             else{if(!row){for(unsigned t=0;t<page.top/12;t++)fputs("\r\n",f);}for(unsigned x=0;x<page.left/6;x++)fputc(' ',f);fwrite(line,1,n,f);fputs("\r\n",f);}
         }
         row++;any=1;
-        if(row>=rows || eject){if(active)fputs(driver==CP_POSTSCRIPT?"showpage\n":"\f",f);number++;row=0;active=selected(&page,number);}
+        if(row>=rows || eject){if(active){fputs(driver==CP_POSTSCRIPT?"showpage\n":"\f",f);mark_end(&marks,f);}number++;row=0;active=selected(&page,number);if(active)mark_begin(&marks,f);}
     }
-    if(row && active)fputs(driver==CP_POSTSCRIPT?"showpage\n":"\f",f);
+    if(row && active){fputs(driver==CP_POSTSCRIPT?"showpage\n":"\f",f);mark_end(&marks,f);}
     if(driver==CP_POSTSCRIPT)fputs("%%EOF\n",f);if(driver==CP_PCL)fputs("\033E",f);
-    return finish(f,temp,r,printer,title,&page,target);
+    return finish_pages(f,temp,sizeof(temp),r,printer,title,&page,target,opts,&marks);
 }
+static int render_image(FILE *,unsigned,const uint32_t *,unsigned,unsigned,const struct cp_page *,unsigned);
 int cp_submit_image(const char *r,unsigned printer,const char *title,const uint32_t *pixels,unsigned width,unsigned height,const struct cp_page *p,const char *target)
+{return cp_submit_image_ex(r,printer,title,pixels,width,height,p,target,NULL);}
+int cp_submit_image_ex(const char *r,unsigned printer,const char *title,const uint32_t *pixels,unsigned width,unsigned height,const struct cp_page *p,const char *target,const struct cp_submit_options *opts)
 {
     if(!pixels || !width || !height || width>4096 || height>4096 || (uint64_t)width*height>CP_MAX_BYTES/4){errno=EINVAL;return -1;}
-    struct cp_page page;unsigned driver,w,h;if(options(r,&printer,p,&page,&driver))return -1;
+    struct cp_page page;unsigned driver,w,h,source;if(options(r,&printer,p,&page,&driver,opts,&source))return -1;
     if(driver==CP_TEXT){errno=EINVAL;return -1;}geometry(&page,&w,&h);
     if(page.left+page.right>=w || page.top+page.bottom>=h){errno=EINVAL;return -1;}
     unsigned dw=w-page.left-page.right,dh=h-page.top-page.bottom;
     if((uint64_t)dw*height>(uint64_t)dh*width)dw=(unsigned)((uint64_t)dh*width/height);else dh=(unsigned)((uint64_t)dw*height/width);
     if(!dw || !dh){errno=EINVAL;return -1;}
     char temp[CP_PATH+96];FILE *f=cp_tempfile(r,temp,sizeof(temp));if(!f)return -1;
-    if(selected(&page,1)){
+    if(render_image(f,driver,pixels,width,height,&page,source)){cp_tempclose(f,temp);return -1;}
+    return finish(f,temp,r,printer,title,&page,target);
+}
+
+int cp_render_image(FILE *f,unsigned driver,const uint32_t *pixels,unsigned width,unsigned height,const struct cp_page *p)
+{return render_image(f,driver,pixels,width,height,p,CP_SOURCE_AUTO);}
+static int render_image(FILE *f,unsigned driver,const uint32_t *pixels,unsigned width,unsigned height,const struct cp_page *p,unsigned source)
+{
+    if(driver==CP_TEXT || driver>CP_PCL || !pixels || !width || !height || !cp_page_valid(p) ||
+       (driver==CP_PCL && !pcl_paper(p))){errno=ENOTSUP;return -1;}
+    unsigned w,h;geometry(p,&w,&h);
+    unsigned dw=w-p->left-p->right,dh=h-p->top-p->bottom;
+    if((uint64_t)dw*height>(uint64_t)dh*width)dw=(unsigned)((uint64_t)dh*width/height);else dh=(unsigned)((uint64_t)dw*height/width);
+    if(!dw || !dh){errno=EINVAL;return -1;}
+    if(selected(p,1)){
         if(driver==CP_POSTSCRIPT){
-            ps_begin(f,&page,w,h);fprintf(f,"gsave %u %u translate %u %u scale\n%u %u 8 [%u 0 0 -%u 0 %u]\n{currentfile %u string readhexstring pop} false 3 colorimage\n",page.left,h-page.top-dh,dw,dh,width,height,width,height,height,width*3);
+            ps_begin(f,p,w,h,source);fprintf(f,"gsave %u %u translate %u %u scale\n%u %u 8 [%u 0 0 -%u 0 %u]\n{currentfile %u string readhexstring pop} false 3 colorimage\n",p->left,h-p->top-dh,dw,dh,width,height,width,height,height,width*3);
             for(unsigned y=0;y<height;y++){for(unsigned x=0;x<width;x++)fprintf(f,"%06x",pixels[(size_t)y*width+x]&0xffffffu);fputc('\n',f);}fputs("grestore showpage\n%%EOF\n",f);
         }else{
             /* PCL 5 standard 75 dpi raster, fit in the printable point bounds. */
             dw=dw*75/72;dh=dh*75/72;
-            fprintf(f,"\033E\033&l%uO\033&l%uA\033*p%ux%uY\033*t75R\033*r%uS\033*r%uT\033*r1A\033*b0M",page.landscape,pcl_paper(&page),page.left*300/72,page.top*300/72,dw,dh);
+            fprintf(f,"\033E\033&l%uO\033&l%uA",p->landscape,pcl_paper(p));pcl_source(f,source);
+            fprintf(f,"\033*p%ux%uY\033*t75R\033*r%uS\033*r%uT\033*r1A\033*b0M",p->left*300/72,p->top*300/72,dw,dh);
             unsigned rowbytes=(dw+7)/8;unsigned char row[319];
             for(unsigned y=0;y<dh;y++){
                 memset(row,0,rowbytes);unsigned sy=(unsigned)((uint64_t)y*height/dh);
@@ -84,7 +184,7 @@ int cp_submit_image(const char *r,unsigned printer,const char *title,const uint3
             fputs("\033*rC\f\033E",f);
         }
     }
-    return finish(f,temp,r,printer,title,&page,target);
+    if(ferror(f)){errno=EIO;return -1;}return 0;
 }
 
 /* ---- G28b: formatted documents ------------------------------------------------------------------------------------------ */
@@ -169,29 +269,33 @@ static void pcl_image(FILE *f, const struct cp_image *im, int x, int y, int w, i
     fputs("\033*rC", f);
 }
 int cp_submit_doc(const char *r, unsigned printer, const char *title, const struct cp_doc *d, const struct cp_page *p, const char *target)
+{ return cp_submit_doc_ex(r, printer, title, d, p, target, NULL); }
+int cp_submit_doc_ex(const char *r, unsigned printer, const char *title, const struct cp_doc *d, const struct cp_page *p, const char *target, const struct cp_submit_options *opts)
 {
     if (!d || !doc_valid(d)) { errno = EINVAL; return -1; }
-    struct cp_page page; unsigned driver, w, h;
-    if (options(r, &printer, p, &page, &driver)) return -1;
+    struct cp_page page; unsigned driver, w, h, source;
+    if (options(r, &printer, p, &page, &driver, opts, &source)) return -1;
     if (driver == CP_TEXT) {
         if (!d->plain) { errno = EINVAL; return -1; }
-        return cp_submit_text(r, printer, title, d->plain, d->plain_bytes, &page, target);
+        return cp_submit_text_ex(r, printer, title, d->plain, d->plain_bytes, &page, target, opts);
     }
     geometry(&page, &w, &h);
     char temp[CP_PATH + 96]; FILE *f = cp_tempfile(r, temp, sizeof(temp));
     if (!f) return -1;
-    static const char *const ps_face[3][4] = {{"Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"},
+    static const char *const ps_face[3][4] = {{"Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"}, /* l10n-ignore: PostScript operators and font names */
                                               {"Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic"},
-                                              {"Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"}};
+                                              {"Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique"}}; /* l10n-ignore: PostScript operators and font names */
     static const unsigned pcl_face[3] = {4148, 4101, 3};
     if (driver == CP_POSTSCRIPT) {
-        fprintf(f, "%%!PS-Adobe-3.0\n<< /PageSize [%u %u] >> setpagedevice\n", w, h);
+        fprintf(f, "%%!PS-Adobe-3.0\n<< /PageSize [%u %u] >> setpagedevice\n", w, h); ps_source(f, source);
         fputs("/relatin { exch findfont dup length dict begin { 1 index /FID ne {def} {pop pop} ifelse } forall /Encoding ISOLatin1Encoding def currentdict end definefont pop } def\n", f);
         for (unsigned fam = 0; fam < 3; fam++) for (unsigned st = 0; st < 4; st++) fprintf(f, "/%s /F%u relatin\n", ps_face[fam][st], fam * 4 + st);
-    } else fprintf(f, "\033E\033&l%uO\033&l%uA\033&l6D\033&l0E\033&u300D\033(19U", page.landscape, pcl_paper(&page));
+    } else { fprintf(f, "\033E\033&l%uO\033&l%uA", page.landscape, pcl_paper(&page)); pcl_source(f, source); fputs("\033&l6D\033&l0E\033&u300D\033(19U", f); }
     unsigned i = 0; int any = 0;
+    struct marks marks = {0};
     for (unsigned pg = 1; pg <= d->pages; pg++) {
         int active = selected(&page, pg);
+        if (active) mark_begin(&marks, f);
         unsigned cur_font = ~0u, cur_size = 0; uint32_t cur_rgb = 0xffffffffu;
         int open = 0;
         for (; i < d->nops && d->ops[i].page == pg; i++) {
@@ -232,10 +336,10 @@ int cp_submit_doc(const char *r, unsigned printer, const char *title, const stru
                 } else pcl_image(f, im, o->x, o->y, o->w, o->h);
             }
         }
-        if (active) { fputs(driver == CP_POSTSCRIPT ? "showpage\n" : "\f", f); any = 1; }
+        if (active) { fputs(driver == CP_POSTSCRIPT ? "showpage\n" : "\f", f); any = 1; mark_end(&marks, f); }
         (void)open;
     }
     if (driver == CP_POSTSCRIPT) fputs("%%EOF\n", f); else fputs("\033E", f);
     if (!any) { /* the page range selected nothing: still a valid, empty job */ }
-    return finish(f, temp, r, printer, title, &page, target);
+    return finish_pages(f, temp, sizeof(temp), r, printer, title, &page, target, opts, &marks);
 }

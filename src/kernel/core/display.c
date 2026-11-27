@@ -5,22 +5,41 @@
 #include <ciuki/security_device.h>
 #include <ciuki/cpu.h>
 #include <ciuki/display.h>
+#include <ciuki/panel.h>
 #include <ciuki/biosvm.h>
 #include <ciuki/registry.h>
 #include <ciuki/supervisor.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/blackbox.h>
 #include <ciuki/display_driver.h>
+#include <ciuki/display_kms.h>
 #include <ciuki/edid.h>
+#include <ciuki/vbe_timing.h>
+static uint32_t current_refresh,requested_refresh,previous_refresh;
+static void recovery_poll(void);
+/* The actual BIOS clock need not equal the EDID request. Only the request
+ * can be looked up again when a mode transaction must be restored. */
+static uint32_t current_refresh_request;
 #include <ciuki/dos_video_modes.h>
 #include <ciuki/selftest.h>
+#include <ciuki/session_events.h>
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_display_event   /* fx-integfix6 (DM12): 3D add-in boards */
 static const struct display_mode_provider *fullscreen_provider;
 static const struct display_mode_provider *present_provider;
 static struct fb_device present_previous;
+static uint32_t present_refresh_actual,present_refresh_request;
 static void *fullscreen_window;
 static struct display_lfb fullscreen_lfb;
+static bool fullscreen_banked;
+static int fullscreen_tail=-1;
+static gen_t fullscreen_tail_generation;
+static unsigned fullscreen_palette_bits=6;
 
 static bool switching, awaiting_frame;
+static bool monitor_asleep;
+static bool monitor_native; /* asleep through the driver's DPMS, not the firmware's */
+static int monitor_power_run(int state);
 static bool awaiting_restored_frame;
 static bool fullscreen_display;
 static bool fullscreen_native;
@@ -35,18 +54,68 @@ static uint64_t fullscreen_return_tick;
 #define NATIVE_RETURN_MS 2000u
 static unsigned fullscreen_return_budget;
 extern void dosvm_fullscreen_poll(void) __attribute__((weak));
+extern void power_devices_resume_failed(void) __attribute__((weak));
 extern bool display_present_active(void) __attribute__((weak));
 extern int display_present_revoke_kernel(void) __attribute__((weak));
 extern void display_present_poll(void) __attribute__((weak));
 static uint32_t changes;
+static const struct display_kms_provider *kms_provider;
+static bool kms_fullscreen;
+#pragma weak display_driver_enter
+#pragma weak display_driver_leave
+static bool kms_enter(struct display_binding_ref *ref)
+{
+    memset(ref,0,sizeof(*ref));
+    if (display_driver_enter && !display_driver_enter(ref)) return false;
+    if (kms_provider) return true;
+    if (display_driver_leave) display_driver_leave(ref);
+    return false;
+}
+static void kms_leave(const struct display_binding_ref *ref)
+{ if (display_driver_leave) display_driver_leave(ref); }
+static int kms_set_guarded(uint16_t id,uint32_t rate)
+{
+    struct display_binding_ref ref;
+    if (!kms_enter(&ref)) return -EBUSY;
+    int e=kms_provider->set(id,rate);
+    kms_leave(&ref);
+    return e;
+}
+static int kms_firmware_guarded(bool begin,bool released)
+{
+    struct display_binding_ref ref;
+    if (!kms_enter(&ref)) return -EBUSY;
+    int e=begin ? kms_provider->firmware_begin() : kms_provider->firmware_end(released);
+    kms_leave(&ref);
+    return e;
+}
+int display_kms_register(const struct display_kms_provider *p)
+{
+    if (!p || !p->query || !p->refresh || !p->set || !p->blank ||
+        !p->firmware_begin || !p->firmware_end || !p->poll) return -EINVAL;
+    if (kms_provider && kms_provider!=p) return -EBUSY;
+    int e=display_worker_start();
+    if (e) return e;
+    kms_provider=p;
+    return 0;
+}
+void display_kms_unregister(const struct display_kms_provider *p)
+{ if (kms_provider==p && !kms_fullscreen) kms_provider=0; }
+void display_kms_changed(void) { if (!++changes) ++changes; }
 /* fx-selftest observations: full desktop frames, last refusal, provider. */
 static uint32_t desktop_frames;
 static int fullscreen_refusal;
 static unsigned fullscreen_last_provider;
+/* fx-selftest2: every failed mode set and full-screen refusal of the boot. */
+static uint32_t mode_failures, fullscreen_refusals;
+static uint16_t failed_mode;
+static const char *failed_stage;
+static int failed_error;
 void display_selftest_info(struct display_selftest_info *out)
 {
     uint32_t flags=irq_save();
-    *out=(struct display_selftest_info){desktop_frames,awaiting_frame,fullscreen_refusal,fullscreen_last_provider};
+    *out=(struct display_selftest_info){desktop_frames,awaiting_frame,fullscreen_refusal,fullscreen_last_provider,
+        mode_failures,fullscreen_refusals,failed_mode,failed_error,failed_stage};
     irq_restore(flags);
 }
 static uint64_t frame_deadline;
@@ -54,6 +123,7 @@ static struct fb_device previous;
 static struct task *watchdog;
 static bool check_display;
 static struct fb_device check_previous;
+static uint32_t check_previous_refresh;
 static bool check_sweeping;
 static uint64_t check_deadline;
 static int check_result;
@@ -62,7 +132,16 @@ static int check_result;
 static bool checkpoint_cancel(void *arg) { (void)arg; return false; }
 static void checkpoint_pause(void *arg) { (void)arg; task_sleep_ms(1); }
 /* fx-22: the last step record, for step_ms and the stall report. */
-static const char *step_name;
+/* fx-kmod KM10.7.1 rule 1: a copy, not the provider's pointer (a step name such
+ * as a family's "native-claim" lives in its module). The last byte stays 0. */
+static char step_name[24];
+static void step_set(const char *step)
+{
+    unsigned i=0;
+    if (step) for (; i+1<sizeof(step_name) && step[i]; i++) step_name[i]=step[i];
+    if (step && step[i]) step_name[i ? i-1 : 0]='~';
+    step_name[i]=0;
+}
 static uint64_t step_tick, step_reported;
 static const struct task *step_task;
 static unsigned recovery_sync_left;
@@ -79,7 +158,7 @@ int display_fullscreen_checkpoint(const char *step, int result)
     uint64_t now=g_ticks;
     klog("[display] fullscreen_step=%s result=%d tick=%llu step_ms=%llu",step,result,now,
          step_tick && now>=step_tick ? now-step_tick : 0);
-    step_name=step; step_tick=now; step_task=g_current; step_reported=0;
+    step_set(step); step_tick=now; step_task=g_current; step_reported=0;
     struct bootlog_stats stats;
     bootlog_snapshot(&stats);
     int e;
@@ -125,7 +204,7 @@ int display_fullscreen_record(const char *step, int result)
     uint64_t now=g_ticks;
     klog("[display] fullscreen_step=%s result=%d tick=%llu step_ms=%llu",step,result,now,
          step_tick && now>=step_tick ? now-step_tick : 0);
-    step_name=step; step_tick=now; step_task=g_current; step_reported=0;
+    step_set(step); step_tick=now; step_task=g_current; step_reported=0;
     (void)bootlog_try_sync();
     return 0;
 }
@@ -133,7 +212,7 @@ int display_fullscreen_record(const char *step, int result)
  * previous return's desktop-restored step. An entry starts its own clock. */
 void display_fullscreen_entry_request(void)
 {
-    step_name="entry-request"; step_tick=g_ticks; step_task=g_current; step_reported=0;
+    step_set("entry-request"); step_tick=g_ticks; step_task=g_current; step_reported=0;
 }
 
 uint32_t display_change_counter(void) { return changes; }
@@ -145,39 +224,120 @@ void display_console_changed(void) { changed(); }
 void display_present_returned(void)
 {
     changed();
-    previous=*fbdev_get();
+    previous=*fbdev_get();previous_refresh=current_refresh_request;
     awaiting_frame=true; awaiting_restored_frame=true; awaiting_native_frame=false;
     awaiting_present_frame=true;
     frame_deadline=deadline_after_ms(10000);
 }
 
+/* ACPICA publishes a copied buffer once, through its serialized worker.
+ * Readers copy under the UP interrupt lock; parsing never calls firmware. */
+static uint8_t monitor_acpi_edid[CBI_EDID_BLOCKS*128];
+static unsigned monitor_acpi_blocks;
+static unsigned monitor_acpi_panel;
+int display_monitor_acpi(const uint8_t *e,unsigned bytes,unsigned panel_flags)
+{
+    if (!e || bytes<128 || bytes>sizeof(monitor_acpi_edid) || bytes%128 || !ciuki_edid_valid(e)) return -EINVAL;
+    if ((panel_flags&~(CIUKI_MONITOR_PANEL|CIUKI_MONITOR_PANEL_ACTIVE)) ||
+        ((panel_flags&CIUKI_MONITOR_PANEL_ACTIVE) && !(panel_flags&CIUKI_MONITOR_PANEL))) return -EINVAL;
+    if ((g_boot.flags&CBI_F_EDID_VALID) && ciuki_edid_valid(g_boot.edid)) return 0;
+    uint32_t flags=irq_save();
+    memcpy(monitor_acpi_edid,e,bytes);monitor_acpi_blocks=bytes/128;monitor_acpi_panel=panel_flags;
+    irq_restore(flags);
+    changed();display_monitor_log();return 1;
+}
 int display_monitor_query(struct ciuki_monitor_info *out)
 {
-    if(out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out)) return -EINVAL;
-    memset(out,0,sizeof(*out)); out->version=CIUKI_MONITOR_VERSION; out->size=sizeof(*out);
-    if(g_boot.flags&CBI_F_EDID_VALID) {
-        struct ciuki_monitor_info valid=*out;
-        if(ciuki_edid_decode(g_boot.edid,&valid)) *out=valid;
+    if (out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out)) return -EINVAL;
+    memset(out,0,sizeof(*out));out->version=CIUKI_MONITOR_VERSION;out->size=sizeof(*out);
+    unsigned copied=0;
+    if ((g_boot.flags&CBI_F_EDID_VALID) && ciuki_edid_decode(g_boot.edid,out)) {
+        copied=g_boot.version>=3 ? g_boot.edid_blocks : 1;
+        if (!copied) copied=1;
+        if (copied>CBI_EDID_BLOCKS) copied=CBI_EDID_BLOCKS;
+        for (unsigned i=1;i<copied && i<=out->edid[126];i++)
+            (void)ciuki_edid_extension(g_boot.edid_extensions[i-1],out);
+    } else {
+        uint32_t flags=irq_save();
+        if (monitor_acpi_blocks && ciuki_edid_decode(monitor_acpi_edid,out)) {
+            copied=monitor_acpi_blocks;
+            for (unsigned i=1;i<copied && i<=out->edid[126];i++)
+                (void)ciuki_edid_extension(monitor_acpi_edid+i*128,out);
+            out->flags=(out->flags&~CIUKI_MONITOR_DDC)|CIUKI_MONITOR_ACPI|monitor_acpi_panel;
+        }
+        irq_restore(flags);
+    }
+    if (copied && copied<=out->edid[126]) out->flags|=CIUKI_MONITOR_INCOMPLETE;
+    if (g_boot.panel_width && g_boot.panel_height) {
+        out->flags|=CIUKI_MONITOR_PANEL;
+        if (g_boot.panel_source==CBI_PANEL_SAVAGE || g_boot.panel_source==CBI_PANEL_NEOMAGIC)
+            out->flags|=CIUKI_MONITOR_PANEL_ACTIVE;
+        out->native_width=g_boot.panel_width;out->native_height=g_boot.panel_height;
+    } else if (!(out->flags&CIUKI_MONITOR_EDID_VALID) && biosvm_video_panel) {
+        /* fx-vesaddx: the VBE/FP PanelID the VESA driver read when no DDC
+         * monitor answered (VBEReadPanelID). Information only: the firmware
+         * does not say whether it scales, so it is not an active bound. */
+        unsigned width=0,height=0;
+        if (biosvm_video_panel(&width,&height)) {
+            out->flags|=CIUKI_MONITOR_PANEL;
+            out->native_width=width;out->native_height=height;
+        }
     }
     return 0;
 }
+static bool monitor_allows(const struct ciuki_monitor_info *m,const struct ciuki_boot_display_mode *mode)
+{
+    return ciuki_monitor_mode_allows(m,mode->width,mode->height,
+                                    mode->id==fbdev_get()->mode_id || mode->id==g_boot.vbe_mode);
+}
+void display_monitor_log(void)
+{
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    if (display_monitor_query(&m)) return;
+    klog("[display] monitor edid=%u panel=%ux%u source=%s port=%u blocks=%u timings=%u incomplete=%u",
+        !!(m.flags&CIUKI_MONITOR_EDID_VALID),m.native_width,m.native_height,
+        m.flags&CIUKI_MONITOR_ACPI ? "acpi-ddc" : display_panel_source_label(g_boot.panel_source) ?
+        display_panel_source_label(g_boot.panel_source) : m.flags&CIUKI_MONITOR_DDC ? "vbe-ddc" : "unknown",
+        g_boot.edid_port,m.flags&CIUKI_MONITOR_ACPI ? monitor_acpi_blocks : g_boot.edid_blocks,
+        m.timing_count,!!(m.flags&CIUKI_MONITOR_INCOMPLETE));
+    unsigned count=0;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *v=&g_boot.display.modes[i];
+        if (!monitor_allows(&m,v)) continue;
+        count++;
+        klog("[display] detected_mode id=0x%x width=%u height=%u bpp=%u pitch=%u native=%u",
+             v->id,v->width,v->height,v->bpp,v->pitch,v->width==m.native_width && v->height==m.native_height);
+    }
+    klog("[display] detected_modes count=%u bios_count=%u",count,g_boot.display.mode_count);
+}
+
+/* fx-hlplay round 5: the rate of the timing programmed with the current
+ * mode (vesa ddx.c: PixelClock/(HTotal*VTotal) of the VBE 3.0 CRTCInfoBlock
+ * built from the EDID detailed timing), 0 for the firmware default timing.
+ * fbdev's page flip waits out one such refresh (fbdev_flip_timing). */
+uint32_t display_refresh_millihz(void) { return __atomic_load_n(&current_refresh,__ATOMIC_RELAXED); }
 int display_refresh_query(struct ciuki_display_refresh *out)
 {
     if(out->version!=CIUKI_MONITOR_VERSION || out->size!=sizeof(*out) || out->mode_id>UINT16_MAX) return -EINVAL;
-    struct ciuki_display_info d={.version=CIUKI_DISPLAY_VERSION,.size=sizeof(d)};
-    int e=display_query(&d); if(e) return e;
     uint32_t mode=out->mode_id;
-    memset(out,0,sizeof(*out)); out->version=CIUKI_MONITOR_VERSION; out->size=sizeof(*out); out->mode_id=mode;
-    for(unsigned i=0;i<d.mode_count;i++) if(d.modes[i].id==mode) {
-        out->width=d.modes[i].width; out->height=d.modes[i].height; break;
+    if (kms_provider) {
+        struct display_binding_ref ref;
+        if (!kms_enter(&ref)) return -EBUSY;
+        int e=kms_provider->refresh(out); kms_leave(&ref);return e;
     }
-    if(!out->width) return -EINVAL;
+    memset(out,0,sizeof(*out));out->version=CIUKI_MONITOR_VERSION;out->size=sizeof(*out);out->mode_id=mode;
     struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
-    e=display_monitor_query(&m); if(e) return e;
+    int e=display_monitor_query(&m);if (e) return e;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *v=&g_boot.display.modes[i];
+        if (v->id==mode && monitor_allows(&m,v)) { out->width=v->width;out->height=v->height;break; }
+    }
+    if (!out->width) return -EINVAL;
+    if (mode==fbdev_get()->mode_id) out->current_millihz=current_refresh;
     for(unsigned i=0;i<m.timing_count;i++) if(m.timings[i].width==out->width && m.timings[i].height==out->height) {
         uint32_t rate=m.timings[i].refresh_millihz; unsigned j=0;
         while(j<out->supported_count && out->rates_millihz[j]!=rate) j++;
-        if(j==out->supported_count) out->rates_millihz[out->supported_count++]=rate;
+        if(j==out->supported_count && out->supported_count<16) out->rates_millihz[out->supported_count++]=rate;
     }
     return 0;
 }
@@ -188,16 +348,27 @@ int display_query(struct ciuki_display_info *out)
     out->version = CIUKI_DISPLAY_VERSION; out->size = sizeof(*out);
     const struct fb_device *f = fbdev_get();
     out->width = f->width; out->height = f->height; out->pitch = f->pitch; out->bpp = f->bpp;
+    if (kms_provider) {
+        struct display_binding_ref ref;
+        if (!kms_enter(&ref)) return -EBUSY;
+        int e=kms_provider->query(out); kms_leave(&ref);return e;
+    }
     const struct ciuki_boot_display *b = &g_boot.display;
-    if (g_boot.version >= 2 && b->tag == CBI_DISPLAY_TAG && b->size == sizeof(*b)) {
+    if (g_boot.version >= 2 && b->tag == CBI_DISPLAY_TAG &&
+        (b->size == sizeof(*b) || (g_boot.version==2 && b->size==596))) {
         out->vram_bytes = b->vram_bytes; out->vbe_version = b->vbe_version;
         memcpy(out->oem, b->oem, 64); memcpy(out->vendor, b->vendor, 64); memcpy(out->product, b->product, 64);
-        out->mode_count = b->mode_count;
-        if (out->mode_count > CBI_DISPLAY_MAX) out->mode_count = CBI_DISPLAY_MAX;
-        for (unsigned i = 0; i < out->mode_count; i++) {
-            const struct ciuki_boot_display_mode *m = &b->modes[i];
-            out->modes[i] = (struct ciuki_display_mode){m->id, m->width, m->height, m->bpp,
-                m->pitch, m->linear, f->present && m->id == f->mode_id};
+        struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
+        (void)display_monitor_query(&monitor);
+        for (unsigned i=0;i<b->mode_count && i<CBI_DISPLAY_MAX;i++) {
+            const struct ciuki_boot_display_mode *m=&b->modes[i];
+            if (!monitor_allows(&monitor,m)) continue;
+            /* fx-hlplay round 5: the loader's green mask size marks the
+             * 1:5:5:5 16-bit modes (CIUKI_DISPLAY_MODE_X1R5G5B5). */
+            uint8_t flags=m->linear ? (uint8_t)(CIUKI_DISPLAY_MODE_LINEAR |
+                (m->bpp==16 && m->green_size==5 ? CIUKI_DISPLAY_MODE_X1R5G5B5 : 0u)) : 0u;
+            out->modes[out->mode_count++]=(struct ciuki_display_mode){m->id,m->width,m->height,m->bpp,
+                m->pitch,flags,f->present && m->id==f->mode_id};
         }
     } else if (g_boot.flags & CBI_F_VBE_CTRL_VALID) {
         out->vbe_version = g_boot.vbe_ctrl[4] | (uint32_t)g_boot.vbe_ctrl[5] << 8;
@@ -217,8 +388,12 @@ int display_query(struct ciuki_display_info *out)
 static const struct ciuki_boot_display_mode *listed(uint16_t id)
 {
     if (g_boot.version < 2 || g_boot.display.tag != CBI_DISPLAY_TAG) return 0;
+    struct ciuki_monitor_info monitor={.version=CIUKI_MONITOR_VERSION,.size=sizeof(monitor)};
+    if (display_monitor_query(&monitor)) return 0;
     for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++)
-        if (g_boot.display.modes[i].id == id) return &g_boot.display.modes[i];
+        if (g_boot.display.modes[i].id == id && (g_boot.display.modes[i].linear != fbdev_get()->windowed) &&
+            monitor_allows(&monitor,&g_boot.display.modes[i]))
+            return &g_boot.display.modes[i];
     return 0;
 }
 
@@ -233,12 +408,29 @@ static int refuse(uint16_t mode, int e) { log_mode(mode, e); return e; }
 static int mode_failure(uint16_t id, const char *stage, int error)
 {
     klog("[display] mode_failure mode=%u stage=%s error=%d",id,stage,error);
+    uint32_t flags=irq_save();
+    mode_failures++; failed_mode=id; failed_stage=stage; failed_error=error;
+    irq_restore(flags);
     return -EIO;
+}
+/* The delegated presenter must distinguish preparation admission from a
+ * permanent mode failure. Preserve only errors which precede scanout changes;
+ * firmware/programming failures still require the existing recovery policy. */
+static bool mode_prepare_retryable(int error)
+{
+    return error==-ETIMEDOUT || error==-EAGAIN || error==-EINTR || error==-EBUSY;
 }
 static int apply(uint16_t id, struct fb_device *out)
 {
     uint8_t info[256];
-    int e = biosvm_video_switch(id, info);
+    uint32_t rate=requested_refresh;
+    int e;
+    if(rate && !kms_provider) {
+        const struct ciuki_boot_display_mode *m=listed(id);uint8_t timing[59];
+        if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
+            !vbe_timing_edid(g_boot.edid,m->width,m->height,rate,timing))return -EOPNOTSUPP;
+        e=biosvm_video_switch_timing(id,timing,info,&rate);
+    } else e=biosvm_video_switch(id, info);
     if (e) return mode_failure(id,"bios-switch",e);
     e=fbdev_mode_decode(id, info, out);
     if (e) return mode_failure(id,"mode-decode",e);
@@ -246,21 +438,30 @@ static int apply(uint16_t id, struct fb_device *out)
     if (!m || m->width != out->width || m->height != out->height || m->bpp != out->bpp)
         return mode_failure(id,"mode-inventory",-EINVAL);
     e=fbdev_change_commit(out);
+    if (!e) {current_refresh=rate;current_refresh_request=requested_refresh;fbdev_change_clear();} /* fx-q3vbe: the BIOS kept memory (D15) */
     return e ? mode_failure(id,"framebuffer-commit",e) : 0;
 }
 
 static int restore(void)
 {
     struct fb_device restored;
-    int e = apply(previous.mode_id, &restored);
+    uint32_t wanted=requested_refresh;requested_refresh=previous_refresh;
+    int e = apply(previous.mode_id, &restored);requested_refresh=wanted;
     if (!e) changed();
     log_mode(previous.mode_id, e);
     return e;
 }
 static int check_restore(void)
 {
+    if (kms_provider) {
+        int e=kms_set_guarded(check_previous.mode_id,check_previous_refresh);
+        if (!e) changed();
+        if (e) check_result=e;
+        return e;
+    }
     struct fb_device restored;
-    int e = apply(check_previous.mode_id, &restored);
+    uint32_t wanted=requested_refresh;requested_refresh=check_previous_refresh;
+    int e = apply(check_previous.mode_id, &restored);requested_refresh=wanted;
     if (!e && (restored.width != check_previous.width || restored.height != check_previous.height ||
         restored.pitch != check_previous.pitch || restored.bpp != check_previous.bpp ||
         restored.phys != check_previous.phys)) e = -EIO;
@@ -275,10 +476,18 @@ int display_check_begin(uint16_t id)
     if (!(g_boot.flags & (CBI_F_HW_CHECK | CBI_F_SELF_TEST)) || grants_display_pid()) return -EPERM;
     if (grants_console_trusted && grants_console_trusted()) return -EPERM; /* sec-k07: trusted UI owns scanout */
     if (check_display || switching || fullscreen_display || present_provider || awaiting_frame) return -EBUSY;
+    if (kms_provider) {
+        check_previous=*fbdev_get(); check_previous_refresh=current_refresh_request; check_result=0;
+        switching=true;
+        int e=kms_set_guarded(id,requested_refresh);
+        switching=false;
+        if (!e) { check_display=true; check_deadline=deadline_after_ms(CHECK_MODE_MS); changed(); }
+        return e;
+    }
     if (!listed(id) || !listed(fbdev_get()->mode_id)) return -EOPNOTSUPP;
     if (!fbdev_get()->present) return -ENODEV;
     if (display_worker_start()) return -ENOMEM;
-    check_previous = *fbdev_get();
+    check_previous = *fbdev_get();check_previous_refresh=current_refresh_request;
     check_result = 0;
     int e = biosvm_video_prepare();
     if (e) return e;
@@ -345,11 +554,8 @@ int display_check_end(void)
     switching = true;
     irq_restore(flags);
     klog("[display] check_step=restore mode=%u",check_previous.mode_id);
-    int e = fbdev_change_begin();
-    if (!e) {
-        e = check_restore();
-        fbdev_change_end();
-    }
+    int e = kms_provider ? check_restore() : fbdev_change_begin();
+    if (!kms_provider && !e) { e = check_restore(); fbdev_change_end(); }
     /* One bounded restoration attempt. A failed firmware backend may be
      * quarantined; the watchdog must not retry it every 100 ms. */
     check_display = false; switching = false;
@@ -382,7 +588,7 @@ void display_fullscreen_return_request(void)
         fullscreen_return_tick=g_ticks; fullscreen_return_timed=true;
         fullscreen_recovering=true; fullscreen_log_failed=false;
         recovery_sync_left=RECOVERY_SYNC_TOTAL_MS;
-        step_name="return-request"; step_tick=g_ticks; step_task=0; step_reported=0;
+        step_set("return-request"); step_tick=g_ticks; step_task=0; step_reported=0;
     }
 }
 /* fx-22: called each second by the device-level cpustat task. A return
@@ -390,7 +596,7 @@ void display_fullscreen_return_request(void)
  * switch, again every STALL_REPEAT_MS, and its commit requested. */
 void display_fullscreen_stall_poll(void)
 {
-    if (!fullscreen_recovering || !step_name || g_boot.flags & CBI_F_SMBIOS_QEMU) return;
+    if (!fullscreen_recovering || !step_name[0] || g_boot.flags & CBI_F_SMBIOS_QEMU) return;
     uint64_t now=g_ticks, held=now-step_tick;
     if (held<STALL_REPORT_MS || (step_reported && now-step_reported<STALL_REPEAT_MS)) return;
     step_reported=now;
@@ -403,10 +609,15 @@ void display_fullscreen_stall_poll(void)
 
 void display_watchdog_poll(void)
 {
+    if (kms_provider && !switching && !fullscreen_display) {
+        struct display_binding_ref ref;
+        if (kms_enter(&ref)) { kms_provider->poll();kms_leave(&ref); }
+    }
     if (display_present_poll) display_present_poll();
     if (dosvm_fullscreen_poll) dosvm_fullscreen_poll();
     if (display_present_active && display_present_active()) return;
     if (fullscreen_display) return;
+    recovery_poll();
     if (check_display) {
         if (deadline_passed(check_deadline)) {
             check_result = -ETIMEDOUT;
@@ -454,6 +665,9 @@ static void watchdog_main(void *arg)
         irq_restore(flags);
     }
 }
+/* fx-q3mesa: the task that executes Win32 3D/DRM jobs (render3d_transport.c
+ * names it as the owner of its completion queue). */
+struct task *display_worker_task(void) { return watchdog; }
 /* f3-21: the worker also services queued DOS full-screen requests
  * (dosvm_fullscreen_poll); the input filter cannot create it from IRQ
  * context, so window VM creation starts it in thread context. Idempotent. */
@@ -466,9 +680,36 @@ int display_worker_start(void)
     return 0;
 }
 
-int display_set_for_present(struct process *p, uint16_t id, bool delegated)
+/* fx-q3front: the kernel's own return of a full-screen present lease (revoke
+ * on Ctrl+Alt+Delete, holder exit, timeout). Under the trusted console
+ * (Winlogon desktop after the secure attention) grants_display_owner() is
+ * false for the user desktop by design, so the revoke could never restore
+ * the desktop mode: restore_pending stayed set, the trusted console waited
+ * for it (grants.c user_draining) and Ctrl+Alt+Delete never reached the
+ * security options. Only the kernel revoke task sets this; the desktop
+ * process identity is still required. */
+static struct task *lease_return_task;
+static bool lease_return_active;
+static bool display_owner_or_return(struct process *p)
+{ return grants_display_owner(p) || (lease_return_active && lease_return_task==g_current); }
+static int display_set_impl(struct process *p, uint16_t id, bool delegated)
 {
-    if (!p || p->pid != supervisor_desktop_pid() || !grants_display_owner(p)) return refuse(id, -EPERM);
+    if (!p || p->pid != supervisor_desktop_pid() || !display_owner_or_return(p)) return refuse(id, -EPERM);
+    if (kms_provider) {
+        if (switching || fullscreen_display || check_display || grants_display_busy()) return refuse(id,-EBUSY);
+        switching=true;
+        int e=kms_set_guarded(id,requested_refresh);
+        if (!e) {
+            current_refresh_request=requested_refresh;
+            current_refresh=requested_refresh;
+            struct ciuki_display_refresh rate={.version=CIUKI_MONITOR_VERSION,.size=sizeof(rate),
+                .mode_id=fbdev_get()->mode_id};
+            if (!display_refresh_query(&rate)) current_refresh=rate.current_millihz;
+            changed();
+        }
+        switching=false;
+        return refuse(id,e);
+    }
     const struct ciuki_boot_display_mode *m = listed(id);
     if (!m) return refuse(id, -EINVAL);
     /* Window DOS VMs currently have private surfaces, never physical grants.
@@ -479,18 +720,22 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
     const struct fb_device *f=fbdev_get();
     /* Firmware mode numbers can alias one scanout layout. In particular a
      * lease of the boot layout must work even when firmware is unavailable. */
-    if (m->width==f->width && m->height==f->height && m->bpp==f->bpp && m->pitch==f->pitch)
+    if (m->width==f->width && m->height==f->height && m->bpp==f->bpp && m->pitch==f->pitch && requested_refresh==current_refresh_request)
         return refuse(id, 0);
     const struct display_mode_provider *provider=present_provider;
     bool returning=provider!=0;
     if (returning && id!=present_previous.mode_id) return refuse(id,-EBUSY);
-    if (!returning && delegated) {
+    if (!returning && delegated && !requested_refresh) {
         int binding=display_driver_mode_bind(f,&provider);
         if (binding) return refuse(id,binding);
-        if (provider && (!provider->publish || (m->bpp!=16 && m->bpp!=32) || !provider->supported(f,id)))
+        /* fx-ddraw8b: an 8-bpp lease goes to a provider only through its own
+         * lease_prepare (separately qualified, DAC loads during the lease);
+         * every other provider leaves it to the video BIOS (fx-ddraw8). */
+        bool indexed=m->bpp==8 && provider && provider->lease_prepare && provider->lease_palette;
+        if (provider && (!provider->publish || (m->bpp!=16 && m->bpp!=32 && !indexed) || !provider->supported(f,id)))
             provider=0;
         if (provider) {
-            int ready=provider->prepare(f,id);
+            int ready=indexed ? provider->lease_prepare(f,id) : provider->prepare(f,id);
             if (ready==-EOPNOTSUPP) provider=0; /* clean software refusal */
             else if (ready) return refuse(id,ready);
         }
@@ -504,11 +749,22 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
      * provider implements) looked like a lease without a BIOS call. */
     const char *path = !provider ? "firmware-vbe" : returning ? "native-return" : "native-driver";
     switching = true;
-    previous = *fbdev_get();
+    previous = *fbdev_get();previous_refresh=current_refresh_request;
+    if(provider && !returning) {
+        present_previous=previous;
+        present_refresh_actual=current_refresh;present_refresh_request=current_refresh_request;
+    }
     int e = provider ? 0 : biosvm_video_prepare();
-    if (e) { switching = false; klog("[display] mode_path mode=%u path=%s result=%d",id,path,-EIO); return refuse(id, mode_failure(id,"bios-prepare",e)); }
+    if (e) {
+        switching = false;
+        int result=mode_failure(id,"bios-prepare",e);
+        if (delegated && mode_prepare_retryable(e)) result=e;
+        klog("[display] mode_path mode=%u path=%s result=%d",id,path,result);
+        return refuse(id,result);
+    }
     if (grants_display_busy()) { switching = false; return refuse(id, -EBUSY); }
     e = fbdev_change_begin();
+    bool retry_prepare=delegated && mode_prepare_retryable(e);
     if (e) mode_failure(id,"framebuffer-begin",e);
     if (!e) {
         struct fb_device next;
@@ -518,6 +774,7 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
         } else if (returning) {
             e=provider->end();
             if (!e) e=fbdev_change_commit(&present_previous);
+            if (!e) {current_refresh=present_refresh_actual;current_refresh_request=present_refresh_request;}
             if (e && !biosvm_video_prepare()) { path="native-return-firmware-vbe"; e=apply(id,&next); }
             provider->complete(!e);
             if (!e) present_provider=0;
@@ -541,17 +798,33 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
                 next.bpp!=m->bpp || next.pitch!=m->pitch)) e=-EIO;
             if (!e && provider) e=fbdev_change_commit(&next);
             if (!e && provider) {
-                present_previous=previous;
+                current_refresh=current_refresh_request=0;
                 present_provider=provider;
             } else if (e && provider) {
                 int recovered=provider->end();
-                if (!recovered) recovered=fbdev_change_commit(&previous);
-                if (recovered && !biosvm_video_prepare()) recovered=restore();
-                provider->complete(!recovered);
-                if (recovered) {
-                    present_previous=previous;
-                    present_provider=provider; /* retain recovery ownership */
-                    e=recovered;
+                if (!recovered && !biosvm_video_prepare()) {
+                    /* fx-q3lease item 4: the driver released the head (its
+                     * desktop snapshot is restored). As for a refused head,
+                     * the video BIOS sets this request now instead of
+                     * failing it; the driver alone decides whether its
+                     * failure was a fault that disables it. */
+                    provider->complete(true);
+                    provider=0;
+                    path="native-failed-firmware-vbe";
+                    e=apply(id,&next);
+                    if (e) restore();
+                } else {
+                    if (!recovered) {
+                        recovered=fbdev_change_commit(&previous);
+                        if(!recovered)changed(); /* republish the new mapping generation after rollback */
+                    }
+                    if (recovered && !biosvm_video_prepare()) recovered=restore();
+                    provider->complete(!recovered);
+                    if (recovered) {
+                        present_previous=previous;
+                        present_provider=provider; /* retain recovery ownership */
+                        e=recovered;
+                    }
                 }
             }
         }
@@ -566,10 +839,413 @@ int display_set_for_present(struct process *p, uint16_t id, bool delegated)
         fbdev_change_end();
     }
     switching = false;
-    if (e) e = -EIO;
+    if (e && !retry_prepare) e = -EIO;
     klog("[display] mode_path mode=%u path=%s result=%d",id,path,e);
     log_mode(id, e);
     return e;
+}
+
+/* fx-ddraw8b: the DAC load of an indexed (8-bpp) present lease. A lease a
+ * native provider set is loaded through that provider's registers (as the
+ * X server's LoadPalette); a lease the video BIOS set keeps VBE 4F09h
+ * (fx-ddraw8). Never during a mode transaction. */
+#pragma weak biosvm_video_palette /* host display harnesses link no BIOS VM */
+int display_present_palette(unsigned first,unsigned count,const uint8_t *bgr0,const char **path)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (p) {
+        if (path) *path="native-dac";
+        if (!p->lease_palette) return -EOPNOTSUPP;
+        if (switching || fullscreen_display) return -EBUSY;
+        return p->lease_palette(first,count,bgr0);
+    }
+    if (path) *path="vbe-4f09";
+    return biosvm_video_palette ? biosvm_video_palette(first,count,bgr0) : -ENOSYS;
+}
+/* fx-wormsflick: the start of the next vertical retrace of an indexed
+ * present lease's CRTC, by the native provider that set the lease (its
+ * lease_vblank, the X driver's own retrace wait). A lease the video BIOS
+ * set has none here (its DAC loads stay VBE 4F09h BL=00h, immediate).
+ * Never during a mode transaction. */
+int display_present_vblank(void)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (!p || !p->lease_vblank) return -EOPNOTSUPP;
+    if (switching || fullscreen_display) return -EBUSY;
+    return p->lease_vblank();
+}
+bool display_present_vblank_ready(void)
+{
+    const struct display_mode_provider *p=present_provider;
+    return p && p->lease_vblank && p->lease_palette;
+}
+/* fx-scperf: the display start of a present lease may go to the video BIOS
+ * (VBE 4F07h, fbdev's "vbe" page flip) only when the BIOS set the lease's
+ * mode; a mode a native provider set leaves the VESA driver's screen
+ * inactive, so biosvm_video_display_start refuses it. */
+bool display_present_firmware_flip(void)
+{
+    return !present_provider;
+}
+/* fx-d3dsav round 2 (lead decision 4): the device gamma ramp of a 16/32-bpp
+ * present lease in the display hardware. Only a lease a native provider set
+ * has a colormap path (its lease_gamma, the X server's LoadPalette with
+ * CMAP_PALETTED_TRUECOLOR); a lease the video BIOS set has none (VBE 4F09h
+ * loads the palette of indexed modes only). Never during a mode transaction. */
+int display_present_gamma(const uint8_t *bgr0,const char **path)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (path) *path=p ? "native-clut" : "none";
+    if (!p || !p->lease_gamma) return -EOPNOTSUPP;
+    if (switching || fullscreen_display) return -EBUSY;
+    return p->lease_gamma(bgr0);
+}
+/* fx-gamesquit round 3: the precision of the DAC display_present_palette
+ * loads (6 or 8): the provider's lease precision, else its verified packed
+ * precision; the VESA driver's DAC width after its last 4F02h/4F08h
+ * (biosvm_video_dac_bits). Both routes scale an 8-bit entry to it with
+ * rounding, (c*max+127)/255 (s3savage platform.c load_indexed, vesa ddx.c
+ * vesa_ddx_palette). */
+unsigned display_present_dac_bits(void)
+{
+    const struct display_mode_provider *p=present_provider;
+    if (p) {
+        unsigned bits=p->lease_dac_bits ? p->lease_dac_bits() : p->indexed_dac_bits;
+        return bits==6 || bits==8 ? bits : 0;
+    }
+    return biosvm_video_dac_bits ? biosvm_video_dac_bits() : 0;
+}
+static bool delegated_saved;
+static uint16_t delegated_mode;
+static uint32_t delegated_refresh;
+int display_set_for_present(struct process *p,uint16_t id,bool delegated)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p))return refuse(id,-EPERM);
+    bool captured=delegated && !delegated_saved;
+    if(captured){delegated_mode=fbdev_get()->mode_id;delegated_refresh=current_refresh_request;delegated_saved=true;}
+    bool returning=delegated && delegated_saved && id==delegated_mode;
+    uint32_t request=requested_refresh;
+    if(returning)requested_refresh=delegated_refresh;
+    int e=display_set_impl(p,id,delegated);requested_refresh=request;
+    if((!e && returning) || (e && captured))delegated_saved=false;
+    return e;
+}
+int display_return_for_present(struct process *p,uint16_t id,bool recover)
+{
+    struct task *was=lease_return_task; bool was_active=lease_return_active;
+    lease_return_task=g_current; lease_return_active=true;
+    int e=recover ? display_recover_for_present(p,id) : display_set_for_present(p,id,true);
+    lease_return_task=was; lease_return_active=was_active;
+    return e;
+}
+static struct ciuki_display_recovery recovery={.version=CIUKI_DISPLAY_RECOVERY_VERSION,.size=sizeof(recovery)};
+static void recovery_record(unsigned state,uint16_t mode,int error)
+{
+    uint32_t f=irq_save();
+    recovery.serial++; recovery.state=state; recovery.desktop_mode=mode;
+    recovery.current_mode=state==CIUKI_DISPLAY_RECOVERY_TEXT ? 3 : fbdev_get()->mode_id;
+    recovery.error=error;
+    irq_restore(f);
+    klog("[display] recovery state=%u desktop_mode=%u current_mode=%u result=%d serial=%u",
+        state,mode,recovery.current_mode,error,recovery.serial);
+}
+int display_recovery_query(struct ciuki_display_recovery *q)
+{
+    if (q->version!=CIUKI_DISPLAY_RECOVERY_VERSION || q->size!=sizeof(*q)) return -EINVAL;
+    uint32_t f=irq_save(); *q=recovery; irq_restore(f); return 0;
+}
+static int recovery_reset(bool *admitted)
+{
+    const char *access=fbdev_display_reset_access();
+    int e=access ? biosvm_video_reset(access,fbdev_change_reset_begin,admitted) : -EOPNOTSUPP;
+    klog("[display] recovery step=hardware-reset result=%d",e);
+    return e;
+}
+/* fx-sessionr3: host display harnesses link neither the console nor every
+ * presenter; the orphan proof then fails closed. */
+#pragma weak console_text_neutral
+static int recover_mode(uint16_t mode,bool orphan);
+int display_recover_for_present(struct process *p,uint16_t mode)
+{
+    if (!p || p->pid!=supervisor_desktop_pid() || !display_owner_or_return(p)) return -EPERM;
+    return recover_mode(mode,false);
+}
+/* fx-sessionr3 (review finding 3, re-review B): the frame proof of an
+ * orphaned lease's return, run inside the recovery transaction (the switch
+ * and the framebuffer change are held, so no writer runs between the fill
+ * and the read-back). The CPU fills the visible frame with zero and reads
+ * back the first, middle and last pixel of every row. Zero is black only
+ * in a direct-colour mode; a palette mode (8 bpp) and a banked mode (the
+ * mapping is a RAM shadow its window task presents) prove nothing, nor
+ * does a missing frame: the caller then takes the VGA text step, which
+ * console_text_neutral proves cell by cell. */
+static void (*neutral_proof_hook)(const struct fb_device *); /* host seam: between fill and read-back; NULL in the kernel */
+static int neutral_frame_proof(void)
+{
+    const struct fb_device *d=fbdev_get();
+    const char *why=!d->present || !d->mapped || !d->width || !d->height ? "no-frame" : d->windowed ? "banked-shadow" :
+        (d->bpp!=15 && d->bpp!=16 && d->bpp!=24 && d->bpp!=32) ? "palette" : 0;
+    int e=-EIO;
+    if (!why) {
+        unsigned bytes=(d->bpp+7u)/8u;
+        size_t line=(size_t)d->width*bytes;
+        for (uint32_t y=0;y<d->height;y++) {
+            volatile uint8_t *row=d->mapped+(size_t)y*d->pitch;
+            size_t x=0;
+            if (!((uintptr_t)row&3)) for (;x+4<=line;x+=4) *(volatile uint32_t *)(row+x)=0;
+            for (;x<line;x++) row[x]=0;
+        }
+        if (neutral_proof_hook) neutral_proof_hook(d);
+        e=0;
+        for (uint32_t y=0;y<d->height && !e;y++) {
+            const volatile uint8_t *row=d->mapped+(size_t)y*d->pitch;
+            const uint32_t xs[3]={0,d->width/2,d->width-1};
+            for (unsigned k=0;k<3 && !e;k++) for (unsigned b=0;b<bytes;b++)
+                if (row[(size_t)xs[k]*bytes+b]) { e=-EIO; why="read-back"; break; }
+        }
+    }
+    klog("[display] recovery step=neutral-proof mode=%u bpp=%u result=%d%s%s",d->mode_id,d->bpp,e,
+         why ? " reason=" : "",why ? why : "");
+    return e;
+}
+/* fx-sessionr2, amended by fx-sessionr3: a present lease whose desktop has
+ * exited (reaped, or no longer the supervisor's desktop) has no process to
+ * return the display to. The kernel's revoke task runs the qualified
+ * recovery ladder (provider stop, firmware mode, safe mode, VGA text) and
+ * succeeds only once a neutral picture is proven inside the transaction: a
+ * direct-colour graphics mode filled black and read back, or else VGA text
+ * whose notice is written and read back cell by cell. One failed graphics
+ * proof goes straight to the text step (re-review B: repeating a graphics
+ * mode that cannot be proven kept the fence for ever). mode is the old
+ * desktop's saved mode, or 0 when a later desktop is registered: then no
+ * desktop mode is programmed (safe mode or text only). Only the lease
+ * revoke calls it; any error keeps the lease and its fence. */
+int display_return_orphaned(uint16_t mode) { return recover_mode(mode,true); }
+/* The recovery ladder from the point of no return (provider stop, firmware
+ * desktop mode, reset, safe modes, VGA text), with the switch and the
+ * framebuffer change held. fx-kmod KM10.6: split from the admission so the
+ * display hand-back of a module binding runs the same ladder. */
+static int recover_ladder(uint16_t mode,bool orphan,bool reset_tried,unsigned *state_out)
+{
+    struct fb_device next;
+    int e;
+    if (present_provider) {
+        e=present_provider->end();
+        klog("[display] recovery step=provider-stop result=%d",e);
+        /* fx-q3front: -ENODEV, the provider abandoned the head (its restore
+         * and its firmware restore failed, resources quarantined): it owns
+         * no register any more, so the firmware/reset steps below run. */
+        if (e==-ENODEV) { present_provider->complete(false); present_provider=0; e=0; }
+        else if (e) return e; /* provider still owns registers */
+        else { present_provider->complete(true); present_provider=0; }
+    }
+    e=biosvm_video_prepare();
+    /* fx-sessionr3: mode 0 (an orphaned lease under a later desktop): no
+     * desktop mode, straight to the safe ladder. */
+    if (!e) e=mode ? apply(mode,&next) : -ENOENT;
+    klog("[display] recovery step=firmware-desktop mode=%u result=%d",mode,e);
+    if (e && !reset_tried && mode) {
+        int reset=recovery_reset(NULL);
+        if (!reset) {
+            e=apply(mode,&next);
+            klog("[display] recovery step=reset-desktop mode=%u result=%d",mode,e);
+        }
+    }
+    unsigned state=CIUKI_DISPLAY_RECOVERY_NORMAL;
+    int primary=e;
+    /* fx-sessionr3: an orphaned return proves its picture before anything
+     * else may draw; a graphics mode that cannot be proven goes to text. */
+    bool unproven=false;
+    if (!e && orphan && (e=neutral_frame_proof())) unproven=true;
+    if (e && !unproven) {
+        /* Bounded inventory: at most one mode per geometry/depth. Prefer
+         * the deepest supported colour, then 640x480 before 800x600. */
+        const unsigned depths[]={32,24,16,15,8};
+        for (unsigned d=0;d<ARRAY_SIZE(depths) && e;d++) for (unsigned size=0;size<2 && e;size++) {
+            for (unsigned i=0;i<g_boot.display.mode_count && i<ARRAY_SIZE(g_boot.display.modes);i++) {
+                const struct ciuki_boot_display_mode *m=&g_boot.display.modes[i];
+                if (m->width!=(size ? 800u : 640u) || m->height!=(size ? 600u : 480u) ||
+                    m->bpp!=depths[d] || !m->linear || !listed(m->id) || m->id==mode) continue;
+                e=apply(m->id,&next);
+                klog("[display] recovery step=firmware-safe mode=%u depth=%u result=%d",m->id,m->bpp,e);
+                break;
+            }
+        }
+        if (!e) state=CIUKI_DISPLAY_RECOVERY_SAFE;
+        if (!e && orphan && (e=neutral_frame_proof())) unproven=true;
+    }
+    /* An unproven frame is withdrawn before the firmware text step; if it
+     * cannot be, nothing else is tried and the fence stays. */
+    int withdrawn=e && unproven ? fbdev_change_withdraw() : 0;
+    if (withdrawn) e=withdrawn;
+    if (e && !withdrawn) {
+        e=biosvm_video_text();
+        klog("[display] recovery step=vga-text result=%d",e);
+        if (!e) {
+            state=CIUKI_DISPLAY_RECOVERY_TEXT;
+            console_init_text();
+            if (orphan) {
+                /* fx-sessionr3: no session behind this screen; the
+                 * notice is the neutral picture, proven by read-back. */
+                /* fx-sessionr3 H: English and Italian together. The
+                 * kernel has no session language here (the session
+                 * ended, its profile is closed) and must not read the
+                 * machine settings from disk inside this transaction;
+                 * the two supported UI languages fit on one screen.
+                 * Latin-1 bytes (\xe8 = e grave), cp437 in text mode. */
+                static const char notice[]="CiukiOS display recovery - Ripristino dello schermo\n\n"
+                    "The session has ended and graphics could not be restored.\n"
+                    "Restart the computer with its power or reset button.\n\n"
+                    "La sessione \xe8 terminata e non \xe8 stato possibile ripristinare la grafica.\n"
+                    "Riavviare il computer con il pulsante di accensione o di reset.\n";
+                e=console_text_neutral ? console_text_neutral(notice) : -EIO;
+                klog("[display] recovery step=neutral-proof mode=3 state=%u result=%d",state,e);
+            } else {
+                static const char message[]="CiukiOS display recovery\n\nGraphics could not be restored. Your session is still running.\nPress F5 to retry graphics. Keyboard input and SSH remain active.\n";
+                console_write(message,sizeof(message)-1);
+            }
+        }
+    }
+    if (!e) {
+        delegated_saved=false; awaiting_frame=awaiting_restored_frame=awaiting_native_frame=awaiting_present_frame=false;
+        recovery_record(state,mode,primary); changed();
+    }
+    if (state_out) *state_out=state;
+    return e;
+}
+static int recover_mode(uint16_t mode,bool orphan)
+{
+    if (switching || fullscreen_display || check_display || grants_display_busy()) return -EBUSY;
+    switching=true;
+    /* Admission waits for initialization, then stops and proves the writer
+     * idle. A nontransient writer failure earns a qualified reset admission;
+     * busy/preparing owners never lose their resources to recovery. */
+    int e=fbdev_change_recover_begin();
+    bool reset_tried=false;
+    if (e && e!=-EBUSY && e!=-EAGAIN && e!=-EINTR && e!=-ETIMEDOUT && !present_provider) {
+        bool admitted=false;
+        reset_tried=true; e=recovery_reset(&admitted);
+        if (e && admitted) fbdev_change_end();
+        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+    }
+    if (e) {
+        switching=false;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
+            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
+        return e;
+    }
+    uint32_t request=requested_refresh; requested_refresh=0;
+    e=recover_ladder(mode,orphan,reset_tried,0);
+    requested_refresh=request;
+    fbdev_change_end(); switching=false;
+    if (e && (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e))
+        recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,mode,e);
+    return e;
+}
+
+/* ---- fx-kmod K1: the display hand-back of a module binding (KM10.6) ----
+ * The display class (drivers/fbdev.c) calls query, admit, run and end for one
+ * binding. query refuses with a static label and has no side effect. admit
+ * is the recovery admission (fbdev_change_recover_begin): a transient refusal
+ * leaves nothing changed and records no recovery state (recover_mode records
+ * its refusals as BLOCKED; a refused hand-back must leave no trace). run is
+ * the ladder from the point of no return, the one recover_mode runs; the
+ * outcome is NORMAL, SAFE, TEXT or BLOCKED. end releases the transaction. */
+static bool handback_admitted;
+static uint16_t handback_mode;
+static uint32_t handback_request;
+const char *display_handback_query(void)
+{
+    if (fullscreen_display || present_provider || grants_display_busy()) return "busy_fullscreen";
+    if (check_display) return "busy_selftest";
+    if (switching || requested_refresh) return "busy_change";
+    return 0;
+}
+int display_handback_admit(void)
+{
+    if (switching || fullscreen_display || check_display || present_provider || grants_display_busy()) return -EBUSY;
+    switching=true;
+    /* The stop may unregister the provider. Preserve its firmware ID
+     * before then: the published console ID belongs to the KMS inventory. */
+    handback_mode=kms_provider ? kms_provider->firmware_mode : fbdev_get()->mode_id;
+    handback_admitted=false;
+    int e=fbdev_change_recover_begin();
+    if (!e) { handback_admitted=true; return 0; }
+    if (e==-EBUSY || e==-EAGAIN || e==-EINTR || e==-ETIMEDOUT) { switching=false; return e; }
+    return 1;   /* a settled non-transient stop failure: run takes the qualified reset */
+}
+void display_handback_run(struct display_handback *out)
+{
+    int e=0;
+    bool reset_tried=false;
+    unsigned state=CIUKI_DISPLAY_RECOVERY_BLOCKED;
+    handback_request=requested_refresh; requested_refresh=0;
+    if (!handback_admitted) {
+        bool admitted=false;
+        reset_tried=true; e=recovery_reset(&admitted);
+        if (e && admitted) fbdev_change_end();
+        if (e && fbdev_cpu_ready()) e=fbdev_change_recover_begin();
+        if (!e) handback_admitted=true;
+    }
+    if (handback_admitted) e=recover_ladder(handback_mode,false,reset_tried,&state);
+    if (e) {
+        state=CIUKI_DISPLAY_RECOVERY_BLOCKED;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_BLOCKED || recovery.error!=e)
+            recovery_record(CIUKI_DISPLAY_RECOVERY_BLOCKED,handback_mode,e);
+    }
+    out->result=e; out->state=state;
+    out->mode=state==CIUKI_DISPLAY_RECOVERY_TEXT ? 3u : fbdev_get()->mode_id;
+}
+void display_handback_end(void)
+{
+    requested_refresh=handback_request; handback_request=0;
+    fbdev_change_end(); switching=false; handback_admitted=false;
+    changed();
+}
+unsigned display_slot_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n=0;
+    uint32_t a=(uint32_t)(uintptr_t)fullscreen_provider, b=(uint32_t)(uintptr_t)present_provider;
+    if (fullscreen_provider && a>=lo && a<hi) n++;
+    if (present_provider && b>=lo && b<hi) n++;
+    uint32_t k=(uint32_t)(uintptr_t)kms_provider;
+    if (kms_provider && k>=lo && k<hi) n++;
+    return n;
+}
+void display_unbind_clear(void)
+{
+    fullscreen_provider=0; present_provider=0;
+    kms_provider=0;
+}
+
+static bool recovery_retry_pending,recovery_retry_running;
+static uint64_t recovery_retry_after;
+static int recovery_retry(struct process *p)
+{
+    if (recovery_retry_running) return -EBUSY;
+    int e=0;
+    if (!recovery_retry_pending) {
+        e=grants_display_suspend(true);
+        if (e) return e;
+        recovery_retry_pending=true;
+    }
+    recovery_retry_running=true;
+    e=display_recover_for_present(p,(uint16_t)recovery.desktop_mode);
+    if (!e) e=grants_display_suspend(false);
+    if (!e) {
+        recovery_retry_pending=false;
+        if (recovery.state!=CIUKI_DISPLAY_RECOVERY_TEXT) display_present_returned();
+    }
+    recovery_retry_after=deadline_after_ms(1000);
+    recovery_retry_running=false;
+    return e;
+}
+static void recovery_poll(void)
+{
+    if (recovery_retry_pending && !recovery_retry_running && deadline_passed(recovery_retry_after)) {
+        struct process *p=proc_find(supervisor_desktop_pid());
+        if (p && grants_display_owner(p)) (void)recovery_retry(p);
+    }
 }
 
 int display_set(struct process *p, uint16_t id)
@@ -580,11 +1256,26 @@ int display_set(struct process *p, uint16_t id)
         int e=display_present_revoke_kernel();
         if (e<0) return refuse(id,e);
         reclaimed=e>0;
-        if (reclaimed && id==fbdev_get()->mode_id) return refuse(id,0);
+        if (reclaimed && id==fbdev_get()->mode_id && requested_refresh==current_refresh_request) return refuse(id,0);
         if (reclaimed && listed(id)) awaiting_frame=false; /* new set supersedes the return repaint */
     }
     int e=display_set_for_present(p,id,false);
     if (e && reclaimed && fbdev_get()->present) display_present_returned();
+    return e;
+}
+
+static int display_set_refresh(struct process *p,uint16_t id,uint32_t rate)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return -EPERM;
+    if(switching || requested_refresh || fullscreen_display || present_provider || check_display || awaiting_frame)return -EBUSY;
+    if(rate && !kms_provider) {
+        uint8_t timing[59];const struct ciuki_boot_display_mode *m=listed(id);
+        if(!m || g_boot.display.vbe_version<0x300 || !(g_boot.flags&CBI_F_EDID_VALID) ||
+            !vbe_timing_edid(g_boot.edid,m->width,m->height,rate,timing))return -EOPNOTSUPP;
+    }
+    requested_refresh=rate;
+    int e=display_set(p,id);
+    requested_refresh=0;
     return e;
 }
 
@@ -594,6 +1285,11 @@ static struct ciuki_screen_control screen_policy = {
     .version=CIUKI_SCREEN_VERSION,.size=sizeof(struct ciuki_screen_control),
     .timeout=600,.saver=1
 };
+/* fx-idlework2: the saver's inhibition, also folded into /dev/session's
+ * screen serial so the desktop learns when a full-screen owner ends. */
+bool display_screen_inhibited(void)
+{ return fullscreen_display || (display_present_active && display_present_active()); }
+static void screen_inhibition_changed(void) { if (session_event_recheck) session_event_recheck(); }
 static int screen_control(struct process *p, struct ciuki_screen_control *q)
 {
     if (q->version!=CIUKI_SCREEN_VERSION || q->size!=sizeof(*q) ||
@@ -604,7 +1300,7 @@ static int screen_control(struct process *p, struct ciuki_screen_control *q)
         !security_same(p,proc_find(supervisor_desktop_pid()))))) return -EPERM;
     if ((q->action==CIUKI_SCREEN_CONFIG || q->action==CIUKI_SCREEN_STATUS) && !desktop) return -EPERM;
     uint32_t action=q->action;
-    bool inhibited=fullscreen_display || (display_present_active && display_present_active());
+    bool inhibited=display_screen_inhibited();
     if (action==0xf140 && inhibited) return -EBUSY;
     int32_t old=0;
     uint32_t irq=irq_save();
@@ -635,26 +1331,53 @@ static int screen_control(struct process *p, struct ciuki_screen_control *q)
         screen_policy.command=action; screen_policy.argument=q->value; break;
     default: goto invalid;
     }
-    if (action && action!=CIUKI_SCREEN_STATUS) {
+    bool revised=action && action!=CIUKI_SCREEN_STATUS;
+    if (revised) {
         if (!++screen_policy.sequence) ++screen_policy.sequence;
         screen_policy.flags|=q->flags;
     }
     *q=screen_policy; q->value=old; q->inhibited=inhibited;
-    irq_restore(irq); return 0;
+    irq_restore(irq);
+    /* fx-idlework2: a program's SPI/SC_* request (or the desktop's own
+     * configuration) wakes the desktop's /dev/session wait at once. */
+    if (revised && session_event_signal) session_event_signal(SESSION_SCREEN);
+    return 0;
 invalid:
     irq_restore(irq); return -EINVAL;
 }
 
-static bool monitor_asleep;
 static struct fb_device monitor_previous;
-static int monitor_power(struct process *p, int state)
+static int monitor_power_run(int state)
 {
-    if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
     if (state!=-1 && state!=1 && state!=2) return -EINVAL;
+    if (kms_provider) {
+        if (fullscreen_display || switching) return -EBUSY;
+        struct display_binding_ref ref;
+        if (!kms_enter(&ref)) return -EBUSY;
+        int e=kms_provider->blank(state!=-1);
+        kms_leave(&ref);
+        if (!e) monitor_asleep=state!=-1;
+        return e;
+    }
     if (fullscreen_display || check_display || awaiting_frame ||
         (display_present_active && display_present_active()) || (switching && !monitor_asleep)) return -EBUSY;
     if (state==-1 && !monitor_asleep) return 0;
     if (state!=-1 && monitor_asleep) return 0;
+    /* fx-s3virge: a display driver ported from an X.Org DDX programs the
+     * monitor power state with its own DPMS entry point, while it keeps the
+     * mode (no firmware call, no mode transaction). `switching` still bars
+     * other display transactions while the monitor sleeps. */
+    if (monitor_native) {
+        int woke=display_monitor_power_native(0);
+        if (woke) return woke;
+        monitor_native=false; monitor_asleep=false; switching=false;
+        return 0;
+    }
+    if (!monitor_asleep && display_monitor_power_native) {
+        int slept=display_monitor_power_native(state==1 ? 1 : 3);
+        if (!slept) { monitor_native=true; monitor_asleep=true; switching=true; return 0; }
+        if (slept!=-EOPNOTSUPP) return slept;
+    }
     int e=biosvm_video_prepare();
     if (e) return e;
     if (!monitor_asleep) {
@@ -665,32 +1388,218 @@ static int monitor_power(struct process *p, int state)
         if (e) { (void)grants_display_suspend(false); return e; }
         switching=true;
     }
-    e=biosvm_video_dpms(state==-1 ? 0 : state==1 ? 1 : 4);
+    const struct display_driver *driver=display_driver_bound();
+    e=driver && driver->dpms ? driver->dpms(&monitor_previous,state==-1?0:state==1?1:3) :
+        biosvm_video_dpms(state==-1 ? 0 : state==1 ? 1 : 4);
     if (!e && state!=-1) { monitor_asleep=true; return 0; }
     /* Never discard the suspended transaction on a failed wake: input can
      * retry it. Failed entry restores the on state before resuming drawing. */
     if (e && monitor_asleep) return e;
-    if (e) (void)biosvm_video_dpms(0);
+    if (e && e!=-EOPNOTSUPP) {
+        int rollback=driver && driver->dpms ? driver->dpms(&monitor_previous,0) : biosvm_video_dpms(0);
+        if(rollback){monitor_asleep=true;return rollback;}
+    }
     int restored=fbdev_change_commit(&monitor_previous);
     if (restored) { monitor_asleep=true; return restored; }
     monitor_asleep=false; switching=false;
     fbdev_change_end(); (void)grants_display_suspend(false); changed();
     return e;
 }
+/* fx-panelbios: tell the video BIOS about a panel the boot had to light by
+ * its register (display_panel_bios_stale; T23 boots 77-78), once the firmware
+ * broker runs and before the 2D activation (init.c). A firmware display
+ * transaction on the unchanged mode, as monitor_power_run's: the change
+ * stops any accelerator and revokes the scanout, the BIOS call runs under
+ * the broker's VGA leases, the same layout is committed back. Nothing runs
+ * on a healthy boot; a failure leaves the boot's register light standing
+ * and is recorded.
+ *
+ * fx-panelbios round 2: the success record is written only when the BIOS
+ * transaction completed and the scanout came back. A 4F14h call that did
+ * not complete (biosvm_video_panel_sync's transport error) is recorded as
+ * a failure. A commit that cannot give the layout back leaves no
+ * framebuffer: that is an operational display failure, answered by the
+ * qualified recovery ladder every other display transaction ends in
+ * (recover_mode: firmware desktop mode, hardware reset, safe modes, the VGA
+ * text console with its notice), bounded and recorded there
+ * ([display] recovery ...) and here. */
+void display_panel_boot_sync(void)
+{
+    if (g_boot.panel_source!=CBI_PANEL_SAVAGE || !display_panel_bios_stale()) return;
+    struct ciuki_panel_fix fix;
+    memset(&fix,0,sizeof(fix));
+    const struct fb_device *f=fbdev_get();
+    int e=0,restored=0;
+    if (!f->present || f->windowed || !listed(f->mode_id)) e=-ENODEV;
+    else if (grants_display_pid() || check_display || switching || fullscreen_display || present_provider ||
+        awaiting_frame || monitor_asleep) e=-EBUSY;
+    if (!e) e=biosvm_video_prepare();
+    if (!e) {
+        struct fb_device layout=*f;
+        e=fbdev_change_begin();
+        if (!e) {
+            switching=true;
+            e=biosvm_video_panel_sync(true,&fix);
+            restored=fbdev_change_commit(&layout);
+            switching=false;
+            fbdev_change_end();
+            if (!restored) changed();
+            else {
+                klog("[display] panel_power phase=boot-bios step=commit mode=%u error=%d",layout.mode_id,restored);
+                int recovered=recover_mode(layout.mode_id,false);
+                klog("[display] panel_power phase=boot-bios step=recovery mode=%u state=%u result=%d",
+                    layout.mode_id,recovery.state,recovered);
+            }
+        }
+    }
+    if (!e && !restored) display_panel_record("boot-bios",&fix);
+    else if (e) klog("[display] panel_power phase=boot-bios method=%s error=%d reason=%s",
+        fix.method==CIUKI_PANEL_METHOD_NONE ? "register" : ciuki_panel_method_name(fix.method),e,
+        fix.transport_error ? "transport" : "broker");
+}
+static int monitor_power(struct process *p,int state)
+{
+    if(!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p))return -EPERM;
+    return monitor_power_run(state);
+}
+static bool power_display_saved, power_video_valid;
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P1-P5):
+ * the cycle runs inside fbdev's power transaction (the bound accelerator's
+ * accel_ops.power), the mode, framebuffer claim and generation kept, so a
+ * DRI1 client of the accelerator's family stays open across it. */
+static bool power_kept,power_kms;
+static struct fb_device power_display;
+static uint32_t power_refresh_request;
+/* The kept path: begin, the accelerator's suspend, the firmware's state
+ * save. It needs the firmware's own state (the restore of the same mode
+ * without a commit); without it (-EOPNOTSUPP) or on any failure the
+ * accelerator is resumed and the transaction ended, and the caller takes
+ * the stop path (P4). 0: suspended; 1: not taken; <0: refused. */
+static int power_suspend_kept(void)
+{
+    int e=fbdev_power_begin();
+    if(e==-EOPNOTSUPP || e==-ENODEV)return 1;
+    if(e)return e;
+    switching=true;
+    e=fbdev_power_accel(false);
+    if(!e){
+        const struct display_driver *driver=display_driver_bound();
+        e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
+        if(e){int resumed=fbdev_power_accel(true);if(resumed)klog("[display] power_kept step=undo error=%d",resumed);}
+    }
+    if(e){switching=false;fbdev_power_end();}
+    klog("[display] power_kept phase=suspend result=%d",e);
+    if(e==-EOPNOTSUPP || e==-EBUSY)return 1;   /* no firmware state, or the client cannot be kept */
+    if(e)return e;
+    power_kept=true;power_video_valid=true;power_display_saved=true;
+    return 0;
+}
+int display_power_suspend(void)
+{
+    if(monitor_asleep){int e=monitor_power_run(-1);if(e)return e;}
+    if(switching || fullscreen_display || present_provider || check_display || awaiting_frame || power_display_saved)return -EBUSY;
+    int e=biosvm_video_prepare();if(e)return e;
+    e=grants_display_suspend(true);if(e)return e;
+    power_display=*fbdev_get();power_refresh_request=current_refresh_request;
+    if (kms_provider) {
+        switching=true;
+        e=kms_firmware_guarded(true,false);
+        if (e) { switching=false;(void)grants_display_suspend(false);return e; }
+        power_kms=power_display_saved=true;
+        return 0;
+    }
+    e=power_suspend_kept();
+    if(e<=0){if(e)(void)grants_display_suspend(false);return e;}
+    e=fbdev_change_begin();if(e){(void)grants_display_suspend(false);return e;}
+    switching=true;
+    const struct display_driver *driver=display_driver_bound();
+    e=driver && driver->power ? driver->power(&power_display,false) : biosvm_video_power_state(false);
+    power_video_valid=!e;
+    /* VBE state save is optional. A normalized mode/CRTC reprogram is a
+     * supported fallback; an execution fault remains a hard refusal. */
+    if(e && e!=-EOPNOTSUPP){
+        int restored=fbdev_change_commit(&power_display);
+        if(restored && power_devices_resume_failed)power_devices_resume_failed();
+        switching=false;fbdev_change_end();(void)grants_display_suspend(false);changed();
+        return restored ? restored : e;
+    }
+    power_display_saved=true;return 0;
+}
+int display_power_resume(void)
+{
+    if (power_kms) {
+        int e=kms_firmware_guarded(false,true);
+        power_kms=power_display_saved=false;
+        switching=false;
+        (void)grants_display_suspend(false);
+        if (!e) changed();
+        else if (power_devices_resume_failed) power_devices_resume_failed();
+        return e;
+    }
+    if(!power_display_saved)return 0;
+    const struct display_driver *driver=display_driver_bound();
+    if(power_kept){
+        /* fx-legacydrm round 5 (L.11): the firmware restores the same mode
+         * (P3: no commit, the generation kept), then the accelerator's resume
+         * (2D state, its DRI1 module's resume paths). A firmware failure
+         * leaves the transaction to the recovery of the mode. */
+        int e=driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true);
+        int a=e ? 0 : fbdev_power_accel(true);
+        power_kept=false;power_display_saved=false;power_video_valid=false;switching=false;
+        fbdev_power_end();(void)grants_display_suspend(false);
+        klog("[display] power_kept phase=resume firmware=%d accel=%d",e,a);
+        if(e){int recovered=recover_mode(power_display.mode_id,false);
+            klog("[display] power_kept step=recovery mode=%u result=%d",power_display.mode_id,recovered);
+            if(!recovered)e=0;}
+        changed();return e;
+    }
+    int e=power_video_valid ? (driver && driver->power ? driver->power(&power_display,true) : biosvm_video_power_state(true)) : -EOPNOTSUPP;
+    if(e){struct fb_device restored;uint32_t request=requested_refresh;requested_refresh=power_refresh_request;
+        e=apply(power_display.mode_id,&restored);requested_refresh=request;}
+    else e=fbdev_change_commit(&power_display);
+    if(!e)fbdev_change_clear();
+    power_display_saved=false;power_video_valid=false;switching=false;
+    fbdev_change_end();(void)grants_display_suspend(false);changed();return e;
+}
 
 int32_t display_syscall(struct trap_frame *tf)
 {
     if (tf->edx || tf->esi || tf->edi || tf->ebp) return -EINVAL;
+    if (tf->ebx==CIUKI_DISPLAY_RECOVERY_QUERY || tf->ebx==CIUKI_DISPLAY_RECOVERY_RETRY) {
+        struct ciuki_display_recovery q;
+        int e=copy_from_user(&q,tf->ecx,8);
+        if (e) return e;
+        e=display_recovery_query(&q);
+        if (!e && tf->ebx==CIUKI_DISPLAY_RECOVERY_RETRY) {
+            struct process *p=proc_current();
+            if (!p || p->pid!=supervisor_desktop_pid() || !grants_display_owner(p)) return -EPERM;
+            if (display_present_active && display_present_active()) return -EBUSY;
+            if (q.state!=CIUKI_DISPLAY_RECOVERY_NORMAL) {
+                e=recovery_retry(p);
+            }
+            if (!e) q=recovery;
+        }
+        return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
+    }
     if(tf->ebx==CIUKI_DISPLAY_MONITOR) {
         struct ciuki_monitor_info q;
         int e=copy_from_user(&q,tf->ecx,8);
         if(!e) e=display_monitor_query(&q);
         return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
     }
-    if(tf->ebx==CIUKI_DISPLAY_REFRESH) {
+    if(tf->ebx==CIUKI_DISPLAY_SET_REFRESH) {
+        struct ciuki_display_refresh q;
+        int e=copy_from_user(&q,tf->ecx,24);
+        if(e)return e;
+        if(q.version!=CIUKI_MONITOR_VERSION || q.size!=sizeof(q) || q.mode_id>UINT16_MAX)return -EINVAL;
+        return display_set_refresh(proc_current(),(uint16_t)q.mode_id,q.current_millihz);
+    }
+    if(tf->ebx==CIUKI_DISPLAY_REFRESH || tf->ebx==CIUKI_DISPLAY_REFRESH_REQUEST) {
         struct ciuki_display_refresh q;
         int e=copy_from_user(&q,tf->ecx,12);
         if(!e) e=display_refresh_query(&q);
+        if(!e && tf->ebx==CIUKI_DISPLAY_REFRESH_REQUEST)
+            q.current_millihz=q.mode_id==fbdev_get()->mode_id ? current_refresh_request : 0;
         return e ? e : copy_to_user(tf->ecx,&q,sizeof(q));
     }
     if (tf->ebx == CIUKI_DISPLAY_SCREEN) {
@@ -713,21 +1622,104 @@ int32_t display_syscall(struct trap_frame *tf)
     return e ? e : copy_to_user(tf->ecx, &out, sizeof(out));
 }
 
+/* Stable per-boot projection. ACPI changes capability filtering, never
+ * these tuple IDs. Cache once so guest status polling is a bounded lookup. */
+static struct dos_video_mode dos_mode_cache[DOS_VBE_DETECTED_COUNT];
+static bool dos_mode_cache_ready;
+const struct dos_video_mode *dos_video_firmware_mode(uint16_t number)
+{
+    static struct dos_video_mode modes[CBI_DISPLAY_MAX];
+    if (!(g_boot.flags&CBI_F_VBE_CTRL_VALID)) return 0;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
+        if (b->id!=number) continue;
+        modes[i]=(struct dos_video_mode){b->id,b->width,b->height,b->pitch,(uint8_t)b->bpp,0,b->id};
+        return &modes[i];
+    }
+    return 0;
+}
+const struct dos_video_mode *dos_video_hardware_mode(uint16_t number)
+{
+    if (number<DOS_VBE_DETECTED_FIRST || number>=DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT) return 0;
+    if (!dos_mode_cache_ready) {
+        for (unsigned i=0;i<DOS_VBE_DETECTED_COUNT;i++)
+            (void)dos_video_detected_mode(&g_boot.display,g_boot.vbe_mode,DOS_VBE_DETECTED_FIRST+i,&dos_mode_cache[i]);
+        dos_mode_cache_ready=true;
+    }
+    const struct dos_video_mode *m=&dos_mode_cache[number-DOS_VBE_DETECTED_FIRST];
+    return m->number==number ? m : 0;
+}
+int dos_video_hardware_available(uint16_t number)
+{
+    const struct dos_video_mode *mode=dos_video_firmware_mode(number);
+    if (!mode) mode=dos_video_hardware_mode(number);
+    if (!mode) return 0;
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    if (display_monitor_query(&m)) return 0;
+    return ciuki_monitor_mode_allows(&m,mode->width,mode->height,
+        mode->width==g_boot.fb_width && mode->height==g_boot.fb_height);
+}
+static unsigned fullscreen_bytes(const struct dos_video_mode *m)
+{
+    return m ? PAGE_ALIGN_UP((uint32_t)m->pitch*m->height) : 0;
+}
+/* A synthetic ID is never a physical BIOS number. Match the complete
+ * tuple, including pitch; a VM-only colour depth stays windowed. */
+static uint16_t fullscreen_firmware(uint16_t mode)
+{
+    const struct dos_video_mode *m=dos_video_mode(mode);
+    if (!m) return mode<0x80 ? mode : 0;
+    if (dos_video_firmware_mode(mode)) return mode;
+    for (unsigned i=0;i<g_boot.display.mode_count && i<CBI_DISPLAY_MAX;i++) {
+        const struct ciuki_boot_display_mode *b=&g_boot.display.modes[i];
+        if (b->width==m->width && b->height==m->height && b->bpp==m->bpp && b->pitch==m->pitch) return b->id;
+    }
+    return 0;
+}
+static bool fullscreen_admitted(uint16_t mode)
+{
+    const struct dos_video_mode *tuple=dos_video_mode(mode);
+    if (!tuple) return true;
+    struct ciuki_monitor_info m={.version=CIUKI_MONITOR_VERSION,.size=sizeof(m)};
+    if (display_monitor_query(&m)) return false;
+    return ciuki_monitor_mode_allows(&m,tuple->width,tuple->height,
+        tuple->width==g_boot.fb_width && tuple->height==g_boot.fb_height);
+}
 bool display_fullscreen_active(void) { return fullscreen_display || present_provider; }
+/* q3vid: a DOS VM owns the screen (the fullscreen_display transaction), as
+ * opposed to a Win32/native present lease set through a native mode
+ * provider, which display_fullscreen_active() also reports. */
+bool display_dos_fullscreen_active(void) { return fullscreen_display; }
 bool display_fullscreen_supported(uint16_t mode)
 {
-    const struct display_mode_provider *p = display_driver_modes(fbdev_get());
-    return (p && p->supported(fbdev_get(),mode)) ||
-        (dos_video_mode(mode) && fbdev_get()->present && fbdev_get()->size>=DOS_VBE_BYTES);
+    if (!dos_video_firmware_mode(mode) && mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
+        !dos_video_hardware_available(mode)) return false;
+    if (dos_video_mode(mode)) return fullscreen_admitted(mode) && fullscreen_firmware(mode)!=0 && (fbdev_get()->present || fullscreen_display);
+    const struct display_mode_provider *p=display_driver_modes(fbdev_get());
+    return p && p->supported(fbdev_get(),mode);
 }
 int display_fullscreen_write(uint32_t offset,const void *data,uint32_t bytes)
 {
     if (!fullscreen_display || switching) return -EIO;
     if (fullscreen_native) return fullscreen_provider->write(offset,data,bytes);
+    if (fullscreen_banked) {
+        if (!data || offset>fullscreen_lfb.bytes || bytes>fullscreen_lfb.bytes-offset) return -EINVAL;
+        switching=true;
+        int e=biosvm_video_fullscreen_write(offset,data,bytes);
+        switching=false;
+        return e;
+    }
     if (!fullscreen_lfb.mapped) return -EIO;
     if (!data || offset>fullscreen_lfb.bytes || bytes>fullscreen_lfb.bytes-offset) return -EINVAL;
     const uint8_t *src=data;
-    for (uint32_t i=0;i<bytes;i++) fullscreen_lfb.mapped[offset+i]=src[i];
+    volatile uint8_t *dst=fullscreen_lfb.mapped+offset;
+    uint32_t i=0;
+    /* fx-swpresent: the DOS VBE shadow pages arrive page aligned; store
+     * dwords, not one WC transaction per byte (Intel SDM Vol. 3A 12.3). */
+    typedef uint32_t lfb_word __attribute__((may_alias));
+    if (!(((uintptr_t)dst|(uintptr_t)src)&3u))
+        for (;i+4<=bytes;i+=4) *(volatile uint32_t *)(dst+i)=*(const lfb_word *)(src+i);
+    for (;i<bytes;i++) dst[i]=src[i];
     return 0;
 }
 int display_fullscreen_lfb(struct display_lfb *out)
@@ -736,16 +1728,38 @@ int display_fullscreen_lfb(struct display_lfb *out)
     memset(out,0,sizeof(*out));
     if (!fullscreen_display || switching) return -EOPNOTSUPP;
     if (fullscreen_native && fullscreen_provider && fullscreen_provider->lfb) return fullscreen_provider->lfb(out);
-    if (!fullscreen_lfb.mapped) return -EOPNOTSUPP;
+    if (!fullscreen_lfb.mapped && !fullscreen_banked) return -EOPNOTSUPP;
     *out=fullscreen_lfb;
     return 0;
+}
+/* fx-t30-dosvga: a native provider restores the desktop from its own
+ * register list; the firmware provider with a BIOS mode set. The DOS VM
+ * monitor grants the VGA ports directly only behind the latter. */
+bool display_fullscreen_native(void) { return fullscreen_display && fullscreen_native; }
+/* fx-t30-dosvga review 2: the bound display driver's id ("s3savage", ...),
+ * so that the DOS VM monitor guards a chipset's extension registers only
+ * where it knows them. Null without a bound driver. */
+const char *display_fullscreen_driver_id(void)
+{
+    const struct display_driver *d=display_driver_bound();
+    return d ? d->id : 0;
 }
 unsigned display_fullscreen_dac_bits(void)
 {
     if (!fullscreen_display || switching) return 0;
     /* VBE mode setting restores six-bit precision (VBE 2.0, 4.2/4.11).
      * Native providers describe the precision their packed setup verifies. */
-    return fullscreen_native ? fullscreen_provider->indexed_dac_bits : 6;
+    return fullscreen_native && !fullscreen_provider->vbe ? fullscreen_provider->indexed_dac_bits : fullscreen_palette_bits;
+}
+static bool fullscreen_rgb_layout(const struct dos_video_mode *m,const uint8_t info[256],unsigned masks)
+{
+    if (m->bpp==8) return true;
+    unsigned r=m->bpp==15 ? 10 : m->bpp==16 ? 11 : 16;
+    unsigned gb=m->bpp==16 ? 6 : m->bpp==15 ? 5 : 8;
+    unsigned rb=m->bpp<=16 ? 5 : 8, gp=m->bpp<=16 ? 5 : 8;
+    return info[masks]==rb && info[masks+1]==r && info[masks+2]==gb &&
+        info[masks+3]==gp && info[masks+4]==rb && info[masks+5]==0 &&
+        (m->bpp!=16 || !info[masks+6]);
 }
 static int fullscreen_map(uint16_t mode,const uint8_t info[256])
 {
@@ -753,44 +1767,104 @@ static int fullscreen_map(uint16_t mode,const uint8_t info[256])
     unsigned attributes=(unsigned)info[0]|(unsigned)info[1]<<8;
     unsigned width=(unsigned)info[18]|(unsigned)info[19]<<8;
     unsigned height=(unsigned)info[20]|(unsigned)info[21]<<8;
-    unsigned pitch_at=g_boot.display.vbe_version>=0x300 ? 50 : 16;
+    bool banked=!(attributes&0x80);
+    unsigned pitch_at=!banked && g_boot.display.vbe_version>=0x300 ? 50 : 16;
     unsigned pitch=(unsigned)info[pitch_at]|(unsigned)info[pitch_at+1]<<8;
     uint32_t physical=(uint32_t)info[40]|(uint32_t)info[41]<<8|(uint32_t)info[42]<<16|(uint32_t)info[43]<<24;
-    /* Borrow only the stopped desktop's exact aperture. Firmware pointers
-     * never authorize RAM or another device, and the guest layout is fixed. */
+    /* DOS uses the returned firmware tuple, independently of desktop LFB
+     * admission. Banked clients retain RAM pages and copy-flush through the
+     * broker; no device window or physical address is lent to the VM. */
     const struct resource *r=registry_get(previous.handle);
-    if (!m || (attributes&0x91)!=0x91 || info[24]!=1 || info[25]!=m->bpp ||
-        info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch ||
-        physical!=previous.phys || (physical&(PAGE_SIZE-1)) || previous.size<DOS_VBE_BYTES ||
-        !r || r->generation!=previous.generation || r->state!=RS_QUIESCING || r->type!=RES_MMIO ||
-        r->start!=physical || r->end-r->start<DOS_VBE_BYTES) return -EOPNOTSUPP;
-    if (m->bpp==16) {
-        unsigned masks=g_boot.display.vbe_version>=0x300 ? 54 : 31;
-        if (info[masks]!=5 || info[masks+1]!=11 || info[masks+2]!=6 ||
-            info[masks+3]!=5 || info[masks+4]!=5 || info[masks+5]!=0 || info[masks+6]!=0)
+    if (!m || info[24]!=1 || info[25]!=m->bpp ||
+        info[27]!=(m->bpp==8 ? 4 : 6) || width!=m->width || height!=m->height || pitch!=m->pitch)
+        return -EOPNOTSUPP;
+    if (banked) {
+        unsigned gran=info[4]|(unsigned)info[5]<<8, win=info[6]|(unsigned)info[7]<<8;
+        unsigned bank=(info[2]&5)==5 ? 0 : 1;
+        unsigned segment=info[8+2*bank]|(unsigned)info[9+2*bank]<<8;
+        unsigned start=segment<<4;
+        if ((attributes&0x19)!=0x19 || (info[2+bank]&5)!=5 ||
+            !gran || gran>win || win>64 || start<0xA0000 || start+win*1024>0xC0000)
             return -EOPNOTSUPP;
+    } else if ((attributes&0x91)!=0x91 || (physical&(PAGE_SIZE-1)) ||
+        (kms_fullscreen ? physical!=kms_provider->firmware_base :
+        physical!=previous.phys || !r || r->generation!=previous.generation || r->state!=RS_QUIESCING ||
+        r->type!=RES_MMIO || r->start!=physical || r->end-r->start!=previous.size)) return -EOPNOTSUPP;
+    if (!fullscreen_rgb_layout(m,info,!banked && g_boot.display.vbe_version>=0x300 ? 54 : 31)) return -EOPNOTSUPP;
+    /* Extend only the stopped desktop's known framebuffer, using the
+     * boot BIOS VRAM extent and a separate non-overlapping registry lease.
+     * Reject RAM aliases and ownership conflicts (engine COB/cursor, etc.). */
+    unsigned bytes=g_boot.display.vram_bytes;
+    if (bytes>DOS_VBE_BYTES) bytes=DOS_VBE_BYTES;
+    bytes&=~(PAGE_SIZE-1u);
+    if (banked) {
+        if (bytes<fullscreen_bytes(m)) return -EOPNOTSUPP;
+        int e=biosvm_video_fullscreen_write(0,NULL,fullscreen_bytes(m));
+        if (e) return e;
+        /* Metadata only: the VM retains RAM pages and copy-flushes VRAM.
+         * No physical address or mapped bank aperture escapes the broker. */
+        fullscreen_lfb=(struct display_lfb){0,bytes,pitch,m->width,m->height,m->bpp,0,NULL};
+        fullscreen_banked=true;
+        fullscreen_palette_bits=biosvm_video_dac_bits ? biosvm_video_dac_bits() : 6;
+        return 0;
     }
-    volatile uint8_t *mapped=vmm_replace_framebuffer(fullscreen_window,DOS_VBE_BYTES,physical,DOS_VBE_BYTES);
+    if (bytes<fullscreen_bytes(m) || (uint64_t)physical+bytes>UINT32_MAX) return -EOPNOTSUPP;
+    for (unsigned i=0;i<g_boot.e820_count;i++) {
+        const struct ciuki_e820 *ram=&g_boot.e820[i];
+        if (ram->type==CBI_E820_RAM && ram->base<(uint64_t)physical+bytes && physical<ram->base+ram->length) return -EOPNOTSUPP;
+    }
+    if (kms_fullscreen && fullscreen_tail<0) {
+        fullscreen_tail=registry_claim(RES_MMIO,physical,physical+bytes,"dos-vbe-kms",false);
+        if (fullscreen_tail<0) return fullscreen_tail;
+        fullscreen_tail_generation=registry_get(fullscreen_tail)->generation;
+        if (registry_activate(fullscreen_tail,fullscreen_tail_generation)) return -EIO;
+    } else if (!kms_fullscreen && bytes>previous.size && fullscreen_tail<0) {
+        fullscreen_tail=registry_claim(RES_MMIO,physical+previous.size,physical+bytes,"dos-vbe-offscreen",false);
+        if (fullscreen_tail>=0) {
+            fullscreen_tail_generation=registry_get(fullscreen_tail)->generation;
+            if (registry_activate(fullscreen_tail,fullscreen_tail_generation)) return -EIO;
+        } else bytes=previous.size&~(PAGE_SIZE-1u);
+    }
+    if (bytes<fullscreen_bytes(m)) return -EOPNOTSUPP;
+    volatile uint8_t *mapped=vmm_replace_framebuffer(fullscreen_window,DOS_VBE_BYTES,physical,bytes);
     if (!mapped) return -ENOMEM;
     uint32_t cache=0;
-    if (!vmm_cache_alias_ok(physical,DOS_VBE_BYTES,cache)) {
+    if (!vmm_cache_alias_ok(physical,bytes,cache)) {
         cache=PTE_PCD|PTE_PWT;
-        if (!vmm_cache_alias_ok(physical,DOS_VBE_BYTES,cache)) {
+        if (!vmm_cache_alias_ok(physical,bytes,cache)) {
             vmm_revoke_mmio((void *)mapped,DOS_VBE_BYTES);
             return -EIO;
         }
     }
-    fullscreen_lfb=(struct display_lfb){physical,DOS_VBE_BYTES,pitch,m->width,m->height,m->bpp,cache,mapped};
+    fullscreen_lfb=(struct display_lfb){physical,bytes,pitch,m->width,m->height,m->bpp,cache,mapped};
+    /* fx-vesaddx: the VESA driver sets every mode with display memory
+     * preserved (D15), so a guest's mode set is cleared here, as
+     * fbdev_change_clear does for a desktop mode. In an indexed mode the
+     * driver may have selected 8-bit DAC precision (VESASetMode, 4F08h). */
+    typedef uint32_t lfb_clear __attribute__((may_alias));
+    for (uint32_t i=0,frame=fullscreen_bytes(m);i+4<=frame;i+=4) *(volatile lfb_clear *)(mapped+i)=0;
+    fullscreen_palette_bits=biosvm_video_dac_bits ? biosvm_video_dac_bits() : 6;
     return 0;
 }
 static int fullscreen_windowed(int error)
 {
+    /* Admission can race the last desktop repaint. The VM retries while
+     * parked; a transient refusal is not a windowed continuation. */
+    if (error==-EBUSY) return error;
     fullscreen_refusal=error;
+    fullscreen_refusals++;
     klog("[display] fullscreen=0 continuation=windowed error=%d",error);
     return DISPLAY_FULLSCREEN_WINDOWED;
 }
 int display_fullscreen_begin(uint16_t mode)
 {
+    const struct dos_video_mode *tuple=dos_video_mode(mode);
+    if (tuple && (!fullscreen_admitted(mode) || !fullscreen_firmware(mode)))
+        return fullscreen_windowed(-EOPNOTSUPP);
+    /* A VM can retain its enumeration across an ACPI _DDC update. Recheck
+     * physical admission before touching the current desktop or firmware. */
+    if (!dos_video_firmware_mode(mode) && mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
+        !dos_video_hardware_available(mode)) return fullscreen_windowed(-EOPNOTSUPP);
     bool reclaimed=false;
     if (display_present_revoke_kernel) {
         int e=display_present_revoke_kernel();
@@ -808,19 +1882,23 @@ int display_fullscreen_begin(uint16_t mode)
         klog("[display] fullscreen_refused reason=%s owner_pid=%u mode=%u",why,grants_display_pid(),mode);
         return fullscreen_windowed(-EPERM);
     }
-    if (switching || fullscreen_display || present_provider || (awaiting_frame && !reclaimed) || grants_display_busy()) {
+    /* The grant suspend reserves admission and drains the last desktop
+     * frame. An idle observation here would race the yielding preparation
+     * and durable checkpoints below (fx-q3gl43, T23 img43). */
+    if (switching || fullscreen_display || present_provider || (awaiting_frame && !reclaimed)) {
         klog("[display] fullscreen_refused reason=busy switching=%u active=%u awaiting_frame=%u presenting=%u",
             (unsigned)switching,(unsigned)fullscreen_display,(unsigned)awaiting_frame,(unsigned)grants_display_busy());
         return fullscreen_windowed(-EBUSY);
     }
-    if (!fbdev_get()->present || !listed(fbdev_get()->mode_id)) {
+    if (!fbdev_get()->present || (!kms_provider && !listed(fbdev_get()->mode_id))) {
         klog("[display] fullscreen_refused reason=unsupported present=%u mode_id=%u",
             (unsigned)fbdev_get()->present,(unsigned)fbdev_get()->mode_id);
         return fullscreen_windowed(-EOPNOTSUPP);
     }
     const struct display_mode_provider *provider=0;
-    int binding=display_driver_mode_bind(fbdev_get(),&provider);
+    int binding=kms_provider ? 0 : display_driver_mode_bind(fbdev_get(),&provider);
     if (binding) return fullscreen_windowed(binding);
+    if (tuple && (!provider || !provider->bios_modes)) provider=0; /* DOS VBE uses the real card BIOS, including S3 panels. */
     bool native = provider != 0;
     if (native) {
         int e = provider->prepare(fbdev_get(),mode);
@@ -838,7 +1916,7 @@ int display_fullscreen_begin(uint16_t mode)
     if (display_worker_start()) return fullscreen_windowed(-ENOMEM);
     if (!native && mode>0x7F && !dos_video_mode(mode)) return fullscreen_windowed(-EOPNOTSUPP);
     switching=true;
-    previous=*fbdev_get();
+    previous=*fbdev_get();previous_refresh=current_refresh_request;
     int e=native ? 0 : biosvm_video_prepare();
     if (e) { switching=false; return fullscreen_windowed(-EIO); }
     e=display_fullscreen_checkpoint("grant-suspend",0);
@@ -847,11 +1925,23 @@ int display_fullscreen_begin(uint16_t mode)
     if (e) { switching=false; return fullscreen_windowed(e); }
     e=display_fullscreen_checkpoint("desktop-revoke",0);
     if (e) { grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
-    e=fbdev_change_begin();
-    if (e) { grants_display_suspend(false); switching=false; return fullscreen_windowed(e); }
+    e=kms_provider ? kms_firmware_guarded(true,false) : fbdev_change_begin();
+    if (e) {
+        /* fx-war2fs: the pre-operation watermark alone looked like a
+         * successful revoke. Commit the driver's precise refusal as well. */
+        klog("[display] fullscreen_refused reason=desktop-revoke mode=%u error=%d",mode,e);
+        (void)display_fullscreen_checkpoint("desktop-revoke",e);
+        grants_display_suspend(false); switching=false;
+        /* fx-accellost: the window resumes; a refused stop must not leave
+         * the session unaccelerated (T23 74f361b1). The driver decides. */
+        (void)fbdev_accel_recover("refused_stop");
+        return fullscreen_windowed(e);
+    }
     awaiting_frame=false; /* the DOS transfer now supersedes the returned lease's repaint */
+    kms_fullscreen=kms_provider!=0;
     fullscreen_native=native;
     fullscreen_provider=provider;
+    if(native)fullscreen_palette_bits=provider->indexed_dac_bits;
     fullscreen_return_budget=NATIVE_RETURN_MS;
     fullscreen_return_timed=false;
     if (native) {
@@ -865,10 +1955,14 @@ int display_fullscreen_begin(uint16_t mode)
     }
     if (!native) {
         uint8_t info[256];
-        e=biosvm_video_fullscreen_begin(mode,info);
+        const struct dos_video_mode *packed=dos_video_mode(mode);
+        uint16_t firmware=packed ? fullscreen_firmware(mode) : mode;
+        e=biosvm_video_fullscreen_begin(firmware,info);
         if (!e && dos_video_mode(mode)) e=fullscreen_map(mode,info);
     }
     fullscreen_display=true; /* also brackets rollback of a partially set mode */
+    if (display_addin_display_event) display_addin_display_event(0,"dos"); /* fx-voodoo12: DOS full screen shows the VGA */
+    screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_last_provider=native ? 1u : 2u;
     if (!e) fullscreen_refusal=0;
     switching=false;
@@ -881,11 +1975,88 @@ int display_fullscreen_begin(uint16_t mode)
     klog("[display] fullscreen=1 mode=%u desktop_mode=%u provider=%s",mode,previous.mode_id,native ? "native-driver" : "firmware-video");
     return 0;
 }
+static int fullscreen_mode_apply(uint16_t mode,const uint8_t crtc[59],bool force_bios)
+{
+    if (!fullscreen_display) return -EIO;
+    if (switching) return -EBUSY;
+    const struct dos_video_mode *m=dos_video_mode(mode);
+    if (m && (!fullscreen_admitted(mode) || !fullscreen_firmware(mode))) return -EOPNOTSUPP;
+    if (!dos_video_firmware_mode(mode) && mode>=DOS_VBE_DETECTED_FIRST && mode<DOS_VBE_DETECTED_FIRST+DOS_VBE_DETECTED_COUNT &&
+        !dos_video_hardware_available(mode)) return -EOPNOTSUPP;
+    if (m && !fullscreen_window) {
+        fullscreen_window=vmm_reserve_mmio(DOS_VBE_BYTES);
+        if (!fullscreen_window) return -ENOMEM;
+    }
+    switching=true;
+    fullscreen_banked=false;
+    if (fullscreen_lfb.mapped) {
+        vmm_revoke_mmio((void *)fullscreen_lfb.mapped,fullscreen_lfb.bytes);
+        memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
+    }
+    int e=0;
+    if (fullscreen_native && (((m || force_bios) && !fullscreen_provider->bios_modes) ||
+        (fullscreen_provider->bios_modes && mode<0x100))) {
+        e=fullscreen_provider->end();
+        if (!e) {
+            fullscreen_provider->complete(true);
+            fullscreen_provider=0; fullscreen_native=false;
+            uint8_t info[256];
+            e=biosvm_video_fullscreen_begin(m ? fullscreen_firmware(mode) : mode,info);
+            if (!e && crtc) e=biosvm_video_fullscreen_timing(fullscreen_firmware(mode),crtc,info);
+            if (!e && m) e=fullscreen_map(mode,info);
+        }
+    } else if (fullscreen_native) {
+        e=crtc ? (fullscreen_provider->set_timing ? fullscreen_provider->set_timing(mode,crtc) : -EOPNOTSUPP) :
+            fullscreen_provider->set_mode ? fullscreen_provider->set_mode(mode) : -EOPNOTSUPP;
+    } else {
+        uint8_t info[256];
+        uint16_t firmware=m ? fullscreen_firmware(mode) : mode;
+        e=biosvm_video_fullscreen_timing(firmware,crtc,info);
+        if (!e && m) e=fullscreen_map(mode,info);
+    }
+    if(!e && fullscreen_native)fullscreen_palette_bits=fullscreen_provider->indexed_dac_bits;
+    switching=false;
+    klog("[display] fullscreen_mode mode=%u provider=%s result=%d",mode,
+        fullscreen_native ? "native-driver" : "firmware-video",e);
+    /* No restore here: the VM retains ownership through a retry or an
+     * ordered fault return. previous and the suspended desktop are intact. */
+    return e;
+}
+int display_fullscreen_vbe_mode(uint16_t mode,const uint8_t crtc[59])
+{ return fullscreen_mode_apply(mode,crtc,false); }
+int display_fullscreen_vbe_prepare(uint16_t mode)
+{ return fullscreen_mode_apply(mode,NULL,true); }
+int display_fullscreen_set_mode(uint16_t mode)
+{ return display_fullscreen_vbe_mode(mode,NULL); }
+/* All firmware pointers are private scratch. Translate only known tuple IDs
+ * for queries; no physical register or arbitrary BIOS entry escapes. */
+int display_fullscreen_vbe(struct biosvm_regs *r,void *data,unsigned bytes)
+{
+    if (!r || !fullscreen_display || (fullscreen_native && !fullscreen_provider->vbe) || switching) return -EOPNOTSUPP;
+    struct biosvm_regs call=*r;
+    unsigned ax=(uint16_t)call.eax;
+    if (ax==0x4F01 || ax==0x4F0B) {
+        uint16_t firmware=fullscreen_firmware((uint16_t)(ax==0x4F01 ? call.ecx : call.edx));
+        if (!firmware) return -EOPNOTSUPP;
+        if (ax==0x4F01) call.ecx=firmware; else call.edx=firmware;
+    }
+    switching=true;
+    int e=fullscreen_native ? fullscreen_provider->vbe(&call,data,bytes) : biosvm_video_fullscreen_vbe(&call,data,bytes);
+    switching=false;
+    if (!e) {
+        *r=call;
+        if (ax==0x4F08 && (uint16_t)call.eax==0x004F) fullscreen_palette_bits=(call.ebx>>8)&255;
+    }
+    return e;
+}
+static bool fullscreen_tail_idle(int handle,gen_t generation)
+{ (void)handle;(void)generation;return switching && !fullscreen_lfb.mapped; }
 int display_fullscreen_end(void)
 {
     if (!fullscreen_display) return 0;
     if (switching) return -EBUSY;
     switching=true;
+    fullscreen_banked=false;
     display_fullscreen_return_request();
     /* Logging failure must never prevent an already needed recovery. */
     display_fullscreen_checkpoint("desktop-restore",0);
@@ -893,9 +2064,37 @@ int display_fullscreen_end(void)
         vmm_revoke_mmio((void *)fullscreen_lfb.mapped,fullscreen_lfb.bytes);
         memset(&fullscreen_lfb,0,sizeof(fullscreen_lfb));
     }
+    if (fullscreen_tail>=0) {
+        if (registry_quiesce(fullscreen_tail,fullscreen_tail_generation,fullscreen_tail_idle) ||
+            registry_release(fullscreen_tail,fullscreen_tail_generation)) {
+            klog("[display] fullscreen_restore step=tail-release error=%d",-EIO);
+            switching=false; return -EIO;
+        }
+        fullscreen_tail=-1;
+    }
     uint8_t info[256]; struct fb_device next;
+    if (kms_fullscreen) {
+        int broker=biosvm_video_handoff_finish(kms_provider->firmware_mode);
+        int result=kms_firmware_guarded(false,!broker);
+        kms_fullscreen=false;
+        fullscreen_display=false;
+        fullscreen_native=false;
+        fullscreen_provider=0;
+        grants_display_suspend(false);
+        screen_inhibition_changed();
+        if (!result) { changed(); awaiting_frame=true; awaiting_restored_frame=true; awaiting_native_frame=true;
+            frame_deadline=deadline_after_ms(10000); }
+        switching=false;
+        fullscreen_recovering=false;
+        return result;
+    }
     int e, native_result=0, fallback_result=0;
     bool fallback=false;
+    /* fx-q3lease item 6 (trial machine, DOS VBE 800x600 return frozen with
+     * desktop-restore as the last durable record): one durable record
+     * between the local releases above and the owner that restores the
+     * desktop, so the next log names the step that did not finish. */
+    display_fullscreen_checkpoint(fullscreen_native ? "native-restore" : "firmware-restore",0);
     if (fullscreen_native) {
         e=native_result=fullscreen_provider->end();
         next=previous; /* only remap the saved layout after native proof */
@@ -920,6 +2119,7 @@ int display_fullscreen_end(void)
     fbdev_change_end();
     bool native=fullscreen_native;
     fullscreen_display=false;
+    screen_inhibition_changed();   /* fx-idlework2 */
     fullscreen_native=false;
     fullscreen_provider=0;
     grants_display_suspend(false);

@@ -1,4 +1,7 @@
 /* SPDX-License-Identifier: MIT */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L   /* clock_gettime: the worker times its probe (fx-animfluid round 4) */
+#endif
 #include "desktop.h"
 #include "worker_role.h"
 #include "autoplay.h"
@@ -10,9 +13,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #ifdef __i386__
 #include <ciuki/raw.h>
 #endif
+#include "l10n.h"   /* fx-l10n */
 enum { AP_JOB_PROBE=1, AP_JOB_SAVE };
 /* One slot remains owned by the worker from submission through collection.
  * Only the frame thread changes shell state. I/O never holds the mailbox. */
@@ -25,8 +30,17 @@ struct ap_worker {
     struct ciuki_media_volume volume;
     struct ap_content content;
     int job, busy, ready, stopping, action, saved, error;
+    uint32_t probe_ms, preference_ms;   /* fx-animfluid round 4: the last probe job */
     const char *activity;
 };
+static uint64_t worker_clock(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_MONOTONIC,&t)) return 0;
+    return (uint64_t)t.tv_sec*1000000000ull+(uint64_t)t.tv_nsec;
+}
+static uint64_t autoplay_now(const struct desktop *d)
+{ return d->time_ns ? d->time_ns() : d->now_ns; }
 static int submit(struct desk_autoplay *,int);
 static void activity(struct ap_worker *w,const char *name)
 { __atomic_store_n(&w->activity,name,__ATOMIC_RELEASE); }
@@ -70,7 +84,9 @@ static void *autoplay_worker(void *arg)
         pthread_mutex_unlock(&w->lock);
         w->error=0; w->saved=-1;
         if (job==AP_JOB_PROBE) {
+            uint64_t began=worker_clock();
             int probed=ap_probe_workspace(w->fs,w->volume.drive,&w->content,w->workspace);
+            uint64_t probed_at=worker_clock();
             if (probed) {
                 memset(&w->content,0,sizeof(w->content));
                 snprintf(w->content.root,sizeof(w->content.root),"/mnt/%c",'a'+w->volume.drive);
@@ -80,6 +96,8 @@ static void *autoplay_worker(void *arg)
             activity(w,"preference-read");
             if (!w->content.budget && w->volume.id[0] && w->preference)
                 w->saved=w->preference(w->desktop,w->volume.id,NULL,-1);
+            w->probe_ms=(uint32_t)((probed_at-began)/1000000ull);
+            w->preference_ms=(uint32_t)((worker_clock()-probed_at)/1000000ull);
         } else {
             activity(w,"preference-write");
             const char *label=w->content.inf.label[0] ? w->content.inf.label : w->volume.label;
@@ -156,15 +174,15 @@ static int take(struct desk_autoplay *a,int *error)
     pthread_mutex_lock(&w->lock);
     int ready=w->ready;
     if (ready) {
-        if (a->phase==AP_PROBING) { a->content=w->content; a->saved=w->saved; }
+        if (a->phase==AP_PROBING) { a->content=w->content; a->saved=w->saved; a->probe_ms=w->probe_ms; a->preference_ms=w->preference_ms; }
         *error=w->error; w->ready=0;
     }
     pthread_mutex_unlock(&w->lock); return ready;
 }
 const char *ap_action_name(int action)
 {
-    static const char *const names[]={"Open folder to view files","Play music","View pictures","Run program","Do nothing"};
-    return action>=0 && action<AP_CHOICES ? names[action] : "Ask every time";
+    static const char *const names[]={N_("Open folder to view files"),N_("Play music"),N_("View pictures"),N_("Run program"),N_("Do nothing")};
+    return action>=0 && action<AP_CHOICES ? _(names[action]) : _("Ask every time");
 }
 int desk_autoplay_enabled(const struct desktop *d,int a)
 {
@@ -176,13 +194,13 @@ int desk_autoplay_enabled(const struct desktop *d,int a)
 const char *desk_autoplay_label(const struct desktop *d,int a,char *out,size_t size)
 {
     const struct ap_content *c=&d->sh.autoplay.content;
-    if (c->cd_audio && a==AP_MUSIC) return "Play audio CD";
+    if (c->cd_audio && a==AP_MUSIC) return _("Play audio CD");
     if (a!=AP_RUN) return ap_action_name(a);
     const char *name=c->program[0] ? strrchr(c->program,'/') : NULL; name=name ? name+1 : c->inf.open;
     /* fx-autorun: Windows (PE and 16-bit NE) programs start through the
      * Win32 personality; an entry that cannot start says why. */
-    if (c->run_kind==1 || c->run_kind==2) snprintf(out,size,"Run %.40s",name);
-    else snprintf(out,size,"Run %.40s (%s)",name,c->run_reason ? c->run_reason : "unavailable");
+    if (c->run_kind==1 || c->run_kind==2) snprintf(out,size,_("Run %.40s"),name);
+    else snprintf(out,size,_("Run %.40s (%s)"),name,c->run_reason ? _(c->run_reason) : _("unavailable"));
     return out;
 }
 /* fx-autorun: Windows 98 Resource Kit, App. G "Shortcuts for Objects,
@@ -213,6 +231,7 @@ void desk_autoplay_update(struct desktop *d,const struct ciuki_media_volume v[26
         }
         if (a->phase==AP_READY && a->active.drive==i) a->phase=AP_IDLE;
         a->waiting&=~(1u<<i); a->seen[i]=generation;
+        a->seen_ns[i]=generation ? autoplay_now(d) : 0;
         if (generation) {
             if (d->media_sound) d->media_sound(d,1);
             if (shift_skip(d,(char)('A'+i))) continue;
@@ -228,6 +247,7 @@ void desk_autoplay_cd_update(struct desktop *d,const struct ciuki_media_cd_state
         uint32_t gen=s[i].present && s[i].state==CIUKI_CD_READY && s[i].audio_ready ? s[i].generation : 0;
         if (gen==a->cd_seen[i]) continue;
         a->cd_seen[i]=gen; a->cd_waiting&=~(1u<<i);
+        a->cd_seen_ns[i]=gen ? autoplay_now(d) : 0;
         if (a->content.cd_audio && a->content.cd_slot==i) {
             for (int k=0;k<DESK_CLIENTS;k++) if (d->clients[k].internal==DESK_INTERNAL_AUTOPLAY) desk_drop_client(d,k);
             a->open=0; a->want_commit=0;
@@ -241,13 +261,57 @@ static int current_media(const struct desk_autoplay *a)
     if (a->content.cd_audio) return a->content.cd_slot<4 && a->cd_seen[a->content.cd_slot]==a->active.generation;
     return a->active.drive<26 && a->seen[a->active.drive]==a->active.generation;
 }
-static int input_owned(const struct desktop *d)
+/* Why the input is owned, or NULL. The reason goes into the timing record. */
+static const char *input_owner(const struct desktop *d, int prompt)
 {
-    if (d->focus>=0 || d->sh.levels || d->sh.switcher || d->action>=0 || d->sh.want_run[0] || d->keyboard_geometry || d->drag>=0 ||
-        d->sh.volume_open || d->sh.network_open || d->sh.media_open) return 1;
-    for (int k=0;k<DESK_CLIENTS;k++)
-        if (d->clients[k].awaiting_frame || d->clients[k].launch_frame_pending) return 1;
-    return 0;
+    if (d->sh.lowres.memory.fullscreen) return "fullscreen";
+    if (d->v3_lease_state) return "lease";
+    /* Windows Shell 4.70+ asks the foreground app to cancel AutoRun;
+     * ordinary focus is not cancellation (Microsoft autoplay-reg). Files
+     * may stay open across eject/reinsert. Keep shell commands/dialogs and
+     * DOS input protected. Prompts can now appear without activation; saved
+     * automatic launches still wait for DOS ownership to end. */
+    if (d->focus>=0 && d->focus<DESK_CLIENTS && d->clients[d->focus].internal) return "shell-window";
+    if (d->focus>=0 && d->focus<DESK_CLIENTS && !prompt && d->clients[d->focus].dosbox) return "dos-window";
+    if (d->sh.levels) return "menu";
+    if (d->sh.switcher) return "switcher";
+    if (d->action>=0 || d->sh.want_run[0]) return "command";
+    if (d->keyboard_geometry || d->drag>=0) return "move";
+    if (d->sh.volume_open || d->sh.network_open || d->sh.media_open || d->sh.power_open) return "flyout";
+    /* fx-animfluid round 5 (lead decision): a starting program no longer
+     * holds AutoPlay. Windows acts on the drive's insertion notification
+     * and asks only the foreground window (QueryCancelAutoPlay; sources in
+     * docs/design/desktop-notice-foreground.md): the 5 s launch-feedback hold (fx-acc-autoplay, "launching") delayed the
+     * session-start prompt past the 500 ms rule while LOGON's programs
+     * started. The prompt is an ordinary, non-activating notice; a starting
+     * window still takes the focus when it appears. */
+    return NULL;
+}
+static int input_owned(const struct desktop *d, int prompt) { return input_owner(d,prompt)!=NULL; }
+/* fx-animfluid round 4: a probe is the worker's disc reads, not a window: it
+ * waits only for a full-screen program or a game that holds the display
+ * (the lease), which would feel them. A menu, a dialog, a drag or a starting
+ * program no longer delay it; they still delay the prompt (input_owner). */
+static int probe_deferred(const struct desktop *d)
+{ return d->sh.lowres.memory.fullscreen || d->v3_lease_state; }
+static unsigned span_ms(uint64_t from,uint64_t to)
+{ return from && to>from ? (unsigned)((to-from)/1000000ull) : 0u; }
+/* One record per prompt or saved action: where the time from the media event
+ * went. seen_ms: first observation to now; wait_ms: observation to the probe's
+ * start; probe_ms and pref_ms: the worker's disc and registry reads; held_ms:
+ * the ready result waiting for the screen or the input, held: its last
+ * reason; event_ms: from the later of the observation and the desktop's
+ * first frame to now (the delay a user can perceive; the prompt's
+ * "[desktop] first-frame name=AutoPlay" counts from the same instant). */
+static void timing_record(struct desktop *d,const char *what)
+{
+    struct desk_autoplay *a=&d->sh.autoplay; uint64_t now=autoplay_now(d);
+    uint64_t seen=a->event_ns, origin=seen>a->visible_ns ? seen : a->visible_ns;
+    uint64_t free_at=a->ready_ns>origin ? a->ready_ns : origin;
+    char line[192]; int n=snprintf(line,sizeof(line),"[desktop] autoplay timing %s seen_ms=%u wait_ms=%u probe_ms=%u pref_ms=%u held_ms=%u held=%s event_ms=%u",
+        what,span_ms(seen,now),span_ms(seen,a->submit_ns),(unsigned)a->probe_ms,(unsigned)a->preference_ms,
+        span_ms(free_at,now),a->held ? a->held : "none",span_ms(origin,now));
+    if (n>0 && (size_t)n<sizeof(line)) desk_diag_record(line,n);
 }
 static void remember(struct desktop *d)
 {
@@ -262,8 +326,8 @@ static void launch_failed(struct desktop *d,int result)
     const struct ap_content *c=&d->sh.autoplay.content;
     if (result==-ENOEXEC) return;
     const char *name=strrchr(c->program,'/'); name=name ? name+1 : c->inf.open;
-    char text[200]; snprintf(text,sizeof(text),"%.48s could not be started.\n%.80s (error %d)",name,strerror(-result),-result);
-    desk_shell_message(d,"AutoPlay",text,1);
+    char text[200]; snprintf(text,sizeof(text),_("%.48s could not be started.\n%.80s (error %d)"),name,ciuki_strerror(-result),-result);
+    desk_shell_notice(d,_("AutoPlay"),text,1);
 }
 static void execute_later(struct desktop *d)
 {
@@ -273,7 +337,7 @@ static void execute_later(struct desktop *d)
 int desk_autoplay_launch(struct desktop *d)
 {
     struct desk_autoplay *a=&d->sh.autoplay; int action=a->selected;
-    if (a->phase!=AP_LAUNCH_PENDING || d->power.state || input_owned(d)) return 0;
+    if (a->phase!=AP_LAUNCH_PENDING || d->power.state || input_owned(d,0)) return 0;
     a->phase=AP_IDLE;
     if (!current_media(a) || !desk_autoplay_enabled(d,action)) return 0;
     int pid=0;
@@ -282,7 +346,7 @@ int desk_autoplay_launch(struct desktop *d)
     if (action==AP_MUSIC && a->content.cd_audio) {
         struct desk_launch_record *r=calloc(1,sizeof(*r));
         if (!r) return -ENOMEM;
-        snprintf(r->label,sizeof(r->label),"CD Player");
+        snprintf(r->label,sizeof(r->label),"%s",_("CD Player"));
         snprintf(r->target,sizeof(r->target),"C:\\WINDOWS\\CDPLAYER.EXE");
         snprintf(r->arguments,sizeof(r->arguments),"--slot=%u",a->content.cd_slot);
         r->show=1;
@@ -306,7 +370,7 @@ int desk_autoplay_launch(struct desktop *d)
     autoplay_record(line,n);
     if (windows && !pid) { a->phase=AP_LAUNCHING; a->launching_ns=d->now_ns; return 0; }
     if (windows && pid<0) launch_failed(d,pid);
-    else if (pid<0) desk_shell_message(d,"AutoPlay","The selected program could not be started.",1);
+    else if (pid<0) desk_shell_notice(d,_("AutoPlay"),_("The selected program could not be started."),1);
     else remember(d);
     return pid;
 }
@@ -323,7 +387,13 @@ void desk_autoplay_completed(struct desktop *d,int result)
 void desk_autoplay_service(struct desktop *d)
 {
     struct desk_autoplay *a=&d->sh.autoplay;
-    if (!d->autoplay_fs || d->sh.gate || d->power.state || !d->shell || !d->presents || !a->worker) return;
+    if (!d->autoplay_fs || d->sh.gate || d->power.state || !d->shell || !a->worker) return;
+    /* fx-animfluid round 4: the worker's probe no longer waits for the first
+     * presented frame (it ran 1.1-1.8 s after it at every session start of
+     * the trial machine, beside the wallpaper decode and the start-up
+     * programs); a prompt and a saved action still need the screen. */
+    int visible=d->presents!=0;
+    if (visible && !a->visible_ns) a->visible_ns=autoplay_now(d);
     if (a->phase==AP_LAUNCH_PENDING) return;
     if (a->phase==AP_LAUNCHING) {
         if (d->now_ns-a->launching_ns<AP_LAUNCH_NS) return;
@@ -338,7 +408,7 @@ void desk_autoplay_service(struct desktop *d)
         int error;
         if (!take(a,&error)) return;
         a->phase=AP_IDLE;
-        if (error) desk_shell_message(d,"AutoPlay","The choice could not be saved. You will be asked again.",1);
+        if (error) desk_shell_notice(d,_("AutoPlay"),_("The choice could not be saved. You will be asked again."),1);
         return;
     }
     if (a->want_commit) {
@@ -353,16 +423,19 @@ void desk_autoplay_service(struct desktop *d)
         if (!take(a,&error)) return;
         a->phase=AP_IDLE;
         if (a->active.drive>=26 || a->seen[a->active.drive]!=a->active.generation) return;
-        a->phase=AP_READY;
+        a->phase=AP_READY; a->ready_ns=autoplay_now(d); a->held=NULL;
     }
     if (a->open || (!a->waiting && !a->cd_waiting && a->phase!=AP_READY)) return;
-    /* Media discovery can finish between menu/Run key edges. Opening a
-     * prompt here would close the menu (desk_internal_open) and redirect the
-     * rest of that command to AutoPlay or the previously focused DOS window.
-     * Keep arrivals queued until input returns to the desktop, including
-     * across a native client's asynchronous first frame. */
-    if (input_owned(d)) return;
     if (a->phase==AP_READY) {
+        /* Media discovery can finish between menu/Run key edges. Opening a
+         * prompt during that command could interfere with its modal state and
+         * redirect the rest of that command to AutoPlay or the previously
+         * focused DOS window. Keep the result until that interaction ends,
+         * including across a native client's asynchronous first frame.
+         * Ordinary application focus can remain after it ends. */
+        if (!visible) { a->held="first-frame"; return; }
+        const char *owner=input_owner(d,1);
+        if (owner) { a->held=owner; return; }
         a->phase=AP_IDLE;
         if (shift_skip(d,a->active.drive<26 ? (char)('A'+a->active.drive) : '?')) return;
         /* fx-autorun: a disc whose AUTORUN.INF names a program it can start
@@ -371,30 +444,41 @@ void desk_autoplay_service(struct desktop *d)
          * first, selected by default: Microsoft "Autorun.inf Entries", action). */
         if (!a->content.cd_audio && desk_autoplay_enabled(d,AP_RUN)) a->selected=AP_RUN;
         if (a->saved>=0 && a->saved<AP_CHOICES && desk_autoplay_enabled(d,a->saved)) {
-            a->selected=a->saved; execute_later(d); return;
+            a->selected=a->saved; timing_record(d,"saved"); execute_later(d); return;
         }
-        if (desk_internal_open(d,DESK_INTERNAL_AUTOPLAY)<0) a->phase=AP_READY;
+        int window=desk_internal_notice(d,DESK_INTERNAL_AUTOPLAY);
+        if (window<0) { a->phase=AP_READY; a->held="window"; }
         else {
             a->open=1;
+            /* The prompt's "[desktop] first-frame" record counts from the
+             * media event (the later of its observation and the desktop's
+             * first frame), not from an unrelated last key or click. */
+            uint64_t origin=a->event_ns>a->visible_ns ? a->event_ns : a->visible_ns;
+            if (window<DESK_CLIENTS && origin) d->clients[window].launch_input_ns=origin;
             char line[128]; int n=a->content.cd_audio ?
                 snprintf(line,sizeof(line),"[desktop] autoplay prompt audio_cd=%u default=%d",(unsigned)a->content.cd_slot,a->selected) :
                 snprintf(line,sizeof(line),"[desktop] autoplay prompt drive=%c default=%d",'A'+(int)(a->active.drive<26 ? a->active.drive : 25),a->selected);
             autoplay_record(line,n);
+            timing_record(d,"prompt");
         }
         return;
     }
+    /* An audio CD needs no probe: its prompt is ready as it is observed. */
     if (a->cd_waiting) for (unsigned i=0;i<4;i++) if (a->cd_waiting&(1u<<i)) {
         memset(&a->content,0,sizeof(a->content)); memset(&a->active,0,sizeof(a->active));
         a->content.cd_audio=1; a->content.cd_slot=i;
         a->active.drive=26+i; a->active.generation=a->cd_seen[i]; a->active.flags=CIUKI_MEDIA_OPTICAL;
         a->selected=AP_MUSIC; a->always=0; a->saved=-1;
+        a->event_ns=a->cd_seen_ns[i]; a->submit_ns=a->ready_ns=autoplay_now(d); a->probe_ms=a->preference_ms=0; a->held=NULL;
         a->cd_waiting&=~(1u<<i); a->phase=AP_READY;
         return;
     }
+    if (probe_deferred(d)) return;
     for (unsigned i=3;i<26;i++) if (a->waiting&(1u<<i)) {
         a->active=a->pending[i]; a->selected=AP_FOLDER; a->always=0;
         if (submit(a,AP_JOB_PROBE)) {
             a->waiting&=~(1u<<i); a->phase=AP_PROBING;
+            a->event_ns=a->seen_ns[i]; a->submit_ns=autoplay_now(d); a->ready_ns=0; a->held=NULL;
         }
         break;
     }

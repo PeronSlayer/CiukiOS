@@ -92,11 +92,21 @@ cleanup:
     if(h!=K32_INVALID && close)close(h);
     if(key && regclose)regclose(key);
     if(api)FreeLibrary(api);if(adv)FreeLibrary(adv);if(setup)FreeLibrary(setup);
+    /* fx-instacc: the temporary tree is removed as advpack's DelNode removes
+     * one (Wine 10.0 dlls/advpack/files.c DELNODE_recurse_dirtree:
+     * SetFileAttributes(FILE_ATTRIBUTE_NORMAL), then DeleteFile or
+     * RemoveDirectory). fixture.cab is CopyFileA's copy of the CD file and
+     * keeps its FILE_ATTRIBUTE_READONLY (CopyFile copies the attributes;
+     * Wine kernelbase/file.c CopyFileExW), and DeleteFile of a read-only
+     * file fails with ERROR_ACCESS_DENIED (Microsoft DeleteFile remarks;
+     * Wine server/fd.c STATUS_CANNOT_DELETE). A cleanup failure is code 27,
+     * apart from the child's 16. */
     if(created){
         char file[260];const char *names[]={"child.done","child.exe","payload.txt","chain.inf","fixture.cab"};
-        for(unsigned i=0;i<5;i++)if(join(file,tree,names[i]) && GetFileAttributesA(file)!=~0u && !DeleteFileA(file))result=result?result:16;
-        if(!RemoveDirectoryA(tree))result=result?result:16;
-    }else if(reserved && !DeleteFileA(tree))result=result?result:16;
+        for(unsigned i=0;i<5;i++)if(join(file,tree,names[i]) && GetFileAttributesA(file)!=~0u &&
+                                    (!SetFileAttributesA(file,0x80u) || !DeleteFileA(file)))result=result?result:27;
+        if(!SetFileAttributesA(tree,0x80u) || !RemoveDirectoryA(tree))result=result?result:27;
+    }else if(reserved && (!SetFileAttributesA(tree,0x80u) || !DeleteFileA(tree)))result=result?result:27;
     return result;
 }
 int W32API entry(void){ExitProcess((DWORD)run());return 1;}

@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Origin: X.Org xf86-video-nv 0b6619fec39fada995646fb95bb25e72d3c9a491,
  * src/nv_xaa.c, nv_dma.h, nv_cursor.c, nv_dac.c and nv_setup.c.
  * Native adaptation: synchronous PIO/VRAM transport, bounds and quarantine.
@@ -240,15 +241,32 @@ unsigned nv2d_architecture(uint16_t device)
     case 0x0300: case 0x0310: case 0x0320: case 0x0330: case 0x0340: return 0x30;
     case 0x0040: case 0x00c0: case 0x0140: case 0x0160:
     case 0x0210: case 0x0220: case 0x0240: return 0x40;
+    /* fx-nv30 round 5: GeForce 7 and the nForce IGPs (nv_driver.c NVPreInit
+     * 1814-1840: NV_ARCH_40 for 01D0, 0090, 0290, 0390, 0530, 03D0) */
+    case 0x0090: case 0x01d0: case 0x0290: case 0x0390: case 0x03d0: case 0x0530: return 0x40;
     default: return 0;
+    }
+}
+/* The nForce integrated GPUs: their VRAM is system memory the firmware set
+ * aside (nvkm fb/ramnv1a.c, ramnv4e.c: the size only, from the host bridge or
+ * PFB 0x10020c). Linux nouveau marks them IGP (nvkm/engine/device/user.c:
+ * 101-112) and relies on the firmware having reserved that memory; this owner
+ * has no proof of the reservation, so they are declined (uma_ownership_unproved). */
+bool nv2d_uma(uint16_t device)
+{
+    switch (device&0xfff0) {
+    case 0x0240: case 0x03d0: case 0x0530: return true;
+    default: return device==0x01a0 || device==0x01f0 || device==0x00a0;
     }
 }
 uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)
 {
     if (nv2d_architecture(device)) return device;
     bool bridge=false;
+    /* 00F0 and (fx-nv30 round 5) 02E0: resolved through BAR0+1800 as the
+     * donor's NVPciProbe does for both (nv_driver.c:909-911) */
     for (unsigned i=0;i<ARRAY_SIZE(nv2d_matches);i++)
-        if (nv2d_matches[i].device==device && (device&0xfff0)==0x00f0) bridge=true;
+        if (nv2d_matches[i].device==device && ((device&0xfff0)==0x00f0 || (device&0xfff0)==0x02e0)) bridge=true;
     if (!bridge) return 0;
     uint32_t id=io->read(io->ctx,0x1800);
     uint16_t chip;
@@ -256,6 +274,18 @@ uint16_t nv2d_chipset(const struct nv2d_io *io, uint16_t device)
     else if ((id&0xffff0000)==0xde100000) chip=((id<<8)&0xff00)|((id>>8)&0xff);
     else return 0;
     return nv2d_architecture(chip)>=0x30 ? chip : 0;
+}
+int nv2d_3d_port(uint32_t boot0)
+{
+    unsigned chipset;
+    if (boot0==0xffffffffu) return NV2D_3D_NONE;          /* lost device */
+    if (boot0&0x1f000000u) chipset=(boot0&0x1ff00000u)>>20;
+    else if ((boot0&0xff00fff0u)==0x20004000u) chipset=boot0&0x00f00000u ? 0x05 : 0x04;
+    else return NV2D_3D_NONE;                              /* NV03 and older */
+    if (chipset>=0x04 && chipset<=0x2a) return NV2D_3D_V33;
+    if ((chipset>=0x30 && chipset<=0x4f) || chipset==0x63 || chipset==0x67 || chipset==0x68)
+        return NV2D_3D_NV61;
+    return NV2D_3D_NONE;                                   /* NV50 and later */
 }
 uint32_t nv2d_tail_bytes(unsigned arch)
 { return arch>=0x40 ? NV2D_NV40_TAIL_BYTES : NV2D_TAIL_BYTES; }
@@ -279,9 +309,12 @@ uint32_t nv2d_vram(const struct nv2d_io *io, unsigned arch)
     if (value==UINT32_MAX) return 0;
     if (arch!=4) {
         value&=0xfff00000;
-        /* A truncated NV40 aperture would hide the actual top-of-VRAM
-         * instance placement. Refuse it instead of reserving a guessed top. */
-        if (arch>=0x40 && value>256u*1024*1024) return 0;
+        /* fx-nv30 round 9: the donor's clamp for every architecture
+         * (xf86-video-nv 2.1.17 nv_setup.c:319-320: RamAmountKBytes above
+         * 256 MiB is 256 MiB). The NV40 instance storage at the physical
+         * end of VRAM is reached through BAR0's PRAMIN window, never through
+         * this layout (adapter.c start), so a 512 MiB GeForce 7 lays out its
+         * 2D in the first 256 MiB as the donor does. */
         return value>256u*1024*1024 ? 256u*1024*1024 : value;
     }
     if (value&0x100) return (((value>>12)&15)*2+2)*1024*1024;
@@ -520,20 +553,46 @@ static int show_cursor(void *ctx, bool show)
 static int sync_engine(void *ctx)
 {
     struct nv2d *s=ctx;
+    if (s->lent) return 0; /* stopped with its idle proven; the port owns the engines */
     int e=nv2d_idle(s);
     if (!e && !s->quarantined && (RD(s,NV2D_FIFO_INTR) || RD(s,NV2D_GRAPH_INTR))) e=-EIO;
     return e ? fault(s,"idle_unproved",e) : 0;
 }
-static int stop(void *ctx)
+/* PFIFO pusher, puller, caches and DMA push off, PGRAPH not busy: the state
+ * this owner's stop leaves for a mode change (nv_hw.c NVLoadStateExt's
+ * order, reversed). */
+static int pfifo_off(struct nv2d *s)
 {
-    struct nv2d *s=ctx;
-    s->active=false;
-    if (!s->touched) { s->cpu_safe=true; return 0; }
-    if (nv2d_cursor_hide(s) || nv2d_idle(s)) return fault(s,"stop_idle_unproved",-EIO);
     WR(s,0x3200,0); WR(s,0x3250,0); WR(s,0x2500,0); WR(s,0x3220,0);
     s->io.drain(s->io.ctx);
     if (RD(s,0x3200) || RD(s,0x3250) || RD(s,0x2500) || RD(s,0x3220) || RD(s,NV2D_GRAPH_BUSY))
         return fault(s,"stop_unproved",-EIO);
+    return 0;
+}
+static int stop(void *ctx)
+{
+    struct nv2d *s=ctx;
+    if (s->lent) {
+        /* fx-nv30 round 5 (DOS hand-off, the owner-stop contract of the other
+         * 3D owners: matrox3d_owner_stop, intel3d_owner_stop): the port the
+         * engines are lent to closes its render3d service and unloads (the
+         * Linux 6.1.100 port nouveau_drm_remove; since round 6 the Linux
+         * v3.3 port too, nouveau_unload through its client's close), then
+         * this stop proves the engines it gets back stopped. A port that
+         * refuses (a request at work) keeps the refusal. */
+        if (!s->port_stop || s->port_stop(s->port_ctx) || s->lent) return -EBUSY;
+        s->port_stop=NULL; s->port_ctx=NULL;
+        s->active=false; s->cpu_safe=false;
+        int e=pfifo_off(s);
+        if (e) return e;
+        s->cursor_set=false; s->cpu_safe=true; /* the lend's stop hid the cursor and restored the firmware's */
+        return 0;
+    }
+    s->active=false;
+    if (!s->touched) { s->cpu_safe=true; return 0; }
+    if (nv2d_cursor_hide(s) || nv2d_idle(s)) return fault(s,"stop_idle_unproved",-EIO);
+    int e=pfifo_off(s);
+    if (e) return e;
     /* Restore the firmware cursor's address/format, always hidden. */
     if (s->cursor_saved) {
         cr_write(s,0x30,s->saved_cursor[0]); cr_write(s,0x31,s->saved_cursor[1]&~1u);
@@ -565,7 +624,7 @@ int nv2d_engine_init(struct nv2d *s, const struct nv2d_io *io, const struct fb_d
     uint32_t reserved=nv2d_tail_bytes(arch);
     if (!nv2d_format(fb) || !tail || (uintptr_t)tail>UINTPTR_MAX-reserved || ((uintptr_t)tail&3) ||
         !nv2d_architecture(device) ||
-        device==0x01a0 || device==0x01f0 || device==0x00a0 || (device&0xfff0)==0x0240 ||
+        nv2d_uma(device) ||
         vram_bytes<reserved || (vram_bytes&(reserved-1)) || vram_bytes>256u*1024*1024 ||
         fb->size>vram_bytes-reserved) return -EOPNOTSUPP;
     if (s->quarantined) return -EIO;
@@ -665,7 +724,7 @@ int nv2d_compare(struct nv2d *s)
         }
         if (!e) e=nv2d_idle(s);
         if (!e) for (unsigned y=0;y<16;y++)
-            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { e=-EIO; break; }
+            if (memcmp(reference+y*pitch,s->fb.mapped+y*s->fb.pitch,pitch)) { video_pixel_mismatch(); break; }
     }
     if (!nv2d_idle(s)) {
         for (unsigned y=0;y<16;y++) memcpy(s->fb.mapped+y*s->fb.pitch,saved+y*pitch,pitch);

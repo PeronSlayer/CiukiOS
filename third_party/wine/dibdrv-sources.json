@@ -1,0 +1,63 @@
+{
+  "archive": "build/downloads/wine-10.0.tar.xz",
+  "archive_sha256": "c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601",
+  "authored": {
+    "dibdrv_ciukios.h": "a4c9828c7f713f22a86218712be85b0986871882290cd2a3b04ebdbc7476132d"
+  },
+  "extracts": {
+    "bitblt_free_heap_bits.c": {
+      "lines": [
+        166,
+        169
+      ],
+      "sha256": "9b5b15372dfbe737239a073248a1203ce5a9e4277533ae76f4e77de83e4a4233",
+      "upstream": "dlls/win32u/bitblt.c",
+      "upstream_sha256": "5c8807fcaf1663a3c9ffdcdb51a0ca4faac200c08c7050474a871791a8f4c42c"
+    },
+    "dib_default_color_table.c": {
+      "lines": [
+        1067,
+        1156
+      ],
+      "sha256": "f0f33bb6415e0a3c2824bdcfe2a03161f44598577b3742f2637f33be71480b59",
+      "upstream": "dlls/win32u/dib.c",
+      "upstream_sha256": "b4514607120c2ac46dce2832497fcef10c62fea1f4a30e7e4d2c932675653454"
+    }
+  },
+  "files": {
+    "bitblt.c": {
+      "patched": true,
+      "sha256": "b9c29046c324ddf09bb1a50fdb80932bda44341fa6e87012f57a20c3b72a52f8",
+      "upstream": "dlls/win32u/dibdrv/bitblt.c",
+      "upstream_sha256": "0194e825f6a71524090beddac9626867c7ad2cedeeb7bdfce5d2dd4bd05f3f7e"
+    },
+    "dc.c": {
+      "patched": true,
+      "sha256": "2b9936596f9a46fd4b314abecbf48f4ffbf27a3ddec4d0d05aedd502abfe8115",
+      "upstream": "dlls/win32u/dibdrv/dc.c",
+      "upstream_sha256": "369901aa621fdafe106392534f512d70c46df7ca777e9a36f0555c8298b3de93"
+    },
+    "dibdrv.h": {
+      "patched": false,
+      "sha256": "c253e6f2856a86c67e381a8d3b986d05efa314ff4d549cc15ecc924f962e600a",
+      "upstream": "dlls/win32u/dibdrv/dibdrv.h",
+      "upstream_sha256": "c253e6f2856a86c67e381a8d3b986d05efa314ff4d549cc15ecc924f962e600a"
+    },
+    "objects.c": {
+      "patched": true,
+      "sha256": "26972297ea3eb05d8520911413f2fb7c217279a9a48978d720ee04cc39b3ddd5",
+      "upstream": "dlls/win32u/dibdrv/objects.c",
+      "upstream_sha256": "0019d161d596b034bac6d4973f7aa890d24ce8c3f438928dfd6ddd2404b711a3"
+    },
+    "primitives.c": {
+      "patched": true,
+      "sha256": "a472a96dfc7bc0dad61002f266bc61be3c6675c6a488e63a4f9943da1cdda93d",
+      "upstream": "dlls/win32u/dibdrv/primitives.c",
+      "upstream_sha256": "68528dac692d2aeccde99cc364dcd886a0334305b4c0c251e4963dfb244e650b"
+    }
+  },
+  "patch": "third_party/wine/dibdrv/0001-dibdrv-ciukios.patch",
+  "patch_sha256": "9cd97011645f461233b38531e6fb99966e3e170d0f1da105f693030320de8966",
+  "release": "10.0",
+  "schema": 1
+}

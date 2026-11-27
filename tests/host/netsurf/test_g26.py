@@ -31,8 +31,10 @@ class BrowserUserTools(unittest.TestCase):
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('NetSurf local title: G26B JavaScript after',result.stderr)
         self.assertEqual(capture.stat().st_size,640*480*4)
-        print('PASS G26B real NetSurf Duktape executes authored DOM/title mutation')
+        print('PASS G26B real NetSurf JavaScript (QuickJS-ng) executes authored DOM/title mutation')
 
+    @unittest.skip('fx-browser2-js: Duktape is replaced by QuickJS-ng; its i686 value and number tests are '
+                   'test_browser2.QuickJsHostTests.test_i686_x87')
     def test_javascript_values_on_i686(self):
         """QEMU 2026-10-25: example.com's script ended NetSurf with a fault at
         0x200 in duk_hobject_find_entry_tval_ptr_stridx. The target's x87
@@ -105,7 +107,8 @@ class BrowserUserTools(unittest.TestCase):
             '-ffunction-sections','-fdata-sections','-fsanitize=address,undefined','-fno-sanitize-recover=all',
             '-include',str(ROOT/'sdk/netsurf/port/host_network.h'),'-I'+str(ROOT),
             '-I'+str(self.base/'native-headers'),'-I'+str(self.base/'prefix/include'),'-I'+str(source),'-I'+str(source/'include'),
-            str(ROOT/'tests/host/netsurf/proxy_test.c'),str(ROOT/'sdk/netsurf/port/http.c'),str(self.base/'prefix/lib/libz.a'),
+            # fx-bc-nw5: net.c's origin authentication hashes come from BearSSL.
+            str(ROOT/'tests/host/netsurf/proxy_test.c'),str(ROOT/'sdk/netsurf/port/http.c'),str(self.base/'prefix/lib/libz.a'),str(self.base/'prefix/lib/libbearssl.a'),
             '-Wl,--gc-sections,--wrap=socket,--wrap=connect,--wrap=fcntl,--wrap=send,--wrap=recv','-o',str(binary)],check=True)
         result=subprocess.run([binary],capture_output=True,text=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=1'))
         print(result.stdout,end='')

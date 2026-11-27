@@ -1,9 +1,9 @@
 {
  "archive_sha256": "6e98d8032d57d818acc907ec47e6a718851ff251ae7c29aafb868743eb65c88e",
- "conversion": "PNG members of the pinned archive at 16, 22 and 32 px decoded without resampling (16-bit samples: high byte), RGB of fully transparent pixels set to 0, QOI-coded; 48 px and missing sizes: integer area filter (premultiplied, round half up) of the nearest PNG size, larger preferred; animations/process-working split into its square frames process-working-00..31; Haiku native 16/32, 22/48 area-filtered from 64",
- "decoded_sha256": "3c6e0c09f65bbf5954e7c875a71b63c6fbfa270917c6dc49032f0409a8ad46ba",
+ "conversion": "PNG members of the pinned archive at 16, 22 and 32 px decoded without resampling (16-bit samples: high byte), RGB of fully transparent pixels set to 0, QOI-coded; 48 px and missing sizes: integer area filter (premultiplied, round half up) of the nearest PNG size, larger preferred; animations/process-working split into its square frames process-working-00..31; Haiku native 16/32, 22/48 area-filtered from 64; tango-* composites: Tango base at the store size + Tango badge (largest PNG area-filtered to 5/8) source-over its bottom-right corner",
+ "decoded_sha256": "ae35dad0e14c513dca6b22dfdbdb7a34c23e6439a0d5577cd815b7631356ed20",
  "format": "CIUKICS1 version 1 (assets/icons/README.md)",
- "images": 1016,
+ "images": 1164,
  "license": "Per-icon Public Domain / MIT; see MANIFEST.JSON and shipped notices",
  "members": {
   "16x16/actions/address-book-new.png": "316e0186ae0b8e94b7357e502d3c480a413003f07a5d3d20ee11417918c40e00",
@@ -651,34 +651,188 @@
   "32x32/status/weather-showers.png": "772470d6e29cbb470d9419227d9de9ee740ee3de3bbf298bcc4839eeb9992c80",
   "32x32/status/weather-snow.png": "b6229280100c9b31b2d8315c719af414576ea135fb00de1def8a209fc8985a92",
   "32x32/status/weather-storm.png": "d17a84f51b060df2bfe1b0d2a8779dceb9b3835532fbeb6772086c3223e4bc19",
-  "haiku-icons-master/png/16x16/App_Chart.png": "acb953b5636ef372187c2090f7fc8a6cc2929adec943ab4817f41e0dbba5e08f",
+  "composite/16x16/applications-games+emblem-favorite": "dfbc7314be5790caf19f754b3d58a3b2672618d173e5eddc0653fdca0a90f1e0",
+  "composite/16x16/applications-games+face-glasses": "33d09955f885bf0f47a02f7d582df9113aeb77d9cdfc082f33dd77da575c6e69",
+  "composite/16x16/applications-multimedia+media-playback-start": "efa8b090418fe9421a96f90eaf5eeb77d7ff722d5494a7db67a696818cceae3b",
+  "composite/16x16/audio-input-microphone+media-record": "d515fe71fda5f62abfc1d1d99a9aaa36f8f9c743ccf46dc027ed2381cce9498f",
+  "composite/16x16/audio-x-generic+audio-volume-high": "3a82f69b4a7cbea5595c8f26fcdaa0fc41d86212c9f519b644960234c539cab2",
+  "composite/16x16/battery+preferences-system": "0a42a70a6c9e611df94a75ae7bc5b84e2f3fb349c054605dfb875a44c60dd1c0",
+  "composite/16x16/computer+battery": "4c1ee0b3ea94c82f24341c9e01596a9dee392948fb12de0a77e99e34b9e69b8c",
+  "composite/16x16/computer+dialog-information": "261d5e6fb75e61ebe72e11565b1fdd5f07e2e15bc42882ab0b346bfb81e7e851",
+  "composite/16x16/computer+network-wired": "6d8a65e1e944614c9608fb6136df2f0279ea38ce779cdbae0604e7dd67f1f960",
+  "composite/16x16/computer+system-search": "a8f4660abe4430571903786ee971c6aa10af0e49ed87a634faa103e00af803e7",
+  "composite/16x16/drive-harddisk+edit-clear": "2fe5b755fc54092174d694ea7ea1415bddecc2d3b7cfa1eef0dd599100c9f9fb",
+  "composite/16x16/drive-harddisk+emblem-system": "ec11fc49ed2e70d9fa5ba51087843a4d9a16260d5dc284a96705455c093136c0",
+  "composite/16x16/drive-harddisk+go-jump": "91058d22204679a92479ae8730963a91386bb3dbe0fcaa904f096a5d1666ba28",
+  "composite/16x16/drive-harddisk+package-x-generic": "dffa51e22038f1806f4cfadb4e800437cfe7e8888a1141eaff6fd000f81c1db9",
+  "composite/16x16/drive-harddisk+preferences-system": "f84eda7b6d8a95b5935a76312b8a75c5588318829fd7ba486dc30e62f3bbb52c",
+  "composite/16x16/drive-harddisk+system-search": "76b08b86f115833ac813c101a5b163534d19263425c2cdf08d7d94a7004765b6",
+  "composite/16x16/drive-harddisk+view-refresh": "3ee11790d27d102cb0f4e544a00f42e59385d26ee6d9225250f44ce65f0b478e",
+  "composite/16x16/edit-paste+system-search": "2960896f6a076ad4bba0142483baae5a30c06a9dffd3411337587501016f54f8",
+  "composite/16x16/emblem-system+accessories-text-editor": "7824afd87d71eae8c30bae465d1f333c57fbb799f12aceaa76aeaebf284616ef",
+  "composite/16x16/folder+view-refresh": "a831b0ee5576d1fb442f6cfd410be1842d9dca1d913e70b81a549584042861ae",
+  "composite/16x16/image-x-generic+system-search": "9b4052618855f58226717e27f41c136f4a651037516b2166f65b6175297e11c4",
+  "composite/16x16/input-gaming+media-floppy": "56ba8657bba99caa14aac7c8707a6c13f17f5748147f99f144af1f82cb4a3b09",
+  "composite/16x16/input-keyboard+input-mouse": "423b066ad598fad99c7ffc05d57d289f0d647a26e1ae9208d58e61cd2d94e191",
+  "composite/16x16/internet-web-browser+preferences-system": "aeddc2d2bc8f094a144252f13b8248dedb937061e5364b1e76a76d1d24b0bfcc",
+  "composite/16x16/internet-web-browser+system-search": "4123fdb8b1fc7b179fe286cc95d1657ab9e015b7c9874a6cd5f39ee1bc1db10e",
+  "composite/16x16/media-optical+audio-x-generic": "5b3a9666c1efbb8f935a22d394253e9ea664dae83396b8bbebe3404edf19e6df",
+  "composite/16x16/package-x-generic+system-search": "8738c77c7bcfae78ae5bddcad96ba2abb4555ce46cd7afd85a5c49260b025186",
+  "composite/16x16/preferences-desktop-accessibility+go-next": "d5ae28c464b67954b81bf5c6ee95928e89bf197b2fe65528fd7320c76b8c5c5a",
+  "composite/16x16/preferences-desktop-accessibility+system-search": "12e7dc900e5ecaf1fd153d1a3bf9db6631b440d520728bf0607d519827ef6d67",
+  "composite/16x16/preferences-desktop-peripherals+x-office-document": "c5473e547b9c07458f08f5c74968eef07b938695e0ba93355c05918d026b4c1a",
+  "composite/16x16/preferences-system-windows+utilities-system-monitor": "fd5dd4f59b1540c23b4b2d06539c860793927af36e1f15b05e9f456a14546d72",
+  "composite/16x16/text-x-generic+preferences-system": "91060f1b102c89e176bd3c60334e71a43d5887fa3e6358de2f073f2a503788a3",
+  "composite/16x16/text-x-generic+system-search": "5e768dffb564c56dc3f9c4bee6f1da52d547b29f2b5c6a16ba8f39f9ff380e0a",
+  "composite/16x16/text-x-script+applications-development": "9ad7751396b0970a0c90453be69e96aaabfb46603806ad73cb6522275e283699",
+  "composite/16x16/utilities-system-monitor+applications-system": "d3b3d3d370c125f45bef344fd53116159212e80ea6fb3f1cbf108365d0f42411",
+  "composite/16x16/utilities-terminal+applications-internet": "95a2e564d4b22a080ed732452deea31345cf7034fbbc51a14c36303fcda2caec",
+  "composite/16x16/utilities-terminal+media-floppy": "9bc43c4dc3e5521166538d01fcfba0db9724d6da218ea24351a7cf2ea3ec4203",
+  "composite/16x16/utilities-terminal+network-wired": "bb67019eb2755db20411c98976790d69778ecb3571b49694c50728f7d2f866c4",
+  "composite/16x16/video-display+applications-graphics": "058c5803e90e815c43acbbeaca7070794cfdbef1f53ba69404b7342415726e06",
+  "composite/16x16/video-display+preferences-desktop-theme": "2a011400db001dbacc0a878935507985d62c011a94404b9fa6e3f55c4ba9b0bb",
+  "composite/16x16/x-office-address-book+network-transmit-receive": "d35a0b28820bb15c8677550d7ade19f1010f1613a54af90d10277951b2272af3",
+  "composite/16x16/x-office-address-book+system-search": "a320419a81b0701b88fdbd3bce9a62836bcba8c0ec51b9fb7e30b6b8502125be",
+  "composite/16x16/x-office-document+format-text-bold": "3793195afc91ece34e52e6c7a4b000b228d3f35a4b84828cfd46f9727b006aab",
+  "composite/22x22/applications-games+emblem-favorite": "81a4d7b94990adad7c510d2f682cd36555c1de825c256cc27b0305daaf717ab2",
+  "composite/22x22/applications-games+face-glasses": "6a88f111dc1bd87d2d7e788dea823ad04d33d86fa882e1c2170a0a671b3268e6",
+  "composite/22x22/applications-multimedia+media-playback-start": "d5a51082e23717e526c98c016affbfc7720c4fc2aa40f8c7ec6cc95320d595b2",
+  "composite/22x22/audio-input-microphone+media-record": "6137a084ec6e74cb02c08a7c446677c651e4ac2f0bcb5712e7dfb78eba9d91c6",
+  "composite/22x22/audio-x-generic+audio-volume-high": "974d32b1e29a790ea3db8448923721a14049259b208f35271f57d081312b4cb5",
+  "composite/22x22/battery+preferences-system": "30a5e122fa9a40af11e4b6b4bb730563a3a1ffcf810c45eac7f7db07f8bc44e0",
+  "composite/22x22/computer+battery": "b398b6dd43cebb8ffa4614ce94984a529854cbaf8aaf1a6eb2603db588d6f48a",
+  "composite/22x22/computer+dialog-information": "b6daa00511743623014bb2ed94bec27cf1383a969f7e54301b398b6af44faf13",
+  "composite/22x22/computer+network-wired": "f717526f8730d5cf2d452cf4e121d45fc8207f897b2add0537c10d405f9b5985",
+  "composite/22x22/computer+system-search": "87c6995aa44aed75e01c4658442bf75c4d841b9ecd81b2db8193acd8c04ca3cb",
+  "composite/22x22/drive-harddisk+edit-clear": "71b61230643207b2c1efdcd5edb73aba4336c60d00bc6086834413b99fbbdc1b",
+  "composite/22x22/drive-harddisk+emblem-system": "374539694c0d73779426a5b5438b70d25d0fd1d8fe4d2e0aa8357f10f06e17b0",
+  "composite/22x22/drive-harddisk+go-jump": "4a7ba0f6e8a186d354b17d92ce6fc5c7c86afb695821287a74bfb4d759d4e53a",
+  "composite/22x22/drive-harddisk+package-x-generic": "4443b69bc8a017af1848faaed5468d6c4d6ff723430ab484868a643a0e9c410c",
+  "composite/22x22/drive-harddisk+preferences-system": "94c09272b24397e8fc16f4b309761325bb7e8386e421dc3582df33ba5b8ffb5f",
+  "composite/22x22/drive-harddisk+system-search": "385b1c9065513c9179006c93cf36cd4fe6f807716d1ba715052118dd224950a9",
+  "composite/22x22/drive-harddisk+view-refresh": "35d906e025a0836483e7286fcb058e772c6379daaac2f7c41b1ae4e5704a4187",
+  "composite/22x22/edit-paste+system-search": "733e2c273b76c889c26938dc01803c26acf7153d7744df3a2e3575a95c691ca4",
+  "composite/22x22/emblem-system+accessories-text-editor": "d7500c877689ec0a2a78ed5ca47e5fb4d94bfea239543c6fef6c943db32a784f",
+  "composite/22x22/folder+view-refresh": "61ac8708b566f65c1143bcada3e4f97c6a3044bf9b977d04f9b0e24c769fd66b",
+  "composite/22x22/image-x-generic+system-search": "54520a95388c9e56d02f0f0c53b553825deef6e843e413bdbda8c5d2f47d2d39",
+  "composite/22x22/input-gaming+media-floppy": "708af7d535238f5fadd0eb8e2fe32e531f52e04796a3f294597453dbdcd0dd48",
+  "composite/22x22/input-keyboard+input-mouse": "7af40b8881acc93d5a88fdae207bc08350d8593d1b8f59af1f082f01c1115646",
+  "composite/22x22/internet-web-browser+preferences-system": "b748a013fbc5915825f333cba8b6d28d8fd480e006cf96e3a1d0d5fd98aa6e08",
+  "composite/22x22/internet-web-browser+system-search": "b451ac2bb1070a6a76775baa6dbf35694f77efee3bee5f4a0f662f2d6395736e",
+  "composite/22x22/media-optical+audio-x-generic": "4f4a38c9e99bc5b695d689a4470f62e5e7a6135340775649ffc04dbb80e4cbcf",
+  "composite/22x22/package-x-generic+system-search": "6d0776f50efc74bae83a3210553e6cedebf7d16953c0d57a84f1861d7ff54a0a",
+  "composite/22x22/preferences-desktop-accessibility+go-next": "571abe85e164bc3fa03a5e564afd9943116cfdb194364356a729f7807b97ae9c",
+  "composite/22x22/preferences-desktop-accessibility+system-search": "7c8e30588daa963ee1da7c47188cf5b78a3bda0bb08846b8ee927b9f57be42ff",
+  "composite/22x22/preferences-desktop-peripherals+x-office-document": "b9447146a9ab9f439eeb85bcea99d7bc6a08b6bed4dd90e88500bebb51959908",
+  "composite/22x22/preferences-system-windows+utilities-system-monitor": "a066b5e6816a73d4684c16854c8d50e399d8139b896cb65ee6de7cd27991318d",
+  "composite/22x22/text-x-generic+preferences-system": "c061834d85fdc61b233ab38bf1fe3cef4936db8a4d3bf9c1aef598926e5b89c5",
+  "composite/22x22/text-x-generic+system-search": "e1d074ac03fb785c225917c719ba3b5f3b522d5fdd50f1dfdd7163d102d59b9e",
+  "composite/22x22/text-x-script+applications-development": "7d7afdc154540f8b6c5943b8de4e802ee12eff365087078243fe0c2f2afb6e84",
+  "composite/22x22/utilities-system-monitor+applications-system": "da0fd5293c99a0d37ceac78011fe79733cdf00b6b550901ab0159ff0246fecc9",
+  "composite/22x22/utilities-terminal+applications-internet": "4f00315d0a37016465d25ab7b2c18a50724b4c99ce440e876af391cb8b186b63",
+  "composite/22x22/utilities-terminal+media-floppy": "3ba85c690ec4150f102a38905c1471e1ea4b682026ae27fd8b55b28ec4bdb82f",
+  "composite/22x22/utilities-terminal+network-wired": "e3e2283b0b531322f5a41757a24b758c7a398fdfa65ef6c5950d1ac1339c366e",
+  "composite/22x22/video-display+applications-graphics": "b1c7c414a21e7ff2f3da28a820d35579d57257754d0391f83727530a20ec80fc",
+  "composite/22x22/video-display+preferences-desktop-theme": "ffa507b86549e19bd4d1edb515c401101d00eb950c3fd5c3b32cacd8eb245427",
+  "composite/22x22/x-office-address-book+network-transmit-receive": "6df9bd15cac79c46b2c5c75803ef3f20b0be39620d8475691631b3765c93d05c",
+  "composite/22x22/x-office-address-book+system-search": "5919bcf21c80d4ca0bb34f5208d94995702264a2406615db5b6c1ed19d181b3c",
+  "composite/22x22/x-office-document+format-text-bold": "642266a760d68debbe2df4c065a150c6969b245156b79da0f4177515777c9118",
+  "composite/32x32/applications-games+emblem-favorite": "faeb713f102e28e105ff4e381e393f62a9b7a87a20a7bb3913654460660eea75",
+  "composite/32x32/applications-games+face-glasses": "126175ab62eef26ae4b630d05a517e3810573ae94a2c822abbdbc1dce305e16e",
+  "composite/32x32/applications-multimedia+media-playback-start": "adc013737c34494774f5787d054bd06e934df94eaa6452ccdaeb32eb530c810d",
+  "composite/32x32/audio-input-microphone+media-record": "8c86347df9320850b01a0d1f17ca078e2088b489fe203d93573c31d0fc83cec4",
+  "composite/32x32/audio-x-generic+audio-volume-high": "36a5fcd0d670c255fbf62297eec5a9a67b012dc6cd1118d3158649497abea64b",
+  "composite/32x32/battery+preferences-system": "3dc7961b042327ea406d1c2ec96510560a753884275583bef4f664d95598a486",
+  "composite/32x32/computer+battery": "424efe88ffbddf25cffdd17bbbcf4e7b54afd1ae68b347f4151c32795ee039dd",
+  "composite/32x32/computer+dialog-information": "617f75be5abdb5fe786fef82203a01eaef90dd7d18853780612ee614ae90f8af",
+  "composite/32x32/computer+network-wired": "aedcae52f227532fb6d88836e0282c3753c1aae669225d1dfcf2d39a48e943f5",
+  "composite/32x32/computer+system-search": "f824a59a62409c326ff1887dc8f77165298551a06e603c50cd0b8179afe4e8fd",
+  "composite/32x32/drive-harddisk+edit-clear": "32ca9c24e90cba27eede62f4e20ed83de001a533c37aa97be0933186fa6eac8c",
+  "composite/32x32/drive-harddisk+emblem-system": "f64350e5f0a6da7fb980341ba166282d128bafc658c7ee359a3cedde98296416",
+  "composite/32x32/drive-harddisk+go-jump": "0aa2d80a07ac9553eef0b0d8e499b1d036554ecd2aa77fa70348bfebc74fb025",
+  "composite/32x32/drive-harddisk+package-x-generic": "28abe7b8d1754c08f3eba79084aa24650c4292763b8beeab2dd06aebb86fa1cb",
+  "composite/32x32/drive-harddisk+preferences-system": "79faee1ad31e7b5266c319825aaa022ae6626a883af6ac92a763d3027c44a401",
+  "composite/32x32/drive-harddisk+system-search": "e32f84e7760df132c9d2c455e935baa8b2a7613c379f59c495b90ffe581f9d1d",
+  "composite/32x32/drive-harddisk+view-refresh": "f57b9c18324be07726c69c2181693917ad733060d88ae4b3a6f2cdd744de33d2",
+  "composite/32x32/edit-paste+system-search": "7cbea3a6e4371b58204b8c40db1bc4b051f6c49eb1f787d4c2d5c2092b1026bf",
+  "composite/32x32/emblem-system+accessories-text-editor": "a29ac14d4e5f96d5dda69d65082d67acd6fe722370f49306083a67800e126958",
+  "composite/32x32/folder+view-refresh": "dbf514d2b681a09f4350714955c8d8046eabaf6ff6db4195a92843188e3754d8",
+  "composite/32x32/image-x-generic+system-search": "5e4bf1f18dc87bb24329f650aeb4e83cdc3aea68100cb3438fbf5019e8010c93",
+  "composite/32x32/input-gaming+media-floppy": "dbdb539a0c27b343c244996e6c31a15c4516679fdc385b395d67ab70d132ef9b",
+  "composite/32x32/input-keyboard+input-mouse": "bdad74dac5027ef0836d70209d2eb908b58ae7af368a2143072fcfee20e20234",
+  "composite/32x32/internet-web-browser+preferences-system": "c7e35c5c89b050c89edee37569cf4bb1832fa255727cb5254a9051828a7e1320",
+  "composite/32x32/internet-web-browser+system-search": "2e2e65bc1752e616f761faa99c61eec74d25ec99cb1217df2f81b9e427e4daad",
+  "composite/32x32/media-optical+audio-x-generic": "c5db84cb522fe20de50548ae25b770f964959f0329c8cf4126facaf047f31cb3",
+  "composite/32x32/package-x-generic+system-search": "29b01f314425bec1591736de06f6a2a3b04243661da65c7bd1f89be323944b54",
+  "composite/32x32/preferences-desktop-accessibility+go-next": "8d44d009fcf8f258f0ea03d61f402afa725ebdc2326299f54a35b7d4cc536ef5",
+  "composite/32x32/preferences-desktop-accessibility+system-search": "da0035641281e5b52b97a59fa8088548e173f80e8ac3eb7fe0e3219f8b5a3847",
+  "composite/32x32/preferences-desktop-peripherals+x-office-document": "000fcb93345713e55c85bd174706a2573d768869484de0d3b05714145669a08b",
+  "composite/32x32/preferences-system-windows+utilities-system-monitor": "a6c4ddee35994a51f6c773675dc30df189dad965f3098158bebb5b0a8cacfc01",
+  "composite/32x32/text-x-generic+preferences-system": "78ae53f12a9cc1fa4fae14c579afba6233c4b06fb536e324fd71f6e1acbbecd8",
+  "composite/32x32/text-x-generic+system-search": "d2b3c1cebb19e5b90ab5cd093663d9d2bb6f28cda193d879bc8c03889ac7339b",
+  "composite/32x32/text-x-script+applications-development": "837e16d75536e3246d3edfd00a21e20f2770b068fbea4f04e39ec26fe77bb1e0",
+  "composite/32x32/utilities-system-monitor+applications-system": "f512752c89f99e30056605a9e5ec5986db28726ce6ad724b1e27f49524c58d0f",
+  "composite/32x32/utilities-terminal+applications-internet": "7bee80c9c7dce715e95ec4124f5821d906c407d19dcf7a589f6699f5a85e8e68",
+  "composite/32x32/utilities-terminal+media-floppy": "192325a2f2be847e697e9c0dbf35f8b718d073a76882dee7c7616d82233b2796",
+  "composite/32x32/utilities-terminal+network-wired": "88ce3b7e517c8711d85d46b3cf69b065f181b09e3853c52a51bec02455ae4b03",
+  "composite/32x32/video-display+applications-graphics": "74f735674b274b04a2bc24454bb8e960e5ad6d07cc198d516d2388a94da19f6c",
+  "composite/32x32/video-display+preferences-desktop-theme": "455c3a3709f1ec8844d823fb332545356da3e761d6104c01f5d07663ae10f115",
+  "composite/32x32/x-office-address-book+network-transmit-receive": "13104ec140e56422eac8ff9021f4a049dd1a9816f268e3c07b91625d942eebbe",
+  "composite/32x32/x-office-address-book+system-search": "f8bcff7635d3d52150083fb4b824e1a941546dc91472b1108fc1deb613021dd4",
+  "composite/32x32/x-office-document+format-text-bold": "78add03f488b468f6583490de4ff345814e19c023d727f7880a9f8cac09c2d6e",
+  "composite/48x48/applications-games+emblem-favorite": "6cca871d553011d6749f8347e3f3773b685dcc0ea214923200d8acba7fb372b7",
+  "composite/48x48/applications-games+face-glasses": "0b28f972a7ad82910aca0fc3491b10c04775b1740300de2b9405c10253789d17",
+  "composite/48x48/applications-multimedia+media-playback-start": "86c354bf30fb949c2647524de27a7300bc90105898386664d798ebdc3e76cdff",
+  "composite/48x48/audio-input-microphone+media-record": "899ac17604a150150cda43a70af64d683fd558d576b75ae0ccff5b302ba9ca2e",
+  "composite/48x48/audio-x-generic+audio-volume-high": "8bf507b93e9c526b9b4d146ab0f7969f0d1e0383e18582d4367fb788720d0212",
+  "composite/48x48/battery+preferences-system": "e716bcefaadd9c219064de19288e7816752a372f80e1cdbff23e11be805904de",
+  "composite/48x48/computer+battery": "eecb60dee6e3603db645ce01e4074ef718d9e748082c598c2766c7416949e28f",
+  "composite/48x48/computer+dialog-information": "e02f674dfe01bf42e9837c41e4ec49782e654f4102f6f7142b9ada20a67b4c63",
+  "composite/48x48/computer+network-wired": "934827da05f2ffc647baea5bb7a4d49d1ae0206f3d53267d2416cabeadbca103",
+  "composite/48x48/computer+system-search": "2a3d4a1e35c88d6c51d5d5ac9bb3271103fc9b76b7ed42950d5eb87275c5a739",
+  "composite/48x48/drive-harddisk+edit-clear": "6459ec5fed58c8db9b3e9b77739d6dd4cbf4a2a88ce930f20ec30e7e5d7168b1",
+  "composite/48x48/drive-harddisk+emblem-system": "f56beaa19602fdb6be5bf586ab867b57ed51d6d6ba8bd9d1a9df7b445a56ef53",
+  "composite/48x48/drive-harddisk+go-jump": "59fe61c3c8abd5f3c116d74b25712fb56d598250c5d1c947303ca767cf18810f",
+  "composite/48x48/drive-harddisk+package-x-generic": "f6d1356f78ecf01f36d026ac9274a3757268c021fa34d4aa65b36ae24a8f279a",
+  "composite/48x48/drive-harddisk+preferences-system": "92f88df07ebd8fe74fec0000d1f51e588412c153724a3f8a4b453d365742369e",
+  "composite/48x48/drive-harddisk+system-search": "949181da95ef9e0bf27720b71bca2a9a9f061fb9ad0a96dfa299651151d7e91a",
+  "composite/48x48/drive-harddisk+view-refresh": "7e1347387a687fed686fcb722d09ea58e33db65a86b87c1a993b752bbfe0308e",
+  "composite/48x48/edit-paste+system-search": "c7ebc793f859de577928c1248bba5cd056338a02a56c05118767b103f5c3bb41",
+  "composite/48x48/emblem-system+accessories-text-editor": "cc4a7d80db7c36cb53997dfb9488e3e679d6d51b3c093d4940cfd7f63b766dea",
+  "composite/48x48/folder+view-refresh": "84364df7a3aba5e2a0bd6616948c883f20d1a48d97980539bc1dd3bd3f026cb1",
+  "composite/48x48/image-x-generic+system-search": "8dda7abda1b95adaf0a31f7d485fb6fb7c3564d89fd75ca8b9b84ca921c9039a",
+  "composite/48x48/input-gaming+media-floppy": "514e4dd2c319f4c9fb7b05c45fb6252b85d621ea4f92491aa51d386130637f0b",
+  "composite/48x48/input-keyboard+input-mouse": "47441478e86cad7a1b3f77708083eb6b41bdf57b8cc431f96f07b318f8198946",
+  "composite/48x48/internet-web-browser+preferences-system": "01e247d165fc66f722b02c7e7c6bc2bde203b093b973dd0134f605d100749bf7",
+  "composite/48x48/internet-web-browser+system-search": "4869eceaa045f960b746cae77d1daac0ef3740f44bbe086d2bddd9467dcfd1bd",
+  "composite/48x48/media-optical+audio-x-generic": "9cd5eec1de28005fb558e5c99d6a8cc3a7cfb6d708e08376efa7a737b52af46a",
+  "composite/48x48/package-x-generic+system-search": "ac32c592372e8aa69f6af78f776536f837561133dc1761759ab53e56f13b8831",
+  "composite/48x48/preferences-desktop-accessibility+go-next": "7b6eee16563d467d2f0e3d442b9a8d3f85c1395abc9d56080524687b04b56714",
+  "composite/48x48/preferences-desktop-accessibility+system-search": "2d75b851c75787a7121a360233c5c846d2d1dd32690e39199f68d0703305f1bf",
+  "composite/48x48/preferences-desktop-peripherals+x-office-document": "fe901e4c05ff36aae19dbca3acd8399db596862b831c31e0570daf17d51788a4",
+  "composite/48x48/preferences-system-windows+utilities-system-monitor": "9f4173be203a012f2ec895edd4ae07b86ee5f1929b5c459e7f890ffd90388274",
+  "composite/48x48/text-x-generic+preferences-system": "7693774a6e374c37a80c50ccf2bf97b5b28602b882294ef0d99cc029c02b4c85",
+  "composite/48x48/text-x-generic+system-search": "480cfbb11f85a55a02d01654c784d6c9b33c46c244c2d58ac15b5008573fc616",
+  "composite/48x48/text-x-script+applications-development": "78b2279647d4abc43737dff9e61a536e1b19a401e51f04c88bf6dcdb6b0aeb01",
+  "composite/48x48/utilities-system-monitor+applications-system": "a42a7e9a13dfec3ef3eaa736f322f2f130a6c7e69e5f8df9ad6fc5ac8a1df1a5",
+  "composite/48x48/utilities-terminal+applications-internet": "d61c5918291107caec60602abb1712478c9b08a9ddededeb0f5442aee15af82c",
+  "composite/48x48/utilities-terminal+media-floppy": "b8a7b60eb6dc4524675cde0c1cd8ab649fe9852e371e015425f70949e68d42f9",
+  "composite/48x48/utilities-terminal+network-wired": "2058a8423ba890fc913b302ea1e6719a2ec460131376c6f9c1b621ec0a87bff1",
+  "composite/48x48/video-display+applications-graphics": "a130c92aefddd1bfd1edaa7050d24263010d709ac4a3d95ff498a0f1a6e4e854",
+  "composite/48x48/video-display+preferences-desktop-theme": "9adaf9863c54988452fac71ca3dfe172c60a6556141afc1ff6337c11a9df7045",
+  "composite/48x48/x-office-address-book+network-transmit-receive": "0432db24bb650ac0b0f86ee47932b98b958d8f00cce904c393cd6c9ad3792fa6",
+  "composite/48x48/x-office-address-book+system-search": "bcc9d039f97a670382981ade2ccb1a3060901a478dff8ac91c19836632301c1b",
+  "composite/48x48/x-office-document+format-text-bold": "6519b315164cf93ef8523c119905a20d57b460fc91225071c5c82073da576dd4",
   "haiku-icons-master/png/16x16/App_Clock.png": "bcec43f50434d0c071dcf47279d36784baee3d4e218a45accec1a6a6434a6b4d",
-  "haiku-icons-master/png/16x16/App_Pulse.png": "fc560964597bffe2b18b5c2c5c023a5a0ad7f303dd425e6329704034262f7e9f",
-  "haiku-icons-master/png/16x16/App_ResourceEdit.png": "9d52ca69da2eed3c79d58ac3bec79af9ac78009adba880ea664f9321f8f870df",
-  "haiku-icons-master/png/16x16/App_SerialConnect.png": "5f9841dfc42bdd59c3905f86c203233df375113b1b6779912daf7bad35570727",
   "haiku-icons-master/png/16x16/Misc_Bomb.png": "15d07f7ce103d00504023e8552460ab4da061e295fbdf383854d8da8d9ddb7a8",
-  "haiku-icons-master/png/16x16/Prefs_Devices.png": "120a49e76aa362786b32e3b378b46a1d990b6779bb20ef2cd49e20f797a7ce4c",
-  "haiku-icons-master/png/16x16/Server_Syslog.png": "cebba996d8b57232424d7ee8ca954b7002e747e24efbdf6efc36037a2b08733a",
-  "haiku-icons-master/png/32x32/App_Chart.png": "4c57f2abb930174e6982295bc81738733b4952785517805ed5249dfd49394f0f",
   "haiku-icons-master/png/32x32/App_Clock.png": "9c1f2ae9379e99bea36cd8a3e2262db117c63bafa2eb8cde253765ba9d4b2068",
-  "haiku-icons-master/png/32x32/App_Pulse.png": "b246b3c6cae57c7d18c647f765b5f453522f98f0d7378152f34807704d017c4f",
-  "haiku-icons-master/png/32x32/App_ResourceEdit.png": "a7a126173c1da16602ed2fb693581883db8c1f8dea3b70f34ee74a9410eb885b",
-  "haiku-icons-master/png/32x32/App_SerialConnect.png": "f82ed50d5b4feffc4796da1ff5d0216f9ee00f47d622f958546c409b316da16d",
   "haiku-icons-master/png/32x32/Misc_Bomb.png": "384b62dc5709aba4ae1b3a4a16f957e07dfeb7ebb8e1e71150d606ae269dc875",
-  "haiku-icons-master/png/32x32/Prefs_Devices.png": "9b7447606b2f8f0c3ada86ecafc026514c3a70c52000811d120168a051fb4951",
-  "haiku-icons-master/png/32x32/Server_Syslog.png": "8ebd30e927ff6428ad263833ecb1d77a002e4c3730fe53f7b878ad6742c91170",
-  "haiku-icons-master/png/64x64/App_Chart.png": "8d338331e836d67024fa4f09bb2e085d0709b8d1c0d6a7cb237022e4712054b8",
   "haiku-icons-master/png/64x64/App_Clock.png": "5834936ee0050b3b560c804dfbe6050954458a7b05a259beaa7e9233f3c232e2",
-  "haiku-icons-master/png/64x64/App_Pulse.png": "edceb66d96eab1d598189fa244f2312ccbdc38285b4df0dfc8639385d145d536",
-  "haiku-icons-master/png/64x64/App_ResourceEdit.png": "fd88d92a8a7ebbbba99aeacc2c9cffaa510fad89e8399b8616cca69bd946899f",
-  "haiku-icons-master/png/64x64/App_SerialConnect.png": "1cd1f694705d3d7e52ffdfe2d9b2c4924910077d7d2a649da55d960a92272356",
-  "haiku-icons-master/png/64x64/Misc_Bomb.png": "6f95507623fce6032e0b1bd0b39662a943fb5adc4a51c74127d8e470591e9996",
-  "haiku-icons-master/png/64x64/Prefs_Devices.png": "2de8307d32036edc4ed0653628948ff215e96f368f4cc3a3e21cd33aa27b23f3",
-  "haiku-icons-master/png/64x64/Server_Syslog.png": "947a7d888e157da0b33757bea644dcfe26e0dbe110bbbf4f4a156b5a80dc0c69"
+  "haiku-icons-master/png/64x64/Misc_Bomb.png": "6f95507623fce6032e0b1bd0b39662a943fb5adc4a51c74127d8e470591e9996"
  },
- "names": 254,
+ "names": 291,
  "notice_sha256": "161ce46a324c8eb7e7281fa75ddfc19e646ae1996681fdc005a7aec6f8420dfc",
- "qoi_images": 770,
+ "qoi_images": 918,
  "scaled_images": 246,
  "sizes": [
   16,
@@ -686,22 +840,193 @@
   32,
   48
  ],
- "store_bytes": 794042,
- "store_sha256": "659235247da27ebbaa34fdd187aa045b494ede7efa035cbbcc1675a8d84905d9",
+ "store_bytes": 1085335,
+ "store_sha256": "016748c3319e7429adf2ac52c4cd1d275c5dc811ffb2cfd32f076b71664cc257",
  "supplements": {
   "Haiku": {
    "archive_sha256": "e956e60f84c12bd1d946a68c4df6f49c49ab7329365390c434e6dbbdb9a560b5",
    "icons": {
     "haiku-clock": "App_Clock",
-    "haiku-log-viewer": "Server_Syslog",
-    "haiku-mines": "Misc_Bomb",
-    "haiku-registry": "App_ResourceEdit",
-    "haiku-resource-meter": "App_Chart",
-    "haiku-serial": "App_SerialConnect",
-    "haiku-system-info": "Prefs_Devices",
-    "haiku-system-monitor": "App_Pulse"
+    "haiku-mines": "Misc_Bomb"
    },
    "license": "MIT"
+  },
+  "Tango composites": {
+   "icons": {
+    "tango-accessibility-wizard": [
+     "preferences-desktop-accessibility",
+     "go-next"
+    ],
+    "tango-backup": [
+     "drive-harddisk",
+     "package-x-generic"
+    ],
+    "tango-briefcase": [
+     "folder",
+     "view-refresh"
+    ],
+    "tango-c-compiler": [
+     "text-x-script",
+     "applications-development"
+    ],
+    "tango-cd-player": [
+     "media-optical",
+     "audio-x-generic"
+    ],
+    "tango-clipboard-viewer": [
+     "edit-paste",
+     "system-search"
+    ],
+    "tango-defragmenter": [
+     "drive-harddisk",
+     "view-refresh"
+    ],
+    "tango-direct-cable": [
+     "computer",
+     "network-wired"
+    ],
+    "tango-disk-cleanup": [
+     "drive-harddisk",
+     "edit-clear"
+    ],
+    "tango-disk-maintenance": [
+     "drive-harddisk",
+     "emblem-system"
+    ],
+    "tango-disk-management": [
+     "drive-harddisk",
+     "preferences-system"
+    ],
+    "tango-dos-game": [
+     "input-gaming",
+     "media-floppy"
+    ],
+    "tango-dos-prompt": [
+     "utilities-terminal",
+     "media-floppy"
+    ],
+    "tango-drive-converter": [
+     "drive-harddisk",
+     "go-jump"
+    ],
+    "tango-find-computer": [
+     "computer",
+     "system-search"
+    ],
+    "tango-find-internet": [
+     "internet-web-browser",
+     "system-search"
+    ],
+    "tango-find-people": [
+     "x-office-address-book",
+     "system-search"
+    ],
+    "tango-freecell": [
+     "applications-games",
+     "face-glasses"
+    ],
+    "tango-graphics-demo": [
+     "video-display",
+     "applications-graphics"
+    ],
+    "tango-hardware-report": [
+     "preferences-desktop-peripherals",
+     "x-office-document"
+    ],
+    "tango-hearts": [
+     "applications-games",
+     "emblem-favorite"
+    ],
+    "tango-image-viewer": [
+     "image-x-generic",
+     "system-search"
+    ],
+    "tango-input-demo": [
+     "input-keyboard",
+     "input-mouse"
+    ],
+    "tango-internet-options": [
+     "internet-web-browser",
+     "preferences-system"
+    ],
+    "tango-library-test": [
+     "package-x-generic",
+     "system-search"
+    ],
+    "tango-log-viewer": [
+     "text-x-generic",
+     "system-search"
+    ],
+    "tango-magnifier": [
+     "preferences-desktop-accessibility",
+     "system-search"
+    ],
+    "tango-media-player": [
+     "applications-multimedia",
+     "media-playback-start"
+    ],
+    "tango-music-player": [
+     "audio-x-generic",
+     "audio-volume-high"
+    ],
+    "tango-phone-dialer": [
+     "x-office-address-book",
+     "network-transmit-receive"
+    ],
+    "tango-power-management": [
+     "battery",
+     "preferences-system"
+    ],
+    "tango-registry-editor": [
+     "emblem-system",
+     "accessories-text-editor"
+    ],
+    "tango-resource-meter": [
+     "computer",
+     "battery"
+    ],
+    "tango-scandisk": [
+     "drive-harddisk",
+     "system-search"
+    ],
+    "tango-serial-terminal": [
+     "utilities-terminal",
+     "network-wired"
+    ],
+    "tango-sound-recorder": [
+     "audio-input-microphone",
+     "media-record"
+    ],
+    "tango-system-configuration": [
+     "text-x-generic",
+     "preferences-system"
+    ],
+    "tango-system-information": [
+     "computer",
+     "dialog-information"
+    ],
+    "tango-system-monitor": [
+     "utilities-system-monitor",
+     "applications-system"
+    ],
+    "tango-task-manager": [
+     "preferences-system-windows",
+     "utilities-system-monitor"
+    ],
+    "tango-telnet": [
+     "utilities-terminal",
+     "applications-internet"
+    ],
+    "tango-visual-effects": [
+     "video-display",
+     "preferences-desktop-theme"
+    ],
+    "tango-wordpad": [
+     "x-office-document",
+     "format-text-bold"
+    ]
+   },
+   "license": "Public Domain"
   }
  }
 }

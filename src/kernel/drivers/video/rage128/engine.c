@@ -120,9 +120,18 @@ static int idle(struct r128_engine *s)
     if (!e && (!s->quarantined || s->cursor_hidden)) s->cpu_safe=true;
     return e;
 }
+int r128_engine_idle_2d(struct r128_engine *s)
+{
+    if(!s || !valid(s))return -ENODEV;
+    return idle(s);
+}
 static int sync_engine(void *ctx)
 {
     struct r128_engine *s=ctx;
+    if(s->dma_idle) {
+        int e=s->dma_idle(s->dma_context);
+        if(e){s->cpu_safe=false;return fault(s,e,"cce_idle_timeout");}
+    }
     if (!s->touched) return s->cpu_safe ? 0 : -EIO;
     /* A completed quarantine proof stays cached. A still unsafe guard may
      * only allow CPU access after another bounded idle/disable proof. */
@@ -303,6 +312,32 @@ static int cursor_move(void *ctx, int32_t x, int32_t y)
         return fault(s,-EIO,"cursor_move_failed");
     return 0;
 }
+/* fx-deskaccel: accel_ops.wait_vblank, xf86-video-r128 6.12.1 r128_driver.c
+ * R128WaitForVerticalSync: acknowledge GEN_INT_STATUS VSYNC, then poll until
+ * the CRTC sets it again (the start of the next vertical sync). Upstream falls
+ * out silently after R128_TIMEOUT reads; so does this wait, also after
+ * R128_VBLANK_US. A lost register file quarantines as every engine access. */
+static int wait_vblank(void *ctx)
+{
+    struct r128_engine *s=ctx;
+    if (!s->active || s->quarantined) return -EOPNOTSUPP;
+    if (!valid(s)) return fault(s,-EIO,"stale_mode");
+    wr(s,R128_GEN_INT_STATUS,R128_VSYNC_INT_AK);
+    uint64_t start=s->io.now(s->io.ctx), slice=start;
+    for (unsigned i=0;i<R128_TIMEOUT;i++) {
+        uint32_t v=rd(s,R128_GEN_INT_STATUS);
+        if (v==UINT32_MAX || !valid(s)) return fault(s,-EIO,"vblank_read_failed");
+        if (v&R128_VSYNC_INT) return 0;
+        uint64_t now=s->io.now(s->io.ctx);
+        if (now-start>=R128_VBLANK_US) break;
+        if (s->pause && now-slice>=1000) {
+            int e=s->pause(s->pause_arg);
+            if (e) return e;
+            slice=s->io.now(s->io.ctx);
+        }
+    }
+    return 0;
+}
 static int stop(void *ctx)
 {
     struct r128_engine *s=ctx;
@@ -311,6 +346,52 @@ static int stop(void *ctx)
     if (!hide(s)) return fault(s,-EIO,"cursor_disable_failed");
     int e=sync_engine(s);
     if (!e) s->cursor_loaded=false;
+    return e;
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10): accel_ops.
+ * panic_home without flip. A Mesa client's DRI1 module may have the CRTC on
+ * the client's planes (Linux r128_cce_flip); the panic screen is drawn at
+ * row 0. Interrupts off, no lock, no wait: the CCE's microengine is stopped
+ * first as Linux r128_do_cce_stop does (PM4_MICRO_CNTL 0, PM4_BUFFER_CNTL
+ * NONPM4|NOUPDATE: r128_cce.c 249-256), so no queued flip moves the scanout
+ * again, then the scanout r128_engine_init qualified: CRTC_OFFSET_CNTL 0
+ * (no flip latch) and CRTC_OFFSET 0. The 2D owner never runs the CCE.
+ * Shared with the DDX owner (ddx.c, fx-xddxinteg round 2): its attached
+ * scanout is also CRTC_OFFSET 0 with no flip latch (r128_port_attach). */
+#define R128_PANIC_PM4_MICRO_CNTL 0x07fcu
+#define R128_PANIC_PM4_NOUPDATE (1u<<27)
+void r128_engine_panic_home(void *ctx)
+{
+    struct r128_engine *s=ctx;
+    if (!s->io.write) return;
+    wr(s,R128_PANIC_PM4_MICRO_CNTL,0);
+    wr(s,R128_PM4_BUFFER_CNTL,R128_PANIC_PM4_NOUPDATE);
+    wr(s,R128_CRTC_OFFSET_CNTL,0);
+    wr(s,R128_CRTC_OFFSET,0);
+}
+/* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.11, L.7.3 P2):
+ * accel_ops.power, presenter held by fbdev's power transaction. suspend:
+ * the 2D engine idle, then the Mesa owner keeps its client
+ * (r128_mesa_owner_power(false): the DDX's CCE stop; 0 without a client,
+ * -EBUSY for a page-flipping one). resume, after the firmware restored the
+ * same mode: r128_engine_init again on the same framebuffer and register
+ * window (its read-only scanout proof of the restored CRTC, the 2D defaults,
+ * the cursor hidden for the desktop to set again), then the owner's
+ * r128_mesa_owner_power(true) (the module's R128_INIT steps). */
+extern int r128_mesa_owner_power(bool) __attribute__((weak));
+static int power(void *ctx, bool resume)
+{
+    struct r128_engine *s=ctx;
+    if (s->quarantined || !s->active) return -ENODEV;
+    if (!resume) {
+        int e=sync_engine(s);
+        if (e) return e;
+        return r128_mesa_owner_power ? r128_mesa_owner_power(false) : 0;
+    }
+    struct fb_device fb=s->fb;
+    s->cursor_loaded=false;
+    int e=r128_engine_init(s,&fb,s->io,s->cursor,s->cursor_offset);
+    if (!e && r128_mesa_owner_power) e=r128_mesa_owner_power(true);
     return e;
 }
 static unsigned caps(void *ctx)
@@ -332,7 +413,8 @@ int r128_engine_init(struct r128_engine *s, const struct fb_device *d, struct r1
     s->io=io; s->fb=*d; s->cursor=cursor; s->cursor_offset=cursor_offset;
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.copy_rect=copy,.fill_rect=fill,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop,.capabilities=caps,.cpu_ready=cpu_ready,.set_pause=set_pause,.panic_home=r128_engine_panic_home,.power=power,
+        .wait_vblank=wait_vblank};
     s->reason="unsupported_scanout";
     /* Read-only scanout proof. Nonzero offsets/tiling and CRTC2 ownership
      * require a separate mode-provider contract. VBE mode setting stays intact. */

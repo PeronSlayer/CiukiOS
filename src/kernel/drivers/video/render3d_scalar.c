@@ -161,6 +161,101 @@ static uint32_t blend(uint32_t src,uint32_t dst,const struct render3d_state *s)
     }
     return out;
 }
+int render3d_scalar_probe_pixel(const struct render3d_request *q,struct render3d_resource *const r[R3D_REFS],
+    unsigned x,unsigned y,const int32_t delta[2][3],uint32_t *color,uint32_t *depth)
+{
+    /* The oracle models ARGB8888 colour and D16 only: RGB565, D24/S8 and
+     * stencil requests take the refactored slice path, never this helper. */
+    if (!q || !r || !r[0] || !r[1] || !delta || !color || !depth || q->count!=3 ||
+        r[0]->kind!=R3D_COLOR || r[1]->kind!=R3D_D16 || (q->flags&(R3D_STENCIL_TEST|R3D_CLEAR_STENCIL)) ||
+        (q->flags&(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH))!=(R3D_CLEAR_COLOR|R3D_CLEAR_DEPTH) ||
+        r[0]->width>1024 || r[0]->height>1024 || x>=r[0]->width || y>=r[0]->height) return -EINVAL;
+    struct render3d_vertex v[3]; unsigned indices[3]={0,1,2};
+    for (unsigned i=0;i<3;i++) {
+        v[i]=q->vertices[i];
+        if ((v[i].x&32767) || (v[i].y&32767) || v[i].x<0 || v[i].y<0 ||
+            v[i].x>1024*65536 || v[i].y>1024*65536) return -EOPNOTSUPP;
+        if (v[i].z>65535 || v[i].rhw<256 || v[i].rhw>16777216 ||
+            v[i].u < -16*65536 || v[i].u>16*65536 || v[i].v < -16*65536 || v[i].v>16*65536 ||
+            q->uv1[i][0] < -16*65536 || q->uv1[i][0]>16*65536 ||
+            q->uv1[i][1] < -16*65536 || q->uv1[i][1]>16*65536) return -EINVAL;
+        v[i].x/=32768;v[i].y/=32768;
+    }
+    int64_t area=edge(v,v+1,v[2].x,v[2].y);
+    *color=q->clear_color;*depth=q->clear_depth;
+    if (!area) return 0;
+    if (area<0) { struct render3d_vertex swap=v[1];v[1]=v[2];v[2]=swap;indices[1]=2;indices[2]=1;area=-area; }
+    int64_t w[3];
+    for (unsigned i=0;i<3;i++) {
+        w[i]=edge(v+(i+1)%3,v+(i+2)%3,2*x+1,2*y+1);
+        if (w[i]<0 || (!w[i] && !top_left(v+(i+1)%3,v+(i+2)%3))) return 0;
+    }
+    /* Area <= 2^22, W <= 2^24: coordinate()'s split products and scaled
+     * remainders still fit int64, including the one-pixel neighbours. */
+    uint32_t z=(uint32_t)(((uint64_t)v[0].z*w[0]+(uint64_t)v[1].z*w[1]+(uint64_t)v[2].z*w[2]+area/2)/area);
+    if ((q->flags&R3D_DEPTH_TEST) && !compare(z,q->clear_depth,q->state.depth_func)) return 0;
+    uint32_t shaded=q->flat_color[0];
+    if (!q->state.flat) {
+        shaded=0;
+        for (unsigned shift=0;shift<32;shift+=8) {
+            uint64_t sum=0;
+            for (unsigned i=0;i<3;i++) sum+=((v[i].color>>shift)&255)*(uint64_t)w[i];
+            shaded|=(uint32_t)((sum+area/2)/area)<<shift;
+        }
+    }
+    for (unsigned stage=0;stage<2;stage++) if (q->flags&(stage ? R3D_TEXTURE1 : R3D_TEXTURED)) {
+        const struct render3d_resource *t=r[stage ? 4 : 2];
+        const struct render3d_sampler *s=&q->state.sampler[stage];
+        if (!t || !t->shadow || !t->width || !t->height || t->width>512 || t->height>512 ||
+            (t->width&(t->width-1)) || (t->height&(t->height-1)) || !t->levels || t->levels>10 ||
+            t->format>R3D_A8 ||
+            delta[stage][0]<-(int32_t)(4096/t->width) || delta[stage][0]>(int32_t)(4096/t->width) ||
+            delta[stage][1]<-(int32_t)(4096/t->height) || delta[stage][1]>(int32_t)(4096/t->height) ||
+            delta[stage][2]<-16 || delta[stage][2]>16) return -EINVAL;
+        unsigned largest=t->width>t->height ? t->width : t->height;
+        if (t->levels>32u-(unsigned)__builtin_clz(largest)) return -EINVAL;
+        for (unsigned level=0;level<t->levels;level++) {
+            unsigned tw=t->width>>level,th=t->height>>level;
+            if (!tw) tw=1;
+            if (!th) th=1;
+            if ((t->level_offset[level]&3) || t->level_offset[level]>t->bytes ||
+                tw*th*4>t->bytes-t->level_offset[level]) return -EINVAL;
+        }
+        int32_t uv[2];uint32_t rho=0;
+        for (unsigned axis=0;axis<2;axis++) {
+            int32_t attr[3];
+            for (unsigned i=0;i<3;i++) attr[i]=stage ? q->uv1[indices[i]][axis] : axis ? v[i].v : v[i].u;
+            uv[axis]=coordinate(v,attr,w);
+            if (s->filter>=R3D_NEAREST_MIP) for (unsigned direction=0;direction<2;direction++) {
+                int64_t neighbour[3];
+                for (unsigned i=0;i<3;i++) neighbour[i]=w[i]+2*(direction ?
+                    v[(i+2)%3].x-v[(i+1)%3].x : v[(i+1)%3].y-v[(i+2)%3].y);
+                int64_t diff=(int64_t)coordinate(v,attr,neighbour)-uv[axis];
+                uint32_t footprint=(uint32_t)(diff<0 ? -diff : diff)*(axis ? t->height : t->width);
+                if (footprint>rho) rho=footprint;
+            }
+        }
+        int l=s->filter>=R3D_NEAREST_MIP ? (int)lod(rho,t->levels)+delta[stage][2] : 0;
+        if (l<0) l=0;
+        if (l>(int)(t->levels-1)*256) l=(int)(t->levels-1)*256;
+        unsigned level=s->filter==R3D_TRILINEAR ? (unsigned)l/256 : ((unsigned)l+128)/256;
+        bool linear=s->filter==R3D_BILINEAR || s->filter==R3D_BILINEAR_MIP || s->filter==R3D_TRILINEAR;
+        uint32_t tex=sample_level(t,s,level,uv[0]+delta[stage][0],uv[1]+delta[stage][1],linear);
+        if (s->filter==R3D_TRILINEAR && level+1<t->levels)
+            tex=mix(tex,sample_level(t,s,level+1,uv[0]+delta[stage][0],uv[1]+delta[stage][1],true),(unsigned)l&255);
+        shaded=combine(shaded,tex,s->combine,t->format);
+    }
+    if (q->state.alpha_test && !compare(shaded>>24,q->state.alpha_ref,q->state.alpha_func)) return 0;
+    *color=blend(shaded,q->clear_color,&q->state);
+    if (q->flags&R3D_DEPTH_WRITE) *depth=z;
+    return 0;
+}
+/* fx-q3-savage: the wire v4 scissor rectangle (target pixels, top-left). */
+static bool scissored(const struct render3d_request *q, unsigned x, unsigned y)
+{
+    const struct ciuki_r3d_scissor *b=&q->scissor;
+    return (q->flags&R3D_SCISSOR) && (x<b->x || y<b->y || x-b->x>=b->width || y-b->y>=b->height);
+}
 static void triangle(const struct render3d_request *q, struct render3d_resource *const r[R3D_REFS],
                      struct render3d_job *j, const struct render3d_host *host, uint64_t start, bool sampled)
 {
@@ -187,6 +282,7 @@ static void triangle(const struct render3d_request *q, struct render3d_resource 
         if (sampled && x>left && !(x%64) && host && host->now_us(host->ctx)-start>=1000) {
             j->row=y; j->column=x; return;
         }
+        if (scissored(q,x,y)) continue;
         int64_t px=((int64_t)x<<16)+32768, py=((int64_t)y<<16)+32768;
         int64_t a=edge(&v[1],&v[2],px,py), b=edge(&v[2],&v[0],px,py), c=edge(&v[0],&v[1],px,py);
         if (a<0 || b<0 || c<0 || (!a && !top_left(&v[1],&v[2])) ||
@@ -274,6 +370,7 @@ static int scalar_slice(const struct render3d_request *q, struct render3d_resour
               if (sampled && y%16 && y!=r[0]->height-1) continue;
               if (y>j->row && host && host->now_us(host->ctx)-start>=1000) { end=y; break; }
               for (unsigned x=0;x<r[0]->width;x++) {
+                if (scissored(q,x,y)) continue;
                 if (q->flags&R3D_CLEAR_COLOR) ((uint32_t *)r[0]->shadow)[y*r[0]->width+x]=
                     r[0]->kind==R3D_COLOR565 ? render3d_expand565(render3d_pack565(q->clear_color)) : q->clear_color;
                 if (r[1] && r[1]->kind==R3D_D24S8) {

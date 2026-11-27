@@ -27,9 +27,11 @@ from pathlib import Path
 import re
 import subprocess
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/policy-coverage'
+FAT = OUT / 'fat'   # fx-redssys: a private set; fake.c writes the images in place
 SAN = ['-fsanitize=address,undefined', '-fno-sanitize-recover=all']
 WARN = ['-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror']
 
@@ -48,6 +50,18 @@ def run(cmd, env, timeout=300):
 
 class PolicyCensusTests(unittest.TestCase):
     """Source-derived census; no compilation."""
+
+    def test_vfs_selector_names_are_complete(self):
+        """Underscores/digits must not turn a new selector into a mapped prefix."""
+        c = census_module()
+        header = ('enum policy_access { POLICY_READ=1u, POLICY_TEST_2=2u };\n'
+                  'enum policy_kind { POLICY_PUBLIC, POLICY_LEGACY_BIN, POLICY_TEST_2, POLICY_DENY };\n')
+        with mock.patch.object(c, '_read', return_value=header):
+            access, kinds = c.vfs(ROOT)
+        self.assertEqual(access, ['POLICY_READ', 'POLICY_TEST_2'])
+        self.assertEqual(kinds, ['POLICY_PUBLIC', 'POLICY_LEGACY_BIN', 'POLICY_TEST_2', 'POLICY_DENY'])
+        problems = c.check(ROOT, {'vfs-access': access, 'vfs-kind': kinds})
+        self.assertIn('vfs-kind: POLICY_TEST_2 has no policy/test mapping', problems)
 
     def test_every_selector_has_one_mapping(self):
         c = census_module()
@@ -75,6 +89,25 @@ class PolicyCensusTests(unittest.TestCase):
         c.MAP['call99']['CIUKI_RECOVERY_SETTING'] = (saved[0], 'tests/host/security/system_services_test.c::no such marker')
         self.assertTrue(any('does not contain "no such marker"' in p for p in c.check(ROOT, c.derive(ROOT))))
 
+    def test_unknown_probes_stay_unassigned(self):
+        """fx-census: an H13 "unknown selector" probe that a lane later assigns is reported.
+
+        The H13 harness probed call 99 op 13, SETTING 9 and 6 and call 101 op 15 as unknown after
+        CIUKI_RECOVERY_UPDATE, DOS_BOOT, IPX_FRAME and SERVICE_LISTEN took those numbers; the
+        requests then reached served handlers and passed only through their own validation."""
+        c = census_module()
+        self.assertEqual(c.check_unknown_probes(ROOT), [])
+        stale = ('static const uint32_t unknown_nr[] = {6, 96};\n'
+                 'static const uint32_t unknown_101[] = {15};\n'
+                 'static const uint32_t unknown_99[] = {13};\n'
+                 'CHECK(setting(&admin,9,"x",1)==-EINVAL); job(&admin, 1, 0);\n'
+                 'call(CIUKI_SYS_DEVCTL, (uint32_t)fd, 0x4d01u, USER2, 16, 0);\n')
+        problems = c.check_unknown_probes(ROOT, stale)
+        for family, value in (('unknown_nr', 0x60), ('unknown_101', 0xf), ('unknown_99', 0xd), ('setting', 0x9),
+                              ('job', 0x1), ('devctl', 0x4d01)):
+            self.assertIn(f'{c.PROBES}: {family} probe {value:#x} is a served selector, not an unknown one', problems)
+        self.assertEqual(len(problems), 6, problems)   # reserved syscall 6 is a valid probe
+
 
 class PolicyAdversarialTests(unittest.TestCase):
     """Production frontends; Standard user and Guest attempts are refused."""
@@ -85,11 +118,12 @@ class PolicyAdversarialTests(unittest.TestCase):
 
     def test_native_frontend_and_bounded_cost(self):
         """Native syscalls, call 99 and call 101 on the FAT/VFS/policy/OWNER stack (the H16 fixture)."""
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=self.env)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=self.env)
         owner = [f'src/kernel/fs/{n}.c' for n in ('owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots',
                                                    'owner_vfs', 'security_policy', 'security_path', 'sysvc', 'sysvc_drivers',
                                                    'sysvc_jobs')]
         sources = ['tests/host/security/system_services_test.c', 'tests/host/proc/signal_legacy.c',
+                   'tests/host/security/component_sfc_check.c', 'apps/sysrecovery/sfc.c', 'tests/host/security/update_stubs.c',
                    'tests/host/proc/media_legacy.c', 'tests/host/proc/desktop_legacy.c',
                    'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
                    'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
@@ -97,11 +131,12 @@ class PolicyAdversarialTests(unittest.TestCase):
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'src/kernel/net/ipx_config.c', 'src/kernel/ndis/package.c', 'src/kernel/lib/tzrule.c', *owner]
         program = OUT / 'native'
-        subprocess.run(['clang', *WARN, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
+        subprocess.run(['clang', *WARN, '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
+                        '-Wl,--no-relax',  # retain GOT accesses in this large sanitized host fixture
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env)
-        r = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img')], self.env)
+        r = run([str(program), str(FAT / 'fat32.img'), str(FAT / 'fat16.img')], self.env)
         lines = [l for l in r.stdout.splitlines() if l.startswith('H13')]
         print('\n'.join(lines))
         self.assertEqual(r.returncode, 0, r.stdout[-6000:] + r.stderr[-6000:])
@@ -139,7 +174,7 @@ class PolicyAdversarialTests(unittest.TestCase):
 
     def test_dos_vm_frontend(self):
         """The DOS VM frontend: production DFV2 redirector over the shared policy (the H06 fixture)."""
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, env=self.env,
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(FAT)], check=True, env=self.env,
                        capture_output=True)
         owner = [f'src/kernel/fs/{n}.c' for n in ('owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots',
                                                    'security_policy')]
@@ -154,11 +189,11 @@ class PolicyAdversarialTests(unittest.TestCase):
                    'src/kernel/probes/f2_probes_files.c', 'src/kernel/lib/sha256.c',
                    'src/kernel/fs/owner_vfs.c', 'src/kernel/fs/security_path.c', *owner, *dos]
         program = OUT / 'dos'
-        subprocess.run(['clang', *WARN, '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
+        subprocess.run(['clang', *WARN, '-Wno-macro-redefined', '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', *SAN,
                         '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L', '-DCIUKI_POLICY_COVERAGE', '-pthread',
                         '-I', str(ROOT / 'src/kernel/include'), '-I', str(ROOT / 'src/kernel/fs'),
                         *[str(ROOT / s) for s in sources], '-o', str(program)], check=True, env=self.env, cwd=ROOT)
-        r = run([str(program), str(ROOT / 'build/host/fs/fat32.img'), str(ROOT / 'build/host/fs/fat16.img')], self.env)
+        r = run([str(program), str(FAT / 'fat32.img'), str(FAT / 'fat16.img')], self.env)
         print('\n'.join(l for l in r.stdout.splitlines() if l.startswith('H13')))
         self.assertEqual(r.returncode, 0, r.stdout[-6000:] + r.stderr[-6000:])
         self.assertIn('H13 dos:', r.stdout)
@@ -183,7 +218,7 @@ class PolicyAdversarialTests(unittest.TestCase):
         sources = ['tests/host/security/accounts_test.c', 'tests/host/security/fake.c', 'tests/host/security/round2_test.c',
                    *[f'apps/accounts/{n}.c' for n in ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service',
                                                       'migration', 'persist', 'results', 'auth', 'enrollment', 'manifest',
-                                                      'checkpoint', 'logon')],
+                                                      'checkpoint', 'logon', 'recovery')],
                    'apps/desktop/users.c', 'src/kernel/lib/sha256.c']
         program = OUT / 'accounts'
         subprocess.run(['clang', '-std=c17', '-D_POSIX_C_SOURCE=200809L', '-O1', '-g', '-Wall', '-Wextra', '-Werror',

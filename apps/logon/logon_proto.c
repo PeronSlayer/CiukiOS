@@ -4,6 +4,7 @@
  * canonical zero; unknown values fail EINVAL.
  */
 #include "logon_proto.h"
+#include "../accounts/account_rules.h"
 #include <ciuki/abi.h>
 #include <errno.h>
 #include <string.h>
@@ -26,34 +27,20 @@ void lgn_wipe(void *p, size_t n)
     volatile uint8_t *b=p;
     while (n--) *b++=0;
 }
-int lgn_name_syntax(const char *s)
-{
-    if (!s || !s[0]) return 0;
-    for (unsigned i=0;i<32;i++) {
-        unsigned c=(unsigned char)s[i];
-        if (!c) return 1;
-        if (!((c>='a' && c<='z') || (c>='A' && c<='Z') || (c>='0' && c<='9') || c=='_' || c=='-')) return 0;
-    }
-    return 0;
-}
-int lgn_secret_syntax(const char *s)
-{
-    if (!s) return 0;
-    for (unsigned i=0;i<64;i++) {
-        unsigned c=(unsigned char)s[i];
-        if (!c) return 1;
-        if (c<0x20 || c>0x7e) return 0;
-    }
-    return 0;
-}
+/* fx-accounts2: one rule with the account service (account_rules.h). */
+int lgn_name_syntax(const char *s) { return acct_rule_name_stored(s); }
+int lgn_new_name_syntax(const char *s) { return acct_rule_name_new(s); }
+int lgn_secret_syntax(const char *s) { return acct_rule_password(s); }
 
 int lgn_ui_command_encode(const struct lgn_ui_command *c, void *v, size_t n)
 {
-    if (!c || !v || n!=LGN_UI_COMMAND_BYTES || c->command>LGN_CMD_OVERRIDE_CANCEL) return -EINVAL; /* sec-user-04: 9, 10 */
+    if (!c || !v || n!=LGN_UI_COMMAND_BYTES || c->command>LGN_CMD_SCANDISK_RESTART) return -EINVAL;
     int targeted=c->command==LGN_CMD_LOGOFF || c->command==LGN_CMD_TASKMGR || c->command==LGN_CMD_FORCE_LOGOFF ||
                  c->command==LGN_CMD_SET_PASSWORD || c->command==LGN_CMD_SHUTDOWN || c->command==LGN_CMD_RESTART ||
                  c->command==LGN_CMD_OVERRIDE; /* sec-user-04: bound to the locked session */
-    if (targeted ? (!c->session || !c->console) : (c->session || c->console)) return -EINVAL;
+    if (c->command==LGN_CMD_POWER_PRESENTED) {
+        if (c->session || !c->console) return -EINVAL;
+    } else if (targeted ? (!c->session || !c->console) : (c->session || c->console)) return -EINVAL;
     uint8_t *p=v; memset(p,0,n); wr32(p,1); wr32(p+4,c->command); wr32(p+8,c->session); wr32(p+12,c->console);
     return 0;
 }
@@ -69,13 +56,15 @@ int lgn_ui_command_decode(struct lgn_ui_command *c, const void *v, size_t n)
 }
 int lgn_state_encode(const struct lgn_state *s, void *v, size_t n)
 {
-    /* sec-user-04: mode ENROLL, messages 8..10, flag OVERRIDE. */
+    /* sec-user-04: mode ENROLL, messages 8..10, flag OVERRIDE; fx-bc-st2: message 11. */
     if (!s || !v || n!=LGN_UI_STATE_BYTES || s->mode<LGN_MODE_STARTING || s->mode>LGN_MODE_ENROLL ||
-        s->message>LGN_MSG_ENROLLED || s->error>0 || (s->flags&~63u) || !padded(s->owner_name,32)) return -EINVAL;
+        s->message>LGN_MSG_LAST || s->error>0 || s->progress>100 ||
+        (s->progress && s->message!=LGN_MSG_RO_SCANNING) ||
+        (s->flags&~(255u|LGN_STATE_REFUSED_MASK|LGN_STATE_SCANDISK|LGN_STATE_REPAIR)) || !padded(s->owner_name,32)) return -EINVAL;
     uint8_t *p=v; memset(p,0,n);
     wr32(p,1); wr32(p+4,LGN_UI_STATE_BYTES); wr32(p+8,s->mode); wr32(p+12,s->flags); wr32(p+16,s->session);
     wr32(p+20,s->console); wr32(p+24,s->owner_uid); wr32(p+28,s->message); wr32(p+32,(uint32_t)s->error);
-    wr64(p+40,s->generation); memcpy(p+48,s->owner_name,32);
+    wr32(p+36,s->progress); wr64(p+40,s->generation); memcpy(p+48,s->owner_name,32);
     return 0;
 }
 int lgn_state_decode(struct lgn_state *s, const void *v, size_t n)
@@ -84,7 +73,7 @@ int lgn_state_decode(struct lgn_state *s, const void *v, size_t n)
     if (!s || !p || n!=LGN_UI_STATE_BYTES || rd32(p)!=1 || rd32(p+4)!=LGN_UI_STATE_BYTES) return -EINVAL;
     struct lgn_state t; memset(&t,0,sizeof(t));
     t.mode=rd32(p+8); t.flags=rd32(p+12); t.session=rd32(p+16); t.console=rd32(p+20); t.owner_uid=rd32(p+24);
-    t.message=rd32(p+28); t.error=(int32_t)rd32(p+32); t.generation=rd64(p+40); memcpy(t.owner_name,p+48,32);
+    t.message=rd32(p+28); t.error=(int32_t)rd32(p+32); t.progress=rd32(p+36); t.generation=rd64(p+40); memcpy(t.owner_name,p+48,32);
     uint8_t canonical[LGN_UI_STATE_BYTES];
     int e=lgn_state_encode(&t,canonical,sizeof(canonical));
     if (!e && memcmp(canonical,p,n)) e=-EINVAL;
@@ -177,20 +166,21 @@ int lgn_progress_decode(struct lgn_progress *g, const void *v, size_t n)
     if (!e) *g=t;
     return e;
 }
-/* Offsets of contract 4.1: version@0 flags@4 attempt@8 session@16 console@20
- * name_bytes@24 secret_bytes@28 new_secret_bytes@32 target_uid@36
- * expected_accounts_generation@40 name[32]@48 secret[64]@80 new_secret[64]@144. */
+/* Offsets of contract 4.1, version 3 (fx-rfix-ui): version@0 flags@4
+ * attempt@8 session@16 console@20 name_bytes@24 secret_bytes@28
+ * new_secret_bytes@32 target_uid@36 expected_accounts_generation@40
+ * name[32]@48 secret[512]@80 new_secret[512]@592. */
 int lgn_submit_encode(const void *challenge, const char *name, const char *secret, const char *new_secret, void *out)
 {
     const uint8_t *c=challenge;
     if (!c || !out || !name || !secret || !new_secret || rd32(c)!=1) return -EINVAL;
-    size_t nn=strnlen(name,32), sn=strnlen(secret,64), xn=strnlen(new_secret,64);
-    if (nn>31 || sn>63 || xn>63 || (nn && !lgn_name_syntax(name)) || !lgn_secret_syntax(secret) ||
+    size_t nn=strnlen(name,32), sn=strnlen(secret,LGN_SECRET_BYTES), xn=strnlen(new_secret,LGN_SECRET_BYTES);
+    if (nn>31 || sn>=LGN_SECRET_BYTES || xn>=LGN_SECRET_BYTES || (nn && !lgn_name_syntax(name)) || !lgn_secret_syntax(secret) ||
         !lgn_secret_syntax(new_secret)) return -EINVAL;
     uint8_t *p=out; memset(p,0,LGN_SUBMIT_BYTES);
-    wr32(p,1); wr64(p+8,rd64(c+8)); wr32(p+16,rd32(c+20)); wr32(p+20,rd32(c+24));
+    wr32(p,3); wr64(p+8,rd64(c+8)); wr32(p+16,rd32(c+20)); wr32(p+20,rd32(c+24));
     wr32(p+24,(uint32_t)nn); wr32(p+28,(uint32_t)sn); wr32(p+32,(uint32_t)xn); wr32(p+36,rd32(c+16));
-    wr64(p+40,rd64(c+48)); memcpy(p+48,name,nn); memcpy(p+80,secret,sn); memcpy(p+144,new_secret,xn);
+    wr64(p+40,rd64(c+48)); memcpy(p+48,name,nn); memcpy(p+80,secret,sn); memcpy(p+80+LGN_SECRET_BYTES,new_secret,xn);
     return 0;
 }
 
@@ -203,6 +193,7 @@ void lgn_client_close(struct lgn_client *c)
 {
     if (c->fd>=0 && c->sys) c->sys->close(c->sys->ctx,c->fd);
     c->fd=-1; c->endpoint_generation=c->service_generation=c->peer_pid=0; c->next_id=0;
+    c->pending=0; c->got=c->total=0;
 }
 int lgn_client_connect(struct lgn_client *c)
 {
@@ -222,11 +213,19 @@ int lgn_client_connect(struct lgn_client *c)
     c->peer_pid=out.peer_pid; c->session=out.session_id; c->next_id=0;
     return 0;
 }
-int lgn_client_call(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n,
-                    void *reply, size_t cap, size_t *used, int *status, unsigned timeout_ms)
+/* fx-logonframe: one request is sent here and its reply collected by
+ * lgn_client_receive, so a caller with a paint loop (LOGON_UI) never waits
+ * for the server; lgn_client_call is the two in sequence. */
+static int client_send(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms,
+                       int wait)
 {
-    if (!c || !c->sys || !used || !status || n>CIUKI_SECURITY_SERVICE_BODY_MAX || (n && !body) || (cap && !reply)) return -EINVAL;
-    *used=0; *status=0;
+    if (!c || !c->sys || n>CIUKI_SECURITY_SERVICE_BODY_MAX || (n && !body)) return -EINVAL;
+    /* fx-logonframe round 2: a post is one fragment, so backpressure can
+     * only refuse it whole (nothing of it reached the server). */
+    if (!wait && n>CIUKI_SECURITY_SERVICE_FRAGMENT_MAX) return -EINVAL;
+    /* An unanswered request's late reply would arrive for the wrong id: the
+     * link restarts, as a timed-out call leaves it. */
+    if (c->pending) lgn_client_close(c);
     int e=lgn_client_connect(c);
     if (e) return e;
     if (c->next_id==UINT64_MAX) { lgn_client_close(c); return -EOVERFLOW; }
@@ -242,21 +241,43 @@ int lgn_client_call(struct lgn_client *c, uint32_t op, uint64_t generation, cons
         m.length=(uint32_t)(64+take);
         for (;;) {
             e=c->sys->send(c->sys->ctx,c->fd,&m);
-            if (e!=-EAGAIN || c->sys->now_ms(c->sys->ctx)>=deadline) break;
+            if (e!=-EAGAIN || !wait || c->sys->now_ms(c->sys->ctx)>=deadline) break;
             (void)c->sys->wait(c->sys->ctx,-1,1);
         }
         lgn_wipe(&m,sizeof(m));
+        /* fx-logonframe round 2: the kernel's service-exchange slots
+         * (CIUKI_SECURITY_SERVICE_PENDING_MAX, channel.c) are all busy. The
+         * request was not admitted: the link stays, the id is not used and
+         * the caller posts it again on a later tick. */
+        if (e==-EAGAIN && !wait) { c->next_id=id-1; return -EAGAIN; }
         if (e) { lgn_client_close(c); return e==-EAGAIN ? -ETIMEDOUT : e; }
         at+=take;
         if (at>=n) break;
     }
-    size_t got=0, total=0;
+    c->pending=1; c->pending_op=op; c->pending_id=id; c->deadline=deadline; c->got=c->total=0;
+    return 0;
+}
+int lgn_client_send(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms)
+{
+    return client_send(c,op,generation,body,n,timeout_ms,1);
+}
+int lgn_client_post(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n, unsigned timeout_ms)
+{
+    return client_send(c,op,generation,body,n,timeout_ms,0);
+}
+int lgn_client_receive(struct lgn_client *c, void *reply, size_t cap, size_t *used, int *status, int wait)
+{
+    if (!c || !c->sys || !used || !status || (cap && !reply)) return -EINVAL;
+    *used=0; *status=0;
+    if (!c->pending || c->fd<0) { c->pending=0; return -ENOENT; }
+    struct ciuki_message m;
     for (;;) {
         int r=c->sys->recv(c->sys->ctx,c->fd,&m);
         if (r==-EAGAIN) {
             uint64_t now=c->sys->now_ms(c->sys->ctx);
-            if (now>=deadline) { lgn_client_close(c); return -ETIMEDOUT; }
-            r=c->sys->wait(c->sys->ctx,c->fd,(unsigned)(deadline-now));
+            if (now>=c->deadline) { lgn_client_close(c); return -ETIMEDOUT; }
+            if (!wait) return -EAGAIN;   /* fx-logonframe: the reply has not arrived; ask again later */
+            r=c->sys->wait(c->sys->ctx,c->fd,(unsigned)(c->deadline-now));
             if (r<0) { lgn_client_close(c); return r; }
             continue;
         }
@@ -265,19 +286,27 @@ int lgn_client_call(struct lgn_client *c, uint32_t op, uint64_t generation, cons
         uint32_t bytes=rd32(h+36), length=rd32(h+52), offset=rd32(h+56);
         int32_t frame_status=(int32_t)rd32(h+48);
         if (m.fd_count || m.length<64 || m.length!=64+bytes || rd32(h)!=CSC1 || rd32(h+4)!=1 || rd32(h+8)!=64 ||
-            rd32(h+12)!=c->service || rd32(h+16)!=op || rd32(h+20)!=2 || rd64(h+24)!=id ||
+            rd32(h+12)!=c->service || rd32(h+16)!=c->pending_op || rd32(h+20)!=2 || rd64(h+24)!=c->pending_id ||
             rd32(h+32)!=c->endpoint_generation || bytes>CIUKI_SECURITY_SERVICE_FRAGMENT_MAX || rd32(h+60) ||
-            offset!=got || (got && length!=total) || length>cap || bytes>length-offset || (frame_status && (length || bytes)) ||
-            frame_status>0 || (!bytes && length)) {
+            offset!=c->got || (c->got && length!=c->total) || length>cap || bytes>length-offset ||
+            (frame_status && (length || bytes)) || frame_status>0 || (!bytes && length)) {
             lgn_wipe(&m,sizeof(m)); lgn_client_close(c); return -EIO;
         }
-        if (!got) total=length;
-        if (bytes) memcpy((uint8_t *)reply+got,h+64,bytes);
-        got+=bytes;
+        if (!c->got) c->total=length;
+        if (bytes) memcpy((uint8_t *)reply+c->got,h+64,bytes);
+        c->got+=bytes;
         lgn_wipe(&m,sizeof(m));
-        if (frame_status) { *status=frame_status; return 0; }
-        if (got>=total) break;
+        if (frame_status) { c->pending=0; *status=frame_status; return 0; }
+        if (c->got>=c->total) break;
     }
-    *used=got;
+    c->pending=0; *used=c->got;
     return 0;
+}
+int lgn_client_call(struct lgn_client *c, uint32_t op, uint64_t generation, const void *body, size_t n,
+                    void *reply, size_t cap, size_t *used, int *status, unsigned timeout_ms)
+{
+    if (!c || !c->sys || !used || !status || n>CIUKI_SECURITY_SERVICE_BODY_MAX || (n && !body) || (cap && !reply)) return -EINVAL;
+    *used=0; *status=0;
+    int e=lgn_client_send(c,op,generation,body,n,timeout_ms);
+    return e ? e : lgn_client_receive(c,reply,cap,used,status,1);
 }

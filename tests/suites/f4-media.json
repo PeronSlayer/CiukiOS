@@ -2068,7 +2068,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -2109,7 +2109,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2123,7 +2123,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -2137,7 +2137,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2151,7 +2151,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2165,7 +2165,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2179,7 +2179,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2193,7 +2193,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2207,7 +2207,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2221,7 +2221,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2235,7 +2235,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2249,7 +2249,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2364,16 +2364,19 @@
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -2409,7 +2412,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -2450,7 +2453,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2464,7 +2467,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -2478,7 +2481,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2492,7 +2495,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2506,7 +2509,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2520,7 +2523,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2534,7 +2537,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2548,7 +2551,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2562,7 +2565,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2576,7 +2579,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2590,7 +2593,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2705,16 +2708,19 @@
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -2750,7 +2756,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -2791,7 +2797,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2805,7 +2811,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -2819,7 +2825,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2833,7 +2839,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2847,7 +2853,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2861,7 +2867,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2875,7 +2881,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2889,7 +2895,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2903,7 +2909,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2917,7 +2923,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -2931,7 +2937,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3046,16 +3052,19 @@
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -3091,7 +3100,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -3132,7 +3141,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3146,7 +3155,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -3160,7 +3169,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3174,7 +3183,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3188,7 +3197,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3202,7 +3211,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3216,7 +3225,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3230,7 +3239,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3244,7 +3253,35 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "mutation",
+              "operation": "9"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": 0
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "mutation",
+              "operation": "10"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": 0
               }
             }
           },
@@ -3283,6 +3320,23 @@
             "exact_count": 1,
             "fields": {
               "result": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "unmount",
+              "stage": "busy"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -16
+              },
+              "mounted": {
                 "eq": 1
               }
             }
@@ -3337,38 +3391,24 @@
           {
             "where": {
               "event": "DATA",
-              "case": "status"
-            },
-            "exact_count": 2,
-            "fields": {
-              "open": {
-                "encoding": "signed",
-                "eq": -95
-              },
-              "stat": {
-                "encoding": "signed",
-                "eq": -95
-              }
-            }
-          },
-          {
-            "where": {
-              "event": "DATA",
               "case": "counters"
             },
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -3393,7 +3433,7 @@
       "expected": {
         "terminal": "END",
         "predicates": [
-          {"where": {"event": "DATA", "case": "device"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}, "reason": "ntfs"}},
+          {"where": {"event": "DATA", "case": "device"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}, "reason": "ntfs", "writable": {"eq": 0}, "ro_reason": "ntfs_dirty"}},
           {"where": {"event": "DATA", "case": "cycle", "cycle": "1"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}}},
           {"where": {"event": "DATA", "case": "cycle", "cycle": "2"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}}},
           {"where": {"event": "DATA", "case": "mutation", "operation": "0"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -30}}},
@@ -3414,7 +3454,8 @@
           {"where": {"event": "DATA", "case": "unmount", "stage": "clean"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}, "letter_absent": {"eq": 1}, "cwd_expired": {"eq": 1}}},
           {"where": {"event": "DATA", "case": "gone"}, "exact_count": 1, "fields": {"stat": {"encoding": "signed", "le": -1}}},
           {"where": {"event": "DATA", "case": "remount"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "ge": 3}, "reason": "ntfs"}},
-          {"where": {"event": "DATA", "case": "counters"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}, "cache_writes": {"eq": 0}}}
+          {"where": {"event": "DATA", "case": "counters"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}, "cache_writes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}}
         ]
       }
     },
@@ -3503,7 +3544,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -3544,7 +3585,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3558,7 +3599,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -3572,7 +3613,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3586,7 +3627,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3600,7 +3641,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3614,7 +3655,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3628,7 +3669,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3642,7 +3683,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3656,7 +3697,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3670,7 +3711,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3684,7 +3725,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3799,16 +3840,19 @@
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -3844,7 +3888,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -3885,7 +3929,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3899,7 +3943,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -3913,7 +3957,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3927,7 +3971,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3941,7 +3985,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3955,7 +3999,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3969,7 +4013,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3983,7 +4027,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -3997,7 +4041,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4011,7 +4055,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4025,7 +4069,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4140,16 +4184,19 @@
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -4185,7 +4232,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -4226,7 +4273,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4240,7 +4287,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -4254,7 +4301,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4268,7 +4315,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4282,7 +4329,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4296,7 +4343,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4310,7 +4357,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4324,7 +4371,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4338,7 +4385,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4352,7 +4399,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4366,7 +4413,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4481,16 +4528,19 @@
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -4526,7 +4576,7 @@
                 "encoding": "signed",
                 "eq": 0
               },
-              "reason": "ntfs"
+              "reason": "ntfs", "writable": {"eq": 1}, "ro_reason": "none"
             }
           },
           {
@@ -4567,7 +4617,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4581,7 +4631,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": -17
               }
             }
           },
@@ -4595,7 +4645,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4609,7 +4659,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4623,7 +4673,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4637,7 +4687,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4651,7 +4701,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4665,7 +4715,7 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
               }
             }
           },
@@ -4679,7 +4729,35 @@
             "fields": {
               "result": {
                 "encoding": "signed",
-                "eq": -30
+                "eq": 0
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "mutation",
+              "operation": "9"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": 0
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "mutation",
+              "operation": "10"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": 0
               }
             }
           },
@@ -4718,6 +4796,23 @@
             "exact_count": 1,
             "fields": {
               "result": {
+                "eq": 1
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "unmount",
+              "stage": "busy"
+            },
+            "exact_count": 1,
+            "fields": {
+              "result": {
+                "encoding": "signed",
+                "eq": -16
+              },
+              "mounted": {
                 "eq": 1
               }
             }
@@ -4772,38 +4867,24 @@
           {
             "where": {
               "event": "DATA",
-              "case": "status"
-            },
-            "exact_count": 2,
-            "fields": {
-              "open": {
-                "encoding": "signed",
-                "eq": -95
-              },
-              "stat": {
-                "encoding": "signed",
-                "eq": -95
-              }
-            }
-          },
-          {
-            "where": {
-              "event": "DATA",
               "case": "counters"
             },
             "exact_count": 1,
             "fields": {
               "view_writes": {
-                "eq": 0
+                "ge": 1
               },
               "view_flushes": {
-                "eq": 0
+                "ge": 1
               },
               "cache_writes": {
-                "eq": 0
+                "ge": 1
               }
             }
-          }
+          },
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "11"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}},
+          {"where": {"event": "DATA", "case": "mutation", "operation": "12"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -13}}}
         ]
       }
     },
@@ -4828,7 +4909,7 @@
       "expected": {
         "terminal": "END",
         "predicates": [
-          {"where": {"event": "DATA", "case": "device"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}, "reason": "ntfs"}},
+          {"where": {"event": "DATA", "case": "device"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}, "reason": "ntfs", "writable": {"eq": 0}, "ro_reason": "ntfs_dirty"}},
           {"where": {"event": "DATA", "case": "cycle", "cycle": "1"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}}},
           {"where": {"event": "DATA", "case": "cycle", "cycle": "2"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}}},
           {"where": {"event": "DATA", "case": "mutation", "operation": "0"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": -30}}},
@@ -4849,7 +4930,8 @@
           {"where": {"event": "DATA", "case": "unmount", "stage": "clean"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "eq": 0}, "letter_absent": {"eq": 1}, "cwd_expired": {"eq": 1}}},
           {"where": {"event": "DATA", "case": "gone"}, "exact_count": 1, "fields": {"stat": {"encoding": "signed", "le": -1}}},
           {"where": {"event": "DATA", "case": "remount"}, "exact_count": 1, "fields": {"result": {"encoding": "signed", "ge": 3}, "reason": "ntfs"}},
-          {"where": {"event": "DATA", "case": "counters"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}, "cache_writes": {"eq": 0}}}
+          {"where": {"event": "DATA", "case": "counters"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}, "cache_writes": {"eq": 0}}},
+          {"where": {"event": "DATA", "case": "pristine"}, "exact_count": 1, "fields": {"view_writes": {"eq": 0}, "view_flushes": {"eq": 0}}}
         ]
       }
     },

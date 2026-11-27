@@ -14,6 +14,7 @@
 #pragma clang diagnostic ignored "-Wmacro-redefined"
 #include "host.h"
 #include <w32/user32.h>
+#include "../../../../apps/desktop/shell_link.h"
 #pragma clang diagnostic pop
 struct fileinfo { HICON icon; int index; DWORD attributes; char display[260], type[80]; };
 uintptr_t W32API SHGetFileInfoA(const char *, DWORD, struct fileinfo *, UINT, UINT);
@@ -65,17 +66,12 @@ static void readonly(const char *w32)
     for (char *q = p + strlen(host_root); *q; q++) if (*q == '\\') *q = '/';
     assert(!chmod(p, 0500));
 }
-/* A CiukiOS CIUKLNK3 shortcut (apps/desktop/shell_link.h). */
-static void link_file(const char *w32, const char *target, const char *icon, int index)
+/* Write through the production desktop codec; read through Win32/iconx. */
+static void link_file(const char *w32, const char *target, const char *icon, int index, unsigned identity)
 {
-    const char *fields[5] = {"Link", target, "", "", icon};
-    unsigned char b[1024] = "CIUKLNK3";
-    unsigned at = 40;
-    b[8] = 1; memcpy(b + 12, &index, 4);
-    for (unsigned k = 0; k < 5; k++) {
-        unsigned n = (unsigned)strlen(fields[k]);
-        memcpy(b + 16 + 4 * k, &n, 4); memcpy(b + at, fields[k], n); at += n;
-    }
+    struct desk_launch_record record={.label="Link",.show=1,.icon_index=index,.target_type=identity};
+    snprintf(record.target,sizeof(record.target),"%s",target);snprintf(record.icon,sizeof(record.icon),"%s",icon);
+    unsigned char b[1024];unsigned at=desk_link_encode(&record,b,sizeof(b));assert(at);
     char p[1400];
     snprintf(p, sizeof(p), "%s/%c%s", host_root, w32[0], w32 + 2);
     for (char *q = p + strlen(host_root); *q; q++) if (*q == '\\') *q = '/';
@@ -110,10 +106,13 @@ int main(int argc, char **argv)
     host_put("D:\\autorun.inf", "[autorun]\r\nopen=setup.exe\r\nicon=cd.ico,2\r\n");
     host_put("D:\\cd.ico", "icon");
     host_put("C:\\Menu\\Site.url", "[InternetShortcut]\r\nURL=http://x/\r\nIconFile=C:\\GAMES\\DOOM.ICO\r\nIconIndex=1\r\n");
-    link_file("C:\\Menu\\Half-Life.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", "", 0);
-    link_file("C:\\Menu\\Icon.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", "%SystemRoot%\\SYSTEM\\set.dll", -3);
-    link_file("C:\\Menu\\Notes.lnk", "C:\\GAMES\\notes.txt", "", 0);
-    link_file("C:\\Menu\\Relative.lnk", "C:\\GAMES\\DOOM.EXE", "..\\GAMES\\DOOM.ICO", 0);
+    link_file("C:\\Menu\\Half-Life.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", "", 0,0);
+    link_file("C:\\Menu\\Icon.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", "%SystemRoot%\\SYSTEM\\set.dll", -3,0);
+    link_file("C:\\Menu\\Notes.lnk", "C:\\GAMES\\notes.txt", "", 0,0);
+    link_file("C:\\Menu\\Relative.lnk", "C:\\GAMES\\DOOM.EXE", "..\\GAMES\\DOOM.ICO", 0,0);
+    link_file("C:\\Menu\\Half-Life4.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", "", 0,1);
+    link_file("C:\\Menu\\Icon4.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", "%SystemRoot%\\SYSTEM\\set.dll", -3,1);
+    link_file("C:\\Menu\\Relative4.lnk", "C:\\GAMES\\DOOM.EXE", "..\\GAMES\\DOOM.ICO", 0,1);
     readonly("C:\\Custom");
 
     /* Programs show themselves; shortcuts their IconLocation, else their target's. */
@@ -121,6 +120,9 @@ int main(int argc, char **argv)
     location("C:\\Menu\\Half-Life.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", 0);
     location("C:\\Menu\\Icon.lnk", "C:\\WINDOWS\\SYSTEM\\set.dll", -3);
     location("C:\\Menu\\Relative.lnk", "C:\\GAMES\\DOOM.ICO", 0);
+    location("C:\\Menu\\Half-Life4.lnk", "C:\\SIERRA\\Half-Life\\hl.exe", 0);
+    location("C:\\Menu\\Icon4.lnk", "C:\\WINDOWS\\SYSTEM\\set.dll", -3);
+    location("C:\\Menu\\Relative4.lnk", "C:\\GAMES\\DOOM.ICO", 0);
     location("C:\\Menu\\Notes.lnk", "C:\\WINDOWS\\SYSTEM\\SHELL32.DLL", 0);        /* a document: shell32's document icon */
     location("C:\\GAMES\\DOOM.PIF", "C:\\GAMES\\DOOM.ICO", 0);
     location("C:\\GAMES\\PLAIN.PIF", "C:\\GAMES\\DOOM.EXE", 0);                   /* its program (no icon: the MS-DOS one) */
@@ -128,6 +130,17 @@ int main(int argc, char **argv)
     location("C:\\Custom", "C:\\Custom\\folder.ico", 2);                           /* read-only folder: desktop.ini */
     location("C:\\Plain", "C:\\WINDOWS\\SYSTEM\\SHELL32.DLL", 3);                  /* writable folder: ignored */
     location("D:\\", "D:\\cd.ico", 2);                                             /* AUTORUN.INF icon= */
+    host_put("C:\\GAMES\\report.fm2","document");
+    host_registry("Software\\Classes\\.fm2","","FM2.Document");
+    host_registry("Software\\Classes\\FM2.Document\\DefaultIcon","","\"C:\\GAMES\\DOOM.ICO\",2");
+    location("C:\\GAMES\\report.fm2","C:\\GAMES\\DOOM.ICO",2);
+    host_registry("Software\\Classes\\.fm2\\DefaultIcon","","C:\\SIERRA\\Half-Life\\hl.exe,-3");
+    location("C:\\GAMES\\report.fm2","C:\\SIERRA\\Half-Life\\hl.exe",-3);
+    struct fileinfo associated;
+    assert(SHGetFileInfoA("C:\\GAMES\\report.fm2",0,&associated,sizeof(associated),0x100)==1 &&
+           associated.icon==(HICON)(uintptr_t)0x5000 && !strcmp(last_path,"C:\\SIERRA\\Half-Life\\hl.exe") && last_index==-3);
+    host_registry("Software\\Classes\\.fm2\\DefaultIcon","","\"%1\"");
+    location("C:\\GAMES\\report.fm2","C:\\GAMES\\report.fm2",0);
     puts("PASS SHGFI_ICONLOCATION: programs, shortcuts (IconLocation, %SystemRoot%, relative, target), PIF, URL, desktop.ini, AUTORUN.INF");
 
     struct fileinfo fi;

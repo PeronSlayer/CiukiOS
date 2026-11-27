@@ -4,9 +4,157 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 out="$root/build/host"
 mkdir -p "$out"
+if [[ ${1:-} == --savage-ddx ]]; then
+    python3 -B "$root/tests/host/test_savage_ddx.py" "${@:2}"
+    exit 0
+fi
 export TMPDIR="$out" PYTHONDONTWRITEBYTECODE=1
 
+source "$root/tests/host/runner.sh"
+if [[ ${1:-} == --updateux ]]; then
+    nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
+    nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
+    nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group storage
+    nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group proc
+    nice -n 19 python3 -B "$root/tests/host/test_updateux.py" --group ui
+    exit 0
+fi
+if [[ ${1:-} == --deskaccel ]]; then
+    nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+    exit 0
+fi
+if [[ ${1:-} == --mouseaccel ]]; then
+    nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
+    exit 0
+fi
+if [[ ${1:-} == --abi ]]; then
+    bash "$root/scripts/test/host_abi_tests.sh"
+    exit 0
+fi
+# fx-kmod K1: loadable kernel modules (loader, shared services, CKA1, build,
+# Device Manager, display class and CIRRUS.CKM); docs/design/kernel-modules.md section 6.
+if [[ ${1:-} == --kmod ]]; then
+    bash "$root/scripts/test/host_kmod_tests.sh"
+    exit $?
+fi
+if [[ ${1:-} == --bootmap3 ]]; then
+    host_run_group bootmap3 python3 -B "$root/tests/host/test_bootmap3.py"
+    host_run_group bootmap3-core python3 -B "$root/tests/host/test_bootmap3.py" --core
+    host_summary bootmap3
+    exit 0
+fi
+if [[ ${1:-} == --bootmap2 ]]; then
+    host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+    host_run_group bootmap2-core python3 -B "$root/tests/host/test_bootmap2.py" --core
+    host_summary bootmap2
+    exit 0
+fi
+group_native_layout() {
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_inventory.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_contract.py"
+    # fx-folderids: the kernel names its machine folders by folder ID (helper on both layouts, no stray literals).
+    nice -n 19 python3 -B "$root/tests/host/test_folder_ids.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_readers.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_matrix_runner.py"
+    # fx-layout-exec: the kernel executor on the installed-system fixture.
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_executor.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_payloads.py"
+    # fx-layout round 3: installed view table, boot decision, native policy,
+    # account roots, image placement and the L5 consumers.
+    nice -n 19 python3 -B "$root/tests/host/security/test_native_namespace.py"
+    # fx-deskspin: sealed view table, the listing cost of the shortcut and Start menu scans.
+    nice -n 19 python3 -B "$root/tests/host/test_namespace_listing_cost.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_image.py"
+    nice -n 19 python3 -B "$root/tests/host/test_native_layout_migrate.py"
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_accounts)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.security.test_native_account_rebind)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.win32.test_native_session)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_native_folders)
+    (cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_link_fixup)
+}
+if [[ ${1:-} == --native-layout ]]; then
+    host_run_group native-layout group_native_layout
+    host_summary native-layout
+    exit 0
+fi
+dosvm_exceptions=0  # --dosvm-exceptions: shared fixtures, focused exception checks only
+dosvm_doswinlag=0
+if [[ ${1:-} == --dosvm-doswinlag ]]; then
+    dosvm_doswinlag=1
+    set -- --dosvm
+fi
+dosvm_duke3dsvga=0
+dosvm_duke3daudio=0
+if [[ ${1:-} == --dosvm-duke3daudio ]]; then
+    dosvm_duke3daudio=1
+    set -- --dosvm
+fi
+dosvm_dosvideo=0
+dosvm_sanitizer=address,undefined
+if [[ ${1:-} == --dosvm-dosvideo || ${1:-} == --dosvm-dosvideo-ubsan ]]; then
+    dosvm_dosvideo=1
+    if [[ $1 == --dosvm-dosvideo-ubsan ]]; then dosvm_sanitizer=undefined; fi
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-duke3dsvga ]]; then
+    dosvm_duke3dsvga=1
+    set -- --dosvm
+fi
+dosvm_keyboard=0
+dosvm_cp850=0
+if [[ ${1:-} == --dosvm-cp850 ]]; then
+    dosvm_cp850=1
+    set -- --dosvm
+fi
+dosvm_adpcm=0
+dosvm_t26=0
+dosvm_war2lag=0
+dosvm_war2b=0
+if [[ ${1:-} == --dosvm-war2b ]]; then
+    dosvm_war2b=1
+    set -- --dosvm
+fi
+dosvm_edid=0
+dosvm_dosvesa=0
+if [[ ${1:-} == --dosvm-dosvesa ]]; then
+    dosvm_dosvesa=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-edid ]]; then
+    dosvm_edid=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-war2lag ]]; then
+    dosvm_war2lag=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-t26 ]]; then
+    dosvm_t26=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-adpcm ]]; then
+    dosvm_adpcm=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-keyboard ]]; then
+    dosvm_keyboard=1
+    set -- --dosvm
+fi
+dosvm_dosvga=0
+if [[ ${1:-} == --dosvm-dosvga ]]; then
+    dosvm_dosvga=1
+    set -- --dosvm
+fi
+if [[ ${1:-} == --dosvm-exceptions ]]; then
+    dosvm_exceptions=1
+    set -- --dosvm
+fi
+if [[ ${1:-} != --dosvm ]]; then
+host_run_group bootmap2 python3 -B "$root/tests/host/test_bootmap2.py"
+host_run_group native-layout group_native_layout
+python3 -B "$root/tests/host/test_play_observer.py"
 python3 -B "$root/tests/host/test_kheap_limits.py"
+python3 -B "$root/tests/host/test_kernel_boot_memory.py"
 
 # f1-112: real COM arbitration, serial PnP/mouse codecs and virtual UART.
 python3 -B "$root/tests/host/test_com.py"
@@ -19,68 +167,173 @@ bash "$root/scripts/test/host_floppy_tests.sh"
 
 # f3-49: standalone production DOS bridge/FAT/VFS harness, no guest image.
 bash "$root/tests/host/dos/run_file_api.sh"
+python3 -B "$root/tests/host/dos/test_cp850.py"
+# fx-batchpause: the CiukiDOS shell fork's pins, patch 0003 and what it announces.
+python3 -B "$root/tests/host/dos/test_unified_shell.py"
+nice -n 19 python3 -B "$root/tests/host/test_batchpause_acceptance.py"
 bash "$root/tests/host/dos/run_persistent_saves.sh"
 python3 "$root/tests/host/entropy/run.py"
 python3 "$root/tests/host/entropy/run.py" --kernel
 
 python3 "$root/tests/host/record_scope_test.py"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hardware_check.py
+# fx-sessionr2: kernel-only worker loops keep their scheduling points.
+python3 -B -m unittest discover -s "$root/tests/host" -p test_worker_loops.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_boot_modes.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_splash_progress.py
 python3 -B -m unittest discover -s "$root/tests/host" -p test_loader_menu.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_dos_realmode.py
 # G14: Startup menu, Step-by-step, ScanDisk message and boot-status sector
 # (assembled loader), the kernel's boot-status/ASD module, and Registry
 # Checker, System File Checker and the ScanDisk report text.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_startup_menu.py
 # fx-selftest: model, check table (bare and T23 fakes), parser, loader entry.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_selftest.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_accreg.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
     -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/src/kernel/fs" \
     "$root/tests/host/bootstat_test.c" "$root/src/kernel/core/bootstat.c" -o "$out/bootstat_test"
 "$out/bootstat_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_sysrecovery.py
+# fx-ota: update packages (make_update.py, the kernel's manifest parser and
+# BearSSL verifier with a throwaway key; the storage harness above cuts the apply).
+python3 -B -m unittest discover -s "$root/tests/host" -p test_update_package.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_update_layout.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_update_stream.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_updateux_reporting.py
 python3 -B -m unittest discover -s "$root/tests/host/reliability" -p 'test_*.py'
+nice -n 19 python3 -B "$root/tests/host/test_xddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_i2c.py"
+nice -n 19 python3 -B "$root/tests/host/test_xddx_ddc.py"
+# fx-ddxi740: all seven release units on the unified server, source inventory,
+# checked register/pixel/lifecycle model and target symbol/size audit.
+nice -n 19 python3 -B "$root/tests/host/test_i740_ddx.py"
+# fx-ddxchrome: upstream source/admission audit and shared EXA/I2C/arithmetic models.
+nice -n 19 python3 -B "$root/tests/host/test_openchrome_ddx.py"
+# fx-ddxintel: legacy i810 DDX, AGP ledger, VBE DDC, objects/regions models.
+nice -n 19 python3 -B "$root/tests/host/test_intel_ddx.py"
+nice -n 19 python3 -B "$root/tests/host/test_vesa_ddx.py"
+python3 -B "$root/tests/host/test_gpu_admission.py"
 python3 -B "$root/tests/host/test_display_driver_model.py"
+python3 -B "$root/tests/host/test_accellost.py"
 python3 -B "$root/tests/host/test_radeon2d.py"
 python3 -B "$root/tests/host/test_radeon3d.py"
 python3 -B "$root/tests/host/test_nv2d.py"
+# Nouveau DDX source inventory and driver-owned EXA pixmap prerequisites.
+nice -n 19 python3 -B "$root/tests/host/test_nouveau_ddx.py"
 python3 -B "$root/tests/host/test_riva128.py"
+nice -n 19 python3 -B "$root/tests/host/test_riva_ddx.py"
 python3 -B "$root/tests/host/test_intel2d.py"
+# fx-i915 round 2: the port plus Mesa 7.11.2 i830 end to end through the
+# intel2d DRM driver (tests/host/mesa_i915_kernel_test.c).
+python3 -B "$root/tests/host/test_i915_port.py" --mesa
 python3 -B "$root/tests/host/test_unichrome.py"
-python3 -B "$root/tests/host/test_sis_display.py"
+python3 -B "$root/tests/host/test_unichrome3d.py"
+# Whole SiS DDX includes the production owner/resource gate.
+nice -n 19 python3 -B "$root/tests/host/test_sis_ddx.py"
 python3 -B "$root/tests/host/test_matrox.py"
+nice -n 19 python3 -B "$root/tests/host/test_mga_ddx.py"
 python3 -B "$root/tests/host/test_vmwaresvga.py"
 python3 -B "$root/tests/host/test_trident_blade.py"
+python3 -B "$root/tests/host/test_trident_ddx.py"
 python3 -B "$root/tests/host/test_mach64.py"
 python3 -B "$root/tests/host/test_rage128.py"
+nice -n 19 python3 -B "$root/tests/host/test_r128_ddx.py"
+python3 -B "$root/tests/host/test_rage3d.py"
+python3 -B "$root/tests/host/test_cirrus_ddx.py"
 python3 -B "$root/tests/host/test_cirrus.py"
 python3 -B "$root/tests/host/test_tdfx.py"
+python3 -B "$root/tests/host/test_tdfx3d.py"
+# fx-voodoo12: kernel owner of the Voodoo Graphics / Voodoo2 add-in boards (chip model).
+python3 -B "$root/tests/host/test_voodoo.py"
+# fx-voodoo12 round 2: Glide3x sst1/cvg client builds (store seam, glue) in real sessions on the chip model;
+# round 4: the Glide game DLLs' window copy.
+python3 -B "$root/tests/host/test_voodoo_glide.py"
+# fx-voodoo12 round 2: the boards' GL provider and opengl32's selection; round 3: the Mesa 6.2.1 core with fxMesa.
+python3 -B "$root/tests/host/test_voodoo_mesa.py"
+# fx-voodoo12 round 3: the 3D add-in board's Display Properties tab and its 3dfx registry values.
+python3 -B "$root/tests/host/test_voodoo_page.py"
+# fx-voodoo12 round 3: the board as Direct3D's secondary adapter (opengl32 per adapter, DirectDraw, WineD3D patch).
+python3 -B "$root/tests/host/test_voodoo_d3d.py"
+# fx-voodoo12 round 4: the image payload (two GL modules, six Glide DLLs in C:\WINDOWS\SYSTEM, Mesa 6.2.1 notices).
+python3 -B "$root/tests/host/test_voodoo_image.py"
 python3 -B "$root/tests/host/test_s3legacy.py"
+python3 -B "$root/tests/host/test_s3virge_ddx.py"
+# fx-gpuhist: original sources, whole matching clients/core, shared DRI lifetime,
+# complete-constructor OOM, CPU extent guards, record oracles and ViRGE GL model draws;
+# Trident's ordinary callback stays empty.
+python3 -B "$root/tests/host/test_gpuhist.py"
 python3 -B "$root/tests/host/test_intel_legacy_video.py"
 python3 -B "$root/tests/host/test_neomagic.py"
 python3 -B "$root/tests/host/test_chipshiqv.py"
 python3 -B "$root/tests/host/test_display_commands.py"
 python3 -B "$root/tests/host/test_display_driver_names.py"
 python3 -B "$root/tests/host/test_savage_family.py"
+python3 -B "$root/tests/host/test_savage_ddx.py"
+python3 -B "$root/tests/host/test_savage_reset.py"
 python3 -B "$root/tests/host/test_render3d.py"
+python3 -B "$root/tests/host/test_mesa_savage.py"
+python3 -B "$root/tests/host/test_q3perf3.py"
+# fx-q3cpu round 5/6: the Savage DRI shadow status page on the production
+# owner and DDX; CONTROL_REF of rage128/radeon/unichrome/nouveau (i686).
+python3 -B "$root/tests/host/test_savage_shadow.py"
+python3 -B "$root/tests/host/test_mesa_ref_wire.py"
+python3 -B "$root/tests/host/test_mesa_wgl.py"
+python3 -B "$root/tests/host/test_mesa_mga.py"
+python3 -B "$root/tests/host/test_mesa_mga_wgl.py"
+python3 -B "$root/tests/host/test_mesa_sis.py"
+python3 -B "$root/tests/host/test_mesa_sis_wgl.py"
+python3 -B "$root/tests/host/test_mesa_i810.py"
+python3 -B "$root/tests/host/test_mesa_i810_wgl.py"
+python3 -B "$root/tests/host/test_mesa_unichrome.py"
+python3 -B "$root/tests/host/test_mesa_unichrome_wgl.py"
+# fx-viadrm: the whole Linux v6.1.100 VIA DRM module (AGP ring, IRQ/vblank,
+# PCI DMA blit, XvMC futex) against a VIA hardware model; i686 objects.
+python3 -B "$root/tests/host/test_via_drm.py"
+# fx-legacydrm: the shared DRI1 interrupt and vblank core (radeon, r128 interrupts).
+python3 -B "$root/tests/host/test_dri1_irq.py"
+python3 -B "$root/tests/host/test_mesa_r128.py"
+python3 -B "$root/tests/host/test_mesa_r128_wgl.py"
+python3 -B "$root/tests/host/test_mesa_radeon.py"
+python3 -B "$root/tests/host/test_mesa_radeon_wgl.py"
+python3 -B "$root/tests/host/test_radeon_kms.py"
+python3 -B "$root/tests/host/test_gallium_r300.py"
+python3 -B "$root/tests/host/test_mesa_tdfx.py"
+python3 -B "$root/tests/host/test_mesa_tdfx_wgl.py"
+python3 -B "$root/tests/host/test_mesa_mach64.py"
+python3 -B "$root/tests/host/test_mesa_mach64_wgl.py"
+python3 -B "$root/tests/host/test_savage_qualification.py"
+python3 -B "$root/tests/host/test_i8103d.py"
 python3 -B "$root/tests/host/test_matrox3d.py"
 python3 -B "$root/tests/host/test_mach64_3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d.py"
 python3 -B "$root/tests/host/test_vmwaresvga3d_h1.py"
+# fx-svga: the Linux 6.1.100 vmwgfx module (transport, TTM/GMR/MOB, resources,
+# execbuf verifier, clients through vmw_ioctls[]) against the SVGA II model.
+python3 -B "$root/tests/host/test_vmwgfx_port.py"
+python3 -B "$root/tests/host/test_vmwgfx_port.py" --m32
+# fx-svga round 2: xf86-video-vmware 13.4.0 legacy path on xddx against the SVGA II 2D model;
+# round 3: the 2D owner glue (vmwaresvga/ddx.c) on it and the owner measurement (test_owner_glue).
+nice -n 19 python3 -B "$root/tests/host/test_vmware_ddx.py"
+# fx-svga round 2: the svga Gallium family on the MG21 module and its libdrm personality (builds the Gallium core).
+python3 -B "$root/tests/host/test_gallium_svga.py"
+# fx-svga round 2: Mesa svga -> libdrm personality -> Linux 6.1.100 vmwgfx port -> SVGA II model, all sanitized.
+python3 -B "$root/tests/host/test_gallium_svga_e2e.py"
+python3 -B "$root/tests/host/test_sis3d.py"
+python3 -B "$root/tests/host/test_sis3d_h1.py"
 python3 -B -m unittest discover -s "$root/tests/host/ndis" -p test_package.py
 python3 -B "$root/tests/host/test_presenter_display.py"
+python3 -B "$root/tests/host/test_display_fallback.py"
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_kernel_switch
+python3 -B "$root/tests/host/test_edid.py"
+python3 -B "$root/tests/host/test_edid.py" --loader
+python3 -B "$root/tests/host/test_edid.py" --indexed
 python3 -B "$root/tests/host/test_display_modes.py" DisplayTests.test_checkpoint_queue
+# fx-trust-hw: DOS full-screen VGA readback is diagnostics; a floating bus refuses.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/supersavage_mode_test.c" \
-    "$root/src/kernel/drivers/video/s3savage/supersavage_mode.c" "$root/src/kernel/vm/vga_hardware.c" \
-    "$root/src/kernel/vm/virtual_vga.c" -o "$out/supersavage_mode_test"
-ASAN_OPTIONS=detect_leaks=0 "$out/supersavage_mode_test"
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/supersavage_display_test.c" \
-    "$root/src/kernel/drivers/video/s3savage/supersavage_mode.c" "$root/src/kernel/vm/vga_hardware.c" \
-    "$root/src/kernel/vm/virtual_vga.c" -o "$out/supersavage_display_test"
-ASAN_OPTIONS=detect_leaks=0 "$out/supersavage_display_test"
+    -I "$root/src/kernel/include" "$root/tests/host/vga_readback_test.c" \
+    "$root/src/kernel/vm/vga_hardware.c" "$root/src/kernel/vm/virtual_vga.c" -o "$out/vga_readback_test"
+ASAN_OPTIONS=detect_leaks=0 "$out/vga_readback_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
     -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
     "$root/tests/host/record_runtime_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/record_runtime_test"
@@ -90,6 +343,16 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthrea
 python3 -B -m unittest discover -s "$root/tests/host" -p test_kernel_latency.py
 python3 -B "$root/tests/host/test_general_speed.py"
 "$out/serial_audio_test"
+# fx-acc2-safe: production reset entry points must drain the software queue
+# before inspecting TEMT or touching the reset hardware.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
+    -I "$root/src/kernel/include" "$root/tests/host/reboot_serial_test.c" \
+    "$root/src/kernel/lib/fmt.c" -o "$out/reboot_serial_test"
+"$out/reboot_serial_test"
+# fx-reboot43: production reset port writes and the bounded fallback chain.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/reboot43_test.c" -o "$out/reboot43_test"
+"$out/reboot43_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -pthread \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" "$root/tests/host/serial_record_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/serial_record_test"
@@ -102,6 +365,22 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/blackbox_test.c" -o "$out/blackbox_test"
 "$out/blackbox_test"
 "$out/bootlog_test"
+nice -n 19 python3 -B "$root/tests/host/test_shutdown_layout.py"
+# fx-ota netlog: queue, settings, RFC 5424/5426 format, frames, panic path,
+# and the development-PC receiver (its real-stack case: tests/host/lwip/run.py).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -DNETLOG_HOST -D_POSIX_C_SOURCE=200809L -D_ISOC11_SOURCE -pthread -I "$root/src/kernel/include" \
+    "$root/tests/host/netlog_test.c" "$root/src/kernel/core/netlog.c" -o "$out/netlog_test"
+"$out/netlog_test"
+python3 -B "$root/tests/host/test_netlog_recv.py"
+# fx-ota ssh: port layer, pinned Dropbear patch, kernel hooks, key provisioning
+# (wired by the lead at the img34 integration; the lane left it unwired).
+python3 -B -m unittest discover -s "$root/tests/host" -p test_sshd.py
+# fx-t31-ui: the motion-time hardware pointer's tracker core.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/pointer_track_core_test.c" -o "$out/pointer_track_core_test"
+"$out/pointer_track_core_test"
+nice -n 19 python3 -B "$root/tests/host/test_mouseaccel.py"
 # G13 (ER-2): the fatal-error screen text and its restart choice.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fatal_test.c" \
@@ -110,43 +389,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 python3 "$root/tests/host/test_system_stalls.py"
 python3 "$root/tests/host/fbdev_fixture_size_test.py"
 
-# F2 ABI: always extract the actual i686 layout using the kernel's flags.
-python3 "$root/scripts/test/abi_layout_dump.py" --output "$out/abi-layout.json"
-cat > "$out/abi_m32_probe.c" <<'C'
-#include <stdint.h>
-#include <stdio.h>
-int main(void) { return sizeof(uintptr_t) != 4; }
-C
-abi_flags=(-std=c17 -O1 -g -Wall -Wextra -Werror)
-abi_m32=0
-if clang -m32 "${abi_flags[@]}" "$out/abi_m32_probe.c" -o "$out/abi_m32_probe" \
-        > "$out/abi_m32_probe.log" 2>&1; then
-    # Even if the sandbox cannot execute 32-bit Linux binaries, compile the
-    # complete test/header in that mode. A real ABI compile error must fail.
-    clang -m32 "${abi_flags[@]}" -I "$root/src/kernel/include" \
-        -c "$root/tests/host/abi_layout_test.c" -o "$out/abi_layout_test_m32.o"
-    if python3 - "$out/abi_m32_probe" <<'PY'
-import resource, subprocess, sys
-resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
-result = subprocess.run([sys.argv[1]], capture_output=True)
-if result.returncode:
-    print(f"abi layout: -m32 runtime probe unavailable (status {result.returncode})")
-sys.exit(0 if result.returncode == 0 else 1)
-PY
-    then
-        abi_m32=1
-    fi
-fi
-if [[ "$abi_m32" == 1 ]]; then
-    abi_flags+=(-m32)
-    echo "abi layout: native -m32 available"
-else
-    abi_flags+=(-fsanitize=address,undefined)
-    echo "abi layout: native -m32 unavailable; checking target JSON with native fixed-width records"
-fi
-clang "${abi_flags[@]}" -I "$root/src/kernel/include" \
-    "$root/tests/host/abi_layout_test.c" -o "$out/abi_layout_test"
-"$out/abi_layout_test" "$out/abi-layout.json"
+bash "$root/scripts/test/host_abi_tests.sh"
 
 # f1-114: physical LPT register/8237, native and INT17 models.
 python3 "$root/tests/host/test_lpt.py"
@@ -156,12 +399,30 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     -fsanitize=address,undefined -fno-sanitize-recover=undefined -I "$root/src/kernel/include" \
     "$root/tests/host/devices_test.c" "$root/src/kernel/drivers/ac97_codec.c" \
     -Wl,--gc-sections -o "$out/devices_test"
+# fx-aboutui: CPUID cache descriptor decoding.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/cpuid_cache_test.c" -o "$out/cpuid_cache_test"
+"$out/cpuid_cache_test"
 python3 -B -m unittest discover -s "$root/tests/host" -p test_hwreport.py
+# fx-reportdest: the manual upload destination and bilingual collector frames.
+nice -n 19 python3 -B -m unittest discover -s "$root/tests/host" -p test_reportdest.py
 "$out/devices_test"
+# fx-gpuplat round 5: BAR sizes measured once at enumeration (registry.c pci_size_bars).
+clang -std=gnu11 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections -I "$root/src/kernel/include" \
+    "$root/tests/host/registry_bar_size_test.c" -o "$out/registry_bar_size_test"
+"$out/registry_bar_size_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_lib_test.c" -o "$out/kernel_lib_test"
 "$out/kernel_lib_test"
+# fx-q3io round 2: the i686 kernel memcpy/memmove/memset (string
+# instructions) against the former byte loops, built for i386 so the
+# kernel's own code runs: alignments, sizes, overlap, DF clear.
+clang -m32 -std=c17 -D_POSIX_C_SOURCE=200809L -O2 -g -fno-builtin -mno-sse -mno-mmx -Wall -Wextra -Werror \
+    -fsanitize=address,undefined -fno-sanitize-recover=all \
+    -I "$root/src/kernel/include" "$root/tests/host/kernel_string_test.c" -o "$out/kernel_string_test"
+"$out/kernel_string_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/runtime_init_test.c" -o "$out/runtime_init_test"
@@ -170,6 +431,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
 "$out/record_guard_test"
 "$out/runtime_init_test"
+# fx-hlpanic: every panic path writes its context and EBP caller chain
+# before the PANIC record, on the serial, black-box and network-log sinks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-omit-frame-pointer \
+    -I "$root/src/kernel/include" "$root/tests/host/panic_records_test.c" -o "$out/panic_records_test"
+"$out/panic_records_test"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/record_guard_test.c" -o "$out/record_guard_test"
@@ -194,6 +460,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/kernel_sync_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/kernel_sync_test"
 "$out/kernel_sync_test"
+python3 -B "$root/tests/host/test_registry_rollback.py"
 # fx-5 follow-up: cross-object kmutex nestings keep their explicit levels.
 python3 -B -m unittest discover -s "$root/tests/host" -p test_lock_levels.py
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
@@ -223,17 +490,18 @@ void biosvm_input_snapshot(struct biosvm_input_diag *out) { memset(out, 0, sizeo
 (out / "fwqueue_i8042_test.c").write_text(source)
 PY
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$out/fwqueue_i8042_test.c" \
+    -I "$root/src/kernel/include" -I "$root/tests/host" "$out/fwqueue_i8042_test.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/i8042_test"
 "$out/i8042_test"
+"$out/i8042_test" power-resume
 
 python3 "$root/scripts/test/iso_fixtures.py" --out "$out/optical" --joliet > "$out/optical-manifest.json"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" \
-    "$root/tests/host/ata_test.c" "$root/src/kernel/fs/partition.c" \
+    -DFS_HOST -D_POSIX_C_SOURCE=200809L -pthread -I "$root/src/kernel/include" -I "$root/tests/host/ata_amd_linux" \
+    "$root/tests/host/ata_test.c" "$root/tests/host/ata_amd_oracle.c" "$root/src/kernel/fs/partition.c" \
     "$root/src/kernel/fs/fs_port.c" "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" \
     "$root/src/kernel/fs/fat.c" "$root/src/kernel/fs/path.c" \
-    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" \
+    "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/src/kernel/fs/ntfs_fs.c" "$root/src/kernel/fs/ntfs_ro.c" "$root/src/kernel/fs/mount.c" "$root/src/kernel/fs/pagefile.c" \
     "$root/src/kernel/core/bootlog.c" "$root/src/kernel/probes/fat_probes.c" \
     "$root/src/kernel/lib/sha256.c" "$root/src/kernel/lib/fmt.c" \
     "$root/tests/host/entropy/unavailable_stub.c" -o "$out/ata_test"
@@ -262,14 +530,22 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections 
     "$root/tests/host/pager_test.c" -o "$out/pager_test"
 "$out/pager_test"
 
+# fx-q3kernel: the kernel formatter (flags, width, precision, '*') against
+# libc, and every format string in src/kernel uses only what it implements.
+python3 -B "$root/tests/host/test_klog_formats.py"
+
 # f4-04: the physical allocator's contiguous run behind the NTFS mount workspace.
+# fx-q3kernel: runs start at the zone hint (no IF-clear section per word).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/pmm_contig_test.c" -o "$out/pmm_contig_test"
 "$out/pmm_contig_test"
 "$out/ata_test"
-for family in piix via sis ali nv resources transaction addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
+for family in piix via sis ali nv amd amd-timing amd-power resources transaction power-device addin-promise addin-highpoint addin-resources addin-raid addin-faults addin-transactions; do
     "$out/ata_test" "$family"
 done
+
+# fx-sata: real register/packet engines, native ownership and pinned donor tables.
+bash "$root/tests/host/sata_run.sh"
 
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/sha256_test.c" \
@@ -285,6 +561,11 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_runtime_test.c" \
     "$root/tests/host/security/subject_fixture.c" -o "$out/power_runtime_test"
 "$out/power_runtime_test"
+# fx-t34-reboot: the previous-shutdown reading of the black-box replay and
+# the restart watchdog of call 73.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/power_stage_test.c" -o "$out/power_stage_test"
+"$out/power_stage_test"
 # fx-acpioff: the ACPI S5 register fallback (SCI_EN handshake, status/GPE
 # clearing, PM1a/PM1b writes, bounds, registry owner refusal, hint states).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -310,6 +591,36 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/apm_t23_test.c" \
     "$root/src/kernel/core/apm.c" "$root/src/kernel/core/apm_ports.c" -o "$out/apm_t23_test"
 "$out/apm_t23_test"
+# fx-powerdisp: backlight model (Linux acpi_video.c/thinkpad_acpi.c sequences) and the call-73 record.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/backlight_test.c" \
+    "$root/src/kernel/core/backlight_model.c" -o "$out/backlight_test"
+"$out/backlight_test"
+# fx-idlework2: the /dev/session power serial on the production arbiter (moves only for the facts the desktop acts on).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/session_power_test.c" -o "$out/session_power_test"
+"$out/session_power_test"
+# fx-brightset: ThinkPad \CMOS brightness (T23 DSDT AML signature, SMI mailbox, read-back proof, UCMS steps).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/thinkpad_cmos_test.c" \
+    "$root/src/kernel/drivers/thinkpad_cmos.c" -o "$out/thinkpad_cmos_test"
+"$out/thinkpad_cmos_test"
+# fx-sessionr2: scheduler stall watchdog (timer IRQ names the task that holds the CPU; PID 1 livelock schedule).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/sched_watchdog_test.c" -o "$out/sched_watchdog_test"
+"$out/sched_watchdog_test"
+# fx-hangdiag: NMI hard-lockup detector, soft-lockup push, ICH TCO reset of
+# last resort and the next boot's report, on a simulated T23 (ICH3-M, P6).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -DNETLOG_HOST -D_POSIX_C_SOURCE=200809L -D_ISOC11_SOURCE -pthread -I "$root/src/kernel/include" \
+    "$root/tests/host/hangdiag_test.c" "$root/src/kernel/core/hangdiag_model.c" "$root/src/kernel/core/netlog.c" \
+    -o "$out/hangdiag_test"
+"$out/hangdiag_test"
+# fx-hungdump: hung-task detector (dependent waits, polling edges), desktop
+# liveness, Alt+SysRq+T/W and the task-state dump, on fake tasks and stacks.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=undefined \
+    -D_GNU_SOURCE -I "$root/src/kernel/include" "$root/tests/host/hungtask_test.c" -o "$out/hungtask_test"
+"$out/hungtask_test"
 # APM suspend-service owner: call-73 stop path as quiesce_dma, PIC/PIT/RTC resume.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_platform_test.c" \
@@ -321,6 +632,9 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/power_sleep_test.c" -o "$out/power_sleep_test"
 "$out/power_sleep_test"
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/sleep_context_test.c" -o "$out/sleep_context_test"
+"$out/sleep_context_test"
 
 # FPU/SIMD audit classifier: a fixture with x87, MMX and SSE instructions
 # must be flagged; integer code must not.
@@ -388,11 +702,27 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fbdev_test.c" -o "$out/fbdev_test"
 "$out/fbdev_test"
-
-# f1-26: the same renderer plus a bounded register model of Savage commands.
+# fx-vesaddx: the same fbdev on an adapter without a linear frame buffer.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
-    -I "$root/src/kernel/include" "$root/tests/host/savage2d_test.c" "$root/src/kernel/lib/fmt.c" -o "$out/savage2d_test"
-ASAN_OPTIONS=detect_leaks=0 "$out/savage2d_test"
+    -I "$root/src/kernel/include" "$root/tests/host/fbdev_windowed_test.c" -o "$out/fbdev_windowed_test"
+"$out/fbdev_windowed_test"
+# fx-revokebusy: a mode change waits (bounded) for the DRM client transaction in flight.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/fbdev_revokebusy_test.c" -o "$out/fbdev_revokebusy_test"
+"$out/fbdev_revokebusy_test"
+
+# X.Org DDX through the production resource owner and framebuffer renderer.
+python3 -B "$root/tests/host/test_savage_owner.py"
+# fx-deskaccel: desktop composited through the EXA hooks (engine model, banded
+# moves, scroll hints, cache slots, fallbacks); also alone with --deskaccel.
+nice -n 19 python3 -B "$root/tests/host/desktop/test_deskaccel.py"
+# fx-w32gaps: desktop-owned input attachments, native delivery and peer exit.
+(cd "$root" && nice -n 19 python3 -B -m unittest tests.host.desktop.test_thread_input)
+
+# fx-area-shell filesperf: Files folder-change/animation T23 twin (budgets and guards), and the equivalence
+# tests of its fast paths (ASCII text, extension lookup, folder-cache adoption).
+nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_files_perf_units.py"
 
 # f2-125: per-game controller/COM/LPT panel, persistence and launch services.
 python3 -B "$root/tests/host/desktop/test_game_properties.py"
@@ -402,6 +732,15 @@ nice -n 19 python3 -B "$root/tests/host/desktop/test_systools.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_g30b_runtime.py"
 nice -n 19 python3 -B "$root/tests/host/test_hwprofiles_boot.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_control_system_tools.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_control_completion.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_control_ui.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_control_preferences.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_cxdeskicons.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_control_background.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_control_taxonomy.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_startup_disk.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/control_completion_target.py"
+nice -n 19 python3 -B "$root/tests/host/desktop/test_setup_components.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_systools_ui.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_schedtask.py"
 nice -n 19 python3 -B "$root/tests/host/desktop/test_schedsvc.py"
@@ -413,9 +752,35 @@ bash "$root/tests/host/joystick/run.sh"
 # F1 V86 decoder, device models, worker aborts and firmware event adapter.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/v86_test.c" \
-    "$root/src/kernel/core/apm.c" -o "$out/v86_test"
+    "$root/src/kernel/core/apm.c" "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/v86_test"
 "$out/v86_test"
 
+else
+    group_profile_build() {
+        rm -f "$out/ledger_test_normal"
+        clang -std=c17 -O1 -g -Wall -Wextra -Werror -ffunction-sections -fdata-sections \
+            -Wl,--gc-sections -fsanitize=address,undefined -I "$root/src/kernel/include" \
+            "$root/tests/host/ledger_test.c" -o "$out/ledger_test_normal"
+    }
+    if ((!dosvm_exceptions && !dosvm_dosvga && !dosvm_t26 && !dosvm_dosvideo)); then host_run_group dosvm-profile-build group_profile_build; fi
+fi
+# fx-vme: CPU gating belongs to both full and DOS-only canonical runs.
+group_cpu_vme() {
+    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+        -I "$root/src/kernel/include" "$root/tests/host/cpu_vme_test.c" -o "$out/cpu_vme_test"
+    "$out/cpu_vme_test"
+}
+if ((!dosvm_dosvideo)); then host_run_group cpu-vme group_cpu_vme; fi
+group_vme_arch() { python3 -B "$root/tests/host/test_vme_arch.py"; }
+if ((!dosvm_dosvideo)); then host_run_group vme-arch group_vme_arch; fi
+network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
+guest_cpu=()
+if [[ -f /usr/include/x86emu.h ]]; then
+    guest_cpu=(-DCIUKI_DOSVM_GUEST_CPU "$root/tests/host/dosvm_guest_cpu.c" -lx86emu)
+fi
+pool="$out/vm/pool-asan/pool.a"
+plain_pool="$out/vm/pool-plain/pool.a"
+group_dosvm_setup() {
 # F3 lifecycle, BIOS/disk preflight and record channel. Keep paging production
 # functions unchanged; replace only PMM and architectural hardware operations.
 python3 "$root/tests/host/vm/prepare_lifecycle.py" "$root" "$out"
@@ -423,20 +788,22 @@ python3 "$root/tests/host/vm/prepare_lifecycle.py" "$root" "$out"
 # The VGA models and the retained presenter (reference oracle) are separate
 # translation units, exactly as the kernel links them.
 # f4-05: the VM audio sources, the integer OPL3 port and the f4-01 mixer are
-# their own units, as in the kernel; the shim makes their IRQ sections no-ops.
+# their own units, as in the kernel; the shim shares the harness's physical IF.
 for unit in vm_source opl3 mixer; do
-    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize="$dosvm_sanitizer" \
         -include "$root/tests/host/vm_audio_shim.h" -I "$root/src/kernel/include" \
         -c "$root/src/kernel/audio/$unit.c" -o "$out/dosvm_audio_$unit.o"
 done
-pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm")"
-plain_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm" --plain)"
-network_sources=("$root/src/kernel/net/ipx_config.c" "$root/src/kernel/net/bridge.c" "$root/src/kernel/vm/dosvm_ipx.c" "$root/src/kernel/vm/dosvm_ne2000.c")
-guest_cpu=()
-if [[ -f /usr/include/x86emu.h ]]; then
-    guest_cpu=(-DCIUKI_DOSVM_GUEST_CPU "$root/tests/host/dosvm_guest_cpu.c" -lx86emu)
-fi
-clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
+built_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm")"
+built_plain_pool="$(python3 "$root/tests/host/vm/pool_build.py" "$root" "$out/vm" --plain)"
+
+}
+host_run_group dosvm-setup group_dosvm_setup
+group_dosvm_default() {
+rm -f "$out/dosvm_test"
+local test_pool="$pool"
+if [[ $dosvm_sanitizer == undefined ]]; then test_pool="$plain_pool"; fi
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize="$dosvm_sanitizer" \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_test.c" \
     "$root/tests/host/dosvm_uaddr_model.c" "${network_sources[@]}" \
@@ -444,15 +811,154 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
-    "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
-"$out/dosvm_test"
+    "${guest_cpu[@]}" "$test_pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_test"
+if ((dosvm_duke3daudio)); then
+    CIUKI_VM_DUKE3DAUDIO=1 "$out/dosvm_test"
+elif ((dosvm_doswinlag)); then
+    CIUKI_VM_DOSWINLAG=1 "$out/dosvm_test"
+elif ((dosvm_dosvideo)); then
+    CIUKI_VM_DOSVIDEO=1 "$out/dosvm_test"
+elif ((dosvm_duke3dsvga)); then
+    CIUKI_VM_DUKE3DSVGA=1 "$out/dosvm_test"
+elif ((dosvm_war2b)); then
+    CIUKI_VM_WAR2B=1 "$out/dosvm_test"
+elif ((dosvm_war2lag)); then
+    CIUKI_VM_WAR2LAG=all "$out/dosvm_test"
+elif ((dosvm_t26)); then
+    CIUKI_VM_T26=all "$out/dosvm_test"
+elif ((dosvm_adpcm)); then
+    CIUKI_VM_ACC18_AUDIO=1 "$out/dosvm_test"
+elif ((dosvm_cp850)); then
+    CIUKI_VM_CP850=1 "$out/dosvm_test"
+elif ((dosvm_keyboard)); then
+    CIUKI_VM_KEYBOARD=1 "$out/dosvm_test"
+elif ((dosvm_edid)); then
+    CIUKI_VM_EDID=1 "$out/dosvm_test"
+elif ((dosvm_dosvesa)); then
+    python3 -B "$root/tests/host/test_dosvesa_pm.py"
+    python3 -B "$root/tests/host/test_dosvesa_titles.py"
+    CIUKI_VM_DOSVESA=1 "$out/dosvm_test"
+elif ((dosvm_dosvga)); then
+    CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
+elif ((dosvm_exceptions)); then
+    CIUKI_VM_EXCEPTIONS=1 "$out/dosvm_test"
+else
+    "$out/dosvm_test"
+fi
+
+}
+if ((dosvm_duke3daudio)); then
+    host_run_group dosvm-duke3daudio group_dosvm_default
+    host_summary dosvm-duke3daudio
+    exit 0
+fi
+if ((dosvm_dosvideo)); then
+    host_run_group dosvm-dosvideo group_dosvm_default
+    host_summary dosvm-dosvideo
+    exit 0
+fi
+if ((dosvm_duke3dsvga)); then
+    host_run_group dosvm-duke3dsvga group_dosvm_default
+    host_summary dosvm-duke3dsvga
+    exit 0
+fi
+if ((dosvm_war2b)); then
+    host_run_group dosvm-war2b group_dosvm_default
+    host_summary dosvm-war2b
+    exit
+fi
+if ((dosvm_war2lag)); then
+    host_run_group dosvm-war2lag group_dosvm_default
+    host_summary dosvm-war2lag
+    exit
+fi
+if ((dosvm_t26)); then
+    host_run_group dosvm-t26 group_dosvm_default
+    host_summary dosvm-t26
+    exit 0
+fi
+if ((dosvm_adpcm)); then
+    host_run_group dosvm-adpcm group_dosvm_default
+    host_summary dosvm-adpcm
+    exit
+fi
+if ((dosvm_cp850)); then
+    host_run_group dosvm-cp850 group_dosvm_default
+    host_summary dosvm-cp850
+    exit
+fi
+if ((dosvm_keyboard)); then
+    host_run_group dosvm-keyboard group_dosvm_default
+    host_summary dosvm-keyboard
+    exit
+fi
+if ((dosvm_dosvesa)); then
+    host_run_group dosvm-dosvesa group_dosvm_default
+    host_summary dosvm-dosvesa
+    exit
+fi
+if ((dosvm_edid)); then
+    host_run_group dosvm-edid group_dosvm_default
+    host_summary dosvm-edid
+    exit
+fi
+if ((dosvm_dosvga)); then
+    host_run_group dosvm-dosvga group_dosvm_default
+    host_summary dosvm-dosvga
+    exit
+fi
+if ((dosvm_exceptions)); then
+    host_run_group dosvm-exceptions group_dosvm_default
+    host_summary dosvm-exceptions
+    exit
+fi
+if ((dosvm_doswinlag)); then
+    host_run_group dosvm-doswinlag group_dosvm_default
+    host_summary dosvm-doswinlag
+    exit
+fi
+host_run_group dosvm-default group_dosvm_default
+group_dosvm_dossched() {
+CIUKI_VM_DOSSCHED=1 "$out/dosvm_test"
+}
+host_run_group dosvm-dossched group_dosvm_dossched
+group_dosvm_dosvga() {
+CIUKI_VM_DOSVGA=1 "$out/dosvm_test"
+}
+host_run_group dosvm-dosvga group_dosvm_dosvga
+group_dosvm_trace() {
 CIUKI_VM_DISK_TRACE=1 "$out/dosvm_test"
+
+}
+host_run_group dosvm-trace group_dosvm_trace
+group_dosvm_scheduler() {
+# fx-gameport amendment 4: production scheduler with two timer-heavy VMs,
+# real focus/IRQ hints, asymmetric ISR costs and bounded foreground progress.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
+    -ffunction-sections -fdata-sections -Wl,--gc-sections \
+    -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_scheduler_replay.c" \
+    "$root/tests/host/dosvm_uaddr_model.c" "${network_sources[@]}" \
+    "$root/src/kernel/lib/fmt.c" "$root/src/kernel/lib/sha256.c" \
+    "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
+    "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
+    "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
+    "${guest_cpu[@]}" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_scheduler_replay"
+"$out/dosvm_scheduler_replay"
+CIUKI_VM_DOSSCHED=1 "$out/dosvm_scheduler_replay"
+
+}
+host_run_group dosvm-scheduler group_dosvm_scheduler
+group_dosvm_profile() {
 # Replay the actual default maximum-cache VM's charges through production
 # PMM/ledger profiles at 128/256/512 MiB; no VM/image or parallel test run.
 vm_profile="$(CIUKI_VM_MEMORY_CHARGE=1 "$out/dosvm_test")"
 read -r -a vm_profile_args <<< "$vm_profile"
 "$out/ledger_test_normal" --dosvm-profile "${vm_profile_args[@]}"
 
+
+}
+host_run_group dosvm-profile group_dosvm_profile
+group_dosvm_launch() {
 # A DOS game launched as the desktop launches it: the production
 # /Programs/dosbox (tests/host/dos/game_launch_app.c) over the production
 # client boundary, lifecycle, launch gate, presenter and destroy of
@@ -463,8 +969,9 @@ read -r -a vm_profile_args <<< "$vm_profile"
 # the game continues in its window); fullscreen accepts it (the game enters
 # at mode 13h, the user's Alt+Enter returns and is remembered as Window).
 launch="$out/game-launch"
+rm -f "$launch/game-launch"
 mkdir -p "$launch/include/ciuki"
-for name in dosvm.h channel.h surface.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
+for name in dosvm.h channel.h surface.h font.h; do cp "$root/sdk/sysroot-overlay/include/ciuki/$name" "$launch/include/ciuki/"; done
 cp "$root/apps/desktop/protocol.h" "$launch/include/ciuki/desktop.h"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -D_POSIX_C_SOURCE=200809L \
     "-DDOSBOX_SETTINGS_DIR=\"$launch/prefs\"" -I "$launch/include" -I "$root/src/kernel/include" \
@@ -480,12 +987,22 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
     "$out/dosvm_audio_vm_source.o" "$out/dosvm_audio_opl3.o" "$out/dosvm_audio_mixer.o" \
     "$launch/app.o" "$launch/protocol.o" "$pool" -pthread -Wl,-u,pool_fixture_start -o "$launch/game-launch"
-for mode in frame exit close fullscreen; do
+
+
+
+}
+host_run_group dosvm-launch group_dosvm_launch
+group_launch_mode() {
+    local mode=$1
     rm -rf "$launch/prefs"
     result="$(ASAN_OPTIONS=detect_leaks=0 "$launch/game-launch" "$mode")" || { printf '%s\n' "$result"; exit 1; }
-    grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen)' <<< "$result"
+    grep -E '^PASS DOS (game launch|game exit|Box close|game full screen|game refused full screen|game PIF settings)' <<< "$result"
+}
+launch="$out/game-launch"
+for mode in frame exit close fullscreen pif; do
+    host_run_group "dosvm-launch-$mode" group_launch_mode "$mode"
 done
-
+group_dosvm_audio_cost() {
 # F4-28: optimized VM-source callback cost (the sanitized full suite above
 # also runs it). Host-only, sequential, with the production audio units.
 for unit in vm_source opl3 mixer; do
@@ -504,12 +1021,16 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
     "${guest_cpu[@]}" "$plain_pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_audio_cost_test"
 CIUKI_VM_AUDIO_COST=1 "$out/dosvm_audio_cost_test"
 
+
+}
+host_run_group dosvm-audio-cost group_dosvm_audio_cost
+group_dosvm_exit() {
 # f3-33: aggregate production exit costs with fake CPU trap transport.
 # Both benchmarks include dosvm_test.c and need its real-uaddr model too.
 clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
     -ffunction-sections -fdata-sections -Wl,--gc-sections \
     -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_exit_bench.c" \
-    "$root/tests/host/dosvm_uaddr_model.c" "${network_sources[@]}" \
+    "$root/tests/host/dosvm_uaddr_model.c" "$root/tests/host/dosvm_touch.c" "${network_sources[@]}" \
     "$root/src/kernel/lib/fmt.c" "$root/src/kernel/lib/sha256.c" \
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_x86.c" "$root/src/kernel/vm/vga_presenter.c" \
@@ -517,6 +1038,10 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
     "$plain_pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_exit_bench"
 "$out/dosvm_exit_bench"
 
+
+}
+host_run_group dosvm-exit group_dosvm_exit
+group_dosvm_present() {
 # f3-16: production window/dirty-page replay and presenter costs. Sequential
 # with every other host suite; synthetic frames, no image rebuild or QEMU.
 clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=address,undefined \
@@ -530,12 +1055,20 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast -fsanitize=
     "$pool" -pthread -Wl,-u,pool_fixture_start -o "$out/dosvm_present_bench"
 "$out/dosvm_present_bench"
 
+
+}
+host_run_group dosvm-present group_dosvm_present
+group_virtual_vga() {
 # f3-02 migrated VGA model vectors (legacy test_virtual_vga.c, unchanged).
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" -I "$root/src/kernel/vm" "$root/tests/host/test_virtual_vga.c" \
     "$root/src/kernel/vm/virtual_vga.c" "$root/src/kernel/vm/virtual_vga_bios.c" \
     "$root/src/kernel/vm/vga_presenter.c" -o "$out/test_virtual_vga"
 "$out/test_virtual_vga"
+
+}
+host_run_group virtual-vga group_virtual_vga
+group_guest_step() {
 # Host CPU instruction stepping and synthetic EXEC models. The canonical
 # unified guest's production boot/IFS tests are H56/H57 below.
 if [[ -f /usr/include/x86emu.h ]]; then
@@ -545,6 +1078,10 @@ if [[ -f /usr/include/x86emu.h ]]; then
 else
     echo "guest CPU single step: SKIP (no libx86emu headers)"
 fi
+
+}
+host_run_group guest-step group_guest_step
+group_guest_exec() {
 if [[ -f /usr/include/x86emu.h ]]; then
     clang -std=c17 -O2 -g -Wall -Wextra -Werror -Wno-pointer-to-int-cast \
         -I "$root/src/kernel/include" -I "$out" "$root/tests/host/dosvm_guest.c" \
@@ -559,18 +1096,42 @@ fi
 # DOSBOOT image and its classic-kernel optional boot cases are no longer built.
 
 
+
+}
+host_run_group guest-exec group_guest_exec
+group_dpmi16() {
+if [[ -f /usr/include/x86emu.h ]]; then
+    python3 -B "$root/tests/host/dos/dpmi16.py" "$out/dosvm_guest"
+fi
+}
+host_run_group dpmi16 group_dpmi16
+# fx-biomquit: the EMS page frame after AH=45h (Bio Menace's quit), unmapped
+# windows and the EMS/A20 state a program leaves at INT 21h 4Ch, on the
+# pinned FreeDOS 1.3 reference base (no game bytes).
+group_emsquit() {
+if [[ -f /usr/include/x86emu.h ]]; then
+    python3 -B "$root/tests/host/dos/emsquit.py" "$out/dosvm_guest"
+fi
+}
+host_run_group emsquit group_emsquit
+dosvm_status=0
+host_summary dosvm || dosvm_status=$?
+if [[ ${1:-} == --dosvm ]]; then exit "$dosvm_status"; fi
+
 # F1 firmware queue: fake-time scheduler and the existing production VM fakes.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/fwqueue_test.c" \
-    "$root/src/kernel/core/apm.c" -o "$out/fwqueue_test"
+    "$root/src/kernel/core/apm.c" "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/fwqueue_test"
 "$out/fwqueue_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFWQUEUE_FIRMWARE_TEST -I "$root/src/kernel/include" \
-    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" -o "$out/fwqueue_firmware_test"
+    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" \
+    "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/fwqueue_firmware_test"
 "$out/fwqueue_firmware_test"
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -DFWQUEUE_SERVICE_TEST -I "$root/src/kernel/include" \
-    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" -o "$out/fwqueue_service_test"
+    "$root/tests/host/fwqueue_test.c" "$root/src/kernel/core/apm.c" \
+    "$root/src/kernel/drivers/video/vesa/ddx.c" -o "$out/fwqueue_service_test"
 "$out/fwqueue_service_test"
 
 # sec-k01 H01: immutable production subjects and call-101 transactions.
@@ -606,6 +1167,10 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_secure_ga
 # lock/unlock, secure attention menu, Log Off/shutdown collection, Safe Mode
 # recovery account, service restarts) and the LOGON_UI model/view goldens. ---
 python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon.py
+# fx-logoncursor: system scenes on the production desktop renderer, the
+# native presenter loop, pointer DEVCTL dispatch and the i686 LOGON_UI link
+# (never wired into a suite before fx-t29-suite, so it rotted unnoticed).
+python3 -B -m unittest discover -s "$root/tests/host/security" -p test_logon_frames.py
 # --- sec-user-03 block (end) ---
 # ---- sec-sysvc H16 (one block): SYSTEM services of call 99 (boot
 # configuration, system/user logs, driver packs) for administrator, standard
@@ -616,6 +1181,7 @@ python3 -B -m unittest discover -s "$root/tests/host/security" -p test_system_se
 # sealed boot settings; H07 Registry Checker in the SYSTEM registry broker
 # (administrator-only tools, the daily SYSTEM job, the next-start restore).
 python3 -B -m unittest discover -s "$root/tests/host/security" -p test_registry_checker.py
+python3 -B -m unittest discover -s "$root/tests/host" -p test_recovery_set.py
 # ---- end sec-sysvc2 ----
 # --- sec-user-04 block: H12, User Accounts (Control Panel client against the
 # production account service), saver/resume locks, an administrator's log-off
@@ -634,6 +1200,8 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     -I "$root/src/kernel/include" "$root/tests/host/proc/proc_test.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/proc_test"
 "$out/proc_test"
+# fx-threadprio: SDK priority wrappers on the public headers, call 104 ABI and the shared table.
+python3 -B "$root/tests/host/test_thread_priority.py"
 
 # fx-uafind: real extent mutations/index invariants and user-copy/fault costs.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -645,6 +1213,27 @@ clang -std=c17 -O2 -g -Wall -Wextra -Werror \
     -I "$root/src/kernel/include" "$root/tests/host/proc/uaddr_bench.c" \
     "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/uaddr_bench"
 "$out/uaddr_bench"
+# fx-hlplay round 3: spares of decommitted Win32 pages (checks, then -O2 costs).
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/w32_spare_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/w32_spare_test"
+"$out/w32_spare_test"
+clang -std=c17 -O2 -g -Wall -Wextra -Werror \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/w32_spare_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/w32_spare_bench"
+"$out/w32_spare_bench"
+# fx-gpuplat round 4: device areas (a DRM buffer object's client mapping):
+# memory types, absent pages faulted through the owner, revoke, no pins.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/ua_device_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_device_test"
+"$out/ua_device_test"
+# fx-i915 round 9: long-lived pins of user memory (USERPTR, pin_user_pages)
+# and the memory-change notifier (mmu notifiers) of the production uaddr.c.
+clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
+    -I "$root/src/kernel/include" "$root/tests/host/proc/ua_user_pin_test.c" \
+    "$root/tests/host/proc/signal_legacy.c" "$root/tests/host/proc/desktop_legacy.c" -o "$out/ua_user_pin_test"
+"$out/ua_user_pin_test"
 
 # f2-39: production launch markers and ELF batches, fake monotonic clock/I/O.
 clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
@@ -723,6 +1312,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
 # F2 native files use the same mkfs/mtools fixtures and fake block layer as
 # the independent F1 harness. Fail-closed integration gaps are reported by name.
 python3 "$root/tests/host/fs/fixtures.py"
+python3 -B "$root/tests/host/fs/test_scandisk_skip.py"
 # F1 shutdown with F2's production bootstrap/path/fd namespace linked. Also
 # retain the weak-hook-only storage harness as a separate regression check.
 storage_sources=(
@@ -748,12 +1338,21 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/tests/host/fs/test_storage_power_flush.c" \
     -o "$out/fs/test_storage_power_flush"
 "$out/fs/test_storage_power_flush"
-for storage_test in test_storage_namespace test_storage test_log_recovery test_powercuts; do
+# fx-ota: the update agent over interrupted media (staging, apply, rollback).
+# fx-reboot-busy: the reboot's end stage (proc/power_end.c) over the production
+# storage, namespace, credentials and update staging (a remote shell's reboot).
+for storage_test in test_storage_namespace test_storage test_log_recovery test_powercuts test_update_apply test_power_end; do
     # sec-k04: the namespace harness links media_dev.c, which asks the
     # production credential predicates (proc/security.c via the subject fixture).
     storage_extra=()
     if [[ $storage_test == test_storage_namespace ]]; then
         storage_extra=("$root/tests/host/security/subject_fixture.c")
+    fi
+    if [[ $storage_test == test_update_apply ]]; then
+        storage_extra=("$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c" "$root/src/kernel/fs/update_delta.c")
+    fi
+    if [[ $storage_test == test_power_end ]]; then
+        storage_extra=("$root/tests/host/security/subject_fixture.c" "$root/src/kernel/fs/update.c" "$root/src/kernel/fs/update_manifest.c" "$root/src/kernel/fs/update_delta.c")
     fi
     clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
         -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -789,7 +1388,7 @@ clang -std=c17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined \
     "$root/src/kernel/fs/blkreq.c" "$root/src/kernel/fs/cache.c" "$root/src/kernel/fs/path.c" "$root/src/kernel/fs/fat.c" \
     "$root/src/kernel/fs/vfs.c" "$root/src/kernel/fs/fs_ro.c" "$root/src/kernel/fs/iso9660.c" "$root/tests/host/fs/fake.c" \
     "$root/src/kernel/probes/f2_probes_files.c" -o "$out/localtime_test"
-"$out/localtime_test" "$out/fs/fat32.img" "$out/fs/fat16.img"
+"$out/localtime_test" "$out/fs/fat32.img" "$out/fs/fat16.img" "$root/config/desktop-defaults.cfg"
 
 # f9-01: Setup CD media (boot image, ISO, eligibility, manifest) and the
 # kernel model (cdview, boot-CD identification, Setup-mode storage start).
@@ -797,6 +1396,7 @@ python3 "$root/scripts/test/cd_media_tests.py"
 
 # f9-03: production Setup pages, keyboard flow, strict INF and fake transaction.
 python3 "$root/tests/host/setup/run.py"
+nice -n 19 python3 "$root/tests/host/setup/run.py" --reportdest
 
 # F2 app controller: sanitized records/captures plus an exact 8 KiB guarded
 # stack regression, and negative controls for the stack and compiler guards.
@@ -812,12 +1412,29 @@ bash "$root/tests/host/usb/ehci_run.sh"
 
 # F6: production ownership/queues and three register-level NIC models.
 bash "$root/tests/host/net/run.sh"
+python3 "$root/tests/host/lwip/workspace_run.py"
+python3 "$root/tests/host/lwip/run.py" --case fx-bootmap
 python3 "$root/tests/host/lwip/fd_run.py" --frame
 python3 -B "$root/tests/host/net/test_ipx.py"
 python3 "$root/tests/host/lwip/run.py"
+python3 "$root/tests/host/lwip/run.py" --case fx-sntp
+python3 "$root/tests/host/lwip/run.py" --case fx-beta-winsock
 python3 "$root/tests/host/lwip/fd_run.py"
 python3 "$root/tests/host/lwip/run.py" --kernel
 python3 "$root/tests/host/net/test_user_tools.py"
+python3 -B "$root/tests/host/net/test_netshare.py"
+python3 -B "$root/tests/host/net/netshare_target.py"
+nice -n 19 python3 -B "$root/tests/host/net/test_smb.py"
+nice -n 19 python3 -B "$root/tests/host/net/test_network_integration.py"
+# fx-netprint: spooler -> provider -> kernel router/SMB client -> nw2 server.
+nice -n 19 python3 -B "$root/tests/host/net/test_netprint.py"
+# fx-peerqual: CiukiOS SMB client/server, names, passwords and LPT capture
+# against Samba in an isolated namespace (skips without Samba or namespaces).
+nice -n 19 python3 -B "$root/tests/host/net/test_peerqual.py"
+# fx-pppqual: Dial-Up client/server, Direct Cable Connection and PPTP against
+# pppd/chat 2.5.4 and pptpd 1.5.0 in an isolated namespace (skips without
+# pppd, chat or namespaces; PPTP needs the recorded pptpd tarball).
+nice -n 19 python3 -B "$root/tests/host/lwip/test_pppqual.py"
 
 
 # f4-05: the kernel's integer OPL3 port sample for sample against the pinned
@@ -866,6 +1483,7 @@ python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel_loade
 # f5-06 kernel32 production VFS endpoints and direct-file INI parity.
 python3 -B -m unittest discover -s "$root/tests/host/win32" -p test_kernel32.py
 python3 -B "$root/tests/host/win32/test_winsock.py"
+python3 -B "$root/tests/host/test_winsock_probe.py"
 # f3-63: the classic-kernel H50 CPU boot is retired. Native DOS file API
 # tests above and unified H56/H57 below retain the supported coverage.
 
@@ -874,6 +1492,8 @@ bash "$root/tests/host/dos/run_unified_binding.sh"
 # f3-57: unified CiukiDOS local IFS (live VFS backend, critical errors,
 # activation barrier, kernel=unified installation record).
 bash "$root/tests/host/dos/run_unified_file.sh"
+# fx-quakepak: archive-independent DPMI pak opens, host/caller RM stacks.
+python3 -B "$root/tests/host/dos/quakepak.py"
 # DOS Box memory: XMS visible in front of the guest INT 2Fh chain, FreeCOM's
 # XMS swap, free conventional memory against Wolfenstein 3-D 1.4's own check
 # and the game itself on the production VM code (uses the H57 qualification).
@@ -882,3 +1502,15 @@ bash "$root/tests/host/dos/run_dos_memory.sh"
 # Professional 1.97 (selector 40h, nested saved flags images), with and
 # without the EMMXXXX0 device (needs Open Watcom; uses the H57 qualification).
 bash "$root/tests/host/dos/run_dos_extenders.sh"
+# fx-batchpause: batches that wait for a key (PAUSE, CHOICE, a CALLed batch, a
+# program reading the keyboard) keep their "close on exit" DOS Box until the
+# shell's announced prompt (the CiukiDOS shell fork; uses the H57 qualification).
+bash "$root/tests/host/dos/run_batchpause.sh"
+# fx-beta-dosproof: exact supplemental clients; no QEMU or canonical build.
+bash "$root/tests/host/dos/run_dosproof_serial.sh"
+python3 -B "$root/tests/host/dos/dosproof.py"
+python3 -B -m unittest discover -s "$root/tests/host" -p test_dosproof.py
+# fx-kmod K1 (also alone with --kmod).
+bash "$root/scripts/test/host_kmod_tests.sh"
+
+exit "$dosvm_status"

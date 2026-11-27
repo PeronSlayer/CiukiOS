@@ -1,0 +1,345 @@
+# CiukiOS tasks: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS tasks\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/tasks/model.c
+msgid " (exited)"
+msgstr " (terminato)"
+
+#: apps/tasks/model.c
+msgid " (ending)"
+msgstr " (in chiusura)"
+
+#: apps/tasks/model.c
+msgid "(kernel owner)"
+msgstr "(proprietario kernel)"
+
+#: apps/tasks/model.c
+msgid "System Idle Process"
+msgstr "Processo inattivo del sistema"
+
+#: apps/tasks/tasks.c
+#, c-format
+msgid "%s\n%s (error %d)"
+msgstr "%s\n%s (errore %d)"
+
+#: apps/tasks/tasks.c
+msgid "Access is denied."
+msgstr "Accesso negato."
+
+#: apps/tasks/tasks.c
+msgid "Task Manager"
+msgstr "Gestione attività"
+
+#: apps/tasks/tasks.c
+#, c-format
+msgid "Process list unavailable (error %d)"
+msgstr "Elenco processi non disponibile (errore %d)"
+
+#: apps/tasks/tasks.c
+msgid "Unable to Terminate Process"
+msgstr "Impossibile terminare il processo"
+
+#: apps/tasks/tasks.c
+msgid "System processes cannot be ended."
+msgstr "Impossibile terminare i processi di sistema."
+
+#: apps/tasks/tasks.c
+msgid "The desktop cannot be ended from Task Manager."
+msgstr "Impossibile terminare il desktop da Gestione attività."
+
+#: apps/tasks/tasks.c
+msgid "The process has already exited."
+msgstr "Il processo è già terminato."
+
+#: apps/tasks/tasks.c
+msgid "Unable to terminate the process."
+msgstr "Impossibile terminare il processo."
+
+#: apps/tasks/tasks.c
+msgctxt "dialog:tasks end"
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/tasks/tasks.c
+msgctxt "dialog:tasks end"
+msgid "&No"
+msgstr "&No"
+
+#: apps/tasks/tasks.c
+msgid "Task Manager Warning"
+msgstr "Avviso di Gestione attività"
+
+#: apps/tasks/tasks.c
+msgid "Terminating a process can cause loss of unsaved data.\nDo you want to end this process?"
+msgstr "La chiusura di un processo può causare la perdita dei dati non salvati.\nTerminare il processo?"
+
+#: apps/tasks/tasks.c
+msgid "Create New Task"
+msgstr "Crea nuova operazione"
+
+#: apps/tasks/tasks.c
+msgid "Program names are visible ASCII without spaces."
+msgstr "I nomi dei programmi sono composti da caratteri ASCII visibili, senza spazi."
+
+#: apps/tasks/tasks.c
+msgid "Window list unavailable"
+msgstr "Elenco finestre non disponibile"
+
+#: apps/tasks/tasks.c
+msgid "The program could not be started."
+msgstr "Impossibile avviare il programma."
+
+#: apps/tasks/tasks.c
+msgid "The task could not be ended."
+msgstr "Impossibile terminare l'operazione."
+
+#: apps/tasks/tasks.c
+msgid "The window could not be shown."
+msgstr "Impossibile visualizzare la finestra."
+
+#: apps/tasks/tasks.c
+msgid "Type the name of an installed program, and CiukiOS\nwill open it for you."
+msgstr "Digitare il nome di un programma installato e CiukiOS\nlo aprirà."
+
+#: apps/tasks/tasks.c
+msgid "Processes: kernel call 70. End Process: call 71.\nTask Manager and libdeskui code: MIT."
+msgstr "Processi: chiamata kernel 70. Termina: chiamata 71.\nCodice di Gestione attività e libdeskui: MIT."
+
+#: apps/tasks/tasks.c
+msgid "About Task Manager"
+msgstr "Informazioni su Gestione attività"
+
+#: apps/tasks/tasks.c
+msgid "CiukiOS Task Manager - Classic computing, one woof at a time.\nProcesses: kernel call 70. End Process: the\ndesktop or the delegated authority (call 71).\nlibdeskui and Task Manager code: MIT."
+msgstr "Gestione attività di CiukiOS - Classic computing, one woof at a time.\nProcessi: chiamata kernel 70. Termina processo: il\ndesktop o l'autorità delegata (chiamata 71).\nCodice di libdeskui e Gestione attività: MIT."
+
+#: apps/tasks/view.c
+msgid "Applications"
+msgstr "Applicazioni"
+
+#: apps/tasks/view.c
+msgid "Processes"
+msgstr "Processi"
+
+#: apps/tasks/view.c
+msgid "Performance"
+msgstr "Prestazioni"
+
+#: apps/tasks/view.c
+msgid "Task"
+msgstr "Operazione"
+
+#: apps/tasks/view.c
+msgid "Status"
+msgstr "Stato"
+
+#: apps/tasks/view.c
+msgid "Image Name"
+msgstr "Nome immagine"
+
+#: apps/tasks/view.c
+msgid "Threads"
+msgstr "Thread"
+
+#: apps/tasks/view.c
+msgid "Mem Usage"
+msgstr "Uso memoria"
+
+#: apps/tasks/view.c
+msgid "Session"
+msgstr "Sessione"
+
+#: apps/tasks/model.c
+msgid "Console"
+msgstr "Console"
+
+#: apps/tasks/model.c
+msgid "Services"
+msgstr "Services"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks file"
+msgid "&New Task (Run...)"
+msgstr "&Nuova operazione (Esegui...)"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks file"
+msgid "&Shut Down..."
+msgstr "&Chiudi sessione..."
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks file"
+msgid "E&xit Task Manager"
+msgstr "&Esci da Gestione attività"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks view"
+msgid "&Refresh Now"
+msgstr "Aggiorna &ora"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks view"
+msgid "Update Speed: &High"
+msgstr "Velocità di aggiornamento: &alta"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks view"
+msgid "Update Speed: &Normal"
+msgstr "Velocità di aggiornamento: &normale"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks view"
+msgid "Update Speed: &Low"
+msgstr "Velocità di aggiornamento: &bassa"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks view"
+msgid "Update Speed: &Paused"
+msgstr "Velocità di aggiornamento: &sospesa"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks help"
+msgid "&About Task Manager"
+msgstr "&Informazioni su Gestione attività"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks"
+msgid "&File"
+msgstr "&File"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/tasks/view.c
+msgctxt "menu:tasks"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/tasks/view.c
+msgid "There are no running tasks."
+msgstr "Nessuna operazione in esecuzione."
+
+#: apps/tasks/view.c
+msgctxt "dialog:tasks applications"
+msgid "&End Task"
+msgstr "&Termina operazione"
+
+#: apps/tasks/view.c
+msgctxt "dialog:tasks applications"
+msgid "&Switch To"
+msgstr "&Passa a"
+
+#: apps/tasks/view.c
+msgctxt "dialog:tasks applications"
+msgid "&New Task..."
+msgstr "&Nuova operazione..."
+
+#: apps/tasks/view.c
+msgid "&End Process"
+msgstr "&Termina processo"
+
+#: apps/tasks/view.c
+msgid "CPU Usage"
+msgstr "Utilizzo CPU"
+
+#: apps/tasks/view.c
+msgid "CPU Usage History"
+msgstr "Cronologia utilizzo CPU"
+
+#: apps/tasks/view.c
+msgid "Physical Memory (K)"
+msgstr "Memoria fisica (KB)"
+
+#: apps/tasks/view.c
+msgid "Kernel Memory (K)"
+msgstr "Memoria kernel (KB)"
+
+#: apps/tasks/view.c
+msgid "Totals"
+msgstr "Totali"
+
+#: apps/tasks/view.c
+msgid "System: collecting display statistics..."
+msgstr "Sistema: raccolta delle statistiche dello schermo..."
+
+#: apps/tasks/view.c
+msgid "Not Responding"
+msgstr "Non risponde"
+
+#: apps/tasks/view.c
+msgid "Running"
+msgstr "In esecuzione"
+
+#: apps/tasks/view.c
+msgid "Total"
+msgstr "Totale"
+
+#: apps/tasks/view.c
+msgid "Available"
+msgstr "Disponibile"
+
+#: apps/tasks/view.c
+msgid "Used"
+msgstr "Utilizzata"
+
+#: apps/tasks/view.c
+msgid "Heap"
+msgstr "Heap"
+
+#: apps/tasks/view.c
+msgid "Peak"
+msgstr "Picco"
+
+#: apps/tasks/view.c
+msgid "Pool"
+msgstr "Pool"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "Processes  %u"
+msgstr "Processi  %u"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "Threads  %u"
+msgstr "Thread  %u"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "Up Time  %s"
+msgstr "Attività  %s"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "System: %llu fps  %llu px/frame  %llu presents"
+msgstr "Sistema: %llu fps  %llu px/frame  %llu presentazioni"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "Composite %llu us/frame  Present %llu us/frame"
+msgstr "Composizione %llu us/frame  Presentazione %llu us/frame"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "LFB %llu KB  Input %llu us  Lag %llu us"
+msgstr "LFB %llu KB  Input %llu us  Ritardo %llu us"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "Processes: %u\tCPU Usage: %u%%\tMem: %uM / %uM (paused)"
+msgstr "Processi: %u\tUso CPU: %u%%\tMemoria: %uM / %uM (sospeso)"
+
+#: apps/tasks/view.c
+#, c-format
+msgid "Processes: %u\tCPU Usage: %u%%\tMem Usage: %uM / %uM"
+msgstr "Processi: %u\tUso CPU: %u%%\tUso memoria: %uM / %uM"

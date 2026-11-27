@@ -627,7 +627,15 @@ SESSION_SHELL_LINE = b"C:\\CIUKISH.COM\r\n"
 # kernel low (no HIGH, f3-56 Amendment 1).
 DOS_LINE_REFERENCE = b"DOS=LOW\r\n"
 DOS_LINE = b"DOS=UMB,LOW\r\n"
-EMS_DEVICE_LINE = b"DEVICE=C:\\CIUKIEMM.SYS\r\n"
+# fx-emmhigh: the EMMXXXX0 device loads high. FreeDOS 2043 config.c
+# Dosmem() leaves DOS=UMB pending (UmbState 2) and links the UMBs only at the
+# end of a LoadDevice() (umb_init(), "might have been the UMB driver or
+# DOS=UMB"); DeviceHigh() itself never links them and loads low with "UMBs
+# unavailable!". The VMM is the XMS/UMB provider, so any earlier DEVICE= line
+# links the arena: DFV2_DEVICE_LINE goes first, as HIMEM/EMM386 precede
+# DEVICEHIGH in MS-DOS. Without DOS=UMB, DEVICEHIGH loads it low.
+DFV2_DEVICE_LINE = b"DEVICE=C:\\CIUKIDF.SYS\r\n"
+EMS_DEVICE_LINE = b"DEVICEHIGH=C:\\CIUKIEMM.SYS\r\n"
 SHARE_REFERENCE = b"\r\nC:\\SHARE.COM\r\n"
 SHARE_HIGH = b"\r\nLH C:\\SHARE.COM\r\n"
 
@@ -656,8 +664,10 @@ def fork_config(ref):
     DFV2 control driver (f3-57). The kernel stays low (f3-56 Amendment 1);
     DOS=UMB links the VM's upper memory blocks for LOADHIGH and the EMMXXXX0
     device (CIUKIEMM.SYS) makes the VMM's EMS visible to "open handle"
-    detection. Both drivers load low: the final bind reads every device
-    header in conventional memory."""
+    detection. CIUKIDF.SYS loads low (the final bind requires its driver
+    extent conventional) and links the UMBs; CIUKIEMM.SYS then loads into
+    them with DEVICEHIGH (fx-emmhigh: the final bind accepts a device header
+    in the published UMB arena)."""
     marker = b"SHELL="
     if ref.CONFIG.count(marker) != 1 or not ref.CONFIG.startswith(DOS_LINE_REFERENCE):
         raise ValueError("reference CONFIG layout changed")
@@ -667,22 +677,90 @@ def fork_config(ref):
     head = DOS_LINE + head[len(DOS_LINE_REFERENCE):]
     # DOS Box session: the primary FreeCOM with /P ignores EXIT, so the guest
     # boots the CIUKISH.COM wrapper that runs it non-permanently (/K FDAUTO.BAT).
-    return head + EMS_DEVICE_LINE + b"DEVICE=C:\\CIUKIDF.SYS\r\n" + marker + SESSION_SHELL_LINE
+    return head + DFV2_DEVICE_LINE + EMS_DEVICE_LINE + marker + SESSION_SHELL_LINE
 
 
 def fork_auto(ref):
-    """kernel=unified FDAUTO.BAT: the reference autoexec with SHARE loaded
-    into the upper memory blocks (FreeCOM LOADHIGH); the conformance
-    reference profile keeps ref.AUTO unchanged."""
+    """Unified FDAUTO.BAT: private TEMP/TMP before children, SHARE high.
+    The conformance reference profile keeps ref.AUTO unchanged."""
     if ref.AUTO.count(SHARE_REFERENCE) != 1:
         raise ValueError("reference FDAUTO.BAT layout changed")
-    return ref.AUTO.replace(SHARE_REFERENCE, SHARE_HIGH)
+    auto = ref.AUTO.replace(SHARE_REFERENCE, SHARE_HIGH)
+    # Guest C: is the private writable DOS volume, not the host system drive.
+    # Provision before publishing the environment or running DOSREADY/children.
+    temporary = (b"IF NOT EXIST C:\\TEMP\\NUL MD C:\\TEMP\r\n"
+                 b"IF NOT EXIST C:\\TEMP\\NUL GOTO CIUKI_TEMP_ERROR\r\n"
+                 b"SET TEMP=C:\\TEMP\r\nSET TMP=C:\\TEMP\r\n")
+    auto = auto.replace(SHARE_HIGH, b"\r\n" + temporary + SHARE_HIGH[2:])
+    return auto + (b"GOTO CIUKI_AUTO_DONE\r\n:CIUKI_TEMP_ERROR\r\n"
+                   b"ECHO CiukiDOS: Cannot create private temporary directory C:\\TEMP.\r\n"
+                   b"EXIT\r\n:CIUKI_AUTO_DONE\r\n")
+
+
+# fx-l10n: FreeCOM 0.85a's official Italian build, the XMS-swap twin of the
+# release COMMAND.COM (BIN/COMMAND.COM = BIN/FREECOM/XSWAP/CMD-EN.COM) in the
+# same pinned FreeDOS 1.3 freecom.zip. CIUKISH.COM starts the Italian shell
+# for an Italian guest (CIUKI_DOSVM_BOOT_ITALIAN, startup query DX=39).
+# fx-batchpause: the fork guest installs the CiukiDOS shell fork instead, both
+# languages built from the pinned sources (fork_shells, unified_shell.py);
+# this release member stays the reference its Italian strings are checked
+# against (tests/host/dos/test_cp850.py).
+ITALIAN_SHELL = ("BIN/FREECOM/XSWAP/CMD-IT.COM",
+                 "940caa2c9cfa7291615ef1fb5ec9b1cb82bcf66586538c63b66c9f37cf789955", 88577)
+ITALIAN_SHELL_PATH = "/IT/COMMAND.COM"
+
+
+def italian_shell(ref=None):
+    """The pinned Italian FreeCOM bytes, read from the verified package."""
+    ref = ref or reference_module()
+    pin = json.loads((ref.RELEASE / "UPSTREAM.json").read_text())["shell"]
+    package = (ref.RELEASE / pin["archive"]).read_bytes()
+    if sha(package) != pin["package_sha256"]:
+        raise ValueError("FreeCOM package hash mismatch")
+    member, digest, size = ITALIAN_SHELL
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        if archive.namelist().count(member) != 1 or archive.getinfo(member).file_size != size:
+            raise ValueError("Italian FreeCOM member missing or resized")
+        data = archive.read(member)
+    if sha(data) != digest or data[:2] != b"MZ":
+        raise ValueError("Italian FreeCOM hash mismatch")
+    return data
+
+
+def shell_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("unified_shell_install", ROOT / "scripts/unified_shell.py")
+    shell = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shell)
+    return shell
+
+
+def fork_shells(record):
+    """fx-batchpause: the CiukiDOS shell fork (FreeCOM 0.85a with patch 0003,
+    scripts/unified_shell.py) of a qualification record: two byte-identical
+    builds of the tracked fork, English and Italian. Returns the shells and
+    the identity entries the image records for them."""
+    shell = shell_module()
+    if not record.get("shell_first") or not record.get("shell_second"):
+        # A record published before the shell fork existed.
+        raise ValueError("fork qualification has no shell fork builds: run tests/host/dos/run_unified_file.sh")
+    first = json.loads(build_path(record["shell_first"]).read_text())
+    second = json.loads(build_path(record["shell_second"]).read_text())
+    blobs = shell.qualified(first, second)
+    common = dict(version="0.85a", personality="ciukidos-shell-fork", identity=first["identity"],
+                  date=first["date"], modification=first["modification"],
+                  source_archive_sha256=SOURCE_PINS["shell"][2],
+                  shell_manifest_sha256=first["shell_manifest_sha256"],
+                  patch_sha256=first["patch_0003_sha256"],
+                  runtime=first["shells"]["english"]["link"]["runtime"])
+    return blobs, {language: dict(common, sha256=sha(blob), size=len(blob)) for language, blob in blobs.items()}
 
 
 def fork_guest_files(qualified=FORK_QUALIFIED):
     """f3-57: kernel=unified installs the CiukiDOS fork kernel and CIUKIDF.SYS,
     only from the host qualification record of two identical fork builds and
-    passing CPU boots with the live IFS (tests/host/dos/unified_file.py)."""
+    passing CPU boots with the live IFS (tests/host/dos/unified_file.py).
+    fx-batchpause: and the CiukiDOS shell fork of the same record."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("unified_fork_install", ROOT / "scripts/unified_fork.py")
     fork = importlib.util.module_from_spec(spec)
@@ -713,7 +791,19 @@ def fork_guest_files(qualified=FORK_QUALIFIED):
     files["/FDAUTO.BAT"] = auto
     files["/CIUKISH.COM"] = session_shell()
     files["/CIUKIEMM.SYS"] = ems_device()
+    # fx-batchpause: the shell that announces its prompt and its batch files
+    # to the DOS VM monitor. /D48/SHELL.LIC stays FreeCOM's own licence text.
+    shells, shell_identity = fork_shells(record)
+    files["/COMMAND.COM"] = shells["english"]
+    files[ITALIAN_SHELL_PATH] = shells["italian"]
     files["/D48/KERNEL.LIC"] = sources()["COPYING"]
+    identity["shell"] = dict(shell_identity["english"], license=identity["shell"]["license"],
+                             license_sha256=identity["shell"]["license_sha256"],
+                             upstream_release_sha256=identity["shell"]["sha256"])
+    identity["nls"] = dict(italian_shell=dict(path=ITALIAN_SHELL_PATH, language="italian",
+                                              sha256=shell_identity["italian"]["sha256"],
+                                              size=shell_identity["italian"]["size"],
+                                              license="/D48/SHELL.LIC", country=39, code_page=850))
     identity["kernel"] = dict(version="2043", personality="ciukidos-fork", sha256=sha(kernel),
                               license="GPL-2.0-or-later", license_sha256=sha(files["/D48/KERNEL.LIC"]),
                               source_archive_sha256=SOURCE_PINS["kernel"][2], binding=True,
@@ -723,6 +813,41 @@ def fork_guest_files(qualified=FORK_QUALIFIED):
     identity["profile"] = dict(kernel="unified", schema_value=2, bridge=False, share=True, ifs=True,
                                config_sha256=sha(config), auto_sha256=sha(auto))
     return files, identity
+
+
+def system_disk_payloads(output):
+    """Native Format's system files, from the same qualified unified fork.
+
+    Assemble the pinned K2043 FAT12 bootstrap only; this does not construct,
+    boot or qualify a floppy image and never uses the historical profile.
+    """
+    output=Path(output); output.mkdir(parents=True,exist_ok=True)
+    members=sources()
+    source=output/"boot.asm"; source.write_bytes(members["boot/boot.asm"])
+    boot=output/"BOOT12.BIN"
+    subprocess.run(["nasm","-f","bin","-dISFAT12",str(source),"-o",str(boot)],check=True)
+    raw=boot.read_bytes()
+    if len(raw)!=512 or raw[54:59]!=b"FAT12" or raw[510:]!=b"\x55\xaa":
+        raise ValueError("unified FAT12 system bootstrap invalid")
+    files,identity=fork_guest_files()
+    shell_sources=sources("shell")
+    suppl={name:data for name,data in shell_sources.items()
+           if name.lower() in ("suppl/src/copying","suppl/src/copying.lb")}
+    if len(suppl)!=2: raise ValueError("system disk SUPPL notices missing")
+    payloads={"BOOT12.BIN":raw,
+              "KERNEL.SYS":files["/KERNEL.SYS"],"COMMAND.COM":files["/COMMAND.COM"],
+              "CIUKIDF.SYS":files["/CIUKIDF.SYS"],
+              "FDCONFIG.SYS":b"DOS=LOW\r\nFILES=40\r\nBUFFERS=10\r\nDEVICE=\\CIUKIDF.SYS /LOCAL\r\nSHELL=\\COMMAND.COM \\ /P=\\FDAUTO.BAT /E:1024\r\n",
+              "FDAUTO.BAT":b"@echo off\r\nSET PATH=\\\r\necho CiukiDOS system disk\r\n",
+              "COPYING.TXT":members["COPYING"],"FREECOM.TXT":files["/D48/SHELL.LIC"],
+              "SUPPL.TXT":b"\n".join(suppl[name] for name in sorted(suppl))}
+    result={}
+    for name,data in payloads.items():
+        path=output/name; path.write_bytes(data); result[name]=path
+    source.unlink()
+    return result,dict(kernel=identity["kernel"]["sha256"],
+                       payloads={name:sha(data) for name,data in payloads.items()},
+                       bootstrap_source=ledger("kernel")["boot/boot.asm"])
 
 
 def guest_files(qualified=None):
@@ -794,14 +919,28 @@ def corresponding_source(output):
     files["ciukios/third_party/freedos/unified/ciuki/patches/README.md"] = (VENDOR / "ciuki/patches/README.md").read_bytes()
     for name, data in fork_source_files().items():
         files["ciukios/third_party/freedos/unified/" + name] = data
-    paths = ["scripts/unified_dos.py", "scripts/unified_fork.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md",
+    # fx-batchpause: the shell fork is patch 0003 over the FreeCOM archive
+    # above, validated here like the kernel patches (exact postimages).
+    shell = shell_module()
+    shell_manifest, shell_raw, shell_patch = shell.manifest()
+    shell.shell_sources()
+    files["ciukios/third_party/freedos/unified/ciuki/shell.json"] = shell_raw
+    files["ciukios/third_party/freedos/unified/" + shell_manifest["patch"]["path"]] = shell_patch
+    paths = ["scripts/unified_dos.py", "scripts/unified_fork.py", "scripts/source_archive.py", "docs/licenses/CiukiDOS-unified-kernel-GRANT.md",
+             "scripts/unified_shell.py",
              "scripts/dos_conformance.py", "scripts/build_dos_image.py", "scripts/build_games_disk.py",
              "scripts/test/dos_fixtures.py", "scripts/test/fat_fixtures.py", "scripts/test/evidence.py",
              "scripts/ciukidos_image.py", "src/boot/full_boot.asm", "src/boot/full_stage1_loader.asm",
              "config/openwatcom.json", "docs/design/unified-dos-licenses.tsv",
              "third_party/freedos/1.3/UPSTREAM.json", "third_party/freedos/1.3/boot16.bin",
+             "third_party/freedos/1.3/boot12.bin", "apps/control/startup_disk.h",
+             "third_party/freedos/1.3/RESCUE.json", "third_party/freedos/1.3/RESCUE-TOOLS.json",
+             "third_party/freedos/1.3/rescue/fdisk.zip", "third_party/freedos/1.3/rescue/format.zip", "third_party/freedos/1.3/rescue/chkdsk.zip", "third_party/freedos/1.3/rescue/sys.com", "third_party/drivers/xcdrom.zip", "third_party/drivers/shsucdx.zip",
+             "apps/control/setup_io.inc", "apps/control/setup_ui.inc", "scripts/build_image.py",
              "third_party/freedos/1.3/COPYING", "tests/host/dos/reference_mbr.asm",
              "tests/host/dos/check_unmodified_build.py", "tests/host/dos/unified_boot_test.c"]
+    paths.append("scripts/rescue_fsck.py")
+    paths.extend(str(p.relative_to(ROOT)) for p in (ROOT / "third_party/dosfsck").rglob("*") if p.is_file())
     # The canonical guest also carries Ciuki probe/wrapper binaries. Include
     # their full narrowly scoped source trees and build configuration.
     paths.extend(("src/com/shell.asm", "src/com/dosvm_shell.asm", "src/com/dossh.asm", "src/com/dosemm.asm"))
@@ -828,6 +967,24 @@ def corresponding_source(output):
             paths.append(str(resolved.relative_to(ROOT)))
     for path in sorted(seen):
         files["ciukios/" + path] = (ROOT / path).read_bytes()
+    # The runtime rescue checker embeds the CauseWay extender. Retain its
+    # complete corresponding source and original notices from the same pinned
+    # compiler source release rather than relying on a web source offer.
+    import tarfile
+    ow = json.loads((ROOT / "config/openwatcom.json").read_text())["source"]
+    ow_path = ROOT / ow["path"]
+    if digest(ow_path) != ow["sha256"]:
+        raise ValueError("Open Watcom source identity for CauseWay")
+    with tarfile.open(ow_path) as archive:
+        for member in archive:
+            prefix = "OW19/contrib/extender/causeway/"
+            if member.isfile() and member.name.startswith(prefix) and Path(member.name).suffix.lower() not in (".exe", ".com", ".obj", ".lib", ".ovl", ".trp", ".zip", ".map"):
+                rel = member.name[len(prefix):]
+                if ".." in Path(rel).parts or Path(rel).is_absolute():
+                    raise ValueError("unsafe CauseWay source path")
+                if member.size>4*1024*1024:
+                    raise ValueError("CauseWay source size")
+                files["upstream/causeway/"+rel] = archive.extractfile(member).read()
     # Release URL/hash are separate metadata: including an archive's own hash
     # in an archived config would create a circular hash dependency.
     toolchain = json.loads(files["ciukios/config/openwatcom.json"])
@@ -840,19 +997,25 @@ def corresponding_source(output):
         "See ciukios/config/openwatcom.json for build-time tool URLs and SHA-256 pins.\n"
         "Restore ciukios/ files at repository root and upstream/ archives under\n"
         "third_party/freedos/unified/; run the host build checker documented there.\n"
-        "No Watcom runtime is permitted in the kernel. FreeCOM/SHARE are pinned\n"
-        "upstream release binaries, not claimed as reproducibly rebuilt here.\n").encode()
+        "No Watcom runtime is permitted in the kernel. The shell is the CiukiDOS\n"
+        "FreeCOM 0.85a fork: upstream/freecom-0.85a-sources.zip with patch 0003\n"
+        "(ciuki/shell.json), built by scripts/unified_shell.py with upstream's own\n"
+        "build.sh and the same Open Watcom 1.9 tools; it links that compiler's\n"
+        "small-model DOS C library (lib286/dos/clibs.lib, Sybase Open Watcom Public\n"
+        "License 1.0). SHARE is the pinned upstream release binary, not rebuilt.\n").encode()
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".new")
     try:
-        with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-            for name, data in sorted(files.items()):
-                info = zipfile.ZipInfo(name, (2026, 10, 21, 0, 0, 0))
-                info.external_attr = 0o100644 << 16
-                info.compress_type = zipfile.ZIP_DEFLATED
-                archive.writestr(info, data)
-        checked = zip_members(temporary.read_bytes(), expected={n: sha(b) for n, b in files.items()})
-        if checked != files:
+        import importlib.util
+        archive_spec = importlib.util.spec_from_file_location("unified_source_archive", ROOT / "scripts/source_archive.py")
+        source_archive = importlib.util.module_from_spec(archive_spec)
+        archive_spec.loader.exec_module(source_archive)
+        source_archive.write(temporary, ((name, data, False) for name, data in sorted(files.items())),
+                             1792540800)  # fixed source packaging epoch; not the current build time
+        with tarfile.open(temporary, "r:xz") as archive:
+            members = archive.getmembers()
+            checked = {m.name: archive.extractfile(m).read() for m in members if m.isfile()}
+        if len(members) != len(files) or checked != files:
             raise ValueError("corresponding-source read-back mismatch")
         temporary.replace(output)
     finally:
@@ -876,13 +1039,29 @@ def notices(identity, source):
                     source_url=offer["url"], publication="pending-lead-verification")
     fork = identity["kernel"].get("personality") == "ciukidos-fork"
     modification = identity["kernel"]["modification"] if fork else MODIFICATION
+    # fx-batchpause: the fork guest's shell is built from source with one
+    # patch; say so, and name the C runtime it links.
+    shell_fork = identity["shell"].get("personality") == "ciukidos-shell-fork"
+    if shell_fork:
+        shell = shell_module()
+        _, shell_raw, shell_patch = shell.manifest()
+        if (not fork or identity["shell"].get("shell_manifest_sha256") != sha(shell_raw) or
+                identity["shell"].get("patch_sha256") != sha(shell_patch) or
+                identity["shell"].get("identity") != shell.IDENTITY or
+                identity["shell"].get("upstream_release_sha256") != pinned["shell"]["sha256"] or
+                identity["shell"].get("license_sha256") != pinned["shell"]["license_sha256"]):
+            raise ValueError("shell fork identity mismatch")
     credits = ("CiukiDOS unified: FreeDOS kernel 2043, " + modification + " (GPL-2.0-or-later).\n"
                "Copyright Pat Villani and the FreeDOS contributors; original notices retained.\n"
                + ("CIUKIDF.SYS: CiukiOS contributors, GPL-2.0-or-later; grant in the source bundle.\n" if fork else "") +
                "FreeCOM 0.85a, GPL-2.0; bundled SUPPL has separate LGPL notices.\n"
+               + ("COMMAND.COM: " + identity["shell"]["modification"] + ". Built from the FreeCOM 0.85a\n"
+                  "sources in the source bundle with Open Watcom 1.9; changes by the CiukiOS contributors,\n"
+                  "GPL-2.0-or-later, dated in the changed files. It links the Open Watcom 1.9 C library\n"
+                  "(Sybase Open Watcom Public License 1.0).\n" if shell_fork else "") +
                "SHARE 08/2006a: original package GPL notice, version not expanded.\n"
                + ("DFV2 binding and native file system on; DOS=UMB,LOW (kernel low, SHARE loaded high); "
-                  "original FreeCOM and SHARE release binaries.\n"
+                  + ("original SHARE release binary.\n" if shell_fork else "original FreeCOM and SHARE release binaries.\n")
                   if fork else "Binding disabled; DOS=LOW; original FreeCOM and SHARE release binaries.\n") +
                "Corresponding source: " + source["archive"] + "\nSHA-256: " + source["sha256"] +
                "\nSource URL: " + (offer["url"] or "not assigned; release publication blocked") + "\n")
@@ -892,7 +1071,7 @@ def notices(identity, source):
              "SHARE.TXT": ref.reference_files()[0]["/D48/SHARE.LIC"],
              "CIUKIDOS.JSN": (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode()}
     for role in ("shell", "share"):
-        if identity[role] != pinned[role]:
+        if identity[role] != pinned[role] and not (role == "shell" and shell_fork):
             raise ValueError("shell/SHARE identity mismatch")
     return files, metadata
 
@@ -913,6 +1092,12 @@ def readback(read, identity, license_files):
         raise ValueError("unified read-back mismatch: CIUKISH.COM")
     if fork and read("/CIUKIEMM.SYS") != ems_device():
         raise ValueError("unified read-back mismatch: CIUKIEMM.SYS")
+    # fx-batchpause: the Italian shell is the fork's too; its hash is the
+    # identity's (the release pin ITALIAN_SHELL is only the reference now).
+    nls = identity.get("nls", {}).get("italian_shell")
+    if fork and (not nls or nls.get("path") != ITALIAN_SHELL_PATH or sha(read(nls["path"])) != nls.get("sha256") or
+                 len(read(nls["path"])) != nls.get("size")):
+        raise ValueError("unified read-back mismatch: Italian FreeCOM")
     driver = identity["kernel"].get("driver")
     if driver and sha(read("/" + driver["name"])) != driver["sha256"]:
         raise ValueError("unified read-back mismatch: CIUKIDF.SYS")
@@ -928,7 +1113,7 @@ def install(out, system_files, directories, games_files, *, source_output):
     """Called only by the canonical image builder when qualification exists."""
     ref = reference_module()
     files, identity = fork_guest_files()
-    identity = ref.build_reference(out, system_files, directories, games_files, guest=(files, identity))
+    identity = ref.build_reference(out, system_files, (*directories, "TEMP"), games_files, guest=(files, identity))
     source = corresponding_source(source_output)
     license_files, metadata = notices(identity, source)
     license_dir = build_path(Path(out).parent / "unified-licenses")

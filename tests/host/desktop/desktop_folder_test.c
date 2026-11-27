@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Production shell input replay with an injectable FAT-like tree. */
 #include "fake.h"
+#include "../../../apps/files/link_recovery.h"
 #define fake_reset fake_tree_reset
 #include "fake_vfs.h"
 #undef fake_reset
@@ -105,12 +106,186 @@ static int in_bin(const char *original)
     for (unsigned i=0;i<m->count;i++) { rb_item_name(rb_entry_item(m,&m->entries[i]),name); found+=!strcmp(name,original); }
     fm_destroy(m); free(m); return found;
 }
+/* fx-w98audit: an installed program's shortcut kept outside the Desktop
+ * folder (the cached link snapshot) has Delete in its menu and on the Del key;
+ * it goes to the Recycle Bin after the usual question, like any file. */
+/* The desktop's clipboard store query (clipboard.c is not linked here): -1 unknown. */
+static int w98audit_clip=-1;
+int desk_clip_has_format(struct desktop *desk, unsigned format)
+{ (void)desk; assert(format==DESK_CF_HDROP); return w98audit_clip; }
+static int w98audit_links(struct desktop *desk, struct desk_link_entry *out, unsigned cap)
+{
+    (void)desk; assert(cap>=1);
+    if (fake_lookup("/Documents/Shared/Vendor Tool.lnk")<0) return 0;
+    memset(out,0,sizeof(*out));
+    strcpy(out->launch.label,"Vendor Tool"); strcpy(out->launch.target,"/Programs/files"); out->launch.show=1;
+    strcpy(out->source,"/Documents/Shared/Vendor Tool.lnk"); out->desktop=1;
+    return 1;
+}
+static int w98audit_link_icon(void)
+{ for (int i=3;i<d.sh.icon_count;i++) if (d.sh.icons[i].action==SH_ACT_WIN32_LINK) return i; return -1; }
+static int menu_actions(const struct sh_menu *m,int action)
+{ int n=0; for (int k=0;k<m->count;k++) n+=m->items[k].action==action; return n; }
+static void w98audit_installed_link_case(void)
+{
+    fake_create("/Documents/Shared",FM_DIR); fake_file("/Documents/Shared/Vendor Tool.lnk",40,3);
+    if (d.sh.levels) desk_menu_close(&d);
+    d.v3_links_list=w98audit_links; d.v3_links_next=0; desk_links_refresh(&d);
+    int icon=w98audit_link_icon(); assert(icon>=3 && d.v3_link_count==1);
+    d.sh.menu_owner=icon; desk_menu_open(&d,SH_MENU_ICON,450,200);
+    int del=-1; for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_LINK_DELETE) del=i;
+    assert(del>=0 && d.sh.menus[0].items[del].arg==0 && !strcmp(d.sh.menus[0].items[del].label,"Delete"));
+    d.sh.menus[0].hot=del; key(DU_KEY_ENTER);
+    assert(d.sh.confirm==SH_CONFIRM_DELETE); key(DU_KEY_ESC); assert(!d.sh.confirm);   /* No keeps it */
+    assert(fake_lookup("/Documents/Shared/Vendor Tool.lnk")>=0);
+    /* Del on the selected icon: the same question; Yes sends it to the bin. */
+    for (int i=0;i<d.sh.icon_count;i++) d.sh.icons[i].selected=0;
+    d.sh.icon_selected=icon; d.sh.icons[icon].selected=1; desk_focus(&d,-1);
+    key(DU_KEY_DELETE); confirm(); settle();
+    assert(fake_lookup("/Documents/Shared/Vendor Tool.lnk")<0 && in_bin("Vendor Tool.lnk"));
+    d.v3_links_next=0; desk_links_refresh(&d); assert(w98audit_link_icon()<0 && !d.v3_link_count);
+    /* Undo follows the shared Undo stack (the delete recorded a step); Paste
+     * follows CF_HDROP on the desktop's clipboard store. */
+    d.now_ns+=2000000000ull; poll_folder(&d); d.now_ns+=2000000000ull; poll_folder(&d);
+    assert(d.sh.folder->undo_state==1);
+    w98audit_clip=0; desk_menu_open(&d,SH_MENU_DESKTOP,300,300);
+    int paste=-1,undo=-1;
+    for (int i=0;i<d.sh.menus[0].count;i++) {
+        if (d.sh.menus[0].items[i].action==SH_ACT_FILE && d.sh.menus[0].items[i].arg==DF_PASTE) paste=i;
+        if (d.sh.menus[0].items[i].action==SH_ACT_FILE && d.sh.menus[0].items[i].arg==DF_UNDO) undo=i;
+    }
+    assert(paste>=0 && undo>=0 && (d.sh.menus[0].items[paste].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[paste+1].flags&SH_ITEM_DISABLED));
+    assert(!(d.sh.menus[0].items[undo].flags&SH_ITEM_DISABLED)); desk_menu_close(&d);
+    assert(!fake_vfs.unlink(NULL,FM_UNDO_FILE));
+    d.now_ns+=2000000000ull; poll_folder(&d); d.now_ns+=2000000000ull; poll_folder(&d);
+    assert(d.sh.folder->undo_state==0);
+    w98audit_clip=1; desk_menu_open(&d,SH_MENU_DESKTOP,300,300);
+    assert(!(d.sh.menus[0].items[paste].flags&SH_ITEM_DISABLED) && (d.sh.menus[0].items[undo].flags&SH_ITEM_DISABLED)); desk_menu_close(&d);
+    w98audit_clip=-1;
+    /* The Start menu's installed shortcut item offers Delete; a persisted synthetic source does not. */
+    struct desk_link_entry *saved=d.v3_links; unsigned saved_count=d.v3_link_count;
+    static struct desk_link_entry items[2];
+    memset(items,0,sizeof(items)); strcpy(items[0].source,"/Documents/Start Menu/Programs/App.lnk");
+    strcpy(items[1].source,"/System/shell/game.lnk"); items[1].desktop=2;
+    d.v3_links=items; d.v3_link_count=2;
+    d.sh.menu_owner=0; desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);
+    assert(menu_actions(&d.sh.menus[0],SH_ACT_LINK_DELETE)==1 && menu_actions(&d.sh.menus[0],SH_ACT_START_SHORTCUT)==1); desk_menu_close(&d);
+    d.sh.menu_owner=1; desk_menu_open(&d,SH_MENU_LINK_ITEM,20,60);
+    assert(!menu_actions(&d.sh.menus[0],SH_ACT_LINK_DELETE)); desk_menu_close(&d);   /* deskicons: Send To and Create Shortcut remain */
+    d.v3_links=saved; d.v3_link_count=saved_count; d.v3_links_list=NULL;
+    puts("PASS fx-w98audit installed shortcuts: Delete in the desktop icon and Start menu item menus, Del key, Recycle Bin question; desktop Undo follows the Undo stack, Paste follows CF_HDROP");
+}
 #include "desktop_dnd_test.h"
 #include "desktop_recycle_test.h"
 #include "desktop_g19_test.h"
 #include "desktop_arrange_test.h"
+#include "deskstall_test.h"
+#include "deskicons_test.h"
+#include "iconcache_test.h"
+#include "renameedit_test.h"
+#include "deskitems_test.h"
+#include "cxdeskicons_test.h"
+static void w98audit_installed_link_case(void);
+/* ---- fx-bigfolders: a Desktop folder of 10,000 items over the host file system (the fake tree holds 160 nodes).
+ * Before, the desktop's poll stopped at 4,096 entries (-E2BIG), the icons at FM_ENTRIES + 4 + DESK_LINKS and each icon
+ * was a 1.86 KB record; now every item is an icon and a file added among them is found by the next poll. */
+#include <dirent.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#define BIG_DESKTOP 10000u
+static char big_root[512];
+static int big_path(const char *path, char *out) { return snprintf(out, FM_PATH + 512, "%s%s", big_root, path) >= FM_PATH + 512 ? -ENAMETOOLONG : 0; }
+static void big_meta(const struct stat *st, struct fm_meta *m)
+{ memset(m, 0, sizeof(*m)); m->type = S_ISDIR(st->st_mode) ? FM_DIR : FM_FILE; m->size = (uint64_t)st->st_size; m->modified = st->st_mtime; m->ino = st->st_ino; m->mode = st->st_mode; }
+static int bv_list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
+{
+    (void)ctx; (void)flags; char p[FM_PATH + 512], full[FM_PATH + 1024]; int r = big_path(path, p); if (r) return r;
+    DIR *dir = opendir(p); if (!dir) return -errno;
+    struct dirent *e;
+    while (!r && (e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        struct stat st; snprintf(full, sizeof(full), "%s/%s", p, e->d_name); if (stat(full, &st)) continue;
+        struct fm_meta m; big_meta(&st, &m); r = emit(e->d_name, &m, arg);
+    }
+    closedir(dir); return r;
+}
+static int bv_stat(void *ctx, const char *path, struct fm_meta *m)
+{ (void)ctx; char p[FM_PATH + 512]; struct stat st; if (big_path(path, p)) return -ENAMETOOLONG; if (stat(p, &st)) return -errno; big_meta(&st, m); return 0; }
+static int bv_mkdir(void *ctx, const char *path) { (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; return mkdir(p, 0755) ? -errno : 0; }
+static int bv_rename(void *ctx, const char *a, const char *b)
+{ (void)ctx; char p[FM_PATH + 512], q[FM_PATH + 512]; if (big_path(a, p) || big_path(b, q)) return -ENAMETOOLONG; return rename(p, q) ? -errno : 0; }
+static int bv_unlink(void *ctx, const char *path) { (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; return unlink(p) ? -errno : 0; }
+static int bv_rmdir(void *ctx, const char *path) { (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; return rmdir(p) ? -errno : 0; }
+static int bv_open(void *ctx, const char *path, int create)
+{ (void)ctx; char p[FM_PATH + 512]; if (big_path(path, p)) return -ENAMETOOLONG; int fd = open(p, create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY, 0644); return fd < 0 ? -errno : fd; }
+static int bv_read(void *ctx, int fd, void *b, unsigned n) { (void)ctx; int r = (int)read(fd, b, n); return r < 0 ? -errno : r; }
+static int bv_write(void *ctx, int fd, const void *b, unsigned n) { (void)ctx; int r = (int)write(fd, b, n); return r < 0 ? -errno : r; }
+static int bv_sync(void *ctx, int fd) { (void)ctx; (void)fd; return 0; }
+static int bv_close(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
+static void big_file(const char *guest)
+{ char p[FM_PATH + 512]; assert(!big_path(guest, p)); int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0644); assert(fd >= 0); assert(!close(fd)); }
+static int big_icons(const char *prefix)
+{ int n = 0; for (int i = 3; i < d.sh.icon_count; i++) n += !strncmp(d.sh.icons[i].label, prefix, strlen(prefix)); return n; }
+static int bigdesktop_case(const char *dir)
+{
+    snprintf(big_root, sizeof(big_root), "%s/c", dir); assert(!mkdir(big_root, 0755));
+    static const char *const dirs[] = {"/Documents", "/Documents/Desktop", "/Documents/Trash", "/Programs"};
+    for (unsigned i = 0; i < sizeof(dirs) / sizeof(*dirs); i++) assert(!bv_mkdir(NULL, dirs[i]));
+    for (unsigned i = 0; i < BIG_DESKTOP; i++) { char p[64]; snprintf(p, sizeof(p), DESK_FOLDER "/Photo %05u.jpg", i); big_file(p); }
+    fake_reset(); desk_init(&d, &fake_ops, 1024, 768); d.launch = launch; d.icon = du_icon_argb;
+    d.pixels = calloc(1024 * 768, 4); assert(d.pixels);
+    struct fm_vfs fs = {NULL, bv_list, bv_stat, bv_mkdir, bv_rename, bv_unlink, bv_rmdir, bv_open, bv_read, bv_write, bv_sync, bv_close, NULL, NULL, NULL, NULL};
+    desk_shell_enable(&d); assert(!desk_folder_init(&d, &fs));
+    int photos = big_icons("Photo ");
+    if (photos != (int)BIG_DESKTOP) { fprintf(stderr, "desktop: %d photo icons, want %u (icons %d)\n", photos, BIG_DESKTOP, d.sh.icon_count); return 1; }
+    /* the last of the 10,000 is an icon; a file added among them is found by the next poll */
+    int pick = -1; for (int i = 3; i < d.sh.icon_count && pick < 0; i++) if (strstr(d.sh.icons[i].label, "Photo 09999")) pick = i;
+    assert(pick >= 0);
+    big_file(DESK_FOLDER "/Added.txt");
+    for (unsigned k = 0; k < 3 && named("Added.txt") < 0 && named("Added") < 0; k++) { d.now_ns += 2000000000ull; poll_folder(&d); }
+    if (named("Added.txt") < 0 && named("Added") < 0) { fprintf(stderr, "desktop: the added file was not found by the poll\n"); return 1; }
+    assert(big_icons("Photo ") == (int)BIG_DESKTOP);
+    /* every icon has a cell; the arrangement keeps them apart past the 4,096 cells of the old grid */
+    int overlap = 0;
+    for (int i = 3; i + 1 < d.sh.icon_count && !overlap; i++) {
+        const struct desk_box *a = &d.sh.icons[i].box, *b = &d.sh.icons[i + 1].box;
+        overlap = a->x == b->x && a->y == b->y;
+    }
+    assert(!overlap);
+    printf("PASS fx-bigfolders desktop: %u items are %u icons, a file added among them is found by the poll, no two adjacent icons share a cell\n",
+           BIG_DESKTOP + 1, BIG_DESKTOP + 1);
+    /* fx-bigfolders round 2: the grid search (Line Up, drops, new icons) is not O(icons x cells): 10,000 cells wanted at one
+     * point beside 10,001 icons are found at once, each free and distinct */
+    {
+        unsigned want = BIG_DESKTOP; int (*xy)[2] = calloc(want, sizeof(*xy)); assert(xy);
+        for (unsigned k = 0; k < want; k++) { xy[k][0] = 8; xy[k][1] = 40; }
+        struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0);
+        desk_shell_icon_cells(&d, xy, want);
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6;
+        for (unsigned k = 1; k < want; k++) assert(xy[k][0] != xy[k - 1][0] || xy[k][1] != xy[k - 1][1]);
+        for (int i = 3; i < d.sh.icon_count; i += 997) for (unsigned k = 0; k < want; k += 13)
+            assert(xy[k][0] != d.sh.icons[i].box.x + d.sh.icon_scroll || xy[k][1] != d.sh.icons[i].box.y);
+        free(xy);
+        printf("PASS fx-bigfolders round 2 desktop grid: %u free cells beside %d icons in %.1f ms (ASan host)\n", want, d.sh.icon_count, ms);
+    }
+    desk_folder_destroy(&d);
+    return 0;
+}
 int main(int argc,char **argv)
 {
+    if(argc>=2 && !strcmp(argv[1],"--cxdeskicons")) { cxdeskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--bigdesktop")) return bigdesktop_case(argv[2]);
+    if (argc==3 && !strcmp(argv[1],"--captured")) { captured_producer_case(argv[2]); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--accepted")) { accepted_command_case(argv[2]); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--deferred-commands")) { deferred_command_cases(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--deferred-drag")) { deferred_drag_cases(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--storage-stall")) { deskstall_cases(); return 0; }
+    if (argc>=2 && !strcmp(argv[1],"--iconcache")) return iconcache_cases(argc,argv);
+    if (argc>=2 && !strcmp(argv[1],"--renameedit")) { renameedit_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return re_failed && !re_soft; }
+    if (argc>=2 && !strcmp(argv[1],"--deskitems")) { deskitems_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return 0; }
+    if (argc>=2 && !strcmp(argv[1],"--deskicons")) { deskicons_cases(argc>2 ? argv[2] : NULL,argc>3 ? argv[3] : NULL); return di_failed && !di_soft; }
     setvbuf(stdout,NULL,_IOLBF,0); assert(argc==3); poll_frame=pthread_self(); out=argv[1]; fake_reset(); fake_image_tree();
     fake_create(DESK_FOLDER,FM_DIR); fake_create(DESK_TRASH,FM_DIR);
     fake_create(DESK_FOLDER "/Projects",FM_DIR); fake_file(DESK_FOLDER "/readme.txt",5,20);
@@ -118,8 +293,8 @@ int main(int argc,char **argv)
     desk_init(&d,&fake_ops,1024,768); d.launch=launch; d.icon=du_icon_argb;
     uint8_t elf[84]={0x7f,'E','L','F',1,1,1}; /* register known programs directly, independent of ELF inspection */
     (void)elf;
-    const char *names[]={"files","ciuknote","paint","viewer"};
-    for (unsigned i=0;i<4;i++) { strcpy(d.programs[i].name,names[i]); snprintf(d.programs[i].path,sizeof(d.programs[i].path),"/Programs/%s",names[i]); } d.program_count=4;
+    const char *names[]={"files","ciuknote","paint","viewer","quickview"};
+    for (unsigned i=0;i<5;i++) { strcpy(d.programs[i].name,names[i]); snprintf(d.programs[i].path,sizeof(d.programs[i].path),"/Programs/%s",names[i]); } d.program_count=5;
     d.pixels=calloc(1024*768,4); assert(d.pixels);
     d.portrait=malloc(256*256*4); assert(d.portrait);
     FILE *p=fopen(argv[2],"rb"); assert(p && fread((void *)d.portrait,4,256*256,p)==256*256 && !fclose(p));
@@ -147,11 +322,15 @@ int main(int argc,char **argv)
     assert(d.sh.folder->editing<0 && d.sh.folder->command==DF_NONE);
     key(DU_KEY_ENTER); assert(!strcmp(program,"files") && !strcmp(launched,"/Documents/Pictures"));
     d.sh.menu_owner=pictures; desk_menu_open(&d,SH_MENU_ICON,500,200);
-    assert(d.sh.menus[0].count==3); key(DU_KEY_ESC);
+    /* fx-props: shortcut icons offer Find Target (Open, Find Target..., separator, Properties). */
+    assert(d.sh.menus[0].count==4 && !strcmp(d.sh.menus[0].items[1].label,"Find Target...")); key(DU_KEY_ESC);
     assert(named("Projects")>=3 && named("readme.txt")>=3); capture("listing");
     /* Scripted New > Folder replay through real shell menu keyboard input. */
     d.mouse_x=300; d.mouse_y=220; assert(desk_shell_button(&d,CIUKI_BUTTON_RIGHT,1)); capture("new-menu");
-    for (unsigned k=0;k<4;k++) key(DU_KEY_DOWN); key(DU_KEY_ENTER); assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_NEW);
+    /* fx-area-shell: the Windows 98 menu has New after the separators; arrows skip separators and greyed items. */
+    { int row=-1; for (int i=0;i<d.sh.menus[0].count;i++) if (d.sh.menus[0].items[i].action==SH_ACT_SUBMENU && d.sh.menus[0].items[i].arg==SH_MENU_NEW) row=i;
+      assert(row>=0); for (unsigned k=0;k<16 && d.sh.menus[0].hot!=row;k++) key(DU_KEY_DOWN); assert(d.sh.menus[0].hot==row); }
+    key(DU_KEY_ENTER); assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_NEW);
     key(DU_KEY_ENTER); desk_folder_service(&d);
     assert(fake_lookup(DESK_FOLDER "/New Folder")>=0 && d.sh.folder->editing>=0); capture("new-folder"); key(DU_KEY_ESC);
     command(DF_FOLDER,-1); assert(fake_lookup(DESK_FOLDER "/New Folder (2)")>=0); key(DU_KEY_ESC);
@@ -169,6 +348,41 @@ int main(int argc,char **argv)
     static struct desk_launch_record shortcut_record;
     assert(desk_link_decode(fake_nodes[shortcut_node].data,(unsigned)fake_nodes[shortcut_node].meta.size,&shortcut_record));
     assert(!strcmp(shortcut_record.label,"New Shortcut") && !strcmp(shortcut_record.target,"/Programs/files"));
+    {
+    /* fx-deskurgent: a shortcut never shows ".lnk" (Windows 98 NeverShowExt). The icon keeps the file name
+     * (it keys the saved position and the rename) and draws the display form: its label pixels equal the
+     * ones of a plain file with the same name minus ".lnk". */
+    {
+        fake_file(DESK_FOLDER "/New Shortcut",5,20); command(DF_REFRESH,-1); settle();
+        int lnk=named("New Shortcut.lnk"), plain=named("New Shortcut");
+        assert(lnk>=3 && plain>=3 && desk_shortcut_hides_extension("a.LNK") && !desk_shortcut_hides_extension(".lnk") && !desk_shortcut_hides_extension("a.lnks"));
+        d.sh.icon_selected=-1; for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
+        d.sh.background_valid=0; desk_composite(&d,(struct desk_box){0,0,1024,768});
+        struct desk_box a=d.sh.icons[lnk].box, b=d.sh.icons[plain].box;
+        assert(a.w==b.w && a.h==b.h && a.h>40);
+        unsigned white_a=0, white_b=0;
+        for (int y=a.h-30;y<a.h-4;y++) for (int x=0;x<a.w;x++) {
+            int wa=(d.pixels[(a.y+y)*1024+a.x+x]&0xffffffu)==0xffffffu, wb=(d.pixels[(b.y+y)*1024+b.x+x]&0xffffffu)==0xffffffu;
+            white_a+=wa; white_b+=wb;
+            if (wa!=wb) { fprintf(stderr,"label differs at %d,%d: the shortcut shows its extension\n",x,y); abort(); }
+        }
+        if (!(white_a>8 && white_a==white_b)) fprintf(stderr,"white a=%u b=%u box h=%d\n",white_a,white_b,a.h);
+        assert(white_a>8 && white_a==white_b);
+        /* Rename: the editor holds the name without ".lnk"; the typed name gets it back. */
+        d.sh.icon_selected=lnk; key(DU_KEY_F2); assert(d.sh.folder->editing==lnk-3 && !strcmp(d.sh.folder->edit,"New Shortcut"));
+        strcpy(d.sh.folder->edit,"Kept Shortcut"); key(DU_KEY_ENTER); desk_folder_service(&d); settle();
+        assert(fake_lookup(DESK_FOLDER "/Kept Shortcut.lnk")>=0 && fake_lookup(DESK_FOLDER "/New Shortcut.lnk")<0 && fake_lookup(DESK_FOLDER "/Kept Shortcut.lnk.lnk")<0);
+        int kept=named("Kept Shortcut.lnk"); d.sh.icon_selected=kept; key(DU_KEY_F2);
+        strcpy(d.sh.folder->edit,"Typed.lnk"); key(DU_KEY_ENTER); desk_folder_service(&d); settle();
+        assert(fake_lookup(DESK_FOLDER "/Typed.lnk")>=0 && fake_lookup(DESK_FOLDER "/Typed.lnk.lnk")<0);
+        /* Put the fixture back for the scenes below. */
+        d.sh.icon_selected=named("Typed.lnk"); key(DU_KEY_F2); strcpy(d.sh.folder->edit,"New Shortcut"); key(DU_KEY_ENTER); desk_folder_service(&d); settle();
+        assert(fake_lookup(DESK_FOLDER "/New Shortcut.lnk")>=0);
+        fake_nodes[fake_lookup(DESK_FOLDER "/New Shortcut")].live=0; command(DF_REFRESH,-1); settle();
+        assert(named("New Shortcut")<0 && named("New Shortcut.lnk")>=3);
+        puts("PASS fx-deskurgent: desktop shortcuts hide .lnk (label pixels, rename in and out)");
+    }
+    }
     int n=named("New Folder"); d.sh.icon_selected=n; key(DU_KEY_F2); assert(d.sh.folder->editing==n-3);
     strcpy(d.sh.folder->edit,"bad:name"); key(DU_KEY_ENTER); desk_folder_service(&d); assert(d.sh.folder->editing>=0 && fake_lookup(DESK_FOLDER "/New Folder")>=0); close_message();
     strcpy(d.sh.folder->edit,"trailing."); key(DU_KEY_ENTER); desk_folder_service(&d); assert(d.sh.folder->editing>=0); close_message();
@@ -178,13 +392,14 @@ int main(int argc,char **argv)
     n=named("Renamed = Folder"); struct desk_box b=d.sh.icons[n].box;
     d.mouse_x=b.x+40; d.mouse_y=b.y+20; d.now_ns=2000000000ull; desk_shell_button(&d,1,1);
     d.mouse_x=400; d.mouse_y=350; desk_shell_motion(&d); desk_shell_button(&d,1,0);
-    int x,y; assert(cfg_icon_position_at(&d.sh.cfg,"Renamed = Folder",d.width,d.height,&x,&y) && x==360 && y==330);
+    int x,y,gx,gy; dnd_cell(360,330,&gx,&gy);   /* fx-deskicons: the drop snaps to the nearest free cell */
+    assert(cfg_icon_position_at(&d.sh.cfg,"Renamed = Folder",d.width,d.height,&x,&y) && x==gx && y==gy);
     static char text[CFG_TEXT_MAX]; static struct ciuki_settings parsed;
     size_t len=cfg_format(&d.sh.cfg,text,sizeof(text)); assert(len); cfg_defaults(&parsed); assert(!cfg_parse(&parsed,text,len));
-    assert(cfg_icon_position_at(&parsed,"Renamed = Folder",d.width,d.height,&x,&y) && x==360 && y==330);
-    d.sh.cfg=parsed; desk_folder_changed(&d); n=named("Renamed = Folder"); assert(d.sh.icons[n].box.x==360); capture("positions");
+    assert(cfg_icon_position_at(&parsed,"Renamed = Folder",d.width,d.height,&x,&y) && x==gx && y==gy);
+    d.sh.cfg=parsed; desk_folder_changed(&d); n=named("Renamed = Folder"); assert(d.sh.icons[n].box.x==gx); capture("positions");
     /* Rename carries the position to the new name. */
-    desk_folder_rename(&d,n); strcpy(d.sh.folder->edit,"Moved name"); key(DU_KEY_ENTER); desk_folder_service(&d); n=named("Moved name"); assert(d.sh.icons[n].box.x==360);
+    desk_folder_rename(&d,n); strcpy(d.sh.folder->edit,"Moved name"); key(DU_KEY_ENTER); desk_folder_service(&d); n=named("Moved name"); assert(d.sh.icons[n].box.x==gx);
     d.sh.icon_selected=n; key(DU_KEY_ENTER); assert(!strcmp(program,"files") && !strcmp(launched,DESK_FOLDER "/Moved name"));
     /* G6: desktop Alt+Enter and context Properties route to the same sheet. */
     d.focus=-1; desk_shell_key(&d,DU_KEY_LALT,1); key(DU_KEY_ENTER); desk_shell_key(&d,DU_KEY_LALT,0);
@@ -202,6 +417,22 @@ int main(int argc,char **argv)
     assert(paint_item>=0);
     for (int i=0;i<=paint_item;i++) key(DU_KEY_DOWN);
     key(DU_KEY_ENTER); assert(!strcmp(program,"paint") && !strcmp(launched,DESK_FOLDER "/Scene.BMP"));
+    /* FM-32: Quick View on a picture's icon menu starts /Programs/quickview with the file; folders have none,
+     * and a multiple selection disables it (one file is previewed at a time). */
+    for (int k=0;k<d.sh.icon_count;k++) d.sh.icons[k].selected=0;
+    d.sh.menu_owner=d.sh.icon_selected; desk_menu_open(&d,SH_MENU_ICON,500,200);
+    int quick_item=-1;
+    for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"Quick View")) quick_item=i;
+    assert(quick_item>=0 && !(d.sh.menus[0].items[quick_item].flags & SH_ITEM_DISABLED));
+    d.sh.menus[0].hot=quick_item; key(DU_KEY_ENTER);
+    assert(!strcmp(program,"quickview") && !strcmp(launched,DESK_FOLDER "/Scene.BMP"));
+    d.sh.icons[named("readme.txt")].selected=1; d.sh.menu_owner=d.sh.icon_selected; desk_menu_open(&d,SH_MENU_ICON,500,200);
+    for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"Quick View")) assert(d.sh.menus[0].items[i].flags & SH_ITEM_DISABLED);
+    key(DU_KEY_ESC); d.sh.icons[named("readme.txt")].selected=0;
+    d.sh.menu_owner=named("Moved name"); desk_menu_open(&d,SH_MENU_ICON,500,200);
+    for (int i=0;i<d.sh.menus[0].count;i++) assert(strcmp(d.sh.menus[0].items[i].label,"Quick View"));
+    key(DU_KEY_ESC);
+    puts("PASS FM-32 desktop Quick View: pictures and text offer it, folders do not");
     d.sh.icon_selected=named("readme.txt"); key(DU_KEY_ENTER); assert(!strcmp(program,"ciuknote"));
     d.sh.icon_selected=named("Moved name"); key(DU_KEY_DELETE); desk_folder_service(&d);
     assert(!strcmp(d.sh.message_title,"Confirm Folder Delete") && !strcmp(d.sh.message_text,"Are you sure you want to remove the folder 'Moved name' and move all its contents to the Recycle Bin?"));
@@ -270,7 +501,7 @@ int main(int argc,char **argv)
     desk_menu_open(&d,SH_MENU_DESKTOP,500,300); key(DU_KEY_DOWN); key(DU_KEY_DOWN); key(DU_KEY_ENTER);
     for (int a=0;a<d.sh.icon_count;a++) {
         struct desk_box b=d.sh.icons[a].box;
-        assert((b.x-8)%b.w==0 && (b.y-DESK_BAR-10)%b.h==0);
+        assert((b.x-8)%b.w==0 && (b.y-DESK_TOPBAR-10)%b.h==0);
         for (int c=0;c<a;c++) assert(b.x!=d.sh.icons[c].box.x || b.y!=d.sh.icons[c].box.y);
     }
     /* Arrange resets saved positions through the context action. */
@@ -286,7 +517,7 @@ int main(int argc,char **argv)
     d.sh.icon_selected=pictures; key(DU_KEY_F2); key(DU_KEY_DELETE);
     assert(d.sh.folder->editing<0 && d.sh.folder->command==DF_NONE);
     d.sh.menu_owner=pictures; desk_menu_open(&d,SH_MENU_ICON,500,200);
-    assert(d.sh.menus[0].count==3); key(DU_KEY_ESC);
+    assert(d.sh.menus[0].count==4 && !strcmp(d.sh.menus[0].items[1].label,"Find Target...")); key(DU_KEY_ESC);
     d.sh.menu_owner=file_pictures; desk_menu_open(&d,SH_MENU_ICON,500,200);
     assert(d.sh.menus[0].count>3); key(DU_KEY_ESC);
     delete_command(file_pictures-3);
@@ -302,7 +533,7 @@ int main(int argc,char **argv)
     b=d.sh.icons[n].box; d.mouse_x=b.x+30; d.mouse_y=b.y+20;
     d.now_ns=10000000000ull; desk_shell_button(&d,1,1);
     d.mouse_x=650; d.mouse_y=600; desk_shell_motion(&d); desk_shell_button(&d,1,0);
-    assert(d.sh.icons[n].box.x==620); cache_equivalent();
+    dnd_cell(620,580,&gx,&gy); assert(d.sh.icons[n].box.x==gx); cache_equivalent();
     puts("PASS desktop folder wallpaper cache: live rename, cancel and icon drag match fresh render");
     /* Periodic scans preserve an unchanged model and notice external edits. */
     struct fm_entry *original=d.sh.folder->model.entries;
@@ -322,6 +553,26 @@ int main(int argc,char **argv)
     d.now_ns+=1000000000ull; poll_folder(&d);
     assert(d.sh.folder->model.entries==original && named("Retry.txt")==-1);
     d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Retry.txt")>=3);
+    /* fx-sshchk round 3 decision 6: the desktop's icons follow the user's Folder Options as Files does;
+     * round 6, as Windows: hidden items only with "Show hidden files", hidden system items only with "Hide
+     * protected operating system files" off (on by default), items with the system attribute alone always;
+     * a change made in Files (or over SSH) reaches the desktop at its next poll. */
+    {
+        int secret=fake_file(DESK_FOLDER "/Secret.txt",3,0),boot=fake_file(DESK_FOLDER "/Boot.sys",3,0);
+        int guard=fake_file(DESK_FOLDER "/Guard.dat",3,0);
+        assert(secret>=0 && boot>=0 && guard>=0);
+        fake_nodes[secret].meta.attributes=CIUKI_ATTR_HIDDEN; fake_nodes[boot].meta.attributes=CIUKI_ATTR_SYSTEM;
+        fake_nodes[guard].meta.attributes=CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM;
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Secret.txt")==-1 && named("Boot.sys")>=3 && named("Guard.dat")==-1);
+        struct fm_model view; fm_init(&view,&fs); view.show_hidden=1; view.hide_system=1; assert(!fm_view_save(&view,0));
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Secret.txt")>=3 && named("Boot.sys")>=3 && named("Guard.dat")==-1);
+        assert(d.sh.folder->model.show_hidden==1 && d.sh.folder->model.hide_system==1);
+        view.show_hidden=0; view.hide_system=0; assert(!fm_view_save(&view,1)); fm_destroy(&view);
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Secret.txt")==-1 && named("Boot.sys")>=3 && named("Guard.dat")>=3);
+        fake_nodes[secret].live=0; fake_nodes[boot].live=0; fake_nodes[guard].live=0;
+        d.now_ns+=1000000000ull; poll_folder(&d); assert(named("Boot.sys")==-1 && named("Guard.dat")==-1);
+        puts("PASS desktop folder: icons follow Folder Options (hidden, hidden system, system-alone items as Windows) like Files, re-read when the store changes");
+    }
     /* A completed old poll must not overwrite a newer explicit command. */
     fake_file(DESK_FOLDER "/Stale.txt",1,0);
     pthread_mutex_lock(&poll_lock); poll_hold=1; poll_release=poll_entered=0; pthread_mutex_unlock(&poll_lock);
@@ -356,6 +607,21 @@ int main(int argc,char **argv)
     assert(!fm_clipboard_load(stick) && stick->cut && stick->clipboard_count==1);
     close_message(); fake_readonly[0]=0; fm_destroy(stick); free(stick);
     puts("PASS fx-17 desktop move from a read-only stick: both copies kept, warning names the file and the drive, cut retained");
+    fake_file("/mnt/e/keep-one.txt",9,1); fake_file("/mnt/e/keep-two.txt",11,2);
+    char *retained[]={"/mnt/e/keep-one.txt","/mnt/e/keep-two.txt"};
+    snprintf(fake_readonly,sizeof(fake_readonly),"/mnt/e");
+    assert(!desk_folder_transfer(&d,retained,2,DESK_FOLDER,FM_EFFECT_MOVE,0,1,700,320)); settle();
+    assert(d.sh.folder->job.state==FM_DONE && d.sh.folder->job.kept==2 && strstr(d.sh.message_text,"Both copies are kept"));
+    for (unsigned k=0;k<2;k++) {
+        close_message(); desk_folder_service(&d);
+        assert(strstr(d.sh.message_text,k ? "keep-two.txt" : "keep-one.txt") && d.sh.message_kind==DU_DLG_ICON_WARNING);
+    }
+    assert(!d.sh.folder->job.kept_pending);
+    assert(fake_lookup(retained[0])>=0 && fake_lookup(retained[1])>=0 &&
+           fake_lookup(DESK_FOLDER "/keep-one.txt")>=0 && fake_lookup(DESK_FOLDER "/keep-two.txt")>=0);
+    close_message(); fake_readonly[0]=0;
+    puts("PASS fx-dnd2 DD-7 desktop drop: both copies kept; acknowledgement names each retained original");
+
     /* G8 uses the same persistent inverse as Files, through the folder worker. */
     fake_file(DESK_FOLDER "/g8.txt",2,1); command(DF_REFRESH,-1);
     int g8=named("g8.txt"); assert(g8>=3);
@@ -379,8 +645,25 @@ int main(int argc,char **argv)
     puts("PASS G8 desktop: rename Undo, Create Shortcut, link drops and multi-selection hand-off without changing clipboard");
     g19_cases();
     arrange_cases();
+    fx_bc_program_drop_case();
+    fx_bc_printer_drop_case();
+    /* The filesystem-backed inline rename follows the same raw input route. */
+    fake_file(DESK_FOLDER "/word selection.txt",1,0);command(DF_REFRESH,-1);
+    int shared_name=named("word selection.txt");assert(shared_name>=3);d.sh.icon_selected=shared_name;desk_focus(&d,-1);
+    struct ciuki_input_event input={.type=CIUKI_INPUT_KEY,.code=DU_KEY_F2,.value=1,.monotonic_ns=d.now_ns};desk_input(&d,&input);
+    input.value=0;desk_input(&d,&input);assert(d.sh.folder->editing==shared_name-3);
+    input.code=DU_KEY_END;input.value=1;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
+    input.code=DU_KEY_LCTRL;input.value=1;desk_input(&d,&input);input.code=DU_KEY_LSHIFT;desk_input(&d,&input);
+    input.code=DU_KEY_LEFT;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
+    input.code=DU_KEY_LSHIFT;desk_input(&d,&input);input.code=DU_KEY_LCTRL;desk_input(&d,&input);
+    assert(d.sh.text_editor && d.sh.text_editor->widgets[0].anchor!=d.sh.text_editor->widgets[0].cursor);
+    input.code=DU_KEY_ESC;input.value=1;desk_input(&d,&input);input.value=0;desk_input(&d,&input);
+    assert(d.sh.folder->editing<0 && fake_lookup(DESK_FOLDER "/word selection.txt")>=0);
+    puts("PASS fx-w98func2 raw filesystem desktop rename uses shared word selection and cancel");
+    w98audit_installed_link_case();
     desk_render_release(&d);
-    fake_assert_clean(); desk_folder_destroy(&d); free(d.sh.icons); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
+    desk_shell_reset(&d);
+    fake_assert_clean(); desk_folder_destroy(&d); sh_icons_free(&d); free(d.sh.wall); free((void *)d.portrait); free(d.pixels);
     puts("PASS desktop folder: listing, scripted New Folder, unique folder/text/BMP, FAT rename/errors, Trash collisions, association launches, shared clipboard copy/move, positions/rename/reparse/Arrange, conditional Pictures isolation");
     return 0;
 }

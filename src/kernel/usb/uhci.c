@@ -9,6 +9,37 @@ _Static_assert(USB_UHCI_BULK_QH + 16 <= USB_TD, "UHCI queues overlap the general
 _Static_assert(USB_UHCI_TERM_QH % 16 == 0 && USB_UHCI_TERM_QH >= USB_TAIL + 16 && USB_UHCI_TERM_QH + 16 <= USB_BUFFER, "UHCI terminating QH placement");
 static volatile uint32_t *words(struct usb_host *h, unsigned at)
 { return (volatile uint32_t *)(h->dma + at); }
+/* fx-rclick: USB legacy support re-armed by the firmware after the handoff.
+ * Linux v6.12 drivers/usb/host/pci-quirks.c uhci_check_and_reset_hc: any
+ * LEGSUP bit outside UHCI_USBLEGSUP_RO (0x5040) and UHCI_USBLEGSUP_RWC
+ * (0x8f00) means the BIOS's SMI legacy emulation is enabled again (trap
+ * enables for 60h/64h, USB SMI enable, PIRQ); uhci_reset_hc then writes
+ * UHCI_USBLEGSUP_RWC, which clears every enable and acknowledges the trap
+ * statuses. The controller here is running with its schedule, so only LEGSUP
+ * is rewritten (no global reset): the frame list, the interrupt QHs and
+ * their TDs stay as they are and no queued report is dropped.
+ * Returns 0 clean, 1 re-armed and cleared, -USB_EIO when it stays armed. */
+#define UHCI_LEGSUP 0xc0u
+#define UHCI_LEGSUP_RO 0x5040u
+#define UHCI_LEGSUP_RWC 0x8f00u
+/* standby: the driver's own PIRQ enable. Linux v6.12 uhci-pci.c
+ * uhci_pci_configure_hc writes USBLEGSUP_DEFAULT (0x2000, "only PIRQ enable
+ * set") on a running controller; uhci_check_and_reset_hc's "no R/W bits"
+ * rule applies to the suspended controller, whose PIRQ uhci_pci_suspend
+ * turned off. fx-rclick treated the running driver's 0x2000 as a firmware
+ * re-arm and cleared it at the first scan, closing the UHCI interrupt gate:
+ * HID then fell back to polling (docs/validation/standby.md). */
+#define UHCI_LEGSUP_PIRQ 0x2000u
+static unsigned legsup_expected(const struct usb_host *h)
+{ return h->irq_attached ? UHCI_LEGSUP_PIRQ : 0; }
+int usb_uhci_legacy_check(struct usb_host *h, unsigned *legsup)
+{
+    unsigned v = h->io.config_read(h->io.cookie, UHCI_LEGSUP, 2), want = legsup_expected(h);
+    if (legsup) *legsup = v;
+    if ((v & ~(UHCI_LEGSUP_RO | UHCI_LEGSUP_RWC)) == want) return 0;
+    h->io.config_write(h->io.cookie, UHCI_LEGSUP, UHCI_LEGSUP_RWC | want, 2);
+    return (h->io.config_read(h->io.cookie, UHCI_LEGSUP, 2) & ~(UHCI_LEGSUP_RO | UHCI_LEGSUP_RWC)) != want ? -USB_EIO : 1;
+}
 static int start(struct usb_host *h)
 {
     unsigned legacy = h->io.config_read(h->io.cookie, 0xc0, 2);
@@ -607,7 +638,10 @@ const struct usb_hc_ops usb_uhci_ops = {
 };
 
 /* UHCI 1.1: global suspend retains FLBASEADD, FRNUM and endpoint state.
- * Resume signalling lasts at least 20 ms before RUN is restored. */
+ * Resume signalling lasts at least 20 ms before RUN is restored.
+ * standby: Linux v6.12 uhci-pci.c uhci_pci_suspend turns PIRQ off ("All PCI
+ * host controllers are required to disable IRQ generation at the source"),
+ * so the resume check below finds no R/W LEGSUP bit unless firmware set one. */
 int usb_uhci_suspend(struct usb_host *h)
 {
     h->sleep_regs[0] = usb_read(h, 0, 2);
@@ -618,17 +652,50 @@ int usb_uhci_suspend(struct usb_host *h)
     usb_write(h, 4, 0, 2); usb_write(h, 0, h->sleep_regs[0] & ~1u, 2);
     int e = usb_wait_register(h, 2, 2, 0x20, 0x20, 100);
     if (!e) usb_write(h, 0, (h->sleep_regs[0] & ~1u) | 8u, 2);
+    if (!e) h->io.config_write(h->io.cookie, UHCI_LEGSUP, 0, 2);
     return e;
 }
+/* standby: Linux v6.12 drivers/usb/host/pci-quirks.c uhci_check_and_reset_hc
+ * (called by uhci-hcd.c check_and_reset_hc from uhci-pci.c uhci_pci_resume):
+ * "When restarting a suspended controller, we expect all the settings to be
+ * the same as we left them: PIRQ and SMI disabled, no R/W bits set in
+ * USBLEGSUP; Controller is stopped and configured with EGSM set; No
+ * interrupts enabled except possibly Resume Detect. If any of these
+ * conditions are violated we do a complete reset." The frame list base is
+ * checked too: configure_hc rewrites it, and a BIOS that ran its own USB
+ * stack during the sleep (the trial's SMI legacy support) leaves its own.
+ * Returns 1 when the state was lost: the core resets the controller and
+ * re-enumerates (usb_root_hub_lost_power). Otherwise the existing global
+ * resume (wakeup_rh: FGR 20 ms, end of resume, RUN) and configure_hc's PIRQ. */
 int usb_uhci_resume(struct usb_host *h)
 {
+    unsigned legsup = h->io.config_read(h->io.cookie, UHCI_LEGSUP, 2) & 0xffffu;
+    unsigned cmd = usb_read(h, 0, 2) & 0xffffu, intr = usb_read(h, 4, 2) & 0xffffu, flbase = usb_read(h, 8, 4);
+    const char *lost = legsup & ~(UHCI_LEGSUP_RO | UHCI_LEGSUP_RWC) ? "legsup" :
+        (cmd & 1) || !(cmd & 0x40) || !(cmd & 8) ? "command" :
+        intr & ~2u ? "interrupt_enable" :
+        (flbase & ~0xfffu) != (h->sleep_regs[3] & ~0xfffu) ? "frame_list" : NULL;
+    klog("[usb] uhci resume controller=%s legsup=%04x command=%04x intr=%04x flbase=%08x state=%s",
+         h->owner, legsup, cmd, intr, flbase, lost ? lost : "kept");
+    if (lost) { h->resume_reason = lost; return 1; }
     usb_write(h, 4, 0, 2);
     usb_write(h, 8, h->sleep_regs[3], 4); usb_write(h, 6, h->sleep_regs[2], 2);
     usb_write(h, 0x0c, h->sleep_regs[4], 1);
+    int e = usb_resume_bus_master(h);
+    if (e) return e;
     usb_write(h, 0, (h->sleep_regs[0] & ~9u) | 0x10u, 2);
     usb_sleep(h, 20); usb_write(h, 0, h->sleep_regs[0] & ~0x19u, 2);
     usb_sleep(h, 10); usb_write(h, 0, h->sleep_regs[0], 2);
-    int e = usb_wait_register(h, 2, 2, 0x20, 0, 100);
+    e = usb_wait_register(h, 2, 2, 0x20, 0, 100);
     if (!e) usb_write(h, 4, h->sleep_regs[1], 2);
+    if (!e && legsup_expected(h)) h->io.config_write(h->io.cookie, UHCI_LEGSUP, legsup_expected(h), 2);
     return e;
+}
+/* standby: Linux v6.12 uhci-hcd.c finish_reset, after the HC reset of the
+ * core's restart: "HCRESET doesn't affect the Suspend, Reset, and Resume
+ * Detect bits in the port status and control registers. We have to clear
+ * them by hand." */
+void usb_uhci_finish_reset(struct usb_host *h)
+{
+    for (unsigned p = 0; p < h->ports; p++) usb_write(h, 0x10 + 2 * p, 0, 2);
 }

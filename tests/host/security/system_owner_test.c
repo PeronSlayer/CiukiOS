@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* sec-own (H15): the system volume's OWNER binding with the production
  * ACCOUNT service end to end. The kernel half is production code on the
  * kernel host harness (credentials, roles, service channels, PID 1's
@@ -13,12 +14,15 @@
 #define CIUKI_DESKTOP_REAL_VFS
 #include "../proc/desktop_test.c"
 #include "../fs/fake.h"
+#include <ciuki/blkpart.h>
+#include "../../../src/kernel/fs/partition.h"
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/owner_vfs.h"
 #include "../../../src/kernel/fs/owner_channel.h"
 #include "../../../src/kernel/fs/owner_system.h"
 #include "../../../src/kernel/fs/security_policy.h"
 #include "accounts.h"
+#include "profile_names.h"
 #include "kernel_adapter.h"
 #include "kernel_sys.h"
 #include "production.h"
@@ -191,6 +195,8 @@ int acct_sys_entropy(void *buffer, size_t bytes)
   if (bytes==12) sid_creations++;
   uint8_t *b=buffer; for (size_t i=0;i<bytes;i++) b[i]=(uint8_t)(++entropy_counter*7u+1u); return 0; }
 int acct_sys_boot_flags(uint32_t *flags) { *flags=0; return 0; }
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
+{ CHECK(volume); return acct_sys_entropy(buffer,bytes); }
 int acct_sys_file_present(const char *path) { (void)path; return 0; }
 static char refusals[32][128], promotion_line[128]; static unsigned refusal_count, promotion_logs;
 void acct_sys_log(const char *line)
@@ -287,7 +293,22 @@ static int t_remove(void *ctx, const char *path)
 static int t_rmdir(void *ctx, const char *path)
 { (void)ctx; char p[FS_PATH_BYTES]; int e=native(path,p); return e?e:vfs_rmdir(&service_table,p); }
 static int t_sync(void *ctx, const char *path) { (void)ctx; (void)path; return vfs_flush_drive(&service_table,2); }
-static const struct acct_tree_io service_tree={ NULL, t_stat, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync };
+/* img53L: the layout-1 allocation table (allocation_store.inc) asks the
+ * tree for the actual FAT alias of a native root, as apps/accounts/
+ * tree_posix.c does through ciuki_file_info_get: here the host FAT's own
+ * alias. Layout-0 runs never ask. The link fixup is covered by its own
+ * suite (test_link_fixup); the fixture has no links to fix. */
+static int t_short_name(void *ctx, const char *path, uint8_t out[11])
+{
+    (void)ctx; char p[FS_PATH_BYTES]; int e=native(path,p); if (e) return e;
+    struct fat_entry entry; e=vfs_stat(&service_table,p,&entry); if (e) return e;
+    if (!(entry.attr&FAT_ATTR_DIR)) return -ENOTDIR;
+    return acct_profile_short_raw(entry.alias[0]?entry.alias:entry.name,out)?0:-EIO;
+}
+static int t_profile_fixup(void *ctx, const char *root, const char *marker, size_t bytes)
+{ (void)ctx; (void)root; (void)marker; (void)bytes; return 0; }
+static const struct acct_tree_io service_tree={ NULL, t_stat, t_mkdir, t_list, t_read, t_write, t_rename, t_remove, t_rmdir, t_sync,
+    t_short_name, t_profile_fixup };
 
 /* acct_io: plain names below /System/Security or absolute staging names. */
 static int io_path(const char *name, char out[FS_PATH_BYTES])
@@ -343,12 +364,25 @@ static int io_remove(void *ctx, const char *name)
 
 /* ---- fixture ---- */
 static struct fake *sys_disk; static struct block_cache *sys_cache; static struct fat_volume *system_volume; static uint64_t volume_id;
+/* fx-resizeowner: "disk.img@START@COUNT" mounts partition [START, +COUNT)
+ * of a whole-disk image through the kernel's partition view (blkpart), at
+ * file-system sector 0 like storage's mounts; a plain path is the volume. */
+static struct blkpart sys_partition;
 static void mount_image(const char *image)
 {
     sys_disk=calloc(1,sizeof(*sys_disk)); sys_cache=calloc(1,sizeof(*sys_cache)); volume_vfs=calloc(1,sizeof(*volume_vfs)); system_volume=calloc(1,sizeof(*system_volume));
     CHECK(sys_disk && sys_cache && volume_vfs && system_volume);
-    CHECK(!fake_open(sys_disk,image)); CHECK(!cache_init(sys_cache,0)); vfs_init(volume_vfs);
-    CHECK(!fat_mount(system_volume,sys_cache,&sys_disk->dev,0,sys_disk->dev.capacity,true)); CHECK(!vfs_attach(volume_vfs,2,system_volume));
+    char path[512]; unsigned long long start=0, count=0;
+    const char *at=strchr(image,'@');
+    CHECK(strlen(image)<sizeof(path)); strcpy(path,image);
+    if (at) { path[at-image]=0; CHECK(sscanf(at,"@%llu@%llu",&start,&count)==2 && start && count); }
+    CHECK(!fake_open(sys_disk,path)); CHECK(!cache_init(sys_cache,0)); vfs_init(volume_vfs);
+    struct blkdev *device=&sys_disk->dev;
+    if (at) {
+        struct partition part={.start=start,.count=count,.type=0x0c};
+        CHECK(!blkpart_init(&sys_partition,&sys_disk->dev,&part)); device=blkpart_device(&sys_partition);
+    }
+    CHECK(!fat_mount(system_volume,sys_cache,device,0,device->capacity,true)); CHECK(!vfs_attach(volume_vfs,2,system_volume));
     CHECK(!vfs_table_init(volume_vfs,&service_table,2));
     /* scripts/build_image.py volume_identity: partition LBA 2048 << 32 | BPB serial. */
     volume_id=(uint64_t)2048<<32|system_volume->volume_serial; CHECK(system_volume->volume_serial);
@@ -370,14 +404,24 @@ static struct proc_thread *role_fixture(uint32_t role, struct process **out)
 }
 static struct acct_server service_server;
 static struct acct_owner_link owner_link;
+/* fx-layout R3-5: the kernel's layout fact, owned by this harness (--wrap). */
+static bool layout_fact;
+bool __wrap_native_layout_active(void);
+bool __wrap_native_layout_active(void) { return layout_fact; }
 static struct acct_store service_tables(void)
 {
     refusal_count=promotion_logs=0;
     struct acct_store tables; memset(&tables,0,sizeof(tables));
     CHECK(!acct_owner_kernel(&owner_link,&service_tree,&tables.owner));
+    /* fx-layout R3-5: OWNER's IDENTITY reply carries the system volume's
+     * layout to ACCOUNT on the role-bound link, and nothing else does. */
+    layout_fact=true;
+    CHECK(tables.owner.layout && tables.owner.layout(tables.owner.ctx)==1 && owner_link.identified && owner_link.layout==1);
+    layout_fact=false;
     uint64_t v=0; uint32_t open=9; int identity=acct_owner_kernel_identity(&owner_link,&v,&open);
     if (identity) printf("identity=%d\n",identity);
     CHECK(!identity); CHECK(v==volume_id);
+    CHECK(tables.owner.layout(tables.owner.ctx)==0 && !owner_link.layout);
     tables.volume=v;
     tables.io=(struct acct_io){ .ctx=NULL, .real=1, .read=io_read, .write=io_write, .flush=io_flush, .barrier=io_barrier,
         .rename=io_rename, .remove=io_remove };
@@ -413,6 +457,7 @@ static void test_first_boot(void)
     /* Boot 1: the image's ready seed, no SID, no store: unmanaged, gated. */
     CHECK(!owner_system_attach(volume_vfs,2,volume_id,false));
     CHECK(owner_system_state()==OWNER_SYSTEM_UNPROVISIONED && !volume_vfs->policy[2] && owner_system_volume()==volume_id);
+    CHECK(owner_system_provisioning()); /* fx-acc28: no credential before the first batch */
     struct ciuki_security_profile profile; CHECK(owner_system_profile(1000,&profile)==-ENOENT);
     struct acct_store tables=service_tables();
     /* The gate: a RESERVE without the installation's SID evidence never
@@ -452,7 +497,7 @@ static void test_first_boot(void)
     /* A slow first boot waits under the same unpublished service lease. */
     entropy_unready=1;
     CHECK(!acct_server_open(&service_server,0) && service_server.firstboot_result==-EAGAIN && !entropy_unready);
-    CHECK(!service_server.opened && owner_system_state()==OWNER_SYSTEM_UNPROVISIONED);
+    CHECK(!service_server.opened && owner_system_state()==OWNER_SYSTEM_UNPROVISIONED && owner_system_provisioning());
     CHECK(service_server.service.leased && service_server.kernel.leased);
     CHECK(!acct_server_open(&service_server,ACCT_SERVER_FIRSTBOOT_RETRY_MS-1));
     CHECK(acct_server_open(&service_server,ACCT_SERVER_FIRSTBOOT_RETRY_MS)==1 && service_server.service.available);
@@ -468,6 +513,12 @@ static void test_first_boot(void)
     CHECK(acct_verify(&d->records[2],"") && !acct_verify(&d->records[2],"x"));
     CHECK(!t_read(0,"/System/Security/machine.sid",0,sid_after,64,&sid_bytes) && sid_bytes==64 && !memcmp(sid_before,sid_after,64));
     struct acct_bootstrap b; CHECK(!acct_boot_read(&service_server.service.store,&b) && b.state==ACCT_CONSUMED && b.volume==volume_id);
+    /* fx-acc28: the seed is consumed, so a probe may issue its credential;
+     * this boot's fresh store without a CONSUMED record still waits. */
+    CHECK(!owner_system_provisioning());
+    CHECK(!t_rename(0,"/System/Security/bootstrap.state","/System/Security/bootstrap.hold") && owner_system_provisioning());
+    CHECK(!t_rename(0,"/System/Security/bootstrap.hold","/System/Security/bootstrap.state") && !owner_system_provisioning());
+    puts("H15 fx-acc28 first boot: provisioning until bootstrap.state CONSUMED (UNPROVISIONED, entropy wait, fresh store without the record) PASS");
     CHECK(!exists_at("/System/Security/provision.seed") && exists_at("/System/Security/accounts.db") && exists_at("/System/Security/machine.sid"));
     /* OWNER: three committed private roots, published from staging. */
     struct owner_store *s=volume_vfs->policy[2]->owners;
@@ -478,6 +529,9 @@ static void test_first_boot(void)
         ksnprintf(path,sizeof(path),"%s/Documents/Desktop",roots[i]); CHECK(exists_at(path));
         ksnprintf(path,sizeof(path),"%s/Settings",roots[i]); CHECK(exists_at(path));
         ksnprintf(path,sizeof(path),"%s/Start Menu/Programs/StartUp",roots[i]); CHECK(exists_at(path));
+        /* fx-deskbasics: My Documents' media folders the desktop and Start menu open. */
+        static const char *const media[]={"Pictures","Music","Videos"};
+        for (unsigned k=0;k<3;k++) { ksnprintf(path,sizeof(path),"%s/Documents/%s",roots[i],media[k]); CHECK(exists_at(path)); }
     }
     char staged[96]; ksnprintf(staged,sizeof(staged),"/System/Security/Staging/g%016llx/p000003e8",(unsigned long long)d->generation);
     CHECK(!exists_at(staged) && !exists_at("/System/Security/accounts.db.txn"));
@@ -547,6 +601,21 @@ static void test_first_boot(void)
     CHECK(!policy_check(p,&l,&standard1001,POLICY_WRITE) && !policy_check(p,&l,&admin1000,POLICY_READ) && policy_check(p,&l,&guest501,POLICY_READ)==-EACCES);
     CHECK(!tables.owner.binding(tables.owner.ctx,volume_id,1001,root,&binding) && !strcmp(root,"/Windows/Profiles/u000003e9"));
     puts("H15 sec-own second batch: CREATE beside KEEP of committed bindings through the kernel OWNER, finished staging pruned, new private profile labelled PASS");
+    /* fx-ota ssh (second re-review): the kernel's own account lookup for a
+     * remote administrator session reads the published accounts.db the
+     * production ACCOUNT service just wrote, and agrees with the committed
+     * OWNER evidence. Fails on 858dba02b (no such lookup). */
+    uint32_t groups=0, flags=0;
+    CHECK(!owner_system_account(1000,&groups,&flags) && groups==SECURITY_ACCOUNT_ADMIN && (flags&SECURITY_ACCOUNT_ENABLED));
+    CHECK(!owner_system_account(500,&groups,&flags) && groups==SECURITY_ACCOUNT_ADMIN && !(flags&SECURITY_ACCOUNT_ENABLED));
+    CHECK(!owner_system_account(501,&groups,&flags) && groups==4);
+    CHECK(!owner_system_account(1001,&groups,&flags) && groups==2);
+    CHECK(owner_system_account(1777,&groups,&flags)==-ENOENT && owner_system_account(0,&groups,&flags)==-ENOENT);
+    s->busy=true; CHECK(owner_system_account(1000,&groups,&flags)==-EBUSY); s->busy=false;
+    /* A published store older than the committed OWNER evidence is refused. */
+    uint64_t committed_high=s->committed_accounts_high; s->committed_accounts_high=committed_high+1;
+    CHECK(owner_system_account(1000,&groups,&flags)==-EIO); s->committed_accounts_high=committed_high;
+    puts("fx-ota ssh H15 account lookup: the kernel reads accounts.db itself (enabled administrator, disabled administrator, Guest, standard, unknown), busy and rolled-back stores refused PASS");
     acct_server_close(&service_server);
 }
 static void test_reboot(void)
@@ -555,6 +624,7 @@ static void test_reboot(void)
     /* Boot 2: machine.sid opens the same store; policy and lease bound at boot. */
     CHECK(!owner_system_attach(volume_vfs,2,volume_id,false));
     CHECK(owner_system_state()==OWNER_SYSTEM_OPEN && volume_vfs->policy[2] && volume_vfs->policy[2]->owners->profile_count==4);
+    CHECK(!owner_system_provisioning()); /* fx-acc28: a provisioned volume never waits */
     struct ciuki_security_profile profile; CHECK(!owner_system_profile(1000,&profile) && !security_owner_verify(&profile));
     struct acct_store tables=service_tables();
     CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
@@ -880,6 +950,61 @@ static void test_publication_closed(const char *scenario)
     acct_server_close(&service_server); owner_system_detach();
     printf("H15 sec-firstboot %s: uncertain publication closed, exact durable recovery, reboot clean PASS\n",scenario);
 }
+/* fx-resizeowner: a provisioned volume (retry:allocation's clean first boot)
+ * after a FAT resize or a directory defragmentation opens its OWNER store,
+ * binds its policy and opens the account database again. The negative
+ * controls run the resizer without its record services (resize:stale) or
+ * the defragmenter without the OWNER pin (resize:defrag-unpinned), the code
+ * as it was, and require the old lock-out: EIO at attach. */
+static unsigned defragment(void)
+{
+    unsigned moved_count=0;
+    for (uint32_t ordinal=0;ordinal<200000;ordinal++) {
+        bool moved=false;
+        int e=fat_defrag_step(system_volume,ordinal,system_volume->mutation_sequence,&moved);
+        if (moved) { vfs_lock(volume_vfs,0); vfs_chains_moved_locked(volume_vfs,system_volume); vfs_unlock(volume_vfs); moved_count++; }
+        if (e==1) return moved_count;
+        CHECK(!e);
+    }
+    CHECK(false); return 0;
+}
+static void test_resize(const char *scenario)
+{
+    bool defrag=!strncmp(scenario,"defrag",6), unpinned=!strcmp(scenario,"defrag-unpinned");
+    bool stale=!strcmp(scenario,"stale") || unpinned;
+    unsigned moved=0;
+    if (defrag) {
+        CHECK(!owner_system_attach(volume_vfs,2,volume_id,false) && owner_system_state()==OWNER_SYSTEM_OPEN);
+        if (unpinned) system_volume->pinned_dir=NULL;
+        moved=defragment();
+        owner_system_detach();
+    }
+    int e=owner_system_attach(volume_vfs,2,volume_id,false);
+    printf("fx-resizeowner %s: attach=%d state=%d moved=%u\n",scenario,e,owner_system_state(),moved);
+    if (stale) {
+        CHECK(e==-EIO && owner_system_state()==OWNER_SYSTEM_FAILED && !volume_vfs->policy[2]);
+        owner_system_detach();
+        printf("fx-resizeowner %s: lock-out reproduced (OWNER store EIO) PASS\n",scenario);
+        return;
+    }
+    CHECK(!e && owner_system_state()==OWNER_SYSTEM_OPEN && volume_vfs->policy[2]);
+    CHECK(!owner_system_provisioning() && volume_vfs->policy[2]->owners->profile_count==3);
+    static const uint32_t uids[3]={500,501,1000};
+    for (unsigned i=0;i<3;i++) {
+        struct ciuki_security_profile profile;
+        CHECK(!owner_system_profile(uids[i],&profile) && !security_owner_verify(&profile));
+    }
+    struct acct_store tables=service_tables();
+    CHECK(!acct_server_init(&service_server,&tables,0)); service_server.tree=&service_tree;
+    CHECK(acct_server_open(&service_server,0)==1 && service_server.service.available);
+    CHECK(service_server.firstboot_result==ACCT_FIRSTBOOT_NOTHING && service_server.service.db.generation>=1);
+    CHECK(service_server.service.db.count==3 && service_server.service.db.records[2].uid==1000);
+    acct_server_close(&service_server); owner_system_detach();
+    /* Once more: the relocated store is a normal store at every later boot. */
+    CHECK(!owner_system_attach(volume_vfs,2,volume_id,false) && owner_system_state()==OWNER_SYSTEM_OPEN);
+    owner_system_detach();
+    printf("fx-resizeowner %s: OWNER store open, policy bound, 3 profiles verified, account database available PASS\n",scenario);
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -888,7 +1013,8 @@ int main(int argc, char **argv)
     struct process *account; account_thread=role_fixture(CIUKI_SECURITY_ROLE_ACCOUNT,&account);
     account->actions[SIGCHLD].handler=SIG_IGN;
     mount_image(argv[1]);
-    if (!strcmp(argv[2],"retry:orphan-tree") || !strncmp(argv[2],"retry:recovery-",15)) test_recovery_firstboot(argv[2]+6);
+    if (!strncmp(argv[2],"resize:",7)) test_resize(argv[2]+7);
+    else if (!strcmp(argv[2],"retry:orphan-tree") || !strncmp(argv[2],"retry:recovery-",15)) test_recovery_firstboot(argv[2]+6);
     else if (!strcmp(argv[2],"retry:publish-error") || !strcmp(argv[2],"retry:publish-rename") ||
              !strcmp(argv[2],"retry:publish-barrier")) test_publication_closed(argv[2]+6);
     else if (!strncmp(argv[2],"retry:",6)) test_transient_firstboot(argv[2]+6);

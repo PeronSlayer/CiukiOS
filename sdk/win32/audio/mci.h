@@ -42,6 +42,13 @@
 #define MCI_RESUME 0x0855u
 #define MCI_DELETE 0x0856u
 #define MCI_CONFIGURE 0x087Au
+#define MCI_SETAUDIO 0x0873u
+#define MCI_DGV_SETAUDIO_LEFT 0x00200000u
+#define MCI_DGV_SETAUDIO_RIGHT 0x00400000u
+#define MCI_DGV_SETAUDIO_ITEM 0x00800000u
+#define MCI_DGV_SETAUDIO_VALUE 0x01000000u
+#define MCI_DGV_SETAUDIO_OUTPUT 0x04000000u
+#define MCI_DGV_SETAUDIO_VOLUME 0x4002u
 #define MM_MCINOTIFY 0x03B9u
 #define MCI_ALL_DEVICE_ID 0xFFFFu
 
@@ -366,6 +373,11 @@ struct mci_sysinfo {
   uintptr_t callback, text;
   uint32_t size, number, type;
 };
+struct mci_setaudio {
+  uintptr_t callback;
+  uint32_t item,value,over;
+  uintptr_t algorithm,quality;
+};
 struct mci_set {
   uintptr_t callback;
   uint32_t time_format, audio;
@@ -468,6 +480,7 @@ struct mci_device {
   uint32_t yield_data;
   int32_t break_key;
   uintptr_t break_window;
+  uintptr_t driver_data; /* fx-gap61 w32r4: mciSetDriverData (Wine dwPrivate) */
 };
 const struct mci_driver *mci_wave_driver(void);
 const struct mci_driver *mci_seq_driver(void);

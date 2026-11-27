@@ -14,15 +14,17 @@
  * republishes as evidence. fx-11c: the outcome is the first throbber stop
  * with a document in the window AND an observed http/https fetch; the
  * navigation's own initial stop (empty window, "about:blank") is not one.
- * The bound is the fetcher's 30 s request limit (then the error page) inside
- * the probe's 120 s. SPDX-License-Identifier: MIT */
+ * The fetcher has a 30 s response-inactivity limit. Positive download bytes
+ * also renew the probe's 120 s inactivity budget. SPDX-License-Identifier: MIT */
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <errno.h>
 #include "tls.h"
+int getentropy(void *,size_t);
 
 #define CIUKI_TEST_URL_MAX 90
 #define CIUKI_TEST_REQUEST_MAX 64
@@ -48,7 +50,7 @@ static bool ciuki_test_gate(const char *request,size_t length)
     /* The kernel has already enforced the full grammar (selector.c); the
      * browser only needs the probe identity: 8-hex run id, then " url=" and
      * at least the kernel's 8 URL bytes. */
-    static const char prefix[]="f6:browser run=";
+    static const char prefix[]="f6:browser run="; /* l10n-ignore */
     if(!request || length<sizeof(prefix)-1+8+5+8 || length>CIUKI_TEST_REQUEST_MAX)return false;
     if(memcmp(request,prefix,sizeof(prefix)-1))return false;
     for(size_t i=0;i<8;i++){
@@ -56,6 +58,31 @@ static bool ciuki_test_gate(const char *request,size_t length)
         if(!((c>='0'&&c<='9')||(c>='a'&&c<='f')||(c>='A'&&c<='F')))return false;
     }
     return !memcmp(request+sizeof(prefix)-1+8," url=",5);
+}
+
+/* Exact fixture URLs only. No setting can suppress the real RTC gate,
+ * supply entropy, or accept a certificate the verifier rejects. */
+static bool ciuki_test_fixture(const char *request,size_t length,const char *path)
+{
+    if(!ciuki_test_gate(request,length))return false;
+    const size_t prefix=sizeof("f6:browser run=12345678 url=")-1; /* l10n-ignore */
+    const char *url=request+prefix;
+    size_t n=length-prefix;
+    const size_t base=sizeof("https://fixture.test/")-1;
+    return n==base+strlen(path) && !memcmp(url,"https://fixture.test/",base) && !memcmp(url+base,path,n-base);
+}
+static void ciuki_test_inputs(const char *request,size_t length,uint32_t *source,uint32_t *days,uint32_t *seconds)
+{
+    if(source && ciuki_test_fixture(request,length,"clock"))*source=0;
+    if(days && seconds){
+        if(ciuki_test_fixture(request,length,"expired")){*days=719528+28124;*seconds=0;} /* 2047-01-01 */
+        if(ciuki_test_fixture(request,length,"future")){*days=719528+20453;*seconds=86399;} /* 2025-12-31 */
+    }
+}
+static int ciuki_test_entropy(const char *request,size_t length,void *buffer,size_t bytes)
+{
+    if(ciuki_test_fixture(request,length,"entropy")){errno=EAGAIN;return -1;}
+    return getentropy(buffer,bytes);
 }
 
 /* Verdict tokens: [a-z_] only (kernel report_token). f6-17's
@@ -163,6 +190,27 @@ static void ciuki_test_arm(void)
 }
 
 bool ciuki_test_active(void) { return test_active; }
+void ciuki_test_tls_clock_source(uint32_t *source)
+{
+    if(!test_active)return;
+    char request[CIUKI_TEST_REQUEST_MAX+1];
+    size_t n=ciuki_test_request(request,sizeof(request));
+    ciuki_test_inputs(request,n,source,NULL,NULL);
+}
+void ciuki_test_tls_time(uint32_t *days,uint32_t *seconds)
+{
+    if(!test_active)return;
+    char request[CIUKI_TEST_REQUEST_MAX+1];
+    size_t n=ciuki_test_request(request,sizeof(request));
+    ciuki_test_inputs(request,n,NULL,days,seconds);
+}
+int ciuki_test_getentropy(void *buffer,size_t bytes)
+{
+    if(!test_active)return getentropy(buffer,bytes);
+    char request[CIUKI_TEST_REQUEST_MAX+1];
+    size_t n=ciuki_test_request(request,sizeof(request));
+    return ciuki_test_entropy(request,n,buffer,bytes);
+}
 const br_x509_trust_anchor *ciuki_test_anchors(size_t *count)
 {
     if(!test_active){*count=0;return NULL;}
@@ -182,6 +230,14 @@ static void ciuki_test_send(const char *line,size_t n)
 #else
     (void)ciuki_raw_probe_report(CU_PTR(line),(uint32_t)n,0,0,0,0);
 #endif
+}
+
+static void ciuki_test_download_progress(unsigned phase,size_t bytes)
+{
+    if(!test_active)return;
+    char line[96];
+    int n=snprintf(line,sizeof(line),"case=browser-download phase=%u bytes=%zu",phase,bytes);
+    if(n>0 && (size_t)n<sizeof(line))ciuki_test_send(line,(size_t)n);
 }
 
 /* Called when the throbber stops; the kernel accepts exactly one report per

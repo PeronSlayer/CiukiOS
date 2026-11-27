@@ -28,20 +28,35 @@ PIN = "PIN-FROM-FIRST-RUN"
 # fixd: visually reviewed combined G11/G19/G23/G30 integration frames (2026-10-24).
 # fx-deskdebt: folder-tasks and wizard-program re-pinned after fx-icons (4358d62b5) gave Clock, Registry Editor and
 # System Information their Haiku icons (reviewed as a zoomed old/new comparison 2026-10-27; no other pixel changed).
+# fx-schtasks round 2: props-schedule re-pinned for the Advanced... button; props-schedule-nth and props-advanced-monthly are new
+# (reviewed as rendered frames 2026-11-21). folder-tasks and wizard-program keep their baseline pins (the icon lane's).
+# fx-schtasks: wizard-name and props-schedule re-pinned for the seven kind radios (When I log on, When the computer is
+# idle; reviewed as rendered frames 2026-11-21); wizard-name-kinds, wizard-when-idle and props-schedule-idle are new.
+# fx-suitereds: folder-tasks and wizard-program re-pinned after fx-iconaudit (bddcc5085, first changing commit found by
+# bisection) gave Registry Editor and System Information their Tango icons (tango-registry-editor,
+# tango-system-information; docs/validation/fx-iconaudit.md rows 141/145). Zoomed old/new comparison 2026-11-21: only
+# those two 16 px icons changed (diff boxes 16x33 px at the icon column), no other pixel.
+# fx-redsui (2026-11-24): wizard-program re-pinned for fx-uismall's text "Choose an installed program, or type the full
+# path of another program below the list." (no /Programs path in UI text); diff confined to that text, reviewed.
 RENDERS = {
     "folder-empty": "c031cef9e1f45e434e3ca6addcc03fb1e4d75bf5f8c602795e39d32793a5e3b7",
-    "folder-tasks": "ad5ef220a97b459bca5e5d8e502e513829e501893c37db9055824ebe6ff90e83",
+    "folder-tasks": "9b8715dd58a5510a1041b01605337a6da975f91673566f00d8093ba07fd4aa74",
     "maint-finish": "9f66c0d90b5735082b0cb946aa3b50c879450bd497e38dec1767290b2b4ab7bc",
-    "maint-slot": "763a3111e12b071a046057a868838e6adaac58f227ebaabbba76580eb7c47966",
+    "maint-slot": "998098198a9e246dea9cd747d202c56096f4d5a8e5f9739c6302c94f67ad82b0",
     "maint-welcome": "b297aa940dbddda220ee23e49866478c08946f6a741352af25742655233f59e9",
-    "props-schedule": "820367e516d22ba65e07de14b92b4162d7dca2e10960015b7fa0f9a82b434771",
+    "props-advanced-monthly": "6c9efe1dced1c8df8b69edb99f24f22ec344aab3b63faeba43fb13b5443128a3",
+    "props-schedule": "6d73e27a839912b37fb766212946282ffd03584c3b6c5cb008c438dc6176e597",
+    "props-schedule-idle": "1bfd2ab6e263961571c19b17496b6501c3eed1d272375129f9e9c5b8843a3f9b",
+    "props-schedule-nth": "aa553d8959c5a09bdb37ec3cd01c35bd58d7c058cd1575992251b5cd5ab9093a",
     "props-settings": "e7be053eca1ae67708908d955821857d71547182f927d655021f4420747f8c8e",
     "props-task": "20b3a86de1d2166f56ef1e2fe794774b612ab8e0f762f8fbc5e85c74e597c879",
     "wizard-finish": "373e0da66c10c02f24abd210062cc1376d50071adad9063ba5a759bf66c3622e",
-    "wizard-name": "d14c0861befe5793c5e4b62e301e5fb7b8ed52b0dee89630854189628756cb73",
-    "wizard-program": "64dd7a17990570dfa604046f40cef69b964127e8cc265c35f9191902dc2449fd",
+    "wizard-name": "413d7b02687656bed787f29ed1c7623244b888074c884c1eb817b4559c53a278",
+    "wizard-name-kinds": "f97e6d4920612404ea3834f7746cc206c1008c578a941ebf96990d23849f8f3f",
+    "wizard-program": "fcfeacf6a61dd731409415db7823211a8695c6c96d46a1331e235b25c3811156",
     "wizard-welcome": "aba2b02842ae479e2d1d8f044395a7c69ef0a39cca6d0c1401324ddbf02ebc8e",
     "wizard-when-daily": "48f5783d8d30fbb763fc74a6e678fe8d0a06d37c8ebd8441b8b3734b22adc6d6",
+    "wizard-when-idle": "5b8d0699c882ec755e057f5c363f909f02096d06e835edbec5f7da3087bbaaba",
     "wizard-when-weekly": "3347092bb35a91b185a9916b5497c48b21f60f5794b238fbd10dbe1e4b35583c"
 }
 

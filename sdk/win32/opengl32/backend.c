@@ -2,6 +2,7 @@
  * This layer has no device names/registers. SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
 #include "admission.h"
+#include "minimum.h" /* render3d wire errno (fx-q3-savage back-pressure) */
 struct hw_texture {
   const struct sw_texture *source;
   uint64_t revision, age;
@@ -14,6 +15,16 @@ struct hw_batch {
   uint64_t work;
   struct hw_texture *textures[2];
   struct gl_hw_command command;
+};
+/* fx-gl-fallback: a refused state is cached so that its later draws skip
+ * the provider check. A refusal can depend on the vertices (UV, depth or
+ * offset range), so a cached state is re-probed at doubling intervals; the
+ * first acceptance marks it vertex-dependent and it is checked per draw. */
+#define GL_HW_REFUSED 8u
+struct hw_refused {
+  struct sw_state state;
+  uint64_t revision[2];
+  unsigned kind, mask, skipped, probe, vertex;
 };
 struct gl_hw_context {
   const struct gl_hw_driver *driver;
@@ -29,6 +40,8 @@ struct gl_hw_context {
   uint64_t age;
   struct hw_texture textures[GL_HW_TEXTURES];
   struct hw_batch *head, *tail;
+  struct hw_refused refused[GL_HW_REFUSED];
+  unsigned refused_next;
 };
 static uint64_t texture_revision;
 int gl_hw_active(const struct gl_context *c) {
@@ -64,6 +77,10 @@ static const struct gl_hw_driver *driver(void) {
       !d->texture || !d->free_texture || !d->submit || !d->finish)
     return 0;
   return d;
+}
+unsigned gl_hw_waits(void) {
+  const struct gl_hw_driver *d = driver();
+  return d && d->waits ? d->waits() : 0;
 }
 static void clear_scalar(const struct gl_hw_command *q) {
   if (!q->clear_mask) return;
@@ -112,11 +129,15 @@ static void evict(struct gl_hw_context *h, struct hw_texture *t) {
   h->bytes -= t->bytes;
   *t = (struct hw_texture){0};
 }
+static unsigned loss_line; static int loss_code;
 static void lose(struct gl_context *c, int permanent) {
   struct gl_hw_context *h = c->hardware;
   /* fallbacks counts permanent whole-context fallbacks (contract 7.2,
-   * f7-14); a revocation by a new display generation is not one. */
+   * f7-14): only real faults (transport, submit, finish, read, a repeated
+   * load failure) reach here since fx-gl-fallback; a refused state never
+   * does, and a revocation by a new display generation is not one. */
   if (permanent) { c->hardware_failed = 1; c->fallbacks++; }
+  gl_hw_loss_record(c, loss_line, loss_code, permanent); loss_line = 0; loss_code = 0;
   /* close first: no engine may still access user staging or target storage. */
   h->driver->close(h->context);
   /* Replay onto the RAM checkpoint. After a gpu_only span that checkpoint
@@ -130,6 +151,7 @@ static void lose(struct gl_context *c, int permanent) {
   }
   h->context = h->bytes = h->loaded = 0;
   h->gpu_only = h->presented = h->front_pending = 0;
+  memset(h->refused, 0, sizeof(h->refused)); h->refused_next = 0;
 }
 /* A display mode change gives the kernel a new generation and revokes this
  * context: not a hardware failure, so probe may admit a fresh context (the
@@ -141,22 +163,35 @@ static int revoked(struct gl_context *c) {
   struct gl_hw_caps caps = {0};
   return !h->driver->query(c->dc, &f, &caps) || caps.generation != h->caps.generation;
 }
-static void fail(struct gl_context *c) { lose(c, !revoked(c)); }
-static void materialize_front(struct gl_context *);
-/* A semantic refusal on a healthy context: make RAM exact before the scalar
- * replay takes over (the GPU copy may be newer than the checkpoint). */
-static void refuse(struct gl_context *c) {
-  struct gl_hw_context *h = c->hardware;
-  materialize_front(c);
-  if (h->context && h->gpu_only) gl_hw_sync(c);
-  if (h->context) lose(c, 1);
+/* fx-q3-savage (AGENTS.md Driver method: only real faults retire a device).
+ * T23 982b2c54: `[gl] hardware lost site=171 code=-110 permanent=1`, the
+ * submit's wait for the previous job (100 ms) while that job uploaded a
+ * 640x480 colour and D24S8 target, retired Quake III's context for good.
+ * ETIMEDOUT, EAGAIN and EBUSY that survive the provider's bounded retries
+ * are back-pressure: the context is replayed onto RAM and reopened at the
+ * next call. Device loss, quarantine (EIO, ENODEV, ...) stays permanent,
+ * and so does back-pressure that never completes: GL_HW_TRANSIENT_LOSSES
+ * losses without a completed frame or readback in between are a hang. */
+#define GL_HW_TRANSIENT_LOSSES 8u
+static int transient(int code) { return code==-ETIMEDOUT || code==-EAGAIN || code==-EBUSY; }
+static void fail(struct gl_context *c) {
+  int permanent=!revoked(c);
+  if (permanent && transient(loss_code) && c->transient_losses<GL_HW_TRANSIENT_LOSSES) {
+    permanent=0; c->transient_losses++;
+  }
+  if (!permanent) c->losses++;
+  lose(c, permanent);
 }
+/* fx-t34 (T23 a442412b/5dc4dfc5: Quake III's render3d context was lost with
+ * 0 triangles and no kernel refusal): the site and code of every loss. */
+#define FAIL(c,e) do { loss_line=__LINE__; loss_code=(e); fail(c); } while (0)
+static void materialize_front(struct gl_context *);
 void gl_hw_flush(struct gl_context *c) {
   struct gl_hw_context *h = c->hardware;
   if (!h || !h->context) return;
   for (struct hw_batch *b = h->head; b; b = b->next)
     if (!b->submitted) {
-      if (h->driver->submit(h->context, &b->command)) { fail(c); return; }
+      { int e = h->driver->submit(h->context, &b->command); if (e) { FAIL(c, e); return; } }
       b->submitted = 1;
     }
 }
@@ -171,9 +206,10 @@ static void materialize_front(struct gl_context *c) {
   struct gl_hw_context *h = c->hardware;
   if (!h || !h->front_pending) return;
   h->front_pending = 0;
-  if (h->context && h->driver->read_presented &&
-      h->driver->read_presented(h->context, c->front_color, c->sw.width, c->sw.height))
-    fail(c);
+  if (h->context && h->driver->read_presented) {
+    int e = h->driver->read_presented(h->context, c->front_color, c->sw.width, c->sw.height);
+    if (e) FAIL(c, e);
+  }
 }
 void gl_hw_sync(struct gl_context *c) {
   struct gl_hw_context *h = c->hardware;
@@ -188,16 +224,16 @@ void gl_hw_sync(struct gl_context *c) {
   unsigned pixels = s.width * s.height;
   unsigned bytes = pixels * (4 + (s.color2 ? 4 : 0) + (s.depth24 ? 4 : 2) + (s.stencil ? 1 : 0));
   uint8_t *staging = gl_alloc(bytes);
-  if (!staging) { fail(c); return; }
+  if (!staging) { FAIL(c, 0); return; }
   s.color = (uint32_t *)staging;
   unsigned at = pixels * 4;
   if (s.color2) { s.color2 = (uint32_t *)(staging + at); at += pixels * 4; }
   if (s.depth24) { s.depth24 = (uint32_t *)(staging + at); at += pixels * 4; }
   else { s.depth = (uint16_t *)(staging + at); at += pixels * 2; }
   if (s.stencil) s.stencil = staging + at;
-  if (h->driver->finish(h->context) || h->driver->read(h->context, &s)) {
-    gl_dealloc(staging); fail(c); return;
-  }
+  { int e = h->driver->finish(h->context);
+    if (!e) e = h->driver->read(h->context, &s);
+    if (e) { gl_dealloc(staging); FAIL(c, e); return; } }
   const struct sw_state *old = h->head ? &h->head->command.state : &h->target;
   w32_copy(old->color, s.color, pixels * 4);
   if (old->color2) w32_copy(old->color2, s.color2, pixels * 4);
@@ -207,6 +243,7 @@ void gl_hw_sync(struct gl_context *c) {
   gl_dealloc(staging);
   discard(h, 0);
   h->gpu_only = 0;
+  c->transient_losses = 0;
 }
 void gl_hw_coherent(struct gl_context *c) {
   materialize_front(c);
@@ -221,7 +258,7 @@ void gl_hw_finish(struct gl_context *c) {
   if (!h || !h->context) return;
   if (!gl_target(c->dc, &w, &hh, &window) || !window) { gl_hw_sync(c); return; }
   gl_hw_flush(c);
-  if (h->context && h->driver->finish(h->context)) fail(c);
+  if (h->context) { int e = h->driver->finish(h->context); if (e) FAIL(c, e); }
 }
 int gl_hw_swap_front(struct gl_context *c) {
   struct gl_hw_context *h = c->hardware;
@@ -254,21 +291,71 @@ void gl_hw_close(struct gl_context *c) {
   gl_dealloc(h);
   c->hardware = 0;
 }
-void gl_hw_probe(struct gl_context *c) {
-  if (c->hardware_failed) return;
+/* fx-glqual (upd12p trial log, Quake III's second run): the kernel answers
+ * a QUERY made while this mode's 3D admission is still in progress (the
+ * lease's 2D activation, the owner's cached revalidation or its boot
+ * qualification) with EBUSY or ETIMEDOUT, never with an unqualified record
+ * (core/render3d_transport.c). Such an answer says nothing about the
+ * hardware. A context selects its provider when it is created and at its
+ * first full-screen lease: there a transient answer is asked again within
+ * one bound, as a Windows ICD's DrvCreateContext completes after the
+ * driver's mode set instead of failing (the rule of Mesa's open, mesa.c
+ * GL_MESA_OPEN_BOUND_MS). Every other call (the per-call probe) never
+ * waits: a transient answer keeps a hardware session that is already open
+ * and leaves a context without one in software for that call only. */
+#define GL_HW_ADMISSION_PAUSE_MS 10u
+#define GL_HW_ADMISSION_BOUND_MS 5000u
+static int admission_transient(unsigned query_error) {
+  return query_error == GL_HW_QUERY_BUSY || query_error == GL_HW_QUERY_TIMEOUT;
+}
+static int query_admitted(const struct gl_hw_driver *d, struct gl_context *c,
+                          const struct gl_hw_format *f, struct gl_hw_caps *caps, int wait) {
+  *caps = (struct gl_hw_caps){0};
+  int ok = d->query(c->dc, f, caps);
+  if (ok || !wait || !admission_transient(caps->query_error)) return ok;
+  uint64_t start = gl_now_ms(), end;
+  unsigned attempts = 1;
+  for (;;) {
+    /* Frozen or absent clock: the attempt count carries the same bound. */
+    uint64_t now = gl_now_ms();
+    if (attempts >= GL_HW_ADMISSION_BOUND_MS / GL_HW_ADMISSION_PAUSE_MS ||
+        (start && now && now - start >= GL_HW_ADMISSION_BOUND_MS)) break;
+    gl_pause_ms(GL_HW_ADMISSION_PAUSE_MS);
+    *caps = (struct gl_hw_caps){0};
+    attempts++;
+    ok = d->query(c->dc, f, caps);
+    if (ok || !admission_transient(caps->query_error)) break;
+  }
+  end = gl_now_ms();
+  gl_hw_admission_record(c, ok ? "qualified" : !admission_transient(caps->query_error) ? "unqualified" :
+      caps->query_error == GL_HW_QUERY_TIMEOUT ? "timeout" : "busy",
+      attempts, start && end >= start ? end - start : 0);
+  return ok;
+}
+static void probe(struct gl_context *c, int wait) {
+  const char *reason="context_failed";
+  if (c->hardware_failed) goto selected;
   const struct gl_hw_driver *d = driver();
-  if (!d) { gl_hw_close(c); return; }
+  if (!d) { gl_hw_close(c); reason="provider_unavailable"; goto selected; }
   struct gl_hw_format f = {c->sw.width, c->sw.height, c->depth_bits,
                            c->stencil_bits, (unsigned)c->sw.rgb565};
-  struct gl_hw_caps caps = {0};
-  if (!d->query(c->dc, &f, &caps) || caps.version != GL_HW_VERSION || !caps.generation ||
+  struct gl_hw_caps caps;
+  if (!query_admitted(d, c, &f, &caps, wait) || caps.version != GL_HW_VERSION || !caps.generation ||
       caps.max_vertices < 3 || caps.max_vertices > GL_HW_VERTICES ||
       !caps.max_pixel_work ||
       caps.texture_units > 2 || caps.max_size < f.width || caps.max_size < f.height ||
       caps.texture_bytes > 32u * 1024u * 1024u) {
-    gl_hw_close(c); return;
+    /* A transient answer is no verdict on an open session: keep it (a
+     * revoked one fails its own calls and is reopened by a later probe). */
+    if (admission_transient(caps.query_error) && gl_hw_active(c)) return;
+    gl_hw_close(c);
+    reason=caps.query_error==GL_HW_QUERY_TIMEOUT ? "qualification_timeout" :
+        caps.query_error==GL_HW_QUERY_BUSY ? "qualification_busy" : "target_unqualified";
+    goto selected;
   }
-  if (c->hardware && (c->hardware->driver != d ||
+  /* fx-q3-savage: a back-pressure loss left the session closed (context 0)
+   * on the same generation; reopen it like a revoked one. */
+  if (c->hardware && (c->hardware->driver != d || !c->hardware->context ||
       memcmp(&c->hardware->caps, &caps, sizeof(caps)))) {
     /* Checkpoint the old session if it still answers; a new generation
      * that revoked it fails the reads, which fail() treats as revocation
@@ -277,21 +364,51 @@ void gl_hw_probe(struct gl_context *c) {
   }
   if (!c->hardware) {
     struct gl_hw_context *h = gl_alloc(sizeof(*h));
-    if (!h) return;
+    if (!h) { reason="context_memory"; goto selected; }
     h->driver = d; h->caps = caps;
     c->hardware = h;
-    if (d->open(c->dc, &f, &h->context) || !h->context) {
+    int error=d->open(c->dc, &f, &h->context);
+    if (error || !h->context) {
       if (h->context) d->close(h->context);
-      h->context = 0; c->hardware_failed = 1;
+      gl_dealloc(h); c->hardware=0;
+      /* OPEN's own QUERY can lose admission after query_admitted passed.
+       * Its errno is no permanent hardware verdict. Use software for this
+       * call and let a later probe retry, without another selection bound
+       * or replaying a possibly executed wire OPEN on timeout. */
+      if (error==-EBUSY || error==-EAGAIN)
+        reason="provider_open_busy";
+      else { c->hardware_failed=1; reason="provider_open_failed"; }
+      goto selected;
     }
   }
+  reason="qualified";
+  /* fx-t31 review (Mesa e3748eb1: the fixed 24-bit Z's "lowest resolution
+   * of depth values" sets the polygon-offset unit): adopt the device's
+   * unit, and quantize scalar-path depth writes the same way so a
+   * GL_EQUAL/GL_LEQUAL pass drawn on the CPU over hardware depth agrees. */
+  if (c->depth_bits==24 && caps.depth_unit>1) {
+    c->depth_unit=caps.depth_unit;
+    unsigned bits=0; while ((1u<<bits)<caps.depth_unit) bits++;
+    c->sw.depth24_bits=(1u<<bits)==caps.depth_unit && bits<24 ? 24-bits : 0;
+  }
+selected:
+  if (c->path_reason!=reason || c->path_hardware!=(unsigned)gl_hw_active(c)) {
+    c->path_reason=reason; c->path_hardware=gl_hw_active(c);
+    gl_sw_record(c,0);
+  }
 }
+void gl_hw_probe(struct gl_context *c) { probe(c, 0); }
+void gl_hw_select(struct gl_context *c) { probe(c, 1); }
 static int ready(struct gl_context *c, int full) {
   struct gl_hw_context *h = c->hardware;
   if (!h || !h->context) return 0;
-  /* A command that overwrites every attachment needs no upload of RAM. */
+  /* A command that overwrites every attachment needs no upload of RAM.
+   * fx-gl-fallback: a failed upload is retried once before it counts as a
+   * real fault (a passing presenter conflict must not retire the context). */
   if (!h->loaded && !full) {
-    if (h->driver->load(h->context, &c->sw)) { fail(c); return 0; }
+    int e = h->driver->load(h->context, &c->sw);
+    if (e) e = h->driver->load(h->context, &c->sw);
+    if (e) { FAIL(c, e); return 0; }
   }
   if (!h->loaded) h->target = c->sw;
   h->loaded = 1;
@@ -389,15 +506,62 @@ rejected:
   for (unsigned l = 0; l < SW_LEVELS; l++) gl_dealloc(shadow.image[l].pixels);
   return 0;
 }
+/* fx-gl-fallback: this draw or clear goes to the CPU; the context stays.
+ * The caller synchronises RAM (gl_hw_software) before the scalar draw and
+ * the next hardware batch reloads it. A refusal while the GPU copy is
+ * loaded is a hardware-to-CPU transition (one readback, one later upload). */
+static void refused_draw(struct gl_context *c) {
+  c->refused_draws++;
+  if (c->hardware && c->hardware->loaded) c->transitions++;
+}
+static void refusal_key(const struct gl_context *c, unsigned mask,
+                        const struct sw_vertex *v, struct hw_refused *k) {
+  memset(k, 0, sizeof(*k));
+  memcpy(&k->state, &c->sw, sizeof(k->state));
+  k->state.offset = 0; /* per-triangle polygon offset: a vertex-range input */
+  k->kind = v ? 1 : 2; k->mask = v ? 0 : mask;
+  for (unsigned u = 0; u < 2; u++)
+    if (v && k->state.unit[u].enabled && k->state.unit[u].texture)
+      k->revision[u] = k->state.unit[u].texture->revision;
+}
+static struct hw_refused *refused_entry(struct gl_hw_context *h, const struct hw_refused *k) {
+  for (unsigned i = 0; i < GL_HW_REFUSED; i++) {
+    struct hw_refused *e = &h->refused[i];
+    if (e->kind == k->kind && e->mask == k->mask &&
+        !memcmp(e->revision, k->revision, sizeof(k->revision)) &&
+        !memcmp(&e->state, &k->state, sizeof(k->state))) return e;
+  }
+  return 0;
+}
 static struct hw_batch *batch(struct gl_context *c, unsigned mask,
                               const struct sw_vertex *v) {
   struct gl_hw_context *h = c->hardware;
   if (!h || !h->context) return 0;
+  /* Hysteresis: this whole frame runs on the CPU (gl_hw_frame). */
+  if (c->cpu_frame) return 0;
+  struct hw_refused key, *cached;
+  refusal_key(c, mask, v, &key);
+  cached = refused_entry(h, &key);
+  if (cached && !cached->vertex && ++cached->skipped < cached->probe) {
+    refused_draw(c); return 0;
+  }
   int accepted=h->driver->accept(h->context, &c->sw, mask, v, v ? 3 : 0);
-  if (accepted<0) { refuse(c); return 0; }
-  if (!accepted) { c->refusals++; return 0; }
+  if (accepted<0) {
+    if (cached) cached->probe = cached->probe < 64 ? cached->probe * 2 : cached->probe + 64;
+    else {
+      struct hw_refused *slot = &h->refused[h->refused_next++ % GL_HW_REFUSED];
+      *slot = key; slot->probe = 1;
+      gl_hw_refused_state_record(c, mask, v, 0);
+    }
+    refused_draw(c); return 0;
+  }
+  if (cached && accepted > 0) cached->vertex = 1;
+  if (!accepted) { if (!c->refusals++) gl_hw_refusal_record(c,mask,v,0); return 0; }
   uint64_t work=v ? gl_hw_triangle_work(v) : 0;
-  if (v && !gl_hw_batch_room(&h->caps,0,0,work)) { refuse(c); return 0; }
+  if (v && !gl_hw_batch_room(&h->caps,0,0,work)) {
+    gl_hw_refused_state_record(c, mask, v, "pixel-work");
+    refused_draw(c); return 0;
+  }
   if (h->batches == GL_HW_BATCHES) drop_journal(c);
   if (!ready(c, !v && full_clear(c, mask))) return 0;
   struct sw_state state = c->sw;
@@ -430,7 +594,7 @@ static struct hw_batch *batch(struct gl_context *c, unsigned mask,
 rejected:
   for (unsigned u = 0; u < 2; u++)
     if (textures[u] && textures[u]->pins) textures[u]->pins--;
-  c->refusals++;
+  if (!c->refusals++) gl_hw_refusal_record(c,mask,v,"texture-upload");
   return 0;
 }
 int gl_hw_triangle(struct gl_context *c, const struct sw_vertex *v) {
@@ -463,9 +627,62 @@ int gl_hw_present(struct gl_context *c, unsigned token, unsigned generation,
   if (c->sw.color != c->back_color) return 0;
   gl_hw_flush(c);
   if (!h->context) return 0;
-  if (h->driver->finish(h->context)) { fail(c); return 0; }
+  { int e = h->driver->finish(h->context); if (e) { FAIL(c, e); return 0; } }
   int presented = h->driver->present(h->context, token, generation, width, height, bpp, pitch);
   /* GPU frame: no readback; the swap records the front buffer lazily. */
   h->presented = presented > 0;
+  if (presented > 0) c->transient_losses = 0;
   return presented;
+}
+/* fx-glwindow: the same completed-frame swap into a window region. */
+int gl_hw_present_window(struct gl_context *c, unsigned handle, unsigned generation,
+                         unsigned width, unsigned height, unsigned out[4]) {
+  struct gl_hw_context *h = c->hardware;
+  if (!h || !h->context || !h->loaded || !h->driver->present_window) return 0;
+  if (c->sw.color != c->back_color) return 0;
+  gl_hw_flush(c);
+  if (!h->context) return 0;
+  { int e = h->driver->finish(h->context); if (e) { FAIL(c, e); return 0; } }
+  int presented = h->driver->present_window(h->context, handle, generation, width, height, out);
+  h->presented = presented > 0;
+  if (presented > 0) c->transient_losses = 0;
+  return presented;
+}
+/* fx-gl-fallback hysteresis. A frame that switched from hardware to the
+ * CPU more than once with more than half of its draws refused, or more than
+ * GL_HW_FRAME_TRANSITIONS times in any case, makes the next cpu_backoff frames run whole
+ * on the CPU (one synchronised copy instead of one per switch). The length
+ * doubles while retried frames stay over the bound, up to 64 frames, and a
+ * hardware frame under the bound resets it: never a permanent latch. */
+#define GL_HW_FRAME_TRANSITIONS 16u
+#define GL_HW_CPU_FRAMES_MAX 64u
+void gl_hw_frame(struct gl_context *c) {
+  uint64_t now[4] = {c->hardware_draws, c->software_draws, c->refused_draws, c->transitions};
+  uint64_t d[4];
+  for (unsigned i = 0; i < 4; i++) { d[i] = now[i] - c->frame_base[i]; c->frame_base[i] = now[i]; }
+  if (c->cpu_frame) {
+    c->cpu_frame_count++;
+    if (c->cpu_frames) c->cpu_frames--;
+    c->cpu_frame = c->cpu_frames != 0;
+  } else if (gl_hw_active(c) && d[3] > 1 &&
+             (d[2] > d[0] || d[3] > GL_HW_FRAME_TRANSITIONS)) {
+    c->cpu_backoff = !c->cpu_backoff ? 1 :
+        c->cpu_backoff * 2 > GL_HW_CPU_FRAMES_MAX ? GL_HW_CPU_FRAMES_MAX : c->cpu_backoff * 2;
+    c->cpu_frames = c->cpu_backoff; c->cpu_frame = 1;
+    gl_hw_frame_record(c, d[0], d[2], d[3]);
+  } else if (d[0]) c->cpu_backoff = 0;
+  /* Per-second draw record while a context has used the hardware path. */
+  uint64_t ms = gl_now_ms();
+  c->window_frames++;
+  if (!c->window_ms) {
+    c->window_ms = ms ? ms : 1;
+    if (!ms) c->window_frames = 1;
+  }
+  int elapsed = ms ? ms - c->window_ms >= 1000 : c->window_frames >= 64;
+  if (!elapsed) return;
+  uint64_t total[5] = {now[0], now[1], now[2], now[3], c->cpu_frame_count}, delta[5];
+  for (unsigned i = 0; i < 5; i++) { delta[i] = total[i] - c->window_base[i]; c->window_base[i] = total[i]; }
+  if ((c->hardware || c->path_hardware || delta[0]) && (delta[0] || delta[1]))
+    gl_hw_draw_record(c, ms ? ms - c->window_ms : 0, delta);
+  c->window_ms = ms ? ms : 1; c->window_frames = 0;
 }

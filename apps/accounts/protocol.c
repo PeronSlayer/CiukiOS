@@ -4,23 +4,33 @@
 #include <errno.h>
 #include <ciuki/sha256.h>
 
-static int strings(const uint8_t *p)
+/* fx-accounts2: the name and two secret fields of a SUBMIT_AUTH or
+ * management body (name[32]@48, old/secret[S]@80, new[S]@80+S): exact
+ * byte counts, zero padding and the password rule. S is 64 in a version-1
+ * management body, 128 in version 2, and 512 in version 3. */
+static int strings(const uint8_t *p, size_t secret)
 {
-    return apadded(p+48,32) && apadded(p+80,64) && apadded(p+144,64) &&
+    return apadded(p+48,32) && apadded(p+80,secret) && apadded(p+80+secret,secret) &&
         a32(p+24)==strlen((const char *)p+48) && a32(p+28)==strlen((const char *)p+80) &&
-        a32(p+32)==strlen((const char *)p+144) &&
-        acct_password_valid((const char *)p+80,1) && acct_password_valid((const char *)p+144,1);
+        a32(p+32)==strlen((const char *)p+80+secret) &&
+        acct_password_valid((const char *)p+80) && acct_password_valid((const char *)p+80+secret);
 }
+/* The digest RESERVE binds: SHA-256 of the wire operation followed by the
+ * canonical version-2 management body without its operation id, whatever
+ * version the body arrived in. Long UTF-8 secrets use canonical version 3. */
 int acct_management_digest(const struct acct_request *q, uint8_t digest[32])
 {
     if(!q || q->wire_operation<2 || q->wire_operation>5) return -EINVAL;
-    uint8_t p[316]={0}; w32(p,q->wire_operation); w32(p+4,1);
+    /* Keep existing receipts and v1/v2 clients' digests byte-identical. */
+    size_t secret=strlen(q->old_password)<128 && strlen(q->password)<128 ? 128u : ACCT_SECRET;
+    uint8_t p[4+ACCT_MANAGEMENT_BYTES]={0}; w32(p,q->wire_operation); w32(p+4,secret==128 ? 2 : 3);
     uint32_t flags=q->flags;
     if(q->operation==ACCT_CREATE) flags=(q->flags&1)|(q->groups==ACCT_ADMIN?2:0);
     w32(p+8,flags); w32(p+28,(uint32_t)strlen(q->name)); w32(p+32,(uint32_t)strlen(q->old_password));
     w32(p+36,(uint32_t)strlen(q->password)); w32(p+40,q->uid); w64(p+44,q->generation);
-    memcpy(p+52,q->name,32); memcpy(p+84,q->old_password,64); memcpy(p+148,q->password,64); memcpy(p+212,q->picture,96);
-    sha256(p,sizeof(p),digest); acct_wipe(p,sizeof(p)); return 0;
+    memcpy(p+52,q->name,32); memcpy(p+84,q->old_password,secret); memcpy(p+84+secret,q->password,secret);
+    memcpy(p+84+2*secret,q->picture,96);
+    sha256(p,4+184+2*secret,digest); acct_wipe(p,sizeof(p)); return 0;
 }
 int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uint64_t gen, struct acct_request *q)
 {
@@ -32,6 +42,14 @@ int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uin
         t.operation=ACCT_LIST; *q=t; return 0;
     }
     if(service!=1 && service!=2) return -EOPNOTSUPP;
+    if(service==2 && op>=10 && op<=13) { /* fx-bc-st2: recovery capture, 32-byte body */
+        if(!p || n!=32 || a32(p)!=1 || a32(p+24) || a32(p+28)) return -EINVAL;
+        if(op==10 ? (a32(p+4) || a32(p+8) || a32(p+12) || a64(p+16)) :
+           op==11 ? (a32(p+4)<1 || a32(p+4)>2 || !a32(p+12) || a32(p+12)>ACCT_RECOVERY_PAGE || !a64(p+16)) :
+                    (a32(p+4) || a32(p+8) || a32(p+12) || !a64(p+16))) return -EINVAL;
+        t.operation=ACCT_RECOVERY_FREEZE+(op-10); t.flags=a32(p+4); t.uid=a32(p+8); t.groups=a32(p+12);
+        t.client_operation_id=a64(p+16); *q=t; return 0;
+    }
     if(!op || (service==1?op>8:op>9)) return -EOPNOTSUPP; /* sec-user-04: AUTH 8 */
     if(service==1 && op==8) { /* sec-user-04: ENROLL_SOURCE, empty request */
         if(n) return -EINVAL;
@@ -53,7 +71,7 @@ int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uin
             (t.begin.action==3 && t.begin.console!=t.challenge.console)) return -EINVAL;
         t.operation=ACCT_CHALLENGE;
     } else if(service==1) {
-        if(!p || (op==6?n!=64:n!=272) || acct_challenge_decode(&t.challenge,0,p,64)) return -EINVAL;
+        if(!p || (op==6?n!=64:(n!=ACCT_AUTH_BODY_BYTES && n!=400)) || acct_challenge_decode(&t.challenge,0,p,64)) return -EINVAL;
         t.operation=op==2?ACCT_AUTH:op==3?ACCT_UNLOCK:op==4?ACCT_ENROLL_VERIFY:ACCT_AUTOLOGON;
         if(t.challenge.action!=(op==6?5:op)) return -EINVAL;
         t.uid=t.challenge.uid; t.generation=t.challenge.accounts_generation; t.attempt=t.challenge.attempt;
@@ -61,10 +79,11 @@ int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uin
         if(gen!=t.generation) return -EINVAL;
         if(op!=6) {
             p+=64;
-            if(a32(p)!=1 || a32(p+4) || !strings(p) || a64(p+8)!=t.attempt || a32(p+16)!=t.session ||
+            size_t secret=n==400 && a32(p)==2 ? 128u : n==ACCT_AUTH_BODY_BYTES && a32(p)==3 ? ACCT_SECRET : 0;
+            if(!secret || a32(p+4) || !strings(p,secret) || a64(p+8)!=t.attempt || a32(p+16)!=t.session ||
                 a32(p+20)!=t.console || a32(p+36)!=t.uid || a64(p+40)!=t.generation || (op!=4 && a32(p+32))) return -EINVAL;
-            memcpy(t.name,p+48,32); memcpy(t.old_password,p+80,64); memcpy(t.password,p+144,64);
-            if(op!=4) { memcpy(t.password,t.old_password,64); memset(t.old_password,0,64); }
+            memcpy(t.name,p+48,32); memcpy(t.old_password,p+80,secret); memcpy(t.password,p+80+secret,secret);
+            if(op!=4) { memcpy(t.password,t.old_password,ACCT_SECRET); memset(t.old_password,0,ACCT_SECRET); }
         }
     } else if(op==7 || op==9) {
         if(!p || n!=(op==7?32u:48u) || a32(p)!=1) return -EINVAL;
@@ -76,10 +95,16 @@ int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uin
             t.operation=ACCT_RESERVE; t.flags=a32(p+4); memcpy(t.request_digest,p+8,32);
         }
     } else {
-        if(!p || n!=312 || a32(p)!=1 || !strings(p) || !apadded(p+208,96) ||
+        /* Version 1: 312 bytes, 64-byte secrets (LOOKUP/PROFILE clients);
+         * version 2: 440 bytes, 128-byte secrets (fx-accounts2). */
+        size_t secret=p && n>=4 ?
+            (n==ACCT_MANAGEMENT_BYTES && a32(p)==3 ? ACCT_SECRET :
+             n==ACCT_MANAGEMENT_V2_BYTES && a32(p)==2 ? 128u :
+             n==ACCT_MANAGEMENT_V1_BYTES && a32(p)==1 ? 64u : 0) : 0, tail=80+2*secret;
+        if(!secret || !strings(p,secret) || !apadded(p+tail,96) ||
             a64(p+8) || a32(p+16) || a32(p+20) || a64(p+40)!=gen) return -EINVAL;
-        t.flags=a32(p+4); t.uid=a32(p+36); t.client_operation_id=a64(p+304);
-        memcpy(t.name,p+48,32); memcpy(t.old_password,p+80,64); memcpy(t.password,p+144,64); memcpy(t.picture,p+208,96);
+        t.flags=a32(p+4); t.uid=a32(p+36); t.client_operation_id=a64(p+tail+96);
+        memcpy(t.name,p+48,32); memcpy(t.old_password,p+80,secret); memcpy(t.password,p+80+secret,secret); memcpy(t.picture,p+tail,96);
         if((op==1 || op==8)?t.client_operation_id!=0:!t.client_operation_id) e=-EINVAL;
         if(op!=1 && op!=8 && !gen) e=-EINVAL;
         switch(op) {
@@ -91,21 +116,21 @@ int acct_body_decode(unsigned service, unsigned op, const void *v, size_t n, uin
             if(t.flags || t.name[0] || t.password[0] || t.old_password[0] || t.picture[0] || !t.uid) e=-EINVAL;
             t.operation=ACCT_DELETE; break;
         case 2:
-            if(t.flags || !t.uid || t.name[0] || t.picture[0] || !acct_password_valid(t.password,0)) e=-EINVAL;
+            if(t.flags || !t.uid || t.name[0] || t.picture[0] || !acct_password_valid(t.password)) e=-EINVAL;
             t.operation=ACCT_PASSWORD; t.self_password=1; break;
         case 3:
-            if((t.flags&~3u) || t.uid || t.old_password[0] || t.picture[0] || !acct_name_valid(t.name) || !acct_password_valid(t.password,0)) e=-EINVAL;
+            if((t.flags&~3u) || t.uid || t.old_password[0] || t.picture[0] || !acct_name_new_valid(t.name) || !acct_password_valid(t.password)) e=-EINVAL;
             t.operation=ACCT_CREATE; t.groups=(t.flags&2)?ACCT_ADMIN:ACCT_STANDARD; t.flags&=1; break;
         case 4:
             t.selectors=t.flags&0x1f00;
             if(!t.uid || !t.selectors || (t.flags&~0x1f03u) || t.old_password[0] ||
                 ((t.flags&1) && !(t.selectors&256)) || ((t.flags&2) && !(t.selectors&512)) ||
                 (!(t.selectors&1024) && t.name[0]) || (!(t.selectors&2048) && t.password[0]) || (!(t.selectors&4096) && t.picture[0]) ||
-                ((t.selectors&1024) && !acct_name_valid(t.name)) || ((t.selectors&2048) && !acct_password_valid(t.password,0))) e=-EINVAL;
+                ((t.selectors&1024) && !acct_name_new_valid(t.name)) || ((t.selectors&2048) && !acct_password_valid(t.password))) e=-EINVAL;
             t.operation=ACCT_UPDATE; break;
         }
     }
-    if(!e) { memcpy(t.confirm,t.password,64); *q=t; }
+    if(!e) { memcpy(t.confirm,t.password,ACCT_SECRET); *q=t; }
     acct_wipe(&t,sizeof(t)); return e;
 }
 int acct_public_encode(const struct acct_response *r, void *v, size_t cap, size_t *n)
@@ -246,6 +271,7 @@ int acct_reply_body(unsigned service, unsigned operation, const struct acct_resp
         if(!v || r->body_bytes>sizeof(r->body) || cap<r->body_bytes) return -ENOSPC;
         memcpy(v,r->body,r->body_bytes); *n=r->body_bytes; return 0;
     }
+    if(service==2 && operation>=10 && operation<=13) return 0;   /* fx-bc-st2: HELD/THAW status only */
     if((service==1 && (operation==1 || operation==7)) || (service==2 && (operation==1 || operation==6))) return acct_public_encode(r,v,cap,n);
     if(service!=2 || operation<2 || operation>5) return -EOPNOTSUPP;
     if(!v || cap<8 || !r->generation) return -EINVAL;

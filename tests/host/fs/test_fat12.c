@@ -144,6 +144,18 @@ static void readonly_case(bool dmf) {
     CHECK(storage_enable_write(s,4)==-FS_EROFS);
     seed_read("E:/SEED.BIN",4099);
     CHECK(vfs_open(&table,"E:/NO.TXT",VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
+    /* fx-redsd D2: an existing name is reported first (FASTFAT, Linux):
+     * MKDIR and create-new of SEED.BIN are EEXIST, an OPEN_ALWAYS read open
+     * opens it; only a change of a missing name is EROFS. The protection
+     * reason stays the mount's, with no write attempted. */
+    unsigned reasons=v->ro_reasons;
+    CHECK(vfs_mkdir(&table,"E:/SEED.BIN",0)==-FS_EEXIST);
+    CHECK(vfs_mkdir(&table,"E:/NEWDIR",0)==-FS_EROFS);
+    CHECK(vfs_open(&table,"E:/SEED.BIN",VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0)==-FS_EEXIST);
+    int h=vfs_open(&table,"E:/SEED.BIN",VFS_READ|VFS_CREATE,VFS_DENY_NONE,0); CHECK(h>=0); OK(vfs_close(&table,h));
+    CHECK(vfs_open(&table,"E:/NO.TXT",VFS_READ|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
+    CHECK(vfs_open(&table,"E:/SEED.BIN",VFS_WRITE|VFS_TRUNCATE,VFS_DENY_NONE,0)==-FS_EROFS);
+    CHECK(v->ro_reasons==reasons);
     fat12_stop(s); CHECK(!media[0].writes && !media[0].flushes);
     printf("PASS FAT12 %s zero writes/flushes, refused writable upgrade\n",dmf ? "DMF read-only" : "write protection");
 }
@@ -157,7 +169,9 @@ static void late_protection(bool absent) {
     unsigned writes=media[0].writes;
     media[0].dev.write=absent ? 0 : protected_write;
     uint8_t b[512]={0}; size_t n;
-    CHECK(vfs_write(&table,h,b,sizeof(b),&n)==-FS_EROFS && !n);
+    int written=vfs_write(&table,h,b,sizeof(b),&n);
+    if (absent) CHECK(written==-FS_EROFS && !n);
+    else { CHECK(!written && n==sizeof(b)); CHECK(vfs_commit(&table,h)==-FS_EROFS); }
     CHECK(absent ? !protected_calls && media[0].writes==writes : protected_calls!=0);
     struct fat_volume *v=&s->volumes[4].fat;
     CHECK(v->readonly && (v->ro_reasons&FAT_RO_WRITE_ERROR) && (v->ro_reasons&FAT_RO_WRITE_PROTECTED));

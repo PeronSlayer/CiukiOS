@@ -59,6 +59,9 @@ int main(int argc,char **argv)
     struct ntfs_ro *v=0; enum ntfs_ro_reason reason;
     int err=ntfs_ro_mount(mem,size,read_blocks,&disk,disk.sector_size,disk.sectors,&v,&reason);
     if (!err) {
+        uint32_t cluster; uint64_t total,free_clusters;
+        assert(!ntfs_ro_space(v,&cluster,&total,&free_clusters));
+        assert(cluster==disk.sector_size*boot[13] && total==disk.sectors/boot[13] && free_clusters<=total);
         struct ntfs_ro_node root; assert(!ntfs_ro_root(v,&root));
         struct walk w={.v=v,.directories={root.reference},.count=1};
         struct entries a={calloc(12000,sizeof(struct ntfs_ro_entry)),0}; assert(a.items);

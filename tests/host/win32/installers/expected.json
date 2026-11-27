@@ -8,7 +8,25 @@
   },
   "spawns": [
     "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"C:\\Document.ciuki\" /extra cwd=",
-    "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /print \"C:\\Document.ciuki\" cwd="
+    "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /print \"C:\\Document.ciuki\" cwd=",
+    "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" /pt \"C:\\Document.ciuki\" \"Office Laser\" \"PostScript\" \"LPT1:\" cwd=",
+    "spawn exe=C:\\WINDOWS\\SYSTEM\\msiexec.exe command=C:\\WINDOWS\\SYSTEM\\msiexec.exe /i \"C:\\setup.msi\" cwd=",
+    "spawn exe=C:\\WINDOWS\\SYSTEM\\msiexec.exe command=\"C:\\WINDOWS\\SYSTEM\\msiexec.exe\" /i \"C:\\setup.msi\" /qn cwd=",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" -s cwd=C:\\Media\\Install",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=C:\\Media\\Install\\",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=C:\\Media",
+    "spawn exe=C:\\Program Files\\Ciuki Fixture\\fixture.exe command=\"C:\\Program Files\\Ciuki Fixture\\fixture.exe\" \"C:\\Media\\Install\\readme.ciuki\"  cwd=C:\\Media\\Install",
+    "spawn exe=other.exe command=\"other.exe\" cwd=C:\\Media\\Install",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=E:\\",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=",
+    "spawn exe=C:\\Media\\Install\\setup.exe command=\"C:\\Media\\Install\\setup.exe\" cwd=",
+    "spawn exe=C:\\Dos\\game.pif command=\"C:\\Dos\\game.pif\" /x cwd=C:\\Dos",
+    "spawn exe=C:\\Dos\\game.pif command=\"C:\\Dos\\game.pif\" cwd=C:\\Dos",
+    "spawn exe=C:\\Tools\\FM2VIEW.EXE command=\"C:\\Tools\\FM2VIEW.EXE\" /dde cwd=",
+    "spawn exe=C:\\Tools\\FM2VIEW.EXE command=\"C:\\Tools\\FM2VIEW.EXE\" /dde cwd=",
+    "spawn exe=C:\\Program Files\\User One\\viewer.exe command=\"C:\\Program Files\\User One\\viewer.exe\" \"C:\\A B.ciuki\" \"literal %1 with space\" \"%CIUKI_ASSOC_UNSET%\" cwd=",
+    "spawn exe=C:\\Another User\\viewer.exe command=\"C:\\Another User\\viewer.exe\" \"C:\\A B.ciuki\" \"literal %1 with space\" \"%CIUKI_ASSOC_UNSET%\" cwd="
   ],
   "link": [
     "Fixture \u20ac",

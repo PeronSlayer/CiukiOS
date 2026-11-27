@@ -23,6 +23,7 @@ int st_hseek(int,uint64_t);
 int st_hclose(int);
 int st_hinfo(const char *,uint64_t *,int *);
 static size_t heap_live,heap_peak;
+static bool native_fixture;
 void *st_test_malloc(size_t n) {
     size_t *p=malloc(n+sizeof(max_align_t)); if(!p)return NULL;
     *p=n; heap_live+=n; if(heap_live>heap_peak)heap_peak=heap_live;
@@ -42,8 +43,11 @@ static struct {
     uint32_t generation;
     uint64_t time_ms,removed_at;
     unsigned tray_opens,restarts,configure_calls;
+    int restart_busy,power_progress,power_queries;
     bool removed,remove_in_copy,cancel_error;
     unsigned publication_cut; bool publishing_mbr;
+    bool bad_native_marker, native_marker_written, bad_native_readback;
+    int native_marker_error;
     enum setup_phase fail_flush_phase;
     struct fs_ro_volume reserved;
 } S;
@@ -79,6 +83,7 @@ static int s_read(void *ctx,int h,void *buf,unsigned n)
         if(strstr(p,"Long filename number 003") && S.fail_reads) { S.fail_reads--; return -EIO; }
         if(strstr(p,"Long filename number 003") && S.change_generation) { S.change_generation--; S.generation++; return -EAGAIN; }
         int r=st_hread(h-1000,buf,n);
+        if(r>0 && S.bad_native_marker && !strcasecmp(p,"System/Update/NATIVE.LAY"))((uint8_t *)buf)[0]^=1;
         if(r>0 && S.bad_template && !strcmp(p,ST_MANIFEST)) {
             const char key[]="boot_cfg_sha256\": \"";
             for(unsigned i=0;i+sizeof(key)<=(unsigned)r;i++)if(!memcmp((char *)buf+i,key,sizeof(key)-1)) {
@@ -114,6 +119,7 @@ static int s_info(void *ctx,char d,const char *p,struct st_info *out)
         char full[1024]; source_path(full,d,p); int dir=0;
         int e=st_hinfo(full,&out->size,&dir); if(e)return e;
         out->attr=dir ? 16 : 32;
+        if(native_fixture && dir && !strcasecmp(p,"System"))out->attr=22;
         unsigned i;
         if(sscanf(base,"Long filename number %u.bin",&i)==1)out->attr=i%2 ? 33 : 38;
         return 0;
@@ -144,6 +150,7 @@ static int s_cluster(void *ctx,char d,const char *p,uint32_t index,uint64_t *lba
 static int s_configure(void *ctx,char d,const struct setup_answers *a)
 {
     (void)ctx; S.configure_calls++;
+    if(native_fixture) { struct fat_entry f; CHECK(vfs_stat(&H.table,"E:/System/Update/NATIVE.LAY",&f)==-ENOENT); }
     return st_native_platform()->configure(NULL,d,a);
 }
 static int s_media(void *ctx,bool tray,bool *removed,uint32_t *generation)
@@ -154,8 +161,9 @@ static int s_media(void *ctx,bool tray,bool *removed,uint32_t *generation)
 }
 static uint64_t s_ms(void *ctx) { (void)ctx; return S.time_ms; }
 static void s_sleep(void *ctx,unsigned ms) { (void)ctx; S.time_ms+=ms; }
-static int s_restart(void *ctx) { (void)ctx; S.restarts++; return 0; }
-static const struct st_platform platform={NULL,s_preflight,s_open,s_read,s_write,s_seek,s_sync,s_close,s_info,s_mkdir,s_attrib,s_cluster,s_configure,s_media,s_ms,s_sleep,s_restart};
+static int s_restart(void *ctx) { (void)ctx; S.restarts++; if(S.restart_busy){S.restart_busy--;return -EBUSY;}return 0; }
+static int s_power_query(void *ctx) { (void)ctx; S.power_queries++; return S.power_progress; }
+static const struct st_platform platform={NULL,s_preflight,s_open,s_read,s_write,s_seek,s_sync,s_close,s_info,s_mkdir,s_attrib,s_cluster,s_configure,s_media,s_ms,s_sleep,s_restart,s_power_query};
 /* Production native.c is compiled with only its POSIX entry points renamed.
  * These translate native names/descriptors to the production file-backed VFS
  * fixture. The transaction uses st_native_platform unchanged. */
@@ -205,6 +213,16 @@ int st_native_unlink(const char *full) {
     char d;const char *rel;int e=native_path(full,&d,&rel);char path[272];if(!e)path_of(path,sizeof(path),d,rel);
     if(!e)e=vfs_delete(&H.table,path);if(e){errno=-e;return -1;}return 0;
 }
+/* The atomic settings writer (cfg_write_at) creates its temporary with mkstemp and sets FD_CLOEXEC:
+ * both go to the model volume like every other call of that object. */
+int st_native_mkstemp(char *name)
+{
+    static unsigned counter; size_t n=strlen(name);
+    if(n<6 || strcmp(name+n-6,"XXXXXX")) { errno=EINVAL;return -1; }
+    snprintf(name+n-6,7,"%06u",++counter%1000000u);
+    return st_native_open(name,O_CREAT|O_EXCL|O_RDWR,0600);
+}
+int st_native_fcntl(int fd,int command,...) { (void)fd;(void)command;return 0; }
 long st_native_time(long *out) { if(out)*out=1792700000;return 1792700000; }
 int ciuki_devices(struct ciuki_devices_info *d) { d->count=0;return 0; }
 int st_test_devctl(int h,uint32_t op,void *data,uint32_t bytes)
@@ -250,6 +268,23 @@ static int setup_pread(void *ctx,int h,void *buf,uint32_t n,uint64_t offset)
     if(S.publishing_mbr && S.publication_cut==3 && offset==0)return -EIO;
     return b_pread(ctx,h,buf,n,offset);
 }
+static int setup_write_file(void *ctx,char drive,const char *path,const void *data,uint32_t bytes)
+{
+    CHECK(!S.native_marker_written); /* no file writes after publication */
+    if(native_fixture && !strcasecmp(path,"System/Update/NATIVE.LAY")) {
+        char state[512]={0}; CHECK(b_read_file(ctx,drive,"CiukiOS/System/SETUP.STATE",state,sizeof(state)-1)>0);
+        CHECK(strstr(state,"phase=installed"));
+        if(S.native_marker_error)return S.native_marker_error;
+        S.native_marker_written=true;
+    }
+    return b_write_file(ctx,drive,path,data,bytes);
+}
+static int setup_read_file(void *ctx,char drive,const char *path,void *data,uint32_t cap)
+{
+    int n=b_read_file(ctx,drive,path,data,cap);
+    if(n>0 && S.bad_native_readback && !strcasecmp(path,"System/Update/NATIVE.LAY"))((char *)data)[0]^=1;
+    return n;
+}
 static struct disk_backend diskio;
 static void on_progress(void *ctx,const struct setup_progress *p)
 {
@@ -276,12 +311,17 @@ static void begin(uint64_t capacity)
     /* D: is the CD; publish the destination as E:, as in Setup mode. */
     S.reserved.mounted=true; H.s->vfs.ro_volumes[3]=&S.reserved;
     diskio=backend; diskio.pwrite=setup_pwrite; diskio.pread=setup_pread;
+    diskio.write_file=setup_write_file; diskio.read_file=setup_read_file;
     disk_set_backend(&diskio); st_set_platform(&platform);
 }
 static void end(void)
 {
     CHECK(S.opens==0 && heap_live==0);
-    H.s->vfs.ro_volumes[3]=NULL; stop(); model_close(&S.m);
+    H.s->vfs.ro_volumes[3]=NULL; stop();
+    if(native_fixture) {
+        /* One generated volume is consumed by native_image_test next. */
+        fake_close(&S.m.head); fake_close(&S.m.vol); S.m.open=false;
+    } else model_close(&S.m);
 }
 /* sec-user-02: deterministic test entropy; production uses getentropy. */
 static int test_entropy(void *ctx,void *out,size_t n)
@@ -600,6 +640,7 @@ static void test_native_configuration(void)
         CHECK(installed);reg_tree_free(tree);
         n=b_read_file(NULL,'E',"system/settings/desktop.cfg",text,sizeof(text));CHECK(n>0);
         struct ciuki_settings cfg;cfg_defaults(&cfg);CHECK(!cfg_parse(&cfg,text,(unsigned)n) && cfg.keyboard==CFG_KEYS_IT);
+        CHECK(cfg.keyboard_default==CFG_KEYS_IT && (cfg.keyboard_mask&(1u<<CFG_KEYS_IT)));
         /* G1: a fixed offset is recorded as such (clock.cfg version 2). */
         n=b_read_file(NULL,'E',"system/settings/clock.cfg",text,sizeof(text));CHECK(n>0);
         struct tzr_config clock;CHECK(tzr_config_parse(text,(size_t)n,&clock) && !strcmp(clock.tz,"<+02>-2") && !clock.zone[0]);
@@ -637,11 +678,62 @@ static void test_restart(void)
     S.time_ms=0; S.removed=false; S.removed_at=70000; OK(setup_restart(SETUP_RESTART_WAIT)); CHECK(S.time_ms==70000);
     S.time_ms=0; S.removed=false; S.removed_at=0; OK(setup_restart(SETUP_RESTART_FORCE)); CHECK(S.time_ms==60000);
     S.time_ms=0; S.removed=false; OK(setup_restart(SETUP_RESTART_EJECT)); CHECK(S.time_ms==60000);
+    memset(&S,0,sizeof(S));S.removed=true;S.restart_busy=2;
+    OK(setup_restart(SETUP_RESTART_EJECT));CHECK(S.restarts==3 && S.time_ms==500 && S.power_queries==2);
+    memset(&S,0,sizeof(S));S.removed=true;S.restart_busy=100;
+    CHECK(setup_restart(SETUP_RESTART_EJECT)==-SETUP_ERR_INTERNAL);
+    CHECK(S.restarts==21 && S.time_ms==5000 && S.power_queries==21);
+    struct setup_error error;OK(setup_txn_last_error(&error));
+    CHECK(error.err==EBUSY && error.attempt==21 && !strcmp(error.path,"restart"));
+    const int progress[]={CIUKI_POWER_STOPPED,CIUKI_POWER_UNCERTAIN,
+                          CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN,-EIO};
+    for(unsigned i=0;i<sizeof(progress)/sizeof(progress[0]);i++) {
+        memset(&S,0,sizeof(S));S.removed=true;S.restart_busy=100;S.power_progress=progress[i];
+        CHECK(setup_restart(SETUP_RESTART_EJECT)==-SETUP_ERR_INTERNAL);
+        CHECK(S.restarts==1 && !S.time_ms && S.power_queries==1);
+    }
+    puts("PASS libsetup restart: busy then success, persistent busy, STOPPED/UNCERTAIN/query failure never retried");
 }
 int main(int argc,char **argv)
 {
-    if(argc!=2)return 2;
+    if(argc!=2 && argc!=3)return 2;
     work=argv[1];
+    if(argc==3) {
+        native_fixture=true;
+        struct setup_answers a=answers(); struct setup_plan p;
+        a.components=SETUP_COMP_SYSTEM|SETUP_COMP_SOURCES;
+        begin(2097152); OK(setup_txn_prepare(&a,&p)); S.bad_native_marker=true;
+        CHECK(setup_txn_execute(&p,&callbacks,NULL)==-SETUP_ERR_SOURCE_MISMATCH);
+        CHECK(!S.m.head.writes && !S.m.vol.writes); end();
+        for(unsigned phase=SETUP_PHASE_FORMAT;phase<=SETUP_PHASE_PUBLISH;phase++) {
+            begin(2097152); OK(setup_txn_prepare(&a,&p)); S.cancel_phase=(enum setup_phase)phase;
+            CHECK(setup_txn_execute(&p,&callbacks,NULL)==-SETUP_ERR_CANCELLED);
+            expect_stub(); CHECK(!S.native_marker_written); end();
+        }
+        for(unsigned fault=0;fault<2;fault++) {
+            begin(2097152); OK(setup_txn_prepare(&a,&p));
+            S.native_marker_error=fault ? 0 : -ENOSPC; S.bad_native_readback=fault;
+            CHECK(setup_txn_execute(&p,&callbacks,NULL)<0); expect_stub(); end();
+        }
+        begin(2097152); st_set_platform(NULL);
+        OK(setup_txn_prepare(&a,&p)); CHECK(!S.m.head.writes && !S.m.vol.writes);
+        OK(setup_txn_execute(&p,&callbacks,NULL));
+        char data[4096]={0};
+        CHECK(b_read_file(NULL,'E',"CiukiOS/System/SETUP.STATE",data,sizeof(data)-1)>0 && strstr(data,"phase=installed"));
+        CHECK(b_read_file(NULL,'E',"System/SETUP.STATE",data,sizeof(data))==-ENOENT);
+        CHECK(b_read_file(NULL,'E',"CiukiOS/System/Settings/clock.cfg",data,sizeof(data))>0);
+        CHECK(b_read_file(NULL,'E',"CiukiOS/System/Security/provision.seed",data,sizeof(data))==CIUKI_PROVISION_SEED_BYTES);
+        CHECK(b_read_file(NULL,'E',"CiukiOS/System/Security/bootstrap.state",data,sizeof(data))==CIUKI_PROVISION_STATE_BYTES);
+        CHECK(b_read_file(NULL,'E',"CiukiOS/System/Sources/CIUKIOS.ZIP",data,sizeof(data))==30);
+        CHECK(b_read_file(NULL,'E',"System/Update/NATIVE.LAY",data,sizeof(data))>0);
+        struct fat_entry e; OK(vfs_stat(&H.table,"E:/CiukiOS/Users",&e));
+        CHECK(vfs_stat(&H.table,"E:/Windows",&e)==-ENOENT);
+        CHECK(vfs_stat(&H.table,"E:/SOURCES",&e)==-ENOENT);
+        OK(vfs_stat(&H.table,"E:/System",&e)); CHECK((e.attr&6)==6);
+        end(); free(H.log_data);
+        puts("PASS native Setup: real transaction, configuration, origin-2 seed, native profile container and marker");
+        return 0;
+    }
     test_prepare(); test_complete(); test_errors(); test_cancel_and_cuts(); test_final_mbr_cuts(); test_native_configuration(); test_large_preview(); test_restart();
     free(H.log_data);
     printf("PASS libsetup: %u checks; transaction heap peak=%zu bytes; fixed transfer buffers=196608 bytes (libdisk included)\n",checks,heap_peak);

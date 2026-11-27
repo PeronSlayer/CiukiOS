@@ -35,8 +35,8 @@ static void repaint(void)
     static uint32_t incremental[640*480]; memcpy(incremental,pixels,sizeof(pixels));
     composite();
     for (unsigned i=0;i<640*480;i++) if (incremental[i]!=pixels[i]) {
-        fprintf(stderr,"Repaint %u differs at %u,%u: %06x vs %06x (tip=%d notification=%d)\n",
-                turn,i%640,i/640,incremental[i],pixels[i],d.sh.tooltip,d.sh.notification.active);
+        fprintf(stderr,"Repaint %u differs at %u,%u: %06x vs %06x (tip=%d notification=%d stack=%u)\n",
+                turn,i%640,i/640,incremental[i],pixels[i],d.sh.tooltip,d.sh.notification.active,d.sh.notify.visible_count);
         assert(0);
     }
     d.damage.count=0;
@@ -70,12 +70,16 @@ static void interactions(const char *dir)
     struct desk_box network=desk_shell_tray_icon_box(&d,SH_TRAY_NETWORK);
     d.mouse_x=network.x+2; d.mouse_y=network.y+2;
     assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));
-    assert(!d.sh.notification.active && d.sh.network_open && d.focus==-1); repaint();
+    /* fx-notify: a click elsewhere leaves N1 notifications on screen. */
+    assert(d.sh.notification.active && d.sh.network_open && d.focus==-1); repaint();
     desk_shell_key(&d,DU_KEY_ESC,1); repaint();
+    desk_shell_key(&d,DU_KEY_ESC,1); assert(!d.sh.notification.active && d.focus==-1); repaint();   /* Esc dismisses it */
+    for (int i=0;i<4;i++) { d.now_ns+=40000000ull; desk_shell_tick(&d); repaint(); }
+    assert(!d.sh.notify.visible_count);
     desk_shell_notify(&d,"Network","The network cable is connected.",DU_DLG_ICON_INFO,SH_NOTIFY_NETWORK);
     assert(d.focus==-1); repaint();
     for (int i=0;i<5;i++) { d.now_ns+=40000000ull; desk_shell_tick(&d); repaint(); }
-    int top=DESK_BAR+SH_TRAY_GAP;
+    int top=DESK_TOPBAR+SH_TRAY_GAP;
     d.mouse_x=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION).x-100; d.mouse_y=top+30;
     assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));
     assert(!d.sh.notification.active && d.sh.network_open && d.focus==-1); repaint();
@@ -110,6 +114,7 @@ static void interactions(const char *dir)
     struct ciuki_media_state m={.version=CIUKI_MEDIA_VERSION,.size=sizeof(m),.removable_mask=1u<<4};
     desk_shell_media_update(&d,&m); m.generation[4]++;desk_shell_media_update(&d,&m);
     assert(d.sh.notification.active && d.sh.notification.action==SH_NOTIFY_MEDIA);
+    d.now_ns+=200000000ull; desk_shell_tick(&d); repaint();   /* fx-notify: slid in from the right edge */
     d.mouse_x=desk_shell_tray_icon_box(&d,SH_TRAY_NOTIFICATION).x-100; d.mouse_y=top+30;
     assert(desk_shell_button(&d,CIUKI_BUTTON_LEFT,1));
     assert(!d.sh.notification.active && d.sh.media_open); repaint();
@@ -123,7 +128,7 @@ static void interactions(const char *dir)
     hover(desk_task_button(&d,d.focus),16+d.focus);frame(dir,"tooltip-task");
     strcpy(d.clients[d.focus].title,"Short title");
     desk_damage_add(&d.damage,desk_outer(&d.clients[d.focus]),640,480);
-    desk_damage_add(&d.damage,(struct desk_box){0,0,640,DESK_BAR},640,480);
+    desk_damage_add(&d.damage,(struct desk_box){0,0,640,DESK_TOPBAR},640,480);
     desk_damage_add(&d.damage,desk_taskbar(&d),640,480);
     desk_shell_tick(&d); repaint(); /* erase the previous, wider title tip */
 }

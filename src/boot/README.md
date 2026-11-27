@@ -79,6 +79,12 @@ Complete option bytes are copied into the NUL-terminated handoff.
 Safe mode prefers 640×480; an explicitly named mode has priority.
 Without a valid fw_cfg request, SELECT_READY precedes the three-second
 menu: N Normal, S Safe mode, L toggle serial-log flag, P Probe.
+fx-ota (`docs/design/ciukios-update.md` 5): the Startup menu's `0. Previous
+CiukiOS version`, the failed-start count of an armed update in byte 4 of the
+boot-status sector, and `rollback_kernel` (SYSTEM/ROLLBACK/SYSTEM/VMM.ELF,
+`L:ROLLBACK`) when the count reaches its limit, the menu asked for it, or
+SYSTEM/VMM.ELF is missing between an update's delete and rename. In the trial
+configuration (byte 63 bit 0) a failed start opens no menu.
 P accepts a bounded line for up to 30 seconds:
 f0:<probe|all> run=<8hex> [platform=e500].
 Only fw_cfg may supply platform=e500. Unknown/malformed selectors emit
@@ -89,7 +95,11 @@ enumerated mode, and tries the named mode then 1024×768, 800×600,
 640×480, 32 then 24 bpp. 16/8 bpp are later fallbacks. Bad candidates
 emit L:VBE_SKIP. Mode set requires bit 14, matching 4F03 read-back
 and revalidated information; failure selects text mode 3.
-EDID is read after mode selection; invalid data is cleared.
+Before mode selection, VBE/DDC capabilities and EDID reads probe controller
+units 0–3, retrying blocks up to three times. At most four checksum-validated
+blocks cross the v3 handoff; the base retains its original offset. Optional
+VBE/FP panel identification is also copied. Invalid data is cleared. Indexed
+desktop modes install the fixed RGB332 palette with VBE function 09h.
 
 Fatal loader codes: L:A20, L:E820, L:DISK, L:FAT32, L:NO_VMM,
 L:ELF, L:ELF_WINDOW, L:ELF_RAM, L:ELF_OVERLAP, L:ELF_ENTRY.

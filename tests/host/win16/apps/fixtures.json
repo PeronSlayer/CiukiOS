@@ -1,0 +1,163 @@
+{
+ "schema": 1,
+ "toolchain": "Open Watcom 1.9 (build/downloads/openwatcom/open-watcom-c-linux-1.9): wcl -q -bt=windows -l=windows -ms -0 -zW; wrc -bt=windows for .rc",
+ "crt_prefix": [
+  "KERNEL.INITTASK",
+  "KERNEL.WAITEVENT",
+  "USER.INITAPP",
+  "KERNEL.GETMODULEFILENAME"
+ ],
+ "screen": "Reviewed first green production USER/GDI client surfaces; CRC32 over the complete top-down surface bytes including pitch. No screen exists for hello16.",
+ "fixtures": {
+  "hello16": {
+   "libs": [],
+   "command": "",
+   "gate": "required",
+   "exit": 7,
+   "after_crt": [
+    "KERNEL.GETVERSION"
+   ],
+   "survey_frontier": null,
+   "gdi_sequence": [],
+   "screen_crc32": "00000000",
+   "ne_sha256": "bef41168666fbbe249250ce8991e50775681d6c29ee05902a7afe4f914243476",
+   "source_sha256": {
+    "hello16.c": "e9806a6701a0600722ef5a904f78506028bba96ee2b8747da80035cee059edc2"
+   },
+   "trace_fnv1a": "69b82d71",
+   "gdi_fnv1a": "811c9dc5"
+  },
+  "notepad16": {
+   "libs": [
+    "commdlg.lib"
+   ],
+   "rc": "notepad16.rc",
+   "command": "CIUKI.TXT",
+   "gate": "required",
+   "exit": 0,
+   "after_crt": [
+    "USER.LOADICON",
+    "USER.LOADCURSOR",
+    "USER.REGISTERCLASS",
+    "USER.CREATEWINDOW"
+   ],
+   "survey_frontier": "USER.LOADICON",
+   "script": [
+    "file CIUKI.TXT = 'woof'",
+    "idle",
+    "WM_COMMAND IDM_SAVE with GetSaveFileName answering C:\\CIUKI.TXT",
+    "WM_CLOSE"
+   ],
+   "gdi_sequence": [
+    "GDI.SETBKMODE",
+    "GDI.TEXTOUT"
+   ],
+   "screen_crc32": "dc488c97",
+   "ne_sha256": "1ca33588ebfd5211335df7e47c82cf25a5217fdc58540d559e87be271258d4b5",
+   "source_sha256": {
+    "notepad16.c": "2dda0dd029b5b7dee87cfdc491603f780f27c621342b287a2e4133791cb5cbd3",
+    "notepad16.h": "12966700828a029549d1ecfc81c535e4d3eaefe102e6c45b20fc2c1a9840253e",
+    "notepad16.rc": "1f9675de29f337d8c4238eb3c2f47cf81572e57994039530e111bfae4d5f864d"
+   },
+   "trace_fnv1a": "1635903a",
+   "gdi_fnv1a": "cbaaac65"
+  },
+  "write16": {
+   "libs": [
+    "commdlg.lib"
+   ],
+   "command": "/p",
+   "gate": "required",
+   "exit": 0,
+   "after_crt": [
+    "USER.LOADCURSOR",
+    "GDI.GETSTOCKOBJECT",
+    "USER.REGISTERCLASS",
+    "USER.CREATEWINDOW"
+   ],
+   "survey_frontier": "USER.LOADCURSOR",
+   "script": [
+    "idle (WM_PAINT)",
+    "WM_CHAR 'p' posted by the program: PrintDlg answers a printer DC",
+    "WM_CLOSE"
+   ],
+   "gdi_sequence": [
+    "GDI.CREATEFONTINDIRECT",
+    "GDI.CREATEFONTINDIRECT",
+    "GDI.CREATECOMPATIBLEDC",
+    "GDI.SELECTOBJECT",
+    "GDI.CREATEBITMAP",
+    "GDI.CREATEPATTERNBRUSH",
+    "GDI.SELECTOBJECT",
+    "GDI.GETTEXTMETRICS",
+    "GDI.SETTEXTCOLOR",
+    "GDI.TEXTOUT",
+    "GDI.SELECTOBJECT",
+    "GDI.GETTEXTEXTENT",
+    "GDI.TEXTOUT",
+    "GDI.SELECTOBJECT",
+    "GDI.STRETCHBLT",
+    "GDI.BITBLT",
+    "GDI.SELECTOBJECT",
+    "GDI.RECTANGLE",
+    "GDI.SELECTOBJECT",
+    "GDI.MOVETO",
+    "GDI.LINETO",
+    "GDI.STARTDOC",
+    "GDI.STARTPAGE",
+    "GDI.ENDPAGE",
+    "GDI.ENDDOC"
+   ],
+   "screen_crc32": "225c6df9",
+   "ne_sha256": "ea78aa04ea81a67a6862f7bb4dfffb1b7002e23915fbd8ff06e7f1fafa17078e",
+   "source_sha256": {
+    "write16.c": "2f0c4dfcd32a9e8d5e74c52ca12f51e5d63e968fded870c84b0dc62b90edf329"
+   },
+   "trace_fnv1a": "e171e71e",
+   "gdi_fnv1a": "2a8de92b"
+  },
+  "install16": {
+   "libs": [
+    "ver.lib",
+    "lzexpand.lib"
+   ],
+   "command": "A:",
+   "gate": "required",
+   "exit": 0,
+   "after_crt": [
+    "GDI.GETSTOCKOBJECT",
+    "USER.LOADCURSOR",
+    "USER.REGISTERCLASS",
+    "USER.CREATEWINDOW"
+   ],
+   "survey_frontier": "GDI.GETSTOCKOBJECT",
+   "setup": [
+    "A:\\NOTEPAD.EX_ (authored literal SZDD, expands to woof)",
+    "A:\\README.TXT",
+    "A:\\CIUKIDLL.DL_ (authored literal SZDD containing an NE version resource 1.2)",
+    "C:\\CIUKI created by the installer (CRT mkdir, INT 21h 39h; an existing directory is accepted)",
+    "a PROGMAN DDE server acknowledging WM_DDE_EXECUTE"
+   ],
+   "expected_files": [
+    "C:\\CIUKI\\NOTEPAD16.EXE",
+    "C:\\CIUKI\\README.TXT",
+    "<SYSTEM>\\CIUKIDLL.DLL"
+   ],
+   "expected_profile": {
+    "WIN.INI": "[CiukiOS] Installed=1",
+    "SYSTEM.INI": "[386Enh] CiukiDevice=CIUKI.386"
+   },
+   "gdi_sequence": [
+    "GDI.TEXTOUT"
+   ],
+   "screen_crc32": "d3864c0f",
+   "ne_sha256": "edb780ce7b4e34b4246e40f8a94178332fe795ec8045dc28a9053af8155b8563",
+   "source_sha256": {
+    "install16.c": "a725c9dc1d04110238fd013055066260e1a548d09cd6a4d11b34fbb559535386"
+   },
+   "trace_fnv1a": "72ca1650",
+   "gdi_fnv1a": "43fd7b60"
+  }
+ },
+ "names": "Calls are names from the SDK; the test resolves them to ordinals with the Watcom import libraries (lib286/win/*.lib IMPDEF records)"
+}

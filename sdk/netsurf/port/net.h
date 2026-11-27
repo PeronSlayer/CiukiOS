@@ -11,11 +11,23 @@ enum ciuki_fetch_stage { CIUKI_FETCH_DNS,CIUKI_FETCH_CONNECT,CIUKI_FETCH_TLS,
     CIUKI_FETCH_DONE,CIUKI_FETCH_ERROR };
 struct ciuki_request {
     const char *host,*target,*post,*cookie,*proxy_host,*proxy_auth;
+    /* Zero length keeps the existing URL-encoded string request API. */
+    size_t post_bytes;
+    const char *post_type;
     unsigned proxy_port;
     const char **headers;
     unsigned port;
     bool tls,head;
+    /* fx-browser2-js: OPTIONS request (a CORS preflight, js_fetch.c) */
+    bool options;
+    /* fx-bc-nw5: origin credentials "user:password" from NetSurf's urldb for
+     * this URL (NULL: none). The job answers a 401 Basic, Digest or NTLM
+     * challenge with them before the core sees the response. */
+    const char *auth;
+    /* Accept-Language value (Internet Options > Languages), NULL: none. */
+    const char *accept_language;
 };
+struct ciuki_auth_state;
 struct ciuki_job {
     /* Large parser and wire buffers exist only after pool admission. */
     struct ciuki_http *http;
@@ -30,6 +42,12 @@ struct ciuki_job {
     char *request;size_t request_bytes,sent;
     /* True only after this request's application data reaches the socket. */
     bool transmitted;
+    bool proxy_auth_required;
+    /* fx-bc-nw5: origin authentication (net.c). auth_retry swallows a 401
+     * that the job answers itself on the same or a new connection. */
+    char *auth_userpass;
+    struct ciuki_auth_state *auth;
+    bool auth_retry;
     const char *error;
     char tls_message[192];
     /* f6-22: a network failure or readiness message with the network state. */
@@ -80,5 +98,12 @@ size_t ciuki_net_fetch_summary(char *,size_t);
 /* fx-nsperf: connects the system refused for resources (ENOBUFS, ENOMEM,
  * EAGAIN, EMFILE, ENFILE) and retried later instead of failing the fetch. */
 unsigned ciuki_net_connect_retries(void);
+unsigned ciuki_net_pump_deferrals(void);
 void ciuki_netsurf_log_record(const char *);
+/* fx-bc-nw5: after a final 401, the protection space to prompt for: the
+ * chosen challenge's realm, or the host for NTLM (which has no realm).
+ * Supported is false when the server offered no Basic, Digest or NTLM
+ * challenge (for example Negotiate only). */
+const char *ciuki_net_auth_realm(const struct ciuki_job *);
+bool ciuki_net_auth_supported(const struct ciuki_job *);
 #endif

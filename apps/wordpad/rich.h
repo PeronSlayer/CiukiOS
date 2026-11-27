@@ -32,6 +32,7 @@
 enum wp_family { WP_SANS, WP_SERIF, WP_MONO, WP_FAMILIES };
 enum { WP_BOLD = 1, WP_ITALIC = 2, WP_UNDERLINE = 4, WP_STRIKE = 8 };
 enum wp_align { WP_LEFT, WP_CENTER, WP_RIGHT, WP_JUSTIFY };
+enum wp_tab_align { WP_TAB_LEFT, WP_TAB_CENTER, WP_TAB_RIGHT, WP_TAB_DECIMAL };
 
 struct wp_font { char name[32]; uint8_t family; };
 /* colour 0 is "automatic" (black); pic is the 1-based picture of a U+FFFC character (0: text). Runs with a picture never merge. */
@@ -40,6 +41,7 @@ struct wp_pattr {
     uint8_t align, bullet, ntabs, pad;
     int32_t left, first, right;       /* twips; first is relative to left (negative: hanging) */
     int32_t tabs[WP_TABS];            /* ascending stops from the left margin */
+    uint8_t tab_align[WP_TABS];       /* enum wp_tab_align, paired with tabs */
 };
 struct wp_run { uint32_t len; struct wp_cattr a; };
 struct wp_para { uint32_t len; struct wp_pattr a; };   /* bytes including its "\n" */
@@ -54,6 +56,8 @@ struct wp_pic {
     uint32_t refs;
     uint8_t kind, objkind, px_state, pad;
     uint16_t scalex, scaley;          /* percent, 1..1000 */
+    int px_error;                   /* cached decoder error, for an explicit unsupported-picture placeholder */
+    int32_t meta_mode, meta_x, meta_y; /* WMF mapping mode and source extents, as METAFILEPICT/RTF */
     uint32_t pw, ph;                  /* pixels when known (0: not yet) */
     int32_t goalw, goalh;             /* natural size in twips (0: the pixel size at 96 dpi) */
     uint8_t *data; uint32_t len;      /* the picture (for an object: its result picture) */
@@ -61,6 +65,16 @@ struct wp_pic {
     uint8_t *objdata; uint32_t objlen;   /* object data (\objdata) */
     uint32_t *px; uint32_t pxw, pxh;  /* decoded 0x00RRGGBB, filled by the application */
 };
+
+/* Document page geometry, in twips. Internal model, not a wire/SDK ABI. */
+struct wp_page_setup {
+    int paper_w, paper_h;
+    int left, right, top, bottom;
+    int landscape;
+};
+int wp_page_valid(const struct wp_page_setup *);
+
+enum wp_text_encoding { WP_TEXT_AUTO, WP_TEXT_UTF8, WP_TEXT_UTF16, WP_TEXT_DOS };
 
 struct wp_doc {
     char *text; size_t len, cap;
@@ -70,6 +84,9 @@ struct wp_doc {
     uint32_t colors[WP_COLORS]; unsigned ncolors;   /* 0xRRGGBB; colors[0] is automatic */
     struct wp_pic **pics; unsigned npics, cpics; size_t pic_bytes;
     uint64_t revision;
+    struct wp_page_setup page;
+    int has_page;
+    enum wp_text_encoding text_encoding;
 };
 
 /* Character and paragraph changes: a field applies when its mask bit is set. */
@@ -118,6 +135,8 @@ int wp_slice(struct wp_doc *dst, const struct wp_doc *src, size_t from, size_t t
 int wp_insert_slice(struct wp_doc *, size_t at, const struct wp_doc *slice);
 
 /* ---- pictures ---------------------------------------------------------------- */
+/* Converts serialized CF_METAFILEPICT/CF_ENHMETAFILE to a retained document picture. */
+struct wp_pic *wp_pic_from_metafile(unsigned format, const void *data, size_t len);
 struct wp_pic *wp_pic_new(unsigned kind, const void *data, size_t len);        /* copies data; refs 1; NULL when out of memory */
 void wp_pic_ref(struct wp_pic *);
 void wp_pic_unref(struct wp_pic *);
@@ -154,6 +173,12 @@ int wp_is_word(const char *buf, size_t n);                                     /
 int wp_word_read(struct wp_doc *, const uint8_t *buf, size_t n, struct wp_report *);
 int wp_is_write(const char *buf, size_t n);                                    /* wIdent 0xBE31 or 0xBE32 and wTool 0xAB00 */
 int wp_write_read(struct wp_doc *, const uint8_t *buf, size_t n, struct wp_report *);
+/* Native legacy exporters. Unrepresentable text/properties return EILSEQ or
+ * ENOTSUP; the caller can offer RTF without silently losing document data. */
+int wp_word_write(const struct wp_doc *, char **out, size_t *n);
+int wp_write_write(const struct wp_doc *, char **out, size_t *n);
+int wp_text_read_as(struct wp_doc *, const char *buf, size_t n, enum wp_text_encoding);
+int wp_text_write_as(const struct wp_doc *, char **out, size_t *n, int crlf, enum wp_text_encoding);
 int wp_text_read(struct wp_doc *, const char *buf, size_t n);                  /* UTF-8 (BOM allowed) or Windows-1252, CRLF/CR/LF */
 int wp_text_write(const struct wp_doc *, char **out, size_t *n, int crlf);     /* UTF-8 */
 /* Windows-1252 byte 0x80..0x9f to Unicode (0 for the five undefined bytes). */

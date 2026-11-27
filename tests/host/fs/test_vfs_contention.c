@@ -3,6 +3,7 @@
 #include "vfs.h"
 #include <assert.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 
 static struct vfs v;
@@ -33,6 +34,27 @@ uint32_t fs_host_clock_ms(void) {
     if (fake_clock) return clock_ms;
     struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t);
     return (uint32_t)((uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000);
+}
+/* fx-syswait: the holder's CPU/blocked clock (fs_task_clock) and the two
+ * record sinks. A wait of VFS_WAIT_RECORD_MS (250) or more is a periodic,
+ * always-kept record; the published hold names its holder's CPU and blocked
+ * milliseconds. */
+static _Thread_local uint32_t task_cpu_ms, task_blocked_ms;
+void fs_host_task_clock(uint32_t *cpu_ms,uint32_t *blocked_ms) { *cpu_ms=task_cpu_ms; *blocked_ms=task_blocked_ms; }
+static atomic_uint periodic_waits, diag_waits, attributed_holds;
+static void record(const char *line,bool periodic) {
+    if (!strncmp(line,"[storage] vfs_wait ",19)) {
+        unsigned ms=0; assert(sscanf(strstr(line," ms=")+4,"%u",&ms)==1);
+        assert(periodic ? ms>=250 : ms<250);
+        if (periodic) periodic_waits++; else diag_waits++;
+    }
+    if (periodic && !strncmp(line,"[storage] vfs_hold ",19)) assert(strstr(line," cpu_ms=") && strstr(line," blocked_ms="));
+}
+void klog_periodic(const char *fmt,...) {
+    char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); record(line,true);
+}
+void klog_diag(const char *fmt,...) {
+    char line[512]; va_list ap; va_start(ap,fmt); vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); record(line,false);
 }
 static void pause_ms(unsigned ms) { struct timespec t={ms/1000,(long)(ms%1000)*1000000}; nanosleep(&t,0); }
 static int read_disk(struct blkdev *d,uint64_t lba,uint32_t n,void *b) {
@@ -65,7 +87,7 @@ static void *native_read_thread(void *arg) {
     struct vfs_description *d=peer.handles[peer_handle];
     vfs_lock(&v,0);
     assert(!vfs_read_identity_locked(&v,d->node->identity,d->node->volume,&d->node->entry,
-        &d->cursor,&d->io_active,&pos,&d->position,false,0,0,bytes,sizeof(bytes),&done));
+        &d->cursor,&d->stream,&d->io_active,&pos,&d->position,false,0,0,bytes,sizeof(bytes),&done));
     assert(!v.active && !d->io_active && v.readers[2]==(arg ? 1u : 0u) && done==sizeof(bytes));
     vfs_unlock(&v);
     fs_request_leave(&scope);
@@ -77,6 +99,8 @@ void vfs_hold_observer(char drive,uint32_t ms,const struct vfs_hold_info *h,uint
     if (drive=='D') {
         assert(fake_clock && !waiters && h->task.id==43 && !strcmp(h->task.name,"abcdefghijklmno"));
         assert(!strcmp(h->op,"log_reserve") && ms==(threshold_holds ? 75u : 50u));
+        assert(h->read_bytes==28 && h->chain_steps==3);
+        if (!threshold_holds) { assert(h->cpu_ms==20 && h->blocked_ms==7); attributed_holds++; }
         threshold_holds++; return;
     }
     if (strcmp(h->op,"write")) return;
@@ -106,6 +130,9 @@ static void *write_thread(void *arg) {
     assert(!vfs_admit(&v,1u<<2,writer.request)); vfs_tag_locked(&v,"write");
     struct vfs_node *node=writer.handles[handle]->node; v.io_file[2]=node;
     assert(!VFS_IO(&v,fat_write(&volume,&node->entry,0,data,sizeof(data),&done)) && done==sizeof(data));
+    /* This negative control deliberately retains its whole-operation guard
+     * across an explicit sync; ordinary writes now acknowledge cache bytes. */
+    assert(!VFS_IO(&v,fat_commit(&volume)));
     v.io_file[2]=0; vfs_unlock(&v); return 0;
 }
 static void *wait_thread(void *arg) {
@@ -181,13 +208,17 @@ int main(void) {
     memset(diagnostic.task.name,'x',sizeof(diagnostic.task.name));
     memcpy(diagnostic.task.name,"abcdefghijklmno",15); diagnostic.task.id=43;
     diagnostic.operation="log_reserve";
+    struct fs_read_evidence read_evidence={.bytes=28,.chain_steps=17};
+    diagnostic.read_evidence=&read_evidence;
     fake_clock=true; clock_ms=1000;
     struct fs_request_scope scope; fs_request_enter(&scope,&diagnostic);
     vfs_lock(&v,1u<<3); assert(namespace_locks==1 && volume_locks==1);
-    clock_ms+=49; vfs_unlock(&v); assert(!threshold_holds && !namespace_locks && !volume_locks);
-    vfs_lock(&v,1u<<3); clock_ms+=50; vfs_unlock(&v); assert(threshold_holds==1);
+    read_evidence.chain_steps+=3; clock_ms+=49; vfs_unlock(&v); assert(!threshold_holds && !namespace_locks && !volume_locks);
+    task_cpu_ms=100; task_blocked_ms=40;
+    vfs_lock(&v,1u<<3); read_evidence.chain_steps+=3; clock_ms+=50; task_cpu_ms+=20; task_blocked_ms+=7;
+    vfs_unlock(&v); assert(threshold_holds==1 && attributed_holds==1);
     vfs_lock(&v,1u<<3); struct vfs_io_state io=vfs_io_begin_locked(&v);
-    clock_ms+=75; vfs_io_end_locked(&v,io); vfs_unlock(&v); assert(threshold_holds==2);
+    read_evidence.chain_steps+=3; clock_ms+=75; vfs_io_end_locked(&v,io); vfs_unlock(&v); assert(threshold_holds==2);
     fs_request_leave(&scope);
     /* Failed namespace admission has no lock to release; a cancelled volume
      * ticket must defer its captured wait until the namespace is dropped. */
@@ -199,6 +230,9 @@ int main(void) {
     assert(!pthread_create(&a,0,timeout_thread,0) && !pthread_join(a,0));
     vfs_io_end_locked(&v,io); vfs_unlock(&v); assert(timeout_records==2);
     timeout_kind=0; fs_request_leave(&scope); fake_clock=false;
+    /* fx-syswait: the two 250 ms admission timeouts are periodic records;
+     * the ~150 ms device wait above is either (real clock under load). */
+    assert(periodic_waits>=2 && periodic_waits+diag_waits==3);
     writer.request=waiter.request=0;
     assert(!vfs_close(&writer,handle) && !vfs_close(&peer,peer_handle));
     vfs_table_destroy(&writer); vfs_table_destroy(&waiter); vfs_table_destroy(&peer);
@@ -206,5 +240,6 @@ int main(void) {
     assert(!blk_request_pool_host_cleanup());
     puts("PASS f1-86 VFS real FAT/cache + slow device: exact holder/waiter fields, 49/50ms threshold, bounded names and calldown context; publication owns no namespace/volume locks");
     puts("PASS f1-86 admission errors: exact namespace/volume timeout snapshots, no publication under caller locks");
+    puts("PASS fx-syswait VFS records: a hold names its holder's CPU/blocked ms, a wait of 250 ms or more is a periodic record");
     return 0;
 }

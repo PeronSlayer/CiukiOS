@@ -1,5 +1,16 @@
 # Wine provenance for CiukiOS
 
+The `fx-bc-d3d` candidate recipe shares the offline upper-DLL build pipeline
+for WineD3D, D3D8, D3D9 and Wine DirectDraw, including its D3D1–7 devices.
+Run `scripts/win32/build-wine-dlls.sh --d3d-build`, then `--d3d-audit` and
+`--d3d-fixtures`. Additional patches 0019–0022, their rationale and the
+retained musl notices are listed in PATCHES.md. Candidates do not enter an
+image and do not replace CiukiOS DirectDraw. Their build/audit evidence
+and remaining PE32/physical qualification gates are in `docs/validation/fx-bc-d3d.md`.
+The bundled VKD3D authors and licence are retained verbatim in
+`vkd3d-AUTHORS.txt` and `vkd3d-COPYING.txt`; its original per-file notices
+remain in the pinned archive. The bundled math notice is `musl-COPYRIGHT.txt`.
+
 Wine 10.0, tag `wine-10.0`, commit
 `b073859675060c9211fcbccfd90e4e87520dc2c2`.
 Upstream: https://gitlab.winehq.org/wine/wine/-/tree/wine-10.0
@@ -110,3 +121,22 @@ channel error while retaining ordinary HTTP/FTP through CiukiOS ws2_32.
 Both new DLLs remain subject to the import and H0/H1 qualification gates;
 consult config/wine-upper.json for the measured state. Their sources and
 modifications accompany the existing LGPL corresponding-source offer.
+
+### fx-q3cpu round 2: the ntdll heap
+
+The CiukiOS ntdll heap is Wine 10.0's `dlls/ntdll/heap.c` (same tag and
+commit as above), kept unmodified in `ntdll/heap.c` with Wine's
+`include/wine/list.h` in `ntdll/include/wine/list.h`. Their upstream paths
+and SHA-256 are in `ntdll-sources.json`, checked against the hash-verified
+`wine-10.0.tar.xz` (`config/wine-pin.json`). They are compiled into
+`ntdll.dll` by `sdk/win32/ntdll/heap.c`, which includes the file after the
+platform glue in `sdk/win32/ntdll/wine_heap/` (virtual memory through the
+core's `NtAllocateVirtualMemory`/`NtFreeVirtualMemory`, the core's critical
+sections, compiler atomics for the LFH, no Wine debug channels) and exports
+the CiukiOS prototypes over Wine's functions. One change is applied to the
+upstream file: Wine's own later commit `dd22c706cc31b10f3db4e9929a09cbd3393f205b`
+(2025-07-29, `ntdll/patches/0001-ntdll-heap-lfh-realloc-bin-size.patch`, one
+line in `heap_resize_block_lfh`), so `HeapSize` stays exact after an in-place
+shrink of a Low Fragmentation Heap block. The upper-DLL recipe and PATCHES.md
+are unchanged by this delivery.
+

@@ -14,7 +14,7 @@ static unsigned rnd(struct mines *m)
 static int inside(const struct mines *m, int x, int y) { return x >= 0 && y >= 0 && x < m->w && y < m->h; }
 void mines_best_reset(struct mines *m)
 {
-    for (int i = 0; i < 3; i++) { m->best.seconds[i] = MINES_TIME_MAX; snprintf(m->best.name[i], sizeof(m->best.name[i]), "Anonymous"); }
+    for (int i = 0; i < 3; i++) { m->best.seconds[i] = MINES_TIME_MAX; snprintf(m->best.name[i], sizeof(m->best.name[i]), "Anonymous"); }  /* l10n-ignore: stored default, shown translated */
 }
 void mines_init(struct mines *m, uint32_t seed)
 {
@@ -142,7 +142,7 @@ int mines_record(struct mines *m, const char *name)
 {
     if (!mines_qualifies(m)) return -1;
     m->best.seconds[m->level] = m->seconds;
-    snprintf(m->best.name[m->level], sizeof(m->best.name[m->level]), "%s", name && *name ? name : "Anonymous");
+    snprintf(m->best.name[m->level], sizeof(m->best.name[m->level]), "%s", name && *name ? name : "Anonymous");  /* l10n-ignore: stored default */
     return m->level;
 }
 /* One line per level: "<level> <seconds> <name>". */
@@ -161,7 +161,7 @@ int mines_best_load(struct mines *m, const char *path)
     static const char *const names[3] = {"beginner", "intermediate", "expert"};
     char line[96];
     while (fgets(line, sizeof(line), f)) {
-        char level[24], name[32] = "Anonymous"; int seconds;
+        char level[24], name[32] = "Anonymous";  /* l10n-ignore: stored default */ int seconds;
         if (sscanf(line, "%23s %d %31[^\n]", level, &seconds, name) < 2) continue;
         for (int i = 0; i < 3; i++) if (!strcmp(level, names[i]) && seconds >= 0 && seconds <= MINES_TIME_MAX) {
             m->best.seconds[i] = seconds; snprintf(m->best.name[i], sizeof(m->best.name[i]), "%s", name);

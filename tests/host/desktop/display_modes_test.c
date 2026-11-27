@@ -28,15 +28,15 @@ int main(void)
     strcpy(d.sh.cfg.wallpaper,"none");
     d.pixels = calloc(640*480,4); assert(d.pixels);
     desk_display_relayout(&d, 640, 480);
-    assert(d.width == 640 && d.height == 480 && c->frame.x >= 0 && c->frame.y >= DESK_BAR);
-    assert(c->frame.x + c->frame.w <= 640 && c->frame.y + c->frame.h <= 480 - DESK_BAR);
+    assert(d.width == 640 && d.height == 480 && c->frame.x >= 0 && c->frame.y >= DESK_TOPBAR);
+    assert(c->frame.x + c->frame.w <= 640 && c->frame.y + c->frame.h <= 480 - DESK_TASKBAR_H);
     assert(d.mouse_x == 639 && d.mouse_y == 479 && !d.sh.wall_valid);
     assert(d.damage.count == 1 && d.damage.boxes[0].w == 640 && d.damage.boxes[0].h == 480);
     desk_flush(&d,0);
     (void)configuration_since(0);
     unsigned old_sent = fake_sent;
     assert(!desk_shell_wallpaper_update(&d) && d.sh.wall_w == 640 && d.sh.wall_h == 480);
-    assert(d.sh.icons[0].box.y >= DESK_BAR);
+    assert(d.sh.icons[0].box.y >= DESK_TOPBAR);
     free(d.pixels); d.pixels = calloc(1024*768,4); assert(d.pixels);
     struct desk_box restore = c->frame;
     /* Preserve a nonzero old origin: relayout must fit the new size at the
@@ -47,24 +47,24 @@ int main(void)
     desk_geometry_begin(&d,0,1);
     assert(!d.keyboard_geometry && d.drag == -1);
     desk_display_relayout(&d, 1024, 768);
-    assert(c->frame.x == 0 && c->frame.y == DESK_BAR && c->frame.w == 1024 && c->frame.h == 768-2*DESK_BAR);
+    assert(c->frame.x == 0 && c->frame.y == DESK_TOPBAR && c->frame.w == 1024 && c->frame.h == 768-DESK_BARS);
     desk_flush(&d,0);
     assert(!d.sh.wall_valid);
     (void)configuration_since(old_sent);
     assert(!desk_shell_wallpaper_update(&d) && d.sh.wall_w == 1024 && d.sh.wall_h == 768);
-    for (int i = 0; i < d.sh.icon_count; i++) assert(d.sh.icons[i].box.y + d.sh.icons[i].box.h <= 768 - DESK_BAR);
+    for (int i = 0; i < d.sh.icon_count; i++) assert(d.sh.icons[i].box.y + d.sh.icons[i].box.h <= 768 - DESK_TASKBAR_H);
     /* A depth-only change still configures the client; a smaller mode refits
      * the maximized frame without replacing its saved normal geometry. */
     uint32_t serial = c->resize_serial;
     old_sent = fake_sent;
     desk_display_relayout(&d,1024,768);
     assert(c->zoomed && c->resize_serial != serial);
-    assert(c->frame.x == 0 && c->frame.y == DESK_BAR && c->frame.w == 1024 && c->frame.h == 768-2*DESK_BAR);
+    assert(c->frame.x == 0 && c->frame.y == DESK_TOPBAR && c->frame.w == 1024 && c->frame.h == 768-DESK_BARS);
     desk_flush(&d,0);
     assert(desk_get32(configuration_since(old_sent)->data+12) == c->resize_serial);
     free(d.pixels); d.pixels = calloc(640*480,4); assert(d.pixels);
     desk_display_relayout(&d,640,480);
-    assert(c->zoomed && c->frame.x == 0 && c->frame.y == DESK_BAR && c->frame.w == 640 && c->frame.h == 480-2*DESK_BAR);
+    assert(c->zoomed && c->frame.x == 0 && c->frame.y == DESK_TOPBAR && c->frame.w == 640 && c->frame.h == 480-DESK_BARS);
     assert(!memcmp(&c->restore,&restore,sizeof(restore)));
     desk_flush(&d,0);
     desk_zoom(&d,0);
@@ -143,11 +143,13 @@ int main(void)
     desk_message(&m,DESK_SETTINGS,24); m.data[0] = DESK_SHELL_VERSION;
     desk_put32(m.data+8,DESK_SETTINGS_DISPLAY); desk_put32(m.data+12,0x111);
     assert(desk_parse(&m,1,NULL,&p) && p.values[0] == 0x111);
-    desk_put32(m.data+16,1); assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,60000); assert(desk_parse(&m,1,NULL,&p) && p.values[1]==60000);
+    desk_put32(m.data+16,300001); assert(!desk_parse(&m,1,NULL,&p));
     desk_put32(m.data+16,0); desk_put32(m.data+12,65536); assert(!desk_parse(&m,1,NULL,&p));
     desk_put32(m.data+8,DESK_SETTINGS_DISPLAY_PREVIEW);desk_put32(m.data+12,0x111);
     assert(desk_parse(&m,1,NULL,&p) && p.request==DESK_SETTINGS_DISPLAY_PREVIEW);
-    desk_put32(m.data+16,1);assert(!desk_parse(&m,1,NULL,&p));
+    desk_put32(m.data+16,75000);assert(desk_parse(&m,1,NULL,&p) && p.values[1]==75000);
+    desk_put32(m.data+16,300001);assert(!desk_parse(&m,1,NULL,&p));
     puts("PASS display IPC: Control Panel settings relay, bounded uint16 id and reserved values");
     /* Native request admission, completed frame classification and reply. */
     c->program=DESK_APP_CONTROL; c->pid=7; c->tx_count=0; d.display_set=mode_set;

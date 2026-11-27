@@ -1,0 +1,1121 @@
+# CiukiOS mail: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS mail\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/mail/mail_main.c apps/mail/mail_view.c
+msgid "Mail and News"
+msgstr "Posta e notizie"
+
+#: apps/mail/mail_main.c
+msgid "The mail folders could not be opened."
+msgstr "Impossibile aprire le cartelle della posta."
+
+#: apps/mail/mail_view.c
+msgid "Inbox"
+msgstr "Posta in arrivo"
+
+#: apps/mail/mail_view.c
+msgid "Outbox"
+msgstr "Posta in uscita"
+
+#: apps/mail/mail_view.c
+msgid "Sent Items"
+msgstr "Posta inviata"
+
+#: apps/mail/mail_view.c
+msgid "Deleted Items"
+msgstr "Posta eliminata"
+
+#: apps/mail/mail_view.c
+msgid "Drafts"
+msgstr "Bozze"
+
+#: apps/mail/mail_view.c
+msgid "The server rejected your user name or password."
+msgstr "Il server ha rifiutato il nome utente o la password."
+
+#: apps/mail/mail_view.c
+msgid "The server refused the connection. Check the server name and port in the account properties."
+msgstr "Il server ha rifiutato la connessione. Controllare il nome del server e la porta nelle proprietà dell'account."
+
+#: apps/mail/mail_view.c
+msgid "The server did not answer in time."
+msgstr "Il server non ha risposto in tempo."
+
+#: apps/mail/mail_view.c
+msgid "The server name could not be found."
+msgstr "Impossibile trovare il nome del server."
+
+#: apps/mail/mail_view.c
+msgid "The server does not offer the authentication or the secure connection this account requires."
+msgstr "Il server non offre l'autenticazione o la connessione protetta richiesta da questo account."
+
+#: apps/mail/mail_view.c
+msgid "A secure connection (SSL) to the server could not be established."
+msgstr "Impossibile stabilire una connessione protetta (SSL) con il server."
+
+#: apps/mail/mail_view.c
+msgid "The message has no recipients."
+msgstr "Il messaggio non ha destinatari."
+
+#: apps/mail/mail_view.c
+msgid "The connection was lost after the article was sent. It may have been posted; check the newsgroup before posting it again."
+msgstr "La connessione si è interrotta dopo l'invio dell'articolo. L'articolo potrebbe essere stato pubblicato: controllare il gruppo di discussione prima di pubblicarlo di nuovo."
+
+#: apps/mail/mail_view.c
+msgid "The operation was cancelled."
+msgstr "L'operazione è stata annullata."
+
+#: apps/mail/mail_view.c
+msgid "Local Folders"
+msgstr "Cartelle locali"
+
+#: apps/mail/mail_view.c
+msgid "To"
+msgstr "A"
+
+#: apps/mail/mail_view.c
+msgid "From"
+msgstr "Da"
+
+#: apps/mail/mail_view.c
+msgid "(no subject)"
+msgstr "(nessun oggetto)"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "%u message"
+msgid_plural "%u messages"
+msgstr[0] "%u messaggio"
+msgstr[1] "%u messaggi"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "From: %s   To: %s"
+msgstr "Da: %s   A: %s"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Subject: %s"
+msgstr "Oggetto: %s"
+
+#: apps/mail/mail_view.c
+msgid "Attachments: "
+msgstr "Allegati: "
+
+#: apps/mail/mail_view.c
+msgid "(unnamed)"
+msgstr "(senza nome)"
+
+#: apps/mail/mail_view.c
+msgid "Newsgroups:"
+msgstr "Gruppi:"
+
+#: apps/mail/mail_view.c
+msgid "To:"
+msgstr "A:"
+
+#: apps/mail/mail_view.c
+msgid "Attach: "
+msgstr "Allega: "
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "From: %s <%s> (%s)"
+msgstr "Da: %s <%s> (%s)"
+
+#: apps/mail/mail_view.c
+msgid "From: no account. Use Tools > Add Mail Account first."
+msgstr "Da: nessun account. Usare prima Strumenti > Aggiungi account di posta."
+
+#: apps/mail/mail_view.c
+msgid "Add a news account first (Tools > Add News Account)."
+msgstr "Aggiungere prima un account per le notizie (Strumenti > Aggiungi account notizie)."
+
+#: apps/mail/mail_view.c
+msgid "Add a mail account first (Tools > Add Mail Account)."
+msgstr "Aggiungere prima un account di posta (Strumenti > Aggiungi account di posta)."
+
+#: apps/mail/mail_view.c
+msgid "The group has too many members for one recipient field."
+msgstr "Il gruppo ha troppi membri per un campo destinatari."
+
+#: apps/mail/mail_view.c
+msgid "Some names could not be matched to an e-mail address in the Address Book. Type full addresses (name@example.com)."
+msgstr "Alcuni nomi non corrispondono a un indirizzo di posta elettronica della Rubrica. Digitare gli indirizzi completi (nome@esempio.it)."
+
+#: apps/mail/mail_view.c
+msgid "The message must have at least one recipient."
+msgstr "Il messaggio deve avere almeno un destinatario."
+
+#: apps/mail/mail_view.c
+msgid "Type the newsgroup to post to."
+msgstr "Digitare il gruppo di discussione in cui pubblicare."
+
+#: apps/mail/mail_view.c
+msgid "Another transfer is still running."
+msgstr "È ancora in corso un altro trasferimento."
+
+#: apps/mail/mail_view.c
+msgid "The network is not available."
+msgstr "La rete non è disponibile."
+
+#: apps/mail/mail_view.c
+msgid "Add a mail or news account first (Tools menu)."
+msgstr "Aggiungere prima un account di posta o notizie (menu Strumenti)."
+
+#: apps/mail/mail_view.c
+msgid "Automatic check skipped: a password is needed (Tools > Send and Receive)."
+msgstr "Controllo automatico saltato: serve una password (Strumenti > Invia e ricevi)."
+
+#: apps/mail/mail_view.c
+msgid "Sending and receiving..."
+msgstr "Invio e ricezione in corso..."
+
+#: apps/mail/mail_view.c
+msgid "Searching the directory service..."
+msgstr "Ricerca nel servizio di directory in corso..."
+
+#: apps/mail/mail_view.c
+msgid "Posting the article..."
+msgstr "Pubblicazione dell'articolo in corso..."
+
+#: apps/mail/mail_view.c
+msgid "Updating the folders on the IMAP server..."
+msgstr "Aggiornamento delle cartelle sul server IMAP..."
+
+#: apps/mail/mail_view.c
+msgid "Downloading from the news server..."
+msgstr "Download dal server delle notizie in corso..."
+
+#: apps/mail/mail_view.c
+msgid "Waiting for new IMAP mail stopped: the connection to the server failed."
+msgstr "Attesa di nuova posta IMAP interrotta: la connessione al server non è riuscita."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Waiting for new mail on %s stopped: the connection to the server failed."
+msgstr "Attesa di nuova posta su %s interrotta: la connessione al server non è riuscita."
+
+#: apps/mail/mail_view.c
+msgid "Ready"
+msgstr "Pronto"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "%u sent, %u received, %u news headers."
+msgstr "%u inviati, %u ricevuti, %u intestazioni di notizie."
+
+#: apps/mail/mail_view.c
+msgid "A message in the Outbox may already have been delivered: the connection was lost before the server confirmed it. It will not be sent again automatically; delete it or move it to Drafts and send it again."
+msgstr "Un messaggio della Posta in uscita potrebbe essere già stato recapitato: la connessione si è interrotta prima della conferma del server. Non verrà inviato di nuovo automaticamente; eliminarlo oppure spostarlo in Bozze e inviarlo di nuovo."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "%u newsgroup downloaded."
+msgid_plural "%u newsgroups downloaded."
+msgstr[0] "%u gruppo di discussione scaricato."
+msgstr[1] "%u gruppi di discussione scaricati."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "%u entry found."
+msgid_plural "%u entries found."
+msgstr[0] "%u voce trovata."
+msgstr[1] "%u voci trovate."
+
+#: apps/mail/mail_view.c
+msgid "Article posted."
+msgstr "Articolo pubblicato."
+
+#: apps/mail/mail_view.c
+msgid "The folder was changed on the IMAP server."
+msgstr "La cartella è stata modificata sul server IMAP."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Working: %u of %u..."
+msgstr "In corso: %u di %u..."
+
+#: apps/mail/mail_view.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Type the password for %s on %s."
+msgstr "Digitare la password di %s su %s."
+
+#: apps/mail/mail_view.c
+msgid "Logon"
+msgstr "Accesso"
+
+#: apps/mail/mail_view.c
+msgid "&Password:"
+msgstr "&Password:"
+
+#: apps/mail/mail_view.c
+msgid "Mail Account Properties"
+msgstr "Proprietà account di posta"
+
+#: apps/mail/mail_view.c
+msgid "News Account Properties"
+msgstr "Proprietà account notizie"
+
+#: apps/mail/mail_view.c
+msgid "Directory Service Properties"
+msgstr "Proprietà servizio di directory"
+
+#: apps/mail/mail_view.c
+msgid "Type the information your Internet service provider or administrator gave you."
+msgstr "Digitare le informazioni fornite dal provider di servizi Internet o dall'amministratore."
+
+#: apps/mail/mail_view.c
+msgid "&Account name:"
+msgstr "Nome &account:"
+
+#: apps/mail/mail_view.c
+msgid "&Incoming mail server:"
+msgstr "Server posta in &arrivo:"
+
+#: apps/mail/mail_view.c
+msgid "&News server (NNTP):"
+msgstr "Server &notizie (NNTP):"
+
+#: apps/mail/mail_view.c
+msgid "&Directory server (LDAP):"
+msgstr "Server &directory (LDAP):"
+
+#: apps/mail/mail_view.c
+msgid "&Port:"
+msgstr "&Porta:"
+
+#: apps/mail/mail_view.c
+msgid "Secure connection (&SSL)"
+msgstr "Connessione protetta (&SSL)"
+
+#: apps/mail/mail_view.c
+msgid "Search &base:"
+msgstr "&Base di ricerca:"
+
+#: apps/mail/mail_view.c
+msgid "&Display name:"
+msgstr "Nome &visualizzato:"
+
+#: apps/mail/mail_view.c
+msgid "&E-mail address:"
+msgstr "Indirizzo di posta &elettronica:"
+
+#: apps/mail/mail_view.c
+msgid "Account &user name:"
+msgstr "Nome &utente account:"
+
+#: apps/mail/mail_view.c
+msgid "&Outgoing mail (SMTP):"
+msgstr "Posta in &uscita (SMTP):"
+
+#: apps/mail/mail_view.c
+msgid "SMTP p&ort:"
+msgstr "P&orta SMTP:"
+
+#: apps/mail/mail_view.c
+msgid "Secure c&onnection (SSL)"
+msgstr "C&onnessione protetta (SSL)"
+
+#: apps/mail/mail_view.c
+msgid "&Leave a copy of messages on server"
+msgstr "&Lascia una copia dei messaggi sul server"
+
+#: apps/mail/mail_view.c
+msgid "My server &requires authentication"
+msgstr "Il server &richiede l'autenticazione"
+
+#: apps/mail/mail_view.c
+msgid "Log on using Secure Pass&word Authentication"
+msgstr "Accesso tramite autenticazione pass&word di protezione"
+
+#: apps/mail/mail_view.c
+msgid "This server &requires me to log on"
+msgstr "Il server &richiede l'accesso"
+
+#: apps/mail/mail_view.c
+msgid "Type a name, a server name without spaces and a port."
+msgstr "Digitare un nome, un nome di server senza spazi e una porta."
+
+#: apps/mail/mail_view.c
+msgid "No more directory services can be added."
+msgstr "Non è possibile aggiungere altri servizi di directory."
+
+#: apps/mail/mail_view.c
+msgid "The directory service could not be saved."
+msgstr "Impossibile salvare il servizio di directory."
+
+#: apps/mail/mail_view.c
+msgid "Fill in the account name, both servers, the ports and an e-mail address."
+msgstr "Specificare il nome dell'account, entrambi i server, le porte e un indirizzo di posta elettronica."
+
+#: apps/mail/mail_view.c
+msgid "Fill in the account name, the server and the port."
+msgstr "Specificare il nome dell'account, il server e la porta."
+
+#: apps/mail/mail_view.c
+msgid "No more accounts can be added."
+msgstr "Non è possibile aggiungere altri account."
+
+#: apps/mail/mail_view.c
+msgid "The account could not be saved."
+msgstr "Impossibile salvare l'account."
+
+#: apps/mail/mail_view.c
+msgid "Type a number of minutes from 1 to 480."
+msgstr "Digitare un numero di minuti da 1 a 480."
+
+#: apps/mail/mail_view.c
+msgid "The options could not be saved."
+msgstr "Impossibile salvare le opzioni."
+
+#: apps/mail/mail_view.c
+msgid "Options"
+msgstr "Opzioni"
+
+#: apps/mail/mail_view.c
+msgid "Sending and receiving messages"
+msgstr "Invio e ricezione dei messaggi"
+
+#: apps/mail/mail_view.c
+msgid "Check for new &messages every"
+msgstr "Controlla nuovi &messaggi ogni"
+
+#: apps/mail/mail_view.c
+msgid "minute(s)"
+msgstr "minuti"
+
+#: apps/mail/mail_view.c
+msgid "&Notify me at once of new mail on IMAP servers (IDLE)"
+msgstr "&Avvisa subito dei nuovi messaggi sui server IMAP (IDLE)"
+
+#: apps/mail/mail_view.c
+msgid "Wait for the transfer to finish."
+msgstr "Attendere la fine del trasferimento."
+
+#: apps/mail/mail_view.c
+msgid "Type a name. The contact must fit the Address Book (1 KB of extra details)."
+msgstr "Digitare un nome. Il contatto deve rientrare nella Rubrica (1 KB di dettagli aggiuntivi)."
+
+#: apps/mail/mail_view.c
+msgid "The contact was changed in another window. Close this dialog and open it again."
+msgstr "Il contatto è stato modificato in un'altra finestra. Chiudere questa finestra e riaprirla."
+
+#: apps/mail/mail_view.c
+msgid "The contact could not be saved."
+msgstr "Impossibile salvare il contatto."
+
+#: apps/mail/mail_view.c
+msgid "Contact Properties"
+msgstr "Proprietà contatto"
+
+#: apps/mail/mail_view.c
+msgid "New Contact"
+msgstr "Nuovo contatto"
+
+#: apps/mail/mail_view.c
+msgid "Name, e-mail addresses, telephones and notes:"
+msgstr "Nome, indirizzi di posta elettronica, telefoni e note:"
+
+#: apps/mail/mail_view.c
+msgid "&E-mail:"
+msgstr "Posta &elettronica:"
+
+#: apps/mail/mail_view.c
+msgid "&First name:"
+msgstr "&Nome:"
+
+#: apps/mail/mail_view.c
+msgid "&Last name:"
+msgstr "&Cognome:"
+
+#: apps/mail/mail_view.c
+msgid "&Nickname:"
+msgstr "Sopr&annome:"
+
+#: apps/mail/mail_view.c
+msgid "Other e-mail (;):"
+msgstr "Altri indirizzi (;):"
+
+#: apps/mail/mail_view.c
+msgid "&Company:"
+msgstr "&Società:"
+
+#: apps/mail/mail_view.c
+msgid "Job &title:"
+msgstr "&Qualifica:"
+
+#: apps/mail/mail_view.c
+msgid "&Business phone:"
+msgstr "Telefono &ufficio:"
+
+#: apps/mail/mail_view.c
+msgid "&Home phone:"
+msgstr "Telefono a&bitazione:"
+
+#: apps/mail/mail_view.c
+msgid "&Mobile:"
+msgstr "Cellula&re:"
+
+#: apps/mail/mail_view.c
+msgid "N&otes:"
+msgstr "N&ote:"
+
+#: apps/mail/mail_view.c
+msgid "Find Now"
+msgstr "Trova"
+
+#: apps/mail/mail_view.c
+msgid "Find People"
+msgstr "Trova persone"
+
+#: apps/mail/mail_view.c
+msgid "Search the Address Book or a directory service by name or e-mail."
+msgstr "Cercare nella Rubrica o in un servizio di directory per nome o indirizzo di posta elettronica."
+
+#: apps/mail/mail_view.c
+msgid "Address Book"
+msgstr "Rubrica"
+
+#: apps/mail/mail_view.c
+msgid "&Look in:"
+msgstr "&Cerca in:"
+
+#: apps/mail/mail_view.c
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/mail/mail_view.c
+msgid "&New Contact..."
+msgstr "&Nuovo contatto..."
+
+#: apps/mail/mail_view.c
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/mail/mail_view.c
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/mail/mail_view.c
+msgid "&Find People..."
+msgstr "&Trova persone..."
+
+#: apps/mail/mail_view.c
+msgid "&Import..."
+msgstr "&Importa..."
+
+#: apps/mail/mail_view.c
+msgid "E&xport..."
+msgstr "E&sporta..."
+
+#: apps/mail/mail_view.c
+msgid "&Send Mail"
+msgstr "&Invia messaggio"
+
+#: apps/mail/mail_view.c
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/mail/mail_view.c
+msgid "&Add to Address Book"
+msgstr "&Aggiungi alla Rubrica"
+
+#: apps/mail/mail_view.c
+msgid "&Subscribe"
+msgstr "&Sottoscrivi"
+
+#: apps/mail/mail_view.c
+msgid "&Unsubscribe"
+msgstr "&Annulla sottoscrizione"
+
+#: apps/mail/mail_view.c
+msgid "&Reset List"
+msgstr "&Reimposta elenco"
+
+#: apps/mail/mail_view.c
+msgid "&Go to"
+msgstr "&Vai a"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Newsgroups on %s (subscribed groups are marked)"
+msgstr "Gruppi di discussione su %s (i gruppi sottoscritti sono contrassegnati)"
+
+#: apps/mail/mail_view.c
+msgid "Newsgroup"
+msgstr "Gruppo di discussione"
+
+#: apps/mail/mail_view.c
+msgid "Subscribed"
+msgstr "Sottoscritto"
+
+#: apps/mail/mail_view.c
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/mail/mail_view.c
+msgid "No newsgroup list yet. Click Reset List to download it."
+msgstr "Nessun elenco dei gruppi. Fare clic su Reimposta elenco per scaricarlo."
+
+#: apps/mail/mail_view.c
+msgid "Find People results"
+msgstr "Risultati di Trova persone"
+
+#: apps/mail/mail_view.c
+msgid "Name"
+msgstr "Nome"
+
+#: apps/mail/mail_view.c
+msgid "E-mail Address"
+msgstr "Indirizzo di posta elettronica"
+
+#: apps/mail/mail_view.c
+msgid "Business Phone"
+msgstr "Telefono ufficio"
+
+#: apps/mail/mail_view.c
+msgid "Home Phone"
+msgstr "Telefono abitazione"
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "Group, %u member"
+msgid_plural "Group, %u members"
+msgstr[0] "Gruppo, %u membro"
+msgstr[1] "Gruppo, %u membri"
+
+#: apps/mail/mail_view.c
+msgid "No more groups can be added."
+msgstr "Impossibile aggiungere altri gruppi."
+
+#: apps/mail/mail_view.c
+msgid "Another group already has this name."
+msgstr "Esiste già un gruppo con questo nome."
+
+#: apps/mail/mail_view.c
+msgid "Type a group name without commas or semicolons."
+msgstr "Digitare un nome di gruppo senza virgole o punti e virgola."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "\"%s\" is not in the Address Book."
+msgstr "\"%s\" non è nella Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "A group can have at most 64 members."
+msgstr "Un gruppo può avere al massimo 64 membri."
+
+#: apps/mail/mail_view.c
+msgid "The group could not be saved."
+msgstr "Impossibile salvare il gruppo."
+
+#: apps/mail/mail_view.c
+msgid "Group Properties"
+msgstr "Proprietà gruppo"
+
+#: apps/mail/mail_view.c
+msgid "New Group"
+msgstr "Nuovo gruppo"
+
+#: apps/mail/mail_view.c
+msgid "Name the group and list its members, separated by commas."
+msgstr "Assegnare un nome al gruppo ed elencarne i membri, separati da virgole."
+
+#: apps/mail/mail_view.c
+msgid "&Group name:"
+msgstr "Nome del &gruppo:"
+
+#: apps/mail/mail_view.c
+msgid "&Members:"
+msgstr "&Membri:"
+
+#: apps/mail/mail_view.c
+msgid "Address Book files (*.wab;*.vcf;*.ldif;*.csv)"
+msgstr "File della Rubrica (*.wab;*.vcf;*.ldif;*.csv)"
+
+#: apps/mail/mail_view.c
+msgid "All Files (*.*)"
+msgstr "Tutti i file (*.*)"
+
+#: apps/mail/mail_view.c
+msgid "Export Address Book"
+msgstr "Esporta Rubrica"
+
+#: apps/mail/mail_view.c
+msgid "Import Address Book"
+msgstr "Importa Rubrica"
+
+#: apps/mail/mail_view.c
+msgid "The folder could not be listed."
+msgstr "Impossibile elencare il contenuto della cartella."
+
+#: apps/mail/mail_view.c
+msgid "The group could not be deleted."
+msgstr "Impossibile eliminare il gruppo."
+
+#: apps/mail/mail_view.c
+msgid "The contact could not be deleted."
+msgstr "Impossibile eliminare il contatto."
+
+#: apps/mail/mail_view.c
+msgid "Select a contact with an e-mail address."
+msgstr "Selezionare un contatto con un indirizzo di posta elettronica."
+
+#: apps/mail/mail_view.c
+msgid "The contact could not be added."
+msgstr "Impossibile aggiungere il contatto."
+
+#: apps/mail/mail_view.c
+msgid "Added to the Address Book."
+msgstr "Aggiunto alla Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "The Address Book already has this contact."
+msgstr "Il contatto è già presente nella Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "The sender could not be added to the Address Book."
+msgstr "Impossibile aggiungere il mittente alla Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "Sender added to the Address Book."
+msgstr "Mittente aggiunto alla Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "The Address Book already has this sender."
+msgstr "Il mittente è già presente nella Rubrica."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "%u attachment saved."
+msgid_plural "%u attachments saved."
+msgstr[0] "%u allegato salvato."
+msgstr[1] "%u allegati salvati."
+
+#: apps/mail/mail_view.c
+msgid "This type of file can contain a program and is not opened from mail. Use Save Attachments to keep it."
+msgstr "Questo tipo di file può contenere un programma e non viene aperto dalla posta. Per conservarlo usare Salva allegati."
+
+#: apps/mail/mail_view.c
+msgid "Opening the attachment..."
+msgstr "Apertura dell'allegato in corso..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "&New Message"
+msgstr "&Nuovo messaggio"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "New &Post"
+msgstr "Nuovo ar&ticolo"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "New &Folder..."
+msgstr "Nuova &cartella..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "Rena&me Folder..."
+msgstr "&Rinomina cartella..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "&Delete Folder"
+msgstr "Eli&mina cartella"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "&Open Attachment..."
+msgstr "Apri a&llegato..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "Save &Attachments..."
+msgstr "Salva &allegati..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "P&rint..."
+msgstr "Stam&pa..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "&Import Address Book..."
+msgstr "&Importa Rubrica..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "&Export Address Book..."
+msgstr "E&sporta Rubrica..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "Select &All"
+msgstr "Seleziona &tutto"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "Mark as &Read"
+msgstr "Segna come &letto"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "Mark as &Unread"
+msgstr "Segna come &da leggere"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-edit"
+msgid "Empty 'Deleted Items' Folder"
+msgstr "Svuota cartella 'Posta eliminata'"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-view"
+msgid "&Refresh"
+msgstr "&Aggiorna"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-view"
+msgid "&Stop"
+msgstr "&Interrompi"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "Send and Re&ceive"
+msgstr "Invia e &ricevi"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "Address &Book..."
+msgstr "R&ubrica..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "&Newsgroups..."
+msgstr "&Gruppi di discussione..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "Add &Mail Account..."
+msgstr "Aggiungi account di &posta..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "Add N&ews Account..."
+msgstr "Aggiungi account &notizie..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "Add &Directory Service..."
+msgstr "Aggiungi servizio di &directory..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "Account &Properties..."
+msgstr "Pr&oprietà account..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-tools"
+msgid "&Options..."
+msgstr "Op&zioni..."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "&New Message"
+msgstr "&Nuovo messaggio"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "&Reply to Sender"
+msgstr "&Rispondi al mittente"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Reply to &All"
+msgstr "Rispondi a &tutti"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Reply to &Group"
+msgstr "Rispondi al &gruppo"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "&Forward"
+msgstr "&Inoltra"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Add &Sender to Address Book"
+msgstr "Aggiungi &mittente alla Rubrica"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Rich Text (&HTML)"
+msgstr "Testo RTF (&HTML)"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-message"
+msgid "Plain &Text"
+msgstr "Testo norm&ale"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-help"
+msgid "&About Mail and News"
+msgstr "&Informazioni su Posta e notizie"
+
+#: apps/mail/mail_view.c
+msgid "From:"
+msgstr "Da:"
+
+#: apps/mail/mail_view.c
+msgid "Sent:"
+msgstr "Inviato:"
+
+#: apps/mail/mail_view.c
+msgid "Cc:"
+msgstr "Cc:"
+
+#: apps/mail/mail_view.c
+msgid "Subject:"
+msgstr "Oggetto:"
+
+#: apps/mail/mail_view.c
+msgid "Create Folder"
+msgstr "Crea cartella"
+
+#: apps/mail/mail_view.c
+msgid "Folder name on the IMAP server:"
+msgstr "Nome della cartella sul server IMAP:"
+
+#: apps/mail/mail_view.c
+msgid "Folder name:"
+msgstr "Nome cartella:"
+
+#: apps/mail/mail_view.c
+msgid "Rename Folder"
+msgstr "Rinomina cartella"
+
+#: apps/mail/mail_view.c
+msgid "New name:"
+msgstr "Nuovo nome:"
+
+#: apps/mail/mail_view.c
+msgid "Only an empty folder you created can be deleted."
+msgstr "È possibile eliminare solo una cartella vuota creata dall'utente."
+
+#: apps/mail/mail_view.c
+msgid "Save Attachments"
+msgstr "Salva allegati"
+
+#: apps/mail/mail_view.c
+msgid "Choose the folder for the attachments. Existing files are kept."
+msgstr "Scegliere la cartella per gli allegati. I file esistenti vengono mantenuti."
+
+#: apps/mail/mail_view.c
+msgid "The message could not be prepared for printing."
+msgstr "Impossibile preparare il messaggio per la stampa."
+
+#: apps/mail/mail_view.c
+msgid "POP3, IMAP, SMTP with SSL, NNTP newsgroups,\nAddress Book and LDAP directories. Code: MIT."
+msgstr "POP3, IMAP, SMTP con SSL, newsgroup NNTP,\nRubrica e directory LDAP. Codice: MIT."
+
+#: apps/mail/mail_view.c
+msgid "CiukiOS Mail and News - Classic computing, one woof at a time.\nPOP3, IMAP and SMTP mail with SSL, NNTP newsgroups, the Windows Address Book\nand LDAP directory services. Code: MIT."
+msgstr "CiukiOS Posta e news - Classic computing, one woof at a time.\nPosta POP3, IMAP e SMTP con SSL, newsgroup NNTP, la Rubrica di Windows\ne i servizi di directory LDAP. Codice: MIT."
+
+#: apps/mail/mail_view.c
+msgid "Some names are not in the Address Book."
+msgstr "Alcuni nomi non sono presenti nella Rubrica."
+
+#: apps/mail/mail_view.c
+msgid "A message can carry at most 16 attachments."
+msgstr "Un messaggio può contenere al massimo 16 allegati."
+
+#: apps/mail/mail_view.c
+msgid "Insert Attachment"
+msgstr "Inserisci allegato"
+
+#: apps/mail/mail_view.c
+msgid "The folder could not be created. Use a name without / or \\."
+msgstr "Impossibile creare la cartella. Usare un nome senza / o \\."
+
+#: apps/mail/mail_view.c
+msgid "The file is not a Windows Address Book (.wab), vCard, LDIF or comma-separated file."
+msgstr "Il file non è una Rubrica di Windows (.wab), un vCard, un file LDIF o un file con valori separati da virgole."
+
+#: apps/mail/mail_view.c
+#, c-format
+msgid "%d contacts and groups imported, %u skipped (already present or not contacts)."
+msgstr "%d contatti e gruppi importati, %u ignorati (già presenti o non contatti)."
+
+#: apps/mail/mail_view.c
+msgid "Address Book exported."
+msgstr "Rubrica esportata."
+
+#: apps/mail/mail_view.c
+msgid "The browser could not be started."
+msgstr "Impossibile avviare il browser."
+
+#: apps/mail/mail_view.c
+msgid "This kind of link cannot be opened from a message."
+msgstr "Questo tipo di collegamento non può essere aperto da un messaggio."
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-bar"
+msgid "&Tools"
+msgstr "&Strumenti"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-bar"
+msgid "&Message"
+msgstr "M&essaggio"
+
+#: apps/mail/mail_view.c
+msgctxt "menu:mail-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/mail/mail_view.c
+msgid "New Mail"
+msgstr "Nuovo"
+
+#: apps/mail/mail_view.c
+msgid "Reply"
+msgstr "Rispondi"
+
+#: apps/mail/mail_view.c
+msgid "Reply All"
+msgstr "Risp. a tutti"
+
+#: apps/mail/mail_view.c
+msgid "Forward"
+msgstr "Inoltra"
+
+#: apps/mail/mail_view.c
+msgid "Delete"
+msgstr "Elimina"
+
+#: apps/mail/mail_view.c
+msgid "Send/Recv"
+msgstr "Invia/Ricevi"
+
+#: apps/mail/mail_view.c
+msgid "Addresses"
+msgstr "Indirizzi"
+
+#: apps/mail/mail_view.c
+msgid "Subject"
+msgstr "Oggetto"
+
+#: apps/mail/mail_view.c
+msgid "Received"
+msgstr "Ricevuto"
+
+#: apps/mail/mail_view.c
+msgid "Pictures were blocked to protect your privacy. Click to download."
+msgstr "Immagini bloccate per la privacy. Fare clic per scaricarle."
+
+#: apps/mail/mail_view.c
+msgid "&Send"
+msgstr "&Invia"
+
+#: apps/mail/mail_view.c
+msgid "Save &Draft"
+msgstr "Salva &bozza"
+
+#: apps/mail/mail_view.c
+msgid "&Attach..."
+msgstr "&Allega..."
+
+#: apps/mail/mail_view.c
+msgid "Check &Names"
+msgstr "Controlla &nomi"
+
+#: apps/mail/mail_view.c
+msgid "Bcc:"
+msgstr "Ccn:"
+
+#: apps/mail/mail_view.c
+msgid "New &Group..."
+msgstr "Nuovo &gruppo..."
+
+#: apps/mail/mail_view.c
+msgid "A signed-in user profile is required for mail and news."
+msgstr "Per la posta e le notizie è necessario un profilo utente connesso."
+
+#: apps/mail/secure.c
+msgid "There is not enough memory for a secure connection."
+msgstr "Memoria insufficiente per una connessione protetta."
+
+#: apps/mail/secure.c
+msgid "Secure connections need a correct system date and time (2026 or later). Set the clock in Control Panel > Date/Time."
+msgstr "Le connessioni protette richiedono data e ora di sistema corrette (2026 o successive). Impostare l'orologio in Pannello di controllo > Data/Ora."
+
+#: apps/mail/secure.c
+msgid "Secure connections are not available yet: the system has no random data. Try again in a minute."
+msgstr "Le connessioni protette non sono ancora disponibili: il sistema non dispone di dati casuali. Riprovare tra un minuto."
+
+#: apps/mail/secure.c
+msgid "The server's certificate is not issued for this server name. Secure connections need the server's name, not its numeric address."
+msgstr "Il certificato del server non è rilasciato per questo nome di server. Le connessioni protette richiedono il nome del server, non il suo indirizzo numerico."
+
+#: apps/mail/secure.c
+msgid "The server's certificate is not trusted. Install its root certificate in Internet Properties > Content > Certificates."
+msgstr "Il certificato del server non è attendibile. Installarne il certificato radice in Proprietà Internet > Contenuto > Certificati."
+
+#: apps/mail/secure.c
+msgid "The server's certificate has expired or is not yet valid."
+msgstr "Il certificato del server è scaduto o non è ancora valido."
+
+#: apps/mail/secure.c
+msgid "The server does not support TLS 1.2 with a cipher this computer offers."
+msgstr "Il server non supporta TLS 1.2 con una cifratura offerta da questo computer."
+
+#: apps/mail/secure.c
+msgid "The secure connection was closed by the server."
+msgstr "La connessione protetta è stata chiusa dal server."

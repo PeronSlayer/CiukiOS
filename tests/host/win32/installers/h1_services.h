@@ -5,6 +5,9 @@
 int h1_installer_init(const char *);
 int h1_installer_kernel(void *,uint32_t,int32_t *);
 uint32_t h1_installer_server(const void *,uint32_t,void *,uint32_t,uint32_t *);
+uint32_t h1_installer_hive(const uint32_t files[2],const void *,uint32_t,void *,uint32_t,uint32_t *); /* fx-xf5 round 3: kind 8 */
+int32_t h1_installer_clip(const void *,uint32_t,void *,uint32_t,uint32_t *);   /* fx-bc-w32q: desktop clipboard */
+int32_t h1_installer_rpc(uint32_t,const void *,uint32_t,void *,uint32_t,uint32_t *); /* fx-inst-ikernel: kind-6 pipe calls */
 void h1_installer_parameters(const char *);
 void h1_installer_providers(const struct w32_builtin *,uint32_t);
 /* f7 game mode (h1_game.c): desktop, surfaces, display, message queue. */

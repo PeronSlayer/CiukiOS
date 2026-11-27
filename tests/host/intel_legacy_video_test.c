@@ -9,6 +9,8 @@
 #include "../../src/kernel/drivers/video/i740/driver.h"
 #include <ciuki/swdib.h>
 #include "../../src/kernel/fs/vfs.h"
+#include "../../src/kernel/drivers/video/intel2d/module.c"   /* fx-kmod K2: INTEL.CKM's records (the i915 drivers are display_driver_stubs.c's) */
+#include "kmod_family_fixture.h"
 
 #define APERTURE 0xe0000000u
 #define MMIO 0xf0000000u
@@ -33,8 +35,10 @@ static struct {
     uint32_t last[12], fifo[12];
     unsigned count, packets, reads, writes, drains, index_writes, pauses;
     unsigned palette_read, palette_write;
-    uint64_t now;
+    uint64_t now, release_at;
+    unsigned step;
     bool newer, frozen, stall, dead, corrupt, hide_fail, readback_fail, stall_after;
+    unsigned st01_reads, st01_flip; /* fx-deskaccel: retrace model */
 } model;
 static uint8_t reference[32*32*4];
 static struct resource resources[64];
@@ -104,6 +108,10 @@ static uint32_t read_reg(void *ctx, unsigned bits, uint32_t reg)
     (void)ctx; model.reads++;
     if (model.dead) return bits==8 ? 255 : bits==16 ? 65535 : UINT32_MAX;
     if (reg==0x3c9) { assert(model.palette_read<6); return model.palette[model.palette_read++]; }
+    if (reg==0x3da || reg==0x3ba) {
+        model.st01_reads++;
+        if (model.st01_flip) return model.st01_reads>=model.st01_flip && model.st01_reads<model.st01_flip*2 ? 0 : 0x08;
+    }
     if (model.stall) {
         if (model.newer && reg==0x2090) return 0;
         if (!model.newer && reg==0x40010) return 0x80000000;
@@ -158,7 +166,11 @@ static void write_index(void *ctx, uint16_t port, uint8_t index, uint8_t value)
     model.xrx[index]=value;
 }
 static uint64_t now(void *ctx)
-{ (void)ctx; if (!model.frozen) model.now+=25; return model.now; }
+{
+    (void)ctx; if (!model.frozen) model.now+=model.step ? model.step : 25;
+    if (model.release_at && model.now>=model.release_at) { model.stall=false; model.release_at=0; }
+    return model.now;
+}
 static void drain(void *ctx) { (void)ctx; model.drains++; }
 static struct video_io fake_io(void)
 { return (struct video_io){&model,read_reg,write_reg,read_index,write_index,now,drain}; }
@@ -193,7 +205,9 @@ int registry_release(int h, gen_t g)
 { assert(registry_valid(h,g)); resources[h].state=RS_RELEASED; releases++; return 0; }
 int registry_quarantine(int h, gen_t g)
 { assert(registry_valid(h,g)); resources[h].state=RS_QUARANTINED; return 0; }
-void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes); return (void *)(uintptr_t)1; }
+static unsigned window_reserves, window_releases;
+void *vmm_reserve_mmio(uint32_t bytes) { assert(bytes); window_reserves++; return (void *)(uintptr_t)1; }
+void vmm_release_mmio(void *window, uint32_t bytes) { assert(window && bytes); window_releases++; }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     assert(window && capacity==bytes); maps++;
@@ -386,7 +400,15 @@ static void timeout_tests(bool newer, const char *kind)
     const struct accel_ops *ops=&s->ops;
     ops->set_pause(s,pause_wait,&model);
     if (!strcmp(kind,"dead")) model.dead=true;
-    else if (!strcmp(kind,"cursor-fault")) {
+    else if (!strcmp(kind,"slow")) {
+        /* fx-t26: a 1 us clock per poll and an engine that finishes after
+         * 6 ms, more than 4096 unpaced polls but inside the 20 ms deadline. */
+        model.step=1; model.stall=true; model.release_at=model.now+6000;
+        uint64_t started=model.now;
+        assert(!ops->sync(s) && !s->quarantined && ops->cpu_ready(s) && ops->capabilities(s));
+        assert(model.now-started>=6000 && model.now-started<VIDEO_WAIT_US && model.reads>VIDEO_WAIT_POLLS);
+        model.step=0; return;
+    } else if (!strcmp(kind,"cursor-fault")) {
         struct accel_cursor c={0}; assert(!ops->cursor_set(s,&c)); assert(!ops->cursor_show(s,true));
         model.hide_fail=true;
         assert(ops->cursor_show(s,false)==-EIO && s->quarantined && !ops->cpu_ready(s));
@@ -498,9 +520,10 @@ static void production_tests(bool newer, const char *kind)
         assert(!guard->stop(guard->ctx) && releases==claims && revokes==maps);
         assert(marker_size && !truncates); return;
     }
-    if ((strstr(kind,"refusal") && strcmp(kind,"restore-refusal")) || !strcmp(kind,"comparison")) {
+    /* fx-3dgate / driver rule 1: a pixel-comparison difference from the software
+     * model is a diagnostic and never refuses the engine ("comparison" below). */
+    if (strstr(kind,"refusal") && strcmp(kind,"restore-refusal")) {
         assert(!ops);
-        if (!strcmp(kind,"comparison")) { struct ciuki_accel_info info; d->snapshot(&info); assert(info.quarantined); }
         assert(!d->attempt_failed(&volume_vfs) && marker_size && !truncates);
         const struct accel_ops *guard=d->fallback(); assert(!guard || guard->cpu_ready(guard->ctx));
         assert(releases==claims-(claim_fail_at ? 1 : 0)); return;
@@ -591,15 +614,83 @@ static void nomination_tests(bool newer)
     assert(!model.reads && !model.writes && !claims);
     setup(newer,32); assert(!d->eligible(&live));
 }
+/* fx-deskaccel: the i810 DDX's retrace wait (xf86-video-intel 2.21.15
+ * legacy/i810/i810_dga.c) as accel_ops.wait_vblank. */
+static void vblank_tests(void)
+{
+    static struct i810_engine a;
+    static struct i740_engine b;
+    setup(true,16); make_core(true,&a,&b);
+    struct video_native *s=&a.native;
+    assert(s->ops.wait_vblank);
+    unsigned writes=model.writes;
+    put(8,0x3cc,0x01); model.st01_flip=3; model.st01_reads=0;   /* colour base: 0x3DA */
+    assert(!s->ops.wait_vblank(s) && model.st01_reads==6 && model.writes==writes);
+    put(8,0x3cc,0x00); model.st01_reads=0;                      /* monochrome base: 0x3BA */
+    assert(!s->ops.wait_vblank(s) && model.st01_reads==6);
+    model.st01_flip=0; model.st01_reads=0; model.step=1000;    /* never leaves retrace: time bound */
+    s->pause=pause_wait; s->pause_arg=&model; model.pauses=0;
+    assert(!s->ops.wait_vblank(s) && model.pauses && s->ready && !s->quarantined);
+    assert(model.now>=80000u);
+    model.dead=true;                                            /* lost register window */
+    assert(s->ops.wait_vblank(s)==-EIO && s->quarantined);
+    assert(s->ops.wait_vblank(s)==-EOPNOTSUPP);
+    model.dead=false;
+}
+/* fx-kmod K2: INTEL.CKM (i740, i810, the two i915 providers). Stop releases every claim, alias and,
+ * since K2, every kernel MMIO window (native.c video_release); the exit gives back the engine record
+ * engine_bind took for this load (and the i810 3D state, i8103d_module_release). The stub is
+ * nominated from the manifest alone, the fake load binds the real provider, start works on the model,
+ * the unload query refuses while a full screen is up, stop leaves no claim, mapping or window, the
+ * exit keeps the record while an access is held and gives it back once after the stop (the unbound
+ * driver then reports its template), and a reload binds and starts again. */
+/* fx-kmod K2: INTEL.CKM's exit joins the i810 3D worker first (i8103d_owner.c, not in this model). */
+static unsigned joins3d;
+int i8103d_probe_join(void) { joins3d++; return 0; }
+static const struct kfam_meta metas[]={KFAM_META(i740_driver),KFAM_META(i810_driver),
+    KFAM_META(intel2d_gen2_driver),KFAM_META(intel2d_gen3_driver)};
+static void module_tests(bool newer)
+{
+    /* The i740 donor remains a regression fixture; its replacement DDX
+     * owner has its own production module gate in test_i740_ddx.py. */
+    kfam_declarations(&ckm_module,1,&metas[1]);
+    assert(ckm_module.exit && !ckm_module.init && ckm_module.provider_count==4);
+    display_driver_unbind(); setup(newer,24); window_reserves=window_releases=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&live);
+    assert(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !strcmp(stub->id,newer ? "i810" : "i740"));
+    assert(display_driver_stub_provider(stub)==(newer ? 1 : 0) && !kfam_enters && !model.reads && !model.writes && !claims);
+    const struct display_driver *d=bind_driver(newer);
+    assert(!d->attempt_begin(&volume_vfs));
+    const struct accel_ops *ops=d->start(&live,NULL);
+    assert(ops && claims && maps && window_reserves==maps && !window_releases);
+    kfam_fullscreen=1; assert(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; assert(!kfam_query());
+    bool ready,used; const char *why;
+    unsigned joins_before=joins3d;
+    ckm_module.exit(); assert(joins3d==joins_before+1);                               /* live: the record stays */
+    assert(d->summary(&ready,&used,&why) && strcmp(why,"pending"));
+    assert(!d->attempt_end(&volume_vfs) && !ops->stop(ops->ctx));
+    assert(releases==claims && revokes==maps && window_releases==window_reserves);   /* stop leaves nothing */
+    ckm_module.exit();                                                                 /* the record goes back */
+    assert(d->summary(&ready,&used,&why) && !ready && !strcmp(why,"pending"));       /* unbound: the template */
+    ckm_module.exit();                                                                 /* nothing left to give back */
+    display_driver_unbind(); assert(!display_driver_bound());
+    assert(bind_driver(newer)==d && kfam_enters==kfam_leaves);                         /* reload: the stub commits again */
+    assert(!d->attempt_begin(&volume_vfs) && (ops=d->start(&live,NULL)));             /* a fresh record, started */
+    assert(!d->attempt_end(&volume_vfs) && !ops->stop(ops->ctx)); ckm_module.exit();
+}
 int main(int argc, char **argv)
 {
+    kfam_load(&ckm_module,metas,4,NULL,0);
     assert(argc==3); bool newer=!strcmp(argv[1],"i810"); const char *test=argv[2];
-    if (!strcmp(test,"core")) core_tests(newer);
+    if (!strcmp(test,"module")) module_tests(newer);
+    else if (!strcmp(test,"core")) core_tests(newer);
+    else if (!strcmp(test,"vblank")) { assert(newer); vblank_tests(); }
     else if (!strcmp(test,"nomination")) nomination_tests(newer);
     else if (!strcmp(test,"reservation")) reservation_tests();
     else if (strstr(test,"marker")) marker_tests(newer,test);
     else if (!strcmp(test,"timeout") || !strcmp(test,"frozen") || !strcmp(test,"cancel") ||
-        !strcmp(test,"dead") || !strcmp(test,"submitted") || !strcmp(test,"cursor-fault")) timeout_tests(newer,test);
+        !strcmp(test,"dead") || !strcmp(test,"submitted") || !strcmp(test,"cursor-fault") ||
+        !strcmp(test,"slow")) timeout_tests(newer,test);
     else production_tests(newer,test);
     printf("%s %s PASS\n",argv[1],test); return 0;
 }

@@ -30,6 +30,14 @@ ACPI_STATUS fw_ec_add(ACPI_HANDLE);
 ACPI_STATUS fw_ec_enable(void);
 void fw_ec_poll(void);
 void fw_ec_reset(void);
+/* fx-powerdisp: ACPI video backlight (video.c). */
+void fw_video_reset(void);
+void fw_video_add(ACPI_HANDLE);
+void fw_video_start(void);
+bool fw_video_notify(ACPI_HANDLE, UINT32);
+void fw_video_poll(void);
+void fw_video_resume(void);
+void fw_video_stop(void);
 bool fw_ec_ready(void);
 bool fw_ec_idle(void);
 bool fw_ec_faulted(void);
@@ -47,11 +55,19 @@ void fw_pm_blocks_capture(void);
 void fw_s5_hint_capture(void);
 int acpi_s5_hint(uint8_t *typa, uint8_t *typb);
 bool acpi_power_can_off(void);
+bool acpi_power_can_standby(void);
+bool acpi_power_standby_deep(void);
+bool acpi_power_can_hibernate(void);
+int acpi_power_hibernate_owned(void);
+int acpi_power_standby_owned(void);
 int acpi_power_off_owned(void);
 int acpi_power_snapshot(struct ciuki_power_status *);
 void fw_power_publish(void);
 void fw_queue_drain(unsigned);
 ACPI_STATUS fw_inventory_power_run(const struct fw_ops *, uint32_t);
+/* fx-bootmap: a zeroed NORMAL page run for the inventory records, kept for
+ * the boot (acpi/platform.c, <ciuki/kpages.h>); NULL when unavailable. */
+void *fw_inventory_storage(size_t bytes);
 /* Called by inventory while its handles are still live. */
 ACPI_STATUS fw_power_collect(ACPI_HANDLE, uint32_t, uint32_t, bool, bool);
 #endif

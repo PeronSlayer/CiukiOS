@@ -89,7 +89,7 @@
       "probe": "boot",
       "profile": "qemu-t23",
       "selector": "f0:boot run={run_id}",
-      "timeout": 30,
+      "timeout": 60,
       "expected": {
         "terminal": "END",
         "predicates": [

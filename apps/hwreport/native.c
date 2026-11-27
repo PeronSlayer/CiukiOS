@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "native.h"
+#include "l10n.h"
 #include <ciuki/devices.h>
 #include <ciuki/display.h>
 #include <ciuki/media.h>
@@ -12,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../../sdk/private/machine_folders.h" /* fx-folderids */
 
 static char *names(const char *path)
 {
@@ -27,12 +29,10 @@ static char *names(const char *path)
     }
     fclose(f); return out;
 }
-static int device_name(void *ctx,unsigned bus,unsigned vendor,unsigned device,char *out,size_t cap)
+/* One entry by its exact quoted key: the closing quote keeps "vvvv:dddd" from matching inside a
+ * subsystem key "vvvv:dddd:ssss:SSSS" (fx-areafix2). */
+static int lookup(const char *db,const char *key,char *out,size_t cap)
 {
-    struct hr_native *n=ctx;
-    const char *db=bus==CIUKI_BUS_USB ? n->usb_names : n->pci_names;
-    if (!db || !cap) return -ENOENT;
-    char key[16]; snprintf(key,sizeof(key),"\"%04x:%04x\"",vendor,device);
     const char *p=strstr(db,key); if (!p) return -ENOENT;
     p+=strlen(key); while (*p==' ' || *p==':') p++;
     if (*p++!='"') return -EINVAL;
@@ -40,6 +40,21 @@ static int device_name(void *ctx,unsigned bus,unsigned vendor,unsigned device,ch
     while (p[i] && p[i]!='"' && i+1<cap) { out[i]=p[i]; i++; }
     if (p[i]!='"') return -EINVAL;
     out[i]=0; return 0;
+}
+/* Windows names a device by its most specific matching hardware ID: a PCI subsystem entry when both
+ * subsystem ids match, else the vendor:device entry. */
+static int device_name(void *ctx,unsigned bus,unsigned vendor,unsigned device,unsigned sub_vendor,unsigned sub_device,char *out,size_t cap)
+{
+    struct hr_native *n=ctx;
+    const char *db=bus==CIUKI_BUS_USB ? n->usb_names : n->pci_names;
+    if (!db || !cap) return -ENOENT;
+    char key[32];
+    if (bus!=CIUKI_BUS_USB && (sub_vendor || sub_device)) {
+        snprintf(key,sizeof(key),"\"%04x:%04x:%04x:%04x\"",vendor&0xffffu,device&0xffffu,sub_vendor&0xffffu,sub_device&0xffffu);
+        if (!lookup(db,key,out,cap)) return 0;
+    }
+    snprintf(key,sizeof(key),"\"%04x:%04x\"",vendor&0xffffu,device&0xffffu);
+    return lookup(db,key,out,cap);
 }
 static int firmware(void *ctx,struct ciuki_firmware_page *p)
 { (void)ctx; return ciuki_firmware_inventory(p) ? -errno : 0; }
@@ -66,7 +81,8 @@ static int source_open(struct log_source *s,const char *name,const char *path)
     size_t got=0; uint32_t total=0; char probe;
     if (!ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE,name,0,&probe,0,&got,&total)) { s->size=total; return 0; }
     if (errno!=ENOSYS && errno!=ENODEV) return -errno;
-    s->name=NULL; s->fd=open(path,O_RDONLY|O_CLOEXEC); if (s->fd<0) return -errno;
+    char spelled[96]; /* fx-folderids: the LOGS folder of this session */
+    s->name=NULL; s->fd=open(ciuki_logs_path(path,spelled,sizeof(spelled)),O_RDONLY|O_CLOEXEC); if (s->fd<0) return -errno;
     struct stat st; int e=0;
     if (fstat(s->fd,&st)) e=-errno;
     else if (st.st_size<0 || (uint64_t)st.st_size>UINT32_MAX) e=-EIO;
@@ -165,12 +181,17 @@ static void drives(struct hr_native *n)
 void hr_native_collect(struct hr_native *n)
 {
     struct hr_source *s=&n->source; s->ctx=n; s->firmware=firmware; s->device_name=device_name;
-    n->devices=(struct ciuki_devices_info){.version=1,.size=sizeof(n->devices)};
+    n->devices=(struct ciuki_devices_info){.version=CIUKI_DEVICES_VERSION,.size=sizeof(n->devices)};   /* fx-aboutui: was a literal 1, refused by the kernel since version 2 */
     if (!ciuki_devices(&n->devices)) s->devices=&n->devices;
     n->hardware=(struct ciuki_hardware_info){.version=CIUKI_HARDWARE_VERSION,.size=sizeof(n->hardware)};
     if (!ciuki_hardware_inventory(&n->hardware)) s->hardware=&n->hardware;
-    n->display=(struct ciuki_display_info){.version=1,.size=sizeof(n->display)};
+    n->display=(struct ciuki_display_info){.version=CIUKI_DISPLAY_VERSION,.size=sizeof(n->display)};
     if (!ciuki_display_query(&n->display)) s->display=&n->display;
+    /* fx-hwevidence: EDID/panel summary for the machine-readable manifest
+     * (same read-only query as Control Panel > Display); never required. */
+    n->monitor=(struct ciuki_monitor_info){.version=CIUKI_MONITOR_VERSION,.size=sizeof(n->monitor)};
+    if (!ciuki_display_monitor(&n->monitor) && n->monitor.version==CIUKI_MONITOR_VERSION &&
+        n->monitor.size==sizeof(n->monitor)) s->monitor=&n->monitor;
     int fd=open("/dev/net",O_RDONLY|O_CLOEXEC);
     if (fd>=0) {
         n->network=(struct ciuki_net_state){.version=CIUKI_NET_VERSION,.size=sizeof(n->network)};
@@ -194,7 +215,8 @@ static int lines_open(struct log_lines *l,const char *name,const char *path)
     size_t got=0; uint32_t total=0; char probe;
     if (!ciuki_system_log_read(CIUKI_SYSTEM_LOG_MACHINE,name,0,&probe,0,&got,&total)) { l->src.name=name; l->src.size=total; return 0; }
     if (errno!=ENOSYS && errno!=ENODEV) return -errno;
-    l->f=fopen(path,"rb"); return l->f ? 0 : -errno;
+    char spelled[96]; /* fx-folderids */
+    l->f=fopen(ciuki_logs_path(path,spelled,sizeof(spelled)),"rb"); return l->f ? 0 : -errno;
 }
 static char *lines_next(struct log_lines *l,char *line,size_t cap,int *error)
 {
@@ -226,7 +248,7 @@ int hr_native_prepare_logs(struct hr_native *n)
     for (unsigned i=0;i<3 && !e;i++) {
         int opened=lines_open(l,names[i],paths[i]);
         if (opened && (i==0 || opened!=-ENOENT)) { e=opened; break; }
-        int bytes=snprintf(text+used,HR_FULL_LOG_MAX-used,"\n[%s - full privacy-filtered log]\n%s\n",names[i],opened ? "Not present" : "");
+        int bytes=snprintf(text+used,HR_FULL_LOG_MAX-used,"\n[%s - full privacy-filtered log]\n%s\n",names[i],opened ? _("Not present") : "");
         if (bytes<0 || (size_t)bytes>=HR_FULL_LOG_MAX-used) { if (!opened) (void)lines_close(l); e=-EFBIG; break; }
         used+=(size_t)bytes;
         if (opened) continue;

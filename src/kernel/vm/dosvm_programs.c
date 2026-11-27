@@ -1,5 +1,8 @@
-/* Native management of the fixed bundled-game directories. The FAT bytes are
- * modified only through the outer VFS C: write gate, never a VM's private COW.
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kpages.h>
+/* Native management of the fixed bundled-game directories. fx-accuninst G10:
+ * the unified base is only read; removal is the GONE<n>.FLG record that each
+ * DOS view applies through its own journal (dosvm_titles.c).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
@@ -12,15 +15,40 @@
 int dosvm_game_remove_reserve(unsigned);
 void dosvm_game_remove_release(unsigned);
 #define GAME_SECTORS 262144u
-/* fx-4b: removal is the kernel's only writer of UNIFIED.IMG. It stops a
- * background verification that holds the image open, deletes the verified
- * stamp before the first destructive write and re-arms verification. */
-extern void dosvm_image_hold(void) __attribute__((weak));
-extern void dosvm_image_release(void) __attribute__((weak));
-#define IMAGE_STAMP "C:\\SYSTEM\\DOS\\UNIFIED.VFY"
 void dosvm_game_digest_invalidate(void);
+/* fx-accuninst G10: the machine-wide record of a removed bundled title,
+ * C:\\SYSTEM\\DOS\\GONE<n>.FLG "first=<cluster>\\n": the first cluster the
+ * unified base gives the title's directory (dosvm_titles.c applies it). */
+int dosvm_titles_gone_write(struct vfs_table *t,unsigned game,uint32_t first)
+{
+    char path[48],text[32];
+    ksnprintf(path,sizeof(path),"C:\\SYSTEM\\DOS\\GONE%u.FLG",game);
+    int n=ksnprintf(text,sizeof(text),"first=%u\n",first);
+    int fd=vfs_open(t,path,VFS_WRITE|VFS_CREATE|VFS_TRUNCATE,VFS_DENY_ALL,0);
+    if (fd<0) return fd;
+    size_t done=0; int e=vfs_write(t,fd,text,(size_t)n,&done);
+    if (!e && done!=(size_t)n) e=-FS_EIO;
+    if (!e) e=vfs_commit(t,fd);
+    int c=vfs_close(t,fd); return e ? e : c;
+}
+/* 1 removed (first cluster returned), 0 not removed, negative error. */
+int dosvm_titles_gone_read(struct vfs_table *t,unsigned game,uint32_t *first)
+{
+    char path[48],text[32]={0};
+    ksnprintf(path,sizeof(path),"C:\\SYSTEM\\DOS\\GONE%u.FLG",game);
+    int fd=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);
+    if (fd==-FS_ENOENT) return 0;
+    if (fd<0) return fd;
+    size_t got=0; int e=vfs_read(t,fd,text,sizeof(text)-1,&got);
+    int c=vfs_close(t,fd); if (!e) e=c;
+    if (e) return e;
+    uint32_t value=0; const char *p=text;
+    if (got<7 || memcmp(p,"first=",6)) return -FS_EIO;
+    for (p+=6;*p>='0' && *p<='9';p++) value=value*10u+(uint32_t)(*p-'0');
+    *first=value; return 1;
+}
 /* One serialized owner-side mount, not one resident cache per operation. */
-static struct {
+struct program_buffers {
     struct vfs_table table;
     struct fat_volume fat;
     struct blkdev device;
@@ -29,7 +57,15 @@ static struct {
     uint32_t sectors;
     uint8_t hash_buffer[4096];
     bool busy;
-} owner;
+};
+static struct program_buffers *program_storage;
+#define owner (*program_storage)
+int program_buffers_reserve(void)
+{
+    if (program_storage) return 0;
+    program_storage=kpages_alloc(sizeof(*program_storage));
+    return program_storage ? 0 : -ENOMEM;
+}
 static int image_read(struct blkdev *d,uint64_t lba,uint32_t count,void *out)
 {
     int e=blkdev_range(d,lba,count);if(e)return e;
@@ -72,29 +108,6 @@ static int remove_overlays(unsigned game)
     }
     return 0;
 }
-/* Authorized base mutation publishes a fresh full-file digest before another
- * launch. A failed update leaves the old sidecar, so launch fails closed. */
-static int update_identity(void)
-{
-    struct sha256_ctx ctx; uint8_t raw[32]; char text[65];
-    uint64_t pos=0; int e=vfs_seek(&owner.table,owner.fd,0,VFS_SEEK_SET,&pos);
-    sha256_init(&ctx);
-    for (uint32_t at=0;!e && at<owner.sectors*512u;) {
-        size_t n=owner.sectors*512u-at, got=0;
-        if (n>sizeof(owner.hash_buffer)) n=sizeof(owner.hash_buffer);
-        e=vfs_read(&owner.table,owner.fd,owner.hash_buffer,n,&got);
-        if (!e && got!=n) e=-FS_EIO;
-        if (!e) { sha256_update(&ctx,owner.hash_buffer,n); at+=(uint32_t)n; kpreempt_point(); }
-    }
-    if (e) return e;
-    sha256_final(&ctx,raw); sha256_hex(raw,text); text[64]='\n';
-    int h=vfs_open(&owner.table,"C:\\SYSTEM\\DOS\\UNIFIED.SHA",VFS_WRITE|VFS_TRUNCATE,VFS_DENY_ALL,0);
-    if (h<0) return h;
-    size_t done=0; e=vfs_write(&owner.table,h,text,sizeof(text),&done);
-    if (!e && done!=sizeof(text)) e=-FS_EIO;
-    if (!e) e=vfs_commit(&owner.table,h);
-    int closed=vfs_close(&owner.table,h); return e ? e : closed;
-}
 int dosvm_game_program_checked(unsigned game,bool remove,uint32_t *size,const char **step,const char **detail);
 int dosvm_game_program(unsigned game,bool remove,uint32_t *size)
 { const char *step,*detail; return dosvm_game_program_checked(game,remove,size,&step,&detail); }
@@ -105,6 +118,7 @@ int dosvm_game_program_checked(unsigned game,bool remove,uint32_t *size,const ch
     *step="request";*detail="none";
     if(!size || !game || game>CIUKI_DOSVM_GAME_COUNT)return -FS_EINVAL;
     *size=0;
+    if (!program_storage) { *step="memory";return -ENOMEM; }
     *step="reservation";
     int reservation=remove ? dosvm_game_remove_reserve(game) : 0;
     if(reservation)return reservation;
@@ -116,7 +130,6 @@ int dosvm_game_program_checked(unsigned game,bool remove,uint32_t *size,const ch
     uint32_t flags=irq_save();
     if(owner.busy){irq_restore(flags);if(remove)dosvm_game_remove_release(game);return -FS_EBUSY;}
     owner.busy=true;irq_restore(flags);
-    if(remove && dosvm_image_hold)dosvm_image_hold();
     *step="table";
     int e=vfs_table_init(&s->vfs,&owner.table,2);
     bool table=!e;
@@ -129,13 +142,22 @@ int dosvm_game_program_checked(unsigned game,bool remove,uint32_t *size,const ch
         int pe=vfs_stat(&owner.table,pending_path,&entry);
         if(!pe)pending=true;else if(pe!=-FS_ENOENT)e=pe;
     }
+    /* fx-accuninst G10: removal never writes UNIFIED.IMG. It is recorded in
+     * C:\SYSTEM\DOS\GONE<n>.FLG; every DOS view drops the title's untouched
+     * directory when it next opens (dosvm_titles.c), so no journal or title
+     * save is archived for a base change. */
+    uint32_t gone_first=0;bool gone=false;
+    if(!e){
+        *step="gone-marker";
+        int g=dosvm_titles_gone_read(&owner.table,game,&gone_first);
+        if(g<0)e=g;else gone=g==1;
+    }
     if(!e){*step="image-stat";e=vfs_stat(&owner.table,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",&entry);}
     if(!e && ((entry.attr&FAT_ATTR_DIR) || entry.size%512u || entry.size/512u>GAME_SECTORS)){*step="image-size";e=-FS_EINVAL;}
     if(!e) {
         *step="image-open";
         owner.sectors=entry.size/512u;
-        owner.fd=vfs_open(&owner.table,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",
-            remove ? VFS_READ|VFS_WRITE : VFS_READ,remove ? VFS_DENY_ALL : VFS_DENY_WRITE,0);
+        owner.fd=vfs_open(&owner.table,"C:\\SYSTEM\\DOS\\UNIFIED.IMG",VFS_READ,VFS_DENY_WRITE,0);
         if(owner.fd<0)e=owner.fd;
     }
     owner.device=(struct blkdev){.read=image_read,.write=image_write,.flush=image_flush,
@@ -159,35 +181,31 @@ int dosvm_game_program_checked(unsigned game,bool remove,uint32_t *size,const ch
         if(e && owner.fat.diagnostic)*detail=owner.fat.diagnostic;
         mounted=!e;
     }
-    /* Prove traversal bounds and ownership before deleting any entry. */
+    /* Prove traversal bounds and ownership; the base copy's first cluster
+     * identifies it in every view. */
+    struct fat_entry top={0};
     if(!e){*step="program-tree";e=program_tree(&owner.fat,game,false,size);}
-    /* An absent directory after a committed deletion still owns cleanup. */
-    bool absent=e==-FS_ENOENT && mounted;
-    if(absent && (remove || pending))e=0;
+    if(!e){*step="program-entry";e=fat_lookup(&owner.fat,owner.fat.root,program_tree_name(game),&top);}
+    /* A base from before G10, whose removal deleted the directory itself,
+     * still owns its cleanup; its views have nothing left to drop. */
+    if(e==-FS_ENOENT && mounted && (remove || pending)){e=0;top.first=0;}
+    if(mounted){int close_error=fat_unmount(&owner.fat);if(!e && close_error){*step="unmount";e=close_error;}}
+    if(mounted)cache_invalidate(&s->cache,&owner.device,true);
+    if(!e && gone && !remove && !pending){*step="gone";e=-FS_ENOENT;}  /* removed from the catalogue */
     if(!e && remove) {
-        /* Commit identity before the first destructive write. Existence is
-         * the record; fixed filename supplies the only permitted game ID. */
+        /* Commit identity before the record. Existence is the record; the
+         * fixed filename supplies the only permitted game ID. */
         *step="pending-write";
         int marker=vfs_open(&owner.table,pending_path,VFS_WRITE|VFS_CREATE,VFS_DENY_ALL,0);
         if(marker<0)e=marker;
         else {e=vfs_commit(&owner.table,marker);int ce=vfs_close(&owner.table,marker);if(!e)e=ce;}
-        /* The committed marker already voids the stamp; delete it too. */
-        if(!e)(void)vfs_delete(&owner.table,IMAGE_STAMP);
+        if(!e && !gone){*step="gone-write";e=dosvm_titles_gone_write(&owner.table,game,top.first);}
     }
-    if(!e && remove && !absent) {
-        *step="remove";
-        e=fat_enable_write(&owner.fat);
-        if(!e)e=program_tree(&owner.fat,game,true,size);
-        dosvm_game_digest_invalidate(); /* also after a partially issued write */
-    }
-    if(mounted){int close_error=fat_unmount(&owner.fat);if(!e && close_error){*step="unmount";e=close_error;}}
-    if(!e && remove){*step="identity";e=update_identity();}
     if(!e && remove){*step="overlays";e=remove_overlays(game);}
     if(owner.fd>=0){int close_error=vfs_close(&owner.table,owner.fd);if(!e && close_error){*step="image-close";e=close_error;}}
     if(!e)*step="none";
     if(table)vfs_table_destroy(&owner.table);
     flags=irq_save();owner.busy=false;irq_restore(flags);
-    if(remove && dosvm_image_release)dosvm_image_release();
     if(remove)dosvm_game_remove_release(game);
     return !e && !remove && pending ? 1 : e;
 }

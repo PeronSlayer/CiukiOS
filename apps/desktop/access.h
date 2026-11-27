@@ -12,6 +12,7 @@
 #define CIUKI_DESKTOP_ACCESS_H
 #include <stddef.h>
 #include <stdint.h>
+#include "high_contrast.h"
 
 /* Flag values shared by every feature (Win32 *_ON, *_AVAILABLE, ...). */
 #define ACC_ON 0x1u
@@ -45,7 +46,7 @@
 #define ACC_SS_DISPLAY 3u
 #define ACC_SS_CUSTOM 4u
 #define ACC_SS_MAX 3u                /* CiukiOS has no custom effect DLLs */
-#define ACC_SCHEME_MAX 32
+#define ACC_SCHEME_MAX CLASSIC_NAME_MAX
 #define ACC_FILTER_MAX_MS 20000u
 #define ACC_MOUSE_MAX_SPEED_MIN 10u  /* MOUSEKEYS.iMaxSpeed, Windows NT range */
 #define ACC_MOUSE_MAX_SPEED_MAX 360u
@@ -59,8 +60,10 @@ enum { ACC_F_NONE, ACC_F_STICKY, ACC_F_FILTER, ACC_F_TOGGLE, ACC_F_MOUSE, ACC_F_
 
 /* Pointer schemes (Mouse > Pointers, WM-21). */
 enum { ACC_POINTER_STANDARD, ACC_POINTER_LARGE, ACC_POINTER_INVERTED, ACC_POINTER_LARGE_INVERTED, ACC_POINTERS };
-static const char *const acc_pointer_names[ACC_POINTERS] = {"Ciuki Standard", "Ciuki Large", "Ciuki Inverted", "Ciuki Large Inverted"};
-static const char *const acc_high_contrast_names[] = {"High Contrast Black", "High Contrast White", "High Contrast #1", "High Contrast #2", NULL};
+static const char *const acc_pointer_names[ACC_POINTERS] = {"Ciuki Standard", "Ciuki Large", "Ciuki Inverted", "Ciuki Large Inverted"}; /* l10n-ignore: shared data, msgid in l10n_shared.inc */
+#define HC_NAME(N,D,I) N,
+static const char *const acc_high_contrast_names[] = {HC_PALETTES(HC_NAME) NULL};
+#undef HC_NAME
 
 /* Magnifier tracking bits and docking. */
 #define ACC_MAG_MOUSE 1u
@@ -76,13 +79,17 @@ struct access_settings {
     uint32_t sticky, filter, toggle, mouse, sentry, contrast, timeout;   /* flag words */
     uint32_t filter_wait, filter_delay, filter_repeat, filter_bounce;    /* ms */
     uint32_t mouse_max, mouse_time, mouse_ctrl;
+    uint32_t sentry_dos;          /* 0 none, 2 text border, 3 display */
     uint32_t sentry_effect;       /* ACC_SS_* for windows and DOS windows */
     uint32_t timeout_ms;
     uint32_t show_sounds;
-    uint32_t status;              /* 1: the tray status indicator is shown */
+    uint32_t status;              /* status feedback is enabled */
+    uint32_t status_floating, status_size; /* separate window; scale 1..3 */
     uint32_t pointer;             /* ACC_POINTER_* */
     char scheme[ACC_SCHEME_MAX];  /* the high-contrast theme name */
     uint32_t mag_on, mag_level, mag_follow, mag_invert, mag_dock, mag_percent;
+    /* fx-bc-acc1 AC-6: SerialKeys (SERIALKEYS.dwFlags, the COM port 1..4 and the baud rate; serialkeys.h). */
+    uint32_t serial, serial_port, serial_baud;
 };
 /* Header-only: settings.c (also linked into Setup) needs them without the engine. */
 static inline int access_scheme_valid(const char *name)
@@ -102,11 +109,13 @@ static inline void access_defaults(struct access_settings *s)
      * High Contrast 126; MouseKeys 126 adds the Ctrl and Shift modifiers) with the hot keys enabled. */
     s->sticky = 0x1feu; s->filter = 0x7eu; s->toggle = 0x3eu; s->mouse = 0x7eu; s->contrast = 0x7eu;
     s->sentry = ACC_AVAILABLE;
+    s->sentry_dos = 2;
     s->filter_wait = 1000; s->filter_delay = 1000; s->filter_repeat = 500; s->filter_bounce = 0;
     s->mouse_max = 80; s->mouse_time = 3000; s->mouse_ctrl = 8;
-    s->timeout_ms = 300000; s->status = 1;
+    s->timeout_ms = 300000; s->status = 1; s->status_size=1;
     for (unsigned i = 0; acc_high_contrast_names[0][i] && i + 1 < ACC_SCHEME_MAX; i++) s->scheme[i] = acc_high_contrast_names[0][i];
     s->mag_level = 2; s->mag_follow = ACC_MAG_MOUSE | ACC_MAG_FOCUS; s->mag_percent = 25;
+    s->serial = ACC_AVAILABLE; s->serial_port = 1; s->serial_baud = 300;   /* GIDEI: interfaces start at 300 baud */
 }
 
 /* ---- tones ---------------------------------------------------------------

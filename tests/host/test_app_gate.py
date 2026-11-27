@@ -229,9 +229,11 @@ class AppGateTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         result = subprocess.run([str(binary)], check=True, capture_output=True, text=True, env=self.env)
         self.assertEqual(result.stderr, "")
-        # f9-02 adds the four synthetic /dev/ata0..3 nodes to every namespace.
-        self.assertEqual(result.stdout, "namespace teardown: gate_nodes_before=13 gate_nodes_after=14 "
-                                      "detached_nodes=14 freed_nodes=14 live_allocations=0\n")
+        # f9-02 adds /dev/ata0..3; fx-mesasavage (6fa102859) adds the
+        # /dev/dri directory and its card0 device; fx-idlework2 /dev/session.
+        # All must be released.
+        self.assertEqual(result.stdout, "namespace teardown: gate_nodes_before=16 gate_nodes_after=17 "
+                                      "detached_nodes=17 freed_nodes=17 live_allocations=0\n")
 
     def test_gate_launch_environment_matches_metadata(self):
         source = (ROOT / "src/kernel/proc/supervisor.c").read_text()
@@ -261,6 +263,10 @@ const struct ciuki_file_ops *proc_get_file_ops(void) {
     static const struct ciuki_file_ops ops = { .open = lookup }; return &ops;
 }
 struct proc_strings *proc_strings_new(void) { return &strings; }
+/* fx-acc28: desktop spawns of a test boot provision the system volume
+ * first; the gate spawns Lua (desktop=false) and must never reach it. */
+struct ciuki_boot_info g_boot;
+int supervisor_probe_system_volume(void) { abort(); }
 int proc_strings_add(struct proc_strings *s, const char *text, uint32_t bytes, bool env) {
     if (s != &strings || bytes != strlen(text)+1) abort();
     printf("%s %s\\n", env ? "env" : "argv", text); return 0;

@@ -12,12 +12,17 @@
 #include <fcntl.h>
 #include <glob.h>
 #include <sys/stat.h>
+#include "../../../../apps/libprint/print.h"
 extern void *gdi_symbol(const char *);
 extern int gdi_host_fonts(const char *, const char *);
 #define GDI(type, name) ((type)gdi_symbol(#name))
 #define FIXTURE ((HINSTANCE)(uintptr_t)0x400000)
 static char fonts_dir[512], install_dir[512], drive_dir[512], out_dir[512];
 static char host_cwd[260] = "C:\\";
+static BOOL is5_drives;
+static BOOL dlgdir_drives;
+static char is5_cwd_c[260]="C:\\", is5_cwd_e[260]="E:\\";
+static char dlgdir_cwd_d[260]="D:\\";
 
 /* ---- files: C:\WINDOWS\FONTS is the union of the read-only system faces
  * and the writable install directory; other C:\ paths map under drive_c. */
@@ -31,9 +36,13 @@ static int host_path(const char *w32, char *out, size_t cap, int writing) {
       snprintf(out, cap, "%s/%s", fonts_dir, w32 + n);
     return 1;
   }
-  if (strncasecmp(w32, "C:\\", 3))
+  int native=!strncmp(w32,CP_ROOT,sizeof(CP_ROOT)-1) &&
+             (w32[sizeof(CP_ROOT)-1]=='/' || !w32[sizeof(CP_ROOT)-1]);
+  BOOL drive_e=is5_drives && !strncasecmp(w32,"E:\\",3);
+  BOOL drive_d=dlgdir_drives && !strncasecmp(w32,"D:\\",3);
+  if (!native && !drive_e && !drive_d && strncasecmp(w32, "C:\\", 3))
     return 0;
-  snprintf(out, cap, "%s/%s", drive_dir, w32 + 3);
+  snprintf(out, cap, "%s/%s%s", drive_dir, drive_e ? "E/" : drive_d ? "D/" : "", native ? w32+1 : w32+3);
   for (char *p = out + strlen(drive_dir); *p; p++)
     if (*p == '\\')
       *p = '/';
@@ -334,7 +343,11 @@ static BOOL W32API fake_set_dir(const char *p) {
   struct stat st;
   if (!p)
     return 0;
-  if (!strncasecmp(p, "C:\\", 3))
+  if (is5_drives && p[0] && p[1]==':' && !p[2])
+    snprintf(win,sizeof(win),"%s",p[0]=='E' || p[0]=='e' ? is5_cwd_e :
+             dlgdir_drives && (p[0]=='D' || p[0]=='d') ? dlgdir_cwd_d : is5_cwd_c);
+  else if (!strncasecmp(p, "C:\\", 3) || (is5_drives && !strncasecmp(p,"E:\\",3)) ||
+           (dlgdir_drives && !strncasecmp(p,"D:\\",3)))
     snprintf(win, sizeof(win), "%s", p);
   else
     snprintf(win, sizeof(win), "%s%s%s", host_cwd,
@@ -348,6 +361,8 @@ static BOOL W32API fake_set_dir(const char *p) {
     return 0;
   }
   snprintf(host_cwd, sizeof(host_cwd), "%s", win);
+  if (is5_drives) snprintf(win[0]=='E' || win[0]=='e' ? is5_cwd_e :
+      dlgdir_drives && (win[0]=='D' || win[0]=='d') ? dlgdir_cwd_d : is5_cwd_c,260,"%s",win);
   return 1;
 }
 static DWORD W32API fake_get_dir(DWORD n, char *out) {
@@ -392,9 +407,29 @@ static HANDLE W32API fake_find_first(const char *pattern, uint8_t *data) {
     if (stat(g.gl_pathv[i], &st))
       continue;
     snprintf(found.names[found.count], 260, "%s", name);
-    found.attrs[found.count++] = S_ISDIR(st.st_mode) ? 0x10 : 0x20;
+    /* fx-claude-w32ui review: a ".RW" file has no attribute at all (a
+     * read/write file whose archive bit is clear); other files are archive. */
+    size_t len = strlen(name);
+    found.attrs[found.count++] = S_ISDIR(st.st_mode) ? 0x10
+                                 : len > 3 && !strcmp(name + len - 3, ".RW") ? 0
+                                 : 0x20;
+    if (dlgdir_drives) {
+      if (strstr(name, "HIDDEN")) found.attrs[found.count - 1] |= 2;
+      if (strstr(name, "SYSTEM")) found.attrs[found.count - 1] |= 4;
+    }
   }
   globfree(&g);
+  /* Enumerate in byte order whatever the host locale (glob sorts by strcoll). */
+  for (DWORD i = 1; i < found.count; i++)
+    for (DWORD j = i; j && strcmp(found.names[j - 1], found.names[j]) > 0; j--) {
+      char t[260];
+      DWORD a = found.attrs[j - 1];
+      memcpy(t, found.names[j - 1], 260);
+      memcpy(found.names[j - 1], found.names[j], 260);
+      memcpy(found.names[j], t, 260);
+      found.attrs[j - 1] = found.attrs[j];
+      found.attrs[j] = a;
+    }
   if (!found.count) {
     SetLastError(2);
     return K32_INVALID;
@@ -414,7 +449,26 @@ static BOOL W32API fake_find_next(HANDLE h, uint8_t *data) {
 static BOOL W32API fake_find_close(HANDLE h) {
   return h == (HANDLE)(uintptr_t)0x9900;
 }
-static DWORD W32API fake_drives(void) { return 1u << 2; }
+static DWORD W32API fake_drives(void) { return (1u << 2) | (is5_drives ? 1u << 4 : 0) | (dlgdir_drives ? 1u << 3 : 0); }
+/* fx-claude-w32ui: DlgDirList lists a drive by its type, as Wine's
+ * LISTBOX_Directory does: C: is the one fixed disk, every other root has
+ * no drive (DRIVE_NO_ROOT_DIR). */
+static DWORD W32API fake_drive_type(const char *root) {
+  if (dlgdir_drives && root && root[1] == ':') {
+    if (root[0] == 'D' || root[0] == 'd') return 3;
+    if (root[0] == 'E' || root[0] == 'e') return 5;
+  }
+  return root && (root[0] == 'C' || root[0] == 'c' ||
+      (is5_drives && (root[0]=='E' || root[0]=='e'))) && root[1] == ':' ? 3 : 1;
+}
+static BOOL W32API fake_volume(const char *root, char *label, DWORD cap, DWORD *serial,
+                               DWORD *component, DWORD *flags, char *fs, DWORD fcap) {
+  (void)serial; (void)component; (void)flags; (void)fs; (void)fcap;
+  if (!root || !fake_drive_type(root) || root[1] != ':' || root[2] != '\\') return 0;
+  snprintf(label, cap, "%s", root[0] == 'E' || root[0] == 'e' ? "HALFLIFE" :
+           root[0] == 'D' || root[0] == 'd' ? "DATA" : "CIUKIOS");
+  return 1;
+}
 #define ICON_MODULE ((HANDLE)(uintptr_t)0x6100)
 static const uint8_t *icon_module_image;
 static DWORD icon_module_bytes;
@@ -445,6 +499,7 @@ static struct {
   uint8_t *data;
 } pe_resources[2];
 static BOOL refuse_dialog_resource;
+intptr_t W32API DialogBoxIndirectParamW(HINSTANCE,const void *,HWND,DLGPROC,LPARAM);
 HANDLE W32API LoadLibraryA(const char *s) {
   if (!s)
     return 0;
@@ -454,6 +509,7 @@ HANDLE W32API LoadLibraryA(const char *s) {
     return (HANDLE)(uintptr_t)0x6002;
   if (!strcasecmp(s, "kernel32.dll"))
     return (HANDLE)(uintptr_t)0x6003;
+  if (!strcasecmp(s, "user32.dll")) return (HANDLE)(uintptr_t)0x6004;
   return 0;
 }
 HANDLE W32API GetModuleHandleA(const char *s) { return LoadLibraryA(s); }
@@ -461,6 +517,19 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
   uintptr_t m = (uintptr_t)h;
   if (m == 0x6001)
     return gdi_symbol(s);
+  if (m == 0x6004) {
+    static const struct {const char *name;void *fn;} user[]={
+      {"DialogBoxIndirectParamW",(void *)DialogBoxIndirectParamW},
+      {"GetPropA",(void *)GetPropA},{"SetPropA",(void *)SetPropA},
+      {"EndDialog",(void *)EndDialog},{"SendDlgItemMessageA",(void *)SendDlgItemMessageA},
+      {"SetDlgItemInt",(void *)SetDlgItemInt},{"GetDlgItemInt",(void *)GetDlgItemInt},
+      {"SetDlgItemTextA",(void *)SetDlgItemTextA},
+      /* fx-bc-pr Paper properties page (gdi32 printprops.c). */
+      {"DialogBoxIndirectParamA",(void *)DialogBoxIndirectParamA},
+      {"CheckRadioButton",(void *)CheckRadioButton},{"IsDlgButtonChecked",(void *)IsDlgButtonChecked},
+      {"GetWindowLongA",(void *)GetWindowLongA},{"SetWindowLongA",(void *)SetWindowLongA}};
+    for(unsigned i=0;i<sizeof(user)/sizeof(*user);i++) if (!strcmp(user[i].name,s)) return user[i].fn;
+  }
   if (m == 0x6002) {
     static const struct {
       const char *name;
@@ -495,7 +564,9 @@ void *W32API GetProcAddress(HANDLE h, const char *s) {
                   {"FindClose", (void *)fake_find_close},
                   {"SetCurrentDirectoryA", (void *)fake_set_dir},
                   {"GetCurrentDirectoryA", (void *)fake_get_dir},
-                  {"GetLogicalDrives", (void *)fake_drives}};
+                  {"GetVolumeInformationA", (void *)fake_volume},
+                  {"GetLogicalDrives", (void *)fake_drives},
+                  {"GetDriveTypeA", (void *)fake_drive_type}};
     for (UINT i = 0; i < sizeof(kernel) / sizeof(*kernel); i++)
       if (!strcmp(kernel[i].name, s))
         return kernel[i].fn;
@@ -540,6 +611,10 @@ HANDLE W32API FindResourceA(HANDLE module, const void *name,
   }
   SetLastError(1813);
   return 0;
+}
+HANDLE W32API FindResourceW(HANDLE module,const WCHAR *name,const WCHAR *type) {
+  char *a=u32_narrow(name),*b=u32_narrow(type);
+  HANDLE h=FindResourceA(module,a,b);u32_text_free(a);u32_text_free(b);return h;
 }
 HANDLE W32API LoadResource(HANDLE module, HANDLE r) {
   (void)module;
@@ -599,6 +674,7 @@ static uint32_t rgb(DWORD colorref) {
 /* Emulates the desktop's frame and caption so reviewers see placement; the
  * personality never draws these pixels itself. */
 static struct u32_window *frame_active;
+static BOOL frame_scheme;   /* fx-syscolor (schemes.inc): the stand-in caption takes the scheme's colours */
 static void settle(void);
 static void desktop_frame(uint32_t *s, UINT sw, UINT sh, struct u32_window *w,
                           POINT o, UINT width, UINT height) {
@@ -610,19 +686,25 @@ static void desktop_frame(uint32_t *s, UINT sw, UINT sh, struct u32_window *w,
   box(s, sw, sh, r, rgb(GetSysColor(COLOR_BTNFACE)));
   box(s, sw, sh, (RECT){r.left, r.top, r.right, r.top + 1}, rgb(GetSysColor(22)));
   box(s, sw, sh, (RECT){r.left, r.top, r.left + 1, r.bottom}, rgb(GetSysColor(22)));
-  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.right - 1, r.top + 2}, 0xffffff);
-  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.left + 2, r.bottom - 1}, 0xffffff);
-  box(s, sw, sh, (RECT){r.left, r.bottom - 1, r.right, r.bottom}, 0);
-  box(s, sw, sh, (RECT){r.right - 1, r.top, r.right, r.bottom}, 0);
+  uint32_t hilite = frame_scheme ? rgb(GetSysColor(20)) : 0xffffff, dark = frame_scheme ? rgb(GetSysColor(21)) : 0,
+           shadow = frame_scheme ? rgb(GetSysColor(16)) : 0x808080;
+  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.right - 1, r.top + 2}, hilite);
+  box(s, sw, sh, (RECT){r.left + 1, r.top + 1, r.left + 2, r.bottom - 1}, hilite);
+  box(s, sw, sh, (RECT){r.left, r.bottom - 1, r.right, r.bottom}, dark);
+  box(s, sw, sh, (RECT){r.right - 1, r.top, r.right, r.bottom}, dark);
   box(s, sw, sh, (RECT){r.left + 1, r.bottom - 2, r.right - 1, r.bottom - 1},
-      0x808080);
+      shadow);
   box(s, sw, sh, (RECT){r.right - 2, r.top + 1, r.right - 1, r.bottom - 1},
-      0x808080);
+      shadow);
   RECT caption = {r.left + 3, r.top + 3, r.right - 3, o.y - 1};
   BOOL active = w == frame_active;
   for (int x = caption.left; x < caption.right; x++) {
     int span = caption.right - caption.left, k = x - caption.left;
     uint32_t a = active ? 0x000080 : 0x808080, b = active ? 0x1084d0 : 0xc0c0c0;
+    if (frame_scheme) {
+      a = rgb(GetSysColor(active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION));
+      b = rgb(GetSysColor(active ? 27 : 28)); /* COLOR_GRADIENT(IN)ACTIVECAPTION */
+    }
     uint32_t c = 0;
     for (int ch = 0; ch < 3; ch++) {
       int ca = (a >> (ch * 8)) & 255, cb = (b >> (ch * 8)) & 255;
@@ -643,7 +725,8 @@ static void desktop_frame(uint32_t *s, UINT sw, UINT sh, struct u32_window *w,
     DWORD font = g->font_indirect(&lf);
     DWORD old = g->select(dc, font);
     g->bk_mode(dc, 1);
-    g->text_color(dc, active ? 0xffffff : 0xc0c0c0);
+    g->text_color(dc, frame_scheme ? GetSysColor(active ? COLOR_CAPTIONTEXT : 19 /* COLOR_INACTIVECAPTIONTEXT */)
+                                   : active ? 0xffffff : 0xc0c0c0);
     RECT t = caption;
     t.left += 4;
     g->draw_text(dc, w->title, -1, &t, 0x24u | 0x8000u, 0, 0);
@@ -660,6 +743,23 @@ static void frame(const char *name) {
                                                    WM_PAINT, 1);
        guard++)
     DispatchMessageA(&pending);
+  /* fx-caretblink: a caret shows only in the foreground window that has the focus, as on the
+   * desktop, which activates the top-most captioned window. The frames show that window as the
+   * desktop would, so its focused edit draws its caret. */
+  {
+    struct u32_window *top = 0;
+    for (UINT i = 0; i < U32_WINDOWS; i++) {
+      struct u32_window *w = &u32_windows[i];
+      if (w->handle && !(w->style & WS_CHILD) && (w->style & WS_VISIBLE) && w->surface.pixels &&
+          (w->style & WS_CAPTION) == WS_CAPTION && (!top || w->z > top->z))
+        top = w;
+    }
+    if (top && u32_foreground != top->handle) {
+      CHECK(SetForegroundWindow(top->handle));
+      u32_activate(top, 1, 1);
+    }
+    u32_caret_sync();
+  }
   UINT sw = u32_screen_w, sh = u32_screen_h;
   uint32_t *screen = calloc((size_t)sw * sh, 4);
   CHECK(screen);
@@ -826,9 +926,19 @@ static HWND owner_window(const char *title, DWORD style, int w, int h) {
 static void menus_frames(HWND, const char *);
 #include "fonts.inc"
 #include "dialogs.inc"
+#include "userr7.inc"
+#include "mpr.inc"
 #include "menus.inc"
 #include "upper.inc"
 #include "bridge.inc"
+#include "printer.inc"
+#include "rich_test.inc"
+#include "propsheet_test.inc"
+#include "installer_ui.inc"
+#include "orbz.inc"
+#include "dlgdir.inc"
+#include "dlgkeys.inc"
+#include "schemes.inc"   /* fx-syscolor */
 
 static const char *mode;
 static void harness_run(void) {
@@ -841,25 +951,51 @@ static void harness_run(void) {
   CHECK(wr_init(&server, &io, 0));
   struct u32_backend backend = {ui_kernel_call, w32r_gate,     w32r_exchange,
                                 ui_kernel_tid,  ui_kernel_pid, ui_kernel_ticks,
-                                surface,        drop,          ui_kernel_pause};
+                                surface,        drop,          ui_kernel_pause,
+                                release_descriptor, 0 /* fx-hlplay yield: none in this fixture */,
+                                fixture_queue_status /* fx-q3msg: as user32_test.c */};
   u32_set_backend(&backend);
   u32_screen_w = 640;
   u32_screen_h = 480;
   CHECK(u32_graphics());
   CHECK(gdi_host_fonts(fonts_dir, install_dir));
   SetCaretBlinkTime(0xffffffffu);
-  if (!strcmp(mode, "fonts"))
+  if (!strcmp(mode, "orbz"))
+    test_orbz_text();
+  else if (!strcmp(mode, "fonts"))
     test_fonts();
+  else if (!strcmp(mode, "ui-evidence"))
+    test_ui_evidence();
   else if (!strcmp(mode, "parser"))
     test_parser();
   else if (!strcmp(mode, "templates"))
     test_templates();
   else if (!strcmp(mode, "keyboard"))
     test_keyboard();
+  else if (!strcmp(mode, "dlgkeys"))
+    test_dlgkeys();
   else if (!strcmp(mode, "edit"))
     test_edit();
   else if (!strcmp(mode, "lists"))
     test_lists();
+  else if (!strcmp(mode, "edit-notify"))
+    test_programmatic_edit_notifications();
+  else if (!strcmp(mode, "combo-info"))
+    test_combo_box_info();
+  else if (!strncmp(mode, "userr7-", 7))
+    test_userr7((UINT)atoi(mode + 7));
+  else if (!strcmp(mode, "win98-input"))
+    test_win98_input_and_events();
+  else if (!strcmp(mode, "nonclient"))
+    test_custom_nonclient_and_window_count();
+  else if (!strcmp(mode, "metrics"))
+    test_system_metrics_complete();
+  else if (!strcmp(mode, "win98-windows"))
+    test_round5_window_rules();
+  else if (!strcmp(mode, "win98-paint"))
+    test_round6_paint_rules();
+  else if (!strcmp(mode, "scrollbars"))
+    test_scroll_bar_rules();
   else if (!strcmp(mode, "menus"))
     test_menus();
   else if (!strcmp(mode, "msgbox"))
@@ -868,9 +1004,27 @@ static void harness_run(void) {
     test_help();
   else if (!strcmp(mode, "installer"))
     test_installer();
+  else if (!strcmp(mode, "printer"))
+    test_printer_properties();
+  else if (!strcmp(mode, "rich-edit"))
+    test_native_rich_edit();
+  else if (!strcmp(mode, "rich-plain-format"))
+    test_rich_plain_format();
+  else if (!strcmp(mode, "rich-print-bounds"))
+    test_rich_print_bounds();
+  else if (!strcmp(mode, "schemes"))   /* fx-syscolor */
+    test_scheme_frames();
+  else if (!strcmp(mode, "property-sheet"))
+    test_native_property_sheet();
+  else if (!strcmp(mode, "installer-contract"))
+    test_installer_contract();
+  else if (!strcmp(mode, "dlgdir"))
+    test_dlgdir();
   else if (!strcmp(mode, "vise"))
     test_vise();
 
+  else if (!strcmp(mode, "mpr"))
+    test_mpr_dialogs();
   else if (!strcmp(mode, "frames"))
     test_frames();
   else if (!strcmp(mode, "upper-user"))

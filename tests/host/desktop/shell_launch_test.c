@@ -1,7 +1,15 @@
 /* Production shell launcher with an explicit descriptor/process boundary.
  * SPDX-License-Identifier: MIT */
+#define _GNU_SOURCE 1
 #define _DEFAULT_SOURCE 1
+#ifndef _POSIX_C_SOURCE
 #define _POSIX_C_SOURCE 200809L
+#endif
+#include <stdint.h>
+static int fixture_history_get(uint32_t,const char *,const char *,char *,unsigned);
+static int fixture_history_set(uint32_t,const char *,const char *,const char *);
+#define fm_registry_root_get fixture_history_get
+#define fm_registry_root_set fixture_history_set
 #include "fake.h"
 #ifndef __i386__
 #undef DT_UNKNOWN
@@ -31,12 +39,26 @@
 #include <time.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include "dos_alias_fixture.h"
+#include "program_icon_fixture.h"
+#include "../../../apps/control/internet_storage.h"
+static const char *findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
+#undef INTERNET_OPTIONS_PATH
+#define INTERNET_OPTIONS_PATH findnet_options_path
+#include <pthread.h>
+static int startup_capture_thread;
+static int power_refuse_threads;
+static unsigned power_refused_threads;
+static int startup_refuse_threads; /* fx-acc27: every remaining process thread slot occupied */
+static char startup_worker_programs[128];
+static int startup_thread_create(pthread_t *,const pthread_attr_t *,void *(*)(void *),void *);
 static struct ciuki_display_info startup_display_info;
 static int startup_display_enabled, startup_display_error;
 static unsigned startup_display_sets;
 static uint16_t startup_display_last_mode;
 /* Keep the cfg_writer.write member out of the write() syscall macro below. */
 #include "../../../apps/desktop/settings_io.h"
+#include "../../../apps/desktop/customize_io.h"
 #define CIUKI_RUNTIME_H
 #define CIUKI_RAW_H
 #define CU_PTR(p) ((uintptr_t)(p))
@@ -50,6 +72,8 @@ __attribute__((unused)) static uint32_t shell_display_call(uint32_t op,uintptr_t
 static int ciuki_error(uint32_t r) { return r >= (uint32_t)-4095 ? -(int32_t)r : 0; }
 uint32_t ciuki_raw_debug_write(uintptr_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
 uint32_t ciuki_raw_probe_report(uintptr_t,uint32_t,uint32_t,uint32_t,uint32_t,uint32_t);
+static int native_close(int fd){return close(fd);}
+static int native_cloexec(int fd){return fcntl(fd,F_SETFD,FD_CLOEXEC);}
 int shell_close(int);
 int shell_open(const char *, int, ...);
 int shell_fcntl(int, int, ...);
@@ -84,6 +108,7 @@ static DIR *scan_opendir(const char *path)
 {if(refuse_program_scan && !strcmp(path,"/Programs")){errno=ENOENT;return NULL;}return opendir(path);}
 #define opendir scan_opendir
 #define main desktop_main
+#define pthread_create startup_thread_create
 #ifdef DESK_FOOTPRINT_TEST
 static const char *sequence_settings_path;
 static unsigned sequence_main_reads;
@@ -120,6 +145,38 @@ static FILE *sequence_fopen(const char *path,const char *mode)
 #define fopen sequence_fopen
 #endif
 static int snapshot_read_error;
+static unsigned snapshot_failed_reads;
+struct snapshot_cookie { size_t at; int error; };
+static ssize_t snapshot_stream_read(void *ctx,char *out,size_t capacity)
+{
+    struct snapshot_cookie *cookie=ctx;
+    const char partial[]="theme=bad\n";
+    size_t n=sizeof(partial)-1-cookie->at;
+    if (!n) { snapshot_failed_reads++;errno=cookie->error;return -1; }
+    if (n>capacity) n=capacity;
+    memcpy(out,partial+cookie->at,n);cookie->at+=n;return (ssize_t)n;
+}
+static int snapshot_stream_close(void *ctx) { free(ctx);return 0; }
+#undef fopen
+static FILE *snapshot_fopen(const char *path,const char *mode)
+{
+    if (snapshot_read_error) {
+        struct snapshot_cookie *cookie=malloc(sizeof(*cookie));
+        assert(cookie);*cookie=(struct snapshot_cookie){.error=snapshot_read_error};
+        /* Positional hooks keep the fixture's close/write syscall macros
+         * from rewriting the libc structure's member names. */
+        cookie_io_functions_t hooks={snapshot_stream_read,NULL,NULL,snapshot_stream_close};
+        FILE *f=fopencookie(cookie,"r",hooks);
+        if (!f) free(cookie);
+        return f;
+    }
+#ifdef DESK_FOOTPRINT_TEST
+    return sequence_fopen(path,mode);
+#else
+    return fopen(path,mode);
+#endif
+}
+#define fopen snapshot_fopen
 static int snapshot_read(const char *path,char *text,size_t capacity,size_t *length)
 {
     if (snapshot_read_error) { memcpy(text,"theme=bad\n",10); *length=10; return snapshot_read_error; }
@@ -138,21 +195,90 @@ static inline uint32_t shell_screen_unavailable(uintptr_t a,uintptr_t b,uintptr_
 #undef CU_CALL
 #define CU_CALL(n,a,b,c,d,e,f) shell_screen_unavailable(a,b,c,d,e,f)
 #endif
+/* Inject failures at the existing registry boundary; production history
+ * parsing, persistence order, worker completion and UI scheduling run below. */
+#ifndef DESK_FOOTPRINT_TEST
+#include "../../../apps/files/operations.h"
+static int startup_recovery_active, startup_recovery_entered, startup_recovery_release;
+static pthread_mutex_t startup_recovery_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t startup_recovery_changed=PTHREAD_COND_INITIALIZER;
+static int startup_undo_session_start(const struct fm_vfs *);
+static int startup_bin_session_start(const struct fm_vfs *);
+#define fm_undo_session_start startup_undo_session_start
+#define rb_session_start startup_bin_session_start
+#endif
+/* desktop.c declares the device inventory only for i686 (<ciuki/devices.h>);
+ * fake.c supplies the replay's empty one. */
+int ciuki_devices(struct ciuki_devices_info *);
 #include "../../../apps/desktop/desktop.c"
+#ifndef DESK_FOOTPRINT_TEST
+#undef fm_undo_session_start
+#undef rb_session_start
+static int startup_undo_session_start(const struct fm_vfs *fs)
+{
+    (void)fs;assert(startup_recovery_active);
+    pthread_mutex_lock(&startup_recovery_lock);
+    startup_recovery_entered=1;pthread_cond_signal(&startup_recovery_changed);
+    while(!startup_recovery_release) pthread_cond_wait(&startup_recovery_changed,&startup_recovery_lock);
+    pthread_mutex_unlock(&startup_recovery_lock);
+    return 0;
+}
+static int startup_bin_session_start(const struct fm_vfs *fs)
+{
+    (void)fs;assert(startup_recovery_active && startup_recovery_release);
+    /* End this isolated startup replay before unrelated discovery I/O. */
+    pthread_exit(NULL);
+    return 0;
+}
+#endif
+#undef fm_registry_root_get
+#undef fm_registry_root_set
+extern int fm_registry_root_get(uint32_t,const char *,const char *,char *,unsigned);
+extern int fm_registry_root_set(uint32_t,const char *,const char *,const char *);
+static int history_fixture,history_fixture_error,history_fixture_set_fail;
+static unsigned history_fixture_sets;
+static char history_fixture_order[27],history_fixture_command[DESK_RUN_MAX+2];
+static int fixture_history_get(uint32_t root,const char *key,const char *name,char *out,unsigned cap)
+{
+    if (!history_fixture) return fm_registry_root_get(root,key,name,out,cap);
+    assert(root==W32R_HKCU && !strcmp(key,DESK_RUN_KEY));
+    if (history_fixture_error) return history_fixture_error;
+    snprintf(out,cap,"%s",!strcmp(name,"MRUList") ? history_fixture_order : history_fixture_command);return 0;
+}
+static int fixture_history_set(uint32_t root,const char *key,const char *name,const char *value)
+{
+    if (!history_fixture) return fm_registry_root_set(root,key,name,value);
+    assert(root==W32R_HKCU && !strcmp(key,DESK_RUN_KEY));history_fixture_sets++;
+    if (history_fixture_set_fail && !strcmp(name,"MRUList")) return -EPIPE;
+    if (!strcmp(name,"MRUList")) snprintf(history_fixture_order,sizeof(history_fixture_order),"%s",value);
+    else snprintf(history_fixture_command,sizeof(history_fixture_command),"%s",value);
+    return 0;
+}
+/* Lifecycle flush uses the real desktop worker; only the broker RPC is faked. */
+static pthread_mutex_t flush_fixture_lock=PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t flush_fixture_changed=PTHREAD_COND_INITIALIZER;
+static int flush_fixture_error,flush_fixture_block;
+int desk_w32_flush(void)
+{
+    pthread_mutex_lock(&flush_fixture_lock);
+    while(flush_fixture_block)pthread_cond_wait(&flush_fixture_changed,&flush_fixture_lock);
+    int error=flush_fixture_error;
+    pthread_mutex_unlock(&flush_fixture_lock);
+    return error;
+}
 #undef cfg_read_at
 #undef CU_CALL
 #undef write
 #undef opendir
-#ifdef DESK_FOOTPRINT_TEST
 #undef fopen
+#ifdef DESK_FOOTPRINT_TEST
 #undef cfg_writer_start
 #undef desk_wall_worker_start
 #undef fm_native_vfs
 #undef desk_sound_init
 #undef master_preference_save
 static unsigned footprint_master_saves;
-int ciuki_devices(struct ciuki_devices_info *info)
-{ (void)info; errno=ENODEV; return -1; }
+/* ciuki_devices: desktop.c's host definition (ENODEV), fx-area-shell. */
 static int footprint_master_save(const char *directory,unsigned left,unsigned right,unsigned mute)
 {
     assert(!strcmp(directory,REG_DIRECTORY));
@@ -161,6 +287,66 @@ static int footprint_master_save(const char *directory,unsigned left,unsigned ri
 }
 #endif
 #undef main
+#undef pthread_create
+#ifndef DESK_FOOTPRINT_TEST
+/* The new startup regression stops before the scan thread can touch a VFS. */
+static const struct fm_vfs *shortcut_edit_fs;
+const struct fm_vfs *fm_native_vfs(void) { if (shortcut_edit_fs) return shortcut_edit_fs; assert(startup_recovery_active);return NULL; }
+#endif
+static int startup_thread_create(pthread_t *thread,const pthread_attr_t *attr,
+                                 void *(*entry)(void *),void *arg)
+{
+    if (power_refuse_threads) { ++power_refused_threads; return EAGAIN; }
+    if(startup_refuse_threads) return EAGAIN;
+    if(startup_capture_thread && entry==links_thread) {
+        struct links_worker *w=arg;
+        snprintf(startup_worker_programs,sizeof(startup_worker_programs),"%s",w->profile_programs);
+        return startup_capture_thread==2 ? 0 : EAGAIN;
+    }
+    return pthread_create(thread,attr,entry,arg);
+}
+static void test_initial_personal_programs(void)
+{
+    struct desktop d;desk_init(&d,&fake_ops,640,480);
+    char *previous=getenv("USERPROFILE");previous=previous ? strdup(previous) : NULL;
+    assert(!setenv("USERPROFILE","/Windows/Profiles/u000003e8",1));
+    startup_capture_thread=1;startup_worker_programs[0]=0;
+    shell_discovery_start(&d,0);
+    startup_capture_thread=0;du_file_icons_stop();
+    assert(!strcmp(startup_worker_programs,"/Windows/Profiles/u000003e8/Start Menu/Programs"));
+    assert(!strcmp(startup_worker_programs,d.sh.profile.programs));
+    if(previous){assert(!setenv("USERPROFILE",previous,1));free(previous);}else assert(!unsetenv("USERPROFILE"));
+    fake_reset();
+    puts("PASS fx-acc2-q3 startup: shortcut worker captures personal Programs after profile initialization");
+}
+#ifndef DESK_FOOTPRINT_TEST
+static void test_session_recovery_worker(void)
+{
+    struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
+    desk_init(d,&fake_ops,640,480);
+    assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
+    w->desktop=d;w->session_start=1;
+    struct links_worker *previous=links_worker;links_worker=w;
+    startup_recovery_active=1;startup_recovery_entered=startup_recovery_release=0;
+    assert(!pthread_create(&w->thread,NULL,links_thread,w));
+    pthread_mutex_lock(&startup_recovery_lock);
+    while(!startup_recovery_entered) pthread_cond_wait(&startup_recovery_changed,&startup_recovery_lock);
+    pthread_mutex_unlock(&startup_recovery_lock);
+    /* Storage is deliberately unable to finish. Event-loop snapshot reads
+     * must still acquire the worker mailbox and return promptly. */
+    struct desk_link_entry entry;
+    uint64_t begin=monotonic();
+    for(unsigned i=0;i<32;i++) assert(links_snapshot(d,&entry,0)==-EAGAIN);
+    assert(monotonic()-begin<100000000ull);
+    pthread_mutex_lock(&startup_recovery_lock);startup_recovery_release=1;
+    pthread_cond_signal(&startup_recovery_changed);pthread_mutex_unlock(&startup_recovery_lock);
+    assert(!pthread_join(w->thread,NULL));
+    startup_recovery_active=0;links_worker=previous;
+    assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex));
+    free(w);free(d);fake_reset();
+    puts("PASS desktop startup recovery worker: blocked storage leaves 32 event-loop snapshot reads below 100ms, Undo and bin cleanup run on the existing links thread");
+}
+#endif
 #undef close
 #undef open
 #undef fcntl
@@ -301,7 +487,9 @@ int shell_fstat(int fd, struct stat *st)
     if (fd==shell_directory_fd) { st->st_mode=S_IFDIR; return 0; }
     errno=EBADF; return -1;
 }
-static int expect_files_test, expect_note_test, expect_authority=-1, expect_test=0;
+static int expect_files_test, expect_files_private, expect_note_test, expect_authority=-1, expect_test=0;
+static const char *expect_files_arg;
+static const char *expect_builtin_args[4];
 static const char *expect_note_arg, *expect_dosbox[2], *expect_control_arg, *expect_netsurf[2];
 static unsigned dosbox_spawns, netsurf_spawns;
 static const char *expect_help_arg; static unsigned help_spawns;
@@ -326,16 +514,31 @@ static void spawn_hold(void)
     }
     pthread_mutex_unlock(&spawn_hold_lock);
 }
+static int real_spawn_mode;
+static unsigned areatest_spawns __attribute__((unused));   /* read only by the non-footprint includes */
+static int areatest_argc __attribute__((unused));
+static char areatest_argv[8][256];
+static const char *icon_spawn_path;
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
+                          const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd);
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
                       const struct ciuki_spawn_fd *mapping,uint32_t count,uint32_t flags)
 {
     spawn_hold();
-    assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !env[10]);
+    assert(!strcmp(env[0],"LANG=en_US") && !strcmp(env[1],"TZ=UTC0") && !strncmp(env[5],"CIUKI_DISPLAY=",14) && !strcmp(env[6],"CIUKI_KEYMAP=us") && !strcmp(env[7],"USER=") && !strcmp(env[8],"CIUKI_SETTINGS=/system/settings/desktop.cfg") && !strcmp(env[9],"CIUKI_PROFILE=") && !strcmp(env[10],"LC_MESSAGES=en_US") && !env[11]);
     assert(!strcmp(env[2],"HOME=/Documents") && !strcmp(env[3],"TMPDIR=/tmp") && !strcmp(env[4],"PATH=/Programs"));
     assert(count>=1 && mapping[0].source==last_child && mapping[0].target==3 && !flags);
-    if (!strcmp(path,"/Programs/files")) {
+    if (icon_spawn_path) {
+        assert(!strcmp(path,icon_spawn_path) && !strcmp(argv[0],strrchr(path,'/')+1) && !argv[1] && count==1);
+    } else if (!strcmp(path,"/Programs/files")) {
         assert(!strcmp(argv[0],"files") && !strcmp(argv[1],"--channel-fd=3") && count==1);
-        assert(expect_files_test ? argv[2] && !strcmp(argv[2],"--test=files") && !argv[3] : !argv[2]);
+        unsigned at=2;
+        if(expect_files_test) { assert(argv[at] && !strcmp(argv[at],"--test=files"));at++; }
+        if(expect_files_private) {assert(argv[at] && !strcmp(argv[at],"--areatest-undo"));at++;}
+        if(expect_files_arg) { assert(argv[at] && !strcmp(argv[at],expect_files_arg));at++; }
+        if (expect_builtin_args[0]) for (unsigned i=0;i<4;i++) { assert(argv[at] && !strcmp(argv[at],expect_builtin_args[i])); at++; }
+        if(argv[at])fprintf(stderr,"Unexpected Files argument: %s (test=%d, expected=%s)\n",argv[at],expect_files_test,expect_files_arg?expect_files_arg:"none");
+        assert(!argv[at]);
     } else if (!strcmp(path,"/Programs/ciuknote")) {
         /* f2-32: --test=ciuknote only in its scenario; the path argument only through LAUNCH from Files. */
         assert(!strcmp(argv[0],"ciuknote") && !strcmp(argv[1],"--channel-fd=3") && count==1);
@@ -367,6 +570,12 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         help_spawns++;
     } else if (!strcmp(path,"/Programs/hello")) assert(!strcmp(argv[0],"hello") && !argv[1] && count==1);
     else if (!strcmp(path,"/Programs/music")) assert(!strcmp(argv[0],"music") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    else if (!strcmp(path,"/Programs/mplayer")) {
+        assert(!strcmp(argv[0],"mplayer") && !strcmp(argv[1],"--channel-fd=3") && count==1);
+        assert(argv[2] && (!strcmp(argv[2],"/Documents/My tune.mid") || !strcmp(argv[2],"/Documents/My tune.RMI")) && !argv[3]);
+    }
+    else if (!strcmp(path,"/Programs/printers") || !strcmp(path,"/Programs/schedtask"))
+        assert(!strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     else if (!strcmp(path,"/Programs/tasks")) {
         /* f2-33: only the Task Manager receives the authority, at fd 4. */
         assert(!strcmp(argv[0],"tasks") && !strcmp(argv[1],"--channel-fd=3"));
@@ -383,6 +592,15 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
         else assert(!argv[2]);
         control_spawns++;
     }
+    else if (!strcmp(path,"/Programs/diskmgmt")) {
+        assert(!strcmp(argv[0],"diskmgmt") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
+    }
+    else if (!strcmp(path,"/Programs/areatest") || !strcmp(path,"/Programs/terminal")) {
+        /* atfix: record the child's argv exactly as execve would receive it
+         * (fx-areafix1: also the Terminal a console program opens in) */
+        areatest_spawns++; areatest_argc=0;
+        for (unsigned i=0;argv[i] && i<8;i++) { snprintf(areatest_argv[i],sizeof(areatest_argv[i]),"%s",argv[i]); areatest_argc++; }
+    }
     else assert(!strcmp(path,"/Programs/demo") && !strcmp(argv[0],"demo") && !strcmp(argv[1],"--channel-fd=3") && !argv[2] && count==1);
     if (fail_spawn) { errno=fail_spawn==1 ? ENOEXEC : fail_spawn; return -1; }
     if (timing_model) {
@@ -395,13 +613,46 @@ ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const env[],
     }
     return pid_source++;
 }
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const env[],
+                          const struct ciuki_spawn_fd *maps,uint32_t count,uint32_t flags,const char *cwd)
+{
+    if(real_spawn_mode) {
+        /* Keep the repository runner's sanitizer setting across exec just
+         * as a normal host spawn would. Do not introduce a different value. */
+        char sanitizer[256];char *environment[32];unsigned entries=0;
+        while(env[entries]){assert(entries<30);environment[entries]=env[entries];entries++;}
+        const char *setting=getenv("ASAN_OPTIONS");
+        if(setting){assert(strlen(setting)+14<sizeof(sanitizer));snprintf(sanitizer,sizeof(sanitizer),"ASAN_OPTIONS=%s",setting);environment[entries++]=sanitizer;}
+        environment[entries]=NULL;
+        int report[2];assert(!pipe(report));assert(!native_cloexec(report[1]));
+        pid_t child=fork();assert(child>=0);
+        if(!child) {
+            native_close(report[0]);
+            if(!chdir(cwd))execve(path,argv,environment);
+            int error=errno;(void)write(report[1],&error,sizeof(error));_exit(127);
+        }
+        native_close(report[1]);int error=0;ssize_t n=read(report[0],&error,sizeof(error));native_close(report[0]);
+        if(n>0){int status;assert(waitpid(child,&status,0)==child);errno=error;return -1;}
+        return child;
+    }
+    assert(cwd && *cwd);
+    return ciuki_spawn(path,argv,env,maps,count,flags);
+}
+
 static void drop_all(struct desktop *d)
 { for (int i=0;i<DESK_CLIENTS;i++) if (d->clients[i].channel>=0) desk_drop_client(d,i); }
 static struct ciuki_proc_record fake_records[8];
 static int fake_record_count;
 /* Desktop shell services with explicit device boundaries. */
+#ifdef DESK_MAILBOX_TEST
+static int fx_t26_input_ctl(uint32_t,void *,int *);
+#endif
 int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
 {
+#ifdef DESK_MAILBOX_TEST
+    int policy_result;
+    if (fx_t26_input_ctl(op,record,&policy_result)) return policy_result;
+#endif
 #ifdef DESK_POLL_LEDGER_TEST
     if (poll_snapshot) desktop_poll_host_check(poll_equal);
 #endif
@@ -430,11 +681,11 @@ int ciuki_devctl(int fd,uint32_t op,void *record,uint32_t size)
             assert(size==sizeof(*cd) && cd->version==CIUKI_MEDIA_CD_VERSION &&
                    cd->size==sizeof(*cd) && cd->slot<4);
             assert(!cd->present && !cd->state && !cd->generation && !cd->audio_ready &&
-                   !cd->mounted && !cd->drive && !cd->reserved[0] && !cd->reserved[1] && !cd->reserved[2]);
+                   !cd->mounted && !cd->drive && !cd->fault && !cd->letter && !cd->reserved[0]);
             if (media_cd_fixture[cd->slot].version) { *cd=media_cd_fixture[cd->slot]; return 0; }
             /* By default no ATAPI drive is bound to any optical slot. */
             cd->state=CIUKI_CD_NO_MEDIUM;
-            cd->drive=26;
+            cd->drive=26; cd->letter=26;
             return 0;
         }
         if (op==MEDIA_GET_BLOCKERS) {
@@ -494,7 +745,7 @@ static unsigned power_kernel_reboots;
 int ciuki_power(uint32_t action)
 {
     last_power_action=action;
-    if (power_kernel_success && action==CIUKI_POWER_REBOOT) {
+    if (power_kernel_success && (action==CIUKI_POWER_REBOOT || action==CIUKI_POWER_OFF)) {
         __atomic_add_fetch(&power_kernel_reboots,1,__ATOMIC_RELAXED); return 0;
     }
     errno=ENOSYS; return -1;
@@ -503,6 +754,10 @@ int ciuki_power_status(struct ciuki_power_status *out) { (void)out; errno=ENOSYS
 /* G11: the EVENTS and POLICY records (no kernel in these scenarios). */
 int ciuki_power_events(struct ciuki_power_events *out) { (void)out; errno=ENOSYS; return -1; }
 int ciuki_power_policy(struct ciuki_power_policy *out) { (void)out; errno=ENOSYS; return -1; }
+int ciuki_backlight_get(struct ciuki_backlight *out) { (void)out; errno=ENOSYS; return -1; }   /* fx-powerdisp */
+int ciuki_backlight_set(struct ciuki_backlight *out, uint32_t level) { (void)out; (void)level; errno=ENOSYS; return -1; }
+/* fx-sshfix round 2/3: the system power request (call 73 SYSTEM); no kernel here: EINVAL, as an old kernel. */
+int ciuki_power_system(struct ciuki_power_system *r) { (void)r; errno=EINVAL; return -1; }
 int ciuki_proc_list(void *buffer,uint32_t bytes)
 {
     assert(bytes>=CIUKI_PROC_LIST_MIN+8*sizeof(struct ciuki_proc_record));
@@ -673,7 +928,9 @@ static void test_task_protocol(void)
     assert(!parses(1,DESK_WINDOW_INFO,36,0,info,7,"Demo",32) && !parses(2,DESK_WINDOW_INFO,37,0,info,7,"Demo",32));
     assert(!parses(2,DESK_WINDOW_INFO,36,0,info,7,"De\tm",32));
     const uint32_t empty[]={7,0,0,0,0,0,0}, stray[]={7,0,0,5,0,0,0}, beyond[]={7,1,1,5,100,0,0},
-        noid[]={7,0,1,0,100,0,0}, flags[]={7,0,1,5,100,32,0}, many[]={7,0,17,5,100,0,0};
+        noid[]={7,0,1,0,100,0,0}, flags[]={7,0,1,5,100,DESK_WINDOW_FLAGS+1,0}, many[]={7,0,DESK_CLIENT_SLOTS+1,5,100,0,0},
+        hidden[]={7,0,1,5,100,DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN,0};   /* fx-q3tab */
+    assert(DESK_WINDOW_HIDDEN==32u && DESK_WINDOW_FLAGS==63u && parses(2,DESK_WINDOW_INFO,32,0,hidden,7,0,0));
     assert(parses(2,DESK_WINDOW_INFO,32,0,empty,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,stray,7,0,0));
     assert(!parses(2,DESK_WINDOW_INFO,32,0,beyond,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,noid,7,0,0));
     assert(!parses(2,DESK_WINDOW_INFO,32,0,flags,7,0,0) && !parses(2,DESK_WINDOW_INFO,32,0,many,7,0,0));
@@ -720,6 +977,14 @@ __attribute__((noinline)) static void test_tasks_scenario(void)
     assert(request(&d,0,300,DESK_SWITCH_TO,1,0,0)==0 && d.focus==0);
     assert(request(&d,0,300,DESK_SWITCH_TO,99,0,0)==-ESRCH);
     desk_minimize(&d,1); assert(d.clients[1].minimized);
+    /* fx-q3tab: a window its program hid is listed HIDDEN (and MINIMIZED); Switch To refuses it and neither
+     * shows nor activates it, and the desktop's own restore leaves it hidden. */
+    d.clients[1].minimized=2;
+    assert(!request(&d,0,300,DESK_WINDOWS_QUERY,0,0,0) && queued(&d,0,DESK_WINDOW_INFO,r)==2 &&
+           r[1].flags==(DESK_WINDOW_MINIMIZED|DESK_WINDOW_HIDDEN));
+    assert(request(&d,0,300,DESK_SWITCH_TO,2,0,0)==-EACCES && d.clients[1].minimized==2 && d.focus!=1);
+    desk_minimize(&d,1); assert(d.clients[1].minimized==2 && d.focus!=1);
+    d.clients[1].minimized=1;
     assert(request(&d,0,300,DESK_SWITCH_TO,2,0,0)==0 && !d.clients[1].minimized && d.focus==1);
     assert(request(&d,0,300,DESK_END_TASK,2,999,0)==-ESRCH && d.tasks_stage==4);
     assert(request(&d,0,300,DESK_END_TASK,0,77,0)==-EPERM && request(&d,0,300,DESK_END_TASK,0,50,0)==-EPERM);
@@ -797,6 +1062,54 @@ static int32_t launch_request(struct desktop *d,int index,uint32_t pid,const cha
     static struct desk_packet r[DESK_TX_MAX];
     assert(queued(d,index,DESK_TASK_RESULT,r)==1 && r[0].serial==0x4321 && r[0].request==DESK_LAUNCH);
     return r[0].result;
+}
+static void test_files_computer_launchers(void)
+{
+    static struct desktop d; fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
+    d.launch=launch_program; pid_source=2400; next_pair=110; d.self_pid=50;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
+    static const char *const names[]={"files","control","printers","schedtask","hello","diskmgmt"};
+    for (unsigned i=0;i<sizeof(names)/sizeof(*names);i++) desk_program_add(&d,names[i],elf,sizeof(elf));
+    const struct desk_program *program=NULL;
+    for (unsigned i=0;i<d.program_count;i++) if (!strcmp(d.programs[i].name,"files")) program=&d.programs[i];
+    assert(program); int pid=launch_program(&d,program); assert(pid>0); window(&d,0,(uint32_t)pid,100,"Files");
+    expect_control_arg="--panel=home";
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=home")>0); expect_control_arg=NULL;
+    expect_control_arg="--install-soundfont=/Documents/My bank.sf2";
+    assert(launch_request(&d,0,(uint32_t)pid,"control",expect_control_arg)>0);expect_control_arg=NULL;
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--install-soundfont=relative.sf2")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--install-soundfont=/")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--install-soundfont=/Documents/a.exe")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"printers",NULL)>0);
+    assert(launch_request(&d,0,(uint32_t)pid,"schedtask",NULL)>0);
+    assert(launch_request(&d,0,(uint32_t)pid,"printers","/bad")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"schedtask","run:bad")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=passwords")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"hello",NULL)==-EPERM);
+    window(&d,1,(uint32_t)d.clients[1].pid,101,"Control Panel");
+    assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"printers",NULL)==-EPERM);
+    assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"diskmgmt",NULL)>0);
+    assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"diskmgmt","/bad")==-EPERM);
+    assert(launch_request(&d,1,(uint32_t)d.clients[1].pid,"control","--install-soundfont=/Documents/My bank.sf2")==-EPERM);
+    drop_all(&d); fake_reset(); puts("PASS Files Computer/SoundFont launch channel: system windows, install confirmation argument, restricted arguments and caller");
+}
+static void test_music_midi_launcher(void)
+{
+    static struct desktop d;fake_reset();desk_init(&d,&fake_ops,1024,768);desk_shell_enable(&d);
+    d.launch=launch_program;pid_source=2600;next_pair=110;d.self_pid=50;
+    struct desk_program music={"music","/Programs/music"};
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"mplayer",elf,sizeof(elf));
+    int pid=launch_program(&d,&music);assert(pid>0);window(&d,0,(uint32_t)pid,100,"Music Player");
+    int player=launch_request(&d,0,(uint32_t)pid,"mplayer","/Documents/My tune.mid");
+    assert(player>0 && d.clients[1].pid==(uint32_t)player && d.clients[1].channel>=0);
+    assert(launch_request(&d,0,(uint32_t)pid,"mplayer","/Documents/My tune.RMI")>0);
+    assert(launch_request(&d,0,(uint32_t)pid,"mplayer","relative.mid")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"mplayer","/Documents/a.exe")==-EPERM);
+    assert(launch_request(&d,0,(uint32_t)pid,"control","--panel=home")==-EPERM);
+    window(&d,1,(uint32_t)player,101,"Media Player");
+    assert(launch_request(&d,1,(uint32_t)player,"mplayer","/Documents/My tune.mid")==-EPERM);
+    drop_all(&d);fake_reset();puts("PASS Music MIDI production receiver/launcher: MID/RMI child channel mapped to fd 3, restricted caller/path/program");
 }
 __attribute__((noinline)) static void test_note_scenario(void)
 {
@@ -892,6 +1205,11 @@ static void key(struct desktop *d,int code) { desk_shell_key(d,code,1); desk_she
 #include "../../../apps/dosbox/autorun.h"
 #include "launch_input_test.h"
 #include "launch_async_test.h"
+#ifndef DESK_FOOTPRINT_TEST
+#include "deskspin_test.h"   /* fx-deskspin */
+#endif
+#include "areatest_launch_test.h"
+#include "areatest_shots_test.h"
 #endif
 static unsigned cd_player_launches;
 static int cd_player_error;
@@ -915,7 +1233,7 @@ __attribute__((noinline)) static void test_cd_player_menu(void)
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_ACCESSORIES,0,0);
     int row=item_at(&d.sh.menus[0],"CD Player");
-    assert(row>=0 && !strcmp(d.sh.menus[0].items[row].icon,"media-optical"));
+    assert(row>=0 && !strcmp(d.sh.menus[0].items[row].icon,"tango-cd-player"));
     assert(d.sh.menus[0].items[row].action==SH_ACT_WIN32_PROGRAM);
     d.sh.menus[0].hot=row; key(&d,DU_KEY_ENTER);
     assert(cd_player_launches==1 && !d.program_count && !d.sh.levels);
@@ -1031,7 +1349,7 @@ __attribute__((noinline)) static void test_games_menu(void)
     int games=item_at(programs,"Games"), accessories=item_at(programs,"Accessories");
     assert(games==accessories+1 && programs->items[games].action==SH_ACT_SUBMENU &&
            programs->items[games].arg==SH_MENU_GAMES && !strcmp(programs->items[games].icon,"folder"));
-    for (unsigned g=0; g<DESK_GAME_COUNT; g++) assert(!strcmp(desk_games[g].tango,"input-gaming"));   /* a game, not the Games folder */
+    for (unsigned g=0; g<DESK_GAME_COUNT; g++) assert(!strcmp(desk_games[g].tango,"tango-dos-game"));   /* a DOS game, not the Games folder or Game controllers (fx-iconaudit) */
     desk_menu_close(&d);
     for (unsigned g=0; g<DESK_GAME_COUNT; g++) {
         /* Start menu, Programs, Games, then the game's row: the keyboard path a user takes. */
@@ -1080,13 +1398,13 @@ __attribute__((noinline)) static void test_games_menu(void)
            !strcmp(desk_games[2].title,"Quake") && !strcmp(desk_games[2].command,"\\QUAKE\\QUAKE.EXE"));
     /* Owner 2026-10-25: the Warcraft II demo sits with the DOS games (not inside Classic Games). */
     assert(!strcmp(desk_games[3].label,"Warcraft II (demo)") && !strcmp(desk_games[3].title,"Warcraft II") &&
-           !strcmp(desk_games[3].command,"\\WAR2\\WAR2.BAT") && !strcmp(desk_games[3].tango,"input-gaming"));
+           !strcmp(desk_games[3].command,"\\WAR2\\WAR2.BAT") && !strcmp(desk_games[3].tango,"tango-dos-game"));
     desk_menu_open(&d,SH_MENU_GAMES,0,0);
     assert(item_at(&d.sh.menus[0],"Warcraft II (demo)")>=0 && item_at(&d.sh.menus[0],"Warcraft II (demo)")>item_at(&d.sh.menus[0],"Quake (shareware)"));
     desk_menu_close(&d);
     desk_menu_open(&d,SH_MENU_CLASSIC_GAMES,0,0);assert(item_at(&d.sh.menus[0],"Warcraft II (demo)")<0);desk_menu_close(&d);
     assert(!strcmp(desk_games[4].label,"Duke Nukem 3D (shareware)") && !strcmp(desk_games[4].title,"Duke Nukem 3D") &&
-           !strcmp(desk_games[4].command,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(desk_games[4].tango,"input-gaming"));
+           !strcmp(desk_games[4].command,"\\DUKE3D\\DUKE3D.BAT") && !strcmp(desk_games[4].tango,"tango-dos-game"));
     desk_menu_open(&d,SH_MENU_GAMES,0,0);
     assert(item_at(&d.sh.menus[0],desk_games[4].label)>item_at(&d.sh.menus[0],desk_games[3].label));
     desk_menu_close(&d);
@@ -1106,16 +1424,19 @@ __attribute__((noinline)) static void test_games_menu(void)
     assert(strstr(d.sh.message_text,"error 5") && !d.launch_argv[0] && !d.launch_argv[1]);
     for (unsigned i=0;i<DESK_CLIENTS;i++) assert(!d.children[i].pid && d.clients[i].channel<0);
     fail_spawn=0;expect_dosbox[0]=expect_dosbox[1]=NULL;drop_all(&d);fake_reset();
-    /* Game shortcut Properties opens the shared per-game panel. */
+    /* Game shortcut Properties opens the real DOS Program/Memory/Misc sheet without launching a VM. */
     desk_program_add(&d,"control",elf,sizeof(elf));
     for (unsigned game=0;game<DESK_GAME_COUNT;game++) {
         snprintf(d.sh.icons[0].program,sizeof(d.sh.icons[0].program),"dosbox");
-        snprintf(d.sh.icons[0].argument,sizeof(d.sh.icons[0].argument),"%s",desk_games[game].command);
-        char arg[24];snprintf(arg,sizeof(arg),"--game=%u",game+1);expect_control_arg=arg;
-        unsigned before=control_spawns;d.sh.menu_owner=0;
+        sh_icon_text(&d.sh.icons[0].argument,desk_games[game].command);   /* fx-bigfolders: heap argument */
+        char arg[180],label[120];snprintf(arg,sizeof(arg),"--builtin-argument=%s",desk_games[game].command);
+        snprintf(label,sizeof(label),"--builtin-label=%s",desk_games[game].label);
+        expect_builtin_args[0]="--builtin-properties";expect_builtin_args[1]="--builtin-program=dosbox";
+        expect_builtin_args[2]=arg;expect_builtin_args[3]=label;
+        unsigned before=dosbox_spawns;d.sh.menu_owner=0;
         desk_menu_open(&d,SH_MENU_ICON,0,0);d.sh.menus[0].hot=item_at(&d.sh.menus[0],"Properties");
-        assert(d.sh.menus[0].hot>=0);key(&d,DU_KEY_ENTER);assert(control_spawns==before+1);
-        expect_control_arg=NULL;drop_all(&d);
+        assert(d.sh.menus[0].hot>=0);key(&d,DU_KEY_ENTER);assert(dosbox_spawns==before);
+        expect_builtin_args[0]=NULL;drop_all(&d);
     }
     puts("PASS F1-63 DOS launch failure: first operation/path/errno recorded before Games dialog, diagnostic failure preserves EIO, channels cleaned");
     puts("PASS games menu: Programs > Games with /Programs/dosbox, keyboard path to each shareware game, dosbox --name=<title> <command>");
@@ -1177,15 +1498,18 @@ __attribute__((noinline)) static void test_menu_icons(void)
             !strcmp(d.sh.menus[0].items[2].label,cp_applets[a].label));
     }
     desk_menu_open(&d,SH_MENU_DESKTOP,0,0);
-    static const char *const context[]={"Arrange icons","Line up","Refresh","New","Paste","Paste Shortcut","Undo    Ctrl+Z","Show Desktop Icons","","Properties"};
-    assert(d.sh.menus[0].count==10);
-    for (unsigned k=0;k<10;k++) assert(!strcmp(d.sh.menus[0].items[k].label,context[k]));
-    assert(d.sh.menus[0].items[7].flags&SH_ITEM_CHECKED); /* the check mark is the item state, as in Windows menus */
-    assert(d.sh.menus[0].items[9].action==SH_ACT_CONTROL && d.sh.menus[0].items[9].arg==CP_DISPLAY+1);
+    /* fx-area-shell (DT-6): the Windows 98 background menu, its order and separators. */
+    static const char *const context[]={"Arrange Icons","Line Up Icons","","Refresh","","Paste","Paste Shortcut","Undo\tCtrl+Z","","New","","Properties"};
+    assert(d.sh.menus[0].count==12);
+    for (unsigned k=0;k<12;k++) assert(!strcmp(d.sh.menus[0].items[k].label,context[k]) && !context[k][0]==!!(d.sh.menus[0].items[k].flags&SH_ITEM_SEPARATOR));
+    assert(d.sh.menus[0].items[11].action==SH_ACT_CONTROL && d.sh.menus[0].items[11].arg==CP_DISPLAY+1);
+    desk_menu_open(&d,SH_MENU_ARRANGE,0,0);
+    { int k=d.sh.menus[0].count-1; assert(!strcmp(d.sh.menus[0].items[k].label,"Show Desktop Icons") && d.sh.menus[0].items[k].action==SH_ACT_ICONS_SHOW &&
+                                         (d.sh.menus[0].items[k].flags&SH_ITEM_CHECKED)); } /* the check mark is the item state, as in Windows menus */
     desk_menu_open(&d,SH_MENU_NEW,0,0);assert(d.sh.menus[0].count==5);
     /* Start > Settings > Input > Keyboard keeps keyboard submenu traversal. */
     desk_menu_open(&d,SH_MENU_START,0,0);d.sh.menus[0].hot=item_at(&d.sh.menus[0],"Settings");key(&d,DU_KEY_RIGHT);
-    assert(d.sh.levels==2);d.sh.menus[1].hot=item_at(&d.sh.menus[1],"Input");key(&d,DU_KEY_RIGHT);
+    assert(d.sh.levels==2);d.sh.menus[1].hot=item_at(&d.sh.menus[1],"Hardware and Sound");key(&d,DU_KEY_RIGHT);
     assert(d.sh.levels==3); key(&d,DU_KEY_LEFT); assert(d.sh.levels==2);
     desk_menu_open(&d,SH_MENU_START,0,0);
     const char *run=d.sh.menus[0].items[item_at(&d.sh.menus[0],"Run...")].icon;
@@ -1222,11 +1546,14 @@ static void test_hwreport_menu(void)
     desk_menu_close(&d); desk_menu_open(&d,SH_MENU_SYSTEM_TOOLS,0,0);
     row=item_at(&d.sh.menus[0],"Hardware Report");
     assert(row>=0 && d.sh.menus[0].items[row].action==SH_ACT_LAUNCH);
-    assert(!strcmp(d.sh.menus[0].items[row].icon,"preferences-desktop-peripherals"));
+    assert(!strcmp(d.sh.menus[0].items[row].icon,"tango-hardware-report"));
+    /* fx-testerlogs: Collect logs for CiukiOS follows Hardware Report and opens it with --collect. */
+    int collect=item_at(&d.sh.menus[0],"Collect logs for CiukiOS");
+    assert(collect==row+1 && d.sh.menus[0].items[collect].action==SH_ACT_COLLECT_LOGS);
     desk_menu_close(&d); desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
     assert(item_at(&d.sh.menus[0],"Hardware Report")<0);
     desk_menu_close(&d); desk_render_release(&d); fake_reset();
-    puts("PASS Hardware Report: Programs > System Tools, graphical grant, identity icon and file exclusion");
+    puts("PASS Hardware Report: Programs > System Tools, graphical grant, identity icon and file exclusion; Collect logs for CiukiOS beside it");
 }
 __attribute__((noinline)) static void test_netsurf_record(void)
 {
@@ -1274,13 +1601,57 @@ __attribute__((noinline)) static void test_netsurf_record(void)
     /* GATE_BROWSER: no gate-only grant any more; the record supplies the channel. */
     expect_netsurf[0]="--test=browser"; expect_netsurf[1]="https://ciuki.test/";
     captured_report[0]=0;
+    startup_capture_thread=2;
     pid=desk_browser_fixture_begin(&d,"https://ciuki.test/");
+    startup_capture_thread=0;
     char line[48]; snprintf(line,sizeof(line),"case=browser child=%d",pid);
     assert(pid>0 && netsurf_spawns==3 && !strcmp(captured_report,line) && !d.launch_argv[0]);
+    assert(links_worker && d.open_path);
+    struct links_worker *w=links_worker;links_worker=NULL;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
     expect_netsurf[0]=expect_netsurf[1]=NULL;
     drop_all(&d); fake_reset();
     puts("PASS f6-19 NetSurf record: Programs root (not Developer), internet-web-browser icon, \"Web browser\", "
          "--channel-fd=3 from the menu, Run and GATE_BROWSER routes, window icon by launch identity");
+}
+__attribute__((noinline)) static void test_findnet_routes(void)
+{
+    static struct desktop d;
+    fake_reset();next_pair=20;desk_init(&d,&fake_ops,1024,768);desk_shell_enable(&d);
+    d.launch=launch_program;d.terminate=fake_terminate;d.authority_fd=-1;
+    expect_files_test=0;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1};elf[16]=2;elf[18]=3;elf[20]=1;elf[40]=52;
+    desk_program_add(&d,"files",elf,sizeof(elf));desk_program_add(&d,"netsurf",elf,sizeof(elf));
+    char directory[]="/tmp/ciuki-findnet-XXXXXX";assert(mkdtemp(directory));
+    char path[256];snprintf(path,sizeof(path),"%s/internet.cfg",directory);findnet_options_path=path;
+    unsigned spawned=netsurf_spawns;
+    desk_menu_open(&d,SH_MENU_START,0,0);key(&d,0x21);
+    assert(d.sh.levels==2 && d.sh.menus[1].kind==SH_MENU_FIND);
+    struct sh_menu *m=&d.sh.menus[1];
+    assert(m->count==4 && item_at(m,"Computer...")==1);
+    assert(m->items[1].action==SH_ACT_FIND_COMPUTER && m->items[1].mark==1);
+    assert(m->items[2].action==SH_ACT_FIND_INTERNET && m->items[2].mark==8);
+    assert(m->items[3].action==SH_ACT_FIND_PEOPLE && m->items[3].mark==1);
+    expect_files_arg="computer:";key(&d,0x2e);
+    assert(!d.sh.levels && d.children[0].pid);drop_all(&d);
+    desk_shell_find(&d,1);assert(d.children[0].pid);drop_all(&d);expect_files_arg=NULL;
+    desk_menu_open(&d,SH_MENU_FIND,0,0);
+    expect_netsurf[0]=INTERNET_SEARCH_DEFAULT;expect_netsurf[1]=NULL;
+    key(&d,0x17);assert(!d.sh.levels && netsurf_spawns==spawned+1);
+    drop_all(&d);
+    struct cp_internet_options options;internet_defaults(&options);strcpy(options.search,"https://example.test/search?mode=lite&lang=en");
+    assert(!internet_save(path,&options));expect_netsurf[0]=options.search;
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_DOWN);key(&d,DU_KEY_ENTER);
+    assert(!d.sh.levels && netsurf_spawns==spawned+2);drop_all(&d);
+    expect_files_arg="people:";
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,0x19);
+    assert(!d.sh.levels && d.children[0].pid);drop_all(&d);expect_files_arg=NULL;
+    FILE *f=fopen(path,"w");assert(f);assert(fputs("search=javascript:bad\n",f)>=0);assert(!fclose(f));
+    desk_menu_open(&d,SH_MENU_FIND,0,0);key(&d,0x17);
+    assert(!d.sh.levels && netsurf_spawns==spawned+2 && d.sh.notification.active);
+    assert(!unlink(path) && !rmdir(directory));findnet_options_path="/nonexistent/fx-findnet-internet.cfg";
+    expect_netsurf[0]=expect_netsurf[1]=NULL;drop_all(&d);fake_reset();
+    puts("PASS fx-findnet/fm2 menu/launcher: Files, Computer, Internet and People routes/access keys, separate Computer endpoint, current/default URL as one NetSurf argument and malformed-settings refusal");
 }
 static unsigned music_mixer_calls;
 static int music_mixer_set(struct desktop *d,uint32_t l,uint32_t r,uint32_t mute)
@@ -1364,13 +1735,37 @@ __attribute__((noinline)) static void test_launch_timing(void)
     d.power.state=DESK_POWER_IDLE; /* Cancel restores the measured launch path. */
     assert(launch_program(&d,&p)>0 && d.launch_mark); /* console verbose after a quiet launch */
     assert(launch_timing.click_us==900000 && !d.launch_click_ns);
+    /* fx-claude-fluid: trial img24 recorded a 93.6 s launch queue: a
+     * program's open-folder request (DESK_LAUNCH_CLIENT) 93 s after the
+     * owner's last input took that input's stamp. Neither a non-input origin
+     * nor a stamp older than DESK_LAUNCH_CLICK_NS is the launch's click; a
+     * recent click keeps its stamp. */
+    drop_all(&d); fake_reset(); next_pair=20;
+    d.action=-1; input.monotonic_ns=1000000000; desk_input(&d,&input);
+    assert(d.launch_click_ns==1000000000);
+    d.now_ns=94000000000ull; desk_launch_origin(&d,DESK_LAUNCH_CLIENT,NULL);
+    assert(launch_program(&d,&p)>0 && d.launch_mark);
+    assert(launch_timing.click_us!=1000000 && !d.launch_click_ns);
+    memset(&d.launch_request,0,sizeof(d.launch_request));
+    drop_all(&d); fake_reset(); next_pair=20;
+    d.action=-1; input.monotonic_ns=1000000000; desk_input(&d,&input); d.now_ns=94000000000ull;
+    assert(launch_program(&d,&p)>0 && launch_timing.click_us!=1000000 && !d.launch_click_ns);
+    drop_all(&d); fake_reset(); next_pair=20;
+    d.action=-1; input.monotonic_ns=93000000000ull; desk_input(&d,&input); d.now_ns=94000000000ull;
+    assert(launch_program(&d,&p)>0 && launch_timing.click_us==93000000 && !d.launch_click_ns);
+    d.now_ns=0;
     drop_all(&d); fake_reset(); timing_model=trace_verbose=0;
     puts("PASS launch timing: three policies/models, quiet mode, CREATE/DAMAGE/present distinction, failed present retry, no duplicate frames, bounded startup polling, shutdown blocks launch before tracing");
 }
 #include "shutdown_sequence_test.h"
+#include "power_capacity_test.h"
+#include "thread_capacity_test.h"   /* fx-acc27 */
 #include "display_start_test.h"
 #include "end_session_test.h"
+#include "dosmode_session_test.h"
+#include "dos_placement_test.h"
 #include "hang_close_test.h"
+#include "fx_endsession_test.h"   /* fx-endsession */
 static pthread_mutex_t wallpaper_test_lock=PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wallpaper_test_changed=PTHREAD_COND_INITIALIZER;
 static int wallpaper_test_entered, wallpaper_test_release;
@@ -1441,7 +1836,7 @@ static void test_media_removal_service(void)
     assert(!media_read(&d) && d.sh.media.removable_mask==(1u<<4));
     media_query_error=0;d.sh.want_remove=4;d.sh.remove_generation=77;media_remove(&d);media_read(&d);
     assert(d.sh.media.removable_mask && strstr(d.sh.notification.text,"ciuknote (42)"));
-    assert(d.sh.notification.expires==monotonic()+8000000000ull);
+    assert(d.sh.notification.expires==monotonic()+8000000000ull);   /* owner-approved N1 default timeout (kept by 265b7966f over fx-areafix2's 10 s) */
     media_error=0;d.sh.want_remove=4;media_remove(&d);media_read(&d);
     assert(!d.sh.media.removable_mask && strstr(d.sh.notification.text,"safe to unplug"));
     assert(!d.sh.notification.balloon && d.sh.notification.started==monotonic());
@@ -1468,7 +1863,9 @@ __attribute__((noinline)) static void test_network_service(void)
     network_error = 1; d.now_ns += 2000000000ull; desk_shell_tick(&d); shell_service(&d);
     assert(!d.sh.network.present && network_closes == 1 && d.network_fd<0 && d.damage.count && d.sh.notification.active);
     assert(d.sh.notification.action==SH_NOTIFY_NETWORK);
-    desk_shell_key(&d,DU_KEY_ESC,1); d.damage.count=0;
+    desk_shell_key(&d,DU_KEY_ESC,1);
+    d.now_ns += 200000000ull; desk_shell_tick(&d);   /* fx-notify: the panel slides out (120 ms) */
+    d.damage.count=0;
     network_error = 0; network_available = 0; d.damage.count = 0;
     d.now_ns += 2000000000ull; desk_shell_tick(&d); shell_service(&d);
     assert(!d.sh.network.present && network_queries == 3 && network_closes == 1 && !d.damage.count);
@@ -1490,13 +1887,23 @@ __attribute__((noinline)) static void test_network_service(void)
 #include "theme_wallpaper_performance_test.h"
 #include "wallpaper_boot_test.h"
 #include "event_latency_test.h"
+#include "deskstall2_test.h"
+#include "turncost_test.h"   /* fx-turncost */
+#ifdef DESK_MAILBOX_TEST
+#include "mailbox_latency_test.h"
 #endif
+#endif
+#include "dos_pif_desktop_test.h"   /* fx-pif: DOS windows' PIF settings */
+#include "lockspin_test.h"   /* fx-lockspin */
+#include "picfreeze_test.h"   /* fx-picfreeze */
 static void test_g9_run(void)
 {
     static struct desktop d; desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.program_count=1; d.launch=launch_program;
+    /* fx-areafix1: Hello is a console program; Run starts it in the Terminal. */
+    d.programs[0]=(struct desk_program){"hello","/Programs/hello"}; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};
+    d.program_count=2; d.launch=launch_program;
     assert(!setenv("CIUKIRUN","C:\\PROGRAMS\\HELLO",1));
-    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0);
+    char env_command[]="%ciukirun%"; assert(run_command(&d,env_command)>0 && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));   /* fx-areafix-life2: Hello keeps its window */
     assert(d.sh.run_save_count==1 && !strcmp(d.sh.run_saves[0],env_command)); assert(!unsetenv("CIUKIRUN"));
     drop_all(&d); fake_reset();
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
@@ -1513,6 +1920,23 @@ static void test_g9_run(void)
     desk_focus(&d,run); w->history_requested=0; w->history_done=1;
     strcpy(w->history.order,"a"); strcpy(w->history.commands[0],"hello");
     links_service(&d); assert(!strcmp(d.sh.run->history.order,"a"));
+    history_fixture=1;history_fixture_error=-EPIPE;
+    strcpy(w->history_save,"hello --again");w->history_requested=0;w->history_busy=1;w->history_job_epoch=w->history_epoch;
+    w->history_deadline_ns=d.now_ns+RUN_HISTORY_SAVE_NS;
+    links_history_once(w);links_service(&d);
+    assert(w->history_retry_ns && !w->history_requested && !strcmp(w->history_save,"hello --again"));
+    assert(!strcmp(d.sh.run->history.commands[0],"hello") && !run_history_idle());
+    assert(!d.sh.notification.active);
+    d.now_ns=w->history_retry_ns;links_service(&d);assert(w->history_requested);
+    history_fixture_error=0;history_fixture_set_fail=1;w->history_requested=0;
+    links_history_once(w);links_service(&d);
+    assert(w->history_retry_ns && !strcmp(w->history_save,"hello --again") && !history_fixture_order[0]);
+    assert(!strcmp(history_fixture_command,"hello --again\\1") && !d.sh.notification.active);
+    history_fixture_set_fail=0;d.now_ns=w->history_retry_ns;links_service(&d);w->history_requested=0;
+    links_history_once(w);links_service(&d);
+    assert(!w->history_retry_ns && !w->history_save[0] && !strcmp(history_fixture_order,"a"));
+    assert(!strcmp(d.sh.run->history.commands[0],"hello --again") && history_fixture_sets==4 && !d.sh.notification.active);
+    history_fixture=0;
     struct desk_launch_request request={.origin=DESK_LAUNCH_RUN}; strcpy(request.run_command,missing);
     desk_launch_completed(&d,&request,"game.exe",-ENOEXEC); assert(d.sh.run && !strcmp(d.sh.run_text,missing));
     assert(!d.sh.run_save_count);
@@ -1526,6 +1950,409 @@ static void test_g9_run(void)
     pthread_cond_destroy(&w->changed); pthread_mutex_destroy(&w->mutex); free(w);
     puts("PASS G9 production Run: case-insensitive environment, native launch/history, external worker queue/busy/completion, error correction, late native failure/success");
 }
+static void history_outage_complete(struct links_worker *w)
+{
+    assert(w->history_requested);
+    w->history_requested=0; w->history_busy=1;
+    links_history_once(w); links_service(w->desktop);
+}
+static void test_history_bounds(void)
+{
+    struct links_worker *previous=links_worker,*w=calloc(1,sizeof(*w)); assert(w);
+    assert(!pthread_mutex_init(&w->mutex,NULL)); assert(!pthread_cond_init(&w->changed,NULL));
+    static struct desktop ordinary;
+    fake_reset(); desk_init(&ordinary,&fake_ops,640,480); desk_shell_enable(&ordinary);
+    ordinary.now_ns=1000000000ull;w->desktop=&ordinary;links_worker=w;
+    history_fixture=1;history_fixture_error=-EPIPE;
+    desk_run_remember(&ordinary,"exhausted");links_service(&ordinary);
+    for (unsigned attempt=0;attempt<RUN_HISTORY_ATTEMPTS;attempt++) {
+        history_outage_complete(w);
+        if (attempt+1<RUN_HISTORY_ATTEMPTS) {
+            assert(w->history_retry_ns);ordinary.now_ns=w->history_retry_ns;links_service(&ordinary);
+        }
+    }
+    assert(run_history_idle() && !w->history_save[0] && !w->history_deadline_ns && !ordinary.sh.notification.active);
+    /* A later save gets its own full budget rather than queuing behind the
+     * exhausted one, and recovers through the production registry boundary. */
+    desk_run_remember(&ordinary,"later");links_service(&ordinary);
+    assert(w->history_attempts==0 && !strcmp(w->history_save,"later"));
+    history_fixture_error=0;history_outage_complete(w);
+    assert(run_history_idle() && !strcmp(history_fixture_command,"later\\1"));
+    /* The wall-clock budget also expires while waiting to retry. */
+    history_fixture_error=-EPIPE;desk_run_remember(&ordinary,"deadline");links_service(&ordinary);
+    history_outage_complete(w);ordinary.now_ns=w->history_deadline_ns;links_service(&ordinary);
+    assert(run_history_idle() && !w->history_save[0] && !w->history_retry_ns);
+    drop_all(&ordinary);fake_reset();
+    for (int action=2;action<=3;action++) {
+        es_setup();struct desktop *d=&shutdown_desktop;
+        w->desktop=d;d->power_request=power_request;d->session_flush=session_flush;d->logoff=es_logoff;
+        es_logoffs=0;last_power_action=0;
+        desk_run_remember(d,"outage-at-shutdown");links_service(d);history_outage_complete(w);
+        uint64_t start=d->now_ns;
+        desk_session_begin(d,action);shutdown_at(start);
+        assert(last_power_action!=CIUKI_POWER_OFF && !es_logoffs);
+        assert(w->history_drain_ns);
+        /* Include queued saves and a pending completion at the drain limit.
+         * The obsolete job cannot restore a retry after abandonment. */
+        desk_run_remember(d,"queued-during-outage");
+        d->now_ns=w->history_retry_ns;links_service(d);
+        assert(w->history_requested);w->history_requested=0;w->history_busy=1;
+        shutdown_at(start+RUN_HISTORY_DRAIN_NS-1);
+        assert(last_power_action!=CIUKI_POWER_OFF && !es_logoffs);
+        shutdown_at(start+RUN_HISTORY_DRAIN_NS+DESK_POWER_RETRY_NS);
+        assert(!w->history_save[0] && !w->history_retry_ns && !d->sh.run_save_count);
+        links_history_once(w); /* stale dispatched request returns after abandonment */
+        assert(!w->history_busy && !w->history_done && !w->history_retry_ns);
+        if (action==3) assert(es_logoffs==1 && last_power_action!=CIUKI_POWER_OFF && !d->power.state);
+        else {
+            unsigned done=0;
+            for (unsigned i=0;i<2000 && !done;i++) {
+                struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+                pthread_mutex_lock(&power_call_lock);done=power_call_done;pthread_mutex_unlock(&power_call_lock);
+            }
+            assert(done);shutdown_at(start+RUN_HISTORY_DRAIN_NS+2*DESK_POWER_RETRY_NS);
+            assert(last_power_action==CIUKI_POWER_OFF && !d->power.state);
+        }
+        assert(!d->power.force_power && !d->sh.notification.active && run_history_idle());
+        shutdown_cleanup();
+        w->history_drain_ns=0;
+    }
+    history_fixture=0;links_worker=previous;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
+    puts("PASS Run history bounds: four attempts, deadline, later-save recovery, ordinary shutdown and Log Off drain without Force");
+}
+#ifndef DESK_FOOTPRINT_TEST
+static FILE *customize_stream;
+static int customize_stat(void *ctx,const char *path,struct fm_meta *meta)
+{
+    (void)ctx;
+    if (!strcmp(path,"/Games/quake3.exe")) { *meta=(struct fm_meta){.type=FM_FILE,.exec=1};return 0; }
+    struct stat st;if (stat(path,&st)) return -errno;
+    *meta=(struct fm_meta){.type=S_ISDIR(st.st_mode) ? FM_DIR : FM_FILE,.size=(uint64_t)st.st_size};
+    return 0;
+}
+static int customize_open(void *ctx,const char *path,int write_file)
+{
+    (void)ctx;assert(!write_file && !customize_stream);
+    customize_stream=fopen(path,"rb");return customize_stream ? 1 : -errno;
+}
+static int customize_read(void *ctx,int fd,void *out,unsigned cap)
+{
+    (void)ctx;assert(fd==1 && customize_stream);
+    size_t n=fread(out,1,cap,customize_stream);return ferror(customize_stream) ? -EIO : (int)n;
+}
+static int customize_close(void *ctx,int fd)
+{
+    (void)ctx;assert(fd==1 && customize_stream);
+    int error=fclose(customize_stream) ? -errno : 0;customize_stream=NULL;return error;
+}
+static void test_custom_launch_result(void)
+{
+    extern int customize_launch_result;
+    extern struct desk_launch_record customize_launched;
+    char directory[]="/tmp/ciuki-custom-launch-XXXXXX";assert(mkdtemp(directory));
+    char path[512];snprintf(path,sizeof(path),"%s/Game.lnk",directory);
+    assert(!sh_shortcut_add(directory,"C:\\Games\\quake3.exe","Game","+set r_mode 3"));
+    static const struct fm_vfs fs={.stat_path=customize_stat,.open=customize_open,.read=customize_read,.close=customize_close};
+    shortcut_edit_fs=&fs;
+    customize_launch_result=15;
+    assert(!custom_open_path(path) && !strcmp(customize_launched.target,"/Games/quake3.exe"));
+    assert(!strcmp(customize_launched.arguments,"+set r_mode 3"));
+    customize_launch_result=0;assert(!custom_open_path(path));
+    customize_launch_result=-ENOENT;assert(custom_open_path(path)==-ENOENT);
+    assert(custom_open_path("/no-such-shortcut.lnk")==-ENOENT);
+    assert(!customize_stream);shortcut_edit_fs=NULL;
+    {   /* fx-deskurgent: the Start menu lists a shortcut without ".lnk" (and not a plain file), as Windows 98 does. */
+        static struct sh_folder_snapshot snapshot; memset(&snapshot,0,sizeof(snapshot));
+        char plain[512]; snprintf(plain,sizeof(plain),"%s/readme.txt",directory);
+        FILE *f=fopen(plain,"wb");assert(f && !fclose(f));
+        snprintf(snapshot.folders[SH_ROOT_PROGRAMS],sizeof(snapshot.folders[0]),"%s",directory);
+        sh_folder_scan(&snapshot,SH_ROOT_PROGRAMS);
+        assert(snapshot.count==1 && !strcmp(snapshot.entries[0].label,"Game") && snapshot.entries[0].folder<0);
+        assert(!unlink(plain));
+    }
+    customize_launch_result=15;assert(!unlink(path));assert(!rmdir(directory));
+    puts("PASS fx-accfix5 customize: positive PID and zero succeed, negative launch and shortcut errors survive");
+}
+#endif
+#ifndef DESK_FOOTPRINT_TEST
+/* fx-gap61 axr3: File > Send of Paint and WordPad through the worker: queued, busy, no Windows personality (CiukiOS Mail takes the file). */
+static int mail_probe_launches; static char mail_probe_argument[DESK_ARG_MAX+1];
+static int mail_probe_launch(struct desktop *desktop,const struct desk_program *program)
+{
+    assert(!strcmp(program->name,"mail") && desktop->launch_arg);
+    mail_probe_launches++;snprintf(mail_probe_argument,sizeof(mail_probe_argument),"%s",desktop->launch_arg);return 321;
+}
+static void test_mail_send_worker(void)
+{
+    struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
+    desk_init(d,&fake_ops,640,480);
+    assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));w->desktop=d;
+    strcpy(d->programs[0].name,"mail");strcpy(d->programs[0].path,"/Programs/mail");d->program_count=1;d->launch=mail_probe_launch;
+    struct links_worker *previous=links_worker;
+    /* No worker (a gate or host session): CiukiOS Mail starts at once with the attachment. */
+    links_worker=NULL;mail_probe_launches=0;
+    assert(mail_send_path(d,"relative.rtf")==-EINVAL && mail_send_path(d,"/Documents/Letter.rtf")==321 && mail_probe_launches==1);   /* the launcher's own answer (its pid) */
+    assert(!strcmp(mail_probe_argument,"--attach=/Documents/Letter.rtf"));
+    /* A worker: the request is queued once, a second one waits. */
+    links_worker=w;
+    assert(!mail_send_path(d,"/Documents/Letter.rtf") && w->launch_requested==5 && !strcmp(w->source,"/Documents/Letter.rtf") && mail_probe_launches==1);
+    assert(mail_send_path(d,"/Documents/Other.rtf")==-EBUSY && !strcmp(w->source,"/Documents/Letter.rtf"));
+    char longer[200];memset(longer,'a',sizeof(longer));longer[0]='/';longer[199]=0;assert(mail_send_path(d,longer)==-EINVAL);
+    /* The worker's side: no Windows mail personality (no registry service) means CiukiOS Mail, which the event loop starts. */
+    extern uint32_t (*fm_registry_exchange)(const void *,uint32_t,void *,uint32_t,uint32_t *);
+    fm_registry_exchange=NULL;
+    static const struct fm_vfs fs={0};shortcut_edit_fs=&fs;
+    int native=0;assert(!mail_send_once("/Documents/Letter.rtf",&native,1) && native==1);
+    assert(mail_send_once("/Documents/Letter.rtf",&native,0)==0);   /* a second call behaves the same (fx-xprocwin round 3: also without the foreground right) */
+    shortcut_edit_fs=NULL;
+    links_worker=previous;assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex));
+    free(w);free(d);fake_reset();
+    puts("PASS fx-gap61 axr3 Send: queued once, busy while one is pending, invalid paths refused, CiukiOS Mail without a registered client");
+}
+#endif
+static void *test_repair_prompt_worker(void *arg)
+{
+    struct links_worker *w=arg;
+    w->result=link_repair_accept(w,"/Documents/Desktop/Game.lnk","/Games/Moved/Game.exe");
+    return NULL;
+}
+static void test_repair_prompt(struct desktop *d,struct links_worker *w)
+{
+    desk_shell_enable(d);d->repair_link=link_repair_answer;d->cancel_link=link_cancel;
+    /* Enter accepts; N, Escape, title close and search cancellation refuse. */
+    for(unsigned choice=0;choice<5;choice++) {
+        w->repair_question=0;w->repair_answer=0;w->cancel_launch=0;w->launch_busy=1;
+        pthread_t thread;assert(!pthread_create(&thread,NULL,test_repair_prompt_worker,w));
+        int waiting=0;
+        for(unsigned k=0;k<1000 && !waiting;k++) {
+            pthread_mutex_lock(&w->mutex);waiting=w->repair_question==1;pthread_mutex_unlock(&w->mutex);
+            if(!waiting){struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);}
+        }
+        assert(waiting);links_service(d);
+        assert(d->sh.confirm==SH_CONFIRM_LINK_REPAIR && strstr(d->sh.message_text,"/Games/Moved/Game.exe"));
+        if(choice<3)key(d,choice==0 ? DU_KEY_ENTER : choice==1 ? 0x31 : DU_KEY_ESC);
+        else if(choice==3) {
+            int index=-1;
+            for(int i=0;i<DESK_CLIENTS;i++)if(d->clients[i].window && d->clients[i].internal==DESK_INTERNAL_MESSAGE)index=i;
+            assert(index>=0);desk_request_close(d,index);
+        } else {assert(link_cancel(d));key(d,DU_KEY_ESC);}
+        assert(!pthread_join(thread,NULL) && w->result==(choice==0));
+        assert(!w->repair_question && !d->sh.confirm);w->launch_busy=0;
+    }
+    puts("PASS fx-os-session repair UI: worker waits without blocking desktop; Enter accepts, No/Escape/close/cancellation refuse");
+}
+#ifdef DESK_BROWSER_BROKER_TEST
+/* Keep the real broker registration, authorization and mailbox consumer.
+ * Only the kernel endpoint syscall is replaced. */
+#include <ciuki/w32_core.h>
+#include <ciuki/w32_diagnostics.h>
+#include "../../../apps/desktop/win32_adapter.h"
+static unsigned browser_broker_attempts, browser_broker_listens;
+static unsigned browser_broker_failure;
+int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
+{ (void)fd;(void)m;(void)flags;abort(); }
+int desk_w32_ready(void) { return -EPIPE; } /* no PE/registry launches here */
+uint32_t desk_w32_record(void *record,uint32_t bytes)
+{
+    struct ciuki_w32_header *header=record;
+    if(header->operation==W32_REPORT) {
+        assert(bytes==sizeof(struct ciuki_w32_report_args));return 0;
+    }
+    if(header->operation==W32_SYSTEM) {
+        struct ciuki_w32_system_args *a=record;
+        assert(bytes==sizeof(*a) && a->action==W32_S_LAUNCH_FEEDBACK);
+        return 0;
+    }
+    struct w32r_service *a=record;
+    assert(bytes==sizeof(*a));
+    if(a->service==2) { /* unrelated idle registry poll has no host server */
+        assert(a->action==W32_SVC_CONNECT);a->error=1062;return 0;
+    }
+    assert(a->service==1);
+    if(a->action==W32_SVC_REGISTER) {
+        browser_broker_attempts++;
+        if(browser_broker_failure==1)a->error=5;
+        else if(browser_broker_failure==2)return (uint32_t)-ENOSYS;
+        else if(!browser_broker_failure)a->result=1;
+    } else if(a->action==W32_SVC_LISTEN) {
+        browser_broker_listens++;a->result=1;a->endpoint=99;
+    } else assert(a->action==W32_SVC_ACCEPT);
+    return 0;
+}
+#endif
+static void test_browser_saved_file_services(void)
+{
+    static struct desktop d;
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
+    fake_reset(); desk_init(&d,&fake_ops,1024,768); desk_shell_enable(&d);
+    d.launch=launch_program; d.terminate=fake_terminate; d.authority_fd=-1;
+    shell_discovery_start(&d,1);
+    assert(!links_worker && !d.open_path);
+    expect_netsurf[0]="--test=browser";expect_netsurf[1]="https://fixture.test/dl/small";
+    unsigned before=netsurf_spawns;
+#ifdef DESK_BROWSER_BROKER_TEST
+    /* LOGON owns w32srv in this session; no host service process is needed. */
+    d.logon_session=1;
+    startup_capture_thread=2; /* the resolver could start if incorrectly reached */
+    for(unsigned failure=1;failure<=3;failure++) {
+        browser_broker_failure=failure;captured_report[0]=0;
+        assert(desk_browser_fixture_begin(&d,expect_netsurf[1])==-EAGAIN);
+        assert(browser_broker_attempts==failure && !browser_broker_listens);
+        assert(netsurf_spawns==before && !links_worker && !d.open_path && !captured_report[0]);
+        assert(!d.v3_lease && !d.v3_lease_poll && !d.v3_restart);
+        desk_w32_poll(&d); /* failed registration must never service launches */
+    }
+    browser_broker_failure=0;
+#endif
+    startup_capture_thread=1;
+    assert(desk_browser_fixture_begin(&d,expect_netsurf[1])==-EAGAIN);
+    assert(netsurf_spawns==before && !links_worker && !d.open_path);
+    /* Capture a successful worker creation, without running an unbounded
+     * scan against the host VFS. Requests still use the production queue. */
+    startup_capture_thread=2;
+    assert(desk_browser_fixture_begin(&d,expect_netsurf[1])>0);
+    startup_capture_thread=0;expect_netsurf[0]=expect_netsurf[1]=NULL;
+    assert(netsurf_spawns==before+1 && links_worker && links_worker->desktop==&d);
+    assert(d.open_path==shell_open_path && d.v3_launch==link_launch_async);
+    assert(d.v3_lease==win32_lease && d.v3_lease_poll==desk_w32_presenter_poll && d.v3_restart==win32_restart);
+    /* Launch exactly the Files argument sent by Download Complete > Open,
+     * then feed its native shell-open request through desktop authorization. */
+    desk_program_add(&d,"files",elf,sizeof(elf));
+    expect_files_arg="--open=/Documents/beta-small.txt";
+    int pid=desk_task_launch(&d,"files",expect_files_arg);assert(pid>0);expect_files_arg=NULL;
+    int slot=-1;for(int i=0;i<DESK_CLIENTS;i++)if(d.clients[i].channel>=0 && d.clients[i].pid==(uint32_t)pid)slot=i;
+    assert(slot>=0 && d.clients[slot].program==DESK_APP_FILES);
+    window(&d,slot,(uint32_t)pid,62,"Files");
+    const char *path="/Documents/beta-small.txt";unsigned n=(unsigned)strlen(path);
+    struct ciuki_message m;desk_message(&m,DESK_LAUNCH,26+n);desk_put32(m.data+4,44);desk_put32(m.data+8,10);
+    memcpy(m.data+12,"shell-open",10);desk_put32(m.data+22,n);memcpy(m.data+26,path,n);
+    struct desk_packet reply[DESK_TX_MAX];drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
+    /* filesperf3: the TASK_RESULT of a shell-open is owed until the open completes on the links worker. */
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    assert(links_worker->launch_requested==4 && !strcmp(links_worker->source,path) && links_worker->open_requested &&
+           links_worker->open_request.serial==44 && links_worker->open_request.client==slot);
+    /* The worker's test of a gone item: the opened path itself, not an existing file or a URL. */
+    { char here[512]; snprintf(here,sizeof(here),"%s/filesperf3-present.txt",getenv("TMPDIR")?getenv("TMPDIR"):"/tmp");
+      FILE *f=fopen(here,"w"); assert(f); fclose(f);
+      char gone[600]; snprintf(gone,sizeof(gone),"%s.gone",here);
+      assert(!shell_open_missing(here) && shell_open_missing(gone) && !shell_open_missing("https://ciuki.example/")); unlink(here); }
+    /* Completion: the item itself is gone -> -ENOENT to the requester and no shell notice (Files says "Cannot find"). */
+    links_worker->launch_requested=0;links_worker->completed=1;links_worker->result=-ENOENT;links_worker->open_missing=1;
+    d.notice[0]=0;links_service(&d);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].serial==44 && reply[0].request==DESK_LAUNCH && reply[0].result==-ENOENT);
+    assert(!links_worker->open_requested && !links_worker->completed);
+    /* Any other outcome: 0 to the requester (the shell reports its own failures, as before). */
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    links_worker->launch_requested=0;links_worker->completed=1;links_worker->result=-EACCES;links_service(&d);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].serial==44 && reply[0].result==0);
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    links_worker->launch_requested=0;links_worker->completed=1;links_worker->result=0;links_service(&d);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==0);
+    /* A shell-open in flight refuses a second one at once. */
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);assert(queued(&d,slot,DESK_TASK_RESULT,reply)==0);
+    assert(links_worker->launch_requested==4);
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EBUSY);
+    links_worker->launch_requested=0;d.clients[slot].program=0;
+    drain(&d,slot);v2(&d,slot,(uint32_t)pid,&m);
+    assert(queued(&d,slot,DESK_TASK_RESULT,reply)==1 && reply[0].result==-EPERM && !links_worker->launch_requested);
+    /* Replay the native editor's creation protocol with the path argument
+     * that the resolver hands to its registered text-file application. */
+    desk_program_add(&d,"ciuknote",elf,sizeof(elf));expect_note_arg=path;
+#ifdef DESK_BROWSER_BROKER_TEST
+    /* Consume a resolved association through the real native mailbox, rather
+     * than manually launching the editor after a successful fixture setup. */
+    struct desk_launch_record record={.label="CiukNote",.target="C:\\Programs\\ciuknote",.show=1};
+    strcpy(record.arguments,path);
+    assert(!desk_w32_launch(DESK_W32_ELF,&record));
+    int note=pid_source;
+    desk_w32_poll(&d);
+    assert(pid_source==note+1 && browser_broker_attempts==5 && browser_broker_listens==2);
+#else
+    int note=desk_task_launch(&d,"ciuknote",path);assert(note>0);
+#endif
+    expect_note_arg=NULL;
+    int editor=-1;for(int i=0;i<DESK_CLIENTS;i++)if(d.clients[i].channel>=0 && d.clients[i].pid==(uint32_t)note)editor=i;
+    assert(editor>=0);
+    window(&d,editor,(uint32_t)note,63,"CiukNote - beta-small.txt");
+    assert(d.clients[editor].version==DESK_SHELL_VERSION);
+    struct links_worker *w=links_worker;links_worker=NULL;
+    pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);
+    drop_all(&d);fake_reset();
+#ifdef DESK_BROWSER_BROKER_TEST
+    puts("PASS fx-dlreopen broker: registration denial, transport failure and empty result reject fixture; retry registers, polls native mailbox and creates editor");
+#endif
+    puts("PASS fx-dlreopen: browser fixture starts saved-file services, refuses worker failure, Files queues the saved path, busy/unrelated requests fail closed, native editor window created");
+    puts("PASS filesperf3 shell-open result: deferred to completion, -ENOENT for a gone item without a shell notice, 0 otherwise");
+}
+#ifndef DESK_FOOTPRINT_TEST
+static struct fm_meta shortcut_edit_meta;
+static int shortcut_edit_missing,shortcut_edit_change_after_stat;
+static unsigned shortcut_edit_stats;
+static int shortcut_edit_stat(void *ctx,const char *path,struct fm_meta *out)
+{
+    (void)ctx; (void)path;
+    if (shortcut_edit_missing) return -ENOENT;
+    *out=shortcut_edit_meta;
+    if (++shortcut_edit_stats==1 && shortcut_edit_change_after_stat) shortcut_edit_meta.dev++;
+    return 0;
+}
+static void test_captured_shortcut_properties(void)
+{
+    static const unsigned actions[]={12,10,9}; /* Apply, OK, Repair Target */
+    char dir[]="build/host/shortcut-edit-XXXXXX",absolute[FM_PATH]; assert(mkdtemp(dir));
+    char cwd[FM_PATH]; assert(getcwd(cwd,sizeof(cwd)));
+    assert(snprintf(absolute,sizeof(absolute),"%s/%s",cwd,dir)<(int)sizeof(absolute));
+    static const struct fm_vfs fs={.stat_path=shortcut_edit_stat}; shortcut_edit_fs=&fs;
+    for (unsigned action=0;action<3;action++) for (unsigned changed=0;changed<6;changed++) for (unsigned queued=0;queued<2;queued++) {
+        struct desktop *d=calloc(1,sizeof(*d)); struct links_worker *w=calloc(1,sizeof(*w)); assert(d && w);
+        struct links_worker *previous=links_worker; links_worker=w; w->desktop=d;
+        fake_reset(); desk_init(d,&fake_ops,640,480); desk_shell_enable(d);
+        d->sh.folder=calloc(1,sizeof(*d->sh.folder)); assert(d->sh.folder);
+        struct desk_folder *f=d->sh.folder; f->model.fs=fs;
+        shortcut_edit_meta=(struct fm_meta){.type=FM_FILE,.dev=17}; shortcut_edit_missing=0;
+        shortcut_edit_stats=0; shortcut_edit_change_after_stat=0;
+        d->v3_links=calloc(1,sizeof(*d->v3_links)); assert(d->v3_links); d->v3_link_count=1;
+        struct desk_link_entry *entry=&d->v3_links[0];
+        assert(snprintf(entry->source,sizeof(entry->source),"%s/Test.lnk",absolute)<(int)sizeof(entry->source));
+        entry->launch=(struct desk_launch_record){.show=1}; strcpy(entry->launch.label,"Original"); strcpy(entry->launch.target,"https://ciuki.example/");
+        assert(!desk_shortcut_write(entry->source,&entry->launch));
+        d->sh.media.generation[2]=41; desk_folder_media_update(d);
+        /* Exercise scan publication, with no Desktop/custom row for this path. */
+        struct link_stamp stamp;
+        struct links_scan scan={.out=entry,.stamps=&stamp,.cap=1,.budget=8,.folder=f};
+        links_directory(&scan,absolute,0,1,1);
+        assert(scan.count==1 && entry->source_item.known && entry->source_item.meta.dev==17 && entry->source_item.generation==41);
+        assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
+        d->v3_link_save=link_save_async;
+        desk_shortcut_properties(d,0,1); int index=d->focus; assert(index>=0);
+        strcpy(d->sh.shortcut_record.arguments,"accepted edit");
+        d->sh.shortcut_field=actions[action];
+        if (queued) { assert(desk_shell_key(d,DU_KEY_ENTER,1)); assert(w->edit_requested); }
+        /* Change either while the dialog is open, or after queue acceptance. */
+        if (changed==1) shortcut_edit_meta.dev++;
+        if (changed==2) shortcut_edit_meta.type=FM_OTHER;
+        if (changed==3) { d->sh.media.generation[2]=42; desk_folder_media_update(d); }
+        if (changed==4) shortcut_edit_missing=1;
+        /* A newer inventory or dialog record must not replace the accepted guard. */
+        (void)link_source_capture(f,entry->source,&entry->source_item);
+        if (!queued) { assert(desk_shell_key(d,DU_KEY_ENTER,1)); assert(w->edit_requested); }
+        else d->sh.shortcut_item=entry->source_item;
+        shortcut_edit_stats=0; shortcut_edit_change_after_stat=changed==5;
+        int result=links_edit_once(w);
+        assert(result==(changed==4 ? -ENOENT : changed ? -ESTALE : 0));
+        struct desk_launch_record saved; assert(!link_read(NULL,entry->source,&saved));
+        assert(!strcmp(saved.arguments,changed ? "" : "accepted edit"));
+        assert(!unlink(entry->source));
+        drop_all(d); free(f); d->sh.folder=NULL;
+        free(d->v3_links); free(d); links_worker=previous;
+        assert(!pthread_cond_destroy(&w->changed) && !pthread_mutex_destroy(&w->mutex)); free(w);
+    }
+    shortcut_edit_fs=NULL; assert(!rmdir(dir)); fake_reset();
+    puts("PASS captured shortcut Properties: 36 Apply/OK/Repair cases retain outside-list source device/type/media generation through dialog, queue and pre-write revalidation; missing refuses, unchanged saves");
+}
+#endif
 static void test_g26c_path_queue(void)
 {
     struct desktop *d=calloc(1,sizeof(*d));struct links_worker *w=calloc(1,sizeof(*w));assert(d && w);
@@ -1533,6 +2360,12 @@ static void test_g26c_path_queue(void)
     desk_init(d,&fake_ops,640,480);w->desktop=d;links_worker=w;d->open_path=shell_open_path;
     assert(!pthread_mutex_init(&w->mutex,NULL) && !pthread_cond_init(&w->changed,NULL));
     assert(!shell_open_path(d,"/Documents/download.txt") && w->launch_requested==4 && !strcmp(w->source,"/Documents/download.txt"));
+    /* fx-xprocwin round 3: the queue keeps the requester's foreground right
+     * (the shell's own request has it; a background program's does not). */
+    assert(w->requested_fg==1);
+    w->launch_requested=0; d->launch_request.fg_denied=1;
+    assert(!shell_open_path(d,"/Documents/download.txt") && w->launch_requested==4 && !w->requested_fg);
+    memset(&d->launch_request,0,sizeof(d->launch_request));
     struct desk_launch_record record={.label="Browser",.target="/Programs/netsurf",.arguments="\"https://ciuki.example/\"",.show=1};
     assert(link_launch_async(d,&record)==-EBUSY);w->launch_requested=0;
     assert(!link_launch_async(d,&record) && w->launch_requested==3 && !memcmp(&w->requested_record,&record,sizeof(record)));
@@ -1552,6 +2385,12 @@ static void test_g26c_path_queue(void)
     puts("PASS fx-launchfb review 1: queued/busy/unconsumed Link completion rejects overlap; completing Link preserves Run and a later Link re-arms feedback");
     w->launch_requested=0;strcpy(record.target,"https://ciuki.example/");record.arguments[0]=0;
     assert(!desk_shell_open_record(d,&record,0) && w->launch_requested==4 && !strcmp(w->source,record.target));
+    w->launch_requested=0;
+    d->v3_launch=link_launch_async;strcpy(record.target,"/Documents/Desktop/Inner.lnk");
+    strcpy(record.arguments,"/keep \"two words\"");strcpy(record.directory,"D:\\DATA");
+    assert(!desk_shell_open_record(d,&record,0) && w->launch_requested==3 && !memcmp(&w->requested_record,&record,sizeof(record)));
+    puts("PASS nested shortcut dispatch: intact record queued before any synchronous link read or recovery");
+    w->launch_requested=0;test_repair_prompt(d,w);drop_all(d);
     links_worker=previous;pthread_cond_destroy(&w->changed);pthread_mutex_destroy(&w->mutex);free(w);free(d);
     puts("PASS G26C shared path queue: saved document and URL use resolver mode 4; explicit records mode 3; busy refusal preserves record");
 }
@@ -1592,8 +2431,10 @@ static void test_failed_settings_snapshot(void)
     const char original[]="theme=light\nwallpaper=/Documents/Normal.png\ndisplay_mode=324\naudit_unknown=keep\n";
     assert(!cfg_write_at(d.sh.profile.settings,d.sh.profile.temporary,original,sizeof(original)-1));
     settings_snapshot_loaded=settings_snapshot_error=0;
+    unsigned failed_reads=snapshot_failed_reads;
     snapshot_read_error=EIO; settings_load(&d);
     assert(settings_snapshot_error==EIO && !settings_snapshot_loaded);
+    assert(snapshot_failed_reads==failed_reads+1);
     settings_writer=(struct cfg_writer){0};
     assert(!cfg_writer_start(&settings_writer,d.sh.profile.settings,d.sh.profile.temporary)); settings_writer_started=1;
     d.sh.cfg.clock_24h=0; assert(settings_save(&d)==-1 && errno==EIO);
@@ -1618,9 +2459,284 @@ static void test_failed_settings_snapshot(void)
     settings_snapshot_loaded=settings_snapshot_error=0; memset(&settings_writer,0,sizeof(settings_writer)); fake_reset();
     puts("PASS Round 2 desktop: failed initial/repeated snapshot reads block saves, preserve prior settings/file, retry succeeds, ENOENT only at first boot");
 }
+static void test_settings_end_session(void)
+{
+    const char *accounts[]={"administrator","user","guest"};
+    char directory[]="build/host/endsave-XXXXXX"; assert(mkdtemp(directory));
+    for (unsigned i=0;i<3;i++) {
+        es_setup(); struct desktop *d=&shutdown_desktop;
+        snprintf(d->sh.profile.name,sizeof(d->sh.profile.name),"%s",accounts[i]);
+        snprintf(d->sh.profile.settings,sizeof(d->sh.profile.settings),"%s/%s.cfg",directory,accounts[i]);
+        snprintf(d->sh.profile.temporary,sizeof(d->sh.profile.temporary),"%s/%s.new",directory,accounts[i]);
+        d->dosmode_restricted=i==2;
+        settings_snapshot_loaded=settings_snapshot_error=0;
+        settings_load(d); d->sh.cfg.clock_seconds=1;
+        memset(&settings_writer,0,sizeof(settings_writer));
+        assert(!cfg_writer_start(&settings_writer,d->sh.profile.settings,d->sh.profile.temporary));
+        settings_writer_started=1;
+        d->sh.want_power=3; shell_service(d); /* actual Log Off save submission */
+        assert(d->power.state && !d->sh.want_power);
+        /* A newly started writer may hold its mailbox during this first
+         * turn. Exercise the production retry before stopping the worker;
+         * stop drains accepted writes, not an unsubmitted UI request. */
+        for (unsigned retry=0;d->sh.want_save;retry++) {
+            assert(retry<2000); shell_service(d);
+            struct timespec pause={0,1000000}; nanosleep(&pause,NULL);
+        }
+        cfg_writer_stop(&settings_writer); settings_writer_started=0;
+        assert(!settings_writer.error);
+        static char text[CFG_TEXT_MAX]; size_t n;
+        assert(!cfg_read_at(d->sh.profile.settings,text,sizeof(text),&n));
+        static struct ciuki_settings saved; cfg_defaults(&saved);
+        assert(!cfg_parse(&saved,text,n) && saved.clock_seconds==1);
+        assert(!unlink(d->sh.profile.settings)); shutdown_cleanup();
+    }
+    es_setup(); struct desktop *d=&shutdown_desktop;
+    snprintf(d->sh.profile.settings,sizeof(d->sh.profile.settings),"%s/directory.cfg",directory);
+    assert(!mkdir(d->sh.profile.settings,0700));
+    settings_directory_notice[0]=0;
+    settings_snapshot_loaded=settings_snapshot_error=0; settings_load(d);
+    assert(settings_snapshot_error==EISDIR);
+    assert(d->sh.notification.active && strstr(d->sh.notification.text,d->sh.profile.settings));
+    d->sh.notification.active=0;
+    d->sh.want_power=3; shell_service(d); assert(!d->sh.notification.active);
+    settings_save_failed(d,EISDIR); assert(!d->sh.notification.active);
+    /* A pending end-session retry cannot spin forever on an unresolved directory. */
+    d->sh.want_save=1; shell_service(d); assert(!d->sh.want_save && !d->sh.notification.active);
+    assert(!rmdir(d->sh.profile.settings)); shutdown_cleanup(); assert(!rmdir(directory));
+    settings_directory_notice[0]=0; settings_snapshot_loaded=settings_snapshot_error=0;
+    memset(&settings_writer,0,sizeof(settings_writer)); fake_reset();
+    puts("PASS fx-settingsdir end-session: administrator/user/guest saved through Log Off; directory named once, no retry loop");
+}
+static void *real_launch_thread(void *arg)
+{ struct launch_job *j=arg;j->pid=launch_spawn(j);j->error=errno;return NULL; }
+static struct launch_job *session_snapshot;
+static int session_launch_snapshot(struct desktop *d,const struct desk_program *program)
+{ assert(!launch_prepare(d,program,session_snapshot));return 1; }
+static void test_native_cwd_children(void)
+{
+    char root[1024],before[512],self[512];assert(getcwd(before,sizeof(before)));
+    snprintf(root,sizeof(root),"%s/build/host/session-child-XXXXXX",before);assert(mkdtemp(root));
+    ssize_t len=readlink("/proc/self/exe",self,sizeof(self)-1);assert(len>0);self[len]=0;
+    char dirs[2][1200],reports[2][1300];struct launch_job *jobs=calloc(2,sizeof(*jobs));assert(jobs);
+    struct desktop *d=calloc(1,sizeof(*d));assert(d);desk_init(d,&fake_ops,640,480);
+    struct desk_program program={.name="native-fixture"};assert(strlen(self)<sizeof(program.path));strcpy(program.path,self);
+    d->programs[0]=program;d->program_count=1;d->launch=session_launch_snapshot;
+    for(unsigned k=0;k<2;k++) {
+        snprintf(dirs[k],sizeof(dirs[k]),"%s/folder %u",root,k);assert(!mkdir(dirs[k],0700));
+        snprintf(reports[k],sizeof(reports[k]),"%s/report",dirs[k]);
+        const char *args[]={"--native-child",reports[k],"two words","","3","4","5","6","7"};
+        d->launch_cwd=dirs[k];session_snapshot=&jobs[k];
+        /* Exercise client.c's real vector copy, including the eight-argument
+         * DOS handoff's formerly overflowing seventh/eighth slots. */
+        assert(desk_task_launch_args(d,program.name,args,sizeof(args)/sizeof(args[0]))==1);
+        for(unsigned i=0;i<CIUKI_ARGV_MAX;i++)assert(!d->launch_argv[i]);
+    }
+    d->launch_cwd=NULL;memset(d->launch_argv,0,sizeof(d->launch_argv));
+    real_spawn_mode=1;pthread_t threads[2];
+    for(unsigned k=0;k<2;k++)assert(!pthread_create(&threads[k],NULL,real_launch_thread,&jobs[k]));
+    for(unsigned k=0;k<2;k++) {
+        assert(!pthread_join(threads[k],NULL) && jobs[k].pid>0);int status;
+        int reaped=waitpid(jobs[k].pid,&status,0);if(reaped!=jobs[k].pid || !WIFEXITED(status) || WEXITSTATUS(status))fprintf(stderr,"native child failed pid=%d reaped=%d status=%x errno=%d\n",jobs[k].pid,reaped,status,errno);
+        assert(reaped==jobs[k].pid && WIFEXITED(status) && !WEXITSTATUS(status));
+        FILE *f=fopen(reports[k],"rb");assert(f);char cwd[700];assert(fgets(cwd,sizeof(cwd),f));
+        cwd[strcspn(cwd,"\n")]=0;assert(!strcmp(cwd,dirs[k]));
+        char words[64];assert(fgets(words,sizeof(words),f) && !strcmp(words,"two words||3|4|5|6|7\n"));assert(!fclose(f));
+        assert(!unlink(reports[k]) && !rmdir(dirs[k]));
+    }
+    struct launch_job *bad=&jobs[0];bad->cwd="/missing-session-child";
+    assert(launch_spawn(bad)<0 && errno==ENOENT);
+    real_spawn_mode=0;char after[512];assert(getcwd(after,sizeof(after)) && !strcmp(before,after));
+    assert(!rmdir(root));free(jobs);free(d);
+    puts("PASS fx-os-session real native children: concurrent cwd snapshots, argv beyond six, spaces/empty argument, missing cwd, unchanged desktop cwd");
+}
+static unsigned firstboot_calls,firstboot_pointer_reads;
+static int firstboot_suspended=1;
+static int firstboot_position(struct desktop *d,int publish)
+{
+    (void)d;assert(!publish);firstboot_pointer_reads++;
+    return firstboot_suspended ? -EBUSY : 0;
+}
+static void test_firstboot_activation(void)
+{
+    struct desktop *d=calloc(1,sizeof(*d));assert(d);
+    d->logon_session=1;d->pointer_position=firstboot_position;
+    int pending=1;
+    /* The initial frame is attempted with suspended grants. The wizard
+     * returns immediately, allowing the normal loop to send readiness. */
+    assert(!firstboot_turn(d,&pending,0));
+    assert(pending&&!firstboot_calls&&!firstboot_pointer_reads);
+    /* Readiness alone is insufficient: LOGON has not activated the grants.
+     * Repeated service turns stay nonblocking and leave first boot pending. */
+    for(unsigned i=0;i<3;i++)assert(!firstboot_turn(d,&pending,1));
+    assert(pending&&!firstboot_calls&&firstboot_pointer_reads==3);
+    firstboot_suspended=0;
+    assert(!firstboot_turn(d,&pending,1));
+    assert(!pending&&firstboot_calls==1&&firstboot_pointer_reads==4);
+    assert(!firstboot_turn(d,&pending,1)&&firstboot_calls==1&&firstboot_pointer_reads==4);
+    /* Missing grant adapters cannot start a session wizard; a standalone
+     * desktop has no LOGON activation handshake and still runs first boot. */
+    d->pointer_position=NULL;pending=1;
+    assert(!firstboot_turn(d,&pending,1)&&pending&&firstboot_calls==1);
+    d->logon_session=0;
+    assert(!firstboot_turn(d,&pending,0)&&!pending&&firstboot_calls==2);
+    free(d);
+    puts("PASS firstboot scheduler: readiness before wizard, suspended GET stays pending, active grant starts once");
+}
+static void metadata_completed(void *unused) { (void)unused; }
+static void test_metadata_interaction_identity(void)
+{
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    assert(!shell_reads.job.started && !shell_reads.pending);
+    strcpy(d.programs[0].name,"old"); d.program_count=1;
+    shell_reads.mask=SHELL_READ_PROGRAMS; shell_reads.count=1; shell_reads.programs_error=0;
+    strcpy(shell_reads.programs[0].name,"new");
+    assert(!cp_job_start(&shell_reads.job,metadata_completed,NULL,NULL,NULL));
+    while (!cp_job_ready(&shell_reads.job)) { struct timespec pause={0,1000000}; nanosleep(&pause,NULL); }
+    int *pins[]={&d.sh.levels,&d.sh.band,&d.sh.dnd.active,&d.sh.dnd.loading};
+    for (unsigned k=0;k<sizeof(pins)/sizeof(*pins);k++) {
+        *pins[k]=1; shell_reads_service(&d);
+        assert(shell_reads.job.started && !strcmp(d.programs[0].name,"old")); *pins[k]=0;
+    }
+    int *indexes[]={&d.sh.icon_drag,&d.sh.icon_editing,&d.sh.custom_drag};
+    for (unsigned k=0;k<sizeof(indexes)/sizeof(*indexes);k++) {
+        *indexes[k]=0; shell_reads_service(&d);
+        assert(shell_reads.job.started && !strcmp(d.programs[0].name,"old")); *indexes[k]=-1;
+    }
+    shell_reads_service(&d);
+    assert(!shell_reads.job.started && !strcmp(d.programs[0].name,"new"));
+    puts("PASS deferred metadata: menus, selections, edits and drags retain their displayed inventory");
+}
+int ciuki_intl_set_language(const char *);   /* fx-l10n: the expected LC_MESSAGES does not follow the host's locale */
+extern const uint32_t *desk_shell_window_icon(struct desktop *,int,int);
+static void test_program_sidecar_icons(void)
+{
+    char root[1024]; snprintf(root,sizeof(root),"%s/program-icons",getenv("TMPDIR"));
+    assert(!mkdir(root,0700)); program_icon_fixture(root);
+    du_file_icons_stop(); assert(!du_file_icons_root(root));
+    static struct desktop d;
+    fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
+    uint8_t elf[52]={0x7f,'E','L','F',1,1,1}; elf[16]=2; elf[18]=3; elf[20]=1; elf[40]=52;
+    const char *names[]={"custom","missing","bad","huge"};
+    for (unsigned i=0;i<4;i++) desk_program_add(&d,names[i],elf,sizeof(elf));
+    desk_menu_open(&d,SH_MENU_DEVELOPER,0,0);
+    int row=item_at(&d.sh.menus[0],"custom"); assert(row>=0);
+    const char *location=d.sh.menus[0].items[row].icon;
+    assert(!strcmp(location,"/Programs/custom"));
+    const uint32_t *menu=desk_shell_icon(location,16); assert(menu && menu[0]==PROGRAM_ICON_COLOR);
+    desk_menu_close(&d);
+    for (unsigned k=0;k<4;k++) {
+        struct desk_program program; snprintf(program.name,sizeof(program.name),"%s",names[k]);
+        snprintf(program.path,sizeof(program.path),"/Programs/%s",names[k]);
+        icon_spawn_path=program.path;
+        int pid=launch_program(&d,&program); assert(pid>0);
+        icon_spawn_path=NULL;
+        int i=-1; for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].pid==(unsigned)pid) { i=j; break; }
+        assert(i>=0 && !strcmp(d.clients[i].application_path,program.path));
+        window(&d,i,(uint32_t)pid,400,desk_games[0].title);
+        const uint32_t *small=desk_shell_window_icon(&d,i,16), *large=desk_shell_window_icon(&d,i,32);
+        assert(small && large);
+        if (!k) assert(small==menu && small[0]==PROGRAM_ICON_COLOR && large[0]==PROGRAM_ICON_COLOR);
+        else assert(small==desk_shell_icon("application-x-executable",16));
+        if (!k) {
+            assert(desk_shell_window_icon(&d,i,20)[0]==PROGRAM_ICON_COLOR);
+            assert(desk_shell_window_icon(&d,i,64)[0]==PROGRAM_ICON_COLOR);
+        }
+        d.clients[i].v3_icon_mask=3;
+        assert(desk_shell_window_icon(&d,i,16)==d.clients[i].v3_icon16);
+        assert(desk_shell_window_icon(&d,i,32)==d.clients[i].v3_icon32);
+        desk_drop_client(&d,i);
+    }
+    struct desk_program nested={.name="custom",.path="/Programs/Suite/custom"};
+    icon_spawn_path=nested.path;
+    int pid=launch_program(&d,&nested); assert(pid>0);
+    icon_spawn_path=NULL;
+    int i=-1; for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].pid==(unsigned)pid) { i=j; break; }
+    assert(i>=0); window(&d,i,(uint32_t)pid,400,"Native nested");
+    assert(desk_shell_window_icon(&d,i,16)[0]==PROGRAM_ICON_COLOR);
+    struct du_file_icon_stats before,after; du_file_icons_snapshot(&before);
+    for (unsigned k=0;k<100;k++) assert(desk_shell_window_icon(&d,i,16)[0]==PROGRAM_ICON_COLOR);
+    du_file_icons_snapshot(&after); assert(before.extracted==after.extracted);
+    drop_all(&d); fake_reset();
+    /* V3 native peers create separate window slots, which inherit the same
+     * launch path without relying on a title or on a window-supplied icon. */
+    icon_spawn_path=nested.path; pid=launch_program(&d,&nested); icon_spawn_path=NULL; assert(pid>0);
+    int peer=-1; for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].pid==(unsigned)pid) { peer=j; break; }
+    assert(peer>=0); d.clients[peer].hello=1; d.clients[peer].version=DESK_V3_VERSION;
+    struct ciuki_message create; desk_message(&create,DESK_CREATE_WINDOW,56); create.data[0]=DESK_V3_VERSION;
+    create.sender_pid=(uint32_t)pid;
+    desk_put32(create.data+4,1); desk_put32(create.data+8,1); desk_put32(create.data+12,1);
+    desk_put32(create.data+28,20); desk_put32(create.data+32,20);
+    desk_put32(create.data+36,120); desk_put32(create.data+40,80); desk_put32(create.data+44,1);
+    desk_put32(create.data+48,4); memcpy(create.data+52,"Test",4);
+    fake_surface(400,120,80,0); create.fd_count=1; create.fds[0]=400;
+    assert(!desk_v3_receive(&d,peer,&create));
+    int child=-1;
+    for (int j=0;j<DESK_CLIENTS;j++) if (d.clients[j].window && d.clients[j].v3_peer==(unsigned)peer+1) child=j;
+    assert(child>=0 && !strcmp(d.clients[child].application_path,nested.path));
+    assert(desk_shell_window_icon(&d,child,16)[0]==PROGRAM_ICON_COLOR);
+    drop_all(&d); fake_reset(); du_file_icons_stop();
+    assert(!du_file_icons_start(NULL,NULL));
+    for (unsigned k=0;k<4;k++) {
+        char key[96]; snprintf(key,sizeof(key),"/Programs/%s",names[k]);
+        (void)du_file_icon(key,0,16);
+        char fallback[64];
+        for (unsigned tries=0;du_file_icon_fallback(key,fallback,sizeof(fallback))<0 && tries<1000;tries++) {
+            struct timespec delay={0,1000000}; nanosleep(&delay,NULL);
+        }
+        assert(du_file_icon_fallback(key,fallback,sizeof(fallback))>=0);
+        const uint32_t *small=desk_shell_icon(key,16), *large=desk_shell_icon(key,32);
+        assert(small && large);
+        if (!k) assert(small[0]==PROGRAM_ICON_COLOR && large[0]==PROGRAM_ICON_COLOR);
+        else assert(small==desk_shell_icon("application-x-executable",16));
+        du_file_icons_snapshot(&before);
+        for (unsigned repeat=0;repeat<100;repeat++) {
+            (void)desk_shell_icon(key,16); (void)desk_shell_icon(key,32);
+        }
+        du_file_icons_snapshot(&after); assert(before.queued==after.queued && before.extracted==after.extracted);
+    }
+    du_file_icons_stop(); assert(!du_file_icons_root(NULL));
+    puts("PASS native sidecars: menu, launch path, caption/taskbar/Alt+Tab shared icons, window override, subfolder and cache");
+}
 int main(int argc,char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
+    ciuki_intl_set_language("en");
+    if (argc==2 && !strcmp(argv[1],"--power-capacity")) { test_power_capacity(); return 0; }
+    /* fx-endsession: the end-of-session state machine alone (G3, the T23 rounds and fx-endsession). */
+    if (argc==2 && !strcmp(argv[1],"--end-session")) { test_end_session(); test_t23_hang_close(); test_fx_endsession(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--program-icons")) { test_program_sidecar_icons(); return 0; }
+#ifdef DESK_MAILBOX_TEST
+    if (argc==3 && !strcmp(argv[1],"--mailbox-latency")) { test_mailbox_latency(argv[2]); return 0; }
+#endif
+    if(argc==10 && !strcmp(argv[1],"--native-child")) {
+        FILE *f=fopen(argv[2],"wb");assert(f);char cwd[700];assert(getcwd(cwd,sizeof(cwd)));
+        fprintf(f,"%s\n",cwd);for(int i=3;i<argc;i++)fprintf(f,"%s%s",i==3?"":"|",argv[i]);fputc('\n',f);assert(!fclose(f));return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--native-cwd")){test_native_cwd_children();return 0;}
+    if(argc==2 && !strcmp(argv[1],"--browser-reopen")){test_browser_saved_file_services();return 0;}
+
+    if (argc==2 && !strcmp(argv[1],"--files-computer")) { test_files_computer_launchers(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--music-midi")) { test_music_midi_launcher(); return 0; }
+#ifndef DESK_FOOTPRINT_TEST
+    if (argc==2 && !strcmp(argv[1],"--mail-send")) { test_mail_send_worker(); return 0; }   /* fx-gap61 axr3 */
+#endif
+    if (argc==2 && !strcmp(argv[1],"--lockspin")) { test_lockspin(); return 0; }   /* fx-lockspin */
+    if (argc==2 && !strcmp(argv[1],"--picfreeze")) { test_picfreeze(); return 0; }   /* fx-picfreeze */
+#ifndef DESK_FOOTPRINT_TEST
+    if (argc==2 && !strcmp(argv[1],"--deskspin")) { test_deskspin(); return 0; }   /* fx-deskspin */
+#endif
+    test_firstboot_activation();
+    #ifndef DESK_FOOTPRINT_TEST
+    test_captured_shortcut_properties();
+    test_custom_launch_result();
+    test_session_recovery_worker();
+    #endif
+    test_metadata_interaction_identity();
+    test_initial_personal_programs();
     test_failed_settings_snapshot();
+    test_settings_end_session();
     if (argc==2 && !strcmp(argv[1],"--g26c-path")) { test_g26c_path_queue();return 0; }
     if (argc==2 && !strcmp(argv[1],"--slow-media-panel")) { test_slow_media_panel(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--media-state-change")) { test_media_state_change(); return 0; }
@@ -1630,6 +2746,8 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--poll-handles")) { test_poll_handles(); return 0; }
 #endif
 #ifdef DESK_FOOTPRINT_TEST
+    if (argc==3 && !strcmp(argv[1],"--deskstall2")) { test_deskstall2(argv[2]); return 0; }
+    if (argc==3 && !strcmp(argv[1],"--turncost")) { test_turncost(argv[2]); return 0; }   /* fx-turncost */
     if (argc==3 && !strcmp(argv[1],"--wallpaper-boot")) { test_wallpaper_boot(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--theme-wallpaper")) { test_theme_wallpaper(argv[2]); return 0; }
     if (argc==3 && !strcmp(argv[1],"--theme-wallpaper-performance")) { test_theme_wallpaper_performance(argv[2]); return 0; }
@@ -1640,12 +2758,17 @@ int main(int argc,char **argv)
     if (argc==2 && !strcmp(argv[1],"--slow-stick-folder")) { test_slow_stick_folder(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-input")) { test_launch_input(); return 0; }
     if (argc==2 && !strcmp(argv[1],"--launch-async")) { test_launch_async(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-launch")) { test_areatest_launch(); return 0; }
+    if (argc==2 && !strcmp(argv[1],"--areatest-shots")) { test_areatest_shots(); return 0; }   /* fx-areashots */
+    if (argc==2 && !strcmp(argv[1],"--areatest-endtask")) { test_areatest_end_task_dialog(); return 0; }   /* fx-q3stab round 2 */
 #endif
     test_network_service();
     test_clock_double_click();
     test_media_removal_service();
     test_music_mixer();
     test_feedback_wait();
+    test_lockspin();
+    test_picfreeze();   /* fx-picfreeze */
     static struct desktop d;
     fake_reset(); desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
     struct desk_program program={"demo","/Programs/demo"};
@@ -1705,9 +2828,10 @@ int main(int argc,char **argv)
     assert(!d.menu_open && d.focus==0);
     struct ciuki_input_event e={.type=CIUKI_INPUT_BUTTON,.code=1,.value=1};
     d.mouse_x=70; d.mouse_y=60; desk_input(&d,&e); assert(d.drag==0);   /* G4: x 40 would be the caption icon, whose click opens the window menu */
-    e.type=CIUKI_INPUT_MOTION; e.code=0; e.value=60; e.value2=60; desk_input(&d,&e);
-    assert(d.shell_stage==4 && d.clients[0].frame.x==80 && d.clients[0].frame.y==112);
-    e.type=CIUKI_INPUT_BUTTON; e.code=1; e.value=e.value2=0; desk_input(&d,&e);
+    /* The gate geometry below specifies pixels, not accelerated mouse counts. */
+    e.type=CIUKI_INPUT_MOTION; e.source=DESK_ACCESS_SOURCE; e.code=0; e.value=60; e.value2=60; desk_input(&d,&e);
+    assert(d.shell_stage==4 && d.clients[0].frame.x==80 && d.clients[0].frame.y==DESK_TOPBAR+20+60);
+    e.type=CIUKI_INPUT_BUTTON; e.source=0; e.code=1; e.value=e.value2=0; desk_input(&d,&e);
     struct desk_box close=desk_close_box(&d.clients[0]);
     d.mouse_x=close.x+4; d.mouse_y=close.y+4; e.value=1; desk_input(&d,&e);
     assert(d.shell_stage==5 && !d.children[0].close_ns && d.clients[0].closing && d.clients[0].window); /* G3: no deadline for v2 */
@@ -1759,9 +2883,10 @@ int main(int argc,char **argv)
     puts("PASS production launcher: explicit channel-only inheritance/group, CLOEXEC/spawn rollback, PID binding, menu/drag/close/reap evidence, capacity, Files launch/checkpoints");
     /* The Run dialog strips the complete Programs prefix before menu lookup. */
     desk_init(&d,&fake_ops,640,480); desk_shell_enable(&d);
-    d.programs[0]=hello; d.program_count=1; d.launch=launch_program;
+    d.programs[0]=hello; d.programs[1]=(struct desk_program){"terminal","/Programs/terminal"};   /* fx-areafix1: Hello opens in the Terminal */
+    d.program_count=2; d.launch=launch_program;
     char command[]="/Programs/hello";
-    assert(run_command(&d,command)>0);
+    assert(run_command(&d,command)>0 && !strcmp(areatest_argv[0],"terminal") && !strcmp(areatest_argv[2],"--keep-open") && !strcmp(areatest_argv[3],"--run=hello"));
     drop_all(&d); fake_reset();
     {
         int saved_errno=errno;
@@ -1778,9 +2903,10 @@ int main(int argc,char **argv)
     test_cd_player_menu();
     test_games_menu();
     test_help_launch();
-    test_menu_icons(); test_g8_open_with_record(); test_g9_run();
+    test_menu_icons(); test_g8_open_with_record(); test_g9_run(); test_fx_pif_desktop(); test_history_bounds();
     test_hwreport_menu();
     test_netsurf_record();
+    test_findnet_routes();
     test_launch_timing();
     test_wallpaper_startup();
     test_shutdown_sequence();
@@ -1788,7 +2914,18 @@ int main(int argc,char **argv)
     test_display_safe();
     test_display_restart();
     test_end_session();
+    test_dos_mode_session();
+    test_dos_placement();
     test_t23_hang_close();
+    test_fx_endsession();   /* fx-endsession */
+    test_end_task_modal_owner();
+    test_close_run_focus();
+    test_endtask_lifetime();   /* fx-endtask */
+#ifndef DESK_FOOTPRINT_TEST
+    test_t23logs_end_task_focus();   /* fx-t23logs */
+    test_areatest_end_task_dialog();   /* fx-q3stab round 2 */
+#endif
+    test_thread_capacity(); /* last: it leaves the launcher worker started */
     return 0;
 }
 
@@ -1804,11 +2941,17 @@ int ciuki_display_query(struct ciuki_display_info *i)
     if (!startup_display_enabled) return -ENOSYS;
     *i=startup_display_info; return 0;
 }
+/* No recovery provider is installed in this startup/launcher fixture. */
+int ciuki_display_recovery_query(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *r) { (void)r; return -ENOSYS; }
+int ciuki_display_set_refresh(uint16_t id,uint32_t rate) { (void)rate;return ciuki_display_set(id); }
 int ciuki_display_set(uint16_t id)
 {
     if (!startup_display_enabled) return -EPERM;
     startup_display_last_mode=id; startup_display_sets++; return startup_display_error;
 }
 
-/* This desktop fixture has no installed SETUP.STATE. */
-int desk_firstboot(struct desktop *d) { (void)d; return 0; }
+/* The native fixture exercises the real wizard; this scheduler fixture
+ * checks that the potentially blocking call occurs only after activation. */
+int desk_firstboot(struct desktop *d)
+{ assert(!d->logon_session||!firstboot_suspended);firstboot_calls++;return 0; }

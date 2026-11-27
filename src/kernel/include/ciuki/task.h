@@ -5,9 +5,11 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <ciuki/ckm_export.h>
 #include "mm.h"
 #include "arch.h"
 #include "sync.h"
+#include "hungtask.h"
 
 enum task_state { T_READY, T_RUNNING, T_BLOCKED, T_ZOMBIE, T_DEAD };
 /* Stable class encodings; larger internal levels below run first. */
@@ -29,10 +31,14 @@ enum task_prio { P_DEVICE, P_INTERACTIVE, P_NORMAL, P_IDLE, P_HIGH, P_COUNT };
 #define KSTACK_FILL     0xA5u
 struct task;
 struct kwait;
+struct process;
 struct sched_stats {
     uint32_t input_granted, input_expired, io_granted, io_expired;
     uint32_t starvation_granted, starvation_expired, budget_exhausted, audio_urgent;
     uint32_t wakeups;
+    uint32_t raw_input_granted;   /* fx-nsresponsive: desktop raw-input reader boosts */
+    uint32_t start_boosts;        /* fx-w32first2: programs started at the foreground base */
+    uint32_t frame_granted;       /* fx-animsmooth: compositor frame-boost episodes */
 };
 void task_stack_init(void *base);  /* unused stack only, before its first frame */
 /* Bytes touched since creation, excluding the reserved canary word. A damaged
@@ -45,18 +51,28 @@ extern uint64_t g_task_switches_other;   /* user -> user switches not caused by 
 extern volatile bool g_measure_stop;     /* measured tasks are blocked once the target is reached */
 extern uint32_t g_starvation_boosts;
 
+struct cost_probe; /* fx-q3io: <ciuki/cost_probe.h> */
 struct task {
     uint32_t id;
     uint32_t generation;
     struct ktimer wake_timer, input_timer, ready_timer;
+    struct ktimer frame_timer;     /* fx-animsmooth: the compositor's frame boost (task_frame_boost) */
     char name[16];
     enum task_state state;
     enum task_prio prio;
     uint8_t base_priority, effective_priority, inherited_priority, configured_priority;
     uint8_t input_priority, io_priority, io_ticks;
+    uint8_t frame_priority;        /* fx-animsmooth: SCHED_HIGH while a frame boost runs, else 0 */
     bool priority_valid, focused, input_forwarded;
+    bool input_raw;   /* fx-nsresponsive: input_priority is the raw-input level */
+    /* fx-fgproc: the native process this thread belongs to (null for
+     * kernel tasks and DOS VM workers). Every thread of the process that
+     * owns the focused thread receives the foreground base (+2, task.c
+     * priority_base), as the whole Win32 process's priority class does. */
+    const struct process *process;
     uint32_t device_worker_site; /* active deferred callback; zero outside it */
     uint64_t input_expiry, service_deadline;
+    uint64_t frame_expiry;         /* fx-animsmooth: the tick the frame boost ends */
     uint64_t audio_refill_expiry;
     uint32_t audio_refill_generation, audio_refill_bytes;
     struct kwait *waiting_on;      /* owner dependency; never physical device waits */
@@ -71,11 +87,37 @@ struct task {
     void *fpu_alloc;
     bool fpu_valid;
     bool win32;
+    /* fx-hlnew (trial upd12o, c000008f in hl.exe and opengl32.dll): the first
+     * lazy-FPU save that found an unmasked x87 or SSE exception in this Win32
+     * thread's state (g_ticks | 1; 0 = never) and that state (FCW in the low
+     * 16 bits, MXCSR in the high 16 bits). w32_activity reports it once. */
+    uint32_t fpu_unmask_ms, fpu_unmask_state;
+    bool fpu_unmask_reported;
+    /* fx-hlnew round 2: a lazy restore (or export) found this task's save
+     * area unfilled (x87 control word 0, never stored by FXSAVE/FNSAVE) and
+     * loaded the Windows/native defaults instead: first time (g_ticks | 1),
+     * the original MXCSR (low 16) and the site (bits 16-23: 1 #NM restore,
+     * 2 export), how many times; w32_activity reports it once. Bit N of
+     * fpu_context_noted: the w32_fpu_context_note record of operation N. */
+    uint32_t fpu_repair_ms, fpu_repair_state, fpu_repair_count;
+    bool fpu_repair_reported;
+    uint8_t fpu_context_noted;
     int exit_code;
     uint32_t fault_vector, fault_err, fault_eip, fault_cr2;
+    /* f5-19b P1 (proc/win32/win16.c): the Win16 host record whose LDT this
+     * thread runs under (dosvm_task_switch loads it through w32_win16_ldt;
+     * null for every task that is not a Win16 host thread), whether the
+     * thread is inside a RUN call executing 16-bit code, and the flat frame
+     * the kernel restores when that RUN ends (one slot per thread; the
+     * record's address and size are its EBX and ECX). */
+    struct w16_host *w16_host;
+    bool w16_run;
+    struct trap_frame w16_saved;
     uint64_t wake_tick;
     /* Voluntary scheduling and per-window CPU evidence (f0-21). */
     uint32_t preempt_holds;
+    uint32_t fs_bookkeeping_holds; /* defer service in short namespace/cache holds */
+    uint32_t fs_bookkeeping_since;
     bool device_demoted;
     /* f1-90: audio refill class (own bounded budget, never demoted by other
      * tasks' device consumption) and the device-window consumer slot hint. */
@@ -87,8 +129,13 @@ struct task {
      * for (sync.c ksync_depend; never a physical device wait). */
     bool share_group, share_lent; /* lent: a member waits for this task */
     uint8_t depend_reason;
+    bool depend_until_wake; /* poll() read wait; reservation sleeps remain persistent */
     struct task *depends_on, *depend_next;
     const void *depend_object;
+    struct kdonor dependency_donor, *donors;
+    /* Nonrecursive sync graph work list; used only under irq_save. */
+    struct task *sync_next;
+    bool sync_queued;
     /* f1-101: a registered producer of an audio stream that the mixer finds
      * behind its target lead (task.c producer table), and the boost level it
      * holds while the producer CPU budget allows (0 otherwise). */
@@ -97,6 +144,33 @@ struct task {
     uint64_t device_ticks;
     uint64_t device_cycles, device_base; /* shared-budget CPU, report windows */
     uint64_t run_cycles, window_base, kernel_ticks, user_ticks;
+    /* Completed blocked intervals, independent of sampled CPU time. */
+    uint64_t blocked_ticks, blocked_since;
+    bool blocked_open;
+    /* fx-acc10: the part of blocked_ticks spent in a Win32 call that is a
+     * declared wait (w32_deliberate_wait at the block: WaitFor*, Sleep, a
+     * USER channel receive or poll, a service wait). Diagnostic only. */
+    bool blocked_deliberate;
+    uint64_t deliberate_blocked_ticks;
+    uint32_t w32_wait_kind;
+    bool w32_deliberate_wait; /* private latency policy, not a wire record */
+    uint32_t w32_wait_timeout; /* W32_INFINITE or requested milliseconds */
+    uint32_t w32_activity_pid, w32_activity_tid; /* private diagnostic identity */
+    uint64_t w32_activity_start, w32_activity_user, w32_activity_kernel, w32_activity_blocked;
+    uint64_t w32_activity_deliberate;  /* fx-acc10: deliberate_blocked_ticks at the window start */
+    uint32_t w32_activity_long_op, w32_activity_long_action, w32_activity_long_ms; /* longest call ended in the window */
+    uint32_t w32_call_peer, w32_activity_long_peer; /* fx-q3ping: pid at the other end of the call's channel (0: none) */
+    uint64_t w32_slow_window;
+    uint32_t w32_slow_count, w32_slow_suppressed, w32_slow_max;
+    uint32_t w32_file_window, w32_file_count;
+    /* fx-scinst/fx-scrun: [win32] file-fail records of this thread: its last
+     * W32_FAIL_SLOTS distinct failures (identity key, record time, repeats
+     * folded since, action | api << 8 | error << 16 | path << 31). */
+#define W32_FAIL_SLOTS 8u
+    uint32_t w32_fail_key[W32_FAIL_SLOTS], w32_fail_ms[W32_FAIL_SLOTS];
+    uint32_t w32_fail_repeats[W32_FAIL_SLOTS], w32_fail_what[W32_FAIL_SLOTS];
+    uint32_t w32_fail_next, w32_fail_pid, w32_fail_tid;
+    bool w32_activity_valid;
     uint64_t kernel_base, user_base, account_start, stretch_start, max_stretch;
     /* f2-96: firmware (SMM) time proven inside the open accounting interval;
      * the next charge leaves it out of the scheduler budgets (cpustat.c). */
@@ -109,15 +183,51 @@ struct task {
     uint32_t debug_bytes;              /* bytes accepted by debug_write */
     struct { uint32_t nr; int32_t result; uint32_t side_effects; } sys_log[16];
     uint32_t sys_log_n;
+    /* fx-hangdiag: the last system call entered (number, EBX operation,
+     * g_ticks) and whether it is still running, for the lockup reports. */
+    uint32_t sys_last_nr, sys_last_op;
+    uint64_t sys_last_tick;
+    bool sys_inside;
+    /* fx-hungdump (core/hungtask.c, ciuki/hungtask.h): what this task is
+     * blocked in, valid while T_BLOCKED (cleared at its next dispatch): the
+     * primitive (HT_WAIT_*), the code that called it and the queue or word.
+     * A subsystem's note (HT_NOTE_*, set before the primitive and cleared
+     * after it by the subsystem or the kwait) names a channel wait's peer
+     * pid and whether this side has a request outstanding. ht: the hung-task
+     * episode. req_*: the start of the last request message this task sent
+     * on a channel (never a reply or a notification), for the dump. */
+    uint8_t wait_kind, wait_note;
+    bool wait_request;
+    uint32_t wait_site, wait_peer;
+    const void *wait_object;
+    struct ht_track ht;
+    uint32_t req_peer, req_length, req_words[HT_REQUEST_WORDS];
+    uint64_t req_tick;
     uint64_t ready_since, max_wait_ticks;
     struct task *next, *rq_prev;    /* constant-time timer-driven reinsert */
     struct task *all_next;
     uint8_t pager_order;            /* f0-49 held lock-order levels (bitmask) */
     struct ndis_execution *ndis_execution; /* pinned foreign callback, task-local */
     struct ndis_user_host *ndis_user_host; /* kernel-owned, never inherited */
+    /* fx-q3io: the cost probe of this task's synchronous Win32 file call
+     * (stack-owned by w32_file_call, cleared before it returns); counted by
+     * the PMM and filesystem locks and sampled by IRQ0. */
+    struct cost_probe *cost;
+    uint32_t w32_cost_window; /* fx-q3io: last published file-cost record */
+    /* fx-q3io: this task's Win32 file calls in the current 4 s window. */
+    uint32_t w32_sum_start, w32_sum_calls, w32_sum_ms, w32_sum_max, w32_sum_kernel;
+    uint32_t w32_sum_steps, w32_sum_fat_reads, w32_sum_lookups, w32_sum_barriers;
 };
 
 extern struct task *g_current;
+/* fx-kmod K2 (KM4: a read-only accessor rather than a mutable data export):
+ * the running task, for module code (the render3d probe workers compare a
+ * task with it before reaping). Hosted builds read the data inline. */
+#if __STDC_HOSTED__
+static inline struct task *task_current(void) { return g_current; }
+#else
+CKM_EXPORT struct task *task_current(void);
+#endif
 extern uint32_t g_quantum_ticks;
 extern uint32_t g_task_count;
 extern uint64_t g_task_switches;   /* user task -> different user task, by preemption */
@@ -125,18 +235,47 @@ extern uint64_t g_idle_ticks;      /* timer ticks taken while the idle task ran 
 extern volatile bool g_need_resched;
 
 void sched_init(void);
-struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio);
+CKM_EXPORT_RETAINS(task, none) struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio);
 struct task *task_create_user(const char *name, enum task_prio prio, uint32_t entry, uint32_t esp,
                               uint32_t eax, uint32_t ebx, uint32_t ecx);
 __attribute__((noreturn)) void sched_start(void);
 extern uint64_t g_switch_target;
-void task_start(struct task *t);
-void task_set_class(struct task *t, enum task_prio prio);
+CKM_EXPORT void task_start(struct task *t);
+CKM_EXPORT void task_set_class(struct task *t, enum task_prio prio);
 /* Kernel-only translation result; callers enforce elevation authority. */
 void task_set_base(struct task *t, enum task_prio prio, unsigned level);
 void task_set_inherited(struct task *t, unsigned priority);
 void task_focus(struct task *t);  /* NULL withdraws foreground promotion */
+/* fx-w32first2: a program the user starts runs at the foreground base until
+ * its first frame, its first input idle or `until` (g_ticks, at most
+ * TASK_START_BOOST_MAX ms ahead: the AppStarting bound). IRQ-safe. */
+#define TASK_START_BOOST_MAX 5000u
+void task_start_boost(const struct process *p, uint64_t until);
+void task_start_boost_end(const struct process *p);
+/* The focused process, or a process inside its start boost. */
+bool task_process_foreground(const struct process *p);
 void task_input_delivered(struct task *t);
+/* fx-nsresponsive: the desktop thread that reads the merged input queue is
+ * the system's raw-input reader (ReactOS RawInputThreadMain runs at
+ * LOW_REALTIME_PRIORITY + 3, above every dynamic level). Input enqueue
+ * raises it to SCHED_RAW_INPUT for INPUT_BOOST ticks even while another
+ * process has the focus, so a busy focused client (+2 input boost) cannot
+ * hold the pointer and every frame behind its own work. IRQ-safe. */
+#define SCHED_RAW_INPUT SCHED_HIGH
+/* Weak: drivers and grants link without the scheduler in host models. */
+void task_input_reader(struct task *t) __attribute__((weak));   /* the DESKTOP_INPUT reader */
+/* fx-hungdump: that reader (or NULL), read with interrupts disabled. */
+struct task *task_input_reader_task(void) __attribute__((weak));
+void task_input_raw(void) __attribute__((weak));                /* an input event was queued */
+/* fx-animsmooth: the session compositor's thread runs at SCHED_HIGH for the
+ * next `ms` ticks (at most CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it now) while a
+ * window animation needs one frame a refresh: the focused application's
+ * threads sit at the compositor's own level 9 (7 + the foreground 2) and
+ * shared the CPU with every animation frame round robin (trial upd12p:
+ * frames of 2-3 times their work while the opened program was starting).
+ * Refreshed, never additive; withdrawn by its timer, not by focus changes.
+ * The caller (thread.c CIUKI_PRIORITY_FRAME) checks that `t` is that thread. */
+void task_frame_boost(struct task *t, unsigned ms);
 /* Native focused endpoint -> its bound VM; no permanent focus/base change. */
 void task_input_forward(struct task *source, struct task *target);
 void task_input_withdraw(struct task *target);
@@ -190,8 +329,9 @@ void sched_charge_runtime(struct task *t, uint64_t cycles, uint64_t cycles_per_m
 void cpu_account(void) __attribute__((weak));
 void schedule(void);
 void sched_tick(void);
-void task_yield(void);
-void kpreempt_point(void); /* IF=1, outside IRQ/unsafe publication sections */
+CKM_EXPORT void task_yield(void);
+bool task_yield_process(void); /* fx-scperf round 2: yields only while a thread of the same process is ready */
+CKM_EXPORT void kpreempt_point(void); /* IF=1, outside IRQ/unsafe publication sections */
 static inline void kpreempt_hold(void) { if (g_current) g_current->preempt_holds++; }
 static inline void kpreempt_release(void) { if (g_current) g_current->preempt_holds--; }
 /* Only traverse with interrupts disabled; no pointer survives that section. */
@@ -210,10 +350,11 @@ void cpu_inherit(const struct task *from, const struct task *to, unsigned level,
 /* f1-101: producer boost events (aggregated per task per window). */
 void cpu_audio_producer(const struct task *t, unsigned boosts, unsigned over_budget,
                         uint64_t cycles) __attribute__((weak));
-void task_sleep_ms(uint32_t ms);
+/* fx-hungdump: never inlined, so the wait record names its caller. */
+CKM_EXPORT void task_sleep_ms(uint32_t ms) __attribute__((noinline));
 __attribute__((noreturn)) void task_exit(int code);
 void task_kill(struct task *t, int code);
-void task_reap(struct task *t);    /* frees a zombie */
+CKM_EXPORT void task_reap(struct task *t);    /* frees a zombie */
 bool task_alive(const struct task *t);
 
 /* fpu */

@@ -14,6 +14,8 @@
 #define DESKTOP_OCCLUSION_NO_MAIN
 #include <ciuki/w32_diagnostics.h>
 #include "occlusion_test.c"
+#include "pointer_wait.h"
+#include "../../../apps/libdeskui/textarea.h"
 #include "../../../apps/dosbox/window.h"
 #include <errno.h>
 /* libreg/hardware.c (linked for autoplay_registry.c) asks the kernel for the device inventory: none here. */
@@ -140,6 +142,8 @@ static int fake_launch(struct desktop *dd, const struct desk_program *program)
     struct desk_client *c=&dd->clients[a->slot];
     snprintf(c->application,sizeof(c->application),"%s",program->name);
     c->program=desk_program_kind(program->name);
+    c->launch_origin=dd->launch_request.origin;
+    c->fg_grant_ns=desk_fg_request_grants(dd) ? (dd->now_ns ? dd->now_ns : 1) : 0;   /* as desktop.c launch_bind (fx-xprocwin round 2) */
     c->awaiting_frame=desk_program_graphical(program->name);
     c->gfxdemo=!strcmp(program->name,"gfxdemo"); c->dosbox=!strcmp(program->name,"dosbox");
     c->launched_ns=c->launch_input_ns=dd->now_ns; c->spawn_pending=1;
@@ -223,7 +227,7 @@ static int v3_any(void)
     for (int k=0;k<DESK_CLIENTS;k++) if (v3_live() && d.clients[k].v3_peer==(unsigned)v3_root+1 && d.clients[k].window) list[n++]=k;
     return n ? list[rnd((unsigned)n)] : -1;
 }
-static int wm_v3_window(unsigned style, int owner, int x, int y, unsigned w, unsigned h)
+static int wm_v3_window_state(unsigned style, int owner, int x, int y, unsigned w, unsigned h, int state)
 {
     if (!v3_live()) { v3_peer(take_fd()); memset(v3_generations,0,sizeof(v3_generations)); }
     unsigned id=1; while (id<=DESK_CLIENTS && v3_slot(id)>=0) id++;
@@ -231,16 +235,22 @@ static int wm_v3_window(unsigned style, int owner, int x, int y, unsigned w, uns
     if (id>DESK_CLIENTS || used>=DESK_CLIENTS-DESK_SYSTEM_SLOTS || fds_left()<8) return -1;   /* the program quota (desk_slot_available) */
     unsigned gen=++v3_generations[id];
     int fd=take_fd(); fake_surface(fd,w,h,0);
-    struct ciuki_message m; v3msg(&m,DESK_CREATE_WINDOW,40,id,gen); m.fd_count=1; m.fds[0]=fd;
+    struct ciuki_message m; v3msg(&m,DESK_CREATE_WINDOW,state<0 ? 40 : 48,id,gen); m.fd_count=1; m.fds[0]=fd;
     desk_put32(m.data+16,style); desk_put32(m.data+20,owner>=0 ? d.clients[owner].v3_id : 0);
     desk_put32(m.data+24,owner>=0 ? d.clients[owner].v3_generation : 0);
     desk_put32(m.data+28,(uint32_t)x); desk_put32(m.data+32,(uint32_t)y);
     desk_put32(m.data+36,w); desk_put32(m.data+40,h); desk_put32(m.data+44,1); desk_put32(m.data+48,4); memcpy(m.data+52,"Wine",4);
+    if (state>=0) {
+        desk_put32(m.data+56,DESK_V3_CREATE_STATE_VERSION);
+        desk_put32(m.data+60,(unsigned)state);
+    }
     if (desk_v3_receive(&d,v3_root,&m)) return -1;   /* the desktop closed the refused surface (close_attachments) */
     int i=v3_slot(id); assert(i>=0); fill_pattern(i,id*0x070707u+gen);
     any_damage(i,0,0,w,h);
     return i;
 }
+static int wm_v3_window(unsigned style, int owner, int x, int y, unsigned w, unsigned h)
+{ return wm_v3_window_state(style,owner,x,y,w,h,-1); }
 static void wm_v3_create(void)
 {
     unsigned style=rnd(4)==0 ? DESK_V3_POPUP : rnd(4)==0 ? DESK_V3_TOOL : DESK_V3_OVERLAPPED;
@@ -344,7 +354,7 @@ static int vfs_write(void *ctx, int fd, const void *in, unsigned n) { (void)ctx;
 static int vfs_fd(void *ctx, int fd) { (void)ctx; (void)fd; return 0; }
 static int vfs_metadata(void *ctx, const char *path, const struct fm_meta *meta) { (void)ctx; (void)path; (void)meta; return -EROFS; }
 static const struct fm_vfs wm_vfs={NULL,vfs_list,vfs_stat,vfs_refuse_path,vfs_refuse_rename,vfs_refuse_path,vfs_refuse_path,
-    vfs_open,vfs_read,vfs_write,vfs_fd,vfs_fd,vfs_metadata,NULL};
+    vfs_open,vfs_read,vfs_write,vfs_fd,vfs_fd,vfs_metadata,NULL,NULL,NULL};
 /* ---- input as the hardware delivers it (desk_input) ---- */
 static void pointer_to(int x, int y)
 {
@@ -376,7 +386,7 @@ static int on_icon(int x, int y)
 static int empty_point(int *x, int *y)
 {
     for (unsigned n=0;n<40;n++) {
-        int px=(int)rnd(d.width), py=DESK_BAR+(int)rnd(d.height-2*DESK_BAR);
+        int px=(int)rnd(d.width), py=DESK_TOPBAR+(int)rnd(d.height-DESK_BARS);
         if (desk_hit(&d,px,py)<0 && !on_icon(px,py) && !desk_start_contains(&d,px,py)) { *x=px; *y=py; return 1; }
     }
     return 0;
@@ -466,6 +476,11 @@ static void wm_begin(unsigned m, int shell)
     }
     memset(apps,0,sizeof(apps)); next_fd=10; next_pid=100; wm_clock=1000000000ull; d.now_ns=wm_clock;
     d.launch=fake_launch; v3_root=-1; link_variant=0; gfx_serial=0;
+    /* fx-xprocwin round 2: the rows describe drawing; which activation the
+     * foreground lock refuses is v3_test.c's (xprocwin_foreground_lock). Here
+     * the lock time-out is 0 (ForegroundLockTimeout=0, Microsoft KB 886217),
+     * so every activation a row asks for is granted, as before the lock. */
+    d.fg.timeout_ms=0;
     if (shell) d.v3_links_list=fake_links;
     for (unsigned k=0;k<sizeof(wm_programs)/sizeof(*wm_programs);k++) {
         snprintf(d.programs[k].name,sizeof(d.programs[k].name),"%s",wm_programs[k]);
@@ -485,9 +500,9 @@ static void wm_end(void)
 {
     desk_shell_drag_cancel(&d);
     for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
-    desk_folder_destroy(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
-    desk_render_release(&d); free(d.pixels); free(scanout);
-    free(d.sh.icons); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);
+    desk_folder_destroy(&d);desk_shell_reset(&d); free(d.sh.band_original); d.sh.band_original=NULL; d.sh.band_capacity=0;
+    desk_pointer_release(&d); desk_render_release(&d); free(d.pixels); free(scanout);
+    sh_icons_free(&d); free(d.sh.wall); free(d.sh.background); free(d.v3_links); free(d.sh.autoplay.workspace);   /* fx-bigfolders: icons own their strings */
     d.sh.icons=NULL; d.sh.wall=NULL; d.sh.background=NULL; d.v3_links=NULL; d.sh.autoplay.workspace=NULL;
     vram_first=vram_end=0;
     assert(!fake_live());
@@ -644,14 +659,14 @@ static void wm_fuzz(unsigned m, unsigned run)
                     turn(16666667ull); wm_frame(what);
                 }
                 if (rnd(3)) tap(DU_KEY_ESC);
-                else { pointer_to((int)rnd(d.width),(int)rnd(DESK_BAR)); press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0); }
+                else { pointer_to((int)rnd(d.width),(int)rnd(DESK_TOPBAR)); press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0); }
                 if (d.sh.dnd.active) tap(DU_KEY_ESC);
             } break;
         case 40: if ((a=random_app(APP_PAINTED))) app_accept_files(a,rnd(2)); break;
         case 41: if (d.sh.dnd.active || d.sh.band) turn(1100000000ull); break; /* taskbar hover during a drag */
         case 42: /* G4: the taskbar menu on the empty bar or the top bar; an item by arrow, access key, click or none */
             if (!d.sh.dnd.active) {
-                x=(int)rnd(d.width); y=rnd(2) ? (int)d.height-DESK_BAR+(int)rnd(DESK_BAR) : (int)rnd(DESK_BAR);
+                x=(int)rnd(d.width); y=rnd(2) ? (int)d.height-DESK_TASKBAR_H+(int)rnd(DESK_TASKBAR_H) : (int)rnd(DESK_TOPBAR);
                 click(x,y,CIUKI_BUTTON_RIGHT);
                 if (d.sh.levels && d.sh.menus[0].kind==SH_MENU_TASKBAR) {
                     static const int letters[]={0x2e,0x23,0x2f,0x32,0x16,0x13};
@@ -737,6 +752,7 @@ static void row_feedback_native(unsigned m)
     assert(d.cursor_shape==DESK_CURSOR_ARROW_BUSY);
     app_paint(a,0,0,a->w,a->h,a->salt);
     feedback_at(600,430,DESK_CURSOR_ARROW_BUSY); /* damage is not presentation */
+    desk_animation_finish(&d);   /* fx-deskopen: the window is presented when its zoom ends */
     step("first successful presentation");
     feedback_at(600,430,DESK_CURSOR_ARROW); step("feedback ended"); wm_end();
 }
@@ -746,6 +762,7 @@ static void row_feedback_dos(unsigned m)
     assert(!desk_task_launch(&d,"dosbox","C:\\GAME.COM")); struct fake_app *a=last_app;
     step("DOS Box queued"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
     app_spawned(a); app_create_window(a); app_paint(a,0,0,a->w,a->h,a->salt);
+    desk_animation_finish(&d);   /* fx-deskopen: presented when its zoom ends */
     step("DOS Box presented"); feedback_at(600,430,DESK_CURSOR_ARROW); step("ended"); wm_end();
 }
 static void row_feedback_failure(unsigned m)
@@ -773,6 +790,7 @@ static void row_feedback_overlap(unsigned m)
     assert(!desk_task_launch(&d,"dosbox",NULL)); struct fake_app *b=last_app;
     step("two pending"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
     app_spawned(a); app_create_window(a); app_paint(a,0,0,a->w,a->h,a->salt);
+    desk_animation_finish(&d);   /* fx-deskopen: presented when its zoom ends */
     step("one presented"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
     desk_drop_client(&d,b->slot); step("second process exits before window");
     feedback_at(600,430,DESK_CURSOR_ARROW); step("ended"); wm_end();
@@ -795,6 +813,8 @@ static void row_feedback_precedence(unsigned m)
     int v=wm_v3_window(DESK_V3_OVERLAPPED,-1,160,70,240,160); assert(v>=0);
     c=&d.clients[v]; b=desk_content(c);
     c->cursor=DESK_CURSOR_ARROW; c->v3_cursor=1; c->v3_cursor_valid=1;
+    if (!c->v3_cursor_pixels) c->v3_cursor_pixels=calloc(4,sizeof(*c->v3_cursor_pixels));
+    assert(c->v3_cursor_pixels);
     for (unsigned k=0;k<1024;k++) c->v3_cursor_pixels[0][k]=0xff804020u;
     feedback_at(b.x+20,b.y+20,DESK_CURSOR_ARROW);
     assert(d.v3_cursor_id==1 && !d.v3_cursor_hidden); step("custom visible cursor wins");
@@ -829,7 +849,9 @@ static void row_feedback_win32(unsigned m)
     struct fake_app *a=app_open("netsurf",240,160,160,70);
     struct desk_client *c=&d.clients[a->slot]; c->launch_feedback_remote=1;
     d.launch_presented=feedback_presented;
-    feedback_at(600,430,DESK_CURSOR_ARROW_BUSY); step("Win32 first window presented");
+    feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
+    desk_animation_finish(&d);   /* fx-deskopen: presented when its zoom ends */
+    step("Win32 first window presented");
     feedback_at(600,430,DESK_CURSOR_ARROW); step("kernel completion observed");
     d.launch_remote_count=1; d.launch_remote_until=d.now_ns+5000000000ull;
     step("another child"); feedback_at(600,430,DESK_CURSOR_ARROW_BUSY);
@@ -864,6 +886,30 @@ static void row_create(unsigned m)
     next_size_w=240; next_size_h=160; assert(!desk_task_launch(&d,"terminal",NULL)); struct fake_app *e=last_app;
     app_spawned(e); app_create_window(e); app_paint(e,0,0,(unsigned)e->w,(unsigned)e->h,e->salt); step("window created under the open menu");
     tap(DU_KEY_ESC); step("menu closed");
+    wm_end();
+}
+static void row_hidden_create(unsigned m)
+{
+    row_name="hidden creation"; wm_begin(m,1);
+    struct fake_app *a=app_open("files",300,200,60,60); step("visible foreground");
+    int hidden=wm_v3_window_state(DESK_V3_OVERLAPPED,-1,100,90,160,100,2);
+    assert(hidden>=0 && d.clients[hidden].minimized==2 && d.focus==a->slot);
+    assert(!desk_task_visible(&d.clients[hidden])); step("created atomically hidden");
+    turn(2000000000ull); assert(d.focus==a->slot); step("delay without focus change");
+    wm_v3_activate(hidden,1);
+    assert(d.clients[hidden].minimized==2 && d.focus==a->slot);
+    step("activation does not show hidden window");
+    key(0x38,1); tap(DU_KEY_TAB);
+    for (int k=0;k<d.sh.switch_count;k++) assert(d.sh.switch_list[k]!=hidden);
+    tap(DU_KEY_ESC); key(0x38,0); step("Alt+Tab excludes hidden window");
+    wm_v3_place_at(hidden,100,90,160,100,0);
+    assert(!d.clients[hidden].minimized && d.focus==a->slot && desk_task_visible(&d.clients[hidden]));
+    step("show without activation");
+    wm_v3_activate(hidden,1); assert(d.focus==hidden); step("shown window activated");
+    wm_v3_close(hidden); assert(d.focus==a->slot); step("foreground restored after close");
+    int minimized=wm_v3_window_state(DESK_V3_OVERLAPPED,-1,100,90,160,100,1);
+    assert(minimized>=0 && d.clients[minimized].minimized==1 && d.focus==a->slot);
+    assert(desk_task_visible(&d.clients[minimized])); step("initially minimized window");
     wm_end();
 }
 static void row_stretched(unsigned m)
@@ -956,7 +1002,9 @@ static void row_show_hide(unsigned m)
     int v=wm_v3_window(DESK_V3_OVERLAPPED,-1,120,90,260,170); assert(v>=0); step("v3 window over a native one");
     struct desk_box f=d.clients[v].frame;
     wm_v3_place_at(v,f.x,f.y,d.clients[v].info.width,d.clients[v].info.height,2); assert(d.clients[v].minimized==2); step("SW_HIDE");
-    wm_v3_activate(v,1); assert(!d.clients[v].minimized); step("activated again (SetForegroundWindow on a hidden window)");
+    wm_v3_activate(v,1); assert(d.clients[v].minimized==2); step("activation keeps hidden window hidden");
+    wm_v3_place_at(v,f.x,f.y,d.clients[v].info.width,d.clients[v].info.height,0);
+    wm_v3_activate(v,1); assert(!d.clients[v].minimized); step("SW_SHOW then activation");
     wm_v3_place_at(v,f.x,f.y,d.clients[v].info.width,d.clients[v].info.height,1); step("SW_MINIMIZE");
     wm_v3_activate(v,1); step("restored by activation");
     wm_v3_place_at(v,f.x+40,f.y+20,d.clients[v].info.width,d.clients[v].info.height,0); step("SetWindowPos move");
@@ -964,7 +1012,8 @@ static void row_show_hide(unsigned m)
     struct desk_box fa=d.clients[a->slot].frame; click(fa.x+fa.w/2,fa.y+8,CIUKI_BUTTON_LEFT); assert(d.focus==a->slot); step("a normal window activated under it");
     struct desk_box pf=d.clients[palette].frame;
     wm_v3_place_at(palette,pf.x,pf.y,d.clients[palette].info.width,d.clients[palette].info.height,2); step("palette hidden (SW_HIDE)");
-    wm_v3_activate(palette,1); assert(!d.clients[palette].minimized && d.focus==palette); step("palette shown by activation, still the highest window");
+    wm_v3_place_at(palette,pf.x,pf.y,d.clients[palette].info.width,d.clients[palette].info.height,0);
+    wm_v3_activate(palette,1); assert(!d.clients[palette].minimized && d.focus==palette); step("palette explicitly shown and activated, still the highest window");
     int popup=wm_v3_window(DESK_V3_POPUP|DESK_V3_TOPMOST,v,f.x+30,f.y+60,120,80); assert(popup>=0); step("owned popup (menu)");
     wm_v3_close(popup); step("popup destroyed: saved bits restored by repaint");
     wm_end();
@@ -1052,7 +1101,7 @@ static void row_menus(unsigned m)
     }
     tap(DU_KEY_DOWN); step("menu key down"); tap(DU_KEY_RIGHT); step("menu key right"); tap(DU_KEY_LEFT); step("menu key left");
     tap(DU_KEY_ESC); tap(DU_KEY_ESC); step("menus closed");
-    click(560,300,CIUKI_BUTTON_RIGHT); step("desktop context menu"); click(560,10+DESK_BAR,CIUKI_BUTTON_LEFT); step("dismissed");
+    click(560,300,CIUKI_BUTTON_RIGHT); step("desktop context menu"); click(560,10+DESK_TOPBAR,CIUKI_BUTTON_LEFT); step("dismissed");
     struct desk_box t=desk_task_button(&d,a->slot); click(t.x+4,t.y+4,CIUKI_BUTTON_RIGHT); step("task button menu"); tap(DU_KEY_ESC); step("dismissed");
     wm_end();
 }
@@ -1136,6 +1185,14 @@ static void row_fault(unsigned m)
     tap(DU_KEY_ENTER); step("Close");
     wm_end();
 }
+static unsigned icon_ink_count(struct desk_box b,uint32_t ink)
+{
+    unsigned count=0;
+    for (int y=b.y;y<b.y+b.h && y<(int)d.height;y++)
+        for (int x=b.x;x<b.x+b.w && x<(int)d.width;x++)
+            if (x>=0 && y>=0) count+=(d.pixels[(unsigned)y*d.width+(unsigned)x]&0xffffffu)==(ink&0xffffffu);
+    return count;
+}
 static void row_icons(unsigned m)
 {
     row_name="desktop icons"; wm_begin(m,1);
@@ -1144,6 +1201,21 @@ static void row_icons(unsigned m)
     link_variant=2; d.v3_links_next=0; turn(16666667ull); step("shortcuts change while an icon is selected");
     link_variant=3; d.v3_links_next=0; turn(16666667ull); step("shortcuts removed");
     wm_end();
+    wm_begin(m,1); g19_drop_fixture=1; d.sh.folder->command=DF_REFRESH; desk_folder_service(&d);
+    step("compressed desktop fixture loaded"); assert(d.sh.folder->model.count==1);
+    d.sh.folder->model.entries[0].meta.attributes|=CIUKI_ATTR_COMPRESSED;
+    desk_folder_changed(&d); desk_shell_state_read(&d,DESK_SHELLSTATE_KNOWN);
+    step("compressed desktop file uses alternate colour");
+    struct desk_box label=d.sh.icons[3].box;
+    uint32_t ink=du_tint_ink(DU_TINT_COMPRESSED,desk_theme->desktop);
+    unsigned coloured=icon_ink_count(label,ink); assert(coloured>3);
+    desk_shell_state_read(&d,DESK_SHELLSTATE_KNOWN|DESK_SHELLSTATE_PLAIN_NTFS);
+    step("ShowCompColor off repaints desktop labels");
+    assert(icon_ink_count(label,ink)<coloured);
+    desk_shell_state_read(&d,DESK_SHELLSTATE_KNOWN);
+    step("ShowCompColor on repaints desktop labels");
+    assert(icon_ink_count(label,ink)==coloured);
+    wm_end(); g19_drop_fixture=0;
 }
 static void row_fullscreen(unsigned m)
 {
@@ -1483,6 +1555,15 @@ static void row_blank_media(unsigned m)
     blank_ui_scenario(disk_ui_present,a);
     app_close(a); step("blank media closes"); wm_end();
 }
+/* fx-usbstick rounds 4-5: the Format dialog's exFAT choice, a 3 TiB disk and
+ * an 11-character accented label (disk_ui_scenario.h exfat_ui_scenario). */
+static void row_exfat_media(unsigned m)
+{
+    row_name="exfat media"; wm_begin(m,1);
+    struct fake_app *a=app_open("files",560,400,40,50);
+    exfat_ui_scenario(disk_ui_present,a);
+    app_close(a); step("exfat media closes"); wm_end();
+}
 static void row_disk_terminal(unsigned m)
 {
     row_name="disk terminal"; wm_begin(m,1);
@@ -1667,6 +1748,84 @@ static void row_minimize_all(unsigned m)
     win_chord(0x20); step("Win+D with a Win32 window"); win_chord(0x20); step("and back");
     wm_end();
 }
+static void assert_screen_rgb(int x, int y, uint32_t rgb)
+{
+    rgb&=0xffffffu;
+    if (pixel_bpp==16) rgb=((rgb>>8)&0xf800)|((rgb>>5)&0x07e0)|((rgb>>3)&31);
+    assert(screen_pixel(x,y)==rgb);
+}
+static void warm_window_caches(void)
+{
+    for (unsigned k=0;k<128;k++) {
+        /* Idle service must keep answering liveness probes: a synthetic
+         * hung-caption repaint could merge away the cache-sized damage. */
+        turn(100000000ull); app_answer_pings();
+        for (int i=0;i<DESK_CLIENTS;i++) {
+            struct desk_client *c=&d.clients[i];
+            if (c->version!=DESK_V3_VERSION || !c->window || !c->ping_pending) continue;
+            struct ciuki_message pong; v3msg(&pong,DESK_PONG,4,c->v3_id,c->v3_generation);
+            desk_put32(pong.data+16,c->serial); assert(!desk_v3_receive(&d,v3_root,&pong));
+        }
+        uint64_t before=d.stats.cache_check_px;
+        desk_accel_cache_step(&d,wm_clock);
+        assert(d.stats.cache_check_px-before<=65536);
+    }
+}
+static void row_desktop_cache_visibility(unsigned m)
+{
+    row_name="fx-enginecache desktop visibility"; wm_begin(m,1);
+    strcpy(d.sh.cfg.wallpaper,"none"); d.sh.cfg.wallpaper_pattern=0; d.sh.cfg.desktop_color=0x2b4a63;
+    d.sh.wall_valid=0; assert(!desk_shell_wallpaper_update(&d));
+    struct fake_app *ordinary=app_open("calc",160,90,40,70);
+    int tool=wm_v3_window(DESK_V3_TOOL,-1,300,120,180,100);
+    int popup=wm_v3_window(DESK_V3_POPUP,-1,80,300,128,60);
+    int top=wm_v3_window(DESK_V3_TOOL|DESK_V3_TOPMOST,-1,360,170,128,80);
+    assert(tool>=0 && popup>=0 && top>=0);
+    pointer_to(560,400);
+    step("tool and popup surfaces visible before Show Desktop");
+    if (m==WM_CACHE) {
+        /* Populate the actual T23 window cache, without periodic whole-window
+         * rescans or unbounded idle work. The tool and topmost tool fit. */
+        warm_window_caches();
+        int found=0;
+        for (unsigned k=1;k<DESK_VRAM_ENTRIES;k++)
+            if (d.vram[k].kind==DESK_VRAM_WINDOW && d.vram[k].client==tool && d.vram[k].valid) found=1;
+        assert(found);
+    }
+    assert(desk_show_desktop(&d)>0 && d.sh.desktop_raised);
+    assert(d.clients[ordinary->slot].minimized);
+    assert(!d.clients[tool].minimized && !d.clients[popup].minimized && !d.clients[top].minimized);
+    assert(!desk_scene_visible(&d,&d.clients[tool]) && !desk_scene_visible(&d,&d.clients[popup]));
+    assert(desk_scene_visible(&d,&d.clients[top]));
+    step("desktop covers unminimized tool and popup; topmost tool stays visible");
+    struct desk_box tb=desk_content(&d.clients[tool]), pb=desk_content(&d.clients[popup]), topb=desk_content(&d.clients[top]);
+    uint32_t tool_bg=0x2b4a63, popup_bg=0x2b4a63;
+    assert_screen_rgb(tb.x+10,tb.y+10,tool_bg);
+    assert_screen_rgb(pb.x+10,pb.y+10,popup_bg);
+    assert_screen_rgb(topb.x+10,topb.y+10,d.clients[top].pixels[10*d.clients[top].info.width+10]);
+    uint32_t old_tool=d.clients[tool].pixels[10*180+10];
+    fill_pattern(tool,0x314159); any_damage(tool,0,0,180,100);
+    assert(d.clients[tool].pixels[10*180+10]!=old_tool);
+    fill_pattern(popup,0xd3af46); any_damage(popup,0,0,128,60);
+    step("hidden backing stores change without appearing through the desktop");
+    assert_screen_rgb(tb.x+10,tb.y+10,tool_bg);
+    assert_screen_rgb(pb.x+10,pb.y+10,popup_bg);
+    assert(desk_show_desktop(&d)>0 && !d.sh.desktop_raised);
+    assert(!d.clients[ordinary->slot].minimized);
+    step("restoring windows exposes their new pixels before cache maintenance");
+    assert_screen_rgb(tb.x+10,tb.y+10,d.clients[tool].pixels[10*180+10]);
+    assert_screen_rgb(pb.x+10,pb.y+10,d.clients[popup].pixels[10*128+10]);
+    if (m==WM_CACHE) {
+        warm_window_caches();
+        unsigned before=cache_copies;
+        desk_damage_add(&d.damage,desk_content(&d.clients[tool]),d.width,d.height);
+        step("restored surface is served by its refreshed window cache");
+        assert(cache_copies>before);
+    }
+    wm_end();
+    printf("PASS fx-enginecache %s: hidden tools/popups, visible topmost, changed surfaces on restore%s\n",
+           wm_names[m],m==WM_CACHE ? ", bounded cache refresh and cache reuse" : "");
+}
 static void row_win_keys(unsigned m)
 {
     /* The other Windows-key shortcuts, the taskbar's keyboard focus and
@@ -1801,22 +1960,46 @@ static void row_input_preferences(unsigned m)
     struct ciuki_message setting;
     shell_message(&setting,DESK_INPUT_SETTINGS,16);
     desk_put32(setting.data+4,DESK_INPUT_SCHEME);desk_put32(setting.data+8,1);desk_put32(setting.data+12,1);
-    wm_send(a,&setting);assert(d.sh.cfg.pointer_scheme==1 && d.sh.want_save);step("large pointer applied");
+    wm_send(a,&setting);assert(d.sh.cfg.pointer_scheme==1 && d.sh.want_save);pointer_wait(&d);step("large pointer applied");
     pointer_to(0,0);step("large pointer clipped at top left");
     pointer_to((int)d.width-1,(int)d.height-1);step("large pointer clipped at bottom right");
     pointer_to(390,270);step("large pointer over a client");
-    d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);step("inverted pointer applied");
+    d.sh.cfg.pointer_scheme=3;desk_preferences_changed(&d);pointer_wait(&d);step("64 pixel extra-large pointer");
+    pointer_to(0,0);step("64 pixel pointer clipped at top left");
+    pointer_to((int)d.width-1,(int)d.height-1);step("64 pixel pointer clipped at bottom right");
+    d.sh.cfg.pointer_scheme=6;desk_preferences_changed(&d);d.cursor_shape=DESK_CURSOR_BUSY;pointer_wait(&d);step("animated hourglass first frame");
+    turn(150000000);step("animated hourglass compositor deadline");
+    d.sh.cfg.pointer_scheme=2;desk_preferences_changed(&d);pointer_wait(&d);step("inverted pointer applied");
     pointer_to(415,260);step("inverted pointer follows the mouse");
     d.sh.cfg.mouse_trails=7;desk_preferences_changed(&d);step("trails enabled");
     for(int k=0;k<10;k++){pointer_to(280+k*9,200+k*3);step("trail footprints restored");}
     turn(200000000);step("stationary trail expiry");assert(!d.pointer_trail_count);
-    d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);step("hardware pointer restored");
+    d.sh.cfg.pointer_scheme=0;d.sh.cfg.mouse_trails=0;desk_preferences_changed(&d);pointer_wait(&d);step("hardware pointer restored");
     unsigned layout=d.sh.cfg.keyboard;
-    key(0x38,1);key(0x2a,1);assert(d.sh.cfg.keyboard==(int)(layout^1));step("Left Alt+Shift changes indicator");
-    key(0x2a,2);assert(d.sh.cfg.keyboard==(int)(layout^1));key(0x2a,0);key(0x38,0);step("language chord released");
+    key(0x38,1);key(0x2a,1);assert(d.sh.cfg.keyboard==(int)layout);step("Left Alt+Shift waits for release");
+    key(0x2a,2);assert(d.sh.cfg.keyboard==(int)layout);key(0x2a,0);key(0x38,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("language chord released");
     key(0x138,1);tap(0x2a);key(0x138,0);assert(d.sh.cfg.keyboard==(int)(layout^1));step("AltGr does not switch layout");
-    key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)layout);key(0x38,0);key(0x2a,0);
+    key(0x2a,1);key(0x38,1);assert(d.sh.cfg.keyboard==(int)(layout^1));key(0x38,0);key(0x2a,0);assert(d.sh.cfg.keyboard==(int)layout);
     assert(!d.sh.levels);step("Shift then Left Alt switches without opening a menu");
+    assert(!cfg_keyboard_add(&d.sh.cfg,CFG_KEYS_DE));d.sh.cfg.keyboard=CFG_KEYS_IT;
+    d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;
+    key(0x1d,1);key(0x36,1);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+    key(0x36,2);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);key(0x36,0);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
+    step("Ctrl+Shift selects the next installed layout once");
+    key(0x2a,1);key(0x11d,1);assert(d.sh.cfg.keyboard==CFG_KEYS_DE);
+    key(0x11d,0);key(0x2a,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);step("Shift then right Ctrl switches");
+    d.sh.cfg.layout_switch=CFG_SWITCH_NONE;
+    key(0x1d,1);tap(0x2a);key(0x1d,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    key(0x38,1);tap(0x2a);key(0x38,0);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    assert(desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);step("None retains the independently selected indicator");
+    d.sh.cfg.language_indicator=0;desk_preferences_changed(&d);assert(!desk_shell_tray_icon_box(&d,SH_TRAY_LANGUAGE).w);
+    step("indicator hidden independently of switch choice");
+    d.sh.cfg.language_indicator=1;d.sh.cfg.layout_switch=CFG_SWITCH_CTRL_SHIFT;desk_preferences_changed(&d);
+    key(0x138,1);key(0x1d,1);tap(0x2a);key(0x1d,0);key(0x138,0);
+    assert(d.sh.cfg.keyboard==CFG_KEYS_US);step("AltGr with Ctrl and Shift never switches");
+    d.sh.cfg.keyboard=CFG_KEYS_DE;desk_preferences_changed(&d);
+    int label_x,label_y;assert(!strcmp(desk_shell_language_label(&d,&label_x,&label_y),"DE"));
+    step("additional layout language indicator");
     d.sh.cfg.mouse_swap=1;desk_preferences_changed(&d);
     pointer_to(300,360);press(CIUKI_BUTTON_RIGHT,1);assert(d.buttons&1);press(CIUKI_BUTTON_RIGHT,0);step("left handed button release");
     desk_put32(setting.data+4,DESK_INPUT_DELAY);desk_put32(setting.data+8,3);desk_put32(setting.data+12,0);
@@ -1832,6 +2015,24 @@ static void row_input_preferences(unsigned m)
     request.sender_pid=d.clients[peer].pid;desk_put32(request.data+16,DESK_INPUT_WHEEL);desk_put32(request.data+20,7);desk_put32(request.data+24,3);
     assert(!desk_v3_receive(&d,peer,&request) && d.sh.cfg.wheel_lines==7);step("Win32 global session setter");
     desk_put32(request.data+20,102);assert(desk_v3_receive(&d,peer,&request)==-EINVAL && d.sh.cfg.wheel_lines==7);step("Win32 invalid value refused");
+    d.sh.cfg.keyboard=CFG_KEYS_US;desk_preferences_changed(&d);desk_focus(&d,v);
+    key(0x138,1);key(0x12,1);assert(d.text_routed);
+    desk_flush(&d,peer);unsigned sent=fake_sent;
+    struct ciuki_input_event text_event={.type=CIUKI_INPUT_TEXT,.code='e',.source=3,.monotonic_ns=d.now_ns};
+    desk_input(&d,&text_event);desk_flush(&d,peer);
+    int translated=0;
+    for(unsigned n=sent;n<fake_sent && n<2048;n++)
+        if(fake_messages[n].data[0]==DESK_V3_VERSION && fake_messages[n].data[1]==DESK_KEY &&
+           desk_get32(fake_messages[n].data+28)==CIUKI_INPUT_TEXT) {
+            assert(desk_get32(fake_messages[n].data+40)==0);translated++;
+        }
+    assert(translated==1);key(0x12,0);key(0x138,0);
+    step("Win32 receives a translation trigger for its thread-local HKL");
+    desk_focus(&d,a->slot);key(0x138,1);key(0x12,1);
+    desk_flush(&d,a->slot);sent=fake_sent;
+    desk_input(&d,&text_event);desk_flush(&d,a->slot);
+    assert(fake_sent==sent);key(0x12,0);key(0x138,0);
+    step("native input suppresses an unmapped AltGr key");
     wm_end();
 }
 static void dos_controls_frame(struct fake_app *a,struct dosbox_window *w,const uint32_t *guest,const char *what)
@@ -2055,7 +2256,9 @@ static void row_power(unsigned m)
     snprintf(d.sh.cfg.extra,sizeof(d.sh.cfg.extra),"power_meter=0\n"); desk_shell_power_config(&d); step("meter hidden, tooltip gone");
     d.sh.cfg.extra[0]=0; desk_shell_power_config(&d); step("meter shown again");
     bi=desk_shell_tray_icon_box(&d,SH_TRAY_POWER); click(bi.x+4,bi.y+4,CIUKI_BUTTON_LEFT);
-    assert(d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_POWER); step("scheme menu");
+    struct desk_box parts[5]; desk_shell_power_flyout_parts(&d,parts); assert(d.sh.power_open && parts[1].w); step("battery flyout");   /* fx-powerdisp */
+    click(parts[1].x+8,parts[1].y+4,CIUKI_BUTTON_LEFT);
+    assert(!d.sh.power_open && d.sh.levels==1 && d.sh.menus[0].kind==SH_MENU_POWER); step("scheme menu");
     tap(DU_KEY_ESC); step("scheme menu closed");
     pointer_to(300,300);
     p=row_power_record(8,0); assert(!desk_shell_power_update(&d,&p)); desk_shell_power_events(&d,&ev,3);
@@ -2274,7 +2477,7 @@ static void row_logon_locks(unsigned m)
 /* --- end sec-user-04 --- */
 /* G22B, appended after every existing scenario. Render the actual Volume
  * Control client, send only its toolkit damage, then compare each presenter. */
-static struct ciuki_mixer_line wm_lines[2][6];
+static struct ciuki_mixer_line wm_lines[2][CIUKI_MIXER_TREBLE+1];   /* fx-bc-mm: line 6 is the microphone boost; fx-mmfm: 7-8 bass and treble */
 static int wm_master_get(void *ctx,struct ciuki_mixer_master *out)
 { (void)ctx; *out=(struct ciuki_mixer_master){.version=1,.size=32,.left=50,.right=50}; return 0; }
 static int wm_line_get(void *ctx,struct ciuki_mixer_line *out)
@@ -2344,11 +2547,24 @@ static void row_run(unsigned m)
     click(c.x+80,c.y+82,CIUKI_BUTTON_LEFT); assert(!d.sh.run->dropdown && d.sh.run_length); step("mouse selects history");
     tap(DU_KEY_TAB); tap(DU_KEY_TAB); tap(DU_KEY_TAB); assert(d.sh.run->focus==3); step("Browse keyboard focus");
     char previous[DESK_RUN_MAX]; strcpy(previous,d.sh.run_text);
-    tap(DU_KEY_ENTER); assert(d.sh.run->browser && d.sh.run->browse_pending); step("Browse opens without directory I/O");
+    struct desk_box run_frame=d.clients[run].frame; char run_title[sizeof(d.clients[run].title)]; strcpy(run_title,d.clients[run].title);
+    tap(DU_KEY_ENTER); assert(d.sh.run->browser && d.sh.run->browse_pending);
+    assert(!strcmp(d.sh.run->browser->dialog.items[3].text,"C:\\Programs"));
+    step("Browse opens without directory I/O");
+    {   /* fx-owned-dialogs-2: Browse is a separate window owned by Run (GetOpenFileName with Run as hwndOwner) */
+        int browse=d.focus; assert(browse>=0 && browse!=run && d.clients[browse].internal==DESK_INTERNAL_RUN_BROWSE);
+        assert(d.clients[browse].owner_id==d.clients[run].window_id && desk_modal_target(&d,run)==browse);
+        assert(!strcmp(d.clients[browse].title,"Browse") && !strcmp(d.clients[run].title,run_title));
+        assert(!memcmp(&d.clients[run].frame,&run_frame,sizeof(run_frame)) && !desk_task_visible(&d.clients[browse]));
+        struct desk_box work=desk_work_area(&d), b=d.clients[browse].frame;
+        assert(b.x>=work.x && b.y>=work.y && b.x+b.w<=work.x+work.w && b.y+b.h<=work.y+work.h);
+        desk_focus(&d,run); assert(d.focus==browse); step("Browse is a window owned by Run; Run keeps its place and title");
+    }
     struct du_file_entry entries[2]={{.name="folder",.directory=1},{.name="game.exe",.directory=0}};
     d.sh.run->browse_pending=0;
     desk_run_browse_ready(&d,"/Programs",entries,2,0); step("Browse directory snapshot arrives");
     tap(DU_KEY_ESC); assert(!d.sh.run->browser && !strcmp(previous,d.sh.run_text)); step("Browse Cancel preserves command");
+    assert(d.focus==run && desk_modal_target(&d,run)==run); step("Run is active again after Browse");
     key(0x38,1); tap(0x30); key(0x38,0); assert(d.sh.run->browser); step("Alt+B reopens Browse");
     d.sh.run->browse_pending=0; desk_run_browse_ready(&d,"/Programs",entries,2,0); step("Browse populated");
     key(0x2a,1); tap(DU_KEY_TAB); key(0x2a,0); tap(DU_KEY_ENTER);
@@ -2356,7 +2572,7 @@ static void row_run(unsigned m)
     d.sh.run->browse_pending=0; desk_run_browse_ready(&d,"/Programs/folder",entries+1,1,0); step("nested directory snapshot arrives");
     /* A real filename is entered through the shared dialog's focused name edit. */
     tap(0x22); tap(0x1e); tap(0x32); tap(0x12); tap(0x34); tap(0x12); tap(0x2d); tap(0x12);
-    tap(DU_KEY_ENTER); assert(!d.sh.run->browser && !strcmp(d.sh.run_text,"\"/Programs/folder/game.exe\"")); step("Browse inserts a quoted path");
+    tap(DU_KEY_ENTER); assert(!d.sh.run->browser && !strcmp(d.sh.run_text,"\"C:\\Programs\\folder\\game.exe\"")); step("Browse inserts a quoted path");
     key(0x38,1); tap(0x30); key(0x38,0); assert(d.sh.run->browser); step("Browse for a drive path");
     struct du_ui *browser=d.sh.run->browser;
     du_set_text(&browser->dialog.items[browser->dialog.focus],"D:\\Games\\game.exe");
@@ -2443,6 +2659,19 @@ static void row_g26b_network_ui(unsigned mode)
 static unsigned access_tones[ACC_TONES];
 static void access_tone_seen(struct desktop *dd, unsigned tone) { (void)dd; assert(tone<ACC_TONES); access_tones[tone]++; }
 static void access_settings(void) { desk_access_settings_changed(&d); }
+static void high_contrast_notice(int peer,int on)
+{
+    struct desk_client *c=&d.clients[peer]; unsigned count=0;
+    for(unsigned k=0;k<c->tx_count;k++) {
+        struct desk_packet state;
+        assert(desk_parse(&c->tx[(c->tx_head+k)%DESK_TX_MAX],0,NULL,&state));
+        if(state.opcode==DESK_V3_CONTRAST) {
+            assert(!!(state.flags&ACC_ON)==on && state.flags==d.sh.cfg.access.contrast);
+            count++;
+        }
+    }
+    assert(count==1 && d.sh.want_save);
+}
 static void row_access(unsigned m)
 {
     /* G25: the screen-changing events of the accessibility features: the tray status indicator (StickyKeys latch and
@@ -2489,13 +2718,50 @@ static void row_access(unsigned m)
         turn(100000000ull); step("flash still on");
         turn(200000000ull); desk_access_tick(&d); step("flash over"); assert(!d.acc.flash_active);
     }
+    /* A background program's caption/window, never the foreground program.
+     * Stale HWNDs and full-screen DOS are not desktop-compositor targets. */
+    struct fake_app *background=app_open("ciuknote",240,150,30,120); step("source window");
+    int source=d.focus;
+    assert(source>=0);
+    struct desk_client *sc=&d.clients[source];
+    sc->v3_win32_hwnd=0x7711;
+    struct ciuki_sound_event se={.version=1,.size=sizeof(se),.pid=sc->pid,
+        .window=0x7711,.kind=CIUKI_SOUND_PLAYSOUND,.flags=CIUKI_SOUND_HWND};
+    (void)background;
+    for (unsigned effect=ACC_SS_TITLE;effect<=ACC_SS_DISPLAY;effect++) {
+        d.sh.cfg.access.sentry_effect=effect;
+        desk_focus(&d,a->slot);
+        desk_access_program_sound(&d,&se); assert(d.acc.flash_active);
+        if (effect==ACC_SS_TITLE) assert(d.acc.flash.x==sc->frame.x && d.acc.flash.h==DESK_TITLE);
+        if (effect==ACC_SS_WINDOW) assert(!memcmp(&d.acc.flash,&sc->frame,sizeof(sc->frame)));
+        if (effect==ACC_SS_DISPLAY) assert(d.acc.flash.w==(int)d.width && d.acc.flash.h==(int)d.height);
+        assert(strstr(d.sh.notification.text,"is playing a sound."));
+        uint64_t until=d.acc.flash_until;
+        desk_access_program_sound(&d,&se); assert(d.acc.flash_until==until);
+        step("program sound target"); turn(300000000ull); desk_access_tick(&d); step("program sound ended");
+    }
+    d.sh.cfg.access.sentry_effect=ACC_SS_TITLE;
+    /* A native stream with no explicit window resolves only within its PID. */
+    se.window=0; se.flags=0; se.kind=CIUKI_SOUND_NATIVE;
+    desk_access_program_sound(&d,&se); assert(d.acc.flash_active && d.acc.flash.x==sc->frame.x);
+    step("native process sound"); turn(300000000ull); desk_access_tick(&d); step("native sound ended");
+    se.flags=CIUKI_SOUND_HWND; se.kind=CIUKI_SOUND_PLAYSOUND;
+    se.window=0xdead; desk_access_program_sound(&d,&se); assert(!d.acc.flash_active);
+    se.window=0x7711; se.flags|=CIUKI_SOUND_FULLSCREEN;
+    desk_access_program_sound(&d,&se); assert(!d.acc.flash_active);
+    desk_focus(&d,source);
     d.sh.cfg.access.sentry&=~ACC_ON; d.sh.cfg.access.show_sounds=0; access_settings();
     /* High contrast by its hot key, and back. */
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast hot key");
-    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named("High Contrast Black"));
+    int fd=127; while(fd>=0 && !fake_fd_free(fd)) fd--; assert(fd>=0);
+    fake_channel(fd); int observer=desk_add_client(&d,fd); assert(observer>=0);
+    struct ciuki_message hello; desk_v3_message(&hello,DESK_HELLO,0,0,0,0); hello.sender_pid=4242;
+    assert(!desk_v3_receive(&d,observer,&hello));
+    d.clients[observer].tx_head=d.clients[observer].tx_count=0;
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,1); step("High Contrast hot key");
+    assert(access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && !strcmp(desk_theme->name,"High Contrast Black"));
     tap(DU_KEY_ENTER); step("High Contrast kept");
     d.sh.cfg.access.contrast|=ACC_ON; strcpy(d.sh.cfg.access.scheme,"High Contrast White"); access_settings(); step("another scheme");
-    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); step("High Contrast off");
+    key(0x38,1); key(0x2a,1); key(0x137,1); key(0x137,0); key(0x2a,0); key(0x38,0); high_contrast_notice(observer,0); desk_drop_client(&d,observer); step("High Contrast off");
     assert(!access_feature_on(&d.acc.eng,ACC_F_CONTRAST) && desk_theme==desk_theme_named(d.sh.cfg.theme));
     /* Pointer schemes. */
     for (unsigned scheme=1;scheme<ACC_POINTERS;scheme++) { d.sh.cfg.access.pointer=scheme; access_settings(); pointer_to(300,200+(int)scheme*20); step("pointer scheme"); }
@@ -2513,6 +2779,73 @@ static void row_access(unsigned m)
     d.sh.cfg.access.mag_dock=ACC_DOCK_BOTTOM; d.sh.cfg.access.mag_percent=40; access_settings(); step("docked at the bottom, taller");
     key(0x15b,1); key(0x148,1); key(0x148,0); key(0x15b,0); step("Win+Up"); (void)0;
     d.sh.cfg.access.mag_follow=ACC_MAG_FOCUS; access_settings(); desk_focus(&d,a->slot); step("follows the focus");
+    /* fx-os-textaccess: a native long document drives the real producer,
+     * protocol and compositor while its frame stays fixed. */
+    a->hung=0;app_answer_pings();
+    d.sh.cfg.access.mag_follow=ACC_MAG_TEXT; d.sh.cfg.access.mag_percent=20;
+    access_settings();desk_move(&d,a->slot,120,200);desk_focus(&d,a->slot);step("text tracking enabled");
+    static uint32_t note_pixels[300*200];struct du_ui note;struct du_textarea ta;
+    du_init(&note,note_pixels,300,200);assert(!du_ta_init(&ta,4096));
+    struct du_widget *edit=du_add(&note,DU_TEXTAREA,1,(struct du_rect){0,0,300,200},"");assert(edit);
+    edit->data=&ta;du_focus(&note,1);
+    char doc[3000];for (unsigned q=0;q<sizeof(doc);q++)doc[q]=q%61==60 ? '\n' : 'x';
+    assert(!du_ta_set_text(&ta,doc,sizeof(doc)));du_ta_fit(&ta,edit->box);
+    struct desk_box fixed=d.clients[a->slot].frame;
+    int prior=-1;
+    for (unsigned q=0;q<5;q++) {
+        du_ta_select(&ta,61*q+q*9,61*q+q*9);du_render(&note);
+        struct du_rect caret=du_active_text_caret(&note);assert(caret.w==1);
+        struct ciuki_message cm;shell_message(&cm,DESK_TEXT_CARET,20);
+        desk_put32(cm.data+4,(unsigned)caret.x);desk_put32(cm.data+8,(unsigned)caret.y);
+        desk_put32(cm.data+12,(unsigned)caret.w);desk_put32(cm.data+16,(unsigned)caret.h);
+        wm_send(a,&cm);step("native text caret moved");
+        assert(!memcmp(&fixed,&d.clients[a->slot].frame,sizeof(fixed)));
+        assert(d.clients[a->slot].text_caret.x==caret.x);
+        struct desk_box content=desk_content(&d.clients[a->slot]);
+        assert(d.acc.mag_source.x+d.acc.mag_source.w/2==content.x+caret.x);
+        if (prior>=0) assert(d.acc.mag_source.x!=prior);
+        prior=d.acc.mag_source.x;
+    }
+    du_ta_move(&ta,DU_TA_DOC_END,0);assert(ta.top>0);
+    struct du_rect scrolled=du_active_text_caret(&note);assert(scrolled.w && scrolled.y<200);
+    struct ciuki_message cm;shell_message(&cm,DESK_TEXT_CARET,20);
+    desk_put32(cm.data+4,(unsigned)scrolled.x);desk_put32(cm.data+8,(unsigned)scrolled.y);
+    desk_put32(cm.data+12,1);desk_put32(cm.data+16,(unsigned)scrolled.h);wm_send(a,&cm);step("scrolled native caret");
+    struct access_mag_box tracked=d.acc.mag_source;
+    uint64_t stamp=d.clients[a->slot].text_caret_stamp;
+    wm_send(a,&cm);step("unchanged caret");assert(d.clients[a->slot].text_caret_stamp==stamp);
+    assert(!memcmp(&tracked,&d.acc.mag_source,sizeof(tracked)));
+    /* Mixed tracking: pointer movement wins, next caret movement wins back. */
+    d.sh.cfg.access.mag_follow=ACC_MAG_MOUSE|ACC_MAG_TEXT;access_settings();
+    pointer_to(580,430);step("pointer supersedes caret");
+    assert(d.acc.mag_source.x!=tracked.x);
+    desk_put32(cm.data+4,100);wm_send(a,&cm);step("caret supersedes pointer");
+    struct desk_box content=desk_content(&d.clients[a->slot]);
+    assert(d.acc.mag_source.x+d.acc.mag_source.w/2==content.x+100);
+    /* Partially outside the backing surface clips, and oversized packets fail parsing. */
+    desk_put32(cm.data+4,(unsigned)-2);desk_put32(cm.data+12,4);wm_send(a,&cm);step("caret clipped");
+    assert(d.clients[a->slot].text_caret.x==0 && d.clients[a->slot].text_caret.w==2);
+    struct desk_packet parsed;desk_put32(cm.data+12,2049);assert(!desk_parse(&cm,1,&d.clients[a->slot].info,&parsed));
+    desk_put32(cm.data+12,1);desk_put32(cm.data+4,20);
+    desk_focus(&d,-1);wm_send(a,&cm);step("unfocused caret discarded");assert(!d.clients[a->slot].text_caret.w);
+    desk_focus(&d,a->slot);wm_send(a,&cm);desk_minimize(&d,a->slot);wm_send(a,&cm);
+    step("minimized caret discarded");assert(!d.clients[a->slot].text_caret.w);
+    desk_minimize(&d,a->slot);desk_focus(&d,a->slot);wm_send(a,&cm);d.clients[a->slot].unresponsive=1;
+    desk_put32(cm.data+4,70);wm_send(a,&cm);step("unresponsive caret discarded");
+    assert(d.clients[a->slot].text_caret.x==20);d.clients[a->slot].unresponsive=0;
+    du_ta_free(&ta);
+    /* V3 authenticates both peer and the live window generation. */
+    int v=wm_v3_window(DESK_V3_OVERLAPPED,-1,90,200,300,200);assert(v>=0);desk_focus(&d,v);
+    struct desk_client *vc=&d.clients[v];struct ciuki_message vcm;
+    v3msg(&vcm,DESK_TEXT_CARET,16,vc->v3_id,vc->v3_generation);
+    desk_put32(vcm.data+16,35);desk_put32(vcm.data+20,60);desk_put32(vcm.data+24,2);desk_put32(vcm.data+28,14);
+    assert(!desk_v3_receive(&d,v3_root,&vcm));step("Win32 backing caret followed");assert(vc->text_caret.x==35);
+    desk_put32(vcm.data+16,160);assert(!desk_v3_receive(&d,v3_root,&vcm));step("Win32 caret navigated");assert(vc->text_caret.x==160);
+    desk_put32(vcm.data+12,vc->v3_generation+1);assert(desk_v3_receive(&d,v3_root,&vcm)<0);
+    step("stale generation rejected");assert(vc->text_caret.x==160);
+    desk_put32(vcm.data+12,vc->v3_generation);vcm.sender_pid++;
+    assert(desk_v3_receive(&d,v3_root,&vcm)<0);step("forged caret peer dropped");assert(!vc->window);
+    d.sh.cfg.access.mag_follow=ACC_MAG_FOCUS;access_settings();
     (void)desk_internal_open(&d,DESK_INTERNAL_ABOUT); step("window above the source");
     d.sh.cfg.access.mag_on=0; access_settings(); step("Magnifier off"); assert(!d.acc.mag_shown);
     wm_end();
@@ -2693,6 +3026,108 @@ static void row_wallpaper_pattern(unsigned m)
     d.sh.cfg.wallpaper_pattern=0; d.sh.wall_valid=0;
     assert(!desk_shell_wallpaper_update(&d)); step("None restores solid desktop background"); wm_end();
 }
+static void row_drag_layout_chords(unsigned m)
+{
+    row_name="drag modifiers and layout chords"; wm_begin(m,1);
+    assert(d.sh.cfg.layout_switch==CFG_SWITCH_ALT_SHIFT);
+    struct fake_app *files=app_open("files",220,160,300,220);
+    for (int choice=CFG_SWITCH_NONE;choice<=CFG_SWITCH_CTRL_SHIFT;choice++) {
+        d.sh.cfg.layout_switch=choice;
+        for (unsigned button=1;button<=2;button++) for (unsigned order=0;order<2;order++) for (unsigned side=0;side<2;side++) {
+            int ctrl=side ? 0x11d : 0x1d, shift=side ? 0x36 : 0x2a;
+            int first=order ? shift : ctrl, second=order ? ctrl : shift;
+            int layout=d.sh.cfg.keyboard;
+            assert(files_drag_begin(files,button)); pointer_to(200,180);
+            key(first,1); key(second,1);
+            assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+            assert(d.sh.dnd.keys==(FM_KEY_CTRL|FM_KEY_SHIFT));
+            step("either drag button and modifier order shows Link without switching layout");
+            key(second,2); assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+            key(first,0); assert(d.sh.dnd.effect==(order ? FM_EFFECT_COPY : FM_EFFECT_MOVE));
+            key(first,1); assert(d.sh.dnd.effect==FM_EFFECT_LINK && d.sh.cfg.keyboard==layout);
+            tap(DU_KEY_ESC); assert(!d.sh.dnd.active);
+            press(button==2 ? CIUKI_BUTTON_RIGHT : CIUKI_BUTTON_LEFT,0);
+            key(second,2); assert(d.sh.cfg.keyboard==layout);
+            key(second,0); key(first,0);
+            assert(!d.sh.modifiers && !d.layout_chord && !d.layout_ctrl && !d.layout_shift);
+            step("modifier releases restore feedback and cancelled chords never switch later");
+        }
+        int layout=d.sh.cfg.keyboard;
+        assert(files_drag_begin(files,1)); pointer_to(200,180);
+        key(0x38,1); key(0x2a,1);
+        assert(d.sh.cfg.keyboard==layout && d.sh.dnd.effect==FM_EFFECT_LINK);
+        step("Left Alt+Shift belongs to the active drag");
+        tap(DU_KEY_ESC); press(CIUKI_BUTTON_LEFT,0); key(0x2a,0); key(0x38,0);
+        int modifier=choice==CFG_SWITCH_CTRL_SHIFT ? 0x1d : 0x38;
+        int next=choice==CFG_SWITCH_NONE ? layout : cfg_keyboard_next(&d.sh.cfg,1);
+        key(modifier,1); key(0x2a,1); assert(d.sh.cfg.keyboard==layout);
+        key(0x2a,0); key(modifier,0);assert(d.sh.cfg.keyboard==next);
+        assert(!d.sh.levels && !d.sh.modifiers);
+        step("a fresh chord after the drag obeys the selected layout policy");
+    }
+    struct fake_app *other=app_open("ciuknote",120,120,300,220);
+    d.sh.cfg.keyboard_default=CFG_KEYS_IT;
+    for(int policy=CFG_SWITCH_ALT_SHIFT;policy<=CFG_SWITCH_CTRL_SHIFT;policy++) {
+        d.sh.cfg.layout_switch=policy;
+        int modifier=policy==CFG_SWITCH_ALT_SHIFT ? 0x38 : 0x1d;
+        desk_focus(&d,files->slot);desk_layout_select(&d,files->slot,CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);tap(0x11);key(0x2a,0);key(modifier,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);tap(0x11);key(0x2a,1);key(modifier,0);key(0x2a,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(0x11,1);key(modifier,1);key(0x2a,1);key(0x11,0);key(modifier,0);key(0x2a,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);desk_focus(&d,other->slot);
+        key(0x2a,0);key(modifier,0);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        desk_focus(&d,files->slot);
+        key(modifier,1);d.v3_lease_state=1;key(0x2a,1);
+        d.v3_lease_state=0;key(0x2a,0);key(modifier,0);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);
+        struct ciuki_input_event cut={.type=CIUKI_INPUT_RESYNC,.monotonic_ns=d.now_ns};
+        desk_input(&d,&cut);key(0x2a,2);key(0x2a,0);key(modifier,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);key(0x2a,0);key(modifier,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_US && d.sh.cfg.keyboard_default==CFG_KEYS_IT);
+        desk_focus(&d,other->slot);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        desk_focus(&d,files->slot);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+        static struct ciuki_settings persisted;
+        desk_preferences_persistent(&d,&persisted);
+        assert(persisted.keyboard==CFG_KEYS_IT && persisted.keyboard_default==CFG_KEYS_IT);
+        desk_layout_reload(&d,CFG_KEYS_IT);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+        d.sh.cfg.keyboard_mask=1u<<CFG_KEYS_IT;desk_layout_reload(&d,CFG_KEYS_IT);
+        key(modifier,1);key(0x2a,1);key(modifier,0);key(0x2a,0);
+        assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+        d.sh.cfg.keyboard_mask=3;
+    }
+    step("clean release, interleaved game keys, focus, lease, VM resync, foreground locale and durable default");
+    int one=wm_v3_window(DESK_V3_OVERLAPPED,-1,20,40,180,100);
+    int two=wm_v3_window(DESK_V3_OVERLAPPED,-1,60,80,180,100);
+    int three=wm_v3_window(DESK_V3_OVERLAPPED,-1,100,120,180,100);
+    assert(one>=0 && two>=0 && three>=0);
+    int windows[]={one,two,three};
+    for(unsigned k=0;k<3;k++) {
+        struct desk_client *c=&d.clients[windows[k]];struct ciuki_message identity;
+        v3msg(&identity,DESK_V3_WIN32_HWND,8,c->v3_id,c->v3_generation);
+        desk_put32(identity.data+16,100+k);desk_put32(identity.data+20,k==2 ? 72 : 71);
+        assert(!desk_v3_receive(&d,v3_root,&identity));
+    }
+    struct desk_client *c=&d.clients[one];struct ciuki_message locale;
+    v3msg(&locale,DESK_INPUT_SETTINGS,12,c->v3_id,c->v3_generation);
+    desk_put32(locale.data+16,DESK_INPUT_LAYOUT);desk_put32(locale.data+20,CFG_KEYS_US);
+    desk_put32(locale.data+24,DESK_INPUT_THREAD_LAYOUT);
+    desk_focus(&d,one);assert(!desk_v3_receive(&d,v3_root,&locale));
+    assert(d.sh.cfg.keyboard==CFG_KEYS_US && d.sh.cfg.keyboard_default==CFG_KEYS_IT);
+    desk_focus(&d,two);assert(d.sh.cfg.keyboard==CFG_KEYS_US);
+    desk_focus(&d,three);assert(d.sh.cfg.keyboard==CFG_KEYS_IT);
+    assert(!desk_v3_receive(&d,v3_root,&locale) && d.sh.cfg.keyboard==CFG_KEYS_IT);
+    int lx,ly;assert(!strcmp(desk_shell_language_label(&d,&lx,&ly),"IT"));
+    desk_put32(locale.data+20,CFG_KEYS_COUNT);
+    assert(desk_v3_receive(&d,v3_root,&locale)==-EINVAL && d.sh.cfg.keyboard==CFG_KEYS_IT);
+    desk_put32(locale.data+20,CFG_KEYS_US);desk_put32(locale.data+8,0);desk_put32(locale.data+12,0);
+    assert(desk_v3_receive(&d,v3_root,&locale)<0); /* a process-global query cannot activate a thread */
+    step("authenticated window-scoped locale, shared thread, foreground indicator and invalid requests");
+    wm_end();
+}
 static void row_recovery(unsigned m)
 {
     /* G14: Safe mode labels the background's four corners; a Command prompt
@@ -2702,7 +3137,7 @@ static void row_recovery(unsigned m)
     struct desk_box all={0,0,(int)d.width,(int)d.height};
     d.safe_mode=1; d.sh.background_valid=0; desk_damage_add(&d.damage,all,d.width,d.height);
     step("Safe mode labels in the four corners");
-    struct fake_app *a=app_open("files",300,200,0,DESK_BAR); step("a window over a corner label");
+    struct fake_app *a=app_open("files",300,200,0,DESK_TOPBAR); step("a window over a corner label");
     desk_move(&d,a->slot,200,200); step("the corner label exposed again");
     d.terminal_shell=1; d.sh.background_valid=0; desk_damage_add(&d.damage,all,d.width,d.height);
     step("command prompt only: no desktop icons");
@@ -2713,7 +3148,7 @@ static void row_recovery(unsigned m)
 static void row_startup_disk_tools(unsigned m)
 {
     row_name="startup disk tools"; wm_begin(m,1);
-    struct fake_app *a=app_open("files",560,400,0,DESK_BAR);
+    struct fake_app *a=app_open("files",560,400,0,DESK_TOPBAR);
     maintenance_ui_scenario(disk_ui_present,a);
     app_close(a); step("startup disk tools close"); wm_end();
 }
@@ -2956,6 +3391,27 @@ static void row_g27b_serial(unsigned m)
     app_paint(a,0,280,400,20,0x557799);step("complete cancel or error status");
     app_close(a);step("serial closes");wm_end();
 }
+static void row_orbz(unsigned m)
+{
+    row_name="fx-orbz shell stack"; wm_begin(m,1);
+    d.sh.cfg.taskbar_top=1;
+    int v=wm_v3_window(DESK_V3_POPUP,-1,0,0,d.width,d.height); assert(v>=0);
+    desk_focus(&d,v);desk_v3_restack(&d);step("full screen hides both bars and Start");
+    assert(!desk_taskbar_above(&d,v) && !desk_start_contains(&d,40,15) && desk_hit(&d,40,15)==v);
+    int dialog=wm_v3_window(DESK_V3_OVERLAPPED|DESK_V3_NOICON,v,140,120,240,140);assert(dialog>=0);
+    desk_focus(&d,dialog);desk_v3_restack(&d);step("owned installer dialog keeps full screen above shell");
+    assert(!desk_taskbar_above(&d,v) && !desk_caption_icon_box(&d,&d.clients[dialog]).w);
+    desk_taskbar_raise(&d);step("foreground shell owns the whole Start artwork");
+    assert(desk_start_contains(&d,40,15));
+    wm_v3_close(dialog);desk_focus(&d,v);step("return to full screen");
+    wm_v3_place_at(v,30,0,100,100,0);d.sh.cfg.taskbar_top=0;
+    desk_focus(&d,v);desk_v3_restack(&d);step("partial Start coverage");
+    assert(desk_start_contains(&d,15,15) && !desk_start_contains(&d,40,15));
+    wm_v3_place_at(v,110,50,100,100,0);step("uncover Start");
+    assert(desk_start_contains(&d,40,15));
+    wm_end();
+}
+#include "w32gaps_thread_input_test.inc"
 static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overlays,row_move,row_show_hide,row_minimize,
     row_close,row_death,row_activation,row_caption,row_menus,row_tooltip,row_popups,row_switcher,row_internal,row_icons,
     row_fullscreen, row_gfx, row_topbar, row_theme, row_strips, row_lease, row_selection, row_drag,
@@ -2964,7 +3420,7 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_input_text, row_dos_controls, row_printing, row_logon, row_regional, row_disk_tools,
     row_network_tools, row_g18_shortcuts, row_g18_tray, row_power, row_resources,
     row_browser_clipboard_raster, row_dos_clipboard_settings, row_clipboard_owner_display,
-    row_power_resume, row_disk_maintenance, row_copy_disk, row_backup, row_blank_media,
+    row_power_resume, row_disk_maintenance, row_copy_disk, row_backup, row_blank_media, row_exfat_media,
     row_disk_terminal, row_multimedia, row_run, row_help, row_g26b_network_ui, row_access,
     row_taskbar_customization, row_taskbar_dock, row_taskbar_autohide, row_taskbar_toolbars,
     row_start_custom, row_shell_custom_prompts, row_move_damaged, row_fault, row_saver,
@@ -2980,7 +3436,8 @@ static void (*const rows[])(unsigned)={row_create,row_stretched,row_scroll_overl
     row_g27b_serial, row_protected_saver, row_resume_password,
     row_feedback_native, row_feedback_win32, row_feedback_dos, row_feedback_failure,
     row_feedback_timeout, row_feedback_overlap, row_feedback_precedence, row_q3vise_folder,
-    row_logon_locks /* sec-user-04 */};
+    row_logon_locks /* sec-user-04 */, row_drag_layout_chords, row_hidden_create,
+    row_desktop_cache_visibility,row_orbz,row_w32gaps_thread_input};
 static void wm_rows(unsigned m)
 {
     /* WM_ROW=<index> runs one row (the per-row evidence against older code).
@@ -2997,6 +3454,12 @@ static void wm_dump(void)
         d.sh.band_x1,d.sh.band_y1,d.sh.dnd.active,d.sh.dnd.menu,d.sh.dnd.image.x,d.sh.dnd.image.y,d.sh.dnd.image.w,d.sh.dnd.image.h,d.sh.dnd.kind,d.sh.dnd.target,d.buttons,d.sh.icon_drag,d.sh.icon_dragged,d.sh.icon_count);
     for (int k=0;k<d.sh.icon_count;k++) fprintf(stderr," [%d %d,%d sel=%d]",k,d.sh.icons[k].box.x,d.sh.icons[k].box.y,d.sh.icons[k].selected);
     fprintf(stderr,"\n");
+    fprintf(stderr,"fx-deskopen hold active=%d at_end=%d committed=%d box=%d,%d,%dx%d vram_slot=%d anim kind=%d client=%d launch=%d\n",
+        d.animation.hold.active,d.animation.hold.at_end,d.animation.hold.committed,d.animation.hold.box.x,d.animation.hold.box.y,
+        d.animation.hold.box.w,d.animation.hold.box.h,d.animation.hold.vram_slot,d.animation.kind,d.animation.client,d.animation.launch);
+    fprintf(stderr,"fx-animfluid sprite img=%d %dx%d box=%d,%d,%dx%d alpha=%d shown=%d,%d,%dx%d hold sprite=%d rows=%d\n",d.animation.sprite.img!=NULL,
+        d.animation.sprite.img_w,d.animation.sprite.img_h,d.animation.box.x,d.animation.box.y,d.animation.box.w,d.animation.box.h,d.animation.sprite.alpha,
+        d.animation.sprite.shown.x,d.animation.sprite.shown.y,d.animation.sprite.shown.w,d.animation.sprite.shown.h,d.animation.hold.sprite,d.animation.hold.rows_commit);
     fprintf(stderr,"cursor shape=%u loaded=%u hw=%d hw_shown=%d dirty=%d shown=%d at=%d,%d v3=%u hidden=%u retry=%u fallbacks=%u\n",d.cursor_shape,d.cursor_loaded,
         d.hw_cursor,d.hw_cursor_shown,d.cursor_dirty,shown,cursor_x,cursor_y,d.v3_cursor_id,d.v3_cursor_hidden,d.hw_cursor_retries,d.hw_cursor_fallbacks);
     for (int l=0;l<d.sh.levels;l++) fprintf(stderr," menu %d kind=%d box=%d,%d,%dx%d\n",l,d.sh.menus[l].kind,
@@ -3011,13 +3474,15 @@ static void wm_dump(void)
 static void report(int sig)
 { (void)sig; fprintf(stderr,"aborted in mode %s at %s\n",wm_names[wm_mode],step_name); wm_dump(); signal(SIGABRT,SIG_DFL); }
 #ifndef WM_NO_MAIN
+#include "layout_wire_test.inc"
 int main(int argc, char **argv)
 {
     signal(SIGABRT,report);
+    setvbuf(stdout,NULL,_IONBF,0);
+    if (argc==3 && !strcmp(argv[1],"--layout-wire")) { layout_wire_export(argv[2]); return 0; }
     unsigned runs=argc>1 ? (unsigned)atoi(argv[1]) : 8;
     int only=argc>2 ? atoi(argv[2]) : -1;
-    setvbuf(stdout,NULL,_IONBF,0);
-    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)fuzz; (void)wm_shell;
+    (void)command_redraw; (void)covered_scenario; (void)restack_scenario; (void)internal_scenario; (void)native_topmost_scenario; (void)fuzz; (void)wm_shell;
     const char *rows_only=getenv("WM_ROWS_ONLY");
     const char *mode_only=getenv("WM_MODE");
     for (unsigned m=0;m<WM_MODES;m++) {

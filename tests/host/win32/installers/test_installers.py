@@ -19,19 +19,59 @@ class InstallerShellTests(unittest.TestCase):
         sources = [ROOT/'sdk/win32/shell'/n for n in
             ('folders.c','pidl.c','link.c','execute.c','fileop.c','strings.c')]
         sources += [ROOT/'sdk/win32/services/bytes.c',
-            ROOT/'sdk/win32/kernel32/text.c',ROOT/'apps/desktop/protocol.c']
+            ROOT/'sdk/win32/kernel32/text.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/libdeskui/iconx.c']
         sources += [ROOT/'sdk/win32/version'/n for n in ('version.c','install.c')]
+        sources += [ROOT/'sdk/win32/lz32'/n for n in ('lz32.c','decode.c')]
+        sources += [ROOT/'sdk/win32/lz32/mspack'/n for n in ('kwajd.c','szddd.c','lzssd.c','mszipd.c')]
         sources += [ROOT/'sdk/win32/advapi32'/n for n in ('registry.c','text.c')]
         sources += [ROOT/'apps/w32srv'/n for n in
             ('registry.c','storage.c','defaults.c','directory.c','posix_io.c')]
         sources += [ROOT/'tests/host/win32/installers'/n for n in ('host.c','shell_test.c')]
         command = ['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror',
-            '-DW32_HOST_MODEL','-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
+            '-DW32_HOST_MODEL','-DMSPACK_NO_DEFAULT_SYSTEM',
+            '-Wno-unused-parameter','-Wno-sign-compare',
+            '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
             '-fno-sanitize-recover=all',
             '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),
+            '-I'+str(ROOT/'sdk/win32/lz32/mspack'),
             *map(str,sources)]
         subprocess.run([*command,'-fsanitize=undefined','-o',str(cls.program)],check=True)
         subprocess.run([*command,'-fsanitize=address,undefined','-o',str(cls.sanitized)],check=True)
+        interop = [arg for arg in command if arg != str(ROOT/'tests/host/win32/installers/shell_test.c')]
+        interop += [str(ROOT/p) for p in ('apps/files/model.c','apps/files/vfs.c','apps/files/smb_client.c',  # host vfs.c uses the fx-bc-nw1 SMB client
+                    'tests/host/win32/installers/recycle_interop_test.c')]
+        cls.interop = cls.out/'recycle-interop'
+        cls.interop_sanitized = cls.out/'recycle-interop-asan'
+        subprocess.run([*interop,'-fsanitize=undefined','-o',str(cls.interop)],check=True)
+        subprocess.run([*interop,'-fsanitize=address,undefined','-o',str(cls.interop_sanitized)],check=True)
+
+    def test_recycle_interop(self):
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            p=subprocess.run([self.interop,name],capture_output=True,text=True,timeout=60)
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            print(p.stdout,end='')
+
+    def recycle_metadata(self, mode):
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            p=subprocess.run([self.interop,name,mode],capture_output=True,text=True,timeout=60)
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+            print(p.stdout,end='')
+
+    def test_private_recycle_interop(self):
+        self.recycle_metadata('private')
+
+    def test_recycle_metadata_native(self):
+        self.recycle_metadata('metadata-native')
+
+    def test_recycle_metadata_win32(self):
+        self.recycle_metadata('metadata-win32')
+
+    def test_recycle_interop_address_and_leak_sanitizers(self):
+        with tempfile.TemporaryDirectory(dir=self.out) as name:
+            p=subprocess.run([self.interop_sanitized,name],capture_output=True,text=True,timeout=60)
+            if 'LeakSanitizer has encountered a fatal error' in p.stderr:
+                self.skipTest('LeakSanitizer cannot inspect threads in this sandbox; leak detection was not disabled')
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
 
     def test_address_and_leak_sanitizers(self):
         # Keep leak detection enabled. The sandbox's ptrace denial is an
@@ -54,11 +94,11 @@ class InstallerShellTests(unittest.TestCase):
             self.assertEqual(actual,expected['files'])
             self.assertEqual((root/'spawn.txt').read_text().splitlines(),expected['spawns'])
             link = (root/'C/WINDOWS/Desktop/Fixture.lnk').read_bytes()
-            self.assertEqual(link[:8],b'CIUKLNK3')
+            self.assertIn(link[:8],(b'CIUKLNK3',b'CIUKLNK4'))
             self.assertEqual(struct.unpack_from('<Ii',link,8),(3,-3))
             self.assertEqual(struct.unpack_from('<I',link,36),(0x0646,))
             lengths = struct.unpack_from('<5I',link,16)
-            at,fields = 40,[]
+            at,fields = (72 if link[:8]==b'CIUKLNK4' else 40),[]
             for n in lengths:
                 fields.append(link[at:at+n].decode('utf-8'))
                 at += n
@@ -74,7 +114,8 @@ class InstallerShellTests(unittest.TestCase):
         record = shell.build(self.out,0x73000000,flags)
         pe = census.inspect((self.out/record['path']).read_bytes())
         exports = {name for e in pe['exports'] for name in e['names']}
-        for name in ('SHFileOperationA','SHGetFolderPathA','ShellExecuteExA','DllGetClassObject','SHGetMalloc'):
+        for name in ('SHFileOperationA','SHGetFolderPathA','ShellExecuteExA','DllGetClassObject','SHGetMalloc',
+                     'DragQueryFileW','DragQueryPoint'):
             self.assertIn(name,exports)
         source = self.out/'layout.c'
         source.write_text('#include <w32/shell.h>\n'

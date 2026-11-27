@@ -3,6 +3,7 @@
 #define W32_ADVAPI_INTERNAL_H
 #include <w32/base.h>
 #include <w32/server.h>
+#include <w32/services.h>
 /* Backend takes copied buffers and returns transport error or a complete reply.
  * Host tests replace only this transport, never the public API implementation. */
 uint32_t w32r_exchange(const void *,uint32_t,void *,uint32_t,uint32_t *);

@@ -9,9 +9,11 @@ static unsigned es_terms; static uint32_t es_term_pid; static int es_term_sig;
 static int es_terminate(uint32_t pid, int sig) { es_terms++; es_term_pid=pid; es_term_sig=sig; return 0; }
 static unsigned es_w32_calls[8]; static uint32_t es_w32_flags; static struct desk_w32_status es_w32_next;
 static int es_w32_error;   /* review P1-3: BEGIN/STATUS fail with this -errno while set */
+static int es_w32_pending_action=-1;
 static int es_w32(struct desktop *d, unsigned action, uint32_t flags, struct desk_w32_status *st)
 {
     (void)d; assert(action<8 && st); es_w32_calls[action]++;
+    if ((int)action==es_w32_pending_action) return -EAGAIN;
     if (es_w32_error && (action==DESK_W32_SESSION_BEGIN || action==DESK_W32_SESSION_STATUS)) return es_w32_error;
     if (action==DESK_W32_SESSION_BEGIN) es_w32_flags=flags;
     *st=action==DESK_W32_SESSION_STATUS ? es_w32_next : (struct desk_w32_status){0};
@@ -20,6 +22,7 @@ static int es_w32(struct desktop *d, unsigned action, uint32_t flags, struct des
 static void es_setup(void)
 {
     shutdown_setup();
+    es_w32_pending_action=-1;
     shutdown_desktop.terminate=es_terminate; es_terms=es_term_pid=0; es_term_sig=0;
     memset(es_w32_calls,0,sizeof(es_w32_calls)); es_w32_flags=0; memset(&es_w32_next,0,sizeof(es_w32_next)); es_w32_error=0;
 }
@@ -68,12 +71,12 @@ static int es_v3_window(uint32_t pid, const char *title)
     int root=0;
     while (root<DESK_CLIENTS && (d->clients[root].channel>=0 || d->clients[root].internal)) root++;
     assert(root<DESK_CLIENTS);
-    fake_channel(40+root); assert(desk_add_client(d,40+root)==root);
+    fake_channel(FAKE_SLOT_CHANNEL(root)); assert(desk_add_client(d,FAKE_SLOT_CHANNEL(root))==root);
     struct ciuki_message m; desk_v3_message(&m,DESK_HELLO,0,0,0,0); m.sender_pid=pid;
     assert(!desk_v3_receive(d,root,&m));
-    fake_surface(60+root,160,80,0x335577u);
+    fake_surface(FAKE_SLOT_SURFACE(root),160,80,0x335577u);
     unsigned n=(unsigned)strlen(title);
-    desk_v3_message(&m,DESK_CREATE_WINDOW,36+n,++es_v3_token,1,1); m.sender_pid=pid; m.fd_count=1; m.fds[0]=60+root;
+    desk_v3_message(&m,DESK_CREATE_WINDOW,36+n,++es_v3_token,1,1); m.sender_pid=pid; m.fd_count=1; m.fds[0]=FAKE_SLOT_SURFACE(root);
     desk_put32(m.data+16,DESK_V3_OVERLAPPED); desk_put32(m.data+20,0); desk_put32(m.data+24,0);
     desk_put32(m.data+28,40); desk_put32(m.data+32,40); desk_put32(m.data+36,160); desk_put32(m.data+40,80);
     desk_put32(m.data+44,1); desk_put32(m.data+48,n); memcpy(m.data+52,title,n);
@@ -118,8 +121,77 @@ static int es_intact(const int *slots, unsigned n)
     for (unsigned k=0; k<n; k++) if (!d->clients[slots[k]].window || d->clients[slots[k]].closing) return 0;
     return 1;
 }
+static int es_flush_collect(struct desktop *d)
+{
+    for(unsigned i=0;i<2000;i++) {
+        pthread_mutex_lock(&session_flush_lock);int done=session_flush_done;pthread_mutex_unlock(&session_flush_lock);
+        if(done)return session_flush(d);
+        struct timespec pause={.tv_nsec=1000000L};nanosleep(&pause,NULL);
+    }
+    assert(!"flush worker did not finish");return -ETIMEDOUT;
+}
+static void es_flush_worker(void)
+{
+    struct desktop d={0};d.logon_session=1;d.power.serial=1;
+    pthread_mutex_lock(&flush_fixture_lock);flush_fixture_error=-EIO;flush_fixture_block=1;pthread_mutex_unlock(&flush_fixture_lock);
+    assert(session_flush(&d)==-EAGAIN);
+    /* A blocked RPC never stalls the input thread or creates another worker. */
+    assert(session_flush(&d)==-EAGAIN&&session_flush_running);
+    pthread_mutex_lock(&flush_fixture_lock);flush_fixture_block=0;pthread_cond_signal(&flush_fixture_changed);pthread_mutex_unlock(&flush_fixture_lock);
+    assert(es_flush_collect(&d)==-EIO);
+    pthread_mutex_lock(&flush_fixture_lock);flush_fixture_error=0;pthread_mutex_unlock(&flush_fixture_lock);
+    assert(session_flush(&d)==-EAGAIN&&es_flush_collect(&d)==0);
+    assert(session_flush(&d)==-EAGAIN);d.power.serial++;
+    assert(es_flush_collect(&d)==-EAGAIN); /* canceled request's success cannot end a new session */
+    assert(session_flush(&d)==-EAGAIN&&es_flush_collect(&d)==0);
+    puts("PASS production session flush worker: blocked RPC stays off UI, failure/recovery, stale result discarded");
+}
+static int es_flush_error,es_sound_ready;static unsigned es_flush_calls;
+static int es_sound_wait(struct desktop *desktop){(void)desktop;return es_sound_ready;}
+static int es_flush(struct desktop *desktop)
+{ (void)desktop;es_flush_calls++;return es_flush_error; }
+static void es_flush_lifecycle(void)
+{
+    for(int action=1;action<=3;action++) {
+        es_setup();struct desktop *d=&shutdown_desktop;
+        d->session_flush=es_flush;d->logoff=es_logoff;es_logoffs=0;es_flush_calls=0;es_flush_error=-EIO;
+        desk_session_begin(d,action);shutdown_at(d->now_ns);
+        assert(es_flush_calls==1&&!shutdown_calls&&!es_logoffs&&d->power.state==DESK_POWER_RETRY);
+        uint64_t next=d->power.next_try;shutdown_at(next-1);assert(es_flush_calls==1);
+        es_flush_error=0;shutdown_at(next);
+        assert(es_flush_calls==2);
+        if(action==3)assert(es_logoffs==1&&!shutdown_calls);
+        else assert(shutdown_calls==1&&d->power.state==DESK_POWER_DONE);
+        shutdown_cleanup();
+        /* Persistent failure reaches the existing busy dialog; never ends silently. */
+        es_setup();d->session_flush=es_flush;d->logoff=es_logoff;es_logoffs=es_flush_calls=0;es_flush_error=-EIO;
+        desk_session_begin(d,action);shutdown_at(d->now_ns);
+        shutdown_at(d->power.flush_deadline);
+        assert(d->power.state==DESK_POWER_BUSY&&d->power.flush_error==EIO&&!es_logoffs&&!shutdown_calls);
+        assert(strstr(d->power.text,"Registry changes could not be saved"));
+        desk_power_cancel(d);assert(!d->power.state&&!es_logoffs&&!shutdown_calls);
+        shutdown_cleanup();
+    }
+    /* The flush gets its own full budget after an earlier auxiliary wait. */
+    es_setup();shutdown_desktop.session_flush=es_flush;shutdown_desktop.sound_shutdown=es_sound_wait;
+    es_sound_ready=0;es_flush_calls=0;es_flush_error=-EIO;
+    desk_session_begin(&shutdown_desktop,1);shutdown_at(shutdown_desktop.now_ns);
+    shutdown_at(shutdown_desktop.now_ns+UINT64_C(6000000000));assert(!es_flush_calls);
+    es_sound_ready=1;shutdown_at(shutdown_desktop.now_ns);
+    assert(es_flush_calls==1&&shutdown_desktop.power.state==DESK_POWER_RETRY);
+    es_flush_error=0;shutdown_at(shutdown_desktop.power.next_try);assert(shutdown_calls==1);
+    shutdown_cleanup();
+    es_setup();shutdown_desktop.session_flush=es_flush;shutdown_desktop.logoff=es_logoff;
+    es_logoffs=0;es_flush_error=-EIO;
+    desk_session_begin(&shutdown_desktop,3);shutdown_at(shutdown_desktop.now_ns);
+    shutdown_at(shutdown_desktop.power.flush_deadline);desk_power_force(&shutdown_desktop);
+    shutdown_at(shutdown_desktop.power.next_try);assert(es_logoffs==1);
+    shutdown_cleanup();
+    puts("PASS lifecycle flush: Log Off/Restart/Shut Down fail then recover, bounded retry, persistent failure keeps session, Cancel, explicit forced logoff");
+}
 static void test_end_session(void)
 {
+    es_flush_worker();es_flush_lifecycle();
     struct desktop *d=&shutdown_desktop;
     /* 1. Topmost first; an unregistered v2 and a v1 window agree as DefWindowProc
      * does; a program shows its save prompt and the session waits a minute for
@@ -277,6 +349,24 @@ static void test_end_session(void)
     shutdown_reap(341,0); shutdown_at(46500000000ull); assert(shutdown_calls==1);
     shutdown_cleanup();
     puts("PASS G3 Win32: broker turn with EWX|HOLD, FALSE cancels with END_SESSION(0), unfetched query hung -> End Task, COMMIT once then power");
+    /* fx-deskstall: pending worker results are neither broker failure nor an
+     * accepted COMMIT. Keep the query alive and retain a retry deadline. */
+    es_setup(); d->w32_session=es_w32; es_w32_pending_action=DESK_W32_SESSION_BEGIN;
+    desk_session_begin(d,2); desk_session_cancel(d);
+    assert(!d->session.state && es_w32_calls[DESK_W32_SESSION_CANCEL]==1 && !d->power.state);
+    shutdown_cleanup();
+    es_setup(); d->w32_session=es_w32; es_w32_pending_action=DESK_W32_SESSION_BEGIN;
+    desk_session_begin(d,2);
+    for (unsigned i=0;i<60;i++) shutdown_at(d->now_ns+DESK_SESSION_POLL_NS);
+    assert(d->session.state && !d->session.w32_error_since && !d->session.w32_unknown && !d->power.state);
+    es_w32_pending_action=DESK_W32_SESSION_COMMIT; es_w32_next.state=DESK_W32_HELD;
+    shutdown_at(d->now_ns+DESK_SESSION_POLL_NS);
+    assert(d->session.state && d->session.at==d->session.count && !d->power.state && desk_session_deadline(d));
+    desk_session_cancel(d); assert(d->session.state && d->session.w32_commit_pending);
+    es_w32_pending_action=-1; shutdown_at(d->now_ns+DESK_SESSION_POLL_NS);
+    assert(!d->session.state && d->power.state!=DESK_POWER_IDLE && !d->session.w32_unknown);
+    shutdown_cleanup();
+    puts("PASS fx-deskstall end-session: pending Begin survives 12 seconds, pending Commit retains the query and wakes for retry before power");
 
     /* 6. Closing one window (WM_CLOSE) and End Task from Task Manager: no
      * deadline while the program answers PINGs (its prompt may stay open);

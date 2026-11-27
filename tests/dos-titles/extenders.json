@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "extenders": [
+    {
+      "id": "dos4gw-197",
+      "version": "DOS/4GW 1.97",
+      "binary": "/opt/watcom/binw/dos4gw.exe",
+      "sha256": "b8265123ac8a189637448618409ef3ecd2e9f3e1a47062c685a02240f688dec1",
+      "size": 265396,
+      "fixture": "GWPROOF.EXE",
+      "behaviors": [
+        "exception",
+        "lock-page-boundary",
+        "callback",
+        "vesa-101",
+        "ifs"
+      ],
+      "vesa_modes": [
+        257
+      ],
+      "path": "ciuki-dpmi-client",
+      "source": "https://github.com/open-watcom/open-watcom-v2/blob/master/bld/wl/lnk/specs.sp",
+      "fixture_sha256": "aaff253488455668dd1d58eead40c12961936d1f61989e2c0b007e88dc867b14"
+    },
+    {
+      "id": "pmodew-133",
+      "version": "PMODE/W 1.33",
+      "binary": "/opt/watcom/binw/pmodew.exe",
+      "sha256": "2188389b17ec254f70da3fae85da5e2e8471ea68df34006ed1cc61da5a8df0e5",
+      "size": 11484,
+      "fixture": "PMWPROOF.EXE",
+      "behaviors": [
+        "exception",
+        "lock-page-boundary",
+        "callback",
+        "vesa-101",
+        "ifs"
+      ],
+      "vesa_modes": [
+        257
+      ],
+      "path": "ciuki-dpmi-client",
+      "source": "https://github.com/amindlost/pmodew/blob/main/docs/pmodew.doc",
+      "fixture_sha256": "fb62c7904ccfb1aaaa9a820d3de0026bb6b9c2aade6669fb73620869128c86c3"
+    },
+    {
+      "id": "dos4gw-pro-195",
+      "version": "DOS/4GW Professional 1.95",
+      "binary": "build/downloads/dos-titles/doom-installed/DOOM.EXE",
+      "size": 709905,
+      "sha256": "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27",
+      "fixture": "DOOM.EXE",
+      "fixture_sha256": "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27",
+      "behaviors": [
+        "existing-host",
+        "protected-mode",
+        "ifs",
+        "gameplay"
+      ],
+      "vesa_modes": [],
+      "path": "ciuki-dpmi-client",
+      "source": "tests/dos-titles/games20.json:doom"
+    },
+    {
+      "id": "cwsdpmi-existing-host",
+      "version": "CWSDPMI V0.90+ (r1)",
+      "binary": "build/downloads/dos-titles/quake-installed/CWSDPMI.EXE",
+      "sha256": "0a890815df6cbdc052915a856c16944cedec825267e7b6e453c351a0cdc695f2",
+      "size": 25920,
+      "fixture": "QUAKE.EXE",
+      "behaviors": [
+        "existing-host",
+        "protected-mode",
+        "ifs",
+        "gameplay"
+      ],
+      "vesa_modes": [],
+      "path": "cwsdpmi-existing-host",
+      "source": "https://sandmann.dotster.com/cwsdpmi/",
+      "fixture_sha256": "7cdb244122cc607cc6f162524bfcac60f6d11d8ca2ff07473d6cd962311161fb"
+    }
+  ],
+  "native": {
+    "quake": "DJGPP/go32 32-bit DPMI client; original CWSDPMI V0.90+ r1 is a fallback provider, bypassed when INT 2Fh 1687h finds CiukiOS.",
+    "jazz": "Borland RTM loader 1.1 (RTM.000), DPMI.000 (286) and the pinned JAZZ.EXE client; the DPMI.000 release number is not printed literally and is not inferred."
+  }
+}

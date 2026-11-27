@@ -31,6 +31,74 @@ static void same(const char *a, const char *b)
 static unsigned index_of(struct fm_model *m, const char *name)
 { for (unsigned i = 0; i < m->count; i++) if (!strcmp(m->entries[i].name, name)) return i; assert(!"missing entry"); return 0; }
 
+static int relabel_rename(void *ctx,const char *a,const char *b)
+{ return !strcmp(a,"/private/a.txt") ? -EACCES : fake_vfs.rename(ctx,a,b); }
+static int distinct_case_stat(void *ctx,const char *path,struct fm_meta *meta)
+{ int r=fake_vfs.stat_path(ctx,path,meta);if(!r && !strcmp(path,"/names/ORIG.TXT"))meta->ino+=1000;return r; }
+/* fx-areafix1 (LIFE): layout 1's /Documents is a kernel view onto
+ * /CiukiOS/Shared/Documents: a lookup resolves it, the root listing does
+ * not show it (fx-layout.md R3-7). The fake hides "/Documents" from the
+ * listing and resolves it by stat, as the native VFS does. */
+static fm_emit view_inner_fn; static void *view_inner_arg;
+static int (*view_inner_list)(void *,const char *,unsigned,fm_emit,void *);
+static int view_skip(const char *name,const struct fm_meta *meta,void *ctx)
+{ (void)ctx; return !strcmp(name,"Documents") ? 0 : view_inner_fn(name,meta,view_inner_arg); }
+static int view_list(void *ctx,const char *path,unsigned flags,fm_emit fn,void *arg)
+{
+    if (strcmp(path,"/")) return view_inner_list(ctx,path,flags,fn,arg);
+    view_inner_fn=fn; view_inner_arg=arg; return view_inner_list(ctx,path,flags,view_skip,NULL);
+}
+static void kernel_view_tests(void)
+{
+    fake_reset(); fake_create("/Documents",FM_DIR); fake_create("/Documents/SelfTest",FM_DIR); fake_file("/report.txt",3,1);
+    struct fm_vfs fs=fake_vfs; view_inner_list=fake_vfs.list; fs.list=view_list;
+    char out[FM_PATH];
+    assert(!fm_canonical(&fs,"/Documents",out) && !strcmp(out,"/Documents"));
+    assert(!fm_canonical(&fs,"/Documents/selftest",out) && !strcmp(out,"/Documents/SelfTest"));   /* below the view: stored spelling */
+    assert(fm_canonical(&fs,"/Missing",out)==-ENOENT);            /* nothing resolves: still Cannot find */
+    assert(fm_canonical(&fs,"/report.txt",out)==-ENOENT);         /* a file is not a folder */
+    struct fm_model *m=calloc(1,sizeof(*m)); assert(m); fm_init(m,&fs);
+    assert(!fm_navigate(m,"/Documents") && !strcmp(m->path,"/Documents") && m->count==1);
+    fm_destroy(m); free(m);
+    puts("PASS fx-areafix1 kernel view: /Documents resolves although the root listing does not show it");
+}
+static void ownership_move_tests(void)
+{
+    fake_reset();fake_create("/private",FM_DIR);fake_create("/shared",FM_DIR);
+    fake_file("/private/a.txt",37,5);struct fm_vfs fs=fake_vfs;fs.rename=relabel_rename;
+    struct fm_job *j=calloc(1,sizeof(*j));assert(j);char *paths[]={"/private/a.txt"};
+    assert(!fm_job_start(j,&fs,FM_MOVE,paths,1,"/shared"));finish(j);
+    assert(j->state==FM_DONE && !j->kept && fake_lookup("/private/a.txt")<0);
+    int target=fake_lookup("/shared/a.txt");assert(target>=0 && fake_nodes[target].meta.size==37 && fake_nodes[target].data[0]==5);
+    fm_job_destroy(j);free(j);fake_reset();
+    puts("PASS fx-filesops same-volume ownership move: denied relabel uses authorized copy/remove, source removed only after publication");
+}
+
+static void name_regressions(void)
+{
+    char name[FM_NAME];
+    memset(name,'a',255);name[255]=0;assert(!fm_valid_name(name));
+    name[255]='a';name[256]=0;assert(fm_valid_name(name)==-ENAMETOOLONG);
+    for(unsigned i=0;i<255;i++) { name[2*i]=(char)0xc3;name[2*i+1]=(char)0xa8; }
+    name[510]=0;assert(!fm_valid_name(name)); /* 255 accented characters, 510 UTF-8 bytes */
+    name[510]='x';name[511]=0;assert(fm_valid_name(name)==-ENAMETOOLONG);
+    assert(fm_valid_name("\xc3")==-EILSEQ && fm_valid_name("\xe0\x80\x80")==-EILSEQ);
+    assert(fm_valid_name("\xed\xa0\x80")==-EILSEQ && fm_valid_name("a\177")==-EINVAL);
+    assert(fm_valid_name("\xef\xbf\xbe")==-EILSEQ && fm_valid_name("\xef\xbf\xbf")==-EILSEQ);
+    assert(fm_valid_name("CON.txt")==-EINVAL && fm_valid_name("lpt1")==-EINVAL);
+    assert(fm_valid_name("nul .txt")==-EINVAL && !fm_valid_name("Console.txt"));
+    fake_reset();fake_create("/names",FM_DIR);
+    struct fm_model *m=calloc(1,sizeof(*m));assert(m);fm_init(m,&fake_vfs);assert(!fm_navigate(m,"/names"));
+    char base[FM_NAME+5],out[FM_NAME];memset(base,'a',sizeof(base)-1);base[sizeof(base)-1]=0;
+    assert(fm_unique(m,base,".txt",out)==-ENAMETOOLONG); /* never publish a truncated generated name */
+    fake_file("/names/orig.txt",7,3);assert(!fm_refresh(m));assert(fm_select_name(m,"orig.txt",0)>=0);
+    m->fs.stat_path=distinct_case_stat;
+    assert(fm_rename(m,m->active,"ORIG.TXT")==-EEXIST); /* case-sensitive provider: distinct object */
+    assert(fake_lookup("/names/orig.txt")>=0);
+    fm_destroy(m);free(m);fake_reset();
+    puts("PASS fx-filesops UTF-8/UCS-2 names: 255 characters, malformed encodings, control and reserved names");
+}
+
 static void computer_tests(void)
 {
     static const struct { const char *posix, *display; } paths[] = {
@@ -65,17 +133,35 @@ static void computer_tests(void)
     fake_reset(); fake_create("/Programs", FM_DIR); fake_create("/Documents", FM_DIR);
     fake_create("/dev", FM_DIR); fake_create("/tmp", FM_DIR); fake_create("/.config", FM_DIR);
     struct fm_model m; fm_init(&m, &fake_vfs);
-    assert(!fm_navigate(&m, "Computer") && !m.path[0] && m.count == 1 && !strcmp(m.entries[0].name, "C:"));
+    assert(!fm_navigate(&m, "Computer") && !m.path[0] && m.count == 5 && !strcmp(m.entries[0].name, "C:"));
     assert(!fm_entry_path(&m, 0, out) && !strcmp(out, "/"));
     fm_select(&m, 0, 0);
     assert(fm_create(&m, "No", 1) == -EPERM && fm_rename(&m, 0, "No") == -EPERM && fm_clipboard(&m, 1) == -EPERM);
     assert(!fm_navigate(&m, "C:\\") && m.count == 3);
     assert(!strcmp(m.entries[0].name, ".config"));
+    /* fx-sshchk item 7: /dev, /mnt, /tmp are hidden+system folders (Windows' own system folders); round 6:
+     * shown only with "Hide protected operating system files" off, whatever "Show hidden files" says
+     * (SHCONTF_INCLUDESUPERHIDDEN); on by default, as Windows */
+    assert(m.hide_system == 1 && !m.show_hidden);
+    assert(fm_internal_shown(0, 0) && fm_internal_shown(1, 0) && !fm_internal_shown(1, 1) && !fm_internal_shown(0, 1));
+    assert(!fm_listing_hides("/Games", "sys", 4u, 0, 1) && fm_listing_hides("/Games", "h", 2u, 0, 0) &&
+           !fm_listing_hides("/Games", "h", 2u, 1, 1) && fm_listing_hides("/Games", "hs", 6u, 1, 1) &&
+           !fm_listing_hides("/Games", "hs", 6u, 0, 0) && fm_listing_hides("/", "dev", 0u, 1, 1));
+    assert(fm_internal_attributes("/dev") == FM_ATTR_INTERNAL && fm_internal_attributes("/MNT") == FM_ATTR_INTERNAL);
+    assert(!fm_internal_attributes("/Games/tmp") && !fm_internal_attributes("/") && !fm_internal_attributes("/Documents"));
+    m.show_hidden = 1; m.hide_system = 1;
+    assert(!fm_navigate(&m, "C:\\") && m.count == 3);
+    m.hide_system = 0;
+    assert(!fm_navigate(&m, "C:\\") && m.count == 5);
+    m.show_hidden = 0;
+    assert(!fm_navigate(&m, "C:\\") && m.count == 5);   /* dev and tmp stay: hidden system items */
+    m.hide_system = 1;
+    assert(!fm_navigate(&m, "C:\\") && m.count == 3);
     assert(!fm_up(&m) && !m.path[0] && m.entries[m.active].selected && !strcmp(m.entries[m.active].name, "C:"));
     assert(!fm_history(&m, -1) && !strcmp(m.path, "/"));
     fake_create("/mnt", FM_DIR); fake_create("/mnt/d", FM_DIR); fake_create("/mnt/d/Games", FM_DIR);
     fake_create("/mnt/d/Games/tmp", FM_DIR); fake_create("/mnt/not-a-drive", FM_DIR); fake_file("/mnt/e", 1, 1);
-    assert(!fm_navigate(&m, FM_COMPUTER) && m.count == 2);
+    assert(!fm_navigate(&m, FM_COMPUTER) && m.count == 6);
     assert(!strcmp(m.entries[0].name, "C:") && !strcmp(m.entries[1].name, "D:"));
     assert(!fm_entry_path(&m, 1, out) && !strcmp(out, "/mnt/d"));
     assert(!fm_navigate(&m, "D:\\Games\\") && !strcmp(m.path, "/mnt/d/Games") && m.count == 1);
@@ -83,22 +169,22 @@ static void computer_tests(void)
     assert(!fm_up(&m) && !m.path[0] && !strcmp(m.entries[m.active].name, "D:"));
     assert(!fm_navigate(&m, "/mnt") && !m.path[0]);
     fake_nodes[fake_lookup("/mnt/d")].live = 0;
-    assert(!fm_refresh(&m) && m.count == 1);
+    assert(!fm_refresh(&m) && m.count == 5);
     fake_create("/mnt/z", FM_DIR); fake_create("/mnt/D", FM_DIR);
-    assert(!fm_refresh(&m) && m.count == 3 && !strcmp(m.entries[1].name, "D:") && !strcmp(m.entries[2].name, "Z:"));
+    assert(!fm_refresh(&m) && m.count == 7 && !strcmp(m.entries[1].name, "D:") && !strcmp(m.entries[2].name, "Z:"));
     assert(!fm_navigate(&m, "D:\\") && !strcmp(m.path, "/mnt/D"));
     assert(!fm_up(&m) && !m.path[0]);
     /* fx-17b: an empty floppy drive is listed from its slot (dev 0, no
      * medium); with a diskette it is the /mnt/a volume, browsable. */
     m.drive_slots = 1;
-    assert(!fm_refresh(&m) && m.count == 4 && !strcmp(m.entries[0].name, "A:") && !m.entries[0].meta.dev && m.entries[0].meta.type == FM_DIR);
+    assert(!fm_refresh(&m) && m.count == 8 && !strcmp(m.entries[0].name, "A:") && !m.entries[0].meta.dev && m.entries[0].meta.type == FM_DIR);
     assert(fm_navigate(&m, "A:\\") == -ENOENT && !m.path[0]);
     fake_create("/mnt/a", FM_DIR); fake_file("/mnt/a/README.TXT", 10, 1);
-    assert(!fm_refresh(&m) && m.count == 4 && m.entries[0].meta.dev);
+    assert(!fm_refresh(&m) && m.count == 8 && m.entries[0].meta.dev);
     assert(!fm_navigate(&m, "A:\\") && !strcmp(m.path, "/mnt/a") && m.count == 1);
     assert(!fm_up(&m) && !m.path[0] && !strcmp(m.entries[m.active].name, "A:"));
     fake_nodes[fake_lookup("/mnt/a/README.TXT")].live = 0; fake_nodes[fake_lookup("/mnt/a")].live = 0; m.drive_slots = 0;
-    assert(!fm_refresh(&m) && m.count == 3);
+    assert(!fm_refresh(&m) && m.count == 7);
     fm_destroy(&m); fake_assert_clean();
     puts("PASS Files Computer model: one/two volumes, drive paths both ways, case/separators/limits, hidden nodes, drive Up/history, protected drives, floppy A: with and without a diskette");
 }
@@ -133,6 +219,39 @@ static void stick(void)
 }
 static void report(const struct fm_job *j, char *title, char *text, int *icon)
 { title[0] = text[0] = 0; *icon = 0; fm_job_report(j, title, 64, text, 320, icon); }
+static int retained_error;
+static int refuse_source_delete(void *ctx, const char *path)
+{
+    if (fm_beneath(path, "/mnt/e")) return -retained_error;
+    return fake_vfs.unlink(ctx, path);
+}
+static int refuse_source_rename(void *ctx, const char *source, const char *target)
+{
+    if (fm_beneath(source, "/mnt/e")) return -retained_error;
+    return fake_vfs.rename(ctx, source, target);
+}
+static void retained_original_tests(void)
+{
+    const int errors[] = { EROFS, EACCES, EPERM, EBUSY };
+    for (unsigned k = 0; k < sizeof(errors)/sizeof(errors[0]); k++) {
+        stick();
+        struct fm_vfs fs = fake_vfs; fs.unlink = refuse_source_delete; fs.rename = refuse_source_rename; retained_error = errors[k];
+        struct fm_job *j = calloc(1, sizeof(*j)); assert(j);
+        char *paths[] = { "/mnt/e/Music/one.mp3", "/mnt/e/Music/two.mp3" };
+        assert(!fm_job_start(j, &fs, FM_MOVE, paths, 2, "/Documents/Desktop"));
+        j->record_undo = 1; finish(j);
+        assert(j->state == FM_DONE && j->kept == 2 && j->kept_error == errors[k]);
+        same(paths[0], "/Documents/Desktop/one.mp3"); same(paths[1], "/Documents/Desktop/two.mp3");
+        char title[64], text[320]; int icon;
+        fm_job_report_begin(j);
+        assert(fm_job_report_next(j, title, sizeof(title), text, sizeof(text), &icon));
+        assert(icon == DU_DLG_ICON_WARNING && strstr(text, "one.mp3") && strstr(text, fm_error_reason(errors[k])) && strstr(text, "Both copies are kept"));
+        assert(fm_job_report_next(j, title, sizeof(title), text, sizeof(text), &icon) && strstr(text, "two.mp3"));
+        assert(!fm_job_report_next(j, title, sizeof(title), text, sizeof(text), &icon));
+        fm_job_destroy(j); free(j); fake_assert_clean();
+    }
+    puts("PASS fx-dnd2 DD-7: read-only/access-denied/permission/in-use source deletion keeps complete copies; every retained name is reported");
+}
 static void fx17_tests(void)
 {
     /* Drive of a path (fx-19 owns the drop-effect rule, fm_drop_effect). */
@@ -244,12 +363,55 @@ static void sort_stability_tests(void)
     assert(!memcmp(values,input,sizeof(values)));
 }
 
+/* A view is visible in the browser, but absent from every recursive walk. */
+static int view_move(void *ctx,const char *from,const char *to)
+{ return !strcmp(from,"/system") ? -EXDEV : fake_vfs.rename(ctx,from,to); }
+static void view_walk_tests(void)
+{
+    for(unsigned kind=FM_COPY;kind<=FM_PROPERTIES;kind++) {
+        fixture();
+        int view=fake_create("/system/Desktop",FM_DIR); fake_nodes[view].meta.attributes|=FM_ATTR_VIEW;
+        fake_file("/system/Desktop/keep.txt",123,'k');
+        struct fm_model m; fm_init(&m,&fake_vfs); assert(!fm_navigate(&m,"/system"));
+        unsigned i=index_of(&m,"Desktop"); assert(m.entries[i].meta.type==FM_DIR);
+        char type[32]; assert(!strcmp(fm_type_name(&m.entries[i],type,sizeof(type)),"Folder Shortcut"));
+        fm_destroy(&m);
+        struct fm_job j; char *paths[]={"/system"};
+        struct fm_vfs fs=fake_vfs; fs.rename=view_move;
+        assert(!fm_job_start(&j,&fs,(enum fm_job_kind)kind,paths,1,"/Documents")); finish(&j);
+        assert(fake_lookup("/system/Desktop/keep.txt")>=0);
+        assert(fake_lookup("/Documents/system/Desktop")<0);
+        if(kind==FM_PROPERTIES)assert(j.bytes==33018);
+        fm_job_destroy(&j); fake_assert_clean();
+    }
+    fixture();
+    int view=fake_create("/Documents/Desktop",FM_DIR); fake_nodes[view].meta.attributes|=FM_ATTR_VIEW;
+    fake_file("/Documents/Desktop/keep.txt",123,'k');
+    struct fm_job j; char *paths[]={"/Documents/Desktop"};
+    assert(!fm_job_start(&j,&fake_vfs,FM_DELETE,paths,1,NULL)); finish(&j);
+    assert(j.state==FM_FAILED && j.error==EBUSY && fake_lookup("/Documents/Desktop/keep.txt")>=0);
+    fm_job_destroy(&j); fake_assert_clean();
+    for(unsigned kind=FM_COPY;kind<=FM_MOVE;kind++) {
+        fixture(); fake_create("/Documents/system",FM_DIR);
+        fake_nodes[fake_lookup("/Documents/system")].meta.attributes=FM_ATTR_VIEW;
+        fake_file("/Documents/system/keep.txt",7,'k');
+        char *source[]={"/system"};
+        assert(!fm_job_start(&j,&fake_vfs,(enum fm_job_kind)kind,source,1,"/Documents")); j.yes_all=1;finish(&j);
+        assert(j.state==FM_FAILED && j.error==EBUSY && fake_lookup("/Documents/system/keep.txt")>=0);
+        assert(fake_lookup("/Documents/system/readme.txt")<0 && fake_lookup("/system/readme.txt")>=0);
+        fm_job_destroy(&j); fake_assert_clean();
+    }
+    puts("PASS Files view walks: browser folder, copy/move/delete/properties skip aliases, direct deletion refused");
+}
+
 int main(void)
 {
+    view_walk_tests();
     sort_stability_tests();
     fx17_tests();
+    retained_original_tests();
     read_accounting();
-    computer_tests();
+    ownership_move_tests();kernel_view_tests();name_regressions();computer_tests();
     /* Paths and names. */
     char out[FM_PATH];
     assert(!fm_join(out, "/", "Programs") && !strcmp(out, "/Programs") && !fm_join(out, "/Programs", "x") && !strcmp(out, "/Programs/x"));
@@ -258,9 +420,9 @@ int main(void)
     assert(!fm_parent(out, "/a/b") && !strcmp(out, "/a") && !fm_parent(out, "/a") && !strcmp(out, "/"));
     assert(!fm_valid_name("New Folder") && fm_valid_name("a?b") == -EINVAL && fm_valid_name("x.") == -EINVAL && fm_valid_name("") == -EINVAL);
     struct fm_entry e = {.meta = {.type = FM_FILE}}; char buf[40];
-    strcpy(e.name, "BOOT.CFG"); assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "Configuration Settings") && fm_kind(&e) == FM_KIND_TEXT);
-    strcpy(e.name, "game.xyz"); assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "XYZ File") && fm_kind(&e) == FM_KIND_FILE);
-    strcpy(e.name, "lua"); assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "File"));
+    e.name = "BOOT.CFG"; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "Configuration Settings") && fm_kind(&e) == FM_KIND_TEXT);
+    e.name = "game.xyz"; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "XYZ File") && fm_kind(&e) == FM_KIND_FILE);
+    e.name = "lua"; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "File"));
     e.meta.exec = 1; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "Application") && fm_kind(&e) == FM_KIND_APP);
     e.meta.type = FM_DIR; assert(!strcmp(fm_type_name(&e, buf, sizeof(buf)), "File Folder") && fm_kind(&e) == FM_KIND_FOLDER);
 
@@ -423,6 +585,15 @@ int main(void)
     assert(fm_drop_effect('C','C',0,FM_EFFECT_COPY)==FM_EFFECT_COPY && fm_drop_effect('E','C',0,FM_EFFECT_MOVE)==FM_EFFECT_MOVE);
     assert(fm_drop_effect('C','C',FM_KEY_SHIFT,FM_EFFECT_COPY)==FM_EFFECT_NONE && fm_drop_effect('C',0,0,cm)==FM_EFFECT_NONE && fm_drop_effect('C','C',0,0)==FM_EFFECT_NONE);
     char *drop_items[]={"/Documents/a.txt","/Documents/Sub"};
+    char *programs[]={"/Games/Run.EXE","/Programs/ciuknote"};
+    assert(fm_drop_items_effect(programs,"FF",2,'C',0,FM_EFFECTS)==FM_EFFECT_LINK);
+    assert(fm_drop_items_effect(programs,"FF",2,'D',0,FM_EFFECTS)==FM_EFFECT_LINK);
+    assert(fm_drop_items_effect(programs,"FF",2,'C',FM_KEY_SHIFT,FM_EFFECTS)==FM_EFFECT_MOVE);
+    assert(fm_drop_items_effect(programs,"FF",2,'C',FM_KEY_CTRL,FM_EFFECTS)==FM_EFFECT_COPY);
+    assert(fm_drop_items_effect(programs,"FD",2,'C',0,FM_EFFECTS)==FM_EFFECT_MOVE);
+    assert(fm_drop_items_effect(programs,"FF",2,'C',0,FM_EFFECT_COPY)==FM_EFFECT_COPY);
+    assert(fm_drop_items_effect(drop_items,"FD",2,'C',0,FM_EFFECTS)==FM_EFFECT_MOVE);
+    assert(fm_drop_items_effect(drop_items,"FD",2,'D',0,FM_EFFECTS)==FM_EFFECT_COPY);
     assert(!fm_drop_check(drop_items,2,"/Documents/Other",FM_EFFECT_MOVE) && fm_drop_check(drop_items,2,"/Documents/Sub/In",FM_EFFECT_COPY)==-EINVAL);
     assert(fm_drop_check(drop_items,2,"/Documents",FM_EFFECT_MOVE)==-EEXIST && !fm_drop_check(drop_items,2,"/Documents",FM_EFFECT_COPY));
     puts("PASS fx-19 drop effect rule: volumes, same/other drive default, Shift/Ctrl/Ctrl+Shift/Alt, allowed-set fallback, folder into itself, same-folder move");

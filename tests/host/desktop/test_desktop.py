@@ -1,6 +1,7 @@
 """Native production desktop tests with fake surfaces/channels; never boots QEMU."""
 # SPDX-License-Identifier: MIT
 import concurrent.futures
+import errno
 import hashlib
 import json
 import importlib.util
@@ -24,6 +25,9 @@ sys.dont_write_bytecode = True
 # F2-81: intentional two-bar shell/theme changes; docs/design/desktop-shell.md.
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 # The desktop shell's units (apps/desktop/build_desktop.py SHELL, without the stb decoder) and the toolkit
 # primitives it draws with: every host build of the production desktop links them.
 SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "autoplay_content.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "keymap.c", "folder.c", "../files/model.c", "../files/transfer.c")] + \
@@ -42,17 +46,21 @@ SHELL_SOURCES = [ROOT / "apps/desktop" / n for n in ("shell.c", "autoplay.c", "a
 # G16 (2026-10-24): the two dialogs frames show the toolkit Open dialog (New Folder, List/Details, Files of type).
 # F2-99: only the new software arrow/shadow footprint differs (integ-fix1 pixel comparison).
 # Fix C (2026-10-24): reviewed G16b/G28b dialogs in the G23 appearance tree; see build/codex/fixc-report.md.
-RUN_GOLDEN = "5c6f33f5f4ac21afc2be8e0ea4adc0074314be6ca4b00cbc4569d164da70ad55"  # tray: language/power indicator rules
-SHUTDOWN_GOLDEN = "401100d5d4c50f1caf79f27aeb484330fd73dc3929a65cb4ed1dd75af203d234"  # audit E: Shut Down CiukiOS radio dialog (no Stand by on the fixture)
+# fx-suitefix2: both complete frames visually reviewed after the integrated UI lanes.
+RUN_GOLDEN = "6a038f075c1f815f9d268a2b944eae2ea306616e34b42e7da0caa65b802980d7"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
+SHUTDOWN_GOLDEN = "8436095f1d8252820ad6f1abe7298cd5f82b61d2171c28ee616d25af83d6efe8"   # fx-area-shell: dialog caption without minimise, drawn combo arrow; reviewed
+# fx-w98audit: the two dialogs frames show the Start menu with "&Log Off..." (access key L), reviewed.
+# fx-redsui (2026-11-24): both *-dialogs frames re-pinned for fx-uismall's Look in text (C:\Documents\ciuki for
+# /Documents/ciuki); the pixel diff is confined to the Look in field (532,267)-(644,279), reviewed.
 LOOK_GOLDENS = {
-    "ciuki-blue-desktop.ppm": "7df31bb6a63521603a2203fb1b84982f530574f702d49e19b857cbb175079e4f",
-    "ciuki-blue-dialogs.ppm": "94e8d579ebb69348375a8e77c845d472ea5d7b4308f33467656e55cef07fd522",
-    "ciuki-blue-tray-disabled.ppm": "a434503b360bf51aeddd818be6c9fa88d66c009191c35c45ac960e5edc162c55",
-    "ciuki-blue-tray-media.ppm": "152b033c88b3884672819d9e546b2c7048ab2d72d2f0f24a4b976053f8d7e308",
-    "platinum-desktop.ppm": "1c4cf9cc98f42f861cbf56ae2795b7f77c3dd4e5543a55a0789bf9766b67a481",
-    "platinum-dialogs.ppm": "8367b0a18a75837523ea42bd7657c5e0ce0d84beed2b5f77e76c4469a5094cab",
-    "platinum-tray-disabled.ppm": "5597b23f63195811836ba0444277e72ccd44c53799a871409d4cda67f7926cd5",
-    "platinum-tray-media.ppm": "497774ef29cae94838ce27516924fc723c191a695e069ec04985ad51e7526ea0"
+    "ciuki-blue-desktop.ppm": "ecef7ae60a8e069d2f3c883f8b539dfccbadde347a98b0c435e0a55ef14f0290",
+    "ciuki-blue-dialogs.ppm": "92c5359c0dcbb03af1c4b7ce1a93961dc4a76ea013033a9ef8a1bd945381a5e6",
+    "ciuki-blue-tray-disabled.ppm": "838ea4e3a5a9b89cc61a757668b320dd9f6f88b7c39b6281e81620d2dbf1d66c",
+    "ciuki-blue-tray-media.ppm": "f1a01ca03a3c1a592971d848a6b161f3c5a1e2ad04d2eec3316789554ae80197",
+    "platinum-desktop.ppm": "3715935376bd370fdef2cf5695d32fe5dbd7f8cb9c15f90550eb302640feeced",
+    "platinum-dialogs.ppm": "36a57624ddcba94ae6c654810ce1056c7a69cda6cc428cbb93fa87bcc07d6abd",
+    "platinum-tray-disabled.ppm": "b8f885338368fb28ae51c439a8b72ed862ab4216092fc7787aa870fd60ce9be7",
+    "platinum-tray-media.ppm": "4ba942672b46ec57501ef97258f7d2991f1fe7baba5c0c5ee45730e0d61ca152"
 }
 
 # Public set-1 codes the kernel reports for the QMP qcodes of the desktop cases (E0 keys | 0x100).
@@ -133,12 +141,12 @@ def control_frame(test, name, pixels, width, height):
     path=ROOT / "tests/host/desktop/control-goldens.json"
     expected=json.loads(path.read_text()) if path.exists() else {}
     digest=hashlib.sha256(pixels).hexdigest()
+    capture(name,pixels,width,height)  # retain the failing frame for review before changing a pin
     if os.environ.get("CIUKI_RECORD_CONTROL_GOLDENS") == "1":
         expected[name]=digest
         path.write_text(json.dumps(expected,indent=2,sort_keys=True)+"\n")
     else:
         test.assertEqual(digest,expected.get(name),name)
-    capture(name,pixels,width,height)
 
 
 class DesktopTests(unittest.TestCase):
@@ -246,7 +254,8 @@ class DesktopTests(unittest.TestCase):
                     # F2-63: re-recorded for the pinned FreeType UI atlases.
                     # F2-99: original cursor silhouette and software shadow.
                     # fx-13: cursor set scaled to the classic 13x19 arrow.
-                    pinned = "2464f056067226c740da98119b0452da2daf386eaa67a47f4eab326e7e853f69"
+                    # fx-startbar: the plain compositor's top bar is 24 px with its outline row.
+                    pinned = "29c86cf6ea93bd4f92e8f97aec8dd6ce001ce22990aab879f052d39e06580102"
                     actual = hashlib.sha256(pixels).hexdigest()
                     self.assertEqual(actual, pinned)
                 else:
@@ -267,6 +276,9 @@ class DesktopTests(unittest.TestCase):
                                      for yy in range(y*256//size, (y+1)*256//size) for xx in range(x*256//size, (x+1)*256//size)]
                             ink = [b for b in block if b != bytes((0x64, 0x55, 0x37))]
                             if len(ink) != len(block):
+                                continue
+                            # fx-t31-ui: the C2 medallion masks the portrait to its inscribed circle.
+                            if any((2*cx-size)**2+(2*cy-size)**2 > size*size for cx in (x, x+1) for cy in (y, y+1)):
                                 continue
                             full += 1
                             expected = bytes(sum(b[k] for b in ink) // len(ink) for k in range(3))
@@ -330,7 +342,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(digests, LOOK_GOLDENS)
 
     def check_icon_labels(self, icons_ppm, plain_ppm):
-        """shell.c draw_icons: 48 px icons in 96 x 94 cells from (8, 42) down the left edge; each label block (the
+        """shell.c draw_icons: 48 px icons in 96 x 94 cells from (8, 34) down the left edge; each label block (the
         cell's last 40 rows) holds white Inter 13 text over a soft dark halo blended into the wallpaper; the selected
         label (Documents) sits in a translucent rounded box; nothing is drawn outside the cells."""
         def pixels(path):
@@ -340,7 +352,9 @@ class DesktopTests(unittest.TestCase):
             return raster
         icons, plain = pixels(icons_ppm), pixels(plain_ppm)
         row = 1024 * 3
-        x0, y0, cw, ch, label_top, cells = 8, 42, 96, 94, 54, 4   # G19: Network Neighborhood is the fourth default icon
+        # fx-startbar: the grid starts 10 px below the 24 px top bar.
+        top = json.loads((ROOT / "apps/desktop/start-orb.json").read_text())["bar_height"] + 10
+        x0, y0, cw, ch, label_top, cells = 8, top, 96, 94, 54, 4   # G19: Network Neighborhood is the fourth default icon
         for y in range(768):
             a, b = icons[y * row:(y + 1) * row], plain[y * row:(y + 1) * row]
             if y0 <= y < y0 + cells * ch:
@@ -457,7 +471,7 @@ class DesktopTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             binary = folder / "control-test"
             icons = load("control_icon_assets", ROOT / "tests/host/desktop/icon_assets.py")   # the guest's /system/icons store
-            sources = ["tests/host/desktop/control_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
+            sources = ["tests/host/desktop/control_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
                        *(f"apps/desktop/{n}.c" for n in ("settings", "sounds", "wallpaper", "image", "compositor", "theme")),
                        *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"))]
             ft = load("control_freetype", ROOT / "sdk/freetype/build.py"); library = ft.host()
@@ -465,7 +479,7 @@ class DesktopTests(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "src/kernel/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
             c = load("control_portrait", ROOT / "apps/desktop/convert_portrait.py")
             (folder / "portrait.xrgb").write_bytes(c.convert(ROOT / "assets/brand/ciuki-logo.png"))
             renders = folder / "renders"
@@ -474,11 +488,18 @@ class DesktopTests(unittest.TestCase):
                                     check=False, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn("PASS control display", result.stdout)
+            self.assertIn("PASS fx-sshfix round 3 machine hibernation: the Hibernate tab", result.stdout)
             names = sorted(p.stem for p in renders.glob("*.xrgb"))
-            self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-taskbar"])
+            self.assertEqual(names, ["control-display-fill", "control-display-fit", "control-display-migrated-fill", "control-home", "control-keyboard", "control-mouse", "control-mouse-pointers", "control-taskbar"])
+            # Retain every frame before a pin mismatch stops the comparison.
             for name in names:
                 width, height = map(int, (renders / f"{name}.size").read_text().split())
-                control_frame(self,name,(renders / f"{name}.xrgb").read_bytes(),width,height)
+                capture(f"positions-{name}",(renders / f"{name}.xrgb").read_bytes(),width,height)
+            for name in names:
+                width, height = map(int, (renders / f"{name}.size").read_text().split())
+                # Own namespace: test_devices pins control-keyboard in its initial state,
+                # this harness after Save ("Saved and applied.").
+                control_frame(self,f"positions-{name}",(renders / f"{name}.xrgb").read_bytes(),width,height)
             frames = os.environ.get("CIUKI_WALL_FRAMES")
             if frames:
                 Path(frames).mkdir(parents=True, exist_ok=True)
@@ -496,7 +517,7 @@ class DesktopTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             binary = folder / "control-modes-test"
             icons = load("control_modes_icons", ROOT / "tests/host/desktop/icon_assets.py")
-            sources = ["tests/host/desktop/control_modes_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+            sources = ["tests/host/desktop/control_modes_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
                        *(f"apps/desktop/{n}.c" for n in ("protocol", "settings", "sounds", "wallpaper", "image", "compositor", "theme")),
                        *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"))]
             ft = load("control_modes_freetype", ROOT / "sdk/freetype/build.py"); library = ft.host()
@@ -504,7 +525,7 @@ class DesktopTests(unittest.TestCase):
                             "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "src/kernel/include"),
                             "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
             c = load("control_modes_portrait", ROOT / "apps/desktop/convert_portrait.py")
             (folder / "portrait.xrgb").write_bytes(c.convert(ROOT / "assets/brand/ciuki-logo.png"))
             renders = folder / "renders"; renders.mkdir()
@@ -512,6 +533,9 @@ class DesktopTests(unittest.TestCase):
                                     check=False, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode,0,result.stdout+result.stderr)
             self.assertIn("PASS control display modes", result.stdout)
+            for raw in renders.glob("*.xrgb"):
+                width,height=map(int,raw.with_suffix(".size").read_text().split())
+                capture(raw.stem,raw.read_bytes(),width,height)
             for raw in renders.glob("*.xrgb"):
                 width,height=map(int,raw.with_suffix(".size").read_text().split())
                 control_frame(self,raw.stem,raw.read_bytes(),width,height)
@@ -532,7 +556,7 @@ class DesktopTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             binary = folder / "control-async-test"
             icons = load("control_async_icons", ROOT / "tests/host/desktop/icon_assets.py")
-            sources = ["tests/host/desktop/control_async_test.c", "tests/host/desktop/control_channel_host.c", "apps/control/decoder.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+            sources = ["tests/host/desktop/control_async_test.c", "tests/host/desktop/control_display_status_test.c", "tests/host/desktop/control_channel_host.c", "apps/control/decoder.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
                        *(f"apps/desktop/{n}.c" for n in ("protocol", "settings", "sounds", "wallpaper", "image", "compositor", "theme")),
                        *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"))]
             ft = load("control_async_freetype", ROOT / "sdk/freetype/build.py"); library = ft.host()
@@ -540,7 +564,7 @@ class DesktopTests(unittest.TestCase):
                             '-DCP_THUMB_DIR="thumbnails"', "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", *icons.defines(),
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"), "-I", str(ROOT / "src/kernel/include"),
                             "-I", str(ROOT / "tests/host/desktop"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True, env=env)
             image = load("control_async_image", ROOT / "scripts/build_image.py")
             image.wallpaper_thumbnail_payloads(folder / "thumbnails")
             portrait = load("control_async_portrait", ROOT / "apps/desktop/convert_portrait.py")
@@ -549,7 +573,12 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS control async display", result.stdout)
             frames = {p.stem: hashlib.sha256(p.read_bytes()).hexdigest() for p in folder.glob("control-thumbnail-*.xrgb")}
-            self.assertEqual(frames, json.loads((ROOT / "tests/host/desktop/control-thumbnail-goldens.json").read_text()))
+            pins=ROOT / "tests/host/desktop/control-thumbnail-goldens.json"
+            if os.environ.get("CIUKI_RECORD_CONTROL_GOLDENS") == "1":
+                pins.write_text(json.dumps(frames,indent=2,sort_keys=True)+"\n")
+            for raw in folder.glob("control-thumbnail-*.xrgb"):
+                capture(raw.stem,raw.read_bytes(),560,436)
+            self.assertEqual(frames, json.loads(pins.read_text()))
         print(result.stdout.strip())
 
     def test_control_decoder_worker(self):
@@ -593,9 +622,10 @@ class DesktopTests(unittest.TestCase):
             env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0")
             binary = folder / "launch-test"
             sources = [ROOT / "apps/desktop" / n for n in ("client.c", "protocol.c", "input.c", "compositor.c", "theme.c")] + SHELL_SOURCES
-            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "shell_launch_test.c")]
-            sources += [ROOT / "apps/desktop/users.c", ROOT / "apps/desktop/users_io.c", ROOT / "apps/desktop/schedsvc.c"]
+            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "shell_launch_test.c", "customize_launch_fixture.c")]
+            sources += [ROOT / "apps/desktop/users.c", ROOT / "apps/desktop/users_io.c", ROOT / "apps/desktop/schedsvc.c", ROOT / "apps/systools/sched.c"]   # fx-schtasks round 2: schedsvc.c asks st_boot_identity
             sources += [ROOT / "apps/desktop/image.c", ROOT / "apps/desktop/wallpaper_io.c"]  # shell_service's workers
+            sources += [ROOT / "apps/desktop/areatest_desk.c", ROOT / "apps/desktop/selftest_frames.c", ROOT / "apps/areatest/model.c"]  # atfix: the self-test's launch
             sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
             bridge = folder / "kernel-poll.o"
             subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
@@ -604,13 +634,111 @@ class DesktopTests(unittest.TestCase):
                             "-c", str(ROOT / "tests/host/proc/desktop_test.c"), "-o", str(bridge)], check=True, env=env)
             sources += [bridge, ROOT / "tests/host/proc/signal_legacy.c", ROOT / "src/kernel/lib/fmt.c"]
             sources += [ROOT / "src/kernel/probes/selector.c", ROOT / "src/kernel/lib/sha256.c"]
-            subprocess.run(["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            compile_command = ["clang", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
                             "-DDESK_POLL_LEDGER_TEST",
                             "-fsanitize=address,undefined", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
                             "-I", str(folder / "include"), "-I", str(ROOT / "apps/desktop"),
-                            "-I", str(ROOT / "src/kernel/include"), *(str(p) for p in sources), "-o", str(binary)],
+                            "-I", str(ROOT / "src/kernel/include")]
+            # Review P2: replay registration failures and successful mailbox
+            # consumption with the production broker, not the weak host stub.
+            broker_binary = folder / "broker-test"
+            broker_sources = [ROOT / "apps/desktop" / n for n in
+                              ("win32_native.c", "win32_launch.c", "win32_service.c", "win32_restart.c")]
+            # Only the boundary fixture uses glibc's fopencookie. Keep GNU
+            # feature macros out of production units with POSIX-only headers.
+            launcher_source = ROOT / "tests/host/desktop/shell_launch_test.c"
+            launcher_object = folder / "launcher.o"
+            broker_object = folder / "broker-launcher.o"
+            object_flags = [arg for arg in compile_command if not arg.startswith("-Wl,")]
+            for target, flags in ((launcher_object, []), (broker_object, ["-DDESK_BROWSER_BROKER_TEST"])):
+                subprocess.run([*object_flags, "-D_GNU_SOURCE", *flags,
+                                *CONTROL_INCLUDES,
+                                "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                                "-c", str(launcher_source), "-o", str(target)], check=True, env=env)
+            sources = [launcher_object if p == launcher_source else p for p in sources]
+            broker_inputs = [broker_object if p == launcher_object else p for p in sources]
+            subprocess.run([*compile_command, "-DDESK_BROWSER_BROKER_TEST",
+                            *CONTROL_INCLUDES,
+                            "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
+                            *(str(p) for p in broker_inputs + broker_sources), "-pthread", "-o", str(broker_binary)],
                            check=True, env=env)
+            broker = subprocess.run([str(broker_binary), "--browser-reopen"],
+                                    env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
+            self.assertEqual(broker.returncode, 0, broker.stdout + broker.stderr)
+            self.assertIn("PASS fx-dlreopen broker:", broker.stdout)
+            print(broker.stdout, end="")
+            # fx-deskstall: the same repository harness sanitizer environment
+            # also exercises the production storage mailbox and restart FSM.
+            storage_binary=folder/'win32-storage-test'
+            storage_sources=[ROOT/'tests/host/desktop/win32_storage_test.c',ROOT/'tests/host/desktop/fake.c',
+                *(ROOT/'apps/desktop'/f'{name}.c' for name in ('client','protocol','input','compositor','theme','win32_restart')),
+                *SHELL_SOURCES,
+                *(ROOT/'apps/libdeskui'/f'{name}.c' for name in ('icons','icon_map','iconx','fileicon'))]
+            subprocess.run([*compile_command,*CONTROL_INCLUDES,
+                            *(str(p) for p in storage_sources),'-pthread','-o',str(storage_binary)],check=True,env=env)
+            storage=subprocess.run([str(storage_binary)],check=True,capture_output=True,text=True,env=env,timeout=30)
+            self.assertIn('PASS fx-deskstall broker:',storage.stdout)
+            print(storage.stdout,end='')
+            subprocess.run([*compile_command, *(str(p) for p in sources), "-o", str(binary)],
+                           check=True, env=env)
+            subprocess.run([str(binary), "--program-icons"], check=True, env=env)
+            subprocess.run([str(binary), "--power-capacity"], check=True, env=env)
+            # fx-endsession: the end-of-session state machine alone (G3, the T23 rounds, fx-endsession)
+            endsession = subprocess.run([str(binary), "--end-session"], env=env, capture_output=True, text=True, timeout=300)
+            self.assertEqual(endsession.returncode, 0, endsession.stdout + endsession.stderr)
+            for name in ("refusal:", "hidden window:", "undeliverable:", "unattended:", "unattended questions:", "attended:",
+                         "AutoEndTasks:", "AutoEndTasks questions:", "HungAppTimeout:", "AutoEndTasks refusal:", "AutoEndTasks power stage:"):
+                self.assertIn("PASS fx-endsession " + name, endsession.stdout)
+            print(endsession.stdout, end="")
+            subprocess.run([str(binary), "--native-cwd"], check=True, env=env)
+            subprocess.run([str(binary), "--files-computer"], check=True, env=env)
+            subprocess.run([str(binary), "--music-midi"], check=True, env=env)
+            subprocess.run([str(binary), "--mail-send"], check=True, env=env)   # fx-gap61 axr3
             subprocess.run([str(binary), "--g26c-path"], check=True, env=env)
+            # fx-deskspin: the shortcut worker during the first-logon seed and a program start
+            deskspin = subprocess.run([str(binary), "--deskspin"], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(deskspin.returncode, 0, deskspin.stdout + deskspin.stderr)
+            self.assertIn("PASS fx-deskspin:", deskspin.stdout)
+            print(deskspin.stdout, end="")
+            # fx-picfreeze: a lost output descriptor (EBADF) and the display watchdog
+            picfreeze = subprocess.run([str(binary), "--picfreeze"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(picfreeze.returncode, 0, picfreeze.stdout + picfreeze.stderr)
+            self.assertIn("PASS fx-picfreeze:", picfreeze.stdout)
+            self.assertIn("present-recover error=9 display=0 output=9 action=recreated", picfreeze.stderr)
+            print(picfreeze.stdout, end="")
+            reopen = subprocess.run([str(binary), "--browser-reopen"], check=True,
+                                    env=dict(env, CIUKI_DESK_DIAG="1"), capture_output=True, text=True)
+            print(reopen.stdout, end="")
+            self.assertIn("PASS filesperf3 shell-open result:", reopen.stdout)
+            # The kernel adds this prefix in the guest. Use the real host
+            # desktop diagnostics, not a fabricated completion record.
+            records = ["[user 8] " + line for line in broker.stderr.splitlines()]
+            for suite in ("beta-download", "acc-t23"):
+                case = next(c for c in json.loads((ROOT / f"tests/suites/{suite}.json").read_text())["cases"]
+                            if c["id"] == "beta-download-small")
+                pattern = next(s["wait"] for s in case["steps"] if s["name"] == "reopen")
+                matched = [line for line in records if re.search(pattern, line)]
+                self.assertEqual(len(matched), 1, broker.stderr)
+                for wrong in ("Files", "CiukNote", "CiukNote_-_other.txt"):
+                    self.assertNotRegex(matched[0].replace("CiukNote_-_beta-small.txt", wrong), pattern)
+                self.assertNotRegex(matched[0].replace("state=shown", "state=minimized"), pattern)
+            # atfix: runs first, independent of the long default scenario
+            areatest = subprocess.run([str(binary), "--areatest-launch"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(areatest.returncode, 0, areatest.stdout + areatest.stderr)
+            self.assertIn("PASS atfix areatest launch", areatest.stdout)
+            self.assertIn("PASS fx-areafix1 console programs", areatest.stdout)
+            self.assertIn("PASS fx-areafix-life2 Close on exit", areatest.stdout)
+            print(areatest.stdout, end="")
+            # fx-areashots: the screenshot rectangle and the Start menu levels the driver asks the desktop to show
+            shots = subprocess.run([str(binary), "--areatest-shots"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(shots.returncode, 0, shots.stdout + shots.stderr)
+            self.assertIn("PASS areashots desktop", shots.stdout)
+            print(shots.stdout, end="")
+            # fx-q3stab round 2: the driver reads "This program is not responding" and presses its End Task
+            endtask = subprocess.run([str(binary), "--areatest-endtask"], env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(endtask.returncode, 0, endtask.stdout + endtask.stderr)
+            self.assertIn("PASS fx-q3stab areatest end task", endtask.stdout)
+            print(endtask.stdout, end="")
             subprocess.run([str(binary)], check=True, env=env)
             subprocess.run([str(binary), "--launch-input"], check=True, env=env)
             # fx-8: a 3891 ms spawn (T23 423b803a NetSurf) runs on the launcher
@@ -653,11 +781,55 @@ class DesktopTests(unittest.TestCase):
         # a refusal keeps the window once and stores nothing, mode-change re-entry, busy retry.
         self.dosbox_loading_replay(range(38), True)
 
+    def test_dosbox_shipped_fullscreen(self):
+        """The shipped FULL default enters before launch and retains ownership
+        across text-to-graphics; the user's Alt+Enter return is remembered."""
+        self.dosbox_loading_replay((58,), False)
+
     def test_dosbox_save_quota(self):
         self.dosbox_loading_replay((18, 19), False)
 
+    def test_dosbox_fullscreen_recovery(self):
+        self.dosbox_loading_replay((45, 46, 47, 48, 49), False)
+
     def test_dosbox_network_shortcut(self):
         self.dosbox_loading_replay((38, 39, 40, 41), False)
+
+    def test_dosbox_dos_mode(self):
+        # 42 warning, 43 global physical prompt, 44 custom program profile:
+        # all ask the desktop to restart without creating a VM or window.
+        self.dosbox_loading_replay((42, 43, 44), False)
+
+    def test_dosbox_ciukidos_drive_check(self):
+        """fx-gap61 DOS-9: the area self-test's drive check (61 ok, 62 export refused)."""
+        self.dosbox_loading_replay((61, 62), False)
+
+    def test_dosbox_waited(self):
+        """fx-dosfromwin: DOS_RUN's waited mode (59 Close on exit on, 60 off)."""
+        self.dosbox_loading_replay((59, 60), False)
+
+    def test_dosbox_waited_directory(self):
+        """fx-instexit: a waited program whose working directory the guest did not enter ends the caller's
+        wait with ENOTDIR (63 Close on exit on, 64 off) and one that enters it a moment late still runs (65)."""
+        self.dosbox_loading_replay((63, 64, 65), False)
+
+    def test_dos_launch_descriptors(self):
+        """fx-instexit: the handed DOS_PIPE/DOS_RUN descriptors are made inheritable for the DOS Box's spawn mapping."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="launch-fds-", dir=parent) as temp:
+            binary = Path(temp) / "launch-fds-test"
+            subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            str(ROOT / "tests/host/desktop/launch_fds_test.c"), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True, timeout=30,
+                                    env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS fx-instexit launch descriptors:", result.stdout)
+
+    def test_dosbox_restart_launch_fields(self):
+        for scenario in range(50, 58):
+            with self.subTest(scenario=scenario):
+                self.dosbox_loading_replay((scenario,), False)
 
     def dosbox_loading_replay(self, scenarios, event_cases):
         parent = ROOT / "build/host"
@@ -666,7 +838,7 @@ class DesktopTests(unittest.TestCase):
             folder = Path(temp)
             inc = folder / "include/ciuki"
             inc.mkdir(parents=True)
-            for name in ("dosvm.h", "channel.h", "surface.h"):
+            for name in ("dosvm.h", "channel.h", "surface.h", "font.h"):
                 shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, inc / name)
             shutil.copy2(ROOT / "apps/desktop/protocol.h", inc / "desktop.h")
             binary = folder / "loading-test"
@@ -678,8 +850,27 @@ class DesktopTests(unittest.TestCase):
                 result = subprocess.run([str(binary), str(scenario)], capture_output=True, text=True,
                                         timeout=30, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
                 self.assertEqual(result.returncode, 0, f"scenario {scenario}: {result.stderr}")
+                if scenario in (59, 60):
+                    self.assertIn("PASS fx-dosfromwin waited scenario=%d " % scenario, result.stdout)
+                    continue
+                if scenario in (63, 64, 65):
+                    # fx-instexit: a waited program whose working directory the guest did not enter.
+                    self.assertIn("PASS fx-instexit waited scenario=%d " % scenario, result.stdout)
+                    record = "dosbox: working directory not entered vm=1 generation=9 want=D:\\DOOM got=D:\\ error=0"
+                    self.assertEqual(result.stderr.count(record), 0 if scenario == 65 else 1, result.stderr)
+                    if scenario != 65:
+                        self.assertIn("dosbox: pipe ended status=-%d" % errno.ENOTDIR, result.stderr)
+                    continue
+                if 50 <= scenario <= 57:
+                    self.assertIn("PASS fx-bc restart scenario=%d " % scenario, result.stdout)
+                    continue
+                if scenario in (61, 62):
+                    self.assertIn("PASS fx-gap61 CiukiDOS drive check scenario=%d " % scenario, result.stdout)
+                    continue
                 if 33 <= scenario <= 37: self.assertIn("PASS fx-dosfull scenario=%d " % scenario, result.stdout)
-                expected = ("PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
+                if 45 <= scenario <= 49: self.assertIn("PASS fx-fsframe scenario=%d " % scenario, result.stdout)
+                expected = ("PASS fx-dosmode scenario=%d " % scenario if 42 <= scenario <= 44 else
+                            "PASS G17 DOS program lifecycle" if 23 <= scenario <= 26 else
                             "PASS fx-23 slow CREATE" if scenario == 27 else
                             "PASS fx-23 close during CREATE" if scenario == 28 else "PASS dosbox loading replay")
                 self.assertIn(expected, result.stdout, f"scenario {scenario}")
@@ -714,6 +905,7 @@ class DesktopTests(unittest.TestCase):
             result = subprocess.run([str(out)], capture_output=True, text=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("PASS power policy: PBT_APMPOWERSTATUSCHANGE", result.stdout)
+            self.assertIn("PASS fx-sshfix round 3 machine hibernation", result.stdout)
 
     def test_native_production_model(self):
         parent = ROOT / "build/host"
@@ -732,6 +924,85 @@ class DesktopTests(unittest.TestCase):
                             "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
                             *(str(s) for s in sources), "-o", str(out)], check=True, env=env)
             subprocess.run([str(out)], check=True, env=env)
+
+    def test_icon_typeahead_run(self):
+        """fx-uninst32: desktop icon type-ahead on the production shell: a run of letters keeps the focused
+        icon while it matches (two icons sharing a prefix), one repeated letter cycles."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="desktop-typeahead-", dir=parent) as temp:
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", DESKTOP_TEST_ONLY="typeahead")
+            out = Path(temp) / "desktop-test"
+            sources = [ROOT / "apps/desktop" / n for n in
+                       ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c")] + SHELL_SOURCES
+            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "desktop_test.c")]
+            sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
+            subprocess.run(["cc", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *(str(s) for s in sources), "-o", str(out)], check=True, env=env)
+            result = subprocess.run([str(out)], capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-uninst32 desktop type-ahead", result.stdout)
+
+    def test_powerdisp_shell(self):
+        """fx-powerdisp: battery gauge, flyout, brightness slider, OSD, per-source brightness and the
+        scheme's monitor timer on the production shell, both themes, 800x600 and 1024x768, English and
+        Italian (compiled catalogs). POWERDISP_FRAMES=<dir> keeps the frames as PPM."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="powerdisp-", dir=parent) as temp:
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", DESKTOP_TEST_ONLY="power",
+                       CIUKI_LOCALE_DIR=str(Path(temp) / "locale"))
+            subprocess.run([sys.executable, str(ROOT / "scripts/l10n.py"), "compile", "--out", str(Path(temp) / "locale")],
+                           check=True, env=env, capture_output=True)
+            out = Path(temp) / "desktop-test"
+            sources = [ROOT / "apps/desktop" / n for n in
+                       ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c")] + SHELL_SOURCES
+            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "desktop_test.c")]
+            sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
+            subprocess.run(["cc", "-std=c17", "-D_POSIX_C_SOURCE=200809L", "-include", str(ROOT / "tests/host/desktop/replay_base.h"), "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                            "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *(str(s) for s in sources), "-o", str(out)], check=True, env=env)
+            result = subprocess.run([str(out)], capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-powerdisp shell", result.stdout)
+            self.assertIn("(8 cases)", result.stdout)
+            self.assertIn("PASS fx-powerdisp DPMS", result.stdout)
+            self.assertIn("PASS fx-sshfix round 3 desktop forced sleep and machine settings", result.stdout)
+
+    def test_rclick_input_path(self):
+        """fx-rclick: right/middle/wheel through desk_input on the production shell (background, icon at
+        release, top bar, taskbar, window content), linked with the session-end card (session_screen.c and
+        LOGON_UI's ui.c/frame.c) exactly as the desktop binary links them."""
+        parent = ROOT / "build/host"
+        parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="rclick-", dir=parent) as temp:
+            env = dict(os.environ, TMPDIR=temp, ASAN_OPTIONS="detect_leaks=0", DESKTOP_TEST_ONLY="rclick")
+            flags = ["-std=c17", "-D_POSIX_C_SOURCE=200809L", "-O1", "-g", "-Wall", "-Wextra",
+                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
+            card = []
+            for source in ("apps/libdeskui/keymap.c", "apps/libdeskui/screen.c", "apps/logon/logon_proto.c",
+                           "apps/desktop/session_screen.c", "apps/desktop/session_compose.c",
+                           "apps/logon/ui.c", "apps/logon/frame.c"):
+                obj = Path(temp) / (Path(source).stem + "-card.o")
+                subprocess.run(["cc", *flags, "-I", str(ROOT / "apps/logon"), "-I", str(ROOT / "apps/accounts"),
+                                "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/private"),
+                                "-idirafter" + str(ROOT / "src/kernel/include"), "-c", str(ROOT / source),
+                                "-o", str(obj)], check=True, env=env, capture_output=True)
+                card.append(obj)
+            out = Path(temp) / "desktop-test"
+            sources = [ROOT / "apps/desktop" / n for n in
+                       ("protocol.c", "client.c", "input.c", "compositor.c", "theme.c")] + SHELL_SOURCES
+            sources += [ROOT / "tests/host/desktop" / n for n in ("fake.c", "desktop_test.c")]
+            sources += [ROOT / "apps/libdeskui" / n for n in ("icons.c", "icon_map.c", "iconx.c", "fileicon.c")]
+            subprocess.run(["cc", *flags, "-Werror", "-include", str(ROOT / "tests/host/desktop/replay_base.h"),
+                            "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "src/kernel/include"),
+                            *(str(s) for s in sources), *(str(o) for o in card), "-o", str(out)], check=True, env=env)
+            result = subprocess.run([str(out)], capture_output=True, text=True, env=env, timeout=600)
+            self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+            self.assertIn("PASS fx-rclick", result.stdout)
 
     def test_approved_portrait_determinism(self):
         c = load("desktop_conversion_test", ROOT / "apps/desktop/convert_portrait.py")
@@ -757,11 +1028,14 @@ class DesktopTests(unittest.TestCase):
         if not (build.OUT / "manifest.json").is_file():
             self.skipTest("run python3 apps/desktop/build_desktop.py first")
         m = build.validate_payloads()
-        self.assertEqual(set(m["files"]), {"desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "libdeskui.a",
-                                           "sectest",  # U6-4: retained in the image; hidden from Start and Add/Remove Programs.
+        self.assertEqual(set(m["files"]), {"desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "diskmgmt", "libdeskui.a",
+                                           "sectest", "netshare", "ciuki-update", "cmd",  # cmd: fx-sshcmd console command prompt in C:\WINDOWS\COMMAND (the SSH session shell);
+                                        # ciuki-update: fx-ota, in C:\WINDOWS\COMMAND; peer server and graphical workgroup browser; U6-4: retained in the image; hidden from Start and Add/Remove Programs.
                                            "ciuki-portrait.xrgb",  # f3-02 /Programs/dosbox; desktop shell /Programs/control
                                            "tango.cis", "TANGO.TXT", "AUTHORS.TXT", "CREDITS.TXT",  # Tango store
-                                           "calc", "charmap", "clock", "help", "hwreport", "mixer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "clipbrd", "logview", "printers", "printspool", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad"} | set(build.ICON_FILES))  # legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
+                                           "briefcase", "calc", "charmap", "clock", "help", "hwreport", "mixer", "mplayer", "music", "paint", "viewer", "mines", "solitaire", "freecell", "hearts", "serial", "dcc", "clipbrd", "logview", "printers", "printspool", "quickview", "msconfig", "recorder", "resmeter", "schedtask", "scandisk", "sysinfo", "sysmon", "wordpad",
+                                           "mail", "telnet", "welcome", "update",
+                                           "areatest"} | set(build.ICON_FILES))  # areatest: the area self-test driver (fx-areatest); legacy-recovery accessories, the f9-07 Hardware Report, system tools and games
         self.assertEqual(m["icons"]["store_sha256"], m["files"]["tango.cis"])
         expected = build.inputs()
         self.assertTrue(build.current_build(expected))
@@ -772,21 +1046,33 @@ class DesktopTests(unittest.TestCase):
         licenses = image.desktop_license_payloads()
         accessories = {f"/Programs/{n}" for n in ("calc", "charmap", "clipbrd", "clock", "help", "mixer", "viewer")}
         expected_paths = {"/System/Win32/shell-launch", "/Programs/desktop", "/Programs/demo", "/Programs/gfxdemo", "/Programs/dosbox", "/Programs/files", "/Programs/tasks",
-                                        "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
+                                        "/Programs/terminal", "/Programs/ciuknote", "/Programs/ciukide", "/Programs/control", "/Programs/regedit", "/Programs/diskmgmt", "/Programs/paint", "/Programs/calc", "/Programs/charmap", "/Programs/clock", "/Programs/help", "/Programs/mixer", "/Programs/viewer", "/Programs/mplayer", "/Programs/music", "/Programs/mines", "/Programs/solitaire", "/Programs/freecell", "/Programs/hearts", "/Programs/serial", "/Programs/dcc", "/Programs/hwreport", "/Programs/clipbrd", "/Programs/logview", "/Programs/printers", "/System/printspool", "/Programs/msconfig", "/Programs/recorder", "/Programs/resmeter", "/Programs/scandisk", "/Programs/schedtask", "/Programs/sysinfo", "/Programs/sysmon", "/Programs/wordpad",
+                                        "/Programs/mail", "/Programs/telnet",  # fx-bc-net7
+                                        "/Programs/welcome", "/Programs/update",  # fx-bc-ux1: Welcome to CiukiOS and CiukiOS Update (catalog.h)
                                         "/Programs/sectest",  # U6-4: retained runtime probe, hidden from the menus.
+                                        "/WINDOWS/COMMAND/ciuki-update",  # fx-ota: the CiukiOS Update command, off the Start menu.
+                                        "/WINDOWS/COMMAND/cmd",  # fx-sshcmd: the console command prompt the SSH session runs.
+                                        "/Programs/diskmaint",  # fx-bc: unattended Maintenance Wizard worker.
+                                        "/Programs/briefcase",
+                                        "/Programs/quickview",  # FM-32: opened from a file's Quick View command, hidden from the menus.
+                                        "/Programs/netshare",  # fx-bc-nw1/nw2: Network Neighborhood and Sharing (catalog.h).
+                                        "/Programs/areatest",  # fx-areatest: the area self-test driver.
+                                        "/system/settings/desktop.cfg",  # machine desktop defaults (config/desktop-defaults.cfg)
                                         "/system/assets/ciuki-portrait.xrgb",
                                         *licenses, "/system/fonts/LICENSES.TXT",
                                         *image.font_payloads()[0],
-                                        *image.firmware_payloads(),
-                                        *(f"/system/fonts/{p.name}" for p in (ROOT / "assets/fonts/native").glob("*.CFN")),
+                                        *image.radeon_firmware_payloads(),  # desktop_payloads adds the Radeon CP firmware (D-F5)
+                                        *image.account_picture_payloads()[0],  # fx-acctpics: account picture catalogue + notices
+                                        *(f"/system/fonts/{p.name}" for p in (ROOT / "assets/fonts/native").glob("*.CFN") if p.name != "INCONLAT.CFN"),  # INCONLAT: the kernel console range, not a desktop face
                                         *(f"/system/icons/{name}" for name in build.ICON_FILES),
                                         "/system/icons/TANGO.TXT", "/system/icons/AUTHORS.TXT", "/system/icons/CREDITS.TXT",
                                         "/system/wallpapers/Ciuk1.png", "/system/wallpapers/Ciuk2.png", "/system/wallpapers/Ciuk3.png",
                                         "/System/hwids/pci-ids.json", "/System/hwids/usb-ids.json",
-                                        "/system/sounds/scheme.cfg",
+                                        "/system/sounds/scheme.cfg", "/system/cursors/hourglass.ani", "/system/cursors/working.ani",
                                         *(f"/System/cache/wallpaper/{n}" for n in metadata["wallpaper_cache"]["files"]),
                                         *(f"/System/cache/wallpaper/thumbnails/{n}" for n in metadata["wallpaper_thumbnails"]["files"]),
-                                        *(f"/system/sounds/{n}" for n in metadata["sounds"]["files"] if n != "scheme.cfg")}
+                                        *(f"/system/sounds/{n}" for n in metadata["sounds"]["files"] if n != "scheme.cfg"),
+                                        *build.module("image_emoji_assets", ROOT / "scripts/build_emoji.py").payloads()}  # fx-emoji: colour emoji atlases and Twemoji/CLDR notices
         self.assertEqual(set(sources), expected_paths)
         self.assertTrue({"/Programs", "/System", "/System/Win32", "/System/cache", "/System/cache/wallpaper", "/system/assets", "/system/icons", "/system/settings", "/system/wallpapers", "/Documents/Music", "/Documents/Pictures"} <= directories)
         self.assertEqual(metadata["portrait"]["array_sha256"], m["files"]["ciuki-portrait.xrgb"])
@@ -809,6 +1095,8 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/hwids" / Path(r["path"]).name).read_bytes()).hexdigest())
             elif r["path"].startswith("/System/firmware/"):
                 self.assertEqual(r["sha256"], hashlib.sha256(sources[r["path"]].read_bytes()).hexdigest())
+            elif r["path"].startswith("/system/cursors/"):
+                self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/cursors" / Path(r["path"]).name).read_bytes()).hexdigest())
             elif r["path"].startswith("/system/wallpapers/"):
                 # The owner's adaptive Ciuki scenes, byte-identical to the assets (misc/ciukios_bg/adaptive hashes).
                 self.assertEqual(r["sha256"], hashlib.sha256((ROOT / "assets/wallpapers/ciuki" / Path(r["path"]).name).read_bytes()).hexdigest())
@@ -816,8 +1104,12 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(r["sha256"], metadata["wallpaper_thumbnails"]["files"][Path(r["path"]).name]["sha256"])
             elif r["path"].startswith("/System/cache/wallpaper/"):
                 self.assertEqual(r["sha256"], metadata["wallpaper_cache"]["files"][Path(r["path"]).name]["sha256"])
+            elif Path(r["path"]).name in m["files"]:
+                self.assertEqual(r["sha256"], m["files"][Path(r["path"]).name])   # a desktop build output
             else:
-                self.assertEqual(r["sha256"], m["files"][Path(r["path"]).name])
+                # Copied assets (account pictures, emoji atlases and notices, desktop defaults):
+                # byte-identical to the source file the image builder names.
+                self.assertEqual(r["sha256"], hashlib.sha256(Path(sources[r["path"]]).read_bytes()).hexdigest())
         # Private wallpapers (third_party/win_bg, local only) never enter the image.
         self.assertFalse(any("win_bg" in str(v) or Path(k).suffix.lower() == ".bmp" for k, v in sources.items()))
         print("PASS desktop/demo/Files ELF, SDK/source/output provenance, payload size/SHA-256 inventory")
@@ -863,11 +1155,18 @@ class DesktopTests(unittest.TestCase):
             notices = folder / "sdk" / "licenses"
             load("fixture_freetype", ROOT / "sdk/freetype/build.py").notices(notices)
             load("fixture_tinygl", ROOT / "sdk/libgl/build.py").notices(notices)
-            with patch.object(image, "SDK", notices.parent):
+            # fx-mail round 3 added a generated Unicode notice. Generate the
+            # actual notice from the pinned archive without a target build.
+            desktop = folder / "desktop"
+            load("fixture_mail_parserutils", ROOT / "apps/mail/parserutils.py").tables(desktop / "temp/mail-parserutils")
+            with patch.object(image, "SDK", notices.parent), patch.object(image, "DESKTOP", desktop):
                 sources = image.desktop_license_payloads()
             self.assertEqual(sum(p.startswith("/system/licenses/lwip-") for p in sources), 3)
             sources["/Programs/grown.bin"] = payload
             directories = {"/Programs", "/System", "/system/licenses"}
+            # Licence payloads also stage firmware (r128 CCE, Matrox WARP) under
+            # their own folders: create every parent the copier needs.
+            directories |= {str(Path(p).parent) for p in sources if str(Path(p).parent) != "/"}
             size = payload_fixture_bytes(sources, directories)
             self.assertGreater(size, sum(p.stat().st_size for p in sources.values()))
             self.assertEqual(size % (1024 * 1024), 0)
@@ -915,7 +1214,7 @@ class AppCaseReplayTests(unittest.TestCase):
         cls.env = dict(os.environ, TMPDIR=str(folder), ASAN_OPTIONS="detect_leaks=0")
         include = folder / "include/ciuki"
         include.mkdir(parents=True)
-        for name in ("channel.h", "surface.h", "spawn.h", "proc.h", "audio.h", "net.h", "media.h", "power.h", "display.h", "registry.h", "audio_preference.h", "fileinfo.h"):
+        for name in ("channel.h", "surface.h", "spawn.h", "proc.h", "audio.h", "net.h", "media.h", "power.h", "display.h", "registry.h", "audio_preference.h", "fileinfo.h", "dosvm.h"):
             shutil.copy2(ROOT / "sdk/sysroot-overlay/include/ciuki" / name, include / name)
         # Host stand-ins: CU_PTR keeps the whole pointer, the report call takes it (desktop_gate_test.c does the same).
         (include / "runtime.h").write_text("/* app replay */\n#include <ciuki/abi.h>\n#include <stdint.h>\n"
@@ -931,6 +1230,8 @@ class AppCaseReplayTests(unittest.TestCase):
         icons = load("replay_icon_assets", host / "icon_assets.py")   # the guest's /system/icons store
         os_calls = ["-D_DEFAULT_SOURCE", "-include", str(host / "replay_os.h")]   # the replay's virtual kernel
         posix = ["-D_POSIX_C_SOURCE=200809L"]
+        ft = load("replay_freetype", ROOT / "sdk/freetype/build.py")
+        font_flags = [*posix, *ft.includes(), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include")]
         units = [("replay_desktop", os_calls, host / "replay_desktop.c"),
                  *((f"desktop_{n}", [], ROOT / f"apps/desktop/{n}.c") for n in ("client", "protocol", "input", "compositor", "theme",
                                                                                   "shell", "autoplay", "autoplay_content", "sounds", "clipboard", "settings", "power_policy", "settings_io", "wallpaper", "wallpaper_io", "keymap", "image", "folder")),
@@ -941,11 +1242,19 @@ class AppCaseReplayTests(unittest.TestCase):
                  *((f"deskui_{n}", posix, ROOT / f"apps/libdeskui/{n}.c") for n in ("clipboard", "clipfile", "clipstore")),   # the shared clipboard (G5)
                  *((f"libprint_{n}", posix, ROOT / f"apps/libprint/{n}.c") for n in ("dialog", "print", "render")),   # Page Setup and Print (G31) for CiukNote
                  ("files_main", os_calls + ["-Dmain=files_main"], ROOT / "apps/files/files.c"),
+                 ("files_people", posix, ROOT / "apps/files/people.c"),
                  ("files_app", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/app.c"), ("files_model", posix, ROOT / "apps/files/model.c"),
                  ("files_backup", posix, ROOT / "apps/files/backup.c"),
+                 # fx-xf6: Files opens ZIP folders through apps/files/zip.c on the SDK's libzip (sdk/build_sdk.py compiles it
+                 # with -DUSE_FILE32API, as test_deskui's files-zip harness does); fx-redsui: the replay links them too.
+                 ("files_zip", [*posix, "-DUSE_FILE32API"], ROOT / "apps/files/zip.c"),
+                 *((f"libzip_{p.stem}", [*posix, "-DUSE_FILE32API"], p) for p in sorted((ROOT / "sdk/libzip").glob("*.c"))),
                  ("files_transfer", posix + ["-include", str(host / "replay_files_worker.h")], ROOT / "apps/files/transfer.c"),
                  ("note_main", os_calls + ["-Dmain=ciuknote_main"], ROOT / "apps/ciuknote/main.c"),
                  ("note_app", posix, ROOT / "apps/ciuknote/app.c"), ("note_doc", posix, ROOT / "apps/ciuknote/doc.c"),
+                 ("note_fonts", font_flags, ROOT / "apps/ciuknote/fonts.c"),
+                 ("font", font_flags, ROOT / "sdk/libfont/font.c"),
+                 ("text_ttf", font_flags, ROOT / "apps/libdeskui/text_ttf.c"),
                  ("tasks_main", os_calls + ["-Dmain=tasks_main"], ROOT / "apps/tasks/tasks.c"),
                  ("tasks_model", posix, ROOT / "apps/tasks/model.c"), ("tasks_view", posix, ROOT / "apps/tasks/view.c"),
                  ("demo", os_calls + ["-Dmain=demo_main"], ROOT / "apps/demo/demo.c"),
@@ -963,7 +1272,7 @@ class AppCaseReplayTests(unittest.TestCase):
         with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
             objects = list(pool.map(compile_unit, units))
         cls.binary = folder / "app_replay"
-        subprocess.run(["clang", "-fsanitize=address,undefined", "-pthread", *map(str, objects), "-o", str(cls.binary)],
+        subprocess.run(["clang", "-fsanitize=address,undefined", "-pthread", *map(str, objects), str(ft.host()), "-o", str(cls.binary)],
                        check=True, env=cls.env)
         cls.suite = json.loads((ROOT / "tests/suites/f2-desktop.json").read_text())
         cls.suite["cases"] += json.loads((ROOT / "tests/suites/f1-usb.json").read_text())["cases"]
@@ -983,6 +1292,9 @@ class AppCaseReplayTests(unittest.TestCase):
                 data = event["data"]
                 if event["type"] == "key": lines.append(f"K {QCODES[data['key']['data']]} {int(data['down'])}")
                 elif event["type"] == "rel": lines.append(f"R {0 if data['axis'] == 'x' else 1} {data['value']}")
+                # usb-wheel-uhci: the harness has no wheel model; its pulses (before the
+                # Start path) keep only their batch pause here.
+                elif event["type"] == "btn" and data["button"].startswith("wheel-"): continue
                 elif event["type"] == "btn": lines.append(f"M {('left', 'right', 'middle').index(data['button']) + 1} {int(data['down'])}")
                 else: self.fail(event)
         script = Path(self.temp.name) / f"{case_id}.script"
@@ -994,6 +1306,11 @@ class AppCaseReplayTests(unittest.TestCase):
                                 # it with setlocale(), so keep machine-readable timings in C.
                                 capture_output=True, text=True, env={**self.env, "LC_ALL": "C"}, timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout[-4000:] + result.stderr[-4000:])
+        # fx-deskgreen: the virtual kernel must serve every call the toolkit makes for its owned
+        # windows (F_DUPFD_CLOEXEC since fx-tgtray3); a refused call puts menus, tips and dialogs
+        # back inside the window and the case no longer replays the guest's behaviour.
+        for line in (result.stdout + result.stderr).splitlines():
+            self.assertNotRegex(line, r"\[deskui\] .*window failed:", case_id)
         out = {"checkpoints": [], "system": [], "text": result.stdout}
         for line in result.stdout.splitlines():
             head, _, rest = line.partition(" ")
@@ -1035,7 +1352,10 @@ class AppCaseReplayTests(unittest.TestCase):
             self.assertEqual(out["DESKTOP"]["app_done"], "1")
             # The host checker lists ::/SYSTEM for CIUKI (the renamed folder); the copy was deleted again.
             self.assertIn("Ciuki", out["system"])
-            self.assertIn('title="Files - C:\\System\\Ciuki"', out["text"])
+            # fx-explorer: like Windows 98 the title names the folder; the full path
+            # only with Folder Options > "Display the full path in title bar".
+            self.assertIn('title="Files - Ciuki"', out["text"])
+            self.assertNotIn('title="Files - C:\\System\\Ciuki"', out["text"])
 
     def test_shell_case_replay(self):
         """desktop-shell-qemu-t23 (F12): the demo launched from the Start menu, dragged by its title, closed and
@@ -1069,7 +1389,9 @@ class AppCaseReplayTests(unittest.TestCase):
         centre=(orb[0]+orb[2]//2,orb[1]+orb[3]//2)
         models = {"usb-10ms": ["--usb-poll-ms", "10", "--start-delay-ms", "800"],
                   "usb-late-start": ["--usb-poll-ms", "10", *REPLAY_MODELS["late-start"]]}
-        for case_id in ("usb-input-uhci", "usb-input-ohci"):
+        # fx-bc-ux1 round 2: usb-wheel-uhci follows the same Start path (it kept
+        # the pre-Update Programs row and opened CiukiOS Update instead).
+        for case_id in ("usb-input-uhci", "usb-input-ohci", "usb-wheel-uhci"):
             for model, out in self.check(case_id, "shell", 0, TASKS_WINDOW_S, models):
                 self.assertIn("HISTORY windows=100 cascade=101 focus=0", out["text"], model)
                 self.assertEqual(out["DESKTOP"]["shell_stage"], "6", model)
@@ -1084,18 +1406,20 @@ class AppCaseReplayTests(unittest.TestCase):
     def test_usb_shell_slow_poll_misses_start(self):
         """The evidence has 1.4--2.5 s between USB reports, versus 20--100 ms
         runner pauses. QEMU merges same-button motion before it is polled;
-        the move onto Start cancels the tail of the corner clamp, so stage 0
-        never opens the menu even though F12 and A are consumed.
+        the move onto Start cancels the tail of the corner clamp; the click
+        lands on the corner pixel, which the Start tab covers since fx-startbar.
         """
         _, out = self.replay("usb-input-uhci", "shell", "usb-slow",
                              ["--usb-poll-ms", "2000", "--start-delay-ms", "800", "--limit-s", "60", "--trace"])
         self.assertEqual(out["RESULT"]["success"], "0")
         self.assertEqual(out["DESKTOP"]["shell_test"], "1")
-        self.assertEqual(out["DESKTOP"]["shell_stage"], "0")
+        # fx-startbar: the Start tab reaches the screen's corner, so the merged click at (0, 0) now opens
+        # the Start menu (stage 1, Fitts's law); the later program clicks still miss.
+        self.assertEqual(out["DESKTOP"]["shell_stage"], "1")
         self.assertEqual(out["PROBE"]["keys"], "0")
         self.assertEqual(out["GATE"]["keys"], "2")
         self.assertEqual(out["USB"]["read_keys"], "4")
-        self.assertEqual(out["GATE"]["motion"], "36")
+        self.assertEqual(out["GATE"]["motion"], "37")   # fx-bc-ux1: the regenerated path to Programs (38 px lower) splits into one more report
         self.assertEqual(out["GATE"]["buttons"], "12")
         reports = re.findall(r'USB mouse report dx=(-?\d+) dy=(-?\d+) buttons=(\d+)', out["text"])
         orb=json.loads((ROOT / "apps/desktop/start-orb.json").read_text())["orb_box"]

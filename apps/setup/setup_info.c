@@ -9,7 +9,7 @@ static const char *value(const char *json, size_t length, const char *key)
 {
     size_t k = strlen(key);
     for (size_t i = 0; i + k + 3 <= length; i++) {
-        if (json[i] != '"' || memcmp(json + i + 1, key, k) || json[i + 1 + k] != '"') continue;
+        if (json[i] != '"' || memcmp(json + i + 1, key, k) || json[i + 1 + k] != '"') continue; /* l10n-ignore: JSON key */
         size_t at = i + k + 2;
         while (at < length && (json[at] == ' ' || json[at] == ':')) at++;
         return at < length ? json + at : NULL;

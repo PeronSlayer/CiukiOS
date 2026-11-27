@@ -29,6 +29,10 @@ static int loop_clock(clockid_t,struct timespec *);
 static int loop_close(int);
 #define clock_gettime loop_clock
 #define close loop_close
+/* fx-w32first2: the native admission code runs too, over fake credentials. */
+#define W32SRV_HOST_SECURITY 1
+int ciuki_security_self(struct ciuki_credential *);
+int ciuki_security_peer(int,struct ciuki_credential *);
 #define main w32srv_main
 #include "../../../apps/w32srv/main.c"
 #undef main
@@ -37,8 +41,20 @@ static int loop_close(int);
 #undef __CIUKIOS__
 
 static struct wr_server *server;
+static unsigned security_self_calls, security_peer_calls, foreign_peer;
+int ciuki_security_self(struct ciuki_credential *c)
+{memset(c,0,sizeof(*c));c->version=1;c->size=64;c->uid=1000;c->session_id=3;security_self_calls++;return 0;}
+int ciuki_security_peer(int fd,struct ciuki_credential *c)
+{
+    assert(fd==123);
+    memset(c,0,sizeof(*c));c->version=1;c->size=64;c->uid=foreign_peer?1001:1000;c->session_id=3;
+    security_peer_calls++;return 0;
+}
 static uint64_t clock_ms, request_time;
 static unsigned waits, packets, notifications, mode, connection;
+static unsigned console_notifications, rejected_descriptors;
+static unsigned slow_records;
+static char slow_record[160];
 static struct w32r_packet request_packet;
 static int loop_clock(clockid_t id,struct timespec *t)
 {
@@ -46,7 +62,7 @@ static int loop_clock(clockid_t id,struct timespec *t)
     t->tv_sec=(time_t)(clock_ms/1000);t->tv_nsec=(long)(clock_ms%1000)*1000000;
     return 0;
 }
-static int loop_close(int fd){assert(fd==123);return 0;}
+static int loop_close(int fd){assert(fd>=123 && fd<=126);if(fd==124||fd==125)rejected_descriptors++;return 0;}
 static int empty_read(void *o,const char *n,uint8_t **p,size_t *len)
 {(void)o;(void)n;(void)p;(void)len;return 0;}
 static int discard_write(void *o,const char *n,const void *p,size_t len)
@@ -54,7 +70,9 @@ static int discard_write(void *o,const char *n,const void *p,size_t len)
 static int discard_patch(void *o,const char *n,size_t at,const void *p,size_t len)
 {(void)at;return discard_write(o,n,p,len);}
 static int discard_sync(void *o,const char *n){(void)o;(void)n;return 0;}
-static void log_line(void *o,const char *line){(void)o;puts(line);}
+static void log_line(void *o,const char *line){
+    (void)o;if(!strncmp(line,"[w32srv] slow-rpc ",18)){slow_records++;snprintf(slow_record,sizeof(slow_record),"%s",line);}puts(line);
+}
 void wr_posix_io(struct wr_io *io,const char *dir)
 {
     (void)dir;
@@ -80,6 +98,10 @@ uint32_t ws_call(void *s,uint32_t pid,const struct w32r_request *a,const char *p
 int ws_restart_tick(struct ws_shell *s){(void)s;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d)
 {d->width=800;d->height=600;d->bpp=32;return 0;}
+/* fx-bc-pr: the boot epoch comes from the recovery syscall and the print
+ * worker wake-up from libprint; neither is part of the loop under test. */
+int ciuki_recovery_status(struct ciuki_recovery_status *s){(void)s;errno=ENOSYS;return -1;}
+int cp_service_notify(const char *root){(void)root;return 0;}
 int ciuki_proc_list(void *buffer,uint32_t bytes)
 {
     assert(bytes>=sizeof(struct ciuki_proc_system));
@@ -98,6 +120,15 @@ static void prepare_request(void)
 int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 {
     assert(fd==123 && flags==1);
+    assert(mode!=6); /* a refused peer is never read */
+    if(mode==5){errno=EAGAIN;return -1;}
+    if(mode==3){
+        if(!waits || packets==3){errno=EAGAIN;return -1;}
+        memset(m,0,sizeof(*m));m->length=8;m->fd_count=1;m->fds[0]=124+(int)packets;
+        m->sender_pid=(uint32_t)getppid()+(packets==0);
+        uint32_t words[2]={W32C_WATCH_MAGIC,packets==1?2u:1u};memcpy(m->data,words,8);
+        packets++;return 1;
+    }
     if(waits!=1 || packets){errno=EAGAIN;return -1;}
     /* Transport work can itself take time: dispatch must refresh after it. */
     clock_ms+=17;request_time=clock_ms;
@@ -106,7 +137,12 @@ int ciuki_channel_recv(int fd,struct ciuki_message *m,uint32_t flags)
 }
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {
-    assert(fd==123 && flags==1 && m->length==256);
+    if(mode==3){
+        assert(fd==126 && flags==DONTWAIT && m->length==4 && !m->fd_count);
+        uint32_t magic;memcpy(&magic,m->data,4);assert(magic==W32C_WATCH_MAGIC);
+        console_notifications++;return 1;
+    }
+    assert(fd==123 && flags==(DONTWAIT|CIUKI_CHANNEL_REPLY) && m->length==256);
     struct w32r_packet p;memcpy(&p,m->data,256);assert(!p.error);
     /* Reading the completed transaction below must succeed too. */
     assert(p.total==sizeof(struct w32r_reply));
@@ -127,6 +163,28 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
         assert(a->pid==(uint32_t)getppid() && a->endpoint==11);notifications++;return 0;
     }
     assert(a->action==W32_SVC_WAIT);
+    if(mode==5 || mode==6){
+        /* fx-w32first2: six wakes of a connected (mode 5) or refused (mode
+         * 6) client; the credentials were asked once, at the accept. */
+        if(++waits<6)return 0;
+        assert(security_peer_calls==1 && security_self_calls==1);
+        printf("PASS main-loop credentials checked once per connection: turns=%u self_calls=%u peer_calls=%u %s\n",
+               waits,security_self_calls,security_peer_calls,mode==6?"foreign peer refused at accept":"same peer admitted");
+        stopping=1;return 0;
+    }
+    if(mode==3){
+        waits++;assert(a->pid==W32_INFINITE);
+        if(packets<3)return 0;
+        assert(console_watch==126 && rejected_descriptors==2 && console_notifications==1);
+        struct {struct w32r_request r;char empty[2];} request={.r={.version=1,
+            .op=W32C_OP,.index=W32C_ALLOC,.path_bytes=1,.name_bytes=1}};
+        struct w32r_reply reply;size_t used;
+        assert(!wr_dispatch(server,(uint32_t)getppid(),&request,sizeof(request.r)+2,&reply,sizeof(reply),&used));
+        assert(!reply.error && console_notifications==2);
+        assert(!wr_exit(server,(uint32_t)getppid()) && console_notifications==3);
+        puts("PASS main-loop console watch: unauthorized/malformed FDs closed, authenticated allocation/last-exit notification");
+        stopping=1;return 0;
+    }
     if(!waits++){
         assert(a->pid==W32_INFINITE);
         clock_ms+=60000;return 0; /* the idle service really sleeps */
@@ -152,10 +210,22 @@ static uint32_t loop_syscall(uint32_t call,uintptr_t address,uint32_t bytes,
 int main(int argc,char **argv)
 {
     setvbuf(stdout,NULL,_IOLBF,0);
-    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<3);
+    assert(argc==2);mode=(unsigned)strtoul(argv[1],NULL,10);assert(mode<7);foreign_peer=mode==6;
+    if(mode==4){
+        struct wr_server s={.io={.log=log_line}};uint64_t last=UINT64_MAX;
+        clock_ms=250;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(!slow_records);
+        clock_ms=251;rpc_record(&s,&last,W32R_ATOM_ADD,10,77,0);assert(slow_records==1);
+        assert(!strcmp(slow_record,"[w32srv] slow-rpc op=atom_add ms=251 pid=10 tid=77"));
+        clock_ms=1250;rpc_record(&s,&last,W32R_PROGMAN_EXECUTE,10,77,950);assert(slow_records==1);
+        clock_ms=1251;rpc_record(&s,&last,W32R_PROGMAN_EXECUTE,10,77,951);assert(slow_records==2);
+        assert(strstr(slow_record,"op=progman_execute ms=300 pid=10 tid=77"));
+        puts("PASS main-loop slow RPC: strict 250 ms threshold, opcode/PID/TID, one record per second");return 0;
+    }
     clock_ms=100;prepare_request();
     char *args[]={"w32srv",NULL};
-    assert(!w32srv_main(1,args));assert(waits==2 && packets==1);
+    assert(!w32srv_main(1,args));
+    assert(mode==3 ? waits==4 && packets==3 : mode>=5 ? waits==6 && !packets : waits==2 && packets==1);
+    assert(security_self_calls==1 && security_peer_calls==1);
     puts("TRACE fx-w32idle server idle requests=0 runnable_grace_ms=0 sleep_ms=60000 wait_enrollments=1");
     return 0;
 }

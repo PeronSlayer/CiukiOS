@@ -2,6 +2,7 @@
  * /Programs/charmap: CiukiOS Character Map (desktop client, protocol v2).
  * Usage: charmap [--channel-fd=N] [--test=charmap] */
 #include "charmap.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -12,7 +13,7 @@ int main(int argc, char **argv)
     if (acc_args(argc, argv, "charmap", &channel, &test, &path) || path) return 2;
     struct { struct du_window window; struct du_ui ui; struct charmap_app app; } *m = calloc(1, sizeof(*m));
     if (!m) return 1;
-    if (du_window_open(&m->window, &m->ui, channel, CHARMAP_W, CHARMAP_H, "Character Map")) {
+    if (du_window_open(&m->window, &m->ui, channel, CHARMAP_W, CHARMAP_H, _("Character Map"))) {
         fprintf(stderr, "charmap: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     du_help_topic(&m->ui, "charmap");   /* G15: F1 opens this program's Help topic */

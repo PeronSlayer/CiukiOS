@@ -1,0 +1,993 @@
+CiukiOS Wine 10.0: DirectPlay peer departure (DPSP_MSG_DELETEPLAYER sent and received, machine loss, per-member group sends)
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-24. LGPL-2.1-or-later. See docs/design/directplay.md.
+
+--- a/dlls/dplayx/dplay.c
++++ b/dlls/dplayx/dplay.c
+@@ -50,12 +50,9 @@
+ static DPNAME *DP_DuplicateName( const DPNAME *src, BOOL dstAnsi, BOOL srcAnsi );
+ static void DP_SetGroupData( lpGroupData lpGData, DWORD dwFlags,
+                              LPVOID lpData, DWORD dwDataSize );
+-static BOOL CALLBACK cbDeletePlayerFromAllGroups( DPID dpId,
+-                                                  DWORD dwPlayerType,
+-                                                  LPCDPNAME lpName,
+-                                                  DWORD dwFlags,
+-                                                  LPVOID lpContext );
+ static lpGroupData DP_FindAnyGroup( IDirectPlayImpl *This, DPID dpid );
++static void DP_DeleteSPPlayer( IDirectPlayImpl *This, DPID dpid );
++static void DP_DeletePlayer( IDirectPlayImpl *This, DPID dpid );
+ 
+ /* Helper methods for player/group interfaces */
+ static HRESULT DP_SetSessionDesc( IDirectPlayImpl *This, const DPSESSIONDESC2 *lpSessDesc,
+@@ -435,6 +432,44 @@
+     return offset;
+ }
+ 
++static DWORD DP_CopyDestroyPlayerOrGroup( DPMSG_GENERIC *genericDst, DPMSG_GENERIC *genericSrc,
++                                          DWORD genericSize, BOOL ansi )
++{
++    DPMSG_DESTROYPLAYERORGROUP *src = (DPMSG_DESTROYPLAYERORGROUP *) genericSrc;
++    DPMSG_DESTROYPLAYERORGROUP *dst = (DPMSG_DESTROYPLAYERORGROUP *) genericDst;
++    DWORD offset = sizeof( DPMSG_DESTROYPLAYERORGROUP );
++
++    if ( dst )
++        *dst = *src;
++
++    if ( src->lpLocalData )
++    {
++        if ( dst )
++        {
++            dst->lpLocalData = (char *) dst + offset;
++            memcpy( dst->lpLocalData, src->lpLocalData, src->dwLocalDataSize );
++        }
++        offset += src->dwLocalDataSize;
++    }
++
++    if ( src->lpRemoteData )
++    {
++        if ( dst )
++        {
++            dst->lpRemoteData = (char *) dst + offset;
++            memcpy( dst->lpRemoteData, src->lpRemoteData, src->dwRemoteDataSize );
++        }
++        offset += src->dwRemoteDataSize;
++    }
++
++    offset += DP_CopyString( &dst->dpnName.lpszShortNameA, src->dpnName.lpszShortNameA, ansi, FALSE,
++                             genericDst, offset );
++    offset += DP_CopyString( &dst->dpnName.lpszLongNameA, src->dpnName.lpszLongNameA, ansi, FALSE,
++                             genericDst, offset );
++
++    return offset;
++}
++
+ static DWORD DP_CopySetPlayerOrGroupData( DPMSG_GENERIC *genericDst, DPMSG_GENERIC *genericSrc,
+                                           DWORD genericSize, BOOL ansi )
+ {
+@@ -999,6 +1034,175 @@
+   return DP_OK;
+ }
+ 
++/* CiukiOS: a deleted player leaves each group it belongs to, and the local
++ * players get DPSYS_DELETEPLAYERFROMGROUP for each (DirectX SDK,
++ * IDirectPlay3::DestroyPlayer and DPMSG_DELETEPLAYERFROMGROUP). Caller holds
++ * This->lock. */
++static void DP_RemovePlayerFromGroups( IDirectPlayImpl *This, struct GroupData *parent, DPID id )
++{
++  struct GroupList *glist;
++
++  for ( glist = DPQ_FIRST( parent->groups ); glist; glist = DPQ_NEXT( glist->groups ) )
++  {
++    struct GroupData *group = glist->lpGData;
++    struct PlayerList *plist;
++
++    DPQ_REMOVE_ENTRY( group->players, players, lpPData->dpid, ==, id, plist );
++    if ( plist )
++    {
++      DPMSG_DELETEPLAYERFROMGROUP msg;
++
++      plist->lpPData->uRef--;
++      free( plist );
++
++      if ( This->dp2->spData.lpCB->RemovePlayerFromGroup )
++      {
++        DPSP_REMOVEPLAYERFROMGROUPDATA data;
++        data.idPlayer = id;
++        data.idGroup = group->dpid;
++        data.lpISP = This->dp2->spData.lpISP;
++        This->dp2->spData.lpCB->RemovePlayerFromGroup( &data );
++      }
++
++      msg.dwType = DPSYS_DELETEPLAYERFROMGROUP;
++      msg.dpIdGroup = group->dpid;
++      msg.dpIdPlayer = id;
++      DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, id, &msg, DP_CopyGeneric, sizeof( msg ) );
++    }
++
++    DP_RemovePlayerFromGroups( This, group, id );
++  }
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.5.14. The player leaves its groups, then the local
++ * players get DPSYS_DESTROYPLAYERORGROUP with its data, name and flags (as in
++ * Wine's test_interactive_Receive and test_host_migration, run on Windows);
++ * system players are not announced. Caller holds This->lock. */
++static void DP_RemovePlayer( IDirectPlayImpl *This, DPID id )
++{
++  struct PlayerList *plist = DP_FindPlayer( This, id );
++  struct PlayerData *player;
++
++  if ( !plist )
++    return;
++  player = plist->lpPData;
++
++  DP_RemovePlayerFromGroups( This, This->dp2->lpSysGroup, id );
++
++  if ( ~player->dwFlags & DPLAYI_PLAYER_SYSPLAYER )
++  {
++    DPMSG_DESTROYPLAYERORGROUP msg;
++
++    msg.dwType = DPSYS_DESTROYPLAYERORGROUP;
++    msg.dwPlayerType = DPPLAYERTYPE_PLAYER;
++    msg.dpId = id;
++    msg.lpLocalData = player->lpLocalData;
++    msg.dwLocalDataSize = player->dwLocalDataSize;
++    msg.lpRemoteData = player->lpRemoteData;
++    msg.dwRemoteDataSize = player->dwRemoteDataSize;
++    msg.dpnName = *player->name;
++    msg.dpIdParent = 0;
++    msg.dwFlags = player->dwFlags & ( DPPLAYER_LOCAL | DPPLAYER_SERVERPLAYER | DPPLAYER_SPECTATOR );
++
++    DP_QueueMessage( This, DPID_SYSMSG, DPID_ALLPLAYERS, id, &msg, DP_CopyDestroyPlayerOrGroup, 0 );
++
++    if ( This->dp2->lpSessionDesc->dwCurrentPlayers )
++      This->dp2->lpSessionDesc->dwCurrentPlayers--;
++  }
++
++  DP_DeleteSPPlayer( This, id );
++  DP_DeletePlayer( This, id );
++}
++
++/* CiukiOS: [MC-DPL4CS] 3.1.5.14 DPSP_MSG_DELETEPLAYER. Only remote players are
++ * removed: a client deletes no player of another peer, and nobody else deletes
++ * ours. A remote system player's deletion is its machine leaving, and the
++ * players it created go first. The service provider reports a machine whose
++ * connection was lost the same way, so the name server repeats every deletion
++ * it made for a departed machine to the remaining machines; one that already
++ * had the message ignores the repeat. */
++static HRESULT DP_HandleDeletePlayer( IDirectPlayImpl *This, DPID id )
++{
++  struct PlayerList *plist;
++  DPID *removed = NULL;
++  DWORD count = 0, i;
++
++  EnterCriticalSection( &This->lock );
++
++  plist = This->dp2->bConnectionOpen ? DP_FindPlayer( This, id ) : NULL;
++  if ( !plist )
++  {
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++  if ( plist->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL )
++  {
++    WARN( "ignoring the deletion of local player 0x%08lx\n", id );
++    LeaveCriticalSection( &This->lock );
++    return DP_OK;
++  }
++
++  if ( plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER )
++  {
++    struct PlayerList *other;
++    DWORD total = 0;
++
++    for ( other = DPQ_FIRST( This->dp2->lpSysGroup->players ); other; other = DPQ_NEXT( other->players ) )
++      ++total;
++    removed = malloc( total * sizeof( DPID ) );
++    if ( removed )
++    {
++      for ( other = DPQ_FIRST( This->dp2->lpSysGroup->players ); other; other = DPQ_NEXT( other->players ) )
++        if ( !( other->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) &&
++             DP_OwnerSystemPlayer( This, other->lpPData ) == id )
++          removed[ count++ ] = other->lpPData->dpid;
++      removed[ count++ ] = id;
++      TRACE( "machine of system player 0x%08lx left with %lu players\n", id, count - 1 );
++    }
++  }
++
++  if ( removed )
++  {
++    for ( i = 0; i < count; ++i )
++      DP_RemovePlayer( This, removed[ i ] );
++    if ( This->dp2->bHostInterface )
++      for ( i = 0; i < count; ++i )
++        DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, removed[ i ] );
++  }
++  else
++    DP_RemovePlayer( This, id );
++
++  LeaveCriticalSection( &This->lock );
++
++  free( removed );
++  return DP_OK;
++}
++
++/* CiukiOS: Close destroys every locally created player and tells the other
++ * machines ([MC-DPL4CS] 3.1.4.5; IDirectPlay3::Close), then deletes the
++ * system player: the disconnect deletes it on the other machines
++ * (3.1.5.14). Caller holds This->lock. */
++static void DP_LeaveSession( IDirectPlayImpl *This )
++{
++  struct PlayerList *plist;
++  DPID id;
++
++  for ( ;; )
++  {
++    for ( plist = DPQ_FIRST( This->dp2->lpSysGroup->players ); plist; plist = DPQ_NEXT( plist->players ) )
++      if ( ( plist->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL ) &&
++           !( plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) )
++        break;
++    if ( !plist )
++      break;
++    id = plist->lpPData->dpid;
++    DP_RemovePlayer( This, id );
++    DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, id );
++  }
++
++  DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, This->dp2->systemPlayerId );
++}
++
+ HRESULT DP_HandleMessage( IDirectPlayImpl *This, void *messageBody,
+         DWORD dwMessageBodySize, void *messageHeader, WORD wCommandId, WORD wVersion,
+         void **lplpReply, DWORD *lpdwMsgSize )
+@@ -1192,6 +1396,15 @@
+       break;
+     }
+ 
++    case DPMSGCMD_DELETEPLAYER: {
++      const DPSP_MSG_DELETEPLAYER *msg = messageBody;
++
++      if( dwMessageBodySize < sizeof( *msg ) )
++        return DPERR_GENERIC;
++
++      return DP_HandleDeletePlayer( This, msg->playerId );
++    }
++
+     case DPMSGCMD_JUSTENVELOPE:
+       /* CiukiOS: nothing sends the "message to self" any more. */
+       break;
+@@ -1961,6 +2174,9 @@
+ 
+     EnterCriticalSection( &This->lock );
+ 
++    if( This->dp2->bConnectionOpen )
++        DP_LeaveSession( This );
++
+     This->dp2->bConnectionOpen = FALSE;
+ 
+     LeaveCriticalSection( &This->lock );
+@@ -1987,6 +2203,19 @@
+         hr = (*This->dp2->spData.lpCB->Close)();
+     }
+ 
++    /* CiukiOS: nothing of the closed session stays queued (Wine's
++     * test_host_migration, run on Windows: Receive returns DPERR_NOMESSAGES
++     * after Close). */
++    EnterCriticalSection( &This->lock );
++    while ( !DPQ_IS_EMPTY( This->dp2->receiveMsgs ) )
++    {
++        struct DPMSG *msg = DPQ_FIRST( This->dp2->receiveMsgs );
++        DPQ_REMOVE( This->dp2->receiveMsgs, msg, msgs );
++        free( msg->msg );
++        free( msg );
++    }
++    LeaveCriticalSection( &This->lock );
++
+     return hr;
+ }
+ 
+@@ -3083,20 +3312,12 @@
+     return DP_IF_DestroyGroup( This, NULL, idGroup, FALSE );
+ }
+ 
+-typedef struct _DPFAGContext
+-{
+-  IDirectPlayImpl   *This;
+-  DPID              idPlayer;
+-  BOOL              bAnsi;
+-} DPFAGContext, *lpDPFAGContext;
+-
+ static HRESULT DP_IF_DestroyPlayer( IDirectPlayImpl *This, void *lpMsgHdr, DPID idPlayer,
+         BOOL bAnsi )
+ {
+-  DPFAGContext cbContext;
++  struct PlayerList *plist;
+ 
+-  FIXME( "(%p)->(%p,0x%08lx,%u): semi stub\n",
+-         This, lpMsgHdr, idPlayer, bAnsi );
++  TRACE( "(%p)->(%p,0x%08lx,%u)\n", This, lpMsgHdr, idPlayer, bAnsi );
+ 
+   if( This->dp2->connectionInitialized == NO_PROVIDER )
+   {
+@@ -3105,76 +3326,32 @@
+ 
+   EnterCriticalSection( &This->lock );
+ 
+-  if( DP_FindPlayer( This, idPlayer ) == NULL )
++  plist = DP_FindPlayer( This, idPlayer );
++  if( !plist || ( plist->lpPData->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) )
+   {
+     LeaveCriticalSection( &This->lock );
+     return DPERR_INVALIDPLAYER;
+   }
+ 
+-  /* FIXME: If the player is remote, we must be the host to delete this */
+-
+-  cbContext.This     = This;
+-  cbContext.idPlayer = idPlayer;
+-  cbContext.bAnsi    = bAnsi;
+-
+-  /* Find each group and call DeletePlayerFromGroup if the player is a
+-     member of the group */
+-  IDirectPlayX_EnumGroups( &This->IDirectPlay4_iface, NULL, cbDeletePlayerFromAllGroups, &cbContext,
+-          DPENUMGROUPS_ALL );
+-
+-  /* Now delete player and player list from the sys group */
+-  DP_DeletePlayer( This, idPlayer );
+-
+-  /* Let the SP know that we've destroyed this group */
+-  if( This->dp2->spData.lpCB->DeletePlayer )
++  /* CiukiOS: only the application that created the player destroys it
++   * (IDirectPlay3::DestroyPlayer; [MC-DPL4CS] 3.1.5.14). */
++  if( ~plist->lpPData->dwFlags & DPLAYI_PLAYER_PLAYERLOCAL )
+   {
+-    DPSP_DELETEPLAYERDATA data;
+-
+-    FIXME( "data.dwFlags is incorrect\n" );
+-
+-    data.idPlayer = idPlayer;
+-    data.dwFlags = 0;
+-    data.lpISP   = This->dp2->spData.lpISP;
+-
+-    (*This->dp2->spData.lpCB->DeletePlayer)( &data );
++    LeaveCriticalSection( &This->lock );
++    return DPERR_ACCESSDENIED;
+   }
+ 
+-  FIXME( "Send a DELETEPLAYERORGROUP msg\n" );
++  DP_RemovePlayer( This, idPlayer );
++
++  /* [MC-DPL4CS] 3.1.4.5 */
++  if( This->dp2->bConnectionOpen )
++    DP_MSG_SendDeletePlayer( This, DPID_ALLPLAYERS, idPlayer );
+ 
+   LeaveCriticalSection( &This->lock );
+ 
+   return DP_OK;
+ }
+ 
+-static BOOL CALLBACK
+-cbDeletePlayerFromAllGroups(
+-    DPID            dpId,
+-    DWORD           dwPlayerType,
+-    LPCDPNAME       lpName,
+-    DWORD           dwFlags,
+-    LPVOID          lpContext )
+-{
+-  lpDPFAGContext lpCtxt = (lpDPFAGContext)lpContext;
+-
+-  if( dwPlayerType == DPPLAYERTYPE_GROUP )
+-  {
+-    IDirectPlayX_DeletePlayerFromGroup( &lpCtxt->This->IDirectPlay4_iface, dpId, lpCtxt->idPlayer );
+-
+-    /* Enumerate all groups in this group since this will normally only
+-     * be called for top level groups
+-     */
+-    IDirectPlayX_EnumGroupsInGroup( &lpCtxt->This->IDirectPlay4_iface, dpId, NULL,
+-            cbDeletePlayerFromAllGroups, lpContext, DPENUMGROUPS_ALL);
+-
+-  }
+-  else
+-  {
+-    ERR( "Group callback has dwPlayerType = 0x%08lx\n", dwPlayerType );
+-  }
+-
+-  return TRUE;
+-}
+-
+ static HRESULT WINAPI IDirectPlay2AImpl_DestroyPlayer( IDirectPlay2A *iface, DPID player )
+ {
+     IDirectPlayImpl *This = impl_from_IDirectPlay2A( iface );
+--- a/dlls/dplayx/dplayx_messages.c
++++ b/dlls/dplayx/dplayx_messages.c
+@@ -823,6 +823,51 @@
+   return DP_OK;
+ }
+ 
++/* CiukiOS: [MC-DPL4CS] 3.1.4.5, a deleted player is announced to every joined
++ * machine; no reply is expected. */
++HRESULT DP_MSG_SendDeletePlayer( IDirectPlayImpl *This, DPID toId, DPID playerId )
++{
++  DPSP_SENDTOGROUPEXDATA sendData;
++  DPSP_MSG_DELETEPLAYER msg;
++  SGBUFFER buffers[ 2 ] = { 0 };
++  HRESULT hr;
++
++  msg.envelope.dwMagic = DPMSGMAGIC_DPLAYMSG;
++  msg.envelope.wCommandId = DPMSGCMD_DELETEPLAYER;
++  msg.envelope.wVersion = DPMSGVER_DP6;
++  msg.toId = 0;
++  msg.playerId = playerId;
++  msg.groupId = 0;
++  msg.createOffset = 0;
++  msg.passwordOffset = 0;
++
++  buffers[ 0 ].len = This->dp2->spData.dwSPHeaderSize;
++  buffers[ 0 ].pData = NULL;
++  buffers[ 1 ].len = sizeof( msg );
++  buffers[ 1 ].pData = (UCHAR *)&msg;
++
++  sendData.lpISP = This->dp2->spData.lpISP;
++  sendData.dwFlags = DPSEND_GUARANTEED;
++  sendData.idGroupTo = toId;
++  sendData.idPlayerFrom = This->dp2->systemPlayerId;
++  sendData.lpSendBuffers = buffers;
++  sendData.cBuffers = ARRAYSIZE( buffers );
++  sendData.dwMessageSize = DP_MSG_ComputeMessageSize( sendData.lpSendBuffers, sendData.cBuffers );
++  sendData.dwPriority = 0;
++  sendData.dwTimeout = 0;
++  sendData.lpDPContext = NULL;
++  sendData.lpdwSPMsgID = NULL;
++
++  hr = (*This->dp2->spData.lpCB->SendToGroupEx)( &sendData );
++  if( FAILED( hr ) )
++  {
++    ERR( "SendToGroupEx failed: %s\n", DPLAYX_HresultToString( hr ) );
++    return hr;
++  }
++
++  return DP_OK;
++}
++
+ HRESULT DP_MSG_SendPingReply( IDirectPlayImpl *This, DPID toId, DPID fromId, DWORD tickCount )
+ {
+   SGBUFFER buffers[ 2 ] = { 0 };
+--- a/dlls/dplayx/dplayx_messages.h
++++ b/dlls/dplayx/dplayx_messages.h
+@@ -60,6 +60,7 @@
+                                      DPID groupId );
+ HRESULT DP_MSG_SendPingReply( IDirectPlayImpl *This, DPID toId, DPID fromId, DWORD tickCount );
+ HRESULT DP_MSG_SendAddForwardAck( IDirectPlayImpl *This, DPID id );
++HRESULT DP_MSG_SendDeletePlayer( IDirectPlayImpl *This, DPID toId, DPID playerId );
+ 
+ void DP_MSG_ReplyReceived( IDirectPlayImpl *This, WORD wCommandId,
+                            LPCVOID lpMsgBody, DWORD dwMsgBodySize,
+@@ -252,6 +253,17 @@
+   DWORD dataOffset;
+ } DPSP_MSG_GROUPDATACHANGED;
+ 
++/* [MC-DPL4CS] 2.2.25 */
++typedef struct
++{
++  DPMSG_SENDENVELOPE envelope;
++  DPID toId;
++  DPID playerId;
++  DPID groupId;
++  DWORD createOffset;
++  DWORD passwordOffset;
++} DPSP_MSG_DELETEPLAYER;
++
+ typedef struct tagDPMSG_FORWARDADDPLAYER
+ {
+   DPMSG_SENDENVELOPE envelope;
+--- a/dlls/dpwsockx/dpwsockx_dll.h
++++ b/dlls/dpwsockx/dpwsockx_dll.h
+@@ -52,6 +52,19 @@
+     SOCKADDR_IN udpAddr;
+ } DPWS_PLAYERDATA;
+ 
++/* CiukiOS: [MC-DPL4CS] 2.2.25, as DirectPlay receives it from a machine. */
++typedef struct
++{
++    DWORD dwMagic;
++    WORD  wCommandId;
++    WORD  wVersion;
++    DPID  toId;
++    DPID  playerId;
++    DPID  groupId;
++    DWORD createOffset;
++    DWORD passwordOffset;
++} DPWS_MSG_DELETEPLAYER;
++
+ #include "poppack.h"
+ 
+ typedef struct tagDPWS_IN_CONNECTION DPWS_IN_CONNECTION;
+@@ -72,6 +85,10 @@
+     DWORD                    bufferSize;
+ 
+     IDirectPlaySP           *sp;
++
++    /* CiukiOS: the sending machine's stream address, once a message arrived */
++    SOCKADDR_IN              remote;
++    BOOL                     remoteKnown;
+ };
+ 
+ typedef struct
+@@ -103,6 +120,14 @@
+     struct rb_tree       connectionRefs;
+ } DPWS_PLAYER;
+ 
++/* CiukiOS: a remote machine, known by its system player */
++typedef struct
++{
++    struct list          entry;
++    DPID                 id;
++    SOCKADDR_IN          tcpAddr;
++} DPWS_SYSTEM_PLAYER;
++
+ typedef struct tagDPWS_DATA
+ {
+     LPDIRECTPLAYSP        lpISP;
+@@ -132,6 +157,8 @@
+ 
+     BOOL                  ipx;
+     BOOL                  started;
++    BOOL                  host;          /* CiukiOS: this machine created the session */
++    struct list           systemPlayers; /* CiukiOS: DPWS_SYSTEM_PLAYER, remote only */
+     HANDLE                thread;
+     WSAEVENT              stopEvent;
+ } DPWS_DATA, *LPDPWS_DATA;
+--- a/dlls/dpwsockx/dpwsockx_main.c
++++ b/dlls/dpwsockx/dpwsockx_main.c
+@@ -79,7 +79,7 @@
+     else if(!to->sin_addr.s_addr) DPWS_Node(to,from);
+ }
+ 
+-static HRESULT DPWS_SendImpl( DPWS_DATA *, DPWS_PLAYER *, SGBUFFER *, DWORD, DWORD, BOOL, BOOL );
++static HRESULT DPWS_SendImpl( DPWS_DATA *, DPWS_PLAYER *, SGBUFFER *, DWORD, DWORD, BOOL, BOOL, BOOL );
+ 
+ /* TCP is a byte stream: a successful short write is not a dropped message. */
+ static HRESULT DPWS_WriteAll( SOCKET sock, const void *buffer, DWORD size )
+@@ -161,6 +161,107 @@
+     free( connection );
+ }
+ 
++static BOOL DPWS_SameAddress( const SOCKADDR_IN *a, const SOCKADDR_IN *b )
++{
++    if ( a->sin_family != b->sin_family )
++        return FALSE;
++    if ( a->sin_family == AF_IPX )
++        return !memcmp( (const char *)a + 2, (const char *)b + 2, 12 );
++    return a->sin_port == b->sin_port && a->sin_addr.s_addr == b->sin_addr.s_addr;
++}
++
++/* CiukiOS: whether a machine's stream address still accepts a connection. */
++static BOOL DPWS_Reachable( DPWS_DATA *dpwsData, const SOCKADDR_IN *addr )
++{
++    SOCKET sock;
++    BOOL reachable;
++
++    sock = socket( DPWS_Family(dpwsData), SOCK_STREAM, DPWS_Protocol(dpwsData,TRUE) );
++    if ( sock == INVALID_SOCKET )
++        return TRUE;
++    reachable = connect( sock, (const SOCKADDR *)addr, DPWS_AddrSize(addr) ) != SOCKET_ERROR;
++    closesocket( sock );
++    return reachable;
++}
++
++/* CiukiOS: a remote machine's stream ended. On the session host, a machine
++ * that no longer accepts connections left without DPSP_MSG_DELETEPLAYER (its
++ * process ended or its link went down). DirectPlay is told that its system
++ * player was deleted, as its disconnect would have done ([MC-DPL4CS]
++ * 3.1.5.14); it removes the machine's players and informs the others. A
++ * stream that ends while the machine still accepts connections (a one-shot
++ * reply, a stream reopened after an error) is not a departure. */
++static void DPWS_ReportLoss( DPWS_IN_CONNECTION *connection )
++{
++    DPWS_SYSTEM_PLAYER *system, *next;
++    DPWS_MSG_DELETEPLAYER msg;
++    DPSP_MSG_HEADER header;
++    DPWS_DATA *dpwsData;
++    BOOL checked = FALSE;
++    DWORD size;
++
++    if ( !connection->remoteKnown )
++        return;
++    if ( FAILED( IDirectPlaySP_GetSPData( connection->sp, (void **) &dpwsData, &size, DPSET_LOCAL ) ) )
++        return;
++    if ( !dpwsData->started || !dpwsData->host )
++        return;
++
++    for ( ;; )
++    {
++        BOOL found = FALSE;
++        DPID id = 0;
++
++        EnterCriticalSection( &dpwsData->sendCs );
++        LIST_FOR_EACH_ENTRY( system, &dpwsData->systemPlayers, DPWS_SYSTEM_PLAYER, entry )
++        {
++            if ( DPWS_SameAddress( &system->tcpAddr, &connection->remote ) )
++            {
++                id = system->id;
++                found = TRUE;
++                break;
++            }
++        }
++        LeaveCriticalSection( &dpwsData->sendCs );
++        if ( !found )
++            return;
++        if ( !checked )
++        {
++            if ( DPWS_Reachable( dpwsData, &connection->remote ) )
++                return;
++            checked = TRUE;
++        }
++
++        TRACE( "machine of system player 0x%08lx is gone\n", id );
++        memset( &msg, 0, sizeof( msg ) );
++        msg.dwMagic = 0x79616c70; /* "play" */
++        msg.wCommandId = 11;      /* DPSP_MSG_DELETEPLAYER */
++        msg.wVersion = 11;
++        msg.playerId = id;
++        memset( &header, 0, sizeof( header ) );
++        header.mixed = DPSP_MSG_MAKE_MIXED( sizeof( header ) + sizeof( msg ), DPSP_MSG_TOKEN_REMOTE );
++        header.SockAddr = connection->remote;
++        IDirectPlaySP_HandleMessage( connection->sp, &msg, sizeof( msg ), &header );
++
++        /* DirectPlay's DeletePlayer forgets the machine; do it if it did not. */
++        EnterCriticalSection( &dpwsData->sendCs );
++        LIST_FOR_EACH_ENTRY_SAFE( system, next, &dpwsData->systemPlayers, DPWS_SYSTEM_PLAYER, entry )
++        {
++            if ( system->id != id )
++                continue;
++            list_remove( &system->entry );
++            free( system );
++        }
++        LeaveCriticalSection( &dpwsData->sendCs );
++    }
++}
++
++static void DPWS_DropInConnection( DPWS_IN_CONNECTION *connection )
++{
++    DPWS_ReportLoss( connection );
++    DPWS_RemoveInConnection( connection );
++}
++
+ static void WINAPI DPWS_TcpReceiveCompleted( DWORD error, DWORD transferred,
+                                              WSAOVERLAPPED *overlapped, DWORD flags )
+ {
+@@ -169,13 +270,13 @@
+     if ( error != ERROR_SUCCESS )
+     {
+         ERR( "WSARecv() failed\n" );
+-        DPWS_RemoveInConnection( connection );
++        DPWS_DropInConnection( connection );
+         return;
+     }
+ 
+     if ( !transferred )
+     {
+-        DPWS_RemoveInConnection( connection );
++        DPWS_DropInConnection( connection );
+         return;
+     }
+ 
+@@ -190,7 +291,7 @@
+             if ( WSAGetLastError() != WSA_IO_PENDING )
+             {
+                 ERR( "WSARecv() failed\n" );
+-                DPWS_RemoveInConnection( connection );
++                DPWS_DropInConnection( connection );
+                 return;
+             }
+         }
+@@ -233,7 +334,7 @@
+     if ( messageSize < sizeof( DPSP_MSG_HEADER ))
+     {
+         ERR( "message is too short: %d\n", messageSize );
+-        DPWS_RemoveInConnection( connection );
++        DPWS_DropInConnection( connection );
+         return;
+     }
+     messageBodySize = messageSize - sizeof( DPSP_MSG_HEADER );
+@@ -241,7 +342,7 @@
+     if ( messageBodySize > DPWS_GUARANTEED_MAXBUFFERSIZE )
+     {
+         ERR( "message is too long: %d\n", messageSize );
+-        DPWS_RemoveInConnection( connection );
++        DPWS_DropInConnection( connection );
+         return;
+     }
+ 
+@@ -252,7 +353,7 @@
+         if ( !newBuffer )
+         {
+             ERR( "failed to allocate required memory.\n" );
+-            DPWS_RemoveInConnection( connection );
++            DPWS_DropInConnection( connection );
+             return;
+         }
+         free( connection->buffer );
+@@ -263,7 +364,7 @@
+     if ( FAILED( DPWS_TcpReceive( connection, connection->buffer, messageBodySize,
+                                   DPWS_MessageBodyReceiveCompleted ) ) )
+     {
+-        DPWS_RemoveInConnection( connection );
++        DPWS_DropInConnection( connection );
+         return;
+     }
+ }
+@@ -274,6 +375,8 @@
+     int messageSize;
+ 
+     DPWS_CompleteAddress(&connection->header.SockAddr,&connection->addr);
++    connection->remote = connection->header.SockAddr;
++    connection->remoteKnown = TRUE;
+ 
+     messageSize = DPSP_MSG_SIZE( connection->header.mixed );
+     messageBodySize = messageSize - sizeof( DPSP_MSG_HEADER );
+@@ -284,7 +387,7 @@
+     if ( FAILED( DPWS_TcpReceive( connection, &connection->header, sizeof( DPSP_MSG_HEADER ),
+                                   DPWS_HeaderReceiveCompleted ) ) )
+     {
+-        DPWS_RemoveInConnection( connection );
++        DPWS_DropInConnection( connection );
+         return;
+     }
+ }
+@@ -510,6 +613,7 @@
+     }
+ 
+     list_init( &dpwsData->inConnections );
++    list_init( &dpwsData->systemPlayers );
+ 
+     dpwsData->udpSock = socket( DPWS_Family(dpwsData), SOCK_DGRAM, DPWS_Protocol(dpwsData,FALSE) );
+     if ( dpwsData->udpSock == INVALID_SOCKET )
+@@ -584,6 +688,7 @@
+     DPWS_OUT_CONNECTION *outConnection;
+     DPWS_IN_CONNECTION *inConnection2;
+     DPWS_IN_CONNECTION *inConnection;
++    DPWS_SYSTEM_PLAYER *system, *system2;
+ 
+     if ( !dpwsData->started )
+         return;
+@@ -607,6 +712,12 @@
+                               DPWS_IN_CONNECTION, entry )
+         DPWS_RemoveInConnection( inConnection );
+ 
++    LIST_FOR_EACH_ENTRY_SAFE( system, system2, &dpwsData->systemPlayers, DPWS_SYSTEM_PLAYER, entry )
++    {
++        list_remove( &system->entry );
++        free( system );
++    }
++
+     if (dpwsData->enumSock != INVALID_SOCKET) closesocket( dpwsData->enumSock );
+     dpwsData->enumSock = INVALID_SOCKET;
+     WSACloseEvent( dpwsData->enumEvent );
+@@ -792,7 +903,7 @@
+     buffers[1].len = data->dwMessageSize - header;
+     buffers[1].pData = (BYTE *)data->lpMessage + header;
+     return DPWS_SendImpl( state, player, buffers, 2, data->dwMessageSize,
+-                          !!(data->dwFlags & DPSEND_GUARANTEED), data->bSystemMessage );
++                          !!(data->dwFlags & DPSEND_GUARANTEED), data->bSystemMessage, FALSE );
+ }
+ 
+ static HRESULT WINAPI DPWSCB_AddPlayerToGroup( DPSP_ADDPLAYERTOGROUPDATA *data )
+@@ -992,6 +1103,21 @@
+     rb_put( &player->connectionRefs, &tcpConnectionRef->connection->key, &tcpConnectionRef->entry );
+     rb_put( &player->connectionRefs, &udpConnectionRef->connection->key, &udpConnectionRef->entry );
+ 
++    if ( ( data->dwFlags & DPLAYI_PLAYER_SYSPLAYER ) && dpwsData->started )
++    {
++        DPWS_SYSTEM_PLAYER *system = malloc( sizeof( *system ) );
++        if ( system )
++        {
++            system->id = data->idPlayer;
++            system->tcpAddr = playerData->tcpAddr;
++            EnterCriticalSection( &dpwsData->sendCs );
++            list_add_tail( &dpwsData->systemPlayers, &system->entry );
++            LeaveCriticalSection( &dpwsData->sendCs );
++        }
++        else
++            ERR( "failed to allocate required memory.\n" );
++    }
++
+     return DP_OK;
+ }
+ 
+@@ -1024,7 +1150,10 @@
+ {
+     DPWS_CONNECTION_REF *connectionRef2;
+     DPWS_CONNECTION_REF *connectionRef;
++    DPWS_SYSTEM_PLAYER *system, *system2;
+     DPWS_PLAYER *player;
++    DPWS_DATA *dpwsData;
++    DWORD dpwsDataSize;
+     DWORD playerSize;
+     HRESULT hr;
+ 
+@@ -1036,6 +1165,38 @@
+     if ( FAILED( hr ) )
+         return hr;
+ 
++    /* CiukiOS: a departed machine's cached stream is closed, so that a
++     * machine that later takes its address gets a new one. The machine list
++     * and the streams are guarded by sendCs. */
++    if ( SUCCEEDED( IDirectPlaySP_GetSPData( data->lpISP, (void **) &dpwsData, &dpwsDataSize,
++                                             DPSET_LOCAL ) ) && dpwsData->started )
++    {
++        EnterCriticalSection( &dpwsData->sendCs );
++        LIST_FOR_EACH_ENTRY_SAFE( system, system2, &dpwsData->systemPlayers, DPWS_SYSTEM_PLAYER, entry )
++        {
++            DPWS_CONNECTION_KEY key;
++            struct rb_entry *entry;
++
++            if ( system->id != data->idPlayer )
++                continue;
++            key.addr = system->tcpAddr;
++            key.guaranteed = TRUE;
++            entry = rb_get( &dpwsData->connections, &key );
++            if ( entry )
++            {
++                DPWS_OUT_CONNECTION *connection = RB_ENTRY_VALUE( entry, DPWS_OUT_CONNECTION, entry );
++                if ( connection->tcpSock != INVALID_SOCKET )
++                {
++                    closesocket( connection->tcpSock );
++                    connection->tcpSock = INVALID_SOCKET;
++                }
++            }
++            list_remove( &system->entry );
++            free( system );
++        }
++        LeaveCriticalSection( &dpwsData->sendCs );
++    }
++
+     RB_FOR_EACH_ENTRY_DESTRUCTOR( connectionRef, connectionRef2, &player->connectionRefs,
+                                   DPWS_CONNECTION_REF, entry )
+     {
+@@ -1106,6 +1267,8 @@
+     if ( FAILED (hr) )
+         return hr;
+ 
++    dpwsData->host = data->bCreate;
++
+     if (data->bCreate)
+     {
+         SOCKADDR_IN enumeration = {0};
+@@ -1226,11 +1389,34 @@
+     return DPERR_UNSUPPORTED;
+ }
+ 
++static HRESULT DPWS_Connect( DPWS_DATA *dpwsData, DPWS_OUT_CONNECTION *connection )
++{
++    connection->tcpSock = socket( DPWS_Family(dpwsData), SOCK_STREAM, DPWS_Protocol(dpwsData,TRUE) );
++    if ( connection->tcpSock == INVALID_SOCKET )
++    {
++        ERR( "socket() failed\n" );
++        return DPERR_UNAVAILABLE;
++    }
++
++    if ( SOCKET_ERROR == connect( connection->tcpSock, (SOCKADDR *) &connection->key.addr,
++                                  DPWS_AddrSize(&connection->key.addr) ) )
++    {
++        ERR( "connect() failed\n" );
++        closesocket( connection->tcpSock );
++        connection->tcpSock = INVALID_SOCKET;
++        return DPERR_UNAVAILABLE;
++    }
++
++    return DP_OK;
++}
++
+ static HRESULT DPWS_SendImpl( DPWS_DATA *dpwsData, DPWS_PLAYER *player, SGBUFFER *buffers,
+-                              DWORD bufferCount, DWORD messageSize, BOOL guaranteed, BOOL system )
++                              DWORD bufferCount, DWORD messageSize, BOOL guaranteed, BOOL system,
++                              BOOL group )
+ {
+     DPWS_CONNECTION_REF *connectionRef;
+     DPSP_MSG_HEADER header = { 0 };
++    DWORD members = 0, failures = 0;
+     HRESULT sendResult;
+     void *savedFirst;
+ 
+@@ -1249,39 +1435,6 @@
+ 
+     EnterCriticalSection( &dpwsData->sendCs );
+ 
+-    if ( guaranteed )
+-    {
+-        RB_FOR_EACH_ENTRY( connectionRef, &player->connectionRefs, DPWS_CONNECTION_REF, entry )
+-        {
+-            DPWS_OUT_CONNECTION *connection = connectionRef->connection;
+-
+-            if ( !connection->key.guaranteed )
+-                continue;
+-            if ( connection->tcpSock != INVALID_SOCKET )
+-                continue;
+-
+-            connection->tcpSock = socket( DPWS_Family(dpwsData), SOCK_STREAM, DPWS_Protocol(dpwsData,TRUE) );
+-            if ( connection->tcpSock == INVALID_SOCKET )
+-            {
+-                ERR( "socket() failed\n" );
+-                LeaveCriticalSection( &dpwsData->sendCs );
+-                buffers[0].pData=savedFirst;
+-                return DPERR_UNAVAILABLE;
+-            }
+-
+-            if ( SOCKET_ERROR == connect( connection->tcpSock, (SOCKADDR *) &connection->key.addr,
+-                                          DPWS_AddrSize(&connection->key.addr) ) )
+-            {
+-                ERR( "connect() failed\n" );
+-                closesocket( connection->tcpSock );
+-                connection->tcpSock = INVALID_SOCKET;
+-                LeaveCriticalSection( &dpwsData->sendCs );
+-                buffers[0].pData=savedFirst;
+-                return DPERR_UNAVAILABLE;
+-            }
+-        }
+-    }
+-
+     sendResult = DP_OK;
+     RB_FOR_EACH_ENTRY( connectionRef, &player->connectionRefs, DPWS_CONNECTION_REF, entry )
+     {
+@@ -1289,11 +1442,14 @@
+         DWORD i, transferred = 0;
+         HRESULT hr = DP_OK;
+         if (connection->key.guaranteed != guaranteed) continue;
++        ++members;
+         if (guaranteed)
+         {
++            if (connection->tcpSock == INVALID_SOCKET)
++                hr = DPWS_Connect( dpwsData, connection );
+             for (i = 0; i < bufferCount && SUCCEEDED(hr); ++i)
+                 hr = DPWS_WriteAll( connection->tcpSock, buffers[i].pData, buffers[i].len );
+-            if (FAILED(hr))
++            if (FAILED(hr) && connection->tcpSock != INVALID_SOCKET)
+             {
+                 closesocket( connection->tcpSock );
+                 connection->tcpSock = INVALID_SOCKET;
+@@ -1304,12 +1460,25 @@
+                             DPWS_AddrSize(&connection->key.addr), NULL, NULL ) == SOCKET_ERROR ||
+                  transferred != messageSize)
+             hr = DPERR_UNAVAILABLE;
+-        if (FAILED(hr)) sendResult = hr;
++        if (FAILED(hr))
++        {
++            ++failures;
++            sendResult = hr;
++        }
+     }
+ 
+     LeaveCriticalSection( &dpwsData->sendCs );
+ 
+     buffers[0].pData=savedFirst;
++
++    /* CiukiOS: a member that cannot be reached (it left, its machine went
++     * away) does not keep a group message from the other members. */
++    if ( group && failures < members )
++    {
++        if ( failures )
++            WARN( "%lu of %lu group members not reached\n", failures, members );
++        return DP_OK;
++    }
+     return sendResult;
+ }
+ 
+@@ -1351,7 +1520,7 @@
+ 
+     return DPWS_SendImpl( dpwsData, player, data->lpSendBuffers, data->cBuffers,
+                           data->dwMessageSize, !!( data->dwFlags & DPSEND_GUARANTEED ),
+-                          data->bSystemMessage );
++                          data->bSystemMessage, FALSE );
+ }
+ 
+ static HRESULT WINAPI DPWSCB_SendToGroupEx( LPDPSP_SENDTOGROUPEXDATA data )
+@@ -1384,7 +1553,7 @@
+         return hr;
+ 
+     return DPWS_SendImpl( dpwsData, group, data->lpSendBuffers, data->cBuffers, data->dwMessageSize,
+-                          !!( data->dwFlags & DPSEND_GUARANTEED ), FALSE );
++                          !!( data->dwFlags & DPSEND_GUARANTEED ), FALSE, TRUE );
+ }
+ 
+ static HRESULT WINAPI DPWSCB_Cancel( LPDPSP_CANCELDATA data )

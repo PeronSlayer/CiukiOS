@@ -61,11 +61,14 @@ uint32_t w32_record_size(uint32_t operation)
     case W32_APC: return sizeof(struct ciuki_w32_apc_args);
     case W32_CONTEXT: return sizeof(struct ciuki_w32_context_args);
     case W32_MESSAGE: return sizeof(struct ciuki_w32_message_args);
+    case W32_WIN16_DOS: return sizeof(struct ciuki_w32_win16_dos_args);
     case W32_SECTION: return sizeof(struct ciuki_w32_section_args);
     case W32_VIEW: return sizeof(struct ciuki_w32_view_args);
     case W32_SERVICE: return sizeof(struct ciuki_w32_service_args);
     case W32_RENDER3D: return sizeof(struct ciuki_w32_render3d_args);
     case W32_DISPLAY: return sizeof(struct ciuki_w32_display_args);
+    case W32_LDT: return sizeof(struct ciuki_w32_ldt_args);
+    case W32_WIN16: return sizeof(struct ciuki_w32_win16_args);
     default: return 0;
     }
 }
@@ -74,6 +77,23 @@ static bool zero_bytes(const void *p, uint32_t n)
     const uint8_t *b = p;
     while (n--) if (*b++) return false;
     return true;
+}
+/* handle_flags: bits 0-1 inherit, bit 4 W32_SPAWN_STD_MAP (sources in bytes
+ * 1-3), bit 5 W32_SPAWN_EXPLICIT_IMAGE. fx-instacc round 9: bit 5 was
+ * refused here (round 5 added it to kernel32 and process.c only), so every
+ * CreateProcessA/W with lpApplicationName failed with
+ * ERROR_INVALID_PARAMETER (87) before w32_process_call ran (RunOnce
+ * hand-off, acc-installer-restart 76379d87). Bits 2, 3, 6 and 7 stay
+ * reserved. */
+static bool w32_spawn_map_invalid(uint32_t flags)
+{
+    if (!(flags & W32_SPAWN_STD_MAP)) return (flags & ~(3u | W32_SPAWN_EXPLICIT_IMAGE)) != 0;
+    if (flags & 0xccu) return true;
+    for (unsigned t = 0; t < 3; t++) {
+        uint32_t source = W32_SPAWN_STD_SOURCE(flags, t);
+        if (source != W32_SPAWN_STD_NONE && source >= CIUKI_OPEN_MAX) return true;
+    }
+    return false;
 }
 int w32_record_validate(const void *record, uint32_t bytes, bool win32)
 {
@@ -90,14 +110,38 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     if (size != bytes) return -EINVAL;
     switch (h->operation) {
     case W32_COMPAT:{const struct ciuki_w32_compat_args *a=record;
+        /* fx-peimage round 2: action 3 (W32_COMPAT_ATTRIBUTES) takes action 1's sources. */
         return !a->settings||a->timestamp||a->image_size||a->file_size||
-            (a->action!=1&&a->action!=2)||a->bytes!=(a->action==1?65u:sizeof(struct ciuki_w32_compat))||
+            (a->action!=1&&a->action!=2&&a->action!=W32_COMPAT_ATTRIBUTES)||
+            a->bytes!=(a->action==1?65u:a->action==2?sizeof(struct ciuki_w32_compat):sizeof(struct ciuki_w32_compat_attributes))||
             (a->action==2&&(a->source||a->source_bytes))?-EINVAL:0;}
     case W32_REPORT:{const struct ciuki_w32_report_args *a=record;
-        if(a->result||a->action<1||a->action>5)return -EINVAL;
+        if(a->result||a->action<1||a->action>W32_REPORT_ANSWER||a->action==W32_REPORT_NATIVE_FAULT||
+           a->action==W32_REPORT_HARD_ERROR)return -EINVAL;
+        /* fx-peimage round 2: the desktop's answer to an "insert the disk" prompt. */
+        if(a->action==W32_REPORT_ANSWER)
+            return !a->code||(a->base!=W32_HARD_ERROR_RETRY&&a->base!=W32_HARD_ERROR_CANCEL)||
+                a->context||a->module||a->buffer||a->bytes?-EINVAL:0;
+        if(a->action==W32_REPORT_WIN16_FAULT)return !a->buffer||a->bytes!=sizeof(struct ciuki_w32_win16_fault)||!a->context||a->module?-EINVAL:0;
         if(a->action==W32_REPORT_NEXT)return a->code||a->context||a->module||a->base||!a->buffer||a->bytes!=sizeof(struct ciuki_w32_fault)?-EINVAL:0;
         if(a->action==W32_REPORT_CLOSE||a->action==W32_REPORT_REASON)return a->context||a->module||a->base||a->buffer||a->bytes?-EINVAL:0;
         return a->buffer||a->bytes||(a->action==W32_REPORT_CRASH&&!a->context)?-EINVAL:0;}
+    case W32_WIN16_DOS: {
+        const struct ciuki_w32_win16_dos_args *a=record;
+        return a->error||!a->psp||a->action<W32_W16_DOS_OPEN||a->action>W32_W16_DOS_CLOSE||
+            (a->action==W32_W16_DOS_OPEN&&!a->backing)?-EINVAL:0;
+    }
+    case W32_LDT: { /* f5-19b P1: version 1, one action, outputs zero on input */
+        const struct ciuki_w32_ldt_args *a = record;
+        if (a->error || a->action < W32_LDT_CREATE || a->action > W32_LDT_GET) return -EINVAL;
+        if (a->action == W32_LDT_CREATE) return a->selector || a->low || a->high ? -EINVAL : 0;
+        if (a->action == W32_LDT_ALLOC) return a->selector || a->low || a->high ? -EINVAL : 0;
+        if (a->action == W32_LDT_FREE) return a->low || a->high ? -EINVAL : 0;
+        if (a->action == W32_LDT_GET) return a->count || a->low || a->high ? -EINVAL : 0;
+        return a->count ? -EINVAL : 0; }
+    case W32_WIN16: {
+        const struct ciuki_w32_win16_args *a = record;
+        return a->action != W32_W16_RUN || a->event || a->vector || a->error_code || a->address || a->error ? -EINVAL : 0; }
     case W32_IDENTITY: case W32_COUNTER:
         return zero_bytes((const uint8_t *)record + sizeof(*h), bytes - sizeof(*h)) ? 0 : -EINVAL;
     case W32_VM_ALLOC: case W32_VM_FREE: case W32_VM_PROTECT: {
@@ -119,7 +163,14 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_DIAGNOSTIC: {
         const struct ciuki_w32_diagnostic *a = record;
-        if (a->kind < 1 || a->kind > 3 || a->pid || a->tid) return -EINVAL;
+        if (a->kind < 1 || a->kind > CIUKI_W32_DIAG_UI || a->pid || a->tid) return -EINVAL;
+        if (a->kind == CIUKI_W32_DIAG_UI) {
+            struct ciuki_w32_ui_diagnostic ui;
+            memcpy(&ui, a->payload, sizeof(ui));
+            uint32_t event=ui.event & ~CIUKI_W32_UI_RESULT;
+            return a->status || event < CIUKI_W32_UI_MESSAGE || event > CIUKI_W32_UI_DESTROY ||
+                (event >= CIUKI_W32_UI_SHOW && (ui.event & CIUKI_W32_UI_RESULT)) ? -EINVAL : 0;
+        }
         bool terminated = false;
         for (unsigned i = 0; i < sizeof(a->payload); i++) {
             uint8_t c = a->payload[i];
@@ -134,11 +185,18 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     }
     case W32_PROCESS: {
         const struct ciuki_w32_spawn_args *a=record;
-        return !a->image||!a->command||!a->environment||a->environment_bytes<2||a->environment_bytes>32768||a->inherit>1||a->handle_flags&~3u||a->process_handle||a->thread_handle||a->pid||a->tid||a->error?-EINVAL:0;
+        /* fx-bc-ax8: bits 0-1 inherit flags, bit 4 the standard descriptor map;
+         * fx-instacc round 9: bit 5 lpApplicationName (w32_spawn_map_invalid). */
+        return !a->image||!a->command||!a->environment||a->environment_bytes<2||a->environment_bytes>32768||a->inherit>1||w32_spawn_map_invalid(a->handle_flags)||a->process_handle||a->thread_handle||a->pid||a->tid||a->error?-EINVAL:0;
     }
     case W32_FILE: {
         const struct ciuki_w32_file_args *a=record;
-        return a->result||a->error||a->action<1||a->action>W32_F_COMM?-EINVAL:0;
+        /* fx-areafix2: every action of enum w32_file_action. The bound stopped
+         * at W32_F_COMM when fx-gap61 w32r3 added WATCH/WATCH_NEXT, so
+         * FindFirstChangeNotification failed with ERROR_INVALID_PARAMETER
+         * before reaching the service (trial upd12j, W32CORE exit 0x408).
+         * fx-ntfswrite round 4: FSCTL and COMPRESSED_SIZE are the last. */
+        return a->result||a->error||a->action<1||a->action>W32_F_COMPRESSED_SIZE?-EINVAL:0;
     }
     case W32_SYSTEM: {
         const struct ciuki_w32_system_args *a=record;
@@ -147,18 +205,35 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
                 (a->action==W32_S_LAUNCH_IDLE && (!win32 || a->value))?-EINVAL:0;
         if (!win32) return -EPERM;
         if (a->action==W32_S_JOYSTICK)
-            return a->handle||a->value>2||!a->low||a->high||
+            return a->handle||a->value>CIUKI_JOY_IDENTITY_QUERY||!a->low||a->high||
                 a->extra!=(a->value==1 ? sizeof(struct ciuki_hid_caps) :
-                    a->value==2 ? sizeof(struct ciuki_hid_state) : sizeof(struct ciuki_joystick_control))||
+                    a->value==2 ? sizeof(struct ciuki_hid_state) :
+                    a->value==CIUKI_JOY_IDENTITY_QUERY ? sizeof(struct ciuki_joystick_identity) : sizeof(struct ciuki_joystick_control))||
                 a->result||a->error?-EINVAL:0;
         if (a->action==W32_S_READ_MEMORY || a->action==W32_S_WRITE_MEMORY)
             return a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_EXIT_THREADS)
+            return a->handle||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_ERROR_MODE) /* fx-peimage round 2; unknown mode bits: error 87 */
+            return a->handle||a->low>1||(!a->low&&a->value)||a->high||a->extra||a->result||a->error?-EINVAL:0;
+        /* fx-areafix2: the time-zone record (low = struct ciuki_time_zone *,
+         * extra = its size; GetTimeZoneInformation, SetTimeZoneInformation,
+         * GetLocalTime) and GetSystemPowerStatus (outputs only) were refused
+         * by the generic rule below (action past W32_S_WRITE_MEMORY, low set):
+         * every Win32 program read UTC with no daylight time and an unknown
+         * power source, and SetTimeZoneInformation failed with 87. */
+        if (a->action==W32_S_TIME_ZONE)
+            return a->handle||a->value||!a->low||a->high||a->extra!=sizeof(struct ciuki_time_zone)||
+                a->result||a->error?-EINVAL:0;
+        if (a->action==W32_S_POWER)
+            return a->handle||a->value||a->low||a->high||a->extra||a->result||a->error?-EINVAL:0;
         return a->result||a->error||a->low||a->high||(a->extra&&(a->action!=W32_S_TERMINATE_THREAD||a->handle))||a->action<1||a->action>W32_S_WRITE_MEMORY?-EINVAL:0;
     }
     case W32_LOADER: {
         const struct ciuki_w32_loader_args *a=record;
         if(a->action==W32_LDR_OPEN)return !a->path||a->source||a->bytes||a->address||a->flags?-EINVAL:0;
-        if(a->action==W32_LDR_IMAGE)return a->path||!a->source||!a->bytes||a->flags&~7u?-EINVAL:0;
+        if(a->action==W32_LDR_IMAGE)return a->path||!a->source||!a->bytes||a->flags&~15u?-EINVAL:0;
+        if(a->action==W32_LDR_HEADERS)return !a->path||a->source||a->bytes||a->address||a->flags?-EINVAL:0;
         if(a->action==W32_LDR_UNMAP)return a->path||a->source||a->bytes||!a->address||a->flags?-EINVAL:0;
         return -EINVAL;
     }
@@ -173,19 +248,15 @@ int w32_record_validate(const void *record, uint32_t bytes, bool win32)
     case W32_MESSAGE: {const struct ciuki_w32_message_args *a=record;return a->result||a->error||a->action<1||a->action>W32_MSG_INPUT_IDLE||a->bits&~W32_QS_ALL?-EINVAL:0;}
     case W32_SECTION: {const struct ciuki_w32_section_args *a=record;return a->result||a->error||a->flags&~1u?-EINVAL:0;}
     case W32_VIEW: {const struct ciuki_w32_view_args *a=record;return a->reserved||a->result||a->error||a->action<1||a->action>3?-EINVAL:0;}
-    case W32_SERVICE: {const struct ciuki_w32_service_args *a=record;return a->result||a->error||a->action<1||a->action>W32_SVC_SESSION?-EINVAL:0;}
+    case W32_SERVICE: {const struct ciuki_w32_service_args *a=record;return a->result||a->error||a->action<1||a->action>W32_SVC_RECONNECT?-EINVAL:0;}
     case W32_RENDER3D: {
         const struct ciuki_w32_render3d_args *a=record;
         return render3d_wire_valid(a) ? 0 : -EINVAL;
     }
-    case W32_DISPLAY: {
-        const struct ciuki_w32_display_args *a=record;
-        if (a->result || a->error || a->action<1 || a->action>5) return -EINVAL;
-        if (a->action==W32_DISPLAY_GRANT) return a->token || a->generation || a->address || a->first || a->count ? -EINVAL : 0;
-        if (a->mode || a->scale || !zero_bytes(&a->surface,sizeof(a->surface))) return -EINVAL;
-        if (a->action!=W32_DISPLAY_PALETTE && (a->first || a->count)) return -EINVAL;
-        return a->action==W32_DISPLAY_REVOKE && a->address ? -EINVAL : 0;
-    }
+    case W32_DISPLAY:
+        /* fx-hlfix: one rule with the presenters' fixtures (present_abi.h);
+         * a damaged FRAME is valid, its bounds are the FRAME handler's. */
+        return ciuki_w32_display_record_valid(record) ? 0 : -EINVAL;
     default: return 0;
     }
 }
@@ -193,7 +264,7 @@ void w32_identity(struct ciuki_w32_identity *a)
 {
     memset((uint8_t *)a + 16, 0, sizeof(*a) - 16);
     a->major = 4; a->minor = 10; a->build = 2222; a->platform = 1;
-    a->get_version = 0x80000000 | (2222u << 16) | (10u << 8) | 4;
+    a->get_version = 0xC0000000u | (10u << 8) | 4; /* fx-installers: Windows 98 SE packed value */
     a->directx = 0x0007000a; /* installation identity, no D3D capability claim */
     a->cpu_features = (g_cpu_fxsr ? 1u : 0u) | (g_cpu_sse ? 2u : 0u);
     memcpy(a->csd, " A ", 4);

@@ -88,12 +88,45 @@ class LoaderTests(unittest.TestCase):
                 self.assertEqual(struct.unpack_from('<HH',raw,optional+48),(major,0))
                 out=self.command(self.h0,'load',self.images/name,self.images,'observe')
                 self.assertIn('PASS load',out)
+                self.assertNotIn('[win32] module ',out)   # fx-gamesquit round 4: preferred base, no record
                 records=[l for l in out.splitlines() if 'newer-subsystem-version' in l]
                 self.assertEqual(records,['[win32] load '+name+' newer-subsystem-version'] if major>5 else [])
                 self.assertNotIn('[win32] load image newer-subsystem-version',out)
 
+    def test_fx_inst_sysfacts_reserved_preferred_base_is_relocated(self):
+        """A relocatable application image whose preferred base lies in the
+        builtin region (0x70000000 and above) is relocated, as Windows does
+        for an unavailable base: setups ship Microsoft system DLLs preferring
+        such bases (COMCAT.DLL, SHFOLDER.DLL as Inno Setup's _shfoldr.dll),
+        refused before with image-address-range. Without relocations the
+        image keeps the refusal."""
+        specs={s['id']:s for s in fixtures.manifests()}
+        folder=self.out/'reserved-base';folder.mkdir(exist_ok=True)
+        for name,base,expected in (('reloc-highlow',0x7d000000,'PASS load'),('reloc-highlow',0x7ffe0000,'PASS load'),
+                                   ('no-reloc-dll',0x7d000000,'REFUSE image-address-range 193')):
+            with self.subTest(fixture=name,base=hex(base)):
+                raw=bytearray(fixtures.synthetic(specs[name]));struct.pack_into('<I',raw,fixtures.O+28,base)
+                path=folder/f'{name}-{base:x}.dll';path.write_bytes(raw)
+                out=self.command(self.h0,'load',path,folder,'observe',expected=0 if expected.startswith('PASS') else 1)
+                self.assertIn(expected,out)
+                if expected.startswith('PASS'):
+                    self.assertIn('relocated-from-reserved-base',out)
+                    # fx-gamesquit round 4: the module record names the
+                    # preferred and actual bases and SizeOfImage, which
+                    # scripts/symbol_map.py uses to resolve the module.
+                    import re
+                    size=struct.unpack_from('<I',raw,fixtures.O+56)[0]
+                    records=re.findall(r'\[win32\] module (\S+) relocated:([0-9a-f]{8}):([0-9a-f]{8}):([0-9a-f]{8})$',out,re.M)
+                    self.assertEqual(len(records),1,out)
+                    name,preferred,actual,image_size=records[0]
+                    self.assertEqual(name.casefold(),path.name.casefold())
+                    self.assertEqual((int(preferred,16),int(image_size,16)),(base,size))
+                    self.assertNotEqual(int(actual,16),base)
+                else:
+                    self.assertNotIn('[win32] module ',out)
+
     def test_runtime_models(self):
-        for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions'):
+        for mode in ('heap','critical','strings','seh','loader','relocations','resources','stubs','heap-exceptions','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.units,mode,self.images))
         self.assertIn('PASS cyclic-imports-forwarders',self.command(self.units,'graphs',self.graphs))
 
@@ -107,9 +140,96 @@ class LoaderTests(unittest.TestCase):
                 for i,name in enumerate(('exe','current','system','windows','path')):
                     directory=store/name;directory.mkdir()
                     if i>=chosen: (directory/'ordinary.dll').write_bytes(raw)
-                (store/'known.dll').write_bytes(known)
+                (store/'known.dll').write_bytes(known);wine=bytearray(raw);struct.pack_into('<I',wine,fixtures.O+28,0x70030000);(store/'wine-known.dll').write_bytes(wine)
+                # fx-hlplay-gl round 2: an importer named hw.dll (ddraw.dll!DirectDrawCreate)
+                # and Wine's DirectDraw stand-in (the exports image, its export renamed).
+                ddraw=bytearray(raw);struct.pack_into('<I',ddraw,fixtures.O+28,0x70040000);name=0x2290-0x2000+0x400
+                ddraw[name:name+17]=b'DirectDrawCreate\0';(store/'wine-ddraw.dll').write_bytes(ddraw)
+                (store/'exe'/'hw.dll').write_bytes(fixtures.synthetic({'id':'hw','features':['import-name','dll'],
+                                                                      'dll':'ddraw.dll','symbol':'DirectDrawCreate'}))
+                # fx-wormsdd: the hw.dll importer of ddraw.dll!DirectDrawCreate with IID_IDirect3D, 2, 3
+                # and 7 DWORD-aligned in its header page's zero padding, as Worms Armageddon's
+                # DirectX2D.dll carries the whole dxguid table (it uses 2D DirectDraw only).
+                importer=bytearray((store/'exe'/'hw.dll').read_bytes())
+                self.assertEqual(importer[0x300:0x340],bytes(64))
+                importer[0x300:0x340]=bytes.fromhex('8000ba3b2124cf11a31a00aa00b93356c11eae6a2a66d011889d00aa00bbb76a'
+                                                    '403222bb2be7d011a9b400aa00c0993e779e04f56148d211a40700a0c90629a8')
+                struct.pack_into('<I',importer,fixtures.O+28,0x10300000)
+                (store/'exe'/'dx2dlike.dll').write_bytes(importer)
+                # The authored DirectDraw stand-in: the exports image, export renamed, based 0x70020000.
+                authored=bytearray(ddraw);struct.pack_into('<I',authored,fixtures.O+28,0x70020000)
+                (store/'authored-ddraw.dll').write_bytes(authored)
                 expected=('exe','current','system','windows','path')[chosen]+'\\ordinary.dll'
-                self.assertIn('PASS search-order-builtin',self.command(self.units,'search',store,expected))
+                result=self.command(self.units,'search',store,expected)
+                self.assertIn('PASS search-order-builtin',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d alias',result)
+                self.assertIn('PASS fx-d3dinteg ddraw-wined3d(hw.dll)',result)
+                self.assertIn('PASS fx-hlplay-gl ddraw-wined3d(hw.dll) delay load',result)
+                if chosen==0:self.ddraw_binding(store,raw)
+
+    def ddraw_binding(self,store,raw):
+        # fx-wormsdd: no load-time Direct3D classification (fx-d3dsav rounds 1-3 had one): every
+        # ddraw.dll import binds the authored DirectDraw; explicit ddraw-wined3d entries decide.
+        # Two import descriptors at 0x2700: ddraw.dll!DirectDrawCreate (the original one at 0x2000),
+        # then SECOND!SYMBOL, so the IID-holding DLL maps after the ddraw.dll descriptor binds.
+        def exe(second,symbol):
+            image=bytearray(fixtures.synthetic({'id':'d3dexe','features':['import-name'],'dll':'ddraw.dll',
+                                                'symbol':'DirectDrawCreate'}))
+            at=lambda r:r-0x2000+0x400
+            image[at(0x2700):at(0x2714)]=image[at(0x2000):at(0x2014)]
+            struct.pack_into('<IIIII',image,at(0x2714),0x2780,0,0,0x27c0,0x2790)
+            struct.pack_into('<II',image,at(0x2780),0x27a0,0);struct.pack_into('<II',image,at(0x2790),0x27a0,0)
+            raw_symbol=b'\0\0'+symbol.encode()+b'\0';image[at(0x27a0):at(0x27a0)+len(raw_symbol)]=raw_symbol
+            raw_name=second.encode()+b'\0';image[at(0x27c0):at(0x27c0)+len(raw_name)]=raw_name
+            struct.pack_into('<II',image,fixtures.O+104,0x2700,60)
+            return image
+        def library(base,iid=None,export=None):
+            image=bytearray(raw);struct.pack_into('<I',image,fixtures.O+28,base)
+            if iid:self.assertEqual(image[0x300:0x310],bytes(16));image[0x300:0x310]=bytes.fromhex(iid)
+            if export:name=0x2290-0x2000+0x400;image[name:name+len(export)+1]=export.encode()+b'\0'
+            return image
+        (store/'exe'/'d3dexe.exe').write_bytes(exe('d3dlib.dll','FixtureValue'))
+        # fx-d3dsav round 3: the import address table in a read-only section, as lld-link and MSVC
+        # place it (.rdata); since fx-wormsdd its ddraw.dll slot binds with the others, before protection.
+        readonly=exe('d3dlib.dll','FixtureValue');struct.pack_into('<I',readonly,fixtures.TABLE+40+36,0x40000040)
+        (store/'exe'/'d3dro.exe').write_bytes(readonly)
+        (store/'exe'/'ddexe.exe').write_bytes(exe('plain.dll','FixtureValue'))
+        (store/'exe'/'d3d8exe.exe').write_bytes(exe('d3d8.dll','Direct3DCreate8'))
+        (store/'exe'/'d3dlib.dll').write_bytes(library(0x10000000,'779e04f56148d211a40700a0c90629a8'))
+        (store/'exe'/'plain.dll').write_bytes(library(0x10100000))
+        (store/'exe'/'d3d8.dll').write_bytes(library(0x10200000,export='Direct3DCreate8'))
+        self.assertIn('PASS fx-wormsdd no load-time Direct3D classification',
+                      self.command(self.units,'ddraw-binding',store))
+
+    def test_section_without_file_data_is_zero_filled(self):
+        """fx-inst-engines round 3: PointerToRawData 0 means no file data (Wine 10.0 map_image_into_view); the
+        shared PE mechanism copied SizeOfRawData bytes from offset 0 (the MZ header) into a DLL's .bss."""
+        out = ROOT / 'build/host/win32/loader'
+        out.mkdir(parents=True, exist_ok=True)
+        program = out / 'pe-bss'
+        subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                        '-fno-sanitize-recover=all', str(ROOT / 'tests/host/win32/pe_bss_test.c'),
+                        str(ROOT / 'sdk/pe/pe.c'), '-o', str(program)], check=True)
+        result = subprocess.run([str(program)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-inst-engines PE section without file data (PointerToRawData 0) zero-filled', result.stdout)
+        # the kernel's image seeding follows the same rule
+        self.assertIn('im->section[i].offset ? im->section[i].raw : 0',
+                      (ROOT / 'src/kernel/proc/win32/sections.c').read_text())
+
+    def test_failed_load_keeps_a_bound_builtin_loadable(self):
+        """fx-inst-engines: CONSUMER imports a name KNOWN (a builtin) lacks; the failed load must not forget the
+        builtin whose view the production services keep mapped. Before, the next LoadLibrary("known.dll") was
+        refused with relocation-base-collision (Ghost Installer's tools after FileMan.dll's missing IMAGEHLP)."""
+        specs={s['id']:s for s in fixtures.manifests()}
+        known=bytearray(fixtures.synthetic(specs['exports']));struct.pack_into('<I',known,fixtures.O+28,0x70010000)
+        consumer=bytearray(fixtures.synthetic(specs['missing-export']))
+        at=consumer.find(b'provider.dll\0')
+        self.assertGreater(at,0)
+        consumer[at:at+13]=b'known.dll\0\0\0\0'
+        store=self.out/'builtin-rollback';store.mkdir(exist_ok=True)
+        (store/'known.dll').write_bytes(known);(store/'consumer.exe').write_bytes(consumer)
+        self.assertIn('PASS builtin-rollback-retained',self.command(self.units,'builtin-rollback',store))
 
     def test_altered_search_uses_top_dll_folder_and_restores_normal_order(self):
         import shutil
@@ -120,9 +240,21 @@ class LoaderTests(unittest.TestCase):
         shutil.copyfile(self.images/'consumer.exe',store/'other/consumer.exe')
         self.assertIn('PASS alternate import folder',self.command(self.units,'altered-search',store))
 
+    def test_fx_wormsauto_program_dll_based_in_system_region(self):
+        """A relocatable program DLL whose preferred base is in the builtin
+        system region is relocated; one without relocations is refused."""
+        import shutil
+        store=self.out/'reserved-base';store.mkdir(exist_ok=True)
+        shutil.copyfile(self.images/'provider.dll',store/'provider.dll')
+        for source,target in (('consumer-dll.dll','highbase.dll'),('no-reloc-dll.dll','highfixed.dll')):
+            raw=bytearray((self.images/source).read_bytes())
+            pe=struct.unpack_from('<I',raw,60)[0];struct.pack_into('<I',raw,pe+52,0x76ac0000)
+            (store/target).write_bytes(raw)
+        self.assertIn('PASS reserved-base',self.command(self.units,'reserved-base',store))
+
     def test_real_i386_runtime_models(self):
         if not self.i386_available: self.skipTest(self.i386_reason)
-        for mode in ('heap','critical','strings','seh','loader','relocations','resources','ciuki-stub'):
+        for mode in ('heap','critical','strings','seh','loader','relocations','resources','ciuki-stub','process-exit'):
             with self.subTest(mode=mode): self.assertIn('PASS ',self.command(self.i386_units,mode,self.images))
         self.assertIn('PASS cyclic-imports-forwarders',self.command(self.i386_units,'graphs',self.graphs))
 

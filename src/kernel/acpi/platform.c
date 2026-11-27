@@ -13,6 +13,13 @@
 #include <ciuki/power_source.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/bootstat.h>
+#include <ciuki/arch.h>
+#include <ciuki/clock.h>
+#include <ciuki/power_sleep.h>
+#include <ciuki/storage.h>
+#include <ciuki/display.h>
+#include <ciuki/kpages.h>
+#include <ciuki/input.h>
 #pragma weak bootstat_begin
 #pragma weak bootstat_end
 extern void audio_ec_attach(void);
@@ -206,12 +213,42 @@ static void finish(bool safe)
  * worker only through power_source_soft_off, after the call-73 latch. */
 static int acpi_soft_off(void *ctx) { (void)ctx; return acpi_power_off_owned(); }
 static bool acpi_can_off(void *ctx) { (void)ctx; return acpi_power_can_off(); }
+static bool acpi_can_standby(void *ctx) { (void)ctx; return acpi_power_can_standby(); }
+static bool acpi_can_hibernate(void *ctx) { (void)ctx; return acpi_power_can_hibernate(); }
+static int acpi_sleep(bool hibernate)
+{
+    uint64_t end=deadline_after_ms(60000);
+    int e;
+    while ((e=storage_sync_bounded(end))==-EAGAIN && !deadline_passed(end)) task_sleep_ms(1);
+    if (e) return e==-EAGAIN ? -ETIMEDOUT : e;
+    e=power_devices_display_prepare();if(e)return e;
+    e=display_power_suspend();if(e){power_devices_display_finish();return e;}
+    e=input_power_suspend();if(e){int r=display_power_resume();if(r)power_devices_resume_failed();power_devices_display_finish();return r ? r : e;}
+    e=power_devices_suspend();
+    if (e) {int input=input_power_resume(),video=display_power_resume();
+        if(input || video)power_devices_resume_failed();power_devices_display_finish();return input ? input : video ? video : e;}
+    bool deep=hibernate || acpi_power_standby_deep();
+    e=hibernate ? acpi_power_hibernate_owned() : acpi_power_standby_owned();
+    if(deep)ata_power_context_lost();
+    pic_pit_resume();
+    (void)file_clock_resync();
+    int resumed=power_devices_resume();
+    int input=input_power_resume();if(!resumed)resumed=input;
+    int video=display_power_resume();if(!resumed)resumed=video;
+    if(resumed)power_devices_resume_failed();
+    power_devices_display_finish();
+    if (!e && !resumed) power_source_event(POWER_SOURCE_ACPI,11,0);
+    return resumed ? resumed : e;
+}
+static int acpi_standby(void *ctx) { (void)ctx;return acpi_sleep(false); }
+static int acpi_hibernate(void *ctx) { (void)ctx;return acpi_sleep(true); }
 /* fx-18: a healthy APM connection yields to ACPI ownership (EAGAIN until
  * the APM worker disconnected and released); bounded at 3 s. */
 static int provider_reserve(void)
 {
     /* The forced Off is the same S5 write: ACPI consults no orderly proof of ours. */
-    const struct power_source_ops ops = {.soft_off = acpi_soft_off, .soft_off_forced = acpi_soft_off, .can_off = acpi_can_off};
+    const struct power_source_ops ops = {.soft_off = acpi_soft_off, .soft_off_forced = acpi_soft_off, .can_off = acpi_can_off,
+        .can_standby=acpi_can_standby,.standby=acpi_standby,.can_hibernate=acpi_can_hibernate,.hibernate=acpi_hibernate};
     uint64_t end = deadline_after_ms(3000);
     int e;
     while ((e = power_source_reserve(POWER_SOURCE_ACPI, &ops)) == -EAGAIN && !deadline_passed(end)) task_sleep_ms(10);
@@ -222,9 +259,31 @@ static int provider_activate(void) { return power_source_activate(POWER_SOURCE_A
 static void provider_retire(bool uncertain) { power_source_release(POWER_SOURCE_ACPI, uncertain, uncertain ? -EIO : 0); }
 static void provider_publish(const struct ciuki_power_status *p) { power_source_publish_record(POWER_SOURCE_ACPI, p); }
 static void provider_sleep_request(void) { power_source_event(POWER_SOURCE_ACPI, 1, 0); }
+static uint8_t *wake_facs;
+static uint8_t saved_vector[4],saved_xvector[8],saved_ospm[4];
+static int wake_prepare(uint32_t phys)
+{
+    if(wake_facs || !phys || !acpi_firmware_extent(g_boot.e820,g_boot.e820_count,phys,64,false)) return -ENOTSUP;
+    for(uint64_t p=PAGE_ALIGN_DOWN(phys);p<(uint64_t)phys+64;p+=PAGE_SIZE)
+        if(!pmm_is_reserved((uint32_t)p)) return -EPERM;
+    uint32_t vector=acpi_arch_wake_prepare(); if(!vector) return -ENOMEM;
+    wake_facs=vmm_map_mmio(phys,64,false); if(!wake_facs) return -ENOMEM;
+    if(memcmp(wake_facs,"FACS",4)) { vmm_revoke_mmio(wake_facs,64);wake_facs=NULL;return -EINVAL; }
+    memcpy(saved_vector,wake_facs+12,4);memcpy(saved_xvector,wake_facs+24,8);memcpy(saved_ospm,wake_facs+36,4);
+    memcpy(wake_facs+12,&vector,4);memset(wake_facs+24,0,8);
+    uint32_t flags;memcpy(&flags,wake_facs+36,4);flags&=~1u;memcpy(wake_facs+36,&flags,4);
+    return 0;
+}
+static void wake_finish(void)
+{
+    if(!wake_facs)return;
+    memcpy(wake_facs+12,saved_vector,4);memcpy(wake_facs+24,saved_xvector,8);memcpy(wake_facs+36,saved_ospm,4);
+    vmm_revoke_mmio(wake_facs,64);wake_facs=NULL;
+}
 const struct fw_ops fw_kernel_ops = {allocate, release, charge, map, unmap, clock100ns, pause_ms, udelay, thread, lock, unlock, access,
     write_access, claim_port, sci, unsci, finish, provider_reserve, provider_activate, provider_retire, provider_publish,
-    run_clock100ns, provider_sleep_request};
+    run_clock100ns, provider_sleep_request,wake_prepare,wake_finish,acpi_arch_sleep_enter};
+void *fw_inventory_storage(size_t bytes) { return kpages_alloc(bytes); }
 static void com_pnp_thread(void *unused)
 {
     (void)unused;

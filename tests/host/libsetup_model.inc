@@ -137,7 +137,7 @@ static void path_of(char *out, size_t cap, char letter, const char *rel)
 static int b_open(void *ctx, unsigned disk, bool write)
 {
     (void)ctx; (void)write;
-    int e = storage_disk_open(H.s, disk);
+    int e = storage_disk_open(H.s, disk, &H.caller);
     return e ? e : (int)disk;
 }
 static void b_close(void *ctx, int handle) { (void)ctx; (void)handle; }

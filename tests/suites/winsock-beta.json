@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "image": "full",
+  "acceptance": true,
+  "cases": [
+    {
+      "id": "winsock-beta",
+      "kind": "acceptance",
+      "probe": "acceptance",
+      "profile": "qemu-t23",
+      "timeout": 600,
+      "item": 18,
+      "title": "Authored Winsock beta completeness",
+      "winsock_probe": true,
+      "expected": {
+        "evidence_kind": "acceptance"
+      },
+      "devices": {
+        "network": "i82559er"
+      },
+      "forbid": [
+        "^\\[user \\d+\\] FAIL ",
+        "^\\[win32\\] (?:crash|refused) ",
+        "^\\[win32\\] exit pid=\\d+ code=(?!00000000 )",
+        "^\\[win32\\] exit .* reason=(?!normal )"
+      ],
+      "steps": [
+        {
+          "template": "boot",
+          "prefix": "b1",
+          "check": "boot",
+          "settle": 2
+        },
+        {
+          "name": "launch",
+          "check": "winsock",
+          "actions": [
+            {
+              "keys": "meta_l+r",
+              "pause": 1
+            }
+          ]
+        },
+        {
+          "name": "command",
+          "check": "winsock",
+          "actions": [
+            {
+              "text": "C:\\TESTS\\LAN\\lan2-winsock.exe --ciuki-serial"
+            },
+            {
+              "keys": "ret"
+            }
+          ]
+        },
+        {
+          "name": "start",
+          "check": "winsock",
+          "timeout": 120,
+          "wait": "^\\[win32\\] start pid=(?P<ws_pid>[1-9]\\d*) exe=C:\\\\TESTS\\\\LAN\\\\lan2-winsock\\.exe pe="
+        },
+        {
+          "name": "pass",
+          "check": "winsock",
+          "timeout": 120,
+          "wait": "^\\[user \\d+\\] PASS WINSOCK beta completeness$"
+        },
+        {
+          "name": "exit",
+          "check": "winsock",
+          "timeout": 30,
+          "wait": "^\\[win32\\] exit pid=<<ws_pid>> code=00000000 reason=normal "
+        }
+      ]
+    }
+  ]
+}

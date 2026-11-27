@@ -16,15 +16,19 @@ int fsync(int);
 #include <string.h>
 #include <strings.h>
 #include "../../third_party/stb/stb_image.h"
+#include "../../third_party/stb/stb_image_write.h"
+#include "viewer_tiff.inc"
 
 static const char *extension(const char *name)
 {
+    const char *base = strrchr(name, '/');
+    name = base ? base + 1 : name;
     const char *dot = strrchr(name, '.');
     return dot && dot != name ? dot + 1 : "";
 }
 int viewer_is_image_name(const char *name)
 {
-    static const char *const known[] = { "png", "jpg", "jpeg", "jpe", "bmp", "gif", "xrgb" };
+    static const char *const known[] = { "png", "jpg", "jpeg", "jpe", "bmp", "gif", "xrgb", "tif", "tiff" };
     const char *e = extension(name);
     for (unsigned i = 0; i < sizeof(known) / sizeof(*known); i++) if (!strcasecmp(e, known[i])) return 1;
     return 0;
@@ -35,6 +39,7 @@ int viewer_decode(const uint8_t *data, size_t size, const char *name, struct vie
 {
     memset(out, 0, sizeof(*out));
     if (!data || !size) return -EINVAL;
+    if(size>=4 && ((!memcmp(data,"II\x2a\0",4)) || (!memcmp(data,"MM\0\x2a",4))))return viewer_tiff_page(data,size,0,out);
     if (!strcasecmp(extension(name), "xrgb")) {
         /* Raw XRGB8888 (B,G,R,0) squares: the portrait and cached wallpapers. */
         size_t pixels = size / 4, side = 0;
@@ -93,41 +98,141 @@ int viewer_rotate(struct viewer_image *im, int quarter_turns)
 
 static void bmp32(uint8_t *p, uint32_t n)
 { for (unsigned i = 0; i < 4; i++) p[i] = (uint8_t)(n >> (8 * i)); }
-int viewer_save_bmp(const struct viewer_image *im, const char *path)
+int viewer_export_matches(const char *path, enum viewer_export_format format)
 {
+    if (!path) return 0;
+    const char *e = extension(path);
+    return format == VIEWER_BMP ? !strcasecmp(e, "bmp") :
+           format == VIEWER_PNG ? !strcasecmp(e, "png") :
+           format == VIEWER_JPEG ? (!strcasecmp(e, "jpg") || !strcasecmp(e, "jpeg") || !strcasecmp(e, "jpe")) :
+           format == VIEWER_TIFF && (!strcasecmp(e,"tif") || !strcasecmp(e,"tiff"));
+}
+struct export_writer { FILE *file; size_t bytes; int error; };
+static void export_bytes(void *ctx, void *data, int n)
+{
+    struct export_writer *w = ctx;
+    if (w->error) return;
+    if (n < 0 || (size_t)n > VIEWER_MAX_FILE - w->bytes) { w->error = -EFBIG; return; }
+    errno = 0;
+    if (fwrite(data, 1, (size_t)n, w->file) != (size_t)n) w->error = errno ? -errno : -EIO;
+    else w->bytes += (size_t)n;
+}
+int viewer_export_pages(const char *path,unsigned pages,int (*page)(void *,unsigned,struct viewer_image *),void *ctx)
+{ return viewer_export_pages_wang(path,pages,page,NULL,ctx); }
+/* Baseline RGB pages, one strip each, IFD then BitsPerSample then pixels;
+ * fx-bc-ax9: an optional tag 32932 (BYTE) after the pixels carries the
+ * page's Wang annotations, as Imaging keeps them editable in TIFF files. */
+int viewer_export_pages_wang(const char *path,unsigned pages,int (*page)(void *,unsigned,struct viewer_image *),
+                             int (*notes)(void *,unsigned,uint8_t **,size_t *),void *ctx)
+{
+    if(!path || !viewer_export_matches(path,VIEWER_TIFF) || !pages || pages>256 || !page || strlen(path)+12>=VIEWER_PATH)return -EINVAL;
+    char temp[VIEWER_PATH];snprintf(temp,sizeof(temp),"%s.XXXXXX",path);int fd=mkstemp(temp);if(fd<0)return -errno;
+    FILE *f=fdopen(fd,"wb");if(!f) { int e=-errno;close(fd);remove(temp);return e; }
+    struct export_writer wr={.file=f};uint8_t header[8]={'I','I',42,0,8,0,0,0};export_bytes(&wr,header,8);int e=wr.error;
+    for(unsigned i=0;!e && i<pages;i++) {
+        struct viewer_image im={0};uint8_t *blob=NULL;size_t blob_size=0;e=page(ctx,i,&im);
+        if(!e && notes)e=notes(ctx,i,&blob,&blob_size);
+        if(!e && blob_size>VIEWER_MAX_FILE)e=-EFBIG;
+        uint64_t size=(uint64_t)(unsigned)im.width*(unsigned)im.height*3;
+        unsigned entries=blob_size ? 11 : 10,ifd_bytes=2+12*entries+4+6;
+        uint64_t total=ifd_bytes+size+(size&1)+(blob_size>4 ? blob_size+(blob_size&1) : 0);
+        if(!e && (!im.pixels || im.width<=0 || im.height<=0 || im.width>VIEWER_MAX_SIDE || im.height>VIEWER_MAX_SIDE || size>VIEWER_MAX_FILE || wr.bytes+total>VIEWER_MAX_FILE))e=-EFBIG;
+        if(!e) {
+            uint32_t start=(uint32_t)wr.bytes,bps=start+ifd_bytes-6,pixels=start+ifd_bytes,annotations=pixels+(uint32_t)size+(uint32_t)(size&1);
+            uint32_t values[]={ (uint32_t)im.width,(uint32_t)im.height,bps,1,2,pixels,3,(uint32_t)im.height,(uint32_t)size,1,annotations };
+            const unsigned ids[]={256,257,258,259,262,273,277,278,279,284,VIEWER_WANG_TAG},types[]={4,4,3,3,3,4,3,4,4,3,1};
+            uint8_t ifd[2+12*11+4+6]={0};ifd[0]=(uint8_t)entries;
+            for(unsigned t=0;t<entries;t++) {
+                uint8_t *p=ifd+2+t*12;p[0]=(uint8_t)ids[t];p[1]=(uint8_t)(ids[t]>>8);p[2]=(uint8_t)types[t];
+                bmp32(p+4,t==2 ? 3 : t==10 ? (uint32_t)blob_size : 1);
+                if(t==10 && blob_size<=4)memcpy(p+8,blob,blob_size);else bmp32(p+8,values[t]);
+            }
+            bmp32(ifd+2+12*entries,i+1<pages ? start+(uint32_t)total : 0);
+            ifd[ifd_bytes-6]=ifd[ifd_bytes-4]=ifd[ifd_bytes-2]=8;export_bytes(&wr,ifd,ifd_bytes);
+            uint8_t *row=malloc((size_t)im.width*3);if(!row)e=-ENOMEM;
+            for(int y=0;!e && !wr.error && y<im.height;y++) {
+                for(int x=0;x<im.width;x++) { uint32_t c=im.pixels[(size_t)y*im.width+x];row[3*x]=(uint8_t)(c>>16);row[3*x+1]=(uint8_t)(c>>8);row[3*x+2]=(uint8_t)c; }
+                export_bytes(&wr,row,im.width*3);
+            }
+            free(row);uint8_t zero=0;if(size&1)export_bytes(&wr,&zero,1);
+            if(blob_size>4)export_bytes(&wr,blob,(int)blob_size);
+            if(blob_size>4 && (blob_size&1))export_bytes(&wr,&zero,1);
+        }
+        free(blob);viewer_free(&im);if(!e)e=wr.error;
+    }
+    if(!e && (fflush(f) || fsync(fileno(f))))e=-(errno ? errno : EIO);
+    if(fclose(f) && !e)e=-(errno ? errno : EIO);
+    if(!e)e=acc_publish_file(temp,path);else remove(temp);
+    return e;
+}
+static int export_bmp(const struct viewer_image *im, struct export_writer *wr)
+{
+    size_t stride = ((size_t)im->width * 3 + 3) & ~(size_t)3;
+    uint8_t header[54] = {'B', 'M'}, *row = calloc(1, stride);
+    if (!row) return -ENOMEM;
+    bmp32(header + 2, (uint32_t)(54 + stride * im->height)); bmp32(header + 10, 54);
+    bmp32(header + 14, 40); bmp32(header + 18, (uint32_t)im->width); bmp32(header + 22, (uint32_t)im->height);
+    header[26] = 1; header[28] = 24; bmp32(header + 34, (uint32_t)(stride * im->height));
+    export_bytes(wr, header, sizeof(header));
+    for (int y = im->height - 1; !wr->error && y >= 0; y--) {
+        for (int x = 0; x < im->width; x++) {
+            uint32_t rgb = im->pixels[(size_t)y * im->width + x];
+            row[3 * x] = (uint8_t)rgb; row[3 * x + 1] = (uint8_t)(rgb >> 8); row[3 * x + 2] = (uint8_t)(rgb >> 16);
+        }
+        export_bytes(wr, row, (int)stride);
+    }
+    free(row);
+    return wr->error;
+}
+static int export_one(void *ctx,unsigned index,struct viewer_image *out)
+{
+    (void)index;const struct viewer_image *im=ctx;
+    if(!im || !im->pixels || im->width<=0 || im->height<=0 || (uint64_t)(unsigned)im->width*(unsigned)im->height>VIEWER_MAX_PIXELS)return -EINVAL;
+    *out=*im;size_t n=(size_t)im->width*im->height*4;out->pixels=malloc(n);if(!out->pixels)return -ENOMEM;memcpy(out->pixels,im->pixels,n);return 0;
+}
+int viewer_export(const struct viewer_image *im, const char *path, enum viewer_export_format format, int quality)
+{
+    if(format==VIEWER_TIFF)return viewer_export_pages(path,1,export_one,(void *)im);
     if (!im || !im->pixels || !path || !*path || im->width <= 0 || im->height <= 0 ||
         im->width > VIEWER_MAX_SIDE || im->height > VIEWER_MAX_SIDE ||
         (uint64_t)im->width * im->height > VIEWER_MAX_PIXELS) return -EINVAL;
+    if (!viewer_export_matches(path, format) || (format == VIEWER_JPEG && (quality < 1 || quality > 100))) return -EINVAL;
     size_t output_stride = ((size_t)im->width * 3 + 3) & ~(size_t)3;
-    if (54 + output_stride * (size_t)im->height > VIEWER_MAX_FILE) return -EFBIG;
+    if (format == VIEWER_BMP && 54 + output_stride * (size_t)im->height > VIEWER_MAX_FILE) return -EFBIG;
     if (strlen(path) + 12 >= VIEWER_PATH) return -ENAMETOOLONG;
     char temp[VIEWER_PATH]; snprintf(temp, sizeof(temp), "%s.XXXXXX", path);
     int fd = mkstemp(temp);
     if (fd < 0) return -errno;
     FILE *f = fdopen(fd, "wb");
     if (!f) { int e = errno; close(fd); remove(temp); return -e; }
-    size_t stride = ((size_t)im->width * 3 + 3) & ~(size_t)3;
-    uint8_t header[54] = {'B', 'M'}, *row = calloc(1, stride);
-    bmp32(header + 2, (uint32_t)(54 + stride * im->height)); bmp32(header + 10, 54);
-    bmp32(header + 14, 40); bmp32(header + 18, (uint32_t)im->width); bmp32(header + 22, (uint32_t)im->height);
-    header[26] = 1; header[28] = 24; bmp32(header + 34, (uint32_t)(stride * im->height));
-    int e = row ? 0 : -ENOMEM;
-    if (!e && fwrite(header, 1, sizeof(header), f) != sizeof(header)) e = -EIO;
-    for (int y = im->height - 1; !e && y >= 0; y--) {
-        for (int x = 0; x < im->width; x++) {
-            uint32_t rgb = im->pixels[(size_t)y * im->width + x];
-            row[3 * x] = (uint8_t)rgb; row[3 * x + 1] = (uint8_t)(rgb >> 8); row[3 * x + 2] = (uint8_t)(rgb >> 16);
+    struct export_writer wr = { .file = f };
+    int e = 0;
+    if (format == VIEWER_BMP) e = export_bmp(im, &wr);
+    else {
+        size_t count = (size_t)im->width * im->height;
+        uint8_t *rgb = malloc(count * 3);
+        if (!rgb) e = -ENOMEM;
+        else {
+            for (size_t i = 0; i < count; i++) {
+                rgb[3 * i] = (uint8_t)(im->pixels[i] >> 16);
+                rgb[3 * i + 1] = (uint8_t)(im->pixels[i] >> 8);
+                rgb[3 * i + 2] = (uint8_t)im->pixels[i];
+            }
+            int ok = format == VIEWER_PNG ? stbi_write_png_to_func(export_bytes, &wr, im->width, im->height, 3, rgb, im->width * 3) :
+                     stbi_write_jpg_to_func(export_bytes, &wr, im->width, im->height, 3, rgb, quality);
+            e = wr.error ? wr.error : ok ? 0 : -ENOMEM;
+            free(rgb);
         }
-        if (fwrite(row, 1, stride, f) != stride) e = -EIO;
     }
-    free(row);
     if (fflush(f) && !e) e = -EIO;
     if (!e && fsync(fd)) e = -errno;
     if (fclose(f) && !e) e = -EIO;
-    if (!e && rename(temp, path)) e = -errno;
+    if (!e) e = acc_publish_file(temp, path);
     if (e) remove(temp);
     return e;
 }
+int viewer_save_bmp(const struct viewer_image *im, const char *path)
+{ return viewer_export(im, path, VIEWER_BMP, 90); }
 
 static const int steps[] = { 10, 25, 33, 50, 67, 100, 150, 200, 300, 400, 800 };
 #define STEPS (int)(sizeof(steps) / sizeof(*steps))

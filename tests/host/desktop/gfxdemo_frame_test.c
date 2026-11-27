@@ -24,7 +24,11 @@ static int output(int display,int surface,const struct ciuki_rect *r)
 {
     (void)display;(void)surface;upload_count++;
     test_now+=upload_cost;
-    if (fail_upload) return -1;
+    /* fx-gldemo2 merge: -1 with errno, as ciuki_present (the kernel's
+     * refusal while another presenter owns the display). Without it the
+     * refusal read a stale errno before fx-picfreeze round 3 cleared errno
+     * per frame, and EIO (a hard error, an output check) after. */
+    if (fail_upload) { errno=EBUSY; return -1; }
     for (unsigned y=0;y<r->height;y++) memcpy(scanout+(r->dst_y+y)*1024+r->dst_x,
         d->pixels+(r->src_y+y)*1024+r->src_x,r->width*4);
     return 0;
@@ -167,6 +171,7 @@ static void full_screen(struct runtime *r,int client)
     for (unsigned k=0;k<3;k++) {
         test_now+=GFX_FRAME_NS;demo_idle(r);drain(client);
         assert(host_frames==k+1 && r->app.total_frames==frames+k+1 && host_pixel);
+        assert(r->app.backend==CIUKI_GL_BACKEND_AUTO && r->app.gl.policy==CIUKI_GL_BACKEND_AUTO);
     }
     assert(r->serial==sent); /* no windowed frame under the lease */
     /* Focus loss (Alt+Tab) revokes; refocus reactivates and the demo
@@ -193,6 +198,7 @@ static void full_screen(struct runtime *r,int client)
         test_now=d->next_frame_ns;assert(!desk_redraw(d));drain(client);
     }
     assert(r->serial!=sent && host_frames==4);
+    assert(r->app.gl.policy==CIUKI_GL_BACKEND_SOFTWARE);
     /* A refused request leaves the demo windowed with the error shown. */
     d->focus=-1;du_post(&r->ui,DU_EV_ACTIVATE,GFX_FULLSCREEN,0);
     assert(du_window_turn(&r->window,test_now)>0);drain(client);

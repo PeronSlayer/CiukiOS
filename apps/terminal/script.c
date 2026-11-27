@@ -2,15 +2,18 @@
  * Terminal scripting (G27, AX-17): %VARIABLES%, pipes and redirection
  * (cmd | cmd, > file, >> file, < file), batch files (.BAT/.CMD with the
  * Windows 98 COMMAND.COM control commands) and the commands the prompt was
- * missing: SET, ATTRIB, LABEL, VOL, CHKDSK, FIND, SORT, MORE, IPCONFIG.
+ * missing: SET, ATTRIB, LABEL, VOL, FIND, SORT, MORE, IPCONFIG (fx-sshdisk: CHKDSK
+ * moved to diskcmds.c, on the ScanDisk engine).
  * Windows 98 reference: the MS-DOS 7 command interpreter (batch syntax,
  * ERRORLEVEL, FOR %v IN (set) DO, standard stream redirection). */
 #include "terminal.h"
+#include "l10n.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#pragma weak term_disk_serial /* fx-sshdisk: diskcmds.c */
 
 #define LINE_MAX_EXPANDED (DU_TEXT_MAX * 2)
 #define STEP_LIMIT 100000u
@@ -208,7 +211,7 @@ static int run_pipeline(struct terminal *t, const char *line)
     int simple = n == 1;
     for (int i = 0; i < n && !r; i++) { st[i].text = stages[i]; r = redirections(stages[i], &st[i]); simple = simple && !st[i].has_in && !st[i].has_out; }
     char *carry = NULL; size_t carry_length = 0;
-    if (r) term_write(t, "Syntax error in the redirection.\n");
+    if (r) term_write(t, _("Syntax error in the redirection.\n"));
     else if (simple) r = run_command(t, st[0].text);
     for (int i = 0; !simple && i < n && !r; i++) {
         char *input = NULL; size_t input_length = 0; int last = i == n - 1;
@@ -216,10 +219,12 @@ static int run_pipeline(struct terminal *t, const char *line)
             char path[FM_PATH];
             r = term_path(t, st[i].in, path);
             if (!r) r = read_file(t, path, &input, &input_length);
-            if (r) { term_printf(t, "%s: %s (error %d)\n", st[i].in, strerror(-r), -r); break; }
+            if (r) { term_printf(t, _("%s: %s (error %d)\n"), st[i].in, term_strerror(-r), -r); break; }
         } else if (i > 0) { input = carry; input_length = carry_length; carry = NULL; }
-        const char *saved_in = t->in_data; size_t saved_length = t->in_length;
-        t->in_data = input; t->in_length = input_length;
+        const char *saved_in = t->in_data; size_t saved_length = t->in_length; int saved_finite=t->in_finite;
+        int inherit=i==0 && !st[i].has_in;
+        t->in_data = inherit ? saved_in : input; t->in_length = inherit ? saved_length : input_length;
+        t->in_finite = saved_finite || st[i].has_in || i>0;
         int capturing = !last || st[i].has_out;
         char *saved = t->capture; size_t saved_size = t->captured; int saved_error = t->capture_error, error;
         char *out = NULL;
@@ -234,7 +239,7 @@ static int run_pipeline(struct terminal *t, const char *line)
         } else error = 0;
         size_t produced = t->captured;
         if (capturing) { t->capture = saved; t->captured = saved_size; t->capture_error = saved_error; }   /* a last stage writes straight into the outer output */
-        t->in_data = saved_in; t->in_length = saved_length;
+        t->in_data = saved_in; t->in_length = saved_length; t->in_finite=saved_finite;
         free(input);
         if (capturing && out) {
             if (error && !r) r = error;
@@ -242,10 +247,11 @@ static int run_pipeline(struct terminal *t, const char *line)
                 char path[FM_PATH]; int w = term_path(t, st[i].out, path);
                 if (!w && !path[0]) w = -EINVAL;
                 if (!w) w = write_file(t, path, out, produced, st[i].append);
-                if (w) { term_printf(t, "%s: %s (error %d)\n", st[i].out, strerror(-w), -w); if (!r) r = w; }
+                if (w) { term_printf(t, _("%s: %s (error %d)\n"), st[i].out, term_strerror(-w), -w); if (!r) r = w; }
                 free(out);
             } else { carry = out; carry_length = produced; }
         }
+        if (t->interrupted || t->quit) { r=-EINTR; break; }
         if (r && !last) r = 0;   /* DOS keeps the pipeline going: what a failing stage printed is the next one's data */
     }
     free(carry); free(st); free(copy);
@@ -384,6 +390,12 @@ static int exec_line(struct terminal *t, unsigned *pc, char *line)
     struct batch *b = t->batch;
     char *s = skip(line);
     if (!*s) return 0;
+    {   /* fx-sshcmd: "IF /?", "FOR /?", "GOTO /?" ... print their help before the control parsing sees them */
+        char word[16]; size_t k = 0;
+        while (s[k] && s[k] != ' ' && s[k] != '\t' && k + 1 < sizeof(word)) { word[k] = s[k]; k++; }
+        word[k] = 0;
+        if (!strcmp(skip(s + k), "/?") && term_usage(t, word)) return 0;
+    }
     if (word_is(s, "REM") || !strncmp(s, "::", 2)) return 0;
     if (word_is(s, "ECHO") && strncasecmp(s, "ECHO.", 5)) {
         char *p = skip(s + 4);
@@ -391,14 +403,14 @@ static int exec_line(struct terminal *t, unsigned *pc, char *line)
         if (same(p, "ON")) { t->echo_off = 0; return 0; }
     }
     if (word_is(s, "GOTO")) {
-        if (!b) { term_write(t, "GOTO: only in a batch file.\n"); return -EINVAL; }
+        if (!b) { term_write(t, _("GOTO: only in a batch file.\n")); return -EINVAL; }
         char *p = skip(s + 4); if (*p == ':') p++;
         char label[64]; size_t n = 0;
         while (*p && *p != ' ' && *p != '\t' && n + 1 < sizeof(label)) label[n++] = *p++;
         label[n] = 0;
         if (same(label, "EOF")) { b->finished = 1; return 0; }
         int at = label_index(b, label);
-        if (at < 0) { term_printf(t, "Label not found - %s\n", label); b->finished = 1; return -ENOENT; }
+        if (at < 0) { term_printf(t, _("Label not found - %s\n"), label); b->finished = 1; return -ENOENT; }
         if (pc) *pc = (unsigned)at + 1;
         return 0;
     }
@@ -408,7 +420,7 @@ static int exec_line(struct terminal *t, unsigned *pc, char *line)
         b->args[9] = NULL;
         return 0;
     }
-    if (word_is(s, "PAUSE")) { term_write(t, "Press any key to continue . . .\n"); return 0; }   /* the batch runs to completion: no key is awaited */
+    if (word_is(s, "PAUSE")) return term_pause(t);
     if (word_is(s, "IF")) return exec_if(t, pc, s + 2);
     if (word_is(s, "FOR")) return exec_for(t, pc, s + 3);
     if (word_is(s, "CALL")) return call_batch(t, s + 4);
@@ -424,7 +436,7 @@ static int batch_name(const char *name) { size_t n = strlen(name); return n > 4 
 
 int term_batch(struct terminal *t, const char *path, int argc, char **argv)
 {
-    if (t->batch_depth >= TERM_BATCH_DEPTH) { term_write(t, "Batch files are nested too deeply.\n"); return -EIO; }
+    if (t->batch_depth >= TERM_BATCH_DEPTH) { term_write(t, _("Batch files are nested too deeply.\n")); return -EIO; }
     char *data; size_t length; int r = read_file(t, path, &data, &length);
     if (r) return r;
     if (length > TERM_BATCH_MAX) { free(data); return -EFBIG; }
@@ -451,13 +463,13 @@ int term_batch(struct terminal *t, const char *path, int argc, char **argv)
     for (;;) {
         if (!line || pc >= b.count || b.finished) break;
         if (t->interrupted || t->quit) { r = -EINTR; break; }
-        if (++steps > STEP_LIMIT) { term_write(t, "The batch file ran too long and was stopped.\n"); r = -EIO; break; }
+        if (++steps > STEP_LIMIT) { term_write(t, _("The batch file ran too long and was stopped.\n")); r = -EIO; break; }
         if (t->host.pump && !(steps % 64)) t->host.pump(t->host.ctx);
         char *raw = skip(b.lines[pc++]);
         int quiet = 0;
         if (*raw == '@') { quiet = 1; raw = skip(raw + 1); }
         if (!*raw || *raw == ':' ) continue;
-        if (expand(t, raw, line, LINE_MAX_EXPANDED)) { term_write(t, "The line is too long.\n"); r = -E2BIG; break; }
+        if (expand(t, raw, line, LINE_MAX_EXPANDED)) { term_write(t, _("The line is too long.\n")); r = -E2BIG; break; }
         if (!quiet && !t->echo_off) {
             char cwd[FM_PATH]; if (fm_display_path(cwd, t->cwd)) snprintf(cwd, sizeof(cwd), "%s", t->cwd);
             term_printf(t, "%s>%s\n", cwd, line);
@@ -489,7 +501,7 @@ static int call_batch(struct terminal *t, char *rest)
         else { snprintf(with_ext, sizeof(with_ext), "%s.cmd", path); if (!t->host.fs.stat_path(t->host.fs.ctx, with_ext, &meta)) strcpy(path, with_ext); }
     }
     if (!r) r = t->host.fs.stat_path(t->host.fs.ctx, path, &meta);
-    if (r) term_printf(t, "%s: %s (error %d)\n", argv[0], strerror(-r), -r);
+    if (r) term_printf(t, _("%s: %s (error %d)\n"), argv[0], term_strerror(-r), -r);
     else r = term_batch(t, path, n - 1, argv + 1);   /* a nonzero status is the batch file's ERRORLEVEL, not a failure to report */
     free(copy);
     return r;
@@ -501,7 +513,7 @@ int term_execute(struct terminal *t, const char *line)
     char *expanded = malloc(LINE_MAX_EXPANDED);
     if (!expanded) return -ENOMEM;
     int r = expand(t, line, expanded, LINE_MAX_EXPANDED);
-    if (r) { term_write(t, "The command is too long after expanding variables.\n"); free(expanded); return r; }
+    if (r) { term_write(t, _("The command is too long after expanding variables.\n")); free(expanded); return r; }
     unsigned pc = 0;
     r = exec_line(t, &pc, expanded);
     free(expanded);
@@ -584,10 +596,10 @@ static int cmd_find(struct terminal *t, int n, char **a)
         if (same(a[i], "/I")) ignore = 1; else if (same(a[i], "/V")) invert = 1; else if (same(a[i], "/C")) count_only = 1;
         else if (same(a[i], "/N")) number = 1; else return -EINVAL;
     }
-    if (i >= n) { term_write(t, "FIND: the search string is missing.\n"); return -EINVAL; }
+    if (i >= n) { term_write(t, _("FIND: the search string is missing.\n")); return -EINVAL; }
     const char *needle = a[i++];
     char *text; size_t length; int owned, r = gather(t, n, a, i, &text, &length, &owned);
-    if (r == NO_INPUT) { term_write(t, "FIND: no input.\n"); return -EINVAL; }
+    if (r == NO_INPUT) { term_write(t, _("FIND: no input.\n")); return -EINVAL; }
     if (r) return r;
     unsigned count, hits = 0; char *copy; char **lines = lines_of(text, length, &count, &copy);
     if (!lines) { if (owned) free(text); return -ENOMEM; }
@@ -605,7 +617,7 @@ static int cmd_sort(struct terminal *t, int n, char **a)
     int reverse = 0, i = 1;
     for (; i < n && a[i][0] == '/'; i++) { if (same(a[i], "/R")) reverse = 1; else return -EINVAL; }
     char *text; size_t length; int owned, r = gather(t, n, a, i, &text, &length, &owned);
-    if (r == NO_INPUT) { term_write(t, "SORT: no input.\n"); return -EINVAL; }
+    if (r == NO_INPUT) { term_write(t, _("SORT: no input.\n")); return -EINVAL; }
     if (r) return r;
     unsigned count; char *copy; char **lines = lines_of(text, length, &count, &copy);
     if (!lines) { if (owned) free(text); return -ENOMEM; }
@@ -617,7 +629,7 @@ static int cmd_sort(struct terminal *t, int n, char **a)
 static int cmd_more(struct terminal *t, int n, char **a)
 {
     char *text; size_t length; int owned, r = gather(t, n, a, 1, &text, &length, &owned);
-    if (r == NO_INPUT) { term_write(t, "MORE: no input.\n"); return -EINVAL; }
+    if (r == NO_INPUT) { term_write(t, _("MORE: no input.\n")); return -EINVAL; }
     if (r) return r;
     term_write(t, text);   /* the scroll-back replaces paging */
     if (length && text[length - 1] != '\n') term_write(t, "\n");
@@ -649,7 +661,7 @@ static int cmd_attrib(struct terminal *t, int n, char **a)
         if (r) break;
         uint32_t now = meta.attributes;
         if (change) {
-            if (meta.type == FM_DIR) { term_printf(t, "%s: folders keep their attributes.\n", names[k]); continue; }
+            if (meta.type == FM_DIR) { term_printf(t, _("%s: folders keep their attributes.\n"), names[k]); continue; }
             uint32_t next = (now & ~clear) | set;
             if (next != now) r = t->host.attributes(t->host.ctx, path, next & 0x27u);
             now = next;
@@ -680,68 +692,11 @@ static int cmd_label(struct terminal *t, int n, char **a, int show_only)
     }
     int r = t->host.label_get(t->host.ctx, (unsigned)drive, label);
     if (r) return r;
-    if (label[0]) term_printf(t, " Volume in drive %c is %s\n", 'A' + drive, label);
-    else term_printf(t, " Volume in drive %c has no label\n", 'A' + drive);
-    return 0;
-}
-struct census { char **dirs; unsigned dir_count, dir_cap; uint64_t files, folders, bytes, hidden_files, hidden_bytes; int overflow; char parent[FM_PATH]; };
-static int census_entry(const char *name, const struct fm_meta *m, void *ctx)
-{
-    struct census *c = ctx;
-    if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
-    if (m->type == FM_DIR) {
-        c->folders++;
-        if (c->dir_count == c->dir_cap) {
-            unsigned cap = c->dir_cap ? c->dir_cap * 2 : 16; char **grown = realloc(c->dirs, cap * sizeof(*grown));
-            if (!grown) return -ENOMEM;
-            c->dirs = grown; c->dir_cap = cap;
-        }
-        char path[FM_PATH]; if (fm_join(path, c->parent, name)) { c->overflow = 1; return 0; }
-        char *copy = malloc(strlen(path) + 1); if (!copy) return -ENOMEM;
-        strcpy(copy, path); c->dirs[c->dir_count++] = copy;
-    } else {
-        c->files++; c->bytes += m->size;
-        if (m->attributes & 2) { c->hidden_files++; c->hidden_bytes += m->size; }
-    }
-    return 0;
-}
-static int cmd_chkdsk(struct terminal *t, int n, char **a)
-{
-    if (n > 2 || (n == 2 && a[1][0] == '/')) { if (n == 2 && a[1][0] == '/') { term_write(t, "CHKDSK checks only: /F is not available, nothing is repaired.\n"); return -EINVAL; } return -EINVAL; }
-    int drive = drive_of(t, n == 2 ? a[1] : NULL);
-    if (drive < 0) return -EINVAL;
-    char root[16]; snprintf(root, sizeof(root), drive == 2 ? "/" : "/mnt/%c", 'a' + drive);
-    struct fm_meta meta;
-    int r = t->host.fs.stat_path(t->host.fs.ctx, root, &meta);
-    if (r) return r;
-    struct census c = {0};
-    unsigned head = 0;
-    c.dirs = malloc(16 * sizeof(*c.dirs)); c.dir_cap = 16;
-    if (!c.dirs) return -ENOMEM;
-    c.dirs[0] = malloc(strlen(root) + 1);
-    if (!c.dirs[0]) { free(c.dirs); return -ENOMEM; }
-    strcpy(c.dirs[0], root); c.dir_count = 1;
-    unsigned budget = 100000;
-    while (head < c.dir_count && !r && budget--) {
-        snprintf(c.parent, sizeof(c.parent), "%s", c.dirs[head]);
-        r = t->host.fs.list(t->host.fs.ctx, c.parent, FM_LIST_SNIFF, census_entry, &c);
-        if (t->host.pump && !(head % 16)) t->host.pump(t->host.ctx);
-        if (t->interrupted) r = -EINTR;
-        head++;
-    }
-    for (unsigned i = 0; i < c.dir_count; i++) free(c.dirs[i]);
-    free(c.dirs);
-    if (r) return r;
-    char label[33] = "";
-    if (t->host.label_get && !t->host.label_get(t->host.ctx, (unsigned)drive, label) && label[0]) term_printf(t, " Volume %s\n", label);
-    uint64_t total = 0, free_bytes = 0;
-    int have_space = t->host.space && !t->host.space(t->host.ctx, (unsigned)drive, &total, &free_bytes);
-    if (have_space) term_printf(t, "%14llu bytes total disk space\n", (unsigned long long)total);
-    term_printf(t, "%14llu bytes in %llu hidden files\n", (unsigned long long)c.hidden_bytes, (unsigned long long)c.hidden_files);
-    term_printf(t, "%14llu bytes in %llu folders\n", 0ull, (unsigned long long)c.folders);
-    term_printf(t, "%14llu bytes in %llu user files\n", (unsigned long long)(c.bytes - c.hidden_bytes), (unsigned long long)(c.files - c.hidden_files));
-    if (have_space) term_printf(t, "%14llu bytes available on disk\n", (unsigned long long)free_bytes);
-    term_write(t, "No errors are looked for in the file system: this is a read-only survey (use ScanDisk for repairs).\n");
+    if (label[0]) term_printf(t, _(" Volume in drive %c is %s\n"), 'A' + drive, label);
+    else term_printf(t, _(" Volume in drive %c has no label\n"), 'A' + drive);
+    /* fx-sshdisk: cmd.exe's VOL second line (BS_VolID). */
+    uint32_t serial = show_only && term_disk_serial ? term_disk_serial((unsigned)drive) : 0;
+    if (serial) term_printf(t, _(" Volume Serial Number is %04X-%04X\n"), (unsigned)(serial >> 16), (unsigned)(serial & 0xffffu));
     return 0;
 }
 static int cmd_ipconfig(struct terminal *t, int n, char **a)
@@ -751,13 +706,13 @@ static int cmd_ipconfig(struct terminal *t, int n, char **a)
     struct ciuki_net_state s = {.version = 1, .size = sizeof(s)};
     int r = t->host.net ? t->host.net(t->host.ctx, &s) : -ENODEV;
     if (r) return r;
-    term_write(t, "CiukiOS IP Configuration\n\nEthernet adapter:\n");
-    if (all) term_printf(t, "   Description . . . . . . . . : %.16s\n   Physical Address. . . . . . : %02X-%02X-%02X-%02X-%02X-%02X\n",
+    term_write(t, _("CiukiOS IP Configuration\n\nEthernet adapter:\n"));
+    if (all) term_printf(t, _("   Description . . . . . . . . : %.16s\n   Physical Address. . . . . . : %02X-%02X-%02X-%02X-%02X-%02X\n"),
                          s.driver, s.mac[0], s.mac[1], s.mac[2], s.mac[3], s.mac[4], s.mac[5]);
-    term_printf(t, "   Media State . . . . . . . . : %s\n", s.link == CIUKI_NET_LINK_UP ? "Connected" : s.link == CIUKI_NET_LINK_DOWN ? "Cable disconnected" : "Unknown");
-    if (s.address_configured) term_printf(t, "   IP Address. . . . . . . . . : %u.%u.%u.%u\n", s.ipv4[0], s.ipv4[1], s.ipv4[2], s.ipv4[3]);
-    else term_write(t, "   IP Address. . . . . . . . . : 0.0.0.0\n");
-    if (all) term_printf(t, "   Adapter state . . . . . . . : %s\n", s.state == CIUKI_NET_RUNNING ? "running" : s.state == CIUKI_NET_QUARANTINED ? "quarantined" : "stopped");
+    term_printf(t, _("   Media State . . . . . . . . : %s\n"), s.link == CIUKI_NET_LINK_UP ? _("Connected") : s.link == CIUKI_NET_LINK_DOWN ? _("Cable disconnected") : _("Unknown"));
+    if (s.address_configured) term_printf(t, _("   IP Address. . . . . . . . . : %u.%u.%u.%u\n"), s.ipv4[0], s.ipv4[1], s.ipv4[2], s.ipv4[3]);
+    else term_write(t, _("   IP Address. . . . . . . . . : 0.0.0.0\n"));
+    if (all) term_printf(t, _("   Adapter state . . . . . . . : %s\n"), s.state == CIUKI_NET_RUNNING ? C_("net state","running") : s.state == CIUKI_NET_QUARANTINED ? C_("net state","quarantined") : C_("net state","stopped"));
     return 0;
 }
 static int cmd_set(struct terminal *t, int n, char **a)
@@ -774,21 +729,23 @@ static int cmd_set(struct terminal *t, int n, char **a)
     if (!eq) {
         size_t len = strlen(text); int found = 0;
         for (unsigned i = 0; i < t->env_count; i++) if (!strncasecmp(t->env[i], text, len) && t->env[i][len] == '=') { term_write(t, t->env[i]); term_write(t, "\n"); found = 1; }
-        if (!found) term_printf(t, "Environment variable %s not defined\n", text);
+        if (!found) term_printf(t, _("Environment variable %s not defined\n"), text);
         return found ? 0 : -ENOENT;
     }
     *eq = 0;
     return term_setenv(t, text, eq + 1);
 }
 
+#include "compact.inc"   /* fx-ntfswrite round 3 */
+
 int term_extra(struct terminal *t, int n, char **a, int *result)
 {
     int r;
     if (same(a[0], "SET")) r = cmd_set(t, n, a);
     else if (same(a[0], "ATTRIB")) r = cmd_attrib(t, n, a);
+    else if (same(a[0], "COMPACT")) r = cmd_compact(t, n, a);
     else if (same(a[0], "LABEL")) r = cmd_label(t, n, a, 0);
     else if (same(a[0], "VOL")) r = cmd_label(t, n, a, 1);
-    else if (same(a[0], "CHKDSK")) r = cmd_chkdsk(t, n, a);
     else if (same(a[0], "FIND")) r = cmd_find(t, n, a);
     else if (same(a[0], "SORT")) r = cmd_sort(t, n, a);
     else if (same(a[0], "MORE")) r = cmd_more(t, n, a);

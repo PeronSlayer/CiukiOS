@@ -1,0 +1,77 @@
+E500 panel 1024x768x16 ScreenInit c5b587dbfa2a269f
+E500 panel 1024x768x16 2D 8056ea10ea13be1f
+E500 panel 1024x768x16 cursor fc30de1f4fcbe65d
+E500 panel 1024x768x16 DPMS 57ce6019b4136dc1
+E500 panel 1024x768x16 SwitchMode bf02a4388e0d4c7e
+E500 panel 1024x768x16 dri_sync fb95dd7bada7b1f2
+E500 panel 1024x768x16 LeaveVT b93c47173cd0bc95
+E500 panel 1024x768x16 EnterVT 0fdc3de183b1c408
+CRT 4750 16 bpp ScreenInit 26d919ad4751e524
+CRT 4750 16 bpp 2D 8056ea10ea13be1f
+CRT 4750 16 bpp SwitchMode 319532703b25ca30
+CRT 4750 16 bpp LeaveVT f4faa5ec14c73e39
+CRT 4750 32 bpp ScreenInit bce47ea7647de579
+CRT 4750 32 bpp 2D b91c0b3c2a5cfe30
+CRT 4750 32 bpp SwitchMode 650cec77e01310fd
+CRT 4750 32 bpp LeaveVT e5222073dc2a2ce1
+CRT 4750 8 bpp ScreenInit 70b010773b21f331
+CRT 4750 8 bpp 2D 499330522c86a080
+CRT 4750 8 bpp SwitchMode f459bb692fa266ec
+CRT 4750 8 bpp LeaveVT eb8ea1493c819291
+E500 attach 1024x768x16 attach 5ace9d02cad87022
+E500 attach 1024x768x16 2D 8056ea10ea13be1f
+E500 attach 1024x768x16 cursor 8b84001d10d61ac8
+E500 attach 1024x768x16 LeaveVT ae80e75f6c5ff100
+E500 attach 1024x768x16 re-attach 5d09d10c54ffb688
+E500 attach 1024x768x16 application mode afd7e64f4594f145
+E500 attach 1024x768x16 application LeaveVT 6da166b26835951c
+E500 attach 1024x768x16 final LeaveVT 86d98593d1d4088e
+Mobility attach 1024x768x32 attach 58a2d5c7b0da8c81
+Mobility attach 1024x768x32 2D b91c0b3c2a5cfe30
+Mobility attach 1024x768x32 cursor 8b84001d10d61ac8
+Mobility attach 1024x768x32 LeaveVT 0b0172405c795968
+Mobility attach 1024x768x32 re-attach cc47de02b54ff110
+Mobility attach 1024x768x32 application mode 6ac29c560d3daf83
+Mobility attach 1024x768x32 application LeaveVT a525835d67d753f8
+Mobility attach 1024x768x32 final LeaveVT 35f912d0247072c2
+LT Pro attach 1024x768x16 attach 5b197210aeba5c99
+LT Pro attach 1024x768x16 2D 8056ea10ea13be1f
+LT Pro attach 1024x768x16 cursor 8b84001d10d61ac8
+LT Pro attach 1024x768x16 LeaveVT ae80e75f6c5ff100
+LT Pro attach 1024x768x16 re-attach bfb79228889f1247
+LT Pro attach 1024x768x16 application mode 62a568f453c7fcf2
+LT Pro attach 1024x768x16 application LeaveVT 42b69c482ed6931c
+LT Pro attach 1024x768x16 final LeaveVT 02f113ad3de7db4d
+Rage XL attach 1024x768x32 attach 60786b5e7ce15e35
+Rage XL attach 1024x768x32 2D b91c0b3c2a5cfe30
+Rage XL attach 1024x768x32 cursor 8b84001d10d61ac8
+Rage XL attach 1024x768x32 LeaveVT 27407d689b72ac9b
+Rage XL attach 1024x768x32 re-attach d76f987203b243f1
+Rage XL attach 1024x768x32 application mode 7bc11084b9fadcea
+Rage XL attach 1024x768x32 application LeaveVT caeccc574c82605c
+Rage XL attach 1024x768x32 final LeaveVT eca629101da5e158
+Rage Pro attach 1024x768x16 attach 83ad4ffea818d587
+Rage Pro attach 1024x768x16 2D 8056ea10ea13be1f
+Rage Pro attach 1024x768x16 cursor 8b84001d10d61ac8
+Rage Pro attach 1024x768x16 LeaveVT 9bbad283ba6aeb27
+Rage Pro attach 1024x768x16 re-attach 451161bc5b289ebd
+Rage Pro attach 1024x768x16 application mode 6d7f7afddaf182f5
+Rage Pro attach 1024x768x16 application LeaveVT cfb5a663de102afc
+Rage Pro attach 1024x768x16 final LeaveVT 74f95dca1fcda3ec
+Rage IIc attach 1024x768x16 attach 6b1566815cca6dd0
+Rage IIc attach 1024x768x16 2D 8056ea10ea13be1f
+Rage IIc attach 1024x768x16 cursor 6d5531643270dfa4
+Rage IIc attach 1024x768x16 LeaveVT 25c42d3b19f69e0c
+Rage IIc attach 1024x768x16 re-attach 23215a63a4a0baaa
+Rage IIc attach 1024x768x16 application mode d179d1323224f472
+Rage IIc attach 1024x768x16 application LeaveVT a984c722f483f0b3
+Rage IIc attach 1024x768x16 final LeaveVT 292060287facc1f4
+264VT-B tail MMIO attach 1024x768x16 attach a2d1057eb256a533
+264VT-B tail MMIO attach 1024x768x16 2D bf705ff94fcff3d7
+264VT-B tail MMIO attach 1024x768x16 cursor 6d5531643270dfa4
+264VT-B tail MMIO attach 1024x768x16 LeaveVT 46883e131823d9bf
+264VT-B tail MMIO attach 1024x768x16 re-attach a0d848d4ea58e62e
+264VT-B tail MMIO attach 1024x768x16 application mode 84fc4c2d5efe4287
+264VT-B tail MMIO attach 1024x768x16 application LeaveVT d17b87eb9d840aa1
+264VT-B tail MMIO attach 1024x768x16 final LeaveVT a4ee3d55b203665b
+ROM refclk 29.5 MHz attach 198ff1296addd310

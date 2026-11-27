@@ -2,11 +2,13 @@
 #include "view.h"
 #include <stdio.h>
 #include <string.h>
-static const char *const tab_labels[TV_PAGES] = { "Applications", "Processes", "Performance" };
-static const struct du_column app_columns[] = { { "Task", 250, 0 }, { "Status", 106, 0 } };
+#include "l10n.h"
+static const char *const tab_labels[TV_PAGES] = { N_("Applications"), N_("Processes"), N_("Performance") };
+static const struct du_column app_columns[] = { { N_("Task"), TV_WIDTH-150, 0 }, { N_("Status"), 106, 0 } };
 static const struct du_column proc_columns[TM_COLUMNS] = {
-    { "Image Name", 90, 0 }, { "PID", 36, 1 }, { "PPID", 42, 1 },
-    { "Threads", 62, 1 }, { "Mem Usage", 84, 1 }, { "CPU", 40, 1 } };
+    { N_("Image Name"), 90, 0 }, { "PID", 36, 1 }, { "PPID", 42, 1 },
+    { N_("Threads"), 62, 1 }, { N_("Mem Usage"), 84, 1 }, { "CPU", 40, 1 },
+    { N_("Session"), 70, 0 } };   /* fx-sshfix M2: Console, SSH#n, Services */
 static const int page_widgets[TV_PAGES][18] = {
     { A_APPS, A_END_TASK, A_SWITCH, A_NEW, 0 },
     { A_PROCS, A_END_PROCESS, 0 },
@@ -26,59 +28,91 @@ void tv_speed(struct tasks_view *v, enum tv_speed s)
     }
     if (v->ui) v->ui->dirty = 1;
 }
+/* fx-l10n: a translated column title keeps room for the 14 px sort arrow, and a
+ * right-aligned button row grows to its translated labels. English titles and
+ * labels already fit, so the English layout is unchanged. */
+static void fit_columns(struct du_widget *w)
+{
+    for (unsigned i = 0; i < w->column_count; i++) {
+        w->columns[i].title = _(w->columns[i].title);
+        int need = du_text_width(w->columns[i].title) + 14;
+        if (w->columns[i].width < need) w->columns[i].width = need;
+    }
+}
+static void fit_row(struct du_ui *u, const int *ids, unsigned n, int right)
+{
+    /* fx-l10nfit: a button whose label does not fit (less than 4 px each side) grows to 7 px each
+     * side while the row fits the window, else to 4. Labels that fit keep their designed width. */
+    int total = 0;
+    for (unsigned i = 0; i < n; i++) {
+        struct du_widget *b = du_get(u, ids[i]); int tw = du_label_width(b->text);
+        total += (b->box.w < tw + 8 ? tw + 14 : b->box.w) + 6;
+    }
+    int pad = right - total >= 6 ? 14 : 8;
+    for (unsigned i = n; i-- > 0;) {
+        struct du_widget *b = du_get(u, ids[i]);
+        int tw = du_label_width(b->text);
+        if (b->box.w < tw + 8) b->box.w = tw + pad;
+        b->box.x = right - b->box.w; right = b->box.x - 6;
+    }
+}
 void tv_init(struct tasks_view *v, struct du_ui *u, const uint32_t *app_icon)
 {
     memset(v, 0, sizeof(*v));
     v->ui = u; v->app_icon = app_icon;
-    v->file_items[0] = (struct du_menu_item){ "&New Task (Run...)", M_NEW, 0, 0, 0 };
-    v->file_items[1] = (struct du_menu_item){ "&Shut Down...", M_SHUTDOWN, 0, 0, 0 };   /* G3: the Close Program dialog's Shut Down */
+    v->file_items[0] = (struct du_menu_item){ C_("menu:tasks file", "&New Task (Run...)"), M_NEW, 0, 0, 0 };
+    v->file_items[1] = (struct du_menu_item){ C_("menu:tasks file", "&Shut Down..."), M_SHUTDOWN, 0, 0, 0 };   /* G3: the Close Program dialog's Shut Down */
     v->file_items[2] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR };
-    v->file_items[3] = (struct du_menu_item){ "E&xit Task Manager", M_EXIT, 0, 0, 0 };
-    v->view_items[0] = (struct du_menu_item){ "&Refresh Now", M_REFRESH, DU_KEY_F5, 0, 0 };
+    v->file_items[3] = (struct du_menu_item){ C_("menu:tasks file", "E&xit Task Manager"), M_EXIT, 0, 0, 0 };
+    v->view_items[0] = (struct du_menu_item){ C_("menu:tasks view", "&Refresh Now"), M_REFRESH, DU_KEY_F5, 0, 0 };
     v->view_items[1] = (struct du_menu_item){ NULL, 0, 0, 0, DU_ITEM_SEPARATOR };
-    v->view_items[2] = (struct du_menu_item){ "Update Speed: &High", M_HIGH, 0, 0, DU_ITEM_RADIO };
-    v->view_items[3] = (struct du_menu_item){ "Update Speed: &Normal", M_NORMAL, 0, 0, DU_ITEM_RADIO };
-    v->view_items[4] = (struct du_menu_item){ "Update Speed: &Low", M_LOW, 0, 0, DU_ITEM_RADIO };
-    v->view_items[5] = (struct du_menu_item){ "Update Speed: &Paused", M_PAUSED, 0, 0, DU_ITEM_RADIO };
-    v->help_items[0] = (struct du_menu_item){ "&About Task Manager", M_ABOUT, 0, 0, 0 };
-    v->menus[0] = (struct du_menu){ "&File", v->file_items, 4 };
-    v->menus[1] = (struct du_menu){ "&View", v->view_items, 6 };
-    v->menus[2] = (struct du_menu){ "&Help", v->help_items, 1 };
+    v->view_items[2] = (struct du_menu_item){ C_("menu:tasks view", "Update Speed: &High"), M_HIGH, 0, 0, DU_ITEM_RADIO };
+    v->view_items[3] = (struct du_menu_item){ C_("menu:tasks view", "Update Speed: &Normal"), M_NORMAL, 0, 0, DU_ITEM_RADIO };
+    v->view_items[4] = (struct du_menu_item){ C_("menu:tasks view", "Update Speed: &Low"), M_LOW, 0, 0, DU_ITEM_RADIO };
+    v->view_items[5] = (struct du_menu_item){ C_("menu:tasks view", "Update Speed: &Paused"), M_PAUSED, 0, 0, DU_ITEM_RADIO };
+    v->help_items[0] = (struct du_menu_item){ C_("menu:tasks help", "&About Task Manager"), M_ABOUT, 0, 0, 0 };
+    v->menus[0] = (struct du_menu){ C_("menu:tasks", "&File"), v->file_items, 4 };
+    v->menus[1] = (struct du_menu){ C_("menu:tasks", "&View"), v->view_items, 6 };
+    v->menus[2] = (struct du_menu){ C_("menu:tasks", "&Help"), v->help_items, 1 };
     u->menus = v->menus; u->menu_count = 3;
     tv_speed(v, TV_NORMAL);
-    for (unsigned i = 0; i < TV_PAGES; i++) v->tab_items[i].text[0] = tab_labels[i];
+    for (unsigned i = 0; i < TV_PAGES; i++) v->tab_items[i].text[0] = _(tab_labels[i]);
     struct du_widget *w = add(u, DU_TABS, A_TABS, 4, 22, TV_WIDTH - 8, TV_HEIGHT - 48, "");
     w->items = v->tab_items; w->count = TV_PAGES;
-    w = add(u, DU_LISTVIEW, A_APPS, 12, 50, 376, 300, "There are no running tasks.");
+    w = add(u, DU_LISTVIEW, A_APPS, 12, 50, TV_WIDTH-24, 300, _("There are no running tasks."));
     w->view = DU_DETAILS; w->items = v->app_items; w->column_count = 2;
     memcpy(w->columns, app_columns, sizeof(app_columns));
-    add(u, DU_BUTTON, A_END_TASK, 148, 358, 75, 23, "&End Task");
-    add(u, DU_BUTTON, A_SWITCH, 229, 358, 75, 23, "&Switch To");
-    add(u, DU_BUTTON, A_NEW, 310, 358, 78, 23, "&New Task...");
-    w = add(u, DU_LISTVIEW, A_PROCS, 12, 50, 376, 300, "");
+    fit_columns(w);
+    add(u, DU_BUTTON, A_END_TASK, 148, 358, 75, 23, C_("dialog:tasks applications", "&End Task"));
+    add(u, DU_BUTTON, A_SWITCH, 229, 358, 75, 23, C_("dialog:tasks applications", "&Switch To"));
+    add(u, DU_BUTTON, A_NEW, 310, 358, 78, 23, C_("dialog:tasks applications", "&New Task..."));
+    w = add(u, DU_LISTVIEW, A_PROCS, 12, 50, TV_WIDTH-24, 300, "");
     w->view = DU_DETAILS; w->items = v->proc_items; w->column_count = TM_COLUMNS;
     memcpy(w->columns, proc_columns, sizeof(proc_columns));
-    add(u, DU_BUTTON, A_END_PROCESS, 300, 358, 88, 23, "&End Process");
-    add(u, DU_GROUP, A_CPU_GROUP, 12, 48, 90, 96, "CPU Usage");
+    fit_columns(w);
+    add(u, DU_BUTTON, A_END_PROCESS, 300, 358, 88, 23, _("&End Process"));
+    static const int app_row[] = {A_END_TASK, A_SWITCH, A_NEW}, proc_row[] = {A_END_PROCESS};
+    fit_row(u, app_row, 3, TV_WIDTH-12); fit_row(u, proc_row, 1, TV_WIDTH-12);
+    add(u, DU_GROUP, A_CPU_GROUP, 12, 48, 90, 96, _("CPU Usage"));
     add(u, DU_LABEL, A_CPU_TEXT, 22, 72, 70, 12, "");
     add(u, DU_PROGRESS, A_CPU_BAR, 22, 104, 70, 14, "")->total = 100;
-    add(u, DU_GROUP, A_HISTORY_GROUP, 110, 48, 278, 96, "CPU Usage History");
-    add(u, DU_GRAPH, A_HISTORY, 118, 62, 262, 74, "")->total = TM_HISTORY;
-    add(u, DU_GROUP, A_MEM_GROUP, 12, 152, 184, 70, "Physical Memory (K)");
-    add(u, DU_LABEL, A_MEM_TOTAL, 20, 168, 168, 12, "");
-    add(u, DU_LABEL, A_MEM_FREE, 20, 184, 168, 12, "");
-    add(u, DU_LABEL, A_MEM_USED, 20, 200, 168, 12, "");
-    add(u, DU_GROUP, A_KERNEL_GROUP, 204, 152, 184, 70, "Kernel Memory (K)");
-    add(u, DU_LABEL, A_KERNEL_HEAP, 212, 168, 168, 12, "");
-    add(u, DU_LABEL, A_KERNEL_PEAK, 212, 184, 168, 12, "");
-    add(u, DU_LABEL, A_KERNEL_POOL, 212, 200, 168, 12, "");
-    add(u, DU_GROUP, A_TOTALS_GROUP, 12, 230, 376, 40, "Totals");
-    add(u, DU_LABEL, A_TOTAL_PROCESSES, 20, 248, 110, 12, "");
-    add(u, DU_LABEL, A_TOTAL_THREADS, 136, 248, 110, 12, "");
-    add(u, DU_LABEL, A_TOTAL_UPTIME, 252, 248, 130, 12, "");
-    add(u, DU_LABEL, A_SYSTEM, 20, 290, 368, 16, "System: collecting display statistics...");
-    add(u, DU_LABEL, A_SYSTEM_TIME, 20, 312, 368, 16, "");
-    add(u, DU_LABEL, A_SYSTEM_IO, 20, 334, 368, 16, "");
+    add(u, DU_GROUP, A_HISTORY_GROUP, 110, 48, TV_WIDTH-122, 96, _("CPU Usage History"));
+    add(u, DU_GRAPH, A_HISTORY, 118, 62, TV_WIDTH-138, 74, "")->total = TM_HISTORY;
+    add(u, DU_GROUP, A_MEM_GROUP, 12, 152, (TV_WIDTH-32)/2, 70, _("Physical Memory (K)"));
+    add(u, DU_LABEL, A_MEM_TOTAL, 20, 168, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_MEM_FREE, 20, 184, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_MEM_USED, 20, 200, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_GROUP, A_KERNEL_GROUP, TV_WIDTH/2+4, 152, (TV_WIDTH-32)/2, 70, _("Kernel Memory (K)"));
+    add(u, DU_LABEL, A_KERNEL_HEAP, TV_WIDTH/2+12, 168, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_KERNEL_PEAK, TV_WIDTH/2+12, 184, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_LABEL, A_KERNEL_POOL, TV_WIDTH/2+12, 200, (TV_WIDTH-48)/2, 12, "");
+    add(u, DU_GROUP, A_TOTALS_GROUP, 12, 230, TV_WIDTH-24, 40, _("Totals"));
+    add(u, DU_LABEL, A_TOTAL_PROCESSES, 20, 248, (TV_WIDTH-40)/3, 12, "");
+    add(u, DU_LABEL, A_TOTAL_THREADS, 20+(TV_WIDTH-40)/3, 248, (TV_WIDTH-40)/3, 12, "");
+    add(u, DU_LABEL, A_TOTAL_UPTIME, 20+2*((TV_WIDTH-40)/3), 248, (TV_WIDTH-40)/3, 12, "");
+    add(u, DU_LABEL, A_SYSTEM, 20, 290, TV_WIDTH-32, 16, _("System: collecting display statistics..."));
+    add(u, DU_LABEL, A_SYSTEM_TIME, 20, 312, TV_WIDTH-32, 16, "");
+    add(u, DU_LABEL, A_SYSTEM_IO, 20, 334, TV_WIDTH-32, 16, "");
     w = add(u, DU_STATUS, A_STATUS, 0, TV_HEIGHT - 22, TV_WIDTH, 22, "");
     w->panels[0] = 100; w->panels[1] = 110;
     /* Lists fill the page; buttons/status keep their height and bottom gap. */
@@ -129,6 +163,7 @@ static uint64_t list_hash(const struct du_widget *w)
     for (unsigned i=0;i<w->count;i++) {
         const struct du_item *it=&w->items[i];
         h=hash_bytes(h,&it->selected,sizeof(it->selected));
+        h=hash_bytes(h,&it->icon16,sizeof(it->icon16));
         for (unsigned c=0;c<w->column_count;c++) if (it->text[c]) h=hash_bytes(h,it->text[c],strlen(it->text[c])+1);
     }
     return h;
@@ -164,9 +199,12 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
         struct du_item *it = &v->app_items[i];
         memset(it, 0, sizeof(*it));
         it->text[0] = w->title;
-        it->text[1] = (w->flags & DESK_WINDOW_UNRESPONSIVE) ? "Not Responding" : "Running";
+        it->text[1] = (w->flags & DESK_WINDOW_UNRESPONSIVE) ? _("Not Responding") : _("Running");
         const struct tm_process *owner = tm_find(m, w->pid);   /* the window's /Programs program icon */
-        it->icon16 = owner ? du_icon_argb(du_icon_file(owner->name, 0, 1), 16) : NULL;
+        char path[DU_FILE_ICON_PATH];
+        snprintf(path,sizeof(path),"/Programs/%s",owner ? owner->name : "");
+        it->icon16 = w->path[0] || owner ? du_file_icon(w->path[0] ? w->path : path,0,16) : NULL;
+        if (!it->icon16 && owner) it->icon16 = du_icon_argb(du_icon_file(owner->name, 0, 1), 16);
         if (!it->icon16) it->icon16 = v->app_icon;
         it->selected = i == app_selected;
     }
@@ -182,6 +220,11 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
         it->selected = i == proc_selected;
     }
     procs->count = m->count;
+    /* The idle process is a fixture too: size data columns, not just headers. */
+    for(unsigned col=0;col<procs->column_count;col++) {
+        int need=du_list_text_width(procs,col)+(col ? 12 : 26);
+        if(procs->columns[col].width<need)procs->columns[col].width=need;
+    }
     procs->sort = m->sort; procs->descending = m->descending;
     if (proc_selected != UINT32_MAX) { procs->active = proc_selected; du_list_ensure(procs, proc_selected); }
     else { v->selected_pid = 0; if (procs->active >= procs->count) procs->active = 0; }
@@ -204,32 +247,32 @@ void tv_update(struct tasks_view *v, const struct tm_model *m)
     plain_k(a, sizeof(a), (uint64_t)s->usable_pages * 4);
     plain_k(b, sizeof(b), (uint64_t)s->free_pages * 4);
     plain_k(c, sizeof(c), (uint64_t)(s->usable_pages - s->free_pages) * 4);
-    line(u, A_MEM_TOTAL, "Total", a); line(u, A_MEM_FREE, "Available", b); line(u, A_MEM_USED, "Used", c);
+    line(u, A_MEM_TOTAL, _("Total"), a); line(u, A_MEM_FREE, _("Available"), b); line(u, A_MEM_USED, _("Used"), c);
     plain_k(a, sizeof(a), s->kheap_bytes / 1024);
     plain_k(b, sizeof(b), s->kheap_high_water / 1024);
     plain_k(c, sizeof(c), (uint64_t)s->kheap_pages * 4);
-    line(u, A_KERNEL_HEAP, "Heap", a); line(u, A_KERNEL_PEAK, "Peak", b); line(u, A_KERNEL_POOL, "Pool", c);
+    line(u, A_KERNEL_HEAP, _("Heap"), a); line(u, A_KERNEL_PEAK, _("Peak"), b); line(u, A_KERNEL_POOL, _("Pool"), c);
     char text[96];
-    snprintf(text, sizeof(text), "Processes  %u", s->processes); changed_text(u,A_TOTAL_PROCESSES,text);
-    snprintf(text, sizeof(text), "Threads  %u", m->threads); changed_text(u,A_TOTAL_THREADS,text);
+    snprintf(text, sizeof(text), _("Processes  %u"), s->processes); changed_text(u,A_TOTAL_PROCESSES,text);
+    snprintf(text, sizeof(text), _("Threads  %u"), m->threads); changed_text(u,A_TOTAL_THREADS,text);
     tm_format_uptime(a, sizeof(a), s->total_ticks, s->tick_hz);
-    snprintf(text, sizeof(text), "Up Time  %s", a); changed_text(u,A_TOTAL_UPTIME,text);
+    snprintf(text, sizeof(text), _("Up Time  %s"), a); changed_text(u,A_TOTAL_UPTIME,text);
     const uint64_t *p=m->performance;
     if (p[8]) {
-        snprintf(text,sizeof(text),"System: %llu fps  %llu px/frame  %llu presents",
+        snprintf(text,sizeof(text),_("System: %llu fps  %llu px/frame  %llu presents"),
                  (unsigned long long)(p[0]*1000000000ull/p[8]),
                  (unsigned long long)(p[1]/(p[0]?p[0]:1)),(unsigned long long)p[2]);
         changed_text(u,A_SYSTEM,text);
-        snprintf(text,sizeof(text),"Composite %llu us/frame  Present %llu us/frame",
+        snprintf(text,sizeof(text),_("Composite %llu us/frame  Present %llu us/frame"),
                  (unsigned long long)(p[4]/(p[0]?p[0]:1)/1000),
                  (unsigned long long)(p[5]/(p[0]?p[0]:1)/1000));
         changed_text(u,A_SYSTEM_TIME,text);
-        snprintf(text,sizeof(text),"LFB %llu KiB  Input %llu us  Lag %llu us",
+        snprintf(text,sizeof(text),_("LFB %llu KB  Input %llu us  Lag %llu us"),
                  (unsigned long long)(p[3]/1024),(unsigned long long)(p[6]/1000),(unsigned long long)(p[7]/1000));
         changed_text(u,A_SYSTEM_IO,text);
     }
-    snprintf(text, sizeof(text), v->speed == TV_PAUSED ? "Processes: %u\tCPU Usage: %u%%\tMem: %uM / %uM (paused)" :
-             "Processes: %u\tCPU Usage: %u%%\tMem Usage: %uM / %uM", s->processes, m->cpu,
+    snprintf(text, sizeof(text), v->speed == TV_PAUSED ? _("Processes: %u\tCPU Usage: %u%%\tMem: %uM / %uM (paused)") :
+             _("Processes: %u\tCPU Usage: %u%%\tMem Usage: %uM / %uM"), s->processes, m->cpu,
              (s->usable_pages - s->free_pages) / 256, s->usable_pages / 256);
     changed_text(u,A_STATUS,text);
 

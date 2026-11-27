@@ -60,9 +60,46 @@ int acct_sys_channel_recv(int fd, struct ciuki_message *m, int wait)
     return r;
 }
 int acct_sys_close(int fd) { return desktop_close(account_process(),fd); }
+/* fx-acceptwake: a native poll() model for measuring the serving loop.
+ * Readiness is the kernel's own (channel_poll_events and
+ * channel_listen_poll_events, what call 88 evaluates) for the ACCOUNT
+ * process; time passes only inside a wait: a scheduled client arrives at
+ * its tick (connect + one request, as GetUserName/getpwuid/Control Panel
+ * do), and a wait with nothing ready lasts its whole timeout. A wait that
+ * finds the measured caller's reply already sent ends the measurement. */
+static int poll_model;
+static uint64_t model_until, arrival_tick, reply_tick;
+static void (*arrival)(void);
+static unsigned model_wakes;
+static int caller_waiting(void);
+static int model_wait(const int *fds, unsigned count, unsigned timeout_ms)
+{
+    struct process *p=account_thread->process;
+    if (caller_waiting()) { reply_tick=g_ticks; return 0; }
+    uint64_t end=g_ticks+timeout_ms;
+    if (end>model_until) end=model_until;
+    for (;;) {
+        int ready=0;
+        for (unsigned i=0;i<count;i++) {
+            struct desktop_description *d=desktop_fd(p,fds[i]); CHECK(d);
+            int events=d->kind==DESKTOP_LISTEN ? channel_listen_poll_events(p,d) : channel_poll_events(d);
+            ready+=(events&(POLLIN|POLLHUP))!=0;
+        }
+        if (ready) { model_wakes++; return ready; }
+        if (arrival && arrival_tick<end) {
+            if (arrival_tick>g_ticks) g_ticks=arrival_tick;
+            void (*f)(void)=arrival; arrival=0; f(); desktop_select(account_thread);
+            continue;
+        }
+        if (end>g_ticks) g_ticks=end;
+        if (g_ticks<model_until) model_wakes++; /* a timeout before the budget: an idle wakeup */
+        return 0;
+    }
+}
 /* LOGON answers while ACCOUNT waits; without a responder time passes. */
 int acct_sys_wait_readable(const int *fds, unsigned count, unsigned timeout_ms)
 {
+    if (poll_model) return model_wait(fds,count,timeout_ms);
     (void)fds;
     if (logon_responder) { responder_calls++; logon_responder(); return (int)count; }
     idle_waits++; g_ticks+=timeout_ms<10 ? timeout_ms : 10;
@@ -83,7 +120,9 @@ int acct_sys_entropy(void *buffer, size_t bytes)
 { if (entropy_unready) { entropy_unready--; return -EAGAIN; }
   uint8_t *b=buffer; for (size_t i=0;i<bytes;i++) b[i]=(uint8_t)(++entropy_counter*7u); return 0; }
 int acct_sys_boot_flags(uint32_t *flags) { if (boot_flags_error) return boot_flags_error; *flags=boot_flags_value; return 0; }
-int acct_sys_file_present(const char *path) { return strstr(path,"/System/Security/Pictures/")!=NULL && picture_present; }
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
+{ if (!volume) return -EINVAL; return acct_sys_entropy(buffer,bytes); }
+int acct_sys_file_present(const char *path) { return strstr(path,"/System/Assets/AccountPictures/")!=NULL && picture_present; }
 void acct_sys_log(const char *line) { printf("  [service] %s\n",line); }
 
 /* Fixture helpers (same shapes as H01). */
@@ -324,6 +363,53 @@ static void test_production_tables(void)
     for (unsigned i=0;i<ACCT_KERNEL_LINKS;i++) CHECK(!prod_srv.kernel.links[i].occupied);
     puts("sec-int-01 production tables: interim OWNER refuses every owner operation (ENOSYS), live open fails closed (EIO without evidence, ENOSYS with it, boot flags unreadable), EIO status replies PASS");
 }
+/* fx-ownertimeout: first boot on a busy disk. The kernel OWNER finishes the
+ * first RESERVE after the client's deadline (reply lost: ETIMEDOUT), then the
+ * recovery's ORPHANS query times out once. The old server opened without a
+ * database after the RESERVE timeout and never retried (the logon stayed
+ * "unavailable" for the whole boot); now both are transient: the service
+ * stays closed, retries with backoff, aborts the abandoned reservation and
+ * provisions at the next generation. */
+static void test_firstboot_owner_timeout(void)
+{
+    static struct fake busy; static struct acct_server srv;
+    fake_init(&busy);
+    struct acct_store store=fake_store(&busy);
+    CHECK(!acct_server_init(&srv,&store,1));
+    fake_provision(&busy,1);
+    busy.lose_replies[ACCT_OWNER_RESERVE]=1; busy.orphans_timeouts=1;
+    uint64_t now=1000, first=now;
+    /* Recovery's ORPHANS query times out first: retried after 100 ms, not
+     * after the 30 s open retry of a refused open. */
+    CHECK(!acct_server_open(&srv,now) && !srv.opened && srv.firstboot_result==-ETIMEDOUT && srv.next_open==now+100);
+    CHECK(!busy.reserve_calls && !busy.orphans_timeouts);
+    now=srv.next_open;
+    /* The RESERVE reply is lost after the kernel reserved: still closed, pending. */
+    CHECK(!acct_server_open(&srv,now) && !srv.opened && srv.kernel.leased && srv.firstboot_pending);
+    CHECK(acct_firstboot_transient(srv.firstboot_result) && busy.reserve_calls==1 && busy.owner_used==1);
+    busy.orphans_timeouts=1; /* and the resume's ORPHANS times out once more */
+    unsigned attempts=2;
+    while (!srv.opened && attempts<20) {
+        CHECK(srv.next_open>now && srv.next_open-now<=5000);
+        CHECK(!acct_server_open(&srv,srv.next_open-1));  /* not before its time */
+        now=srv.next_open; acct_server_open(&srv,now); attempts++;
+    }
+    CHECK(srv.opened && srv.service.available && srv.firstboot_result==ACCT_FIRSTBOOT_PROMOTED);
+    CHECK(srv.service.db.count==3 && busy.reserve_calls==2 && busy.owner_used==2);
+    CHECK(busy.owners[0].reply.state==3 && busy.owners[1].reply.state==2); /* abandoned G aborted, next G committed */
+    CHECK(!busy.lose_replies[ACCT_OWNER_RESERVE] && !busy.orphans_timeouts && now-first<10000);
+    /* Classification and backoff (server.h, firstboot.h). */
+    CHECK(acct_firstboot_transient(-ETIMEDOUT) && acct_firstboot_transient(-EBUSY) && acct_firstboot_transient(-EAGAIN) &&
+          acct_firstboot_transient(-ESRCH) && !acct_firstboot_transient(-EIO) && !acct_firstboot_transient(-EINVAL) &&
+          !acct_firstboot_transient(0));
+    CHECK(acct_firstboot_backoff_ms(-EAGAIN,9)==100 && acct_firstboot_backoff_ms(-ETIMEDOUT,0)==100 &&
+          acct_firstboot_backoff_ms(-ETIMEDOUT,3)==800 && acct_firstboot_backoff_ms(-EBUSY,40)==5000);
+    printf("fx-ownertimeout first boot: RESERVE reply lost and ORPHANS timeout retried (%u attempts, %llu ms), abandoned reservation aborted, seed promoted PASS\n",
+           attempts,(unsigned long long)(now-first));
+    acct_server_close(&srv);
+    CHECK(!srv.kernel.leased);
+    fake_destroy(&busy);
+}
 static void test_lease_and_gate(void)
 {
     struct acct_store store=fake_store(&fake);
@@ -505,14 +591,15 @@ static int challenge(const struct ciuki_security_link *l, uint64_t id, const str
 static int verify(const struct ciuki_security_link *l, uint32_t op, uint64_t id, const struct acct_challenge *issued,
                   const char *name, const char *secret, uint8_t progress[16])
 {
-    uint8_t request[272]={0}; uint32_t bytes=0;
+    uint8_t request[ACCT_AUTH_BODY_BYTES]={0}; uint32_t bytes=0;
     CHECK(!acct_challenge_encode(issued,0,request,64));
     uint8_t *s=request+64;
-    wr32(s,1); wr64(s+8,issued->attempt); wr32(s+16,issued->session); wr32(s+20,issued->console);
+    /* SUBMIT_AUTH v3 carries the current ACCT_SECRET-sized fields. */
+    wr32(s,3); wr64(s+8,issued->attempt); wr32(s+16,issued->session); wr32(s+20,issued->console);
     wr32(s+24,(uint32_t)strlen(name)); wr32(s+28,(uint32_t)strlen(secret)); strcpy((char *)s+48,name); strcpy((char *)s+80,secret);
     wr32(s+36,issued->uid); wr64(s+40,issued->accounts_generation);
     frame_generation=issued->accounts_generation;
-    int status=peer_exchange(logon,l,op,id,request,272,progress,&bytes,serve_once);
+    int status=peer_exchange(logon,l,op,id,request,ACCT_AUTH_BODY_BYTES,progress,&bytes,serve_once);
     frame_generation=0;
     if (!status) CHECK(bytes==16);
     return status;
@@ -643,6 +730,68 @@ static void test_step_and_timeout(void)
     serve_once(); acct_server_sweep(&acct_srv);
     puts("sec-int-01 adapter: production loop pass (accept/serve/work), unacknowledged AUTH_OUTCOME times out without faulting the service PASS");
 }
+/* fx-acceptwake: time per fresh-link ACCOUNTS call and idle wakeups of the
+ * production serving loop (server.c) on the real kernel channels. Before the
+ * fix the loop learnt of a new link only at its next pass (main.c waited
+ * IDLE_WAIT_MS=250 on the links already accepted, nanosleep without any), so
+ * a call cost up to 250 ms; now the listening descriptors end the wait. */
+#ifdef ACCT_SERVER_WAIT_FOREVER
+#define STEP_IDLE ACCT_SERVER_WAIT_FOREVER
+#else
+#define STEP_IDLE 250u /* the old main.c IDLE_WAIT_MS: the "before" measurement */
+#endif
+static struct proc_thread *caller;
+static struct ciuki_security_link caller_link;
+static uint64_t caller_id;
+static int caller_sent;
+static void caller_arrives(void)
+{
+    caller_link=peer_connect(caller,2);
+    CHECK(!peer_send(caller,&caller_link,6,++caller_id,1,NULL,0,0)); /* the public LOOKUP/LIST read of test_list_exchange */
+    caller_sent=1;
+}
+static int caller_waiting(void)
+{
+    if (!caller_sent) return 0;
+    struct desktop_description *d=desktop_fd(caller->process,caller_link.endpoint_fd);
+    return d && (channel_poll_events(d)&POLLIN);
+}
+static uint64_t fresh_call(unsigned offset)
+{
+    caller_sent=0; reply_tick=0; arrival=caller_arrives; arrival_tick=g_ticks+offset;
+    for (unsigned pass=0;pass<8 && !reply_tick;pass++) acct_server_step(&acct_srv,STEP_IDLE);
+    CHECK(reply_tick);
+    uint8_t reply[16+144*ACCT_MAX]; uint32_t bytes=0;
+    CHECK(!peer_reply(caller,caller_link.endpoint_fd,reply,&bytes) && bytes==160);
+    desktop_select(caller); CHECK(!desktop_close(caller->process,caller_link.endpoint_fd));
+    caller_sent=0;
+    return reply_tick-arrival_tick;
+}
+static void test_accept_wake(void)
+{
+    struct process *user; caller=make_process(logon->process,&user);
+    poll_model=1; model_until=UINT64_MAX;
+    /* Settle: retire links the earlier tests closed (POLLHUP wakes). */
+    for (unsigned i=0;i<4;i++) { model_until=g_ticks+1; acct_server_step(&acct_srv,STEP_IDLE); }
+    static const unsigned offsets[]={1,5,10,25,50,100,125,150,200,249};
+    uint64_t total=0,worst=0; unsigned calls=sizeof(offsets)/sizeof(offsets[0]);
+    for (unsigned i=0;i<calls;i++) {
+        model_until=g_ticks+10000;
+        uint64_t ms=fresh_call(offsets[i]); total+=ms; if (ms>worst) worst=ms;
+    }
+    /* Idle: one minute without clients. */
+    acct_server_step(&acct_srv,STEP_IDLE); /* retire the last caller's link */
+    uint64_t idle_start=g_ticks; model_until=idle_start+60000; model_wakes=0;
+    while (g_ticks<model_until) acct_server_step(&acct_srv,STEP_IDLE);
+    poll_model=0;
+    unsigned mean10=(unsigned)(total*10/calls);
+    printf("fx-acceptwake ACCOUNTS measurement: fresh-link call mean=%u.%u ms max=%llu ms over %u arrivals "
+           "(GetUserName 1 call, getpwuid 2 calls: %u.%u ms, Control Panel accounts read 1 call); idle wakeups=%u in 60 s (%u.%02u/s)\n",
+           mean10/10,mean10%10,(unsigned long long)worst,calls,mean10*2/10,mean10*2%10,model_wakes,model_wakes/60,model_wakes*100/60%100);
+    CHECK(worst==0 && model_wakes==0);
+    g_current=&controller; stop_collect(user);
+    puts("fx-acceptwake ACCOUNTS: a fresh link is accepted and answered in the pass its connection ends the wait; no idle wakeups PASS");
+}
 int main(int argc, char **argv)
 {
     setvbuf(stdout,0,_IONBF,0);
@@ -656,6 +805,7 @@ int main(int argc, char **argv)
     for (struct process **p=(struct process *[]){lp,up,ap,0};*p;p++) (*p)->actions[SIGCHLD].handler=SIG_IGN;
     test_storage_posix();
     test_production_tables();
+    test_firstboot_owner_timeout();
     test_lease_and_gate();
     test_retained_subjects();
     test_list_exchange();
@@ -663,6 +813,7 @@ int main(int argc, char **argv)
     test_challenge_and_outcome();
     test_cancellation_and_death();
     test_step_and_timeout();
+    test_accept_wake();
     acct_server_close(&acct_srv);
     CHECK(!acct_srv.kernel.leased && !acct_srv.kernel.logon.occupied && acct_srv.kernel.allocations==0);
     CHECK(prod_srv.kernel.allocations==0);

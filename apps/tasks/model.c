@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"
 void tm_init(struct tm_model *m)
 {
     memset(m, 0, sizeof(*m));
@@ -38,14 +39,22 @@ static int system_valid(const struct ciuki_proc_system *s)
 }
 static void cells(struct tm_process *p)
 {
-    const char *suffix = p->state == CIUKI_PROC_ZOMBIE ? " (exited)" : p->state == CIUKI_PROC_STOPPING ? " (ending)" : "";
-    snprintf(p->cells[TM_NAME], sizeof(p->cells[TM_NAME]), "%s%s", p->name[0] ? p->name : "(kernel owner)", suffix);
+    const char *suffix = p->state == CIUKI_PROC_ZOMBIE ? _(" (exited)") : p->state == CIUKI_PROC_STOPPING ? _(" (ending)") : "";
+    snprintf(p->cells[TM_NAME], sizeof(p->cells[TM_NAME]), "%s%s", p->name[0] ? p->name : _("(kernel owner)"), suffix);
     snprintf(p->cells[TM_PID], sizeof(p->cells[TM_PID]), "%u", p->pid);
     if (p->pid) snprintf(p->cells[TM_PPID], sizeof(p->cells[TM_PPID]), "%u", p->ppid);
     else p->cells[TM_PPID][0] = 0;
     snprintf(p->cells[TM_THREADS], sizeof(p->cells[TM_THREADS]), "%u", p->threads);
     tm_format_k(p->cells[TM_MEMORY], sizeof(p->cells[TM_MEMORY]), (uint64_t)p->pages * 4);
     snprintf(p->cells[TM_CPU], sizeof(p->cells[TM_CPU]), "%02u", p->cpu);
+    tm_format_session(p->cells[TM_SESSION], sizeof(p->cells[TM_SESSION]), p);
+}
+void tm_format_session(char *out, size_t size, const struct tm_process *p)
+{
+    if (!p->session_known) { if (size) out[0] = 0; return; }
+    if (p->session_kind == CIUKI_SECURITY_SESSION_KIND_CONSOLE) snprintf(out, size, "%s", _("Console"));
+    else if (p->session_kind == CIUKI_SECURITY_SESSION_KIND_REMOTE) snprintf(out, size, "SSH#%u", (unsigned)p->session_id);   /* l10n-ignore */
+    else snprintf(out, size, "%s", _("Services"));
 }
 static uint64_t previous_cpu(const struct tm_baseline *b, uint32_t pid, uint64_t start)
 {
@@ -57,16 +66,26 @@ int tm_update(struct tm_model *m, const void *buffer, size_t bytes, int records)
     struct ciuki_proc_system s;
     if (records < 0 || bytes < sizeof(s)) return -EINVAL;
     memcpy(&s, buffer, sizeof(s));
-    if (!system_valid(&s) || s.records != (uint32_t)records ||
-        bytes < sizeof(s) + (size_t)records * sizeof(struct ciuki_proc_record)) return -EIO;
-    /* One record at a time: the whole list would exceed the 4 KiB frame rule. */
+    if (!system_valid(&s) || s.records != (uint32_t)records) return -EIO;
+    /* fx-sshfix M2: session records (96 bytes) or, from a kernel before
+     * fx-sshfix, the version-1 records (80 bytes); one kind per list. */
     const uint8_t *records_at = (const uint8_t *)buffer + sizeof(s);
-    struct ciuki_proc_record r;
+    size_t stride = sizeof(struct ciuki_proc_record);
+    if (records && bytes >= sizeof(s) + sizeof(struct ciuki_proc_record)) {
+        struct ciuki_proc_record first; memcpy(&first, records_at, sizeof(first));
+        if (first.version == CIUKI_PROC_SESSION_VERSION) stride = sizeof(struct ciuki_proc_session_record);
+    }
+    if (bytes < sizeof(s) + (size_t)records * stride) return -EIO;
+    /* One record at a time: the whole list would exceed the 4 KiB frame rule. */
+    struct ciuki_proc_session_record r;
     uint32_t last = 0;
+    int sessions = stride == sizeof(struct ciuki_proc_session_record);
     for (int i = 0; i < records; i++) {
-        memcpy(&r, records_at + (size_t)i * sizeof(r), sizeof(r));
-        if (r.version != CIUKI_PROC_VERSION || r.size != sizeof(r) || r.pid <= last ||
-            r.state < CIUKI_PROC_LIVE || r.state > CIUKI_PROC_ZOMBIE || r.name[CIUKI_PROC_NAME_MAX-1]) return -EIO;
+        memset(&r, 0, sizeof(r));
+        memcpy(&r, records_at + (size_t)i * stride, stride);
+        if (r.version != (sessions ? CIUKI_PROC_SESSION_VERSION : CIUKI_PROC_VERSION) || r.size != stride || r.pid <= last ||
+            r.state < CIUKI_PROC_LIVE || r.state > CIUKI_PROC_ZOMBIE || r.name[CIUKI_PROC_NAME_MAX-1] ||
+            r.session_kind > CIUKI_SECURITY_SESSION_KIND_REMOTE || (!r.session_id) != (!r.session_kind)) return -EIO;
         last = r.pid;
     }
     struct tm_baseline *b = &m->display;
@@ -78,17 +97,20 @@ int tm_update(struct tm_model *m, const void *buffer, size_t bytes, int records)
     m->threads = 0;
     struct tm_process *idle_row = &m->processes[m->count++];
     memset(idle_row, 0, sizeof(*idle_row));
-    strcpy(idle_row->name, "System Idle Process");
+    snprintf(idle_row->name, sizeof(idle_row->name), "%s", _("System Idle Process"));
     idle_row->state = CIUKI_PROC_LIVE;
     idle_row->threads = 1;
+    idle_row->session_known = sessions;   /* System Idle Process: Services, as Windows */
     idle_row->cpu = percent(idle, total);
     idle_row->cpu_ticks = s.idle_ticks;
     struct tm_process *kernel = 0;
     for (int i = 0; i < records; i++) {
-        memcpy(&r, records_at + (size_t)i * sizeof(r), sizeof(r));
+        memset(&r, 0, sizeof(r));
+        memcpy(&r, records_at + (size_t)i * stride, stride);
         struct tm_process *p = &m->processes[m->count++];
         memset(p, 0, sizeof(*p));
         p->pid = r.pid; p->ppid = r.ppid; p->pgid = r.pgid; p->state = r.state;
+        p->session_id = r.session_id; p->session_kind = r.session_kind; p->session_known = sessions;
         p->threads = r.threads; p->pages = r.resident_pages;
         p->cpu_ticks = r.cpu_ticks; p->start_tick = r.start_tick;
         memcpy(p->name, r.name, sizeof(p->name));
@@ -141,6 +163,8 @@ static int compare(const void *a, const void *b)
     case TM_THREADS: r = (x->threads > y->threads) - (x->threads < y->threads); break;
     case TM_MEMORY: r = (x->pages > y->pages) - (x->pages < y->pages); break;
     case TM_CPU: r = (x->cpu > y->cpu) - (x->cpu < y->cpu); break;
+    case TM_SESSION: r = (x->session_kind > y->session_kind) - (x->session_kind < y->session_kind);
+        if (!r) r = (x->session_id > y->session_id) - (x->session_id < y->session_id); break;
     default: break;
     }
     if (!r) r = (x->pid > y->pid) - (x->pid < y->pid);
@@ -160,7 +184,8 @@ const struct tm_process *tm_find(const struct tm_model *m, uint32_t pid)
 }
 void tm_windows_begin(struct tm_model *m, uint32_t serial)
 {
-    m->window_serial = serial; m->pending_count = 0; m->pending_mask = 0;
+    m->window_serial = serial; m->pending_count = m->pending_received = 0;
+    memset(m->pending_seen,0,sizeof(m->pending_seen));
 }
 static int window_order(const void *a, const void *b)
 {
@@ -171,9 +196,12 @@ static int window_order(const void *a, const void *b)
 }
 int tm_window_info(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t count,
                    uint32_t id, uint32_t pid, uint32_t flags, const char *title)
+{ return tm_window_info_path(m,serial,index,count,id,pid,flags,title,NULL); }
+int tm_window_info_path(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t count,
+                        uint32_t id, uint32_t pid, uint32_t flags, const char *title, const char *path)
 {
-    if (serial != m->window_serial || count > TM_WINDOWS || (count && index >= count)) return -1;
-    if (m->pending_mask && count != m->pending_count) return -1;
+    if (!serial || serial != m->window_serial || count > TM_WINDOWS || (count && index >= count)) return -1;
+    if (m->pending_received && count != m->pending_count) return -1;
     if (!count) {
         m->window_count = 0; m->window_serial = 0; return 1;
     }
@@ -181,12 +209,13 @@ int tm_window_info(struct tm_model *m, uint32_t serial, uint32_t index, uint32_t
     struct tm_window *w = &m->pending[index];
     w->id = id; w->pid = pid; w->flags = flags;
     snprintf(w->title, sizeof(w->title), "%s", title ? title : "");
-    m->pending_mask |= 1u << index;
-    if (m->pending_mask != (count == 32 ? UINT32_MAX : (1u << count) - 1)) return 0;
+    snprintf(w->path, sizeof(w->path), "%s", path ? path : "");
+    if (!m->pending_seen[index]) { m->pending_seen[index]=1; m->pending_received++; }
+    if (m->pending_received != count) return 0;
     memcpy(m->windows, m->pending, count * sizeof(m->windows[0]));
     m->window_count = count;
     qsort(m->windows, count, sizeof(m->windows[0]), window_order);
-    m->window_serial = 0; m->pending_mask = 0;
+    m->window_serial = 0; m->pending_received = 0;
     return 1;
 }
 enum tm_route tm_route(const struct tm_model *m, uint32_t pid, uint32_t desktop_pid)

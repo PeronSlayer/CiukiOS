@@ -3,11 +3,16 @@
 #include <ciuki/kernel.h>
 #include <ciuki/audio.h>
 #include <ciuki/task.h>
+#include "../probes/play_observer.h"
+#pragma weak play_runtime_audio_pid
+#pragma weak play_runtime_pcm
+#pragma weak play_runtime_stream
 /* f1-101: the scheduler side lives in task.c; host audio harnesses that do
  * not link the scheduler see null hooks. */
 #pragma weak sched_audio_producer
 #pragma weak sched_audio_lead
 #pragma weak audio_midi_mix
+#pragma weak audio_midi_active
 struct audio_state audio;
 /* f4-05 DOS VM sources (audio/vm_source.c); weak so host harnesses that link
  * only the native mixer keep working. */
@@ -56,19 +61,38 @@ static void mixer_retire(struct audio_stream *s, unsigned rate)
     }
 }
 static int64_t sums[AUDIO_QUANTUM][2];
-void audio_mix(struct audio_frame *out, unsigned frames)
+/* Test observer: the observed process's gain-adjusted contribution only.
+ * Serialized with the existing mixer, never allocated in a service turn. */
+static int64_t observed_sums[AUDIO_QUANTUM][2], observed_midi_before[AUDIO_QUANTUM][2];
+void audio_mix_endpoint(struct audio_frame *out,unsigned frames,unsigned endpoint,unsigned output_rate,uint64_t frame_base,bool hardware)
 {
     if (frames > AUDIO_QUANTUM) frames = AUDIO_QUANTUM;
-    unsigned output_rate = audio_output_rate();
+    uint32_t observed_pid=play_runtime_audio_pid ? play_runtime_audio_pid() : 0;
+    uint32_t observed_active[8]={0},observed_audible[8]={0};
+    unsigned observed_starved=0;
+    if (observed_pid) memset(observed_sums,0,frames*sizeof(observed_sums[0]));
     memset(sums, 0, frames * sizeof(sums[0]));
     for (unsigned slot = 0; slot < AUDIO_STREAMS; slot++) {
         struct audio_stream *s = audio.streams[slot];
-        if (!s || !s->started) continue;
+        if (!s || !s->started || s->playback_endpoint!=endpoint) continue;
+        if (observed_pid && s->sound_pid==observed_pid && play_runtime_stream)
+            play_runtime_stream(s->generation,s->rate,s->channels);
         if (s->midi) {
+            bool own=observed_pid && s->sound_pid==observed_pid;
+            bool midi_live=own && audio_midi_active && audio_midi_active(s);
+            if (own) memcpy(observed_midi_before,sums,frames*sizeof(sums[0]));
             if (audio_midi_mix) audio_midi_mix(s,sums,frames);
+            if (own) for (unsigned i=0; i<frames; i++) {
+                int64_t l=sums[i][0]-observed_midi_before[i][0], r=sums[i][1]-observed_midi_before[i][1];
+                observed_sums[i][0]+=l; observed_sums[i][1]+=r;
+                if (midi_live || l || r) observed_active[i/32]|=1u<<(i%32);
+            }
+            if (audio_sound_played && audio_midi_active && audio_midi_active(s))
+                audio_sound_played(s->sound_pid,s->sound_window,
+                    s->sound_kind ? s->sound_kind : CIUKI_SOUND_NATIVE,s->sound_flags);
             continue;
         }
-        bool starved = false;
+        bool starved = false, played = false;
         for (unsigned i = 0; i < frames; i++) {
             /* Downsampling can owe a second source-frame advance when a
              * short producer batch ran empty. Settle it before interpolation. */
@@ -79,6 +103,7 @@ void audio_mix(struct audio_frame *out, unsigned frames)
                 continue;
             }
             struct audio_frame a = *audio_frame_at(s, s->head);
+            played = true;
             int32_t l = a.left, r = a.right;
             if (s->phase) {
                 struct audio_frame b = s->queued > 1 ? *audio_frame_at(s, (s->head + 1) % AUDIO_RING) : a;
@@ -92,38 +117,74 @@ void audio_mix(struct audio_frame *out, unsigned frames)
                     r = interpolate(a.right, b.right, s->phase, output_rate);
                 }
             }
-            sums[i][0] += (l * (int32_t)s->gain[0] / 100) * (int32_t)audio_source_gain(s->source, 0) / 100;
-            sums[i][1] += (r * (int32_t)s->gain[1] / 100) * (int32_t)audio_source_gain(s->source, 1) / 100;
-            s->last_output = audio.output + i + 1;
+            int32_t mixed_l=(l * (int32_t)s->gain[0] / 100) * (int32_t)audio_source_gain(s->source, 0) / 100;
+            int32_t mixed_r=(r * (int32_t)s->gain[1] / 100) * (int32_t)audio_source_gain(s->source, 1) / 100;
+            sums[i][0] += mixed_l; sums[i][1] += mixed_r;
+            if (observed_pid && s->sound_pid==observed_pid) {
+                observed_sums[i][0]+=mixed_l; observed_sums[i][1]+=mixed_r;
+                observed_active[i/32]|=1u<<(i%32);
+            }
+            s->last_output = frame_base + i + 1;
             s->phase += s->rate;
             while (s->phase >= output_rate && s->queued) mixer_retire(s,output_rate);
         }
-        if (starved) s->starvation++;
+        if (played && audio_sound_played)
+            audio_sound_played(s->sound_pid,s->sound_window,
+                s->sound_kind ? s->sound_kind : CIUKI_SOUND_NATIVE,s->sound_flags);
+        if (starved) {
+            s->starvation++;
+            if (observed_pid && s->sound_pid==observed_pid) observed_starved++;
+        }
         audio_stream_lead(s); /* f1-101: the mixer reports the lead it really has */
         kwait_wake_io(&s->changed);
     }
-    if (audio_vm_mix) audio_vm_mix(sums, frames); /* every admitted VM, focused or not */
-    bool hardware = audio.master_in_codec || audio.master_in_hardware;
+    if (!endpoint && audio_vm_mix) audio_vm_mix(sums, frames); /* every admitted VM, focused or not */
     unsigned left = hardware && audio.master.left ? 100 : audio.master.left;
     unsigned right = hardware && audio.master.right ? 100 : audio.master.right;
     for (unsigned i = 0; i < frames; i++) {
         out[i].left = audio.master.mute ? 0 : master_sample(sums[i][0], left);
         out[i].right = audio.master.mute ? 0 : master_sample(sums[i][1], right);
     }
-    if (audio_vm_tap) audio_vm_tap(out, frames);
-    audio.output += frames;
+    if (observed_pid && play_runtime_pcm) {
+        for (unsigned i=0; i<frames; i++) {
+            /* Actual resampled contribution after stream/source/master gain.
+             * Require nonzero final output too (cross-source cancellation). */
+            if (!audio.master.mute && (out[i].left || out[i].right) &&
+                (master_sample(observed_sums[i][0],audio.master.left) ||
+                 master_sample(observed_sums[i][1],audio.master.right)))
+                observed_audible[i/32]|=1u<<(i%32);
+        }
+        play_runtime_pcm(frame_base,frames,observed_active,observed_audible,observed_starved);
+    }
+    if (!endpoint && audio_vm_tap) audio_vm_tap(out, frames);
+}
+void audio_mix(struct audio_frame *out,unsigned frames)
+{
+    if(frames>AUDIO_QUANTUM)frames=AUDIO_QUANTUM;
+    audio_mix_endpoint(out,frames,0,audio_output_rate(),audio.output,audio.master_in_codec || audio.master_in_hardware);
+    audio.output+=frames;
 }
 /* f1-101: lead in output frames, from the mixer's own queue. A draining,
  * stopped or failed stream has no producer to hurry. */
 void audio_stream_lead(struct audio_stream *s)
 {
     uint32_t rate = s->rate ? s->rate : AUDIO_RATE;
-    uint32_t lead = s->queued * audio_output_rate() / rate; /* <= 2048 * 48000 */
+    uint32_t lead = s->queued * audio_stream_output_rate(s) / rate; /* <= 2048 * 48000 */
     bool live = s->started && !s->draining && audio.ready && !audio.error;
-    bool behind = live && audio_producer_behind(s->producer_behind, lead, AUDIO_PRODUCER_BEHIND);
+    uint32_t target = s->producer_target ? s->producer_target : AUDIO_PRODUCER_TARGET;
+    bool behind = live && audio_producer_behind(s->producer_behind, lead,
+                                               target - AUDIO_QUANTUM, target);
     if (behind == s->producer_behind) return;
     s->producer_behind = behind;
     if (sched_audio_lead) sched_audio_lead(s, behind);
+}
+int audio_stream_producer_target(struct audio_stream *s, uint32_t output_frames)
+{
+    if (output_frames <= AUDIO_QUANTUM ||
+        output_frames > AUDIO_RING * audio_stream_output_rate(s) / s->rate) return -EINVAL;
+    if (s->configured || s->midi) return -EBUSY;
+    s->producer_target = output_frames;
+    return 0;
 }
 void audio_stream_producer(struct audio_stream *s, struct task *t, unsigned role)
 {

@@ -37,11 +37,71 @@ static void frame(const char *folder,const char *name)
     du_render(&ui); FILE *f=fopen(path,"wb"); assert(f);
     assert(fwrite(pixels,4,400*300,f)==400*300); assert(!fclose(f));
 }
+static void text_menus(void)
+{
+    struct du_textarea ta; assert(!du_ta_init(&ta,1024));
+    for (int area=0;area<3;area++) {
+        du_init(&ui,pixels,400,300);
+        struct du_widget *w=du_add(&ui,area==1 ? DU_TEXTAREA : area==2 ? DU_COMBO : DU_EDIT,1,(struct du_rect){10,30,350,200},"alpha");
+        w->editable=area==2;
+        if (area==1) { w->data=&ta; assert(!du_ta_set_text(&ta,"alpha",5)); }
+        du_focus(&ui,1);
+        for (int chord=0;chord<2;chord++) {
+            if (chord) event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,1,0);
+            event(CIUKI_INPUT_KEY,chord ? DU_KEY_F10 : DU_KEY_MENU,1,0);
+            assert(ui.popup==ui.text_menu && ui.popup_count==6 && ui.text_menu_owner==w);
+            assert(ui.popup_x>=10 && ui.popup_y>30);
+            event(CIUKI_INPUT_KEY,DU_KEY_ESC,1,0);
+            if (chord) event(CIUKI_INPUT_KEY,DU_KEY_LSHIFT,0,0);
+        }
+        /* All operations through the real popup's mnemonics and Enter. */
+        const unsigned commands[]={5,2,1,0,4,0,3};
+        for (unsigned k=0;k<sizeof(commands)/sizeof(commands[0]);k++) {
+            event(CIUKI_INPUT_MOTION,0,70,60);
+            event(CIUKI_INPUT_BUTTON,2,1,0);
+            assert(ui.popup==ui.text_menu && ui.popup_x==70 && ui.popup_y==60);
+            event(CIUKI_INPUT_BUTTON,2,0,0);
+            unsigned command=commands[k];
+            if (command==3) { du_menu_close(&ui); ui.modifiers=DU_CTRL; du_widget_key(&ui,w,0x1e); ui.modifiers=0; assert(du_text_menu(&ui,w,0,70,60)); }
+            assert(!(ui.text_menu[command].flags&DU_ITEM_DISABLED));
+            ui.menu_item=(int)command;
+            event(CIUKI_INPUT_KEY,DU_KEY_ENTER,1,0);
+            assert(!ui.popup);
+            const char *text=area==1 ? ta.text : w->text;
+            if (command==1 || command==4) assert(!text[0]);
+            if (command==0 || command==3) assert(!strcmp(text,"alpha"));
+            if (command==2) assert(!strcmp(du_clipboard_get(),"alpha"));
+        }
+        if (area==1) {
+            ta.readonly=1;
+            event(CIUKI_INPUT_KEY,DU_KEY_MENU,1,0);
+            for (unsigned k=0;k<5;k++) if (k!=2) assert(ui.text_menu[k].flags&DU_ITEM_DISABLED);
+            event(CIUKI_INPUT_KEY,DU_KEY_ESC,1,0); ta.readonly=0;
+        }
+        du_menu_close(&ui);
+    }
+    du_ta_free(&ta);
+    du_init(&ui,pixels,400,300);du_input_box(&ui,8,"Rename","Name:","alpha");
+    struct du_widget *field=NULL;
+    for(unsigned i=0;i<ui.dialog.count;i++) if(ui.dialog.items[i].kind==DU_EDIT) { field=&ui.dialog.items[i];ui.dialog.focus=(int)i; }
+    assert(field);event(CIUKI_INPUT_KEY,DU_KEY_MENU,1,0);assert(ui.popup==ui.text_menu);
+    ui.menu_item=5;event(CIUKI_INPUT_KEY,DU_KEY_ENTER,1,0);assert(field->cursor!=field->anchor && ui.dialog.kind);
+    event(CIUKI_INPUT_KEY,DU_KEY_MENU,1,0);ui.menu_item=1;event(CIUKI_INPUT_KEY,DU_KEY_ENTER,1,0);
+    assert(!field->text[0] && ui.dialog.kind);
+    event(CIUKI_INPUT_KEY,DU_KEY_MENU,1,0);ui.menu_item=0;event(CIUKI_INPUT_KEY,DU_KEY_ENTER,1,0);
+    assert(!strcmp(field->text,"alpha") && ui.dialog.kind);du_dialog_close(&ui);
+    puts("PASS fx-keys2 native edit/textarea keyboard and mouse menus, six commands and read-only restrictions");
+}
 static void edits(const char *folder)
 {
     du_init(&ui,pixels,400,300);
     struct du_widget *w=du_add(&ui,DU_EDIT,1,(struct du_rect){10,30,280,24},"alpha beta, caf\xc3\xa9");
     du_focus(&ui,1);
+    key(DU_KEY_HOME,0);key(DU_KEY_RIGHT,DU_CTRL);assert(w->cursor==6 && w->anchor==6);
+    key(DU_KEY_RIGHT,DU_CTRL|DU_SHIFT);assert(w->cursor==10 && w->anchor==6);
+    key(DU_KEY_END,0);key(DU_KEY_LEFT,DU_CTRL);assert(w->cursor==12);
+    key(DU_KEY_LEFT,DU_CTRL|DU_SHIFT);assert(w->cursor==10 && w->anchor==12);
+    key(DU_KEY_END,0);key(DU_KEY_RIGHT,DU_CTRL);assert(w->cursor==strlen(w->text));
     int x=15+du_text_width("alpha ")+3;
     click(x,40); click(x,40); assert(w->anchor==6 && w->cursor==10);
     frame(folder,"selection-field-word");
@@ -139,6 +199,7 @@ static void clipboard(const char *folder)
 }
 int main(int argc,char **argv)
 {
+    text_menus();
     assert(argc==2); edits(argv[1]); textarea(argv[1]); lists(argv[1]); clipboard(argv[1]);
     for(unsigned shape=0;shape<DESK_CURSOR_COUNT;shape++) {
         struct desk_tool_cursor r=desk_tool_cursor(shape); assert(r.hot_x>=0 && r.hot_x<32 && r.hot_y>=0 && r.hot_y<32);

@@ -1,0 +1,26 @@
+/* f5-19b fixture resources: menu and accelerators. SPDX-License-Identifier: MIT */
+#include <windows.h>
+#include "notepad16.h"
+MainMenu MENU
+BEGIN
+    POPUP "&File"
+    BEGIN
+        MENUITEM "&Open...\tCtrl+O", IDM_OPEN
+        MENUITEM "&Save...\tCtrl+S", IDM_SAVE
+        MENUITEM SEPARATOR
+        MENUITEM "E&xit", IDM_EXIT
+    END
+    POPUP "&Help"
+    BEGIN
+        MENUITEM "&About Notepad16", IDM_ABOUT
+    END
+END
+MainKeys ACCELERATORS
+BEGIN
+    "^O", IDM_OPEN
+    "^S", IDM_SAVE
+END
+STRINGTABLE
+BEGIN
+    1, "Notepad16"
+END

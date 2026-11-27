@@ -22,7 +22,9 @@ static void roundtrip(void)
 {
     for (unsigned i=0;i<4;i++) { deliver(); assert(du_window_turn(&window,i+1)==1); }
     deliver();
-    assert(!window.replacement && !window.request_serial && rt_surfaces()==1 && rt_mappings()==2 && rt_handles()==2);
+    /* fx-bc-w32q round 4: the program's descriptor and both mappings; the
+     * desktop closed its descriptor once it had mapped the surface. */
+    assert(!window.replacement && !window.request_serial && rt_surfaces()==1 && rt_mappings()==2 && rt_handles()==1);
 }
 static void check_frame(void)
 {
@@ -65,13 +67,14 @@ int main(int argc,char **argv)
         for(unsigned size=0;size<2;size++) {
             int w=size?760:600,h=size?520:380;
             unsigned count=app.model.count,active=app.model.active;
-            int old_surface=desktop.clients[0].surface;
+            /* fx-bc-w32q round 4: the desktop keeps the mapping, not the descriptor. */
+            const uint32_t *old_surface=desktop.clients[0].pixels;
             desktop.damage.count=0;
             desk_resize(&desktop,0,desk_frame((unsigned)w,(unsigned)h,128,72));
-            assert(desktop.clients[0].surface==old_surface && rt_surfaces()==1);
+            assert(desktop.clients[0].pixels==old_surface && desktop.clients[0].surface<0 && rt_surfaces()==1);
             /* The pending frame clears/clips its old backing without overread. */
             assert(!desk_redraw(&desktop));
-            roundtrip();assert(desktop.clients[0].surface!=old_surface);
+            roundtrip();assert(desktop.clients[0].pixels!=old_surface);
             assert(app.width==w && app.height==h && app.model.count==count && app.model.active==active);
             assert(!strcmp(app.model.path,"/System") && du_focused(&ui)==107);
             assert(!strcmp(du_get(&ui,100)->text,"C:\\System"));
@@ -89,8 +92,8 @@ int main(int argc,char **argv)
     desk_input(&desktop,&motion);roundtrip();
     struct desk_box user=desktop.clients[0].frame;
     desk_zoom(&desktop,0);roundtrip();assert(!desk_redraw(&desktop));check_frame();
-    assert(desktop.clients[0].frame.x==0 && desktop.clients[0].frame.y==32 &&
-        desktop.clients[0].frame.w==1024 && desktop.clients[0].frame.h==704);
+    assert(desktop.clients[0].frame.x==0 && desktop.clients[0].frame.y==DESK_TOPBAR &&
+        desktop.clients[0].frame.w==1024 && desktop.clients[0].frame.h==768-DESK_BARS);
     desk_collapse(&desktop,0);desk_collapse(&desktop,0); /* shade preserves zoom restore geometry */
     desk_zoom(&desktop,0);roundtrip();assert(!desk_redraw(&desktop));check_frame();
     assert(!memcmp(&user,&desktop.clients[0].frame,sizeof(user)));

@@ -449,7 +449,7 @@ static void test_bundled_games_base(void)
     CHECK(dosvm_disk_read(v, DOSVM_SECTORS, got) == -EINVAL);
     destroy(v, true); empty();
     /* Invalid bundled entries are errors, rather than optional absence. */
-    static const uint32_t bad[] = {DOSVM_SECTORS * 512u + 512u, (DOSVM_BASE_MIN_SECTORS - 1u) * 512u, 4096u * 512u + 1u, 0};
+    static const uint32_t bad[] = {DOSVM_MAX_SECTORS * 512u + 512u, (DOSVM_BASE_MIN_SECTORS - 1u) * 512u, 4096u * 512u + 1u, 0};
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
         bundled_bytes = bad[i];
         v = (void *)1;
@@ -502,7 +502,7 @@ static void test_foreign_drive_errors(void)
     struct ciuki_dosvm_command w, shut;
     unsigned stages = launch_stages, errors = launch_errors;
     CHECK(!create_window(0, "DOOM", &w));
-    CHECK(launch_stages == stages + 1 && launch_errors == errors && !launch_stage_pages);
+    CHECK(launch_stages == stages + 1 && launch_errors == errors && launch_stage_pages==slot_storage_pages());
     CHECK(strstr(last_launch_log, "[launch-stage] name=dosbox pid=10 stage=vm-create window=DOOM"));
     struct dosvm *v = dosvm_lookup((struct dosvm_key){w.id, w.generation});
     CHECK(v && v->dpmi_enabled && !strcmp(last_base, DOSVM_BUNDLED_BASE));

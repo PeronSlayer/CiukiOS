@@ -96,9 +96,39 @@ int rc_list(const char *root, struct rc_backup *out, unsigned max);
 /* A new backup; the oldest beyond RC_MAX_BACKUPS is deleted first. On
  * CiukiOS the broker takes the time and the started flag itself. */
 int rc_backup(const char *root, const char *comment, int64_t now, bool started, struct rc_backup *made);
+/* ST-14 export: the same CRB image in malloc-owned memory (caller wipes and
+ * frees it). Writes nothing and never rotates the ScanReg backups. Local
+ * engine only (the broker); remote clients get -EOPNOTSUPP. */
+int rc_snapshot(const char *root, const char *comment, int64_t now, bool started, uint8_t **out, size_t *bytes);
 /* Once a day (local calendar day of `now`, utc_offset_minutes east).
  * *made: 1 when a backup was written. On CiukiOS: the broker's clock. */
 int rc_daily(const char *root, int64_t now, int utc_offset_minutes, int *made);
+/* fx-w32fix round 3 (lead decision 2): a backup in two steps, local engine
+ * only (the broker's checker.c; host fixtures). rc_capture_registry, where
+ * the registry is consistent (the broker's thread, between requests): the
+ * native roots' committed texts and the Win32 machine hive in memory, no
+ * write. hive_given 1: `hive` (malloc-owned, taken in every case) is the
+ * hive's committed record from the broker's memory (wr_hive_image) for slot
+ * file `hive_slot`, NULL when the hive has none yet; 0: the committed slot
+ * file is read. rc_capture_backup / rc_capture_daily, on a worker: the
+ * configuration files, the archive, the rotation and the durable write, as
+ * rc_backup / rc_daily (*made 0 when today's backup exists; *record: the new
+ * backup). The capture stays the caller's (rc_capture_free). */
+struct rc_capture;
+int rc_capture_registry(const char *root, int hive_given, uint8_t *hive, size_t hive_bytes, unsigned hive_slot,
+                        struct rc_capture **out);
+int rc_capture_backup(const char *root, struct rc_capture *, const char *comment, int64_t now, bool started,
+                      struct rc_backup *made);
+int rc_capture_daily(const char *root, struct rc_capture *, int64_t now, int utc_offset_minutes, int *made,
+                     struct rc_backup *record);
+/* fx-w32fix round 4 (lead decision 2): the same capture as an in-memory CRB
+ * (rc_snapshot's image: no write, no rotation), with the configuration files
+ * added, on the worker of System Backup's export (the broker's checker.c) and
+ * of System Recovery's REGISTRY stream (apps/registry/recovery.c). *out is
+ * malloc-owned (wipe and free). A capture is used once. */
+int rc_capture_export(const char *root, struct rc_capture *, const char *comment, int64_t now, bool started,
+                      uint8_t **out, size_t *bytes);
+void rc_capture_free(struct rc_capture *);
 /* Registry roots that do not parse (bit i: rc_root_name(i)); a cut write is
  * first finished by libreg's recovery. */
 int rc_scan(const char *root, unsigned *damaged);
@@ -128,6 +158,19 @@ int rc_status(const char *root, struct rc_status *);
  * its name; a damaged or missing backup drops the request). */
 int rc_stage_restore(const char *root, const char *name);
 int rc_pending(const char *root, char name[16]);
+/* fx-bc-st2: System Recovery installs a recovery set's verified CRB as a
+ * ScanReg backup (an identical one is reused) and requests its restore at
+ * the next start. Local engine only (Setup offline); *name: its backup. */
+int rc_import(const char *root, const char *crb, char name[16]);
+/* fx-bc-st2: ask the SYSTEM registry broker for a System Recovery set on a
+ * drive (2..25 = C..Z): it writes the set itself. fx-sfix-r7: only C: (2),
+ * at C:\System\SysBckup\SYSTEM.CRS (SYSTEM-only); any other drive is
+ * -EACCES (a removable or other volume is readable by every user).
+ * status: state 0 idle, 1 running, 2 done, 3 failed; administrators only.
+ * Local engines (host, Setup) return -EOPNOTSUPP. */
+struct rc_recovery { unsigned state, drive, files; int error; uint64_t bytes, transaction; };
+int rc_recovery_capture(unsigned drive);
+int rc_recovery_status(struct rc_recovery *);
 int rc_apply_pending(const char *root, char applied[16]);
 void rc_wire_put(const struct rc_backup *, uint8_t out[RC_WIRE]);
 void rc_wire_get(struct rc_backup *, const uint8_t in[RC_WIRE]);
@@ -137,14 +180,15 @@ void rc_wire_get(struct rc_backup *, const uint8_t in[RC_WIRE]);
 #define SFC_OVERRIDES "/System/SFC.DAT"
 #define SFC_HELPDESK "/System/Helpdesk/SFC"
 #define SFC_LOG "/System/LOGS/SFC.LOG"
-enum sfc_state { SFC_OK, SFC_CHANGED, SFC_DELETED };
+enum sfc_state { SFC_OK, SFC_CHANGED, SFC_DELETED, SFC_REMOVED_COMPONENT };
 struct sfc_problem {
     char path[160];
+    char component[96];
     enum sfc_state state;
     uint64_t expected_size, size;
     char expected[65];              /* SHA-256 hex of the baseline */
 };
-struct sfc_result { unsigned checked, changed, deleted, count; struct sfc_problem *problems; };
+struct sfc_result { unsigned checked, changed, deleted, count, removed; struct sfc_problem *problems; };
 /* Scan every baseline entry; problems are allocated (sfc_free). */
 int sfc_scan(const char *root, struct sfc_result *out);
 void sfc_free(struct sfc_result *);
@@ -155,6 +199,49 @@ int sfc_update(const char *root, const char *path);
 int sfc_restore(const char *root, const char *path, const char *source_root);
 /* Append one line per problem (or "no changes") to SFC_LOG. */
 int sfc_log(const char *root, const struct sfc_result *, int64_t now);
+
+/* ---- Signature Verification Tool (Sigverif.exe; sigverif.c) -------------
+ * fx-bc-acc1 SY-9. Windows 98 Resource Kit, "Windows 98 System Tools": the tool determines whether a file has
+ * been granted a digital signature and whether it was modified after being granted one. The CiukiOS catalogue is
+ * SFC.LST: SEALED (only SYSTEM writes it), produced by the image builder and replaced only by signed update
+ * packages, whose ECDSA-signed manifest names its SHA-256 (APPLIED.TXT identity=). SFC.DAT records a user's
+ * "update verification information": it is not a signature. */
+#define SV_UPDATE_APPLIED "/System/Update/APPLIED.TXT"
+#define SV_LOG "/WINDOWS/SIGVERIF.TXT"
+enum sv_status { SV_SIGNED, SV_MODIFIED, SV_UNSIGNED };
+struct sv_file { char path[200]; enum sv_status status; uint64_t size; int64_t modified; };
+struct sv_options {
+    int system;                     /* 1: the system files (executable types under /System and /Programs) */
+    char folder[160], pattern[32];  /* otherwise: this folder and a pattern such as "*.*" or "*.dll" */
+    int subfolders;
+};
+struct sv_result {
+    unsigned scanned, signed_files, unsigned_files;
+    int catalog;                    /* 1 catalogue verified against the signed update, 0 image baseline, -1 mismatch */
+    unsigned count; struct sv_file *files;   /* the files that are not signed (unsigned or modified) */
+};
+int sv_scan(const char *root, const struct sv_options *, struct sv_result *out);
+void sv_free(struct sv_result *);
+/* SIGVERIF.TXT: append or overwrite, a header and one row per scanned problem. */
+int sv_log(const char *root, const char *log, const struct sv_options *, const struct sv_result *, int append, int64_t now);
+/* "*.dll" style pattern, case-insensitive. */
+int sv_match(const char *pattern, const char *name);
+
+/* ---- Version Conflict Manager (Vcmui.exe; vcm.c) --------------------------
+ * fx-bc-acc1 SY-9. Windows 98 Resource Kit ("Version Conflicts", "Windows 98 System Tools"): Setup installs its
+ * files over newer ones without a dialog and keeps each newer file in %WinDir%\VCM; Version Conflict Manager lists
+ * them and restores the selected ones. In CiukiOS the installer path is VerInstallFile with VIFF_FORCEINSTALL over a
+ * newer version (sdk/win32/version/install.c), which keeps the newer file here. */
+#define VCM_DIR "/WINDOWS/VCM"
+#define VCM_INDEX "/WINDOWS/VCM/VCM.LST"
+struct vcm_entry { char target[200], backup[64], backed_version[32], current_version[32]; int64_t date; };
+/* The index, newest last; *count entries are allocated (free). */
+int vcm_list(const char *root, struct vcm_entry **out, unsigned *count);
+/* Puts the backed-up file back and keeps the replaced one in its place, swapping the versions (the same entry
+ * restores again). */
+int vcm_restore(const char *root, unsigned index);
+/* Records a newer file before an installer replaces it (the native side of the Win32 hook). */
+int vcm_record(const char *root, const char *target, const char *backed_version, const char *current_version, int64_t now);
 
 /* ---- BOOT.CFG Advanced options (bootcfg.c) -------------------------------- */
 #define BOOTCFG_MAX 127u            /* the loader's limit */

@@ -25,7 +25,7 @@ void cache_reclaim_step(struct block_cache *c, bool speculative, struct reclaim_
 { (void)c; (void)speculative; *r = (struct reclaim_result){ .scanned = 1, .done = true }; }
 #include "../../src/kernel/core/reclaim.c"
 #include <ciuki/system_settings.h>
-static struct system_perf g30_performance = {0,3,1,0,16,1024};
+static struct system_perf g30_performance = {0,3,1,0,16384,1048576,2};
 const struct system_perf *system_performance(void) { return &g30_performance; }
 #define PAGER_HOST_MODEL 1
 #include "../../src/kernel/core/pager.c"
@@ -294,6 +294,18 @@ static void exhaustion(void)
     int big = ua_map_at(&u, CIUKI_MMAP_BASE, (ram + PAGER_EXTENT_SLOTS + 64) * PAGE_SIZE,
         PROT_READ | PROT_WRITE, PROT_READ | PROT_WRITE, UA_ANON, 0);
     CHECK(big == -ENOMEM && pager.grow_blocked && pager.extents == 1 && pager.stats.grow_failures);
+    /* fx-sessionr2: a refused growth is no work for the manager worker
+     * until its retry time, even while a commit waiter's want is still up
+     * (the old predicate stayed true and the worker spun without a
+     * scheduling point, starving the waiter that resets want). */
+    {
+        uint32_t saved_want = pager.want; pager.want = pager.extents + 1;
+        CHECK(!pager_manager_ready(pager.grow_retry) && !pager_manager_ready(pager.grow_retry + GROW_RETRY_MS - 1));
+        CHECK(!pager_manager_step(pager.grow_retry + 1) && pager.grow_blocked);
+        CHECK(pager_manager_ready(pager.grow_retry + GROW_RETRY_MS));
+        pager.want = saved_want;
+        printf("PASS fx-sessionr2 pager manager: a deferred growth is not work until its %u ms retry\n", GROW_RETRY_MS);
+    }
     CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == 0); /* nothing partially admitted */
     /* Within RAM + capacity still works and pages out; the system stays usable. */
     uint32_t ws = ram + PAGER_EXTENT_SLOTS / 2;
@@ -524,7 +536,17 @@ static void race_hook(struct pager_io *io)
     if (race_kind == 0) { cr3 = 0; ua_destroy(race_space); }
     else if (race_kind == 1) for (uint32_t i = 0; i < 8; i++) store_page(race_space, CIUKI_MMAP_BASE + i * PAGE_SIZE, pattern(i, 55));
     else if (race_kind == 2) CHECK(!ua_munmap(race_space, CIUKI_MMAP_BASE + 2 * PAGE_SIZE, 2 * PAGE_SIZE));
-    else if (race_kind == 3) shutdown_result = pager_shutdown();
+    else if (race_kind == 3) {
+        /* This synchronous I/O hook holds the page-out worker until it
+         * returns. Advance the timeout without recursively driving that
+         * blocked worker or scanning memory that it cannot reclaim yet. */
+        void (*saved_sleep)(void) = memory_sleep;
+        uint64_t started = g_ticks;
+        memory_sleep = stalled_manager;
+        shutdown_result = pager_shutdown();
+        CHECK(g_ticks - started == DRAIN_MS);
+        memory_sleep = saved_sleep;
+    }
     else if (race_kind == 4) {
         /* Second fault on the page being read: coalesced, no second I/O. */
         CHECK(!io->write);
@@ -743,7 +765,7 @@ static void bounds(void)
 
 static void manual_limits(void)
 {
-    g30_performance.vm = 1; g30_performance.min_mb = 32; g30_performance.max_mb = 64;
+    g30_performance.vm = 1; g30_performance.min_kib = 32768; g30_performance.max_kib = 65536;
     start(128, 4096, 2048, false);
     CHECK(pager.extents == 2 && disk.extents == 2);
     pager.want = 10;
@@ -754,8 +776,48 @@ static void manual_limits(void)
     CHECK(pager.extents == 2 && disk.extents == 2);
     disk.extents = 6; /* a previous boot used a larger maximum */
     start(128, 4096, 2048, true); CHECK(pager.extents == 4 && disk.extents == 4);
+    g30_performance.min_kib=16388; g30_performance.max_kib=20005;
+    start(128,4096,2048,false);
+    CHECK(pager.extents==2 && pager.capacity==20005/4);
+    CHECK(state_get(pager.extent[1],20005/4-PAGER_EXTENT_SLOTS)==ST_BAD);
+    pager.want=10; for (unsigned i=0;i<10;i++) { g_ticks+=1000; manager(); }
+    CHECK(pager.extents==2 && pager.capacity==5001);
+    g30_performance.min_kib=0; g30_performance.max_kib=5;
+    start(128,4096,2048,false);
+    CHECK(pager.state==PAGER_ACTIVE && !pager.extents);
+    pager.want=1; manager(); CHECK(pager.extents==1 && pager.capacity==1);
     g30_performance = system_perf_default();
     puts("PASS G30B manual backing file minimum/maximum and shrink floor on production pager");
+}
+/* fx-q3kernel: a commit of N pages is one ledger admission, not N (each one
+ * sums every zone and owner with IF clear; Quake III's 56 MiB
+ * VirtualAlloc(MEM_COMMIT) took 42 ms under TCG on beta-img14). The ledger
+ * sequence moves once per admission or page accounting change: before
+ * fx-q3kernel this mapping moved it more than 4096 times. */
+static void commit_batch(void)
+{
+    start(128, 4096, 2048, false);
+    struct uaddr u; CHECK(!ua_init(&u, &u));
+    uint64_t before_commit = snapshot().commit_ram[MM_USER_PRIVATE];
+    uint32_t before = ledger.sequence;
+    CHECK(!ua_map_at(&u, CIUKI_MMAP_BASE, 4096 * PAGE_SIZE, 3, 3, UA_ANON, 0));
+    uint32_t moves = ledger.sequence - before;
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 4096);
+    printf("TRACE fx-q3kernel commit of 4096 pages: ledger updates=%u\n", moves);
+    CHECK(moves <= 4096 / 16);
+    /* Pages already committed are not charged again; the rest are. */
+    CHECK(!ua_munmap(&u, CIUKI_MMAP_BASE + 1024 * PAGE_SIZE, 1024 * PAGE_SIZE));
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 3072);
+    CHECK(!ua_map_at(&u, CIUKI_MMAP_BASE + 1024 * PAGE_SIZE, 1024 * PAGE_SIZE, 3, 3, UA_ANON, 0));
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 4096);
+    /* Over the headroom with no pager growth: refused, nothing admitted. */
+    pager.grow_blocked = true; disk.grow_error = -PAGER_EIO;
+    uint32_t over = (uint32_t)ledger_commit_headroom() + 4096;
+    CHECK(ua_map_at(&u, CIUKI_MMAP_BASE + 8192 * PAGE_SIZE, over * PAGE_SIZE, 3, 3, UA_ANON, 0) == -ENOMEM);
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit + 4096);
+    disk.grow_error = 0;
+    finish_process(&u);
+    CHECK(snapshot().commit_ram[MM_USER_PRIVATE] == before_commit && ledger_reconcile());
 }
 int main(void)
 {
@@ -764,7 +826,7 @@ int main(void)
     held = calloc(512u * 256u, sizeof(*held)); CHECK(held);
     manual_limits(); boot_order(); profile(128); profile(256); profile(512);
     exhaustion(); io_failures(); prewrite_demand(); races(); order_control(); reboot(); bounds();
-    keep_maxima();
+    keep_maxima(); commit_batch();
     CHECK(worst_out_us < 1000 && worst_in_us < 1000 && worst_slice_us < 1000);
     printf("PASS M4 pager checks=%u max_out_step_us=%u max_in_us=%u max_prewrite_slice_us=%u (host ASan CPU, I/O wait excluded)\n",
            checks, worst_out_us, worst_in_us, worst_slice_us);

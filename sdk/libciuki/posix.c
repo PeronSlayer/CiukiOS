@@ -5,6 +5,7 @@
 #include <ciuki/devices.h>
 #include <ciuki/display.h>
 #include <ciuki/channel.h>
+#include <ciuki/w32_transport.h> /* private copied-record implementation; not installed in the native SDK */
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/mman.h>
@@ -27,12 +28,15 @@ static uint32_t high(int64_t n) { return (uint64_t)n>>32; }
 int _open_r(struct _reent *r,const char *path,int flags,int mode) { return result(r,CU_CALL(OPEN,CU_PTR(path),flags,mode,0,0,0)); }
 int open(const char *path,int flags,...) { int mode=0;if(flags&O_CREAT) { va_list ap;va_start(ap,flags);mode=va_arg(ap,int);va_end(ap); }return _open_r(__getreent(),path,flags,mode); }
 int creat(const char *p,mode_t m) { return open(p,O_CREAT|O_WRONLY|O_TRUNC,m); }
-_ssize_t _read_r(struct _reent *r,int fd,void *buf,size_t n) { return result(r,CU_CALL(READ,fd,CU_PTR(buf),n,0,0,0)); }
-_ssize_t _write_r(struct _reent *r,int fd,const void *buf,size_t n) { return result(r,CU_CALL(WRITE,fd,CU_PTR(buf),n,0,0,0)); }
+/* POSIX permits short byte transfers. Keep each request within the kernel
+ * ABI, including newlib's direct/unbuffered stdio requests. Do not complete
+ * the transfer here: callers must still observe EINTR/EAGAIN and offsets. */
+_ssize_t _read_r(struct _reent *r,int fd,void *buf,size_t n) { return result(r,CU_CALL(READ,fd,CU_PTR(buf),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,0,0,0)); }
+_ssize_t _write_r(struct _reent *r,int fd,const void *buf,size_t n) { return result(r,CU_CALL(WRITE,fd,CU_PTR(buf),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,0,0,0)); }
 ssize_t read(int f,void *b,size_t n) { return _read_r(__getreent(),f,b,n); }
 ssize_t write(int f,const void *b,size_t n) { return _write_r(__getreent(),f,b,n); }
-ssize_t pread(int f,void *b,size_t n,off_t off) { return RET(CU_CALL(PREAD,f,CU_PTR(b),n,(uint32_t)off,high(off),0)); }
-ssize_t pwrite(int f,const void *b,size_t n,off_t off) { return RET(CU_CALL(PWRITE,f,CU_PTR(b),n,(uint32_t)off,high(off),0)); }
+ssize_t pread(int f,void *b,size_t n,off_t off) { return RET(CU_CALL(PREAD,f,CU_PTR(b),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,(uint32_t)off,high(off),0)); }
+ssize_t pwrite(int f,const void *b,size_t n,off_t off) { return RET(CU_CALL(PWRITE,f,CU_PTR(b),n>CIUKI_IO_MAX ? CIUKI_IO_MAX : n,(uint32_t)off,high(off),0)); }
 _off_t _lseek_r(struct _reent *r,int fd,_off_t off,int whence) { int64_t out;return result(r,CU_CALL(LSEEK64,fd,(uint32_t)off,high(off),whence,CU_PTR(&out),0))<0?-1:out; }
 off_t lseek(int fd,off_t off,int whence) { return _lseek_r(__getreent(),fd,off,whence); }
 int _close_r(struct _reent *r,int fd) { return result(r,CU_CALL(CLOSE,fd,0,0,0,0,0)); }
@@ -65,9 +69,25 @@ pid_t getpid(void) { return CU_CALL(GETPID,0,0,0,0,0,0); }
 pid_t getppid(void) { return CU_CALL(GETPPID,0,0,0,0,0,0); }
 pid_t waitpid(pid_t p,int *s,int o) { return RET(CU_CALL(WAITPID,p,CU_PTR(s),o,0,0,0)); }
 pid_t wait(int *s) { return waitpid(-1,s,0); }
+/* The kernel abandons a spawn with EINTR when a caught signal is pending, so
+ * the handler runs on the way out; process creation is not an interruptible
+ * operation in POSIX (fork/posix_spawn never fail with EINTR; Linux restarts
+ * fork internally), so retry here. Bounded: a dying caller does not spin.
+ * img34 QEMU end-to-end: sshd's session spawn failed "Interrupted system
+ * call" when SIGCHLD of the previous session arrived. */
+static uint32_t spawn_restart(uint32_t args)
+{
+    uint32_t r=0;
+    for (unsigned i=0;i<64;i++) { r=CU_CALL(SPAWN,args,0,0,0,0,0); if (ciuki_error(r)!=EINTR) break; }
+    return r;
+}
 ciuki_pid_t ciuki_spawn(const char *path,char *const argv[],char *const envp[],const struct ciuki_spawn_fd *fds,uint32_t count,uint32_t flags) {
     struct ciuki_spawn_args args={sizeof(args),CU_PTR(path),CU_PTR(argv),CU_PTR(envp),CU_PTR(fds),count,flags,0};
-    return RET(CU_CALL(SPAWN,CU_PTR(&args),0,0,0,0,0));
+    return RET(spawn_restart(CU_PTR(&args)));
+}
+ciuki_pid_t ciuki_spawn_cwd(const char *path,char *const argv[],char *const envp[],const struct ciuki_spawn_fd *fds,uint32_t count,uint32_t flags,const char *cwd) {
+    struct ciuki_spawn_cwd_args args={{sizeof(args),CU_PTR(path),CU_PTR(argv),CU_PTR(envp),CU_PTR(fds),count,flags,0},CU_PTR(cwd)};
+    return RET(spawn_restart(CU_PTR(&args)));
 }
 void *mmap(void *hint,size_t len,int prot,int flags,int fd,off_t offset) {
     struct ciuki_mmap_args a={sizeof(a),CU_PTR(hint),len,prot,flags,fd,offset};
@@ -150,8 +170,19 @@ int ciuki_batch_surface_info(int display,int surface,struct ciuki_batch_surface_
 }
 int ciuki_input_read(int d,struct ciuki_input_event *e,uint32_t n) { return RET(CU_CALL(INPUT_READ,d,CU_PTR(e),n,0,0,0)); }
 int ciuki_channel_pair(int fds[2]) { return RET(CU_CALL(CHANNEL_PAIR,CU_PTR(fds),0,0,0,0,0)); }
+int pipe(int fds[2]) { return RET(CU_CALL(CHANNEL_PAIR,CU_PTR(fds),CIUKI_CHANNEL_PIPE,0,0,0,0)); }
 int ciuki_channel_send(int f,const struct ciuki_message *m,uint32_t flags) { return RET(CU_CALL(CHANNEL_SEND,f,CU_PTR(m),flags,0,0,0)); }
 int ciuki_channel_recv(int f,struct ciuki_message *m,uint32_t flags) { return RET(CU_CALL(CHANNEL_RECV,f,CU_PTR(m),flags,0,0,0)); }
+int ciuki_desktop_connect(uint32_t timeout_ms)
+{
+    struct ciuki_w32_service_args a={.header={1,sizeof(a),W32_SERVICE,0},
+        .action=W32_SVC_RECONNECT,.service=W32_SERVICE_DESKTOP,.pid=timeout_ms};
+    if (RET(CU_CALL(W32,CU_PTR(&a),sizeof(a),0,0,0,0))<0) return -1;
+    if (!a.error && a.result) return (int)a.endpoint;
+    errno=a.error==1460 ? ETIMEDOUT : a.error==5 ? EACCES :
+        a.error==995 ? EINTR : a.error==8 ? ENOMEM : a.error==4 ? EMFILE : EIO;
+    return -1;
+}
 int ciuki_wait_word(uint32_t *w,uint32_t e,const struct ciuki_timespec *d,int clock) { return RET(CU_CALL(WAIT_WORD,CU_PTR(w),e,CU_PTR(d),clock,0,0)); }
 int ciuki_wake_word(uint32_t *w,uint32_t n) { return RET(CU_CALL(WAKE_WORD,CU_PTR(w),n,0,0,0,0)); }
 
@@ -223,7 +254,7 @@ FILE *tmpfile(void) {
     if(temp_ready(dir))return NULL;
     snprintf(name,sizeof(name),"%s/ciuki-XXXXXX",dir);int fd=mkstemp(name);if(fd<0)return NULL;
     if(unlink(name)<0) { int e=errno;close(fd);errno=e;return NULL; }
-    FILE *f=fdopen(fd,"w+");if(!f) { int e=errno;close(fd);errno=e; }return f;
+    FILE *f=fdopen(fd,"w+b");if(!f) { int e=errno;close(fd);errno=e; }return f;
 }
 char *tmpnam(char *out) {
     static char buffer[L_tmpnam];if(!out)out=buffer;
@@ -235,7 +266,17 @@ char *tmpnam(char *out) {
 int ciuki_devices(struct ciuki_devices_info *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_firmware_inventory(struct ciuki_firmware_page *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
 int ciuki_hardware_inventory(struct ciuki_hardware_info *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_driver_catalog(struct ciuki_driver_catalog *i) { return RET(CU_CALL(DEVICES,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_driver_control(struct ciuki_driver_control *i) { return RET(CU_CALL(DRIVER_CONTROL,CU_PTR(i),sizeof(*i),0,0,0,0)); }
+int ciuki_display_recovery_query(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_QUERY,CU_PTR(i),0,0,0,0); }
+int ciuki_display_recovery_retry(struct ciuki_display_recovery *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_RECOVERY_RETRY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_query(struct ciuki_display_info *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_QUERY,CU_PTR(i),0,0,0,0); }
 int ciuki_display_monitor(struct ciuki_monitor_info *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_MONITOR,CU_PTR(i),0,0,0,0); }
 int ciuki_display_refresh(struct ciuki_display_refresh *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_REFRESH,CU_PTR(i),0,0,0,0); }
+int ciuki_display_refresh_request(struct ciuki_display_refresh *i) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_REFRESH_REQUEST,CU_PTR(i),0,0,0,0); }
 int ciuki_display_set(uint16_t id) { return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_SET,id,0,0,0,0); }
+int ciuki_display_set_refresh(uint16_t id,uint32_t rate)
+{
+    struct ciuki_display_refresh q={.version=CIUKI_MONITOR_VERSION,.size=sizeof(q),.mode_id=id,.current_millihz=rate};
+    return (int32_t)CU_CALL(DISPLAY,CIUKI_DISPLAY_SET_REFRESH,CU_PTR(&q),0,0,0,0);
+}

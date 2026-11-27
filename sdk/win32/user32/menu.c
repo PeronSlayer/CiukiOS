@@ -3,6 +3,7 @@
  * menu subset and accelerator tables.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "unicode.h"
+#include <w32/ui_language.h>
 #define MENUS 256u
 #define ITEMS_MAX 512u
 #define ACCELS 64u
@@ -30,6 +31,7 @@ struct menu {
   uintptr_t menu_data;
 };
 static struct menu menus[MENUS];
+static uintptr_t system_bitmap(const struct mitem *it);
 static HMENU handle_of(UINT i) {
   return (HMENU)(uintptr_t)(0x20000000u | (menus[i].generation << 8) | i);
 }
@@ -132,9 +134,12 @@ static struct mitem *find(HMENU h, UINT item, UINT flags, struct menu **owner,
   }
   return 0;
 }
+static void bar_refresh(struct u32_window *w);
+/* A changed bar is repainted; its frame change is the program's DrawMenuBar. */
 static void touched(struct menu *m) {
-  if (m && m->owner && IsWindow(m->owner))
-    DrawMenuBar(m->owner);
+  struct u32_window *w = m && m->owner ? u32_window(m->owner) : 0;
+  if (w)
+    bar_refresh(w);
 }
 static BOOL set_item(struct mitem *it, UINT flags, uintptr_t id,
                      const char *data) {
@@ -194,6 +199,10 @@ static BOOL insert(HMENU h, UINT at, UINT flags, uintptr_t id,
       index = i;
     }
   }
+  /* fx-mdi: the buttons a maximized MDI child adds to the frame's menu bar
+   * stay its last items (Wine 10.0 win32u/menu.c insert_menu_item). */
+  while (index > 0 && system_bitmap(&m->items[index - 1]) >= 2)
+    index--;
   if (m->count == m->capacity) {
     UINT cap = m->capacity ? m->capacity * 2 : 8;
     struct mitem *p = u32_alloc(cap * sizeof(*p));
@@ -320,8 +329,8 @@ BOOL W32API HiliteMenuItem(HWND w, HMENU h, UINT at, UINT flags) {
   if (!it)
     return 0;
   it->state = (it->state & ~MF_HILITE) | (flags & MF_HILITE);
-  if (IsWindow(w))
-    DrawMenuBar(w);
+  if (u32_window(w))
+    bar_refresh(u32_window(w));
   return 1;
 }
 int W32API GetMenuItemCount(HMENU h) {
@@ -718,15 +727,52 @@ static int item_height(void) {
   int h = u32_font_info(menu_font(0))->height + 5;
   return h < 16 ? 16 : h;
 }
-/* Menu bar rows inside the client width. */
+/* fx-mdi: the system bitmaps HBMMENU_SYSTEM (1) to HBMMENU_MBAR_MINIMIZE_D
+ * (7) of a bitmap item; the MDI frame's merged items use them. */
+static uintptr_t system_bitmap(const struct mitem *it) {
+  uintptr_t b = (it->type & MF_BITMAP) ? (uintptr_t)it->bitmap : 0;
+  return b >= 1 && b <= 7 ? b : 0;
+}
+static BOOL bitmap_size(HANDLE bitmap, int *w, int *h) {
+  const struct u32_graphics *g = u32_graphics();
+  int32_t bm[6] = {0}; /* PE32 BITMAP: type, width, height, ... */
+  if (!g || !g->object || !bitmap || g->object(U32_PTR(bitmap), sizeof(bm), bm) < 12)
+    return 0;
+  *w = bm[1];
+  *h = bm[2] < 0 ? -bm[2] : bm[2];
+  return *w > 0 && *h > 0;
+}
+/* The width of a menu-bar item: text, a separator, the window icon of an
+ * MDI child (HBMMENU_SYSTEM), an MDI button (SM_CXMENUSIZE) or a bitmap. */
+static int bar_item_width(const struct mitem *it, const struct u32_font_info *f) {
+  if (it->type & MF_SEPARATOR)
+    return 6;
+  uintptr_t b = system_bitmap(it);
+  if (b == 1)
+    return 20;
+  if (b)
+    return GetSystemMetrics(54);
+  int bw, bh;
+  if ((it->type & MF_BITMAP) && bitmap_size(it->bitmap, &bw, &bh))
+    return bw + 8;
+  return label_width(it->text, f) + 16;
+}
+/* Menu bar rows inside the client width. fx-syscolor round 3, Wine 10.0
+ * win32u/menu.c calc_menu_bar_size and calc_menu_item_size: the bar starts
+ * with a 1-pixel top line ("the difference between SM_CYMENU and
+ * SM_CYMENUSIZE") and each row is SM_CYMENU - 1 (iMenuHeight) high, so a
+ * single-line bar is SM_CYMENU (Microsoft Learn GetSystemMetrics: "The height
+ * of a single-line menu bar"), as AdjustWindowRectEx adds. */
 static int bar_layout(struct menu *m, int width) {
   const struct u32_font_info *f = u32_font_info(menu_font(0));
-  int row = GetSystemMetrics(15), x = 0, y = 0;
+  int row = GetSystemMetrics(15) - 1, x = 0, y = 1;
+  if (row < 1)
+    row = 1;
   if (width <= 0)
     width = 1;
   for (UINT i = 0; i < m->count; i++) {
     struct mitem *it = &m->items[i];
-    int w = it->type & MF_SEPARATOR ? 6 : label_width(it->text, f) + 16;
+    int w = bar_item_width(it, f);
     if (i && ((it->type & (MF_MENUBREAK | MF_MENUBARBREAK)) ||
               (x + w > width && x > 0))) {
       x = 0;
@@ -747,7 +793,7 @@ static int bar_layout(struct menu *m, int width) {
         OffsetRect(&m->items[k].rect, shift, 0);
       break;
     }
-  return m->count ? y + row : row;
+  return y + row;
 }
 int u32_menu_height(struct u32_window *w) {
   struct menu *m = w ? menu(w->menu) : 0;
@@ -772,11 +818,13 @@ BOOL W32API SetMenu(HWND h, HMENU hm) {
   if (m)
     m->owner = h;
   u32_resize(w);
-  RECT r;
-  GetClientRect(h, &r);
-  SendMessageA(h, WM_SIZE, 0, (LPARAM)((r.right & 0xffff) | (r.bottom << 16)));
+  bar_refresh(w);
+  /* fx-winpos: the new bar changes the frame (SetWindowPos with
+   * SWP_FRAMECHANGED, as Windows' SetMenu): the client size reaches the
+   * window as DefWindowProc's WM_SIZE. */
+  SetWindowPos(h, 0, 0, 0, 0, 0,
+               SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   InvalidateRect(h, 0, 1);
-  DrawMenuBar(h);
   return 1;
 }
 HMENU W32API GetMenu(HWND h) {
@@ -800,7 +848,47 @@ static struct {
   POINT anchor;
 } T;
 static void menu_bar_paint(struct u32_window *w);
+static HMENU system_popup(HWND h, const POINT *at, POINT *p);
 void u32_menu_paint(struct u32_window *w) { menu_bar_paint(w); }
+/* fx-mdi: a bitmap item of the menu bar. HBMMENU_SYSTEM is the small icon
+ * of the window in the item data (a maximized MDI child's window menu);
+ * the HBMMENU_MBAR_* buttons are caption buttons, pushed while selected,
+ * grayed in their _D forms; any other bitmap is copied as it is
+ * (Microsoft Learn, MENUITEMINFO hbmpItem). */
+static void bar_bitmap(HDC dc, const struct mitem *it, RECT r, BOOL selected) {
+  uintptr_t b = system_bitmap(it);
+  if (b == 1) {
+    struct u32_window *owner = u32_window((HWND)it->data);
+    HICON icon = owner ? u32_window_small_icon(owner)
+                       : LoadIconA(0, (const char *)(uintptr_t)32512u);
+    DrawIconEx(dc, r.left + (r.right - r.left - 16) / 2, r.top + (r.bottom - r.top - 16) / 2,
+               icon, 16, 16, 0, 0, 3 /* DI_NORMAL */);
+    return;
+  }
+  if (b) {
+    UINT glyph = b == 2 ? DFCS_CAPTIONRESTORE : b == 3 || b == 7 ? DFCS_CAPTIONMIN
+                                                                : DFCS_CAPTIONCLOSE;
+    BOOL grayed = b == 6 || b == 7 || (it->state & MF_GRAYED);
+    int h = r.bottom - r.top - 4, x = r.left + 1;
+    RECT box = {x, r.top + 2, x + h + 2, r.top + 2 + h};
+    DrawFrameControl(dc, &box, DFC_CAPTION,
+                     glyph | (selected ? DFCS_PUSHED : 0) | (grayed ? DFCS_INACTIVE : 0));
+    return;
+  }
+  const struct u32_graphics *g = u32_graphics();
+  int bw, bh;
+  if (!g || !g->memory_dc || !g->bitblt || !bitmap_size(it->bitmap, &bw, &bh))
+    return;
+  DWORD memory = g->memory_dc(DC32(dc));
+  if (!memory)
+    return;
+  DWORD old = g->select(memory, U32_PTR(it->bitmap));
+  int y = r.top + (r.bottom - r.top - bh) / 2;
+  g->bitblt(DC32(dc), r.left + 4, y, bw, bh, memory, 0, 0, 0x00cc0020u /* SRCCOPY */);
+  if (old)
+    g->select(memory, old);
+  g->delete_dc(memory);
+}
 static void menu_bar_paint(struct u32_window *w) {
   struct menu *m = menu(w->menu);
   int top = u32_menu_height(w);
@@ -822,9 +910,14 @@ static void menu_bar_paint(struct u32_window *w) {
     RECT r = it->rect;
     BOOL selected = T.active && T.bar && T.owner == w->handle &&
                     T.levels[0].selected == (int)i;
-    if (selected)
+    uintptr_t magic = system_bitmap(it);
+    if (selected && !(magic >= 2))
       DrawEdge(dc, &r, T.depth > 1 ? BDR_SUNKENOUTER : BDR_RAISEDINNER,
                BF_RECT);
+    if (it->type & MF_BITMAP) {
+      bar_bitmap(dc, it, r, selected);
+      continue;
+    }
     RECT text = r;
     if (selected && T.depth > 1)
       OffsetRect(&text, 1, 1);
@@ -834,17 +927,30 @@ static void menu_bar_paint(struct u32_window *w) {
   }
   u32_band_release(root, dc);
 }
-BOOL W32API DrawMenuBar(HWND h) {
-  U32_GUARD;
-  struct u32_window *w = u32_window(h);
-  if (!w)
-    return u32_fail(1400);
+/* The bar repainted (and the surface resized) after a change of its items. */
+static void bar_refresh(struct u32_window *w) {
   if (!(w->style & WS_CHILD) && w->menu) {
     UINT width, height;
     u32_surface_size(w, &width, &height);
     if (w->surface.width != width || w->surface.height != height)
       u32_resize(w);
     menu_bar_paint(w);
+  }
+}
+/* fx-winpos (MDI review, finding 6): DrawMenuBar is a frame change
+ * (Wine 10.0 win32u/menu.c NtUserDrawMenuBar: SetWindowPos with
+ * SWP_FRAMECHANGED), so a bar that wraps onto another row, or loses one,
+ * changes the client area and the window gets WM_SIZE (an MDI frame then
+ * resizes its MDICLIENT). */
+BOOL W32API DrawMenuBar(HWND h) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return u32_fail(1400);
+  if (!(w->style & WS_CHILD) && w->menu) {
+    bar_refresh(w);
+    SetWindowPos(h, 0, 0, 0, 0, 0,
+                 SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
   return 1;
 }
@@ -1025,9 +1131,12 @@ static void close_from(UINT at) {
   while (T.depth > at) {
     struct level *l = &T.levels[T.depth - 1];
     if (l->window && IsWindow(l->window))
+      u32_winevent(7 /* EVENT_SYSTEM_MENUPOPUPEND */, l->window, -4 /* OBJID_CLIENT */);
+    if (l->window && IsWindow(l->window))
       DestroyWindow(l->window);
     if (!(T.flags & TPM_NONOTIFY) && T.owner && l->window)
-      SendMessageA(T.owner, WM_UNINITMENUPOPUP, (WPARAM)l->menu, 0);
+      SendMessageA(T.owner, WM_UNINITMENUPOPUP, (WPARAM)l->menu,
+                   T.system ? 0x10000u : 0);
     *l = (struct level){0, 0, -1, 0};
     T.depth--;
   }
@@ -1047,7 +1156,7 @@ static BOOL open_popup(HMENU hm, POINT p, RECT exclude, BOOL horizontal_parent,
   if (!(T.flags & TPM_NONOTIFY) && T.owner)
     SendMessageA(T.owner, WM_INITMENUPOPUP, (WPARAM)hm,
                  (LPARAM)(index | (T.system ? 0x10000u : 0)));
-  if (!(m = menu(hm)) || !m->count)
+  if (T.done || !IsWindow(T.owner) || !(m = menu(hm)) || !m->count)
     return 0;
   popup_layout(m, T.owner);
   int sw = GetSystemMetrics(0), sh = GetSystemMetrics(1);
@@ -1084,6 +1193,7 @@ static BOOL open_popup(HMENU hm, POINT p, RECT exclude, BOOL horizontal_parent,
     T.levels[T.depth - 2].open = 1;
   ShowWindow(window, 8);
   UpdateWindow(window);
+  u32_winevent(6 /* EVENT_SYSTEM_MENUPOPUPSTART */, window, -4 /* OBJID_CLIENT */);
   return 1;
 }
 static RECT screen_item(UINT at, int index) {
@@ -1113,8 +1223,9 @@ static void open_selected(UINT at, BOOL select_first) {
   RECT r = screen_item(at, l->selected);
   POINT p = l->window ? (POINT){r.right - 3, r.top - 3}
                       : (POINT){r.left, r.bottom};
-  if (open_popup(it->sub, p, r, !l->window, (UINT)l->selected) && select_first) {
-    struct menu *s = menu(it->sub);
+  HMENU sub = it->sub;
+  if (open_popup(sub, p, r, !l->window, (UINT)l->selected) && select_first) {
+    struct menu *s = menu(sub);
     for (UINT i = 0; s && i < s->count; i++)
       if (selectable(&s->items[i])) {
         select_item(T.depth - 1, (int)i);
@@ -1175,6 +1286,84 @@ static int find_mnemonic(struct menu *m, UINT ch) {
       return (int)i;
   return -1;
 }
+/* WM_NEXTMENU crosses a top-level menu boundary. The returned window owns
+ * subsequent notifications and commands; callbacks can destroy either end.
+ * MDI's DefFrameProc/DefMDIChildProc supply the intermediate child menu. */
+static BOOL next_menu(UINT vk, BOOL open) {
+  if (!T.bar && !T.system)
+    return 0;
+  struct menu *m = menu(T.levels[0].menu);
+  if (!m)
+    return 0;
+  int last = (int)m->count - 1;
+  /* The merged MDI caption buttons are commands, not bar headings. */
+  while (last >= 0 && (!selectable(&m->items[last]) || system_bitmap(&m->items[last]) >= 2))
+    last--;
+  int first = 0;
+  while (first <= last && !selectable(&m->items[first]))
+    first++;
+  int selected = T.levels[0].selected;
+  if (T.bar && ((vk == VK_LEFT && selected > first) ||
+                (vk == VK_RIGHT && selected < last)))
+    return 0;
+  HWND old = T.owner;
+  HMENU current = T.levels[0].menu;
+  MDINEXTMENU next = {current, 0, 0};
+  SendMessageA(old, WM_NEXTMENU, vk, (LPARAM)&next);
+  if (T.done || !IsWindow(old) || !menu(current)) {
+    T.done = 1;
+    T.result = 0;
+    return 1;
+  }
+  if (!next.hmenuNext || !next.hwndNext) {
+    struct u32_window *w = u32_window(old);
+    next.hwndNext = old;
+    next.hmenuNext = T.system ? ((w->style & WS_CHILD) ? 0 : w->menu)
+                             : ((w->style & WS_SYSMENU) ? GetSystemMenu(old, 0) : 0);
+  }
+  struct u32_window *w = u32_window(next.hwndNext);
+  if (!w || !menu(next.hmenuNext))
+    return 0;
+  BOOL system = (w->style & WS_SYSMENU) && next.hmenuNext == w->system_menu;
+  if (!system && ((w->style & WS_CHILD) || next.hmenuNext != w->menu))
+    return 0;
+  close_from(0);
+  if (T.done || !IsWindow(next.hwndNext) || !menu(next.hmenuNext)) {
+    T.done = 1;
+    return 1;
+  }
+  T.owner = next.hwndNext;
+  T.system = system;
+  T.bar = !system;
+  SetCapture(T.owner);
+  SendMessageA(T.owner, WM_INITMENU, (WPARAM)next.hmenuNext, 0);
+  if (T.done || !IsWindow(T.owner) || !menu(next.hmenuNext)) {
+    T.done = 1;
+    return 1;
+  }
+  if (system) {
+    POINT p;
+    HMENU hm = system_popup(T.owner, 0, &p);
+    if (!hm || !open_popup(hm, p, (RECT){0, 0, 0, 0}, 0, 0))
+      T.done = 1;
+    else
+      move(0, 1);
+  } else {
+    T.levels[0] = (struct level){next.hmenuNext, 0, -1, 0};
+    T.depth = 1;
+    m = menu(next.hmenuNext);
+    last = (int)m->count - 1;
+    while (last >= 0 && (!selectable(&m->items[last]) || system_bitmap(&m->items[last]) >= 2))
+      last--;
+    if (vk == VK_LEFT)
+      select_item(0, last);
+    else
+      move(0, 1);
+    if (open && !T.done)
+      open_selected(0, 1);
+  }
+  return 1;
+}
 static void key(UINT vk) {
   UINT top = T.depth - 1;
   struct level *l = &T.levels[top];
@@ -1202,6 +1391,8 @@ static void key(UINT vk) {
   case VK_LEFT:
   case VK_RIGHT:
     if (bar_level) {
+      if (next_menu(vk, 0))
+        return;
       move(0, vk == VK_LEFT ? -1 : 1);
       return;
     }
@@ -1215,6 +1406,8 @@ static void key(UINT vk) {
       close_from(top);
       return;
     }
+    if (next_menu(vk, 1))
+      return;
     if (T.bar) {
       close_from(1);
       move(0, vk == VK_LEFT ? -1 : 1);
@@ -1222,10 +1415,7 @@ static void key(UINT vk) {
     }
     return;
   case VK_RETURN:
-    if (bar_level)
-      open_selected(0, 1);
-    else
-      choose(top);
+    choose(top); /* a bar item opens its popup or, without one, executes */
     return;
   default:
     return;
@@ -1235,18 +1425,39 @@ static void character(UINT ch) {
   UINT top = T.depth - 1;
   struct level *l = &T.levels[top];
   int i = find_mnemonic(menu(l->menu), ch);
+  if (i < 0 && T.owner) {
+    /* fx-mdi: WM_MENUCHAR for a key that is no mnemonic (Microsoft Learn,
+     * WM_MENUCHAR: MF_POPUP or MF_SYSMENU in the high word). */
+    BOOL bar = T.bar && top == 0;
+    UINT kind = (bar ? 0 : MF_POPUP) | (T.system ? 0x2000u /* MF_SYSMENU */ : 0);
+    HMENU hm = l->menu;
+    LRESULT r = SendMessageA(T.owner, WM_MENUCHAR, (ch & 0xffffu) | (kind << 16), (LPARAM)hm);
+    UINT action = (UINT)((DWORD)r >> 16), item = (UINT)(r & 0xffff);
+    struct menu *m = T.active && top < T.depth ? menu(T.levels[top].menu) : 0;
+    if (action == MNC_CLOSE) {
+      T.done = 1;
+      T.result = 0;
+      return;
+    }
+    if ((action == MNC_EXECUTE || action == MNC_SELECT) && m && item < m->count &&
+        selectable(&m->items[item])) {
+      select_item(top, (int)item);
+      /* MDI review, finding 5: MNC_EXECUTE runs the item, in the bar too:
+       * choose opens an item's popup and executes a command item (a bar
+       * item without a popup, such as an MDI child's bitmap buttons). */
+      if (action == MNC_EXECUTE)
+        choose(top);
+      return;
+    }
+  }
   if (i < 0) {
     MessageBeep(0);
     return;
   }
   select_item(top, i);
-  if (T.bar && top == 0)
-    open_selected(0, 1);
-  struct menu *m = menu(l->menu);
-  if (m && !(T.bar && top == 0) && !m->items[i].sub)
-    choose(top);
-  else if (m && m->items[i].sub && !(T.bar && top == 0))
-    open_selected(top, 1);
+  /* A mnemonic opens its item's popup or executes a command item, in the
+   * bar as in a popup (fx-winpos: a bar item without a popup ran nothing). */
+  choose(top);
 }
 static void mouse(UINT message, POINT screen) {
   for (int at = (int)T.depth - 1; at >= 0; at--) {
@@ -1278,18 +1489,26 @@ static void mouse(UINT message, POINT screen) {
   }
 }
 static UINT run(void) {
+  HWND loop_owner = T.owner;
+  BOOL popup_loop = !T.bar;
+  /* fx-xprocwin round 3: SetForegroundWindow's "No menus are active" covers
+   * this program's menu loop too (apps/desktop/protocol.h DESK_FG_MENU). */
+  u32_menu_mode(1, loop_owner);
   if (T.owner && !(T.flags & TPM_NONOTIFY)) {
     SendMessageA(T.owner, WM_ENTERMENULOOP, !T.bar, 0);
+    u32_winevent(4 /* EVENT_SYSTEM_MENUSTART */, T.owner, T.bar ? -3 /* OBJID_MENU */ : -4);
     SendMessageA(T.owner, WM_INITMENU, (WPARAM)T.levels[0].menu, 0);
   }
-  HWND capture = T.owner;
-  if (capture)
-    SetCapture(capture);
+  if (T.owner && !T.done && IsWindow(T.owner))
+    SetCapture(T.owner);
   MSG msg;
   for (UINT guard = 0; !T.done && guard < 1000000; guard++) {
-    if (!T.depth || !IsWindow(T.owner))
+    if (!T.depth || !IsWindow(T.owner) || !menu(T.levels[0].menu))
       break;
-    if (!PeekMessageA(&msg, 0, 0, 0, 0) && T.owner) {
+    BOOL queued = u32_peek(&msg, 0, 0, 0, 0);
+    if (T.done)
+      break; /* PeekMessage can dispatch a synchronous WM_CANCELMODE. */
+    if (!queued && T.owner) {
       HWND popup = T.levels[T.depth - 1].window;
       SendMessageA(T.owner, WM_ENTERIDLE, MSGF_MENU, (LPARAM)popup);
       if (T.done)
@@ -1301,7 +1520,14 @@ static UINT run(void) {
         PostQuitMessage((int)msg.wParam);
       break;
     }
+    if (T.done || !IsWindow(T.owner))
+      break;
     UINT m = msg.message;
+    if (m == 0x1fu /* WM_CANCELMODE */ && msg.hwnd == T.owner) {
+      T.done = 1;
+      T.result = 0;
+      continue;
+    }
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
       if (msg.wParam == VK_MENU || msg.wParam == VK_F10) {
         T.done = 1;
@@ -1345,7 +1571,7 @@ static UINT run(void) {
     TranslateMessage(&msg);
     DispatchMessageA(&msg);
   }
-  if (GetCapture() == capture)
+  if (GetCapture() == T.owner)
     ReleaseCapture();
   close_from(0);
   UINT result = T.done ? T.result : 0;
@@ -1353,8 +1579,12 @@ static UINT run(void) {
   BOOL notify = !(T.flags & TPM_NONOTIFY);
   if (owner && notify && IsWindow(owner)) {
     SendMessageA(owner, WM_MENUSELECT, 0xffff0000u, 0);
-    SendMessageA(owner, WM_EXITMENULOOP, !T.bar, 0);
   }
+  if (loop_owner && notify && IsWindow(loop_owner))
+    SendMessageA(loop_owner, WM_EXITMENULOOP, popup_loop, 0);
+  if (loop_owner && IsWindow(loop_owner))
+    u32_winevent(5 /* EVENT_SYSTEM_MENUEND */, loop_owner, popup_loop ? -4 : -3);
+  u32_menu_mode(0, loop_owner);
   return result;
 }
 static BOOL begin(HWND owner, UINT flags) {
@@ -1408,8 +1638,14 @@ BOOL W32API EndMenu(void) {
   }
   return 1;
 }
-/* Menu bar tracking from SC_KEYMENU (keyboard) or SC_MOUSEMENU. */
-static void track_bar(HWND h, int initial, BOOL keyboard, UINT ch) {
+void u32_menu_cancel(HWND h) {
+  if (T.active && T.owner == h)
+    EndMenu(); /* Wake GetMessage as well as marking the loop cancelled. */
+}
+/* Menu bar tracking from SC_KEYMENU (keyboard) or SC_MOUSEMENU. OPEN
+ * opens the INITIAL item's popup at once (keyboard: an MDI child's window
+ * menu in its frame's bar). */
+static void track_bar(HWND h, int initial, BOOL keyboard, UINT ch, BOOL open) {
   struct u32_window *w = u32_window(h);
   if (!w || !menu(w->menu) || !begin(h, 0))
     return;
@@ -1421,9 +1657,24 @@ static void track_bar(HWND h, int initial, BOOL keyboard, UINT ch) {
   if (ch) {
     initial = find_mnemonic(m, ch);
     if (initial < 0) {
-      end();
-      MessageBeep(0);
-      return;
+      /* fx-mdi: no item has the mnemonic: the owner's WM_MENUCHAR decides
+       * (MNC_EXECUTE or MNC_SELECT an item, MNC_CLOSE ends, MNC_IGNORE
+       * beeps); DefFrameProc opens the active MDI child's window menu for
+       * Alt+Hyphen this way (Microsoft Learn, WM_MENUCHAR, DefFrameProc). */
+      LRESULT r = SendMessageA(h, WM_MENUCHAR, (ch & 0xffffu), (LPARAM)w->menu);
+      UINT action = (UINT)((DWORD)r >> 16), item = (UINT)(r & 0xffff);
+      m = menu(w->menu);
+      if ((action == MNC_EXECUTE || action == MNC_SELECT) && m && item < m->count &&
+          selectable(&m->items[item]))
+        initial = (int)item;
+      else {
+        end();
+        if (action != MNC_CLOSE)
+          MessageBeep(0);
+        return;
+      }
+      if (action == MNC_SELECT)
+        ch = 0, keyboard = 1;
     }
   }
   if (initial < 0)
@@ -1434,17 +1685,19 @@ static void track_bar(HWND h, int initial, BOOL keyboard, UINT ch) {
       }
   if (T.owner)
     select_item(0, initial);
-  if (!keyboard || ch) {
+  if (!keyboard || ch || open) {
     if (ch && !m->items[initial].sub) {
       T.result = m->items[initial].id;
       T.done = 1;
     } else
-      open_selected(0, ch != 0);
+      open_selected(0, ch != 0 || open);
   }
   UINT result = T.done ? T.result : run();
+  HWND owner = T.owner;
+  BOOL system = T.system;
   end();
-  if (result)
-    PostMessageA(h, WM_COMMAND, result, 0);
+  if (result && IsWindow(owner))
+    PostMessageA(owner, system ? WM_SYSCOMMAND : WM_COMMAND, result, 0);
 }
 /* ---- system menu -------------------------------------------------------- */
 HMENU W32API GetSystemMenu(HWND h, BOOL revert) {
@@ -1464,67 +1717,131 @@ HMENU W32API GetSystemMenu(HWND h, BOOL revert) {
       return 0;
     struct menu *m = menu(s);
     m->system = 1;
-    AppendMenuA(s, MF_STRING, SC_RESTORE, "&Restore");
-    AppendMenuA(s, MF_STRING, SC_MOVE, "&Move");
-    AppendMenuA(s, MF_STRING, SC_SIZE, "&Size");
-    AppendMenuA(s, MF_STRING, SC_MINIMIZE, "Mi&nimize");
-    AppendMenuA(s, MF_STRING, SC_MAXIMIZE, "Ma&ximize");
+    AppendMenuA(s, MF_STRING, SC_RESTORE, W32_TEXT("&Restore", "&Ripristina"));
+    AppendMenuA(s, MF_STRING, SC_MOVE, W32_TEXT("&Move", "&Sposta"));
+    AppendMenuA(s, MF_STRING, SC_SIZE, W32_TEXT("&Size", "Ri&dimensiona"));
+    AppendMenuA(s, MF_STRING, SC_MINIMIZE, W32_TEXT("Mi&nimize", "Riduci a &icona"));
+    AppendMenuA(s, MF_STRING, SC_MAXIMIZE, W32_TEXT("Ma&ximize", "I&ngrandisci"));
     AppendMenuA(s, MF_SEPARATOR, 0, 0);
-    AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, "&Close\tAlt+F4");
+    /* fx-mdi: an MDI child's window menu closes with Ctrl+F4 and has Next
+     * (Ctrl+F6), SC_NEXTWINDOW (Wine 10.0 user32.rc SYSMENUMDI; Microsoft
+     * Learn, "Multiple Document Accelerators"). */
+    if (w->exstyle & WS_EX_MDICHILD) {
+      AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, W32_TEXT("&Close\tCtrl+F4", "&Chiudi\tCtrl+F4"));
+      AppendMenuA(s, MF_SEPARATOR, 0, 0);
+      AppendMenuA(s, MF_STRING, SC_NEXTWINDOW, W32_TEXT("Nex&t\tCtrl+F6", "S&uccessiva\tCtrl+F6"));
+    } else
+      AppendMenuA(s, MF_STRING | MF_DEFAULT, SC_CLOSE, W32_TEXT("&Close\tAlt+F4", "&Chiudi\tAlt+F4"));
+    if (w->cls && (w->cls->c.style & 0x200u)) /* CS_NOCLOSE */
+      DeleteMenu(s, SC_CLOSE, MF_BYCOMMAND);
     w->system_menu = s;
   }
   return w->system_menu;
 }
-static void track_system(HWND h) {
+static HMENU system_popup(HWND h, const POINT *at, POINT *p) {
   struct u32_window *w = u32_window(h);
-  if (!w || (w->style & WS_CHILD) || !(w->style & 0x80000u))
-    return;
+  if (!w || !(w->style & WS_SYSMENU))
+    return 0;
+  BOOL is_child = !!(w->style & WS_CHILD);
   HMENU s = GetSystemMenu(h, 0);
   if (!s)
-    return;
+    return 0;
   BOOL minimized = !!(w->style & WS_MINIMIZE),
        maximized = !!(w->style & WS_MAXIMIZE);
   BOOL sizable = !!(w->style & WS_THICKFRAME);
   EnableMenuItem(s, SC_RESTORE, minimized || maximized ? 0 : MF_GRAYED);
-  EnableMenuItem(s, SC_MOVE, MF_GRAYED);
-  EnableMenuItem(s, SC_SIZE, MF_GRAYED);
+  /* Both top-level and child windows use USER's tracked SetWindowPos path. */
+  EnableMenuItem(s, SC_MOVE, !maximized && !minimized ? 0 : MF_GRAYED);
+  EnableMenuItem(s, SC_SIZE, sizable && !minimized && !maximized ? 0 : MF_GRAYED);
   EnableMenuItem(s, SC_MINIMIZE,
                  !minimized && (w->style & 0x20000u) ? 0 : MF_GRAYED);
   EnableMenuItem(s, SC_MAXIMIZE,
                  !maximized && sizable && (w->style & 0x10000u) ? 0 : MF_GRAYED);
-  POINT o = u32_surface_origin(w);
-  int bx, by;
-  u32_frame(w->style, w->exstyle, &bx, &by);
+  if (at)
+    *p = *at;
+  else if (is_child) {
+    RECT r;
+    GetWindowRect(h, &r);
+    int f = sizable ? U32_CHILD_FRAME : 1;
+    *p = minimized ? (POINT){r.left, r.bottom} : (POINT){r.left + f, r.top + f + U32_CHILD_CAPTION};
+  } else {
+    POINT o = u32_surface_origin(w);
+    int bx, by;
+    u32_frame(w->style, w->exstyle, &bx, &by);
+    *p = (POINT){o.x - bx, o.y};
+  }
+  return s;
+}
+/* AT: the point to open the menu at (screen), or 0 for the window's own
+ * place: under the caption icon of a child (MDI child), at the top-left of
+ * a top-level window's surface. A maximized MDI child's window menu is the
+ * first item of its frame's menu bar (fx-mdi), opened there. */
+static void track_system(HWND h, const POINT *at) {
+  struct u32_window *w = u32_window(h);
+  if (!w || !(w->style & WS_SYSMENU))
+    return;
+  BOOL is_child = !!(w->style & WS_CHILD);
+  if (is_child && (w->exstyle & WS_EX_MDICHILD) && (w->style & WS_MAXIMIZE) && !at) {
+    struct u32_window *client = u32_window(w->parent);
+    struct u32_window *frame = client ? u32_window(client->parent) : 0;
+    struct menu *bar = frame ? menu(frame->menu) : 0;
+    if (bar && bar->count && bar->items[0].sub && bar->items[0].sub == w->system_menu) {
+      track_bar(frame->handle, 0, 1, 0, 1);
+      return;
+    }
+  }
+  POINT p;
+  HMENU s = system_popup(h, at, &p);
+  if (!s)
+    return;
   if (!begin(h, 0))
     return;
   T.system = 1;
+  T.keyboard = !at;
   UINT result = 0;
-  if (open_popup(s, (POINT){o.x - bx, o.y}, (RECT){0, 0, 0, 0}, 0, 0)) {
+  if (open_popup(s, p, (RECT){0, 0, 0, 0}, 0, 0)) {
     move(0, 1);
     result = run();
   }
+  HWND owner = T.owner;
+  BOOL system = T.system;
   end();
-  if (result)
-    PostMessageA(h, WM_SYSCOMMAND, result, 0);
+  if (result && IsWindow(owner))
+    PostMessageA(owner, system ? WM_SYSCOMMAND : WM_COMMAND, result, 0);
 }
+/* fx-mdi: a child window's system menu, at AT or under its caption icon. */
+void u32_menu_system(HWND h, const POINT *at) { track_system(h, at); }
 HWND u32_menu_owner_tracking(void) { return T.active ? T.owner : 0; }
 /* DefWindowProc hooks: Alt/F10, Alt+mnemonic, Alt+Space, menu bar clicks. */
 LRESULT u32_menu_command(HWND h, WPARAM wp, LPARAM lp) {
   UINT command = (UINT)wp & 0xfff0u;
   if (command == SC_KEYMENU) {
     struct u32_window *w = u32_window(h);
+    /* fx-mdi: Alt+Hyphen opens an MDI child's window menu (Microsoft
+     * Learn, "Multiple Document Accelerators"); from a control inside the
+     * child it reaches the frame's menu bar, whose WM_MENUCHAR DefFrameProc
+     * turns into this command for the active child. */
+    if (lp == '-' && w && (w->exstyle & WS_EX_MDICHILD) && (w->style & WS_CHILD)) {
+      track_system(h, 0);
+      return 0;
+    }
     while (w && (w->style & WS_CHILD))
       w = u32_window(w->parent);
     if (!w)
       return 0;
     if (lp == ' ')
-      track_system(w->handle);
+      track_system(w->handle, 0);
     else if (w->menu)
-      track_bar(w->handle, -1, 1, (UINT)lp);
+      track_bar(w->handle, -1, 1, (UINT)lp, 0);
     return 0;
   }
   if (command == SC_MOUSEMENU) {
     struct u32_window *w = u32_window(h);
+    /* fx-mdi: a click on a child's caption icon (HTSYSMENU) */
+    if (w && (w->style & WS_CHILD) && (wp & 0x0fu) == HTSYSMENU) {
+      track_system(h, 0);
+      return 0;
+    }
     if (!w || !w->menu)
       return 0;
     POINT p = {(int16_t)lp, (int16_t)(lp >> 16)};
@@ -1536,7 +1853,7 @@ LRESULT u32_menu_command(HWND h, WPARAM wp, LPARAM lp) {
     int i = hit(0, p);
     end();
     if (i >= 0)
-      track_bar(h, i, 0, 0);
+      track_bar(h, i, 0, 0, 0);
     return 0;
   }
   return 0;
@@ -1814,4 +2131,86 @@ BOOL u32_menu_item_rect(HWND h, HMENU hm, UINT item, RECT *out) {
 BOOL W32API GetMenuItemRect(HWND h, HMENU hm, UINT item, RECT *out) {
   U32_GUARD;
   return u32_menu_item_rect(h, hm, item, out);
+}
+
+/* GetMenuBarInfo (Windows 98 USER with Active Accessibility; Microsoft
+ * "GetMenuBarInfo", "MENUBARINFO"; Wine 10.0 dlls/win32u/menu.c
+ * NtUserGetMenuBarInfo): OBJID_MENU describes a window's menu bar (item 0)
+ * or one bar item (1-based), OBJID_CLIENT an open popup menu window; screen
+ * coordinates; fBarFocused while the bar or popup is being tracked,
+ * fFocused when the given item is the selected one.
+ *
+ * fx-syscolor round 5 (lead decision on round 4): the results follow Windows
+ * as Wine 10.0 dlls/user32/tests/menu.c test_getmenubarinfo records it,
+ * including the check Wine itself marks todo_wine. Item 0 of a bar with items
+ * is the first item's row (its top and bottom, so the bar's 1-pixel top line
+ * is excluded), from the first item's left edge to the window's right edge
+ * less the same offset (rcw.right - (rci.left - rcw.left)); a bar without
+ * items is (0,0)-(0,0); items 1..n equal GetMenuItemRect. An unknown object,
+ * a window without a menu and an item out of range fail without setting the
+ * last error; only a wrong cbSize sets ERROR_INVALID_PARAMETER (and only once
+ * the menu is known, Wine's order), OBJID_CLIENT on a window that is not a
+ * popup menu ERROR_INVALID_MENU_HANDLE. */
+typedef struct {
+  DWORD cbSize;
+  RECT rcBar;
+  HMENU hMenu;
+  HWND hwndMenu;
+  DWORD flags; /* fBarFocused:1, fFocused:1 */
+} u32_menubarinfo;
+BOOL W32API GetMenuBarInfo(HWND h, LONG object, LONG item, u32_menubarinfo *info) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  if (!w)
+    return u32_fail(1400);
+  if (object == -3 /* OBJID_MENU */) {
+    struct menu *m = menu(w->menu);
+    if (!m || (w->style & WS_CHILD) || !u32_menu_height(w))
+      return 0;
+    if (!info || info->cbSize != sizeof(*info))
+      return u32_fail(87);
+    if (item < 0 || (UINT)item > m->count)
+      return 0;
+    RECT bar = {0, 0, 0, 0};
+    if (item) {
+      if (!u32_menu_item_rect(h, w->menu, (UINT)item - 1, &bar))
+        return 0;
+    } else if (m->count) {
+      RECT frame;
+      if (!u32_menu_item_rect(h, w->menu, 0, &bar) || !GetWindowRect(h, &frame))
+        return 0;
+      bar.right = frame.right - (bar.left - frame.left);
+    }
+    BOOL focused = T.active && T.bar && T.owner == h;
+    int selected = focused && T.depth ? T.levels[0].selected : -1;
+    info->rcBar = bar;
+    info->hMenu = w->menu;
+    info->hwndMenu = 0;
+    info->flags = (focused ? 1u : 0) | (item && selected == item - 1 ? 2u : 0);
+    return 1;
+  }
+  if (object == -4 /* OBJID_CLIENT */) {
+    for (UINT at = 0; T.active && at < T.depth; at++)
+      if (T.levels[at].window == h) {
+        struct menu *m = menu(T.levels[at].menu);
+        if (!m)
+          return 0;
+        if (!info || info->cbSize != sizeof(*info))
+          return u32_fail(87);
+        if (item < 0 || (UINT)item > m->count)
+          return 0;
+        RECT r;
+        if (item)
+          r = screen_item(at, item - 1);
+        else if (!GetWindowRect(h, &r))
+          return 0;
+        info->rcBar = r;
+        info->hMenu = T.levels[at].menu;
+        info->hwndMenu = h;
+        info->flags = 1u | (item && T.levels[at].selected == item - 1 ? 2u : 0);
+        return 1;
+      }
+    return u32_fail(1401);
+  }
+  return 0;
 }

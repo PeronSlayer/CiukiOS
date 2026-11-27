@@ -134,6 +134,37 @@ static void bench_fx27(void)
     }
     fs_vbe_available = available; destroy(v, true); empty();
 }
+static void bench_vbe_coverage(void)
+{
+    bool available=fs_vbe_available; fs_vbe_available=false;
+    for (unsigned bpp=1;bpp<=2;bpp++) {
+        struct dosvm *v; CHECK(!dosvm_create(0,&v));
+        int10(v,0x4F02,bpp==1 ? 0x4103 : 0x4114,0,0);
+        struct ciuki_rect d; uint64_t tick=0;
+        CHECK(dosvm_vga_present(v,bench_row,frame_buffer,tick,&d)==1);
+        const unsigned frames=100;
+        for (unsigned kind=0;kind<3;kind++) {
+            uint64_t elapsed=0,converted=v->perf.converted_bytes; bench_rows=0;
+            for (unsigned f=0;f<frames;f++) {
+                uint8_t data[1600];
+                for (unsigned x=0;x<800*bpp;x++) data[x]=(uint8_t)(x*7+f);
+                if (kind<2) {
+                    unsigned first=kind ? 4 : 0, end=kind ? 5 : 600;
+                    for (unsigned y=first;y<end;y++) vbe_test_store(v,y*800*bpp,data,800*bpp);
+                }
+                uint64_t start=bench_ns();
+                CHECK(dosvm_vga_present(v,bench_row,frame_buffer,tick+=40,&d)==(kind<2));
+                elapsed+=bench_ns()-start;
+            }
+            printf("fx-dosfit pattern=vbe-800x600x%u-%s frames=%u present_ns_per_frame=%llu rows_per_frame=%u converted_bytes_per_frame=%llu\n",
+                   bpp*8,kind==0 ? "full" : kind==1 ? "source-row4" : "idle",frames,
+                   (unsigned long long)(elapsed/frames),bench_rows/frames,
+                   (unsigned long long)((v->perf.converted_bytes-converted)/frames));
+        }
+        destroy(v,true); empty();
+    }
+    fs_vbe_available=available;
+}
 static void bench_case(const char *name, bool planar, bool sparse)
 {
     struct dosvm *v = create();
@@ -335,12 +366,15 @@ static void bench_planar_rows(void)
 }
 int main(void)
 {
-    ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
+    ram = aligned_alloc(PAGE_SIZE, HOST_PAGES * PAGE_SIZE); CHECK(ram);
+    memset(ram, 0, HOST_PAGES * PAGE_SIZE);
+    init_slot_storage();
     bench_war2_palette();
     if (getenv("CVGA_ROW_BENCH")) { bench_planar_rows(); free(ram); return 0; }
     bench_planar_rows();
     if (getenv("FX27_BENCH")) { bench_fx27(); free(ram); return 0; }
     bench_fx27();
+    bench_vbe_coverage();
     bench_case("chain-full", false, false);
     bench_case("planar-full", true, false);
     bench_case("chain-one-row", false, true);
@@ -353,6 +387,7 @@ int main(void)
     bench_replay("wolf-far-width1", 1);
     bench_latches();
     tsc_clock_hook = 0; g_boot.flags = 0; g_tsc_per_ms = 0;
+    fflush(stdout);
     free(ram);
     return 0;
 }

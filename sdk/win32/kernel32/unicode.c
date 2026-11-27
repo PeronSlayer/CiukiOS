@@ -85,9 +85,20 @@ BOOL W32API GetVersionExW(OSVERSIONINFOW *out) {
   OSVERSIONINFOEXA a;
   w32_fill(&a, 0, sizeof(a));
   BOOL ex = out->size == sizeof(OSVERSIONINFOEXW);
+  /* fx-installers: the ANSI call refuses the EX size on Windows 9x; the
+   * reused Wine DLLs ask for OSVERSIONINFOEXW, so the tail is filled here
+   * (no service pack, no suite, product 1 as before) when only the short
+   * record is available. */
   a.base.size = ex ? sizeof(OSVERSIONINFOEXA) : sizeof(OSVERSIONINFOA);
-  if (!GetVersionExA(&a.base))
-    return 0;
+  if (!GetVersionExA(&a.base)) {
+    if (!ex)
+      return 0;
+    w32_fill(&a, 0, sizeof(a));
+    a.base.size = sizeof(OSVERSIONINFOA);
+    if (!GetVersionExA(&a.base))
+      return 0;
+    a.product = 1;
+  }
   out->major = a.base.major;
   out->minor = a.base.minor;
   out->build = a.base.build;
@@ -213,7 +224,12 @@ BOOL W32API CreateProcessW(const WCHAR *application, WCHAR *command,
                            BOOL inherit, DWORD flags, void *environment,
                            const WCHAR *directory, struct startup_w *startup,
                            void *out) {
-  if (!startup || startup->size != sizeof(*startup)) {
+  /* fx-inst-msi: STARTUPINFO.cb is not validated by Windows, as
+   * CreateProcessA already follows (fx-installers; Wine kernelbase
+   * CreateProcessInternalW reads the fields as given). Wine 10.0's MSI
+   * starts every EXE custom action (types 2, 18, 34, 50) with a zeroed
+   * STARTUPINFOW (dlls/msi/custom.c execute_command). */
+  if (!startup) {
     SetLastError(87);
     return 0;
   }

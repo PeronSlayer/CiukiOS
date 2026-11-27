@@ -1,0 +1,41 @@
+{
+  "version": "Linux v6.12, forcedeth 0.64",
+  "license": "GPL-2.0-or-later",
+  "source_url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/net/ethernet/nvidia/forcedeth.c",
+  "license_url": "https://raw.githubusercontent.com/torvalds/linux/v6.12/LICENSES/preferred/GPL-2.0",
+  "original_paths": {
+    "forcedeth.c": "drivers/net/ethernet/nvidia/forcedeth.c",
+    "GPL-2.0": "LICENSES/preferred/GPL-2.0"
+  },
+  "files": {
+    "forcedeth.c": "4cbfcb1be2bcaca4e0c28bc2c809efcd315c051044c609533561fe6bdee383ae",
+    "GPL-2.0": "f6b78c087c3ebdf0f3c13415070dd480a3f35d8fc76f3d02180a407c1c812f79",
+    "linux-v6.12-forcedeth-source.tar.gz": "1a4fe6af324867902a01aeecb80e9d7fa040393db2c0b669c228044cc3a31609"
+  },
+  "archive_kind": "deterministic source-only snapshot; not the complete Linux release archive",
+  "matched_pci_ids": [
+    "10de:01c3",
+    "10de:0066",
+    "10de:00d6",
+    "10de:0086",
+    "10de:008c",
+    "10de:00e6",
+    "10de:00df",
+    "10de:0056",
+    "10de:0057",
+    "10de:0037",
+    "10de:0038"
+  ],
+  "local_vendor_edits": [],
+  "adaptations": "PATCHES.md",
+  "platform_sources": [
+    "src/kernel/drivers/net_forcedeth.c",
+    "src/kernel/drivers/net_forcedeth_hw.h",
+    "src/kernel/drivers/net_forcedeth_phy.h"
+  ],
+  "git_blob_sha1": {
+    "forcedeth.c": "720f577929dbf0a3386f84bf324e535e8e62b4c9",
+    "GPL-2.0": "ff0812fd89cc41fc1b1ed6732a621057d30ed2ad"
+  },
+  "provenance_correction": "The initial snapshot removed upstream blank lines. Restored exact v6.12 source and license bytes from the upstream Git blobs; all nonblank lines are unchanged. The deterministic subset and hashes were regenerated."
+}

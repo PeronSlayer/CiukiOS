@@ -1,11 +1,25 @@
 /* Three depths, ten real mode-loss/restore cycles, retained system pixels. LGPL-2.1-or-later */
 #include "scene.h"
+/* fx-areafix1 (area self-test gfx.ddraw_fullscreen): a full-screen game
+ * holds the mouse while it owns the screen (SetCapture, or DirectInput's
+ * exclusive mouse); USER then asks the desktop for the capture
+ * (sdk/win32/user32/input.c pointer_request) and the desktop arms the
+ * kernel's mouse route to the lease holder (apps/desktop/input.c
+ * lease_route_why, src/kernel/proc/lease_input.c). The capture is taken
+ * after each mode set, when the lease made this window the foreground one
+ * (the desktop refuses a capture from a window without focus), and is not
+ * a checked row: the observer's results are unchanged. */
+extern uintptr_t W32API SetCapture(uintptr_t);
+extern BOOL W32API ReleaseCapture(void);
+static void capture(void)
+{if(scene_window)(void)SetCapture(scene_window);}
 static void surfaces(void)
 {
     unsigned depths[]={8,16,32};
     for(unsigned i=0;i<3;i++) {
         unsigned errors=result->row[0].errors;
         if(!scene_mode(0,640,480,depths[i]))continue;
+        capture();
         DD *surface=scene_surface(0,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_SYSTEMMEMORY,depths[i]);
         if(surface) {
             DDDESC locked={.size=sizeof(locked)};
@@ -27,6 +41,7 @@ void W32API entry(void)
     if(!scene_begin(W32_FIXTURE_DDRAW)){fixture_finish();return;}
     surfaces();
     if(scene_mode(1,640,480,32)) {
+        capture();
         DD *video=scene_surface(1,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_VIDEOMEMORY,32);
         DD *system=scene_surface(1,DDSCAPS_OFFSCREENPLAIN|DDSCAPS_SYSTEMMEMORY,32);
         if(video && system) {
@@ -40,6 +55,7 @@ void W32API entry(void)
                 CHECK(1,!METHOD(scene_device,19,DDRESULT(W32API *)(DD *))(scene_device));
                 CHECK(1,METHOD(video,24,DDRESULT(W32API *)(DD *))(video)==DDERR_SURFACELOST);
                 if(!scene_mode(1,640,480,32))break;
+                capture();
                 CHECK(1,!METHOD(video,27,DDRESULT(W32API *)(DD *))(video));
                 CHECK(1,!METHOD(video,24,DDRESULT(W32API *)(DD *))(video));
                 CHECK(1,!METHOD(system,24,DDRESULT(W32API *)(DD *))(system));
@@ -56,6 +72,7 @@ void W32API entry(void)
         }
         scene_release(video);scene_release(system);
     }
+    (void)ReleaseCapture();
     scene_end();
     result->row[1].value[2]=w32_ddraw_surface_bytes();
     CHECK(1,!result->row[1].value[2]);

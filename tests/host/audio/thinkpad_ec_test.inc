@@ -4,6 +4,11 @@ static uint32_t ec_native_pte(uint32_t);
 static void *ec_native_phys(uint32_t);
 static const void *ec_native_map_ro(uint32_t, uint32_t);
 static void ec_native_unmap(void *, uint32_t);
+/* fx-brightset: the driver's only direct port write is the \CMOS SMI
+ * trigger (OUT 0B2h); this harness never reaches it (no firmware ACPI
+ * ownership, no DSDT scan): recorded so a test could assert it. */
+static unsigned ec_native_port_writes;
+static void ec_native_write_port(uint16_t port, uint8_t value) { (void)port; (void)value; ec_native_port_writes++; }
 #undef P2V
 #define P2V(p) ec_native_phys(p)
 #define inb ec_native_read_port
@@ -942,6 +947,25 @@ static void test_thinkpad_ec_keys(void)
            (unsigned long long)before_ms,(unsigned long long)worst,(unsigned long long)idle.transactions,
            idle_nvram,(unsigned long long)held.transactions,(unsigned long long)follow_ms);
 }
+/* volkeys: a failed transaction followed by recovery must adopt the keys the
+ * firmware applied meanwhile; the old recovery rewrote the register from the
+ * stale shared master (each press reverted, nothing logged). */
+static void test_thinkpad_ec_volkeys(void)
+{
+    struct ciuki_mixer_master m={.version=1,.size=32,.left=0,.right=0};
+    memset(&ehw,0,sizeof(ehw));ehw.reg=0;struct thinkpad_ec_io io=ec_mock_io();
+    CHECK(!thinkpad_ec_probe(&hec,&io,true,&m) && hec.available);
+    hec.poll_ms=EC_DEFAULT_POLL_MS;hec.level_sync=true;hec.sync_pending=false;
+    uint64_t t0=ehw.tick;hec.next_poll=t0;
+    ehw.stuck_ibf=true;CHECK(thinkpad_ec_volume_poll(&hec,&m)<0 && !hec.available);   /* one failed read */
+    ehw.stuck_ibf=false;ehw.reg=3;                                                    /* three presses meanwhile */
+    ehw.tick+=EC_REPROBE_MS+1;hec.next_poll=ehw.tick;
+    CHECK(thinkpad_ec_volume_poll(&hec,&m)==1);
+    CHECK(ehw.reg==3 && ehw.volume_writes==0);   /* the register was not rewritten */
+    CHECK(m.left==15 && m.right==15 && hec.available);
+    char line[256];
+    CHECK(thinkpad_ec_poll_window(&hec,line,sizeof(line),&m) && strstr(line,"mirrors=2 changes=1 errors=1") && strstr(line,"status=03"));
+}
 static void test_thinkpad_ec(void)
 {
     test_thinkpad_ec_init();
@@ -1002,5 +1026,6 @@ static void test_thinkpad_ec(void)
     test_thinkpad_ec_one_volume(false);
     test_thinkpad_ec_key_persistence();
     test_thinkpad_ec_keys();
+    test_thinkpad_ec_volkeys();
     puts("ThinkPad EC: IBM/DMI gates, timed IBF/OBF read/write/readback, levels/mute, preserved bits, amplifier unity and bounded faults PASS");
 }

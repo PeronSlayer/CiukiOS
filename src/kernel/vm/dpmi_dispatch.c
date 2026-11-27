@@ -12,9 +12,42 @@
 
 #define DPMI_RF (1u << 16)
 static uint32_t pm_image(const struct dosvm *v, uint32_t eflags)
-{ return (eflags & 0x0DD5u) | (v->monitor.vif ? V86_IF : 0) | 2u; }
+{ return (eflags & 0x0DD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u; }
 static bool is_default(struct dpmi_vec h, uint32_t base, unsigned count)
 { return h.sel == DPMI_HOST_CS && h.off >= base && h.off < base + count; }
+
+/* Microsoft MS-DOS API Extensions sections 2-3; DPMI 0A00h/168Ah.
+ * The name is a protected-mode pointer, never a DOS paragraph address.
+ * Share the checked lookup, keeping the two callers' result conventions. */
+bool dpmi_vendor_entry(struct dosvm *v, struct v86_frame *f)
+{
+    char name[7];
+    uint32_t linear;
+    if (!dpmi_client_ptr(v, f, (uint16_t)f->tf.ds, f->tf.esi, sizeof(name), false, &linear) ||
+        dosvm_read(v, linear, name, sizeof(name)) || memcmp(name, "MS-DOS", sizeof(name))) return false;
+    f->tf.es = DPMI_HOST_CS;
+    if (v->dpmi.bits32) f->tf.edi = DPMI_PM_MSDOS;
+    else dpmi_low(&f->tf.edi, DPMI_PM_MSDOS);
+    return true;
+}
+
+static int msdos_entry(struct dosvm *v, struct v86_frame *f)
+{
+    struct v86_frame n = *f;
+    uint32_t ip, cs;
+    unsigned width = dpmi_width(v);
+    if (!dpmi_pop(v, &n, &ip, width) || !dpmi_pop(v, &n, &cs, width))
+        return dpmi_exception(v, f, 12, 0);
+    n.tf.eip = ip;
+    n.tf.cs = (uint16_t)cs;
+    bool version = (uint16_t)f->tf.eax == 0;
+    if (version) dpmi_low(&n.tf.eax, 0x0100); /* this implementation's extension version 1.0 */
+    /* 0100h is allowed to fail: never give a client access to the kernel
+     * LDT. Unknown functions fail too, preserving AX and other registers. */
+    dpmi_carry(&n, !version);
+    *f = n;
+    return 0;
+}
 
 bool dpmi_handler_live(struct dosvm *v, struct dpmi_vec h)
 {
@@ -91,9 +124,34 @@ int dpmi_pm_interrupt(struct dosvm *v, struct v86_frame *f, uint8_t n)
     n2.tf.cs = h.sel;
     n2.tf.eip = h.off;
     n2.tf.eflags &= ~V86_TF;
-    if (n < 8) v->monitor.vif = false;
+    if (n < 8) v86_set_vif(&v->monitor, false);
     *f = n2;
     return 0;
+}
+
+/* fx-dosarea: the same delivery to a live client handler (never a host
+ * offset) for the trap-entry route, or false with *f unchanged; the
+ * ordinary route then takes the INT and reports any fault itself. A failed
+ * push may have stored bytes below the client's ESP, exactly the bytes the
+ * ordinary route stores again before its stack fault. f->tf.eip is already
+ * the INT's return address. Windows 95/98 VMM: a protected-mode software
+ * interrupt goes to the handler the client installed with INT 31h 0205h
+ * without a switch to the virtual machine (DPMI 0.9 section 2.4). */
+bool dpmi_pm_interrupt_fast(struct dosvm *v, struct v86_frame *f, uint8_t n)
+{
+    struct dpmi_vec h = v->dpmi.vec[n];
+    if (h.sel == DPMI_HOST_CS || !dpmi_handler_live(v, h)) return false;
+    struct v86_frame n2 = *f;
+    unsigned w = dpmi_width(v);
+    if (!dpmi_push(v, &n2, pm_image(v, f->tf.eflags), w) || !dpmi_push(v, &n2, (uint16_t)f->tf.cs, w) ||
+        !dpmi_push(v, &n2, f->tf.eip, w))
+        return false;
+    n2.tf.cs = h.sel;
+    n2.tf.eip = h.off;
+    n2.tf.eflags &= ~V86_TF;
+    if (n < 8) v86_set_vif(&v->monitor, false);
+    *f = n2;
+    return true;
 }
 
 static int default_exception(struct dosvm *v, struct v86_frame *f, unsigned n)
@@ -137,12 +195,48 @@ static int handler_frame(struct dosvm *v, const struct v86_frame *f,
     return 0;
 }
 
+/* fx-dosvm-beta1: name a client exception, and the hardware interrupt it
+ * interrupted. Duke Nukem 3D (7821e95f) left IRQ 7 in service after
+ * DOS/4GW's crash path (its register dump's 000Bh on a null FS/GS, its
+ * selector sweep's 0001h) with no record of the fault itself. */
+static int exception_irq(const struct dosvm *v)
+{
+    for (unsigned i = v->dpmi.depth; i-- > 0;)
+        if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return v->dpmi.rec[i].isr_irq;
+    return -1;
+}
+/* fx-jazznp: the budget (the first eight, then one per second) still bounds
+ * a flood of one vector, but the first record of every other vector is
+ * written: calibrations a99e03ba/78cd2fa9 spent it on RTM's #NP loads and
+ * the client then exited with nothing recorded. suppressed= counts the
+ * records left out before this one; the last exception is always kept. */
+static void exception_record(struct dosvm *v, const struct v86_frame *f, unsigned n, uint32_t error, struct dpmi_vec h)
+{
+    struct dpmi *d = &v->dpmi;
+    d->exc_last = (struct dpmi_exc_note){.error = error, .eip = f->tf.eip, .esp = f->tf.user_esp,
+        .cs = (uint16_t)f->tf.cs, .ss = (uint16_t)f->tf.user_ss, .vector = (uint8_t)n,
+        .depth = (uint8_t)d->depth, .tick = g_ticks};
+    bool first = !(d->exc_vectors & (1u << n));
+    if (!first && d->exc_records >= 8 && g_ticks - d->exc_record_tick < 1000) { d->exc_suppressed++; return; }
+    d->exc_vectors |= 1u << n;
+    d->exc_records++; d->exc_record_tick = g_ticks;
+    uint16_t isr = v->monitor.pic[0].isr | (uint16_t)v->monitor.pic[1].isr << 8;
+    uint8_t code[6] = {0}; uint32_t lin;
+    bool bytes = v->frame_pm && dpmi_ptr(v, (uint16_t)f->tf.cs, f->tf.eip, sizeof(code), false, &lin) &&
+        !dosvm_read(v, lin, code, sizeof(code));
+    klog("[dpmi] exception vm=%u client=%u n=%02x error=%08x cs=%04x eip=%08x ss=%04x esp=%08x depth=%u irq=%d isr=%04x handler=%04x:%08x default=%u code=%02x%02x%02x%02x%02x%02x%s suppressed=%u",
+         v->info.key.id, d->clients, n, error, (uint16_t)f->tf.cs, f->tf.eip, (uint16_t)f->tf.user_ss, f->tf.user_esp,
+         d->depth, exception_irq(v), isr, h.sel, h.off, h.sel == DPMI_HOST_CS,
+         code[0], code[1], code[2], code[3], code[4], code[5], bytes ? "" : "?", d->exc_suppressed);
+    d->exc_suppressed = 0;
+}
 int dpmi_exception(struct dosvm *v, struct v86_frame *f, unsigned n, uint32_t error)
 {
     struct dpmi *d = &v->dpmi;
     d->stats.exceptions++;
     if (n >= 32) return -EFAULT;
     struct dpmi_vec h = d->exc[n];
+    exception_record(v, f, n, error, h);
     if (h.sel == DPMI_HOST_CS && h.off == DPMI_PM_EXC + n) return default_exception(v, f, n);
     if (!dpmi_handler_live(v, h)) { d->stats.stale++; return -EFAULT; }
     struct dpmi_record *r;
@@ -158,7 +252,7 @@ int dpmi_exception(struct dosvm *v, struct v86_frame *f, unsigned n, uint32_t er
     n2.tf.eip = h.off;
     n2.tf.eflags = (f->tf.eflags & 0x0CD5u & ~V86_TF) | V86_IF | 2u;
     *f = n2;
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     return 0;
 }
 
@@ -187,11 +281,15 @@ static int exception_unframe(struct dosvm *v, struct v86_frame *f, unsigned skip
     n.tf.eip = value[1];
     n.tf.cs = (uint16_t)value[2];
     n.tf.eflags = (value[3] & 0x0DD5u) | V86_IF | 2u;
+    /* fx-tfleak: a handler that returns TF in the frame steps the client
+     * itself (DPMI debuggers); its single steps are then its own. The host
+     * never leaves its TF in an exception frame (pm_trap retires it first). */
+    d->client_tf = (value[3] & V86_TF) != 0;
     n.tf.user_esp = d->bits32 ? value[4] : (r->saved.tf.user_esp & 0xFFFF0000u) | (uint16_t)value[4];
     n.tf.user_ss = (uint16_t)value[5];
     dpmi_unwind(v, d->depth - 1);
     *f = n;
-    v->monitor.vif = (value[3] & V86_IF) != 0;
+    v86_set_vif(&v->monitor, (value[3] & V86_IF) != 0);
     return 0;
 }
 
@@ -217,13 +315,54 @@ int dpmi_default_int(struct dosvm *v, struct v86_frame *f, uint8_t n, bool iret)
     case 0x31:
         return dpmi_int31(v, f) < 0 ? -EFAULT : 0;
     case 0x2F:
+        if ((ax==0x1600 || ax==0x160a) && v->detect_windows) return dosvm_windows_multiplex(v,f);
         if (ax == 0x1686) { dpmi_low(&f->tf.eax, 0); return 0; }
+        if (ax == 0x168A) {
+            if (dpmi_vendor_entry(v, f)) f->tf.eax &= ~0xFFu;
+            return 0;
+        }
         break;
-    case 0x21:
+    case 0x21: {
         if ((ax >> 8) == 0x4C || (ax >> 8) == 0x00 || (ax >> 8) == 0x31) return dpmi_terminate_int(v, f, 0x21, 0);
+        if ((ax >> 8) == 0x2C && dosvm_dos_time(v, f)) return 0; /* fx-fsload */
+        /* fx-t34-dos: 42h is register-only (reflected below); answered by
+         * the monitor as the kernel would answer it, DX:AX and CF. */
+        if ((ax >> 8) == 0x42 && dosvm_file_fast21) {
+            struct dosvm_fast21 q = {0x42, (uint8_t)ax, (uint16_t)f->tf.ebx, 0, 0,
+                ((uint32_t)(uint16_t)f->tf.ecx << 16) | (uint16_t)f->tf.edx, 0};
+            if (dosvm_file_fast21(v, &q)) {
+                dpmi_low(&f->tf.eax, (uint16_t)q.result);
+                dpmi_low(&f->tf.edx, (uint16_t)(q.result >> 16));
+                dpmi_carry(f, false);
+                return 0;
+            }
+        }
+        /* fx-dpmi21: the advertised MS-DOS extensions translate pointers;
+         * register-only functions keep the plain reflection below. */
+        int e = dpmi_dos_int21(v, f);
+        if (e != -ENOSYS) return e;
         break;
+    }
+    case 0x33:
+        if (dosvm_mouse_query(v, f)) return 0;
+        break;
+    case 0x67: {
+        /* fx-wc2-ems: register-only LIM EMS functions answered here while
+         * the real-mode vector is the EMM stub's own (dosvm_ems_direct):
+         * no switch to real mode, stub exit, IRET and return stub. */
+        int e = dosvm_ems_direct(v, f, DOSVM_EMS_PM);
+        if (e != -ENOSYS) return e;
+        break;
+    }
     case 0x20: case 0x27:
         return dpmi_terminate_int(v, f, n, 0);
+    case 0x10: {
+        /* fx-modex: the BIOS calls with a pointer the MS-DOS extensions
+         * support (palette, DAC block, write string; dpmi_dos.c). */
+        int e = dpmi_dos_int10(v, f);
+        if (e != -ENOSYS) return e;
+        break;
+    }
     default: break;
     }
     return dpmi_to_real_int(v, f, DPMI_REC_REFLECT, n, 0) ? -ENOSPC : 0;
@@ -242,7 +381,7 @@ int dpmi_enter_pm_handler(struct dosvm *v, struct v86_frame *f, uint8_t vector, 
     r->vector = vector;
     r->flags = flags;
     uint32_t frame[3] = {(flags & DPMI_RF_HWINT) ? DPMI_PM_IRQRET : DPMI_PM_SOFTRET, DPMI_HOST_CS,
-                         (f->tf.eflags & 0x0CD5u) | (v->monitor.vif ? V86_IF : 0) | 2u};
+                         (f->tf.eflags & 0x0CD5u) | (v86_vif(&v->monitor) ? V86_IF : 0) | 2u};
     struct v86_frame n;
     if (v->frame_pm) n = *f;
     else { memset(&n, 0, sizeof(n)); dpmi_gprs(&n, f); }
@@ -254,7 +393,7 @@ int dpmi_enter_pm_handler(struct dosvm *v, struct v86_frame *f, uint8_t vector, 
     n.tf.eflags = (f->tf.eflags & 0x0CD5u & ~V86_TF) | V86_IF | 2u;
     dpmi_set_pm(v, true);
     *f = n;
-    v->monitor.vif = false;
+    v86_set_vif(&v->monitor, false);
     return 0;
 }
 
@@ -276,7 +415,7 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
                 struct dpmi_record *candidate = &d->rec[n - 1];
                 if (candidate->client != d->clients || !(candidate->flags & DPMI_RF_HWINT)) continue;
                 r = candidate;
-                for (unsigned i = n; i < depth; i++) dosvm_isr_end(v, &d->rec[i]);
+                for (unsigned i = n; i < depth; i++) dosvm_irq_complete(v, &d->rec[i]);
                 dpmi_unwind(v, n);
                 v->perf.isr_late_return++;
                 uint64_t tick = g_ticks;
@@ -293,15 +432,16 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
     }
     struct dpmi_record rec = *r;
     struct v86_frame result = *f;
-    dosvm_isr_end(v, &rec);
+    dosvm_irq_complete(v, &rec);
     dpmi_unwind(v, d->depth - 1);
     dpmi_set_pm(v, rec.saved_pm);
     *f = rec.saved;
+    f->tf.eflags &= ~(V86_VIF | V86_VIP);
     if (rec.flags & DPMI_RF_RESULTS) {
         dpmi_gprs(f, &result);
         f->tf.eflags = (f->tf.eflags & ~0x08D5u) | (result.tf.eflags & 0x08D5u);
     }
-    dosvm_vif_restore(v, rec.vif, DOSVM_IF_TRAMPOLINE);
+    dosvm_vif_restore(v, (rec.saved.tf.eflags & V86_VIF) != 0, DOSVM_IF_TRAMPOLINE);
     if (rec.flags & DPMI_RF_HWINT) {
         d->decode_valid = rec.decode_valid;
         d->decode_cs = rec.decode_cs;
@@ -312,6 +452,29 @@ static int pmint_return(struct dosvm *v, struct v86_frame *f)
         d->decode_stack_linear = rec.decode_stack_linear;
         d->decode_ds_base = rec.decode_ds_base;
     }
+    return 0;
+}
+
+/* fx-dosvesa2: a VBE Function 0Ah entry (vbe_pm.inc) far-called its host
+ * stub from the client's 32-bit code segment, in place in the ROM or from a
+ * copy. Like a real VBE ROM's protected-mode code it bypasses the client's
+ * INT 10h vector: DOS/4GW hooks that vector and passes VESA functions to
+ * real mode untranslated, where the old private AX=C14Fh display start was
+ * an unknown function (Duke Nukem 3D at 800x600, img55 trial: flips=0).
+ * The entry is assembled for a 32-bit segment, so its far return is two
+ * dwords whatever the client's default width (VBE Core 3.0, p. 58). */
+_Static_assert(DPMI_HOST_CS == 0x1FFFu, "vbe_pm.inc HOST_CS");
+static int vbe_entry(struct dosvm *v, struct v86_frame *f, uint32_t off)
+{
+    struct v86_frame n = *f;
+    uint32_t eip, cs;
+    if (!dpmi_pop(v, &n, &eip, 4) || !dpmi_pop(v, &n, &cs, 4)) return dpmi_exception(v, f, 12, 0);
+    n.tf.eip = eip;
+    n.tf.cs = (uint16_t)cs;
+    int e = off == DPMI_PM_VBE_WINDOW ? dosvm_vbe_pm_window(v, &n) :
+            off == DPMI_PM_VBE_START ? dosvm_vbe_pm_start(v, &n) : dosvm_vbe_pm_palette(v, &n);
+    if (e < 0) return e;
+    *f = n;
     return 0;
 }
 
@@ -329,6 +492,8 @@ int dpmi_stub_trap(struct dosvm *v, struct v86_frame *f, uint32_t off)
     case DPMI_PM_CBRET: return dpmi_callback_return(v, f);
     case DPMI_PM_RAW: return dpmi_raw_to_real(v, f);
     case DPMI_PM_SAVE: return dpmi_far_return(v, f);
+    case DPMI_PM_MSDOS: return msdos_entry(v, f);
+    case DPMI_PM_VBE_WINDOW: case DPMI_PM_VBE_START: case DPMI_PM_VBE_PALETTE: return vbe_entry(v, f, off);
     default: return dpmi_exception(v, f, 13, 0);
     }
 }
@@ -719,10 +884,19 @@ static bool flags_control_preceding(struct dosvm *v, struct v86_frame *f, const 
  * bytes are kept, and every later CLI at that address compares them before
  * the live image check that already guards every arm. */
 #define DPMI_SEED_IDLE_MS 1000u
+/* fx-q1track: "before any site was proven" lapses DPMI_SEED_IDLE_MS after
+ * the client's reset. Every flags-saving candidate CLI either caches a site
+ * (settled) or restarts the demand by its miss, so an unsettled client that
+ * long past its entry has executed no candidate and a seed proves nothing.
+ * DOS Quake (DJGPP v2, its disable/enable through INT 31h 0900h/0901h, no
+ * PM CLI at all; T23 trial 93d20d3f, gen=58564, cli_hits=cli_learned=
+ * cli_missed=0) kept the return tracker re-seeded at every PM trap of the
+ * game: armed=41,700 hits=27,793 per 5 s (#DB at 39 us), lean=0. */
 static bool dpmi_seed_wanted(const struct dosvm *v)
 {
     const struct dpmi *d = &v->dpmi;
-    return !d->cli_settled || g_ticks - d->cli_miss_tick < DPMI_SEED_IDLE_MS;
+    return (!d->cli_settled && g_ticks - d->cli_reset_tick < DPMI_SEED_IDLE_MS) ||
+           g_ticks - d->cli_miss_tick < DPMI_SEED_IDLE_MS;
 }
 static struct dpmi_cli_site *cli_site_find(struct dosvm *v, const struct dpmi_seg *cs, uint32_t linear)
 {
@@ -800,6 +974,7 @@ void dpmi_cli_sites_reset(struct dosvm *v)
     struct dpmi *d = &v->dpmi;
     memset(d->cli_site, 0, sizeof(d->cli_site));
     d->cli_settled = false;
+    d->cli_reset_tick = g_ticks;
 }
 static void armed_prune(struct dosvm *v, const struct v86_frame *f, bool arming);
 /* t23-dosperf (2026-10-25): every rule that arms a CLI ends on the
@@ -906,8 +1081,11 @@ proven:;
     /* PUSHF's image of the real flags: IF set (the host never runs a client
      * disabled), IOPL 0, NT and TF clear, status flags as now (POP and the
      * trapped CLI change none). */
-    /* PUSHFD also preserves AC/ID. RF/VM are cleared by PUSHFD. Comparing
-     * against a truncated uint16_t rejected legitimate high flags. */
+    /* PUSHFD also preserves AC/ID and the CPU's VIF/VIP transport bits.
+     * The latter can survive a previous guarded PVI window (including a
+     * PUSHFD stepped after POPFD), independently of the current frame.
+     * Ignore only VIF/VIP in the proof; retain them in the planted image.
+     * RF/VM are cleared by PUSHFD. All other equality checks stay exact. */
     uint32_t want = (f->tf.eflags & (width == 4 ? 0x00240CD5u : 0x0CD5u)) | V86_IF | 2u;
     if (!pop) {                             /* decoded PUSHF; CLI */
         struct dpmi_seg ss;
@@ -915,20 +1093,21 @@ proven:;
         uint32_t lin, image = 0;
         if (!dpmi_seg(v, sel, &ss)) return false;
         uint32_t esp = ss.big ? f->tf.user_esp : (uint16_t)f->tf.user_esp;
-        if (!dpmi_ptr(v, sel, esp, width, true, &lin) || dosvm_read(v, lin, &image, width) || image != want) return false;
+        if (!dpmi_ptr(v, sel, esp, width, true, &lin) || dosvm_read(v, lin, &image, width) ||
+            (image & ~(V86_VIF | V86_VIP)) != want) return false;
         /* An old SS may alias this slot. Clean up before planting, so its
          * intact-image check cannot erase the replacement's TF. */
         armed_prune(v, f, true);
         image |= V86_TF;
         *planted = (struct dpmi_armed){.offset = esp, .image = image, .ss = sel, .width = (uint8_t)width,
-                                       .client = (uint8_t)d->clients, .stack = true};
+                                       .client = (uint8_t)d->clients, .depth = (uint8_t)d->depth, .stack = true};
         return !dosvm_write(v, lin, &image, width);
     }
     uint32_t *r = pop_register(f, pop);
-    if (!r || (width == 4 ? *r : (uint16_t)*r) != want) return false;
+    if (!r || ((width == 4 ? *r : (uint16_t)*r) & ~(V86_VIF | V86_VIP)) != want) return false;
     armed_prune(v, f, true);
     *r |= V86_TF;
-    *planted = (struct dpmi_armed){.width = (uint8_t)width, .client = (uint8_t)d->clients};
+    *planted = (struct dpmi_armed){.width = (uint8_t)width, .client = (uint8_t)d->clients, .depth = (uint8_t)d->depth};
     return true;
 }
 
@@ -948,7 +1127,51 @@ proven:;
  * no unowned TF is left behind. An observed pop permanently disqualifies
  * that slot from enclosing a later image, even after stack expansion. Its
  * token keeps the register-image lifetime until the next arm/owned trap:
- * the TF may still be in a register after the pop. */
+ * the TF may still be in a register after the pop.
+ *
+ * fx-tfleak (2026-10-31): forgetting an image does not remove its TF. Duke
+ * Nukem 3D (5dd86ddd, Beta image 847d5a3b) left the game with "[dpmi]
+ * exception n=01 eip=0027624c code=595b8bc0c38d" at depth 0: Apogee's
+ * TS_SetTaskRate keeps its PUSHFD; POP EAX; CLI image in ESI across calls to
+ * TS_SetClockSpeed/TS_SetTimerToMaxTaskRate (each PUSHFD; POP EAX; CLI ...
+ * PUSH EAX; POPFD) and restores it with MOV EAX,ESI; PUSH EAX; POPFD; POP
+ * ESI. With IRQ 0 pending the f3-15 bound forced virtual IF inside the
+ * region (cadence_clock cli_learned 9 -> 11 in that window), the inner CLI,
+ * otherwise reached with IF clear, armed and pruned the register image, and
+ * the outer POPFD's trap after POP ESI had no owner. So an image is only
+ * forgotten silently when armed_unplant took its TF out of the intact
+ * bytes; otherwise it leaves a loose token (client, depth, time), which
+ * does not count as armed (recovery, seeds and bursts keep the f3-06 rule)
+ * and only claims a single step that no other owner claims, in the same
+ * client and depth, as flags_restored would. */
+static void loose_add(struct dosvm *v, const struct dpmi_armed *a)
+{
+    struct dpmi *d = &v->dpmi;
+    if (d->if_loose >= DPMI_IF_LOOSE_MAX) {
+        memmove(&d->loose[0], &d->loose[1], (DPMI_IF_LOOSE_MAX - 1) * sizeof(d->loose[0]));
+        d->if_loose = DPMI_IF_LOOSE_MAX - 1;
+    }
+    d->loose[d->if_loose++] = (struct dpmi_loose){.tick = g_ticks, .client = a->client, .depth = a->depth};
+    d->cli.loose++;
+}
+/* The newest live token of this client and depth; expired tokens go. */
+static bool loose_take(struct dosvm *v)
+{
+    struct dpmi *d = &v->dpmi;
+    bool taken = false;
+    unsigned kept = 0;
+    for (unsigned i = d->if_loose; i-- > 0;) {
+        const struct dpmi_loose *l = &d->loose[i];
+        if (g_ticks - l->tick >= DPMI_IF_LOOSE_MS) continue;
+        if (!taken && l->client == d->clients && l->depth == d->depth) { taken = true; continue; }
+        kept |= 1u << i;
+    }
+    unsigned n = 0;
+    for (unsigned i = 0; i < d->if_loose; i++) if (kept & (1u << i)) d->loose[n++] = d->loose[i];
+    d->if_loose = (uint8_t)n;
+    if (taken) d->cli.loose_claimed++;
+    return taken;
+}
 static bool armed_live(struct dosvm *v, const struct v86_frame *f, const struct dpmi_armed *a, bool arming)
 {
     if (a->client != v->dpmi.clients || !a->stack || a->popped || a->ss != (uint16_t)f->tf.user_ss) return false;
@@ -960,14 +1183,15 @@ static bool armed_live(struct dosvm *v, const struct v86_frame *f, const struct 
     return dpmi_ptr(v, a->ss, a->offset, a->width, false, &lin) && !dosvm_read(v, lin, &image, a->width) &&
            image == a->image;
 }
-static void armed_unplant(struct dosvm *v, const struct v86_frame *f, const struct dpmi_armed *a)
+/* True when the TF was taken out of the intact image (no TF left). */
+static bool armed_unplant(struct dosvm *v, const struct v86_frame *f, const struct dpmi_armed *a)
 {
     uint32_t lin, image = 0;
-    if (!a->stack || a->client != v->dpmi.clients || a->ss == (uint16_t)f->tf.user_ss) return;
+    if (!a->stack || a->client != v->dpmi.clients || a->ss == (uint16_t)f->tf.user_ss) return false;
     if (!dpmi_ptr(v, a->ss, a->offset, a->width, true, &lin) || dosvm_read(v, lin, &image, a->width) ||
-        image != a->image) return;
+        image != a->image) return false;
     image &= ~V86_TF;
-    dosvm_write(v, lin, &image, a->width);
+    return !dosvm_write(v, lin, &image, a->width);
 }
 static void armed_prune(struct dosvm *v, const struct v86_frame *f, bool arming)
 {
@@ -975,7 +1199,7 @@ static void armed_prune(struct dosvm *v, const struct v86_frame *f, bool arming)
     unsigned kept = 0;
     for (unsigned i = 0; i < d->if_armed && i < DPMI_IF_ARMED_MAX; i++) {
         if (armed_live(v, f, &d->armed[i], arming)) d->armed[kept++] = d->armed[i];
-        else armed_unplant(v, f, &d->armed[i]);
+        else if (!armed_unplant(v, f, &d->armed[i])) loose_add(v, &d->armed[i]);
     }
     d->if_armed = (uint8_t)kept;
 }
@@ -1006,11 +1230,11 @@ static void armed_push(struct dosvm *v, const struct dpmi_armed *planted)
          * image (its POPF then restores nothing; IF recovery covers it). */
         const struct dpmi_armed *old = &d->armed[0];
         uint32_t lin, image = 0;
-        if (dpmi_ptr(v, old->ss, old->offset, old->width, true, &lin) &&
+        if (old->stack && dpmi_ptr(v, old->ss, old->offset, old->width, true, &lin) &&
             !dosvm_read(v, lin, &image, old->width) && image == old->image) {
             image &= ~V86_TF;
-            dosvm_write(v, lin, &image, old->width);
-        }
+            if (dosvm_write(v, lin, &image, old->width)) loose_add(v, old);
+        } else loose_add(v, old);                      /* fx-tfleak: its TF may still load */
         memmove(&d->armed[0], &d->armed[1], (DPMI_IF_ARMED_MAX - 1) * sizeof(d->armed[0]));
         d->if_armed = DPMI_IF_ARMED_MAX - 1;
     }
@@ -1025,20 +1249,67 @@ static void armed_consume(struct dosvm *v, const struct v86_frame *f)
     armed_prune(v, f, false);
 }
 
+/* fx-tfleak: the instruction a planted TF steps after its POPF/IRET can be
+ * PUSHF (RestoreInterrupts(flags); flags = DisableInterrupts(); inlined back
+ * to back: PUSH EAX; POPFD; PUSHFD; POP EAX; CLI). PUSHF then saves the
+ * host's TF, and that copy is the next region's image, loaded by its POPF
+ * with no owner (its CLI is not armed: the copy no longer matches the live
+ * flags). At the owned BS right after a PUSHF (CS:EIP-1 is 9Ch, no transfer
+ * in between), the copy is the word at SS:(E)SP equal to the live flags,
+ * TF included; take the TF out of it. */
+static void flags_copy_unplant(struct dosvm *v, const struct v86_frame *f)
+{
+    struct dpmi_seg cs, ss;
+    uint8_t op = 0;
+    uint16_t image = 0;
+    uint32_t lin;
+    uint16_t sel = (uint16_t)f->tf.user_ss;
+    if (!(f->tf.eflags & V86_TF) || !dpmi_seg(v, (uint16_t)f->tf.cs, &cs) || !f->tf.eip ||
+        f->tf.eip - 1 > cs.limit || dosvm_read(v, cs.base + f->tf.eip - 1, &op, 1) || op != 0x9C ||
+        !dpmi_seg(v, sel, &ss) || !dpmi_ptr(v, sel, ss.big ? f->tf.user_esp : (uint16_t)f->tf.user_esp, 2, true, &lin) ||
+        dosvm_read(v, lin, &image, 2) || image != (uint16_t)f->tf.eflags) return;
+    image &= (uint16_t)~V86_TF;
+    dosvm_write(v, lin, &image, 2);
+}
 /* BS proves a stepped instruction even if it cleared saved TF. MOV/POP SS
  * defer this trap through the following instruction. Other faulting forms
- * retain TF until the monitor has handled them (CLI/INT/#PF). */
+ * retain TF until the monitor has handled them (CLI/INT/#PF). fx-tfleak:
+ * with no armed image, a loose token of this client and depth owns it; a
+ * client stepping itself through its exception frames owns every step. */
 static bool flags_restored(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
 {
     struct dpmi *d = &v->dpmi;
     bool step = f->tf.vector == 1 ? (dr6 & (1u << 14)) != 0 : (f->tf.eflags & V86_TF) != 0;
-    if (!d->if_armed || d->if_step || !step) return false;
-    armed_consume(v, f);                /* enclosing regions' live images stay owned */
+    if (d->if_step || !step || d->client_tf) return false;
+    if (d->if_armed) armed_consume(v, f);   /* enclosing regions' live images stay owned */
+    else if (!loose_take(v)) return false;
+    if (f->tf.vector == 1) flags_copy_unplant(v, f);
     f->tf.eflags &= ~V86_TF;
     dosvm_vif_restore(v, true, DOSVM_IF_POPF);
     d->stats.if_restored++;
     dosvm_trace(v, DOSVM_TRACE_FLAGS, f, 1, 1, 0);
     return true;
+}
+/* fx-tfleak: a planted image's POPF/IRET has retired (its TF is live, its
+ * single step still due one instruction later) at a boundary where the
+ * host is about to save this frame in a kernel record (an IRQ or mouse/IPX
+ * callback) because virtual IF is already set (f3-15 forced restore, STI,
+ * 0901h inside the region). The handler's own arms and owned traps forget
+ * the image meanwhile, and the record would bring the TF back without an
+ * owner after the IRET. The restore belongs to this boundary: POPF has no
+ * interrupt shadow, the image set IF here, and it is retired before the
+ * frame is saved (IRQ entry clears owned live TF, F3-34). No guest memory
+ * is touched (callers may run with interrupts off); the next arm or owned
+ * trap prunes the remaining images as usual. */
+void dpmi_flags_boundary(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
+    if (!d->active || !v->frame_pm || !v86_vif(&v->monitor) || !(f->tf.eflags & V86_TF) || d->client_tf ||
+        d->if_step || d->return_step || d->shadow_step) return;
+    if (d->if_armed) d->if_armed--;
+    else if (!loose_take(v)) return;
+    f->tf.eflags &= ~V86_TF;
+    d->stats.if_restored++;
 }
 
 /* f3-34: acquire actual boundaries through sparse execute breakpoints.
@@ -1098,6 +1369,68 @@ static bool if_step_context(const struct dpmi *d, const struct v86_frame *f, boo
            (uint16_t)f->tf.user_ss == d->if_step_ss && d->depth == d->if_step_depth &&
            d->clients == d->if_step_client;
 }
+/* fx-raptorkbd: the time bound exists for a POPF/IRET that restored IF
+ * where the monitor could not see it. Raptor's dialog loop (DOS/4GW;
+ * dosraptor GFX/swdapi.c SWD_Dialog: _disable(); g_key = lastscan;
+ * g_ascii = lastascii; lastscan = 0; lastascii = 0; _enable()) keeps seven
+ * instructions under a plain CLI. With IRQ 1 pending at that CLI the
+ * monitor stepped them; a 2 ms deschedule inside the region reached the
+ * bound and IRQ 1's handler ran between the read and the clear of lastscan,
+ * so Enter was lost (calibration a6ac1e89, Beta image ee36794b). When
+ * every instruction since the client's own trapped CLI has been observed
+ * (a retired recovery step, or a trap at the very boundary the client was
+ * resumed at), no restore can have been missed and virtual IF is known to
+ * be clear: the bound then waits until the trace breaks (an instruction
+ * run unobserved, a lean exit, a mode switch or handler, an armed image,
+ * which is not stepped) or DPMI_IF_TRACE_STEPS steps have retired. That
+ * cap keeps a long traced region at about the stepping the 2 ms bound
+ * already allowed (37 us per #DB exit on the T23). DOSEMU2's dpmi_timer
+ * also times out only a CLI that follows a flags save (dpmi.c, "DOOM cli
+ * work-around"); STI always ends the region. */
+#define DPMI_IF_TRACE_STEPS 64u
+static void if_trace_mark(struct dpmi *d, const struct v86_frame *f)
+{
+    d->if_trace_live = true;
+    d->if_trace_cs = (uint16_t)f->tf.cs; d->if_trace_eip = f->tf.eip;
+    d->if_trace_ss = (uint16_t)f->tf.user_ss; d->if_trace_esp = f->tf.user_esp;
+    d->if_trace_depth = (uint8_t)d->depth; d->if_trace_client = (uint8_t)d->clients;
+}
+static void if_trace_drop(struct dpmi *d) { d->if_traced = d->if_trace_live = false; }
+/* fx-claude-dosperf: the plain-CLI proof across a register-only PM INT
+ * service retired at trap entry (dosvm.c fast_control: INT 21h AH=2Ch,
+ * INT 1Ah AH=00h). T23 img23 (04876b555): Warcraft II polls AH=2Ch
+ * 7.1-7.5k times a second from inside its own CLI region (cli_off per
+ * call), so the entry route refused every call (control_fast time=0) and
+ * each took the 28 us ordinary route. holds: if_trace_exit's boundary test
+ * (no owned step is involved at such an entry). resume: the branch of
+ * if_recovery_prepare that applies with IF clear and no IRQ pending, at the
+ * frame the client resumes at. The caller checked that nothing is pending. */
+bool dpmi_lean_trace_holds(const struct dosvm *v, const struct v86_frame *f)
+{
+    const struct dpmi *d = &v->dpmi;
+    return d->if_traced && d->if_trace_live && (uint16_t)f->tf.cs == d->if_trace_cs && f->tf.eip == d->if_trace_eip &&
+        (uint16_t)f->tf.user_ss == d->if_trace_ss && f->tf.user_esp == d->if_trace_esp &&
+        d->depth == d->if_trace_depth && d->clients == d->if_trace_client;
+}
+void dpmi_lean_trace_resume(struct dosvm *v, const struct v86_frame *f)
+{
+    v->dpmi.if_traced = true;
+    if_trace_mark(&v->dpmi, f);
+}
+/* At a PM exit, before any owned trap is consumed: the proof survives only
+ * when the client is still at the boundary it was resumed at (the
+ * instruction there trapped, faulted or was interrupted before it ran) or
+ * the recovery step armed there has just retired (BS). */
+static void if_trace_exit(struct dpmi *d, const struct v86_frame *f, uint32_t dr6)
+{
+    bool at = d->if_trace_live && (uint16_t)f->tf.cs == d->if_trace_cs && f->tf.eip == d->if_trace_eip &&
+              (uint16_t)f->tf.user_ss == d->if_trace_ss && f->tf.user_esp == d->if_trace_esp &&
+              d->depth == d->if_trace_depth && d->clients == d->if_trace_client;
+    bool stepped = d->if_trace_live && d->if_step && f->tf.vector == 1 && (dr6 & (1u << 14)) &&
+                   if_step_context(d, f, true);
+    if (!at && !stepped) d->if_traced = false;
+    d->if_trace_live = false;
+}
 static void if_recovery_record(struct dosvm *v, const struct v86_frame *f, uint64_t age,
                                const char *reason)
 {
@@ -1123,7 +1456,7 @@ static void if_recovery_record(struct dosvm *v, const struct v86_frame *f, uint6
     /* Two bounded rows form one watchdog snapshot; dosvm_diag defers both
      * during a guest IRQ, so the UART cannot hold up the handler. */
     dosvm_diag(v, "group=vm_if_stall vm=%u gen=%u pc=%04x:%08x vif=%u arm=%u seed=%u:%04x:%08x irr=%04x isr=%04x imr=%04x ms=%llu steps=%u reason=%s",
-        v->info.key.id, v->info.key.generation, f->tf.cs & 0xFFFF, f->tf.eip, v->monitor.vif,
+        v->info.key.id, v->info.key.generation, f->tf.cs & 0xFFFF, f->tf.eip, v86_vif(&v->monitor),
         d->if_armed, d->decode_valid, d->decode_cs, d->decode_eip, irr, isr, imr, age, d->if_steps, reason);
     dosvm_diag(v, "group=vm_if_stall_image vm=%u gen=%u pc=%04x:%08x code=%s ss=%04x esp=%08x ok=%u,%u stack=%08x,%08x,%08x path=trap",
         v->info.key.id, v->info.key.generation, f->tf.cs & 0xFFFF, f->tf.eip, bytes,
@@ -1160,6 +1493,7 @@ static bool if_recovery_trap(struct dosvm *v, struct v86_frame *f, uint32_t dr6)
     d->if_step = d->if_restore_step = false; /* fault/debugger: do not claim a restore */
     return false;
 }
+static void if_recovery_arm(struct dosvm *v, struct v86_frame *f);
 static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
@@ -1169,7 +1503,14 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
         (v->mouse.pending_mask && v->mouse.mask && !v->mouse.active);
     uint64_t tick = g_ticks;
     irq_restore(flags);
-    if (!v->frame_pm || v->monitor.vif || !pending) { if_recovery_end(v, f); return; }
+    if (!v->frame_pm || v86_vif(&v->monitor) || !pending) {
+        if_recovery_end(v, f);
+        /* fx-raptorkbd: IF still clear and nothing pending: the client runs
+         * on from here, and its next exit decides whether the proof holds. */
+        if (v->frame_pm && !v86_vif(&v->monitor) && d->if_traced) if_trace_mark(d, f);
+        else if_trace_drop(d);
+        return;
+    }
     /* Handlers/callbacks are not ordinary client code. F3-44 expires stale
      * hardware obligations by evidence/time; their retained late-return
      * continuations cannot lock virtual IF. Other host handler frames
@@ -1180,6 +1521,7 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
             r->kind == DPMI_REC_PMINT || r->kind == DPMI_REC_EXCEPTION || r->kind == DPMI_REC_CALLBACK;
         if (!handler) continue;
         if_recovery_end(v, f);
+        if_trace_drop(d);
         return;
     }
     if (!d->if_waiting) { d->if_waiting = true; d->if_wait_tick = tick; d->if_steps = 0; }
@@ -1187,15 +1529,26 @@ static void if_recovery_prepare(struct dosvm *v, struct v86_frame *f)
     /* Host stubs and halted clients are not ordinary client execution.
      * Do not turn a scheduling delay at such a boundary into IF evidence. */
     bool ordinary = (uint16_t)f->tf.cs != DPMI_HOST_CS && v->monitor.state != V86_HALTED;
-    if (ordinary && age >= DPMI_IF_WAIT_MS) {
+    /* fx-raptorkbd: a region traced since its CLI holds no missed restore. */
+    bool traced = d->if_traced && d->if_steps < DPMI_IF_TRACE_STEPS;
+    if (ordinary && age >= DPMI_IF_WAIT_MS && !traced) {
         if_recovery_record(v, f, age, "time");
         if_recovery_end(v, f);
+        if_trace_drop(d);
         /* A previously patched saved image can still load TF later. Keep
          * its owner until flags_restored consumes it; never orphan that TF. */
         dosvm_vif_restore(v, true, DOSVM_IF_FORCED);
         dosvm_boundary(v, f, "if_forced");
         return;
     }
+    if_recovery_arm(v, f);
+    if (d->if_traced) if_trace_mark(d, f);
+}
+/* The f3-15 recovery step towards a restore, while virtual IF is clear and
+ * an IRQ is pending (if_recovery_prepare). */
+static void if_recovery_arm(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
     if (d->if_step || d->if_steps >= DPMI_IF_STEPS) return;
     /* fx-16: an armed saved image reports its own restore one instruction
      * after its POPF/IRET; stepping toward it only adds #DB exits (37 us
@@ -1266,10 +1619,10 @@ void dpmi_irq_resync(struct dosvm *v, struct v86_frame *f)
             f->tf.eip == r->saved.tf.eip && f->tf.user_ss == r->saved.tf.user_ss &&
             f->tf.user_esp == r->saved.tf.user_esp;
         if (returned) {
-            bool vif = r->vif;
+            bool vif = (r->saved.tf.eflags & V86_VIF) != 0;
             if_recovery_end(v, f);
             dpmi_return_cancel(v);
-            for (unsigned i = n - 1; i < d->depth; i++) dosvm_isr_end(v, &d->rec[i]);
+            for (unsigned i = n - 1; i < d->depth; i++) dosvm_irq_complete(v, &d->rec[i]);
             dpmi_unwind(v, n - 1);
             /* Preserve the exact returned context's live host-stack bytes
              * when the next IRQ allocates a frame. */
@@ -1311,7 +1664,7 @@ static void return_boundary_seed(struct dosvm *v, struct v86_frame *f)
         return_resume(v, f);
         if (d->return_steps || d->return_step) return;
     }
-    if (!v->monitor.vif || d->if_armed || (f->tf.eflags & (V86_TF | (1u << 14)))) return;
+    if (!v86_vif(&v->monitor) || d->if_armed || (f->tf.eflags & (V86_TF | (1u << 14)))) return;
     /* fx-16: no CLI needs a fresh boundary while every flags-saving CLI is
      * a proven site; an in-flight acquisition above still completes. */
     if (!dpmi_seed_wanted(v)) { d->cli.seeds_skipped++; return; }
@@ -1385,15 +1738,42 @@ static void return_boundary_seed(struct dosvm *v, struct v86_frame *f)
     }
 }
 
+/* t23-dosperf review: the monitor's own single step of the STI-shadowed
+ * instruction while a virtual IRQ is deliverable (shadow_trap below, for a
+ * physical IRQ at the shadowed address; fx-raptorkbd: also at the STI
+ * itself). The BS trap after it ends the shadow and lets that exit
+ * deliver. Only an instruction return_step_safe admits, and only while no
+ * client TF, other owned step, return tracker or watchpoint is live. */
+static void shadow_step_plant(struct dosvm *v, struct v86_frame *f)
+{
+    struct dpmi *d = &v->dpmi;
+    if (!d->shadow || d->shadow_step || !v86_vif(&v->monitor) || (f->tf.eflags & (V86_TF | (1u << 14))) ||
+        d->if_step || d->return_steps || d->return_step || d->dr7 || (uint16_t)f->tf.cs == DPMI_HOST_CS)
+        return;
+    uint32_t flags = irq_save();
+    dosvm_pic_cascade(&v->monitor);
+    bool pending = dosvm_pic_pending(&v->monitor) >= 0;
+    irq_restore(flags);
+    if (!pending || !return_step_safe(v, f)) return;
+    d->shadow_step = true;
+    d->shadow_step_ss = (uint16_t)f->tf.user_ss;
+    d->shadow_step_depth = (uint8_t)d->depth;
+    d->shadow_step_client = (uint8_t)d->clients;
+    d->shadow_steps++;
+    f->tf.eflags |= V86_TF;
+}
 /* PM CLI (FAh) and STI (FBh) at CPL 3 with IOPL 0: the virtual IF, the
  * fx-16 flags image of a flags-saving CLI and the STI shadow. next is the
  * address after the instruction (prefixes included), masked to the code
  * segment's size. emulate and the lean exit (dpmi_lean_flags) share it. */
-static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op, uint32_t next)
+static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op, uint32_t next,
+                          bool save_possible)
 {
     struct dpmi *d = &v->dpmi;
     v->perf.cause = DOSVM_COST_PM_FLAGS;
     if (op == 0xFA) {
+        v->perf.pm_flags.cli++;
+        if (!v86_vif(&v->monitor)) v->perf.pm_flags.cli_off++;
         /* A fresh CLI starts a fresh ordinary-code grace period even if
          * virtual IF was already clear and an IRQ has long been pending. */
         d->if_waiting = false;
@@ -1401,26 +1781,41 @@ static void pm_flags_insn(struct dosvm *v, struct v86_frame *f, const struct dpm
         /* An image armed by an enclosing region and still live keeps its
          * TF and its owner beside the new one (armed_push). */
         struct dpmi_armed planted;
-        bool armed = v->monitor.vif && arm_flags_image(v, f, cs, &planted);
+        bool armed = save_possible && v86_vif(&v->monitor) && arm_flags_image(v, f, cs, &planted);
         if (armed) {
             armed_push(v, &planted);
             d->stats.if_armed++;
+            v->perf.pm_flags.cli_armed++;
         }
-        v->monitor.vif = false;
+        v86_set_vif(&v->monitor, false);
         dosvm_trace(v, DOSVM_TRACE_FLAGS, f, 0, armed, 0);
-    } else if (!v->monitor.vif) {
-        /* STI shadow: no IRQ before the next instruction retires. Not
-         * single-stepped: TF would leak into a PUSHF image (PUSHF does
-         * not trap at IOPL 0 in protected mode). dpmi_pm_trap ends the
-         * shadow at the first trap that is not an IRQ at that address. */
+    } else if (!v86_vif(&v->monitor)) {
+        v->perf.pm_flags.sti++;
+        /* STI shadow: no IRQ before the next instruction retires. That
+         * instruction is stepped only through shadow_step_plant, which
+         * refuses PUSHF (TF would leak into its image: PUSHF does not trap
+         * at IOPL 0 in protected mode). dpmi_pm_trap ends the shadow at the
+         * first trap that is not an IRQ at that address. */
         dosvm_vif_restore(v, true, DOSVM_IF_STI);
         f->tf.eip = next;
         d->shadow = true;
         d->shadow_cs = (uint16_t)f->tf.cs;
         d->shadow_eip = f->tf.eip;
+        if_trace_drop(d);
+        /* fx-raptorkbd: an IRQ already pending is recognized after the
+         * next instruction (Intel SDM Vol. 2B, STI), not at the next exit.
+         * In a tight _disable()/_enable() loop that next exit is the
+         * following CLI, so without this step the IRQ waited for a
+         * physical interrupt to land in the few instructions after the
+         * shadow (Raptor's dialog loop, a6ac1e89). */
+        shadow_step_plant(v, f);
         return;
-    }
+    } else v->perf.pm_flags.sti++;
     f->tf.eip = next;
+    if (op == 0xFA) {                   /* fx-raptorkbd: the client's own CLI: IF known clear here */
+        d->if_traced = true;
+        if_trace_mark(d, f);
+    }
 }
 /* #GP(0): IOPL-sensitive instructions the monitor virtualizes. */
 static int emulate(struct dosvm *v, struct v86_frame *f)
@@ -1454,7 +1849,7 @@ static int emulate(struct dosvm *v, struct v86_frame *f)
     unsigned w = op32 ? 4 : 2;
     switch (op) {
     case 0xFA: case 0xFB:
-        pm_flags_insn(v, f, &cs, op, next & mask);
+        pm_flags_insn(v, f, &cs, op, next & mask, true);
         return 0;
     case 0xF4: v->perf.cause = DOSVM_COST_PM_HLT; v->monitor.state = V86_HALTED; break;
     case 0xE4: case 0xE5: case 0xE6: case 0xE7: case 0xEC: case 0xED: case 0xEE: case 0xEF: {
@@ -1499,6 +1894,20 @@ static int emulate(struct dosvm *v, struct v86_frame *f)
             if (a32) f->tf.ecx = count; else dpmi_low(&f->tf.ecx, count);
             if (count) next = f->tf.eip;  /* one element per trap, restartable */
         }
+        break;
+    }
+    case 0x0F: {
+        /* fx-acc27: MOV r32,CR0 / MOV CR0,r32 as in v86_emulate. PMODE/W's
+         * protected-mode EXEC (INT 21h 4B00h) path reads CR0 at CPL 3. */
+        uint8_t code[2];
+        if (!fetch(v, f, &cs, len, &code[0]) || !fetch(v, f, &cs, len + 1, &code[1]))
+            return dpmi_exception(v, f, 13, 0);
+        if ((code[0] != 0x20 && code[0] != 0x22) || ((code[1] >> 3) & 7))
+            return dpmi_exception(v, f, 13, 0);
+        uint32_t *reg = v86_gpr(f, code[1]);
+        if (code[0] == 0x20) *reg = V86_GUEST_CR0;
+        else if (*reg != V86_GUEST_CR0) return dpmi_exception(v, f, 13, 0);
+        next += 2;
         break;
     }
     default:
@@ -1562,19 +1971,7 @@ static bool shadow_trap(struct dosvm *v, struct v86_frame *f, uint32_t dr6, bool
     }
     if (!d->shadow) return false;
     if (!((irq || execute_fault) && at)) { d->shadow = false; return false; }
-    if (!irq || !v->monitor.vif || (f->tf.eflags & (V86_TF | (1u << 14))) || d->if_step || d->return_steps ||
-        d->return_step || d->dr7 || (uint16_t)f->tf.cs == DPMI_HOST_CS) return false;
-    uint32_t flags = irq_save();
-    dosvm_pic_cascade(&v->monitor);
-    bool pending = dosvm_pic_pending(&v->monitor) >= 0;
-    irq_restore(flags);
-    if (!pending || !return_step_safe(v, f)) return false;
-    d->shadow_step = true;
-    d->shadow_step_ss = (uint16_t)f->tf.user_ss;
-    d->shadow_step_depth = (uint8_t)d->depth;
-    d->shadow_step_client = (uint8_t)d->clients;
-    d->shadow_steps++;
-    f->tf.eflags |= V86_TF;
+    if (irq) shadow_step_plant(v, f);
     return false;
 }
 
@@ -1582,6 +1979,7 @@ static int pm_trap(struct dosvm *v, struct v86_frame *f, uint32_t cr2, uint32_t 
 {
     struct dpmi *d = &v->dpmi;
     if (!d->active) return -EFAULT;
+    if_trace_exit(d, f, dr6);           /* fx-raptorkbd: before any owned step is consumed */
     unsigned vector = f->tf.vector;
     bool irq = vector >= 0x20 && vector < 0x30;
     /* Clear a retired STI shadow before consuming an owned #DB: the
@@ -1601,6 +1999,9 @@ static int pm_trap(struct dosvm *v, struct v86_frame *f, uint32_t cr2, uint32_t 
      * (a CLI, an INT, a host stub) sees the restored IF first. */
     if (!recovery_step && flags_restored(v, f, dr6) && vector == 1 && !(dr6 & (15u | (1u << 13) | (1u << 15)))) return 0;
     switch (vector) {
+    case 0:
+        if (dosvm_compat_rte200(v, f)) return 0;
+        return dpmi_exception(v, f, 0, f->tf.err);
     case 13:
         if ((f->tf.err & 3) == 2) {
             v->perf.cause = DOSVM_COST_PM_INT;
@@ -1678,7 +2079,7 @@ void dpmi_lean_retire(struct dosvm *v, const struct v86_frame *f)
 {
     struct dpmi *d = &v->dpmi;
     if (v->frame_pm) armed_observe(v, f);
-    if (v->monitor.vif && !d->if_armed) d->cli.seeds_skipped++;
+    if (v86_vif(&v->monitor) && !d->if_armed) d->cli.seeds_skipped++;
     d->decode_valid = true;
     d->decode_cs = (uint16_t)f->tf.cs;
     d->decode_eip = f->tf.eip;
@@ -1688,6 +2089,7 @@ void dpmi_lean_retire(struct dosvm *v, const struct v86_frame *f)
     if (d->decode_ds_valid) d->decode_ds_base = ds.base;
     d->if_waiting = d->if_step = d->if_restore_step = false;
     d->if_steps = 0;
+    if_trace_drop(d);                   /* fx-raptorkbd: the client runs on unobserved */
 }
 
 /* The decode seed at the boundary a PM trap returns to (valid: e == 0 in
@@ -1768,9 +2170,8 @@ int dpmi_pm_trap(struct dosvm *v, struct v86_frame *f, uint32_t cr2, uint32_t dr
  * lean port exit with work left. T23 trial c42f556e: Warcraft II's PM
  * CLI/STI exits cost 20.0 us each (bank n=4, 50,715 per 5 s) on the
  * ordinary path, against 6.0-7.4 us for lean port exits (DOOM, bank n=4). */
-bool dpmi_lean_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op)
+static bool lean_flags_boundary(struct dosvm *v, struct v86_frame *f)
 {
-    pm_flags_insn(v, f, cs, op, (f->tf.eip + 1) & (cs->big ? 0xFFFFFFFFu : 0xFFFFu));
     armed_observe(v, f);
     return_boundary_seed(v, f);
     decode_boundary(v, f, true, false);
@@ -1781,6 +2182,26 @@ bool dpmi_lean_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg
     d->if_waiting = d->if_step = d->if_restore_step = false;
     d->if_steps = 0;
     return true;
+}
+bool dpmi_lean_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op)
+{
+    pm_flags_insn(v, f, cs, op, (f->tf.eip + 1) & (cs->big ? UINT32_MAX : 0xFFFFu), true);
+    return lean_flags_boundary(v, f);
+}
+
+/* Trap entry is IRQ-off: it must never decode a flags-saving region or
+ * fault a guest stack/code page in. The caller proved a CLI cannot own a
+ * flags image (the resident preceding byte is neither PUSHF nor POP r),
+ * or IF was already clear. It also checked that no virtual IRQ is pending,
+ * so STI cannot plant a step through return_step_safe's guest reads. */
+void dpmi_entry_flags(struct dosvm *v, struct v86_frame *f, const struct dpmi_seg *cs, uint8_t op)
+{
+    pm_flags_insn(v, f, cs, op, (f->tf.eip + 1) & (cs->big ? UINT32_MAX : 0xFFFFu), false);
+    /* Unlike an I/O exit, a fresh CLI is proof that IF is clear at this
+     * boundary. Preserve if_traced so recovery cannot force IF on inside
+     * a genuine plain-CLI critical region. No seed/page read is possible:
+     * entry required no seed demand, and this instruction cannot arm one. */
+    (void)lean_flags_boundary(v, f);
 }
 
 /* Asynchronous conventional-memory ESR. Use the same suspended continuation
@@ -1810,7 +2231,7 @@ int dpmi_to_real_call(struct dosvm *v, struct v86_frame *f, uint16_t cs, uint16_
     n.tf.user_ss = ss; n.tf.user_esp = sp - 4;
     n.tf.cs = cs; n.tf.eip = ip;
     n.tf.eflags = (f->tf.eflags & 0x08d5u) | V86_VM | V86_IF | 2u;
-    dpmi_set_pm(v, false); v->monitor.vif = false; *f = n;
+    dpmi_set_pm(v, false); v86_set_vif(&v->monitor, false); *f = n;
     return 0;
 }
 
@@ -1825,7 +2246,8 @@ int dpmi_deliver(struct dosvm *v, struct v86_frame *f)
     return_resume(v, f);
     if (v->frame_pm) armed_observe(v, f);
     if_recovery_prepare(v, f);
-    if (!v->monitor.vif || v->monitor.shadow || d->shadow) return 0;
+    if (!v86_vif(&v->monitor) || v->monitor.shadow || d->shadow) return 0;
+    dpmi_flags_boundary(v, f);      /* fx-tfleak: before the frame is saved, also after a forced restore */
     uint32_t flags = irq_save();
     dosvm_pic_cascade(&v->monitor);
     int irq = dosvm_pic_pending(&v->monitor);

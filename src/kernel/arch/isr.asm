@@ -9,6 +9,12 @@ extern proc_trap_dispatch
 extern proc_signal_return_to_user
 extern df_handler
 extern crit_end
+extern arch_espfix_prepare
+extern arch_espfix_base
+
+SEL_KDATA equ 0x10
+SEL_UDATA equ 0x23
+SEL_ESPFIX equ 0x58                     ; arch.h ARCH_ESPFIX_GDT_INDEX * 8
 
 %macro ISR_NOERR 1
 isr_%1:
@@ -48,6 +54,13 @@ ISR_NOERR i
 %assign i i+1
 %endrep
 
+; fx-hangdiag: the local APIC spurious-interrupt vector (FFh) when
+; watchdog.cfg lapic=1 (Linux's "lapic" option) enables the APIC. Intel
+; SDM vol. 3 10.9: the handler returns without an EOI.
+global isr_apic_spurious
+isr_apic_spurious:
+    iret
+
 global isr_syscall
 isr_syscall:
     push dword 0
@@ -60,11 +73,24 @@ isr_common:
     push es
     push fs
     push gs
-    mov ax, 0x10
+    mov ax, SEL_KDATA
     mov ds, ax
     mov es, ax
     mov fs, ax
     mov gs, ax
+    ; fx-irqstack: only a fault of trap_return's ESPFIX IRET itself (or an
+    ; NMI/#MC/#DB on it) enters with SS still the ESPFIX segment. Address the
+    ; same bytes through the flat kernel stack before any C code runs; MOV SS
+    ; holds interrupts off until ESP matches.
+    mov ax, ss
+    cmp ax, SEL_ESPFIX
+    jne .flat
+    mov eax, esp
+    add eax, [arch_espfix_base]
+    mov dx, SEL_KDATA
+    mov ss, dx
+    mov esp, eax
+.flat:
     cld
     push esp
     call proc_trap_dispatch
@@ -84,6 +110,15 @@ trap_return:
     test byte [esp + 60], 3
     jz .restore
     call crit_end
+    ; fx-irqstack: an IRET to a 16-bit ring-3 SS loads only SP and would
+    ; leave this stack's ESP[31:16] in the client's ESP (arch.h arch_espfix).
+    cmp word [esp + 72], SEL_UDATA
+    je .restore
+    push esp
+    call arch_espfix_prepare
+    add esp, 4
+    test al, al
+    jnz .espfix
 .restore:
     pop gs
     pop fs
@@ -91,6 +126,14 @@ trap_return:
     pop ds
     popa
     add esp, 8
+    iret
+.espfix:
+    pop gs
+    pop fs
+    pop es
+    pop ds
+    popa
+    lss esp, [esp]                      ; vector/error slots: ESPFIX ESP, SEL_ESPFIX
     iret
 .v86:
     call crit_end

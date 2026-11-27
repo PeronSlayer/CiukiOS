@@ -4,6 +4,7 @@
 #include <ciuki/abi.h>
 #include <ciuki/cpu.h>
 #include <ciuki/power_source.h>
+#include <ciuki/session_events.h>
 
 #define STATUS_UNKNOWN {.ac = POWER_SOURCE_UNKNOWN, .percent = POWER_SOURCE_UNKNOWN, \
                         .seconds = POWER_SOURCE_UNKNOWN, .battery_flags = POWER_SOURCE_UNKNOWN}
@@ -18,6 +19,7 @@ static uint32_t summary_sequence;
 /* fx-18: the ACPI inventory's decision and a requested APM -> ACPI handoff. */
 static bool acpi_settled, handoff_pending;
 static uint32_t acpi_ownership = CIUKI_POWER_PENDING;
+static void power_changed(void);
 
 int power_source_set_platform(const struct power_source_platform *p)
 {
@@ -35,6 +37,10 @@ int power_source_quiesce_dma(uint64_t end)
 {
     return platform_ready ? platform_ops.quiesce_dma(platform_ops.ctx, end) : -ENOTSUP;
 }
+int power_source_suspend_dma(uint64_t end)
+{
+    return platform_ready && platform_ops.suspend_dma ? platform_ops.suspend_dma(platform_ops.ctx,end) : -ENOTSUP;
+}
 int power_source_resume(uint16_t event, uint16_t info)
 {
     return platform_ready ? platform_ops.resume(platform_ops.ctx, event, info) : -ENOTSUP;
@@ -42,6 +48,7 @@ int power_source_resume(uint16_t event, uint16_t info)
 void power_source_mark_stopped(void)
 {
     uint32_t f = irq_save(); stopped = true; irq_restore(f);
+    power_changed();   /* fx-idlework2: QUERY reports STOPPED */
 }
 /* T23 c42f556e (review 2, finding 5): the forced power off publishes this
  * latch, not the orderly one, and only after its bounded device fence
@@ -76,6 +83,7 @@ int power_source_reserve(enum power_source_kind kind, const struct power_source_
         if (kind == POWER_SOURCE_ACPI) handoff_pending = false;
     }
     irq_restore(f);
+    if (!e) power_changed();
     return e;
 }
 bool power_source_handoff_requested(enum power_source_kind kind)
@@ -94,6 +102,13 @@ void power_source_acpi_settled(uint32_t ownership)
     irq_restore(f);
 }
 bool power_source_acpi_decided(void) { return acpi_settled; }
+uint32_t power_source_acpi_ownership(void)
+{
+    uint32_t f = irq_save();
+    uint32_t o = acpi_settled ? acpi_ownership : CIUKI_POWER_PENDING;
+    irq_restore(f);
+    return o;
+}
 bool power_source_apm_admitted(bool acpi_tables)
 {
     uint32_t f = irq_save();
@@ -108,6 +123,7 @@ int power_source_activate(enum power_source_kind kind)
     int e = kind != POWER_SOURCE_NONE && source.provider == kind && !source.active && !source.error ? 0 : -EBUSY;
     if (!e) source.active = true;
     irq_restore(f);
+    if (!e) power_changed();
     return e;
 }
 void power_source_release(enum power_source_kind kind, bool uncertain, int error)
@@ -121,6 +137,7 @@ void power_source_release(enum power_source_kind kind, bool uncertain, int error
         provider_ops = (struct power_source_ops){0};
     }
     irq_restore(f);
+    power_changed();
 }
 void power_source_publish(enum power_source_kind kind, const struct power_source_status *s)
 {
@@ -136,6 +153,7 @@ void power_source_publish(enum power_source_kind kind, const struct power_source
         summary_sequence++;
     }
     irq_restore(f);
+    power_changed();
 }
 /* G11: boot-monotonic counters for call 73 EVENTS (never reset by a new
  * reservation). APM 1.2 4.3: 0001h/0002h system and 0009h/000Ah user
@@ -193,6 +211,7 @@ void power_source_event(enum power_source_kind kind, uint16_t event, uint16_t in
     }
     irq_restore(f);
     if (counted) firmware_resume_lock(event);   /* sec-k08 */
+    if (counted) power_changed();
 }
 void power_source_counters(struct power_source_counters *out)
 {
@@ -218,6 +237,24 @@ int power_source_standby(void)
     struct power_source_ops ops = provider_ops; off_running = true; irq_restore(f);
     int e = ops.standby ? ops.standby(ops.ctx) : -ENOTSUP;
     f = irq_save(); off_running = false; resume_echo = true; irq_restore(f);   /* sec-k08 */
+    return e;
+}
+bool power_source_can_hibernate(void)
+{
+    uint32_t f=irq_save();struct power_source_ops ops=provider_ops;
+    bool ready=source.active && !stopped && !off_running && !handoff_pending;
+    irq_restore(f);
+    return ready && ops.can_hibernate && ops.hibernate && ops.can_hibernate(ops.ctx) &&
+        power_devices_resume_ready && power_devices_resume_ready();
+}
+int power_source_hibernate(void)
+{
+    if(!power_source_can_hibernate())return -ENOTSUP;
+    uint32_t f=irq_save();
+    if(off_running || stopped || handoff_pending || !source.active) { irq_restore(f);return -EBUSY; }
+    struct power_source_ops ops=provider_ops;off_running=true;irq_restore(f);
+    int e=ops.hibernate(ops.ctx);
+    f=irq_save();off_running=false;resume_echo=true;irq_restore(f);
     return e;
 }
 int power_source_cancel_standby(void)
@@ -260,6 +297,7 @@ void power_source_publish_record(enum power_source_kind kind, const struct ciuki
         summary_sequence++;
     }
     irq_restore(f);
+    power_changed();
 }
 void power_source_snapshot(struct power_source_snapshot *out)
 {
@@ -412,4 +450,63 @@ void power_source_win32_status(struct power_source_win32 *out)
     else if (percent > 100) out->battery_flag = charging ? 8u : 255u;
     else out->battery_flag = (percent > 66 ? 1u : percent < 33 ? 2u : 0u) | (percent < 5 || critical ? 4u : 0u) | (charging ? 8u : 0u);
     if (out->ac != 1 && present) out->seconds = seconds;
+}
+
+/* ---- fx-idlework2: /dev/session power serial. The providers publish on
+ * every poll (APM every few seconds, ACPI on each notify and its own
+ * polls) and `sequence` moves each time; the desktop only acts on the facts
+ * below, as Windows 98's VPOWERD broadcasts PBT_APMPOWERSTATUSCHANGE only
+ * for a change of AC line status, battery flag or a percentage step
+ * (WM_POWERBROADCAST, Platform SDK 1999; APM 1.2 4.6.11 Get Power Status).
+ * Rate, voltage, raw capacities, thermal zones and the firmware's remaining
+ * seconds (other than the 5-minute threshold the desktop's broadcast rule
+ * uses) are not changes: a reader showing them refreshes while it is open. */
+static uint32_t fp_word(uint32_t h, uint32_t v)
+{
+    for (unsigned i = 0; i < 4; i++) h = (h ^ ((v >> (8 * i)) & 0xffu)) * 16777619u;
+    return h;
+}
+uint32_t power_source_fingerprint(const struct ciuki_power_status *p, const struct power_source_counters *c, bool halted)
+{
+    uint32_t h = 2166136261u;
+    h = fp_word(h, p->provider); h = fp_word(h, p->ownership); h = fp_word(h, p->error);
+    h = fp_word(h, p->ac_online); h = fp_word(h, p->lid_open); h = fp_word(h, p->shutdown_requests);
+    h = fp_word(h, halted);
+    unsigned count = p->battery_count <= CIUKI_POWER_BATTERIES ? p->battery_count : 0;
+    h = fp_word(h, count);
+    for (unsigned i = 0; i < count; i++) {
+        const struct ciuki_power_battery *b = &p->batteries[i];
+        uint32_t percent = CIUKI_POWER_UNKNOWN, low = 0;
+        if (b->full && b->full != CIUKI_POWER_UNKNOWN && b->remaining != CIUKI_POWER_UNKNOWN)
+            percent = b->remaining >= b->full ? 100u : (uint32_t)((uint64_t)b->remaining * 100u / b->full);
+        /* The desktop's remaining time (power_policy.c pp_summarize): the
+         * firmware's seconds, else charge over rate while discharging. */
+        uint32_t t = b->seconds;
+        if (t == CIUKI_POWER_UNKNOWN && b->state != CIUKI_POWER_UNKNOWN && (b->state & 1) && b->unit <= 1 &&
+            b->rate && b->rate != CIUKI_POWER_UNKNOWN && b->remaining != CIUKI_POWER_UNKNOWN)
+            t = (uint32_t)((uint64_t)b->remaining * 3600u / b->rate);
+        if (t != CIUKI_POWER_UNKNOWN && t < 300) low = 1;
+        h = fp_word(h, b->present); h = fp_word(h, b->unit); h = fp_word(h, b->state);
+        h = fp_word(h, percent); h = fp_word(h, low);
+    }
+    if (c) {
+        h = fp_word(h, c->sleep_requests); h = fp_word(h, c->battery_low); h = fp_word(h, c->critical);
+        h = fp_word(h, c->resumes); h = fp_word(h, c->status_changes);
+    }
+    return h;
+}
+static uint32_t published_fingerprint;
+static bool published_valid;
+static void power_changed(void)
+{
+    struct ciuki_power_status st;
+    struct power_source_counters c;
+    power_source_status(&st); power_source_counters(&c);
+    uint32_t f = irq_save(); bool halted = stopped; irq_restore(f);
+    uint32_t h = power_source_fingerprint(&st, &c, halted);
+    f = irq_save();
+    bool changed = !published_valid || h != published_fingerprint;
+    published_fingerprint = h; published_valid = true;
+    irq_restore(f);
+    if (changed && session_event_signal) session_event_signal(SESSION_POWER);
 }

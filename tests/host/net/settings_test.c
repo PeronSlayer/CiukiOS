@@ -4,11 +4,14 @@
 #include <ciuki/files.h>
 #include <ciuki/net_control.h>
 #include <ciuki/ipx_config.h>
+#include <ciuki/netlog.h>
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
+#include <ciuki/folder_path.h>
+#include "../folder_fixture.h" /* fx-folderids: both layouts */
 static char disk[NET_SETTINGS_BYTES],temporary[NET_SETTINGS_BYTES],last_record[256];
 static size_t length,temp_length;
 static int present,fail_read,fail_write,fail_commit,open_fd,tables,swapped,fail_rename;
@@ -32,24 +35,33 @@ void vfs_unlock(struct vfs *v){assert(v==&volume);}
 int files_attach(struct vfs *v,struct px_namespace **out){assert(v==&volume);space.root=(void *)1;*out=&space;return 0;}
 int px_rename_locked(struct px_namespace *s,struct px_node *root,const char *from,const char *to)
 {
-    assert(s==&space && root==space.root && !strcmp(from,"/system/NETWORK.NEW") && !strcmp(to,"/system/NETWORK.INI"));
+    assert(s==&space && root==space.root && !strcmp(from,fixture_folder_on("",FOLDER_ID_SYSTEM,"NETWORK.NEW")) && !strcmp(to,fixture_folder_on("",FOLDER_ID_SYSTEM,"NETWORK.INI")));
     if(fail_rename)return -EIO;memcpy(disk,temporary,temp_length);length=temp_length;present=1;return 0;
 }
 int vfs_flush_drive(struct vfs_table *t,unsigned drive){(void)t;assert(drive==2);return 0;}
 void kmutex_init(struct kmutex *m){memset(m,0,sizeof(*m));}
 void kmutex_lock(struct kmutex *m){(void)m;}
 void kmutex_unlock(struct kmutex *m){(void)m;}
-void klog(const char *format,...){va_list a;va_start(a,format);vsnprintf(last_record,sizeof(last_record),format,a);va_end(a);}
+void klog(const char *format,...){va_list a;va_start(a,format);char line[256];vsnprintf(line,sizeof(line),format,a);va_end(a);if(!strncmp(line,"[net] config boot=",18))memcpy(last_record,line,sizeof(line));} /* the netlog decision logs after it */
 int px_error(int e){return e ? -EIO : 0;}
+/* The netlog decision settings.c ends with (QEMU item, boot token and netlog.cfg all absent here). */
+struct ciuki_boot_info g_boot;
+int netlog_parse_boot_option(const char *a,size_t n,struct netlog_config *c){(void)a;(void)n;memset(c,0,sizeof(*c));return 0;}
+int netlog_parse_settings(const char *a,size_t n,struct netlog_config *c){(void)a;(void)n;memset(c,0,sizeof(*c));return -1;}
+int netlog_configure(const struct netlog_config *c,void *m,size_t n){(void)c;(void)m;(void)n;return 0;}
+void netlog_snapshot(struct netlog_stats *s){memset(s,0,sizeof(*s));}
+uint32_t pmm_alloc_contig(uint32_t pages){(void)pages;return 0;}
+void pmm_free(uint32_t phys){(void)phys;}
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
 {assert(v==&volume && drive==2 && !tables);memset(t,0,sizeof(*t));tables++;return 0;}
 void vfs_table_destroy(struct vfs_table *t){(void)t;assert(tables==1 && !open_fd);tables--;}
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
 {
     (void)t;(void)share;(void)attr;assert(!open_fd);
-    if(!strcmp(path,"C:\\SYSTEM\\NETWORK.NEW")) { assert(flags&VFS_TRUNCATE);temp_length=0;open_fd=1;return 8; }
-    if(!strcmp(path,"C:\\SYSTEM\\SETTINGS\\ipx.cfg")) { if(!ipx_present)return -FS_ENOENT;open_fd=1;return 9; }
-    assert(!strcmp(path,"C:\\SYSTEM\\NETWORK.INI"));
+    if(!strcmp(path,fixture_folder(FOLDER_ID_SYSTEM,"NETWORK.NEW"))) { assert(flags&VFS_TRUNCATE);temp_length=0;open_fd=1;return 8; }
+    if(!strcmp(path,fixture_settings(IPX_CONFIG_LEAF))) { if(!ipx_present)return -FS_ENOENT;open_fd=1;return 9; }
+    if(!strcmp(path,fixture_settings(NETLOG_SETTINGS_LEAF))) return -FS_ENOENT; /* fx-folderids: no netlog.cfg */
+    assert(!strcmp(path,fixture_folder(FOLDER_ID_SYSTEM,"NETWORK.INI")));
     if(!present)return -FS_ENOENT;
     open_fd=1;return 7;
 }

@@ -90,3 +90,51 @@ round trip with a five-second bounded wait for an absent service; the v3
 fixture defers spawn to its tick after an OPEN/CLOSE round trip, matching
 the existing dialogs fixture. No new Win32 process is launched to establish
 readiness. Host registry and lifecycle tests check success/refusal paths.
+
+## fx-cxcderr: CD write error correction
+
+Date: 2026-11-23. Host evidence only.
+
+The lead's fx-cxcderr decision supersedes the original f5-15a CD error:
+Win32 mutations on ISO 9660/Joliet (CDFS) return **ERROR_ACCESS_DENIED (5)**.
+Write-protected FAT media retain **ERROR_WRITE_PROTECT (19)**. Native POSIX
+EROFS and DOS INT 21h behavior are separate interfaces.
+
+Primary sources checked before implementation:
+
+- Microsoft [CDFS create.c](https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/cdfs/create.c),
+  `CdCommonCreate`: FILE_CREATE is refused with STATUS_ACCESS_DENIED;
+  existing-file opens allow FILE_OPEN/FILE_OPEN_IF, not overwrite dispositions.
+- Wine [ntdll/unix/file.c](https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/unix/file.c),
+  `errno_to_status`: EROFS becomes STATUS_ACCESS_DENIED.
+- Wine [ntdll/error.h](https://github.com/wine-mirror/wine/blob/master/dlls/ntdll/error.h):
+  STATUS_ACCESS_DENIED maps to 5, while STATUS_MEDIA_WRITE_PROTECTED maps
+  separately to 19.
+- Wine [kernelbase/file.c](https://github.com/wine-mirror/wine/blob/master/dlls/kernelbase/file.c),
+  `CreateFileW`: pre-NT compatibility can retry CD opens without GENERIC_WRITE.
+  The lead explicitly selected NT behavior; this retry is not adopted.
+
+The local Windows 98 Resource Kit (`wrkc12_1.htm`, `wrkc28_5.htm`) describes
+CDFS and the IFS Manager dispatch of INT 21h, but supplies no precise CD
+write-error code. It is not evidence for NTVDM behavior or for changing the
+Windows 98 DOS-box mapping. No DOS mapping change is justified by these sources.
+
+The repository's optical-path guard was the CD-specific source of 19;
+generic EROFS already mapped to 5. FAT physical write protection is identified
+by FAT_RO_WRITE_PROTECTED at the Win32 boundary, including existing handles;
+other read-only FAT reasons keep their previous mapping. Admission also refuses
+deferred DeleteFile intent on a physically protected FAT volume before it can
+mark an open node for deletion. Installer host adapters express CD refusal as
+access denial, while their genuine host EROFS mapping remains 19.
+
+Host verification for fx-cxcderr: the production Win32/VFS drive-service test
+(`tests.host.win32.test_kernel32.Kernel32Files.test_drive_service_on_real_vfs`)
+passed on the final source with primary ISO and Joliet fixtures, unchanged
+reads/OPEN_ALWAYS, zero optical writes, physical FAT protection on paths and
+existing handles, and a non-physical read-only FAT control. The installer H1
+service and shell modules passed 34 tests with two existing sandbox
+LeakSanitizer skips. The extra full Win32 run was interrupted during long
+OpenGL replays after failures; an isolated unchanged audio-capture test confirms
+a sandbox LeakSanitizer failure after its functional assertions pass. Other
+broad-run failures remain unclassified. Exact commands/results are in the
+worktree's `build/codex/cxcderr-report.md`; no green full-suite gate is claimed.

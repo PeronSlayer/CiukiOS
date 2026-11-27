@@ -89,7 +89,7 @@ static unsigned floppy_dma_bytes(void *ctx, bool to_guest)
     uint32_t linear=((uint32_t)d->page[1]<<16)|ch->address;
     if (ch->masked || (d->command[0]&4) || (ch->mode&0x20) || (ch->mode>>6)==3 ||
         ((ch->mode>>2)&3)!=(to_guest ? 1u : 2u) || bytes>65536u-ch->address ||
-        !dosvm_range(v,linear,bytes,to_guest)) return 0;
+        !dosvm_range(v,linear,bytes,to_guest) || (to_guest && !dosvm_user_buffer(v,linear,bytes))) return 0;
     return bytes;
 }
 static int floppy_dma(void *ctx, void *p, unsigned bytes, bool to_guest)
@@ -260,7 +260,8 @@ int dosvm_floppy_bios(struct dosvm *v, struct v86_frame *f)
     uint32_t capacity=(uint32_t)g->cylinders*g->heads*g->sectors;
     if (cyl>=g->cylinders || head>=g->heads || (!format && (!sector || sector>g->sectors || !count || count>128 || count>capacity-first)))
         return floppy_bios_result(v,f,4);
-    if (f->es>0xffff || bytes>65536-offset || (!verify && !dosvm_range(v,linear,bytes,!write && !format)))
+    if (f->es>0xffff || bytes>65536-offset || (!verify && !dosvm_range(v,linear,bytes,!write && !format)) ||
+        (!verify && !write && !format && !dosvm_user_buffer(v,linear,bytes)))
         return floppy_bios_result(v,f,9);
     int e=0; unsigned done=0;
     if (format) {

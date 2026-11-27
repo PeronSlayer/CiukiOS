@@ -11,6 +11,24 @@ struct model {
     bool block,entered,release,fail_write,fail_flush;
     uint64_t first,last; unsigned calls,sectors,flushes,max_count,block_call;
 };
+/* Publish exactly between the writer's first ready check and its event
+ * ticket. A lost notification would then enter timedwait for 250 ms. */
+static struct block_cache *registration_request;
+static pthread_mutex_t *must_not_wait;
+int __real_clock_gettime(clockid_t,struct timespec *);
+int __wrap_clock_gettime(clockid_t clock,struct timespec *value) {
+    int result=__real_clock_gettime(clock,value);
+    if (clock==CLOCK_REALTIME && registration_request) {
+        struct block_cache *cache=registration_request; registration_request=0;
+        cache_writer_kick(cache);
+    }
+    return result;
+}
+int __real_pthread_cond_timedwait(pthread_cond_t *,pthread_mutex_t *,const struct timespec *);
+int __wrap_pthread_cond_timedwait(pthread_cond_t *cond,pthread_mutex_t *mutex,const struct timespec *until) {
+    CHECK(mutex!=must_not_wait);
+    return __real_pthread_cond_timedwait(cond,mutex,until);
+}
 static int read_blocks(struct blkdev *d,uint64_t l,uint32_t n,void *b) {
     fs_assert_io_unlocked(); CHECK(!blkdev_range(d,l,n)); memset(b,0x73,n*d->sector_size); return 0;
 }
@@ -42,12 +60,42 @@ static void dirty(struct model *m,unsigned count) {
     uint8_t b[2048]; memset(b,0x51,sizeof(b));
     for (unsigned i=count;i;i--) CHECK(!cache_write(&m->cache,&m->dev,i,b));
 }
+static void explicit_writer_request(void) {
+    struct model m; init(&m,1024*1024,512);
+    CHECK(cache_writer_wait_ms(&m.cache,fs_now_ms(),250)==250);
+    /* A log checkpoint may publish while the worker is between turns.
+     * An event without a retained condition is lost before the next wait. */
+    cache_writer_kick(&m.cache);
+    CHECK(!cache_writer_wait_ms(&m.cache,fs_now_ms(),250));
+    CHECK(!cache_writer_wait_ms(&m.cache,fs_now_ms(),250)); /* queries do not consume it */
+    cache_writer_kick(&m.cache); /* coalesce before one service turn */
+    cache_writer_wait(&m.cache,250);
+    CHECK(cache_writer_wait_ms(&m.cache,fs_now_ms(),250)==250);
+    /* The publisher does not need the cache mutex, and the registration
+     * race must return without even attempting a timed sleep. */
+    registration_request=&m.cache; must_not_wait=&m.cache.writer_kick.mutex;
+    cache_writer_wait(&m.cache,250);
+    CHECK(!registration_request);
+    must_not_wait=0;
+    CHECK(cache_writer_wait_ms(&m.cache,fs_now_ms(),250)==250);
+    CHECK(!m.calls && !m.flushes); /* waking is not writeback or a disk barrier */
+    finish(&m);
+    puts("PASS fx-war2b: explicit writer request survives before-wait publication and ticket race without sleeping, coalesces, consumes once, then restores 250ms idle wait");
+}
 static void policy(void) {
     struct model m; struct cache_stats st;
     init(&m,1024*1024,512); dirty(&m,1);
     fs_lock_take(&m.cache.lock); uint32_t due=m.cache.next_writeback; fs_lock_drop(&m.cache.lock);
+    CHECK(cache_writer_wait_ms(&m.cache,due-25,250)==25);
+    CHECK(cache_writer_wait_ms(&m.cache,due-25,10)==10);
+    CHECK(!cache_writer_wait_ms(&m.cache,due,250));
+    CHECK(!cache_writer_wait_ms(&m.cache,due+1,250));
     CHECK(!cache_writeback_tick(&m.cache,due-1) && !m.calls);
     CHECK(!cache_writeback_tick(&m.cache,due) && m.calls==1 && m.flushes==1);
+    CHECK(cache_writer_wait_ms(&m.cache,due,250)==250);
+    m.cache.writeback_pending=true; m.cache.next_writeback=12;
+    CHECK(cache_writer_wait_ms(&m.cache,UINT32_MAX-12,250)==25);
+    m.cache.writeback_pending=false;
     CHECK(!cache_writeback_report(&m.cache,fs_now_ms()+5000,&st));
     dirty(&m,300); cache_stats(&m.cache,&st);
     CHECK(st.dirty_budget==131072 && st.throttle_bytes==262144 && st.dirty_bytes==300*512);
@@ -83,6 +131,25 @@ static void entered(struct model *m) {
 }
 static void release(struct model *m) {
     pthread_mutex_lock(&m->mutex); m->release=true; pthread_cond_broadcast(&m->changed); pthread_mutex_unlock(&m->mutex);
+}
+static void barrier_writer_wait(void) {
+    struct model m; init(&m,1024*1024,512); dirty(&m,300); m.block=true;
+    struct call c={.m=&m,.barrier=&m.dev}; pthread_t thread;
+    CHECK(!pthread_create(&thread,0,call,&c)); entered(&m);
+    /* The foreground barrier owns every stage and is blocked in transport.
+     * Repeated writer passes must sleep, so the barrier and audio can run. */
+    unsigned calls=m.calls;
+    uint32_t now=fs_now_ms()+2000;
+    for (unsigned i=0;i<4;i++) {
+        CHECK(!cache_writeback_tick(&m.cache,now));
+        CHECK(cache_writer_wait_ms(&m.cache,now,250)==250);
+        CHECK(m.calls==calls && !atomic_load(&c.done));
+    }
+    release(&m); CHECK(!pthread_join(thread,0) && !c.result);
+    CHECK(!m.cache.dirty_bytes && !m.cache.devices[0].barrier_active);
+    dirty(&m,1); CHECK(cache_writeback_due(&m.cache,fs_now_ms()+2000));
+    CHECK(!cache_barrier(&m.cache,&m.dev)); finish(&m);
+    puts("PASS native-layout writer: active foreground barrier does not self-wake idle writeback; later dirty work remains scheduled");
 }
 static void reservations(bool invalidate,bool fail) {
     struct model m; init(&m,1024*1024,512); uint8_t b[512];
@@ -247,6 +314,8 @@ static void surprise_inflight(void) {
     puts("PASS F1-84 surprise loss during issued write: reserved bytes retained, no absent flush, no next issue, healthy device durable");
 }
 int main(void) {
+    explicit_writer_request();
+    barrier_writer_wait();
     finite_frontier(); surprise_inflight();
     policy(); reservations(false,false); reservations(false,true); reservations(true,true);
     completed_group(false); completed_group(true); buffer_epoch(); throttle(false); throttle(true);

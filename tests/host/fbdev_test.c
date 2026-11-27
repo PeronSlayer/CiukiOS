@@ -33,6 +33,10 @@ volatile uint64_t g_ticks;
 static unsigned drains, stamps, present_logs, last_stamp_drains;
 static uint64_t fake_cycles, copy_cycles;
 static char last_present[240];
+static char inflight_log[160];
+/* fx-revokebusy: read by fbdev_revokebusy_test.c, which includes this fixture. */
+__attribute__((unused)) static char close_log[200], revoke_log[200];
+__attribute__((unused)) static unsigned revoke_logs;
 void framebuffer_write_drain(void) { drains++; }
 uint64_t framebuffer_cycles(void)
 {
@@ -52,6 +56,15 @@ static void (*accel_log_cost)(const char *);
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 void klog(const char *fmt, ...)
 {
+    /* fx-gq3: fbdev_render3d_notice logs a preformatted "[accel] " line. */
+    if (!strcmp(fmt, "%s")) {
+        va_list ap; va_start(ap, fmt); const char *line = va_arg(ap, const char *); va_end(ap);
+        if (line && !strncmp(line, "[accel] ", 8)) {
+            snprintf(accel_log[accel_count++ % ACCEL_LOG_CAP], sizeof(accel_log[0]), "%s", line);
+            if (accel_log_cost) accel_log_cost(accel_log[(accel_count-1) % ACCEL_LOG_CAP]);
+        }
+        return;
+    }
     if (!strncmp(fmt, "[accel] ", 8)) {
         va_list ap; va_start(ap, fmt);
         vsnprintf(accel_log[accel_count++ % ACCEL_LOG_CAP], sizeof(accel_log[0]), fmt, ap);
@@ -62,6 +75,16 @@ void klog(const char *fmt, ...)
         va_list ap; va_start(ap, fmt);
         vsnprintf(step_log[step_count++ % ACCEL_LOG_CAP], sizeof(step_log[0]), fmt, ap);
         va_end(ap); return;
+    }
+    if (!strncmp(fmt, "[display] mode_inflight_wait ", 29)) { /* fx-q3stab */
+        va_list ap; va_start(ap, fmt); vsnprintf(inflight_log, sizeof(inflight_log), fmt, ap); va_end(ap); return;
+    }
+    if (!strncmp(fmt, "[display] mode_close_wait ", 26)) { /* fx-revokebusy */
+        va_list ap; va_start(ap, fmt); vsnprintf(close_log, sizeof(close_log), fmt, ap); va_end(ap); return;
+    }
+    if (!strncmp(fmt, "[display] revoke_failed ", 24)) {
+        va_list ap; va_start(ap, fmt); vsnprintf(revoke_log, sizeof(revoke_log), fmt, ap); va_end(ap);
+        revoke_logs++; return;
     }
     if (strncmp(fmt, "[display] present full ", 23)) return;
     va_list ap; va_start(ap, fmt);
@@ -75,6 +98,10 @@ void kmutex_init(struct kmutex *m) { memset(m, 0, sizeof(*m)); }
 void kmutex_lock(struct kmutex *m) { (void)m; CHECK(locks == 0); locks++; }
 void kmutex_unlock(struct kmutex *m) { (void)m; CHECK(locks == 1); locks--; }
 static struct task marker_worker;
+/* fx-vesaddx: fbdev_windowed_test.c drives a windowed adapter on this fixture. */
+static bool windowed_fixture, fail_window_worker;
+static struct task window_worker;
+unsigned window_worker_starts;
 static bool fail_marker_worker;
 unsigned marker_worker_creates, marker_worker_starts;
 void kwait_init(struct kwait *q) { memset(q, 0, sizeof(*q)); }
@@ -82,14 +109,26 @@ bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d
 { (void)q; (void)deadline; return cond(arg); }
 void kwait_wake_all(struct kwait *q) { (void)q; }
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
+#ifndef FBDEV_FIXTURE_SLEEP
+static void (*sleep_hook)(void); /* fx-q3stab: a job in flight ends while a mode change waits */
+void task_sleep_ms(uint32_t ms) { CHECK(ms==1); g_ticks+=ms; if (sleep_hook) sleep_hook(); }
+#endif
 struct task *task_create_kernel(const char *name, void (*fn)(void *), void *arg, enum task_prio prio)
 {
+    if (windowed_fixture && !strcmp(name, "display-window")) { CHECK(fn && !arg && prio == P_NORMAL && !locks); return fail_window_worker ? NULL : &window_worker; }
     CHECK(!strcmp(name, "display-marker") && fn && !arg && prio == P_NORMAL && !locks);
     marker_worker_creates++;
     marker_worker.prio = prio;
     return fail_marker_worker ? NULL : &marker_worker;
 }
-void task_start(struct task *t) { CHECK(t == &marker_worker && !locks); marker_worker_starts++; }
+void task_start(struct task *t)
+{
+    if (t == &window_worker) { CHECK(!locks); window_worker_starts++; return; }
+    CHECK(t == &marker_worker && !locks); marker_worker_starts++;
+}
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+static unsigned leak_checks;
+unsigned registry_check_leaks(const char *owner) { CHECK(owner != NULL); leak_checks++; return 0; }
 unsigned registry_count(void) { return 1; }
 const struct resource *registry_get(unsigned i) { return i == 0 ? &reservation : 0; }
 int registry_claim_reserved(int h, gen_t gen, const char *owner)
@@ -123,6 +162,7 @@ bool registry_valid(int h, gen_t gen)
     return h == 0 && gen == reservation.generation && reservation.state != RS_QUARANTINED &&
            reservation.state != RS_RELEASED;
 }
+#endif
 void *vmm_map_framebuffer(uint32_t phys, uint32_t size)
 {
     CHECK(phys == g_boot.fb_phys && size == g_boot.fb_pitch * g_boot.fb_height);
@@ -157,15 +197,37 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
         data_records++;
 }
 
+#ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_reserve_mmio(uint32_t capacity) { (void)capacity; return 0; }
+#endif
 void vmm_revoke_mmio(void *p, uint32_t bytes) { (void)p; (void)bytes; }
+#ifndef DISPLAY_MAPPING_FIXTURE_CUSTOM
 void *vmm_replace_framebuffer(void *p, uint32_t capacity, uint32_t phys, uint32_t bytes)
 { (void)p; (void)capacity; (void)phys; (void)bytes; return 0; }
+#endif
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
 int registry_quiesce(int h, gen_t g, registry_idle_proof_fn proof)
-{ (void)h; (void)g; (void)proof; return -EINVAL; }
-int registry_release(int h, uint32_t g) { (void)h; (void)g; return -EINVAL; }
+{
+    if (!windowed_fixture) return -EINVAL;
+    CHECK(h == 0 && g == reservation.generation && reservation.state == RS_ACTIVE);
+    reservation.state = RS_QUIESCING;
+    return proof(h, g) ? 0 : -EBUSY;
+}
+int registry_release(int h, uint32_t g)
+{
+    if (!windowed_fixture) return -EINVAL;
+    CHECK(h == 0 && g == reservation.generation && reservation.state == RS_QUIESCING);
+    reservation.state = RS_RELEASED;
+    return 0;
+}
 int registry_claim(enum res_type t, uint32_t s, uint32_t e, const char *o, bool share)
-{ (void)t; (void)s; (void)e; (void)o; (void)share; return -EINVAL; }
+{
+    if (!windowed_fixture) return -EINVAL;
+    CHECK(t == RES_MMIO && s < e && !strcmp(o, "fbdev") && !share);
+    reservation = (struct resource){ t, s, e, o, reservation.generation + 1, RS_CLAIMED, false };
+    return 0;
+}
+#endif
 
 /* Unity build: driver fixtures included after this file (radeon2d, mach64)
  * define their own static eligible(); swdib.c's helper is renamed here only.
@@ -179,8 +241,8 @@ int registry_claim(enum res_type t, uint32_t s, uint32_t e, const char *o, bool 
 /* The registry's keyed attempt status (DM8) and user retry are covered with
  * production attempt.c in display_attempt_test.c; here nothing is retained. */
 int display_attempt_prepare(struct vfs *vfs, const struct display_driver *d,
-    const struct pci_func *p, bool *retained)
-{ (void)vfs; (void)d; (void)p; *retained = false; return 0; }
+    const struct pci_func *p, bool recovered_2d, bool *retained)
+{ (void)recovered_2d; (void)vfs; (void)d; (void)p; *retained = false; return 0; }
 #endif
 #ifndef DISPLAY_DRIVER_FIXTURE_REAL
 #include "display_driver_legacy_fixture.h"
@@ -477,6 +539,61 @@ static void copy_fallback_tests(void)
     CHECK(!munmap(unreadable, (size_t)page));
 }
 
+/* fx-t34-reboot: the terminal display stop of a restart and the attempt
+ * settle of call 73 (fbdev_power_stop, fbdev_attempts_shutdown/busy). */
+static unsigned power_stops, power_cancels;
+static int power_stop_result;
+static bool power_cancel_ends;
+static int power_stop_op(void *ctx) { (void)ctx; CHECK(locks == 1 && changing); power_stops++; return power_stop_result; }
+static void power_cancel(void) { power_cancels++; if (power_cancel_ends) render3d_preparing = false; }
+static void power_stop_tests(void)
+{
+    initialized = false;
+    CHECK(fbdev_power_stop(2000) == 0 && !fbdev_attempts_busy());
+    fbdev_attempts_shutdown(true); CHECK(!render3d_shutdown);
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    struct accel_ops ops = {.stop = power_stop_op, .cpu_ready = copy_cpu_ready};
+    /* The bound accelerator is stopped under the presenter; nothing re-arms it. */
+    acceleration = &ops; changing = false;
+    CHECK(!fbdev_power_stop(2000) && power_stops == 1 && !acceleration && changing && render3d_shutdown && !locks);
+    /* A 3D preparation pin is cancelled first and its end awaited. */
+    changing = render3d_shutdown = false; acceleration = &ops; render3d_preparing = true;
+    render3d_cancel_prepare = power_cancel; power_cancel_ends = true;
+    CHECK(!fbdev_power_stop(2000) && power_cancels == 1 && power_stops == 2 && !acceleration);
+    /* A pin that never ends is bounded: the stop is refused, not waited for. */
+    changing = false; acceleration = &ops; render3d_preparing = true; render3d_cancel_prepare = 0; g_ticks = 0;
+    CHECK(fbdev_power_stop(50) == -EBUSY && g_ticks == 50 && power_stops == 2 && acceleration == &ops && !locks);
+    /* A failed stop is returned and the accelerator kept (the caller records it). */
+    render3d_preparing = false; changing = false; power_stop_result = -EIO;
+    CHECK(fbdev_power_stop(10) == -EIO && acceleration == &ops && power_stops == 3);
+    power_stop_result = 0;
+    /* The settle: no new pin, the pin in progress cancelled; a refusal reopens. */
+    changing = render3d_shutdown = false; render3d_preparing = true; render3d_cancel_prepare = power_cancel;
+    power_cancel_ends = false; power_cancels = 0;
+    fbdev_attempts_shutdown(true);
+    CHECK(power_cancels == 1 && fbdev_render3d_interrupted() && fbdev_attempts_busy() && !locks);
+    fbdev_render3d_prepared(); CHECK(!fbdev_attempts_busy());
+    CHECK(fbdev_render3d_prepare(7) == -EBUSY);
+    fbdev_attempts_shutdown(false); CHECK(!fbdev_render3d_interrupted() && power_cancels == 1);
+    CHECK(!fbdev_render3d_prepare(7) && fbdev_attempts_busy()); fbdev_render3d_prepared();
+    accel_queued = true; CHECK(fbdev_attempts_busy()); accel_queued = false;
+    CHECK(!fbdev_attempts_busy() && !locks);
+    /* fx-q3lease3: a mode whose 2D activation was refused (retained attempt)
+     * is reported as such, so a 3D owner stops its mode wait at once; a
+     * queued/initializing activation, an accelerator or another generation
+     * is not refused. */
+    acceleration = 0; accel_blocked = true; accel_initializing = false;
+    CHECK(fbdev_render3d_prepare(7) == -EBUSY && fbdev_render3d_mode_refused(7) && !fbdev_render3d_mode_refused(8));
+    accel_queued = true; CHECK(!fbdev_render3d_mode_refused(7)); accel_queued = false;
+    accel_initializing = true; CHECK(!fbdev_render3d_mode_refused(7)); accel_initializing = false;
+    acceleration = &ops; CHECK(!fbdev_render3d_mode_refused(7)); acceleration = 0;
+    accel_blocked = false; CHECK(!fbdev_render3d_mode_refused(7) && !locks);
+    acceleration = 0; initialized = changing = render3d_shutdown = false;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+}
+
 static void boot_fixture(bool vbe3)
 {
     memset(&g_boot, 0, sizeof(g_boot));
@@ -652,8 +769,236 @@ static void timing_tests(void)
     free(fake_lfb);
 }
 
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+static const struct accel_ops *finished_start(const struct fb_device *d, struct vfs *v)
+{ (void)d; (void)v; return NULL; }
+static void finished_owner_tests(void)
+{
+    /* Claim-owner prefixes/aliases come from the driver descriptor (as
+     * register.c and sis/register.c declare them). */
+    static const struct { const char *id, *owner; bool checked; const char *prefix, *alias; } cases[] = {
+        {"s3savage","savage-vga",true,"savage","savage2d"}, {"s3savage","savage2d",true,"savage","savage2d"},
+        {"sis300","sis-registers",true,"sis",NULL}, {"unichrome","unichrome-upload",true,NULL,NULL},
+        {"nv2d","nv2d-registers",true,NULL,NULL}, {"matrox","matrox-registers",true,NULL,NULL},
+        {"s3savage","usb-1",false,"savage","savage2d"}, {"sis300","sis315other",false,"sis",NULL}
+    };
+    struct fb_device saved=device;
+    struct resource saved_reservation=reservation;
+    const struct display_driver *saved_adapter=adapter;
+    const struct accel_ops *saved_acceleration=acceleration;
+    device.present=true; changing=false; acceleration=NULL;
+    for (unsigned i=0;i<ARRAY_SIZE(cases);i++) {
+        struct display_driver failed={.id=cases[i].id,.start=finished_start,.claim_prefix=cases[i].prefix,.claim_alias=cases[i].alias};
+        adapter=&failed; reservation.owner=cases[i].owner; leak_checks=0;
+        accel_initialize();
+        CHECK(leak_checks==(unsigned)cases[i].checked);
+    }
+    device=saved; reservation=saved_reservation; adapter=saved_adapter; acceleration=saved_acceleration;
+}
+#endif
+
+/* fx-q3stab (trial d44cde08): the lease revoke's mode change met the
+ * rendering game's entered 3D job and was refused with -EBUSY, retried until
+ * a gap. Now it waits for the job in flight (bounded), refusing new 3D jobs
+ * and preparation pins and interrupting Mesa waits meanwhile. */
+#ifndef FBDEV_FIXTURE_SLEEP
+static unsigned drain_sleeps, drain_end_at, drain_refused, drain_interrupted, drain_pin_refused;
+static void drain_hook(void)
+{
+    drain_sleeps++;
+    if (drain_sleeps==10) {
+        drain_refused+=fbdev_render3d_enter(7)==-EBUSY;     /* the program's next frame */
+        drain_pin_refused+=fbdev_render3d_prepare(7)==-EBUSY;
+        drain_interrupted+=fbdev_render3d_interrupted();
+        CHECK(!locks);
+    }
+    if (drain_end_at && drain_sleeps==drain_end_at) { accel_inflight=false; inflight_owner=0; drawing=0; } /* fbdev_render3d_leave */
+}
+static void render3d_drain_tests(void)
+{
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    struct accel_ops ops = {.stop = power_stop_op, .sync = copy_sync, .cpu_ready = copy_cpu_ready};
+    acceleration = &ops; changing = false; power_stop_result = 0;
+    /* 1. Another task's job in flight ends 30 ms into the wait: the change is admitted. */
+    accel_inflight = true; inflight_owner = &marker_worker; drawing = PRESENT_BUSY; drain_sleeps = 0; drain_end_at = 30;
+    drain_refused = drain_interrupted = drain_pin_refused = 0; inflight_log[0] = 0;
+    sleep_hook = drain_hook; uint64_t start = g_ticks;
+    int e = fbdev_change_begin();
+    sleep_hook = 0;
+    CHECK(e != -EBUSY && g_ticks - start == 30 && !render3d_draining && !locks);
+    CHECK(drain_refused == 1 && drain_pin_refused == 1 && drain_interrupted == 1);
+    CHECK(strstr(inflight_log, "waited_ms=30 ") && strstr(inflight_log, "result=drained"));
+    CHECK(!fbdev_render3d_interrupted());
+    if (!e) CHECK(changing);
+    changing = false; device = d; device.handle = 0; device.generation = 7; device.present = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    acceleration = &ops; drawing = 0;
+    /* 2. A job that never ends: bounded, refused, nothing left latched. */
+    accel_inflight = true; inflight_owner = &marker_worker; drawing = PRESENT_BUSY; drain_sleeps = 0; drain_end_at = 0; inflight_log[0] = 0;
+    sleep_hook = drain_hook; start = g_ticks;
+    e = fbdev_change_begin();
+    sleep_hook = 0;
+    CHECK(e == -EBUSY && g_ticks - start == FBDEV_INFLIGHT_BOUND_MS && !render3d_draining && !changing && !locks);
+    CHECK(strstr(inflight_log, "result=timeout"));
+    accel_inflight = false; inflight_owner = 0; drawing = 0;
+    CHECK(!fbdev_render3d_enter(7)); fbdev_render3d_leave();      /* the job may run again */
+    CHECK(!inflight_owner);
+    /* 2b. The claim's own task asks (from inside its yield): refused at once. */
+    accel_inflight = true; inflight_owner = g_current; drawing = PRESENT_BUSY; inflight_log[0] = 0; start = g_ticks;
+    CHECK(fbdev_change_begin() == -EBUSY && g_ticks == start && !inflight_log[0] && !render3d_draining && !locks);
+    accel_inflight = false; inflight_owner = 0; drawing = 0;
+    CHECK(!locks && !accel_inflight && !drawing);
+    /* 3. Nothing in flight: no wait, no record. */
+    inflight_log[0] = 0; start = g_ticks;
+    e = fbdev_change_begin();
+    CHECK(g_ticks == start && !inflight_log[0] && !render3d_draining && !locks);
+    acceleration = 0; initialized = changing = false; drawing = 0;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-q3stab: a mode change waits for the 3D job in flight (new jobs and pins refused), bounded %u ms: %s\n",
+           FBDEV_INFLIGHT_BOUND_MS, failures ? "FAIL" : "PASS");
+}
+/* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): another
+ * process's 3D claim parked between its requests (presenter released,
+ * drawing and accel_inflight its own) no longer refuses the desktop's CPU
+ * presents when its owner proved at the park that nothing queued writes the
+ * scanout: the rows are written, the engine is not synchronised (the
+ * client's) and the claim stays the client's. Queued scanout work, an entered
+ * (not parked) claim and engine requests are refused as before; resume and
+ * leave forget the proof. */
+static void parked_present_tests(void)
+{
+    static uint8_t lfb[16*12*4];
+    memset(lfb, 0, sizeof(lfb));
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32, .size = sizeof(lfb), .mapped = lfb,
+        .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8, .rsvd_size = 8, .rsvd_pos = 24};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    copy_caps = 1;
+    struct accel_ops ops = {.sync = copy_sync, .cpu_ready = copy_cpu_ready, .capabilities = copy_capabilities};
+    acceleration = &ops; changing = false;
+    uint32_t px[4*2];
+    for (unsigned i = 0; i < 8; i++) px[i] = 0x00102030u + i;
+    /* The parked claim: entered by the client, then parked by its owner. */
+    CHECK(!fbdev_render3d_enter(7) && accel_inflight && drawing == PRESENT_BUSY);
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    CHECK(render3d_parked && render3d_park_screen && !locks);
+    unsigned syncs = copy_syncs;
+    CHECK(!fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16));
+    CHECK(copy_syncs == syncs && drawing == PRESENT_BUSY && accel_inflight && render3d_parked && !locks);
+    for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 4; x++) {
+        uint32_t v; memcpy(&v, lfb + (3 + y) * 64 + (2 + x) * 4, 4);
+        CHECK((v & 0xffffffu) == px[y * 4 + x]);
+    }
+    /* Queued scanout work (a presentation's copy in flight): refused, nothing written. */
+    fbdev_render3d_park_screen(false);
+    memset(lfb, 0, sizeof(lfb));
+    CHECK(fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16) == -EBUSY && drawing == PRESENT_BUSY && !lfb[3 * 64 + 8]);
+    /* Engine requests stay refused through a parked claim. */
+    fbdev_render3d_park_screen(true);
+    struct ciuki_accel_request q = {.size = sizeof(q), .operation = CIUKI_ACCEL_FILL, .generation = 7,
+        .rect = {0, 0, 0, 0, 4, 4}, .colour = 0};
+    CHECK(fbdev_accel_request(&q) == -EBUSY && !locks);
+    /* Resumed (the client works again): the proof is forgotten, presents refused. */
+    CHECK(!fbdev_render3d_resume(7) && !render3d_parked && !render3d_park_screen && locks == 1);
+    presenter_unlock();
+    CHECK(fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16) == -EBUSY);
+    kmutex_lock(&presenter);
+    fbdev_render3d_leave();
+    CHECK(!accel_inflight && !drawing && !render3d_park_screen && !locks);
+    /* Nothing parked: the ordinary present (the engine synchronised first). */
+    syncs = copy_syncs;
+    CHECK(!fbdev_present_native_rows(7, 2, 3, 4, 2, px, 16) && copy_syncs == syncs + 1 && !drawing);
+    acceleration = 0; initialized = changing = false; drawing = 0; copy_caps = 0;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-anim3d round 4: CPU presents through a parked 3D claim whose queued work writes no scanout pixel; refused otherwise: %s\n",
+           failures ? "FAIL" : "PASS");
+}
+/* fx-gldemo2 (T23 upd12q boot 70): Graphics Demo's windowed cube kept its
+ * Mesa claim parked between its requests for as long as it ran. The desktop
+ * (no lease) now moves its hardware pointer, reads the cache epoch and
+ * presents its CPU rows through the parked claim (fbdev_present, the path of
+ * grants.c grant_present), without synchronising the client's engine; engine
+ * requests, an unproven park and a running job are refused as before. */
+static unsigned gd_moves, gd_shows, gd_sets;
+static int gd_cursor_move(void *ctx, int32_t x, int32_t y) { (void)ctx; (void)x; (void)y; gd_moves++; return 0; }
+static int gd_cursor_show(void *ctx, bool show) { (void)ctx; (void)show; gd_shows++; return 0; }
+static int gd_cursor_set(void *ctx, const struct accel_cursor *c) { (void)ctx; (void)c; gd_sets++; return 0; }
+static void gldemo_desktop_tests(void)
+{
+    unsigned before = failures;
+    static uint8_t lfb[16*12*4];
+    memset(lfb, 0, sizeof(lfb));
+    struct fb_device d = {.present = true, .width = 16, .height = 12, .pitch = 64, .bpp = 32, .size = sizeof(lfb), .mapped = lfb,
+        .red_size = 8, .red_pos = 16, .green_size = 8, .green_pos = 8, .blue_size = 8, .rsvd_size = 8, .rsvd_pos = 24};
+    device = d; device.handle = 0; device.generation = 7; initialized = true;
+    reservation = (struct resource){.state = RS_ACTIVE, .generation = 7};
+    copy_caps = 3; gd_moves = gd_shows = gd_sets = 0;
+    struct accel_ops ops = {.sync = copy_sync, .cpu_ready = copy_cpu_ready, .capabilities = copy_capabilities,
+        .cursor_move = gd_cursor_move, .cursor_show = gd_cursor_show, .cursor_set = gd_cursor_set};
+    acceleration = &ops; changing = false;
+    uint32_t epoch = video_cache_epoch;
+    uint32_t px[4*2];
+    for (unsigned i = 0; i < 8; i++) px[i] = 0x00405060u + i;
+    struct fb_surface src = {px, 4, 2, 16, 32};
+    struct fb_rect at = {2, 3, 4, 2};
+    CHECK(!fbdev_render3d_claimed());
+    CHECK(!fbdev_render3d_enter(7) && fbdev_render3d_claimed());
+    fbdev_render3d_park_screen(true); fbdev_render3d_park();
+    CHECK(render3d_parked && fbdev_render3d_claimed() && !locks);
+    /* The desktop's pointer (no lease): registers and the cursor's image area. */
+    struct ciuki_accel_request q = {.size = sizeof(q), .operation = CIUKI_ACCEL_CURSOR_MOVE, .generation = 7, .rect = {0, 0, 3, 4, 0, 0}};
+    CHECK(!lsc_lease(7));
+    CHECK(!fbdev_accel_request(&q) && gd_moves == 1 && !locks);
+    q.operation = CIUKI_ACCEL_CURSOR_SHOW; q.colour = 1;
+    CHECK(!fbdev_accel_request(&q) && gd_shows == 1);
+    q.operation = CIUKI_ACCEL_CURSOR_SET; q.colour = 0xffffff; q.background = 0;
+    CHECK(!fbdev_accel_request(&q) && gd_sets == 1);
+    CHECK(!fbdev_cursor_track(7, 5, 6) && gd_moves == 2 && !locks);
+    CHECK(drawing == PRESENT_BUSY && accel_inflight && render3d_parked);   /* still the client's claim */
+    /* The cache epoch is a counter: read through any claim. */
+    q.operation = CIUKI_ACCEL_CACHE_EPOCH;
+    CHECK(fbdev_accel_request(&q) == (int)epoch);
+    /* Engine requests stay refused: OFFSCREEN (the desktop's per-frame probe) and a fill. */
+    q.operation = CIUKI_ACCEL_OFFSCREEN;
+    CHECK(fbdev_accel_request(&q) == -EBUSY);
+    q.operation = CIUKI_ACCEL_FILL; q.rect = (struct ciuki_rect){0, 0, 0, 0, 4, 4};
+    CHECK(fbdev_accel_request(&q) == -EBUSY);
+    /* The CPU present of grant_present through the parked claim, the engine not synchronised. */
+    unsigned syncs = copy_syncs;
+    CHECK(!fbdev_present(&src, &at) && copy_syncs == syncs && drawing == PRESENT_BUSY && accel_inflight && render3d_parked && !locks);
+    for (unsigned y = 0; y < 2; y++) for (unsigned x = 0; x < 4; x++) {
+        uint32_t v; memcpy(&v, lfb + (3 + y) * 64 + (2 + x) * 4, 4);
+        CHECK((v & 0xffffffu) == px[y * 4 + x]);
+    }
+    /* Not proven (a swap's copy queued): refused, nothing written. */
+    fbdev_render3d_park_screen(false);
+    memset(lfb, 0, sizeof(lfb));
+    CHECK(fbdev_present(&src, &at) == -EBUSY && !lfb[3 * 64 + 8]);
+    /* The client's job runs (resumed, between its yields): pointer and present refused, the claim still held. */
+    fbdev_render3d_park_screen(true);
+    CHECK(!fbdev_render3d_resume(7) && locks == 1);
+    presenter_unlock();
+    q.operation = CIUKI_ACCEL_CURSOR_MOVE;
+    CHECK(fbdev_accel_request(&q) == -EBUSY && gd_moves == 2);
+    CHECK(fbdev_cursor_track(7, 1, 1) == -EBUSY && gd_moves == 2);
+    CHECK(fbdev_present(&src, &at) == -EBUSY && fbdev_render3d_claimed());
+    kmutex_lock(&presenter);
+    fbdev_render3d_leave();
+    CHECK(!fbdev_render3d_claimed() && !accel_inflight && !drawing && !locks);
+    /* No claim: the ordinary present, the engine synchronised first. */
+    syncs = copy_syncs;
+    CHECK(!fbdev_present(&src, &at) && copy_syncs == syncs + 1 && !drawing);
+    acceleration = 0; initialized = changing = false; drawing = 0; copy_caps = 0;
+    memset(&device, 0, sizeof(device)); memset(&reservation, 0, sizeof(reservation));
+    printf("fx-gldemo2: the desktop's pointer, cache epoch and CPU present pass a parked 3D claim; engine requests, an unproven park and a running job are refused: %s\n",
+           failures == before ? "PASS" : "FAIL");
+}
+#endif
 int main(void)
 {
+    if (fbdev_buffers_reserve()) return 1;
     for (unsigned bpp = 24; bpp <= 32; bpp += 8)
         for (unsigned pad = 0; pad <= 7; pad += 7)
             for (unsigned format = 0; format < 3; format++)
@@ -670,8 +1015,17 @@ int main(void)
                     for (unsigned zero_x = 0; zero_x < 2; zero_x++)
                         fast_row_tests(format, pads[p], pads[sp], offset, format == 1 ? 2 : 0, zero_x != 0);
     copy_fallback_tests();
+    power_stop_tests();
+#ifndef FBDEV_FIXTURE_SLEEP
+    render3d_drain_tests();
+    parked_present_tests();
+    gldemo_desktop_tests();
+#endif
     boot_tests();
     timing_tests();
+#ifndef DISPLAY_REGISTRY_FIXTURE_REAL
+    finished_owner_tests();
+#endif
     printf("framebuffer host tests: %s (%u reference comparisons, %u failures)\n",
            failures ? "FAIL" : "PASS", cases, failures);
     return failures ? 1 : 0;

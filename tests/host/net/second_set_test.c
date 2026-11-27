@@ -394,10 +394,10 @@ static void test_second_faults(enum second_kind kind)
     for (unsigned i = 0; i < IRQ_BUDGET_STRIKES; i++) {
         second_receive(&h, frame, 60, false);
         uint32_t f = irq_save(); CHECK(netif_irq(&d)); irq_restore(f);
-        CHECK(d.fault_pending == (i + 1 == IRQ_BUDGET_STRIKES));
+        CHECK(d.budget_poll == (i + 1 == IRQ_BUDGET_STRIKES) && !d.fault_pending);
     }
-    CHECK(d.fault_pending && d.stats.budget_violations == IRQ_BUDGET_STRIKES);
-    netif_poll(&d); CHECK(d.quarantined && !releases);
+    CHECK(d.budget_poll && d.stats.budget_violations == IRQ_BUDGET_STRIKES);
+    netif_poll(&d); CHECK(!d.quarantined && d.irq_fallback && !releases);
     second_setup(&h, &d, kind); CHECK(!second_attach(&h, &d)); h.tx_error = true;
     CHECK(!netif_transmit(&d, d.generation, frame, sizeof(frame))); netif_poll(&d); CHECK(d.stats.tx_errors == 1 && !d.stats.tx_completed);
 }
@@ -488,7 +488,7 @@ static void second_probe_step(void)
 static void test_second_probe(enum second_kind kind)
 {
     for (unsigned scenario = 0; scenario < 3; scenario++) {
-        struct second_model h; struct netif *d = &devices[0]; second_setup(&h, d, kind);
+        struct second_model h; struct netif *d = devices[0]; second_setup(&h, d, kind);
         CHECK(!second_attach(&h, d)); device_count = 1; second_probe_hardware = &h;
         inject_reply = scenario != 1; reply_injected = false; wrong_target = scenario == 2;
         record_count = 0; terminal_pass = false; memset(records, 0, sizeof(records)); sleep_hook = second_probe_step;
@@ -500,7 +500,7 @@ static void test_second_probe(enum second_kind kind)
 static void test_second_sleep(void)
 {
     for(enum second_kind kind=S_E1000;kind<=S_RHINE;kind++) {
-        struct second_model h;struct netif *d=&devices[0];second_setup(&h,d,kind);
+        struct second_model h;struct netif *d=devices[0];second_setup(&h,d,kind);
         shutting_down=false;CHECK(!second_attach(&h,d));device_count=1;
         unsigned pages=page_count;gen_t generation=d->generation;uint8_t *dma=d->dma;
         CHECK(net_power_resume_ready());

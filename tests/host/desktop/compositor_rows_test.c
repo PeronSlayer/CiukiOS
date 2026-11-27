@@ -28,7 +28,7 @@ static void background(unsigned seed)
 
 static void frames(void)
 {
-    struct desktop d={.width=RW,.height=RH};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     render_cache_prepare(&d); assert(d.render_cache);
     static const char *const themes[]={"Platinum","Ciuki Blue"};
     for (unsigned t=0; t<2; t++) {
@@ -142,7 +142,7 @@ static int uploads, fail_present;
  * copied destination covers exactly the damaged pixels, each once. */
 static void dirty_rows(void)
 {
-    struct desktop d={.width=RW,.height=RH};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     struct desk_box dirty[DESK_DAMAGE_MAX]; struct desk_damage list={0};
     for (unsigned i=0;i<DESK_DAMAGE_MAX;i++) {
         dirty[i]=(struct desk_box){(int)i*6,5+(int)i%3,3,20};
@@ -186,7 +186,7 @@ static int accelerator(int display, const struct ciuki_accel_request *q)
 { (void)display; (void)q; return 0; }
 static void presentation(void)
 {
-    struct desktop d={.width=RW,.height=RH,.pixels=a,.ops={.present=upload}};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; d.pixels=a; d.ops.present=upload; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     struct desk_box full={0,0,RW,RH};
     for (unsigned caps=0;caps<4;caps++) for (int active=0;active<2;active++) {
         background(731); a[17]^=1;
@@ -214,7 +214,7 @@ static int timing_present(int display, int output, const struct ciuki_rect *r)
 static void pacing_latency(void)
 {
     struct desk_ops ops={.present=timing_present};
-    struct desktop d; desk_init(&d,&ops,64,48);
+    static struct desktop d; memset(&d,0,sizeof(d)); desk_init(&d,&ops,64,48); /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     d.pixels=calloc(64*48,4); assert(d.pixels); d.time_ns=clock_read;
     clock_ns=1000000000ull; d.now_ns=clock_ns;
     present_cost=5000000; timing_failure=0;
@@ -286,11 +286,47 @@ static void opaque_client_updates(void)
     d->pixels=b;desk_composite(d,all);assert(!memcmp(a,b,sizeof(a)));
     desk_render_release(d);free(d);
 }
+/* Recovery must not turn a present-only painter into a surface backend.
+ * Exercise both entry points, their shared once-per-refusal record, and a
+ * successful frame ending the refusal period. */
+static int unexpected_create(uint32_t w, uint32_t h, uint32_t format)
+{ (void)w; (void)h; (void)format; assert(!"recovery without info"); return -1; }
+static void recovery_without_info(void)
+{
+    static struct desktop d;
+    const struct desk_ops ops={.present=timing_present};
+    for (int watchdog_first=0;watchdog_first<2;watchdog_first++) {
+        desk_init(&d,&ops,64,48);
+        d.pixels=a; d.output_create=unexpected_create;
+        d.failing_since_ns=1; d.frame_error=EIO;
+        d.refused_frames=DESK_REFUSED_FRAMES;
+        d.frame_valid=d.scanout_valid=1;
+        uint64_t now=DESK_DISPLAY_WATCHDOG_NS+1;
+        char line[256];
+        int r=watchdog_first ? desk_display_watchdog(&d,now,line,sizeof(line)) :
+            desk_present_recover(&d,EIO,now,line,sizeof(line));
+        assert(!r && strstr(line,"action=unavailable") && d.recover_logged);
+        assert(strstr(line,watchdog_first ? "display-watchdog" : "present-recover"));
+        for (int k=0;k<3;k++) {
+            now+=DESK_DISPLAY_WATCHDOG_NS;
+            assert(!desk_present_recover(&d,EIO,now,line,sizeof(line)) && !line[0]);
+            assert(!desk_display_watchdog(&d,now,line,sizeof(line)) && !line[0]);
+        }
+        assert(d.output==-1 && d.pixels==a && d.frame_valid && d.scanout_valid);
+        assert(d.refused_frames==DESK_REFUSED_FRAMES && !d.restore_cpu_frame);
+        assert(!d.output_recreated && !d.recover_failures && !d.watchdog_runs);
+        frame_outcome(&d,0,0);
+        assert(!d.recover_logged && !d.failing_since_ns);
+        now+=DESK_DISPLAY_WATCHDOG_NS;
+        assert(!desk_present_recover(&d,EIO,now,line,sizeof(line)) && strstr(line,"action=unavailable"));
+    }
+}
 int main(void)
 {
+    recovery_without_info();
     opaque_client_updates();
     frames(); shadows(); text(); visibility(); dirty_rows(); presentation(); pacing_latency();
-    struct desktop d={.width=RW,.height=RH};
+    static struct desktop d; memset(&d,0,sizeof(d)); d.width=RW; d.height=RH; /* static: 48 client slots make struct desktop ~2 MiB (fx-bc-w32q) */
     background(37);
     struct desk_paint p={a,RW,RH,0,0,RW,RH}, q=p; q.pixels=b;
     struct desk_box f={0,0,150,120};

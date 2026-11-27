@@ -2532,7 +2532,7 @@
               },
               "error": {
                 "encoding": "signed",
-                "eq": -5
+                "eq": 0
               },
               "fsync": {
                 "encoding": "signed",
@@ -3648,7 +3648,7 @@
               },
               "error": {
                 "encoding": "signed",
-                "eq": -5
+                "eq": 0
               },
               "fsync": {
                 "encoding": "signed",
@@ -4764,7 +4764,7 @@
               },
               "error": {
                 "encoding": "signed",
-                "eq": -5
+                "eq": 0
               },
               "fsync": {
                 "encoding": "signed",

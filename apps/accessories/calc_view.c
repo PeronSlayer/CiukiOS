@@ -6,6 +6,7 @@
  * Scientific size (protocol v2 has no client-requested resize), so the
  * standard keys are stretched to the window. */
 #include "calc.h"
+#include "l10n.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -39,15 +40,15 @@ static struct du_rect display_box = {8, 26, 424, 24}, memory_box = {8, 58, 36, 2
 #define SKEY(label, action, arg, col, row) {label, action, arg, SCOL(col), SROW(row), 38}
 static const struct calc_key sci_keys[] = {
     {"Backspace", A_BACK, 0, 232, 108, 64}, {"CE", A_CE, 0, 300, 108, 64}, {"C", A_C, 0, 368, 108, 64},
-    SKEY("Sta", A_STA, 0, 0, 0), SKEY("Ave", A_AVE, 0, 0, 1), SKEY("Sum", A_SUM, 0, 0, 2), SKEY("s", A_DEV, 0, 0, 3), SKEY("Dat", A_DAT, 0, 0, 4),
+    SKEY(N_("Sta"), A_STA, 0, 0, 0), SKEY(N_("Ave"), A_AVE, 0, 0, 1), SKEY(N_("Sum"), A_SUM, 0, 0, 2), SKEY("s", A_DEV, 0, 0, 3), SKEY(N_("Dat"), A_DAT, 0, 0, 4),
     SKEY("F", A_DIGIT, 15, 0, 5),
-    SKEY("F-E", A_FE, 0, 1, 0), SKEY("(", A_OPEN, 0, 1, 1), SKEY(")", A_CLOSE, 0, 1, 2), SKEY("Exp", A_EXP, 0, 1, 3), SKEY("dms", A_DMS, 0, 1, 4),
+    SKEY("F-E", A_FE, 0, 1, 0), SKEY("(", A_OPEN, 0, 1, 1), SKEY(")", A_CLOSE, 0, 1, 2), SKEY(N_("Exp"), A_EXP, 0, 1, 3), SKEY("dms", A_DMS, 0, 1, 4),
     SKEY("sin", A_SIN, 0, 2, 0), SKEY("cos", A_COS, 0, 2, 1), SKEY("tan", A_TAN, 0, 2, 2), SKEY("log", A_LOG, 0, 2, 3), SKEY("ln", A_LN, 0, 2, 4),
     SKEY("x^2", A_SQUARE, 0, 3, 0), SKEY("x^3", A_CUBE, 0, 3, 1), SKEY("x^y", A_BIN, CALC_POW, 3, 2), SKEY("n!", A_FACT, 0, 3, 3), SKEY("1/x", A_RECIP, 0, 3, 4),
-    SKEY("Mod", A_BIN, CALC_MOD, 4, 0), SKEY("And", A_BIN, CALC_AND, 4, 1), SKEY("Or", A_BIN, CALC_OR, 4, 2), SKEY("Xor", A_BIN, CALC_XOR, 4, 3), SKEY("Lsh", A_BIN, CALC_LSH, 4, 4),
+    SKEY(N_("Mod"), A_BIN, CALC_MOD, 4, 0), SKEY(N_("And"), A_BIN, CALC_AND, 4, 1), SKEY(N_("Or"), A_BIN, CALC_OR, 4, 2), SKEY(N_("Xor"), A_BIN, CALC_XOR, 4, 3), SKEY(N_("Lsh"), A_BIN, CALC_LSH, 4, 4),
     SKEY("MC", A_MC, 0, 5, 0), SKEY("MR", A_MR, 0, 5, 1), SKEY("MS", A_MS, 0, 5, 2), SKEY("M+", A_MPLUS, 0, 5, 3), SKEY("pi", A_PI, 0, 5, 4),
-    SKEY("7", A_DIGIT, 7, 6, 0), SKEY("4", A_DIGIT, 4, 6, 1), SKEY("1", A_DIGIT, 1, 6, 2), SKEY("0", A_DIGIT, 0, 6, 3), SKEY("Not", A_NOT, 0, 6, 4),
-    SKEY("8", A_DIGIT, 8, 7, 0), SKEY("5", A_DIGIT, 5, 7, 1), SKEY("2", A_DIGIT, 2, 7, 2), SKEY("+/-", A_SIGN, 0, 7, 3), SKEY("Int", A_INT, 0, 7, 4),
+    SKEY("7", A_DIGIT, 7, 6, 0), SKEY("4", A_DIGIT, 4, 6, 1), SKEY("1", A_DIGIT, 1, 6, 2), SKEY("0", A_DIGIT, 0, 6, 3), SKEY(N_("Not"), A_NOT, 0, 6, 4),
+    SKEY("8", A_DIGIT, 8, 7, 0), SKEY("5", A_DIGIT, 5, 7, 1), SKEY("2", A_DIGIT, 2, 7, 2), SKEY("+/-", A_SIGN, 0, 7, 3), SKEY(N_("Int"), A_INT, 0, 7, 4),
     SKEY("9", A_DIGIT, 9, 8, 0), SKEY("6", A_DIGIT, 6, 8, 1), SKEY("3", A_DIGIT, 3, 8, 2), SKEY(".", A_POINT, 0, 8, 3),
     SKEY("/", A_OP, CALC_DIV, 9, 0), SKEY("*", A_OP, CALC_MUL, 9, 1), SKEY("-", A_OP, CALC_SUB, 9, 2), SKEY("+", A_OP, CALC_ADD, 9, 3), SKEY("=", A_EQUALS, 0, 9, 4),
 };
@@ -148,12 +149,18 @@ void calc_paint(struct du_ui *u, void *user)
 }
 
 static const struct du_menu_item edit_template[] = {
-    {"&Copy", CALC_M_COPY, 0x2e, DU_CTRL, 0}, {"&Paste", CALC_M_PASTE, 0x2f, DU_CTRL, 0} };
+    {NC_("menu:calc-edit", "&Copy"), CALC_M_COPY, 0x2e, DU_CTRL, 0}, {NC_("menu:calc-edit", "&Paste"), CALC_M_PASTE, 0x2f, DU_CTRL, 0} };
 static const struct du_menu_item view_template[] = {
-    {"&Standard", CALC_M_STANDARD, 0, 0, DU_ITEM_RADIO | DU_ITEM_CHECKED}, {"S&cientific", CALC_M_SCIENTIFIC, 0, 0, DU_ITEM_RADIO},
-    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {"&Digit grouping", CALC_M_GROUPING, 0, 0, 0} };
+    {NC_("menu:calc-view", "&Standard"), CALC_M_STANDARD, 0, 0, DU_ITEM_RADIO | DU_ITEM_CHECKED}, {NC_("menu:calc-view", "S&cientific"), CALC_M_SCIENTIFIC, 0, 0, DU_ITEM_RADIO},
+    {"", 0, 0, 0, DU_ITEM_SEPARATOR}, {NC_("menu:calc-view", "&Digit grouping"), CALC_M_GROUPING, 0, 0, 0} };
 static const struct du_menu_item help_template[] = {
-    {"&Help Topics", CALC_M_HELP, DU_KEY_F1, 0, 0}, {"&About Calculator", CALC_M_ABOUT, 0, 0, 0} };
+    {NC_("menu:calc-help", "&Help Topics"), CALC_M_HELP, DU_KEY_F1, 0, 0}, {NC_("menu:calc-help", "&About Calculator"), CALC_M_ABOUT, 0, 0, 0} };
+
+/* Translates the labels of a menu copy in place (catalog strings live for the whole process). */
+static void translate_items(struct du_menu_item *items, unsigned count, const char *context)
+{
+    for (unsigned i = 0; i < count; i++) if (items[i].label && items[i].label[0]) items[i].label = C_(context, items[i].label);
+}
 
 static int scaled_x(int x) { return x * CALC_W / CALC_STD_W; }
 static int scaled_y(int y) { return y * CALC_H / CALC_STD_H; }
@@ -181,7 +188,7 @@ static void sync(struct calc_app *a)
         if (slot >= 0 && slot < 6) {                   /* column 0: statistics or A-F */
             if (c->base == 16) { char l[2] = {(char)('A' + slot), 0}; du_set_text(k, l); }
             else {
-                du_set_text(k, key->label);
+                du_set_text(k, _(key->label));
                 if (slot == 5) k->hidden = 1;
                 else k->disabled = c->base != 10;
             }
@@ -208,19 +215,23 @@ static void build(struct calc_app *a)
         memory_box = (struct du_rect){8, scaled_y(58), 36, scaled_y(26)};
         for (unsigned i = 0; i < KEY_COUNT; i++)
             du_add(u, DU_BUTTON, CALC_B_FIRST + (int)i,
-                   (struct du_rect){scaled_x(keys[i].x), scaled_y(keys[i].y), scaled_x(keys[i].w), scaled_y(i < 3 ? 26 : 28)}, keys[i].label);
+                   (struct du_rect){scaled_x(keys[i].x), scaled_y(keys[i].y), scaled_x(keys[i].w), scaled_y(i < 3 ? 26 : 28)}, _(keys[i].label));
     } else {
         memory_box = (struct du_rect){8, 58, 36, 22};
         paren_box = (struct du_rect){48, 58, 52, 22};
-        static const char *const base_names[] = {"Hex", "Dec", "Oct", "Bin"};
-        for (int i = 0; i < 4; i++) { struct du_widget *w = du_add(u, DU_RADIO, CALC_R_HEX + i, (struct du_rect){112 + 56 * i, 58, 52, 18}, base_names[i]); if (w) w->total = 1; }
-        static const char *const angle_names[] = {"Degrees", "Radians", "Grads"};
+        static const char *const base_names[] = {N_("Hex"), N_("Dec"), N_("Oct"), N_("Bin")};
+        for (int i = 0; i < 4; i++) { struct du_widget *w = du_add(u, DU_RADIO, CALC_R_HEX + i, (struct du_rect){112 + 56 * i, 58, 52, 18}, _(base_names[i])); if (w) w->total = 1; }
+        static const char *const angle_names[] = {N_("Degrees"), N_("Radians"), N_("Grads")};
         static const int angle_x[] = {112, 192, 272};
-        for (int i = 0; i < 3; i++) { struct du_widget *w = du_add(u, DU_RADIO, CALC_R_DEG + i, (struct du_rect){angle_x[i], 82, i == 2 ? 60 : 76, 18}, angle_names[i]); if (w) w->total = 2; }
-        du_add(u, DU_CHECKBOX, CALC_C_INV, (struct du_rect){8, 82, 48, 18}, "Inv");
-        du_add(u, DU_CHECKBOX, CALC_C_HYP, (struct du_rect){58, 82, 48, 18}, "Hyp");
+        for (int i = 0; i < 3; i++) {
+            int width = i == 2 ? 60 : 76, need = du_text_width(_(angle_names[i])) + 24;   /* Italian labels are longer */
+            if (need > width) width = need;
+            struct du_widget *w = du_add(u, DU_RADIO, CALC_R_DEG + i, (struct du_rect){angle_x[i], 82, width, 18}, _(angle_names[i])); if (w) w->total = 2;
+        }
+        du_add(u, DU_CHECKBOX, CALC_C_INV, (struct du_rect){8, 82, 48, 18}, _("Inv"));
+        du_add(u, DU_CHECKBOX, CALC_C_HYP, (struct du_rect){58, 82, 48, 18}, _("Hyp"));
         for (unsigned i = 0; i < SCI_KEY_COUNT; i++)
-            du_add(u, DU_BUTTON, CALC_B_FIRST + (int)i, (struct du_rect){sci_keys[i].x, sci_keys[i].y, sci_keys[i].w, i < 3 ? 26 : 26}, sci_keys[i].label);
+            du_add(u, DU_BUTTON, CALC_B_FIRST + (int)i, (struct du_rect){sci_keys[i].x, sci_keys[i].y, sci_keys[i].w, i < 3 ? 26 : 26}, _(sci_keys[i].label));
     }
     sync(a);
     u->dirty = 1;
@@ -241,9 +252,12 @@ void calc_attach(struct calc_app *a, struct du_ui *u)
     memcpy(a->edit_items, edit_template, sizeof(edit_template));
     memcpy(a->view_items, view_template, sizeof(view_template));
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Edit", a->edit_items, 2};
-    a->menus[1] = (struct du_menu){"&View", a->view_items, 4};
-    a->menus[2] = (struct du_menu){"&Help", a->help_items, 2};
+    translate_items(a->edit_items, 2, "menu:calc-edit");
+    translate_items(a->view_items, 4, "menu:calc-view");
+    translate_items(a->help_items, 2, "menu:calc-help");
+    a->menus[0] = (struct du_menu){C_("menu:calc-bar", "&Edit"), a->edit_items, 2};
+    a->menus[1] = (struct du_menu){C_("menu:calc-bar", "&View"), a->view_items, 4};
+    a->menus[2] = (struct du_menu){C_("menu:calc-bar", "&Help"), a->help_items, 2};
     u->menus = a->menus; u->menu_count = 3;
     build(a);   /* u->focus = -1: keys go to the calculator, not to a focused button */
 }
@@ -279,14 +293,14 @@ static void stat_changed(struct du_ui *u, const struct du_event *e, void *ctx)
 void calc_statistics_box(struct calc_app *a)
 {
     struct du_ui *u = a->ui;
-    du_property_sheet(u, CALC_D_STAT, "Statistics Box", 320, 230, NULL, 0);
+    du_property_sheet(u, CALC_D_STAT, _("Statistics Box"), 320, 230, NULL, 0);
     u->dialog.changed = stat_changed; u->dialog.sheet_ctx = a;
     du_set_text(&u->dialog.items[0], "&RET");
     u->dialog.items[1].hidden = u->dialog.items[2].hidden = 1;
     du_property_control(u, 4, DU_LISTVIEW, CALC_STAT_LIST, (struct du_rect){8, 8, 224, 160}, "");
     du_property_control(u, 5, DU_BUTTON, CALC_STAT_LOAD, (struct du_rect){240, 8, 64, 26}, "&LOAD");
     du_property_control(u, 6, DU_BUTTON, CALC_STAT_CD, (struct du_rect){240, 42, 64, 26}, "&CD");
-    du_property_control(u, 7, DU_BUTTON, CALC_STAT_CAD, (struct du_rect){240, 76, 64, 26}, "C&AD");
+    du_property_control(u, 7, DU_BUTTON, CALC_STAT_CAD, (struct du_rect){240, 76, 64, 26}, C_("dialog:calc-stat", "C&AD"));
     du_property_control(u, 8, DU_LABEL, CALC_D_STAT + 8, (struct du_rect){240, 114, 72, 20}, "");
     u->dialog.items[3].hidden=1;
     u->dialog.items[4].view = DU_LIST;
@@ -303,7 +317,7 @@ void calc_event(struct du_ui *u, const struct du_event *e, void *user)
     case DU_EV_ACTIVATE:
         if (e->id >= CALC_B_FIRST && e->id < CALC_B_FIRST + (int)table_count(a)) {
             int slot = a->calc.scientific ? e->id - CALC_B_FIRST - SCI_SLOT0 : -1;
-            if (a->calc.scientific && a->calc.base == 10 && e->id == calc_sci_button_id("Sta")) calc_statistics_box(a);
+            if (a->calc.scientific && a->calc.base == 10 && e->id == calc_sci_button_id("Sta")  /* l10n-ignore */) calc_statistics_box(a);
             else run(&a->calc, &table(a)[e->id - CALC_B_FIRST], slot >= 0 && slot < 6 ? slot : -1);
             sync(a); u->focus = -1; du_invalidate(u, (struct du_rect){0, 58, CALC_W, 100});
         }
@@ -320,20 +334,27 @@ void calc_event(struct du_ui *u, const struct du_event *e, void *user)
             a->view_items[1].flags = a->digit_grouping ? DU_ITEM_CHECKED : 0;
         } else if (e->id == CALC_M_HELP) {
             /* G15: the Calculator topic in CiukiOS Help; the box when Help cannot start. */
-            if (du_help(u, NULL)) du_message(u, 1, "Calculator Help",
-                       "Type numbers and operators on the keyboard or click the keys.\n"
+            if (du_help(u, NULL)) du_message(u, 1, _("Calculator Help"),
+                       _("Type numbers and operators on the keyboard or click the keys.\n"
                        "Enter or = : result     Esc : C     Del : CE     Backspace\n"
                        "@ : square root     r : 1/x     % : percent     F9 : +/-\n"
-                       "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
-        } else if (e->id == CALC_M_ABOUT)
-            du_message(u, 2, "About Calculator", "CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.\n"
-                       "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\n"
-                       "Scientific: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\n"
-                       "p pi  x Exp  m dms  ; Int  i Inv  h Hyp  v F-E  ( )  % Mod  & And  | Or  ^ Xor  < Lsh  ~ Not\n"
-                       "F2 Degrees  F3 Radians  F4 Grads  F5 Hex  F6 Dec  F7 Oct  F8 Bin\n"
-                       "Ctrl+A Ave  Ctrl+S Statistics Box  Ctrl+T s  Ctrl+D Dat", DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+                       "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+"), DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        } else if (e->id == CALC_M_ABOUT) {
+            /* The desktop About window; the box below when it cannot open. */
+            if (du_about(u, _("Calculator"), _("Standard and Scientific views, double precision.\nCode: MIT."))) {
+                /* The key legend with '%' and '&' is passed as an argument: a lone '&' would read as an accelerator. */
+                char about[768];
+                snprintf(about, sizeof(about), _("CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.\n"
+                           "Ctrl+L MC   Ctrl+R MR   Ctrl+M MS   Ctrl+P M+\n"
+                           "Scientific: s sin  o cos  t tan  l log  n ln  q x^2  # x^3  y x^y  ! n!\n"
+                           "p pi  x Exp  m dms  ; Int  i Inv  h Hyp  v F-E  ( )  %s\n"
+                           "F2 Degrees  F3 Radians  F4 Grads  F5 Hex  F6 Dec  F7 Oct  F8 Bin\n"
+                           "Ctrl+A Ave  Ctrl+S Statistics Box  Ctrl+T s  Ctrl+D Dat"), "% Mod  & And  | Or  ^ Xor  < Lsh  ~ Not");  /* l10n-ignore */
+                du_message(u, 2, _("About Calculator"), about, DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+            }
+        }
         else if (e->id == CALC_M_ABOUT)
-            du_message(u, 2, "About Calculator", "CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT.",
+            du_message(u, 2, _("About Calculator"), _("CiukiOS Calculator - Classic computing, one woof at a time.\nStandard and Scientific views, double precision.\nCode: MIT."),
                        DU_DLG_ICON_INFO, NULL, 0, 0, 0);
         break;
     case DU_EV_CHANGE:

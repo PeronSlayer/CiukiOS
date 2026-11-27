@@ -5,6 +5,7 @@
 #include "../../../../apps/w32srv/shell.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,12 +90,36 @@ static int fs_write(void *o,const char *p,const void *b,size_t n){struct fixture
     int e=mapped(s,p,q);return e?e:s->native.write(0,q,b,n);}
 static int fs_list(void *o,const char *p,int (*cb)(void *,const char *,int),void *ctx){struct fixture_service *s=o;char q[2048];int e=mapped(s,p,q);return e?e:s->native.list(0,q,cb,ctx);}
 static void fs_log(void *o,const char *p){(void)o;fprintf(stderr,"%s\n",p);}
+/* fx-xf5 round 3: the files a W32R_HIVE request hands (host_services.py
+ * kind 8): duplicates of the session's host descriptors, which the service
+ * takes while it serves that request (wr_handed.take, as the broker takes
+ * them from the kernel link); those it does not take are closed after it. */
+static struct { uint32_t pid; int fd[2]; } handed_files;
+static int fixture_take(void *o,uint32_t pid,unsigned slot,uint32_t *access){
+    (void)o;
+    if(slot>=2||!pid||pid!=handed_files.pid||handed_files.fd[slot]<0)return -ENOENT;
+    int fd=handed_files.fd[slot],flags=fcntl(fd,F_GETFL);handed_files.fd[slot]=-1;
+    if(flags<0){close(fd);return -EBADF;}
+    *access=(uint32_t)(flags&O_ACCMODE);return fd;
+}
+uint32_t installer_service_hive(void *ctx,uint32_t pid,int file,int log,const void *in,uint32_t n,void *out,uint32_t cap,uint32_t *used){
+    struct fixture_service *s=ctx;const int given[2]={file,log};uint32_t e=0;
+    handed_files.pid=pid;
+    for(unsigned i=0;i<2;i++){handed_files.fd[i]=given[i]>=0?fcntl(given[i],F_DUPFD_CLOEXEC,0):-1;if(given[i]>=0&&handed_files.fd[i]<0)e=4;}
+    size_t bytes=0;
+    if(!e)e=wr_dispatch(&s->registry,pid,in,n,out,cap,&bytes);
+    *used=(uint32_t)bytes;
+    for(unsigned i=0;i<2;i++)if(handed_files.fd[i]>=0)close(handed_files.fd[i]);
+    handed_files.fd[0]=handed_files.fd[1]=-1;handed_files.pid=0;
+    return e;
+}
 void *installer_service_create(const char *root){
     struct fixture_service *s=calloc(1,sizeof(*s));if(!s)return 0;
     if(strlen(root)>=sizeof(s->root)){free(s);return 0;}strcpy(s->root,root);
     snprintf(s->hives,sizeof(s->hives),"%s/hives",root);
     struct wr_io io;wr_posix_io(&io,s->hives);
     if(!wr_init(&s->registry,&io,0)){free(s);return 0;}
+    s->registry.handed.take=fixture_take;   /* fx-xf5 round 3 */
     ws_posix_fs(&s->native);
     s->mapped=(struct ws_fs){s,fs_stat,fs_mkdir,fs_rmdir,fs_unlink,fs_rename,fs_read,fs_write,fs_list,fs_log};
     struct ws_config config={"/WINDOWS/Start Menu/Programs","/WINDOWS"};
@@ -129,6 +154,13 @@ int installer_service_restart_tick(void *ctx){return ws_restart_tick(((struct fi
 uint32_t installer_service_restart_next(void *ctx,char *command,uint32_t cap){uint32_t type,handed;return ws_restart_next(((struct fixture_service *)ctx)->shell,command,cap,&type,&handed);}
 uint32_t installer_service_restart_end(void *ctx){return ws_restart_end(((struct fixture_service *)ctx)->shell);}
 void installer_service_fault(void *ctx,unsigned fault){((struct fixture_service *)ctx)->fault=fault;}
+/* fx-scinst: a logged-on profile session, selected as the desktop selects it at
+ * logon (apps/w32srv/storage.c select_profile): the profile hive, its Explorer
+ * folder values for the root's layout (a native /CiukiOS/Users root publishes
+ * "User Shell Folders" as REG_EXPAND_SZ on %USERPROFILE%). The hive files go
+ * below the fixture's hive directory (posix_io.c path). */
+uint32_t installer_service_profile(void *ctx,const char *name,const char *root){
+    return wr_select_profile(&((struct fixture_service *)ctx)->registry,name,root);}
 /* Complete logical store, independent of the selected Uninstall observer.
  * Counted records avoid escaping ambiguities; the Python side sorts them. */
 unsigned installer_service_snapshot(void *ctx,uint8_t *out,unsigned cap){
@@ -208,8 +240,11 @@ static void rec_emit(const char *probe,const char *event,const char *format,...)
 #define CIUKI_INSTALLER_OBSERVER_ONLY
 #include "../../../../src/kernel/probes/installer_probe.inc"
 void installer_service_probe_reset(void){memset(&installer_result,0,sizeof(installer_result));}
+/* fx-bootmap made the probe's table a pointer (the kernel allocates it with vfs_table_open); the bridge's
+ * table is static (fx-xprocwin round 4: integration of wt/beta-img53L). */
+static struct vfs_table installer_bridge_files;
 int installer_service_probe_checkpoint(void *ctx,unsigned stage,unsigned code,char *out,unsigned cap){
-    installer_files.service=ctx;probe_output=out;probe_cap=cap;probe_used=0;if(cap)out[0]=0;
+    installer_files=&installer_bridge_files;installer_files->service=ctx;probe_output=out;probe_cap=cap;probe_used=0;if(cap)out[0]=0;
     unsigned errors=installer_service_observe(ctx,stage);
     return installer_report_stage(stage,code,errors) && probe_used<probe_cap;
 }

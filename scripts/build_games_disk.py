@@ -638,10 +638,21 @@ def duke3d_files():
     """Original release has no CFG; CONFIG.C/SNDCARDS.H define this format.
     VGA 320x200, SB16 PCM and SoundBlaster OPL music (device 0), keyboard
     and mouse. DUKESB selects IRQ 5 in the VM's existing CT1745 mixer;
-    changing BLASTER alone would leave the virtual card on IRQ 7."""
+    changing BLASTER alone would leave the virtual card on IRQ 7.
+
+    fx-duke-t23: ScreenMode 2 (Screen Buffered: mode 13h, the frame drawn in
+    RAM and copied to A0000h whole), not 0 (Chained). Build's chain mode
+    rotates four 16128-byte pages with one CRTC 0Ch write per frame and
+    waits for retrace only with two pages (Ken Silverman's ENGINE.C of
+    1995-05-08, nextpage() case 0: limitrate() only when chainnumpages ==
+    2). Above twice the refresh rate (120-140 frames a second) it renders
+    into the page still on screen, and a Pentium III draws 200-290 (T23 boot
+    48, 3D4h exits 1000-1436 per 5 s): the weapon sprite, drawn last, shows
+    the scene through it. Screen Buffered never draws into displayed
+    memory. docs/validation/fx-duke-t23.md."""
     text = """;CiukiOS Duke Nukem 3D shareware defaults
 [Screen Setup]
-ScreenMode = 0
+ScreenMode = 2
 ScreenWidth = 320
 ScreenHeight = 200
 ScreenSize = 8

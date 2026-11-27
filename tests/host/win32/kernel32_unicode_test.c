@@ -91,18 +91,16 @@ HANDLE W32API CreateMutexA(SECURITY_ATTRIBUTES *sa, BOOL o, const char *n) {
   snprintf(last_name, sizeof(last_name), "%s", n ? n : "(null)");
   return (HANDLE)(uintptr_t)0x48;
 }
+/* fx-installers: Windows 98 answers only the short ANSI record. */
+static unsigned version_ex_refusals;
 BOOL W32API GetVersionExA(OSVERSIONINFOA *v) {
-  if (v->size != sizeof(OSVERSIONINFOA) &&
-      v->size != sizeof(OSVERSIONINFOEXA)) {
+  if (v->size != sizeof(OSVERSIONINFOA)) {
+    version_ex_refusals += v->size == sizeof(OSVERSIONINFOEXA);
     SetLastError(87);
     return 0;
   }
   v->major = 4, v->minor = 10, v->build = 0x040a08ae, v->platform = 1;
   strcpy(v->csd, " A");
-  if (v->size == sizeof(OSVERSIONINFOEXA)) {
-    OSVERSIONINFOEXA *x = (OSVERSIONINFOEXA *)v;
-    x->service_major = 0, x->service_minor = 0, x->suite = 0, x->product = 1;
-  }
   return 1;
 }
 DWORD W32API GetEnvironmentVariableA(const char *n, char *out, DWORD cap) {
@@ -253,7 +251,8 @@ static void files_modules_objects(void) {
   memset(&x, 0xa5, sizeof(x));
   x.base.size = sizeof(x);
   CHECK(GetVersionExW(&x.base) && x.product == 1 && !x.suite &&
-        x.base.platform == 1);
+        !x.service_major && !x.service_minor && x.base.platform == 1 &&
+        x.base.build == 0x040a08ae && version_ex_refusals == 1);
   v.size = sizeof(OSVERSIONINFOA);
   CHECK(!GetVersionExW(&v) && last_error == 87);
   /* Environment: length, required size, missing variable. */
@@ -291,9 +290,12 @@ static void files_modules_objects(void) {
   calls = 0;
   CHECK(!CreateProcessW(0, cmd, 0, 0, 0, 0x400, (void *)bad_env, 0, &s, 0) &&
         last_error == 1113 && !calls);
-  s.size = 4;
-  CHECK(!CreateProcessW(0, cmd, 0, 0, 0, 0, 0, 0, &s, 0) && last_error == 87 &&
-        !calls);
+  /* fx-inst-msi: cb is not validated (Windows; Wine's MSI passes 0). */
+  s.size = 0;
+  calls = 0;
+  CHECK(CreateProcessW(0, cmd, 0, 0, 0, 0, 0, 0, &s, 0) && calls == 1 &&
+        last_startup.size == sizeof(struct startup_a));
+  CHECK(!CreateProcessW(0, cmd, 0, 0, 0, 0, 0, 0, 0, 0) && last_error == 87);
   puts("PASS kernel32 unicode files modules objects version environment command line process");
 }
 
@@ -316,6 +318,35 @@ static void locale_types(void) {
   CHECK((types[0] & 0x102) == 0x102 && (types[1] & 0x101) == 0x101 &&
         (types[2] & 4) && (types[3] & 8));
   puts("PASS kernel32 unicode locale info string types");
+}
+static void version_languages(void) {
+  static const struct { DWORD id; const char *name; } cases[] = {
+    {0x0409,"English (United States)"}, {0x0410,"Italian (Italy)"},
+    {0x007f,"Invariant Language (Invariant Country)"},
+    {0,"Language Neutral"}, {0xffff,"Language Neutral"},
+    {0x12340409,"Language Neutral"}, {0x0400,"Language Neutral"},
+    {0x0800,"Language Neutral"}, {0x0411,"Language Neutral"}
+  };
+  for (unsigned i=0;i<sizeof(cases)/sizeof(*cases);i++) {
+    DWORD length=(DWORD)strlen(cases[i].name);
+    for (DWORD cap=0;cap<=length+2;cap++) {
+      char a[64]; WCHAR w[64];
+      memset(a,0x55,sizeof(a)); for (unsigned j=0;j<64;j++) w[j]=0x5555;
+      last_error=0xdeadbeef;
+      DWORD copied=length<cap ? length:cap;
+      CHECK(VerLanguageNameA(cases[i].id,a,cap)==copied);
+      CHECK(VerLanguageNameW(cases[i].id,w,cap)==copied);
+      CHECK(last_error==0xdeadbeef);
+      for (DWORD j=0;j<copied;j++) CHECK(a[j]==cases[i].name[j] && w[j]==(WCHAR)cases[i].name[j]);
+      DWORD end=copied;
+      if (copied<cap) { CHECK(!a[copied] && !w[copied]); end++; }
+      CHECK(a[end]==0x55 && w[end]==0x5555);
+    }
+  }
+  CHECK(!VerLanguageNameA(0x409,NULL,0) && !VerLanguageNameW(0x409,NULL,0));
+  CHECK(!VerLanguageNameA(0x409,NULL,4) && last_error==87);
+  CHECK(!VerLanguageNameW(0x409,NULL,4) && last_error==87);
+  puts("PASS kernel32 version language A/W exact IDs unknown fallback zero/exact/short buffers and guards");
 }
 
 static int cmp(DWORD flags, const char *a, const char *b) {
@@ -420,9 +451,57 @@ static void mapping(void) {
   puts("PASS kernel32 unicode LCMapString case byte reversal sort keys");
 }
 
+/* fx-inst-engines: the Microsoft C runtime's case tables, built at start-up by the CRT's own sequence (VC 5/6
+ * mbctype.c setSBUpLow over __crtGetStringTypeA/__crtLCMapStringA with Unicode support), with the arguments the H1
+ * trace of Setup Factory 5's irsetup.exe measured: MultiByteToWideChar(1252, MB_PRECOMPOSED) of all 256 bytes,
+ * GetStringTypeW(CT_CTYPE1), LCMapStringW upper/lower with locale 0, WideCharToMultiByte(1252, WC_COMPOSITECHECK |
+ * WC_SEPCHARS = 0x220) back. That call was refused (ERROR_INVALID_FLAGS); the CRT then kept an uninitialised upper-case
+ * vector and MakeUpper cut the engine's variable names after their first lower-case letter. */
+static void crt_case_tables(void) {
+  unsigned char bytes[256], lower[256], upper[256];
+  WCHAR wide[256], mapped[256];
+  uint16_t types[256];
+  for (int i = 0; i < 256; i++) bytes[i] = (unsigned char)i;
+  bytes[0] = ' ';
+  CHECK(MultiByteToWideChar(1252, 1, (const char *)bytes, 256, 0, 0) == 256);
+  CHECK(MultiByteToWideChar(1252, 1, (const char *)bytes, 256, wide, 256) == 256);
+  CHECK(GetStringTypeW(1, wide, 256, types));
+  CHECK(LCMapStringW(0, 0x100, wide, 256, 0, 0) == 256);
+  CHECK(LCMapStringW(0, 0x100, wide, 256, mapped, 256) == 256);
+  CHECK(WideCharToMultiByte(1252, 0x220, mapped, 256, 0, 0, 0, 0) == 256);
+  CHECK(WideCharToMultiByte(1252, 0x220, mapped, 256, (char *)lower, 256, 0, 0) == 256);
+  CHECK(LCMapStringW(0, 0x200, wide, 256, mapped, 256) == 256);
+  CHECK(WideCharToMultiByte(1252, 0x220, mapped, 256, (char *)upper, 256, 0, 0) == 256);
+  for (int c = 1; c < 128; c++) {
+    int is_upper = c >= 'A' && c <= 'Z', is_lower = c >= 'a' && c <= 'z';
+    CHECK(!!(types[c] & 1) == is_upper);
+    CHECK(!!(types[c] & 2) == is_lower);
+    CHECK(lower[c] == (is_upper ? c + 32 : c));
+    CHECK(upper[c] == (is_lower ? c - 32 : c));
+  }
+  CHECK(upper[0xe9] == 0xc9 && lower[0xc9] == 0xe9);
+  /* Wine 10.0 wcstombs_sbcs_slow: WC_COMPOSITECHECK composes a base and a non-spacing character the page has; a
+   * composition the page lacks is the default character for both (WC_DEFAULTCHAR), the base alone (WC_DISCARDNS) or
+   * both converted separately (WC_SEPCHARS, the default). Other flags stay ERROR_INVALID_FLAGS. */
+  const WCHAR acute[] = {'e', 0x301, 'x'}, macron[] = {'a', 0x304, 'x'};
+  char out[8] = {0};
+  BOOL used = 0;
+  CHECK(WideCharToMultiByte(1252, 0x200, acute, 3, 0, 0, 0, 0) == 2);
+  CHECK(WideCharToMultiByte(1252, 0x200, acute, 3, out, 8, 0, &used) == 2 && (uint8_t)out[0] == 0xe9 && out[1] == 'x' && !used);
+  CHECK(WideCharToMultiByte(1252, 0, acute, 3, out, 8, 0, &used) == 3 && out[0] == 'e' && out[1] == '?' && used);
+  CHECK(WideCharToMultiByte(1252, 0x240, macron, 3, out, 8, "#", &used) == 2 && out[0] == '#' && out[1] == 'x' && used);
+  CHECK(WideCharToMultiByte(1252, 0x210, macron, 3, out, 8, 0, &used) == 2 && out[0] == 'a' && out[1] == 'x' && !used);
+  CHECK(WideCharToMultiByte(1252, 0x220, macron, 3, out, 8, 0, &used) == 3 && out[0] == 'a' && out[1] == '?' && used);
+  SetLastError(0);
+  CHECK(!WideCharToMultiByte(1252, 0x200, acute, 3, out, 1, 0, 0) && GetLastError() == 122 && (uint8_t)out[0] == 0xe9);
+  CHECK(!WideCharToMultiByte(1252, 0x1, acute, 3, out, 8, 0, 0) && GetLastError() == 1004);
+  CHECK(WideCharToMultiByte(437, 0x200, acute, 3, out, 8, 0, 0) == 2 && (uint8_t)out[0] == 0x82);
+  puts("PASS kernel32 unicode CRT case tables and WC_COMPOSITECHECK");
+}
 int main(void) {
+  crt_case_tables();
   files_modules_objects();
-  locale_types();
+  locale_types(); version_languages();
   collation();
   mapping();
   printf("PASS kernel32 unicode checks=%u\n", checks);

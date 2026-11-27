@@ -11,6 +11,9 @@ import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 SANITIZER = "address,undefined"
 UPDATE = False
 
@@ -39,7 +42,7 @@ class GamePropertiesTests(unittest.TestCase):
         icons = module("game_icons", ROOT / "tests/host/desktop/icon_assets.py")
         ft = module("game_ft", ROOT / "sdk/freetype/build.py")
         library = ft.host()
-        sources = ["tests/host/desktop/game_properties_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
+        sources = ["tests/host/desktop/game_properties_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c",
                    *(f"apps/desktop/{n}.c" for n in ("settings", "sounds", "wallpaper", "image", "compositor", "theme")),
                    *(f"apps/libdeskui/{n}.c" for n in ("draw", "widgets", "list", "menu", "dialog", "controls", "commdlg", "textarea", "icons", "icon_map", "iconx", "fileicon"))]
@@ -52,19 +55,19 @@ class GamePropertiesTests(unittest.TestCase):
                             f'-DDOSBOX_SETTINGS_DIR="{work / "settings"}"',
                             "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "apps/libdeskui"),
                             "-I", str(ROOT / "src/kernel/include"), "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"),
-                            *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
+                            *CONTROL_INCLUDES, *ft.includes(), *(str(ROOT / s) for s in sources), str(library), "-pthread", "-lm", "-o", str(binary)], check=True)
             frames = work / "frames"
             frames.mkdir()
             result = subprocess.run([binary, frames], text=True, capture_output=True)
             print(result.stdout, end="", flush=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
             actual = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(frames.glob("*.xrgb"))}
             pins = ROOT / "tests/host/desktop/game-properties-goldens.json"
-            if UPDATE:
-                pins.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
             review = module("game_frame_review", ROOT / "tests/host/desktop/frame_review.py")
             for p in frames.glob("*.xrgb"):
                 review.capture(p.stem, p.read_bytes(), 560, 436)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            if UPDATE:
+                pins.write_text(json.dumps(actual, indent=2, sort_keys=True) + "\n")
             self.assertEqual(actual, json.loads(pins.read_text()))
 
 if __name__ == "__main__":

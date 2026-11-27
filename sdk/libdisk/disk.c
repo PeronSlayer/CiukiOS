@@ -24,6 +24,8 @@ static struct {
     int handle;
     unsigned disk;
     char letter;
+    const void *native_marker;
+    uint32_t native_bytes;
 } session;
 static uint8_t io_buffer[DISK_IO_SECTORS * DISK_SECTOR];
 static uint8_t check_buffer[DISK_IO_SECTORS * DISK_SECTOR];
@@ -61,7 +63,7 @@ const char *disk_refusal_text(enum disk_refusal r)
     case DISK_REFUSE_ABSENT: return "no ATA disk in this slot";
     case DISK_REFUSE_NOT_DISK0: return "only ATA disk 0 (primary master) in this Beta";
     case DISK_REFUSE_SECTOR_SIZE: return "sectors are not 512 bytes";
-    case DISK_REFUSE_TOO_SMALL: return "smaller than 1 GiB";
+    case DISK_REFUSE_TOO_SMALL: return "smaller than 1 GB";
     case DISK_REFUSE_GPT: return "GPT (non-MBR) partition scheme";
     case DISK_REFUSE_OVERLAY: return "disk overlay software installed";
     case DISK_REFUSE_UNREADABLE: return "sector 0 cannot be read";
@@ -202,6 +204,7 @@ int disk_probe(unsigned disk, struct disk_entry *e)
         struct disk_volume *o = &e->volume[e->volumes++];
         o->letter = (char)('A' + v->drive); o->fs = (uint8_t)v->fs; o->partition = v->partition;
         o->readonly = v->flags & CIUKI_DISK_VOLUME_READONLY;
+        o->unmounted = v->flags & CIUKI_DISK_VOLUME_UNMOUNTED;
         memcpy(o->label, v->label, sizeof(o->label)); o->label[11] = 0;
     }
     bool readable = false;
@@ -215,6 +218,7 @@ int disk_probe(unsigned disk, struct disk_entry *e)
         if (e->volume[i].fs == CIUKI_DISK_FS_NTFS) continue;
         char text[64];
         int n = b->read_file(b->ctx, e->volume[i].letter, "SYSTEM/SETUP.STATE", text, sizeof(text) - 1);
+        if (n == -ENOENT) n = b->read_file(b->ctx, e->volume[i].letter, "CiukiOS/System/SETUP.STATE", text, sizeof(text) - 1);
         if (n <= 0) continue;
         text[n] = 0;
         unsigned k = 0;
@@ -558,6 +562,15 @@ static int bad_reasons(uint32_t reasons, uint32_t bad, unsigned disk, const char
     return DISK_ECONSISTENCY;
 }
 
+int disk_setup_native(const void *marker, uint32_t bytes)
+{
+    if (!session.leased || session.published || !marker || bytes < 26 || bytes > sizeof(check_buffer))
+        return fail(DISK_EINTERNAL, EINVAL, session.disk, 0, 0, "native Setup marker");
+    session.native_marker = marker;
+    session.native_bytes = bytes;
+    return 0;
+}
+
 int disk_execute_p2(const struct disk_plan *p, const struct disk_callbacks *cb, char *letter)
 {
     clear_error();
@@ -585,7 +598,14 @@ int disk_execute_p2(const struct disk_plan *p, const struct disk_callbacks *cb, 
     r = b->mkdir(b->ctx, session.letter, "System");
     if (r && r != -EEXIST) return fail(DISK_EIO, r, p->disk, 0, 0, "mkdir SYSTEM");
     static const char state[] = "phase=format\n";
-    r = b->write_file(b->ctx, session.letter, "SYSTEM/SETUP.STATE", state, sizeof(state) - 1);
+    if (session.native_marker) {
+        static const char *const dirs[] = {"CiukiOS", "CiukiOS/System"};
+        for (unsigned i = 0; i < 2; i++) {
+            r = b->mkdir(b->ctx, session.letter, dirs[i]);
+            if (r && r != -EEXIST) return fail(DISK_EIO, r, p->disk, 0, 0, dirs[i]);
+        }
+    }
+    r = b->write_file(b->ctx, session.letter, session.native_marker ? "CiukiOS/System/SETUP.STATE" : "SYSTEM/SETUP.STATE", state, sizeof(state) - 1);
     if (r) return fail(r == -ENOSPC ? DISK_EFULL : DISK_EIO, r, p->disk, 0, 0, "SETUP.STATE");
     if ((e = flush_disk(p->disk))) return e;
     if (letter) *letter = session.letter;
@@ -642,8 +662,17 @@ int disk_execute_p5(const struct disk_plan *p, const struct disk_publish *pub, c
     if ((e = verify_range(&x, loader))) return e;
     int r = b->write_file(b->ctx, session.letter, "SYSTEM/BOOT.CFG", pub->boot_cfg, (uint32_t)strlen(pub->boot_cfg));
     if (r) return fail(r == -ENOSPC ? DISK_EFULL : DISK_EIO, r, p->disk, 0, 0, "BOOT.CFG");
-    r = b->write_file(b->ctx, session.letter, "SYSTEM/SETUP.STATE", pub->setup_state, (uint32_t)strlen(pub->setup_state));
+    r = b->write_file(b->ctx, session.letter, session.native_marker ? "CiukiOS/System/SETUP.STATE" : "SYSTEM/SETUP.STATE", pub->setup_state, (uint32_t)strlen(pub->setup_state));
     if (r) return fail(r == -ENOSPC ? DISK_EFULL : DISK_EIO, r, p->disk, 0, 0, "SETUP.STATE");
+    if (session.native_marker) {
+        if ((e = flush_disk(p->disk))) return e;
+        r = b->write_file(b->ctx, session.letter, "System/Update/NATIVE.LAY", session.native_marker, session.native_bytes);
+        if (r) return fail(r == -ENOSPC ? DISK_EFULL : DISK_EIO, r, p->disk, 0, 0, "NATIVE.LAY");
+        if ((e = flush_disk(p->disk))) return e;
+        r = b->read_file(b->ctx, session.letter, "System/Update/NATIVE.LAY", check_buffer, sizeof(check_buffer));
+        if (r != (int)session.native_bytes || memcmp(check_buffer, session.native_marker, session.native_bytes))
+            return fail(DISK_ECONSISTENCY, r < 0 ? r : EIO, p->disk, 0, 0, "NATIVE.LAY read-back");
+    }
     /* Seal: the kernel's clean unmount sets FAT[1]'s clean bit (copy 1 ->
      * barrier -> copy 2), then remounts read-only with the full scan. */
     struct ciuki_disk_recheck q;

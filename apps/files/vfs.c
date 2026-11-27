@@ -5,6 +5,7 @@
 #include "model.h"
 #include "cleanup.h"
 #include "backup.h"
+#include "../desktop/profile.h"
 #include <sys/stat.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -12,27 +13,44 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <stdlib.h>
 #if defined(__ciuki__) || defined(__i386__)
 #include <ciuki/fileinfo.h>
+#include <ciuki/runtime.h>
 #endif
+#include "l10n.h"
+
+#include "network_vfs.inc"
 
 static int metadata_stat(void *ctx, const char *path, struct fm_meta *m)
 {
     (void)ctx;
+    int handled=0,network=net_stat(path,m,&handled);if(handled)return network;
     struct stat s;
     if (stat(path, &s)) return -errno;
-    *m = (struct fm_meta){S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER, (uint64_t)s.st_size,
-                          (uint64_t)s.st_ino, (uint32_t)s.st_dev, (uint32_t)s.st_mode, (int64_t)s.st_mtime, 0, 0, (uint64_t)s.st_blocks * 512u, 1};
+    *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
+        .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .dev=(uint32_t)s.st_dev,
+        .mode=(uint32_t)s.st_mode, .modified=(int64_t)s.st_mtime,
+        .uid=(uint32_t)s.st_uid, .owner_known=(uint32_t)s.st_uid!=UINT32_MAX,
+        .allocated=(uint64_t)s.st_blocks * 512u, .allocated_known=1,
+        .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};
 #if defined(__ciuki__) || defined(__i386__)
     struct ciuki_file_info info;
-    if (!ciuki_file_info_get(path, &info)) {
+    if (ciuki_file_info_get(path, &info)) {
+        if (errno != EOPNOTSUPP) return -errno;
+    } else {
         m->attributes = info.attributes; m->allocated = info.allocated;
+        if (info.flags & CIUKI_FILE_INFO_NAMESPACE_VIEW) m->attributes |= FM_ATTR_VIEW;
         m->allocated_known = !!(info.mask & CIUKI_FILE_INFO_ALLOCATED);
+        m->time_mask=0;
+        if (info.mask & CIUKI_FILE_INFO_CREATED) { m->created=info.created; m->time_mask|=FM_TIME_CREATED; }
+        if (info.mask & CIUKI_FILE_INFO_ACCESSED) { m->accessed=info.accessed; m->time_mask|=FM_TIME_ACCESSED; }
     }
 #else
     m->attributes = (s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u);
 #endif
+    m->attributes |= fm_internal_attributes(path);   /* fx-sshchk item 7: /dev, /mnt, /tmp are hidden+system */
     return 0;
 }
 
@@ -49,6 +67,7 @@ static int sniff(const char *path)
 
 static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void *arg)
 {
+    int handled=0,network=net_list(path,emit,arg,&handled);if(handled)return network;
     DIR *dir = opendir(path);
     if (!dir) return -errno;
     int r = 0; unsigned sniffed = 0;
@@ -76,6 +95,14 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
         }
 #endif
         if (r == -ENOENT) { r = 0; continue; }   /* removed during enumeration */
+#if defined(CIUKI_DIRENT_METADATA)
+        if (entry->d_flags & CIUKI_DIRENT_VIEW) meta.attributes |= FM_ATTR_VIEW;
+        /* fx-ntfswrite round 4: compressed and encrypted NTFS entries (drawn
+         * in colour, Folder Options), also after a metadata stat. */
+        if (entry->d_flags & CIUKI_DIRENT_COMPRESSED) meta.attributes |= CIUKI_ATTR_COMPRESSED;
+        if (entry->d_flags & CIUKI_DIRENT_ENCRYPTED) meta.attributes |= CIUKI_ATTR_ENCRYPTED;
+#endif
+        if (fm_hidden(path, entry->d_name)) meta.attributes |= FM_ATTR_INTERNAL;   /* fx-sshchk item 7 */
         if (!r && (flags & FM_LIST_SNIFF) && meta.type == FM_FILE && meta.size >= 52 && !strchr(entry->d_name, '.') && sniffed < 128) {
             sniffed++; meta.exec = (uint32_t)sniff(full);
         }
@@ -83,24 +110,50 @@ static int list(void *ctx, const char *path, unsigned flags, fm_emit emit, void 
         if (r) break;
     }
     if (closedir(dir) && !r) r = -errno;
+    if(!r&&!strcmp(path,"/mnt"))r=net_volumes(emit,arg);
     return r;
 }
 
-static int make_dir(void *ctx, const char *p) { (void)ctx; return mkdir(p, 0777) ? -errno : 0; }
-static int move(void *ctx, const char *a, const char *b) { (void)ctx; return rename(a, b) ? -errno : 0; }
-static int remove_file(void *ctx, const char *p) { (void)ctx; return unlink(p) ? -errno : 0; }
-static int remove_dir(void *ctx, const char *p) { (void)ctx; return rmdir(p) ? -errno : 0; }
+static int make_dir(void *ctx, const char *p) { (void)ctx;int h,r=net_mutate(p,NULL,0,&h);return h?r:mkdir(p,0777)?-errno:0; }
+static int move(void *ctx, const char *a, const char *b) { (void)ctx;int h,r=net_mutate(a,b,3,&h);return h?r:rename(a,b)?-errno:0; }
+static int remove_file(void *ctx, const char *p) { (void)ctx;int h,r=net_mutate(p,NULL,1,&h);return h?r:unlink(p)?-errno:0; }
+static int remove_dir(void *ctx, const char *p) { (void)ctx;int h,r=net_mutate(p,NULL,2,&h);return h?r:rmdir(p)?-errno:0; }
 static int open_file(void *ctx, const char *p, int create)
-{ (void)ctx; int fd = open(p, create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY, 0666); return fd < 0 ? -errno : fd; }
-static int read_file(void *ctx, int fd, void *p, unsigned n) { (void)ctx; int r = (int)read(fd, p, n); return r < 0 ? -errno : r; }
-static int write_file(void *ctx, int fd, const void *p, unsigned n) { (void)ctx; int r = (int)write(fd, p, n); return r < 0 ? -errno : r; }
-static int sync_file(void *ctx, int fd) { (void)ctx; return fsync(fd) ? -errno : 0; }
-static int close_file(void *ctx, int fd) { (void)ctx; return close(fd) ? -errno : 0; }
+{ (void)ctx;int h,r=net_open(p,create,&h);if(h)return r;int fd = open(p, create ? O_WRONLY | O_CREAT | O_EXCL : O_RDONLY, 0666); return fd < 0 ? -errno : fd; }
+static int read_file(void *ctx, int fd, void *p, unsigned n) { (void)ctx;int h,r=net_io(fd,p,n,0,&h);if(h)return r;r=(int)read(fd,p,n);return r<0?-errno:r; }
+static int write_file(void *ctx, int fd, const void *p, unsigned n) { (void)ctx;int h,r=net_io(fd,(void *)p,n,1,&h);if(h)return r;r=(int)write(fd,p,n);return r<0?-errno:r; }
+static int sync_file(void *ctx, int fd) { (void)ctx;int h,r=net_io(fd,NULL,0,2,&h);return h?r:fsync(fd)?-errno:0; }
+static int close_file(void *ctx, int fd) { (void)ctx;int h,r=net_io(fd,NULL,0,3,&h);return h?r:close(fd)?-errno:0; }
 
+/* fx-explorer: a copied item keeps its attributes and a file its last
+ * modification time, as Windows CopyFile does ("File attributes for the
+ * existing file are copied to the new file"; the copy is new, so its
+ * creation time is the copy's own, and the archive bit marks it changed).
+ * A move within a volume is a rename and keeps everything. */
+static int copy_metadata(void *ctx, const char *path, const struct fm_meta *m)
+{
+    (void)ctx;
+    int handled=0,network=net_metadata(path,m,&handled); if (handled) return network;
+#if defined(__ciuki__) || defined(__i386__)
+    struct ciuki_file_info info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(info),.modified=m->modified,
+        .attributes=m->type==FM_DIR ? m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM) :
+                    (m->attributes&(CIUKI_ATTR_READONLY|CIUKI_ATTR_HIDDEN|CIUKI_ATTR_SYSTEM))|CIUKI_ATTR_ARCHIVE};
+    uint32_t mask=CIUKI_FILE_INFO_ATTRIBUTES|(m->type==FM_FILE ? CIUKI_FILE_INFO_MODIFIED : 0u);
+    return ciuki_file_info_set(path,mask,&info) ? -errno : 0;
+#else
+    struct stat s; if (stat(path,&s)) return -errno;
+    if (m->type==FM_FILE) {
+        const struct timespec times[2]={{.tv_nsec=UTIME_OMIT},{.tv_sec=(time_t)m->modified}};
+        if (utimensat(AT_FDCWD,path,times,0)) return -errno;
+    }
+    mode_t mode=(m->attributes&1u) ? (s.st_mode&~(mode_t)0222)&07777 : (s.st_mode|0200)&07777;
+    return chmod(path,mode) ? -errno : 0;
+#endif
+}
 const struct fm_vfs *fm_native_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, copy_metadata, NULL, NULL, NULL};
     return &fs;
 }
 
@@ -113,18 +166,46 @@ static int cleanup_metadata_stat(void *ctx, const char *path, struct fm_meta *m)
     (void)ctx;
     struct stat s;
     if (lstat(path, &s)) return -errno;
-    *m = (struct fm_meta){S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
-                          (uint64_t)s.st_size, (uint64_t)s.st_ino, (uint32_t)s.st_dev,
-                          (uint32_t)s.st_mode, (int64_t)s.st_mtime, 0,
-                          (s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u),
-                          (uint64_t)s.st_blocks * 512u, 1};
+    *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : S_ISREG(s.st_mode) ? FM_FILE : FM_OTHER,
+        .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .dev=(uint32_t)s.st_dev,
+        .mode=(uint32_t)s.st_mode, .modified=(int64_t)s.st_mtime,
+        .uid=(uint32_t)s.st_uid, .owner_known=(uint32_t)s.st_uid!=UINT32_MAX,
+        .attributes=(s.st_mode & 0200 ? 0u : 1u) | (S_ISDIR(s.st_mode) ? 16u : 0u),
+        .allocated=(uint64_t)s.st_blocks * 512u, .allocated_known=1,
+        .accessed=(int64_t)s.st_atime, .time_mask=FM_TIME_ACCESSED};
     return 0;
 #endif
+}
+static int cleanup_remove_if(void *ctx, const char *path, const struct fm_meta *m)
+{
+#if defined(__ciuki__) || defined(__i386__)
+    (void)ctx;
+    struct ciuki_file_remove r = {.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(r),
+        .operation=CIUKI_FILE_INFO_REMOVE_MATCH,.attributes=m->attributes,.device=m->dev,
+        .mode=m->mode,.inode=m->ino,.file_size=m->size,.modified=m->modified};
+    int e=ciuki_error(ciuki_syscall(CIUKI_SYS_FILE_INFO,CU_PTR(path),CU_PTR(&r),sizeof(r),0,0,0));
+    return -e;
+#else
+    /* Linux has no corresponding atomic unlink-by-stat operation. This is
+     * the portable host adapter only; the native path above is the gate. */
+    struct fm_meta now;
+    int e=cleanup_metadata_stat(ctx,path,&now);
+    if (!e && (now.ino!=m->ino || now.dev!=m->dev || now.mode!=m->mode ||
+        now.attributes!=m->attributes || now.size!=m->size || now.modified!=m->modified)) e=-EAGAIN;
+    return e ? e : m->type==FM_DIR ? remove_dir(ctx,path) : remove_file(ctx,path);
+#endif
+}
+static int cleanup_internet_cache(void *ctx,char out[FM_PATH])
+{
+    (void)ctx;
+    const char *home=profile_home();
+    int n=snprintf(out,FM_PATH,"%s/%s/Cache",home,!strcmp(home,"/Documents") ? "NetSurf" : "Application Data/NetSurf");  /* l10n-ignore */
+    return n<0 || n>=FM_PATH ? -ENAMETOOLONG : 0;
 }
 const struct fm_vfs *fm_native_cleanup_vfs(void)
 {
     static const struct fm_vfs fs = {NULL, list, cleanup_metadata_stat, make_dir, move, remove_file, remove_dir,
-                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL};
+                                     open_file, read_file, write_file, sync_file, close_file, NULL, NULL, cleanup_remove_if, cleanup_internet_cache};
     return &fs;
 }
 
@@ -142,124 +223,8 @@ static int backup_metadata(void *ctx,const char *path,const struct fm_meta *m)
 const struct fm_vfs *fm_native_backup_vfs(void)
 {
     static const struct fm_vfs fs={NULL,list,cleanup_metadata_stat,make_dir,move,remove_file,remove_dir,
-        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL};
+        open_file,read_file,write_file,sync_file,close_file,backup_metadata,NULL,NULL,NULL};
     return &fs;
 }
 
-/* G6: read PE32's RT_VERSION as data, never as an executable. Bounds are
- * checked before pread; no ABI, Win32 DLL or untrusted pointer is involved.
- * See docs/design/file-properties.md for Microsoft's format references. */
-static uint16_t ver16(const unsigned char *p) { return (uint16_t)(p[0] | (uint16_t)p[1]<<8); }
-static uint32_t ver32(const unsigned char *p) { return ver16(p) | (uint32_t)ver16(p+2)<<16; }
-struct version_file { int fd; uint64_t size; uint32_t sections, count, resource, bytes; };
-static int version_read(struct version_file *v,uint64_t at,void *out,size_t n)
-{
-    if (at>v->size || n>v->size-at) return 0;
-    unsigned char *p=out;
-    while (n) {
-        ssize_t r=pread(v->fd,p,n,(off_t)at);
-        if (r<0 && errno==EINTR) continue;
-        if (r<=0) return 0;
-        p+=r; at+=(uint64_t)r; n-=(size_t)r;
-    }
-    return 1;
-}
-static int version_rva(struct version_file *v,uint32_t rva,uint32_t size,uint32_t *offset)
-{
-    for (uint32_t i=0;i<v->count;i++) {
-        unsigned char s[40]; if (!version_read(v,(uint64_t)v->sections+i*40,s,sizeof(s))) return 0;
-        uint32_t va=ver32(s+12),bytes=ver32(s+16),raw=ver32(s+20);
-        if (rva>=va && rva-va<=bytes && size<=bytes-(rva-va) &&
-            (uint64_t)raw+rva-va<=UINT32_MAX && (uint64_t)raw+rva-va+size<=v->size) {
-            *offset=raw+(rva-va); return 1;
-        }
-    }
-    return 0;
-}
-static int version_resource(struct version_file *v,uint32_t at,void *out,unsigned n)
-{ return at<=v->bytes && n<=v->bytes-at && version_read(v,(uint64_t)v->resource+at,out,n); }
-static int version_child(struct version_file *v,uint32_t at,uint32_t id,int any,int directory,uint32_t *child)
-{
-    unsigned char h[16]; if (!version_resource(v,at,h,sizeof(h))) return 0;
-    unsigned count=(unsigned)ver16(h+12)+ver16(h+14);
-    if (count>256 || count>(v->bytes-at-16)/8) return 0;
-    for (unsigned i=0;i<count;i++) {
-        unsigned char e[8]; if (!version_resource(v,at+16+i*8,e,sizeof(e))) return 0;
-        uint32_t name=ver32(e),value=ver32(e+4);
-        if ((int)(value>>31)!=directory) continue;
-        if (name==id || any) { *child=value&0x7fffffffu; return 1; }
-    }
-    return 0;
-}
-static int version_key(const unsigned char *p,unsigned n,const char *key)
-{
-    unsigned k=0;
-    while (k*2+2<=n) { unsigned c=ver16(p+k*2); if (c!=(unsigned char)key[k]) return 0; if (!c) return 1; k++; }
-    return 0;
-}
-static void version_string(char *out,size_t cap,const char *key,const unsigned char *p,unsigned bytes)
-{
-    char value[192]; unsigned n=0;
-    for (unsigned i=0;i+2<=bytes && n+4<sizeof(value);i+=2) {
-        unsigned c=ver16(p+i); if (!c) break;
-        if (c<32 || c==127 || (c>=0xd800 && c<=0xdfff)) c='?';
-        if (c<128) value[n++]=(char)c;
-        else if (c<2048) { value[n++]=(char)(0xc0|(c>>6)); value[n++]=(char)(0x80|(c&63)); }
-        else { value[n++]=(char)(0xe0|(c>>12)); value[n++]=(char)(0x80|((c>>6)&63)); value[n++]=(char)(0x80|(c&63)); }
-    }
-    value[n]=0;
-    size_t used=strlen(out); if (used<cap) snprintf(out+used,cap-used,"\n%s:\t%s",key,value);
-}
-static int version_node(const unsigned char *p,unsigned available,unsigned depth,char *out,size_t cap)
-{
-    if (depth>4 || available<8) return 0;
-    unsigned bytes=ver16(p),values=ver16(p+2),type=ver16(p+4),at=6;
-    if (bytes<8 || bytes>available || type>1) return 0;
-    while (at+2<=bytes && ver16(p+at)) at+=2;
-    if (at+2>bytes) return 0;
-    unsigned key_bytes=at-6+2; at=(at+5)&~3u;
-    unsigned value_bytes=type ? values*2 : values;
-    if (at>bytes || value_bytes>bytes-at) return 0;
-    if (!depth) {
-        if (type || value_bytes<52 || !version_key(p+6,key_bytes,"VS_VERSION_INFO") || ver32(p+at)!=0xfeef04bdu) return 0;
-        uint32_t fm=ver32(p+at+8),fl=ver32(p+at+12),pm=ver32(p+at+16),pl=ver32(p+at+20);
-        snprintf(out,cap,"File version:\t%u.%u.%u.%u\nProduct version:\t%u.%u.%u.%u",
-            fm>>16,fm&65535,fl>>16,fl&65535,pm>>16,pm&65535,pl>>16,pl&65535);
-    } else if (type && value_bytes) {
-        static const char *const keys[]={"CompanyName","FileDescription","ProductName","LegalCopyright","OriginalFilename"};
-        static const char *const labels[]={"Company","Description","Product","Copyright","Original filename"};
-        for (unsigned i=0;i<5;i++) if (version_key(p+6,key_bytes,keys[i])) version_string(out,cap,labels[i],p+at,value_bytes);
-    }
-    at=(at+value_bytes+3)&~3u;
-    while (at+8<=bytes) {
-        unsigned child=ver16(p+at);
-        if (child<8 || child>bytes-at || !version_node(p+at,child,depth+1,out,cap)) return 0;
-        at=(at+child+3)&~3u;
-    }
-    return 1;
-}
-int fm_native_version(const char *path,char *out,size_t cap)
-{
-    if (!out || !cap) return -EINVAL;
-    out[0]=0; int fd=open(path,O_RDONLY); if (fd<0) return -errno;
-    struct stat st; int result=-ENOENT;
-    if (fstat(fd,&st) || st.st_size<64) { close(fd); return result; }
-    struct version_file v={.fd=fd,.size=(uint64_t)st.st_size};
-    unsigned char dos[64],nt[248],entry[16]; uint32_t pe,off,size,type,name,leaf;
-    unsigned char *blob=NULL;
-    if (!version_read(&v,0,dos,sizeof(dos)) || memcmp(dos,"MZ",2)) goto done;
-    pe=ver32(dos+60);
-    if (!version_read(&v,pe,nt,sizeof(nt)) || ver32(nt)!=0x4550 || ver16(nt+4)!=0x14c || ver16(nt+24)!=0x10b) goto done;
-    unsigned optional=ver16(nt+20); v.count=ver16(nt+6);
-    if (optional<224 || !v.count || v.count>96 || pe>UINT32_MAX-24-optional || ver32(nt+116)<3) goto done;
-    v.sections=pe+24+optional; v.bytes=ver32(nt+140);
-    if (v.bytes<16 || !version_rva(&v,ver32(nt+136),v.bytes,&v.resource) ||
-        !version_child(&v,0,16,0,1,&type) || !version_child(&v,type,0,1,1,&name) ||
-        !version_child(&v,name,0,1,0,&leaf) || !version_resource(&v,leaf,entry,sizeof(entry))) goto done;
-    size=ver32(entry+4);
-    if (size<8 || size>65535 || !version_rva(&v,ver32(entry),size,&off)) goto done;
-    blob=malloc(size); if (!blob) { result=-ENOMEM; goto done; }
-    if (version_read(&v,off,blob,size) && version_node(blob,size,0,out,cap)) result=0;
-done:
-    free(blob); close(fd); if (result) out[0]=0; return result;
-}
+#include "peversion.inc"   /* G6: PE32 RT_VERSION, shared with Quick View */

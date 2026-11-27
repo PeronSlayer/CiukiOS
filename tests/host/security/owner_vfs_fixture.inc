@@ -45,7 +45,40 @@ static void real_mutable_owners(struct vfs_table *table,struct owner_store *s,st
     CHECK(!owner_root_finish(s,root.binding.key,proof,false)); CHECK(!owner_label(s,root.binding.locator,&root));
     CHECK(!io->verify(io->ctx,&root)); CHECK(root.binding.uid==alice.credential.uid);
 }
-static void test_owner_real_vfs_case(const char *image,unsigned count,bool imported)
+/* fx-ownerlivelock: smoke 2026-11-16, first-boot RESERVE refused with
+ * EAGAIN forever because unrelated C: writes (boot log, settings) landed
+ * during every seconds-long tree hash. The probe runs inside the digest
+ * after each hashed file, with nothing held, as another task would. */
+extern void (*owner_vfs_digest_probe)(struct vfs_table *,unsigned drive);
+static unsigned unrelated_writes, unrelated_queued, rogue_passes, rogue_turn;
+/* A well-behaved writer elsewhere on C: (outside the digested tree). Like
+ * every FAT-mutating operation it needs the drive's writer turn; while
+ * another task holds the turn it is queued, so it publishes nothing. */
+static void unrelated_writer(struct vfs_table *t,unsigned drive)
+{
+    if(t->vfs->turn_depth[drive]) { unrelated_queued++; return; }
+    char line[32]; int n=ksnprintf(line,sizeof(line),"boot log %u\n",unrelated_writes++);
+    real_file(t,"C:/System/bootlog.txt",line,(size_t)n);
+}
+/* A mutator that ignores the turn (none is known): the digest must stay
+ * bounded and refuse with EAGAIN instead of hashing an unstable tree. */
+static void rogue_writer(struct vfs_table *t,unsigned drive)
+{ rogue_passes++; if(t->vfs->turn_depth[drive]) rogue_turn++; t->vfs->volumes[drive]->mutation_sequence++; }
+static void busy_volume_protocol(struct owner_store *s,struct owner_vfs *backend,struct owner_fake *evidence,struct vfs_table *table)
+{
+    uint8_t reply[OWNER_REPLY_MAX];
+    owner_vfs_digest_probe=rogue_writer; rogue_passes=rogue_turn=0;
+    CHECK(call(s,&evidence->request,OWNER_RESERVE,reply)==-EAGAIN);
+    CHECK(rogue_passes==4 && rogue_turn==3 && !table->vfs->turn_depth[2]);
+    CHECK(s->ready && !s->active && !backend->sealed_g && !s->transaction_high);
+    owner_vfs_digest_probe=unrelated_writer; unrelated_writes=unrelated_queued=0;
+    CHECK(!call(s,&evidence->request,OWNER_RESERVE,reply)); CHECK(backend->sealed_g==1);
+    CHECK(!call(s,&evidence->request,OWNER_PREPARE,reply));
+    CHECK(unrelated_writes>=2 && unrelated_queued>=2 && !table->vfs->turn_depth[2]);
+    printf("H02 busy volume: RESERVE/PREPARE complete under concurrent C: writes (writes=%u queued=%u), non-turn mutator bounded EAGAIN PASS\n",
+           unrelated_writes,unrelated_queued);
+}
+static void test_owner_real_vfs_case(const char *image,unsigned count,bool imported,bool busy)
 {
     struct fake *disk=calloc(1,sizeof(*disk)); struct block_cache *cache=calloc(1,sizeof(*cache));
     struct vfs *v=calloc(1,sizeof(*v)); struct vfs_table *table=calloc(1,sizeof(*table)); struct fat_volume *volume=calloc(1,sizeof(*volume));
@@ -72,11 +105,14 @@ static void test_owner_real_vfs_case(const char *image,unsigned count,bool impor
     CHECK(!owner_vfs_backend(backend,table,31,&account,&io)); CHECK(!owner_open(s,&io,owner_sid,31,true));
     CHECK(owner_root_occupied(s,31,evidence.request.bindings[2].path)==(imported?1:0));
     if(imported) { evidence.bad_map=1; uint8_t denied[OWNER_REPLY_MAX]; CHECK(call(s,&evidence.request,OWNER_RESERVE,denied)==-EACCES && !s->key_high); evidence.bad_map=0; }
-    uint8_t reply[OWNER_REPLY_MAX]; CHECK(!call(s,&evidence.request,OWNER_RESERVE,reply)); CHECK(backend->sealed_g==1);
+    uint8_t reply[OWNER_REPLY_MAX];
+    if(busy) busy_volume_protocol(s,backend,&evidence,table);
+    else { CHECK(!call(s,&evidence.request,OWNER_RESERVE,reply)); CHECK(backend->sealed_g==1); }
     CHECK(owner_vfs_reserved(backend,"/Windows/Profiles")); CHECK(owner_vfs_reserved(backend,"/System/Security/Staging/g0000000000000001/manifest"));
     CHECK(!owner_vfs_reserved(backend,"/System/Security/accounts.db.new")); CHECK(!owner_vfs_reserved(backend,"/Systematic"));
     CHECK(!call(s,&evidence.request,OWNER_PREPARE,reply));
     evidence.intent=1; CHECK(!call(s,&evidence.request,OWNER_COMMIT,reply)); CHECK(!backend->sealed_g && s->profile_count==count);
+    if(busy) { CHECK(unrelated_writes>=3 && !table->vfs->turn_depth[2]); owner_vfs_digest_probe=0; }
     for(unsigned i=0;i<count;i++) { char path[128]; ksnprintf(path,sizeof(path),"C:%s/data.txt",evidence.request.bindings[i].path); struct fat_entry entry; CHECK(!vfs_stat(table,path,&entry) && entry.size==13); }
     CHECK(!owner_security_bind(s)); struct owner_record record; CHECK(!owner_profile(s,1000,&record));
     struct ciuki_security_profile descriptor={.version=1,.size=112,.uid=1000,.volume_id_lo=31,
@@ -98,4 +134,4 @@ static void test_owner_real_vfs_case(const char *image,unsigned count,bool impor
     printf("H02 real FAT OWNER: %u%s bindings, destination manifest/tree, snapshot/barriers, mount reload, PROFILE and replacement rejection PASS\n",count,imported?" (16 imports + builtins)":"");
 }
 static void test_owner_real_vfs(const char *image)
-{ test_owner_real_vfs_case(image,3,false); test_owner_real_vfs_case(image,18,true); }
+{ test_owner_real_vfs_case(image,3,false,false); test_owner_real_vfs_case(image,18,true,false); test_owner_real_vfs_case(image,3,false,true); }

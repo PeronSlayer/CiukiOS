@@ -29,8 +29,25 @@ struct hr_source {
     const char *build_txt;
     size_t build_length;
     int build_error;
-    int (*device_name)(void *, unsigned bus, unsigned vendor, unsigned device, char *, size_t);
+    /* fx-areafix2: the subsystem's name when both subsystem ids match an entry, else the device's. */
+    int (*device_name)(void *, unsigned bus, unsigned vendor, unsigned device, unsigned sub_vendor, unsigned sub_device, char *, size_t);
+    /* fx-hwevidence: the display's EDID/panel summary (syscall 74 operation 4),
+     * NULL when unavailable. Only the manifest reads it; never the serial. */
+    const struct ciuki_monitor_info *monitor;
 };
+/* fx-hwevidence: BUILD.TXT (path above) validated once (report.c), quoted by the
+ * report and by the machine-readable manifest (hwmanifest.c). why/key say
+ * what made it malformed; values are set only when status is HR_BUILD_OK. */
+enum { HR_BUILD_OK, HR_BUILD_MISSING, HR_BUILD_OVERSIZED, HR_BUILD_UNREADABLE, HR_BUILD_UNAVAILABLE, HR_BUILD_MALFORMED };
+enum { HR_BUILD_WHY_CHARACTER=1, HR_BUILD_WHY_LINE, HR_BUILD_WHY_DUPLICATE, HR_BUILD_WHY_LONG, HR_BUILD_WHY_MISSING,
+       HR_BUILD_WHY_SCHEMA, HR_BUILD_WHY_COMMIT, HR_BUILD_WHY_DIRTY, HR_BUILD_WHY_KERNEL, HR_BUILD_WHY_MANIFEST, HR_BUILD_WHY_DATE };
+struct hr_build {
+    unsigned status, why, has_dirty;
+    int error;            /* the read error for HR_BUILD_UNREADABLE */
+    const char *key;      /* the key named by DUPLICATE, LONG and MISSING */
+    char commit[96], dirty[96], kernel[96], manifest[96], date[96];
+};
+void hr_build_parse(const struct hr_source *, struct hr_build *);
 extern const char hr_summary[];
 extern const char hr_privacy[];
 /* Exact preview and exported bytes are the same buffer. Negative errno on error. */

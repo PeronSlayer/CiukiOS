@@ -17,6 +17,56 @@
 #include <stdint.h>
 #include <ciuki/input_abi.h>
 
+/* Device-managed USB PID effects. Times are microseconds, forces -10000..10000,
+ * angles hundredths of a degree, axes bit 0=X bit 1=Y. Handles are opaque.
+ * Parameters: constant {magnitude}; ramp {start,end}; periodic
+ * {magnitude,offset,phase,period}; condition per axis
+ * {offset,positive coefficient,negative coefficient,positive saturation,
+ * negative saturation,dead band}. No raw USB/user pointers cross this ABI. */
+#define CIUKI_FORCE_VERSION 1u
+#define INPUT_FORCE_CONTROL 0x490au
+#define CIUKI_FORCE_QUERY 0u
+#define CIUKI_FORCE_ACQUIRE 1u
+#define CIUKI_FORCE_RELEASE 2u
+#define CIUKI_FORCE_DOWNLOAD 3u
+#define CIUKI_FORCE_START 4u
+#define CIUKI_FORCE_STOP 5u
+#define CIUKI_FORCE_UNLOAD 6u
+#define CIUKI_FORCE_STATUS 7u
+#define CIUKI_FORCE_COMMAND 8u
+#define CIUKI_FORCE_STATE 9u
+#define CIUKI_FORCE_GAIN 10u
+#pragma pack(push, 4)
+struct ciuki_force_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t device;
+    uint32_t generation;
+    uint32_t operation;
+    uint32_t effect;
+    uint32_t type;
+    uint32_t flags;
+    uint32_t types;
+    uint32_t axes;
+    uint32_t duration;
+    uint32_t sample_period;
+    uint32_t gain;
+    uint32_t trigger;
+    uint32_t trigger_repeat;
+    uint32_t start_delay;
+    uint32_t direction[2];
+    uint32_t attack_level;
+    uint32_t attack_time;
+    uint32_t fade_level;
+    uint32_t fade_time;
+    int32_t parameters[2][6];
+    uint32_t iterations;
+    uint32_t state;
+    uint32_t token;
+    uint32_t reserved;
+};
+#pragma pack(pop)
+
 /* f1-113: common USB/analog joystick controls on the input grant. */
 #define CIUKI_JOYSTICK_VERSION 1u
 #define CIUKI_GAMEPORT_FIRST 257u
@@ -26,6 +76,20 @@
 #define CIUKI_JOY_CALIBRATE 1u
 #define CIUKI_JOY_ROUTE 2u
 #define CIUKI_JOY_CONFIGURE 3u
+
+/* Desktop v2.2 placement: outer screen coordinates, normal position and
+ * independent minimized/maximized bits. No renderer pointers cross IPC. */
+#define CIUKI_DESKTOP_PLACEMENT_VERSION 1u
+#define CIUKI_DESKTOP_MINIMIZED 1u
+#define CIUKI_DESKTOP_MAXIMIZED 2u
+#define CIUKI_DESKTOP_SHOW_FLAGS 3u
+struct ciuki_desktop_placement {
+    int32_t x;
+    int32_t y;
+    int32_t normal_x;
+    int32_t normal_y;
+    uint32_t show;
+};
 #define CIUKI_JOY_GET_ROUTE 4u
 #define CIUKI_JOY_NEXT 5u
 #define CIUKI_JOY_SAVE_GAME 6u /* axis=catalog game; route saved by hardware identity */
@@ -61,10 +125,95 @@ struct ciuki_joystick_control {
 };
 #pragma pack(pop)
 _Static_assert(sizeof(struct ciuki_joystick_control)==100, "joystick control ABI");
+/* fx-beta-dinput: W32_S_JOYSTICK value=3, retained read-only identity.
+ * Request: version/size/device/nonzero generation; all other bytes zero.
+ * Identity is exactly the calibration key. Ambiguous keys are not durable
+ * selections; clients must use session/generation locators instead. */
+#define CIUKI_JOY_IDENTITY_QUERY 3u
+#define CIUKI_JOY_IDENTITY_VERSION 1u
+#define CIUKI_JOY_IDENTITY_UNIQUE 1u
+#define CIUKI_JOY_IDENTITY_AMBIGUOUS 2u
+#pragma pack(push, 4)
+struct ciuki_joystick_identity {
+    uint32_t version;
+    uint32_t size;
+    uint32_t device;
+    uint32_t generation;
+    uint32_t session;
+    uint32_t flags;
+    uint8_t identity[32];
+};
+#pragma pack(pop)
+_Static_assert(sizeof(struct ciuki_joystick_identity)==56, "joystick identity ABI");
 /* CREATE reserved[1..6] are joystick device/generation/second device/
  * second generation/mode/session. Explicit selections require the current
  * nonzero boot session; stale saved locators never select a replacement.
  * Zero tuple uses the desktop default; CIUKI_JOY_DISABLED explicitly disables. */
+
+/* Dial-Up PPP over an existing exclusive read/write COM description.
+ * INPUT/OUTPUT carry framed serial bytes; IPv4 belongs to the native stack.
+ * START returns a nonzero generation token. Every later request must supply
+ * that token and the same retained COM description. No password in STATUS. */
+#define CIUKI_PPP_VERSION 1u
+#define CIUKI_PPP_CHUNK 1024u
+#define COM_PPP_START  0x434f0201u
+#define COM_PPP_INPUT  0x434f0202u
+#define COM_PPP_OUTPUT 0x434f0203u
+#define COM_PPP_STATUS 0x434f0204u
+#define COM_PPP_STOP   0x434f0205u
+#define CIUKI_PPP_DEFAULT_ROUTE 1u
+#define CIUKI_PPP_PEER_DNS 2u
+#define CIUKI_PPP_VJ 4u
+/* fx-gap61 NW-11: offer and accept MPPC software compression (RFC 2118) in CCP. */
+#define CIUKI_PPP_COMPRESS 8u
+#define CIUKI_PPP_AUTH_PAP 1u
+#define CIUKI_PPP_AUTH_CHAP 2u
+#define CIUKI_PPP_AUTH_MSCHAP 4u
+#define CIUKI_PPP_AUTH_MSCHAP2 8u
+#define CIUKI_PPP_IDLE 0u
+#define CIUKI_PPP_CONNECTING 1u
+#define CIUKI_PPP_CONNECTED 2u
+#define CIUKI_PPP_CLOSING 3u
+#define CIUKI_PPP_FAILED 4u
+#pragma pack(push, 4)
+struct ciuki_ppp_config {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t flags;
+    uint32_t authentication;
+    uint32_t address;
+    uint32_t dns[2];
+    char username[64];
+    char password[64];
+    uint32_t reserved[2];
+};
+struct ciuki_ppp_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t state;
+    uint32_t phase;
+    int32_t error;
+    uint32_t address;
+    uint32_t peer;
+    uint32_t dns[2];
+    uint64_t received;
+    uint64_t transmitted;
+    uint32_t dropped;
+    uint32_t reserved;
+};
+struct ciuki_ppp_data {
+    uint32_t version;
+    uint32_t size;
+    uint32_t token;
+    uint32_t length;
+    uint8_t data[CIUKI_PPP_CHUNK];
+};
+#pragma pack(pop)
+_Static_assert(sizeof(struct ciuki_ppp_config)==168, "PPP configuration ABI");
+_Static_assert(sizeof(struct ciuki_ppp_status)==64, "PPP status ABI");
+_Static_assert(sizeof(struct ciuki_ppp_data)==1040, "PPP serial data ABI");
 
 /* f1-111: independent COM v1 records, all fields fixed-width. */
 #define CIUKI_COM_VERSION 1u
@@ -77,6 +226,48 @@ _Static_assert(sizeof(struct ciuki_joystick_control)==100, "joystick control ABI
 #define COM_GET_OWNER  0x434f0105u
 #define COM_SET_MOUSE  0x434f0106u
 #define COM_CLEAR_ERRORS 0x434f0107u /* returns COM status, acknowledges sticky errors */
+/* fx-gap61 w32r2: the communications operations of Windows PurgeComm,
+ * TransmitCommChar, SetCommMask and WaitCommEvent (Microsoft serial.sys
+ * IOCTL_SERIAL_PURGE, _IMMEDIATE_CHAR, _SET_WAIT_MASK, _WAIT_ON_MASK). */
+#define COM_PURGE      0x434f0108u /* struct ciuki_com_purge */
+#define COM_IMMEDIATE  0x434f0109u /* struct ciuki_com_immediate: one byte ahead of the output queue */
+#define COM_SET_EVENTS 0x434f010au /* struct ciuki_com_event: mask; clears history, ends a wait with 0 */
+#define COM_WAIT_EVENT 0x434f010bu /* struct ciuki_com_event: waits for a masked event, returns events and epoch */
+/* fx-gap61 w32r3: the special characters of the Win32 DCB (serial.sys
+ * IOCTL_SERIAL_SET_CHARS / _GET_CHARS). The event character raises EV_RXFLAG
+ * when received; XON/XOFF are stored and returned (no software flow control). */
+#define COM_SET_CHARS  0x434f010cu /* struct ciuki_com_chars; writers only */
+#define COM_GET_CHARS  0x434f010du /* struct ciuki_com_chars */
+/* fx-gap61 w32r4: overlapped COM ReadFile/WriteFile (Win32 file service only).
+ * COM_TRANSFER moves at most CIUKI_COM_QUEUE bytes and waits at most
+ * timeout_ms (<= 60000) while nothing can move; KERNEL32 keeps the COMMTIMEOUTS
+ * clock. With CIUKI_COM_TRANSFER_EPOCHS a PurgeComm abort of this direction
+ * since `abort` fails it (ERROR_OPERATION_ABORTED) and a COM_CANCEL since
+ * `cancel` ends it (ERROR_CANCELLED) before or during the wait, with nothing
+ * moved; both epochs are returned. bytes 0 only returns the epochs.
+ * COM_CANCEL (struct ciuki_com_purge, flags 0) ends every COM_TRANSFER and
+ * COM_WAIT_EVENT wait of the lease once (CancelIo, CloseHandle). */
+#define COM_TRANSFER   0x434f010eu /* struct ciuki_com_transfer; read or write access by direction */
+#define COM_CANCEL     0x434f010fu /* struct ciuki_com_purge with flags 0 */
+#define CIUKI_COM_TRANSFER_WRITE 1u
+#define CIUKI_COM_TRANSFER_EPOCHS 2u
+#define CIUKI_COM_PURGE_TXABORT 1u
+#define CIUKI_COM_PURGE_RXABORT 2u
+#define CIUKI_COM_PURGE_TXCLEAR 4u
+#define CIUKI_COM_PURGE_RXCLEAR 8u
+/* Event bits are the Win32 EV_* values. */
+#define CIUKI_COM_EV_RXCHAR 0x1u
+#define CIUKI_COM_EV_RXFLAG 0x2u
+#define CIUKI_COM_EV_TXEMPTY 0x4u
+#define CIUKI_COM_EV_CTS 0x8u
+#define CIUKI_COM_EV_DSR 0x10u
+#define CIUKI_COM_EV_RLSD 0x20u
+#define CIUKI_COM_EV_BREAK 0x40u
+#define CIUKI_COM_EV_ERR 0x80u
+#define CIUKI_COM_EV_RING 0x100u
+#define CIUKI_COM_EV_RX80FULL 0x400u
+#define CIUKI_COM_EV_ALL 0x1fffu
+#define CIUKI_COM_WAIT_FOREVER 0xffffffffu
 #define CIUKI_COM_OWNER_NONE 0u
 #define CIUKI_COM_OWNER_NATIVE 1u
 #define CIUKI_COM_OWNER_VM 2u
@@ -110,6 +301,8 @@ enum ciuki_com_parity { CIUKI_COM_PARITY_NONE, CIUKI_COM_PARITY_ODD,
 #define CIUKI_COM_DTR 1u
 #define CIUKI_COM_RTS 2u
 #define CIUKI_COM_BREAK 4u
+/* COM_SET_MODEM: driver owns RTS; CTS gates queued output. */
+#define CIUKI_COM_RTS_CTS 8u
 #define CIUKI_COM_LOGGER 1u
 #define CIUKI_COM_OPEN 2u
 #define CIUKI_COM_READY 4u
@@ -158,6 +351,54 @@ struct ciuki_com_status {
 _Static_assert(sizeof(struct ciuki_com_line) == 40, "COM line v1");
 _Static_assert(sizeof(struct ciuki_com_modem) == 16, "COM modem v1");
 _Static_assert(sizeof(struct ciuki_com_status) == 80, "COM status v1");
+struct ciuki_com_purge {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t reserved;
+};
+struct ciuki_com_immediate {
+    uint32_t version;
+    uint32_t size;
+    uint32_t character;
+    uint32_t reserved;
+};
+/* COM_WAIT_EVENT: epoch 0 waits from the current mask; a nonzero epoch (the
+ * one a previous bounded wait returned) ends at once with events 0 when
+ * SetCommMask changed the mask since. COM_SET_EVENTS: epoch must be 0. */
+struct ciuki_com_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t mask;
+    uint32_t events;
+    uint32_t timeout_ms;
+    uint32_t epoch;
+};
+struct ciuki_com_chars {
+    uint32_t version;
+    uint32_t size;
+    uint32_t event_char;
+    uint32_t xon_char;
+    uint32_t xoff_char;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_com_chars) == 24, "COM chars v1");
+_Static_assert(sizeof(struct ciuki_com_purge) == 16, "COM purge v1");
+_Static_assert(sizeof(struct ciuki_com_immediate) == 16, "COM immediate v1");
+_Static_assert(sizeof(struct ciuki_com_event) == 24, "COM event v1");
+struct ciuki_com_transfer {
+    uint32_t version;
+    uint32_t size;
+    uint32_t flags;
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t timeout_ms;
+    uint32_t abort;
+    uint32_t cancel;
+    uint32_t result;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_com_transfer) == 40, "COM transfer v1");
 
 /* f1-114: exclusive parallel-port ABI; peripheral-driver-coverage.md. */
 #define CIUKI_LPT_VERSION 1u
@@ -283,8 +524,11 @@ typedef uint64_t ciuki_sigset_t;
 #define ENAMETOOLONG 36
 #define ENOSYS 38
 #define ENOTEMPTY 39
+#define EPROTO 71
+#define CIUKI_EPROTO EPROTO
 #define EOVERFLOW 75
 #define EILSEQ 84
+#define ESTALE 116 /* fx-ota: an update built for another installed version */
 #define ENOTSOCK 88
 #define CIUKI_ENOTSOCK ENOTSOCK
 #define EDESTADDRREQ 89
@@ -460,7 +704,7 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_OPEN_MAX 128
 #define CIUKI_PROCESS_MAX 64
 #define CIUKI_THREAD_MAX 256
-#define CIUKI_PROCESS_THREAD_MAX 16
+#define CIUKI_PROCESS_THREAD_MAX 64
 #define CIUKI_OPEN_DESCRIPTION_MAX 1024
 #define CIUKI_MAPPING_MAX 256
 #define CIUKI_IO_MAX 1048576
@@ -468,6 +712,110 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_MESSAGE_PAYLOAD_MAX 256
 #define CIUKI_MESSAGE_FD_MAX 4
 #define CIUKI_CHANNEL_QUEUE_MAX 64
+/* CHANNEL_PAIR ecx: a one-way byte pipe; zero retains message channels. */
+#define CIUKI_CHANNEL_PIPE 1u
+/* fx-bc-ax8 round 4: named pipes (\\.\pipe\NAME) over channel pipes,
+ * call 102 (docs/design/execution-abi.md "Named pipes"). Version 1, 72
+ * bytes; `name` is the UTF-8 name after the \\.\pipe\ prefix, compared
+ * without ASCII case. The server end is side 0 of a channel, a client end
+ * side 1; both are ordinary descriptors (dup, inherit, close, read, write,
+ * poll). Errors are -errno; the Win32 mapping is kernel32's. */
+#define CIUKI_NPIPE_VERSION 1u
+#define CIUKI_NPIPE_NAME_MAX 256u
+#define CIUKI_NPIPE_INSTANCES_MAX 255u /* PIPE_UNLIMITED_INSTANCES */
+#define CIUKI_NPIPE_RING_MAX 65536u    /* per direction; larger messages stream */
+#define CIUKI_NPIPE_MESSAGES_MAX 64u   /* queued messages per direction */
+enum ciuki_npipe_action {
+    CIUKI_NPIPE_CREATE = 1,  /* server instance: name, mode, instances, quotas, timeout -> fd */
+    CIUKI_NPIPE_OPEN = 2,    /* client end: name, mode (access bits) -> fd */
+    CIUKI_NPIPE_LISTEN = 3,  /* ConnectNamedPipe on fd */
+    CIUKI_NPIPE_DISCONNECT = 4,
+    CIUKI_NPIPE_WAIT = 5,    /* WaitNamedPipe: name, timeout (0 default, ~0 forever) */
+    CIUKI_NPIPE_PEEK = 6,    /* buffer/bytes -> result, available, message */
+    CIUKI_NPIPE_INFO = 7,    /* -> mode, instances (maximum), quotas, timeout, state, result (current instances), cancel */
+    CIUKI_NPIPE_SET_STATE = 8, /* mode: READ_MESSAGE and NOWAIT of this end */
+    CIUKI_NPIPE_READ = 9,    /* buffer/bytes -> result, message (left in this message) */
+    CIUKI_NPIPE_WRITE = 10,  /* buffer/bytes -> result */
+    CIUKI_NPIPE_CANCEL = 11  /* aborts blocked calls on this end -> cancel */
+};
+#define CIUKI_NPIPE_INBOUND 0x1u      /* data flows client to server */
+#define CIUKI_NPIPE_OUTBOUND 0x2u     /* data flows server to client */
+#define CIUKI_NPIPE_MESSAGE 0x4u      /* message-type pipe */
+#define CIUKI_NPIPE_READ_MESSAGE 0x8u /* this end reads whole messages */
+#define CIUKI_NPIPE_NOWAIT 0x10u      /* this end (SET_STATE) or this call never blocks */
+#define CIUKI_NPIPE_FIRST 0x20u       /* CREATE: fail if the name exists */
+#define CIUKI_NPIPE_SERVER 0x40u      /* INFO: the server end */
+#define CIUKI_NPIPE_CLOEXEC 0x80u     /* CREATE/OPEN: the descriptor is not inherited */
+enum ciuki_npipe_state {
+    CIUKI_NPIPE_LISTENING = 1,
+    CIUKI_NPIPE_CONNECTED = 2,
+    CIUKI_NPIPE_CLOSING = 3,      /* the other end closed; buffered data stays readable */
+    CIUKI_NPIPE_DISCONNECTED = 4  /* DisconnectNamedPipe, or a client end after it */
+};
+#define CIUKI_NPIPE_MORE 0x100u       /* state flag: READ/PEEK stopped inside a message */
+struct ciuki_npipe_args {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    int32_t fd;
+    uint32_t name;
+    uint32_t name_bytes;
+    uint32_t mode;
+    uint32_t instances;
+    uint32_t out_quota;
+    uint32_t in_quota;
+    uint32_t timeout;
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t result;
+    uint32_t available;
+    uint32_t message;
+    uint32_t state;
+    uint32_t cancel; /* READ/WRITE/LISTEN: nonzero = generation to abort on; out: current */
+};
+/* fx-gap61 w32r3: Win32 mailslots (\\.\mailslot\NAME), call 105
+ * (docs/validation/fx-gap61-w32r3-kobj.md). Version 1, 60 bytes; `name` is the
+ * UTF-8 name after the \\.\mailslot\ prefix (backslash separators), compared
+ * without ASCII case. The server (reading) end and every client (writing) end
+ * are ordinary descriptors (dup, inherit, close, read, write, poll); a client
+ * write is one message, a server read returns exactly one message. Errors are
+ * -errno; the Win32 mapping is kernel32's. */
+#define CIUKI_MAILSLOT_VERSION 1u
+#define CIUKI_MAILSLOT_NAME_MAX 256u
+#define CIUKI_MAILSLOT_MESSAGE_MAX 65536u /* larger messages are refused (EINVAL) */
+#define CIUKI_MAILSLOT_QUEUE_MAX 256u     /* queued messages of one mailslot (ENOSPC beyond) */
+#define CIUKI_MAILSLOT_PAGES_MAX 64u      /* queued bytes of one mailslot, in 4 KiB pages */
+#define CIUKI_MAILSLOTS_MAX 64u           /* mailslot names in the system */
+#define CIUKI_MAILSLOT_NO_MESSAGE 0xffffffffu   /* MAILSLOT_NO_MESSAGE: next_size of an empty queue */
+#define CIUKI_MAILSLOT_WAIT_FOREVER 0xffffffffu /* MAILSLOT_WAIT_FOREVER: timeout never expires */
+enum ciuki_mailslot_action {
+    CIUKI_MAILSLOT_CREATE = 1,      /* name, max_message, timeout -> fd (server end) */
+    CIUKI_MAILSLOT_OPEN = 2,        /* name -> fd (client end, write only) */
+    CIUKI_MAILSLOT_READ = 3,        /* server fd: buffer/bytes -> result (one message; EMSGSIZE: stays queued) */
+    CIUKI_MAILSLOT_WRITE = 4,       /* client fd: buffer/bytes -> result (one message) */
+    CIUKI_MAILSLOT_INFO = 5,        /* server fd -> max_message, timeout, next_size, count */
+    CIUKI_MAILSLOT_SET_TIMEOUT = 6, /* server fd: timeout */
+    CIUKI_MAILSLOT_CANCEL = 7       /* server fd: ends blocked reads (ECANCELED) */
+};
+#define CIUKI_MAILSLOT_CLOEXEC 1u  /* CREATE/OPEN: the descriptor is not inherited */
+#define CIUKI_MAILSLOT_NOWAIT 2u   /* READ: do not wait (EAGAIN when empty) */
+struct ciuki_mailslot_args {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    int32_t fd;
+    uint32_t name;
+    uint32_t name_bytes;
+    uint32_t mode;
+    uint32_t max_message; /* CREATE in, INFO out; 0 = no limit (up to CIUKI_MAILSLOT_MESSAGE_MAX) */
+    uint32_t timeout;     /* CREATE/SET_TIMEOUT in, INFO out: read timeout in ms */
+    uint32_t buffer;
+    uint32_t bytes;
+    uint32_t result;      /* READ/WRITE: bytes moved */
+    uint32_t next_size;   /* INFO out: size of the next message, or NO_MESSAGE */
+    uint32_t count;       /* INFO out: messages waiting */
+    uint32_t cancel;      /* READ in: generation to abort on (0 = none); out: current */
+};
 #define CIUKI_INPUT_QUEUE_MAX 256
 #define CIUKI_INPUT_READ_MAX 64
 #define CIUKI_ARGV_MAX 256
@@ -510,6 +858,21 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_CHANNEL_FOCUS 2u
 #define CIUKI_CHANNEL_UNFOCUS 4u
 #define CIUKI_CHANNEL_INPUT 8u
+/* Ordinary RPC response: consume one peer request credit on delivery and
+ * create no reverse dependency. Unprivileged; does not alter the payload.
+ * Framed services/readiness channels reject it (their boundary is explicit). */
+#define CIUKI_CHANNEL_REPLY 16u
+/* fx-nsresponsive round 4: one-way notification (input, configure, frame
+ * and present acknowledgements of the desktop): delivery creates no request
+ * credit, so the sender's later read or poll wait lends its priority to the
+ * receiver only for requests that expect a reply. Received like an unmarked
+ * message. Unprivileged (it can only decline a donation); not with
+ * CIUKI_CHANNEL_REPLY; framed services/readiness channels reject it. */
+#define CIUKI_CHANNEL_NOTIFY 32u
+/* KEY: code = set-1 position, value 0 up, 1 down, 2 autorepeat. fx-gamekeys:
+ * an autorepeat's value2 counts the further autorepeats of the same key that
+ * were folded into it while it waited unread (Windows repeat count minus
+ * one); 0 everywhere else. */
 #define CIUKI_INPUT_KEY 1
 #define CIUKI_INPUT_TEXT 2
 #define CIUKI_INPUT_MOTION 3
@@ -519,6 +882,14 @@ typedef uint64_t ciuki_sigset_t;
 /* Kernel secure attention (physical Ctrl+Alt+Delete), delivered only on the
  * trusted logon UI's input grant; code = CIUKI_SECURITY_SECURE_ATTENTION. */
 #define CIUKI_INPUT_ATTENTION 13
+/* fx-usbhid: horizontal wheel (USB HID AC Pan, Linux REL_HWHEEL): value =
+ * signed detents, positive to the right (Windows WM_MOUSEHWHEEL sign). */
+#define CIUKI_INPUT_HWHEEL 14
+/* fx-usbhid: absolute pointer position (USB tablet, digitizer, touch screen):
+ * value = x, value2 = y, each 0..65535 across the screen (Windows
+ * MOUSEEVENTF_ABSOLUTE normalized coordinates). The desktop moves the
+ * pointer there and gives programs ordinary motion. */
+#define CIUKI_INPUT_ABSOLUTE 15
 #define CIUKI_KEY_VALUE_UP 0
 #define CIUKI_KEY_VALUE_DOWN 1
 #define CIUKI_KEY_VALUE_REPEAT 2
@@ -661,10 +1032,14 @@ typedef uint64_t ciuki_sigset_t;
 #define CIUKI_REG_SS 18
 
 #define CIUKI_SIGBIT(signo) (UINT64_C(1) << ((signo) - 1))
+/* Host builds that also include the host <sys/wait.h> (fx-l10n: the intl
+ * runtime pulls libc headers into desktop host tests) keep the host's. */
+#ifndef WIFEXITED
 #define WIFEXITED(status) (((uint32_t)(status) & 0x7fu) == 0)
 #define WEXITSTATUS(status) (((uint32_t)(status) >> 8) & 0xffu)
 #define WIFSIGNALED(status) (((uint32_t)(status) & 0x7fu) != 0)
 #define WTERMSIG(status) ((uint32_t)(status) & 0x7fu)
+#endif
 #define CIUKI_PTHREAD_MUTEX_INITIALIZER {{0}}
 #define CIUKI_PTHREAD_COND_INITIALIZER {{0}}
 #define CIUKI_PTHREAD_ONCE_INIT 0
@@ -768,7 +1143,72 @@ enum ciuki_syscall {
     CIUKI_SYS_RECOVERY = 99,
     CIUKI_SYS_NET_INFO = 100,
     CIUKI_SYS_SECURITY = 101,
+    /* fx-bc-ax8 round 4: Win32 named pipes; ebx = struct ciuki_npipe_args *. */
+    CIUKI_SYS_NPIPE = 102,
+    /* Reopen the caller's complete writable surface mapping, ebx=base;
+     * ecx/edx=0. Returns a close-on-exec descriptor of that same backing. */
+    CIUKI_SYS_SURFACE_REOPEN = 103,
+    /* fx-threadprio: native process/thread priority; see CIUKI_PRIORITY_*. */
+    CIUKI_SYS_PRIORITY = 104,
+    /* fx-gap61 w32r3: Win32 mailslots; ebx = struct ciuki_mailslot_args *.
+     * Directory change notifications need no syscall: they are W32_F_WATCH
+     * of the Win32 file service over the VFS watch registry (vfs.h). */
+    CIUKI_SYS_MAILSLOT = 105,
+    /* fx-kmod K1 (docs/design/kernel-modules.md KM13): the driver control
+     * request. ebx = struct ciuki_driver_control *, ecx = its size. The call
+     * number was free on `main` (ends at 101) and on every local branch
+     * (the integration head ends at 105) when K1 landed. */
+    CIUKI_SYS_DRIVER_CONTROL = 106,
 };
+/* fx-threadprio: native priorities, syscall 104 (CIUKI_SYS_PRIORITY):
+ * ebx=operation (GET/SET), ecx=scope, edx=id, esi=encoding, edi=SET value;
+ * ebp=0. Scope PROCESS: id is a PID (0 = the caller's process); SET applies
+ * the value to every native thread of the process and to the threads it
+ * creates later. Scope THREAD: id is a thread ID of the caller's own process
+ * (0 = the calling thread). Encoding NICE: values CIUKI_NICE_MIN..MAX.
+ * Encoding STEP: the Win32 THREAD_PRIORITY_* step (the SCHED_OTHER
+ * sched_priority); values between IDLE and LOWEST or HIGHEST and
+ * TIME_CRITICAL are rounded toward NORMAL as pthreads-win32 does. Both
+ * encodings use one kernel table; a thread reports the nice value it was
+ * given, or the table's nice value for a step. GET returns the value plus
+ * CIUKI_PRIORITY_GET_BIAS (never in the error interval). Any nonnegative
+ * nice (NORMAL or lower) is unprivileged; a negative nice (ABOVE_NORMAL and
+ * higher) needs an administrator or SYSTEM caller (EACCES). Win32 processes
+ * use SetThreadPriority/SetPriorityClass instead (EPERM). Threads of a
+ * system class (the session compositor, device workers) keep their class:
+ * scope THREAD refuses them (EPERM), scope PROCESS leaves them unchanged. */
+#define CIUKI_PRIORITY_GET 0u
+#define CIUKI_PRIORITY_SET 1u
+#define CIUKI_PRIORITY_PROCESS 0u
+#define CIUKI_PRIORITY_THREAD 1u
+#define CIUKI_PRIORITY_NICE 0u
+#define CIUKI_PRIORITY_STEP 1u
+#define CIUKI_PRIORITY_GET_BIAS 32
+/* fx-animsmooth: operation FRAME (scope THREAD, id 0 = the calling thread,
+ * encoding 0): the session compositor's own thread (the system compositor
+ * class, P_INTERACTIVE without a configured level) runs at the high level
+ * (13, above every focused application's 9 and its input boost's 11) for
+ * the next `value` milliseconds, 1..CIUKI_PRIORITY_FRAME_MAX_MS; 0 ends it
+ * now. A window animation asks for it frame by frame, so it ends at most
+ * that long after the last frame. Any other thread: EPERM; other scopes,
+ * ids, encodings or values: EINVAL. Returns 0. */
+#define CIUKI_PRIORITY_FRAME 2u
+#define CIUKI_PRIORITY_FRAME_MAX_MS 100u
+#define CIUKI_NICE_MIN (-20)
+#define CIUKI_NICE_MAX 19
+#define CIUKI_THREAD_PRIORITY_IDLE (-15)
+#define CIUKI_THREAD_PRIORITY_LOWEST (-2)
+#define CIUKI_THREAD_PRIORITY_BELOW_NORMAL (-1)
+#define CIUKI_THREAD_PRIORITY_NORMAL 0
+#define CIUKI_THREAD_PRIORITY_ABOVE_NORMAL 1
+#define CIUKI_THREAD_PRIORITY_HIGHEST 2
+#define CIUKI_THREAD_PRIORITY_TIME_CRITICAL 15
+/* GETENTROPY edx=1: sealed ACCOUNT only, ecx=28, esi/edi=volume low/high,
+ * ebp=0. Non-secret first-boot SID (12 bytes) and empty-password salt (16).
+ * EAGAIN for at most five seconds of entropy waiting, then labelled diversity
+ * fallback. edx=0 remains the strong, nonblocking random API. */
+#define CIUKI_ENTROPY_BOOTSTRAP 1u
+#define CIUKI_ENTROPY_BOOTSTRAP_BYTES 28u
 /* f5-03a: additive Win32 family, outside the native numbering (78-95 stay
  * free for F6). Only Win32-personality processes may use it. */
 enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
@@ -805,6 +1245,146 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_SERVICE_CONNECT 12u
 #define CIUKI_SECURITY_SERVICE_ACCEPT 13u
 #define CIUKI_SECURITY_SERVICE_CANCEL 14u
+/* fx-acceptwake: a listening descriptor; poll reports POLLIN while a
+ * connection to the caller's registered service waits for ACCEPT. */
+#define CIUKI_SECURITY_SERVICE_LISTEN 15u
+/* fx-ota ssh (review): a SYSTEM process of the SSH service lineage starts a
+ * program under an authenticated administrator's own credential, with pipe
+ * descriptors handed to the child (credential_address: the ciuki_credential
+ * of the account, session 0; spawn_address: ciuki_spawn_args with a pipe-only
+ * descriptor map). The kernel audits every such start. */
+#define CIUKI_SECURITY_SPAWN_REMOTE 16u
+/* fx-hlmode: coherence for process-local registry reads. CACHE_QUERY takes
+ * a live REGISTRY client endpoint_fd, returns stamp in result (0 disables
+ * caching) and endpoint generation in state. CACHE_PUBLISH is SYSTEM
+ * REGISTRY/ACCOUNT only: flags 1 begins
+ * publication, 0 completes it. A pending writer disables caching. No data,
+ * credential or authority is supplied by a client. Service teardown fences
+ * old stamps; wrap permanently disables caching for this boot. */
+#define CIUKI_SECURITY_REGISTRY_CACHE_QUERY 17u
+#define CIUKI_SECURITY_REGISTRY_CACHE_PUBLISH 18u
+/* fx-sshcmd (docs/design/ssh-admin.md 5.7): the remote logon session. CREATE:
+ * a SYSTEM process of the SSH service lineage, credential_address the
+ * sessionless remote template, spawn_address an input ciuki_security_remote
+ * (peer text), result the new session id; one per connection. END: the
+ * creating connection, LOGON or PID 1 begins the end of session_id (SIGTERM,
+ * then SIGKILL after the grace); state returns ACTIVE/CLOSING/DEAD. QUERY:
+ * output_address/output_bytes a ciuki_security_remote; session_id 0 is the
+ * caller's own session (kind 0 when sessionless), another id needs an
+ * administrator, SYSTEM or a member; the record also names the ACTIVE console
+ * session and its user. SPAWN_REMOTE with session_id set starts the child as
+ * a member of that REMOTE session of the calling connection. The session
+ * also ends when its connection or its last process exits. */
+/* fx-sshfix L5 (ssh-admin.md 5.8): QUERY's console_state is the ACTIVE
+ * console session's console: 0 nobody logged on, CIUKI_SECURITY_CONSOLE_TRUSTED
+ * (1) while the trusted gate is up (locked, the logon, unlock or
+ * Ctrl+Alt+Del screen, not yet activated), CIUKI_SECURITY_CONSOLE_USER (2)
+ * while the user's desktop shows. It was reserved[0]: zero in a CREATE
+ * input record. Service 7 admits a client only while it is USER. */
+#define CIUKI_SECURITY_REMOTE_SESSION_CREATE 19u
+#define CIUKI_SECURITY_REMOTE_SESSION_END 20u
+#define CIUKI_SECURITY_REMOTE_SESSION_QUERY 21u
+#define CIUKI_SECURITY_SESSION_KIND_CONSOLE 1u
+#define CIUKI_SECURITY_SESSION_KIND_REMOTE 2u
+#define CIUKI_SECURITY_REMOTE_PEER_MAX 48u
+#define CIUKI_SECURITY_REMOTE_END_GRACE_MS 5000u
+/* At most this many REMOTE sessions at a time: the SSH service's own cap of
+ * authenticated session processes (apps/sshd/port/ciuki_port.h
+ * CIUKI_SSH_SESSIONS_MAX). */
+#define CIUKI_SECURITY_REMOTE_SESSION_MAX 4u
+/* fx-xf5 round 3: an open file handed over a service link (Windows NT's
+ * configuration manager opens a RegLoadKey hive and its .LOG in the
+ * caller's security context and keeps those handles). spawn_address: a
+ * struct ciuki_security_file; output_address/output_bytes: the same record
+ * back (32 bytes); every other argument field 0. GIVE: the client end of
+ * the link (endpoint_fd, its bound subject) puts its descriptor `file`, or
+ * with CIUKI_SECURITY_FILE_WIN32 its Win32 file handle, in `slot` (a slot's
+ * earlier file is released); CIUKI_SECURITY_FILE_NONE empties the slot.
+ * Only a local regular file (a FAT file node) is accepted: EINVAL
+ * otherwise, EBADF for no such descriptor or handle. TAKE: the server end
+ * of the accepted link moves the slot's file into its descriptor table
+ * (close-on-exec); `file` and result are the new descriptor, `access` the
+ * description's O_ACCMODE; ENOENT when the slot is empty, EMFILE when no
+ * descriptor is free (the file stays). The description is unchanged: its
+ * access mode, its opener's subject and the rights granted at open bound
+ * every later operation (sec-k03). Pending files are released when either
+ * end of the link closes. EACCES for any other caller or a revoked link. */
+#define CIUKI_SECURITY_SERVICE_FILE 22u
+#define CIUKI_SECURITY_FILE_VERSION 1u
+#define CIUKI_SECURITY_FILE_GIVE 1u
+#define CIUKI_SECURITY_FILE_TAKE 2u
+#define CIUKI_SECURITY_FILE_WIN32 1u
+#define CIUKI_SECURITY_FILE_NONE 0xffffffffu
+#define CIUKI_SECURITY_FILE_SLOTS 2u
+/* fx-instacc round 4: the kernel's resolved access decision for a path as
+ * an account (docs/validation/fx-instacc.md "Finding 1"). Only a live SYSTEM
+ * process with the role REGISTRY may ask (EPERM otherwise): the registry
+ * broker changes files as SYSTEM on an administrator's behalf (WININIT.INI)
+ * and must apply that administrator's rights to the very objects the kernel
+ * resolves (8.3 aliases, case, layout views). spawn_address: a struct
+ * ciuki_security_path_check; output_address/output_bytes: the same record
+ * back (672 bytes); every other argument field 0. The path is walked as a
+ * transient subject holding uid/groups and, since round 5 (D1), the
+ * account's committed profile (no session, no process), so session views
+ * (C:\WINDOWS\TEMP -> the profile's Temp) resolve as in the account's own
+ * session; then `access` is checked on the object and `parent_access` on
+ * its parent directory with the production policy (px_policy_check_locked).
+ * The call returns 0 for a valid record and puts the decision in `result`
+ * (0 or a negative errno: EACCES, EROFS, ENOENT, ENOTDIR, ESTALE, EIO ...).
+ * With CIUKI_SECURITY_PATH_CHECK_MISSING a missing leaf answers kind 0 and
+ * only parent_access is checked. fx-instacc round 5 (D4): kind, profile_uid,
+ * object/parent, state and physical are reported only when result is 0
+ * (decision only otherwise). object/parent are identities: the OWNER object
+ * proof (volume serial, partition, a directory's first cluster or a file's
+ * namespace slot) with the first cluster, creation stamp, directory bit and
+ * volume serial folded in; EIO when the proof cannot be made (D2: fail
+ * closed); compared for equality only, never a credential. physical (D1):
+ * the path the kernel walked from the volume root, verified to resolve to
+ * the same object as the account and as the caller (else ESTALE). PIN /
+ * PIN_PARENT (D2): a granted object (its parent directory) is pinned: no
+ * caller but the REGISTRY service may then remove, rename or replace that
+ * namespace slot (EBUSY) until CIUKI_SECURITY_PATH_PINS COMMIT releases it
+ * unmarked or REGISTRY itself removes or renames it; state tells whether the
+ * slot was pinned before the call and whether it was removed or renamed
+ * since the volume was mounted (TOUCHED). fx-instacc round 6: with MISSING
+ * an absent object has nothing to pin (PIN pins nothing, PIN_PARENT still
+ * pins its directory); the pins of one check are installed together or not
+ * at all (result ENOSPC or EINVAL leaves every pin and marking as it was).
+ * uid 0 and CIUKI_UID_INVALID are
+ * refused. EINVAL for a malformed record, a relative path or a path without
+ * its NUL within 260 bytes; EOPNOTSUPP for record version 1. */
+#define CIUKI_SECURITY_PATH_CHECK 23u
+#define CIUKI_SECURITY_PATH_CHECK_VERSION 2u
+#define CIUKI_SECURITY_PATH_CHECK_MISSING 1u
+#define CIUKI_SECURITY_PATH_CHECK_PIN 2u
+#define CIUKI_SECURITY_PATH_CHECK_PIN_PARENT 4u
+#define CIUKI_PATH_STATE_OBJECT_PINNED 1u
+#define CIUKI_PATH_STATE_PARENT_PINNED 2u
+#define CIUKI_PATH_STATE_OBJECT_TOUCHED 4u
+#define CIUKI_PATH_STATE_PARENT_TOUCHED 8u
+#define CIUKI_PATH_PINS_MAX 256u
+/* fx-instacc round 5 (D2): the restart pins' marking generation. The
+ * REGISTRY service (a live SYSTEM process with that role) only; EPERM
+ * otherwise. spawn_address: a struct ciuki_security_path_pins;
+ * output_address/output_bytes: the same record back (16 bytes); every other
+ * argument field 0. BEGIN starts a new marking generation; COMMIT releases
+ * every pin not marked by CIUKI_SECURITY_PATH_CHECK_PIN/_PIN_PARENT since
+ * the last BEGIN. count: the pins held afterwards. */
+#define CIUKI_SECURITY_PATH_PINS 24u
+#define CIUKI_SECURITY_PATH_PINS_VERSION 1u
+#define CIUKI_SECURITY_PATH_PINS_BEGIN 1u
+#define CIUKI_SECURITY_PATH_PINS_COMMIT 2u
+#define CIUKI_PATH_ACCESS_READ 1u
+#define CIUKI_PATH_ACCESS_EXEC 2u
+#define CIUKI_PATH_ACCESS_TRAVERSE 4u
+#define CIUKI_PATH_ACCESS_WRITE 8u
+#define CIUKI_PATH_ACCESS_ADD 16u
+#define CIUKI_PATH_ACCESS_REMOVE 32u
+#define CIUKI_PATH_ACCESS_RENAME 64u
+#define CIUKI_PATH_ACCESS_META 128u
+#define CIUKI_PATH_KIND_ABSENT 0u
+#define CIUKI_PATH_KIND_FILE 1u
+#define CIUKI_PATH_KIND_DIRECTORY 2u
 #define CIUKI_SECURITY_LAUNCH_DESKTOP 1u
 #define CIUKI_SECURITY_LAUNCH_W32SRV 2u
 #define CIUKI_SECURITY_LAUNCH_PREPARING 1u
@@ -826,12 +1406,18 @@ enum ciuki_w32_syscall { CIUKI_SYS_W32 = 96 };
 #define CIUKI_SECURITY_ROLE_DESKTOP 6u
 #define CIUKI_SECURITY_ROLE_W32SRV 7u
 #define CIUKI_SECURITY_ROLE_SETUP 8u
+/* fx-ota ssh: the SSH service (/System/Services/sshd), a SYSTEM role started
+ * by PID 1 only when the trial configuration or the boot option enables it. */
+#define CIUKI_SECURITY_ROLE_SSHD 9u
 #define CIUKI_SECURITY_SERVICE_AUTH 1u
 #define CIUKI_SECURITY_SERVICE_ACCOUNTS 2u
 #define CIUKI_SECURITY_SERVICE_OWNER 3u
 #define CIUKI_SECURITY_SERVICE_REGISTRY 4u
 #define CIUKI_SECURITY_SERVICE_LOGON 5u
 #define CIUKI_SECURITY_SERVICE_W32SRV 6u
+/* fx-sshcmd: the console bridge, served by the DESKTOP role of a console
+ * session; admitted: a member of a REMOTE session with that session's uid. */
+#define CIUKI_SECURITY_SERVICE_DESKTOP 7u
 #define CIUKI_SECURITY_SERVICE_BODY_MAX 8192u
 #define CIUKI_SECURITY_SERVICE_PENDING_MAX 8u
 #define CIUKI_SECURITY_SERVICE_FRAGMENT_MAX 192u
@@ -927,6 +1513,26 @@ struct ciuki_security_console {
     uint32_t authentication_epoch;
     uint32_t reserved[3];
 };
+/* Output-only on ACCOUNT's accepted endpoint: the peer is a live SYSTEM
+ * member of the SSH service lineage. Allows only eligible PROFILE reads. */
+#define CIUKI_SECURITY_LINK_SSH_PROFILE 1u
+struct ciuki_security_remote {
+    uint32_t version;
+    uint32_t size;
+    uint32_t session_id;
+    uint32_t kind;
+    uint32_t uid;
+    uint32_t state;
+    uint32_t creator_pid;
+    uint32_t members;
+    uint32_t console_session_id;
+    uint32_t console_uid;
+    uint32_t started_ms_lo;
+    uint32_t started_ms_hi;
+    char peer[48];
+    uint32_t console_state; /* fx-sshfix: 0 nobody, CONSOLE_TRUSTED locked or logon screen, CONSOLE_USER; 0 in CREATE */
+    uint32_t reserved[7];
+};
 struct ciuki_security_link {
     uint32_t version;
     uint32_t size;
@@ -944,7 +1550,48 @@ struct ciuki_security_link {
     uint32_t request_id_hi;
     uint32_t reserved[2];
 };
+/* fx-xf5 round 3: CIUKI_SECURITY_SERVICE_FILE (call 101 operation 22). */
+struct ciuki_security_file {
+    uint32_t version; /* 0: CIUKI_SECURITY_FILE_VERSION */
+    uint32_t size; /* 4: 32 */
+    uint32_t action; /* 8: CIUKI_SECURITY_FILE_GIVE or _TAKE */
+    uint32_t flags; /* 12: GIVE: CIUKI_SECURITY_FILE_WIN32; TAKE: 0 */
+    int32_t endpoint_fd; /* 16: the caller's end of the service link */
+    uint32_t slot; /* 20: 0 .. CIUKI_SECURITY_FILE_SLOTS - 1 */
+    uint32_t file; /* 24: GIVE: descriptor, Win32 handle or _NONE; TAKE: 0 in, descriptor out */
+    uint32_t access; /* 28: 0 in; TAKE out: O_ACCMODE of the description */
+};
+/* fx-instacc round 4: CIUKI_SECURITY_PATH_CHECK (call 101 operation 23);
+ * record version 2 since round 5 (state, physical). */
+struct ciuki_security_path_check {
+    uint32_t version; /* 0: CIUKI_SECURITY_PATH_CHECK_VERSION */
+    uint32_t size; /* 4: 672 */
+    uint32_t access; /* 8: CIUKI_PATH_ACCESS_* on the object */
+    uint32_t parent_access; /* 12: CIUKI_PATH_ACCESS_* on its parent directory, 0 none */
+    uint32_t uid; /* 16: the account evaluated */
+    uint32_t group_count; /* 20: 1 .. CIUKI_SECURITY_GROUP_MAX */
+    uint32_t groups[8]; /* 24: unused entries 0 */
+    uint32_t flags; /* 56: CIUKI_SECURITY_PATH_CHECK_MISSING, _PIN, _PIN_PARENT */
+    uint32_t kind; /* 60: out: CIUKI_PATH_KIND_* */
+    int32_t result; /* 64: out: 0 granted or a negative errno */
+    uint32_t profile_uid; /* 68: out: owner of the private profile holding it, CIUKI_UID_INVALID none */
+    uint8_t object[32]; /* 72: out: identity of the object, zero when absent */
+    uint8_t parent[32]; /* 104: out: identity of its parent directory */
+    char path[260]; /* 136: in: absolute native path, NUL-terminated */
+    uint32_t state; /* 396: out: CIUKI_PATH_STATE_* */
+    uint32_t reserved; /* 400: 0 */
+    char physical[268]; /* 404: out: the physical path walked, NUL-terminated; empty unless result is 0 */
+};
+/* fx-instacc round 5 (D2): CIUKI_SECURITY_PATH_PINS (call 101 operation 24). */
+struct ciuki_security_path_pins {
+    uint32_t version; /* 0: CIUKI_SECURITY_PATH_PINS_VERSION */
+    uint32_t size; /* 4: 16 */
+    uint32_t action; /* 8: CIUKI_SECURITY_PATH_PINS_BEGIN or _COMMIT */
+    uint32_t count; /* 12: 0 in; out: the pins held */
+};
 #pragma pack(pop)
+_Static_assert(sizeof(struct ciuki_security_path_check) == 672, "path check ABI");
+_Static_assert(sizeof(struct ciuki_security_path_pins) == 16, "path pins ABI");
 
 /* f2-39: diagnostic markers, no copied wire record. See execution-abi.md. */
 #define CIUKI_LAUNCH_STATUS 0u
@@ -957,7 +1604,13 @@ struct ciuki_security_link {
 #pragma pack(push, 4)
 
 /* F2-41: read-only, fixed copied device inventory (device-manager.md). */
-#define CIUKI_DEVICES_VERSION 2u
+/* fx-aboutui: version 3 appends the processor's CPUID identity (signature, brand index, cache sizes) and the
+ * build number (the commit count of the built source, 0 when unknown) after leases[]; every earlier offset is
+ * unchanged. */
+#define CIUKI_DEVICES_VERSION 3u
+#define CIUKI_CPU_CACHE_NONE 0u      /* cpu_cache_source: the processor reported no cache size */
+#define CIUKI_CPU_CACHE_LEAF2 1u     /* Intel CPUID function 2 descriptors (AP-485 table 3-7) */
+#define CIUKI_CPU_CACHE_EXT 2u       /* extended functions 8000_0005h/8000_0006h (AMD pub. 20734) */
 #define CIUKI_DEVICE_ACCELERATOR_ID 0x30010u
 #define CIUKI_DEVICES_MAX 64u
 #define CIUKI_DEVICE_RESOURCES 8u
@@ -1057,7 +1710,132 @@ struct ciuki_devices_info {
     struct ciuki_device_record devices[64];
     struct ciuki_driver_record drivers[16];
     struct ciuki_device_lease leases[64];
+    uint32_t cpu_signature;
+    uint32_t cpu_brand_index;
+    uint32_t cpu_extended_max;
+    uint32_t cpu_cache_source;
+    uint32_t cpu_cache_l1d_kb;
+    uint32_t cpu_cache_l1i_kb;
+    uint32_t cpu_cache_l2_kb;
+    uint32_t cpu_cache_l3_kb;
+    uint32_t build_number;
 };
+
+/* fx-kmod K1 (KM13): the driver catalogue, a size-dispatched query of call
+ * 76 beside ciuki_devices_info (which stays at version 3, offsets
+ * unchanged). The caller sets version and size in the header of a
+ * sizeof(struct ciuki_driver_catalog) buffer; the kernel fills it whole.
+ * One row per built-in driver and one per provider of every module in the
+ * kernel's manifest, in that order; more than CIUKI_DRIVER_CATALOG_MAX rows
+ * set CIUKI_DRIVER_CATALOG_TRUNCATED. generation advances on every module
+ * load, unload, refusal and control request completion. A later version
+ * appends fields only. */
+#define CIUKI_DRIVER_CATALOG_VERSION 1u
+#define CIUKI_DRIVER_CATALOG_MAX 96u
+#define CIUKI_DRIVER_KIND_BUILTIN 0u
+#define CIUKI_DRIVER_KIND_MODULE 1u
+#define CIUKI_DRIVER_LIVE 0u        /* built in, or a module loaded and bound */
+#define CIUKI_DRIVER_AVAILABLE 1u   /* a module in the manifest, not loaded */
+#define CIUKI_DRIVER_LOADED 2u      /* a module loaded with no binding (transient) */
+#define CIUKI_DRIVER_FAILED 3u      /* the last load or unload was refused: see reason */
+#define CIUKI_DRIVER_SKIPPED 4u     /* its device-keyed ASD record holds it off */
+#define CIUKI_DRIVER_DEFUNCT 5u     /* KM10.8: memory kept until restart */
+#define CIUKI_DRIVER_CATALOG_TRUNCATED 1u
+struct ciuki_driver_entry {
+    char name[32];        /* provider ID or built-in name */
+    char build[32];       /* kernel build ID; a module adds "+" and its SHA-256 prefix */
+    char policy[64];
+    char file[16];        /* "SAVAGE.CKM"; empty for a built-in driver */
+    char reason[48];      /* last refusal, e.g. "hash" or "busy_stream" */
+    uint32_t kind;        /* CIUKI_DRIVER_KIND_* */
+    uint32_t class_id;    /* CIUKI_DEVICE_* */
+    uint32_t state;       /* CIUKI_DRIVER_* */
+    uint32_t bound_devices;
+    uint32_t loads;       /* this boot */
+    uint32_t unloads;     /* this boot */
+    uint32_t ro_bytes;
+    uint32_t rw_bytes;
+};
+struct ciuki_driver_catalog {
+    uint32_t version;
+    uint32_t size;
+    uint32_t count;
+    uint32_t flags;       /* CIUKI_DRIVER_CATALOG_TRUNCATED */
+    uint32_t generation;
+    uint32_t reserved[3];
+    struct ciuki_driver_entry entries[96];
+};
+_Static_assert(sizeof(struct ciuki_driver_entry) == 224, "driver entry ABI");
+_Static_assert(sizeof(struct ciuki_driver_catalog) == 21536, "driver catalogue ABI");
+
+/* fx-kmod K1 (KM13): the privileged driver control request, system call 106.
+ * Administrators and SYSTEM only (as call 99 SETTING). The kernel owns a
+ * request from submission to completion: it keeps no pointer into the
+ * caller, a caller that exits leaves it to run, and the call returns
+ * -EINPROGRESS (status QUEUED or RUNNING, request_id set) when wait_ms ends
+ * first. Return values: 0 with status DONE (result, step and reason final),
+ * or CANCELLED / EXPIRED for the QUERY and CANCEL actions; -EINPROGRESS;
+ * -EBUSY (a conflicting request on the same target; request_id is the
+ * running one); -EAGAIN (all eight request slots busy, nothing persisted);
+ * -EPERM, -EINVAL, -ENOENT (unknown module or id), -ENODEV (device not
+ * found), -EACCES (a listed device that stays with a boot-critical built-in
+ * driver: system and disk-class records, the firmware display, keyboard and
+ * mouse), -EALREADY (CANCEL_REQUEST once RUNNING). The record is copied out
+ * on every return that carries a request. UNBIND_DEVICE persists
+ * `disabled=1` for device_id before it queues, BIND_DEVICE persists
+ * `disabled=0` and, when name holds a provider ID ("-" for none), the driver
+ * override (KM10.2, "persist first"). fx-kmod K2: device_id is any device
+ * the Device Manager query lists, on any bus. A device a module holds is
+ * unbound (and, for BIND, selected again) at once; CIUKI_DEVICE_ACCELERATOR_ID
+ * stands for every display binding; a device with a built-in driver
+ * completes DONE with result -ENODEV and reason "not_bound": the setting
+ * applies at the next start (Device Manager asks for a restart). */
+#define CIUKI_DRIVER_CONTROL_VERSION 1u
+#define CIUKI_DRIVER_UNLOAD_MODULE   1u
+#define CIUKI_DRIVER_LOAD_MODULE     2u
+#define CIUKI_DRIVER_UNBIND_DEVICE   3u
+#define CIUKI_DRIVER_BIND_DEVICE     4u
+#define CIUKI_DRIVER_QUERY_REQUEST   5u   /* read a request by request_id */
+#define CIUKI_DRIVER_CANCEL_REQUEST  6u   /* only while QUEUED */
+#define CIUKI_DRIVER_REQ_QUEUED      1u
+#define CIUKI_DRIVER_REQ_RUNNING     2u
+#define CIUKI_DRIVER_REQ_DONE        3u   /* result, step and reason are final */
+#define CIUKI_DRIVER_REQ_CANCELLED   4u
+#define CIUKI_DRIVER_REQ_EXPIRED     5u   /* the id is no longer held */
+#define CIUKI_DRIVER_WAIT_MAX_MS 10000u
+struct ciuki_driver_control {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;       /* CIUKI_DRIVER_*_MODULE .. CIUKI_DRIVER_CANCEL_REQUEST */
+    uint32_t device_id;    /* the Device Manager id, for the device actions */
+    char name[16];         /* NAME.CKM for the module actions; provider ID for BIND_DEVICE */
+    uint32_t wait_ms;      /* in: 0..CIUKI_DRIVER_WAIT_MAX_MS */
+    uint32_t request_id;   /* in: QUERY and CANCEL; out: the request's id */
+    uint32_t status;       /* out: CIUKI_DRIVER_REQ_* */
+    int32_t result;        /* out: final when status is DONE */
+    uint32_t step;         /* out: the KM10 step reached */
+    char reason[48];       /* out: the KM10.8 reason */
+};
+_Static_assert(sizeof(struct ciuki_driver_control) == 100, "driver control ABI");
+
+/* fx-lowres: read-only call 76, exact size; header version/size on input.
+ * Normal-zone watermarks and reclaim counters come from the memory ledger.
+ * interactive is true only for the caller owning the visible user console. */
+#define CIUKI_RESOURCE_STATUS_VERSION 4u
+struct ciuki_resource_status {
+    uint32_t version;
+    uint32_t size;
+    int64_t commit_available_pages;
+    uint32_t free_pages;
+    uint32_t low_pages;
+    uint32_t high_pages;
+    uint32_t pressure;
+    uint32_t reclaim_episodes;
+    uint32_t reclaim_stalls;
+    uint32_t fullscreen;
+    uint32_t interactive;
+};
+_Static_assert(sizeof(struct ciuki_resource_status)==48, "resource status ABI");
 
 /* f9-07: retained hardware identity, additive call 76 version 3. */
 #define CIUKI_HARDWARE_VERSION 3u
@@ -1086,10 +1864,230 @@ struct ciuki_hardware_info {
 };
 
 /* Read-only /dev/net carrier snapshot. IP configuration is reserved for lwIP.
- * Initialize version/size and zero reserved fields before NET_GET_STATE. */
+ * Initialize version/size and zero reserved fields before NET_GET_STATE.
+ * fx-idlework2: poll() on a /dev/net description reports POLLIN while it has
+ * not read (NET_GET_STATE) the current adapter state: presence, driver, MAC,
+ * link, running/quarantined/disabled state, reason or IPv4 address (the frame
+ * counters are not a change). Windows 98: the NDIS status indication
+ * (NdisMIndicateStatus media connect/disconnect) and the RNA connection
+ * events behind the tray's network icon; before, the tray re-read every 2 s. */
 #define CIUKI_NET_VERSION 1u
 #define NET_GET_STATE 0x4301u
 #define NET_QUERY_DRIVER_PACK 0x4302u
+#define NET_PROVIDER_CONTROL 0x4303u
+#define NET_GET_COUNTERS 0x4304u
+/* RFC 2233/2863 interface counters; one adapter snapshot under its mutex.
+ * Transmit backpressure is retriable and does not count as a discard. */
+struct ciuki_net_counters {
+    uint32_t version;
+    uint32_t size;
+    uint32_t index;
+    uint32_t count;
+    uint64_t rx_bytes;
+    uint64_t tx_bytes;
+    uint64_t rx_unicast;
+    uint64_t tx_unicast;
+    uint64_t rx_nonunicast;
+    uint64_t tx_nonunicast;
+    uint64_t rx_discards;
+    uint64_t tx_discards;
+    uint64_t rx_errors;
+    uint64_t tx_errors;
+    uint64_t rx_unknown;
+};
+/* fx-bc-nw3: one NetBIOS NCB (IBM NetBIOS 3.0 / nb30.h) on LANA 0, run by
+ * the kernel's NetBIOS-over-TCP engine (RFC 1001/1002) as Windows 98
+ * VNETBIOS over VNBT. The control blocks until the command completes;
+ * netapi32 runs ASYNCH commands on a worker thread. The calling description
+ * is the NetBIOS environment: its names, sessions and outstanding commands
+ * end when it closes. buffer/length are the NCB buffer (receive commands
+ * return the byte count in length); a chain send's second buffer is
+ * buffer2/length2. tag is the caller's NCB address, the identity NCBCANCEL
+ * names in cancel. Results: retcode, lsn, num, callname. */
+#define NET_NETBIOS 0x4306u
+#define CIUKI_NETBIOS_VERSION 1u
+#define CIUKI_NETBIOS_RESOLVE 0x7eu /* private: H-node name to IPv4 list */
+/* fx-bc-net7 (NW-6): LMHOSTS #PRE entries preloaded into the engine's shared
+ * remote name cache, as Windows VNBT does at start and NBTSTAT -R repeats
+ * ("purge and preload of the NBT Remote Cache Name Table"). buffer holds
+ * length / sizeof(struct ciuki_netbios_preload) records (at most
+ * CIUKI_NETBIOS_PRELOAD_MAX); the dynamic entries and the previous preload
+ * are purged first, preloaded names never expire, num returns the count
+ * loaded. Administrators and SYSTEM only (-EACCES otherwise). */
+#define CIUKI_NETBIOS_PRELOAD 0x7du
+#define CIUKI_NETBIOS_PRELOAD_MAX 32u
+struct ciuki_netbios_preload {
+    uint8_t name[16];
+    uint32_t address;
+    uint32_t group;
+};
+_Static_assert(sizeof(struct ciuki_netbios_preload) == 24, "NetBIOS preload record ABI");
+#define CIUKI_NETBIOS_SESSION_PORT 139u
+#define CIUKI_NETBIOS_RETARGET_PORT 7139u
+struct ciuki_netbios_ncb {
+    uint32_t version;
+    uint32_t size;
+    uint32_t buffer;
+    uint32_t length;
+    uint32_t buffer2;
+    uint32_t length2;
+    uint32_t tag;
+    uint32_t cancel;
+    uint8_t command;
+    uint8_t retcode;
+    uint8_t lsn;
+    uint8_t num;
+    uint8_t lana;
+    uint8_t rto;
+    uint8_t sto;
+    uint8_t reserved;
+    uint8_t callname[16];
+    uint8_t name[16];
+};
+_Static_assert(sizeof(struct ciuki_netbios_ncb) == 72, "NetBIOS NCB control ABI");
+/* Native MPR management: GET/SET bindings and provider password callbacks.
+ * GET/SET is machine policy, password is a session operation. All strings
+ * are bounded copied records. Old/new password fields are always erased. */
+#define NET_PROVIDER_ADMIN 0x4305u
+#define CIUKI_NETWORK_ADMIN_GET 0u
+#define CIUKI_NETWORK_ADMIN_SET 1u
+#define CIUKI_NETWORK_ADMIN_PASSWORD 2u
+#define CIUKI_NETWORK_CLIENT 1u
+#define CIUKI_NETWORK_TCPIP 2u
+struct ciuki_network_admin {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t generation;
+    uint32_t installed;
+    uint32_t bindings;
+    char server[256];
+    char user[128];
+    char old_password[16];
+    char password[16];
+    uint32_t wins_mode; /* 0 DHCP, 1 explicit, 2 disabled */
+    uint32_t wins[2];
+    char scope[64];
+};
+/* fx-bc-nw6, Windows 98 Network > Configuration: version 2 (size of
+ * ciuki_network_admin2) adds File and printer sharing bindings (bit i:
+ * sharing over TCP/IP on adapter i), the Primary Network Logon, the Client
+ * for Microsoft Networks logon options and domain (1-15 NetBIOS characters,
+ * used as the account domain of connections naming a user but no domain
+ * while LOGON_DOMAIN is set), and reports the NetBIOS node type in use
+ * (1 b, 2 p, 4 m, 8 h). LOGON_RESTORE verifies every remembered connection
+ * at logon; without it Quick logon connects on first use. Version 1
+ * records keep the version 2 fields unchanged. */
+#define CIUKI_NETWORK_ADMIN_VERSION2 2u
+#define CIUKI_NETWORK_LOGON_WINDOWS 0u
+#define CIUKI_NETWORK_LOGON_CLIENT 1u
+#define CIUKI_NETWORK_LOGON_DOMAIN 1u
+#define CIUKI_NETWORK_LOGON_RESTORE 2u
+/* fx-netgaps: opt-in system policies; absent bits preserve local fallback
+ * and asynchronous NETLOGON scripts. Persisted with the v2 client options. */
+#define CIUKI_NETWORK_LOGON_REQUIRE 4u
+#define CIUKI_NETWORK_LOGON_SYNC 8u
+struct ciuki_network_admin2 {
+    struct ciuki_network_admin head;
+    uint32_t sharing_bindings;
+    uint32_t primary_logon;
+    uint32_t logon_flags;
+    char logon_domain[16];
+    uint32_t node_type;
+};
+_Static_assert(sizeof(struct ciuki_network_admin2) == 548, "network admin v2 ABI");
+#define CIUKI_NETWORK_VERSION 1u
+#define CIUKI_NETWORK_MAP 1u
+#define CIUKI_NETWORK_DISCONNECT 2u
+#define CIUKI_NETWORK_QUERY 3u
+#define CIUKI_NETWORK_RECONNECT 4u
+#define CIUKI_NETWORK_ENUM 5u
+#define CIUKI_NETWORK_BROWSE 6u
+#define CIUKI_NETWORK_PRINT 8u
+/* fx-bc-nw3 Windows 98 password list (.PWL behaviour). MAP with
+ * SAVE_PASSWORD keeps an accepted share password for the user; later
+ * connections without a password use it. CACHE_* manage the list like MPR
+ * WNetCachePassword/WNetGetCachedPassword/WNetRemoveCachedPassword/
+ * WNetEnumCachedPasswords: target = resource, index = type byte (CACHE_ENUM:
+ * the entry index, letter = type filter or 256 for any, reply type in
+ * index). Type 6 entries are the redirector's: GET refuses them and ENUM
+ * returns them without password. REMOVE with an empty target and type 256
+ * clears the whole list. The list is unlocked at logon, wiped at logoff. */
+#define CIUKI_NETWORK_SAVE_PASSWORD 16u
+#define CIUKI_NETWORK_CACHE_SET 9u
+#define CIUKI_NETWORK_CACHE_GET 10u
+#define CIUKI_NETWORK_CACHE_REMOVE 11u
+#define CIUKI_NETWORK_CACHE_ENUM 12u
+/* fx-gap61 round 3 (NW-12): Windows 9x domain logon record. target holds "\\controller", a NUL, then this
+ * computer's name (1-15 characters); user/domain/password are the caller's own credentials (as for MAP). The
+ * kernel sets up a user session on \\controller\IPC$, makes RAP NetWkstaUserLogon (level 1) and disconnects;
+ * nothing is kept. On success target is \\controller\NETLOGON\<script> (empty without a logon script) and index
+ * the account privilege (0 guest, 1 user, 2 administrator, 0xFFFFFFFF when the controller validated the session
+ * but does not answer NetWkstaUserLogon); a refused password or account is EACCES. */
+#define CIUKI_NETWORK_DOMAIN_LOGON 13u
+#define CIUKI_NETWORK_CACHE_SHARE 6u
+#define CIUKI_NETWORK_CACHE_ANY 256u
+#define CIUKI_NETWORK_REMEMBER 1u
+#define CIUKI_NETWORK_FORCE 4u
+/* Session is derived from the retained caller, never supplied by userspace.
+ * Query returns target/user/domain and clears password. No password is saved.
+ * MAP with CIUKI_NETWORK_PRINT and letter 0 connects \\server\printer as a
+ * device-less printer (Windows 98 RESOURCETYPE_PRINT); writing to that UNC
+ * root then prints, and QUERY/ENUM report the flag. */
+struct ciuki_network_mapping {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t flags;
+    uint32_t letter;
+    uint32_t index;
+    uint32_t connected;
+    char target[1040];
+    char user[128];
+    char domain[128];
+    char password[128];
+};
+/* ACCOUNT prepares only after local authentication, on its worker. LOGON
+ * binds that attempt to the verified new session before launching programs.
+ * Queries/reads/finish/prompt are confined to the caller's own live session.
+ * Secrets are input-only, never returned, persisted or placed in diagnostics.
+ * PREPARE returns validation state even on network failure; REQUIRE refuses
+ * the local outcome in ACCOUNT. BIND consumes one pending attempt. READ is
+ * bounded script data from the validating controller, never a client path.
+ * FINISH releases script bytes and the synchronous activation fence. */
+#define NET_LOGON_CONTROL 0x4308u
+#define CIUKI_NETWORK_LOGON_PREPARE 1u
+#define CIUKI_NETWORK_LOGON_BIND 2u
+#define CIUKI_NETWORK_LOGON_QUERY 3u
+#define CIUKI_NETWORK_LOGON_READ 4u
+#define CIUKI_NETWORK_LOGON_FINISH 5u
+#define CIUKI_NETWORK_LOGON_CANCEL 6u
+#define CIUKI_NETWORK_LOGON_PROMPT 7u
+#define CIUKI_NETWORK_LOGON_NONE 0u
+#define CIUKI_NETWORK_LOGON_VALIDATED 1u
+#define CIUKI_NETWORK_LOGON_PASSWORD 2u
+#define CIUKI_NETWORK_LOGON_UNAVAILABLE 3u
+#define CIUKI_NETWORK_LOGON_SCRIPT_MAX 65536u
+struct ciuki_network_logon {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t uid;
+    uint32_t session;
+    uint32_t attempt_lo;
+    uint32_t attempt_hi;
+    uint32_t flags;
+    uint32_t state;
+    int32_t error;
+    uint32_t offset;
+    uint32_t length;
+    uint32_t total;
+    char controller[256];
+    char user[128];
+    char password[512];
+    char script[260];
+    uint8_t data[1024];
+};
 #define CIUKI_DRIVER_PACK_VERSION 1u
 /* Read-only compiled qualification and retained-host observation. No enable
  * authority: boot admission always rechecks the exact installed manifest. */
@@ -1146,6 +2144,81 @@ _Static_assert(sizeof(struct ciuki_net_state) == 96, "network state ABI");
 #define CIUKI_NETCTL_SET 1u
 #define CIUKI_NETCTL_RENEW 2u
 #define CIUKI_NETCTL_RELEASE 3u
+/* Call 90, distinct copied record. CONNECT queues work; GET never dials.
+ * A link belongs to its verified interactive UID/session, not its caller PID.
+ * Secrets are input-only and cleared in every returned record.
+ * Two independent slots: the serial slot (modem, null-modem cable, Direct
+ * Cable Connection) and the tunnel slot, selected on every operation by
+ * CIUKI_DUN_VPN (Microsoft VPN Adapter, PPTP; phone holds the server host
+ * name or dotted IPv4 address, port/baud are ignored). CABLE_GUEST and
+ * CABLE_HOST are the Direct Cable Connection roles on a null-modem COM
+ * cable: the Windows "CLIENT"/"CLIENTSERVER" exchange, then PPP with the
+ * host assigning 169.254.55.2 to the guest (host 169.254.55.1); the host
+ * password is optional (password field), no default route or DNS change. */
+#define CIUKI_DUN_VERSION 1u
+#define CIUKI_DUN_GET 16u
+#define CIUKI_DUN_CONNECT 17u
+#define CIUKI_DUN_DISCONNECT 18u
+#define CIUKI_DUN_OFFLINE 0u
+#define CIUKI_DUN_DIALING 1u
+#define CIUKI_DUN_NEGOTIATING 2u
+#define CIUKI_DUN_CONNECTED 3u
+#define CIUKI_DUN_FAILED 4u
+#define CIUKI_DUN_ENCRYPTED_PASSWORD 1u
+#define CIUKI_DUN_ENCRYPT_DATA 2u
+#define CIUKI_DUN_DEFAULT_ROUTE 4u
+#define CIUKI_DUN_DIRECT 8u
+#define CIUKI_DUN_VPN 16u
+#define CIUKI_DUN_CABLE_GUEST 32u
+#define CIUKI_DUN_CABLE_HOST 64u
+/* fx-bc-nw5: Dial-Up Server on the serial slot (Windows 98 Dial-Up
+ * Networking > Connections > Dial-Up Server, "Allow caller access"). The
+ * kernel initialises the modem for manual answer, answers a RING with ATA,
+ * runs the PPP server (169.254.55.1, the caller gets 169.254.55.2) with the
+ * optional share-level password (any caller user name; ENCRYPTED_PASSWORD
+ * refuses PAP, "Require encrypted password"), and after each call hangs up
+ * (DTR drop) and monitors the line again until DISCONNECT. While no caller
+ * is connected the state stays DIALING ("Monitoring"). Administrators only.
+ * DISCONNECT with CIUKI_DUN_CALLER ends the current call only ("Disconnect
+ * User") and keeps the server answering.
+ * fx-pppqual round 2: for the two PPP server roles (ANSWER, CABLE_HOST) the
+ * user field is the computer name (0-15 characters 0x21-0x7e, empty: the
+ * default CIUKIOS) sent as the Name of the CHAP/MS-CHAP Challenge; the
+ * Dial-Up Server reports DIALING (monitoring) as soon as a call leaves the
+ * PPP Network phase (Terminate-Request, Disconnect User). */
+#define CIUKI_DUN_ANSWER 128u
+#define CIUKI_DUN_CALLER 256u
+/* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+ * dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+ * CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+ * direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+ * Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*). */
+#define CIUKI_DUN_COMPRESS 512u
+/* fx-gap61 NW-11: "Enable software compression" of the Windows 98 Server Types
+ * dialog and of the Dial-Up Server: MPPC (RFC 2118) is offered and accepted in
+ * CCP option 18 (C bit) alone or together with MPPE; one 8192-byte history per
+ * direction, CCP Reset-Request/Ack resynchronisation. Valid on dial-up, the
+ * Dial-Up Server and the VPN adapter; refused on a null-modem cable (CABLE_*). */
+#define CIUKI_DUN_COMPRESS 512u
+struct ciuki_dialup {
+    uint32_t version;
+    uint32_t size;
+    uint32_t generation;
+    uint32_t state;
+    uint32_t port;
+    uint32_t baud;
+    uint32_t flags;
+    uint32_t idle_seconds;
+    uint32_t address;
+    uint32_t peer;
+    uint32_t dns[2];
+    int32_t error;
+    uint32_t received;
+    uint32_t transmitted;
+    char phone[64];
+    char user[128];
+    char password[128];
+};
 #define CIUKI_NET_MEDIA_AUTO 1u
 #define CIUKI_NET_MEDIA_10 2u
 #define CIUKI_NET_MEDIA_100 4u
@@ -1272,6 +2345,9 @@ struct ciuki_setup_net {
 #define CIUKI_TIME_DAYLIGHT 4u
 #define CIUKI_TIME_ADJUSTED 8u
 #define CIUKI_TIME_AUTHORITY 16u
+/* Query only: no configured RTC convention; Setup may interpret the source
+ * wall calendar in its selected local zone. Explicit UTC never sets this. */
+#define CIUKI_TIME_RTC_UNSET 32u
 #define CIUKI_TIME_ZONE_MAX 48u
 #define CIUKI_TIME_RULE_MAX 64u
 #define CIUKI_TIME_NAME_MAX 16u
@@ -1297,11 +2373,50 @@ struct ciuki_time_zone {
 _Static_assert(sizeof(struct ciuki_time_zone) == 208, "time zone ABI");
 
 
+/* fx-sntp: syscall 97 also accepts this size, version 1. GET is public;
+ * SET and UPDATE require an administrator. SET queues persistence; PENDING
+ * clears when it completes. next_poll_ms is a monotonic deadline. */
+#define CIUKI_SNTP_VERSION 1u
+#define CIUKI_SNTP_GET 0u
+#define CIUKI_SNTP_SET 1u
+#define CIUKI_SNTP_UPDATE 2u
+#define CIUKI_SNTP_ENABLED 1u
+#define CIUKI_SNTP_AUTHORITY 2u
+#define CIUKI_SNTP_NETWORK 4u
+#define CIUKI_SNTP_PENDING 8u
+#define CIUKI_SNTP_IDLE 0u
+#define CIUKI_SNTP_WAITING 1u
+#define CIUKI_SNTP_SLEW 2u
+#define CIUKI_SNTP_STEP 3u
+#define CIUKI_SNTP_KOD 4u
+#define CIUKI_SNTP_TIMEOUT 5u
+#define CIUKI_SNTP_INVALID 6u
+#define CIUKI_SNTP_DNS 7u
+#define CIUKI_SNTP_IO 8u
+#define CIUKI_SNTP_SERVER_MAX 128u
+struct ciuki_sntp {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t flags;
+    uint32_t result;
+    int32_t error;
+    int64_t offset_ms;
+    int64_t last_utc;
+    uint64_t next_poll_ms;
+    char server[128];
+};
+_Static_assert(sizeof(struct ciuki_sntp) == 176, "SNTP ABI");
+
+
 /* /dev/media: v2 adds per-drive types; v1 remains accepted at its old size.
  * removable_mask includes ejectable USB and optical media; type[] distinguishes them.
  * fx-emptydrive: a CD-ROM drive owns its letter from boot; type[] reports
  * CIUKI_MEDIA_OPTICAL there with or without a disc, removable_mask has the
  * bit (and generation[] the medium) only while a disc is mounted.
+ * fx-usbstick round 2: a USB card reader without a card reports
+ * CIUKI_MEDIA_USB at its letter without its removable_mask bit, generation[]
+ * the reader's; MEDIA_SAFE_REMOVE of that generation ejects the reader.
  * A removal names a generation and ejects the physical USB device or CD. */
 #define CIUKI_MEDIA_VERSION 2u
 #define CIUKI_MEDIA_VERSION_1 1u
@@ -1310,6 +2425,8 @@ _Static_assert(sizeof(struct ciuki_time_zone) == 208, "time zone ABI");
 #define CIUKI_MEDIA_OPTICAL 2u
 /* Retained successful USB removal: absent from removable_mask, same generation. */
 #define CIUKI_MEDIA_SAFE_REMOVED 3u
+/* USB transport quarantined; absent from removable_mask, retained drive letter. */
+#define CIUKI_MEDIA_USB_QUARANTINED 4u
 #define MEDIA_GET_STATE 0x4d01u
 #define MEDIA_SAFE_REMOVE 0x4d02u
 #define MEDIA_GET_BLOCKERS 0x4d04u
@@ -1333,6 +2450,17 @@ struct ciuki_media_state_v1 {
     uint32_t reserved;
     uint32_t generation[26];
 };
+/* Mounted filesystem identity: input version/size/drive; other fields zero.
+ * Returns ENOENT for an absent/stale mount. Does no device I/O. */
+#define MEDIA_GET_FILESYSTEM 0x4d26u
+struct ciuki_media_filesystem {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    char name[16];
+};
+_Static_assert(sizeof(struct ciuki_media_filesystem) == 32, "media filesystem ABI");
 /* F2-51: independent per-letter arrival metadata; safe-removal ABI is unchanged. */
 #define MEDIA_GET_VOLUME 0x4d03u
 #define CIUKI_MEDIA_REMOVABLE 1u /* ciuki_media_volume.flags: removable FAT volume */
@@ -1368,7 +2496,10 @@ struct ciuki_media_remove {
 /* fx-17b: floppy drives A:/B: report type CIUKI_MEDIA_FLOPPY whenever the
  * controller found the drive; removable_mask has the bit only while a
  * diskette is mounted. MEDIA_FLOPPY_LOAD (request: ciuki_media_remove with
- * generation 0) reads the diskette in the drive (Retry); ENXIO: no disk. */
+ * generation 0) reads the diskette in the drive (Retry); ENXIO: no disk.
+ * fx-usbstick round 2: also on a USB card reader's empty letter (drive
+ * 3..25): the kernel polls the reader for a card; ENXIO: no card, ENODEV:
+ * not a floppy or card-reader letter. */
 #define CIUKI_MEDIA_FLOPPY 4u
 #define MEDIA_FLOPPY_LOAD 0x4d05u
 /* fx-17b: volume space for Properties. free_clusters is exact unless
@@ -1377,6 +2508,26 @@ struct ciuki_media_remove {
 #define MEDIA_GET_SPACE 0x4d06u
 /* Read-only mount diagnostics; slot enumeration also includes refused volumes.
  * Unused slots return ENOENT. Input: version, size, slot; other fields zero. */
+/* Copied live pager state; does no file I/O. No pagefile contents exposed. */
+#define MEDIA_GET_PAGER 0x4d25u
+#define CIUKI_PAGER_STATUS_VERSION 1u
+#define CIUKI_PAGER_OFF 0u
+#define CIUKI_PAGER_ACTIVE 1u
+#define CIUKI_PAGER_QUIESCED 2u
+#define CIUKI_PAGER_FAILED 3u
+struct ciuki_pager_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t state;
+    uint32_t drive; /* 0..25 or 26 when no backing file is bound */
+    uint32_t capacity_pages;
+    uint32_t used_pages;
+    uint32_t free_pages;
+    uint32_t reserved_pages;
+    uint32_t min_kib;
+    uint32_t max_kib;
+    int32_t error;
+};
 #define MEDIA_GET_NTFS_STATUS 0x4d22u
 #define CIUKI_MEDIA_NTFS_SLOTS 8u
 struct ciuki_ntfs_status {
@@ -1406,7 +2557,7 @@ struct ciuki_media_space {
  * Win32 SetVolumeLabel). Label: at most 11 bytes of printable ASCII, stored
  * upper case; * ? . , ; : / \ | + = < > [ ] " refused with EINVAL; "" removes
  * the label. EROFS on a read-only, write-protected or optical medium;
- * ENOENT without a mounted FAT volume. reserved must be zero. */
+ * ENOENT without a mounted FAT volume. serial must be zero on input. */
 /* Appended after MEDIA_CD_POSITION=0x4d17; existing values stay fixed. */
 #define MEDIA_GET_LABEL 0x4d18u
 #define MEDIA_SET_LABEL 0x4d19u
@@ -1418,7 +2569,7 @@ struct ciuki_media_label {
     uint32_t drive;
     uint32_t flags;
     char label[12];
-    uint32_t reserved;
+    uint32_t serial; /* fx-sshdisk (was reserved): zero on input; GET returns BS_VolID (VOL's serial number, 0 none) */
 };
 _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
 /* G29/G29c: mounted FAT or retained unformatted removable media; generation is the physical medium's
@@ -1427,21 +2578,51 @@ _Static_assert(sizeof(struct ciuki_media_label) == 32, "media label ABI");
  * flags and label; the other output fields are ignored and recomputed.
  * Full (flags=0) scans sectors, Quick recreates metadata without a scan.
  * Both destroy files. reserved must be zero; fixed/busy/stale media refuse.
- * Partitioned volumes retain their FAT family; no system files are copied. */
+ * Partitioned volumes retain their FAT family; no system files are copied.
+ * fx-usbstick round 4: exFAT. GET also answers for a mounted exFAT or NTFS
+ * USB volume. filesystem is a FAT width (12/16/32) or CIUKI_FORMAT_FS_EXFAT;
+ * supported_filesystems has the bit CIUKI_FORMAT_EXFAT for USB media (never
+ * A:/B:), and GET proposes exFAT for blank media over 32 GiB (Windows'
+ * default). An exFAT label is UTF-8, case kept, without control
+ * characters or " * / : < > ? \ |; a FAT label keeps the FAT rules. A
+ * partitioned volume also keeps the FAT family of its partition's MBR type,
+ * and is offered exFAT; the partition table is never changed.
+ * fx-usbstick round 5: the record is 104 bytes; size 52
+ * (CIUKI_MEDIA_FORMAT_V1_SIZE, the record up to reserved) is still accepted
+ * and answered in its first 52 bytes, devctl bytes equal to size. With size
+ * 104, GET and FORMAT also return total_sectors (the capacity in 512-byte
+ * units; sectors then saturates at 0xffffffff) and long_label (the whole
+ * label, UTF-8 with its NUL); label[] keeps the whole characters that fit
+ * in 11 bytes. FORMAT takes its label from long_label when flags has
+ * CIUKI_FORMAT_LONG_LABEL (size 104 only; a NUL within long_label), from
+ * label[] otherwise. An exFAT label is at most 11 UTF-16 units (Microsoft
+ * exFAT specification 7.3.3: a character above U+FFFF counts two), so up
+ * to 33 UTF-8 bytes in long_label and 11 in label[]. exFAT is offered for
+ * USB volumes of 7 MB to 256 TiB (Microsoft's exFAT cluster-size table);
+ * a volume over 0xffffffff units answers only the size-104 record
+ * (EOPNOTSUPP with size 52), and FAT is never offered there. */
 #define MEDIA_GET_FORMAT 0x4d1au
 #define MEDIA_FORMAT 0x4d1bu
 #define CIUKI_FORMAT_QUICK 1u
 #define CIUKI_FORMAT_FAT12 1u
 #define CIUKI_FORMAT_FAT16 2u
 #define CIUKI_FORMAT_FAT32 4u
+#define CIUKI_FORMAT_EXFAT 8u       /* supported_filesystems bit */
+#define CIUKI_FORMAT_FS_EXFAT 64u   /* filesystem value (not a FAT width) */
 /* G29c: query-only flag for a retained medium without a mounted FAT. */
 #define CIUKI_FORMAT_UNFORMATTED 2u
 #define CIUKI_FORMAT_LOW_LEVEL 4u /* floppy only; FORMAT TRACK, then FAT surface check */
+#define CIUKI_FORMAT_LONG_LABEL 8u /* FORMAT flags: the label is long_label (record size 104) */
+#define CIUKI_MEDIA_FORMAT_V1_SIZE 52u
 #define MEDIA_FLOPPY_READ 0x4d1cu
 #define MEDIA_FLOPPY_WRITE 0x4d1du
+#define CIUKI_FLOPPY_COMPARE 1u
 /* Entire diskette snapshot; bytes=sectors*512, <=2880 KiB. Kernel takes
  * exclusive ownership for each call. WRITE requires an exact capacity match,
- * and flushes and reads back every sector. buffer is a copied user address. */
+ * and flushes and reads back every sector. buffer is a copied user address.
+ * WRITE with CIUKI_FLOPPY_COMPARE places an equally sized original snapshot
+ * after the replacement image. Under exclusive ownership the kernel compares
+ * every original byte before writing; a mismatch returns EAGAIN unchanged. */
 struct ciuki_floppy_image {
     uint32_t version;
     uint32_t size;
@@ -1465,8 +2646,41 @@ struct ciuki_media_format {
     uint32_t supported_filesystems;
     char label[12];
     uint32_t reserved;
+    char long_label[44];        /* fx-usbstick round 5 (size 104): UTF-8 label with NUL */
+    uint64_t total_sectors;     /* fx-usbstick round 5 (size 104): capacity, 512-byte units */
 };
-_Static_assert(sizeof(struct ciuki_media_format) == 52, "media format ABI");
+_Static_assert(sizeof(struct ciuki_media_format) == 104, "media format ABI");
+_Static_assert(__builtin_offsetof(struct ciuki_media_format, long_label) == CIUKI_MEDIA_FORMAT_V1_SIZE, "media format v1 prefix");
+/* fx-bc fm2: copied status and cooperative cancel for removable formatting.
+ * CANCEL needs Format's authority. Generation identifies the physical medium.
+ * Progress is per phase; error is a positive errno. COMMITTING cannot cancel. */
+#define MEDIA_GET_FORMAT_STATUS 0x4d23u
+#define MEDIA_CANCEL_FORMAT 0x4d24u
+#define CIUKI_FORMAT_IDLE 0u
+#define CIUKI_FORMAT_RUNNING 1u
+#define CIUKI_FORMAT_COMMITTING 2u
+#define CIUKI_FORMAT_DONE 3u
+#define CIUKI_FORMAT_CANCELLED 4u
+#define CIUKI_FORMAT_FAILED 5u
+#define CIUKI_FORMAT_CANCEL_REQUESTED 6u
+#define CIUKI_FORMAT_PHASE_NONE 0u
+#define CIUKI_FORMAT_PHASE_TRACKS 1u
+#define CIUKI_FORMAT_PHASE_SCAN 2u
+#define CIUKI_FORMAT_PHASE_METADATA 3u
+#define CIUKI_FORMAT_PHASE_COMMIT 4u
+struct ciuki_media_format_status {
+    uint32_t version;
+    uint32_t size;
+    uint32_t drive;
+    uint32_t generation;
+    uint32_t state;
+    uint32_t phase;
+    uint64_t completed;
+    uint64_t total;
+    uint32_t error;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_media_format_status) == 48, "media format status ABI");
 /* G29b: bounded defragmentation, one whole-file publication per STEP.
  * Sequence changes by another writer return EAGAIN; analyze and restart.
  * Map cells aggregate bits over ceil(clusters/128) ranges, never exact
@@ -1576,7 +2790,14 @@ struct ciuki_media_cd_state {
     uint32_t audio_ready;    /* 1: first track audio: ready for CD audio, never mounted */
     uint32_t mounted;        /* 1: a data session is mounted as a drive letter */
     uint32_t drive;          /* letter index when mounted, else 26 */
-    uint32_t reserved[3];
+    /* fx-endsave (formerly reserved[0..1]): fault is 1 while the drive is
+     * quarantined after a device or transport error (a timed-out or failed
+     * packet stops its ATA channel); the disc is then unreadable but was not
+     * ejected. letter is the drive letter the drive owns from its first
+     * service pass (fx-emptydrive), mounted or not; 26 before it has one. */
+    uint32_t fault;
+    uint32_t letter;
+    uint32_t reserved[1];
 };
 struct ciuki_media_cd_info {
     uint32_t version;
@@ -1683,7 +2904,11 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
 #define DISK_PUBLISH 0x4405u        /* struct ciuki_disk_lease (drive, reasons out) */
 #define DISK_LEASE_STATE 0x4406u    /* struct ciuki_disk_lease (out) */
 #define DISK_SET_PHASE 0x4407u      /* struct ciuki_disk_lease (phase in) */
-#define DISK_PARTITION_ACQUIRE 0x4409u /* ciuki_disk_info; exclusive nonboot disk editor */
+#define DISK_PARTITION_ACQUIRE 0x4409u /* ciuki_disk_info; constrained partition editor */
+#define DISK_PARTITION_FORMAT 0x440au /* ciuki_disk_format; leased unmounted FAT partition */
+#define DISK_PARTITION_RESCAN 0x440bu /* ciuki_disk_rescan; exact target only; system disk requires restart */
+#define DISK_PARTITION_INFO 0x440cu /* ciuki_disk_format; exact extent in, FAT family/label out */
+#define DISK_PARTITION_RESIZE 0x440du /* ciuki_disk_resize; fx-diskresize FAT resize/move */
 #define DISK_RECHECK 0x4408u        /* struct ciuki_disk_recheck */
 #define CIUKI_DISK_SLOTS 4u
 #define CIUKI_DISK_SECTOR 512u
@@ -1705,6 +2930,7 @@ _Static_assert(sizeof(struct ciuki_media_cd_position) == 48, "media cd position 
 #define CIUKI_DISK_FS_FAT32 32u
 #define CIUKI_DISK_FS_NTFS 7u
 #define CIUKI_DISK_VOLUME_READONLY 1u
+#define CIUKI_DISK_VOLUME_UNMOUNTED 2u
 #define CIUKI_DISK_VOLUMES_MAX 8u
 /* FAT read-only reasons (fat.h enum fat_ro_reason, same values). */
 #define CIUKI_FAT_RO_REQUEST 1u
@@ -1738,14 +2964,73 @@ struct ciuki_disk_info {
     uint8_t reserved0;
     uint32_t volume_count;
     uint32_t reserved1;
-    struct ciuki_disk_volume volumes[CIUKI_DISK_VOLUMES_MAX]; /* mounted now */
+    struct ciuki_disk_volume volumes[CIUKI_DISK_VOLUMES_MAX]; /* mounted or retained unmounted identity */
 };
+struct ciuki_disk_format {
+    uint32_t version;
+    uint32_t size;
+    uint32_t start;
+    uint32_t sectors;
+    uint32_t flags; /* FORMAT: CIUKI_FORMAT_QUICK or zero (surface read) */
+    uint32_t filesystem; /* FORMAT: same FAT family or 32; INFO: parsed family, 0 for unformatted */
+    char label[12];
+};
+_Static_assert(sizeof(struct ciuki_disk_format) == 36, "disk format ABI");
+struct ciuki_disk_rescan {
+    uint32_t version;
+    uint32_t size;
+    uint32_t start;              /* exact selected partition extent */
+    uint32_t sectors;
+    uint32_t drive;              /* published letter index out, 0 when none */
+};
+_Static_assert(sizeof(struct ciuki_disk_rescan) == 20, "disk rescan ABI");
 struct ciuki_disk_request {
     uint32_t version;
     uint32_t size;
     uint32_t flags;
     uint32_t reserved;
 };
+/* fx-diskresize: Disk Management's Extend / Shrink / Resize-Move of a FAT
+ * partition (GNU parted's FAT resizer, fs/fatresize.h). QUERY, APPLY,
+ * SCHEDULE and CANCEL need the partition-editor lease; STATUS and ABORT only
+ * an administrator. The current extent must equal a table entry. APPLY
+ * resizes a data volume now (it is taken offline for the duration and
+ * published again under its letter); a system or busy volume answers EBUSY
+ * with CIUKI_RESIZE_RESTART, and SCHEDULE stores the request for the next
+ * start, which runs it before any volume is mounted. The start may only
+ * move right; the file system type never changes. */
+#define CIUKI_RESIZE_QUERY 0u
+#define CIUKI_RESIZE_APPLY 1u
+#define CIUKI_RESIZE_SCHEDULE 2u
+#define CIUKI_RESIZE_CANCEL 3u
+#define CIUKI_RESIZE_STATUS 4u
+#define CIUKI_RESIZE_ABORT 5u
+#define CIUKI_RESIZE_RESTART 1u      /* the volume needs SCHEDULE (system volume or in use) */
+#define CIUKI_RESIZE_CLEAN 2u        /* the FAT clean-shutdown and no-error bits are set */
+#define CIUKI_RESIZE_RUNNING 4u      /* STATUS: a resize is running now */
+#define CIUKI_RESIZE_SCHEDULED 1u    /* state: a request waits for the next start */
+#define CIUKI_RESIZE_COMMITTED 2u    /* state: an interrupted resize will complete at the next start */
+#define CIUKI_RESIZE_FAILED 3u       /* state: the request at the last start was refused (result) */
+struct ciuki_disk_resize {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;             /* CIUKI_RESIZE_* */
+    uint32_t start;              /* current extent: an exact table entry */
+    uint32_t sectors;
+    uint32_t new_start;          /* APPLY/SCHEDULE in; STATUS out: the pending request */
+    uint32_t new_sectors;
+    uint32_t flags;              /* out: CIUKI_RESIZE_RESTART/CLEAN/RUNNING */
+    uint32_t min_sectors;        /* QUERY out: the smallest size the resizer accepts */
+    uint32_t max_sectors;        /* QUERY out: the size reaching the next partition or the disk end */
+    uint32_t cluster_bytes;      /* QUERY out */
+    uint32_t fat_type;           /* QUERY out: 16 or 32 */
+    uint32_t state;              /* STATUS out: CIUKI_RESIZE_SCHEDULED/COMMITTED/FAILED, 0 none */
+    uint32_t percent;            /* STATUS out: progress of the running resize */
+    int32_t result;              /* out: 0 or -errno; STATUS: the error of a FAILED request */
+    uint32_t drive;              /* APPLY out: letter index published again, 0 when none */
+    char reason[64];             /* out: English diagnostic of a refusal */
+};
+_Static_assert(sizeof(struct ciuki_disk_resize) == 128, "disk resize ABI");
 /* ciuki_disk_lease.state */
 #define CIUKI_DISK_LEASE_NONE 0u
 #define CIUKI_DISK_LEASE_HELD 1u
@@ -1847,12 +3132,131 @@ _Static_assert(sizeof(struct ciuki_audio_capture_data)==536,"audio capture data"
  * retains its ownership across START/STOP until RELEASE or last close. */
 #define AUDIO_CAPTURE_ACQUIRE 0x410eu
 #define AUDIO_CAPTURE_RELEASE 0x410fu
+/* Desktop-owned Win32 input queues; connection-scoped v3 payload. */
+#define CIUKI_USER_INPUT_VERSION 1u
+#define CIUKI_USER_INPUT_REGISTER 1u
+#define CIUKI_USER_INPUT_GET 2u
+#define CIUKI_USER_INPUT_SET 3u
+#define CIUKI_USER_INPUT_ATTACH 4u
+#define CIUKI_USER_INPUT_DETACH 5u
+#define CIUKI_USER_INPUT_REMOVE 6u
+#define CIUKI_USER_INPUT_CHECK 7u
+#define CIUKI_USER_INPUT_FOCUS 1u
+#define CIUKI_USER_INPUT_ACTIVE 2u
+#define CIUKI_USER_INPUT_CAPTURE 4u
+#define CIUKI_USER_INPUT_KEYS 8u
+struct ciuki_user_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t tid;
+    uint32_t peer_tid;
+    uint32_t mask;
+    uint32_t group;
+    uint32_t focus;
+    uint32_t focus_tid;
+    uint32_t active;
+    uint32_t active_tid;
+    uint32_t capture;
+    uint32_t capture_tid;
+    uint32_t background;
+    uint8_t keys[64]; /* four keys/byte: toggle, down, then next key */
+};
+_Static_assert(sizeof(struct ciuki_user_input)==120,"USER input record");
 #define AUDIO_MIDI_WRITE 0x4110u
+#define MIXER_MIDI_INPUT 0x4211u /* /dev/mixer, ciuki_midi_input; independent RX ownership */
+#define CIUKI_MIDI_INPUT_ENUM 1u
+#define CIUKI_MIDI_INPUT_OPEN 2u
+#define CIUKI_MIDI_INPUT_READ 3u
+#define CIUKI_MIDI_INPUT_CLOSE 4u
+#define CIUKI_MIDI_INPUT_START 5u
+#define CIUKI_MIDI_INPUT_STOP 6u
+struct ciuki_midi_input {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t device; /* ENUM: zero-based ordinal in; physical slot+1 out */
+    uint32_t count; /* READ: bytes returned, at most 128 */
+    uint8_t data[128];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_input)==152,"MIDI input record");
+/* fx-midisf: one system MIDI synthesizer ("CiukiOS Wavetable Synth").
+ * The desktop's MIDI worker (desktop/system identity only) claims it on its
+ * /dev/mixer handle; native MIDI streams (Win32 midiOut/midiStream/MCI and
+ * native apps) and the DOS VMs' MPU-401/SB MIDI UARTs then reach it as copied,
+ * bounded byte events. Closing the handle or RELEASE restores the FM renderer.
+ * CLAIM enabled=0 pauses routing (FM) during a reload, enabled=1 publishes
+ * readiness. POLL returns up to 64 events; wait_ms (POLL only, at most 1000)
+ * blocks until an event is pending or the time passes. Event byte 0..255 is a
+ * MIDI byte, RESET (256) resets one source, CLOSE (257) retires it, and
+ * GAIN | (left percent << 8) | right percent (each 0..100) is the source's
+ * stream/VM volume. Source numbers are private to one generation. */
+#define MIXER_SYNTH_CONTROL 0x420eu
+#define CIUKI_SYNTH_CLAIM 1u
+#define CIUKI_SYNTH_POLL 2u
+#define CIUKI_SYNTH_RELEASE 3u
+#define CIUKI_SYNTH_RESET 256u
+#define CIUKI_SYNTH_CLOSE 257u
+#define CIUKI_SYNTH_GAIN 65536u
+#define CIUKI_SYNTH_EVENTS 64u
+#define CIUKI_SYNTH_SOURCES 64u
+#define CIUKI_SYNTH_WAIT_MAX 1000u
+struct ciuki_synth_event {
+    uint32_t source;
+    uint32_t byte;
+};
+struct ciuki_synth_batch {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t enabled;
+    uint32_t wait_ms;
+    uint32_t count;
+    uint32_t generation;
+    struct ciuki_synth_event events[64];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_synth_batch)==544,"synth batch");
+/* Control Panel publishes the current MIDI Mapper setup. Only default opens
+ * use it; a source freezes its map until close/reset. 0 is the wavetable
+ * synth (FM fallback), 1 forces FM, other values are admitted MIDI endpoint
+ * identities. System bytes fan out to each distinct destination. */
+#define MIXER_SET_MIDI_MAP 0x420fu
+#define MIXER_GET_MIDI_MAP 0x4210u
+#define CIUKI_MIDI_SYNTH 0u
+#define CIUKI_MIDI_FM 1u
+#define CIUKI_MIDI_CHANNELS 16u
+struct ciuki_midi_map {
+    uint32_t version;
+    uint32_t size;
+    uint32_t enabled;
+    uint32_t channel[16];
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_midi_map)==80,"MIDI map");
+#define AUDIO_SET_PRODUCER_TARGET 0x4112u /* declare this stream's refill target before producing */
+#define AUDIO_CAPTURE_SELECT 0x4115u /* ciuki_audio_endpoint: capture identity before reservation/start */
+#define AUDIO_PLAYBACK_SELECT 0x4114u /* ciuki_audio_endpoint: playback identity before first write; zero resolves preference */
+#define AUDIO_MIDI_SELECT 0x4113u /* ciuki_audio_endpoint: MIDI identity, before first byte; 0 resolves default */
+/* Output frames after resampling, not source frames. A target must be more
+ * than one output period and fit the source ring at its configured rate.
+ * Omitted declarations retain the native 1792-frame target. The mixer enters
+ * behind below target - 256 and recovers at target. RESET retains the target;
+ * changing format restores the default and requires a new declaration. */
+struct ciuki_audio_producer_target {
+    uint32_t version;
+    uint32_t size;
+    uint32_t output_frames;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_audio_producer_target) == 16, "audio producer target");
 #define CIUKI_MIDI_BYTES 128u
-/* Open /dev/audio O_WRONLY. The first MIDI batch selects the per-fd FM
+/* Open /dev/audio O_WRONLY. The first MIDI batch selects the per-fd MIDI
  * output port; PCM writes then fail with EBUSY until AUDIO_RESET. Partial
  * batches report accepted bytes; EAGAIN accepts none. Close ends all notes.
- * This is a software output port, not an external physical UART. */
+ * AUDIO_MIDI_SELECT can choose an enumerated MIDI endpoint before writing.
+ * The default is resolved on the first write and remains fixed until RESET. */
 struct ciuki_midi_data {
     uint32_t version;
     uint32_t size;
@@ -1861,6 +3265,38 @@ struct ciuki_midi_data {
     uint8_t data[128];
     uint32_t reserved[2];
 };
+/* fx-os-devices: stable identities of admitted endpoints, not PCI inventory.
+ * ENUM takes role/index; ENOENT ends the list. selected is the resolved
+ * default. SET_DEFAULTS retains absent identities and falls back at open.
+ * Only the trusted desktop/system may set defaults. No stream migration. */
+#define MIXER_ENUM_ENDPOINT 0x420bu
+#define MIXER_GET_DEFAULTS 0x420cu
+#define MIXER_SET_DEFAULTS 0x420du
+#define CIUKI_ENDPOINT_PLAYBACK 0u
+#define CIUKI_ENDPOINT_CAPTURE 1u
+#define CIUKI_ENDPOINT_MIDI 2u
+#define CIUKI_ENDPOINT_GAIN 1u
+struct ciuki_audio_endpoint {
+    uint32_t version;
+    uint32_t size;
+    uint32_t role;
+    uint32_t index;
+    uint32_t identity;
+    uint32_t source;
+    uint32_t flags;
+    uint32_t selected;
+    char name[64];
+};
+struct ciuki_audio_defaults {
+    uint32_t version;
+    uint32_t size;
+    uint32_t playback;
+    uint32_t capture;
+    uint32_t midi;
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_audio_endpoint)==96,"audio endpoint size");
+_Static_assert(sizeof(struct ciuki_audio_defaults)==24,"audio defaults size");
 #define MIXER_GET_LINE 0x4205u
 #define MIXER_SET_LINE 0x4206u
 #define CIUKI_MIXER_WAVE 1u
@@ -1869,6 +3305,11 @@ struct ciuki_midi_data {
 #define CIUKI_MIXER_LINE 4u
 #define CIUKI_MIXER_MIC 5u
 #define CIUKI_AUDIO_MIXED 6u
+/* Boolean hardware microphone boost, left/right are 0 or 100. */
+#define CIUKI_MIXER_MIC_BOOST 6u
+/* Optional hardware tone faders, uniform left/right 0..100. */
+#define CIUKI_MIXER_BASS 7u
+#define CIUKI_MIXER_TREBLE 8u
 /* source is Wave/MIDI/CD or MIXED (the caller applies the line gains). */
 struct ciuki_audio_route {
     uint32_t version;
@@ -1889,6 +3330,42 @@ struct ciuki_mixer_line {
     uint32_t mute;
     uint32_t selected;
     uint32_t available;
+    uint32_t reserved;
+};
+/* fx-shell-gaps5: bounded SoundSentry observation, not audio completion.
+ * AUDIO_NOTIFY_SOUND uses pid=0 (kernel fills it), optional window and HWND
+ * flag. MIXER_REPORT_SOUND is a desktop-only authenticated window relay.
+ * MIXER_GET_SOUND returns kind=0 when empty. All records use version=1;
+ * reserved must be zero. Only the desktop may read events or set DOS policy. */
+#define AUDIO_NOTIFY_SOUND 0x4111u
+#define MIXER_GET_SOUND 0x4207u
+#define MIXER_REPORT_SOUND 0x4208u
+#define MIXER_SET_SENTRY 0x4209u
+#define CIUKI_SOUND_NATIVE 1u
+#define CIUKI_SOUND_PLAYSOUND 2u
+#define CIUKI_SOUND_WAVEOUT 4u
+#define CIUKI_SOUND_DSOUND 8u
+#define CIUKI_SOUND_BEEP 16u
+#define CIUKI_SOUND_DOS 32u
+#define CIUKI_SOUND_HWND 1u
+#define CIUKI_SOUND_FULLSCREEN 2u
+#define CIUKI_SENTRY_NONE 0u
+#define CIUKI_SENTRY_BORDER 2u
+#define CIUKI_SENTRY_DISPLAY 3u
+struct ciuki_sound_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t window;
+    uint32_t kind;
+    uint32_t flags;
+    uint32_t count;
+    uint32_t reserved;
+};
+struct ciuki_sentry_policy {
+    uint32_t version;
+    uint32_t size;
+    uint32_t effect;
     uint32_t reserved;
 };
 #define CIUKI_AUDIO_DIAG_READY 1u
@@ -1960,9 +3437,9 @@ struct ciuki_audio_command {
     uint32_t size;
     uint32_t reserved[2];
 };
-/* f1-101: the mixer reports a native stream behind its target lead (more
- * than one 256-frame period below ring_frames - period_frames, in output
- * frames) and the scheduler raises the stream's writer and its refill-read
+/* f1-101: the mixer reports a native stream behind its declared target lead
+ * (default ring_frames - period_frames), more than one output period below it,
+ * and the scheduler raises the stream's writer and its refill-read
  * thread above every ordinary level until the lead is refilled, within one
  * CPU budget shared by all producers (20 % over any 100 ms). The record is a
  * read-only observation; no flag of it can be set by the application. */
@@ -2027,11 +3504,31 @@ _Static_assert(sizeof(struct ciuki_mixer_master) == 32, "mixer master");
 #define CIUKI_POWER_REBOOT 1u
 #define CIUKI_POWER_OFF 2u
 #define CIUKI_POWER_QUERY 3u
+/* fx-reboot-busy: LOGON carries a logged-off session's REBOOT/OFF with that
+ * session's id in B bits 16-31 (the kernel checks its user's shutdown
+ * right); 0 there for every other caller and action. */
+#define CIUKI_POWER_SESSION_SHIFT 16u
+#define CIUKI_POWER_ACTION_MASK 0xffffu
 #define CIUKI_POWER_CAN_REBOOT 1u
 #define CIUKI_POWER_CAN_OFF 2u
 /* QUERY progress: after either bit is set, the session cannot resume. */
 #define CIUKI_POWER_STOPPED 4u
 #define CIUKI_POWER_UNCERTAIN 8u
+/* fx-hlautorun: QUERY bits 8-15 name the component that refused the last
+ * orderly REBOOT/OFF (NONE when nothing refused), bits 16-23 its instance
+ * (the ATA channel of DISK). The kernel logs the same refusal with its
+ * errno before it returns. */
+#define CIUKI_POWER_REFUSED_SHIFT 8u
+#define CIUKI_POWER_REFUSED_MASK 0xff00u
+#define CIUKI_POWER_INSTANCE_SHIFT 16u
+#define CIUKI_POWER_INSTANCE_MASK 0xff0000u
+#define CIUKI_POWER_COMPONENT_NONE 0u
+#define CIUKI_POWER_COMPONENT_STORAGE 1u
+#define CIUKI_POWER_COMPONENT_NETWORK 2u
+#define CIUKI_POWER_COMPONENT_AUDIO 3u
+#define CIUKI_POWER_COMPONENT_USB 4u
+#define CIUKI_POWER_COMPONENT_DISK 5u
+#define CIUKI_POWER_COMPONENT_PROVIDER 6u
 /* Call 73 B=STATUS, C=record, D=sizeof(record). Cached read-only facts of
  * the one active provider (ACPI or APM), available to native clients; never
  * evaluates AML or calls firmware in the caller. */
@@ -2116,6 +3613,13 @@ struct ciuki_power_status {
  * an orderly REBOOT/OFF is still running. */
 #define CIUKI_POWER_FORCE_REBOOT 9u
 #define CIUKI_POWER_FORCE_OFF 10u
+#define CIUKI_POWER_HIBERNATE 11u
+#define CIUKI_POWER_CAN_HIBERNATE 32u
+/* Nonblocking optional-maintenance fence after end-session commits. The
+ * desktop cancels it only before an irreversible power stage. No I/O here;
+ * the ordinary storage preflight still waits for readers and flushes. */
+#define CIUKI_POWER_END_SESSION 12u
+#define CIUKI_POWER_CANCEL_END_SESSION 13u
 #define CIUKI_POWER_CAN_STANDBY 16u
 #define CIUKI_POWER_POLICY_VERSION 1u
 #define CIUKI_POWER_EVENTS_VERSION 1u
@@ -2144,6 +3648,171 @@ struct ciuki_power_events {
     uint32_t status_changes; /* APM 0006h, 000Ch */
     uint32_t standby_reason; /* CIUKI_POWER_STANDBY_* */
     uint32_t disk_seconds; /* last programmed drive timer, UNKNOWN before */
+    uint32_t settings; /* fx-sshfix round 3: machine power.cfg saves (call 99 SETTING POWER) since boot */
+};
+/* fx-powerdisp: panel backlight (call 73, docs/design/power-display.md).
+ * BRIGHTNESS (any native client): C=record, D=sizeof; the cached state of
+ * the one backlight method, no firmware call. BRIGHTNESS_SET (any native
+ * client: every user may change the brightness, as with the Fn keys):
+ * C=record with `requested` = level index 0..levels-1; queued for the
+ * method's worker, returns at once with the record refreshed (PENDING set
+ * until the method answered); ENOTSUP without CAN_SET, ERANGE outside the
+ * levels. Methods: ACPI video _BCL/_BCM/_BQC on an ACPI-owned machine
+ * (ACPI Appendix B; Linux acpi_video.c), else the IBM ThinkPad CMOS NVRAM
+ * level (byte 5Eh, read only; Linux thinkpad_acpi.c), else NONE. */
+#define CIUKI_POWER_BRIGHTNESS 14u
+#define CIUKI_POWER_BRIGHTNESS_SET 15u
+#define CIUKI_BACKLIGHT_VERSION 1u
+#define CIUKI_BACKLIGHT_NONE 0u
+#define CIUKI_BACKLIGHT_ACPI 1u
+#define CIUKI_BACKLIGHT_THINKPAD 2u
+#define CIUKI_BACKLIGHT_CAN_SET 1u   /* BRIGHTNESS_SET is honoured */
+#define CIUKI_BACKLIGHT_HOTKEYS 2u   /* firmware brightness keys are reported in `changes` */
+#define CIUKI_BACKLIGHT_PENDING 4u   /* a SET request is queued */
+struct ciuki_backlight {
+    uint32_t version;
+    uint32_t size;
+    uint32_t method; /* CIUKI_BACKLIGHT_* */
+    uint32_t flags; /* CIUKI_BACKLIGHT_CAN_SET/HOTKEYS/PENDING */
+    uint32_t levels; /* number of steps (2..32), 0 when absent */
+    uint32_t current; /* 0..levels-1, CIUKI_POWER_UNKNOWN when unknown */
+    uint32_t requested; /* SET in: level index; out: last requested index or UNKNOWN */
+    uint32_t ac_level; /* firmware's suggested index on AC (_BCL[0]), UNKNOWN */
+    uint32_t battery_level; /* ... on battery (_BCL[1]), UNKNOWN */
+    uint32_t percent; /* current level on the firmware's own scale, 0..100, UNKNOWN */
+    uint32_t changes; /* monotonic: changes the firmware or its keys made (not SET) */
+    uint32_t sequence; /* monotonic: any published change */
+    int32_t error; /* negative errno of the last SET, 0 */
+    uint32_t reserved;
+};
+/* fx-sshfix round 2 (docs/design/ssh-admin.md 5.9): the system power
+ * manager's sleep request. Call 73 B=SYSTEM, C=record, D=sizeof. As on
+ * Windows, a power transition belongs to the system, which broadcasts
+ * WM_POWERBROADCAST PBT_APMQUERYSUSPEND/PBT_APMSUSPEND to the interactive
+ * session whatever its user and lock state (proc/power_system.c):
+ *   REQUEST  an administrator of the SSH service's lineage asks for
+ *            `action` STANDBY or HIBERNATE. With a console session whose
+ *            desktop runs (any user, locked or not) the request is posted
+ *            to that desktop (route DESKTOP, state POSTED) and the call
+ *            returns at once; with nobody logged on the kernel sleeps
+ *            itself (route DIRECT) and returns after the resume (ENDED,
+ *            `result`). EPERM for any other caller; ENOTSUP when QUERY lacks
+ *            the capability; EBUSY while a request or a power sequence runs
+ *            or the console session is starting or ending.
+ *   STATUS   the requester's uid: request `serial`. A POSTED request not
+ *            claimed within CIUKI_POWER_SYSTEM_CLAIM_MS ends ETIMEDOUT; a
+ *            RUNNING one whose desktop is gone ends EPIPE.
+ *   CANCEL   the requester's uid: a POSTED request ends ECANCELED; EBUSY
+ *            once the desktop runs it; EALREADY once it has ended.
+ *   CLAIM    the console session's desktop: takes the POSTED request
+ *            (RUNNING; out `action`, `flags`, `serial`, `requester_uid`);
+ *            ENOENT when none is posted for it.
+ *   DONE     the desktop that claimed `serial`: its Stand by sequence
+ *            ended with `result` (0 slept and resumed; ECANCELED a program
+ *            refused; EBUSY; ENOTSUP; the STANDBY/HIBERNATE error).
+ * `flags` (fx-sshfix round 3): REQUEST in, CLAIM/STATUS out.
+ *   CIUKI_POWER_SYSTEM_FORCE  SHUTDOWN /H /F, /STANDBY /F: programs are not
+ *            asked (no PBT_APMQUERYSUSPEND, so none can refuse); they get
+ *            PBT_APMSUSPEND only, as with Windows' forced suspend
+ *            (SetSystemPowerState ForceFlag: "suspends operation
+ *            immediately" instead of requesting permission). Any other bit:
+ *            EINVAL.
+ * `reserved` must be zero; every other field is ignored on input except
+ * those named above. */
+#define CIUKI_POWER_SYSTEM 16u
+#define CIUKI_POWER_SYSTEM_VERSION 1u
+#define CIUKI_POWER_SYSTEM_REQUEST 1u
+#define CIUKI_POWER_SYSTEM_STATUS 2u
+#define CIUKI_POWER_SYSTEM_CANCEL 3u
+#define CIUKI_POWER_SYSTEM_CLAIM 4u
+#define CIUKI_POWER_SYSTEM_DONE 5u
+#define CIUKI_POWER_SYSTEM_IDLE 0u
+#define CIUKI_POWER_SYSTEM_POSTED 1u
+#define CIUKI_POWER_SYSTEM_RUNNING 2u
+#define CIUKI_POWER_SYSTEM_ENDED 3u
+#define CIUKI_POWER_SYSTEM_DIRECT 1u
+#define CIUKI_POWER_SYSTEM_DESKTOP 2u
+#define CIUKI_POWER_SYSTEM_CLAIM_MS 10000u
+#define CIUKI_POWER_SYSTEM_FORCE 1u
+struct ciuki_power_system {
+    uint32_t version;
+    uint32_t size;
+    uint32_t op; /* CIUKI_POWER_SYSTEM_REQUEST..DONE */
+    uint32_t action; /* REQUEST in, CLAIM/STATUS out: CIUKI_POWER_STANDBY or CIUKI_POWER_HIBERNATE */
+    uint32_t serial; /* REQUEST/CLAIM out; STATUS/CANCEL/DONE in */
+    uint32_t state; /* out: CIUKI_POWER_SYSTEM_IDLE..ENDED */
+    uint32_t route; /* out: CIUKI_POWER_SYSTEM_DIRECT or DESKTOP */
+    int32_t result; /* DONE in; out once ENDED: 0 or a negative errno */
+    uint32_t console_session; /* out: the console session id, 0 nobody logged on */
+    uint32_t console_uid; /* out: its user, CIUKI_UID_INVALID when none */
+    uint32_t console_state; /* out: 0, CIUKI_SECURITY_CONSOLE_TRUSTED or CIUKI_SECURITY_CONSOLE_USER */
+    uint32_t requester_uid; /* out */
+    uint32_t requester_pid; /* out */
+    uint32_t flags; /* REQUEST in, CLAIM/STATUS out: CIUKI_POWER_SYSTEM_FORCE */
+    uint32_t reserved[2];
+};
+_Static_assert(sizeof(struct ciuki_power_system) == 64, "power system request");
+/* fx-idlework2: session state change readiness, /dev/session (read-only,
+ * any native client). poll() reports POLLIN while the description has not
+ * read the current serials (the fx-26 model of /dev/mixer and /dev/media).
+ * SESSION_GET_EVENTS: record = struct ciuki_session_events, size = sizeof;
+ * returns the per-source serials and marks them read. A serial moves only
+ * when its content changed, never on an unchanged provider poll:
+ * screen = a CIUKI_DISPLAY_SCREEN policy revision (configuration, SPI and
+ * SC_SCREENSAVE/SC_MONITORPOWER commands, external saver status) or its
+ * display inhibition (`inhibited`); power = the call-73 STATUS facts the
+ * desktop acts on (provider, ownership, error, AC, lid, shutdown requests,
+ * per battery presence, state, charge percent and the 5-minute remaining-
+ * time threshold) or an EVENTS counter; backlight = the BRIGHTNESS record
+ * apart from its own sequence (method, flags, level, percent, firmware key
+ * changes, the last SET's result). The reader then takes the facts from the
+ * existing calls. Windows 98: WM_POWERBROADCAST PBT_APMPOWERSTATUSCHANGE
+ * (sent on AC/battery-flag changes and percentage steps), the screen saver
+ * started by USER's own idle timer through WM_SYSCOMMAND SC_SCREENSAVE. */
+#define CIUKI_SESSION_VERSION 1u
+#define SESSION_GET_EVENTS 0x5301u
+struct ciuki_session_events {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial; /* out: moves with any source below */
+    uint32_t screen; /* out: screen-saver policy and display inhibition */
+    uint32_t power; /* out: power status and events */
+    uint32_t backlight; /* out: panel backlight record */
+    uint32_t reserved[2];
+};
+/* fx-idlework2: native directory change notification on an open directory
+ * descriptor, the twin of the Win32 W32_F_WATCH (FindFirstChangeNotification
+ * / FindNextChangeNotification) over the same VFS watch service (FAT, NTFS,
+ * CD-ROM media, network shares). ciuki_devctl(dirfd, CIUKI_DIR_WATCH, record,
+ * sizeof): the first call arms a watch of the directory for `filter`
+ * (CIUKI_DIR_NOTIFY_* = FILE_NOTIFY_CHANGE_* classes; `subtree` 0 or 1);
+ * every later call re-arms it (FindNextChangeNotification; filter and
+ * subtree of the first call stay). Once armed, poll() on the descriptor
+ * reports POLLIN after a matching change until the next re-arm (an unarmed
+ * directory stays always readable). The watch ends at the description's
+ * last close. Errors: ENOTDIR, EINVAL (filter/subtree/reserved), EOPNOTSUPP
+ * (a device-provider directory that has no watchable volume), ENOSPC (no
+ * watch left: VFS_WATCHES in all, 16 per process). out flags: WIDE when the
+ * subtree is too large to follow exactly and the watch signals any change
+ * of its volume (spurious, never lost). */
+#define CIUKI_DIR_WATCH_VERSION 1u
+#define CIUKI_DIR_WATCH 0x4601u
+#define CIUKI_DIR_NOTIFY_FILE_NAME 0x001u
+#define CIUKI_DIR_NOTIFY_DIR_NAME 0x002u
+#define CIUKI_DIR_NOTIFY_ATTRIBUTES 0x004u
+#define CIUKI_DIR_NOTIFY_SIZE 0x008u
+#define CIUKI_DIR_NOTIFY_LAST_WRITE 0x010u
+#define CIUKI_DIR_NOTIFY_LAST_ACCESS 0x020u
+#define CIUKI_DIR_NOTIFY_CREATION 0x040u
+#define CIUKI_DIR_NOTIFY_SECURITY 0x100u
+#define CIUKI_DIR_NOTIFY_ALL 0x17fu
+#define CIUKI_DIR_WATCH_WIDE 1u
+struct ciuki_dir_watch {
+    uint32_t version;
+    uint32_t size;
+    uint32_t filter; /* CIUKI_DIR_NOTIFY_* */
+    uint32_t subtree; /* 0 or 1 */
+    uint32_t flags; /* out: CIUKI_DIR_WATCH_* */
     uint32_t reserved;
 };
 
@@ -2188,9 +3857,73 @@ struct ciuki_proc_record {
 };
 _Static_assert(sizeof(struct ciuki_proc_system) == 64, "proc system record");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_system, total_ticks) == 16, "proc system ticks");
+/* fx-sshfix M2 (docs/design/ssh-admin.md 5.8): call 70 with edx =
+ * CIUKI_PROC_LIST_SESSIONS answers records of this second layout, the first
+ * 80 bytes unchanged plus the logon session each process belongs to
+ * (Windows' Session Name/Session# of tasklist and Task Manager). edx 0 keeps
+ * the 80-byte records; any other edx bit is EINVAL. A kernel before
+ * fx-sshfix ignores edx and answers version-1 records: callers check
+ * version and size. session_kind: 0 none (SYSTEM services and sessionless
+ * programs), CIUKI_SECURITY_SESSION_KIND_CONSOLE or _REMOTE. A REMOTE
+ * member keeps its kind after its session ended (a leftover being ended). */
+#define CIUKI_PROC_LIST_SESSIONS 1u
+#define CIUKI_PROC_SESSION_VERSION 2u
+struct ciuki_proc_session_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+};
 _Static_assert(sizeof(struct ciuki_proc_record) == 80, "proc record");
+_Static_assert(sizeof(struct ciuki_proc_session_record) == 96, "proc session record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_session_record, session_id) == 80, "proc session record session");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, cpu_ticks) == 32, "proc record ticks");
 _Static_assert(__builtin_offsetof(struct ciuki_proc_record, name) == 48, "proc record name");
+/* fx-b2acc: call 70 with edx = CIUKI_PROC_LIST_CREATORS answers records of
+ * this third layout: the session record's 96 bytes (version 3, size 112),
+ * then the processes that created this one as they were when it was created,
+ * nearest first: creators[0] started it, creators[1] started creators[0],
+ * and so on; 0 ends the list and the supervisor is 1. Unlike ppid, which
+ * names the supervisor once the creator has ended, they never change:
+ * Windows decides what a process inherits from the one that started it when
+ * it is created (SetForegroundWindow: "The calling process was started by
+ * the foreground process"), and a setup program that starts its own copy and
+ * ends is the usual case. A PID is used once in a boot, so an ended creator
+ * is never mistaken for a later process. CIUKI_PROC_LIST_SESSIONS may be set
+ * with it and changes nothing; a kernel before fx-b2acc answers EINVAL. */
+#define CIUKI_PROC_LIST_CREATORS 2u
+#define CIUKI_PROC_CREATOR_VERSION 3u
+#define CIUKI_PROC_CREATORS 4u
+struct ciuki_proc_creator_record {
+    uint32_t version;
+    uint32_t size;
+    uint32_t pid;
+    uint32_t ppid;
+    uint32_t pgid;
+    uint32_t state;
+    uint32_t threads;
+    uint32_t resident_pages;
+    uint64_t cpu_ticks;
+    uint64_t start_tick;
+    char name[32];
+    uint32_t session_id;
+    uint32_t session_kind;
+    uint32_t reserved[2];
+    uint32_t creators[CIUKI_PROC_CREATORS];
+};
+_Static_assert(sizeof(struct ciuki_proc_creator_record) == 112, "proc creator record");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, session_id) == 80, "proc creator record session");
+_Static_assert(__builtin_offsetof(struct ciuki_proc_creator_record, creators) == 96, "proc creator record creators");
 
 struct ciuki_timespec {
     int64_t tv_sec; /* 0 */
@@ -2221,6 +3954,14 @@ struct ciuki_stat {
     struct ciuki_timespec st_ctim; /* 88 */
 };
 
+/* Namespace aliases retain their folder/file type. Recursive walkers skip
+ * these entries; this flag is never an on-disk FAT attribute. */
+#define CIUKI_DIRENT_VIEW 1u
+/* fx-ntfswrite round 4: the entry is an NTFS file or folder with
+ * FILE_ATTRIBUTE_COMPRESSED or FILE_ATTRIBUTE_ENCRYPTED (Windows XP shows
+ * them in colour); never set on FAT. */
+#define CIUKI_DIRENT_COMPRESSED 2u
+#define CIUKI_DIRENT_ENCRYPTED 4u
 struct ciuki_dirent {
     uint64_t d_ino; /* 0 */
     int64_t d_off; /* 8 */
@@ -2228,7 +3969,8 @@ struct ciuki_dirent {
     uint16_t d_namlen; /* 18 */
     uint8_t d_type; /* 20 */
     uint8_t d_attributes; /* 21: G6 CIUKI_ATTR_* of the entry, 0 when none */
-    uint8_t reserved[2]; /* 22 */
+    uint8_t d_flags; /* 22: CIUKI_DIRENT_* */
+    uint8_t reserved[1]; /* 23 */
     char d_name[768]; /* 24 */
     uint64_t d_size; /* 792: enumeration metadata, no allocation-chain walk */
     int64_t d_mtime; /* 800: Unix seconds, zero when unavailable */
@@ -2252,21 +3994,59 @@ struct ciuki_dirent {
 #define CIUKI_FILE_INFO_VERSION 1u
 #define CIUKI_FILE_INFO_GET 0u
 #define CIUKI_FILE_INFO_SET 1u
+/* Read-only unlink preflight: zero payload, same subject/lease/sharing and
+ * file restrictions as unlink. No reservation; unlink checks again. */
+#define CIUKI_FILE_INFO_CHECK_REMOVE 2u
+/* Atomic cleanup deletion, call 98 with ciuki_file_remove. Compare the
+ * snapshot and refuse all open/mapped/legacy identities under the same
+ * writer reservation as removal. EAGAIN = changed; EBUSY = in use. */
+#define CIUKI_FILE_INFO_REMOVE_MATCH 3u
+struct ciuki_file_remove {
+    uint32_t version;
+    uint32_t size;
+    uint32_t operation;
+    uint32_t attributes;
+    uint32_t device;
+    uint32_t mode;
+    uint64_t inode;
+    uint64_t file_size;
+    int64_t modified;
+};
 #define CIUKI_ATTR_READONLY 0x01u
 #define CIUKI_ATTR_HIDDEN 0x02u
 #define CIUKI_ATTR_SYSTEM 0x04u
 #define CIUKI_ATTR_DIRECTORY 0x10u
 #define CIUKI_ATTR_ARCHIVE 0x20u
 #define CIUKI_ATTR_SETTABLE 0x27u
+/* fx-ntfswrite round 3: FILE_ATTRIBUTE_COMPRESSED. GET reports it on NTFS;
+ * SET changes it only through CIUKI_FILE_INFO_COMPRESSION (the ATTRIBUTES
+ * mask ignores it, as SetFileAttributes does). */
+#define CIUKI_ATTR_COMPRESSED 0x800u
+/* fx-ntfswrite round 4: FILE_ATTRIBUTE_ENCRYPTED, reported only by the
+ * native listing (CIUKI_DIRENT_ENCRYPTED) for callers that keep Win32
+ * attribute words; never accepted by SET. */
+#define CIUKI_ATTR_ENCRYPTED 0x4000u
 #define CIUKI_FILE_INFO_ATTRIBUTES 1u
 #define CIUKI_FILE_INFO_CREATED 2u
 #define CIUKI_FILE_INFO_ACCESSED 4u
 #define CIUKI_FILE_INFO_MODIFIED 8u
 #define CIUKI_FILE_INFO_SHORT_NAME 16u
 #define CIUKI_FILE_INFO_ALLOCATED 32u
+/* fx-ntfswrite round 3: SET only. COMPRESSION compresses (attributes has
+ * CIUKI_ATTR_COMPRESSED) or uncompresses the object in place, as Windows'
+ * FSCTL_SET_COMPRESSION: a folder only marks what new files become, a
+ * file's data is converted; EOPNOTSUPP on volumes without compression.
+ * COMPRESSION_FORCE (with COMPRESSION) compresses a file already marked
+ * again (COMPACT /F). Neither is part of CIUKI_FILE_INFO_SETTABLE (the
+ * metadata fields), so a mask built from it never converts data. */
+#define CIUKI_FILE_INFO_COMPRESSION 64u
+#define CIUKI_FILE_INFO_COMPRESSION_FORCE 128u
 #define CIUKI_FILE_INFO_SETTABLE 15u
 #define CIUKI_FILE_INFO_READ_ONLY_MEDIUM 1u
 #define CIUKI_FILE_INFO_VOLUME_ROOT 2u
+#define CIUKI_FILE_ATTRIBUTE_REPARSE_POINT 0x400u /* Win32 namespace annotation, never a FAT bit */
+#define CIUKI_FILE_INFO_NAMESPACE_VIEW 4u /* GET: final component is an alias */
+#define CIUKI_FILE_INFO_COMPRESSIBLE 8u /* GET, fx-ntfswrite round 3: COMPRESSION works here (writable NTFS, clusters <= 4 KB) */
 #define CIUKI_SHORT_NAME_MAX 16u
 struct ciuki_file_info {
     uint32_t version; /* 0 */
@@ -2283,6 +4063,38 @@ struct ciuki_file_info {
     uint32_t created_ms; /* 64: 0-999 past created */
     uint32_t reserved; /* 68 */
     char short_name[16]; /* 72: 8.3 alias, NUL terminated */
+};
+/* fx-ntfswrite round 4: compression changes in bounded steps, call 98 with
+ * struct ciuki_compression_step (operation COMPRESSION_STEP), so a caller
+ * shows progress and can stop (Windows XP "Applying attributes..." with
+ * Cancel) and the namespace lock is never held for a whole large file. One
+ * call converts at most `units` compression units (0: STEP_UNITS, capped at
+ * STEP_UNITS_MAX) from byte `position` (0 on the first call; then the
+ * position the previous call returned) and returns the next position, the
+ * bytes the conversion covers (`total`) and STEP_DONE in `state` once the
+ * object is in the requested state. Stopping between calls leaves a
+ * consistent object: units already converted stay so and
+ * CIUKI_ATTR_COMPRESSED tells the real state (a compression marks the file
+ * compressed in its first call, an uncompression clears it in its last). A
+ * folder, a resident or empty file is done in one call. flags: COMPRESS
+ * (else uncompress) and FORCE (COMPACT /F, with COMPRESS). Same rights and
+ * errors as SET with CIUKI_FILE_INFO_COMPRESSION (EOPNOTSUPP on FAT, exFAT,
+ * CD and network volumes; EROFS on read-only media). */
+#define CIUKI_FILE_INFO_COMPRESSION_STEP 4u
+#define CIUKI_COMPRESSION_STEP_COMPRESS 1u
+#define CIUKI_COMPRESSION_STEP_FORCE 2u
+#define CIUKI_COMPRESSION_STEP_DONE 1u
+#define CIUKI_COMPRESSION_STEP_UNITS 32u
+#define CIUKI_COMPRESSION_STEP_UNITS_MAX 256u
+struct ciuki_compression_step {
+    uint32_t version; /* 0: CIUKI_FILE_INFO_VERSION */
+    uint32_t size; /* 4: sizeof(struct ciuki_compression_step) */
+    uint32_t operation; /* 8: CIUKI_FILE_INFO_COMPRESSION_STEP */
+    uint32_t flags; /* 12: CIUKI_COMPRESSION_STEP_COMPRESS, _FORCE */
+    uint64_t position; /* 16: in/out, byte offset of the next step */
+    uint64_t total; /* 24: out, bytes the conversion covers */
+    uint32_t units; /* 32: in, compression units at most */
+    uint32_t state; /* 36: out, CIUKI_COMPRESSION_STEP_DONE */
 };
 
 /* G14: startup recovery (docs/design/startup-recovery.md), syscall 99
@@ -2305,6 +4117,35 @@ struct ciuki_file_info {
 #define CIUKI_RECOVERY_ENABLE 2u
 #define CIUKI_RECOVERY_SCANDISK 3u
 #define CIUKI_RECOVERY_REPORT 4u
+#define CIUKI_RECOVERY_SCAN_PROGRESS 14u
+/* Live fixed-volume integrity gate. QUERY is unprivileged. SKIP and START
+ * require administrator/SYSTEM and storage broker permission. SKIP omits the
+ * repair, not the read-only consistency proof: SKIPPED with percent 100 is a
+ * writable volume whose dirty indication is kept for the next start (Windows
+ * 98 AutoScan); a failed proof is FAILED. START repairs a skipped, running,
+ * failed or never-started check of a read-only volume; it never overrides a
+ * hard read-only cause. No disk I/O is performed by these controls; the
+ * storage worker owns bounded steps. */
+#define CIUKI_SCAN_PROGRESS_VERSION 1u
+#define CIUKI_SCAN_QUERY 0u
+#define CIUKI_SCAN_SKIP 1u
+#define CIUKI_SCAN_START 2u
+#define CIUKI_SCAN_IDLE 0u
+#define CIUKI_SCAN_CHECKING 1u
+#define CIUKI_SCAN_SKIPPED 2u
+#define CIUKI_SCAN_READY 3u
+#define CIUKI_SCAN_FAILED 4u
+struct ciuki_scan_progress {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t drive; /* 8: 0 = A: */
+    uint32_t action; /* 12: QUERY, SKIP, START */
+    uint32_t state; /* 16: IDLE, CHECKING, SKIPPED, READY, FAILED */
+    uint32_t percent; /* 20: monotonic per check, 100 only after write admission */
+    uint32_t elapsed_ms; /* 24: wall time since this check started */
+    int32_t result; /* 28: 0 or negative filesystem error */
+};
+_Static_assert(sizeof(struct ciuki_scan_progress)==32,"ScanDisk progress ABI");
 #define CIUKI_RECOVERY_VALID 1u
 #define CIUKI_RECOVERY_AUTHORITY 2u
 #define CIUKI_RECOVERY_COMPLETE 4u
@@ -2350,6 +4191,84 @@ struct ciuki_recovery_status {
     uint32_t skipped_at[8]; /* 40: boot number of each ASD skip */
 };
 _Static_assert(sizeof(struct ciuki_recovery_status) == 72, "recovery status ABI");
+/* fx-hangdiag: how the previous boot ended and what the lockup detectors
+ * saw in this one (call 99, op HANG, open to every process; EDX = exact
+ * size, version/size filled by the caller). end: CIUKI_HANG_END_*; phase:
+ * 0 kernel start, 1 driver startup, 2 desktop, 3 3D, 4 full-screen DOS,
+ * 5 sleep/resume, 6 shutdown, 7 restart; event: 0 none, 1 scheduler stall,
+ * 2 hard lockup, 3 graphics engine hang, 4 fatal error. text is the
+ * English summary ("hardware watchdog reset after 3D (quake3.e), hard
+ * lockup (interrupts off)"). docs/validation/fx-hangdiag.md. */
+#define CIUKI_RECOVERY_HANG 15u
+#define CIUKI_HANG_VERSION 1u
+#define CIUKI_HANG_VALID 0x0001u
+#define CIUKI_HANG_TCO 0x0002u
+#define CIUKI_HANG_NMI 0x0004u
+#define CIUKI_HANG_BOOT_STS 0x0008u
+#define CIUKI_HANG_END_UNKNOWN 0u
+#define CIUKI_HANG_END_CLEAN 1u
+#define CIUKI_HANG_END_WATCHDOG 2u
+#define CIUKI_HANG_END_UNCLEAN 3u
+#define CIUKI_HANG_TEXT_MAX 128u
+struct ciuki_hang_report {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t flags; /* 8: CIUKI_HANG_VALID/TCO/NMI/BOOT_STS */
+    uint32_t end; /* 12: CIUKI_HANG_END_* of the previous boot */
+    uint32_t phase; /* 16: what the previous boot was doing */
+    uint32_t event; /* 20: what the previous boot detected */
+    uint32_t lockups; /* 24: hard-lockup episodes of this boot */
+    uint32_t stalls; /* 28: scheduler stall episodes of this boot */
+    char text[128]; /* 32: CIUKI_HANG_TEXT_MAX, NUL terminated */
+};
+_Static_assert(sizeof(struct ciuki_hang_report) == 160, "hang report ABI");
+/* fx-hangdiag2: a deliberate lockup that qualifies the hang detectors on the
+ * hardware (call 99, op HANG_PROVOKE, EDX = kind, ECX unused; administrator,
+ * EPERM otherwise). The kernel writes dirty data with the standby flush
+ * (mounts kept: the next start sees an improper shutdown) and flushes the
+ * network log, then never returns; ENODEV without an armed TCO reset
+ * (nothing would end the hang), EBUSY, ENOTSUP, ETIMEDOUT or EIO when the
+ * flush did not complete, EINVAL for an unknown kind, ENOSYS without the
+ * detectors. SOFT: interrupts on and no scheduling point (stall dump at
+ * 10 s, TCO kicks withheld at 30 s, reset about 60 s); HARD: interrupts off
+ * (NMI report at 10 s where the detector runs, reset about 30 s after the
+ * last kick). docs/validation/fx-hangdiag.md. */
+#define CIUKI_RECOVERY_HANG_PROVOKE 16u
+#define CIUKI_HANG_PROVOKE_SOFT 1u
+#define CIUKI_HANG_PROVOKE_HARD 2u
+/* fx-hungdump: the task-state dump (call 99, op TASK_DUMP; ECX = record,
+ * EDX = exact record size, version/size filled by the caller;
+ * administrators, EPERM otherwise). The kernel writes the dump's text, one
+ * "[hungtask] ..." record per line (docs/validation/fx-hungdump.md), to
+ * `buffer` (at most `bytes`; NUL-terminated when it fits) and returns its
+ * length in `bytes` and the whole length in `total`. BLOCKED lists only the
+ * tasks in a dependent wait, as Alt+SysRq+W (Linux show-blocked-tasks);
+ * otherwise every task, as Alt+SysRq+T (show-task-states). LOG also writes
+ * it to the serial line, the boot log and the network log when the log
+ * gate admits it (one logged dump every 5 s; LOGGED says it was). EBUSY:
+ * another dump is being written. hung and stalls count this boot's
+ * hung-task and desktop-stall reports. ENOSYS: no detector. */
+#define CIUKI_RECOVERY_TASK_DUMP 17u
+#define CIUKI_TASK_DUMP_VERSION 1u
+#define CIUKI_TASK_DUMP_BLOCKED 0x0001u
+#define CIUKI_TASK_DUMP_LOG 0x0002u
+#define CIUKI_TASK_DUMP_LOGGED 0x0100u
+#define CIUKI_TASK_DUMP_TRUNCATED 0x0200u
+#define CIUKI_TASK_DUMP_TEXT_MAX 65536u
+struct ciuki_task_dump {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t flags; /* 8: BLOCKED, LOG in; LOGGED, TRUNCATED out */
+    uint32_t buffer; /* 12: in, user address of the text */
+    uint32_t bytes; /* 16: in capacity (at most TEXT_MAX), out bytes written */
+    uint32_t total; /* 20: out, bytes of the whole dump */
+    uint32_t tasks; /* 24: out, tasks in the dump */
+    uint32_t blocked; /* 28: out, tasks in a dependent wait */
+    uint32_t hung; /* 32: out, hung-task reports of this boot */
+    uint32_t stalls; /* 36: out, desktop-stall reports of this boot */
+    uint32_t reserved[2]; /* 40: zero */
+};
+_Static_assert(sizeof(struct ciuki_task_dump) == 48, "task dump ABI");
 #define CIUKI_SCANDISK_VERSION 1u
 #define CIUKI_SCANDISK_FIX 0x0001u
 #define CIUKI_SCANDISK_THOROUGH 0x0002u
@@ -2504,6 +4423,92 @@ struct ciuki_sfc_restore {
     char source[256]; /* 176: the folder holding the originals, a native path */
 };
 _Static_assert(sizeof(struct ciuki_sfc_restore) == 432, "SFC restore ABI");
+/* Administrator-only Windows Setup job. Only a file in the SYSTEM-sealed
+ * SETUP.LST is accepted. ADD reads source as the caller and checks the sealed
+ * size/hash; REMOVE preserves modified files. SYSTEM mutates the file and
+ * its removed-component verification bit in sealed SFC.CMP. No descriptor
+ * or general baseline-edit capability is returned. */
+#define CIUKI_RECOVERY_COMPONENT 12u
+/* fx-ota: CiukiOS update packages (docs/design/ciukios-update.md 7), call 99
+ * op UPDATE. Mutations require administrator or SYSTEM authority; STATUS
+ * is read-only for every session. STAGE
+ * reads `path` (a .cup package) as the caller, verifies its signature and
+ * every file hash as SYSTEM, stages it under C:\SYSTEM\UPDATE and applies
+ * live when no boot component or file holder requires deferral. RETRY checks
+ * holders again. Pending sets wait for a user-approved normal restart.
+ * Errors: EILSEQ bad signature/hash, ESTALE built for another installed
+ * version or base image, EBUSY pending/unconfirmed transaction, ENOSPC.
+ * Version 2 appends progress and component fields; the 640-byte version-1
+ * prefix remains accepted. New applications use the 1172-byte record.
+ * CONFIRM settles an ARMED version (Last Known Good: the rollback set stays
+ * selectable); CANCEL removes a staged package; ROLLBACK asks the loader for
+ * the previous version at the next start (ENOENT without a rollback set).
+ * `reason` receives the outcome in words. identity = SHA-256 of the installed
+ * C:\SYSTEM\SFC.LST; base = SHA-256 of the base image once a package said it. */
+#define CIUKI_RECOVERY_UPDATE 13u
+#define CIUKI_UPDATE_VERSION 2u
+#define CIUKI_UPDATE_STATUS 0u
+#define CIUKI_UPDATE_STAGE 1u
+#define CIUKI_UPDATE_CONFIRM 2u
+#define CIUKI_UPDATE_CANCEL 3u
+#define CIUKI_UPDATE_ROLLBACK 4u
+#define CIUKI_UPDATE_RETRY 5u
+#define CIUKI_UPDATE_PHASE_IDLE 0u
+#define CIUKI_UPDATE_PHASE_VERIFY 1u
+#define CIUKI_UPDATE_PHASE_COPY 2u
+#define CIUKI_UPDATE_PHASE_FINALIZE 3u
+#define CIUKI_UPDATE_PHASE_PENDING 4u
+#define CIUKI_UPDATE_PHASE_DONE 5u
+#define CIUKI_UPDATE_PHASE_FAILED 6u
+#define CIUKI_UPDATE_FLAG_LIVE 16u
+#define CIUKI_UPDATE_FLAG_RESTART 32u
+#define CIUKI_UPDATE_FLAG_BUSY 64u
+#define CIUKI_UPDATE_STATE_NONE 0u
+#define CIUKI_UPDATE_STATE_ARMED 1u
+#define CIUKI_UPDATE_STATE_FALLBACK 2u
+#define CIUKI_UPDATE_FLAG_PENDING 1u
+#define CIUKI_UPDATE_FLAG_ROLLBACK_SET 2u
+#define CIUKI_UPDATE_FLAG_TRIAL 4u
+#define CIUKI_UPDATE_FLAG_HELD 8u    /* update_confirm=manual: waiting for CONFIRM */
+struct ciuki_update_job {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t action; /* 8 */
+    uint32_t flags; /* 12: out, CIUKI_UPDATE_FLAG_* */
+    char path[256]; /* 16: STAGE: the package file, a native path */
+    char identity[68]; /* 272: out */
+    char base[68]; /* 340: out */
+    char target[68]; /* 408: out: the pending package's target identity */
+    char pending_version[48]; /* 476: out */
+    uint32_t state; /* 524: out, CIUKI_UPDATE_STATE_* */
+    uint32_t fails; /* 528: out: failed starts of the armed version */
+    uint32_t limit; /* 532: out: starts before the automatic fallback */
+    uint32_t generation; /* 536: out: updates applied on this installation */
+    uint32_t pending_files; /* 540: out */
+    char reason[96]; /* 544: out */
+    uint32_t sequence; /* 640: update attempt in this boot */
+    uint32_t phase; /* 644: CIUKI_UPDATE_PHASE_* */
+    uint32_t progress; /* 648: phase progress, 0..100 */
+    uint32_t restart_files; /* 652: static restart class count */
+    char title[64]; /* 656: signed package title */
+    char components[192]; /* 720: signed component descriptions */
+    char in_use[256]; /* 912: programs to close, separated by semicolons */
+    int32_t error; /* 1168: last update error, 0 on success */
+};
+_Static_assert(sizeof(struct ciuki_update_job) == 1172, "update job ABI");
+#define CIUKI_COMPONENT_VERSION 1u
+#define CIUKI_COMPONENT_REMOVE 0u
+#define CIUKI_COMPONENT_ADD 1u
+struct ciuki_component_job {
+    uint32_t version; /* 0 */
+    uint32_t size; /* 4 */
+    uint32_t action; /* 8 */
+    uint32_t reserved; /* 12 */
+    char component[32]; /* 16: sealed catalogue group id */
+    char path[260]; /* 48: sealed destination */
+    char source[256]; /* 308: ADD original file, REMOVE empty */
+};
+_Static_assert(sizeof(struct ciuki_component_job) == 564, "component job ABI");
 /* ---- end sec-sysvc ---- */
 /* ---- sec-sysvc2: SYSTEM jobs and sealed boot settings on call 99
  * (user-security-kernel.md, sec-sysvc2 amendment). Same model as the
@@ -2526,6 +4531,29 @@ _Static_assert(sizeof(struct ciuki_sfc_restore) == 432, "SFC restore ABI");
  * write fails. */
 #define CIUKI_RECOVERY_JOB 9u
 #define CIUKI_RECOVERY_SETTING 10u
+/* fx-shell-gaps3 C: administrator font file operations. INSTALL reads a frozen
+ * TrueType source as the caller and exclusively creates /WINDOWS/FONTS/leaf.
+ * CHECK validates without copying; REMOVE accepts only an install-store leaf.
+ * NOTIFY follows a committed registry mutation. No SYSTEM fd is returned. */
+#define CIUKI_RECOVERY_FONT 11u
+#define CIUKI_SYSTEM_FONT_VERSION 1u
+#define CIUKI_SYSTEM_FONT_INSTALL 1u
+#define CIUKI_SYSTEM_FONT_CHECK 2u
+#define CIUKI_SYSTEM_FONT_REMOVE 3u
+#define CIUKI_SYSTEM_FONT_NOTIFY 4u
+#define CIUKI_SYSTEM_FONT_AUTHORIZE 5u
+#define CIUKI_SYSTEM_FONT_PATH 260u
+#define CIUKI_SYSTEM_FONT_MAX 16777216u
+#define CIUKI_SYSTEM_FONT_PENDING 2u
+#define CIUKI_SYSTEM_SHELL_PENDING 4u /* desktop registration: USER reconnects and posts TaskbarCreated */
+struct ciuki_system_font {
+    uint32_t version;
+    uint32_t size;
+    uint32_t action;
+    uint32_t reserved;
+    char source[CIUKI_SYSTEM_FONT_PATH];
+    char leaf[128];
+};
 #define CIUKI_SYSTEM_JOB_VERSION 1u
 #define CIUKI_SYSTEM_JOB_STARTUP_REPORT 1u
 struct ciuki_system_job {
@@ -2542,6 +4570,12 @@ _Static_assert(sizeof(struct ciuki_system_job) == 32, "system job ABI");
 #define CIUKI_SYSTEM_SETTING_PERFORMANCE 2u
 #define CIUKI_SYSTEM_SETTING_ACCEL_RETRY 3u
 #define CIUKI_SYSTEM_SETTING_IPX_FRAME 6u  /* f6-27; 4 and 5 are sec-k08 CLOCK and POWER */
+#define CIUKI_SYSTEM_SETTING_DOS_CONFIG 7u
+#define CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC 8u
+#define CIUKI_SYSTEM_SETTING_DOS_BOOT 9u
+#define CIUKI_SYSTEM_SETTING_TRIAL 10u /* fx-ota: C:\SYSTEM\SETTINGS\trial.cfg, every line key=value */
+#define CIUKI_SYSTEM_SETTING_DISPLAY3D 11u /* fx-agpport: C:\SYSTEM\SETTINGS\display3d.cfg, agp=0|1, present_overlap=0|1; fx-q3cpu round 6: shadow=auto|0|1 */
+#define CIUKI_SYSTEM_SETTING_WATCHDOG 12u /* fx-hangdiag2: C:\SYSTEM\SETTINGS\watchdog.cfg, tco=0|1, nmi=0|1, lapic=0|1 */
 #define CIUKI_SYSTEM_SETTING_MAX 24575u
 struct ciuki_system_setting {
     uint32_t version; /* 0 */
@@ -2564,7 +4598,11 @@ _Static_assert(sizeof(struct ciuki_system_setting) == 32, "system setting ABI");
  * power buttons, read by every session's desktop (the power_button= and
  * power_lid= lines of apps/desktop/power_policy.h, at most 127 bytes);
  * per-user power schemes, alarms and the meter stay in the user's own
- * settings. */
+ * settings. fx-sshfix round 3: also power_hibernate=0|1, the computer's
+ * "Enable hibernation" (Windows 98 Power Management's Hibernate tab,
+ * powercfg /hibernate); each line at most once. A saved POWER moves
+ * call 73 EVENTS.settings and the /dev/session power serial, so the
+ * running console desktop re-reads it. */
 #define CIUKI_SYSTEM_SETTING_CLOCK 4u
 #define CIUKI_SYSTEM_SETTING_POWER 5u
 /* ---- end sec-k08 ---- */
@@ -2583,6 +4621,14 @@ struct ciuki_spawn_args {
     uint32_t fd_count; /* 20 */
     uint32_t flags; /* 24 */
     uint32_t reserved; /* 28 */
+};
+
+/* SPAWN accepts either the original request or this sized extension.
+ * cwd is a user path pointer (0 inherits); resolved as the child before
+ * publication. The executable remains an independent path. */
+struct ciuki_spawn_cwd_args {
+    struct ciuki_spawn_args spawn;
+    uint32_t cwd;
 };
 
 struct ciuki_thread_args {
@@ -2684,7 +4730,8 @@ struct ciuki_surface_info {
 
 /* f1-23: syscall 74. Query=0 (ECX pointer), set=1 (ECX mode id).
  * Syscall 67 retains its original 48-byte framebuffer wire record below. */
-#define CIUKI_DISPLAY_VERSION 1
+#define CIUKI_DISPLAY_VERSION 2
+#define CIUKI_DISPLAY_MAX_MODES 128u
 #define CIUKI_DISPLAY_QUERY 0u
 #define CIUKI_DISPLAY_SET 1u
 /* G10: shared screen policy and serialized monitor power, syscall 74. */
@@ -2695,11 +4742,47 @@ struct ciuki_surface_info {
  * Display authority may query via syscall 74 operations 4/5 as well. */
 #define CIUKI_DISPLAY_MONITOR 4u
 #define CIUKI_DISPLAY_REFRESH 5u
+/* Same copied record; mode_id/current_millihz are inputs. Zero selects the
+ * firmware default. Only the current desktop display owner may set it. */
+#define CIUKI_DISPLAY_SET_REFRESH 6u
+/* Read-only query using ciuki_display_refresh: current_millihz returns the
+ * validated EDID request (0: adapter default), suitable for restoration.
+ * Operation 5 continues to report the actual BIOS-normalized rate. */
+#define CIUKI_DISPLAY_REFRESH_REQUEST 7u
+/* Exclusive return recovery; query is read-only, Retry requires desktop authority. */
+#define CIUKI_DISPLAY_RECOVERY_QUERY 8u
+#define CIUKI_DISPLAY_RECOVERY_RETRY 9u
+#define CIUKI_DISPLAY_RECOVERY_VERSION 1u
+#define CIUKI_DISPLAY_RECOVERY_NORMAL 0u
+#define CIUKI_DISPLAY_RECOVERY_SAFE 1u
+#define CIUKI_DISPLAY_RECOVERY_TEXT 2u
+#define CIUKI_DISPLAY_RECOVERY_BLOCKED 3u
+struct ciuki_display_recovery {
+    uint32_t version;
+    uint32_t size;
+    uint32_t serial;
+    uint32_t state;
+    uint32_t desktop_mode;
+    uint32_t current_mode;
+    int32_t error;
+};
 #define DISPLAY_GET_MONITOR 0x53540005u
 #define DISPLAY_GET_REFRESH 0x53540006u
-#define CIUKI_MONITOR_VERSION 1u
+/* fx-ota ssh: a snapshot of the panel (what the user sees) for the SSH
+ * service lineage (ciuki-screenshot); no display grant is needed, the fd is
+ * ignored. address 0 queries the geometry; otherwise capacity must hold
+ * width*height*4 bytes of XRGB8888 rows (pitch = width*4). */
+#define DISPLAY_GET_CAPTURE 0x53540007u
+#define CIUKI_DISPLAY_CAPTURE_VERSION 1u
+#define CIUKI_DISPLAY_CAPTURE_XRGB8888 1u
+#define CIUKI_MONITOR_VERSION 2u
+#define CIUKI_MONITOR_MAX_TIMINGS 128u
 #define CIUKI_MONITOR_EDID_VALID 1u
 #define CIUKI_MONITOR_DDC 2u
+#define CIUKI_MONITOR_PANEL 4u
+#define CIUKI_MONITOR_ACPI 8u
+#define CIUKI_MONITOR_INCOMPLETE 16u
+#define CIUKI_MONITOR_PANEL_ACTIVE 32u
 #define CIUKI_TIMING_PREFERRED 1u
 #define CIUKI_TIMING_INTERLACED 2u
 struct ciuki_monitor_timing {
@@ -2724,8 +4807,10 @@ struct ciuki_monitor_info {
     uint32_t minimum_hz;
     uint32_t maximum_hz;
     uint32_t timing_count;
-    struct ciuki_monitor_timing timings[4];
+    struct ciuki_monitor_timing timings[CIUKI_MONITOR_MAX_TIMINGS];
     uint8_t edid[128];
+    uint32_t native_width;
+    uint32_t native_height;
 };
 struct ciuki_display_refresh {
     uint32_t version;
@@ -2736,6 +4821,18 @@ struct ciuki_display_refresh {
     uint32_t current_millihz; /* 0: firmware default, actual rate unknown */
     uint32_t supported_count;
     uint32_t rates_millihz[16]; /* monitor timings, not a mode-setting promise */
+};
+struct ciuki_display_capture {
+    uint32_t version;
+    uint32_t size;
+    uint32_t width;
+    uint32_t height;
+    uint32_t pitch;
+    uint32_t format; /* CIUKI_DISPLAY_CAPTURE_XRGB8888 */
+    uint32_t address; /* 0: query only */
+    uint32_t capacity; /* bytes at address */
+    uint32_t bytes; /* out: width*height*4 */
+    uint32_t reserved[3];
 };
 #define CIUKI_SCREEN_VERSION 1u
 #define CIUKI_SCREEN_CONFIG 1u
@@ -2757,13 +4854,19 @@ struct ciuki_screen_control {
     int32_t argument;
     uint32_t inhibited; /* DOS or delegated game display ownership */
 };
+/* fx-hlplay round 5: bits of ciuki_display_mode.linear. LINEAR keeps its
+ * old value 1 (every truth test of the field is unchanged); X1R5G5B5 marks a
+ * linear 16-bit mode whose layout is 1:5:5:5 (VBE GreenMaskSize 5), so a
+ * program can tell it from a 5:6:5 mode before setting it. */
+#define CIUKI_DISPLAY_MODE_LINEAR 1u
+#define CIUKI_DISPLAY_MODE_X1R5G5B5 2u
 struct ciuki_display_mode {
     uint16_t id;
     uint16_t width;
     uint16_t height;
     uint16_t bpp;
     uint16_t pitch;
-    uint8_t linear;
+    uint8_t linear; /* CIUKI_DISPLAY_MODE_* bits */
     uint8_t current;
 };
 struct ciuki_display_info {
@@ -2783,10 +4886,10 @@ struct ciuki_display_info {
     uint16_t pci_class;
     uint16_t pci_subclass;
     uint32_t mode_count;
-    struct ciuki_display_mode modes[32];
+    struct ciuki_display_mode modes[CIUKI_DISPLAY_MAX_MODES];
 };
 _Static_assert(sizeof(struct ciuki_display_mode) == 12, "display mode wire size");
-_Static_assert(sizeof(struct ciuki_display_info) == 612, "display info wire size");
+_Static_assert(sizeof(struct ciuki_display_info) == 1764, "display info wire size");
 _Static_assert(__builtin_offsetof(struct ciuki_display_info, modes) == 228, "display modes offset");
 
 struct ciuki_framebuffer_info {
@@ -2813,6 +4916,24 @@ struct ciuki_rect {
     uint32_t height; /* 20 */
 };
 
+/* fx-t31-ui review: CIUKI_ACCEL_CURSOR_SET with rect.width flag SET_SHOW
+ * replaces the shape of a visible hardware cursor and shows it at
+ * (rect.dst_x, rect.dst_y) in the same locked request (hide, load, move,
+ * show: no frame of the desktop without a pointer between animation frames).
+ * Without the flag CURSOR_SET loads the shape hidden, as before. */
+#define CIUKI_CURSOR_SET_SHOW 1u
+/* fx-gamecursor: while a Win32/native present lease suspends the session
+ * desktop's display grant (every other request: -EBUSY), that desktop may
+ * still send CURSOR_SET, CURSOR_MOVE and CURSOR_SHOW on its display grant,
+ * with `generation` = the lease's framebuffer generation (the GRANT reply's
+ * generation), to show the leased program's pointer. Any other generation,
+ * process, trusted grant or suspension (DOS full screen, lease transaction,
+ * concealed console) answers -EBUSY. fx-gamecursor2: a leased mode without a
+ * hardware cursor shows the kernel's software pointer instead of answering
+ * -EOPNOTSUPP (see CIUKI_ACCEL_CURSOR_ARGB). INPUT_POINTER_TRACK may be
+ * armed on the same generation.
+ * The kernel hides the cursor and disarms the tracker when the lease ends.
+ * No record changes. */
 /* Optional display-grant service. Native rectangles have software fallback;
  * cursor returns -EOPNOTSUPP when the desktop must draw its overlay.
  * Generation prevents stale operations across a firmware mode change. */
@@ -2849,6 +4970,92 @@ enum { CIUKI_ACCEL_QUERY, CIUKI_ACCEL_COPY, CIUKI_ACCEL_FILL,
 /* Revocable offscreen cache epoch. Offscreen COPY/WRITE background and VIDEO
  * target reserved[0] must equal this value; other reserved words stay zero. */
 #define CIUKI_ACCEL_CACHE_EPOCH 14u
+/* fx-deskaccel: wait for the start of the next vertical blank as the
+ * display's DDX does (xf86-video-savage savage_regs.h VerticalRetraceWait),
+ * so a following engine copy starts at the top of the refresh. Returns the
+ * microseconds waited (>= 0); -EOPNOTSUPP when the driver has no such wait.
+ * No rectangle or colour; generation as for every DISPLAY_ACCEL request. */
+#define CIUKI_ACCEL_VBLANK 15u
+/* fx-deskaccel round 3: page flip. rect.dst_y is the first row of the page
+ * the display shows next: 0 (the visible frame) or a page wholly inside the
+ * engine-only rows (CIUKI_ACCEL_OFFSCREEN), aligned as the driver requires
+ * (Savage: 32 rows); rect.dst_x 0, rect.width and rect.height the screen's;
+ * background the cache epoch for an engine-only page. The driver finishes
+ * the engine's queued work, programs the display start address as its DDX's
+ * AdjustFrame does (xf86-video-savage 2.3.9 SavageDoAdjustFrame) and waits
+ * for the start of the next vertical retrace (the DGA flip order of
+ * xf86-video-i810 1.7.4 I810_SetViewport): on return the page is shown and
+ * the previous one is no longer scanned. Returns the microseconds waited;
+ * -EOPNOTSUPP without a flip-capable driver; -EINVAL for another row. The
+ * kernel shows row 0 again when the desktop's grant closes, a 3D client
+ * takes the engine or the off-screen rows, and on an engine fault or stop. */
+#define CIUKI_ACCEL_FLIP 16u
+/* fx-deskaccel round 6: the running mode's refresh, without waiting, so a
+ * caller can schedule its copies against the beam instead of waiting for
+ * every vertical retrace. colour selects the answer:
+ * CIUKI_REFRESH_PERIOD: the refresh period in microseconds: the rate of the
+ *   CRTC timing set with the mode, or else two consecutive vertical retrace
+ *   starts timed once per mode generation with the driver's own retrace wait
+ *   (as CIUKI_ACCEL_VBLANK waits; at most two refreshes, at the first query);
+ * CIUKI_REFRESH_LINES: (vertical total << 16) | vertical sync start, in scan
+ *   lines, read from the CRTC registers (VGA CR06/CR07/CR10 and the chip's
+ *   extension bits, xorg-server 1.7.7 vgaHW.c vgaHWInit; Savage CR5E,
+ *   xf86-video-savage 2.3.9 SavageModeInit): the vertical retrace starts at
+ *   the sync start line, scan line 0 of the frame follows (total - sync
+ *   start) lines later; 0 when the driver cannot read them.
+ * -EOPNOTSUPP when nothing is known; generation as for every request. */
+#define CIUKI_ACCEL_REFRESH 17u
+#define CIUKI_REFRESH_PERIOD 0u
+#define CIUKI_REFRESH_LINES 1u
+/* fx-deskmotion2: EXA's marker model (xorg-server 1.7.7 exa/exa.h MarkSync/
+ * WaitMarker; exa.c exaMarkSync/exaWaitSync), so the caller's CPU work
+ * overlaps the engine's copy instead of waiting for it after every request.
+ * CIUKI_ACCEL_COPY_MARK is CIUKI_ACCEL_COPY (same rectangle, colour and
+ * cache-epoch rules) that returns once the engine has the copy queued:
+ * a marker > 0 (exaMarkSync), or 0 when the copy completed before the
+ * return (no engine copy: the CPU did it). Until the marker has been waited
+ * for, every CPU access to the frame buffer through the kernel waits first
+ * (fbdev, batch admission), as EXA's exaWaitSync before PrepareAccess.
+ * CIUKI_ACCEL_QUERY sets CIUKI_ACCEL_CAP_MARKERS (beside bit 0 rectangles
+ * and bit 1 cursor) when the driver queues copies this way; otherwise, and
+ * on kernels before it (-EINVAL), use CIUKI_ACCEL_COPY. */
+#define CIUKI_ACCEL_COPY_MARK 18u
+#define CIUKI_ACCEL_CAP_MARKERS 4u
+/* fx-animfluid round 4: CIUKI_ACCEL_QUERY answer bit. A CIUKI_ACCEL_WRITE
+ * into the engine-only rows (CIUKI_ACCEL_OFFSCREEN) is a CPU copy through a
+ * kernel-only write-combined mapping of them, made after the engine's queued
+ * work completed and drained before the return (xorg-server EXA's CPU upload
+ * after exaWaitSync), not host-data words through the engine; it answers 0
+ * like an engine write. Without the bit those writes are engine host data
+ * (on the Savage one uncached store a pixel), much dearer a pixel. */
+#define CIUKI_ACCEL_CAP_OFFSCREEN_WC 8u
+/* fx-deskmotion2: wait until the engine has completed every request queued
+ * before marker `colour` (EXA WaitMarker; the Savage driver waits for the
+ * engine idle and its queue empty, xf86-video-savage 2.3.9 savage_exa.c
+ * SavageEXASync -> WaitIdleEmpty). Returns the microseconds waited (>= 0);
+ * a marker already passed returns 0 at once; -EINVAL for a marker never
+ * returned. An engine that does not finish within the driver's bounded wait
+ * is quarantined as for every synchronous request (-EIO). */
+#define CIUKI_ACCEL_WAIT_MARKER 19u
+/* fx-gamecursor2: a colour pointer over a present lease (f5-presenter-
+ * display.md "Lease pointer"). The lease's desktop sends it on its display
+ * grant with `generation` = the lease's framebuffer generation, under the
+ * same admission as CURSOR_SET/MOVE/SHOW (proc/grants.c). rect.dst_x/dst_y:
+ * the shape's top-left on the leased screen (the motion-time tracker's
+ * position when it is armed); rect.width/height: 1..32 (SM_CXCURSOR);
+ * rect.src_x/src_y zero; write.pixels_lo/stride: ARGB rows, straight
+ * (not premultiplied) alpha as the desktop's pointer images; every other
+ * write field zero. colour
+ * CIUKI_CURSOR_ARGB_SHOW shows it at once, otherwise it is loaded hidden.
+ * The kernel draws it in software over the leased picture (save-under,
+ * restored around every write of the program's frames), as the Windows 98
+ * DIB engine does for colour cursors; CURSOR_MOVE/SHOW then move and show
+ * it, and a later two-colour CURSOR_SET returns to the hardware cursor
+ * where the mode has one. -EOPNOTSUPP outside a present lease. A mode
+ * without a hardware cursor also answers CURSOR_SET/MOVE/SHOW with the
+ * software pointer during a lease (no longer -EOPNOTSUPP there). */
+#define CIUKI_ACCEL_CURSOR_ARGB 20u
+#define CIUKI_CURSOR_ARGB_SHOW 1u
 #define CIUKI_BATCH_VERSION 1u
 #define CIUKI_BATCH_MAGIC 826426435u
 #define CIUKI_BATCH_MAX_BYTES 1048576u
@@ -3111,6 +5318,183 @@ _Static_assert(_Alignof(struct ciuki_display_engine_info) == 4, "display engine 
 _Static_assert(__builtin_offsetof(struct ciuki_display_engine_info, native) == 168, "display engine counters");
 
 /* G12: input-grant-only keyboard policy; no new syscall. */
+#define INPUT_TOUCHPAD_GET 0x4906u
+#define INPUT_TOUCHPAD_SET 0x4907u
+/* Active input-grant-only pointer hand-over. GET returns the last published
+ * screen hotspot (initially centred), clamped to the current mode. SET is
+ * generation checked and accepts only on-screen coordinates. No input state
+ * or cursor image crosses console domains. */
+#define INPUT_POINTER_GET 0x4908u
+#define INPUT_POINTER_SET 0x4909u
+struct ciuki_pointer_position {
+    uint32_t size;
+    uint32_t generation;
+    int32_t x;
+    int32_t y;
+};
+_Static_assert(sizeof(struct ciuki_pointer_position)==16,"pointer position size");
+/* fx-t31-ui: the desktop's pointer state for the kernel's motion-time
+ * hardware cursor moves (drivers/pointer_track_core.h). Its position x/y
+ * includes every input event up to `sequence`; rx/ry are its speed
+ * remainders, speed the numerator over 8, hot the loaded shape's hotspot,
+ * clip the pointer clip rectangle (flag 2). Flag 1 arms; a disarmed
+ * publication stops the kernel's moves. Generation checked, on screen.
+ * fx-gamecursor: during a present lease the desktop arms it on the lease's
+ * generation for the leased program's pointer; while INPUT_LEASE_ROUTE
+ * carries the mouse, the route's position moves it. */
+/* fx-t31-ui review: 0x490a is INPUT_FORCE_CONTROL (above); 0x490b is free
+ * (abi_layout_test.c checks every INPUT_* devctl number is distinct). */
+#define INPUT_POINTER_TRACK 0x490Bu
+#define CIUKI_POINTER_TRACK_ARMED 1u
+#define CIUKI_POINTER_TRACK_CLIP 2u
+/* fx-gamecursor2: the record's map fields are valid (size 92 or later). With
+ * MAP the position, clip and absolute (tablet) scaling are in the desktop's
+ * coordinate space space_width x space_height (CLIP required), and the
+ * pointer's screen point on the leased mode is
+ * map_x + ((x - origin_x) / divisor) * scale (C integer division), likewise
+ * for y; its top-left is that point minus hot. A scaled or centred lease
+ * then moves at motion time too. Size 60 is the record before these fields
+ * (no map), still accepted. Size 104 adds threshold1/2 and acceleration;
+ * sizes 60/92 retain linear cursor motion. */
+#define CIUKI_POINTER_TRACK_MAP 4u
+#define CIUKI_POINTER_TRACK_V1_SIZE 60u
+#define CIUKI_POINTER_TRACK_V2_SIZE 92u
+struct ciuki_pointer_track {
+    uint32_t size;
+    uint32_t generation;
+    uint32_t flags;
+    uint32_t sequence;
+    int32_t x;
+    int32_t y;
+    int32_t rx;
+    int32_t ry;
+    int32_t hot_x;
+    int32_t hot_y;
+    uint32_t speed;
+    int32_t clip_x;
+    int32_t clip_y;
+    int32_t clip_w;
+    int32_t clip_h;
+    int32_t map_x; /* 60: fx-gamecursor2, flag MAP */
+    int32_t map_y;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t divisor;
+    uint32_t scale;
+    uint32_t space_width;
+    uint32_t space_height;
+    uint32_t threshold1; /* fx-mouseaccel: original relative counts, strict > */
+    uint32_t threshold2;
+    uint32_t acceleration; /* 0, 1 (double), 2 (up to quadruple) */
+};
+_Static_assert(sizeof(struct ciuki_pointer_track)==104,"pointer track size");
+/* fx-dinputdirect: mouse input straight to the full-screen game. While a
+ * Win32 process holds the display present lease with the pointer captured,
+ * the session desktop may route the merged queue's mouse events (relative
+ * motion, wheel, the three buttons) to it in the kernel, as Windows 98's
+ * mouse VxD feeds DirectInput and USER's raw input queue without the shell.
+ * Keys stay on the desktop path (switch keys, layouts, accessibility); the
+ * secure attention, a revoke and the holder's exit disarm in the kernel.
+ * The desktop calls ROUTE on its input grant: flags ARM with its pointer
+ * state arms (refused unless the holder owns the active lease and the
+ * console is the session's; -EAGAIN while the desktop's own input queue
+ * still holds a button transition or resync it has not read: read it and
+ * ask again), flags 0 disarms; both return the kernel's
+ * current position, remainders, buttons and counters, ARM set while armed.
+ * The holder reads its records with CIUKI_SYS_INPUT_READ on
+ * CIUKI_INPUT_LEASE_FD: MOTION code 1 the raw delta (DirectInput), MOTION
+ * code 0 the client position, BUTTON 1..3, WHEEL/HWHEEL, source
+ * CIUKI_INPUT_SOURCE_LEASE; an empty queue answers -EAGAIN.
+ * fx-scperf round 3: window is the desktop's id of the route's target window
+ * (the V3 window id its DESK_MOTION packets name); every routed record
+ * carries it in its generation field. Flag COVER (needs a nonzero window)
+ * arms the route for the holder's focused window when it covers the leased
+ * screen and no window of the same program is stacked above it there,
+ * whether or not it captured the pointer (Windows 98: USER's raw input
+ * thread queues mouse messages to the window under the cursor; every point
+ * of the leased screen is in that window). While a COVER route is armed for a
+ * process its queue status page sets CIUKI_W32_QUEUE_LEASE_COVER, and
+ * CIUKI_INPUT_LEASE_COVER_FD reads like CIUKI_INPUT_LEASE_FD but only while
+ * the route is a COVER route (-ENODEV otherwise): USER's read without a
+ * capture never takes a captured route's records. */
+#define INPUT_LEASE_ROUTE 0x490Cu
+#define CIUKI_INPUT_LEASE_FD (-2)
+#define CIUKI_INPUT_LEASE_COVER_FD (-3)
+#define CIUKI_INPUT_SOURCE_LEASE 7u
+#define CIUKI_INPUT_LEASE_ARM 1u
+#define CIUKI_INPUT_LEASE_RELATIVE 2u
+#define CIUKI_INPUT_LEASE_CLIP 4u
+#define CIUKI_INPUT_LEASE_SWAP 8u
+#define CIUKI_INPUT_LEASE_COVER 16u
+#define CIUKI_INPUT_LEASE_V1_SIZE 84u
+/* Size 96 adds threshold1/2 and acceleration for cursor positions only.
+ * Size 84 retains linear motion; raw code 1 events bypass ballistics. */
+struct ciuki_input_lease {
+    uint32_t size;
+    uint32_t flags;
+    uint32_t holder;
+    uint32_t buttons;
+    int32_t x;
+    int32_t y;
+    int32_t rx;
+    int32_t ry;
+    int32_t width;
+    int32_t height;
+    uint32_t speed;
+    int32_t clip_x;
+    int32_t clip_y;
+    int32_t clip_w;
+    int32_t clip_h;
+    int32_t origin_x;
+    int32_t origin_y;
+    uint32_t scale;
+    uint32_t delivered;
+    uint32_t lost;
+    uint32_t window;
+    uint32_t threshold1;
+    uint32_t threshold2;
+    uint32_t acceleration;
+};
+_Static_assert(sizeof(struct ciuki_input_lease)==96,"input lease size");
+/* fx-wormsmouse: the routed pointer's position for USER's GetCursorPos and
+ * SetCursorPos while INPUT_LEASE_ROUTE carries the holder's mouse (Windows
+ * 98 keeps one system cursor position that the mouse moves at interrupt
+ * time and SetCursorPos sets; Wine 10.0 server/queue.c set_cursor_pos and
+ * win32u/input.c NtUserGetCursorPos read and set that one position).
+ * CIUKI_SYS_INPUT_READ on CIUKI_INPUT_LEASE_CURSOR_FD, ecx the record, edx
+ * its size; only the holder of the armed route (-ENODEV otherwise). x/y are
+ * the client position of the route's window, as MOTION code 0 records carry
+ * it; window the route's window id (the records' generation field). Without
+ * flags the call reads the position. Flag WARP sets it, clamped as motion is
+ * (screen and route clip), in the same exclusion as the routed motion, so
+ * every motion after the call starts from the new position; the unread
+ * MOTION code 0 records after the ring's last button or wheel record take
+ * the new position (Wine merge_message: the queued WM_MOUSEMOVE takes the
+ * position of the cursor change); without one, a MOTION code 0 record at the
+ * new position is queued (Wine set_cursor_pos queues a WM_MOUSEMOVE there).
+ * Raw MOTION code 1 records are never changed. A WARP whose window is not the route's
+ * window answers -EAGAIN and changes nothing. Every call returns the current
+ * position, window and route sequence in the record, also with -EAGAIN. */
+#define CIUKI_INPUT_LEASE_CURSOR_FD (-4)
+#define CIUKI_INPUT_LEASE_CURSOR_WARP 1u
+struct ciuki_input_lease_cursor {
+    uint32_t size;
+    uint32_t flags;
+    int32_t x;
+    int32_t y;
+    uint32_t window;
+    uint32_t sequence;
+};
+_Static_assert(sizeof(struct ciuki_input_lease_cursor)==24,"input lease cursor size");
+struct ciuki_touchpad_settings {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tapping;
+    uint32_t scrolling;
+    uint32_t supported; /* GET: 1 for the admitted absolute touchpad */
+    uint32_t reserved;
+};
+_Static_assert(sizeof(struct ciuki_touchpad_settings)==24,"touchpad settings size");
 #define INPUT_KEYBOARD_SET 0x4905u
 #pragma pack(push, 4)
 struct ciuki_keyboard_settings {
@@ -3138,9 +5522,18 @@ struct ciuki_message {
     uint32_t fd_count; /* 4 */
     int32_t fds[4]; /* 8 */
     uint32_t sender_pid; /* 24 */
-    uint32_t reserved; /* 28 */
+    uint32_t sender_tid; /* 28: kernel supplied; zero on send */
     uint8_t data[256]; /* 32 */
 };
+/* Desktop-to-USER input for a focused member of an attachment group. */
+struct ciuki_user_input_event {
+    uint32_t version;
+    uint32_t size;
+    uint32_t tid;
+    uint32_t focus;
+    struct ciuki_input_event event;
+};
+_Static_assert(sizeof(struct ciuki_user_input_event)==56,"attached input event");
 
 struct ciuki_pthread_mutex {
     uint32_t words[8]; /* 0 */
@@ -3207,6 +5600,119 @@ struct ciuki_pthread_condattr {
 /* G17 owner-bound visible OEM text and window execution policy. No pointers. */
 #define CIUKI_DOSVM_TEXT_CHUNK 22u
 #define CIUKI_DOSVM_POLICY 23u
+/* Installed MS-DOS programs on the caller's private DOS Box C: explicit
+ * C:\CIUKOWN records plus the existing C:\GAME directory discovery fallback.
+ * Own-session; no VM handle. TITLE_LIST: text.buffer/text.capacity (16..4096).
+ * Version 1: complete bounded "NAME\tKIB\n" list, other inputs zero;
+ * ENOSPC if it does not fit. TITLE_PAGE_VERSION: "ID\tKIB\tC:\\actual\\root\n"
+ * rows, name is an exclusive cursor (empty starts enumeration), focused=1
+ * when another page exists. Both: changed=bytes, reason=count, state=1 when
+ * the journal exists. Version negotiation: unsupported => EOPNOTSUPP.
+ * TITLE_REMOVE: name is OWN:<id> for a record (id: up to eight DOS characters)
+ * or an inferred 8.3 directory name. changed=KiB; exact owned files/metadata
+ * or the inferred tree commit in one transaction. Record claims and base
+ * paths exclude inferred tree removal. EBUSY while a DOS window holds C:,
+ * ENOENT for no such program. No record is retroactively attributed. */
+#define CIUKI_DOSVM_TITLE_LIST 24u
+#define CIUKI_DOSVM_TITLE_REMOVE 25u
+#define CIUKI_DOSVM_SESSION 26u /* owner: text buffer receives guest cwd; text.code_page is guest OEM page */
+/* fx-bc-dos2: one file of the caller's own private DOS Box C: (the unified
+ * base plus its journal), read without a VM, as Windows 98 reads its
+ * AUTOEXEC.BAT PATH and the PIFs along it. Own-session, no VM handle,
+ * read-only. Input: text.buffer holds a NUL-terminated absolute DOS path
+ * ("C:\DIR\NAME.EXT", 8.3 components, at most PRIVATE_PATH_MAX bytes)
+ * and text.capacity is 16..PRIVATE_FILE_MAX; all other inputs zero. Output:
+ * the file's bytes in text.buffer, changed=bytes, state=1 when the journal
+ * exists (0: the base alone). ENOENT absent, EFBIG larger than capacity,
+ * EISDIR a directory, EINVAL a malformed path or record. */
+#define CIUKI_DOSVM_PRIVATE_FILE 27u
+#define CIUKI_DOSVM_PRIVATE_FILE_MAX 8192u
+#define CIUKI_DOSVM_PRIVATE_PATH_MAX 128u
+/* fx-props: read-only metadata/enumeration of the caller's private DOS C:.
+ * No VM, same identity and deny-write journal rule as PRIVATE_FILE.
+ * command.text.buffer points to this record; capacity is its exact size.
+ * Input: version=1, size, path, cursor (STAT for metadata, otherwise FAT
+ * directory slot, initially zero); other fields zero. Output: next cursor,
+ * name (8.3), FAT attributes, bytes, cluster bytes and local FAT timestamps.
+ * Empty name means end of directory. EBUSY while a DOS VM writes the view.
+ * No journal is created or changed. No native C: paths are accepted. */
+#define CIUKI_DOSVM_PRIVATE_ENTRY 28u
+#define CIUKI_DOSVM_SAVE_MIGRATE 29u /* own idle namespace (launch.game, 0 desktop): file-level upgrade; changed=files */
+/* Own-profile, idle namespace. text.buffer/capacity points to exactly one
+ * save_version record; all other command inputs zero. VERSIONS input:
+ * version=1, size, game (0 desktop), cursor (0 first); other fields zero.
+ * Output: one checked BAK identity/date/size, updated cursor; empty archive
+ * means end. RESTORE input: the returned record unchanged. Refuses stale
+ * selections; verifies the complete commit chain and base before archiving
+ * all displaced COWs. Explicitly overrides Reset; never deletes a journal. */
+#define CIUKI_DOSVM_SAVE_VERSIONS 30u
+#define CIUKI_DOSVM_SAVE_RESTORE 31u
+struct ciuki_dosvm_save_version {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t cursor;
+    uint32_t bytes;
+    uint16_t write_date;
+    uint16_t write_time;
+    char base[65];
+    char archive[64];
+    uint8_t reserved[3];
+};
+/* fx-gap61 DOS-9: the caller's own private DOS drive in CiukiDOS mode.
+ * Own-profile, idle namespace; text.buffer/capacity points to exactly one
+ * drive_image record, all other command inputs zero. DRIVE_EXPORT input:
+ * version=1, size, game (0 desktop DOS Box drive); writes the drive's
+ * merged sectors to DOSM<game>.IMG in the caller's DOS store and returns the
+ * first physical sector of that file (header_lba), its nonce, the drive's
+ * sectors and the number of physical runs, for the real-mode CIUKIDSK.SYS
+ * driver. DRIVE_ABSORB input: version, size, game, flags (DISCARD: delete
+ * the image without reading it back); writes every sector the CiukiDOS
+ * mode session changed into the namespace's journal as one commit, then
+ * deletes the image; changed=sectors written. A namespace whose journal
+ * changed after the export keeps its journal: the image is kept as
+ * DOSM<game>.OLD (state=CIUKI_DOSVM_DRIVE_STALE). ENOENT: no image. */
+#define CIUKI_DOSVM_DRIVE_EXPORT 32u
+#define CIUKI_DOSVM_DRIVE_ABSORB 33u
+#define CIUKI_DOSVM_DRIVE_DISCARD 1u /* ABSORB flags */
+#define CIUKI_DOSVM_DRIVE_STALE 1u   /* ABSORB state */
+struct ciuki_dosvm_drive_image {
+    uint32_t version;
+    uint32_t size;
+    uint32_t game;
+    uint32_t flags;
+    uint32_t header_lba;
+    uint32_t nonce[2];
+    uint32_t disk_sectors;
+    uint32_t runs;
+    uint32_t changed;
+    uint32_t state;
+    uint32_t reserved[5];
+};
+#define CIUKI_DOSVM_PRIVATE_STAT 0xffffffffu
+struct ciuki_dosvm_private_entry {
+    uint32_t version;
+    uint32_t size;
+    uint32_t cursor;
+    uint32_t attributes;
+    uint32_t file_size;
+    uint32_t cluster_bytes;
+    uint32_t first;
+    uint16_t create_date;
+    uint16_t create_time;
+    uint16_t access_date;
+    uint16_t write_date;
+    uint16_t write_time;
+    uint8_t create_tenths;
+    uint8_t reserved;
+    char name[13];
+    char padding[3];
+    char path[CIUKI_DOSVM_PRIVATE_PATH_MAX];
+};
+#define CIUKI_DOSVM_TITLE_TEXT_MAX 4096u
+/* TITLE_LIST only: explicit opt-in to paged ID/KiB/root rows, name cursor
+ * and focused continuation. Version 1 keeps complete NAME/KiB rows. */
+#define CIUKI_DOSVM_TITLE_PAGE_VERSION 2u
 #define CIUKI_DOSVM_TEXT_BYTES 48u
 struct ciuki_dosvm_text_chunk {
     uint32_t row;
@@ -3215,10 +5721,76 @@ struct ciuki_dosvm_text_chunk {
     uint32_t rows;
     uint8_t characters[CIUKI_DOSVM_TEXT_BYTES];
 };
+/* fx-pif POLICY guest_keys: the Windows shortcut keys a program receives
+ * instead of the system (Windows 98 PIF Misc "Windows shortcut keys"
+ * cleared). The values are the PIF "WINDOWS 386 3.0" option bits. In full
+ * screen the kernel then passes Alt+Tab, Alt+Enter, Alt+PrtSc and PrtSc to
+ * the guest; a windowed Alt+Enter goes on to the DOS window. Any other bit
+ * returns EINVAL. */
+#define CIUKI_DOSVM_KEY_ALT_TAB 0x20u
+#define CIUKI_DOSVM_KEY_ALT_ESC 0x40u
+#define CIUKI_DOSVM_KEY_ALT_SPACE 0x80u
+#define CIUKI_DOSVM_KEY_ALT_ENTER 0x100u
+#define CIUKI_DOSVM_KEY_ALT_PRTSC 0x200u
+#define CIUKI_DOSVM_KEY_PRTSC 0x400u
+#define CIUKI_DOSVM_KEY_CTRL_ESC 0x800u
+#define CIUKI_DOSVM_KEYS 0xFE0u
+#define CIUKI_DOSVM_CARET_SYSTEM 1u /* policy: windowed cursor follows desktop rate/focus */
 struct ciuki_dosvm_policy {
     uint32_t marking; /* 0/1: pause at the existing guest checkpoint */
     uint32_t idle_sensitivity; /* 0..100: empty BIOS keyboard poll detection */
-    uint32_t reserved[8];
+    uint32_t guest_keys; /* fx-pif: CIUKI_DOSVM_KEY_* bits */
+    uint32_t exclusive_foreground; /* 0/1: foreground VM preference, independent of background suspension */
+    uint32_t detect_windows; /* 0/1: expose the enhanced Windows compatibility version; zero preserves hiding */
+    uint32_t caret_flags; /* zero preserves legacy VGA timing; CARET_SYSTEM opts in */
+    uint32_t caret_blink_ms; /* 0 steady, otherwise 1..1200 ms */
+    uint32_t reserved[3];
+};
+/* fx-pif CREATE limits (Windows 98 PIF Memory page). They overlay the damage
+ * words, which CREATE takes nowhere else; zero is Auto everywhere. The
+ * conventional total is the VM's INT 12h and 0040:0013 memory size, read by
+ * the DOS kernel at boot. EMS, XMS and DPMI limits cap what the program gets
+ * from the shared pool (handles, pages, blocks) and what the queries report;
+ * NONE leaves EMS or XMS without memory. Any other value returns EINVAL. */
+#define CIUKI_DOSVM_LIMIT_AUTO 0u
+#define CIUKI_DOSVM_LIMIT_NONE 0xFFFFFFFFu
+#define CIUKI_DOSVM_LIMIT_MAX 65535u /* KB: the PIF keeps 16-bit KB fields */
+#define CIUKI_DOSVM_CONVENTIONAL_MIN 160u
+#define CIUKI_DOSVM_CONVENTIONAL_MAX 640u
+struct ciuki_dosvm_limits {
+    uint32_t conventional_kb; /* Auto (640) or CONVENTIONAL_MIN..CONVENTIONAL_MAX */
+    uint32_t ems_kb; /* Auto, NONE or 1..LIMIT_MAX */
+    uint32_t xms_kb; /* Auto, NONE or 1..LIMIT_MAX */
+    uint32_t dpmi_kb; /* Auto or 1..LIMIT_MAX */
+};
+/* CREATE-only input overlays the state/reason output words. Zero retains
+ * legacy defaults: a 1024-byte initial FreeCOM environment and Uses HMA. */
+#define CIUKI_DOSVM_ENVIRONMENT_MIN 256u
+#define CIUKI_DOSVM_ENVIRONMENT_MAX 4096u
+#define CIUKI_DOSVM_BOOT_NO_HMA 1u
+#define CIUKI_DOSVM_BOOT_SLOW_VIDEO 2u /* execute the private video ROM stub before BIOS emulation */
+#define CIUKI_DOSVM_BOOT_RETAIN_VIDEO 4u /* reserve VBE backing before boot, retain until VM teardown */
+/* fx-l10n: the Italian national language of the guest (the CiukiOS UI
+ * language, <ciuki/intl.h> ciuki_intl_dos_country): INT 21h country 039
+ * information (code page 437 kept) and FreeCOM's Italian messages. */
+#define CIUKI_DOSVM_BOOT_ITALIAN 8u
+/* fx-bc-dos2: PIF Memory "Protected" (Windows 9x fGlobalProtect, PIF95.H
+ * MEMINIT_GLOBALPROTECT). The VMM refuses application-supplied INT 21h
+ * buffers that would make it write into the DOS system area (kernel data and
+ * text, the CIUKIDF driver) and re-checks the DOS system structures at every
+ * process event; a damaged system area stops the VM (contained fault). */
+#define CIUKI_DOSVM_BOOT_PROTECT 16u
+/* fx-bc-dospipe (AX-17): the creator's descriptor 0 (read end of a pipe) and
+ * descriptor 1 (write end of a pipe) become the VM's redirector names
+ * C:\CIUKI$\IN and C:\CIUKI$\OUT, which COMMAND.COM opens as the standard
+ * input and output of a typed command ("PROG <C:\CIUKI$\IN >C:\CIUKI$\OUT"),
+ * as Windows 98 IFSMgr backs a DOS handle with a ring-0 pipe handle. CREATE
+ * returns EBADF when either descriptor is not such a pipe end. */
+#define CIUKI_DOSVM_BOOT_STDIO 32u
+#define CIUKI_DOSVM_BOOT_FLAGS 63u
+struct ciuki_dosvm_boot {
+    uint32_t environment_bytes; /* 0 Auto; otherwise MIN..MAX, a multiple of 16 */
+    uint32_t flags; /* CIUKI_DOSVM_BOOT_FLAGS mask; all other bits must be zero */
 };
 #define CIUKI_DOSVM_IMAGE_UNCHECKED 0u /* not verified yet: CREATE verifies */
 #define CIUKI_DOSVM_IMAGE_VERIFYING 1u
@@ -3243,6 +5815,21 @@ struct ciuki_dosvm_policy {
  * memory locked"). Any other value returns EINVAL. */
 #define CIUKI_DOSVM_MEMORY_PAGED 0u
 #define CIUKI_DOSVM_MEMORY_LOCKED 1u
+/* CREATE cpu_flags: per-program Advanced compatibility setting.
+ * Zero enables CPU-detected VME and guarded DPMI PVI; this bit keeps the
+ * legacy software monitor for both modes. The VME name is retained for ABI compatibility.
+ * Unknown bits return EINVAL. The setting applies for the session lifetime. */
+#define CIUKI_DOSVM_CPU_DISABLE_VME 1u
+/* CREATE port_routes: four nibbles, one per guest COM1..4. */
+#define CIUKI_DOSVM_COM_DEFAULT 0u
+#define CIUKI_DOSVM_COM_NULL 1u
+#define CIUKI_DOSVM_COM_DISABLED 2u
+#define CIUKI_DOSVM_COM_3F8 3u
+#define CIUKI_DOSVM_COM_2F8 4u
+#define CIUKI_DOSVM_COM_3E8 5u
+#define CIUKI_DOSVM_COM_2E8 6u
+#define CIUKI_DOSVM_COM_SYSTEM_BASE 7u /* 7..14: assigned system COM1..8 */
+#define CIUKI_DOSVM_COM_MAX 14u
 #define CIUKI_DOSVM_VIDEO_READY 1u /* STATUS.changed launch flags */
 #define CIUKI_DOSVM_LAUNCH_FAILED 2u
 #define CIUKI_DOSVM_FULL_SCREEN 4u /* STATUS.changed */
@@ -3253,6 +5840,11 @@ struct ciuki_dosvm_policy {
 #define CIUKI_DOSVM_PROGRAM_RETURNED 128u /* armed EXEC returned to its shell */
 #define CIUKI_DOSVM_GRAPHICS 256u /* STATUS.changed: the guest display is in a graphics mode (VBE, BIOS or programmed VGA) */
 #define CIUKI_DOSVM_FULLSCREEN_HOTKEY 512u /* STATUS.changed: the last full-screen entry or return was the user's Alt+Enter */
+/* fx-bc-dospipe: STATUS exit_status. With PROGRAM_RETURNED, VALID | the
+ * word INT 21h/4Dh returns for the armed program (AL exit code, AH 0 normal,
+ * 1 Ctrl+C, 2 critical error, 3 TSR), read from the DOS kernel's SDA+14h
+ * when its EXEC completes; zero while no value is known. */
+#define CIUKI_DOSVM_EXIT_VALID 0x80000000u
 #define CIUKI_DOSVM_BOOTING 0u
 #define CIUKI_DOSVM_RUNNING 1u
 #define CIUKI_DOSVM_STOPPED 2u
@@ -3264,7 +5856,8 @@ struct ciuki_dosvm_clip {
     uint32_t buffer;
     uint32_t capacity;
     int32_t result; /* 0 success, negative errno failure */
-    uint32_t reserved[3];
+    uint32_t code_page; /* guest OEM page for this request */
+    uint32_t reserved[2];
 };
 struct ciuki_dosvm_text {
     uint32_t buffer;
@@ -3272,7 +5865,8 @@ struct ciuki_dosvm_text {
     uint32_t columns;
     uint32_t rows;
     uint32_t cell_height;
-    uint32_t reserved[5];
+    uint32_t code_page; /* guest OEM page; zero means not available */
+    uint32_t reserved[4];
 };
 struct ciuki_dosvm_command {
     uint32_t version; /* 0 */
@@ -3280,8 +5874,13 @@ struct ciuki_dosvm_command {
     uint32_t id; /* 8 */
     uint32_t generation; /* 12 */
     int32_t surface_fd; /* 16 */
-    uint32_t state; /* 20 */
-    uint32_t reason; /* 24 */
+    union {
+      struct {
+        uint32_t state; /* 20 */
+        uint32_t reason; /* 24 */
+      };
+      struct ciuki_dosvm_boot boot; /* 20: CREATE-only input */
+    };
     uint32_t focused; /* 28 */
     uint32_t changed; /* 32 */
     uint32_t video_mode; /* 36 */
@@ -3296,8 +5895,16 @@ struct ciuki_dosvm_command {
         struct { uint32_t kernel, game, memory, reserved[7]; } launch; /* CREATE input */
         struct { uint32_t bands[2], redraw, flags, reserved[6]; } presentation; /* bands output; redraw input 0/1 */
         struct { uint32_t timeout_ms, frame_ms, events, reserved[7]; } wait; /* WAIT_PRESENT */
+        uint32_t exit_status; /* 72: STATUS output, CIUKI_DOSVM_EXIT_VALID | INT 21h/4Dh AX */
        };
-       struct ciuki_rect damage; /* 112 */
+       union {
+        struct ciuki_rect damage; /* 112 */
+        struct {
+         struct ciuki_dosvm_limits limits; /* 112: CREATE input (fx-pif) */
+         uint32_t cpu_flags; /* 128: CREATE, CIUKI_DOSVM_CPU_* */
+         uint32_t port_routes; /* 132: CREATE, four CIUKI_DOSVM_COM_* nibbles */
+        };
+       };
       };
       /* PRESENT_BANDS with flags=SCANLINES returns 480 exact row bits.
        * The bitmap overlays the entire event/presentation/damage tail.
@@ -3392,7 +5999,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_reclen) == 16, "ciuki_d
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_namlen) == 18, "ciuki_dirent.d_namlen offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_type) == 20, "ciuki_dirent.d_type offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_attributes) == 21, "ciuki_dirent.d_attributes offset");
-_Static_assert(__builtin_offsetof(struct ciuki_dirent, reserved) == 22, "ciuki_dirent.reserved offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dirent, d_flags) == 22, "ciuki_dirent.d_flags offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dirent, reserved) == 23, "ciuki_dirent.reserved offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_name) == 24, "ciuki_dirent.d_name offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_size) == 792, "ciuki_dirent.d_size offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dirent, d_mtime) == 800, "ciuki_dirent.d_mtime offset");
@@ -3401,6 +6009,9 @@ _Static_assert(_Alignof(struct ciuki_file_info) == 4, "ciuki_file_info alignment
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, file_size) == 24, "ciuki_file_info.file_size offset");
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, created) == 40, "ciuki_file_info.created offset");
 _Static_assert(__builtin_offsetof(struct ciuki_file_info, short_name) == 72, "ciuki_file_info.short_name offset");
+_Static_assert(sizeof(struct ciuki_compression_step) == 40, "ciuki_compression_step size");
+_Static_assert(__builtin_offsetof(struct ciuki_compression_step, position) == 16, "ciuki_compression_step.position offset");
+_Static_assert(__builtin_offsetof(struct ciuki_compression_step, state) == 36, "ciuki_compression_step.state offset");
 _Static_assert(sizeof(struct ciuki_spawn_fd) == 8, "ciuki_spawn_fd size");
 _Static_assert(_Alignof(struct ciuki_spawn_fd) == 4, "ciuki_spawn_fd alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_spawn_fd, source) == 0, "ciuki_spawn_fd.source offset");
@@ -3561,7 +6172,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_message, length) == 0, "ciuki_mes
 _Static_assert(__builtin_offsetof(struct ciuki_message, fd_count) == 4, "ciuki_message.fd_count offset");
 _Static_assert(__builtin_offsetof(struct ciuki_message, fds) == 8, "ciuki_message.fds offset");
 _Static_assert(__builtin_offsetof(struct ciuki_message, sender_pid) == 24, "ciuki_message.sender_pid offset");
-_Static_assert(__builtin_offsetof(struct ciuki_message, reserved) == 28, "ciuki_message.reserved offset");
+_Static_assert(__builtin_offsetof(struct ciuki_message, sender_tid) == 28, "ciuki_message.sender_tid offset");
 _Static_assert(__builtin_offsetof(struct ciuki_message, data) == 32, "ciuki_message.data offset");
 _Static_assert(sizeof(struct ciuki_pthread_mutex) == 32, "ciuki_pthread_mutex size");
 _Static_assert(_Alignof(struct ciuki_pthread_mutex) == 4, "ciuki_pthread_mutex alignment");
@@ -3598,6 +6209,8 @@ _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, wait.timeout_ms) =
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, wait.frame_ms) == 76, "ciuki_dosvm_command.wait frame offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, wait.events) == 80, "ciuki_dosvm_command.wait events offset");
 _Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, damage) == 112, "ciuki_dosvm_command.damage offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, limits) == 112, "ciuki_dosvm_command.limits offset");
+_Static_assert(__builtin_offsetof(struct ciuki_dosvm_command, policy.guest_keys) == 80, "ciuki_dosvm_command.policy.guest_keys offset");
 
 
 /* F2-41 inventory layout: target and host agree at pack(4). */
@@ -3647,7 +6260,7 @@ _Static_assert(__builtin_offsetof(struct ciuki_device_lease, state) == 36, "ciuk
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, generation) == 40, "ciuki_device_lease.generation offset");
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, start) == 44, "ciuki_device_lease.start offset");
 _Static_assert(__builtin_offsetof(struct ciuki_device_lease, end) == 52, "ciuki_device_lease.end offset");
-_Static_assert(sizeof(struct ciuki_devices_info) == 38536, "ciuki_devices_info size");
+_Static_assert(sizeof(struct ciuki_devices_info) == 38572, "ciuki_devices_info size");
 _Static_assert(_Alignof(struct ciuki_devices_info) == 4, "ciuki_devices_info alignment");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, version) == 0, "ciuki_devices_info.version offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, size) == 4, "ciuki_devices_info.size offset");
@@ -3668,6 +6281,15 @@ _Static_assert(__builtin_offsetof(struct ciuki_devices_info, boot_options) == 13
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, devices) == 264, "ciuki_devices_info.devices offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, drivers) == 32520, "ciuki_devices_info.drivers offset");
 _Static_assert(__builtin_offsetof(struct ciuki_devices_info, leases) == 34696, "ciuki_devices_info.leases offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_signature) == 38536, "ciuki_devices_info.cpu_signature offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_brand_index) == 38540, "ciuki_devices_info.cpu_brand_index offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_extended_max) == 38544, "ciuki_devices_info.cpu_extended_max offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_source) == 38548, "ciuki_devices_info.cpu_cache_source offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1d_kb) == 38552, "ciuki_devices_info.cpu_cache_l1d_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l1i_kb) == 38556, "ciuki_devices_info.cpu_cache_l1i_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l2_kb) == 38560, "ciuki_devices_info.cpu_cache_l2_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, cpu_cache_l3_kb) == 38564, "ciuki_devices_info.cpu_cache_l3_kb offset");
+_Static_assert(__builtin_offsetof(struct ciuki_devices_info, build_number) == 38568, "ciuki_devices_info.build_number offset");
 
 /* f5-03a: frozen i386 Win32 records (2026-10-14). */
 #define CIUKI_W32_VERSION 0x1u
@@ -3750,10 +6372,12 @@ struct ciuki_w32_header {
 _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen size");
 
 /* F7 copied render3d records. Addresses name bounded user RAM, never VRAM.
- * All dispatch runs on the existing display worker. State enum ordinals follow
+ * Dispatch runs on the existing display worker, except CIUKI_DRM_CONTROL_REF
+ * (fx-q3cpu round 3) and CIUKI_DRM_CONTROL (round 4), which run in the
+ * calling thread. State enum ordinals follow
  * the native render3d contract; unknown state is rejected before submission. */
 #define W32_RENDER3D 514u
-#define CIUKI_R3D_VERSION 3u
+#define CIUKI_R3D_VERSION 4u
 #define CIUKI_R3D_QUERY 1u
 #define CIUKI_R3D_OPEN 2u
 #define CIUKI_R3D_CLOSE 3u
@@ -3765,6 +6389,283 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_SUBMIT 9u
 #define CIUKI_R3D_WAIT 10u
 #define CIUKI_R3D_PRESENT 11u
+/* Shared static-Mesa device control on the display worker. The token and
+ * generation authenticate the existing display lease on every operation.
+ * Info offsets are VRAM-relative bytes within the granted heap, never CPU
+ * physical addresses/MMIO. Transfers use offsets within the selected region. */
+#define CIUKI_R3D_DRM 12u
+#define CIUKI_DRM_VERSION 1u
+#define CIUKI_DRM_QUERY 1u
+#define CIUKI_DRM_OPEN 2u
+#define CIUKI_DRM_CLOSE 3u
+#define CIUKI_DRM_CONTROL 4u
+#define CIUKI_DRM_UPLOAD 5u
+#define CIUKI_DRM_READ 6u
+#define CIUKI_DRM_PRESENT 7u
+/* GPU-only copy of an intact FRONT/BACK drawable allocation to scanout.
+ * A separate opcode makes older kernels reject it instead of presenting the
+ * wrong plane. resource selects CIUKI_DRM_FRONT or CIUKI_DRM_BACK. */
+#define CIUKI_DRM_PRESENT_PLANE 8u
+/* fx-glwindow: the windowed DRM client. Its token is not a lease but the
+ * drawable handle the desktop gave the caller (W32_DISPLAY_DRAWABLE) with
+ * the framebuffer generation; OPEN takes the drawable's size. PRESENT_WINDOW
+ * copies the named intact plane (resource FRONT or BACK, bytes 0) into the
+ * drawable's visible boxes at its screen position and returns levels=boxes
+ * copied, ordinal_lo=the drawable stamp, width/height=its size now. */
+#define CIUKI_DRM_PRESENT_WINDOW 9u
+/* fx-q3cpu round 3: CONTROL with the Linux ioctl's own argument shape.
+ * resource and format are CONTROL's (the family's DRM command and flags);
+ * for a command buffer address/bytes name one ciuki_drm_cmdbuf_ref whose
+ * ranges are the caller's own memory, which the kernel copies once (Linux
+ * copy_from_user in savage_bci_cmdbuf); commands without a buffer carry
+ * bytes 0. It runs in the calling thread, as a Linux DRM ioctl, not as a
+ * display-worker job. Families without it answer EOPNOTSUPP; CONTROL with
+ * the inline ciuki_drm_cmdbuf record stays accepted.
+ * fx-q3cpu round 5: the rage128, radeon, unichrome and nouveau ports take
+ * a ciuki_drm_ioctl_ref instead (address/bytes name it, or bytes 0). The
+ * kernel copies its argument once (Linux drm_ioctl's copy of the ioctl
+ * argument), the port copies its data range once where upstream calls
+ * copy_from_user, and the argument's reply bytes are copied back as Linux
+ * copies an _IOWR argument back. CONTROL (inline) records of every family
+ * get the same copy back (the family's reply bytes at the record's head). */
+#define CIUKI_DRM_CONTROL_REF 10u
+/* fx-anim3d: the desktop's own animation client (docs/design/window-
+ * animations.md section 16). Its token is CIUKI_DRM_DESKTOP_TOKEN: live
+ * while the caller is the supervisor desktop holding a presentable display
+ * grant (no lease, DOS full screen or session hand-off) of this framebuffer
+ * generation, as the X server owns the DRI1 front buffer. OPEN takes the
+ * screen's size and gets no AGP heap. PRESENT_BOXES copies the intact plane
+ * named by resource (CIUKI_DRM_FRONT or CIUKI_DRM_BACK) into the screen
+ * boxes of the ciuki_present_drawable record at address (bytes its size;
+ * x = y = 0, width/height the client's size, boxes in screen pixels,
+ * pairwise disjoint), one BCI copy per box (Linux v6.1 savage_dispatch_swap),
+ * and returns levels = boxes copied once the copies completed (round 3: or
+ * queued, CIUKI_DRM_PRESENT_ASYNC below). Any other
+ * process's OPEN, or a hardware render3d context, closes the desktop's
+ * client first: it yields, the game's lease rules are unchanged.
+ * fx-anim3d round 5: on the desktop's QUERY and OPEN, resource is the number
+ * of off-screen rows (scanlines of the screen's pitch, from the first row
+ * after the screen) its 2D cache keeps while the client is open, as X.Org
+ * shares video memory between the DRI buffers and EXA; 0 keeps none (the
+ * client takes the whole heap). The client's heap (heap_first in the reply)
+ * starts after them, page aligned; QUERY answers that layout (ENOMEM when
+ * its planes and the minimum texture heap do not fit), OPEN claims exactly
+ * it and leaves the kept rows, and their contents, to the 2D owner (the
+ * cache epoch still advances). Other tokens ignore resource on QUERY/OPEN. */
+#define CIUKI_DRM_PRESENT_BOXES 11u
+#define CIUKI_DRM_DESKTOP_TOKEN 0xDE5C3D01u
+/* fx-anim3d round 3 (section 16.9): PRESENT_BOXES' format. With
+ * CIUKI_DRM_PRESENT_ASYNC the copies may stay queued behind the frame's draw
+ * (the Savage's retained ring, display3d.cfg present_overlap=1: one frame in
+ * flight, the next PRESENT_BOXES waits for this one first, as Mesa 7.11.2
+ * savageSwapBuffers' lastSwap); the reply's format is CIUKI_DRM_PRESENT_ASYNC
+ * while they are queued, 0 once they completed. A PRESENT_BOXES with no box
+ * (count 0) is the finish: everything the client queued completes and the
+ * engine goes back to the 2D owner, so the desktop's CPU presents may follow.
+ * Any other format bit is refused (EINVAL). */
+#define CIUKI_DRM_PRESENT_ASYNC 1u
+#define CIUKI_DRM_TEXTURE 1u
+#define CIUKI_DRM_FRONT 2u
+#define CIUKI_DRM_BACK 3u
+#define CIUKI_DRM_DEPTH 4u
+/* fx-agpport: the client's AGP texture heap, offsets from agp_texture. */
+#define CIUKI_DRM_AGP_TEXTURE 5u
+/* fx-glwindow: GPU swap of a completed owned linear copy (as PRESENT) into a
+ * desktop window region instead of the leased screen. token is the drawable
+ * handle the desktop gave the caller (W32_DISPLAY_DRAWABLE, owned by the
+ * calling process), generation the framebuffer generation, bytes 0. The
+ * kernel copies the frame's source at the drawable's screen position, one
+ * BCI rectangle per visible clip box (Linux v6.1 savage_dispatch_swap), and
+ * returns kind=the drawable stamp, levels=boxes copied (0: nothing visible),
+ * width/height=the drawable size now (a resize asks for a new target). */
+#define CIUKI_R3D_PRESENT_WINDOW 13u
+struct ciuki_drm_info {
+    uint32_t version;
+    uint32_t driver;
+    uint32_t chipset;
+    uint32_t generation;
+    uint32_t width;
+    uint32_t height;
+    uint32_t color_bits;
+    uint32_t depth_bits;
+    uint32_t heap_first;
+    uint32_t heap_bytes;
+    uint32_t front;
+    uint32_t back;
+    uint32_t depth;
+    uint32_t color_pitch;
+    uint32_t depth_pitch;
+    uint32_t texture;
+    uint32_t texture_bytes;
+    uint32_t aperture_pitch;
+    /* fx-agpport: the client's own AGP texture heap, zero bytes without
+     * AGP. agp_texture is its GPU address in the AGP aperture, the value
+     * Savage DRM hands Mesa as agpTextureHandle: the kernel verifier binds
+     * every texture address to this extent and only the kernel copies into
+     * its pages (CIUKI_DRM_AGP_TEXTURE). It grants no CPU mapping. */
+    uint32_t agp_texture;
+    uint32_t agp_texture_bytes;
+    /* fx-legacydrm round 5 (docs/design/mesa-drm-port.md L.10):
+     * CIUKI_DRM_INFO_* bits. QUERY and OPEN also take the
+     * CIUKI_DRM_INFO_V1_BYTES record of earlier SDKs (the members above
+     * only); such a caller gets the same layout and no flag. */
+    uint32_t flags;
+};
+_Static_assert(sizeof(struct ciuki_drm_info) == 84, "ciuki_drm_info frozen size");
+#define CIUKI_DRM_INFO_V1_BYTES 80u
+/* fx-legacydrm round 5: an OPEN through the present lease (not a window
+ * drawable, not the desktop's token) whose client is the leased mode's
+ * size and pixel format, on a DRI1 family whose module flips: its front and
+ * back planes are laid out as scanouts (the mode's pitch, the CRTC's offset
+ * alignment) and the module's page flip is admitted (Linux r128_cce_flip:
+ * the client's back plane becomes the CRTC scanout, the module's ring
+ * programs CRTC_OFFSET). A client that flipped presents only by flipping
+ * (PRESENT is refused); its close restores the console's scanout before its
+ * heap is freed. */
+#define CIUKI_DRM_INFO_PAGE_FLIP 1u
+/* CONTROL command streams: header, command_bytes, vertex_bytes, box_count
+ * rectangles (8 bytes each), with no client pointers. Each length is checked
+ * before replacing the upstream driver's native pointers with kernel RAM. */
+struct ciuki_drm_cmdbuf {
+    uint32_t command_bytes;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_count;
+};
+/* CONTROL_REF command buffer (drm_savage_cmdbuf_t without dma_idx/discard):
+ * command_bytes (8-byte headers and data), vertex_bytes (the used part of
+ * the client vertex buffer) and box_count 8-byte clip rectangles, each at
+ * its address in the calling process. Lengths are checked before any copy. */
+struct ciuki_drm_cmdbuf_ref {
+    uint32_t command_address;
+    uint32_t command_bytes;
+    uint32_t vertex_address;
+    uint32_t vertex_bytes;
+    uint32_t vertex_stride;
+    uint32_t box_address;
+    uint32_t box_count;
+};
+/* fx-q3cpu round 5: CONTROL_REF of the rage128, radeon, unichrome and
+ * nouveau ports. argument_address/argument_bytes: the family's CONTROL
+ * record head (its ioctl argument: wire header and the Linux record), at
+ * most CIUKI_DRM_IOCTL_ARGUMENT_MAX bytes; data_address/data_bytes: the
+ * user memory that argument names (vertices, command words, texture rows,
+ * BO contents), copied by the port itself. Both ranges are the caller's. */
+struct ciuki_drm_ioctl_ref {
+    uint32_t argument_address;
+    uint32_t argument_bytes;
+    uint32_t data_address;
+    uint32_t data_bytes;
+};
+#define CIUKI_DRM_IOCTL_ARGUMENT_MAX 4096u
+/* fx-gpuplat round 4, unified with fx-svga round 4 in round 5: the private
+ * requests of a whole Linux DRM module's client
+ * (docs/design/gpu-platform-complete.md 4.3, 4.8 and 13;
+ * f7-family-vmware-svga3d.md S14.4). They travel as CIUKI_DRM_CONTROL_REF:
+ * resource is the request below, the ciuki_drm_ioctl_ref names the record
+ * as its argument (argument_bytes = the record's size, data 0). Their type
+ * is 'C' (Linux DRM's own requests are type 'd', so the two never collide);
+ * the encoding is Linux _IOC. They are answered by the kernel adapter and
+ * never reach the module; an unknown 'C' request is ENOTTY, as Linux
+ * drm_ioctl answers a foreign ioctl.
+ * MAP maps the pages of the GEM object whose fake mmap offset is `offset`
+ * (drm_vma_node_offset_addr, from the module's own MAP_BO/MMAP ioctl) into
+ * the caller, as mmap(2) of the DRM descriptor maps it on Linux: `bytes`
+ * from the object's first page, page-aligned offset, prot PROT_READ or
+ * PROT_READ | PROT_WRITE (never PROT_EXEC: such a mapping is never made
+ * executable), pad 0; `address` (out) is the mapping in the caller. Only
+ * system/GTT pages of the object are mapped (lead decision D2); an object
+ * in VRAM answers EOPNOTSUPP (the RAM shadow of 4.3 serves it). The kernel
+ * revokes the mapping when the object moves, at the handle's close, at the
+ * client's close and at the lease's end; an access after a revoke faults
+ * the page in again from the object's new place while the client is open.
+ * UNMAP removes a MAP mapping [address, address + bytes) (whole mappings).
+ * PRESENT shows the caller's linear colour buffer object `handle` on its
+ * lease: width x height pixels of cpp bytes (2 or 4), pitch bytes apart,
+ * from byte offset. The destination is the kernel owner's (origin 0,0 of
+ * the client's lease), never the caller's: the owner shows it with the
+ * device (vmwgfx) or copies the rows into its scanout. Without an owner
+ * implementation the answer is ENOTTY and the client presents with the
+ * CPU. Nothing is copied back. */
+/* 64-bit members at the i686 alignment on every compiler (the host oracles
+ * compile abi.h natively): pack(4) as the other records with uint64_t. */
+#pragma pack(push, 4)
+struct ciuki_drm_map {
+    uint64_t offset;
+    uint64_t bytes;
+    uint32_t prot;
+    uint32_t pad;
+    uint64_t address;
+};
+struct ciuki_drm_unmap {
+    uint64_t address;
+    uint64_t bytes;
+};
+#pragma pack(pop)
+struct ciuki_drm_present {
+    uint32_t handle;
+    uint32_t offset;
+    uint32_t pitch;
+    uint32_t width;
+    uint32_t height;
+    uint32_t cpp;
+};
+#define CIUKI_DRM_IOCTL_TYPE 0x43u                /* 'C' */
+#define CIUKI_DRM_IOCTL_MAP 0xC0204301u           /* _IOWR('C', 1, struct ciuki_drm_map) */
+#define CIUKI_DRM_IOCTL_UNMAP 0x40104302u         /* _IOW('C', 2, struct ciuki_drm_unmap) */
+#define CIUKI_DRM_IOCTL_PRESENT 0x40184303u       /* _IOW('C', 3, struct ciuki_drm_present) */
+
+/* fx-legacydrm: DRM_IOCTL_WAIT_VBLANK of the Linux DRM core (v6.1.100
+ * drm_vblank.c drm_wait_vblank_ioctl, a DRM_UNLOCKED ioctl) for a client
+ * whose DRI1 family installed its module's interrupt (docs/design/
+ * mesa-drm-port.md, fx-legacydrm). address/bytes name one
+ * ciuki_drm_wait_vblank, copied in and copied back after the wait as an
+ * _IOWR argument (also after EBUSY). Request: type is _DRM_VBLANK_ABSOLUTE
+ * or _RELATIVE with NEXTONMISS, SECONDARY or high-CRTC bits (EVENT, FLIP and
+ * SIGNAL are refused, EINVAL), sequence the vblank count. Reply: sequence
+ * the count reached, tval_sec/tval_usec its time on the kernel's monotonic
+ * clock. It runs in the calling thread without the service reservation;
+ * EOPNOTSUPP when the family has no installed interrupt (Mesa's
+ * VBLANK_FLAG_NO_IRQ path), EBUSY after 3 s without the vblank. */
+#define CIUKI_DRM_WAIT_VBLANK 12u
+struct ciuki_drm_wait_vblank {
+    uint32_t type;
+    uint32_t sequence;
+    uint32_t tval_sec;
+    uint32_t tval_usec;
+};
+_Static_assert(sizeof(struct ciuki_drm_wait_vblank) == 16, "ciuki_drm_wait_vblank frozen size");
+/* fx-legacydrm round 5 (lead decision R4-1 (b)): the family's completion
+ * ages, pointer-free. address/bytes name one ciuki_drm_ages, which the
+ * kernel fills and copies back (_IOR; the caller's bytes are not read).
+ * A DRI1 client reads these values from the device's registers directly in
+ * Linux (Mesa 7.11.2 radeon_bo_legacy.c legacy_get_current_age: MMIO
+ * GUI_SCRATCH_REG3; r128WaitForFrameCompletion: LAST_FRAME_REG); a CiukiOS
+ * client has no register mapping and refreshes its copy with this control
+ * while it waits. count: the ages filled, in the family's order (Radeon
+ * R100/R200: 4, SCRATCH_REG0-3 = LAST_FRAME, LAST_DISPATCH, LAST_CLEAR,
+ * LAST_SWI, as GET_SCRATCH reads them); unused entries 0. It never waits
+ * and never enters the engine's 3D section. EOPNOTSUPP for a family without
+ * ages. */
+#define CIUKI_DRM_AGES 13u
+#define CIUKI_DRM_AGES_MAX 7u
+struct ciuki_drm_ages {
+    uint32_t count;
+    uint32_t age[CIUKI_DRM_AGES_MAX];
+};
+_Static_assert(sizeof(struct ciuki_drm_ages) == 32, "ciuki_drm_ages frozen size");
+/* fx-voodoo12 round 2: the client of a 3D-only add-in board (3dfx Voodoo
+ * Graphics 121a:0001, Voodoo2 121a:0002; docs/design/f7-family-3dfx-
+ * voodoo.md "fx-voodoo12"). The board is not the display: the desktop stays
+ * on the primary adapter (Windows 98 Resource Kit, secondary displays) and
+ * the board shows its frames through the VGA pass-through relay. Its token
+ * is CIUKI_DRM_VOODOO_TOKEN, independent of any display lease or drawable
+ * (generation ignored); only kind CIUKI_DRM_CONTROL is accepted, resource is
+ * the board's private request and address/bytes name the request record,
+ * which the kernel copies in once and copies back after the request (also
+ * after an error). One session per board, owned by the opening process;
+ * ENODEV without a board, EBUSY while another process owns it. */
+#define CIUKI_DRM_VOODOO_TOKEN 0x3DF00012u
 #define CIUKI_R3D_D16 1u
 #define CIUKI_R3D_D24S8 2u
 #define CIUKI_R3D_ARGB8888 1u
@@ -3778,6 +6679,16 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_PROJECTIVE_BILINEAR 1u
 /* Earlier exact affine subset remains available after precision refusal. */
 #define CIUKI_R3D_AFFINE_EXACT 2u
+/* Constant nearest sampling is restricted to exact texel centers. */
+#define CIUKI_R3D_NEAREST_CENTERS 4u
+/* Alpha reference low two bits must be zero (no implicit rounding);
+ * tested vertex alpha must be constant within each triangle. */
+#define CIUKI_R3D_ALPHA_REF_6BIT 8u
+/* fx-q3-savage (AGENTS.md Driver method): the device draws any vertex of the
+ * wire ranges as its Mesa driver sends it; the sample-space envelopes above
+ * are diagnostics only. GL_CLAMP samples as clamp-to-edge (Mesa savagetex.c
+ * savage4_set_wrap_mode: GL_CLAMP and GL_CLAMP_TO_EDGE are TAM_Clamp). */
+#define CIUKI_R3D_TRUSTED_SAMPLING 16u
 /* Qualified sample-space policy, not a silicon precision specification. */
 #define CIUKI_R3D_SAMPLE_DELTA_Q16 4096u
 #define CIUKI_R3D_FILTER_FRACTION_BITS 8u
@@ -3791,6 +6702,11 @@ _Static_assert(sizeof(struct ciuki_w32_header) == 16, "ciuki_w32_header frozen s
 #define CIUKI_R3D_TEXTURE1 64u
 #define CIUKI_R3D_STENCIL_TEST 128u
 #define CIUKI_R3D_CLEAR_STENCIL 256u
+/* Wire v4: clears and triangles are clipped to ciuki_r3d_draw.scissor, a
+ * non-empty rectangle inside the target in target pixels (top-left origin,
+ * rows downward); Linux savage_emit_clip_rect_s4 and savage_dispatch_clear.
+ * The rectangle is zero without the flag. */
+#define CIUKI_R3D_SCISSOR 512u
 #define CIUKI_R3D_LESS 0u
 #define CIUKI_R3D_NEVER 1u
 #define CIUKI_R3D_ALWAYS 2u
@@ -3879,6 +6795,12 @@ struct ciuki_r3d_stencil {
     uint32_t zpass;
     uint32_t clear;
 };
+struct ciuki_r3d_scissor {
+    uint32_t x;
+    uint32_t y;
+    uint32_t width;
+    uint32_t height;
+};
 struct ciuki_r3d_draw {
     uint32_t flags;
     uint32_t target;
@@ -3894,6 +6816,7 @@ struct ciuki_r3d_draw {
     int32_t uv1[768][2];
     struct ciuki_r3d_vertex vertices[768];
     struct ciuki_r3d_stencil stencil;
+    struct ciuki_r3d_scissor scissor;
 };
 struct ciuki_r3d_caps {
     uint32_t version;
@@ -3930,6 +6853,10 @@ struct ciuki_r3d_caps {
  * dimensions/pitch, completed fence; no user payload or framebuffer mapping.
  * D24S8 canonical words: increasing Z in bits 23:0, S in bits 31:24.
  * Vertex/clear Z is 0..65535 for D16, 0..16777215 for D24S8.
+ * caps.polygon_offset: the polygon-offset unit of the D24S8 target in
+ * 24-bit steps, the smallest depth difference the device resolves near
+ * the camera (OpenGL 1.1 4.1.4 "r"); 0 or 1 means one step. The Savage
+ * stores 16 significant bits of the Z it is sent and reports 256.
  * Other actions require the queried generation. result=1 means success;
  * error is positive native errno. No backend packets or VRAM addresses. */
 struct ciuki_w32_render3d_args {
@@ -3962,15 +6889,31 @@ struct ciuki_w32_render3d_args {
  * flags: bit 0 exact placement, bit 1 builtin region, bit 2 DATAFILE. address is in/out;
  * bytes is raw snapshot length. UNMAP releases an image view. No native fd
  * or kernel pointer crosses this boundary. WORD uses private generation-keyed
- * compare/enqueue/wake; spurious returns are allowed. */
+ * compare/enqueue/wake; spurious returns are allowed.
+ * fx-dllcache: HEADERS (path in) resolves and authorizes the path like OPEN
+ * and serves the image from the kernel image cache: address/bytes return a
+ * private read-only snapshot of its SizeOfHeaders bytes only, source returns
+ * the length OPEN would have returned; the file is read and hashed only when
+ * its content version is not cached. W32_STATUS_NOT_IMPLEMENTED means "not
+ * cacheable" (network file, invalid image, changed while read): use OPEN.
+ * IMAGE with W32_LDR_CACHED maps the image whose headers HEADERS returned
+ * (source/bytes: that snapshot), with the same placement flags; a cached
+ * image mapped at another base is relocated already and its mapped
+ * OptionalHeader.ImageBase is the base it was relocated for.
+ * fx-dllcache2: for the process's own image path while the spawn's source
+ * is still retained, HEADERS binds that source once: a cached EXE (the
+ * bytes whose SHA-256 selected the shims) is returned as above, a retained
+ * snapshot answers W32_STATUS_NOT_IMPLEMENTED (OPEN binds it as before). */
 #define W32_LOADER 0x107u
 #define W32_WORD 0x108u
 #define W32_LDR_OPEN 1u
 #define W32_LDR_IMAGE 2u
 #define W32_LDR_UNMAP 3u
+#define W32_LDR_HEADERS 4u
 #define W32_LDR_EXACT 1u
 #define W32_LDR_BUILTIN 2u
 #define W32_LDR_DATAFILE 4u
+#define W32_LDR_CACHED 8u
 struct ciuki_w32_loader_args {
     struct ciuki_w32_header header;
     uint32_t action;
@@ -4073,6 +7016,30 @@ struct ciuki_w32_thread {
 };
 _Static_assert(sizeof(struct ciuki_w32_thread) == 40, "ciuki_w32_thread frozen size");
 
+/* fx-t23follow: typed UI evidence in ciuki_w32_diagnostic.payload, kind 4.
+ * Strings are bounded byte arrays (not necessarily terminated). Window
+ * events put the class in text; dialogs put visible static text there.
+ * buttons: bit N denotes control ID N (0..30), bit 31 other button IDs.
+ * result is EndDialog's signed 32-bit result when event has UI_RESULT;
+ * otherwise the snapshot records show with a pending result.
+ * Kernel supplies PID/TID and enforces independent process log budgets. */
+#define CIUKI_W32_DIAG_UI 4u
+#define CIUKI_W32_UI_MESSAGE 1u
+#define CIUKI_W32_UI_DIALOG 2u
+#define CIUKI_W32_UI_CREATE 3u
+#define CIUKI_W32_UI_SHOW 4u
+#define CIUKI_W32_UI_DESTROY 5u
+#define CIUKI_W32_UI_RESULT 0x80000000u
+struct ciuki_w32_ui_diagnostic {
+    uint32_t event;
+    uint32_t hwnd;
+    uint32_t buttons;
+    uint32_t result;
+    char title[32];
+    char text[160];
+};
+_Static_assert(sizeof(struct ciuki_w32_ui_diagnostic) == 208, "UI diagnostic payload size");
+
 struct ciuki_w32_diagnostic {
     struct ciuki_w32_header header;
     uint32_t kind;
@@ -4171,6 +7138,46 @@ struct ciuki_w32_shared {
 };
 _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen size");
 
+/* fx-q3msg (2026-11-20): per-process read-only queue status page at
+ * CIUKI_W32_QUEUE_STATUS, the model of Wine 10.0's queue_shm_t
+ * (server/protocol.def; dlls/win32u/message.c check_queue_bits). The kernel
+ * writes it whenever a queue, a session latch, the desktop channel or the
+ * lease input of the process changes; USER reads it to skip every W32_MESSAGE,
+ * W32_SERVICE and channel call whose answer would be "nothing". A value may
+ * be stale only towards "something pending" (one extra call), never towards
+ * "nothing". threads[] has one record per thread that owns a message queue
+ * (tid 0: free); queued/synthetic/changed are the kernel queue's QS classes
+ * of queued records (WM_QUIT counts as QS_POSTMESSAGE), its MARK bits and its
+ * changed bits. desktop is the desktop endpoint (descriptor + 1, 0: none). */
+#define CIUKI_W32_QUEUE_STATUS 0x7FFE1000u
+#define CIUKI_W32_QUEUE_VERSION 1u
+#define CIUKI_W32_QUEUE_THREADS 64u
+#define CIUKI_W32_QUEUE_DESKTOP 1u   /* flags: desktop channel readable, hung up or not linked */
+#define CIUKI_W32_QUEUE_LEASE 2u     /* flags: routed lease input records waiting */
+#define CIUKI_W32_QUEUE_IDLE 4u      /* flags: input-idle latch set and launch feedback over */
+#define CIUKI_W32_QUEUE_LEASE_COVER 8u /* flags: the lease input route armed for it is a COVER route (fx-scperf) */
+#define CIUKI_W32_QUEUE_SESSION 1u   /* services: W32_SVC_SESSION has a latch to return */
+struct ciuki_w32_queue_thread {
+    uint32_t tid;
+    uint32_t sequence;
+    uint32_t queued;
+    uint32_t synthetic;
+    uint32_t changed;
+    uint32_t services;
+    uint32_t reserved0;
+    uint32_t reserved1;
+};
+_Static_assert(sizeof(struct ciuki_w32_queue_thread) == 32, "ciuki_w32_queue_thread frozen size");
+struct ciuki_w32_queue_status {
+    uint32_t version;
+    uint32_t sequence;
+    uint32_t flags;
+    uint32_t desktop;
+    uint32_t reserved[4];
+    struct ciuki_w32_queue_thread threads[CIUKI_W32_QUEUE_THREADS];
+};
+_Static_assert(sizeof(struct ciuki_w32_queue_status) == 2080, "ciuki_w32_queue_status frozen size");
+
 
 /* F6 approved extension, 2026-10-20; public integers are SDK-owned. */
 #define AF_UNSPEC 0
@@ -4189,6 +7196,9 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define IPPROTO_UDP 17
 #define NSPROTO_IPX 1000
 #define NSPROTO_SPX 1256
+/* fx-gap61 (NW-13): SPX II sockets fall back to SPX on the wire (an SPX II
+ * endpoint talks SPX to a peer that does not set the SPX II bit). */
+#define NSPROTO_SPXII 1257
 #define IPX_PTYPE 0x4000
 #define IPX_FILTERPTYPE 0x4001
 #define IPX_DSTYPE 0x4002
@@ -4205,6 +7215,10 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define SHUT_RDWR 2
 #define MSG_TRUNC 32
 #define CIUKI_SOCKET_IO_V2 2u
+/* fx-bc-nw6: TCP urgent data (BSD urgent pointer). SO_OOB_PENDING reads 1
+ * while unread out-of-band data waits outside the stream; always 0 with
+ * SO_OOBINLINE (Winsock SIOCATMARK is its inverse). */
+#define MSG_OOB 1
 #define MSG_PEEK 2
 #define MSG_DONTWAIT 64
 #define MSG_NOSIGNAL 16384
@@ -4213,12 +7227,19 @@ _Static_assert(sizeof(struct ciuki_w32_shared) == 24, "ciuki_w32_shared frozen s
 #define SO_TYPE 3
 #define SO_ERROR 4
 #define SO_BROADCAST 6
+#define SO_SNDBUF 7
+#define SO_RCVBUF 8
+#define SO_KEEPALIVE 9
 #define SO_RCVTIMEO 20
 #define SO_SNDTIMEO 21
 #define SO_RX_BYTES 22
+#define SO_TX_BYTES 23
+#define SO_OOBINLINE 10
+#define SO_OOB_PENDING 24
 #define SO_LINGER 13
 #define TCP_NODELAY 1
 #define POLLIN 1
+#define POLLPRI 2
 #define POLLOUT 4
 #define POLLERR 8
 #define POLLHUP 16

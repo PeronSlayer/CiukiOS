@@ -43,3 +43,11 @@ int ap_preference_set(const char *dir,const char *id,const char *label,int actio
 int desk_firstboot(struct desktop *d) { (void)d; return 0; }
 /* The app replay does not start the scheduled-tasks service: desktop.c
  * supplies the weak desk_schedsvc_exited default. */
+/* fx-glwindow: the replay has no Win32 display transport; a GPU window region
+ * request is refused (ENOSYS) and the client keeps presenting from RAM. */
+int desk_drawable_kernel(struct desktop *d, struct ciuki_w32_display_args *a, struct ciuki_present_drawable *r)
+{
+    (void)d; (void)a; (void)r;
+    errno = ENOSYS;
+    return -ENOSYS;
+}

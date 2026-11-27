@@ -11,9 +11,14 @@
 /* Weak only so this fixture can measure the unmodified implementation. */
 extern void audio_vm_reanchor(void) __attribute__((weak));
 #include "../../../src/kernel/audio/vm_source.c"
+/* fx-t23logs D2: evidence collection (output.c), as the acceptance runs. */
+bool rec_active(void) { return true; }
 struct audio_state audio;
 volatile uint64_t g_ticks;
+void klog_periodic(const char *fmt, ...) { (void)fmt; } /* fx-dosaudioidle release/held records */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"FAIL line %u: %s\n",__LINE__,#x); exit(1); } } while (0)
+static unsigned sound_notifications;
+void dosvm_sound_played(struct dosvm_key key) { CHECK(key.id==1); sound_notifications++; }
 static uint64_t clock_now, source_start;
 static unsigned block_index, block_offset;
 bool dosvm_audio_info(struct dosvm_key key, struct dosvm_audio_info *out)
@@ -82,6 +87,7 @@ static unsigned capture(unsigned rate, unsigned recovery, bool retained, int16_t
     struct audio_vm_stats *s=&vm_slots[0].stats;
     unsigned fresh=0;
     for(unsigned i=0;i<s->log_count;i++) if(s->log[i].frames==64 && s->log[i].flags==DOSVM_BLOCK_COMPLETE) fresh++;
+    CHECK(sound_notifications);
     printf("F4-32 VM recovery: rate=%u recovery=%u retained=%u blocks=%u fresh=%u frames=%u pcm_frames=%llu late=%llu skips=%u vm_frames=%llu\n",
         rate,recovery,retained,s->blocks,fresh,sound,(unsigned long long)s->pcm_frames,
         (unsigned long long)s->late_frames,s->skips,(unsigned long long)s->pcm.frames);
@@ -113,11 +119,13 @@ int main(void)
         unsigned capacity=capture(rate,4,false,recovered);
         CHECK(r ? (capacity>expected ? capacity-expected : expected-capacity)<=2 : capacity==expected);
         if(!r) CHECK(!memcmp(reference,recovered,capacity*sizeof(*reference)));
+        CHECK(sound_notifications);
         printf("F4-32 VM capacity recovery: rate=%u requested_frames=%u fresh=32 vm_frames=12288 pcm_frames=2048 late=0 PASS\n",
             rate,AUDIO_VM_LEAD*AUDIO_QUANTUM);
         unsigned adapted=capture(rate,3,false,recovered);
         CHECK(r ? (adapted>expected ? adapted-expected : expected-adapted)<=2 : adapted==expected);
         if(!r) CHECK(!memcmp(reference,recovered,adapted*sizeof(*reference)));
     }
+    CHECK(sound_notifications);
     puts("F4-32 VM recovery: exact 48 kHz PCM; all source frames retained at 48/44.1 kHz PASS");
 }

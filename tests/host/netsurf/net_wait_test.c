@@ -13,6 +13,8 @@ static int model_clock(clockid_t id,struct timespec *t)
 #undef clock_gettime
 static unsigned tls_state;
 unsigned ciuki_tls_state(struct ciuki_tls *t) { assert(t);return tls_state; }
+static bool tls_buffered;
+bool ciuki_tls_buffered(struct ciuki_tls *t) { assert(t);return tls_buffered; }
 #include "apps/libdeskui/completion.h"
 static struct ciuki_net *network;
 static struct du_completion completion;
@@ -31,6 +33,7 @@ static int model_poll(struct pollfd *fds,nfds_t n,int timeout)
     return 1;
 }
 #define poll model_poll
+#include "sdk/netsurf/port/help_embed.h"
 #include "fetch_event_wait.inc"
 #undef poll
 int main(void)
@@ -49,6 +52,10 @@ int main(void)
     job.started_ms=model_ms;tls_state=BR_SSL_RECVREC;
     assert(ciuki_net_timeout(&n,-1)==30000); /* partial record cannot spin */
     tls_state=BR_SSL_RECVAPP;assert(ciuki_net_timeout(&n,-1)==0);
+    /* fx-chunked: read-ahead ciphertext is pending work the socket will
+     * not announce again; a turn must follow at once. */
+    tls_state=BR_SSL_RECVREC;tls_buffered=true;assert(ciuki_net_timeout(&n,-1)==0);
+    tls_buffered=false;assert(ciuki_net_timeout(&n,-1)==30000);
     /* Execute the fetcher's production wait, including real completion-token
      * consumption. It must only collect readiness after schedule_run(). */
     n=(struct ciuki_net){0};network=&n;

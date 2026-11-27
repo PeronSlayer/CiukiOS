@@ -1,4 +1,4 @@
-/* ACPICA event lifecycle and ordered S5 worker. SPDX-License-Identifier: GPL-2.0-only */
+/* ACPICA event lifecycle and ordered S1/S5 worker. SPDX-License-Identifier: GPL-2.0-only */
 #include "runtime.h"
 #include "accommon.h"
 #include "acevents.h"
@@ -13,7 +13,11 @@ static bool provider_reserved; /* exclusive ACPI/APM power_source reservation */
 static uint32_t requests;
 static volatile unsigned off_request; /* 0 idle, 1 requested, 2 completed */
 static int off_result;
-static bool s5_available;
+static bool s5_available, s1_available, s3_available, s4_available;
+static uint32_t sleep_facs;
+static unsigned requested_sleep_state;
+static volatile unsigned s1_request;
+static int s1_result;
 
 static uint64_t sources_at, request_at;
 static struct ciuki_power_status published;
@@ -78,6 +82,7 @@ static void notify(ACPI_HANDLE h, UINT32 value, void *ctx)
     }
     /* fx-3 follow-up 2: a thermal zone's notification re-reads that zone
      * (ACPI 6.5 11.1.3.1); other device notifications refresh sources. */
+    if (fw_video_notify(h, value)) return; /* fx-powerdisp: video adapter/output events */
     if ((value == 0x80 || value == 0x81 || value == 0x82) && !fw_thermal_notify(h)) refresh_needed = true;
 }
 static ACPI_STATUS gas_claim(const ACPI_GENERIC_ADDRESS *gas, unsigned bytes, bool required)
@@ -171,6 +176,7 @@ ACPI_STATUS fw_power_collect(ACPI_HANDLE h, uint32_t caps, uint32_t id, bool pow
         sleep_buttons[sleep_button_count++] = h;
     }
     if (caps & CIUKI_FW_CAP_EC) s = fw_ec_add(h);
+    fw_video_add(h); /* fx-powerdisp: an output with _BCL and _BCM */
     if (!s && (caps & CIUKI_FW_CAP_THERMAL)) s = fw_thermal_add(h, id);
     if (!s) s = fw_sources_add(h, caps, id);
     return s;
@@ -231,11 +237,34 @@ ACPI_STATUS fw_power_takeover(void)
     if (!s) s = fw_thermal_refresh(true);
     if (!s) fw_sources_refresh();
     if (!s) s = AcpiUpdateAllGpes();
+    if (!s) fw_video_start(); /* fx-powerdisp: after the EC and GPEs, as Linux's video bus binds after them */
     if (s) { fw_owned = false; return s; }
     UINT8 a, b;
     fw_budget_begin(100000, 250);
     s5_available = !AcpiGetSleepTypeData(ACPI_STATE_S5, &a, &b) && !fw_error() && a <= 7 && b <= 7;
+    /* S1 retains CPU/chipset context. Until wake GPEs are individually
+     * qualified, require the fixed power button as an independent wake. */
+    s1_available = !(AcpiGbl_FADT.Flags & ACPI_FADT_POWER_BUTTON) &&
+        !AcpiGetSleepTypeData(ACPI_STATE_S1, &a, &b) && !fw_error() && a <= 7 && b <= 7;
     fw_budget_end();
+    UINT64 facs=AcpiGbl_FADT.XFacs ? AcpiGbl_FADT.XFacs : AcpiGbl_FADT.Facs;
+    sleep_facs=0; s3_available=s4_available=false;
+    if (facs && facs<=UINT32_MAX && fw_os->wake_prepare && fw_os->wake_finish && fw_os->sleep_enter &&
+        !(AcpiGbl_FADT.Flags & ACPI_FADT_POWER_BUTTON)) {
+        const uint8_t *f=fw_os->table_map((uint32_t)facs,64);
+        if (f) {
+            uint32_t length,flags; memcpy(&length,f+4,4);memcpy(&flags,f+20,4);
+            if (!memcmp((void *)f,"FACS",4) && length>=64) {
+                sleep_facs=(uint32_t)facs;
+                fw_budget_begin(100000,250);
+                s3_available=!AcpiGetSleepTypeData(3,&a,&b) && !fw_error() && a<=7 && b<=7;
+                s4_available=(flags&ACPI_FACS_S4_BIOS_PRESENT) && AcpiGbl_FADT.SmiCommand &&
+                    AcpiGbl_FADT.S4BiosRequest && !AcpiGetSleepTypeData(4,&a,&b) && !fw_error() && a<=7 && b<=7;
+                fw_budget_end();
+            }
+            fw_os->table_unmap(f,64);
+        }
+    }
     if (provider_reserved && fw_os->activate && fw_os->activate()) { fw_owned = false; return AE_ALREADY_ACQUIRED; }
     fw_power.ownership = CIUKI_POWER_OWNED; fw_power.error = 0;
     refresh_needed = true; fw_power.sequence++; fw_power_publish(); return AE_OK;
@@ -245,6 +274,7 @@ void fw_power_stop(void)
     /* An incoming SCI_EN=1 is not proof of firmware thermal ownership. A
      * failed OS backend cannot advertise a safe legacy hand-back in that case. */
     bool safe = fw_ec_idle() && !(mode_checked && original_acpi);
+    fw_video_stop(); /* fx-powerdisp: withdraw the ACPI backlight, no AML */
     fw_owned = false;
     fw_budget_begin(100000, 250);
     if (events_started && AcpiDisableAllGpes()) safe = false;
@@ -259,7 +289,7 @@ void fw_power_stop(void)
         struct saved_enable *e = &enables[i]; UINT64 value = 0;
         if (fw_os->write(0,e->address,8,e->value,NULL) || fw_os->access(0,e->address,8,&value,NULL) || value != e->value) safe = false;
     }
-    fw_writes = false; s5_available = false;
+    fw_writes = false; s5_available = s1_available = s3_available = s4_available = false;
     /* Dropping queued ACPICA objects before termination would leak their
      * callback payloads. Drain a finite admitted queue before cleanup. */
     fw_budget_begin(100000, 250); fw_queue_drain(16); fw_budget_end();
@@ -319,12 +349,141 @@ static int enter_s5(void)
     fw_power.error = s ? s : AE_NO_HARDWARE_RESPONSE;
     return -5;
 }
+/* No AML, allocation, yielding or interrupt enabling in this callback. S3
+ * and S4BIOS return through arch/sleep.asm after reset; S1 returns here. */
+struct sleep_registers {
+    UINT64 ca,cb;
+    uint64_t pa,pb,sa,sb;
+    UINT8 a,b;
+    unsigned state;
+};
+static int sleep_registers_enter(void *arg)
+{
+    struct sleep_registers *r=arg;
+    UINT64 ta=(r->ca & ~0x3c00u)|((UINT64)r->a<<10);
+    UINT64 tb=(r->cb & ~0x3c00u)|((UINT64)r->b<<10);
+    ACPI_STATUS s=AE_OK;
+    if(r->state!=4) {
+        s=fw_os->write(0,r->pa,16,ta,NULL);
+        if(!s && r->pb) s=fw_os->write(0,r->pb,16,tb,NULL);
+    }
+#ifndef CIUKI_ACPI_HOST
+    if(!s) __asm__ volatile("wbinvd" ::: "memory");
+#endif
+    if(r->state==4) s=fw_os->write(0,AcpiGbl_FADT.SmiCommand,8,AcpiGbl_FADT.S4BiosRequest,NULL);
+    else {
+        if(!s) s=fw_os->write(0,r->pa,16,ta|0x2000u,NULL);
+        if(!s && r->pb) s=fw_os->write(0,r->pb,16,tb|0x2000u,NULL);
+    }
+    for(unsigned poll=0;!s && poll<1000000;poll++) {
+        UINT64 wa=0,wb=0;
+        s=fw_os->access(0,r->sa,16,&wa,NULL);
+        if(!s && r->sb) s=fw_os->access(0,r->sb,16,&wb,NULL);
+        if(!s && ((wa|wb)&0x8000u)) return 0;
+    }
+    return s ? -5 : -110;
+}
+static int enter_sleep(unsigned state)
+{
+    if(!fw_owned || (state==1 ? !s1_available : state==3 ? !s3_available : state!=4 || !s4_available)) return -95;
+    bool vector=false;
+    int result=0;
+    if(state!=1) {
+        result=fw_os->wake_prepare(sleep_facs);
+        if(result) return result;
+        vector=true;
+    }
+    UINT8 a=0,b=0;
+    fw_budget_begin(100000,250);
+    ACPI_STATUS s=AcpiEnterSleepStatePrep((UINT8)state);
+    if(!s) s=AcpiGetSleepTypeData((UINT8)state,&a,&b);
+    if(!s && fw_has(ACPI_ROOT_OBJECT,"_GTS")) {
+        ACPI_OBJECT arg={.Type=ACPI_TYPE_INTEGER};arg.Integer.Value=state;
+        ACPI_OBJECT_LIST args={1,&arg};s=fw_eval(ACPI_ROOT_OBJECT,"_GTS",&args,NULL);
+    }
+    if(!s) s=AcpiDisableAllGpes();
+    if(!s) s=AcpiWriteBitRegister(ACPI_BITREG_WAKE_STATUS,ACPI_CLEAR_STATUS);
+    if(!s) s=AcpiHwClearAcpiStatus();
+    if(!s) s=AcpiWriteBitRegister(ACPI_BITREG_POWER_BUTTON_ENABLE,ACPI_ENABLE_EVENT);
+    if(fw_error()) s=fw_error();
+    fw_budget_end();
+    result=s ? -5 : 0;
+    bool did_sleep=false;
+    if(!s) {
+        struct sleep_registers r={.state=state,.a=a,.b=b};
+        memcpy(&r.pa,&AcpiGbl_FADT.XPm1aControlBlock.Address,8);
+        memcpy(&r.pb,&AcpiGbl_FADT.XPm1bControlBlock.Address,8);
+        memcpy(&r.sa,&AcpiGbl_FADT.XPm1aEventBlock.Address,8);
+        memcpy(&r.sb,&AcpiGbl_FADT.XPm1bEventBlock.Address,8);
+        uint32_t flags=fw_os->lock();
+        s=fw_os->access(0,r.pa,16,&r.ca,NULL);bool have_a=!s,have_b=false;
+        if(!s && r.pb) { s=fw_os->access(0,r.pb,16,&r.cb,NULL);have_b=!s; }
+        result=s ? -5 : state==1 ? sleep_registers_enter(&r) : fw_os->sleep_enter(sleep_registers_enter,&r);
+        did_sleep=!result;
+        ACPI_STATUS restore=have_a ? fw_os->write(0,r.pa,16,r.ca & ~0x2000u,NULL) : AE_OK;
+        if(have_b && fw_os->write(0,r.pb,16,r.cb & ~0x2000u,NULL)) restore=AE_ERROR;
+        fw_os->unlock(flags);
+        if(restore) result=-5;
+    }
+    /* ACPI 16.3.1: S4 firmware may return in legacy mode. SCI_EN is
+     * read-only, so the saved PM1 write above cannot restore ownership.
+     * Also check failed S4 entries: firmware may already have changed it. */
+    if(state==4) {
+        fw_budget_begin(100000,3500);
+        ACPI_STATUS enabled=mode(true);
+        if(fw_error()) enabled=fw_error();
+        fw_budget_end();
+        if(enabled) {
+            if(vector)fw_os->wake_finish();
+            s1_available=s3_available=s4_available=false;
+            fw_power.error=enabled;
+            fw_power_stop(); /* no wake AML without ACPI ownership */
+            return -5;
+        }
+    }
+    fw_budget_begin(100000,250);
+    ACPI_STATUS wake=AE_OK;
+    if(did_sleep && fw_has(ACPI_ROOT_OBJECT,"_BFS")) {
+        ACPI_OBJECT arg={.Type=ACPI_TYPE_INTEGER};arg.Integer.Value=state;
+        ACPI_OBJECT_LIST args={1,&arg};wake=fw_eval(ACPI_ROOT_OBJECT,"_BFS",&args,NULL);
+    }
+    ACPI_STATUS left=AcpiLeaveSleepState((UINT8)state);if(!wake) wake=left;
+    if(fw_error()) wake=fw_error();
+    fw_budget_end();
+    if(vector) fw_os->wake_finish();
+    if(wake) result=-5;
+    if(result) s1_available=s3_available=s4_available=false;
+    refresh_needed=true;
+    return result;
+}
+bool acpi_power_can_standby(void)
+{ return fw_owned && (s3_available || s1_available); }
+bool acpi_power_standby_deep(void) {return fw_owned && s3_available;}
+bool acpi_power_can_hibernate(void)
+{ return fw_owned && s4_available; }
+static int sleep_owned(unsigned state)
+{
+    uint32_t flags=fw_os->lock();
+    if(s1_request || off_request) { fw_os->unlock(flags);return -16; }
+    requested_sleep_state=state;
+    __atomic_store_n(&s1_request,1,__ATOMIC_RELEASE);
+    fw_os->unlock(flags);
+    /* Only the firmware owner completes this request, also across reset. */
+    while(__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)!=2) fw_os->pause(1);
+    int result=s1_result;
+    __atomic_store_n(&s1_request,0,__ATOMIC_RELEASE);
+    return result;
+}
+int acpi_power_standby_owned(void)
+{ return acpi_power_can_standby() ? sleep_owned(s3_available ? 3 : 1) : -95; }
+int acpi_power_hibernate_owned(void)
+{ return acpi_power_can_hibernate() ? sleep_owned(4) : -95; }
 bool acpi_power_can_off(void) { return fw_owned && s5_available; }
 int acpi_power_off_owned(void)
 {
     if (!acpi_power_can_off()) return -95;
     uint32_t flags = fw_os->lock();
-    if (__atomic_load_n(&off_request,__ATOMIC_RELAXED)) { fw_os->unlock(flags); return -16; }
+    if (__atomic_load_n(&off_request,__ATOMIC_RELAXED) || s1_request) { fw_os->unlock(flags); return -16; }
     __atomic_store_n(&off_request,1,__ATOMIC_RELEASE); fw_os->unlock(flags);
     for (unsigned i = 0; i < 4000; i++) {
         if (__atomic_load_n(&off_request, __ATOMIC_ACQUIRE) == 2) {
@@ -348,7 +507,18 @@ int acpi_power_snapshot(struct ciuki_power_status *out)
 }
 void fw_power_poll(void)
 {
-    if (!fw_owned) return;
+    if (!fw_owned) {
+        if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
+            s1_result=-95; __atomic_store_n(&s1_request,2,__ATOMIC_RELEASE);
+        }
+        return;
+    }
+    if (__atomic_load_n(&s1_request,__ATOMIC_ACQUIRE)==1) {
+        s1_result=enter_sleep(requested_sleep_state);
+        if (!s1_result) fw_video_resume(); /* fx-powerdisp: Linux acpi_video_resume restores the level */
+        __atomic_store_n(&s1_request,2,__ATOMIC_RELEASE);
+        return;
+    }
     ACPI_STATUS route = fw_os->sci(AcpiGbl_FADT.SciInterrupt,NULL,NULL);
     if (route) { fw_power.error = route; fw_power_request(); fw_power_stop(); return; }
     if (__atomic_load_n(&off_request, __ATOMIC_ACQUIRE) == 1) {
@@ -359,6 +529,7 @@ void fw_power_poll(void)
     if (event_error) { fw_power.error = event_error; fw_power_request(); fw_power_stop(); return; }
     fw_ec_poll();
     if (fw_ec_faulted()) { fw_power.error = AE_TIME; fw_power_request(); fw_power_stop(); return; }
+    fw_video_poll(); /* fx-powerdisp: hotkeys and SET requests (each fw_eval is budgeted) */
     /* fx-3 follow-up 2: no fixed 100 ms thermal read; zones are read when
      * their _TZP period is due or they were notified (thermal.c). */
     uint64_t now = fw_os->clock();

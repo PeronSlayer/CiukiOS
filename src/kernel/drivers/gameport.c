@@ -6,6 +6,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
+#include <ciuki/sync.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/win32.h>
 #include <ciuki/input.h>
 #include <ciuki/joystick.h>
@@ -30,7 +32,7 @@ struct gameport {
     int claim;
     gen_t lease;
     unsigned mode;
-    bool used;
+    bool used,borrowed;
     unsigned timing_failures;
     uint64_t next_sample, next_discovery;
     const char *reason;
@@ -45,18 +47,65 @@ extern int entropy_get(void *, size_t) __attribute__((weak));
 uint32_t joystick_session(void) { return boot_session; }
 extern int usb_hid_query(uint32_t, void *) __attribute__((weak));
 extern int usb_hid_raw(uint32_t, uint32_t, int32_t[4]) __attribute__((weak));
-extern int usb_joystick_identity(uint32_t, uint32_t, uint8_t[32]) __attribute__((weak));
+extern int usb_joystick_identity_snapshot(uint32_t, uint32_t,
+    struct joystick_identity_snapshot *) __attribute__((weak));
 
-int joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
+static int identity_snapshot(uint32_t device, uint32_t generation,
+                             struct joystick_identity_snapshot *out)
 {
     if (device<CIUKI_GAMEPORT_FIRST)
-        return usb_joystick_identity ? usb_joystick_identity(device,generation,out) : -ENODEV;
-    if (device>CIUKI_JOYSTICK_LAST || !generation) return -ENODEV;
+        return usb_joystick_identity_snapshot ? usb_joystick_identity_snapshot(device,generation,out) : -ENODEV;
+    if (device>CIUKI_JOYSTICK_LAST) return -ENODEV;
     unsigned slot=device-CIUKI_GAMEPORT_FIRST;
     struct gameport *p=&ports[slot/2];
-    if (!p->used || p->caps[slot&1].generation!=generation) return -ENODEV;
-    const uint8_t key[]={ 'J','P','O','R','T',1,p->base,p->base>>8,slot&1 };
-    sha256(key,sizeof(key),out); return 0;
+    *out=(struct joystick_identity_snapshot){.length=9,.key={'J','P','O','R','T',1}};
+    uint32_t flags=irq_save();
+    int e=-ENODEV;
+    if (p->used && p->caps[slot&1].attached &&
+        (!generation || p->caps[slot&1].generation==generation)) {
+        out->generation=p->caps[slot&1].generation;
+        out->key[6]=p->base; out->key[7]=p->base>>8; out->key[8]=slot&1; e=0;
+    }
+    irq_restore(flags); return e;
+}
+int joystick_identity(uint32_t device, uint32_t generation, uint8_t out[32])
+{
+    if (!generation) return -ENODEV;
+    struct joystick_identity_snapshot s;
+    int e=identity_snapshot(device,generation,&s);
+    if (!e) sha256(s.key,s.length,out);
+    return e;
+}
+
+/* Retained cache only, shared with Game Controllers calibration identity.
+ * No port polling, storage access, or calibration mutation in this query. */
+int joystick_identity_query(struct ciuki_joystick_identity *q)
+{
+    struct ciuki_joystick_identity valid={.version=CIUKI_JOY_IDENTITY_VERSION,
+        .size=sizeof(*q),.device=q->device,.generation=q->generation};
+    if (!q->generation || memcmp(q,&valid,sizeof(valid))) return -EINVAL;
+    struct joystick_identity_snapshot target,other;
+    int e=identity_snapshot(q->device,q->generation,&target);
+    if (!e) {
+        sha256(target.key,target.length,valid.identity);
+        valid.session=joystick_session(); valid.flags=CIUKI_JOY_IDENTITY_UNIQUE;
+        for (unsigned d=1;d<=CIUKI_JOYSTICK_LAST;d++) if (d!=q->device) {
+            uint8_t id[32];
+            if (!identity_snapshot(d,0,&other)) {
+                sha256(other.key,other.length,id);
+                if (!memcmp(id,valid.identity,32)) valid.flags=CIUKI_JOY_IDENTITY_AMBIGUOUS;
+            }
+            kpreempt_point(); /* one bounded slot/hash per service span */
+        }
+        /* A reconnect/replacement during a safe point must not publish the
+         * previous controller's identity for a now-stale open tuple. */
+        e=identity_snapshot(q->device,q->generation,&other);
+        if (!e && (target.length!=other.length ||
+                   memcmp(target.key,other.key,target.length) ||
+                   valid.session!=joystick_session())) e=-ENODEV;
+        if (!e) *q=valid;
+    }
+    return e;
 }
 
 static int measure_axes(const struct gameport_io *io, uint16_t base, unsigned requested, struct gameport_sample *out)
@@ -144,7 +193,7 @@ int gameport_pci_base(const struct pci_func *p, uint16_t *base)
     }
     return -ENODEV;
 }
-int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gameport_io *io)
+static int gameport_admit_common(uint16_t base,const struct pci_func *pci,const struct gameport_io *io,int borrowed,gen_t lease)
 {
     if (!base || !io || !io->read || !io->trigger || !io->clock) return -EINVAL;
     unsigned slot;
@@ -159,13 +208,18 @@ int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gamep
         p->reason = "Disabled by hardware profile; no game port probe."; return (int)slot;
     }
     /* Only the analog register is accessed. Never MIDI/audio registers. */
-    int h=registry_claim(RES_PORT,base,(uint32_t)base+1,"gameport",false);
+    int h=borrowed>=0 ? borrowed : registry_claim(RES_PORT,base,(uint32_t)base+1,"gameport",false);
     if (h<0) return h;
     const struct resource *r=registry_get((unsigned)h);
-    if (!r) return -EIO;
+    if (!r || (borrowed>=0 && !registry_valid(h,lease))) return -EIO;
     p->claim=h; p->lease=r->generation;
-    if (registry_activate(h,p->lease)) { registry_release(h,p->lease); return -EBUSY; }
-    p->io=*io; p->base=base; p->used=true;
+    if (borrowed<0 && registry_activate(h,p->lease)) {
+        if (!registry_release(h,p->lease)) p->claim=-1;
+        else registry_quarantine(h,p->lease);
+        return -EBUSY;
+    }
+    unsigned generation=p->caps[0].generation+1;if(!generation)generation=1;
+    p->io=*io; p->base=base; p->used=true;p->borrowed=borrowed>=0;
     if (pci) p->pci=*pci;
     p->reason="Analog port claimed; no connected axes detected.";
     for (unsigned a=0;a<4;a++) {
@@ -173,14 +227,45 @@ int gameport_admit(uint16_t base, const struct pci_func *pci, const struct gamep
     }
     for (unsigned j=0;j<2;j++) {
         p->caps[j]=(struct ciuki_hid_caps){.version=1,.size=sizeof(p->caps[j]),
-            .device=CIUKI_GAMEPORT_FIRST+slot*2+j,.generation=1,.classes=CIUKI_HID_JOYSTICK,
+            .device=CIUKI_GAMEPORT_FIRST+slot*2+j,.generation=generation,.classes=CIUKI_HID_JOYSTICK,
             .host=UINT32_MAX,.address=base,.interface=j};
         p->state[j]=(struct ciuki_hid_state){.version=1,.size=sizeof(p->state[j]),
-            .device=p->caps[j].device,.generation=1};
+            .device=p->caps[j].device,.generation=generation};
         for (unsigned a=0;a<4;a++) p->caps[j].axis[a]=(struct ciuki_hid_axis){.minimum=1,.centre=716,.maximum=RC_TIMEOUT};
         for (unsigned a=0;a<4;a++) p->state[j].hats[a]=-1;
     }
     return 0;
+}
+int gameport_admit(uint16_t base,const struct pci_func *pci,const struct gameport_io *io)
+{return gameport_admit_common(base,pci,io,-1,0);}
+/* The audio driver retains the exclusive lease, mapping and callbacks until
+ * withdrawal completes. Sampling has no preemption point until it returns. */
+int gameport_admit_borrowed(uint16_t base,const struct pci_func *pci,const struct gameport_io *io,int claim,gen_t lease)
+{if(claim<0 || !registry_valid(claim,lease))return -EBUSY;return gameport_admit_common(base,pci,io,claim,lease);}
+void gameport_withdraw(uint16_t base,const void *context)
+{
+ uint32_t flags=irq_save();
+ for(unsigned i=0;i<GAMEPORTS;i++)if(ports[i].used && ports[i].borrowed && ports[i].base==base && ports[i].io.context==context) {
+  struct gameport_sample empty={0};publish(&ports[i],&empty);ports[i].used=false;
+  ports[i].io=(struct gameport_io){0};ports[i].claim=-1;
+ }
+ irq_restore(flags);
+}
+/* fx-kmod KM10.7: borrowed ports whose callbacks or context lie in [lo, hi)
+ * (the audio module's gameport_admit_borrowed registration, KM10.7 table).
+ * The module's port record is addressed only through these four pointers. */
+unsigned gameport_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t flags = irq_save();
+    for (unsigned i = 0; i < GAMEPORTS; i++) {
+        const struct gameport_io *io = &ports[i].io;
+        if (!ports[i].used) continue;
+        n += ksync_addr_in((uintptr_t)io->read, lo, hi) || ksync_addr_in((uintptr_t)io->trigger, lo, hi) ||
+             ksync_addr_in((uintptr_t)io->clock, lo, hi) || ksync_addr_in((uintptr_t)io->context, lo, hi);
+    }
+    irq_restore(flags);
+    return n;
 }
 void gameport_poll(void)
 {

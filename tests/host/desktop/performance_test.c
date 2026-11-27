@@ -120,6 +120,23 @@ static void assertions(void)
     d.damage.count=0; d.mouse_x=600; d.mouse_y=500; d.cursor_dirty=1;
     redraw();
     d.now_ns=10000000;
+    /* A full-screen lease retains desktop damage and does no compositor
+     * or presentation work; returning it paints that retained damage. */
+    d.v3_lease_state=1;d.cursor_dirty=1;
+    desk_damage_add(&d.damage,(struct desk_box){0,0,20,20},d.width,d.height);
+    unsigned damage=d.damage.count;
+    uint64_t presents=d.presents;
+    uint64_t network_poll=d.sh.network_poll_ns;
+    int reload=d.sh.want_reload;
+    for (unsigned frame=0;frame<120;frame++) {
+        desk_shell_tick(&d);
+        assert(d.sh.network_poll_ns==network_poll && d.sh.want_reload==reload);
+        fake_presents=0;
+        assert(!desk_redraw(&d) && !fake_presents && d.presents==presents && d.damage.count==damage && d.cursor_dirty);
+        assert(!memcmp(lfb,d.pixels,(size_t)d.width*d.height*4));
+    }
+    d.v3_lease_state=0;redraw();assert(!d.damage.count);
+    puts("Q3 lease: 120 covered turns, zero composition/presents, retained damage repainted on return PASS");
     uint64_t rebuilds=d.sh.background_rebuilds;
     for (int n=0;n<16;n++) motion(4);
     assert(!d.damage.count); redraw();
@@ -151,12 +168,12 @@ static void assertions(void)
      * with the pinned FreeType atlases; clock damage remains exact. */
     struct desk_box clock=desk_shell_clock_box(&d);
     uint64_t clock_damage=desk_shell_clock_width_at(&d,64)!=desk_shell_clock_width_at(&d,65) ?
-        (uint64_t)d.width*DESK_BAR : (uint64_t)clock.w*clock.h;
+        (uint64_t)d.width*DESK_TOPBAR : (uint64_t)clock.w*clock.h;
     assert_clock_counters("64->65",clock_damage);
     d.realtime_second=66; desk_shell_clock_damage(&d,65); redraw();
     clock=desk_shell_clock_box(&d);
     clock_damage=desk_shell_clock_width_at(&d,65)!=desk_shell_clock_width_at(&d,66) ?
-        (uint64_t)d.width*DESK_BAR : (uint64_t)clock.w*clock.h;
+        (uint64_t)d.width*DESK_TOPBAR : (uint64_t)clock.w*clock.h;
     assert_clock_counters("65->66",clock_damage);
     for (int n=0;n<20;n++) desk_damage_add(&d.damage,(struct desk_box){300+n,300,2,2},d.width,d.height);
     redraw(); assert(fake_presents==1 && d.frame_stats.damage_px==42);
@@ -254,7 +271,7 @@ static void run(const char *name, int kind)
 #endif
         }
         if (kind==2) {
-            desk_menu_open(&d,SH_MENU_START,4,DESK_BAR);
+            desk_menu_open(&d,SH_MENU_START,4,DESK_TOPBAR);
             desk_menu_close(&d);
         }
         if (kind==3) desk_move(&d,0,100+((n+1)%2)*16,100);

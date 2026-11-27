@@ -1,6 +1,7 @@
 /* Local media adapter. FAT/ISO target has no links; the POSIX host adapter
  * walks pinned directory descriptors with O_NOFOLLOW. SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
+#include "../../sdk/private/namespace_walk.h"
 #include "driver_pack.h"
 #include "../../src/kernel/include/ciuki/sha256.h"
 #include <dirent.h>
@@ -11,6 +12,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "l10n.h"
 static dp_fault inject;
 static void *inject_ctx;
 void dp_test_fault(dp_fault fn,void *ctx) { inject=fn; inject_ctx=ctx; }
@@ -110,18 +112,18 @@ static int pe_header(const char *root,const char *name)
 }
 int dp_preview(struct dp_plan *plan,const char *root,const char *inf,const struct ndp_device *dev,char reason[160])
 {
-    if(root_ok(root) || !ndp_relative(inf)) { snprintf(reason,160,"Select a local folder or mounted CD with safe INF paths."); return -EINVAL; }
+    if(root_ok(root) || !ndp_relative(inf)) { snprintf(reason,160,_("Select a local folder or mounted CD with safe INF paths.")); return -EINVAL; }
     char folder[DP_PATH]; if(strlen(root)>=sizeof(folder)) return -ENAMETOOLONG; strcpy(folder,root);
     const char *name=strrchr(inf,'/'); char prefix[192]="";
     if(name) { size_t n=(size_t)(name-inf); if(n>=sizeof(prefix)) return -ENAMETOOLONG; memcpy(prefix,inf,n); prefix[n]=0; if(join(folder,root,prefix)) return -errno; name++; }
     else name=inf;
     int r=dp_parse(plan,name,dev,2,fetch,folder,reason); if(r) return r;
-    if(pe_header(folder,plan->source[plan->manifest.binary])) { snprintf(reason,160,"Binary is not a native i386 PE32 NT driver."); return -EINVAL; }
+    if(pe_header(folder,plan->source[plan->manifest.binary])) { snprintf(reason,160,_("Binary is not a native i386 PE32 NT driver.")); return -EINVAL; }
     for(unsigned i=0;i<plan->manifest.file_count;i++) {
         struct ndp_file *file=&plan->manifest.files[i];
         uint32_t bytes; uint8_t hash[32];
-        if(hash_file(folder,plan->source[i],&bytes,hash)) { snprintf(reason,160,"Missing, unsafe, compressed or oversized dependency: %.64s",plan->source[i]); return -EINVAL; }
-        if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,"Source INF changed during selection; select the package again."); return -EINVAL; }
+        if(hash_file(folder,plan->source[i],&bytes,hash)) { snprintf(reason,160,_("Missing, unsafe, compressed or oversized dependency: %.64s"),plan->source[i]); return -EINVAL; }
+        if(file->bytes && (file->bytes!=bytes || memcmp(file->hash,hash,32))) { snprintf(reason,160,_("Source INF changed during selection; select the package again.")); return -EINVAL; }
         file->bytes=bytes; memcpy(file->hash,hash,32);
         if(*prefix) { char source[192]; if(snprintf(source,sizeof(source),"%s/%s",prefix,plan->source[i])>=(int)sizeof(source)) return -ENAMETOOLONG; strcpy(plan->source[i],source); }
     }
@@ -135,6 +137,7 @@ static int scan(const char *root,const char *prefix,char names[][192],unsigned c
     DIR *dir=opendir(path); if(!dir) return -errno;
     int result=0; struct dirent *de;
     while((de=readdir(dir))) {
+        if(ciuki_walk_entry_view(de)) continue;
         if(!strcmp(de->d_name,".") || !strcmp(de->d_name,"..")) continue;
         if(++*entries>4096) { result=-E2BIG; break; }
         if(!ndp_component(de->d_name)) continue;
@@ -274,24 +277,24 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
 {
     if(!plan) return -EINVAL;
     const struct ndp_manifest *m=&plan->manifest;
-    if(!ndp_manifest_valid(m) || strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED) || root_ok(root) || root_ok(store)) { snprintf(reason,160,"Invalid or unauthorized package plan."); return -EINVAL; }
+    if(!ndp_manifest_valid(m) || strcmp(m->reason,m->enabled?NDP_QUALIFIED:NDP_DISABLED) || root_ok(root) || root_ok(store)) { snprintf(reason,160,_("Invalid or unauthorized package plan.")); return -EINVAL; }
     for(unsigned i=0;i<m->file_count;i++) if(!memchr(plan->source[i],0,sizeof(plan->source[i])) || !ndp_relative(plan->source[i])) {
-        snprintf(reason,160,"Unsafe source path in package plan."); return -EINVAL;
+        snprintf(reason,160,_("Unsafe source path in package plan.")); return -EINVAL;
     }
     int exists=dp_installed(&m->device,store);
-    if(exists!=-ENOENT) { snprintf(reason,160,"Remove the existing package explicitly before replacement."); return exists ? exists : -EEXIST; }
+    if(exists!=-ENOENT) { snprintf(reason,160,_("Remove the existing package explicitly before replacement.")); return exists ? exists : -EEXIST; }
     char final[DP_PATH],stage[DP_PATH],stage_name[80];
     snprintf(stage_name,sizeof(stage_name),"%s.stage",m->package);
     if(join(final,store,m->package) || join(stage,store,stage_name)) return -errno;
     struct stat existing;
-    if(!stat(final,&existing) || errno!=ENOENT) { snprintf(reason,160,"The package directory already exists; no files were replaced."); return -EEXIST; }
+    if(!stat(final,&existing) || errno!=ENOENT) { snprintf(reason,160,_("The package directory already exists; no files were replaced.")); return -EEXIST; }
     if(!stat(stage,&existing)) {
         struct ndp_manifest *old=malloc(sizeof(*old)); int recovered=old && !load_record(stage,"transaction.ndp",old) &&
             !old->enabled && !memcmp(old->seal,m->seal,32) && !cleanup(stage,old);
         free(old);
-        if(!recovered) { snprintf(reason,160,"An incomplete staging directory needs review before retry."); return -EBUSY; }
+        if(!recovered) { snprintf(reason,160,_("An incomplete staging directory needs review before retry.")); return -EBUSY; }
     }
-    if(fault("mkdir") || mkdir(stage,0700)) { snprintf(reason,160,"Staging directory is unavailable; no installed package changed."); return -errno; }
+    if(fault("mkdir") || mkdir(stage,0700)) { snprintf(reason,160,_("Staging directory is unavailable; no installed package changed.")); return -errno; }
     int r=-EIO;
     if(write_file(stage,"transaction.ndp",m,sizeof(*m))) goto rollback;
     for(unsigned i=0;i<m->file_count;i++) if(copy_file(root,plan->source[i],stage,&m->files[i])) goto rollback;
@@ -303,8 +306,8 @@ int dp_install(const struct dp_plan *plan,const char *root,const char *store,cha
     if(join(transaction,stage,"transaction.ndp") || fault("transaction-remove") || unlink(transaction) || fault("rename") || rename(stage,final)) goto rollback;
     snprintf(reason,160,"%s",m->reason); return 0;
  rollback:
-    if(cleanup(stage,m)) snprintf(reason,160,"Install failed; staging cleanup needs retry. No manifest was committed.");
-    else snprintf(reason,160,"Install failed and was rolled back; no installed package changed.");
+    if(cleanup(stage,m)) snprintf(reason,160,_("Install failed; staging cleanup needs retry. No manifest was committed."));
+    else snprintf(reason,160,_("Install failed and was rolled back; no installed package changed."));
     return r;
 }
 int dp_uninstall_checked(const struct ndp_device *dev,const char *store,dp_busy_check busy,void *ctx,char reason[160])
@@ -313,7 +316,7 @@ int dp_uninstall_checked(const struct ndp_device *dev,const char *store,dp_busy_
     char path[DP_PATH],removed[DP_PATH]; int r=device_package(dev,store,path,m,0);
     if(r==-ENOENT) {
         r=device_package(dev,store,path,m,1);
-        if(!r && (!m->enabled || (busy && !busy(ctx,dev)))) { r=cleanup(path,m) ? -EIO : 0; snprintf(reason,160,r?"Removal cleanup needs retry.":"Driver package removed."); goto done; }
+        if(!r && (!m->enabled || (busy && !busy(ctx,dev)))) { r=cleanup(path,m) ? -EIO : 0; snprintf(reason,160,r?_("Removal cleanup needs retry."):_("Driver package removed.")); goto done; }
         if(r==-ENOENT && !root_ok(store)) {
             /* A failed final rmdir can leave only an empty tombstone. Its
              * BDF suffix identifies the removal request; rmdir cannot delete
@@ -328,16 +331,16 @@ int dp_uninstall_checked(const struct ndp_device *dev,const char *store,dp_busy_
                 }
                 if(closedir(dir)) recovered=0;
             }
-            if(recovered) { r=0; snprintf(reason,160,"Driver package removed."); goto done; }
+            if(recovered) { r=0; snprintf(reason,160,_("Driver package removed.")); goto done; }
         }
     }
-    if(r) { snprintf(reason,160,"No removable package found."); goto done; }
+    if(r) { snprintf(reason,160,_("No removable package found.")); goto done; }
     /* A missing/failed observation cannot prove a qualified host inactive. */
-    if(m->enabled && (!busy || busy(ctx,dev))) { r=-EBUSY; snprintf(reason,160,"An active or quarantined package requires a successful host stop first."); goto done; }
+    if(m->enabled && (!busy || busy(ctx,dev))) { r=-EBUSY; snprintf(reason,160,_("An active or quarantined package requires a successful host stop first.")); goto done; }
     if(snprintf(removed,sizeof(removed),"%s.remove",path)>=(int)sizeof(removed)) { r=-ENAMETOOLONG; goto done; }
-    if(fault("remove-rename") || rename(path,removed)) { r=-errno; snprintf(reason,160,"Removal failed; installed package retained."); goto done; }
+    if(fault("remove-rename") || rename(path,removed)) { r=-errno; snprintf(reason,160,_("Removal failed; installed package retained.")); goto done; }
     r=cleanup(removed,m) ? -EIO : 0;
-    snprintf(reason,160,r ? "Package disabled; removal cleanup needs retry." : "Driver package removed. Native driver remains the default.");
+    snprintf(reason,160,r ? _("Package disabled; removal cleanup needs retry.") : _("Driver package removed. Native driver remains the default."));
  done: free(m); return r;
 }
 int dp_uninstall(const struct ndp_device *dev,const char *store,char reason[160])

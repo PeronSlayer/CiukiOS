@@ -91,7 +91,7 @@ directives **f5-02 to f5-18**. The lead MAY renumber them (question Q1).
   shipped as VxD or `.drv`).
 - **N5.** NTFS-specific semantics, alternate streams, ACLs, junctions; 64-bit
   images; the NT native API as a public application interface.
-- **N6.** Windows Installer (MSI), Windows Update, Internet Explorer and HTML
+- **N6.** Windows Update, Internet Explorer and HTML
   rendering, DirectShow filter graphs beyond MCI AVI playback, DirectMusic
   and DirectPlay voice (DirectMusic MAY follow the gate if a chosen title
   needs it).
@@ -254,7 +254,9 @@ decisions D1–D11.
   Pentium III-M. `GetTickCount` and `timeGetTime` MUST have 1 ms resolution.
 - **W19 — Installers.** **[F5]** InstallShield, Wise, NSIS 2.x, IExpress
   with advpack, WinZip self-extractors and vendor installers MUST be
-  supported for the acceptance set; MSI MUST be refused with a clear message;
+  supported for the acceptance set; Windows Installer packages (MSI) MUST
+  install and uninstall through Windows Installer 2.0 as on Windows 98 SE
+  with InstMsiA 2.0 (fx-inst-msi, superseding the earlier refusal);
   "restart Windows" MUST be a virtual restart of the personality.
 - **W20 — Shims.** **[F5]** Per-title compatibility shims MUST be named,
   versioned and selected by executable identity from a read-only database,
@@ -333,7 +335,32 @@ CiukiOS PID and TID, so Task Manager, `[win32]` records and Toolhelp agree.
 `TerminateProcess`, `ExitProcess` (with `DLL_PROCESS_DETACH` notifications
 on the normal path only) and termination by Task Manager MUST converge on the
 existing idempotent teardown, then close every Win32 handle, release
-sections, leases, endpoints and audio streams.
+sections, leases, endpoints and audio streams. `ExitProcess` (and an
+executable entry point that returns) MUST follow the Windows order
+(fx-exitproc, `docs/validation/fx-exitproc.md`): take the loader lock, have
+the kernel terminate every other thread of the process without
+`DLL_THREAD_DETACH` and signal them (`W32_S_EXIT_THREADS`, bounded by
+`W32_EXIT_THREADS_MS`), then run `DLL_PROCESS_DETACH` with `lpReserved`
+non-NULL on the calling thread alone. During that detach a lock held by a
+terminated thread is orphaned: the exiting thread enters it instead of
+waiting (Windows XP behaviour), and no detach waits for another thread.
+That detach only sends the notifications (fx-exitq3,
+`docs/validation/fx-exitq3.md`): every image stays mapped and listed until
+the kernel ends the process, as `LdrShutdownProcess` leaves them; no record
+of a terminated thread (its TEB is already released) is touched; and no
+CiukiOS DLL calls application code from it (no window procedure, hook,
+multimedia or DirectSound callback, or `Release` of an application object).
+Since fx-exitq3b (`docs/validation/fx-exitq3b.md`) every peer is signalled
+before the detach starts, even one still draining a kernel call (its handle
+signalled with the exit code, its mutexes abandoned), and a CiukiOS DLL's
+detach with `lpReserved` non-NULL frees no state, reads no application
+object and no other thread's stack, and takes over no lock: memory goes
+with the address space, and the window server, the desktop and the kernel
+retire the process's windows, display lease, render contexts and streams
+when it ends, as after `TerminateProcess`. Only effects outside the process
+that nothing else undoes (an open print job's spool files, a GL census
+record) are still produced, and only when no terminated thread held the
+DLL's lock. `FreeLibrary` (`lpReserved` NULL) keeps the full teardown.
 
 **[F5]** `CreateProcess` MUST support `bInheritHandles` with per-handle
 inheritance flags, `CREATE_SUSPENDED`, `CREATE_NEW_CONSOLE` (ignored),
@@ -372,6 +399,17 @@ NT; offsets `0x2C`, `0x30` and `0xE10` follow the documented `TEB`
 structure. Windows 9x thread blocks differed beyond `NT_TIB`; any title that
 depends on a 9x-only field MUST be handled by a named shim after the
 difference has been established (see "Sources").
+
+**[F5]** The TEB bytes `0xF10`–`0xFFF` (the NT 5.x fields after the TLS
+slots: `TlsLinks`, `ReservedForNtRpc` at `0xF1C`, `ReservedForOle` at `0xF80`,
+`TlsExpansionSlots` at `0xF94`) MUST stay zero-initialised and untouched by
+the core DLLs: the reused Wine DLLs keep per-thread data there (rpcrt4's
+thread data, combase's apartment data). The core's private extension
+(`CoreTlsGeneration`, `CoreSocketError`, `CoreFilterDepth`, `CoreDebug`)
+starts at `0x1000` (`_Static_assert` in `sdk/win32/include/w32/ntdll.h`;
+fx-inst-ikernel: it began at `0xF10`, so a TLS generation word aliased
+`ReservedForNtRpc` and rpcrt4 faulted in its first outgoing call once TLS
+slot 3 had been used).
 
 **[F5]** Thread creation MUST reserve the stack from the PE header
 (`SizeOfStackReserve`, default 1 MiB, rounded to 64 KiB) or from the
@@ -488,7 +526,8 @@ early. `SetProcessAffinityMask` MUST accept mask 1 and fail other masks.
 | `0x00010000–0x6FFFFFFF` | Application region: EXE at its preferred base (usually `0x00400000`), application DLLs, heaps, stacks, TEBs, PEB, `VirtualAlloc`, section views, emulated surfaces. |
 | `0x70000000–0x7FFDFFFF` | Builtin DLL region: image sections of the builtin store at fixed, non-overlapping bases recorded in the store manifest. |
 | `0x7FFE0000–0x7FFE0FFF` | Shared user data page, read-only: tick count, interrupt time, system time, kept current by the kernel every millisecond. |
-| `0x7FFE1000–0x7FFFFFFF` | No access. |
+| `0x7FFE1000–0x7FFE1FFF` | Queue status page of this process, read-only (amendment fx-q3msg). |
+| `0x7FFE2000–0x7FFFFFFF` | No access. |
 | `0x80000000–0xBFFFFFFF` | Never mapped in a Win32 process. |
 
 **[F5]** An EXE without base relocations MUST load at its preferred base or
@@ -541,7 +580,10 @@ linked at their fixed base in the builtin region and therefore never
 relocated. Application DLLs and EXEs MAY share pages when the same file
 loads at the same base in several processes; this is a SHOULD measured in
 f5-04, because installers spawn several processes that load the same
-installer DLLs.
+installer DLLs. An image whose loader view exceeds the 32 MiB snapshot bound
+MUST be paged from its file rather than copied (fx-peimage): its section
+reads each page when first touched and discards clean pages under memory
+pressure.
 
 **[F5]** `CreateFileMapping`/`MapViewOfFile(Ex)`/`UnmapViewOfFile`/
 `FlushViewOfFile` MUST support: pagefile-backed sections, named or
@@ -559,6 +601,24 @@ core with serialization by default and `HEAP_NO_SERIALIZE` honoured;
 `GlobalAlloc`/`LocalAlloc` MUST support fixed and moveable blocks with lock
 counts and `GMEM_ZEROINIT`. Freed memory MUST NOT be zeroed or poisoned by
 default (titles of the era read freed blocks; a shim MAY change this).
+
+Precision (fx-q3cpu round 3, lead decision 2026-11-21 18:30 item 1). The heap
+is Wine 10.0's `dlls/ntdll/heap.c` (`sdk/win32/ntdll/heap.c`), so a freed
+block keeps its bytes as on Windows NT and Wine, except where the heap keeps
+its own free-list records:
+- a freed ordinary block holds the free list's two links in its first 8 bytes
+  and a back pointer to its header in its last 4 bytes (i386; Wine heap.c
+  `insert_free_block`); every other byte is unchanged until the block is
+  reused. Merged with a free neighbour, the same holds for the merged block;
+- a freed Low Fragmentation Heap block (frequent sizes up to 32 KiB) keeps
+  every data byte; only its 8-byte header changes (`heap_free_block_lfh`);
+- a freed block of 0x7eff0 bytes or more, and the last block of an emptied
+  subheap other than the heap's first, are given back to the system with
+  their pages (`heap_free_large` from `HEAP_MIN_LARGE_BLOCK_SIZE`,
+  `heap_free_block`): reading them faults,
+  as on Windows NT. Titles that need otherwise go through a shim.
+`HEAP_FREE_CHECKING_ENABLED` and `HEAP_TAIL_CHECKING_ENABLED` come only from
+the global flags, as in Wine, which CiukiOS leaves clear.
 
 ## Exceptions and processor state
 
@@ -634,10 +694,15 @@ last section (the overlay where self-extracting installers append their
 payload) MUST NOT be read, hashed or copied by the loaders and MUST NOT count
 against any image size limit; the program reads it through its own file
 handle. The kernel snapshots a PE file as its loader view: offset 0 to the
-end of the headers and section table, of every section's raw data and of the
-attribute certificate table (kept so `certificate-file-bounds` is still
-checked), clipped to the file. The view, not the file, is bounded by the
-32 MiB executable snapshot limit (see "q3exec" below).
+end of the headers and section table and every section's raw data, clipped
+to the file. Attribute certificates are unmapped file data, as in Wine
+10.0 `server/mapping.c:get_image_params`; execution does not perform a
+certificate trust check (fx-accinst). The view, not the file, is bounded by the
+32 MiB executable snapshot limit (see "q3exec" below). Amendment fx-peimage
+(2026-11-25): that bound limits the snapshot only. A PE image whose view
+exceeds it runs from a demand-paged image section backed by its file (see
+"fx-peimage" at the end); `SizeOfImage` ≤ 512 MiB and the image's address
+range bound it as for every image.
 
 **[F5]** Malformed images MUST fail with `ERROR_BAD_EXE_FORMAT` (193) and a
 `[win32] load` record naming the first failed check, never with a crash of
@@ -873,6 +938,30 @@ resolved (implemented, or stubbed with a W21 record) before the F5 gate.
 | P7 network (F6) | `wsock32`, `ws2_32`, `dplayx`, `dpwsockx` | F6 sockets; IPX under Q13 | f5-18 |
 | P8 3D (F7) | `d3dim`/`d3dim700` behind `ddraw`, `d3d8`, `opengl32`, `glu32` | F7 Mesa/DRM contract | F7 |
 
+**fx-bc-big amendment:** Direct3D through WineD3D is now required for the
+1.0 beta. `docs/validation/fx-bc-d3d.md` records the pinned Wine 10.0
+candidate recipe and D3D7/8/9 rendering gates. Round 2 implements the display,
+clip, memory DC and synchronization dependencies and the Windows 98 Wine
+display adaptation. Round 3 supplies a separate GL 1.1 fixed-function
+adapter with truthful zero shader versions, one texture stage and D16.
+The review fix requires power-of-two sampled textures and refuses alpha
+render targets, retaining alpha formats for sampling. XYZ and XYZRHW share
+the D3D viewport mapping and winding, including render-to-texture; regressions
+also cover integer pixel centres, scissor draw/clear and texture-factor stages
+without a texture. Fog/lighting remain unadvertised and unsupported fixed-function
+combinations fail ValidateDevice. Flat shading preserves D3D provoking vertices
+for lists, strips and fans, including indexed draws and strip winding; polygon
+fill modes are applied on every draw. Constant/slope depth bias are unadvertised
+and nonzero values fail ValidateDevice.
+Native host C executes the real Wine D3D7/8/9 COM/device/draw/present paths on
+CiukiOS software GL and the qualified Savage model, with exact backbuffer
+and GDI-client checksums and actual Savage draw/MMIO deltas; D3D8/9 Reset
+and managed retention pass. The modern GLSL adapter remains intact. PE32
+execution, integrated display and physical/original-title qualification remain open. A PE build does not waive the device/draw/present
+gates or qualify a title. Until those gates pass, the existing builtin
+keeps the following refusal behaviour; unqualified Wine DirectDraw does
+not replace it.
+
 **[F5]** Before P8, `ddraw`'s `QueryInterface` for any `IDirect3D*`
 interface MUST return `E_NOINTERFACE`, `Direct3DCreate8` MUST return NULL,
 and `opengl32` MUST exist and fail `ChoosePixelFormat` for accelerated
@@ -974,8 +1063,11 @@ bound to windows for windowed games; `EnumDisplayModes`, `EnumSurfaces`,
 `GetCaps` and `GetDisplayMode`. Capabilities MUST report the blit, colour-key,
 stretch and flip capabilities that the software implementation provides as
 hardware capabilities, so titles that refuse "emulation only" drivers run.
-Overlay surfaces, Z-buffers, textures and `DDSCAPS_3DDEVICE` belong to F7 and
-MUST fail with `DDERR_NOOVERLAYHW` or `DDERR_INVALIDCAPS`. The Savage 2D
+Overlay surfaces, Z-buffers and textures belong to F7 and MUST fail with
+`DDERR_NOOVERLAYHW` or `DDERR_INVALIDCAPS`. `DDSCAPS_3DDEVICE` is a placement
+hint that MUST NOT fail surface creation and MUST NOT be advertised, while
+`IDirect3D*` stays refused (Wine 10.0 ddraw: "Do not fail surface creation,
+only fail 3D device creation"; fx-wormsrun, 2026-11-20). The Savage 2D
 engine (f1-26) MAY accelerate presenter conversion and scaling once it is
 qualified; it MUST NOT be exposed to games.
 
@@ -1107,9 +1199,15 @@ MUST NOT be required by any acceptance title. `EWX_SHUTDOWN` and
 `EWX_POWEROFF` MUST end only the Win32 programs and leave power decisions to
 the desktop.
 
-**[F5]** An `.msi` file, `msiexec.exe` or `msi.dll` use MUST show "This
-program uses Windows Installer, which CiukiOS does not support" and record
-`[win32] refuse msi`. A 16-bit setup stub MUST follow W24.
+**[F5]** Windows Installer is the reused Wine 10.0 `MSI.DLL`, `MSIEXEC.EXE`,
+`MSPATCHA.DLL` and `ODBCCP32.DLL` (fx-inst-msi, superseding the f5-16 refusal):
+`MSI.DLL` and `MSIEXEC.EXE` report Windows Installer 2.0 (2.0.2600.2) from
+`C:\WINDOWS\SYSTEM`, `HKLM\Software\Microsoft\Windows\CurrentVersion\Installer`
+names that folder, an `.msi` file opens through its `Msi.Package` verbs
+(`msiexec /i`, `/f`, `/x`) and no layer refuses a Windows Installer image or
+package by its name. Add/Remove Programs removes a product registered with
+`WindowsInstaller=1` with `MSIEXEC.EXE /X{ProductCode}`. A 16-bit setup stub
+MUST follow W24.
 
 ## Compatibility shims
 
@@ -1136,6 +1234,29 @@ in the process's `[win32] start` record.
 | `dll-native` | Prefer the application's copy of a named non-core DLL. |
 | `fpu-cw` | Set the initial x87 control word. |
 | `w-stubs` | Make named Unicode functions fail with `ERROR_CALL_NOT_IMPLEMENTED`, as Windows 9x did. |
+| `ddraw-wined3d` | Load Wine 9's DirectDraw with Direct3D 1-7 over WineD3D (builtin `wineddraw.dll`, module name `ddraw.dll`) instead of the authored DirectDraw (fx-d3dinteg). |
+
+**[F5] (fx-hlplay-gl, pending the lead's review)** An entry MAY also carry
+`registry-once=`, HKCU values (`HKCU\<key>\<value>=dword:<n>` or `=sz:<text>`,
+`;`-separated, at most 8 items and 255 bytes) that the loader writes once per
+user profile before the program's entry point, then marks under
+`HKCU\Software\CiukiOS\Compatibility\RegistryOnce`. It reproduces a setting a
+Windows 98 user makes once in the program's own dialog (Half-Life's renderer);
+later choices are kept. It is process-local, not part of the kernel's compat
+record, and is reported as `[win32] load check=registry-once-<applied|present|failed>`.
+
+**[F5] (fx-hlplay-gl round 2, pending the lead's review)** With an importer
+list (`ddraw-wined3d@1(hw.dll)`) the importer's static `ddraw.dll` imports
+MUST be delay-loaded: the loader stores ntdll thunks for Wine's DirectDraw
+entry points (`DirectDrawCreate`, `DirectDrawCreateEx`,
+`DirectDrawCreateClipper`, `DirectDrawEnumerateA/W/ExA/ExW`,
+`GetSurfaceFromDC`, `DllGetClassObject`, `DllCanUnloadNow`) and
+`wineddraw.dll` with `wined3d.dll` and their imports is loaded at the first
+call (Microsoft linker delay-load model); an import without a thunk binds at
+load time. A failed delay load returns `DDERR_GENERIC`. Records:
+`load check=ddraw.dll:wineddraw.dll-delayed module=<importer>`, then
+`load check=delay-load:<export> module=wineddraw.dll` or
+`delay-load-failed:<export>`.
 
 ## Error reporting and diagnostics
 
@@ -2360,7 +2481,7 @@ Decisions for implementation:
 ## Decisions of 2026-10-14 (owner, evening) after the cross-review and the research
 
 - **Win16 (Q3, reaffirmed):** a complete Win16 subsystem inside F5 (real NE execution on the DPMI/V86 infrastructure), not only installer substitution. f5-19 gets its own reviewed contract before code.
-- **MIDI (Q6, refined):** both banks ship; the system detects installed RAM and selects the reduced bank (≤ 32 MiB) at 128 MiB and the full FluidR3 bank where RAM allows it safely; the selection is automatic and recorded.
+- **MIDI (Q6, refined; bank distribution superseded by fx-sfoptional):** the canonical disk ships FluidR3_Ciuki (≤ 32 MiB) and uses it automatically on every RAM profile. The full FluidR3 GM bank is an optional Setup CD or separate signed update payload; users select it explicitly in Control Panel. Existing memory admission and custom MIDI routing remain in force. See `docs/validation/fx-sfoptional.md`.
 - **Fonts (Q10, changed):** FreeType everywhere, native path included; `fonts-contract.md` is amended by f2-63; FTL licence recorded.
 - **Playable gate (Q7, changed):** ten minutes on QEMU as well, once per image, at night; the T23 run remains the hardware verdict.
 - **Wine reuse (Q2, conditional):** if f5-14A shows the dependency closure costs more than it yields, CiukiOS writes more DLLs itself (LGPL-2.1-or-later) and Wine reuse is limited to autonomous modules (codecs, comctl32, shell parts).
@@ -2515,7 +2636,7 @@ and `arch/pic_pit.c` with the following primary sources:
 - [Microsoft PE specification](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
   and f5-02 `scripts/win32/census.py`: structural recognition accepts i386 PE32,
   GUI/CUI, up to 96 sections/16 directories, zero virtual sizes and low alignment;
-  rejects virtual overlap and checks certificate metadata as file offsets.
+  rejects virtual overlap; the SECURITY directory is unmapped file metadata.
   Beyond-EOF raw tails are zero-filled only within the validated image span,
   matching the fixture parser. Imports/relocations/TLS belong to f5-05, not spawn.
 - [Intel SDM](https://www.intel.com/content/www/us/en/developer/articles/technical/intel-sdm.html):
@@ -2814,9 +2935,11 @@ Run reported "could not be started. Exec format error (8)", with no
 
 ### Known limits
 
-- A signed PE whose attribute certificate follows a large overlay keeps the
-  overlay inside its view (the certificate bounds rule needs it), so such a
-  file over 32 MiB is still refused.
+- fx-accinst removes the former signed-SFX limit: a certificate after a large
+  overlay does not enlarge the loader view. The 32 MiB bound still applies
+  to headers and section data. Trust consumers must read the original file.
+  (fx-peimage, 2026-11-25: the 32 MiB bound now limits only the snapshot; a
+  larger view is a demand-paged image section, see "fx-peimage".)
 - `vise32ex.dll` also drives the PROGMAN DDE conversation, `dsetup.dll`
   `DirectXSetup`, `RunOnce`, the `Uninstall` key and an `unvise32.exe`
   uninstaller copied to the Windows directory; these use existing contract
@@ -3459,3 +3582,454 @@ activation-context lookup in `CoGetClassObject`, a stub that returns FALSE
 - A message-only window (`HWND_MESSAGE`, used by Wine combase for the
   apartment window) is created as a hidden top-level window with a desktop
   wire; Windows 98 has no message-only windows.
+
+## Amendment fx-q3msg (2026-11-20): queue status page and the desktop during a lease
+
+### Evidence
+
+T23 boot 36 (build `cc274f922cd9`), Quake III (pid 90) in game, `[3d] ops`
+per second: `260.8` (W32_MESSAGE MARK) 1050-1550, `65535.64`
+(CHANNEL_RECV) 460-700, `65535.61` (INPUT_READ) 390-590, `512.9`
+(W32_SVC_SESSION) 380-580, `260.2` (GET) 370-560, `260.7` (SELECT)
+330-500; 5,800-6,500 kernel calls a second in all. An empty PeekMessage
+made seven to nine kernel calls: SESSION, GET (sent messages), the desktop
+channel read, the lease input read, two or three MARKs, SELECT and
+INPUT_IDLE. The desktop main thread (`[3d] tasks d:desktop#48`) used 27-33
+user and 7-12 kernel ms/s with no input and up to 97/21 with input, at
+25-30 loop turns a second, during the lease.
+
+### Sources
+
+- Wine 10.0 `dlls/win32u/message.c` `check_queue_bits` and `peek_message`
+  (https://gitlab.winehq.org/wine/wine/-/blob/wine-10.0/dlls/win32u/message.c;
+  read through the mirror raw.githubusercontent.com/wine-mirror/wine/wine-10.0):
+  the client reads its queue's `wake_mask`, `changed_mask`, `wake_bits`
+  and `changed_bits` from shared memory under a sequence lock and makes no
+  `get_message` server request when no bit of the filter is set and no
+  changed bit would be cleared; the request is still made when the last
+  real one is 3000 ms old ("avoid hung queue"). `NtUserPeekMessage` then
+  calls `flush_window_surfaces(TRUE)` and `NtYieldExecution()` on an empty
+  queue.
+- Wine 10.0 `server/protocol.def` `queue_shm_t`, `shared_object_t` (`seq`:
+  odd while the server writes) and `server/queue.c` `set_queue_bits`,
+  `clear_queue_bits` (the server writes the shared bits inside
+  `SHARED_WRITE_BEGIN/END`); `dlls/win32u/winstation.c` `get_shared_queue`
+  (the reader's sequence-lock retry).
+- Microsoft Windows 98 Resource Kit, chapter 25 "Win32-based Applications"
+  (each Win32 application has its own message queue) and chapter 28 "User"
+  (asynchronous input: the raw input thread passes each message to the
+  appropriate thread's queue). The Resource Kit does not describe how
+  PeekMessage checks the queue; Wine is the implementation reference.
+
+### Decisions
+
+1. Every Win32 process maps one read-only page at `CIUKI_W32_QUEUE_STATUS`
+   (`0x7FFE1000`, `struct ciuki_w32_queue_status` in `abi.h`), a private
+   section released with the process. The kernel owns it: one record per
+   thread that has a message queue (`queued` QS classes of queued records,
+   WM_QUIT counted as QS_POSTMESSAGE; `synthetic` MARK bits; `changed`
+   bits; `services` = a session, font or shell latch) and process flags
+   (`DESKTOP`: the desktop endpoint could return a message or the
+   hang-up, or the kernel cannot tell; `LEASE`: routed lease input waits;
+   `IDLE`: input-idle latch set and launch feedback over). The program
+   cannot write, protect, free or allocate over it.
+2. The kernel writes a record before the wake of every change that sets
+   a bit (enqueue, MARK, QUIT, the session latch sites), and after every
+   W32_MESSAGE and W32_SVC_SESSION call of the thread; the process flags
+   at every `w32_changed_wake` and after the native CHANNEL_RECV and
+   INPUT_READ of a Win32 thread. A value can be stale only towards
+   "something pending" (one more call), never towards "nothing": every
+   change that can make a call return something passes through these
+   points, as `w32_changed_wake` is already required for every
+   MsgWaitForMultipleObjects wake.
+3. USER makes a call only when the page shows that its answer could be
+   something: SESSION when `services` is set; GET (sent messages) when
+   QS_SENDMESSAGE is queued or changed; SELECT when the filter's classes
+   are queued or changed; MARK when it changes a bit; INPUT_IDLE until
+   `IDLE`; the desktop channel read when `DESKTOP` is set or the page names
+   another endpoint; the lease read when `LEASE` is set. Without the page
+   (backend hook NULL) every call is made. As Wine, one PeekMessage at
+   least every 3 s makes every call whatever the page shows.
+4. The empty-queue yield stays (Wine `NtYieldExecution`, ReactOS
+   `co_IntGetPeekMessage`; fx-hlplay): it is the one kernel entry left in
+   an empty PeekMessage(PM_REMOVE) loop of a GUI process.
+5. While a program holds the full-screen lease (`v3_lease_state` 1) the
+   desktop does no work for the hidden screen: no scene, stack or taskbar
+   reconcile (the revoke damages the whole screen), no display inventory
+   re-query, no desktop-folder poll, the Win32 restart poll every 5 s
+   instead of 500 ms, the power/services cadence and the saver poll every
+   2 s instead of 1 s, PINGs of the other windows every 5 s instead of 1 s
+   (the "Not responding" verdict still needs 5 s without an answer).
+
+### Expected T23 records
+
+- `[3d] ops pid=<game>`: `260.8`, `260.2`, `260.7`, `512.9`, `65535.64`,
+  `65535.61` fall from hundreds or thousands a second to the number of
+  messages and input records actually delivered (none with no input); with
+  the latch set an empty PeekMessage loop leaves only the yield
+  (`266.6`, W32_S_YIELD).
+- `[3d] calls pid=<game> syscalls=` from 5,800-6,500 to well under 1,000
+  a second in game; `[3d] prof` `c02bd000` (`schedule`/`rq_pop`) and
+  `c05ec000` (`w32_message_call`) samples down accordingly.
+- `[3d] tasks d:desktop#48` with no input from 27-33/7-12 to a few ms/s;
+  `d:desktop#53` (folder worker) from 19-31 kernel ms/s to near zero.
+
+## fx-peimage — Demand-paged image sections for large PE images (2026-11-25)
+
+Directive `docs/directives/fx-peimage.md`. fx-accinst found WinZip
+Self-Extractor's installer refused before it started: its `_winzip_` section
+is a genuine readable, discardable PE section (raw size 55,619,584 bytes), so
+the loader view is 55,647,232 bytes, above the 32 MiB bound shared by the
+snapshot (`file_image.lists`, `image_store`, `image_fetch`). A cold fill
+would also have held about 106 MiB of snapshot and seed pages at once.
+Installers and games of the period exceed 32 MiB.
+
+### Research
+
+- Windows 98 Resource Kit (owner media, `build/rskt`): ch. 28 "Memory
+  Paging" (`wrkc28_4.htm`): "Windows 98, like Windows NT, uses a
+  demand-paged virtual memory system"; ch. 26 "Optimizing Paging"
+  (`wrkc26_4.htm`): "Although swap file I/O operations do not go through the
+  cache, memory-mapped files and executable files do"; ch. 26 "WinAlign and
+  MapCache" (`wrkc26_10.htm`) and ch. 28 (`wrkc28_5.htm`): executables run
+  from the file cache. Executable pages come from the executable file, not
+  from a copy in the swap file.
+- [MmFlushImageSection](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/nf-ntifs-mmflushimagesection):
+  "A file system must call the MmFlushImageSection routine before deleting a
+  file or opening a file for write access" (`MmFlushForDelete`,
+  `MmFlushForWrite`). The Microsoft FAT sample
+  ([fastfat fileinfo.c](https://github.com/microsoft/Windows-driver-samples/blob/main/filesys/fastfat/fileinfo.c),
+  `FatSetDispositionInfo`) returns `STATUS_CANNOT_DELETE` for a "user mapped
+  image"; `FatOpenExistingFcb` (create.c) fails a `FILE_WRITE_DATA` open with
+  `STATUS_SHARING_VIOLATION` (`STATUS_CANNOT_DELETE` with delete-on-close).
+  This is the rule fx-hlacc3 already applies to mapped views.
+- Wine 10.0 [ntdll/unix/process.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/ntdll/unix/process.c)
+  `get_pe_file_info` opens the image for process creation with
+  `FILE_SHARE_READ | FILE_SHARE_DELETE` (an existing writer fails it) and
+  creates the `SEC_IMAGE` section from that handle;
+  [server/mapping.c](https://github.com/wine-mirror/wine/blob/wine-10.0/server/mapping.c)
+  and `ntdll/unix/virtual.c` `map_image_into_view` map the image from the
+  file.
+- [LockFileEx](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-lockfileex):
+  "Locking a region of a file does not prevent reading or writing from a
+  mapped file view" (page-in ignores byte-range locks, as
+  `file_section_io_locked` already does).
+- [EXCEPTION_RECORD](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-exception_record):
+  for `EXCEPTION_IN_PAGE_ERROR` "The third array element specifies the
+  underlying NTSTATUS code that resulted in the exception"; [MS-ERREF
+  NTSTATUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55):
+  `0xC0000006 STATUS_IN_PAGE_ERROR`, `0xC000000E STATUS_NO_SUCH_DEVICE`,
+  `0xC000009A STATUS_INSUFFICIENT_RESOURCES` (`0xC0000185
+  STATUS_IO_DEVICE_ERROR` from the Windows `ntstatus.h` value).
+- [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format):
+  `IMAGE_FILE_REMOVABLE_RUN_FROM_SWAP` (0x0400) and
+  `IMAGE_FILE_NET_RUN_FROM_SWAP` (0x0800): "fully load it and copy it to
+  the swap file" (an NT behaviour; see "Departures").
+
+### Contract
+
+1. **Admission.** Snapshot opens (`file_image_open_as`: W32_LDR_OPEN, the
+   Win16 host, ntdll, credential spawns) keep the 32 MiB view bound and its
+   `[proc] image refused reason=pe-view-limit` record. A keyed open
+   (`file_image_open_keyed_as`, the Win32 image cache's) of a PE whose
+   loader view exceeds the bound returns a **paged file** instead
+   (`[proc] image paged file= view= limit=`): the snapshot keeps only the
+   pages read to find the view (the first 64 KiB run and the section table),
+   and every other view byte is read on demand from the file. Only FAT files
+   and read-only-provider files on an immutable volume page; network files,
+   devices and writable read-only-provider volumes (NTFS write) keep the
+   bound. Native ELF admission is unchanged. The PE limits are the Accepted
+   images rules: `SizeOfImage` ≤ 512 MiB within the address range of its
+   base, the file below 4 GiB.
+2. **Who holds the file.** A paged file has a backing (`fdtable.c`
+   `file_image_backing`) that retains the file's node, one 64 KiB read run
+   and its place in the in-use list. It is *held* by the paged file of the
+   open, by every image cache reference to the entry and by every mapped
+   view of its sections (pristine and relocated). At zero holds it
+   *detaches*: node, run and in-use mark are released, so an idle cached
+   image blocks no write, delete, defragmentation or dismount (no VFS file
+   identity is ever kept between reads). A cache hit on a detached entry
+   attaches it again from a new keyed open, resolved and authorized as the
+   loading process, whose version must equal the entry's; otherwise the
+   entry goes stale and a new one is filled.
+3. **Write and delete denial.** While held, the FAT file is in use exactly
+   as a mapped EXE or DLL (fx-hlacc3, posixpath.c `image_mapped`, which
+   also answers `px_legacy_share`/`px_legacy_image` for DOS and Win16): an
+   open for writing fails (Win32 `ERROR_SHARING_VIOLATION` 32, DOS error 32,
+   native `EACCES`), deletion fails (Win32 `ERROR_ACCESS_DENIED` 5, DOS
+   error 5, native `EACCES`), a rename succeeds (the chain does not move;
+   the first cluster identifies the file). The keyed
+   open itself fails with `EACCES` while the file is open for writing, as
+   the `FILE_SHARE_READ | FILE_SHARE_DELETE` image open does. After the
+   open's FAT consistency check the backing holds the file before the
+   namespace lock is released, and the key is compared again under it, so
+   no write can fall between the bytes validated and hashed and the bytes
+   paged later. Read-only-provider volumes cannot be written.
+4. **Identity.** (Superseded by round 2, point R1 below: a paged view is
+   never hashed.) The entry's digest is the SHA-256 of the whole loader view,
+   streamed through the backing once at the miss (no copy), so the
+   W32_COMPAT action 1 fingerprint and SHIMS.INI `sha256` keys mean what they
+   mean for snapshots. For the EXE path the digest is computed before the
+   image-build serialization, so other image loads do not wait for that
+   read. A paged section is never found by digest from another file.
+5. **Page-in.** A paged section stores the layout (SizeOfHeaders, each
+   section's RVA, PointerToRawData and SizeOfRawData, the view size). A page
+   is read when a view first touches it, or when the kernel reads it (the
+   headers for W32_LDR_HEADERS, the fingerprint and relocation), and holds
+   exactly what `image_section_create` would have seeded: headers from
+   offset 0, each section's raw data at its RVA (PointerToRawData 0: zero),
+   zero past the view. Reads go through the file system cache in 64 KiB
+   runs, under the drive's reservation for read-only providers and with the
+   borrowed FAT identity otherwise; byte-range locks do not apply.
+6. **Relocation and copy-on-write.** A relocated variant pages from the same
+   file; the pages its fixups and the rewritten `ImageBase` touch are marked
+   dirty, stay resident and committed, and are never discarded. Writable
+   pages of a view keep the per-view copy-on-write credits of every image
+   view (committed at map, private on first write); private copies are
+   never discarded or revoked by the paging code.
+7. **Memory accounting.** A resident page of a paged section commits one
+   `MM_USER_SHARED` page while resident and gives it back when discarded or
+   freed; untouched pages cost nothing. Metadata per section: two 4-byte
+   arrays and one flag byte per image page, plus the layout. A cold fill
+   holds at most the 16 snapshot pages, one list page, the 64 KiB run and
+   one hash page (the WinZip view: about 160 KiB of data pages instead of
+   about 106 MiB). Clean resident pages are discarded with second chance
+   (recently read in or referenced through a view since the last pass), every
+   alias's translation revoked first, never while an alias is pinned: by the
+   reclaim worker under pressure (`w32_image_cache_trim`, at most 64 pages a
+   round, also while an image load holds the serialization) and by a page-in
+   that finds no commitment or frame (its own section, 16 at a time), so a
+   program can touch every page of an image larger than RAM.
+8. **Retention.** Admission and retention are separate: an idle paged entry
+   costs only its resident pages in the image cache's idle budget
+   (min(32 MiB, usable/8)), is evicted by it least recently used first and
+   is trimmed first under pressure, like any idle entry.
+9. **Medium loss.** When the volume is dismounted, its medium removed or
+   changed (attachment generation), or the read fails, a page-in fails and
+   the faulting thread receives `STATUS_IN_PAGE_ERROR` (0xC0000006) with
+   `information[0]` read/write, `[1]` the address and `[2]`
+   `STATUS_NO_SUCH_DEVICE` (medium or volume gone), `STATUS_IO_DEVICE_ERROR`
+   (read error) or `STATUS_INSUFFICIENT_RESOURCES` (no memory); record
+   `[win32] in-page pid= tid= address= status=`. Resident pages stay
+   readable; there is no reinsert prompt and a reinserted medium is a new
+   attachment (the image keeps failing until it is started again). An
+   unhandled in-page error ends the process through the ordinary crash path.
+   (Superseded by round 2, points R4-R5 below: a removed or changed medium
+   first gets the "insert the disk" prompt; Cancel gives this error.)
+10. **Not copied.** `W32_LDR_OPEN` of a retained paged image path is refused
+    with `STATUS_INVALID_IMAGE_FORMAT` (it would copy the file into the
+    process); ntdll binds it through `W32_LDR_HEADERS`. A paged file the
+    cache cannot hold is refused (`[proc] image refused
+    reason=pe-paged-uncached`), never copied.
+
+### Departures and limits
+
+- `IMAGE_FILE_REMOVABLE_RUN_FROM_SWAP`/`NET_RUN_FROM_SWAP` are not honoured
+  for paged images (they ask for a full copy); small images are snapshotted
+  in full anyway.
+- Shared section pages are discarded, never written to the swap file;
+  relocated (dirty) pages of a large DLL stay resident.
+- A large PE on a network share keeps the 32 MiB bound (no in-use rule
+  reaches another client).
+- A large DLL loaded through `W32_LDR_HEADERS` is hashed inside the
+  serialization (as small DLLs are); the EXE path hashes before it.
+
+Host evidence: `docs/validation/fx-peimage.md`.
+
+## fx-peimage round 2 — the compatibility identity and a removed medium as Windows does them (2026-11-25)
+
+Directive `docs/directives/fx-peimage.md`, section "Round 2" (lead,
+2026-11-25 14:53): follow Windows 98/NT on the open points of round 1.
+Points R1-R6 supersede round 1's contract points 4 and 9 where they differ.
+
+### Research (round 2)
+
+- Windows' application compatibility matching identifies a program by
+  attributes of the file, not a hash of all of it: "Matching information
+  for a given application may include the file name, its size, a checksum
+  of the files contents, the file version, and similar kinds of data"
+  ([Windows XP application compatibility technologies](https://learn.microsoft.com/en-us/previous-versions/windows/it-pro/windows-xp/bb457032(v=technet.10))).
+  [SdbGetFileAttributes](https://learn.microsoft.com/en-us/windows/win32/devnotes/sdbgetfileattributes)
+  ("Retrieves the attribute data for the specified file") returns
+  [ATTRINFO](https://learn.microsoft.com/en-us/windows/win32/devnotes/attrinfo)
+  records; Microsoft Learn does not list the attribute set. The open
+  implementation is ReactOS
+  [apphelp sdbfileattr.c](https://github.com/reactos/reactos/blob/795f69c63fa83b751aed7d7aa3cb845b49759f1c/dll/appcompat/apphelp/sdbfileattr.c)
+  (28 attributes): `TAG_SIZE` = the file size, `TAG_PE_CHECKSUM` =
+  `OptionalHeader.CheckSum`, `TAG_LINK_DATE` = `FileHeader.TimeDateStamp`,
+  `TAG_BIN_FILE_VERSION`/`TAG_BIN_PRODUCT_VERSION` from `VS_FIXEDFILEINFO`,
+  and the strings `PRODUCT_VERSION`, `FILE_DESCRIPTION`, `COMPANY_NAME`,
+  `PRODUCT_NAME`, `FILE_VERSION`, `ORIGINAL_FILENAME`, `INTERNAL_NAME`,
+  `LEGAL_COPYRIGHT`, read through `GetFileVersionInfoW` and
+  `VerQueryValueW("\\VarFileInfo\\Translation")`, then
+  `"\\StringFileInfo\\%04x%04x\\%s"`. It maps the file as a section, so only
+  the pages it reads are read (`TAG_CHECKSUM` sums 4 KiB from offset 0x200).
+- Wine 10.0 has no matching (`dlls/apphelp/apphelp.spec`: `@ stub
+  SdbGetFileAttributes`, `@ stub SdbGetMatchingExe`). Its
+  [kernelbase version.c](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/kernelbase/version.c)
+  `GetFileVersionInfo` maps the image (`LoadLibraryExW(...,
+  LOAD_LIBRARY_AS_IMAGE_RESOURCE)`) or, failing that, reads the DOS and NT
+  headers, the section table, the resource section and then only the
+  version data (`find_version_resource`): never the whole file.
+- Field definitions: [PE format](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format)
+  (`TimeDateStamp`: "when the file was created"; `CheckSum`: "The image file
+  checksum"), [VS_FIXEDFILEINFO](https://learn.microsoft.com/en-us/windows/win32/api/verrsrc/ns-verrsrc-vs_fixedfileinfo),
+  [VS_VERSIONINFO](https://learn.microsoft.com/en-us/windows/win32/menurc/vs-versioninfo),
+  [String](https://learn.microsoft.com/en-us/windows/win32/menurc/string-str)
+  (CompanyName, FileDescription, FileVersion, InternalName,
+  OriginalFilename, ProductName, ProductVersion) and
+  [VerQueryValue](https://learn.microsoft.com/en-us/windows/win32/api/winver/nf-winver-verqueryvaluew).
+- Windows 98 Resource Kit (`build/rskt`, searched for critical error, hard
+  error, insert, retry, removable media, volume tracking): no section
+  describes the prompt for a medium removed under a running program. Related:
+  ch. 10 "Disks and File Systems" (`wrkc10_5.htm`): "Windows 98 recalculates
+  the disk geometry every time a media change is detected"; ch. 28 "Memory
+  Paging" (`wrkc28_4.htm`) and ch. 26 "Optimizing Paging" (`wrkc26_4.htm`):
+  executables are demand-paged from their files.
+- Windows 9x volume tracking, Microsoft KB: Q129973 (Windows 95) "Error
+  reading disk in drive <x>: Please insert disk with serial number <n> in
+  drive <x> Press ENTER for OK or ESC to cancel"
+  ([archive](https://jeffpar.github.io/kbarchive/kb/129/Q129973/)); 150582
+  (Windows 95/98/Me): the Volume Tracking Driver "displays a text-mode blue
+  screen prompting users to either insert the original disk or cancel"
+  ([archive](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/150/582.HTM));
+  Windows 95 Resource Kit: "the Windows 95 volume tracker ensures that the
+  correct media is in the device and reports improper media removal or
+  insertion" ([mirror](https://techshelps.github.io/MSDN/DNWIN95/HTML/S652E.HTM));
+  137869 (Windows 95/98): "SYSTEM ERROR" with Retry/Cancel, "clicking Cancel
+  repeatedly will eventually return control to the program"
+  ([archive](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/137/869.HTM));
+  Q69027 (Windows 3.x, the INT 24h model): "Cannot read from drive A:
+  (Cancel) (Retry)" ([archive](https://jeffpar.github.io/kbarchive/kb/069/Q69027/)).
+- Windows NT: [MS-ERREF NTSTATUS](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-erref/596a1078-e883-4972-9bbc-49e60bebca55)
+  `0xC0000013 STATUS_NO_MEDIA_IN_DEVICE` "{No Disk} There is no disk in the
+  drive. Insert a disk into drive %hs.", `0xC0000012 STATUS_WRONG_VOLUME`
+  "{Wrong Volume} The wrong volume is in the drive. Insert volume %hs into
+  drive %hs.", `0xC0000006 STATUS_IN_PAGE_ERROR`;
+  [IoIsErrorUserInduced](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ioiserroruserinduced)
+  (no media, wrong volume, verify required, device not ready and others are
+  caused by the user);
+  [IoRaiseHardError](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddk/nf-ntddk-ioraiseharderror)
+  (a dialog box "warns the user that a device I/O error has occurred";
+  with hard errors disabled the request completes at once); Microsoft's
+  [fastfat fatdata.c](https://github.com/microsoft/Windows-driver-samples/blob/96eb96dfb613e4c745db6bd1f53a92fe7e2290fc/filesys/fastfat/fatdata.c)
+  pop-up: "The Irp will be completed by Io or resubmitted" (Retry resubmits
+  the read); [hard error popup mode](https://learn.microsoft.com/en-us/troubleshoot/windows/win32/hard-error-popup-mode)
+  mode 0 "serializes the errors and waits for a response".
+- [SetErrorMode](https://learn.microsoft.com/en-us/windows/win32/api/errhandlingapi/nf-errhandlingapi-seterrormode):
+  `SEM_FAILCRITICALERRORS` "The system does not display the
+  critical-error-handler message box. Instead, the system sends the error to
+  the calling process"; "A child process inherits the error mode of its
+  parent process" (CreateProcess `CREATE_DEFAULT_ERROR_MODE` opts out).
+- Wine's hard-error handling: none. Wine 10.0 `NtRaiseHardError`
+  (`dlls/ntdll/unix/system.c`) is a `FIXME` stub returning
+  `STATUS_NOT_IMPLEMENTED`; `SetErrorMode` (`dlls/kernelbase/process.c`)
+  only stores the mode with `NtSetInformationProcess(...,
+  ProcessDefaultHardErrorMode, ...)`; krnl386 has no INT 24h handler.
+  ReactOS `IopRaiseHardError` is unimplemented (its user-mode side maps
+  `OptionRetryCancel` to `MB_RETRYCANCEL` and `IDRETRY` to `ResponseRetry`).
+
+### Contract (round 2)
+
+R1. **No whole-file read at the first start.** A paged view is never
+   hashed: its section gets a unique identity (SHA-256 of the version key and
+   a serial, compared only by its own views' `w32_image_view_present`), so a
+   cold start reads only the pages the loader and the program touch.
+   W32_COMPAT action 1 returns an empty SHA-256 for a paged image (its
+   timestamp, SizeOfImage and file size as before); snapshots keep their
+   SHA-256 (the cache digest they are read for anyway).
+
+R2. **Compatibility attributes.** W32_COMPAT action 3
+   (`W32_COMPAT_ATTRIBUTES`, `struct ciuki_w32_compat_attributes`,
+   `ciuki/w32_diagnostics.h`) returns, for action 1's source (the retained
+   spawn entry, the spawn snapshot or a `source` buffer): the file size
+   (action 1's: the loader view), `TimeDateStamp` (LINK_DATE),
+   `SizeOfImage`, `CheckSum` (PE_CHECKSUM) and the first 2,048 bytes of the
+   RT_VERSION data (`VS_VERSIONINFO`; name ID 1, else the first name;
+   language neutral, else 0x409, else the first), with the flags
+   `W32_COMPAT_HAS_VERSION` and `W32_COMPAT_VERSION_TRUNCATED`. It reads the
+   headers, the resource directory and the version data only (an image's
+   RVAs directly, a snapshot's through its section table). Malformed
+   resource data leaves the version out; a read error fails the call with
+   `STATUS_IN_PAGE_ERROR`, and ntdll then fails the start as action 1 would.
+
+R3. **ntdll identity and keys.** `struct w32_shim_identity` carries the
+   CheckSum, the binary file and product versions and the strings
+   CompanyName, FileDescription, FileVersion, InternalName,
+   OriginalFilename, ProductName, ProductVersion (ASCII, other characters
+   '?', trailing blanks removed, at most 63 bytes) from the StringTable of
+   the first `VarFileInfo\Translation` entry, else the first table, as
+   apphelp queries them. SHIMS.INI and the AppCompat override accept the
+   keys `CheckSum`, `bin-file-version`, `bin-product-version` (a.b.c.d,
+   decimal, each 0-65535) and the seven string names (values compared
+   case-insensitively); every key present must match. Rank: `sha256` 4; two
+   or more header attributes (TimeDateStamp, SizeOfImage, CheckSum, binary
+   versions, strings) 3; one 2; `file-size` alone 1 (the existing database
+   ranks unchanged). A `sha256` entry never matches a paged image (it has no
+   SHA-256) and never counts as a conflict for it.
+
+R4. **"Insert the disk".** When a page of a paged image view cannot be read
+   because its medium is gone (a user-mode fault, `-ENXIO`), the faulting
+   thread asks for the disk, as Windows 9x volume tracking and NT's
+   {No Disk}/{Wrong Volume} hard errors do. The kernel queues a
+   `W32_REPORT_HARD_ERROR` record (status `0xC0000013` for an empty drive,
+   `0xC0000012` for another disk; drive, volume serial, label, program) to
+   the desktop through the crash mailbox and waits. The desktop shows
+   "<program> - No Disk" or "<program> - Wrong Volume": "There is no disk in
+   drive D:. Insert the disk labeled LABEL (serial number XXXX-XXXX) into
+   drive D:, then click Retry." with **Retry** and **Cancel** (closing it,
+   Esc included, is Cancel), and answers `W32_REPORT_ANSWER` (the desktop
+   only, the same user). Retry looks for the same file on the same disk
+   (R5): found, the access is retried and the page read; not yet, the prompt
+   comes again (with the wrong-volume text for another disk). Cancel, the
+   process ending, the desktop going away, no desktop, or
+   `SEM_FAILCRITICALERRORS` in the process's error mode give
+   `STATUS_IN_PAGE_ERROR` as in round 1. Prompts are serialized system-wide
+   (NT hard-error mode 0); a thread faulting meanwhile waits for the open
+   prompt and then looks again. Read errors (`-EIO`) and kernel reads of a
+   paged view (system calls, HEADERS, action 3) do not prompt. Records:
+   `[win32] hard-error pid= tid= status= drive= serial= id=` and
+   `... response=retry|cancel`, `[proc] image paged reattached drive=
+   serial= bytes=`, desktop `[desktop] hard-error id= response= error=`.
+
+R5. **Same disk, same file.** The backing records at the open the file's
+   absolute path, its version key and its volume's identity (FAT: the BPB
+   serial and label; ISO 9660: the Windows 9x volume-descriptor checksum
+   serial, the PVD identity and the label). Retry opens that path again,
+   resolved and authorized as the faulting process (the image open's share
+   rule included), and accepts it only with the same drive, serial, (ISO)
+   PVD identity, file identity (FAT: first cluster, directory slot, size,
+   write date and time; ISO: directory-record identity and size) and view
+   size. Then the dead attachment (node, run) is released and the
+   reinserted file's attachment serves the existing sections (resident
+   pages stay; the in-use rules apply to the file again). An empty drive is
+   `-ENXIO` (No Disk), any other disk or file there `-EXDEV` (Wrong
+   Volume). The image cache entry keyed to the old attachment is stale for
+   new starts.
+
+R6. **Error mode in the kernel.** `SetErrorMode`/`GetErrorMode` use
+   `W32_SYSTEM` action `W32_S_ERROR_MODE` (`ciuki/w32_core.h`; bits
+   `SEM_FAILCRITICALERRORS` 1, `SEM_NOGPFAULTERRORBOX` 2,
+   `SEM_NOALIGNMENTFAULTEXCEPT` 4, `SEM_NOOPENFILEERRORBOX` 0x8000; other
+   bits error 87, kernel32 masks them); a child inherits the mode unless
+   created with `CREATE_DEFAULT_ERROR_MODE`.
+
+### Departures and limits (round 2)
+
+- Windows 9x shows volume tracking's prompt as a text-mode blue screen
+  (OK/Cancel); CiukiOS shows a desktop message box with NT's wording, the 9x
+  serial number and Retry/Cancel (the directive's "hard-error message box
+  with Retry/Cancel").
+- SIZE is action 1's file size, the loader view (a certificate or overlay
+  after it is not counted); apphelp's SIZE is the whole file. apphelp's
+  `TAG_CHECKSUM` (a rotated sum of 4 KiB at 0x200), `LEGAL_COPYRIGHT`,
+  `VERDATEHI/LO`, `VERFILEOS/TYPE`, `VER_LANGUAGE` and the `UPTO_*` forms
+  are not keys.
+- Version values compare exactly (no wildcards, no partial versions).
+- Only user-mode faults prompt; a system call copying from a paged view whose
+  medium is gone fails with an access violation as before.
+- The host harness covers ISO 9660 reinsertion on the production backing;
+  FAT reinsertion uses the same code with the FAT key and the BPB serial (no
+  removable FAT fixture in the host harness).
+
+Host evidence: `docs/validation/fx-peimage.md`, section "Round 2".

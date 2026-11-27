@@ -1,0 +1,199 @@
+# CiukiOS gfxdemo: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS gfxdemo\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/gfxdemo/app.c
+msgid "Hardware"
+msgstr "Hardware"
+
+#: apps/gfxdemo/app.c
+msgid "Software"
+msgstr "Software"
+
+#: apps/gfxdemo/app.c
+msgid "Automatic"
+msgstr "Automatico"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "Backend: %s"
+msgstr "Backend: %s"
+
+#: apps/gfxdemo/app.c
+msgid "hardware 3D"
+msgstr "hardware 3D"
+
+#: apps/gfxdemo/app.c
+msgid "software"
+msgstr "software"
+
+#: apps/gfxdemo/app.c
+msgid "; hardware failed, software for this context"
+msgstr "; hardware non riuscito, software per questo contesto"
+
+#: apps/gfxdemo/app.c
+msgid "; hardware unavailable"
+msgstr "; hardware non disponibile"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "OpenGL %s (%s): GPU frames %llu  CPU frames %llu  refused %llu  fallbacks %llu%s"
+msgstr "OpenGL %s (%s): fotogrammi GPU %llu  fotogrammi CPU %llu  rifiutati %llu  ripieghi %llu%s"
+
+#: apps/gfxdemo/app.c
+msgid "Gouraud shading"
+msgstr "Ombreggiatura Gouraud"
+
+#: apps/gfxdemo/app.c
+msgid "Flat shading"
+msgstr "Ombreggiatura piatta"
+
+#: apps/gfxdemo/app.c
+msgid "Resume"
+msgstr "Riprendi"
+
+#: apps/gfxdemo/app.c
+msgid "Pause"
+msgstr "Pausa"
+
+#: apps/gfxdemo/app.c
+msgid "2D benchmark"
+msgstr "Benchmark 2D"
+
+#: apps/gfxdemo/app.c
+msgid "OpenGL cube"
+msgstr "Cubo OpenGL"
+
+#: apps/gfxdemo/app.c
+msgid "OpenGL tiles"
+msgstr "Piastrelle OpenGL"
+
+#: apps/gfxdemo/app.c
+msgid "Run benchmark"
+msgstr "Esegui benchmark"
+
+#: apps/gfxdemo/app.c
+msgid "Backend: Automatic"
+msgstr "Backend: Automatico"
+
+#: apps/gfxdemo/app.c
+msgid "Native resolution"
+msgstr "Risoluzione nativa"
+
+#: apps/gfxdemo/app.c
+msgid "Full screen"
+msgstr "Schermo intero"
+
+#: apps/gfxdemo/app.c
+msgid "Automatic uses qualified 3D hardware in full screen and in a window the desktop gives to the GPU, otherwise software; Hardware requires it; Software always renders on the CPU."
+msgstr "Automatico usa l'hardware 3D qualificato a schermo intero e in una finestra che il desktop affida alla GPU, altrimenti il software; Hardware lo richiede; Software esegue sempre il rendering sulla CPU."
+
+#: apps/gfxdemo/app.c
+msgid "Render at the size of the view (or of the screen in full screen) instead of 320 x 240 scaled."
+msgstr "Esegue il rendering alle dimensioni della vista (o dello schermo a schermo intero) invece che a 320 x 240 ingrandito."
+
+#: apps/gfxdemo/app.c
+msgid "Show the scene on the whole screen. Press Esc to return."
+msgstr "Mostra la scena su tutto lo schermo. Premere Esc per tornare."
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "Unavailable (%d)"
+msgstr "Non disponibile (%d)"
+
+#: apps/gfxdemo/app.c
+msgid "Waiting for sample"
+msgstr "In attesa del campione"
+
+#: apps/gfxdemo/app.c
+msgid "Accelerator (scanout)"
+msgstr "Acceleratore (scanout)"
+
+#: apps/gfxdemo/app.c
+msgid "Software + CPU upload"
+msgstr "Software + caricamento CPU"
+
+#: apps/gfxdemo/app.c
+msgid "Screen-size fill"
+msgstr "Riempimento a schermo intero"
+
+#: apps/gfxdemo/app.c
+msgid "256 x 256 copy"
+msgstr "Copia 256 x 256"
+
+#: apps/gfxdemo/app.c
+msgid "Screen-size 8 x 8 pattern"
+msgstr "Motivo 8 x 8 a schermo intero"
+
+#: apps/gfxdemo/app.c
+msgid "Sampling: four timed batches per result, one request at a time."
+msgstr "Campionamento: quattro serie cronometrate per risultato, una richiesta alla volta."
+
+#: apps/gfxdemo/app.c
+msgid "Run briefly fills the display; the desktop is restored after each sample."
+msgstr "Esegui riempie brevemente lo schermo; il desktop viene ripristinato dopo ogni campione."
+
+#: apps/gfxdemo/app.c
+msgid "Destination MB/s; hardware requires completed kernel ops."
+msgstr "MB/s di destinazione; l'hardware richiede operazioni del kernel completate."
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "Frame %llu  %llu.%llu FPS  %llu.%03llu ms/frame"
+msgstr "Fotogramma %llu  %llu.%llu FPS  %llu.%03llu ms/fotogramma"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "  R/S/W %llu/%llu/%llu us"
+msgstr "  R/S/W %llu/%llu/%llu us"
+
+#: apps/gfxdemo/app.c
+msgid "System info: waiting for desktop"
+msgstr "Informazioni di sistema: in attesa del desktop"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "System info: %u x %u, %u bpp; accelerator query unavailable (%d)"
+msgstr "Informazioni di sistema: %u x %u, %u bpp; interrogazione dell'acceleratore non disponibile (%d)"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "System info: %u x %u, %u bpp; driver=%s ops=%llu quarantined=%u"
+msgstr "Informazioni di sistema: %u x %u, %u bpp; driver=%s ops=%llu quarantined=%u"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "; full screen refused (%d)"
+msgstr "; schermo intero rifiutato (%d)"
+
+#: apps/gfxdemo/app.c
+#, c-format
+msgid "Desktop average: present %llu.%03llu ms  composite %llu.%03llu ms"
+msgstr "Media del desktop: presentazione %llu.%03llu ms  composizione %llu.%03llu ms"
+
+#: apps/gfxdemo/app.c
+msgid "Desktop average: collecting present / composite times"
+msgstr "Media del desktop: raccolta dei tempi di presentazione e composizione"
+
+#: apps/gfxdemo/app.c
+msgid "OpenGL rendering failed; see the application log."
+msgstr "Rendering OpenGL non riuscito; vedere il log dell'applicazione."
+
+#: apps/gfxdemo/app.c
+msgid "Ciuki texture unavailable: install the approved portrait payload."
+msgstr "Texture di Ciuki non disponibile: installare il ritratto approvato."
+
+#: apps/gfxdemo/app.c
+msgid "TinyGL by Fabrice Bellard, Gek (DMHSW), and C-Chads. FPS counts completed frames."
+msgstr "TinyGL di Fabrice Bellard, Gek (DMHSW) e C-Chads. FPS conta i fotogrammi completati."
+
+#: apps/gfxdemo/main.c
+msgid "Graphics Demo"
+msgstr "Demo grafica"

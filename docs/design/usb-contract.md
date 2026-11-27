@@ -1223,3 +1223,217 @@ data stage (the f441c5bd stick):
 - None for an unchanged count.
 - The re-plugged stick gets the ordinary media notice.
 - The text fits the notification body at 640×480 and 1024×768.
+
+## Amendment fx-usbhid (2026-11-18): Linux HID core
+
+HID interfaces are parsed and mapped by Linux v6.12's HID core, ported whole
+(`third_party/linux-hid`, `src/kernel/usb/hid_linux`, seam
+`include/ciuki/hid_linux.h`). It follows Linux's usbhid with hid-generic:
+- every HID interface, boot-capable or not, is parsed;
+- the report protocol is selected when the interface is boot capable;
+- every usage that `hidinput_configure_usage` maps is delivered: buttons 1-5,
+  the vertical wheel, the horizontal wheel (`INPUT_HWHEEL`,
+  `CIUKI_INPUT_HWHEEL`), every keyboard usage with an AT set-1 position, and
+  consumer and system keys.
+
+The bounded parser of this contract (`hid_report.c`) remains for:
+- game controllers (the joystick layer's DirectInput capabilities,
+  calibration, force feedback and DOS game port), alone, or beside Linux on
+  an interface that combines a game controller with other collections;
+- devices that refuse SET_PROTOCOL(report).
+
+Round 2 adds two things:
+- Reports longer than one packet are assembled until the transfer's short
+  packet, as usbhid does.
+- Absolute pointers (USB tablets) reach the desktop as `CIUKI_INPUT_ABSOLUTE`.
+
+Pointer buttons merge per device (fx-rclick): each device's transitions are
+delivered. docs/validation/fx-usbhid.md lists every difference from Linux.
+
+## Amendment fx-usbstick (2026-11-22): root-hub polling outside the topology worker
+
+Trial machine, boots 57-59 of 2026-11-22: a 64 GB stick inserted after boot
+produced no record at all; the only USB records are the boot enumeration of
+the three ICH3-M UHCI controllers and the scans of the first ~1.2 s. UHCI has
+no root-hub change interrupt (UHCI 1.1 section 2.1.7), so every insertion
+depends on polling. Before this amendment the only poll was the usb-host
+worker's own 250 ms scan; nothing outside it could observe a root-port change
+or say why the worker did not service it.
+
+Sources: Linux v6.12 `drivers/usb/core/hcd.c` `rh_timer_func` ->
+`usb_hcd_poll_rh_status` (re-armed at `(jiffies/(HZ/4) + 1) * (HZ/4)`; a
+change that cannot be delivered stays pending, `HCD_FLAG_POLL_PENDING`) and
+`drivers/usb/host/uhci-hub.c` `get_hub_status_data` (a port whose `RWC_BITS`,
+OCC|PEC|CSC, are set is reported). Windows 98: USB is enumerated
+automatically and hot-pluggable devices are installed by plugging them in
+(Resource Kit `wrkc24_1.htm`, Plug and Play Support; `wrkc30_1.htm`, USB).
+
+Contract:
+
+- Every controller has a root-hub poll timer (`usb_rh_poll`, a ktimer on the
+  deferred-work thread, 250 ms boundaries). It only reads PORTSC (UHCI CSC,
+  PEDC, CCS; OHCI CSC, PESC, CCS; EHCI CSC, PEC, OCC, CCS of a port it owns),
+  never acknowledges a change. A change bit, or a connection that differs
+  from the worker's last recorded state, marks the port pending, records
+  `[usb] roothub change controller= port= portsc= connected= tick=` and wakes
+  the worker with a device service deadline (`task_device_deadline`).
+- The worker scans at once when a port is pending, also with `usbscan=0`;
+  a controller with an external hub keeps its 250 ms cadence because hub
+  ports are only seen by polling the hub.
+- A pending change that no scan has started to service within
+  `USB_RH_STALL_MS` (2 s) is recorded once:
+  `[usb] roothub stall controller= ports= pending_ms= last_scan_ms= busy=
+  busy_site= suspended= ready= quarantined= scans=` (`busy_site` is the
+  return address of the general reservation's taker).
+- Hot-plug evidence for the next trial: a stick that produces no `roothub
+  change` record was never seen by the port (power, cable, port); a `change`
+  without the worker's `port=N ... event=connect` and with a `stall` names
+  the software state that blocked the worker.
+
+Host evidence: `tests/host/usb/fx21_test.c` `hotplug_any_time` (production
+UHCI register/schedule model, receiver on port 1, stick inserted/removed on
+port 2 between scans) and `tests/host/usb/workers_test.c` (timer arming and
+wake on the native worker loop). Details: `docs/validation/fx-usbstick.md`.
+
+### Round 2 (2026-11-22): a worker stuck in a wait is named
+
+Lead decision 6 of fx-usbstick: the hot-plug root cause stays open until the
+next trial; the records stay and a topology worker stuck in a wait must be
+named, also by the hang diagnostics (fx-hangdiag2). Source: Linux v6.12
+`kernel/hung_task.c` (`check_hung_uninterruptible_tasks`, "INFO: task %s:%d
+blocked for more than %ld seconds", default timeout 120 s), which observes a
+blocked task from another thread instead of relying on the task itself.
+
+- Each controller's worker is a task named after its PCI function
+  (`usb-00:1d.1`), so `[sched] watchdog ... task=/oldest=` and the hang dump
+  tell the ICH3-M workers apart (formerly all three were `usb-host`).
+- The worker keeps its phase in `struct usb_host` (`worker_phase`,
+  `worker_since`, `worker_wait_site`): `idle` (sleeping between turns),
+  `offline`, `step`, `scan`, `enumerate`, `hub`, `devices`, `storage`
+  (mass-storage service: media checks, publication, mount), `reservation`
+  (waiting in `usb_host_take`/`usb_host_take_until` for a reservation another
+  task holds or for a suspended controller; `worker_wait_site` is the
+  waiting caller). Only the worker's own turns write it.
+- The poll timer (`rh_timer_event`, deferred-work thread) calls
+  `usb_worker_watch`: a worker in one non-idle phase for `USB_WORKER_STUCK_MS`
+  (30 s: above the 20 s bind deadline, below Linux's 120 s) is recorded as
+  `[usb] worker stuck controller= task= id= state= depends_on= phase=
+  phase_ms= wait_site= busy= busy_site= suspended= ready= quarantined=
+  pending= last_scan_ms= count=`, again every `USB_WORKER_STUCK_REPEAT_MS`
+  (120 s) while it lasts. `[usb] roothub stall` also carries `phase=
+  phase_ms= wait_site=`.
+- `usb_worker_report(out, cap, live)` formats the workers that are not idle
+  (busy, waiting, suspended, pending ports) and counts the idle ones, in one
+  line, without locks, allocation or I/O (callable from the PIT interrupt or
+  the NMI). `usb_init` registers it through the weak
+  `hangdiag_usb_reporter()` (same signature as fx-hangdiag2's display
+  reporter); the hang dump prints it as `[hangdiag] usb <report>` once the
+  two branches are integrated (the hook lives in fx-hangdiag2's
+  `hangdiag.c`).
+
+Host evidence: `tests/host/usb/workers_test.c` (real `usb_core.c` worker
+loop, phase, watch and report functions).
+
+### Round 3 (2026-11-22): the same medium after a UNIT ATTENTION is verified
+
+Lead decision 1 of round 3: a UNIT ATTENTION on a medium that is still the
+same must not retire the volume (round 2 did, as Linux reports a media
+change); Windows verifies the volume and keeps it mounted. Sources:
+Windows-driver-samples `storage/class/classpnp/src/class.c`
+`ClassInterpretSenseInfo` (every UNIT ATTENTION on `FILE_REMOVABLE_MEDIA`
+with a mounted VPB sets `DO_VERIFY_VOLUME` and returns
+`STATUS_VERIFY_REQUIRED`; 28h, 29h and the others alike) and
+`filesys/fastfat` `verfysup.c` `FatPerformVerify` (verifies, then re-posts
+the originating request to a worker) and `fsctrl.c` `FatVerifyVolume`
+(medium present, same sector size, boot sector serial and unpacked BPB,
+root-directory label; otherwise `STATUS_WRONG_VOLUME` and a new mount).
+
+- `command_policy` (usb_storage.c) marks a UNIT ATTENTION other than MEDIUM
+  NOT PRESENT on a present medium `media_attention`; I/O stays fenced
+  (`media_changed`) as in round 2.
+- `media_verify`: `revalidate(d, keep)` (Linux `sd_revalidate_disk`
+  sequence without clearing the published capacity first), the capacity
+  and logical block size compared, then `storage_removable_verify`
+  (mount.c) reads the partition table and every published volume's
+  identity through a probe that passes the fence (`block_io_once`,
+  `verify`). The identity (`struct storage_identity`, storage.h) is taken
+  at mount: FAT boot fields and serial (FAT32 11-51 and 67, FAT12/16 11-35
+  and 39) and the root directory's volume-ID entry; exFAT boot fields
+  (specification 3.1.5-3.1.12, 3.1.14-3.1.16) and Volume Label entry;
+  NTFS boot fields, 64-bit serial and `$Volume`'s `$VOLUME_NAME`. A FAT
+  label set by this system since the mount (`fat_set_label`) is accepted,
+  as FastFAT keeps `Vpb->VolumeLabel` current.
+- Same medium: `media_changed` cleared without a new media generation, so
+  the cache, queued requests and open handles carry on; the request that met
+  the UNIT ATTENTION waits for the verify (`media_verify_wait`, on the
+  worker or inline without one) and is issued again
+  (`USB_STORAGE_VERIFY_RETRIES` 3). Another medium, a removal or a failed
+  verify: the round-2 change path (retire with I/O fenced, revalidate,
+  mount on the same letter).
+- Bind cost: the identity uses the boot sector the mount already read
+  (`fat_prepare_removable_boot`, or add_removable's classification read for
+  exFAT, NTFS and superfloppies); the label search reads single sectors of
+  the root directory until the label or its end, at most
+  `IDENTITY_DIR_SECTORS` (128, 64 KiB; past it the label is recorded
+  unreadable on both sides). A FAT32 stick's publication reads 10 single
+  sectors (was 9).
+- Records: `[usb-storage] media_change ... verify=1`, `media_verify addr=
+  source= generation= sectors= block=`, `[usb-storage] verify volumes=
+  generation= result= reason=same|no_volume|table|no_identity|partition|
+  label|boot|error`, `media_verified addr= result= state=same|changed
+  reason= verifies= failures=`, `verify_retry addr= op= lba= sectors=
+  attempt=`.
+- Deviations: FastFAT purges its cache after flushing and re-verifies open
+  files (`FatVerifyFcb`); here the cache, which holds this medium's blocks
+  under the unchanged generation, and the handles are kept.
+
+Host evidence: `tests/host/usb/storage_linux_test.c` `same_medium`,
+`storage_test.c` mode 9, `usb_e2e_test.c` `verify_rofs` (exFAT and NTFS
+through the real mount.c). Details: `docs/validation/fx-usbstick.md`
+section 10.
+
+### Round 4 (2026-11-22): accepted verify deviations; a card out of a reader
+
+Lead decision 3 of round 3 accepts the two deviations of the round-3 verify
+from FastFAT; they are part of this contract:
+
+- After a verified UNIT ATTENTION on the same medium the block cache (this
+  medium's blocks, media generation unchanged) and every open handle are
+  kept. FastFAT flushes and purges its cache and re-verifies each open file
+  (`FatVerifyFcb`); here no file object can refer to another medium, because
+  any difference in the partition table, the boot fields, the serial or the
+  label takes the change path (retire, new mount).
+- The label comparison reads at most `IDENTITY_DIR_SECTORS` (128 single
+  sectors, 64 KiB) of the root directory, at bind and at verify; a label
+  beyond them is recorded unreadable on both sides, so the boot fields and
+  the serial decide. The bound keeps the bind within the F1-74 budget.
+
+Lead decision 4 of round 3: a card taken out of a reader that stays
+connected is a media change, not a removal of the device. The kernel keeps
+the reader's letter empty (round 2: `CIUKI_MEDIA_USB` without the
+`removable_mask` bit, the reader's generation); the desktop
+(`apps/desktop/shell.c` `desk_shell_media_update`) now plays no
+device-disconnect sound and posts no "Removed without safe removal"
+notification for such a letter, as Windows shows nothing when a card leaves
+a reader. A stick or disk pulled without Safely Remove (its letter gone)
+keeps the sound and the warning. Host evidence:
+`tests/host/desktop/media_tray_test.c` (round-4 assertions), run by
+`tests/host/desktop/test_network.py`.
+
+### Round 5 (2026-11-22): device sounds follow devices
+
+Lead decision 2 of round 4: a card put into a reader that is already
+connected plays no device-connect sound; a newly attached device still
+does. Windows plays the Device Connect and Device Disconnect sounds for
+Plug and Play device arrivals and removals; a medium arriving in a drive
+is a different notification (`DEV_BROADCAST_VOLUME.dbcv_flags`
+`DBTF_MEDIA`: "Change affects media in drive. If not set, change affects
+physical device or drive.", learn.microsoft.com, read 2026-11-22), which
+AutoPlay follows. `desk_shell_media_update` now counts a letter as holding a
+device while it has a medium or is a reader's empty letter: a card in or
+out of a connected reader is silent (the "Media connected" note and
+AutoPlay still follow the card); a stick, a disk or a reader with or
+without a card that is attached or pulled is heard; a medium replaced at a
+letter between two snapshots keeps both sounds. Host evidence:
+`tests/host/desktop/media_tray_test.c` (round-5 assertions) through
+`tests/host/desktop/test_network.py`.

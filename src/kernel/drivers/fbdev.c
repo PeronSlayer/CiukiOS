@@ -1,6 +1,9 @@
+#include "video/pixel_diagnostic.h"
 /* F1 LFB presenter and f1-23 quiesced runtime remapping.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 /* Batch slice timing reads the TSC directly instead of including cpu.h, whose
  * P2V/irq_save macros collide with host harness stubs that include this file
  * (test_boot_modes); same unserialized P6 RDTSC as cpu.h. Lead fix 2026-10-23. */
@@ -11,6 +14,7 @@ static inline uint64_t fb_read_tsc(void)
     return ((uint64_t)hi << 32) | lo;
 }
 #include <ciuki/abi.h>
+#include <ciuki/system_settings.h>
 #include <ciuki/mm.h>
 #include <ciuki/registry.h>
 #include <ciuki/fbdev.h>
@@ -19,6 +23,63 @@ static inline uint64_t fb_read_tsc(void)
 #include <ciuki/swdib.h>
 #include <ciuki/display_batch.h>
 #include <ciuki/task.h>
+/* fx-kmod K1 (docs/design/kernel-modules.md KM8-KM10): the display class of
+ * the module loader. Every loader and display-service entry is weak, so the
+ * host fixtures that link this file without them see only built-in drivers. */
+#include <ciuki/kmod.h>
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_display_reporter
+#pragma weak kmod_bind
+#pragma weak kmod_binding_commit
+#pragma weak kmod_binding_reject
+#pragma weak kmod_binding_module
+#pragma weak kmod_class_register
+#pragma weak kmod_unbind_commit_point
+#pragma weak kmod_manifest
+#pragma weak kmod_reason_name
+#pragma weak kmod_worker_queue
+#pragma weak kmod_unbind
+#pragma weak display_attempt_marker
+#pragma weak display_attempt_adopt
+#pragma weak display_handback_query
+#pragma weak display_driver_is_stub
+#pragma weak display_driver_enter
+#pragma weak display_driver_leave
+#pragma weak display_driver_binding
+#pragma weak display_driver_unbind
+#pragma weak display_driver_stub_provider
+#pragma weak display_driver_stub_exclude
+#pragma weak display_driver_exclusions_clear
+#pragma weak display_driver_commit
+#pragma weak display_driver_slot_references
+#pragma weak display_driver_verify_companion
+#pragma weak display_driver_verify_bar
+/* Without the video registry's module support (fixtures) every driver is built in. */
+static bool fb_stub(const struct display_driver *d) { return display_driver_is_stub && display_driver_is_stub(d); }
+static bool fb_enter(struct display_binding_ref *t)
+{ *t = (struct display_binding_ref){0, 0}; return !display_driver_enter || display_driver_enter(t); }
+static void fb_leave(const struct display_binding_ref *t) { if (display_driver_leave) display_driver_leave(t); }
+#pragma weak display_handback_admit
+#pragma weak display_handback_run
+#pragma weak display_handback_end
+#pragma weak display_slot_references
+#pragma weak display_unbind_clear
+/* fx-kmod K2: the 3D service's unbind (core/render3d_transport.c), the
+ * module record reader and the task scanners (the probe-worker join), the
+ * shared X server's and the Linux DRM adapter's slot scanners and clears. */
+#pragma weak kmod_record_copy
+#pragma weak task_references
+#pragma weak task_stack_references
+bool w32_render3d_unbind_busy(void) __attribute__((weak));
+int w32_render3d_unbind(void) __attribute__((weak));
+unsigned render3d_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned xddx_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+int xddx_unbind(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned linuxdrm_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned linuxdrm_kernel_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+unsigned linuxdrm_kernel_irq_references(uint32_t lo, uint32_t hi) __attribute__((weak));
+void linuxdrm_ciuki_unbind_clear(void) __attribute__((weak));
+void linuxdrm_kernel_unbind_clear(void) __attribute__((weak));
 extern void console_framebuffer_revoke(void) __attribute__((weak));
 extern void console_framebuffer_changed(const struct fb_device *) __attribute__((weak));
 /* f2-92: the display grant's preemption point (grants.c), absent in
@@ -38,6 +99,8 @@ static struct kmutex presenter;
 static const struct accel_ops *acceleration;
 static const struct display_driver *adapter;
 static bool initialized, changing;
+static bool kms_changing, kms_locked, kms_drawing, kms_view;
+static bool kms_blocked, kms_firmware;
 static struct vfs *accel_vfs;
 static bool accel_queued, accel_initializing;
 static bool accel_blocked;
@@ -55,7 +118,37 @@ static unsigned drawing;
  * 1 ms wait slices while keeping its `drawing` claim. Mode changes wait. */
 static bool accel_inflight;
 static bool render3d_preparing;
+static bool render3d_mode_waiting;
+/* fx-q3stab: a mode change waits (bounded) for the engine job in flight;
+ * no new 3D job or preparation pin is admitted meanwhile. */
+static bool render3d_draining;
+#define FBDEV_INFLIGHT_BOUND_MS 500u
+/* fx-revokebusy: a mode change waits (bounded) for the DRM client
+ * transactions in flight (drivers/video/drm/drm.c drm_transactions), see
+ * change_begin. The bound covers a client close's idle proof and its two
+ * attempt END writes (disk, a storage barrier each: up to 703 ms per barrier
+ * on the trial machine, boot 81); a transaction still in flight then is a
+ * fault, not a wait. */
+#define FBDEV_CLOSE_BOUND_MS 2000u
+extern uint32_t drm_transactions(uint32_t *started) __attribute__((weak));
+/* change_begin callers past their 3D job wait (fbdev_change_pending), and
+ * the transaction a close wait timed out on (its started number), so the
+ * retries of a change do not wait for it again. */
+static uint32_t change_pending;
+static uint32_t close_stuck_serial;
+static bool close_stuck;
+/* The task whose request or 3D job holds accel_inflight: a mode change asked
+ * on that task (inside its own yield) is refused at once, never waited for. */
+static struct task *inflight_owner;
+/* fx-t34-reboot: call 73 settles the acceleration attempts before the final
+ * flush: no new 3D pin, and the one in progress is asked to cancel. */
+static bool render3d_shutdown;
+static void (*render3d_cancel_prepare)(void);
 static uint32_t video_cache_epoch;
+/* fx-deskaccel round 3: the page CIUKI_ACCEL_FLIP shows (0: the visible
+ * frame), the driver and generation that showed it. */
+static uint32_t scanout_row, scanout_generation;
+static const struct accel_ops *scanout_ops;
 static struct display_batch *batch_owner;
 static bool batch_cursor_shape;
 static uint64_t batch_slice_start;
@@ -65,10 +158,136 @@ static uint32_t batch_video_first, batch_video_end, batch_video_generation;
 static uint32_t offscreen_end(uint32_t *first);
 static uint64_t full_count, full_bytes, full_total_us, full_last_us, full_max_us, full_log_tick;
 enum { CONSOLE_BUSY = 1, PRESENT_BUSY = 2 };
+/* fx-gamecursor2: the kernel's software pointer over a present lease
+ * (implementation at the end of this file, after the flip state). */
+static bool lsc_lease(uint32_t generation);
+static void lsc_exclude(unsigned slot, unsigned x, unsigned y, unsigned w, unsigned h);
+static void lsc_written(unsigned slot);
+static void lsc_capture_patch(uint8_t *rows, uint32_t row_bytes, unsigned first, unsigned count);
+static int lsc_request(const struct ciuki_accel_request *q, bool hardware);
+static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err);
+static uint32_t lsc_native(uint32_t rgb);
+static void lsc_forget(unsigned slot);
+static void lsc_page_ready(unsigned slot);
+/* fx-hlcursor: the pointer during a parked 3D claim, and its evidence. */
+static bool lsc_parked_claim(void);
+/* fx-gldemo2: any 3D client's claim parked between its requests (the
+ * desktop's pointer passes it too, not only a lease's). */
+static bool render3d_claim_parked(void);
+static void lsc_busy(uint32_t generation);
+static void lsc_hw_count(const struct ciuki_accel_request *q, int err);
+static void lsc_hw_tracked(uint32_t generation);
+/* fx-glqual: a pointer owed under a parked 3D claim, paid at the claim's
+ * proven park or its release (implementation below). */
+static void lsc_settle(bool released);
+/* fx-legacydrm round 6 (lead decision R5-6; mesa-drm-port.md L.12.1): the
+ * page a DRI1 module's page flip shows (Rage 128 r128_cce_dispatch_flip,
+ * Radeon radeon_cp_dispatch_flip, i810 i810_dma_dispatch_flip): one of the
+ * client's private planes, OFFSET bytes from the framebuffer's start, set by
+ * the family inside its 3D section (fbdev_render3d_scanout). settled: the
+ * engine executed that flip, so nothing the client queued writes the page
+ * until its next flip. Screen reads and the lease's software pointer
+ * (slot 2) follow it while it is live (this generation, this accelerator). */
+static struct module_page_state {
+    uint32_t generation, offset;
+    const struct accel_ops *ops;
+    bool settled;
+} module_page;
+static bool module_page_live(void);
+/* The engine page's window (lsc_map): weak for the fixtures that link
+ * fbdev without the MMIO window service; the kernel always has it. */
+#pragma weak vmm_reserve_mmio
+#pragma weak vmm_revoke_mmio
 
+/* fx-accellost: accel_blocked set only because the bound driver's snapshot
+ * reports a quarantine (the driver decides whether that is recoverable);
+ * every other block is permanent for the boot. */
+static bool quarantine_block;
+/* Granted only after this bound driver's idle-proven bounded recovery.
+ * Survives later mode changes; a different binding receives no exemption. */
+static const struct display_driver *accel_recovered_2d;
+/* fx-selftest2: what happened to the accelerator this boot (fbdev_selftest). */
+static struct {
+    uint32_t blocks, quarantine_latches, stop_failures, stop_refused, stop_unsafe, stop_abandoned;
+    uint32_t stop_retried;   /* fx-q3exit round 2: refusals a later stop attempt settled */
+    uint32_t recover_scheduled, recover_refused;
+    int last_stop_error, last_recover_error;
+    /* KM10.7 rule 1: copies, never the driver's pointers (the reason of a
+     * module's recoverable()/recover() lives in its rodata). The last byte
+     * stays 0, so a torn concurrent copy still reads as a string. */
+    char recover_trigger[32], recover_why[32];
+} evidence;
+static void evidence_text(char *out, unsigned size, const char *in)
+{
+    unsigned i=0;
+    if (in) for (; i+1<size && in[i]; i++) out[i]=in[i];
+    if (in && in[i]) out[i ? i-1 : 0]='~';
+    out[i]=0;
+}
+static void accel_block(void) { accel_blocked=true; quarantine_block=false; evidence.blocks++; }
+/* ---- fx-kmod K1: module-bound display (KM8-KM10) ---- */
+/* The keyed DM8 attempt a stub's load runs in (opened by the marker worker
+ * before kmod_bind, closed by every path that ends the attempt). */
+static bool stub_attempt_open;
+static char stub_attempt_id[16];
+static uint16_t stub_attempt_vendor, stub_attempt_device;
+/* fx-kmod K2 (KM8 "a load-only attempt"): the class activation is switched
+ * off (accel=0, Basic or None graphics, the accelerator disabled in the
+ * hardware profile) but the stub's provider may still set this adapter's
+ * modes, which are "independent of 2D policy/activation"
+ * (display_driver.h). The marker worker then loads the module, probes and
+ * commits, never asks eligible() or activates, and keeps the binding when
+ * the provider sets modes. accel_load_only_reason is the registry's static
+ * refusal label (shown as the software reason); load_only_released is the
+ * stub whose load-only attempt released its module (no modes): it is not
+ * loaded again for the same refusal this boot. */
+static bool accel_load_only;
+static const char *accel_load_only_reason;
+static const struct display_driver *load_only_released;
+/* KM10.6: set when a binding's hand-back is admitted: 2D stays blocked, reason
+ * module_unloaded, until a new binding (display class `rebind`). */
+static bool unbind_blocked;
+/* The binding whose fence is running: change_admit's commit point record. */
+static struct kmod_binding unbind_binding;
+static bool unbind_commit_armed, unbind_live, class_registered;
+static void stub_attempt_clear(void);
+/* fx-accelrace (T23 86da3c02, 2026-11-14): a full-screen client that sets a
+ * mode right after a lease revoke (Quake III: 1024x768 -> 640x480 twice)
+ * removes the framebuffer while the marker worker runs this attempt. The
+ * driver sees "framebuffer_absent"; that is a mode transaction in flight,
+ * not a device failure, and must not block acceleration for the boot.
+ * Windows 98 likewise re-enables the display driver after each mode set.
+ * Clear this attempt's marker, release the queue and let fbdev_change_end
+ * (or this call, when the change already ended) schedule a fresh attempt. */
+static void presenter_unlock(void);
+static bool accel_mode_transient(gen_t generation)
+{
+    kmutex_lock(&presenter);
+    bool transient = changing || !device.present || device.generation != generation;
+    presenter_unlock();
+    return transient;
+}
+static void accel_defer(const char *stage, bool marker_written)
+{
+    if (marker_written && adapter->attempt_end) (void)adapter->attempt_end(accel_vfs);
+    stub_attempt_clear();   /* a mode change in flight is no hang */
+    kmutex_lock(&presenter);
+    accel_initializing = false;
+    presenter_unlock();
+    accel_queued = false;
+    accel_class_end();
+    kmutex_lock(&presenter);
+    bool settled = !changing && device.present && !acceleration;
+    presenter_unlock();
+    klog("[accel] attempt deferred stage=%s reason=mode_change settled=%u", stage, settled);
+    if (settled && accel_vfs) fbdev_accel_schedule(accel_vfs);
+}
 static void presenter_unlock(void)
 {
-    if (!accel_initializing && display_driver_refresh()) accel_blocked=true;
+    if (!accel_initializing && display_driver_refresh() && !accel_blocked) {
+        accel_blocked=quarantine_block=true;
+        evidence.quarantine_latches++;
+    }
     batch_video_first=batch_video_end=0;
     batch_video_generation=device.generation;
     if (!accel_initializing && !accel_blocked) batch_video_end=offscreen_end(&batch_video_first);
@@ -80,11 +299,21 @@ void fbdev_console_region(unsigned rows)
     __atomic_store_n(&console_rows, rows, __ATOMIC_RELEASE);
 }
 
+static bool policy_software_cursor(void)
+{ return system_performance && system_performance()->graphics != 1; }
+static uint32_t policy_commands(uint32_t bits)
+{
+    return policy_software_cursor() ? bits & ~((1u << CIUKI_CMD_CURSOR_ARGB_SET) |
+        (1u << CIUKI_CMD_CURSOR_MOVE) | (1u << CIUKI_CMD_CURSOR_SHOW)) : bits;
+}
 unsigned fbdev_native_capabilities(void)
-{ return acceleration && !accel_initializing ? acceleration->capabilities(acceleration->ctx) : 0; }
+{
+    unsigned caps = acceleration && !accel_initializing ? acceleration->capabilities(acceleration->ctx) : 0;
+    return policy_software_cursor() ? caps & ~2u : caps;
+}
 
 bool fbdev_cpu_ready(void)
-{ return !acceleration || acceleration->cpu_ready(acceleration->ctx); }
+{ return !kms_blocked && (!acceleration || acceleration->cpu_ready(acceleration->ctx)); }
 
 bool fbdev_console_begin(void)
 {
@@ -118,6 +347,38 @@ static uint64_t present_end(const struct fb_device *d, const struct fb_rect *c, 
         __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
     return end;
 }
+/* fx-anim3d round 4 (lead decision 2026-11-22 17:40 item 6): a 3D client's
+ * claim parked between its requests (render3d_parked: presenter released,
+ * drawing and accel_inflight still its own, fbdev_render3d_park) refused
+ * every CPU present of the desktop until the display worker's release, up to
+ * 20 ms after another process's windowed GL copy (savage3d.c
+ * SAVAGE3D_MESA_HOLD_US). An X server is not stalled by a DRI client's
+ * rendering: the client's commands sit in the DMA ring while the server
+ * draws, and a DRI2 swap is a copy the server makes itself (xorg-server 1.7.7
+ * hw/xfree86/dri2/dri2.c DRI2CopyRegion). Here a CPU present of the visible
+ * rows goes through such a parked claim when the 3D owner proved, at the
+ * park, that nothing the client queued writes the scanout
+ * (fbdev_render3d_park_screen: Savage drm_visible <= drm_done, its windowed
+ * copies complete before they return): the CPU then writes pixels no queued
+ * engine command writes, and the presenter lock this present holds keeps the
+ * client from resuming (and from its own CPU transfers) until it ends. The
+ * engine is not synchronised (it is the client's) and the claim stays the
+ * client's (drawing is not cleared). Engine requests are refused as before. */
+static bool render3d_parked, render3d_park_screen;
+static bool present_begin_cpu(const struct fb_rect *r, bool *borrowed)
+{
+    *borrowed = false;
+    if (present_begin(&device, r)) return true;
+    if (!render3d_parked || !render3d_park_screen || !accel_inflight || batch_owner ||
+        __atomic_load_n(&drawing, __ATOMIC_ACQUIRE) != PRESENT_BUSY) return false;
+    *borrowed = true;
+    return true;
+}
+static void present_end_cpu(const struct fb_rect *r, bool borrowed)
+{
+    if (!borrowed) { (void)present_end(&device, r, false); return; }
+    framebuffer_write_drain();
+}
 
 /* VESA VBE Core Functions 3.0 (1998-09-16), pp. 14, 30-31, 37-39:
  * https://www.cs.utexas.edu/~dahlin/Classes/UGOS/reading/vbe3.pdf
@@ -129,7 +390,7 @@ static uint64_t present_end(const struct fb_device *d, const struct fb_rect *c, 
 static bool layout_valid(const struct fb_device *d)
 {
     if (!d->width || !d->height || d->width > INT32_MAX ||
-        d->height > INT32_MAX || (d->bpp != 16 && d->bpp != 24 && d->bpp != 32))
+        d->height > INT32_MAX || (d->bpp != 8 && d->bpp != 16 && d->bpp != 24 && d->bpp != 32))
         return false;
     if ((uint64_t)d->width * (d->bpp / 8) > d->pitch ||
         (uint64_t)d->pitch * d->height > d->size)
@@ -156,6 +417,14 @@ static bool geometry_valid(const struct fb_device *d)
     return layout_valid(d) && d->mapped && (uintptr_t)d->mapped <= UINTPTR_MAX - d->size;
 }
 
+/* The palette is installed by the loader/firmware mode transaction. These
+ * masks describe its index encoding, not direct-colour hardware fields. */
+static void indexed_layout(struct fb_device *d)
+{
+    if (d->bpp!=8) return;
+    d->red_size=3;d->red_pos=5;d->green_size=3;d->green_pos=2;
+    d->blue_size=2;d->blue_pos=0;d->rsvd_size=d->rsvd_pos=0;
+}
 int fbdev_init(void)
 {
     if (initialized)
@@ -189,13 +458,14 @@ int fbdev_init(void)
     uint32_t copied_width = m[18] | (uint32_t)m[19] << 8;
     uint32_t copied_height = m[20] | (uint32_t)m[21] << 8;
     uint32_t copied_phys = m[40] | (uint32_t)m[41] << 8 | (uint32_t)m[42] << 16 | (uint32_t)m[43] << 24;
-    if ((m[0] & 0x91) != 0x91 || m[27] != 6 || copied_pitch != d.pitch ||
+    if ((m[0] & 0x91) != 0x91 || m[27] != (d.bpp==8 ? 4 : 6) || copied_pitch != d.pitch ||
         copied_width != d.width || copied_height != d.height || m[25] != d.bpp || copied_phys != d.phys ||
-        m[fields] != d.red_size || m[fields + 1] != d.red_pos ||
+        (d.bpp!=8 && (m[fields] != d.red_size || m[fields + 1] != d.red_pos ||
         m[fields + 2] != d.green_size || m[fields + 3] != d.green_pos ||
         m[fields + 4] != d.blue_size || m[fields + 5] != d.blue_pos ||
-        m[fields + 6] != d.rsvd_size)
+        m[fields + 6] != d.rsvd_size)))
         return -EINVAL;
+    indexed_layout(&d);
     if (!layout_valid(&d))
         return -EINVAL;
     for (unsigned i = 0; i < registry_count(); i++) {
@@ -229,6 +499,7 @@ int fbdev_init(void)
     kmutex_init(&presenter);
     device = d;
     initialized = true;
+    fbdev_kmod_register();
     return 0;
 }
 
@@ -239,13 +510,30 @@ static void accel_initialize(void)
      * attempt marker. This phase owns register access, never file I/O. */
     kmutex_lock(&presenter);
     bool run = !changing && device.present && !acceleration;
+    bool transient = !run && !acceleration && (changing || !device.present);
     if (run) accel_initializing = true;
     presenter_unlock();
+    if (transient) { accel_defer("init", true); return; }
     if (run) {
         /* No engine command is submitted during setup. CPU rendering and
          * console output remain available across reset, polls and logging. */
         const struct accel_ops *ops = adapter->start(&device, 0);
         ready = ops != 0;
+        if (!ready) {
+            /* Match this driver's resource namespace, including older aliases.
+             * start() can yield: another task's new claims are not evidence
+             * that their owner finished. Also cover retained claims on retry. */
+            const char *prefix=adapter->claim_prefix ? adapter->claim_prefix : adapter->id;
+            const char *alias=adapter->claim_alias;
+            unsigned n=strlen(prefix);
+            for (unsigned i=0; i<registry_count(); i++) {
+                const struct resource *r=registry_get(i);
+                if (r && r->owner && ((!strncmp(r->owner,prefix,n) &&
+                    (!r->owner[n] || r->owner[n]=='-')) ||
+                    (alias && !strncmp(r->owner,alias,strlen(alias)+1))))
+                    registry_check_leaks(r->owner);
+            }
+        }
         if (!ready && adapter && adapter->fallback) ops = adapter->fallback();
         kmutex_lock(&presenter);
         acceleration = ops;
@@ -254,6 +542,33 @@ static void accel_initialize(void)
     }
     accel_marker_request = ready ? ACCEL_MARKER_CLEAR : ACCEL_MARKER_STATUS;
     kwait_wake_all(&accel_marker_wait);
+}
+
+static struct fb_device accel_original;
+static bool accel_borrowed;
+int fbdev_accel_scanout(uint32_t generation, const struct fb_device *view)
+{
+    if ((!drawing && (!changing || view)) || !device.present || device.generation != generation) return -EBUSY;
+    if (!view) {
+        if (!accel_borrowed) return 0;
+        device = accel_original;
+        accel_borrowed = false;
+    } else {
+        /* accel_initializing pins this generation. A mode request may set
+         * changing before waiting for this presenter, but cannot commit. */
+        if (accel_borrowed || !accel_initializing || !layout_valid(view) ||
+            !view->mapped || view->windowed || view->width != device.width ||
+            view->height != device.height || view->bpp != device.bpp ||
+            (uintptr_t)view->mapped > UINTPTR_MAX - view->size ||
+            (uint64_t)view->phys + view->size > UINT32_MAX) return -EINVAL;
+        accel_original = device;
+        device.mapped = view->mapped; device.phys = view->phys;
+        device.pitch = view->pitch; device.size = view->size;
+        accel_borrowed = true;
+    }
+    framebuffer_write_drain();
+    console_framebuffer_changed(&device);
+    return 0;
 }
 
 int fbdev_accel_probe(const struct fb_device *d, int (*probe)(void *), void *ctx)
@@ -276,7 +591,161 @@ int fbdev_accel_probe(const struct fb_device *d, int (*probe)(void *), void *ctx
     return err;
 }
 
-static void accel_marker_run(void)
+int fbdev_accel_exclusive(const struct fb_device *d, int (*step)(void *), void *ctx)
+{
+    int err = -EBUSY;
+    kmutex_lock(&presenter);
+    if (d == &device && accel_initializing && acceleration && !changing && device.present) {
+        unsigned idle = 0;
+        if (__atomic_compare_exchange_n(&drawing, &idle, PRESENT_BUSY, false,
+                                        __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)) {
+            err = step(ctx);
+            framebuffer_write_drain();
+            __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
+        }
+    }
+    presenter_unlock();
+    return err;
+}
+
+/* ---- the module load of a stub (KM8 "Where and when the module loads") ---- */
+static void stub_attempt_clear(void)
+{
+    if (!stub_attempt_open) return;
+    stub_attempt_open = false;
+    if (display_attempt_adopt) display_attempt_adopt(stub_attempt_id, stub_attempt_vendor, stub_attempt_device, false);
+    if (!display_attempt_marker ||
+        display_attempt_marker(accel_vfs, stub_attempt_id, stub_attempt_vendor, stub_attempt_device, 0, true, 0, 0))
+        klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged");
+}
+/* The load or probe of the nominated stub was refused: the attempt ends (a
+ * refusal is not a hang), selection runs again without that provider, and the
+ * software reason names the module's refusal. */
+static void stub_refused(const struct display_driver *stub, const char *reason)
+{
+    stub_attempt_clear();
+    display_driver_stub_exclude(stub);
+    accel_queued = false;
+    accel_class_end();
+    kmutex_lock(&presenter);
+    adapter = 0;
+    presenter_unlock();
+    fbdev_accel_schedule(accel_vfs);
+    /* The reselected driver, if any, shows its own reason; otherwise VESA and
+     * the software engine, with the module's reason. */
+    if (!adapter) {
+        char text[32];
+        memcpy(text, "module_", 7);
+        evidence_text(text + 7, sizeof(text) - 7, reason);
+        display_driver_software(text);
+    }
+}
+/* The module's binding ends because the loaded provider cannot activate for
+ * this adapter and sets no modes (KM8 "When display commits"): the worker
+ * queue runs kmod_unbind, which hands the display back (nothing to restore:
+ * the mode is the firmware's) and releases the module. */
+static void end_binding_worker(void *arg)
+{
+    (void)arg;
+    struct display_binding_ref ref;
+    struct kmod_error err = {0};
+    if (display_driver_binding(&ref) && kmod_unbind)
+        (void)kmod_unbind((struct kmod_binding){ref.index, ref.generation}, KMOD_TRIGGER_POLICY, &err);
+}
+/* Returns true when the attempt continues into activation (the keyed marker
+ * stays open, as DM8's), false when the attempt ended here. */
+static bool accel_stub_load(gen_t generation)
+{
+    const struct display_driver *stub = adapter;
+    const struct pci_func *pci = display_driver_owner();
+    bool retained = false;
+    bool load_only = accel_load_only;
+    accel_load_only = false;
+    if (!pci || !kmod_bind || !stub->id) { stub_refused(stub, "loader_unavailable"); return false; }
+    /* DM8 first: the stub's declared attempt files and the user's retry. A
+     * retained attempt loads nothing. */
+    int status = display_attempt_prepare(accel_vfs, stub, pci, accel_recovered_2d == adapter, &retained);
+    if (status || retained) {
+        accel_queued = false; accel_class_end(); accel_block();
+        display_driver_software(!status && retained ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
+        return false;
+    }
+    bool previous = false;
+    int begun = display_attempt_marker ? display_attempt_marker(accel_vfs, stub->id, pci->vendor, pci->device, 0, false,
+        &previous, 0) : -ENOSYS;
+    if (begun || previous) {
+        if (begun && accel_mode_transient(generation)) { accel_defer("begin", false); return false; }
+        accel_queued = false; accel_class_end(); accel_block();
+        display_driver_software(!begun && previous ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
+        return false;
+    }
+    stub_attempt_open = true;
+    evidence_text(stub_attempt_id, sizeof(stub_attempt_id), stub->id);
+    stub_attempt_vendor = pci->vendor; stub_attempt_device = pci->device;
+    /* fx-kmod K2: the loaded driver's own attempt_begin BEGINs this key
+     * again; it takes this boot's marker over instead of reading it as a
+     * retained attempt (attempt.c display_attempt_adopt). */
+    if (display_attempt_adopt) display_attempt_adopt(stub_attempt_id, stub_attempt_vendor, stub_attempt_device, true);
+    struct kmod_device dev = {.kind = KMOD_DEVICE_PCI, .bus = pci->bus, .dev = pci->dev, .fn = pci->fn,
+        .vendor = pci->vendor, .device = pci->device};
+    struct kmod_binding binding = KMOD_BINDING_NONE;
+    const void *ops = 0;
+    struct kmod_error err = {0};
+    int e = kmod_bind((uint32_t)display_driver_stub_provider(stub), &dev, KMOD_CONTEXT_DISPLAY, &binding, &ops, &err);
+    if (e || !ops) { stub_refused(stub, kmod_reason_name(err.reason)); return false; }
+    const struct display_driver *real = ops;
+    /* probe() is module code: still inside the attempt, outside the presenter. */
+    if (real->probe && !real->probe(pci)) {
+        if (kmod_binding_reject) kmod_binding_reject(binding, "probe");
+        stub_refused(stub, "probe");
+        return false;
+    }
+    /* Commit: the registry replaces the stub in `bound`, fbdev retains the
+     * adapter from now on (before eligible() and activation). */
+    (void)display_driver_commit(stub, real, (struct display_binding_ref){binding.index, binding.generation});
+    if (kmod_binding_commit) kmod_binding_commit(binding);
+    kmutex_lock(&presenter);
+    adapter = real;
+    presenter_unlock();
+    if (load_only || !real->eligible || !real->eligible(&device)) {
+        /* A load-only attempt ends after probe. The provider stays bound for
+         * the modes it sets; a provider that sets none is released. With the
+         * class activation switched off (load_only), eligible() is never
+         * asked and the policy's label stays the software reason. */
+        stub_attempt_clear();
+        accel_queued = false; accel_class_end();
+        bool modes = real->mode_adapter && real->mode_adapter(pci);
+        if (!modes) {
+            if (load_only) load_only_released = stub;
+            display_driver_software(load_only ? accel_load_only_reason : "module_not_eligible");
+            if (kmod_worker_queue) (void)kmod_worker_queue(end_binding_worker, 0);
+        } else if (load_only) display_driver_software(accel_load_only_reason);
+        return false;
+    }
+    return true;
+}
+static void accel_begin_normal(gen_t generation, bool prepared)
+{
+    bool retained = false;
+    int status = adapter->attempt_retire ? adapter->attempt_retire(accel_vfs) : 0;
+    if (!status && !prepared) status = display_attempt_prepare(accel_vfs, adapter, display_driver_owner(),
+        accel_recovered_2d==adapter, &retained);
+    int begun = !status && !retained && adapter->attempt_begin ? adapter->attempt_begin(accel_vfs) : -1;
+    if (begun && !status && !retained && adapter->attempt_begin && accel_mode_transient(generation)) {
+        accel_defer("begin", false);
+        return;
+    }
+    if (begun) {
+        stub_attempt_clear();
+        accel_queued = false;
+        accel_class_end();
+        accel_block();
+        display_driver_software(!status && retained ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
+        return;
+    }
+    accel_marker_request = ACCEL_MARKER_INIT;
+}
+static void accel_marker_step(void)
 {
     if (accel_marker_request == ACCEL_MARKER_IDLE) return;
     if (accel_marker_request == ACCEL_MARKER_INIT) {
@@ -287,7 +756,8 @@ static void accel_marker_run(void)
     if (accel_marker_request == ACCEL_MARKER_STATUS) {
         accel_marker_request = ACCEL_MARKER_IDLE;
         if (adapter->attempt_failed) adapter->attempt_failed(accel_vfs);
-        accel_blocked = true;
+        stub_attempt_clear();   /* a start that returned failure did not hang */
+        accel_block();
         display_driver_software("start_failed");
         accel_queued = false;
         accel_class_end();
@@ -296,40 +766,54 @@ static void accel_marker_run(void)
     bool clear = accel_marker_request == ACCEL_MARKER_CLEAR;
     accel_marker_request = ACCEL_MARKER_IDLE;
     if (!clear) {
-        /* VFS/ATA locks must never nest under the presenter mutex. The
-         * registry's keyed status (DM8, including an explicit user retry)
-         * comes first: a retained attempt never reaches the driver. */
-        bool retained = false;
-        int status = display_attempt_prepare(accel_vfs, adapter, display_driver_owner(), &retained);
-        if (status || retained || !adapter->attempt_begin || adapter->attempt_begin(accel_vfs)) {
-            accel_queued = false;
-            accel_class_end();
-            accel_blocked = true;
-            display_driver_software(!status && retained ? DISPLAY_ATTEMPT_RETAINED : "marker_unavailable");
-            return;
+        /* VFS/ATA locks must never nest under the presenter mutex. Retire
+         * an owned, healthy runtime marker before the registry's keyed
+         * status (DM8, including an explicit user retry) and fresh BEGIN.
+         * Same-boot 2D recovery may preserve declared 3D
+         * evidence; retained 2D attempts never reach the driver. */
+        kmutex_lock(&presenter);
+        gen_t generation = device.generation;
+        presenter_unlock();
+        bool prepared = false;
+        if (fb_stub(adapter)) {
+            if (!accel_stub_load(generation)) return;
+            prepared = true;   /* DM8's status ran before the load, on the stub's declarations */
         }
-        accel_marker_request = ACCEL_MARKER_INIT;
+        accel_begin_normal(generation, prepared);
         return;
     }
-    if (!adapter->attempt_end || adapter->attempt_end(accel_vfs)) {
-        /* The clear did not reach the disk: the next boot would skip the
-         * accelerator anyway; keep the software presenter now as well. */
-        accel_blocked = true;
-        kmutex_lock(&presenter);
-        if (acceleration) {
-            /* Failed stop retains the rejecting guard and console exclusion. */
-            int e = acceleration->stop(acceleration->ctx);
-            if (!e) acceleration = 0;
-        }
-        if (adapter->quarantine) adapter->quarantine("marker_clear_failed");
-        if (!acceleration && adapter->fallback) acceleration = adapter->fallback();
-        presenter_unlock();
-    }
+    if (!adapter->attempt_end || adapter->attempt_end(accel_vfs))
+        klog("[accel] diagnostic reason=marker_clear_failed admission=unchanged");
+    stub_attempt_clear();
     kmutex_lock(&presenter);
     accel_initializing = false;
     presenter_unlock();
     accel_queued = false;
     accel_class_end();
+    /* Activation, not the first draw, nominates the driver's boot work.
+     * Marker I/O is complete and no presenter lock is held here. */
+    display_driver_record();
+}
+/* KM10.3: every step runs as one entry into the bound module's binding (the
+ * marker worker holds no presenter while it calls provider code). A binding
+ * that is stopping refuses the step: the attempt is abandoned, never a
+ * failure; the unbind that fenced it owns the display from here. */
+static void accel_marker_run(void)
+{
+    if (accel_marker_request == ACCEL_MARKER_IDLE) return;
+    struct display_binding_ref token;
+    if (!fb_enter(&token)) {
+        accel_marker_request = ACCEL_MARKER_IDLE;
+        stub_attempt_clear();
+        kmutex_lock(&presenter);
+        accel_initializing = false;
+        presenter_unlock();
+        accel_queued = false;
+        accel_class_end();
+        return;
+    }
+    accel_marker_step();
+    fb_leave(&token);
 }
 
 static bool accel_marker_pending(void *arg)
@@ -345,20 +829,40 @@ static void accel_marker_main(void *arg)
 
 void fbdev_accel_schedule(struct vfs *vfs)
 {
+    fbdev_kmod_register();
     if (accel_queued) return; /* keep the pending volume and binding stable */
     accel_vfs = vfs;
     if (!initialized || !device.present || acceleration || accel_blocked) return;
     adapter = display_driver_bind(&device);
     const char *reason = 0;
-    if (display_accel_disabled(&reason)) { display_driver_software(reason); return; }
+    bool load_only = false;
+    if (display_accel_disabled(&reason)) {
+        display_driver_software(reason);
+        /* fx-kmod K2 (KM8 load-only attempt, KM11): a stub is still loaded
+         * for its modes when only the class activation is off. Safe Mode and
+         * a class skipped by step-by-step or selective startup
+         * (CBI_F_SKIP_SHIFT) load no module; a device the hardware profile
+         * disables or overrides (driver=-) is never nominated (no stub). */
+        if (!adapter || !fb_stub(adapter) || adapter == load_only_released ||
+            (g_boot.flags & (CBI_F_SAFE_MODE | (1u << CBI_F_SKIP_SHIFT)))) return;
+        load_only = true;
+    }
     if (!adapter) { display_driver_software("no_driver"); return; }
-    display_driver_software(0);
-    if (!adapter->eligible || !adapter->eligible(&device)) return;
+    if (!load_only) display_driver_software(0);
+    /* A stub has no eligible(): the module loads in the marker worker, inside
+     * the keyed attempt, and eligibility is asked after the load (KM8). */
+    if (!fb_stub(adapter)) {
+        struct display_binding_ref token;
+        bool eligible = fb_enter(&token) && adapter->eligible && adapter->eligible(&device);
+        fb_leave(&token);
+        if (!eligible) return;
+    }
     if (!accel_marker_task) {
         kwait_init(&accel_marker_wait);
-        accel_marker_task = task_create_kernel("display-marker", accel_marker_main, 0, P_NORMAL);
+        /* fx-glacc: the DM8 ASD step tells this stack from others by its name. */
+        accel_marker_task = task_create_kernel(DISPLAY_ATTEMPT_WORKER, accel_marker_main, 0, P_NORMAL);
         if (!accel_marker_task) {
-            accel_blocked=true;
+            accel_block();
             display_driver_software("marker_worker_unavailable");
             klog("[accel] driver quarantined reason=marker_worker_unavailable");
             return;
@@ -366,6 +870,7 @@ void fbdev_accel_schedule(struct vfs *vfs)
         task_start(accel_marker_task);
     }
     if (bootstat_begin) bootstat_begin(BOOTSTAT_DISPLAY);
+    accel_load_only = load_only; accel_load_only_reason = load_only ? reason : 0;
     accel_queued = true;
     accel_marker_request = ACCEL_MARKER_BEGIN;
     kwait_wake_all(&accel_marker_wait);
@@ -408,16 +913,26 @@ int fbdev_present_to(const struct fb_device *d, const struct fb_surface *s, cons
     struct fb_rect c;
     if (!clip(d, r, &c))
         return 0;
-    if (!present_begin(d, &c))
+    /* fx-gldemo2 (T23 upd12q boot 70): the desktop's CPU present (grant_present)
+     * passes a 3D client's parked claim under the same proof as the row
+     * presents of fx-anim3d round 4 (present_begin_cpu: nothing the client
+     * queued writes the scanout). It was refused for as long as Graphics
+     * Demo's windowed cube kept its claim parked: no desktop pixel reached
+     * the screen while the cube spun. The engine is the client's: no sync. */
+    bool borrowed = false;
+    if (d == &device ? !present_begin_cpu(&c, &borrowed) : !present_begin(d, &c))
         return -EBUSY;
-    if (d == &device && acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) {
+    if (d == &device && !borrowed && acceleration &&
+        (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) {
         (void)present_end(d, &c, false); return -EIO;
     }
     bool timed = d == &device && g_cpu_tsc && g_tsc_per_ms &&
                  !c.x && !c.y && c.width == (int32_t)d->width && c.height == (int32_t)d->height;
     uint64_t start = timed ? framebuffer_cycles() : 0;
     swdib_present(d, s, r, &c);
-    uint64_t end = present_end(d, &c, timed);
+    uint64_t end;
+    if (borrowed) { present_end_cpu(&c, true); end = timed ? framebuffer_cycles() : 0; }
+    else end = present_end(d, &c, timed);
     if (timed) {
         uint64_t cycles = end - start;
         /* Avoid overflowing cycles*1000; calibration is fixed after boot. */
@@ -468,7 +983,7 @@ int fbdev_fill_to(const struct fb_device *d, const struct fb_rect *r, uint32_t c
 
 static bool live(void)
 {
-    if (!initialized || changing || !device.present || !registry_valid(device.handle, device.generation))
+    if (!initialized || changing || kms_blocked || !device.present || !registry_valid(device.handle, device.generation))
         return false;
     const struct resource *r = registry_get((unsigned)device.handle);
     return r && r->state == RS_ACTIVE;
@@ -498,28 +1013,149 @@ int fbdev_fill(const struct fb_rect *rect, uint32_t colour)
     return rc;
 }
 
+/* fx-swpresent: a band of native rows under one presenter hold. Rows go
+ * through swdib_write (rep movsd rows, sequential WC stores, one drain at
+ * present_end) instead of one volatile byte store per byte and one presenter
+ * hold per 256 pixels. The byte bound keeps one hold within the R1 budget:
+ * 32 KiB is about 0.2 ms at the 150 MB/s f1-40 target for the T23 LFB. */
+int fbdev_present_native_rows(uint32_t generation, unsigned x, unsigned y, unsigned width,
+                              unsigned rows, const void *pixels, uint32_t stride)
+{
+    if (!pixels || !width || !rows) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e = 0;
+    unsigned bytes = device.bpp/8;
+    struct fb_rect r = {(int32_t)x,(int32_t)y,(int32_t)width,(int32_t)rows};
+    if (!live() || generation != device.generation) e = -EIO;
+    else if (x >= device.width || width > device.width-x || y >= device.height || rows > device.height-y ||
+             !bytes || stride < width*bytes || (uint64_t)width*bytes*rows > FBDEV_NATIVE_BAND_BYTES) e = -EINVAL;
+    else {
+        bool borrowed;   /* fx-anim3d round 4: through a parked 3D claim (present_begin_cpu) */
+        if (!present_begin_cpu(&r,&borrowed)) e = -EBUSY;
+        else {
+            if (!borrowed && acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
+            if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2: the software pointer's pixels first */
+            if (!e) swdib_write(&device,&r,&r,pixels,stride);
+            if (!e) lsc_written(0);
+            present_end_cpu(&r,borrowed);
+        }
+    }
+    presenter_unlock();
+    return e;
+}
+
+int fbdev_present_native_spans(uint32_t generation, unsigned x, unsigned y, unsigned width,
+                               unsigned rows, fbdev_span_fn span, void *ctx)
+{
+    if (!span || !width || !rows) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e = 0;
+    unsigned bytes = device.bpp/8;
+    struct fb_rect r = {(int32_t)x,(int32_t)y,(int32_t)width,(int32_t)rows};
+    if (!live() || generation != device.generation) e = -EIO;
+    else if (x >= device.width || width > device.width-x || y >= device.height || rows > device.height-y ||
+             !bytes || (uint64_t)width*bytes*rows > FBDEV_NATIVE_BAND_BYTES) e = -EINVAL;
+    else {
+        bool borrowed;   /* fx-anim3d round 4 (present_begin_cpu) */
+        if (!present_begin_cpu(&r,&borrowed)) { e = -EBUSY; goto spans_done; }
+        if (!borrowed && acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
+        if (!e) lsc_exclude(0,x,y,width,rows);   /* fx-gamecursor2 */
+        uint32_t row_bytes = width*bytes;
+        for (unsigned i = 0; i < rows && !e; i++)
+            for (uint32_t at = 0; at < row_bytes && !e;) {
+                uint32_t n = 0;
+                const void *p = span(ctx, i, at, &n);
+                if (n > row_bytes-at) n = row_bytes-at;
+                if (!p || n < bytes || n % bytes) { e = -EFAULT; break; }
+                struct fb_rect piece = {(int32_t)(x+at/bytes),(int32_t)(y+i),(int32_t)(n/bytes),1};
+                swdib_write(&device,&piece,&piece,p,n);
+                at += n;
+            }
+        if (!e) lsc_written(0);
+        present_end_cpu(&r,borrowed);
+    }
+spans_done:
+    presenter_unlock();
+    return e;
+}
+
 int fbdev_present_native(uint32_t generation, unsigned x, unsigned y,
                           const void *pixels, unsigned count)
 {
     if (!pixels || !count || count > 256) return -EINVAL;
+    return fbdev_present_native_rows(generation,x,y,count,1,pixels,count*4u);
+}
+
+/* fx-hlplay round 5: capture_page (below, with the flip state). */
+static void *capture_window;
+static uint32_t capture_capacity;
+static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool *windowed);
+/* One-shot primary readback, never called by the upload/SwapBuffers path.
+ * The lease lock excludes new frames; the presenter excludes mode/2D changes.
+ * Native 3D scanout has already idled its engine before completing the frame. */
+/* fx-ota ssh: rows [first, first+rows) of the native snapshot; capacity holds
+ * rows*width*(bpp/8) bytes. fbdev_capture() is the whole frame into a buffer
+ * sized for the XRGB8888 expansion that follows (width*height*4). */
+int fbdev_capture_rows(uint32_t generation, unsigned first, unsigned rows, void *pixels, uint32_t capacity)
+{
+    if (!pixels) return -EINVAL;
     kmutex_lock(&presenter);
-    int e = 0;
-    struct fb_rect r = {(int32_t)x,(int32_t)y,(int32_t)count,1};
-    if (!live() || generation != device.generation) e = -EIO;
-    else if (x >= device.width || count > device.width-x || y >= device.height) e = -EINVAL;
-    else if (!present_begin(&device,&r)) e = -EBUSY;
+    int e=0;
+    bool borrowed=false;
+    struct fb_rect r={0,(int32_t)first,(int32_t)device.width,(int32_t)rows};
+    if (!live() || generation!=device.generation) e=-EIO;
+    else if (!device.mapped || (device.bpp!=8 && device.bpp!=16 && device.bpp!=32) ||
+             device.pitch<device.width*(device.bpp/8) ||
+             (uint64_t)device.pitch*device.height>device.size ||
+             !rows || first>device.height || rows>device.height-first ||
+             (uint64_t)device.width*rows*(device.bpp/8)>capacity) e=-EINVAL;
+    /* fx-legacydrm round 6 (R5-6): through a parked 3D claim too, when its
+     * owner proved at the park that nothing it queued writes the screen
+     * (present_begin_cpu, as the CPU presents and the pointer borrow it):
+     * a running asynchronous game (Rage 128 CCE, Radeon CP) keeps its claim
+     * parked between frames, and every capture was refused -EAGAIN. Its
+     * engine is the client's and is never synchronised from here. */
+    else if (!present_begin_cpu(&r,&borrowed)) e=-EAGAIN;
     else {
-        if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e = -EIO;
-        if (!e) {
-            unsigned bytes = device.bpp/8;
-            uint8_t *dst = device.mapped+y*device.pitch+x*bytes;
-            const uint8_t *src = pixels;
-            for (unsigned i=0;i<count*bytes;++i) *(volatile uint8_t *)(dst+i)=src[i];
+        if (!borrowed && acceleration &&
+            (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
+        /* fx-hlplay round 5: the page on screen. */
+        bool windowed=false;
+        const volatile uint8_t *shown=e ? 0 : capture_page(first,rows,&windowed);
+        if (!e && !shown) e=-EIO;
+        /* Only the native-byte snapshot is serialized with presentation.
+         * Colour conversion and user copies run after both display locks. */
+        /* fx-swpresent: aligned dword reads where the row allows them; a
+         * byte read per byte costs four uncached/WC read transactions. */
+        if (!e) for (unsigned y=first;y<first+rows;y++) {
+            volatile const uint8_t *src=shown+(size_t)(y-first)*device.pitch;
+            uint8_t *dst=(uint8_t *)pixels+(y-first)*device.width*(device.bpp/8);
+            unsigned n=device.width*(device.bpp/8), b=0;
+            if (!((uintptr_t)src&3u))
+                for (;b+4<=n;b+=4) {
+                    uint32_t v=*(volatile const uint32_t *)(src+b);
+                    dst[b]=(uint8_t)v; dst[b+1]=(uint8_t)(v>>8); dst[b+2]=(uint8_t)(v>>16); dst[b+3]=(uint8_t)(v>>24);
+                }
+            for (;b<n;b++) dst[b]=src[b];
         }
-        (void)present_end(&device,&r,false);
+        if (windowed) vmm_revoke_mmio(capture_window,capture_capacity);
+        /* fx-gamecursor2: screen reads exclude the software pointer. */
+        if (!e) lsc_capture_patch(pixels,device.width*(device.bpp/8),first,rows);
+        present_end_cpu(&r,borrowed);
     }
     presenter_unlock();
     return e;
+}
+int fbdev_capture(uint32_t generation, uint32_t *pixels, uint32_t capacity)
+{
+    if (!pixels) return -EINVAL;
+    kmutex_lock(&presenter);
+    unsigned height=device.height;
+    int e=0;
+    if (!live() || generation!=device.generation) e=-EIO;
+    else if ((uint64_t)device.width*height*4>capacity) e=-EINVAL;
+    presenter_unlock();
+    return e ? e : fbdev_capture_rows(generation,0,height,pixels,capacity);
 }
 
 /* Source and destination already clipped together by the grant service. */
@@ -610,16 +1246,25 @@ static int accel_pause(void *arg)
     if (validate_cancel && validate_cancel(validate_context)) return -EINTR;
     return 0;
 }
+/* fx-gq3b: service_begin/end bracket one request's own engine claim. A
+ * claim taken while another request still holds it (a sliced request
+ * between two slices: accel_pause released the presenter, accel_inflight
+ * and the pause hook stay its own) would end that claim at service_end.
+ * Every caller checks first (admission, present_begin, or engine_claimed()
+ * on the flip paths); a borrow is counted and recorded once. */
+static uint32_t claim_borrows;
 static void service_begin(void)
 {
     framebuffer_write_drain();
-    accel_inflight = true;
+    if (accel_inflight && !claim_borrows++)
+        klog("[display] engine claim borrowed caller=%p", __builtin_return_address(0));
+    accel_inflight = true; inflight_owner = g_current;
     if (acceleration && acceleration->set_pause) acceleration->set_pause(acceleration->ctx, accel_pause, 0);
 }
 static void service_end(void)
 {
     if (acceleration && acceleration->set_pause) acceleration->set_pause(acceleration->ctx, 0, 0);
-    accel_inflight = false;
+    accel_inflight = false; inflight_owner = 0;
 }
 /* The first write or offscreen use proves both through verify_write; caller holds the presenter lock and a drawing claim. */
 static void verify_writes(void)
@@ -646,19 +1291,206 @@ static int row_band(int32_t y, uint32_t height, uint32_t first, uint32_t end)
     return -1;
 }
 
+extern bool pointer_track_position(uint32_t, int32_t *, int32_t *) __attribute__((weak));
+/* fx-t31-ui: the motion-time pointer move (drivers/pointer_track.c), the
+ * accel CURSOR_MOVE path without a request: same presenter lock, liveness,
+ * generation and engine checks; a busy presenter or batch skips the move
+ * (the desktop's next frame or the next motion moves it). */
+int fbdev_cursor_track(uint32_t generation, int32_t x, int32_t y)
+{
+    if (!initialized || !device.present) return -ENODEV;
+    if (changing) return -EBUSY;
+    kmutex_lock(&presenter);
+    int err = -ENODEV;
+    struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!live()) goto done;
+    /* fx-hlcursor: a lease's pointer also moves while a 3D client's claim
+     * is parked (lsc_parked_claim); fx-gldemo2: the desktop's pointer too
+     * (render3d_claim_parked). */
+    if (accel_initializing || (accel_inflight && !(generation == device.generation && render3d_claim_parked()))) {
+        lsc_busy(generation); err = -EBUSY; goto done;
+    }
+    if (generation != device.generation) { err = -EAGAIN; goto done; }
+    if (lsc_track(generation,x,y,&err)) goto done;   /* fx-gamecursor2: the lease's software pointer */
+    if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+        err = -EOPNOTSUPP; goto done;
+    }
+    /* fx-hlcursor: the hardware cursor's position is a register write,
+     * no pixel and no engine command: a parked 3D claim keeps its drawing
+     * claim, the presenter held here keeps the client from resuming. */
+    bool claimed = present_begin(&device,&busy);
+    if (!claimed && !render3d_claim_parked()) { lsc_busy(generation); err = -EBUSY; goto done; }
+    err = acceleration->cursor_move(acceleration->ctx,x,y);
+    if (claimed) (void)present_end(&device,&busy,false);
+    if (!err) lsc_hw_tracked(generation);
+done:
+    presenter_unlock();
+    return err;
+}
+
+/* fx-deskaccel round 3, presenter held: row 0 shown again before anything
+ * that draws it (a 3D client, the console or the next desktop after the
+ * grant closes). A driver that faulted, stopped or set a mode since showed
+ * row 0 itself (savage owner.c fault/stop_engine, SavageModeInit's
+ * AdjustFrame); only the record is cleared then. */
+static void scanout_home_locked(void)
+{
+    if (!scanout_row) return;
+    if (acceleration && acceleration==scanout_ops && scanout_generation==device.generation && acceleration->flip &&
+        (acceleration->capabilities(acceleration->ctx)&1u))
+        (void)acceleration->flip(acceleration->ctx,0,false);
+    scanout_row=0; scanout_ops=0;
+}
+void fbdev_scanout_home(void)
+{
+    kmutex_lock(&presenter);
+    scanout_home_locked();
+    presenter_unlock();
+}
+static int refresh_query(uint32_t which);   /* fx-deskaccel round 6: CIUKI_ACCEL_REFRESH */
+/* fx-deskmotion2: EXA markers (abi.h CIUKI_ACCEL_COPY_MARK, WAIT_MARKER).
+ * mark_seq is the last marker returned, mark_done the last one proven
+ * complete; a marker is a 31-bit sequence, never 0. Presenter held. */
+static uint32_t mark_seq, mark_done;
+static bool marker_passed(uint32_t m) { return (int32_t)(m-mark_done)<=0; }
+/* exaWaitSync before an access the engine's queued copy could race: the
+ * accelerator's own bounded sync (Savage: owner.c sync_engine), which
+ * quarantines an engine that does not finish. 0 or -EIO. */
+static int marker_settle(void)
+{
+    const struct accel_ops *a=acceleration;
+    if (mark_seq==mark_done || !a) { mark_done=mark_seq; return 0; }
+    int e=a->sync(a->ctx);
+    if (!e && !a->cpu_ready(a->ctx)) e=-EIO;
+    if (!e) mark_done=mark_seq;
+    return e ? -EIO : 0;
+}
+/* The copy of CIUKI_ACCEL_COPY with CIUKI_ACCEL_COPY_MARK: queued through
+ * accel_ops.copy_mark, the marker returned (> 0). Rectangles validated by
+ * the caller, as for copy_rect. */
+static int copy_marked(const struct fb_rect *r, int32_t x, int32_t y)
+{
+    struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!present_begin(&device,&busy)) return -EBUSY;
+    /* The sequence restarts only with nothing outstanding (after 2^31 copies). */
+    if (mark_seq>=(uint32_t)INT32_MAX) {
+        if (marker_settle()) { (void)present_end(&device,&busy,false); return -EAGAIN; }
+        mark_seq=mark_done=0;
+    }
+    framebuffer_write_drain();
+    int e=acceleration->copy_mark(acceleration->ctx,r,x,y);
+    if (!e) {
+        display_driver_count(CIUKI_ENGINE_COPY,true);
+        e=(int)++mark_seq;
+    } else e=-EAGAIN;   /* as fbdev_copy_to: the caller rebuilds from its RAM frame */
+    (void)present_end(&device,&busy,false);
+    return e;
+}
 int fbdev_accel_request(const struct ciuki_accel_request *q)
 {
-    if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH) ||
+    if (!q || q->size != sizeof(*q) || (q->operation > CIUKI_ACCEL_OFFSCREEN && q->operation!=CIUKI_ACCEL_CACHE_EPOCH &&
+        q->operation!=CIUKI_ACCEL_VBLANK && q->operation!=CIUKI_ACCEL_FLIP && q->operation!=CIUKI_ACCEL_REFRESH &&
+        q->operation!=CIUKI_ACCEL_COPY_MARK && q->operation!=CIUKI_ACCEL_WAIT_MARKER) ||
         q->operation == CIUKI_ACCEL_WRITE) return -EINVAL;
     if (changing) return -EBUSY;
     kmutex_lock(&presenter);
     int err = -ENODEV;
+    bool lease_hw = false;   /* fx-hlcursor: a lease's request the hardware cursor answers */
+    bool cursor_request = q->operation == CIUKI_ACCEL_CURSOR_SET || q->operation == CIUKI_ACCEL_CURSOR_MOVE ||
+                          q->operation == CIUKI_ACCEL_CURSOR_SHOW;
     if (!live()) goto done;
-    if ((accel_inflight || accel_initializing) && q->operation != CIUKI_ACCEL_QUERY) { err = -EBUSY; goto done; }
+    /* fx-gldemo2 (T23 upd12q boot 70: Graphics Demo's windowed cube on the
+     * Savage's Mesa path, whose claim stayed parked while it rendered): the
+     * desktop's hardware pointer is CRTC registers and the cursor's own image
+     * area, as a lease's (fx-hlcursor), so its requests pass a parked claim
+     * too; refused, the pointer stood still for as long as the cube spun.
+     * CACHE_EPOCH reads a counter: the desktop learns that the 3D heap took
+     * the off-screen rows (fbdev_render3d_cache) while the claim is held,
+     * instead of copying from rows that are no longer its own. */
+    if ((accel_inflight || accel_initializing) && q->operation != CIUKI_ACCEL_QUERY &&
+        q->operation != CIUKI_ACCEL_CACHE_EPOCH &&
+        !(cursor_request && !accel_initializing && q->generation == device.generation && render3d_claim_parked())) {
+        if (cursor_request) lsc_busy(q->generation);
+        err = -EBUSY; goto done;
+    }
     if (q->generation != device.generation) { err = -EAGAIN; goto done; }
     if (q->operation==CIUKI_ACCEL_CACHE_EPOCH) { err=(int)video_cache_epoch; goto done; }
+    if (q->operation==CIUKI_ACCEL_REFRESH) { err=refresh_query(q->colour); goto done; }
+    if (q->operation==CIUKI_ACCEL_WAIT_MARKER) {
+        /* fx-deskmotion2: EXA WaitMarker (abi.h). A marker never returned is
+         * refused; one already proven, or no engine any more, returns 0. */
+        uint32_t m=q->colour;
+        if (!m || m>(uint32_t)INT32_MAX || (int32_t)(m-mark_seq)>0) { err=-EINVAL; goto done; }
+        if (marker_passed(m) || !acceleration) { err=0; goto done; }
+        struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+        uint64_t start=fb_read_tsc();
+        service_begin();
+        err=marker_settle();
+        service_end();
+        if (!err) {
+            uint64_t cycles=fb_read_tsc()-start, us=g_tsc_per_ms ? cycles*1000u/g_tsc_per_ms : 0;
+            err=us>INT32_MAX ? INT32_MAX : (int)us;
+        }
+        (void)present_end(&device,&busy,false);
+        goto done;
+    }
+    if (q->operation==CIUKI_ACCEL_VBLANK) {
+        /* fx-deskaccel: the DDX's own retrace wait, under the presenter lock
+         * so no engine request or CPU present interleaves. */
+        if (!acceleration || !acceleration->wait_vblank || !(acceleration->capabilities(acceleration->ctx)&1u)) {
+            err=-EOPNOTSUPP; goto done;
+        }
+        struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+        uint64_t start=fb_read_tsc();
+        err=acceleration->wait_vblank(acceleration->ctx);
+        if (!err) {
+            uint64_t cycles=fb_read_tsc()-start, us=g_tsc_per_ms ? cycles*1000u/g_tsc_per_ms : 0;
+            err=us>INT32_MAX ? INT32_MAX : (int)us;
+        }
+        (void)present_end(&device,&busy,false);
+        goto done;
+    }
+    if (q->operation==CIUKI_ACCEL_FLIP) {
+        /* fx-deskaccel round 3: page flip (abi.h). The page is the visible
+         * frame or wholly inside the engine-only rows of the current epoch. */
+        if (!acceleration || !acceleration->flip || !(acceleration->capabilities(acceleration->ctx)&1u)) {
+            err=-EOPNOTSUPP; goto done;
+        }
+        if (q->rect.dst_y<0 || q->rect.dst_x || q->rect.width!=device.width || q->rect.height!=device.height) {
+            err=-EINVAL; goto done;
+        }
+        uint32_t row=(uint32_t)q->rect.dst_y;
+        if (row) {
+            uint32_t first=0, end=offscreen_end(&first);
+            if (row_band(q->rect.dst_y,device.height,first,end)<=0) { err=-EINVAL; goto done; }
+            if (q->background!=video_cache_epoch) { err=-EAGAIN; goto done; }
+        }
+        struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+        if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+        uint64_t start=fb_read_tsc();
+        err=acceleration->flip(acceleration->ctx,row,true);
+        if (!err) {
+            scanout_row=row; scanout_ops=row ? acceleration : 0; scanout_generation=device.generation;
+            uint64_t cycles=fb_read_tsc()-start, us=g_tsc_per_ms ? cycles*1000u/g_tsc_per_ms : 0;
+            err=us>INT32_MAX ? INT32_MAX : (int)us;
+        }
+        (void)present_end(&device,&busy,false);
+        goto done;
+    }
     if (q->operation == CIUKI_ACCEL_QUERY) {
-        err = (int)fbdev_native_capabilities(); goto done;
+        err = (int)fbdev_native_capabilities();
+        /* fx-deskmotion2: the driver queues marked copies (abi.h). */
+        if ((err&1) && acceleration && acceleration->copy_mark) err|=(int)CIUKI_ACCEL_CAP_MARKERS;
+        /* fx-animfluid round 4: off-screen WRITEs are write-combined CPU copies (abi.h). */
+        if ((err&1) && acceleration && acceleration->offscreen_cpu) {
+            uint32_t of=0, oe=0, pitch=0;
+            uint32_t first=0, end=offscreen_end(&first);
+            if (end && acceleration->offscreen_cpu(acceleration->ctx,&of,&oe,&pitch) && of==first && oe==end &&
+                pitch==device.pitch) err|=(int)CIUKI_ACCEL_CAP_OFFSCREEN_WC;
+        }
+        goto done;
     }
     if (q->operation == CIUKI_ACCEL_OFFSCREEN) {
         struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
@@ -668,7 +1500,7 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         uint32_t first = 0, end = offscreen_end(&first);
         err = end > first && end < 65536u ? (int)((end << 16) | first) : 0; goto done;
     }
-    if (q->operation == CIUKI_ACCEL_COPY) {
+    if (q->operation == CIUKI_ACCEL_COPY || q->operation == CIUKI_ACCEL_COPY_MARK) {
         struct ciuki_rect c = q->rect;
         if (!c.width || !c.height) {
             /* Empty copies keep the original strict screen validation. */
@@ -689,7 +1521,10 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         if (sb < 0 || db < 0) { err = -EINVAL; goto done; }
         struct fb_rect r = {c.src_x,c.src_y,(int32_t)c.width,(int32_t)c.height};
         service_begin();
-        if (!sb && !db) err = fbdev_copy_to(&device,&r,c.dst_x,c.dst_y);
+        /* fx-deskmotion2: a marked copy returns before the engine finishes. */
+        if (q->operation==CIUKI_ACCEL_COPY_MARK && acceleration && acceleration->copy_mark &&
+            (acceleration->capabilities(acceleration->ctx)&1u)) err = copy_marked(&r,c.dst_x,c.dst_y);
+        else if (!sb && !db) err = fbdev_copy_to(&device,&r,c.dst_x,c.dst_y);
         else {
             /* An engine-only endpoint has no CPU path: the caller
              * reconstructs from its RAM frame after -EAGAIN. */
@@ -725,24 +1560,103 @@ int fbdev_accel_request(const struct ciuki_accel_request *q)
         }
         (void)present_end(&device,&c,false); goto done;
     }
-    if (!acceleration || !(acceleration->capabilities(acceleration->ctx)&2u)) { err=-EOPNOTSUPP; goto done; }
     struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
-    if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+    if (lsc_lease(q->generation)) {
+        /* fx-gamecursor2: during a present lease a mode without a usable
+         * hardware cursor shows the pointer in software (Windows 95 DDK
+         * "Cursor Support": DIB engine cursor), and a colour pointer stays
+         * in software until a two-colour shape hands it back. 1: continue
+         * with the hardware cursor below. */
+        bool hardware = acceleration && !policy_software_cursor() && (acceleration->capabilities(acceleration->ctx)&2u);
+        err = lsc_request(q,hardware);
+        if (err != 1) goto done;
+        err = -ENODEV; lease_hw = true;
+    }
+    if (!acceleration || policy_software_cursor() || !(acceleration->capabilities(acceleration->ctx)&2u)) {
+        /* fx-accellost: the desktop hides a pointer it abandons before it
+         * draws the software one; a quarantine may still owe that hide. */
+        err=-EOPNOTSUPP;
+        if (q->operation==CIUKI_ACCEL_CURSOR_SHOW && !q->colour && acceleration && acceleration->cursor_off) {
+            if (!present_begin(&device,&busy)) { err=-EBUSY; goto done; }
+            err=acceleration->cursor_off(acceleration->ctx);
+            (void)present_end(&device,&busy,false);
+        }
+        goto done;
+    }
+    /* fx-hlcursor: a lease's hardware cursor through a parked 3D claim:
+     * registers and the cursor's own image area only (fbdev_cursor_track).
+     * fx-gldemo2: the desktop's hardware cursor likewise. */
+    bool claimed = present_begin(&device,&busy);
+    if (!claimed && !render3d_claim_parked()) { if (lease_hw) lsc_busy(q->generation); err=-EBUSY; goto done; }
     if (q->operation == CIUKI_ACCEL_CURSOR_SET) {
         struct accel_cursor cursor;
         memcpy(cursor.mask,q->cursor_mask,sizeof(cursor.mask)); memcpy(cursor.image,q->cursor_image,sizeof(cursor.image));
-        cursor.foreground=swdib_pack(&device,q->colour); cursor.background=swdib_pack(&device,q->background);
+        cursor.foreground=lsc_native(q->colour); cursor.background=lsc_native(q->background);
+        /* fx-gamecursor2: the exact colours for cursor colour registers that
+         * take RGB (an 8-bpp lease's packed value is a palette index). */
+        cursor.foreground_rgb=q->colour&0xffffffu; cursor.background_rgb=q->background&0xffffffu; cursor.exact_rgb=true;
         err=acceleration->cursor_show(acceleration->ctx,false);
         if (!err) err=acceleration->cursor_set(acceleration->ctx,&cursor);
         if (!err) batch_cursor_shape=true;
-    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE)
-        err=acceleration->cursor_move(acceleration->ctx,q->rect.dst_x,q->rect.dst_y);
+        if (!err && (q->rect.width & CIUKI_CURSOR_SET_SHOW)) {
+            /* fx-t31-ui review: the next animation frame, shown at once at
+             * the tracker's position (or the request's). */
+            int32_t x=q->rect.dst_x, y=q->rect.dst_y;
+            if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+            err=acceleration->cursor_move(acceleration->ctx,x,y);
+            if (!err) err=acceleration->cursor_show(acceleration->ctx,true);
+        }
+    } else if (q->operation == CIUKI_ACCEL_CURSOR_MOVE) {
+        /* fx-t31-ui: while the motion-time tracker is armed it owns the
+         * position: the desktop's frame may lag the motion it has not read
+         * yet, and must not pull the pointer back to an older place. */
+        int32_t x=q->rect.dst_x, y=q->rect.dst_y;
+        if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+        err=acceleration->cursor_move(acceleration->ctx,x,y);
+    }
     else err=acceleration->cursor_show(acceleration->ctx,q->colour!=0);
-    (void)present_end(&device,&busy,false);
+    if (claimed) (void)present_end(&device,&busy,false);
 done:
+    if (lease_hw) lsc_hw_count(q,err);
     presenter_unlock();
     display_driver_record();
     return err;
+}
+
+/* fx-animfluid round 4: an off-screen band (inside [first, end)) written by
+ * the CPU through the driver's write-combined alias (accel_ops.offscreen_cpu)
+ * after the engine's queued work completed: xorg-server EXA's exaCopyDirty
+ * falls back to exaMemcpyBox into the linear aperture after
+ * ExaDoPrepareAccess -> exaWaitSync (exa_migration_classic.c, exa.c). `rows`
+ * holds native pixels (swdib_convert ran); only `c` (inside dst) is written.
+ * Presenter held, inside present_begin. 0, or -EOPNOTSUPP when the driver
+ * has no such alias for these rows, -EIO when the engine is not idle. */
+static uint64_t offscreen_cpu_bands, offscreen_cpu_bytes;
+static int offscreen_cpu_write(const struct fb_rect *dst, const struct fb_rect *c, const void *rows, uint32_t stride,
+                               uint32_t first, uint32_t end)
+{
+    const struct accel_ops *a = acceleration;
+    uint32_t of = 0, oe = 0, pitch = 0, bpp = device.bpp / 8u;
+    uint8_t *base = a && a->offscreen_cpu ? a->offscreen_cpu(a->ctx, &of, &oe, &pitch) : 0;
+    if (!base || of != first || oe != end || pitch != device.pitch || !bpp || c->x < 0 || c->y < (int32_t)first ||
+        (uint64_t)(uint32_t)c->y + (uint32_t)c->height > end ||
+        (uint64_t)(uint32_t)c->x + (uint32_t)c->width > device.width) return -EOPNOTSUPP;
+    if (marker_settle()) return -EIO;
+    if (!a->cpu_ready(a->ctx) && (a->sync(a->ctx) || !a->cpu_ready(a->ctx))) return -EIO;
+    size_t bytes = (size_t)(uint32_t)c->width * bpp;
+    for (int32_t y = 0; y < c->height; y++) {
+        const uint8_t *src = (const uint8_t *)rows + (size_t)(c->y - dst->y + y) * stride + (size_t)(c->x - dst->x) * bpp;
+        uint8_t *out = base + (size_t)((uint32_t)(c->y + y) - first) * pitch + (size_t)(uint32_t)c->x * bpp;
+        memcpy(out, src, bytes);
+    }
+    framebuffer_write_drain();   /* the engine may read these rows next (a COPY) */
+    offscreen_cpu_bytes += (uint64_t)bytes * (uint32_t)c->height;
+    /* The first band, then at 1024, 4096, 16384... bands (logarithmic volume). */
+    uint64_t n = ++offscreen_cpu_bands;
+    if (n == 1 || (n >= 1024 && !(n & (n - 1)) && (n & 0x5555555555555555ull)))
+        klog("[display] offscreen-write path=cpu-wc first_row=%u end_row=%u pitch=%u bands=%llu bytes=%llu",
+             first, end, pitch, (unsigned long long)n, (unsigned long long)offscreen_cpu_bytes);
+    return 0;
 }
 
 /* f2-92 CIUKI_ACCEL_WRITE, one band: `rows` holds dst->height rows of
@@ -783,6 +1697,15 @@ int fbdev_accel_write_epoch(uint32_t generation, const struct fb_rect *dst, cons
         c.width = (int32_t)(x1 - c.x); c.height = (int32_t)(y1 - c.y);
     }
     swdib_convert(&device, dst, rows, stride);
+    /* fx-animfluid round 4: off-screen rows by a write-combined CPU copy
+     * where the driver maps them so (a successful engine write's answer: 0);
+     * otherwise the engine's host-data path below. */
+    if (band > 0 && !offscreen_cpu_write(dst, &c, rows, stride, first, end)) {
+        display_driver_count(CIUKI_ENGINE_WRITE, false);
+        (void)present_end(&device,&busy,false);
+        err = 0;
+        goto done;
+    }
     if (acceleration && acceleration->write_rect && (acceleration->capabilities(acceleration->ctx) & 1u) &&
         (!acceleration->verify_write || !acceleration->verify_write(acceleration->ctx))) {
         service_begin();
@@ -874,7 +1797,9 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
         if (e) break; /* refusal is recorded as unsupported, never replayed */
         e=acceleration->sync(acceleration->ctx);
         if (e || !fbdev_cpu_ready()) { e=-EIO; break; }
-        for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,device.mapped+y*device.pitch,ref.pitch)) { e=-EIO; break; }
+        for (unsigned y=0;y<16;y++) if (memcmp(reference+y*ref.pitch,device.mapped+y*device.pitch,ref.pitch)) {
+            video_pixel_mismatch(); break;
+        }
         if (e) break;
         *tested|=1u<<kind;
     }
@@ -885,7 +1810,7 @@ int fbdev_accel_validate(uint64_t deadline, bool (*cancel)(void *), void *ctx, u
 finish:
     service_end(); validate_deadline=0; validate_cancel=0; validate_context=0;
     if (e && e!=-EOPNOTSUPP && adapter && adapter->quarantine) {
-        accel_blocked=true;
+        accel_block();
         adapter->quarantine("native_comparison_failed");
         const struct accel_ops *guard=adapter->fallback ? adapter->fallback() : acceleration;
         if (guard) acceleration=guard;
@@ -895,6 +1820,63 @@ unlock:
     presenter_unlock();
     display_driver_record();
     return e;
+}
+/* fx-kmod K2 (KM11 "Hardware check and Self-test ... keep today's
+ * choices"): the hardware check tests the bound adapter's accelerator. When
+ * that adapter is a module stub, the module is loaded first, inside the
+ * stub's keyed attempt as the marker worker loads it (DM8 status, BEGIN,
+ * load, probe, commit), and the attempt is cleared after probe (a load-only
+ * attempt, KM8); the driver's own check markers follow. Hardware-check task,
+ * no presenter held. 0: `adapter` is a loaded provider (or was no stub);
+ * -EIO: a retained or unavailable attempt (nothing loaded); -EOPNOTSUPP: the
+ * load or the probe was refused (the stub is excluded for this boot). */
+static int diagnostic_stub_load(struct vfs *vfs)
+{
+    const struct display_driver *stub = adapter;
+    if (!stub || !fb_stub(stub)) return 0;
+    const struct pci_func *pci = display_driver_owner();
+    if (!pci || !kmod_bind || !stub->id || !display_attempt_marker) return -EOPNOTSUPP;
+    accel_vfs = vfs;
+    bool retained = false, previous = false;
+    int status = display_attempt_prepare(vfs, stub, pci, false, &retained);
+    if (status || retained) return -EIO;
+    if (display_attempt_marker(vfs, stub->id, pci->vendor, pci->device, 0, false, &previous, 0) || previous)
+        return -EIO;
+    stub_attempt_open = true;
+    evidence_text(stub_attempt_id, sizeof(stub_attempt_id), stub->id);
+    stub_attempt_vendor = pci->vendor; stub_attempt_device = pci->device;
+    struct kmod_device dev = {.kind = KMOD_DEVICE_PCI, .bus = pci->bus, .dev = pci->dev, .fn = pci->fn,
+        .vendor = pci->vendor, .device = pci->device};
+    struct kmod_binding binding = KMOD_BINDING_NONE;
+    const void *ops = 0;
+    struct kmod_error err = {0};
+    int e = kmod_bind((uint32_t)display_driver_stub_provider(stub), &dev, KMOD_CONTEXT_DISPLAY, &binding, &ops, &err);
+    const struct display_driver *real = e ? 0 : ops;
+    if (real && real->probe && !real->probe(pci)) {
+        if (kmod_binding_reject) kmod_binding_reject(binding, "probe");
+        real = 0;
+    }
+    if (!real) {
+        stub_attempt_clear();
+        if (display_driver_stub_exclude) display_driver_stub_exclude(stub);
+        klog("[accel] diagnostic driver=%s reason=module_%s", stub->id,
+             !e ? "probe" : kmod_reason_name ? kmod_reason_name(err.reason) : "refused");
+        return -EOPNOTSUPP;
+    }
+    (void)display_driver_commit(stub, real, (struct display_binding_ref){binding.index, binding.generation});
+    if (kmod_binding_commit) kmod_binding_commit(binding);
+    kmutex_lock(&presenter);
+    adapter = real;
+    presenter_unlock();
+    stub_attempt_clear();
+    return 0;
+}
+int fbdev_accel_stub_load(struct vfs *vfs)
+{
+    if (!(g_boot.flags & CBI_F_HW_CHECK) || !initialized) return -EPERM;
+    if (acceleration || accel_marker_task || accel_queued || accel_initializing || accel_blocked) return -EBUSY;
+    adapter = display_driver_bind(&device);
+    return diagnostic_stub_load(vfs);
 }
 int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(void *), void *ctx, uint32_t *tested)
 {
@@ -911,6 +1893,8 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
     if (!acceleration) {
         if (accel_marker_task || accel_queued || accel_initializing || accel_blocked) return -EBUSY;
         adapter=display_driver_bind(&device);
+        int loaded=diagnostic_stub_load(vfs);   /* fx-kmod K2: a stub's module first */
+        if (loaded) return loaded;
         if (!adapter || !adapter->eligible || !adapter->eligible(&device)) return -EOPNOTSUPP;
         accel_vfs=vfs;
         if (!adapter->attempt_begin || adapter->attempt_begin(vfs)) return -EIO;
@@ -935,7 +1919,7 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
     if (acceleration) {
         int stop=acceleration->stop(acceleration->ctx);
         if (!stop) acceleration=0;
-        else { accel_blocked=true; e=-EIO; }
+        else { accel_block(); e=-EIO; }
     }
     presenter_unlock();
     return e;
@@ -944,15 +1928,106 @@ int fbdev_accel_diagnostic(struct vfs *vfs, uint64_t deadline, bool (*cancel)(vo
 void fbdev_cursor_hide(void)
 {
     kmutex_lock(&presenter);
-    if (acceleration && !changing && !accel_inflight && (acceleration->capabilities(acceleration->ctx)&2u))
-        (void)acceleration->cursor_show(acceleration->ctx,false);
+    if (acceleration && !changing && !accel_inflight) {
+        /* fx-accellost: a lease or grant also takes the cursor a quarantine owes. */
+        if (acceleration->capabilities(acceleration->ctx)&2u) (void)acceleration->cursor_show(acceleration->ctx,false);
+        else if (acceleration->cursor_off) (void)acceleration->cursor_off(acceleration->ctx);
+    }
     presenter_unlock();
+}
+
+int display_monitor_power_native(int mode)
+{
+    int e=-EOPNOTSUPP;
+    kmutex_lock(&presenter);
+    if (acceleration && !changing && !accel_inflight && acceleration->dpms)
+        e=acceleration->dpms(acceleration->ctx,mode);
+    presenter_unlock();
+    return e;
+}
+
+/* fx-selftest2 (fbdev.h). The presenter excludes the desktop's cursor
+ * requests, so the driver's CRTC read-back cannot interleave with them; a
+ * mode change, an engine request between its slices or a batch owner keeps
+ * the read-back out (cursor -EBUSY). */
+int fbdev_selftest(struct fbdev_selftest *out, bool read_cursor)
+{
+    *out = (struct fbdev_selftest){.cursor = -ENODEV};
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    out->initialized = true;
+    out->initializing = accel_initializing; out->queued = accel_queued;
+    out->blocked = accel_blocked; out->quarantine_block = quarantine_block;
+    out->accelerated = acceleration && !accel_initializing;
+    out->capabilities = out->accelerated ? acceleration->capabilities(acceleration->ctx) : 0;
+    uint32_t first = 0, end = out->accelerated ? offscreen_end(&first) : 0;
+    out->offscreen_rows = end > first ? end - first : 0;
+    out->blocks = evidence.blocks; out->quarantine_latches = evidence.quarantine_latches;
+    out->stop_failures = evidence.stop_failures; out->stop_refused = evidence.stop_refused;
+    out->stop_unsafe = evidence.stop_unsafe; out->stop_abandoned = evidence.stop_abandoned;
+    out->stop_retried = evidence.stop_retried;
+    out->last_stop_error = evidence.last_stop_error;
+    out->recover_scheduled = __atomic_load_n(&evidence.recover_scheduled, __ATOMIC_RELAXED);
+    out->recover_refused = __atomic_load_n(&evidence.recover_refused, __ATOMIC_RELAXED);
+    out->last_recover_error = __atomic_load_n(&evidence.last_recover_error, __ATOMIC_RELAXED);
+    evidence_text(out->last_recover_trigger, sizeof(out->last_recover_trigger), evidence.recover_trigger);
+    evidence_text(out->last_recover_why, sizeof(out->last_recover_why), evidence.recover_why);
+    if (adapter && adapter->evidence) {
+        struct display_driver_evidence e = {.cursor = -ENODEV};
+        bool owned = changing || accel_inflight || render3d_preparing || batch_owner || !live();
+        adapter->evidence(&e, read_cursor && !owned);
+        out->driver_evidence = true;
+        out->cursor = read_cursor && owned ? -EBUSY : e.cursor;
+        out->stop_resets = e.stop_resets; out->stop_reset_error = e.stop_reset_error;
+        out->recoveries = e.recoveries;
+    }
+    presenter_unlock();
+    return 0;
 }
 
 /* VBE 3.0 functions 01h/02h: a mode can change its LFB address. Reject RAM
  * aliases and invalid RGB masks before claiming or mapping the result. */
+/* fx-vesaddx: the firmware-video service and the page allocator are absent
+ * from the host fixtures that never reach a windowed adapter. */
+extern int biosvm_video_prepare(void) __attribute__((weak));
+extern int biosvm_video_switch(uint16_t mode, uint8_t info[256]) __attribute__((weak));
+extern int biosvm_video_window_sync(const void *surface, uint32_t bytes, uint32_t *written) __attribute__((weak));
+/* drivers/fbdev_window.c: zeroed kernel RAM for the shadow, with its physical address. */
+extern uint8_t *fbdev_window_alloc(uint32_t bytes, uint32_t *phys, uint32_t *capacity) __attribute__((weak));
+/* fx-vesaddx: RAM shadow of a windowed (banked) frame buffer. Allocated
+ * once for the largest windowed mode of the inventory and kept. */
+static uint32_t window_phys, window_bytes;
+static uint8_t *window_base;
+static struct task *window_task;
+static bool windowed_inventory(uint16_t id)
+{
+    for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++)
+        if (g_boot.display.modes[i].id == id) return !g_boot.display.modes[i].linear;
+    return false;
+}
+/* VBE function 01h for a packed mode without a usable linear frame buffer:
+ * supported, graphics, VGA-compatible window (D6 clear), window A readable
+ * and writable at A000h. Pitch and masks are the windowed fields at every
+ * VBE version. The frame lives in the shadow, not at a device address. */
+static int windowed_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
+{
+    *d = (struct fb_device){.mode_id = id, .handle = -1, .present = true, .windowed = true,
+        .width = m[18] | (uint32_t)m[19] << 8, .height = m[20] | (uint32_t)m[21] << 8,
+        .pitch = m[16] | (uint32_t)m[17] << 8, .bpp = m[25], .phys = window_phys,
+        .red_size = m[31], .red_pos = m[32], .green_size = m[33], .green_pos = m[34],
+        .blue_size = m[35], .blue_pos = m[36], .rsvd_size = m[37], .rsvd_pos = m[38]};
+    d->size = d->pitch * d->height;
+    indexed_layout(d);
+    unsigned granularity = m[4] | (unsigned)m[5] << 8, window = m[6] | (unsigned)m[7] << 8;
+    if ((m[0] & 0x51) != 0x11 || (m[2] & 7) != 7 || (m[8] | (unsigned)m[9] << 8) != 0xA000 ||
+        !granularity || window < granularity || window > 64 || m[24] != 1 || m[27] != (d->bpp==8 ? 4 : 6) ||
+        !layout_valid(d) || d->width < 640 || d->width > 2048 || d->height < 480 || d->height > 2048 ||
+        d->size > g_boot.display.vram_bytes || !window_phys || d->size > window_bytes) return -EINVAL;
+    return 0;
+}
 int fbdev_mode_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
 {
+    if (windowed_inventory(id)) return windowed_decode(id, m, d);
     unsigned p = g_boot.display.vbe_version >= 0x300 ? 50 : 16;
     unsigned f = g_boot.display.vbe_version >= 0x300 ? 54 : 31;
     *d = (struct fb_device){.mode_id = id, .handle = -1, .present = true,
@@ -962,8 +2037,9 @@ int fbdev_mode_decode(uint16_t id, const uint8_t m[256], struct fb_device *d)
         .red_size = m[f], .red_pos = m[f + 1], .green_size = m[f + 2], .green_pos = m[f + 3],
         .blue_size = m[f + 4], .blue_pos = m[f + 5], .rsvd_size = m[f + 6], .rsvd_pos = m[f + 7]};
     d->size = d->pitch * d->height;
-    if ((m[0] & 0x91) != 0x91 || m[24] != 1 || m[27] != 6 || !layout_valid(d) ||
-        d->width < 640 || d->width > 1600 || d->height < 480 || d->height > 1200 ||
+    indexed_layout(d);
+    if ((m[0] & 0x91) != 0x91 || m[24] != 1 || m[27] != (d->bpp==8 ? 4 : 6) || !layout_valid(d) ||
+        d->width < 640 || d->width > 2048 || d->height < 480 || d->height > 2048 ||
         d->phys < 0x100000 || d->size > UINT32_MAX - d->phys ||
         d->size > g_boot.display.vram_bytes) return -EINVAL;
     uint64_t end = (uint64_t)d->phys + d->size;
@@ -981,28 +2057,305 @@ static bool change_idle(int handle, gen_t generation)
     if (drawing) return false;
     framebuffer_write_drain();
     console_framebuffer_revoke();
-    vmm_revoke_mmio(device.mapped, device.size);
+    if (!device.windowed && !kms_view) vmm_revoke_mmio(device.mapped, device.size); /* the shadow is kernel RAM */
     device.mapped = 0;
     device.present = false;
     return true;
 }
 
-int fbdev_change_begin(void)
+static bool change_retired(void)
 {
-    if (batch_owner) { batch_owner->cancel=true; return -EBUSY; }
-    if (!initialized || changing || accel_initializing || accel_inflight || render3d_preparing || !live()) return -EBUSY;
+    const struct resource *old=device.handle>=0 ? registry_get((unsigned)device.handle) : 0;
+    return old && old->generation==device.generation && !device.present && !device.mapped &&
+        !acceleration && (old->state==RS_QUIESCING || old->state==RS_RELEASED);
+}
+
+static bool kms_idle(int handle, gen_t generation)
+{
+    (void)handle; (void)generation;
+    framebuffer_write_drain();
+    return kms_changing;
+}
+int fbdev_kms_begin(void)
+{
+    if (!initialized || changing || kms_changing) return -EBUSY;
+    bool owned = presenter.owner == g_current;
+    if (!owned) kmutex_lock(&presenter);
+    if (changing || kms_changing || (accel_inflight && inflight_owner != g_current)) {
+        if (!owned) presenter_unlock();
+        return -EBUSY;
+    }
+    unsigned idle = 0;
+    bool claimed = __atomic_compare_exchange_n(&drawing, &idle, PRESENT_BUSY, false,
+                                               __ATOMIC_ACQUIRE, __ATOMIC_RELAXED);
+    if (!claimed && !owned) { presenter_unlock(); return -EBUSY; }
+    kms_changing = changing = true;
+    kms_locked = !owned;
+    kms_drawing = claimed;
+    console_framebuffer_revoke();
+    framebuffer_write_drain();
+    return 0;
+}
+int fbdev_kms_publish(const struct fb_device *next)
+{
+    if (!kms_changing || !next || !next->mapped || !layout_valid(next)) return -EINVAL;
+    if (device.present && registry_valid(device.handle,device.generation) &&
+        device.phys == next->phys && device.size == next->size &&
+        device.width == next->width && device.height == next->height &&
+        device.pitch == next->pitch && device.bpp == next->bpp && device.mapped == next->mapped) {
+        device.mode_id = next->mode_id;
+        return 0;
+    }
+    struct fb_device d = *next;
+    const struct resource *old=registry_get((unsigned)device.handle);
+    int e=0;
+    if (!old || old->generation!=device.generation) return -EIO;
+    if (old->state!=RS_RELEASED) {
+        e = registry_quiesce(device.handle, device.generation, kms_idle);
+        if (e) return e;
+        e = registry_release(device.handle, device.generation);
+        if (e) return e;
+    }
+    d.handle = registry_claim(RES_MMIO, d.phys, d.phys + d.size, "fbdev", false);
+    if (d.handle < 0) { device.present = false; return d.handle; }
+    d.generation = registry_get((unsigned)d.handle)->generation;
+    e = registry_activate(d.handle, d.generation);
+    if (e) { device.present = false; return e; }
+    d.present = true;
+    device = d;
+    kms_view = true;
+    return 0;
+}
+int fbdev_kms_withdraw(void)
+{
+    if (!kms_changing) return -EINVAL;
+    if (!device.present) return 0;
+    int e=registry_quiesce(device.handle,device.generation,kms_idle);
+    if (!e) e=registry_release(device.handle,device.generation);
+    if (!e) device.present=false; /* provider retains the pinned mapping */
+    return e;
+}
+void fbdev_kms_end(bool drawable, bool firmware)
+{
+    if (!kms_changing) return;
+    kms_blocked = !drawable;
+    kms_firmware = firmware;
+    if (drawable && device.present) console_framebuffer_changed(&device);
+    framebuffer_write_drain();
+    if (kms_drawing) __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE);
+    kms_changing = changing = false;
+    if (kms_locked) presenter_unlock();
+    kms_locked = kms_drawing = false;
+}
+static void flip_forget(void);
+static int change_admit(bool recovery, bool reset);
+/* fx-q3stab (trial d44cde08): the lease revoke that returns the screen (End
+ * Task's "not responding" dialog, the holder's exit, Ctrl+Alt+Del) met the
+ * rendering game's entered 3D job (accel_inflight) and was refused at once
+ * with -EBUSY, then retried with backoff until it found a gap between two
+ * jobs (three attempts there; a GPU-bound game can keep the gap closed).
+ * Windows 98 takes exclusive mode back from the program, whose next call
+ * reports DDERR_SURFACELOST. A mode change now stops new 3D jobs and waits
+ * for the one in flight, which ends within its own bounds (slices, the
+ * engine's hang reset), at most FBDEV_INFLIGHT_BOUND_MS; then the usual
+ * admission runs. A change asked by the claim's own task (from inside its
+ * yield: grants_display_yield) is refused at once, as before.
+ *
+ * fx-revokebusy (trial upd12t boot 81, Quake III closed by Alt+F4; the same
+ * pair in boot 73): the display worker's reap closed the game's DRM client
+ * (drm.c drm_reap, the lease no longer live) while the revoke ran here. The
+ * wait above drained the close's idle proof (mode_inflight_wait waited_ms=15)
+ * and the close went on to its AGP and shadow attempt END writes (disk) with
+ * the DRM lifetime exclusion held; the accelerator stop's render3d_close was
+ * refused EBUSY ("[3d] stop_failed reason=consumer-close error=-16 ... busy=0",
+ * "[display] revoke_failed step=accel-stop ... continuation=refused") and the
+ * desktop came back only through user32's retries, 486 ms after the close.
+ * Linux v6.1 runs a DRM file's release and the device's lastclose, which
+ * restores the console mode (drm_client_dev_restore), under one sleeping
+ * drm_global_mutex that drm_open also takes (drm_file.c); X.Org's
+ * SAVAGELeaveVT takes the DRI lock (DRILock) before it restores the console,
+ * so it waits for the client holding it. Here, after the 3D job wait, a mode
+ * change with an accelerator to stop waits for the DRM client transactions
+ * in flight (an OPEN, a CLOSE, the reap's close, the desktop yield; drm.c
+ * drm_transactions), at most FBDEV_CLOSE_BOUND_MS, in 1 ms sleeps, with no
+ * display lock held: a closer's idle proof and heap return take the
+ * presenter (fbdev_render3d_resume, fbdev_render3d_prepare), so a wait under
+ * it would only stall both. New 3D jobs and preparation pins stay refused
+ * (render3d_draining); a closer's heap return is then deferred to the stop
+ * (savage3d_owner.c return_heap), exactly as when the stop closes the client.
+ * change_pending is published before the transactions are read and drm_reap
+ * reads it after its close is counted (both sequentially consistent): either
+ * this wait sees the reap's close, or the reap leaves its client to the
+ * stop's close. A transaction still in flight at the bound is a fault: the
+ * admission and the stop run as before (EBUSY, revoke_failed ...
+ * continuation=refused; a closer still inside the driver is never released
+ * under it), and the retries of the change do not wait again for that same
+ * transaction (result=stuck). Thread context, interrupts enabled. */
+static uint32_t close_inflight(uint32_t *serial)
+{
+    *serial=0;
+    return drm_transactions ? drm_transactions(serial) : 0;
+}
+static void close_wait(void)
+{
+    uint32_t serial, live=close_inflight(&serial);
+    if (!live) { __atomic_store_n(&close_stuck,false,__ATOMIC_RELAXED); return; }
+    if (__atomic_load_n(&close_stuck,__ATOMIC_RELAXED) &&
+        serial==__atomic_load_n(&close_stuck_serial,__ATOMIC_RELAXED)) {
+        klog("[display] mode_close_wait waited_ms=0 sleeps=0 bound_ms=%u transactions=%u serial=%u result=stuck",
+            FBDEV_CLOSE_BOUND_MS,live,serial);
+        return;
+    }
+    uint64_t started=g_ticks; unsigned sleeps=0;
+    while (live && sleeps<FBDEV_CLOSE_BOUND_MS && g_ticks-started<FBDEV_CLOSE_BOUND_MS) {
+        sleeps++; task_sleep_ms(1); live=close_inflight(&serial);
+    }
+    __atomic_store_n(&close_stuck_serial,serial,__ATOMIC_RELAXED);
+    __atomic_store_n(&close_stuck,live!=0,__ATOMIC_RELAXED);
+    klog("[display] mode_close_wait waited_ms=%llu sleeps=%u bound_ms=%u transactions=%u serial=%u result=%s",
+        (unsigned long long)(g_ticks-started),sleeps,FBDEV_CLOSE_BOUND_MS,live,serial,live ? "timeout" : "finished");
+}
+bool fbdev_change_pending(void)
+{
+    return __atomic_load_n(&change_pending,__ATOMIC_SEQ_CST)!=0;
+}
+static int change_begin(bool recovery, bool reset)
+{
+    bool eligible=initialized && !changing && !render3d_mode_waiting && !__atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE);
+    bool drained=false;
+    if (eligible && __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current) {
+        uint64_t started=g_ticks; unsigned sleeps=0;
+        __atomic_store_n(&render3d_draining,true,__ATOMIC_SEQ_CST); drained=true;
+        while (__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && sleeps<FBDEV_INFLIGHT_BOUND_MS &&
+               g_ticks-started<FBDEV_INFLIGHT_BOUND_MS) { sleeps++; task_sleep_ms(1); }
+        klog("[display] mode_inflight_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
+            (unsigned long long)(g_ticks-started),sleeps,FBDEV_INFLIGHT_BOUND_MS,
+            __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) ? "timeout" : "drained");
+    }
+    /* fx-revokebusy: from here to the return the reap leaves its client to
+     * this change's stop. Not during the job wait above: a dead client's
+     * parked claim (accel_inflight) is released only by its close. */
+    __atomic_add_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    uint32_t serial;
+    /* A job still in flight (the wait above timed out, or the caller's own
+     * claim) refuses the admission at once: nothing to wait for. */
+    if (eligible && acceleration && !reset && !__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) &&
+        close_inflight(&serial)) {
+        if (!drained) { __atomic_store_n(&render3d_draining,true,__ATOMIC_SEQ_CST); drained=true; }
+        close_wait();
+    }
+    int e=change_admit(recovery,reset);
+    __atomic_sub_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    /* Admitted: `changing` refuses new jobs from here to change_end. */
+    if (drained) __atomic_store_n(&render3d_draining,false,__ATOMIC_SEQ_CST);
+    return e;
+}
+static int change_admit(bool recovery, bool reset)
+{
+    bool retired=recovery && change_retired();
+    /* A probe callback cannot wait for the initialization it is running.
+     * External callers wait below with neither the presenter nor its pin. */
+    if (accel_initializing && ((accel_marker_task && g_current==accel_marker_task) ||
+        (drawing & PRESENT_BUSY) || (presenter.owner && presenter.owner==g_current))) return -EBUSY;
+    if (batch_owner) {
+        batch_owner->cancel=true;
+        klog("[display] mode_refused step=admission reason=batch generation=%u",device.generation);
+        return -EBUSY;
+    }
+    if (!initialized || changing || render3d_mode_waiting || accel_inflight || (!live() && !retired)) {
+        klog("[display] mode_refused step=admission initialized=%u changing=%u mode_waiting=%u accel_init=%u accel_inflight=%u live=%u generation=%u",
+            initialized,changing,render3d_mode_waiting,accel_initializing,accel_inflight,live(),device.generation);
+        return -EBUSY;
+    }
     if (!console_framebuffer_revoke || !console_framebuffer_changed) return -ENODEV;
+    flip_forget(); /* fx-hlplay round 4: the new mode starts at row 0 */
+    /* A boot probe is temporary ownership, not a refusal of fullscreen.
+     * Reserve the next mode change while leaving the current pin usable:
+     * its owner must still enter the engine to restore/return its cache.
+     * Never sleep with the presenter held or revoke an unproven writer. */
+    if (render3d_preparing || accel_initializing) {
+        const unsigned bound_ms=5000;
+        uint64_t started=g_ticks;
+        unsigned sleeps=0;
+        render3d_mode_waiting=true;
+        if (render3d_cancel_prepare) render3d_cancel_prepare();
+        while ((render3d_preparing || accel_initializing) && sleeps<bound_ms && g_ticks-started<bound_ms) {
+            sleeps++;
+            task_sleep_ms(1);
+        }
+        bool pending=render3d_preparing || accel_initializing;
+        klog("[display] mode_prepare_wait waited_ms=%llu sleeps=%u bound_ms=%u result=%s",
+            g_ticks-started,sleeps,bound_ms,pending ? "timeout" : "finished");
+        if (pending) { render3d_mode_waiting=false; return -ETIMEDOUT; }
+        retired=recovery && change_retired();
+        if (!initialized || changing || accel_initializing || accel_inflight || (!live() && !retired)) {
+            render3d_mode_waiting=false; return -EBUSY;
+        }
+    }
     changing = true; /* stop submissions before waiting for the last presenter */
+    render3d_mode_waiting=false;
     kmutex_lock(&presenter);
-    if (accel_initializing || accel_inflight || render3d_preparing) {
+    if (accel_initializing || accel_inflight || render3d_preparing || (reset && drawing)) {
         changing = false; presenter_unlock(); return -EBUSY;
     }
-    if (acceleration && acceleration->stop(acceleration->ctx)) {
-        changing = false; presenter_unlock(); return -EIO;
+    if (reset) {
+        int e=adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
+        if (e) {
+            if (adapter && adapter->fallback) {
+                const struct accel_ops *guard=adapter->fallback();
+                if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
+            }
+            changing=false; presenter_unlock(); return e;
+        }
+        acceleration=0;
+        accel_blocked=quarantine_block=false;
+        accel_recovered_2d=adapter;
+    }
+    if (acceleration) {
+        /* fx-kmod KM10.4 step 3/4: the stop is module code that may settle, so
+         * a hand-back's unbind record and checkpoint (disk I/O) come just
+         * before it, outside the presenter. `changing` already refuses every
+         * new job and every mode change meanwhile. */
+        if (unbind_commit_armed && kmod_unbind_commit_point) {
+            kmutex_unlock(&presenter);
+            kmod_unbind_commit_point(unbind_binding);
+            kmutex_lock(&presenter);
+        }
+        int e=acceleration->stop(acceleration->ctx);
+        /* fx-accellost (T23 74f361b1: one refused stop failed every later
+         * mode set for three hours). A busy owner (EBUSY/EAGAIN/EINTR) still
+         * refuses this change, and so does a writer the driver could not
+         * prove idle even after its bounded reset (the rejecting guard: no
+         * CPU or firmware pixels beside it). A CPU-safe accelerator whose
+         * stop failed otherwise is abandoned for the boot, recorded, and the
+         * mode set proceeds; the driver keeps its leases quarantined. */
+        bool transient=e==-EBUSY || e==-EAGAIN || e==-EINTR;
+        bool unsafe=e && !transient && !acceleration->cpu_ready(acceleration->ctx);
+        if (e) klog("[display] revoke_failed step=accel-stop driver=%s error=%d continuation=%s",
+            adapter ? adapter->id : "unbound",e,transient ? "refused" : unsafe ? "refused-unsafe" : "abandon");
+        if (e) {
+            evidence.stop_failures++; evidence.last_stop_error=e;
+            if (transient) evidence.stop_refused++;
+            else if (unsafe) evidence.stop_unsafe++;
+            else evidence.stop_abandoned++;
+        }
+        if (transient || unsafe) { changing = false; presenter_unlock(); return e; }
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 4): this
+         * attempt settled the stop (clean, or abandoned and counted on its
+         * own): the transient refusals before it were retried, not final
+         * failures (the reap-first order of a game's close refuses the
+         * revoke's first stop with EBUSY and its retry stops cleanly). */
+        evidence.stop_retried = evidence.stop_refused;
+        if (e) {
+            /* The driver hides its cursor and gives up the leases it can
+             * (the firmware path claims the VGA ports next). */
+            if (adapter && adapter->quarantine) adapter->quarantine("stop_failed");
+            accel_block();
+        }
     }
     acceleration=0; /* successful stop may have revoked register mappings */
     batch_cursor_shape=false;
-    if (!change_window) {
+    if (!change_window && !device.windowed) { /* a windowed frame needs no device window */
         uint32_t capacity = device.size;
         for (unsigned i = 0; i < g_boot.display.mode_count; i++) {
             uint32_t size = (uint32_t)g_boot.display.modes[i].pitch * g_boot.display.modes[i].height;
@@ -1012,15 +2365,43 @@ int fbdev_change_begin(void)
         change_window = vmm_reserve_mmio(change_capacity);
         if (!change_window) { changing = false; presenter_unlock(); return -ENOMEM; }
     }
-    int e = registry_quiesce(device.handle, device.generation, change_idle);
+    /* A yielding stop/allocation may have changed a registry record. */
+    retired=recovery && change_retired();
+    int e = retired ? 0 : registry_quiesce(device.handle, device.generation, change_idle);
+    if (e) klog("[display] revoke_failed step=framebuffer-quiesce error=%d handle=%d generation=%u drawing=%u",
+        e,device.handle,device.generation,drawing);
     presenter_unlock();
     if (e) { changing = false; device.present = false; }
     return e;
 }
 
+int fbdev_change_begin(void) { return change_begin(false,false); }
+int fbdev_change_recover_begin(void) { return change_begin(true,false); }
+const char *fbdev_display_reset_access(void)
+{ return adapter && adapter->display_reset ? adapter->reset_access : 0; }
+int fbdev_change_reset_begin(void)
+{
+    if (!changing) return change_begin(true,true);
+    /* The admitted recovery already stopped its accelerator and revoked
+     * scanout. It still owns the change while the broker gates video entry. */
+    kmutex_lock(&presenter);
+    int e=acceleration || accel_initializing || accel_inflight || render3d_preparing || batch_owner || drawing ? -EBUSY :
+        adapter && adapter->display_reset ? adapter->display_reset(&device) : -EOPNOTSUPP;
+    if (!e) { accel_blocked=quarantine_block=false; accel_recovered_2d=adapter; }
+    else if (adapter && adapter->fallback) {
+        /* A failed reset may have destroyed an earlier idle proof. Keep
+         * the driver's unsafe guard, including across change_end. */
+        const struct accel_ops *guard=adapter->fallback();
+        if (guard && !guard->cpu_ready(guard->ctx)) acceleration=guard;
+    }
+    presenter_unlock(); return e;
+}
+
 int fbdev_change_commit(const struct fb_device *next)
 {
-    if (!changing || !layout_valid(next) || (uint64_t)next->size + (next->phys & 0xfff) > change_capacity) return -EINVAL;
+    if (!changing || !layout_valid(next)) return -EINVAL;
+    if (next->windowed ? next->phys != window_phys || !window_phys || next->size > window_bytes :
+        (uint64_t)next->size + (next->phys & 0xfff) > change_capacity) return -EINVAL;
     struct fb_device d = *next;
     const struct resource *old = registry_get((unsigned)device.handle);
     if (old && old->state == RS_QUIESCING) {
@@ -1030,14 +2411,273 @@ int fbdev_change_commit(const struct fb_device *next)
     d.handle = registry_claim(RES_MMIO, d.phys, d.phys + d.size, "fbdev", false);
     if (d.handle < 0) return d.handle;
     d.generation = registry_get((unsigned)d.handle)->generation;
-    d.mapped = vmm_replace_framebuffer(change_window, change_capacity, d.phys, d.size);
+    /* A windowed frame is the RAM shadow through the kernel's direct map:
+     * no device window, no MTRR, no cache alias. */
+    d.mapped = d.windowed ? window_base : vmm_replace_framebuffer(change_window, change_capacity, d.phys, d.size);
     if (!d.mapped || registry_activate(d.handle, d.generation)) {
         registry_quarantine(d.handle, d.generation);
         return -EIO;
     }
     d.present = true;
     device = d;
+    kms_view=kms_blocked=kms_firmware=false;
     console_framebuffer_changed(&device);
+    return 0;
+}
+
+/* fx-accellost: Windows 98 re-initialises the display engine at every mode
+ * set; the DIB engine stays only for a driver that cannot start. The bound
+ * driver decides whether its quarantine allows that (a 3D fault on a proven
+ * idle 2D engine, bounded); every other block is kept. Presenter held. */
+static int recover_check(const char *trigger, const char **why)
+{
+    *why = 0;
+    if (!adapter || !adapter->recoverable || !adapter->recover) return -ENODEV;
+    if (!adapter->recoverable(trigger, why)) return *why ? -EPERM : -ENODEV;
+    if (accel_blocked && !quarantine_block) { *why = "blocked"; return -EPERM; }
+    if (!accel_vfs) { *why = "no_volume"; return -EPERM; }
+    return 0;
+}
+static void recover_record(const char *trigger, const char *why, int e)
+{
+    if (!why) return;
+    klog("[accel] recover trigger=%s driver=%s result=%s reason=%s error=%d",
+        trigger, adapter ? adapter->id : "unbound", e ? "refused" : "scheduled", why, e);
+    /* Recorded outside the presenter: single-word stores, counters atomic. */
+    __atomic_add_fetch(e ? &evidence.recover_refused : &evidence.recover_scheduled, 1, __ATOMIC_RELAXED);
+    evidence_text(evidence.recover_trigger, sizeof(evidence.recover_trigger), trigger);
+    evidence_text(evidence.recover_why, sizeof(evidence.recover_why), why);
+    __atomic_store_n(&evidence.last_recover_error, e, __ATOMIC_RELAXED);
+}
+/* Outside any display lock: a quarantined, idle-proven accelerator is
+ * stopped and the production marker/start/self-test runs again. EBUSY:
+ * a mode change, activation, 3D pin or batch owns the display; retry. */
+int fbdev_accel_recover(const char *trigger)
+{
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    const char *why = 0;
+    int e = !live() || accel_initializing || accel_inflight || render3d_preparing || batch_owner || accel_queued ? -EBUSY :
+        !acceleration ? -ENODEV : acceleration->capabilities(acceleration->ctx) ? -EALREADY : recover_check(trigger, &why);
+    if (!e) {
+        /* The driver's stop resolves an owed cursor hide and proves idle. As
+         * in fbdev_change_begin, nothing may enter render3d or submit while
+         * it runs (a 3D consumer close must not wait for this presenter). */
+        changing = true;
+        e = acceleration->stop(acceleration->ctx);
+        changing = false;
+        if (e) why = "stop_refused";
+        else {
+            acceleration = 0; batch_cursor_shape = false;
+            e = adapter->recover(&why);
+            if (e && adapter->fallback) acceleration = adapter->fallback();
+            if (!e) {
+                accel_blocked = quarantine_block = false;
+                accel_recovered_2d = adapter;
+            }
+        }
+    }
+    presenter_unlock();
+    recover_record(trigger, why, e);
+    if (!e) fbdev_accel_schedule(accel_vfs);
+    return e;
+}
+
+/* fx-sessionr3 B: inside a change, withdraw the frame this transaction
+ * committed (an orphaned lease's return could not prove its picture): it is
+ * unmapped and unpublished and its record quiesces, exactly as change_begin
+ * leaves the previous frame, so the firmware text step may follow. */
+int fbdev_change_withdraw(void)
+{
+    if (!changing) return -EINVAL;
+    if (!device.present) return 0;
+    kmutex_lock(&presenter);
+    int e = registry_quiesce(device.handle, device.generation, change_idle);
+    presenter_unlock();
+    if (e) klog("[display] revoke_failed step=framebuffer-withdraw error=%d handle=%d generation=%u",
+                e, device.handle, device.generation);
+    return e;
+}
+
+/* fx-q3vbe: biosvm_video_switch preserves display memory (VBE D15); the
+ * committed mode starts black, written by the CPU inside the transaction. */
+void fbdev_change_clear(void)
+{
+    if (!changing || !device.present || !device.mapped || !geometry_valid(&device)) return;
+    uint32_t row = device.width * ((device.bpp + 7u) / 8u);
+    for (uint32_t y = 0; y < device.height; y++) memset(device.mapped + y * device.pitch, 0, row);
+    framebuffer_write_drain();
+}
+
+/* fx-q3vbe (T23 712f000a): the video BIOS must find the chip the way it left
+ * it. fbdev_change_begin ran the bound driver's stop (engine idle, command
+ * interface off, firmware registers restored) or abandoned a quarantined
+ * one; nothing re-arms it before fbdev_change_end. Without a framebuffer no
+ * accelerator can exist. Read by the transaction's own thread. */
+bool fbdev_flip_firmware_ready(void)
+{
+    return initialized && device.present && !device.windowed && !changing && !acceleration && !accel_initializing;
+}
+/* fx-legacydrm round 5 (fbdev.h fbdev_power_begin): inside the power
+ * transaction; power_parked: the accelerator's power(false) succeeded (its
+ * engine idle, its 3D client suspended), so firmware video may run as after
+ * a stop, until its power(true). */
+static bool powering, power_parked;
+bool fbdev_firmware_ready(void)
+{
+    /* A windowed desktop has no accelerator and no device mapping: its
+     * presentation through the bank window is firmware video at any time. */
+    return kms_firmware || !initialized || ((changing || device.windowed) && !acceleration && !accel_initializing) ||
+        (changing && powering && power_parked);
+}
+int fbdev_power_begin(void)
+{
+    if (!initialized || !live() || device.windowed) return -ENODEV;
+    const struct accel_ops *a=__atomic_load_n(&acceleration,__ATOMIC_ACQUIRE);
+    if (!a || !a->power) return -EOPNOTSUPP;
+    /* P1: a parked 3D claim is released by its next request or the display
+     * worker's poll (the families' section_leave/poll read
+     * fbdev_change_pending), as for a mode change; then the job in flight
+     * is waited for, bounded as change_begin waits. */
+    __atomic_add_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    uint64_t started=g_ticks; unsigned sleeps=0;
+    while (__atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && inflight_owner!=g_current &&
+           sleeps<FBDEV_INFLIGHT_BOUND_MS && g_ticks-started<FBDEV_INFLIGHT_BOUND_MS) { sleeps++; task_sleep_ms(1); }
+    kmutex_lock(&presenter);
+    int e=changing || render3d_mode_waiting || accel_initializing || accel_inflight || render3d_preparing || batch_owner ||
+        drawing || acceleration!=a || !live() ? -EBUSY : 0;
+    if (!e) { changing=true; powering=true; power_parked=false; }
+    presenter_unlock();
+    __atomic_sub_fetch(&change_pending,1,__ATOMIC_SEQ_CST);
+    klog("[display] power_begin result=%d waited_ms=%llu driver=%s",e,(unsigned long long)(g_ticks-started),
+        adapter ? adapter->id : "unbound");
+    return e;
+}
+int fbdev_power_accel(bool resume)
+{
+    kmutex_lock(&presenter);
+    const struct accel_ops *a=acceleration;
+    int e=!powering || !a || !a->power ? -ENODEV : 0;
+    if (!e) {
+        if (resume) power_parked=false;
+        e=a->power(a->ctx,resume);
+        if (!e && !resume) power_parked=true;
+        if (resume) batch_cursor_shape=false;   /* the engine hid its cursor; the desktop sets it again */
+    }
+    if (e && resume && a && powering) {
+        /* The 2D state is unproven after the cycle: the CPU path, as a
+         * failed stop's abandonment (the next mode change may recover it). */
+        if (adapter && adapter->quarantine) adapter->quarantine("power_resume_failed");
+        accel_block(); acceleration=0;
+    }
+    presenter_unlock();
+    klog("[display] power_accel phase=%s result=%d",resume ? "resume" : "suspend",e);
+    return e;
+}
+void fbdev_power_end(void)
+{
+    kmutex_lock(&presenter);
+    if (powering) { changing=false; powering=false; power_parked=false; }
+    presenter_unlock();
+}
+
+/* ---- fx-vesaddx: windowed (banked) frame buffer ----
+ * Every writer (presenter, console, DOS windows) draws into the RAM shadow
+ * exactly as into a linear frame buffer. This task presents it: about 30
+ * times a second the VESA driver compares the shadow with what the adapter
+ * shows and writes the difference through the bank window. Nothing here
+ * runs for a linear frame buffer. */
+#define WINDOW_PERIOD_MS 33u
+static uint64_t window_rounds, window_written, window_total_us, window_max_us, window_log_tick;
+/* One round. The shadow is never freed and the driver checks the frame size
+ * under the firmware lock: a mode change in between costs one refused round,
+ * never a write outside the frame. */
+static int window_round(void)
+{
+    const uint8_t *surface = device.windowed && device.present && !changing ? window_base : 0;
+    uint32_t bytes = device.size;
+    if (!surface || !biosvm_video_window_sync) return -ENODEV;
+    uint64_t start = g_tsc_per_ms ? framebuffer_cycles() : 0;
+    uint32_t written=0;
+    int e=biosvm_video_window_sync(surface,bytes,&written);
+    uint64_t cycles = g_tsc_per_ms ? framebuffer_cycles()-start : 0;
+    uint64_t us = g_tsc_per_ms ? cycles/g_tsc_per_ms*1000 + (cycles%g_tsc_per_ms)*1000/g_tsc_per_ms : 0;
+    window_rounds++;window_written+=written;window_total_us+=us;
+    if (us>window_max_us) window_max_us=us;
+    if (g_ticks-window_log_tick>=1000) {
+        window_log_tick=g_ticks;
+        klog("[display] window_sync rounds=%llu written=%llu total_us=%llu last_us=%llu max_us=%llu tsc_per_ms=%llu result=%d",
+             window_rounds,window_written,window_total_us,us,window_max_us,g_tsc_per_ms,e);
+    }
+    return e;
+}
+static void window_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        task_sleep_ms(WINDOW_PERIOD_MS);
+        (void)window_round();
+    }
+}
+int fbdev_windowed_start(void)
+{
+    if (!initialized || device.present || changing || (g_boot.flags & CBI_F_SAFE_MODE)) return 0;
+    /* Largest frame up to 800x600; 16 bits before 8, then deeper ones. */
+    static const uint8_t depth[] = {16, 8, 32, 24};
+    const struct ciuki_boot_display_mode *best = 0;
+    unsigned best_rank = 0;
+    uint32_t largest = 0;
+    for (unsigned i = 0; i < g_boot.display.mode_count && i < CBI_DISPLAY_MAX; i++) {
+        const struct ciuki_boot_display_mode *m = &g_boot.display.modes[i];
+        if (m->linear || m->width < 640 || m->height < 480) continue;
+        uint32_t size = (uint32_t)m->pitch * m->height;
+        if (size > largest) largest = size;
+        unsigned preference = 0;
+        for (unsigned d = 0; d < ARRAY_SIZE(depth); d++) if (m->bpp == depth[d]) preference = ARRAY_SIZE(depth) - d;
+        if (!preference) continue;
+        uint32_t area = (uint32_t)m->width * m->height;
+        /* Up to 800x600 the largest frame wins; beyond it the smallest. */
+        unsigned rank = m->width <= 800 && m->height <= 600 ? 0x40000000u + area * 8u + preference
+                                                             : 0x20000000u - area * 8u + preference;
+        if (rank > best_rank) { best_rank = rank; best = m; }
+    }
+    if (!best) return 0;
+    if (!biosvm_video_prepare || !biosvm_video_switch || !fbdev_window_alloc) return -ENODEV;
+    if (!window_base) {
+        window_base = fbdev_window_alloc(largest, &window_phys, &window_bytes);
+        if (!window_base) return -ENOMEM;
+    }
+    if (!console_framebuffer_changed) return -ENODEV;
+    int e = biosvm_video_prepare();
+    if (e) return e;
+    /* Presentation is required for a usable banked desktop. Allocate its
+     * worker before changing hardware; an allocation refusal leaves text
+     * mode intact. It sleeps without doing work until a frame is present,
+     * and a refused mode set can reuse it on a later start attempt. */
+    if (!window_task) {
+        window_task = task_create_kernel("display-window", window_main, 0, P_NORMAL);
+        if (!window_task) return -ENOMEM;
+        task_start(window_task);
+    }
+    kmutex_lock(&presenter);
+    changing = true; /* admits firmware video; nothing draws without a frame buffer */
+    presenter_unlock();
+    static uint8_t info[256];
+    struct fb_device next;
+    e = biosvm_video_switch(best->id, info);
+    if (!e) e = fbdev_mode_decode(best->id, info, &next);
+    if (!e && (next.width != best->width || next.height != best->height || next.bpp != best->bpp ||
+        next.pitch != best->pitch)) e = -EINVAL;
+    if (!e) e = fbdev_change_commit(&next);
+    kmutex_lock(&presenter);
+    changing = false;
+    presenter_unlock();
+    klog("[display] windowed_start mode=%u %ux%ux%u pitch=%u shadow=%u result=%d",
+        best->id, best->width, best->height, best->bpp, best->pitch, window_bytes, e);
+    if (e) return e;
+    /* The rest of the system sees a graphical boot in this mode. */
+    g_boot.vbe_mode = best->id; g_boot.fb_width = best->width; g_boot.fb_height = best->height;
+    g_boot.fb_bpp = (uint8_t)best->bpp; g_boot.fb_pitch = best->pitch;
     return 0;
 }
 
@@ -1045,26 +2685,134 @@ void fbdev_change_end(void)
 {
     kmutex_lock(&presenter);
     changing = false;
+    /* KM10.6 step 9: a module's hand-back leaves 2D blocked (module_unloaded)
+     * until a new binding; nothing of the old driver is asked or restarted. */
+    if (unbind_blocked) {
+        accel_blocked = true; quarantine_block = false;
+        presenter_unlock();
+        return;
+    }
+    const char *why = 0;
+    int e = acceleration || !live() ? -ENODEV : recover_check("mode_change", &why);
+    if (!e && !(e = adapter->recover(&why))) {
+        accel_blocked = quarantine_block = false;
+        accel_recovered_2d = adapter;
+    }
     presenter_unlock();
+    recover_record("mode_change", why, e);
     if (accel_vfs) fbdev_accel_schedule(accel_vfs);
 }
 
 /* F7 private worker exclusion. Persistence/preparation is outside the lock;
  * its pin prevents mode revocation across those yielding operations. */
-int fbdev_render3d_prepare(uint32_t generation)
+int fbdev_render3d_prepare_cancel(uint32_t generation,void (*cancel)(void))
 {
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     int e=-EBUSY;
-    if (!changing && !accel_initializing && !render3d_preparing &&
+    if (!changing && !render3d_mode_waiting && !render3d_draining && !render3d_shutdown && !accel_initializing && !render3d_preparing &&
         acceleration && device.generation==generation) {
+        render3d_cancel_prepare=cancel;
         render3d_preparing=true; e=0;
     }
     presenter_unlock(); return e;
 }
+int fbdev_render3d_prepare(uint32_t generation)
+{
+    return fbdev_render3d_prepare_cancel(generation,0);
+}
+/* fx-q3lease3: the 2D activation of this mode generation ended without an
+ * accelerator (a retained attempt, a failed start, a quarantine latch) and
+ * none is queued or initializing. fbdev_render3d_prepare answers -EBUSY for
+ * such a mode until a later mode change or recovery re-arms 2D, so a 3D
+ * owner's bounded mode wait can stop at once instead of spending its whole
+ * bound on every query and open (trial log: mode_ready -110 every 2 s).
+ * fx-hlpanic: takes the presenter kmutex, so it may sleep: thread context
+ * with interrupts enabled (the owners' admission_pending, render3d.h). */
+bool fbdev_render3d_mode_refused(uint32_t generation)
+{
+    if (!initialized) return false;
+    kmutex_lock(&presenter);
+    bool refused=live() && device.generation==generation && !acceleration && accel_blocked &&
+        !accel_initializing && !__atomic_load_n(&accel_queued,__ATOMIC_RELAXED);
+    presenter_unlock();
+    return refused;
+}
+bool fbdev_render3d_interrupted(void)
+{
+    return render3d_mode_waiting || render3d_shutdown || __atomic_load_n(&render3d_draining,__ATOMIC_ACQUIRE);
+}
+/* fx-t34-reboot (core/power.c settle_display_attempts): on, no new 3D
+ * preparation pin is granted and the pin in progress is cancelled (the
+ * owner's cancellation clears its attempt marker, render3d_probe_worker.h,
+ * savage3d_owner.c); off (a refused shutdown) reopens them. */
+void fbdev_attempts_shutdown(bool on)
+{
+    /* No presenter lock: the shutdown must not wait for a stuck drawer. A
+     * single-word latch, read under the presenter by the pin's grant; the
+     * cancellation is read once, as fbdev_change_begin does. */
+    if (!initialized) return;
+    __atomic_store_n(&render3d_shutdown,on,__ATOMIC_SEQ_CST);
+    void (*cancel)(void)=render3d_cancel_prepare;
+    if (on && __atomic_load_n(&render3d_preparing,__ATOMIC_SEQ_CST) && cancel) cancel();
+}
+/* fx-q3cpu round 8: the power settle's call to the bound driver
+ * (display_driver.attempt_settle), after the attempts in progress ended
+ * (shutdown) or when a refused shutdown reopened them. Power task, no
+ * presenter; a busy attempt store is retried within bound_ms. */
+void fbdev_attempts_settle(bool shutdown, uint32_t bound_ms)
+{
+    const struct display_driver *d=adapter;
+    if (!initialized || !d || !d->attempt_settle || !accel_vfs) return;
+    struct display_binding_ref token;
+    if (!fb_enter(&token)) return;   /* KM10.3: no presenter here */
+    uint64_t started=g_ticks;
+    while (d->attempt_settle(accel_vfs,shutdown)==-EBUSY && g_ticks-started<bound_ms) task_sleep_ms(10);
+    fb_leave(&token);
+}
+/* A 2D activation (marker BEGIN to CLEAR: accel_queued) or a 3D
+ * qualification pin is in progress. Single-word reads, no lock. */
+bool fbdev_attempts_busy(void)
+{
+    return initialized && (__atomic_load_n(&accel_queued,__ATOMIC_RELAXED) ||
+        __atomic_load_n(&accel_initializing,__ATOMIC_RELAXED) || __atomic_load_n(&render3d_preparing,__ATOMIC_RELAXED));
+}
+/* fx-t34-reboot: the terminal display stop of a restart (core/power_quiesce.c),
+ * after the storage stop. As fbdev_change_begin, the bound driver's stop
+ * leaves the engine idle, its command interface off and the firmware
+ * registers restored; nothing re-arms it (changing stays set: no submission
+ * and no mode change until the reset). Bounded: the 3D pin wait and the
+ * presenter lock share one deadline; the driver stops are bounded
+ * themselves (fx-accellost). Never refuses the restart: the result is
+ * recorded by the caller and the hard reset follows. */
+#pragma weak kmutex_lock_until
+int fbdev_power_stop(uint32_t bound_ms)
+{
+    if (!initialized) return 0;
+    uint64_t started=g_ticks;
+    render3d_shutdown=true;
+    if (render3d_preparing && render3d_cancel_prepare) render3d_cancel_prepare();
+    while (render3d_preparing && g_ticks-started<bound_ms) task_sleep_ms(1);
+    uint64_t spent=g_ticks-started;
+    uint32_t left=spent<bound_ms ? (uint32_t)(bound_ms-spent) : 0;
+    if (kmutex_lock_until) { if (!kmutex_lock_until(&presenter,deadline_after_ms(left))) return -ETIMEDOUT; }
+    else kmutex_lock(&presenter);
+    changing=true;
+    int e=0;
+    if (render3d_preparing || accel_initializing || accel_inflight || batch_owner) e=-EBUSY;
+    else if (acceleration) {
+        e=acceleration->stop(acceleration->ctx);
+        if (!e) acceleration=0;
+    }
+    presenter_unlock();
+    return e;
+}
 void fbdev_render3d_prepared(void)
 {
-    kmutex_lock(&presenter); render3d_preparing=false; presenter_unlock();
+    kmutex_lock(&presenter);
+    render3d_cancel_prepare=0;
+    render3d_preparing=false;
+    presenter_unlock();
 }
 int fbdev_render3d_enter(uint32_t);
 void fbdev_render3d_leave(void);
@@ -1081,29 +2829,67 @@ int fbdev_render3d_cache(uint32_t generation,int (*transfer)(void *,bool),void *
     fbdev_render3d_leave();
     return e;
 }
+static uint32_t render3d_pin_generation;
+static const struct accel_ops *render3d_pin_acceleration;
 int fbdev_render3d_enter(uint32_t generation)
 {
     if (!initialized || !live()) return -EBUSY;
     kmutex_lock(&presenter);
     unsigned empty=0;
-    if (changing || accel_initializing || accel_inflight || batch_owner || !acceleration ||
+    if (changing || render3d_draining || accel_initializing || accel_inflight || batch_owner || !acceleration ||
         !device.present || generation!=device.generation ||
         !__atomic_compare_exchange_n(&drawing,&empty,PRESENT_BUSY,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED)) {
         presenter_unlock(); return -EBUSY;
     }
-    accel_inflight=true;
+    accel_inflight=true; inflight_owner=g_current;
     /* This unsliced transition retains presenter until both engines drain. */
     if (acceleration->set_pause) acceleration->set_pause(acceleration->ctx,0,0);
     if (acceleration->sync(acceleration->ctx)) {
-        accel_inflight=false; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+        accel_inflight=false; inflight_owner=0; __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
         presenter_unlock(); return -EIO;
     }
+    scanout_home_locked();   /* fx-deskaccel round 3: 3D draws and presents row 0 */
+    render3d_pin_generation=generation;
+    render3d_pin_acceleration=acceleration;
     return 0;
 }
 void fbdev_render3d_leave(void)
 {
-    framebuffer_write_drain(); accel_inflight=false;
-    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE); presenter_unlock();
+    render3d_parked=false; render3d_park_screen=false;
+    render3d_pin_acceleration=0;
+    framebuffer_write_drain(); accel_inflight=false; inflight_owner=0;
+    __atomic_store_n(&drawing,0,__ATOMIC_RELEASE);
+    lsc_settle(true);   /* fx-glqual: a pointer owed during the claim, now the display is free */
+    presenter_unlock();
+}
+void fbdev_render3d_park(void)
+{
+    framebuffer_write_drain(); render3d_parked=true;
+    lsc_settle(false);   /* fx-glqual: a pointer owed, once the owner proved the scanout written */
+    presenter_unlock();
+}
+/* fx-anim3d round 4 (present_begin_cpu): the owner says, just before it
+ * parks, whether anything its client queued writes the scanout; the next
+ * park or leave asks again. Presenter held (the claim's). */
+void fbdev_render3d_park_screen(bool clear)
+{
+    render3d_park_screen=clear;
+}
+/* fx-gldemo2 (ciuki/fbdev.h): a desktop present refused now is worth a
+ * short wait (grants.c grant_present), not a refused frame. */
+bool fbdev_render3d_claimed(void)
+{
+    return __atomic_load_n(&accel_inflight,__ATOMIC_ACQUIRE) && render3d_pin_acceleration && !changing && !batch_owner;
+}
+int fbdev_render3d_resume(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (!render3d_parked || !accel_inflight || drawing!=PRESENT_BUSY ||
+        generation!=render3d_pin_generation || generation!=device.generation ||
+        !render3d_pin_acceleration || acceleration!=render3d_pin_acceleration) {
+        presenter_unlock(); return -EIO;
+    }
+    render3d_parked=false; render3d_park_screen=false; return 0;
 }
 /* Between bounded CPU windows of an entered render3d job (f2-92 slicing):
  * release only the presenter mutex and its preemption hold. The job keeps
@@ -1113,6 +2899,31 @@ void fbdev_render3d_yield(void)
 {
     framebuffer_write_drain(); presenter_unlock();
     if (grants_display_yield) grants_display_yield();
+    kmutex_lock(&presenter);
+}
+/* fx-q3disp: as fbdev_render3d_yield, but the job sleeps one scheduler tick
+ * while the engine works through the queue it was given (the Savage FIFO/
+ * COB credit, a ring event, the final idle). A busy poll here was the
+ * display worker's 45-75 % of the CPU in a GPU-bound Quake III second. */
+int fbdev_render3d_sleep(void)
+{
+    framebuffer_write_drain(); presenter_unlock();
+    task_sleep_ms(1);
+    kmutex_lock(&presenter);
+    return 0;
+}
+/* fx-gq3: a runtime 3D job's notice before it touches a hung engine again
+ * (owner.c render3d_hang: the CR66 reset; a late ring event). The line is
+ * logged with the presenter and its preemption hold released and the job's
+ * claim (drawing, accel_inflight) kept, so no other writer reaches the
+ * engine meanwhile; the sleep lets netlog's thread and the boot-log writer
+ * send it, one scheduler tick at a time, before the presenter is retaken.
+ * T23 dc333585: a reset under the hold that never returned left no line. */
+void fbdev_render3d_notice(const char *line, unsigned flush_ms)
+{
+    framebuffer_write_drain(); presenter_unlock();
+    if (line) klog("%s", line);
+    for (unsigned i = 0; i < flush_ms; i++) task_sleep_ms(1);
     kmutex_lock(&presenter);
 }
 
@@ -1152,6 +2963,9 @@ static int batch_begin(void *arg, struct display_batch *b)
     if (!initialized || !device.present) return -ENODEV;
     if (b->header.generation!=device.generation) return -EAGAIN;
     if (!live()) return -EAGAIN;
+    /* fx-deskmotion2: a batch may replay records with the CPU: a marked copy
+     * still running is waited for first (exaWaitSync before access). */
+    if (marker_settle()) return -EIO;
     if (!fbdev_cpu_ready()) return -EAGAIN;
     bool shape=batch_cursor_shape;
     for (unsigned i=0;i<b->header.record_count;i++) {
@@ -1178,6 +2992,8 @@ static int batch_begin(void *arg, struct display_batch *b)
 static int batch_native(void *arg, const struct swdib_command *c)
 {
     (void)arg;
+    if (policy_software_cursor() && (c->record->opcode == CIUKI_CMD_CURSOR_ARGB_SET ||
+        c->record->opcode == CIUKI_CMD_CURSOR_MOVE || c->record->opcode == CIUKI_CMD_CURSOR_SHOW)) return -EOPNOTSUPP;
     bool stretch=c->record->opcode==CIUKI_CMD_SCALED && c->record->filter==CIUKI_FILTER_NEAREST_EDGE;
     if (!acceleration || accel_blocked || !acceleration->command_bits ||
         !(acceleration->command_bits(acceleration->ctx)&(1u<<c->record->opcode)) ||
@@ -1210,7 +3026,7 @@ static bool batch_recovery(void *arg)
     batch_recovery_active=true; batch_recovery_task=g_current;
     int e=batch_sync(arg);
     if (b->reply.flags&CIUKI_FENCE_PARTIAL_DIRTY) {
-        accel_blocked=true;
+        accel_block();
         if (adapter && adapter->quarantine) adapter->quarantine("batch completion failure");
         /* stop is also the authoritative cursor disable. Quarantine by itself
          * never authorizes CPU pixels or the desktop software cursor. */
@@ -1306,7 +3122,8 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
     int e=!live() ? -ENODEV : generation!=device.generation ? -EAGAIN : 0;
     if (!e) {
         uint32_t native=acceleration && !accel_initializing && !accel_blocked && acceleration->command_bits ? acceleration->command_bits(acceleration->ctx) : 0;
-        *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.software_commands=0x7fe,.native_commands=native,.capabilities=CIUKI_CAP_BATCH};
+        *out=(struct ciuki_command_info){.size=sizeof(*out),.version=1,.software_commands=0x7fe,.native_commands=policy_commands(native),.capabilities=CIUKI_CAP_BATCH};
+        native=out->native_commands;
         display_driver_command_counters(out);
         if (native&(1u<<CIUKI_CMD_MONO)) out->capabilities|=CIUKI_CAP_MONO;
         if (native&(1u<<CIUKI_CMD_INVERT)) out->capabilities|=CIUKI_CAP_INVERT;
@@ -1326,4 +3143,1247 @@ int fbdev_command_info(uint32_t generation, struct ciuki_command_info *out)
     }
     presenter_unlock();
     return e;
+}
+
+/* ---- fx-hlplay round 4: page flip of a present lease ----
+ *
+ * The lease copy wrote the program's frame into the visible page while the
+ * beam scanned it: a 640x480x16 frame (600 KiB) takes longer than the
+ * vertical blank (45 of 525 lines at 640x480@60, about 1.4 ms), so a frame
+ * could show the top of one game frame over the bottom of the previous one.
+ * With two pages the frame is written into the hidden one and the display
+ * start moves there during the retrace, as a full-screen DirectDraw program
+ * flips on Windows 98 (IDirectDrawSurface::Flip; the display driver latches
+ * the new start address at the vertical blank) and as X.Org flips through
+ * the DDX's AdjustFrame (xf86-video-savage 2.3.9 savage_dga.c
+ * Savage_SetViewport -> SavageAdjustFrame -> SavageDoAdjustFrame, which
+ * writes the primary stream's frame buffer address; xf86-video-vesa 2.3.0
+ * vesa.c VESAAdjustFrame -> VBESetDisplayStart(pVbe, x, y, TRUE), VBE 3.0
+ * function 4F07h BL=80h "Set Display Start during Vertical Retrace").
+ *
+ * Methods: "engine" when the active accelerator implements accel_ops.flip
+ * (the fx-deskaccel Savage glue): the second page lies in its offscreen rows
+ * at a row aligned to 32 (SavageDoAdjustFrame rounds a tiled start down to
+ * the 16/32-line tile height) and is written by its write_rect; "vbe" when no
+ * accelerator runs and the firmware's VESA driver set the mode: the second
+ * page starts at row `height`, both pages are mapped write-combined through
+ * flip_window (one MTRR range from the visible page on), the second is
+ * claimed in the resource registry while used, and the display start is the
+ * VESA driver's AdjustFrame through the BIOS VM. No other family, a mode
+ * whose video memory cannot hold two pages, a windowed (banked) mode or a
+ * lease that uses the 3D engine keeps the copy into the visible page. */
+extern int biosvm_video_display_start(uint32_t x, uint32_t y) __attribute__((weak));
+/* fx-scperf: whether the video BIOS set the mode that is shown (display.c);
+ * weak: the presenter fixtures link no display.c and keep the VBE flip. */
+extern bool display_present_firmware_flip(void) __attribute__((weak));
+/* fx-hlplay round 5: the refresh of the mode that is set (display.c: the
+ * rate of the VBE 3.0 CRTCInfoBlock programmed with it; 0 for the firmware's
+ * default timing, whose rate the firmware does not report). */
+extern uint32_t display_refresh_millihz(void) __attribute__((weak));
+#define FLIP_ALIGN 32u
+/* fx-hlplay round 5: the refresh period is the mode's own (fbdev_flip_timing
+ * sources). A measured period outside 5-50 ms (200-20 Hz) is no retrace (a
+ * BIOS whose 4F07h BL=80h does not wait, an emulated CRTC) and is ignored. */
+#define FLIP_PERIOD_MIN_US 5000u
+#define FLIP_PERIOD_MAX_US 50000u
+#define FLIP_PERIOD_ASSUMED_US 20000u /* 50 Hz: nothing known (the round-4 bound) */
+static struct flip_state {
+    uint32_t generation, row, shown;
+    uint64_t shown_ms;
+    const char *method;
+    const struct accel_ops *ops;     /* "engine": the accelerator that flips */
+    uint8_t *mapped;                 /* "vbe": both pages */
+    int handle; gen_t handle_generation;
+    uint32_t period_us;              /* one refresh of the mode (fx-hlplay round 5) */
+    const char *timing;              /* its source (fbdev_flip_timing) */
+    bool firmware_measure;           /* "vbe": measure at the first display start */
+} lease_flip = {.handle=-1}; /* q3gl16: not "flip": host fixtures include fbdev.c with s3savage/owner.c, whose flip() is a function */
+/* The slowest vertical rate the monitor accepts (EDID 1.3/1.4 display range
+ * limits descriptor, tag FDh, byte 5 with the 1.4 offset flag of byte 4):
+ * the running mode refreshes at least that fast. 0 without one. */
+static uint32_t edid_range_period_us(void)
+{
+    const uint8_t *e=g_boot.edid;
+    if (!(g_boot.flags&CBI_F_EDID_VALID) || e[0] || e[1]!=0xff || e[7]) return 0;
+    for (unsigned block=0;block<4;block++) {
+        const uint8_t *d=e+54+block*18;
+        if (d[0] || d[1] || d[2] || d[3]!=0xfd || (d[4]&0xf0)) continue;
+        unsigned hz=d[5]+(e[19]>=4 && (d[4]&1) ? 255u : 0u);
+        if (hz) return (1000000u+hz-1)/hz;
+    }
+    return 0;
+}
+/* fx-gq3b: the flip paths (display start, retrace waits) are engine
+ * requests of their own: savage_ddx_flip first syncs the engine (SavageAccel
+ * Sync / EXA WaitMarker), as X.Org's AdjustFrame runs only while the X server
+ * holds the hardware (the DRI lock). They never borrow another request's
+ * claim: a sliced request between two slices (accel_pause: presenter free,
+ * accel_inflight and the pause hook its own), a batch, or the engine's
+ * initialisation. A parked or retained 3D claim is refused earlier
+ * (flip_engine_ready). Presenter held. */
+#define FLIP_CLAIM_WAIT_MS 100u
+static bool engine_claimed(void) { return accel_inflight || accel_initializing || batch_owner; }
+/* Wait, one scheduler tick at a time with the presenter released, for the
+ * holder to finish (its slices are bounded); 0, or -EBUSY after the bound.
+ * The caller re-validates its state: the presenter was released. */
+static int flip_claim_wait(void)
+{
+    for (unsigned i = 0; engine_claimed(); i++) {
+        if (i >= FLIP_CLAIM_WAIT_MS) return -EBUSY;
+        presenter_unlock();
+        task_sleep_ms(1);
+        kmutex_lock(&presenter);
+    }
+    return 0;
+}
+/* Two consecutive vertical-retrace starts of the running CRTC, timed with
+ * the TSC: the engine's own wait (Savage VerticalRetraceWait: CR17 bit 7 and
+ * the input status vertical retrace bit). Presenter held; at most two
+ * refreshes, once per flipped lease. Not under another request's claim
+ * (fx-gq3b): the period then comes from the next source. */
+static uint32_t flip_retrace_period_us(const struct accel_ops *ops)
+{
+    if (!ops || !ops->wait_vblank || !g_tsc_per_ms || engine_claimed()) return 0;
+    service_begin();
+    int e=ops->wait_vblank(ops->ctx);
+    uint64_t first=fb_read_tsc();
+    if (!e) e=ops->wait_vblank(ops->ctx);
+    uint64_t second=fb_read_tsc();
+    service_end();
+    if (e || second<=first) return 0;
+    uint64_t us=(second-first)*1000u/g_tsc_per_ms;
+    return us>=FLIP_PERIOD_MIN_US && us<=FLIP_PERIOD_MAX_US ? (uint32_t)us : 0;
+}
+/* fx-deskaccel round 6: CIUKI_ACCEL_REFRESH (abi.h). Presenter held. The
+ * timing of the current generation is learned once, at its first query:
+ * the CRTC rate set with the mode (display.c), or else two retrace starts
+ * of the running CRTC timed with the engine's own wait (at most two
+ * refreshes); the line counts from the driver's CRTC registers when it
+ * reads them and they describe this mode (display lines = height, sync
+ * start inside the blank). */
+static struct {
+    uint32_t generation, period_us, total, sync_start;
+    bool known;
+} refresh;
+static int refresh_query(uint32_t which)
+{
+    if (which!=CIUKI_REFRESH_PERIOD && which!=CIUKI_REFRESH_LINES) return -EINVAL;
+    if (!refresh.known || refresh.generation!=device.generation) {
+        const struct accel_ops *ops=acceleration && (acceleration->capabilities(acceleration->ctx)&1u) ? acceleration : 0;
+        uint32_t millihz=display_refresh_millihz ? display_refresh_millihz() : 0, us=0, total=0, sync=0, shown=0;
+        const char *source="none";
+        if (millihz>=1000000000u/FLIP_PERIOD_MAX_US && millihz<=1000000000u/FLIP_PERIOD_MIN_US) {
+            us=(uint32_t)((1000000000ull+millihz-1)/millihz); source="crtc";
+        } else if (ops) {
+            /* As CIUKI_ACCEL_VBLANK: no engine request or CPU present interleaves. */
+            struct fb_rect busy = {0,0,(int32_t)device.width,(int32_t)device.height};
+            if (!present_begin(&device,&busy)) return -EBUSY;
+            if ((us=flip_retrace_period_us(ops))) source="retrace";
+            (void)present_end(&device,&busy,false);
+        }
+        if (ops && ops->crtc_lines && ops->crtc_lines(ops->ctx,&total,&sync,&shown)) total=sync=shown=0;
+        bool lines=total && shown==device.height && sync>=shown && sync<total && total<65536u;
+        klog("[display] refresh period_us=%u source=%s vtotal=%u vsync=%u vdisplay=%u lines=%s generation=%u",
+             us,source,total,sync,shown,lines ? "used" : "ignored",device.generation);
+        refresh.generation=device.generation; refresh.period_us=us; refresh.known=true;
+        refresh.total=lines ? total : 0; refresh.sync_start=lines ? sync : 0;
+    }
+    if (!refresh.period_us) return -EOPNOTSUPP;
+    if (which==CIUKI_REFRESH_PERIOD) return (int)refresh.period_us;
+    return (int)(refresh.total<<16|refresh.sync_start);
+}
+/* Presenter held, a new flip: its refresh period and source. */
+static void flip_timing_init(bool engine)
+{
+    uint32_t millihz=display_refresh_millihz ? display_refresh_millihz() : 0, us=0;
+    const char *source=0;
+    if (millihz>=1000000000u/FLIP_PERIOD_MAX_US && millihz<=1000000000u/FLIP_PERIOD_MIN_US) {
+        us=(uint32_t)((1000000000ull+millihz-1)/millihz); source="crtc";
+    }
+    if (!source && engine && (us=flip_retrace_period_us(lease_flip.ops))) source="retrace";
+    lease_flip.firmware_measure=!source && !engine;
+    if (!source && (us=edid_range_period_us()) && us<=FLIP_PERIOD_MAX_US) source="edid-range";
+    if (!source) { us=FLIP_PERIOD_ASSUMED_US; source="assumed"; }
+    lease_flip.period_us=us; lease_flip.timing=source;
+}
+/* fx-hlplay round 5, presenter held, engine idle: rows [first, first+rows)
+ * of the page the display shows. Row 0 is the device mapping; a "vbe"
+ * flip's second page is its CPU alias; an engine page (a flipped lease or a
+ * CIUKI_ACCEL_FLIP page, in the accelerator's offscreen rows, which have no
+ * CPU mapping) is read through capture_window, an uncached alias of exactly
+ * those rows made for this read (*windowed: revoke it afterwards). The rows
+ * stay the owner's: nothing is written and the engine is idle (sync). */
+extern void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes) __attribute__((weak));
+/* An uncached alias of BYTES of the framebuffer's memory from byte AT
+ * (capture_window, revoked by the caller); 0 outside VRAM or the window. */
+static uint8_t *vram_window(uint64_t at, uint32_t bytes)
+{
+    uint64_t end=at+bytes;
+    if (!vmm_replace_mmio || !vmm_reserve_mmio || !change_capacity || !device.phys ||
+        (uint64_t)bytes+PAGE_SIZE>change_capacity ||
+        (g_boot.display.vram_bytes && end>g_boot.display.vram_bytes) || device.phys+end>UINT32_MAX) return 0;
+    if (!capture_window) {
+        capture_capacity=change_capacity;
+        capture_window=vmm_reserve_mmio(capture_capacity);
+        if (!capture_window) return 0;
+    }
+    return vmm_replace_mmio(capture_window,capture_capacity,(uint32_t)(device.phys+at),bytes);
+}
+static bool module_page_live(void)
+{
+    return module_page.offset && module_page.generation==device.generation && module_page.ops &&
+        module_page.ops==acceleration && !device.windowed;
+}
+static const volatile uint8_t *capture_page(unsigned first, unsigned rows, bool *windowed)
+{
+    /* fx-legacydrm round 6 (R5-6): a DRI1 module's flipped plane is what the
+     * CRTC shows; read only once its flip ran (capture holds the drawing
+     * claim, or borrows a parked one whose owner proved its queue). */
+    if (module_page_live()) {
+        if (!module_page.settled) return 0;
+        uint8_t *mapped=vram_window((uint64_t)module_page.offset+(uint64_t)first*device.pitch,rows*device.pitch);
+        *windowed=mapped!=0;
+        return mapped;
+    }
+    uint32_t row=0;
+    if (lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown) row=lease_flip.shown;
+    else if (scanout_row && scanout_ops && scanout_ops==acceleration && scanout_generation==device.generation)
+        row=scanout_row;
+    if (!row) return device.mapped+(size_t)first*device.pitch;
+    if (lease_flip.mapped && row==lease_flip.shown) return lease_flip.mapped+(size_t)(row+first)*device.pitch;
+    uint8_t *mapped=vram_window((uint64_t)(row+first)*device.pitch,rows*device.pitch);
+    *windowed=mapped!=0;
+    return mapped;
+}
+/* Whole milliseconds of g_ticks that contain one period: the tick count is
+ * read once at the flip and once at the check, each up to 1 ms late. */
+static uint32_t flip_period_ms(void)
+{
+    uint32_t us=lease_flip.period_us ? lease_flip.period_us : FLIP_PERIOD_ASSUMED_US;
+    return (us+999u)/1000u+1u;
+}
+static void *flip_window;
+static uint32_t flip_capacity;
+static bool flip_idle(int handle, gen_t generation) { (void)handle; (void)generation; return true; }
+/* Release the "vbe" second page: the mapping, then its claim. Presenter
+ * not held (registry_quiesce runs its proof in thread context). */
+static void flip_release(int handle, gen_t generation, void *mapped)
+{
+    if (mapped && flip_window) vmm_revoke_mmio(flip_window, flip_capacity);
+    if (handle >= 0 && !registry_quiesce(handle, generation, flip_idle)) (void)registry_release(handle, generation);
+}
+/* Presenter held: forget the state; returns what flip_release must free. */
+static void flip_take(int *handle, gen_t *generation, void **mapped)
+{
+    *handle=lease_flip.handle; *generation=lease_flip.handle_generation; *mapped=lease_flip.mapped;
+    lease_flip=(struct flip_state){.handle=-1};
+}
+static bool flip_engine_ready(const struct accel_ops *ops)
+{
+    return ops && ops==acceleration && !accel_initializing && !accel_blocked && ops->flip && ops->write_rect &&
+        (ops->capabilities(ops->ctx)&1u) && !render3d_preparing && !render3d_parked && !render3d_pin_acceleration;
+}
+/* fx-scperf: the BIOS display start only on a mode the BIOS set. On a mode
+ * a native provider set (T23 trial upd12q: StarCraft's 640x480x8 lease,
+ * path=native-driver, no accelerator at 8 bpp) the VESA driver's screen is
+ * not active and biosvm_video_display_start refuses every call (-EBUSY):
+ * the lease's first frame went whole into a second page that was never
+ * shown ("present flip=refused method=vbe error=-16") before the copy into
+ * the visible page took over. Such a lease now goes direct from the start. */
+static bool flip_vbe_ready(void)
+{
+    return !acceleration && !accel_initializing && biosvm_video_display_start && !render3d_preparing &&
+        !render3d_parked && (!display_present_firmware_flip || display_present_firmware_flip());
+}
+static bool flip_live(uint32_t generation)
+{
+    if (!live() || generation!=device.generation || device.windowed || lease_flip.generation!=generation || !lease_flip.row) return false;
+    return lease_flip.mapped ? flip_vbe_ready() : flip_engine_ready(lease_flip.ops);
+}
+uint32_t fbdev_flip_page(uint32_t generation, const char **method, uint32_t *hidden)
+{
+    int old_handle=-1; gen_t old_generation=0; void *old_mapped=0;
+    kmutex_lock(&presenter);
+    uint32_t row=0;
+    if (flip_live(generation)) row=lease_flip.row;
+    else if (live() && generation==device.generation && !device.windowed && !changing &&
+             (device.bpp==8 || device.bpp==16 || device.bpp==32) && device.pitch && device.height) {
+        if (lease_flip.row) flip_take(&old_handle,&old_generation,&old_mapped);
+        uint32_t first=0, end=offscreen_end(&first);
+        uint32_t at=(device.height>first ? device.height : first)+FLIP_ALIGN-1;
+        at-=at%FLIP_ALIGN;
+        uint64_t bytes=(uint64_t)device.pitch*(device.height+device.height);
+        if (flip_engine_ready(acceleration) && end && (uint64_t)at+device.height<=end) {
+            lease_flip=(struct flip_state){.generation=generation,.row=at,.method="engine",.ops=acceleration,.handle=-1};
+            lsc_forget(1);   /* fx-gamecursor2: a new second page carries no pointer */
+            if (video_cache_epoch<INT32_MAX) video_cache_epoch++; /* the offscreen rows are the lease's */
+            flip_timing_init(true);
+            row=at;
+        } else if (flip_vbe_ready() && device.phys && bytes<=g_boot.display.vram_bytes &&
+                   (uint64_t)device.phys+bytes<=UINT32_MAX) {
+            if (!flip_window) {
+                flip_capacity=PAGE_ALIGN_UP(2u*change_capacity+PAGE_SIZE);
+                flip_window=change_capacity ? vmm_reserve_mmio(flip_capacity) : 0;
+            }
+            uint32_t page=device.pitch*device.height;
+            int h=flip_window ? registry_claim(RES_MMIO,device.phys+page,device.phys+2u*page,"fbdev-flip",false) : -1;
+            gen_t hg=h>=0 ? registry_get((unsigned)h)->generation : 0;
+            uint8_t *mapped=h>=0 ? vmm_replace_framebuffer(flip_window,flip_capacity,device.phys,2u*page) : 0;
+            if (h>=0 && (!mapped || registry_activate(h,hg))) {
+                if (mapped) vmm_revoke_mmio(flip_window,flip_capacity);
+                registry_quarantine(h,hg); mapped=0; h=-1;
+            }
+            if (mapped) {
+                lease_flip=(struct flip_state){.generation=generation,.row=device.height,.method="vbe",.mapped=mapped,
+                    .handle=h,.handle_generation=hg};
+                lsc_forget(1);   /* fx-gamecursor2 */
+                flip_timing_init(false);
+                row=device.height;
+            }
+        }
+    }
+    if (method) *method=row ? lease_flip.method : 0;
+    if (hidden) *hidden=row ? (lease_flip.shown ? 0 : lease_flip.row) : 0;
+    presenter_unlock();
+    if (old_handle>=0 || old_mapped) flip_release(old_handle,old_generation,old_mapped);
+    return row;
+}
+int fbdev_flip_rows(uint32_t generation, uint32_t page, unsigned x, unsigned y, unsigned width,
+                    unsigned rows, const void *pixels, uint32_t stride)
+{
+    if (!pixels || !width || !rows) return -EINVAL;
+    kmutex_lock(&presenter);
+    int e=0;
+    unsigned bytes=device.bpp/8;
+    if (!flip_live(generation)) e=-EIO;
+    else if ((page && page!=lease_flip.row) || page==lease_flip.shown) e=-EINVAL; /* never the shown page */
+    else if (x>=device.width || width>device.width-x || y>=device.height || rows>device.height-y ||
+             !bytes || stride<width*bytes || (uint64_t)width*bytes*rows>FBDEV_NATIVE_BAND_BYTES) e=-EINVAL;
+    else if (!page || lease_flip.mapped) {
+        /* Page 0 is the device's own mapping; the "vbe" second page is the
+         * CPU alias of both pages. */
+        struct fb_device v=device;
+        if (page) { v.mapped=lease_flip.mapped; v.height=page+device.height; v.size=device.pitch*v.height; }
+        struct fb_rect r={(int32_t)x,(int32_t)(page+y),(int32_t)width,(int32_t)rows};
+        struct fb_rect busy={(int32_t)x,(int32_t)y,(int32_t)width,(int32_t)rows};
+        if (!present_begin(&device,&busy)) e=-EBUSY;
+        else {
+            if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) e=-EIO;
+            if (!e) lsc_exclude(page ? 1u : 0u,x,y,width,rows);   /* fx-gamecursor2 */
+            if (!e) swdib_write(&v,&r,&r,pixels,stride);
+            (void)present_end(&device,&busy,false);
+        }
+    } else {
+        struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+        struct fb_rect dst={(int32_t)x,(int32_t)(page+y),(int32_t)width,(int32_t)rows};
+        if (!present_begin(&device,&busy)) e=-EBUSY;
+        else {
+            verify_writes();
+            lsc_exclude(page ? 1u : 0u,x,y,width,rows);   /* fx-gamecursor2: before the engine writes there */
+            service_begin();
+            e=acceleration->write_rect(acceleration->ctx,&dst,&dst,pixels,stride);
+            service_end();
+            if (!e) display_driver_count(CIUKI_ENGINE_WRITE,true);
+            (void)present_end(&device,&busy,false);
+        }
+    }
+    presenter_unlock();
+    return e;
+}
+int fbdev_flip_settle(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    int e=flip_live(generation) ? 0 : -EIO;
+    uint64_t shown_ms=lease_flip.shown_ms, since=g_ticks-shown_ms;
+    uint32_t period_ms=flip_period_ms();
+    bool waited=e || since>=period_ms || !shown_ms;
+    /* fx-gq3b: not under another request's claim; the timed wait below. */
+    if (!waited && !lease_flip.mapped && lease_flip.ops->wait_vblank && !engine_claimed()) {
+        /* The engine's own retrace wait (Savage VerticalRetraceWait): the
+         * start written by the last flip is latched when it returns. */
+        service_begin();
+        e=lease_flip.ops->wait_vblank(lease_flip.ops->ctx);
+        service_end();
+        waited=true;
+    }
+    presenter_unlock();
+    /* Otherwise one refresh period since the flip includes its retrace. */
+    if (!waited) while (g_ticks-shown_ms<period_ms) task_sleep_ms(1);
+    return e;
+}
+uint32_t fbdev_flip_timing(uint32_t generation, const char **source)
+{
+    kmutex_lock(&presenter);
+    bool live=lease_flip.row && lease_flip.generation==generation;
+    uint32_t us=live ? lease_flip.period_us : 0;
+    if (source) *source=live ? lease_flip.timing : 0;
+    presenter_unlock();
+    return us;
+}
+int fbdev_flip_show(uint32_t generation, uint32_t page)
+{
+    kmutex_lock(&presenter);
+    int e=flip_live(generation) ? 0 : -EIO;
+    /* fx-gq3b: an engine flip waits for another request's claim to end
+     * (bounded), then re-validates the lease; -EBUSY after the bound. */
+    if (!e && !lease_flip.mapped) e=flip_claim_wait() ? -EBUSY : flip_live(generation) ? 0 : -EIO;
+    if (!e && page && page!=lease_flip.row) e=-EINVAL;
+    if (!e) lsc_page_ready(page ? 1u : 0u);   /* fx-gamecursor2: the pointer is on the page before it is shown */
+    if (!e && !lease_flip.mapped) {
+        service_begin();
+        e=lease_flip.ops->flip(lease_flip.ops->ctx,page,false);
+        service_end();
+    }
+    bool firmware=!e && lease_flip.mapped, measure=firmware && lease_flip.firmware_measure;
+    if (measure) lease_flip.firmware_measure=false;
+    presenter_unlock();
+    /* The BIOS VM is entered without the presenter (its own request lock
+     * orders firmware access; biosvm checks again that no accelerator
+     * runs). VESAAdjustFrame's 4F07h waits for the retrace itself. */
+    if (firmware) e=biosvm_video_display_start(0,page);
+    /* fx-hlplay round 5: BL=80h sets the start during the vertical retrace
+     * (VBE Core 3.0, function 07h): a second call with the same start
+     * returns at the next retrace, one refresh after the first. */
+    uint32_t measured=0;
+    if (measure && !e && g_tsc_per_ms) {
+        uint64_t first=fb_read_tsc();
+        if (!biosvm_video_display_start(0,page)) {
+            uint64_t us=(fb_read_tsc()-first)*1000u/g_tsc_per_ms;
+            if (us>=FLIP_PERIOD_MIN_US && us<=FLIP_PERIOD_MAX_US) measured=(uint32_t)us;
+        }
+    }
+    kmutex_lock(&presenter);
+    if (!e && lease_flip.generation==generation) {
+        lease_flip.shown=page; lease_flip.shown_ms=g_ticks;
+        if (measured) { lease_flip.period_us=measured; lease_flip.timing="retrace"; }
+        lsc_page_ready(page ? 1u : 0u);   /* fx-gamecursor2: a move while the flip was programmed */
+    }
+    presenter_unlock();
+    return e;
+}
+void fbdev_flip_home(void)
+{
+    kmutex_lock(&presenter);
+    /* fx-gq3b: an engine page waits (bounded) for another request's claim,
+     * when an engine flip is otherwise possible. */
+    bool claimed=lease_flip.row && lease_flip.shown && !lease_flip.mapped && flip_engine_ready(lease_flip.ops) &&
+                 flip_claim_wait();
+    bool shown=lease_flip.row && lease_flip.shown, engine=shown && !lease_flip.mapped && flip_engine_ready(lease_flip.ops),
+         firmware=shown && lease_flip.mapped && live() && lease_flip.generation==device.generation;
+    if (engine && !claimed) {
+        service_begin();
+        (void)lease_flip.ops->flip(lease_flip.ops->ctx,0,false);
+        service_end();
+    } else if (shown && !lease_flip.mapped && lease_flip.ops && lease_flip.ops==acceleration && !accel_initializing) {
+        /* The engine flip cannot run: a claim outlived the bound, or a 3D
+         * claim is pinned or parked (a lease that flipped, then opened a
+         * Mesa client: flip_engine_ready refuses, and the page stayed on
+         * screen while 3D presented to row 0). The display start alone,
+         * the register program of the panic path (accel_ops.panic_home: no
+         * engine access, no wait), with the presenter held, so no holder
+         * is inside a register sequence; its claim and pause hook stay its
+         * own. Without it, the next engine entry homes the page
+         * (scanout_home_locked). */
+        if (lease_flip.ops->panic_home) lease_flip.ops->panic_home(lease_flip.ops->ctx);
+        else { scanout_row=lease_flip.shown; scanout_ops=lease_flip.ops; scanout_generation=device.generation; }
+        klog("[display] flip home under a claim inflight=%u batch=%u render3d=%u method=%s",
+             (unsigned)accel_inflight,batch_owner ? 1u : 0u,render3d_parked || render3d_pin_acceleration ? 1u : 0u,
+             lease_flip.ops->panic_home ? "register" : "deferred");
+    }
+    int handle=-1; gen_t generation=0; void *mapped=0;
+    flip_take(&handle,&generation,&mapped);
+    /* fx-gamecursor2: the second page is gone; row 0 shows the pointer. */
+    lsc_forget(1);
+    lsc_page_ready(0);
+    presenter_unlock();
+    if (firmware && biosvm_video_display_start) (void)biosvm_video_display_start(0,0);
+    if (handle>=0 || mapped) flip_release(handle,generation,mapped);
+}
+/* fx-hlplay round 5: the panic path. Interrupts are off and the panic may
+ * have interrupted the presenter, a flip or the BIOS VM: no lock, no
+ * firmware, no engine wait, no allocation. Every family that flips resets
+ * its display start with register writes (accel_ops.panic_home; the Savage
+ * owner's SavageAdjustFrame to row 0), whatever the bookkeeping says: a
+ * flip interrupted between its register write and its record is homed too.
+ * fx-legacydrm round 5: also a family without accel_ops.flip whose DRI1
+ * module page-flips a Mesa client's planes (Rage 128, Radeon: r128_cce_flip,
+ * radeon_cp_flip) defines panic_home; the others never show another page. */
+void fbdev_panic_scanout_home(void)
+{
+    const struct accel_ops *a=__atomic_load_n(&acceleration,__ATOMIC_ACQUIRE);
+    if (a && a->panic_home) a->panic_home(a->ctx);
+    scanout_row=0; scanout_ops=0;
+    module_page.offset=0;   /* fx-legacydrm round 6: panic_home showed row 0 */
+}
+/* The "vbe" method's display start is VESAAdjustFrame through the BIOS VM,
+ * which a panic may have interrupted: the fatal screen, drawn into row 0,
+ * is copied into the second page through the write-combined alias of both
+ * pages, so the CRTC shows it on either page (also while a 4F07h was in
+ * flight). Aligned dword copies; at most one page. */
+void fbdev_panic_mirror(void)
+{
+    uint8_t *pages=lease_flip.mapped, *visible=device.mapped;   /* the console's alias of row 0 */
+    uint32_t row=lease_flip.row, pitch=device.pitch, height=device.height;
+    if (!pages || !visible || !row || !pitch || !height || row<height || device.windowed) return;
+    const volatile uint32_t *src=(const volatile uint32_t *)(const void *)visible;
+    volatile uint32_t *dst=(volatile uint32_t *)(void *)(pages+(size_t)row*pitch);
+    for (size_t i=0,n=(size_t)pitch*height/4u;i<n;i++) dst[i]=src[i];
+    framebuffer_write_drain();
+}
+/* A mode change programs a new display start; only the bookkeeping and
+ * the second page's mapping and claim go (change_begin, presenter free). */
+static void flip_forget(void)
+{
+    kmutex_lock(&presenter);
+    int handle=-1; gen_t generation=0; void *mapped=0;
+    if (lease_flip.row) flip_take(&handle,&generation,&mapped);
+    presenter_unlock();
+    if (handle>=0 || mapped) flip_release(handle,generation,mapped);
+}
+
+/* --- fx-gamecursor2 (begin): the software pointer over a present lease ---
+ * f5-presenter-display.md "Lease pointer". Windows 98 shows the pointer over
+ * an exclusive full-screen program through the display driver: a hardware
+ * cursor where the chip has one, otherwise (and for colour cursors the chip
+ * cannot show) the DIB engine's software cursor. Windows 95 DDK "Cursor
+ * Support" (techshelps.github.io/MSDN/WIN95DDK/HTML/S2807.HTM): "Minidrivers
+ * for display adapters that do not support a hardware cursor can use the DIB
+ * engine cursor functions to set, move, and manage a software cursor";
+ * "Most minidrivers should just let the DIB Engine's software cursor code
+ * handle the drawing of the color cursor"; "A driver has to dynamically
+ * 'turn off' its hardware cursor and 'turn on' the DIB Engine's software
+ * cursor". DIB_BeginAccess CURSOREXCLUDE: "Exclude the cursor (if a software
+ * cursor) from the given rectangle"; Windows 3.1 DDK MoveCursor: "screen bits
+ * under the current cursor position are restored and the bits under the new
+ * position are saved".
+ *
+ * Only a present lease uses it (display_present.c begins and ends it with
+ * the lease's generation); the desktop draws its own software pointer
+ * otherwise. Every write of the leased picture passes this file: the CPU
+ * band writes (present_native_rows/spans, flip_rows), the engine band
+ * writes (flip_rows' write_rect) and, bracketed by exclude/include, the 3D
+ * paths. Each removes the pointer from the page it writes where the band
+ * overlaps it (save-under back), and the page on screen gets it again after
+ * the write; a page about to be flipped to gets it before the flip, so the
+ * scanout never shows a frame without it and the program's pixels are never
+ * left under it. Screen reads (capture) see the saved pixels instead.
+ * Presenter held for every state change and pixel access. */
+#include "lease_cursor_core.h"
+static struct {
+    uint32_t generation;          /* the lease's framebuffer generation; 0: no lease */
+    bool sw, visible, shape, indexed;
+    bool hw_visible;              /* fx-hlcursor: the hardware cursor shows the lease's pointer */
+    bool owed;                    /* fx-glqual: the shown page owes the pointer's current state */
+    unsigned excluded;            /* a 3D frame is being written to the scanout */
+    int32_t x, y;
+    uint32_t w, h, serial;
+    uint32_t *palette, *argb;
+    struct lcur_saved *page;    /* [0] row 0, [1] the flip's second page, [2] a DRI1 module's flipped plane */
+    struct fbdev_lease_cursor_stats stats;
+} lsc;
+static struct lease_cursor_backing {
+    uint32_t palette[256], argb[LCUR_MAX * LCUR_MAX];
+    struct lcur_saved page[3];
+} *cursor_backing;
+int fbdev_buffers_reserve(void)
+{
+    if (!cursor_backing) cursor_backing=kpages_alloc(sizeof(*cursor_backing));
+    if (!cursor_backing) return -ENOMEM;
+    lsc.palette=cursor_backing->palette; lsc.argb=cursor_backing->argb; lsc.page=cursor_backing->page;
+    return 0;
+}
+static bool lsc_lease(uint32_t generation)
+{
+    return cursor_backing && lsc.generation && lsc.generation==device.generation && generation==device.generation && device.present;
+}
+static void lsc_format(struct lcur_format *f)
+{
+    *f=(struct lcur_format){.bytes=device.bpp/8,.red_size=device.red_size,.red_pos=device.red_pos,
+        .green_size=device.green_size,.green_pos=device.green_pos,.blue_size=device.blue_size,.blue_pos=device.blue_pos,
+        .palette=lsc.indexed && device.bpp==8 ? lsc.palette : 0};
+}
+/* The packed pixel of a colour in the leased mode: the nearest entry of
+ * the program's palette on an indexed lease (the DAC holds that palette). */
+static uint32_t lsc_native(uint32_t rgb)
+{
+    if (lsc_lease(device.generation) && lsc.indexed && device.bpp==8) return lcur_nearest(lsc.palette,rgb&0xffffffu);
+    return swdib_pack(&device,rgb);
+}
+static unsigned lsc_shown(void)
+{
+    if (module_page_live()) return 2u;   /* fx-legacydrm round 6 (R5-6) */
+    return lease_flip.row && lease_flip.generation==device.generation && lease_flip.shown==lease_flip.row ? 1u : 0u;
+}
+static bool lsc_usable(void)
+{
+    return device.mapped && !device.windowed && (device.bpp==8 || device.bpp==16 || device.bpp==32) &&
+        device.pitch>=device.width*(device.bpp/8);
+}
+/* CPU view of rows [first, first+rows) of a page: row 0's mapping, the
+ * "vbe" flip's alias, or the engine page through capture_page's uncached
+ * window (revoked by lsc_unmap). */
+static bool lsc_map(unsigned slot, uint32_t first, uint32_t rows, struct lcur_page *p, bool *windowed)
+{
+    *windowed=false;
+    *p=(struct lcur_page){.pitch=device.pitch,.width=device.width,.height=device.height,.first=first,.rows=rows};
+    if (!lsc_usable() || !rows || first>device.height || rows>device.height-first) return false;
+    if (!slot) { p->base=device.mapped+(size_t)first*device.pitch; return true; }
+    uint64_t at;
+    if (slot==2) {
+        /* fx-legacydrm round 6 (R5-6): the module's plane, once its flip ran. */
+        if (!module_page_live() || !module_page.settled) return false;
+        at=(uint64_t)module_page.offset+(uint64_t)first*device.pitch;
+    } else {
+        if (!lease_flip.row || lease_flip.generation!=device.generation) return false;
+        if (lease_flip.mapped) { p->base=lease_flip.mapped+(size_t)(lease_flip.row+first)*device.pitch; return true; }
+        at=(uint64_t)(lease_flip.row+first)*device.pitch;
+    }
+    if (!vmm_revoke_mmio) return false;
+    uint8_t *m=vram_window(at,rows*device.pitch);
+    if (!m) return false;
+    *windowed=true; p->base=m;
+    return true;
+}
+static void lsc_unmap(bool windowed) { if (windowed && vmm_revoke_mmio) vmm_revoke_mmio(capture_window,capture_capacity); }
+static int lsc_cpu(void)
+{
+    /* fx-hlcursor: inside a parked 3D claim pixels are written only through
+     * the borrowed claim (present_begin_cpu: the client proved at its park
+     * that nothing it queued writes the scanout); that engine is the
+     * client's and is never synchronised from here (it was, from the band
+     * writers that borrow it). */
+    if (accel_inflight && render3d_parked) return 0;
+    if (acceleration && (acceleration->sync(acceleration->ctx) || !acceleration->cpu_ready(acceleration->ctx))) return -EIO;
+    return 0;
+}
+/* fx-hlcursor: the pointer's pixels may be written now: the presenter's
+ * drawing claim, or a parked 3D claim borrowed as the CPU band writers
+ * borrow it. Presenter held. */
+static bool lsc_begin(struct fb_rect *busy, bool *borrowed)
+{
+    *busy=(struct fb_rect){0,0,(int32_t)device.width,(int32_t)device.height};
+    return present_begin_cpu(busy,borrowed);
+}
+static void lsc_end(struct fb_rect *busy, bool borrowed) { present_end_cpu(busy,borrowed); }
+/* fx-hlcursor: a 3D client's claim parked between its requests during this
+ * lease (fbdev_render3d_park: the presenter is free, drawing and
+ * accel_inflight stay the client's). The lease's pointer still answers:
+ * the display driver's MoveCursor runs at mouse-interrupt time, "outside of
+ * the main thread of Windows processing" (Windows 3.1 DDK MoveCursor), so
+ * no drawing in progress delays it. The Savage hardware cursor is CRTC
+ * registers and its own reserved image area (xf86-video-savage 2.3.9
+ * savage_cursor.c: SavageSetCursorPosition writes CR46-CR49/CR4E/CR4F,
+ * SavageLoadCursorImage the CursorKByte area, SavageShowCursor CR45), no
+ * engine state; the software pointer's pixels wait for lsc_begin. The presenter
+ * this request holds keeps the client from resuming meanwhile
+ * (fbdev_render3d_resume takes it). */
+static bool render3d_claim_parked(void)
+{
+    return accel_inflight && render3d_parked && !accel_initializing && !batch_owner && !changing && acceleration &&
+        render3d_pin_acceleration==acceleration;
+}
+static bool lsc_parked_claim(void) { return lsc_lease(device.generation) && render3d_claim_parked(); }
+/* A lease's pointer request refused busy (T23 evidence; presenter held). */
+static void lsc_busy(uint32_t generation) { if (lsc_lease(generation)) lsc.stats.busy++; }
+/* fx-glqual (upd12p: lease-cursor draws=0 errors=582/2183 on every Mesa
+ * lease): the pointer's state changed but the shown page could not follow
+ * (a parked 3D claim without its owner's proof that nothing queued writes
+ * the scanout). The page owes it until a later draw settles it: the next
+ * frame, flip or request, the owner's next proven park or the claim's
+ * release (lsc_settle). deferred counts each wait once, paid each one a
+ * later draw settled, so the record tells whether every wait ended. */
+static void lsc_owe(void)
+{
+    if (!lsc.owed) lsc.stats.deferred++;
+    lsc.owed=true;
+}
+static void lsc_paid(unsigned slot)
+{
+    if (lsc.owed && !lsc.excluded && slot==lsc_shown()) { lsc.owed=false; lsc.stats.paid++; }
+}
+static void lsc_hw_count(const struct ciuki_accel_request *q, int err)
+{
+    if (err || !lsc_lease(q->generation)) return;
+    if (accel_inflight && render3d_parked) lsc.stats.parked++;
+    if (q->operation==CIUKI_ACCEL_CURSOR_SET) {
+        lsc.stats.hw_shapes++;
+        bool show=(q->rect.width&CIUKI_CURSOR_SET_SHOW)!=0;
+        if (show && !lsc.hw_visible) lsc.stats.hw_shows++;
+        lsc.hw_visible=show;
+    } else if (q->operation==CIUKI_ACCEL_CURSOR_MOVE) lsc.stats.hw_moves++;
+    else if (q->operation==CIUKI_ACCEL_CURSOR_SHOW) {
+        if (q->colour && !lsc.hw_visible) lsc.stats.hw_shows++;
+        if (!q->colour && lsc.hw_visible) lsc.stats.hw_hides++;
+        lsc.hw_visible=q->colour!=0;
+    }
+}
+static void lsc_hw_tracked(uint32_t generation)
+{
+    if (!lsc_lease(generation)) return;
+    lsc.stats.hw_tracked++;
+    if (accel_inflight && render3d_parked) lsc.stats.parked++;
+}
+static void lsc_error(int e) { if (e) { lsc.stats.errors++; lsc.stats.last_error=e; } }
+static int lsc_restore(unsigned slot)
+{
+    struct lcur_saved *s=&lsc.page[slot];
+    if (!s->drawn) return 0;
+    if (!s->cw) { s->drawn=false; return 0; }
+    struct lcur_format f; lsc_format(&f);
+    struct lcur_page p; bool windowed;
+    /* Without a view the saved pixels cannot go back: forget them (the
+     * pointer stays until the program's next frame covers it). */
+    if (!lsc_map(slot,s->cy,s->ch,&p,&windowed)) { s->drawn=false; return -EIO; }
+    lcur_restore(&f,&p,s);
+    lsc_unmap(windowed);
+    lsc.stats.restores++;
+    return 0;
+}
+static int lsc_draw(unsigned slot)
+{
+    struct lcur_saved *s=&lsc.page[slot];
+    struct lcur_page whole={.pitch=device.pitch,.width=device.width,.height=device.height,.rows=device.height};
+    uint32_t cx,cy,cw,ch;
+    if (!lcur_clip(&whole,lsc.x,lsc.y,lsc.w,lsc.h,&cx,&cy,&cw,&ch)) {
+        s->drawn=true; s->x=lsc.x; s->y=lsc.y; s->serial=lsc.serial; s->cw=s->ch=0;
+        return 0;
+    }
+    struct lcur_format f; lsc_format(&f);
+    struct lcur_page p; bool windowed;
+    if (!lsc_map(slot,cy,ch,&p,&windowed)) return -EIO;
+    lcur_draw(&f,&p,lsc.argb,lsc.w,lsc.h,lsc.x,lsc.y,lsc.serial,s);
+    lsc_unmap(windowed);
+    if (!s->drawn) return -EIO;
+    lsc.stats.draws++;
+    return 0;
+}
+/* The page shows the pointer as it is now (or none). Presenter held and
+ * the caller's drawing claim taken. */
+static bool lsc_current(unsigned slot)
+{
+    const struct lcur_saved *s=&lsc.page[slot];
+    bool want=lsc.sw && lsc.visible && lsc.shape && !lsc.excluded;
+    return s->drawn==want && (!want || (s->x==lsc.x && s->y==lsc.y && s->serial==lsc.serial));
+}
+static int lsc_sync(unsigned slot)
+{
+    bool want=lsc.sw && lsc.visible && lsc.shape && !lsc.excluded;
+    if (lsc_current(slot)) { lsc_paid(slot); return 0; }
+    /* fx-legacydrm round 6 (R5-6): a module plane whose flip is still queued
+     * may still be drawn by the engine: the pointer waits for the family's
+     * settle (its flip age, fbdev_render3d_scanout) and is owed meanwhile. */
+    if (slot==2 && !(module_page_live() && module_page.settled)) { lsc_owe(); return 0; }
+    int e=lsc_cpu();
+    if (!e) e=lsc_restore(slot);
+    if (!e && want) e=lsc_draw(slot);
+    framebuffer_write_drain();
+    lsc_error(e);
+    if (!e) lsc_paid(slot);
+    return e;
+}
+static void lsc_forget(unsigned slot) { if (cursor_backing) lsc.page[slot].drawn=false; }
+/* Before a band is written to SLOT at x,y,w,h (caller: presenter, drawing
+ * claim): the pointer's saved pixels go back where the band overlaps it. */
+static void lsc_exclude(unsigned slot, unsigned x, unsigned y, unsigned w, unsigned h)
+{
+    if (!lsc_lease(device.generation) || !lcur_overlaps(&lsc.page[slot],x,y,w,h)) return;
+    int e=lsc_cpu();
+    if (!e) e=lsc_restore(slot);
+    framebuffer_write_drain();
+    lsc_error(e);
+    lsc.stats.excludes++;
+}
+/* After a band reached SLOT: the page on screen shows the pointer again. */
+static void lsc_written(unsigned slot)
+{
+    if (lsc_lease(device.generation) && slot==lsc_shown()) (void)lsc_sync(slot);
+}
+/* Presenter held, no claim: the page the scanout shows (or is about to). */
+static void lsc_page_ready(unsigned slot)
+{
+    /* fx-hlcursor: a page that already shows the pointer as it is needs no
+     * claim (every 3D frame counted a busy claim as an error before, also
+     * with the pointer hidden: Quake III's errors=2183..9771); a busy one
+     * leaves the change for the next frame, flip or request (deferred). */
+    if (!lsc_lease(device.generation)) return;
+    if (lsc_current(slot)) { lsc_paid(slot); return; }
+    struct fb_rect busy; bool borrowed;
+    if (!lsc_begin(&busy,&borrowed)) { lsc_owe(); return; }
+    (void)lsc_sync(slot);
+    lsc_end(&busy,borrowed);
+}
+/* fx-glqual: the owed pointer. Presenter held. released: the 3D claim has
+ * just ended (fbdev_render3d_leave), the display is free. Otherwise the
+ * claim is parking (fbdev_render3d_park, still the client's drawing claim,
+ * render3d_parked already set so lsc_cpu never synchronises the client's
+ * engine): only with its owner's proof that nothing queued writes the
+ * scanout (fbdev_render3d_park_screen), as present_begin_cpu borrows it.
+ * A Mesa game that stops presenting (a menu waiting for input) still shows
+ * the pointer where the mouse left it, not at the next frame or request. */
+static void lsc_settle(bool released)
+{
+    if (!lsc.owed || !lsc_lease(device.generation) || lsc.excluded) return;
+    if (released) { lsc_page_ready(lsc_shown()); return; }
+    if (!render3d_park_screen || !accel_inflight || batch_owner) return;
+    (void)lsc_sync(lsc_shown());
+}
+static void lsc_capture_patch(uint8_t *rows, uint32_t row_bytes, unsigned first, unsigned count)
+{
+    if (!lsc_lease(device.generation)) return;
+    struct lcur_format f; lsc_format(&f);
+    lcur_patch(&f,&lsc.page[lsc_shown()],rows,row_bytes,first,count);
+}
+/* The position a request names, or the motion-time tracker's. */
+static void lsc_position(int32_t x, int32_t y)
+{
+    if (pointer_track_position) (void)pointer_track_position(device.generation,&x,&y);
+    lsc.x=x; lsc.y=y;
+}
+/* CURSOR_SET/MOVE/SHOW of the lease's desktop (fbdev_accel_request, the
+ * presenter held, generation checked). hardware: the mode has a usable
+ * hardware cursor. 1: continue with it. */
+static int lsc_request(const struct ciuki_accel_request *q, bool hardware)
+{
+    if (hardware && !lsc.sw) return 1;
+    if (!lsc_usable()) return -EOPNOTSUPP;
+    if (q->operation==CIUKI_ACCEL_CURSOR_SHOW && q->colour && !lsc.shape) return -ENODEV;
+    /* fx-hlcursor: the state changes now; the pixels follow at once under
+     * the claim (or a parked 3D claim that proved the scanout idle), else at
+     * the next frame, flip or request (lsc_page_ready): a parked 3D claim
+     * answered every request -EBUSY before, so the pointer of a 3D lease
+     * never moved (Quake III: desktop refused=214..238). */
+    struct fb_rect busy; bool borrowed;
+    bool claimed=lsc_begin(&busy,&borrowed);
+    if (accel_inflight && render3d_parked) lsc.stats.parked++;
+    int e=0;
+    bool handed=false;
+    if (q->operation==CIUKI_ACCEL_CURSOR_SET && hardware) {
+        /* A two-colour shape goes back to the hardware cursor; the software
+         * pixels leave the shown page now (a hidden page's before it is
+         * shown, lsc_page_ready), or at the next frame when busy. */
+        lsc.sw=false; handed=true;
+    } else if (q->operation==CIUKI_ACCEL_CURSOR_SET) {
+        lcur_from_mono(q->cursor_mask,q->cursor_image,q->colour&0xffffffu,q->background&0xffffffu,lsc.argb);
+        lsc.w=lsc.h=32; lsc.shape=lsc.sw=true; lsc.serial++; lsc.stats.shapes++; lsc.hw_visible=false;
+        if (q->rect.width&CIUKI_CURSOR_SET_SHOW) {
+            lsc_position(q->rect.dst_x,q->rect.dst_y);
+            if (!lsc.visible) lsc.stats.shows++;
+            lsc.visible=true;
+        } else lsc.visible=false;   /* as the hardware cursor_set: loaded hidden */
+    } else if (q->operation==CIUKI_ACCEL_CURSOR_MOVE) {
+        lsc_position(q->rect.dst_x,q->rect.dst_y); lsc.stats.moves++;
+    } else {
+        if (q->colour && !lsc.visible) lsc.stats.shows++;
+        if (!q->colour && lsc.visible) lsc.stats.hides++;
+        lsc.visible=q->colour!=0;
+    }
+    if (claimed) e=lsc_sync(lsc_shown());
+    else if (!lsc_current(lsc_shown())) lsc_owe();   /* fx-glqual */
+    if (claimed) lsc_end(&busy,borrowed);
+    if (lsc.sw) lsc.stats.software=true;
+    return handed && !e ? 1 : e;
+}
+/* The motion-time tracker's move (fbdev_cursor_track, presenter held). */
+static bool lsc_track(uint32_t generation, int32_t x, int32_t y, int *err)
+{
+    if (!lsc_lease(generation) || !lsc.sw) return false;
+    struct fb_rect busy; bool borrowed;
+    lsc.x=x; lsc.y=y; lsc.stats.tracked++;   /* fx-hlcursor: the position stands; pixels when possible */
+    if (accel_inflight && render3d_parked) lsc.stats.parked++;
+    if (!lsc_begin(&busy,&borrowed)) { if (!lsc_current(lsc_shown())) lsc_owe(); *err=0; return true; }
+    *err=lsc_sync(lsc_shown());
+    lsc_end(&busy,borrowed);
+    return true;
+}
+void fbdev_lease_cursor_begin(uint32_t generation, bool indexed)
+{
+    if (!cursor_backing) return;
+    kmutex_lock(&presenter);
+    lsc.generation=generation==device.generation ? generation : 0;
+    lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.indexed=indexed; lsc.excluded=0;
+    lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false; lsc.serial++;
+    memset(lsc.palette,0,sizeof(cursor_backing->palette));   /* the lease's palette starts black (display_present.c grant) */
+    lsc.stats=(struct fbdev_lease_cursor_stats){0};
+    presenter_unlock();
+}
+void fbdev_lease_cursor_end(struct fbdev_lease_cursor_stats *out)
+{
+    if (!cursor_backing) { if (out) memset(out,0,sizeof(*out)); return; }
+    kmutex_lock(&presenter);
+    /* fx-hlcursor: which pointer showed it when the lease ended. */
+    lsc.stats.final=lsc.sw && lsc.visible && lsc.shape ? 1u : !lsc.sw && lsc.hw_visible ? 2u : 0u;
+    if (lsc_lease(device.generation) && (lsc.page[0].drawn || lsc.page[1].drawn || lsc.page[2].drawn)) {
+        /* The program's last frame, without the pointer, until the desktop's
+         * mode and picture return. */
+        struct fb_rect busy; bool borrowed;
+        if (lsc_begin(&busy,&borrowed)) {
+            /* Both pages: the revoke shows row 0 again after this. */
+            int e=lsc_cpu();
+            if (!e) e=lsc_restore(0);
+            if (!e) e=lsc_restore(1);
+            /* fx-legacydrm round 6: a module plane still shown (its client
+             * not closed yet); a plane no longer shown is the client's. */
+            if (!e && module_page_live() && module_page.settled) e=lsc_restore(2);
+            framebuffer_write_drain();
+            lsc_error(e);
+            lsc_end(&busy,borrowed);
+        }
+    }
+    if (out) *out=lsc.stats;
+    lsc.generation=0; lsc.sw=lsc.visible=lsc.shape=lsc.hw_visible=lsc.owed=false; lsc.excluded=0;
+    lsc.page[0].drawn=lsc.page[1].drawn=lsc.page[2].drawn=false;
+    presenter_unlock();
+}
+void fbdev_lease_cursor_palette(uint32_t generation, const uint32_t palette[256])
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(generation) && lsc.indexed) {
+        memcpy(lsc.palette,palette,sizeof(cursor_backing->palette));
+        lsc.serial++;   /* the pointer's colours are the nearest entries of the new palette */
+        if (lsc.sw) lsc_page_ready(lsc_shown());
+    }
+    presenter_unlock();
+}
+/* The 3D paths write the scanout with the engine, outside the band
+ * writers: the pointer leaves the screen before, and returns after. */
+void fbdev_lease_cursor_exclude(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(generation)) {
+        lsc.excluded++;
+        if (lsc.page[0].drawn || lsc.page[1].drawn || lsc.page[2].drawn) {
+            struct fb_rect busy; bool borrowed;
+            int e=0;
+            /* fx-hlcursor: through a parked 3D claim that proved the scanout
+             * idle too; otherwise the engine's frame covers the pointer's
+             * pixels and only the save-under is dropped (no error). */
+            if (lsc_begin(&busy,&borrowed)) {
+                e=lsc_cpu();
+                if (!e) e=lsc_restore(0);
+                if (!e) e=lsc_restore(1);
+                if (!e && module_page_live() && module_page.settled) e=lsc_restore(2);   /* fx-legacydrm round 6 */
+                framebuffer_write_drain();
+                lsc_end(&busy,borrowed);
+            } else lsc_owe();   /* fx-glqual: settled at the include's draw */
+            /* Never leave a save-under the engine may overwrite. */
+            lsc_error(e); lsc_forget(0); lsc_forget(1); lsc_forget(2);
+            lsc.stats.excludes++;
+        }
+    }
+    presenter_unlock();
+}
+void fbdev_lease_cursor_include(uint32_t generation)
+{
+    kmutex_lock(&presenter);
+    if (lsc_lease(generation) && lsc.excluded && !--lsc.excluded && lsc.sw) lsc_page_ready(lsc_shown());
+    presenter_unlock();
+}
+/* CIUKI_ACCEL_CURSOR_ARGB (grants.c copied the pixels): a colour pointer
+ * over the lease, always the software one (no driver offers a colour
+ * hardware cursor: accel_ops.cursor_limits is unset everywhere). */
+int fbdev_cursor_argb(uint32_t generation, int32_t x, int32_t y, uint32_t w, uint32_t h, bool show,
+                      const uint32_t *pixels)
+{
+    if (!cursor_backing) return -ENOMEM;
+    if (!pixels || !w || !h || w>LCUR_MAX || h>LCUR_MAX) return -EINVAL;
+    if (!initialized || !device.present) return -ENODEV;
+    if (changing) return -EBUSY;
+    kmutex_lock(&presenter);
+    int e=-ENODEV;
+    struct fb_rect busy={0,0,(int32_t)device.width,(int32_t)device.height};
+    if (!live()) goto done;
+    /* fx-hlcursor: as fbdev_accel_request, through a parked 3D claim too. */
+    if (accel_initializing || (accel_inflight && !(generation==device.generation && lsc_parked_claim()))) {
+        lsc_busy(generation); e=-EBUSY; goto done;
+    }
+    if (generation!=device.generation) { e=-EAGAIN; goto done; }
+    if (!lsc_lease(generation) || !lsc_usable()) { e=-EOPNOTSUPP; goto done; }
+    bool borrowed;
+    bool claimed=lsc_begin(&busy,&borrowed);
+    if (!claimed && !lsc_parked_claim()) { lsc_busy(generation); e=-EBUSY; goto done; }
+    if (accel_inflight && render3d_parked) lsc.stats.parked++;
+    e=0;
+    if (!lsc.sw && acceleration && (acceleration->capabilities(acceleration->ctx)&2u))
+        e=acceleration->cursor_show(acceleration->ctx,false);   /* the hardware cursor gives way */
+    else if (!lsc.sw && acceleration && acceleration->cursor_off) e=acceleration->cursor_off(acceleration->ctx);
+    if (!e) {
+        memcpy(lsc.argb,pixels,(size_t)w*h*4u);
+        lsc.w=w; lsc.h=h; lsc.shape=lsc.sw=true; lsc.serial++; lsc.stats.colour++; lsc.stats.software=true;
+        lsc.hw_visible=false;
+        if (show) {
+            lsc_position(x,y);
+            if (!lsc.visible) lsc.stats.shows++;
+            lsc.visible=true;
+        } else lsc.visible=false;
+        if (claimed) e=lsc_sync(lsc_shown());
+        else if (!lsc_current(lsc_shown())) lsc_owe();   /* fx-glqual */
+    }
+    if (claimed) lsc_end(&busy,borrowed);
+done:
+    presenter_unlock();
+    return e;
+}
+/* --- fx-gamecursor2 (end) --- */
+/* fx-legacydrm round 6 (lead decision R5-6; docs/design/mesa-drm-port.md
+ * L.12.1). Inside the family's 3D section (presenter and drawing claim the
+ * family's). A flip to another page voids the save-under of the page the
+ * CRTC leaves: that plane is the client's back buffer again and its next
+ * frame covers it (restoring the saved pixels would race the engine's
+ * drawing there); the pointer is owed on the new page until it settles. */
+void fbdev_render3d_scanout(uint32_t offset, bool settled)
+{
+    bool live=module_page_live();
+    if (live && module_page.offset==offset) {
+        if (settled) module_page.settled=true;
+        return;
+    }
+    if (!live && !offset) return;
+    lsc_forget(2);
+    module_page=(struct module_page_state){.generation=offset ? device.generation : 0,.offset=offset,
+        .ops=offset ? acceleration : 0,.settled=settled};
+    if (lsc_lease(device.generation) && lsc.sw && lsc.visible && lsc.shape && !lsc.excluded &&
+        !lsc_current(lsc_shown())) lsc_owe();
+}
+/* Presenter held: the lease's software pointer waits for the module's
+ * queued flip (the family then waits for that flip before it parks, so the
+ * pointer is drawn on the page the user sees). */
+bool fbdev_render3d_pointer_owed(void)
+{
+    return module_page_live() && !module_page.settled && lsc_lease(device.generation) && lsc.sw && lsc.visible &&
+        lsc.shape && !lsc.excluded;
+}
+
+/* ---- fx-kmod K1: the display class of the module loader (KM8-KM10) ----
+ * docs/design/kernel-modules.md KM10.4 (steps 1-5) and KM10.6. The kmod worker
+ * calls these in order for one binding; every one runs in task context and
+ * may take the presenter. The unlocked entry paths into provider code (no
+ * presenter) are: the video registry's record, desktop_presented, summary and
+ * info readers and the match/probe walk (video/registry.c, through
+ * display_driver_enter), this file's marker worker steps and power settle, the
+ * self-test's qualify_3d (selftest_checks.c): each enters the binding with
+ * display_driver_enter and gives its built-in answer when the entry is
+ * refused. The load step itself (accel_stub_load) and the steps after the
+ * commit are serialized by accel_queued, which the query refuses on. The
+ * DPMS and power calls of display.c run inside a change or the switch they
+ * hold, which the fence drains. Everything else runs under the presenter or
+ * `changing`. */
+static int display_ops_verify(uint32_t provider, const void *ops, const struct kmod_device *dev, const char **field)
+{
+    if (display_driver_verify_companion(provider, ops, dev)) { if (field) *field = "companion"; return -1; }
+    if (display_driver_verify_bar && display_driver_verify_bar(provider, ops, dev)) {
+        if (field) *field = "framebuffer_bar";
+        return -1;
+    }
+    return 0;
+}
+static bool display_binding_is_current(struct kmod_binding b)
+{
+    struct display_binding_ref ref;
+    return display_driver_binding(&ref) && ref.index == b.index && ref.generation == b.generation;
+}
+/* Step 1: no side effect. Busy states refuse with their static label. */
+static int display_ops_query(struct kmod_binding b, const char **reason)
+{
+    if (!display_binding_is_current(b)) return 0;
+    const char *r = display_handback_query ? display_handback_query() : 0;
+    uint32_t serial;
+    bool close_busy = close_inflight(&serial) != 0;
+    if (!r) {
+        kmutex_lock(&presenter);
+        if (render3d_preparing || render3d_claim_parked() || render3d_pin_acceleration || close_busy) r = "busy_3d";
+        else if (changing || accel_initializing || accel_queued || accel_inflight || batch_owner || powering ||
+                 render3d_mode_waiting) r = "busy_change";
+        presenter_unlock();
+    }
+    /* fx-kmod K2 (KM10.4 step 1, KM10.7.1): an application's 3D on the bound
+     * module (a context of the attached render3d service, a DRM client that
+     * is not the desktop's own). Asked without the presenter: the service's
+     * users take the presenter inside their reservation. */
+    if (!r && w32_render3d_unbind_busy && w32_render3d_unbind_busy()) r = "busy_3d";
+    if (r && reason) *reason = r;
+    return r != 0;
+}
+/* Step 3, reversible up to the accelerator's settled stop: the recovery
+ * admission. A transient refusal changed nothing and recorded nothing. */
+static int display_ops_fence(struct kmod_binding b, const char **reason)
+{
+    if (!display_binding_is_current(b)) { unbind_live = false; return KMOD_FENCE_OK; }
+    unbind_binding = b; unbind_commit_armed = true;
+    int e = display_handback_admit ? display_handback_admit() : -ENOSYS;
+    unbind_commit_armed = false;
+    if (e < 0) { if (reason) *reason = "busy_change"; return KMOD_FENCE_REFUSED; }
+    /* Past the point of no return: no later change_end may restart 2D. */
+    unbind_live = true;
+    kmutex_lock(&presenter);
+    unbind_blocked = true; accel_blocked = true; quarantine_block = false;
+    presenter_unlock();
+    return KMOD_FENCE_OK;
+}
+/* Clears every slot of KM10.7.1's display table (steps 5 and 9). Idempotent. */
+static void display_slots_clear(void)
+{
+    kmutex_lock(&presenter);
+    acceleration = 0; adapter = 0; accel_recovered_2d = 0;
+    scanout_ops = 0; scanout_row = 0; lease_flip.ops = 0;
+    module_page.ops = 0; module_page.offset = 0;
+    render3d_cancel_prepare = 0; render3d_pin_acceleration = 0;
+    batch_cursor_shape = false;
+    display_driver_unbind();
+    presenter_unlock();
+    if (hangdiag_display_reporter) hangdiag_display_reporter(0);   /* KM10.7.1: the NMI reads the pointer once */
+    if (display_unbind_clear) display_unbind_clear();
+    /* fx-kmod K2: the Linux DRM adapter's owner record and route (built in
+     * and exported once; KM10.7.1). The service was closed before this. */
+    if (linuxdrm_ciuki_unbind_clear) linuxdrm_ciuki_unbind_clear();
+    if (linuxdrm_kernel_unbind_clear) linuxdrm_kernel_unbind_clear();   /* an unattached route record */
+}
+/* fx-kmod K2 (KM10.4 step 4.3, KM10.7 "Stacks", KM10.7.1 "probe worker
+ * tasks"): the join of the tasks the module created. The accelerator's stop
+ * ran under the presenter and could only ask its qualification worker to
+ * leave (render3d_probe_worker.h bg_exit_request); here, in the kmod worker
+ * and outside the presenter, the idle-priority task gets the processor until
+ * no task's entry, argument or stack frame lies in the module's runs, as
+ * Linux kthread_stop waits for the thread to exit before its caller frees
+ * what the thread ran in (kernel/kthread.c v6.12). Bounded: a task that does
+ * not leave is found by the unload's dry-run scan (kind=task or kind=stack),
+ * which keeps the module loaded. The module is the one whose read-only run
+ * holds the bound descriptor. Returns the references left. */
+#define UNBIND_JOIN_MS 1000u
+/* The live module whose read-only run holds the bound descriptor. */
+static bool unbind_module(const struct display_driver *provider, struct kmod_record *rec)
+{
+    uint32_t a = (uint32_t)(uintptr_t)provider;
+    if (!provider || !kmod_record_copy) return false;
+    for (unsigned i = 0; i < KMOD_MODULES_MAX; i++)
+        if (kmod_record_copy(i, rec) && rec->state == KMOD_REC_LIVE && a >= rec->ro_base &&
+            a - rec->ro_base < rec->ro_bytes)
+            return true;
+    return false;
+}
+static unsigned unbind_tasks_join(const struct display_driver *provider)
+{
+    struct kmod_record rec = {0};
+    if (!task_references || !unbind_module(provider, &rec)) return 0;
+    unsigned left = 0;
+    for (unsigned waited = 0;; waited++) {
+        left = task_references(rec.ro_base, rec.ro_base + rec.ro_bytes);
+        if (rec.rw_bytes) left += task_references(rec.rw_base, rec.rw_base + rec.rw_bytes);
+        if (task_stack_references) left += task_stack_references(rec.ro_base, rec.ro_base + rec.ro_bytes);
+        if (!left || waited >= UNBIND_JOIN_MS) break;
+        task_sleep_ms(1);
+    }
+    if (left) klog("[kmod] join name=%s tasks=%u waited_ms=%u result=timeout", rec.name, left, UNBIND_JOIN_MS);
+    return left;
+}
+static const char *handback_state_name(unsigned state)
+{
+    return state == CIUKI_DISPLAY_RECOVERY_NORMAL ? "normal" : state == CIUKI_DISPLAY_RECOVERY_SAFE ? "safe" :
+           state == CIUKI_DISPLAY_RECOVERY_TEXT ? "text" : "blocked";
+}
+/* Step 4, the hand-back (KM10.6 steps 4-10): the ladder, then, when the
+ * display no longer uses the module (NORMAL, SAFE or TEXT), every retained
+ * pointer is cleared and the change ends. BLOCKED keeps everything: the
+ * binding is quarantined and 2D stays blocked. */
+static int display_ops_stop(struct kmod_binding b, const char **reason)
+{
+    if (!unbind_live) return 0;
+    if (kmod_unbind_commit_point) kmod_unbind_commit_point(b);
+    struct display_handback r = {.state = CIUKI_DISPLAY_RECOVERY_BLOCKED, .result = -ENOSYS};
+    if (display_handback_run) display_handback_run(&r);
+    const struct kmod_manifest *m = kmod_manifest ? kmod_manifest() : 0;
+    int mi = kmod_binding_module ? kmod_binding_module(b) : -1;
+    const char *name = m && m->header && mi >= 0 && (unsigned)mi < m->header->module_count ? m->modules[mi].name : "-";
+    klog("[kmod] handback name=%s result=%d mode=%u state=%s", name, r.result, r.mode, handback_state_name(r.state));
+    int e = 0;
+    if (r.state == CIUKI_DISPLAY_RECOVERY_BLOCKED) {
+        e = r.result ? r.result : -EIO;
+        kmutex_lock(&presenter);
+        accel_block();
+        presenter_unlock();
+        if (reason) *reason = "handback";
+    } else {
+        /* fx-kmod K2. The display is on its firmware mode (or text). Before
+         * anything is cleared: the module's worker tasks leave, then the
+         * render3d service and its DRM client close and are freed
+         * (KM10.7.1). A service that cannot close (still at work, or
+         * quarantined for the boot: its memory names the module's backend
+         * and state and is never freed) fails the stop: the binding stays
+         * QUARANTINED, the module loaded, 2D blocked, and every slot keeps
+         * pointing at code that is still there (KM10.8 "Stop not proven
+         * idle"). */
+        (void)unbind_tasks_join(adapter);
+        int closed = w32_render3d_unbind ? w32_render3d_unbind() : 0;
+        /* The shared X server's run of the module's DDX port (a port's stop
+         * only leaves the VT): destroyed now, while the module is loaded,
+         * so the unload's dry-run scan finds nothing (xddx/xserver.c). */
+        struct kmod_record rec = {0};
+        if (!closed && xddx_unbind && unbind_module(adapter, &rec))
+            closed = xddx_unbind(rec.ro_base, rec.ro_base + rec.ro_bytes);
+        if (closed) {
+            e = closed;
+            kmutex_lock(&presenter);
+            accel_block();
+            presenter_unlock();
+            if (reason) *reason = "stop";
+        } else display_slots_clear();
+    }
+    if (display_handback_end) display_handback_end();
+    unbind_live = false;
+    return e;
+}
+static void display_ops_clear(struct kmod_binding b)
+{
+    (void)b;
+    display_slots_clear();
+}
+
+static bool slot_in(const void *p, uint32_t lo, uint32_t hi)
+{
+    uint32_t a = (uint32_t)(uintptr_t)p;
+    return p && a >= lo && a < hi;
+}
+static unsigned display_ops_slots(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    n += slot_in(acceleration, lo, hi) + slot_in(adapter, lo, hi) + slot_in(accel_recovered_2d, lo, hi);
+    n += slot_in(scanout_ops, lo, hi) + slot_in(lease_flip.ops, lo, hi) + slot_in(module_page.ops, lo, hi);
+    n += slot_in((const void *)render3d_cancel_prepare, lo, hi) + slot_in(render3d_pin_acceleration, lo, hi);
+    n += display_driver_slot_references(lo, hi);
+    if (display_slot_references) n += display_slot_references(lo, hi);
+    /* fx-kmod K2, the KM10.7.1 rows of the 3D service and the shared layers
+     * that now stay in the kernel once and are exported to the modules
+     * (directive K2): the render3d service and its DRM client, the X
+     * server's run (xddx/xserver.c) and the Linux DRM adapter's records
+     * (linuxdrm/adapter.c, kernel.c, irq_kernel.c). */
+    if (render3d_references) n += render3d_references(lo, hi);
+    if (xddx_references) n += xddx_references(lo, hi);
+    if (linuxdrm_references) n += linuxdrm_references(lo, hi);
+    if (linuxdrm_kernel_references) n += linuxdrm_kernel_references(lo, hi);
+    if (linuxdrm_kernel_irq_references) n += linuxdrm_kernel_irq_references(lo, hi);
+    return n;
+}
+/* Enable, a driver override or LOAD_MODULE: selection runs again. */
+static int display_ops_rebind(const struct kmod_device *dev, struct kmod_error *err)
+{
+    (void)dev; (void)err;
+    if (!initialized) return -ENODEV;
+    kmutex_lock(&presenter);
+    if (unbind_blocked) { unbind_blocked = false; accel_blocked = false; quarantine_block = false; }
+    presenter_unlock();
+    display_driver_exclusions_clear();
+    if (!accel_vfs) return -EAGAIN;
+    fbdev_accel_schedule(accel_vfs);
+    return 0;
+}
+static const struct kmod_class_ops display_class_ops = {
+    .verify = display_ops_verify, .query = display_ops_query, .fence = display_ops_fence,
+    .stop = display_ops_stop, .clear = display_ops_clear, .slot_references = display_ops_slots,
+    .rebind = display_ops_rebind,
+};
+/* Idempotent; called by fbdev_init and every schedule. */
+void fbdev_kmod_register(void)
+{
+    if (class_registered || !kmod_class_register) return;
+    class_registered = true;
+    kmod_class_register(CKM_DISPLAY, &display_class_ops);
 }

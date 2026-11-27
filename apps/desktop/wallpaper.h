@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Desktop wallpaper engine: the approved Ciuki portrait on the desktop
  * colour ("ciuki"), procedural CiukiOS wallpapers rendered at the screen's
- * resolution, and image files (PNG/JPEG/BMP, image.c) placed centred,
+ * resolution, and image files (PNG/JPEG/BMP/GIF, image.c) placed centred,
  * stretched, tiled, fitted or filled. Pure memory functions, integer-only. */
 #ifndef CIUKI_DESKTOP_WALLPAPER_H
 #define CIUKI_DESKTOP_WALLPAPER_H
@@ -12,7 +12,9 @@
 #define DESK_IMAGE_FILE_MAX (24u * 1024u * 1024u)
 struct desk_image { uint32_t *pixels, width, height; };   /* ARGB8888 */
 struct desk_builtin_wallpaper { const char *id, *label; };
-#define DESK_WALL_PATTERNS 6
+#define DESK_WALL_LEGACY_FIRST 6
+#define DESK_WALL_LEGACY_COUNT 8
+#define DESK_WALL_PATTERNS (DESK_WALL_LEGACY_FIRST + DESK_WALL_LEGACY_COUNT)
 extern const char *const desk_wallpaper_pattern_names[DESK_WALL_PATTERNS];
 extern const char *const desk_wallpaper_pattern_labels[DESK_WALL_PATTERNS];
 uint32_t desk_wallpaper_pattern_pixel(int pattern, uint32_t x, uint32_t y, uint32_t colour);

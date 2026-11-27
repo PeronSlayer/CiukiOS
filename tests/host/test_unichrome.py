@@ -23,7 +23,9 @@ class UniChromeTests(unittest.TestCase):
                 '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
                 '-I', str(ROOT / 'src/kernel/include'),
                 str(ROOT / 'tests/host/unichrome_test.c'),
-                str(ROOT / 'src/kernel/drivers/video/unichrome/engine.c'),
+                *[str(ROOT / f'src/kernel/drivers/video/unichrome/{name}.c') for name in ('engine','unichrome3d','unichrome3d_state','unichrome3d_backend','unichrome3d_probe')],
+                str(ROOT / 'src/kernel/drivers/video/render3d.c'),
+                str(ROOT / 'src/kernel/drivers/video/render3d_scalar.c'),
                 str(ROOT / 'src/kernel/drivers/video/swdib.c'),
                 str(ROOT / 'src/kernel/lib/fmt.c'), str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)
             ], check=True)
@@ -35,7 +37,7 @@ class UniChromeTests(unittest.TestCase):
         folder.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix='unichrome-target-', dir=folder) as tmp:
             objects = []
-            for name in ('engine', 'driver'):
+            for name in ('engine', 'driver', 'unichrome3d', 'unichrome3d_state', 'unichrome3d_backend', 'unichrome3d_probe', 'unichrome3d_owner'):
                 target = Path(tmp) / ('unichrome_' + name + '.o')
                 subprocess.run(['clang', *flags, '-I', str(ROOT / 'src/kernel/include'),
                                 '-c', str(ROOT / f'src/kernel/drivers/video/unichrome/{name}.c'),
@@ -48,11 +50,29 @@ class UniChromeTests(unittest.TestCase):
                 text = subprocess.run(['nm', '-g', '--defined-only', str(target)],
                                       check=True, text=True, capture_output=True).stdout
                 symbols += [line.split()[-1] for line in text.splitlines()]
+                if 'unichrome3d' in target.stem:
+                    disassembly = subprocess.check_output(['objdump', '-d', str(target)], text=True)
+                    self.assertNotRegex(disassembly, r'\b(?:xmm\d|mm[0-7]|fld|fst|fadd|fmul|fdiv)\b')
             self.assertEqual(len(symbols), len(set(symbols)))
             self.assertEqual(set(symbols), {'uc_engine_init', 'uc_engine_quarantine',
-                                          'uc_engine_probe', 'uc_pci_supported', 'unichrome_driver'})
+                                          'uc_engine_probe', 'uc_pci_supported', 'unichrome_driver',
+                                          'uc3d_chip_class', 'uc3d_framebuffer_format', 'uc3d_fixed_ieee', 'uc3d_surface_layout',
+                                          'uc3d_texture_layout', 'uc3d_heap_candidate', 'uc3d_verify',
+                                          'uc3d_target_packet', 'uc3d_texture_packet', 'uc3d_triangle_packet',
+                                          'uc3d_state_packet','uc3d_state_word','uc3d_sampler_word',
+                                          'uc3d_backend','uc3d_dispatch','uc3d_selfcheck','uc3d_probe',
+                                          'uc3d_download_rows','uc3d_probe_upload','uc3d_request_work','uc3d_budgets',
+                                          'uc3d_probe_minimum','uc3d_probe_precision','uc3d_probe_fullsize',
+                                          'uc3d_boot_diagnostic','uc3d_desktop_presented','uc3d_owner_stop',
+                                          'uc3d_owner_prepare','uc3d_owner_attach',
+                                          'uc3d_owner_admission_pending',  # fx-glqual: render3d_backend.admission_pending
+                                          'uc3d_mesa_call','uc3d_mesa_submit','uc3d_mesa_initialize','uc3d_mesa_retire',
+                                          'uc3d_mesa_transfer','uc3d_mesa_present','uc3d_mesa_present_plane',
+                                          'uc3d_precision_gate',
+                                          'unichrome_module_exit','unichrome3d_module_release',  # fx-kmod K2: exit
+                                          'uc3d_probe_join'})  # fx-kmod K2 (lane unbind): the probe worker's join
         builder = (ROOT / 'scripts/build_kernel.py').read_text()
-        for name in ('unichrome/engine.c', 'unichrome/driver.c'):
+        for name in ('unichrome/engine.c', 'unichrome/driver.c', 'unichrome/unichrome3d.c'):
             self.assertIn('"' + name + '"', builder)
 
 

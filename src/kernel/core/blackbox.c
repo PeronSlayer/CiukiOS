@@ -2,6 +2,8 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/blackbox.h>
 #include "../fs/blkdev.h"
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #ifndef FS_HOST
 #include <ciuki/ata.h>
 #include <ciuki/sync.h>
@@ -11,7 +13,23 @@
 static struct blkdev *device;
 static uint64_t first_sector, sequence;
 static unsigned pending_head,pending_used,replay_used;
-static char pending[65536], replay[BLACKBOX_REPLAY_BYTES+1];
+/* The 4 KiB early pending ring captures klog before pmm_init; its contents
+ * move in order to the full NORMAL ring before scheduling. fx-bootmap: the previous boot's replay text is read only when
+ * the system volume binds (a task), so its buffer is a NORMAL page run taken
+ * there and kept for the boot; never image storage in the 16 MiB boot map.
+ * Without it the records are still echoed to the serial sink. */
+#define REPLAY_CAPACITY (BLACKBOX_REPLAY_BYTES+1u)
+static char early_pending[4096], *pending=early_pending, *replay;
+static unsigned pending_capacity=sizeof(early_pending);
+int blackbox_reserve(void)
+{
+    if (pending!=early_pending) return 0;
+    char *storage=kpages_alloc(65536);
+    if (!storage) return -FS_ENOMEM;
+    for (unsigned i=0;i<pending_used;i++) storage[i]=pending[(pending_head+i)%pending_capacity];
+    pending=storage;pending_head=0;pending_capacity=65536;
+    return 0;
+}
 static bool flushing;
 #ifdef FS_HOST
 static pthread_mutex_t guard=PTHREAD_MUTEX_INITIALIZER;
@@ -60,6 +78,7 @@ int blackbox_bind(struct blkdev *d, uint64_t start, uint64_t count,
         }
     }
     replay_used=0;
+    if (!replay) replay=kpages_alloc(REPLAY_CAPACITY);
     uint64_t low=max>=BLACKBOX_SECTORS ? max-BLACKBOX_SECTORS+1 : 1;
     for (uint64_t seq=low;seq && seq<=max;seq++) {
         unsigned i=(unsigned)((seq-1)%BLACKBOX_SECTORS);
@@ -73,29 +92,29 @@ int blackbox_bind(struct blkdev *d, uint64_t start, uint64_t count,
             uint8_t c=b[16+j];line[used++]=(c>=32 || c=='\n' || c=='\t') ? (char)c : '?';
             if (c=='\n' || j+1==n) {
                 if (line[used-1]!='\n') line[used++]='\n';
-                if (replay_used+used>(sizeof(replay)-1)) {
+                if (replay && replay_used+used>(REPLAY_CAPACITY-1)) {
                     unsigned drop=0;
-                    while (drop<replay_used && (replay_used-drop+used>(sizeof(replay)-1) || !drop || replay[drop-1]!='\n')) drop++;
+                    while (drop<replay_used && (replay_used-drop+used>(REPLAY_CAPACITY-1) || !drop || replay[drop-1]!='\n')) drop++;
                     memmove(replay,replay+drop,replay_used-drop);replay_used-=drop;
                 }
-                memcpy(replay+replay_used,line,used);replay_used+=used;
+                if (replay) { memcpy(replay+replay_used,line,used);replay_used+=used; }
                 if (serial) serial(line,used);
                 memcpy(line,"[blackbox] ",11);used=11;
             }
         }
     }
-    replay[replay_used]=0;
+    if (replay) replay[replay_used]=0;
     device=d;first_sector=start+BLACKBOX_FIRST;sequence=max;
     return 0;
 }
-const char *blackbox_replay(size_t *n) { *n=replay_used;return replay; }
+const char *blackbox_replay(size_t *n) { *n=replay_used;return replay ? replay : ""; }
 void blackbox_capture(const char *s, size_t n) {
     if (!s) return;
     while (n) {
         unsigned take=n>256 ? 256 : (unsigned)n;uint32_t f=lock();
         for (unsigned i=0;i<take;i++) {
-            if (pending_used==sizeof(pending)) { pending_head=(pending_head+1)%sizeof(pending);pending_used--; }
-            pending[(pending_head+pending_used)%sizeof(pending)]=s[i];pending_used++;
+            if (pending_used==pending_capacity) { pending_head=(pending_head+1)%pending_capacity;pending_used--; }
+            pending[(pending_head+pending_used)%pending_capacity]=s[i];pending_used++;
         }
         unlock(f);s+=take;n-=take;
     }
@@ -115,9 +134,9 @@ static int flush_records(unsigned budget) {
         f=lock();n=pending_used>PAYLOAD ? PAYLOAD : pending_used;
         /* End at a record boundary whenever possible. */
         unsigned end=0;
-        for (unsigned i=0;i<n;i++) { data[i]=pending[(pending_head+i)%sizeof(pending)];if (data[i]=='\n') end=i+1; }
+        for (unsigned i=0;i<n;i++) { data[i]=pending[(pending_head+i)%pending_capacity];if (data[i]=='\n') end=i+1; }
         if (end) n=end;
-        if (n) { pending_head=(pending_head+n)%sizeof(pending);pending_used-=n; }
+        if (n) { pending_head=(pending_head+n)%pending_capacity;pending_used-=n; }
         unlock(f);if (!n) break;
         uint8_t b[512];uint64_t seq=++sequence;
         encode(b,seq,data,n);

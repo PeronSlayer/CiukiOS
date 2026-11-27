@@ -6,6 +6,9 @@
 #include <ciuki/mm.h>
 #include <ciuki/cpu.h>
 #include <ciuki/ledger.h>
+#include <ciuki/task.h>
+#include <ciuki/cost_probe.h>
+#include <ciuki/kmod.h>
 
 extern char __kernel_start[], __kernel_end[];
 
@@ -106,9 +109,15 @@ void pmm_init(void)
     uint32_t count=(uint32_t)((top+0x3fffffu)&~(uint64_t)0x3fffffu)/PAGE_SIZE;
     uint32_t bytes=PAGE_ALIGN_UP(count*sizeof(*descriptors)), run=0;
     uint32_t begin=res[1].end>PMM_NORMAL_START_PFN*PAGE_SIZE ? res[1].end : PMM_NORMAL_START_PFN*PAGE_SIZE;
-    for (uint32_t p=begin; bytes && (uint64_t)p+PAGE_SIZE<=top; p+=PAGE_SIZE) {
+    /* fx-kmod KM6: the highest free run below top (up to 4.5 MiB of
+     * permanent descriptors). Formerly the first run from the start of
+     * NORMAL, which is the module band [16, 24 MiB): the band must be free
+     * when the modules load, and NORMAL stays one contiguous run. */
+    uint32_t last=(uint32_t)(top & ~(uint64_t)(PAGE_SIZE-1));
+    for (uint32_t p=last; bytes && p>begin;) {
+        p-=PAGE_SIZE;
         if (pmm_is_reserved(p)) run=0; else run+=PAGE_SIZE;
-        if (run==bytes) { descriptor_start=p+PAGE_SIZE-bytes; break; }
+        if (run==bytes) { descriptor_start=p; break; }
     }
     if (descriptor_start) {
         descriptor_count=count; descriptor_bytes=bytes;
@@ -164,25 +173,44 @@ void pmm_init(void)
          descriptor_count,descriptor_bytes,descriptor_start,descriptors!=0);
 }
 
+/* fx-kmod KM6: the module band, physical [16 MiB, 24 MiB) = the first
+ * 2048 NORMAL frames. It stays ordinary NORMAL memory, served "band last":
+ * an ordinary NORMAL request scans [band end, top) first (from the hint, then
+ * from the band end) and the band only when that finds nothing; module text
+ * runs come only from the band (pmm_alloc_band_run). */
+#define BAND_FIRST_PFN (KMOD_BAND_START >> 12)
+#define BAND_END_PFN (KMOD_BAND_END >> 12)
+_Static_assert(BAND_FIRST_PFN == PMM_NORMAL_START_PFN, "the module band opens NORMAL");
 static uint32_t alloc_zone(int zone)
 {
-    static const uint32_t lo[3] = { 0, PMM_DMA_START_PFN, PMM_NORMAL_START_PFN },
+    static const uint32_t lo[3] = { 0, PMM_DMA_START_PFN, BAND_END_PFN },
                           hi[3] = { PMM_DMA_START_PFN, PMM_NORMAL_START_PFN, PMM_MAX_PAGES };
     if (zone < ZONE_DMA || zone > ZONE_NORMAL || !zone_free[zone]) return 0;
-    for (unsigned pass = 0; pass < 2; pass++) {
-        uint32_t start = pass ? lo[zone] : hint[zone];
-        for (uint32_t pfn = start; pfn < hi[zone];) {
+    /* fx-q3io: pages this caller's scan tested (task cost probe only). */
+    struct cost_probe *cost = g_current ? g_current->cost : 0;
+    uint32_t scanned = 0;
+    for (unsigned pass = 0; pass < 3; pass++) {
+        if (pass == 2 && zone != ZONE_NORMAL) break;
+        uint32_t start = pass == 2 ? BAND_FIRST_PFN : pass ? lo[zone] : hint[zone];
+        uint32_t end = pass == 2 ? BAND_END_PFN : hi[zone];
+        if (pass == 0 && start < lo[zone]) start = lo[zone];   /* a band page freed lowers the hint */
+        for (uint32_t pfn = start; pfn < end;) {
             uint32_t f = irq_save();
-            uint32_t end = (pfn + 32) & ~31u;
-            if (end > hi[zone]) end = hi[zone];
-            for (; pfn < end; pfn++) if (!used(pfn)) {
-                set_used(pfn); zone_free[zone]--; hint[zone] = pfn + 1;
+            uint32_t chunk = (pfn + 32) & ~31u;
+            if (chunk > end) chunk = end;
+            for (; pfn < chunk; pfn++) if (!used(pfn)) {
+                set_used(pfn); zone_free[zone]--;
+                if (pass < 2) hint[zone] = pfn + 1;
                 ledger_alloc_page(pfn);
-                irq_restore(f); return pfn << 12;
+                irq_restore(f);
+                if (cost) cost->pmm_bits += scanned + 1;
+                return pfn << 12;
             }
             irq_restore(f);
+            scanned += 32;
         }
     }
+    if (cost) cost->pmm_bits += scanned;
     return 0;
 }
 
@@ -215,48 +243,97 @@ uint32_t pmm_alloc(void)
 /* Tentative pages are owned by this invocation before IF reopens. IRQ
  * allocators cannot take them. On fragmentation roll back only our prefix,
  * in bounded chunks too; never scan/reserve a whole zone with IF clear. */
+/* fx-q3kernel: the search starts at the zone's single-page hint. Every page
+ * below it was found used (alloc_zone advances it past used pages only and
+ * pmm_free lowers it to any page it frees), so the first fit is at or above
+ * it. Starting at the zone base re-skipped the whole occupied prefix on
+ * every run: 732 bitmap words, each its own IF-clear section, about 430 us
+ * per Win32 file call under TCG on beta-img7..14 (write-cost-pmm). An IRQ
+ * free between two chunks of a running alloc_zone scan can leave a free page
+ * below a raised hint, so a second pass covers [base, hint) when the first
+ * finds nothing: the result is never worse than the old first fit. The
+ * hint can trail the frontier (after a hole is refilled it points just past
+ * the hole); the words in between cost a load each, no IF-clear section. */
+static uint32_t alloc_run_in(int zone, uint32_t low, uint32_t high, uint32_t pages, uint32_t alignment, bool use_hint)
+{
+    if (pages > high - low || zone_free[zone] < pages) return 0;
+    uint32_t flags = irq_save(), floor = use_hint ? hint[zone] : low;
+    irq_restore(flags);
+    if (floor < low) floor = low;
+    if (floor > high) floor = high;
+    /* fx-q3io: this caller's first-fit work (task cost probe only): word
+     * skips, tentative reservations and the pages they reserved. */
+    struct cost_probe *cost = g_current ? g_current->cost : 0;
+    uint32_t words = 0, holes = 0, tentative = 0;
+    if (cost) cost->pmm_runs++;
+    for (unsigned pass = 0; pass < 2; pass++) {
+        uint32_t base = pass ? low : floor, limit = pass ? floor : high;
+        if (pass && floor == low) break;
+        uint32_t start = (base + alignment - 1) & ~(alignment - 1);
+        while (start < limit && start <= high - pages) {
+            /* Directory/parser workspaces repeatedly search past the same
+             * occupied kernel/cache prefix. Skip consecutive set bits a word
+             * at a time; first-fit, alignment and accounting stay identical.
+             * fx-q3kernel: the skip is only a hint, read without an IF-clear
+             * section (an aligned 32-bit load is atomic on x86 and the UP
+             * kernel's only other writers are IRQs). The reservation below
+             * re-tests every page with IF clear: a page freed after this read
+             * is merely not chosen, a page taken after it blocks the run. */
+            uint32_t occupied = __atomic_load_n(&bitmap[start >> 5], __ATOMIC_RELAXED) >> (start & 31);
+            if (occupied & 1) {
+                unsigned skip = occupied == UINT32_MAX ? 32u : (unsigned)__builtin_ctz(~occupied);
+                start = (start + skip + alignment - 1) & ~(alignment - 1);
+                words++;
+                continue;
+            }
+            uint32_t have = 0;
+            bool blocked = false;
+            while (have < pages && !blocked) {
+                uint32_t f = irq_save();
+                uint32_t end = pages - have > 32 ? have + 32 : pages;
+                for (; have < end; have++) {
+                    if (used(start + have)) { blocked = true; break; }
+                    set_used(start + have); zone_free[zone]--;
+                    ledger_alloc_page(start + have);
+                }
+                irq_restore(f);
+            }
+            if (!blocked) {
+                if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
+                return start << 12;
+            }
+            holes++; tentative += have;
+            uint32_t next = (start + have + alignment) & ~(alignment - 1);
+            for (uint32_t i = 0; i < have;) {
+                uint32_t f = irq_save();
+                uint32_t end = have - i > 32 ? i + 32 : have;
+                for (; i < end; i++) { ledger_free_page(start+i); set_free(start + i); zone_free[zone]++; }
+                irq_restore(f);
+            }
+            start = next;
+        }
+    }
+    if (cost) { cost->pmm_words += words; cost->pmm_holes += holes; cost->pmm_tentative += tentative; }
+    return 0;
+}
+/* NORMAL runs are band last too; DMA runs are unchanged. */
 static uint32_t alloc_run(int zone, uint32_t pages, uint32_t alignment)
 {
-    uint32_t low = zone == ZONE_DMA ? PMM_DMA_START_PFN : PMM_NORMAL_START_PFN;
-    uint32_t high = zone == ZONE_DMA ? PMM_NORMAL_START_PFN : PMM_MAX_PAGES;
-    if (pages > high - low || zone_free[zone] < pages) return 0;
-    uint32_t start = (low + alignment - 1) & ~(alignment - 1);
-    while (start <= high - pages) {
-        /* Directory/parser workspaces repeatedly search past the same
-         * occupied kernel/cache prefix. Skip consecutive set bits a word
-         * at a time; first-fit, alignment and accounting stay identical.
-         * Read this hint under the same exclusion as used()/reservation. */
-        uint32_t flags=irq_save();
-        uint32_t occupied=bitmap[start>>5]>>(start&31);
-        irq_restore(flags);
-        if (occupied&1) {
-            unsigned skip=occupied==UINT32_MAX ? 32u : (unsigned)__builtin_ctz(~occupied);
-            start=(start+skip+alignment-1)&~(alignment-1);
-            continue;
-        }
-        uint32_t have = 0;
-        bool blocked = false;
-        while (have < pages && !blocked) {
-            uint32_t f = irq_save();
-            uint32_t end = pages - have > 32 ? have + 32 : pages;
-            for (; have < end; have++) {
-                if (used(start + have)) { blocked = true; break; }
-                set_used(start + have); zone_free[zone]--;
-                ledger_alloc_page(start + have);
-            }
-            irq_restore(f);
-        }
-        if (!blocked) return start << 12;
-        uint32_t next = (start + have + alignment) & ~(alignment - 1);
-        for (uint32_t i = 0; i < have;) {
-            uint32_t f = irq_save();
-            uint32_t end = have - i > 32 ? i + 32 : have;
-            for (; i < end; i++) { ledger_free_page(start+i); set_free(start + i); zone_free[zone]++; }
-            irq_restore(f);
-        }
-        start = next;
-    }
-    return 0;
+    if (zone == ZONE_DMA) return alloc_run_in(ZONE_DMA, PMM_DMA_START_PFN, PMM_NORMAL_START_PFN, pages, alignment, true);
+    uint32_t p = alloc_run_in(ZONE_NORMAL, BAND_END_PFN, PMM_MAX_PAGES, pages, alignment, true);
+    /* Band last: only a run that fits nowhere above the band may use it,
+     * including one that spans the band's end. */
+    return p ? p : alloc_run_in(ZONE_NORMAL, BAND_FIRST_PFN, PMM_MAX_PAGES, pages, alignment, false);
+}
+
+/* fx-kmod KM6: a physically contiguous run inside the module band only, for
+ * a module's read-only run. 0 when the band has no such run; the loader
+ * then refuses the module (`memory`) and never relaxes W^X. */
+uint32_t pmm_alloc_band_run(uint32_t pages)
+{
+    if (ledger_assert_pinned_context) ledger_assert_pinned_context(true,(uintptr_t)__builtin_return_address(0));
+    if (!pages || pages > BAND_END_PFN - BAND_FIRST_PFN) return 0;
+    return counted(alloc_run_in(ZONE_NORMAL, BAND_FIRST_PFN, BAND_END_PFN, pages, 1, false));
 }
 
 uint32_t pmm_alloc_contig(uint32_t pages)
@@ -265,6 +342,13 @@ uint32_t pmm_alloc_contig(uint32_t pages)
     if (!pages) return 0;
     uint32_t p = alloc_run(ZONE_NORMAL, pages, 1);
     return counted(p ? p : alloc_run(ZONE_DMA, pages, 1));
+}
+
+uint32_t pmm_alloc_normal_run(uint32_t pages)
+{
+    if (ledger_assert_pinned_context) ledger_assert_pinned_context(true,(uintptr_t)__builtin_return_address(0));
+    if (!pages) return 0;
+    return counted(alloc_run(ZONE_NORMAL, pages, 1));
 }
 
 uint32_t pmm_alloc_dma_run(uint32_t pages, uint32_t alignment)
@@ -279,6 +363,11 @@ void pmm_free(uint32_t phys)
     uint32_t pfn = phys >> 12;
     if (pfn >= PMM_MAX_PAGES || pfn < PMM_DMA_START_PFN || pmm_is_reserved(phys))
         panic("pmm_free: invalid page %08x", phys);
+    /* fx-kmod KM6 (review 2, finding 1): a band frame returns to the PMM
+     * only writable. pmm_free never changes a mapping, so a frame whose
+     * direct-map PTE is still read-only would fault its next owner. */
+    if (kmod_band_contains(phys) && vmm_kernel_page_readonly && vmm_kernel_page_readonly(phys))
+        panic("pmm_free: read-only band page %08x", phys);
     uint32_t f = irq_save();
     if (descriptors[pfn].pins || ledger_page_pinned(pfn)) {
         irq_restore(f);

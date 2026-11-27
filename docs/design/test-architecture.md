@@ -262,6 +262,16 @@ failing item blocks the image. The suite is `tests/suites/acc-t23.json`
 `build/test-runs/acc-t23/summary.txt` (verdict ACCEPTED, BLOCKED or
 INCOMPLETE, one line per trial item, key figures and evidence paths).
 
+For `acc-quake3` under QEMU TCG, the lead's `fx-q3shortcut` rule distinguishes
+CiukiOS blocking from the application's user CPU work. The assertions retain
+every raw not-responding interval and its CPU split. Only complete activity
+coverage for the window's own TID, with zero blocked time and predominantly
+user CPU, exempts an interval. An overlapping syscall over 250 ms, a drive,
+lock, desktop/server wait, suppressed attribution, or incomplete evidence
+fails. Guest monotonic times correlate records across serial scheduling;
+another thread's CPU use cannot exempt the window. Hardware retains the
+owner's unchanged trial limit. See [the research and record contract](../validation/fx-q3shortcut.md).
+
 - **Case kind `acceptance`** (`scripts/test/acceptance.py`): a boot without a
   test request, driven like a user. The runner presses `n` at
   `SELECT_READY` (Normal at once: the menu's 3 s wait costs about 270 host
@@ -302,6 +312,26 @@ INCOMPLETE, one line per trial item, key figures and evidence paths).
   why the untitled-focus rule could not work: Installer VISE creates each
   DialogBox page hidden and untitled, titles it in WM_INITDIALOG and shows
   it afterwards, so the focus record of a page carried no title.
+- **Keys go to identified programs** (fx-endsession round 2,
+  `docs/validation/fx-endsession.md`). The runner follows the Win32
+  processes of the boot from the kernel's `[win32] start pid= exe=` and
+  `[win32] exit pid=` records and their windows from the desktop's `window
+  pid=` records. A wizard with `programs` (an earlier step's name) presses
+  only while the focused window belongs to a process started since that
+  step and still running: the installer and what it started, never the
+  Welcome window or another program; each logged press names the pid and
+  image. A `close_programs` step is the user's housekeeping before Shut
+  Down: while one of those processes has a shown or minimized window it
+  brings a window of theirs forward (Alt held, Tab once, then twice, and so
+  on) and presses Alt+F4 until the process exits; it passes when nothing of
+  theirs is open (`quiet` seconds without a new start, or `grace` seconds
+  for processes that never show a window, listed as `left_running`), and
+  fails naming the image and the window in front. Every case that runs an
+  installer and then shuts down has this step before its shutdown steps,
+  which stay as they were (Windows 98 cancels a shutdown that a program
+  refuses; the case, not the check, deals with the open program). The step
+  is recorded and not required: a program that could not be closed is judged
+  by the required shutdown steps.
 - **Program output records are whole lines only when written by one
   `write()`**: the kernel publishes every console write as its own
   `[console] ` line, and newlib's unbuffered `stderr` (opened `__SRW|__SNBF`,
@@ -316,6 +346,15 @@ INCOMPLETE, one line per trial item, key figures and evidence paths).
   for a `fail` pattern): the summary shows the item as PASS* and they do not
   block. Today: the DOS full-screen entry refused by QEMU's standard VGA
   readback (f3-29) and the empty CD drive that has no letter yet.
+- **`acc-selftest`** selects loader `T`, awaits self-test END and the final
+  log-write record, then reads `C:\SYSTEM\LOGS\SELFTEST.LOG` from the
+  stopped overlay through the existing read-only FAT reader. The format
+  parser compares disk and serial evidence; profile policy rejects unexpected
+  SKIPs and incomplete reports. Its summary gives PASS/SKIP/PASS*/FAIL counts
+  and the first failure, with directives for any exact known failures.
+  Passing runs retain `SELFTEST.LOG` beside the serial capture. Timing and
+  initial budget qualification are recorded in
+  [the validation note](../validation/acc-selftest.md).
 - Items are independent: a failing case does not stop the run, except the
   `gate` check of the first boot. One run keeps every case directory of the
   suite (pruning keeps the number of cases plus one); a passing case keeps

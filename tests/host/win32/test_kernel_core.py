@@ -13,7 +13,28 @@ if str(ROOT) not in sys.path:
 from scripts.win32 import fixtures, core_fixtures
 
 
+def last_enumerator(header, enum):
+    """fx-areafix2: the last member of `enum <name> {...}` in a kernel header, so the
+    copied-record test covers every action the header declares (records.c bounds)."""
+    import re
+    text = re.sub(r'/\*.*?\*/', '', (ROOT/header).read_text(), flags=re.S)
+    body = re.search(r'enum\s+' + enum + r'\s*\{(.*?)\}', text, re.S).group(1)
+    return re.findall(r'\b(W32_[A-Z0-9_]+)\b(?:\s*=[^,]*)?\s*,?', body)[-1]
+
+
 class KernelCoreTests(unittest.TestCase):
+    def test_context_extended_precedence(self):
+        result = subprocess.run([str(self.program), '--context-extended'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxfpu P1:', result.stdout)
+
+    def test_context_zero_fcw(self):
+        result = subprocess.run([str(self.program), '--context-zero'], capture_output=True,
+                                text=True, env=self.env, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS fx-cxfpu P2:', result.stdout)
+
     def test_unaligned_pe_header_is_readable(self):
         from scripts.win32.census import PE, PEError
         for path in sorted(self.corpus.glob('*.exe')):
@@ -46,6 +67,8 @@ class KernelCoreTests(unittest.TestCase):
                         '-ffunction-sections','-fdata-sections','-Wl,--gc-sections',
                         '-fsanitize=address,undefined','-fno-sanitize-recover=all',
                         '-I',str(ROOT/'src/kernel/include'),
+                        '-DW32_TEST_LAST_FILE='+last_enumerator('src/kernel/include/ciuki/w32_core.h','w32_file_action'),
+                        '-DW32_TEST_LAST_SYSTEM='+last_enumerator('src/kernel/include/ciuki/w32_core.h','w32_system_action'),
                         str(ROOT/'tests/host/win32/kernel_core_test.c'),
                         str(ROOT/'src/kernel/fs/path.c'),
                         str(ROOT/'tests/host/proc/signal_legacy.c'),
@@ -58,7 +81,33 @@ class KernelCoreTests(unittest.TestCase):
         result = subprocess.run([str(self.program)],capture_output=True,text=True,env=self.env,timeout=30)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
         self.assertIn('w32 core: checks=',result.stdout)
+        self.assertIn('PASS fx-hlnew FPU: new Win32 threads start with FCW 027F and MXCSR 1F80',result.stdout)   # trial upd12o c000008f
+        self.assertIn('PASS fx-scperf W32_S_YIELD: value 0 yields to any ready thread',result.stdout)   # round 2: PeekMessage
+        self.assertIn('PASS fx-areafix2 copied-record bounds',result.stdout)
+        # fx-bc-nw4: mapped views of a network file (dirty-only flush, reread).
+        self.assertIn('w32 network section: dirty-only flush, reread after the last view PASS',result.stdout)
+        # fx-xf5 round 3: call 101 CIUKI_SECURITY_SERVICE_FILE's Win32 source.
+        self.assertIn('w32 handover source (fx-xf5 CIUKI_SECURITY_SERVICE_FILE)',result.stdout)
+        self.assertIn('w32 queue status page: read-only mapping, post/select/quit/send/session/idle publication, thread record reuse, release PASS',result.stdout)   # fx-q3msg
+        # fx-instacc round 6 (third review, item 9): explicit lpApplicationName and the virtual COMMAND.COM.
+        self.assertIn('PASS fx-instacc round 6 CreateProcess lpApplicationName',result.stdout)
+        # fx-instacc round 9: lpApplicationName through the syscall validator (acc-installer-restart 76379d87).
+        self.assertIn('PASS fx-instacc round 9 RunOnce hand-off',result.stdout)
+        self.assertIn('PASS fx-scperf queue status LEASE_COVER follows the lease route',result.stdout)   # round 3
+        # fx-peimage: demand-paged image sections for PE views past the 32 MiB snapshot bound.
+        for line in ('PASS fx-peimage paged EXE', 'PASS fx-peimage memory ceiling', 'PASS fx-peimage pressure',
+                     'PASS fx-peimage medium loss', 'PASS fx-peimage relocated paged DLL', 'PASS fx-peimage signed SFX',
+                     'PASS fx-peimage idle', 'PASS fx-peimage retention',
+                     'PASS fx-peimage round 2 attributes', 'PASS fx-peimage round 2 insert the disk'):
+            self.assertIn(line,result.stdout)
         print(result.stdout,end='')
+
+    def test_tray_session_services(self):
+        for mode in ('--service-records', '--session-services'):
+            result = subprocess.run([str(self.program), mode], capture_output=True,
+                                    text=True, env=self.env, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            print(result.stdout, end='')
 
     def test_f5_02_structural_rules_in_production(self):
         # Import/resource/TLS walker failures belong to f5-05; the core checks

@@ -1,6 +1,7 @@
 /* SY-3 Resource Meter model. SPDX-License-Identifier: MIT */
 #include "systools.h"
 #include <stdio.h>
+#include "l10n.h"
 
 void rm_compute(struct rm_state *o, const struct rm_sample *s)
 {
@@ -11,7 +12,7 @@ void rm_compute(struct rm_state *o, const struct rm_sample *s)
 }
 void rm_tooltip(char *out, size_t cap, const struct rm_state *s)
 {
-    snprintf(out, cap, "System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%", s->system_free, s->user_free, s->gdi_free);
+    snprintf(out, cap, _("System Resources: %u%%\nUser Resources: %u%%\nGDI Resources: %u%%"), s->system_free, s->user_free, s->gdi_free);
 }
 unsigned rm_gfsr(const struct rm_state *s, unsigned selector)
 {

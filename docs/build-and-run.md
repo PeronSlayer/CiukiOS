@@ -1,9 +1,56 @@
-# Build and run (Ciuki VMM, F0)
+# Build and run (Ciuki VMM)
 
 The canonical image is the 512 MiB FAT32 HDD image `build/f0/ciukios.img`
 built from the Ciuki VMM kernel (`src/kernel/`) and the F0 loader
-(`src/boot/mbr.asm`, `src/boot/ciukldr.asm`). The 0.8 image is built only on
+(`src/boot/mbr.asm`, `src/boot/ciukldr.asm`). `make build-full` also builds the
+Setup CD (`build/f0/ciukios-setup.iso` and `cd-manifest.json`); `make image` and `make cd`
+run the two steps separately. The 0.8 image is built only on
 branch `legacy-0.8` (`docs/design/foundations-transition.md`).
+
+The Games release edition is an approved variant, separate from
+the canonical build and its acceptance image. After a clean Base build,
+prepare it sequentially under the normal memory cap:
+
+```bash
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- \
+  nice -n 19 python3 scripts/build_games_edition.py
+```
+
+It verifies the twenty calibrated trees at
+`build/downloads/dos-titles/*-installed` against `tests/dos-titles/games20.json`,
+retains sound settings, installs original terms and Games shortcuts, and uses
+the existing DOS C: inventory/removal contract. It reads no network resources.
+Output is isolated under `build/games-edition`; Base files and hash stay intact.
+Games uses a 256 MiB managed FAT16 C: and measures the required outer-disk
+capacity, so the twenty-title package is not blocked by Base's 128 MiB C:.
+The builder refuses existing output or insufficient DOS/outer-disk space and
+never silently changes geometry.
+Tests and acceptance continue to use `build/f0/ciukios.img` exclusively.
+
+The canonical build also installs local private payloads, but only when
+a manifest is present under `legacy/local/payloads/*/payload.json`. Use
+`CIUKI_PRIVATE_PAYLOADS=<directory>` to read another directory, or
+`CIUKI_PRIVATE_PAYLOADS=none` to disable them. The Setup CD and update packages
+skip them unless they get `--with-private-payloads`, and release assembly
+refuses them; see [Private payloads](design/private-payloads.md).
+
+Base, Games and Base-only VM packages share one SemVer identity across three
+release tags, with three asset groups and two approved disk hashes; see
+[Release process](release-process.md).
+## Ready beta downloads
+
+The [three beta releases](release-notes-1.0-beta.md) share version
+`1.0.0-beta.1`: Base (512 MiB disk and Setup ISO), Games edition (a larger
+ready disk with twenty installed DOS shareware/demo titles), and VM (Base
+for QEMU, VMware, VirtualBox and OVA). Each carries its own sources, notices
+and checksums. Install the VM software separately; no emulator is bundled.
+Publication still requires approved image evidence.
+
+For download checksums, Rufus/balenaEtcher/Linux `dd` writing instructions,
+Setup and VM launch steps, use the [release notes](release-notes-1.0-beta.md#installation-and-vm-packages);
+the [tester guide](beta-testers.md) covers installation on a PC, collecting
+logs with **Collect logs for CiukiOS** and sending them.
+**A raw image write erases the entire selected destination disk.**
 
 ## Dependencies (Linux host)
 
@@ -22,8 +69,11 @@ branch `legacy-0.8` (`docs/design/foundations-transition.md`).
 
 ## Commands
 
+Check available host memory with `free -h` first. Run full builds in a capped
+user scope, sequentially with QEMU jobs.
+
 ```bash
-make build-full        # kernel (build/f0/VMM.ELF), apps, the cached upper Wine DLLs, then the image, with T1 checks and build-manifest.json
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full # kernel (build/f0/VMM.ELF), driver modules, apps, Wine DLLs, disk image and Setup CD with manifests
 make upper             # only the reused Wine DLLs (cached; needs make apps first)
 make test-host         # T0: kernel library, loader statics, runner, fixtures, loader model
 python3 scripts/loader_budget.py   # loader bytes per section and free bytes in its fixed 48-sector extent
@@ -35,7 +85,7 @@ make qemu-run-full     # interactive boot (scripts/run_f0.sh "f0:boot run=000000
 ```
 
 `scripts/test/run.py` takes the first free runner slot (`.qemu.slot0`/`.slot1`;
-`CIUKI_RUNNER_SLOTS`, default 2, max 4, so two suites may run at once), refuses
+`CIUKI_RUNNER_SLOTS`, default 2, max 4), refuses
 when all slots are busy, when a manual QEMU runs outside the runner scopes, or
 when memory is short (2 GiB plus 2 GiB per other running slot), runs each
 case under `systemd-run --user --scope -p MemoryMax=1500M -p MemorySwapMax=0`
@@ -43,6 +93,10 @@ on a qcow2 overlay in `build/test-runs/<suite>/<run-id>/`, and writes
 `result.json` plus the raw serial log. Profiles are in `tests/profiles/`,
 suites in `tests/suites/` (`docs/design/test-architecture.md`,
 `docs/design/f0-acceptance.md`).
+
+The repository working rule is **one QEMU at a time**, even though the runner
+supports multiple slots. Never rebuild the backing image or run host runner
+tests while a suite is using it.
 
 Interactive runs use TCG by default; KVM is only for the `qemu-fast`
 developer profile and never for evidence.
@@ -53,7 +107,9 @@ host suites and a canonical `make build-full` of the merged tree; the resulting
 image goes to hardware with its SHA-256, serial capture and disk logs as
 evidence. Authorized QEMU uses are the DOS conformance battery of f3-48
 (`f3:dos-conformance`), F6 network cases, F7 3D API development/tests and the
-short boot smoke before a hardware image. Other QEMU evidence resumes on the
+short boot smoke and the mandatory `acc-t23` acceptance suite before a hardware image
+(owner decision 2026-10-27). No intermediate hardware image is prepared unless
+the owner asks. Other QEMU evidence resumes on the
 owner's request.
 
 ### Network QEMU cases (F6)
@@ -71,9 +127,26 @@ The kernel's native networking uses the pinned lwIP 2.2.1 stack, DHCP for
 primary-interface IPv4 configuration, DNS resolution and the socket API.
 The public socket syscalls are implemented by CiukiOS; the [developer API
 reference](developer-api.md) lists their numbers, records and limits. lwIP's
-upstream BSD socket adapter is not used. The NetSurf M1 browser is currently
-limited to `file:`
-and `data:` content; HTTP/HTTPS fetching is a later browser milestone.
+upstream BSD socket adapter is not used. The NetSurf browser fetches HTTP and
+HTTPS pages (BearSSL TLS 1.2) through that stack. Internet Options includes
+automatic proxy configuration from an explicit PAC URL, optional automatic
+Dial-Up Networking and persistent Temporary Internet Files for Work Offline.
+Client for Microsoft Networks implements Windows NT domain validation,
+NETLOGON scripts and remembered mappings, with local logon fallback unless
+policy requires validation. See the [browser and network design](design/network-gaps.md).
+
+Graphics-family drivers are built as loadable kernel modules, selected at
+boot for present hardware; Device Manager offers Disable per device. NVIDIA
+2D uses X.Org nouveau and Linux 6.1.100 nouveau in its family module. Intel
+i915 and VIA DRM/OpenChrome are packaged in theirs. These paths, Radeon
+R300/R400 and Direct3D are implemented with per-chip/function limits; consult the [support list](../config/hardware-support.json).
+Win16 is implemented for supported NE programs and installers. Direct3D
+queries preserve live DirectDraw surfaces, palettes and clippers.
+
+Shut Down, Restart and Log Off follow Windows 98 end-session behaviour;
+application refusals cancel the operation and unresponsive windows offer
+End Task. Close-on-exit DOS batches remain open through PAUSE and other key
+waits until the command finishes.
 
 The NetSurf 3.11, zlib 1.3.1 and libpng 1.6.59 archive SHA-256 pins are in
 [`config/netsurf.json`](../config/netsurf.json); the apps build verifies them
@@ -82,16 +155,63 @@ in `src/kernel/net/lwip/import.json`. NSIS 2.51 source and binary pins are in
 [`config/nsis.json`](../config/nsis.json), for host-side installer fixtures.
 No normal build downloads these inputs or falls back to an unpinned version.
 
+### LAN log streaming (netlog)
+
+CiukiOS can stream its kernel log, the SYSTEM logs and its crash records to
+the development PC over the LAN as RFC 5424 syslog over UDP (design:
+[ciukios-update.md](design/ciukios-update.md), "netlog"). It is off unless
+configured; release images carry no configuration. Start the collector
+once; it keeps running across any number of boots and writes one file per
+boot, never overwriting one:
+
+```bash
+# foreground
+python3 scripts/netlog_recv.py --port 5514
+# or as a long-lived background service of the user session
+systemd-run --user --unit=ciuki-netlog -p MemoryMax=256M \
+    python3 "$PWD/scripts/netlog_recv.py" --port 5514 --image-sha <image sha256>
+journalctl --user -u ciuki-netlog -f      # one line per new boot
+systemctl --user stop ciuki-netlog
+```
+
+Files: `legacy/local/physical/<image-sha8>/net/boot-<boots>-<identity8>-<boot_id>.log`
+(untracked) and `index.tsv` (one row per boot). `<image-sha8>` comes from the
+update lane's `[update] identity= base=` record, else `--image-sha`, else
+`unknown`; `<boots>` is the persistent boot counter (`[bootstat] bound
+boot=`). Lines are the records as in `BOOT.LOG`; `[prevboot] ` lines are
+the previous boot's black-box tail (its crash record), `[syslog NAME] `
+lines come from `C:\SYSTEM\LOGS`, `# netlog-recv gap:` lines count lost
+records. Read the kernel's own counters in `[netlog] sent= dropped=`.
+
+Enable it on the CiukiOS side with one of (first match wins):
+
+| Where | Example | Use |
+| --- | --- | --- |
+| QEMU fw_cfg item | `-fw_cfg name=opt/it.alcybercloud.ciukios/netlog,string=netlog=10.0.2.2` | QEMU runs, no image change, not a test request |
+| `BOOT.CFG` token | `safe=0 serial=1 netlog=192.168.1.20` (or `netlog=<ip>:514`, `netlog=0`) | trial hardware image |
+| `C:\SYSTEM\SETTINGS\netlog.cfg` | `enabled=1`, `collector=192.168.1.20`, `port=5514` | trial configuration on an installed system |
+
+Under QEMU user-mode networking the guest reaches the host's loopback at
+`10.0.2.2`, so the collector's default bind (all addresses, port 5514)
+receives it; the netdev must not use `restrict=on` (the runner's `f6-net`
+cases do). On the LAN the collector must be on the same subnet as CiukiOS
+(an off-link address is refused), its address must be private (10/8,
+172.16/12, 192.168/16) or link-local (169.254/16), and the PC's firewall
+must accept UDP 5514. `netlog=broadcast` and `collector=broadcast` work
+only under QEMU. Lines of `C:\SYSTEM\LOGS` are streamed only to a
+collector named in `BOOT.CFG` or `netlog.cfg`. The boot log records `[netlog] config source= state=`, `[netlog]
+start collector=` and, every minute while sending, `[netlog] sent=`.
+
 ### Reused Wine DLLs (f5-20D)
 
 `make build-full` runs `make upper` between the apps and the image
 (`kernel -> apps -> upper -> image`). The step is
 `python3 scripts/win32/wine_upper.py cached-build`; `make apps` does not
-depend on it. It keeps the sixteen reused Wine 10.0 PEs (the qualified entries
-of `config/wine-upper.json`) in `build/win32/upper/pe`, which `make clean`
-leaves alone, and `scripts/build_image.py` stages them in the builtin store
-(they replace the census placeholders of comctl32, comdlg32, ole32 and
-shell32).
+depend on it. It keeps the reused Wine 10.0 PEs in `build/win32/upper/pe`,
+which `make clean` leaves alone, and `scripts/build_image.py` stages the
+nineteen qualified entries of `config/wine-upper.json` in the builtin store
+(they replace the census placeholders of comctl32, comdlg32, ole32, shell32
+and dplayx). OLEDLG and WININET are built but stay pending qualification.
 
 - The PEs are rebuilt (allow about 1–6 minutes, `scripts/win32/build-wine-dlls.sh
   --upper-build`) only when the cache key changes: the SHA-256 of the pinned
@@ -145,22 +265,167 @@ keeps the overlay, `screen.ppm` when taken and `screen-fail.ppm`. Because
 boot stops the campaign there. The case kind and its rules are in
 [test architecture](design/test-architecture.md#normal-boot-cases-amendment-2026-10-11).
 
-### Acceptance before a hardware image (acc-t23)
+### Acceptance before a hardware image
 
 `scripts/test/acceptance.sh` (`make qemu-acceptance`; `--case <id>` for one
-case) runs the owner's trial list on `qemu-t23` the way a user works: normal
-boot and desktop at 1024x768 with no error notice and generated CDs (items 1
-and 4), the Quake III Arena demo installer and game (2), the five DOS games
-of the Games menu with full screen and return (3), NetSurf on the local copies
-of the owner's two sites (5, snapshots in `build/downloads/ns-sites-2026-10-26`
-or `$CIUKI_NS_SITES`, never committed), Safe Mode, Restart and Shut Down (6, 7,
-8) and, once fx-is5boot is merged, an InstallShield 5 setup (9). The image must
-come from a tree that has the acceptance records (the desktop's diagnostic
-lines and `[dosvm-window] video`). The verdict and one line per item are in
-`build/test-runs/acc-t23/summary.txt`; ACCEPTED is the only passing exit
-status, a failing item blocks the image (known QEMU deviations are shown as
-PASS* with their directive). Rules and predicates:
+case) exercises normal boot, desktop, generated CDs, original installers,
+DOS and Windows 3D programs, browser fixtures, Safe Mode, Restart and Shut
+Down on the configured reference QEMU profile. Installer and site fixtures
+are local test inputs; they are not included in release media. The runner
+records a verdict and one line per item in its suite directory under
+`build/test-runs/`. ACCEPTED is the passing exit status; a failing item
+blocks the image. Rules and predicates:
 [test architecture](design/test-architecture.md#acceptance-cases-amendment-fx-accept-2026-10-27).
+
+## SSH access for testing
+
+Trial images carry the SSH service (`/System/Services/sshd`, Dropbear 2026.94
+ported in `apps/sshd/`; design `docs/design/ciukios-update.md` 11-13). It is
+off on release images: PID 1 starts it only when `C:\SYSTEM\SETTINGS\trial.cfg`
+has `ssh=1` or the boot options carry `ssh=1`. It listens on port 22 for LAN
+(RFC 1918) peers on the Ethernet interface's own subnet only (never dial-up,
+DCC or PPTP peers), accepts enabled administrator accounts with ssh-ed25519
+public keys from `/System/Settings/SSH/u<uid hex>/authorized_keys`, generates
+its ed25519 host key crash-safely at service start under
+`/System/Security/SSH`, allows at most 4 sessions, and logs every session and
+command to the kernel log (and its own connection lines to
+`C:\SYSTEM\LOGS\SSH.LOG`). After authentication the shell, scp and every
+program they start run under the administrator account's own credential
+(the kernel's `[security] remote session` line), so the kernel's file
+policy applies exactly as at the console.
+
+Provision the owner's and the lead's keys (public files only; the private
+keys stay untracked in `legacy/local/ssh/`) into the trial image the chain
+produces (never the canonical image, which the script refuses; no image is
+copied):
+
+```bash
+python3 scripts/ciuki_ssh_setup.py --image build/test-runs/ssh/trial.img --trial-cfg update_confirm=manual
+# or into a staging folder the image preparation copies:
+python3 scripts/ciuki_ssh_setup.py --stage build/f0/trial-stage
+```
+
+The trial hardware image starts in Italian (owner decision 2026-11-09,
+`docs/design/localization.md`): set the machine UI language, the Italian
+regional formats and the Italian 142 keyboard in the same trial image (the
+canonical image stays English and is refused):
+
+```bash
+python3 scripts/ciuki_language_setup.py --image build/test-runs/ssh/trial.img --language it
+# keep the image's keyboard layout: --keyboard keep; back to English: --language en
+python3 scripts/ciuki_language_setup.py --stage build/f0/trial-stage --language it
+```
+
+From the development PC (OpenSSH client; replace the address with the
+machine's, or use QEMU user-mode networking with
+`-netdev user,id=n0,hostfwd=tcp::2222-:22` and `-p 2222`/`-P 2222`):
+
+`scp` needs `-O` (the classic SCP protocol): OpenSSH 9 and later use SFTP by default, and the CiukiOS server has no SFTP subsystem yet.
+
+```bash
+ssh -i legacy/local/ssh/owner_ed25519 CiukiUser@192.168.1.23          # interactive shell
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 ciuki-status
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' > boot.log
+scp -O -i legacy/local/ssh/lead_ed25519 build/f0/update/pkg.cup CiukiUser@192.168.1.23:/Documents/Updates/
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update stage /Documents/Updates/pkg.cup'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-screenshot /Documents/shot.bmp'
+scp -O -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23:/Documents/shot.bmp .
+```
+
+#### 3D hardware-path switches
+
+Three switches in `C:\SYSTEM\SETTINGS\display3d.cfg` (the SETTINGS folder,
+`C:\CiukiOS\System\Settings` on a native layout), read at boot
+(`[settings] display3d agp= present_overlap= shadow= source=`). `agp` and
+`present_overlap` are **off** by default (off is exactly the behaviour
+before fx-agpport); `shadow` is `auto`.
+
+- `agp=1`: Linux agpgart brings up the AGP bridge at the first Mesa client.
+  Each client then gets a 16 MiB AGP texture heap. With `agp=0` the bridge
+  is never touched (`[agp] switch agp=0`, `[3d] mesa heaps ...
+  agp=switch_off`).
+- `present_overlap=1`: the 3D presentation keeps one frame in flight. With
+  `present_overlap=0` it drains the engine every frame, as before.
+- `shadow=auto|0|1` (fx-q3cpu round 6): the Savage shadow status page,
+  X.Org's `Option "ShadowStatus"`. `auto` (the default, never written to the
+  file) and `1` give the first Mesa client of the boot the page, with agp=0
+  as with agp=1 (upstream enables it for DRI on a PCI bus too); `0` keeps the
+  status registers (`[3d] shadow screen on=0 reason=switch_off`). See
+  `docs/validation/fx-q3cpu.md` section 12. `1` also does what X's
+  `"on"` does without DRI (fx-q3cpu round 7, section 13): from boot, the
+  desktop's 2D engine writes its status words to the last 32 bytes of the
+  cursor page, and the 2D waits read them there rather than the status
+  register (`[accel] savage shadow area on|refused ...`, `area=` and
+  `ddx_shadow=` in `[accel] driver=savage`). Only on the SuperSavage with
+  its command overflow buffer; `0` leaves the 2D waits on the registers,
+  and `auto` too unless the 3D page is on: then they read the page, as X
+  does with DRI (fx-q3cpu round 8, section 14.1).
+  Since round 8 the area has its own durable attempt
+  (`accel-shadow-area-<vendor>-<device>.cfg` in the settings folder), begun
+  once the 2D attempt has ended and ended by the engine's clean stop or a
+  clean shutdown. An attempt left by a freeze, a reset or an engine fault
+  turns the area off at the next activation and takes `shadow` one notch
+  down, `1` to `auto` (a `0` or `auto` already in the file stays), with 2D
+  acceleration and the 3D page's own attempt kept (`[accel] savage shadow
+  area fallback ...`, `[3d] display3d rewrite op=area-fallback ...`).
+  `ciuki-update display3d shadow=1` enables it again.
+
+Set them over SSH as an administrator, with `ciuki-update display3d` or the
+command prompt's `DISPLAY3D` (no argument shows the three values). Both go
+through the SYSTEM setting service. A key you do not name keeps its value.
+Changes take effect at the next boot.
+
+AGP fallback (fx-savageagp, `docs/validation/fx-savageagp.md`). Every
+`agp=1` Mesa client runs under a durable attempt
+(`accel-agp-<vendor>-<device>.cfg` in the SETTINGS folder, `[agp] attempt
+begin|end`). It is cleared only by the client's clean close. If a freeze,
+an engine reset or a refused close leaves the attempt behind, the next agp=1
+client turns AGP off: it plays on the card heap and rewrites `display3d.cfg`
+with `agp=0` and a comment line. It logs `[agp] fallback agp=0
+reason=previous_attempt ...`. Later boots read `[settings] display3d agp=0
+source=display3d.cfg`. To try AGP again, run `ciuki-update display3d agp=1`
+and reboot.
+
+Shadow page fallback (fx-q3cpu round 6): every client that uses the shadow
+status page runs under its own durable attempt
+(`accel-shadow-<vendor>-<device>.cfg`, `[3d] shadow attempt begin|end`), with
+the same rules: an attempt left behind turns the page off for the boot and
+rewrites `display3d.cfg` with `shadow=0` (the other keys kept), logged as
+`[3d] shadow fallback shadow=0 reason=previous_attempt ...`. To use the page
+again, run `ciuki-update display3d shadow=auto` and reboot.
+
+The fallbacks read `display3d.cfg` back first and change only their own key
+(fx-q3cpu round 7; the area's since round 8), so a `DISPLAY3D` or `ciuki-update display3d` change made
+earlier in the same boot keeps its values. `[3d] display3d rewrite
+op=agp-fallback|shadow-fallback|area-fallback read=file|empty|invalid|unreadable ...`
+names what the file held and the switches written. A file that cannot be
+read back or does not parse gets this boot's switches with the fallback's key.
+
+```bash
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=1'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d present_overlap=1'
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d agp=0 present_overlap=0'   # both off
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-update display3d shadow=0'   # status registers only
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 reboot
+ssh -i legacy/local/ssh/lead_ed25519 CiukiUser@192.168.1.23 'ciuki-logs boot' | grep -a 'display3d\|\[agp\]\|\[pci\] master\|mesa heaps\|\[3d\] shadow\|\[accel\] savage shadow\|\[accel\] driver=savage\|\[3d\] feed\|feed-stop'
+```
+
+Shell built-ins: `help`, `whoami`, `ciuki-status` (build id, installed
+identity, base image, uptime, network), `ciuki-logs [list|boot|boot1|boot2|ssh|name]`,
+`dir`, `type`, `exit`, `ciuki-update …`, `ciuki-run <program> [args]`
+(console relayed, Ctrl-C ends it), `ciuki-ps`, `ciuki-stop <pid|name>`,
+`ciuki-screenshot <file.bmp>`, `ciuki-areatest run|start|wait|report|status`
+(the area self-test of every inventory row, trial machines only; report
+`/Documents/SelfTest/AREAREPORT.TXT`, see `docs/design/area-selftest.md`),
+`reboot` (`ciuki-reboot`), `shutdown`, and any `/Programs/<name>`. Only administrator accounts can log in; the kernel
+refuses SECRET system paths and writes to SEALED ones as for that
+administrator at the console (system files change only through
+`ciuki-update`; `ciuki-logs` reads the logs through the administrator log
+service), scp and screenshots write under `/Documents` or a profile only, and
+`ciuki-stop` never ends a SYSTEM process (design D2).
+Passwords are not accepted (keys only; design D4). `scripts/ciuki_deploy.py`
+takes `--user CiukiUser --key legacy/local/ssh/lead_ed25519`.
 
 ## Version
 
@@ -187,6 +452,73 @@ PASS* with their directive). Rules and predicates:
 Bump the version by editing `config/version.json` and those three files, then
 `make build-full`. Publication of `main` prereleases stays governed by
 `config/release-policy.json`.
+
+## Update packages
+
+`docs/design/ciukios-update.md` is the contract. The signing key pair lives on
+the development PC: `legacy/local/update-key/update-private.pem` (untracked,
+mode 600) and its public half in `config/update-public-key.pem` and
+`src/kernel/include/ciuki/update_key.h` (tracked; a machine verifies only with
+the key its kernel carries, so a new key means a new image):
+
+```sh
+python3 scripts/make_update.py keygen            # once; --force replaces the pair
+```
+
+Build a package from the canonical build against the installed base (the base
+build's `build-manifest.json`, or the base `ciukios.img` itself), inspect it,
+and serve `build/f0/update/` on the LAN when a CiukiOS fetches by URL:
+
+```sh
+python3 scripts/make_update.py build --base legacy/local/deploy/installed-manifest.json \
+    --image build/f0/ciukios.img              # -> build/f0/update/<version>-<identity8>.cup
+python3 scripts/make_update.py inspect build/f0/update/<file>.cup
+python3 scripts/make_update.py serve --port 8080     # binds the LAN interface; LAN clients only
+```
+
+Large files that changed little (`/System/DOS/UNIFIED.IMG`) ship as CDL1 byte
+deltas (`file patch`, docs/design/ciukios-update.md 3.4) when the installed
+image's bytes are at hand and its kernel reads patches; a volume short of room
+gets the update split automatically (`--budget`, the free bytes of the system
+volume before the upload):
+
+```sh
+python3 scripts/make_update.py build --base legacy/local/deploy/installed-manifest.json \
+    --base-image <installed ciukios.img> --budget 116000000 --image build/f0/ciukios.img
+    # -> <version>-<identity8>.cup, or -1of2.cup, -2of2.cup with their .state.json
+python3 scripts/make_update.py inspect <file>.cup --base-image <installed ciukios.img>   # checks every patch
+```
+
+On CiukiOS (administrators): `ciuki-update stage <package.cup>` verifies the
+signature and every file hash and arms the apply for the next start;
+`ciuki-update status`, `confirm`, `cancel`, `rollback`, `trial on|off`. The
+boot log prints `[update] identity=... base=... applied=... rollback=...` at
+every start; the Startup menu's `0. Previous CiukiOS version` restores the
+rollback set, and the loader does it by itself after two failed starts of a
+new version (Last Known Good).
+
+The whole trial cycle from the PC, once the SSH lane's server and the lead key
+are on the machine (`legacy/local/ssh/lead_ed25519`):
+
+```sh
+python3 scripts/ciuki_deploy.py --host 192.168.1.23 --base build/f0/build-manifest.json   # first time
+python3 scripts/ciuki_deploy.py --host 192.168.1.23                                      # afterwards
+python3 scripts/ciuki_deploy.py --host 192.168.1.23 --base-image <installed ciukios.img> --budget 116000000
+```
+
+It builds, pushes (`scp`), stages, reboots, waits for SSH, verifies
+`identity=`, confirms, and collects the logs into
+`legacy/local/physical/<identity>/deploy-<timestamp>/`; one line says
+`deploy OK ...` or `deploy FAILED ...`, and `legacy/local/deploy/journal.jsonl`
+keeps every deployment.
+
+Host tests: `tests/host/test_update_package.py` (package build, openssl
+signature, the kernel's parser and BearSSL verifier, CDL1 patches of a
+UNIFIED.IMG-like disk image through the kernel's decoder, the budget split),
+`tests/host/fs/test_update_apply.c` (every device event of staging, apply and
+rollback cut once), `tests/host/bootstat_test.c` and `test_startup_menu.py`
+(the loader's Last Known Good count and the menu item), all in
+`scripts/test/host_kernel_tests.sh`.
 
 ## Boot tokens, the splash bar and the 2D indicator
 
@@ -272,6 +604,32 @@ directory bound, unmount/remount/stale handles, and failure injection at every
 device read and at the workspace allocation. `test_ntfs_runner` covers IDE slot
 allocation, QEMU drive arguments, the evidence checker and the f4-media
 predicates without QEMU.
+
+NTFS write engine (fx-bc-ntfsw, `ntfs_rw.h`; decisions in
+`docs/validation/fx-bc-ntfsw.md`):
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.test_ntfs_rw -v
+NTFSW_CUT_STEP=1 nice -n 19 python3 -B -m unittest tests.host.test_ntfs_rw.NtfsRwTest.test_power_cut_at_every_write_request
+```
+
+It builds `tests/host/fs/ntfs_rw_harness.c` with the library under ASan/UBSan,
+runs it on mkntfs images in `build/host/ntfsw/` and reads every result back
+with ntfs-3g (`ntfscat`, `ntfsls`, `ntfsinfo`, `ntfsresize --check`,
+`ntfsfix -n`, libntfs-3g). The power-cut test cuts every third write request
+by default (`NTFSW_CUT_STEP=1`: every request) in four loss modes. The group
+`ntfs-rw` of `host_fs_tests.sh` runs the suite.
+
+NTFS writes through the VFS, DOS INT 21h and Win32 (round 2):
+
+```bash
+nice -n 19 python3 -B -m unittest tests.host.test_ntfs_write_paths -v
+NTFSW_CUT_STEP=1 nice -n 19 python3 -B -m unittest tests.host.test_ntfs_write_paths.NtfsWritePaths.test_vfs_power_cut_behind_the_write_back_cache
+```
+
+It builds `tests/host/fs/test_ntfs.c` (mode `rw`), `tests/host/dos/ntfs_int21_test.c`
+and `tests/host/win32/kernel32_ntfs.c` under ASan/UBSan into `build/host/ntfs-write/`;
+group `ntfs-write-paths` of `host_fs_tests.sh`.
 
 `python3 scripts/test/run.py f4-media` (the lead, after the canonical build)
 includes twelve `ntfs-*` cases: `clean`, `fragmented`, `names`, `compressed`,
@@ -365,9 +723,11 @@ probes end `NOT_RUN reason=fixtures_absent` without the fixture disk).
 
 ### Pre-installed shareware games
 
-Owner decisions 2026-10-12/14 and 2026-10-25: Wolfenstein 3-D, DOOM, Quake and the Warcraft II demo are pre-installed in
-their shareware releases, the only ones whose packages may be passed on
-(the registered data above stays local). The original archives are vendored
+Base includes Wolfenstein 3-D, DOOM, Quake and Duke Nukem 3D shareware
+and the Warcraft II demo. Only the pinned, approved distributions may be
+redistributed (registered data above stays local). Games edition adds twenty
+installed DOS shareware/demo titles from the public catalogue; see the
+[release notes](release-notes-1.0-beta.md#games-edition-twenty-installed-dos-titles). The original archives are vendored
 under `third_party/games/` with their licence documents and an
 `UPSTREAM.json` that pins the archive (size, SHA-256, SHA-1, MD5, two
 published references) and every installed member:
@@ -377,6 +737,7 @@ published references) and every installed member:
 | `wolf3d-shareware` | `1wolf14.zip` (Wolfenstein 3-D 1.4, episode 1) | `cb2a2ef7…59451a8` | `\WOLF3D` (all 12 files of `W3DSW14.SHR`) |
 | `doom-shareware` | `doom19s.zip` (DOOM 1.9, episode 1) | `cacf0142…1b486e6` | `\DOOM` (16 files of `DOOMS_19.1`+`.2`, without the DOOM FAQ) plus `CIUKI.CFG` |
 | `quake-shareware` | `quake106.zip` (Quake 1.06, episode 1) | `ec6c9d34…7553239` | `\QUAKE` and `\QUAKE\ID1` (all 16 original members) |
+| `duke3d-shareware` | `3dduke13.zip` (Duke Nukem 3D 1.3D, Episode One) | `c67efd17…df3d0e` | `\DUKE3D`, original members and Sound Blaster configuration |
 | `war2-demo` | `war2demo.exe` (Blizzard's Warcraft II DOS demo v1.20elc, six scenarios; the final electronic release, mirrors classicdosgames.com and dosgames.com agree) | `f837a7d4…028131` | `\WAR2` and its `DATA`, `DEMODATA`, `DRIVERS`, `KALI`, `UTIL` (all 66 files of Blizzard's installer, byte-identical) plus generated `DRIVERS\DIG.INI`, `DRIVERS\MDI.INI` (Sound Blaster 16, A220 I7 D1 H5; the demo reads them in `DRIVERS`) and `WAR2.BAT` (starts `WAR2.EXE`, which uses the DOS VM's VESA BIOS; `UVCONFIG.EXE` and `UNIVBE.DRV` are not needed) |
 
 The image build never downloads: `scripts/build_image.py` calls
@@ -389,8 +750,10 @@ match with the owner's local files that is not a pinned shareware file, and
 installs the games inside `build/f0/dos/UNIFIED.IMG`. This is the sole DOS
 base in the canonical image, at `/system/dos/UNIFIED.IMG`, with a partitioned
 FAT16 guest and the qualified fork/CIUKIDF.SYS. Trailing unused zero sectors
-are cut; the VMM exposes the existing 128 MiB geometry with zeros beyond the
-stored prefix. Licence documents and `UPSTREAM.json` files remain
+are cut; the VMM reads logical capacity from the validated FAT16 geometry
+and supplies zeros beyond the stored prefix. Base keeps its 128 MiB DOS
+layout; Games edition uses a 256 MiB DOS volume and a larger outer FAT32
+release image, sized from measured allocation and reserve. Licence documents and `UPSTREAM.json` files remain
 at `/system/licenses/<package>-<file>`. To build or inspect it alone:
 
 ```bash
@@ -404,24 +767,27 @@ unless the owner's local fixture disk above is attached (it takes
 precedence); the f3-06 workload probes use only the local fixture disk.
 The F3-18 Quake probe uses the bundled disk directly.
 The Ciuki menu's Programs > Games lists "Wolfenstein 3D (shareware)" and
-"DOOM (shareware)" and "Quake (shareware)": each opens a DOS window titled
+"DOOM (shareware)", "Quake (shareware)", Warcraft II demo and Duke Nukem 3D:
+each opens a DOS window titled
 after the game, which
 types `CD \WOLF3D` and `WOLF3D.EXE` (or `CD \DOOM` and
 `DOOM.EXE -config CIUKI.CFG`, or `CD \QUAKE` and `QUAKE.EXE`) at the DOS
 prompt once the window has keyboard focus. The same works from Run…: `dosbox \WOLF3D\WOLF3D.EXE`
 (`dosbox [--name=TITLE] [COMMAND...]`; letters, digits and `\ . - _ : / = ,`
-and spaces). Licence status, including the Wolfenstein 3-D bundling clause
-still open with the owner: `docs/design/f3-acceptance.md`, f3-06 amendment.
+and spaces). Licence status and the recorded Wolfenstein 3-D bundling decision: `docs/design/f3-acceptance.md`, f3-06 amendment.
 
-Since 2026-10-25 the DOS shell of these windows is `CIUKISH.COM` (a
-non-permanent COMMAND.COM), so `exit` closes the window, XMS is visible and
-575 KB of conventional memory are free, which Wolfenstein 3-D needs (515 KB).
+The unified DOS image installs FreeCOM as `COMMAND.COM`, built from the
+pinned source with prompt notifications for close-on-exit windows. `exit`
+closes an interactive DOS Box. A batch stays open at PAUSE and other key
+waits until it finishes. Available conventional/XMS memory depends on loaded
+devices; use the guest's memory report for the current configuration.
 
 Quake's original `SLICNSE.TXT` and `LICINFO.TXT` also ship under
 `/system/licenses/quake-shareware-*`. The native DPMI server and existing
 24 MiB shared pool exceed the game's 8 MB minimum/16 MB recommendation.
-Use default VGA 320x200, INT 33h mouse and SB16 `A220 I7 D1 H5 T6`; higher
-VBE modes and CD audio remain unavailable to the guest. Research and
+The default is VGA 320x200, INT 33h mouse and SB16 `A220 I7 D1 H5 T6`.
+VBE discovery exposes the firmware mode list in windows and full screen;
+a VBE graphics mode set requests the full-screen display path. Research and
 requirements: [Quake shareware design](design/quake-shareware.md).
 
 The lead builds once and runs the T23 workload profile, including
@@ -444,7 +810,8 @@ The loader reads the QEMU fw_cfg item `opt/it.alcybercloud.ciukios/test`
 Grammar: `f0:<probe|all> run=<8 hex> [platform=e500]`; `platform=e500` is
 accepted only from fw_cfg and forces the firmware-first input policy. On a
 physical PC the loader menu (`P`) accepts the same request. Without a request
-the kernel boots to its scaffold prompt on COM1 (38400 8N1) and the screen.
+the kernel starts the normal desktop and writes enabled serial logging to
+COM1 (38400 8N1).
 
 ## Physical machines
 
@@ -526,6 +893,74 @@ program is stripped and `setup_program_sha256` is the installed file,
 `installed_sha256`, `installed_bytes`. The per-file `elf` evidence under
 `lua`/`desktop`/`tcc`/`netsurf` still describes the complete build outputs.
 Host tests: `tests/host/test_image_native_strip.py`.
+
+### Symbol map of a build (fx-gamesquit round 3)
+
+The image build writes `symbol-map.json.gz` beside the image (build output,
+never inside the image), so the address profiles a trial machine logs can be
+named against that build's own binaries. One record per module the build
+produced: path in the image, kind (`kernel`, `pe`, `elf`), load ranges and
+symbols as absolute addresses. Format and parser: `scripts/symbol_map.py`.
+
+- Built-in PE DLLs and programs: `make apps` links every PE with
+  `LINK=/map` in the environment (`apps/build_apps.py`; lld-link prepends
+  `LINK` to its command line as MSVC link.exe does, so a recipe's own
+  `/map:<file>` still wins). Each link leaves `<output stem>.map` beside its
+  PE (`opengl32.py` keeps its own in `opengl32-objects/`). The PE bytes do
+  not change. A map is used only when it describes the same link: preferred
+  load address, timestamp (unless a `/brepro` "Repro mode" map) and every
+  exported address of the PE present in it. Otherwise the PE's export table
+  is used and the record says `symbols_from: exports`.
+- The cached Wine "upper" DLLs and programs (`scripts/win32/wine_upper.py`,
+  fx-gamesquit round 4): every link of the recipe adds
+  `-Wl,-map:<cache>/pe/<stem>.map` (recipe field `map`; winegcc passes the
+  option to lld-link unchanged). The map is a side file, so the PE hashes of
+  `config/wine-upper.json` do not move, but the recipe key does: the first
+  `make upper` after the change rebuilds the set once. `upper_dlls.py` copies
+  each map beside its staged PE, where the symbol map finds it. Until that
+  rebuild, and for the other cached Wine lanes (`wsh.py`, `wine_help.py`,
+  `wine9_d3d.py`), the records stay `symbols_from: exports`.
+- Native programs and services (ELF32 ET_EXEC, all at 0x400000): their
+  `.symtab`, which `--strip-debug` keeps.
+- The kernel: the complete `build/f0/VMM.ELF`.
+- `identity` is the installed identity (the SHA-256 of the image's
+  `/System/SFC.LST`, the value `ciuki-update status` reports and the name of
+  the deploy's log folder `legacy/local/physical/<identity>/`).
+- `scripts/ciuki_deploy.py` copies the map into each deploy log folder it
+  collects (`deploy-<timestamp>/symbol-map.json.gz`) when the map's identity
+  is the deployed one; the journal's `symbol-map` step says `copied`,
+  `other-identity` (an intermediate part of a split update, or a newer build)
+  or `absent`. For an image written with `dd`, copy the map from beside that
+  image yourself.
+
+Resolving a trial's profile records (`[3d] prof` 4 KiB pages and `[3d] prof64`
+64-byte lines of a present-lease holder, Win32 games included, and `[fault] ...
+eip=`):
+
+```bash
+python3 scripts/symbol_map.py profile --map legacy/local/physical/<identity>/deploy-<ts>/symbol-map.json.gz \
+    [--identity <hex prefix>] [--pid N] legacy/local/physical/<identity>/net/boot-*.log
+python3 scripts/symbol_map.py lookup --map build/f0/symbol-map.json.gz [--program desktop] 703e1234 c052f900
+```
+
+An address in 0x400000–0x6fffffff belongs to the program the pid runs
+(`[launch-stage] name=<program> pid=<pid>`): it resolves against a native
+program of the build, and a Win32 program's own code stays an address. An
+export-only module prints the module offset first and the preceding export
+only as a hint (`USER32.DLL+0x40dc0 ~EnableWindow+0x2b0`).
+
+A DLL the Win32 loader places away from its preferred base writes one
+`[win32] module pid=<pid> name=<dll> preferred=<hex> base=<hex> size=<hex>`
+record (fx-gamesquit round 4: `sdk/win32/ldr/loader.c` sends it, the kernel
+checks that the range is mapped by that process and writes at most 64 per
+process). `profile` applies it to that pid until its `[win32] exit`: the
+address resolves against the map's module of that name at its preferred base
+and prints `@<actual base>` (`TDLL.DLL!_helper+0x2 @00a10000`), or, for a DLL
+the build did not produce (a game's own DLL), `<dll>+<rva>`. By hand:
+`lookup --relocated <dll>:<preferred>:<base>:<size> <address>`. Built-ins
+always load at their manifest bases, so the record is rare.
+Host tests: `tests/host/test_symbol_map.py`, `tests/host/win32/test_loader.py`
+(the loader's record), `tests/host/win32/diagnostics` (the kernel's checks).
 
 
 ### Unattended hardware sweep

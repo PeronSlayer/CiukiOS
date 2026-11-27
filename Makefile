@@ -1,6 +1,6 @@
 .PHONY: help build-full kernel image cd test-host qemu-test-full qemu-acceptance qemu-run-full clean \
         legacy-build-full legacy-build-full-cd legacy-qemu-run-full legacy-qemu-test-full \
-        fetch-costa fetch-network-stack sdk lua desktop apps upper
+        fetch-costa fetch-network-stack sdk lua desktop apps upper l10n-check
 
 # Heavy builds run in a capped scope (see AGENTS.md).
 CAP = systemd-run --user --scope -q -p MemoryMax=3G -p MemorySwapMax=1G --
@@ -26,6 +26,7 @@ help:
 	@echo "  make desktop         - build/check ring-3 desktop, demo, libdeskui, Files, Tasks, CiukNote and approved Ciuki portrait"
 	@echo "  make apps            - build/check every SDK application (Lua, desktop programs) and build/apps/manifest.json"
 	@echo "  make upper           - cached reused Wine DLL build (build/win32/upper): rebuilt only when the archive, patches or core exports change"
+	@echo "  make l10n-check      - check the message catalogs (scripts/l10n.py check; part of build-full)"
 	@echo "  make kernel          - build only $(KERNEL)"
 	@echo "  make image           - build only the image from the existing kernel"
 	@echo "  make cd              - build the Setup CD (ISO, boot image, cd-manifest.json) from the built image"
@@ -41,11 +42,17 @@ help:
 # The image needs the kernel: keep the order explicit even under make -j.
 # The reused Wine DLLs (f5-20D) are audited against the core PEs that apps
 # built and staged by image: apps -> upper -> image.
-build-full: kernel
+build-full: l10n-check kernel
 	@$(MAKE) --no-print-directory apps
 	@$(MAKE) --no-print-directory upper
 	@$(MAKE) --no-print-directory image
 	@$(MAKE) --no-print-directory cd
+
+# fx-l10n: every marked string translated, no unused entry, format specifiers
+# and accelerators intact (docs/design/localization.md); the image compiles
+# the catalogs into /System/Locale.
+l10n-check:
+	@python3 scripts/l10n.py check
 
 sdk:
 	@$(CAP) bash scripts/build_sdk.sh $(SDK_ARGS)
@@ -71,6 +78,10 @@ apps: $(SDK_MANIFEST)
 # refresh-audit after review). Kept by `make clean`, like the SDK.
 upper:
 	@$(CAP) python3 scripts/win32/wine_upper.py cached-build
+	@$(CAP) python3 scripts/win32/wsh.py build/win32/wsh --cached --providers build/apps/win32 --providers build/win32/upper/pe
+	@$(CAP) python3 scripts/win32/wine_help.py cached-build
+	@# fx-d3dinteg: Wine 9 graphics lane (wined3d, d3d8, d3d9, wineddraw), cached per archive/patch/recipe
+	@$(CAP) python3 scripts/win32/wine9_d3d.py --cached
 
 kernel:
 	@python3 scripts/build_kernel.py

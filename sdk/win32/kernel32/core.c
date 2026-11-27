@@ -76,15 +76,21 @@ HANDLE W32API GetProcessHeap(void) {
   RtlLeaveCriticalSection(p->FastPebLock);
   return p->ProcessHeap;
 }
+extern void k32_heap_register(HANDLE) __attribute__((weak));
+extern void k32_heap_unregister(HANDLE) __attribute__((weak));
 HANDLE W32API HeapCreate(DWORD f, DWORD initial, DWORD max) {
-  return RtlCreateHeap(f, 0, max, initial, 0, 0);
+  HANDLE h = RtlCreateHeap(f, 0, max, initial, 0, 0);
+  if (h && k32_heap_register) k32_heap_register(h);   /* GetProcessHeaps, Toolhelp heap lists */
+  return h;
 }
 BOOL W32API HeapDestroy(HANDLE h) {
   if (!h || h == NtCurrentTeb()->ProcessEnvironmentBlock->ProcessHeap) {
     SetLastError(87);
     return 0;
   }
-  return !RtlDestroyHeap(h);
+  if (RtlDestroyHeap(h)) return 0;
+  if (k32_heap_unregister) k32_heap_unregister(h);
+  return 1;
 }
 void *W32API HeapAlloc(HANDLE h, DWORD f, DWORD n) {
   return RtlAllocateHeap(h, f, n);
@@ -103,12 +109,26 @@ BOOL W32API HeapValidate(HANDLE h, DWORD f, const void *p) {
 }
 BOOL W32API HeapLock(HANDLE h) { return RtlLockHeap(h); }
 BOOL W32API HeapUnlock(HANDLE h) { return RtlUnlockHeap(h); }
+/* PROCESS_HEAP_ENTRY has RtlWalkHeap's layout with other flag values
+ * (winbase.h PROCESS_HEAP_REGION 1, _UNCOMMITTED_RANGE 2, _ENTRY_BUSY 4);
+ * the conversion both ways is Wine 10.0 dlls/kernelbase/memory.c HeapWalk. */
 BOOL W32API HeapWalk(HANDLE h, struct w32_heap_entry *e) {
-  NTSTATUS s = RtlWalkHeap(h, e);
+  enum { REGION = 1, UNCOMMITTED = 2, BUSY = 4 };
+  if (!e) {
+    SetLastError(87);
+    return 0;
+  }
+  struct w32_heap_entry r = *e;
+  r.Flags = (e->Flags & BUSY ? W32_HEAP_ENTRY_BUSY : 0) | (e->Flags & REGION ? W32_HEAP_ENTRY_REGION : 0) |
+            (e->Flags & UNCOMMITTED ? W32_HEAP_ENTRY_UNCOMMITTED : 0);
+  NTSTATUS s = RtlWalkHeap(h, &r);
   if (s) {
     SetLastError((ULONG)s == 0x8000001a ? 259 : RtlNtStatusToDosError(s));
     return 0;
   }
+  r.Flags = r.Flags & W32_HEAP_ENTRY_BUSY ? BUSY : r.Flags & W32_HEAP_ENTRY_REGION ? REGION
+          : r.Flags & W32_HEAP_ENTRY_UNCOMMITTED ? UNCOMMITTED : 0;
+  *e = r;
   return 1;
 }
 static int object(struct ciuki_w32_object_args *a) {
@@ -121,16 +141,35 @@ static int object(struct ciuki_w32_object_args *a) {
   }
   return 1;
 }
+extern int k32_console_handle(HANDLE) __attribute__((weak));
+extern BOOL k32_console_close(HANDLE) __attribute__((weak));
+extern int k32_native_std(HANDLE) __attribute__((weak));
+extern BOOL k32_native_close(HANDLE) __attribute__((weak));
+extern void k32_comm_forget(HANDLE) __attribute__((weak));
+extern void k32_toolhelp_forget(HANDLE) __attribute__((weak));
 BOOL W32API CloseHandle(HANDLE h) {
+  if(k32_comm_forget)k32_comm_forget(h);
+  if(k32_toolhelp_forget)k32_toolhelp_forget(h);
+  if(k32_native_std && k32_native_std(h)>=0)return k32_native_close(h);
+  if(k32_console_handle && k32_console_handle(h))return k32_console_close(h);
   struct ciuki_w32_object_args a = {.action = W32_OBJ_CLOSE,
                                     .handle = K32_PTR(h)};
   return object(&a);
 }
+extern int k32_native_inheritable(HANDLE) __attribute__((weak));
+extern BOOL k32_native_set_inherit(HANDLE, BOOL) __attribute__((weak));
+extern BOOL k32_native_duplicate(HANDLE, HANDLE *, BOOL, DWORD) __attribute__((weak));
+static int current_process(HANDLE p) { return (uintptr_t)p == (uintptr_t)-1; }   /* GetCurrentProcess() */
 BOOL W32API DuplicateHandle(HANDLE src, HANDLE h, HANDLE dst, HANDLE *out,
                             DWORD access, BOOL inherit, DWORD options) {
   if (!out && !(options & 1)) {
     SetLastError(87);
     return 0;
+  }
+  if (k32_native_std && k32_native_std(h) >= 0) {
+    /* A native descriptor belongs to this process only. */
+    if (!current_process(src) || !current_process(dst)) { SetLastError(50); return 0; }
+    return k32_native_duplicate(h, out, inherit, options);
   }
   struct ciuki_w32_object_args a = {.action = W32_OBJ_DUPLICATE,
                                     .handle = K32_PTR(h),
@@ -232,6 +271,12 @@ BOOL W32API GetHandleInformation(HANDLE h, DWORD *out) {
     SetLastError(87);
     return 0;
   }
+  if (k32_native_std && k32_native_std(h) >= 0) {
+    int r = k32_native_inheritable(h);
+    if (r < 0) { SetLastError(6); return 0; }
+    *out = (DWORD)r;   /* HANDLE_FLAG_INHERIT */
+    return 1;
+  }
   struct ciuki_w32_object_args a = {.action = W32_OBJ_QUERY,
                                     .handle = K32_PTR(h)};
   if (!object(&a))
@@ -248,6 +293,8 @@ BOOL W32API SetHandleInformation(HANDLE h, DWORD mask, DWORD flags) {
     DWORD out;
     return GetHandleInformation(h, &out);
   }
+  if (k32_native_std && k32_native_std(h) >= 0)
+    return k32_native_set_inherit(h, flags & 1);
   struct ciuki_w32_object_args a = {
       .action = W32_OBJ_SET_INHERIT, .handle = K32_PTR(h), .value = flags & 1};
   return object(&a);
@@ -364,6 +411,34 @@ HANDLE W32API CreateFileMappingA(HANDLE file, SECURITY_ATTRIBUTES *sa,
     SetLastError(223);
     return 0;
   }
+  /* fx-inst-engines round 3: flProtect carries the section attributes beside the page protection (Microsoft Learn,
+   * CreateFileMappingA: "an application can specify one or more of the following attributes for the file mapping
+   * object by combining them with one of the preceding page protection values"; SEC_COMMIT is the default).
+   * Wine 10.0 dlls/kernelbase/sync.c CreateFileMappingW splits them off before checking the protection (a
+   * protection of 0 is PAGE_READONLY for Windows 9x) and server/mapping.c get_mapping_flags accepts exactly one of
+   * SEC_COMMIT, SEC_RESERVE and SEC_IMAGE (SEC_RESERVE on a file is a file section). The kernel's W32_SECTION
+   * record takes the page protection alone and answered 87: Wine's DPLAYX creates its shared block with
+   * PAGE_READWRITE | SEC_COMMIT, its DllMain failed, and with it every game that loads DirectPlay (RollerCoaster
+   * Tycoon). SEC_COMMIT and SEC_RESERVE (a section is committed whole), SEC_NOCACHE (PAGE_NOCACHE) and
+   * SEC_WRITECOMBINE (a caching hint) are served; SEC_IMAGE (no image sections through this call),
+   * SEC_LARGE_PAGES and SEC_COMMIT | SEC_RESERVE are ERROR_INVALID_PARAMETER. */
+  {
+    const DWORD file_type = 0x00800000u, image = 0x01000000u, reserve = 0x04000000u, commit = 0x08000000u,
+                nocache = 0x10000000u, combine = 0x40000000u, large = 0x80000000u;
+    DWORD type = protect & (file_type | image | reserve | commit | nocache | combine | large);
+    protect &= ~(file_type | image | reserve | commit | nocache | combine | large);
+    if (!(type & (file_type | image | reserve | commit)))
+      type |= commit;
+    DWORD kind = type & (file_type | image | reserve | commit);
+    if ((kind != commit && kind != reserve) || (type & large)) {
+      SetLastError(87);
+      return 0;
+    }
+    if (!protect)
+      protect = W32_PAGE_READONLY;
+    if (type & nocache)
+      protect |= W32_PAGE_NOCACHE;
+  }
   WCHAR w[261];
   if (name && !MultiByteToWideChar(1252, 0, name, -1, w, 261))
     return 0;
@@ -450,6 +525,10 @@ BOOL W32API FlushViewOfFile(const void *p, DWORD n) {
 static volatile DWORD tls_lock, tls_bits[2], tls_generation[64];
 static void tls_enter(void) {
   while (__atomic_exchange_n(&tls_lock, 1, __ATOMIC_ACQUIRE)) {
+    /* fx-exitproc: a CRT detach calls TlsFree; a terminated peer may have
+     * died inside this short section (ExitProcess). */
+    if (w32_exit_takeover())
+      break;
   }
 }
 static void tls_leave(void) {
@@ -526,16 +605,62 @@ BOOL W32API TerminateProcess(HANDLE h, DWORD code) {
   return 1;
 }
 extern void W32API CiukiThreadDetach(void);
-extern void W32API CiukiProcessDetach(void);
+extern void W32API CiukiProcessExit(ULONG);
+extern void k32_console_note_thread_exit(DWORD) __attribute__((weak));
+HANDLE W32API GetModuleHandleA(const char *);
+void *W32API GetProcAddress(HANDLE, const char *);
+/* fx-cdclose: per-thread USER and OpenGL state is released here, before the
+ * DLL_THREAD_DETACH notifications and outside the loader lock, as the
+ * Windows window manager releases a thread at its termination rather than
+ * in USER32's DllMain. Those libraries take the loader lock while they hold
+ * their own lock (FastPebLock is the loader lock and carries every w32srv
+ * transaction), so taking their lock under the loader lock deadlocked an
+ * exiting worker against its window thread (CD Player Close, acc-desktop-cd
+ * beta-img15). Microsoft, "Dynamic-Link Library Best Practices": the loader
+ * lock has the highest precedence in the lock hierarchy. */
+/* Internal wait records are not DLL detach work: a terminated thread never
+ * runs those notifications, and the victim stack may already be unmapped. */
+static void thread_wait_cleanup(DWORD tid) {
+  extern void k32_condition_thread_cleanup(DWORD) __attribute__((weak));
+  extern void k32_comm_thread_cleanup(DWORD) __attribute__((weak));
+  if (k32_condition_thread_cleanup) k32_condition_thread_cleanup(tid);
+  if (k32_comm_thread_cleanup) k32_comm_thread_cleanup(tid);
+  HANDLE winmm = GetModuleHandleA("winmm.dll");
+  void(W32API *cleanup)(DWORD) = winmm ? GetProcAddress(winmm, "CiukiMciThreadCleanup") : 0;
+  if (cleanup) cleanup(tid);
+}
+static void thread_exit_callouts(void) {
+  thread_wait_cleanup(GetCurrentThreadId());
+  static const char *const modules[] = {"user32.dll", "opengl32.dll"};
+  static const char *const exports[] = {"w32_user_thread_exit", "CiukiGlThreadExit"};
+  for (unsigned i = 0; i < 2; i++) {
+    HANDLE module = GetModuleHandleA(modules[i]);
+    void(W32API * release)(void) = module ? GetProcAddress(module, exports[i]) : 0;
+    if (release)
+      release();
+  }
+}
 void W32API ExitThread(DWORD code) {
+  if(k32_console_note_thread_exit)k32_console_note_thread_exit(code);
+  thread_exit_callouts();
   CiukiThreadDetach();
+  /* Resolver results remain available to DLL_THREAD_DETACH callbacks. The
+   * final release runs after those callbacks, outside the loader lock. */
+  HANDLE winsock = GetModuleHandleA("wsock32.dll");
+  void(W32API *release_winsock)(void) = winsock ? GetProcAddress(winsock,"CiukiWinsockThreadExit") : 0;
+  if(release_winsock)release_winsock();
   struct ciuki_w32_system_args a = {.action = W32_S_THREAD_EXIT, .value = code};
   a.header = K32_HEADER(W32_SYSTEM, a);
   w32_ciuki_call(&a, sizeof(a));
   w32_terminate(code);
 }
+/* fx-exitproc: the other threads are terminated (no DLL_THREAD_DETACH)
+ * under the loader lock before DLL_PROCESS_DETACH runs, as Windows does
+ * (Microsoft, ExitProcess remarks); see ntdll CiukiProcessExit. Before, the
+ * detach ran beside live threads that could hold USER, GL, winmm or loader
+ * state. */
 void W32API ExitProcess(DWORD code) {
-  CiukiProcessDetach();
+  CiukiProcessExit(code);
   w32_terminate(code);
 }
 LONG W32API InterlockedIncrement(volatile LONG *p) {
@@ -581,24 +706,35 @@ static void W32API thread_entry(void *argument) {
 /* TerminateThread runs no DLL detach (Microsoft TerminateThread remarks), but
  * the window manager still owns the victim's windows, timers, hooks and
  * clipboard lock. In-process USER releases them without calling the victim's
- * procedures; user32 is never loaded for this. */
-HANDLE W32API GetModuleHandleA(const char *);
-void *W32API GetProcAddress(HANDLE, const char *);
-static void user_thread_cleanup(DWORD tid) {
+ * procedures. Winsock reclaims the stopped victim's private descriptors and
+ * resolver state at the same boundary. No library is loaded for cleanup. */
+static void terminated_thread_cleanup(DWORD tid) {
+  thread_wait_cleanup(tid);
+  extern void k32_console_thread_cleanup(DWORD) __attribute__((weak));
+  if (k32_console_thread_cleanup) k32_console_thread_cleanup(tid);
   HANDLE user = GetModuleHandleA("user32.dll");
   void(W32API * cleanup)(DWORD) =
       user ? GetProcAddress(user, "w32_user_thread_cleanup") : 0;
   if (cleanup)
     cleanup(tid);
+  HANDLE winsock = GetModuleHandleA("wsock32.dll");
+  void(W32API * release_winsock)(DWORD) =
+      winsock ? GetProcAddress(winsock, "CiukiWinsockThreadCleanup") : 0;
+  if (release_winsock)
+    release_winsock(tid);
 }
 BOOL W32API TerminateThread(HANDLE h, DWORD code) {
   struct ciuki_w32_system_args a = {
       .action = W32_S_TERMINATE_THREAD, .handle = K32_PTR(h), .value = code};
   a.header = K32_HEADER(W32_SYSTEM, a);
   DWORD saved = GetLastError();
-  /* A self-termination never returns to user mode: release first. */
-  if (h == GetCurrentThread())
-    user_thread_cleanup(GetCurrentThreadId());
+  /* A self-termination never returns to user mode. Duplicated handles have
+   * the same native identity; only release if termination is authorized. */
+  struct ciuki_w32_object_args thread = {
+      .action = W32_OBJ_QUERY, .handle = K32_PTR(h)};
+  if (object(&thread) && thread.type == W32_OBJ_THREAD &&
+      thread.value == GetCurrentThreadId() && (thread.access & 1))
+    terminated_thread_cleanup(thread.value);
   if (!k32_status(w32_ciuki_call(&a, sizeof(a))))
     return 0;
   if (a.error) {
@@ -606,7 +742,7 @@ BOOL W32API TerminateThread(HANDLE h, DWORD code) {
     return 0;
   }
   if (a.result && a.result != GetCurrentThreadId())
-    user_thread_cleanup(a.result);
+    terminated_thread_cleanup(a.result);
   SetLastError(saved);
   return 1;
 }
@@ -836,8 +972,7 @@ BOOL W32API ProcessIdToSessionId(DWORD pid, DWORD *session) {
   *session = 0;
   return 1;
 }
-/* The thread object query carries no identifier: the current-thread pseudo
- * handle answers; another valid thread handle gets ERROR_NOT_SUPPORTED. */
+/* GetThreadId retains its legacy pseudo-handle-only public contract. */
 DWORD W32API GetThreadId(HANDLE h) {
   if (h == GetCurrentThread())
     return GetCurrentThreadId();
@@ -848,20 +983,20 @@ DWORD W32API GetThreadId(HANDLE h) {
   SetLastError(a.type == W32_OBJ_THREAD ? 50 : 6);
   return 0;
 }
-/* Largest free block of the heap; NO_ERROR with zero when none is free. */
+/* Largest free block of the heap; NO_ERROR with zero when none is free.
+ * fx-q3cpu round 3: ntdll's RtlCompactHeap, as Windows and Wine 10.0
+ * kernelbase (memory.c 716) call it; an invalid heap sets
+ * ERROR_INVALID_HANDLE there. */
 DWORD W32API HeapCompact(HANDLE h, DWORD flags) {
-  (void)flags;
-  struct w32_heap_entry e;
-  w32_fill(&e, 0, sizeof(e));
-  DWORD largest = 0;
-  NTSTATUS s;
-  while (!(s = RtlWalkHeap(h, &e)))
-    if (!(e.Flags & 3) && e.DataSize > largest)
-      largest = e.DataSize;
-  if ((ULONG)s != 0x8000001au) {
-    SetLastError(6);
-    return 0;
-  }
   SetLastError(0);
-  return largest;
+  return RtlCompactHeap(h, flags);
+}
+/* fx-q3cpu round 3 (lead decision item 3): Wine 10.0 kernelbase memory.c
+ * 754-769 (kernel32.spec 951/955 import them): the ntdll functions, their
+ * NTSTATUS turned into the last error. */
+BOOL W32API HeapQueryInformation(HANDLE h, DWORD info_class, void *info, uintptr_t size, uintptr_t *size_out) {
+  return k32_status(RtlQueryHeapInformation(h, info_class, info, size, size_out));
+}
+BOOL W32API HeapSetInformation(HANDLE h, DWORD info_class, void *info, uintptr_t size) {
+  return k32_status(RtlSetHeapInformation(h, info_class, info, size));
 }

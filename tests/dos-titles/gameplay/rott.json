@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "title": "rott",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 30
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 6
+    },
+    "ret",
+    {
+      "wait": 60
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "esc",
+    {
+      "wait": 4
+    },
+    "up",
+    {
+      "wait": 2
+    },
+    "ret",
+    {
+      "wait": 4
+    },
+    "y",
+    {
+      "wait": 10
+    },
+    "ret",
+    {
+      "wait": 8
+    }
+  ],
+  "region": [
+    0,
+    2,
+    172,
+    26
+  ],
+  "verified": true
+}

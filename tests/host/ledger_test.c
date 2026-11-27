@@ -29,6 +29,18 @@ static uint32_t read_cr3(void) { return cr3; }
 static unsigned invalidations, reloads;
 static void write_cr3(uint32_t p) { cr3=p; reloads++; }
 static void invlpg(uint32_t p) { (void)p; invalidations++; }
+#define CR4_PSE (1u << 4)                 /* fx-tlb: vmm_init's CR4 writes; this fixture never boots it */
+#define CR4_PGE (1u << 7)
+#define CR0_CD (1u << 30)
+#define CR0_NW (1u << 29)
+static uint32_t read_cr0(void) { return 0; }
+static void write_cr0(uint32_t v) { (void)v; }
+static void wbinvd(void) { }
+static void cpuid(uint32_t leaf,uint32_t *a,uint32_t *b,uint32_t *c,uint32_t *d)
+{ (void)leaf; *a=*b=*c=*d=0; }
+static uint64_t rdmsr(uint32_t reg) { (void)reg; return 0; }
+static uint32_t read_cr4(void) { return 0; }
+static void write_cr4(uint32_t v) { (void)v; }
 struct ciuki_boot_info g_boot;
 struct task *g_current;
 volatile uint64_t g_ticks;
@@ -36,6 +48,10 @@ char __kernel_start[1],__kernel_end[1],__text_start[1],__rodata_end[1];
 static bool expected_panic;
 static jmp_buf panic_return;
 static unsigned mismatch_records, pressure_records, profile_records;
+static unsigned mem_records, mem_bytes;
+static unsigned lifecycle_records[4];
+static uint64_t lifecycle_last[4];
+static bool rate_replay;
 static unsigned context_records;
 static bool emit_profiles;
 static char context_record[256];
@@ -44,6 +60,15 @@ void klog(const char *fmt, ...)
 {
     char line[256]; va_list ap; va_start(ap,fmt);
     int n=vsnprintf(line,sizeof(line),fmt,ap); va_end(ap); CHECK(n>=0 && n<255);
+    if (!strncmp(line,"[mem] ",6)) { mem_records++; mem_bytes+=(unsigned)n+2; }
+    if (rate_replay && strstr(line,"[mem] ledger profile=")) {
+        static const char *const profiles[]={"periodic","settled-desktop","audio-active","copy-active"};
+        char profile[32]; CHECK(sscanf(line,"[mem] ledger profile=%31s",profile)==1);
+        unsigned i=0; while (i<4 && strcmp(profile,profiles[i])) i++;
+        CHECK(i<4);
+        if (lifecycle_records[i]) CHECK(g_ticks-lifecycle_last[i]>=60000);
+        lifecycle_last[i]=g_ticks; lifecycle_records[i]++;
+    }
     if (emit_profiles && strstr(fmt,"[mem] ledger")) puts(line);
     if (strstr(fmt,"[mem] ledger mismatch")) mismatch_records++;
     else if (strstr(fmt,"[mem] pressure")) pressure_records++;
@@ -96,6 +121,25 @@ static void fresh_kernel_end(unsigned mib, uint32_t end)
     CHECK(ledger_reconcile());
 }
 static struct mm_ledger snapshot(void) { struct mm_ledger v; ledger_snapshot(&v); return v; }
+/* fx-kmod KM6: every free NORMAL extent as its own run. Ordinary requests
+ * take the module band last, so earlier single pages (page tables) sit
+ * above the band and NORMAL is no longer one free run. */
+struct normal_runs { unsigned count; uint32_t phys[8], pages[8]; };
+static struct normal_runs take_normal(void)
+{
+    struct normal_runs r = {0};
+    for (uint32_t pfn = PMM_NORMAL_START_PFN; pfn < PMM_MAX_PAGES && r.count < 8;) {
+        if (used(pfn)) { pfn++; continue; }
+        uint32_t end = pfn;
+        while (end < PMM_MAX_PAGES && !used(end)) end++;
+        uint32_t phys = alloc_run_in(ZONE_NORMAL, pfn, end, end - pfn, 1, false);
+        CHECK(phys == pfn * PAGE_SIZE);
+        r.phys[r.count] = phys; r.pages[r.count++] = end - pfn;
+        pfn = end;
+    }
+    CHECK(!pmm_zone_free(ZONE_NORMAL));
+    return r;
+}
 static uint32_t resident(enum mm_owner owner)
 { struct mm_ledger v=snapshot(); return v.zone[0].resident[owner]+v.zone[1].resident[owner]+v.zone[2].resident[owner]; }
 static void release_run(uint32_t phys,uint32_t pages)
@@ -144,8 +188,8 @@ static void aliases_and_rollback(void)
     mm_free(shared_phys,MM_USER_SHARED);
     /* Leave one page free: table creation succeeds, backing admission fails. */
     uint32_t normal=pmm_zone_free(ZONE_NORMAL), dma=pmm_zone_free(ZONE_DMA);
-    uint32_t n=pmm_alloc_contig(normal), d=pmm_alloc_dma_run(dma-1,1);
-    CHECK(n && d && pmm_free_count()==1);
+    struct normal_runs n=take_normal(); uint32_t d=pmm_alloc_dma_run(dma-1,1);
+    CHECK(n.count && normal && d && pmm_free_count()==1);
     struct mm_ledger before=snapshot();
     CHECK(ua_map_at(&u,CIUKI_MMAP_BASE,3*PAGE_SIZE,PROT_READ|PROT_WRITE,
         PROT_READ|PROT_WRITE,UA_ANON,0)==-ENOMEM);
@@ -153,7 +197,8 @@ static void aliases_and_rollback(void)
     v=snapshot(); CHECK(v.commit_ram[MM_USER_PRIVATE]==before.commit_ram[MM_USER_PRIVATE]);
     CHECK(v.reserved_va[MM_USER_PRIVATE]==before.reserved_va[MM_USER_PRIVATE]);
     CHECK(ledger_reconcile());
-    release_run(n,normal); release_run(d,dma-1); ua_destroy(&u);
+    for (unsigned i=0;i<n.count;i++) release_run(n.phys[i],n.pages[i]);
+    release_run(d,dma-1); ua_destroy(&u);
     CHECK(pmm_free_count()==baseline && !snapshot().mappings); CHECK(ledger_reconcile());
 }
 static void pins(void)
@@ -203,11 +248,52 @@ static void reporting_and_context(void)
     uint32_t normal=pmm_zone_free(ZONE_NORMAL), p=pmm_alloc_contig(normal);
     ledger_poll(6000); CHECK(pressure_records==1); ledger_poll(6500); CHECK(pressure_records==1);
     release_run(p,normal); ledger_poll(7000); CHECK(pressure_records==2);
-    ledger_poll(30000); CHECK(profile_records==before+3);
+    ledger_poll(30000); CHECK(profile_records==before+2);
+    ledger_poll(59999); CHECK(profile_records==before+2);
+    ledger_poll(60000); CHECK(profile_records==before+3);
     /* Corrupt a count, prove nonfatal protected mismatch, then restore. */
     ledger.value.zone[ZONE_NORMAL].free++;
     CHECK(!ledger_reconcile() && mismatch_records==1 && snapshot().mismatches==1);
     ledger.value.zone[ZONE_NORMAL].free--; CHECK(ledger_reconcile());
+}
+static void install_record_rate(void)
+{
+    fresh(128); g_ticks=0;
+    memset(lifecycle_records,0,sizeof(lifecycle_records));
+    memset(lifecycle_last,0,sizeof(lifecycle_last));
+    unsigned before=profile_records, lines=mem_records, bytes=mem_bytes;
+    rate_replay=true;
+    const char *desktop="[desktop] stage=first_frame_presented";
+    const char *copy="[files] job=copy start items=1";
+    for (unsigned tick=500;tick<=5400000;tick+=500) {
+        g_ticks=tick;
+        ledger_lifecycle(desktop,strlen(desktop));
+        ledger_lifecycle(copy,strlen(copy));
+        ledger_audio_active(true); ledger_audio_active(false);
+        ledger_poll(tick);
+    }
+    rate_replay=false;
+    CHECK(lifecycle_records[0]==90 && lifecycle_records[1]<=90 &&
+          lifecycle_records[2]==90 && lifecycle_records[3]==90);
+    CHECK(profile_records-before<=360);
+    CHECK(mem_records-lines<=360*(7+5*MM_OWNERS) && mem_bytes-bytes<1024*1024);
+    printf("serialcap ledger: guest_ms=5400000 periodic=%u desktop=%u audio=%u copy=%u lines=%u wire_bytes=%u PASS\n",
+           lifecycle_records[0],lifecycle_records[1],lifecycle_records[2],lifecycle_records[3],
+           mem_records-lines,mem_bytes-bytes);
+    /* A pending profile delayed by a busy worker retains its capture tick;
+     * its cooldown starts on publication, preventing a late double dump. */
+    fresh(128); g_ticks=0; ledger_audio_active(true);
+    uint32_t captured_free=ledger.profile[1].zone[ZONE_NORMAL].free;
+    uint32_t p=pmm_alloc();
+    g_ticks=60000; ledger_audio_active(false); ledger_audio_active(true);
+    CHECK(ledger.profile_tick[1]==0 && ledger.profile[1].zone[ZONE_NORMAL].free==captured_free);
+    ledger_poll(g_ticks);
+    before=profile_records;
+    g_ticks=60001; ledger_audio_active(false); ledger_audio_active(true); ledger_poll(g_ticks);
+    CHECK(profile_records==before);
+    g_ticks=120000; ledger_audio_active(false); ledger_audio_active(true); ledger_poll(g_ticks);
+    CHECK(profile_records==before+2); /* audio and periodic, both due */
+    pmm_free(p); CHECK(ledger_reconcile());
 }
 /* The same production paths must continue in the default build and fail only
  * with the explicit strict option. Catch each failure, including throttled
@@ -656,14 +742,69 @@ static void memory_objects(void)
     puts("PASS M2: 100 cycles, deferred zero/COW/shared aliases, permissions/guards, all allocation stages, unmap/exit interleavings, coalescing/wake generation, pin-before-lock, ledger reconciliation");
 }
 
+/* fx-kmod KM6: the module band [16, 24 MiB). Ordinary NORMAL requests take
+ * it last (no RAM withheld on a small machine), band runs come only from it,
+ * the PFN descriptors sit above it when RAM allows, and pmm_free refuses a
+ * band frame whose direct-map PTE is still read-only (review 2, finding 1). */
+static void module_band(void)
+{
+    fresh(64);
+    CHECK(descriptor_start == (64u << 20) - descriptor_bytes);   /* the top of RAM, above the band */
+    uint32_t one = pmm_alloc(), run = pmm_alloc_normal_run(8), contig = pmm_alloc_contig(8);
+    CHECK(one >= KMOD_BAND_END && run >= KMOD_BAND_END && contig >= KMOD_BAND_END);
+    uint32_t band = pmm_alloc_band_run(16);
+    CHECK(kmod_band_contains(band) && kmod_band_contains(band + 15 * PAGE_SIZE));
+    CHECK(!pmm_alloc_band_run(2048) && !pmm_alloc_band_run(0));
+    pmm_free(one); release_run(run, 8); release_run(contig, 8); release_run(band, 16);
+    /* Exhaust NORMAL above the band one page at a time: the band comes last. */
+    static uint32_t taken[16384];
+    unsigned n = 0, outside = 0;
+    for (; n < 16384; n++) {
+        uint32_t p = pmm_alloc_zone(ZONE_NORMAL);
+        if (!p) break;
+        taken[n] = p;
+        if (kmod_band_contains(p)) break;
+        outside++;
+    }
+    CHECK(n < 16384 && taken[n] && kmod_band_contains(taken[n]) && outside > 4000);
+    CHECK(pmm_zone_free(ZONE_NORMAL) == 2048 - 1);   /* only the band is left */
+    for (unsigned i = 0; i <= n; i++) pmm_free(taken[i]);
+    CHECK(ledger_reconcile());
+    /* A 20 MiB machine: NORMAL is all band and serves ordinary requests. */
+    fresh(20);
+    uint32_t small = pmm_alloc_zone(ZONE_NORMAL);
+    CHECK(kmod_band_contains(small) && descriptor_start == (20u << 20) - descriptor_bytes);
+    pmm_free(small);
+    /* pmm_free of a read-only band frame panics before any state changes. */
+    fresh(64);
+    uint32_t pt = pmm_alloc_zone(ZONE_DMA), frame = pmm_alloc_band_run(1);
+    CHECK(pt && frame);
+    memset(P2V(pt), 0, PAGE_SIZE);
+    ((uint32_t *)P2V(pt))[(frame >> 12) & 1023] = frame | PTE_P;            /* read-only leaf */
+    host_pd[(KERNEL_VBASE + frame) >> 22] = pt | PTE_P | PTE_W;
+    uint32_t before = pmm_zone_free(ZONE_NORMAL);
+    expected_panic = true;
+    if (!setjmp(panic_return)) { pmm_free(frame); CHECK(false); }
+    expected_panic = false;
+    CHECK(pmm_zone_free(ZONE_NORMAL) == before && !pmm_page_free(frame >> 12));
+    ((uint32_t *)P2V(pt))[(frame >> 12) & 1023] = frame | PTE_P | PTE_W;   /* writable again */
+    pmm_free(frame);
+    CHECK(pmm_zone_free(ZONE_NORMAL) == before + 1);
+    host_pd[(KERNEL_VBASE + frame) >> 22] = 0;
+    pmm_free(pt);
+    CHECK(ledger_reconcile());
+    printf("PASS fx-kmod module band: band last, band runs, descriptors above it, read-only band frame refused\n");
+}
 int main(int argc, char **argv)
 {
-    ram=calloc(1,(argc>1 ? 512u : 64u)<<20); CHECK(ram);
+    /* fx-kmod KM6: the PFN descriptors sit at the top of RAM, so the host
+     * buffer spans the largest profile (768 MiB; calloc pages stay lazy). */
+    ram=calloc(1,768u<<20); CHECK(ram);
     if (argc>1) {
         CHECK(!strcmp(argv[1],"--dosvm-profile")); emit_profiles=true;
         dosvm_profiles(argc,argv); free(ram); return 0;
     }
-    profiles(); memory_objects(); aliases_and_rollback(); pins(); scattered_pool(); reporting_and_context(); pinned_context();
+    profiles(); module_band(); memory_objects(); aliases_and_rollback(); pins(); scattered_pool(); reporting_and_context(); install_record_rate(); pinned_context();
     struct mm_ledger maximum=snapshot();
     maximum.mappings=maximum.shared_mappings=maximum.pin_tokens=maximum.pinned_pages=UINT32_MAX;
     maximum.retired_pages=maximum.mismatches=maximum.double_unpins=maximum.bad_context=UINT32_MAX;

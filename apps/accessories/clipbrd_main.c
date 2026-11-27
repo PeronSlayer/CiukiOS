@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: MIT. Clipboard Viewer, native shared clipboard. */
 #include "acc.h"
+#include "l10n.h"
 #include "../desktop/profile.h" /* sec-user-04: My Documents is per user */
 #include "../libdeskui/clipboard.h"
 #include "../libdeskui/clipstore.h"
 #include "../libdeskui/clipfile.h"
+#include "../libdeskui/metafile.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -19,7 +21,7 @@
 #undef _SC_THREAD_STACK_MIN
 #endif
 #include <unistd.h>
-enum { OPEN=1,SAVE,DELETE,EXIT,FORMAT=100,OPEN_DIALOG=200,SAVE_DIALOG };
+enum { OPEN=1,SAVE,DELETE,EXIT,FORMAT=100,OPEN_DIALOG=200,SAVE_DIALOG,DELETE_DIALOG };
 struct viewer {
     struct du_window window; struct du_ui ui;
     struct du_menu menus[3]; struct du_menu_item file[3],edit[1],display[DESK_CLIP_LIST_MAX];
@@ -31,9 +33,19 @@ struct viewer {
 };
 static const char *format_name(unsigned f)
 {
-    switch (f) { case 1:return "ANSI text"; case 2:return "Bitmap"; case 7:return "OEM text"; case 8:return "DIB";
-    case 0x80:return "Owner display"; case 3:return "Metafile picture"; case 9:return "Palette"; case 14:return "Enhanced metafile";
-    case 13:return "Unicode text"; case 15:return "Files (CF_HDROP)"; case 16:return "Locale"; case 17:return "DIB V5"; default:return "Private format"; }
+    switch (f) { case 1:return _("ANSI text"); case 2:return _("Bitmap"); case 7:return _("OEM text"); case 8:return "DIB";  /* l10n-ignore */
+    case 0x80:return _("Owner display"); case 3:return _("Metafile picture"); case 9:return _("Palette"); case 14:return _("Enhanced metafile");
+    case 13:return _("Unicode text"); case 15:return _("Files (CF_HDROP)"); case 16:return _("Locale"); case 17:return _("DIB V5"); default:return _("Private format"); }
+}
+/* Formats the viewer can draw; every other listed format is greyed out. */
+static int renderable(unsigned f)
+{ return f==1 || f==7 || f==13 || f==2 || f==8 || f==17 || f==3 || f==14 || f==15 || f==9 || f==0x80; }
+static char *preview_error(int e)
+{
+    const char *message=e==-ENOTSUP ? _("This picture contains unsupported drawing data. Its original data is retained.") :
+        e==-EFBIG ? _("This picture exceeds the preview limits. Its original data is retained.") :
+        e==-ENOMEM ? _("There is not enough memory to preview this picture.") : _("This picture is damaged. Its original data is retained.");
+    size_t n=strlen(message)+1; char *t=malloc(n); if (t) memcpy(t,message,n); return t;
 }
 static void preview(struct viewer *v)
 {
@@ -56,6 +68,11 @@ static void preview(struct viewer *v)
     if (!e && (f==1 || f==7 || f==13)) {
         free(data); data=NULL;
         if (!du_clip_get(13,&data,&n)) (void)clip_text_decode(data,n,&v->text);
+    }
+    if (!e && (f==3 || f==14 || f==9)) {
+        int decoded=f==9 ? du_palette_preview(data,n,&v->image,&v->width,&v->height) :
+            du_metafile_render(f,data,n,0,0,0,&v->image,&v->width,&v->height);
+        if (decoded) v->text=preview_error(decoded);
     }
     if (!e && f==15 && n>=22) {
         unsigned char *b=data; unsigned offset=desk_get32(b),wide=desk_get32(b+16);
@@ -94,13 +111,14 @@ static void refresh(struct viewer *v)
         }
         uint32_t bytes=0; void *data=NULL;
         int loaded=opened ? !du_clip_get(f,&data,&bytes) : 0; free(data);
-        if (loaded) snprintf(v->labels[i],sizeof(v->labels[i]),"%u: %s (%u bytes)",f,name,bytes);
-        else snprintf(v->labels[i],sizeof(v->labels[i]),"%u: %s (unavailable)",f,name);
-        v->display[i]=(struct du_menu_item){v->labels[i],FORMAT+(int)i,0,0,0};
-        if (f==v->selected) present=1;
+        if (loaded) snprintf(v->labels[i],sizeof(v->labels[i]),_("%u: %s (%u bytes)"),f,name,bytes);
+        else snprintf(v->labels[i],sizeof(v->labels[i]),_("%u: %s (unavailable)"),f,name);
+        v->display[i]=(struct du_menu_item){v->labels[i],FORMAT+(int)i,0,0,renderable(f) ? 0 : DU_ITEM_DISABLED};
+        if (f==v->selected && renderable(f)) present=1;
     }
     if (opened) du_clip_close();
-    if (!present) v->selected=q.count ? q.formats[0] : 0;
+    if (!present) { v->selected=0; for (unsigned i=0;i<q.count;i++) if (renderable(q.formats[i])) { v->selected=q.formats[i]; break; } }
+    for (unsigned i=0;i<q.count;i++) if (q.formats[i]==v->selected) v->display[i].flags|=DU_ITEM_CHECKED|DU_ITEM_RADIO;
     v->menus[2].count=q.count;
     preview(v); v->ui.dirty=1;
 }
@@ -108,7 +126,7 @@ static void paint(struct du_ui *ui, void *ctx)
 {
     struct viewer *v=ctx; struct du_canvas c=ui->canvas;
     du_fill(&c,(struct du_rect){0,20,c.width,c.height-20},0xffffff);
-    char title[160]; snprintf(title,sizeof(title),"%s — %u formats",v->selected ? format_name(v->selected) : "Clipboard is empty",v->formats.count);
+    char title[160]; snprintf(title,sizeof(title),_("%s — %u formats"),v->selected ? format_name(v->selected) : _("Clipboard is empty"),v->formats.count);
     du_text_fit(&c,10,32,c.width-20,title,0);
     if (v->text) du_text_wrap(&c,(struct du_rect){10,58,c.width-20,c.height-68},v->text,0);
     if (v->image && v->width && v->height) {
@@ -156,7 +174,7 @@ static int save_clip(const char *path)
         while (used<n) { ssize_t written=write(fd,(char *)data+used,n-used); if (written<0 && errno==EINTR) continue; if (written<=0) { e=-EIO; break; } used+=written; }
         if (!e && fsync(fd)) e=-errno;
         if (close(fd) && !e) e=-errno;
-        if (!e && rename(temp,path)) e=-errno;
+        if (!e) e=acc_publish_file(temp,path);
         if (e) unlink(temp);
     }
     free(data); return e;
@@ -166,14 +184,19 @@ static void event(struct du_ui *ui, const struct du_event *event, void *ctx)
     struct viewer *v=ctx; int e=0;
     if (event->type==DU_EV_ACTIVATE) {
         if (event->id==EXIT) du_window_close(&v->window);
-        else if (event->id==OPEN || event->id==SAVE) du_file_dialog(ui,event->id==OPEN ? OPEN_DIALOG : SAVE_DIALOG,event->id==SAVE,event->id==OPEN ? "Open Clipboard" : "Save Clipboard",profile_home(),"clipboard.clp",list,NULL);
-        else if (event->id==DELETE) { e=du_clip_open(); if (!e) { e=du_clip_empty(); du_clip_close(); } }
-        else if (event->id>=FORMAT && (unsigned)(event->id-FORMAT)<v->formats.count) { v->selected=v->formats.formats[event->id-FORMAT]; preview(v); }
+        else if (event->id==OPEN || event->id==SAVE) du_file_dialog(ui,event->id==OPEN ? OPEN_DIALOG : SAVE_DIALOG,event->id==SAVE,event->id==OPEN ? _("Open Clipboard") : _("Save Clipboard"),profile_home(),"clipboard.clp",list,NULL);
+        else if (event->id==DELETE) {
+            static const char *buttons[2]; buttons[0]=_("Yes"); buttons[1]=_("No");
+            du_message(ui,DELETE_DIALOG,_("Clipboard Viewer"),_("Do you want to clear the contents of the Clipboard?"),DU_DLG_ICON_QUESTION,buttons,2,1,1);
+        }
+        else if (event->id>=FORMAT && (unsigned)(event->id-FORMAT)<v->formats.count && renderable(v->formats.formats[event->id-FORMAT])) { v->selected=v->formats.formats[event->id-FORMAT]; preview(v); }
+    } else if (event->type==DU_EV_DIALOG && event->id==DELETE_DIALOG) {
+        if (!event->index) { e=du_clip_open(); if (!e) { e=du_clip_empty(); du_clip_close(); } }
     } else if (event->type==DU_EV_DIALOG && !event->index && event->text) {
         if (event->id==OPEN_DIALOG) e=read_clip(event->text);
         else if (event->id==SAVE_DIALOG) e=save_clip(event->text);
     }
-    if (e) du_message(ui,999,"Clipboard Viewer","The clipboard operation failed. The format may be unsupported, too large, or the file unavailable.",DU_DLG_ICON_WARNING,NULL,0,0,0);
+    if (e) du_message(ui,999,_("Clipboard Viewer"),_("The clipboard operation failed. The format may be unsupported, too large, or the file unavailable."),DU_DLG_ICON_WARNING,NULL,0,0,0);
 }
 static void idle(void *ctx)
 {
@@ -185,10 +208,10 @@ int main(int argc, char **argv)
     int channel,test; const char *path;
     if (acc_args(argc,argv,"clipbrd",&channel,&test,&path)) return 2;
     struct viewer *v=calloc(1,sizeof(*v)); if (!v) return 1;
-    if (du_window_open_resizable(&v->window,&v->ui,channel,640,440,"Clipboard Viewer",320,240)) { free(v); return 1; }
-    v->file[0]=(struct du_menu_item){"&Open...",OPEN,0,0,0}; v->file[1]=(struct du_menu_item){"&Save As...",SAVE,0,0,0}; v->file[2]=(struct du_menu_item){"E&xit",EXIT,0,0,0};
-    v->edit[0]=(struct du_menu_item){"&Delete",DELETE,0,0,0};
-    v->menus[0]=(struct du_menu){"&File",v->file,3}; v->menus[1]=(struct du_menu){"&Edit",v->edit,1}; v->menus[2]=(struct du_menu){"&Display",v->display,0};
+    if (du_window_open_resizable(&v->window,&v->ui,channel,640,440,_("Clipboard Viewer"),320,240)) { free(v); return 1; }
+    v->file[0]=(struct du_menu_item){C_("menu:clipbrd-file","&Open..."),OPEN,0,0,0}; v->file[1]=(struct du_menu_item){C_("menu:clipbrd-file","&Save As..."),SAVE,0,0,0}; v->file[2]=(struct du_menu_item){C_("menu:clipbrd-file","E&xit"),EXIT,0,0,0};
+    v->edit[0]=(struct du_menu_item){C_("menu:clipbrd-edit","&Delete"),DELETE,0,0,0};
+    v->menus[0]=(struct du_menu){C_("menu:clipbrd-bar","&File"),v->file,3}; v->menus[1]=(struct du_menu){C_("menu:clipbrd-bar","&Edit"),v->edit,1}; v->menus[2]=(struct du_menu){C_("menu:clipbrd-bar","&Display"),v->display,0};
     v->ui.menus=v->menus; v->ui.menu_count=3; v->ui.paint=paint; v->ui.event=event; v->ui.user=v;
     struct desk_clip_wire watch={.op=DESK_CLIP_WATCH,.flags=1},reply; void *unused=NULL;
     (void)du_clip_call(&watch,NULL,&reply,&unused); free(unused);

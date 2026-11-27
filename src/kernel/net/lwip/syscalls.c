@@ -8,6 +8,12 @@
 #include <ciuki/files.h>
 #include <ciuki/signal.h>
 #include "lwip/sys.h"
+#include "poll.h"
+#include "dialup.h"
+#include "workspace.h"
+#pragma weak net_dialup_control
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_network
 struct user_operation {
     struct process *process;
     struct ua_pin pins[4];
@@ -18,7 +24,6 @@ struct user_operation {
     void *poll;
 };
 static struct user_operation operations[8];
-static uint8_t io_buffers[8][CIUKI_SOCKET_IO_MAX];
 static void user_free(void *arg)
 {
     struct user_operation *o = arg;
@@ -29,8 +34,9 @@ static void user_free(void *arg)
 }
 static struct user_operation *user_new(struct process *p)
 {
+    if (!cu_workspace) return NULL;
     struct user_operation *o = NULL; sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < 8; i++) if (!operations[i].used) { o = &operations[i]; memset(o, 0, sizeof(*o)); o->used = true; o->process = p; o->buffer = io_buffers[i]; break; }
+    for (unsigned i = 0; i < 8; i++) if (!operations[i].used) { o = &operations[i]; memset(o, 0, sizeof(*o)); o->used = true; o->process = p; o->buffer = cu_workspace->io_buffers[i]; break; }
     sys_arch_unprotect(f); return o;
 }
 static int pin(struct user_operation *o, uint32_t address, unsigned bytes)
@@ -46,6 +52,29 @@ static int address_input(uint32_t pointer, uint32_t length, struct ciuki_sockadd
     if (length != sizeof(*a)) return -EINVAL;
     if (!pointer) return -EFAULT;
     return copy_from_user(a, pointer, sizeof(*a));
+}
+static int poll_call(struct process *p, struct trap_frame *tf)
+{
+    if (tf->esi || tf->edi || tf->ebp || tf->ecx > CIUKI_OPEN_MAX || (int32_t)tf->edx < -1) return -EINVAL;
+    struct ciuki_pollfd fds[CIUKI_OPEN_MAX];
+    struct poll_operation capture;
+    struct user_operation output = { .process = p };
+    struct proc_thread *t = proc_thread_for(g_current);
+    if (t) { t->cleanup = user_free; t->operation = &output; }
+    unsigned bytes = tf->ecx * sizeof(*fds);
+    int e = bytes ? copy_from_user(fds, tf->ebx, bytes) : 0;
+    if (!e) {
+        e = net_poll_capture(p, fds, tf->ecx, &capture);
+        if (!e) output.poll = &capture;
+    }
+    /* Retain descriptor identity before a writable pin can sleep or a
+     * concurrent close/reuse can replace the user's descriptor. */
+    if (!e) e = pin(&output, tf->ebx, bytes);
+    if (!e) e = net_poll(p, fds, tf->ecx, (int32_t)tf->edx, &capture);
+    if (e >= 0 && bytes) { int c = copy_to_user(tf->ebx, fds, bytes); if (c) e = c; }
+    if (t) { t->cleanup = NULL; t->operation = NULL; }
+    user_free(&output);
+    return e;
 }
 static int address_output(struct user_operation *o, uint32_t address, uint32_t length, unsigned *capacity)
 {
@@ -89,11 +118,15 @@ static int io_call(struct user_operation *o, const struct ciuki_socket_io *io, b
         if (!copy && io->version == CIUKI_SOCKET_IO_V2 && io->reserved[0]) copy=copy_to_user(io->reserved[0], &output_flags, 4);
         if (copy) return copy;
     }
+    if (e>0 && !(io->flags&MSG_PEEK) && play_runtime_network) play_runtime_network(o->process,(unsigned)e);
     return e;
 }
 int32_t net_socket_rw(struct process *p, int fd, uint32_t buffer, uint32_t bytes, bool write)
 {
-    if (bytes > CIUKI_SOCKET_IO_MAX) return -EINVAL;
+    /* POSIX read()/write() on a socket move at most what fits: a larger request
+     * returns a short count instead of failing (Linux and Winsock behave so; the
+     * native Telegram client's 64 KiB recv got EINVAL here, 2026-11-14). */
+    if (bytes > CIUKI_SOCKET_IO_MAX) bytes = CIUKI_SOCKET_IO_MAX;
     struct user_operation *o = user_new(p); if (!o) return -ENOMEM;
     struct proc_thread *t = proc_thread_for(g_current);
     if (t) { t->cleanup = user_free; t->operation = o; }
@@ -134,18 +167,11 @@ static int dispatch(struct user_operation *o, struct trap_frame *tf)
     if (nr == CIUKI_SYS_SENDTO || nr == CIUKI_SYS_RECVFROM) {
         if (tf->ecx || tf->edx) return -EINVAL;
         struct ciuki_socket_io io; int e = copy_from_user(&io, tf->ebx, sizeof(io));
+        /* recv()/send() larger than one transfer: a short count, as POSIX allows
+         * for stream sockets (send() has no address; sendto() of a datagram larger
+         * than the maximum still fails). */
+        if (!e && io.bytes > CIUKI_SOCKET_IO_MAX && (nr == CIUKI_SYS_RECVFROM || !io.address)) io.bytes = CIUKI_SOCKET_IO_MAX;
         return e ? e : io_call(o, &io, nr == CIUKI_SYS_SENDTO);
-    }
-    if (nr == CIUKI_SYS_POLL) {
-        if (tf->ecx > CIUKI_OPEN_MAX || (int32_t)tf->edx < -1) return -EINVAL;
-        unsigned bytes = tf->ecx * sizeof(struct ciuki_pollfd);
-        int e = bytes ? copy_from_user(o->buffer, tf->ebx, bytes) : 0;
-        if (!e) e = net_poll_capture(p, (void *)o->buffer, tf->ecx, &o->poll);
-        if (!e) e = pin(o, tf->ebx, bytes);
-        if (e) return e;
-        e = net_poll(p, (void *)o->buffer, tf->ecx, (int32_t)tf->edx, o->poll);
-        if (e >= 0 && bytes) { int c = copy_to_user(tf->ebx, o->buffer, bytes); if (c) return c; }
-        return e;
     }
     if (nr == CIUKI_SYS_RESOLVE4) {
         if (tf->ecx || tf->edx) return -EINVAL;
@@ -236,6 +262,30 @@ int32_t net_socket_call(struct trap_frame *tf)
     if (tf->eax == CIUKI_SYS_NETCTL) {
         struct process *p = proc_current();
         if (!security_process_live(p)) return -EPERM;
+        if(tf->ebx>=CIUKI_DUN_GET && tf->ebx<=CIUKI_DUN_DISCONNECT) {
+            if(tf->esi || tf->edi || tf->ebp || tf->edx!=sizeof(struct ciuki_dialup))return -EINVAL;
+            if(!security_device_session(p))return -EPERM;
+            struct ciuki_dialup r;int e=copy_from_user(&r,tf->ecx,sizeof(r));if(e)return e;
+            /* fx-net-scope review MEDIUM 3: a Direct Cable Connection host
+             * accepts incoming connections (unauthenticated without a host
+             * password): administrators only, as for other network changes
+             * (Windows XP also requires one to create incoming connections). */
+            /* fx-bc-nw5: the Dial-Up Server accepts incoming calls too. */
+            if(tf->ebx==CIUKI_DUN_CONNECT && (r.flags&(CIUKI_DUN_CABLE_HOST|CIUKI_DUN_ANSWER)) && !security_device_admin(p)) {
+                volatile uint8_t *secret=(void *)&r;for(unsigned i=0;i<sizeof(r);i++)secret[i]=0;return -EPERM;
+            }
+            struct user_operation output={.process=p};
+            struct proc_thread *t=proc_thread_for(g_current);
+            if(t) {t->cleanup=user_free;t->operation=&output;}
+            e=pin(&output,tf->ecx,sizeof(r));
+            if(!e && !security_device_session(p))e=-EPERM;
+            if(!e)e=net_dialup_control ? net_dialup_control(tf->ebx,&r,p->subject) : -ENODEV;
+            memset(r.password,0,sizeof(r.password));
+            if(!e)e=copy_to_user(tf->ecx,&r,sizeof(r));
+            volatile uint8_t *secret=(void *)&r;for(unsigned i=0;i<sizeof(r);i++)secret[i]=0;
+            if(t) {t->cleanup=NULL;t->operation=NULL;}
+            user_free(&output);return e;
+        }
         if (tf->ebx > CIUKI_NETCTL_RELEASE) return -EINVAL;
         if (tf->ebx != CIUKI_NETCTL_GET && !security_device_admin(p)) return -EPERM;
         if (tf->esi || tf->edi || tf->ebp || tf->edx != sizeof(struct ciuki_net_control)) return -EINVAL;
@@ -262,8 +312,9 @@ int32_t net_socket_call(struct trap_frame *tf)
     }
     struct process *p = proc_current(); if (!p) return -ENOSYS;
     if (!security_process_live(p)) return -EACCES;
+    if (tf->eax == CIUKI_SYS_POLL) return poll_call(p, tf);
     struct user_operation local = { .process = p };
-    bool data = tf->eax == CIUKI_SYS_SENDTO || tf->eax == CIUKI_SYS_RECVFROM || tf->eax == CIUKI_SYS_POLL || tf->eax==CIUKI_SYS_NET_INFO;
+    bool data = tf->eax == CIUKI_SYS_SENDTO || tf->eax == CIUKI_SYS_RECVFROM || tf->eax==CIUKI_SYS_NET_INFO;
     struct user_operation *o = data ? user_new(p) : &local;
     if (!o) return -ENOMEM;
     struct proc_thread *t = proc_thread_for(g_current);

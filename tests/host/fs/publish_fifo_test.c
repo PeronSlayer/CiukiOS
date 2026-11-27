@@ -17,6 +17,15 @@ static void timer_fixture_reset(void)
     timer_root=timer_first=timer_due_head=timer_due_tail=0;
     memset(&timer_stats,0,sizeof(timer_stats)); deferred_fn=0;
 }
+/* vfs.c now reaches <ciuki/process.h> and <ciuki/abi.h> through
+ * network_legacy.inc -> security.h. The scheduler block above already
+ * expanded the proc_task_switch stub, and _XOPEN_SOURCE gave stdlib.h's
+ * wait-status macros; the kernel ABI defines its own (as in FS_HOST). */
+#undef proc_task_switch
+#undef WIFEXITED
+#undef WEXITSTATUS
+#undef WIFSIGNALED
+#undef WTERMSIG
 #include "../../../src/kernel/fs/vfs.c"
 #include "../../../src/kernel/fs/blkreq.c"
 bool g_cpu_tsc;

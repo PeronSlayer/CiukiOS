@@ -1,0 +1,240 @@
+/* SPDX-License-Identifier: MIT
+ * fx-gap61 (G5): production WGL stdcall front end -> shared Mesa -> the
+ * complete Mesa 7.11.2 tdfx driver over the complete Glide3x h5 DRI library
+ * -> copied DRM wire -> the tdfx DRM module (mesa_owner.c, the Linux v6.2
+ * tdfx id table), the command-FIFO verifier (mesa_drm.c) and transport
+ * (mesa_transport.c) -> an independent chip model (mesa_tdfx_mock.h).
+ * Display lease and MMIO are mocked; no raster, timing or hardware claim.
+ * Glide keeps one board per process, so each chip runs in its own process.
+ * The H1 GL harness is the Half-Life hw.dll workload (mesa_hlgl.inc). */
+#include "sdk/win32/opengl32/internal.h"
+#include "sdk/win32/opengl32/mesa.h"
+#undef NDEBUG
+#include <assert.h>
+#include <ciuki/w32_diagnostics.h>
+#include <ciuki/present_abi.h>
+#define GL_TEXTURE1_ARB (GL_TEXTURE0_ARB+1)
+#include "tests/host/win32/gdi32/support.h"
+#include "ciuki_mesa.h"
+#include "mesa_tdfx_mock.h"
+#include "src/kernel/drivers/video/drm/drm.h"
+#include "src/kernel/drivers/video/render3d.h"
+#include <ciuki/fbdev.h>
+/* <unistd.h>/<sys/wait.h> clash with abi.h's signal and sysconf names. */
+extern int fork(void);
+extern int waitpid(int, int *, int);
+#define WINDOW_MODEL_CAPS 1 /* fx-d3dsav round 6: the model answers the read-only QUERY */
+#include "mesa_window_refusal.h" /* fx-d3dsav round 5 */
+static struct {
+    struct { unsigned rejected, triangles; } gpu;   /* mesa_hlgl.inc's view */
+    struct chip *chip;
+    struct tdfx_mesa_owner owner;
+    struct render3d_service *service;
+    struct render3d_backend backend;
+    unsigned presents, opens, closes, submits;
+    unsigned token, generation;
+    int qualified, no_lease;
+    uint16_t device;
+    HDC dc;
+} model;
+static unsigned display_bpp = 16;
+static struct tdfx_fifo_stats fifo_stats;
+static const uint32_t heap_first = 0x200000u;
+static const struct ciuki_w32_compat empty_compat;
+const struct ciuki_w32_compat *w32_shim_current(void) { return &empty_compat; }
+int w32_strcmp(const char *a, const char *b) { return strcmp(a, b); }
+void w32_diag(const char *event, const char *module, const char *detail) { (void)event; (void)module; (void)detail; }
+BOOL w32_user_gl_target(DWORD dc, DWORD *v)
+{
+    if (dc != model.dc) return 0;
+    v[0] = 640; v[1] = 480; v[2] = 7; v[3] = !window_model.on;
+    return 1;
+}
+BOOL w32_user_gl_damage(DWORD dc) { if (window_model.on && dc == model.dc) window_model.damage++; return dc == model.dc; }
+BOOL w32_user_display_mode(DWORD *v) { v[0] = 640; v[1] = 480; v[2] = display_bpp; return 1; }
+extern DWORD W32API w32_gdi_gamma_presenter(BOOL);
+#include <w32/display_lease.h>
+int32_t w32_user_display_lease(uintptr_t window, DWORD w, DWORD h, DWORD bpp, struct dd_lease *l)
+{
+    assert(window == 7);
+    *l = (struct dd_lease){!model.no_lease, model.token, model.generation, w, h, bpp, w * (bpp / 8),
+                           bpp == 32 ? 1u : bpp == 16 ? 2u : 4u /* CIUKI_PRESENT_* */};
+    return 0;
+}
+void w32_user_display_release(uintptr_t window) { assert(window == 7); }
+int32_t gl_host_display_frame(struct ciuki_w32_display_args *a, const void *p) { (void)p; a->result = 1; return 0; }
+
+/* The qualified tdfx owner (tdfx3d_owner.c/mesa_platform.c on the target). */
+static int owner_submit(void *ctx, const struct tdfx_mesa_config *c, const uint32_t *w, uint32_t n)
+{
+    (void)ctx;
+    model.submits++;
+    int e = tdfx_fifo_submit(&chip_io, c, w, n, &fifo_stats);
+    if (!e) chip_assert_restored(model.chip);
+    model.gpu.triangles = (unsigned)model.chip->triangles;
+    return e;
+}
+static int owner_memory(void *ctx, uint32_t at, void *data, uint32_t bytes, int write)
+{
+    (void)ctx;
+    assert(at >= heap_first && bytes <= VRAM_BYTES - at && !model.chip->enabled);
+    if (write) memcpy(model.chip->vram + at, data, bytes);
+    else memcpy(data, model.chip->vram + at, bytes);
+    return 0;
+}
+static void owner_lost(void *ctx) { (void)ctx; assert(!"owner lost"); }
+struct tdfx_mesa_owner *tdfx3d_mesa_owner(void *device) { return device == &model.owner ? &model.owner : NULL; }
+static bool qualified(void *ctx, uint32_t generation) { (void)ctx; return model.qualified && generation == model.generation; }
+int gl_mesa_host_exchange(struct ciuki_w32_render3d_args *a, void *data)
+{
+    int window_refused = window_model_open(a); /* fx-d3dsav round 5 */
+    if (window_refused) return window_refused;
+    struct fb_device fb = {.width = 640, .height = 480, .bpp = display_bpp, .pitch = 640 * (display_bpp / 8),
+                           .generation = model.generation};
+    int lease = a->token == model.token && a->generation == model.generation;
+    int e = drm_dispatch(model.service, 10, a, data, a->bytes, &fb, lease);
+    if (e) fprintf(stderr, "DRM kind=%u command=%#x bytes=%u error=%d\n", a->kind, a->resource, a->bytes, e);
+    if (e && a->kind == CIUKI_DRM_CONTROL) model.gpu.rejected++;
+    if (!e && a->kind == CIUKI_DRM_OPEN) model.opens++;
+    if (!e && a->kind == CIUKI_DRM_CLOSE) model.closes++;
+    if (!e && a->kind == CIUKI_DRM_PRESENT) model.presents++;
+    return e;
+}
+static unsigned q3_fallback_check(const char *name)
+{
+    struct cm_cost cost;
+    cm_get_cost(gl_mesa_context(gl_current()), &cost);
+    if (cost.fallback_mask || cost.error) printf("state \"%s\": fallback_mask=%x error=%d\n", name, cost.fallback_mask, cost.error);
+    assert(w32_glGetError() == GL_NO_ERROR);
+    return cost.fallback_mask || cost.error;
+}
+static void triangle(unsigned units)
+{
+    w32_glBegin(GL_TRIANGLES);
+    w32_glColor4f(1, .5f, .25f, .5f);
+    w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 0, 0); if (units > 1) w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 0, 0);
+    w32_glVertex3f(-.5f, -.5f, 0);
+    w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 1, 0); if (units > 1) w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 1, 0);
+    w32_glVertex3f(.5f, -.5f, 0);
+    w32_glMultiTexCoord2fARB(GL_TEXTURE0_ARB, 0, 1); if (units > 1) w32_glMultiTexCoord2fARB(GL_TEXTURE1_ARB, 0, 1);
+    w32_glVertex3f(-.5f, .5f, 0);
+    w32_glEnd();
+}
+#include "mesa_hlgl.inc" /* the H1 GL harness: Half-Life hw.dll states */
+
+static void chip_session(uint16_t device, unsigned bits, const char *name)
+{
+    unsigned units = device == 3 ? 1 : 2, depth = bits == 32 ? 24 : 16;
+    model.device = device;
+    model.token = 11; model.generation = 12; model.qualified = 1;
+    display_bpp = bits;
+    model.chip = chip_new();
+    model.owner = (struct tdfx_mesa_owner){.ready = 1, .generation = 12, .device = device, .scanout = 0,
+        .scanout_pitch = 640 * (bits / 8), .ctx = &model, .submit = owner_submit, .memory = owner_memory,
+        .lost = owner_lost};
+    model.backend = (struct render3d_backend){.drm = &tdfx_mesa_drm_driver, .qualified = qualified};
+    model.service = calloc(1, sizeof(*model.service));
+    assert(model.service);
+    *model.service = (struct render3d_service){.host = {.alloc = allocate, .free = deallocate},
+        .backend = &model.backend, .device = &model.owner, .generation = 12, .heap_first = heap_first,
+        .heap_end = tdfx_mesa_napalm(device) ? 0x2000000u : 0x1000000u, .admission = true};
+    static uint32_t pixels[640 * 480];
+    struct w32_dib dib = test_dib(pixels, 640, 480, 32, 0, 1);
+    model.dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0);
+    assert(model.dc);
+    PIXELFORMATDESCRIPTOR pfd = {.nSize = 40, .nVersion = 1,
+        .dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER, .iPixelType = PFD_TYPE_RGBA,
+        .cColorBits = (unsigned char)bits, .cDepthBits = (unsigned char)depth, .cStencilBits = bits == 32 ? 8 : 0};
+    int format = ChoosePixelFormat(model.dc, &pfd);
+    assert(format && SetPixelFormat(model.dc, format, &pfd));
+    window_model_case(name, model.dc, model.service, &model.opens, bits == 16); /* fx-d3dsav round 5 */
+    HGLRC rc = wglCreateContext(model.dc);
+    assert(rc && wglMakeCurrent(model.dc, rc));
+    assert(gl_current()->mesa_private && model.opens == 1);
+    printf("%s WGL: vendor=%s renderer=%s\n", name, w32_glGetString(GL_VENDOR), w32_glGetString(GL_RENDERER));
+    GLint stencil = -1;
+    w32_glGetIntegerv(GL_STENCIL_BITS, &stencil);
+    assert(stencil == (bits == 32 ? 8 : 0));
+    w32_glViewport(0, 0, 640, 480);
+    w32_glEnable(GL_DEPTH_TEST); w32_glDepthFunc(GL_LEQUAL); w32_glEnable(GL_BLEND);
+    w32_glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    GLuint textures[2];
+    w32_glGenTextures(2, textures);
+    for (unsigned unit = 0; unit < units; unit++) {
+        unsigned side = unit ? 8 : 256;
+        uint32_t *data = malloc(side * side * 4);
+        assert(data);
+        for (unsigned i = 0; i < side * side; i++) data[i] = 0xffffffffu;
+        w32_glActiveTextureARB(GL_TEXTURE0_ARB + unit); w32_glBindTexture(GL_TEXTURE_2D, textures[unit]);
+        w32_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+        w32_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        w32_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+        w32_glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
+        w32_glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+        w32_glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, side, side, 0, GL_RGBA, GL_UNSIGNED_BYTE, data);
+        w32_glEnable(GL_TEXTURE_2D);
+        free(data);
+    }
+    uint64_t texture_words = 0;
+    for (unsigned frame = 0; frame < 10; frame++) {
+        w32_glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        triangle(units);
+        assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc));
+        struct cm_cost cost;
+        cm_get_cost(gl_mesa_context(gl_current()), &cost);
+        assert(!cost.error && !cost.fallback_mask && !cost.software_spans);
+        if (!frame) texture_words = model.chip->texture_words;
+        else assert(model.chip->texture_words == texture_words);   /* textures stay resident */
+    }
+    printf("%s WGL costs: presents=%u triangles=%u texture_words=%llu submits=%u\n", name, model.presents,
+           model.gpu.triangles, (unsigned long long)texture_words, model.submits);
+    assert(model.presents == 10 && model.gpu.triangles == 10 && !model.gpu.rejected && !model.chip->dropped_seen);
+    /* Shared contexts on one Glide board: the peer draws the shared
+     * texture, then leaves the group (glue retire_context). */
+    HGLRC peer = wglCreateContext(model.dc);
+    assert(peer && wglShareLists(rc, peer));
+    assert(wglMakeCurrent(model.dc, peer) && w32_glIsTexture(textures[0]));
+    w32_glViewport(0, 0, 640, 480);
+    w32_glBindTexture(GL_TEXTURE_2D, textures[0]); w32_glEnable(GL_TEXTURE_2D);
+    triangle(1);
+    assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc));
+    assert(model.gpu.triangles == 11 && model.opens == 1);
+    assert(wglMakeCurrent(model.dc, rc) && wglDeleteContext(peer) && !model.closes);
+    w32_glActiveTextureARB(GL_TEXTURE0_ARB); w32_glBindTexture(GL_TEXTURE_2D, textures[0]);
+    triangle(units);
+    assert(w32_glGetError() == GL_NO_ERROR && w32_gl_swap(model.dc) && model.gpu.triangles == 12);
+    w32_glDeleteTextures(2, textures);
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
+    assert(model.closes == 1 && !model.service->drm);
+    /* H1: Half-Life's GL renderer in the chip's modes (Voodoo3 and Banshee
+     * render 16 bpp only; the VSA-100 both). */
+    if (bits == 32) hl_gl(32);
+    hl_gl(16);
+    /* An unqualified owner keeps the software provider. */
+    display_bpp = bits;
+    model.qualified = 0;
+    rc = wglCreateContext(model.dc);
+    assert(rc && wglMakeCurrent(model.dc, rc) && !gl_current()->mesa_private);
+    assert(wglMakeCurrent(0, 0) && wglDeleteContext(rc));
+    assert(DeleteDC(model.dc));
+    test_reset();
+    free(model.service);
+    chip_free(model.chip);
+    printf("PASS %s: WGL -> Mesa tdfx + Glide3x h5 -> tdfx DRM verifier/transport: 10 GPU frames, resident "
+           "textures, shared contexts, Half-Life H1 states, software provider when unqualified\n", name);
+}
+int main(void)
+{
+    setbuf(stdout, NULL);
+    static const struct { uint16_t device; unsigned bits; const char *name; } chips[] = {
+        {5, 16, "Voodoo3"}, {9, 32, "VSA-100"}, {3, 16, "Banshee"}, {7, 32, "VSA-100 0007"},
+        {4, 16, "Velocity 0004"}};  /* fx-tdfxold: Glide SST_DEVICE_ID_H4, two TMUs */
+    for (unsigned i = 0; i < sizeof(chips) / sizeof(*chips); i++) {
+        int child = fork();
+        assert(child >= 0);
+        if (!child) { chip_session(chips[i].device, chips[i].bits, chips[i].name); exit(0); }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child && status == 0); /* exited with 0 */
+    }
+    return 0;
+}

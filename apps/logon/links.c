@@ -317,12 +317,30 @@ void lgn_links_receive(struct lgn *g)
         if (l->occupied && !l->retiring && !lgn_link_live(g,i)) link_retire(g,i);
     }
 }
+int lgn_links_listen(struct lgn *g)
+{
+    if (g->listener) return 0;
+    struct ciuki_security_link in, out;
+    memset(&in,0,sizeof(in)); memset(&out,0,sizeof(out));
+    in.version=1; in.size=64; in.service=LGN_SERVICE_LOGON;
+    int e=lgn_security(g,CIUKI_SECURITY_SERVICE_LISTEN,0,0,&in,64,&out,64,NULL);
+    if (e) return e;
+    if (out.service!=LGN_SERVICE_LOGON || out.server_role!=LGN_ROLE_LOGON || out.endpoint_fd<0) {
+        if (out.endpoint_fd>=0) g->sys->close(g->sys->ctx,out.endpoint_fd);
+        return -EPERM;
+    }
+    g->listener=out.endpoint_fd+1;
+    return 0;
+}
 unsigned lgn_wait_fds(const struct lgn *g, int *fds, unsigned capacity)
 {
-    unsigned n=0;
-    for (unsigned i=0;i<LGN_LINKS && n<capacity;i++)
-        if (g->links[i].occupied && !g->links[i].retiring) fds[n++]=g->links[i].fd;
+    unsigned n=0, free_slot=0;
+    for (unsigned i=0;i<LGN_LINKS && n<capacity;i++) {
+        if (!g->links[i].occupied) free_slot=1;
+        else if (!g->links[i].retiring) fds[n++]=g->links[i].fd;
+    }
     if (g->auth.fd>=0 && n<capacity) fds[n++]=g->auth.fd;
+    if (g->listener && free_slot && n<capacity) fds[n++]=g->listener-1; /* fx-acceptwake */
     return n;
 }
 
@@ -342,34 +360,50 @@ int lgn_auth_connect(struct lgn *g)
     }
     struct lgn_auth *a=&g->auth;
     unsigned refs=a->refs; /* leases on a previous link stay unresolvable: new serial */
-    struct lgn_auth_request queue[LGN_QUEUE]; unsigned queued=a->queued;
-    memcpy(queue,a->queue,sizeof(queue));
-    memset(a,0,sizeof(*a));
-    memcpy(a->queue,queue,sizeof(queue)); a->queued=queued; lgn_wipe(queue,sizeof(queue));
+    /* Preserve the queue in place: a full UTF-8 request queue must never
+     * be copied onto the native thread's stack. */
+    lgn_wipe(a,offsetof(struct lgn_auth,queue));
+    lgn_wipe(&a->id,sizeof(*a)-offsetof(struct lgn_auth,id));
     a->refs=refs; a->fd=out.endpoint_fd; a->serial=next_serial(g); a->endpoint_generation=out.endpoint_generation;
     a->service_generation=out.service_generation; a->peer_pid=out.peer_pid; a->peer_process_generation=out.peer_process_generation;
     return 0;
+}
+static void auth_fail_queue(struct lgn *g, int error)
+{
+    struct lgn_auth *a=&g->auth;
+    a->draining=1;
+    while (a->queued) {
+        struct lgn_auth_request q=a->queue[0];
+        --a->queued;
+        memmove(a->queue,a->queue+1,a->queued*sizeof(a->queue[0]));
+        lgn_wipe(&a->queue[a->queued],sizeof(a->queue[0]));
+        lgn_auth_reply(g,&q,error,NULL,0);
+        lgn_wipe(&q,sizeof(q));
+    }
+    a->draining=0;
 }
 /* The AUTH link died or must be abandoned: every queued and active request
  * fails (their UI requests get a status reply); leases resolve no more. */
 void lgn_auth_drop(struct lgn *g)
 {
     struct lgn_auth *a=&g->auth;
-    struct lgn_auth_request active=a->active, queue[LGN_QUEUE];
-    int busy=a->busy; unsigned queued=a->queued;
-    memcpy(queue,a->queue,sizeof(queue));
+    struct lgn_auth_request active=a->active;
+    int busy=a->busy;
     if (a->fd>=0) g->sys->close(g->sys->ctx,a->fd);
+    a->fd=-1; a->busy=0; a->draining=1;
+    lgn_wipe(&a->active,sizeof(a->active));
+    if (busy) lgn_auth_reply(g,&active,-ESRCH,NULL,0);
+    auth_fail_queue(g,-ESRCH);
     unsigned refs=a->refs;
     lgn_wipe(a,sizeof(*a)); a->fd=-1; a->refs=refs;
-    if (busy) lgn_auth_reply(g,&active,-ESRCH,NULL,0);
-    for (unsigned i=0;i<queued;i++) lgn_auth_reply(g,&queue[i],-ESRCH,NULL,0);
-    lgn_wipe(&active,sizeof(active)); lgn_wipe(queue,sizeof(queue));
+    lgn_wipe(&active,sizeof(active));
     lgn_auth_lost(g);
 }
 int lgn_auth_queue(struct lgn *g, uint32_t op, uint64_t generation, const void *body, size_t n,
                    uint32_t purpose, uint32_t link, uint64_t attempt)
 {
     struct lgn_auth *a=&g->auth;
+    if (a->draining) return -ESRCH;
     if (n>LGN_BODY_MAX || (n && !body)) return -EINVAL;
     if (a->queued>=LGN_QUEUE) return -EAGAIN;
     struct lgn_auth_request *q=&a->queue[a->queued++];
@@ -405,15 +439,12 @@ static int auth_send(struct lgn *g)
 void lgn_auth_pump(struct lgn *g)
 {
     struct lgn_auth *a=&g->auth;
-    if (a->busy || !a->queued) return;
+    if (a->busy || a->draining || !a->queued) return;
     if (a->fd<0) {
         int e=lgn_auth_connect(g);
         if (e) {
             /* Not registered yet (ESRCH) or refused: fail the queue now. */
-            struct lgn_auth_request queue[LGN_QUEUE]; unsigned queued=a->queued;
-            memcpy(queue,a->queue,sizeof(queue)); lgn_wipe(a->queue,sizeof(a->queue)); a->queued=0;
-            for (unsigned i=0;i<queued;i++) lgn_auth_reply(g,&queue[i],e,NULL,0);
-            lgn_wipe(queue,sizeof(queue));
+            auth_fail_queue(g,e);
             return;
         }
     }
@@ -447,6 +478,7 @@ static void auth_receive(struct lgn *g)
         lgn_wipe(&m,sizeof(m));
         if (!status && a->got<a->total) continue;
         struct lgn_auth_request done=a->active;
+        done.answered=1; /* fx-safefirst: ACCOUNT's own status */
         lgn_wipe(&a->active,sizeof(a->active)); a->busy=0;
         uint32_t got=a->got;
         lgn_auth_reply(g,&done,status,status ? NULL : a->reply,status ? 0 : got);

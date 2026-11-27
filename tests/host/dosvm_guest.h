@@ -32,4 +32,10 @@ enum { GCPU_BUDGET, GCPU_TRAP, GCPU_FAULT };
 void gcpu_init(const struct gcpu_ops *);
 void gcpu_done(void);
 int gcpu_run(struct gcpu_state *, unsigned max, struct gcpu_event *);
+void gcpu_set_tcg(bool on);     /* GUEST_TCG model: no data-segment limit checks */
+/* fx-bc-dos3: called by a write callback before it refuses a store with a
+ * #PF: the fault restores every register like the CPU (Intel SDM Vol. 3A
+ * 6.5, faults are restartable), so a PUSH or CALL into a write-protected
+ * page restarts with the original SP. Aperture faults keep the old model. */
+void gcpu_fault_restartable(void);
 #endif

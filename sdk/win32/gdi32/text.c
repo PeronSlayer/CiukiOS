@@ -93,6 +93,16 @@ static int measure(struct dc *d, const void *text, unsigned count, int wide,
   unsigned at = 0, breaks = 0;
   int64_t advance = 0;
   DWORD previous = 0;
+  {
+    /* fx-w32first2: the string's missing glyphs in batched requests. */
+    DWORD cps[64];
+    unsigned n = 0;
+    while (at < count && n < 64)
+      cps[n++] = indices ? ((const WCHAR *)text)[at++]
+                         : codepoint(text, &at, count, wide);
+    gdi_font_prefetch(f, cps, n, indices);
+    at = 0;
+  }
   while (at < count) {
     unsigned before = at;
     DWORD cp = indices ? ((const WCHAR *)text)[at++]
@@ -269,7 +279,10 @@ int gdi_text(HDC h, int x, int y, unsigned flags, const RECT *rect,
       return 0;
     }
     pen += kern;
-    compose(d, &g, x + round26((int)pen), baseline, clip);
+    /* Mirroring changes the run's origin/direction; Latin glyphs remain
+     * readable. Device layout never reflects a glyph bitmap itself. */
+    int glyph_x=(d->s.layout & 1) ? x+width-round26((int)pen+g.advance)-2*g.left : x+round26((int)pen);
+    compose(d, &g, glyph_x, baseline, clip);
     if (dx)
       for (unsigned i = before; i < at; i++)
         pen += (int64_t)dx[i] * 64;

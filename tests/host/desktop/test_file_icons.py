@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import unittest
+import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
@@ -81,7 +82,108 @@ class FileIconTests(unittest.TestCase):
         r['status'] = int(r['status'])
         return r
 
+    def test_registered_default_icon(self):
+        image = fx.Image(32,32,gradient(32,32),bpp=32)
+        self.write('association/root/icons/document.ico',fx.ico([image]))
+        self.write('association/root/report.fm2',b'document')
+        root=OUT/'association/root'
+        env={'FILE_ICONS_ROOT':str(root),'FILE_ICONS_ASSOC_EXT':'.fm2',
+             'FILE_ICONS_ASSOC_ICON':'"C:\\icons\\document.ico",0'}
+        result=parse(self.run_tool('resolve','/report.fm2',0,32,env=env))
+        self.assertEqual(result['own'],'1')
+        self.assertEqual(result['loaded'],'1')
+        self.assertEqual(result['fnv'],self.extract(root/'icons/document.ico',0,32)['fnv'])
+        self.write('association/root/icons/changed.ico',fx.ico([fx.Image(32,32,checker(70,100,200),bpp=32)]))
+        self.assertIn('PASS association cache',self.run_tool('assoc-cache','/report.fm2','C:'+chr(92)+'icons'+chr(92)+'changed.ico',env=env))
+        env['FILE_ICONS_ASSOC_ICON']='%1'
+        self.write('association/root/self.fm2',fx.ico([image]))
+        result=parse(self.run_tool('resolve','/self.fm2',0,32,env=env))
+        self.assertEqual(result['own'],'1')
+        self.assertEqual(result['loaded'],'1')
+        env['FILE_ICONS_ASSOC_EXT_ICON']='C:'+chr(92)+'icons'+chr(92)+'changed.ico'
+        result=parse(self.run_tool('resolve','/self.fm2',0,32,env=env))
+        self.assertEqual(result['fnv'],self.extract(root/'icons/changed.ico',0,32)['fnv'])
+
+    def test_native_program_sidecars(self):
+        root = OUT / 'native/root'
+        env = {'FILE_ICONS_ROOT': str(root)}
+        images = [fx.Image(s, s, checker(40, 120, 230), bpp=32) for s in (16, 22, 32, 48)]
+        other = fx.ico([fx.Image(32, 32, checker(200, 40, 70), bpp=32)])
+        for name in ('custom', 'missing', 'bad', 'huge', 'calc', 'Suite/custom', 'Suite/app.elf'):
+            self.write('native/root/Programs/' + name, b'\x7fELF native fixture')
+        for name in ('custom', 'calc', 'Suite/custom', 'Suite/app.elf'):
+            self.write('native/root/Programs/' + name + '.ico', fx.ico(images))
+        self.write('native/root/Programs/bad.ico', b'not an icon')
+        with self.write('native/root/Programs/huge.ico', b'').open('wb') as f:
+            f.truncate((4 << 20) + 1)   # sparse: size refusal without reading megabytes
+        self.write('native/root/Programs/readme.txt', b'document')
+        self.write('native/root/Programs/readme.txt.ico', other)
+        self.write('native/root/override.ico', other)
+        self.write('native/root/plain.lnk', fx.ciuki_link('Custom', '/Programs/Suite/custom'))
+        self.write('native/root/explicit.lnk', fx.ciuki_link('Custom', '/Programs/custom', '/override.ico'))
+        for path in ('/Programs/custom', '/Programs/Suite/custom', '/Programs/Suite/app.elf', '/plain.lnk'):
+            for image in images:
+                r = parse(self.run_tool('resolve', path, 0, image.w, env=env))
+                self.assertEqual((r['own'], r['loaded']), ('1', '1'), path)
+                self.assertEqual(r['fnv'], f'{fx.fnv(image.expected()):08x}')
+        r = parse(self.run_tool('resolve', '/explicit.lnk', 0, 32, env=env))
+        self.assertEqual(r['fnv'], self.extract(root / 'override.ico', 0, 32)['fnv'])
+        for name in ('missing', 'bad', 'huge', 'calc', 'readme.txt'):
+            r = parse(self.run_tool('resolve', '/Programs/' + name, 0, 32, env=env))
+            self.assertEqual(r['loaded'], '0', name)
+        self.assertEqual(parse(self.run_tool('resolve', '/Programs/calc', 0, 32, env=env))['fallback'], 'program:calc')
+        keys = ['/Programs/' + name for name in ('custom', 'missing', 'bad', 'huge', 'calc', 'Suite/custom')]
+        for mode in ('sync', 'worker'):
+            lines = self.run_tool('cache', mode, *keys, env=env).splitlines()
+            results = {parse(line)['key']: parse(line) for line in lines if ' key=' in line}
+            expected = f'{fx.fnv(images[2].expected()):08x}'
+            self.assertEqual(results['/Programs/custom']['fnv32'], expected)
+            self.assertEqual(results['/Programs/Suite/custom']['fnv32'], expected)
+            generic = results['/Programs/missing']['fnv32']
+            self.assertNotEqual(generic, '00000000')
+            self.assertEqual(results['/Programs/bad']['fnv32'], generic)
+            self.assertEqual(results['/Programs/huge']['fnv32'], generic)
+            self.assertNotEqual(results['/Programs/calc']['fnv32'], expected)
+
     # ---- images and directories ------------------------------------------------
+    def test_generated_oracle_battery(self):
+        folder = OUT / 'oracle'
+        folder.mkdir()
+        image = fx.Image(32, 32, gradient(32, 32, alpha=True), bpp=32, alpha=True)
+        def chunk(name, data):
+            return struct.pack('>I',len(data)) + name + data + struct.pack('>I',zlib.crc32(name + data))
+        rows = b''.join(b'\0' + b''.join(bytes((r,g,b,a)) for a,r,g,b in row) for row in image.px)
+        png = (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR',struct.pack('>IIBBBBB',32,32,8,6,0,0,0)) +
+               chunk(b'IDAT',zlib.compress(rows)) + chunk(b'IEND',b''))
+        fixtures = [fx.ico([image]), fx.pe([(5,[image])]), fx.pe([(5,[image])],plus=True),
+                    fx.ne([(5,[image])]), fx.ico([image],raw=[png]), fx.pe([(5,[image])],raw={1:png})]
+        cases = []
+        for blob in fixtures:
+            for size in (16,32,48):
+                cases.append((blob,0,size,fx.area(image.expected(),32,32,size)))
+        for blob in fixtures[1:4]:
+            cases.append((blob,-5,32,image.expected()))
+            cases.append((blob,-7,32,None))
+        for blob in fixtures:
+            cases.extend((blob[:n],0,32,None) for n in (0,5,20,63))
+        far = bytearray(fixtures[0]); struct.pack_into('<I',far,18,0xfffffff0)
+        oversized = bytearray(fixtures[0]); struct.pack_into('<I',oversized,14,0xffffffff)
+        ne = bytearray(fixtures[3]); struct.pack_into('<H',ne,0x84,60000)
+        pe = bytearray(fixtures[1]); struct.pack_into('<I',pe,0x214,0x80000000)
+        cases.extend((bytes(blob),0,32,None) for blob in (far,oversized,ne,pe))
+        bad_pngs = [png[:30], b'\x89PNG\r\n\x1a\n' + bytes(64),
+                    b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR',struct.pack('>IIBBBBB',257,32,8,6,0,0,0)) +
+                    chunk(b'IDAT',zlib.compress(rows)) + chunk(b'IEND',b''),
+                    b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR',struct.pack('>IIBBBBB',32,32,8,6,0,0,0)) +
+                    chunk(b'IDAT',zlib.compress(b'\0'*(2<<20))) + chunk(b'IEND',b'')]
+        cases.extend((fx.ico([image],raw=[blob]),0,32,None) for blob in bad_pngs)
+        for k,(blob,index,size,expected) in enumerate(cases):
+            (folder/f'{k}.bin').write_bytes(blob)
+            (folder/f'{k}.txt').write_text(f'{index} {size} {int(expected is not None)}')
+            if expected is not None:
+                (folder/f'{k}.argb').write_bytes(struct.pack('<'+'I'*len(expected),*expected))
+        self.run_tool('oracle',folder,len(cases))
+
     def test_ico_exact_sizes_and_depth_choice(self):
         hole = lambda x, y: x < 2 and y < 3   # noqa: E731
         i16 = fx.Image(16, 16, checker(200, 10, 10, hole=hole), bpp=4)
@@ -144,6 +246,42 @@ class FileIconTests(unittest.TestCase):
         self.assertEqual(r['pixels'], good.expected())
         broken = self.write('broken.ico', fx.ico([png], raw=[png_bytes]))
         self.assertEqual(self.extract(broken, 0, 32)['status'], -2)
+
+    def test_png_icons_in_ico_and_pe(self):
+        image = fx.Image(32, 32, gradient(32, 32, alpha=True), bpp=32, alpha=True)
+
+        def chunk(name, data):
+            return struct.pack('>I', len(data)) + name + data + struct.pack('>I', zlib.crc32(name + data))
+
+        def png(w=32, h=32, compressed=None):
+            rows = b''.join(b'\0' + b''.join(bytes((r, g, b, a)) for a, r, g, b in
+                            (image.px[y][x] for x in range(32))) for y in range(32))
+            return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 6, 0, 0, 0)) +
+                    chunk(b'IDAT', zlib.compress(rows) if compressed is None else compressed) + chunk(b'IEND', b''))
+
+        data = png()
+        for name, content in [('png.ico', fx.ico([image], raw=[data])),
+                              ('png.exe', fx.pe([(5, [image])], raw={1: data})),
+                              ('png.dll', fx.pe([(5, [image])], plus=True, raw={1: data}))]:
+            path = self.write(name, content)
+            for size in (16, 32, 48):
+                r = self.extract(path, 0, size, True)
+                self.assertEqual(r['status'], 0)
+                self.assertEqual(r['pixels'], fx.area(image.expected(), 32, 32, size))
+                self.assertLessEqual(int(r['loaded']), 4 << 20)
+            # Exercise the native cache path, used by both Files and desktop.
+            for mode in ('sync', 'worker'):
+                r = self.run_tool('cache', mode, str(path) + '|0')
+                self.assertIn('groups=1', r)
+                self.assertIn(f'fnv32={fx.fnv(image.expected()):08x}', r)
+        malformed = [data[:30], png(257), png(0), png(compressed=b'bad deflate'),
+                     png(compressed=zlib.compress(b'\0' * (2 << 20)))]
+        for n, bad in enumerate(malformed):
+            path = self.write(f'bad-png{n}.ico', fx.ico([image], raw=[bad]))
+            self.assertLess(self.extract(path, 0, 32)['status'], 0)
+        # Mutation/truncation uses the callback and bounded positional reader.
+        path = self.write('fuzz-png.ico', fx.ico([image], raw=[data]))
+        self.run_tool('fuzz', path, 200)
 
     def test_pe_group_order_and_resource_ids(self):
         def icon(c):

@@ -1,0 +1,1535 @@
+fx-browser2-js (CiukiOS, 2026-11-18): QuickJS-ng (ES2023, modules) replaces
+Duktape (ES5.1) as NetSurf's JavaScript engine.
+
+The layer above the engine (dukky.c, the .bnd binding bodies and the code
+nsgenbind generates from WebIDL) is written against the Duktape C API and is
+kept as it is. The CiukiOS build links third_party/quickjs-ng 0.18.0 and
+frontends/framebuffer/ciuki/duk_qjs.c, which implements the Duktape API subset
+the layer calls (the value stack with frames, longjmp errors, duk_safe_call,
+threads with their own global object, finalizers) over QuickJS. duktape.h
+includes that header instead of Duktape's own; duktape.c is not built.
+
+--- a/netsurf/content/handlers/html/font.c
++++ b/netsurf/content/handlers/html/font.c
+@@ -26,6 +26,8 @@
+ #include "netsurf/plot_style.h"
+ #include "css/utils.h"
+ 
++#include "netsurf/layout.h"
++#include "desktop/gui_internal.h"
+ #include "html/font.h"
+ 
+ /**
+@@ -162,4 +164,49 @@
+ 	css_computed_color(css, &col);
+ 	fstyle->foreground = nscss_color_to_ns(col);
+ 	fstyle->background = 0;
+-}
++
++	/* fx-browser2: CSS Text 3 section 8.2, letter-spacing */
++	fstyle->letter_spacing = 0;
++	if (css_computed_letter_spacing(css, &length, &unit) ==
++			CSS_LETTER_SPACING_SET) {
++		css_fixed px;
++		if (unit == CSS_UNIT_CALC)
++			px = css_unit_calc_device_px(css, unit_len_ctx, length, 0);
++		else if (unit == CSS_UNIT_PCT)
++			px = 0;
++		else
++			px = css_unit_len2device_px(css, unit_len_ctx, length, unit);
++		fstyle->letter_spacing = FIXTOINT(FMUL(px, INTTOFIX(64)));
++	}
++}
++
++
++/* exported function documented in html/font.h */
++css_fixed html_font_measure(void *pw, const css_computed_style *style,
++		css_unit unit)
++{
++	static bool measuring;
++	const css_unit_ctx *ctx = pw;
++	plot_font_style_t fstyle;
++	css_fixed em;
++	int width = 0;
++
++	if (ctx == NULL)
++		return 0;
++	if (style == NULL || measuring)
++		return FMUL(ctx->font_size_default, FLTTOFIX(unit == CSS_UNIT_EX ? 0.5f : 0.5f));
++	measuring = true;
++	font_plot_style_from_css(ctx, style, &fstyle);
++	fstyle.letter_spacing = 0;
++	em = FDIV(FMUL(INTTOFIX(fstyle.size), F_96),
++			FMUL(INTTOFIX(PLOT_STYLE_SCALE), F_72));
++	if (unit == CSS_UNIT_CH && guit != NULL && guit->layout != NULL &&
++			guit->layout->width != NULL &&
++			guit->layout->width(&fstyle, "0", 1, &width) == NSERROR_OK &&
++			width > 0) {
++		measuring = false;
++		return INTTOFIX(width);
++	}
++	measuring = false;
++	return FMUL(em, FLTTOFIX(0.5f));
++}
+--- a/netsurf/content/handlers/html/font.h
++++ b/netsurf/content/handlers/html/font.h
+@@ -40,4 +40,14 @@
+ 			      const css_computed_style *css,
+ 			      struct plot_font_style *fstyle);
+ 
++/**
++ * fx-browser2: the measure callback of the document's css_unit_ctx
++ * (CSS Values 4 section 6.1.1): "ch" is the advance of the glyph "0" in the
++ * element's font, "ex" is taken as half an em.
++ *
++ * \param pw    The css_unit_ctx of the document
++ */
++css_fixed html_font_measure(void *pw, const css_computed_style *style,
++		css_unit unit);
++
+ #endif
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -60,6 +60,7 @@
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/webfont.h"
++#include "html/font.h"
+ #include "html/dom_event.h"
+ #include "html/css.h"
+ #include "html/object.h"
+@@ -365,6 +366,9 @@
+ 
+ 	htmlc->unit_len_ctx.font_size_default = f_size;
+ 	htmlc->unit_len_ctx.font_size_minimum = f_min;
++	/* fx-browser2: ch measures the font's "0" (the member is const) */
++	*(css_unit_len_measure *) &htmlc->unit_len_ctx.measure = html_font_measure;
++	htmlc->unit_len_ctx.pw = &htmlc->unit_len_ctx;
+ }
+ 
+ /* exported function documented in html/html_internal.h */
+--- a/netsurf/content/handlers/html/html.h
++++ b/netsurf/content/handlers/html/html.h
+@@ -84,6 +84,9 @@
+ 	bool ready_exec;
+ 	bool async;
+ 	bool defer;
++	/** fx-browser2-js: an inline module, run after the parse (modules are
++	 *  deferred); its source is data.string */
++	bool module_pending;
+ };
+ 
+ 
+--- a/netsurf/content/handlers/html/script.c
++++ b/netsurf/content/handlers/html/script.c
+@@ -46,8 +46,19 @@
+ typedef bool (script_handler_t)(struct jsthread *jsthread, const uint8_t *data, size_t size, const char *name);
+ 
+ 
+-static script_handler_t *select_script_handler(content_type ctype)
+-{
++/* fx-browser2-js: type="module" (HTML 4.12.1: module scripts) */
++static bool script_is_module(dom_string *mimetype)
++{
++	return mimetype != NULL && dom_string_byte_length(mimetype) == 6 &&
++			strncasecmp(dom_string_data(mimetype), "module", 6) == 0;
++}
++
++static script_handler_t *select_script_handler(content_type ctype,
++		dom_string *mimetype)
++{
++	if (script_is_module(mimetype)) {
++		return js_exec_module;
++	}
+ 	if (ctype == CONTENT_JS) {
+ 		return js_exec;
+ 	}
+@@ -69,6 +80,21 @@
+ 
+ 	for (i = 0, s = c->scripts; i != c->scripts_count; i++, s++) {
+ 		if (s->already_started) {
++			continue;
++		}
++
++		if (s->type == HTML_SCRIPT_INLINE && s->module_pending &&
++				allow_defer) {
++			/* an inline module: deferred to the end of the parse */
++			dom_string *src = s->data.string;
++			s->already_started = true;
++			if (src != NULL && js_exec_module(c->jsthread,
++					(const uint8_t *) dom_string_data(src),
++					dom_string_byte_length(src),
++					"?inline module?")) {
++				have_run_something = true;
++			}
++			s = &(c->scripts[i]);
+ 			continue;
+ 		}
+ 
+@@ -85,7 +111,8 @@
+ 
+ 			/* ensure script handler for content type */
+ 			script_handler = select_script_handler(
+-					content_get_type(s->data.handle));
++					content_get_type(s->data.handle),
++					s->mimetype);
+ 			if (script_handler == NULL)
+ 				continue; /* unsupported type */
+ 
+@@ -144,6 +171,7 @@
+ 	nscript->ready_exec = false;
+ 	nscript->async = false;
+ 	nscript->defer = false;
++	nscript->module_pending = false;
+ 
+ 	nscript->type = type;
+ 
+@@ -317,7 +345,8 @@
+ 		s->already_started = true;
+ 
+ 		/* attempt to execute script */
+-		script_handler = select_script_handler(content_get_type(s->data.handle));
++		script_handler = select_script_handler(
++				content_get_type(s->data.handle), s->mimetype);
+ 		if (script_handler != NULL && parent->jsthread != NULL) {
+ 			/* script has a handler */
+ 			const uint8_t *data;
+@@ -445,6 +474,10 @@
+ 			return DOM_HUBBUB_OK; /* dom error */
+ 		}
+ 
++		if (script_is_module(mimetype)) {
++			/* fx-browser2-js: module scripts are deferred by default */
++			defer = true;
++		}
+ 		if (defer) {
+ 			/* defered script */
+ 			script_type = HTML_SCRIPT_DEFER;
+@@ -537,13 +570,21 @@
+ 	nscript->data.string = script;
+ 	nscript->already_started = true;
+ 
++	if (script_is_module(mimetype)) {
++		/* fx-browser2-js: an inline module runs after the parse
++		 * (html_script_exec) */
++		nscript->already_started = false;
++		nscript->module_pending = true;
++		return DOM_HUBBUB_OK;
++	}
++
+ 	/* ensure script handler for content type */
+ 	exc = dom_string_intern(mimetype, &lwcmimetype);
+ 	if (exc != DOM_NO_ERR) {
+ 		return DOM_HUBBUB_DOM;
+ 	}
+ 
+-	script_handler = select_script_handler(content_factory_type_from_mime_type(lwcmimetype));
++	script_handler = select_script_handler(content_factory_type_from_mime_type(lwcmimetype), mimetype);
+ 	lwc_string_unref(lwcmimetype);
+ 
+ 	if (script_handler != NULL) {
+@@ -573,12 +614,20 @@
+ 	if (exc != DOM_NO_ERR || mimetype == NULL) {
+ 		mimetype = dom_string_ref(corestring_dom_text_javascript);
+ 	}
+-	/* Duktape is a classic ES5.1 engine. Do not fetch or reinterpret a
+-	 * module as a classic script, even if its source happens to parse. */
+-	if (dom_string_byte_length(mimetype) == 6 &&
+-			strncasecmp(dom_string_data(mimetype), "module", 6) == 0) {
+-		dom_string_unref(mimetype);
+-		return DOM_HUBBUB_OK;
++	/* fx-browser2-js: nomodule scripts are skipped by a browser that
++	 * runs modules (HTML 4.12.1.1) */
++	{
++		dom_string *nm = NULL;
++		bool nomodule = false;
++		if (dom_string_create((const uint8_t *) "nomodule", 8, &nm) ==
++				DOM_NO_ERR) {
++			(void) dom_element_has_attribute(node, nm, &nomodule);
++			dom_string_unref(nm);
++		}
++		if (nomodule) {
++			dom_string_unref(mimetype);
++			return DOM_HUBBUB_OK;
++		}
+ 	}
+ 
+ 	/* ensure javascript context is available */
+--- a/netsurf/content/handlers/javascript/js.h
++++ b/netsurf/content/handlers/javascript/js.h
+@@ -129,6 +129,13 @@
+ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
+ 
+ /**
++ * fx-browser2-js: execute the source of a module script (type="module"),
++ * ECMAScript 2023 modules. Imports are not resolved: a module with an import
++ * fails to run. Returns true if the module was evaluated.
++ */
++bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name);
++
++/**
+  * fire an event at a dom node
+  */
+ bool js_fire_event(jsthread *thread, const char *type, struct dom_document *doc, struct dom_node *target);
+--- a/netsurf/content/handlers/javascript/duktape/Makefile
++++ b/netsurf/content/handlers/javascript/duktape/Makefile
+@@ -7,7 +7,9 @@
+ content/handlers/javascript/duktape/dukky.c: \
+ 	$(OBJROOT)/duktape/binding.h \
+ 	$(OBJROOT)/duktape/generics.js.inc \
+-	$(OBJROOT)/duktape/polyfill.js.inc
++	$(OBJROOT)/duktape/polyfill.js.inc \
++	$(OBJROOT)/duktape/web.js.inc \
++	content/handlers/javascript/duktape/web.inc
+ 
+ BINDINGS := $(wildcard content/handlers/javascript/duktape/*.bnd)
+ 
+@@ -24,6 +26,13 @@
+ 	$(VQ)echo "     XXD: $<"
+ 	$(Q)$(TOOLROOT)/xxd -i $< $@.tmp
+ 	$(Q)sed -e 's/content_handlers_javascript_duktape_polyfill_js/polyfill_js/' $@.tmp > $@
++
++# fx-browser2-js: the prelude of the web APIs, loaded after the generics
++$(OBJROOT)/duktape/web.js.inc: content/handlers/javascript/duktape/web.js $(TOOLROOT)/xxd
++	$(Q)$(MKDIR) -p $(OBJROOT)/duktape
++	$(VQ)echo "     XXD: $<"
++	$(Q)$(TOOLROOT)/xxd -i $< $@.tmp
++	$(Q)sed -e 's/content_handlers_javascript_duktape_web_js/web_js/' $@.tmp > $@
+ 
+ # ensure genbind generates debugging files
+ GBFLAGS+=-D
+@@ -55,6 +64,6 @@
+ 
+ $(S_JAVASCRIPT_BINDING): $(BINDINGS)
+ 
+-S_JAVASCRIPT += content.c duktape/dukky.c duktape/duktape.c
+-
+-CFLAGS += -DDUK_OPT_HAVE_CUSTOM_H
++# fx-browser2-js: the CiukiOS build links QuickJS-ng (ciuki/duk_qjs.c gives it
++# the Duktape API this layer is written against); duktape.c is not built.
++S_JAVASCRIPT += content.c duktape/dukky.c
+--- a/netsurf/content/handlers/javascript/duktape/dukky.c
++++ b/netsurf/content/handlers/javascript/duktape/dukky.c
+@@ -40,11 +40,15 @@
+ #include "duktape/binding.h"
+ #include "duktape/generics.js.inc"
+ #include "duktape/polyfill.js.inc"
++#include "duktape/web.js.inc"
+ 
+ #include "duktape.h"
+ #include "dukky.h"
+ 
+ #include <dom/dom.h>
++
++/* fx-browser2-js: natives of the web APIs (web.js is their prelude) */
++#include "web.inc"
+ 
+ #define EVENT_MAGIC MAGIC(EVENT_MAP)
+ #define HANDLER_LISTENER_MAGIC MAGIC(HANDLER_LISTENER_MAP)
+@@ -703,8 +707,11 @@
+ {
+ 	assert(heap->pending_destroy == true);
+ 	assert(heap->live_threads == 0);
+-#if defined(CIUKI_NETSURF) && !defined(CIUKI_HOST)
+-	/* Process exit (ciuki_js_exiting, port/js_memory.h): the operating
++#if defined(CIUKI_NETSURF) && !defined(CIUKI_HOST) && !defined(__SANITIZE_ADDRESS__)
++	/* (fx-browser2-js: an AddressSanitizer build tears the heap down: the QuickJS
++	 * shim keeps native pointers as numbers, which LeakSanitizer cannot follow, so
++	 * the shortcut would report every private structure as leaked.)
++	 * Process exit (ciuki_js_exiting, port/js_memory.h): the operating
+ 	 * system reclaims the whole address space, as Windows 98 does for a
+ 	 * terminating process, so the Duktape heap is not walked, finalised
+ 	 * or freed (QEMU 2026-10-25: the teardown overflowed the 1 MiB main
+@@ -930,6 +937,24 @@
+ #endif
+ 	/* ... */
+ 
++	/* fx-browser2-js: the web APIs the NetSurf WebIDL snapshot lacks */
++	if (duk_safe_call(CTX, dukky_web_install, NULL, 0, 1) == DUK_EXEC_SUCCESS) {
++		duk_pop(CTX);
++		duk_push_string(CTX, "web.js");
++		if (duk_pcompile_lstring_filename(CTX, DUK_COMPILE_EVAL,
++				(const char *)web_js, web_js_len) == 0) {
++			if (dukky_pcall(CTX, 0, true) != 0) {
++				NSLOG(dukky, CRITICAL, "Unable to run web.js");
++			}
++			duk_pop(CTX);
++		} else {
++			NSLOG(dukky, CRITICAL, "%s", duk_safe_to_string(CTX, -1));
++			duk_pop(CTX);
++		}
++	} else {
++		duk_pop(CTX);
++	}
++
+ 	dukky_log_stack_frame(CTX, "New thread created");
+ 	NSLOG(dukky, DEBUG, "New thread is %p in heap %p", thread, heap);
+ 	*thread = ret;
+@@ -1115,6 +1140,35 @@
+ 
+ 
+ /* exported interface documented in js.h */
++
++/* exported interface documented in js.h */
++bool
++js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
++{
++	bool ret = false;
++	assert(thread);
++
++	if (txt == NULL || txtlen == 0 || thread->pending_destroy) {
++		return false;
++	}
++
++	dukky_enter_thread(thread);
++	duk_set_top(CTX, 0);
++	dukky_reset_start_time(CTX);
++	if (duk_qjs_eval_module(CTX, (const char *)txt, txtlen,
++			name != NULL ? name : "?unknown module?") == DUK_EXEC_ERROR) {
++		NSLOG(dukky, DEBUG, "Failed to run module");
++		dukky_dump_error(CTX);
++	} else {
++		ret = true;
++	}
++	/* the module's top-level await and its promise jobs */
++	(void) duk_qjs_run_jobs(CTX);
++	duk_set_top(CTX, 0);
++	dukky_leave_thread(thread);
++	return ret;
++}
++
+ bool
+ js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
+ {
+--- a/netsurf/content/handlers/javascript/duktape/duktape.h
++++ b/netsurf/content/handlers/javascript/duktape/duktape.h
+@@ -163,6 +163,10 @@
+  *  (``sami.vaarala@iki.fi``) and I'll fix the omission.
+  */
+ 
++/* fx-browser2-js: the CiukiOS build runs QuickJS-ng behind this API. */
++#ifdef CIUKI_NETSURF
++#include "framebuffer/ciuki/duk_qjs.h"
++#else
+ #if !defined(DUKTAPE_H_INCLUDED)
+ #define DUKTAPE_H_INCLUDED
+ 
+@@ -1454,3 +1458,5 @@
+  */
+ 
+ #endif  /* DUKTAPE_H_INCLUDED */
++
++#endif /* CIUKI_NETSURF */
+--- /dev/null
++++ b/netsurf/content/handlers/javascript/duktape/web.inc
+@@ -0,0 +1,207 @@
++/* fx-browser2-js: native helpers of the web APIs that need the browser (the
++ * rest is JavaScript, web.js). Included by dukky.c.
++ *
++ * Specifications: CSSOM View
++ * (https://drafts.csswg.org/cssom-view/: getBoundingClientRect, innerWidth,
++ * scrollTo, elementFromPoint), Web Crypto
++ * (https://w3c.github.io/webcrypto/: getRandomValues, randomUUID), Async
++ * Clipboard (https://w3c.github.io/clipboard-apis/). They are exposed to the
++ * prelude on one global object, `__ciuki_web`, which web.js takes and deletes. */
++
++#include <libcss/libcss.h>
++#include "netsurf/types.h"
++#include "netsurf/plot_style.h"
++#include "netsurf/browser_window.h"
++#include "desktop/browser_private.h"
++#include "desktop/scrollbar.h"
++#include "desktop/gui_internal.h"
++#include "netsurf/window.h"
++#include "netsurf/clipboard.h"
++#include "html/box.h"
++#include "html/box_inspect.h"
++#include "html/box_construct.h"
++#include "html/private.h"
++#include "duktape/private.h"
++#include <stdlib.h>
++#include <unistd.h>
++#include <string.h>
++
++static window_private_t *web_window(duk_context *ctx)
++{
++	window_private_t *priv;
++	duk_push_global_object(ctx);
++	duk_get_prop_string(ctx, -1, PRIVATE_MAGIC);
++	priv = duk_get_pointer(ctx, -1);
++	duk_pop_2(ctx);
++	return priv;
++}
++
++static void web_scroll(struct browser_window *bw, int *sx, int *sy)
++{
++	*sx = *sy = 0;
++	if (bw == NULL)
++		return;
++	if (bw->window != NULL && guit != NULL && guit->window != NULL &&
++			guit->window->get_scroll != NULL) {
++		(void) guit->window->get_scroll(bw->window, sx, sy);
++	} else {
++		*sx = scrollbar_get_offset(bw->scroll_x);
++		*sy = scrollbar_get_offset(bw->scroll_y);
++	}
++}
++
++/* [innerWidth, innerHeight, scrollX, scrollY, documentWidth, documentHeight] */
++static duk_ret_t web_view(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	int width = 0, height = 0, sx = 0, sy = 0, cw = 0, ch = 0;
++	if (w != NULL && w->win != NULL) {
++		(void) browser_window_get_dimensions(w->win, &width, &height);
++		web_scroll(w->win, &sx, &sy);
++		(void) browser_window_get_extents(w->win, true, &cw, &ch);
++	}
++	duk_push_array(ctx);
++	duk_push_int(ctx, width);  duk_put_prop_index(ctx, -2, 0);
++	duk_push_int(ctx, height); duk_put_prop_index(ctx, -2, 1);
++	duk_push_int(ctx, sx);     duk_put_prop_index(ctx, -2, 2);
++	duk_push_int(ctx, sy);     duk_put_prop_index(ctx, -2, 3);
++	duk_push_int(ctx, cw);     duk_put_prop_index(ctx, -2, 4);
++	duk_push_int(ctx, ch);     duk_put_prop_index(ctx, -2, 5);
++	return 1;
++}
++
++/* rect(node): [left, top, width, height] of the border box, in viewport
++ * coordinates, or null for an element without a box */
++static duk_ret_t web_rect(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	node_private_t *np;
++	struct box *box;
++	int x, y, sx, sy, width, height;
++	duk_get_prop_string(ctx, 0, PRIVATE_MAGIC);
++	np = duk_get_pointer(ctx, -1);
++	duk_pop(ctx);
++	if (w == NULL || np == NULL || np->node == NULL ||
++			(box = box_for_node(np->node)) == NULL) {
++		duk_push_null(ctx);
++		return 1;
++	}
++	box_coords(box, &x, &y);
++	width = box->padding[LEFT] + box->width + box->padding[RIGHT] +
++			box->border[LEFT].width + box->border[RIGHT].width;
++	height = box->padding[TOP] + box->height + box->padding[BOTTOM] +
++			box->border[TOP].width + box->border[BOTTOM].width;
++	x -= box->border[LEFT].width;
++	y -= box->border[TOP].width;
++	x += box->fx_dx;
++	y += box->fx_dy;
++	web_scroll(w->win, &sx, &sy);
++	duk_push_array(ctx);
++	duk_push_int(ctx, x - sx);  duk_put_prop_index(ctx, -2, 0);
++	duk_push_int(ctx, y - sy);  duk_put_prop_index(ctx, -2, 1);
++	duk_push_int(ctx, width);   duk_put_prop_index(ctx, -2, 2);
++	duk_push_int(ctx, height);  duk_put_prop_index(ctx, -2, 3);
++	return 1;
++}
++
++/* scrollTo(x, y) in document coordinates */
++static duk_ret_t web_scroll_to(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	struct rect r;
++	if (w == NULL || w->win == NULL)
++		return 0;
++	r.x0 = r.x1 = duk_get_int(ctx, 0);
++	r.y0 = r.y1 = duk_get_int(ctx, 1);
++	if (r.x0 < 0) r.x0 = r.x1 = 0;
++	if (r.y0 < 0) r.y0 = r.y1 = 0;
++	if (w->win->window != NULL && guit != NULL && guit->window != NULL &&
++			guit->window->set_scroll != NULL) {
++		(void) guit->window->set_scroll(w->win->window, &r);
++	} else {
++		if (w->win->scroll_x != NULL) scrollbar_set(w->win->scroll_x, r.x0, false);
++		if (w->win->scroll_y != NULL) scrollbar_set(w->win->scroll_y, r.y0, false);
++	}
++	return 0;
++}
++
++/* random(n): an array of n random bytes (n <= 65536), from the system entropy */
++static duk_ret_t web_random(duk_context *ctx)
++{
++	unsigned n = duk_get_uint(ctx, 0), i;
++	unsigned char buf[256];
++	duk_push_array(ctx);
++	for (i = 0; i < n && i < 65536; ) {
++		unsigned chunk = n - i > sizeof(buf) ? (unsigned) sizeof(buf) : n - i, k;
++		if (getentropy(buf, chunk) != 0)
++			duk_error(ctx, DUK_ERR_ERROR, "no entropy");
++		for (k = 0; k < chunk; k++, i++) {
++			duk_push_uint(ctx, buf[k]);
++			duk_put_prop_index(ctx, -2, i);
++		}
++	}
++	return 1;
++}
++
++/* clipboard(text) */
++static duk_ret_t web_clipboard(duk_context *ctx)
++{
++	duk_size_t len;
++	const char *s = duk_safe_to_lstring(ctx, 0, &len);
++	if (s != NULL && guit != NULL && guit->clipboard != NULL &&
++			guit->clipboard->set != NULL)
++		guit->clipboard->set((char *) s, len, NULL, 0);
++	return 0;
++}
++
++/* elementFromPoint(x, y): the element at viewport coordinates, or null */
++static duk_ret_t web_element_from_point(duk_context *ctx)
++{
++	window_private_t *w = web_window(ctx);
++	html_content *html;
++	struct box *box;
++	int bx = 0, by = 0, sx, sy;
++	if (w == NULL || w->win == NULL || (html = (html_content *) w->htmlc) == NULL ||
++			html->layout == NULL) {
++		duk_push_null(ctx);
++		return 1;
++	}
++	web_scroll(w->win, &sx, &sy);
++	/* as html_mouse_action: repeat from each box found until none is deeper */
++	box = html->layout;
++	for (;;) {
++		struct box *next = box_at_point(&html->unit_len_ctx, box,
++				duk_get_int(ctx, 0) + sx, duk_get_int(ctx, 1) + sy,
++				&bx, &by);
++		if (next == NULL)
++			break;
++		box = next;
++	}
++	while (box != NULL && box->node == NULL)
++		box = box->parent;
++	if (box == NULL || box->node == NULL ||
++			!dukky_push_node(ctx, (struct dom_node *) box->node))
++		duk_push_null(ctx);
++	return 1;
++}
++
++static void web_def(duk_context *ctx, const char *name, duk_c_function f, duk_idx_t nargs)
++{
++	duk_push_c_function(ctx, f, nargs);
++	duk_put_prop_string(ctx, -2, name);
++}
++
++/* Create the helper object the prelude consumes. */
++static duk_ret_t dukky_web_install(duk_context *ctx, void *udata)
++{
++	(void) udata;
++	duk_push_object(ctx);
++	web_def(ctx, "view", web_view, 0);
++	web_def(ctx, "rect", web_rect, 1);
++	web_def(ctx, "scrollTo", web_scroll_to, 2);
++	web_def(ctx, "random", web_random, 1);
++	web_def(ctx, "clipboard", web_clipboard, 1);
++	web_def(ctx, "elementFromPoint", web_element_from_point, 2);
++	duk_put_global_string(ctx, "__ciuki_web");
++	return 0;
++}
+--- /dev/null
++++ b/netsurf/content/handlers/javascript/duktape/web.js
+@@ -0,0 +1,822 @@
++/* fx-browser2-js: the web APIs the target site measured (docs/validation/
++ * fx-browser2-js.md) that NetSurf's WebIDL snapshot does not provide.
++ *
++ * Loaded into every window after the polyfills and the generics. The few
++ * natives it needs (viewport, geometry, entropy, clipboard, hit testing) come
++ * on `__ciuki_web`, which is taken and removed from the global object here.
++ * Only missing features are defined; nothing present is replaced.
++ *
++ * Sources: CSSOM View (getBoundingClientRect, scrollTo, innerWidth,
++ * elementFromPoint), Intersection Observer, Resize Observer, Media Queries 4
++ * (matchMedia), DOM (toggleAttribute, replaceChildren, insertAdjacentHTML), HTML (dataset,
++ * Storage, readyState), Web Crypto, Async Clipboard, Encoding, DOM Abort. */
++(function (g) {
++  "use strict";
++  var web = g.__ciuki_web;
++  try { delete g.__ciuki_web; } catch (e) { g.__ciuki_web = undefined; }
++  if (!web) return;
++  function def(o, k, v) {
++    if (!(k in o)) Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false });
++  }
++  function getter(o, k, f) {
++    if (!(k in o)) Object.defineProperty(o, k, { get: f, configurable: true, enumerable: false });
++  }
++  /* The WebIDL snapshot declares some of these (dataset, readyState, the
++   * storages, pushState) without implementing them, so `in` cannot tell: such
++   * a property is replaced on the instance or the most derived prototype. */
++  function force(o, k, f) {
++    Object.defineProperty(o, k, { get: f, configurable: true, enumerable: false });
++  }
++  var doc = g.document, E = g.Element && g.Element.prototype;
++
++  /* ---- viewport ---------------------------------------------------------- */
++  function view() { return web.view(); }
++  getter(g, "innerWidth", function () { return view()[0]; });
++  getter(g, "innerHeight", function () { return view()[1]; });
++  getter(g, "outerWidth", function () { return view()[0]; });
++  getter(g, "outerHeight", function () { return view()[1]; });
++  getter(g, "scrollX", function () { return view()[2]; });
++  getter(g, "scrollY", function () { return view()[3]; });
++  getter(g, "pageXOffset", function () { return view()[2]; });
++  getter(g, "pageYOffset", function () { return view()[3]; });
++  def(g, "devicePixelRatio", 1);
++  function scrollArgs(a, b) {
++    if (a !== null && typeof a === "object") return [a.left === undefined ? view()[2] : +a.left, a.top === undefined ? view()[3] : +a.top];
++    return [+a || 0, +b || 0];
++  }
++  def(g, "scrollTo", function (a, b) { var p = scrollArgs(a, b); web.scrollTo(p[0], p[1]); });
++  def(g, "scroll", g.scrollTo);
++  def(g, "scrollBy", function (a, b) {
++    var d = scrollArgs(0, 0), v = view();
++    if (a !== null && typeof a === "object") d = [+a.left || 0, +a.top || 0]; else d = [+a || 0, +b || 0];
++    web.scrollTo(v[2] + d[0], v[3] + d[1]);
++  });
++  if (doc) {
++    getter(doc, "scrollingElement", function () { return doc.documentElement; });
++    force(doc, "readyState", function () { return readyState; });
++    def(doc, "elementFromPoint", function (x, y) { return web.elementFromPoint(+x | 0, +y | 0); });
++    def(doc, "elementsFromPoint", function (x, y) { var e = web.elementFromPoint(+x | 0, +y | 0); return e ? [e] : []; });
++  }
++  var readyState = "loading";
++  if (doc && doc.addEventListener) {
++    doc.addEventListener("DOMContentLoaded", function () { if (readyState === "loading") readyState = "interactive"; });
++    g.addEventListener("load", function () { readyState = "complete"; });
++  }
++
++  /* ---- geometry ----------------------------------------------------------- */
++  function DOMRectReadOnly(x, y, w, h) {
++    x = +x || 0; y = +y || 0; w = +w || 0; h = +h || 0;
++    this.x = x; this.y = y; this.width = w; this.height = h;
++    this.left = Math.min(x, x + w); this.right = Math.max(x, x + w);
++    this.top = Math.min(y, y + h); this.bottom = Math.max(y, y + h);
++  }
++  DOMRectReadOnly.prototype.toJSON = function () {
++    return { x: this.x, y: this.y, width: this.width, height: this.height, top: this.top, right: this.right, bottom: this.bottom, left: this.left };
++  };
++  def(g, "DOMRectReadOnly", DOMRectReadOnly);
++  def(g, "DOMRect", DOMRectReadOnly);
++  function rectOf(el) { var r = web.rect(el); return r ? new DOMRectReadOnly(r[0], r[1], r[2], r[3]) : new DOMRectReadOnly(0, 0, 0, 0); }
++  if (E) {
++    def(E, "getBoundingClientRect", function () { return rectOf(this); });
++    def(E, "getClientRects", function () { var r = web.rect(this); return r ? [new DOMRectReadOnly(r[0], r[1], r[2], r[3])] : []; });
++    def(E, "scrollIntoView", function () { var r = web.rect(this), v = view(); if (r) web.scrollTo(v[2], v[3] + r[1]); });
++    getter(E, "scrollTop", function () { return this === doc.documentElement || this === doc.body ? view()[3] : 0; });
++    getter(E, "scrollLeft", function () { return this === doc.documentElement || this === doc.body ? view()[2] : 0; });
++    def(E, "scrollTo", function (a, b) { if (this === doc.documentElement || this === doc.body) g.scrollTo(a, b); });
++    def(E, "scrollBy", function (a, b) { if (this === doc.documentElement || this === doc.body) g.scrollBy(a, b); });
++
++    /* DOM: toggleAttribute, replaceChildren */
++    def(E, "toggleAttribute", function (name, force) {
++      var has = this.hasAttribute(name);
++      if (force === undefined ? has : !force) {
++        if (has) this.removeAttribute(name);
++        return false;
++      }
++      if (!has) this.setAttribute(name, "");
++      return true;
++    });
++    /* Node.insertBefore(node, null) must append (DOM Standard, "pre-insert"); the generated
++     * binding ignores a null reference. */
++    [g.Node, g.Element, g.HTMLElement, g.Document, g.DocumentFragment].forEach(function (C) {
++      var proto = C && C.prototype;
++      if (!proto || !Object.prototype.hasOwnProperty.call(proto, "insertBefore")) return;
++      var original = proto.insertBefore;
++      Object.defineProperty(proto, "insertBefore", { configurable: true, writable: true, enumerable: false,
++        value: function (node, ref) { return ref === null || ref === undefined ? this.appendChild(node) : original.call(this, node, ref); } });
++    });
++    /* The WebIDL snapshot declares insertAdjacentHTML without a body (it does nothing):
++     * parse through the innerHTML setter of a scratch element and move the nodes. */
++    var insertAdjacentHTML = function (where, html) {
++      var tmp = doc.createElement("div"), parent = this.parentNode, ref, n;
++      where = String(where).toLowerCase();
++      if (where !== "beforebegin" && where !== "afterbegin" && where !== "beforeend" && where !== "afterend")
++        throw new SyntaxError("The value provided ('" + where + "') is not one of 'beforebegin', 'afterbegin', 'beforeend', or 'afterend'.");
++      if ((where === "beforebegin" || where === "afterend") && !parent) return;
++      tmp.innerHTML = String(html);
++      if (where === "beforebegin") { while ((n = tmp.firstChild)) parent.insertBefore(n, this); }
++      else if (where === "afterbegin") { ref = this.firstChild; while ((n = tmp.firstChild)) this.insertBefore(n, ref); }
++      else if (where === "beforeend") { while ((n = tmp.firstChild)) this.appendChild(n); }
++      else { ref = this.nextSibling; while ((n = tmp.firstChild)) parent.insertBefore(n, ref); }
++    };
++    [E, g.HTMLElement && g.HTMLElement.prototype].forEach(function (proto) {
++      if (proto && (proto === E || Object.prototype.hasOwnProperty.call(proto, "insertAdjacentHTML")))
++        Object.defineProperty(proto, "insertAdjacentHTML", { value: insertAdjacentHTML, writable: true, configurable: true, enumerable: false });
++    });
++    def(E, "replaceChildren", function () {
++      while (this.firstChild) this.removeChild(this.firstChild);
++      for (var i = 0; i < arguments.length; i++) {
++        var n = arguments[i];
++        this.appendChild(typeof n === "string" ? doc.createTextNode(n) : n);
++      }
++    });
++
++    /* HTML: dataset */
++    var datasets = typeof WeakMap === "function" ? new WeakMap() : null;
++    var camel = function (s) { return s.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); };
++    var kebab = function (s) { return "data-" + s.replace(/[A-Z]/g, function (c) { return "-" + c.toLowerCase(); }); };
++    force(g.HTMLElement ? g.HTMLElement.prototype : E, "dataset", function () {
++      var el = this, cached = datasets && datasets.get(el);
++      if (cached) return cached;
++      var p = new Proxy({}, {
++        get: function (t, k) { if (typeof k !== "string") return undefined; var v = el.getAttribute(kebab(k)); return v === null ? undefined : v; },
++        set: function (t, k, v) { if (typeof k === "string") el.setAttribute(kebab(k), String(v)); return true; },
++        has: function (t, k) { return typeof k === "string" && el.hasAttribute(kebab(k)); },
++        deleteProperty: function (t, k) { if (typeof k === "string") el.removeAttribute(kebab(k)); return true; },
++        ownKeys: function () {
++          var out = [], a = el.attributes;
++          for (var i = 0; a && i < a.length; i++) if (a[i].name.indexOf("data-") === 0) out.push(camel(a[i].name.slice(5)));
++          return out;
++        },
++        getOwnPropertyDescriptor: function (t, k) {
++          if (typeof k !== "string" || !el.hasAttribute(kebab(k))) return undefined;
++          return { value: el.getAttribute(kebab(k)), writable: true, enumerable: true, configurable: true };
++        }
++      });
++      if (datasets) datasets.set(el, p);
++      return p;
++    });
++  }
++
++  /* ---- matchMedia (Media Queries 4, the features pages ask about) ------------ */
++  var mediaFeatures = {
++    "prefers-reduced-motion": "reduce", "prefers-color-scheme": "light", "prefers-contrast": "no-preference",
++    "prefers-reduced-transparency": "no-preference", "hover": "hover", "any-hover": "hover", "pointer": "fine",
++    "any-pointer": "fine", "display-mode": "browser", "forced-colors": "none", "scripting": "enabled",
++    "update": "fast", "overflow-block": "scroll", "overflow-inline": "scroll", "color-gamut": "srgb",
++    "inverted-colors": "none", "grid": "0", "orientation": null
++  };
++  function len(s) {
++    var m = /^(-?[\d.]+)\s*(px|em|rem|vw|vh|dppx|dpi|dpcm|x)?$/.exec(s.trim());
++    if (!m) return NaN;
++    var v = parseFloat(m[1]), u = m[2] || "px";
++    return u === "em" || u === "rem" ? v * 16 : u === "vw" ? v * view()[0] / 100 : u === "vh" ? v * view()[1] / 100 :
++      u === "dppx" || u === "x" ? v : u === "dpi" ? v / 96 : u === "dpcm" ? v / 37.795 : v;
++  }
++  function feature(f) {
++    f = f.trim();
++    var m = /^\(\s*([a-z-]+)\s*(?::\s*([^)]*))?\)$/.exec(f.toLowerCase());
++    if (!m) {
++      /* range syntax: (400px <= width <= 800px), (width >= 600px) */
++      var r = /^\(\s*(?:([^<>=\s]+)\s*(<=|>=|<|>|=)\s*)?(width|height|aspect-ratio)\s*(?:(<=|>=|<|>|=)\s*([^)\s]+))?\s*\)$/.exec(f.toLowerCase());
++      if (!r) return false;
++      var v = view(), cur = r[3] === "width" ? v[0] : r[3] === "height" ? v[1] : v[0] / (v[1] || 1);
++      var cmp = function (a, op, b) { return op === "<" ? a < b : op === "<=" ? a <= b : op === ">" ? a > b : op === ">=" ? a >= b : a === b; };
++      var ok = true;
++      if (r[1] !== undefined) ok = ok && cmp(len(r[1]), r[2], cur);
++      if (r[4] !== undefined) ok = ok && cmp(cur, r[4], len(r[5]));
++      return ok;
++    }
++    var name = m[1], val = m[2] === undefined ? null : m[2].trim(), v2 = view(), w = v2[0], h = v2[1];
++    var min = name.indexOf("min-") === 0, max = name.indexOf("max-") === 0, base = min || max ? name.slice(4) : name;
++    var cmp2 = function (cur, x) { return min ? cur >= x : max ? cur <= x : cur === x; };
++    switch (base) {
++      case "width": return val === null ? w > 0 : cmp2(w, len(val));
++      case "height": return val === null ? h > 0 : cmp2(h, len(val));
++      case "device-width": return val === null ? w > 0 : cmp2(w, len(val));
++      case "device-height": return val === null ? h > 0 : cmp2(h, len(val));
++      case "resolution": return val === null || cmp2(1, len(val));
++      case "aspect-ratio": case "device-aspect-ratio": {
++        if (val === null) return true;
++        var p = val.split("/"), x = parseFloat(p[0]) / (p[1] ? parseFloat(p[1]) : 1);
++        return cmp2(w / (h || 1), x);
++      }
++      case "orientation": return val === null || val === (w >= h ? "landscape" : "portrait");
++      case "color": return val === null || cmp2(8, parseFloat(val));
++      case "monochrome": return val === null ? false : cmp2(0, parseFloat(val));
++      case "color-index": return val === null ? false : cmp2(0, parseFloat(val));
++      default:
++        if (base in mediaFeatures) return val === null ? mediaFeatures[base] !== "none" && mediaFeatures[base] !== "0" : val === mediaFeatures[base];
++        return false;
++    }
++  }
++  function evalQuery(q) {
++    q = q.trim().toLowerCase();
++    if (q === "" || q === "all") return true;
++    var parts = q.split(/\s+and\s+/), negate = false, i = 0;
++    var first = parts[0].trim();
++    var t = /^(not\s+|only\s+)?(all|screen|print|speech|tty|tv|projection|handheld|braille|embossed|aural)$/.exec(first);
++    if (t) {
++      negate = t[1] && t[1].trim() === "not";
++      var okType = t[2] === "all" || t[2] === "screen";
++      i = 1;
++      if (!okType) return negate;
++    } else if (first.indexOf("not ") === 0) {
++      negate = true; parts[0] = first.slice(4);
++    }
++    var res = true;
++    for (; i < parts.length; i++) res = res && feature(parts[i]);
++    return negate ? !res : res;
++  }
++  function evalList(list) {
++    var qs = list.split(","), i;
++    for (i = 0; i < qs.length; i++) if (evalQuery(qs[i])) return true;
++    return false;
++  }
++  var mqls = [];
++  function MediaQueryList(q) {
++    this.media = q;
++    this._m = evalList(q);
++    this._l = [];
++    this.onchange = null;
++  }
++  Object.defineProperty(MediaQueryList.prototype, "matches", { get: function () { return evalList(this.media); } });
++  MediaQueryList.prototype.addEventListener = function (t, f) { if (t === "change" && typeof f === "function") this._l.push(f); };
++  MediaQueryList.prototype.removeEventListener = function (t, f) { var i = this._l.indexOf(f); if (i >= 0) this._l.splice(i, 1); };
++  MediaQueryList.prototype.addListener = function (f) { this.addEventListener("change", f); };
++  MediaQueryList.prototype.removeListener = function (f) { this.removeEventListener("change", f); };
++  MediaQueryList.prototype.dispatchEvent = function () { return true; };
++  def(g, "MediaQueryList", MediaQueryList);
++  def(g, "matchMedia", function (q) { var m = new MediaQueryList(String(q)); mqls.push(m); schedulePoll(); return m; });
++
++  /* ---- polling driver: media changes and the observers ------------------------ */
++  var observers = [], polling = false, lastView = "";
++  function poll() {
++    polling = false;
++    var vk = view().join(","), changed = vk !== lastView;
++    lastView = vk;
++    var i, m;
++    for (i = 0; i < mqls.length; i++) {
++      m = mqls[i];
++      var now = evalList(m.media);
++      if (now !== m._m) {
++        m._m = now;
++        var ev = { type: "change", matches: now, media: m.media, target: m, currentTarget: m };
++        if (typeof m.onchange === "function") { try { m.onchange(ev); } catch (x) {} }
++        m._l.slice().forEach(function (f) { try { f.call(m, ev); } catch (x) {} });
++      }
++    }
++    observers.slice().forEach(function (o) { o._poll(changed); });
++    if (observers.length || mqls.length) schedulePoll();
++  }
++  function schedulePoll() {
++    if (polling || !g.setTimeout) return;
++    polling = true;
++    g.setTimeout(poll, 120);
++  }
++
++  function IntersectionObserver(cb, opts) {
++    opts = opts || {};
++    this._cb = cb; this._t = []; this._q = [];
++    this.root = opts.root || null;
++    this.rootMargin = opts.rootMargin || "0px";
++    var th = opts.threshold === undefined ? [0] : [].concat(opts.threshold);
++    this.thresholds = th.length ? th : [0];
++    var mm = /(-?\d+)px/.exec(this.rootMargin);
++    this._margin = mm ? +mm[1] : 0;
++  }
++  IntersectionObserver.prototype.observe = function (el) {
++    for (var i = 0; i < this._t.length; i++) if (this._t[i].el === el) return;
++    this._t.push({ el: el, state: null });
++    if (observers.indexOf(this) < 0) observers.push(this);
++    schedulePoll();
++  };
++  IntersectionObserver.prototype.unobserve = function (el) {
++    this._t = this._t.filter(function (t) { return t.el !== el; });
++    if (!this._t.length) { var i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); }
++  };
++  IntersectionObserver.prototype.disconnect = function () { this._t = []; var i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); };
++  IntersectionObserver.prototype.takeRecords = function () { var q = this._q; this._q = []; return q; };
++  IntersectionObserver.prototype._poll = function () {
++    var v = view(), m = this._margin, out = [], self = this;
++    var root = new DOMRectReadOnly(-m, -m, v[0] + 2 * m, v[1] + 2 * m);
++    this._t.forEach(function (t) {
++      var r = rectOf(t.el);
++      var x0 = Math.max(r.left, root.left), x1 = Math.min(r.right, root.right);
++      var y0 = Math.max(r.top, root.top), y1 = Math.min(r.bottom, root.bottom);
++      var iw = Math.max(0, x1 - x0), ih = Math.max(0, y1 - y0), area = r.width * r.height;
++      var inter = (x1 >= x0 && y1 >= y0 && (area > 0 || (r.width >= 0 && r.height >= 0)));
++      var ratio = area > 0 ? (iw * ih) / area : (inter ? 1 : 0);
++      var idx = 0;
++      for (var k = 0; k < self.thresholds.length; k++) if (ratio >= self.thresholds[k] && (ratio > 0 || self.thresholds[k] === 0 && inter)) idx = k + 1;
++      var key = (inter ? "1" : "0") + idx;
++      if (t.state !== key) {
++        t.state = key;
++        out.push({ target: t.el, isIntersecting: inter && (ratio > 0 || area === 0), intersectionRatio: ratio,
++          boundingClientRect: r, intersectionRect: new DOMRectReadOnly(x0, y0, iw, ih), rootBounds: root, time: g.performance ? performance.now() : 0 });
++      }
++    });
++    if (out.length) { try { this._cb.call(this, out, this); } catch (e) {} }
++  };
++  def(g, "IntersectionObserver", IntersectionObserver);
++
++  function ResizeObserver(cb) { this._cb = cb; this._t = []; }
++  ResizeObserver.prototype.observe = function (el) {
++    for (var i = 0; i < this._t.length; i++) if (this._t[i].el === el) return;
++    this._t.push({ el: el, w: -1, h: -1 });
++    if (observers.indexOf(this) < 0) observers.push(this);
++    schedulePoll();
++  };
++  ResizeObserver.prototype.unobserve = function (el) { this._t = this._t.filter(function (t) { return t.el !== el; }); };
++  ResizeObserver.prototype.disconnect = function () { this._t = []; var i = observers.indexOf(this); if (i >= 0) observers.splice(i, 1); };
++  ResizeObserver.prototype._poll = function () {
++    var out = [];
++    this._t.forEach(function (t) {
++      var r = rectOf(t.el);
++      if (r.width !== t.w || r.height !== t.h) {
++        t.w = r.width; t.h = r.height;
++        out.push({ target: t.el, contentRect: new DOMRectReadOnly(0, 0, r.width, r.height),
++          borderBoxSize: [{ inlineSize: r.width, blockSize: r.height }], contentBoxSize: [{ inlineSize: r.width, blockSize: r.height }],
++          devicePixelContentBoxSize: [{ inlineSize: r.width, blockSize: r.height }] });
++      }
++    });
++    if (out.length) { try { this._cb.call(this, out, this); } catch (e) {} }
++  };
++  def(g, "ResizeObserver", ResizeObserver);
++
++  /* ---- Storage (per document, in memory) -------------------------------------- */
++  function makeStorage() {
++    var data = Object.create(null);
++    var api = {
++      getItem: function (k) { k = String(k); return k in data ? data[k] : null; },
++      setItem: function (k, v) { data[String(k)] = String(v); },
++      removeItem: function (k) { delete data[String(k)]; },
++      clear: function () { for (var k in data) delete data[k]; },
++      key: function (i) { var ks = Object.keys(data); return i >= 0 && i < ks.length ? ks[i] : null; }
++    };
++    return new Proxy(api, {
++      get: function (t, k) {
++        if (k === "length") return Object.keys(data).length;
++        if (typeof k === "string" && k in api) return api[k];
++        return typeof k === "string" && k in data ? data[k] : undefined;
++      },
++      set: function (t, k, v) { if (typeof k === "string") data[k] = String(v); return true; },
++      has: function (t, k) { return typeof k === "string" && (k in data || k in api || k === "length"); },
++      deleteProperty: function (t, k) { delete data[k]; return true; },
++      ownKeys: function () { return Object.keys(data); },
++      getOwnPropertyDescriptor: function (t, k) {
++        return typeof k === "string" && k in data ? { value: data[k], writable: true, enumerable: true, configurable: true } : undefined;
++      }
++    });
++  }
++  function Storage() { throw new TypeError("Illegal constructor"); }
++  def(g, "Storage", Storage);
++  force(g, "localStorage", (function () { var s; return function () { return s || (s = makeStorage()); }; })());
++  force(g, "sessionStorage", (function () { var s; return function () { return s || (s = makeStorage()); }; })());
++
++  /* ---- crypto, clipboard, history, fetch ---------------------------------------- */
++  var cryptoObj = g.crypto && typeof g.crypto === "object" ? g.crypto : {};
++  def(cryptoObj, "getRandomValues", function (a) {
++    if (!a || typeof a.length !== "number" || !a.BYTES_PER_ELEMENT) throw new TypeError("getRandomValues: a typed array is required");
++    var bytes = a.length * a.BYTES_PER_ELEMENT;
++    if (bytes > 65536) throw new RangeError("QuotaExceededError");
++    var r = web.random(bytes), view8 = new Uint8Array(a.buffer, a.byteOffset, bytes);
++    for (var i = 0; i < bytes; i++) view8[i] = r[i];
++    return a;
++  });
++  def(cryptoObj, "randomUUID", function () {
++    var b = web.random(16), h = [], i;
++    b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
++    for (i = 0; i < 16; i++) h.push((b[i] + 256).toString(16).slice(1));
++    return h.slice(0, 4).join("") + "-" + h.slice(4, 6).join("") + "-" + h.slice(6, 8).join("") + "-" + h.slice(8, 10).join("") + "-" + h.slice(10).join("");
++  });
++  if (!g.crypto) def(g, "crypto", cryptoObj);
++
++  var nav = g.navigator;
++  /* the Navigator binding has no language: pages read navigator.languages to pick a translation */
++  if (nav && !nav.languages) {
++    var langs = Object.freeze(["en-US", "en"]);
++    Object.defineProperty(nav, "language", { configurable: true, enumerable: true, get: function () { return "en-US"; } });
++    Object.defineProperty(nav, "languages", { configurable: true, enumerable: true, get: function () { return langs; } });
++  }
++  if (nav && !("clipboard" in nav)) {
++    Object.defineProperty(nav, "clipboard", { configurable: true, enumerable: true, value: {
++      writeText: function (t) { try { web.clipboard(String(t)); return Promise.resolve(); } catch (e) { return Promise.reject(e); } },
++      readText: function () { return Promise.reject(new Error("NotAllowedError")); }
++    } });
++  }
++
++  /* fetch has no network path from scripts: it rejects like a refused connection */
++  def(g, "fetch", function () { return Promise.reject(new TypeError("NetworkError when attempting to fetch resource.")); });
++
++  /* history: the snapshot declares it but returns nothing; pushState and
++   * replaceState only keep the state, the document is not navigated. */
++  if (!g.history || typeof g.history !== "object") {
++    var state = null;
++    var hist = {
++      get length() { return 1; },
++      get state() { return state; },
++      scrollRestoration: "auto",
++      pushState: function (s) { state = s === undefined ? null : s; },
++      replaceState: function (s) { state = s === undefined ? null : s; },
++      back: function () {}, forward: function () {}, go: function () {}
++    };
++    force(g, "history", function () { return hist; });
++  }
++
++  /* ---- language-level web utilities ------------------------------------------------ */
++  def(g, "structuredClone", function (v) {
++    var seen = new Map();
++    function c(x) {
++      if (x === null || typeof x !== "object") { if (typeof x === "function" || typeof x === "symbol") throw new Error("DataCloneError"); return x; }
++      if (seen.has(x)) return seen.get(x);
++      var r;
++      if (x instanceof Date) r = new Date(x.getTime());
++      else if (x instanceof RegExp) r = new RegExp(x.source, x.flags);
++      else if (x instanceof Map) { r = new Map(); seen.set(x, r); x.forEach(function (v2, k) { r.set(c(k), c(v2)); }); return r; }
++      else if (x instanceof Set) { r = new Set(); seen.set(x, r); x.forEach(function (v2) { r.add(c(v2)); }); return r; }
++      else if (Array.isArray(x)) { r = []; seen.set(x, r); for (var i = 0; i < x.length; i++) r[i] = c(x[i]); return r; }
++      else if (ArrayBuffer.isView(x)) r = new x.constructor(x);
++      else { r = {}; seen.set(x, r); Object.keys(x).forEach(function (k) { r[k] = c(x[k]); }); return r; }
++      seen.set(x, r);
++      return r;
++    }
++    return c(v);
++  });
++  function TextEncoder() {}
++  TextEncoder.prototype.encoding = "utf-8";
++  TextEncoder.prototype.encode = function (s) {
++    s = String(s === undefined ? "" : s);
++    var out = [];
++    for (var i = 0; i < s.length; i++) {
++      var c = s.charCodeAt(i);
++      if (c >= 0xd800 && c < 0xdc00 && i + 1 < s.length) {
++        var d = s.charCodeAt(i + 1);
++        if (d >= 0xdc00 && d < 0xe000) { c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00); i++; }
++      }
++      if (c >= 0xd800 && c < 0xe000) c = 0xfffd;
++      if (c < 0x80) out.push(c);
++      else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 63));
++      else if (c < 0x10000) out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
++      else out.push(0xf0 | (c >> 18), 0x80 | ((c >> 12) & 63), 0x80 | ((c >> 6) & 63), 0x80 | (c & 63));
++    }
++    return new Uint8Array(out);
++  };
++  function TextDecoder() {}
++  TextDecoder.prototype.encoding = "utf-8";
++  TextDecoder.prototype.decode = function (b) {
++    if (!b) return "";
++    var u = b instanceof ArrayBuffer ? new Uint8Array(b) : new Uint8Array(b.buffer, b.byteOffset, b.byteLength), s = "", i = 0;
++    while (i < u.length) {
++      var c = u[i++], n = c < 0x80 ? 0 : c < 0xe0 ? 1 : c < 0xf0 ? 2 : 3, cp = n === 0 ? c : c & (0x3f >> n);
++      while (n-- > 0 && i < u.length) cp = (cp << 6) | (u[i++] & 63);
++      s += cp > 0xffff ? String.fromCharCode(0xd800 + ((cp - 0x10000) >> 10), 0xdc00 + ((cp - 0x10000) & 0x3ff)) : String.fromCharCode(cp);
++    }
++    return s;
++  };
++  def(g, "TextEncoder", TextEncoder);
++  def(g, "TextDecoder", TextDecoder);
++
++  function AbortSignal() { this.aborted = false; this.reason = undefined; this.onabort = null; this._l = []; }
++  AbortSignal.prototype.addEventListener = function (t, f) { if (t === "abort") this._l.push(f); };
++  AbortSignal.prototype.removeEventListener = function (t, f) { var i = this._l.indexOf(f); if (i >= 0) this._l.splice(i, 1); };
++  AbortSignal.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
++  function AbortController() { this.signal = new AbortSignal(); }
++  AbortController.prototype.abort = function (reason) {
++    var s = this.signal;
++    if (s.aborted) return;
++    s.aborted = true; s.reason = reason === undefined ? new Error("AbortError") : reason;
++    var ev = { type: "abort", target: s };
++    if (typeof s.onabort === "function") s.onabort(ev);
++    s._l.slice().forEach(function (f) { f.call(s, ev); });
++  };
++  def(g, "AbortSignal", AbortSignal);
++  def(g, "AbortController", AbortController);
++
++  /* ---- selectors, element helpers, event constructors ---------------------------- */
++  /* The WebIDL snapshot declares matches/closest/querySelector(All), tagName,
++   * children and the Event constructors without implementing them (they
++   * return nothing or are not constructors), so they are implemented here on
++   * the DOM calls that do exist (nodeName, id, className, getAttribute,
++   * parentNode, firstElementChild, nextElementSibling...). Selectors Level 4:
++   * type, universal, id, class, attribute (all operators, i flag), the
++   * combinators, :not :is :where :has :nth-* :first/last/only-child/-of-type,
++   * :empty :root :checked :disabled :enabled :required :optional :link
++   * :any-link :focus-within and the user-action states (never true). */
++  function over(o, k, v) { Object.defineProperty(o, k, { value: v, writable: true, configurable: true, enumerable: false }); }
++  function tagOf(el) { return el.nodeName ? String(el.nodeName).toLowerCase() : ""; }
++  function attr(el, n) { var v = el.getAttribute ? el.getAttribute(n) : null; return v === undefined ? null : v; }
++  function isEl(n) { return n && n.nodeType === 1; }
++  function parentEl(el) { var p = el.parentNode; return isEl(p) ? p : null; }
++  function prevEl(el) {
++    var n = el.previousElementSibling;
++    if (n !== undefined) return n;
++    for (n = el.previousSibling; n && n.nodeType !== 1; n = n.previousSibling) ;
++    return n || null;
++  }
++  function nextEl(el) {
++    var n = el.nextElementSibling;
++    if (n !== undefined) return n;
++    for (n = el.nextSibling; n && n.nodeType !== 1; n = n.nextSibling) ;
++    return n || null;
++  }
++  function firstEl(node) {
++    var n = node.nodeType === 1 ? node.firstElementChild : undefined;
++    if (n !== undefined) return n;
++    for (n = node.firstChild; n && n.nodeType !== 1; n = n.nextSibling) ;
++    return n || null;
++  }
++  function childEls(el) { var out = [], c = firstEl(el); while (c) { out.push(c); c = nextEl(c); } return out; }
++
++  function parseSel(text) {
++    var pos = 0, n = text.length;
++    function ws() { while (pos < n && /\s/.test(text[pos])) pos++; }
++    function ident() {
++      var m = /^(?:[-\w -￿]|\\.)+/.exec(text.slice(pos));
++      if (!m) throw new SyntaxError("invalid selector: " + text);
++      pos += m[0].length;
++      return m[0].replace(/\\(.)/g, "$1");
++    }
++    function balanced() {
++      var depth = 1, start = pos, q = null;
++      while (pos < n && depth) {
++        var c = text[pos++];
++        if (q) { if (c === q) q = null; else if (c === "\\") pos++; }
++        else if (c === '"' || c === "'") q = c;
++        else if (c === "(") depth++;
++        else if (c === ")") depth--;
++      }
++      return text.slice(start, pos - 1);
++    }
++    function compound() {
++      var c = { tag: null, id: null, cls: [], attrs: [], pseudos: [] }, any = false;
++      if (text[pos] === "*") { pos++; any = true; }
++      else if (/[-\w\\ -￿]/.test(text[pos] || "")) { c.tag = ident().toLowerCase(); any = true; }
++      else if (text[pos] === "|") { throw new SyntaxError("namespaces are not supported"); }
++      for (;;) {
++        var ch = text[pos];
++        if (ch === "#") { pos++; c.id = ident(); any = true; }
++        else if (ch === ".") { pos++; c.cls.push(ident()); any = true; }
++        else if (ch === "[") {
++          pos++; ws();
++          var name = ident().toLowerCase(), op = null, val = null, flag = "";
++          ws();
++          var m = /^(~=|\|=|\^=|\$=|\*=|=)/.exec(text.slice(pos));
++          if (m) {
++            op = m[1]; pos += op.length; ws();
++            if (text[pos] === '"' || text[pos] === "'") {
++              var q = text[pos++], st = pos;
++              while (pos < n && text[pos] !== q) { if (text[pos] === "\\") pos++; pos++; }
++              val = text.slice(st, pos).replace(/\\(.)/g, "$1"); pos++;
++            } else { val = ident(); }
++            ws();
++            if (/[iIsS]/.test(text[pos] || "")) { flag = text[pos++].toLowerCase(); ws(); }
++          }
++          if (text[pos] !== "]") throw new SyntaxError("invalid selector: " + text);
++          pos++;
++          c.attrs.push({ name: name, op: op, val: val, i: flag === "i" });
++          any = true;
++        } else if (ch === ":") {
++          pos++;
++          if (text[pos] === ":") throw new SyntaxError("pseudo-elements are not supported");
++          var pn = ident().toLowerCase(), arg = null;
++          if (text[pos] === "(") { pos++; arg = balanced(); }
++          c.pseudos.push({ name: pn, arg: arg });
++          any = true;
++        } else break;
++      }
++      if (!any) throw new SyntaxError("invalid selector: " + text);
++      return c;
++    }
++    function complex() {
++      var parts = [], comb = null;
++      ws();
++      for (;;) {
++        parts.push({ comb: comb, c: compound() });
++        var before = pos; ws();
++        if (pos >= n || text[pos] === ",") break;
++        var c2 = text[pos];
++        if (c2 === ">" || c2 === "+" || c2 === "~") { comb = c2; pos++; ws(); }
++        else if (pos > before) comb = " ";
++        else throw new SyntaxError("invalid selector: " + text);
++      }
++      return parts;
++    }
++    var list = [];
++    for (;;) {
++      list.push(complex());
++      ws();
++      if (pos < n && text[pos] === ",") { pos++; continue; }
++      break;
++    }
++    if (pos < n) throw new SyntaxError("invalid selector: " + text);
++    return list;
++  }
++  var selCache = Object.create(null), selCount = 0;
++  function compile(text) {
++    text = String(text);
++    var c = selCache[text];
++    if (!c) {
++      if (selCount > 200) { selCache = Object.create(null); selCount = 0; }
++      c = selCache[text] = parseSel(text); selCount++;
++    }
++    return c;
++  }
++  function nthParse(arg) {
++    arg = arg.trim().toLowerCase();
++    var of = null, m = /^(.*?)\s+of\s+(.+)$/.exec(arg);
++    if (m) { arg = m[1]; of = m[2]; }
++    var a, b;
++    if (arg === "odd") { a = 2; b = 1; }
++    else if (arg === "even") { a = 2; b = 0; }
++    else {
++      var mm = /^([+-]?\d*)n\s*([+-]\s*\d+)?$/.exec(arg);
++      if (mm) { a = mm[1] === "" || mm[1] === "+" ? 1 : mm[1] === "-" ? -1 : parseInt(mm[1], 10); b = mm[2] ? parseInt(mm[2].replace(/\s+/g, ""), 10) : 0; }
++      else if (/^[+-]?\d+$/.test(arg)) { a = 0; b = parseInt(arg, 10); }
++      else throw new SyntaxError("invalid :nth argument");
++    }
++    return { a: a, b: b, of: of };
++  }
++  function nthMatch(idx, p) {
++    if (p.a === 0) return idx === p.b;
++    var d = idx - p.b;
++    return d % p.a === 0 && d / p.a >= 0;
++  }
++  function matchPseudo(el, p, scope) {
++    var name = p.name, arg = p.arg, sib, i, k;
++    switch (name) {
++      case "first-child": return !prevEl(el);
++      case "last-child": return !nextEl(el);
++      case "only-child": return !prevEl(el) && !nextEl(el);
++      case "first-of-type": case "last-of-type": case "only-of-type": {
++        var t = tagOf(el), lone = true, before = false, after = false;
++        for (sib = prevEl(el); sib; sib = prevEl(sib)) if (tagOf(sib) === t) { before = true; break; }
++        for (sib = nextEl(el); sib; sib = nextEl(sib)) if (tagOf(sib) === t) { after = true; break; }
++        return name === "first-of-type" ? !before : name === "last-of-type" ? !after : !before && !after;
++      }
++      case "nth-child": case "nth-last-child": case "nth-of-type": case "nth-last-of-type": {
++        var np = nthParse(arg), type = name.indexOf("of-type") > 0, last = name.indexOf("last") >= 0, idx = 1;
++        var ofl = np.of ? compile(np.of) : null, t2 = tagOf(el);
++        for (sib = last ? nextEl(el) : prevEl(el); sib; sib = last ? nextEl(sib) : prevEl(sib)) {
++          if (type ? tagOf(sib) === t2 : (!ofl || matchList(sib, ofl, scope))) idx++;
++        }
++        if (ofl && !matchList(el, ofl, scope)) return false;
++        return nthMatch(idx, np);
++      }
++      case "not": return !matchList(el, compile(arg), scope);
++      case "is": case "where": case "matches": case "-webkit-any": return matchList(el, compile(arg), scope);
++      case "has": {
++        var rel = arg.split(",");
++        for (k = 0; k < rel.length; k++) {
++          var r = rel[k].trim(), comb = ">", body = r;
++          if (/^[>+~]/.test(r)) { comb = r[0]; body = r.slice(1).trim(); } else comb = " ";
++          var cand;
++          if (comb === ">") cand = childEls(el);
++          else if (comb === "+") cand = nextEl(el) ? [nextEl(el)] : [];
++          else if (comb === "~") { cand = []; for (sib = nextEl(el); sib; sib = nextEl(sib)) cand.push(sib); }
++          else cand = descendants(el);
++          var sl = compile(body);
++          for (i = 0; i < cand.length; i++) {
++            if (matchList(cand[i], sl, scope)) return true;
++            if (comb === ">" || comb === "+") {
++              /* a child/sibling may also contain the match only for descendant forms */
++            }
++          }
++        }
++        return false;
++      }
++      case "empty": return !el.firstChild || (function () { for (var c = el.firstChild; c; c = c.nextSibling) { if (c.nodeType === 1 || (c.nodeType === 3 && c.data !== "")) return false; } return true; })();
++      case "root": return el === doc.documentElement;
++      case "scope": return el === scope || (!scope && el === doc.documentElement);
++      case "checked": return el.hasAttribute("checked") || el.hasAttribute("selected") || el.checked === true;
++      case "disabled": return el.hasAttribute("disabled");
++      case "enabled": return /^(input|button|select|textarea|option|optgroup|fieldset)$/.test(tagOf(el)) && !el.hasAttribute("disabled");
++      case "required": return el.hasAttribute("required");
++      case "optional": return /^(input|select|textarea)$/.test(tagOf(el)) && !el.hasAttribute("required");
++      case "read-only": return !(/^(input|textarea)$/.test(tagOf(el)) && !el.hasAttribute("readonly") && !el.hasAttribute("disabled"));
++      case "read-write": return /^(input|textarea)$/.test(tagOf(el)) && !el.hasAttribute("readonly") && !el.hasAttribute("disabled");
++      case "link": case "any-link": return (tagOf(el) === "a" || tagOf(el) === "area") && el.hasAttribute("href");
++      case "focus-within": case "focus": case "focus-visible": {
++        var ae = doc.activeElement;
++        return !!ae && (name === "focus-within" ? (ae === el || (el.contains && el.contains(ae))) : ae === el);
++      }
++      case "hover": case "active": case "visited": case "target": case "target-within": case "defined": case "playing": case "paused":
++        return name === "defined";
++      case "lang": { var l = (attr(el, "lang") || "").toLowerCase(); return l === String(arg).toLowerCase() || l.indexOf(String(arg).toLowerCase() + "-") === 0; }
++      default: throw new SyntaxError("unsupported pseudo-class :" + name);
++    }
++  }
++  function matchCompound(el, c, scope) {
++    if (c.tag && tagOf(el) !== c.tag) return false;
++    if (c.id !== null && attr(el, "id") !== c.id) return false;
++    var i;
++    if (c.cls.length) {
++      var cn = " " + (attr(el, "class") || "").replace(/\s+/g, " ") + " ";
++      for (i = 0; i < c.cls.length; i++) if (cn.indexOf(" " + c.cls[i] + " ") < 0) return false;
++    }
++    for (i = 0; i < c.attrs.length; i++) {
++      var a = c.attrs[i], v = attr(el, a.name);
++      if (v === null) return false;
++      if (a.op === null) continue;
++      var x = a.i ? v.toLowerCase() : v, y = a.i ? a.val.toLowerCase() : a.val;
++      switch (a.op) {
++        case "=": if (x !== y) return false; break;
++        case "~=": if (!y || /\s/.test(y) || (" " + x.replace(/\s+/g, " ") + " ").indexOf(" " + y + " ") < 0) return false; break;
++        case "|=": if (x !== y && x.indexOf(y + "-") !== 0) return false; break;
++        case "^=": if (!y || x.indexOf(y) !== 0) return false; break;
++        case "$=": if (!y || x.length < y.length || x.slice(x.length - y.length) !== y) return false; break;
++        case "*=": if (!y || x.indexOf(y) < 0) return false; break;
++      }
++    }
++    for (i = 0; i < c.pseudos.length; i++) if (!matchPseudo(el, c.pseudos[i], scope)) return false;
++    return true;
++  }
++  function matchComplex(el, parts, i, scope) {
++    if (!matchCompound(el, parts[i].c, scope)) return false;
++    if (i === 0) return true;
++    var comb = parts[i].comb, p;
++    if (comb === ">") { p = parentEl(el); return !!p && matchComplex(p, parts, i - 1, scope); }
++    if (comb === " ") { for (p = parentEl(el); p; p = parentEl(p)) if (matchComplex(p, parts, i - 1, scope)) return true; return false; }
++    if (comb === "+") { p = prevEl(el); return !!p && matchComplex(p, parts, i - 1, scope); }
++    for (p = prevEl(el); p; p = prevEl(p)) if (matchComplex(p, parts, i - 1, scope)) return true;
++    return false;
++  }
++  function matchList(el, list, scope) {
++    for (var i = 0; i < list.length; i++) if (matchComplex(el, list[i], list[i].length - 1, scope)) return true;
++    return false;
++  }
++  function descendants(root) {
++    var out = [], el = firstEl(root);
++    while (el) {
++      out.push(el);
++      if (firstEl(el)) { el = firstEl(el); continue; }
++      while (el && el !== root && !nextEl(el)) el = parentEl(el);
++      if (!el || el === root) break;
++      el = nextEl(el);
++    }
++    return out;
++  }
++  function nodeList(a) { over(a, "item", function (i) { return this[i] || null; }); return a; }
++  function qsa(root, sel, first) {
++    var list = compile(sel), out = [], all = descendants(root), i;
++    for (i = 0; i < all.length; i++) {
++      if (matchList(all[i], list, root)) { out.push(all[i]); if (first) break; }
++    }
++    return first ? (out[0] || null) : nodeList(out);
++  }
++  function wrapThrow(f) { return f; }
++  if (E) {
++    over(E, "matches", function (sel) { return matchList(this, compile(sel), this); });
++    over(E, "webkitMatchesSelector", E.matches);
++    over(E, "closest", function (sel) {
++      var list = compile(sel);
++      for (var el = this; isEl(el); el = el.parentNode) if (matchList(el, list, this)) return el;
++      return null;
++    });
++    over(E, "querySelector", function (sel) { return qsa(this, sel, true); });
++    over(E, "querySelectorAll", function (sel) { return qsa(this, sel, false); });
++    force(E, "tagName", function () { return this.nodeName; });
++    force(E, "localName", function () { return String(this.nodeName).toLowerCase(); });
++    force(E, "children", function () { return nodeList(childEls(this)); });
++    over(E, "getAttributeNames", function () {
++      var out = [], a = this.attributes;
++      for (var i = 0; a && i < a.length; i++) out.push(a[i].name);
++      return out;
++    });
++    force(g.HTMLElement ? g.HTMLElement.prototype : E, "hidden", function () { return this.hasAttribute("hidden"); });
++    Object.defineProperty(g.HTMLElement ? g.HTMLElement.prototype : E, "hidden", {
++      get: function () { return this.hasAttribute("hidden"); },
++      set: function (v) { if (v) this.setAttribute("hidden", ""); else this.removeAttribute("hidden"); },
++      configurable: true, enumerable: false
++    });
++  }
++  if (doc) {
++    var DP = g.Document && g.Document.prototype ? g.Document.prototype : doc;
++    over(DP, "querySelector", function (sel) { return qsa(this, sel, true); });
++    over(DP, "querySelectorAll", function (sel) { return qsa(this, sel, false); });
++    force(DP, "documentElement", function () { return firstEl(this); });
++    force(DP, "head", function () { return this.querySelector("head"); });
++    force(DP, "body", function () { return this.querySelector("body"); });
++  }
++
++  /* Event constructors */
++  var OldEvent = g.Event;
++  if (OldEvent && doc && doc.createEvent) {
++    var mk = function (type, init, proto) {
++      var e = doc.createEvent("Event");
++      e.initEvent(String(type), !!(init && init.bubbles), !!(init && init.cancelable));
++      if (proto) Object.setPrototypeOf(e, proto);
++      return e;
++    };
++    var NewEvent = function Event(type, init) { return mk(type, init, null); };
++    NewEvent.prototype = OldEvent.prototype;
++    var NewCustom = function CustomEvent(type, init) {
++      var e = mk(type, init, NewCustom.prototype);
++      e.detail = init && init.detail !== undefined ? init.detail : null;
++      return e;
++    };
++    NewCustom.prototype = Object.create(OldEvent.prototype, { constructor: { value: NewCustom, writable: true, configurable: true } });
++    Object.defineProperty(g, "Event", { value: NewEvent, writable: true, configurable: true });
++    Object.defineProperty(g, "CustomEvent", { value: NewCustom, writable: true, configurable: true });
++  }
++
++})(globalThis);
+--- a/netsurf/content/handlers/javascript/none/none.c
++++ b/netsurf/content/handlers/javascript/none/none.c
+@@ -61,6 +61,12 @@
+ {
+ }
+ 
++bool js_exec_module(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
++{
++	(void)thread; (void)txt; (void)txtlen; (void)name;
++	return false;
++}
++
+ bool js_exec(jsthread *thread, const uint8_t *txt, size_t txtlen, const char *name)
+ {
+ 	return true;
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -17,6 +17,7 @@
+  */
+ 
+ #include <stdint.h>
++#include <time.h>
+ #include <limits.h>
+ #include <getopt.h>
+ #include <assert.h>
+@@ -161,6 +162,7 @@
+ }
+ 
+ extern int ciuki_capture_scroll;
++extern int ciuki_capture_wait_ms;
+ 
+ /* queue a window scroll */
+ static void
+@@ -649,6 +651,7 @@
+ static void framebuffer_run(void)
+ {
+     unsigned ciuki_capture_turns=0;
++    uint64_t ciuki_capture_start_ms=0;
+ 	nsfb_event_t event;
+ 	int timeout; /* timeout in miliseconds */
+ 
+@@ -691,12 +694,25 @@
+          * covers all of it). */
+         ciuki_chrome_present();
+         if (ciuki_capture_path && window_list && !ciuki_chrome_busy()) {
++            bool continue_waiting = false;
+             /* Let deferred core callbacks unwind before taking host evidence. */
+             if (++ciuki_capture_turns==1 && ciuki_capture_scroll != 0) {
+                 /* fx-browser2-visual: host tests capture a scrolled page */
+                 ciuki_frame_bench_scroll(window_list, ciuki_capture_scroll);
+             }
+-            if (ciuki_capture_turns>=3) { ciuki_chrome_capture(fbtk_get_nsfb(fbtk)); ciuki_chrome_exit_reason("capture"); fb_complete=true; }
++            if (ciuki_capture_turns==1 && ciuki_capture_wait_ms > 0) {
++                struct timespec ts;
++                clock_gettime(CLOCK_MONOTONIC, &ts);
++                ciuki_capture_start_ms = (uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u;
++            }
++            if (ciuki_capture_turns>=3 && ciuki_capture_wait_ms > 0) {
++                struct timespec ts;
++                clock_gettime(CLOCK_MONOTONIC, &ts);
++                if ((uint64_t) ts.tv_sec * 1000u + (uint64_t) ts.tv_nsec / 1000000u - ciuki_capture_start_ms <
++                    (uint64_t) ciuki_capture_wait_ms)
++                    continue_waiting = true;
++            }
++            if (ciuki_capture_turns>=3 && !continue_waiting) { ciuki_chrome_capture(fbtk_get_nsfb(fbtk)); ciuki_chrome_exit_reason("capture"); fb_complete=true; }
+         }
+         if (ciuki_frame_bench && window_list && !ciuki_chrome_busy()) {
+             /* fx-nsperf: the host frame bench, on the loaded page. */
+--- a/netsurf/include/netsurf/plot_style.h
++++ b/netsurf/include/netsurf/plot_style.h
+@@ -121,6 +121,7 @@
+ 	plot_font_flags_t flags; /**< Font flags */
+ 	colour background; /**< Background colour to blend to, if appropriate */
+ 	colour foreground; /**< Colour of text */
++	int letter_spacing; /**< fx-browser2: extra advance after each character, in 1/64 pixel (CSS letter-spacing) */
+ } plot_font_style_t;
+ 
+ 

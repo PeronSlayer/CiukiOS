@@ -13,6 +13,28 @@ extern LPARAM W32API PackDDElParam(UINT,uintptr_t,uintptr_t);
 extern BOOL W32API UnpackDDElParam(UINT,LPARAM,uintptr_t *,uintptr_t *),FreeDDElParam(UINT,LPARAM);
 static void *W32API shell_callback(UINT a,UINT b,void *c,uintptr_t d,uintptr_t e,void *f,uintptr_t g,uintptr_t h)
 {(void)a;(void)b;(void)c;(void)d;(void)e;(void)f;(void)g;(void)h;return 0;}
+extern UINT W32API DdeGetLastError(DWORD);
+static DWORD dde_modal_ms,dde_modal_instance,dde_modal_other,dde_modal_logs;
+static uintptr_t dde_modal_conv,dde_modal_other_conv;
+static HWND dde_modal_window;
+static unsigned dde_modal_order,dde_modal_nested,dde_modal_pings,dde_modal_sent;
+void u32_host_dde_log(const char *line)
+{CHECK(strstr(line,"[dde] wait topic=") && strstr(line," ms=") && strstr(line," result="));dde_modal_logs++;}
+/* The USER seam waits deterministically; the separate DDE transport test
+ * runs the real ntdll nonblocking packet state machine and production server. */
+DWORD w32r_exchange_modal(const void *in,DWORD n,void *out,DWORD cap,DWORD *used,int (*pump)(void *),void *context)
+{
+    DWORD delay=dde_modal_ms;dde_modal_ms=0;
+    DWORD started=u32_ticks(),last_ping=0;
+    while((DWORD)(u32_ticks()-started)<delay){
+        if(!last_ping || (DWORD)(u32_ticks()-last_ping)>=100){
+            struct u32_window *w=u32_window(dde_modal_window);CHECK(w);
+            UINT token[]={0xdde0+dde_modal_pings++};event(w,DESK_PING,token,1);last_ping=u32_ticks();
+        }
+        if(pump(context))return 1460;
+    }
+    return u32_backend.rpc(in,n,out,cap,used);
+}
 static HWND dde_server;
 static unsigned dde_ack,dde_terminated;
 static int dde_initiating,session_answer=1,session_ended=-1;
@@ -26,6 +48,18 @@ static WPARAM power_wparam;
 static LPARAM power_lparam;
 static LRESULT W32API shell_client(HWND h,UINT m,WPARAM wp,LPARAM lp)
 {
+    if(m==0x804au){CHECK(!dde_modal_order);dde_modal_sent++;return 0;}
+    if(m==0x8049u){
+        CHECK(wp==++dde_modal_order);
+        if(wp==1){
+            char command[]="[CreateGroup(NestedMustFail)]";DWORD status=99;
+            CHECK(!DdeClientTransaction(command,sizeof(command),dde_modal_conv,0,0,0x4050,1000,&status));
+            CHECK(!status && DdeGetLastError(dde_modal_instance)==0x400d);
+            CHECK(!DdeClientTransaction(command,sizeof(command),dde_modal_other_conv,0,0,0x4050,1000,&status));
+            CHECK(DdeGetLastError(dde_modal_other)==0x400d);dde_modal_nested++;
+        }
+        return 0;
+    }
     if(m==0x11){session_queries++;return session_answer || session_queries!=8;}
     if(m==0x218){
         power_messages++;power_wparam=wp;power_lparam=lp;
@@ -104,6 +138,42 @@ static void shell_clients(const char *directory)
     CHECK(DdeAccessData(data,&size) && size==n && DdeUnaccessData(data));CHECK(DdeFreeDataHandle(data));
     ATOM raw_item=shell_atom("Groups");dde_text[0]=0;CHECK(PostMessageA(dde_server,0x3e6,(WPARAM)client,PackDDElParam(0x3e6,1,raw_item)));shell_dispatch();CHECK(!strcmp(got,dde_text));
     char remove[]="[DeleteGroup(Request)]";CHECK(DdeClientTransaction(remove,sizeof(remove),conv,0,0,0x4050,1000,&status));
+    /* Slow service: posted window order and owner-thread pongs continue;
+     * reentrancy is task-wide, including a second DDEML instance. */
+    dde_modal_instance=id;dde_modal_conv=conv;dde_modal_window=client;
+    CHECK(!DdeInitializeA(&dde_modal_other,shell_callback,0x10,0));
+    dde_modal_other_conv=DdeConnect(dde_modal_other,service,subject,0);CHECK(dde_modal_other_conv);
+    discard();unsigned before_pongs=outgoing_count,logs=dde_modal_logs;
+    ui_kernel_switch(1);CHECK(SendNotifyMessageA(client,0x804au,0,0));ui_kernel_switch(0);
+    CHECK(PostThreadMessageA(u32_tid(),0x804bu,123,0)); /* must stay for the outer loop */
+    CHECK(PostMessageA(client,0x8049u,1,0) && PostMessageA(client,0x8049u,2,0));
+    char slow[]="[CreateGroup(Slow)][DeleteGroup(Slow)]";
+    dde_modal_ms=600;DWORD began=u32_ticks();
+    CHECK(DdeClientTransaction(slow,sizeof(slow),conv,0,0,0x4050,2000,&status));
+    CHECK(u32_ticks()-began==600 && dde_modal_order==2 && dde_modal_nested==1 && dde_modal_sent==1 && dde_modal_logs==logs+1);
+    MSG thread_message;CHECK(PeekMessageA(&thread_message,(HWND)(intptr_t)-1,0,0,PM_REMOVE));
+    CHECK(thread_message.message==0x804bu && thread_message.wParam==123);
+    unsigned pongs=0;for(unsigned k=before_pongs;k<outgoing_count;k++)pongs+=outgoing[k].data[1]==DESK_PONG;
+    CHECK(pongs==dde_modal_pings && pongs>=6 && !u32_window(client)->ping);
+    /* Timeout is retained for EXECUTE and REQUEST, with documented errors. */
+    dde_modal_ms=1000;began=u32_ticks();
+    CHECK(!DdeClientTransaction(slow,sizeof(slow),conv,0,0,0x4050,20,&status));
+    CHECK(u32_ticks()-began==20 && !status && DdeGetLastError(id)==0x4005);
+    dde_modal_ms=1000;began=u32_ticks();
+    CHECK(!DdeClientTransaction(0,0,conv,item,1,0x20b0,20,&status));
+    CHECK(u32_ticks()-began==20 && DdeGetLastError(id)==0x4002);
+    CHECK(dde_modal_logs==logs+1); /* same kind suppressed within one second */
+    CHECK(DdeDisconnect(dde_modal_other_conv) && DdeUninitialize(dde_modal_other));
+    char raw_slow[]="[CreateGroup(RawSlow)][DeleteGroup(RawSlow)]";
+    HANDLE raw_block=GlobalAlloc(2,sizeof(raw_slow));CHECK(raw_block);
+    strcpy(GlobalLock(raw_block),raw_slow);GlobalUnlock(raw_block);
+    before_pongs=outgoing_count;dde_modal_ms=600;began=u32_ticks();dde_ack=0xffff;
+    CHECK(PostMessageA(dde_server,0x3e8,(WPARAM)client,(LPARAM)raw_block));shell_dispatch();
+    CHECK(dde_ack==0x8000 && u32_ticks()-began==600);GlobalFree(raw_block);
+    pongs=0;for(unsigned k=before_pongs;k<outgoing_count;k++)pongs+=outgoing[k].data[1]==DESK_PONG;
+    CHECK(pongs>=6 && !u32_window(client)->ping);
+    puts("PASS fx-q3resp raw PROGMAN modal: slow service, owner pongs, ordered ACK");
+    puts("PASS fx-q3resp DDE modal: slow PROGMAN pongs, posted order, cross-instance reentrancy, execute/request timeouts, diagnostic budget");
     CHECK(DdeDisconnect(conv)&&DdeFreeStringHandle(id,item)&&DdeFreeStringHandle(id,service)&&DdeFreeStringHandle(id,subject)&&DdeUninitialize(id));
     CHECK(PostMessageA(dde_server,0x3e1,(WPARAM)client,0));shell_dispatch();CHECK(dde_terminated==1);
     server.compat_writer_pid=99;wr_client_join(&server,u32_pid());

@@ -38,7 +38,10 @@ static struct vfs_description *desc(struct vfs_table *table, int h) { return tab
 struct pass { uint64_t lookups, ns; char sha[65]; uint32_t reads; };
 /* legacy: the pre-f3-51c demand+stream path, no cursor anywhere (the entry
  * was decoded by the open, so it carries no write cursor either). */
-static struct pass sequential(uint32_t limit, bool legacy) {
+static struct pass sequential(uint32_t limit, bool legacy, bool cold) {
+    /* fx-chainwalk round 2: a reopen of the unchanged file starts from the
+     * legacy chain record of the previous pass; a cold pass forgets it. */
+    if (cold) { vfs_lock(&space,0); vfs_chain_forget(&space,0); vfs_unlock(&space); }
     int h=vfs_open(&t,GAME,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
     struct vfs_description *d=desc(&t,h);
     CHECK(d->node->entry.size==GAME_BYTES && !d->node->entry.write_cursor.cluster);
@@ -60,15 +63,25 @@ static struct pass sequential(uint32_t limit, bool legacy) {
 }
 static void sequential_reads(const char *expected) {
     const uint32_t clusters=GAME_BYTES/4096u, half=GAME_BYTES/2u&~(BLOCK-1);
-    struct pass before=sequential(GAME_BYTES,true), after=sequential(GAME_BYTES,false);
-    struct pass before_half=sequential(half,true), after_half=sequential(half,false);
-    CHECK(!strcmp(before.sha,expected) && !strcmp(after.sha,expected));
+    struct pass before=sequential(GAME_BYTES,true,true), after=sequential(GAME_BYTES,false,true);
+    struct pass warm=sequential(GAME_BYTES,false,false);
+    struct pass before_half=sequential(half,true,true), after_half=sequential(half,false,true);
+    CHECK(!strcmp(before.sha,expected) && !strcmp(after.sha,expected) && !strcmp(warm.sha,expected));
+    printf("TRACE fx-chainwalk reopen fat_lookups cold=%llu warm=%llu\n",(unsigned long long)after.lookups,(unsigned long long)warm.lookups);
+    CHECK(warm.lookups*10u<=after.lookups); /* the reopen imported the cold pass's runs */
+    printf("TRACE f3-51c fat_lookups before=%llu after=%llu half_before=%llu half_after=%llu\n",
+        (unsigned long long)before.lookups,(unsigned long long)after.lookups,
+        (unsigned long long)before_half.lookups,(unsigned long long)after_half.lookups);
     /* Linear: about two lookups per cluster (the run's contiguity checks
      * plus the stream planner's window), versus a walk from the first
-     * cluster for every 64 KiB read before. */
-    CHECK(after.lookups<=3u*clusters && after.lookups>=clusters);
-    CHECK(before.lookups>=50u*after.lookups);
-    CHECK(after.lookups*100u<=after_half.lookups*215u && before.lookups*100u>=before_half.lookups*350u);
+     * cluster for every 64 KiB read before. fx-q3io: that cursorless walk
+     * now decodes each held FAT sector's links from one fetch, so it costs a
+     * lookup per 128 links instead of one per link; it is still quadratic
+     * (the full pass costs more than 2.5 times the half pass, a linear pass
+     * twice) and still costs more than the cursor. */
+    CHECK(after.lookups<=3u*clusters && after.lookups>=clusters-1);
+    CHECK(before.lookups>=2u*after.lookups);
+    CHECK(after.lookups*100u<=after_half.lookups*215u && before.lookups*100u>=before_half.lookups*250u);
     /* Launch identity: a cached relaunch only reads the version. */
     int h=vfs_open(&t,GAME,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
     struct vfs_file_version version; uint64_t start=now_ns();
@@ -96,6 +109,21 @@ static void fragmented(uint32_t generation, int a) {
     }
     CHECK(!vfs_close(&w,b));
 }
+/* fx-q3io: a chain walk decodes the links of a held FAT sector from one
+ * fetch, so FAT lookups no longer count walked links; the read evidence's
+ * link decodes (chain_steps) prove that a retired or forged cursor was not
+ * followed and the chain was walked again. */
+static uint64_t evidence_now(void *arg) { (void)arg; return now_ns()/1000u; }
+static void evidence_pause(void *arg) { (void)arg; }
+static struct fs_read_evidence steps_evidence;
+static struct vfs_request steps_request;
+static struct fs_request_scope steps_scope;
+static void steps_begin(void) {
+    steps_evidence=(struct fs_read_evidence){0};
+    steps_request=(struct vfs_request){.deadline=UINT64_MAX,.now=evidence_now,.pause=evidence_pause,.read_evidence=&steps_evidence};
+    fs_request_enter(&steps_scope,&steps_request);
+}
+static uint32_t steps_end(void) { fs_request_leave(&steps_scope); return steps_evidence.chain_steps; }
 static void read_check(int h, uint64_t pos, size_t n, uint32_t generation) {
     static uint8_t buf[16384]; uint64_t at; size_t done;
     CHECK(n<=sizeof(buf) && !vfs_seek(&t,h,(int64_t)pos,VFS_SEEK_SET,&at) && !vfs_read(&t,h,buf,n,&done) && done==n);
@@ -164,10 +192,10 @@ static void cursor_rules(void) {
     }
     uint64_t sequential=lookups-begin; CHECK(sequential<=4u*64u);
     CHECK(rd->cursor.index==63 && rd->cursor.cluster==cluster_of(&node->entry,63));
-    /* Backward: from the first cluster; forward: from the cursor. */
+    /* Both directions reuse the verified interleaved (stride 2) run. */
     read_check(r,40u*4096u+7u,100,0); begin=lookups;
     read_check(r,10u*4096u+5u,100,0); uint64_t backward=lookups-begin;
-    CHECK(rd->cursor.index==10 && backward>=10);
+    CHECK(rd->cursor.index==10 && backward<=2);
     begin=lookups; read_check(r,11u*4096u+1u,100,0); uint64_t forward=lookups-begin;
     CHECK(forward<=2 && rd->cursor.index==11);
     /* In-place overwrite: no FAT mutation, the cursor stays valid. */
@@ -180,13 +208,16 @@ static void cursor_rules(void) {
     uint8_t tail[4096]; for (unsigned i=0;i<4096;i++) tail[i]=frag_byte(0,64u*4096u+i);
     CHECK(!vfs_seek(&w,a,0,VFS_SEEK_END,&at) && !vfs_write(&w,a,tail,4096,&done) && done==4096);
     CHECK(node->entry.chain_generation!=generation && rd->cursor.generation==generation);
-    begin=lookups; read_check(r,50u*4096u,100,0); CHECK(lookups-begin>=50);
+    /* The retired cursor is not followed: the read walks the 50 links again. */
+    steps_begin(); read_check(r,50u*4096u,100,0);
+    CHECK(steps_end()>=50 && rd->cursor.generation==node->entry.chain_generation);
     /* Truncate and reallocation reusing the same first cluster with a
      * shifted chain: a stale cursor would read another cluster's bytes. */
     read_check(r,30u*4096u,4096,0);
     struct fat_cursor stale=rd->cursor; uint32_t first=node->entry.first, old31=cluster_of(&node->entry,31);
     CHECK(stale.index==30);
     CHECK(!vfs_truncate(&w,a,0) && node->entry.chain_generation!=stale.generation && !node->entry.first);
+    vol.next_free=first; /* fx-fatscan: the release keeps the hint; a wrapped search reaches it */
     uint8_t chunk[4096];
     for (unsigned j=0;j<4096;j++) chunk[j]=frag_byte(1,j);
     CHECK(!vfs_seek(&w,a,0,VFS_SEEK_SET,&at) && !vfs_write(&w,a,chunk,4096,&done) && done==4096);
@@ -206,11 +237,12 @@ static void cursor_rules(void) {
     struct fat_entry fresh; CHECK(!fat_lookup(&vol,vol.root,"FRAG.BIN",&fresh));
     CHECK(fresh.first==first && fresh.chain_generation!=node->entry.chain_generation);
     struct fat_cursor forged=rd->cursor; static uint8_t big[4096];
-    begin=lookups; CHECK(!fat_read_cursor(&vol,&fresh,&forged,40u*4096u,big,4096,&done) && done==4096);
+    steps_begin(); CHECK(!fat_read_cursor(&vol,&fresh,&forged,40u*4096u,big,4096,&done) && done==4096);
+    uint32_t walked=steps_end();
     for (unsigned i=0;i<4096;i++) CHECK(big[i]==frag_byte(1,40u*4096u+i));
-    CHECK(lookups-begin>=40 && forged.generation==fresh.chain_generation && forged.index==40);
-    forged.cluster=vol.clusters+2; begin=lookups;
-    CHECK(!fat_read_cursor(&vol,&fresh,&forged,41u*4096u,big,4096,&done) && lookups-begin>=41);
+    CHECK(walked>=40 && forged.generation==fresh.chain_generation && forged.index==40);
+    forged.cluster=vol.clusters+2; steps_begin();
+    CHECK(!fat_read_cursor(&vol,&fresh,&forged,41u*4096u,big,4096,&done) && steps_end()>=41);
     forged=(struct fat_cursor){.generation=fresh.chain_generation+1,.first=first,.index=42,.cluster=first};
     CHECK(!fat_read_cursor(&vol,&fresh,&forged,43u*4096u,big,4096,&done));
     for (unsigned i=0;i<4096;i++) CHECK(big[i]==frag_byte(1,43u*4096u+i));
@@ -231,7 +263,7 @@ static void cursor_rules(void) {
     CHECK(!fat_lookup(&vol,vol.root,"CURSOR.LOG",&from) && !fat_lookup(&vol,vol.root,"FILL.BIN",&over));
     generation=over.chain_generation;
     CHECK(!fat_rename_replace(&vol,&from,&over,vol.root,"FILL.BIN",false) && !over.first && over.chain_generation!=generation);
-    puts("PASS f3-51c cursor: fragmented linear reads, backward fallback, in-place keep, append/truncate/relocation/log cut/remove/replace restamp, stale and forged cursors ignored");
+    puts("PASS f3-51c cursor: fragmented linear reads, backward run hit, in-place keep, append/truncate/relocation/log cut/remove/replace restamp, stale and forged cursors ignored");
 }
 static struct vfs_file_version version_of(const char *path) {
     int h=vfs_open(&t,path,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
@@ -259,7 +291,9 @@ static void write_generations(void) {
     /* Delete and recreate identical bytes and time: same slot, same first
      * cluster, same size and time; the write generation still differs. */
     struct vfs_file_version v1=v;
-    CHECK(!vfs_delete(&t,small)); write_file(small,65536,7,true,&v1); v=version_of(small);
+    CHECK(!vfs_delete(&t,small));
+    vol.next_free=v1.first; /* fx-fatscan: the release keeps the hint; a wrapped search reaches it */
+    write_file(small,65536,7,true,&v1); v=version_of(small);
     CHECK(v.index==v1.index && v.first==v1.first && v.size==v1.size && v.write_date==v1.write_date &&
           v.write_time==v1.write_time && v.mount==v1.mount && !vfs_file_version_equal(&v,&v1));
     /* Time-only change, then truncate. */
@@ -337,6 +371,69 @@ static void digest_version_watches(void) {
     for (unsigned i=0;i<VFS_VERSION_PINS;i++) CHECK(!space.version_watches[i].refs);
     puts("PASS f3-63 digest watches: 128 unrelated writes keep the version, same-bytes write and raw change invalidate, bounded watches/refcounts/stale pin/release without open handles");
 }
+/* fx-dllcache: versions of entries resolved outside a handle (the Win32
+ * image cache key): equal to the handle's, current until a write, a raw
+ * change or (unwatched) the change floor passes them; a watch keeps an
+ * unchanged location current through unrelated writes. */
+static void entry_versions(void) {
+    const char *base="C:/GAMES/SMALL.IMG";
+    int h=vfs_open(&t,base,VFS_READ,VFS_DENY_WRITE,0); CHECK(h>=0);
+    struct fat_entry entry; CHECK(!vfs_handle_stat(&t,h,&entry,0)); CHECK(!vfs_close(&t,h));
+    struct vfs_file_version handle=version_of(base), resolved;
+    vfs_entry_version(&space,&vol,2,&entry,&resolved);
+    CHECK(vfs_file_version_equal(&handle,&resolved) && vfs_version_current(&space,&vol,&resolved));
+    CHECK(!vfs_version_current(&space,&vol,&(struct vfs_file_version){.drive=26}));
+    struct vfs_version_pin pin={0}; CHECK(!vfs_version_watch(&space,&vol,&resolved,&pin) && pin.serial);
+    char path[32];
+    for (unsigned i=0;i<2*VFS_CHANGES;i++) {
+        snprintf(path,sizeof(path),"C:/W%03u.BIN",i); write_file(path,512,(uint8_t)(i+3),false,0);
+    }
+    CHECK(vfs_version_current(&space,&vol,&resolved));
+    struct vfs_file_version unwatched; int u=vfs_open(&t,"C:/W000.BIN",VFS_READ,VFS_DENY_WRITE,0); CHECK(u>=0);
+    struct fat_entry other; CHECK(!vfs_handle_stat(&t,u,&other,0)); CHECK(!vfs_close(&t,u));
+    vfs_entry_version(&space,&vol,2,&other,&unwatched); CHECK(vfs_version_current(&space,&vol,&unwatched));
+    write_file(base,512,11,false,0);
+    CHECK(!vfs_version_current(&space,&vol,&resolved));
+    struct vfs_version_pin stale={0}; CHECK(vfs_version_watch(&space,&vol,&resolved,&stale)==-FS_EAGAIN && !stale.serial);
+    vfs_version_unpin(&pin);
+    vfs_raw_changed(&space,&vol); CHECK(!vfs_version_current(&space,&vol,&unwatched));
+    for (unsigned i=0;i<VFS_VERSION_PINS;i++) CHECK(!space.version_watches[i].refs);
+    puts("PASS fx-dllcache entry versions: equal to the handle version, watched through 128 unrelated writes, write/raw change invalidate, stale watch refused");
+}
+/* fx-dllcache2: a directory's change generation (the image search's
+ * negative-lookup fence): grows with every create, write, rename in or out
+ * and removal of an entry in that directory, not with changes elsewhere,
+ * never decreases (eviction and raw changes raise the floor), and the
+ * FAT32 root is one directory whether spelled 0 or its cluster. */
+static void directory_generations(void) {
+    CHECK(!vfs_mkdir(&t,"C:/DG1",0) && !vfs_mkdir(&t,"C:/DG2",0));
+    struct fat_entry d1,d2; CHECK(!vfs_stat(&t,"C:/DG1",&d1) && !vfs_stat(&t,"C:/DG2",&d2) && d1.first!=d2.first);
+    uint64_t g1=vfs_directory_generation(&space,&vol,d1.first), g2=vfs_directory_generation(&space,&vol,d2.first);
+    write_file("C:/DG1/A.DLL",512,1,false,0);                       /* create + write in DG1 */
+    uint64_t a1=vfs_directory_generation(&space,&vol,d1.first);
+    CHECK(a1>g1 && vfs_directory_generation(&space,&vol,d2.first)==g2);
+    write_file("C:/DG1/A.DLL",1024,2,false,0);                      /* write in DG1 */
+    uint64_t b1=vfs_directory_generation(&space,&vol,d1.first); CHECK(b1>a1);
+    CHECK(!vfs_rename(&t,"C:/DG1/A.DLL","C:/DG2/B.DLL"));             /* out of DG1, into DG2 */
+    uint64_t c1=vfs_directory_generation(&space,&vol,d1.first), c2=vfs_directory_generation(&space,&vol,d2.first);
+    CHECK(c1>b1 && c2>g2);
+    CHECK(!vfs_delete(&t,"C:/DG2/B.DLL"));
+    uint64_t e2=vfs_directory_generation(&space,&vol,d2.first);
+    CHECK(e2>c2 && vfs_directory_generation(&space,&vol,d1.first)==c1);
+    uint64_t r0=vfs_directory_generation(&space,&vol,0);
+    CHECK(r0==vfs_directory_generation(&space,&vol,vol.root));
+    write_file("C:/DGROOT.DLL",512,3,false,0);
+    uint64_t r1=vfs_directory_generation(&space,&vol,0);
+    CHECK(r1>r0 && r1==vfs_directory_generation(&space,&vol,vol.root) && vfs_directory_generation(&space,&vol,d1.first)==c1);
+    /* Evicting DG1's records (more than VFS_CHANGES other locations) only
+     * raises the floor: the value never goes back. */
+    char path[32];
+    for (unsigned i=0;i<VFS_CHANGES+4;i++) { snprintf(path,sizeof(path),"C:/DG2/E%03u.BIN",i); write_file(path,512,(uint8_t)i,false,0); }
+    uint64_t f1=vfs_directory_generation(&space,&vol,d1.first); CHECK(f1>=c1);
+    vfs_raw_changed(&space,&vol);
+    CHECK(vfs_directory_generation(&space,&vol,d1.first)>f1);
+    puts("PASS fx-dllcache2 directory generations: create/write/rename/unlink advance only their directory, root spelled 0 or its cluster, eviction and raw change only raise");
+}
 /* Last: a device error empties the open file's cursor (no later writes). */
 static void error_path(void) {
     int r=vfs_open(&t,"C:/FRAG.BIN",VFS_READ,VFS_DENY_NONE,0); CHECK(r>=0);
@@ -361,6 +458,8 @@ int main(int argc, char **argv) {
     cursor_rules();
     write_generations();
     digest_version_watches();
+    entry_versions();
+    directory_generations();
     error_path();
     vfs_table_destroy(&t); vfs_table_destroy(&w);
     CHECK(!vfs_detach(&space,2)); vfs_destroy(&space); cache_destroy(&cache); fake_close(&f);

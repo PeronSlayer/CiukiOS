@@ -3,6 +3,21 @@
 Date: 2026-10-28. Applies to f7-26, all its lead notes, D-F1–D-F7 and the
 owner's explicit software-only exception.
 
+**Update 2026-11-20 (fx-gap61 G5, [fx-mesanv](../validation/fx-mesanv.md)):**
+the client half of the complete port (Mesa 7.11.2 nouveau_vieux and libdrm
+2.4.33 libdrm_nouveau on the shared Mesa core) exists and is proven on the
+host against a Linux v3.3 nouveau DRM stand-in. The kernel nouveau DRM port
+is not started, so the software-only admission below stays in force.
+
+**Update 2026-11-20 05:00 (fx-mesanv stage 2):** by the owner's decision of
+2026-11-20 01:32 the unchanged Linux v3.3 nouveau DRM units of the 3D path
+(with TTM and the GEM core) now run on this owner, including the NV04
+software methods and the NV04/NV1x context switches this record found
+missing (they come with `nv04_graph.c`/`nv10_graph.c`); see
+[fx-mesanv](../validation/fx-mesanv.md). The descriptor names a DRM-only
+backend admitted only after a hardware probe; until a board passes it the
+software-only admission below still holds in practice.
+
 **Decision: software 3D only.** The descriptor is `R3D_SOFTWARE_ONLY`, with
 no backend provider. A complete source-backed PIO 3D/context lifecycle on
 the existing owner has not been established. This is an implementation
@@ -238,3 +253,12 @@ Paths use `L` and `M` above. Hashes identify inspected bytes, not silicon eviden
 | `X/matches.h` | `643870cd37fb987781bb65f9e7a1ab38b92468e94773fb94d99c3f70e47772b3` |
 | `X/engine.c` | `287313ae5052edb1a883b64ea48442b32a6ec1eac3c049aa3ac5b0d0cb3cd5db` |
 | Vendor installer `/Readme.txt` (read only, not reproduced) | `7b3769c07ff3ec371c51411b6bae2b2905aec105fd0c017775e7a07c9f9d683e` |
+
+
+## f7-bgqual scheduling audit (2026-10-29)
+
+The unified NVIDIA `nv2d` descriptor remains `R3D_SOFTWARE_ONLY`, with no
+backend or 3D qualification in its record hook. RIVA128 remains
+`R3D_NOT_IMPLEMENTED` with no backend. There is no synchronous 3D job or cached
+mode evidence to move/recheck. The existing software-3D refusal test remains
+regression evidence. See [the complete family audit](../validation/f7-bgqual.md).

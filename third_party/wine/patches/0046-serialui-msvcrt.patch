@@ -1,0 +1,15 @@
+CiukiOS Wine 10.0: serialui-msvcrt
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-19. LGPL-2.1-or-later.
+SERIALUI (the port configuration provider KERNEL32 loads for CommConfigDialog,
+GetDefaultCommConfig and SetDefaultCommConfig) links the single system
+msvcrt.dll, as 0004 does for the other upper DLLs.
+--- a/dlls/serialui/Makefile.in
++++ b/dlls/serialui/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = serialui.dll
+-IMPORTS   = user32 advapi32
++IMPORTS   = user32 advapi32 msvcrt
+ 
+ SOURCES = \
+ 	confdlg.c \

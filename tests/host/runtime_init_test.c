@@ -104,7 +104,7 @@ uint32_t g_cpu_signature = 0x000006B1u;
 uint32_t pmm_total_usable(void) { return 32768; }
 
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
-void task_sleep_ms(uint32_t ms) { CHECK(ms == 10010); g_ticks += ms; }
+void task_sleep_ms(uint32_t ms) { CHECK(ms == 10010 || ms == 1); g_ticks += ms; }
 static char order[16], provenance[256];
 static uint32_t expected_flags;
 static int fb_result, input_result, bios_result, adapter_result, ata_result;
@@ -134,6 +134,17 @@ struct ata_device *ata_device_get(unsigned c, unsigned u)
 {
     static struct ata_device d;
     return disk && !c && !u ? &d : 0;
+}
+static unsigned finished_checks;
+unsigned registry_check_leaks(const char *owner) {
+    CHECK(owner != 0);
+    if (!strcmp(owner,"panel-detect")) finished_checks|=1;
+    if (!strcmp(owner,"probes")) finished_checks|=2;
+    if (!strcmp(owner,"fbdev")) finished_checks|=4;
+    if (!strcmp(owner,"i8042")) finished_checks|=8;
+    if (!strcmp(owner,"ata0")) finished_checks|=16;
+    if (!strcmp(owner,"ata1")) finished_checks|=32;
+    return 0;
 }
 unsigned registry_count(void) { return quarantined ? 1 : 0; }
 const struct resource *registry_get(unsigned i)
@@ -194,7 +205,8 @@ void rec_emit(const char *probe, const char *event, const char *fmt, ...)
 #include <ciuki/storage.h>
 #include <ciuki/bootlog.h>
 #include <ciuki/work.h>
-static struct storage system_storage;
+static struct storage storage_fixture;
+static struct storage *system_storage = &storage_fixture;
 static bool initialized;
 static bool setup_requested;
 static unsigned writer_creates, writer_starts, write_enables, log_starts, pagefile_binds, optical_starts;
@@ -210,7 +222,7 @@ uint32_t cache_initial_bytes(uint32_t usable,uint32_t free_pages,uint32_t high) 
     CHECK(usable==28672 && free_pages==24576 && high==2048); return CACHE_DEFAULT_BYTES;
 }
 int cache_adaptive_enable(struct block_cache *cache,uint32_t usable) {
-    CHECK(cache==&system_storage.cache && usable==28672); cache->adaptive=true; return 0;
+    CHECK(cache==&system_storage->cache && usable==28672); cache->adaptive=true; return 0;
 }
 int storage_setup(struct storage *s, size_t bytes) { CHECK(bytes==CACHE_DEFAULT_BYTES); memset(s, 0, sizeof(*s)); s->ready = true; return 0; }
 bool storage_probe_readonly(const char *selector, unsigned length) { return selector && length; }
@@ -238,16 +250,79 @@ int storage_add_disk(struct storage *s, unsigned slot, struct blkdev *dev)
         .fat = { .readonly = true, .type = 32 } };
     return 0;
 }
+/* fx-hlfix (fs/mount.c): storage_init enumerates every fixed disk in one
+ * call. Per-disk scan failures are recorded in s->disk_errors and the call
+ * returns 0, also with no fixed disk; it fails only before any disk is
+ * scanned (arguments, scan allocation), which add_disks_error injects. */
+static int add_disks_error;
+static unsigned add_disks_calls;
+int storage_add_disks(struct storage *s, struct blkdev *const devices[STORAGE_DISKS])
+{
+    CHECK(s && s->ready && devices);
+    add_disks_calls++;
+    if (add_disks_error) return add_disks_error;
+    for (unsigned slot = 0; slot < STORAGE_DISKS; slot++)
+        if (devices[slot]) {
+            int e = storage_add_disk(s, slot, devices[slot]);
+            if (e) s->disk_errors[slot] = e;
+        }
+    return 0;
+}
 struct storage_volume *storage_volume(struct storage *s, unsigned drive)
 { return s->volumes[drive].present ? &s->volumes[drive] : 0; }
 int storage_enable_write(struct storage *s, unsigned drive)
 { write_enables++; s->volumes[drive].fat.readonly = false; return 0; }
 uint32_t rec_premature_records(void) { return 0; }
+/* img35: storage_init settles a large system volume's census before the boot
+ * services; this harness mounts no FAT, so the settle is a recorded no-op. */
+void storage_system_volume_settle(struct storage *s, struct storage_volume *v)
+{ (void)s; (void)v; }
+/* fx-scandiskskip: storage_init records the ScanDisk Skip/autoscan policy;
+ * this harness boots without options and mounts no FAT. */
+static bool boot_option(const char *option) { (void)option; return false; }
+void storage_scandisk_policy(struct storage *s, uint32_t boot_flags, bool autoscan_disabled)
+{ (void)s; (void)boot_flags; (void)autoscan_disabled; }
+static bool migration_done, layout_bound, settings_loaded, services_started, early_log_started, mount_checkpoint;
+static int early_log_error, bootstrap_error;
+static unsigned recovery_screens, early_log_turns;
+void console_wake(void) { recovery_screens++; }
+void native_migrate_boot(void) __attribute__((weak));
+void native_layout_boot(void) __attribute__((weak));
+int blackbox_checkpoint(void)
+{
+    CHECK(!migration_done && !layout_bound && !setup_requested &&
+          !((g_boot.flags&CBI_F_TEST_REQUEST) && g_boot.test_request_len));
+    mount_checkpoint=true; return 0;
+}
+void native_migrate_boot(void)
+{
+    CHECK(!services_started);
+    if (!setup_requested && !(g_boot.flags&CBI_F_TEST_REQUEST)) CHECK(mount_checkpoint);
+    migration_done=true;
+}
+void native_layout_boot(void) { CHECK(migration_done && !services_started); layout_bound=true; }
+void system_settings_load(struct vfs *v)
+{ CHECK(v && layout_bound && early_log_started && !services_started); settings_loaded=true; }
+/* fx-shutdownL: even a scheduled writer must see no pending named-file
+ * services until migration, layout selection and settings have completed. */
+void storage_boot_services_start(struct storage *s, bool disk_log, bool paging)
+{
+    CHECK(s && layout_bound);
+    if (!settings_loaded) { CHECK(!paging); early_log_started=true; }
+    else { CHECK(!disk_log); services_started=true; }
+}
+void bootlog_snapshot(struct bootlog_stats *out)
+{
+    CHECK(early_log_started && !settings_loaded);
+    *out=(struct bootlog_stats){.error=early_log_error,.active=early_log_turns++>=2};
+}
+int bootlog_sync(bool (*cancel)(void *),void (*pause)(void *),void *arg)
+{ CHECK(early_log_turns>=3 && early_log_started && !settings_loaded && cancel && pause && !cancel(arg)); return 0; }
 bool storage_setup_requested(void) { return setup_requested; }
 void storage_setup_media(struct storage *s, struct ata_device *d[STORAGE_DISKS])
 { CHECK(setup_requested && s->setup_mode && d[0] && !s->volumes[4].present); setup_media_calls++; }
 void storage_setup_records(struct ata_device *d[STORAGE_DISKS])
-{ CHECK(setup_requested && d[0] && !d[0]->write_commands && system_storage.volumes[4].present); setup_record_calls++; }
+{ CHECK(setup_requested && d[0] && !d[0]->write_commands && system_storage->volumes[4].present); setup_record_calls++; }
 #include "../../src/kernel/core/init.c"
 #include <ciuki/system_settings.h>   /* G30b: the pagefile policy reads system_performance (weak) */
 #include "../../build/host/runtime_storage_init.inc"
@@ -258,7 +333,7 @@ void file_clock_start(int64_t build_epoch, bool rtc_qualified)
     CHECK(build_epoch == 0 && rtc_qualified);
 }
 static bool files_ready;
-int files_bootstrap(struct vfs *vfs) { CHECK(vfs); files_ready=true; return 0; }
+int files_bootstrap(struct vfs *vfs) { CHECK(vfs); files_ready=true; return bootstrap_error; }
 void fbdev_accel_schedule(struct vfs *vfs)
 {
     CHECK(vfs==&storage_get()->vfs && state.initialized && files_ready);
@@ -277,6 +352,9 @@ static int verdict(const char *probe, bool ok, const char *reason)
 
 static void reset(uint32_t flags, bool firmware, bool lfb)
 {
+    host_storage=(struct storage){.ready=true};
+    migration_done=layout_bound=settings_loaded=services_started=early_log_started=mount_checkpoint=false;
+    early_log_error=bootstrap_error=0; recovery_screens=early_log_turns=0;
     if (firmware) flags |= CBI_F_INPUT_FORCED;
     probes_operator_mode = false;
     state = (struct drivers_state){ 0 };
@@ -291,6 +369,7 @@ static void reset(uint32_t flags, bool firmware, bool lfb)
     fb_result = input_result = bios_result = adapter_result = ata_result = 0;
     disk = quarantined = fail_expected = false;
     calls = optional_records = consoles = logs = 0;
+    finished_checks=0;
     files_ready = false;
     usb_blocked = false;
     order[0] = provenance[0] = 0;
@@ -300,6 +379,7 @@ static void verify(const char *expected, unsigned optional, const char *fb, cons
 {
     unsigned before = records;
     drivers_init();
+    CHECK(migration_done && layout_bound && settings_loaded && services_started);
     CHECK(records == before && !frame_count && !sequence); /* ordinary boot: klog only */
     CHECK(logs >= 5 && strstr(log_lines[0], "[init] flag "));
     bool input_log = false, ata_log = false;
@@ -477,19 +557,37 @@ int main(void)
     CHECK(CIUKI_BUILD_EPOCH == 0); /* the host build uses the header fallback */
     reset(0, false, true); disk = setup_requested = true;
     storage_init();
-    CHECK(system_storage.setup_mode && system_storage.volumes[4].fat.readonly);
+    CHECK(system_storage->setup_mode && system_storage->volumes[4].fat.readonly);
     CHECK(!writer_creates && !writer_starts && !write_enables && !log_starts && !pagefile_binds);
     CHECK(setup_media_calls == 1 && setup_record_calls == 1 && optical_starts == 1);
     storage_init();
     CHECK(setup_media_calls == 1 && setup_record_calls == 1 && optical_starts == 1);
     setup_requested = false;
+    CHECK(add_disks_calls == 1);
     puts("Setup storage_init: no writer/write enable/disk log/pagefile, optical poller retained, discovery before zero-write records, idempotent PASS");
+    /* fx-hlfix fallback: a fixed-disk enumeration that cannot start (scan
+     * allocation) is a scan failure of each fixed disk, as a per-disk error
+     * was before; the rest of storage_init (activation records, optical
+     * poller, boot services, writer) still runs. */
+    reset(0, false, true); disk = true; add_disks_error = -FS_ENOMEM;
+    unsigned creates = writer_creates, starts = writer_starts, opticals = optical_starts;
+    storage_init();
+    CHECK(add_disks_calls == 2 && system_storage->disk_errors[0] == -FS_ENOMEM && !system_storage->volumes[2].present);
+    CHECK(writer_creates == creates + 2 && writer_starts == starts + 2 && optical_starts == opticals + 1);
+    CHECK(drivers_activation_count() == 2);
+    const struct activation_entry *scan = drivers_activation_get(0), *identity = drivers_activation_get(1);
+    CHECK(scan && scan->kind == ACTIVATION_STORAGE && !scan->disk && scan->error == -FS_ENOMEM &&
+          scan->reason && !strcmp(scan->reason, "disk_scan"));
+    CHECK(identity && identity->kind == ACTIVATION_STORAGE_IDENTITY);
+    add_disks_error = 0;
+    puts("storage_init: failed fixed enumeration recorded per disk, identity/optical/writer steps kept PASS");
     input_decision_table();
     safe_sweep_tests();
     reset(0, false, true); disk = true; verify("FNA", 2, "ready", "ready", "ready", 0);
     reset(CBI_F_TEXT_MODE, false, false); verify("FNA", 2, "ready", "ready", "absent", 0);
     reset(0, false, true); fb_result = -EINVAL; input_result = -5; ata_result = -5; verify("FNA", 2, "failed", "failed", "failed", 3);
     CHECK(state.fb_error == -EINVAL && state.input_error == -5 && state.ata_error == -5);
+    CHECK(finished_checks==63);
     reset(0, false, true); quarantined = true; verify("FNA", 2, "ready", "ready", "failed", 1);
     reset(0, false, true); disk = quarantined = true; verify("FNA", 2, "ready", "ready", "failed", 1);
     reset(0, true, true); adapter_result = -5; verify("FBWHNA", 2, "ready", "ready", "absent", 0);
@@ -523,6 +621,11 @@ int main(void)
     activation_ledger[1].seq = 3;
     activation_ledger[1].tick = activation_ledger[0].tick - 1;
     CHECK(!drivers_activation_ordered());
+    /* A diagnostic/storage failure must reveal the console, not strand
+     * quiet boot on its last progress value. Initialization still returns. */
+    reset(0,false,true); early_log_error=-EIO; bootstrap_error=-EIO;
+    verify("FNA",2,"ready","ready","absent",0);
+    CHECK(recovery_screens==2 && files_ready && services_started);
     /* Even overflow is bounded: no overwrite beyond the 32-entry ledger. */
     activation_count = ACTIVATION_LEDGER_MAX - 1;
     logs = 0;

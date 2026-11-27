@@ -9,6 +9,32 @@ static inline void op64(void *p,uint64_t v) { fs_wr32(p,(uint32_t)v); fs_wr32((u
 static inline bool ozero(const void *p,size_t n) { const uint8_t *b=p; unsigned z=0; while(n--) z|=*b++; return !z; }
 static inline bool opadded(const uint8_t *p,size_t n) { size_t i=0; while(i<n && p[i]) i++; return i<n && ozero(p+i,n-i); }
 static inline bool osame(const char *a,const char *b) { return !memcmp(a,b,strlen(b)+1); }
+/* Store layout shared by owner_store.c and owner_relocate.c (fx-resizeowner). */
+#define OWNER_STORE_HEADER 224u
+#define OWNER_RECORD_BYTES 160u
+#define OWNER_STORE_MAX (OWNER_STORE_HEADER+288u+OWNER_RECORD_BYTES*(OWNER_PROFILES*2+OWNER_ROOTS)+OWNER_RECEIPTS*(32u+OWNER_REQUEST_MAX+32u*32u))
+/* owner_object_proof's hash from its raw inputs (owner.c). The resizer
+ * (owner_relocate.c) recomputes proofs from directory entries it reads
+ * without a mounted volume. */
+static inline void owner_proof_raw(uint32_t serial,uint64_t start,bool directory,uint32_t first,uint32_t parent,
+                                   uint32_t index,uint8_t proof[32])
+{
+    uint8_t data[32]={0}; memcpy(data,"OWN2",4); fs_wr32(data+4,serial);
+    fs_wr32(data+8,(uint32_t)start); fs_wr32(data+12,(uint32_t)(start>>32));
+    data[16]=directory?0x10:0;
+    if(directory) fs_wr32(data+20,first);
+    else { fs_wr32(data+20,parent); fs_wr32(data+24,index); }
+    sha256(data,sizeof(data),proof);
+}
+/* fx-layout R3-5/R3-6: the layout of the system volume, decided once by the
+ * kernel at mount (native_namespace.h). The OWNER store exists only on that
+ * volume. A harness without the namespace module is layout 0. */
+bool native_layout_active(void) __attribute__((weak));
+static inline unsigned owner_layout(void) { return native_layout_active && native_layout_active()?1u:0u; }
+/* A profile root this volume's layout admits: the legacy numeric root always
+ * (layout 0, and retained roots of imported accounts on a migrated volume),
+ * a native /CiukiOS/Users/<folder> root only on layout 1. */
+bool owner_profile_root(const char path[64]);
 #ifdef FS_HOST
 extern unsigned owner_host_alloc_fail;
 #endif
@@ -30,6 +56,9 @@ static inline uint8_t *receipt_results(struct owner_receipt *r) { return r->body
 int owner_reply(const struct owner_request *,const struct owner_receipt *,unsigned state,void *,size_t,size_t *);
 int owner_persist(struct owner_store *);
 int owner_load(struct owner_store *,bool fresh);
+/* Maintenance reader: syntax only, no namespace verification or admission.
+ * The caller validates the complete moved set before publishing a snapshot. */
+int owner_load_layout(struct owner_store *,bool fresh,unsigned layout);
 int owner_save_records(struct owner_store *,const struct owner_request *,struct owner_receipt *);
 int owner_pending_records(const struct owner_store *,const struct owner_request *,const struct owner_receipt *,struct owner_record *);
 int owner_checkpoint_call(struct owner_store *,const struct owner_request *,unsigned,const void *);

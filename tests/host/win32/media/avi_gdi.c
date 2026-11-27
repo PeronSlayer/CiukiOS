@@ -10,6 +10,26 @@
 #include <unistd.h>
 #include <w32/gdi32.h>
 #include <w32/services.h>
+#include <w32/printing.h>
+#include <time.h>
+/* fx-bc-pr gdi32 printing imports that the media kernel32 model lacks, as in
+ * tests/host/win32/gdi32/support.c: there is no session server here
+ * (ERROR_NOT_SUPPORTED) and no loaded module to release. */
+void W32API GetSystemTime(W32_PRINT_TIME *out) {
+  time_t now = time(NULL);
+  struct tm t;
+  if (!gmtime_r(&now, &t)) memset(&t, 0, sizeof(t));
+  *out = (W32_PRINT_TIME){t.tm_year + 1900, t.tm_mon + 1, t.tm_wday, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, 0};
+}
+uint32_t w32_server_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
+  (void)in; (void)n; (void)out; (void)cap;
+  if (used) *used = 0;
+  return 50;
+}
+int W32API FreeLibrary(void *module) {
+  (void)module;
+  return 1;
+}
 static long gdi_bytes;
 static void *allocate(void *opaque, uint32_t bytes) {
   (void)opaque;

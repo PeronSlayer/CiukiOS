@@ -3,6 +3,7 @@
  * Unicode", the enlarged preview, the Alt+0nnn keystroke and "Characters to
  * copy". */
 #include "charmap.h"
+#include "l10n.h"
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -34,11 +35,11 @@ static void status(struct charmap_app *a)
 {
     char text[128], key[16], s[5];
     charmap_utf8(a->selected, s);
-    if (charmap_covered(a, a->selected)) snprintf(text, sizeof(text), "U+%04X   %s%s%s   decimal %u   %s", (unsigned)a->selected, a->selected == ' ' ? "(space)" : a->selected < 0x100 ? "'" : "", a->selected < 0x100 && a->selected != ' ' ? s : "", a->selected < 0x100 && a->selected != ' ' ? "'" : "", (unsigned)a->selected, charmap_subsets[a->subset].name);
-    else snprintf(text, sizeof(text), "U+%04X   not in this font   %s", (unsigned)a->selected, charmap_subsets[a->subset].name);
+    if (charmap_covered(a, a->selected)) snprintf(text, sizeof(text), _("U+%04X   %s%s%s   decimal %u   %s"), (unsigned)a->selected, a->selected == ' ' ? _("(space)") : a->selected < 0x100 ? "'" : "", a->selected < 0x100 && a->selected != ' ' ? s : "", a->selected < 0x100 && a->selected != ' ' ? "'" : "", (unsigned)a->selected, _(charmap_subsets[a->subset].name));
+    else snprintf(text, sizeof(text), _("U+%04X   not in this font   %s"), (unsigned)a->selected, _(charmap_subsets[a->subset].name));
     du_set_text(du_get(a->ui, CM_STATUS), text);
     charmap_keystroke(a->selected, key, sizeof(key));
-    snprintf(text, sizeof(text), "Keystroke: %s", key[0] ? key : "none");
+    snprintf(text, sizeof(text), _("Keystroke: %s"), key[0] ? key : _("none"));
     du_set_text(du_get(a->ui, CM_KEYSTROKE), text);
 }
 static void refresh(struct charmap_app *a)
@@ -66,7 +67,7 @@ void charmap_paint(struct du_ui *u, void *user)
     du_well(c, preview_box, DU_WINDOW);
     if (charmap_covered(a, a->selected)) draw_char(a, c, preview_box, a->selected, 1, DU_INK);
 }
-static const struct du_menu_item help_template[] = { {"&About Character Map", CM_M_ABOUT, 0, 0, 0} };
+static const struct du_menu_item help_template[] = { {NC_("menu:charmap-help", "&About Character Map"), CM_M_ABOUT, 0, 0, 0} };
 
 static void add_font(struct charmap_app *a, const char *label, const char *file)
 {
@@ -81,7 +82,7 @@ static void enumerate(struct charmap_app *a)
 {
     const char *dir = a->fonts_path ? a->fonts_path : "/System/fonts";
     a->font_count = 0;
-    add_font(a, "Inter (CiukiOS UI)", "");
+    add_font(a, "Inter (CiukiOS UI)", "");  /* l10n-ignore */
     DIR *d = opendir(dir);
     if (!d) return;
     struct dirent *entry;
@@ -122,29 +123,30 @@ void charmap_attach(struct charmap_app *a, struct du_ui *u)
 {
     a->ui = u; u->event = charmap_event; u->user = a; u->paint = charmap_paint;
     memcpy(a->help_items, help_template, sizeof(help_template));
-    a->menus[0] = (struct du_menu){"&Help", a->help_items, 1};
+    a->help_items[0].label = C_("menu:charmap-help", a->help_items[0].label);
+    a->menus[0] = (struct du_menu){C_("menu:charmap-bar", "&Help"), a->help_items, 1};
     u->menus = a->menus; u->menu_count = 1;
     enumerate(a);
     for (unsigned i = 0; i < a->font_count; i++) a->font_items[i] = (struct du_item){.text = {a->fonts[i].label}};
-    for (unsigned i = 0; i < charmap_subset_count; i++) a->subset_items[i] = (struct du_item){.text = {charmap_subsets[i].name}};
-    du_add(u, DU_LABEL, CM_LABEL, (struct du_rect){8, 24, LEFT_W, 16}, "Font:");
+    for (unsigned i = 0; i < charmap_subset_count; i++) a->subset_items[i] = (struct du_item){.text = {_(charmap_subsets[i].name)}};
+    du_add(u, DU_LABEL, CM_LABEL, (struct du_rect){8, 24, LEFT_W, 16}, _("Font:"));
     struct du_widget *w = du_add(u, DU_LISTVIEW, CM_FONTS, (struct du_rect){8, 42, LEFT_W, 92}, "");
     w->items = a->font_items; w->count = a->font_count; w->view = DU_LIST; w->column_count = 1; w->columns[0] = (struct du_column){"", LEFT_W - 20, 0};
     w->inactive_selection = 1;
-    du_add(u, DU_LABEL, CM_LABEL + 2, (struct du_rect){8, 138, LEFT_W, 16}, "Unicode subset:");
+    du_add(u, DU_LABEL, CM_LABEL + 2, (struct du_rect){8, 138, LEFT_W, 16}, _("Unicode subset:"));
     w = du_add(u, DU_LISTVIEW, CM_SUBSETS, (struct du_rect){8, 156, LEFT_W, 92}, "");
     w->items = a->subset_items; w->count = charmap_subset_count; w->view = DU_LIST; w->column_count = 1; w->columns[0] = (struct du_column){"", LEFT_W - 20, 0};
     w->inactive_selection = 1;
-    du_add(u, DU_LABEL, CM_LABEL + 3, (struct du_rect){8, 254, 70, 18}, "Go to U+");
+    du_add(u, DU_LABEL, CM_LABEL + 3, (struct du_rect){8, 254, 70, 18}, _("Go to U+"));
     du_add(u, DU_EDIT, CM_GOTO, (struct du_rect){78, 252, 84, 22}, "");
     du_add(u, DU_TOOLBUTTON, CM_GRID, (struct du_rect){GRID_X, GRID_Y, CHARMAP_COLS * CELL, CHARMAP_ROWS * CELL}, "");
     w = du_add(u, DU_SCROLLBAR, CM_SCROLL, (struct du_rect){GRID_X + CHARMAP_COLS * CELL + 1, GRID_Y, 17, CHARMAP_ROWS * CELL}, "");
     w->vertical = 1;
     int y = GRID_Y + CHARMAP_ROWS * CELL + 8;
-    du_add(u, DU_LABEL, CM_LABEL + 1, (struct du_rect){GRID_X, y, 160, 18}, "Characters to copy:");
+    du_add(u, DU_LABEL, CM_LABEL + 1, (struct du_rect){GRID_X, y, 160, 18}, _("Characters to copy:"));
     du_add(u, DU_EDIT, CM_FIELD, (struct du_rect){GRID_X, y + 20, 232, 22}, "");
-    du_add(u, DU_BUTTON, CM_SELECT, (struct du_rect){GRID_X + 240, y + 20, 64, 22}, "&Select");
-    du_add(u, DU_BUTTON, CM_COPY, (struct du_rect){GRID_X + 240, y + 46, 64, 22}, "&Copy");
+    du_add(u, DU_BUTTON, CM_SELECT, (struct du_rect){GRID_X + 240, y + 20, 64, 22}, C_("dialog:charmap", "&Select"));
+    du_add(u, DU_BUTTON, CM_COPY, (struct du_rect){GRID_X + 240, y + 46, 64, 22}, C_("dialog:charmap", "&Copy"));
     du_add(u, DU_LABEL, CM_KEYSTROKE, (struct du_rect){GRID_X, y + 48, 232, 18}, "");
     du_add(u, DU_STATUS, CM_STATUS, (struct du_rect){0, CHARMAP_H - 20, CHARMAP_W, 20}, "");
     charmap_set_font(a, 0);
@@ -167,13 +169,13 @@ static void select_font(struct charmap_app *a, unsigned index)
     int failed = charmap_set_font(a, index);
     charmap_select(a, a->selected);
     refresh(a); list_sync(a);
-    if (failed) du_set_text(du_get(a->ui, CM_STATUS), "The font file could not be read; showing the built-in face.");
+    if (failed) du_set_text(du_get(a->ui, CM_STATUS), _("The font file could not be read; showing the built-in face."));
 }
 static void go_to(struct charmap_app *a, const char *text)
 {
     char *end; unsigned long cp = strtoul(text, &end, 16);
     if (end == text || *end || cp > 0x10ffff || charmap_goto(a, (uint32_t)cp)) {
-        du_set_text(du_get(a->ui, CM_STATUS), "Not in a listed Unicode subset (hexadecimal code, for example 00E9).");
+        du_set_text(du_get(a->ui, CM_STATUS), _("Not in a listed Unicode subset (hexadecimal code, for example 00E9)."));
         return;
     }
     refresh(a); list_sync(a);
@@ -196,9 +198,11 @@ void charmap_event(struct du_ui *u, const struct du_event *e, void *user)
             u->focus = -1;
         } else if (e->id == CM_SELECT) { append(a); u->focus = -1; }
         else if (e->id == CM_COPY) { du_clipboard_set(du_get(u, CM_FIELD)->text); u->focus = -1; }
-        else if (e->id == CM_M_ABOUT)
-            du_message(u, 1, "About Character Map", "CiukiOS Character Map - Classic computing, one woof at a time.\nAny installed font, Unicode subsets, Go to Unicode.\nCode: MIT.",
+        else if (e->id == CM_M_ABOUT) {
+            if (du_about(u, _("Character Map"), _("Any installed font, Unicode subsets, Go to Unicode.\nCode: MIT.")))
+            du_message(u, 1, _("About Character Map"), _("CiukiOS Character Map - Classic computing, one woof at a time.\nAny installed font, Unicode subsets, Go to Unicode.\nCode: MIT."),
                        DU_DLG_ICON_INFO, NULL, 0, 0, 0);
+        }
         break;
     case DU_EV_SELECT:
         if (e->id == CM_FONTS && e->index >= 0 && (unsigned)e->index < a->font_count && (unsigned)e->index != a->font_selected) select_font(a, (unsigned)e->index);

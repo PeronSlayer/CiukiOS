@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production transmitter + wait queue with a clocked 38400 8N1 16550.
  * Fake CPU/PIC/ports only. The mutex models UP IRQ exclusion, not SMP.
  * Deterministic cost model: 1 us/port access, 64 copied wire bytes/us.
@@ -30,7 +31,7 @@ uint64_t g_tsc_per_ms;
 static pthread_mutex_t cpu_lock = PTHREAD_MUTEX_INITIALIZER;
 static _Thread_local uint32_t flags = 0x200;
 static _Thread_local bool playback_producer, in_irq;
-static bool initializing;
+static bool initializing, flushing;
 static uint64_t model_ns, critical_start, critical_max;
 static const char *section, *max_section;
 static unsigned copy_start;
@@ -91,7 +92,7 @@ static void advance_us(unsigned us)
 static uint8_t inb(uint16_t p)
 {
     CHECK(!playback_producer || in_irq || panic_io());
-    CHECK(initializing || in_irq || panic_io());
+    CHECK(initializing || in_irq || panic_io() || flushing);
     CHECK(p>=model_base && p<model_base+8);
     io_count++;model_ns+=1000;
     if (!present) return 0xFF;
@@ -120,7 +121,7 @@ static uint8_t inb(uint16_t p)
 static void outb(uint16_t p,uint8_t value)
 {
     CHECK(!playback_producer || in_irq || panic_io());
-    CHECK(initializing || in_irq || panic_io());
+    CHECK(initializing || in_irq || panic_io() || flushing);
     CHECK(p>=model_base && p<model_base+8);
     io_count++;model_ns+=1000;
     unsigned off=p-model_base;
@@ -173,8 +174,10 @@ void schedule(void)
 static kwork_fn serial_deferred;
 static void *serial_deferred_arg;
 static bool device_work_context;
+#ifndef SERIAL_REAL_WORK
 bool kwork_current(void) { return device_work_context; }
 bool kwork_queue(kwork_fn fn,void *arg) { serial_deferred=fn;serial_deferred_arg=arg;return true; }
+#endif
 #include "scheduler_stubs.h"
 #include "../../src/kernel/core/sync.c"
 #include "../../src/kernel/core/serial.c"
@@ -391,6 +394,48 @@ static void panic_tests(bool with_fifo)
     CHECK(!serial_present() && lsr_reads==UART_POLL_LIMIT); /* TEMT, no THRE confusion */
     printf("serial panic %s: partial FIFO takeover, no duplicate bytes/reset, final TEMT, finite stuck-TX/TEMT bounds PASS\n",with_fifo ? "16550":"16450");
 }
+/* fx-acc2-safe: TEMT can be set while the software queue still holds the
+ * entire reset-stage record. No IRQ/tick may be needed before reset. */
+static void reboot_flush_tests(bool with_fifo)
+{
+    static const char record[] = "[power] stage=reset fallback=8042-triple-fault\n";
+    static const char wire[] = "[power] stage=reset fallback=8042-triple-fault\r\n";
+    for (unsigned partial = 0; partial < 2; partial++) {
+        reset_uart(with_fifo); timed = poll_clock = true;
+        uint64_t ticket = serial_write_ticket(record, sizeof(record)-1);
+        if (partial) tick();
+        CHECK(ticket && uart_used);
+        flushing = true;
+        if (!partial) CHECK(inb(model_base+5) & UART_LSR_TEMT);
+        uint32_t f = irq_save();
+        serial_flush();
+        CHECK(!(flags & 0x200)); /* caller retains its reset exclusion */
+        irq_restore(f); flushing = false;
+        CHECK(!uart_panic_mode && serial_present() && uart_sent == ticket);
+        CHECK(!uart_used && !uart_record_count && !shifting && !holding_used);
+        CHECK(!(regs[1]&2) && !uart_armed && !overflows && !rx_reads);
+        CHECK(emitted_count == sizeof(wire)-1 && !memcmp(emitted, wire, sizeof(wire)-1));
+        /* A returned reset provider can resume the normal IRQ logger. */
+        serial_write("returned\n",9); drain_uart();
+        CHECK(!strcmp(emitted+sizeof(wire)-1,"returned\r\n"));
+    }
+    for (unsigned fault = 0; fault < 3; fault++) {
+        reset_uart(with_fifo);
+        serial_write(record,sizeof(record)-1);
+        if (fault == 0) ready = false;
+        else if (fault == 1) lsr_float = true;
+        else uart_ok = false;
+        unsigned before = io_count;
+        flushing = true; serial_flush(); flushing = false;
+        CHECK(!uart_ok && !uart_panic_mode);
+        CHECK(fault == 2 ? io_count == before : lsr_reads <= UART_POLL_LIMIT * UART_DEAD_LIMIT);
+        before = io_count;
+        flushing = true; serial_flush(); flushing = false;
+        CHECK(io_count == before); /* absent/failed sink never stalls reset */
+    }
+    printf("serial reset flush %s: queued/partial CRLF on wire, TEMT, no panic/RX/FIFO reset, bounded dead/absent sink PASS\n",
+           with_fifo ? "16550" : "16450");
+}
 static void evidence_test(void)
 {
     reset_uart(true);char fill[SERIAL_RECORD_MAX];memset(fill,'F',sizeof(fill));
@@ -456,6 +501,7 @@ int main(void)
     line_rate_case(true,0);line_rate_case(false,0);line_rate_case(true,1);line_rate_case(false,2);line_rate_case(true,3);
     for (unsigned kind=0;kind<2;kind++) {
         ordering_tests(kind);admission_tests(kind);concurrent_tests(kind);panic_tests(kind);ticket_tests(kind);
+        reboot_flush_tests(kind);
     }
     evidence_test();latency_test();
     for (unsigned i=0;i<4;i++) {

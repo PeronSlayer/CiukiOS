@@ -33,6 +33,8 @@ static void file(const char *name,const char *text)
 {char p[2048];snprintf(p,sizeof(p),"%s/%s",root,name);assert(!fs.write(fs.opaque,p,text,strlen(text)));}
 static int present(const char *name)
 {char p[2048];int dir;uint64_t n;snprintf(p,sizeof(p),"%s/%s",root,name);return !fs.stat(fs.opaque,p,&dir,&n);}
+static unsigned shutdown_events;   /* fx-idlework */
+static void shutdown_event(void) { shutdown_events++; }
 static uint32_t rpc(uint32_t pid,unsigned op,unsigned index,uint32_t key,uint32_t type,uint32_t flags,
                     const char *path,const char *name,const void *data,unsigned n,struct w32r_reply *reply,void *out,size_t cap)
 {
@@ -180,6 +182,31 @@ static void runonce(void)
     assert(run->values && !machine->values && !user->values);finish_restart();
     puts("PASS RunServicesOnce HKLM/HKCU insertion order deletion before handoff commit failure replay no Run");
 }
+/* fx-inst-shellreboot: RunOnceEx (Microsoft KB 232509) runs between the HKLM and HKCU RunOnce
+ * entries (KB 179365 order of the Windows 98 startup keys), sections in alphabetical order. */
+static void runonceex(void)
+{
+    struct wr_key *machine=key(0,"RunOnce"),*user=key(1,"RunOnce"),*second=key(0,"RunOnceEx\\0002"),*first=key(0,"RunOnceEx\\0001"),
+        *depend=key(0,"RunOnceEx\\Depend"),*named=key(0,"RunOnceEx\\Alpha");
+    value(user,"u","user.exe");value(machine,"m","machine.exe");
+    value(second,"Line1","||later.exe -quiet /x");value(second,"Line2","||last.exe");
+    value(first,"Dll","shdocvw.dll|DllRegisterServer");value(first,"Empty","||");value(first,"A","||early.exe /s");
+    value(depend,"0001","my.dll");value(named,"N","||named.exe");
+    char cmd[2048];uint32_t type,handed;
+    assert(ws_restart_pending(shell)&&!ws_restart_begin(shell,2));drive();
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==1&&!strcmp(cmd,"machine.exe"));
+    /* "0001" < "0002" < "Alpha" alphabetically; the DLL entry form and an empty "||" are consumed, not run */
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"early.exe /s"));
+    assert(!first->values);
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"later.exe -quiet /x"));
+    recreate();assert(ws_restart_phase(shell)==2);
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"last.exe"));
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==3&&!strcmp(cmd,"named.exe"));
+    assert(!ws_restart_next(shell,cmd,sizeof(cmd),&type,&handed)&&type==2&&!strcmp(cmd,"user.exe"));
+    assert(!second->values&&!named->values&&depend->values&&!machine->values&&!user->values);   /* Depend is not a command section */
+    finish_restart();
+    puts("PASS RunOnceEx sections alphabetical between HKLM and HKCU RunOnce ||command DLL form skipped Depend ignored deleted before handoff replay");
+}
 static uint32_t desktop_call(void *o,unsigned op,unsigned action,uint32_t flags,struct w32r_reply *r,void *data,size_t cap)
 {(void)o;assert(op!=W32R_SHUTDOWN || action!=W32R_SHUTDOWN_POLL);return rpc(99,op,action,0,0,flags,"","",NULL,0,r,data,cap);}
 static unsigned live=1,killed,launched,last_notice;
@@ -262,10 +289,13 @@ static void session(void)
         assert(!desktop_call(NULL,W32R_ENDSESSION,W32R_SESSION_BEGIN,9|W32R_SESSION_HOLD,&r,NULL,0));
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_POLL,0,100,0,"","",NULL,0,&r,NULL,0)&&r.type==0x11);
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_REPLY,hwnd,100,0,"","",NULL,0,&r,NULL,0));
-        STATUS(); assert(st.key==0 && !st.count);   /* no hold: WM_ENDSESSION(FALSE) follows */
+        /* fx-endsession: the refusal is known at once and names the window
+         * (before: key 0 and no window until WM_ENDSESSION(FALSE) had been
+         * answered, so a window that stopped taking messages hid it for ever). */
+        STATUS(); assert(st.key==W32R_SESSION_REFUSING && st.count==10 && st.type==hwnd);   /* no hold: WM_ENDSESSION(FALSE) follows */
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_POLL,0,100,0,"","",NULL,0,&r,NULL,0)&&r.type==0x16&&r.count==0);
         assert(!rpc(10,W32R_ENDSESSION,W32R_SESSION_REPLY,hwnd,100,1,"","",NULL,0,&r,NULL,0));
-        STATUS(); assert(st.key==2);
+        STATUS(); assert(st.key==2 && st.count==10 && st.type==hwnd);
         assert(!desktop_call(NULL,W32R_ENDSESSION,W32R_SESSION_RESET,0,&r,NULL,0));
         assert(desktop_call(NULL,W32R_ENDSESSION,W32R_SESSION_BEGIN,0x200,&r,NULL,0)==87);
         #undef STATUS
@@ -344,9 +374,15 @@ static void session(void)
     assert(d.stage==5 && launched==1);live=1;tick(&d,&ops,server.now+300001);assert(!live);
     for(unsigned i=0;i<20&&d.stage;i++)tick(&d,&ops,server.now+20);
     assert(!d.stage);
+    /* fx-idlework: an accepted request tells the desktop (its watch channel);
+     * a refused one and an abort do not. */
+    shutdown_events=0;server.shutdown_notify=shutdown_event;
     assert(!rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_REQUEST,0,10,2,"message","",NULL,0,&r,NULL,0));
+    assert(shutdown_events==1);
+    assert(rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_REQUEST,0,10,2,"message","",NULL,0,&r,NULL,0)==1115 && shutdown_events==1);
     assert(!rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_ABORT,0,0,0,"","",NULL,0,&r,NULL,0));
     assert(rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_ABORT,0,0,0,"","",NULL,0,&r,NULL,0)==1116);
+    assert(shutdown_events==1);server.shutdown_notify=NULL;
     assert(rpc(10,W32R_SHUTDOWN,W32R_SHUTDOWN_BEGIN,0,0,0,"","",NULL,0,&r,NULL,0)==5);
     assert(!wr_client_join(&server,12));assert(!wr_flush(&server));
     ws_destroy(shell);wr_destroy(&server);assert(wr_init(&server,&io,server.now));
@@ -360,12 +396,58 @@ static void session(void)
 }
 
 #include "restart_fixture.inc"
+/* fx-instacc (acc-installer-restart 1eeb69bb, image 6c026c17): the restart of a real
+ * session. shellaudit.exe leaves a WININIT.INI [rename], HKLM RunOnce and RunOnceEx; on
+ * H1 the unsecured store processes them (wininit/runonceex above; test_shellreboot.py
+ * drives ws_restart_* directly). In a logon session w32srv is session_only
+ * (apps/w32srv/security_io.c) and keeps no v1 pass (sec-k06, abf4195a4: ws_restart_pending
+ * 0, ws_restart_begin 120): contract A1-8 forbids a session's w32srv to write or replay
+ * machine work. Round 2 (lead decision 1 (a)): the REGISTRY service's owned journals
+ * process that restart (apps/registry/restart_work.c; the desktop asks them directly,
+ * win32_restart.c DESK_RESTART_JOURNAL); end to end in
+ * tests/host/security/restart_work_test.c "session" (test_shell.py
+ * test_restart_of_a_secured_session_is_processed). This pins that the session w32srv
+ * itself still refuses, and the unsecured store's pass for comparison. */
+static unsigned restart_launches;
+static int restart_launch(void *o,const char *cmd){(void)o;printf("TRACE launch %s\n",cmd);return (int)(80+restart_launches++);}
+static int nobody(void *o,uint32_t pid){(void)o;(void)pid;return 0;}
+/* The desktop's native idle worker asks W32R_SHUTDOWN_POLL itself (win32_native.c), flags 1 = boot check. */
+static uint32_t idle_poll(struct w32r_reply *r)
+{char message[512];return rpc(99,W32R_SHUTDOWN,W32R_SHUTDOWN_POLL,0,0,1,"","",NULL,0,r,message,sizeof(message));}
+static void secured(void)
+{
+    file("WININIT.INI","[rename]\r\nNUL=OLD.TMP\r\nFINAL.DAT=NEW.TMP\r\n");file("OLD.TMP","old");file("NEW.TMP","new");
+    value(key(0,"RunOnce"),"Cleanup","ONCE.EXE");value(key(0,"RunOnceEx\\0001"),"Line1","||EX.EXE /S");
+    server.compat_writer_pid=99;
+    const struct desk_restart_ops ops={NULL,desktop_call,nobody,terminate,restart_launch,notice,record};
+    struct w32r_reply r;
+    /* A logon session's w32srv: the boot check finds nothing to do and no pass begins. */
+    server.session_only=1;
+    assert(!ws_restart_pending(shell));
+    assert(!idle_poll(&r)&&!r.disposition);
+    struct desk_restart boot={0};desk_restart_idle_result(&boot,&ops,&r,server.now);
+    assert(boot.boot_checked&&!boot.stage);
+    for(unsigned i=0;i<50;i++)tick(&boot,&ops,server.now+20);
+    assert(ws_restart_phase(shell)==W32R_RESTART_IDLE&&!restart_launches);
+    assert(desktop_call(NULL,W32R_SHUTDOWN,W32R_SHUTDOWN_BEGIN,2,&r,NULL,0)==120);   /* ERROR_CALL_NOT_IMPLEMENTED */
+    assert(present("WININIT.INI")&&present("OLD.TMP")&&present("NEW.TMP")&&!present("FINAL.DAT"));
+    puts("PASS secured session w32srv: no v1 pass (disposition 0, BEGIN 120, inputs untouched); the journals process it (restart_work_test.c)");
+    /* The same inputs on the unsecured store H1 runs: the boot check begins the pass. */
+    server.session_only=0;
+    assert(!idle_poll(&r)&&r.disposition==1);
+    struct desk_restart h1={0};desk_restart_idle_result(&h1,&ops,&r,server.now);
+    assert(h1.boot_checked&&h1.stage==1&&h1.flags==2);
+    for(unsigned i=0;i<2000&&h1.stage;i++)tick(&h1,&ops,server.now+20);
+    assert(!h1.stage&&!h1.error&&restart_launches==2&&ws_restart_phase(shell)==W32R_RESTART_IDLE);
+    assert(!present("WININIT.INI")&&present("WININIT.BAK")&&!present("OLD.TMP")&&!present("NEW.TMP")&&present("FINAL.DAT"));
+    puts("PASS unsecured store: boot check disposition 1, restart begin flags=2, WININIT [rename] applied, RunOnce and RunOnceEx handed");
+}
 int main(int argc,char **argv)
 {
     setbuf(stdout,NULL);assert(argc==3);snprintf(root,sizeof(root),"%s",argv[2]);assert(strlen(root)+10<sizeof(programs));strcpy(programs,root);strcat(programs,"/Programs");assert(!mkdir(programs,0700));
     wr_posix_io(&io,root);real_sync=io.sync;io.sync=sync_fault;io.log=log_line;assert(wr_init(&server,&io,0));
     ws_posix_fs(&fs);real_write=fs.write;fs.write=write_fault;real_rename=fs.rename;fs.rename=rename_fault;fs.log=log_line;
     struct ws_config config={programs,root};shell=ws_create(&fs,&config,&server);assert(shell);server.shell=shell;server.shell_call=ws_call;server.shell_exit=ws_exit;
-    if(!strcmp(argv[1],"fixture"))restart_fixture_test();else if(!strcmp(argv[1],"dde"))dde();else if(!strcmp(argv[1],"wininit"))wininit();else if(!strcmp(argv[1],"runonce"))runonce();else if(!strcmp(argv[1],"groups"))groups();else session();
+    if(!strcmp(argv[1],"fixture"))restart_fixture_test();else if(!strcmp(argv[1],"dde"))dde();else if(!strcmp(argv[1],"wininit"))wininit();else if(!strcmp(argv[1],"runonce"))runonce();else if(!strcmp(argv[1],"runonceex"))runonceex();else if(!strcmp(argv[1],"groups"))groups();else if(!strcmp(argv[1],"secured"))secured();else session();
     ws_destroy(shell);wr_destroy(&server);assert(logs);return 0;
 }

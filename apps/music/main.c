@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/music [--channel-fd=N] [--test=music] [file, playlist or folder]. */
 #include "view.h"
+#include "l10n.h"
 #include <ciuki/audio.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -9,6 +10,7 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <strings.h>
 struct music_main {
     struct du_window window; struct du_ui ui; struct music_app app;
     struct music_runtime *runtime; struct music_output output; struct music_ui_backend backend;
@@ -141,10 +143,47 @@ static int run(struct music_main *m)
     }
     return r;
 }
+/* A child needs a fresh desktop channel bound to its PID. Ask the desktop,
+ * then retain our channel until its asynchronous launch result arrives. */
+struct midi_handoff {struct du_window window;struct du_ui ui;int result;};
+static void midi_handoff_message(struct du_window *w,const struct desk_packet *p,void *ctx)
+{
+    struct midi_handoff *m=ctx;
+    if(p->opcode==DESK_TASK_RESULT && p->request==DESK_LAUNCH && p->serial==1) {
+        m->result=p->result>0 ? 0 : 1;du_window_close(w);
+    }
+}
+static int midi_handoff(int channel,const char *path)
+{
+    char absolute[DESK_ARG_MAX+1];
+    if(path[0]!='/') {
+        char directory[DESK_ARG_MAX+1];if(!getcwd(directory,sizeof(directory)))return 1;
+        if(snprintf(absolute,sizeof(absolute),"%s/%s",directory,path)>=(int)sizeof(absolute))return 1;
+        path=absolute;
+    }
+    size_t n=strlen(path);if(!n || n>DESK_ARG_MAX)return 1;
+    struct midi_handoff *m=calloc(1,sizeof(*m));if(!m)return 1;
+    m->result=1;
+    if(du_window_open(&m->window,&m->ui,channel,320,100,_("Opening MIDI sequence"))){free(m);return 1;}
+    m->window.message=midi_handoff_message;m->window.user=m;
+    static const char name[]="mplayer";struct ciuki_message msg;
+    desk_message(&msg,DESK_LAUNCH,(unsigned)(16+sizeof(name)-1+n));
+    desk_put32(msg.data+4,1);desk_put32(msg.data+8,sizeof(name)-1);
+    memcpy(msg.data+12,name,sizeof(name)-1);desk_put32(msg.data+12+sizeof(name)-1,(uint32_t)n);
+    memcpy(msg.data+16+sizeof(name)-1,path,n);
+    if(!du_window_queue(&m->window,&msg))(void)du_run(&m->window,NULL,NULL);
+    int result=m->result;du_window_destroy(&m->window);free(m);return result;
+}
 int main(int argc, char **argv)
 {
     int channel,test; const char *path;
     if (acc_args(argc,argv,"music",&channel,&test,&path)) return 2;
+    if(path) {
+        const char *ext=strrchr(path,'.');
+        if(ext && (!strcasecmp(ext,".mid") || !strcasecmp(ext,".rmi"))) {
+            return midi_handoff(channel,path);
+        }
+    }
     struct music_main *m=calloc(1,sizeof(*m)); if (!m) return 1;
     m->audio=m->mixer=-1;
     m->output=(struct music_output){audio_open,audio_write,audio_status,audio_close,now,m,audio_refill,audio_producer};
@@ -152,7 +191,7 @@ int main(int argc, char **argv)
     m->runtime=music_runtime_start(&m->output);
     if (!m->runtime) { free(m); return 1; }
     int w,h; acc_window_size(560,420,&w,&h);
-    if (du_window_open_resizable(&m->window,&m->ui,channel,w,h,"Music Player",420,300)) {
+    if (du_window_open_resizable(&m->window,&m->ui,channel,w,h,_("Music Player"),420,300)) {
         fprintf(stderr,"music: desktop connection failed: %s\n",strerror(errno)); music_runtime_destroy(m->runtime); free(m); return 1;
     }
     du_help_topic(&m->ui, "music");   /* G15: F1 opens this program's Help topic */

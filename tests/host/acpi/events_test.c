@@ -3,10 +3,14 @@
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
+/* fx-bootmap: platform.c's NORMAL run for the inventory records. */
+void *fw_inventory_storage(size_t bytes);
+void *fw_inventory_storage(size_t bytes) { return calloc(1, bytes); }
 #include <string.h>
 #include "runtime.h"
 #include <ciuki/registry.h>
 #include <ciuki/apm_ports.h>
+#include <ciuki/backlight.h>
 static uint8_t rom[0x100000], io[65536];
 static struct resource leases[16];
 static unsigned lease_count, enables, disables, writes, maps, allocation_count, callbacks;
@@ -15,7 +19,9 @@ static uint64_t now;
 static const char *scenario;
 static ACPI_OSD_HANDLER irq_fn;
 static void *irq_context;
-static bool finish_safe, finish_called, driving_off, off_driven;
+static bool finish_safe, finish_called, driving_off, off_driven, driving_sleep, sleep_driven;
+static unsigned vectors,vector_finishes,checkpoints;
+static unsigned sleep_state=1;
 static bool repeat_more = true;
 static unsigned ec_step;
 static uint8_t ec_address, ec_value = 1, ec_command, ec_reply;
@@ -44,6 +50,11 @@ static uint64_t clock100ns(void) { return now; }
 static void pause_ms(uint32_t ms)
 {
     now += ms ? (uint64_t)ms*10000 : 1;
+    if (driving_sleep && !sleep_driven) {
+        sleep_driven=true;
+        assert(acpi_power_off_owned()==-16 && acpi_power_standby_owned()==-16);
+        fw_power_poll();
+    }
     if (driving_off && !off_driven) { off_driven=true; fw_power_poll(); }
 }
 static int stall(uint32_t us) { now += (uint64_t)us*10; return 0; }
@@ -64,7 +75,9 @@ static ACPI_STATUS write_access(unsigned space, uint64_t a, unsigned width, UINT
     if (!fw_region_check(space,a,width,pci)) return AE_ACCESS;
     if (a!=0x62 && a!=0x66) writes++; /* EC data transactions are not ownership writes (fx-3: EC-backed _TMP) */
     if (a==0xb2) {
-        if (value==0xf1) { enables++; if (strcmp(scenario,"enable-timeout")) io[0x604]|=1; }
+        if (value==0xf1) { enables++; if (strcmp(scenario,"enable-timeout") &&
+            (strcmp(scenario,"s4-enable-timeout") || !sleep_driven)) io[0x604]|=1; }
+        else if(value==0xf2) { assert(driving_sleep && sleep_state==4 && vectors>vector_finishes); if(strcmp(scenario,"s4-timeout"))io[0x601]|=0x80; }
         else { assert(value==0xf0); disables++; if (!strcmp(scenario,"rollback")) return AE_ERROR; io[0x604]&=~1u; }
     } else if (a==0x66) {
         ec_command=value; ec_step=0;
@@ -88,11 +101,13 @@ static ACPI_STATUS write_access(unsigned space, uint64_t a, unsigned width, UINT
         else { assert(ec_command==0x81); ec_value=value; }
     } else {
         if (a==0x604 && (value&0x2000)) {
-            uint32_t pts=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"PTSV",&pts) && pts==5);
+            uint32_t pts=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"PTSV",&pts) && pts==(driving_sleep ? sleep_state : 5u));
             assert(!io[0x622] && !io[0x623] && !(io[0x601]&0x80));
+            if (driving_sleep && strcmp(scenario,"s1-timeout") && strcmp(scenario,"s3-timeout")) io[0x601]|=0x80;
         }
         for (unsigned i=0;i<width/8;i++) {
             if ((a+i>=0x600 && a+i<0x602) || (a+i>=0x620 && a+i<0x622)) io[a+i]&=~(value>>(i*8));
+            else if(a+i==0x604) io[a+i]=((value>>(i*8))&~1u)|(io[a+i]&1); /* SCI_EN is read-only */
             else io[a+i]=value>>(i*8);
         }
     }
@@ -139,8 +154,19 @@ static void publish(const struct ciuki_power_status *p)
 { assert(p->version==CIUKI_POWER_VERSION && p->size==sizeof(*p) && p->battery_count<=CIUKI_POWER_BATTERIES); publishes++; }
 static unsigned sleep_requests;
 static void sleep_notice(void) { sleep_requests++; }
+static int wake_prepare(uint32_t phys) {
+    assert(phys==0x17000 && vectors==vector_finishes);
+    if(!strcmp(scenario,"s3-vector-failure"))return -12;
+    vectors++;return 0;
+}
+static void wake_finish(void) { assert(vectors==vector_finishes+1);vector_finishes++; }
+static int sleep_enter(int (*enter)(void *),void *arg) {
+    assert(vectors==vector_finishes+1);checkpoints++;int e=enter(arg);
+    if(!strcmp(scenario,"s4-legacy") || !strcmp(scenario,"s4-enable-timeout"))io[0x604]&=~1u;
+    return e;
+}
 static const struct fw_ops ops={allocate,release,charge,map,unmap,clock100ns,pause_ms,stall,thread,lock,unlock,access,
-    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice};
+    write_access,claim,sci,unsci,finish,reserve,activate,retire,publish,NULL,sleep_notice,wake_prepare,wake_finish,sleep_enter};
 static void fire(void)
 { assert(irq_fn); fw_interrupt=true; (void)irq_fn(irq_context); fw_interrupt=false; }
 static void repeat(void *arg)
@@ -190,6 +216,58 @@ static void legacy_quirk(void)
            pm.gpe0==0x620 && pm.gpe0_len==4 && pm.smi_cmd==0xb2 && !pm.pm1b_cnt && !pm.gpe1);
     printf("PASS power %s: firmware-owned EC, legacy quirk binding on 62h/66h, RD/WR 30h, no QR_EC, late reply recovered, APM hold, FADT blocks\n",scenario);
 }
+/* fx-powerdisp: the backlight service seam (core/backlight.c in the kernel). */
+static struct backlight_method video_method;
+static unsigned video_registers, video_unregisters, video_reports, video_set_reports;
+static uint32_t video_value = CIUKI_POWER_UNKNOWN;
+int backlight_register(const struct backlight_method *m)
+{ assert(m && fw_owned && !video_registers); video_method=*m; video_registers++; return 0; }
+void backlight_unregister(uint32_t method) { assert(method==CIUKI_BACKLIGHT_ACPI); video_unregisters++; }
+void backlight_report(uint32_t method, uint32_t value, bool requested, int error)
+{
+    assert(method==CIUKI_BACKLIGHT_ACPI && !error);
+    video_value=value; video_reports++; if (requested) video_set_reports++;
+}
+static uint32_t aml_value(const char *path)
+{ uint32_t v=0; assert(!fw_integer(ACPI_ROOT_OBJECT,(char *)path,&v)); return v; }
+/* ACPI Appendix B and Linux v6.12 acpi_video.c on an ACPI-owned machine:
+ * _DOS(0) at start, _BCL parsed, _BQC read and its index quirk detected,
+ * the current level restored with _BCM, SET through the worker, hotkey
+ * notifications 0x86/0x87 stepped with acpi_video_get_next_level. */
+static void video_checks(void)
+{
+    if (!strcmp(scenario,"video-none")) {
+        assert(!video_registers && !video_reports && aml_value("\\DOSV")==7);
+        puts("PASS power video-none: _BCL without _BCM is no backlight method; _DOS untouched"); return;
+    }
+    bool index=!strcmp(scenario,"video-index");
+    assert(video_registers==1 && video_method.method==CIUKI_BACKLIGHT_ACPI);
+    assert(video_method.flags==(CIUKI_BACKLIGHT_CAN_SET|CIUKI_BACKLIGHT_HOTKEYS) && video_method.request);
+    assert(video_method.levels.count==(index ? 10u : 6u) && video_method.levels.ac==100 && video_method.levels.battery==50);
+    assert(!video_method.levels.reversed && !video_method.levels.no_ac_battery && video_method.levels.max==100);
+    assert(aml_value("\\DOSV")==0);                      /* _DOS(0) */
+    assert(aml_value("\\BRTV")==30 && video_value==30);   /* _BQC level kept after the quirk test */
+    if (index) assert(aml_value("\\BIDX")==2);
+    /* SET: the request only queues; the worker evaluates _BCM. */
+    unsigned reports=video_reports;
+    assert(!video_method.request(video_method.ctx,4));
+    assert(aml_value("\\BRTV")==30 && video_reports==reports);
+    fw_power_poll();
+    uint32_t want=index ? 50u : 70u;
+    assert(aml_value("\\BRTV")==want && video_value==want && video_set_reports==1);
+    assert(video_method.request(video_method.ctx,video_method.levels.count)==-34);
+    /* Fn keys: Notify(LCD0, 0x86) then 0x87, served by the worker. */
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKUP",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    want=index ? 60u : 100u;
+    assert(aml_value("\\BRTV")==want && video_value==want && video_set_reports==1);
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKUP",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    if (!index) assert(aml_value("\\BRTV")==100); /* at the top: stays */
+    assert(!fw_eval(ACPI_ROOT_OBJECT,"\\_SB.VID_.LCD0.HKDN",NULL,NULL)); fw_power_poll(); fw_power_poll();
+    want=index ? 60u : 70u;
+    assert(aml_value("\\BRTV")==want && video_value==want);
+    printf("PASS power %s: _DOS(0), _BCL %u levels, _BQC%s, SET via worker, hotkeys 0x86/0x87\n",
+           scenario,video_method.levels.count,index ? " index quirk" : "");
+}
 int main(int argc, char **argv)
 {
     assert(argc==3); scenario=argv[2];
@@ -227,6 +305,39 @@ int main(int argc, char **argv)
         if (!strcmp(scenario,"t23-legacy") || !strcmp(scenario,"no-crt") || !strcmp(scenario,"rollback")) legacy_quirk();
     } else {
         assert(!s && fw_owned && irq_fn && acpi_power_can_off());
+        if (!strncmp(scenario,"s4",2) && !strcmp(scenario,"s4-no-bios")) assert(!acpi_power_can_hibernate());
+        else if (!strncmp(scenario,"s1",2) || !strncmp(scenario,"s3",2) || !strncmp(scenario,"s4",2)) {
+            sleep_state=(unsigned)(scenario[1]-'0');
+            assert(sleep_state==4 ? acpi_power_can_hibernate() : acpi_power_can_standby());
+            driving_sleep=true;
+            int result=sleep_state==4 ? acpi_power_hibernate_owned() : acpi_power_standby_owned();
+            driving_sleep=false;
+            if (!strcmp(scenario,"s1") || !strcmp(scenario,"s3") || !strcmp(scenario,"s4") || !strcmp(scenario,"s4-legacy")) {
+                assert(!result && (sleep_state==4 ? acpi_power_can_hibernate() : acpi_power_can_standby()));
+                assert(io[0x604]&1);
+                assert(enables==(!strcmp(scenario,"s4-legacy") ? 2u : 1u));
+                uint32_t value;assert(!fw_integer(ACPI_ROOT_OBJECT,"GTSV",&value) && value==sleep_state);
+                assert(!fw_integer(ACPI_ROOT_OBJECT,"BFSV",&value) && value==sleep_state);
+                assert(!fw_integer(ACPI_ROOT_OBJECT,"WAKV",&value) && value==sleep_state);
+            }
+            else {
+                assert(result<0);
+                if(strcmp(scenario,"s3-vector-failure"))assert(sleep_state==4 ? !acpi_power_can_hibernate() : !acpi_power_can_standby());
+                if(!strcmp(scenario,"s4-enable-timeout")) {
+                    uint32_t value;assert(!fw_integer(ACPI_ROOT_OBJECT,"BFSV",&value) && !value);
+                    assert(!fw_integer(ACPI_ROOT_OBJECT,"WAKV",&value) && !value);
+                    assert(enables==2 && !fw_owned && finish_called && now>=30000000);
+                }
+            }
+            assert(vectors==vector_finishes);
+            if(sleep_state!=1 && strcmp(scenario,"s3-vector-failure"))assert(checkpoints==1);
+            assert(!(io[0x605]&0x20)); /* SLP_EN clear, even on refusal */
+            printf("PASS power %s: ordered sleep entry, fixed-button wake, vector lifetime, control restore, failure latch\n",scenario);
+            if(!fw_owned) {
+                assert(!strcmp(scenario,"s4-enable-timeout") && !irq_fn && retires==1);
+                (void)AcpiTerminate();fw_os_cleanup();assert(!live && !maps);return 0;
+            }
+        }
         if (!strcmp(scenario,"events")) {
             io[0x601]|=2; fire();
             assert(sleep_requests==1 && !(io[0x601]&2) && !fw_power.shutdown_requests);
@@ -237,6 +348,7 @@ int main(int argc, char **argv)
             assert(sleep_requests==1 && !fw_power.shutdown_requests);
         }
         assert(p.ownership==CIUKI_POWER_OWNED && p.ac_online==1 && p.lid_open==1 && p.battery_count==1 && p.zone_count==1);
+        if (!strncmp(scenario,"video",5)) video_checks();
         if (!strcmp(scenario,"unit")) assert(p.batteries[0].unit==CIUKI_POWER_UNKNOWN && p.batteries[0].remaining==CIUKI_POWER_UNKNOWN);
         else assert(p.batteries[0].unit==0 && p.batteries[0].full==5000 && p.batteries[0].remaining==(!strcmp(scenario,"unknown") ? CIUKI_POWER_UNKNOWN : 2500));
         uint32_t on=0; assert(!fw_integer(ACPI_ROOT_OBJECT,"\\_SB.FANR._STA",&on) && on==1);
@@ -321,11 +433,12 @@ int main(int argc, char **argv)
         if (strcmp(scenario,"ec-timeout")) {
             driving_off=true; int result=acpi_power_off_owned(); driving_off=false;
             assert(result==-5);
-            if (!strcmp(scenario,"pts-failure")) assert(!(io[0x605]&0x20));
+            if (!strcmp(scenario,"pts-failure") || !strcmp(scenario,"s1-pts-failure")) assert(!(io[0x605]&0x20));
             else assert(io[0x605]&0x20);
         }
         fw_power_stop(); (void)AcpiTerminate(); fw_os_cleanup();
         assert(reserves==1 && activations==1 && retires==1 && retired_uncertain==!finish_safe);
+        assert(video_unregisters==video_registers); /* fx-powerdisp: withdrawn with ownership */
         if (!strcmp(scenario,"already-enabled")) assert(!finish_safe && !enables && !disables &&
             !io[0x622] && !io[0x623] && fw_power.ownership==CIUKI_POWER_QUARANTINED);
         assert(!live && !maps);

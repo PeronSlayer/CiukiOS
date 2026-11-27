@@ -72,6 +72,24 @@ BOOL W32API UnhookWindowsHookEx(HANDLE h) {
     }
   return u32_fail(1404);
 }
+/* The Windows 3.x hook calls, still exported by Windows 98 USER (Microsoft
+ * "SetWindowsHook"; Wine 10.0 dlls/user32/hook.c SetWindowsHookA and
+ * UnhookWindowsHook): a thread hook of the calling thread, removed by its
+ * kind and procedure. */
+HANDLE W32API SetWindowsHookA(int kind, HOOKPROC proc) {
+  U32_GUARD;
+  return SetWindowsHookExA(kind, proc, 0, u32_tid());
+}
+BOOL W32API UnhookWindowsHook(int kind, HOOKPROC proc) {
+  U32_GUARD;
+  DWORD tid = u32_tid();
+  for (UINT i = 0; i < 32; i++)
+    if (hooks[i].id && hooks[i].kind == kind && hooks[i].proc == proc && hooks[i].tid == tid) {
+      w32_fill(&hooks[i], 0, sizeof(hooks[i]));
+      return 1;
+    }
+  return u32_fail(1404);
+}
 static LRESULT next(struct hook_frame *f, int code, WPARAM wp, LPARAM lp) {
   int best = -1;
   for (int i = 0; i < 32; i++)

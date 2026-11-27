@@ -43,18 +43,44 @@ void dos_clip_init(int channel,uint32_t *pixels) { assert(channel==3 && pixels==
 void dos_clip_vm(uint32_t id,uint32_t generation,uint32_t server) { (void)id; (void)generation; (void)server; }
 int dos_clip_recv(struct ciuki_message *m) { return ciuki_channel_recv(3,m,DONTWAIT); }
 int dos_clip_action(unsigned action) { assert(!action); return 0; }
+int dos_clip_drop(const char *source)
+{ (void)source; assert(!"loading replay must not dispatch a file drop"); return -EOPNOTSUPP; }
 int dos_clip_input(const struct desk_packet *p) { (void)p; return 0; }
 void dos_clip_tick(int focused) { (void)focused; }
+void dos_clip_policy(int fast) { assert(fast==0 || fast==1); }
+void dos_clip_focus(int focused) { assert(focused==0 || focused==1); }
+int dos_clip_error(void) { return 0; }
 int dos_clip_marking(void) { return 0; }
 int dos_clip_pasting(void) { return 0; }
 int dos_clip_dirty(void) { return 0; }
 void dos_clip_destroy(void) {}
 void dos_clip_settings(const char *typed) { (void)typed; }
 int dos_clip_service(void) { return 0; }
+/* fx-pif: the profile's QuickEdit/Exclusive mode and the TrueType font of
+ * the Font page; this replay keeps the VGA raster (no face is installed). */
+static int stub_quick_edit, stub_exclusive;
+void dos_clip_modes(int quick_edit, int exclusive) { stub_quick_edit = quick_edit; stub_exclusive = exclusive; }
+int dos_clip_exclusive(void) { return stub_exclusive; }
+int dos_clip_quick_edit(void) { return stub_quick_edit; }
+int ciuki_font_open(const char *path, struct ciuki_font_face **out) { (void)path; *out = NULL; errno = ENOENT; return -1; }
+int ciuki_font_get_metrics(struct ciuki_font_face *f, struct ciuki_font_metrics *m) { (void)f; (void)m; errno = EINVAL; return -1; }
+int ciuki_font_lookup(struct ciuki_font_face *f, uint32_t c, unsigned *g) { (void)f; (void)c; (void)g; errno = EINVAL; return -1; }
+int ciuki_font_hmetrics(struct ciuki_font_face *f, unsigned g, int *a, int *b) { (void)f; (void)g; (void)a; (void)b; errno = EINVAL; return -1; }
+int ciuki_font_raster(struct ciuki_font_face *f, unsigned g, unsigned e, struct ciuki_font_bitmap *b) { (void)f; (void)g; (void)e; (void)b; errno = EINVAL; return -1; }
+void ciuki_font_bitmap_free(struct ciuki_font_bitmap *b) { (void)b; }
 
 static unsigned surfaces;
+static unsigned window_admitted, text_waits;
 static uint64_t clock_ms, enter_ms, first_frame_ms;
 static unsigned title_set, finished_panel, close_requests;
+/* fx-dosfromwin: 59/60 run as 23 (the program returns 20 ms after its command)
+ * in waited mode (DOS_RUN): 1 "Close on exit" on, 2 off. */
+static int waited_case; static unsigned pipe_exits; static int32_t pipe_exit_status;
+/* fx-instexit: 63-65 run as 59/60 with a guest that is not in the requested
+ * working directory when the DOS Box reads it before typing the command:
+ * 1 never (Close on exit on), 2 never (off), 3 only for its first 300 ms
+ * (acc-installers a018db65: FreeCOM was still inside CD). */
+static int directory_case; static unsigned session_reads; static uint64_t session_first_ms, session_last_ms;
 static int phase, scenario, armed, entered, presents, damage_count, error_seen, closed;
 static unsigned network_expected;
 static int network_custom;
@@ -70,13 +96,21 @@ static uint64_t fs_until;
  * the user's Alt+Enter into full screen is remembered as graphics full screen
  * and a mode-change return enters again; 35 the display refuses (QEMU f3-29):
  * one request, no notice, no setting; 36 a mode-change return enters again,
- * a watchdog return does not; 37 a busy display is retried after 1 s. */
+ * a watchdog return waits for new video evidence; 37 a busy display retries.
+ * fx-fsframe 45/46: timeout then first store/mode, 47: remembered Window,
+ * 48: display fault, 49: timeout without new drawing evidence. */
 static unsigned fs_calls,fs_user_in;
+static int shipped_full, full_mode_change;
 static int fs_hotkey,fs_error;
 static uint64_t fs_first_call,fs_entered_at[4],fs_return_at;
 static unsigned settings_phase, close_declined, f12_forwarded;
 static unsigned session_registered, session_queries, session_answers, session_ends; /* G3 scenario 22 */
-static unsigned save_full_notice;
+static unsigned save_full_notice, drive_full_notice; /* fx-dosc desktop C: */
+/* Physical restart requests: 42 per-program warning, 43 global prompt,
+ * 44 custom program profile. None creates a resident VM/window. */
+static unsigned dos_mode_requests, dos_mode_flags, typed_downs, dos_policies;
+static char dos_mode_command[DOSBOX_COMMAND_MAX+1];
+static uint16_t typed_codes[512];
 static unsigned bar_damage[256], bar_updates, full_damage, settings_damage, notice_seen, loading_seen, back_seen;
 static uint64_t last_bar_at;
 /* fx-4b: scenario 20 waits for the background check of the DOS system
@@ -116,9 +150,11 @@ static int replay_poll(struct pollfd *fds,nfds_t n,int timeout)
     assert(timeout==-1);error_idle_waits++;clock_ms+=10000;fds[0].revents=POLLIN;return 1;
 }
 int ciuki_surface_create(uint32_t w, uint32_t h, uint32_t f)
-{ assert(w == 640 && h == 480 && f == CIUKI_SURFACE_XRGB8888); return 7+(int)surfaces++; }
+{ assert(w == 640 && h == 480 && f == CIUKI_SURFACE_XRGB8888);
+  if (surfaces) assert(window_admitted); /* no guest allocation before CREATE_WINDOW */
+  return 7+(int)surfaces++; }
 void *ciuki_surface_map(int fd, int prot)
-{ assert((fd == 7 || fd==8) && prot == (PROT_READ | PROT_WRITE)); return fd==7 ? guest_screen : screen; }
+{ assert((fd == 7 || fd==8) && prot == (PROT_READ | PROT_WRITE)); return fd==8 ? guest_screen : screen; }
 int ciuki_surface_info(int fd,struct ciuki_surface_info *info)
 {
     (void)fd; *info=(struct ciuki_surface_info){sizeof(*info),640,480,2560,CIUKI_SURFACE_XRGB8888,sizeof(screen)};
@@ -129,6 +165,8 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
     assert(fd == 3 && !flags);
     const struct ciuki_surface_info info = {sizeof(info), 640, 480, 2560, CIUKI_SURFACE_XRGB8888, sizeof(screen)};
     struct desk_packet p; assert(desk_parse(m, 1, &info, &p));
+    if (p.opcode==DESK_CREATE_WINDOW) { assert(surfaces==1 && m->fds[0]==7); window_admitted++; }
+    if (p.opcode==DESK_DOS_PIPE_EXIT) { assert(waited_case && !pipe_exits++); pipe_exit_status=p.result; }
     if (p.opcode == DESK_DAMAGE) {
         damage_count++;
         unsigned x=desk_get32(m->data+4), y=desk_get32(m->data+8);
@@ -141,18 +179,41 @@ int ciuki_channel_send(int fd, const struct ciuki_message *m, uint32_t flags)
             assert(x==80 && y==120); settings_damage++;
         } else if (fs_panel_seen && h==480) { assert(!y); full_damage++; }
         else if (presents && h!=480) {
-            /* G17 scales the intact guest into the area below the toolbar.
-             * Every incremental row must sample a changed guest row. */
+            /* Every incremental Fit row must cover a changed guest row,
+             * including a changed second/third contributor (fx-dosfit). */
             assert(y>=DOSBOX_TOOLBAR && y+h<=480);
             for (unsigned row=y;row<y+h;row++) {
-                unsigned source=row==480 ? 479u : (row-DOSBOX_TOOLBAR)*480u/DOSBOX_VIEW_HEIGHT;
-                if (scenario==0) assert(source<8 || (source>=16 && source<24) || (source>=264 && source<272));
-                else assert(source==1 || source==17 || source==265);
+                unsigned begin=(row-DOSBOX_TOOLBAR)*480u, end=begin+480u;
+                int changed=0;
+                for (unsigned source=begin/DOSBOX_VIEW_HEIGHT;source*DOSBOX_VIEW_HEIGHT<end;source++) {
+                    if (scenario==0) changed|=source<8 || (source>=16 && source<24) || (source>=264 && source<272);
+                    else changed|=source==1 || source==17 || source==265;
+                }
+                assert(changed);
             }
         } else { assert(screen[0] == replay_theme.face); full_damage++; }
     }
     /* G3 lifecycle packets and fx-23 CREATE worker packets share this channel. */
     if (p.opcode==DESK_CLOSE_ACK) { assert(scenario==12 && p.flags==DESK_CLOSE_DOS_ACTIVE); close_declined++; }
+    if (p.opcode==DESK_DOS_MODE) {
+        assert(((scenario>=42 && scenario<=44) || scenario>=50) && !dos_mode_requests++ && p.serial==1);
+        if(scenario==50) assert(!strcmp(p.argument,"C:\\SHORT~7\\GAME.EXE -fast"));
+        if(scenario==51) {
+            unsigned a=desk_get32(m->data+12),k=desk_get32(m->data+16+a);
+            unsigned at=20+a+k;
+            assert(m->length==at+4+strlen("C:\\GAMEDATA"));
+            assert(desk_get32(m->data+at)==strlen("C:\\GAMEDATA"));
+            assert(!memcmp(m->data+at+4,"C:\\GAMEDATA",strlen("C:\\GAMEDATA")));
+        }
+        if(scenario>=50 && scenario!=57)assert(!strcmp(p.profile_key,"C:\\LONG FOLDER\\GAME.EXE"));
+        if(scenario>=50)assert(!(p.flags&DESK_DOS_MODE_GUEST));   /* physical aliases, never DOS-window paths */
+        dos_mode_flags=p.flags; snprintf(dos_mode_command,sizeof(dos_mode_command),"%s",p.argument);
+    }
+    if (p.opcode==DESK_DOS_POLICY && scenario>=43) {
+        dos_policies++;
+        assert(p.values[2]==DOSBOX_RUN_NORMAL);
+        assert(p.values[1]==(scenario==44 ? ('D'|0x600u) : 0u));
+    }
     if (p.opcode==DESK_SESSION_ANSWER) {
         if (!p.serial) { assert(p.flags==DESK_SESSION_AGREE && !session_registered); session_registered++; }
         else { assert((scenario==22 || scenario==26) && p.serial==5 && p.flags==(scenario==26 ? DESK_SESSION_AGREE : DESK_SESSION_DOS_ACTIVE) && session_registered); session_answers++; }
@@ -203,7 +264,8 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
     } else if ((scenario==22 || scenario==26) && session_answers==1 && !session_ends) {
         desk_message(m,DESK_END_SESSION,16); desk_put32(m->data+4,5); desk_put32(m->data+8,1); session_ends++;
     } else if (scenario==22 || scenario==26) { errno = EAGAIN; return -1; }
-    else if (scenario==31 && clock_ms < enter_ms+20000) { errno = EAGAIN; return -1; } /* the program's return closes it */
+    else if (scenario==43) { errno = EAGAIN; return -1; }   /* EXIT closes the MS-DOS mode session */
+    else if ((scenario==31 || scenario==44) && clock_ms < enter_ms+20000) { errno = EAGAIN; return -1; } /* the program's return closes it */
     else if ((presents && clock_ms > (scenario==8 ? fs_until+3300 : scenario==32 ? enter_ms+2650 : scenario>=33 ? enter_ms+5000 : enter_ms+650)) ||
              (error_seen && clock_ms > 5000)) {
         desk_message(m, DESK_CLOSE_REQUEST, 4); phase++; close_requests++;
@@ -211,9 +273,22 @@ int ciuki_channel_recv(int fd, struct ciuki_message *m, uint32_t flags)
     m->data[0] = DESK_SHELL_VERSION; m->sender_pid = 999;
     return (int)m->length;
 }
+static unsigned drive_exports,drive_discards;
 int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
 {
     assert(c->version == 1 && c->size == sizeof(*c));
+    if (op == CIUKI_DOSVM_DRIVE_EXPORT || op == CIUKI_DOSVM_DRIVE_ABSORB) {
+        struct ciuki_dosvm_drive_image *r=dosbox_drive_check_record;
+        assert((scenario==61 || scenario==62) && r && c->text.capacity==sizeof(*r) && r->version==1 && r->size==sizeof(*r) && !r->game);
+        if (op == CIUKI_DOSVM_DRIVE_EXPORT) {
+            drive_exports++; assert(!r->flags);
+            if (scenario==62) { errno=ENOSPC; return -1; }
+            r->header_lba=4096; r->disk_sectors=262144; r->runs=2; r->nonce[0]=7; return 0;
+        }
+        assert(r->flags==CIUKI_DOSVM_DRIVE_DISCARD); drive_discards++; return 0;
+    }
+    /* fx-bc-dos2: PIF lookup along the private AUTOEXEC PATH; no private C: here. */
+    if (op == CIUKI_DOSVM_PRIVATE_FILE) { assert(!c->id && !c->generation); errno = ENOENT; return -1; }
     if (op == CIUKI_DOSVM_IMAGE_QUERY) {
         assert(!c->id && !c->generation && !c->state && !c->changed && !c->launch.game);
         c->state = CIUKI_DOSVM_IMAGE_UNCHECKED;
@@ -234,8 +309,8 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         return 0;
     }
     if (op == CIUKI_DOSVM_CREATE) {
-        assert(c->surface_fd == 7);
-        assert(c->launch.game==(scenario==6 || network_custom ? 0u : 2u));
+        assert(c->surface_fd == 8);
+        assert(c->launch.game==(scenario==6 || scenario==43 || network_custom || waited_case ? 0u : 2u));
         assert(dosvm_launch_network(c)==network_expected);
         assert(c->launch.kernel==CIUKI_DOSVM_UNIFIED);
         assert(c->launch.memory==CIUKI_DOSVM_MEMORY_PAGED);
@@ -251,13 +326,14 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     }
     assert(c->id == 1 && c->generation == 9);
     switch (op) {
-    case CIUKI_DOSVM_BACKGROUND: assert(c->focused==0); return 0;
+    case CIUKI_DOSVM_BACKGROUND: assert(c->focused==(scenario==43 || scenario==44)); return 0;   /* MS-DOS mode: exclusive */
     case CIUKI_DOSVM_POLICY: assert(!c->policy.marking && c->policy.idle_sensitivity==50); return 0;
     case CIUKI_DOSVM_WAIT_PRESENT:
-        assert(c->wait.timeout_ms==CIUKI_DOSVM_WAIT_MAX_MS);
+        assert(c->wait.timeout_ms==7 || c->wait.timeout_ms==CIUKI_DOSVM_WAIT_MAX_MS);
+        if (c->wait.timeout_ms==7) text_waits++;
         /* timeout_ms is a maximum, not the producer period. VIDEO/STATE
          * wake early; only an actual TIMEOUT consumes the full deadline. */
-        clock_ms+=nonvideo==1 ? c->wait.timeout_ms : 15; c->wait.frame_ms=15;
+        clock_ms+=nonvideo==1 || c->wait.timeout_ms<15 ? c->wait.timeout_ms : 15; c->wait.frame_ms=15;
         c->wait.events=nonvideo==1 ? CIUKI_DOSVM_EVENT_TIMEOUT : nonvideo==2 ? CIUKI_DOSVM_EVENT_STATE : CIUKI_DOSVM_EVENT_VIDEO;
         last_events=c->wait.events;
         timeout_waits+=last_events==CIUKI_DOSVM_EVENT_TIMEOUT;
@@ -276,7 +352,9 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             if (scenario==37 && fs_calls==1) { fs_first_call=clock_ms; errno=EBUSY; return -1; }
             if (scenario==37) assert(clock_ms>=fs_first_call+DOSBOX_AUTO_RETRY_MS);
             fs_entered_at[fs_calls-1]=clock_ms;
-            fs_active=1; fs_hotkey=0; fs_until=clock_ms+(scenario==36 ? 400u : scenario==33 ? 1000u : 100000u);
+            fs_error=0;
+            fs_active=1; fs_hotkey=0;
+            fs_until=clock_ms+(shipped_full ? 100000u : scenario==36 || (scenario>=45 && fs_calls==1) ? 400u : scenario==33 || (scenario==43 && fs_calls==1) ? 1000u : 100000u);
             return 0;
         }
         assert(scenario==8 && c->focused); fs_active=1; fs_until=clock_ms+100; return 0;
@@ -290,17 +368,33 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             else if (scenario != 5) { c->changed = CIUKI_DOSVM_VIDEO_READY; c->video_mode = scenario == 4 ? 3 : 19; }
         }
         if (scenario>=33) {
-            if (c->video_mode==19) c->changed|=CIUKI_DOSVM_GRAPHICS;
+            if (c->video_mode==19) {
+                c->changed|=CIUKI_DOSVM_GRAPHICS;
+                if (shipped_full && fs_active) { assert(fs_calls==1); full_mode_change=1; }
+            }
             if (scenario==34 && !fs_user_in && entered && clock_ms>enter_ms+700) {
                 /* The user's Alt+Enter in the window (the kernel's input path). */
                 fs_user_in=1; fs_active=1; fs_hotkey=1; fs_until=clock_ms+300;
             }
+            if (shipped_full && fs_active && entered && clock_ms>enter_ms+1000) fs_until=clock_ms;
             if (fs_active && clock_ms>=fs_until) {
                 fs_active=0; if (!fs_return_at) fs_return_at=clock_ms;
-                if (scenario==33) fs_hotkey=1;                     /* the user's Alt+Enter back */
+                if (scenario==33 || scenario==43) fs_hotkey=1;     /* the user's Alt+Enter back */
                 else if (scenario==34 || (scenario==36 && fs_calls==1)) fs_hotkey=0; /* a VBE mode change */
                 else if (scenario==36) { fs_hotkey=0; fs_error=ETIMEDOUT; }   /* the first-frame watchdog */
+                else if (scenario>=45) { fs_hotkey=0; fs_error=scenario==48 ? EIO : ETIMEDOUT; }
             }
+            if ((scenario==45 || scenario==46) && fs_error && clock_ms>=fs_return_at+1200) {
+                /* The kernel's new store/mode evidence clears its timeout.
+                 * State/VIDEO wakes before that must never re-enter. */
+                assert(fs_calls==1);
+                fs_error=0;
+            }
+            if (scenario==46 && fs_return_at && clock_ms<fs_return_at+1200) c->video_mode=0x0D;
+            if (scenario==47 && entered && clock_ms>enter_ms+500)
+                fs_error=clock_ms<enter_ms+2000 ? ETIMEDOUT : 0;
+            /* 43: EXIT at the MS-DOS mode prompt; the kernel ends full screen with the VM. */
+            if (scenario==43 && fs_calls==2 && clock_ms>=fs_entered_at[1]+1000) { fs_active=0; c->state=CIUKI_DOSVM_STOPPED; c->reason=0; }
             if (fs_hotkey) c->changed|=CIUKI_DOSVM_FULLSCREEN_HOTKEY;
             if (fs_error) { c->changed|=CIUKI_DOSVM_FULLSCREEN_REFUSED; c->reason=(uint32_t)fs_error; }
         }
@@ -308,13 +402,14 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
         if (fs_active) c->changed|=CIUKI_DOSVM_FULL_SCREEN;
         else if (scenario==8 && fs_command) { c->changed|=CIUKI_DOSVM_FULLSCREEN_REFUSED; c->reason=EIO; }
         if (clock_ms>=(scenario==17 ? 700u : 300u) && !entered) c->changed|=CIUKI_DOSVM_SHELL_READY;
-        if ((scenario==18 || scenario==19) && presents) c->changed|=CIUKI_DOSVM_SAVE_FULL;
+        if ((scenario==18 || scenario==19 || scenario==6) && presents) c->changed|=CIUKI_DOSVM_SAVE_FULL;
         if ((scenario==23 || scenario==24) && entered && clock_ms>enter_ms+20)
             c->changed=CIUKI_DOSVM_PROGRAM_RETURNED|CIUKI_DOSVM_SHELL_READY;
+        if (waited_case && entered && clock_ms>enter_ms+20) c->exit_status=CIUKI_DOSVM_EXIT_VALID|0x0203;
         /* 31: a game shown for 12 s returns (Close on exit closes the window);
          * 32: a game shown at 0.5 s returns at 2 s (Wolfenstein 3-D's memory
          * error after its signon screen): the window stays, "Finished - DOOM". */
-        if ((scenario==31 && entered && clock_ms>enter_ms+12000) || (scenario==32 && entered && clock_ms>enter_ms+2000))
+        if (((scenario==31 || scenario==44) && entered && clock_ms>enter_ms+12000) || (scenario==32 && entered && clock_ms>enter_ms+2000))
             c->changed|=CIUKI_DOSVM_PROGRAM_RETURNED|CIUKI_DOSVM_SHELL_READY;
         if (scenario==19 && presents && !fs_command) c->changed|=CIUKI_DOSVM_FULL_SCREEN;
         /* Decision 2026-10-24: EXIT at the prompt ends COMMAND, the wrapper writes
@@ -324,6 +419,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     case CIUKI_DOSVM_LAUNCH: assert(!armed); armed = 1; return 0;
     case CIUKI_DOSVM_INPUT:
         if (scenario==17) assert(clock_ms>=700);
+        if ((scenario==43 || scenario==44) && c->event.value==1 && input_refused && typed_downs<512) typed_codes[typed_downs++]=(uint16_t)c->event.code;
         if (c->event.code==CIUKI_KEY_F12) { f12_forwarded++; return 0; }
         if (!input_refused++) { errno = EAGAIN; return -1; }
         if (c->event.code == CIUKI_KEY_ENTER && c->event.value == 1) {
@@ -335,7 +431,7 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
     case CIUKI_DOSVM_PRESENT_BANDS:
         if (scenario==0 && c->presentation.flags) { errno=EINVAL;return -1; } /* legacy kernel */
         if (!(last_events&CIUKI_DOSVM_EVENT_VIDEO)) { assert(c->presentation.redraw); nonvideo_presents++; }
-        if (scenario != 6) assert(entered && clock_ms > enter_ms + (scenario==23 || scenario==24 ? 20u : 500u) && !error_seen);
+        if (scenario != 6 && scenario != 43) assert(entered && clock_ms > enter_ms + (scenario==23 || scenario==24 ? 20u : 500u) && !error_seen);
         if (!presents) first_frame_ms=clock_ms;
         presents++;
         c->changed = 1;
@@ -343,6 +439,14 @@ int ciuki_dosvm(uint32_t op, struct ciuki_dosvm_command *c)
             memset(&c->scanlines,0,sizeof(c->scanlines));
             c->scanlines.bits[0]=(1u<<1)|(1u<<17);c->scanlines.bits[265/32]=1u<<(265%32);
         } else { c->presentation.bands[0] = 5; c->presentation.bands[1] = 2; }
+        return 0;
+    case CIUKI_DOSVM_SESSION:
+        /* The explicit startup checks the guest's directory before typing the command. */
+        assert(waited_case && !armed && !entered);
+        if (!session_reads++) session_first_ms=clock_ms;
+        session_last_ms=clock_ms;
+        snprintf(startup_guest_directory,sizeof(startup_guest_directory),
+                 directory_case==1 || directory_case==2 || (directory_case==3 && clock_ms-session_first_ms<300) ? "D:\\" : "D:\\DOOM");
         return 0;
     case CIUKI_DOSVM_CLOSE:
         if (scenario==25) { errno=EBUSY; return -1; }
@@ -363,6 +467,7 @@ void du_text_fit(struct du_canvas *c, int x, int y, int w, const char *s, uint32
     if (!strcmp(s,"Full screen unavailable")) notice_seen++;
     if (!strcmp(s,"Back in the window")) back_seen++;   /* f3-61: the kernel ended full screen itself */
     if (!strcmp(s,"Game data is full")) save_full_notice++;
+    if (!strcmp(s,"Drive C: is full")) drive_full_notice++;
     if (!strncmp(s,"Loading ",8)) loading_seen++;
     if (!strncmp(s,"Checking the DOS system files: ",31)) { assert(scenario==20 || scenario==27 || scenario==28); checking_seen++; }
     if (!strcmp(s,"The DOS system files are damaged (checksum mismatch).")) damaged_seen++;
@@ -405,8 +510,154 @@ int main(int argc, char **argv)
     setvbuf(stdout,NULL,_IONBF,0);
     assert(argc == 2 || argc == 3); scenario = atoi(argv[1]);
     if (argc==3) { nonvideo=(unsigned)atoi(argv[2]); assert(nonvideo==1 || nonvideo==2); }
-    assert(scenario>=0 && scenario<=41);
-    int network_scenario=scenario>=38 ? scenario : 0;
+    assert(scenario>=0 && scenario<=65);
+    if (scenario>=63) { directory_case=scenario-62; scenario=directory_case==2 ? 60 : 59; }
+    if (scenario==61 || scenario==62) {
+        /* fx-gap61 DOS-9: the area self-test's CiukiDOS drive check exports
+         * the user's drive (namespace 0) and drops the image; an export that
+         * fails (62: no space) is reported, nothing is dropped. */
+        char *check[]={"dosbox","--ciukidos-drive-check"};
+        int result=dosbox_main(2,check);
+        assert(result==(scenario==61 ? 0 : 1) && drive_exports==1 && drive_discards==(scenario==61 ? 1u : 0u));
+        assert(!vm_created && !surfaces && !dos_mode_requests);
+        printf("PASS fx-gap61 CiukiDOS drive check scenario=%d %s\n",scenario,scenario==61 ? "export then discard" : "export failure reported");
+        return 0;
+    }
+    if (scenario==58) { shipped_full=1; scenario=33; }
+    if (scenario==59 || scenario==60) {
+        /* fx-dosfromwin: a program a Windows caller waits for. Windows 98
+         * closes its window when it ends with "Close on exit" (no early-exit
+         * hold: the caller is waiting) and keeps "Finished - DOOM" without
+         * it; the exit word goes to the desktop either way, and the DOS Box
+         * exits with AL. Before, the DOS Box had no --waited mode (exit 2). */
+        waited_case=scenario-58; scenario=23;
+        struct dosbox_profile p; char path[192];
+        assert(!dosbox_profile_default_key(&p,"C:\\DOOM\\DOOM.EXE"));
+        if (waited_case==2) { p.close_on_exit=0; assert(!dosbox_profile_save(&p)); }
+        char *waited[]={"dosbox","--name=DOOM","--waited","--executable","D:\\DOOM\\DOOM.EXE","--arguments","-config",
+                        "--directory","D:\\DOOM","--profile-key","C:\\DOOM\\DOOM.EXE"};
+        /* Option rules: --shell and --pif only with --waited, --pif absolute,
+         * --waited only with an explicit program and never CiukiDOS mode. */
+        char *shell_alone[]={"dosbox","--shell","--executable","C:\\COMMAND.COM","--arguments","","--directory","D:\\"};
+        char *pif_relative[]={"dosbox","--waited","--pif","GAME.PIF","--executable","D:\\G.EXE","--arguments","","--directory","D:\\"};
+        char *waited_bare[]={"dosbox","--waited","\\DOOM\\DOOM.EXE"};
+        char *waited_dosmode[]={"dosbox","--waited","--dos-mode","--executable","D:\\G.EXE","--arguments","","--directory","D:\\"};
+        struct { int argc; char **argv; } refused[]={{8,shell_alone},{10,pif_relative},{3,waited_bare},{9,waited_dosmode}};
+        for (unsigned k=0;k<sizeof(refused)/sizeof(*refused);k++) {
+            waited_mode=pipe_mode=dos_mode_session=0; memset(&startup,0,sizeof(startup));
+            assert(dosbox_main(refused[k].argc,refused[k].argv)==2 && !surfaces && !vm_created);
+        }
+        waited_mode=pipe_mode=dos_mode_session=0; memset(&startup,0,sizeof(startup));
+        int result=dosbox_main(11,waited);
+        if (directory_case==1 || directory_case==2) {
+            /* fx-instexit: the command is never typed. The caller's wait ends
+             * with the reason (ENOTDIR; the agent exits with 255) instead of
+             * the window staying on "Loading DOOM..." for ever: at once with
+             * "Close on exit", at the close of the "Program did not start"
+             * panel without it. The directory was read again at the prompt
+             * for DOSBOX_DIRECTORY_SETTLE_MS before the launch was given up. */
+            assert(result==255 && pipe_exits==1 && pipe_exit_status==-ENOTDIR && closed==1 && !armed && !entered && !presents);
+            assert(session_reads>=2 && session_last_ms-session_first_ms>=DOSBOX_DIRECTORY_SETTLE_MS && autorun_cancelled);
+            assert(!title_set && loading_seen);
+            if (directory_case==1) assert(!error_seen && !close_requests);
+            else assert(error_seen==1 && close_requests==1 && error_idle_waits);
+            if (!dosbox_profile_path(p.key,path,sizeof(path))) (void)unlink(path);
+            (void)rmdir(DOSBOX_SETTINGS_DIR);
+            printf("PASS fx-instexit waited scenario=%d working directory not entered: %s\n",62+directory_case,directory_case==1 ?
+                   "ENOTDIR reported and the window closed (Close on exit)" :
+                   "Program did not start panel, ENOTDIR reported at its close");
+            return 0;
+        }
+        if (directory_case==3) assert(session_reads>=2 && session_last_ms-session_first_ms>=300 && !autorun_cancelled);
+        assert(result==3 && pipe_exits==1 && pipe_exit_status==0x0203 && closed==1 && !error_seen);
+        if (waited_case==1) assert(!title_set && !close_requests);
+        else assert(title_set==1 && close_requests==1 && presents);
+        if (!dosbox_profile_path(p.key,path,sizeof(path))) (void)unlink(path);
+        (void)rmdir(DOSBOX_SETTINGS_DIR);
+        if (directory_case==3) {
+            printf("PASS fx-instexit waited scenario=65 a directory entered after the first read: the command is typed, exit word reported\n");
+            return 0;
+        }
+        printf("PASS fx-dosfromwin waited scenario=%d %s\n",scenario+waited_case+35,waited_case==1 ?
+               "Close on exit closes at the program's end, exit word reported, exit code AL" :
+               "Close on exit off keeps Finished - DOOM until closed, exit word reported at the close");
+        return 0;
+    }
+    if(scenario>=50) {
+        struct dosbox_profile p;char path[192];
+        assert(!dosbox_profile_default_key(&p,"C:\\LONG FOLDER\\GAME.EXE"));
+        p.dosmode.enabled=scenario!=53;strcpy(p.directory,"C:\\STALE");assert(!dosbox_profile_save(&p));
+        char *request[]={"dosbox","--executable","D:\\SHORT~7\\GAME.EXE","--arguments","-fast",
+            "--directory","D:\\GAMEDATA","--profile-key",p.key,
+            "--physical-executable","C:\\SHORT~7\\GAME.EXE","--physical-directory","C:\\GAMEDATA"};
+        int refused=scenario==52 || scenario==54 || scenario==55 || scenario==56;
+        if(scenario==52) {
+            /* Older callers lack physical data: do not forward V86 D:. */
+            assert(dosbox_main(9,request)==2);
+        } else if(scenario==57) {
+            /* The IPC limit applies to the complete record, including cwd. */
+            char command[42],directory[97];
+            memset(window.profile.key,'K',96);window.profile.key[96]=0;
+            memset(command,'A',41);memcpy(command,"C:\\",3);command[41]=0;
+            memset(directory,'B',96);memcpy(directory,"C:\\",3);directory[96]=0;
+            assert(dos_mode_request(3,command,0,directory,0)==2 && !dos_mode_requests);
+            command[40]=0;assert(!dos_mode_request(3,command,0,directory,0));
+        } else {
+            if(scenario==54)request[10]=""; /* no known physical assignment */
+            if(scenario==55)request[12]="C:\\DATA%TEMP%";
+            if(scenario==56)request[12]="D:\\DATA"; /* unsupported native volume */
+            char *forced[14];memcpy(forced,request,sizeof(request));forced[13]="--dos-mode";
+            int result=scenario==53 ? dosbox_main(14,forced) : dosbox_main(13,request);
+            assert(result==(refused ? 2 : 0));
+        }
+        assert(dos_mode_requests==(unsigned)!refused && !vm_created && !surfaces);
+        assert(!dosbox_profile_path(p.key,path,sizeof(path)) && !unlink(path));
+        assert(!rmdir(DOSBOX_SETTINGS_DIR));
+        printf("PASS fx-bc restart scenario=%d physical path and explicit Start in\n",scenario);return 0;
+    }
+    int network_scenario=scenario>=38 && scenario<=41 ? scenario : 0;
+    if (scenario>=42 && scenario<=44) {
+        /* fx-dosmode (dosmode.h, docs/design/dos-program-properties.md "MS-DOS mode"). */
+        struct dosbox_dosmode mode; char path[192];
+        dosbox_dosmode_default(&mode,"\\DOOM\\DOOM.EXE");
+        mode.enabled=scenario!=43; mode.warn=scenario==42; mode.custom=scenario==44;
+        if (scenario==44) {
+            strcpy(mode.config,"DEVICE=C:\\SB\\CTSB16.SYS\nFILES=30");
+            strcpy(mode.autoexec,"@ECHO OFF\nSET TEMP=C:\\TEMP\nLH C:\\DOS\\MSCDEX.EXE /D:CD");
+        }
+        assert(!dosbox_dosmode_save(&mode));
+        if (scenario==44) {
+            /* fx-dosmode-merge: PIF Run and hotkey coexist with Advanced.
+             * A saved Minimized choice cannot hide the exclusive session. */
+            struct dosbox_profile p; dosbox_profile_default(&p,"\\DOOM\\DOOM.EXE -config CIUKI.CFG");
+            p.dosmode=mode; p.run=DOSBOX_RUN_MINIMIZED; p.hotkey='D'|0x600u;
+            assert(!dosbox_profile_save(&p));
+        }
+        char *request[]={"dosbox","--name=DOOM","\\DOOM\\DOOM.EXE","-config","CIUKI.CFG"};
+        char *prompt[]={"dosbox","--dos-mode","--name=MS-DOS Mode"};
+        char *program[]={"dosbox","--dos-mode","--name=MS-DOS Mode","\\DOOM\\DOOM.EXE -config CIUKI.CFG"};
+        int result=scenario==42 ? dosbox_main(5,request) : scenario==43 ? dosbox_main(3,prompt) : dosbox_main(4,program);
+        assert(!result && !dosbox_dosmode_path(mode.key,path,sizeof(path)));
+        if (scenario==43) assert(dosbox_dosmode_load(&mode)==1 && !mode.enabled);   /* a record of another program stays */
+        if (scenario==44) {
+            struct dosbox_profile p; char profile_path[192];
+            dosbox_profile_default(&p,mode.key);
+            assert(dosbox_profile_load(&p)==1 && p.run==DOSBOX_RUN_MINIMIZED && p.hotkey==('D'|0x600u) &&
+                   p.screen==DOSBOX_SCREEN_GRAPHICS && !memcmp(&p.dosmode,&mode,sizeof(mode)));
+            assert(!dosbox_profile_path(p.key,profile_path,sizeof(profile_path)) && !unlink(profile_path));
+        }
+        assert(!unlink(path));
+        struct dosbox_profile stored; dosbox_profile_default(&stored,scenario==43 ? "" : "\\DOOM\\DOOM.EXE");
+        assert(!dosbox_profile_load(&stored));   /* MS-DOS mode remembers no usage */
+        (void)rmdir(DOSBOX_SETTINGS_DIR);
+        /* fx-gap61 DOS-9: a program typed in the window names DOS-window
+         * paths (GUEST); the empty prompt request names none. */
+        assert(dos_mode_requests==1 && dos_mode_flags==((scenario==44 ? 0 : DESK_DOS_MODE_WARN)|(scenario==43 ? 0 : DESK_DOS_MODE_GUEST)));
+        assert(!strcmp(dos_mode_command,scenario==43 ? "" : "\\DOOM\\DOOM.EXE -config CIUKI.CFG"));
+        assert(!surfaces && !phase && !closed && !vm_created && !presents && !dos_policies && !fs_calls);
+        printf("PASS fx-dosmode scenario=%d physical restart requested, original profile preserved, no VM/window or exclusive-session substitute\n",scenario);
+        return 0;
+    }
     if (network_scenario==40) {
         char *bad[]={"dosbox","--network=bogus","\\TRIAL\\GAME.EXE"};
         assert(dosbox_main(3,bad)==2 && !surfaces && !phase);
@@ -436,15 +687,36 @@ int main(int argc, char **argv)
         assert(fwrite(saved,1,sizeof(saved)-1,f)==sizeof(saved)-1 && !fclose(f));
     }
     struct dosbox_profile profile;
-    if (scenario==34) assert(!dosbox_profile_usage_save("\\DOOM\\DOOM.EXE",DOSBOX_SCREEN_WINDOW));
+    if (scenario==34 || scenario==47) assert(!dosbox_profile_usage_save("\\DOOM\\DOOM.EXE",DOSBOX_SCREEN_WINDOW));
     if ((scenario>=24 && scenario<=26) || scenario==30) {
         dosbox_profile_default(&profile,"\\DOOM\\DOOM.EXE -config CIUKI.CFG");
         if (scenario==24 || scenario==30) profile.close_on_exit=0; else profile.warn=0;
         assert(!dosbox_profile_save(&profile));
     }
+    /* These cases exercise window/graphics policy, not the shipped game's
+     * FULL default (fx-dosfsmode). Select that policy through real properties;
+     * do not mutate the production catalog or bypass profile loading. */
+    int baseline_profile=!shipped_full && scenario!=6 && scenario!=34 && scenario!=47 &&
+        !((scenario>=24 && scenario<=26) || scenario==30);
+    struct dosbox_profile baseline;
+    if (baseline_profile) {
+        dosbox_profile_default(&baseline,network_custom ? "\\TRIAL\\GAME.EXE" : "\\DOOM\\DOOM.EXE");
+        baseline.screen=DOSBOX_SCREEN_GRAPHICS; baseline.command[0]=0;
+        assert(!dosbox_profile_save(&baseline));
+    }
     int selected=scenario==9 || scenario==10;
     int result = dosbox_main(network_scenario || selected ? 6 : scenario == 6 ? 1 : 5,
                             network_scenario ? network_launch : selected ? reference : launch);
+    if (baseline_profile) {
+        struct dosbox_profile after; char path[192];
+        dosbox_profile_default(&after,baseline.key);
+        assert(dosbox_profile_load(&after)==1);
+        if (!after.saved_view) {
+            /* Automatic entry/refusal/recovery never rewrites user properties. */
+            assert(!memcmp(&after,&baseline,sizeof(after)));
+            assert(!dosbox_profile_path(after.key,path,sizeof(path)) && !unlink(path));
+        }
+    }
     if (network_scenario==39) assert(!unlink(network_path) && !rmdir(DOSBOX_SETTINGS_DIR));
     if ((scenario>=24 && scenario<=26) || scenario==30) {
         char path[192]; assert(!dosbox_profile_path(profile.key,path,sizeof(path)) && !unlink(path));
@@ -504,13 +776,19 @@ int main(int argc, char **argv)
                image_paints,last_permille,pre_create_waits*200u);
     } else assert(!image_paints && (scenario==22 || scenario==27 || !checking_seen) && image_polls==(scenario==21 || scenario==9 ? 2u : 1u));
     if (scenario==21) { assert(damaged_seen==1); puts("PASS fx-4b mismatch: CREATE EIO named as damaged DOS system files"); }
-    if (scenario == 1 || scenario == 2 || scenario == 3 || scenario == 5 || scenario==9 || scenario==21)
+    if (scenario == 1 || scenario == 2 || scenario == 3 || scenario==9 || scenario==21)
         assert(result == 1 && error_seen && !presents && closed == (scenario != 2 && scenario!=9 && scenario!=21));
     else assert(!result && presents && !error_seen && closed == 1);
+    if (scenario == 5) {
+        /* fx-dosreveal: no frame for 60 s while the VM runs (a long batch
+         * copy): the window is shown, not failed, as a Windows 98 DOS box. */
+        assert(first_frame_ms >= 60000);
+        printf("PASS fx-dosreveal: running VM without a frame revealed at %llu ms, no failure\n",(unsigned long long)first_frame_ms);
+    }
     if (scenario == 0 || scenario == 4 || scenario == 7) assert(armed && entered && console_at == 1);
     if (scenario == 6) assert(!armed && !entered);
     if (scenario==8) assert(fs_command && fs_panel_seen && !fs_active && back_seen==1 && !notice_seen);
-    else assert(!back_seen || scenario==36);
+    else assert(!back_seen || scenario==36 || scenario>=45);
     if (scenario<33) assert(fs_calls==(scenario==8 ? 1u : scenario==19 ? (unsigned)fs_command : 0u));
     {
         /* fx-dosfull: what the DOS Box remembered for \DOOM\DOOM.EXE. */
@@ -518,13 +796,21 @@ int main(int argc, char **argv)
         int loaded=dosbox_profile_load(&stored);
         if (scenario==8) {
             /* The window menu's Full screen at a text frame: the whole session. */
-            assert(loaded==1 && stored.screen==DOSBOX_SCREEN_FULL && !stored.command[0]);
+            assert(loaded==1 && stored.screen==DOSBOX_SCREEN_GRAPHICS && stored.saved_view &&
+                   stored.saved_screen==DOSBOX_SCREEN_FULL && !stored.command[0]);
+        } else if (scenario==22) {
+            /* Orderly end-session persists the current view before VM close. */
+            assert(loaded==1 && stored.saved_view && stored.saved_screen==DOSBOX_SCREEN_GRAPHICS && !stored.command[0]);
         } else if (scenario==33) {
             /* Entered by itself at the graphics mode; Alt+Enter back: Window. */
-            assert(fs_calls==1 && fs_entered_at[0]>enter_ms+500 && fs_entered_at[0]<=enter_ms+600 && fs_panel_seen);
-            assert(loaded==1 && stored.screen==DOSBOX_SCREEN_WINDOW && !stored.command[0] && !notice_seen);
+            assert(fs_calls==1 && fs_panel_seen);
+            if (shipped_full) assert(fs_entered_at[0]<enter_ms && full_mode_change);
+            else assert(fs_entered_at[0]>enter_ms+500 && fs_entered_at[0]<=enter_ms+600);
+            assert(loaded==1 && stored.screen==(shipped_full ? DOSBOX_SCREEN_WINDOW : DOSBOX_SCREEN_GRAPHICS) && stored.saved_view &&
+                   stored.saved_screen==DOSBOX_SCREEN_WINDOW && !stored.command[0] && !notice_seen);
         } else if (scenario==34) {
-            assert(fs_user_in && fs_calls==1 && loaded==1 && stored.screen==DOSBOX_SCREEN_GRAPHICS && !stored.command[0]);
+            assert(fs_user_in && fs_calls==1 && loaded==1 && stored.screen==DOSBOX_SCREEN_GRAPHICS && stored.saved_view &&
+                   stored.saved_screen==DOSBOX_SCREEN_GRAPHICS && !stored.command[0]);
         } else if (scenario==35) {
             assert(fs_calls==1 && !fs_panel_seen && !notice_seen && !loaded && presents>3);
         } else if (scenario==36) {
@@ -532,12 +818,21 @@ int main(int argc, char **argv)
             assert(fs_calls==2 && fs_entered_at[1]>=fs_return_at+DOSBOX_AUTO_RETURN_MS && back_seen==1 && !loaded);
         } else if (scenario==37) {
             assert(fs_calls==2 && !loaded && fs_panel_seen);
+        } else if (scenario==45 || scenario==46) {
+            assert(fs_calls==2 && fs_entered_at[1]>=fs_return_at+1200 && !loaded && fs_panel_seen);
+        } else if (scenario==47) {
+            assert(!fs_calls && loaded==1 && stored.saved_view && stored.saved_screen==DOSBOX_SCREEN_WINDOW);
+        } else if (scenario==48 || scenario==49) {
+            assert(fs_calls==1 && !loaded && back_seen==1);
         } else assert(!loaded);
         if (loaded==1) { char path[192]; assert(!dosbox_profile_path(stored.key,path,sizeof(path)) && !unlink(path)); }
         (void)rmdir(DOSBOX_SETTINGS_DIR);
     }
-    if (scenario>=33) printf("PASS fx-dosfull scenario=%d full-screen requests=%u (33 auto entry, Alt+Enter back remembered; 34 remembered Window, Alt+Enter remembered; 35 refusal: one request, window, nothing stored; 36 mode change re-enters, watchdog does not; 37 busy retried)\n",scenario,fs_calls);
-    if (scenario==18 || scenario==19) assert(save_full_notice==1 && presents && !error_seen);
+    if (scenario>=33) printf("PASS fx-dosfull scenario=%d full-screen requests=%u (33 auto entry, Alt+Enter back remembered; 34 remembered Window, Alt+Enter remembered; 35 refusal: one request, window, nothing stored; 36 mode change re-enters, watchdog waits for video; 37 busy retried)\n",scenario,fs_calls);
+    if (scenario>=45) printf("PASS fx-fsframe scenario=%d full-screen requests=%u\n",scenario,fs_calls);
+    if (scenario==18 || scenario==19) assert(save_full_notice==1 && !drive_full_notice && presents && !error_seen);
+    /* fx-dosc: a window without a Games title is told its own C: is full. */
+    if (scenario==6) assert(drive_full_notice==1 && !save_full_notice && presents && !error_seen);
     if (scenario==19) assert(fs_command);
     if (error_seen) { assert(error_seen==1 && error_idle_waits==1);
         puts("PASS DOS error window: one infinite wait for 10 s modeled idle, close in one turn"); }
@@ -551,9 +846,10 @@ int main(int argc, char **argv)
     }
     if (nonvideo) {
         assert((nonvideo==1 ? timeout_waits : state_waits)>=4);
-        assert(nonvideo_presents==(scenario==0 ? 1u : scenario==8 ? 2u : 0u));
+        assert(nonvideo_presents==(scenario==0 || scenario==5 ? 1u : scenario==8 ? 2u : 0u));
         printf("PASS no-VIDEO events: TIMEOUT=%u STATE=%u redraw_presents=%u scenario=%d\n",timeout_waits,state_waits,nonvideo_presents,scenario);
     }
+    printf("PASS fx-doswinlag client: text_waits=%u window_admitted=%u before_guest_allocation=1\n",text_waits,window_admitted);
     printf("PASS dosbox loading replay scenario=%d full_damage=%u bar_updates=%u max_bar_per_second<=4 settings_damage=%u error_paints=%d notice_paints=%u loading_static=%u\n",
            scenario,full_damage,bar_updates,settings_damage,error_seen,notice_seen,loading_seen);
     return 0;

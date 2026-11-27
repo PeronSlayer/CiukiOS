@@ -1,3 +1,4 @@
+#include "../desktop/low_resources.h"
 /* SPDX-License-Identifier: MIT
  * Included after recycle.inc to share G2's bin lock and INFO2 transaction. */
 #include "cleanup.h"
@@ -26,7 +27,7 @@ static int clean_cancelled(struct fm_cleanup *p)
 static int clean_safe(const struct fm_cleanup *p, const struct fm_meta *m)
 {
     return m->dev == p->dev && (m->type == FM_DIR || m->type == FM_FILE) &&
-           !(m->attributes & (1u | 4u)) && (m->mode & 0200u);
+           !(m->attributes & (1u | 4u | FM_ATTR_VIEW)) && (m->mode & 0200u);
 }
 static int clean_anchor_safe(const struct fm_cleanup *p, const struct fm_meta *m)
 { return m->dev == p->dev && m->type == FM_DIR && !(m->attributes & 1u) && (m->mode & 0200u); }
@@ -38,7 +39,7 @@ static void clean_error(struct fm_cleanup *p, int r)
 static int clean_add(struct fm_cleanup *p, const char *path, const struct fm_meta *m,
                      unsigned parent, unsigned category, int anchor, int top)
 {
-    if (p->count >= FM_ENTRIES) return -E2BIG;
+    if (p->count >= FM_LISTING_MAX) return -E2BIG;   /* fx-bigfolders: a temporary folder of any size */
     if (p->count == p->capacity) {
         unsigned cap = p->capacity ? p->capacity * 2 : 32;
         struct clean_entry *v = realloc(p->entries, cap * sizeof(*v));
@@ -60,7 +61,7 @@ static int clean_walk_dir(struct fm_cleanup *, unsigned, unsigned, int);
 static int clean_emit(const char *name, const struct fm_meta *listed, void *ctx)
 {
     struct clean_walk *w = ctx; struct fm_cleanup *p = w->p;
-    (void)listed;
+    if (listed->attributes & FM_ATTR_VIEW) return 0;
     if (clean_cancelled(p)) return -ECANCELED;
     if (!strcmp(name, ".") || !strcmp(name, "..")) return 0;
     if (!*name || strchr(name, '/') || strchr(name, '\\')) return -EINVAL;
@@ -132,6 +133,14 @@ int fm_cleanup_scan_cancelable(const struct fm_vfs *fs, char drive, int64_t now,
     if (!r && p->drive == 'C') r = clean_root(p, "/tmp", FM_CLEAN_TEMP);
     if (!r) { r = fm_join(path, root, "TEMP"); if (!r) r = clean_root(p, path, FM_CLEAN_TEMP); }
     if (!r) { r = rb_join(path, root, "system/TEMP"); if (!r) r = clean_root(p, path, FM_CLEAN_TEMP); }
+    if (!r && fs->internet_cache) {
+        char cache[FM_PATH];
+        int found=fs->internet_cache(fs->ctx,cache);
+        if (!found && fm_volume(cache)==p->drive) {
+            p->categories[FM_CLEAN_INTERNET].available=1;
+            r=clean_root(p,cache,FM_CLEAN_INTERNET);
+        } else if (found && found!=-ENOENT) clean_error(p,found);
+    }
     if (!r && p->categories[FM_CLEAN_RECYCLE].available) {
         char bin[RB_DIRLEN]; r = rb_dir(p->drive, bin);
         if (!r) r = clean_root(p, bin, FM_CLEAN_RECYCLE);
@@ -179,7 +188,7 @@ static int clean_remove(struct fm_cleanup *p, struct clean_entry *e)
         locked = 1;
     }
     r = clean_check(p, (unsigned)(e - p->entries));
-    if (!r) r = e->meta.type == FM_DIR ? p->fs.rmdir(p->fs.ctx, e->path) : p->fs.unlink(p->fs.ctx, e->path);
+    if (!r) r = p->fs.remove_if ? p->fs.remove_if(p->fs.ctx,e->path,&e->meta) : e->meta.type == FM_DIR ? p->fs.rmdir(p->fs.ctx,e->path) : p->fs.unlink(p->fs.ctx,e->path);
     if (!r) {
         if (e->meta.type == FM_FILE) { p->progress.items++; p->progress.bytes += e->meta.size; }
         if (locked && e->bin_top) {
@@ -200,7 +209,7 @@ int fm_cleanup_step(struct fm_cleanup *p)
     if ((p->selected & (1u << e->category)) && !e->anchor &&
         (e->meta.type == FM_FILE || e->category == FM_CLEAN_RECYCLE)) {
         int r = clean_remove(p, e);
-        if (r == -EAGAIN || r == -ENOENT) p->progress.skipped++;
+        if (r == -EAGAIN || r == -ENOENT || r == -EBUSY) p->progress.skipped++;
         else if (r) clean_error(p, r);
     }
     return 1;
@@ -217,10 +226,7 @@ void fm_cleanup_destroy(struct fm_cleanup *p)
 }
 uint64_t fm_cleanup_low_threshold(uint64_t capacity)
 {
-    const uint64_t mib = 1024ull * 1024;
-    if (capacity <= 512 * mib) return 25 * mib;
-    if (capacity >= 2048 * mib) return 65 * mib;
-    return 25 * mib + (capacity - 512 * mib) * 40 / 1536;
+    return lr_disk_threshold(capacity);
 }
 int fm_cleanup_space_warning(uint32_t *seen, char drive, uint64_t capacity, uint64_t free_bytes)
 {

@@ -16,10 +16,22 @@ struct du3_connection {
     struct du3_transport transport;
 };
 int du3_connect(struct du3_connection *, int channel, const struct du3_transport *);
+/* On EOF close the old fd and obtain a new authenticated desktop channel
+ * with ciuki_desktop_connect(timeout_ms) (ciuki/channel.h). Call du3_connect again;
+ * SHELL_READY then invalidates every old window tuple. Recreate windows,
+ * restore SESSION_ANSWER registration and re-add tray icons. Never reuse
+ * in-flight request tokens or dispatch old queued events across connections. */
+uint32_t du3_session_answer(struct du3_connection *, uint32_t window,
+    uint32_t generation, uint32_t serial, uint32_t answer);
 /* Returns request token, or zero with errno. Caller retains its fd on send;
  * transport transfers a reference. Payload is the documented byte encoding. */
 uint32_t du3_request(struct du3_connection *, unsigned opcode, uint32_t window,
                      uint32_t generation, const void *payload, unsigned bytes, int fd);
+/* One-way DAMAGE, SCROLL, TEXT_CARET, SOUND, ACCESS_PUBLISH or foreground
+ * MENU notice. Zero token, no RESULT, no fd; 0 sent, -1 errno. Does not
+ * retrieve input or acknowledge UI progress. Other operations are refused. */
+int du3_notify(struct du3_connection *, unsigned opcode, uint32_t window,
+               uint32_t generation, const void *payload, unsigned bytes);
 /* 1 event, 0 clean EOF, -1 errno (including EAGAIN); no implicit PONG. */
 int du3_next(struct du3_connection *, struct desk_packet *);
 int du3_ui_progress(struct du3_connection *, uint32_t window, uint32_t generation, uint32_t ping);

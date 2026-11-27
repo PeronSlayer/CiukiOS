@@ -87,6 +87,15 @@ static int fcb_find(struct dos_file *d,struct dos_file_process *p,struct dos_fil
     fs_wr16(f+27,(uint16_t)entry->first); fs_wr32(f+29,entry->size);
     write_guest(d,p->dta,out,33+prefix); return 0;
 }
+/* Keep the destination's path buffers out of the retained search frame. */
+static __attribute__((noinline)) int fcb_rename_match(struct dos_file *d,const uint8_t *b,uint8_t name[37],
+                                                     struct vfs_table *t,const char *native) {
+    for (unsigned i=0;i<11;i++) if (b[17+i]!='?') name[1+i]=b[17+i];
+    char path[FS_PATH_BYTES],dest[FS_PATH_BYTES]; int e=fcb_path(d,name,path); if (e) return e;
+    struct vfs_table *other; unsigned gd;
+    e=route(d,path,&other,dest,&gd,true);
+    return e ? e : vfs_rename(t,native,dest);
+}
 static __attribute__((noinline)) int fcb_mutate(struct dos_file *d,struct dos_file_process *p,uint8_t *b,uint8_t attr,bool rename) {
     char path[FS_PATH_BYTES],native[FS_PATH_BYTES]; struct vfs_table *t; unsigned drive; int e;
     if ((e=fcb_path(d,b,path)) || (e=route(d,path,&t,native,&drive,true))) return e;
@@ -96,14 +105,8 @@ static __attribute__((noinline)) int fcb_mutate(struct dos_file *d,struct dos_fi
         uint8_t name[37]={0}; name[0]=(uint8_t)(drive+1);
         short_fcb(entry.alias[0] ? entry.alias : entry.name,name+1);
         if ((e=fcb_path(d,name,path)) || (e=route(d,path,&t,native,&drive,true))) return e;
-        if (rename) {
-            for (unsigned i=0;i<11;i++) if (b[17+i]!='?') name[1+i]=b[17+i];
-            char dest[FS_PATH_BYTES];
-            if ((e=fcb_path(d,name,path))) return e;
-            struct vfs_table *other; unsigned gd;
-            if ((e=route(d,path,&other,dest,&gd,true))) return e;
-            e=vfs_rename(t,native,dest);
-        } else e=vfs_delete(t,native);
+        if (rename) e=fcb_rename_match(d,b,name,t,native);
+        else e=vfs_delete(t,native);
         if (e) return e;
         e=vfs_find_next(t,&find,&entry);
     } while (!e);
@@ -158,7 +161,13 @@ static __attribute__((noinline)) int fcb_service(struct dos_file *d,struct dos_f
     if (!s->refs || s->generation!=m->generation || (e=handle_live(s))) { if (!e) e=-FS_EBADF; goto fail; }
     if (s->table) { s->table->owner=owner(d,p->psp); s->table->request=&d->request; }
     if (ah==0x10) {
-        if (s->kind==DOS_FILE_REGULAR) e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
+        if (s->kind==DOS_FILE_REGULAR) {
+            struct dos_storage_scope scope; dos_storage_table_enter(&scope,s->table,&d->request);
+            e=vfs_handle_times(s->table,s->handle,fs_rd16(b+20),fs_rd16(b+22));
+            if (!e) e=vfs_commit(s->table,s->handle);
+            if (!e) e=fcb_release(d,m);
+            dos_storage_leave(&scope); if (e) goto fail; goto done;
+        }
         if (!e) e=fcb_release(d,m); if (e) goto fail; goto done;
     }
     bool block=ah==0x27 || ah==0x28,random=block || ah==0x21 || ah==0x22;

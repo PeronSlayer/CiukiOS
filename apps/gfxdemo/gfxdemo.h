@@ -19,6 +19,9 @@ enum { GFX_TABS=1, GFX_RUN, GFX_SHADE, GFX_PAUSE, GFX_BACKEND, GFX_NATIVE, GFX_F
 struct gfx_scene {
     uint32_t pixels[GFX_MAX_W*GFX_MAX_H]; unsigned width,height; int error;
     uint32_t *target; const struct ciuki_gl_lease *lease; int presented;
+    /* fx-glwindow: a windowed frame swapped by the GPU into the desktop's
+     * window region (ciuki_gl_present_window); presented as for a lease. */
+    struct ciuki_gl_window *window;
 };
 /* Full-screen state of the common present lease (DESK_LEASE). */
 enum { GFX_WINDOWED, GFX_FULL_REQUESTED, GFX_FULL_ACTIVE };
@@ -52,10 +55,15 @@ struct gfx_app {
      * engine's completion accounting after the latest frame, and the
      * full-screen state (GFX_WINDOWED...). */
     unsigned backend, full_width, full_height;
+    unsigned backend_applied; /* effective GL policy + 1; zero before selection */
     int backend_error, full_state, full_error;
     struct ciuki_gl_status gl;
+    /* fx-glwindow: the desktop granted the scene viewport to the GPU
+     * (DESK_GPU_WINDOW): Automatic renders in hardware in the window too. */
+    int gpu_window;
 };
 void gfx_set_backend(struct gfx_app *,unsigned policy);
+void gfx_apply_backend(struct gfx_app *);
 void gfx_invalidate_status(struct gfx_app *);
 void gfx_gl_status(struct gfx_app *);
 const char *gfx_backend_name(unsigned policy);
@@ -72,6 +80,10 @@ static inline uint64_t gfx_wait_ns(uint64_t now,uint64_t slot)
     return 1000000ull;
 }
 void gfx_update_scene(struct gfx_app *);
+/* fx-glwindow: the scene is shown 1:1 (a GPU window region needs it), and
+ * one frame rendered and swapped through w (result in scene.presented). */
+int gfx_gpu_eligible(struct gfx_app *);
+void gfx_render_gpu(struct gfx_app *, struct ciuki_gl_window *w);
 void gfx_prepare_scene(struct gfx_app *,const uint32_t *front,unsigned stride);
 void gfx_diff_scene(struct gfx_app *,const uint32_t *front,unsigned stride);
 void gfx_submit_scene(struct gfx_app *,uint32_t *front,unsigned stride);

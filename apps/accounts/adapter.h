@@ -41,6 +41,7 @@ struct acct_subject {
     uint32_t session_id;
     /* Kernel/supervisor attestation, never bits in an account IPC request. */
     int safe_mode;
+    int ssh_profile; /* kernel-attested SYSTEM SSH lineage, PROFILE reads only */
     uint32_t role, service, endpoint_generation, service_generation;
     uint32_t role_generation; /* retained peer role instance, distinct from server link generation */
 };
@@ -59,6 +60,9 @@ struct acct_kernel {
     int (*active_uid)(void *, uint32_t); /* 1 active/closing, 0 inactive, -errno */
     uint64_t (*monotonic_ms)(void *);
     int (*entropy)(void *, void *, size_t); /* 0 or -errno, all bytes or none */
+    /* Optional production first-boot seam: public SID (12) or blank salt
+     * (16) only. Bounded identity fallback, never credential randomness. */
+    int (*bootstrap_material)(void *, uint64_t volume, void *, size_t);
     void *(*allocate)(void *, size_t);
     void (*deallocate)(void *, void *, size_t); /* caller wipes first */
     int (*picture_valid)(void *, uint32_t uid, const char *relative);
@@ -90,6 +94,12 @@ struct acct_kernel {
      * and target uids, the target's type and the result. No name, password
      * or picture. NULL in host fixtures that do not record. */
     void (*audit)(void *, unsigned operation, uint32_t caller, uint32_t target, const char *type, int status);
+    /* Private diagnostic, separate from the stable management audit record.
+     * A retry is nonterminal; failure names the last executing sub-step. */
+    void (*manage_note)(void *, unsigned operation, const char *step, int status, unsigned retries);
+    /* Interactive authentication worker only; cancel drops an undelivered
+     * attempt. No hook on unlock, enrollment or failed local authentication. */
+    int (*network_logon)(void *,uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel);
 };
 
 enum acct_owner_op { ACCT_OWNER_PREPARE = 1, ACCT_OWNER_COMMIT,
@@ -147,6 +157,12 @@ struct acct_owner {
     /* RESERVE alone allocates durable keys/locators/generation and a receipt
      * slot, including early ABORT. PREPARE requires RESERVED. */
     int (*call)(void *, const void *request, size_t, void *reply, size_t, size_t *);
+    /* fx-layout R3-5 (optional; NULL means layout 0): the layout of the
+     * system volume as the kernel OWNER reports it on this link: 0 legacy,
+     * 1 native, -errno. Never derived from a directory or the environment. */
+    int (*layout)(void *);
+    /* Actual filesystem SFN and retained old root from the sealed move map. */
+    int (*profile_names)(void *, const char *root, uint8_t short_name[11], char old_root[64]);
 };
 
 /* Names are constants below the SYSTEM-only /System/Security directory.

@@ -53,6 +53,33 @@ with our pinned inputs must match one another. Keep that distinction in evidence
 
 ## Architecture and activation
 
+**fx-bc round-5 physical-mode amendment (lead decision 2026-11-06).** The
+resident-VMM/IFS rules below apply to V86/DPMI sessions. Restart in CiukiDOS
+mode instead completes native shutdown (including volume flush/unmount and
+device quiesce) and resets. The loader consumes a one-shot configuration,
+then boots the **same unified kernel binary** in real mode from physical
+FAT32 C:. A private CDOSREAL cookie plus BH=C7h selects `/System/DOS/CONFIG.SYS`; no CIUKIDF.SYS means the
+existing local FAT backend stays active. Custom AUTOEXEC or DOSSTART runs;
+EXIT/program end/WIN flush DOS and reboot to the GUI. Root startup files are
+preserved. There is no concurrent VMM, second DOS kernel, live handover or
+private-journal export. See [DOS properties](dos-program-properties.md#physical-ciukidos-restart-and-outer-placement-fx-bc-round-5)
+and [fx-bc evidence](../validation/fx-bc-dos.md). The new fork sources still
+need a successful pinned rebuild/qualification outside this sandbox before
+image integration.
+
+**fx-gap61 amendment (2026-11-19, DOS-9).** The physical session now also
+has the user's private DOS drive, without a live handover and without
+changing the fork: before the orderly shutdown the VMM writes the merged
+drive (base plus journal) to a file of the owner's store and names its
+whole-disk sectors; the real-mode block driver `CIUKIDSK.SYS` serves it to
+the same unified kernel's local FAT code; at the next native read of that
+namespace the changed sectors become one journal commit. The statement above
+that there is no private-journal export is superseded for this file-level
+round trip; the V86/DPMI rules are unchanged. See
+[dos-program-properties](dos-program-properties.md#the-ciukidos-drive-in-ciukidos-mode-fx-gap61-g4-dos-9)
+and [fx-gap61-dosmode](../validation/fx-gap61-dosmode.md).
+
+
 One guest kernel binary, its DOS drivers and its shell run in the existing
 private V86/DPMI address space. The CiukiOS VMM remains a separately linked
 protected-mode binary. Communication is through the documented checked DFVM
@@ -93,7 +120,8 @@ performs filesystem activation at this same boundary, in one transaction:
    existing f3-47 provider/cache/overlay and native FAT/VFS adapter.
 3. Register/admit guest SFT slots, the root PSP/JFT, live SDA fields, CDS array,
    device headers and process hooks atomically. Convert the C: drive view to
-   the redirected/IFS route; publish D: read-only and E: according to policy.
+   the redirected/IFS route; publish D:/E: according to the fx-dosrebase
+   amendment below.
 4. Publish the active binding only after both owners can unwind. After activation,
    COM/MZ/overlay loads, CONFIG shell loads and all FCB/handle I/O on managed
    drives use the VMM. No transparent local-FAT fallback is permitted on a
@@ -223,7 +251,17 @@ and injected negative/partial transfers, with no DTA or FCB scribble.
 
 ### Redirected-drive classification matrix
 
-Managed C: (private writable FAT16 view), D: (read-only system view), and E:
+**fx-dosrebase amendment, owner decision 2026-11-15:**
+[The directive](../directives/fx-dosrebase.md) supersedes earlier statements
+that force every host view read-only. User-session D:/E: writes use the VM
+owner's retained subject and the same shared VFS/cache as native programs;
+SEALED/SECRET paths and read-only media deny with DOS 05h. Internal/system
+VMs retain read-only host mappings. Raw-sector restrictions are unchanged.
+The same amendment preserves old private-C journals on verified retained
+bases and offers explicit file-level migration in Properties / Program.
+See [research and implementation decisions](../validation/fx-dosrebase.md).
+
+Managed C: (private writable FAT16 view), D: (host system file view), and E:
 (present removable view, policy-controlled read/write) use `CDSNETWDRV` with
 the IFS `CDSPHYSDRV` bit. They do not expose a writable DOS DPB. In pristine
 K2043 that network bit makes `get_dpb()` NULL (`fatfs.c:86–93`), rejects
@@ -276,6 +314,371 @@ invalidation rules. It grants no access to native physical disks and cannot
 reactivate local FAT. DOS absolute APIs above deliberately reject managed
 drives even though the BIOS provider exists; warm file reads use neither path.
 
+### Persistent managed C: of a desktop DOS Box (fx-dosc, 2026-10-29)
+
+**Finding.** Managed C: is one store with two routes. After activation,
+INT 21h file I/O reaches the VMM's private FAT mount
+(`dos_file_vm.c:195–197`), whose provider is `dosvm_disk_provider_init`.
+Guest INT 13h reaches the same provider through `dosvm_file_disk`
+(`dos_file_vm.c:432–443`). Both end in `disk_read_locked` and
+`disk_write_locked` over the read-only `UNIFIED.IMG`. Before fx-dosc, only a
+Programs > Games title wrote a persistent journal there
+(`dosvm_disk.c:398`, f3-64). A desktop DOS Box (Run or Start, no title,
+`apps/dosbox/dosbox.c:326`) has game 0 and kernel 2
+(`dosvm_client.c:535–542`), so it took the transient path. That path is a
+`G0K2<sha>V<gen>.COW` file in `PROFILE(uid)\Settings\DOS`
+(`dosvm_disk.c:433–437`) with an in-memory index of 1024 sectors
+(`dosvm_internal.h:30,321`). The 1025th distinct sector failed with
+`-ENOSPC` (`dosvm_disk.c:636`), and the file was deleted at the end of the
+session (`dosvm_disk.c:746`). Nothing the guest installed outlived the
+window.
+
+**Windows 98.** Each MS-DOS-based application runs in its own VM (Resource
+Kit `build/rskt/wrkc25_5.htm:89–91`, `wrkc25_1.htm:30`). Its file calls are
+not private to that VM. "The Installable File System Manager (IFSMGR)
+receives all INT 21 calls and determines which file system driver should
+receive the call" (`wrkc10_7.htm:47`; architecture in `wrkc28_5.htm:18–85`).
+An MS-DOS application is installed "by running its Setup.exe file"
+(`wrkc25_2.htm:56–58`), and the result stays on the disk. Microsoft's
+[The Old New Thing, "What was the role of MS-DOS in Windows 95?"](https://devblogs.microsoft.com/oldnewthing/20071224-00/?p=24063)
+says the same: a program's INT 21h goes first to the 32-bit file system
+manager, which does the work itself. Interface context:
+[Win95 DDK IFSMgr_Ring0_FileIO](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S312A.HTM).
+The Resource Kit is research-only and is not copied into the repository.
+
+**Decision.** A user's desktop DOS Box keeps its managed C: in the existing
+f3-64 journal. No new store or format is added:
+
+- It uses namespace 0, `DOS_SAVE_DESKTOP`, at
+  `PROFILE(uid)\Settings\DOS\G0K2<base-sha256>.COW` (`dos_save.h`,
+  `dosvm_disk.c`). Root, binding and per-user isolation are the sec-k05 rules
+  (user-security-contract.md 8.4).
+- The header, validation, commit frontiers, seal at an orderly close,
+  forced-end recovery and identity archive are the f3-64 rules.
+- The journal limit is 256 MiB (`DOS_SAVE_DESKTOP_QUOTA` = 262144 sectors ×
+  1 KiB): room for one record per sector of the private disk. Titles keep
+  64 MiB.
+- At the limit, or when the system volume is full, writes report ENOSPC and
+  the window says "Drive C: is full". Amendment 8 keeps the session writable
+  so a retained batch can commit after outer space is freed. A successful
+  retry clears the full indication if quota still permits new records.
+- **One writer.** The journal is opened deny-all. A second desktop window of
+  the same user, opened while the first holds it, gets the share conflict
+  (`-VFS_ESHARE` or `-VFS_ECRITICAL_SHARE`) and keeps a transient overlay. That overlay is now named
+  `VM<gen>.COW`, because the namespace-0 pattern `G0K*.COW` archives every
+  other name it finds. The kernel logs
+  `[dosvm] desktop-c ... action=transient reason=in-use`, and the window
+  never reads the held journal.
+- Kernel-internal VMs (probes, conformance) stay transient, also as
+  `VM<gen>.COW`. Title windows are unchanged.
+- A read-only system volume leaves C: read-only, as for titles.
+
+**Lead amendment 1 (2026-10-29).** The deny-all handle owns the journal
+before its size is read with `vfs_handle_stat`; the earlier path stat is only
+an existence check for read-only-volume handling. A writer that commits and
+closes during that check must hand over its complete committed frontier.
+Use `vfs_open_claim` with explicit DOS deny-all sharing (mode 1) to preserve
+its sharing-specific error. Only that result permits a transient desktop C:;
+authorization denials, read-only file attributes and busy policy retries
+propagate. ENOSPC from append, marker or either barrier marks the journal
+full without advancing the committed frontier; amendment 8 makes this
+recoverable after space is freed, preserving the immutable batch.
+
+**fx-wgate: slow writes and commit.** The 2 s budget is appropriate for
+ordinary DOS queries and lock waits, but not as a lifetime limit for a write
+or durable close on a slow disk. Unified IFS mutations, close, explicit
+commit, reset and synchronous opens use a 30 s total request budget; read
+queries retain 2 s. INT 24h retries share the original operation's deadline.
+fx-dosperf amendment 6 changes redirector writes to a 30 s no-progress
+deadline: accepted native write slices and successful nonempty journal
+commits renew it. A fixed ten-minute wall-clock ceiling bounds each attempt,
+including nested storage scopes. Empty polls and failed commits do not renew
+it. Queries and other mutation budgets are unchanged.
+**fx-dosvm-beta1 (2026-10-31) supersedes the request budgets above.** A
+guest file request through the unified IFS has no wall-clock budget, like a
+native read or write (`syscalls_file.c`, deadline `UINT64_MAX`). It ends on
+completion, a device error (EIO, quarantine, read-only media, media change)
+or cancellation (VM stop, binding retired). A storage scope opened under such
+a request inherits it. Internal bounded waits that still expire (the journal
+capacity wait without progress, a command's queue age, a storage scope with
+no DOS parent) return `-VFS_ETIMEOUT`, which the IFS replays as the guest's
+Retry would, without INT 24h; a read never returns a short count for it.
+INT 24h reports device and media conditions only (its DI codes 00h-0Ch).
+Windows 98's IFSMGR hands each INT 21h to the file system driver, which
+issues its I/O through IOS (Resource Kit `wrkc10_7.htm`); no elapsed-time
+limit belongs to that path. Evidence and tests:
+[fx-dosvm-beta1 validation](../validation/fx-dosvm-beta1.md).
+
+These values are CiukiOS policy, not claimed Windows 98 constants. Journal
+append and commit replace a DOS file deadline with a 30 s storage context,
+preserving task identity and VM cancellation. Nested storage and journal
+scopes retain the original storage deadline: gate waits, close timestamp
+publication, and both journal barriers consume the same remaining budget.
+Calls with
+no caller context already run outside INT 21h and retain the device's bounds.
+Transport timeout/quarantine remains owned by the device driver.
+
+Timeout, cancellation and retry leave both FAT and the journal writable and
+retriable. DOS receives its existing read/write-fault or not-ready result, never
+write protection unless the medium really is protected. A journal retry
+overwrites the tentative record/marker at the unchanged append frontier;
+hash/index/committed state advances only after successful publication. Device
+errors still fail the journal; ENOSPC follows amendment 8's retryable space
+policy. The outer file buffers immutable records in the shared cache and
+zero-extends by 64 KiB, avoiding a FAT transaction per record header and
+payload. The journal retains both data-before-marker barriers. The
+fx-dosc-commit lazy and close hooks use this same commit entry point.
+See [fx-wgate validation](../validation/fx-wgate.md) for primary sources,
+barrier measurements, recovery checks and integration limitations.
+
+This follows the Resource Kit filesystem arbitration described above and
+Microsoft's [Win95 DDK IFSMgr_Ring0_FileIO](https://techshelps.github.io/MSDN/WIN95DDK/HTML/S312A.HTM)
+(`GetFileSize` takes an opened handle), and
+[Microsoft's explanation of Windows 95 DOS boxes](https://devblogs.microsoft.com/oldnewthing/20071224-00/?p=24063)
+(global file sharing across boxes). The host calibration reader hashes the
+exact declared base bytes, requires a 64-lowercase-hex-plus-newline sidecar
+and matching journal identity, and treats an explicit digest as an assertion.
+Short reads within the declared base fail; only bytes beyond the cut base
+are synthesized as zeros. These are validation and error-handling repairs;
+they add no new persistence policy or storage format.
+
+**Bounded durability (fx-dosc-commit, 2026-10-29).** The Resource Kit's
+`wrkc10_6.htm` (VCACHE), `wrkc10_7.htm` (VFAT lazy writes),
+`wrkc26_4.htm` (cache lazy writing) and `wrkc10_9.htm` (synchronous commits
+and write-behind) distinguish deferred writes from explicit commits.
+Microsoft [KB 247485](https://ftp.zx.net.nz/pub/archive/ftp.microsoft.com/MISC/KB/en-us/247/485.HTM)
+also documents synchronous file commits as the Windows 98 default. These
+sources do not specify an exact lazy-write interval: **3 seconds is CiukiOS
+policy**, within the directive's 2–5 second bound, not a claimed Windows
+timer measurement. With fx-dosperf write-behind, successful writes reset the
+idle deadline. Capacity pressure requests earlier service, so a continuous
+copy still drains bounded batches.
+
+The PIT only wakes the supervisor when a persistent VM's interval expires.
+In task context the supervisor flushes the VM's private FAT mount through
+VFS, then the provider commits the journal. The current logical FAT provider
+bypasses the native block cache: its data, directory and FAT sector writes
+already reach the journal directly. Private FAT C2 flushes now acknowledge
+consistent points only; they never commit the journal. Explicit FAT commit
+uses a separate internal callback after mirror repair under the writer turn,
+through the same reservation-free device window. Lazy flush and unmount use
+that path too; raw pre-activation flush commits the provider explicitly.
+Before the mount exists it flushes the raw provider instead. This also runs
+for halted, idle and parked VMs; no disk I/O runs on the PIT or VM audio clock.
+Mount/unmount guards suppress lazy admission until a stable view is
+published. They join any earlier lazy operation before changing the view,
+including nested failed-activation cleanup; the raw fallback cannot commit
+an unpublished mount between its FAT mirror writes.
+An activation failure retains discard state through teardown, including an
+orderly close, so an incomplete unpublished mount never seals its tail.
+An in-flight flush pins the VM until teardown can safely release its mount.
+Idle journal commits add no records; one flush coalesces a sector burst.
+Storage errors retain the existing failure/read-only and recovery semantics;
+the interval is a service deadline, not a guarantee across failed storage or
+an unscheduled supervisor.
+
+DOS close (including duplicate handles and FCB close) commits changed files
+before releasing their native descriptions. Disk reset (0Dh), file commit
+(68h), and extended-open write-through (6Ch, mode bit 14) retain their
+synchronous VFS flush paths. Microsoft documents close/FCB close and disk
+reset in [The MS-DOS Encyclopedia, system calls](https://www.pcjs.org/documents/books/mspl13/msdos/encyclopedia/section5/),
+68h in the [MS-DOS 3.3 Programmer's Reference](https://www.pcjs.org/documents/books/mspl13/msdos/dosref33/),
+and extended-open commit flags in the [MS-DOS Programmer's Reference, including version 5](https://ftpmirror.your.org/pub/misc/bitsavers/pdf/microsoft/msdos_5/Microsoft_-_MS-DOS_Programmers_Reference_1991.pdf)
+(chapter 3.5.3, page 27).
+The VMM's unified IFS close is shared by handle and FCB calls. Its own
+trusted dirty state governs commits; guest SFT flags cannot suppress them.
+Amendment 1 separates durability from the DOS file request's two-second
+budget. A synchronous commit enters a dedicated, cancellable storage request
+with a fresh 30-second total deadline, inherited task/owner attribution and
+wait diagnostics. Close-time timestamp publication and final description
+retirement share that request, since either can reach a FAT barrier.
+Time spent there does not consume the remaining DOS file
+budget, including its final bookkeeping and INT 24h Retry. A storage timeout
+is a retryable critical error; timeout/device-error classification in the
+journal, cache and FAT belongs to fx-wgate. Thirty seconds is a CiukiOS
+storage bound, not a Windows timer claim. The lazy service uses the same
+storage bound. Before flushing a mounted private C:, it takes the volume's
+writer turn, releasing volume reservations while waiting, then enters the
+provider gate. This prevents a commit between a logical FAT operation's
+mirror writes. The Resource Kit's IFSMGR/VFAT account above and KB 247485
+require synchronous explicit durability; neither justifies sharing the DOS
+request deadline or flushing an incomplete FAT mutation.
+Amendment 10 prepares orderly unified teardown before retiring the DFV2
+binding or any descriptions. Retryable close failures keep the mount,
+runtime, pending shrink and acknowledged journal owned for Retry. The
+private unmount spends its existing endpoint promise: remaining clean-flag
+records and commit/seal markers are accounted separately, and retries resume
+after completed marker/mirror transitions without fresh outer capacity.
+Amendment 11 completes ordinary mirror repair and its initial commit before
+entering that fixed budget. The final journal seal is also preparation:
+a retryable seal failure retains the unified binding, tables and runtime.
+Pending shrink capacity pressure during STOPPING drives the existing volume
+repair/snapshot/writeback path and resumes under the same storage deadline;
+an attempt that drains no batch returns its retryable error.
+An interrupted shrink's mirror repair also advances its reclamation cursor
+and free-count accounting before another allocator can reuse that cluster.
+Amendment 2 also retains an interrupted logical FAT mirror intent after the
+writer returns. Before any later mutation or barrier, all copies of that
+entry are completed under the writer turn, preserving FAT12 adjacent nibbles
+and FAT32 reserved bits. Explicit handle commits take that turn too; unmount
+repairs before the orderly journal seal. A power cut before repair discards
+the uncommitted journal tail. A queue expiry before dispatch is a retryable
+timeout and never a device failure. The lazy service retains transient flush
+debt until a successful retry; only confirmed loss or a device failure sets
+the VM's data-loss report.
+Orderly stop still flushes and seals; forced stop replays only a valid
+committed frontier. Journal format, per-user ownership, 64/256 MiB quotas,
+two commit barriers and reserved seal space remain the existing rules.
+
+**Write-behind throughput (fx-dosperf).** Persistent VM stores optionally
+coalesce uncommitted versions of a sector in a bounded page-backed journal
+buffer. Committed records are immutable. The buffer uses the VM's existing
+private allocation callbacks and commitment; head, LBA and data pages appear
+in the VM ledger and are freed after successful commit or teardown. Capacity
+is 3584 sectors shared across the active and frozen batches. At most 458
+buffer pages cover both heads, rounded data/LBA pages and partially failed
+allocations; the index remains at most 256 pages.
+3072 pending sectors requests lazy service before a new IFS mutation takes
+any VFS lock or writer turn. Two seconds is the host-model latency target;
+the original bounded DOS write request owns admission. A small
+reserve permits interrupted mirror repair and orderly unmount at capacity.
+Ordinary buffered writes issue no journal I/O. Large operations which exhaust
+ordinary capacity retry admission outside native ownership under the same
+request budget. Terminal deadline/device failures retain the critical-error
+path and original transfer range rather than a disk-full short count.
+
+**Cache coherence and throttling (fx-dosperf amendment 5).** A successful
+provider sector write updates that sector in a resident 64 KiB VM read block.
+An error invalidates the block, since an issued write may have changed data.
+Successful writes must not discard the other 127 sectors and repeatedly
+merge their journal records through the outer FAT. File-position cursors and
+the allocator's next-free hint retain their existing validity rules.
+When watermark admission or an internal capacity retry throttles a writer,
+the native operation has already released its private writer turn,
+reservations and provider gate. The waiter may claim the same lazy worker
+operation and flush a complete snapshot on its own task. An atomic lazy-busy
+claim excludes the supervisor; a batch already in flight keeps its ownership.
+Durable I/O never runs while the waiting writer retains native ownership.
+See [the measured costs and hard-cap regressions](../validation/fx-dosperf.md).
+
+**Growing open files (fx-dosperf amendment 3).** A successful native write
+publishes its current directory size and complete FAT mirrors; lazy service
+can freeze that point without a DOS close. Reaching the 3072-sector high
+watermark makes the worker due immediately, even during continuous writes.
+Each supervisor poll consumes the PIT notification even if an intervening
+write postponed the idle deadline. A later deadline or capacity kick can
+therefore notify again. The notification is pending work, not proof that
+the old deadline still holds. Timer callbacks only wake the supervisor;
+snapshot capture and durable writeback retain their existing ownership.
+A transient native `EAGAIN` during a later write slice unwinds native
+ownership and retries capacity admission plus the unfinished byte offset
+under the request's progress deadline and fixed wall-clock ceiling. A capacity wake is never exposed as DOS
+"drive not ready"; terminal/device and media-generation errors retain
+normal handling. Zero-length write/truncate retries use the same rule.
+**FreeCOM preallocation (fx-dosperf amendment 8).** COPY seeks the destination
+to the source length, writes zero bytes, then rewinds before transferring
+data. On the private logical DOS volume, zero-byte growth uses bounded FAT
+reservations, publishes each completed size, and leaves allocated sectors'
+contents unchanged, matching FreeDOS `dos_extend`. It never relocates and
+initializes another whole-file chain on retry. DOS positions advance only for completed
+data slices; zero-byte resize leaves the position unchanged. Native POSIX
+truncation and physical host-file initialization retain their existing rules.
+This is limited to that VM's own logical disk, base and per-user journal.
+See [amendment 8 research and measurements](../validation/fx-dosperf.md).
+Rate-limited `lazy-defer` records distinguish capacity waits, unfinished
+publications and consumed wakes whose idle deadlines moved forward.
+
+At commit, the existing CSDAT01 records are generated from these pages into
+one ordered outer FAT append, including initialized marker space. The append
+reuses the existing one-page cluster claim table (at most 1024 claims), with
+no large contiguous scratch allocation. Every outer C2 data/chain/link/size
+barrier and both journal barriers remain. No journal format, reader, identity,
+quota or public ABI changes. Admission/deadline errors after partial progress
+retain the original SFT position and count and raise INT 24h (unless the
+open mode suppresses critical errors); Retry replays the original range.
+A timeout renews Retry's admission budget and never becomes write protection.
+
+The production 4 KiB-cluster host model measures six barriers and 2.0103x
+physical writes for a 1 MiB copy including close, and 18 barriers/2.0087x
+for a 4 MiB copy with concurrent lazy service. The lead accepts this wire
+format overhead in fx-dosperf amendment 1; packed records are deferred.
+
+Lazy flush completes interrupted mirror repair under the private writer
+turn, freezes a complete-publication snapshot under the provider gate, and
+releases both before append and durability. The snapshot owns its original
+bytes, previous committed frontier, hash prefix and reserved marker offset.
+New writes own a separate batch, including new versions of frozen sectors;
+reads prefer the newer versions. Both batches share sector capacity and
+quota. Retirement updates only index slots still naming the frozen batch,
+publishes its hash/frontier and frees its pages under the gate. Retryable
+errors retain the identical snapshot; device errors revoke writes, while
+ENOSPC retains the snapshot for retry after space is freed (amendment 8).
+A newer incomplete mirror can never enter the old marker.
+Explicit commit/close joins an active snapshot, then commits the newer tail;
+seal finishes any retained attempt before adding a sealed frontier.
+
+The amendment-2 regression copies one 12 MiB file in 16 KiB FreeCOM
+requests through the production IFS, provider, journal, outer FAT/VFS and
+cache. Capacity waits run before any private writer turn/provider gate;
+retirement needs neither of those foreground reservations. Assertions require
+full counts without critical errors, at most two modeled seconds per write
+(including transfer during that request), and at most one modeled second per
+MiB overall at 8 ms per physical flush. The entire payload is verified after
+written close. These limits are host-model acceptance, not hardware timings.
+The 03:41 addendum additionally runs 12 MiB as three sequential 4 MiB files
+at each of 512 B, 1 KiB, 2 KiB and 4 KiB per write, retaining one journal and
+lazy worker across all files. Every close and create is included in the same
+request/time counters; each file's distinct payload and exact EOF are checked.
+IFS failures log their function, underlying error, DOS error and 8.3 leaf:
+the first eight failures per binding, then at most one per second. Sampling
+continues after the eight-entry failure table fills; names cannot inject
+serial control characters.
+
+Committed journal-prefix reads use a reader-owned positioned FAT cursor and
+a pinned description/mount, independent of the appender's cursor and busy
+state. Append never rewrites or relocates that prefix. Thus foreground FAT
+reads during a DOS write do not join idle commit barriers either. A volume
+transaction reference pins the private mount throughout detached durability;
+VM teardown continues to join the lazy worker before releasing ownership.
+
+**Historical sizing before fx-dosperf.** These figures were measured on the
+host with the production FAT/VFS and journal on the unified C: geometry (`docs/validation/fx-dosc.md`).
+An install costs 3.1–3.8 journal bytes per installed byte with 32 KiB or
+4 KiB writes, and 4.5–5.0 with many small files.
+
+| Install (size) | Journal |
+| --- | --- |
+| Descent-sized (6.1 MB) | 19–23 MB |
+| Duke Nukem 3D 1.3d shareware (12.8 MB) | 40–48 MB |
+| Shadow Warrior 1.2 shareware (29.6 MB) | 92–111 MB |
+
+The former path at the unchanged 64 MiB title bound refused the last of
+these. Write-behind coalescing changes that cost; title-by-title installer
+measurements must be repeated before asserting new capacity. The index costs 4 KiB
+per populated 1024-sector range, at most 1 MiB, inside the VM commitment.
+The host harness checks that a full index still passes the creation resident
+bound.
+
+**Limits (open, lead).**
+
+- A changed `UNIFIED.IMG` archives the user's C: as `G0-<date>.BAK` and starts
+  an empty one, as for titles. System updates change it. Without its old base
+  the archive cannot be mounted, so a file-level migration is needed before
+  such a change. Since fx-accuninst (G10) bundled-title removal no longer
+  changes it: removal is the record `C:\SYSTEM\DOS\GONE<n>.FLG`, and each
+  persistent view drops the title's untouched directory as one journal
+  transaction when its next VM opens (`docs/validation/fx-accuninst.md`).
+- Opening a window replays the whole journal. Host CPU cost is about
+  5.5 ms/MB; the time on the T23 is unmeasured.
+- Native programs cannot read the files: the journal is a sector log. Title
+  SAVE_EXPORT accepts titles 1..N only (`dosvm_client.c:393`), and D:/E: are
+  read-only in the DOS session (`dos_file_vm.c:198–215`). Windows 98 shows
+  these files in Explorer at once.
+- A second concurrent window is transient, not shared.
+- There is no compaction.
+
+These items are recorded in `docs/validation/fx-dosc.md`.
+
 ## Ownership and the DFVM adaptation
 
 The native VMM registry remains authoritative for VFS identity, position,
@@ -291,7 +694,7 @@ are neither trusted inputs to native pointers nor a disposable fake mirror.
 | Refcounts | Native authority plus transactional guest updates. 1116/1117/112E leave count management to DOS; `DosOpenSft` supplies an initial count only if zero. 1106's upstream caller expects the redirector to decrement count. Dup/clone and exit hooks must not count those changes a second time. |
 | SDA | `K:kernel/kernel.asm:584–600`: critical=+00, InDOS=+01, error locus/code/action/class=+03/+04/+06/+07, DTA=+0C, selected PSP=+10, default drive=+16. Register fields individually and update only owned fields at declared safe points. FreeDOS uses the following bytes for its own state. |
 | CDS | `K:hdr/cds.h:32–94`, `kernel/kernel.asm:388`: real VM-global cwd per drive and one default drive, shared across EXEC. `CDSNETWDRV` enables remote dispatch; its combination with `CDSPHYSDRV` denotes IFS. Pin returned 4409 flags/drive behavior to the agreed profile, not an invented network service. |
-| Errors and waits | DF5 persistent 59h, total 2000 ms wall deadline, cancellation/generation checks and INT24 continuation apply through every new route. A redirector has no right to wait while holding storage locks. |
+| Errors and waits | DF5 persistent 59h, 2000 ms file budget (suspended during the dedicated storage request for synchronous durability above), cancellation/generation checks and INT24 continuation apply through every new route. A redirector has no right to wait while holding storage locks. |
 
 **v1 cannot be bound unchanged.** Today `src/kernel/vm/dos_file_hook.inc:46–48`
 requires SDA, legacy entry, result and stack in the caller's single segment.
@@ -444,6 +847,30 @@ requested. Do not transplant bare-metal reset/APM writes into the native desktop
 Preserve any legacy-only
 behavior only in the old personality and identify it as such in tests.
 
+**Amendment: the shell fork's first patch (fx-batchpause, 2026-11-27,
+[fx-batchpause.md](../validation/fx-batchpause.md)).** Until this amendment
+the fork guest shipped the pinned FreeCOM 0.85a release binaries
+(`BIN/COMMAND.COM` and `XSWAP/CMD-IT.COM`; their C runtime banner reads
+"Open Watcom Contributors 2002-2021", an Open Watcom 2.0 runtime): f3-58 was
+never started. The fork guest now installs the source-built
+shell this section chose, with one patch and no other f3-58 item:
+
+| Item | Value |
+| --- | --- |
+| Sources | `freecom-0.85a-sources.zip` (pin above) plus `ciuki/patches/0003-freecom-shell-state.patch`, pinned with its four postimages in `ciuki/shell.json`; strict application, no offset or fuzz (`scripts/unified_shell.py`) |
+| Change | `shell/batch.c` `ciukiShellState()`: INT 2Fh AX=C149h BX=4853h CX=0002h, DH=state (0 a command line was taken, 1 waiting for an interactive command line, 2 a batch file started or ended), DL=batch files in progress. Called around the interactive `readcommand` (`shell/command.c`) and at `batch()`/`exit_batch()`. `shell/ver.c`: `- CiukiDOS 1` in the version string and the fixed date `Nov 27 2026 00:00:00` in place of `__DATE__`/`__TIME__` |
+| Build | upstream's `build.sh wc <language>` (XMS swap, heap patched to 6 KB), unchanged, with the Open Watcom 1.9 tools of `config/openwatcom.json`; English `COMMAND.COM` 85,678 bytes, Italian `IT\COMMAND.COM` 88,775 bytes |
+| Runtime | the link map names FreeCOM's own four libraries and `lib286/dos/clibs.lib` (95 modules; Sybase Open Watcom Public License 1.0, the pinned support file); the compiler's default-library records also name `math87s.lib` and `emu87.lib`, which the pinned tool set does not hold: Wlink warns (W1008) and resolves every symbol without them |
+| Qualification | H57 builds both languages twice (different roots and input times), requires identical bytes and records the two builds in `fork-qualified.json` (`shell_first`, `shell_second`); the installer, the Startup Disk payloads and the read-back take the shell only from that record |
+| Identity | `/D48/UNI.JSN` `shell.personality` = `ciukidos-shell-fork` with the manifest, patch and release-binary hashes; `/D48/SHELL.LIC` stays FreeCOM's licence text; `CIUKIDOS.TXT` names the patch and the C runtime |
+| Reference | the conformance reference guest and the pristine unified profile keep the release binaries |
+
+The monitor's use of the announcement is in
+[execution-abi.md](execution-abi.md) (fx-batchpause). The call is harmless
+without the monitor: nothing serves multiplex number C1h with BX=4853h and
+the registers return unchanged. Branding, the ported Ciuki commands and the
+other rows of f3-58 are not part of this amendment.
+
 ## Memory and device boundaries
 
 Do not raise any VM memory cap to make the new DOS fit. Existing VMM ownership
@@ -481,9 +908,31 @@ kernel text and data, SDA, SFT, CDS and every device header stay
 conventional, so the final-bind rule is unchanged, while the DFV2 lifecycle
 checks accept a process (PSP, arena header, JFT) in the VM's UMB arena that
 the monitor publishes (`dos_unified_upper`). `CIUKIEMM.SYS` only names the
-VMM's EMS in the device chain (`EMMXXXX0`); it is not a second EMS owner. Desktop/window rendering and virtual BIOS
+VMM's EMS in the device chain (`EMMXXXX0`); it is not a second EMS owner.
+The third measurement (fx-dosmem, 2026-11-01,
+[fx-dosmem.md](../validation/fx-dosmem.md)) moves the fx-dosdrive query DPB
+bank out of kernel data. It becomes DOS system data, an RBIL 01633 `E`
+sub-block that the kernel allocates at the late bind, in the UMB arena with
+DOS=UMB. The final bind accepts it there or in conventional memory. Every
+structure listed above stays conventional. Desktop/window rendering and virtual BIOS
 belong to CiukiOS, not the FreeDOS fork. Preserve the exact approved Ciuki
 portrait and original splash; no asset is regenerated by this transition.
+
+Amendment for device headers in the UMBs (fx-emmhigh, lead decision
+2026-11-01, [fx-emmhigh.md](../validation/fx-emmhigh.md)). A device header
+may live in the VM's published UMB arena (`dos_unified_upper`) when
+`DEVICEHIGH` loaded it from a UMB-capable configuration. Kernel text and
+data, SDA, SFT, CDS and the NUL header stay conventional, and so does the
+`CIUKIDF$` header with the registered driver extent. The final bind walks the
+device chain from NUL and accepts each header in conventional memory or
+inside the published upper arena; it refuses a header anywhere else above
+conventional memory (video RAM, the EMS frame, ROM, the HMA, an unpublished
+or overrun arena). The DFV2 lifecycle checks read no device header, so they
+are unchanged. The fork profile loads `CIUKIDF.SYS` with `DEVICE=` and
+then `CIUKIEMM.SYS` with `DEVICEHIGH=`: FreeDOS 2043 links a pending DOS=UMB
+only after a `DEVICE=`/`DEVICEHIGH=` line has loaded a driver, as HIMEM and
+EMM386 precede `DEVICEHIGH` in MS-DOS. Without DOS=UMB, `DEVICEHIGH` loads
+the driver low.
 
 ## Toolchain decision
 
@@ -645,3 +1094,102 @@ logs, all titles' private acceptance outside tracked files, the default
 switch and the retirement diary entry. Preserve the future DOS-personality
 source until explicitly retired for that purpose too. No intermediate hardware
 image is requested by this contract; existing owner limits on QEMU remain.
+
+
+## fx-doscp850 amendment: Italian DOS national language support
+
+The lead's 2026-11-14 decision supersedes the CP437-only country/NLS
+requirements above (including the DFV2 feature description). A new Italian
+session uses country 039 and OEM 850; English keeps country 001/OEM 437.
+Selection is fixed for the session lifetime. This is Windows 98 V86 DOS-box
+behaviour, not Windows NT NTVDM.
+
+Research and repository audit:
+
+- Windows 98 Resource Kit, Appendix A, “International Windows 98”,
+  “Changing the Code Page” (`build/rskt/wrkappa_3.htm`, read-only owner media):
+  regional settings and keyboard setup install the matching MS-DOS country,
+  code page and keyboard. DOS keeps the installed page; CHANGECP adjusts
+  fonts and configuration. Chapter 27, “General Troubleshooting”, lists
+  COUNTRY.SYS, NLSFUNC, DISPLAY and KEYB among the upgraded MS-DOS 7.1
+  components (`wrkc27_3.htm:462–556`); its MS-DOS mode section describes
+  the separate single-application environment. This amendment concerns
+  the V86 sessions hosted by CiukiOS.
+- [Microsoft MS-DOS 6.22 COUNTRY.TXT, Q117850](https://jeffpar.github.io/kbarchive/kb/117/Q117850/),
+  sections 1.3 and 4: Italy is 039, preferred page 850, keyboard IT
+  (IDs 141/142); COUNTRY and DISPLAY/MODE/KEYB configure distinct parts.
+- [FreeDOS COUNTRY](https://help.fdos.org/en/hhstndrd/cnfigsys/country.htm),
+  [NLSFUNC](https://help.fdos.org/en/hhstndrd/base/nlsfunc.htm),
+  [DISPLAY](https://help.fdos.org/en/hhstndrd/base/display.htm) and
+  [KEYB](https://help.fdos.org/en/hhstndrd/base/keyb.htm): the kernel already
+  supplies fixed NLS; NLSFUNC adds swapping, DISPLAY manages fonts, and KEYB
+  translates the keyboard. CiukiDOS supplies these fixed-session functions
+  in the fork and virtual BIOS rather than loading redundant TSRs.
+- [FreeDOS country source](https://github.com/FDOS/country/blob/master/country.asm),
+  verified against `kernel/country.asm` in the pinned K2043 source archive:
+  use `it_850`, `ucase_850`, `it_collate_850` (= `en_collate_850`), empty
+  DBCS, Italian S/N. Preserve the kernel's character-map far pointer.
+- [GetOEMCP](https://learn.microsoft.com/en-us/windows/win32/api/winnls/nf-winnls-getoemcp)
+  returns the system OEM page, and
+  [MultiByteToWideChar](https://learn.microsoft.com/en-us/windows/win32/api/stringapiset/nf-stringapiset-multibytetowidechar)
+  defines CP_OEMCP as that same page. ANSI remains 1252; native paths stay UTF-8.
+- [Microsoft's FAT specification, version 1.03](https://cscie92.dce.harvard.edu/fall2025/Microsoft%20Extensible%20Firmware%20Initiative%20FAT32%20File%20System%20Specification%2C%20Version%201.03%2C%2020001206.pdf),
+  pp. 29–32: Unicode LFNs preserve the name; an unrepresentable OEM alias
+  character becomes `_` with the lossy flag and a collision-checked numeric
+  tail. Apply that rule to CP850 characters absent from the existing disk's
+  CP437 aliases (for example `À`), without widening the other supported-name
+  limits. INT 21h/71A8h generates its basis in the session page, separately
+  from the native disk encoding.
+- [Microsoft's CP850 mapping](https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/PC/CP850.TXT)
+  defines the OEM/Unicode boundary. [Italian keyboard](https://learn.microsoft.com/en-us/globalization/keyboards/kbdit)
+  and the pinned FreeDOS MKEYB `KEYDEFIT.H` establish the vowel and modifier
+  positions; CP850 has no euro character (CP858 is a separate page).
+
+The previous implementation changed only the reported country to 039 while
+leaving page 437, guest uppercase/collation, filename conversion, keyboard
+translation and VGA ROM fonts unchanged. Replace that split with one
+country-selected package, snapshotted and protected by the existing DFV2
+bind checks. All IFS/LFN OEM boundaries use the session page. Native FAT
+storage retains its existing encoding; a legal OEM 8.3 Unicode leaf can be
+presented directly through the IFS, with the stored alias used otherwise.
+This avoids reinterpreting existing disk bytes when opening another locale.
+Classic find/next and wildcard deletion match the session's presented 8.3
+name with the existing DOS wildcard matcher, retaining the native directory
+cursor, attribute checks and access filtering. This also covers a CP850
+8.3 leaf whose physical CP437 alias requires a lossy numeric tail.
+Use the already licensed, pinned FreeDOS EGA.CPI page 850 at all three VGA
+sizes, including BIOS reloads and full-screen plane uploads. Preserve
+FreeCOM's pinned Italian shell. Its pinned `strings/italian.lng` declares
+`Codepage: 850`; the shipped `CMD-IT.COM` contains those exact accented
+message bytes. All six accented byte values in that translation are also
+shared with CP437, so the source declaration is the encoding authority.
+
+The kernel console keeps English diagnostic strings and unchanged serial
+bytes. Its screen history decodes UTF-8 Latin-1 letters and renders an
+additional deterministic Inconsolata CFN range; it does not translate logs.
+Host evidence belongs in `build/codex/fx-doscp850-report.md`; runtime QEMU,
+image construction and integration remain the lead's responsibility.
+
+### fx-rfix-dos cross-review correction
+
+The [correction record](../validation/fx-rfix-dos.md) qualifies the pinned
+table above: replace the upstream `ucase_850[98h] = 99` typo with `98h` in
+both the guest and the binding oracle. U+0178 is absent from CP850; retaining
+ÿ preserves filename identity and restores idempotent uppercasing.
+
+A legacy CP437 alias that CP850 cannot represent receives a collision-checked
+session alias of the form `_~000123.EXT`: the six decimal digits encode the
+native directory entry index plus one. Candidate prefix characters vary on a
+collision with a real name or a directly representable session name. Different
+native indices retain different numeric tails, including after another file is
+deleted. The same component resolver serves classic and LFN input paths;
+enumeration, canonical short paths and SFT names share its presentation rule.
+Native aliases remain the addresses used for access filtering and wildcard
+mutation. No disk alias is rewritten and no persistent session alias cache is
+introduced. All scratch belongs to the serialized binding. Exhausted candidates
+or a provider without a usable FAT entry index return an explicit error.
+
+USER32 OEM conversions select KERNEL32's `GetOEMCP` once per conversion.
+Italian keyboard translation preserves the existing left-Alt BIOS number-row
+words; AltGr and Ctrl+Alt retain their separate layout rules. VGA console text
+cells convert Latin-1 history to CP437, using `?` when the ROM page has no glyph.

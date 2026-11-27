@@ -19,7 +19,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/sec-own'
 SERVICE = ("crypto", "codec", "owner", "bootstrap", "protocol", "store", "service", "migration",
-           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon")
+           "persist", "results", "auth", "enrollment", "manifest", "checkpoint", "logon", "recovery")
 OWNER = [f'src/kernel/fs/{name}.c' for name in (
     'owner', 'owner_wire', 'owner_store', 'owner_checkpoint', 'owner_roots', 'security_policy',
     'owner_vfs', 'owner_service', 'owner_system')]
@@ -36,12 +36,43 @@ def builder():
     return module
 
 
+def build_program(out=OUT):
+    """The H15 harness binary (also used by test_resize_owner.py)."""
+    out.mkdir(parents=True, exist_ok=True)
+    env = dict(os.environ, TMPDIR=str(out))
+    include = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'sdk/private'),
+               '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include')]
+    objects = []
+    user = [f'apps/accounts/{name}.c' for name in SERVICE]
+    user += ['apps/accounts/kernel_adapter.c', 'apps/accounts/server.c', 'apps/accounts/owner_kernel.c',
+             'apps/accounts/firstboot.c', 'sdk/private/accounts_link.c', 'apps/desktop/users.c']
+    for source in user:
+        obj = out / (source.replace('/', '_') + '.o')
+        subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE, *include,
+                        '-c', str(ROOT / source), '-o', str(obj)], check=True, env=env)
+        objects.append(str(obj))
+    kernel = ['tests/host/security/system_owner_test.c', 'tests/host/proc/signal_legacy.c',
+              'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
+              'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
+              'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
+              'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c', 'src/kernel/lib/tzrule.c',
+              'src/kernel/probes/selector.c', 'src/kernel/drivers/blkpart.c', 'src/kernel/fs/partition.c', *OWNER]
+    program = out / 'system_owner'
+    subprocess.run(['clang', *WARN, '-Wl,--gc-sections', '-Wl,--wrap=owner_vfs_backend',
+                    '-Wl,--wrap=owner_open', '-Wl,--wrap=vfs_stat', '-Wl,--wrap=vfs_rename',
+                    '-Wl,--wrap=acct_frame_alloc', '-Wl,--wrap=native_layout_active', *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L',
+                    '-pthread', '-Wno-unused-function', *include, '-I', str(ROOT / 'src/kernel/fs'),
+                    *[str(ROOT / s) for s in kernel], *objects, '-o', str(program)], check=True, env=env)
+    return program
+
+
 class SystemOwnerTests(unittest.TestCase):
     def volume(self):
-        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py')], check=True, capture_output=True)
+        subprocess.run(['python3', '-B', str(ROOT / 'tests/host/fs/fixtures.py'), '--out', str(OUT / 'fat')],
+                       check=True, capture_output=True)   # fx-redssys: a private set; fake.c writes the images in place
         OUT.mkdir(parents=True, exist_ok=True)
         image = OUT / 'system.img'
-        shutil.copyfile(ROOT / 'build/host/fs/fat32.img', image)
+        shutil.copyfile(OUT / 'fat' / 'fat32.img', image)
         build = builder()
         seed = build.ready_seed()
         identity = build.volume_identity(image)
@@ -51,7 +82,7 @@ class SystemOwnerTests(unittest.TestCase):
         (OUT / 'provision.seed').write_bytes(seed)
         (OUT / 'bootstrap.state').write_bytes(state)
         (OUT / 'G1K1LEGACY.COW').write_bytes(bytes((i * 13) & 255 for i in range(4096)))
-        env = dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(ROOT / 'build/host/fs/mtoolsrc'))
+        env = dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(image.parent / 'fat' / 'mtoolsrc'))
         for directory in ('::/System', '::/System/Security', '::/WINDOWS', '::/WINDOWS/Profiles', '::/System/DOS',
                           '::/System/DOS/SAVES', '::/Games', '::/Documents'):
             subprocess.run(['mmd', '-i', str(image), directory], check=True, env=env, capture_output=True)
@@ -64,41 +95,20 @@ class SystemOwnerTests(unittest.TestCase):
     def test_system_owner(self):
         image = self.volume()
         env = dict(os.environ, TMPDIR=str(OUT))
-        include = ['-I', str(ROOT / 'apps/accounts'), '-I', str(ROOT / 'sdk/private'),
-                   '-I', str(ROOT / 'apps/desktop'), '-I', str(ROOT / 'src/kernel/include')]
-        objects = []
-        user = [f'apps/accounts/{name}.c' for name in SERVICE]
-        user += ['apps/accounts/kernel_adapter.c', 'apps/accounts/server.c', 'apps/accounts/owner_kernel.c',
-                 'apps/accounts/firstboot.c', 'sdk/private/accounts_link.c', 'apps/desktop/users.c']
-        for source in user:
-            obj = OUT / (source.replace('/', '_') + '.o')
-            subprocess.run(['clang', *WARN, '-D_POSIX_C_SOURCE=200809L', *SANITIZE, *include,
-                            '-c', str(ROOT / source), '-o', str(obj)], check=True, env=env)
-            objects.append(str(obj))
-        kernel = ['tests/host/security/system_owner_test.c', 'tests/host/proc/signal_legacy.c',
-                  'src/kernel/fs/fs_port.c', 'src/kernel/fs/blkreq.c', 'src/kernel/fs/cache.c',
-                  'src/kernel/fs/path.c', 'src/kernel/fs/fat.c', 'src/kernel/fs/vfs.c',
-                  'src/kernel/fs/fs_ro.c', 'src/kernel/fs/iso9660.c', 'tests/host/fs/fake.c',
-                  'src/kernel/lib/sha256.c', 'src/kernel/lib/fmt.c', 'src/kernel/lib/tzrule.c',
-                  'src/kernel/probes/selector.c', *OWNER]
-        program = OUT / 'system_owner'
-        subprocess.run(['clang', *WARN, '-Wl,--gc-sections', '-Wl,--wrap=owner_vfs_backend',
-                        '-Wl,--wrap=owner_open', '-Wl,--wrap=vfs_stat', '-Wl,--wrap=vfs_rename',
-                        '-Wl,--wrap=acct_frame_alloc', *SANITIZE, '-DFS_HOST', '-D_POSIX_C_SOURCE=200809L',
-                        '-pthread', '-Wno-unused-function', *include, '-I', str(ROOT / 'src/kernel/fs'),
-                        *[str(ROOT / s) for s in kernel], *objects, '-o', str(program)], check=True, env=env)
+        program = build_program()
         cut = OUT / 'cut.img'
         shutil.copyfile(image, cut)
         result = subprocess.run([str(program), str(image), str(cut)], capture_output=True, text=True, env=env, timeout=300)
         print(result.stdout, end='')
         self.assertIn('H15 sec-own system OWNER integration: PASS', result.stdout)
+        self.assertIn('fx-ota ssh H15 account lookup:', result.stdout)
         with self.subTest(firstboot='existing-H15'):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for volume in (image, cut):
             fsck = subprocess.run(['fsck.fat', '-n', str(volume)], capture_output=True, text=True)
             self.assertEqual(fsck.returncode, 0, fsck.stdout + fsck.stderr)
         listing = subprocess.run(['mdir', '-i', str(image), '-b', '::/WINDOWS/Profiles'], capture_output=True, text=True,
-                                 env=dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(ROOT / 'build/host/fs/mtoolsrc')))
+                                 env=dict(os.environ, **ENV_MTOOLS, MTOOLSRC=str(image.parent / 'fat' / 'mtoolsrc')))
         for root in ('u000001f4', 'u000001f5', 'u000003e8'):
             self.assertIn(root, listing.stdout)
         # The first RESERVE hashes each tree twice (before/after fencing).

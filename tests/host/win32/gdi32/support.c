@@ -9,6 +9,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <w32/services.h>
+#include <w32/printing.h>
+void W32API GetSystemTime(W32_PRINT_TIME *out){
+  time_t now=time(NULL);struct tm t;assert(gmtime_r(&now,&t));
+  *out=(W32_PRINT_TIME){t.tm_year+1900,t.tm_mon+1,t.tm_wday,t.tm_mday,t.tm_hour,t.tm_min,t.tm_sec,0};
+}
 long test_allocations, test_bytes, test_fail_after = -1;
 static void *allocate(void *opaque, uint32_t bytes) {
   (void)opaque;
@@ -49,13 +54,16 @@ static void diagnostic(void *ctx,const char *level,const char *module,const char
   extern void test_gl_diagnostic(const char *) __attribute__((weak));
   if (test_gl_diagnostic) test_gl_diagnostic(line);
 }
+const struct w32_services *test_services_override;
 static const struct w32_services services = {.alloc = allocate,
                                              .diagnostic = diagnostic,
                                              .free = release,
                                              .thread_id = tid,
                                              .wait_word = wait_word,
                                              .wake_word = wake_word};
-const struct w32_services *w32_get_services(void) { return &services; }
+const struct w32_services *w32_get_services(void) {
+  return test_services_override ? test_services_override : &services;
+}
 void *W32API MapViewOfFile(void *h, DWORD access, DWORD high, DWORD offset,
                            DWORD bytes) {
   (void)access;
@@ -124,13 +132,23 @@ void test_save(const char *folder, const char *name, const struct w32_dib *d) {
 }
 /* f5-10C selection layer imports. The engine tests install their own
  * providers; the font store is exercised by tests/host/win32/dialogs. */
+/* fx-inst-sysfacts round 2: an absolute host path opened for reading
+ * (GetEnhMetaFileA tests) is a real read-only file; everything else fails. */
+static FILE *host_read_file;
 void *W32API CreateFileA(const char *n, DWORD a, DWORD s, void *sa, DWORD c,
                          DWORD f, void *t) {
-  (void)n, (void)a, (void)s, (void)sa, (void)c, (void)f, (void)t;
+  (void)s, (void)sa, (void)f, (void)t;
+  if (n && n[0] == '/' && a == 0x80000000u && c == 3 && !host_read_file &&
+      (host_read_file = fopen(n, "rb")))
+    return host_read_file;
   return (void *)(intptr_t)-1;
 }
 BOOL W32API ReadFile(void *h, void *d, DWORD n, DWORD *got, void *o) {
-  (void)h, (void)d, (void)n, (void)got, (void)o;
+  (void)o;
+  if (h && h == host_read_file) {
+    *got = (DWORD)fread(d, 1, n, host_read_file);
+    return 1;
+  }
   return 0;
 }
 BOOL W32API WriteFile(void *h, const void *d, DWORD n, DWORD *put, void *o) {
@@ -138,7 +156,15 @@ BOOL W32API WriteFile(void *h, const void *d, DWORD n, DWORD *put, void *o) {
   return 0;
 }
 DWORD W32API GetFileSize(void *h, DWORD *high) {
-  (void)h, (void)high;
+  if (h && h == host_read_file) {
+    long at = ftell(host_read_file);
+    fseek(host_read_file, 0, SEEK_END);
+    long size = ftell(host_read_file);
+    fseek(host_read_file, at, SEEK_SET);
+    if (high) *high = 0;
+    return (DWORD)size;
+  }
+  (void)high;
   return 0xffffffffu;
 }
 DWORD W32API SetFilePointer(void *h, LONG at, LONG *high, DWORD how) {
@@ -146,7 +172,10 @@ DWORD W32API SetFilePointer(void *h, LONG at, LONG *high, DWORD how) {
   return 0xffffffffu;
 }
 BOOL W32API CloseHandle(void *h) {
-  (void)h;
+  if (h && h == host_read_file) {
+    fclose(host_read_file);
+    host_read_file = 0;
+  }
   return 1;
 }
 BOOL W32API CopyFileA(const char *a, const char *b, BOOL f) {
@@ -165,7 +194,9 @@ void *W32API GetProcAddress(void *m, const char *a) {
   (void)m, (void)a;
   return 0;
 }
-void W32API SetLastError(DWORD e) { (void)e; }
+__attribute__((weak)) BOOL W32API FreeLibrary(void *module){(void)module;return 1;}
+_Thread_local DWORD test_last_error;
+void W32API SetLastError(DWORD e) { test_last_error=e; }
 DWORD W32API GetTickCount(void) {
   struct timespec now;
   assert(!clock_gettime(CLOCK_MONOTONIC, &now));
@@ -179,6 +210,12 @@ __attribute__((weak)) BOOL W32API MoveFileA(const char *a, const char *b) { (voi
 __attribute__((weak)) DWORD W32API GetLastError(void) { return 2; }
 
 __attribute__((weak)) DWORD W32API GetCurrentProcessId(void) { return 1; }
+
+/* fx-bc-pr: the spooler asks the session server for the boot epoch and wakes
+ * the print worker; the host engine has no server (ERROR_NOT_SUPPORTED). */
+__attribute__((weak)) uint32_t w32_server_exchange(const void *in, uint32_t n, void *out, uint32_t cap, uint32_t *used) {
+  (void)in; (void)n; (void)out; (void)cap; if (used) *used = 0; return 50;
+}
 
 __attribute__((weak)) DWORD W32API GetFullPathNameA(const char *s, DWORD n, char *p, char **f) { (void)s; (void)n; (void)p; (void)f; return 0; }
 

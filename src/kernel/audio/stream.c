@@ -12,6 +12,7 @@
 int audio_stream_open(struct audio_stream **out)
 {
     if (!audio.ready) return -ENODEV;
+    if (audio.quarantined) return -EIO; /* uncertain DMA keeps its owner; no automatic fallback */
     unsigned slot;
     for (slot = 0; slot < AUDIO_STREAMS && audio.streams[slot]; slot++);
     if (slot == AUDIO_STREAMS) return -ENOMEM;
@@ -27,6 +28,7 @@ int audio_stream_open(struct audio_stream **out)
     }
     s->generation = gen_alloc();
     if (!s->generation) { pmm_free(s->pages[0]); pmm_free(s->pages[1]); kfree(s); return -ENOMEM; }
+    if(audio_playback_resolve){int endpoint=audio_playback_resolve(0);s->playback_endpoint=endpoint<0?0:(unsigned)endpoint;}
     s->rate = AUDIO_RATE; s->format = CIUKI_AUDIO_S16LE; s->channels = 2;
     s->gain[0] = s->gain[1] = 100;
     kwait_init(&s->changed);
@@ -49,8 +51,9 @@ int audio_stream_format(struct audio_stream *s, struct ciuki_audio_format *f)
     if (f->channels != 1 && f->channels != 2) return -EOPNOTSUPP;
     if (f->rate < 8000 || f->rate > AUDIO_RATE || f->output_rate) return -EINVAL;
     if (s->configured) return -EBUSY;
+    s->producer_target = 0;
     s->rate = f->rate; s->format = f->format; s->channels = f->channels;
-    f->output_rate = audio_output_rate();
+    f->output_rate = audio_stream_output_rate(s);
     return 0;
 }
 void audio_stream_reset(struct audio_stream *s)
@@ -81,7 +84,7 @@ int audio_stream_enqueue(struct audio_stream *s, const void *buffer, uint32_t by
     uint32_t frame = sample * s->channels;
     if (bytes % frame) return -EINVAL;
     if (!bytes) return 0;
-    if (audio.error || !audio.ready) return -EIO;
+    if (audio.error || !audio.ready || (audio_playback_error && audio_playback_error(s->playback_endpoint))) return -EIO;
     uint32_t count = bytes / frame;
     if (count > AUDIO_RING - s->queued) count = AUDIO_RING - s->queued;
     if (!count) return -EAGAIN;

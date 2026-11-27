@@ -1,0 +1,364 @@
+CiukiOS Wine 10.0: msi-windows-installer-2
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-18 (fx-inst-msi). LGPL-2.1-or-later.
+MSI.DLL and MSIEXEC.EXE as Windows Installer 2.0 for Windows 95/98/ME
+(the InstMsiA 2.0 redistributable, msi.dll 2.0.2600.2):
+- link MSI, MSIEXEC, MSPATCHA, ODBCCP32 (the patch-delta and ODBC setup
+  helpers Windows Installer 2.0 uses on Windows 98) and MSISIP (the MSI
+  signature SIP) against the Windows 98 system CRT (msvcrt.dll, as 0004);
+  MSISIP's CRYPT32 import (SIP registration only) becomes a delay import;
+- MSI's optional helpers become delay imports (URL sources, Win32
+  assemblies, BindImage, patch deltas, ODBC setup, signatures), loaded
+  only by the actions that use them;
+- version resources (MSI, MSIEXEC, and new ones for MSIMSG and MSISIP, the
+  other files of InstMsiA 2.0's set), DllGetVersion, the MsiServer DllVersion value;
+  MSIMSG is linked as an ordinary DLL (not winebuild's data-only image) so
+  that it takes its fixed builtin base like every reused module,
+  VersionMsi ("2.00") and VersionDatabase (200) report Windows Installer 2.0;
+- Windows 98 facts without NT-only calls: GetVersionExW instead of
+  RtlGetVersion (WindowsBuild is the low word on 9x, ServicePackLevel 0),
+  GetSystemInfo instead of GetNativeSystemInfo/IsWow64Process2 (32-bit x86),
+  GetBinaryTypeW instead of NT section objects for custom action DLLs;
+- the custom action server starts with CreateProcessW: Windows 9x has
+  no access tokens and no WOW64.
+
+--- a/dlls/msi/custom.c
++++ b/dlls/msi/custom.c
+@@ -573,29 +573,12 @@
+     return r;
+ }
+ 
+-static HANDLE get_admin_token(void)
+-{
+-    TOKEN_ELEVATION_TYPE type;
+-    TOKEN_LINKED_TOKEN linked;
+-    DWORD size;
+-
+-    if (!GetTokenInformation(GetCurrentThreadEffectiveToken(), TokenElevationType, &type, sizeof(type), &size)
+-            || type == TokenElevationTypeFull)
+-        return NULL;
+-
+-    if (!GetTokenInformation(GetCurrentThreadEffectiveToken(), TokenLinkedToken, &linked, sizeof(linked), &size))
+-        return NULL;
+-    return linked.LinkedToken;
+-}
+-
+ static DWORD custom_start_server(MSIPACKAGE *package, DWORD arch)
+ {
+     WCHAR path[MAX_PATH], cmdline[MAX_PATH + 23];
+     PROCESS_INFORMATION pi = {0};
+     STARTUPINFOW si = {0};
+     WCHAR buffer[24];
+-    HANDLE token;
+-    void *cookie;
+     HANDLE pipe;
+ 
+     if ((arch == SCS_32BIT_BINARY && package->custom_server_32_process) ||
+@@ -616,18 +599,16 @@
+     lstrcatW(path, L"\\msiexec.exe");
+     swprintf(cmdline, ARRAY_SIZE(cmdline), L"%s -Embedding %d", path, GetCurrentProcessId());
+ 
+-    token = get_admin_token();
+-
+-    if (is_wow64 && arch == SCS_64BIT_BINARY)
+-    {
+-        Wow64DisableWow64FsRedirection(&cookie);
+-        CreateProcessAsUserW(token, path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+-        Wow64RevertWow64FsRedirection(cookie);
++    /* CiukiOS: Windows 95/98 has neither access tokens nor WOW64; the
++     * custom action server runs as the installing user, like the engine. */
++    si.cb = sizeof(si);
++    if (!CreateProcessW(path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
++    {
++        DWORD error = GetLastError();
++        ERR("failed to start the custom action server: %lu\n", error);
++        CloseHandle(pipe);
++        return error;
+     }
+-    else
+-        CreateProcessAsUserW(token, path, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+-
+-    if (token) CloseHandle(token);
+ 
+     CloseHandle(pi.hThread);
+ 
+@@ -716,49 +697,11 @@
+     return rc;
+ }
+ 
+-/* based on kernel32.GetBinaryTypeW() */
++/* CiukiOS: Windows 98 has no NT section objects and only 32-bit x86
++ * images; kernel32.GetBinaryTypeW() answers for the custom action DLL. */
+ static BOOL get_binary_type( const WCHAR *name, DWORD *type )
+ {
+-    HANDLE hfile, mapping;
+-    NTSTATUS status;
+-
+-    hfile = CreateFileW( name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0 );
+-    if (hfile == INVALID_HANDLE_VALUE)
+-        return FALSE;
+-
+-    status = NtCreateSection( &mapping, STANDARD_RIGHTS_REQUIRED | SECTION_QUERY, NULL, NULL, PAGE_READONLY,
+-                              SEC_IMAGE, hfile );
+-    CloseHandle( hfile );
+-
+-    switch (status)
+-    {
+-    case STATUS_SUCCESS:
+-        {
+-            SECTION_IMAGE_INFORMATION info;
+-
+-            status = NtQuerySection( mapping, SectionImageInformation, &info, sizeof(info), NULL );
+-            CloseHandle( mapping );
+-            if (status) return FALSE;
+-            switch (info.Machine)
+-            {
+-            case IMAGE_FILE_MACHINE_I386:
+-            case IMAGE_FILE_MACHINE_ARMNT:
+-                *type = SCS_32BIT_BINARY;
+-                return TRUE;
+-            case IMAGE_FILE_MACHINE_AMD64:
+-            case IMAGE_FILE_MACHINE_ARM64:
+-                *type = SCS_64BIT_BINARY;
+-                return TRUE;
+-            default:
+-                return FALSE;
+-            }
+-        }
+-    case STATUS_INVALID_IMAGE_WIN_64:
+-        *type = SCS_64BIT_BINARY;
+-        return TRUE;
+-    default:
+-        return FALSE;
+-    }
++    return GetBinaryTypeW( name, type ) && *type == SCS_32BIT_BINARY;
+ }
+ 
+ static custom_action_info *do_msidbCustomActionTypeDll(
+--- a/dlls/msi/Makefile.in
++++ b/dlls/msi/Makefile.in
+@@ -1,6 +1,7 @@
+ MODULE    = msi.dll
+ IMPORTLIB = msi
+-IMPORTS   = uuid urlmon wininet comctl32 shell32 shlwapi cabinet oleaut32 ole32 version user32 gdi32 advapi32 rpcrt4 sxs imagehlp mspatcha odbccp32 wintrust crypt32
++IMPORTS   = uuid comctl32 shell32 shlwapi cabinet oleaut32 ole32 version user32 gdi32 advapi32 rpcrt4 msvcrt
++DELAYIMPORTS = urlmon wininet sxs imagehlp mspatcha odbccp32 wintrust crypt32
+ 
+ EXTRAIDLFLAGS = --prefix-server=s_
+ 
+--- a/dlls/msimsg/Makefile.in
++++ b/dlls/msimsg/Makefile.in
+@@ -1,6 +1,5 @@
+ MODULE = msimsg.dll
+-
+-EXTRADLLFLAGS = -Wb,--data-only
++IMPORTS = msvcrt
+ 
+ SOURCES = \
+ 	msimsg.rc
+--- a/dlls/msimsg/msimsg.rc
++++ b/dlls/msimsg/msimsg.rc
+@@ -21,3 +21,14 @@
+ LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
+ 
+ 1703 RCDATA { "You must simulate a Windows reboot to complete the installation of [2]. Click Yes to do this now or No if you want to restart later.\0\0" }
++
++/* CiukiOS (fx-inst-msi): MSIMSG.DLL as Windows Installer 2.0 installs it
++ * (InstMsiA 2.0, 2.0.2600.2). */
++#define WINE_FILEDESCRIPTION_STR "Wine Windows Installer messages"
++#define WINE_FILENAME_STR "msimsg.dll"
++#define WINE_FILEVERSION 2,0,2600,2
++#define WINE_FILEVERSION_STR "2.0.2600.2"
++#define WINE_PRODUCTVERSION 2,0,2600,2
++#define WINE_PRODUCTVERSION_STR "2.0.2600.2"
++
++#include "wine/wine_common_ver.rc"
+--- /dev/null
++++ b/dlls/msimsg/msimsg.spec
+@@ -0,0 +1,2 @@
++# CiukiOS (fx-inst-msi): MSIMSG.DLL exports nothing; it carries the
++# Windows Installer message resources and InstMsiA 2.0's version.
+--- a/dlls/msi/msipriv.h
++++ b/dlls/msi/msipriv.h
+@@ -750,9 +750,11 @@
+ #define MSIHANDLETYPE_PACKAGE 5
+ #define MSIHANDLETYPE_PREVIEW 6
+ 
+-#define MSI_MAJORVERSION 5
++/* CiukiOS: Windows Installer 2.0 as redistributed for Windows 95/98/ME
++ * (InstMsiA 2.0, msi.dll 2.0.2600.2). */
++#define MSI_MAJORVERSION 2
+ #define MSI_MINORVERSION 0
+-#define MSI_BUILDNUMBER 6001
++#define MSI_BUILDNUMBER 2600
+ 
+ #define GUID_SIZE 39
+ #define SQUASHED_GUID_SIZE 33
+--- a/dlls/msi/msi.rc
++++ b/dlls/msi/msi.rc
+@@ -225,9 +225,9 @@
+ 
+ #define WINE_FILEDESCRIPTION_STR "Wine MSI dll"
+ #define WINE_FILENAME_STR "msi.dll"
+-#define WINE_FILEVERSION 4,5,6001,22308
+-#define WINE_FILEVERSION_STR "4.5.6001.22308"
+-#define WINE_PRODUCTVERSION 4,5,6001,22308
+-#define WINE_PRODUCTVERSION_STR "4.5.6001.22308"
++#define WINE_FILEVERSION 2,0,2600,2
++#define WINE_FILEVERSION_STR "2.0.2600.2"
++#define WINE_PRODUCTVERSION 2,0,2600,2
++#define WINE_PRODUCTVERSION_STR "2.0.2600.2"
+ 
+ #include "wine/wine_common_ver.rc"
+--- a/dlls/msi/msiserver.rgs
++++ b/dlls/msi/msiserver.rgs
+@@ -2,7 +2,7 @@
+ {
+     NoRemove CLSID
+     {
+-        '{000C101D-0000-0000-C000-000000000046}' { DllVersion = s '4.5.6001' }
++        '{000C101D-0000-0000-C000-000000000046}' { DllVersion = s '2.0.2600' }
+         '{000C1090-0000-0000-C000-000000000046}'
+         {
+             TypeLib = s '{000C1092-0000-0000-C000-000000000046}'
+--- a/dlls/msi/package.c
++++ b/dlls/msi/package.c
+@@ -623,7 +623,7 @@
+ static VOID set_installer_properties(MSIPACKAGE *package)
+ {
+     WCHAR *ptr;
+-    RTL_OSVERSIONINFOEXW OSVersion;
++    OSVERSIONINFOW OSVersion;
+     MEMORYSTATUSEX msex;
+     DWORD verval, len, type;
+     WCHAR pth[MAX_PATH], verstr[11], bufstr[22];
+@@ -739,8 +739,13 @@
+     msi_set_property( package->db, L"MsiTrueAdminUser", L"1", -1 );
+ 
+     /* set the os things */
++    /* CiukiOS: Windows 95/98 has no RtlGetVersion and no OSVERSIONINFOEX;
++     * its GetVersionEx build number carries major/minor in the high word,
++     * and the installer reports the low word as WindowsBuild. */
+     OSVersion.dwOSVersionInfoSize = sizeof(OSVersion);
+-    RtlGetVersion(&OSVersion);
++    GetVersionExW(&OSVersion);
++    if (OSVersion.dwPlatformId == VER_PLATFORM_WIN32_WINDOWS)
++        OSVersion.dwBuildNumber = LOWORD(OSVersion.dwBuildNumber);
+     verval = OSVersion.dwMinorVersion + OSVersion.dwMajorVersion * 100;
+     if (verval > 603)
+     {
+@@ -755,16 +760,14 @@
+             break;
+         case VER_PLATFORM_WIN32_NT:
+             msi_set_property( package->db, L"VersionNT", verstr, len );
+-            len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u", OSVersion.wProductType );
+-            msi_set_property( package->db, L"MsiNTProductType", bufstr, len );
++            msi_set_property( package->db, L"MsiNTProductType", L"1", -1 );
+             break;
+     }
+     len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u", OSVersion.dwBuildNumber );
+     msi_set_property( package->db, L"WindowsBuild", bufstr, len );
+-    len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u", OSVersion.wServicePackMajor );
+-    msi_set_property( package->db, L"ServicePackLevel", bufstr, len );
++    msi_set_property( package->db, L"ServicePackLevel", L"0", -1 );
+ 
+-    len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u.%u", MSI_MAJORVERSION, MSI_MINORVERSION );
++    len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u.%02u", MSI_MAJORVERSION, MSI_MINORVERSION );
+     msi_set_property( package->db, L"VersionMsi", bufstr, len );
+     len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%u", MSI_MAJORVERSION * 100 );
+     msi_set_property( package->db, L"VersionDatabase", bufstr, len );
+@@ -772,7 +775,7 @@
+     RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion", 0,
+         KEY_QUERY_VALUE | KEY_WOW64_64KEY, &hkey);
+ 
+-    GetNativeSystemInfo( &sys_info );
++    GetSystemInfo( &sys_info ); /* CiukiOS: 32-bit Windows 98 */
+     len = swprintf( bufstr, ARRAY_SIZE(bufstr), L"%d", sys_info.wProcessorLevel );
+     msi_set_property( package->db, L"Intel", bufstr, len );
+     if (sys_info.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_INTEL)
+@@ -1163,8 +1166,8 @@
+ 
+ static BOOL validate_package_platform( enum platform platform )
+ {
+-    USHORT proc_machine, native_machine;
+-    IsWow64Process2( GetCurrentProcess(), &proc_machine, &native_machine );
++    /* CiukiOS: Windows 98 is 32-bit x86 only (no IsWow64Process2). */
++    USHORT native_machine = IMAGE_FILE_MACHINE_I386;
+     switch (platform)
+     {
+     case PLATFORM_INTEL:
+--- a/dlls/msisip/Makefile.in
++++ b/dlls/msisip/Makefile.in
+@@ -1,7 +1,9 @@
+ MODULE    = msisip.dll
+-IMPORTS   = crypt32 ole32
++IMPORTS   = ole32 msvcrt
++DELAYIMPORTS = crypt32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+-	main.c
++	main.c \
++	version.rc
+--- /dev/null
++++ b/dlls/msisip/version.rc
+@@ -0,0 +1,13 @@
++/*
++ * CiukiOS (fx-inst-msi): MSISIP.DLL as Windows Installer 2.0 installs it
++ * (InstMsiA 2.0, 2.0.2600.2). LGPL-2.1-or-later.
++ */
++
++#define WINE_FILEDESCRIPTION_STR "Wine MSI Signature SIP Provider"
++#define WINE_FILENAME_STR "msisip.dll"
++#define WINE_FILEVERSION 2,0,2600,2
++#define WINE_FILEVERSION_STR "2.0.2600.2"
++#define WINE_PRODUCTVERSION 2,0,2600,2
++#define WINE_PRODUCTVERSION_STR "2.0.2600.2"
++
++#include "wine/wine_common_ver.rc"
+--- a/dlls/mspatcha/Makefile.in
++++ b/dlls/mspatcha/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = mspatcha.dll
+ IMPORTLIB = mspatcha
++IMPORTS   = msvcrt
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+--- a/dlls/odbccp32/Makefile.in
++++ b/dlls/odbccp32/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = odbccp32.dll
+ IMPORTLIB = odbccp32
+-IMPORTS   = uuid advapi32
++IMPORTS   = uuid advapi32 msvcrt
+ 
+ SOURCES = \
+ 	odbccp32.c
+--- a/programs/msiexec/Makefile.in
++++ b/programs/msiexec/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = msiexec.exe
+-IMPORTS   = msi ole32 advapi32 user32 comctl32
++IMPORTS   = msi ole32 advapi32 user32 comctl32 msvcrt
+ 
+ EXTRADLLFLAGS = -mwindows
+ 
+--- a/programs/msiexec/rsrc.rc
++++ b/programs/msiexec/rsrc.rc
+@@ -21,10 +21,10 @@
+ #define WINE_FILEDESCRIPTION_STR "Wine Installer"
+ #define WINE_FILENAME_STR "msiexec.exe"
+ #define WINE_FILETYPE VFT_APP
+-#define WINE_FILEVERSION 4,5,6001,22308
+-#define WINE_FILEVERSION_STR "4.5.6001.22308"
+-#define WINE_PRODUCTVERSION 4,5,6001,22308
+-#define WINE_PRODUCTVERSION_STR "4.5.6001.22308"
++#define WINE_FILEVERSION 2,0,2600,2
++#define WINE_FILEVERSION_STR "2.0.2600.2"
++#define WINE_PRODUCTVERSION 2,0,2600,2
++#define WINE_PRODUCTVERSION_STR "2.0.2600.2"
+ #define WINE_PRODUCTNAME_STR "Wine Installer"
+ 
+ #include "wine/wine_common_ver.rc"

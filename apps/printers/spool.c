@@ -18,6 +18,9 @@
 #include <stdint.h>
 #include <string.h>
 #include <time.h>
+/* fx-notify: spool_notify.c (linked in the image's printspool only) sends
+ * "Document printed" / "Printing failed" to the desktop. */
+extern void spool_notify_init(void) __attribute__((weak));
 static volatile sig_atomic_t running=1;
 static uint32_t doorbell;               /* bumped by every ring and stop request */
 static void ring(void){__atomic_add_fetch(&doorbell,1,__ATOMIC_SEQ_CST);}
@@ -47,7 +50,14 @@ int main(void)
     /* Handlers before the lock: producers ring as soon as the owner exists. */
     if(handle(SIGTERM,stop) || handle(SIGINT,stop) || handle(SIGCHLD,wake))return 1;
     if(cp_init(NULL) || cp_service_lock(NULL))return 1;
+    if(spool_notify_init)spool_notify_init();
+    if(cp_recover_queue(NULL)<0){cp_service_unlock(NULL);return 1;}
+    struct timespec checked;clock_gettime(CLOCK_MONOTONIC,&checked);
     while(running){
+        struct timespec now;clock_gettime(CLOCK_MONOTONIC,&now);
+        if((uint64_t)(now.tv_sec-checked.tv_sec)*1000u>=CP_IDLE_RESCAN_MS){
+            (void)cp_recover_queue(NULL);checked=now;
+        }
         uint32_t seen=__atomic_load_n(&doorbell,__ATOMIC_SEQ_CST);
         unsigned offline=0;int r=cp_service_next(NULL,&offline);
         if(r>0){

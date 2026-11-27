@@ -3,9 +3,12 @@
 #ifndef CIUKI_W32_OBJECTS_H
 #define CIUKI_W32_OBJECTS_H
 #include <ciuki/w32_transport.h>
+#include <ciuki/arch.h>
+#include <ciuki/w32_win16.h>
 #include <ciuki/win32.h>
 #include <ciuki/ledger.h>
 #include <ciuki/w32_diagnostics.h>
+#include <ciuki/cost_probe.h>
 struct w32_diagnostic_state;
 struct w32_object;
 struct w32_process;
@@ -24,6 +27,7 @@ struct w32_handle_entry {
     bool inherit;
 };
 struct w32_process {
+    bool desktop_ready;
     struct w32_process *next;
     struct process *owner;
     struct w32_handle_entry *chunks[64];
@@ -32,12 +36,60 @@ struct w32_process {
     struct px_node *drive_cwd[26];
     uint32_t handles, private_bytes, apc_dispatcher;
     uint32_t endpoint[2], service, diagnostic_count, priority_class;
+    uint32_t error_mode; /* fx-peimage round 2: SetErrorMode (W32_S_ERROR_MODE) */
     uint32_t peak_handles, peak_threads, exit_reason;
     struct w32_diagnostic_state *diagnostics;
     bool closing, gui, input_idle;
+    /* fx-q3msg: the queue status page at CIUKI_W32_QUEUE_STATUS (its
+     * section, retained until w32_process_cleanup, and its frame; the frame
+     * is cleared with interrupts off before the section is released). */
+    struct w32_object *status;
+    uint32_t status_frame;
     bool service_pending; /* accepted client retired: server must drain its hangup */
     uint64_t launch_feedback_until; /* monotonic ms; zero after presentation/idle */
+    /* fx-w32first2: the loader's work until the start ended (first frame,
+     * first input idle or the AppStarting bound): W32_LDR_OPEN snapshots
+     * (file bytes read and copied) and W32_LDR_IMAGE maps (hash, section
+     * lookup or seed, view), in kernel cycles; one "[win32] loader" record. */
+    uint32_t ldr_opens, ldr_images, ldr_open_kib;
+    uint64_t ldr_open_cycles, ldr_image_cycles;
+    /* fx-dllcache: W32_LDR_HEADERS served by the image cache (hits) or
+     * after reading the file once (misses, miss_kib), their time, and the
+     * images mapped from it (cached_images, relocated: a variant at a
+     * non-preferred base). pending: entries whose headers the process
+     * holds, until its W32_LDR_IMAGE|W32_LDR_CACHED (imagecache.c). */
+    uint32_t ldr_hits, ldr_misses, ldr_miss_kib, ldr_cached_images, ldr_relocated;
+    uint64_t ldr_headers_cycles;
+    struct w32_image_pending { void *entry; uint32_t address, bytes; } ldr_pending[4];
+    uint32_t ldr_pending_next;
+    /* fx-dllcache2: the spawn's cached EXE, retained instead of a copy of
+     * the file until ntdll binds it (W32_LDR_HEADERS of the image path). */
+    void *ldr_source;
+    bool start_reported;
+    /* f5-19b P6: group ledger reference (members only), the host record (the
+     * group's Win16 host only) and the attached flag (a PE child the host
+     * spawned with W32_SPAWN_WIN16_ATTACH: it dies with an abnormal host end). */
+    struct w16_group *w16_group;
+    struct w16_host *w16_host;
+    bool w16_attached;
 };
+/* f5-19b P1: one LDT per Win16 host, 16-bit descriptors only. */
+struct w16_host {
+    uint64_t *ldt;              /* capacity entries, kernel memory charged to the host */
+    uint8_t *allocated;         /* one byte per entry: 1 allocated */
+    uint32_t capacity, generation, allocated_count;
+    struct w16_dos_session *dos;
+};
+uint32_t w32_win16_dos_call(struct proc_thread *,struct ciuki_w32_win16_dos_args *);
+void w32_win16_dos_cleanup(struct process *);
+/* f5-19b P6: kernel-private group ledger entry. */
+struct w16_group {
+    uint32_t id, generation, host_pid, members, attached;
+    bool dying, used;
+};
+
+struct vfs;
+struct vfs_watch;
 struct w32_apc_node {
     struct w32_apc_node *next;
     uint32_t routine, argument, low, high;
@@ -50,11 +102,22 @@ struct w32_thread {
     uint32_t suspend, apcs;
     bool safe, ending, terminate_requested;
     bool session_pending;
+    bool font_pending;
+    bool shell_pending;
+    uint32_t status_slot; /* fx-q3msg: queue status record + 1, 0: none */
     uint32_t terminate_code;
     int32_t relative_priority;
+    /* fx-q3kernel: the file-cost-window's breakdown (w32_file_call): kernel
+     * cycles per cost phase, calls per action (index W32_F_*, 0 = other),
+     * and the PMM and lock work of the window's calls. */
+    uint64_t file_cycles[COST_PHASES];
+    uint16_t file_actions[24];
+    uint32_t file_pmm_runs, file_pmm_words, file_locks, file_donations, file_scopes;
 };
 struct w32_object {
     struct w32_object *next;
+    struct w32_object *prev; /* O(1) unlink during bounded exit sweeps */
+    struct w32_object *thread_next, *thread_prev; /* mutex/timer lifecycle list */
     uint32_t refs, type, id, exit_code;
     uint32_t section_limit, section_protect;
     uint32_t security_uid, security_session;
@@ -83,6 +146,7 @@ struct w32_object {
             uint32_t comm_timeouts[5], comm_mask, comm_outputs;
         } file;
         struct ciuki_credential token;
+        struct { struct vfs *vfs; struct vfs_watch *watch; } change; /* W32_OBJ_CHANGE */
         void *section;
     } u;
 };
@@ -96,6 +160,7 @@ extern struct kwait w32_changed;
 uint64_t w32_now(void);
 uint64_t w32_system_time(void);
 void w32_changed_wake(void);
+void w32_fonts_changed(void);
 struct process *w32_process_for_memory(struct uaddr *u);
 int w32_shared_map(struct process *p);
 /* Physical frame of the page every Win32 process maps at CIUKI_W32_SHARED;
@@ -107,9 +172,63 @@ int w32_thread_objects_init(struct proc_thread *t);
 void w32_process_cleanup(struct process *p);
 void w32_thread_objects_cleanup(struct proc_thread *t);
 void w32_thread_died(struct proc_thread *t);
+void w32_thread_terminated(struct proc_thread *t, uint32_t code); /* fx-exitq3b: signalled, still draining a kernel call */
+bool w32_thread_signalled(const struct proc_thread *t);
+uint32_t w32_changed_generation(void);      /* bumped by every w32_changed_wake */
 void w32_unpark(struct proc_thread *t);     /* resume of a thread parked at user return */
 void w32_services_desktop_died(uint32_t desktop_pid); /* retire the dead desktop's window server */
 void w32_process_died(struct process *p);
+/* fx-w32first2: the program's start ended (first frame, first input idle,
+ * LAUNCH_IDLE): AppStarting feedback off, start boost off, loader record. */
+void w32_start_finished(struct process *p);
+/* fx-dllcache: the Win32 image cache (imagecache.c). headers: W32_LDR_HEADERS
+ * for a native path; image: W32_LDR_IMAGE|W32_LDR_CACHED; builtin: the
+ * personality's ntdll seed view; trim: the reclaim worker under pressure
+ * (pages released). Negative -ENOSYS: not cacheable, use W32_LDR_OPEN. */
+int w32_image_cache_headers(struct process *p, const char *native, uint32_t *address, uint32_t *bytes,
+                            uint32_t *file_bytes);
+int w32_image_cache_image(struct process *p, uint32_t source, uint32_t bytes, uint32_t *address, uint32_t flags);
+int w32_image_cache_builtin(struct process *p, const char *native, struct w32_image *im, bool *opened);
+void w32_image_cache_process_exit(struct process *p);
+/* fx-dllcache2: the EXE from the same cache (imagecache.c). exec_open: a
+ * spawn's image open (-ENOSYS: not cacheable here, open the snapshot); the
+ * file it returns may be a cached one (w32_image_cache_file: only the PE
+ * headers are readable), which w32_spawn maps (exec_map) and retains as the
+ * process's source (exec_retain); source_*: that retained entry for
+ * W32_LDR_HEADERS / W32_LDR_OPEN of the image path and W32_COMPAT action 1. */
+struct security_subject;
+int w32_image_cache_exec_open(struct px_node *cwd, const struct security_subject *subject, const char *native,
+                              struct ciuki_file *out);
+bool w32_image_cache_file(const struct ciuki_file *f);
+int w32_image_cache_exec_map(struct process *p, const struct ciuki_file *f, const struct w32_image *im);
+int w32_image_cache_exec_retain(struct process *p, const struct ciuki_file *f);
+bool w32_image_cache_source_held(const struct process *p);
+int w32_image_cache_source_headers(struct process *p, uint32_t *address, uint32_t *bytes, uint32_t *file_bytes);
+int w32_image_cache_source_open(struct process *p, const char *native, struct ciuki_file *out);
+int w32_image_cache_source_identity(struct process *p, char hex[65], uint32_t *timestamp, uint32_t *image_size,
+                                    uint32_t *file_size);
+/* fx-peimage round 2: W32_COMPAT action 3. The Windows compatibility
+ * attributes of a PE (headers and version resource only) read through
+ * `read` over an image (offsets are RVAs) or a file snapshot; -EIO on a read
+ * error, -ENOEXEC for no PE32. The retained entry's, not consumed. */
+int w32_compat_attributes(int (*read)(void *, uint32_t, void *, uint32_t), void *cookie, uint32_t bytes, bool image,
+                          uint32_t file_size, struct ciuki_w32_compat_attributes *out);
+int w32_image_cache_source_attributes(struct process *p, struct ciuki_w32_compat_attributes *out);
+/* fx-peimage round 2 (diagnostics.c): the "insert the disk" prompt for t's
+ * process (w32_diagnostics.h W32_REPORT_HARD_ERROR); waits for the desktop's
+ * answer: W32_HARD_ERROR_RETRY or W32_HARD_ERROR_CANCEL (also without a
+ * desktop or under SEM_FAILCRITICALERRORS). */
+uint32_t w32_hard_error(struct proc_thread *t, uint32_t status, unsigned drive, uint32_t serial, bool serial_known,
+                        const char *label);
+/* fx-peimage round 2 (sections.c): a page of the paged image view at va could
+ * not be read because its medium is gone: prompt for the disk until it is
+ * back (0: read the page again) or the user cancels (-ENXIO). */
+int w32_paged_media_prompt(struct proc_thread *t, uint32_t va);
+/* fx-dllcache2: W32_LOADER's open for a spawn (CreateProcess, the DOS agent):
+ * w32_loader_open through the image cache (loader.c). */
+int w32_loader_exec_open(struct process *p, const char *name, struct ciuki_file *out);
+uint32_t w32_image_cache_trim(void);
+uint32_t w32_image_cache_flush(void);
 struct w32_object *w32_object_new(uint32_t type);
 void w32_retain(struct w32_object *o);
 void w32_release(struct w32_object *o);
@@ -134,8 +253,18 @@ bool w32_apc_deliver(struct proc_thread *t, struct trap_frame *tf);
 uint32_t w32_context_call(struct proc_thread *t, struct ciuki_w32_context_args *a);
 void w32_user_return(struct proc_thread *t, struct trap_frame *tf);
 void w32_timer_poll(void);
+void w32_timer_changed(void); /* fx-syswait: a waitable timer was armed; waiters recompute their deadline */
 bool w32_service_ready(struct proc_thread *, bool desktop);
 uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a);
+/* fx-q3msg: queue status page (sections.c maps it, message.c writes it). */
+int w32_status_map(struct process *p);
+void w32_status_unmap(struct process *p);
+void w32_status_thread(struct proc_thread *t);   /* the thread's queue record */
+void w32_status_threads(void);                   /* every record (rare latch changes) */
+void w32_status_process(struct process *p);      /* desktop, lease and idle flags */
+void w32_status_refresh(void);                   /* flags of every process (w32_changed_wake) */
+void w32_status_forget(struct proc_thread *t);   /* thread cleanup */
+bool w32_status_desktop(struct process *p);      /* service.c: desktop channel needs a read */
 void w32_messages_thread_died(struct proc_thread *t);
 void w32_queue_destroy(struct w32_object *o);
 uint32_t w32_queue_bits(struct proc_thread *t);
@@ -146,9 +275,18 @@ void w32_section_destroy(struct w32_object *o);
 void w32_views_cleanup(struct process *p);
 int w32_view_access(struct uaddr *u, uint32_t va, bool write);
 bool w32_view_contains(struct uaddr *u, uint32_t va);
+/* fx-peimage: va lies in a view of a demand-paged image section, whose
+ * page-in failures raise STATUS_IN_PAGE_ERROR (exception.c). */
+bool w32_view_paged(struct uaddr *u, uint32_t va);
 uint32_t w32_view_protect(struct uaddr *u, struct ciuki_w32_vm *a);
 int w32_image_section_map(struct process *, const struct ciuki_file *, const struct w32_image *, bool);
 int ua_w32_bind(struct uaddr *u, uint32_t va, uint32_t phys, uint32_t prot, bool shared);
+/* fx-peimage: the shared section frame phys bound at va by ua_w32_bind.
+ * revoke=false: 1 when it is bound there and was referenced since the last
+ * probe (the accessed bit, cleared now), -EBUSY when va is pinned, else 0.
+ * revoke=true: the translation is removed (a discarded clean image page).
+ * Never yields; private copy-on-write pages are never touched. */
+int ua_w32_shared_frame(struct uaddr *u, uint32_t va, uint32_t phys, bool revoke);
 int w32_file_sync(struct px_node *node);
 void w32_file_changed(struct px_node *node, uint64_t off, const void *buffer, uint32_t bytes);
 uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *a);
@@ -167,6 +305,28 @@ bool w32_io_emulate(struct proc_thread *, struct trap_frame *, const uint8_t *, 
 uint32_t w32_initial_cw(struct process *);
 void w32_log(const char *, ...);
 void w32_refusal_queue(struct process *, uint32_t, const char *, uint32_t);
-bool w32_refuse_image_name(struct process *, const char *);
 int w32_diagnostic_image(struct process *,uint32_t,uint32_t);
+/* f5-19b (win16.c): the Win16 host's LDT and RUN operations, the trap and
+ * resume rules, the scheduler's LDT choice, launch classification and the
+ * group ledger (win16-subsystem-contract.md P1, P6). */
+struct ciuki_file;
+uint32_t w32_ldt_call(struct proc_thread *, struct ciuki_w32_ldt_args *);
+uint32_t w32_win16_call(struct proc_thread *, struct ciuki_w32_win16_args *, struct trap_frame *, bool *replaced);
+bool w32_win16_trap(struct trap_frame *, uint32_t cr2); /* ring-3 trap of a thread in RUN or with an LDT CS */
+void w32_win16_resume(struct trap_frame *);    /* frame re-check before every return to a 16-bit frame */
+void w32_win16_thread_created(struct proc_thread *); /* task.w16_host for a new host thread */
+const void *w32_win16_ldt(const struct task *, unsigned *entries); /* scheduler hook (dosvm_task_switch) */
+bool w32_win16_thread_limit(const struct process *); /* true: no more threads for this host */
+void w32_win16_process_init(struct process *);    /* membership from the spawner (P6) */
+void w32_win16_process_cleanup(struct process *); /* ledger and LDT teardown */
+/* Eight dwords at SS:SP of a Win16 host's 16-bit stack (LDT translated). */
+void w32_win16_stack_words(struct process *p, uint16_t ss, uint32_t sp, uint32_t stack[8], uint32_t *valid);
+void w32_win16_crash_report(struct proc_thread *t, const void *record, uint32_t bytes, uint32_t code, uint32_t ip,
+                            uint32_t address, const uint32_t registers[9], const uint32_t stack[8], uint32_t valid);
+bool w32_win16_attach(struct process *child, struct process *parent); /* host-private spawn flag */
+enum w32_win16_class { W32_W16_CLASS_PE = 1, W32_W16_CLASS_NE_WINDOWS, W32_W16_CLASS_REFUSED };
+int w32_win16_classify(const struct ciuki_file *, const char **rule);
+int w32_win16_host_prepare(struct process *, const char **check); /* group, host record, arena */
+bool w32_win16_member(const struct process *);
+bool w32_win16_host(const struct process *);
 #endif

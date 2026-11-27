@@ -111,6 +111,7 @@ struct wa_engine {
   uint32_t pending_frames, pending_at;
   void (*synth)(void *, int32_t *, uint32_t, uint32_t);
   void *synth_context;
+  uint64_t audible; /* fx-dosaudioidle: e->rendered after the last nonzero frame */
 };
 void wa_init(struct wa_engine *, const struct wa_transport *);
 int wa_valid_format(const struct wa_format *);
@@ -122,6 +123,15 @@ void wa_unregister(struct wa_engine *, struct wa_source *);
 void wa_source_init(struct wa_source *, const struct wa_format *);
 uint32_t wa_poll(struct wa_engine *);
 uint32_t wa_pump(struct wa_engine *);
+/* wa_pump without its own status poll: the caller polled successfully in
+ * this worker pass (fx-q3mesa). */
+uint32_t wa_pump_polled(struct wa_engine *);
+/* fx-dosaudioidle: nothing can sound (no source playing unpaused, no MIDI
+ * output open, no callback or rendered frame pending) and the last second
+ * rendered was exact silence. The worker then stops feeding silence, so the
+ * native stream drains and the transport may stop; the next Play/Write
+ * signals the worker and feeding resumes. */
+int wa_idle(const struct wa_engine *);
 /* Offline production renderer: same function used by pump. Caller owns lock.
  * Never render >256 frames. Returns fewer when callback quota is exhausted. */
 uint32_t wa_render(struct wa_engine *, int16_t *, uint32_t);
@@ -138,14 +148,31 @@ uint32_t wa_db_gain(int32_t);
 void wa_source_gain(struct wa_source *);
 /* Process singleton lives in winmm; dsound imports these, never owns a mixer.
  */
+struct ciuki_audio_endpoint;
+uint32_t wa_output_count(void);
+int wa_output_endpoint(unsigned,struct ciuki_audio_endpoint *);
+int wa_capture_endpoint(unsigned,struct ciuki_audio_endpoint *);
+struct wa_engine *wa_output_acquire(unsigned,uint32_t,uint32_t *);
+void wa_output_notify(struct wa_engine *,uint32_t,uintptr_t);
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t, uint32_t *);
 void W32API CiukiAudioLock(void);
 void W32API CiukiAudioUnlock(void);
+/* fx-q3mesa: leave the audio guard without the worker change signal, for
+ * calls that change nothing the worker schedules from (cursor reads and the
+ * application's Lock/Unlock of its own buffer bytes). */
+void W32API CiukiAudioUnlockQuiet(void);
 void W32API CiukiAudioFocus(uint32_t);
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd);
 void *wa_alloc(uint32_t);
 void wa_free(void *);
 uint32_t wa_private_bytes(void);
 void wa_wave_route(uintptr_t, unsigned);
 void wa_input_tick(void);
 int wa_capture_native(uint32_t, uintptr_t, uintptr_t, uintptr_t, uintptr_t);
+void wa_capture_tick(void);
+/* Private bridge for uninitialized COM objects and unload accounting. */
+int32_t W32API CiukiCaptureObject(const void *, void **, uint32_t);
+uint32_t W32API CiukiCaptureCount(void);
+int32_t W32API CiukiCaptureCreate(const void *, void **, void *, uint32_t);
+int32_t W32API CiukiCaptureEnumerate(void *, void *, uint32_t);
 #endif

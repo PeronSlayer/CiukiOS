@@ -32,13 +32,14 @@ static void test_doomfs2_ports(void)
         doomfs2_port(v, pm, v->audio.sb.base + 8, true, 0xA1);
         doomfs2_port(v, pm, v->audio.sb.base + 9, true, 0x45);
         CHECK(v->audio.opl.regs[0xA1] == 0x45 && v->perf.lean_exits == lean + 6);
-        /* Physical VGA is still excluded. An unexpected trapped VGA access
-         * takes the ordinary physical-port dispatch, never model bookkeeping. */
+        /* Physical VGA is still excluded from the lean modeled route.
+         * A stale fullscreen flag without the display lease grants no I/O. */
         unsigned dac = v->perf.dac_batched, remaps = v->perf.port_remaps;
         uint8_t index = v->vga.seq_index;
+        uint8_t physical_index = fs_card.seq_index;
         doomfs2_port(v, pm, 0x3C4, true, 2);
         CHECK(v->perf.lean_exits == lean + 6 && v->perf.dac_batched == dac && v->perf.port_remaps == remaps);
-        CHECK(fs_card.seq_index == 2 && v->vga.seq_index == index);
+        CHECK(fs_card.seq_index == physical_index && v->vga.seq_index == index);
         /* DMA register changes still reach the ordinary pin/settle point
          * when the pool owns pages; no stale dirty flag escapes the trap. */
         lean = v->perf.lean_exits;

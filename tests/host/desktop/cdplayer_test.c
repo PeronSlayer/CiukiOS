@@ -4,10 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 static char last[128]; static unsigned plays; static int failed;
+static const char *fail_query;
 static uint32_t command(void *ctx,const char *s,char *out,uint32_t cap)
 {
     (void)ctx; snprintf(last,sizeof(last),"%s",s);
     if (failed) return 1;
+    if (fail_query && !strcmp(s,fail_query)) return 257; /* MCIERR_HARDWARE */
+    if (!strcmp(s,"info cd identity")) { snprintf(out,cap,"fixture-disc"); return 0; }
     if (!strcmp(s,"status cd number of tracks")) { snprintf(out,cap,"4"); return 0; }
     unsigned track=0;
     if (sscanf(s,"status cd position track %u",&track)==1) { snprintf(out,cap,"%02u:00:00",track*3); return 0; }
@@ -63,6 +66,15 @@ int main(void)
     save_fail=1; strcpy(p.title,"Retained edit"); assert(!cdp_database_save(&p,&db,section,sizeof(section)) && !strcmp(p.title,"Retained edit"));
     strcpy(p.names[1],"bad\nname"); assert(!cdp_database_save(&p,&db,section,sizeof(section)));
     p.disc_key[4]^=1; cdp_database_load(&p,&db); assert(!p.artist[0]);
+    /* Fail after track 1 was fully loaded: preserve each real MCI error and
+     * erase all partial audio/length/title state, never a playable prefix. */
+    const char *queries[]={"status cd position track 03","status cd type track 03","status cd length track 03"};
+    for (unsigned i=0;i<3;i++) {
+        fail_query=queries[i]; assert(cdp_load(&p)==257);
+        assert(!p.tracks && !p.track && !p.audio[1] && !p.length[1][0] && !p.disc_key[0] && !p.media_id[0]);
+        before=plays; assert(cdp_play(&p) && before==plays);
+    }
+    fail_query=0;
     failed=1; assert(cdp_load(&p) && !p.tracks && !p.track && cdp_play(&p));
     puts("cdplayer: PASS track list/time, data-track exclusion, bounded PLAY, next/previous, repeat, random without repeats, failed refresh");
     return 0;

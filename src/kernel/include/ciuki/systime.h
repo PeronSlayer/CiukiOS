@@ -16,8 +16,12 @@ struct trap_frame;
  * file is absent. */
 int timezone_store_read(char *text, size_t capacity, size_t *length);
 int timezone_store_write(const char *text, size_t length);
+/* Machine locale's default bundled zone; missing settings select UTC. */
+int timezone_store_default(char *zone, size_t capacity);
 
 int file_clock_rtc_offset(void);            /* seconds; loads clock.cfg once */
+/* Boot only: migrate an unset zone using the qualified RTC wall calendar. */
+int file_clock_rtc_offset_at(int64_t rtc_wall);
 int32_t timezone_offset_at(int64_t utc);    /* seconds east of UTC */
 int64_t timezone_local_utc(int64_t local);  /* local wall time to UTC */
 /* One record operation for the caller (syscall 97 and the Win32 transport).
@@ -27,6 +31,7 @@ int32_t time_syscall(struct trap_frame *);
 /* Rewrites the RTC when the local offset changed (daylight saving) and the
  * RTC holds local time. Called on every GET; returns true when it moved. */
 bool timezone_poll(void);
+int timezone_discipline(int64_t offset_ms);
 /* "TZ=<rule>" for spawned programs; the length, 0 on a short buffer. */
 size_t timezone_env(char *out, size_t capacity);
 void timezone_reset(void);                  /* host tests: forget the loaded state */

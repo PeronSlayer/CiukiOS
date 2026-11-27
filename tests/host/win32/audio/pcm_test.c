@@ -16,6 +16,10 @@ static uint32_t capture_frames;
 static uintptr_t events[1024];
 static unsigned event_count;
 static uint32_t allocated;
+int wa_capture_native(uint32_t n,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d) {
+  (void)n; (void)a; (void)b; (void)c; (void)d; return -19;
+}
+int W32API SetEvent(void *event) { (void)event; return 1; }
 void *wa_alloc(uint32_t n) {
   uint32_t *p = calloc(1, n + 16);
   assert(p);
@@ -32,7 +36,14 @@ void wa_free(void *p) {
 }
 uint32_t wa_private_bytes(void) { return allocated + sizeof(engine); }
 void W32API CiukiAudioLock(void) {}
-void W32API CiukiAudioUnlock(void) {}
+static unsigned signals, quiet;
+void W32API CiukiAudioUnlock(void) { signals++; }
+void W32API CiukiAudioUnlockQuiet(void) { quiet++; }
+static unsigned sound_notices;
+static uintptr_t sound_hwnd;
+void W32API CiukiAudioNotify(uint32_t kind,uintptr_t hwnd) {
+  assert(kind==CIUKI_SOUND_DSOUND); sound_notices++; sound_hwnd=hwnd;
+}
 struct wa_engine *W32API CiukiAudioAcquire(uint32_t r, uint32_t *error) {
   *error = wa_open(&engine, r);
   return *error ? 0 : &engine;
@@ -270,7 +281,20 @@ static void com_buffers(void) {
   assert(!set_volume(b, -600));
   assert(!set_pan(b, 10000));
   assert(!set_frequency(b, 11025));
+  assert(!cooperative(d,(void *)0x1234,1));
+  /* fx-q3mesa: a game frame's cursor read, Lock and Unlock do not wake the
+   * mixer worker; Play does. */
+  unsigned signalled = signals, quieted = quiet;
+  uint32_t played, written;
+  for (unsigned i = 0; i < 3; i++) {
+    assert(!position(b, &played, &written));
+    assert(!lock_buffer(b, 0, 8, &p, &n, &q, &m, 0) && n == 8 && !m);
+    assert(!unlock_buffer(b, p, n, q, m));
+  }
+  assert(signals == signalled && quiet == quieted + 9);
   assert(!play(b, 0, 0, 1));
+  assert(signals == signalled + 1);
+  assert(sound_notices==1 && sound_hwnd==0x1234);
   wa_pump(&engine);
   assert(!stop(b));
   assert(!restore(b));
@@ -310,11 +334,105 @@ static void gain_and_saturation(void){
  assert(wa_render(&engine,out,1)==1&&out[0]==32767&&out[1]==32767);
  wa_unregister(&engine,&a);wa_unregister(&engine,&b);wa_free(m);
 }
+static void spatial_numerics(void) {
+  reset_engine(44100);
+  struct com *d,*b,*primary;
+  assert(!DirectSoundCreate(0,&d,0));
+  struct wa_format f=format(16,1,22050);
+  struct desc desc={sizeof(desc),0x10|0x20|0x80,64,0,&f,{0}};
+  desc.algorithm.a=1;
+  assert(create_buffer(d,&desc,&b,0)==DSERR_CONTROLUNAVAIL && !b);
+  desc.algorithm.a=0;
+  desc.flags|=0x40;
+  assert(create_buffer(d,&desc,&b,0)==DSERR_INVALIDPARAM && !b);
+  desc.flags&=~0x40u;
+  assert(!create_buffer(d,&desc,&b,0));
+  struct buffer *s=buf(b); struct com *sc=&s->spatial,*lc;
+  void *view=0;
+  assert(query(d,&iid_listener,&view)==E_NOINTERFACE && !view);
+  struct desc pd={sizeof(pd),0x11,0,0,0,{0}};
+  assert(!create_buffer(d,&pd,&primary,0));
+  lc=&buf(primary)->listener;
+  assert(!query(primary,&iid_listener,&view) && view==lc); release(view);
+  assert(!query(lc,&iid_unknown,&view) && view==primary); release(view);
+  assert(query(primary,&iid_spatial,&view)==E_NOINTERFACE);
+  const struct {float x,y,z,rolloff,maximum; double left,right;} rows[]={
+    {0,0,0,1,1e9,1,1}, {0,0,2,1,1e9,.5,.5},
+    {2,0,0,1,1e9,0,.5}, {-2,0,0,1,1e9,.5,0},
+    {0,2,0,1,1e9,.5,.5}, {0,0,8,1,4,.25,.25},
+    {0,0,3,2,1e9,.2,.2}, {0,0,50,0,1e9,1,1}};
+  for (unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+    assert(!s_set_max(sc,rows[i].maximum,0));
+    assert(!l_set_rolloff(lc,rows[i].rolloff,0));
+    assert(!s_set_pos(sc,rows[i].x,rows[i].y,rows[i].z,0));
+    assert(abs((int)s->source.gain[0]-(int)(32768*rows[i].left))<=1);
+    assert(abs((int)s->source.gain[1]-(int)(32768*rows[i].right))<=1);
+  }
+  assert(!l_set_rolloff(lc,1,0)); assert(!l_set_pos(lc,0,0,1,0));
+  assert(!s_set_pos(sc,0,0,2,0)); assert(s->source.gain[0]==32768);
+  assert(!l_set_pos(lc,0,0,0,0));
+  assert(!l_set_orientation(lc,1,0,0,0,1,0,0));
+  assert(s->source.gain[0]==16384 && s->source.gain[1]==0);
+  assert(!l_set_orientation(lc,0,0,1,0,1,0,0));
+  s->source.flags|=0x20000;
+  assert(!s_set_max(sc,2,0)); assert(!s_set_pos(sc,0,0,3,0));
+  assert(!s->source.gain[0] && !s->source.gain[1]);
+  s->source.flags&=~0x20000u; assert(!s_set_max(sc,1e9f,0));
+  for (int i=-1000;i<=1000;i++) {
+    float cosine=i/1000.0f;
+    assert(fabs(angle_degrees(cosine)-acos((double)cosine)*180/3.141592653589793)<.0041);
+  }
+  assert(!l_set_rolloff(lc,1,0)); assert(!s_set_pos(sc,0,0,1,0));
+  assert(!s_set_cones(sc,60,120,0)); assert(!s_set_conevol(sc,-6000,0));
+  /* Source points directly towards, 45 degrees from, or away from listener. */
+  assert(!s_set_cone(sc,0,0,-1,0)); assert(s->source.gain[0]==32768);
+  assert(!s_set_cone(sc,1,0,-1,0));
+  assert(abs((int)s->source.gain[0]-(int)llround(32768*pow(10,-3000/2000.0)))<=2);
+  assert(!s_set_cone(sc,0,0,1,0)); assert(s->source.gain[0]==wa_db_gain(-6000));
+  assert(s_set_cones(sc,200,100,0)==DSERR_INVALIDPARAM);
+  assert(!s_set_conevol(sc,0,0));
+  assert(!s_set_vel(sc,0,0,-36,0));
+  assert(abs((int)s->source.frequency-24500)<=1); /* 22050*360/324 */
+  assert(!l_set_vel(lc,0,0,36,0)); assert(abs((int)s->source.frequency-26950)<=1);
+  assert(!l_set_distance(lc,.5f,0));
+  assert(abs((int)s->source.frequency-(int)(22050.0*378/342))<=1);
+  assert(!l_set_doppler(lc,0,0)); assert(s->source.frequency==22050);
+  assert(!set_frequency(b,11025)); assert(s->source.frequency==11025);
+  uint32_t hz; assert(!get_frequency(b,&hz) && hz==11025);
+  assert(!l_set_doppler(lc,1,0));
+  assert(!s_set_vel(sc,0,0,-100000,0)); assert(s->source.frequency==200000);
+  assert(!s_set_mode(sc,2,0)); assert(s->source.frequency==11025 && s->source.gain[0]==32768);
+  assert(!s_set_mode(sc,1,0)); assert(!s_set_vel(sc,0,0,0,0));
+  assert(s->source.frequency==11025); /* head relative ignores listener velocity */
+  assert(!s_set_pos(sc,2,0,0,1)); assert(!s_set_vel(sc,1,2,3,0));
+  assert(s->live.position.z==1 && s->deferred.position.x==2);
+  struct vector requested;
+  assert(!s_get_pos(sc,&requested) && requested.x==2);
+  assert(!l_set_rolloff(lc,2,1)); assert(!l_set_distance(lc,1,0));
+  assert(dev(d)->live.rolloff==1 && dev(d)->deferred.rolloff==2);
+  float requested_rolloff;
+  assert(!l_get_rolloff(lc,&requested_rolloff) && requested_rolloff==2);
+  assert(!commit(lc)); assert(s->live.position.x==2 && s->live.velocity.y==2);
+  assert(dev(d)->live.rolloff==2 && dev(d)->live.distance==1);
+  assert(s_set_pos(sc,NAN,0,0,0)==DSERR_INVALIDPARAM);
+  assert(l_set_orientation(lc,0,0,0,0,1,0,0)==DSERR_INVALIDPARAM);
+  assert(!l_set_orientation(lc,0,0,1e15f,0,1e15f,0,0));
+  assert(!s_set_cone(sc,1e15f,1e15f,1e15f,0));
+  assert(!s_set_pos(sc,1e15f,1e15f,1e15f,0));
+  assert(s->source.gain[0]<=32768 && s->source.gain[1]<=32768);
+  assert(!s_set_max(sc,10,1));
+  assert(s_set_min(sc,20,0)==DSERR_INVALIDPARAM); /* pending state stays valid */
+  assert(!s_set_pos(sc,5,0,0,1)); assert(!s_set_pos(sc,7,0,0,0));
+  assert(!commit(lc) && s->live.position.x==7); /* same-field immediate wins */
+  release(primary); release(b); release(d); assert(!allocated);
+  puts("PASS 3D numerical pan/distance/cone/Doppler/orientation/head-relative/deferred oracles");
+}
 int main(void) {
   gain_and_saturation();exact_pcm();
   transport_and_epochs();
   notifications_and_wave();
   com_buffers();
+  spatial_numerics();
   puts("PASS PCM exact: "
        "formats/rates/split/gain/pan/frequency/cursors/notifications/wave/"
        "reset/quotas/COM/duplicates/primary");

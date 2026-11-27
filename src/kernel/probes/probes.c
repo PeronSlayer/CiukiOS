@@ -3,6 +3,8 @@
  * The host-side `runner` probe lives in scripts/test/.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/boot_buffers.h>
+#include <ciuki/kmod.h>
 #include "selector.h"
 #include <ciuki/selftest.h>
 #include <ciuki/cpu.h>
@@ -23,6 +25,7 @@
 #include <ciuki/storage.h>
 #include <ciuki/power.h>
 #include <ciuki/setup_mode.h>
+#include "../fs/vfs_table_pages.h" /* fx-bootmap: tables outside the boot map */
 
 /* Reuse process.h's existing CIUKI_F2_PROBE layout and registration macro. */
 extern const struct ciuki_f2_probe __f2probes_start[], __f2probes_end[];
@@ -222,13 +225,13 @@ static int probe_boot(void)
 /* ------------------------------------------------------------------ */
 /* 2 bootinfo                                                          */
 
-static struct ciuki_boot_info scratch;
-
 static int probe_bootinfo(void)
 {
+    struct ciuki_boot_info *scratch=bootinfo_probe_buffer();
     bool ok = true;
     const char *why;
     rec_emit("bootinfo", "BEGIN", 0);
+    if (!scratch) return verdict("bootinfo",false,"nomem");
     uint32_t digest0 = fnv1a32(g_boot.e820, sizeof(g_boot.e820[0]) * g_boot.e820_count, 0);
     for (uint32_t i = 0; i < g_boot.e820_count; i++) {
         const struct ciuki_e820 *e = &g_boot.e820[i];
@@ -300,20 +303,20 @@ static int probe_bootinfo(void)
         { "malformed_entry", 4 }, { "illegal_overlap", 5 }, { "undefined_flag", 6 },
     };
     for (unsigned n = 0; n < ARRAY_SIZE(negs); n++) {
-        memcpy(&scratch, &g_boot, sizeof(scratch));
+        memcpy(scratch, &g_boot, sizeof(*scratch));
         switch (negs[n].field) {
-        case 0: scratch.version = CIUKI_BOOT_INFO_VER + 1; break;
-        case 1: scratch.size = 0x1000; break;
-        case 2: scratch.e820_count = CIUKI_E820_MAX + 1; break;
-        case 3: scratch.e820[0].base = 0xFFFFFFFFFFFFF000ull; scratch.e820[0].length = 0x2000; break;
-        case 4: scratch.e820[0].length = 0; break;
+        case 0: scratch->version = CIUKI_BOOT_INFO_VER + 1; break;
+        case 1: scratch->size = 0x1000; break;
+        case 2: scratch->e820_count = CIUKI_E820_MAX + 1; break;
+        case 3: scratch->e820[0].base = 0xFFFFFFFFFFFFF000ull; scratch->e820[0].length = 0x2000; break;
+        case 4: scratch->e820[0].length = 0; break;
         case 5:
-            if (scratch.e820_count >= 2)
-                scratch.e820[1].base = scratch.e820[0].base;
+            if (scratch->e820_count >= 2)
+                scratch->e820[1].base = scratch->e820[0].base;
             break;
-        case 6: scratch.flags |= 1u << 20; break;
+        case 6: scratch->flags |= 1u << 20; break;
         }
-        int rc = bootinfo_validate(&scratch, &why);
+        int rc = bootinfo_validate(scratch, &why);
         uint32_t d = fnv1a32(g_boot.e820, sizeof(g_boot.e820[0]) * g_boot.e820_count, 0);
         rec_emit("bootinfo", "DATA", "case=%s rejected=%u error=%d live_map_changed=%u why=%s",
                  negs[n].name, rc != 0, rc ? -rc : 0, d != digest0, why);
@@ -438,14 +441,17 @@ static int probe_protection(void)
                         ((uint32_t)tls[4] << 16) | ((uint32_t)tls[7] << 24);
     /* f3-04 DOS VM LDT slot (index 10 since the selector 40h amendment) and
      * the DPMI BIOS data slot (index 8, selector 40h): outside a DPMI worker
-     * both are null and LDTR is 0 (execution-abi.md). */
+     * and outside a Win16 host thread (f5-19b: index 10 then holds the host
+     * LDT, index 8 stays null) both are null and LDTR is 0
+     * (execution-abi.md). fx-irqstack: the ESPFIX stack, index 11, is the
+     * last entry. The probe runs on a kernel task: neither applies. */
     const uint8_t *ldt_slot = (const uint8_t *)(uintptr_t)(gdtr.base + ARCH_LDT_GDT_INDEX * 8);
     const uint8_t *bios_slot = (const uint8_t *)(uintptr_t)(gdtr.base + ARCH_BIOS_GDT_INDEX * 8);
     uint16_t ldtr;
     __asm__ volatile("sldt %0" : "=m"(ldtr));
     bool ldt_idle = ldtr == 0 && !(ldt_slot[5] & 0x80) && !(bios_slot[5] & 0x80);
     const uint8_t *w32_fs_slot = (const uint8_t *)(uintptr_t)(gdtr.base + CIUKI_W32_FS_INDEX * 8);
-    bool tls_valid = ldt_idle && !(w32_fs_slot[5] & 0x80) && gdtr.limit == (ARCH_LDT_GDT_INDEX + 1) * 8 - 1 &&
+    bool tls_valid = ldt_idle && !(w32_fs_slot[5] & 0x80) && gdtr.limit == (ARCH_ESPFIX_GDT_INDEX + 1) * 8 - 1 &&
                      ((uint32_t)tls[0] | ((uint32_t)tls[1] << 8)) == CIUKI_TLS_SIZE - 1 &&
                      (tls[5] & 0xfe) == 0xf2 && tls[6] == 0x40 && tls_base == 0;
     rec_emit("protection", "DATA", "case=tls_descriptor selector=%u base=%08x limit=%u valid=%u",
@@ -461,6 +467,10 @@ static int probe_protection(void)
             user_paths++;
         if (!(pd[i] & PTE_P))
             continue;
+        if (pd[i] & PTE_PS) {               /* fx-tlb: a 4 MiB page is its own leaf */
+            mapped += 1024;
+            continue;
+        }
         uint32_t *pt = P2V(pd[i] & ~0xFFFu);
         for (unsigned j = 0; j < 1024; j++) {
             if (!(pt[j] & PTE_P))
@@ -476,12 +486,16 @@ static int probe_protection(void)
     uint32_t transition_errors = g_tss.esp0 != (uint32_t)g_current->kstack + KSTACK_SIZE;
     rec_emit("protection", "DATA", "group=protection cr0=%08x cr3=%08x cr4=%08x gdt_limit=%u idt_limit=%u tr=%u tss_valid=%u",
              cr0, cr3, cr4, gdtr.limit, idtr.limit, tr, tss_valid);
-    rec_emit("protection", "DATA", "group=protection kernel_pages=%u kernel_user_paths=%u text_writable=%u present_guards=%u transition_stack_errors=%u stack_canary_errors=%u",
+    /* fx-kmod KM6: one read-only page of a loaded module, when one is
+     * loaded (0 before the first load): its leaf must not be writable. */
+    uint32_t module_page = kmod_probe_ro_page ? kmod_probe_ro_page() : 0;
+    uint32_t module_pte = module_page ? vmm_kernel_pte(module_page) : 0;
+    rec_emit("protection", "DATA", "group=protection kernel_pages=%u kernel_user_paths=%u text_writable=%u present_guards=%u transition_stack_errors=%u stack_canary_errors=%u module_text=%08x module_text_writable=%u",
              mapped, user_paths, !!(text_pte & PTE_W), task_present_guards(), transition_errors,
-             task_canary_errors());
+             task_canary_errors(), module_page, !!(module_pte & PTE_W));
     bool ok = (cr0 & 0x80010001u) == 0x80010001u && !(cr4 & CR4_PAE) && tss_valid && user_paths == 0 &&
               !(text_pte & PTE_W) && task_present_guards() == 0 && !transition_errors && !task_canary_errors() &&
-              idtr.limit == 256 * 8 - 1 && tls_valid;
+              idtr.limit == 256 * 8 - 1 && tls_valid && !(module_pte & PTE_W);
 
     /* Injection 1: ring-0 write to a read-only page must #PF (P=1 W=1 U=0). */
     uint32_t target = (uint32_t)ro_target;
@@ -952,16 +966,16 @@ static int sweep_crash_prepare(struct storage *storage, unsigned boot)
     if (!v) return -FS_EROFS;
     if (boot) return v->fat.dirty_recovered ? storage_enable_write(storage, 2) : 0;
     int e = storage_enable_write(storage, 2);
-    static struct vfs_table table;
-    if (!e) e = vfs_table_init(&storage->vfs, &table, 2);
+    struct vfs_table *table = 0; /* fx-bootmap: a NORMAL page run per call */
+    if (!e) e = vfs_table_open(&storage->vfs, &table, 2);
     if (e) return e;
-    int handle = vfs_open(&table, "C:/F109CUT.ARM", VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
+    int handle = vfs_open(table, "C:/F109CUT.ARM", VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0);
     if (handle < 0) e = handle;
     else {
-        e = vfs_commit(&table, handle);
-        int closed = vfs_close(&table, handle); if (!e) e = closed;
+        e = vfs_commit(table, handle);
+        int closed = vfs_close(table, handle); if (!e) e = closed;
     }
-    vfs_table_destroy(&table);
+    vfs_table_close(&table);
     if (!e) {
         sweep_write = v->io.write;
         v->io.write = sweep_cut_write;

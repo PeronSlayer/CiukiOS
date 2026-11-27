@@ -17,14 +17,47 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.95",
+        "extender_evidence": {
+          "archive": "doom19s.zip",
+          "archive_sha256": "cacf0142b31ca1af00796b4a0339e07992ac5f21bc3f81e7532fe1b5e1b486e6",
+          "files": [
+            {
+              "path": "DOOM.EXE",
+              "size": 709905,
+              "sha256": "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27",
+              "identifiers": [
+                {
+                  "offset": 137438,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1993\u0000\u0000Nov 23 1993 20:36:03\u0000\u00001.95"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 20
+        },
         "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
@@ -32,6 +65,9 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": {
@@ -42,10 +78,139 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "ed25f1c7",
+        "steps_identity": "caa780d10dc2c0705a028c827a902579111a97c6f9c32f2261f876ed4bdcf64c",
+        "captures": {
+          "checkpoint.log": "7cf9e95a1dd1803baeea1054fabe96ed37a3be3ec852f84937e4c8a725811ca2",
+          "checkpoint.png": "4a348c41eabb349206467f9d22af0c4d3b45b990bd666fa39187bf55d45c8540",
+          "checkpoint.ppm": "e4b4743c451fc7708fa8723ca28707af68b88b43b4442baeb26339a12b9f8805"
+        },
+        "single": {
+          "region": [
+            0,
+            336,
+            284,
+            64
+          ],
+          "sha256": "9fa02bf04bdccfd1f97d5d47ee210ce7d306773c47bdb1dd1a659e1e647360ef"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/doom-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DEFAULT.CFG",
+            "size": 770,
+            "sha256": "c3b5186bbd9b05f5bf4882e2dcc54925a900f7cba9c65e22c7606de36de1e430"
+          },
+          {
+            "path": "DM.DOC",
+            "size": 6397,
+            "sha256": "aade82ddad8b05b9e57121b80158893d2b3f2f8a2eed9147e720947dd9821b4e"
+          },
+          {
+            "path": "DM.EXE",
+            "size": 33640,
+            "sha256": "2725df25c7536aa98a4e6282e61e17186777f54074e6fa56d9a38825dd1c7e09"
+          },
+          {
+            "path": "DMFAQ66A.TXT",
+            "size": 120201,
+            "sha256": "794a4c94f78b724dcffa6a4ee44337e0e2bb41be612967d2cae5a9380f67638b"
+          },
+          {
+            "path": "DMFAQ66B.TXT",
+            "size": 140594,
+            "sha256": "ba677bc04a55e5c829befb3cc3ba950c5056247269f7620327714dde93023900"
+          },
+          {
+            "path": "DMFAQ66C.TXT",
+            "size": 76898,
+            "sha256": "43163af971e20064e3431fdde14977c66928b064e8fab1e48c343d44ac26be19"
+          },
+          {
+            "path": "DMFAQ66D.TXT",
+            "size": 34572,
+            "sha256": "9776b1976fb00c14cbe3c89d882c52bea0e3fe6a4522a4305763d58b31068471"
+          },
+          {
+            "path": "DOOM.EXE",
+            "size": 709905,
+            "sha256": "b8020523561a5ad9706e009a52d61c578f37faafd85ac471962308406292ce27"
+          },
+          {
+            "path": "DOOM1.WAD",
+            "size": 4196020,
+            "sha256": "1d7d43be501e67d927e415e0b8f3e29c3bf33075e859721816f652a526cac771"
+          },
+          {
+            "path": "DWANGO.DOC",
+            "size": 10623,
+            "sha256": "2300bcb497b18389de4fa8ed7c2822710967b4a26d6d162bccae9cd8cebd0cee"
+          },
+          {
+            "path": "DWANGO.EXE",
+            "size": 65021,
+            "sha256": "724486508cb23da93986c34336299972fbfaa2509a9ed18b0ec2832e07d600ca"
+          },
+          {
+            "path": "DWANGO.STR",
+            "size": 2536,
+            "sha256": "b4f93bc9d74e22f3b489e574b71189a931f963e76f4ea8da4d34e22c8be0971c"
+          },
+          {
+            "path": "HELPME.TXT",
+            "size": 4690,
+            "sha256": "b8ee1678923e1130700ec6a73cf50ed320091c9f79a933124e8c99e347aae5f5"
+          },
+          {
+            "path": "IPXSETUP.EXE",
+            "size": 18051,
+            "sha256": "1e5eeb2e3b6f526d603f19ed08c00668e04bd2b7e6439c109b84b1c61d283d51"
+          },
+          {
+            "path": "MODEM.CFG",
+            "size": 67,
+            "sha256": "0eb17ba5df3f319a02325401c9fbe212a3aa9065d63d4b7bd49d75bd2bb0268b"
+          },
+          {
+            "path": "MODEM.NUM",
+            "size": 67,
+            "sha256": "604a8033fa26c634a758006e318573206d123419fefc9df8cf76f2b1e67ba105"
+          },
+          {
+            "path": "MODEM.STR",
+            "size": 3405,
+            "sha256": "84a5af6596ce180bdb03a0bee414421538c27df5b0722041213cec953099d1d2"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 4617,
+            "sha256": "a7fa68a0021b3d04abd781e74175511a1a96d923c544fce19805ea5a9696df86"
+          },
+          {
+            "path": "README.TXT",
+            "size": 21631,
+            "sha256": "17878ebe5ca179de7ec2cc90bbabbc922ab69924118be168a25f8d317f65a2ff"
+          },
+          {
+            "path": "SERSETUP.EXE",
+            "size": 20257,
+            "sha256": "94cf23eac5fc43da942f9529e9ff4dd6dc5aab82fe348bd72eb7de971d9170f5"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 45884,
+            "sha256": "c9d328bff268854414feae5459870aac6f779e55a9cbf4568a83fef9b7be6e15"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -61,19 +226,59 @@
           "mode13h",
           "vesa"
         ],
-        "extender": "native",
+        "extender": "djgpp",
         "music": [
-          "digital"
+          "cd-audio"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "go32stub 2.00T / CWSDPMI V0.90+ (r1)",
+        "extender_evidence": {
+          "archive": "quake106.zip",
+          "archive_sha256": "ec6c9d34b1ae0252ac0066045b6611a7919c2a0d78a3a66d9387a8f597553239",
+          "files": [
+            {
+              "path": "QUAKE.EXE",
+              "size": 404480,
+              "sha256": "7cdb244122cc607cc6f162524bfcac60f6d11d8ca2ff07473d6cd962311161fb",
+              "identifiers": [
+                {
+                  "offset": 512,
+                  "text": "go32stub, v 2.00T"
+                }
+              ]
+            },
+            {
+              "path": "CWSDPMI.EXE",
+              "size": 25920,
+              "sha256": "0a890815df6cbdc052915a856c16944cedec825267e7b6e453c351a0cdc695f2",
+              "identifiers": [
+                {
+                  "offset": 24855,
+                  "text": "V0.90+ (r1)"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "digital",
       "enter": [
+        {
+          "wait": 45
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 15
+        }
       ],
       "play": [
         "up",
@@ -81,6 +286,9 @@
       ],
       "quit": [
         "grave_accent",
+        {
+          "wait": 2
+        },
         "q",
         "u",
         "i",
@@ -95,13 +303,123 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "cce2820f",
+        "steps_identity": "a141f424f587fa1c8de0ffb9c6c013f9b80c0ee774cbc63f49ca95476259f67e",
+        "captures": {
+          "checkpoint.log": "b2d3cd8bce077ee7750d395d210b52c7700c9b670d0ab7a8a5b41655a9aa2082",
+          "checkpoint.png": "ed36f79d8c7a455d153a0f7a2913f23871495a079561a7b70cb838fa17e7e6db",
+          "checkpoint.ppm": "69045cc7a7ee6cba991e611cbe2893ba9464b3df31af89aefe86a8e70a082e22"
+        },
+        "single": {
+          "region": [
+            272,
+            350,
+            368,
+            50
+          ],
+          "sha256": "ba80b1f474b24eb079f7a2de727a78e22b6aaead5b633944764ba513530738a4"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/quake-installed",
-        "files": []
+        "files": [
+          {
+            "path": "CWSDPMI.EXE",
+            "size": 25920,
+            "sha256": "0a890815df6cbdc052915a856c16944cedec825267e7b6e453c351a0cdc695f2"
+          },
+          {
+            "path": "GENVXD.DLL",
+            "size": 17408,
+            "sha256": "ef446c02db3adc5687288739b484ad933d9e1ce8c196f8951b969b1bc3c7d776"
+          },
+          {
+            "path": "HELP.TXT",
+            "size": 5404,
+            "sha256": "fb762348875647992b53732d50e41cf966cfecaca7c6ea2f7f682742d84a9f54"
+          },
+          {
+            "path": "ID1/CONFIG.CFG",
+            "size": 1798,
+            "sha256": "465a2d1d185dfbf7aeb9c229d8c773ee64577f15c8ae298e817e1ba9edd7e88e"
+          },
+          {
+            "path": "ID1/PAK0.PAK",
+            "size": 18689235,
+            "sha256": "35a9c55e5e5a284a159ad2a62e0e8def23d829561fe2f54eb402dbc0a9a946af"
+          },
+          {
+            "path": "LICINFO.TXT",
+            "size": 9311,
+            "sha256": "8d654834d085c088d603fb6879a874799e8b4cc6ae9317bbf826afd83bc72e31"
+          },
+          {
+            "path": "MGENVXD.VXD",
+            "size": 9883,
+            "sha256": "4568f96cb70a2abf47f156f1fb1b432019155b6b4e5e3bf5fd773e1ecf5ee3e0"
+          },
+          {
+            "path": "ORDER.TXT",
+            "size": 3869,
+            "sha256": "1e04e5899b36c3e47dac6c771cb1fdaee0e1528db0d720b8db06e83ea5c631da"
+          },
+          {
+            "path": "PDIPX.COM",
+            "size": 26511,
+            "sha256": "868c16e2a561ebc955ab873013a8b2a5e6d2cdd95d185915da51a9294dea15e9"
+          },
+          {
+            "path": "Q95.BAT",
+            "size": 65,
+            "sha256": "cac38ce5180160a624353c9bc0baede63613e5aa3bca07653145bc9943323deb"
+          },
+          {
+            "path": "QLAUNCH.EXE",
+            "size": 314880,
+            "sha256": "83ce5209f15623fd0a00726e1e6cfee900829971e3294270b8efbca28ea1aac3"
+          },
+          {
+            "path": "QUAKE.EXE",
+            "size": 404480,
+            "sha256": "7cdb244122cc607cc6f162524bfcac60f6d11d8ca2ff07473d6cd962311161fb"
+          },
+          {
+            "path": "QUAKEUDP.DLL",
+            "size": 32256,
+            "sha256": "de88488c178319d5e4aaf3a9d664406f6df8e8cc049d87dfdc048a254598137a"
+          },
+          {
+            "path": "README.TXT",
+            "size": 19087,
+            "sha256": "9ade267c7e22a1c4c4aa8fa3dd58ad3354c173ae2cfc39344093cea534316d61"
+          },
+          {
+            "path": "READV106.TXT",
+            "size": 8774,
+            "sha256": "0a496875fce806ebc175bc6bebedc9d739381dceacc5636cf83ef60cf056ab0d"
+          },
+          {
+            "path": "SLICNSE.TXT",
+            "size": 10036,
+            "sha256": "070cdf6a6410adef8fb5f83a4e5ccdb9e2301d2e48d460bb3a67a0f5ba9d70a8"
+          },
+          {
+            "path": "TECHINFO.TXT",
+            "size": 76067,
+            "sha256": "b7c080df7487e69b0c3f9c6b3a8eff5ce29741f5c596d3d6a08534649691d314"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "digital"
+      "music": "cd-audio",
+      "music_note": "Quake plays its music from red-book CD tracks; the shareware QUAKE101 package has no CD tracks, so this edition has no music to check. The SB16 digital effects check stays required; CD audio is verified with a title that ships audio tracks."
     },
     {
       "id": "wolf3d",
@@ -118,14 +436,51 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1wolf14.zip",
+          "archive_sha256": "cb2a2ef7ecef14152c65ff93cc3b84fbd3e8eb0c5c1de41a6fc8cdef559451a8",
+          "files": [
+            {
+              "path": "WOLF3D.EXE",
+              "size": 109959,
+              "sha256": "75bd63f1db75be77a9dfd317144fec2a86d2a409dd3b6847a251a2565b646280",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 7
+        },
         "ret",
-        "ret"
+        {
+          "wait": 7
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 30
+        },
+        "ctrl"
       ],
       "play": [
         "up",
@@ -133,16 +488,115 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:44Z",
+        "run_id": "c0f50302",
+        "steps_identity": "0f23f849d0e9f4b485df98d0d05f5e50cdf84fd0c80f532dd0563f30fd226483",
+        "captures": {
+          "checkpoint.log": "ba7436d0b118d2f67b7db8d15ad7c654740c4fab6aacb2d9d0a6e16a42adb15e",
+          "checkpoint.png": "8f9299d17ffc3a3f91134afec2c0df3433a21404e6ed14fe15e5e10e78d030e7",
+          "checkpoint.ppm": "eba1116c865ca8f085b129c466f9c166667ae59ec519ef4942bfd738a8039c75"
+        },
+        "single": {
+          "region": [
+            18,
+            328,
+            246,
+            64
+          ],
+          "sha256": "fbf1f92faf88e749b4f996c37b2ef54c8b0b789616822a5a84cace0e8acff198"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/wolf3d-installed",
-        "files": []
+        "files": [
+          {
+            "path": "AUDIOHED.WL1",
+            "size": 1156,
+            "sha256": "39351624ae6f8eef4b873e060c1a6f3e5ee7e81c4939c485275a89b145336338"
+          },
+          {
+            "path": "AUDIOT.WL1",
+            "size": 132613,
+            "sha256": "1e2c9ae30398a14c61a4ddd39aabaa0dbcc984cc4924a3e51df75574c259cfb9"
+          },
+          {
+            "path": "CONFIG.WL1",
+            "size": 522,
+            "sha256": "9761a7a99c5989a6f8228dbb5ca0ba2bb8540949f5b99d9098c2b67f5373624d"
+          },
+          {
+            "path": "GAMEMAPS.WL1",
+            "size": 27425,
+            "sha256": "a6a6654b342f2c027bcb22bfce0a41f9fc0063b775e9e4da0c771970e53e11aa"
+          },
+          {
+            "path": "MAPHEAD.WL1",
+            "size": 402,
+            "sha256": "3458f661c9b875bca99ea22a7267771fad8f2a33c699ea732cf7c3322909bf8c"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7641,
+            "sha256": "fc1f4c23122702198eaa0df09a12af135801bdc835317638f2b895e948a33710"
+          },
+          {
+            "path": "VGADICT.WL1",
+            "size": 1024,
+            "sha256": "59878fec65f033b00dbb1240317d1793f5858213dc8013b4d68f9ac8b45b0c80"
+          },
+          {
+            "path": "VGAGRAPH.WL1",
+            "size": 326568,
+            "sha256": "d5176f843c53415132db199c19f38591eaf3cedd35a4f7eb2698c1865d83030d"
+          },
+          {
+            "path": "VGAHEAD.WL1",
+            "size": 471,
+            "sha256": "f4cc800dc8444373092d4eaa5d6ab59d63d23a510a9d38b73ca9b3dbb700d18b"
+          },
+          {
+            "path": "VSWAP.WL1",
+            "size": 742912,
+            "sha256": "698f217257e2cbb951a4d110ba09140291f38d0121b3784d1d6be59c03a6b47b"
+          },
+          {
+            "path": "W3DHELP.EXE",
+            "size": 33161,
+            "sha256": "ea226934cbfa1d11060992c2201aabe6c5e2310a117225dd0388a068d5b23684"
+          },
+          {
+            "path": "WOLF3D.EXE",
+            "size": 109959,
+            "sha256": "75bd63f1db75be77a9dfd317144fec2a86d2a409dd3b6847a251a2565b646280"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "idle": [
+        "f10",
+        {
+          "wait": 2
+        }
+      ],
+      "gameplay_note": "fx-acc25: capture live Up/Ctrl and mouse input, then open F10's quit confirmation before the audio observation. The img25 failure screenshots show lives falling from 3 to 2 with health restored to 100%; leaving combat running can put the quit keys in the death/restart path. Keep the existing music and delivered-audio checks in the blocking confirmation, then send Y without reopening gameplay. This candidate needs fresh lead review of survival, the F10 dialog, sustained audio, natural return and cleanup; do not promote from the old checkpoint alone."
     },
     {
       "id": "rott",
@@ -159,14 +613,51 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "1rott13.zip",
+          "archive_sha256": "eea67a85845d52fa0ee7272e3ae24b79769ed1e8bdff7b1360904078bc51ad1e",
+          "files": [
+            {
+              "path": "ROTT.EXE",
+              "size": 1076849,
+              "sha256": "2deedf54c45178792483114c017223407e3044abcc0863526aa477654a78569a",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 30
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 60
+        }
       ],
       "play": [
         "up",
@@ -174,9 +665,25 @@
       ],
       "quit": [
         "esc",
+        {
+          "wait": 4
+        },
         "up",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": {
         "host_args": null,
@@ -186,10 +693,144 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "b93ffa0e",
+        "steps_identity": "a1765f36e470cfab38a2d73d934a0b6bf3f0b23754d74fe576305567caefe7f1",
+        "captures": {
+          "checkpoint.log": "ad0550b57667acc05567d6756765d4946b7147ed20394e46c6661f4a58e9b10b",
+          "checkpoint.png": "5f96e7b0a3e92e00fe4f58b9c9ba9f4ad60519bc38c52bf3b11d37bcbd052156",
+          "checkpoint.ppm": "aaebc2d0007c1c24e76b690493949736f4f59b692c89ae47662803faa9edbc71"
+        },
+        "single": {
+          "region": [
+            0,
+            2,
+            172,
+            26
+          ],
+          "sha256": "474699d0739f1ab4aaa259479725235ee823c25fa5ce4c40f403c35d537ce235"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/rott-installed",
-        "files": []
+        "files": [
+          {
+            "path": "BATTLE.ROT",
+            "size": 7317,
+            "sha256": "2b3eb4b2774d437a34772f5456d9bf9626d45d7bc1cf394df791e792bb8026dc"
+          },
+          {
+            "path": "CONFIG.ROT",
+            "size": 3394,
+            "sha256": "0126771b1ed5a1473fd21d424e9fce9941b1f0fe70ae4b136c2cc232b03dc495"
+          },
+          {
+            "path": "DEMO1_3.DMO",
+            "size": 27028,
+            "sha256": "b57b2a1d5c72f6a9b2761537340969b297af16b14dbc284794a71163bc6c50a0"
+          },
+          {
+            "path": "DEMO2_3.DMO",
+            "size": 34360,
+            "sha256": "ed18246749adb5f3834ff8043028c25e0c1059f37679dd86756338e4ef5d90f3"
+          },
+          {
+            "path": "DEMO3_3.DMO",
+            "size": 47704,
+            "sha256": "bd0400207df98d92774db3f92a924ebc1d53f6dce216101df931fd5c6cffb3a4"
+          },
+          {
+            "path": "DEMO4_3.DMO",
+            "size": 36412,
+            "sha256": "e30b0dfe205a59b2da17fe1a577a4bda2745160898d747b2e0169fcc3fc3ab67"
+          },
+          {
+            "path": "HUNTBGIN.RTC",
+            "size": 54258,
+            "sha256": "a914e8c120d67801969582f44a4ba117f088904714ee6101c6d64a4a86f51146"
+          },
+          {
+            "path": "HUNTBGIN.RTL",
+            "size": 103316,
+            "sha256": "96fd5f16735b75151a7a1878ad77b653883fb53f0462b5dd231f6e841a35bfee"
+          },
+          {
+            "path": "HUNTBGIN.WAD",
+            "size": 6436871,
+            "sha256": "863212c2c9af490271f32487e333c44de71f4f368d93e887181d4f7d9525e893"
+          },
+          {
+            "path": "MODEM.PCK",
+            "size": 2174,
+            "sha256": "438b5a5b6041f4ba604a054766071a72dd82255fec4fb2e2b5b3375bb4891777"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "README.EXE",
+            "size": 31256,
+            "sha256": "488fd125f9efb6fb203c5021634eae101f91677be16e2aa76c7f0f93df5dadcb"
+          },
+          {
+            "path": "REMOTE1.RTS",
+            "size": 110484,
+            "sha256": "7901e0102436b3d153a747e1d7b7fe18a4af113701e4dc9ba4764fb997d7d88b"
+          },
+          {
+            "path": "ROTT.EXE",
+            "size": 1076849,
+            "sha256": "2deedf54c45178792483114c017223407e3044abcc0863526aa477654a78569a"
+          },
+          {
+            "path": "ROTTHELP.EXE",
+            "size": 76171,
+            "sha256": "6406a603834d2cc16be9175f325c6f2c434f25e878f8122ac8ce9b93840fd836"
+          },
+          {
+            "path": "ROTTIPX.EXE",
+            "size": 16624,
+            "sha256": "0984eedcb9b992ef48e73ca997ea48d32dfb45fe8e5748fc96b0ac32a2a6f5fb"
+          },
+          {
+            "path": "ROTTSER.EXE",
+            "size": 21905,
+            "sha256": "f6a322781469d47c99699612d2c38157da8fb50b38df8915f0f46dfd9eff6558"
+          },
+          {
+            "path": "SCORES.ROT",
+            "size": 476,
+            "sha256": "48f499d1aeeaa362568d66f6a10125deee64508dfadb93a09a239b92d09b7b95"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 32682,
+            "sha256": "ab97e8d6e342e0262b609e4d6e37214d6cd52f748c41d2bc8a9eaef9c3ff8191"
+          },
+          {
+            "path": "SNDSETUP.EXE",
+            "size": 5756,
+            "sha256": "1d29f2f7a5620db6ee07c2341aed03b3649a75f8787e5423c6327a122b9fd6d6"
+          },
+          {
+            "path": "SOUND.ROT",
+            "size": 1341,
+            "sha256": "03297fafa605b5e498d2a320f52a254001babefdbef904e0e7ac483307cd79e1"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 8120,
+            "sha256": "bb43d0bf8389197f5f0cf3195340e5a9fe1a063e66adfb5dfcea235f846e9bac"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -209,13 +850,42 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "4keen.zip",
+          "archive_sha256": "f7c63feb8bbec817646d95aa26313df1654c01eda8f7ccc5cfd0c0bc0b5e305e",
+          "files": [
+            {
+              "path": "KEEN4E.EXE",
+              "size": 105108,
+              "sha256": "bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405",
+              "identifiers": []
+            }
+          ]
+        }
       },
-      "audio": "both",
+      "audio": "opl",
       "enter": [
+        {
+          "wait": 6
+        },
         "ret",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 12
+        }
       ],
       "play": [
         "up",
@@ -223,17 +893,96 @@
       ],
       "quit": [
         "esc",
-        "q",
+        {
+          "wait": 3
+        },
+        "esc",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "5ee45654",
+        "steps_identity": "43fc2d91d62902828ba6cfd85ed61170ea23858f27d1be0804872500168a3895",
+        "captures": {
+          "checkpoint.log": "4a42cc37d99997222b9faf094bf5e535e7c75d26b688b8fb460f23830189aaf5",
+          "checkpoint.png": "d36cb0ff69a9da30e417072a4d9e3ea2ba3f77421a171ecc2ede143a5487f5cc",
+          "checkpoint.ppm": "9d6ad1077a4c13f476bbb8c92648d86fa52e13de3630af2fac70f956f4e5a9c3"
+        },
+        "single": {
+          "region": [
+            16,
+            8,
+            162,
+            64
+          ],
+          "sha256": "e98e5c1a5c01c07d4b580679e7edcde36d946e74f8169784b7b551effc78efbf"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/keen4-installed",
-        "files": []
+        "files": [
+          {
+            "path": "AUDIO.CK4",
+            "size": 33325,
+            "sha256": "66dcf6070a4bc5c8933815b15dab7145ddcccb959f8f43af2a0449b085a04366"
+          },
+          {
+            "path": "CONFIG.CK4",
+            "size": 557,
+            "sha256": "461448e7ef772455f0ee1c40ef3b131f709e105abfe398aeca50877a55d68e9e"
+          },
+          {
+            "path": "DOPEFISH.ANS",
+            "size": 5375,
+            "sha256": "26d67aed88ec0452afa660ac24c188024e02e32f7e759cb7e100ed0ca8408303"
+          },
+          {
+            "path": "EGAGRAPH.CK4",
+            "size": 520581,
+            "sha256": "9805168fb910385ad40455541cbcfa1aaa61f9d81b2504274ee0ca0ec4b71550"
+          },
+          {
+            "path": "GAMEMAPS.CK4",
+            "size": 99040,
+            "sha256": "01186f8cb99257b69a4f475186deb9ba79b872ed52378131c79c21f6344753ea"
+          },
+          {
+            "path": "KEEN4E.EXE",
+            "size": 105108,
+            "sha256": "bdbb46746e02c0dddcba9b24fa464c26cc7e3514a3b3931267c8c17b9fb9c405"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7459,
+            "sha256": "4902b35ac79c7c6efcc76d8c91c0a6f9b1ba4d4fd7384f669dae2dddd9b3eafc"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "start": [
+        {
+          "wait": 45
+        },
+        "ret",
+        {
+          "wait": 3
+        }
+      ]
     },
     {
       "id": "duke3d",
@@ -252,14 +1001,55 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "3dduke13.zip",
+          "archive_sha256": "c67efd179022bc6d9bde54f404c707cbcbdc15423c20be72e277bc2bdddf3d0e",
+          "files": [
+            {
+              "path": "DUKE3D.EXE",
+              "size": 1178963,
+              "sha256": "6e6f5159f21e795302221622df8be89325ede968c099126d5421dbec589ab3be",
+              "identifiers": [
+                {
+                  "offset": 202286,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 90
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 90
+        }
       ],
       "play": [
         "up",
@@ -267,9 +1057,29 @@
       ],
       "quit": [
         "esc",
+        {
+          "wait": 4
+        },
         "up",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": {
         "host_args": null,
@@ -279,10 +1089,124 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "d2ba700b",
+        "steps_identity": "a850d7240690d7667a452c61bdf612274a2d7bf135fc1247a07138f939734479",
+        "captures": {
+          "checkpoint.log": "e97295120aa942bbe1fdd850a9cfeecfd549ae85b55e14286864e221b71539f1",
+          "checkpoint.png": "899791735d8ffc2914f1f65badb9feaf764f8b6180f2d5e0fef21ac0633c7631",
+          "checkpoint.ppm": "2e85a72d3fb9a0d70a94c9846ed1e65fb3adf35d602937ae531a831db6cfeea2"
+        },
+        "single": {
+          "region": [
+            32,
+            352,
+            416,
+            46
+          ],
+          "sha256": "4ee9c12c9b6517116538b74a1079caa4c2d3fae18d243e0b9355c31dc07606f6"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/duke3d-installed",
-        "files": []
+        "files": [
+          {
+            "path": "COMMIT.EXE",
+            "size": 25942,
+            "sha256": "63c12997aaed8048cff56944603d17b7202d096812b05ab2b53cc4d407c6d8c4"
+          },
+          {
+            "path": "DEFS.CON",
+            "size": 28893,
+            "sha256": "20d415b974191ac53ca1d453ced487408462a6c627f8dff409b20e05d5a6d839"
+          },
+          {
+            "path": "DEMO1.DMO",
+            "size": 6226,
+            "sha256": "28e05772cdf1e6b4d8c11649f96fbd3a76bf73e335ba7fe255dc8f6ab4a938a3"
+          },
+          {
+            "path": "DEMO2.DMO",
+            "size": 9701,
+            "sha256": "5c6021b85a8a23ba235819c6498a8c4b0a4015d64bff24d1a8d48d2ed4dbb780"
+          },
+          {
+            "path": "DEMO3.DMO",
+            "size": 3759,
+            "sha256": "c86efbdef20dbdefbb1aa2480bc02e096225e9ef7f9f01fb5d970c382196ba6d"
+          },
+          {
+            "path": "DN3DHELP.EXE",
+            "size": 73594,
+            "sha256": "5dccdf4da37aff04cca4a64af129587ebeead7c39a3986acf4afba5f4f26d177"
+          },
+          {
+            "path": "DUKE.RTS",
+            "size": 188954,
+            "sha256": "3fbc1d9b221f2a6952825a511ed63756f8eac4f98001eb094a81f17cb0fd05e5"
+          },
+          {
+            "path": "DUKE3D.CFG",
+            "size": 5074,
+            "sha256": "948787714f05994ef919b8a8ae04c77277197df9c659e0d2843a61a1b500c51a"
+          },
+          {
+            "path": "DUKE3D.EXE",
+            "size": 1178963,
+            "sha256": "6e6f5159f21e795302221622df8be89325ede968c099126d5421dbec589ab3be"
+          },
+          {
+            "path": "DUKE3D.GRP",
+            "size": 11035779,
+            "sha256": "f943d0c2e2a0803a644a2107c81ea897dec87596d9dd1a6a432131ad6f5818d6"
+          },
+          {
+            "path": "GAME.CON",
+            "size": 99639,
+            "sha256": "b3095352dc2303b5616d6180bffbe24ddd1a853d2105b384dab0e8535814e0e4"
+          },
+          {
+            "path": "LICENSE.TXT",
+            "size": 9108,
+            "sha256": "38cd7edf73ba672db785a2c30ae0f2cceded7f94a6297397548ee8ce5312547d"
+          },
+          {
+            "path": "MODEM.PCK",
+            "size": 4125,
+            "sha256": "8a4a11b45eb361f7f5bc8dd0369ec4604f90bbcd2d301b46d2e600bd414e42fa"
+          },
+          {
+            "path": "README.DOC",
+            "size": 2760,
+            "sha256": "bba1b4050f8f6d9d80d125dd911fa229c6883a1d6314a8d31a488a6c7b5f719e"
+          },
+          {
+            "path": "SETMAIN.EXE",
+            "size": 95177,
+            "sha256": "09012d6a5ea099e1fcfaa92f28dbb4ff34526c8e50943732d5ab69e07cf2c735"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 27153,
+            "sha256": "79154ab8d112fcf534c4f61392896e15bf40575bba9a0f97a429cf61be84ba92"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6871,
+            "sha256": "2df529ccb0188fa861e40326a03b88bdda5b858c6dd0b26c095a4adbdb4e6cfe"
+          },
+          {
+            "path": "USER.CON",
+            "size": 36960,
+            "sha256": "1e872508f1abaa9f5e0504292e275de73a86bc57b29bce35f210c61d29b7255f"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -303,14 +1227,47 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "htic_v12.zip",
+          "archive_sha256": "5ffbb47e4a5750fef144c312973ee5782266b4a63474b77478103b6c1aaed39d",
+          "files": [
+            {
+              "path": "HERETIC.EXE",
+              "size": 728031,
+              "sha256": "9e8a99cf4bfcb7319a1b7360d938946700e76c3f7df3c6b1faf78614cf565fde",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 20
+        },
         "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
@@ -318,6 +1275,9 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": {
@@ -328,10 +1288,149 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "002dbfb4",
+        "steps_identity": "7b339ec3504cf7bdd45638776434e8738619096931b4162cab5df3be8e21bb2b",
+        "captures": {
+          "checkpoint.log": "879ddb0f7aa99cf9173a552fdacc2566e6776d0d2e0d40d9b272d1b8ecd94196",
+          "checkpoint.png": "1ba8cd2616a635265893c0a16a1440dc43773084c9790b513592428f98a9b426",
+          "checkpoint.ppm": "dd4c022ba6179b6be6f08187631da86a5fecdc02cb82fe739ad032ff17ac8f15"
+        },
+        "single": {
+          "region": [
+            110,
+            322,
+            414,
+            54
+          ],
+          "sha256": "8dd2ff1504619fc0d7197bed691c07a3a5f2faeedf4a97c0ed6f6243c7d67cd8"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/heretic-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DM.EXE",
+            "size": 21017,
+            "sha256": "4453b24ad94cbb11282b6aa8c3afcd475c0e40682fda07ac9f6a1b6f789fbbad"
+          },
+          {
+            "path": "DM.TXT",
+            "size": 6397,
+            "sha256": "aade82ddad8b05b9e57121b80158893d2b3f2f8a2eed9147e720947dd9821b4e"
+          },
+          {
+            "path": "DWANGO.EXE",
+            "size": 73621,
+            "sha256": "70605aa8d9db493088719dd578685c850b929c61e5e79dcab11c69fbccd2de59"
+          },
+          {
+            "path": "DWANGO.SRV",
+            "size": 546,
+            "sha256": "693340eb528c7974fd0ede180c6c7bb36afd922f454a2e6870df8978831ef22d"
+          },
+          {
+            "path": "DWANGO.STR",
+            "size": 2536,
+            "sha256": "b4f93bc9d74e22f3b489e574b71189a931f963e76f4ea8da4d34e22c8be0971c"
+          },
+          {
+            "path": "DWANGO.TMP",
+            "size": 73,
+            "sha256": "094a6924ddca2ce54fd856212e893a7744874292b87d2ea4bf60bdc2f13cbca0"
+          },
+          {
+            "path": "DWANGO.TXT",
+            "size": 11197,
+            "sha256": "c3339e4263011732146e2c8ae2cf8ae71a50521cde80adf8246b2ce4873edf33"
+          },
+          {
+            "path": "FILE_ID.DIZ",
+            "size": 462,
+            "sha256": "eadc22d5a622beb2c5025b6b925a6d3ca3d46b0c5e49f999c4e6547fb9b11477"
+          },
+          {
+            "path": "HELPME.TXT",
+            "size": 4662,
+            "sha256": "d2523c32d9a214532254b2920397f76546f5d6e2578a7eb22ebfea97098842e5"
+          },
+          {
+            "path": "HERETIC.CFG",
+            "size": 897,
+            "sha256": "32f2e4959387f0966cad22ed7a841459259436c39685935c6d3ccd333d4d4c72"
+          },
+          {
+            "path": "HERETIC.EXE",
+            "size": 728031,
+            "sha256": "9e8a99cf4bfcb7319a1b7360d938946700e76c3f7df3c6b1faf78614cf565fde"
+          },
+          {
+            "path": "HERETIC1.WAD",
+            "size": 5120920,
+            "sha256": "3ab2f21828877e49e5eb3220785aaf8798050b7c4132003b5db7b8f3678bede4"
+          },
+          {
+            "path": "IPXSETUP.EXE",
+            "size": 17971,
+            "sha256": "04f4ba0740343b4ad571605ccd1a0c665ff00edae1c50e7ed8e1d054cc7cfdb0"
+          },
+          {
+            "path": "LICENSE.DOC",
+            "size": 7685,
+            "sha256": "d91e4c0571f67cde0ffdf0fe8e5958bd57debda2d31e823c84ca4463c0761279"
+          },
+          {
+            "path": "MODEM.CFG",
+            "size": 50,
+            "sha256": "28419fb0f870bed6ac1ca579b4c2dc0a9e5720111644aa9904a072dd6437478a"
+          },
+          {
+            "path": "MODEM.NUM",
+            "size": 33,
+            "sha256": "6d372d7b533da0c9eb7a556846f00299e823dc5735d2e996abb528ee4dc91112"
+          },
+          {
+            "path": "MODEM.STR",
+            "size": 3289,
+            "sha256": "8e42494ae77b11a8d9466849ce0094bfd07587986e617a83ac17b9a190520f2c"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 4476,
+            "sha256": "25b4542a54e727b16916749752f0cdc8bf6c8317fdb0a906995c73d102934067"
+          },
+          {
+            "path": "README.TXT",
+            "size": 20353,
+            "sha256": "435dd012258b93615a685688629209f389a0c9721dd4e30173095231a9601c20"
+          },
+          {
+            "path": "SERSETUP.EXE",
+            "size": 20257,
+            "sha256": "5362a48fb346fdfe8af4bc726f2e2189293e2207c3eb74b91436e5de96d2b0d3"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 47096,
+            "sha256": "3663b62a4f926387d4c43640197b39fdc5ea16e6ca46364e1cbb7c903e93ec92"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 556,
+            "sha256": "c8efc8346f7176828e939a6986bcb83eac490f2b93ca4c98d78069bb10606c4a"
+          },
+          {
+            "path": "VIOHT.EXE",
+            "size": 19203,
+            "sha256": "0ddf31bc4c66b65e61d18441700d7b8fa4f04e93821cb2583c86e804a74bdd7d"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -352,14 +1451,47 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "hexndemo.zip",
+          "archive_sha256": "469ee3a254959d2fca624aec7391292fbd1ac3ebd9074b65f05cbc74de3c4572",
+          "files": [
+            {
+              "path": "HEXEN.EXE",
+              "size": 875885,
+              "sha256": "9a29f526d7e307ccb4157e9672c0542fd90c4393304bda354392fada7830de8a",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 45
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 12
+        }
       ],
       "play": [
         "up",
@@ -367,6 +1499,9 @@
       ],
       "quit": [
         "f10",
+        {
+          "wait": 2
+        },
         "y"
       ],
       "lan": {
@@ -377,19 +1512,112 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "28b6562f",
+        "steps_identity": "15461fbcfddde788333707d40274d4bcf8cb5c7d95b43191c0832a15e4223f26",
+        "captures": {
+          "checkpoint.log": "aede81dad1c744e76042b1acedc37773be420d401ff2fe1f48f4a888298ce8b5",
+          "checkpoint.png": "8e64a5672cb48b2e95c48df18cf9df9e2df9383be669458dedd6707cd45f16cd",
+          "checkpoint.ppm": "a8249eaf180bbf7c8837f58c3ac233fc9a66129553cd088299529eee408f64d9"
+        },
+        "single": {
+          "region": [
+            72,
+            322,
+            496,
+            54
+          ],
+          "sha256": "b89eda369a78f52817d784950eb45822c8865bd4a41c529e24db19c9114ec779"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/hexen-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DM.DOC",
+            "size": 6437,
+            "sha256": "6a3f6d66880fe5d9b4798713385acf5d0f1a1d2711e8712aefbe486defae12f3"
+          },
+          {
+            "path": "DM.EXE",
+            "size": 21484,
+            "sha256": "cb51bfaa01ab2c2cb9c57b228159b0a5afd42258de95f8dcb6f83a494a3008d4"
+          },
+          {
+            "path": "HEXEN.CFG",
+            "size": 975,
+            "sha256": "2fa712c9efa26d4d047404c8159dd15fbbd3270d2d7830bcc231f605009d6c02"
+          },
+          {
+            "path": "HEXEN.EXE",
+            "size": 875885,
+            "sha256": "9a29f526d7e307ccb4157e9672c0542fd90c4393304bda354392fada7830de8a"
+          },
+          {
+            "path": "HEXEN.WAD",
+            "size": 10644136,
+            "sha256": "c26d6e5ca01039d40f9e53fbc15a242616c633f4bbc0fca0b3f73b871101311d"
+          },
+          {
+            "path": "IPXSETUP.EXE",
+            "size": 18003,
+            "sha256": "cc4d27016b970869235716d1c5c2d8d5ca56317c9187857858e04cfc5f733e68"
+          },
+          {
+            "path": "MODEM.CFG",
+            "size": 67,
+            "sha256": "0eb17ba5df3f319a02325401c9fbe212a3aa9065d63d4b7bd49d75bd2bb0268b"
+          },
+          {
+            "path": "MODEM.NUM",
+            "size": 67,
+            "sha256": "604a8033fa26c634a758006e318573206d123419fefc9df8cf76f2b1e67ba105"
+          },
+          {
+            "path": "MODEM.STR",
+            "size": 3405,
+            "sha256": "84a5af6596ce180bdb03a0bee414421538c27df5b0722041213cec953099d1d2"
+          },
+          {
+            "path": "README.TXT",
+            "size": 3417,
+            "sha256": "052ab6d0f513ebef8484b359d3a744cb7af8a519b68b68361a02ba32eee3afdb"
+          },
+          {
+            "path": "SERSETUP.EXE",
+            "size": 20273,
+            "sha256": "a31765094000c3151129f87b3b51be43bb5a7b573c9fd428bababa361bc8aac9"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 47682,
+            "sha256": "ed413dc72dea897416060892cbd9565e2db38f28c3d60ce62c5be9d1bdf20c1d"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "start": [
+        {
+          "wait": 120
+        },
+        "ret",
+        {
+          "wait": 3
+        }
+      ]
     },
     {
       "id": "descent",
       "name": "Descent",
       "target": "DESCENT",
-      "executable": "DESCENT.EXE",
+      "executable": "DCNTSHR.EXE",
       "genre": "six-axis shooter",
       "coverage_targets": {
         "video": [
@@ -401,14 +1629,57 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "desc14sw.zip",
+          "archive_sha256": "64741386ad88d7a60a9529383affb4d2415e11d907ea6dbab8a8a66e1c20b745",
+          "files": [
+            {
+              "path": "DCNTSHR.EXE",
+              "size": 1053605,
+              "sha256": "e0d19438c3cff4449ff0a4bfd5636553281c4239accf194063e35619d8736262",
+              "identifiers": [
+                {
+                  "offset": 202286,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 100
+        },
+        {
+          "wait": 20
+        },
+        "a",
+        "c",
+        "e",
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
+        {
+          "wait": 10
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 12
+        },
+        "esc",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -416,9 +1687,21 @@
       ],
       "quit": [
         "esc",
-        "esc",
-        "up",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 10
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 10
+        },
         "ret"
       ],
       "lan": {
@@ -429,10 +1712,119 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "8d70b4ee",
+        "steps_identity": "3146c6d59764352e1b0fc67bd20d77638bff312b480b6579ae4ff3498625cbce",
+        "captures": {
+          "checkpoint.log": "89be9563a5bf7c7214cc058ad250efed3425d6cc69696d121e8a3092e176eed6",
+          "checkpoint.png": "bceb1487d5ad5320a250023162803960c8e5f4551bdab8c0b4981bb5ae64cc42",
+          "checkpoint.ppm": "6304cc27d9cd83f329be1b81cfa5b1766c5b583f6bea727437a7e29629db851b"
+        },
+        "single": {
+          "region": [
+            392,
+            300,
+            128,
+            86
+          ],
+          "sha256": "df831705286eaec58491fbac57a0cd365029983546bcd255701fd8927fd0af38"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/descent-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DCNTSHR.EXE",
+            "size": 1053605,
+            "sha256": "e0d19438c3cff4449ff0a4bfd5636553281c4239accf194063e35619d8736262"
+          },
+          {
+            "path": "DESCENT.B50",
+            "size": 1563,
+            "sha256": "ae31b98f4254d3cdd526fa4b756edfa5c510f54ab35aec765dccd52a1c8cf66d"
+          },
+          {
+            "path": "DESCENT.BAT",
+            "size": 163,
+            "sha256": "80ab7808c2ca424466cedeb477ac1b6bd606fab08eb1e12213abb44b4ac7daec"
+          },
+          {
+            "path": "DESCENT.CFG",
+            "size": 248,
+            "sha256": "fe4b601afcb631c0f0fe599bf5b5fbbd998d29fc8ddcd0d36df497a444d50ea7"
+          },
+          {
+            "path": "DESCENT.HOG",
+            "size": 2339773,
+            "sha256": "26d1e31e7709dfe6dddf17ccd37f5c82e866dce49a0faf07e90ba3213b288eab"
+          },
+          {
+            "path": "DESCENT.M50",
+            "size": 1006,
+            "sha256": "11725de78b6849f0575d5d3407af696daeef81b96afceed5457f4dd279e5584f"
+          },
+          {
+            "path": "DESCENT.PHX",
+            "size": 2079,
+            "sha256": "3c1c17550424db5d726d2bae5296c91dc29a77abcb39c435f2a37538dba001c8"
+          },
+          {
+            "path": "DESCENT.PIG",
+            "size": 2509799,
+            "sha256": "710f1c1bafc4c2fcb9623ebe701e2fff34c21b5d3d3e0fe164c1162615971a54"
+          },
+          {
+            "path": "DESCENT2.ADV",
+            "size": 1347,
+            "sha256": "4b68f71f4ac2a847a49cc22878e207ab8398bdded365798217e92c1eb425a44a"
+          },
+          {
+            "path": "DESCENTG.INI",
+            "size": 2824,
+            "sha256": "e4628847a1c13c7ab9b272f269eec96e3311dc564d063647ed7261ae15a7c806"
+          },
+          {
+            "path": "HMIDET.386",
+            "size": 17134,
+            "sha256": "ee5d20a8b890071e7e0afa06f9f9580a26b515fc816324dc0a22d374156dbc1c"
+          },
+          {
+            "path": "HMIDRV.386",
+            "size": 116455,
+            "sha256": "d5c23e9cef9f9118b57a5dce8d427adaa61bff31b2775c03e6c69a8006af08a2"
+          },
+          {
+            "path": "HMIMDRV.386",
+            "size": 111876,
+            "sha256": "116dd769f795b9845a4404c84e6bfc2a4f8b492683740e51946c7e2e46dbbc72"
+          },
+          {
+            "path": "ORDERFRM.TXT",
+            "size": 2077,
+            "sha256": "4b959a6981759d0cf30c662d1d3a6aac542b8ccc335f351be58fc4f660a5146a"
+          },
+          {
+            "path": "README.TXT",
+            "size": 53079,
+            "sha256": "28bc52300f6144b114ea0d5afde5139fc0a5ac7090e44eed49e22c3bcd719a5c"
+          },
+          {
+            "path": "REFCARD.TXT",
+            "size": 2991,
+            "sha256": "46bd7a21fb48228590918a7883735bfce86cfb924caed6b387b0dbf76ee924e3"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 381029,
+            "sha256": "b17bd20ab388767c41e7fe96cf5c711963e6ea611ef1944078d3fd8016d928e9"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -454,7 +1846,25 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "d2demo10.zip",
+          "archive_sha256": "a7c31eae6dfd22e1f6a4c0b9fb2dfb2e25197831bc43c3e9d65734c7fa446c4d",
+          "files": [
+            {
+              "path": "D2DEMO.EXE",
+              "size": 1297237,
+              "sha256": "d5e495dccc0317317cbc7f722575a08c991f81c499171d37b9657387c064128f",
+              "identifiers": [
+                {
+                  "offset": 202286,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
@@ -485,7 +1895,133 @@
       "calibration": null,
       "installed": {
         "directory": "build/downloads/dos-titles/descent2-installed",
-        "files": []
+        "files": [
+          {
+            "path": "CONTROLS/D2FLCS.B50",
+            "size": 1205,
+            "sha256": "f4401aa512fb77b46a79f9bda8ec0e20a2935c1c5dba0d9d20b77baca4623d3c"
+          },
+          {
+            "path": "CONTROLS/D2TQS.B50",
+            "size": 1967,
+            "sha256": "8be52e207366138db841cf555c126663ebc5be2227e47d9f76d9b44b2ac81c68"
+          },
+          {
+            "path": "CONTROLS/D2WCS.B50",
+            "size": 1792,
+            "sha256": "af6b3687a79837e94cf1c5ea486509d06dc60f159a1522f6a8b640fe7fe7eaaf"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.ADV",
+            "size": 1267,
+            "sha256": "875e49551752b2f8eb4b260cd714a4f44410dee16dac88421e231ff4a8dc5b43"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.KEY",
+            "size": 730,
+            "sha256": "c9a5b66229c9fe7d9927da55fc526ef941a8d03e82a5f742d2c125c2578a8d4c"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.M50",
+            "size": 1073,
+            "sha256": "92d0b5ba2f24899f4a61c935955f1b28bd741dba3dc262e74faa233c77503318"
+          },
+          {
+            "path": "CONTROLS/DESCENT2.PHX",
+            "size": 2079,
+            "sha256": "3c1c17550424db5d726d2bae5296c91dc29a77abcb39c435f2a37538dba001c8"
+          },
+          {
+            "path": "D2.BAT",
+            "size": 158,
+            "sha256": "fbde16fa120ef5a869c5f8d4178b7e1e3b95c34566496a839561b645845f4379"
+          },
+          {
+            "path": "D2DEMO.DEM",
+            "size": 355173,
+            "sha256": "8c6e2d43ba88166d17759d90e3817edd0c3ef0a33861ef35a51a8cd4db89c892"
+          },
+          {
+            "path": "D2DEMO.EXE",
+            "size": 1297237,
+            "sha256": "d5e495dccc0317317cbc7f722575a08c991f81c499171d37b9657387c064128f"
+          },
+          {
+            "path": "D2DEMO.HAM",
+            "size": 1961015,
+            "sha256": "747ccf2494916892061e13601cd8695c35e46f2a99062fff3e3f298da94b9be6"
+          },
+          {
+            "path": "D2DEMO.HOG",
+            "size": 2292566,
+            "sha256": "b6bf5514b7f2c25ff516c46e9d49eef5862b10667a95365631e7a64a10adc47e"
+          },
+          {
+            "path": "D2DEMO.PIG",
+            "size": 2800295,
+            "sha256": "368f9ea56fe8eb8b6e4636ab5eba60bfffdf692fe10100d604fedf654d7d8989"
+          },
+          {
+            "path": "DESCENT.CFG",
+            "size": 288,
+            "sha256": "177dc8888e0c6485942dc07f0181b43453a86b617ebfaa94f959f2a68e30add1"
+          },
+          {
+            "path": "DESCENTG.INI",
+            "size": 3026,
+            "sha256": "1ac763e2cea6a25a0cae356158c0e93e953d16ae9f8f9dd7de1d51686a51d9b3"
+          },
+          {
+            "path": "EREGCARD.EXE",
+            "size": 85634,
+            "sha256": "0d7d9e472344b4eb5daf6516ee955b16d19b3e428ecf3c9d174e2e72d4dee932"
+          },
+          {
+            "path": "EREGCARD.INI",
+            "size": 44,
+            "sha256": "dc74e572b942edd07286115db3449708e1d4da50a69d3b28c48bf2b9cae39cbe"
+          },
+          {
+            "path": "HMIDET.386",
+            "size": 17134,
+            "sha256": "ee5d20a8b890071e7e0afa06f9f9580a26b515fc816324dc0a22d374156dbc1c"
+          },
+          {
+            "path": "HMIDRV.386",
+            "size": 116455,
+            "sha256": "d5c23e9cef9f9118b57a5dce8d427adaa61bff31b2775c03e6c69a8006af08a2"
+          },
+          {
+            "path": "HMIMDRV.386",
+            "size": 111928,
+            "sha256": "dd2730e2b9f1fd3f2b1931707065e2296e367822c3abf29448c3c4da32e9cfad"
+          },
+          {
+            "path": "MODEM.LST",
+            "size": 98,
+            "sha256": "de9a551b33b73dcdd617eba0f8e72832c2b83815c6d0d23bd9bda2d66bc26029"
+          },
+          {
+            "path": "ORDERFRM.TXT",
+            "size": 2100,
+            "sha256": "1690fc1a9dcb2a280405e60c2ecd6746d0f69d2d080ef80aa961334bd7f5266d"
+          },
+          {
+            "path": "PCXVIEW.EXE",
+            "size": 12632,
+            "sha256": "c53528fcc6cf6a32458188ffefeff42a8c17b1fbb35007f3a8cdb5f4e700712e"
+          },
+          {
+            "path": "README.TXT",
+            "size": 88065,
+            "sha256": "478620d7ea4bddd439ce880ddd5bfa5d2bc1abc83c788f57a334f7d1ae4de622"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 378789,
+            "sha256": "c00a4b17b3e3bea1a0f8622962400da5ae9f0a1a8fb4633bd7350f5dc10f5d2c"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "general-midi"
@@ -507,24 +2043,89 @@
           "general-midi"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "3dsw12.zip",
+          "archive_sha256": "6e41b3769d0373fc160c2113469c6f8bc2932dc1a77b69c81c1bd9644a189a8f",
+          "files": [
+            {
+              "path": "SW.EXE",
+              "size": 2324603,
+              "sha256": "af6adf3ea580622007d852f9f346faf55059f318d00d5d3f3bea55e821c9c50f",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 30
+        },
         "esc",
+        {
+          "wait": 4
+        },
         "ret",
+        {
+          "wait": 4
+        },
         "ret",
-        "ret"
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 4
+        },
+        "ret",
+        {
+          "wait": 20
+        },
+        {
+          "wait": 18
+        },
+        "esc",
+        {
+          "wait": 4
+        }
       ],
       "play": [
+        "esc",
         "up",
         "ctrl"
       ],
       "quit": [
         "esc",
-        "up",
+        {
+          "wait": 4
+        },
+        "q",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": {
         "host_args": null,
@@ -534,13 +2135,114 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "ec0fdfcd",
+        "steps_identity": "5f7b96f9cb8932e1501c89a0c6d1b2e5cd9df57cb04573ccf47f79e134b4a855",
+        "captures": {
+          "checkpoint.log": "e501a14c45552b163a13f9bf555d60fecd70b15fb015a58972d030b3176a92a1",
+          "checkpoint.png": "51b23e5156a2c9e71a4b1c3d778df546765a3bf68c9c40a367f810bfbc1b95b5",
+          "checkpoint.ppm": "9ead065ccea8be60aa681d68c53fba930f2106733fd06ad08991c93a0a2aa832"
+        },
+        "single": {
+          "region": [
+            184,
+            340,
+            190,
+            38
+          ],
+          "sha256": "06d7ad97cc7a2a82458994f96daf8008b776cdc337436bb6cc79e119a8876aab"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/shadowwarrior-installed",
-        "files": []
+        "files": [
+          {
+            "path": "COMMIT.EXE",
+            "size": 76554,
+            "sha256": "2311485223637efbc0975981a3a237e5e665bdc8a6b2b235d40485c4d00f0b9f"
+          },
+          {
+            "path": "CREDITS.TXT",
+            "size": 2618,
+            "sha256": "c2e51c9d2d509bae255852b031d5fd6dab92103e3a1678cf7cf6a57c522131db"
+          },
+          {
+            "path": "LICENSE.TXT",
+            "size": 6689,
+            "sha256": "41a8d37ff59966e4ba76090752b43bf924f75313c0cb55f229122b39f7a7bdea"
+          },
+          {
+            "path": "MODEM.PCK",
+            "size": 4336,
+            "sha256": "48ea7ba16a5c03d6eed806a73436e279e5516227e09e53f614604179c01124a9"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SETMAIN.EXE",
+            "size": 762458,
+            "sha256": "835cce873e4d9c262a66249f371622d170898597b16283d921c59ab6ae6738e2"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 27153,
+            "sha256": "79154ab8d112fcf534c4f61392896e15bf40575bba9a0f97a429cf61be84ba92"
+          },
+          {
+            "path": "SW.CFG",
+            "size": 5330,
+            "sha256": "c4faa4e5776d5ad42e1e7482313d34bfd37fbd73ca189fb67fbd02da3bb9aab2"
+          },
+          {
+            "path": "SW.EXE",
+            "size": 2324603,
+            "sha256": "af6adf3ea580622007d852f9f346faf55059f318d00d5d3f3bea55e821c9c50f"
+          },
+          {
+            "path": "SW.GRP",
+            "size": 26056769,
+            "sha256": "2c0ac44eb663dfe3c01513f6f081fc5dd6de3e5c31d9bf48d124086caee57906"
+          },
+          {
+            "path": "SW.RTS",
+            "size": 267626,
+            "sha256": "fcc363ff26a47fb029d81356c585f3dcd626a135051e5f91173a3c4cacb5e777"
+          },
+          {
+            "path": "SWHELP.EXE",
+            "size": 79378,
+            "sha256": "d601b3fcc50d93313e3186604e0b495bc4a27fdb3a48aa129c35f6c138058187"
+          },
+          {
+            "path": "TENGAME.INI",
+            "size": 119,
+            "sha256": "9d162025655f1d86e39a746e3b377d6b94713a346be770bcadc4116eb744f540"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6975,
+            "sha256": "42129bbe07312728edc05ba3efc1b0e2ea89015d6c05db7a64312f452037d39d"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "idle": [
+        "esc",
+        {
+          "wait": 4
+        }
+      ],
+      "gameplay_note": "fx-swcal: movement/attack and mouse input are captured before the blocking menu or quit dialog. Observe audio there instead of leaving the player exposed to enemies for 30 seconds; continue the existing quit route without reopening gameplay. Lead must verify survival, audio and clean return. img23 reached health 62, then Up/Enter entered New Game and the player died. Use the Q shortcut independently of cursor position."
     },
     {
       "id": "wacky",
@@ -552,19 +2254,96 @@
         "video": [
           "mode13h"
         ],
-        "extender": "none",
+        "extender": "dos4gw",
         "music": [
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "1wacky.zip",
+          "archive_sha256": "3c3c35bb696194b420c5156ac9641819213f01812801f5c1683817c8bb70f4a3",
+          "files": [
+            {
+              "path": "WW.EXE",
+              "size": 650437,
+              "sha256": "376260464dd60c1ac8ac1f88bb66f0e27b73458b855899e305518ea117a678bb",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 30
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 8
+        },
         "esc",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 40
+        },
+        "ret",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -572,15 +2351,143 @@
       ],
       "quit": [
         "esc",
-        "up",
+        {
+          "wait": 5
+        },
+        "down",
+        {
+          "wait": 2
+        },
         "ret",
-        "y"
+        {
+          "wait": 10
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "esc",
+        {
+          "wait": 5
+        },
+        "y",
+        {
+          "wait": 10
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 20
+        },
+        "esc",
+        {
+          "wait": 8
+        },
+        "esc",
+        {
+          "wait": 8
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "02312b0ed1aeaad0738c95d1bb639b10e6a6727ae9f846dfd7bdfc157272208a",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-04T10:21:20Z",
+        "run_id": "13e3eb93",
+        "steps_identity": "9be7c06c76d3be752431a1cb9c98728d0807fca99b134e3a606f4bce0fbc0c61",
+        "captures": {
+          "checkpoint.log": "da548d280a3cef5d46860d6e0042c2842126f9560cc35f614c9546b633b89a72",
+          "checkpoint.png": "cd390863d05959e3614bf1e4b7d83899f87b32572efcdbd463d0e8aefa70094f",
+          "checkpoint.ppm": "bfa55c7bea6cbd880bcc130d895465b45d8879186341908c0a89aecafae0c4ad"
+        },
+        "single": {
+          "region": [
+            32,
+            8,
+            384,
+            88
+          ],
+          "sha256": "a0eb371a1142182f0653218aa2d2ca068db6a0b6802e14c110358167c226bff5"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/wacky-installed",
-        "files": []
+        "files": [
+          {
+            "path": "MODEM.PCK",
+            "size": 5211,
+            "sha256": "d7abd6e673b4c5d780193f133219030f7a33301480ccb473e90b1b0af53fe5ba"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 391343,
+            "sha256": "b1b2f3051e9a52428dff58364e7246285d67eef8ede8d0c44b5454fd539273ef"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7440,
+            "sha256": "dd4c708ce870043f5de5941a525ec82ce01c54dee086791a9334fe058ce35340"
+          },
+          {
+            "path": "WACKY.CFG",
+            "size": 2778,
+            "sha256": "f5e889e4346b716208a4e9a39c2074eef0fcb275cd44405b6cbbefa0f96973d3"
+          },
+          {
+            "path": "WACKY.DAT",
+            "size": 4398948,
+            "sha256": "ae36b4204f1b44fbdb26294a45495e46616feffcb18e67d48de9324d76bed85f"
+          },
+          {
+            "path": "WW.EXE",
+            "size": 650437,
+            "sha256": "376260464dd60c1ac8ac1f88bb66f0e27b73458b855899e305518ea117a678bb"
+          },
+          {
+            "path": "WWHELP.EXE",
+            "size": 17801,
+            "sha256": "f5648733a57e099d3dab37aa672f8ffc023129b9a15b8d68476d66278959e903"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -600,28 +2507,143 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1cosmo.zip",
+          "archive_sha256": "45e30c651e2676b818187d466a1135701b0b26145c7ad2f40775ed2d43acec4c",
+          "files": [
+            {
+              "path": "COSMO1.EXE",
+              "size": 62081,
+              "sha256": "9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "opl",
       "enter": [
+        {
+          "wait": 15
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 15
+        },
+        "ret",
+        {
+          "wait": 4
+        },
+        "b",
+        {
+          "wait": 100
+        },
+        {
+          "wait": 30
+        }
       ],
       "play": [
         "up",
         "ctrl"
       ],
       "quit": [
-        "esc",
-        "q",
-        "y"
+        {
+          "key": "q",
+          "hold": 1
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "y",
+          "hold": 0.5
+        },
+        {
+          "wait": 10
+        },
+        {
+          "key": "ret",
+          "hold": 0.5
+        },
+        {
+          "wait": 10
+        },
+        {
+          "key": "q",
+          "hold": 1
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "y",
+          "hold": 0.5
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "8f59bd47",
+        "steps_identity": "3fb8d3e1f146536ef0e80ef66132591a11205a8fe1c81c3724c577fe8eb34d6c",
+        "captures": {
+          "checkpoint.log": "25ecec414904a11757eaff0c888c0a07763be1c66bac36a77897fc488b28f539",
+          "checkpoint.png": "26b80524fce46a6969e33376b333a5fa3284f147995f49e90d32a2c628ee30a3",
+          "checkpoint.ppm": "30ded8dc223fb5008737b1adc2341237428b9eafe1bb33f2bc96981988b5f7fd"
+        },
+        "single": {
+          "region": [
+            0,
+            306,
+            640,
+            86
+          ],
+          "sha256": "87c46fc6b282babf9ebd6e2576de143d61cd3dab6d41851a1c18f0fdb44488ff"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/cosmo-installed",
-        "files": []
+        "files": [
+          {
+            "path": "COSMO1.CFG",
+            "size": 136,
+            "sha256": "1f8d87f2e6398e36c7ac4e1dbceb787d25fa42d8792b9ac5028d4bde174b2f7c"
+          },
+          {
+            "path": "COSMO1.EXE",
+            "size": 62081,
+            "sha256": "9babfd342683bffea1cc272805f3beda54c2b1f2620c167688b6ac8bf38f6047"
+          },
+          {
+            "path": "COSMO1.STN",
+            "size": 607004,
+            "sha256": "55963b5331a7159fe6ca134e9ab807e59e6ef798057fc28a1081c1e6a273ff52"
+          },
+          {
+            "path": "COSMO1.VOL",
+            "size": 1359939,
+            "sha256": "f578a1b72423e83b363c5c019faac5b96124f39bc4a2ec4ee09cabc29f3a63fd"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7305,
+            "sha256": "9e14a0c24dc9e9b87f6e7b663ffdd3ef90b70e8becf84dd7262724409337d3fc"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "opl"
@@ -641,31 +2663,202 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "4duke.zip",
+          "archive_sha256": "c94479ace93a8923615ddebea96bcd18242a3a31f54cdcbc84e02ca0ab685829",
+          "files": [
+            {
+              "path": "NUKEM2.EXE",
+              "size": 58852,
+              "sha256": "e31bfb7f1cf0cb9df0bd89bdeb3e9b3efd6541fe847f32366a403ed739596f1c",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 30
+        },
+        "x",
+        {
+          "wait": 8
+        },
+        "x",
+        {
+          "wait": 8
+        },
+        "x",
+        {
+          "wait": 8
+        },
+        "s",
+        {
+          "wait": 5
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 50
+        }
       ],
       "play": [
         "up",
-        "ctrl"
+        "ctrl",
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "alt",
+          "hold": 0.5
+        }
       ],
       "quit": [
-        "esc",
         "q",
-        "y"
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 12
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "q",
+        {
+          "wait": 3
+        },
+        "y",
+        {
+          "wait": 8
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-26T16:10:02Z",
+        "run_id": "f2cc56af",
+        "steps_identity": "b03bfdc2d595e354f636b11bfef885b12b2cb3ad3f34c04d0a6e7ce2a39e5e10",
+        "captures": {
+          "checkpoint.log": "9f5f1b1482f05dabc26aade42eb4c0480f69497365f28512a473ba4bfe95bf0b",
+          "checkpoint.png": "8478d6fd7a956f1e002c87ecfcf82f2ad67ce210c36eb5da5bb51e017d77f35f",
+          "checkpoint.ppm": "6bb10802ba353c4b74f5f4dbd0f087b653ade16071241823f4f48d7c973d8cb3"
+        },
+        "single": {
+          "region": [
+            16,
+            338,
+            512,
+            58
+          ],
+          "sha256": "9ec13e28a5dbb6e0f23ddd74941bb27d91bf6705c9344b8f4a7d4b651f806a04"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/duke2-installed",
-        "files": []
+        "files": [
+          {
+            "path": "DN2HELP.EXE",
+            "size": 10795,
+            "sha256": "440e075acc395cd1ace2951a4208b4a67dff7c07b0438e202f0824247224723f"
+          },
+          {
+            "path": "NUKEM2.-GT",
+            "size": 36,
+            "sha256": "103902cbd3607d01b225078c7e5f5c1565517565af44fa6651c6d6a4ce0cb875"
+          },
+          {
+            "path": "NUKEM2.-NM",
+            "size": 144,
+            "sha256": "81c611f35bff79491538b2f7cf201c7597a661a5c549633541c62bdc8af1613f"
+          },
+          {
+            "path": "NUKEM2.CMP",
+            "size": 3075327,
+            "sha256": "3083e92df83476eab94b496f2561fbf3d1e057fddd127cd072ca0a10a8aa4431"
+          },
+          {
+            "path": "NUKEM2.EXE",
+            "size": 58852,
+            "sha256": "e31bfb7f1cf0cb9df0bd89bdeb3e9b3efd6541fe847f32366a403ed739596f1c"
+          },
+          {
+            "path": "NUKEM2.F1",
+            "size": 98960,
+            "sha256": "2cb7839e8e7766e9fd44f58042d3de511889c9e6e31c87a8cffeb392f80c68db"
+          },
+          {
+            "path": "NUKEM2.F2",
+            "size": 38622,
+            "sha256": "2a2094ea73974923b711cdc70675443b7def731068a76210be8337e1308e1415"
+          },
+          {
+            "path": "NUKEM2.F3",
+            "size": 52427,
+            "sha256": "ed06be886a6a311c2fd3c890d2b3d6adacbf710b5c0e5d4d0b503038aad11343"
+          },
+          {
+            "path": "NUKEM2.F4",
+            "size": 240848,
+            "sha256": "d628e685d04d84839c86ec7f6802451c4efe62cf748918ecc4e5460df7396bc1"
+          },
+          {
+            "path": "NUKEM2.F5",
+            "size": 33911,
+            "sha256": "fdad9a21240db893a3ce098c96de2ce80ee389b7ebb7193b5587f0611ea7aec3"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7537,
+            "sha256": "327054d275bdc93e9df8e0af0386c5a10a4c83a696cc745c2097139f31831597"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "fx-dosreg: the first skip key must land inside the intro movie. On image 5cfff0de (run ba3e9d77) the movie ran from 9.1 to 36.4 kernel seconds after full screen and the old 60 s wait put the key 65 host seconds after full screen, the instant the movie ended (kernel/host rate 0.56): the keys then paged the Story instead of reaching the menu. 30 s puts it near the middle of the movie for rates 0.32 to 0.98. Everything after the first key is unchanged. Lead must explore and review before promotion."
     },
     {
       "id": "raptor",
@@ -682,14 +2875,126 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "1rap12.zip",
+          "archive_sha256": "7d6b062dcdc76d9ea02d8d71af14e5043223581d792f6ead4eb1316fd0351552",
+          "files": [
+            {
+              "path": "RAP.EXE",
+              "size": 474343,
+              "sha256": "a0af546f7f348d529d0da1774755b4bb6c3826c4fc1a893ac7683f001b8431f5",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        {
+          "wait_screen": {
+            "region": [
+              312,
+              264,
+              56,
+              18
+            ],
+            "sha256": "e1d94f216bb512fa103ef6adee12b66070895864533f4a4d3b5f56632fd71b46",
+            "timeout": 120
+          }
+        },
+        {
+          "wait_screen": {
+            "region": [
+              312,
+              286,
+              80,
+              18
+            ],
+            "sha256": "4df20e92eef846faf597f5b341400f5b4e7ab1967e99734c466db9fe6eb8b1d1",
+            "timeout": 120
+          }
+        },
+        "a",
+        "c",
+        "e",
+        "ret",
+        {
+          "wait": 3
+        },
+        "a",
+        "c",
+        "e",
+        "ret",
+        {
+          "wait": 8
+        },
+        "right",
+        {
+          "wait": 3
+        },
+        "left",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "right",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "down",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait_screen": {
+            "region": [
+              608,
+              0,
+              32,
+              400
+            ],
+            "sha256": "bd548f0128d4ccbf7e14b99a1276e79235aa4677f28f824dc12e445332535a5e",
+            "timeout": 120
+          }
+        }
       ],
       "play": [
         "up",
@@ -697,18 +3002,115 @@
       ],
       "quit": [
         "esc",
-        "up",
+        {
+          "wait": 4
+        },
         "ret",
-        "y"
+        {
+          "wait": 25
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "up",
+        {
+          "wait": 3
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "ccb133fe",
+        "steps_identity": "6b7cde67591994ab30ae8f5451d1954ea0bfaec46fee80f393e39fc50d2a6695",
+        "captures": {
+          "checkpoint.log": "a6335923c3ef1adce97fb202786e51d72806f56bb75fe061c11975e153f14f0b",
+          "checkpoint.png": "cd1f06bb4cceb61bc3e2944cf4bb5bdea771d9e7d48568053d5f70f777ee89f9",
+          "checkpoint.ppm": "5a5c5635c1434e28b73f2a24b4e4caa2593d6469c082b2f89a04164688765779"
+        },
+        "single": {
+          "region": [
+            608,
+            0,
+            32,
+            400
+          ],
+          "sha256": "60aa3df4555ca97444d11970163be7bcbaf383364c4f98d2a74cf88041f21892"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/raptor-installed",
-        "files": []
+        "files": [
+          {
+            "path": "FILE0000.GLB",
+            "size": 575577,
+            "sha256": "6933afc73f9d12c8d215693057bd564920a2e29d25b617bba969767c60a60d9e"
+          },
+          {
+            "path": "FILE0001.GLB",
+            "size": 4027556,
+            "sha256": "0afc45983e79f499609a1ea55ee59ebd606daa9a529fcd9ac487e4a5e1e0f589"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "RAP.EXE",
+            "size": 474343,
+            "sha256": "a0af546f7f348d529d0da1774755b4bb6c3826c4fc1a893ac7683f001b8431f5"
+          },
+          {
+            "path": "RAPHELP.EXE",
+            "size": 16429,
+            "sha256": "c6d5bcd7d8c58bfda7ce471ddb11a34957c324bc5acccfcf6e8eb7e49ce2fe34"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 64772,
+            "sha256": "2d08fa365b96dc22cf780d248fb5c880e81b930c4960858333e43cb3a7f5077a"
+          },
+          {
+            "path": "SETUP.INI",
+            "size": 404,
+            "sha256": "b8273f55a3b77a7488aa3942a56a1e6843eb0c36b723652dae63bdc15675ceb6"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7446,
+            "sha256": "3e4811d1ce11e2dc2ea219b364573d8cc49590e63ecedde2f1626c54b82e4d62"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "Unverified candidate: separate stable NAME and CALLSIGN label barriers before typing (img25 run 1cbf4695, excluding editable fields/cursor), then the existing candidate HUD hash instead of a fixed 40 s sleep. Reviewed run 2fd0857e is unavailable; no comparison or complete-route verification is claimed. The lead calibrates intermediate transitions and the gameplay checkpoint in QEMU, reviews it, then promotes."
     },
     {
       "id": "hocus",
@@ -725,31 +3127,205 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1hp11.zip",
+          "archive_sha256": "83352f33279c05f8e6137c285e2432d0500cb07623a9d3875a17829ec7a342a4",
+          "files": [
+            {
+              "path": "HOCUS.EXE",
+              "size": 179360,
+              "sha256": "d7386519ab78674d7598140d979dc58e43025cf073fd782668d38f242d79fdbe",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 5
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait_screen": {
+            "region": [
+              104,
+              100,
+              420,
+              118
+            ],
+            "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91",
+            "timeout": 120,
+            "stable": 0,
+            "checkpoint": true
+          }
+        }
       ],
       "play": [
         "up",
         "ctrl"
       ],
       "quit": [
-        "esc",
-        "q",
-        "y"
+        {
+          "key": "esc",
+          "hold": 0.7
+        },
+        {
+          "wait": 4
+        },
+        {
+          "key": "q",
+          "hold": 0.7
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "ret",
+          "hold": 0.7
+        },
+        {
+          "wait": 4
+        },
+        {
+          "key": "y",
+          "hold": 0.7
+        },
+        {
+          "wait": 10
+        },
+        {
+          "key": "q",
+          "hold": 0.7
+        },
+        {
+          "wait": 3
+        },
+        {
+          "key": "ret",
+          "hold": 0.7
+        },
+        {
+          "wait": 4
+        },
+        {
+          "key": "y",
+          "hold": 0.7
+        },
+        {
+          "wait": 6
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-26T16:10:02Z",
+        "run_id": "18ae1cb3",
+        "steps_identity": "8dd4a250a11e43e66f06a2d6f121d2cb4a6155672adf205d8612f43a086cd917",
+        "captures": {
+          "checkpoint.log": "f2dda39b81e0b045e38066a83b34ab134e6bd19236d130ec48e2142d02828ec9",
+          "checkpoint.png": "54848c9d327e94f8277580e543e44ec0fae03ccb6d80e7bbc23acd6dbcc46067",
+          "checkpoint.ppm": "989eb35f3f8228184d0a534b100d5d8a8d556b59a55e05dd51464c1fac20cbbd"
+        },
+        "single": {
+          "region": [
+            104,
+            100,
+            420,
+            118
+          ],
+          "sha256": "b940492f058897c5e4db455e1717337325d96581c5b978aab01ea1902aa65a91"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/hocus-installed",
-        "files": []
+        "files": [
+          {
+            "path": "HOCUS.DAT",
+            "size": 2882601,
+            "sha256": "d3170451b286fbe43b12f741b7123144cf84f180e392b5f29601dc310d5255ca"
+          },
+          {
+            "path": "HOCUS.EXE",
+            "size": 179360,
+            "sha256": "d7386519ab78674d7598140d979dc58e43025cf073fd782668d38f242d79fdbe"
+          },
+          {
+            "path": "HOCUS.SAV",
+            "size": 990,
+            "sha256": "c4f378ef9ba092cc59c0283638a54fca28e5589b566037a25e8c87319ed399f2"
+          },
+          {
+            "path": "HOCUSG.BAT",
+            "size": 42,
+            "sha256": "160d07e7ca4206daef4edc1286f83b98b1decaa0201b2b33757fec5bf7f11c8a"
+          },
+          {
+            "path": "HPHELP.EXE",
+            "size": 17091,
+            "sha256": "0957fb96409d6add1be0ffe9bd5e165579d727c1f9c3d54a4d67b853e9e9238b"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 18176,
+            "sha256": "f9b0c91f9f66d4b302dba1c5f3ab3074ca0b2f5cb2112123232820a7b19e36cd"
+          },
+          {
+            "path": "ULTRAMID.EXE",
+            "size": 34696,
+            "sha256": "92071a508ed9730a4d9a75f7add77347597b23abd3dd7d9db93ad01c36e52fc8"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6314,
+            "sha256": "979c4d2384363985840116840f8fed296858de4c1be1c160e756904d17c9a9e6"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7531,
+            "sha256": "61c9ed45cff98f6c584fa6d8059df98bd137c4fad653012e1b7af58be864c45c"
+          },
+          {
+            "path": "__HPGRVS.EXE",
+            "size": 153536,
+            "sha256": "32ec02875ddc1c62a4813cd457e0f979dab6aa3758e9eac52140597c428bd300"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "fx-accdos53L: wait for the unchanged complete reviewed tutorial-panel hash and retain that exact PPM. The original region includes the animated crystal; a second screenshot after a fixed delay samples a different animation phase. stable=0 retains the original one-frame exact comparison, with no mask, tolerance or failure-hash replacement. fx-dosreg: quit keys are held 0.7 s. The game cannot take IRQ 1 for up to 206 kernel ms (run b76dcfb3), longer than a 0.2 s host hold lasts in the guest, so the confirming Y reached it as make and break together (exposure 109 us) and was not sampled. Lead must compare the archived reviewed frame, explore and review the synchronized route, the held quit keys, audio and natural return before promotion."
     },
     {
       "id": "biomenace",
@@ -766,13 +3342,42 @@
           "opl"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1bio11.zip",
+          "archive_sha256": "3c5e4e5774b13f2d233b9b532cd34b5708b8fcec14b27824b75d16563298b719",
+          "files": [
+            {
+              "path": "BMENACE1.EXE",
+              "size": 89166,
+              "sha256": "c47d1114263b8cf3f27b776c8a858b4f89dc59d1a2cccfdddffc194277adc008",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "opl",
       "enter": [
+        {
+          "wait": 60
+        },
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
-        "ret"
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 5
+        },
+        "ret",
+        {
+          "wait": 15
+        }
       ],
       "play": [
         "up",
@@ -780,17 +3385,131 @@
       ],
       "quit": [
         "esc",
-        "q",
+        {
+          "wait": 4
+        },
+        "esc",
+        {
+          "wait": 3
+        },
         "y"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "03e782da",
+        "steps_identity": "ffb72585137ea2f6dcec009a27090157d408d5b91fb5da723f4051c4518efd1f",
+        "captures": {
+          "checkpoint.log": "46144e80b14a86979bab1c816b025222fd2674b064c73d98c3cdaba15a464b73",
+          "checkpoint.png": "dd7c58c1edfef508a25ce3b411d2379379ea949e88beb25243c3a459d701449f",
+          "checkpoint.ppm": "5cba3b29a66f01d61083770ca5bdeacb748c87c47698b4e455443a164c0b295f"
+        },
+        "single": {
+          "region": [
+            4,
+            10,
+            216,
+            60
+          ],
+          "sha256": "7af1841862e6cd2f1090edd2f5849c5b261792ff1bb675a8378890f27c06dad9"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/biomenace-installed",
-        "files": []
+        "files": [
+          {
+            "path": "AUDIOHED.BM1",
+            "size": 580,
+            "sha256": "f16bc19119a28717bbaf85ecaed9e34de980151402866b5f295c513d111c45ca"
+          },
+          {
+            "path": "AUDIOT.BM1",
+            "size": 205754,
+            "sha256": "8c6d7e952410b473926f74c1cd6ffdbad7c1ae3b8e183be6ccd8cfb091bde726"
+          },
+          {
+            "path": "BMENACE1.EXE",
+            "size": 89166,
+            "sha256": "c47d1114263b8cf3f27b776c8a858b4f89dc59d1a2cccfdddffc194277adc008"
+          },
+          {
+            "path": "BMHELP.EXE",
+            "size": 12347,
+            "sha256": "a3583ab1f5d7f4a8130c2053f5e92d3bd69d6706d1c95ea50fe0b13d4450583e"
+          },
+          {
+            "path": "CONFIG.BM1",
+            "size": 543,
+            "sha256": "a07e7c2af0fa01ee4fe4c94c0abe713e123705e9f3e8ff47abad3b37f96f3712"
+          },
+          {
+            "path": "EGADICT.BM1",
+            "size": 1024,
+            "sha256": "c1d12b981569ba725f094a1f47fca4747271a798d4fad497cda82e9c0c6e8b09"
+          },
+          {
+            "path": "EGAGRAPH.BM1",
+            "size": 501816,
+            "sha256": "eeaaf7eaba30b04a7d9b86d3a4cbfd84cb6e6f13d64e38195f0a9df613d61e84"
+          },
+          {
+            "path": "EGAHEAD.BM1",
+            "size": 13866,
+            "sha256": "c3faf8fcbcdd8c36db8c833c80ad3f9b82fbffc29426520c9c2321ed9549d18e"
+          },
+          {
+            "path": "GAMEMAPS.BM1",
+            "size": 1658,
+            "sha256": "7a17732ac4eea2edd89fd769ca0d403d985c20c51500a3411f0685c2c6229d72"
+          },
+          {
+            "path": "GFXINFOE.BM1",
+            "size": 46,
+            "sha256": "1b13064a6e1566166538b435e657b28d790cbea12518b516c1c42f363a3db461"
+          },
+          {
+            "path": "MAPHEAD.BM1",
+            "size": 22200,
+            "sha256": "f4223343a58a3260e10e2c9eb09f328f273c88c18a0ec480511b2162bc46bb82"
+          },
+          {
+            "path": "MAPTEMP.BM1",
+            "size": 165402,
+            "sha256": "a2d90ace8af5154a459e8c4820fb422e20ecbf9ac1129941215575dadf8f120d"
+          },
+          {
+            "path": "MAPTHEAD.BM1",
+            "size": 4234,
+            "sha256": "b25609c8a42a37b9b5bbaaccf44b0fa02f1fa381d2169c673c5fbb0b0d6be734"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7740,
+            "sha256": "a57b8624caeeffe9c960547cd404fc4ea90fe4b74fd0fe8e957e2b3243338412"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "start": [
+        {
+          "wait": 120
+        },
+        "ret",
+        {
+          "wait": 3
+        }
+      ]
     },
     {
       "id": "blakestone",
@@ -807,31 +3526,224 @@
           "opl"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "none (real-mode DOS)",
+        "extender_evidence": {
+          "archive": "1bs30.zip",
+          "archive_sha256": "9a7e39037689cb84054bd3ddca290ab3644e327f951eb08e7ad79500e9c0dfb3",
+          "files": [
+            {
+              "path": "BS_AOG.EXE",
+              "size": 138340,
+              "sha256": "ce2ea135dae9bbbdb75a8e8cd827f1adb8e79c4b65611e569e2b4485713afcfd",
+              "identifiers": []
+            }
+          ]
+        }
       },
       "audio": "both",
       "enter": [
-        "esc",
+        {
+          "wait": 20
+        },
         "ret",
+        {
+          "wait": 8
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 15
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "ctrl"
       ],
       "play": [
         "up",
-        "ctrl"
+        {
+          "key": "ctrl",
+          "hold": 1
+        },
+        {
+          "wait": 2
+        },
+        {
+          "key": "ctrl",
+          "hold": 1
+        },
+        {
+          "wait": 2
+        }
       ],
       "quit": [
         "f10",
-        "y"
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret"
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "e7c7f2c2243cee70b464065e6c33af1665f6d78b64e4ce80dee486dbf3a48264",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-26T16:19:05Z",
+        "run_id": "6be0aa3f",
+        "steps_identity": "7c40ff88446b39212c4273bbbd902ab5ca617342f869523cd45843c21784b735",
+        "captures": {
+          "checkpoint.log": "5608354b0a0f914593cd13dc007935fb3e4324dd11ee09235c1d00d81034a37b",
+          "checkpoint.png": "ffc9eb8ecf02e332cdf0e0d609b516a10f8f55f74ede10e741c032b9b7685a7d",
+          "checkpoint.ppm": "10c7f59ca67f405d22328ffc8fdda045f285cc579bca127f151998a7479a962f"
+        },
+        "single": {
+          "region": [
+            0,
+            0,
+            640,
+            28
+          ],
+          "sha256": "2af31ec7bc38a711fe2f022e60cf6489578c22cddbcd7bb3c5bb9b25d0642396"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/blakestone-installed",
-        "files": []
+        "files": [
+          {
+            "path": "AUDIOHED.BS1",
+            "size": 1280,
+            "sha256": "7dc7947bceea5ba0ce9f1b069fda6211d3acc7ac5ed2642877ee3f8782fa2d9f"
+          },
+          {
+            "path": "AUDIOT.BS1",
+            "size": 267636,
+            "sha256": "de61ce733202b88db421f1114f0e978078ffdf42d48bf0252bd0845b19ec975b"
+          },
+          {
+            "path": "BSHELP.EXE",
+            "size": 17650,
+            "sha256": "4c743c5cca54bf89f187b372a835c6078e6ec59ae159c971fcbf16f84f66ba65"
+          },
+          {
+            "path": "BSTONE.BAT",
+            "size": 101,
+            "sha256": "c7b6df9769987233bdcf9db5144e44f6b4b7569340ae8bab7c28cfd638f91207"
+          },
+          {
+            "path": "BS_AOG.EXE",
+            "size": 138340,
+            "sha256": "ce2ea135dae9bbbdb75a8e8cd827f1adb8e79c4b65611e569e2b4485713afcfd"
+          },
+          {
+            "path": "CONFIG.BS1",
+            "size": 746,
+            "sha256": "54cbc70c48d862b0b33a31109e4c71dc25c82a6a2e0f5c714ec69ab260f1fd95"
+          },
+          {
+            "path": "IANIM.BS1",
+            "size": 18977,
+            "sha256": "a260eee3079ae9f33fd602357aab0f8496af404729512ffca850442bf1262692"
+          },
+          {
+            "path": "JAMERR.EXE",
+            "size": 11212,
+            "sha256": "ee830fb72052e15bd01f73fddb7910edb87064e52c88ceed75077332f9fab852"
+          },
+          {
+            "path": "JM_ERROR.H",
+            "size": 9883,
+            "sha256": "3d968823ee3ff80122f905fe851ce1f5fd74d7220393e8f4475d98d2cb9bcdaa"
+          },
+          {
+            "path": "MAPHEAD.BS1",
+            "size": 834,
+            "sha256": "d203e9c8a9cf20e41021444ab0291381920c0bf46bc8e4d2c675930a8b4716c5"
+          },
+          {
+            "path": "MAPTEMP.BS1",
+            "size": 90786,
+            "sha256": "d33820ccf41691c4e599f5b0e55c7c50d2703eb703f3edffc23c1da6569a323a"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "SANIM.BS1",
+            "size": 276784,
+            "sha256": "3e4f9fee8464040cf2d66f28e1a9e9f94790cdb1f32d7ed739ae68653fb46876"
+          },
+          {
+            "path": "SETBLAST.EXE",
+            "size": 76751,
+            "sha256": "b4407c126a50f62ed7278c6b3e8205a034a4002d7c8db7954fea85e6c73e48dc"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 7637,
+            "sha256": "fdaf66a2b7f23be85805dd6146b2e35217900dd8b0dade3521a6b6ab09901d07"
+          },
+          {
+            "path": "VGADICT.BS1",
+            "size": 1024,
+            "sha256": "b69688a3071416fa9b0324f2b070c884e73adadcb444a268bbcee51cdacb9bd9"
+          },
+          {
+            "path": "VGAGRAPH.BS1",
+            "size": 729462,
+            "sha256": "ff1705dc4651a2ea4a7074b1082ffea61d6ffd59bfb73d4ce7b764907322eb85"
+          },
+          {
+            "path": "VGAHEAD.BS1",
+            "size": 639,
+            "sha256": "bcb5219c866bd8acacfbb98c3c591db20d695c7cd10d3217c1d19a09d403f1d5"
+          },
+          {
+            "path": "VSWAP.BS1",
+            "size": 1996008,
+            "sha256": "89401699ff03ac0297d86c7d4730b45bec2e515eaa9bc49e205cb7bf25a41002"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "opl",
+      "gameplay_note": "fx-accdos53L: img53L delivered ESC/ESC/Y but ended in live gameplay. Use the explicit F10 Quit to DOS command instead of ESC menu cancellation, then Y and the existing outro acknowledgements. The primary BStone CP_CheckQuick(sc_f10) calls Confirm(QuitToDosStr); confirm this route against the pinned AOG shareware edition. The confirmation/outro pacing still needs lead observation and exact visual anchors; do not promote on host evidence. Lead 2026-11-26: the forward-firing play walked into a guard that killed the agent while F10 was pressed (exploration b6506e78, lives 3 -> 2); play now fires in place so the F10 Quit to DOS confirmation is reached."
     },
     {
       "id": "terminal",
@@ -846,18 +3758,52 @@
         ],
         "extender": "dos4gw",
         "music": [
-          "opl",
-          "general-midi"
+          "digital"
         ],
         "mouse": true,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "DOS/4GW Professional 1.97",
+        "extender_evidence": {
+          "archive": "3dtv12.zip",
+          "archive_sha256": "ff55a2a54be15f73899cc591310a226ded1f652c1a73ceeaeeb72e9881346ca4",
+          "files": [
+            {
+              "path": "TV.EXE",
+              "size": 29238,
+              "sha256": "154fce0f8cba88111eb82de6303d43155e9e8682aa47c8e332e1ffd9e968ee71",
+              "identifiers": []
+            },
+            {
+              "path": "GAME.EXE",
+              "size": 620459,
+              "sha256": "28c4b7bc5e3f9fd64a0c9390fa62259e480ffc7bfc3d47496cb11188d2105cad",
+              "identifiers": [
+                {
+                  "offset": 141790,
+                  "text": "DOS/4GW Professional Protected Mode Run-time\u0000\u0000Copyright (c) Rational Systems, Inc. 1990-1994\u0000\u0000May 19 1994 14:44:26\u0000\u00001.97"
+                }
+              ]
+            }
+          ]
+        }
       },
-      "audio": "both",
+      "audio": "digital",
       "enter": [
-        "esc",
+        {
+          "wait": 25
+        },
         "ret",
+        {
+          "wait": 6
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "play": [
         "up",
@@ -865,8 +3811,45 @@
       ],
       "quit": [
         "esc",
-        "q",
-        "y"
+        {
+          "wait": 4
+        },
+        "y",
+        {
+          "wait": 40
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 6
+        },
+        "down",
+        {
+          "wait": 2
+        },
+        "ret",
+        {
+          "wait": 10
+        }
       ],
       "lan": {
         "host_args": null,
@@ -876,13 +3859,286 @@
         "host_executable": null,
         "join_executable": null
       },
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:44Z",
+        "run_id": "eb6717b6",
+        "steps_identity": "7d28d782ca3dfe3e517657aab396158fd726d1549029fe791bdd4fe50915b8e8",
+        "captures": {
+          "checkpoint.log": "e9d0e2c057ac507bfafa10e3f74f136fed204d52355f4b9f9207996d6f44da45",
+          "checkpoint.png": "1dc40920424c89f0993441193f49a9b8e6a30dcb5d8c35538e7e32c6084f250c",
+          "checkpoint.ppm": "fb19a86840782295fe314f42ebe44d9102ef06e66356fc61238cb365e4da0639"
+        },
+        "single": {
+          "region": [
+            204,
+            6,
+            100,
+            40
+          ],
+          "sha256": "27ac1eae9509efd7258111508d77cfe50f030f7d3c16ad849600772aa1f9357e"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/terminal-installed",
-        "files": []
+        "files": [
+          {
+            "path": "ARIA.COM",
+            "size": 4704,
+            "sha256": "3c5e203f09f023f8f80bc1c6e014b8dc26dbae5cce05f798138f6e9cde9b25d0"
+          },
+          {
+            "path": "COMMIT.EXE",
+            "size": 25702,
+            "sha256": "fce7790fd339528a94e84ffd5039a5067ca1e39ae85740ebd3918cc144b3bdaf"
+          },
+          {
+            "path": "GAME.EXE",
+            "size": 620459,
+            "sha256": "28c4b7bc5e3f9fd64a0c9390fa62259e480ffc7bfc3d47496cb11188d2105cad"
+          },
+          {
+            "path": "GF166.COM",
+            "size": 5608,
+            "sha256": "9b5ac3e10073dfce9ee0b9830ba8e1aa22bef5c29b08d1e22164da678d1aee8f"
+          },
+          {
+            "path": "GF1DIGI.ADV",
+            "size": 5248,
+            "sha256": "073742e8f84788cabaf4ab7b2a49cdc4d30316c5e77615ba4d07c2476a409b5a"
+          },
+          {
+            "path": "GF1MIDI.ADV",
+            "size": 10816,
+            "sha256": "a989e6d802f8ede5e1e78a47fc1f63ab7492ca012700233b07ba93add69629cf"
+          },
+          {
+            "path": "LICENSE.TXT",
+            "size": 8902,
+            "sha256": "3c1b606f5fe8c74c4e7757f1494d821f8aec8f442d0c8e45d8a7646734b76fd5"
+          },
+          {
+            "path": "NOSOUND.COM",
+            "size": 3280,
+            "sha256": "ee075ea64786ea0782af08252eaf35aa46cd5a49c6bdc2ad4935352fc6315028"
+          },
+          {
+            "path": "ORDER.FRM",
+            "size": 5714,
+            "sha256": "e0596c5390896a27001f6cf263bc7a6b5f087a7499c5df18f1530de6c959bcd4"
+          },
+          {
+            "path": "PAS16.COM",
+            "size": 5440,
+            "sha256": "87249a15cbb3dbe5245b35129598a7f10c53cc1b2d67ea8399dd6ab2f5314d39"
+          },
+          {
+            "path": "PAUDIO.COM",
+            "size": 5376,
+            "sha256": "71991456671fd2a9c06b20956d6cfdb26362f6a3ff51ddfa2ca3ca2e7f0d0963"
+          },
+          {
+            "path": "SB16.COM",
+            "size": 4909,
+            "sha256": "821f38b8b2ab04bc00dd4a7ee9f7ce7552d5ad9ebbd43596718c1977ec0eb0fc"
+          },
+          {
+            "path": "SBCLONE.COM",
+            "size": 4576,
+            "sha256": "087af163d8eab83a0fb770dbddbec73c817ca5af4d0a3e0cd1d74779946a1b27"
+          },
+          {
+            "path": "SBLASTER.COM",
+            "size": 4560,
+            "sha256": "a5e7b8e76ba2a7f78e3061dd878c823f4ec78a0ef556498608594a854adda8e9"
+          },
+          {
+            "path": "SBPRO.COM",
+            "size": 4704,
+            "sha256": "3c7d00b022e9b24267ad9692e901e690dec156b901523ac7bafa448c28019e77"
+          },
+          {
+            "path": "SETD.DES",
+            "size": 170,
+            "sha256": "131fb761145f32d8778d304eecd0715dee4d20b6fbe6cb608c6649c38276ab87"
+          },
+          {
+            "path": "SETD.EXE",
+            "size": 47156,
+            "sha256": "aecf5d74309ca14bf048d290a1ccd4e62ccde41bbb1e18eab4d4854018c93267"
+          },
+          {
+            "path": "SETD.SND",
+            "size": 47616,
+            "sha256": "f86f3193eebbf83d1075b2f5e6bd0ed5ee7faed03de350b8d2ae226762d9e1c7"
+          },
+          {
+            "path": "SETUP.CFG",
+            "size": 1055,
+            "sha256": "a1b311239e9b9ceb76742782470a487dc2a00896abdcd4948ad4f20c3b7147d3"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 57928,
+            "sha256": "362790864417d9a7020d76e5fb47ecef6be212b2800f4ce9924f11de07e9efdf"
+          },
+          {
+            "path": "SHARE.POD",
+            "size": 5432430,
+            "sha256": "d7c5511c166c60ba5f005f233f4fbf641da285cbc7e852f05daeb58b6b3d8a64"
+          },
+          {
+            "path": "SOUNDRV.COM",
+            "size": 4909,
+            "sha256": "5798320fc4c32135dec62962ee1d45364f3a4cef44d719f23d9603966a36708e"
+          },
+          {
+            "path": "STARTUP.POD",
+            "size": 3390588,
+            "sha256": "583bb82b05dd9f0c9268d7bd24c9f45398313a7bf107a8d3992f65e07d9d5a6f"
+          },
+          {
+            "path": "TRI1.WAV",
+            "size": 15849,
+            "sha256": "d82a074d33c78245ddb357551e600a076c5891fde82870e401def277880a9d6e"
+          },
+          {
+            "path": "TRI10.WAV",
+            "size": 15959,
+            "sha256": "4029507b8ea5268dcff772ec36edc11415e5e6533bba868e62c8efee8c0ae7f6"
+          },
+          {
+            "path": "TRI2.WAV",
+            "size": 13024,
+            "sha256": "d4e69ec2e10ad447554784d6f91845df681014395432a69330cf7deb9f586372"
+          },
+          {
+            "path": "TRI3.WAV",
+            "size": 15636,
+            "sha256": "cb7eab37d70f9d55beb3e37c0e00c52c1a33b0ec938981ee8402d6b1859f8c91"
+          },
+          {
+            "path": "TRI4.WAV",
+            "size": 25005,
+            "sha256": "1388cdd0a14d451bb625302b4c74455d1196276f780936c181681f504add1d3f"
+          },
+          {
+            "path": "TRI5.WAV",
+            "size": 14829,
+            "sha256": "10812c601c7a33fbe286b7e4a72343e6df8c368f4d969850f109a60814969335"
+          },
+          {
+            "path": "TRI6.WAV",
+            "size": 17828,
+            "sha256": "90cc2e13d99b9a2d4aa1cee1f51da1f59428dd3415fdaeb594dc7b862fe12f0f"
+          },
+          {
+            "path": "TRI7.WAV",
+            "size": 28974,
+            "sha256": "8efb21e3f245a7385e77561fe3599d30f43b1f08aeec9a221435889bc14f9adb"
+          },
+          {
+            "path": "TRI8.WAV",
+            "size": 21269,
+            "sha256": "5b34a029e26a5d6c13ea68e6c5b76c742a594e12eaccd4f9ca74b313637a3a3f"
+          },
+          {
+            "path": "TRI9.WAV",
+            "size": 24137,
+            "sha256": "dc531053e5d2447e305f47e652ea9d5fcf58d7acb20bab10d6d645c0070c2e61"
+          },
+          {
+            "path": "TV.EXE",
+            "size": 29238,
+            "sha256": "154fce0f8cba88111eb82de6303d43155e9e8682aa47c8e332e1ffd9e968ee71"
+          },
+          {
+            "path": "TVDWANGO.ZIP",
+            "size": 60739,
+            "sha256": "fa4a71e91ed910c726a83d3909df4747493edc06bd78174bf8936bb07210bf19"
+          },
+          {
+            "path": "TVHELP.EXE",
+            "size": 34663,
+            "sha256": "a2d5111baf5bb7e3862807d3fe69e46a60192b0b649cc2e221e0781c759b12a1"
+          },
+          {
+            "path": "ULTRAMID.EXE",
+            "size": 38844,
+            "sha256": "4252c8f5104a2d56bed9b247a07143772a9a55ac509f0f19a3bf7cf3d2af1f0c"
+          },
+          {
+            "path": "ULTRAMID.INI",
+            "size": 6309,
+            "sha256": "e883b9cd55344eb0cadff773bc7a3a3c0334bf4b161f064e5a2b4d568b060f89"
+          }
+        ]
       },
       "terms_reviewed": true,
-      "music": "opl"
+      "music": "digital",
+      "begin": [
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "esc",
+        {
+          "wait": 6
+        },
+        "n",
+        {
+          "wait": 45
+        }
+      ],
+      "gameplay_note": "img28b acceptance (27a7f6b6): the old region [204,6,140,44] reached the sky behind the slanted HUD edge and failed on live gameplay; the region now covers only the static weapon/ammo labels. Re-explore and review before promotion."
     },
     {
       "id": "jazz",
@@ -894,18 +4150,90 @@
         "video": [
           "modex"
         ],
-        "extender": "native",
+        "extender": "borland-rtm",
         "music": [
           "digital"
         ],
         "mouse": false,
-        "joystick": true
+        "joystick": true,
+        "extender_version": "Borland RTM loader 1.1",
+        "extender_evidence": {
+          "archive": "jazz.zip",
+          "archive_sha256": "ed025415c0bc5ebc3a41e7a070551bdfdfb0b65b5314241152d8bd31f87c22da",
+          "files": [
+            {
+              "path": "JAZZ.EXE",
+              "size": 227328,
+              "sha256": "b4468a872bcd9e57769276fa53e63b6b7356879e78e8fa87fffbbd365e688a70",
+              "identifiers": [
+                {
+                  "offset": 2980,
+                  "text": "rtm.000"
+                }
+              ]
+            },
+            {
+              "path": "RTM.000",
+              "size": 108846,
+              "sha256": "bf42b4a18cdc579314fa31aee5beb99e339c6023b2367f143360fede9283b421",
+              "identifiers": [
+                {
+                  "offset": 1686,
+                  "text": "RTM loader version 1.1"
+                }
+              ]
+            },
+            {
+              "path": "DPMI.000",
+              "size": 65376,
+              "sha256": "d6dddcdbcc7a14f6dfb8a363e2205af2ff06aba69c29f3e2f2aeb2ed66d48eb5",
+              "identifiers": [
+                {
+                  "offset": 14220,
+                  "text": "Borland DPMI (286) version $"
+                }
+              ]
+            }
+          ]
+        }
       },
       "audio": "digital",
       "enter": [
+        {
+          "wait": 25
+        },
+        "up",
+        {
+          "wait": 3
+        },
         "ret",
+        {
+          "wait": 20
+        },
+        "esc",
+        {
+          "wait": 10
+        },
         "ret",
-        "ret"
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 8
+        },
+        "ret",
+        {
+          "wait": 90
+        },
+        "ret",
+        {
+          "wait": 20
+        }
       ],
       "play": [
         "up",
@@ -913,14 +4241,494 @@
       ],
       "quit": [
         "esc",
-        "q",
-        "y"
+        {
+          "wait": 6
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "ret",
+        {
+          "wait": 10
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "down",
+        {
+          "wait": 1
+        },
+        "ret",
+        {
+          "wait": 15
+        },
+        "esc",
+        {
+          "wait": 10
+        }
       ],
       "lan": null,
-      "calibration": null,
+      "calibration": {
+        "image_sha256": "753d8c8cfe0a68c1784c9cebb281bf00062a3dc3266b52c7276984962022b74d",
+        "profile": "qemu-t23",
+        "reviewer": "Lead",
+        "when": "2026-11-08T05:20:43Z",
+        "run_id": "42d49c67",
+        "steps_identity": "f9fa1b9c90b8f4a12f0120202192969f76c06eacf5be60bc295e6a6caab85cff",
+        "captures": {
+          "checkpoint.log": "a3a79678a4f9b619592274279ba489cacac64062ec8471bb98ef9493310a8383",
+          "checkpoint.png": "c128ab158765137acaff3f928303f116d1c75b9085ce83462cbd4db86b12c8da",
+          "checkpoint.ppm": "af43d35e8c844f161dc35b31fdfd7029c4f8c4bd78bc11fdf92689f72e3cab97"
+        },
+        "single": {
+          "region": [
+            0,
+            362,
+            400,
+            36
+          ],
+          "sha256": "5b09adb5016e05ba541a0624c933b811eff31fa90a19ad63d8aec7a86890cca7"
+        },
+        "host": null,
+        "join": null
+      },
       "installed": {
         "directory": "build/downloads/dos-titles/jazz-installed",
-        "files": []
+        "files": [
+          {
+            "path": "BLOCKS.000",
+            "size": 143876,
+            "sha256": "1efeee18cfcb7465f803485bc87be18b6213fa1a6e6a12a7e61e49b0a4a64c6d"
+          },
+          {
+            "path": "BLOCKS.001",
+            "size": 96389,
+            "sha256": "4ba8fdc0c28386b88abeee5706e321aa80ab1b6878140cdeee3147ebc3d507eb"
+          },
+          {
+            "path": "BLOCKS.002",
+            "size": 101307,
+            "sha256": "b827c8b168fa40bc76e9ace47634bf1a71a40227d0319fa90004b7ae8d505b57"
+          },
+          {
+            "path": "BONUS.000",
+            "size": 161022,
+            "sha256": "e4e4ebda24ed758eb5eaffef6c549f6002d5c62c6dfc920cbfbeb907b81cc936"
+          },
+          {
+            "path": "BONUS.0SC",
+            "size": 51832,
+            "sha256": "9eef0ee6a69c7ecac5183da2dcf4e565fda6f367a953f2969afbf842c518fdaa"
+          },
+          {
+            "path": "BONUS.PSM",
+            "size": 98008,
+            "sha256": "9fa634c384a40a0f3464d57c851901c00fc584fa68401f21d29929784116d542"
+          },
+          {
+            "path": "BONUSMAP.000",
+            "size": 6455,
+            "sha256": "2d96534955e6b60cdcb159c15e8be633f2564f2db12d21301fd56c8695cfb6b6"
+          },
+          {
+            "path": "BONUSMAP.001",
+            "size": 8827,
+            "sha256": "2676f83518bcce4000c836e580b4d3d9f08100e2347c28530ad83fe0692335f3"
+          },
+          {
+            "path": "BONUSMAP.002",
+            "size": 6372,
+            "sha256": "e95b4337d2fb847f496e25e88b7f75b21475e8b0fe8b1a477a8fc56e4bd30763"
+          },
+          {
+            "path": "BONUSY.000",
+            "size": 68930,
+            "sha256": "8945b1e3e9ff1568499a9a356f3d752917145400fa3658af1e6854c41a3ee6a8"
+          },
+          {
+            "path": "BOSS.PSM",
+            "size": 92474,
+            "sha256": "e07e06d734f241235093200afd74425e28837338183c3d2c799f95c7c86433c5"
+          },
+          {
+            "path": "CHEAT.0SC",
+            "size": 20569,
+            "sha256": "08d97836bab0f55d3ad008d6cebe2b4323c60e2107042088936c60732b14fe68"
+          },
+          {
+            "path": "CONTINUE.0SC",
+            "size": 57609,
+            "sha256": "688ed70b608f1b74d07b4359038ebf934bdcc3d7c6da8dd80449e484c58e37ee"
+          },
+          {
+            "path": "DPMI.000",
+            "size": 65376,
+            "sha256": "d6dddcdbcc7a14f6dfb8a363e2205af2ff06aba69c29f3e2f2aeb2ed66d48eb5"
+          },
+          {
+            "path": "END.0SC",
+            "size": 17055,
+            "sha256": "189817a750917f6da00e99aa1e603ecc5ecf3dd7639ee0508e166ed54568f548"
+          },
+          {
+            "path": "ENDE1.0SC",
+            "size": 52860,
+            "sha256": "530de0aee9094ec39d52e2e626ed5cdee554991c4556b1b017c18b1ede6059aa"
+          },
+          {
+            "path": "ENDING.000",
+            "size": 4000,
+            "sha256": "caf76d3b3750528ef0ce67ce08faaac935ffe93abeee09b163a7b9c95f72aa12"
+          },
+          {
+            "path": "ENDLEVEL.0SC",
+            "size": 14831,
+            "sha256": "3949d513fc1a9201b88ab9dd40d470d1b6e549125e7a654c4cee8f3927ca9731"
+          },
+          {
+            "path": "ENDLEVEL.PSM",
+            "size": 58884,
+            "sha256": "a40eb41b6691c07c2563581eca2451ec7cef1112f0563556b65b40c54d829760"
+          },
+          {
+            "path": "EPIC.ANS",
+            "size": 1046,
+            "sha256": "ef3c228869e288c1e9a663e53995559d252f6760ab796dea69d7984a9622bed2"
+          },
+          {
+            "path": "FILE_ID.DIZ",
+            "size": 476,
+            "sha256": "ab654bf089204bd84793c8543f2887816dfb0f77fcc8522aff3aa46a873f85af"
+          },
+          {
+            "path": "FONT2.0FN",
+            "size": 3819,
+            "sha256": "8efaaf0a4258cfcd21c428c956f7680e9328e886710365626c71bd21a050590f"
+          },
+          {
+            "path": "FONTBIG.0FN",
+            "size": 6463,
+            "sha256": "ecf6fe79d41d0e1c551d1ae7d7821fe96d48ed3ec600139e92f4722f3af327c8"
+          },
+          {
+            "path": "FONTINY.0FN",
+            "size": 3339,
+            "sha256": "5d5b91375905ab0da033caf42972aa0043b137f7487230635853668e715b6ac1"
+          },
+          {
+            "path": "FONTMN1.0FN",
+            "size": 8982,
+            "sha256": "79c81cbbc2442a8e6f6933d5fa6681642bfc9c16cf955f0ff34ec102af22b70e"
+          },
+          {
+            "path": "FONTMN2.0FN",
+            "size": 6789,
+            "sha256": "797b3558e0b90234739da4cb9eb7acf83978b9c9896152038506cf45e9af387f"
+          },
+          {
+            "path": "FONTS.000",
+            "size": 14542,
+            "sha256": "50e3d4906b28950d03e8401272b94c22bc0c051a4b4fc2fa2b19f7fa79145dd3"
+          },
+          {
+            "path": "HELPME.DOC",
+            "size": 14934,
+            "sha256": "9df51b28486d57ecfe499a428852238ca57f49f56bd2958d3cc497b26b6cd6aa"
+          },
+          {
+            "path": "HELPME.EXE",
+            "size": 15360,
+            "sha256": "39faa46dd6027211f1905853773f45652f2d5b6a34af1c96aba49ad8a70bb3ad"
+          },
+          {
+            "path": "INSTRUCT.0SC",
+            "size": 145067,
+            "sha256": "32c22f71d0aec35afd8887dff493abb60afcbfbcf938bd5c1c030a3ee9632044"
+          },
+          {
+            "path": "JAZZ.EXE",
+            "size": 227328,
+            "sha256": "b4468a872bcd9e57769276fa53e63b6b7356879e78e8fa87fffbbd365e688a70"
+          },
+          {
+            "path": "JAZZ.PIF",
+            "size": 545,
+            "sha256": "8c014b78dd9167ecf43cbb55a370a6d9b99da3cdc71cc3f5eb938bc5ef71e1ee"
+          },
+          {
+            "path": "LEVEL0.000",
+            "size": 20390,
+            "sha256": "173b313fb732cf05a068beead5629788f363e0d8725e4c3b8504790bb5c19707"
+          },
+          {
+            "path": "LEVEL0.001",
+            "size": 36234,
+            "sha256": "2502e02eeaecab3b5d1c275bc95d9562f5b4b7a68ccc8238b7b8b3b266598062"
+          },
+          {
+            "path": "LEVEL0.002",
+            "size": 20642,
+            "sha256": "c78bfc819a50f03f04dc0eb59235201c00d2e53d08e176362219e7220d3a4fa8"
+          },
+          {
+            "path": "LEVEL0.018",
+            "size": 36944,
+            "sha256": "9f1af27c2046714d7d27cf64e1db99152b1c63c36c25533078548e7f8ef94b4b"
+          },
+          {
+            "path": "LEVEL1.000",
+            "size": 27796,
+            "sha256": "a0d59a258c779af0b2b571bab7dd4fc4cf69f26b34b4735bc4e5d8123d4c2113"
+          },
+          {
+            "path": "LEVEL1.001",
+            "size": 36333,
+            "sha256": "4a2db3f01a033ba7ec8207e9ae4975cbe80be3993bd93639ce1a41c325427010"
+          },
+          {
+            "path": "LEVEL1.002",
+            "size": 23103,
+            "sha256": "8f333c823c32fe38ab219034dd3a2e1c23571980e3e5d30a54ba352de6d25e1f"
+          },
+          {
+            "path": "LEVEL2.000",
+            "size": 13397,
+            "sha256": "11895ea78145ac03d9ced7006408d257e05b5e2194a135d2bb0efb5c7ec9209c"
+          },
+          {
+            "path": "LICENSE.DOC",
+            "size": 7083,
+            "sha256": "0441795688ccd5904a7d73380988c0fef1784f08cdf6d0f7d99d59b75f48cfe2"
+          },
+          {
+            "path": "MACRO.1",
+            "size": 1032,
+            "sha256": "8d532a2c6d593beb913dc20ac3d525253ac0707044b68faf42e5d8c2d3980e31"
+          },
+          {
+            "path": "MACRO.2",
+            "size": 1032,
+            "sha256": "e5988ce4b6ea71fb9735b643ef111be363031710cb55502e9d34cc2a1b8a2ab7"
+          },
+          {
+            "path": "MACRO.3",
+            "size": 1032,
+            "sha256": "a5689c14dd78ab3fc18e63050b417497ff29a89f91fc0c7a0577dee674636181"
+          },
+          {
+            "path": "MACRO.4",
+            "size": 1032,
+            "sha256": "abebb5ccbe05b3fe1c9e18a3bda921e23fdac59441452d3e46577d3bc3176a72"
+          },
+          {
+            "path": "MAINCHAR.000",
+            "size": 156281,
+            "sha256": "57fa62bc962d85aaca61e6ba91ea0824fd93532e1931bf2331a6afc15c128c78"
+          },
+          {
+            "path": "MANUAL.DOC",
+            "size": 27637,
+            "sha256": "ed8ede7711bbdf019589163bed2a8c3daa449ae3ce79799f5e597c96d6fd75c0"
+          },
+          {
+            "path": "MDRV000D.MUS",
+            "size": 4694,
+            "sha256": "eaaf6bd9c2ed6a49276d2948eb15c0fe6bcfb39743c73e7a9891ecc7e476f857"
+          },
+          {
+            "path": "MDRV002D.MUS",
+            "size": 509,
+            "sha256": "aadbba383c1ebdd55be0a9449758d29836e73a41c3f45c5a52010c251af8c1bf"
+          },
+          {
+            "path": "MDRV003D.MUS",
+            "size": 4747,
+            "sha256": "7f9ac224c6d2c6a1e730a07183d13ee6d613bec4bc1e77f74eab2a3223d6ea89"
+          },
+          {
+            "path": "MDRV004D.MUS",
+            "size": 9969,
+            "sha256": "a55f59420e0b2af2da700c643bbb86ded5111cf96dccc31aa9d2bbd6ac8c2872"
+          },
+          {
+            "path": "MDRV005D.MUS",
+            "size": 9437,
+            "sha256": "b520acc61ad68c8acd38a2ab5f9b89a0cb6ca95231134ad8c9914985a90d3e99"
+          },
+          {
+            "path": "MDRVINFO.INT",
+            "size": 2694,
+            "sha256": "e87b486e9e6ef566a120776c08c56b3c19e0cc0a8fe515cef0921e02234604c3"
+          },
+          {
+            "path": "MENU.000",
+            "size": 124306,
+            "sha256": "8959beaa27e90e60f8525be45c128eab733a4d512d8767418d02306e335b8175"
+          },
+          {
+            "path": "MENUSNG.PSM",
+            "size": 79609,
+            "sha256": "623df3f90854e97918a4e2bbaf0e3979fd03afbc04c2b7f7d6127132516d06d0"
+          },
+          {
+            "path": "ORDER.0SC",
+            "size": 221478,
+            "sha256": "d71f97eb90ed054a5c6c159a806abae36c6c74f25e1b5f7abdb84762bc7aae4c"
+          },
+          {
+            "path": "ORDER.DOC",
+            "size": 4073,
+            "sha256": "038e49297f77241d8f7c71b23a29d66a53a05fe54329b323a02844f463eae65f"
+          },
+          {
+            "path": "ORDER_DE.DOC",
+            "size": 3580,
+            "sha256": "6444b789d81bcdb77d72dcfd2558fd16f64301e2b2622c76bdabde413dc71997"
+          },
+          {
+            "path": "ORDER_UK.DOC",
+            "size": 3538,
+            "sha256": "76c1307d30efc2f85c9cbfc31a874669e55ca84268acbc03c010c977f56c920f"
+          },
+          {
+            "path": "PANEL.000",
+            "size": 13391,
+            "sha256": "0f7075113e308eb3bf8c26754933c4a103ae9a030d1ced0e4f7061f5ce38a0f5"
+          },
+          {
+            "path": "PLANET.000",
+            "size": 4300,
+            "sha256": "e5419facaffd65f79fd554091627fbcc6f5fa23fbd02242d80e5d62631244aa0"
+          },
+          {
+            "path": "PLANET.001",
+            "size": 4302,
+            "sha256": "8733cf93ca51165c3881ca0dcc3752cfc79a6be7c06417edf40692b1b85bf562"
+          },
+          {
+            "path": "PLANET.002",
+            "size": 4297,
+            "sha256": "6101f7fcf8ac673d6dc5716ac029f935489a80bded4485250c8fde1c4dbe3f0d"
+          },
+          {
+            "path": "PLANET.018",
+            "size": 4299,
+            "sha256": "b694d60c09c46674641627cf8b339ddcc8cbe923f6d510935b0e4b2b6e6b01d7"
+          },
+          {
+            "path": "RTM.000",
+            "size": 108846,
+            "sha256": "bf42b4a18cdc579314fa31aee5beb99e339c6023b2367f143360fede9283b421"
+          },
+          {
+            "path": "SETUP.EXE",
+            "size": 76472,
+            "sha256": "1603fdf75d79183bc5156bb82fc416094a80b90983ada6b2db4cbc663034c067"
+          },
+          {
+            "path": "SETUP.INT",
+            "size": 1766,
+            "sha256": "a3d3f76fdba4355d281f24d14c9ecd72c60af54f744e3ed46fff9a85ff41a354"
+          },
+          {
+            "path": "SONG0.PSM",
+            "size": 80880,
+            "sha256": "0cf27559be2155f06733f111eea6be1168a2f0657c511c21a876e925dd11945f"
+          },
+          {
+            "path": "SONG17.PSM",
+            "size": 119943,
+            "sha256": "76b97ca61b4cfb90bccb4aae1c1bab0bfd32152e8978c7b39107369cddefe099"
+          },
+          {
+            "path": "SONG3.PSM",
+            "size": 103343,
+            "sha256": "75e5ffc23e2fafb5f1fdd116b99b8ba7d1e9dfadc9de3fd351915ffacd567b95"
+          },
+          {
+            "path": "SOUNDCRD.INF",
+            "size": 38,
+            "sha256": "afc272970dc3fa15502a30be191508c02473d23c963166d9c41f44211a60371e"
+          },
+          {
+            "path": "SOUNDS.000",
+            "size": 130603,
+            "sha256": "b82a966050a9bfe7f4f4ae0c5143587fc28fabf2e08dc33fda79c8e0e0542d03"
+          },
+          {
+            "path": "SPRITES.000",
+            "size": 33434,
+            "sha256": "3ecb7da1fa5e34a814696eae81e3e33c7cbc41d63dcf66b1ceaeb11c4a34e798"
+          },
+          {
+            "path": "SPRITES.001",
+            "size": 10653,
+            "sha256": "c8e58e6c23a246a9f69d3d975c5193b237d8f9bc9ab81725e610b2a683770b3f"
+          },
+          {
+            "path": "SPRITES.002",
+            "size": 16205,
+            "sha256": "86d917bcc5a0f1c154685fc8db79c776167aa0beb9decd87bde290d74aa1036c"
+          },
+          {
+            "path": "SPRITES.018",
+            "size": 31014,
+            "sha256": "d715b60b7e8f80238e7fa38c32f877f1016aa54f66bf7739d3b3a10f87a5147c"
+          },
+          {
+            "path": "STARTUP.0SC",
+            "size": 123360,
+            "sha256": "f2a8e6703dac77324e9efcf188e7afb60f2b8b97b4b968896c7b5bd411e3df2e"
+          },
+          {
+            "path": "SYSOP.DOC",
+            "size": 5781,
+            "sha256": "f74fc3fb2f59093cae8e0e20504da0286ab93086bf02085496d4dac2a74c340c"
+          },
+          {
+            "path": "VENDOR.DOC",
+            "size": 3404,
+            "sha256": "400fbaf5c3aa7ae5b3db990518e7a033bdbe2243d5517c3f725342b250aef326"
+          }
+        ]
       },
       "terms_reviewed": true,
       "music": "digital"

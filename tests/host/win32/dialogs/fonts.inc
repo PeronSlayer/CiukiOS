@@ -439,6 +439,20 @@ static void test_fonts(void) {
   CHECK(GDI(remove_t, RemoveFontResourceA)("C:\\Program Files\\Sample\\CIUKITST.TTF"));
   CHECK(stat(installed, &st));
   /* CreateScalableFontResource and its reference file. */
+  /* An already-running program sees Fonts-folder registrations made by a
+   * different process, including a full no-copy source path. */
+  void *machine_fonts=0;
+  CHECK(!reg_open((void *)(uintptr_t)W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\Fonts",0,0,&machine_fonts));
+  const char external_source[]="C:\\Program Files\\Sample\\CIUKITST.TTF";
+  CHECK(!reg_set(machine_fonts,"CiukiOS TestFnt (TrueType)",0,1,(const uint8_t *)external_source,sizeof(external_source)));
+  enumerate_families();CHECK(listed("CiukiOS TestFnt"));
+  DWORD external_font=make_font(16,400,0,"CiukiOS TestFnt",0);probe(external_font,&tr,face,&bytes);
+  CHECK(!strcmp(face,"CiukiOS TestFnt"));
+  CHECK(!reg_delete(machine_fonts,"CiukiOS TestFnt (TrueType)"));
+  enumerate_families();CHECK(!listed("CiukiOS TestFnt"));
+  /* Existing realized text keeps its resource after unregistration. */
+  probe(external_font,&tr,face,&bytes);CHECK(!strcmp(face,"CiukiOS TestFnt"));
+  g->delete_object(external_font);
   CHECK(GDI(fot_t, CreateScalableFontResourceA)(
       0, "C:\\Program Files\\Sample\\CIUKITST.FOT", "CIUKITST.TTF",
       "C:\\Program Files\\Sample"));

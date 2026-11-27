@@ -226,7 +226,8 @@ static void gate_remove(struct process *owner, struct process *p)
     if (!p) return;
     uint32_t pid = p->pid;
     if (p->state != PROC_ZOMBIE) proc_stop(p,1,0);
-    uint64_t deadline = g_ticks + 1000;
+    /* fx-accmisc: a stopped app finishes a durable file call first (ciuki/probe.h). */
+    uint64_t deadline = g_ticks + PROBE_TEARDOWN_MS;
     while ((p = proc_find(pid)) && p->state != PROC_ZOMBIE && g_ticks < deadline) { proc_collect(); task_sleep_ms(1); }
     if (p && p->state == PROC_ZOMBIE) proc_reap(owner,p);
 }
@@ -404,6 +405,7 @@ int probe_f2_app_gate(void)
     int err = storage_enable_write(storage_get(),2);
     rec_emit(GATE_NAME,"DATA","case=write-gate expected=0 observed=%d",err);
     if (err) { rec_emit(GATE_NAME,"END","status=FAIL reason=write_gate"); return 1; }
+    (void)supervisor_probe_system_volume(); /* fx-acc28: before the desktop credential */
     struct process *owner = 0, *desktop = 0;
     if (proc_prepare(proc_supervisor(),&owner)) { rec_emit(GATE_NAME,"END","status=FAIL reason=controller_memory"); return 1; }
     proc_publish(owner,0);

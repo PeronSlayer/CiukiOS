@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "title": "heretic",
+  "profile": "qemu-t23",
+  "enter": [
+    {
+      "wait": 20
+    },
+    "esc",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 5
+    },
+    "ret",
+    {
+      "wait": 10
+    }
+  ],
+  "play": [
+    "up",
+    "ctrl"
+  ],
+  "quit": [
+    "f10",
+    {
+      "wait": 2
+    },
+    "y"
+  ],
+  "region": [
+    110,
+    322,
+    414,
+    54
+  ],
+  "verified": true
+}

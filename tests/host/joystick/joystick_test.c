@@ -11,6 +11,7 @@
 #include "../../../apps/dosbox/joystick_settings.h"
 #include "../../../src/kernel/vm/dosvm_internal.h"
 unsigned joystick_irq_depth;
+unsigned gameport_references(uint32_t lo,uint32_t hi);   /* kmod.h declares it (weak) for the loader */
 volatile uint64_t g_ticks;
 uint64_t arch_w32_counter(void) { assert(!"physical clock access"); return 0; }
 unsigned settings_logs;
@@ -21,18 +22,19 @@ static unsigned assertions;
 #define CHECK(c) do { assertions++; if (!(c)) { fprintf(stderr,"FAIL %u: %s\n",__LINE__,#c); abort(); } } while (0)
 static struct resource claims[4];
 static unsigned claim_count, triggers, events, samples;
-static bool conflict, valid=true;
+static bool conflict, activate_failure, valid=true;
 int registry_claim(enum res_type t,uint32_t start,uint32_t end,const char *owner,bool share)
 {
-    CHECK(t==RES_PORT && end==start+1 && !strcmp(owner,"gameport") && !share);
+    CHECK(!share && ((t==RES_PORT && end==start+1 && !strcmp(owner,"gameport")) || (t==RES_MMIO && start==0xe1000000 && end==0xe1040000 && !strcmp(owner,"audiomore"))));
     if (conflict) return -EBUSY;
     unsigned i=claim_count++; CHECK(i<4);
     claims[i]=(struct resource){.type=t,.start=start,.end=end,.owner=owner,.generation=i+1,.state=RS_CLAIMED};
     return (int)i;
 }
 const struct resource *registry_get(unsigned i) { CHECK(i<claim_count); return &claims[i]; }
-int registry_activate(int h,gen_t g) { CHECK(g==claims[h].generation); claims[h].state=RS_ACTIVE; return 0; }
-int registry_release(int h,gen_t g) { (void)h; (void)g; return 0; }
+int registry_activate(int h,gen_t g) { CHECK(g==claims[h].generation && claims[h].state==RS_CLAIMED); if (activate_failure) return -EIO; claims[h].state=RS_ACTIVE; return 0; }
+int registry_release(int h,gen_t g) { CHECK(g==claims[h].generation && claims[h].state==RS_CLAIMED); claims[h].state=RS_RELEASED; return 0; }
+int registry_quarantine(int h,gen_t g) { CHECK(g==claims[h].generation); claims[h].state=RS_QUARANTINED; return 0; }
 bool registry_valid(int h,gen_t g) { return valid && claims[h].generation==g && claims[h].state==RS_ACTIVE; }
 void kpreempt_point(void) { CHECK(!joystick_irq_depth); }
 void input_hid_event(uint16_t type,uint16_t code,int32_t value,uint32_t device,gen_t generation,uint64_t tick)
@@ -106,6 +108,7 @@ static void settings(void)
     CHECK(!unlink(path));CHECK(dosbox_joystick_path(0,path,sizeof(path))<0);
     puts("PASS per-game independent joystick preferences, default/off, exact parsing, overflow and malformed refusal");
 }
+static void borrowed_audio_port(void);
 static void analog(void)
 {
     struct rc_model m={.duration={100,500,900,1300},.buttons=5,.jitter=8};
@@ -121,6 +124,9 @@ static void analog(void)
     m.absent=true; CHECK(!gameport_measure(&io,0x201,&sample) && !sample.axes); m.absent=false;
     conflict=true; unsigned before=triggers;
     CHECK(gameport_admit(0x201,0,&io)==-EBUSY && before==triggers); conflict=false;
+    activate_failure=true;
+    CHECK(gameport_admit(0x201,0,&io)==-EBUSY && before==triggers && claims[0].state==RS_RELEASED);
+    activate_failure=false; claim_count=0;
     CHECK(!gameport_admit(0x201,0,&io)); CHECK(gameport_admit(0x201,0,&io)==-EBUSY);
     g_ticks+=1001;gameport_poll(); struct ciuki_joystick_control c=query(257);
     CHECK(c.session==joystick_session() && c.session==123456);
@@ -156,7 +162,7 @@ static void analog(void)
     for (unsigned i=0;i<2;i++) { m.reads=0;m.gap_at=1;m.gap=5000;g_ticks+=1001;gameport_poll(); }
     cap=(struct ciuki_hid_caps){.version=1,.size=sizeof(cap),.device=257};
     CHECK(!gameport_hid_query(INPUT_HID_GET_CAPS,&cap) && !cap.attached);
-    valid=false;before=triggers;g_ticks+=1001;gameport_poll(); CHECK(triggers==before);
+    borrowed_audio_port();valid=false;before=triggers;g_ticks+=1001;gameport_poll(); CHECK(triggers==before);
     cap=(struct ciuki_hid_caps){.version=1,.size=sizeof(cap),.device=257};
     CHECK(!gameport_hid_query(INPUT_HID_GET_CAPS,&cap) && !cap.attached);
     samples=before;
@@ -242,5 +248,27 @@ static void usb_and_vm(void)
     CHECK(joystick_virtual_io(&v->joystick,0,false)==0xff && triggers==before);
     free(v);
     puts("PASS real USB HID cache to virtual 201h, DOS polling-loop timing/order/buttons, isolated VMs, INT15/84 registers/errors, stale/detached sources");
+}
+static void borrowed_audio_port(void)
+{
+ struct rc_model m={.duration={400,700,-1,-1},.buttons=1};
+ struct gameport_io io={model_read,model_trigger,model_clock,&m};
+ int h=registry_claim(RES_MMIO,0xe1000000,0xe1040000,"audiomore",false);CHECK(h>=0);
+ gen_t generation=registry_get(h)->generation;CHECK(!registry_activate(h,generation));
+ uint32_t read_at=(uint32_t)(uintptr_t)model_read,ctx=(uint32_t)(uintptr_t)&m;
+ unsigned all0=gameport_references(0,UINT32_MAX),read0=gameport_references(read_at,read_at+1);   /* ports other tests left */
+ CHECK(!gameport_admit_borrowed(0x300,0,&io,h,generation));g_ticks+=1001;gameport_poll();
+ struct ciuki_joystick_control old=query(259);CHECK(old.attached);
+ /* fx-kmod KM10.7: gameport_references counts a borrowed port whose callbacks or
+  * context lie in the module's range, and nothing once it is withdrawn. */
+ {CHECK(gameport_references(read_at,read_at+1)==read0+1 && gameport_references(ctx,ctx+sizeof m)==1);
+  CHECK(gameport_references(read_at+1,read_at+2)==0 && gameport_references(0,UINT32_MAX)==all0+1);}
+ unsigned before=triggers;gameport_withdraw(0x300,&m); CHECK(gameport_references(0,UINT32_MAX)==all0);g_ticks+=1001;gameport_poll();CHECK(registry_valid(h,generation));
+ struct ciuki_joystick_control stale=request(CIUKI_JOY_QUERY,259,old.generation);CHECK(joystick_control(&stale)==-ENODEV);
+ CHECK(triggers>=before); /* the independent legacy port may still be sampled */
+ CHECK(!gameport_admit_borrowed(0x300,0,&io,h,generation));
+ g_ticks+=1001;gameport_poll();CHECK(query(259).generation!=old.generation);gameport_withdraw(0x300,&m);
+ CHECK(gameport_references(0,UINT32_MAX)==all0);
+ puts("PASS borrowed audio gameport lease, withdrawal and generation retirement");
 }
 int main(void) { settings();pci();CHECK(!joystick_session());gameport_poll();CHECK(!joystick_session());entropy_ready=true;analog();usb_and_vm();printf("PASS joystick: %u assertions\n",assertions);fflush(stdout);return 0; }

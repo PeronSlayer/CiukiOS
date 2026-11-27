@@ -109,6 +109,7 @@ void ata_chipset_init(struct ata_chipset *s, const struct pci_func *p, unsigned 
     case 0x1039: ata_sis_detect(s); break;
     case 0x10b9: ata_ali_detect(s); break;
     case 0x10de: ata_nv_detect(s); break;
+    case 0x1022: ata_amd_detect(s); break;
     }
 }
 bool ata_plan_add(struct ata_timing_plan *p, unsigned reg, unsigned mask, unsigned v)
@@ -117,17 +118,28 @@ bool ata_plan_add(struct ata_timing_plan *p, unsigned reg, unsigned mask, unsign
     p->writes[p->count++] = (struct ata_timing_write){ (uint8_t)reg, (uint8_t)mask, (uint8_t)v };
     return true;
 }
-int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
+static int chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p,
+                        bool packet)
 {
     if (!s || !id || !p || unit >= 2) return -1;
     p->count = 0;
     if (s->maximum < 0 || s->maximum > 6) return -1;
+    if (packet && s->family != ATA_CHIP_PIIX) { s->reason = "atapi_dma_unqualified"; return -1; }
     s->reason = "identify_no_udma";
-    if (!(fs_rd16(id + 98) & 0x100) || !(fs_rd16(id + 106) & 4) || (fs_rd16(id) & 0x8000)) return -1;
+    /* Word 0: ATA devices clear bit 15; PACKET devices report 10b in bits
+     * 15:14 (ATA/ATAPI-6 8.15 IDENTIFY DEVICE, 8.16 IDENTIFY PACKET
+     * DEVICE); words 49/53/88/93 have the same meaning in both blocks. */
+    bool kind = packet ? (fs_rd16(id) & 0xc000) == 0x8000 : !(fs_rd16(id) & 0x8000);
+    if (!(fs_rd16(id + 98) & 0x100) || !(fs_rd16(id + 106) & 4) || !kind) return -1;
     unsigned supported = fs_rd16(id + 176) & 0x7f;
     int mode = s->maximum;
     unsigned cable = fs_rd16(id + 186);
-    if (!s->cable80 || (cable & 0xe000) != 0x6000) { if (mode > 2) mode = 2; }
+    /* NVIDIA's host and drive cable reports are unreliable (nv_mode_filter).
+     * Its per-drive cached BIOS ceiling below is the evidence instead. */
+    if (s->family != ATA_CHIP_NV && (!s->cable80 ||
+        (!ata_identify_is_sata(id) && (cable & 0xe000) != 0x6000))) {
+        if (mode > 2) mode = 2;
+    }
     if (s->family == ATA_CHIP_NV) {
         static const int limit[] = { 2, 1, 0, -1, 3, 4, 5, 6 };
         unsigned saved = s->saved_udma[unit];
@@ -159,22 +171,37 @@ int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512]
     case ATA_CHIP_VIA: ok = ata_via_plan(s, unit, (unsigned)mode, p); break;
     case ATA_CHIP_SIS: ok = ata_sis_plan(s, unit, (unsigned)mode, p); break;
     case ATA_CHIP_ALI: ok = ata_ali_plan(s, unit, (unsigned)mode, p); break;
-    case ATA_CHIP_NV: ok = ata_nv_plan(s, unit, (unsigned)mode, p); break;
+    case ATA_CHIP_NV: case ATA_CHIP_AMD: ok = ata_amd_plan(s, unit, (unsigned)mode, id, p); break;
     default: break;
     }
     s->reason = ok ? "negotiated" : "timing_plan_refused";
     return ok ? mode : -1;
 }
-int ata_chipset_program(struct ata_channel *c, const struct ata_timing_plan *p)
+int ata_chipset_plan(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
+{ return chipset_plan(s, unit, id, p, false); }
+int ata_chipset_plan_packet(struct ata_chipset *s, unsigned unit, const uint8_t id[512], struct ata_timing_plan *p)
+{ return chipset_plan(s, unit, id, p, true); }
+static int chipset_program(struct ata_channel *c, const struct ata_timing_plan *p, bool restore)
 {
-    /* Promise MMIO timing is repaired after hardware SET FEATURES autotiming. */
-    if (c && c->chipset.family == ATA_CHIP_PDC_NEW && p && !p->count)
-        return ata_addin_idle(c) && !c->modes_published ? 0 : -FS_EBUSY;
-    if (!c || !p || !p->count || p->count > ATA_TIMING_WRITES || !c->chipset.pci ||
-        !c->chipset.ops || !c->dma.ops || c->mutex.owner != g_current || !g_current ||
-        c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing || c->modes_published)
+    if (!c || !p || p->count > ATA_TIMING_WRITES || !c->chipset.pci ||
+        !c->chipset.ops || !c->chipset.ops->read || !c->chipset.ops->write ||
+        !c->ops || !c->ops->in8 || !c->dma.ops || !c->dma.ops->in8 ||
+        c->mutex.owner != g_current || !g_current ||
+        c->active || c->dma.armed || c->dma.started || c->stopped || c->quiescing ||
+        (restore ? !c->sleeping || c->sleep_owner != g_current : c->modes_published))
         return -FS_EBUSY;
+    /* Promise MMIO timing is repaired after hardware SET FEATURES autotiming.
+     * Even an empty plan must respect the same sleep/owner/publication fence. */
+    if (c->chipset.family == ATA_CHIP_PDC_NEW && !p->count)
+        return ata_addin_idle(c) ? 0 : -FS_EBUSY;
+    if (!p->count) return -FS_EBUSY;
     const struct ata_chipset *s = &c->chipset;
+    if (s->family == ATA_CHIP_AMD || s->family == ATA_CHIP_NV) {
+        struct ata_chipset checked;
+        ata_chipset_init(&checked, s->pci, s->channel, s->ops, s->ctx);
+        if (checked.maximum < 0 || checked.family != s->family || checked.layout != s->layout)
+            return -FS_EOPNOTSUPP;
+    }
     uint8_t drive_status = c->ops->in8(c->port_ctx, c->control);
     if (!drive_status || drive_status == 0xff || (drive_status & 0x88)) return -FS_EBUSY;
     /* Both engines must be idle before touching shared PCI timing fields. */
@@ -193,4 +220,13 @@ int ata_chipset_program(struct ata_channel *c, const struct ata_timing_plan *p)
         if (s->ops->read(s->ctx, s->pci, w->reg) != v) return -FS_EIO;
     }
     return 0;
+}
+int ata_chipset_program(struct ata_channel *c, const struct ata_timing_plan *p)
+{ return chipset_program(c, p, false); }
+int ata_chipset_restore(struct ata_device *d)
+{
+    if (!d || !d->channel || d->unit >= ATA_DEVICES ||
+        &d->channel->devices[d->unit] != d || !d->present || !d->identified ||
+        !d->power_timing_valid) return -FS_EINVAL;
+    return chipset_program(d->channel, &d->power_timing, true);
 }

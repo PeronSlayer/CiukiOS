@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/schedtask: Scheduled Tasks (desktop client, protocol v2).
  * Usage: schedtask [--channel-fd=N] [--test=schedtask]
- * The task file is /system/settings/schedule.cfg, replaced atomically; the clock is the system zone's local time. */
+ * The task file is the user's <personal directory>/schedule.cfg (schedule_path.h), replaced atomically; the clock is the system zone's local time. */
 #define _POSIX_C_SOURCE 200809L
 #include "schedtask_ui.h"
 #include "sysreq.h"
+#include "schedule_path.h"
 #include "../accessories/acc.h"
 #include <dirent.h>
 #include <errno.h>
@@ -15,6 +16,7 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#include "l10n.h"
 #define TEST_MINUTES 29861861   /* 2026-10-11 09:41 local, the other accessories' test clock */
 struct app {
     struct du_window window; struct du_ui ui; struct stui stui; struct stui_host host;
@@ -35,7 +37,8 @@ static int64_t now_minutes(void *ctx)
 static int load(void *ctx, char *text, size_t cap, size_t *length)
 {
     (void)ctx;
-    int fd = open(SS_PATH, O_RDONLY | O_CLOEXEC);
+    char path[320];
+    int fd = open(ss_session_path(path, sizeof(path)), O_RDONLY | O_CLOEXEC);
     if (fd < 0) return -errno;
     size_t done = 0; int e = 0;
     while (done < cap) {
@@ -53,7 +56,8 @@ static int load(void *ctx, char *text, size_t cap, size_t *length)
 static int save(void *ctx, const char *text, size_t length)
 {
     (void)ctx;
-    static const char temp[] = SS_PATH ".tmp";
+    char path[320], temp[336];
+    snprintf(temp, sizeof(temp), "%s.tmp", ss_session_path(path, sizeof(path)));
     int fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0666);
     if (fd < 0) return -errno;
     int e = 0; size_t done = 0;
@@ -65,9 +69,9 @@ static int save(void *ctx, const char *text, size_t length)
     }
     if (!e && fsync(fd)) e = -errno;
     if (close(fd) && !e) e = -errno;
-    if (!e && rename(temp, SS_PATH)) {
+    if (!e && rename(temp, path)) {
         e = -errno;
-        if (e == -EEXIST && !unlink(SS_PATH) && !rename(temp, SS_PATH)) e = 0;   /* a backend that does not replace */
+        if (e == -EEXIST && !unlink(path) && !rename(temp, path)) e = 0;   /* a backend that does not replace */
     }
     if (e) unlink(temp);
     return e;
@@ -100,18 +104,21 @@ static void on_message(struct du_window *w, const struct desk_packet *p, void *c
 }
 int main(int argc, char **argv)
 {
-    int channel; const char *path; int test;
+    int channel; const char *path; int test, maintenance = 0;
+    /* fx-bc-ux1: Welcome's Maintain Your Computer opens the Maintenance Wizard. */
+    if (argc > 1 && !strcmp(argv[argc - 1], "--maintenance")) { maintenance = 1; argc--; }
     if (acc_args(argc, argv, "schedtask", &channel, &test, &path) || path) return 2;
     struct app *a = calloc(1, sizeof(*a));
     if (!a) return 1;
     a->test = test;
-    if (du_window_open(&a->window, &a->ui, channel, STUI_W, STUI_H, "Scheduled Tasks")) {
+    if (du_window_open(&a->window, &a->ui, channel, STUI_W, STUI_H, _("Scheduled Tasks"))) {
         fprintf(stderr, "schedtask: desktop connection failed: %s\n", strerror(errno)); free(a); return 1;
     }
     a->host = (struct stui_host){ .ctx = a, .now_minutes = now_minutes, .load = load, .save = save,
                                   .programs = programs, .launch = launch, .exit = quit };
     a->window.message = on_message; a->window.user = a;
     stui_init(&a->stui, &a->ui, &a->host);
+    if (maintenance) stui_open_maintenance(&a->stui);
     if (test) du_window_move(&a->window, 24, 40);
     int r = du_run(&a->window, NULL, NULL);
     du_window_destroy(&a->window); free(a);

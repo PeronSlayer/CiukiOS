@@ -39,6 +39,10 @@ DWORD W32API GetFileAttributesA(const char *path)
 }
 BOOL W32API RemoveDirectoryA(const char *path)
 {assert(!strcmp(path,tree) && created && !foreign);created=0;removals++;return 1;}
+/* fx-instacc: infchain's cleanup clears the attributes before each delete,
+ * as advpack's DelNode does; only on its own reservation or tree. */
+BOOL W32API SetFileAttributesA(const char *path,DWORD attributes)
+{assert(!strcmp(path,tree) && attributes==0x80 && (reserved || created) && !foreign);return 1;}
 /* No engine executes: a successfully owned directory reaches the loader,
  * fails extraction, then must be removed by the real cleanup path. */
 HANDLE W32API LoadLibraryExA(const char *name,HANDLE file,DWORD flags)

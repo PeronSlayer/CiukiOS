@@ -14,7 +14,7 @@
 #define W32_UPPER_MAGIC 0x52505055u /* "UPPR" */
 #define W32_UPPER_VERSION 1u
 #define W32_UPPER_PATH "/System/Win32/Fixtures/upper-exercise.exe"
-#define W32_UPPER_MAX 24u
+#define W32_UPPER_MAX 32u /* fx-inst-msi: 25 staged reused DLLs (MSI set) */
 /* first_error: 10 * (1 + table index) + kind. */
 enum { W32_UPPER_ERR_LOAD = 1, W32_UPPER_ERR_BASE, W32_UPPER_ERR_ENTRY, W32_UPPER_ERR_FREE };
 struct w32_upper_dll {

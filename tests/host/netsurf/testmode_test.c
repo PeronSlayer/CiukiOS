@@ -4,6 +4,9 @@
 #include <assert.h>
 #include <string.h>
 #include <stdio.h>
+static unsigned entropy_calls;
+int getentropy(void *buffer,size_t bytes)
+{ entropy_calls++;memset(buffer,0xa5,bytes);return 0; }
 #define CIUKI_TESTMODE_PURE 1
 #include "../../../sdk/netsurf/port/testmode.inc"
 static void gate_cases(void)
@@ -31,6 +34,28 @@ static void sanitise_cases(void)
     assert(ciuki_test_sanitise_url(many,out,sizeof(out))==CIUKI_TEST_URL_MAX && strlen(out)==CIUKI_TEST_URL_MAX);
     assert(ciuki_test_sanitise_url(NULL,out,sizeof(out))==0 && !out[0]);
     char tiny[4];assert(ciuki_test_sanitise_url("abcdef",tiny,sizeof(tiny))==3 && !strcmp(tiny,"abc"));
+}
+static void refusal_inputs(void)
+{
+    const char *paths[]={"clock","entropy","expired","future","page","clock/","clock now=1"};
+    for(unsigned i=0;i<sizeof(paths)/sizeof(*paths);i++){
+        char request[100];snprintf(request,sizeof(request),"f6:browser run=12345678 url=https://fixture.test/%s",paths[i]);
+        uint32_t source=1,days=740000,seconds=100;
+        ciuki_test_inputs(request,strlen(request),&source,&days,&seconds);
+        assert(source==(i==0?0u:1u));
+        unsigned before=entropy_calls;unsigned char seed[32]={0};
+        int r=ciuki_test_entropy(request,strlen(request),seed,sizeof(seed));
+        assert(i==1 ? r==-1 && errno==EAGAIN && entropy_calls==before && seed[0]==0 :
+                         r==0 && entropy_calls==before+1 && seed[0]==0xa5);
+        assert(days==(i==2?747652:i==3?739981:740000));
+        assert(seconds==(i==2?0:i==3?86399:100));
+        request[1]='5';source=1;days=740000;seconds=100;
+        ciuki_test_inputs(request,strlen(request),&source,&days,&seconds);
+        assert(source==1 && days==740000 && seconds==100);
+        assert(!ciuki_test_entropy(request,strlen(request),seed,sizeof(seed)));
+        /* An already invalid source is never made trustworthy. */
+        source=0;ciuki_test_inputs(request,strlen(request),&source,NULL,NULL);assert(!source);
+    }
 }
 static void format_cases(void)
 {
@@ -92,7 +117,7 @@ static void outcome_cases(void)
 }
 int main(void)
 {
-    gate_cases();sanitise_cases();format_cases();outcome_cases();
+    gate_cases();sanitise_cases();format_cases();outcome_cases();refusal_inputs();
     puts("PASS browser test profile: gate, sanitiser, report format, page outcome history");
     return 0;
 }

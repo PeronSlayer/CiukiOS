@@ -19,12 +19,12 @@ static int arrange_before(const char *a, const char *b)
 }
 static void arrange_grid(void)
 {
-    int rows=((int)d.height-DESK_BAR-4-(DESK_BAR+10))/d.sh.cfg.icon_spacing_y;
+    int rows=((int)d.height-DESK_TASKBAR_H-4-(DESK_TOPBAR+10))/d.sh.cfg.icon_spacing_y;
     if (rows<1) rows=1;
     for (int i=0;i<d.sh.icon_count;i++) {
         struct desk_box b=d.sh.icons[i].box;
-        assert(b.x>=8 && b.y>=DESK_BAR+10 && (b.x-8)%b.w==0 && (b.y-DESK_BAR-10)%b.h==0);
-        int rank=((b.x-8)/b.w)*rows+(b.y-DESK_BAR-10)/b.h;
+        assert(b.x>=8 && b.y>=DESK_TOPBAR+10 && (b.x-8)%b.w==0 && (b.y-DESK_TOPBAR-10)%b.h==0);
+        int rank=((b.x-8)/b.w)*rows+(b.y-DESK_TOPBAR-10)/b.h;
         assert(rank<d.sh.icon_count);
         for (int j=0;j<i;j++) assert(b.x!=d.sh.icons[j].box.x || b.y!=d.sh.icons[j].box.y);
     }
@@ -32,7 +32,7 @@ static void arrange_grid(void)
     const int system[]={0,1,network,2};
     for (int i=0;i<4;i++) {
         struct desk_box b=d.sh.icons[system[i]].box;
-        assert(b.x==8+(i/rows)*b.w && b.y==DESK_BAR+10+(i%rows)*b.h);
+        assert(b.x==8+(i/rows)*b.w && b.y==DESK_TOPBAR+10+(i%rows)*b.h);
     }
 }
 static void arrange_cases(void)
@@ -122,8 +122,8 @@ static void arrange_cases(void)
     int found=0; for (int i=0;i<d.sh.menus[0].count;i++) if (!strcmp(d.sh.menus[0].items[i].label,"My work")) found=1;
     assert(found); key(DU_KEY_ESC);
     k=named("Network Neighborhood"); g19_context(k,"Rename"); strcpy(d.sh.icon_edit,"Our network"); key(DU_KEY_ENTER);
-    assert(!strcmp(d.sh.icons[k].argument,"--panel=network"));
-    g19_context(k,"Open"); assert(!strcmp(program,"control") && !strcmp(launched,"--panel=network"));
+    assert(!strcmp(d.sh.icons[k].argument,"browse:"));   /* fx-bc-nw2: the network browser */
+    g19_context(k,"Open"); assert(!strcmp(program,"netshare") && !strcmp(launched,"browse:"));
     bytes=cfg_format(&d.sh.cfg,text,sizeof(text)); assert(bytes);
     cfg_defaults(&parsed); assert(!cfg_parse(&parsed,text,bytes)); d.sh.cfg=parsed; desk_folder_changed(&d);
     assert(!strcmp(d.sh.icons[0].label,"Workstation") && !strcmp(d.sh.icons[1].label,"My work") && named("Our network")>=3);

@@ -1,10 +1,15 @@
-/* CiukiOS backup stream v1. No QIC interoperability is claimed.
+/* CiukiOS backup stream v1 and Windows 95/98 QIC interchange.
  * SPDX-License-Identifier: MIT */
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L   /* fx-bc-st2: localtime_r for Report.txt */
+#endif
 #include "backup.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
+#include "../desktop/profile.h"
 #define BK_HEADER 32u
 #define BK_RECORD 32u
 #define BK_CHUNK 32768u
@@ -17,6 +22,9 @@ struct bk_work {
     const char *archive, *base;
     struct bk_result *result;
 };
+static int qic_scan(struct bk_work *,const char *,struct bk_set *,int);
+static int qic_write(struct bk_work *,int);
+static int qic_probe(struct bk_work *,const char *);
 static uint32_t rd32(const uint8_t *p) { return p[0]|(uint32_t)p[1]<<8|(uint32_t)p[2]<<16|(uint32_t)p[3]<<24; }
 static uint64_t rd64(const uint8_t *p) { return rd32(p)|(uint64_t)rd32(p+4)<<32; }
 static void wr32(uint8_t *p,uint32_t n) { for(unsigned i=0;i<4;i++)p[i]=(uint8_t)(n>>(8*i)); }
@@ -104,7 +112,8 @@ static int add(struct bk_work *,const char *,unsigned);
 struct bk_walk { struct bk_work *w; const char *parent; unsigned depth; };
 static int child(const char *name,const struct fm_meta *m,void *ctx)
 {
-    (void)m; struct bk_walk *walk=ctx; char path[FM_PATH];
+    if(m->attributes&FM_ATTR_VIEW)return 0;
+    struct bk_walk *walk=ctx; char path[FM_PATH];
     if(!strcmp(name,".") || !strcmp(name,".."))return 0;
     if(strchr(name,'/'))return -EINVAL;
     int e=fm_join(path,walk->parent,name);
@@ -121,6 +130,7 @@ static int add(struct bk_work *w,const char *path,unsigned depth)
     if(w->set.count==BK_MAX_FILES)return -E2BIG;
     if((e=parents(w,path,0)))return e;
     struct fm_meta m; e=w->fs->stat_path(w->fs->ctx,path,&m); if(e)return e;
+    if(m.attributes&FM_ATTR_VIEW)return 0;
     if(m.type!=FM_FILE && m.type!=FM_DIR)return -EINVAL;
     struct bk_entry *entry=&w->set.entry[w->set.count++];
     snprintf(entry->path,sizeof(entry->path),"%s",path); entry->type=m.type; entry->time=m.modified;
@@ -133,6 +143,8 @@ static int add(struct bk_work *w,const char *path,unsigned depth)
  * catalogue itself has a CRC, including record order and differential base. */
 static int load(struct bk_work *w,const char *path,struct bk_set *set)
 {
+    int probe=qic_probe(w,path);if(probe<0)return probe;
+    if(probe)return qic_scan(w,path,set,-1);
     int fd=open_read(w,path); if(fd<0)return fd;
     uint8_t h[BK_HEADER]; int e=io(w,fd,h,sizeof(h),0);
     if(!e && (memcmp(h,"CIUKIBK1",8) || rd32(h+8)!=1 || rd32(h+12)>BK_MAX_FILES || rd32(h+24)>1 || rd32(h+28)))e=-EINVAL;
@@ -185,6 +197,7 @@ static int temporary(struct bk_work *w,const char *target,char path[FM_PATH])
     }
     return -EEXIST;
 }
+#include "backup_qic.inc"
 int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sources,unsigned count,
               const char *base,const struct bk_callbacks *cb,struct bk_result *result)
 {
@@ -218,8 +231,10 @@ int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sou
     uint32_t catalogue=crc32(~0u,h+20,8);
     for(unsigned i=0;!e && i<w.set.count;i++) { uint8_t r[BK_RECORD]; record(r,&w.set.entry[i]); catalogue=crc32(catalogue,r,sizeof(r)); catalogue=crc32(catalogue,w.set.entry[i].path,strlen(w.set.entry[i].path)); }
     wr32(h+16,~catalogue);
-    if(!e)e=io(&w,fd,h,sizeof(h),1);
-    for(unsigned i=0;!e && i<w.set.count;i++) {
+    int qic=strlen(archive)>=4 && fm_same_path(archive+strlen(archive)-4,".qic");
+    if(!e && qic)e=qic_write(&w,fd);
+    if(!e && !qic)e=io(&w,fd,h,sizeof(h),1);
+    for(unsigned i=0;!e && !qic && i<w.set.count;i++) {
         struct bk_entry *b=&w.set.entry[i]; uint8_t r[BK_RECORD]; record(r,b);
         e=io(&w,fd,r,sizeof(r),1); if(!e)e=io(&w,fd,b->path,(unsigned)strlen(b->path),1);
         if(!e && b->type==FM_FILE)e=checksum(&w,b,fd);
@@ -230,13 +245,68 @@ int bk_create(const struct fm_vfs *fs,const char *archive,const char *const *sou
     if(!e)e=cancelled(&w);
     if(!e)e=fs->rename(fs->ctx,temp,archive);
     if(e && fd>=0)fs->unlink(fs->ctx,temp);
-    destroy(&w); return e;
+    destroy(&w);
+    if(!e && cb && (cb->options&BK_COMPARE_AFTER)) {
+        /* Compare the archive just written with the original files. */
+        struct bk_result made=*result,compared;
+        e=bk_compare(fs,archive,NULL,cb,&compared);
+        *result=made; result->different=compared.different;
+    }
+    return e;
 }
+/* fx-bc-st2: the uid map of System Recovery (bk_restore_mapped). */
+static int mapped(const char *path,const struct bk_map *maps,unsigned count,char out[FM_PATH])
+{
+    for(unsigned i=0;i<count;i++) {
+        size_t n=strlen(maps[i].from);
+        if(!n || strncmp(path,maps[i].from,n) || (path[n] && path[n]!='/'))continue;
+        int k=snprintf(out,FM_PATH,"%s%s",maps[i].to,path+n);
+        return k<0 || k>=FM_PATH ? -ENAMETOOLONG : 0;
+    }
+    snprintf(out,FM_PATH,"%s",path); return 0;
+}
+static int restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
+                   const struct bk_map *maps,unsigned count,const struct bk_callbacks *cb,struct bk_result *result);
 int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
                const struct bk_callbacks *cb,struct bk_result *result)
+{ return restore(fs,archive,root,policy,NULL,0,cb,result); }
+int bk_restore_mapped(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
+                      const struct bk_map *maps,unsigned count,const struct bk_callbacks *cb,struct bk_result *result)
+{
+    if(count && !maps)return -EINVAL;
+    for(unsigned i=0;i<count;i++)if(!safe_path(maps[i].from) || !safe_path(maps[i].to))return -EINVAL;
+    return restore(fs,archive,root,policy,maps,count,cb,result);
+}
+static int restore(const struct fm_vfs *fs,const char *archive,const char *root,enum bk_replace policy,
+                   const struct bk_map *maps,unsigned count,const struct bk_callbacks *cb,struct bk_result *result)
 {
     if((root && !safe_path(root)) || policy>BK_ASK)return -EINVAL;
     struct bk_work w; int e=init(&w,fs,cb,result); if(e)return e;
+    int qic=qic_probe(&w,archive);
+    if(qic<0){destroy(&w);return qic;}
+    if(qic) {
+        e=qic_scan(&w,archive,&w.set,-1);
+        char temp[FM_PATH]={0};int staged=-1;
+        if(!e){
+            char staging[FM_PATH];
+            int n=snprintf(staging,sizeof(staging),"%s/.qic-import",root ? root : profile_home());
+#if defined(__linux__)
+            if(!root)n=snprintf(staging,sizeof(staging),"%s",archive); /* disk-backed host fixture */
+#endif
+            if(n<0 || n>=FM_PATH)e=-ENAMETOOLONG;
+            if(!e)e=parents(&w,staging,1);
+            if(!e){staged=temporary(&w,staging,temp);if(staged<0)e=staged;}
+        }
+        if(!e)e=qic_scan(&w,archive,&w.set,staged);
+        if(!e)e=fs->sync(fs->ctx,staged);
+        if(staged>=0){int r=fs->close(fs->ctx,staged);if(!e)e=r;}
+        destroy(&w);
+        if(!e)e=restore(fs,temp,root,policy,maps,count,cb,result);
+        if(staged>=0)fs->unlink(fs->ctx,temp);
+        return e;
+    }
+    char *moved=malloc(FM_PATH); /* fx-bc-st2: heap, the 4 KiB native frame limit */
+    if(!moved){destroy(&w);return -ENOMEM;}
     e=load(&w,archive,&w.set); /* no destination changes until complete verification */
     int fd=e ? -1 : open_read(&w,archive); if(!e && fd<0)e=fd;
     uint8_t h[BK_HEADER]; if(!e)e=io(&w,fd,h,sizeof(h),0);
@@ -246,7 +316,8 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
         e=io(&w,fd,r,sizeof(r),0); if(!e && memcmp(expected,r,sizeof(r)))e=-EIO;
         char name[FM_PATH]; if(!e)e=io(&w,fd,name,(unsigned)strlen(b->path),0);
         if(!e && memcmp(name,b->path,strlen(b->path)))e=-EIO;
-        char target[FM_PATH]; int n=snprintf(target,sizeof(target),"%s%s",root ? root : "",b->path);
+        if(!e)e=mapped(b->path,maps,count,moved);
+        char target[FM_PATH]; int n=snprintf(target,sizeof(target),"%s%s",root ? root : "",moved);
         if(!e && (n<0 || n>=FM_PATH || !safe_path(target) || fm_same_path(target,archive)))e=-EINVAL;
         if(!e)e=parents(&w,target,1);
         struct fm_meta m; int exists=e ? e : fs->stat_path(fs->ctx,target,&m), skip=0;
@@ -279,5 +350,127 @@ int bk_restore(const struct fm_vfs *fs,const char *archive,const char *root,enum
         if(!e)progress(&w,target);
     }
     if(fd>=0) { int close=fs->close(fs->ctx,fd); if(!e)e=close; }
+    free(moved);
     destroy(&w); return e;
+}
+
+/* fx-bc-st2: Compare (Microsoft Backup 98). The catalogue and every file
+ * checksum are verified before the disk is read; a QIC set is transcoded to
+ * a staged CRC archive first, as restore does. */
+static int compare_cbk(struct bk_work *w,const char *archive,const char *root)
+{
+    const struct fm_vfs *fs=w->fs; struct bk_result *result=w->result;
+    int e=load(w,archive,&w->set);
+    int fd=e ? -1 : open_read(w,archive); if(!e && fd<0)e=fd;
+    uint8_t h[BK_HEADER]; if(!e)e=io(w,fd,h,sizeof(h),0);
+    uint8_t *disk=e ? NULL : malloc(BK_CHUNK); if(!e && !disk)e=-ENOMEM;
+    for(unsigned i=0;!e && i<w->set.count;i++) {
+        struct bk_entry *b=&w->set.entry[i]; uint8_t r[BK_RECORD]; char name[FM_PATH];
+        e=io(w,fd,r,sizeof(r),0); if(!e)e=io(w,fd,name,(unsigned)strlen(b->path),0);
+        char target[FM_PATH]; int n=snprintf(target,sizeof(target),"%s%s",root ? root : "",b->path);
+        if(!e && (n<0 || n>=FM_PATH || !safe_path(target)))e=-EINVAL;
+        struct fm_meta m; int status=e ? e : fs->stat_path(fs->ctx,target,&m), same=!status;
+        if(!e && status && status!=-ENOENT && status!=-ENOTDIR)e=status;
+        if(!e && same && (m.type!=b->type || (b->type==FM_FILE && m.size!=b->size)))same=0;
+        int in=-1;
+        if(!e && same && b->type==FM_FILE) { in=fs->open(fs->ctx,target,0); if(in<0)same=0; }
+        uint64_t left=b->size;
+        while(!e && left) {
+            unsigned bytes=left<BK_CHUNK ? (unsigned)left : BK_CHUNK;
+            e=io(w,fd,w->buffer,bytes,0);
+            if(!e && in>=0) {
+                int got=io(w,in,disk,bytes,0);
+                if(got==-ECANCELED)e=got;
+                else if(got || memcmp(disk,w->buffer,bytes)) { same=0; fs->close(fs->ctx,in); in=-1; }
+            }
+            left-=bytes;
+        }
+        if(in>=0) { uint8_t extra; int more=fs->read(fs->ctx,in,&extra,1); if(more)same=0; fs->close(fs->ctx,in); }
+        if(!e) {
+            if(b->type==FM_DIR)result->folders++; else { result->files++; result->bytes+=b->size; }
+            if(!same)result->different++;
+            progress(w,target);
+        }
+    }
+    free(disk);
+    if(fd>=0) { int close=fs->close(fs->ctx,fd); if(!e)e=close; }
+    return e;
+}
+int bk_compare(const struct fm_vfs *fs,const char *archive,const char *root,
+               const struct bk_callbacks *cb,struct bk_result *result)
+{
+    if(!archive || (root && !safe_path(root)))return -EINVAL;
+    struct bk_work w; int e=init(&w,fs,cb,result); if(e)return e;
+    int qic=qic_probe(&w,archive);
+    if(qic<0){destroy(&w);return qic;}
+    if(!qic) { e=compare_cbk(&w,archive,root); destroy(&w); return e; }
+    e=qic_scan(&w,archive,&w.set,-1);
+    char temp[FM_PATH]={0},staging[FM_PATH]; int staged=-1;
+    if(!e) {
+        int n=snprintf(staging,sizeof(staging),"%s/.qic-compare",profile_home());
+#if defined(__linux__)
+        n=snprintf(staging,sizeof(staging),"%s",archive); /* disk-backed host fixture */
+#endif
+        if(n<0 || n>=FM_PATH)e=-ENAMETOOLONG;
+        if(!e)e=parents(&w,staging,1);
+        if(!e){staged=temporary(&w,staging,temp);if(staged<0)e=staged;}
+    }
+    if(!e)e=qic_scan(&w,archive,&w.set,staged);
+    if(!e)e=fs->sync(fs->ctx,staged);
+    if(staged>=0){int r=fs->close(fs->ctx,staged);if(!e)e=r;}
+    destroy(&w);
+    if(!e) { e=init(&w,fs,cb,result); if(!e) { e=compare_cbk(&w,temp,root); destroy(&w); } }
+    if(staged>=0)fs->unlink(fs->ctx,temp);
+    return e;
+}
+static void stamp(char *out,size_t cap,int64_t t)
+{
+    time_t when=(time_t)t; struct tm tm;
+    if(!localtime_r(&when,&tm)) { snprintf(out,cap,"-"); return; }
+    int hour=tm.tm_hour%12 ? tm.tm_hour%12 : 12;
+    snprintf(out,cap,"%d/%d/%02d %d:%02d:%02d%s",tm.tm_mon+1,tm.tm_mday,tm.tm_year%100,hour,tm.tm_min,tm.tm_sec,
+             tm.tm_hour<12 ? "AM" : "PM"); /* l10n-ignore: Report.txt keeps the Windows 98 format */
+}
+int bk_report(const struct fm_vfs *fs,const char *report,const char *job,const char *operation,
+              const struct bk_result *r,int error,int64_t started,int64_t ended)
+{
+    if(!fs || !report || !safe_path(report) || !job || !operation || !r)return -EINVAL;
+    struct bk_work w; struct bk_result scratch; int e=init(&w,fs,NULL,&scratch); if(e)return e;
+    char a[40],b[40],text[768]; stamp(a,sizeof(a),started); stamp(b,sizeof(b),ended);
+    char compare[64]="";
+    if(!strcmp(operation,"Compare") || r->different) /* l10n-ignore: operation name */
+        snprintf(compare,sizeof(compare),"Files Different: %u\r\n",r->different); /* l10n-ignore: report format */
+    /* Report.txt keeps the Windows 98 Backup report format, untranslated (l10n-ignore). */
+    static const char format[]="Start Job Report\r\n Job Name: %s\r\n %s Job Started - %s\r\n Processed File Count: %u\r\n Total Bytes Before Compression: %llu\r\n %s Operation Completed - %s\r\n%s%s %s Job Ended - %s\r\nEnd Job Report\r\n\r\n"; /* l10n-ignore */
+    int n=snprintf(text,sizeof(text),format,job,operation,a,r->files,(unsigned long long)r->bytes,compare,
+                   error ? "No" : "Yes",error ? " Error: " : "",error ? strerror(-error) : "",operation,b); /* l10n-ignore */
+    if(n<0 || (size_t)n>=sizeof(text))e=-ENAMETOOLONG;
+    uint8_t *old=e ? NULL : malloc(BK_REPORT_MAX); unsigned have=0;
+    if(!e && !old)e=-ENOMEM;
+    struct fm_meta m;
+    if(!e)e=parents(&w,report,1);
+    if(!e) {
+        int status=fs->stat_path(fs->ctx,report,&m);
+        if(status && status!=-ENOENT)e=status;
+        else if(!status && m.type!=FM_FILE)e=-EINVAL;
+        else if(!status) {
+            int fd=fs->open(fs->ctx,report,0); if(fd<0)e=fd;
+            uint64_t skip=m.size+(uint64_t)n>BK_REPORT_MAX ? m.size+(uint64_t)n-BK_REPORT_MAX : 0;
+            if(skip>m.size)skip=m.size;
+            for(uint64_t left=skip;!e && left;) { unsigned k=left<BK_CHUNK ? (unsigned)left : BK_CHUNK; e=io(&w,fd,w.buffer,k,0); left-=k; }
+            have=(unsigned)(m.size-skip);
+            if(!e)e=io(&w,fd,old,have,0);
+            if(fd>=0)fs->close(fs->ctx,fd);
+        }
+    }
+    char temp[FM_PATH]; int out=-1;
+    if(!e) { out=temporary(&w,report,temp); if(out<0)e=out; }
+    if(!e && have)e=io(&w,out,old,have,1);
+    if(!e)e=io(&w,out,text,(unsigned)n,1);
+    if(!e)e=fs->sync(fs->ctx,out);
+    if(out>=0) { int c=fs->close(fs->ctx,out); if(!e)e=c; }
+    if(!e)e=fs->rename(fs->ctx,temp,report);
+    if(e && out>=0)fs->unlink(fs->ctx,temp);
+    free(old); destroy(&w);
+    return e;
 }

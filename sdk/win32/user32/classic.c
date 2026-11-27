@@ -1,3 +1,4 @@
+#include "../../../src/shared/caret_clock.h"
 /* Windows classic look drawn from GDI primitives: edges, frame controls,
  * text helpers, system brushes, font layout data, the caret, personality-
  * owned non-client bands (menu bar, borders, scroll bars) and their hit
@@ -48,6 +49,18 @@ const struct u32_graphics *u32_graphics(void) {
   B(dib_bitmap, "CreateDIBitmap");
   B(clip_box, "GetClipBox");
   B(display_dc, "w32_gdi_display_dc");
+  B(extent_w, "GetTextExtentPoint32W");
+  B(device_caps, "GetDeviceCaps");
+  B(save_dc, "SaveDC");
+  B(restore_dc, "RestoreDC");
+  B(intersect_clip_rect, "IntersectClipRect");
+  B(dib_section, "CreateDIBSection");
+  B(set_dib_bits, "SetDIBits");
+  B(get_dib_bits, "GetDIBits");
+  B(stretch_dib_bits, "StretchDIBits");
+  B(stretch_mode, "SetStretchBltMode");
+  B(compatible_bitmap, "CreateCompatibleBitmap");
+  B(system_brush, "w32_gdi_system_brush");
 #undef B
   if (!t.brush || !t.delete_object || !t.select || !t.patblt ||
       !t.text_color || !t.bk_mode || !t.bk_color || !t.draw_text)
@@ -221,23 +234,50 @@ void u32_mnemonic_text(HDC dc, RECT r, const char *s, HFONT font, DWORD color,
 }
 static HBRUSH sys_brushes[29];
 static DWORD sys_brush_colors[29];
+/* fx-syscolor: one brush per COLOR_* index for the life of the process. GDI
+ * makes it system-owned (DeleteObject succeeds and keeps it) and recolours
+ * it in place, so a handle a program kept follows the scheme: Microsoft
+ * Learn, GetSysColorBrush: "System color brushes track changes in system
+ * colors ... no harm occurs by calling DeleteObject". (Wine 10.0 win32u
+ * sysparams.c set_rgb_entry deletes and recreates it instead.) Without the
+ * GDI hook a changed colour gets a new brush and the superseded one stays
+ * valid. Indices past COLOR_GRADIENTINACTIVECAPTION (28), the Windows 2000
+ * menu colours included, are unsupported on Windows 98: NULL. */
 HBRUSH W32API GetSysColorBrush(int n) {
   U32_GUARD;
   const struct u32_graphics *g = u32_graphics();
   if (n < 0 || n >= 29 || !g)
     return 0;
   DWORD color = GetSysColor(n);
-  if (!sys_brushes[n] || sys_brush_colors[n] != color) {
-    DWORD b = g->brush(color);
-    if (!b)
-      return sys_brushes[n];
-    /* Superseded system brushes stay valid for callers that kept them. */
-    sys_brushes[n] = (HBRUSH)(uintptr_t)b;
+  if (sys_brushes[n] && sys_brush_colors[n] == color)
+    return sys_brushes[n];
+  if (sys_brushes[n] && g->system_brush &&
+      g->system_brush(U32_PTR(sys_brushes[n]), color)) {
     sys_brush_colors[n] = color;
+    return sys_brushes[n];
   }
+  DWORD b = g->brush(color);
+  if (!b)
+    return sys_brushes[n];
+  if (g->system_brush)
+    (void)g->system_brush(b, color);
+  sys_brushes[n] = (HBRUSH)(uintptr_t)b;
+  sys_brush_colors[n] = color;
   return sys_brushes[n];
 }
 HBRUSH u32_sys_brush(int n) { return GetSysColorBrush(n); }
+/* fx-syscolor: the colours changed (a scheme, High Contrast or SetSysColors):
+ * every system brush a program may hold takes its new colour now, not at the
+ * next GetSysColorBrush of its index. */
+void u32_sys_brushes_refresh(void) {
+  const struct u32_graphics *g = u32_graphics();
+  for (int n = 0; g && g->system_brush && n < 29; n++) {
+    DWORD color = u32_syscolor_current(n);
+    if (sys_brushes[n] && sys_brush_colors[n] != color &&
+        g->system_brush(U32_PTR(sys_brushes[n]), color))
+      sys_brush_colors[n] = color;
+  }
+}
 
 BOOL W32API DrawEdge(HDC dc, RECT *r, UINT edge, UINT flags) {
   U32_GUARD;
@@ -417,7 +457,15 @@ BOOL W32API DrawFrameControl(HDC dc, RECT *r, UINT kind, UINT state) {
         }
       else if (glyph == DFCS_CAPTIONMIN)
         sys_rect(dc, (RECT){cx - 3, cy + 2, cx + 3, cy + 4}, ink);
-      else {
+      else if (glyph == DFCS_CAPTIONRESTORE) {
+        /* fx-mdi: two overlapping windows (the Restore button) */
+        RECT back = {cx - 2, cy - 4, cx + 5, cy + 2}, front = {cx - 4, cy - 1, cx + 3, cy + 5};
+        FrameRect(dc, &back, GetSysColorBrush(ink));
+        sys_rect(dc, (RECT){back.left, back.top + 1, back.right, back.top + 2}, ink);
+        sys_rect(dc, front, COLOR_BTNFACE);
+        FrameRect(dc, &front, GetSysColorBrush(ink));
+        sys_rect(dc, (RECT){front.left, front.top + 1, front.right, front.top + 2}, ink);
+      } else {
         RECT box = {cx - 4, cy - 4, cx + 5, cy + 4};
         FrameRect(dc, &box, GetSysColorBrush(ink));
         sys_rect(dc, (RECT){box.left, box.top + 1, box.right, box.top + 2},
@@ -578,8 +626,12 @@ struct caret {
   HANDLE bitmap;
   POINT pos;
   int width, height, hidden;
-  BOOL drawn, paint_hidden;
+  BOOL drawn, paint_hidden, active;
+  int on;
+  uint64_t next, elapsed;
+  DWORD sampled;
   UINT blink;
+  RECT published; HWND published_root; DWORD published_wire, published_generation;
 };
 static struct caret carets[16];
 static struct caret *caret_for(DWORD tid, BOOL create) {
@@ -595,6 +647,48 @@ static struct caret *caret_for(DWORD tid, BOOL create) {
     }
   return 0;
 }
+/* Active logical caret in the backing surface. Blink does not publish. */
+static void caret_publish(struct caret *c) {
+  if (!c) return;
+  struct u32_window *w=u32_window(c->hwnd), *root=w ? u32_root(w) : u32_window(c->published_root);
+  RECT r={0};
+  if (w && root && !c->hidden && GetFocus()==c->hwnd &&
+      u32_foreground==root->handle && IsWindowVisible(c->hwnd) && !IsIconic(root->handle)) {
+    RECT client;GetClientRect(c->hwnd,&client);
+    int64_t right=(int64_t)c->pos.x+c->width,bottom=(int64_t)c->pos.y+c->height;
+    r.left=c->pos.x>0 ? c->pos.x : 0;r.top=c->pos.y>0 ? c->pos.y : 0;
+    r.right=right<client.right ? (LONG)right : client.right;
+    r.bottom=bottom<client.bottom ? (LONG)bottom : client.bottom;
+    if (r.right>r.left && r.bottom>r.top) {
+      POINT origin=u32_origin(w),surface=u32_surface_origin(root);
+      OffsetRect(&r,origin.x-surface.x,origin.y-surface.y);
+      /* Match the ancestor/client clipping used by acquire() in paint.c.
+       * A child can extend beyond several smaller parents. */
+      for (struct u32_window *parent=u32_window(w->parent); parent;
+           parent=u32_window(parent->parent)) {
+        RECT bounds;GetClientRect(parent->handle,&bounds);
+        POINT po=u32_origin(parent);
+        OffsetRect(&bounds,po.x-surface.x,po.y-surface.y);
+        IntersectRect(&r,&r,&bounds);
+      }
+      RECT bounds={0,0,root->surface.width,root->surface.height};
+      IntersectRect(&r,&r,&bounds);
+    } else r=(RECT){0};
+  }
+  if (!root || !root->wire || root->closing) return;
+  if (c->published_root==root->handle && c->published_wire==root->wire &&
+      c->published_generation==root->generation && EqualRect(&r,&c->published)) return;
+  if (r.left < -32768 || r.left > 32767 || r.top < -32768 || r.top > 32767 ||
+      r.right-r.left>2048 || r.bottom-r.top>2048) r=(RECT){0};
+  uint8_t data[16];desk_put32(data,(DWORD)r.left);desk_put32(data+4,(DWORD)r.top);
+  desk_put32(data+8,(DWORD)(r.right-r.left));desk_put32(data+12,(DWORD)(r.bottom-r.top));
+  if (u32_wire(root,DESK_TEXT_CARET,data,sizeof(data),-1)) {
+    c->published=r;c->published_root=root->handle;
+    c->published_wire=root->wire;c->published_generation=root->generation;
+  }
+}
+static void caret_update(struct caret *, BOOL);
+void u32_caret_sync(void) { struct caret *c=caret_for(u32_tid(),0);caret_update(c,0);caret_publish(c); }
 static void caret_xor(struct caret *c) {
   const struct u32_graphics *g = u32_graphics();
   HDC dc = g && IsWindow(c->hwnd) ? GetDC(c->hwnd) : 0;
@@ -604,14 +698,35 @@ static void caret_xor(struct caret *c) {
   }
   c->drawn = !c->drawn;
 }
-static void W32API caret_timer(HWND h, UINT m, uintptr_t id, DWORD t) {
-  (void)m, (void)id, (void)t;
-  U32_GUARD;
-  struct caret *c = caret_for(u32_tid(), 0);
-  if (c && c->hwnd == h && !c->hidden && !c->paint_hidden)
-    caret_xor(c);
-}
 #define CARET_TIMER ((uintptr_t)0xfffe)
+static BOOL caret_active(struct caret *c) {
+  struct u32_window *w=c ? u32_window(c->hwnd) : 0,*root=w ? u32_root(w) : 0;
+  return root && !c->hidden && GetFocus()==c->hwnd && u32_foreground==root->handle &&
+    IsWindowVisible(c->hwnd) && !IsIconic(root->handle);
+}
+static void W32API caret_timer(HWND, UINT, uintptr_t, DWORD);
+static void caret_update(struct caret *c, BOOL restart) {
+  if(!c || !c->hwnd)return;
+  BOOL active=caret_active(c);
+  if(restart || active!=c->active) {
+    KillTimer(c->hwnd,CARET_TIMER);c->next=0;c->on=1;
+    if(active && c->blink && c->blink!=0xffffffffu)
+      SetTimer(c->hwnd,CARET_TIMER,c->blink,caret_timer);
+  }
+  c->active=active;
+  DWORD sampled=GetTickCount();c->elapsed+=(uint64_t)(DWORD)(sampled-c->sampled)*1000000;c->sampled=sampled;
+  du_caret_step(c->elapsed,c->blink==0xffffffffu ? 0 : c->blink,
+                active,&c->on,&c->next);
+  BOOL visible=active && c->on && !c->paint_hidden;
+  if(visible!=c->drawn)caret_xor(c);
+}
+void u32_caret_input(void) {struct caret *c=caret_for(u32_tid(),0);caret_update(c,1);caret_publish(c);}
+static void W32API caret_timer(HWND h, UINT m, uintptr_t id, DWORD t) {
+  (void)m;(void)id;(void)t;
+  U32_GUARD;
+  struct caret *c=caret_for(u32_tid(),0);
+  if(c && c->hwnd==h)caret_update(c,0);
+}
 BOOL W32API DestroyCaret(void) {
   U32_GUARD;
   struct caret *c = caret_for(u32_tid(), 0);
@@ -621,6 +736,7 @@ BOOL W32API DestroyCaret(void) {
     caret_xor(c);
   if (IsWindow(c->hwnd))
     KillTimer(c->hwnd, CARET_TIMER);
+  c->hidden=1;u32_caret_sync();
   UINT blink = c->blink;
   *c = (struct caret){.tid = c->tid, .blink = blink};
   return 1;
@@ -641,8 +757,6 @@ BOOL W32API CreateCaret(HWND h, HANDLE bitmap, int w, int height) {
   c->hidden = 1;
   c->drawn = 0;
   c->pos = (POINT){0, 0};
-  if (c->blink && c->blink != 0xffffffffu)
-    SetTimer(h, CARET_TIMER, c->blink, caret_timer);
   return 1;
 }
 BOOL W32API ShowCaret(HWND h) {
@@ -652,8 +766,8 @@ BOOL W32API ShowCaret(HWND h) {
     return 0;
   if (c->hidden > 0)
     c->hidden--;
-  if (!c->hidden && !c->drawn && !c->paint_hidden)
-    caret_xor(c);
+  caret_update(c,1);
+  u32_caret_sync();
   return 1;
 }
 BOOL W32API HideCaret(HWND h) {
@@ -664,6 +778,7 @@ BOOL W32API HideCaret(HWND h) {
   if (c->drawn)
     caret_xor(c);
   c->hidden++;
+  u32_caret_sync();
   return 1;
 }
 BOOL W32API SetCaretPos(int x, int y) {
@@ -671,14 +786,22 @@ BOOL W32API SetCaretPos(int x, int y) {
   struct caret *c = caret_for(u32_tid(), 0);
   if (!c || !c->hwnd)
     return 0;
-  if (c->pos.x == x && c->pos.y == y)
-    return 1;
   BOOL was = c->drawn;
   if (was)
     caret_xor(c);
   c->pos = (POINT){x, y};
-  if (!c->hidden && !c->paint_hidden)
-    caret_xor(c);
+  caret_update(c,1);
+  u32_caret_sync();
+  return 1;
+}
+/* fx-gap61 w32r4: GetGUIThreadInfo's caret window and rectangle (client
+ * coordinates) of a thread. */
+BOOL u32_caret_info(DWORD tid, HWND *window, RECT *rect) {
+  struct caret *c = caret_for(tid, 0);
+  if (!c || !c->hwnd)
+    return 0;
+  *window = c->hwnd;
+  *rect = (RECT){c->pos.x, c->pos.y, c->pos.x + c->width, c->pos.y + c->height};
   return 1;
 }
 BOOL W32API GetCaretPos(POINT *p) {
@@ -694,8 +817,7 @@ void u32_caret_preferences(void)
   UINT blink=u32_input_value(DESK_INPUT_BLINK);
   for(UINT i=0;i<sizeof(carets)/sizeof(carets[0]);i++)if(carets[i].tid) {
     struct caret *c=&carets[i];c->blink=blink;
-    if(!blink && c->hwnd && !c->hidden && !c->paint_hidden && !c->drawn)caret_xor(c);
-    if(c->hwnd) {KillTimer(c->hwnd,CARET_TIMER);if(blink)SetTimer(c->hwnd,CARET_TIMER,blink,caret_timer);}
+    caret_update(c,1);
   }
 }
 BOOL W32API SetCaretBlinkTime(UINT n) {
@@ -704,12 +826,8 @@ BOOL W32API SetCaretBlinkTime(UINT n) {
   if (!c)
     return 0;
   if(!u32_input_setting(DESK_INPUT_BLINK,n==0xffffffffu ? 0 : n,0))return 0;
-  c->blink = n;
-  if (c->hwnd) {
-    KillTimer(c->hwnd, CARET_TIMER);
-    if (n && n != 0xffffffffu)
-      SetTimer(c->hwnd, CARET_TIMER, n, caret_timer);
-  }
+  c->blink=n==0xffffffffu ? 0 : n;
+  caret_update(c,1);
   return 1;
 }
 UINT W32API GetCaretBlinkTime(void) {
@@ -729,13 +847,13 @@ void u32_caret_paint(HWND h, HDC dc) {
     c->paint_hidden = 1;
   } else {
     c->paint_hidden = 0;
-    if (!c->hidden && !c->drawn)
-      caret_xor(c);
+    caret_update(c,0);
   }
 }
 void u32_caret_destroyed(HWND h) {
   for (UINT i = 0; i < 16; i++)
     if (carets[i].hwnd == h) {
+      carets[i].hidden=1;caret_publish(&carets[i]);
       UINT blink = carets[i].blink;
       DWORD tid = carets[i].tid;
       carets[i] = (struct caret){.tid = tid, .blink = blink};
@@ -743,7 +861,17 @@ void u32_caret_destroyed(HWND h) {
 }
 
 /* ---- personality-owned non-client bands --------------------------------- */
-void u32_nonclient(struct u32_window *w, int *top, int *right, int *bottom) {
+/* The menu bar and window scroll bars of a WIDTH x HEIGHT window. A scroll
+ * bar takes room only when it fits in what the frame and menu leave: the
+ * vertical one when that width is at least SM_CXVSCROLL, the horizontal one
+ * when that height exceeds SM_CYHSCROLL (Wine 10.0 dlls/win32u/defwnd.c
+ * handle_nc_calc_size). fx-bc-w32q round 3: before, a window narrower than
+ * its vertical bar still lost the bar's width, so showing or hiding the bar
+ * reported a client-size change that did not exist (no SWP_NOCLIENTSIZE),
+ * and riched20 answered every such WM_WINDOWPOSCHANGED with another
+ * scroll-bar update. */
+void u32_nonclient_size(struct u32_window *w, LONG width, LONG height, int *top, int *right,
+                        int *bottom) {
   *top = *right = *bottom = 0;
   if (!w)
     return;
@@ -752,10 +880,21 @@ void u32_nonclient(struct u32_window *w, int *top, int *right, int *bottom) {
   /* A combo box's scroll styles belong to its list, not to the field. */
   if (!u32_stricmp(w->cls->name, "COMBOBOX"))
     return;
-  if (w->style & WS_VSCROLL)
+  int bx, by;
+  u32_frame(w->style, w->exstyle, &bx, &by);
+  LONG inner_width = width - 2 * bx, inner_height = height - by - bx - *top;
+  if ((w->style & WS_VSCROLL) && inner_width >= GetSystemMetrics(2))
     *right = GetSystemMetrics(2);
-  if (w->style & WS_HSCROLL)
+  if ((w->style & WS_HSCROLL) && inner_height > GetSystemMetrics(3))
     *bottom = GetSystemMetrics(3);
+}
+void u32_nonclient(struct u32_window *w, int *top, int *right, int *bottom) {
+  if (!w) {
+    *top = *right = *bottom = 0;
+    return;
+  }
+  u32_nonclient_size(w, w->rect.right - w->rect.left, w->rect.bottom - w->rect.top, top, right,
+                     bottom);
 }
 POINT u32_surface_origin(struct u32_window *root) {
   POINT p = u32_origin(root);
@@ -764,12 +903,17 @@ POINT u32_surface_origin(struct u32_window *root) {
   p.y -= top;
   return p;
 }
-void u32_surface_size(struct u32_window *w, UINT *width, UINT *height) {
+void u32_surface_extent(struct u32_window *w, int *x, int *y) {
   RECT r;
   GetClientRect(w->handle, &r);
   int top, right, bottom;
   u32_nonclient(w, &top, &right, &bottom);
-  int x = r.right + right, y = r.bottom + top + bottom;
+  *x = r.right + right;
+  *y = r.bottom + top + bottom;
+}
+void u32_surface_size(struct u32_window *w, UINT *width, UINT *height) {
+  int x, y;
+  u32_surface_extent(w, &x, &y);
   *width = x > 0 ? (UINT)x : 1;
   *height = y > 0 ? (UINT)y : 1;
 }
@@ -791,6 +935,13 @@ static RECT surface_rect(struct u32_window *w, struct u32_window **root_out) {
   return r;
 }
 HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
+  /* fx-syscolor round 2 (lead decision 6): the sibling exclusion list
+   * (U32_WINDOWS rectangles, 8 KiB) lives off the stack, inside the
+   * 4 KiB frame limit. It is one buffer for the process, filled and consumed
+   * (acquire turns it into a GDI region before returning) under the
+   * recursive USER lock, and u32_band_dc does not re-enter itself between. */
+  U32_GUARD;
+  static RECT exclude[U32_WINDOWS];
   u32_gdi_ensure();
   struct u32_window *root;
   RECT whole = surface_rect(w, &root);
@@ -815,8 +966,34 @@ HDC u32_band_dc(struct u32_window *w, RECT band, struct u32_window **root_out) {
   RECT bounds = {0, 0, (LONG)root->surface.width, (LONG)root->surface.height};
   if (!IntersectRect(&clip, &clip, &bounds))
     return 0;
-  HDC dc = u32_gdi->acquire(&root->surface, (POINT){whole.left, whole.top},
-                            &clip, 1, 0, 0);
+  /* fx-mdi: a band of a WS_CLIPSIBLINGS child (an MDI child's caption) is
+   * also clipped by the siblings stacked above it and above its ancestors. */
+  UINT n = 0;
+  for (struct u32_window *a = w; a && a != root; a = u32_window(a->parent)) {
+    if (!(a->style & WS_CLIPSIBLINGS))
+      continue;
+    for (UINT i = 0; i < U32_WINDOWS && n < U32_WINDOWS; i++) {
+      struct u32_window *q = &u32_windows[i];
+      RECT r;
+      if (!q->handle || q == a || q->parent != a->parent || q->z <= a->z ||
+          !IsWindowVisible(q->handle) || !GetWindowRect(q->handle, &r))
+        continue;
+      OffsetRect(&r, -so.x, -so.y);
+      exclude[n++] = r;
+    }
+  }
+  struct u32_region include = {0};
+  if (w->frame_clip) {
+    for (UINT i = 0; i < w->frame_clip->n; i++) {
+      RECT r = w->frame_clip->r[i], hit;
+      OffsetRect(&r, -so.x, -so.y);
+      if (IntersectRect(&hit, &r, &clip))
+        u32_region_add(&include, hit);
+    }
+  } else
+    u32_region_add(&include, clip);
+  HDC dc = u32_gdi->acquire(u32_display_target(root), (POINT){whole.left, whole.top},
+                            include.r, include.n, exclude, n);
   if (dc)
     root->dcs++;
   return dc;
@@ -868,9 +1045,21 @@ void u32_paint_frame(HWND h) {
     frame_metrics(w, &bx, &by);
     if (w->exstyle & WS_EX_DLGMODALFRAME)
       DrawEdge(dc, &r, EDGE_RAISED, BF_RECT | BF_ADJUST);
-    if (w->style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME)) {
+    if (w->style & WS_THICKFRAME) {
+      /* fx-mdi: the sizing border of a child window (MDI child) */
+      DrawEdge(dc, &r, EDGE_RAISED, BF_RECT | BF_ADJUST);
+      for (int k = 2; k < U32_CHILD_FRAME; k++) {
+        FrameRect(dc, &r, GetSysColorBrush(w->nc_active ? COLOR_ACTIVEBORDER
+                                                        : COLOR_INACTIVEBORDER));
+        InflateRect(&r, -1, -1);
+      }
+    } else if (w->style & (WS_BORDER | WS_DLGFRAME)) {
       FrameRect(dc, &r, GetSysColorBrush(COLOR_WINDOWFRAME));
       InflateRect(&r, -1, -1);
+    }
+    if ((w->style & WS_CAPTION) == WS_CAPTION) {
+      u32_child_caption(w, dc, r);
+      r.top += U32_CHILD_CAPTION;
     }
     if (w->exstyle & WS_EX_CLIENTEDGE)
       DrawEdge(dc, &r, EDGE_SUNKEN, BF_RECT | BF_ADJUST);
@@ -892,6 +1081,73 @@ void u32_paint_frame(HWND h) {
              COLOR_BTNFACE);
   u32_band_release(root, dc);
 }
+/* A band release can present while USER is released. Keep the clip in the
+ * USER heap, including nested scopes; never publish the painting stack in
+ * a window another thread can draw. The newest live scope selects its clip. */
+struct frame_clip_scope {
+  struct frame_clip_scope *next;
+  HWND hwnd;
+  DWORD tid;
+  BOOL clipped;
+  struct u32_region region;
+};
+static struct frame_clip_scope *frame_clips;
+static void frame_clip_select(HWND hwnd) {
+  struct u32_window *w = u32_window(hwnd);
+  if (!w) return;
+  w->frame_clip = 0;
+  for (struct frame_clip_scope *s = frame_clips; s; s = s->next)
+    if (s->hwnd == hwnd) {
+      if (s->clipped) w->frame_clip = &s->region;
+      break;
+    }
+}
+void u32_frame_clip_cleanup(DWORD tid) {
+  struct frame_clip_scope **at = &frame_clips;
+  while (*at) {
+    struct frame_clip_scope *s = *at;
+    if (!tid || s->tid == tid) {
+      HWND hwnd = s->hwnd;
+      *at = s->next;
+      frame_clip_select(hwnd);
+      u32_free(s);
+    } else at = &s->next;
+  }
+}
+/* Wine handle_nc_paint: every default frame/band DC observes WM_NCPAINT's
+ * screen-coordinate region. The scope includes menu painting and is saved
+ * across nested callbacks; internal full-frame redraws keep their old path. */
+void u32_paint_frame_region(HWND h, HRGN region) {
+  struct u32_window *w = u32_window(h);
+  if (!w || !region)
+    return;
+  u32_gdi_ensure();
+  struct frame_clip_scope *scope = u32_alloc(sizeof(*scope));
+  if (!scope) {
+    /* No scope storage: paint the whole frame unclipped (the region-1 case),
+     * which publishes nothing, then reselect any older live scope. */
+    w->frame_clip = 0;
+    u32_paint_frame(h);
+    frame_clip_select(h);
+    return;
+  }
+  *scope = (struct frame_clip_scope){.hwnd = h, .tid = u32_tid(),
+                                    .clipped = region != (HRGN)(uintptr_t)1};
+  if (region != (HRGN)(uintptr_t)1) {
+    if (!u32_gdi || !u32_gdi->region_rects) { u32_free(scope); return; }
+    scope->region.n = u32_gdi->region_rects(region, scope->region.r, U32_RECTS);
+    if (scope->region.n > U32_RECTS) { u32_free(scope); return; }
+  }
+  scope->next = frame_clips;
+  frame_clips = scope;
+  frame_clip_select(h);
+  u32_paint_frame(h);
+  struct frame_clip_scope **at = &frame_clips;
+  while (*at && *at != scope) at = &(*at)->next;
+  if (*at) *at = scope->next;
+  frame_clip_select(h);
+  u32_free(scope);
+}
 UINT u32_hit_test(HWND h, POINT screen) {
   struct u32_window *w = u32_window(h);
   if (!w)
@@ -899,6 +1155,17 @@ UINT u32_hit_test(HWND h, POINT screen) {
   RECT window;
   GetWindowRect(h, &window);
   if (!(w->style & WS_CHILD)) {
+    /* The desktop owns the visible frame, but menu Size still hit-tests
+     * that same screen rectangle before tracking starts. */
+    if((w->style&WS_THICKFRAME) && !(w->style&(WS_MINIMIZE|WS_MAXIMIZE)) && PtInRect(&window,screen)) {
+      int fx=GetSystemMetrics(32),fy=GetSystemMetrics(33),grip=GetSystemMetrics(4)+fx;
+      BOOL left=screen.x<window.left+grip,right=screen.x>=window.right-grip;
+      BOOL top=screen.y<window.top+grip,bottom=screen.y>=window.bottom-grip;
+      if(screen.y<window.top+fy)return left?HTTOPLEFT:right?HTTOPRIGHT:HTTOP;
+      if(screen.y>=window.bottom-fy)return left?HTBOTTOMLEFT:right?HTBOTTOMRIGHT:HTBOTTOM;
+      if(screen.x<window.left+fx)return top?HTTOPLEFT:bottom?HTBOTTOMLEFT:HTLEFT;
+      if(screen.x>=window.right-fx)return top?HTTOPRIGHT:bottom?HTBOTTOMRIGHT:HTRIGHT;
+    }
     struct u32_window *root = w;
     POINT so = u32_surface_origin(root);
     UINT width, height;
@@ -913,6 +1180,11 @@ UINT u32_hit_test(HWND h, POINT screen) {
   OffsetRect(&client, o.x, o.y);
   if (PtInRect(&client, screen))
     return HTCLIENT;
+  if (w->style & WS_CHILD) { /* fx-mdi: a child's caption and sizing border */
+    UINT code = u32_child_hit(w, screen);
+    if (code)
+      return code;
+  }
   int top, right, bottom;
   u32_nonclient(w, &top, &right, &bottom);
   if (top && screen.y < client.top && screen.y >= client.top - top)
@@ -991,7 +1263,13 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
   *handled = 1;
   switch (m) {
+  case WM_KEYUP:
+    if (wp == VK_APPS) return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
+    *handled = 0;
+    return 0;
   case WM_KEYDOWN:
+    if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0)
+      return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
     if (wp == VK_F1 && GetKeyState(VK_CONTROL) >= 0 && GetKeyState(VK_MENU) >= 0) {
       if (GetKeyState(VK_SHIFT) < 0)
         SendMessageA(h, WM_SYSCOMMAND, SC_CONTEXTHELP, 0);
@@ -1015,8 +1293,11 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return u32_hit_test(h, point_of(lp));
   case WM_NCLBUTTONDOWN:
   case WM_NCLBUTTONDBLCLK:
-  case WM_NCRBUTTONUP:
-    return u32_nc_mouse(h, m, wp, lp);
+  case WM_NCRBUTTONUP: {
+    BOOL done = 0;
+    LRESULT r = u32_child_nc_mouse(h, m, wp, lp, &done); /* fx-mdi */
+    return done ? r : u32_nc_mouse(h, m, wp, lp);
+  }
   case WM_RBUTTONUP: {
     POINT p = point_of(lp);
     ClientToScreen(h, &p);
@@ -1031,8 +1312,14 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return 0;
   }
   case WM_SYSKEYDOWN:
+    if (wp == VK_F10 && GetKeyState(VK_SHIFT) < 0 && GetKeyState(VK_MENU) >= 0)
+      return SendMessageA(h, WM_CONTEXTMENU, (WPARAM)h, (LPARAM)-1);
+    return u32_menu_key(h, m, wp, lp);
   case WM_SYSKEYUP:
+    return u32_menu_key(h, m, wp, lp);
   case WM_SYSCHAR:
+    if (u32_dialog_sysmnemonic(h, (UINT)wp & 0xffff))
+      return 0;
     return u32_menu_key(h, m, wp, lp);
   case WM_SYSCOMMAND: {
     UINT command = (UINT)wp & 0xfff0u;
@@ -1042,10 +1329,14 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
       help_begin(h);
       return 0;
     }
-    /* Interactive move/size belongs to the desktop; protocol v3 has no
-     * request for it, so the command is accepted without effect. */
-    if (command == SC_MOVE || command == SC_SIZE)
+    /* The shared tracker handles both top-level and child windows;
+     * SetWindowPos carries top-level proposals to the desktop. */
+    if (command == SC_MOVE || command == SC_SIZE) {
+      struct u32_window *w = u32_window(h);
+      if (w)
+        u32_child_track(h, (UINT)wp, lp);
       return 0;
+    }
     *handled = 0;
     return 0;
   }
@@ -1074,8 +1365,21 @@ LRESULT u32_classic_default(HWND h, UINT m, WPARAM wp, LPARAM lp,
   }
 }
 void u32_classic_destroy(HWND h) {
+  u32_mdi_destroyed(h); /* fx-mdi */
   u32_control_cleanup(h);
   u32_dialog_destroyed(h);
   u32_menu_destroy_window(h);
   u32_caret_destroyed(h);
+}
+/* fx-inst-sysfacts round 2: DrawAnimatedRects (Windows 98 USER32; the
+ * DirectX 8.1 redistributable's SETUPAPI.DLL imports it). The "exploding
+ * window" outline animation between the two rectangles is decoration: the
+ * CiukiOS desktop animates its own windows. Wine 10.0
+ * dlls/user32/uitools.c DrawAnimatedRects draws nothing and succeeds. */
+BOOL W32API DrawAnimatedRects(HWND hwnd, int animation, const RECT *from, const RECT *to) {
+  (void)hwnd;
+  (void)animation;
+  (void)from;
+  (void)to;
+  return 1;
 }

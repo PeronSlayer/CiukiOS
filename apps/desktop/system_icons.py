@@ -23,13 +23,63 @@ HAIKU = ASSETS / 'upstream/haiku-icons.tar.gz'
 HAIKU_SHA = 'e956e60f84c12bd1d946a68c4df6f49c49ab7329365390c434e6dbbdb9a560b5'
 SELECTED = {
     'haiku-clock': 'App_Clock',
-    'haiku-log-viewer': 'Server_Syslog',
-    'haiku-serial': 'App_SerialConnect',
-    'haiku-registry': 'App_ResourceEdit',
-    'haiku-system-monitor': 'App_Pulse',
-    'haiku-resource-meter': 'App_Chart',
-    'haiku-system-info': 'Prefs_Devices',
     'haiku-mines': 'Misc_Bomb',
+}
+# fx-iconaudit: Tango has no single icon for these subjects. Each is composed
+# deterministically from two pinned Tango 0.8.90 icons, never redrawn: the
+# base icon at the store size with the badge icon (its largest PNG, area
+# filtered to 5/8 of the size) over its bottom-right corner, the geometry of
+# the existing Computer + portrait composite (computer_pixels). Integer
+# source-over compositing, straight alpha, rounding half up (compose()).
+# Badges carry one meaning across the family: system-search = view/inspect
+# (also Find, as Windows 98's Find > Files or Folders, Computer, On the
+# Internet and People show their subject under a magnifier, fx-areafix1),
+# preferences-system = settings of the base subject, go-next = a wizard's steps,
+# media-floppy = MS-DOS, network-wired = cable link, audio = sound.
+COMPOSITES = {
+    'tango-accessibility-wizard': ('preferences-desktop-accessibility', 'go-next'),
+    'tango-backup': ('drive-harddisk', 'package-x-generic'),
+    'tango-briefcase': ('folder', 'view-refresh'),
+    'tango-c-compiler': ('text-x-script', 'applications-development'),
+    'tango-cd-player': ('media-optical', 'audio-x-generic'),
+    'tango-clipboard-viewer': ('edit-paste', 'system-search'),
+    'tango-defragmenter': ('drive-harddisk', 'view-refresh'),
+    'tango-direct-cable': ('computer', 'network-wired'),
+    'tango-disk-cleanup': ('drive-harddisk', 'edit-clear'),
+    'tango-disk-maintenance': ('drive-harddisk', 'emblem-system'),
+    'tango-disk-management': ('drive-harddisk', 'preferences-system'),
+    'tango-dos-game': ('input-gaming', 'media-floppy'),
+    'tango-dos-prompt': ('utilities-terminal', 'media-floppy'),
+    'tango-drive-converter': ('drive-harddisk', 'go-jump'),
+    'tango-find-computer': ('computer', 'system-search'),
+    'tango-find-internet': ('internet-web-browser', 'system-search'),
+    'tango-find-people': ('x-office-address-book', 'system-search'),
+    'tango-freecell': ('applications-games', 'face-glasses'),
+    'tango-graphics-demo': ('video-display', 'applications-graphics'),
+    'tango-hardware-report': ('preferences-desktop-peripherals', 'x-office-document'),
+    'tango-hearts': ('applications-games', 'emblem-favorite'),
+    'tango-image-viewer': ('image-x-generic', 'system-search'),
+    'tango-input-demo': ('input-keyboard', 'input-mouse'),
+    'tango-internet-options': ('internet-web-browser', 'preferences-system'),
+    'tango-library-test': ('package-x-generic', 'system-search'),
+    'tango-log-viewer': ('text-x-generic', 'system-search'),
+    'tango-magnifier': ('preferences-desktop-accessibility', 'system-search'),
+    'tango-media-player': ('applications-multimedia', 'media-playback-start'),
+    'tango-music-player': ('audio-x-generic', 'audio-volume-high'),
+    'tango-phone-dialer': ('x-office-address-book', 'network-transmit-receive'),
+    'tango-power-management': ('battery', 'preferences-system'),
+    'tango-registry-editor': ('emblem-system', 'accessories-text-editor'),
+    'tango-resource-meter': ('computer', 'battery'),
+    'tango-scandisk': ('drive-harddisk', 'system-search'),
+    'tango-serial-terminal': ('utilities-terminal', 'network-wired'),
+    'tango-sound-recorder': ('audio-input-microphone', 'media-record'),
+    'tango-system-configuration': ('text-x-generic', 'preferences-system'),
+    'tango-system-information': ('computer', 'dialog-information'),
+    'tango-system-monitor': ('utilities-system-monitor', 'applications-system'),
+    'tango-task-manager': ('preferences-system-windows', 'utilities-system-monitor'),
+    'tango-telnet': ('utilities-terminal', 'applications-internet'),
+    'tango-visual-effects': ('video-display', 'preferences-desktop-theme'),
+    'tango-wordpad': ('x-office-document', 'format-text-bold'),
 }
 # Scope of the static icon catalogue: map, shell tables, CP hierarchy, Files,
 # device classes and common dialogs. Arbitrary user shortcuts use documented
@@ -44,13 +94,34 @@ CATALOGUES = (
     'apps/tasks/tasks.c', 'apps/ciukide/app.c', 'apps/accessories/viewer_view.c',
     'apps/accessories/scandisk_view.c', 'apps/desktop/desktop.c',
     'apps/desktop/logon.inc', 'apps/desktop/taskbar_custom.inc',
+    'apps/desktop/shell_notify.h',   # fx-notify: kind and category icons of notifications
 )
 PREVIOUS = {
-    'program:clock': 'appointment-new', 'program:logview': 'x-office-spreadsheet',
-    'program:serial': 'network-wired', 'program:regedit': 'x-office-address-book',
-    'program:sysmon': 'network-transmit-receive', 'program:resmeter': 'applications-system',
-    'program:sysinfo': 'document-properties', 'program:mines': 'face-smile',
-    'program:freecell': 'face-glasses',
+    # fx-icons stand-ins replaced by Haiku subjects.
+    'program:clock': 'appointment-new', 'program:mines': 'face-smile',
+    # fx-iconaudit (owner 2026-11-19): generic, repeated or unclear icons replaced.
+    'program:briefcase': 'folder', 'program:calc': 'accessories-calculator',
+    'program:cdplayer': 'media-optical', 'program:clipbrd': 'edit-paste', 'program:dcc': 'network-wired',
+    'program:demo': 'input-keyboard', 'program:dialer': 'x-office-address-book',
+    'program:diskmaint': 'drive-harddisk', 'program:diskmgmt': 'drive-harddisk',
+    'program:dosbox': 'media-floppy', 'program:freecell': 'applications-games',
+    'program:gfxdemo': 'video-display', 'program:hearts': 'emblem-favorite',
+    'program:hwreport': 'preferences-desktop-peripherals', 'program:libc_smoke': 'package-x-generic',
+    'program:logview': 'haiku-log-viewer', 'program:mplayer': 'video-x-generic',
+    'program:msconfig': 'preferences-system', 'program:music': 'audio-x-generic',
+    'program:recorder': 'audio-input-microphone', 'program:regedit': 'haiku-registry',
+    'program:resmeter': 'haiku-resource-meter', 'program:scandisk': 'drive-harddisk',
+    'program:serial': 'haiku-serial', 'program:sysinfo': 'haiku-system-info',
+    'program:sysmon': 'haiku-system-monitor', 'program:tasks': 'utilities-system-monitor',
+    'program:tcc': 'text-x-script', 'program:telnet': 'applications-internet',
+    'program:viewer': 'image-x-generic', 'program:welcome': 'dialog-information',
+    'program:wordpad': 'x-office-document', 'menu:game': 'input-gaming',
+    'menu:tasks': 'utilities-system-monitor',
+    'tool:backup': 'system-file-manager', 'tool:cleanup': 'system-file-manager',
+    'tool:convert': 'system-file-manager', 'tool:defrag': 'system-file-manager',
+    # fx-areafix1 (trial census shell.menu): applets that wore a program's or a Start command's icon.
+    'applet:effects': 'applications-graphics', 'applet:accwiz': 'preferences-desktop',
+    'applet:internet': 'internet-web-browser', 'applet:power': 'system-shutdown',
 }
 NOTICES = {'TANGO.TXT': 'upstream/COPYING', 'AUTHORS.TXT': 'upstream/AUTHORS',
            'CREDITS.TXT': 'CREDITS.TXT', 'HAIKU.TXT': 'upstream/HAIKU-LICENSE',
@@ -97,7 +168,48 @@ def sources():
                 else:
                     png[size] = (member, sha(raw), c.canonical(rgba))
             icons[name] = {'context': 'apps', 'png': png}
+    for name, (base, badge) in COMPOSITES.items():
+        icons[name] = {'context': 'apps', 'png': composite(c, icons, base, badge)}
     return icons
+
+
+def compose(base, badge, size, side):
+    """Badge (side x side RGBA8, straight alpha) over the bottom-right corner of base (size x size)."""
+    out = bytearray(base)
+    offset = size - side
+    for y in range(side):
+        for x in range(side):
+            q = (y * side + x) * 4
+            a = badge[q + 3]
+            if not a:
+                continue
+            p = ((offset + y) * size + offset + x) * 4
+            under = out[p + 3] * (255 - a) // 255
+            total = a + under
+            for ch in range(3):
+                out[p + ch] = (badge[q + ch] * a + out[p + ch] * under + total // 2) // total
+            out[p + 3] = total
+    return bytes(out)
+
+
+def composite(c, icons, base, badge):
+    """{size: (recipe, sha256 of the pixels, RGBA8)} at every store size; Tango sources only."""
+    if base.startswith(('haiku-', 'tango-')) or badge.startswith(('haiku-', 'tango-')):
+        raise ValueError('composites use Tango icons only')
+    base_png, badge_png = icons[base]['png'], icons[badge]['png']
+    top = max(badge_png)
+    png = {}
+    for size in c.STORE_SIZES:
+        if size in base_png:
+            under = base_png[size][2]
+        else:   # the reader's own derivation (convert_icons.nearest, larger preferred)
+            src = c.nearest(base_png, size)
+            under = c.area_scale(base_png[src][2], src, size)
+        side = size * 5 // 8
+        pixels = c.canonical(compose(under, c.area_scale(badge_png[top][2], top, side), size, side))
+        recipe = f'composite/{size}x{size}/{base}+{badge}'
+        png[size] = (recipe, sha(pixels), pixels)
+    return png
 
 
 def build_store():
@@ -105,8 +217,11 @@ def build_store():
     notice = c.NOTICE + ' Haiku icons: Copyright (c) 2007-2026 Haiku, Inc.; MIT. See HAIKU.TXT and HAIKU-AUTHORS.TXT. Archive SHA-256 ' + HAIKU_SHA + '.'
     data, record = c.build_store(sources=sources(), notice_text=notice)
     record['license'] = 'Per-icon Public Domain / MIT; see MANIFEST.JSON and shipped notices'
-    record['conversion'] += '; Haiku native 16/32, 22/48 area-filtered from 64'
-    record['supplements'] = {'Haiku': {'archive_sha256': HAIKU_SHA, 'license': 'MIT', 'icons': SELECTED}}
+    record['conversion'] += ('; Haiku native 16/32, 22/48 area-filtered from 64; tango-* composites: '
+                             'Tango base at the store size + Tango badge (largest PNG area-filtered to 5/8) '
+                             'source-over its bottom-right corner')
+    record['supplements'] = {'Haiku': {'archive_sha256': HAIKU_SHA, 'license': 'MIT', 'icons': SELECTED},
+                             'Tango composites': {'license': 'Public Domain', 'icons': {k: list(v) for k, v in COMPOSITES.items()}}}
     return data, record
 
 
@@ -148,8 +263,9 @@ def inventory(icons):
                          'previous': name, 'status': 'retained', 'source': path})
     applets = (ROOT / 'apps/desktop/settings_catalog.h').read_text()
     for name, label, icon in re.findall(r'\{CP_\w+, CP_CAT_\w+, "([^"]+)", "([^"]+)", "([^"]+)"\}', applets):
-        rows.append({'object': 'applet:' + name, 'label': label, 'icon': icon,
-                     'previous': icon, 'status': 'retained', 'source': 'apps/desktop/settings_catalog.h'})
+        obj = 'applet:' + name
+        rows.append({'object': obj, 'label': label, 'icon': icon, 'previous': PREVIOUS.get(obj, icon),
+                     'status': 'replaced stand-in' if obj in PREVIOUS else 'retained', 'source': 'apps/desktop/settings_catalog.h'})
     rows.append({'object': 'animation:busy', 'icon': 'process-working-*', 'previous': 'process-working-*',
                  'status': 'retained', 'source': 'apps/libdeskui/icons.c'})
     for row in rows:
@@ -215,7 +331,7 @@ def payloads():
     used = {r['icon'] for r in rows} - {'process-working-*'}
     used.update(f'process-working-{i:02}' for i in range(32))
     used.add('ciuki')
-    files, manifest = {'tango.cis': data}, []
+    files, manifest = {'tango.cis': data, 'startup.cia': startup_atlas(parsed, rgba, c)}, []
     for name in sorted(set(icons) | {'ciuki', 'ciuki-computer'}):
         identity = name in ('ciuki', 'ciuki-computer')
         haiku = name in SELECTED
@@ -226,6 +342,11 @@ def payloads():
         if not identity:
             entry['archive'] = 'upstream/haiku-icons.tar.gz' if haiku else 'upstream/tango-icon-theme-0.8.90.tar.gz'
             entry['source_sha256s'] = {v[0]: v[1] for v in icons[name]['png'].values()}
+        if name in COMPOSITES:   # fx-iconaudit: the two Tango members of every size, and the recipe
+            parts = [icons[part]['png'] for part in COMPOSITES[name]]
+            entry['composite'] = list(COMPOSITES[name])
+            entry['sources'] = sorted({v[0] for png in parts for v in png.values()})
+            entry['source_sha256s'] = {v[0]: v[1] for png in parts for v in png.values()}
         if identity:
             if name == 'ciuki-computer':
                 entry['sources'] += sorted({v[0] for v in icons['computer']['png'].values()})
@@ -241,7 +362,8 @@ def payloads():
                 entry['png'][str(size)] = {'path': path, 'sha256': sha(files[path])}
         manifest.append(entry)
     files['MANIFEST.JSON'] = (json.dumps({'icons': manifest, 'runtime_composites': {'ciuki-computer': ['computer', 'ciuki']},
-        'store_sha256': record['store_sha256'], 'sizes': [16, 32, 48]}, indent=2, sort_keys=True) + '\n').encode()
+        'store_sha256': record['store_sha256'], 'startup_sha256': sha(files['startup.cia']),
+        'sizes': [16, 32, 48]}, indent=2, sort_keys=True) + '\n').encode()
     files['INVENTORY.JSON'] = INVENTORY.read_bytes()
     return files
 
@@ -250,7 +372,52 @@ def output_names():
     rows = json.loads(INVENTORY.read_text())
     names = {r['icon'] for r in rows} - {'process-working-*'}
     names.update(f'process-working-{i:02}' for i in range(32))
-    return ('MANIFEST.JSON', 'INVENTORY.JSON', *(f'{n}-{s}.png' for n in sorted(names) for s in (16, 32, 48)))
+    return ('MANIFEST.JSON', 'INVENTORY.JSON', 'startup.cia', *(f'{n}-{s}.png' for n in sorted(names) for s in (16, 32, 48)))
+
+
+def startup_atlas(parsed=None, rgba=None, c=None):
+    """Private CIUKIA01 atlas: exact decoded first-frame pixels, <=256 KiB.
+
+    The original lazy CIUKICS1 store remains independently pinned. Native
+    programs load its directory first and its pixels on a matching request,
+    avoiding per-icon I/O and runtime portrait scaling. No source image or
+    icon mapping changes.
+    """
+    c = c or converter()
+    if parsed is None:
+        parsed = c.parse_store(build_store()[0])
+    if rgba is None:
+        _, rgba = portrait_pixels(c)
+    names = ('go-previous', 'go-next', 'go-up', 'edit-cut', 'edit-copy',
+             'edit-paste', 'edit-undo', 'edit-delete', 'document-properties',
+             'format-justify-fill', 'applications-other', 'folder',
+             'preferences-desktop', 'user-desktop', 'drive-harddisk',
+             'drive-optical', 'drive-removable-media', 'media-floppy',
+             'document-new', 'document-open', 'document-save', 'document-print')
+    images = [(name, size, parsed[name][size]) for name in sorted(names) for size in (16, 22, 32)]
+    # fx-animfluid round 3: the 16-pixel icons Files' first window also shows
+    # (the session's Pictures/Music/Videos places since fx-layout L5, the
+    # Folders pane's Network, Recycle Bin and Printers nodes, the Computer
+    # view's Dial-Up and Scheduled Tasks rows). Without them every Files
+    # start opened the QOI store as well: five more reads, three decodes
+    # (trial machine: icon_reads=10 instead of 5). The pixel data stays
+    # within three 64 KiB guest reads.
+    small = ('image-x-generic', 'audio-x-generic', 'video-x-generic', 'network-workgroup',
+             'user-trash', 'printer', 'network-wired', 'x-office-calendar')
+    images += [(name, 16, parsed[name][16]) for name in small]
+    images += [('ciuki', size, c.area_scale(rgba, 256, size)) for size in (16, 22, 32, 48)]
+    directory, pixels = bytearray(), bytearray()
+    offset = 32 + 80 * len(images)
+    for name, size, image in images:
+        # Pixel storage is little-endian ARGB, matching the i686 renderer.
+        argb = bytearray(image)
+        argb[0::4], argb[2::4] = image[2::4], image[0::4]
+        directory += struct.pack('<64sIIII', name.encode(), size, offset + len(pixels), c.fnv1a(image), 0)
+        pixels += argb
+    total = offset + len(pixels)
+    if len(images) > 128 or total > 256 * 1024 or len(pixels) > 3 * 65536:
+        raise ValueError('Startup atlas exceeds its fixed reader budget')
+    return struct.pack('<8sIIIIII', b'CIUKIA01', 1, len(images), offset, total, 0, 0) + directory + pixels
 
 
 def check():

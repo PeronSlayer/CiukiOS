@@ -27,6 +27,12 @@ static int crash_text(const struct ciuki_w32_fault *f,unsigned long long sequenc
         n=snprintf(out,cap,"CiukiOS crash sequence=%llu\nExecutable: %.63s\nPID: %u TID: %u\nNative fault\n%s\n",sequence,f->exe,f->pid,f->tid,text);
         return n<0||(size_t)n>=cap?-EIO:n;
     }
+    if(f->kind==W32_REPORT_WIN16_FAULT){
+        char text[640];
+        if(desk_win16_fault_text(f,text,sizeof(text))<0)return -EIO;
+        n=snprintf(out,cap,"CiukiOS crash sequence=%llu\nExecutable: %.63s\nPID: %u TID: %u\nWin16 fault\n%s\n",sequence,f->exe,f->pid,f->tid,text);
+        return n<0||(size_t)n>=cap?-EIO:n;
+    }
     n=snprintf(out,cap,"CiukiOS crash sequence=%llu\nExecutable: %.63s\nPID: %u TID: %u\nException: %08x\nModule: %.63s + %08x\nEIP: %08x\n"
         "EAX=%08x EBX=%08x ECX=%08x EDX=%08x\nESI=%08x EDI=%08x EBP=%08x ESP=%08x EFLAGS=%08x\nStack:",
         sequence,f->exe,f->pid,f->tid,f->code,f->module,f->offset,f->eip,f->registers[0],f->registers[1],f->registers[2],f->registers[3],f->registers[4],f->registers[5],f->registers[6],f->registers[7],f->registers[8]);
@@ -42,7 +48,7 @@ static int crash_text(const struct ciuki_w32_fault *f,unsigned long long sequenc
 }
 int desk_w32_crash_write(const struct desk_crash_io *io,const char *prefix,const struct ciuki_w32_fault *f)
 {
-    if(!io||!prefix||!f||(f->kind!=W32_REPORT_CRASH&&f->kind!=W32_REPORT_NATIVE_FAULT))return -EINVAL;
+    if(!io||!prefix||!f||(f->kind!=W32_REPORT_CRASH&&f->kind!=W32_REPORT_NATIVE_FAULT&&f->kind!=W32_REPORT_WIN16_FAULT))return -EINVAL;
     unsigned slot=0;unsigned long long oldest=~0ull,maximum=0;
     char name[32];
     for(unsigned i=0;i<8;i++){
@@ -79,7 +85,7 @@ static int dir_replace(void *ctx,const char *name,const char *text,size_t n)
 }
 int desk_w32_crash_store_as(const char *directory,const char *prefix,const struct ciuki_w32_fault *f)
 {
-    if(!directory||!prefix||!f||(f->kind!=W32_REPORT_CRASH&&f->kind!=W32_REPORT_NATIVE_FAULT))return -EINVAL;
+    if(!directory||!prefix||!f||(f->kind!=W32_REPORT_CRASH&&f->kind!=W32_REPORT_NATIVE_FAULT&&f->kind!=W32_REPORT_WIN16_FAULT))return -EINVAL;
     char path[300];int n=snprintf(path,sizeof(path),"%s/%s0.TXT",directory,prefix);if(n<0||n>=(int)sizeof(path))return -ENAMETOOLONG;
     if(mkdir(directory,0777)&&errno!=EEXIST)return -errno;
     struct desk_crash_io io={(void *)directory,dir_head,dir_replace};

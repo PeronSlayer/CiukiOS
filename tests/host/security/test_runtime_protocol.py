@@ -13,7 +13,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[3]
 OUT = ROOT / 'build/host/security/runtime-protocol'
 ACCOUNT = ('crypto', 'codec', 'owner', 'bootstrap', 'protocol', 'store', 'service', 'migration',
-           'persist', 'results', 'auth', 'enrollment', 'manifest', 'checkpoint', 'logon')
+           'persist', 'results', 'auth', 'enrollment', 'manifest', 'checkpoint', 'logon', 'recovery')
 
 
 class RuntimeProtocolTests(unittest.TestCase):
@@ -24,7 +24,11 @@ class RuntimeProtocolTests(unittest.TestCase):
         (shim / 'ciuki').mkdir(parents=True, exist_ok=True)
         (shim / 'ciuki/runtime.h').write_text(
             '#include <ciuki/abi.h>\nuint32_t runtime_pointer(const void *);\n#define CU_PTR(p) runtime_pointer(p)\n')
-        (shim / 'unistd.h').write_text('#include <sys/types.h>\nint close(int);\npid_t getpid(void);\nchar *getcwd(char *,size_t);\n')
+        # fx-xf5 round 3: w32srv writes a loaded hive through its handed descriptors (apps/w32srv/hive.inc),
+        # as the guest's unistd.h declares them.
+        (shim / 'unistd.h').write_text('#include <sys/types.h>\nint close(int);\npid_t getpid(void);\nchar *getcwd(char *,size_t);\n'
+                                       'ssize_t pread(int,void *,size_t,off_t);\nssize_t pwrite(int,const void *,size_t,off_t);\n'
+                                       'int ftruncate(int,off_t);\nint fsync(int);\n')
         for name in ('security.h', 'channel.h'):
             (shim / 'ciuki' / name).write_bytes((ROOT / 'sdk/sysroot-overlay/include/ciuki' / name).read_bytes())
         # newlib passwd layout, as in the existing H11 identity fixture.
@@ -42,6 +46,8 @@ class RuntimeProtocolTests(unittest.TestCase):
             'tests/host/security/fake.c', 'tests/host/security/runtime_protocol_test.c',
             'apps/desktop/users.c', 'apps/desktop/win32_native.c', 'apps/desktop/win32_registry.c',
             'apps/desktop/protocol.c', 'apps/desktop/win32_service.c',
+            # fx-deskstall 9129d422b: win32_native.c calls desk_restart_*.
+            'apps/desktop/win32_restart.c',
             'apps/control/accounts_client.c', 'apps/logon/logon_proto.c', 'apps/registry/broker.c', 'apps/registry/server.c', 'apps/registry/accounts.c',
             'apps/w32srv/registry.c', 'apps/w32srv/storage.c', 'apps/w32srv/defaults.c', 'apps/w32srv/directory.c',
             'apps/w32srv/security_io.c', 'sdk/libreg/transport.c', 'sdk/libreg/registry.c',
@@ -55,6 +61,8 @@ class RuntimeProtocolTests(unittest.TestCase):
                 extra += ['-include', 'signal.h']
             if source in ('sdk/libreg/transport.c', 'apps/desktop/win32_native.c', 'sdk/libciuki/account_link.c'):
                 extra += ['-Dclose=runtime_close']
+            if source == 'sdk/libreg/transport.c':
+                extra += ['-Dpoll=runtime_poll']
             if source == 'apps/registry/accounts.c':
                 extra += ['-Dfopen=runtime_fopen']
             if source == 'apps/w32srv/security_io.c':
@@ -80,3 +88,19 @@ class RuntimeProtocolTests(unittest.TestCase):
                 print(result.stdout, end='')
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 self.assertIn('sec-runtime1 real peers: PASS', result.stdout)
+
+    def test_registry_account_cache(self):
+        # fx-sessionr2: machine.sid once per service life, the profile per
+        # (uid, account generation), the account check on every check
+        # (fx-gamesquit round 2: the broker checks when a link opens).
+        program = OUT / 'registry_accounts_cache'
+        subprocess.run(['clang', '-std=c17', '-D_GNU_SOURCE', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
+                        '-Wno-macro-redefined', '-fsanitize=address,undefined', '-fno-sanitize-recover=all',
+                        '-I'+str(ROOT/'src/kernel/include'), '-I'+str(ROOT/'sdk/win32/include'),
+                        '-idirafter', str(ROOT/'sdk/sysroot-overlay/include'),
+                        str(ROOT/'tests/host/security/registry_accounts_cache_test.c'),
+                        str(ROOT/'src/kernel/lib/sha256.c'), '-o', str(program)], check=True, env=self.env)
+        result = subprocess.run([str(program)], capture_output=True, text=True, env=self.env, timeout=60)
+        print(result.stdout, end='')
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertEqual(result.stdout.count('PASS registry cache:'), 3)

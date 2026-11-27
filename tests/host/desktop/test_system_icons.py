@@ -49,7 +49,7 @@ class SystemIconTests(unittest.TestCase):
                     if name in self.parsed:
                         self.assertEqual(rgba, self.parsed[name][size], row['object'])
         # sec-user-04: Users and Passwords are one User Accounts applet.
-        self.assertEqual(len([r for r in self.rows if r['object'].startswith('applet:')]), 18)
+        self.assertEqual(len([r for r in self.rows if r['object'].startswith('applet:')]), 31)  # fx-tapi: Modems and Telephony; fx-notify: Notifications; fx-cpia/cpia3: one topic per applet (ten more, see test_icons.py)
         self.assertEqual(self.rows, self.system.inventory(self.system.sources()))
 
     def test_all_staged_icons_have_allowed_provenance(self):
@@ -101,6 +101,7 @@ class SystemIconTests(unittest.TestCase):
         # Exercise the production image file mapping without building any image,
         # ELF or unrelated fonts/wallpaper/sound resources.
         fake = type('Desktop', (), {'ICON_FILES': build.ICON_FILES,
+                    'module': staticmethod(lambda *_: type('Emoji', (), {'payloads': staticmethod(lambda: {})})),
                     'validate_payloads': staticmethod(lambda: dict(protocol_version=1, elf={}, portrait={}, icons={}))})()
         spec = type('Spec', (), {'loader': type('Loader', (), {'exec_module': staticmethod(lambda _: None)})()})()
         with patch.object(image.importlib.util, 'spec_from_file_location', return_value=spec), \
@@ -111,6 +112,7 @@ class SystemIconTests(unittest.TestCase):
              patch.object(image, 'wallpaper_thumbnail_payloads', return_value=({}, {})), \
              patch.object(image, 'sound_payloads', return_value=({}, {})), \
              patch.object(image, 'firmware_payloads', return_value={}), \
+             patch.object(image, 'radeon_firmware_payloads', return_value={}), \
              patch.object(image, 'sha256', return_value='fixture'):
             sources, directories, _ = image.desktop_payloads()
         staged = {path[len('/system/icons/'):]: source for path, source in sources.items() if path.startswith('/system/icons/')}

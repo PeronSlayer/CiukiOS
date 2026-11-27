@@ -130,7 +130,10 @@ minimum_halt:
     jmp .halt
 
 ; Optional firmware discovery precedes all direct i8042 operations.
+; fx-ldrresize: FS is preserved; smbios_scan and rsdp_scan move it to the
+; firmware segments they search, and later code addresses 0:xxxx explicitly.
 platform_collect:
+    push fs
     mov ax, 0xb101
     xor edx, edx
     stc
@@ -171,6 +174,7 @@ platform_collect:
     mov [B(apm)], ax
 .no_apm:
     call rsdp_scan
+    pop fs
     ret
 
 smbios_scan:

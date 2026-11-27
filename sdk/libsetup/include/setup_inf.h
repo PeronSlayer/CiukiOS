@@ -35,15 +35,18 @@ enum setup_key {
     SETUP_KEY_VERSION, SETUP_KEY_ACCEPT_LICENCES, SETUP_KEY_ERASE_DISK, SETUP_KEY_DISK,
     SETUP_KEY_REINSTALL, SETUP_KEY_COMPONENTS, SETUP_KEY_USER_NAME, SETUP_KEY_COMPUTER_NAME,
     SETUP_KEY_KEYBOARD, SETUP_KEY_TIME_ZONE, SETUP_KEY_CLOCK, SETUP_KEY_NETWORK, SETUP_KEY_IPX,
-    SETUP_KEY_RESTART, SETUP_KEY_COUNT
+    SETUP_KEY_RESTART,
+    SETUP_KEY_LANGUAGE,                    /* fx-l10n: Language=en|it, the machine's UI language */
+    SETUP_KEY_COUNT
 };
 enum setup_disk_select { SETUP_DISK_UNSET, SETUP_DISK_ATA0, SETUP_DISK_MATCH, SETUP_DISK_AUTO };
 enum setup_net_mode { SETUP_NET_UNSET, SETUP_NET_DHCP, SETUP_NET_STATIC, SETUP_NET_NONE };
 enum setup_clock { SETUP_CLOCK_LOCAL, SETUP_CLOCK_UTC };
 enum setup_restart { SETUP_RESTART_EJECT, SETUP_RESTART_WAIT, SETUP_RESTART_FORCE };
 
-/* Account name: 1-31 ASCII letters, digits, '_' or '-', not a reserved name
- * (user-security-contract.md 3.1; supersedes the 32-character label). */
+/* Account name (fx-accounts2, apps/accounts/account_rules.h): 1-20
+ * characters and at most SETUP_USER_MAX bytes of UTF-8, spaces and accented
+ * letters allowed, none of " / \ [ ] : ; | = , + * ? < >, not a reserved name. */
 #define SETUP_USER_MAX 31u
 #define SETUP_COMPUTER_MAX 15u    /* NetBIOS limit; RFC 1123 label characters */
 #define SETUP_TZ_MIN (-720)       /* minutes east of UTC */
@@ -84,6 +87,8 @@ struct setup_answers {
     char user_name[4 * SETUP_USER_MAX + 1];
     char computer_name[SETUP_COMPUTER_MAX + 1]; /* upper case */
     char keyboard[8];                      /* layout id of the Control Panel page: "us", "it" */
+    char language[4];                      /* fx-l10n: UI language "en" (default) or "it"; the machine
+                                              default (desktop.cfg ui_language=) Setup writes */
     int16_t tz_minutes;                    /* standard offset east of UTC */
     char tz_zone[48];                      /* G1: bundled IANA zone (ciuki/tzdata.h) with its
                                               daylight-saving rule; empty = fixed tz_minutes */

@@ -50,7 +50,7 @@ int main(void) {
         } else {
             CHECK(!cache_workspace_begin(&cache,20480));
             struct fat_scan_state state={.workspace=true,.begin=0,.end=v.clusters+2};
-            CHECK(!scan_chain(&v,&state,order[0],131072u*4096u,false));
+            CHECK(!scan_chain(&v,&state,order[0],131072u*4096u,false,false)); /* not a reserved boot log */
             cache_workspace_end(&cache);
         }
         model_boundary(); model_enabled=false;

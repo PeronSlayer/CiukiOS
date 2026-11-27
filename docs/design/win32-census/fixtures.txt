@@ -83,7 +83,10 @@ REFUSED bound-name-bounds
 
 FILE bad-certificate.exe
 SHA256 13084175b827b4aaa6e88e05f6a5bf4828b9558aa2be7e65d481c6173238137d
-REFUSED certificate-file-bounds
+FORMAT PE32 i386 EXE
+SUBSYSTEM console LINKER 23.1
+RELOCATION-TYPES none
+DYNAMIC not-observed (LoadLibrary/GetProcAddress/COM/codecs require runtime census)
 
 FILE bad-delay-attributes.exe
 SHA256 191bb370b9196da06320d771c470147b7bb3926db224cce4f36d69fe654a6f87

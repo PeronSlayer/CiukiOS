@@ -539,9 +539,9 @@ def wri_pic_bitmap(width, height, rows, bpp=1, dxa=(1440, 720)):
     return bytes(hdr) + data
 
 
-def wri_pic_meta(payload, dxa=(1440, 720)):
+def wri_pic_meta(payload, dxa=(1440, 720), mm=0x88, ext=(0, 0)):
     hdr = bytearray(40)
-    struct.pack_into("<H", hdr, 0, 0x88)
+    struct.pack_into("<Hhh", hdr, 0, mm, *ext)
     struct.pack_into("<HH", hdr, 10, dxa[0], dxa[1])
     struct.pack_into("<H", hdr, 30, 40)
     struct.pack_into("<I", hdr, 32, len(payload))
@@ -619,10 +619,59 @@ def generate_images(folder):
         pass
 
 
+
+# ---- linked objects (fx-bc-ax8): [MS-OLEDS] 2.2 OLE1 headers, 2.3.3 OLEStream, [MS-OSHARED] 2.3.7.8 FileMoniker ----
+FILE_MONIKER = bytes([3, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46])
+COMPOSITE_MONIKER = bytes([9, 3, 0, 0, 0, 0, 0, 0, 0xC0, 0, 0, 0, 0, 0, 0, 0x46])
+def lpas(text):
+    data = text.encode("latin-1") + b"\0" if text is not None else b""
+    return u32(len(data)) + data
+def file_moniker(path, anti=0, unicode_path=None):
+    ansi = path.encode("latin-1", "replace") + b"\0"
+    out = struct.pack("<HI", anti, len(ansi)) + ansi + struct.pack("<HH", 0xFFFF, 0xDEAD) + bytes(16) + u32(0)
+    if unicode_path is None:
+        return out + u32(0)
+    wide = unicode_path.encode("utf-16-le")
+    return out + u32(len(wide) + 6) + u32(len(wide)) + u16(3) + wide
+def ole_stream(path, update=1, remote=0, composite=False, unicode_path=None, relative=None):
+    moniker = FILE_MONIKER + file_moniker(path, unicode_path=unicode_path)
+    if composite:
+        item = b"\x04\x03" + bytes(6) + b"\xc0" + bytes(6) + b"\x46" + u32(2) + b"!\0" + u32(3) + b"R1\0"
+        moniker = COMPOSITE_MONIKER + u32(2) + moniker + item
+    rel = FILE_MONIKER + file_moniker(relative, anti=1) if relative else b""
+    out = u32(0x02000001) + u32(1) + u32(update) + u32(0) + u32(0)
+    out += (u32(len(rel) + 4) + rel) if rel else u32(0)
+    out += u32(len(moniker) + 4) + moniker
+    out += u32(0xFFFFFFFF) + bytes(16) + u32(0) + u32(0) + struct.pack("<QQQ", 0, 0, remote)
+    return out
+def link_objdata(path, remote=0, **kw):
+    """An OLE2 link as Wine's OleConvertIStorageToOLESTREAM writes it: a format-2 OLE1 stream around the storage."""
+    storage = cfb([("\x01Ole", ole_stream(path, remote=remote, **kw)), ("\x03ObjInfo", bytes(6))])
+    return u32(0x0501) + u32(2) + lpas("OLE2Link") + u32(0) + u32(0) + u32(len(storage)) + storage
+def ole1_link(path, item=""):
+    return u32(0x0501) + u32(1) + lpas("PBrush") + lpas(path) + lpas(item or None) + lpas(None) + u32(0) + u32(3)
+def embedded_objdata():
+    storage = cfb([("\x01Ole", u32(0x02000001) + u32(0) + u32(0) + u32(0) + u32(0)), ("CONTENTS", b"data")])
+    return u32(0x0501) + u32(2) + lpas("Paint.Picture") + u32(0) + u32(0) + u32(len(storage)) + storage
+def unix_filetime(seconds):
+    return (seconds + 11644473600) * 10000000
+def generate_links(out):
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "link-ole2.bin").write_bytes(link_objdata("C:\\Docs\\chart.bmp", remote=unix_filetime(1000)))
+    (out / "link-noremote.bin").write_bytes(link_objdata("C:\\Docs\\chart.bmp"))
+    (out / "link-unicode.bin").write_bytes(link_objdata("C:\\Docs\\?.bmp", unicode_path="C:\\Docs\\caf\u00e9 \u20ac.bmp"))
+    (out / "link-composite.bin").write_bytes(link_objdata("D:\\Sheets\\budget.xls", composite=True, relative="Sheets\\budget.xls"))
+    (out / "link-ole1.bin").write_bytes(ole1_link("C:\\Docs\\old.bmp", "1"))
+    (out / "embedded-ole2.bin").write_bytes(embedded_objdata())
+    bad = bytearray(link_objdata("C:\\Docs\\chart.bmp"))
+    (out / "link-truncated.bin").write_bytes(bytes(bad[:len(bad) // 2]))
+
+
 def generate(folder):
     from pathlib import Path
     out = Path(folder)
     out.mkdir(parents=True, exist_ok=True)
+    generate_links(out)
     fonts = [("Times New Roman", 1), ("Arial", 2), ("Courier New", 3)]
     def w(name, data):
         (out / name).write_bytes(data)
@@ -659,6 +708,10 @@ def generate(folder):
     w("w97-unicode.doc", word97_unicode(fonts))
     # a fast-saved document: the pieces are out of order and one carries a grpprl (bold)
     w("w97-complex.doc", word97_complex(fonts))
+    w("w97-simple-prm.doc", word97([Para(["bold"])], fonts=fonts,
+        pieces=[(0,4,0x800,True,(1<<8)|(0x55<<1)),(4,5,0x804,True,(1<<8)|(5<<1))]))
+    w("w6-simple-prm.doc", word6([Para(["bold"])], fonts=fonts,
+        complex_pieces=([],[(0,4,0x200,(1<<8)|(0x55<<1)),(4,5,0x204,(1<<8)|(5<<1))]))[0])
     # a picture through the Data stream
     pic = picf97(blip_record("png", PNG))
     pp = [Para(["before ", ("\x01", sp(0x6A03, u32(0)) + sp(0x0855, b"\x01")), " after"])]
@@ -690,6 +743,31 @@ def generate(folder):
     d6, base2 = word6([Para(["pic ", ("\x01", s1(68, u32(base)) + s1(117, b"\x01")), " end"])], fonts=fonts, pictures=pic)
     assert base2 == base
     w("w6-picture.doc", d6)
+    # MM_TEXT and 100x50 source extents exist only in the document header.
+    # A red rectangle with no mapping/window records, then EOF.
+    recs = (struct.pack("<IHHHHH", 7, 0x02FC, 0, 255, 0, 0) +
+            struct.pack("<IHH", 4, 0x012D, 0) +
+            struct.pack("<IHH", 4, 0x012D, 0x8008) +
+            struct.pack("<IHHHHH", 7, 0x041B, 40, 80, 5, 10) +
+            struct.pack("<IH", 3, 0))
+    meta = struct.pack("<HHHIHIH", 1, 9, 0x300, (18+len(recs))//2, 1, 7, 0) + recs
+    w("header-only.wmf", meta)
+    import zlib
+    compressed = zlib.compress(meta)
+    metafile_header = struct.pack("<I4i2iIBB", len(meta), 0, 0, 100, 50, 952500, 476250, len(compressed), 0, 0xFE)
+    blip = bytes(16) + metafile_header + compressed
+    record = struct.pack("<HHI", 0x2160, 0xF01B, len(blip)) + blip
+    pp = [Para([("\x01", sp(0x6A03, u32(0)) + sp(0x0855, b"\x01"))])]
+    w("w97-meta-compressed.doc", word97(pp, fonts=fonts, data=picf97(record)))
+    bad_blip = blip[:-1] + bytes([blip[-1] ^ 1])
+    record = struct.pack("<HHI", 0x2160, 0xF01B, len(bad_blip)) + bad_blip
+    w("w97-meta-bad-checksum.doc", word97(pp, fonts=fonts, data=picf97(record)))
+    pic = pic6(meta, mm=1)
+    d6, base = word6([Para([("\x01", s1(68, u32(0)) + s1(117, b"\x01"))])], fonts=fonts, pictures=pic)
+    d6, base2 = word6([Para([("\x01", s1(68, u32(base)) + s1(117, b"\x01"))])], fonts=fonts, pictures=pic)
+    assert base2 == base
+    w("w6-meta-header.doc", d6)
+    w("write-meta-header.wri", wri([(wri_pic_meta(meta, mm=1, ext=(100,50)), pap(graphics=True))]))
     # a Word 6 fast-saved document: two pieces in reverse order
     w("w6-complex.doc", word6_complex(fonts))
     # Write

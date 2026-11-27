@@ -12,6 +12,9 @@ capture = _review.capture
 
 ROOT = Path(__file__).resolve().parents[3]
 
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
+
 def module(name, path):
     spec = importlib.util.spec_from_file_location(name, path)
     m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
@@ -42,7 +45,7 @@ class SystemSoundsTests(unittest.TestCase):
                             "-D_POSIX_C_SOURCE=200809L", "-Wno-macro-redefined", "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined",
                             "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "apps/control"),
                             "-I", str(Path(temp) / "include"), "-I", str(ROOT / "src/kernel/include"), "-pthread",
-                            *ft_flags, *(str(ROOT / s) for s in sources), *libraries, "-lm", "-o", str(binary)], check=True)
+                            *CONTROL_INCLUDES, *ft_flags, *(str(ROOT / s) for s in sources), *libraries, "-lm", "-o", str(binary)], check=True)
             subprocess.run([str(binary), *map(str, args)], check=True, env=dict(os.environ, ASAN_OPTIONS="detect_leaks=0"))
 
     def test_image_sound_mapping(self):
@@ -83,11 +86,14 @@ class SystemSoundsTests(unittest.TestCase):
         desktop = module("sounds_desktop_tests", ROOT / "tests/host/desktop/test_deskui.py")
         folder = ROOT / "build/codex"; folder.mkdir(parents=True, exist_ok=True)
         frame = folder / "f4-12-sounds.xrgb"
-        self.harness("sounds-control", ["tests/host/desktop/sounds_control_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/desktop/protocol.c", "apps/desktop/sounds.c",
+        self.harness("sounds-control", ["tests/host/desktop/sounds_control_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/desktop/protocol.c", "apps/desktop/sounds.c",
                     "apps/desktop/settings.c", "apps/desktop/wallpaper.c", "apps/desktop/image.c", "apps/control/fonts.c",
                     "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", *desktop.TOOLKIT], frame)
         self.assertEqual(frame.stat().st_size, 560*436*4)
-        capture("control-sounds", frame.read_bytes(), 560, 436)
+        capture("sounds-control-events", frame.read_bytes(), 560, 436)
+        for suffix in ('multimedia','midi','codecs'):   # midi: fx-midicustom Single instrument tab
+            extra=Path(str(frame)+'.'+suffix)
+            capture('sounds-control-'+suffix,extra.read_bytes(),560,436);extra.unlink()
         from PIL import Image
         Image.frombytes("RGB", (560,436), frame.read_bytes(), "raw", "BGRX").save(folder / "f4-12-sounds.png")
         frame.unlink()

@@ -238,6 +238,7 @@ seek gaps, barrier, publish a detached allocation chain to every FAT copy,
 barrier, extend the previous EOF link, barrier, publish directory size and
 timestamps once, barrier, then update FSInfo hints. Select new clusters under
 the volume lock without publishing allocation before their data is durable.
+The fx-acc26 round 3 amendment below batches these ordinary-write boundaries.
 Only explicit truncation retains the existing full-file COW ownership switch;
 ordinary overwrites and appends MUST NOT copy the existing prefix. Overwrite
 contents may be partially updated after a cut; published length remains old or
@@ -692,6 +693,15 @@ access to a shared mounted volume is refused (`dos-dpmi-contract.md`).
   A corrupted BPB refuses mount. Recovery cuts between FAT copies MUST
   be detected as divergence on the next mount, with logged reasons.
 
+The explicit startup Skip/autoscan=0 policy is refined by
+[fx-scandiskskip](../validation/fx-scandiskskip.md): a fixed volume that passes
+the read-only integrity proof may open its normal durable write session while
+retaining its dirty/error indication through shutdown. Skip performs no orphan
+reclamation or check-related clean-flag publication. Proved corruption, unsafe
+FAT disagreement, current I/O failures, write protection and unqualified
+durability still prevent writing. This exception does not alter write ordering,
+publication barriers or the compaction redo protocol.
+
 ## F1-44: firmware-configured ATA bus-master DMA
 
 Sources checked against `drivers/ata.c` before implementation:
@@ -906,7 +916,8 @@ its executor without waiting under the USB host reservation.
 Mount adapters keep their write gates, tracing and counters. Executing task
 context carries priority/dependency frontier through their synchronous
 calldowns; offset-only partition views can resolve directly to their parent
-before admission. The 5 s `[storage] queue` record includes class depths,
+before admission. The 5 s `[storage] queue` record (fx-idlework: a trickle of fewer than 16
+completed requests with no abnormal counter waits for a 10 min heartbeat) includes class depths,
 oldest queued/issued age, command/merge/split/cancellation counts, timeouts,
 backpressure and current command cap. Record publication stays outside request execution/waiting, avoiding UART
 backpressure on the data path. A generation-safe deferred timer reports submit-only
@@ -961,9 +972,10 @@ blocks, held/dirty blocks and memory-manager cooperation. None establishes
 a complete asynchronous power-loss publication protocol for Windows 98.
 The P29/P30 closure in `win98-class-resource-management.md` confirms commit
 semantics and an optional removable write-behind setting, without a universal
-installed default. Decision: preserve synchronous FAT barriers and the owner's
-conservative removable write-through policy. No asynchronous default switch,
-on-disk format change or journal is justified by these sources.
+installed default. The initial decision retained synchronous barriers. The
+fx-acc26 round 3 lead decision now authorizes write-behind for ordinary physical
+files, with the batched C2 ordering in `win98-class-resource-management.md`,
+section C2. No on-disk format change or journal is introduced.
 
 Groups carry increasing numbers within a mounted volume and device generation.
 Ordinary growth initializes data, constructs a detached chain, publishes its
@@ -978,15 +990,16 @@ admission and captures the accepted version. It drains a finite set of dirty
 versions and issued writes, then requires a qualified flush or verified disabled
 hardware cache. New writes wait without namespace/cache locks and cannot extend
 this capture. Reads and other devices continue. This conservative admission
-protocol deliberately retains the synchronous throughput limitation.
+protocol also protects each finite asynchronous C2 batch.
 
 `cache_write` acknowledges buffered bytes; `cache_barrier_record` acknowledges
 stable bytes and returns accepted/durable versions, group, media generation,
 cache epoch, counts and incomplete/error state. A background write is not a
 successful durable barrier record. `fat_commit` (and native fsync), explicit
 sync, durable removal and shutdown use these barriers. Errors remain sticky
-per device. Current ordinary FAT writes already include the durable publication
-barriers, including on removable media. Surprise removal records incomplete
+per device. Ordinary FAT writes now complete buffered; C2 DATA and FAT barriers
+apply per batch, followed by directory publication and explicit completion sync.
+This shared FAT path also applies to removable media. Surprise removal records incomplete
 durability, cancels physical queued work and expires aliases; it cannot flush
 absent media or retire DMA pins. f1-83/f0-43 retain issued transport/pin ownership
 until stop/completion proof. Replacement media require a new cache epoch.
@@ -1393,3 +1406,36 @@ Host evidence: `tests/host/dos/contention_test.c` section 4. With three
 back-to-back C: operation streams the stamp write waited the whole 4 s run
 before, and 523 ms after. `tests/host/fs/test_t23_holds.c` covers the
 turn-holder exemption.
+
+### fx-t23logs D3: a clean large FAT32 is trusted at mount (2026-11-22, lead decision)
+
+Windows 98 checks a FAT32 volume at start only when FAT[1] says it was not
+shut down properly (ClnShutBitMask clear) or saw a hard error (HrdErrBitMask
+clear), and takes the free count from FSInfo's `FSI_Free_Count`, computing it
+only when it reads 0xFFFFFFFF (fatgen103, "FAT32 FSInfo Sector Structure" and
+the reserved FAT[1] entry; Windows 98 Resource Kit ch. 10, "How Win.com
+Determines Improper Shutdown": VFAT clears the bit when it writes, a proper
+exit sets it again, and at reboot Win.com runs ScanDisk only when it is 0). Before, every lazy boot mount of a FAT32 above the
+deferred-mount size stayed read-only behind the full integrity census of both
+FATs: the trial machine's 59 GB C: (15.6 M clusters) took 7.6 s before the
+boot services on every clean start and the desktop announced it as "ScanDisk
+has finished checking drive C:" (boots 57-59).
+
+Now `fat_trust_clean` (called by the boot disk scan, not in Setup) completes a
+clean lazy mount at once: no reason but the read-only request, no census step
+taken, no ownership walk owed. It first finishes the two root-directory probes
+the census takes first (native layout markers; an interrupted compaction's
+redo log, whose untrusted form still fails closed), then marks the volume
+complete as the small-volume fast path does (`scan_fast`: ownership is not
+proved, so defragmentation, conversion and an explicit ScanDisk still prove
+it). An unknown FSInfo count is counted in the background once the volume is
+writable (fx-sshdisk Part B). A dirty or hard-error volume, FAT copies whose
+reserved entries differ, an active-FAT-only volume or a found redo log keep
+the read-only census and its ScanDisk progress; the loader's scheduled check
+(`CBI_F_SCANDISK`) still runs `boot_scandisk`. The census no longer compares
+the two FATs on a clean start, as Windows 98 does not; ScanDisk does (trade-off
+accepted by the lead on 2026-11-22, directive fx-t23logs round 3, X3: no
+background mirror check is added).
+Record: `[storage] clean_mount clusters=<n> free=<n> source=fsinfo|counting`.
+Host evidence: `tests/host/fs/test_clean_mount.c` (via
+`tests/host/fs/test_scandisk_skip.py`).

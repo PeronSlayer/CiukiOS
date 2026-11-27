@@ -20,11 +20,21 @@ SOURCES = tuple(f"apps/setup/{name}.c" for name in
                     "apps/desktop/settings.c", "apps/desktop/sounds.c",
                     # sec-user-02: account seed/state/store codecs shared with the ACCOUNT service
                     "apps/accounts/crypto.c", "apps/accounts/codec.c", "apps/accounts/bootstrap.c", "apps/accounts/persist.c",
-                    "apps/accounts/storage_posix.c", "src/kernel/lib/sha256.c")
+                    "apps/accounts/storage_posix.c", "src/kernel/lib/sha256.c",
+                    # fx-bc-st2: System Recovery (offline transaction, set file, Registry Checker import)
+                    "apps/setup/recovery.c", "apps/sysrecovery/recovery_offline.c", "apps/sysrecovery/recovery_set.c", "apps/sysrecovery/recovery_store.c",
+                    "apps/sysrecovery/regcheck.c",
+                    # fx-testerlogs: Collect logs for CiukiOS from the installed disk (the desktop's collection code)
+                    "apps/hwreport/bundle.c", "apps/hwreport/scrub.c", "apps/hwreport/archive.c")
 HEADERS = ("apps/setup/setup.h", "apps/setup/setup_info.h", "apps/setup/native.h", "apps/setup/report_link.h", "apps/hwreport/textframe.h",
            "sdk/libsetup/include/setup_txn.h", "sdk/libsetup/include/setup_inf.h",
            "sdk/private/provision.h", "apps/accounts/accounts.h", "apps/accounts/adapter.h", "apps/accounts/wire.h",
-           "apps/accounts/production.h", "src/kernel/include/ciuki/sha256.h")
+           "apps/accounts/production.h", "src/kernel/include/ciuki/sha256.h",
+           "src/kernel/include/ciuki/tzdefault.h", "src/kernel/include/ciuki/tzdata.h",
+           "apps/sysrecovery/recovery_set.h", "apps/sysrecovery/recovery.h", "sdk/private/registry_protocol.h",  # fx-bc-st2
+           "apps/hwreport/bundle.h", "apps/hwreport/report.h", "apps/netshare/share.h", "third_party/stb/stb_image_write.h",  # fx-testerlogs
+           "src/kernel/include/ciuki/bootstat.h", "src/kernel/include/ciuki/blackbox.h",  # fx-testerlogs round 2: raw records in Rescue
+           "apps/hwreport/log_schema.inc")  # fx-testerlogs round 4: the privacy filter's generated schema
 LIBRARIES = (ROOT / "build/apps/desktop/libdeskui.a", SDK / "sysroot/lib/libsetup.a", SDK / "sysroot/lib/libdisk.a", SDK / "sysroot/lib/libreg.a")
 CFLAGS = ["-O2", "-Wall", "-Wextra", "-Werror"]
 

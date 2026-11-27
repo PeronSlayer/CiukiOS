@@ -1,3 +1,4 @@
+#include "dos_alias_fixture.h"
 /* Isolated cwd and the actual native/PE/DOS spawn arguments. */
 #include "win32_adapter.h"
 #include <ciuki/spawn.h>
@@ -28,6 +29,9 @@ ciuki_pid_t ciuki_spawn(const char *p,char *const argv[],char *const env[],const
 int ciuki_channel_send(int fd,const struct ciuki_message *m,uint32_t flags)
 {assert(fd==4 && !flags && m->length==8);sent++;reply_result=(int32_t)desk_get32(m->data);return 0;}
 int fixture_close(int fd){assert(fd==3 || fd==4);return 0;}
+int desk_w32_launch_origin(enum desk_w32_kind k,const struct desk_launch_record *r,unsigned origin)
+{(void)origin;return desk_w32_launch(k,r);}
+
 int desk_w32_launch_wait(enum desk_w32_kind k,const struct desk_launch_record *r)
 {return desk_w32_launch(k,r);}
 int desk_w32_launch(enum desk_w32_kind kind,const struct desk_launch_record *record)
@@ -45,19 +49,38 @@ int main(int argc,char **argv)
     assert(!strcmp(native[0],"one") && !strcmp(native[1],"two words") && !strcmp(native[2],"empty\"quote") && !native[3][0]);
     args[1]="2";args[2]="C:\\GAMES\\TEST.COM";args[3]="-fast";
     assert(desk_w32_launcher_main(5,args)==1 && reply_result==-EOPNOTSUPP && launched==1);
-    struct desk_launch_record dos={.show=1};strcpy(dos.target,"/mnt/d/SETUP.EXE");
-    char command[260];assert(!desk_w32_dos_command(&dos,command,sizeof(command)) && !strcmp(command,"D:\\SETUP.EXE"));
-    strcpy(dos.target,"/mnt/e/INSTALL.BAT");strcpy(dos.arguments,"/fast");
+    struct desk_launch_record dos={.label="DOS",.show=1};strcpy(dos.target,"/mnt/d/SETUP.EXE");
+    char command[260];assert(!desk_w32_dos_command(&dos,command,sizeof(command)) && !strcmp(command,"E:\\SETUP.EXE"));
+    strcpy(dos.target,"/mnt/d/INSTALL.BAT");strcpy(dos.arguments,"/fast");
     assert(!desk_w32_dos_command(&dos,command,sizeof(command)) && !strcmp(command,"E:\\INSTALL.BAT /fast"));
     /* fx-dosfull: Files names a DOS program's Screen usage by the profile key
      * of the command this launch types for the same path. */
-    static const char *const targets[]={"/mnt/d/SETUP.EXE","/mnt/e/INSTALL.BAT","/GAMES/doom/doom.exe","/TOOLS/x.com","C:\\OLD\\Game.Exe"};
+    static const char *const targets[]={"/mnt/d/SETUP.EXE","/mnt/d/INSTALL.BAT","/GAMES/doom/doom.exe","/TOOLS/x.com","C:\\OLD\\Game.Exe","/GAMES/LongFolder/GAME.EXE","/Program Files/long application.exe"};
     for (unsigned i=0;i<sizeof(targets)/sizeof(*targets);i++) {
-        struct desk_launch_record r={.show=1};strcpy(r.target,targets[i]);strcpy(r.arguments,"-a b");
+        struct desk_launch_record r={.label="DOS",.show=1};strcpy(r.target,targets[i]);strcpy(r.arguments,"-a b");
         char typed[260],a[97],b[97],native[260];
-        assert(!desk_w32_dos_command(&r,typed,sizeof(typed)) && !dosbox_program_key(typed,a));
+        struct desk_dos_startup plan;assert(!desk_w32_dos_prepare(&r,&plan));
+        strcpy(a,plan.profile);
         assert(!desk_w32_native_path(targets[i],native,sizeof(native)) && !dosbox_native_key(native,b) && !strcmp(a,b));
+        assert(!desk_w32_dos_command(&r,typed,sizeof(typed)));
     }
+    struct desk_dos_startup startup;
+    strcpy(dos.target,"D:\\Program Files\\long application.exe");
+    strcpy(dos.directory,"C:\\Working Directory");strcpy(dos.arguments,"/keep \"two words\" empty\"\"");
+    assert(!desk_w32_dos_prepare(&dos,&startup));
+    assert(!strcmp(startup.executable,"E:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3") && !strcmp(startup.profile,"D:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
+    assert(!strcmp(startup.arguments,dos.arguments));
+    assert(!startup.physical_executable[0] && !startup.physical_directory[0]);
+    strcpy(dos.target,"C:\\Program Files\\long application.exe");
+    assert(!desk_w32_dos_prepare(&dos,&startup));
+    assert(!strcmp(startup.executable,"D:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.directory,"D:\\WORKIN~3"));
+    assert(!strcmp(startup.physical_executable,"C:\\PROGRA~7\\LONGAP~9.EXE") && !strcmp(startup.physical_directory,"C:\\WORKIN~3"));
+    assert(!strcmp(startup.profile,"C:\\PROGRAM FILES\\LONG APPLICATION.EXE"));
+    dos.directory[0]=0;assert(!desk_w32_dos_prepare(&dos,&startup));
+    assert(!strcmp(startup.physical_directory,"C:\\PROGRA~7"));
+    strcpy(dos.directory,"E:\\missing");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOENT);
+    strcpy(dos.directory,"E:\\denied");assert(desk_w32_dos_prepare(&dos,&startup)==-EACCES);
+    strcpy(dos.directory,"E:\\not-directory");assert(desk_w32_dos_prepare(&dos,&startup)==-ENOTDIR);
     args[4]="D:\\bad";assert(desk_w32_launcher_main(5,args)==1 && launched==1);
     assert(sent==3);
     char *wait_args[]={"shell-launch","0","C:\\Program Files\\fixture.exe","/remove",argv[1],"--wait",NULL};

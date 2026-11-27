@@ -2,6 +2,8 @@
 /* SPDX-License-Identifier: MIT
  * Shared file clipboard over the same VFS as Files. Text remains independent. */
 #include "model.h"
+#include "operations.h"
+#include "../desktop/explorer_settings.h"   /* fx-sshchk round 5: the Folder Options store */
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,7 +14,7 @@ int fm_system_clipboard_save(struct fm_model *);
 int fm_system_clipboard_load(struct fm_model *);
 int fm_system_clipboard_consume(struct fm_model *);
 #endif
-#define CLIP "/system/settings/files.clip"
+#define CLIP fm_session_file(FM_SESSION_CLIP)   /* host fallback; fx-settings-save-2: per user (model.h) */
 
 static int write_all(const struct fm_vfs *f, int fd, const void *buffer, unsigned n)
 {
@@ -20,25 +22,60 @@ static int write_all(const struct fm_vfs *f, int fd, const void *buffer, unsigne
     while (n) { int r = f->write(f->ctx, fd, p, n); if (r <= 0) return r < 0 ? r : -EIO; p += r; n -= (unsigned)r; }
     return 0;
 }
+/* fx-bigfolders: the item lists (clipboard, drag data object) are written through a 32 KiB buffer, so Select All of
+ * a 50,000-item folder costs a few dozen write() calls instead of 100,000 (two per line). */
+#define FM_LIST_BLOCK 4096u   /* fx-bigfolders: reads of the item lists (256 bytes before); no larger than a shortcut read (DESK_LINK_BYTES), which copy-data reads exceed */
+struct line_writer { const struct fm_vfs *fs; int fd, error; unsigned used; char buffer[32768]; };
+static void lw_put(struct line_writer *w, const void *data, unsigned n)
+{
+    const char *p = data;
+    while (n && !w->error) {
+        unsigned room = (unsigned)sizeof(w->buffer) - w->used, take = n < room ? n : room;
+        memcpy(w->buffer + w->used, p, take); w->used += take; p += take; n -= take;
+        if (w->used == sizeof(w->buffer)) { w->error = write_all(w->fs, w->fd, w->buffer, w->used); w->used = 0; }
+    }
+}
+static int lw_flush(struct line_writer *w)
+{
+    if (!w->error && w->used) w->error = write_all(w->fs, w->fd, w->buffer, w->used);
+    w->used = 0; return w->error;
+}
+/* Doubling growth of a path array (and its type letters): 0 or -ENOMEM. */
+static int grow_paths(char ***paths, char **types, unsigned count, unsigned *capacity)
+{
+    if (count < *capacity) return 0;
+    unsigned next = *capacity ? *capacity * 2 : 32;
+    char **p = realloc(*paths, (size_t)next * sizeof(*p)); if (!p) return -ENOMEM;
+    *paths = p;
+    if (types) { char *t = realloc(*types, next); if (!t) return -ENOMEM; *types = t; }
+    *capacity = next; return 0;
+}
 int fm_clipboard_save(struct fm_model *m)
 {
 #ifdef SYSTEM_CLIPBOARD
     return fm_system_clipboard_save(m);
 #else
-    int r = m->fs.mkdir(m->fs.ctx, "/system/settings");
+    const char *directory = fm_session_file(FM_SESSION_DIR);
+    int r = m->fs.mkdir(m->fs.ctx, directory);
     if (r && r != -EEXIST) return r;
-    char temp[64]; int fd=-EEXIST;
+    char temp[FM_PATH]; int fd=-EEXIST;
     /* Exclusive creation allocates each writer its own temporary pathname. */
     for (unsigned n=0;n<1000 && fd==-EEXIST;n++) {
-        snprintf(temp,sizeof(temp),"/system/settings/files.%u.new",n);
+        snprintf(temp,sizeof(temp),"%s/files.%u.new",directory,n);
         fd=m->fs.open(m->fs.ctx,temp,1);
     }
     if (fd<0) return fd;
-    r = write_all(&m->fs, fd, m->cut ? "M\n" : "C\n", 2);
-    for (unsigned i = 0; i < m->clipboard_count && !r; i++) {
-        if (strchr(m->clipboard[i], '\n') || strchr(m->clipboard[i], '\r')) { r = -EINVAL; break; }
-        r = write_all(&m->fs, fd, m->clipboard[i], (unsigned)strlen(m->clipboard[i]));
-        if (!r) r = write_all(&m->fs, fd, "\n", 1);
+    struct line_writer *w = malloc(sizeof(*w));
+    if (!w) r = -ENOMEM;
+    else {
+        w->fs = &m->fs; w->fd = fd; w->error = 0; w->used = 0;
+        lw_put(w, m->cut ? "M\n" : "C\n", 2);
+        for (unsigned i = 0; i < m->clipboard_count && !w->error; i++) {
+            if (strchr(m->clipboard[i], '\n') || strchr(m->clipboard[i], '\r')) { w->error = -EINVAL; break; }
+            lw_put(w, m->clipboard[i], (unsigned)strlen(m->clipboard[i]));
+            lw_put(w, "\n", 1);
+        }
+        r = lw_flush(w); free(w);
     }
     if (!r) r = m->fs.sync(m->fs.ctx, fd);
     int closed = m->fs.close(m->fs.ctx, fd); if (!r) r = closed;
@@ -57,10 +94,11 @@ int fm_clipboard_load(struct fm_model *m)
     if (fd < 0) return fd;
     struct fm_model *next = calloc(1, sizeof(*next));
     if (!next) { m->fs.close(m->fs.ctx, fd); return -ENOMEM; }
-    char line[FM_PATH], block[256]; unsigned used = 0, lines = 0, at=0, available=0; int r = 0;
-    for (;;) {
+    /* fx-bigfolders: 4 KiB reads (a 50,000-path list was 12,000 reads of 256 bytes). */
+    char line[FM_PATH], *block = malloc(FM_LIST_BLOCK); unsigned used = 0, lines = 0, at=0, available=0, held = 0; int r = block ? 0 : -ENOMEM;
+    for (;!r;) {
         if (at==available) {
-            int got=m->fs.read(m->fs.ctx,fd,block,sizeof(block));
+            int got=m->fs.read(m->fs.ctx,fd,block,FM_LIST_BLOCK);
             if (got<=0) { if (got<0) r=got; else if (used || !lines) r=-EINVAL; break; }
             at=0; available=(unsigned)got;
         }
@@ -69,15 +107,16 @@ int fm_clipboard_load(struct fm_model *m)
         line[used] = 0;
         if (!lines++) { if (strcmp(line, "M") && strcmp(line, "C")) { r = -EINVAL; break; } next->cut = line[0] == 'M'; }
         else {
-            if (line[0] != '/' || next->clipboard_count >= FM_ENTRIES) { r = -EINVAL; break; }
-            char **p = realloc(next->clipboard, (next->clipboard_count + 1) * sizeof(*p));
-            if (!p) { r = -ENOMEM; break; } next->clipboard = p;
+            if (line[0] != '/' || next->clipboard_count >= FM_LISTING_MAX) { r = -EINVAL; break; }
+            if ((r = grow_paths(&next->clipboard, NULL, next->clipboard_count, &held))) break;
+            char **p = next->clipboard;
             p[next->clipboard_count] = malloc(used + 1);
             if (!p[next->clipboard_count]) { r = -ENOMEM; break; }
             memcpy(p[next->clipboard_count++], line, used + 1);
         }
         used = 0;
     }
+    free(block);
     int closed = m->fs.close(m->fs.ctx, fd); if (!r) r = closed;
     if (!r) { fm_clipboard_clear(m); m->clipboard = next->clipboard; m->clipboard_count = next->clipboard_count; m->cut = next->cut; next->clipboard = NULL; next->clipboard_count = 0; }
     fm_clipboard_clear(next); free(next); return r;
@@ -86,26 +125,34 @@ int fm_clipboard_load(struct fm_model *m)
 
 /* fx-19 drag data object: "X\n" then one "<D|F>/path\n" per item, written
  * like the clipboard (exclusive temporary, sync, replacing rename). */
-#define DRAG "/system/settings/files.drag"
+/* fx-settings-save-2: the session's personal directory (model.h), where
+ * every reader of the session (libdeskui du_drop_entry, the DOS Box, the
+ * desktop) resolves it the same way. */
+#define DRAG fm_session_file(FM_SESSION_DRAG)
 int fm_drag_save(const struct fm_vfs *fs, char *const *paths, const char *types, unsigned count)
 {
-    if (!count || count > FM_ENTRIES) return -EINVAL;
-    int r = fs->mkdir(fs->ctx, "/system/settings");
+    if (!count || count > FM_LISTING_MAX) return -EINVAL;
+    const char *directory = fm_session_file(FM_SESSION_DIR);
+    int r = fs->mkdir(fs->ctx, directory);
     if (r && r != -EEXIST) return r;
-    char temp[64]; int fd = -EEXIST;
+    char temp[FM_PATH]; int fd = -EEXIST;
     for (unsigned n = 0; n < 1000 && fd == -EEXIST; n++) {
-        snprintf(temp, sizeof(temp), "/system/settings/drag.%u.new", n);
+        snprintf(temp, sizeof(temp), "%s/drag.%u.new", directory, n);
         fd = fs->open(fs->ctx, temp, 1);
     }
     if (fd < 0) return fd;
-    r = write_all(fs, fd, "X\n", 2);
-    for (unsigned i = 0; i < count && !r; i++) {
-        size_t n = strlen(paths[i]);
-        if (paths[i][0] != '/' || n >= FM_PATH || strchr(paths[i], '\n') || strchr(paths[i], '\r')) { r = -EINVAL; break; }
-        char type = types && types[i] == 'D' ? 'D' : 'F';
-        r = write_all(fs, fd, &type, 1);
-        if (!r) r = write_all(fs, fd, paths[i], (unsigned)n);
-        if (!r) r = write_all(fs, fd, "\n", 1);
+    struct line_writer *w = malloc(sizeof(*w));
+    if (!w) r = -ENOMEM;
+    else {
+        w->fs = fs; w->fd = fd; w->error = 0; w->used = 0;
+        lw_put(w, "X\n", 2);
+        for (unsigned i = 0; i < count && !w->error; i++) {
+            size_t n = strlen(paths[i]);
+            if (paths[i][0] != '/' || n >= FM_PATH || strchr(paths[i], '\n') || strchr(paths[i], '\r')) { w->error = -EINVAL; break; }
+            char type = types && types[i] == 'D' ? 'D' : types && types[i]=='S' ? 'S' : 'F';
+            lw_put(w, &type, 1); lw_put(w, paths[i], (unsigned)n); lw_put(w, "\n", 1);
+        }
+        r = lw_flush(w); free(w);
     }
     if (!r) r = fs->sync(fs->ctx, fd);
     int closed = fs->close(fs->ctx, fd); if (!r) r = closed;
@@ -123,11 +170,11 @@ int fm_drag_load(const struct fm_vfs *fs, char ***out, char **out_types, unsigne
     *out = NULL; if (out_types) *out_types = NULL; *out_count = 0;
     int fd = fs->open(fs->ctx, DRAG, 0);
     if (fd < 0) return fd;
-    char **paths = NULL, *types = NULL, line[FM_PATH + 1], block[256];
-    unsigned count = 0, used = 0, lines = 0, at = 0, available = 0; int r = 0;
-    for (;;) {
+    char **paths = NULL, *types = NULL, line[FM_PATH + 1], *block = malloc(FM_LIST_BLOCK);
+    unsigned count = 0, used = 0, lines = 0, at = 0, available = 0, held = 0; int r = block ? 0 : -ENOMEM;
+    for (;!r;) {
         if (at == available) {
-            int got = fs->read(fs->ctx, fd, block, sizeof(block));
+            int got = fs->read(fs->ctx, fd, block, FM_LIST_BLOCK);
             if (got <= 0) { if (got < 0) r = got; else if (used || lines < 2) r = -EINVAL; break; }
             at = 0; available = (unsigned)got;
         }
@@ -136,17 +183,15 @@ int fm_drag_load(const struct fm_vfs *fs, char ***out, char **out_types, unsigne
         line[used] = 0;
         if (!lines++) { if (strcmp(line, "X")) { r = -EINVAL; break; } }
         else {
-            if ((line[0] != 'D' && line[0] != 'F') || line[1] != '/' || count >= FM_ENTRIES) { r = -EINVAL; break; }
-            char **p = realloc(paths, (count + 1) * sizeof(*p));
-            if (!p) { r = -ENOMEM; break; } paths = p;
-            char *t = realloc(types, count + 1);
-            if (!t) { r = -ENOMEM; break; } types = t;
+            if ((line[0] != 'D' && line[0] != 'F' && line[0]!='S') || line[1] != '/' || count >= FM_LISTING_MAX) { r = -EINVAL; break; }
+            if ((r = grow_paths(&paths, &types, count, &held))) break;
             paths[count] = malloc(used);
             if (!paths[count]) { r = -ENOMEM; break; }
             memcpy(paths[count], line + 1, used); types[count++] = line[0];
         }
         used = 0;
     }
+    free(block);
     int closed = fs->close(fs->ctx, fd); if (!r) r = closed;
     if (r) { fm_drag_free(paths, types, count); return r; }
     *out = paths; *out_count = count;
@@ -201,7 +246,8 @@ static void transfer_publish(struct files_transfer *w, uint64_t started, int fin
     uint64_t now=job_now();
     struct transfer_view v = {.state=j->state, .kind=j->kind, .bytes=j->bytes, .total=j->total_bytes,
         .elapsed=job_now()-started, .items=j->items_done,
-        .count=j->total_items, .counting=j->counting, .files=j->files, .folders=j->folders};
+        .count=j->total_items, .counting=j->counting, .files=j->files, .folders=j->folders,
+        .retry_error=w->retry_error};
     uint64_t sampled=w->samples_started ? job_now()-w->samples_started : 0;
     if (sampled >= 2000000000ull && !v.counting) v.rate = v.bytes * 1000ull / (sampled / 1000000ull);
     const char *source = j->count ? j->sources[0] : "";
@@ -215,12 +261,31 @@ static void transfer_publish(struct files_transfer *w, uint64_t started, int fin
     else if (j->next) source=j->sources[j->next-1];
     snprintf(v.source, sizeof(v.source), "%s", source);
     pthread_mutex_lock(&w->lock);
-    int changed=finished || v.state!=w->view.state || !w->notified_at || now-w->notified_at>=100000000ull;
+    int changed=finished || v.state!=w->view.state || v.retry_error!=w->view.retry_error || !w->notified_at || now-w->notified_at>=100000000ull;
     w->view = v;
     w->finished = finished;
     if (changed) w->publication++;
     pthread_mutex_unlock(&w->lock);
     if (changed && w->notify) { w->notified_at=now; w->notify(w->notify_ctx); }
+}
+/* Runs inside the failed I/O on the transfer worker. No UI, filesystem call
+ * or timed polling under the mailbox lock. Retry resumes that exact I/O. */
+static int transfer_retry(void *ctx,int error)
+{
+    struct files_transfer *w=ctx;
+    w->retry_error=-error;
+    transfer_publish(w,w->started_at,0);
+    pthread_mutex_lock(&w->lock);
+    uint64_t paused=job_now();
+    while (!w->stopping && !w->cancel && w->answer<0)
+        pthread_cond_wait(&w->changed,&w->lock);
+    if (w->samples_started) w->samples_started+=job_now()-paused;
+    int again=!w->stopping && !w->cancel && w->answer==FM_YES;
+    w->answer=-1;
+    pthread_mutex_unlock(&w->lock);
+    w->retry_error=0;
+    transfer_publish(w,w->started_at,0);
+    return again;
 }
 static void *transfer_run(void *arg)
 {
@@ -238,6 +303,8 @@ static void *transfer_run(void *arg)
             int r=w->prepare(w->ctx);
             if (r) { j->error=-r; j->state=FM_FAILED; }
         }
+        j->retry_io=w->interactive_errors ? transfer_retry : NULL;
+        j->retry_ctx=w;
         for (;;) {
             pthread_mutex_lock(&w->lock);
             int cancel=w->cancel || w->stopping, answer=w->answer;
@@ -265,6 +332,8 @@ static void *transfer_run(void *arg)
             }
             if (j->state != FM_RUNNING) break;
         }
+        j->retry_io=NULL;
+        j->retry_ctx=NULL;
         if (j->kind != FM_PROPERTIES) {
             uint64_t ms=(job_now()-started)/1000000ull;
             if (j->state == FM_CANCELLED) job_record("[files] job=%s cancel", fm_job_verb(j->kind));
@@ -297,7 +366,7 @@ void fm_transfer_command(struct files_transfer *w, int cancel, int answer)
     pthread_mutex_lock(&w->lock);
     if (cancel) w->cancel=1;
     if (answer >= 0) w->answer=answer;
-    if (cancel || answer >= 0) w->view.state=FM_RUNNING;
+    if (cancel || answer >= 0) { w->view.state=FM_RUNNING; w->view.retry_error=0; }
     pthread_cond_signal(&w->changed); pthread_mutex_unlock(&w->lock);
 }
 void fm_transfer_destroy(struct files_transfer *w)
@@ -325,18 +394,83 @@ void fm_transfer_submit(struct files_transfer *w)
 }
 
 /* G6 Folder Options: small, versioned shared settings, published with the
- * same exclusive/sync/rename discipline as the file clipboard. */
+ * same exclusive/sync/rename discipline as the file clipboard.
+ * fx-sshchk round 5: the store is the user's registry, where Windows keeps
+ * them (HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced,
+ * apps/desktop/explorer_settings.h), so native and Win32 programs read the
+ * same values. <personal directory>/files.view (fx-settings-save-2) is
+ * migrated into it once, the first time the registry holds no Folder
+ * Options, and then removed; it remains the store only where the registry
+ * cannot be reached (no Win32 registry transport in the process). */
 static const char view_header[]="CiukiFilesView1\n";
-int fm_view_load(struct fm_model *m,int *attributes)
+static int view_read(struct fm_model *m,const char *path,int *attributes);
+static int view_file_save(struct fm_model *m,int attributes);
+static int view_unreachable(int e) { return e==-EPIPE || e==-ENOSYS; }
+static void view_to(struct desk_explorer_view *v,const struct fm_model *m,int attributes)
+{
+    *v=(struct desk_explorer_view){!!m->show_hidden,!!m->hide_system,!!m->hide_extensions,!!attributes,!!m->single_click,!!m->separate_windows,!m->plain_ntfs};
+}
+static void view_from(struct fm_model *m,int *attributes,const struct desk_explorer_view *v)
+{
+    m->show_hidden=v->show_hidden; m->hide_system=v->hide_system; m->hide_extensions=v->hide_extensions;
+    *attributes=v->attributes; m->single_click=v->single_click; m->separate_windows=v->separate_windows;
+    m->plain_ntfs=!v->show_comp_color;
+}
+/* The files.view copies: the user's own, else the machine copy an earlier
+ * release wrote. *source: 0 none (defaults stay), 1 the user's, 2 the machine's. */
+static int view_file_load(struct fm_model *m,int *attributes,int *source)
+{
+    *source=0;
+    int r=view_read(m,fm_session_file(FM_SESSION_VIEW),attributes);
+    if (!r) { *source=1; return 0; }
+    char legacy[FM_PATH];
+    if (r!=1 || !desk_session_legacy(legacy,sizeof(legacy),"files.view")) return r==1 ? 0 : r;
+    r=view_read(m,legacy,attributes);
+    if (!r) *source=2;
+    return r==1 ? 0 : r;
+}
+/* The user's files.view once the registry holds its options (the machine
+ * copy stays for the profiles that have not adopted it yet). */
+static void view_file_retire(struct fm_model *m)
+{
+    const struct fm_vfs *f=&m->fs; struct fm_meta meta;
+    if (f->unlink && f->stat_path && !f->stat_path(f->ctx,fm_session_file(FM_SESSION_VIEW),&meta) && meta.type==FM_FILE)
+        (void)f->unlink(f->ctx,fm_session_file(FM_SESSION_VIEW));
+}
+int fm_view_load(struct fm_model *m,int *attributes) { return fm_view_load_store(m,attributes,NULL); }
+int fm_view_load_store(struct fm_model *m,int *attributes,int *registry)
+{
+    int source=0,r;
+    if (registry) *registry=0;
+    if (fm_registry_exchange) {
+        struct desk_explorer_view v; view_to(&v,m,*attributes);
+        r=desk_explorer_view_read(fm_registry_exchange,&v);
+        if (!r) { view_from(m,attributes,&v); if (registry) *registry=1; return 0; }
+        if (r<0 && !view_unreachable(r)) return r;
+        if (r==1) {   /* nothing in the registry yet: migrate files.view once */
+            if (registry) *registry=1;
+            r=view_file_load(m,attributes,&source);
+            if (r || !source) return r;
+            view_to(&v,m,*attributes);
+            if (!desk_explorer_view_write(fm_registry_exchange,&v) && source==1) view_file_retire(m);
+            return 0;
+        }
+    }
+    r=view_file_load(m,attributes,&source);
+    if (!r && source==2) (void)view_file_save(m,*attributes);   /* the adopted options become the user's own copy */
+    return r;
+}
+/* 1: absent (defaults stay). */
+static int view_read(struct fm_model *m,const char *path,int *attributes)
 {
     const struct fm_vfs *f=&m->fs; char text[64]; unsigned used=0; int r=0;
-    if (!f->open || !f->read || !f->close || !f->stat_path) return 0;
+    if (!f->open || !f->read || !f->close || !f->stat_path) return 1;
     struct fm_meta meta;
-    int state=f->stat_path(f->ctx,"/system/settings/files.view",&meta);
-    if (state==-ENOENT || (!state && meta.type!=FM_FILE)) return 0;
+    int state=f->stat_path(f->ctx,path,&meta);
+    if (state==-ENOENT || (!state && meta.type!=FM_FILE)) return 1;
     if (state) return state;
-    int fd=f->open(f->ctx,"/system/settings/files.view",0);
-    if (fd==-ENOENT) return 0;
+    int fd=f->open(f->ctx,path,0);
+    if (fd==-ENOENT) return 1;
     if (fd<0) return fd;
     while (used<sizeof(text)) {
         int n=f->read(f->ctx,fd,text+used,(unsigned)sizeof(text)-used);
@@ -346,29 +480,47 @@ int fm_view_load(struct fm_model *m,int *attributes)
     }
     int close_error=f->close(f->ctx,fd); if (!r) r=close_error;
     unsigned at=(unsigned)sizeof(view_header)-1;
-    if (!r && (used!=at+5 || memcmp(text,view_header,at) || text[at+4]!='\n')) r=-EINVAL;
-    for (unsigned k=0;!r && k<4;k++) if (text[at+k]!='0' && text[at+k]!='1') r=-EINVAL;
-    if (!r) { m->show_hidden=text[at]-'0'; m->hide_system=text[at+1]-'0'; m->hide_extensions=text[at+2]-'0'; *attributes=text[at+3]-'0'; }
+    if (!r && ((used!=at+5 && used!=at+7 && used!=at+8 && used!=at+9) || memcmp(text,view_header,at) || text[used-1]!='\n')) r=-EINVAL;
+    for (unsigned k=0;!r && k<used-at-1;k++) if (text[at+k]!='0' && text[at+k]!='1') r=-EINVAL;
+    if (!r && used>=at+8 && text[at+6]!='1') r=-EINVAL;   /* round 6: the rule digit */
+    if (!r) { m->show_hidden=text[at]-'0'; m->hide_system=text[at+1]-'0'; m->hide_extensions=text[at+2]-'0'; *attributes=text[at+3]-'0';
+        m->single_click=used>=at+7 ? text[at+4]-'0' : 0;
+        m->separate_windows=used>=at+7 ? text[at+5]-'0' : 0;
+        if (used==at+9) m->plain_ntfs=text[at+7]-'0';
+        if (used<at+8) m->hide_system=desk_explorer_legacy_hide_system(m->show_hidden,m->hide_system);
+    }
     return r;
 }
 int fm_view_save(struct fm_model *m,int attributes)
 {
+    if (fm_registry_exchange) {
+        struct desk_explorer_view v; view_to(&v,m,attributes);
+        int r=desk_explorer_view_write(fm_registry_exchange,&v);
+        if (!r) { view_file_retire(m); return 0; }
+        if (!view_unreachable(r)) return r;
+    }
+    return view_file_save(m,attributes);
+}
+static int view_file_save(struct fm_model *m,int attributes)
+{
     const struct fm_vfs *f=&m->fs;
     if (!f->mkdir || !f->open || !f->write || !f->sync || !f->close || !f->rename || !f->unlink) return -ENOSYS;
-    int r=f->mkdir(f->ctx,"/system/settings"); if (r && r!=-EEXIST) return r;
-    char temporary[64],text[64]; int fd=-EEXIST;
+    const char *directory=fm_session_file(FM_SESSION_DIR);
+    int r=f->mkdir(f->ctx,directory); if (r && r!=-EEXIST) return r;
+    char temporary[FM_PATH],text[64]; int fd=-EEXIST;
     for (unsigned k=0;k<1000 && fd==-EEXIST;k++) {
-        snprintf(temporary,sizeof(temporary),"/system/settings/view.%u.new",k);
+        snprintf(temporary,sizeof(temporary),"%s/view.%u.new",directory,k);
         fd=f->open(f->ctx,temporary,1);
     }
     if (fd<0) return fd;
-    int n=snprintf(text,sizeof(text),"%s%d%d%d%d\n",view_header,!!m->show_hidden,!!m->hide_system,!!m->hide_extensions,!!attributes);
+    int n=snprintf(text,sizeof(text),"%s%d%d%d%d%d%d1%d\n",view_header,!!m->show_hidden,!!m->hide_system,!!m->hide_extensions,!!attributes,!!m->single_click,!!m->separate_windows,!!m->plain_ntfs);
     r=write_all(f,fd,text,(unsigned)n);
     if (!r) r=f->sync(f->ctx,fd);
     int close_error=f->close(f->ctx,fd); if (!r) r=close_error;
-    if (!r) r=f->rename(f->ctx,temporary,"/system/settings/files.view");
+    if (!r) r=f->rename(f->ctx,temporary,fm_session_file(FM_SESSION_VIEW));
     if (r) f->unlink(f->ctx,temporary);
     return r;
 }
 
 #include "navigation.inc"
+#include "maintenance_settings.inc"

@@ -1,7 +1,20 @@
 --- a/tests1.dat
 +++ b/tests1.dat
-@@ -7673,7 +7673,7 @@
- flex-basis: 0px
+@@ -7558,7 +7558,7 @@
+ display: inline
+ empty-cells: show
+ fill-opacity: 1.000
+-flex-basis: 0px
++flex-basis: 0%
+ flex-direction: row
+ flex-grow: 0.000
+ flex-shrink: 1.000
+@@ -7670,10 +7670,10 @@
+ display: inline
+ empty-cells: show
+ fill-opacity: 1.000
+-flex-basis: 0px
++flex-basis: 0%
  flex-direction: row
  flex-grow: 0.000
 -flex-shrink: 1.000
@@ -9,3 +22,30 @@
  flex-wrap: nowrap
  float: none
  font-family: sans-serif
+@@ -7894,7 +7894,7 @@
+ display: inline
+ empty-cells: show
+ fill-opacity: 1.000
+-flex-basis: 0px
++flex-basis: 0%
+ flex-direction: row
+ flex-grow: 3.000
+ flex-shrink: 1.000
+@@ -8227,7 +8227,7 @@
+ display: inline
+ empty-cells: show
+ fill-opacity: 1.000
+-flex-basis: 0px
++flex-basis: 0%
+ flex-direction: row
+ flex-grow: 20.000
+ flex-shrink: 30.000
+@@ -8340,7 +8340,7 @@
+ display: inline
+ empty-cells: show
+ fill-opacity: 1.000
+-flex-basis: 0px
++flex-basis: 0%
+ flex-direction: row
+ flex-grow: 3.000
+ flex-shrink: 3.000

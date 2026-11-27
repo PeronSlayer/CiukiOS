@@ -819,7 +819,7 @@
               "event": "DATA",
               "case": "upper_dll"
             },
-            "exact_count": 16,
+            "exact_count": 30,
             "unique": "name",
             "fields": {
               "loaded": {
@@ -846,16 +846,16 @@
             },
             "fields": {
               "dlls": {
-                "eq": 16
+                "eq": 30
               },
               "loaded": {
-                "eq": 16
+                "eq": 30
               },
               "load_errors": {
                 "eq": 0
               },
               "entries": {
-                "eq": 16
+                "eq": 30
               },
               "entry_errors": {
                 "eq": 0
@@ -878,7 +878,7 @@
             },
             "fields": {
               "freed": {
-                "eq": 16
+                "eq": 30
               },
               "free_errors": {
                 "eq": 0
@@ -1376,7 +1376,7 @@
       "profile": "qemu-t23",
       "selector": "f5:w32-gl run={run_id}",
       "timeout": 180,
-      "integration_pending": "f7-07 Amendment 3: authored, unrun; result v2 at 0x100e0000, exact host-qualified scene checksums, completed frames, actual render/drawable/display dimensions",
+      "integration_pending": "f7-07 Amendment 3: authored, unrun; result v2 at 0x100e0000, exact host-qualified scene checksums, completed frames, actual render/drawable/display dimensions; fx-beta-glu adds an authored GLU import/dynamic-lookup, numerical, mipmap, quadric/tessellation render exercise; guest and physical evidence unrun",
       "expected": {
         "terminal": "END",
         "predicates": [
@@ -1531,6 +1531,26 @@
               },
               "exit": {
                 "eq": 0
+              }
+            }
+          },
+          {
+            "where": {
+              "event": "DATA",
+              "case": "glu"
+            },
+            "fields": {
+              "completed": {
+                "eq": 1
+              },
+              "coverage": {
+                "ge": 1
+              },
+              "failures": {
+                "eq": 0
+              },
+              "presented": {
+                "eq": 1
               }
             }
           }

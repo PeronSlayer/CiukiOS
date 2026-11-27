@@ -3,12 +3,13 @@
  * 1/64 pixel so that words measured in 26.6 pixels add up without drift. */
 #include "layout.h"
 #include <errno.h>
+#include <locale.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define TAB_DEFAULT 720   /* twips: half an inch, as WordPad */
 
-const struct wp_paper wp_papers[] = {{"Letter", 12240, 15840}, {"Legal", 12240, 20160}, {"A4", 11906, 16838}, {"A5", 8392, 11906}};
+const struct wp_paper wp_papers[] = {{"Letter", 12240, 15840}, {"Legal", 12240, 20160}, {"A4", 11906, 16838}, {"A5", 8392, 11906}};  /* l10n-ignore */
 const unsigned wp_paper_count = sizeof(wp_papers) / sizeof(*wp_papers);
 struct wp_page_setup wp_default_page_setup(int a4)
 {
@@ -91,12 +92,39 @@ void wp_layout_pic_size(const struct wp_doc *d, const struct wp_cattr *a, int *w
     if (*h < 1) *h = 1;
 }
 /* Next tab stop after x (1/64 px) for the paragraph: custom stops first, then every half inch. */
-static int64_t tab_stop(const struct wp_pattr *p, int64_t x)
+static int64_t tab_stop(const struct wp_pattr *p, int64_t x, unsigned *align)
 {
-    for (unsigned i = 0; i < p->ntabs; i++) if (px64(p->tabs[i]) > x) return px64(p->tabs[i]);
+    *align = WP_TAB_LEFT;
+    for (unsigned i = 0; i < p->ntabs; i++) if (px64(p->tabs[i]) > x) { *align=p->tab_align[i]; return px64(p->tabs[i]); }
     int64_t step = px64(TAB_DEFAULT), start = p->ntabs ? px64(p->tabs[p->ntabs - 1]) : 0;
     if (x < start) x = start;
     return (x / step + 1) * step;
+}
+/* A right/center/decimal tab aligns the following field, across formatting
+ * runs. Use the same paragraph lookahead for layout, painting and caret hit
+ * testing. A field wider than the gap starts at the current position. */
+static int64_t tab_position(const struct wp_doc *d,const struct wp_text_ops *o,const struct wp_pattr *p,int64_t x,size_t at)
+{
+    unsigned align; int64_t stop=tab_stop(p,x,&align);
+    if (align==WP_TAB_LEFT) return stop;
+    size_t end; wp_para_at(d,at,NULL,&end);
+    struct cursor c={d,0,0,0}; seek(&c,at);
+    struct atom a; int64_t width=0,decimal=-1;
+    const char *point=localeconv()->decimal_point;
+    if (!point || !*point) point=".";
+    size_t point_len=strlen(point);
+    while (next_atom(&c,end,&a)) {
+        if (a.kind==A_TAB || a.kind==A_BREAK) break;
+        if (a.kind==A_PIC) { int w,h; wp_layout_pic_size(d,&a.a,&w,&h); width+=(int64_t)w*64; }
+        else {
+            if (align==WP_TAB_DECIMAL && decimal<0) {
+                for (size_t i=a.start;i<a.end;i++) if (point_len<=a.end-i && !memcmp(d->text+i,point,point_len)) { decimal=width+measure(o,d,&a.a,a.start,i); break; }
+            }
+            width+=measure(o,d,&a.a,a.start,a.end);
+        }
+    }
+    int64_t shift=align==WP_TAB_CENTER ? width/2 : align==WP_TAB_DECIMAL && decimal>=0 ? decimal : width;
+    return stop-shift>x ? stop-shift : x;
 }
 static int px_of(int64_t x64) { return (int)((x64 + 32) >> 6); }
 
@@ -181,7 +209,7 @@ static int layout_para(struct para_state *s, struct cursor *c, size_t ps, size_t
             continue;
         }
         if (a.kind == A_TAB) {
-            int64_t stop = tab_stop(pa, s->x);
+            int64_t stop = tab_position(s->d,s->o,pa,s->x,a.end);
             note(s, &a.a);
             s->x = stop; s->last = stop; s->content = 1; s->gaps = s->nsp;
             continue;
@@ -346,7 +374,7 @@ void wp_layout_pieces(const struct wp_layout *l, const struct wp_doc *d, const s
         struct wp_piece p = {a.start, a.end, 0, 0, a.a, WP_PIECE_TEXT};
         if (a.kind == A_BREAK) continue;
         if (a.kind == A_TAB) {
-            int64_t stop = tab_stop(pa, x);
+            int64_t stop = tab_position(d,o,pa,x,a.end);
             p.kind = WP_PIECE_TAB; p.x = ln->shift + px_of(x); p.w = px_of(stop) - px_of(x);
             x = stop;
         } else if (a.kind == A_PIC) {

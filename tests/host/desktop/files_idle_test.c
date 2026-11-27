@@ -56,6 +56,18 @@ static void finish_scan(void)
     while(app.reading) { assert(clock_ns(CLOCK_MONOTONIC)<end); turn(0); pause_ms(2); }
     for(unsigned i=0;i<DU_TIMERS;i++) assert(!ui.timers[i].active || ui.timers[i].id!=T_BROWSER);
 }
+/* Details layout must measure the newly published model, including after a
+ * structural scan replaces the allocation that owned the previous labels. */
+static void current_rows(void)
+{
+    struct du_widget *list=W(&app,W_LIST);
+    assert(list->view==DU_DETAILS && list->count==app.model.count);
+    for(unsigned i=0;i<list->count;i++) {
+        assert(list->items[i].text[0]==app.model.entries[i].name);
+        assert(!strcmp(list->items[i].text[0],app.model.entries[i].name));
+    }
+    ui.dirty=1; du_render(&ui);
+}
 static void run_period(unsigned seconds,int old)
 {
     baseline=old; turns=paints=0; cpu_spent=ping_max=0;
@@ -125,13 +137,18 @@ int main(int argc,char **argv)
     assert(!worker->busy && !worker->pending && !worker->result); pthread_mutex_unlock(&worker->lock);
     puts("PASS F2-86 Files idle worker: browser timer stopped, renders=0 compared_rows=0 per simulated second");
     assert(!fm_join(path,directory,"new.txt")); int fd=open(path,O_CREAT|O_WRONLY,0600); assert(fd>=0 && !close(fd));
-    app.media_polled=0; assert(!scan_submit(&app,SCAN_MEDIA,NULL,0)); finish_scan(); assert(app.model.count==1025);
-    assert(!unlink(path)); app.media_polled=0; assert(!scan_submit(&app,SCAN_MEDIA,NULL,0)); finish_scan(); assert(app.model.count==1024);
+    app.media_polled=0; assert(!scan_submit(&app,SCAN_MEDIA,NULL,0)); finish_scan(); assert(app.model.count==1025); current_rows();
+    assert(!unlink(path)); app.media_polled=0; assert(!scan_submit(&app,SCAN_MEDIA,NULL,0)); finish_scan(); assert(app.model.count==1024); current_rows();
     /* External clipboard publication updates Paste without a synchronous idle scan. */
     snprintf(path,sizeof(path),"%s.clip",directory); FILE *clip=fopen(path,"wb"); assert(clip);
     assert(fputs("C\n/Programs/example\n",clip)>=0 && !fclose(clip));
     app.media_polled=0; assert(!scan_submit(&app,SCAN_MEDIA,NULL,0)); finish_scan();
     assert(app.model.clipboard_count==1 && !W(&app,C_PASTE)->disabled);
+    /* Navigation also replaces the model: exercise both zero and nonzero rows. */
+    assert(!fm_join(path,directory,"empty")); assert(!mkdir(path,0700));
+    assert(!files_navigate(&app,path)); finish_scan(); assert(!app.model.count); current_rows();
+    assert(!files_navigate(&app,directory)); finish_scan(); assert(app.model.count==1025); current_rows();
+    assert(!rmdir(path));
     files_destroy(&app); du_window_destroy(&window); assert(!rt_handles() && !rt_mappings());
     puts("PASS Files idle: external process writes every 100 ms, one listing/s, in-place metadata, changed rows, unchanged no-paint, add/remove");
     return 0;

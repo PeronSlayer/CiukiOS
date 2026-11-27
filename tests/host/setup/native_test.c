@@ -3,6 +3,7 @@
  * mutation entry point is supplied: linking one would defeat this boundary. */
 #include "../../../apps/setup/native.h"
 #include "../../../sdk/libdisk/include/libdisk.h"
+#include "../../../apps/accounts/adapter.h"
 #include "../../../apps/hwreport/report.h"
 #include "../../../apps/hwreport/textframe.h"
 #include <ciuki/channel.h>
@@ -14,6 +15,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <stdio.h>
 #ifdef __linux__
 #undef _SC_ARG_MAX
 #undef _SC_OPEN_MAX
@@ -47,6 +50,14 @@ int __real_waitpid(pid_t,int *,int);
 int __wrap_waitpid(pid_t pid,int *status,int options){assert(pid==77&&options==WNOHANG);*status=0;return pid;}
 static uint32_t removable;
 static unsigned power_calls, presents;
+static int power_errno, power_query_result;
+static uint32_t source_time_flags=CIUKI_TIME_RTC_LOCAL;
+static int32_t source_time_offset=3600;
+int ciuki_time_zone(struct ciuki_time_zone *q,uint32_t operation)
+{
+    assert(operation==CIUKI_TIME_GET);
+    *q=(struct ciuki_time_zone){.flags=source_time_flags,.local_seconds=1792710000+source_time_offset,.utc_seconds=1792710000}; return 0;
+}
 int ciuki_display_info(int fd,struct ciuki_framebuffer_info *v){assert(fd==61);v->width=800;v->height=600;v->bpp=32;return 0;}
 int ciuki_surface_create(uint32_t w,uint32_t h,uint32_t fmt){assert(w==800&&h==600&&fmt==CIUKI_SURFACE_XRGB8888);return open("/dev/null",O_RDWR);}
 void *ciuki_surface_map(int fd,int prot){(void)fd;int zero=open("/dev/zero",O_RDWR);assert(zero>=0);void *p=mmap(NULL,800*600*4,prot,MAP_PRIVATE,zero,0);close(zero);return p;}
@@ -55,7 +66,7 @@ int ciuki_input_read(int fd,struct ciuki_input_event *e,uint32_t cap){(void)e;as
 int ciuki_devices(struct ciuki_devices_info *d){d->count=0;return 0;}
 int ciuki_display_query(struct ciuki_display_info *d){d->vbe_version=0x200;return 0;}
 int ciuki_net_status(struct ciuki_net_state *s){s->present=0;return 0;}
-int ciuki_power(uint32_t action){assert(action==CIUKI_POWER_REBOOT||action==CIUKI_POWER_OFF);power_calls++;return 0;}
+int ciuki_power(uint32_t action){if(action==CIUKI_POWER_QUERY)return power_query_result;assert(action==CIUKI_POWER_REBOOT||action==CIUKI_POWER_OFF);power_calls++;if(power_errno){errno=power_errno;return -1;}return 0;}
 int ciuki_power_status(struct ciuki_power_status *s){s->version=CIUKI_POWER_VERSION;s->size=sizeof(*s);s->shutdown_requests=5;return 0;}
 int ciuki_proc_list(void *b,uint32_t cap){assert(cap==sizeof(struct ciuki_proc_system));((struct ciuki_proc_system *)b)->usable_pages=32768;return 0;}
 int ciuki_devctl(int fd,uint32_t op,void *b,uint32_t cap){
@@ -68,6 +79,16 @@ int ciuki_devctl(int fd,uint32_t op,void *b,uint32_t cap){
     errno=ENOTSUP;return -1;
 }
 const char *disk_refusal_text(enum disk_refusal r){(void)r;return "supported";}
+/* fx-testerlogs round 2: libdisk's read-only raw read, scripted. */
+static struct disk_error_info raw_error_info; static unsigned raw_calls; static int raw_fail;
+int disk_read_raw(unsigned disk,uint64_t lba,uint32_t count,void *buf)
+{
+    raw_calls++; memset(&raw_error_info,0,sizeof(raw_error_info));
+    if(raw_fail){raw_error_info=(struct disk_error_info){.code=DISK_EIO,.err=EIO,.disk=disk,.lba=lba,.count=count};return DISK_EIO;}
+    for(uint32_t i=0;i<count;i++){memset((char *)buf+512u*i,0,512);snprintf((char *)buf+512u*i,512,"disk%u lba%llu",disk,(unsigned long long)(lba+i));}
+    return 0;
+}
+const struct disk_error_info *disk_last_error(void){return &raw_error_info;}
 int disk_enumerate(struct disk_list *v){
     memset(v,0,sizeof(*v));v->count=4;struct disk_entry *d=&v->disk[0];d->present=d->installable=1;
     strcpy(d->id.model,"Generic disk");strcpy(d->id.serial,"SERIAL");d->id.sector_size=512;d->id.sectors=16*1024*1024;
@@ -85,6 +106,24 @@ void native_tests(const uint32_t *portrait)
     const char *manifest="{\"boot_image\":{\"files\":[{\"component\":\"system\",\"path\":\"/System/VMM.ELF\",\"size\":4097},{\"component\":\"dos-unified\",\"path\":\"/DOS.IMG\",\"size\":1024}]},\"iso_tree\":[{\"path\":\"SOURCES/CIUKIOS.ZIP\",\"size\":8180}]}";
     put("mnt/d/CDMANIFE.JSN",manifest,strlen(manifest));
     struct st_host h;assert(!st_native_open(&h,61,62));removable=1u<<5;
+    int32_t offset=0;assert(h.rtc_offset && !h.rtc_offset(h.ctx,&offset) && offset==3600);
+    source_time_flags=CIUKI_TIME_RTC_UNSET;
+    assert(!h.rtc_offset(h.ctx,&offset) && offset==3600);
+    source_time_offset=0; /* read-only fresh CD: kernel still uses UTC0 */
+    assert(!h.rtc_offset(h.ctx,&offset) && offset==0);
+    struct st_app clock_app={.h=h,.tz=st_zone_find("Europe/Rome")};
+    const int64_t walls[]={1794657600,1782907200}; /* 12:00 CET / CEST calendars */
+    const int32_t biases[]={3600,7200};
+    for (unsigned i=0;i<2;i++) {
+        int64_t instant=st_clock_basis(&clock_app,walls[i]);
+        assert(instant==walls[i]-biases[i]);
+        assert(instant+st_zone_offset(clock_app.tz,60,instant)==walls[i]);
+        clock_app.clock_utc=1; assert(st_clock_basis(&clock_app,walls[i])==walls[i]); clock_app.clock_utc=0;
+    }
+    source_time_flags=0; /* explicit UTC source must preserve its instant */
+    assert(h.rtc_offset(h.ctx,&offset)==-ENOTSUP);
+    assert(st_clock_basis(&clock_app,walls[0])==walls[0]);
+    source_time_flags=CIUKI_TIME_RTC_LOCAL; source_time_offset=3600;
     char data[4096];size_t n=0;
     assert(h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)==0&&n==strlen(state));
     assert(h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,4,&n)==-EFBIG);
@@ -105,20 +144,63 @@ void native_tests(const uint32_t *portrait)
     assert(h.write_file(NULL,"F:\\..\\..\\SYSTEM\\SETUP.STATE","bad",3)==-EROFS);
     assert(!h.write_file(NULL,"F:\\SETUP.STS","status=complete",15));
     removable=0;assert(h.write_file(NULL,"F:\\SETUP.STS","bad",3)==-EROFS);removable=1u<<5;
+    /* fx-testerlogs round 2 (review finding 7): a whole file or nothing. The
+     * bytes go to an exclusively created CIUKxxxx.TMP beside the target and
+     * replace it with one rename only when written and synced; another
+     * program's temporary is never touched. */
+    {
+        char q[1024],got[64];
+        assert(h.publish_file && h.read_sectors);
+        put("mnt/f/CIUKILOG.ZIP","earlier",7);put("mnt/f/CIUKILOG.TMP","another program",15);
+        assert(!h.publish_file(NULL,"F:\\CIUKILOG.ZIP","complete archive",16,NULL));
+        snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.ZIP");FILE *g=fopen(q,"rb");assert(g);size_t k=fread(got,1,sizeof(got),g);fclose(g);
+        assert(k==16 && !memcmp(got,"complete archive",16));
+        snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.TMP");g=fopen(q,"rb");assert(g);k=fread(got,1,sizeof(got),g);fclose(g);
+        assert(k==15 && !memcmp(got,"another program",15));
+        unsigned temporaries=0;DIR *dir=opendir(ST_NATIVE_ROOT "/mnt/f");assert(dir);struct dirent *e;
+        while((e=readdir(dir)))if(!strncmp(e->d_name,"CIUK",4)&&strcmp(e->d_name,"CIUKILOG.TMP")&&strcmp(e->d_name,"CIUKILOG.ZIP"))temporaries++;
+        closedir(dir);assert(!temporaries);
+        /* Not USB, or the stick removed: refused, the earlier archive kept. */
+        assert(h.publish_file(NULL,"E:\\CIUKILOG.ZIP","x",1,NULL)==-EROFS);
+        removable=0;assert(h.publish_file(NULL,"F:\\CIUKILOG.ZIP","x",1,NULL)==-EROFS);removable=1u<<5;
+        /* A publication that cannot complete (the target is a busy folder): the temporary removed, the target as it was. */
+        directory("mnt/f/BUSY.ZIP");directory("mnt/f/BUSY.ZIP/inner");
+        assert(h.publish_file(NULL,"F:\\BUSY.ZIP","x",1,NULL)<0);
+        struct stat st;snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/BUSY.ZIP/inner");assert(!stat(q,&st)&&S_ISDIR(st.st_mode));
+        dir=opendir(ST_NATIVE_ROOT "/mnt/f");assert(dir);
+        while((e=readdir(dir)))if(!strncmp(e->d_name,"CIUK",4)&&strcmp(e->d_name,"CIUKILOG.TMP")&&strcmp(e->d_name,"CIUKILOG.ZIP"))temporaries++;
+        closedir(dir);assert(!temporaries);
+        snprintf(q,sizeof(q),ST_NATIVE_ROOT "/mnt/f/CIUKILOG.ZIP");g=fopen(q,"rb");assert(g);k=fread(got,1,sizeof(got),g);fclose(g);
+        assert(k==16 && !memcmp(got,"complete archive",16));
+        /* Review finding 9: raw sectors through libdisk, read only; its error as a negative errno. */
+        uint8_t sector[1024];assert(!h.read_sectors(NULL,0,2048+9,2,sector)&&raw_calls==1&&!strcmp((char *)sector,"disk0 lba2057")&&!strcmp((char *)sector+512,"disk0 lba2058"));
+        raw_fail=1;assert(h.read_sectors(NULL,0,2048,1,sector)==-EIO);raw_fail=0;
+    }
     char large[70000];memset(large,'q',sizeof(large));put("mnt/e/SYSTEM/BOOT.LOG",large,sizeof(large));
-    assert(!h.copy_file(NULL,"E:\\SYSTEM\\BOOT.LOG","F:\\BOOT.LOG",data,sizeof(data)));
-    char p[1024];snprintf(p,sizeof(p),ST_NATIVE_ROOT "/mnt/f/BOOT.LOG");FILE *f=fopen(p,"rb");assert(f);for(unsigned i=0;i<sizeof(large);i++)assert(fgetc(f)=='q');assert(fgetc(f)==EOF);fclose(f);
-    assert(h.copy_file(NULL,"E:\\SYSTEM\\BOOT.LOG","E:\\SYSTEM\\COPY.LOG",data,sizeof(data))==-EROFS);
+    /* fx-testerlogs round 3: the raw copy (copy_file) is retired; a file larger than the caller's buffer is -EFBIG. */
+    assert(h.read_file(NULL,"E:\\SYSTEM\\BOOT.LOG",data,sizeof(data),&n)==-EFBIG);
+    char p[1024];
     assert(!h.read_file(NULL,"E:\\SYSTEM\\SETUP.STATE",data,sizeof(data),&n)&&n==strlen(state)&&!memcmp(data,state,n));
     struct st_size s[SETUP_COMP_COUNT];assert(!h.catalogue(NULL,s));assert(s[0].bytes==4097&&s[0].alloc_bytes==8192&&s[1].bytes==1024&&s[7].bytes==8180);
     struct st_disk d[4];assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);
+    directory("mnt/e/CiukiOS");directory("mnt/e/CiukiOS/System");directory("mnt/e/CiukiOS/System/Security");
+    put("mnt/e/CiukiOS/System/SETUP.STATE",state,strlen(state));
+    put("mnt/e/CiukiOS/System/Security/probe","native",6);
+    snprintf(p,sizeof(p),ST_NATIVE_ROOT "/mnt/e/SYSTEM/SETUP.STATE");assert(!unlink(p));
+    assert(h.disks(NULL,d,4)==1&&d[0].install==ST_INSTALL_DONE&&strlen(d[0].release)==64);
+    struct acct_io io;assert(!h.repair_io(NULL,'E',&io));
+    assert(!io.read(io.ctx,"probe",data,sizeof(data),&n)&&n==6&&!memcmp(data,"native",6));
     struct st_cd cd;assert(!h.cd(NULL,&cd)&&cd.slot==1&&cd.unit==0&&cd.ready);assert(!h.eject(NULL));assert(h.media_present(NULL)==1);
     struct st_volume v[26];int count=h.volumes(NULL,v,26);assert(count==4);int found=0;for(int i=0;i<count;i++)if(v[i].letter=='F'){assert(v[i].usb&&v[i].writable);found=1;}assert(found);
     uint64_t mem=0;assert(!h.memory(NULL,&mem)&&mem==128*1024);
     uint32_t *pixels=calloc(ST_W*ST_H,4);assert(pixels);h.present(NULL,pixels,ST_W,ST_H);free(pixels);assert(presents==1);
     assert(!h.reboot(NULL)&&power_calls==1);
     struct ciuki_power_status ps={0};assert(!h.power_status(NULL,&ps)&&ps.shutdown_requests==5&&ps.size==sizeof(ps));
-    assert(!h.power_off(NULL)&&power_calls==2);st_native_close();
+    assert(!h.power_off(NULL)&&power_calls==2);
+    power_errno=EBUSY;assert(h.power_off(NULL)==-EBUSY && h.reboot(NULL)==-EBUSY);
+    power_query_result=CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN;
+    assert(h.power_query(NULL)==power_query_result);
+    power_errno=0;power_query_result=0;st_native_close();
     const char *invalid[]={"{}","{\"x\":01}","{\"x\":1,}","{\"x\":true garbage}","{\"x\":\"unterminated}","{\"path\":\"/bad\",\"component\":\"system\",\"size\":18446744073709551615}"};
     for(unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);i++){FILE *in=tmpfile();assert(in);fputs(invalid[i],in);rewind(in);assert(st_manifest_sizes(in,s)<0);fclose(in);}
     puts("PASS production VFS adapter, USB provenance, streaming logs, manifest sizes, generic inventories");

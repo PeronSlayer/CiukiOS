@@ -13,8 +13,14 @@
 #include <ciuki/cpu.h>
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
-#endif
+#include <ciuki/kpages.h>
+/* lowmem2: the USB_HOST_MAX host records (about 241 KiB) are a NORMAL page
+ * run taken when usb_init finds the first controller, never image .bss in
+ * the 16 MiB boot map; every use is bounded by host_count. */
+static struct usb_host *hosts;
+#else
 static struct usb_host hosts[USB_HOST_MAX];
+#endif
 static unsigned host_count;
 static struct usb_host *irq_hosts[USB_HOST_MAX];
 static struct kwait input_changed;
@@ -39,6 +45,24 @@ bool usb_input_ready(void)
 }
 unsigned usb_count(void) { return host_count; }
 const struct usb_host *usb_get(unsigned i) { return i < host_count ? &hosts[i] : 0; }
+/* fx-usbstick round 2: the topology worker's phase (struct usb_host). Only
+ * the worker's own turns write it once the worker exists; before that (and
+ * in host harnesses, which have no tasks) any caller of usb_step does. A new
+ * phase starts a new stuck episode. */
+static bool on_worker(const struct usb_host *h)
+{
+#ifndef CIUKI_USB_HOST
+    return !h->rh_worker || (void *)g_current == h->rh_worker;
+#else
+    (void)h; return true;
+#endif
+}
+static void worker_phase(struct usb_host *h, const char *phase)
+{
+    if (!on_worker(h)) return;
+    h->worker_phase = phase; h->worker_since = h->io.now ? h->io.now(h->io.cookie) : 0;
+    h->worker_wait_site = 0; h->worker_stuck_reported = 0;
+}
 uint32_t usb_read(struct usb_host *h, unsigned at, unsigned width)
 {
     uint32_t v = h->io.read(h->io.cookie, at, width);
@@ -363,29 +387,51 @@ uint64_t usb_hid_deadline(struct usb_host *h)
     }
     return due;
 }
+/* fx-usbstick round 2: the worker waiting for a reservation another task
+ * holds (or for a suspended controller) is in phase "reservation" with the
+ * waiting caller as its site; its earlier phase resumes once it has it. */
+struct take_wait { const char *phase; uint64_t since; bool waited; };
+static void take_waiting(struct usb_host *h, struct take_wait *w, uintptr_t site)
+{
+    if (w->waited || !on_worker(h)) return;
+    w->waited = true; w->phase = h->worker_phase; w->since = h->worker_since;
+    worker_phase(h, "reservation"); h->worker_wait_site = site;
+}
+static void take_done(struct usb_host *h, const struct take_wait *w)
+{
+    if (!w->waited) return;
+    h->worker_phase = w->phase; h->worker_since = w->since; h->worker_wait_site = 0; h->worker_stuck_reported = 0;
+}
 void usb_host_take(struct usb_host *h)
 {
+    struct take_wait w = {0};
+    uintptr_t site = (uintptr_t)__builtin_return_address(0);
     for (;;) {
         fs_lock_take(&h->transfer_lock);
-        if (!h->busy && !h->suspended) { h->busy = true; return; }
+        if (!h->busy && !h->suspended) { h->busy = true; h->busy_site = site; take_done(h, &w); return; }
         usb_hid_service(h);
         fs_lock_drop(&h->transfer_lock);
+        take_waiting(h, &w, site);
         h->io.sleep(h->io.cookie, 1);
     }
 }
 void usb_host_drop(struct usb_host *h)
-{ h->busy = false; fs_lock_drop(&h->transfer_lock); }
+{ h->busy = false; h->busy_site = 0; fs_lock_drop(&h->transfer_lock); }
 bool usb_host_take_until(struct usb_host *h, uint64_t deadline)
 {
+    struct take_wait w = {0};
+    uintptr_t site = (uintptr_t)__builtin_return_address(0);
     for (unsigned waits = 0; waits < USB_BIND_TIMEOUT_MS; waits++) {
-        if (usb_expired(h, deadline)) return false;
+        if (usb_expired(h, deadline)) break;
         if (fs_lock_try_take(&h->transfer_lock)) {
-            if (!h->busy && !h->suspended) { h->busy = true; return true; }
+            if (!h->busy && !h->suspended) { h->busy = true; h->busy_site = site; take_done(h, &w); return true; }
             usb_hid_service(h);
             fs_lock_drop(&h->transfer_lock);
         }
+        take_waiting(h, &w, site);
         h->io.sleep(h->io.cookie, 1);
     }
+    take_done(h, &w);
     return false;
 }
 void usb_poll_pause(struct usb_host *h, unsigned ms)
@@ -432,8 +478,11 @@ int usb_retire_frames(struct usb_host *h, unsigned off, unsigned width, unsigned
     }
     usb_host_quarantine(h, "frame_clock_stalled"); return -USB_ETIMEDOUT;
 }
+extern void usb_force_device_detach(struct usb_device *,bool) __attribute__((weak));
 void usb_detach(struct usb_device *d, const char *reason)
 {
+    if (usb_force_device_detach)
+        usb_force_device_detach(d,reason && !strncmp(reason,"disconnected",sizeof("disconnected")));
     usb_storage_detach(d);
     for (unsigned i = 0; i < USB_HID_MAX; i++) usb_hid_release(d, &d->hid[i]);
     for (unsigned i = 0; i < d->hub_ports; i++) if (d->hub_child[i]) {
@@ -506,6 +555,7 @@ static void quiesce_abandon(void)
 {
     for (unsigned i = 0; i < host_count; i++) if (!hosts[i].quarantined) hosts[i].quiescing = false;
 }
+extern int usb_force_quiesce(struct usb_host *) __attribute__((weak));
 int usb_power_quiesce(void)
 {
     /* Retain arenas/claims even after a proved stop. Each general transfer
@@ -518,6 +568,10 @@ int usb_power_quiesce(void)
         if (!h->owned) continue;
         if (h->quarantined && h->reason && !strncmp(h->reason,"shutdown_stopped",17)) continue;
         if (!usb_host_take_until(h, h->io.now(h->io.cookie) + 2000)) { quiesce_abandon(); return -16; }
+        if (usb_force_quiesce) {
+            int force_error=usb_force_quiesce(h);
+            if (force_error) { usb_host_drop(h); quiesce_abandon(); return force_error; }
+        }
         h->ready = false;
         bool stopped = false;
         if (!h->quarantined && h->pci.prog_if == 0) stopped = uhci_isolate(h);
@@ -541,6 +595,17 @@ int usb_power_quiesce(void)
     }
     return 0;
 }
+/* fx-hlautorun: read-only preflight of usb_power_quiesce for call 73 (no
+ * lock, no state change): an owned host quarantined for any reason other
+ * than an earlier proved shutdown stop cannot prove its stop (-USB_EIO). */
+int usb_power_quiesce_blocked(void)
+{
+    for (unsigned i = 0; i < host_count; i++) {
+        const struct usb_host *h = &hosts[i];
+        if (h->owned && h->quarantined && !(h->reason && !strncmp(h->reason, "shutdown_stopped", 17))) return -USB_EIO;
+    }
+    return 0;
+}
 bool usb_power_resume_ready(void)
 {
     for (unsigned i = 0; i < host_count; i++) {
@@ -550,28 +615,123 @@ bool usb_power_resume_ready(void)
     }
     return true;
 }
+static const char *irq_gate_open(struct usb_host *);
+/* standby: the controller kept its context; its saved schedule may run. */
+int usb_resume_bus_master(struct usb_host *h)
+{
+    h->io.config_write(h->io.cookie, 4, h->sleep_regs[10], 2);
+    return (h->io.config_read(h->io.cookie, 4, 2) & 0xffffu) != h->sleep_regs[10] ? -USB_EIO : 0;
+}
+/* standby: Linux v6.12 drivers/usb/core/hub.c finish_port_resume ("10.5.4.5
+ * says be sure devices in the tree are still there": GET_STATUS) and
+ * check_port_resume_type (a port no longer connected and enabled, or with a
+ * connect change, cannot resume normally). NULL when every configured device
+ * answered at its address on its unchanged port; otherwise the reason, and
+ * the core resets the bus: a device the BIOS reset or re-addressed during the
+ * sleep is re-enumerated instead of being left dead (docs/validation/standby.md:
+ * ports connected and enabled, the first HID transfer failed and the device
+ * was quarantined while connected). */
+static const char *resume_verify(struct usb_host *h)
+{
+    for (unsigned i = 0; i < h->device_count && h->ready && !h->quarantined; i++) {
+        struct usb_device *d = &h->devices[i];
+        if (!d->present || d->quarantined) continue;
+        if (!d->parent) {
+            unsigned st = h->ops->port_status(h, d->root_port);
+            if ((st & (USB_PORT_CONNECTED | USB_PORT_ENABLED | USB_PORT_CHANGED)) !=
+                (USB_PORT_CONNECTED | USB_PORT_ENABLED)) {
+                klog("[usb] resume device addr=%u port=%u status=%04x result=lost", d->address, d->root_port + 1u, st);
+                return "port_state";
+            }
+        }
+        if (!d->configured) continue;
+        uint8_t status[2] = {0};
+        int n = usb_control(d, 0x80, 0, 0, 0, status, 2);   /* GET_STATUS, device */
+        if (n != 2) {
+            klog("[usb] resume device addr=%u port=%u get_status=%d result=lost", d->address, d->root_port + 1u, n);
+            return "device_status";
+        }
+    }
+    return NULL;
+}
+/* standby: Linux v6.12 usb_root_hub_lost_power + hub_activate(HUB_RESET_RESUME)
+ * without USB-persist: every device of the bus is logically disconnected and
+ * rediscovered. The controller is reset and its schedule rebuilt by the same
+ * start as at boot (uhci-pci.c uhci_pci_resume: check_and_reset_hc,
+ * finish_reset, configure_hc), the interrupt gate reopened. Every TD dies
+ * with that reset, so slots become reusable (usb_enumerate). Ports are
+ * released: the next topology scan debounces, resets and enumerates what is
+ * connected, as a new device generation. Caller holds the reservation. */
+static int host_reset_resume(struct usb_host *h)
+{
+    unsigned lost = 0;
+    h->ready = false;
+    for (unsigned i = 0; i < h->device_count; i++) {
+        struct usb_device *d = &h->devices[i];
+        if (d->present) { lost++; usb_detach(d, "resume_reset"); }
+    }
+    memset(h->root_child, 0, sizeof(h->root_child)); memset(h->root_blocked, 0, sizeof(h->root_blocked));
+    memset(h->root_status, 0, sizeof(h->root_status));
+    for (unsigned p = 0; p < USB_PORT_MAX; p++) h->root_log[p].quarantine_reported = false; /* records stay rate-limited */
+    int e = 0;
+    if (h->pci.prog_if == 0x20) {
+        /* ehci.c start resets only a halted controller. */
+        usb_write(h, h->ehci_caplen + 8, 0, 4);
+        usb_write(h, h->ehci_caplen, usb_read(h, h->ehci_caplen, 4) & ~1u, 4);
+        e = usb_wait_register(h, h->ehci_caplen + 4, 4, 1u << 12, 1u << 12, 100);
+    }
+    if (!e) e = h->ops->start(h);
+    if (!e && h->pci.prog_if == 0) usb_uhci_finish_reset(h);
+    const char *gate = !e && h->irq_attached ? irq_gate_open(h) : NULL;
+    if (gate) e = -USB_EIO;
+    h->irq_status = 0; h->irq_pending = h->irq_probe_pending = false;
+    h->resume_resets++;
+    if (!e) { h->ready = true; h->next_scan = h->io.now(h->io.cookie); }
+    klog("[usb] resume reset controller=%s reason=%s devices=%u count=%u result=%d%s%s", h->owner,
+         h->resume_reason ? h->resume_reason : "unknown", lost, h->resume_resets, e, gate ? " gate=" : "", gate ? gate : "");
+    return e;
+}
 int usb_host_resume(struct usb_host *h)
 {
     if (!h->suspended) return 0;
     fs_lock_take(&h->transfer_lock);
-    h->io.config_write(h->io.cookie, 4, h->sleep_regs[10], 2);
-    int e = h->io.config_read(h->io.cookie, 4, 2) != h->sleep_regs[10] ? -USB_EIO :
-        h->pci.prog_if == 0 ? usb_uhci_resume(h) :
-        h->pci.prog_if == 0x10 ? usb_ohci_resume(h) : usb_ehci_resume(h);
-    if (!e) for (unsigned i = 0; i < h->device_count; i++) {
-        struct usb_device *d = &h->devices[i];
-        if (!d->present) continue;
-        unsigned st = h->ops->port_status(h, d->root_port);
-        if (!(st & USB_PORT_CONNECTED) || !(st & USB_PORT_ENABLED) || (st & USB_PORT_CHANGED)) { e = -USB_EIO; break; }
-        for (unsigned k = 0; k < USB_HID_MAX; k++) {
-            struct usb_hid *p = &d->hid[k];
-            p->pipe_begin = p->progress_at = p->retire_begin = h->io.now(h->io.cookie);
-            p->next_poll = p->repeat_at = h->io.now(h->io.cookie) + 20;
-        }
+    /* The reservation is held across the restore; delays release the DMA
+     * mutex (usb_poll_pause) while other users wait for it. */
+    h->busy = true; h->suspended = false; h->resume_reason = NULL; h->resume_grace_until = 0;
+    /* Decoding first, bus mastering only once the controller's state is
+     * known to be ours (usb_resume_bus_master) or rebuilt by its start. */
+    h->io.config_write(h->io.cookie, 4, h->sleep_regs[10] & ~4u, 2);
+    int e = 0;
+    if ((h->io.config_read(h->io.cookie, 4, 2) & 0xffffu) != (h->sleep_regs[10] & ~4u)) e = -USB_EIO; /* the function itself is gone */
+    else {
+        int r = h->pci.prog_if == 0 ? usb_uhci_resume(h) :
+            h->pci.prog_if == 0x10 ? usb_ohci_resume(h) : usb_ehci_resume(h);
+        if (r > 0 && !h->resume_reason) h->resume_reason = "controller_state";
+        else if (r < 0) h->resume_reason = "controller_resume";
     }
-    h->suspended = false;
-    if (e) usb_host_quarantine(h, "resume_context_lost");
-    else { h->ready = h->sleep_ready; h->next_scan = h->io.now(h->io.cookie); }
+    if (!e && !h->resume_reason) {
+        h->ready = h->sleep_ready;
+        for (unsigned i = 0; i < h->device_count; i++) {
+            struct usb_device *d = &h->devices[i];
+            if (!d->present) continue;
+            for (unsigned k = 0; k < USB_HID_MAX; k++) {
+                struct usb_hid *p = &d->hid[k];
+                p->pipe_begin = p->progress_at = p->retire_begin = h->io.now(h->io.cookie);
+                p->next_poll = p->repeat_at = h->io.now(h->io.cookie) + 20;
+            }
+        }
+        h->resume_reason = resume_verify(h);
+        if (!h->resume_reason && h->ready) h->resume_grace_until = h->io.now(h->io.cookie) + USB_RESUME_GRACE_MS;
+    }
+    bool reset = !e && h->resume_reason;
+    if (reset) e = host_reset_resume(h);
+    unsigned present = 0;
+    for (unsigned i = 0; i < h->device_count; i++) if (h->devices[i].present) present++;
+    klog("[usb] resume controller=%s action=%s reason=%s devices=%u result=%d", h->owner,
+         e ? "failed" : reset ? "reset" : "kept", h->resume_reason ? h->resume_reason : "none", present, e);
+    h->busy = false;
+    if (e) usb_host_quarantine(h, "resume_failed");
+    else h->next_scan = h->io.now(h->io.cookie);
     fs_lock_drop(&h->transfer_lock);
     return e;
 }
@@ -699,6 +859,24 @@ static bool power_d0(struct usb_host *h)
     }
     return !at;
 }
+/* The controller's interrupt gate and enables, opened once the IRQ member is
+ * attached; also after a resume restart (standby). NULL or the failure. */
+static const char *irq_gate_open(struct usb_host *h)
+{
+    if (h->pci.prog_if == 0) {
+        /* ICH USB_LEGKEY bit 13 gates native PCI interrupts too.
+         * Keep every SMI/trap enable clear (ICH3 §11.1.16). */
+        h->io.config_write(h->io.cookie, 0xc0, 0x2000, 2);
+        if ((h->io.config_read(h->io.cookie, 0xc0, 2) & 0x20bf) != 0x2000) return "irq_gate_failed";
+    }
+    /* Completion/error/root changes only; no per-frame heartbeat. */
+    if (h->pci.prog_if == 0x20) {
+        usb_write(h, h->ehci_caplen + 8, 0x17, 4);
+        if ((h->io.read(h->io.cookie, h->ehci_caplen + 8, 4) & 0x3f) != 0x17) return "ehci_irq_mask_failed";
+    }
+    else usb_write(h, h->pci.prog_if ? 0x10 : 4, h->pci.prog_if ? 0x80000052u : 0x0d, h->pci.prog_if ? 4 : 2);
+    return NULL;
+}
 static int enable_irq(struct usb_host *h)
 {
     for (unsigned i = 0; i < USB_HOST_MAX; i++) if (!irq_hosts[i]) {
@@ -706,22 +884,8 @@ static int enable_irq(struct usb_host *h)
         int err = irq_chain_add(h->pci.irq_line, usb_irq, h->owner);
         if (!err) {
             h->irq_attached = true;
-            if (h->pci.prog_if == 0) {
-                /* ICH USB_LEGKEY bit 13 gates native PCI interrupts too.
-                 * Keep every SMI/trap enable clear (ICH3 §11.1.16). */
-                h->io.config_write(h->io.cookie, 0xc0, 0x2000, 2);
-                if ((h->io.config_read(h->io.cookie, 0xc0, 2) & 0x20bf) != 0x2000) {
-                    usb_host_quarantine(h, "irq_gate_failed"); return -USB_EIO;
-                }
-            }
-            /* Completion/error/root changes only; no per-frame heartbeat. */
-            if (h->pci.prog_if == 0x20) {
-                usb_write(h, h->ehci_caplen + 8, 0x17, 4);
-                if ((h->io.read(h->io.cookie, h->ehci_caplen + 8, 4) & 0x3f) != 0x17) {
-                    usb_host_quarantine(h, "ehci_irq_mask_failed"); return -USB_EIO;
-                }
-            }
-            else usb_write(h, h->pci.prog_if ? 0x10 : 4, h->pci.prog_if ? 0x80000052u : 0x0d, h->pci.prog_if ? 4 : 2);
+            const char *failed = irq_gate_open(h);
+            if (failed) { usb_host_quarantine(h, failed); return -USB_EIO; }
         } else irq_hosts[i] = 0;
         break;
     }
@@ -996,15 +1160,51 @@ int usb_parse_config(struct usb_device *d, const uint8_t *b, unsigned len)
     for (unsigned i = 0; i < count; i++) if (!d->hid[i].endpoint) return -USB_EPROTO;
     return 0;
 }
+/* A record nothing references any more: detached, not quarantined (its
+ * device may still be connected), no storage binding, no live HID pipe, no
+ * parent pointing at it. */
+static unsigned reusable_slot(struct usb_host *h)
+{
+    for (unsigned i = 0; i < h->device_count; i++) {
+        struct usb_device *d = &h->devices[i];
+        if (d->present || d->quarantined || d->storage.bound || d->storage.binding) continue;
+        bool used = false;
+        for (unsigned k = 0; k < USB_HID_MAX; k++) used |= d->hid[k].active || d->hid[k].pipe_state;
+        for (unsigned p = 0; p < h->ports && p < USB_PORT_MAX; p++) used |= h->root_child[p] == i + 1;
+        for (unsigned j = 0; j < h->device_count && !used; j++)
+            for (unsigned p = 0; p < USB_PORT_MAX; p++) used |= h->devices[j].present && h->devices[j].hub_child[p] == i + 1;
+        if (!used) return i;
+    }
+    return USB_DEVICE_MAX;
+}
+static unsigned free_address(struct usb_host *h)
+{
+    for (unsigned a = 1; a <= 127; a++) {
+        bool used = false;
+        for (unsigned i = 0; i < h->device_count && !used; i++) {
+            struct usb_device *d = &h->devices[i];
+            used = d->address == a && (d->present || d->quarantined || d->storage.bound);
+        }
+        if (!used) return a;
+    }
+    return 0;
+}
 int usb_enumerate(struct usb_host *h, unsigned root, unsigned parent, unsigned port, bool low)
 {
     if (!h->ready || h->quarantined) return -USB_EIO;
     if (root >= h->ports || parent > h->device_count ||
         (parent && port >= h->devices[parent - 1].hub_ports)) return -EINVAL;
-    if (h->device_count == USB_DEVICE_MAX || h->next_address > 127) {
+    /* standby: records stay monotonic while there is room (a stopped TD is
+     * never reassigned early); once exhausted, a released record and the
+     * lowest free address are reused, as Linux's per-bus address map does, so
+     * re-enumeration after resume or re-plugging never runs out. */
+    unsigned slot = h->device_count, reuse_address = 0;
+    if (slot == USB_DEVICE_MAX) slot = reusable_slot(h);
+    if (h->next_address > 127) reuse_address = free_address(h);
+    if (slot == USB_DEVICE_MAX || (h->next_address > 127 && !reuse_address)) {
         klog("[usb] quarantine port=%u reason=device_capacity", port); return -ENOSPC;
     }
-    unsigned slot = h->device_count++;
+    if (slot == h->device_count) h->device_count++;
     struct usb_device *d = &h->devices[slot]; memset(d, 0, sizeof(*d));
     d->host = h; d->ep0 = 8; d->low_speed = low; d->root_port = (uint8_t)root;
     d->parent = (uint8_t)parent; d->port = (uint8_t)port; d->present = true;
@@ -1040,19 +1240,21 @@ int usb_enumerate(struct usb_host *h, unsigned root, unsigned parent, unsigned p
     goto failed;
 descriptor_ready:
     d->ep0 = b[7];
-    unsigned addr = h->next_address++;
+    unsigned addr = reuse_address ? reuse_address : h->next_address++;
     err = usb_control(d, 0, 5, (uint16_t)addr, 0, 0, 0); if (err) goto failed;
     d->address = (uint8_t)addr; usb_sleep(h, 2);
     err = usb_control(d, 0x80, 6, 0x100, 0, b, 18);
     if (err != 18 || b[0] != 18 || b[1] != 1 || b[7] != d->ep0 || !b[17]) goto failed;
     d->class_code = b[4]; d->vendor = (uint16_t)le16(b + 8); d->product = (uint16_t)le16(b + 10);
     unsigned serial_index=b[16];
+    unsigned bcd_device=le16(b + 12); /* fx-usbstick: unusual_devs.h matches bcdDevice ranges */
     klog("[usb] device addr=%u vid:pid=%04x:%04x class=%02x speed=%s", d->address, d->vendor, d->product, d->class_code, low ? "low" : d->high_speed ? "high" : "full");
     err = usb_control(d, 0x80, 6, 0x200, 0, b, 9);
     if (err != 9 || b[0] != 9 || b[1] != 2) goto failed;
     unsigned len = le16(b + 2); if (len < 9 || len > sizeof(b)) goto failed;
     err = usb_control(d, 0x80, 6, 0x200, 0, b, len); if (err != (int)len) goto failed;
     err = usb_parse_config(d, b, len); if (err) goto failed;
+    d->storage.bcd_device = (uint16_t)bcd_device; /* usb_parse_config resets d->storage */
     unsigned host_index = 0;
     for (unsigned i = 0; i < host_count; i++) if (&hosts[i] == h) { host_index = i; break; }
     if (!system_admit(0x60000u + host_index * USB_DEVICE_MAX + slot, d->storage.bound ? "usb-storage" : "usb-host")) {
@@ -1108,19 +1310,211 @@ static bool root_debounce(struct usb_host *h, unsigned port)
     }
     return false;
 }
+/* fx-rclick: the IBM APM BIOS's SMI handler re-enabled UHCI legacy support
+ * on the trial machine once APM connected (upd11: the USB mouse's right
+ * button was lost while APM polling ran; the boot where 530Bh failed and
+ * APM stopped kept the mouse whole). Rate-limited records. */
+static unsigned legacy_rearm_count;
+unsigned usb_legacy_rearms(void) { return legacy_rearm_count; }
+void usb_host_legacy_check(struct usb_host *h, const char *when)
+{
+    if (h->pci.prog_if != 0 || !h->owned || h->quarantined || h->suspended) return;
+    unsigned legsup = 0;
+    int r = usb_uhci_legacy_check(h, &legsup);
+    if (!r) return;
+    unsigned n = __atomic_add_fetch(&legacy_rearm_count, 1, __ATOMIC_RELAXED);
+    if (n <= 8 || !(n % 64))
+        klog("[usb] uhci legacy rearmed controller=%s legsup=%04x when=%s result=%d count=%u",
+             h->owner, legsup, when, r, n);
+}
+void usb_legacy_recheck(const char *when)
+{
+    for (unsigned i = 0; i < host_count; i++) usb_host_legacy_check(&hosts[i], when ? when : "check");
+}
+/* standby: a HID transfer that fails within USB_RESUME_GRACE_MS of a resume
+ * that kept the controller's context is the device's lost resume, not a
+ * device fault (Linux v6.12 usbhid hid_io_error -> hid_reset ->
+ * usb_queue_reset_device; a failed reset is a logical disconnect and the
+ * device is rediscovered). Once per resume: the bus is reset and
+ * re-enumerated; later failures keep the quarantine policy. */
+static bool resume_hid_fault(struct usb_host *h, struct usb_device *d)
+{
+    if (!h->resume_grace_until || usb_expired(h, h->resume_grace_until)) { h->resume_grace_until = 0; return false; }
+    h->resume_grace_until = 0;
+    klog("[usb] resume device addr=%u port=%u hid=%s result=lost", d->address, d->root_port + 1u, d->hid_fault);
+    d->hid_fault = NULL;
+    h->resume_reason = "hid_after_resume";
+    if (host_reset_resume(h)) usb_host_quarantine(h, "resume_failed");
+    return true;
+}
+/* fx-usbstick: the root-hub status poll (see struct usb_host). Raw PORTSC
+ * per controller family, without the W1C acknowledgements the worker owns:
+ * UHCI 1.1 2.1.7 (CSC bit 1, PEDC bit 3, CCS bit 0), OHCI 1.0a 7.4.4
+ * (CSC bit 16, PESC bit 17, CCS bit 0), EHCI 1.0 2.3.9 (CSC bit 1, PEC
+ * bit 3, OCC bit 5, CCS bit 0; a companion-owned port belongs to its
+ * companion). Linux v6.12 uhci-hub.c get_hub_status_data reports a port
+ * whose RWC_BITS (OCC|PEC|CSC) are set; a connection state that differs
+ * from what the worker last recorded is also a change here, so a change
+ * acknowledged by firmware (SMI legacy support) is not lost either. */
+static bool rh_port(struct usb_host *h, unsigned p, unsigned *raw, bool *connected)
+{
+    unsigned v; bool change;
+    if (h->pci.prog_if == 0) {
+        v = h->io.read(h->io.cookie, 0x10 + 2 * p, 2) & 0xffffu;
+        if (v == 0xffffu) { *raw = v; return false; }
+        change = v & 0x000au; *connected = v & 1u;
+    } else if (h->pci.prog_if == 0x10) {
+        v = h->io.read(h->io.cookie, 0x54 + 4 * p, 4);
+        if (v == UINT32_MAX) { *raw = v; return false; }
+        change = v & 0x00030000u; *connected = v & 1u;
+    } else {
+        v = h->io.read(h->io.cookie, h->ehci_caplen + 0x44u + 4 * p, 4);
+        if (v == UINT32_MAX || (v & 0x2000u)) { *raw = v; return false; }
+        change = v & 0x2au; *connected = v & 1u;
+    }
+    *raw = v;
+    return change || *connected != !!(h->root_status[p] & USB_PORT_CONNECTED);
+}
+bool usb_rh_poll(struct usb_host *h)
+{
+    if (!h || !h->ops || !h->ready || h->quarantined || h->suspended || !h->scanned) return false;
+    uint64_t now = h->io.now(h->io.cookie);
+    unsigned raw[USB_PORT_MAX] = {0};
+    uint32_t mask = 0;
+    bool connected[USB_PORT_MAX] = {0};
+    for (unsigned p = 0; p < h->ports && p < USB_PORT_MAX; p++)
+        if (rh_port(h, p, &raw[p], &connected[p])) mask |= 1u << p;
+    uint32_t f = usb_irq_save();
+    h->rh_polls++;
+    uint32_t fresh = mask & ~h->rh_pending;
+    if (fresh && !h->rh_pending) { h->rh_pending_since = now; h->rh_pending_scans = h->rh_scans; h->rh_stall_reported = false; }
+    h->rh_pending |= fresh;
+    /* No scan has started since the change was first seen. */
+    bool stall = h->rh_pending && !h->rh_stall_reported && h->rh_scans == h->rh_pending_scans &&
+        (int64_t)(now - h->rh_pending_since) >= (int64_t)USB_RH_STALL_MS;
+    if (stall) h->rh_stall_reported = true;
+    uint32_t pending = h->rh_pending;
+    usb_irq_restore(f);
+    for (unsigned p = 0; fresh && p < h->ports && p < USB_PORT_MAX; p++) {
+        if (!(fresh & (1u << p))) continue;
+        unsigned n = ++h->rh_changes;
+        if (n <= 32 || !(n % 64))
+            klog("[usb] roothub change controller=%s port=%u portsc=%08x connected=%u tick=%llu polls=%u count=%u",
+                 h->owner, p + 1, raw[p], connected[p], now, h->rh_polls, n);
+    }
+    if (stall)
+        klog("[usb] roothub stall controller=%s ports=%x pending_ms=%llu last_scan_ms=%llu busy=%u busy_site=%08lx suspended=%u ready=%u quarantined=%u scans=%u phase=%s phase_ms=%llu wait_site=%08lx",
+             h->owner, pending, now - h->rh_pending_since, now - h->rh_last_scan, h->busy,
+             (unsigned long)h->busy_site, h->suspended, h->ready, h->quarantined, h->rh_scans,
+             h->worker_phase ? h->worker_phase : "none", h->worker_phase ? now - h->worker_since : 0ull,
+             (unsigned long)h->worker_wait_site);
+    return pending != 0;
+}
+/* fx-usbstick round 2 (lead decision 6): name a topology worker stuck in a
+ * wait. The hot-plug regression of 2026-11-22 left no record because the
+ * worker's own loop was the only observer; the poll timer (another thread)
+ * now names a worker that stays in one non-idle phase for
+ * USB_WORKER_STUCK_MS, as Linux v6.12 kernel/hung_task.c
+ * check_hung_uninterruptible_tasks names a task blocked longer than its
+ * timeout ("INFO: task %s:%d blocked for more than %ld seconds"), with the
+ * phase, the wait's caller, the reservation and its taker. */
+static const char *worker_task_text(const struct usb_host *h, char *out, size_t cap)
+{
+#ifndef CIUKI_USB_HOST
+    const struct task *t = h->rh_worker;
+    if (t) {
+        const struct task *dep = t->depends_on;
+        ksnprintf(out, cap, "task=%s id=%u state=%u depends_on=%s", t->name, (unsigned)t->id,
+                  (unsigned)t->state, dep ? dep->name : "none");
+        return out;
+    }
+#else
+    (void)h;
+#endif
+    ksnprintf(out, cap, "task=none");
+    return out;
+}
+static bool worker_idle(const char *phase)
+{
+    return !phase || !strncmp(phase, "idle", 5) || !strncmp(phase, "offline", 8);
+}
+void usb_worker_watch(struct usb_host *h)
+{
+    if (!h || !h->io.now) return;
+    const char *phase = h->worker_phase;
+    uint64_t since = h->worker_since;
+    /* The worker writes phase and start without a lock: a pair that moved
+     * under this read is a new phase, not a stuck one. */
+    if (worker_idle(phase) || phase != h->worker_phase || since != h->worker_since) return;
+    uint64_t now = h->io.now(h->io.cookie);
+    if (now < since || now - since < USB_WORKER_STUCK_MS) return;
+    if (h->worker_stuck_reported && now - h->worker_stuck_reported < USB_WORKER_STUCK_REPEAT_MS) return;
+    h->worker_stuck_reported = now;
+    char task[64];
+    klog("[usb] worker stuck controller=%s %s phase=%s phase_ms=%llu wait_site=%08lx busy=%u busy_site=%08lx suspended=%u ready=%u quarantined=%u pending=%x last_scan_ms=%llu count=%u",
+         h->owner, worker_task_text(h, task, sizeof(task)), phase, now - since,
+         (unsigned long)h->worker_wait_site, h->busy, (unsigned long)h->busy_site, h->suspended, h->ready,
+         h->quarantined, h->rh_pending, h->rh_last_scan ? now - h->rh_last_scan : 0ull, ++h->worker_stuck_records);
+}
+int usb_worker_report(char *out, size_t cap, bool live)
+{
+    (void)live; /* plain fields only: nothing to read from hardware */
+    if (!out || !cap) return 0;
+    out[0] = 0;
+    /* The dump's text buffer holds one line (about 200 bytes): only workers
+     * that are busy, waiting, suspended or have an unserviced root-port
+     * change are spelled out; the idle ones are counted. */
+    size_t at = 0; unsigned idle = 0;
+    for (unsigned i = 0; i < host_count && at + 1 < cap; i++) {
+        const struct usb_host *h = &hosts[i];
+        uint64_t now = h->io.now ? h->io.now(h->io.cookie) : 0, since = h->worker_since;
+        const char *phase = h->worker_phase;
+        if (worker_idle(phase) && !h->busy && !h->suspended && !h->rh_pending) { idle++; continue; }
+        char task[64];
+        int n = ksnprintf(out + at, cap - at, "%s%s %s phase=%s ms=%llu wait=%08lx busy=%u site=%08lx susp=%u pend=%x",
+                          at ? "; " : "", h->owner, worker_task_text(h, task, sizeof(task)), phase ? phase : "none",
+                          phase && now >= since ? now - since : 0ull, (unsigned long)h->worker_wait_site, h->busy,
+                          (unsigned long)h->busy_site, h->suspended, h->rh_pending);
+        if (n < 0) return (int)at;
+        at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+    }
+    if (at + 1 < cap) {
+        int n = ksnprintf(out + at, cap - at, "%sidle=%u/%u", at ? "; " : "", idle, host_count);
+        if (n > 0) at += (size_t)n < cap - at ? (size_t)n : cap - at - 1;
+    }
+    return (int)at;
+}
+extern void usb_force_service(struct usb_host *) __attribute__((weak));
 void usb_step(struct usb_host *h)
 {
     if (!h) return;
     fs_lock_take(&h->transfer_lock);
     usb_hid_service(h);
     if (h->busy || h->suspended) { fs_lock_drop(&h->transfer_lock); return; }
-    if (!h->ready || h->quarantined) { fs_lock_drop(&h->transfer_lock); usb_storage_service(h); return; }
-    h->busy = true;
+    if (!h->ready || h->quarantined) {
+        fs_lock_drop(&h->transfer_lock);
+        worker_phase(h, "storage"); usb_storage_service(h); return;
+    }
+    h->busy = true; h->busy_site = (uintptr_t)__builtin_return_address(0);
     if (!usb_leases_valid(h)) { usb_host_drop(h); return; }
-    if ((!h->scanned || periodic_scan()) && usb_expired(h, h->next_scan)) {
+    if (usb_force_service) usb_force_service(h);
+    /* fx-usbstick: a root-port change seen by the poll is serviced at once,
+     * also with usbscan=0 (Linux keeps root-hub polling in any case). */
+    bool rh_change = h->scanned && h->rh_pending;
+    /* A hub's own port changes are seen only by polling it (its status
+     * interrupt endpoint is not used): a host with a hub keeps the 250 ms
+     * cadence even with usbscan=0, as Linux keeps its hub status URB. */
+    bool hub = false;
+    for (unsigned i = 0; i < h->device_count && !hub; i++) hub = h->devices[i].present && h->devices[i].hub_ports;
+    if ((!h->scanned || periodic_scan() || rh_change || hub) && (rh_change || usb_expired(h, h->next_scan))) {
         uint64_t tick = h->io.now(h->io.cookie);
         bool first_scan = !h->scanned;
+        worker_phase(h, "scan");
+        uint32_t rf = usb_irq_save();
+        h->rh_pending = 0; h->rh_last_scan = tick; h->rh_scans++;
+        usb_irq_restore(rf);
         h->next_scan = tick + 250;
+        usb_host_legacy_check(h, "scan");   /* fx-rclick */
         if (!h->scanned) {
             h->scanned = true; h->scan_window = tick;
             klog("[usb] worker controller=%s first_scan_tick=%llu interval_ms=250", h->owner, tick);
@@ -1209,7 +1603,9 @@ void usb_step(struct usb_host *h)
                     continue;
                 }
                 s = h->ops->port_status(h, p);
+                worker_phase(h, "enumerate");
                 err = usb_enumerate(h, p, 0, p, !!(s & USB_PORT_LOW));
+                worker_phase(h, "scan");
                 if (err > 0) h->root_child[p] = (uint8_t)err;
                 else {
                     if (!h->ready || h->quarantined) break;
@@ -1230,24 +1626,29 @@ void usb_step(struct usb_host *h)
             if (log->pending) usb_port_record(h, p, log->pending, log->result);
             h->root_status[p] = h->ops->port_status(h, p);
         }
-        for (unsigned i = 0; i < h->device_count && h->ready; i++) if (h->devices[i].present && h->devices[i].hub_ports) usb_hub_scan(&h->devices[i]);
+        for (unsigned i = 0; i < h->device_count && h->ready; i++)
+            if (h->devices[i].present && h->devices[i].hub_ports) { worker_phase(h, "hub"); usb_hub_scan(&h->devices[i]); }
         ohci_root_rearm(h);
         usb_uhci_dump_schedule(h);
     }
+    worker_phase(h, "devices");
     for (unsigned i = 0; i < h->device_count && h->ready; i++) {
         struct usb_device *d = &h->devices[i];
         if (!d->configured || !d->present || d->quarantined) continue;
         if (d->tt_pending) usb_ehci_tt_service(d);
         /* A scan first recognizes disconnect/change. A TD failure caused
          * by unplug must not permanently block that port's next generation. */
+        if (d->hid_fault && resume_hid_fault(h, d)) break;
         if (d->hid_fault) { usb_device_quarantine(d,d->hid_fault); continue; }
         usb_hid_recover(d);
+        if (d->hid_fault && resume_hid_fault(h, d)) break;
         if (d->hid_fault) { usb_device_quarantine(d,d->hid_fault); continue; }
         if (!d->present || d->quarantined) continue;
         usb_hid_outputs(d);
     }
     usb_hid_service(h);
     usb_host_drop(h);
+    worker_phase(h, "storage");
     usb_storage_service(h);
 }
 #ifndef CIUKI_USB_HOST
@@ -1302,10 +1703,12 @@ static void service(void *arg)
     struct usb_host *h = arg;
     klog("[usb] worker service=started tick=%llu controllers=%u controller=%s", native_now(0), host_count, h->owner);
     for (;;) {
-        if (!h->ready || h->quarantined) { task_sleep_ms(1000); continue; }
+        if (!h->ready || h->quarantined) { worker_phase(h, "offline"); task_sleep_ms(1000); continue; }
         uint32_t f = irq_save(); h->irq_pending = false; irq_restore(f);
         if (g_current) g_current->device_worker_site=(uint32_t)(uintptr_t)usb_step;
+        worker_phase(h, "step");
         usb_step(h);
+        worker_phase(h, "idle");
         if (g_current) g_current->device_worker_site=0;
         uint64_t now = native_now(0);
         uint64_t due = periodic_scan() ? h->next_scan : now+250;
@@ -1314,6 +1717,29 @@ static void service(void *arg)
         if (h->irq_attached) kwait_wait_until(&h->changed, host_pending, h, deadline_after_ms(ms));
         else task_sleep_ms(ms);
     }
+}
+/* fx-usbstick: Linux v6.12 hcd.c rh_timer_func re-arms on the next HZ/4
+ * boundary ((jiffies/(HZ/4) + 1) * (HZ/4)). The callback runs on the
+ * deferred-work thread (ktimer_run_one), not on the usb-host worker, so a
+ * worker that is not running still has its root-port changes seen,
+ * recorded and woken with a device service deadline (task_device_deadline:
+ * the dispatcher serves it ahead of ordinary work). */
+static void rh_timer_event(void *owner, uint32_t generation, unsigned kind)
+{
+    (void)kind;
+    struct usb_host *h = owner;
+    if (generation != h->rh_generation) return;
+    if (usb_rh_poll(h)) {
+        uint32_t f = irq_save();
+        if (h->rh_worker) task_device_deadline(h->rh_worker, g_ticks);
+        h->irq_pending = true;
+        irq_restore(f);
+        kwait_wake_irq(&h->changed, true);
+    }
+    usb_worker_watch(h); /* fx-usbstick round 2: a worker stuck in a wait */
+    if (h->quarantined) return; /* a quarantined controller is never restarted */
+    uint64_t now = native_now(0);
+    ktimer_arm(&h->rh_timer, (now / USB_RH_POLL_MS + 1) * USB_RH_POLL_MS, 0, h, &h->rh_generation, rh_timer_event);
 }
 static void input_service(void *arg)
 {
@@ -1345,7 +1771,13 @@ static void start_services(void)
         struct task *workers[USB_HOST_MAX] = {0};
         bool failed = false;
         for (unsigned i = 0; i < host_count; i++) {
-            workers[i] = task_create_kernel("usb-host", service, &hosts[i], P_DEVICE);
+            /* fx-usbstick round 2: one name per controller (its PCI
+             * function), so the scheduler watchdog's task=/oldest= and the
+             * hang dump tell the three ICH3-M workers apart. */
+            char name[16];
+            ksnprintf(name, sizeof(name), "usb-%02x:%02x.%u", (unsigned)hosts[i].pci.bus,
+                      (unsigned)hosts[i].pci.dev, (unsigned)hosts[i].pci.fn);
+            workers[i] = task_create_kernel(name, service, &hosts[i], P_DEVICE);
             if (!workers[i]) failed = true;
         }
         struct task *input = task_create_kernel("usb-hid", input_service, 0, P_DEVICE);
@@ -1354,8 +1786,18 @@ static void start_services(void)
             for (unsigned i = 0; i < host_count; i++) if (hosts[i].ready)
                 usb_host_quarantine(&hosts[i], "service_thread_failed");
         } else {
+            for (unsigned i = 0; i < host_count; i++) {
+                struct usb_host *h = &hosts[i];
+                h->rh_worker = workers[i]; h->rh_generation = 1;
+                if (h->ops && !h->quarantined)
+                    ktimer_arm(&h->rh_timer, (native_now(0) / USB_RH_POLL_MS + 1) * USB_RH_POLL_MS, 0, h,
+                               &h->rh_generation, rh_timer_event);
+            }
             for (unsigned i = 0; i < host_count; i++) task_start(workers[i]);
             task_start(input);
+            /* fx-usbstick round 2: the hang diagnostics' dump names the
+             * workers' phases (weak: images without fx-hangdiag2). */
+            if (hangdiag_usb_reporter) hangdiag_usb_reporter(usb_worker_report);
             klog("[usb] worker service=queued tick=%llu controllers=%u", native_now(0), host_count);
         }
     }
@@ -1369,6 +1811,11 @@ void usb_init(void)
         const struct pci_func *p = pci_get(i);
         if (!system_admit(system_pci_id(p->bus, p->dev, p->fn), "usb-host")) continue;
         if (p->class_code != 0x0c || p->subclass != 3 || (p->prog_if != 0 && p->prog_if != 0x10 && p->prog_if != 0x20) || (p->prog_if == 0x20) != (pass == 0)) continue;
+        if (!hosts && !(hosts = kpages_alloc(sizeof(*hosts) * USB_HOST_MAX))) {
+            klog("[usb] native activation skipped reason=host_storage_no_memory bytes=%u",
+                 (unsigned)(sizeof(*hosts) * USB_HOST_MAX));
+            return; /* host_count is 0: no controller was touched */
+        }
         struct usb_host *h = &hosts[host_count++];
         struct usb_io io = {h, native_read, native_write, cfg_read, cfg_write, native_now, native_sleep};
         uint32_t bar = p->bar[p->prog_if ? 0 : 4];

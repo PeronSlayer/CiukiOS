@@ -15,8 +15,33 @@ static void test_dos_properties(void)
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
     c=command_for(w.id,w.generation); c.policy.idle_sensitivity=101;
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
-    c=command_for(w.id,w.generation); c.policy.reserved[7]=1;
+    c=command_for(w.id,w.generation); c.policy.reserved[4]=1;
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.detect_windows=2;
+    CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.detect_windows=1;
+    CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && v->detect_windows);
+    struct v86_frame detection=vf(0x1600,0xaaaa,0xbbbb,0xcccc);
+    CHECK(!interrupt_dispatch(v,&detection,0x2f) && (uint16_t)detection.tf.eax==0x0a04 &&
+        (uint16_t)detection.tf.ebx==0xaaaa && (uint16_t)detection.tf.ecx==0xbbbb);
+    detection=vf(0x160a,0xaaaa,0xbbbb,0xcccc);
+    CHECK(!interrupt_dispatch(v,&detection,0x2f) && !(uint16_t)detection.tf.eax &&
+        (uint16_t)detection.tf.ebx==0x040a && (uint16_t)detection.tf.ecx==3 && (uint16_t)detection.tf.edx==0xcccc);
+    c=command_for(w.id,w.generation);
+    CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && !v->detect_windows);
+    detection=vf(0x1600,0xaaaa,0xbbbb,0xcccc); struct v86_frame hidden=detection;
+    CHECK(dosvm_windows_multiplex(v,&detection)==-ENOSYS && !memcmp(&hidden,&detection,sizeof(hidden)));
+    CHECK(!dosvm_bios(v,&detection,0x2f) && !memcmp(&hidden,&detection,sizeof(hidden)));
+    c=command_for(w.id,w.generation); c.policy.exclusive_foreground=2;
+    CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-EINVAL);
+    c=command_for(w.id,w.generation); c.policy.exclusive_foreground=1;
+    CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && v->exclusive_foreground);
+    CHECK(dosvm_task_foreground()==v->task && v->task->base_priority>=SCHED_FOREGROUND);
+    CHECK(dosvm_input_focus(key,false) && !dosvm_task_foreground());
+    CHECK(v->task->base_priority==bindings[key.id-1].vm_base);
+    CHECK(dosvm_input_focus(key,true) && dosvm_task_foreground()==v->task);
+    c=command_for(w.id,w.generation);
+    CHECK(!dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c)) && !v->exclusive_foreground && !dosvm_task_foreground());
     c=command_for(w.id,w.generation); fake_current=&fake_proc[1];
     CHECK(dosvm_call(CIUKI_DOSVM_POLICY,&c,sizeof(c))==-ESRCH);
     CHECK(dosvm_call(CIUKI_DOSVM_TEXT_CHUNK,&c,sizeof(c))==-ESRCH);
@@ -99,4 +124,31 @@ static void test_dos_properties(void)
     }
     puts("PASS G17 VM policy/text: ownership, zero fields, bounds, safe-point pause, CRTC start/pitch, graphics refusal, window background suspend/resume, wheel polling/callback/reset/saturation");
     puts("PASS G17 idle sensitivity: 0/50/100 detect 16/8/1 empty INT 16h polls");
+    /* Both protected-mode client widths and simulated real-mode calls use
+     * the same property; upper halves and unrelated registers survive. */
+    for (unsigned bits=0;bits<2;bits++) {
+        v=dpmi_vm(true); v86_start(); enter(v,bits!=0);
+        for (unsigned visible=0;visible<2;visible++) {
+            v->detect_windows=visible!=0;
+            cur.tf.eax=0x98761600; cur.tf.ebx=0x12345678; cur.tf.ecx=0xaabbccdd;
+            pm_int(v,0x2f);
+            if (!visible) { step(v,13,0); step(v,13,0); step(v,13,0); }
+            CHECK(in_pm() && cur.tf.eax==(visible ? 0x98760a04u : 0x98761600u) &&
+                cur.tf.ebx==0x12345678 && cur.tf.ecx==0xaabbccdd);
+            cur.tf.eax=0x9876160a; pm_int(v,0x2f);
+            if (!visible) { step(v,13,0); step(v,13,0); step(v,13,0); }
+            CHECK(in_pm() && cur.tf.eax==(visible ? 0x98760000u : 0x9876160au) &&
+                cur.tf.ebx==(visible ? 0x1234040au : 0x12345678u) && cur.tf.ecx==(visible ? 0xaabb0003u : 0xaabbccddu));
+            uint16_t data=(uint16_t)cur.tf.ds;
+            rmcs_set(v,0x98761600,0x12345678,0x247,0,0,0,0,0);
+            cur.tf.ebx=0x2f; cur.tf.ecx=0; cur.tf.es=data; cur.tf.edi=0x200;
+            int31(v,0x0300);
+            if (!visible) { step(v,13,0); step(v,13,0); }
+            CHECK(!in_pm() && cur.tf.cs==0xf000 && cur.tf.eip==DPMI_RM_RETURN);
+            step(v,13,0); CHECK(in_pm() && !cf());
+            CHECK(rmcs32(v,0x1c)==(visible ? 0x98760a04u : 0x98761600u) && rmcs32(v,0x10)==0x12345678);
+        }
+        destroy(v,true); empty();
+    }
+    puts("PASS fx-bc PIF detection: V86 policy authority/bounds, hidden/4.10 version, 16/32-bit DPMI and 0300h reflection");
 }

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: MIT
+// fx-gpuplat round 4: <type_traits> of the i686 profiles' C++ subset (README.md).
+#ifndef CIUKI_CXX_TYPE_TRAITS
+#define CIUKI_CXX_TYPE_TRAITS
+namespace std {
+template <class T> struct underlying_type { typedef __underlying_type(T) type; };
+template <class T> using underlying_type_t = typename underlying_type<T>::type;
+template <class T> struct remove_reference { typedef T type; };
+template <class T> struct remove_reference<T &> { typedef T type; };
+template <class T> struct remove_reference<T &&> { typedef T type; };
+template <class T> using remove_reference_t = typename remove_reference<T>::type;
+template <bool B, class T = void> struct enable_if {};
+template <class T> struct enable_if<true, T> { typedef T type; };
+template <bool B, class T = void> using enable_if_t = typename enable_if<B, T>::type;
+template <class T, class U> struct is_same { static constexpr bool value = false; };
+template <class T> struct is_same<T, T> { static constexpr bool value = true; };
+template <class T> struct is_enum { static constexpr bool value = __is_enum(T); };
+}
+#endif

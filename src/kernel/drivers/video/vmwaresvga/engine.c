@@ -34,6 +34,13 @@ static bool hide(struct vmsvga_engine *s)
     s->cursor_visible=false;
     return true;
 }
+static int cursor_off(void *ctx)
+{
+    struct vmsvga_engine *s=ctx;
+    if (hide(s)) return 0;
+    s->cpu_safe=false; vmsvga_engine_quarantine(s,"cursor_disable_failed");
+    return -EIO;
+}
 void vmsvga_engine_quarantine(struct vmsvga_engine *s,const char *why)
 {
     if (!hide(s)) s->cpu_safe=false;
@@ -169,6 +176,23 @@ int vmsvga_engine_submit3d(struct vmsvga_engine *s,const uint32_t *words,unsigne
     W(s,SVGA_REG_SYNC,1);
     return wait_fence(s,fence,wait_us);
 }
+int vmsvga_engine_rebase(struct vmsvga_engine *s)
+{
+    if (!s || !s->initialized) return -EINVAL;
+    if (!s->cpu_safe || s->pending) return -EBUSY;
+    if (!valid(s)) { s->cpu_safe=false; return fault(s,"resource_revoked"); }
+    if (R(s,SVGA_REG_CONFIG_DONE) || R(s,SVGA_REG_BUSY) ||
+        FR(s,SVGA_FIFO_NEXT_CMD)!=FR(s,SVGA_FIFO_STOP)) return fault(s,"foreign_fifo");
+    /* The ring registers are the engine's while it rewrites them: CPU
+     * safety is withdrawn around the stores, as around a packet. */
+    s->cpu_safe=false;
+    FW(s,SVGA_FIFO_MIN,s->min); FW(s,SVGA_FIFO_MAX,s->fifo_size);
+    if (s->fifo_caps&SVGA_FIFO_CAP_RESERVE) FW(s,SVGA_FIFO_RESERVED,0);
+    drain(s);
+    FW(s,SVGA_FIFO_NEXT_CMD,s->min); FW(s,SVGA_FIFO_STOP,s->min); drain(s);
+    s->next=s->min; s->cpu_safe=true;
+    return 0;
+}
 static bool rect(struct vmsvga_engine *s,const struct fb_rect *r)
 {
     return r && r->x>=0 && r->y>=0 && r->width>=0 && r->height>=0 &&
@@ -279,7 +303,7 @@ int vmsvga_engine_init(struct vmsvga_engine *s,const struct vmsvga_io *io,
     s->reason="unsupported_interface";
     s->ops=(struct accel_ops){.ctx=s,.sync=sync_engine,.fill_rect=fill,.copy_rect=copy,
         .cursor_set=cursor_set,.cursor_move=cursor_move,.cursor_show=cursor_show,
-        .stop=stop_engine,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause};
+        .stop=stop_engine,.capabilities=capabilities,.cpu_ready=cpu_ready,.set_pause=set_pause,.cursor_off=cursor_off};
     if (!valid(s) || !fb->present || !fb->mapped || !fb->width || !fb->height ||
         fb->width>INT32_MAX || fb->height>INT32_MAX ||
         (fb->bpp!=16 && fb->bpp!=24 && fb->bpp!=32) ||
@@ -331,7 +355,7 @@ int vmsvga_engine_cursor_test(struct vmsvga_engine *s,uint64_t deadline,
     struct accel_cursor empty={0};
     int e=0;
     for (unsigned i=0;i<4 && !e;i++) {
-        if (g_ticks>=deadline || (cancel && cancel(arg))) { e=g_ticks>=deadline ? -ETIMEDOUT : -EINTR; break; }
+        if (ktime_ticks()>=deadline || (cancel && cancel(arg))) { e=ktime_ticks()>=deadline ? -ETIMEDOUT : -EINTR; break; }
         if (!i) e=cursor_show(s,false);
         else if (i==1) e=cursor_set(s,&empty);
         else if (i==2) e=cursor_move(s,-1,1);

@@ -4,8 +4,11 @@
  * Firmware input failure permits one native attempt with normal lease checks.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kmod.h>
 #include <ciuki/files.h>
 #include <ciuki/clock.h>
+#include <ciuki/sntp.h>
+#pragma weak sntp_service_start
 #include <ciuki/init.h>
 #include <ciuki/fbdev.h>
 #include <ciuki/i8042.h>
@@ -13,15 +16,31 @@
 #include <ciuki/biosvm.h>
 #include <ciuki/registry.h>
 #include <ciuki/storage.h>
+#include <ciuki/bootlog.h>
+#include <ciuki/blackbox.h>
+#include <ciuki/task.h>
+#pragma weak bootlog_snapshot
+#pragma weak bootlog_sync
+#pragma weak bootlog_set_diagnostic
+#pragma weak blackbox_checkpoint
+#pragma weak console_wake
+#include <ciuki/system_settings.h>
 #include <ciuki/audio.h>
 #include <ciuki/net.h>
 #include <ciuki/usb.h>
 #include <ciuki/entropy.h>
 #include <ciuki/splash.h>
 #include <ciuki/smi.h>
+#include <ciuki/hangdiag.h>
+#pragma weak hangdiag_start
+#include <ciuki/hungtask.h>
+#pragma weak hungtask_start
 #include <ciuki/com.h>
 #include <ciuki/joystick.h>
 #include <ciuki/joystick_settings.h>
+extern void native_layout_boot(void) __attribute__((weak));
+extern void display_panel_boot_sync(void) __attribute__((weak)); /* fx-panelbios */
+extern void native_migrate_boot(void) __attribute__((weak));
 #pragma weak joystick_storage_init
 #pragma weak gameport_init
 #pragma weak com_init
@@ -29,8 +48,12 @@
 #pragma weak lpt_init
 #include <ciuki/firmware.h>
 #pragma weak firmware_inventory_start
+#include "../drivers/netlinux/native.h"
+#pragma weak nlc_native_firmware_bind
 #include "../drivers/floppy.h"
 #pragma weak floppy_init
+#include <ciuki/display_addin.h>
+#pragma weak display_addin_boot   /* fx-integfix6 (DM12): 3D add-in boards, drivers/video/addin.c */
 extern void apm_start(void) __attribute__((weak));
 extern int power_platform_start(void) __attribute__((weak));
 #pragma weak entropy_start
@@ -44,12 +67,37 @@ extern void net_settings_load(struct vfs *);
 /* G14 (docs/design/startup-recovery.md 2.1-2.3): driver classes, the
  * Automatic Skip Driver record and safe mode with disks. */
 #include <ciuki/bootstat.h>
+#include <ciuki/update.h>
+#include "../fs/shell_links.h"
+#pragma weak shell_links_boot_service
 #pragma weak bootstat_begin
 #pragma weak bootstat_end
 
 static struct drivers_state state;
 static struct activation_entry activation_ledger[ACTIVATION_LEDGER_MAX];
 static unsigned activation_count;
+static bool boot_log_cancel(void *arg) { (void)arg; return false; }
+static void boot_log_pause(void *arg) { (void)arg; task_sleep_ms(1); }
+static void boot_log_checkpoint(void)
+{
+    if (!bootlog_sync || !bootlog_snapshot) return;
+    /* The writer may have taken the pending activation from init. A
+     * sync on an inactive sink returns immediately. Wait for activation
+     * first, then flush a fixed watermark so new producers cannot extend
+     * this boot checkpoint indefinitely. */
+    uint64_t began=g_ticks;
+    struct bootlog_stats log={0};
+    for (unsigned turn=0;turn<BOOTLOG_SYNC_TIMEOUT_MS;turn++) {
+        bootlog_snapshot(&log);
+        if (log.active || log.error || g_ticks-began>=BOOTLOG_SYNC_TIMEOUT_MS) break;
+        task_sleep_ms(1);
+    }
+    int e=log.error ? log.error : log.active ? bootlog_sync(boot_log_cancel,boot_log_pause,0) : -FS_EAGAIN;
+    if (e) {
+        klog("[init] early disk log checkpoint failed error=%d",e);
+        if (console_wake) console_wake();
+    }
+}
 
 /* f0-55: the boot splash bar follows these records (ciuki/splash.h). */
 static void splash_report(enum splash_phase phase) { if (console_splash_phase) console_splash_phase(phase); }
@@ -133,10 +181,13 @@ static void platform_devices_start(bool safe)
 {
     bool ports = !safe && !skipped(BOOTSTAT_PORTS), power = !safe && !skipped(BOOTSTAT_POWER);
     if (ports) class_begin(BOOTSTAT_PORTS);
-    if (joystick_storage_init && ports) joystick_storage_init(&storage_get()->vfs);
+    if (joystick_storage_init && ports) joystick_storage_init((storage_get() ? &storage_get()->vfs : 0));
     if (gameport_init && ports) gameport_init();
     if (ports) class_end(BOOTSTAT_PORTS);
     if (firmware_inventory_start) firmware_inventory_start();
+    /* fx-voodoo12 round 2 point 8, fx-integfix6: 3D add-in boards' identity
+     * and resource claim only; a board is brought up at its first session. */
+    if (display_addin_boot && !safe) display_addin_boot();
     if (ports) class_begin(BOOTSTAT_PORTS);
     if (floppy_init && ports) floppy_init();
     if (ports) class_end(BOOTSTAT_PORTS);
@@ -157,6 +208,11 @@ void drivers_init(void)
     klog("[init] flag safe_mode=%u boot_flags=%08x activation_seq=%u",
          state.safe, state.boot_flags, state.flag_sequence);
     splash_report(SPLASH_PHASE_DRIVERS);
+    /* fx-testerlogs: "Start with diagnostic logging" (Startup menu 2). */
+    if (cbi_diagnostic_logging(state.boot_flags) && bootlog_set_diagnostic) {
+        bootlog_set_diagnostic(true);
+        klog("[bootlog] diagnostic logging on: immediate drains, verbose records, black box every 250 ms");
+    }
     if (g_boot.input_policy == CBI_INPUT_FIRMWARE && !state.firmware)
         klog("[init] input_policy=firmware source=unknown action=native");
 
@@ -197,6 +253,13 @@ void drivers_init(void)
         .reason = state.input_fallback ? "firmware_failed_native_fallback" : state.firmware ? "firmware" : "native",
         .error = state.input_error, .tick = tick, .safe_flag_before = safe_flag_before, .required = true });
     splash_report(SPLASH_PHASE_INPUT);
+    /* fx-vesaddx: an adapter without a linear frame buffer boots on the
+     * text console; with the firmware service available the VESA driver
+     * sets a windowed mode now. Nothing happens on a linear frame buffer. */
+    if (state.fb_called && !state.fb_error && fbdev_windowed_start) {
+        int windowed = fbdev_windowed_start();
+        if (windowed) klog("[init] windowed_framebuffer error=%d console=text", windowed);
+    }
 
     state.ata_sequence = 4;
     tick = g_ticks;
@@ -227,7 +290,47 @@ void drivers_init(void)
         .tick = tick, .safe_flag_before = safe_flag_before, .present = storage, .quarantined = quarantine });
     splash_report(SPLASH_PHASE_ATA);
     storage_init();
+    struct storage *boot_storage = storage_get();
+    bool probe = (g_boot.flags & CBI_F_TEST_REQUEST) &&
+        storage_probe_readonly(g_boot.test_request, g_boot.test_request_len);
+    struct storage_start_policy policy = storage_start_policy(probe, boot_storage && boot_storage->setup_mode);
+    /* The raw recorder has no path/view dependency. Persist mount/repair
+     * records before migration or namespace selection can fail. BOOT.LOG
+     * receives its replay after the selected layout is bound. */
+    klog("[init] volumes mounted; selecting system layout");
+    if (policy.bootlog && blackbox_checkpoint) {
+        int e=blackbox_checkpoint();
+        if (e) { klog("[init] mount checkpoint failed error=%d",e); if (console_wake) console_wake(); }
+    }
+    /* fx-layout R3-4: the system volume's layout is decided here, once,
+     * before any system file is opened by name (update apply included). */
+    /* fx-layout-exec: a requested or interrupted migration to the native
+     * layout runs first; the probe then selects what the executor admitted. */
+    if (native_migrate_boot) native_migrate_boot();
+    if (native_layout_boot) native_layout_boot();
+    /* fx-shutdownL: storage_init only mounts and starts the writer. No
+     * logical system-file client may open before migration AND view binding:
+     * releasing the migration hold alone left a worker race before the bind.
+     * Logging starts as soon as binding is safe, before settings can fail.
+     * Only the pagefile needs the settings policy. */
+    if (boot_storage && boot_storage->ready) {
+        storage_boot_services_start(boot_storage, policy.bootlog, false);
+        klog("[init] layout bound; publishing early boot records");
+        if (policy.bootlog) boot_log_checkpoint();
+        struct storage_volume *system=&boot_storage->volumes[2];
+        if (policy.bootlog && system->present && (system->error || system->fat.readonly || system->fat.layout_recovery || system->fat.mount_pending)) {
+            klog("[init] system volume unavailable error=%d layout_recovery=%u pending=%u; recovery required",
+                 system->error,system->fat.layout_recovery,system->fat.mount_pending);
+            if (console_wake) console_wake();
+        }
+        if (system_settings_load) system_settings_load(&boot_storage->vfs);
+        storage_boot_services_start(boot_storage, false, policy.pagefile);
+    }
     file_clock_start(CIUKI_BUILD_EPOCH, true);
+    /* fx-ota: pending update or rollback set, before any system file opens
+     * (the apply restarts the machine; the rollback continues this start). */
+    if (update_boot_service) update_boot_service();
+    if (shell_links_boot_service) shell_links_boot_service();
     klog("[init] storage done; files bootstrap");
     splash_report(SPLASH_PHASE_STORAGE);
     bool ports = !state.safe && !skipped(BOOTSTAT_PORTS);
@@ -235,19 +338,24 @@ void drivers_init(void)
     if (com_init && ports) com_init();
     if (lpt_init && ports) lpt_init();
     if (ports) class_end(BOOTSTAT_PORTS);
-    int native_files = files_bootstrap(&storage_get()->vfs);
+    int native_files = boot_storage ? files_bootstrap(&boot_storage->vfs) : -ENOMEM;
+    /* fx-kmod: the module manifest compiled into this kernel and the kmod
+     * worker, before the first class that can bind a module (KM8, KM12). */
+    if (kmod_init) kmod_init();
     klog("[init] files result=%d; audio init", native_files);
     splash_report(SPLASH_PHASE_FILES);
     if (audio_init && !skipped(BOOTSTAT_SOUND)) {
         class_begin(BOOTSTAT_SOUND);
-        audio_init(&storage_get()->vfs);
+        audio_init((storage_get() ? &storage_get()->vfs : 0));
         class_end(BOOTSTAT_SOUND);
     }
     klog("[init] audio init done");
     splash_report(SPLASH_PHASE_AUDIO);
-    if (net_settings_load) net_settings_load(&storage_get()->vfs);
+    if (net_settings_load) net_settings_load((storage_get() ? &storage_get()->vfs : 0));
+    if (sntp_service_start) sntp_service_start();
     if (net_init && !skipped(BOOTSTAT_NETWORK)) {
         class_begin(BOOTSTAT_NETWORK);
+        if(nlc_native_firmware_bind)nlc_native_firmware_bind((storage_get() ? &storage_get()->vfs : 0));
         net_init();
         class_end(BOOTSTAT_NETWORK);
     }
@@ -260,9 +368,36 @@ void drivers_init(void)
     /* f1-94: after every UHCI handoff; SMI sampling and LEGACY_USB_EN. */
     if (smi_attribution_init) smi_attribution_init();
     splash_report(SPLASH_PHASE_DEVICES);
-    if (native_files) klog("[files] initialization failed: %d", native_files);
+    /* fx-hangdiag: the previous boot's end (TCO status, breadcrumb, black
+     * box), then the TCO reset of last resort and the NMI watchdog. */
+    if (hangdiag_start) hangdiag_start();
+    /* fx-hungdump: the hung-task scan, the desktop liveness check and the
+     * Alt+SysRq+T/W task dump. */
+    if (hungtask_start) hungtask_start();
+    /* fx-kmod KM11: module code never runs before both have started. They
+     * stay after the USB handoff and the SMI attribution (hangdiag's
+     * tco_arm clears TCO_EN in SMI_EN, which smi_attribution_init samples),
+     * so the audio and network module loads run in this pass instead; the
+     * display module loads later, in its marker worker. */
+    if (kmod_boot_pass) kmod_boot_pass();
+    /* fx-regrelease: claims still held by finished owners (logging only, after the phase report). */
+    registry_check_leaks("panel-detect");
+    registry_check_leaks("probes");
+    if (state.fb_error) registry_check_leaks("fbdev");
+    if (state.input_error) registry_check_leaks("i8042");
+    if (state.ata_error) {
+        registry_check_leaks("ata0");
+        registry_check_leaks("ata1");
+    }
+    if (native_files) {
+        klog("[files] initialization failed: %d", native_files);
+        if (console_wake) console_wake();
+    }
+    /* fx-panelbios: a Savage panel the boot lit by its register is handed to
+     * the video BIOS before anything else sets a mode or starts the engine. */
+    if (display_panel_boot_sync && state.fb_called && !state.fb_error) display_panel_boot_sync();
     /* fx-selftest: a T boot schedules the 2D activation itself, after its
      * pre-desktop mode checks (probes/selftest.c), like the H page avoids it. */
     if (fbdev_accel_schedule && !(g_boot.flags & CBI_F_HW_CHECK) && !(g_boot.flags & CBI_F_SELF_TEST))
-        fbdev_accel_schedule(&storage_get()->vfs);
+        fbdev_accel_schedule((storage_get() ? &storage_get()->vfs : 0));
 }

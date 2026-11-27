@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Raw recorder, exact production code, no filesystem/cache dependency. */
 #include <stdio.h>
 #include <stdlib.h>

@@ -163,6 +163,11 @@ typedef struct {
 #define QS_HOTKEY W32_QS_HOTKEY
 #define QS_INPUT 7u
 #define QS_ALLINPUT 255u
+/* fx-inst-ikernel: "a posted message is in the queue", whatever filter
+ * (Microsoft GetQueueStatus/MsgWaitForMultipleObjectsEx; Wine 10.0
+ * winuser.h). The kernel's wake bits are the Windows 98 set (W32_QS_ALL):
+ * USER waits for it as QS_POSTMESSAGE. */
+#define QS_ALLPOSTMESSAGE 0x100u
 #define MWMO_WAITALL 1u
 #define MWMO_ALERTABLE 2u
 #define MWMO_INPUTAVAILABLE 4u
@@ -179,10 +184,34 @@ typedef struct {
 #define SWP_NOACTIVATE 16u
 #define SWP_SHOWWINDOW 64u
 #define SWP_HIDEWINDOW 128u
+/* fx-winpos: the remaining SetWindowPos flags (Microsoft Learn,
+ * SetWindowPos and WINDOWPOS), the position-change messages and their
+ * structures (WM_WINDOWPOSCHANGING, WM_WINDOWPOSCHANGED, WM_NCCALCSIZE). */
+#define SWP_NOREDRAW 8u
+#define SWP_FRAMECHANGED 0x20u
+#define SWP_NOCOPYBITS 0x100u
+#define SWP_NOOWNERZORDER 0x200u
+#define SWP_NOSENDCHANGING 0x400u
+#define SWP_DEFERERASE 0x2000u
+#define SWP_ASYNCWINDOWPOS 0x4000u
+#define WM_QUERYOPEN 0x13u
+#define WM_WINDOWPOSCHANGING 0x46u
+#define WM_WINDOWPOSCHANGED 0x47u
+#define WM_NCCALCSIZE 0x83u
+typedef struct {
+  HWND hwnd, hwndInsertAfter;
+  int x, y, cx, cy;
+  UINT flags;
+} WINDOWPOS;
+typedef struct {
+  RECT rgrc[3];
+  WINDOWPOS *lppos;
+} NCCALCSIZE_PARAMS;
 #define HWND_TOP ((HWND)0)
 #define HWND_BOTTOM ((HWND)(uintptr_t)1)
 #define HWND_TOPMOST ((HWND)(intptr_t)-1)
 #define HWND_NOTOPMOST ((HWND)(intptr_t)-2)
+#include "window_handles.h"
 #include "clipboard_formats.h"
 
 ATOM W32API RegisterClassA(const WNDCLASSA *);
@@ -217,6 +246,52 @@ typedef struct {
 uint16_t W32API CascadeWindows(HWND, UINT, const RECT *, UINT, const HWND *);
 uint16_t W32API TileWindows(HWND, UINT, const RECT *, UINT, const HWND *);
 UINT W32API ArrangeIconicWindows(HWND);
+/* fx-mdi (WM-15): the multiple-document interface (Microsoft Learn, "About
+ * the Multiple Document Interface" and the MDI reference pages). */
+#define WM_CHILDACTIVATE 0x22u
+#define WM_PARENTNOTIFY 0x210u
+#define WM_NEXTMENU 0x213u
+#define WM_MDICREATE 0x220u
+#define WM_MDIDESTROY 0x221u
+#define WM_MDIACTIVATE 0x222u
+#define WM_MDIRESTORE 0x223u
+#define WM_MDINEXT 0x224u
+#define WM_MDIMAXIMIZE 0x225u
+#define WM_MDITILE 0x226u
+#define WM_MDICASCADE 0x227u
+#define WM_MDIICONARRANGE 0x228u
+#define WM_MDIGETACTIVE 0x229u
+#define WM_MDISETMENU 0x230u
+#define WM_ENTERSIZEMOVE 0x231u
+#define WM_EXITSIZEMOVE 0x232u
+#define WM_MDIREFRESHMENU 0x234u
+#define WS_SYSMENU 0x00080000u
+#define WS_MINIMIZEBOX 0x00020000u
+#define WS_MAXIMIZEBOX 0x00010000u
+#define WS_EX_MDICHILD 0x40u
+#define MDIS_ALLCHILDSTYLES 1u
+typedef struct {
+  HANDLE hWindowMenu;
+  UINT idFirstChild;
+} CLIENTCREATESTRUCT;
+typedef struct {
+  const char *szClass, *szTitle;
+  HANDLE hOwner;
+  int x, y, cx, cy;
+  DWORD style;
+  LPARAM lParam;
+} MDICREATESTRUCTA;
+typedef struct {
+  HANDLE hmenuIn, hmenuNext;
+  HWND hwndNext;
+} MDINEXTMENU;
+LRESULT W32API DefFrameProcA(HWND, HWND, UINT, WPARAM, LPARAM);
+LRESULT W32API DefMDIChildProcA(HWND, UINT, WPARAM, LPARAM);
+HWND W32API CreateMDIWindowA(const char *, const char *, DWORD, int, int, int,
+                             int, HWND, HINSTANCE, LPARAM);
+BOOL W32API TranslateMDISysAccel(HWND, MSG *);
+void W32API CalcChildScroll(HWND, int);
+void W32API ScrollChildren(HWND, UINT, WPARAM, LPARAM);
 LONG W32API GetWindowLongA(HWND, int);
 LONG W32API SetWindowLongA(HWND, int, LONG);
 BOOL W32API SetWindowContextHelpId(HWND, DWORD);   /* G15 */
@@ -231,11 +306,13 @@ BOOL W32API SetWindowTextA(HWND, const char *);
 int W32API GetClassNameA(HWND, char *, int);
 BOOL W32API EnumWindows(WNDENUMPROC, LPARAM);
 BOOL W32API EnumChildWindows(HWND, WNDENUMPROC, LPARAM);
+BOOL W32API EnumThreadWindows(DWORD, WNDENUMPROC, LPARAM);
 HWND W32API FindWindowA(const char *, const char *);
 HWND W32API FindWindowExA(HWND, HWND, const char *, const char *);
 HWND W32API GetParent(HWND);
 HWND W32API SetParent(HWND, HWND);
 HWND W32API GetWindow(HWND, UINT);
+BOOL W32API AnyPopup(void); /* fx-wormsw16 */
 HWND W32API GetTopWindow(HWND);
 HWND W32API GetLastActivePopup(HWND);
 BOOL W32API BringWindowToTop(HWND);
@@ -294,6 +371,8 @@ int W32API ShowCursor(BOOL);
 HCURSOR W32API SetCursor(HCURSOR);
 HCURSOR W32API GetCursor(void);
 HCURSOR W32API LoadCursorA(HINSTANCE, const char *);
+HCURSOR W32API LoadCursorFromFileA(const char *);
+HCURSOR W32API LoadCursorFromFileW(const WCHAR *);
 HCURSOR W32API CreateCursor(HINSTANCE, int, int, int, int, const void *,
                             const void *);
 BOOL W32API DestroyCursor(HCURSOR);
@@ -313,6 +392,8 @@ UINT W32API MapVirtualKeyExA(UINT, UINT, uintptr_t);
 UINT W32API MapVirtualKeyExW(UINT, UINT, uintptr_t);
 int16_t W32API VkKeyScanExA(char, uintptr_t);
 int W32API ToAsciiEx(UINT, UINT, const uint8_t *, uint16_t *, UINT, uintptr_t);
+int W32API ToUnicodeEx(UINT, UINT, const uint8_t *, WCHAR *, int, UINT, uintptr_t);
+int W32API ToUnicode(UINT, UINT, const uint8_t *, WCHAR *, int, UINT);
 DWORD W32API OemKeyScan(uint16_t);
 int W32API GetKeyNameTextA(LONG, char *, int);
 int W32API GetKeyNameTextW(LONG, WCHAR *, int);

@@ -3,6 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "../../../apps/w32srv/registry.h"
 #include "../../../apps/desktop/session_profile.h"
+#include "../../../apps/desktop/desktop_icons_registry.h"
 #include "../../../sdk/win32/services/files.h"
 #include <assert.h>
 #include <errno.h>
@@ -11,17 +12,24 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #define CHECK(x) do { checks++; if(!(x)){fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x);abort();} } while(0)
 static unsigned checks;
 struct file {char name[160];uint8_t *data;size_t n;};
-struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs;};
+/* truncations: write() calls that replace a non-empty file (O_TRUNC); on FAT
+ * each publishes with device barriers (tests/host/fs/test_w32srv_atoms.c).
+ * slot_truncations: those of a SERVICE.CRS.<slot>; hive_truncations: those of
+ * a hive slot *.CRG.<slot> (fx-w32fix round 2: none, slots are rewritten in place). */
+struct disk {struct file f[16];int event,fail;size_t cut;unsigned logs,whole_directory_writes,syncs,truncations,slot_truncations,hive_truncations;};
 static struct file *file(struct disk *d,const char *name)
 {
     struct file *empty=NULL;for(unsigned i=0;i<16;i++){if(!strcmp(d->f[i].name,name))return &d->f[i];if(!d->f[i].name[0])empty=&d->f[i];}
     CHECK(empty);snprintf(empty->name,sizeof(empty->name),"%s",name);return empty;
 }
+/* fx-wormsauto: the window directory record (owner field included). */
+#define WR ((uint32_t)sizeof(struct w32r_window))
 static void clear(struct disk *d){for(unsigned i=0;i<16;i++)free(d->f[i].data);memset(d,0,sizeof(*d));}
 static void clone(struct disk *out,const struct disk *in)
 {
@@ -36,25 +44,36 @@ static int read_memory(void *o,const char *name,uint8_t **out,size_t *n)
 }
 static int write_memory(void *o,const char *name,const void *data,size_t n)
 {
-    struct disk *d=o;int fail=++d->event==d->fail;struct file *f=file(d,name);free(f->data);if(fail&&n>d->cut)n=d->cut;
+    struct disk *d=o;d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12);int fail=++d->event==d->fail;struct file *f=file(d,name);d->truncations+=f->n>0;d->slot_truncations+=f->n>0&&!strncmp(name,"SERVICE.CRS.",12);
+    d->hive_truncations+=f->n>0&&strstr(name,".CRG.")!=NULL;free(f->data);if(fail&&n>d->cut)n=d->cut;
     f->data=malloc(n?n:1);CHECK(f->data);if(n)memcpy(f->data,data,n);f->n=n;return fail?-1:0;
 }
+/* fx-w32fix: an existing window-directory slot is rewritten in place from
+ * offset 0 (no truncating write): that patch is a whole-directory write and
+ * may extend the slot, as the journal append extends SERVICE.CRD. Patching
+ * a file that does not exist fails as posix_io.c's open(O_WRONLY) does.
+ * fx-w32fix round 2: so is an existing hive slot (*.CRG.<slot>). */
 static int patch_memory(void *o,const char *name,size_t off,const void *data,size_t n)
 {
-    struct disk *d=o;struct file *f=file(d,name);int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
-    CHECK(off+n<=f->n);if(n)memcpy(f->data+off,data,n);return fail?-1:0;
+    struct disk *d=o;int slot=!strncmp(name,"SERVICE.CRS.",12)||strstr(name,".CRG.")!=NULL;
+    unsigned i=0;while(i<16&&strcmp(d->f[i].name,name))i++;
+    if(i==16){++d->event;return -1;}
+    struct file *f=&d->f[i];d->whole_directory_writes+=!strncmp(name,"SERVICE.CRS.",12)&&!off;int fail=++d->event==d->fail;if(fail&&n>d->cut)n=d->cut;
+    if(off+n>f->n){CHECK(!strcmp(name,"SERVICE.CRD")||(slot&&!off));size_t old=f->n;f->data=realloc(f->data,off+n);CHECK(f->data);memset(f->data+old,0,off+n-old);f->n=off+n;}
+    if(n)memcpy(f->data+off,data,n);return fail?-1:0;
 }
-static int sync_memory(void *o,const char *n){(void)n;struct disk *d=o;return ++d->event==d->fail?-1:0;}
+static int sync_memory(void *o,const char *n){(void)n;struct disk *d=o;d->syncs++;return ++d->event==d->fail?-1:0;}
 static void log_memory(void *o,const char *n){CHECK(!strncmp(n,"[win32] registry",16));((struct disk *)o)->logs++;}
 static struct wr_io io(struct disk *d){return (struct wr_io){d,read_memory,write_memory,patch_memory,sync_memory,log_memory};}
 static struct wr_server *current;
 static uint32_t client=10,last_error,request_id,corrupt_reply;
+static unsigned pauses;
 static struct w32r_reply r;
 static uint8_t result[W32R_MAX];
 static uint32_t rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,const char *path,const char *name,unsigned type,const void *data,uint32_t n,uint32_t index)
 {
     uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0xf003f,0,(uint32_t)strlen(path)+1,(uint32_t)strlen(name)+1,n};
-    if (op==W32R_PROFILE_ACQUIRE || op==W32R_PROFILE_RELEASE || op==DESK_W32_PROFILE) a.access=0;
+    if (op==W32R_PROFILE_ACQUIRE || op==W32R_PROFILE_RELEASE || op==W32R_PROCESS_OWNER || op==W32R_PRINT_NOTIFY || op==DESK_W32_PROFILE) a.access=0;
     memcpy(input,&a,40);memcpy(input+40,path,a.path_bytes);memcpy(input+40+a.path_bytes,name,a.name_bytes);if(n)memcpy(input+40+a.path_bytes+a.name_bytes,data,n);
     size_t used;CHECK(!wr_dispatch(s,pid,input,40+a.path_bytes+a.name_bytes+n,result,sizeof(result),&used));memcpy(&r,result,40);return r.error;
 }
@@ -76,7 +95,19 @@ uint32_t w32r_exchange(const void *input,uint32_t n,void *output,uint32_t cap,ui
     else if(corrupt_reply==6){((struct w32r_reply *)output)->name_bytes=1;((uint8_t *)output)[40]='a';((uint8_t *)output)[41]='b';*used=42;}
     return 0;
 }
-void w32r_pause(void){}
+void w32r_pause(void){pauses++;}
+/* fx-gap61 w32r4: the kernel entropy service (call 91) as SystemFunction036
+ * sees it: ebx buffer, ecx at most 256, edx 0; -EAGAIN while unseeded. */
+static unsigned entropy_calls,entropy_unseeded,entropy_broken,entropy_max;static uintptr_t entropy_last;
+int32_t w32r_entropy(void *buffer,uint32_t bytes)
+{
+    CHECK(buffer&&bytes&&bytes<=256);entropy_calls++;
+    if(bytes>entropy_max)entropy_max=bytes;
+    if(entropy_broken)return -5;
+    if(entropy_unseeded){entropy_unseeded--;return -11;}
+    uint8_t *p=buffer;entropy_last=(uintptr_t)p;
+    FILE *f=fopen("/dev/urandom","rb");CHECK(f&&fread(p,1,bytes,f)==bytes);fclose(f);return 0;
+}
 void w32r_last_error(uint32_t e){last_error=e;}
 uint32_t last_error_value(void){return last_error;}
 void *w32lz_alloc(uint32_t n){return malloc(n?n:1);}
@@ -107,6 +138,8 @@ DECL(LONG,RegCloseKey,(uint32_t));DECL(LONG,RegFlushKey,(uint32_t));
 DECL(LONG,RegDeleteKeyA,(uint32_t,const char *));DECL(LONG,RegDeleteValueA,(uint32_t,const char *));
 DECL(LONG,RegSetValueExA,(uint32_t,const char *,uint32_t,uint32_t,const uint8_t *,uint32_t));
 DECL(LONG,RegSetValueExW,(uint32_t,const WCHAR *,uint32_t,uint32_t,const uint8_t *,uint32_t));
+DECL(LONG,RegSetKeyValueW,(uint32_t,const WCHAR *,const WCHAR *,uint32_t,const void *,uint32_t));
+DECL(LONG,RegSetKeyValueA,(uint32_t,const char *,const char *,uint32_t,const void *,uint32_t));
 DECL(LONG,RegQueryValueExA,(uint32_t,const char *,void *,uint32_t *,uint8_t *,uint32_t *));
 DECL(LONG,RegQueryValueExW,(uint32_t,const WCHAR *,void *,uint32_t *,uint8_t *,uint32_t *));
 DECL(LONG,RegEnumKeyExA,(uint32_t,uint32_t,char *,uint32_t *,void *,char *,uint32_t *,void *));
@@ -119,6 +152,23 @@ static uint32_t get(struct wr_server *s,uint32_t key,const char *name){return rp
 static void basics(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=0,disposition=0;
+    {
+        static const char *const registration[][3]={
+            {".js","","JSFile"},{".vbs","","VBSFile"},
+            {"JSFile\\ScriptEngine","","JScript"},{"VBSFile\\ScriptEngine","","VBScript"},
+            {"WScript.Shell\\CLSID","","{72C24DD5-D70A-438B-8A42-98424B88AFB8}"},
+            {"CLSID\\{F935DC22-1CF0-11D0-ADB9-00C04FD58A0B}\\InprocServer32","ThreadingModel","Apartment"},
+            {"TypeLib\\{F935DC20-1CF0-11D0-ADB9-00C04FD58A0B}\\1.0\\0\\win32","","C:\\WINDOWS\\SYSTEM\\wshom.ocx"},
+            {"JSFile\\shell\\Open\\command","","\"C:\\WINDOWS\\WSCRIPT.EXE\" \"%1\" %*"},
+            {"VBSFile\\shell\\Open2\\command","","\"C:\\WINDOWS\\COMMAND\\CSCRIPT.EXE\" \"%1\" %*"}};
+        for(unsigned i=0;i<sizeof(registration)/sizeof(*registration);i++) {
+            uint32_t handle,type,bytes=512;uint8_t actual[512];
+            CHECK(!RegOpenKeyExA(W32R_HKCR,registration[i][0],0,1,&handle));
+            CHECK(!RegQueryValueExA(handle,registration[i][1],NULL,&type,actual,&bytes));
+            CHECK(type==1 && bytes==strlen(registration[i][2])+1 && !strcmp((char*)actual,registration[i][2]));
+            CHECK(!RegCloseKey(handle));
+        }
+    }
     CHECK(!RegCreateKeyExA(W32R_HKLM,"Software\\Example\\Child",0,NULL,0,0xf003f,NULL,&k,&disposition));CHECK(disposition==1);
     CHECK(!RegCloseKey(k));CHECK(!RegCreateKeyExA(W32R_HKLM,"Software\\Example\\Child",0,NULL,0,0xf003f,NULL,&k,&disposition));CHECK(disposition==2);
     CHECK(!RegSetValueExA(k,NULL,0,1,(const uint8_t *)"hello",5));uint8_t out[32];memset(out,0xcc,sizeof(out));uint32_t size=0,type=99;
@@ -156,6 +206,17 @@ static void basics(void)
     const uint8_t multi[]={0x61,0,0,0,0x62,0,0,0,0,0};CHECK(!RegSetValueExW(cu,value_name,0,7,multi,sizeof(multi)));
     size=sizeof(out);CHECK(!RegQueryValueExA(cu,"n",NULL,&type,out,&size));CHECK(size==5&&!memcmp(out,"a\0b\0\0",5));CHECK(!RegCloseKey(cu));
     WCHAR unicode[]={0x53,0x74,0x72,0x61,0xdf,0x65,0};CHECK(!RegCreateKeyA(W32R_HKLM,"STRASSE",&alias));CHECK(!RegOpenKeyW(W32R_HKLM,unicode,&cu));CHECK(!RegCloseKey(cu));CHECK(!RegCloseKey(alias));
+    const WCHAR script_key[]={'S','c','r','i','p','t',0}, script_name[]={'x',0}, script_data[]={0xe9,0};
+    CHECK(!RegSetKeyValueW(W32R_HKCU,script_key,script_name,1,script_data,sizeof(script_data)));
+    CHECK(!RegOpenKeyExA(W32R_HKCU,"Script",0,0xf003f,&cu));size=sizeof(out);
+    CHECK(!RegQueryValueExA(cu,"x",NULL,&type,out,&size)&&size==2&&out[0]==0xe9&&!out[1]);
+    CHECK(!RegSetKeyValueA(cu,NULL,"y",4,&size,sizeof(size)));
+    CHECK(!RegSetKeyValueW(cu,NULL,NULL,1,script_data,sizeof(script_data)));
+    CHECK(RegSetKeyValueW(cu,NULL,NULL,1,NULL,2)==87);
+    CHECK(!RegOpenKeyExA(W32R_HKCU,"Script",0,1,&alias));
+    CHECK(RegSetKeyValueW(alias,NULL,script_name,1,script_data,sizeof(script_data))==5);
+    CHECK(!RegCloseKey(alias));CHECK(!RegCloseKey(cu));
+    CHECK(RegSetKeyValueA(123456,"Script","x",3,NULL,0)==6);
     CHECK(!RegFlushKey(W32R_HKLM));current=NULL;CHECK(RegFlushKey(W32R_HKLM)==1062);current=&s;
     for(unsigned i=1;i<=6;i++){corrupt_reply=i;CHECK(RegFlushKey(W32R_HKLM)==13);}corrupt_reply=0;
     wr_destroy(&s);clear(&d);
@@ -180,15 +241,23 @@ static void faults(void)
 {
     struct disk base={0};struct wr_server s;start(&s,&base);uint32_t k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"old",3,0));CHECK(!wr_flush(&s));
     CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));size_t bytes=s.hive[0].text+40;wr_destroy(&s);
-    /* Every header byte, every body byte, and every partial marker byte.
-     * Files are allowed to expose unsynced prefixes, the pessimistic model. */
-    for(size_t cut=0;cut<=bytes;cut++){
+    /* Every header byte, every partial marker byte and every body byte of
+     * both edges; files are allowed to expose unsynced prefixes, the
+     * pessimistic model. Since fx-bc-ax seeds the Wine 10.0 WSH classes the
+     * SYSTEM hive is about 100 KiB and each cut reloads it, so the interior
+     * of the body (one checksum class) is sampled on a prime stride instead
+     * of byte by byte (about 26 minutes under ASan otherwise).
+     * REGISTRY_EXHAUSTIVE=1 restores every cut (test_registry.py then
+     * allows the faults case 3600 s). */
+    const char *exhaustive=getenv("REGISTRY_EXHAUSTIVE");
+    const size_t edge=1024,stride=exhaustive && !strcmp(exhaustive,"1") ? 1 : 211;
+    for(size_t cut=0;cut<=bytes;cut+=(cut>=edge && cut+edge<bytes)?stride:1){
         struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));
-        d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
+        CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=1;d.cut=cut;CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);
         k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));CHECK(r.data_bytes==3&&!memcmp(result+40,"old",3));CHECK(d.logs>=1);wr_destroy(&s);clear(&d);
     }
     for(int stage=2;stage<=4;stage++)for(size_t cut=0;cut<=4;cut++){
-        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));d.event=0;d.fail=stage;d.cut=cut;
+        struct disk d;clone(&d,&base);start(&s,&d);k=create(&s,"Recovery");CHECK(!rpc(&s,10,W32R_SET,k,"","value",3,"new",3,0));CHECK(!wr_directory_commit(&s,1));d.event=0;d.fail=stage;d.cut=cut;
         CHECK(wr_flush(&s)==1016);CHECK(s.hive[0].dirty);wr_destroy(&s);d.fail=0;start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value"));
         CHECK(!memcmp(result+40,"old",3)||!memcmp(result+40,"new",3));wr_destroy(&s);clear(&d);
     }
@@ -200,22 +269,93 @@ static void faults(void)
         start(&s,&d);k=create(&s,"Recovery");CHECK(!get(&s,k,"value")&&!memcmp(result+40,"old",3));CHECK(d.logs);wr_destroy(&s);clear(&d);
     }
     clear(&committed);
-    clear(&base);printf("fault byte positions=%zu\n",bytes+1);
+    clear(&base);printf("fault byte positions=%zu stride=%zu\n",bytes+1,stride);
+}
+/* fx-w32fix round 2 (lead decision 2): a hive commit rewrites its slot file
+ * in place (the same write, fsync, marker, fsync order) instead of
+ * truncating it; a slot longer than its record is read up to its declared
+ * length; a torn in-place write leaves the other slot in charge and the
+ * retry recreates the file. */
+static void hive_in_place(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"InPlace");CHECK(!wr_flush(&s));
+    static uint8_t big[3000];memset(big,'b',sizeof(big));uint64_t now=0;
+    for(unsigned i=0;i<6;i++){
+        big[0]=(uint8_t)('a'+i);   /* two long records, then short ones over them */
+        CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,big,i<2?(uint32_t)sizeof(big):1,0));
+        unsigned syncs=d.syncs;now+=2000;CHECK(!wr_tick(&s,now)&&d.syncs==syncs+2&&!s.hive[0].dirty);
+    }
+    CHECK(!d.hive_truncations&&!d.truncations);
+    struct file *slot=file(&d,s.hive[0].slot?"SYSTEM.CRG.1":"SYSTEM.CRG.0");
+    uint32_t length=(uint32_t)slot->data[20]|(uint32_t)slot->data[21]<<8|(uint32_t)slot->data[22]<<16|(uint32_t)slot->data[23]<<24;
+    CHECK(slot->n>40u+length);   /* the active slot holds a short record over a long one: stale tail */
+    wr_destroy(&s);start(&s,&d);k=create(&s,"InPlace");CHECK(!get(&s,k,"v")&&r.data_bytes==1);CHECK(!wr_flush(&s));
+    /* A torn in-place write of the inactive slot: the active one still loads. */
+    big[0]='z';CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,big,sizeof(big),0));
+    d.event=0;d.fail=1;d.cut=17;CHECK(wr_tick(&s,2000)==1016&&s.hive[0].dirty);d.fail=0;
+    {struct disk crash;clone(&crash,&d);struct wr_server c;start(&c,&crash);uint32_t ck=create(&c,"InPlace");
+     CHECK(!get(&c,ck,"v")&&r.data_bytes==1);wr_destroy(&c);clear(&crash);current=&s;}
+    unsigned truncations=d.hive_truncations;
+    CHECK(!wr_tick(&s,4000)&&!s.hive[0].dirty&&d.hive_truncations==truncations+1);   /* the size was forgotten: recreated once */
+    wr_destroy(&s);start(&s,&d);k=create(&s,"InPlace");CHECK(!get(&s,k,"v")&&r.data_bytes==sizeof(big));
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-w32fix round 2 hive commit: six commits rewrite their slots in place (no truncation), a slot longer than its record loads, a torn in-place write keeps the other slot");
+}
+/* fx-w32fix round 3 (lead decision 1): a hive commits by the window
+ * directory's rule: 2000 ms after its first change, postponed while requests
+ * keep arriving, at the latest WR_DIRECTORY_CAP after the first change. A
+ * value written every second with a read between for 24 s: two commits (at
+ * the cap) instead of one every 2 s, then the rest once requests stop. */
+static void hive_flow(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Flow");CHECK(!wr_flush(&s));
+    unsigned syncs=d.syncs,commits=0,old_rule=0;uint64_t dirty_from=0,old_from=0,last=0;
+    for(uint64_t now=2000;now<=26000;now+=500){
+        unsigned before=d.syncs;CHECK(!wr_tick(&s,now));
+        if(d.syncs!=before){CHECK(d.syncs==before+2&&!s.hive[0].dirty&&dirty_from&&now-dirty_from==WR_DIRECTORY_CAP);commits++;dirty_from=0;}
+        if(now%1000)CHECK(!get(&s,k,"v"));   /* a read holds it off too */
+        else{
+            char v[24];snprintf(v,sizeof(v),"%llu",(unsigned long long)now);
+            CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,v,(uint32_t)strlen(v)+1,0)&&s.hive[0].dirty);
+            if(!dirty_from)dirty_from=now;
+            if(!old_from)old_from=now;
+        }
+        if(old_from&&now-old_from>=2000){old_rule++;old_from=0;}   /* the former rule */
+        last=now;
+    }
+    CHECK(commits==2&&d.syncs==syncs+4&&s.hive[0].dirty&&wr_deadline(&s)==last+WR_DIRECTORY_QUIET);
+    CHECK(!wr_tick(&s,last+WR_DIRECTORY_QUIET-1)&&s.hive[0].dirty);
+    CHECK(!wr_tick(&s,last+WR_DIRECTORY_QUIET)&&!s.hive[0].dirty&&d.syncs==syncs+6);
+    CHECK(old_rule>=4*commits&&!d.hive_truncations);
+    wr_destroy(&s);start(&s,&d);k=create(&s,"Flow");CHECK(!get(&s,k,"v")&&!strcmp((const char *)result+40,"26000"));
+    wr_destroy(&s);clear(&d);
+    printf("PASS fx-w32fix round 3 hive commit: a write a second and a read between for 24 s -> %u commits (the former 2000 ms rule: %u), "
+           "then one %u ms after the last request; cap %u ms\n",commits,old_rule,WR_DIRECTORY_QUIET,WR_DIRECTORY_CAP);
 }
 static void lifecycle(void)
 {
+    hive_in_place();
+    hive_flow();
     struct disk d={0};struct wr_server s;start(&s,&d);uint32_t k=create(&s,"Persist");CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"x",1,0));
     CHECK(!wr_tick(&s,1999)&&s.hive[0].sequence==0);CHECK(!wr_tick(&s,2000)&&s.hive[0].sequence==1);
-    CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"y",1,0));CHECK(!wr_exit(&s,10));CHECK(get(&s,k,"v")==6);
+    /* fx-netshare-io: the same value again is not a change: no dirty hive, no commit. */
+    CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"x",1,0)&&!s.hive[0].dirty);CHECK(!wr_tick(&s,9000)&&s.hive[0].sequence==1);
+    CHECK(!rpc(&s,10,W32R_SET,k,"","v",3,"y",1,0)&&s.hive[0].dirty);CHECK(!wr_exit(&s,10));CHECK(get(&s,k,"v")==6);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Atom",0,NULL,0,0));uint32_t atom=r.key;CHECK(atom>=0xc000);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","atom",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Atom",0,NULL,0,1)&&r.key!=atom);uint32_t local=r.key;
     CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Title",0,NULL,0,123));uint32_t window=r.key;
-    uint32_t old=k;wr_destroy(&s);start(&s,&d);CHECK(get(&s,old,"v")==6);k=create(&s,"Persist");CHECK(k!=old);CHECK(!get(&s,k,"v")&&result[40]=='y');
+    /* fx-acc4: an orderly restart flushes the lazily checkpointed window first. */
+    uint32_t old=k;CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(get(&s,old,"v")==6);k=create(&s,"Persist");CHECK(k!=old);CHECK(!get(&s,k,"v")&&result[40]=='y');
     CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","ATOM",0,NULL,0,0)&&r.key==atom);
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,window,"","",0,NULL,0,0)&&r.key==window);
     CHECK(rpc(&s,20,W32R_WINDOW_FREE,window,"","",0,NULL,0,0)==5);
+    CHECK(!rpc(&s,10,W32R_CLIP_OPEN,window,"","",0,NULL,0,123));
+    CHECK(rpc(&s,20,W32R_CLIP_OPEN,0,"","",0,NULL,0,124)==5);
     CHECK(!rpc(&s,10,W32R_WINDOW_FREE,window,"","",0,NULL,0,0));CHECK(rpc(&s,10,W32R_WINDOW_GET,window,"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,20,W32R_CLIP_OPEN,0,"","",0,NULL,0,124));
+    CHECK(!wr_exit(&s,20));
+    CHECK(!rpc(&s,10,W32R_CLIP_OPEN,0,"","",0,NULL,0,123));
     CHECK(!wr_exit(&s,10));CHECK(rpc(&s,10,W32R_ATOM_NAME,local,"","",0,NULL,0,1)==6);
     CHECK(!rpc(&s,20,W32R_ATOM_DELETE,atom,"","",0,NULL,0,0));CHECK(!rpc(&s,20,W32R_ATOM_DELETE,atom,"","",0,NULL,0,0));
     CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","Another",0,NULL,0,0)&&r.key!=atom);wr_destroy(&s);clear(&d);
@@ -225,9 +365,234 @@ static void transfer(int fd,void *data,size_t n,int sending)
     uint8_t *p=data;while(n){ssize_t r=sending?write(fd,p,n):read(fd,p,n);CHECK(r>0);p+=r;n-=(size_t)r;}
 }
 static int only_twenty(void *unused,uint32_t pid){(void)unused;return pid==20;}
+static void component_upgrade(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\WSH");CHECK(marker);
+    CHECK(!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *js=wr_walk(&s,0,"Software\\Classes\\.js"),*vbs=wr_walk(&s,0,"Software\\Classes\\.vbs");CHECK(js&&vbs);
+    static const uint8_t custom[]={'U',0,'s',0,'e',0,'r',0,0,0};
+    CHECK(!wr_put(&s,js,"",1,custom,sizeof(custom)));CHECK(!wr_remove_value(&s,vbs,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".js","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".vbs","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(&s,key,"")&&result[40]=='V');
+    CHECK(!rpc(&s,10,W32R_DELETE_VALUE,key,"","",0,NULL,0,0));CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".vbs","",0,NULL,0,0));CHECK(get(&s,r.key,"")==2);
+    /* fx-bc-net7: a hive installed with table version 1 gains the .wsh
+     * settings-file rows of version 2 at the next start. */
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsh","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W'&&result[42]=='S');
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\WSH");CHECK(marker);
+    static const uint8_t version1[4]={1,0,0,0};CHECK(!wr_put(&s,marker,"Installed",4,version1,4));
+    struct wr_key *wsh=wr_walk(&s,0,"Software\\Classes\\.wsh");CHECK(wsh&&!wr_remove_value(&s,wsh,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsh","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W');
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,"WSHFile\\shell\\Open\\command","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='"');
+    /* fx-bc-net7 round 4: a version 2 hive gains the .wsf rows of version 3. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\WSH");CHECK(marker);
+    static const uint8_t version2[4]={2,0,0,0};CHECK(!wr_put(&s,marker,"Installed",4,version2,4));
+    struct wr_key *wsf=wr_walk(&s,0,"Software\\Classes\\.wsf");CHECK(wsf&&!wr_remove_value(&s,wsf,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".wsf","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='W'&&result[42]=='S'&&result[44]=='F');
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,"WSFFile\\shell\\Open2\\command","",0,NULL,0,0));CHECK(!get(&s,r.key,"")&&result[40]=='"');
+    wr_destroy(&s);clear(&d);puts("PASS WSH component upgrade: old hive registration, preserved override, durable deletion, version 2 .wsh and version 3 .wsf rows");
+}
+/* fx-bc-w32q round 3: the OLE system registration is in every new hive, as
+ * Windows 98 Setup writes it: IDataObject marshals through OLE32's
+ * PSFactoryBuffer (OleSetClipboard), IDispatch through OLEAUT32's
+ * PSDispatch, and the Text Object Model type library is registered. */
+static void ole_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    static const char *const rows[][2]={
+        {"Interface\\{0000010E-0000-0000-C000-000000000046}\\ProxyStubClsid32","{00000320-0000-0000-C000-000000000046}"},
+        {"CLSID\\{00000320-0000-0000-C000-000000000046}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\ole32.dll"},
+        {"Interface\\{00020400-0000-0000-C000-000000000046}\\ProxyStubClsid32","{00020420-0000-0000-C000-000000000046}"},
+        {"TypeLib\\{8CC497C9-A1DF-11CE-8098-00AA0047BE5D}\\1.0","tom"},
+        /* fx-bc-oleoop: the local server's IServiceProvider proxy (ACTXPRXY) */
+        {"Interface\\{6D5140C1-7436-11CE-8034-00AA006009FA}\\ProxyStubClsid32","{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"},
+        {"CLSID\\{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\actxprxy.dll"}};
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,rows[i][0],"",0,NULL,0,0));
+        CHECK(!get(&s,r.key,"")&&r.type==1&&r.data_bytes==2*(strlen(rows[i][1])+1));
+        for(size_t b=0;b<strlen(rows[i][1]);b++)CHECK(result[40+b*2]==(uint8_t)rows[i][1][b]&&!result[41+b*2]);
+    }
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\OLE");CHECK(marker);
+    wr_destroy(&s);clear(&d);puts("PASS OLE component: proxy/stub interfaces, automation marshaller and TOM type library");
+}
+/* fx-bc-w32q round 4: SHELL32's registration (HKCR classes and the HKLM
+ * Explorer namespace), as Windows 98 Setup writes it; Wine's Unix root
+ * desktop item is not in the namespace. */
+static void shell_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    static const struct { uint32_t root; const char *key, *value; } rows[]={
+        {W32R_HKCR,"CLSID\\{13709620-C279-11CE-A49E-444553540000}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\shell32.dll"},
+        {W32R_HKCR,"CLSID\\{4657278A-411B-11D2-839A-00C04FD918D0}\\InprocServer32","C:\\WINDOWS\\SYSTEM\\shell32.dll"},
+        {W32R_HKCR,"CLSID\\{00021401-0000-0000-C000-000000000046}\\InprocServer32","shell32.dll"}, /* the earlier hand-written row stays */
+        {W32R_HKCR,"CLSID\\{13709620-C279-11CE-A49E-444553540000}\\ProgId","Shell.Application.1"},
+        {W32R_HKCR,"TypeLib\\{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}\\1.0","Shell32"},
+        {W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\Namespace\\{21EC2020-3AEA-1069-A2DD-08002B30309D}","Control Panel"},
+        /* fx-bc-net7 round 4: where programs find wab32.dll (wabapi.h WAB_DLL_PATH_KEY) */
+        {W32R_HKLM,"Software\\Microsoft\\WAB\\DLLPath","C:\\Program Files\\Common Files\\System\\wab32.dll"}};
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        CHECK(!rpc(&s,10,W32R_OPEN,rows[i].root,rows[i].key,"",0,NULL,0,0));
+        CHECK(!get(&s,r.key,"")&&r.type==1&&r.data_bytes==2*(strlen(rows[i].value)+1));
+        for(size_t b=0;b<strlen(rows[i].value);b++)CHECK(result[40+b*2]==(uint8_t)rows[i].value[b]&&!result[41+b*2]);
+    }
+    CHECK(!wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\Namespace\\{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"));
+    CHECK(wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\Namespace\\{645FF040-5081-101B-9F08-00AA002F954E}"));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\Shell"));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\WAB"));
+    wr_destroy(&s);clear(&d);puts("PASS Shell component: shell classes, type library and Explorer namespace");
+}
+/* fx-wormsauto: the Windows 98 SE Internet Explorer identity (KB 164539)
+ * is in every new machine hive, reaches an existing hive once, and never
+ * replaces a value a later Internet Explorer setup wrote. */
+static void ie_value(struct wr_server *s,const char *name,const char *text)
+{
+    CHECK(!rpc(s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Internet Explorer","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(s,key,name)&&r.type==1&&r.data_bytes==2*(strlen(text)+1));
+    for(size_t b=0;b<strlen(text);b++)CHECK(result[40+b*2]==(uint8_t)text[b]&&!result[41+b*2]);
+    CHECK(!rpc(s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+}
+static void ie_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    ie_value(&s,"Version","5.00.2614.3500");ie_value(&s,"Build","52614.3500");ie_value(&s,"IVer","103");
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\IE"));
+    /* A hive persisted before the component (no marker, no key) gains it. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\IE");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *ie=wr_walk(&s,0,"Software\\Microsoft\\Internet Explorer");CHECK(ie);
+    CHECK(!wr_remove_value(&s,ie,"Version")&&!wr_remove_value(&s,ie,"Build")&&!wr_remove_value(&s,ie,"IVer"));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    ie_value(&s,"Version","5.00.2614.3500");ie_value(&s,"Build","52614.3500");
+    /* A newer Internet Explorer's own values survive the component. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\IE");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    ie=wr_walk(&s,0,"Software\\Microsoft\\Internet Explorer");CHECK(ie);
+    static const uint8_t newer[]={'6',0,'.',0,'0',0,0,0};CHECK(!wr_put(&s,ie,"Version",1,newer,sizeof(newer)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    ie_value(&s,"Version","6.0");
+    wr_destroy(&s);clear(&d);puts("PASS fx-wormsauto IE component: Windows 98 SE Version/Build/IVer, existing hive upgraded once, newer values kept");
+}
+/* fx-rtfm round 4: registration files open with the Registry Editor (Mer&ge), on a new hive and once on an
+ * existing one; a user's own .reg association is kept. */
+static void hkcr_value(struct wr_server *s,const char *key,const char *text)
+{
+    CHECK(!rpc(s,10,W32R_OPEN,W32R_HKCR,key,"",0,NULL,0,0));uint32_t handle=r.key;
+    CHECK(!get(s,handle,"")&&r.type==1&&r.data_bytes==2*(strlen(text)+1));
+    for(size_t b=0;b<strlen(text);b++)CHECK(result[40+b*2]==(uint8_t)text[b]&&!result[41+b*2]);
+    CHECK(!rpc(s,10,W32R_CLOSE,handle,"","",0,NULL,0,0));
+}
+static void regfile_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    hkcr_value(&s,".reg","regfile");hkcr_value(&s,"regfile","Registration Entries");hkcr_value(&s,"regfile\\shell","open");
+    hkcr_value(&s,"regfile\\shell\\open","Mer&ge");hkcr_value(&s,"regfile\\shell\\open\\command","\"/Programs/regedit\" \"%1\"");
+    hkcr_value(&s,"regfile\\shell\\edit\\command","\"/Programs/ciuknote\" \"%1\"");
+    /* A hive persisted before the component (no marker, no association) gains it once. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *ext=wr_walk(&s,0,"Software\\Classes\\.reg"),*command=wr_walk(&s,0,"Software\\Classes\\regfile\\shell\\open\\command");
+    CHECK(ext&&command&&!wr_remove_value(&s,ext,"")&&!wr_remove_value(&s,command,""));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".reg","regfile");hkcr_value(&s,"regfile\\shell\\open\\command","\"/Programs/regedit\" \"%1\"");
+    /* The user's own association survives a rerun. */
+    marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile");CHECK(marker&&!wr_remove_value(&s,marker,"Installed"));
+    ext=wr_walk(&s,0,"Software\\Classes\\.reg");CHECK(ext);
+    static const uint8_t own[]={'m',0,'y',0,'r',0,'e',0,'g',0,0,0};CHECK(!wr_put(&s,ext,"",1,own,sizeof(own)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    hkcr_value(&s,".reg","myreg");CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\RegFile"));
+    wr_destroy(&s);clear(&d);puts("PASS fx-rtfm round 4 RegFile component: .reg = regfile, open Mer&ge runs REGEDIT, edit Notepad, existing hive upgraded once, the user's association kept");
+}
+/* fx-inst-sysfacts: the Windows 98 SE facts reach a hive installed before
+ * them (component marker), keep a value the system changed, and the
+ * Windows 9x RunServicesOnce key exists for RegOpenKey. */
+static void facts_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\Win98Facts"));
+    CHECK(wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion\\RunServicesOnce"));
+    /* An older installed hive: no marker, no DevicePath, no RunServices, its own owner kept. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\Win98Facts");
+    CHECK(!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *cv=wr_walk(&s,0,"Software\\Microsoft\\Windows\\CurrentVersion");CHECK(cv&&!wr_remove_value(&s,cv,"DevicePath"));
+    static const uint8_t custom[]={'D',0,':',0,'\\',0,0,0};
+    CHECK(!wr_put(&s,cv,"MediaPath",1,custom,sizeof(custom)));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_DELETE_KEY,r.key,"RunServices","",0,NULL,0,0));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion","",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(&s,key,"DevicePath")&&r.type==1&&!memcmp(result+40,"C\0:\0\\\0W\0",8));
+    CHECK(!get(&s,key,"MediaPath")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion\\RunServices","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\DirectX","",0,NULL,0,0));
+    CHECK(!get(&s,r.key,"Version")&&r.data_bytes==26&&result[40]=='4'&&result[42]=='.'&&result[44]=='0'&&result[46]=='7');
+    wr_destroy(&s);clear(&d);puts("PASS Windows 98 SE facts component: new and older hives, kept values, Windows 9x keys");
+}
+/* fx-gap61 (W32-2): the CryptoAPI 1.0 provider registration that the reused
+ * advapi32 CryptAcquireContext reads (Image Path, Type, Provider Types\Type
+ * 001 Name); a hive installed before it gets it once and keeps changes. */
+static void crypto_component(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);CHECK(!wr_flush(&s));
+    CHECK(wr_walk(&s,0,"Software\\CiukiOS\\Components\\CryptoAPI"));
+    static const char *const providers[]={
+        "Software\\Microsoft\\Cryptography\\Defaults\\Provider\\Microsoft Base Cryptographic Provider v1.0",
+        "Software\\Microsoft\\Cryptography\\Defaults\\Provider\\Microsoft Enhanced Cryptographic Provider v1.0"};
+    for(unsigned i=0;i<2;i++){
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,providers[i],"",0,NULL,0,0));uint32_t key=r.key;
+        CHECK(!get(&s,key,"Image Path")&&r.type==1&&r.data_bytes==22&&!memcmp(result+40,"r\0s\0a\0e\0n\0h\0.\0d\0l\0l\0\0\0",22));
+        CHECK(!get(&s,key,"Type")&&r.type==4&&r.data_bytes==4&&result[40]==1&&!result[41]&&!result[42]&&!result[43]);
+    }
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Cryptography\\Defaults\\Provider Types\\Type 001","",0,NULL,0,0));
+    CHECK(!get(&s,r.key,"Name")&&r.type==1&&result[40]=='M'&&result[42]=='i'&&result[44]=='c');
+    /* An older hive: no marker, a changed Image Path survives, the rest is restored once. */
+    struct wr_key *marker=wr_walk(&s,0,"Software\\CiukiOS\\Components\\CryptoAPI");
+    CHECK(!wr_remove_value(&s,marker,"Installed"));
+    struct wr_key *base=wr_walk(&s,0,providers[0]);CHECK(base&&!wr_remove_value(&s,base,"Type"));
+    static const uint8_t custom[]={'x',0,'.',0,'d',0,'l',0,'l',0,0,0};
+    CHECK(!wr_put(&s,base,"Image Path",1,custom,sizeof(custom)));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,providers[0],"",0,NULL,0,0));uint32_t key=r.key;
+    CHECK(!get(&s,key,"Image Path")&&r.data_bytes==sizeof(custom)&&!memcmp(result+40,custom,sizeof(custom)));
+    CHECK(!get(&s,key,"Type")&&r.type==4&&result[40]==1);
+    wr_destroy(&s);clear(&d);puts("PASS CryptoAPI provider component: Base and Enhanced providers, Type 001 default, older hive upgraded once, changed Image Path kept");
+}
 static void default_deletions(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
+    static const char *const input_classes[][2]={
+        {"CLSID\\{D7B70EE0-4340-11CF-B063-0020AFC2CD35}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{3C305196-50DB-11D3-9CFE-00C04FD930C5}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{593817A0-7DB3-11CF-A2DE-00AA00B93356}\\InprocServer32","ddraw.dll"},
+        {"CLSID\\{25E609E0-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput.dll"},
+        {"CLSID\\{25E609E4-B259-11CF-BFC7-444553540000}\\InprocServer32","dinput8.dll"}};
+    for(unsigned i=0;i<sizeof(input_classes)/sizeof(*input_classes);i++) {
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,input_classes[i][0],"",0,NULL,0,0));
+        uint32_t key=r.key;CHECK(!get(&s,key,"") && r.type==1);
+        CHECK(r.data_bytes==2*(strlen(input_classes[i][1])+1));
+        for(size_t b=0;b<strlen(input_classes[i][1]);b++)
+            CHECK(result[40+b*2]==(uint8_t)input_classes[i][1][b] && !result[41+b*2]);
+        CHECK(!get(&s,key,"ThreadingModel") && r.type==1 && r.data_bytes==10);
+        CHECK(!memcmp(result+40,"B\0o\0t\0h\0\0\0",10));
+        CHECK(!rpc(&s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+    }
+
+    static const char *const ds_classes[] = {
+        "47D4D946-62E8-11CF-93BC-444553540000",
+        "3901CC3F-84B5-4FA4-BA35-AA8172B8A09B",
+        "B0210780-89CD-11D0-AF08-00A0C925CD16",
+        "E4BCAC13-7F99-4908-9A8E-74E3BF24B6E1"};
+    for (unsigned i=0;i<4;i++) {
+        char path[160];
+        snprintf(path,sizeof(path),"Software\\Classes\\CLSID\\{%s}\\InprocServer32",ds_classes[i]);
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,path,"",0,NULL,0,0));
+        uint32_t cls=r.key;
+        CHECK(!get(&s,cls,"") && r.type==1);
+        static const unsigned char expected[]={'d',0,'s',0,'o',0,'u',0,'n',0,'d',0,'.',0,'d',0,'l',0,'l',0,0,0};
+        CHECK(!memcmp(result+40,expected,sizeof(expected)));
+        CHECK(!rpc(&s,10,W32R_CLOSE,cls,"","",0,NULL,0,0));
+    }
     /* --- sec-user-04: a new machine hive carries the Windows XP all-users
      * values (CSIDL_COMMON_STARTMENU/STARTUP/APPDATA/DOCUMENTS). --- */
     static const char *const common[][2]={{"Common Start Menu","C:\\WINDOWS\\Start Menu"},
@@ -265,6 +630,9 @@ static void default_deletions(void)
     CHECK(!rpc(&s,10,W32R_OPEN,provider_root,"IPX Connection For DirectPlay","",0,NULL,0,0));
     CHECK(!get(&s,r.key,"dwReserved1") && r.type==4 && result[40]==50);
     CHECK(!rpc(&s,10,W32R_DELETE_KEY,provider_root,"Internet TCP/IP Connection For DirectPlay","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".js","",0,NULL,0,0));uint32_t script_key=r.key;
+    CHECK(!rpc(&s,10,W32R_DELETE_VALUE,script_key,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_CLOSE,script_key,"","",0,NULL,0,0));
     uint32_t key=create(&s,"Software\\Microsoft\\Windows\\CurrentVersion");
     CHECK(!rpc(&s,10,W32R_DELETE_VALUE,key,"","RegisteredOwner",0,NULL,0,0));
     CHECK(!rpc(&s,10,W32R_DELETE_KEY,key,"Run","",0,NULL,0,0));CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);
@@ -272,6 +640,8 @@ static void default_deletions(void)
     CHECK(get(&s,key,"RegisteredOwner")==2);
     CHECK(rpc(&s,10,W32R_OPEN,key,"Run","",0,NULL,0,0)==2);
     CHECK(wr_defaults(&s,800,600,32));CHECK(!s.hive[0].dirty&&!s.hive[1].dirty);
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCR,".js","",0,NULL,0,0));script_key=r.key;
+    CHECK(get(&s,script_key,"")==2);CHECK(!rpc(&s,10,W32R_CLOSE,script_key,"","",0,NULL,0,0));
     CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders","",0,NULL,0,0));
     uint32_t folders=r.key;CHECK(get(&s,folders,"Cache")==2);
     CHECK(!rpc(&s,10,W32R_CLOSE,folders,"","",0,NULL,0,0));
@@ -291,7 +661,7 @@ static void reconciliation(void)
     CHECK(!rpc(&s,20,W32R_WINDOW_ALLOC,0,"","Live owner",0,NULL,0,321));uint32_t live=r.key;
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Local dead",0,NULL,0,1));uint32_t atom=r.key;
     CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Global survives",0,NULL,0,0));uint32_t global=r.key;
-    wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
     CHECK(rpc(&s,20,W32R_WINDOW_GET,dead,"","",0,NULL,0,0)==1400);
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,live,"","",0,NULL,0,0));
     CHECK(rpc(&s,10,W32R_ATOM_NAME,atom,"","",0,NULL,0,1)==6);
@@ -301,7 +671,7 @@ static void reconciliation(void)
      * program's HWND and local atom keep their values across that restart,
      * while a cold boot's reset (wr_clients_reset) removes them. */
     CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","Live local",0,NULL,0,1));uint32_t live_atom=r.key;
-    wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
+    CHECK(!wr_flush(&s));wr_destroy(&s);start(&s,&d);CHECK(!wr_reconcile(&s,only_twenty,NULL));
     CHECK(!rpc(&s,20,W32R_WINDOW_GET,live,"","",0,NULL,0,0));
     CHECK(!rpc(&s,20,W32R_ATOM_NAME,live_atom,"","",0,NULL,0,1));
     CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Live local",0,NULL,0,1)&&r.key==live_atom);
@@ -325,6 +695,7 @@ static void batch_reconciliation(void)
         /* PROGMAN conversations and HWNDs share this reserved ID allocator. */
         uint32_t conversation=wr_new_id(&s);CHECK(conversation);
         uint32_t reserved=s.reserved_id,old_id=s.next_id;
+        CHECK(!wr_flush(&s)); /* fx-acc4: all 100 objects reach the disk (orderly) */
         wr_destroy(&s);start(&s,&d);CHECK(s.next_id==reserved);
         d.event=0;CHECK(wr_reconcile(&s,unknown,NULL)==1016 && !d.event);
         /* One save = inactive-slot write, sync, marker patch, sync. */
@@ -352,6 +723,374 @@ static void batch_reconciliation(void)
     }
     puts("PASS stale batch: 50 owners/100 objects, one write + patch + two syncs, globals/counters preserved, four commit failures");
 }
+/* fx-acc4: window records are checkpointed lazily (Windows 98 keeps window
+ * state in memory only); atoms and the HWND reservation stay synchronous. */
+static uint32_t lazy_window(struct wr_server *s,uint32_t parent,const char *title)
+{
+    CHECK(!rpc(s,10,W32R_WINDOW_ALLOC,0,"","Control",0,NULL,0,7));uint32_t h=r.key;
+    uint8_t set[WR+W32R_NAME];struct w32r_window v={.hwnd=h,.pid=10,.tid=7,.parent=parent};size_t n=strlen(title)+1;
+    memcpy(set,&v,WR);memcpy(set+WR,title,n);CHECK(!rpc(s,10,W32R_WINDOW_SET,h,"","",0,set,(uint32_t)(WR+n),0));
+    return h;
+}
+static void atom_process_crash(const char *path)
+{
+    int fds[2];CHECK(!pipe(fds));pid_t child=fork();CHECK(child>=0);
+    if(!child){
+        close(fds[0]);struct wr_io disk;wr_posix_io(&disk,path);struct wr_server s;CHECK(wr_init(&s,&disk,0));
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Process crash atom",0,NULL,0,0));
+        uint32_t issued[2]={r.key,wr_new_id(&s)};CHECK(issued[1]);transfer(fds[1],issued,sizeof(issued),1);
+        raise(SIGKILL);_exit(99); /* no wr_flush, destroy or exit handlers */
+    }
+    close(fds[1]);uint32_t issued[2];transfer(fds[0],issued,sizeof(issued),0);close(fds[0]);
+    int status;CHECK(waitpid(child,&status,0)==child && WIFSIGNALED(status) && WTERMSIG(status)==SIGKILL);
+    struct wr_io disk;wr_posix_io(&disk,path);struct wr_server s;CHECK(wr_init(&s,&disk,0));
+    CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Process crash atom",0,NULL,0,0)&&r.key==issued[0]);
+    CHECK(!rpc(&s,20,W32R_ATOM_DELETE,issued[0],"","",0,NULL,0,0));
+    CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","After process crash",0,NULL,0,0)&&r.key>issued[0]);
+    CHECK(wr_new_id(&s)>issued[1]);wr_destroy(&s);
+    puts("PASS fx-q3resp atom process crash: SIGKILL after cache write, restart finds atom, deleted atom and HWND IDs never reused");
+}
+static void atom_journal(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    unsigned syncs=d.syncs,writes=d.whole_directory_writes;uint32_t ids[1000];
+    for(unsigned i=0;i<1000;i++){
+        char name[32];snprintf(name,sizeof(name),"journal-%u",i);
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"",name,0,NULL,0,0));ids[i]=r.key;
+    }
+    CHECK(d.syncs==syncs && d.whole_directory_writes==writes && d.event==1000);
+    CHECK(wr_deadline(&s)==2000);
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","journal-0",0,NULL,0,0) && r.key==ids[0]);
+    CHECK(!rpc(&s,10,W32R_ATOM_DELETE,ids[0],"","",0,NULL,0,0)); /* refcount remains 1 */
+    CHECK(!rpc(&s,10,W32R_ATOM_DELETE,ids[1],"","",0,NULL,0,0));
+    uint32_t reserved_id=wr_new_id(&s);CHECK(reserved_id && d.syncs==syncs && d.whole_directory_writes==writes);
+    wr_destroy(&s);start(&s,&d); /* crash: no flush/checkpoint */
+    for(unsigned i=0;i<1000;i++){
+        char name[32];snprintf(name,sizeof(name),"journal-%u",i);
+        CHECK(rpc(&s,10,W32R_ATOM_FIND,0,"",name,0,NULL,0,0)==(i==1?6u:0u));
+        if(i!=1)CHECK(r.key==ids[i]);
+    }
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","journal-after-crash",0,NULL,0,0) && r.key>ids[999]);
+    CHECK(wr_new_id(&s)>reserved_id);
+    CHECK(!wr_tick(&s,1999) && d.syncs==syncs && d.whole_directory_writes==writes);
+    CHECK(!wr_tick(&s,2000) && d.whole_directory_writes==writes+1);
+    /* fx-w32fix: acc-desktop-cd on a7530f8447db02dc. A program's first
+     * CreateWindow registers user32's predefined classes, one local atom
+     * each; with each add slower than 2 s the checkpoint ran between every
+     * pair and every add after it truncated SERVICE.CRD (and each checkpoint
+     * its slot). No add may replace a non-empty file, a checkpoint never
+     * truncates its slot (only the journal's rare compaction may truncate,
+     * inside a checkpoint), and a checkpoint is its two fsyncs. */
+    {
+        uint64_t now=4000; /* the first checkpoint below creates SERVICE.CRS.1 */
+        static const char *const classes[]={"Button","Edit","Static","ListBox","ScrollBar","ComboBox","ComboLBox","MDICLIENT"};
+        for(unsigned i=0;i<8;i++){
+            unsigned events=d.event,before=d.syncs,truncations=d.truncations;
+            CHECK(!rpc(&s,12,W32R_ATOM_ADD,0,"",classes[i],0,NULL,0,1)&&d.event==events+1&&d.syncs==before);
+            CHECK(d.truncations==truncations);
+            now+=2100;s.now=now;writes=d.whole_directory_writes;unsigned slot_truncations=d.slot_truncations;
+            CHECK(!wr_tick(&s,now)&&d.syncs==before+2&&d.whole_directory_writes==writes+1&&d.slot_truncations==slot_truncations);
+        }
+        wr_destroy(&s);start(&s,&d); /* crash: every class atom is still there */
+        for(unsigned i=0;i<8;i++)CHECK(!rpc(&s,12,W32R_ATOM_FIND,0,"",classes[i],0,NULL,0,1));
+    }
+    /* Every failed checkpoint stage may leave a valid newer slot. Subsequent
+     * deltas must still replay above that sequence, not disappear behind it. */
+    for(unsigned phase=1;phase<=4;phase++){
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","journal-0",0,NULL,0,0));
+        d.event=0;d.fail=(int)phase;d.cut=0;CHECK(wr_flush(&s)==1016);d.fail=0;
+        char name[32];snprintf(name,sizeof(name),"after-failed-save-%u",phase);
+        CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"",name,0,NULL,0,0));uint32_t id=r.key;
+        wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"",name,0,NULL,0,0)&&r.key==id);
+    }
+    /* No valid checkpoint exists if the FIRST checkpoint tears. A complete
+     * base-zero journal must still recover all acknowledged atoms. */
+    for(unsigned phase=1;phase<=4;phase++){
+        struct disk fresh={0};struct wr_server first;start(&first,&fresh);
+        CHECK(!rpc(&first,10,W32R_ATOM_ADD,0,"","Before first checkpoint",0,NULL,0,0));uint32_t before=r.key;
+        fresh.event=0;fresh.fail=(int)phase;fresh.cut=0;CHECK(wr_flush(&first)==1016);fresh.fail=0;
+        CHECK(!rpc(&first,10,W32R_ATOM_ADD,0,"","After first checkpoint failure",0,NULL,0,0));uint32_t after=r.key;
+        wr_destroy(&first);start(&first,&fresh);
+        CHECK(!rpc(&first,10,W32R_ATOM_FIND,0,"","Before first checkpoint",0,NULL,0,0)&&r.key==before);
+        CHECK(!rpc(&first,10,W32R_ATOM_FIND,0,"","After first checkpoint failure",0,NULL,0,0)&&r.key==after);
+        wr_destroy(&first);clear(&fresh);
+    }
+    /* Torn unacknowledged append; retry with a shorter record, then restart. */
+    d.event=0;d.fail=1;d.cut=20;
+    CHECK(rpc(&s,10,W32R_ATOM_ADD,0,"","unpublished-long-atom-name",0,NULL,0,0)==1016);
+    d.fail=0;CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","short",0,NULL,0,0));uint32_t short_id=r.key;
+    wr_destroy(&s);start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"","short",0,NULL,0,0)&&r.key==short_id);
+    CHECK(rpc(&s,10,W32R_ATOM_FIND,0,"","unpublished-long-atom-name",0,NULL,0,0)==6);
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-q3resp atoms: 1000 adds, zero barriers/directory copies; process-crash IDs/refcounts/deletion/reservation; checkpoint failures and torn tail");
+}
+static void directory_boundary(void);
+static void lazy_directory(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy class",0,NULL,0,1));uint32_t atom=r.key;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy global",0,NULL,0,0));uint32_t global=r.key;
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Dialog",0,NULL,0,7));uint32_t dialog=r.key; /* reserves 1024 HWNDs */
+    CHECK(!wr_flush(&s)&&wr_deadline(&s)==UINT64_MAX);uint32_t reserved=s.reserved_id;
+    /* (1) A wizard page: 20 controls created and titled, one destroyed, no write. */
+    d.event=0;s.now=1000;uint32_t controls[20];
+    for(unsigned i=0;i<20;i++){controls[i]=lazy_window(&s,dialog,"Next >");s.now+=50;}
+    CHECK(!rpc(&s,10,W32R_WINDOW_FREE,controls[19],"","",0,NULL,0,0));
+    /* fx-w32fix round 2 (lead decision 1): the burst's requests ran until
+     * 2000 ms; the checkpoint waits WR_DIRECTORY_QUIET after the last one. */
+    CHECK(d.event==0&&wr_deadline(&s)==2000+WR_DIRECTORY_QUIET); /* no SERVICE.CRS (nor hive) write */
+    /* (2) One commit for the whole burst, once requests have stopped. */
+    CHECK(!wr_tick(&s,2000+WR_DIRECTORY_QUIET-1)&&d.event==0);
+    CHECK(!wr_tick(&s,2000+WR_DIRECTORY_QUIET)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    CHECK(!wr_tick(&s,9000)&&d.event==4);
+    /* fx-netshare-io: an identical WINDOW_SET arms no checkpoint. */
+    {uint8_t same[WR+W32R_NAME];struct w32r_window v={.hwnd=controls[0],.pid=10,.tid=7,.parent=dialog};memcpy(same,&v,WR);memcpy(same+WR,"Next >",7);
+     CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,same,WR+7,0)&&wr_deadline(&s)==UINT64_MAX&&d.event==4);}
+    /* A failed lazy commit is retried at the interval, not in a zero-time loop. */
+    uint32_t retried=lazy_window(&s,dialog,"Retry");
+    d.event=0;d.fail=1;unsigned logs=d.logs;
+    CHECK(wr_tick(&s,11000)==1016&&d.logs==logs+1&&wr_deadline(&s)==13000);
+    d.fail=0;d.event=0;CHECK(!wr_tick(&s,12999)&&d.event==0);
+    CHECK(!wr_tick(&s,13000)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    /* Atom deltas do not checkpoint pending windows. */
+    uint32_t carried=lazy_window(&s,dialog,"Carried");d.event=0;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy second",0,NULL,0,1)&&d.event==1&&wr_deadline(&s)==15000);
+    CHECK(!wr_tick(&s,15000)&&wr_deadline(&s)==UINT64_MAX);
+    /* (3) A crash (no flush) loses only the unflushed window records. */
+    uint32_t lost=lazy_window(&s,dialog,"Lost");
+    uint8_t set[WR+W32R_NAME];struct w32r_window v={.hwnd=controls[0],.pid=10,.tid=7,.parent=dialog};memcpy(set,&v,WR);memcpy(set+WR,"Changed",8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,controls[0],"","",0,set,WR+8,0));
+    wr_destroy(&s);start(&s,&d);
+    CHECK(rpc(&s,10,W32R_WINDOW_GET,lost,"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,controls[0],"","",0,NULL,0,0)&&!strcmp((const char *)result+40+WR,"Next >"));
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,carried,"","",0,NULL,0,0)&&!rpc(&s,10,W32R_WINDOW_GET,retried,"","",0,NULL,0,0));
+    CHECK(rpc(&s,10,W32R_WINDOW_GET,controls[19],"","",0,NULL,0,0)==1400);
+    CHECK(!rpc(&s,10,W32R_ATOM_FIND,0,"","Lazy class",0,NULL,0,1)&&r.key==atom);
+    CHECK(!rpc(&s,20,W32R_ATOM_FIND,0,"","Lazy global",0,NULL,0,0)&&r.key==global);
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","After crash",0,NULL,0,7)&&r.key>lost&&r.key>=reserved);
+    uint32_t after=r.key;CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","Lazy third",0,NULL,0,1)&&r.key>atom+1);
+    /* (4) wr_flush commits at once. */
+    uint32_t flushed=lazy_window(&s,after,"Flushed");d.event=0;
+    CHECK(!wr_flush(&s)&&d.event==4&&wr_deadline(&s)==UINT64_MAX);
+    wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0));
+    /* Exit (fx-w32fix round 2): the client's windows and local atoms are
+     * removed (the atom deletions journaled in the cache), no checkpoint: the
+     * lazy one follows. A crash before it restores the dead client's windows,
+     * which the next server's reconciliation removes (it is not alive). */
+    {
+        struct disk saved={0};uint64_t now=20000;s.now=now;
+        d.event=0;unsigned syncs=d.syncs,writes=d.whole_directory_writes;
+        CHECK(!wr_exit(&s,10)&&d.syncs==syncs&&d.whole_directory_writes==writes&&d.event>=1);
+        CHECK(wr_deadline(&s)!=UINT64_MAX&&wr_deadline(&s)<=now+WR_DIRECTORY_QUIET);
+        clone(&saved,&d);   /* the disk as a crash now would leave it */
+        CHECK(!wr_tick(&s,wr_deadline(&s))&&d.syncs==syncs+2&&wr_deadline(&s)==UINT64_MAX);
+        wr_destroy(&s);start(&s,&d);CHECK(rpc(&s,10,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
+        wr_destroy(&s);start(&s,&saved);
+        CHECK(!rpc(&s,20,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0));   /* the crash kept it */
+        CHECK(!wr_reconcile(&s,only_twenty,NULL)&&rpc(&s,20,W32R_WINDOW_GET,flushed,"","",0,NULL,0,0)==1400);
+        CHECK(rpc(&s,20,W32R_ATOM_FIND,0,"","Lazy class",0,NULL,0,1)==6);   /* its local atoms too */
+        wr_destroy(&s);clear(&saved);
+    }
+    clear(&d);
+    /* A session-only server (the per-user w32srv) ticks and flushes it too. */
+    start(&s,&d);s.session_only=1;s.now=100;
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Session",0,NULL,0,7));uint32_t session=r.key;
+    CHECK(!wr_flush(&s));uint32_t later=lazy_window(&s,session,"Later");d.event=0;
+    CHECK(wr_deadline(&s)==2100&&!wr_tick(&s,2099)&&d.event==0&&!wr_tick(&s,2100)&&d.event==4);
+    wr_destroy(&s);start(&s,&d);CHECK(!rpc(&s,10,W32R_WINDOW_GET,later,"","",0,NULL,0,0));
+    wr_destroy(&s);clear(&d);
+    /* fx-w32fix round 2 (lead decision 1): while requests keep flowing the
+     * checkpoint waits, but never longer than WR_DIRECTORY_CAP after the
+     * first unsaved change: a request every 500 ms for 30 s (a program's
+     * first windows, an installer's dialogs) pays one checkpoint per 10 s,
+     * not one every 2 s (fifteen); a quiet gap then commits the rest. */
+    {
+        start(&s,&d);s.now=1000;CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","Flow",0,NULL,0,7));uint32_t flow=r.key;
+        CHECK(!wr_flush(&s));d.event=0;unsigned syncs=d.syncs,checkpoints=0,old_rule=0;uint64_t dirty_from=0,old_from=0;
+        for(uint64_t now=2000;now<32000;now+=500){
+            s.now=now;
+            if(now%1000)CHECK(!rpc(&s,10,W32R_WINDOW_GET,flow,"","",0,NULL,0,0));   /* a read also holds it off */
+            else {
+                char t[32];snprintf(t,sizeof(t),"Flow %llu",(unsigned long long)now);lazy_window(&s,flow,t);
+                if(!dirty_from)dirty_from=now;
+                if(!old_from)old_from=now;
+            }
+            if(old_from&&now-old_from>=2000){old_rule++;old_from=0;}   /* the former rule: 2000 ms after the first change */
+            unsigned before=d.syncs;CHECK(!wr_tick(&s,now));
+            if(d.syncs!=before){
+                CHECK(d.syncs==before+2&&dirty_from&&now-dirty_from<=WR_DIRECTORY_CAP);
+                checkpoints++;dirty_from=0;
+            }
+        }
+        CHECK(checkpoints>=2&&checkpoints<=3&&d.syncs==syncs+2*checkpoints);
+        uint64_t due=wr_deadline(&s);CHECK(due!=UINT64_MAX&&due<=31500+WR_DIRECTORY_QUIET);
+        CHECK(!wr_tick(&s,due-1)&&d.syncs==syncs+2*checkpoints);
+        CHECK(!wr_tick(&s,due)&&d.syncs==syncs+2*checkpoints+2&&wr_deadline(&s)==UINT64_MAX);
+        /* the cap alone: the very first checkpoint of a burst at WR_DIRECTORY_CAP */
+        s.now=40000;lazy_window(&s,flow,"Cap");CHECK(wr_deadline(&s)==40000+WR_DIRECTORY_QUIET);
+        for(uint64_t now=40500;now<=40000+WR_DIRECTORY_CAP;now+=500){
+            s.now=now;CHECK(!rpc(&s,10,W32R_WINDOW_GET,flow,"","",0,NULL,0,0));
+            CHECK(wr_deadline(&s)==(now+WR_DIRECTORY_QUIET<40000+WR_DIRECTORY_CAP?now+WR_DIRECTORY_QUIET:40000+WR_DIRECTORY_CAP));
+            unsigned before=d.syncs;CHECK(!wr_tick(&s,now));CHECK(d.syncs==before+(now==40000+WR_DIRECTORY_CAP?2u:0u));
+        }
+        CHECK(old_rule>=3*checkpoints);
+        printf("PASS fx-w32fix round 2 directory checkpoint: a change a second and a read between for 30 s -> %u checkpoints "
+               "(the former 2000 ms rule: %u), then one %u ms after the last request; cap %u ms\n",checkpoints,old_rule,WR_DIRECTORY_QUIET,WR_DIRECTORY_CAP);
+        wr_destroy(&s);clear(&d);
+    }
+    directory_boundary();
+    puts("PASS fx-acc4 lazy window directory: 41 window changes, one commit once requests stop (fx-w32fix round 2), retry at the interval, atoms and reservation cache-journaled, crash loses only unflushed records, no HWND reuse");
+}
+/* fx-xprocwin: the window server's tree, as another process's USER reads it
+ * (Wine 10.0 server/window.c: get_window_children, set_window_pos). */
+static uint32_t tree_rpc(struct wr_server *s,uint32_t pid,unsigned op,uint32_t key,uint32_t index,uint32_t type,uint32_t flags,const char *name,const void *data,uint32_t n)
+{
+    uint8_t input[W32R_MAX];struct w32r_request a={1,op,key,index,type,0,flags,1,(uint32_t)strlen(name)+1,n};
+    memcpy(input,&a,40);input[40]=0;memcpy(input+41,name,a.name_bytes);if(n)memcpy(input+41+a.name_bytes,data,n);
+    size_t used;CHECK(!wr_dispatch(s,pid,input,41+a.name_bytes+n,result,sizeof(result),&used));memcpy(&r,result,40);
+    CHECK(used==40+r.data_bytes);return r.error;
+}
+static uint32_t tree_window(struct wr_server *s,uint32_t pid,uint32_t parent,uint32_t atom,uint32_t style,uint32_t exstyle,uint32_t id,uint32_t z,const char *title)
+{
+    struct w32r_window v={.pid=pid,.tid=pid+1,.parent=parent,.class_atom=atom,.flags=style,.exstyle=exstyle,.id=id,
+        .instance=0x400000,.window_left=(int32_t)id,.window_top=2,.window_right=(int32_t)id+30,.window_bottom=22,
+        .client_left=(int32_t)id+1,.client_top=3,.client_right=(int32_t)id+29,.client_bottom=21,.z=z};
+    CHECK(!tree_rpc(s,pid,W32R_WINDOW_ALLOC,0,pid+1,atom,style,title,&v,sizeof(v)));return r.key;
+}
+/* The entries of a CHILDREN reply: handles into OUT, titles/classes checked by the caller. */
+static uint32_t tree_z[700];
+static uint32_t tree_entries(uint32_t *out,uint32_t cap,const char **titles,const char **classes)
+{
+    const uint8_t *p=result+40,*end=p+r.data_bytes;uint32_t n=0;
+    for(uint32_t k=0;k<r.count;k++){
+        struct w32r_window v;CHECK((size_t)(end-p)>=sizeof(v)+2);memcpy(&v,p,sizeof(v));
+        const char *title=(const char *)p+sizeof(v),*klass=title+strlen(title)+1;
+        CHECK((const uint8_t *)klass+strlen(klass)<end);
+        if(n<cap){out[n]=v.hwnd;if(n<700)tree_z[n]=(v.exstyle&8)?UINT32_MAX:v.z;if(titles)titles[n]=title;if(classes)classes[n]=klass;}
+        n++;p=(const uint8_t *)klass+strlen(klass)+1;
+    }
+    CHECK(p==end);return n;
+}
+static void window_tree(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);s.now=1000;
+    CHECK(!rpc(&s,10,W32R_ATOM_ADD,0,"","HH Child",0,NULL,0,1));uint32_t pane=r.key;   /* process 10's class */
+    CHECK(!rpc(&s,20,W32R_ATOM_ADD,0,"","Caller",0,NULL,0,1));uint32_t caller=r.key;   /* process 20's */
+    uint32_t dialog=tree_window(&s,10,0,32770,0x90c80000u,0,0,1,"Viewer");
+    uint32_t a=tree_window(&s,10,dialog,pane,0x50000000u,0,100,5,"Alpha");
+    uint32_t b=tree_window(&s,10,dialog,pane,0x50000000u,0,101,9,"Beta");
+    uint32_t c=tree_window(&s,10,dialog,pane,0x50000000u,0,102,7,"Gamma");
+    uint32_t g=tree_window(&s,10,b,pane,0x50000000u,0,0x701,1,"Grandchild");
+    uint32_t top=tree_window(&s,10,dialog,0x8000,0x40000000u,8 /* WS_EX_TOPMOST */,103,0,"Topmost");
+    uint32_t own=tree_window(&s,20,0,caller,0x10cf0000u,0,0,1,"Caller window");
+    CHECK(!wr_flush(&s)&&wr_deadline(&s)==UINT64_MAX);
+    /* Another process lists the dialog's children: topmost first, then by z,
+     * highest first; with their class names and titles. */
+    uint32_t h[16];const char *titles[16],*classes[16];
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"",NULL,0)&&r.type==4&&r.count==4);
+    CHECK(tree_entries(h,16,titles,classes)==4&&h[0]==top&&h[1]==b&&h[2]==c&&h[3]==a);
+    CHECK(!strcmp(titles[1],"Beta")&&!strcmp(classes[1],"HH Child")&&!strcmp(titles[0],"Topmost"));
+    CHECK(!strcmp(classes[0],""));   /* an integer class atom has no name in the directory */
+    /* Depth first: each child followed by its descendants. */
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,1,"",NULL,0)&&r.type==5&&r.count==5);
+    CHECK(tree_entries(h,16,0,0)==5&&h[0]==top&&h[1]==b&&h[2]==g&&h[3]==c&&h[4]==a);
+    /* The top-level windows in directory order (as WINDOW_ENUM). */
+    CHECK(!tree_rpc(&s,10,W32R_WINDOW_CHILDREN,0,0,0,0,"",NULL,0)&&r.type==2&&tree_entries(h,16,titles,classes)==2);
+    CHECK(h[0]==own&&h[1]==dialog&&!strcmp(classes[0],"Caller"));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ENUM,0,"","",0,NULL,0,0)&&r.key==own);
+    /* Index past the end: none; refusals. */
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,9,0,0,"",NULL,0)&&r.type==4&&r.count==0&&!r.data_bytes);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,0x7ffff000u,0,0,0,"",NULL,0)==1400);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,1,0,"",NULL,0)==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,2,"",NULL,0)==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"x",NULL,0)==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"","x",1)==87);
+    /* PLACE: the owner's rectangles and stacking, all or none, never a checkpoint. */
+    struct w32r_window_place place[2]={{a,40,50,140,90,41,51,139,89,20},{c,1,1,2,2,1,1,2,2,3}};
+    CHECK(!tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",place,sizeof(place))&&r.count==2&&wr_deadline(&s)==UINT64_MAX);
+    CHECK(!rpc(&s,20,W32R_WINDOW_GET,a,"","",0,NULL,0,0));
+    {struct w32r_window v;memcpy(&v,result+40,WR);
+     CHECK(v.window_left==40&&v.window_bottom==90&&v.client_left==41&&v.client_bottom==89&&v.z==20&&v.id==100&&v.instance==0x400000&&
+           !strcmp((const char *)result+40+WR,"Alpha"));}
+    CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,0,0,0,"",NULL,0)&&tree_entries(h,16,0,0)==4&&h[1]==a&&h[2]==b&&h[3]==c);
+    struct w32r_window_place mixed[2]={{b,0,0,1,1,0,0,1,1,99},{own,0,0,1,1,0,0,1,1,99}};
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",mixed,sizeof(mixed))==5);
+    mixed[1].hwnd=0x7ffff000u;CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",mixed,sizeof(mixed))==1400);
+    CHECK(!rpc(&s,20,W32R_WINDOW_GET,b,"","",0,NULL,0,0));{struct w32r_window v;memcpy(&v,result+40,WR);CHECK(v.z==9);}   /* none applied */
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",place,sizeof(place)-1)==87);
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,0,0,0,0,"",NULL,0)==87);
+    CHECK(tree_rpc(&s,10,W32R_WINDOW_PLACE,a,0,0,0,"",place,sizeof(place[0]))==87);
+    CHECK(tree_rpc(&s,20,W32R_WINDOW_PLACE,0,0,0,0,"",&place[0],sizeof(place[0]))==5);
+    /* WINDOW_SET: a change of what the checkpoint does not keep (extended
+     * style, identifier, rectangles, owner) arms none; a title does. */
+    {uint8_t set[WR+8];struct w32r_window v;CHECK(!rpc(&s,10,W32R_WINDOW_GET,c,"","",0,NULL,0,0));memcpy(&v,result+40,WR);
+     v.exstyle=0x200;v.id=555;v.window_left=-7;memcpy(set,&v,WR);memcpy(set+WR,"Gamma",6);
+     CHECK(!rpc(&s,10,W32R_WINDOW_SET,c,"","",0,set,WR+6,0)&&wr_deadline(&s)==UINT64_MAX);
+     CHECK(!rpc(&s,20,W32R_WINDOW_GET,c,"","",0,NULL,0,0));struct w32r_window got;memcpy(&got,result+40,WR);
+     CHECK(!memcmp(&got,&v,WR));
+     memcpy(set+WR,"Gamma 2",8);CHECK(!rpc(&s,10,W32R_WINDOW_SET,c,"","",0,set,WR+8,0)&&wr_deadline(&s)==3000);}
+    /* Paging: a parent with more children than one reply holds. */
+    char title[201];memset(title,'t',200);title[200]=0;uint32_t many[600];
+    for(unsigned i=0;i<600;i++)many[i]=tree_window(&s,10,dialog,pane,0x50000000u,0,1000+i,600-i,title);
+    static uint32_t all[604],zs[604];unsigned seen=0,pages=0;uint32_t index=0;
+    for(;;){
+        CHECK(!tree_rpc(&s,20,W32R_WINDOW_CHILDREN,dialog,index,0,0,"",NULL,0)&&r.type==604);
+        uint32_t got[700];uint32_t n=tree_entries(got,700,0,0);
+        CHECK(n&&seen+n<=604);
+        for(uint32_t k=0;k<n;k++){all[seen+k]=got[k];zs[seen+k]=tree_z[k];}
+        seen+=n;pages++;index+=n;if(index>=r.type)break;
+    }
+    CHECK(seen==604&&pages>=3&&all[0]==top);
+    for(unsigned i=1;i<604;i++){CHECK(zs[i-1]>=zs[i]);for(unsigned j=0;j<i;j++)CHECK(all[j]!=all[i]);}
+    for(unsigned i=0;i<600;i++){unsigned j=0;while(j<604&&all[j]!=many[i])j++;CHECK(j<604);}
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-xprocwin window tree: CHILDREN topmost/z order, depth first, top-level directory order, class names, paging; PLACE owner-only all-or-none without checkpoint; SET of unkept fields without checkpoint");
+}
+/* UTF-8 titles of an exact byte length, within 255 Unicode scalars. */
+static void sized_title(char *title,size_t n)
+{
+    size_t at=0;while(n-at>=4){memcpy(title+at,"\xf0\x9f\x90\xb6",4);at+=4;}
+    if(n-at==3){memcpy(title+at,"\xe2\x82\xac",3);at+=3;}
+    else if(n-at==2){memcpy(title+at,"\xc2\xa3",2);at+=2;}
+    else if(n-at==1)title[at++]='x';
+    title[n]=0;
+}
+static void directory_boundary(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    char title[W32R_NAME];sized_title(title,1020);
+    size_t bytes=56;
+    while(W32R_TEXT-bytes>=1049+29){
+        CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"",title,0,NULL,0,7));bytes+=1049;
+    }
+    /* Leave exactly one empty record's worth, then allocate up to the limit. */
+    size_t tail=W32R_TEXT-bytes-29;
+    sized_title(title,tail-29);
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"",title,0,NULL,0,7));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7));uint32_t empty=r.key;
+    uint32_t next=s.next_id;
+    CHECK(rpc(&s,10,W32R_WINDOW_ALLOC,0,"","",0,NULL,0,7)==8&&s.next_id==next);
+    CHECK(!wr_flush(&s)); /* A refused ALLOC leaves a flushable checkpoint. */
+    uint8_t set[WR+2];struct w32r_window v={.hwnd=empty,.pid=10,.tid=7};memcpy(set,&v,WR);memcpy(set+WR,"x",2);
+    CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8);
+    CHECK(!rpc(&s,10,W32R_WINDOW_GET,empty,"","",0,NULL,0,0)&&result[40+WR]==0);
+    CHECK(!wr_flush(&s)); /* A refused SET leaves the old record intact. */
+    wr_destroy(&s);start(&s,&d);
+    CHECK(rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0)==8); /* parsed byte count */
+    /* Shrink another record by one byte, then SET exactly to the boundary. */
+    CHECK(!rpc(&s,10,W32R_WINDOW_ENUM,0,"","",0,NULL,0,1));
+    uint32_t other=r.key;struct w32r_window w;memcpy(&w,result+40,WR);
+    size_t len=strlen((char *)result+40+WR);CHECK(len>4);
+    uint8_t smaller[WR+W32R_NAME];memcpy(smaller,&w,WR);sized_title((char *)smaller+WR,len-1);
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,other,"","",0,smaller,(uint32_t)(WR+len),0));
+    CHECK(!rpc(&s,10,W32R_WINDOW_SET,empty,"","",0,set,sizeof(set),0));
+    CHECK(!wr_flush(&s));
+    CHECK(!rpc(&s,10,W32R_WINDOW_FREE,empty,"","",0,NULL,0,0));
+    CHECK(!rpc(&s,10,W32R_WINDOW_ALLOC,0,"","x",0,NULL,0,7));
+    CHECK(!wr_flush(&s));wr_destroy(&s);clear(&d);
+    puts("PASS directory serialized boundary: exact ALLOC/SET limit, refusals publish nothing, flush/reload/shrink/free preserve accounting");
+}
 static void concurrent(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);int fd[2][2];pid_t pids[2];
@@ -378,6 +1117,15 @@ static void concurrent(void)
         CHECK(!get(&s,handle,"value")&&r.type==4&&r.data_bytes==4&&w32_u32(result+40)==c*1000+i);}
     wr_destroy(&s);clear(&d);
 }
+static uint32_t print_notified;
+static uint32_t notify_print(void){print_notified++;return 0;}
+static uint32_t owner_error;
+static uint32_t owner_query(uint32_t pid,uint64_t *start)
+{
+    if(owner_error)return owner_error;
+    if(pid!=10 && pid!=20)return 1168;
+    *start=0x123456789ull;return 0;
+}
 static void malformed(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);uint8_t out[W32R_MAX];size_t n;
@@ -391,6 +1139,17 @@ static void malformed(void)
     CHECK(!rpc(&s,20,W32R_PROFILE_ACQUIRE,0,"","",0,NULL,0,0)&&s.profile_owner==20);
     CHECK(rpc(&s,20,W32R_PROFILE_RELEASE,0,"","bad",0,NULL,0,0)==87&&s.profile_owner==20);
     CHECK(!rpc(&s,20,W32R_PROFILE_RELEASE,0,"","",0,NULL,0,0)&&!s.profile_owner);
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)==120);
+    CHECK(rpc(&s,10,W32R_PRINT_NOTIFY,0,"","",0,NULL,0,0)==120);
+    s.print_notify=notify_print;CHECK(!rpc(&s,10,W32R_PRINT_NOTIFY,0,"","",0,NULL,0,0) && print_notified==1);
+    CHECK(rpc(&s,10,W32R_PRINT_NOTIFY,0,"","bad",0,NULL,0,0)==87 && print_notified==1);
+    s.process_owner=owner_query;s.boot_epoch=17;
+    CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)&&r.key==10&&r.type==0x23456789&&r.count==1 && r.disposition==17);
+    CHECK(!rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,20)&&r.key==20&&r.type==0x23456789&&r.count==1 && r.disposition==17);
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,30)==1168);
+    owner_error=1117;CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","",0,NULL,0,0)==1117);owner_error=0;
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,0,"","bad",0,NULL,0,0)==87);
+    CHECK(rpc(&s,10,W32R_PROCESS_OWNER,1,"","",0,NULL,0,0)==87);
     struct wr_session session={.pid=10};struct w32r_packet p={.version=1,.id=1,.kind=W32R_WRITE,.total=40},q;
     CHECK(!wr_packet(&s,&session,&p,&q)&&q.error==87);p.kind=W32R_BEGIN;p.total=W32R_MAX+1;CHECK(!wr_packet(&s,&session,&p,&q)&&q.error==87);
     p.total=500;p.offset=0;CHECK(!wr_packet(&s,&session,&p,&q)&&!q.error);p.kind=W32R_WRITE;p.offset=231;CHECK(!wr_packet(&s,&session,&p,&q)&&q.error==87);wr_session_close(&session);
@@ -398,6 +1157,7 @@ static void malformed(void)
 }
 extern void version_tests(const char *);
 extern void lz_tests(const char *);
+extern void version16_tests(const char *);
 static void compatibility(void)
 {
     struct disk d={0};struct wr_server s;start(&s,&d);
@@ -466,6 +1226,7 @@ DECL(int,ChangeServiceConfig2W,(void *,uint32_t,void *));DECL(int,QueryServiceCo
 DECL(int,QueryServiceStatusEx,(void *,uint32_t,void *,uint32_t,uint32_t *));DECL(int,StartServiceW,(void *,uint32_t,const WCHAR **));
 DECL(int,QueryServiceStatus,(void *,void *));DECL(int,StartServiceA,(void *,uint32_t,const char **));
 DECL(int,ConvertSidToStringSidW,(const void *,WCHAR **));
+void *LocalAlloc(uint32_t flags,uint32_t bytes){(void)flags;return malloc(bytes);} /* sidstring.c in the host model */
 DECL(int,CreateProcessAsUserW,(void *,const WCHAR *,WCHAR *,void *,void *,int,uint32_t,void *,const WCHAR *,void *,void *));
 DECL(int,GetFileSecurityW,(const WCHAR *,uint32_t,void *,uint32_t,uint32_t *));DECL(int,GetFileSecurityA,(const char *,uint32_t,void *,uint32_t,uint32_t *));
 DECL(int,SetFileSecurityW,(const WCHAR *,uint32_t,void *));DECL(int,LookupPrivilegeValueW,(const WCHAR *,const WCHAR *,void *));
@@ -602,6 +1363,16 @@ static void upper_security(void)
     uint8_t a[37]={0},b[37]={0};CHECK(SystemFunction036(a,37)&&SystemFunction036(b,37)&&memcmp(a,b,37));
     unsigned nonzero=0;for(unsigned i=0;i<37;i++)nonzero+=a[i]!=0;CHECK(nonzero>20);
     CHECK(SystemFunction036(NULL,0)&&!SystemFunction036(NULL,1));
+    /* fx-gap61 w32r4: RtlGenRandom comes from the kernel entropy service, in
+     * chunks of at most 256 bytes written straight into the caller's buffer;
+     * a seeding pool is waited for, a failing service is FALSE with NTE_FAIL. */
+    {static uint8_t big[600];entropy_calls=0;entropy_max=0;
+     CHECK(SystemFunction036(big,600)&&entropy_calls==3&&entropy_max==256&&entropy_last==(uintptr_t)(big+512));
+     entropy_calls=0;entropy_unseeded=3;pauses=0;CHECK(SystemFunction036(a,37)&&entropy_calls==4&&pauses==3);
+     entropy_unseeded=100000;last_error=0;CHECK(!SystemFunction036(a,37)&&last_error==0x80090020u);entropy_unseeded=0;
+     entropy_broken=1;last_error=0;CHECK(!SystemFunction036(a,1)&&last_error==0x80090020u);entropy_broken=0;
+     last_error=0;CHECK(!SystemFunction036(NULL,1)&&last_error==0x80090020u);
+     puts("PASS w32r4 SystemFunction036 from the kernel entropy service (call 91)");}
     stub_diagnostics=0;refusals=0;WCHAR *text=(WCHAR *)1;uint32_t length=5,needed=7;
     CHECK(!OpenSCManagerW(NULL,NULL,1)&&last_error==120);CHECK(!OpenServiceW((void *)1,L16("x"),1)&&last_error==120);
     CHECK(!CreateServiceW((void *)1,L16("x"),NULL,1,0x10,3,1,L16("x.exe"),NULL,NULL,NULL,NULL,NULL)&&last_error==120&&!refusals);
@@ -613,7 +1384,9 @@ static void upper_security(void)
     uint8_t service_status[28];memset(service_status,0x5a,sizeof(service_status));last_error=0;
     CHECK(!QueryServiceStatus((void *)1,service_status)&&last_error==120&&service_status[0]==0x5a);
     last_error=0;CHECK(!StartServiceA((void *)1,0,NULL)&&last_error==120);
-    CHECK(!ConvertSidToStringSidW(sid,&text)&&text==(WCHAR *)1&&last_error==120);
+    /* fx-inst-msi: ConvertSidToStringSidW is real now (sdk/win32/advapi32/sidstring.c); the wire forms are covered by msi/advapi_msi_test.c. */
+    {const WCHAR want[]={'S','-','1','-','5','-','3','2','-','5','4','4',0};
+     CHECK(ConvertSidToStringSidW(sid,&text)&&text&&!memcmp(text,want,sizeof(want)));free(text);text=(WCHAR *)1;}
     CHECK(!CreateProcessAsUserW(NULL,NULL,NULL,NULL,NULL,0,0,NULL,NULL,NULL,NULL)&&last_error==120);
     uint8_t descriptor[20];CHECK(!GetFileSecurityW(L16("C:\\x"),4,descriptor,20,&needed)&&last_error==120&&needed==7);
     /* Amendment 1 item 2: the ANSI form fails identically (outputs untouched). */
@@ -623,7 +1396,7 @@ static void upper_security(void)
     CHECK(!LookupPrivilegeValueW(NULL,L16("SeBackupPrivilege"),descriptor)&&last_error==1313);
     CHECK(LookupPrivilegeValueW(NULL,L16("SeShutdownPrivilege"),descriptor)&&w32_u32(descriptor)==1);
     CHECK(CommandLineFromMsiDescriptor(L16("x"),NULL,&length)==120&&length==5);
-    CHECK(stub_diagnostics==16);
+    CHECK(stub_diagnostics==15); /* fx-inst-msi: ConvertSidToStringSidW is no longer a W21 stub */
     puts("PASS f5-20A security structures hardware profile random bytes and W21 service NT-security MSI failures");
 }
 /* sec-user-05 (Windows XP, lead addition): MAXIMUM_ALLOWED and the legacy
@@ -712,6 +1485,24 @@ static void handle_deletion(void)
     CHECK(rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Doomed","",0,NULL,0,0)==2);
     wr_destroy(&s);clear(&d);
     puts("PASS f5-20B NtDeleteKey by handle: DELETE access, subtree, ERROR_KEY_DELETED, roots and compatibility tree refused");
+}
+/* fx-inst-engines: RegCreateKeyEx under a parent handle opened without KEY_CREATE_SUB_KEY (Inno Setup's
+ * Uninstall key): Windows ignores the parent's access mask; the child is created and writable. */
+static void create_under_read_handle(void)
+{
+    struct disk d={0};struct wr_server s;start(&s,&d);
+    create(&s,"Software\\Parent");
+    CHECK(!rpc_access(&s,W32R_OPEN,W32R_HKLM,"Software\\Parent",0x9)); /* QUERY_VALUE|ENUMERATE_SUB_KEYS */
+    uint32_t reader=r.key;
+    CHECK(!rpc_access(&s,W32R_CREATE,reader,"Product_is1",0x20006)); /* KEY_WRITE */
+    uint32_t child=r.key;
+    CHECK(!rpc(&s,10,W32R_SET,child,"","DisplayName",1,"x",2,0));
+    CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Parent\\Product_is1","",0,NULL,0,0));
+    /* A handle's own operations are still checked: a read handle cannot set a value. */
+    CHECK(rpc(&s,10,W32R_SET,reader,"","v",1,"x",2,0)==5);
+    /* The compatibility tree stays protected from a non-writer however the parent was reached. */
+    wr_destroy(&s);clear(&d);
+    puts("PASS fx-inst-engines RegCreateKeyEx ignores the access mask of the parent handle");
 }
 static void user_profiles(void)
 {
@@ -811,14 +1602,266 @@ static void user_profiles(void)
     CHECK(!wr_select_profile(&s,long_name,""));CHECK(!strcmp(s.user_name,long_name));
     WCHAR wide[32];n=5;CHECK(!GetUserNameW(wide,&n) && n==6 && last_error==122);
     n=32;CHECK(GetUserNameW(wide,&n) && n==6);for(unsigned i=0;i<6;i++)CHECK(wide[i]==(uint8_t)"Ciuki"[i]);
+    CHECK(wr_select_profile(&s,"","/CiukiOS/Users/CiukiUser")==87);
+    CHECK(!wr_select_profile(&s,"CiukiUser","/CiukiOS/Users/CiukiUser"));
+    const char *native_names[]={"Desktop","AppData","Local AppData","My Pictures","My Music","My Video"};
+    const char *native_suffix[]={"\\Desktop","\\AppData\\Roaming","\\AppData\\Local","\\Pictures","\\Music","\\Videos"};
+    for(unsigned u=0;u<2;u++) {
+        char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",u?"User ":"");
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,path,"",0,NULL,0,0));key=r.key;
+        for(unsigned i=0;i<sizeof(native_names)/sizeof(*native_names);i++) {
+            CHECK(!get(&s,key,native_names[i]) && r.type==(u?2u:1u));
+            char expected[260];snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\CiukiUser",native_suffix[i]);
+            CHECK(r.data_bytes==(strlen(expected)+1)*2);
+            for(unsigned b=0;b<r.data_bytes/2;b++) CHECK(result[40+b*2]==(uint8_t)expected[b] && !result[41+b*2]);
+        }
+        CHECK(!rpc(&s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+    }
+    puts("PASS native registry folders: personal Desktop/AppData/media, expanded shadows and expandable defaults, empty-name refusal");
     wr_destroy(&s);clear(&d);current=NULL;
     puts("PASS g32b identity: default error, authenticated publication, buffers, seeded isolated durable HKCU, live identity, personal folder keys, failed/corrupt switch preserves session");
+}
+/* fx-layout L5: both Explorer key families follow the session's layout.
+ * A legacy machine's hives stay byte-identical; a native session moves only
+ * the values that still are layout-0 managed defaults; a layout-0 session
+ * after the inverse migration gets them back. Application redirections,
+ * deleted values and deleted keys are never restored or rewritten. */
+static void folder_value(struct wr_server *s,uint32_t root,int user,const char *name,uint32_t type,const char *expected)
+{
+    char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",user?"User ":"");
+    CHECK(!rpc(s,10,W32R_OPEN,root,path,"",0,NULL,0,0));uint32_t key=r.key;
+    if(!expected)CHECK(get(s,key,name)==2);
+    else {
+        CHECK(!get(s,key,name));
+        if(r.type!=type || r.data_bytes!=(strlen(expected)+1)*2){fprintf(stderr,"%s: type %u bytes %u\n",name,r.type,r.data_bytes);abort();}
+        for(unsigned b=0;b<r.data_bytes/2;b++)CHECK(result[40+b*2]==(uint8_t)expected[b] && !result[41+b*2]);
+    }
+    CHECK(!rpc(s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+}
+static void folder_set(struct wr_server *s,uint32_t root,int user,const char *name,const char *text)
+{
+    char path[160];snprintf(path,sizeof(path),"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",user?"User ":"");
+    CHECK(!rpc(s,10,W32R_OPEN,root,path,"",0,NULL,0,0));uint32_t key=r.key;
+    if(!text)CHECK(!rpc(s,10,W32R_DELETE_VALUE,key,"",name,0,NULL,0,0));
+    else {
+        uint8_t wide[520];size_t n=strlen(text)+1;for(size_t i=0;i<n;i++){wide[i*2]=(uint8_t)text[i];wide[i*2+1]=0;}
+        CHECK(!rpc(s,10,W32R_SET,key,"",name,1,wide,(uint32_t)n*2,0));
+    }
+    CHECK(!rpc(s,10,W32R_CLOSE,key,"","",0,NULL,0,0));
+}
+static void move_file(struct disk *d,const char *from,const char *to)
+{
+    uint8_t *bytes;size_t n;
+    if(read_memory(d,from,&bytes,&n)!=1)return;
+    int event=d->event;CHECK(!write_memory(d,to,bytes,n));d->event=event;free(bytes);
+    struct file *old=file(d,from);free(old->data);memset(old,0,sizeof(*old));
+}
+static void layout_projection(void)
+{
+    static const struct { const char *name,*legacy,*native; } personal[]={
+        {"Personal","\\Documents","\\Documents"},{"Desktop","\\Documents\\Desktop","\\Desktop"},
+        {"Programs","\\Start Menu\\Programs","\\Start Menu\\Programs"},{"Start Menu","\\Start Menu","\\Start Menu"},
+        {"Favorites","\\Favorites","\\Favorites"},{"AppData","\\Application Data","\\AppData\\Roaming"},
+        {"Recent","\\Recent","\\Recent"},{"SendTo","\\SendTo","\\SendTo"},{"Templates","\\Templates","\\Templates"},
+        {"Startup","\\Start Menu\\Programs\\StartUp","\\Start Menu\\Programs\\StartUp"},
+        {"Local AppData","\\Local Settings\\Application Data","\\AppData\\Local"},
+        {"Cache","\\Temporary Internet Files","\\AppData\\Local\\Temporary Internet Files"},
+        {"Cookies","\\Cookies","\\AppData\\Local\\Cookies"},{"History","\\History","\\AppData\\Local\\History"}};
+    static const struct { const char *name,*legacy,*native; } common[]={
+        {"Common Desktop","C:\\WINDOWS\\Desktop","\\Desktop"},{"Common Programs","C:\\WINDOWS\\Start Menu\\Programs","\\Start Menu\\Programs"},
+        {"Common Start Menu","C:\\WINDOWS\\Start Menu","\\Start Menu"},
+        {"Common Startup","C:\\WINDOWS\\Start Menu\\Programs\\StartUp","\\Start Menu\\Programs\\StartUp"},
+        {"Common AppData","C:\\WINDOWS\\Application Data","\\AppData"},{"Common Documents","C:\\Documents","\\Documents"},
+        {"Common Favorites",NULL,"\\Favorites"},{"Common Templates",NULL,"\\Templates"},{"CommonMusic",NULL,"\\Music"},
+        {"CommonPictures",NULL,"\\Pictures"},{"CommonVideo",NULL,"\\Videos"}};
+    static const char *const fixed[][2]={{"ProgramFilesDir","C:\\Program Files"},{"CommonFilesDir","C:\\Program Files\\Common Files"},
+        {"SystemRoot","C:\\WINDOWS"},{"MediaPath","C:\\WINDOWS\\MEDIA"}};
+    struct disk d={0},before={0};struct wr_server s;start(&s,&d);s.compat_writer_pid=99;
+    char expected[260];
+    /* 1. Layout 0: selecting, leaving and re-selecting a legacy profile
+     *    writes the machine hive never and the user hive once (creation). */
+    CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    clone(&before,&d);
+    for(unsigned again=0;again<2;again++) {
+        CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+        CHECK(!s.hive[0].dirty && !s.hive[1].dirty);
+        for(unsigned u=0;u<2;u++) {
+            for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+                snprintf(expected,sizeof(expected),"C:\\Windows\\Profiles\\u00000001%s",personal[i].legacy);
+                folder_value(&s,W32R_HKCU,(int)u,personal[i].name,1,expected);
+            }
+            for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++)folder_value(&s,W32R_HKLM,(int)u,common[i].name,1,common[i].legacy);
+        }
+        CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+        if(again){wr_destroy(&s);start(&s,&d);s.compat_writer_pid=99;}
+    }
+    for(unsigned i=0;i<16;i++)if(before.f[i].name[0]) {
+        struct file *now=file(&d,before.f[i].name);
+        CHECK(now->n==before.f[i].n && !memcmp(now->data,before.f[i].data,now->n));
+    }
+    clear(&before);
+    puts("PASS fx-layout registry: layout-0 selection leaves both hives byte-identical");
+    /* 2. The user's and an installer's own changes before the migration. */
+    CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+    folder_set(&s,W32R_HKCU,0,"Personal","E:\\Docs");
+    folder_set(&s,W32R_HKCU,1,"History","C:\\Windows\\Profiles\\u00000001\\Elsewhere");
+    folder_set(&s,W32R_HKCU,0,"Cache",NULL);
+    folder_set(&s,W32R_HKLM,0,"Common Documents","E:\\Shared");
+    folder_set(&s,W32R_HKLM,1,"Common Startup",NULL);
+    CHECK(!rpc(&s,10,W32R_CREATE,W32R_HKCU,"Software\\Vendor\\App","",0,NULL,0,0));uint32_t app=r.key;
+    static const uint8_t opaque[]={'C',0,':',0,'\\',0,'W',0,'i',0,'n',0,'d',0,'o',0,'w',0,'s',0,'\\',0,'P',0,'r',0,'o',0,'f',0,'i',0,'l',0,'e',0,'s',0,
+        '\\',0,'u',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'0',0,'1',0,'\\',0,'D',0,'o',0,'c',0,'u',0,'m',0,'e',0,'n',0,'t',0,'s',0,0,0};
+    CHECK(!rpc(&s,10,W32R_SET,app,"","Folder",1,opaque,sizeof(opaque),0));
+    CHECK(!rpc(&s,10,W32R_CLOSE,app,"","",0,NULL,0,0));
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    /* 3. The migration moved the profile; the first native logon projects. */
+    move_file(&d,"/Windows/Profiles/u00000001/USER.CRG.0","/CiukiOS/Users/Alice/USER.CRG.0");
+    move_file(&d,"/Windows/Profiles/u00000001/USER.CRG.1","/CiukiOS/Users/Alice/USER.CRG.1");
+    for(unsigned restart=0;restart<3;restart++) {
+        CHECK(!wr_select_profile(&s,"Alice","/CiukiOS/Users/Alice"));
+        if(restart)CHECK(!s.hive[0].dirty && !s.hive[1].dirty); /* idempotent */
+        for(unsigned u=0;u<2;u++) {
+            for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+                snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Alice",personal[i].native);
+                if(!u && !strcmp(personal[i].name,"Personal"))folder_value(&s,W32R_HKCU,0,"Personal",1,"E:\\Docs");
+                else if(!u && !strcmp(personal[i].name,"Cache"))folder_value(&s,W32R_HKCU,0,"Cache",1,NULL);
+                else if(u && !strcmp(personal[i].name,"History"))folder_value(&s,W32R_HKCU,1,"History",1,"C:\\Windows\\Profiles\\u00000001\\Elsewhere");
+                else folder_value(&s,W32R_HKCU,(int)u,personal[i].name,u?2:1,expected);
+            }
+            for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++) {
+                snprintf(expected,sizeof(expected),"%s%s",u?"%ALLUSERSPROFILE%":"C:\\CiukiOS\\Shared",common[i].native);
+                if(!u && !strcmp(common[i].name,"Common Documents"))folder_value(&s,W32R_HKLM,0,common[i].name,1,"E:\\Shared");
+                else if(u && !strcmp(common[i].name,"Common Startup"))folder_value(&s,W32R_HKLM,1,common[i].name,1,NULL);
+                else folder_value(&s,W32R_HKLM,(int)u,common[i].name,u?2:1,expected);
+            }
+        }
+        /* Values never published on layout 0 are not invented for an old hive. */
+        folder_value(&s,W32R_HKCU,0,"My Pictures",1,NULL);
+        /* The compatibility spellings and an application's own value stay. */
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKLM,"Software\\Microsoft\\Windows\\CurrentVersion","",0,NULL,0,0));uint32_t cv=r.key;
+        for(unsigned i=0;i<4;i++) {
+            CHECK(!get(&s,cv,fixed[i][0]) && r.type==1 && r.data_bytes==(strlen(fixed[i][1])+1)*2);
+            for(unsigned b=0;b<r.data_bytes/2;b++)CHECK(result[40+b*2]==(uint8_t)fixed[i][1][b]);
+        }
+        CHECK(!rpc(&s,10,W32R_CLOSE,cv,"","",0,NULL,0,0));
+        CHECK(!rpc(&s,10,W32R_OPEN,W32R_HKCU,"Software\\Vendor\\App","",0,NULL,0,0));app=r.key;
+        CHECK(!get(&s,app,"Folder") && r.data_bytes==sizeof(opaque) && !memcmp(result+40,opaque,sizeof(opaque)));
+        CHECK(!rpc(&s,10,W32R_CLOSE,app,"","",0,NULL,0,0));
+        CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+        if(restart==1){wr_destroy(&s);start(&s,&d);s.compat_writer_pid=99;}
+    }
+    puts("PASS fx-layout registry: native projection of HKCU/HKLM Shell Folders and User Shell Folders, redirections and deletions kept, idempotent across restart");
+    /* 4. A profile created on the native machine: complete native families. */
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    for(unsigned u=0;u<2;u++) {
+        for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+            snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Bob",personal[i].native);
+            folder_value(&s,W32R_HKCU,(int)u,personal[i].name,u?2:1,expected);
+        }
+        snprintf(expected,sizeof(expected),"%s\\NetHood",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Bob");
+        folder_value(&s,W32R_HKCU,(int)u,"NetHood",u?2:1,expected);
+        snprintf(expected,sizeof(expected),"%s\\Pictures",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Bob");
+        folder_value(&s,W32R_HKCU,(int)u,"My Pictures",u?2:1,expected);
+    }
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    /* 4b. fx-scinst: "Shell Folders" values the reused shell32 wrote before
+     *     Wine patch 0049 (its own default profile tree C:\users\<name>, the
+     *     name possibly empty, and C:\users\Public) are repaired at the next
+     *     logon; a redirection of another shape and "User Shell Folders" stay. */
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    folder_set(&s,W32R_HKCU,0,"Desktop","C:\\users\\Bob\\Desktop");
+    folder_set(&s,W32R_HKCU,0,"Personal","C:\\users\\Documents");
+    folder_set(&s,W32R_HKCU,0,"Favorites","C:\\users\\Bob\\Elsewhere");
+    folder_set(&s,W32R_HKLM,0,"Common Desktop","C:\\users\\Public\\Desktop");
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    CHECK(!wr_select_profile(&s,"Bob","/CiukiOS/Users/Bob"));
+    folder_value(&s,W32R_HKCU,0,"Desktop",1,"C:\\CiukiOS\\Users\\Bob\\Desktop");
+    folder_value(&s,W32R_HKCU,0,"Personal",1,"C:\\CiukiOS\\Users\\Bob\\Documents");
+    folder_value(&s,W32R_HKCU,0,"Favorites",1,"C:\\users\\Bob\\Elsewhere");
+    folder_value(&s,W32R_HKCU,1,"Desktop",2,"%USERPROFILE%\\Desktop");
+    folder_value(&s,W32R_HKLM,0,"Common Desktop",1,"C:\\CiukiOS\\Shared\\Desktop");
+    folder_value(&s,W32R_HKLM,1,"Common Desktop",2,"%ALLUSERSPROFILE%\\Desktop");
+    folder_set(&s,W32R_HKCU,0,"Favorites","C:\\CiukiOS\\Users\\Bob\\Favorites");
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    puts("PASS fx-scinst registry: Shell Folders values of the reused shell's former profile tree repaired at logon");
+    /* 5. Inverse migration (rollback to layout 0): managed native values
+     *    return to the layout-0 defaults, the rest is kept. */
+    move_file(&d,"/CiukiOS/Users/Alice/USER.CRG.0","/Windows/Profiles/u00000001/USER.CRG.0");
+    move_file(&d,"/CiukiOS/Users/Alice/USER.CRG.1","/Windows/Profiles/u00000001/USER.CRG.1");
+    CHECK(!wr_select_profile(&s,"Alice","/Windows/Profiles/u00000001"));
+    for(unsigned u=0;u<2;u++) {
+        for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+            snprintf(expected,sizeof(expected),"C:\\Windows\\Profiles\\u00000001%s",personal[i].legacy);
+            if(!u && !strcmp(personal[i].name,"Personal"))folder_value(&s,W32R_HKCU,0,"Personal",1,"E:\\Docs");
+            else if(!u && !strcmp(personal[i].name,"Cache"))folder_value(&s,W32R_HKCU,0,"Cache",1,NULL);
+            else if(u && !strcmp(personal[i].name,"History"))folder_value(&s,W32R_HKCU,1,"History",1,"C:\\Windows\\Profiles\\u00000001\\Elsewhere");
+            else folder_value(&s,W32R_HKCU,(int)u,personal[i].name,1,expected);
+        }
+        for(unsigned i=0;i<sizeof(common)/sizeof(*common);i++) {
+            if(!u && !strcmp(common[i].name,"Common Documents"))folder_value(&s,W32R_HKLM,0,common[i].name,1,"E:\\Shared");
+            else if(u && !strcmp(common[i].name,"Common Startup"))folder_value(&s,W32R_HKLM,1,common[i].name,1,NULL);
+            else folder_value(&s,W32R_HKLM,(int)u,common[i].name,1,common[i].legacy);
+        }
+    }
+    CHECK(!wr_select_profile(&s,"",""));
+    /* 6. The SYSTEM broker keeps a bound user's keys below the account SID
+     *    instead of .DEFAULT (apps/registry/broker.c rb_bind_hive renames the
+     *    branch after selection). The projection follows the hive's branch. */
+    CHECK(!wr_select_profile(&s,"Carol","/Windows/Profiles/u000003ea"));
+    struct wr_key *branch=wr_child(&s,s.roots[1],".DEFAULT");CHECK(branch);
+    static const char sid[]="S-1-5-21-1-2-3-1002";unsigned depth=0;
+    for(struct wr_key *k=s.keys;k;k=k->next){struct wr_key *p=k;while(p&&p!=branch)p=p->parent;if(p)depth++;}
+    size_t old_name=strlen(branch->name);free(branch->name);branch->name=strdup(sid);CHECK(branch->name);
+    s.hive[1].text+=depth*(strlen(sid)-old_name);s.hive[1].dirty=1;
+    CHECK(!wr_select_profile(&s,"",""));CHECK(!wr_flush(&s));
+    move_file(&d,"/Windows/Profiles/u000003ea/USER.CRG.0","/CiukiOS/Users/Carol/USER.CRG.0");
+    move_file(&d,"/Windows/Profiles/u000003ea/USER.CRG.1","/CiukiOS/Users/Carol/USER.CRG.1");
+    CHECK(!wr_select_profile(&s,"Carol","/CiukiOS/Users/Carol"));
+    CHECK(!wr_child(&s,s.roots[1],".DEFAULT"));
+    for(unsigned u=0;u<2;u++) {
+        char path[200];snprintf(path,sizeof(path),"%s\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\%sShell Folders",sid,u?"User ":"");
+        struct wr_key *folders=wr_walk(&s,1,path);CHECK(folders);
+        for(unsigned i=0;i<sizeof(personal)/sizeof(*personal);i++) {
+            snprintf(expected,sizeof(expected),"%s%s",u?"%USERPROFILE%":"C:\\CiukiOS\\Users\\Carol",personal[i].native);
+            struct wr_value *v=folders->values;while(v&&!wr_equal(v->name,personal[i].name))v=v->next;
+            CHECK(v && v->type==(u?2u:1u) && v->bytes==(strlen(expected)+1)*2);
+            for(unsigned b=0;b<v->bytes/2;b++)CHECK(v->data[b*2]==(uint8_t)expected[b] && !v->data[b*2+1]);
+        }
+    }
+    CHECK(!wr_select_profile(&s,"",""));
+    wr_destroy(&s);clear(&d);current=NULL;
+    puts("PASS fx-layout registry: new native profile families, inverse projection back to layout 0, SID-named broker branch");
+}
+static uint32_t desktop_icons_exchange(const void *input,uint32_t n,void *output,uint32_t cap,uint32_t *used)
+{
+    size_t bytes=0; uint32_t e=wr_dispatch(current,10,input,n,output,cap,&bytes);
+    *used=(uint32_t)bytes; return e;
+}
+static void desktop_icons_case(void)
+{
+    struct disk disk={0}; struct wr_server server; start(&server,&disk);
+    CHECK(!wr_select_profile(&server,"Alice","/Windows/Profiles/u00000001"));
+    int hidden[CFG_SYSTEM_ICONS]={1,0,1,0,1};
+    CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,1)); CHECK(!server.handles);
+    memset(hidden,0,sizeof(hidden)); CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,0));
+    CHECK(hidden[0] && !hidden[1] && hidden[2] && !hidden[3] && hidden[4]); CHECK(!server.handles);
+    CHECK(!wr_select_profile(&server,"Bob","/Windows/Profiles/u00000002"));
+    memset(hidden,0,sizeof(hidden)); CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,0));
+    for(unsigned i=0;i<CFG_SYSTEM_ICONS;i++) CHECK(!hidden[i]);
+    hidden[1]=hidden[3]=1; CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,1));
+    CHECK(!wr_select_profile(&server,"Alice","/Windows/Profiles/u00000001"));
+    memset(hidden,0,sizeof(hidden)); CHECK(!cfg_icons_registry(hidden,desktop_icons_exchange,0));
+    CHECK(hidden[0] && !hidden[1] && hidden[2] && !hidden[3] && hidden[4]); CHECK(!server.handles);
+    wr_destroy(&server); clear(&disk); current=NULL;
+    puts("PASS fx-cxdeskicons production broker: real DWORD requests, both branches and independent HKCU profiles");
 }
 int main(int argc,char **argv)
 {
     CHECK(argc>=2);
-    if(!strcmp(argv[1],"users"))user_profiles();else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
-    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
-    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"xp-access"))xp_access();else CHECK(0);
+    if(!strcmp(argv[1],"desktop-icons")) { desktop_icons_case(); return 0; }
+    if(!strcmp(argv[1],"users")){user_profiles();layout_projection();}else if(!strcmp(argv[1],"compat"))compatibility();else if(!strcmp(argv[1],"basics"))basics();else if(!strcmp(argv[1],"limits"))limits();else if(!strcmp(argv[1],"faults"))faults();
+    else if(!strcmp(argv[1],"lifecycle")){lifecycle();reconciliation();batch_reconciliation();component_upgrade();ole_component();shell_component();ie_component();regfile_component();facts_component();crypto_component();default_deletions();}else if(!strcmp(argv[1],"concurrent"))concurrent();else if(!strcmp(argv[1],"malformed"))malformed();
+    else if(!strcmp(argv[1],"version")){CHECK(argc==3);version_tests(argv[2]);}else if(!strcmp(argv[1],"lz")){CHECK(argc==3);lz_tests(argv[2]);version16_tests(argv[2]);}else if(!strcmp(argv[1],"upper")){upper_registry();upper_security();}else if(!strcmp(argv[1],"handle-delete"))handle_deletion();else if(!strcmp(argv[1],"create-under-read-handle"))create_under_read_handle();else if(!strcmp(argv[1],"xp-access"))xp_access();else if(!strcmp(argv[1],"lazy-directory"))lazy_directory();else if(!strcmp(argv[1],"window-tree"))window_tree();else if(!strcmp(argv[1],"atom-journal"))atom_journal();else if(!strcmp(argv[1],"atom-crash")){CHECK(argc==3);atom_process_crash(argv[2]);}else CHECK(0);
     printf("w32srv %s checks=%u PASS\n",argv[1],checks);return 0;
 }

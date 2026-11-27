@@ -1,0 +1,4883 @@
+# CiukiOS files: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS files\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Open Wit&h..."
+msgstr "Apri c&on..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Ne&w"
+msgstr "&Nuovo"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Rena&me"
+msgstr "&Rinomina"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Safely r&emove"
+msgstr "Rimuovi in &modo sicuro"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Create &Shortcut"
+msgstr "Crea co&llegamento"
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "Se&nd To..."
+msgstr "In&via a..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "&Briefcase Update Status..."
+msgstr "&Stato aggiornamento Valigetta..."
+
+#: apps/files/app.c
+msgctxt "menu:files-file"
+msgid "&Find Files or Folders..."
+msgstr "Trova &file o cartelle..."
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "Paste &Shortcut"
+msgstr "Incolla co&llegamento"
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "Copy To &Folder..."
+msgstr "Copia &in cartella..."
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "Move To F&older..."
+msgstr "S&posta in cartella..."
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/files/app.c
+msgctxt "menu:files-edit"
+msgid "&Invert Selection"
+msgstr "In&verti selezione"
+
+#: apps/files/app.c
+msgctxt "files undo"
+msgid "&Undo Copy"
+msgstr "&Annulla copia"
+
+#: apps/files/app.c
+msgctxt "files undo"
+msgid "&Undo Move"
+msgstr "&Annulla spostamento"
+
+#: apps/files/app.c
+msgctxt "files undo"
+msgid "&Undo Delete"
+msgstr "&Annulla eliminazione"
+
+#: apps/files/app.c
+msgctxt "files undo"
+msgid "&Undo Rename"
+msgstr "&Annulla ridenominazione"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "&Toolbars"
+msgstr "&Barre degli strumenti"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Status &Bar"
+msgstr "Barra di &stato"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "&Explorer Bar"
+msgstr "Barra di Esplora &risorse"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Lar&ge Icons"
+msgstr "Icone &grandi"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "S&mall Icons"
+msgstr "Icone &piccole"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "&List"
+msgstr "&Elenco"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "&Details"
+msgstr "&Dettagli"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "T&humbnails"
+msgstr "A&nteprime"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Arrange &Icons"
+msgstr "Disponi &icone"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Li&ne Up Icons"
+msgstr "A&llinea icone"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "&Refresh"
+msgstr "&Aggiorna"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Folder &Options..."
+msgstr "&Opzioni cartella..."
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "File T&ypes..."
+msgstr "&Tipi di file..."
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "&Attributes column"
+msgstr "Colonna attrib&uti"
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Choose &Columns..."
+msgstr "Scegli &colonne..."
+
+#: apps/files/app.c
+msgctxt "menu:files-view"
+msgid "Customize this &Folder..."
+msgstr "Personali&zza cartella..."
+
+#: apps/files/app.c
+msgctxt "menu:files-toolbars"
+msgid "&Standard Buttons"
+msgstr "&Pulsanti standard"
+
+#: apps/files/app.c
+msgctxt "menu:files-toolbars"
+msgid "&Address Bar"
+msgstr "&Barra degli indirizzi"
+
+#: apps/files/app.c
+msgctxt "menu:files-toolbars"
+msgid "&Links"
+msgstr "C&ollegamenti"
+
+#: apps/files/app.c
+msgctxt "menu:files-toolbars"
+msgid "&Text Labels"
+msgstr "&Etichette di testo"
+
+#: apps/files/app.c
+msgctxt "menu:files-explorerbar"
+msgid "&Search"
+msgstr "&Cerca"
+
+#: apps/files/app.c
+msgctxt "menu:files-explorerbar"
+msgid "&Favorites"
+msgstr "&Preferiti"
+
+#: apps/files/app.c
+msgctxt "menu:files-explorerbar"
+msgid "&History"
+msgstr "C&ronologia"
+
+#: apps/files/app.c
+msgctxt "menu:files-explorerbar"
+msgid "&All Folders"
+msgstr "&Tutte le cartelle"
+
+#: apps/files/app.c
+msgctxt "menu:files-explorerbar"
+msgid "&None"
+msgstr "&Nessuna"
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "&Find"
+msgstr "T&rova"
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "&Map Network Drive..."
+msgstr "&Connetti unità di rete..."
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "&Disconnect Network Drive..."
+msgstr "&Disconnetti unità di rete..."
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "&Go to..."
+msgstr "&Vai a..."
+
+#: apps/files/app.c
+msgctxt "menu:files-tools"
+msgid "Folder &Options..."
+msgstr "&Opzioni cartella..."
+
+#: apps/files/app.c
+msgctxt "menu:files-find"
+msgid "&Files or Folders..."
+msgstr "&File o cartelle..."
+
+#: apps/files/app.c
+msgctxt "menu:files-find"
+msgid "&Computer..."
+msgstr "&Computer..."
+
+#: apps/files/app.c
+msgctxt "menu:files-find"
+msgid "&People..."
+msgstr "&Persone..."
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Back"
+msgstr "&Indietro"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Forward"
+msgstr "&Avanti"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Up One Level"
+msgstr "&Livello superiore"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Address Bar"
+msgstr "&Barra degli indirizzi"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Computer"
+msgstr "&Risorse del computer"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Programs"
+msgstr "&Programmi"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Documents"
+msgstr "D&ocumenti"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "Des&ktop"
+msgstr "&Desktop"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&System"
+msgstr "&Sistema"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Games"
+msgstr "&Giochi"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "C&ontrol Panel"
+msgstr "Pa&nnello di controllo"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Recycle Bin"
+msgstr "&Cestino"
+
+#: apps/files/app.c
+msgctxt "menu:files-go"
+msgid "&Home"
+msgstr "Cartella p&ersonale"
+
+#: apps/files/app.c
+msgctxt "menu:files-bin"
+msgid "R&estore"
+msgstr "&Ripristina"
+
+#: apps/files/app.c
+msgctxt "menu:files-bin"
+msgid "Empty Recycle &Bin"
+msgstr "&Svuota Cestino"
+
+#: apps/files/app.c
+msgctxt "menu:files-bin"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgctxt "menu:files-bin"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgctxt "menu:files-bin"
+msgid "&Close"
+msgstr "&Chiudi"
+
+#: apps/files/app.c
+msgctxt "menu:files-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/files/app.c
+msgctxt "menu:files-help"
+msgid "&About Files"
+msgstr "&Informazioni su Files"
+
+#: apps/files/app.c apps/files/explorer_bars.inc apps/files/transfer_ui.h
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/files/app.c apps/files/explorer_bars.inc apps/files/transfer_ui.h
+msgid "&No"
+msgstr "&No"
+
+#: apps/files/app.c apps/files/transfer_ui.h
+#, c-format
+msgid "%llu bytes"
+msgstr "%llu byte"
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "&Retry"
+msgstr "&Riprova"
+
+#: apps/files/app.c apps/files/compress.inc apps/files/disk_ui.inc apps/files/explorer_bars.inc apps/files/folder_custom.inc apps/files/network_objects.inc apps/files/operations_ui.inc apps/files/search_ui.inc apps/files/shortcut_page.inc apps/files/transfer_ui.h
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/files/app.c
+#, c-format
+msgid "Please insert a disk into drive %c:"
+msgstr "Inserire un disco nell'unità %c:."
+
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/operations.inc apps/files/operations_ui.inc
+msgid "Files"
+msgstr "Files"
+
+#: apps/files/app.c
+#, c-format
+msgid "%s is not accessible.\n\nThe folder was moved or removed. Do you want to create it again?"
+msgstr "%s non è accessibile.\n\nLa cartella è stata spostata o rimossa. Crearla di nuovo?"
+
+#: apps/files/app.c
+msgid "Control Panel"
+msgstr "Pannello di controllo"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "Printers"
+msgstr "Stampanti"
+
+#: apps/files/app.c apps/files/network_objects.inc
+msgid "Dial-Up Networking"
+msgstr "Accesso remoto"
+
+#: apps/files/app.c
+msgid "Scheduled Tasks"
+msgstr "Operazioni pianificate"
+
+#: apps/files/app.c
+msgid "Back"
+msgstr "Indietro"
+
+#: apps/files/app.c
+msgid "Forward"
+msgstr "Avanti"
+
+#: apps/files/app.c
+msgid "Up"
+msgstr "Su"
+
+#: apps/files/app.c
+msgid "Map Drive"
+msgstr "Connetti"
+
+#: apps/files/app.c
+msgid "Disconnect"
+msgstr "Disconnetti"
+
+#: apps/files/app.c
+msgid "Cut"
+msgstr "Taglia"
+
+#: apps/files/app.c
+msgid "Copy"
+msgstr "Copia"
+
+#: apps/files/app.c
+msgid "Paste"
+msgstr "Incolla"
+
+#: apps/files/app.c apps/files/operations_ui.inc
+msgid "Undo"
+msgstr "Annulla"
+
+#: apps/files/app.c apps/files/network_objects.inc apps/files/people.c apps/files/transfer_ui.h
+msgid "Delete"
+msgstr "Elimina"
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "Properties"
+msgstr "Proprietà"
+
+#: apps/files/app.c
+msgid "Views"
+msgstr "Visualizza"
+
+#: apps/files/app.c apps/files/explorer_bars.inc
+msgid "Favorites"
+msgstr "Preferiti"
+
+#: apps/files/app.c
+msgid "History"
+msgstr "Cronologia"
+
+#: apps/files/app.c
+msgid "Folders"
+msgstr "Cartelle"
+
+#: apps/files/app.c
+msgid "Original Location"
+msgstr "Posizione originale"
+
+#: apps/files/app.c
+msgid "Date Deleted"
+msgstr "Data eliminazione"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Type"
+msgstr "Tipo"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Size"
+msgstr "Dimensione"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Modified"
+msgstr "Data modifica"
+
+#: apps/files/app.c apps/files/folder_options.inc apps/files/people.c apps/files/sendto_ui.inc
+msgid "Name"
+msgstr "Nome"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Attributes"
+msgstr "Attributi"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "In Folder"
+msgstr "Nella cartella"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Capacity"
+msgstr "Capacità"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Free Space"
+msgstr "Spazio disponibile"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "My Computer"
+msgstr "Risorse del computer"
+
+#: apps/files/app.c
+msgid "Local intranet"
+msgstr "Intranet locale"
+
+#: apps/files/app.c apps/files/explorer_bars.inc apps/files/namespace.inc apps/files/network_objects.inc
+msgid "Computer"
+msgstr "Risorse del computer"
+
+#: apps/files/app.c apps/files/disk_ui.inc apps/files/namespace.inc
+msgid "Recycle Bin"
+msgstr "Cestino"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "Network Neighborhood"
+msgstr "Risorse di rete"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "Entire Network"
+msgstr "Rete globale"
+
+#: apps/files/app.c apps/files/search_ui.inc
+msgid "Find"
+msgstr "Trova"
+
+#: apps/files/app.c
+msgid "Programs"
+msgstr "Programmi"
+
+#: apps/files/app.c
+msgid "Documents"
+msgstr "Documenti"
+
+#: apps/files/app.c
+msgid "System"
+msgstr "Sistema"
+
+#: apps/files/app.c
+msgid "Games"
+msgstr "Giochi"
+
+#: apps/files/app.c
+msgid "Desktop"
+msgstr "Desktop"
+
+#: apps/files/app.c apps/files/network_ui.inc
+msgid "Disconnect Network Drive"
+msgstr "Disconnetti unità di rete"
+
+#: apps/files/app.c apps/files/network_ui.inc
+msgid "Map Network Drive"
+msgstr "Connetti unità di rete"
+
+#: apps/files/app.c
+msgid "Find Computer"
+msgstr "Trova computer"
+
+#: apps/files/app.c
+msgid "The network command failed:"
+msgstr "Impossibile eseguire il comando di rete:"
+
+#: apps/files/app.c apps/files/model.c apps/files/zip.c
+msgid "File Folder"
+msgstr "Cartella di file"
+
+#: apps/files/app.c apps/files/model.c
+msgid "Application"
+msgstr "Applicazione"
+
+#: apps/files/app.c apps/files/model.c
+msgid "Folder Shortcut"
+msgstr "Collegamento a cartella"
+
+#: apps/files/app.c
+msgid "3.5-Inch Floppy Disk"
+msgstr "Floppy da 3,5\""
+
+#: apps/files/app.c
+msgid "CD-ROM Drive"
+msgstr "Unità CD-ROM"
+
+#: apps/files/app.c
+msgid "Removable Drive"
+msgstr "Unità rimovibile"
+
+#: apps/files/app.c
+msgid "Disk Drive"
+msgstr "Unità disco"
+
+#: apps/files/app.c
+msgid "Network Drive"
+msgstr "Unità di rete"
+
+#: apps/files/app.c
+msgid "calculating..."
+msgstr "calcolo in corso..."
+
+#: apps/files/app.c
+#, c-format
+msgid "Compact Disc (%s)"
+msgstr "Compact disc (%s)"
+
+#: apps/files/app.c
+#, c-format
+msgid "Removable Disk (%s)"
+msgstr "Disco rimovibile (%s)"
+
+#: apps/files/app.c
+msgid "(unknown)"
+msgstr "(sconosciuta)"
+
+#: apps/files/app.c apps/files/namespace.inc
+msgid "System Folder"
+msgstr "Cartella di sistema"
+
+#: apps/files/app.c
+msgid "(path too long)"
+msgstr "(percorso troppo lungo)"
+
+#: apps/files/app.c
+msgid "Loading..."
+msgstr "Caricamento in corso..."
+
+#: apps/files/app.c
+msgid "The Recycle Bin is empty."
+msgstr "Il Cestino è vuoto."
+
+#: apps/files/app.c
+msgid "No files or folders were found."
+msgstr "Nessun file o cartella trovato."
+
+#: apps/files/app.c
+msgid "This folder is empty."
+msgstr "La cartella è vuota."
+
+#: apps/files/app.c
+#, c-format
+msgid "%u result(s); incomplete: %s"
+msgid_plural "%u result(s); incomplete: %s"
+msgstr[0] "%u risultato; incompleto: %s"
+msgstr[1] "%u risultati; incompleti: %s"
+
+#: apps/files/app.c
+msgid "Search limit reached; narrow the search."
+msgstr "Limite di ricerca raggiunto: restringere la ricerca."
+
+#: apps/files/app.c
+#, c-format
+msgid "%u file(s) or folder(s) found"
+msgid_plural "%u file(s) or folder(s) found"
+msgstr[0] "Trovato %u file o cartella"
+msgstr[1] "Trovati %u file o cartelle"
+
+#: apps/files/app.c
+#, c-format
+msgid "Free Space: %s, Capacity: %s"
+msgstr "Spazio disponibile: %s, capacità: %s"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u object(s) selected"
+msgid_plural "%u object(s) selected"
+msgstr[0] "%u oggetto selezionato"
+msgstr[1] "%u oggetti selezionati"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u object(s)"
+msgid_plural "%u object(s)"
+msgstr[0] "%u oggetto"
+msgstr[1] "%u oggetti"
+
+#: apps/files/app.c
+#, c-format
+msgid ", %s free"
+msgstr ", %s disponibili"
+
+#: apps/files/app.c
+msgid "The folder tree is incomplete. Open a folder to continue."
+msgstr "L'albero delle cartelle è incompleto. Aprire una cartella per continuare."
+
+#: apps/files/app.c
+msgid "Folder contents"
+msgstr "Contenuto cartella"
+
+#: apps/files/app.c
+msgid "Select an item to see its details."
+msgstr "Seleziona un elemento per vederne i dettagli."
+
+#: apps/files/app.c
+#, c-format
+msgctxt "menu:files-file"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in &modo sicuro %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "menu:files-file"
+msgid "&Eject disc %.32s%s%c:"
+msgstr "Espelli &disco %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot rename %s:"
+msgstr "Impossibile rinominare %s:"
+
+#: apps/files/app.c
+msgid "Error Renaming File or Folder"
+msgstr "Errore durante la ridenominazione del file o della cartella"
+
+#: apps/files/app.c apps/files/explorer_bars.inc
+msgid "Rename"
+msgstr "Rinomina"
+
+#: apps/files/app.c
+msgid "You must type a filename."
+msgstr "È necessario digitare un nome di file."
+
+#: apps/files/app.c
+msgid "Error Creating Folder"
+msgstr "Errore durante la creazione della cartella"
+
+#: apps/files/app.c
+msgid "Error Creating File"
+msgstr "Errore durante la creazione del file"
+
+#: apps/files/app.c
+msgid "If you change a file name extension, the file may become unusable.\n\nAre you sure you want to change it?"
+msgstr "Se si cambia l'estensione del nome di un file, il file potrebbe non essere più utilizzabile.\n\nCambiarla comunque?"
+
+#: apps/files/app.c
+msgid "C drive"
+msgstr "Unità C"
+
+#: apps/files/app.c
+msgid "&Add to Favorites..."
+msgstr "&Aggiungi a Preferiti..."
+
+#: apps/files/app.c
+msgid "&Organize Favorites..."
+msgstr "&Organizza Preferiti..."
+
+#: apps/files/app.c
+msgid "Open Favorites &Folder"
+msgstr "Apri &cartella Preferiti"
+
+#: apps/files/app.c
+msgid "&Refresh Favorites"
+msgstr "Ag&giorna Preferiti"
+
+#: apps/files/app.c
+msgid "&More Favorites..."
+msgstr "A&ltri Preferiti..."
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "F&avorites"
+msgstr "P&referiti"
+
+#: apps/files/app.c
+msgid "Cannot open the favorite:"
+msgstr "Impossibile aprire il Preferito:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Disk %u, partition %u: %s\n"
+msgstr "Disco %u, partizione %u: %s\n"
+
+#: apps/files/app.c
+#, c-format
+msgid "Folder view settings could not be saved: %s"
+msgstr "Impossibile salvare le impostazioni di visualizzazione delle cartelle: %s"
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Previous versions"
+msgstr "Versioni precedenti"
+
+#: apps/files/app.c
+msgid "Close all DOS windows before restoring a previous version."
+msgstr "Chiudi tutte le finestre DOS prima di ripristinare una versione precedente."
+
+#: apps/files/app.c
+msgid "The previous version could not be opened or restored. Your DOS data has been kept."
+msgstr "Impossibile aprire o ripristinare la versione precedente. I dati DOS sono stati conservati."
+
+#: apps/files/app.c
+msgid "The selected version has been restored. The displaced DOS data is kept as a previous version."
+msgstr "La versione selezionata è stata ripristinata. I dati DOS sostituiti sono conservati come versione precedente."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Update CiukiDOS"
+msgstr "Aggiorna CiukiDOS"
+
+#: apps/files/app.c
+msgid "Close all DOS windows before updating CiukiDOS."
+msgstr "Chiudi tutte le finestre DOS prima di aggiornare CiukiDOS."
+
+#: apps/files/app.c
+msgid "CiukiDOS could not be updated. Your previous DOS data has been kept."
+msgstr "Impossibile aggiornare CiukiDOS. I dati DOS precedenti sono stati conservati."
+
+#: apps/files/app.c
+msgid "CiukiDOS is up to date. Your DOS files have been kept."
+msgstr "CiukiDOS è aggiornato. I file DOS sono stati conservati."
+
+#: apps/files/app.c
+msgid "The network password was not accepted. Enter it again."
+msgstr "La password di rete non è stata accettata. Digitarla di nuovo."
+
+#: apps/files/app.c
+msgid "The network connection could not be changed:"
+msgstr "Impossibile modificare la connessione di rete:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Enter the network password for %s."
+msgstr "Immettere la password di rete per %s."
+
+#: apps/files/app.c
+msgid "Enter the password to reconnect this network drive."
+msgstr "Digitare la password per riconnettere questa unità di rete."
+
+#: apps/files/app.c apps/files/explorer_bars.inc
+msgid "Cannot use Favorites:"
+msgstr "Impossibile usare i Preferiti:"
+
+#: apps/files/app.c
+msgid "Invalid folder shortcut:"
+msgstr "Collegamento alla cartella non valido:"
+
+#: apps/files/app.c
+msgid "Cannot open the address:"
+msgstr "Impossibile aprire l'indirizzo:"
+
+#: apps/files/app.c
+msgid "Cannot read the file:"
+msgstr "Impossibile leggere il file:"
+
+#: apps/files/app.c
+msgid "Cannot search this location:"
+msgstr "Impossibile eseguire la ricerca in questo percorso:"
+
+#: apps/files/app.c
+msgid "Cannot open the folder."
+msgstr "Impossibile aprire la cartella."
+
+#: apps/files/app.c
+msgid "The target is not visible in this folder."
+msgstr "La destinazione non è visibile in questa cartella."
+
+#: apps/files/app.c
+msgid "Some NTFS volumes could not be opened"
+msgstr "Impossibile aprire alcuni volumi NTFS"
+
+#: apps/files/app.c
+msgid "Cannot start the application:"
+msgstr "Impossibile avviare l'applicazione:"
+
+#: apps/files/app.c apps/files/zip_ui.inc
+msgid "Compressed (zipped) Folders"
+msgstr "Cartelle compresse"
+
+#: apps/files/app.c
+msgid "Use Extract All... before opening files from this folder."
+msgstr "Usare Estrai tutto... prima di aprire i file in questa cartella."
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot find the file '%s' (or one of its components). Make sure the path and filename are correct and that all required libraries are available."
+msgstr "Impossibile trovare il file '%s' (o uno dei suoi componenti). Verificare che il percorso e il nome del file siano corretti e che tutte le librerie richieste siano disponibili."
+
+#: apps/files/app.c
+msgid "Cannot open the file."
+msgstr "Impossibile aprire il file."
+
+#: apps/files/app.c
+msgid "Cannot start the file operation:"
+msgstr "Impossibile avviare l'operazione sui file:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot copy %s: The destination folder is a subfolder of the source folder."
+msgstr "Impossibile copiare %s: la cartella di destinazione è una sottocartella della cartella di origine."
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot move %s: The destination folder is a subfolder of the source folder."
+msgstr "Impossibile spostare %s: la cartella di destinazione è una sottocartella della cartella di origine."
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "Error Copying File or Folder"
+msgstr "Errore durante la copia del file o della cartella"
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "Error Moving File or Folder"
+msgstr "Errore durante lo spostamento del file o della cartella"
+
+#: apps/files/app.c
+msgid "Cannot start the selected operation:"
+msgstr "Impossibile avviare l'operazione selezionata:"
+
+#: apps/files/app.c
+msgid "The Recycle Bin is already empty."
+msgstr "Il Cestino è già vuoto."
+
+#: apps/files/app.c
+msgid "Cannot restore the selected items:"
+msgstr "Impossibile ripristinare gli elementi selezionati:"
+
+#: apps/files/app.c
+msgid "How this MS-DOS program uses the screen in its DOS window.\nAlt+Enter switches between full screen and a window;\nthe DOS window remembers the last choice for this program."
+msgstr "Modo in cui questo programma MS-DOS usa lo schermo nella finestra di DOS.\nAlt+Invio passa dallo schermo intero alla finestra e viceversa;\nla finestra di DOS ricorda l'ultima scelta per questo programma."
+
+#: apps/files/app.c apps/files/network_objects.inc apps/files/script_page.inc
+msgid "General"
+msgstr "Generale"
+
+#: apps/files/app.c
+msgid "View"
+msgstr "Visualizzazione"
+
+#: apps/files/app.c
+msgid "File Types"
+msgstr "Tipi di file"
+
+#: apps/files/app.c
+msgid "Unknown"
+msgstr "Sconosciuto"
+
+#: apps/files/app.c
+#, c-format
+msgid "Owner ID:\t%u\nPermissions:\t%03o\n\nAccess is enforced by CiukiOS account and filesystem policy."
+msgstr "ID proprietario:\t%u\nPermessi:\t%03o\n\nL’accesso è regolato dai criteri degli account e del file system di CiukiOS."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "MS-DOS program"
+msgstr "Programma MS-DOS"
+
+#: apps/files/app.c apps/files/sendto.inc
+msgid "Unavailable"
+msgstr "Non disponibile"
+
+#: apps/files/app.c apps/files/dos_page.inc
+#, c-format
+msgid "%s (CiukiDOS C:)"
+msgstr "%s (C: di CiukiDOS)"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-drive"
+msgid "&Defragment Now..."
+msgstr "&Deframmenta ora..."
+
+#: apps/files/app.c
+msgid "File and Printer Sharing for Microsoft Networks\n\nChoose Sharing... to share this drive or folder, set its\nshare name, comment, access type and passwords, or stop sharing.\n\nA share name ending in $ is hidden from browse lists."
+msgstr "Condivisione di file e stampanti per reti Microsoft\n\nScegliere Condivisione... per condividere questa unità o cartella,\nimpostarne il nome di condivisione, il commento, il tipo di accesso\ne le password, oppure per interrompere la condivisione.\n\nUn nome di condivisione che termina con $ non compare negli elenchi."
+
+#: apps/files/app.c
+msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\n\n\nDefragmentation\nUse Defragment Now below."
+msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\nBackup\n\n\nDeframmentazione\nUsare Deframmenta ora qui sotto."
+
+#: apps/files/app.c
+msgid "Error-checking\nCheck Now checks this drive for errors with ScanDisk.\n\nBackup\nBackup Now: Backup is not installed.\n\nDefragmentation\nUse Defragment Now below."
+msgstr "Controllo errori\nControlla ora cerca errori in questa unità con ScanDisk.\n\nBackup\nBackup ora: Backup non è installato.\n\nDeframmentazione\nUsare Deframmenta ora qui sotto."
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot open Sharing: %s"
+msgstr "Impossibile aprire Condivisione: %s"
+
+#: apps/files/app.c
+#, c-format
+msgid "%s bytes"
+msgstr "%s byte"
+
+#: apps/files/app.c
+msgid "Type:"
+msgstr "Tipo:"
+
+#: apps/files/app.c
+msgid "Opens with:"
+msgstr "Apri con:"
+
+#: apps/files/app.c
+msgid "Location:"
+msgstr "Percorso:"
+
+#: apps/files/app.c
+msgid "Size:"
+msgstr "Dimensioni:"
+
+#: apps/files/app.c
+msgid "Size on disk:"
+msgstr "Spazio su disco:"
+
+#: apps/files/app.c
+msgid "Contains:"
+msgstr "Contiene:"
+
+#: apps/files/app.c
+msgid "MS-DOS name:"
+msgstr "Nome MS-DOS:"
+
+#: apps/files/app.c
+msgid "Created:"
+msgstr "Creato:"
+
+#: apps/files/app.c
+msgid "Modified:"
+msgstr "Modificato:"
+
+#: apps/files/app.c
+msgid "Accessed:"
+msgstr "Accesso:"
+
+#: apps/files/app.c
+msgid "Local Disk"
+msgstr "Disco locale"
+
+#: apps/files/app.c
+msgid "File system:"
+msgstr "File system:"
+
+#: apps/files/app.c
+msgid "Used space:"
+msgstr "Spazio utilizzato:"
+
+#: apps/files/app.c
+msgid "Free space:"
+msgstr "Spazio disponibile:"
+
+#: apps/files/app.c
+msgid "Capacity:"
+msgstr "Capacità:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Drive %c"
+msgstr "Unità %c"
+
+#: apps/files/app.c
+msgid "Cannot save the shortcut. Check its fields and whether the source changed."
+msgstr "Impossibile salvare il collegamento. Controllare i campi e verificare che il file originale non sia cambiato."
+
+#: apps/files/app.c
+msgid "Cannot save program properties. Check the command and paths."
+msgstr "Impossibile salvare le proprietà del programma. Controllare il comando e i percorsi."
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot apply changes: %s"
+msgstr "Impossibile applicare le modifiche: %s"
+
+#: apps/files/app.c
+msgid "Multiple types"
+msgstr "Tipi multipli"
+
+#: apps/files/app.c
+msgid "Selection Properties"
+msgstr "Proprietà della selezione"
+
+#: apps/files/app.c
+msgid "Drive Properties"
+msgstr "Proprietà unità"
+
+#: apps/files/app.c
+#, c-format
+msgid "%.70s Properties"
+msgstr "Proprietà di %.70s"
+
+#: apps/files/app.c
+#, c-format
+msgid "%.120s\nType:\t%s\nLocation:\t%.130s\nSize:\t%s (%llu bytes)\nSize on disk:\t%s\nContains:\t%llu Files, %llu Folders\nMS-DOS name:\t%s\nCreated:\t%s\nModified:\t%s\nAccessed:\t%s"
+msgstr "%.120s\nTipo:\t%s\nPercorso:\t%.130s\nDimensione:\t%s (%llu byte)\nSu disco:\t%s\nContiene:\t%llu file, %llu cartelle\nNome MS-DOS:\t%s\nData creazione:\t%s\nData modifica:\t%s\nUltimo accesso:\t%s"
+
+#: apps/files/app.c
+msgid "Multiple items"
+msgstr "Elementi multipli"
+
+#: apps/files/app.c
+#, c-format
+msgid "\nAllocated bytes:\t%llu bytes"
+msgstr "\nByte allocati:\t%llu byte"
+
+#: apps/files/app.c
+#, c-format
+msgid "\nOpens with:\t%s"
+msgstr "\nApri con:\t%s"
+
+#: apps/files/app.c
+#, c-format
+msgid "%s (%llu bytes)"
+msgstr "%s (%llu byte)"
+
+#: apps/files/app.c
+#, c-format
+msgid "%llu Files, %llu Folders"
+msgstr "%llu file, %llu cartelle"
+
+#: apps/files/app.c
+msgid "Program"
+msgstr "Programma"
+
+#: apps/files/app.c apps/files/model.c apps/files/operations_ui.inc
+msgid "Shortcut"
+msgstr "Collegamento"
+
+#: apps/files/app.c
+msgid "Screen"
+msgstr "Schermo"
+
+#: apps/files/app.c
+msgid "Version"
+msgstr "Versione"
+
+#: apps/files/app.c
+msgid "Tools"
+msgstr "Strumenti"
+
+#: apps/files/app.c
+msgid "Sharing"
+msgstr "Condivisione"
+
+#: apps/files/app.c
+msgid "Permissions"
+msgstr "Permessi"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-sharing"
+msgid "&Sharing..."
+msgstr "Con&divisione..."
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-drive"
+msgid "&Backup Now..."
+msgstr "&Backup ora..."
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-drive"
+msgid "Disk &Cleanup..."
+msgstr "Pulitura di&sco..."
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-drive"
+msgid "Check &Now..."
+msgstr "&Controlla ora..."
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Read-only"
+msgstr "Sola &lettura"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Hidden"
+msgstr "&Nascosto"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Archive"
+msgstr "&Archivio"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&System"
+msgstr "&Sistema"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-file"
+msgid "&Compress contents to save disk space"
+msgstr "&Comprimi contenuto per risparmiare spazio su disco"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-dos"
+msgid "Full-screen for &graphics (default)"
+msgstr "Schermo intero per &la grafica (predefinito)"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-dos"
+msgid "&Full-screen"
+msgstr "&Schermo intero"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-dos"
+msgid "E&xclusive full-screen"
+msgstr "Schermo &intero esclusivo"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-dos"
+msgid "&Window"
+msgstr "&Finestra"
+
+#: apps/files/app.c
+msgid "Usage"
+msgstr "Utilizzo"
+
+#: apps/files/app.c
+msgctxt "dialog:files-prop-dos"
+msgid "&Program, Memory and Misc settings..."
+msgstr "Impostazioni &Programma, Memoria e Varie..."
+
+#: apps/files/app.c apps/files/operations_ui.inc
+msgid "Cannot undo the last file operation:"
+msgstr "Impossibile annullare l'ultima operazione sui file:"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cannot read %.200s:"
+msgstr "Impossibile leggere %.200s:"
+
+#: apps/files/app.c apps/files/transfer_ui.h
+msgid "Error Reading File or Folder"
+msgstr "Errore durante la lettura del file o della cartella"
+
+#: apps/files/app.c
+#, c-format
+msgid "Cancelled; %u item(s) completed"
+msgid_plural "Cancelled; %u item(s) completed"
+msgstr[0] "Annullato; completato %u elemento"
+msgstr[1] "Annullato; completati %u elementi"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) sent to the Recycle Bin"
+msgid_plural "%u item(s) sent to the Recycle Bin"
+msgstr[0] "%u elemento spostato nel Cestino"
+msgstr[1] "%u elementi spostati nel Cestino"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) deleted, some sent to the Recycle Bin"
+msgid_plural "%u item(s) deleted, some sent to the Recycle Bin"
+msgstr[0] "%u elemento eliminato, alcuni spostati nel Cestino"
+msgstr[1] "%u elementi eliminati, alcuni spostati nel Cestino"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) deleted"
+msgid_plural "%u item(s) deleted"
+msgstr[0] "%u elemento eliminato"
+msgstr[1] "%u elementi eliminati"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) restored"
+msgid_plural "%u item(s) restored"
+msgstr[0] "%u elemento ripristinato"
+msgstr[1] "%u elementi ripristinati"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) copied from the Recycle Bin"
+msgid_plural "%u item(s) copied from the Recycle Bin"
+msgstr[0] "%u elemento copiato dal Cestino"
+msgstr[1] "%u elementi copiati dal Cestino"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) moved from the Recycle Bin"
+msgid_plural "%u item(s) moved from the Recycle Bin"
+msgstr[0] "%u elemento spostato dal Cestino"
+msgstr[1] "%u elementi spostati dal Cestino"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) deleted, the Recycle Bin is empty"
+msgid_plural "%u item(s) deleted, the Recycle Bin is empty"
+msgstr[0] "%u elemento eliminato, il Cestino è vuoto"
+msgstr[1] "%u elementi eliminati, il Cestino è vuoto"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) copied"
+msgid_plural "%u item(s) copied"
+msgstr[0] "%u elemento copiato"
+msgstr[1] "%u elementi copiati"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) copied; originals kept"
+msgid_plural "%u item(s) copied; originals kept"
+msgstr[0] "%u elemento copiato; originale conservato"
+msgstr[1] "%u elementi copiati; originali conservati"
+
+#: apps/files/app.c
+#, c-format
+msgid "%u item(s) moved"
+msgid_plural "%u item(s) moved"
+msgstr[0] "%u elemento spostato"
+msgstr[1] "%u elementi spostati"
+
+#: apps/files/app.c
+msgid ", some skipped"
+msgstr ", alcuni ignorati"
+
+#: apps/files/app.c
+msgid " (dates not kept)"
+msgstr " (date non mantenute)"
+
+#: apps/files/app.c
+msgid "Clipboard"
+msgstr "Appunti"
+
+#: apps/files/app.c
+msgid "The file clipboard could not be read."
+msgstr "Impossibile leggere gli Appunti dei file."
+
+#: apps/files/app.c
+#, c-format
+msgid "%.200s\n---\nType:\t%s\nOriginal location:\t%.200s\nDeleted:\t%s\nSize:\t%s (%s bytes)\nModified:\t%s"
+msgstr "%.200s\n---\nTipo:\t%s\nPosizione originale:\t%.200s\nEliminato:\t%s\nDimensione:\t%s (%s byte)\nData modifica:\t%s"
+
+#: apps/files/app.c
+#, c-format
+msgid "%.60s Properties"
+msgstr "Proprietà di %.60s"
+
+#: apps/files/app.c
+#, c-format
+msgid "Settings for drive %c:"
+msgstr "Impostazioni per l'unità %c:"
+
+#: apps/files/app.c
+msgid "Global settings (used for every drive unless configured independently)"
+msgstr "Impostazioni globali (usate per tutte le unità se non configurate singolarmente)"
+
+#: apps/files/app.c
+#, c-format
+msgid "&Maximum size of the Recycle Bin, percent of %s (%s):"
+msgstr "Dimensione &massima del Cestino, percentuale di %s (%s):"
+
+#: apps/files/app.c
+msgid "the drive"
+msgstr "dell'unità"
+
+#: apps/files/app.c
+msgid "each drive"
+msgstr "ciascuna unità"
+
+#: apps/files/app.c
+msgid "The maximum size must be a percentage from 1 to 100:"
+msgstr "La dimensione massima deve essere una percentuale compresa tra 1 e 100:"
+
+#: apps/files/app.c
+msgid "Select \"Configure drives independently\" to set each drive separately."
+msgstr "Selezionare \"Configura unità singolarmente\" per impostare ogni unità separatamente."
+
+#: apps/files/app.c
+msgid "&Drive"
+msgstr "&Unità"
+
+#: apps/files/app.c
+msgid "Recycle Bin Properties"
+msgstr "Proprietà del Cestino"
+
+#: apps/files/app.c
+msgid "Use &one setting for all drives"
+msgstr "Usa &un'unica impostazione per tutte le unità"
+
+#: apps/files/app.c
+msgid "Configure drives &independently"
+msgstr "Configura le unità &singolarmente"
+
+#: apps/files/app.c
+msgid "Do not &move files to the Recycle Bin. Remove files immediately when deleted."
+msgstr "&Non spostare i file nel Cestino. Rimuovi i file subito dopo l'eliminazione."
+
+#: apps/files/app.c
+msgid "Display &delete confirmation dialog"
+msgstr "Visualizza finestra di conferma &eliminazione"
+
+#: apps/files/app.c
+msgid "Cannot create the folder:"
+msgstr "Impossibile creare la cartella:"
+
+#: apps/files/app.c
+msgid "Cannot create the file:"
+msgstr "Impossibile creare il file:"
+
+#: apps/files/app.c apps/files/explorer_bars.inc
+msgid "New Folder"
+msgstr "Nuova cartella"
+
+#: apps/files/app.c
+msgid "New Text Document"
+msgstr "Nuovo documento di testo"
+
+#: apps/files/app.c apps/files/operations_ui.inc apps/files/people.c
+msgid "New"
+msgstr "Nuovo"
+
+#: apps/files/app.c apps/files/operations_ui.inc
+msgid "Cannot complete the file operation:"
+msgstr "Impossibile completare l'operazione sui file:"
+
+#: apps/files/app.c
+msgctxt "menu:files-arrange"
+msgid "by &Name"
+msgstr "&per nome"
+
+#: apps/files/app.c
+msgctxt "menu:files-arrange"
+msgid "by &Size"
+msgstr "p&er dimensione"
+
+#: apps/files/app.c
+msgctxt "menu:files-arrange"
+msgid "by &Type"
+msgstr "per &tipo"
+
+#: apps/files/app.c
+msgctxt "menu:files-arrange"
+msgid "by &Date"
+msgstr "per &data"
+
+#: apps/files/app.c
+msgctxt "menu:files-arrange"
+msgid "&Auto Arrange"
+msgstr "Disposizione &automatica"
+
+#: apps/files/app.c
+msgctxt "files popup program"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/files/app.c apps/files/zip_ui.inc
+msgid "Extract All..."
+msgstr "Estrai tutto..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "E&xplore"
+msgstr "Esplora &risorse"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "Empty Recycle &Bin"
+msgstr "&Svuota Cestino"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-binitem"
+msgid "R&estore"
+msgstr "&Ripristina"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-binitem"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-binitem"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&AutoPlay"
+msgstr "Esecuzione a&utomatica"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Mer&ge"
+msgstr "&Unisci"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/files/app.c
+msgid "Install SoundFont"
+msgstr "Installa SoundFont"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Print"
+msgstr "&Stampa"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Edit"
+msgstr "Mo&difica"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "S&haring..."
+msgstr "Cond&ivisione..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Open Containing &Folder"
+msgstr "Apri cartella di ori&gine"
+
+#: apps/files/app.c
+msgctxt "files removal"
+msgid "Safely r&emove"
+msgstr "Rimuovi in m&odo sicuro"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "files removal"
+msgid "Safely r&emove %.32s%s%c:"
+msgstr "Rimuovi in m&odo sicuro %.32s%s%c:"
+
+#: apps/files/app.c
+#, c-format
+msgctxt "files removal"
+msgid "&Eject disc %.32s%s%c:"
+msgstr "Espelli &disco %.32s%s%c:"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Disk Defra&gmenter..."
+msgstr "Utilità di deframmentazione disc&hi..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Dri&ve Converter (FAT32)..."
+msgstr "C&onvertitore di unità (FAT32)..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Cop&y Disk..."
+msgstr "Copia &disco..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Backup..."
+msgstr "&Backup..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Disk C&leanup..."
+msgstr "Pulitura di&sco..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Format..."
+msgstr "&Formatta..."
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Find Target..."
+msgstr "Trova destinazione..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Open &With..."
+msgstr "Apri c&on..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Quick View"
+msgstr "Visuali&zzazione rapida"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Play in M&usic Player"
+msgstr "Riproduci in M&usic Player"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Bac&kup / Restore..."
+msgstr "Bac&kup / Ripristino..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Create &Shortcut"
+msgstr "Crea co&llegamento"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Se&nd To..."
+msgstr "In&via a..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Copy To Folder..."
+msgstr "Copia in cartella..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Move To Folder..."
+msgstr "Sposta in cartella..."
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgctxt "files popup item"
+msgid "Rena&me"
+msgstr "Rino&mina"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "Lar&ge Icons"
+msgstr "Icone &grandi"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "S&mall Icons"
+msgstr "&Icone piccole"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "&List"
+msgstr "&Elenco"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "&Details"
+msgstr "&Dettagli"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "Thumb&nails"
+msgstr "A&nteprime"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "Refres&h"
+msgstr "&Aggiorna"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bin"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "Lar&ge Icons"
+msgstr "Ic&one grandi"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "S&mall Icons"
+msgstr "I&cone piccole"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "&List"
+msgstr "&Elenco"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "&Details"
+msgstr "&Dettagli"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "Thumb&nails"
+msgstr "A&nteprime"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "Arrange &Icons"
+msgstr "Di&sponi icone"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "Lin&e Up Icons"
+msgstr "A&llinea icone"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "Refres&h"
+msgstr "A&ggiorna"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "Paste &Shortcut"
+msgstr "Incolla collega&mento"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "New &Folder"
+msgstr "Nuova ca&rtella"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "New &Text Document"
+msgstr "Nuovo documento di &testo"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "New Sh&ortcut..."
+msgstr "Nuo&vo collegamento..."
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "New &Bitmap Image"
+msgstr "Nuova immagine &bitmap"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "New Do&cument..."
+msgstr "N&uovo documento..."
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-bg"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-tree"
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-tree"
+msgid "E&xplore"
+msgstr "E&splora risorse"
+
+#: apps/files/app.c
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/files/app.c
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/files/app.c apps/files/network_objects.inc
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/app.c
+msgid "Rena&me"
+msgstr "&Rinomina"
+
+#: apps/files/app.c
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: apps/files/app.c
+msgid "&Format..."
+msgstr "&Formatta..."
+
+#: apps/files/app.c
+msgctxt "menu:files-popup-tree"
+msgid "P&roperties"
+msgstr "&Proprietà"
+
+#: apps/files/app.c
+msgid "Files Help"
+msgstr "Guida di Files"
+
+#: apps/files/app.c
+msgid "Enter\tOpen the selection\nBackspace\tUp one level\nAlt+Left/Right\tBack and Forward\nAlt+D, F4, Ctrl+G\tAddress bar\nF6\tNext pane\nNum +, -, *\tExpand, collapse, expand all\nF2\tRename\nF5\tRefresh\nDel\tMove to the Recycle Bin\nShift+Del\tDelete permanently\nAlt+Enter\tProperties\nCtrl+C/X/V\tCopy, Cut, Paste\nCtrl+Z\tUndo (the last 10 operations)\nCtrl+A\tSelect all\n---\nType the first letters of a name to select it.\nCopies keep the modification date and the attributes."
+msgstr "Invio\tApre la selezione\nCanc. indietro\tLivello superiore\nAlt+Sinistra/Destra\tIndietro e Avanti\nAlt+D, F4, Ctrl+G\tBarra degli indirizzi\nF6\tRiquadro successivo\nNum +, -, *\tEspandi, comprimi, espandi tutto\nF2\tRinomina\nF5\tAggiorna\nCanc\tSposta nel Cestino\nMaiusc+Canc\tElimina definitivamente\nAlt+Invio\tProprietà\nCtrl+C/X/V\tCopia, Taglia, Incolla\nCtrl+Z\tAnnulla (le ultime 10 operazioni)\nCtrl+A\tSeleziona tutto\n---\nDigitare le prime lettere di un nome per selezionarlo.\nLe copie conservano la data di modifica e gli attributi."
+
+#: apps/files/app.c
+msgid "Browses disks and folders.\nlibdeskui and Files: MIT licence."
+msgstr "Esplora unità e cartelle.\nlibdeskui e Files: licenza MIT."
+
+#: apps/files/app.c
+msgid "About Files"
+msgstr "Informazioni su Files"
+
+#: apps/files/app.c
+msgid "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and Files: MIT licence."
+msgstr "CiukiOS Files\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e Files: licenza MIT."
+
+#: apps/files/app.c
+msgid "The selected files could not be copied to the clipboard."
+msgstr "Impossibile copiare i file selezionati negli Appunti."
+
+#: apps/files/app.c apps/files/operations_ui.inc
+msgid "&OK"
+msgstr "&OK"
+
+#: apps/files/app.c
+msgid "Drive is in use"
+msgstr "Unità in uso"
+
+#: apps/files/app.c
+msgid "Safely remove"
+msgstr "Rimozione sicura"
+
+#: apps/files/app.c
+msgid "The drive could not be safely removed:"
+msgstr "Impossibile rimuovere l'unità in modo sicuro:"
+
+#: apps/files/app.c
+msgid "The disc has been ejected."
+msgstr "Il disco è stato espulso."
+
+#: apps/files/app.c
+msgid "It is safe to unplug the USB device."
+msgstr "È possibile scollegare il dispositivo USB."
+
+#: apps/files/app.c apps/files/files.c
+msgid "Find People"
+msgstr "Trova persone"
+
+#: apps/files/app.c
+msgid "Cannot open Find People:"
+msgstr "Impossibile aprire Trova persone:"
+
+#: apps/files/app.c apps/files/folder_options.inc
+msgid "Folder Options"
+msgstr "Opzioni cartella"
+
+#: apps/files/app.c
+msgid "Cannot save the Attributes column:"
+msgstr "Impossibile salvare la colonna Attributi:"
+
+#: apps/files/app.c
+msgid "Cannot refresh the folder:"
+msgstr "Impossibile aggiornare la cartella:"
+
+#: apps/files/app.c
+msgid "Cannot start Quick View:"
+msgstr "Impossibile avviare Visualizzazione rapida:"
+
+#: apps/files/app.c
+msgid "Cannot start Music Player:"
+msgstr "Impossibile avviare Music Player:"
+
+#: apps/files/app.c apps/files/dos_page.inc
+msgid "Opening the selected DOS data..."
+msgstr "Apertura dei dati DOS selezionati..."
+
+#: apps/files/app.c apps/files/search_ui.inc
+msgid "Cannot start the search:"
+msgstr "Impossibile avviare la ricerca:"
+
+#: apps/files/app.c
+msgid "You must be an administrator to change this setting."
+msgstr "Per modificare questa impostazione è necessario essere amministratori."
+
+#: apps/files/app.c
+msgid "The Recycle Bin settings could not be saved:"
+msgstr "Impossibile salvare le impostazioni del Cestino:"
+
+#: apps/files/app.c
+msgid "Recycle Bin settings saved"
+msgstr "Impostazioni del Cestino salvate"
+
+#: apps/files/app.c
+msgid "CiukiDOS is being updated. Files will close when the update has finished."
+msgstr "Aggiornamento di CiukiDOS in corso. Files verrà chiuso al termine dell'aggiornamento."
+
+#: apps/files/app.c
+msgid "Cancel Operation?"
+msgstr "Annullare l'operazione?"
+
+#: apps/files/app.c
+msgid "Cancel the current operation and close Files?"
+msgstr "Annullare l'operazione corrente e chiudere Files?"
+
+#: apps/files/app.c
+msgid "Cannot start dragging the selection:"
+msgstr "Impossibile avviare il trascinamento della selezione:"
+
+#: apps/files/app.c
+msgid "Cannot read the dragged items:"
+msgstr "Impossibile leggere gli elementi trascinati:"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&Go"
+msgstr "V&ai"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&Tools"
+msgstr "&Strumenti"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/files/app.c
+msgctxt "menu:files-findwin"
+msgid "&Find Files or Folders..."
+msgstr "&Trova file o cartelle..."
+
+#: apps/files/app.c apps/files/search_ui.inc
+msgctxt "menu:files-findwin"
+msgid "&Stop Search"
+msgstr "&Interrompi ricerca"
+
+#: apps/files/app.c
+msgctxt "menu:files-findwin"
+msgid "&Case Sensitive"
+msgstr "&Maiuscole/minuscole"
+
+#: apps/files/app.c
+msgctxt "menu:files-bar"
+msgid "&Options"
+msgstr "&Opzioni"
+
+#: apps/files/app.c
+msgid "A&ddress"
+msgstr "&Indirizzo"
+
+#: apps/files/app.c
+msgid "Links"
+msgstr "Collegamenti"
+
+#: apps/files/app.c
+msgid "More links"
+msgstr "Altri collegamenti"
+
+#: apps/files/app.c
+msgid "Places"
+msgstr "Risorse"
+
+#: apps/files/app.c
+msgid "Information"
+msgstr "Informazioni"
+
+#: apps/files/app.c
+msgid "Cannot read the file clipboard:"
+msgstr "Impossibile leggere gli Appunti dei file:"
+
+#: apps/files/compress.inc
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: apps/files/compress.inc
+#, c-format
+msgid "Applying attributes to:\n%s"
+msgstr "Applicazione degli attributi a:\n%s"
+
+#: apps/files/compress.inc
+msgid "Applying attributes..."
+msgstr "Applicazione degli attributi in corso..."
+
+#: apps/files/compress.inc
+#, c-format
+msgid "An error occurred applying attributes to %.200s"
+msgstr "Errore durante l'applicazione degli attributi a %.200s"
+
+#: apps/files/compress.inc
+msgid "Error Applying Attributes"
+msgstr "Errore durante l'applicazione degli attributi"
+
+#: apps/files/compress.inc
+#, c-format
+msgid "You have chosen to make the following attribute changes:\n\n        %s\n\nDo you want to apply this change to this folder only, or do you\nwant to apply it to all subfolders and files as well?"
+msgstr "Sono state scelte le seguenti modifiche agli attributi:\n\n        %s\n\nApplicare la modifica solo a questa cartella o anche a tutte\nle sottocartelle e a tutti i file?"
+
+#: apps/files/compress.inc
+msgid "compress"
+msgstr "comprimi"
+
+#: apps/files/compress.inc
+msgid "uncompress"
+msgstr "decomprimi"
+
+#: apps/files/compress.inc apps/files/folder_custom.inc apps/files/shortcut_page.inc
+msgid "OK"
+msgstr "OK"
+
+#: apps/files/compress.inc
+msgid "Confirm Attribute Changes"
+msgstr "Conferma modifiche attributi"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder &only"
+msgstr "Applica le modifiche &solo a questa cartella"
+
+#: apps/files/compress.inc
+msgctxt "dialog:files-confirm-attributes"
+msgid "Apply changes to this folder, &subfolders and files"
+msgstr "Applica le modifiche a questa cartella, alle sotto&cartelle e ai file"
+
+#: apps/files/dialup_ppp.inc apps/files/network_objects.inc
+msgid "Connecting to the VPN server..."
+msgstr "Connessione al server VPN in corso..."
+
+#: apps/files/dialup_ppp.inc apps/files/network_objects.inc
+msgid "Disconnecting..."
+msgstr "Disconnessione in corso..."
+
+#: apps/files/dialup_ppp.inc
+msgid "Connected"
+msgstr "Connesso"
+
+#: apps/files/dialup_ppp.inc
+msgid "Verifying the user name and password..."
+msgstr "Verifica del nome utente e della password in corso..."
+
+#: apps/files/dialup_ppp.inc
+#, c-format
+msgid "Connection failed: %s"
+msgstr "Connessione non riuscita: %s"
+
+#: apps/files/dialup_ppp.inc
+msgid "Disconnected"
+msgstr "Disconnesso"
+
+#: apps/files/dialup_ppp.inc apps/files/network_objects.inc
+msgid "Opening the modem..."
+msgstr "Apertura del modem in corso..."
+
+#: apps/files/dialup_ppp.inc
+msgid "Initializing the modem..."
+msgstr "Inizializzazione del modem in corso..."
+
+#: apps/files/dialup_ppp.inc
+msgid "Dialing..."
+msgstr "Composizione del numero in corso..."
+
+#: apps/files/dialup_ppp.inc
+msgid "Logging on to the network..."
+msgstr "Accesso alla rete in corso..."
+
+#: apps/files/disk_tools.h apps/files/maintenance_ui.inc
+msgid "Disk Defragmenter"
+msgstr "Utilità di deframmentazione dischi"
+
+#: apps/files/disk_tools.h apps/files/disk_ui.inc
+msgid "Disk Cleanup"
+msgstr "Pulitura disco"
+
+#: apps/files/disk_tools.h apps/files/maintenance_ui.inc
+msgid "Drive Converter (FAT32)"
+msgstr "Convertitore di unità (FAT32)"
+
+#: apps/files/disk_tools.h apps/files/disk_ui.inc
+msgid "Backup"
+msgstr "Backup"
+
+#: apps/files/disk_ui.inc apps/files/maintenance_ui.inc
+msgid "Options"
+msgstr "Opzioni"
+
+#: apps/files/disk_ui.inc
+msgid "Temporary files (older than one week)"
+msgstr "File temporanei (più vecchi di una settimana)"
+
+#: apps/files/disk_ui.inc
+msgid "Temporary Internet files"
+msgstr "File temporanei di Internet"
+
+#: apps/files/disk_ui.inc
+msgid "Format"
+msgstr "Formatta"
+
+#: apps/files/disk_ui.inc
+msgid "Copy Disk"
+msgstr "Copia disco"
+
+#: apps/files/disk_ui.inc
+msgid "Calculating how much space can be freed..."
+msgstr "Calcolo dello spazio che può essere liberato..."
+
+#: apps/files/disk_ui.inc
+msgid "Reading removable disk information..."
+msgstr "Lettura delle informazioni sul disco rimovibile..."
+
+#: apps/files/disk_ui.inc
+msgid "Removing selected files..."
+msgstr "Rimozione dei file selezionati..."
+
+#: apps/files/disk_ui.inc
+msgid "Processing the backup job..."
+msgstr "Elaborazione del processo di backup..."
+
+#: apps/files/disk_ui.inc
+msgid "Reading the source disk..."
+msgstr "Lettura del disco di origine..."
+
+#: apps/files/disk_ui.inc
+msgid "Writing and verifying the destination disk..."
+msgstr "Scrittura e verifica del disco di destinazione..."
+
+#: apps/files/disk_ui.inc
+msgid "Formatting disk. Please wait."
+msgstr "Formattazione del disco. Attendere."
+
+#: apps/files/disk_ui.inc
+msgid "Disk tools"
+msgstr "Utilità disco"
+
+#: apps/files/disk_ui.inc
+msgid "Cannot start the disk tool:"
+msgstr "Impossibile avviare lo strumento disco:"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-job"
+msgid "&Full"
+msgstr "&Completo"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-job"
+msgid "&Differential"
+msgstr "&Differenziale"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-job"
+msgid "&Verify"
+msgstr "&Verifica"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-job"
+msgid "&Restore"
+msgstr "&Ripristino"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-job"
+msgid "C&ompare"
+msgstr "C&onfronto"
+
+#: apps/files/disk_ui.inc
+msgid "Archive:"
+msgstr "Archivio:"
+
+#: apps/files/disk_ui.inc
+msgid "Compress data in Microsoft .qic archives"
+msgstr "Comprimi i dati negli archivi Microsoft .qic"
+
+#: apps/files/disk_ui.inc
+msgid "Co&mpare original and backup files after backing up"
+msgstr "Confronta i file originali con quelli di &backup al termine"
+
+#: apps/files/disk_ui.inc
+msgid "Also save a S&ystem Recovery set (administrators, Full only)"
+msgstr "Salva anche un set di Ripristino del s&istema (amministratori, solo Completo)"
+
+#: apps/files/disk_ui.inc
+msgid "Use .qic for Windows 95/98 interchange, .cbk for Ciuki archives.\nSelect files and restore options on the other tabs."
+msgstr "Usare .qic per lo scambio con Windows 95/98, .cbk per gli archivi Ciuki.\nSelezionare i file e le opzioni di ripristino nelle altre schede."
+
+#: apps/files/disk_ui.inc
+msgid "Files / folder:"
+msgstr "File / cartella:"
+
+#: apps/files/disk_ui.inc
+msgid "Full backup:"
+msgstr "Backup completo:"
+
+#: apps/files/disk_ui.inc
+msgid "Full: copy the selected file or folder and its subfolders.\nDifferential: use the full backup's fixed file set."
+msgstr "Completo: copia il file o la cartella selezionati e le relative sottocartelle.\nDifferenziale: usa l'insieme di file fisso del backup completo."
+
+#: apps/files/disk_ui.inc
+msgid "Restore folder:"
+msgstr "Cartella di ripristino:"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-restore"
+msgid "&Never replace files"
+msgstr "&Non sostituire mai i file"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-restore"
+msgid "Replace only &older files"
+msgstr "Sostituisci solo i file più &vecchi"
+
+#: apps/files/disk_ui.inc
+msgctxt "dialog:files-backup-restore"
+msgid "Replace files &always"
+msgstr "Sostituisci &sempre i file"
+
+#: apps/files/disk_ui.inc
+msgid "Leave the restore folder blank for original locations.\nAn alternate folder preserves the complete original path."
+msgstr "Lasciare vuota la cartella di ripristino per usare i percorsi originali.\nUna cartella alternativa conserva l'intero percorso originale."
+
+#: apps/files/disk_ui.inc
+msgid "A path is too long."
+msgstr "Un percorso è troppo lungo."
+
+#: apps/files/disk_ui.inc
+msgid "Enter absolute file or folder paths."
+msgstr "Digitare percorsi assoluti di file o cartelle."
+
+#: apps/files/disk_ui.inc
+msgid "Differential needs the full backup's catalogue."
+msgstr "Il backup differenziale richiede il catalogo del backup completo."
+
+#: apps/files/disk_ui.inc
+msgid "Job"
+msgstr "Processo"
+
+#: apps/files/disk_ui.inc apps/files/dos_page.inc apps/files/transfer_ui.h
+msgid "Restore"
+msgstr "Ripristino"
+
+#: apps/files/disk_ui.inc
+msgid "&Start"
+msgstr "&Avvia"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Insert the SOURCE disk into drive %c:.\nThe complete disk will be read before you insert the destination."
+msgstr "Inserire il disco di ORIGINE nell'unità %c:.\nL'intero disco verrà letto prima di inserire quello di destinazione."
+
+#: apps/files/disk_ui.inc
+msgid "&Read source"
+msgstr "&Leggi origine"
+
+#: apps/files/disk_ui.inc
+msgid "Copy Disk - Destination"
+msgstr "Copia disco - Destinazione"
+
+#: apps/files/disk_ui.inc
+msgid "&Next"
+msgstr "&Avanti"
+
+#: apps/files/disk_ui.inc
+msgid "Source read successfully. Choose the destination drive.\nFor a single drive, choose the source drive again."
+msgstr "Origine letta correttamente. Scegliere l'unità di destinazione.\nCon un'unica unità, scegliere di nuovo l'unità di origine."
+
+#: apps/files/disk_ui.inc
+msgid "Drive &B:"
+msgstr "Unità &B:"
+
+#: apps/files/disk_ui.inc
+msgid "Drive &A:"
+msgstr "Unità &A:"
+
+#: apps/files/disk_ui.inc
+msgid "Select the file categories to remove."
+msgstr "Selezionare le categorie di file da rimuovere."
+
+#: apps/files/disk_ui.inc
+msgid "The label must be at most 11 characters."
+msgstr "L'etichetta può contenere al massimo 11 caratteri."
+
+#: apps/files/disk_ui.inc
+msgid "The volume label contains an invalid character."
+msgstr "L'etichetta del volume contiene un carattere non valido."
+
+#: apps/files/disk_ui.inc
+msgid "System disks require a FAT12 diskette."
+msgstr "I dischi di sistema richiedono un dischetto FAT12."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Disk Cleanup for %c:"
+msgstr "Pulitura disco per %c:"
+
+#: apps/files/disk_ui.inc
+msgid "&Clean up"
+msgstr "&Pulisci"
+
+#: apps/files/disk_ui.inc
+msgid "Select files to delete permanently:"
+msgstr "Selezionare i file da eliminare definitivamente:"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s (unavailable): %s"
+msgstr "%s (non disponibile): %s"
+
+#: apps/files/disk_ui.inc
+msgid "Recent temporary files and browser settings are kept."
+msgstr "I file temporanei recenti e le impostazioni del browser vengono conservati."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%u file(s) could not be inspected; the estimate is incomplete."
+msgstr "Impossibile esaminare %u file; la stima è incompleta."
+
+#: apps/files/disk_ui.inc
+msgid "Formatting erases all files; system-files-only keeps them."
+msgstr "La formattazione cancella tutti i file; la copia dei soli file di sistema li conserva."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Format %c:"
+msgstr "Formatta %c:"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Capacity: %s    File system:"
+msgstr "Capacità: %s    File system:"
+
+#: apps/files/disk_ui.inc
+msgid "Volume &label:"
+msgstr "&Etichetta del volume:"
+
+#: apps/files/disk_ui.inc
+msgid "&Quick format (skip the surface check)"
+msgstr "Formattazione &veloce (senza controllo della superficie)"
+
+#: apps/files/disk_ui.inc
+msgid "Copy &system files (unified CiukiDOS)"
+msgstr "Copia i file di &sistema (CiukiDOS unificato)"
+
+#: apps/files/disk_ui.inc
+msgid "Copy system files &only (keep existing files)"
+msgstr "Copia &solo i file di sistema (conserva i file esistenti)"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Drive %c:"
+msgstr "Unità %c:"
+
+#: apps/files/disk_ui.inc
+msgid "&Select"
+msgstr "&Seleziona"
+
+#: apps/files/disk_ui.inc
+msgid "Select the drive to use:"
+msgstr "Selezionare l'unità da usare:"
+
+#: apps/files/disk_ui.inc
+msgid "No supported drive is available."
+msgstr "Nessuna unità supportata disponibile."
+
+#: apps/files/disk_ui.inc
+msgid "Compare the backup with the files on the disk?\nA blank restore folder compares the original locations."
+msgstr "Confrontare il backup con i file sul disco?\nUna cartella di ripristino vuota indica il confronto con i percorsi originali."
+
+#: apps/files/disk_ui.inc
+msgid "Restore files using the selected overwrite policy?\nExisting files may be replaced. A blank restore folder means original locations."
+msgstr "Ripristinare i file con il criterio di sovrascrittura selezionato?\nI file esistenti potrebbero essere sostituiti. Una cartella di ripristino vuota indica i percorsi originali."
+
+#: apps/files/disk_ui.inc
+msgid "Verify the complete backup catalogue and every file checksum?"
+msgstr "Verificare l'intero catalogo del backup e il checksum di ogni file?"
+
+#: apps/files/disk_ui.inc
+msgid "Create this backup job?\nIf the archive already exists, it will be replaced after the new archive is complete."
+msgstr "Creare questo processo di backup?\nSe l'archivio esiste già, verrà sostituito al termine della creazione del nuovo archivio."
+
+#: apps/files/disk_ui.inc
+msgid "Confirm Backup"
+msgstr "Conferma backup"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Insert the DESTINATION disk into drive %c:.\nWARNING: All data on this disk will be erased.\n%sContinue?"
+msgstr "Inserire il disco di DESTINAZIONE nell'unità %c:.\nATTENZIONE: tutti i dati presenti su questo disco verranno cancellati.\n%sContinuare?"
+
+#: apps/files/disk_ui.inc
+msgid "Remove the source disk first.\n"
+msgstr "Rimuovere prima il disco di origine.\n"
+
+#: apps/files/disk_ui.inc
+msgid "Confirm Copy Disk"
+msgstr "Conferma copia disco"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Copy unified CiukiDOS system files to drive %c:?\nExisting system files will be replaced; other files are kept."
+msgstr "Copiare i file di sistema CiukiDOS unificato nell'unità %c:?\nI file di sistema esistenti verranno sostituiti; gli altri file vengono conservati."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "WARNING: Formatting will erase ALL data on drive %c:.\nContinue?"
+msgstr "ATTENZIONE: la formattazione cancellerà TUTTI i dati presenti nell'unità %c:.\nContinuare?"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Permanently delete the selected files from drive %c:?\nYou cannot undo this operation."
+msgstr "Eliminare definitivamente i file selezionati dall'unità %c:?\nL'operazione non può essere annullata."
+
+#: apps/files/disk_ui.inc
+msgid "Confirm Format"
+msgstr "Conferma formattazione"
+
+#: apps/files/disk_ui.inc
+msgid "Preparing and installing unified CiukiDOS system files..."
+msgstr "Preparazione e installazione dei file di sistema CiukiDOS unificato..."
+
+#: apps/files/disk_ui.inc
+msgid "Preparing disk"
+msgstr "Preparazione del disco"
+
+#: apps/files/disk_ui.inc
+msgid "Formatting tracks"
+msgstr "Formattazione delle tracce"
+
+#: apps/files/disk_ui.inc
+msgid "Checking disk surface"
+msgstr "Controllo della superficie del disco"
+
+#: apps/files/disk_ui.inc
+msgid "Creating filesystem"
+msgstr "Creazione del file system"
+
+#: apps/files/disk_ui.inc
+msgid "Publishing filesystem"
+msgstr "Pubblicazione del file system"
+
+#: apps/files/disk_ui.inc
+msgid "Formatting disk"
+msgstr "Formattazione del disco"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\n%llu of %llu sectors%s"
+msgstr "%s\n%llu di %llu settori%s"
+
+#: apps/files/disk_ui.inc
+msgid "\nCancelling..."
+msgstr "\nAnnullamento in corso..."
+
+#: apps/files/disk_ui.inc
+msgid "\nFinishing the filesystem publication..."
+msgstr "\nCompletamento della pubblicazione del file system..."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Files: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"
+msgstr "File: %u    Cartelle: %u    Ignorati: %u\nElaborati: %llu byte"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Deleted %u file(s), %llu bytes.\nSkipped: %u    Errors: %u"
+msgstr "Eliminati %u file, %llu byte.\nIgnorati: %u    Errori: %u"
+
+#: apps/files/disk_ui.inc
+msgid "The operation could not be completed:"
+msgstr "Impossibile completare l'operazione:"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\nFiles: %u    Folders: %u    Skipped: %u\nProcessed: %llu bytes"
+msgstr "%s\nFile: %u    Cartelle: %u    Ignorati: %u\nElaborati: %llu byte"
+
+#: apps/files/disk_ui.inc
+msgid "Backup job cancelled."
+msgstr "Processo di backup annullato."
+
+#: apps/files/disk_ui.inc
+msgid "Backup job completed."
+msgstr "Processo di backup completato."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "\nCompare found %u differences."
+msgstr "\nIl confronto ha trovato %u differenze."
+
+#: apps/files/disk_ui.inc
+msgid "\nCompare found no differences."
+msgstr "\nIl confronto non ha trovato differenze."
+
+#: apps/files/disk_ui.inc
+msgid "\nThe System Recovery set was saved in the protected system SysBckup folder, which only the system can read."
+msgstr "\nIl set di Ripristino del sistema è stato salvato nella cartella protetta Backup registro del sistema, che solo il sistema può leggere."
+
+#: apps/files/disk_ui.inc
+msgid "Disk copied and verified successfully."
+msgstr "Disco copiato e verificato correttamente."
+
+#: apps/files/disk_ui.inc
+msgid "No FAT or exFAT format fits this disk:"
+msgstr "Nessun formato FAT o exFAT adatto a questo disco:"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "\nFirst error: %s"
+msgstr "\nPrimo errore: %s"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\nDeleted: %u file(s), %llu bytes\nSkipped: %u    Errors: %u%s"
+msgstr "%s\nEliminati: %u file, %llu byte\nIgnorati: %u    Errori: %u%s"
+
+#: apps/files/disk_ui.inc
+msgid "Disk Cleanup cancelled."
+msgstr "Pulitura disco annullata."
+
+#: apps/files/disk_ui.inc
+msgid "Disk Cleanup finished."
+msgstr "Pulitura disco completata."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Format cancelled.\nCheck drive %c: before using it."
+msgstr "Formattazione annullata.\nControllare l'unità %c: prima di usarla."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\nDrive %c:    exFAT\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %s"
+msgstr "%s\nUnità %c:    exFAT\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %s"
+
+#: apps/files/disk_ui.inc
+msgid "Format complete."
+msgstr "Formattazione completata."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "%s\nDrive %c:    FAT%u\nCapacity: %llu bytes\nAllocation unit: %u bytes\nLabel: %.11s%s"
+msgstr "%s\nUnità %c:    FAT%u\nCapacità: %llu byte\nUnità di allocazione: %u byte\nEtichetta: %.11s%s"
+
+#: apps/files/disk_ui.inc
+msgid "System files copied and boot sector verified."
+msgstr "File di sistema copiati e settore di avvio verificato."
+
+#: apps/files/disk_ui.inc
+msgid "\nCiukiDOS system files and bootstrap installed."
+msgstr "\nFile di sistema CiukiDOS e programma di avvio installati."
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Drive %c: has no free disk space.\nDisk Cleanup can help free space.\nRun Disk Cleanup now?"
+msgstr "Nell'unità %c: non c'è più spazio libero.\nPulitura disco può aiutare a liberare spazio.\nEseguire Pulitura disco ora?"
+
+#: apps/files/disk_ui.inc
+#, c-format
+msgid "Drive %c: is running low on disk space.\nDisk Cleanup can help free space.\nRun Disk Cleanup now?"
+msgstr "Nell'unità %c: lo spazio libero sta per esaurirsi.\nPulitura disco può aiutare a liberare spazio.\nEseguire Pulitura disco ora?"
+
+#: apps/files/disk_ui.inc
+msgid "Low Disk Space"
+msgstr "Spazio su disco insufficiente"
+
+#: apps/files/disk_ui.inc
+msgid "Disk Tools"
+msgstr "Utilità disco"
+
+#: apps/files/disk_ui.inc
+msgid "The selected tool could not be opened:"
+msgstr "Impossibile aprire lo strumento selezionato:"
+
+#: apps/files/dos_page.inc
+msgid "Advanced program settings..."
+msgstr "Impostazioni avanzate del programma..."
+
+#: apps/files/dos_page.inc apps/files/shortcut_page.inc
+msgid "Press the key combination that will open this shortcut. Backspace clears it."
+msgstr "Premere la combinazione di tasti che aprirà il collegamento. BACKSPACE la cancella."
+
+#: apps/files/dos_page.inc
+msgid "Updating CiukiDOS and keeping your DOS files..."
+msgstr "Aggiornamento di CiukiDOS e conservazione dei file DOS..."
+
+#: apps/files/dos_page.inc
+msgid "More versions"
+msgstr "Altre versioni"
+
+#: apps/files/dos_page.inc apps/files/explorer_bars.inc apps/files/sendto_ui.inc
+msgid "Close"
+msgstr "Chiudi"
+
+#: apps/files/dos_page.inc
+#, c-format
+msgid "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u bytes"
+msgstr "%04u-%02u-%02u %02u:%02u:%02u   %.12s   %u byte"
+
+#: apps/files/dos_page.inc
+msgid "Choose a date, DOS base and size. Restoring keeps the current data as a previous version."
+msgstr "Scegli data, base DOS e dimensione. Il ripristino conserva i dati attuali come versione precedente."
+
+#: apps/files/dos_page.inc
+msgid "No previous versions are available on this page."
+msgstr "Non sono disponibili versioni precedenti in questa pagina."
+
+#: apps/files/explorer_bars.inc
+msgid "The name is too long. Type a shorter name."
+msgstr "Il nome è troppo lungo. Digitare un nome più breve."
+
+#: apps/files/explorer_bars.inc
+msgid "A name cannot be empty, end with a space or a period, or contain any of the following characters:\n\\ / : * ? \" < > |"
+msgstr "Un nome non può essere vuoto, terminare con uno spazio o un punto né contenere nessuno dei seguenti caratteri:\n\\ / : * ? \" < > |"
+
+#: apps/files/explorer_bars.inc
+msgid "(Empty)"
+msgstr "(Vuoto)"
+
+#: apps/files/explorer_bars.inc
+msgid "(Loading...)"
+msgstr "(Caricamento in corso...)"
+
+#: apps/files/explorer_bars.inc
+msgid "More..."
+msgstr "Altro..."
+
+#: apps/files/explorer_bars.inc
+msgid "Open Folder..."
+msgstr "Apri cartella..."
+
+#: apps/files/explorer_bars.inc
+msgid "Sunday"
+msgstr "Domenica"
+
+#: apps/files/explorer_bars.inc
+msgid "Monday"
+msgstr "Lunedì"
+
+#: apps/files/explorer_bars.inc
+msgid "Tuesday"
+msgstr "Martedì"
+
+#: apps/files/explorer_bars.inc
+msgid "Wednesday"
+msgstr "Mercoledì"
+
+#: apps/files/explorer_bars.inc
+msgid "Thursday"
+msgstr "Giovedì"
+
+#: apps/files/explorer_bars.inc
+msgid "Friday"
+msgstr "Venerdì"
+
+#: apps/files/explorer_bars.inc
+msgid "Saturday"
+msgstr "Sabato"
+
+#: apps/files/explorer_bars.inc
+msgid "Last Week"
+msgstr "Settimana scorsa"
+
+#: apps/files/explorer_bars.inc
+msgid "2 Weeks Ago"
+msgstr "2 settimane fa"
+
+#: apps/files/explorer_bars.inc
+msgid "3 Weeks Ago"
+msgstr "3 settimane fa"
+
+#: apps/files/explorer_bars.inc
+msgid "4 Weeks Ago"
+msgstr "4 settimane fa"
+
+#: apps/files/explorer_bars.inc
+msgid "Today"
+msgstr "Oggi"
+
+#: apps/files/explorer_bars.inc
+msgid "Earlier"
+msgstr "In precedenza"
+
+#: apps/files/explorer_bars.inc
+#, c-format
+msgid "Create in:  Favorites%s"
+msgstr "Crea in:  Preferiti%s"
+
+#: apps/files/explorer_bars.inc
+msgid "Create in:  Favorites"
+msgstr "Crea in:  Preferiti"
+
+#: apps/files/explorer_bars.inc
+msgid "Create &in..."
+msgstr "Crea &in..."
+
+#: apps/files/explorer_bars.inc
+msgid "Add Favorite"
+msgstr "Aggiungi a Preferiti"
+
+#: apps/files/explorer_bars.inc
+msgid "Files will add this folder to your Favorites list."
+msgstr "Files aggiungerà questa cartella all'elenco dei Preferiti."
+
+#: apps/files/explorer_bars.inc apps/files/network_objects.inc
+msgid "&Name:"
+msgstr "&Nome:"
+
+#: apps/files/explorer_bars.inc
+msgid "Create New Folder"
+msgstr "Crea nuova cartella"
+
+#: apps/files/explorer_bars.inc
+msgid "Type the name of the new folder:"
+msgstr "Digitare il nome della nuova cartella:"
+
+#: apps/files/explorer_bars.inc
+msgid "Type the new name:"
+msgstr "Digitare il nuovo nome:"
+
+#: apps/files/explorer_bars.inc
+msgid "Browse for Folder"
+msgstr "Cerca cartella"
+
+#: apps/files/explorer_bars.inc
+msgid "Choose the folder you want to move this item to:"
+msgstr "Scegliere la cartella in cui spostare questo elemento:"
+
+#: apps/files/explorer_bars.inc
+msgid "Organize Favorites"
+msgstr "Organizza Preferiti"
+
+#: apps/files/explorer_bars.inc
+msgid "To create a new folder, click Create Folder. To rename, move or delete\nan item, select it and click Rename, Move to Folder or Delete."
+msgstr "Per creare una nuova cartella, fare clic su Crea cartella. Per rinominare, spostare o eliminare\nun elemento, selezionarlo e fare clic su Rinomina, Sposta in cartella o Elimina."
+
+#: apps/files/explorer_bars.inc
+msgctxt "dialog:files-organize"
+msgid "&Up One Level"
+msgstr "&Livello superiore"
+
+#: apps/files/explorer_bars.inc
+msgctxt "dialog:files-organize"
+msgid "Create &Folder"
+msgstr "Crea &cartella"
+
+#: apps/files/explorer_bars.inc
+msgctxt "dialog:files-organize"
+msgid "&Rename"
+msgstr "&Rinomina"
+
+#: apps/files/explorer_bars.inc
+msgctxt "dialog:files-organize"
+msgid "&Move to Folder..."
+msgstr "&Sposta in cartella..."
+
+#: apps/files/explorer_bars.inc
+msgctxt "dialog:files-organize"
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: apps/files/explorer_bars.inc
+msgid "Cannot organize Favorites:"
+msgstr "Impossibile organizzare i Preferiti:"
+
+#: apps/files/explorer_bars.inc
+msgid "Create in"
+msgstr "Crea in"
+
+#: apps/files/explorer_bars.inc
+msgid "Choose the Favorites folder the new favorite goes in:"
+msgstr "Scegliere la cartella dei Preferiti in cui inserire il nuovo Preferito:"
+
+#: apps/files/explorer_bars.inc
+msgid "Cannot create the folder."
+msgstr "Impossibile creare la cartella."
+
+#: apps/files/explorer_bars.inc
+msgid "Cannot rename the item."
+msgstr "Impossibile rinominare l'elemento."
+
+#: apps/files/explorer_bars.inc
+msgid "Cannot move the item."
+msgstr "Impossibile spostare l'elemento."
+
+#: apps/files/explorer_bars.inc
+msgid "Cannot delete the item."
+msgstr "Impossibile eliminare l'elemento."
+
+#: apps/files/files.c
+msgid "ZIP extraction failed"
+msgstr "Estrazione ZIP non riuscita"
+
+#: apps/files/files.c
+#, c-format
+msgid "Files - %.*s"
+msgstr "Files - %.*s"
+
+#: apps/files/folder_custom.inc
+msgid "Type the text colour as 0x00BBGGRR, or leave it empty."
+msgstr "Digitare il colore del testo come 0x00BBGGRR o lasciarlo vuoto."
+
+#: apps/files/folder_custom.inc
+msgid "The icon index is a number."
+msgstr "L'indice dell'icona è un numero."
+
+#: apps/files/folder_custom.inc
+msgid "The path contains a character that is not allowed."
+msgstr "Il percorso contiene un carattere non consentito."
+
+#: apps/files/folder_custom.inc
+#, c-format
+msgid "Cannot customize this folder: %s"
+msgstr "Impossibile personalizzare la cartella: %s"
+
+#: apps/files/folder_custom.inc
+msgid "Choose a background picture"
+msgstr "Scegliere un'immagine di sfondo"
+
+#: apps/files/folder_custom.inc
+msgid "&Remove Customization"
+msgstr "&Rimuovi personalizzazione"
+
+#: apps/files/folder_custom.inc
+msgid "Customize this Folder"
+msgstr "Personalizza cartella"
+
+#: apps/files/folder_custom.inc
+msgid "&Background picture:"
+msgstr "Immagine di &sfondo:"
+
+#: apps/files/folder_custom.inc
+msgid "Bro&wse..."
+msgstr "S&foglia..."
+
+#: apps/files/folder_custom.inc
+msgid "Icon caption &colour (0x00BBGGRR, empty for the default):"
+msgstr "&Colore delle etichette (0x00BBGGRR, vuoto per il predefinito):"
+
+#: apps/files/folder_custom.inc
+msgid "Folder &icon (an .ico, .exe or .dll file) and its index:"
+msgstr "&Icona della cartella (file .ico, .exe o .dll) e relativo indice:"
+
+#: apps/files/folder_options.inc
+#, c-format
+msgid "Cannot save Folder Options: %s"
+msgstr "Impossibile salvare le Opzioni cartella: %s"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show &hidden files"
+msgstr "Mostra file &nascosti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Hide protected operating &system files (Recommended)"
+msgstr "Nascondi i file protetti di &sistema (consigliato)"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Hide known file &extensions"
+msgstr "Nascondi le &estensioni dei tipi di file conosciuti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show &Map Network Drive button in toolbar"
+msgstr "Mostra il pulsante &Connetti unità di rete nella barra degli strumenti"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Display the &full path in the title bar"
+msgstr "Mostra il percorso completo nel &titolo"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "&Remember each folder's view settings"
+msgstr "&Ricorda le impostazioni di ogni cartella"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show pop-up &descriptions for folder items"
+msgstr "Mostra &descrizioni a comparsa per gli elementi delle cartelle"
+
+#: apps/files/folder_options.inc
+msgctxt "dialog:files-options"
+msgid "Show encrypted or compressed &NTFS files in color"
+msgstr "Mostra file NTFS crittografati o compressi a c&olori"
+
+#: apps/files/folder_options.inc
+msgid "&Like Current Folder"
+msgstr "&Usa la cartella corrente"
+
+#: apps/files/folder_options.inc
+msgid "Reset &All Folders"
+msgstr "Reimposta tutte le c&artelle"
+
+#: apps/files/folder_options.inc
+msgid "&Classic style"
+msgstr "Stile &classico"
+
+#: apps/files/folder_options.inc
+msgid "&Web style"
+msgstr "Stile &Web"
+
+#: apps/files/folder_options.inc
+msgid "C&ustom"
+msgstr "&Personalizzato"
+
+#: apps/files/folder_options.inc
+msgid "&Single-click to open an item (point to select)"
+msgstr "Apri con un &clic (seleziona al passaggio del mouse)"
+
+#: apps/files/folder_options.inc
+msgid "&Double-click to open an item (single click to select)"
+msgstr "Apri con un &doppio clic (un clic per selezionare)"
+
+#: apps/files/folder_options.inc
+msgid "Show folder &information in Web view"
+msgstr "Mostra &informazioni nella visualizzazione Web"
+
+#: apps/files/folder_options.inc
+msgid "Choose how items are selected and opened."
+msgstr "Scegli come selezionare e aprire gli elementi."
+
+#: apps/files/folder_options.inc
+msgid "Open each folder in the sa&me window"
+msgstr "Apri ogni cartella nella &stessa finestra"
+
+#: apps/files/folder_options.inc
+msgid "Open each folder in its &own window"
+msgstr "Apri ogni cartella in una finestra &distinta"
+
+#: apps/files/folder_options.inc
+msgid "&Edit registered file types..."
+msgstr "&Modifica tipi di file registrati..."
+
+#: apps/files/folder_options.inc
+msgid "Change file types, actions and icons."
+msgstr "Modifica tipi di file, azioni e icone."
+
+#: apps/files/folder_options.inc
+msgid "Extension"
+msgstr "Estensione"
+
+#: apps/files/folder_options.inc
+msgid "&New Type..."
+msgstr "&Nuovo tipo..."
+
+#: apps/files/folder_options.inc
+msgid "Choose Columns"
+msgstr "Scegli colonne"
+
+#: apps/files/maintenance_ui.inc
+msgid "White Free   Blue Used   Red Fragmented"
+msgstr "Bianco: libero   Blu: utilizzato   Rosso: frammentato"
+
+#: apps/files/maintenance_ui.inc
+msgid "Green Directory   Black Bad   Mixed: highest priority"
+msgstr "Verde: directory   Nero: danneggiato   Misto: priorità massima"
+
+#: apps/files/maintenance_ui.inc
+msgid "Analyzing drive contents..."
+msgstr "Analisi del contenuto dell'unità in corso..."
+
+#: apps/files/maintenance_ui.inc
+#, c-format
+msgid "Files: %u    Fragmented: %u (%u%%)\n%s  Files moved: %d%s"
+msgstr "File: %u    Frammentati: %u (%u%%)\n%s  File spostati: %d%s"
+
+#: apps/files/maintenance_ui.inc
+msgid "Paused after the current file."
+msgstr "In pausa dopo il file corrente."
+
+#: apps/files/maintenance_ui.inc
+msgid "Defragmenting..."
+msgstr "Deframmentazione in corso..."
+
+#: apps/files/maintenance_ui.inc
+msgid "Ready."
+msgstr "Pronto."
+
+#: apps/files/maintenance_ui.inc
+msgid "\nDrive contents changed... restarting"
+msgstr "\nIl contenuto dell'unità è cambiato... riavvio in corso"
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "&Resume"
+msgstr "&Riprendi"
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "&Pause"
+msgstr "&Pausa"
+
+#: apps/files/maintenance_ui.inc
+msgid "Cannot start the operation:"
+msgstr "Impossibile avviare l'operazione:"
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "&Start"
+msgstr "&Avvia"
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "S&top"
+msgstr "Arre&sta"
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "C&lose"
+msgstr "&Chiudi"
+
+#: apps/files/maintenance_ui.inc
+msgid "Scheduling conversion for the next start..."
+msgstr "Pianificazione della conversione al prossimo avvio..."
+
+#: apps/files/maintenance_ui.inc
+msgid "Converting the drive. Please wait.\nDo not remove or power off the disk."
+msgstr "Conversione dell'unità in corso. Attendere.\nNon rimuovere né spegnere il disco."
+
+#: apps/files/maintenance_ui.inc
+msgid "Reading fixed drive information..."
+msgstr "Lettura delle informazioni sul disco rigido..."
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "Show &Details (drive ranges)"
+msgstr "Mostra &dettagli (intervalli dell'unità)"
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "&Check the drive for errors first"
+msgstr "&Verifica prima gli errori dell'unità"
+
+#: apps/files/maintenance_ui.inc
+msgid "Rearrange program files so they start faster"
+msgstr "Riorganizza i file dei programmi per avviarli più velocemente"
+
+#: apps/files/maintenance_ui.inc
+msgid "Use recorded program and library startup reads."
+msgstr "Usa le letture di avvio registrate di programmi e librerie."
+
+#: apps/files/maintenance_ui.inc
+msgctxt "dialog:files-maint"
+msgid "Use these settings for &all sessions"
+msgstr "Usa queste impostazioni per &tutte le sessioni"
+
+#: apps/files/maintenance_ui.inc
+msgid "Drive Converter"
+msgstr "Convertitore di unità"
+
+#: apps/files/maintenance_ui.inc
+msgid "The operation could not be completed. Close files on this drive and check it for errors:"
+msgstr "Impossibile completare l'operazione. Chiudere i file presenti in questa unità e controllare se contiene errori:"
+
+#: apps/files/maintenance_ui.inc
+#, c-format
+msgid "Convert fixed drive %c: to FAT32 (%u bytes per cluster)?\nBack up your files first. You cannot return to FAT16.\nOlder DOS and dual-boot systems may no longer read this drive.\n%s%s%s%sContinue?"
+msgstr "Convertire il disco rigido %c: in FAT32 (%u byte per cluster)?\nEseguire prima il backup dei file. Non sarà possibile tornare a FAT16.\nI sistemi DOS meno recenti e i sistemi con avvio multiplo potrebbero non riuscire più a leggere questa unità.\n%s%s%s%sContinuare?"
+
+#: apps/files/maintenance_ui.inc
+msgid "Conversion will run at the next start.\n"
+msgstr "La conversione verrà eseguita al prossimo avvio.\n"
+
+#: apps/files/maintenance_ui.inc
+msgid "Compatibility checks (catalogue 1):\n"
+msgstr "Controlli di compatibilità (catalogo 1):\n"
+
+#: apps/files/maintenance_ui.inc
+msgid "Some compatibility checks could not finish.\n"
+msgstr "Impossibile completare alcuni controlli di compatibilità.\n"
+
+#: apps/files/maintenance_ui.inc
+msgid "The compatibility checks could not finish. Try again after closing the other disk tools."
+msgstr "Impossibile completare i controlli di compatibilità. Riprovare dopo aver chiuso le altre utilità disco."
+
+#: apps/files/maintenance_ui.inc
+#, c-format
+msgid "Drive %c: conversion scheduled for the next start.\nSave your work and restart to convert to FAT32."
+msgstr "Conversione dell'unità %c: pianificata al prossimo avvio.\nSalvare il lavoro e riavviare il sistema per convertire in FAT32."
+
+#: apps/files/maintenance_ui.inc
+#, c-format
+msgid "Drive %c: successfully converted to FAT32.\nAllocation unit: %u bytes."
+msgstr "Unità %c: convertita in FAT32 correttamente.\nUnità di allocazione: %u byte."
+
+#: apps/files/maintenance_ui.inc
+#, c-format
+msgid "%s\nFiles moved: %d\nFragmented files remaining: %u (%u%%)\nFiles in use or without working space may stay fragmented."
+msgstr "%s\nFile spostati: %d\nFile frammentati rimanenti: %u (%u%%)\nI file in uso o privi di spazio di lavoro potrebbero rimanere frammentati."
+
+#: apps/files/maintenance_ui.inc
+msgid "Defragmentation stopped."
+msgstr "Deframmentazione interrotta."
+
+#: apps/files/maintenance_ui.inc
+msgid "Defragmentation finished."
+msgstr "Deframmentazione completata."
+
+#: apps/files/maintenance_ui.inc
+#, c-format
+msgid "\nSettings could not be saved (%d)."
+msgstr "\nImpossibile salvare le impostazioni (%d)."
+
+#: apps/files/model.c
+msgid "Text Document"
+msgstr "Documento di testo"
+
+#: apps/files/model.c
+msgid "Markdown Document"
+msgstr "Documento Markdown"
+
+#: apps/files/model.c
+msgid "Log File"
+msgstr "File di log"
+
+#: apps/files/model.c
+msgid "Configuration Settings"
+msgstr "Impostazioni di configurazione"
+
+#: apps/files/model.c
+msgid "CSV Document"
+msgstr "Documento CSV"
+
+#: apps/files/model.c
+msgid "JSON Document"
+msgstr "Documento JSON"
+
+#: apps/files/model.c
+msgid "Lua Script"
+msgstr "Script Lua"
+
+#: apps/files/model.c
+msgid "C Source File"
+msgstr "File sorgente C"
+
+#: apps/files/model.c
+msgid "C Header File"
+msgstr "File di intestazione C"
+
+#: apps/files/model.c
+msgid "Assembly Source File"
+msgstr "File sorgente Assembly"
+
+#: apps/files/model.c
+msgid "MS-DOS Batch File"
+msgstr "File batch MS-DOS"
+
+#: apps/files/model.c
+msgid "Shell Script"
+msgstr "Script shell"
+
+#: apps/files/model.c
+msgid "HTML Document"
+msgstr "Documento HTML"
+
+#: apps/files/model.c
+msgid "Bitmap Image"
+msgstr "Immagine bitmap"
+
+#: apps/files/model.c
+msgid "PNG Image"
+msgstr "Immagine PNG"
+
+#: apps/files/model.c
+msgid "TIFF Image"
+msgstr "Immagine TIFF"
+
+#: apps/files/model.c
+msgid "XRGB Image"
+msgstr "Immagine XRGB"
+
+#: apps/files/model.c
+msgid "PCX Image"
+msgstr "Immagine PCX"
+
+#: apps/files/model.c
+msgid "MP3 Audio"
+msgstr "Audio MP3"
+
+#: apps/files/model.c
+msgid "Ogg Vorbis Audio"
+msgstr "Audio Ogg Vorbis"
+
+#: apps/files/model.c
+msgid "Music Playlist"
+msgstr "Playlist musicale"
+
+#: apps/files/model.c
+msgid "Wave Sound"
+msgstr "Suono Wave"
+
+#: apps/files/model.c
+msgid "MIDI Sequence"
+msgstr "Sequenza MIDI"
+
+#: apps/files/model.c
+msgid "SoundFont Bank"
+msgstr "Banco SoundFont"
+
+#: apps/files/model.c
+msgid "MS-DOS Application"
+msgstr "Applicazione MS-DOS"
+
+#: apps/files/model.c
+msgid "ELF Program"
+msgstr "Programma ELF"
+
+#: apps/files/model.c
+msgid "Disk Image"
+msgstr "Immagine disco"
+
+#: apps/files/model.c
+msgid "MS-DOS Shortcut"
+msgstr "Collegamento MS-DOS"
+
+#: apps/files/model.c
+msgid "CD-ROM Image"
+msgstr "Immagine CD-ROM"
+
+#: apps/files/model.c
+msgid "ZIP Archive"
+msgstr "Archivio ZIP"
+
+#: apps/files/model.c
+msgid "Device"
+msgstr "Periferica"
+
+#: apps/files/model.c
+msgid "File"
+msgstr "File"
+
+#: apps/files/model.c apps/files/operations.inc
+#, c-format
+msgid "%s File"
+msgstr "File %s"
+
+#: apps/files/model.c
+#, c-format
+msgid "Copy of %s"
+msgstr "Copia di %s"
+
+#: apps/files/model.c
+#, c-format
+msgid "Copy (%u) of %s"
+msgstr "Copia (%u) di %s"
+
+#: apps/files/namespace.inc apps/files/operations_ui.inc
+msgid "My Documents"
+msgstr "Documenti"
+
+#: apps/files/namespace.inc
+msgid "Pictures"
+msgstr "Immagini"
+
+#: apps/files/namespace.inc
+msgid "Control Panel applet"
+msgstr "Applicazione del Pannello di controllo"
+
+#: apps/files/namespace.inc
+msgid "Add, remove and configure printers"
+msgstr "Aggiunge, rimuove e configura le stampanti"
+
+#: apps/files/namespace.inc
+msgid "Add Printer"
+msgstr "Aggiungi stampante"
+
+#: apps/files/namespace.inc
+msgid "Printer wizard"
+msgstr "Installazione guidata stampante"
+
+#: apps/files/namespace.inc
+msgid "Installs a local or network printer"
+msgstr "Installa una stampante locale o di rete"
+
+#: apps/files/namespace.inc
+msgid " (Default)"
+msgstr " (predefinita)"
+
+#: apps/files/namespace.inc
+msgid "Printer"
+msgstr "Stampante"
+
+#: apps/files/namespace.inc
+msgid "Network share"
+msgstr "Risorsa condivisa di rete"
+
+#: apps/files/namespace.inc
+msgid "Network printer"
+msgstr "Stampante di rete"
+
+#: apps/files/namespace.inc
+msgid "Network"
+msgstr "Rete"
+
+#: apps/files/namespace.inc
+msgid "Workgroup"
+msgstr "Gruppo di lavoro"
+
+#: apps/files/network_objects.inc
+msgid "NetBIOS name service"
+msgstr "Servizio nomi NetBIOS"
+
+#: apps/files/network_objects.inc
+msgid "&Named:"
+msgstr "&Nome:"
+
+#: apps/files/network_objects.inc
+msgid "Find &Now"
+msgstr "&Trova ora"
+
+#: apps/files/network_objects.inc
+msgid "&Stop"
+msgstr "&Interrompi"
+
+#: apps/files/network_objects.inc
+msgid "Use a computer name, or * and ? for the workgroup browse list."
+msgstr "Digitare un nome di computer, oppure * e ? per l'elenco del gruppo di lavoro."
+
+#: apps/files/network_objects.inc apps/files/peversion.inc
+msgid "Description"
+msgstr "Descrizione"
+
+#: apps/files/network_objects.inc
+msgid "Address"
+msgstr "Indirizzo"
+
+#: apps/files/network_objects.inc
+msgid "&Open Computer"
+msgstr "&Apri computer"
+
+#: apps/files/network_objects.inc
+msgid "Server Types"
+msgstr "Tipi di server"
+
+#: apps/files/network_objects.inc
+msgid "&Telephone number:"
+msgstr "Numero di &telefono:"
+
+#: apps/files/network_objects.inc
+msgid "&COM port (1-8):"
+msgstr "Porta &COM (1-8):"
+
+#: apps/files/network_objects.inc
+msgid "&Speed (bits per second):"
+msgstr "&Velocità (bit al secondo):"
+
+#: apps/files/network_objects.inc
+msgid "&Host name or IP address:"
+msgstr "Nome &host o indirizzo IP:"
+
+#: apps/files/network_objects.inc
+msgid "&Hardware flow control (RTS/CTS)"
+msgstr "Controllo di flusso &hardware (RTS/CTS)"
+
+#: apps/files/network_objects.inc
+msgid "Connect through the Microsoft &VPN Adapter"
+msgstr "Connetti tramite la scheda &VPN Microsoft"
+
+#: apps/files/network_objects.inc
+msgid "&User name:"
+msgstr "&Nome utente:"
+
+#: apps/files/network_objects.inc
+msgid "&Domain:"
+msgstr "&Dominio:"
+
+#: apps/files/network_objects.inc
+msgid "&Password:"
+msgstr "&Password:"
+
+#: apps/files/network_objects.inc
+msgid "&Save password"
+msgstr "&Salva password"
+
+#: apps/files/network_objects.inc
+msgid "&Authentication:"
+msgstr "&Autenticazione:"
+
+#: apps/files/network_objects.inc
+msgid "Any supported"
+msgstr "Qualsiasi supportata"
+
+#: apps/files/network_objects.inc
+msgid "MS-CHAP v2"
+msgstr "MS-CHAP v2"
+
+#: apps/files/network_objects.inc
+msgid "&Use IP header compression"
+msgstr "&Usa compressione intestazioni IP"
+
+#: apps/files/network_objects.inc
+msgid "Enable software &compression"
+msgstr "Abilita &compressione software"
+
+#: apps/files/network_objects.inc
+msgid "Require data &encryption (VPN)"
+msgstr "Richiedi &crittografia dei dati (VPN)"
+
+#: apps/files/network_objects.inc
+msgid "IP address (blank: server):"
+msgstr "Indirizzo IP (vuoto: server):"
+
+#: apps/files/network_objects.inc
+msgid "Primary DNS:"
+msgstr "DNS primario:"
+
+#: apps/files/network_objects.inc
+msgid "Secondary DNS:"
+msgstr "DNS secondario:"
+
+#: apps/files/network_objects.inc
+msgid "&Server assigned name server addresses"
+msgstr "Indirizzi dei server dei nomi assegnati dal &server"
+
+#: apps/files/network_objects.inc
+msgid "Use &default gateway on remote network"
+msgstr "Usa il &gateway predefinito sulla rete remota"
+
+#: apps/files/network_objects.inc apps/files/operations_ui.inc
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/files/network_objects.inc
+msgid "&Connect"
+msgstr "&Connetti"
+
+#: apps/files/network_objects.inc apps/files/network_ui.inc
+msgid "Connection"
+msgstr "Connessione"
+
+#: apps/files/network_objects.inc
+msgid "Telephone number"
+msgstr "Numero di telefono"
+
+#: apps/files/network_objects.inc
+msgid "Make &New Connection"
+msgstr "Crea &nuova connessione"
+
+#: apps/files/network_objects.inc
+msgid "&Properties..."
+msgstr "&Proprietà..."
+
+#: apps/files/network_objects.inc
+msgid "&Disconnect"
+msgstr "&Disconnetti"
+
+#: apps/files/network_objects.inc
+msgid "Dial-Up &Server..."
+msgstr "&Server di Accesso remoto..."
+
+#: apps/files/network_objects.inc
+msgid "The connection stays active while this window is open."
+msgstr "La connessione resta attiva finché questa finestra è aperta."
+
+#: apps/files/network_objects.inc
+msgid "PPP connections use the native TCP/IP network."
+msgstr "Le connessioni PPP usano la rete TCP/IP nativa."
+
+#: apps/files/network_objects.inc
+msgid "Searching the network..."
+msgstr "Ricerca nella rete in corso..."
+
+#: apps/files/network_objects.inc
+msgid "Reading connections..."
+msgstr "Lettura delle connessioni in corso..."
+
+#: apps/files/network_objects.inc
+msgid "Saving connection changes..."
+msgstr "Salvataggio delle modifiche alla connessione in corso..."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Cannot start the operation: %s"
+msgstr "Impossibile avviare l'operazione: %s"
+
+#: apps/files/network_objects.inc
+msgid "No modem transport is available."
+msgstr "Nessun trasporto modem disponibile."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Cannot start the connection: %s"
+msgstr "Impossibile avviare la connessione: %s"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "You are connected to %s. Closing Dial-Up Networking disconnects it.\n\nDo you want to disconnect now?"
+msgstr "La connessione a %s è attiva. Chiudendo Accesso remoto la connessione viene interrotta.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Dial-Up Networking is connecting to %s. Closing it cancels the call.\n\nDo you want to disconnect now?"
+msgstr "Accesso remoto sta effettuando la connessione a %s. Chiudendolo la chiamata viene annullata.\n\nDisconnettersi ora?"
+
+#: apps/files/network_objects.inc
+msgid "&Disconnect Now"
+msgstr "&Disconnetti ora"
+
+#: apps/files/network_objects.inc
+msgid "&Stay Connected"
+msgstr "&Resta connesso"
+
+#: apps/files/network_objects.inc
+msgid "Stopping the search..."
+msgstr "Interruzione della ricerca in corso..."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "The Dial-Up Server could not be opened: %s"
+msgstr "Impossibile aprire il server di Accesso remoto: %s"
+
+#: apps/files/network_objects.inc
+msgid "Enter up to 63 characters."
+msgstr "Digitare al massimo 63 caratteri."
+
+#: apps/files/network_objects.inc
+msgid "Enter a NetBIOS computer name of 1 to 15 letters, digits, - or _."
+msgstr "Digitare un nome di computer NetBIOS di 1-15 caratteri tra lettere, cifre, - o _."
+
+#: apps/files/network_objects.inc
+msgid "Check the name, the VPN server's host name or IP address and the credentials."
+msgstr "Controllare il nome, il nome host o l'indirizzo IP del server VPN e le credenziali."
+
+#: apps/files/network_objects.inc
+msgid "Check the name, telephone number, COM port, speed and credentials."
+msgstr "Controllare il nome, il numero di telefono, la porta COM, la velocità e le credenziali."
+
+#: apps/files/network_objects.inc
+msgid "Delete Connection"
+msgstr "Elimina connessione"
+
+#: apps/files/network_objects.inc
+msgid "Delete the selected saved connection?"
+msgstr "Eliminare la connessione salvata selezionata?"
+
+#: apps/files/network_objects.inc
+msgid "Enter the connection password, then choose Connect."
+msgstr "Digitare la password della connessione, quindi scegliere Connetti."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Cannot open the connection: %s"
+msgstr "Impossibile aprire la connessione: %s"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Connected: %s  %u.%u.%u.%u"
+msgstr "Connesso: %s  %u.%u.%u.%u"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "The operation could not finish: %s"
+msgstr "Impossibile completare l'operazione: %s"
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "Search stopped. %u computer(s) found."
+msgstr "Ricerca interrotta. Computer trovati: %u."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "%u connection(s). %d invalid connection file(s) ignored."
+msgstr "Connessioni: %u. File di connessione non validi ignorati: %d."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "%u computer(s) found. Wildcards search the workgroup browse list."
+msgstr "Computer trovati: %u. I caratteri jolly cercano nell'elenco del gruppo di lavoro."
+
+#: apps/files/network_objects.inc
+#, c-format
+msgid "The provider could not start: %s"
+msgstr "Impossibile avviare il provider: %s"
+
+#: apps/files/network_objects.inc
+msgid "Find: Computer"
+msgstr "Trova: computer"
+
+#: apps/files/network_objects.inc
+msgid "The connection folder could not be opened."
+msgstr "Impossibile aprire la cartella delle connessioni."
+
+#: apps/files/network_ui.inc
+msgid "Drive:"
+msgstr "Unità:"
+
+#: apps/files/network_ui.inc
+msgid "Folder:"
+msgstr "Cartella:"
+
+#: apps/files/network_ui.inc
+msgid "User name:"
+msgstr "Nome utente:"
+
+#: apps/files/network_ui.inc
+msgid "Password:"
+msgstr "Password:"
+
+#: apps/files/network_ui.inc
+msgid "Domain:"
+msgstr "Dominio:"
+
+#: apps/files/network_ui.inc
+msgid "Resource:"
+msgstr "Risorsa:"
+
+#: apps/files/network_ui.inc
+msgid "You must supply a password to make this connection."
+msgstr "Per effettuare questa connessione è necessario specificare una password."
+
+#: apps/files/network_ui.inc
+msgid "Example: \\\\computer\\share"
+msgstr "Esempio: \\\\computer\\condivisione"
+
+#: apps/files/network_ui.inc
+msgid "Enter a drive from D: to Z: and a network folder."
+msgstr "Digitare un'unità da D: a Z: e una cartella di rete."
+
+#: apps/files/network_ui.inc
+#, c-format
+msgid "Cannot start the network request: %s"
+msgstr "Impossibile avviare la richiesta di rete: %s"
+
+#: apps/files/network_ui.inc
+msgid "Enter Network Password"
+msgstr "Immissione password di rete"
+
+#: apps/files/network_ui.inc
+msgid "Reconnect Network Drive"
+msgstr "Riconnetti unità di rete"
+
+#: apps/files/network_ui.inc
+msgid "Password"
+msgstr "Password"
+
+#: apps/files/network_ui.inc
+msgid "&Save this password in your password list"
+msgstr "&Salva questa password nell'elenco password"
+
+#: apps/files/network_ui.inc
+msgid "&Reconnect next time"
+msgstr "&Riconnetti al prossimo accesso"
+
+#: apps/files/operations.inc
+#, c-format
+msgid "Shortcut to %.63s"
+msgstr "Collegamento a %.63s"
+
+#: apps/files/operations.inc
+msgid "disable firmware hibernation before conversion"
+msgstr "disattivare la sospensione del firmware prima della conversione"
+
+#: apps/files/operations.inc
+msgid "SyQuest driver requires a FAT32-compatible update"
+msgstr "il driver SyQuest richiede un aggiornamento compatibile con FAT32"
+
+#: apps/files/operations.inc
+msgid "Adaptec ASPIDISK requires version 4.01 or later"
+msgstr "Adaptec ASPIDISK richiede la versione 4.01 o successiva"
+
+#: apps/files/operations.inc
+msgid "requires version 3 or later"
+msgstr "richiede la versione 3 o successiva"
+
+#: apps/files/operations.inc
+msgid "requires version 5 and a compatible BIOS"
+msgstr "richiede la versione 5 e un BIOS compatibile"
+
+#: apps/files/operations.inc
+msgid "requires 7.04 or later and /L=0"
+msgstr "richiede la versione 7.04 o successiva e /L=0"
+
+#: apps/files/operations.inc
+msgid "check with Iomega for a FAT32-compatible update"
+msgstr "verificare con Iomega la disponibilità di un aggiornamento compatibile con FAT32"
+
+#: apps/files/operations.inc
+msgid "requires a FAT32-compatible driver update"
+msgstr "richiede un aggiornamento del driver compatibile con FAT32"
+
+#: apps/files/operations.inc
+msgid "requires version 4.01 or later"
+msgstr "richiede la versione 4.01 o successiva"
+
+#: apps/files/operations.inc
+msgid "Web page"
+msgstr "Pagina Web"
+
+#: apps/files/operations.inc
+#, c-format
+msgid "New %s"
+msgstr "Nuovo %s"
+
+#: apps/files/operations_ui.inc
+msgid "&Next >"
+msgstr "&Avanti >"
+
+#: apps/files/operations_ui.inc
+msgid "Type the target path and any arguments, or click Browse."
+msgstr "Digitare il percorso della destinazione ed eventuali argomenti, oppure scegliere Sfoglia."
+
+#: apps/files/operations_ui.inc
+msgid "&Finish"
+msgstr "&Fine"
+
+#: apps/files/operations_ui.inc
+msgid "Type a name for this shortcut, then click Finish."
+msgstr "Digitare un nome per il collegamento, quindi scegliere Fine."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot create the shortcut: %s"
+msgstr "Impossibile creare il collegamento: %s"
+
+#: apps/files/operations_ui.inc
+msgid "Browse"
+msgstr "Sfoglia"
+
+#: apps/files/operations_ui.inc
+msgid "< &Back"
+msgstr "< &Indietro"
+
+#: apps/files/operations_ui.inc
+msgid "Create Shortcut"
+msgstr "Crea collegamento"
+
+#: apps/files/operations_ui.inc
+msgid "&Browse..."
+msgstr "S&foglia..."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot change the document folder: %s"
+msgstr "Impossibile cambiare la cartella dei documenti: %s"
+
+#: apps/files/operations_ui.inc
+msgid "Select a document folder"
+msgstr "Selezionare una cartella per i documenti"
+
+#: apps/files/operations_ui.inc
+msgid "My Documents Properties"
+msgstr "Proprietà - Documenti"
+
+#: apps/files/operations_ui.inc
+msgid "&Target folder for new documents:"
+msgstr "Cartella di &destinazione per i nuovi documenti:"
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot open the file or save the association: %s (%d)"
+msgstr "Impossibile aprire il file o salvare l'associazione: %s (%d)"
+
+#: apps/files/operations_ui.inc
+msgid "&Open"
+msgstr "&Apri"
+
+#: apps/files/operations_ui.inc
+msgid "Open With"
+msgstr "Apri con"
+
+#: apps/files/operations_ui.inc
+msgid "Choose the program to open this file."
+msgstr "Scegliere il programma con cui aprire questo file."
+
+#: apps/files/operations_ui.inc
+msgid "&Program (for example ciuknote or C:\\Windows\\App.exe):"
+msgstr "&Programma (ad esempio ciuknote o C:\\Windows\\App.exe):"
+
+#: apps/files/operations_ui.inc
+msgid "&Always use this program to open this type of file"
+msgstr "Usa &sempre questo programma per aprire questo tipo di file"
+
+#: apps/files/operations_ui.inc
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/files/operations_ui.inc
+msgid "&Print"
+msgstr "&Stampa"
+
+#: apps/files/operations_ui.inc
+msgid " (default)"
+msgstr " (predefinita)"
+
+#: apps/files/operations_ui.inc
+msgid "The extension is too long."
+msgstr "L'estensione è troppo lunga."
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot remove this association: %s (%d)"
+msgstr "Impossibile rimuovere questa associazione: %s (%d)"
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot read this registered type: %s (%d)"
+msgstr "Impossibile leggere questo tipo registrato: %s (%d)"
+
+#: apps/files/operations_ui.inc
+#, c-format
+msgid "Cannot save this file type: %s (%d)"
+msgstr "Impossibile salvare questo tipo di file: %s (%d)"
+
+#: apps/files/operations_ui.inc
+msgid "Type the action's name and the application that performs it."
+msgstr "Digitare il nome dell'azione e l'applicazione che la esegue."
+
+#: apps/files/operations_ui.inc
+msgid "The application command is too long."
+msgstr "Il comando dell'applicazione è troppo lungo."
+
+#: apps/files/operations_ui.inc
+msgid "The DDE field is too long."
+msgstr "Il campo DDE è troppo lungo."
+
+#: apps/files/operations_ui.inc
+msgid "An action with this name already exists."
+msgstr "Esiste già un'azione con questo nome."
+
+#: apps/files/operations_ui.inc
+msgid "This file type cannot have more actions."
+msgstr "Questo tipo di file non può avere altre azioni."
+
+#: apps/files/operations_ui.inc
+msgid "New Action"
+msgstr "Nuova azione"
+
+#: apps/files/operations_ui.inc
+msgid "Editing action for type"
+msgstr "Modifica azione per il tipo"
+
+#: apps/files/operations_ui.inc
+msgid "&Action:"
+msgstr "&Azione:"
+
+#: apps/files/operations_ui.inc
+msgid "A&pplication used to perform action:"
+msgstr "A&pplicazione utilizzata per eseguire l'azione:"
+
+#: apps/files/operations_ui.inc
+msgid "&Use DDE"
+msgstr "&Usa DDE"
+
+#: apps/files/operations_ui.inc
+msgid "DDE &Message:"
+msgstr "&Messaggio DDE:"
+
+#: apps/files/operations_ui.inc
+msgid "Appl&ication:"
+msgstr "Appl&icazione:"
+
+#: apps/files/operations_ui.inc
+msgid "DDE Application &Not Running:"
+msgstr "Applicazione DDE &non in esecuzione:"
+
+#: apps/files/operations_ui.inc
+msgid "&Topic:"
+msgstr "Ar&gomento:"
+
+#: apps/files/operations_ui.inc
+msgid "&Load"
+msgstr "&Carica"
+
+#: apps/files/operations_ui.inc
+msgid "&Next Type"
+msgstr "&Tipo successivo"
+
+#: apps/files/operations_ui.inc
+msgid "&Remove"
+msgstr "&Rimuovi"
+
+#: apps/files/operations_ui.inc
+msgid "Folder Options - File Types"
+msgstr "Opzioni cartella - Tipi di file"
+
+#: apps/files/operations_ui.inc
+msgid "Extension:"
+msgstr "Estensione:"
+
+#: apps/files/operations_ui.inc
+msgid "Description:"
+msgstr "Descrizione:"
+
+#: apps/files/operations_ui.inc
+msgid "Icon:"
+msgstr "Icona:"
+
+#: apps/files/operations_ui.inc
+msgid "&Actions:"
+msgstr "&Azioni:"
+
+#: apps/files/operations_ui.inc
+msgid "&New..."
+msgstr "&Nuova..."
+
+#: apps/files/operations_ui.inc
+msgid "&Edit..."
+msgstr "&Modifica..."
+
+#: apps/files/operations_ui.inc
+msgid "Re&move"
+msgstr "&Rimuovi"
+
+#: apps/files/operations_ui.inc
+msgid "&Set Default"
+msgstr "Imposta &predefinita"
+
+#: apps/files/operations_ui.inc
+msgid "&Confirm open after download"
+msgstr "&Conferma apertura dopo il download"
+
+#: apps/files/operations_ui.inc
+msgid "Desktop (create shortcut)"
+msgstr "Desktop (crea collegamento)"
+
+#: apps/files/operations_ui.inc
+msgid "Floppy (A:)"
+msgstr "Floppy da 3,5\" (A:)"
+
+#: apps/files/operations_ui.inc apps/files/sendto_ui.inc
+msgid "Mail Recipient"
+msgstr "Destinatario di posta"
+
+#: apps/files/operations_ui.inc apps/files/sendto_ui.inc
+msgid "Briefcase"
+msgstr "Valigetta"
+
+#: apps/files/operations_ui.inc
+msgid "No additional document templates are registered."
+msgstr "Non sono registrati altri modelli di documento."
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Folder"
+msgstr "&Nuova cartella"
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Text Document"
+msgstr "Nuovo &documento di testo"
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Shortcut..."
+msgstr "Nuovo &collegamento..."
+
+#: apps/files/operations_ui.inc
+msgctxt "menu:files-new"
+msgid "New &Bitmap Image"
+msgstr "Nuova immagine &bitmap"
+
+#: apps/files/operations_ui.inc
+msgid "Cannot open the file operation:"
+msgstr "Impossibile aprire l'operazione sui file:"
+
+#: apps/files/operations_ui.inc
+msgid "Cannot open the Briefcase:"
+msgstr "Impossibile aprire la Valigetta:"
+
+#: apps/files/operations_ui.inc
+msgid "New Bitmap Image"
+msgstr "Nuova immagine bitmap"
+
+#: apps/files/operations_ui.inc
+msgid "Copy To Folder"
+msgstr "Copia in cartella"
+
+#: apps/files/operations_ui.inc
+msgid "Move To Folder"
+msgstr "Sposta in cartella"
+
+#: apps/files/operations_ui.inc
+msgid "Select a destination folder:"
+msgstr "Selezionare una cartella di destinazione:"
+
+#: apps/files/operations_ui.inc apps/files/sendto_ui.inc
+msgid "Cannot complete the operation:"
+msgstr "Impossibile completare l'operazione:"
+
+#: apps/files/operations_ui.inc
+msgid "Choose a program"
+msgstr "Scegliere un programma"
+
+#: apps/files/operations_ui.inc
+msgid "Open"
+msgstr "Apri"
+
+#: apps/files/operations_ui.inc
+msgid "Cannot open the saved document:"
+msgstr "Impossibile aprire il documento salvato:"
+
+#: apps/files/people.c
+#, c-format
+msgid "%u contact found."
+msgid_plural "%u contacts found."
+msgstr[0] "Trovato %u contatto."
+msgstr[1] "Trovati %u contatti."
+
+#: apps/files/people.c
+msgid "Address book could not be read. Check the file and try Find Now again."
+msgstr "Impossibile leggere la Rubrica. Controllare il file e riprovare con Trova ora."
+
+#: apps/files/people.c
+msgid "A signed-in user profile is required for the address book."
+msgstr "Per la Rubrica è necessario un profilo utente connesso."
+
+#: apps/files/people.c
+msgid "Contact is too long (name 95, e-mail 159, phone 63 bytes)."
+msgstr "Il contatto è troppo lungo (nome 95, e-mail 159, telefono 63 byte)."
+
+#: apps/files/people.c
+msgid "Contact changed in another window. Click Find Now and select it again."
+msgstr "Il contatto è stato modificato in un'altra finestra. Fare clic su Trova ora e selezionarlo di nuovo."
+
+#: apps/files/people.c
+msgid "Enter a name and single-line contact details."
+msgstr "Digitare un nome e i dettagli del contatto su una sola riga."
+
+#: apps/files/people.c
+msgid "The address book is full (1024 contacts)."
+msgstr "La Rubrica è piena (1024 contatti)."
+
+#: apps/files/people.c
+msgid "Contact could not be saved. Your stored contacts have been kept."
+msgstr "Impossibile salvare il contatto. I contatti memorizzati sono stati conservati."
+
+#: apps/files/people.c
+msgid "Find people in your local address book by name:"
+msgstr "Cercare le persone nella Rubrica locale per nome:"
+
+#: apps/files/people.c
+msgid "Find Now"
+msgstr "Trova ora"
+
+#: apps/files/people.c
+msgid "Phone"
+msgstr "Telefono"
+
+#: apps/files/people.c
+msgid "Save"
+msgstr "Salva"
+
+#: apps/files/peversion.inc
+#, c-format
+msgid "File version:\t%u.%u.%u.%u\nProduct version:\t%u.%u.%u.%u"
+msgstr "Versione file:\t%u.%u.%u.%u\nVersione prodotto:\t%u.%u.%u.%u"
+
+#: apps/files/peversion.inc
+msgid "Company"
+msgstr "Società"
+
+#: apps/files/peversion.inc
+msgid "Product"
+msgstr "Prodotto"
+
+#: apps/files/peversion.inc
+msgid "Copyright"
+msgstr "Copyright"
+
+#: apps/files/peversion.inc
+msgid "Original filename"
+msgstr "Nome file originale"
+
+#: apps/files/peversion.inc
+#, c-format
+msgid "\nLanguage:\t0x%04X"
+msgstr "\nLingua:\t0x%04X"
+
+#: apps/files/recycle.inc
+msgid "Confirm Multiple File Delete"
+msgstr "Conferma eliminazione di più file"
+
+#: apps/files/recycle.inc
+msgid "Are you sure you want to delete all of the items in the Recycle Bin?"
+msgstr "Eliminare tutti gli elementi contenuti nel Cestino?"
+
+#: apps/files/recycle.inc
+#, c-format
+msgid "Are you sure you want to send these %u items to the Recycle Bin?"
+msgstr "Spostare questi %u elementi nel Cestino?"
+
+#: apps/files/recycle.inc
+#, c-format
+msgid "Are you sure you want to delete these %u items?"
+msgstr "Eliminare questi %u elementi?"
+
+#: apps/files/recycle.inc
+msgid "Confirm Folder Delete"
+msgstr "Conferma eliminazione cartella"
+
+#: apps/files/recycle.inc
+#, c-format
+msgid "Are you sure you want to remove the folder '%.120s' and move all its contents to the Recycle Bin?"
+msgstr "Rimuovere la cartella '%.120s' e spostare tutto il suo contenuto nel Cestino?"
+
+#: apps/files/recycle.inc
+#, c-format
+msgid "Are you sure you want to remove the folder '%.120s' and all its contents?"
+msgstr "Rimuovere la cartella '%.120s' e tutto il suo contenuto?"
+
+#: apps/files/recycle.inc
+msgid "Confirm File Delete"
+msgstr "Conferma eliminazione file"
+
+#: apps/files/recycle.inc
+#, c-format
+msgid "Are you sure you want to send '%.120s' to the Recycle Bin?"
+msgstr "Spostare '%.120s' nel Cestino?"
+
+#: apps/files/recycle.inc
+#, c-format
+msgid "Are you sure you want to delete '%.120s'?"
+msgstr "Eliminare '%.120s'?"
+
+#: apps/files/recycle.inc
+msgid "is too large for the Recycle Bin and was not deleted.\nIncrease the Recycle Bin's maximum size, or hold Shift while you delete to remove it permanently."
+msgstr "è troppo grande per il Cestino e non è stato eliminato.\nAumentare la dimensione massima del Cestino oppure tenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
+
+#: apps/files/recycle.inc
+msgid "has a path that is too long for the Recycle Bin and was not deleted.\nHold Shift while you delete to remove it permanently."
+msgstr "ha un percorso troppo lungo per il Cestino e non è stato eliminato.\nTenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
+
+#: apps/files/recycle.inc
+msgid "cannot be restored because its original location is not known.\nDrag it out of the Recycle Bin instead."
+msgstr "non può essere ripristinato perché la posizione originale non è nota.\nTrascinarlo invece fuori dal Cestino."
+
+#: apps/files/recycle.inc
+msgid "was not deleted."
+msgstr "non è stato eliminato."
+
+#: apps/files/script_page.inc
+msgid "Script"
+msgstr "Script"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "&Stop script after specified number of seconds:"
+msgstr "&Interrompi lo script dopo il numero di secondi specificato:"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "Seconds:"
+msgstr "Secondi:"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "&Display logo when script executed in command console"
+msgstr "&Visualizza il logo quando lo script viene eseguito nella console dei comandi"
+
+#: apps/files/script_page.inc
+msgctxt "dialog:files-prop-script"
+msgid "&Reset to Default"
+msgstr "&Ripristina predefiniti"
+
+#: apps/files/script_page.inc
+msgid "Enter a number of seconds from 1 to 32767."
+msgstr "Immettere un numero di secondi compreso tra 1 e 32767."
+
+#: apps/files/search_ui.inc
+msgid "All Files and Folders"
+msgstr "Tutti i file e le cartelle"
+
+#: apps/files/search_ui.inc
+msgid "Folder"
+msgstr "Cartella"
+
+#: apps/files/search_ui.inc
+msgid "Find - Check dates (DD/MM/YYYY) and size (KB)"
+msgstr "Trova - Verificare date (GG/MM/AAAA) e dimensione (KB)"
+
+#: apps/files/search_ui.inc
+msgid "Find - Check dates (YYYY-MM-DD) and size (KB)"
+msgstr "Trova - Controllare le date (AAAA-MM-GG) e la dimensione (KB)"
+
+#: apps/files/search_ui.inc
+msgid "&Find Now"
+msgstr "&Trova ora"
+
+#: apps/files/search_ui.inc
+msgid "&Next Page"
+msgstr "&Pagina successiva"
+
+#: apps/files/search_ui.inc
+#, c-format
+msgid "Find: Name %c Location"
+msgstr "Trova: nome %c percorso"
+
+#: apps/files/search_ui.inc
+msgid "Find: Date"
+msgstr "Trova: data"
+
+#: apps/files/search_ui.inc
+msgid "Find: Advanced"
+msgstr "Trova: avanzate"
+
+#: apps/files/search_ui.inc
+msgid "&Named (wildcards, or part of a name):"
+msgstr "&Nome (caratteri jolly o parte di un nome):"
+
+#: apps/files/search_ui.inc
+msgid "&Containing text:"
+msgstr "&Testo contenuto:"
+
+#: apps/files/search_ui.inc
+msgid "&Look in (folder, drive or Computer):"
+msgstr "&Cerca in (cartella, unità o Risorse del computer):"
+
+#: apps/files/search_ui.inc
+msgid "Include &subfolders"
+msgstr "Includi &sottocartelle"
+
+#: apps/files/search_ui.inc
+msgid "&From (DD/MM/YYYY, inclusive):"
+msgstr "&Dal (GG/MM/AAAA, incluso):"
+
+#: apps/files/search_ui.inc
+msgid "&From (YYYY-MM-DD, inclusive):"
+msgstr "&Da (AAAA-MM-GG, incluso):"
+
+#: apps/files/search_ui.inc
+msgid "&Through (DD/MM/YYYY, inclusive):"
+msgstr "&Al (GG/MM/AAAA, incluso):"
+
+#: apps/files/search_ui.inc
+msgid "&Through (YYYY-MM-DD, inclusive):"
+msgstr "&A (AAAA-MM-GG, incluso):"
+
+#: apps/files/search_ui.inc
+msgid "Leave either date empty for no limit."
+msgstr "Lasciare vuota una delle date per non impostare alcun limite."
+
+#: apps/files/search_ui.inc
+msgid "&Modified"
+msgstr "&Modificati"
+
+#: apps/files/search_ui.inc
+msgid "&Created"
+msgstr "&Creati"
+
+#: apps/files/search_ui.inc
+msgid "Last &accessed"
+msgstr "Ultimo &accesso"
+
+#: apps/files/search_ui.inc
+msgid "All f&iles"
+msgstr "Tutti i f&ile"
+
+#: apps/files/search_ui.inc
+msgid "Bet&ween the dates above"
+msgstr "Tra le &date indicate sopra"
+
+#: apps/files/search_ui.inc
+msgid "Previous m&onths:"
+msgstr "Mesi &precedenti:"
+
+#: apps/files/search_ui.inc
+msgid "Previous da&ys:"
+msgstr "&Giorni precedenti:"
+
+#: apps/files/search_ui.inc
+msgid "Of &type (a registered type, or .txt or *.txt):"
+msgstr "Di &tipo (un tipo registrato, oppure .txt o *.txt):"
+
+#: apps/files/search_ui.inc
+msgid "&Size in KB (blank for any size):"
+msgstr "&Dimensione in KB (vuoto: qualsiasi):"
+
+#: apps/files/search_ui.inc
+msgid "At &most (unchecked: at least)"
+msgstr "Al &massimo (non selezionato: almeno)"
+
+#: apps/files/search_ui.inc
+msgid "Search stopped. Previous results retained."
+msgstr "Ricerca interrotta. Risultati precedenti conservati."
+
+#: apps/files/search_ui.inc
+msgid "Name & Location"
+msgstr "Nome e percorso"
+
+#: apps/files/search_ui.inc
+msgid "Date"
+msgstr "Data"
+
+#: apps/files/search_ui.inc
+msgid "Advanced"
+msgstr "Avanzate"
+
+#: apps/files/search_ui.inc
+msgctxt "menu:files-findwin"
+msgid "N&ew Search"
+msgstr "N&uova ricerca"
+
+#: apps/files/sendto.inc
+msgid "Up to date"
+msgstr "Aggiornato"
+
+#: apps/files/sendto.inc
+msgid "Update Briefcase copy"
+msgstr "Aggiorna copia nella Valigetta"
+
+#: apps/files/sendto.inc
+msgid "Update original"
+msgstr "Aggiorna originale"
+
+#: apps/files/sendto.inc
+msgid "Both changed - choose a copy"
+msgstr "Entrambi modificati - scegliere una copia"
+
+#: apps/files/sendto.inc
+msgid "Original unavailable (orphan)"
+msgstr "Originale non disponibile (orfano)"
+
+#: apps/files/sendto.inc
+msgid "Briefcase copy missing"
+msgstr "Copia nella Valigetta mancante"
+
+#: apps/files/sendto.inc
+msgid "Both copies missing"
+msgstr "Entrambe le copie mancanti"
+
+#: apps/files/sendto.inc
+msgid "Unavailable (check access or media)"
+msgstr "Non disponibile (controllare l'accesso o il supporto)"
+
+#: apps/files/sendto_ui.inc
+msgid "No default mail client is registered. Install a mail application and register it under Software\\Clients\\Mail."
+msgstr "Non è registrato alcun client di posta predefinito. Installare un'applicazione di posta e registrarla in Software\\Clients\\Mail."
+
+#: apps/files/sendto_ui.inc
+msgid "The default mail client has neither a native draft command nor a registered Simple MAPI DLLPath. Install or repair its mail integration."
+msgstr "Il client di posta predefinito non dispone né di un comando nativo per le bozze né di un DLLPath Simple MAPI registrato. Installare o riparare la sua integrazione con la posta."
+
+#: apps/files/sendto_ui.inc
+#, c-format
+msgid "%s. Updates copy changed files in either direction. When both changed, choose the original or Briefcase copy."
+msgstr "%s. Gli aggiornamenti copiano i file modificati in entrambe le direzioni. Se sono cambiati entrambi, scegliere la copia originale o quella della Valigetta."
+
+#: apps/files/sendto_ui.inc
+msgid "This Briefcase has no related files. Use Send To > Briefcase to add files or folders."
+msgstr "Questa Valigetta non contiene file correlati. Usare Invia a > Valigetta per aggiungere file o cartelle."
+
+#: apps/files/sendto_ui.inc
+msgid "Choose an absolute Briefcase folder."
+msgstr "Scegliere una cartella assoluta per la Valigetta."
+
+#: apps/files/sendto_ui.inc
+msgid "&Update"
+msgstr "&Aggiorna"
+
+#: apps/files/sendto_ui.inc
+msgid "Update &All"
+msgstr "Aggiorna &tutto"
+
+#: apps/files/sendto_ui.inc
+msgid "Use &Original"
+msgstr "Usa &originale"
+
+#: apps/files/sendto_ui.inc
+msgid "Use &Briefcase"
+msgstr "Usa &Valigetta"
+
+#: apps/files/sendto_ui.inc
+msgid "&Split"
+msgstr "&Dividi"
+
+#: apps/files/sendto_ui.inc
+msgid "&Find Original"
+msgstr "&Trova originale"
+
+#: apps/files/sendto_ui.inc
+msgid "O&pen Briefcase"
+msgstr "A&pri Valigetta"
+
+#: apps/files/sendto_ui.inc
+msgid "Briefcase - Update Status"
+msgstr "Valigetta - Stato aggiornamento"
+
+#: apps/files/sendto_ui.inc
+msgid "Briefcase &folder:"
+msgstr "&Cartella Valigetta:"
+
+#: apps/files/sendto_ui.inc
+msgid "Update status"
+msgstr "Stato aggiornamento"
+
+#: apps/files/sendto_ui.inc
+msgid "Original:"
+msgstr "Originale:"
+
+#: apps/files/shortcut_page.inc
+msgid "Target type:"
+msgstr "Tipo destinazione:"
+
+#: apps/files/shortcut_page.inc
+msgid "Target location:"
+msgstr "Percorso:"
+
+#: apps/files/shortcut_page.inc
+msgid "&Target:"
+msgstr "&Destinazione:"
+
+#: apps/files/shortcut_page.inc
+msgid "&Arguments:"
+msgstr "Ar&gomenti:"
+
+#: apps/files/shortcut_page.inc
+msgid "&Start in:"
+msgstr "D&a:"
+
+#: apps/files/shortcut_page.inc
+msgid "Shortcut &key:"
+msgstr "&Tasti di scelta rapida:"
+
+#: apps/files/shortcut_page.inc
+msgid "&Run:"
+msgstr "&Esegui:"
+
+#: apps/files/shortcut_page.inc
+msgid "Co&mment:"
+msgstr "Co&mmento:"
+
+#: apps/files/shortcut_page.inc
+msgid "&Icon path:"
+msgstr "&File icona:"
+
+#: apps/files/shortcut_page.inc
+msgid "Icon inde&x:"
+msgstr "Indice ico&na:"
+
+#: apps/files/shortcut_page.inc
+msgid "Maximized"
+msgstr "Ingrandita"
+
+#: apps/files/shortcut_page.inc
+msgid "Minimized"
+msgstr "Ridotta a icona"
+
+#: apps/files/shortcut_page.inc
+msgid "Normal window"
+msgstr "Finestra normale"
+
+#: apps/files/shortcut_page.inc
+msgid "Shows the type of object this shortcut opens."
+msgstr "Mostra il tipo di oggetto aperto dal collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Shows the folder containing the target."
+msgstr "Mostra la cartella che contiene la destinazione."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies the program, document or folder that this shortcut opens."
+msgstr "Specifica il programma, il documento o la cartella aperti dal collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies command-line arguments passed to the program."
+msgstr "Specifica gli argomenti della riga di comando passati al programma."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies the working directory used when the program starts."
+msgstr "Specifica la cartella di lavoro usata all’avvio del programma."
+
+#: apps/files/shortcut_page.inc
+msgid "Chooses whether the program starts in a normal, minimized or maximized window."
+msgstr "Sceglie se avviare il programma in una finestra normale, ridotta a icona o ingrandita."
+
+#: apps/files/shortcut_page.inc
+msgid "Describes this shortcut."
+msgstr "Descrive il collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Specifies the file containing the shortcut icon."
+msgstr "Specifica il file che contiene l’icona del collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "Selects an icon inside the icon file."
+msgstr "Seleziona un’icona nel file delle icone."
+
+#: apps/files/shortcut_page.inc
+msgid "&Find Target..."
+msgstr "Trova destina&zione..."
+
+#: apps/files/shortcut_page.inc
+msgid "Opens the target folder and selects the object this shortcut opens."
+msgstr "Apre la cartella di destinazione e seleziona l’oggetto aperto dal collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "&Change Icon..."
+msgstr "Cam&bia icona..."
+
+#: apps/files/shortcut_page.inc
+msgid "Chooses the picture used to display this shortcut."
+msgstr "Sceglie l’immagine usata per visualizzare il collegamento."
+
+#: apps/files/shortcut_page.inc
+msgid "&Program settings..."
+msgstr "Impostazioni &programma..."
+
+#: apps/files/shortcut_page.inc
+msgid "Close on e&xit"
+msgstr "Chiudi all'&uscita"
+
+#: apps/files/shortcut_page.inc
+msgid "Closes the program's window when the program ends. Clear it to keep the window and the program's last output open."
+msgstr "Chiude la finestra del programma quando il programma termina. Deselezionare per lasciare aperta la finestra con l'ultimo output del programma."
+
+#: apps/files/shortcut_page.inc
+msgid "Enter a valid icon path and signed icon index."
+msgstr "Immettere un percorso icona valido e un indice con segno."
+
+#: apps/files/shortcut_page.inc
+msgid "Find Target"
+msgstr "Trova destinazione"
+
+#: apps/files/shortcut_page.inc
+msgid "Enter an absolute file or folder target."
+msgstr "Immettere una destinazione assoluta per il file o la cartella."
+
+#: apps/files/shortcut_page.inc
+msgid "Change Icon"
+msgstr "Cambia icona"
+
+#: apps/files/shortcut_page.inc
+msgid "Choose an icon file (.ico, .exe or .dll) and its index."
+msgstr "Scegliere un file icona (.ico, .exe o .dll) e il relativo indice."
+
+#: apps/files/shortcut_page.inc
+msgid "Icon path:"
+msgstr "File icona:"
+
+#: apps/files/shortcut_page.inc
+msgid "Icon index:"
+msgstr "Indice icona:"
+
+#: apps/files/transfer_ui.h
+msgid "Copying..."
+msgstr "Copia in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "Moving..."
+msgstr "Spostamento in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "Deleting..."
+msgstr "Eliminazione in corso..."
+
+#: apps/files/transfer_ui.h
+msgid "\n\nPreparing the selected items..."
+msgstr "\n\nPreparazione degli elementi selezionati..."
+
+#: apps/files/transfer_ui.h
+msgid "Preparing the selected items..."
+msgstr "Preparazione degli elementi selezionati..."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Counting: %.200s\n%llu files, %llu folders"
+msgstr "Conteggio: %.200s\n%llu file, %llu cartelle"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Counting: %.70s\nFrom: %.70s\nItems: %u of %u\nElapsed: %llu s"
+msgstr "Conteggio: %.70s\nDa: %.70s\nElementi: %u di %u\nTempo trascorso: %llu s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Deleting: %.70s\nFrom: %.70s\nItems: %u of %u\nElapsed: %llu s"
+msgstr "Eliminazione: %.70s\nDa: %.70s\nElementi: %u di %u\nTempo trascorso: %llu s"
+
+#: apps/files/transfer_ui.h
+msgid "Rate: calculating...   Remaining: calculating..."
+msgstr "Velocità: calcolo in corso...   Tempo rimanente: calcolo in corso..."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Rate: %llu KB/s   Remaining: %llu s"
+msgstr "Velocità: %llu KB/s   Tempo rimanente: %llu s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Counting: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Conteggio: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Copying: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Copia: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Moving: %.65s\nFrom: %.65s\nTo: %.65s\nBytes: %llu of %llu (%u%%)\nFile: %llu of %llu bytes\nItems: %u of %u   Elapsed: %llu s\n%s"
+msgstr "Spostamento: %.65s\nDa: %.65s\nA: %.65s\nByte: %llu di %llu (%u%%)\nFile: %llu di %llu byte\nElementi: %u di %u   Tempo trascorso: %llu s\n%s"
+
+#: apps/files/transfer_ui.h
+msgid "A file or folder with the name you specified already exists.\nSpecify a different name."
+msgstr "Esiste già un file o una cartella con il nome specificato.\nSpecificare un nome diverso."
+
+#: apps/files/transfer_ui.h
+msgid "The name or destination is not valid. A file name cannot\ncontain any of the following characters: \\ / : * ? \" < > |"
+msgstr "Il nome o la destinazione non è valido. Un nome di file non può\ncontenere nessuno dei seguenti caratteri: \\ / : * ? \" < > |"
+
+#: apps/files/transfer_ui.h
+msgid "The file or folder cannot be found. It may have been moved or deleted."
+msgstr "Impossibile trovare il file o la cartella. Potrebbe essere stato spostato o eliminato."
+
+#: apps/files/transfer_ui.h
+msgid "The disk is read-only or write-protected."
+msgstr "Il disco è di sola lettura o protetto da scrittura."
+
+#: apps/files/transfer_ui.h
+msgid "There is not enough free disk space."
+msgstr "Spazio libero su disco insufficiente."
+
+#: apps/files/transfer_ui.h
+msgid "Access is denied. The file may be read-only."
+msgstr "Accesso negato. Il file potrebbe essere di sola lettura."
+
+#: apps/files/transfer_ui.h
+msgid "The folder is not empty."
+msgstr "La cartella non è vuota."
+
+#: apps/files/transfer_ui.h
+msgid "The file or folder is in use."
+msgstr "Il file o la cartella è in uso."
+
+#: apps/files/transfer_ui.h
+msgid "The name is too long."
+msgstr "Il nome è troppo lungo."
+
+#: apps/files/transfer_ui.h
+msgid "The file name contains an invalid or unsupported character."
+msgstr "Il nome del file contiene un carattere non valido o non supportato."
+
+#: apps/files/transfer_ui.h
+msgid "The file operation service is unavailable. Please try again."
+msgstr "Il servizio per le operazioni sui file non è disponibile. Riprovare."
+
+#: apps/files/transfer_ui.h
+msgid "The path does not name a folder."
+msgstr "Il percorso non indica una cartella."
+
+#: apps/files/transfer_ui.h
+msgid "A folder has that name."
+msgstr "Esiste una cartella con questo nome."
+
+#: apps/files/transfer_ui.h
+msgid "A disk error occurred (I/O error)."
+msgstr "Si è verificato un errore del disco (errore di I/O)."
+
+#: apps/files/transfer_ui.h
+msgid "There is not enough memory."
+msgstr "Memoria insufficiente."
+
+#: apps/files/transfer_ui.h
+msgid "Too many files are open."
+msgstr "Troppi file aperti."
+
+#: apps/files/transfer_ui.h
+msgid "The file is not a CiukiOS program."
+msgstr "Il file non è un programma CiukiOS."
+
+#: apps/files/transfer_ui.h
+msgid "The destination is on another disk."
+msgstr "La destinazione si trova su un altro disco."
+
+#: apps/files/transfer_ui.h
+msgid "The file or folder has changed since it was selected.\nPress F5 to refresh the view and try again."
+msgstr "Il file o la cartella è cambiato dopo la selezione.\nPremere F5 per aggiornare la visualizzazione e riprovare."
+
+#: apps/files/transfer_ui.h
+msgid "The operation failed."
+msgstr "Operazione non riuscita."
+
+#: apps/files/transfer_ui.h
+msgid "Error Deleting File or Folder"
+msgstr "Errore durante l'eliminazione del file o della cartella"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot process '%.120s':\n%s\n\nCorrect the problem and click Retry, or click Cancel to stop the operation."
+msgstr "Impossibile elaborare '%.120s':\n%s\n\nCorreggere il problema e scegliere Riprova, oppure scegliere Annulla per interrompere l'operazione."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "\n\n%u of %u item(s) were completed before the error."
+msgstr "\n\nElementi completati prima dell'errore: %u di %u."
+
+#: apps/files/transfer_ui.h
+msgid "\nAn incomplete .ciuki-copy file may remain on the destination."
+msgstr "\nNella destinazione potrebbe rimanere un file .ciuki-copy incompleto."
+
+#: apps/files/transfer_ui.h
+msgid "\nThe incomplete copy was deleted."
+msgstr "\nLa copia incompleta è stata eliminata."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot copy '%.60s': the disk in drive %c: was removed.%s%s"
+msgstr "Impossibile copiare '%.60s': il disco nell'unità %c: è stato rimosso.%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot move '%.60s': the disk in drive %c: was removed.%s%s"
+msgstr "Impossibile spostare '%.60s': il disco nell'unità %c: è stato rimosso.%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot delete '%.60s': the disk in drive %c: was removed.%s%s"
+msgstr "Impossibile eliminare '%.60s': il disco nell'unità %c: è stato rimosso.%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot read '%.60s': the disk in drive %c: was removed.%s%s"
+msgstr "Impossibile leggere '%.60s': il disco nell'unità %c: è stato rimosso.%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot copy '%.60s':\n%s%s"
+msgstr "Impossibile copiare '%.60s':\n%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot move '%.60s':\n%s%s"
+msgstr "Impossibile spostare '%.60s':\n%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot delete '%.60s':\n%s%s"
+msgstr "Impossibile eliminare '%.60s':\n%s%s"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "Cannot read '%.60s':\n%s%s"
+msgstr "Impossibile leggere '%.60s':\n%s%s"
+
+#: apps/files/transfer_ui.h
+msgid "Moving Files"
+msgstr "Spostamento file"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "'%.60s' was copied to %.80s, but the original on %s could not be deleted:\n%s\n\nBoth copies are kept."
+msgstr "'%.60s' è stato copiato in %.80s, ma non è stato possibile eliminare l'originale su %s:\n%s\n\nLe due copie sono state conservate."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "'%.60s' and other items were copied to %.60s, but %u original file(s) and %u folder(s) on %s could not be deleted:\n%s\n\nBoth copies are kept."
+msgstr "'%.60s' e altri elementi sono stati copiati in %.60s, ma non è stato possibile eliminare %u file originali e %u cartelle originali su %s:\n%s\n\nLe due copie sono state conservate."
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "'%.80s' %s\n\n%u items were skipped in all."
+msgstr "'%.80s' %s\n\nIn tutto sono stati ignorati %u elementi."
+
+#: apps/files/transfer_ui.h
+msgid "Yes to &All"
+msgstr "Sì a &tutti"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "This folder already contains a folder named '%.120s'.\n\nIf files in the existing folder have the same names as files in\nthe folder you are copying, you will be asked before each one\nis replaced. Do you still want to copy or move the folder?"
+msgstr "Questa cartella contiene già una cartella denominata '%.120s'.\n\nSe i file della cartella esistente hanno gli stessi nomi dei file\ndella cartella che si sta copiando, verrà chiesta conferma prima di\nsostituire ciascuno di essi. Copiare o spostare comunque la cartella?"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "This folder already contains a file named '%.120s'.\n\nWould you like to replace the existing file\n\t%s, modified %s\n\nwith this one?\n\t%s, modified %s"
+msgstr "Questa cartella contiene già un file denominato '%.120s'.\n\nSostituire il file esistente\n\t%s, modificato il %s\n\ncon questo?\n\t%s, modificato il %s"
+
+#: apps/files/transfer_ui.h
+msgid "Confirm Folder Replace"
+msgstr "Conferma sostituzione cartella"
+
+#: apps/files/transfer_ui.h
+msgid "Confirm File Replace"
+msgstr "Conferma sostituzione file"
+
+#: apps/files/transfer_ui.h
+#, c-format
+msgid "'%.60s' was copied to %.80s, but the original on %c: could not be deleted:\n%s\n\nBoth copies are kept."
+msgstr "'%.60s' è stato copiato in %.80s, ma non è stato possibile eliminare l'originale su %c::\n%s\n\nLe due copie sono state conservate."
+
+#: apps/files/types_catalog.inc
+#, c-format
+msgid "Cannot list all registered types: %s"
+msgstr "Impossibile elencare tutti i tipi registrati: %s"
+
+#: apps/files/types_catalog.inc
+msgid "Select a type to edit its actions and icon."
+msgstr "Seleziona un tipo per modificarne azioni e icona."
+
+#: apps/files/types_catalog.inc
+msgid "Loading registered file types..."
+msgstr "Caricamento dei tipi di file registrati..."
+
+#: apps/files/zip.c
+msgid "Compressed File"
+msgstr "File compresso"
+
+#: apps/files/zip.c
+msgid "Read-only ZIP folder. Use Extract All... before opening files."
+msgstr "Cartella ZIP in sola lettura. Usare Estrai tutto... prima di aprire i file."
+
+#: apps/files/zip_ui.inc
+msgid "Encrypted ZIP files cannot be opened or extracted."
+msgstr "I file ZIP crittografati non possono essere aperti o estratti."
+
+#: apps/files/zip_ui.inc
+msgid "The ZIP contains an unsafe filename, a link, or conflicting entries."
+msgstr "Il file ZIP contiene un nome non sicuro, un collegamento o elementi in conflitto."
+
+#: apps/files/zip_ui.inc
+msgid "The ZIP uses an unsupported compression method."
+msgstr "Il file ZIP usa un metodo di compressione non supportato."
+
+#: apps/files/zip_ui.inc
+msgid "The ZIP exceeds the supported size or expansion limits."
+msgstr "Il file ZIP supera i limiti di dimensione o espansione supportati."
+
+#: apps/files/zip_ui.inc
+msgid "The compressed (zipped) folder is invalid or corrupted."
+msgstr "La cartella compressa non è valida o è danneggiata."
+
+#: apps/files/zip_ui.inc
+msgid "The destination already exists. Choose a new folder."
+msgstr "La destinazione esiste già. Scegliere una nuova cartella."
+
+#: apps/files/zip_ui.inc
+msgid "The compressed (zipped) folder could not be read or extracted."
+msgstr "Impossibile leggere o estrarre la cartella compressa."
+
+#: apps/files/zip_ui.inc
+msgid "Select a new destination folder for the extracted files:"
+msgstr "Selezionare una nuova cartella di destinazione per i file estratti:"
+
+#: apps/files/zip_ui.inc
+msgid "Extracting files..."
+msgstr "Estrazione dei file in corso..."
+
+#: apps/files/network_ui.inc
+msgid "Type the share or account password. Select Save to use it next time."
+msgstr "Digitare la password della condivisione o dell’account. Selezionare Salva per riutilizzarla."

@@ -66,6 +66,11 @@ static uint32_t ymf_load(const volatile uint32_t *p) { return *p; } /* i686 LE *
 static void ymf_store(volatile uint32_t *p, uint32_t value) { *p = value; }
 static volatile uint32_t *ymf_bank(struct audio_dma_device *d, unsigned voice, unsigned bank)
 { return (volatile uint32_t *)((uint8_t *)d->desc + YMF_BANKS + (voice * 2 + bank) * YMF_BANK_BYTES); }
+static volatile uint32_t *ymf_input_bank(struct audio_dma_device *d,unsigned bank)
+{ return (volatile uint32_t *)((uint8_t *)d->desc+YMF_CAPTURE+32+bank*16); }
+static int ymf_input_start(struct audio_dma_device *);
+static int ymf_input_halt(struct audio_dma_device *);
+static int ymf_input_cursor(struct audio_dma_device *,unsigned *);
 
 static int ymf_codec_ready(struct audio_dma_device *d)
 {
@@ -151,6 +156,21 @@ static void ymf_inhibit(struct audio_dma_device *d)
 }
 static int ymf_halt(struct audio_dma_device *d)
 {
+    if(d->capture.running) {
+        volatile uint32_t *table=(volatile uint32_t *)d->desc;
+        ymf_store(table+1,0);ymf_store(table+2,0);
+        __asm__ volatile("" ::: "memory");
+        /* Both DSP banks must observe the removed output voices. */
+        uint32_t bank=audio_hw_read(d,YMF_BANK,4);unsigned changes=0;
+        uint64_t end=audio_hw_deadline(d,100);
+        do {
+            d->io.sleep(d->io.cookie,1);
+            uint32_t next=audio_hw_read(d,YMF_BANK,4);
+            if(next>1)return -EIO;
+            if(next!=bank){bank=next;if(++changes==2){d->state.running=false;return 0;}}
+        }while((int64_t)(d->io.now(d->io.cookie)-end)<0);
+        return -EIO;
+    }
     d->inhibited = true; /* IRQs must not rearm during the sleeping stop proof. */
     ymf_inhibit(d);
     uint64_t end = audio_hw_deadline(d, 500);
@@ -184,9 +204,8 @@ unsafe:
 }
 static void ymf_init_banks(struct audio_dma_device *d)
 {
-    memset(d->desc, 0, PAGE_SIZE);
-    /* Table counts all 64 voices; unused pointers remain zero. Only our first
-     * stereo pair has banks and is published. Capture/effects stay disabled. */
+    memset(d->desc, 0, YMF_CAPTURE);
+    /* Capture banks and DSP workspace may be live in the remainder. */
     volatile uint32_t *table = (volatile uint32_t *)d->desc;
     ymf_store(table, 64);
     for (unsigned voice = 0; voice < 2; voice++) {
@@ -245,7 +264,7 @@ static bool ymf_ack(struct audio_dma_device *d)
     uint32_t status = audio_hw_read(d, YMF_STATUS, 4);
     if (status == UINT32_MAX || !(status & YMF_BANK_IRQ)) return false;
     audio_hw_write(d, YMF_STATUS, YMF_BANK_IRQ, 4);
-    if (d->state.running && !d->inhibited && !d->state.quarantine)
+    if ((d->state.running || d->capture.running) && !d->inhibited && !d->state.quarantine)
         audio_hw_write(d, YMF_MODE, 3, 4);
     return true;
 }
@@ -317,7 +336,72 @@ static int ymf_prepare(struct audio_dma_device *d)
     e = audio_dma_codec_prepare(d, ymf_codec_read, ymfpci_codec_write);
     if (!e) e = ymf_mute(d, audio.master.mute);
     if (!e) d->state.rate = AUDIO_RATE;
+    static const struct audio_capture_ops input={ymf_input_start,ymf_input_halt,ymf_input_cursor,0};
+    if(!e){d->capture_ops=&input;d->voice_codec_read=ymf_codec_read;d->voice_codec_write=ymfpci_codec_write;}
     return e;
+}
+static int ymf_input_cursor(struct audio_dma_device *d,unsigned *frame)
+{
+    uint32_t bank=audio_hw_read(d,YMF_BANK,4);
+    if(bank>1)return -EIO;
+    uint32_t bytes=ymf_load(ymf_input_bank(d,bank)+2);
+    __asm__ volatile("" ::: "memory");
+    if(bank!=audio_hw_read(d,YMF_BANK,4))return -EAGAIN;
+    if(bytes>=AUDIO_HW_BYTES || (bytes&3))return -EIO;
+    *frame=bytes/4;return 0;
+}
+static int ymf_input_start(struct audio_dma_device *d)
+{
+    uint32_t map=audio_hw_read(d,YMF_REC_MAP,4);
+    if(map==UINT32_MAX || (map&2)){d->capture.running=false;return -EBUSY;}
+    const unsigned regs[]={0xc0,0xc8,0xa8};
+    for(unsigned i=0;i<3;i++)d->capture.saved[i]=audio_hw_read(d,regs[i],4);
+    /* ADC bank 1 receives the AC97 recording mux; bank 0 is the DSP mix. */
+    if(!d->state.running){
+        ymf_init_banks(d);
+        volatile uint32_t *table=(volatile uint32_t *)d->desc;
+        ymf_store(table+1,0);ymf_store(table+2,0);
+    }
+    for(unsigned i=0;i<2;i++) {
+        volatile uint32_t *b=ymf_input_bank(d,i);
+        ymf_store(b,d->capture.phys);ymf_store(b+1,AUDIO_HW_BYTES);ymf_store(b+2,0);ymf_store(b+3,0);
+    }
+    __asm__ volatile("" ::: "memory");
+    audio_hw_write(d,0xc0,4095,4);audio_hw_write(d,0xc8,2,4);
+    audio_hw_write(d,0xa8,0x3fff3fff,4);
+    int e=ymf_bases(d,true);if(e)return e;
+    audio_hw_write(d,YMF_CONFIG,1,4);d->io.sleep(d->io.cookie,1);
+    audio_pci_write(&d->io,&d->pci,4,d->command|6u,2);
+    if((audio_pci_read(&d->io,&d->pci,4)&0xffff)!=(d->command|6u))return -EIO;
+    audio_hw_write(d,YMF_REC_MAP,map|2,4);audio_hw_write(d,YMF_MODE,3,4);
+    return audio_hw_read(d,YMF_REC_MAP,4)==(map|2) && (audio_hw_read(d,YMF_MODE,4)&3)==3 ? 0 : -EIO;
+}
+static int ymf_input_halt(struct audio_dma_device *d)
+{
+    uint32_t map=audio_hw_read(d,YMF_REC_MAP,4);
+    if(map==UINT32_MAX)return -EIO;
+    audio_hw_write(d,YMF_REC_MAP,map&~2u,4);
+    if(audio_hw_read(d,YMF_REC_MAP,4)!=(map&~2u))return -EIO;
+    if(!d->state.running) {
+        d->capture.running=false;int e=ymf_halt(d);
+        if(e)d->capture.running=true;
+        if(e)return e;
+        d->inhibited=false;
+    } else {
+        uint32_t bank=audio_hw_read(d,YMF_BANK,4);unsigned changes=0;
+        uint64_t end=audio_hw_deadline(d,100);
+        while(changes<2) {
+            d->io.sleep(d->io.cookie,1);uint32_t next=audio_hw_read(d,YMF_BANK,4);
+            if(next>1 || (int64_t)(d->io.now(d->io.cookie)-end)>=0)return -EIO;
+            if(next!=bank){bank=next;changes++;}
+        }
+    }
+    const unsigned regs[]={0xc0,0xc8,0xa8};
+    for(unsigned i=0;i<3;i++) {
+        audio_hw_write(d,regs[i],d->capture.saved[i],4);
+        if(audio_hw_read(d,regs[i],4)!=d->capture.saved[i])return -EIO;
+    }
+    return 0;
 }
 int ymfpci_release(struct audio_dma_device *d)
 {

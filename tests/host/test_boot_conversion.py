@@ -12,7 +12,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SYMBOLS = ('fat_mount', 'disk_raw', 'progress_require', 'fatal', 'boot_info',
            'sector', 'cv_init', 'cv_active', 'disk_read', 'system_cluster',
            'directory_find', 'file_open', 'file_getc', 'file_seek', 'found_size',
-           'kernel_name', 'partition_field', 'fat_type', 'cluster_bytes', 'cv_crc')
+           'kernel_name', 'partition_field', 'fat_type', 'cluster_bytes', 'cv_crc',
+           'layout_floor_check',   # NDISASM sync after embedded ELF error strings
+           'resize_replay')        # fx-diskresize: code follows the cv_* data words, NDISASM needs a seed
 
 class BootConversionTests(unittest.TestCase):
     def test_assembled_loader_and_real_redo(self):
@@ -30,17 +32,23 @@ class BootConversionTests(unittest.TestCase):
             subprocess.run(['clang','-DFS_HOST','-D_POSIX_C_SOURCE=200809L','-std=c17','-O1','-g',
                 '-Wall','-Wextra','-Werror','-fsanitize=address,undefined','-fno-omit-frame-pointer','-pthread',
                 '-Isrc/kernel/include','-Isrc/kernel/fs',*sources,'-o',str(helper)],cwd=ROOT,check=True)
-            for spc,sectors in ((2,66640),(16,66640),(64,262720)):
-                disk=folder/f'fixed-{spc}.img'
-                with disk.open('wb') as out: out.truncate((sectors+2048)*512)
-                subprocess.run(['mkfs.fat','-F','16','-s',str(spc),'-h','2048','--offset','2048',str(disk),str(sectors//2)],check=True)
+            for spc,sectors,start in ((2,66640,2048),(16,66640,63),(64,262720,4096),(64,4192000,63)):
+                disk=folder/f'fixed-{spc}-{sectors}-{start}.img'
+                with disk.open('wb') as out: out.truncate((sectors+start)*512)
+                subprocess.run(['mkfs.fat','-F','16','-s',str(spc),'-h',str(start),'--offset',str(start),str(disk),str(sectors//2)],check=True)
                 # This standalone suite keeps the process's sanitizer policy.
                 # The filesystem runner explicitly supplies its existing LSan policy.
-                def fixture(mode): subprocess.run([str(helper),str(disk),str(mbr),str(installed),mode,str(sectors)],check=True)
+                def fixture(mode): subprocess.run([str(helper),str(disk),str(mbr),str(installed),mode,str(sectors),str(start)],check=True)
+                if spc==2:
+                    fixture('foreign')
+                    subprocess.run(['mkfs.fat','-F','16','-s',str(spc),'-h',str(start),'--offset',str(start),str(disk),str(sectors//2)],check=True)
                 fixture('seed')
                 def machine():
                     m=LoaderParserMachine(binary,SYMBOLS); m.budget=50000000
-                    m.var('partition_field',2048,32); m.write('dword [fs:0x7ca]',sectors,32)
+                    m.var('partition_field',start,32); m.write('dword [fs:0x7ca]',sectors,32)
+                    # fx-ldrresize: platform_collect's firmware scans used to leave FS on
+                    # the BIOS ROM segment; the 0:07CA partition length is never FS-relative.
+                    m.mem.extend(bytes(0x100000-len(m.mem))); m.write('fs',0xf000)
                     m.hooks[m.symbols['progress_require']]=lambda: None
                     # Qualify the assembled CRC independently below. Use the same
                     # IEEE polynomial's host implementation for large redo scans,
@@ -51,7 +59,7 @@ class BootConversionTests(unittest.TestCase):
                     m.hooks[m.symbols['cv_crc']]=crc
                     def raw():
                         self.assertEqual(m.var('cv_active',bits=8) in (0,1),True)
-                        lba=m.read('eax'); self.assertLess(lba,sectors+2048)
+                        lba=m.read('eax'); self.assertLess(lba,sectors+start)
                         with disk.open('rb') as source: source.seek(lba*512); data=source.read(512)
                         address=m.read('es')*16+m.read('bx'); m.mem[address:address+512]=data
                     m.hooks[m.symbols['disk_raw']]=raw
@@ -66,7 +74,7 @@ class BootConversionTests(unittest.TestCase):
                     self.assertEqual(m.var('found_size',bits=32),65539); self.assertTrue(m.run('file_open'))
                     for off in (0,511,512,1023,1024,4095,4096,32767,32768,32769,65536,65538):
                         m.write('eax',off,32); self.assertTrue(m.run('file_seek')); self.assertTrue(m.run('file_getc'))
-                        self.assertFalse(m.carry); self.assertEqual(m.read('al'),(off*29+(off>>8))&255)
+                        self.assertFalse(m.carry); self.assertEqual(m.read('al'),b'\x7fELF'[off] if off<4 else (off*29+(off>>8))&255)
                     m.write('eax',65539,32); self.assertTrue(m.run('file_seek'))
                     self.assertTrue(m.run('file_getc')); self.assertTrue(m.carry)
                     return m
@@ -80,18 +88,19 @@ class BootConversionTests(unittest.TestCase):
                 read_image(16)
                 fixture('commit'); self.assertEqual(read_image(32).var('cv_active',bits=8),1)
                 with disk.open('r+b') as source:
-                    source.seek(2048*512); locator=source.read(512); journal,count=struct.unpack_from('<II',locator,100)
-                    source.seek((2048+journal)*512+512); original=source.read(512)
+                    source.seek(start*512); locator=source.read(512); journal,count=struct.unpack_from('<II',locator,100)
+                    if sectors>4000000: self.assertGreater(count,8192)
+                    source.seek((start+journal)*512+512); original=source.read(512)
                     damaged=bytearray(original); damaged[99]^=1
-                    source.seek((2048+journal)*512+512); source.write(damaged)
+                    source.seek((start+journal)*512+512); source.write(damaged)
                 self.assertFalse(machine().run('fat_mount')) # every CRC checked before visibility
                 with disk.open('r+b') as source:
-                    source.seek((2048+journal)*512+512); source.write(original)
+                    source.seek((start+journal)*512+512); source.write(original)
                     # Apply half of the transaction; the virtual view is unchanged.
                     for i in range(count//2):
-                        source.seek((2048+journal+2*i)*512); header=source.read(512); data=source.read(512)
+                        source.seek((start+journal+2*i)*512); header=source.read(512); data=source.read(512)
                         target=struct.unpack_from('<I',header,8)[0]
-                        if target!=0xffffffff: source.seek((2048+target)*512); source.write(data)
+                        if target!=0xffffffff: source.seek((start+target)*512); source.write(data)
                 read_image(32)
                 fixture('recover'); self.assertEqual(read_image(32).var('cv_active',bits=8),0)
                 print('PASS assembled FAT16/FAT32 boot reader, startup seeks, committed/partially replayed redo overlay, corrupt-journal refusal and kernel replay')

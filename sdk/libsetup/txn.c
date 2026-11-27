@@ -3,7 +3,9 @@
  * libdisk seals the volume and publishes the canonical MBR LAST.
  * SPDX-License-Identifier: MIT */
 #include <ciuki/tzdata.h>
+#include <ciuki/abi.h>
 #include "internal.h"
+#include "../libdisk/internal.h"
 #include "../private/provision.h"
 #include <errno.h>
 #include <limits.h>
@@ -31,9 +33,12 @@ static struct {
     char release_hash[65], manifest_hash[65], dest;
     unsigned files;
     bool prepared, executing;
+    struct st_record native_marker;
+    unsigned native_markers;
 } T;
 /* Transfer storage is allocated once. libdisk has two 64 KiB static buffers;
- * this buffer + its buffers + ring + streaming reader remain <256 KiB. */
+ * these + ring + streaming reader remain <256 KiB. Native publication also
+ * retains at most 64 KiB of validated marker bytes until P5 finishes. */
 static uint8_t buffer[ST_BUFFER_BYTES];
 void st_set_platform(const struct st_platform *p) { if (!T.executing) { installed=p; T.prepared=false; } }
 static uint64_t now(void) { return T.io->milliseconds(T.io->ctx); }
@@ -224,6 +229,12 @@ static int source_read(int *h,char drive,const char *path,uint64_t offset,unsign
     }
 }
 static const char *relative(const char *p) { return *p=='/' ? p+1 : p; }
+static bool layout_marker(const struct st_record *f)
+{ return !strcasecmp(relative(f->path),"System/Update/NATIVE.LAY"); }
+static const char *record_path(const struct st_record *f)
+{ return relative(f->physical_path[0] ? f->physical_path : f->path); }
+static const char *source_path(const struct st_record *f)
+{ return f->drive=='C' ? record_path(f) : relative(f->path); }
 static bool generated(const char *path)
 {
     const char *p=relative(path);
@@ -232,31 +243,46 @@ static bool generated(const char *path)
 }
 /* sec-user-02: SYSTEM-only account/owner state is never copied from the
  * source medium. The ready image's seed and bootstrap.state are excluded from
- * the CD; a manifest carrying any file below System/Security is a wrong or
- * altered medium (contract 5.2: no ready auto-logon/account database may
- * reach a Setup destination). Empty directories stay ordinary records. */
+ * the CD. Native media may carry the builder's machine registry defaults,
+ * but never account/OWNER state under either spelling (contract 5.2).
+ * Empty directories stay ordinary records; layout 0 keeps its old gate. */
+static bool security_path(const char *path)
+{
+    const char *p=relative(path);
+    return (!strncasecmp(p,"SYSTEM/SECURITY/",16) &&
+            (!T.manifest.image_layout || strncasecmp(p,"SYSTEM/SECURITY/REGISTRY/MACHINE/",33))) ||
+           (!strncasecmp(p,"CIUKIOS/SYSTEM/SECURITY/",24) &&
+            (!T.manifest.image_layout || strncasecmp(p,"CIUKIOS/SYSTEM/SECURITY/REGISTRY/MACHINE/",41)));
+}
 static bool security_file(const struct st_record *f)
 {
-    const char *p=relative(f->path);
-    return !f->directory && !strncasecmp(p,"SYSTEM/SECURITY/",16);
+    return !f->directory && (security_path(f->path) || (f->physical_path[0] && security_path(f->physical_path)));
 }
 static int boot_options(char out[128]);
 static int prepare_record(void *ctx,const struct st_record *f)
 {
     struct disk_payload *payload=ctx;
     if(security_file(f))return fail(SETUP_ERR_SOURCE_MISMATCH,EPERM,f->path,0,0,0);
+    if (f->physical_path[0] && !T.manifest.image_layout)
+        return fail(SETUP_ERR_SOURCE_MISMATCH,EINVAL,f->path,0,0,0);
+    if (layout_marker(f)) {
+        if (!T.manifest.image_layout || f->directory || f->component!=SETUP_COMP_SYSTEM ||
+            strcasecmp(record_path(f),"System/Update/NATIVE.LAY") || f->size<26 || f->size>ST_BUFFER_BYTES || ++T.native_markers!=1)
+            return fail(SETUP_ERR_SOURCE_MISMATCH,EINVAL,f->path,0,0,0);
+        T.native_marker=*f;
+    }
     if(!(T.plan.components&f->component))return 0;
-    const char *path=relative(f->path);
+    const char *path=record_path(f);
     struct st_info info;
-    int e=source_info(f->drive,path,&info);
+    int e=source_info(f->drive,source_path(f),&info);
     if(e)return e;
     if((!f->directory && info.size!=f->size) || (!!(info.attr&16)!=f->directory) || (f->has_attr && info.attr!=f->attr))
         return fail(SETUP_ERR_SOURCE_MISMATCH,0,path,0,0,0);
     if(f->directory) { disk_payload_add_directory(payload); return 0; }
-    if(generated(path))return 0;
+    if(generated(f->path))return 0;
     if(f->size>UINT32_MAX || payload->bytes>UINT64_MAX-f->size || payload->files==UINT32_MAX)
         return fail(SETUP_ERR_DEST_FULL,EOVERFLOW,path,0,0,0);
-    disk_payload_add_file(payload,f->size); T.files++;
+    disk_payload_add_file(payload,f->size); if(!layout_marker(f))T.files++;
     /* Older f9-01 manifests omit the directory inventory. Reserve every
      * ancestor conservatively; mkdir is idempotent during execution. */
     for(const char *p=path; *p;p++)if(*p=='/')disk_payload_add_directory(payload);
@@ -271,7 +297,8 @@ static int validate(const struct setup_answers *a)
         a->erase_disk>1 || a->reinstall>1 || a->unattended>1 ||
         !setup_components_valid(a->components) || (a->lobby && !(a->components&SETUP_COMP_WINDOWS)) ||
         !setup_valid_user(a->user_name) || !setup_valid_computer(a->computer_name) ||
-        (strcmp(a->keyboard,"us") && strcmp(a->keyboard,"it")) || a->tz_minutes<SETUP_TZ_MIN || a->tz_minutes>SETUP_TZ_MAX ||
+        (strcmp(a->keyboard,"us") && strcmp(a->keyboard,"it")) ||
+        !terminated(a->language,sizeof(a->language)) || (a->language[0] && strcmp(a->language,"en") && strcmp(a->language,"it")) || a->tz_minutes<SETUP_TZ_MIN || a->tz_minutes>SETUP_TZ_MAX ||
         !terminated(a->tz_zone,sizeof(a->tz_zone)) || (a->tz_zone[0] && (ciuki_tz_find(a->tz_zone)<0 || ciuki_tz_zones[ciuki_tz_find(a->tz_zone)].minutes!=a->tz_minutes)) ||
         (a->clock!=SETUP_CLOCK_LOCAL && a->clock!=SETUP_CLOCK_UTC) || a->network<SETUP_NET_DHCP || a->network>SETUP_NET_NONE ||
         a->restart<SETUP_RESTART_EJECT || a->restart>SETUP_RESTART_FORCE || a->ipx>1 || a->lobby>1 ||
@@ -311,6 +338,7 @@ int setup_txn_prepare(const struct setup_answers *a,struct setup_plan *out)
      * SETUP.STATE preview: read its mounted volume's complete state. */
     if(!a->reinstall && !d->stub_mbr)for(unsigned i=0;i<d->volumes;i++) {
         int h=T.io->open(T.io->ctx,d->volume[i].letter,"SYSTEM/SETUP.STATE",false);
+        if(h==-ENOENT)h=T.io->open(T.io->ctx,d->volume[i].letter,"CiukiOS/System/SETUP.STATE",false);
         if(h>=0) {
             int n=T.io->read(T.io->ctx,h,buffer,4096); T.io->close(T.io->ctx,h);
             if(n>0 && n<=4096) { buffer[n]=0;
@@ -325,7 +353,9 @@ int setup_txn_prepare(const struct setup_answers *a,struct setup_plan *out)
     struct st_manifest check;
     e=st_manifest_read(T.io,&check,prepare_record,&payload,NULL);
     if(e)return T.error.cls ? -(int)T.error.cls : fail(manifest_class(e),e,ST_MANIFEST,0,0,0);
-    T.copy_bytes=payload.bytes;
+    if (T.manifest.image_layout && T.native_markers!=1)
+        return fail(SETUP_ERR_SOURCE_MISMATCH,EINVAL,"NATIVE.LAY missing",0,0,0);
+    T.copy_bytes=payload.bytes-T.native_marker.size;
     /* Generated records, registry/settings growth, and log/hardware budget
      * are reserved in addition to immutable files. The pager is not copied. */
     disk_payload_add_file(&payload,4096); disk_payload_add_file(&payload,SETUP_LOG_BYTES);
@@ -406,15 +436,18 @@ static int provision(const struct setup_answers *a)
     provision_digest(a->account_seed,a->account_seed_length,digest);
     if(ciuki_provision_state(state,CIUKI_PROVISION_SETUP,volume,digest,provision_digest))
         return fail(SETUP_ERR_INTERNAL,EINVAL,CIUKI_PROVISION_STATE,0,0,0);
-    int e=parents(CIUKI_PROVISION_SEED);
+    const char *seed=T.manifest.image_layout ? "CiukiOS/System/Security/provision.seed" : CIUKI_PROVISION_SEED;
+    const char *bootstrap=T.manifest.image_layout ? "CiukiOS/System/Security/bootstrap.state" : CIUKI_PROVISION_STATE;
+    const char *profiles=T.manifest.image_layout ? "CiukiOS/Users" : CIUKI_PROVISION_PROFILES;
+    int e=parents(seed);
     /* The profile container; OWNER installs each private root at first boot. */
-    if(!e) { int m=T.io->mkdir(T.io->ctx,T.dest,"WINDOWS"); if(m && m!=-EEXIST)e=destination(m,"WINDOWS",false); }
-    if(!e) { int m=T.io->mkdir(T.io->ctx,T.dest,CIUKI_PROVISION_PROFILES); if(m && m!=-EEXIST)e=destination(m,CIUKI_PROVISION_PROFILES,false); }
-    if(!e)e=write_file(CIUKI_PROVISION_SEED,a->account_seed,(unsigned)a->account_seed_length);
-    if(!e)e=write_file(CIUKI_PROVISION_STATE,state,CIUKI_PROVISION_STATE_BYTES);
+    if(!e)e=parents(profiles);
+    if(!e) { int m=T.io->mkdir(T.io->ctx,T.dest,profiles); if(m && m!=-EEXIST)e=destination(m,profiles,false); }
+    if(!e)e=write_file(seed,a->account_seed,(unsigned)a->account_seed_length);
+    if(!e)e=write_file(bootstrap,state,CIUKI_PROVISION_STATE_BYTES);
     if(!e)e=disk_result(disk_flush(0));
-    if(!e)e=read_back(CIUKI_PROVISION_SEED,a->account_seed,(unsigned)a->account_seed_length);
-    if(!e)e=read_back(CIUKI_PROVISION_STATE,state,CIUKI_PROVISION_STATE_BYTES);
+    if(!e)e=read_back(seed,a->account_seed,(unsigned)a->account_seed_length);
+    if(!e)e=read_back(bootstrap,state,CIUKI_PROVISION_STATE_BYTES);
     if(!e)event("accounts staged origin=setup records=3",NULL);
     memset(digest,0,sizeof(digest));
     return e;
@@ -424,21 +457,22 @@ static int marker(const char *name)
     char text[256];
     int n=snprintf(text,sizeof(text),"phase=%s\nrelease=%s\ndisk_signature=%08x\nfirstboot=pending\ndone=%u\n",
         name,T.plan.source_image_sha,T.disk.disk_signature,T.progress.files_done);
-    int e=write_file("SYSTEM/SETUP.STATE",text,(unsigned)n);
+    int e=write_file(st_install_path(T.manifest.image_layout,"SYSTEM/SETUP.STATE"),text,(unsigned)n);
     return e ? e : disk_result(disk_flush(0));
 }
 static int copy_record(void *ctx,const struct st_record *f)
 {
     (void)ctx;
     if(!(T.plan.components&f->component))return 0;
-    const char *p=relative(f->path);
+    if(layout_marker(f))return 0; /* P5 publishes it after all other writes. */
+    const char *p=source_path(f), *to=record_path(f);
     int e=cancel_point(); if(e)return e;
-    if((e=parents(p)))return e;
-    if(f->directory) { e=T.io->mkdir(T.io->ctx,T.dest,p); return e==-EEXIST ? 0 : destination(e,p,false); }
-    if(generated(p))return 0;
+    if((e=parents(to)))return e;
+    if(f->directory) { e=T.io->mkdir(T.io->ctx,T.dest,to); return e==-EEXIST ? 0 : destination(e,to,false); }
+    if(generated(f->path))return 0;
     int source=-1; e=source_open(f->drive,p,0,&source); if(e)return e;
-    int dest=T.io->open(T.io->ctx,T.dest,p,true);
-    if(dest<0) { T.io->close(T.io->ctx,source); return destination(dest,p,false); }
+    int dest=T.io->open(T.io->ctx,T.dest,to,true);
+    if(dest<0) { T.io->close(T.io->ctx,source); return destination(dest,to,false); }
     struct disk_sha256 s; disk_sha256_init(&s);
     uint64_t offset=0;
     while(offset<f->size) {
@@ -446,18 +480,18 @@ static int copy_record(void *ctx,const struct st_record *f)
         unsigned n=f->size-offset<sizeof(buffer) ? (unsigned)(f->size-offset) : sizeof(buffer);
         if((e=source_read(&source,f->drive,p,offset,n)))break;
         disk_sha256_update(&s,buffer,n);
-        if((e=write_all(dest,buffer,n,p)))break;
+        if((e=write_all(dest,buffer,n,to)))break;
         offset+=n; T.progress.bytes_done+=n; progress(p);
     }
     if(source>=0)T.io->close(T.io->ctx,source);
     if(!e) { uint8_t hash[32]; disk_sha256_final(&s,hash); if(memcmp(hash,f->sha,32))e=fail(SETUP_ERR_SOURCE_MISMATCH,0,p,0,0,0); }
-    if(!e)e=destination(T.io->sync(T.io->ctx,dest),p,true);
-    int c=T.io->close(T.io->ctx,dest); if(!e)e=destination(c,p,false);
+    if(!e)e=destination(T.io->sync(T.io->ctx,dest),to,true);
+    int c=T.io->close(T.io->ctx,dest); if(!e)e=destination(c,to,false);
     if(!e) {
         struct st_info info;
         int r=source_info(f->drive,p,&info);
         if(r)e=r;
-        else e=destination(T.io->attrib(T.io->ctx,T.dest,p,f->has_attr ? f->attr : info.attr),p,false);
+        else e=destination(T.io->attrib(T.io->ctx,T.dest,to,f->has_attr ? f->attr : info.attr),to,false);
     }
     if(!e) { T.progress.files_done++; char count[64]; snprintf(count,sizeof(count),"file done=%u",T.progress.files_done); event(count,p); progress(p); }
     return e;
@@ -466,7 +500,7 @@ static int finish_directory(void *ctx,const struct st_record *f)
 {
     (void)ctx;
     if(!f->directory || !(T.plan.components&f->component))return 0;
-    const char *p=relative(f->path);
+    const char *p=record_path(f);
     struct st_info src;
     int e=source_info(f->drive,p,&src);
     if(e)return e;
@@ -475,10 +509,10 @@ static int finish_directory(void *ctx,const struct st_record *f)
 static int verify_record(void *ctx,const struct st_record *f)
 {
     (void)ctx;
-    if(!(T.plan.components&f->component) || generated(f->path))return 0;
-    const char *p=relative(f->path); int e=cancel_point(); if(e)return e;
+    if(!(T.plan.components&f->component) || generated(f->path) || layout_marker(f))return 0;
+    const char *p=record_path(f); int e=cancel_point(); if(e)return e;
     struct st_info src,dst;
-    int r=source_info(f->drive,p,&src); if(r)return r;
+    int r=source_info(f->drive,source_path(f),&src); if(r)return r;
     r=T.io->info(T.io->ctx,T.dest,p,&dst); if(r)return destination(r,p,false);
     const char *base=strrchr(p,'/'); base=base ? base+1 : p;
     if((!f->directory && dst.size!=f->size) || dst.attr!=(f->has_attr ? f->attr : src.attr) || strcmp(dst.name,base) ||
@@ -517,7 +551,8 @@ static int walk(st_record_fn fn)
 }
 static int write_log(void)
 {
-    int h=T.io->open(T.io->ctx,T.dest,"SYSTEM/SETUP.LOG",true); if(h<0)return destination(h,"SYSTEM/SETUP.LOG",false);
+    const char *path=st_install_path(T.manifest.image_layout,"SYSTEM/SETUP.LOG");
+    int h=T.io->open(T.io->ctx,T.dest,path,true); if(h<0)return destination(h,path,false);
     size_t start=T.log.start,length=T.log.length;
     /* Byte rings can begin inside the oldest line after wrapping. Persist
      * complete records only, retaining the required timestamp grammar. */
@@ -526,10 +561,31 @@ static int write_log(void)
         if(c=='\n')break;
     }
     size_t first=SETUP_LOG_BYTES-start; if(first>length)first=length;
-    int e=write_all(h,T.log.text+start,(unsigned)first,"SYSTEM/SETUP.LOG");
-    if(!e)e=write_all(h,T.log.text,(unsigned)(length-first),"SYSTEM/SETUP.LOG");
-    if(!e)e=destination(T.io->sync(T.io->ctx,h),"SYSTEM/SETUP.LOG",true);
-    int c=T.io->close(T.io->ctx,h); return e ? e : destination(c,"SYSTEM/SETUP.LOG",false);
+    int e=write_all(h,T.log.text+start,(unsigned)first,path);
+    if(!e)e=write_all(h,T.log.text,(unsigned)(length-first),path);
+    if(!e)e=destination(T.io->sync(T.io->ctx,h),path,true);
+    int c=T.io->close(T.io->ctx,h); return e ? e : destination(c,path,false);
+}
+static int read_native_marker(uint8_t **out)
+{
+    if(!T.manifest.image_layout)return 0;
+    const struct st_record *f=&T.native_marker;
+    int h=-1,e=source_open('C',record_path(f),0,&h);
+    if(!e)e=source_read(&h,'C',record_path(f),0,(unsigned)f->size);
+    if(h>=0)T.io->close(T.io->ctx,h);
+    uint8_t hash[32];
+    if(!e) {
+        provision_digest(buffer,(unsigned)f->size,hash);
+        if(memcmp(hash,f->sha,32) || memcmp(buffer,"CIUKI-NATIVE-LAYOUT 1\n",22) ||
+           memcmp(buffer+f->size-4,"end\n",4))
+            e=fail(SETUP_ERR_SOURCE_MISMATCH,EINVAL,f->path,0,0,0);
+    }
+    if(!e) {
+        *out=malloc((size_t)f->size);
+        if(!*out)e=fail(SETUP_ERR_MEMORY,ENOMEM,f->path,0,0,0);
+        else memcpy(*out,buffer,(size_t)f->size);
+    }
+    return e;
 }
 static int boot_options(char out[128])
 {
@@ -579,9 +635,13 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
     T.start=now();
     int e=cancel_point();
     if(!e)e=check_source_identity();
+    uint8_t *native_marker=NULL;
+    if(!e)e=read_native_marker(&native_marker);
     struct disk_callbacks dc={disk_progress,cancelled,NULL};
     if(!e) { phase(SETUP_PHASE_PARTITION); e=disk_result(disk_execute_p1(&T.disk,&dc)); }
+    if(!e && native_marker)e=disk_result(disk_setup_native(native_marker,(uint32_t)T.native_marker.size));
     if(!e) { phase(SETUP_PHASE_FORMAT); e=disk_result(disk_execute_p2(&T.disk,&dc,&T.dest)); }
+    if(!e)st_native_install_layout(T.dest,T.manifest.image_layout);
     if(!e)e=marker("format");
     if(!e) {
         phase(SETUP_PHASE_COPY); T.progress.files_total=T.files; T.progress.bytes_total=T.copy_bytes;
@@ -597,7 +657,7 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
         if(!e)e=cancel_point();
         if(!e)e=provision(&plan->answers);   /* sec-user-02 */
         if(!e)e=cancel_point();
-        if(!e)e=write_file("SYSTEM/HARDWARE.TXT",plan->answers.hardware_report,(unsigned)plan->answers.hardware_report_length);
+        if(!e)e=write_file(st_install_path(T.manifest.image_layout,"SYSTEM/HARDWARE.TXT"),plan->answers.hardware_report,(unsigned)plan->answers.hardware_report_length);
         if(!e)e=write_log();
         if(!e)e=marker("configure");
     }
@@ -621,6 +681,8 @@ int setup_txn_execute(const struct setup_plan *plan,const struct setup_callbacks
     /* Never write a failure marker after publication: libdisk may have
      * already sealed the volume. Retain the previous durable phase marker. */
     int release=disk_release(0);
+    free(native_marker);
+    st_native_install_layout(0,0);
     if(!e && release)e=disk_result(release);
     if(T.io==st_native_platform())st_native_cleanup();
     T.executing=false;
@@ -644,6 +706,21 @@ int setup_restart(enum setup_restart policy)
         e=io->media(io->ctx,false,&removed,&generation);
         if(e && policy!=SETUP_RESTART_FORCE)return -SETUP_ERR_MEDIA_REMOVED;
     }
-    e=io->restart(io->ctx);
-    return e ? -SETUP_ERR_INTERNAL : 0;
+    start=io->milliseconds(io->ctx);
+    for (unsigned attempt=1;;attempt++) {
+        e=io->restart(io->ctx);
+        if (!e) return 0;
+        int progress=io->power_query ? io->power_query(io->ctx) : -ENOSYS;
+        /* A returning restart may already have stopped storage/devices.
+         * Never retry it unless QUERY proves that no progress was made. */
+        if (e!=-EBUSY || progress<0 || (progress&(CIUKI_POWER_STOPPED|CIUKI_POWER_UNCERTAIN)) ||
+            attempt>=21 || io->milliseconds(io->ctx)-start>=5000) {
+            /* The transaction's callback context may have expired by now. */
+            T.error=(struct setup_error){.cls=SETUP_ERR_INTERNAL,.err=-e,
+                .phase=T.progress.phase,.attempt=attempt};
+            snprintf(T.error.path,sizeof(T.error.path),"restart");
+            return -SETUP_ERR_INTERNAL;
+        }
+        io->sleep_ms(io->ctx,250);
+    }
 }

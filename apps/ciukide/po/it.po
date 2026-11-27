@@ -1,0 +1,203 @@
+# CiukiOS ciukide: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS ciukide\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "New Project: Hello &window..."
+msgstr "Nuovo progetto: Hello &finestra..."
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "New Project: Hello &console..."
+msgstr "Nuovo progetto: Hello c&onsole..."
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "&Open Project..."
+msgstr "&Apri progetto..."
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "&Build"
+msgstr "&Compila"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "&Run"
+msgstr "&Esegui"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-project"
+msgid "Open project.cf&g"
+msgstr "Apri project.cf&g"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-edit"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-edit"
+msgid "Cu&t"
+msgstr "Ta&glia"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-edit"
+msgid "Select &all"
+msgstr "Seleziona tutt&o"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-help"
+msgid "Developer &guide"
+msgstr "&Guida per sviluppatori"
+
+#: apps/ciukide/app.c
+#, c-format
+msgid "%s (error %d)"
+msgstr "%s (errore %d)"
+
+#: apps/ciukide/app.c
+msgid "Open Project (Ctrl+O)"
+msgstr "Apri progetto (Ctrl+O)"
+
+#: apps/ciukide/app.c
+msgid "Save (Ctrl+S)"
+msgstr "Salva (Ctrl+S)"
+
+#: apps/ciukide/app.c
+msgid "Build (F7)"
+msgstr "Compila (F7)"
+
+#: apps/ciukide/app.c
+msgid "Run (F5)"
+msgstr "Esegui (F5)"
+
+#: apps/ciukide/app.c
+msgid "Developer Guide"
+msgstr "Guida per sviluppatori"
+
+#: apps/ciukide/app.c
+msgid "Open or create a project"
+msgstr "Aprire o creare un progetto"
+
+#: apps/ciukide/app.c
+msgid "Building..."
+msgstr "Compilazione..."
+
+#: apps/ciukide/app.c
+msgid "Build succeeded - F5 to run"
+msgstr "Compilato - F5 per eseguire"
+
+#: apps/ciukide/app.c
+msgid "Build failed"
+msgstr "Compilazione non riuscita"
+
+#: apps/ciukide/app.c
+msgid "Starting..."
+msgstr "Avvio..."
+
+#: apps/ciukide/app.c
+msgid "Program launched"
+msgstr "Programma avviato"
+
+#: apps/ciukide/app.c
+#, c-format
+msgid "Ln %u, Col %u"
+msgstr "Ri %u, col %u"
+
+#: apps/ciukide/app.c
+#, c-format
+msgid "%u errors, %u warnings"
+msgstr "%u errori, %u avvisi"
+
+#: apps/ciukide/app.c
+msgid "No file"
+msgstr "Nessun file"
+
+#: apps/ciukide/app.c
+msgid " (output limited)"
+msgstr " (output limitato)"
+
+#: apps/ciukide/app.c
+msgid "New Project"
+msgstr "Nuovo progetto"
+
+#: apps/ciukide/app.c
+msgid "Create a new folder in Documents:"
+msgstr "Creare una nuova cartella in Documenti:"
+
+#: apps/ciukide/app.c
+msgid "Open Project"
+msgstr "Apri progetto"
+
+#: apps/ciukide/app.c
+msgid "Folder containing project.cfg:"
+msgstr "Cartella contenente project.cfg:"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-bar"
+msgid "&Project"
+msgstr "&Progetto"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/ciukide/app.c
+msgctxt "menu:ide-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/ciukide/app.c
+msgid "Project"
+msgstr "Progetto"
+
+#: apps/ciukide/app.c
+msgid "Editor"
+msgstr "Editor"
+
+#: apps/ciukide/app.c
+msgid "Errors"
+msgstr "Errori"
+
+#: apps/ciukide/app.c
+msgid "Output"
+msgstr "Output"
+
+#: apps/ciukide/main.c
+#, c-format
+msgid "Launch failed: %s"
+msgstr "Impossibile avviare il programma: %s"
+
+#: apps/ciukide/main.c
+#, c-format
+msgid "Save failed: %s"
+msgstr "Impossibile salvare: %s"
+
+#: apps/ciukide/main.c
+msgid "Project loaded; save the current edits before opening it again."
+msgstr "Progetto già caricato: salvare le modifiche correnti prima di aprirlo di nuovo."

@@ -10,76 +10,90 @@ Released under the [GNU GPLv2](LICENSE).
 
 <table>
 <tr>
-<td><a href="docs/screenshots/1.0.1-alpha/01-desktop.png"><img src="docs/screenshots/1.0.1-alpha/01-desktop.png" width="320" alt="Desktop"></a><br><sub>Desktop</sub></td>
-<td><a href="docs/screenshots/1.0.1-alpha/02-start-menu-classic-games.png"><img src="docs/screenshots/1.0.1-alpha/02-start-menu-classic-games.png" width="320" alt="Start menu, Classic Games"></a><br><sub>Start menu, Classic Games</sub></td>
-<td><a href="docs/screenshots/1.0.1-alpha/03-doom.png"><img src="docs/screenshots/1.0.1-alpha/03-doom.png" width="320" alt="DOOM in a window"></a><br><sub>DOOM in a window</sub></td>
+<td><a href="docs/screenshots/1.0-beta/01-desktop.png"><img src="docs/screenshots/1.0-beta/01-desktop.png" width="320" alt="Desktop"></a><br><sub>Desktop</sub></td>
+<td><a href="docs/screenshots/1.0-beta/02-start-menu.png"><img src="docs/screenshots/1.0-beta/02-start-menu.png" width="320" alt="Start menu"></a><br><sub>Start menu</sub></td>
+<td><a href="docs/screenshots/1.0-beta/03-control-panel-display.png"><img src="docs/screenshots/1.0-beta/03-control-panel-display.png" width="320" alt="Control Panel, Display"></a><br><sub>Control Panel, Display</sub></td>
 </tr>
 <tr>
-<td><a href="docs/screenshots/1.0.1-alpha/04-quake.png"><img src="docs/screenshots/1.0.1-alpha/04-quake.png" width="320" alt="Quake"></a><br><sub>Quake</sub></td>
-<td><a href="docs/screenshots/1.0.1-alpha/05-warcraft-ii.png"><img src="docs/screenshots/1.0.1-alpha/05-warcraft-ii.png" width="320" alt="Warcraft II demo (VESA)"></a><br><sub>Warcraft II demo (VESA)</sub></td>
-<td><a href="docs/screenshots/1.0.1-alpha/06-wolfenstein-3d.png"><img src="docs/screenshots/1.0.1-alpha/06-wolfenstein-3d.png" width="320" alt="Wolfenstein 3-D"></a><br><sub>Wolfenstein 3-D</sub></td>
+<td><a href="docs/screenshots/1.0-beta/04-control-panel-mouse.png"><img src="docs/screenshots/1.0-beta/04-control-panel-mouse.png" width="320" alt="Control Panel, Mouse"></a><br><sub>Control Panel, Mouse</sub></td>
+<td><a href="docs/screenshots/1.0-beta/05-device-manager.png"><img src="docs/screenshots/1.0-beta/05-device-manager.png" width="320" alt="Device Manager"></a><br><sub>Device Manager</sub></td>
+<td><a href="docs/screenshots/1.0-beta/06-collect-logs.png"><img src="docs/screenshots/1.0-beta/06-collect-logs.png" width="320" alt="Collect logs for testers"></a><br><sub>Collect logs for testers</sub></td>
 </tr>
 <tr>
-<td><a href="docs/screenshots/1.0.1-alpha/07-netsurf-google.png"><img src="docs/screenshots/1.0.1-alpha/07-netsurf-google.png" width="320" alt="NetSurf browser"></a><br><sub>NetSurf browser</sub></td>
-<td><a href="docs/screenshots/1.0.1-alpha/08-control-panel.png"><img src="docs/screenshots/1.0.1-alpha/08-control-panel.png" width="320" alt="Control Panel"></a><br><sub>Control Panel</sub></td>
-<td><a href="docs/screenshots/1.0.1-alpha/10-dos-box.png"><img src="docs/screenshots/1.0.1-alpha/10-dos-box.png" width="320" alt="DOS Box"></a><br><sub>DOS Box</sub></td>
+<td><a href="docs/screenshots/1.0-beta/07-files.png"><img src="docs/screenshots/1.0-beta/07-files.png" width="320" alt="Files"></a><br><sub>Files</sub></td>
+<td><a href="docs/screenshots/1.0-beta/08-netsurf.png"><img src="docs/screenshots/1.0-beta/08-netsurf.png" width="320" alt="NetSurf browser"></a><br><sub>NetSurf browser</sub></td>
+<td><a href="docs/screenshots/1.0-beta/09-terminal.png"><img src="docs/screenshots/1.0-beta/09-terminal.png" width="320" alt="Terminal"></a><br><sub>Terminal</sub></td>
+</tr>
+<tr>
+<td colspan="3" align="center"><a href="docs/screenshots/1.0-beta/10-dos-game.png"><img src="docs/screenshots/1.0-beta/10-dos-game.png" width="320" alt="DOS game in a window"></a><br><sub>DOS game in a window</sub></td>
 </tr>
 </table>
 
-QEMU captures of the 1.0.0-alpha.2 ([details](docs/screenshots/1.0.1-alpha/README.md)).
+QEMU captures of the 1.0 beta line ([details](docs/screenshots/1.0-beta/README.md)).
 
 ## Highlights
 
-**Games and DOS**
-- DOS games in a window or full screen, with Sound Blaster 16 and AdLib/OPL3
-  sound, DPMI and XMS/EMS, on a unified DOS kernel (a FreeDOS fork).
-- DOOM, Wolfenstein 3-D and Quake shareware and the Warcraft II demo are
-  pre-installed (Programs > Games); VESA modes work in the DOS window on any
-  video card.
-- Virtual NE2000 and IPX for DOS LAN play (host-tested).
+- DOS games in a window or full screen, with Sound Blaster 16, AdLib/OPL3,
+  General MIDI through a SoundFont synthesizer, DPMI, XMS/EMS and a unified
+  FreeDOS-based CiukiDOS kernel.
+- A Windows 98-class desktop with Files, Control Panel, Device Manager, Task
+  Manager, WordPad, CiukPaint, Music, Mail, Classic Games and CiukIDE with a
+  C compiler; per-user accounts and profiles enforced by the kernel.
+- A Win32 compatibility layer with original installers, DirectDraw,
+  DirectSound, DirectInput, OpenGL and Direct3D, and a Win16 subsystem.
+  Compatibility varies by program.
+- One image for the PCs of roughly 1998–2004, detected at boot rather than
+  built per machine. Drivers come from complete upstream ports (Linux, Mesa,
+  X.Org): graphics and 3D for the S3, ATI, NVIDIA, Intel, Matrox, 3dfx, SiS and
+  VIA chips of the era, AC'97 and classic PCI sound cards, Ethernet
+  adapters, IDE and selected SATA controllers, USB and PS/2 input. Graphics
+  drivers load as one kernel module per family for the hardware present;
+  Device Manager offers Disable for each device. The per-ID support list with
+  evidence is [`config/hardware-support.json`](config/hardware-support.json).
+- TCP/IP, DHCP, DNS, HTTPS and NetSurf with automatic proxy configuration,
+  automatic dial-up and offline cached pages; mail, SSH administration, SMB
+  and Windows NT domain logon; DOS and Windows IPX LAN support.
+- FAT32, NTFS (clean volumes), exFAT sticks, USB storage and CD-ROM.
+- Setup CD with Rescue, and **Collect logs for CiukiOS**: one privacy-filtered
+  `CIUKILOG.ZIP` with the hardware report and driver states, so a tester's
+  machine can be added to the support list.
 
-**Desktop**
-- A Windows 98-class desktop: Start menu, taskbar, tray, Control Panel, Files,
-  Task Manager, Terminal, Registry Editor, CiukNote, WordPad, CiukPaint, Music
-  Player, Image Viewer, Calculator, Classic Games (Solitaire, FreeCell, Hearts,
-  Minesweeper), CiukIDE with a C compiler.
-- Tango icons, FreeType fonts, themes and wallpapers.
+Requirements: i686 CPU with CMOV, BIOS with an E820 map and VBE 2.0+, PS/2
+input (or USB with BIOS legacy emulation), a supported disk controller
+and 128 MB of RAM. Parallel ATA, legacy IDE-mode SATA and selected native
+SATA/AHCI controllers are implemented; check the per-ID list before installing.
+UEFI-only and Pentium/K6 class machines are not supported. Hardware qualification continues: supported does not mean tested on
+your board, so please report what you try.
 
-**Windows programs**
-- A Win32 API subset (PE loader, kernel32, user32, gdi32, DirectDraw,
-  DirectSound) under development; no original Windows game has run yet.
+## Downloads — 1.0.0-beta.1
 
-**Internet**
-- TCP/IP with DHCP and DNS (lwIP), HTTPS (BearSSL) and the NetSurf browser.
+The beta is unreleased pending release-image approval. Its three releases
+share version **1.0.0-beta.1**:
 
-**Hardware**
-- One image for late-1990s and early-2000s PCs, desktops and laptops alike:
-  ATA with UDMA, FAT32, PS/2 and USB input, USB sticks, CD-ROM, AC'97 and other
-  audio chips, several network cards. Hardware qualification is not finished.
+| Download | Contents |
+| --- | --- |
+| [Base](https://github.com/PeronSlayer/CiukiOS/releases) | Ready disk image and Setup CD ISO, desktop applications and the bundled demos/shareware |
+| [Games edition](https://github.com/PeronSlayer/CiukiOS/releases) | Base plus twenty installed DOS shareware/demo titles |
+| [VM](https://github.com/PeronSlayer/CiukiOS/releases) | Base packaged for QEMU, VMware and VirtualBox, plus OVA; install the VM software separately |
 
-More detail, the plan and the evidence behind each item:
-[Overview](docs/overview.md) and [release notes](docs/release-notes-1.0-beta.md).
+Read the [release notes](docs/release-notes-1.0-beta.md) for the game list,
+installation instructions and known limits, and the
+[tester guide](docs/beta-testers.md) for how to install, collect logs and
+report a problem. Verify the download checksums.
+**Writing a disk image erases the selected destination disk.**
 
-## Status
+## Build and run
 
-**1.0.0-beta.1 (CiukiOS 1.0.0 Beta 1)** on `main` (unreleased): kernel-enforced user accounts, expanded
-OpenGL and LAN support, DOS game and sound improvements, and Setup CD account
-provisioning. Publication requires acceptance and self-test qualification of the
-release image; hardware qualification continues ([Changelog](CHANGELOG.md)). The frozen
-0.8 line lives on the branch
-[`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8).
-
-## Try it
+Linux host; the tools are listed in [Build and run](docs/build-and-run.md).
 
 ```bash
-make build-full        # kernel build/f0/VMM.ELF + image build/f0/ciukios.img
-make test-host         # host unit tests
-make qemu-run-full     # boot the image in QEMU
+systemd-run --user --scope -p MemoryMax=3G -p MemorySwapMax=1G -- make build-full   # kernel, applications, image build/f0/ciukios.img and Setup CD
+make test-host          # host test suites
+make qemu-run-full      # boot the image in QEMU
 ```
 
-You need clang, ld.lld, nasm, mkfs.fat, mtools and qemu-system-i386. Full
-instructions, including writing the image to a real machine:
-[Build and run](docs/build-and-run.md).
+The frozen 0.8 line remains on
+[`legacy-0.8`](https://github.com/PeronSlayer/CiukiOS/tree/legacy-0.8).
 
 ## Links
 
@@ -89,10 +103,11 @@ instructions, including writing the image to a real machine:
 - [Credits and licences](docs/credits.md)
 - [Changelog](CHANGELOG.md) and [Roadmap](Roadmap.md)
 - [Overview and plan](docs/overview.md)
+- [Beta tester guide](docs/beta-testers.md) and [release notes](docs/release-notes-1.0-beta.md)
 - [Design contracts](docs/README.md)
 - [Development diary](dev_diary/README.md) (Italian)
 - [Support the project](DONATIONS.md)
 
-Developed by its owner with AI agents; see [AGENTS.md](AGENTS.md).
+Contributor workflow: [AGENTS.md](AGENTS.md).
 
 Versions follow [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html); see [the version mapping](CHANGELOG.md#versioning).

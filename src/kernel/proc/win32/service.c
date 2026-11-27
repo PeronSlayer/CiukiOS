@@ -10,12 +10,29 @@
 #include <ciuki/security.h>
 #include <ciuki/signal.h>
 /* Private launch permission, not a registrable server role. Never inherited. */
-enum { NATIVE_CONTROL_REGISTRY = 3 };
+enum { NATIVE_CONTROL_REGISTRY = 3, NATIVE_FILES_REGISTRY = 4 };
 static bool registry_desktop(struct process *p)
 {
-    return p && p->state==PROC_LIVE && p->personality==PROC_NATIVE &&
-        p->pid==supervisor_desktop_pid() && p->w32 &&
-        p->w32->service==W32_SERVICE_DESKTOP && grants_display_owner(p);
+    if (!p || p->state!=PROC_LIVE || p->personality!=PROC_NATIVE ||
+        !security_process_live(p) || !p->w32 || p->w32->service!=W32_SERVICE_DESKTOP) return false;
+    /* Session IPC is available before logon activates the display grant.
+     * The fixed-launch role, not PID 1's pre-LOGON desktop, is authority. */
+    if (security_roles_active()) {
+        const struct ciuki_credential *c=security_credential(p);
+        return c && security_role(p)==CIUKI_SECURITY_ROLE_DESKTOP &&
+            security_session_desktop(c->session_id)==p;
+    }
+    return p->pid==supervisor_desktop_pid() && grants_display_owner(p);
+}
+/* Files also starts from a session console. Its fixed executable receives
+ * client permission, never a server role; recheck the live session on use. */
+static bool registry_files_session(struct process *p)
+{
+    const struct ciuki_credential *c=security_credential(p);
+    if (!c || !security_process_live(p)) return false;
+    struct process *desktop=security_roles_active() ? security_session_desktop(c->session_id) :
+        proc_find(supervisor_desktop_pid());
+    return registry_desktop(desktop) && security_same(p,desktop);
 }
 struct service_link {
     struct service_link *next;
@@ -28,14 +45,52 @@ struct service_link {
 };
 static struct service_link *links;
 static uint32_t service_pid[2];
-extern void display_present_process_exit(struct process *) __attribute__((weak));
+static struct process *reconnect_desktop(struct process *client)
+{
+    const struct ciuki_credential *c=security_credential(client);
+    if (!c || !security_process_live(client)) return NULL;
+    struct process *server=security_session_desktop(c->session_id);
+    if (!server && !security_roles_active()) server=proc_find(supervisor_desktop_pid());
+    return registry_desktop(server) && server->w32->desktop_ready && security_same(client,server) ? server : NULL;
+}
+static bool reconnect_ready(void *opaque)
+{
+    struct proc_thread *t=opaque;
+    return t->process->state!=PROC_LIVE || !security_process_live(t->process) ||
+        t->stopped || proc_signal_caught(t) || reconnect_desktop(t->process);
+}
+static void desktop_registered(struct process *server)
+{
+    server->w32->desktop_ready=true;
+    for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if (t && t->w32 && !t->w32->ending && !t->stopped && t->process->state==PROC_LIVE && t->process->personality==PROC_WIN32 &&
+            security_process_live(t->process) && security_same(t->process,server)) t->w32->shell_pending=true;
+    }
+    w32_status_threads();   /* fx-q3msg */
+    w32_changed_wake();
+}
+/* A coalesced episode per UI thread, independent of session/end-session RPCs.
+ * All interactive sessions see machine-wide font changes. */
+void w32_fonts_changed(void)
+{
+    uint32_t flags=irq_save();
+    for(unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+        struct proc_thread *t=proc_thread_slot(i);
+        if(t && t->w32 && !t->w32->ending && t->process->state==PROC_LIVE &&
+           t->process->personality==PROC_WIN32 && security_process_live(t->process))t->w32->font_pending=true;
+    }
+    w32_status_threads();   /* fx-q3msg */
+    w32_changed_wake(); irq_restore(flags);
+}
 #pragma weak secure_service_notify /* sec-k07: w32srv accept notification */
 bool w32_service_desktop_client(struct process *desktop, uint32_t pid)
 {
-    if (!desktop || desktop->pid!=supervisor_desktop_pid() ||
-        desktop->state!=PROC_LIVE || !desktop->w32 ||
+    if (!desktop || desktop->personality!=PROC_NATIVE ||
+        desktop->state!=PROC_LIVE || !security_process_live(desktop) || !desktop->w32 ||
         desktop->w32->service!=W32_SERVICE_DESKTOP ||
-        (security_roles_active() ? security_role(desktop)!=CIUKI_SECURITY_ROLE_DESKTOP : service_pid[0]!=desktop->pid)) return false;
+        (security_roles_active() ? !registry_desktop(desktop) :
+            desktop->pid!=supervisor_desktop_pid() || service_pid[0]!=desktop->pid)) return false;
     for (struct service_link *l=links;l;l=l->next)
         if (l->server==desktop && l->client->pid==pid && l->accepted &&
             l->client->state==PROC_LIVE && security_same(desktop,l->client) &&
@@ -60,6 +115,8 @@ void w32_service_delegate(struct process *parent, struct process *child, const c
         role = W32_SERVICE_W32SRV;
     else if (registry_desktop(parent) && !strncmp(path, "/Programs/control", sizeof("/Programs/control")))
         role = NATIVE_CONTROL_REGISTRY;
+    else if (!strncmp(path,"/Programs/files",sizeof("/Programs/files")) && registry_files_session(parent) && security_same(parent,child))
+        role = NATIVE_FILES_REGISTRY;
     if (role && !w32_process_init(child))
         child->w32->service = role;
     /* f1-98: the Win32 window server serves the desktop's windows; it keeps
@@ -124,7 +181,7 @@ static uint32_t connect_service(struct process *client, uint32_t service, uint32
     w32_accounts.endpoints++;
     client->w32->endpoint[service - 1] = (uint32_t)fds[0] + 1;
     *endpoint = (uint32_t)fds[0];
-    w32_changed_wake();
+    channel_service_offered(); /* fx-acceptwake: W32 wait and poll (listening descriptor) */
     /* sec-k07: a session W32SRV learns of the pending link on its
      * child_service_fd instead of only by polling ACCEPT. */
     if (service == W32_SERVICE_W32SRV && security_role(server) == CIUKI_SECURITY_ROLE_W32SRV &&
@@ -164,7 +221,6 @@ void w32_services_desktop_died(uint32_t desktop_pid)
 }
 void w32_services_cleanup(struct process *p)
 {
-    if (display_present_process_exit) display_present_process_exit(p);
     for (unsigned i = 0; i < 2; i++)
         if (service_pid[i] == p->pid)
             service_pid[i] = 0;
@@ -175,7 +231,19 @@ void w32_services_cleanup(struct process *p)
             *at = l->next;
             if (l->accepted && l->server!=p && l->server->w32)
                 l->server->w32->service_pending=true;
-            if (l->client->fds && l->client->fds[l->client_fd].object == l->client_end)
+            /* A session-only console control wait must observe server death
+             * even after this retained link is removed. Deliver the existing
+             * latch before w32_changed_wake; native peers use channel HUP. */
+            if (l->server==p && l->service==W32_SERVICE_W32SRV && l->client->personality==PROC_WIN32)
+                for (unsigned i=0;i<CIUKI_THREAD_MAX;i++) {
+                    struct proc_thread *t=proc_thread_slot(i);
+                    if (t && t->process==l->client && t->w32 && !t->stopped) {
+                        t->w32->session_pending=true;
+                        w32_status_thread(t);   /* fx-q3msg */
+                    }
+                }
+            if (!(l->server==p && l->service==W32_SERVICE_DESKTOP) &&
+                l->client->fds && l->client->fds[l->client_fd].object == l->client_end)
                 desktop_close(l->client, l->client_fd);
             /* A dying client's end is released with its table. An accepted
              * link's server end is never closed under a polling server: it
@@ -203,11 +271,25 @@ void w32_services_cleanup(struct process *p)
 }
 /* A service wait observes only retained link identities, never an arbitrary fd
  * supplied by the caller. Enrollment and predicate recheck are atomic in kwait. */
+extern bool lease_input_pending(const struct process *) __attribute__((weak));
+/* fx-q3msg: whether USER's read of its desktop endpoint could return
+ * anything (a message or the hang-up); true when the kernel cannot tell (no
+ * endpoint, a descriptor that is no channel), so USER reads as before. */
+bool w32_status_desktop(struct process *p)
+{
+    if (!p || !p->w32 || !p->w32->endpoint[0] || !p->fds) return true;
+    struct desktop_description *d=desktop_fd(p,(int32_t)p->w32->endpoint[0]-1);
+    if (!d || d->kind!=DESKTOP_CHANNEL) return true;
+    return (channel_poll_events(d)&(POLLIN|POLLHUP|POLLERR))!=0;
+}
 bool w32_service_ready(struct proc_thread *t, bool desktop)
 {
-    if (t->w32->session_pending) return true;
+    if (t->w32->session_pending || t->w32->font_pending || t->w32->shell_pending) return true;
     if (!desktop) return false;
     struct process *p=t->process;
+    /* fx-dinputdirect: routed mouse input of the full-screen lease holder
+     * ends a desktop-services wait like a desktop message (USER pumps it). */
+    if (lease_input_pending && lease_input_pending(p)) return true;
     for (struct service_link *l=links;l;l=l->next) {
         if (l->client!=p || l->service!=W32_SERVICE_DESKTOP || !p->fds ||
             p->w32->endpoint[0]!=(uint32_t)l->client_fd+1 ||
@@ -216,6 +298,32 @@ bool w32_service_ready(struct proc_thread *t, bool desktop)
         if (d && d->kind==DESKTOP_CHANNEL &&
             (channel_poll_events(d)&(POLLIN|POLLHUP))) return true;
     }
+    return false;
+}
+/* W32_SVC_ACCEPT's rules, shared with the listening descriptor's readiness
+ * (fx-acceptwake) so that poll reports POLLIN exactly when ACCEPT returns a
+ * link: the session's registered server (or, before LOGON, the global
+ * registration) and a live same-credential client whose ends are intact. */
+static bool accept_authorized(struct process *p, uint32_t service)
+{
+    const struct ciuki_credential *credential=security_credential(p);
+    bool session_server=credential && (service==W32_SERVICE_W32SRV ?
+        security_service_server(CIUKI_SECURITY_SERVICE_W32SRV,credential->session_id)==p :
+        security_session_desktop(credential->session_id)==p);
+    return session_server || (!security_roles_active() && server_for(service)==p);
+}
+static bool link_acceptable(const struct service_link *l, struct process *p, uint32_t service)
+{
+    return l->server==p && l->service==service && !l->accepted &&
+        security_same(p,l->client) && security_process_live(l->client) &&
+        p->fds && p->fds[l->server_fd].object==l->server_end &&
+        l->client->fds && l->client->fds[l->client_fd].object==l->client_end;
+}
+bool w32_service_listen_ready(struct process *p, uint32_t service)
+{
+    if (!p->w32 || service<1 || service>2 || !accept_authorized(p,service)) return false;
+    for (struct service_link *l=links;l;l=l->next)
+        if (link_acceptable(l,p,service)) return true;
     return false;
 }
 struct service_wait { struct proc_thread *thread; uint32_t service; };
@@ -243,6 +351,19 @@ static bool service_work_ready(void *opaque)
 uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *a)
 {
     struct process *p = t->process;
+    if (a->action==W32_SVC_RECONNECT) {
+        if (a->service!=W32_SERVICE_DESKTOP || a->endpoint) { a->error=87; return 0; }
+        if ((p->personality!=PROC_NATIVE && p->personality!=PROC_WIN32) ||
+            !security_credential(p) || !security_process_live(p)) { a->error=5; return 0; }
+        uint64_t deadline=a->pid==W32_INFINITE ? UINT64_MAX : w32_now()+a->pid;
+        if (a->pid && !reconnect_ready(t))
+            (void)kwait_wait_until(&w32_changed,reconnect_ready,t,deadline);
+        if (p->state!=PROC_LIVE || !security_process_live(p) || t->stopped || proc_signal_caught(t)) { a->error=995; return 0; }
+        if (!reconnect_desktop(p)) { a->error=1460; return 0; }
+        if (w32_process_init(p)) { a->error=8; return 0; }
+        a->error=connect_service(p,W32_SERVICE_DESKTOP,&a->endpoint); a->result=!a->error;
+        return 0;
+    }
     if (!p->w32) {
         if (a->action==W32_SVC_CONNECT)
             klog("[win32] service pid=%u action=connect service=%u error=5",p->pid,a->service);
@@ -258,9 +379,17 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
             a->error=87; return 0;
         }
         uint32_t f=irq_save();
-        a->result=t->w32->session_pending;
+        a->result=t->w32->session_pending | (t->w32->font_pending ? CIUKI_SYSTEM_FONT_PENDING : 0) |
+            (t->w32->shell_pending ? CIUKI_SYSTEM_SHELL_PENDING : 0);
+        if (t->w32->shell_pending) {
+            struct process *desktop=reconnect_desktop(p);
+            a->pid=desktop ? desktop->pid : 0;
+        }
         t->w32->session_pending=false;
+        t->w32->font_pending=false;
+        t->w32->shell_pending=false;
         irq_restore(f);
+        w32_status_thread(t);   /* fx-q3msg: the latches were returned */
     } else if (a->action == W32_SVC_WAIT || a->action == W32_SVC_NOTIFY) {
         const struct ciuki_credential *credential=security_credential(p);
         bool registered=security_roles_active() ? credential &&
@@ -288,6 +417,7 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
                 target->stopped || !security_same(p,client) || !security_process_live(client)) { a->error=5; return 0; }
             target->w32->session_pending=true;
             a->result=1;
+            w32_status_thread(target);   /* fx-q3msg */
             w32_changed_wake();
         }
     } else if (a->action == W32_SVC_REGISTER) {
@@ -299,6 +429,7 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
             if (security_role(p)!=(a->service==W32_SERVICE_W32SRV ? CIUKI_SECURITY_ROLE_W32SRV : CIUKI_SECURITY_ROLE_DESKTOP)) {
                 a->error=5; return 0;
             }
+            if (a->service==W32_SERVICE_DESKTOP) desktop_registered(p);
             a->result=1; return 0; /* registration was completed before publication */
         }
         struct process *old = server_for(a->service);
@@ -314,6 +445,7 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
             proc_stop(old, 0, 0);
         }
         service_pid[a->service - 1] = p->pid;
+        if (a->service==W32_SERVICE_DESKTOP) desktop_registered(p);
         a->result = 1;
         if (retired) server_retired_log(retired, a->service, "stale registration");
     } else if (a->action == W32_SVC_CONNECT) {
@@ -324,27 +456,33 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
               (registry_desktop(p) ||
                (p->personality==PROC_NATIVE && p->state==PROC_LIVE &&
                 p->w32->service==NATIVE_CONTROL_REGISTRY &&
-                registry_desktop(proc_find(p->ppid)))))) {
+                registry_desktop(proc_find(p->ppid)) &&
+                security_same(p,proc_find(p->ppid))) ||
+               (p->personality==PROC_NATIVE && p->state==PROC_LIVE &&
+                p->w32->service==NATIVE_FILES_REGISTRY && registry_files_session(p))))) {
             klog("[win32] service pid=%u action=connect service=%u error=5",p->pid,a->service);
             a->error = 5;
             return 0;
         }
         a->error = connect_service(p, a->service, &a->endpoint);
         a->result = !a->error;
+    } else if (a->action == W32_SVC_LISTEN) {
+        /* fx-acceptwake: the registered server's listening descriptor. */
+        if (a->pid || a->endpoint) { a->error=87; return 0; }
+        if (p->personality!=PROC_NATIVE || p->w32->service!=a->service || !accept_authorized(p,a->service)) {
+            a->error=5; return 0;
+        }
+        int32_t fd=-1; int err=channel_service_listen(p,a->service,true,&fd);
+        if (err) { a->error=err==-EMFILE ? 4 : 8; return 0; }
+        a->endpoint=(uint32_t)fd;
+        a->result=1;
     } else if (a->action == W32_SVC_ACCEPT) {
-        const struct ciuki_credential *credential=security_credential(p);
-        bool session_server=credential && (a->service==W32_SERVICE_W32SRV ?
-            security_service_server(CIUKI_SECURITY_SERVICE_W32SRV,credential->session_id)==p :
-            security_session_desktop(credential->session_id)==p);
-        if (!session_server && (security_roles_active() || server_for(a->service) != p)) {
+        if (!accept_authorized(p,a->service)) {
             a->error = 5;
             return 0;
         }
         for (struct service_link *l = links; l; l = l->next)
-            if (l->server == p && l->service == a->service && !l->accepted) {
-                if (!security_same(p,l->client) || !security_process_live(l->client) ||
-                    !p->fds || p->fds[l->server_fd].object!=l->server_end ||
-                    !l->client->fds || l->client->fds[l->client_fd].object!=l->client_end) continue;
+            if (link_acceptable(l,p,a->service)) {
                 l->accepted = true;
                 a->pid = l->client->pid;
                 a->endpoint = (uint32_t)l->server_fd;
@@ -366,14 +504,14 @@ uint32_t w32_service_call(struct proc_thread *t, struct ciuki_w32_service_args *
         if (level < 0)
             a->error = 87;
         else {
-            task_set_base(t->task, P_NORMAL, (unsigned)level);
+            /* fx-threadprio: the shared table's class, as SetThreadPriority. */
+            task_set_base(t->task, proc_priority_kind(a->pid, (int32_t)a->endpoint), (unsigned)level);
             a->result = 1;
         }
     } else if (a->action == W32_SVC_FOCUS || a->action == W32_SVC_INPUT) {
-        bool registered=security_roles_active() ? security_session_desktop(security_credential(p)->session_id)==p :
-            server_for(W32_SERVICE_DESKTOP)==p;
-        if (p->w32->service != W32_SERVICE_DESKTOP || !registered
-            || p->pid != supervisor_desktop_pid()) {
+        bool registered=security_roles_active() ? registry_desktop(p) :
+            server_for(W32_SERVICE_DESKTOP)==p && p->pid==supervisor_desktop_pid();
+        if (p->w32->service != W32_SERVICE_DESKTOP || !registered) {
             a->error = 5;
             return 0;
         }

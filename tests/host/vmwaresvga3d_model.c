@@ -336,6 +336,7 @@ static void triangle(const struct svga_model_surface *buffer,unsigned first,unsi
         uint32_t value=((uint32_t)lrintl(out[3]*255)<<24)|((uint32_t)lrintl(out[0]*255)<<16)|
             ((uint32_t)lrintl(out[1]*255)<<8)|(uint32_t)lrintl(out[2]*255);
         CHECK(M.rs[VMSVGA3D_RS_COLORWRITEENABLE]==15);
+        if (M.color_bias) { unsigned red=value>>16&255; red=red>=128 ? red-M.color_bias : red+M.color_bias; value=(value&~0xff0000u)|(red<<16); }
         memcpy(dst,&value,4);
         if (zenable && M.rs[VMSVGA3D_RS_ZWRITEENABLE]) memcpy(zs->data[0]+((size_t)py*W+px)*2,&depth,2);
         M.fragments++;

@@ -4,11 +4,12 @@
  * decision is here, so the host suite runs it against file-backed disks.
  *
  * Authority (sec-k04): geometry/state are public. Raw reads require an
- * administrator on non-system disks; every user, including administrators,
- * is refused raw access to the managed system disk. Writes/flush/release
+ * administrator on non-system disks; administrators can read only MBR/EBR
+ * metadata on the managed system disk (fx-diskmgmt), never its data. Writes/flush/release
  * additionally require the actual caller's exclusive lease. Setup acquisition
- * and publication require SYSTEM Setup in Setup boot; a non-system partition
- * editor requires administrator membership and keeps the existing blockers.
+ * and publication require SYSTEM Setup in Setup boot; the constrained
+ * partition editor requires administrator membership and protects mounted,
+ * active, system and busy extents on every disk, including physical aliases.
  * State lives in struct storage under the VFS namespace lock; device I/O
  * runs without it. Errors are negative ABI errno values; no panic paths.
  *
@@ -63,6 +64,16 @@ static bool leased(const struct storage_lease *l)
 {
     return l->state == CIUKI_DISK_LEASE_HELD || l->state == CIUKI_DISK_LEASE_PUBLISHED;
 }
+/* Namespace held. Slots may alias a single physical ATA device. A lease
+ * and its unlocked I/O exclude every other slot, including Setup leases. */
+static const char *disk_lease_busy_locked(const struct storage *s, const struct blkdev *dev)
+{
+    for (unsigned i=0;dev && i<STORAGE_DISKS;i++)
+        if (s->raw[i].dev==dev && leased(&s->raw[i].lease)) return "leased";
+    for (unsigned i=0;dev && i<STORAGE_DISKS;i++)
+        if (s->raw[i].dev==dev && s->raw[i].lease.io_active) return "io";
+    return 0;
+}
 static void text(char *out, unsigned bytes, const char *in)
 {
     unsigned i = 0;
@@ -85,12 +96,12 @@ static int authorize(struct storage *s, unsigned disk, const struct storage_call
     const struct storage_lease *l = &s->raw[disk].lease;
     if (!c || !c->pid || !c->administrator ||
         (!l->partition_tool && !(c->system && c->setup_capability && s->setup_mode))) return -EPERM;
-    if (!c->system && system_disk(s,disk)) return -EPERM;
+    if (!l->partition_tool && !c->system && system_disk(s,disk)) return -EPERM;
     return leased(l) && l->holder == c->pid ? 0 : -EACCES;
 }
 static bool on_disk(const struct storage *s, unsigned disk, const struct storage_volume *v)
 {
-    return v->present && v->disk == disk && v->part.parent == s->raw[disk].dev;
+    return v->present && v->part.parent == s->raw[disk].dev;
 }
 static struct storage_volume *published(struct storage *s, unsigned disk)
 {
@@ -101,13 +112,21 @@ static struct storage_volume *published(struct storage *s, unsigned disk)
 }
 static unsigned fs_kind(const struct fat_volume *fat) { return fat->type; }
 
-int storage_disk_open(struct storage *s, unsigned disk)
+/* Namespace lock held. Admission never acquires a lease or grants I/O
+ * authority: every later request still checks its actual issuer. */
+int storage_disk_open_locked(struct storage *s, unsigned disk, const struct storage_caller *c)
+{
+    if (!s || disk >= STORAGE_DISKS || !s->ready || !s->raw[disk].dev) return -ENXIO;
+    if (!c || !c->pid || !c->administrator) return -EACCES;
+    return 0;
+}
+int storage_disk_open(struct storage *s, unsigned disk, const struct storage_caller *c)
 {
     if (!s || disk >= STORAGE_DISKS || !s->ready) return -ENXIO;
     vfs_lock(&s->vfs, 0);
-    struct blkdev *dev = s->raw[disk].dev;
+    int e = storage_disk_open_locked(s, disk, c);
     vfs_unlock(&s->vfs);
-    return dev ? 0 : -ENXIO;
+    return e;
 }
 
 static void info_locked(struct storage *s, unsigned disk, struct ciuki_disk_info *out)
@@ -128,10 +147,11 @@ static void info_locked(struct storage *s, unsigned disk, struct ciuki_disk_info
     memcpy(out->firmware, r->firmware, sizeof(out->firmware)); out->firmware[8] = 0;
     for (unsigned d = 2; d < 26 && out->volume_count < CIUKI_DISK_VOLUMES_MAX; d++) {
         struct storage_volume *v = &s->volumes[d];
-        if (!on_disk(s, disk, v) || s->vfs.volumes[d] != &v->fat) continue;
+        if (!on_disk(s, disk, v)) continue;
         struct ciuki_disk_volume *o = &out->volumes[out->volume_count++];
         o->drive = d; o->partition = v->partition; o->fs = fs_kind(&v->fat);
-        o->flags = v->fat.readonly ? CIUKI_DISK_VOLUME_READONLY : 0;
+        o->flags = (v->fat.readonly ? CIUKI_DISK_VOLUME_READONLY : 0) |
+            (s->vfs.volumes[d]!=&v->fat ? CIUKI_DISK_VOLUME_UNMOUNTED : 0);
         memcpy(o->label, v->fat.volume_label, sizeof(o->label)); o->label[11] = 0;
     }
     for (unsigned i = 0; i < STORAGE_NTFS && out->volume_count < CIUKI_DISK_VOLUMES_MAX; i++) {
@@ -161,8 +181,8 @@ static void lease_locked(struct storage *s, unsigned disk, struct ciuki_disk_lea
 static const char *busy_locked(struct storage *s, unsigned disk)
 {
     struct storage_disk *r = &s->raw[disk];
-    if (leased(&r->lease)) return "leased";
-    if (r->lease.io_active) return "io";
+    const char *lease_busy=disk_lease_busy_locked(s,r->dev);
+    if (lease_busy) return lease_busy;
     if (disk == 0 && s == storage_get() && blackbox_available && blackbox_available()) return "disk_log";
     /* The most specific dependency is reported; any of them is EBUSY. */
     for (unsigned d = 2; d < 26; d++) {
@@ -184,7 +204,7 @@ static const char *busy_locked(struct storage *s, unsigned disk)
     }
     for (unsigned i = 0; i < STORAGE_NTFS; i++) {
         struct storage_ntfs *n = &s->ntfs[i];
-        if (!n->present || n->disk != disk || !n->ro.mounted) continue;
+        if (!n->present || n->part.parent != r->dev || !n->ro.mounted) continue;
         for (unsigned j = 0; j < VFS_NODES; j++)
             if (s->vfs.nodes[j].refs && s->vfs.nodes[j].ro == &n->ro) return "open";
         if (px_ro_busy && px_ro_busy(&s->vfs, &n->ro)) return "open";
@@ -196,7 +216,7 @@ static uint32_t disk_drives(struct storage *s, unsigned disk)
     uint32_t mask = 0;
     for (unsigned d = 2; d < 26; d++) if (on_disk(s, disk, &s->volumes[d])) mask |= vfs_drive_mask(d);
     for (unsigned i = 0; i < STORAGE_NTFS; i++)
-        if (s->ntfs[i].present && s->ntfs[i].disk == disk && s->ntfs[i].drive < 26) mask |= vfs_drive_mask(s->ntfs[i].drive);
+        if (s->ntfs[i].present && s->ntfs[i].part.parent == s->raw[disk].dev && s->ntfs[i].drive < 26) mask |= vfs_drive_mask(s->ntfs[i].drive);
     return mask;
 }
 /* Every volume of the disk was read-only and idle (busy_locked): unmounting
@@ -213,7 +233,7 @@ static int detach_locked(struct storage *s, unsigned disk)
     }
     for (unsigned i = 0; i < STORAGE_NTFS; i++) {
         struct storage_ntfs *n = &s->ntfs[i];
-        if (!n->present || n->disk != disk) continue;
+        if (!n->present || n->part.parent != s->raw[disk].dev) continue;
         bool attached = false;
         for (unsigned d = 3; d < 26; d++) if (s->vfs.ro_volumes[d] == &n->ro) {
             int e = vfs_detach_locked(&s->vfs, d); if (e) return e;
@@ -232,9 +252,37 @@ static int acquire_locked(struct storage *s, unsigned disk, const struct storage
     struct storage_disk *r = &s->raw[disk];
     if (!c || !c->pid || !c->administrator ||
         (!editor && !(c->system && c->setup_capability && s->setup_mode))) return -EPERM;
-    /* The native editor never detaches the boot disk, even if temporarily
-     * read-only. Setup's original whole-disk install path is separate. */
-    if (editor && (!disk || system_disk(s,disk))) return -EBUSY;
+    const char *lease_busy=disk_lease_busy_locked(s,r->dev);
+    if (lease_busy) {
+        text(r->lease.reason,sizeof(r->lease.reason),lease_busy);
+        record(disk,c->pid,"refused",lease_busy);return -EBUSY;
+    }
+    /* A mount already preparing without the namespace lock must finish
+     * before an editor can validate any extent on this device. */
+    for (unsigned n=0;n<STORAGE_NTFS;n++)
+        if (s->ntfs[n].part.parent==r->dev && s->ntfs[n].mounting) return -EBUSY;
+    for (unsigned d=0;d<26;d++)
+        if (s->volumes[d].part.parent==r->dev && (s->volumes[d].formatting || s->volumes[d].fat.preparing)) return -EBUSY;
+    /* Editor authority is table-only; mounted volumes keep their handles
+     * and caches. Each write/format validates the exact affected extent. */
+    if (editor) {
+        /* Finish an in-flight census/recovery turn before transferring disk
+         * ownership. Its mutation guard survives unlocked transport waits.
+         * Once this reservation is released the lease keeps later turns out. */
+        vfs_reserve_locked(&s->vfs,disk_drives(s,disk));
+        if (disk_lease_busy_locked(s,r->dev)) return -EBUSY;
+        /* A released Setup publication retains its write-authority guard
+         * until restart. An editor must not clear that published letter. */
+        for (unsigned i=0;i<STORAGE_DISKS;i++)
+            if (s->raw[i].dev==r->dev && !s->raw[i].lease.partition_tool && published(s,i)) return -EBUSY;
+        if (!blkdev_durable(r->dev)) return -EROFS;
+        r->lease.partition_tool=true;
+        r->lease.formatted=false;
+        r->lease.state=CIUKI_DISK_LEASE_HELD; r->lease.holder=c->pid; r->lease.generation++;
+        r->lease.drive=0; r->lease.reasons=0;
+        info_locked(s,disk,out);
+        return 0;
+    }
     uint32_t mask = disk_drives(s, disk);
     if (mask) { vfs_reserve_locked(&s->vfs, mask); vfs_tag_locked(&s->vfs, "lease"); }
     const char *busy = busy_locked(s, disk);
@@ -243,7 +291,9 @@ static int acquire_locked(struct storage *s, unsigned disk, const struct storage
         record(disk, c->pid, "refused", busy);
         return -EBUSY;
     }
+    r->lease.io_active++;
     int e = detach_locked(s, disk);
+    r->lease.io_active--;
     if (e) {
         text(r->lease.reason, sizeof(r->lease.reason), "detach");
         record(disk, c->pid, "refused", "detach");
@@ -274,6 +324,7 @@ static int release_locked(struct storage *s, unsigned disk, const struct storage
      * (storage_disk_write_denied). Its accepted writes become durable now. */
     e = commit_published(s, disk);
     r->lease.state = CIUKI_DISK_LEASE_RELEASED;
+    r->lease.formatted=false;
     text(r->lease.reason, sizeof(r->lease.reason), e ? "release_commit_error" : "release");
     record(disk, c->pid, "released", e ? "release_commit_error" : "release");
     return abi_error(e);
@@ -379,6 +430,7 @@ static int recheck_locked(struct storage *s, unsigned disk, const struct storage
      * volume stays published read-only and the caller sees its reasons. */
     bool reopen = !e && !seal && !sealed &&
         !(v->fat.ro_reasons & ~(FAT_RO_REQUEST | FAT_RO_DURABILITY | FAT_RO_DIRTY | FAT_RO_LOST | FAT_RO_IO_FLAG));
+    if (!e) v->fat.skip_recovery=s->scandisk_skip;
     if (reopen) e = VFS_IO(&s->vfs, fat_enable_write(&v->fat));
     if (!e) e = vfs_attach_locked(&s->vfs, d, &v->fat);
     if (e) {
@@ -395,18 +447,27 @@ static int recheck_locked(struct storage *s, unsigned disk, const struct storage
     return 0;
 }
 
+#include "partition_editor.inc"
+
 int storage_disk_control(struct storage *s, unsigned disk, const struct storage_caller *c,
                          uint32_t op, void *record_in, uint32_t size)
 {
     if (!s || !s->ready || disk >= STORAGE_DISKS) return -ENXIO;
-    if (op < DISK_GET_INFO || op > DISK_PARTITION_ACQUIRE) return -ENOTTY;
+    if (op < DISK_GET_INFO || op > DISK_PARTITION_RESIZE) return -ENOTTY;
     if (!record_in) return -EINVAL;
     uint32_t want = op == DISK_GET_INFO || op == DISK_LEASE_ACQUIRE || op == DISK_PARTITION_ACQUIRE ? sizeof(struct ciuki_disk_info) :
         op == DISK_LEASE_RELEASE || op == DISK_FLUSH ? sizeof(struct ciuki_disk_request) :
-        op == DISK_RECHECK ? sizeof(struct ciuki_disk_recheck) : sizeof(struct ciuki_disk_lease);
+        op == DISK_RECHECK ? sizeof(struct ciuki_disk_recheck) :
+        op == DISK_PARTITION_FORMAT || op == DISK_PARTITION_INFO ? sizeof(struct ciuki_disk_format) :
+        op == DISK_PARTITION_RESCAN ? sizeof(struct ciuki_disk_rescan) :
+        op == DISK_PARTITION_RESIZE ? sizeof(struct ciuki_disk_resize) : sizeof(struct ciuki_disk_lease);
     const uint32_t *head = record_in;
     if (size != want || head[1] != want) return -EINVAL;
     if (head[0] != CIUKI_DISK_VERSION) return -EOPNOTSUPP;
+    if (op == DISK_PARTITION_INFO) return editor_info(s,disk,c,record_in);
+    if (op == DISK_PARTITION_FORMAT) return editor_format(s,disk,c,record_in);
+    if (op == DISK_PARTITION_RESCAN) return editor_rescan(s,disk,c,record_in);
+    if (op == DISK_PARTITION_RESIZE) return editor_resize(s,disk,c,record_in);
     if (op == DISK_FLUSH) {
         const struct ciuki_disk_request *q = record_in;
         if (q->flags || q->reserved) return -EINVAL;
@@ -459,9 +520,11 @@ int storage_disk_io(struct storage *s, unsigned disk, const struct storage_calle
     struct blkdev *dev = r->dev;
     int e = !dev ? -ENXIO : dev->sector_size != CIUKI_DISK_SECTOR ? -EINVAL : abi_error(blkdev_range(dev, lba, count));
     if (!e && (!c || !c->pid || !c->administrator)) e = -EPERM;
-    /* K-Q4: the entire physical system disk, including other partitions,
-     * is private. A mount flag/removable alias cannot expose its sectors. */
-    if (!e && !c->system && system_disk(s,disk)) e = -EPERM;
+    for (unsigned i=0;!e && i<STORAGE_DISKS;i++)
+        if (i!=disk && s->raw[i].dev==dev && (leased(&s->raw[i].lease) || s->raw[i].lease.io_active)) e=-EBUSY;
+    bool editor=r->lease.partition_tool && leased(&r->lease);
+    bool metadata=editor || (!write && c && !c->system && system_disk(s,disk));
+    if (!e && metadata && (count!=1 || r->lease.io_active)) e=-EBUSY;
     if (!e && write) e = authorize(s, disk, c);
     if (!e && write) {
         /* The published volume owns its sectors and its cache. */
@@ -470,6 +533,13 @@ int storage_disk_io(struct storage *s, unsigned disk, const struct storage_calle
         else if (!blkdev_durable(dev)) e = -EROFS;
     }
     if (!e) r->lease.io_active++;
+    if (!e && metadata) {
+        e=editor_table_io(s,disk,write,lba,buffer);
+        r->lease.io_active--;
+        if (!e) { if (write) r->lease.writes++; else r->lease.reads++; }
+        vfs_unlock(&s->vfs);
+        return e ? abi_error(e) : (int)bytes;
+    }
     vfs_unlock(&s->vfs);
     if (e) return e;
     e = write ? dev->write(dev, lba, count, buffer) : dev->read(dev, lba, count, buffer);
@@ -489,6 +559,7 @@ int storage_disk_flush(struct storage *s, unsigned disk, const struct storage_ca
     struct storage_disk *r = &s->raw[disk];
     struct blkdev *dev = r->dev;
     int e = dev ? authorize(s, disk, c) : -ENXIO;
+    if (!e && r->lease.io_active) e=-EBUSY;
     if (!e && !dev->flush && dev->write_cache_state != BLKDEV_CACHE_DISABLED) e = -EOPNOTSUPP;
     if (!e) e = abi_error(commit_published(s, disk));
     if (!e) r->lease.io_active++;

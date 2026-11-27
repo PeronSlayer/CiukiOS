@@ -112,6 +112,174 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         STEP(RELEASE(bytes) == 0);
         return 1;
     }
+    if (same(name, "dplay.dll")) {
+        /* The legacy DLL forwards to DPLAYX (Wine dplay.spec): the loader
+         * resolves the forwarder to DPLAYX's own export, and aggregation is
+         * refused there before any object exists. */
+        PROC(DirectPlayCreate, HRESULT, W32API, (UUID *, void **, void *));
+        STEP(DirectPlayCreate);
+        void *dplayx = e->handle("dplayx.dll");
+        STEP(dplayx && (void *)DirectPlayCreate == e->proc(dplayx, "DirectPlayCreate"));
+        UUID provider = {0, 0, 0, {0}};
+        void *dp = (void *)fdi_arena;
+        STEP(DirectPlayCreate(&provider, &dp, (void *)fdi_arena) == (HRESULT)0x80040110u /* CLASS_E_NOAGGREGATION */
+             && dp == (void *)fdi_arena);
+        return 1;
+    }
+    if (same(name, "dplayx.dll")) {
+        /* A DirectPlayLobby object in memory (the patch 0018 message queues
+         * start empty): no registry, process or network service. */
+        PROC(DirectPlayLobbyCreateA, HRESULT, W32API, (UUID *, void **, void *, void *, DWORD));
+        STEP(DirectPlayLobbyCreateA);
+        void *lobby = (void *)fdi_arena;
+        STEP(DirectPlayLobbyCreateA(0, &lobby, 0, 0, 4) == (HRESULT)0x80070057u /* DPERR_INVALIDPARAMS */ && !lobby);
+        STEP(DirectPlayLobbyCreateA(0, &lobby, 0, 0, 0) == 0 && lobby);
+        STEP(RELEASE(lobby) == 0);
+        return 1;
+    }
+    if (same(name, "dpwsockx.dll")) {
+        /* SPInit refuses a provider GUID other than TCP/IP or IPX before it
+         * fills the callback table or starts Winsock. */
+        typedef struct { void *cb, *isp; WCHAR *name; UUID *guid; DWORD reserved1, reserved2, header;
+                         void *address; DWORD address_size, version; } SPINITDATA;
+        PROC(SPInit, HRESULT, W32API, (SPINITDATA *));
+        STEP(SPInit);
+        static WCHAR provider_name[] = {'C', 'i', 'u', 'k', 'i', 0};
+        uint32_t callbacks[24] = {sizeof(callbacks)};
+        UUID guid = {0, 0, 0, {0}};
+        SPINITDATA data = {callbacks, 0, provider_name, &guid, 0, 0, 0, 0, 0, 0};
+        STEP(SPInit(&data) == (HRESULT)0x887700fau /* DPERR_UNAVAILABLE */);
+        uint32_t untouched = 1;
+        for (unsigned i = 1; i < 24; i++)
+            untouched &= callbacks[i] == 0;
+        STEP(untouched && data.header == 0);
+        return 1;
+    }
+    if (same(name, "actxprxy.dll")) {
+        /* fx-bc-oleoop: the proxy/stub factory of IServiceProvider and the
+         * other ActiveX interfaces (out-of-process activation); no apartment,
+         * registry or server is involved. */
+        PROC(DllGetClassObject, HRESULT, W32API, (const UUID *, const UUID *, void **));
+        PROC(DllCanUnloadNow, HRESULT, W32API, (void));
+        STEP(DllGetClassObject && DllCanUnloadNow);
+        static const UUID ps_factory = {0xb8da6310, 0xe19b, 0x11d0, {0x93, 0x3c, 0x00, 0xa0, 0xc9, 0x0d, 0xca, 0xa9}};
+        static const UUID iid_ipsfactorybuffer = {0xd5f569d0, 0x593b, 0x101a, {0xb5, 0x69, 0x08, 0x00, 0x2b, 0x2d, 0xbf, 0x7a}};
+        static const UUID unknown_class = {0, 0, 0, {0}};
+        void *factory = (void *)fdi_arena;
+        STEP(DllGetClassObject(&unknown_class, &iid_ipsfactorybuffer, &factory) < 0 && !factory);
+        STEP(DllGetClassObject(&ps_factory, &iid_ipsfactorybuffer, &factory) == 0 && factory);
+        RELEASE(factory);
+        return 1;
+    }
+    if (same(name, "msi.dll")) {
+        /* fx-inst-msi: Windows Installer 2.0 as InstMsiA 2.0 reports it
+         * (DllGetVersion 2.0.2600, Microsoft "Determining the Windows
+         * Installer Version"), and a record handle's lifetime. */
+        typedef struct { DWORD size, major, minor, build, platform; } DLLVERSIONINFO;
+        PROC(DllGetVersion, HRESULT, W32API, (DLLVERSIONINFO *));
+        PROC(MsiCreateRecord, DWORD, W32API, (DWORD));
+        PROC(MsiRecordGetFieldCount, DWORD, W32API, (DWORD));
+        PROC(MsiCloseHandle, DWORD, W32API, (DWORD));
+        STEP(DllGetVersion && MsiCreateRecord && MsiRecordGetFieldCount && MsiCloseHandle);
+        DLLVERSIONINFO version = {sizeof(version), 0, 0, 0, 0};
+        STEP(DllGetVersion(&version) == 0 && version.major == 2 && version.minor == 0 && version.build == 2600);
+        DWORD record = MsiCreateRecord(3);
+        STEP(record && MsiRecordGetFieldCount(record) == 3);
+        STEP(MsiCloseHandle(record) == 0);
+        return 1;
+    }
+    if (same(name, "msimsg.dll")) {
+        /* Windows Installer's message resources: no export, no code run. */
+        STEP(m != 0);
+        return 1;
+    }
+    if (same(name, "msisip.dll")) {
+        /* The MSI signature SIP: an absent subject is no MSI package (one
+         * failed StgOpenStorage; nothing is created). */
+        PROC(MsiSIPIsMyTypeOfFile, BOOL, W32API, (const WCHAR *, void *));
+        STEP(MsiSIPIsMyTypeOfFile);
+        static const WCHAR absent[] = {'C', ':', '\\', 'n', 'o', '.', 'm', 's', 'i', 0};
+        UUID subject = {0, 0, 0, {0}};
+        STEP(!MsiSIPIsMyTypeOfFile(absent, &subject));
+        return 1;
+    }
+    if (same(name, "mspatcha.dll")) {
+        /* A patch that is not PA19 data is refused before any file exists. */
+        PROC(TestApplyPatchToFileByBuffers, BOOL, W32API, (uint8_t *, ULONG, uint8_t *, ULONG, ULONG *, ULONG));
+        STEP(TestApplyPatchToFileByBuffers);
+        static uint8_t bogus[16] = {'C', 'i', 'u', 'k', 'i'};
+        ULONG size = 0;
+        STEP(!TestApplyPatchToFileByBuffers(bogus, sizeof(bogus), 0, 0, &size, 0) && e->last_error());
+        return 1;
+    }
+    if (same(name, "odbccp32.dll")) {
+        /* No installer error is queued: SQL_NO_DATA (100). */
+        PROC(SQLInstallerError, short, W32API, (unsigned short, DWORD *, char *, unsigned short, unsigned short *));
+        STEP(SQLInstallerError);
+        DWORD code = 0;
+        STEP(SQLInstallerError(1, &code, 0, 0, 0) == 100);
+        return 1;
+    }
+    if (same(name, "advcrypt.dll")) {
+        /* fx-gap61 (g61w32r3): the NTDLL message digests this module exports for BCRYPT:
+         * MD5 of "abc" is 900150983cd24fb0d6963f7d28e17f72 (RFC 1321, A.5). Pure. */
+        PROC(MD5Init, void, W32API, (void *));
+        PROC(MD5Update, void, W32API, (void *, const uint8_t *, uint32_t));
+        PROC(MD5Final, void, W32API, (void *));
+        STEP(MD5Init && MD5Update && MD5Final);
+        struct { uint32_t i[2]; uint32_t buf[4]; uint8_t in[64]; uint8_t digest[16]; } md5;
+        MD5Init(&md5);
+        MD5Update(&md5, (const uint8_t *)"abc", 3);
+        MD5Final(&md5);
+        STEP(md5.digest[0] == 0x90 && md5.digest[1] == 0x01 && md5.digest[15] == 0x72);
+        return 1;
+    }
+    if (same(name, "bcrypt.dll")) {
+        /* MD5 of "abc" through the algorithm provider (hash path only: no Unix library). */
+        PROC(BCryptOpenAlgorithmProvider, int32_t, W32API, (void **, const uint16_t *, const uint16_t *, DWORD));
+        PROC(BCryptCreateHash, int32_t, W32API, (void *, void **, uint8_t *, DWORD, uint8_t *, DWORD, DWORD));
+        PROC(BCryptHashData, int32_t, W32API, (void *, uint8_t *, DWORD, DWORD));
+        PROC(BCryptFinishHash, int32_t, W32API, (void *, uint8_t *, DWORD, DWORD));
+        PROC(BCryptDestroyHash, int32_t, W32API, (void *));
+        PROC(BCryptCloseAlgorithmProvider, int32_t, W32API, (void *, DWORD));
+        STEP(BCryptOpenAlgorithmProvider && BCryptCreateHash && BCryptHashData && BCryptFinishHash &&
+             BCryptDestroyHash && BCryptCloseAlgorithmProvider);
+        static const uint16_t md5_name[] = {'M', 'D', '5', 0};
+        void *algorithm = 0, *hash = 0;
+        uint8_t digest[16];
+        STEP(BCryptOpenAlgorithmProvider(&algorithm, md5_name, 0, 0) == 0);
+        STEP(BCryptCreateHash(algorithm, &hash, 0, 0, 0, 0, 0) == 0);
+        STEP(BCryptHashData(hash, (uint8_t *)"abc", 3, 0) == 0);
+        STEP(BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0);
+        STEP(digest[0] == 0x90 && digest[15] == 0x72);
+        STEP(BCryptDestroyHash(hash) == 0 && BCryptCloseAlgorithmProvider(algorithm, 0) == 0);
+        return 1;
+    }
+    if (same(name, "rsaenh.dll")) {
+        /* The provider entry points CryptAcquireContext binds. Contradictory container flags
+         * (CRYPT_NEWKEYSET | CRYPT_DELETEKEYSET) are refused with NTE_BAD_FLAGS before any key
+         * container, registry or user name is read. */
+        PROC(CPAcquireContext, BOOL, W32API, (uintptr_t *, char *, DWORD, void *));
+        PROC(CPReleaseContext, BOOL, W32API, (uintptr_t, DWORD));
+        STEP(CPAcquireContext && CPReleaseContext);
+        uintptr_t provider = 0;
+        char container[] = "ciuki";
+        STEP(!CPAcquireContext(&provider, container, 0x18u, 0) && e->last_error() == 0x80090009u);
+        return 1;
+    }
+    if (same(name, "serialui.dll")) {
+        /* The provider KERNEL32's GetDefaultCommConfig calls: a buffer smaller than COMMCONFIG
+         * reports ERROR_INSUFFICIENT_BUFFER (122) with the size needed (52), a name that is not
+         * COM1..COM9 ERROR_BADKEY (1010); neither touches the registry. */
+        PROC(drvGetDefaultCommConfigA, DWORD, W32API, (const char *, void *, DWORD *));
+        STEP(drvGetDefaultCommConfigA);
+        uint8_t config[64];
+        DWORD size = 4;
+        STEP(drvGetDefaultCommConfigA("COM1", config, &size) == 122 && size == 52);
+        size = sizeof(config);
+        STEP(drvGetDefaultCommConfigA("LPT1", config, &size) == 1010);
+        return 1;
+    }
     if (same(name, "msvcrt.dll")) {
         PROC(malloc, void *, CDECL, (uint32_t));
         PROC(free, void, CDECL, (void *));
@@ -146,6 +314,14 @@ static int exercise(const char *name, void *m, const struct w32_upper_env *e, ui
         STEP(RELEASE(stream) == 0);
         STEP(RELEASE(storage) == 0);
         STEP(RELEASE(bytes) == 0);
+        return 1;
+    }
+    if (same(name, "oledlg.dll")) {
+        /* fx-inst-engines round 3 (qualified for Setup Factory 5's Builder): Wine 10.0 oledlg_main.c
+         * OleUIBusyA is a stub answering OLEUI_FALSE (0) without a dialog. */
+        PROC(OleUIBusyA, UINT, W32API, (void *));
+        STEP(OleUIBusyA);
+        STEP(OleUIBusyA(0) == 0);
         return 1;
     }
     if (same(name, "oleaut32.dll")) {

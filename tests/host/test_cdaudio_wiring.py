@@ -54,7 +54,9 @@ class CdAudioWiring(unittest.TestCase):
 
     def test_lifecycle(self):
         client = (VM / 'dosvm_client.c').read_text()
-        self.assertLess(client.index('dosvm_cdaudio_open(v)'), client.index('e = dosvm_boot(v)'))
+        # fx-sessionr3 (145da9cae) guards the boot call itself: "e = ... ? -EINTR : dosvm_boot(v)".
+        self.assertEqual(client.count('dosvm_boot(v)'), 1)
+        self.assertLess(client.index('dosvm_cdaudio_open(v)'), client.index('dosvm_boot(v)'))
         self.assertLess(client.index('memcpy(v->name, c.name'), client.index('dosvm_cdaudio_open(v)'))
         destroy = function_body((VM / 'dosvm.c').read_text(), 'int dosvm_destroy(')
         close = destroy.index('dosvm_cdaudio_close(v)')

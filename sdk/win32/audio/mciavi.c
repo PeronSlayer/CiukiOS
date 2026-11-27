@@ -7,6 +7,7 @@
  * pause, resume, stop, seek, step, status, set, info, capability, window,
  * put, where, update, realize). SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "audio.h"
+#include "../../../src/probes/win32_play/notify.h"
 #include "mci.h"
 #ifndef W32_HOST_MODEL
 #define IMPORT __declspec(dllimport)
@@ -53,6 +54,7 @@ IMPORT uint32_t W32API waveOutUnprepareHeader(uintptr_t, struct wa_header *,
                                               uint32_t);
 IMPORT uint32_t W32API waveOutWrite(uintptr_t, struct wa_header *, uint32_t);
 IMPORT uint32_t W32API waveOutReset(uintptr_t);
+IMPORT uint32_t W32API CiukiWaveSetGain(uintptr_t,uint32_t,uint32_t);
 IMPORT uint32_t W32API waveOutPause(uintptr_t);
 IMPORT uint32_t W32API waveOutRestart(uintptr_t);
 IMPORT uint32_t W32API waveOutGetPosition(uintptr_t, void *, uint32_t);
@@ -114,7 +116,8 @@ struct avi {
   struct mci_cleanup cleanup;
   struct mci_device *device;
   void *file, *video, *audio, *getter;
-  uint32_t frames, rate, scale, width, height, start_frame;
+  /* Timeline ticks are display frames with video, milliseconds for audio-only. */
+  uint32_t frames, video_frames, rate, scale, width, height, start_frame;
   uint32_t time_format, mode, position, from, to, repeat, skipped;
   uint32_t start_tick, pause_tick, drawn, video_on, audio_on, hidden;
   const void *image; /* last decoded frame (BITMAPINFOHEADER + bits) */
@@ -128,12 +131,12 @@ struct avi {
   uint32_t *acum; /* cumulative samples before each chunk */
   uint32_t anext, askip, atotal, aopen;
   uint64_t aqueued;
-  uint32_t aremaining;
+  uint32_t aremaining, audio_end_tick, audio_end_ms, audio_ended;
   struct wa_format pcm;
   uintptr_t wave, acm;
   struct wa_header header[AVI_BUFFERS];
   uint8_t *buffer[AVI_BUFFERS], *packed;
-  uint32_t buffer_bytes, packed_bytes;
+  uint32_t buffer_bytes, packed_bytes,volume;
 };
 static const struct mci_host *host;
 #define AVI_DEVICES 32u
@@ -156,10 +159,13 @@ static void draw(struct avi *a, uintptr_t dc) {
 static int show_frame(struct avi *a, uint32_t frame) {
   if (frame >= a->frames)
     frame = a->frames ? a->frames - 1 : 0;
-  const void *image = AVIStreamGetFrame(a->getter, (int32_t)(a->start_frame + frame));
+  if(!a->video){a->drawn=frame;return 1;}
+  uint32_t source = frame < a->video_frames ? frame : a->video_frames - 1;
+  const void *image = AVIStreamGetFrame(a->getter, (int32_t)(a->start_frame + source));
   if (!image)
     return 0;
   a->image = image;
+  play_notify("mciavi32.dll","intro");
   a->drawn = frame;
   if (a->window) {
     uintptr_t dc = GetDC(a->window);
@@ -231,15 +237,23 @@ static uint32_t ms_of(struct avi *a, uint32_t frame) {
 static uint32_t frame_of(struct avi *a, uint32_t ms) {
   return (uint32_t)((uint64_t)ms * a->rate / ((uint64_t)a->scale * 1000));
 }
-static uint32_t to_frame(struct avi *a, uint32_t v, uint32_t *out) {
+/* PLAY's inclusive endpoint selects the frame containing that millisecond.
+ * SEEK/FROM round up separately so reported frame timestamps round-trip. */
+static uint32_t convert_frame(struct avi *a, uint32_t v, uint32_t *out, int round_up) {
   uint64_t f = a->time_format == MCI_FORMAT_MILLISECONDS
-                   ? ((uint64_t)v * a->rate + (uint64_t)a->scale * 1000 - 1) /
+                   ? ((uint64_t)v * a->rate + (round_up ? (uint64_t)a->scale * 1000 - 1 : 0)) /
                          ((uint64_t)a->scale * 1000)
                    : v;
   if (!a->frames || f >= a->frames)
     return MCIERR_OUTOFRANGE;
   *out = (uint32_t)f;
   return 0;
+}
+static uint32_t to_frame(struct avi *a, uint32_t v, uint32_t *out) {
+  return convert_frame(a, v, out, 0);
+}
+static uint32_t to_seek_frame(struct avi *a, uint32_t v, uint32_t *out) {
+  return convert_frame(a, v, out, 1);
 }
 static uint32_t from_frame(struct avi *a, uint32_t frame) {
   return a->time_format == MCI_FORMAT_MILLISECONDS ? ms_of(a, frame) : frame;
@@ -360,9 +374,10 @@ static uint32_t audio_start(struct avi *a, uint32_t from_frame) {
   if (!a->afixed)
     while (chunk + 1 < a->achunks && a->acum[chunk + 1] <= sample)
       chunk++;
-  if (waveOutOpen(&a->wave, 0, &a->pcm, 0, 0, 0)) {
+  if (waveOutOpen(&a->wave, UINT32_MAX, &a->pcm, 0, 0, 0)) {
     return MCIERR_WAVE_OUTPUTSUNSUITABLE;
   }
+  if(CiukiWaveSetGain(a->wave,a->volume&65535,a->volume>>16)){audio_release(a);return MCIERR_DRIVER;}
   if (a->atag != 1 &&
       acmStreamOpen(&a->acm, 0, a->aformat, &a->pcm, 0, 0, 0, 0)) {
     audio_release(a);
@@ -386,6 +401,7 @@ static uint32_t audio_start(struct avi *a, uint32_t from_frame) {
   a->anext = chunk;
   a->askip = (uint32_t)sample - (a->afixed ? chunk * a->aspb : a->acum[chunk]);
   a->aqueued = 0;
+  a->audio_ended=0;
   a->aopen = 1;
   for (unsigned i = 0; i < AVI_BUFFERS; i++) {
     uint32_t error = audio_fill(a, i);
@@ -429,11 +445,12 @@ static uint32_t avi_open(struct mci_device *d, uint32_t flags,
   if (!a)
     return MCIERR_OUT_OF_MEMORY;
   w32_fill(a, 0, sizeof(*a));
-  a->video_on = a->audio_on = 1;
+  a->audio_on = 1;
   a->time_format = MCI_FORMAT_FRAMES;
   a->device = d;
   AVIFileInit();
   uint32_t e = 0;
+  a->volume=0xffffffffu;
   int32_t r = AVIFileOpenA(&a->file, d->element, 0, 0);
   if (r) {
     host->free(a);
@@ -441,15 +458,19 @@ static uint32_t avi_open(struct mci_device *d, uint32_t flags,
                                      : MCIERR_INVALID_FILE;
   }
   uint8_t info[140];
-  if (AVIFileGetStream(a->file, &a->video, 0x73646976u, 0) ||
-      AVIStreamInfoA(a->video, info, sizeof(info)))
-    e = MCIERR_INVALID_FILE;
-  if (!e) {
+  r=AVIFileGetStream(a->file,&a->video,0x73646976u,0);
+  if(!r) {
+    a->video_on=1;
+    if(AVIStreamInfoA(a->video,info,sizeof(info)))e=MCIERR_INVALID_FILE;
+  }else if(r!=(int32_t)0x8004406du) { /* AVIERR_NODATA alone means no track. */
+    e=r==(int32_t)0x80044067u ? MCIERR_OUT_OF_MEMORY : MCIERR_INVALID_FILE;
+  }
+  if (!e && a->video) {
     a->scale = w32_u32(info + 20);
     a->rate = w32_u32(info + 24);
     a->start_frame = (uint32_t)AVIStreamStart(a->video);
     int32_t length = AVIStreamLength(a->video);
-    a->frames = length > 0 ? (uint32_t)length : 0;
+    a->frames = a->video_frames = length > 0 ? (uint32_t)length : 0;
     int32_t size = 0;
     if (!a->scale || !a->rate || !a->frames ||
         AVIStreamReadFormat(a->video, 0, 0, &size) || size < 40)
@@ -458,7 +479,7 @@ static uint32_t avi_open(struct mci_device *d, uint32_t flags,
     if (!e && !a->getter)
       e = MCIERR_INVALID_FILE; /* no installed decompressor */
   }
-  if (!e) {
+  if (!e && a->video) {
     const uint8_t *first = AVIStreamGetFrame(a->getter, (int32_t)a->start_frame);
     if (!first)
       e = MCIERR_INVALID_FILE;
@@ -469,7 +490,12 @@ static uint32_t avi_open(struct mci_device *d, uint32_t flags,
       a->image = first;
     }
   }
-  if (!e && !AVIFileGetStream(a->file, &a->audio, 0x73647561u, 0)) {
+  if(!e) {
+    r=AVIFileGetStream(a->file,&a->audio,0x73647561u,0);
+    if(r && r!=(int32_t)0x8004406du)
+      e=r==(int32_t)0x80044067u ? MCIERR_OUT_OF_MEMORY : MCIERR_INVALID_FILE;
+  }
+  if (!e && a->audio) {
     /* Sound track: PCM or an ACM-decodable format; otherwise silent. */
     int32_t size = sizeof(a->aformat);
     uint8_t ainfo[140];
@@ -533,14 +559,31 @@ static uint32_t avi_open(struct mci_device *d, uint32_t flags,
       }
     }
   }
-  if (!e) {
+  if(!e && a->video && a->audio) {
+    /* Ordinary AVI can also end its video before its PCM track. Keep a
+     * presentation timeline distinct from the bounded source-frame stream. */
+    uint64_t total=(uint64_t)a->atotal*a->rate,unit=(uint64_t)a->arate*a->scale;
+    uint64_t ticks=total/unit+!!(total%unit);
+    if(ticks>0x7fffffffu)e=MCIERR_INVALID_FILE;
+    else if(ticks>a->frames)a->frames=(uint32_t)ticks;
+  }
+  if(!e && !a->video) {
+    if(!a->audio || !a->atotal)e=MCIERR_INVALID_FILE;
+    else {
+      uint64_t ticks=((uint64_t)a->atotal*1000+a->arate-1)/a->arate;
+      if(!ticks || ticks>0xffffffffu)e=MCIERR_INVALID_FILE;
+      else {a->frames=(uint32_t)ticks;a->scale=1;a->rate=1000;
+        a->time_format=MCI_FORMAT_MILLISECONDS;}
+    }
+  }
+  if (!e && a->video) {
     a->drawdib = DrawDibOpen();
     if (!a->drawdib)
       e = MCIERR_OUT_OF_MEMORY;
   }
   a->dest = (struct mci_rect){0, 0, (int32_t)a->width, (int32_t)a->height};
   a->source = a->dest;
-  if (!e) {
+  if (!e && a->video) {
     /* Default window: hidden until play; a parent/style from "open". */
     uint32_t style = (flags & MCI_DGV_OPEN_WS) ? p->style : WS_OVERLAPPEDWINDOW;
     uintptr_t parent = (flags & MCI_DGV_OPEN_PARENT) ? p->parent : 0;
@@ -569,8 +612,7 @@ static uint32_t avi_open(struct mci_device *d, uint32_t flags,
       AVIStreamGetFrameClose(a->getter);
     if (a->audio)
       AVIStreamRelease(a->audio);
-    if (a->video)
-      AVIStreamRelease(a->video);
+    if(a->video)AVIStreamRelease(a->video);
     AVIFileRelease(a->file);
     host->free(a->acum);
     host->free(a);
@@ -631,11 +673,11 @@ static void avi_close(struct mci_device *d) {
     else
       PostMessageA(a->own, WM_CIUKI_AVI_DESTROY, 0, 0);
   }
-  DrawDibClose(a->drawdib);
-  AVIStreamGetFrameClose(a->getter);
+  if(a->drawdib)DrawDibClose(a->drawdib);
+  if(a->getter)AVIStreamGetFrameClose(a->getter);
   if (a->audio)
     AVIStreamRelease(a->audio);
-  AVIStreamRelease(a->video);
+  if(a->video)AVIStreamRelease(a->video);
   AVIFileRelease(a->file);
   host->free(a->acum);
   if (!avi_cleanup(a)) {
@@ -646,6 +688,20 @@ static void avi_close(struct mci_device *d) {
 }
 static uint32_t elapsed(struct avi *a) {
   uint32_t now = a->mode == PAUSED ? a->pause_tick : GetTickCount();
+  if(a->wave){
+    struct {uint32_t type,value[2];} position={1,{0,0}};
+    if(!waveOutGetPosition(a->wave,&position,sizeof(position))){
+      uint32_t end=(uint32_t)(a->aqueued*1000/a->arate);
+      if(!a->aremaining && a->anext>=a->achunks && position.value[0]>=end){
+        /* A short soundtrack can end before its video. Continue from the
+         * observed audible endpoint; an underrun never advances video. */
+        if(!a->audio_ended){a->audio_ended=1;a->audio_end_tick=now;a->audio_end_ms=position.value[0];}
+        return a->audio_end_ms+now-a->audio_end_tick;
+      }
+      return position.value[0];
+    }
+    return ms_of(a,a->drawn-a->from);
+  }
   return now - a->start_tick;
 }
 static void playback_failure(struct mci_device *d, struct avi *a, uint32_t error) {
@@ -668,7 +724,7 @@ static void avi_service(struct mci_device *d, uint32_t now) {
   if (target > a->to)
     target = a->to;
   if (target != a->drawn) {
-    if (target > a->drawn + 1)
+    if (a->video && target > a->drawn + 1)
       a->skipped += target - a->drawn - 1;
     if (!show_frame(a, target)) { playback_failure(d, a, MCIERR_INVALID_FILE); return; }
   }
@@ -705,7 +761,7 @@ static uint32_t start(struct mci_device *d, struct avi *a, uint32_t from,
   a->repeat = !!(flags & MCI_DGV_PLAY_REPEAT);
   a->mode = PLAYING;
   a->skipped = 0;
-  if ((flags & MCI_MCIAVI_PLAY_FULLSCREEN) && a->window == a->own) {
+  if (a->video && (flags & MCI_MCIAVI_PLAY_FULLSCREEN) && a->window == a->own) {
     /* Approximation: a top-level window covering the primary screen with
      * the movie scaled to fit, not a display-mode switch. */
     int cx = GetSystemMetrics(0), cy = GetSystemMetrics(1);
@@ -724,7 +780,7 @@ static uint32_t start(struct mci_device *d, struct avi *a, uint32_t from,
                                 (int32_t)(a->width * k),
                                 (int32_t)(a->height * k)};
     SetWindowPos(a->own, (uintptr_t)-1, 0, 0, cx, cy, 0x0040);
-  } else if (a->window == a->own && !a->hidden)
+  } else if (a->window && a->window == a->own && !a->hidden)
     ShowWindow(a->own, 5);
   a->start_tick = GetTickCount();
   uint32_t error = show_frame(a, from) ? audio_start(a, from) : MCIERR_INVALID_FILE;
@@ -748,7 +804,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
       return MCIERR_NULL_PARAMETER_BLOCK;
     if (flags & MCI_DGV_PLAY_REVERSE)
       return MCIERR_UNSUPPORTED_FUNCTION;
-    if ((flags & MCI_FROM) && (e = to_frame(a, p->from, &from)))
+    if ((flags & MCI_FROM) && (e = to_seek_frame(a, p->from, &from)))
       return e;
     if ((flags & MCI_TO) && (e = to_frame(a, p->to, &to)))
       return e;
@@ -757,6 +813,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     if (a->mode != STOPPED && !(flags & MCI_FROM) && to == a->to &&
         !(flags & (MCI_MCIAVI_PLAY_FULLSCREEN | MCI_DGV_PLAY_REPEAT))) {
       if (a->mode == PAUSED) {
+        if(a->audio_ended)a->audio_end_tick+=GetTickCount()-a->pause_tick;
         a->start_tick += GetTickCount() - a->pause_tick;
         if (a->wave)
           waveOutRestart(a->wave);
@@ -780,6 +837,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return 0;
   case MCI_RESUME:
     if (a->mode == PAUSED) {
+      if(a->audio_ended)a->audio_end_tick+=GetTickCount()-a->pause_tick;
       a->start_tick += GetTickCount() - a->pause_tick;
       if (a->wave)
         waveOutRestart(a->wave);
@@ -798,7 +856,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     if (flags & MCI_TO) {
       if (!p)
         return MCIERR_NULL_PARAMETER_BLOCK;
-      if ((e = to_frame(a, p->to, &to)))
+      if ((e = to_seek_frame(a, p->to, &to)))
         return e;
     } else if (flags & MCI_SEEK_TO_END)
       to = a->frames - 1;
@@ -808,6 +866,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return 0;
   }
   case MCI_STEP: {
+    if(!a->video)return MCIERR_UNSUPPORTED_FUNCTION;
     struct mci_step *p = parms;
     uint32_t n = 1;
     if (flags & MCI_DGV_STEP_FRAMES) {
@@ -861,7 +920,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
       kind = MCI_RESOURCE_RETURNED;
       break;
     case MCI_DGV_STATUS_VIDEO:
-      p->value = boolean((int)a->video_on);
+      p->value = boolean(a->video && a->video_on);
       kind = MCI_RESOURCE_RETURNED;
       break;
     case MCI_DGV_STATUS_AUDIO:
@@ -880,10 +939,11 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
       p->value = 1000;
       break;
     case MCI_DGV_STATUS_FRAME_RATE:
+      if(!a->video)return MCIERR_UNSUPPORTED_FUNCTION;
       p->value = (uint32_t)((uint64_t)a->rate * 1000 / a->scale);
       break;
     case MCI_DGV_STATUS_WINDOW_VISIBLE:
-      p->value = boolean(IsWindowVisible(a->window));
+      p->value = boolean(a->window && IsWindowVisible(a->window));
       kind = MCI_RESOURCE_RETURNED;
       break;
     case MCI_DGV_STATUS_WINDOW_MINIMIZED:
@@ -899,6 +959,20 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     }
     return kind;
   }
+  case MCI_SETAUDIO: {
+    const struct mci_setaudio *p=parms;
+    uint32_t allowed=MCI_DGV_SETAUDIO_LEFT|MCI_DGV_SETAUDIO_RIGHT|MCI_DGV_SETAUDIO_ITEM|MCI_DGV_SETAUDIO_VALUE|MCI_DGV_SETAUDIO_OUTPUT|MCI_WAIT;
+    if(!p)return MCIERR_NULL_PARAMETER_BLOCK;
+    if(!a->audio)return MCIERR_UNSUPPORTED_FUNCTION;
+    if((flags&~allowed) || !(flags&MCI_DGV_SETAUDIO_ITEM) || !(flags&MCI_DGV_SETAUDIO_VALUE) || p->item!=MCI_DGV_SETAUDIO_VOLUME)return MCIERR_UNSUPPORTED_FUNCTION;
+    if(p->value>1000)return MCIERR_OUTOFRANGE;
+    uint32_t channels=flags&(MCI_DGV_SETAUDIO_LEFT|MCI_DGV_SETAUDIO_RIGHT),level=p->value*65535u/1000;
+    uint32_t next=a->volume;
+    if(!channels || (channels&MCI_DGV_SETAUDIO_LEFT))next=(next&0xffff0000u)|level;
+    if(!channels || (channels&MCI_DGV_SETAUDIO_RIGHT))next=(next&0x0000ffffu)|(level<<16);
+    if(a->wave && CiukiWaveSetGain(a->wave,next&65535,next>>16))return MCIERR_DRIVER;
+    a->volume=next;return 0;
+  }
   case MCI_SET: {
     struct mci_set *p = parms;
     if (!p)
@@ -912,7 +986,9 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
       return MCIERR_MISSING_PARAMETER;
     if ((flags & MCI_SET_ON) && (flags & MCI_SET_OFF))
       return MCIERR_FLAGS_NOT_COMPATIBLE;
+    if ((flags & MCI_SET_VIDEO) && !a->video)return MCIERR_UNSUPPORTED_FUNCTION;
     if (flags & MCI_SET_TIME_FORMAT) {
+      if(!a->video && p->time_format!=MCI_FORMAT_MILLISECONDS)return MCIERR_BAD_TIME_FORMAT;
       if (p->time_format != MCI_FORMAT_FRAMES &&
           p->time_format != MCI_FORMAT_MILLISECONDS)
         return MCIERR_BAD_TIME_FORMAT;
@@ -965,10 +1041,11 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
       p->value = boolean(a->audio != 0);
       return MCI_RESOURCE_RETURNED;
     case MCI_GETDEVCAPS_HAS_VIDEO:
+    case MCI_DGV_GETDEVCAPS_CAN_STRETCH:
+      p->value=boolean(a->video!=0);return MCI_RESOURCE_RETURNED;
     case MCI_GETDEVCAPS_USES_FILES:
     case MCI_GETDEVCAPS_COMPOUND_DEVICE:
     case MCI_GETDEVCAPS_CAN_PLAY:
-    case MCI_DGV_GETDEVCAPS_CAN_STRETCH:
       p->value = boolean(1);
       return MCI_RESOURCE_RETURNED;
     case MCI_GETDEVCAPS_DEVICE_TYPE:
@@ -976,7 +1053,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
                                   MCI_DEVTYPE_DIGITAL_VIDEO);
       return MCI_RESOURCE_RETURNED;
     case MCI_DGV_GETDEVCAPS_MAX_WINDOWS:
-      p->value = 1;
+      p->value = a->video ? 1 : 0;
       return 0;
     case MCI_DGV_GETDEVCAPS_MAXIMUM_RATE:
     case MCI_DGV_GETDEVCAPS_MINIMUM_RATE:
@@ -986,6 +1063,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return MCIERR_UNSUPPORTED_FUNCTION;
   }
   case MCI_WINDOW: {
+    if(!a->video)return MCIERR_NO_WINDOW;
     struct mci_window *p = parms;
     if (!p)
       return MCIERR_NULL_PARAMETER_BLOCK;
@@ -1018,6 +1096,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return 0;
   }
   case MCI_PUT: {
+    if(!a->video)return MCIERR_NO_WINDOW;
     struct mci_put *p = parms;
     if (!p)
       return MCIERR_NULL_PARAMETER_BLOCK;
@@ -1046,6 +1125,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return 0;
   }
   case MCI_WHERE: {
+    if(!a->video)return MCIERR_NO_WINDOW;
     struct mci_put *p = parms;
     if (!p)
       return MCIERR_NULL_PARAMETER_BLOCK;
@@ -1074,6 +1154,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return MCI_RECT_RETURNED;
   }
   case MCI_UPDATE: {
+    if(!a->video)return MCIERR_NO_WINDOW;
     struct mci_update *p = parms;
     if (!p || !(flags & MCI_DGV_UPDATE_HDC))
       return MCIERR_MISSING_PARAMETER;
@@ -1085,7 +1166,7 @@ static uint32_t avi_command(struct mci_device *d, uint32_t msg, uint32_t flags,
     return 0;
   }
   case MCI_REALIZE:
-    return 0;
+    return a->video ? 0 : MCIERR_NO_WINDOW;
   case MCI_RECORD:
   case MCI_SAVE:
   case MCI_LOAD:

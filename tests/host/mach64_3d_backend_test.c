@@ -509,6 +509,8 @@ static void faults(unsigned variant)
     case 3: CHECK(e==-EIO && quarantined && m64m_restored(before)); break;
     case 4: CHECK(e==-EIO && quarantined); break;
     case 5: CHECK(e==-EILSEQ && !quarantined && M.device.coverage_mismatches && m64m_restored(before)); break;
+    /* fx-3dquar: the numeric refusals are contained (3D refused, 2D kept);
+     * every other variant charges the 2D engine. */
     case 6: CHECK(e==-ETIMEDOUT && quarantined && M.writes>=20 && M.writes<36 && !m64m_restored(before)); break;
     case 10: case 11: CHECK(e==-EIO && quarantined && !M.writes && !M.memory_writes); break;
     case 8: CHECK(e==-EIO && quarantined && !M.writes); break;
@@ -516,6 +518,9 @@ static void faults(unsigned variant)
     case 12: CHECK(e==-EIO && quarantined && M.device.selfcheck_error && !M.device.minimum_qualified); break;
     case 13: CHECK(e==-EIO && quarantined && M.device.failed_register==0xdd4); break;
     }
+    if (variant==5 || variant==9) CHECK(M.device.refused && M.device.contained && !M.device.lost && M.engine.active &&
+        !M.engine.quarantined && M.engine.cpu_safe && !M.device.dirty);
+    else if (variant) CHECK(quarantined && !M.device.contained && !M.device.refused);
     printf("PASS mach64 containment variant %u: error %d, quarantine %u, writes %llu, failed phase %u\n",
         variant,e,quarantined,(unsigned long long)M.writes,M.device.failed_phase);
     m64m_destroy();
@@ -639,10 +644,19 @@ static void fallback(void)
     CHECK(mach64_3d_backend()->layout(&M.device,&too_large)==-EOPNOTSUPP && !M.writes);
     close_services();
     services(128,96,true,true,true);
+    /* fx-3dquar: a run-time loss of a restored, idle engine is contained:
+     * 3D is lost for the boot, the 2D engine keeps running. */
     mach64_3d_backend()->quarantine(&M.device); /* loss without an enter guard */
-    CHECK(M.device.lost && M.engine.quarantined && !M.engine.cpu_safe && !M.writes);
+    CHECK(M.device.lost && M.device.contained && !M.device.refused && M.engine.active && !M.engine.quarantined &&
+        M.engine.cpu_safe && !M.writes);
     close_services();
-    /* Whole-context fallback: one refused AUTO job retires hardware. */
+    services(128,96,true,true,true);
+    M.engine.cpu_safe=false; /* no idle proof: the loss charges the 2D engine */
+    mach64_3d_backend()->quarantine(&M.device);
+    CHECK(M.device.lost && !M.device.contained && M.engine.quarantined && !M.engine.cpu_safe && !M.writes);
+    close_services();
+    /* fx-gl-fallback: a refused AUTO job runs on the scalar path only; the
+     * next supported job is executed by the engine again. */
     services(128,96,true,true,true);
     static struct render3d_request q;
     struct texspec t={R3D_ARGB8888,64,64,0};
@@ -653,8 +667,9 @@ static void fallback(void)
     CHECK(!submit(&hw,&a,&q) && M.draws>draws); CHECK(!submit(&sw,&b,&q));
     q.flags=R3D_TEXTURED; q.state.sampler[0].filter=R3D_TRILINEAR; draws=M.draws;
     CHECK(!submit(&hw,&a,&q) && M.draws==draws); CHECK(!submit(&sw,&b,&q));
+    CHECK(hw.contexts[0].hardware);
     q.state.sampler[0].filter=R3D_BILINEAR;
-    CHECK(!submit(&hw,&a,&q) && M.draws==draws); CHECK(!submit(&sw,&b,&q));
+    CHECK(!submit(&hw,&a,&q) && M.draws>draws && hw.contexts[0].hardware); CHECK(!submit(&sw,&b,&q));
     compare(&a,&b,64,64,false,false,false);
     destroy(&a,&b);
     /* Texture pool pressure: LRU eviction and re-upload keep results. */
@@ -676,9 +691,11 @@ static void fallback(void)
     }
     compare(&a,&b,64,64,false,false,false);
     destroy(&a,&b);
-    printf("PASS mach64 fallback: unqualified chip software-only, whole-context latch after a refused AUTO state, texture eviction and re-upload\n");
+    printf("PASS mach64 fallback: unqualified chip software-only, per-job scalar draw of a refused AUTO state with hardware resumed, texture eviction and re-upload\n");
     close_services();
-    /* A software work-budget retry must not undo the whole-context latch. */
+    /* fx-gl-fallback: a refused job above the scalar budget of a software
+     * context is admitted for a hardware context (bounded by the hardware
+     * work limit, executed in scalar slices); the context stays hardware. */
     services(256,256,true,true,true);
     a=make_set(&hw,R3D_AUTO,256,256,0,0);
     memset(&q,0,sizeof(q)); q.flags=R3D_CLEAR_COLOR; q.count=6;
@@ -686,15 +703,67 @@ static void fallback(void)
     for (unsigned i=0;i<6;i++) q.vertices[i]=(struct render3d_vertex){i%3==1 ? 256<<16 : 0,
         i%3==2 ? 256<<16 : 0,0,65536,0xffffffffu,0,0};
     draws=M.draws;
-    CHECK(submit(&hw,&a,&q)==-EAGAIN && !hw.contexts[0].hardware && M.draws==draws);
+    CHECK(!submit(&hw,&a,&q) && hw.contexts[0].hardware && M.draws==draws);
     q.count=0; memset(q.vertices,0,sizeof(q.vertices)); memset(&q.state,0,sizeof(q.state));
-    CHECK(!submit(&hw,&a,&q) && M.draws==draws);
+    CHECK(!submit(&hw,&a,&q) && hw.contexts[0].hardware);
     CHECK(!render3d_destroy_context(&hw,7,a.ctx)); close_services();
 }
 
+/* fx-trust-hw, owner decision 2026-11-10: with mach64_3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics (full size,
+ * perspective, alpha and blend stay qualified, the narrow mode included, and
+ * off-grid vertices are admitted); with it on the same difference refuses; a
+ * hang or a guard overrun still disables 3D and charges the 2D engine. */
+static void nogate(void)
+{
+    for (unsigned variant=0;variant<5;variant++) {
+        mach64_3d_precision_gate=variant==1;
+        unsigned w=variant==4 ? 128 : 320,h=variant==4 ? 96 : 240;
+        m64m_init(w,h);
+        struct render3d_service scratch,full,reference;
+        m64m_resources(&scratch,64,64,true,false); M.device.consumer=&scratch;
+        CHECK(!mach64_3d_probe(&M.device) && M.device.minimum_qualified);
+        M.device.consumer=0; CHECK(!render3d_close(&scratch));
+        M.device.fullsize_testing=true;
+        m64m_resources(&full,w,h,true,true); m64m_resources(&reference,w,h,false,true);
+        M.device.fullsize_testing=false; M.device.consumer=&full;
+        if (variant<2) M.color_bias=6;
+        if (variant==2) M.hang_after_draw=true;
+        if (variant==3) M.corrupt_guard=true;
+        int e=mach64_3d_fullsize_probe(&M.device,&reference);
+        printf("Mach64 nogate variant=%u: e=%d qualified=%u perspective=%u alpha=%u blend=%u mismatches=%u channel_error=%u lost=%u\n",
+            variant,e,M.device.qualified,M.device.perspective_qualified,M.device.alpha_qualified,M.device.blend_qualified,
+            M.device.oracle_mismatches,M.device.max_channel_error,M.device.lost);
+        if (variant==0 || variant==4) {
+            CHECK(!e && M.device.qualified && M.device.perspective_qualified && M.device.alpha_qualified &&
+                M.device.blend_qualified && !M.device.lost && !M.device.precision_samples);
+            if (!variant) CHECK(M.device.oracle_mismatches && M.device.max_channel_error>2);
+            /* A quarter-pixel-off vertex is admitted and encoded (truncated). */
+            static struct render3d_request q; memset(&q,0,sizeof(q));
+            q.flags=R3D_CLEAR_COLOR; q.count=3;
+            q.vertices[0]=(struct render3d_vertex){(4<<16)+1234,(4<<16)+77,0,65536,0xff204080,0,0};
+            q.vertices[1]=(struct render3d_vertex){40<<16,4<<16,0,65536,0xff204080,0,0};
+            q.vertices[2]=(struct render3d_vertex){4<<16,40<<16,0,65536,0xff204080,0,0};
+            struct render3d_resource *r[R3D_REFS]={&full.contexts[0].resources[0]};
+            M.device.consumer=&full;
+            CHECK(!mach64_3d_backend()->validate(&M.device,&q,r));
+            mach64_3d_precision_gate=true; CHECK(mach64_3d_backend()->validate(&M.device,&q,r)==-EOPNOTSUPP);
+            mach64_3d_precision_gate=false;
+        } else CHECK(e && !M.device.qualified && !M.device.perspective_qualified);
+        if (variant==2 || variant==3) CHECK(M.device.lost && M.engine.quarantined);
+        CHECK(!M.locks);
+        M.device.consumer=0;
+        if (M.device.lost) render3d_device_lost(&full);
+        (void)render3d_close(&full); CHECK(!render3d_close(&reference)); m64m_destroy();
+    }
+    puts("PASS Mach64 owner decision 2026-11-10: reference mismatch is diagnostics, hang/guard faults still disable 3D");
+}
 int main(int argc,char **argv)
 {
     const char *mode=argc>1 ? argv[1] : "differential";
+    /* The existing modes test the oracle itself (fx-trust-hw). */
+    mach64_3d_precision_gate=strcmp(mode,"nogate")!=0;
+    if (!strcmp(mode,"nogate")) { nogate(); return 0; }
     if (!strcmp(mode,"encoders")) encoders();
     else if (!strcmp(mode,"differential")) differential();
     else if (!strcmp(mode,"qualification")) qualification();

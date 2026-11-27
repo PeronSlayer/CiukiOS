@@ -1,0 +1,192 @@
+# CiukiOS mplayer: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS mplayer\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/mplayer/main.c
+msgid "Audio CD"
+msgstr "CD audio"
+
+#: apps/mplayer/main.c
+msgid "Media Player"
+msgstr "Lettore multimediale"
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "Frame %u / %u"
+msgstr "Fotogramma %u / %u"
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "Track %u / %u"
+msgstr "Traccia %u / %u"
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "Selection: %u to %u frames"
+msgstr "Selezione: da %u a %u fotogrammi"
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "Selection: %u to %u ms"
+msgstr "Selezione: da %u a %u ms"
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "CD audio unavailable: drive, disc or driver does not support this operation (error %d)."
+msgstr "CD audio non disponibile: l'unità, il disco o il driver non supporta questa operazione (errore %d)."
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "Media operation failed (error %d)."
+msgstr "Operazione multimediale non riuscita (errore %d)."
+
+#: apps/mplayer/main.c
+msgid "Working..."
+msgstr "Elaborazione in corso..."
+
+#: apps/mplayer/main.c
+msgid "Playing"
+msgstr "Riproduzione"
+
+#: apps/mplayer/main.c
+msgid "Paused"
+msgstr "In pausa"
+
+#: apps/mplayer/main.c
+msgid "Stopped"
+msgstr "Interrotto"
+
+#: apps/mplayer/main.c
+#, c-format
+msgid "%s - video in its own window"
+msgstr "%s - video in una finestra separata"
+
+#: apps/mplayer/main.c
+msgid "Sound Recording"
+msgstr "Registrazione audio"
+
+#: apps/mplayer/main.c
+msgid "Open media file"
+msgstr "Apri file multimediale"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-file"
+msgid "&Copy Object"
+msgstr "&Copia oggetto"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-device"
+msgid "&Wave Audio..."
+msgstr "Audio &Wave..."
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-device"
+msgid "&MIDI Sequencer..."
+msgstr "Sequencer &MIDI..."
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-device"
+msgid "&AVI Video..."
+msgstr "Video &AVI..."
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-device"
+msgid "&CD Audio"
+msgstr "&CD audio"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-scale"
+msgid "&Time"
+msgstr "&Ora"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-scale"
+msgid "&Frames"
+msgstr "&Fotogrammi"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-scale"
+msgid "T&racks"
+msgstr "&Tracce"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-options"
+msgid "Auto &rewind"
+msgstr "&Riavvolgimento automatico"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-options"
+msgid "Auto re&peat"
+msgstr "Ri&petizione automatica"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-edit"
+msgid "&Copy Object"
+msgstr "&Copia oggetto"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-bar"
+msgid "&Device"
+msgstr "&Periferica"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-bar"
+msgid "&Scale"
+msgstr "&Scala"
+
+#: apps/mplayer/main.c
+msgctxt "menu:mplayer-bar"
+msgid "&Options"
+msgstr "&Opzioni"
+
+#: apps/mplayer/main.c
+msgctxt "dialog:mplayer"
+msgid "&Play"
+msgstr "Ri&produci"
+
+#: apps/mplayer/main.c
+msgctxt "dialog:mplayer"
+msgid "Pa&use"
+msgstr "P&ausa"
+
+#: apps/mplayer/main.c
+msgctxt "dialog:mplayer"
+msgid "&Stop"
+msgstr "&Interrompi"
+
+#: apps/mplayer/main.c
+msgctxt "dialog:mplayer"
+msgid "Mark &In"
+msgstr "Segna i&nizio"
+
+#: apps/mplayer/main.c
+msgctxt "dialog:mplayer"
+msgid "Mark &Out"
+msgstr "Segna &fine"

@@ -6,6 +6,8 @@
 #include <string.h>
 /* Standalone font-store probes may use this painter without a window theme. */
 #pragma weak desk_theme
+#pragma weak du_emoji_lookup
+#pragma weak desk_emoji_paint
 struct text_painter { struct du_canvas *canvas; uint32_t colour; };
 static int glyph(void *ctx, int x, int y, const struct ciuki_font_bitmap *b)
 {
@@ -41,7 +43,39 @@ int du_text_face(struct du_canvas *c, struct ciuki_font_face *face, unsigned siz
 {
     if (!c || !c->pixels || c->width <= 0 || c->height <= 0 || !s) { errno = EINVAL; return -1; }
     struct text_painter p = {c, colour}; int32_t advance;
-    return ciuki_font_paint(face, size, s, strlen(s), x, baseline, glyph, &p, &advance);
+    size_t bytes=strlen(s);
+    if(!du_emoji_lookup || !desk_emoji_paint)
+        return ciuki_font_paint(face,size,s,bytes,x,baseline,glyph,&p,&advance);
+    /* Keep normal font runs intact (kerning), separating at emoji clusters. */
+    size_t at=0, run=0; int checked=0;
+    while(at<bytes) {
+        size_t used; int cell=du_emoji_lookup(s+at,bytes-at,&used);
+        size_t scalar=1;
+        while(scalar<used && ((unsigned char)s[at+scalar]&0xc0)==0x80) scalar++;
+        if(cell>=0 || used>scalar) {
+            if(at>run) {
+                int result=ciuki_font_paint(face,size,s+run,at-run,x,baseline,glyph,&p,&advance);
+                if(result) return result;
+                x+=(advance+32)/64;
+            }
+            if(cell>=0) {
+                if(!checked) {
+                    struct ciuki_font_size_metrics metrics;
+                    if(ciuki_font_get_size_metrics(face,size,&metrics)) return -1;
+                    checked=1;
+                }
+                unsigned em=(size+32)/64; if(em<1)em=1;
+                struct desk_paint target={c->pixels,c->width,c->height,c->clip.x,c->clip.y,c->clip.w,c->clip.h};
+                desk_emoji_paint(&target,cell,x,baseline,(int)em,colour); x+=(int)em;
+            } else {
+                int result=ciuki_font_paint(face,size,s+at,scalar,x,baseline,glyph,&p,&advance);
+                if(result) return result;
+                x+=(advance+32)/64;
+            }
+            at+=used;run=at;
+        } else at+=used;
+    }
+    return run<bytes ? ciuki_font_paint(face,size,s+run,bytes-run,x,baseline,glyph,&p,&advance) : 0;
 }
 int du_text_ttf(struct du_canvas *c, const char *path, unsigned size, int x, int baseline, const char *s, uint32_t colour)
 {

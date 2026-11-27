@@ -1,3 +1,4 @@
+#include "../pixel_diagnostic.h"
 /* Adapted packet layout and ring publication from Haiku r1beta5,
  * a1f00118db8b858feb73f64ac4dc3d038b82bf9b:
  * src/add-ons/accelerants/intel_extreme/{engine.cpp,commands.h},
@@ -27,15 +28,30 @@
 #define RING_END (INTEL_RING_BYTES - 64u)
 
 static const struct intel_chip chips[]={
-    /* Amendment 2: Linux v6.7 intel-gtt.c:698-731 proves neither chip's
-     * HIC semantics. X.Org's MI_FLUSH is GPU retirement, not publication.
-     * Keep these gates ahead of all I/O; see the reservation evidence audit.
-     * Enabling them also requires their own TOM/TSEG or TOUD/TSEG decode. */
-    {0x3577,0x3575,true,0x01ffffc0u,"i830m_chipset_flush_unproven"},
+    /* fx-i915 round 3, lead decision 7: the 830M and the 865G are admitted
+     * (the 2001-2004 baseline has them; Linux v6.1.100 drives both with the
+     * same i830_chipset_flush, intel-gtt.c 700-735, and decodes their stolen
+     * memory in early-quirks.c, driver.c). Amendment 2's refusal is
+     * superseded; the flush completion is still proven at every
+     * publication (intel_hic_flush). */
+    {0x3577,0x3575,true,0x01ffffc0u,0},
     {0x2562,0x2560,true,0x01ffffc0u,0},
     {0x3582,0x3580,true,0x01ffffc0u,0},
-    {0x2572,0x2570,true,0x01ffffc0u,"i865g_chipset_flush_unproven"},
-    {0x2582,0x2580,false,INTEL_IDLE,0}
+    {0x2572,0x2570,true,0x01ffffc0u,0},
+    {0x2582,0x2580,false,INTEL_IDLE,0},
+    /* fx-i915 round 5 (gen3 production wiring; owner/lead decision of
+     * 2026-11-25: admission follows upstream): the other gen3 chips Linux
+     * v6.1.100 drives with the same ring and BLT code (i915_pci.c
+     * INTEL_I915G/I915GM/I945G/I945GM_IDS, include/drm/i915_pciids.h 71-83;
+     * intel-gtt.c 1289-1300 i915_gtt_driver): E7221, 915GM, 945G, 945GM,
+     * 945GME, with their host bridges (PCI_DEVICE_ID_INTEL_*_HB,
+     * intel-agp.h). The display owner is the precondition of the i915
+     * module's hand-over on these boards. */
+    {0x258a,0x2588,false,INTEL_IDLE,0},
+    {0x2592,0x2590,false,INTEL_IDLE,0},
+    {0x2772,0x2770,false,INTEL_IDLE,0},
+    {0x27a2,0x27a0,false,INTEL_IDLE,0},
+    {0x27ae,0x27ac,false,INTEL_IDLE,0}
 };
 const struct intel_chip *intel_chip_lookup(uint16_t device)
 {
@@ -179,7 +195,7 @@ static int publish(struct intel_engine *s, const void *p, unsigned bytes,
 static int submit(struct intel_engine *s, const uint32_t *words, unsigned n,
                   struct intel_wait *b)
 {
-    uint32_t packet[192];
+    uint32_t packet[256];
     if (!s->active || s->quarantined) return -EIO;
     unsigned overhead=s->chip->gen2 ? 124u : 74u;
     if (n>ARRAY_SIZE(packet)-overhead || (n&1)) return -EINVAL;
@@ -232,6 +248,75 @@ static int sync_engine(void *ctx)
     if (!s->active || s->quarantined) return s->cpu_safe ? 0 : -EIO;
     struct intel_wait b=budget(s);
     return submit(s,0,0,&b);
+}
+int intel_engine_idle(struct intel_engine *s,uint64_t deadline)
+{
+    if (!s || !s->active || s->quarantined) return -ENODEV;
+    struct intel_wait b=budget(s); b.deadline=deadline;
+    return completion(s,&b);
+}
+#define INTEL_HWSTAM 0x2098u
+/* fx-i915 round 3, lead decision 2: the window of the Linux v6.1.100 i915
+ * port is the part of the aperture Linux's GEM would manage
+ * (gt/intel_ggtt.c init_ggtt 549-560: "Let GEM Manage all of the
+ * aperture"; xf86-video-intel 2.21.15 sizes its working set from the
+ * kernel's answer, src/sna/kgem.c 1261-1286 with DRM_IOCTL_I915_GEM_GET_APERTURE,
+ * i915_gem.c 92-112) less what the display owner keeps: the firmware's and
+ * the scanout's entries (valid PTEs this owner never adopts) and its own
+ * ring, status page and DMA entries from `first` on. It is the longest run of
+ * invalid entries below `first`, found after the stop (so nothing of a
+ * running 2D owner is taken), reserved while handed and given back at
+ * take-back. */
+static void free_run(struct intel_engine *s, unsigned *first, unsigned *count)
+{
+    unsigned best=0,best_first=0,run=0;
+    for (unsigned i=0;i<s->first;i++) {
+        if (s->io.pte(s->io.ctx,i)&1u) { run=0; continue; }
+        if (++run>best) { best=run; best_first=i+1-run; }
+    }
+    *first=best_first; *count=best;
+}
+/* HWSTAM: 16 bits on gen2, 32 on gen3 (Linux v6.1.100
+ * gt/intel_engine_cs.c intel_engine_set_hwsp_writemask 360-373: the 16-bit
+ * write for GRAPHICS_VER 2). */
+static uint32_t hwstam(struct intel_engine *s)
+{ uint32_t v=rd(s,INTEL_HWSTAM); return s->chip->gen2 ? v&0xffffu : v; }
+int intel_engine_handover(struct intel_engine *s, struct intel_handover *out)
+{
+    /* fx-i915 round 5: gen3 too (the 915/945 2D ring; its window is the
+     * free run of the GTTADR table below the owner's entries). */
+    if (!s || !out || !s->chip || !s->active || s->quarantined || s->handed) return -EINVAL;
+    /* Entries below `first` are never this owner's: the scan needs no stop,
+     * and a board without a free run keeps its 2D ring running. */
+    unsigned first,count;
+    free_run(s,&first,&count);
+    if (!count) return -ENOSPC;
+    int e=intel_engine_stop(s); /* idle proof, ring disabled, registers and PTEs restored */
+    if (e) return e;
+    s->handed=true;
+    s->handed_hws=rd(s,INTEL_HWS);
+    s->handed_hwstam=hwstam(s);
+    s->handed_first=first; s->handed_pages=count;
+    *out=(struct intel_handover){.window_first=first,.window_pages=count,
+        .hws=s->handed_hws,.hwstam=s->handed_hwstam,.pgtbl=s->pgtbl};
+    return 0;
+}
+int intel_engine_takeback(struct intel_engine *s, uint64_t deadline)
+{
+    if (!s || !s->handed) return -EINVAL;
+    if (!s->io.valid(s->io.ctx) || rd(s,INTEL_PGTBL)!=s->pgtbl) return -EIO;
+    /* The port's destroy put back what it found (i915_port.h): the window
+     * is invalid entries again, the owner's own entries are untouched. */
+    for (unsigned i=0;i<s->handed_pages;i++)
+        if (s->io.pte(s->io.ctx,s->handed_first+i)&1u) return -EBUSY;
+    for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
+        if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return -EBUSY;
+    if (rd(s,INTEL_HWS)!=s->handed_hws || hwstam(s)!=s->handed_hwstam ||
+        (rd(s,INTEL_CTL)&1u) || rd(s,INTEL_TAIL) || (rd(s,INTEL_HEAD)&0x001ffffcu) || !chip_idle(s)) return -EBUSY;
+    s->handed=false; s->stopped=false;
+    int e=intel_engine_start(s);
+    if (e) { if (!s->mapped) s->handed=true; return e; }
+    return intel_engine_selfcheck(s,deadline);
 }
 static bool rect_valid(struct intel_engine *s, const struct fb_rect *r)
 {
@@ -299,6 +384,53 @@ static int copy(void *ctx, const struct fb_rect *r, int32_t dx, int32_t dy)
     s->operations++; return 0;
 }
 static bool cpu_ready(void *ctx) { return ((struct intel_engine *)ctx)->cpu_safe; }
+
+int intel_engine_selfcheck(struct intel_engine *s,uint64_t deadline)
+{
+    if (!s || !s->active || s->quarantined || !intel_mode_valid(&s->fb) || s->fb.width<8)
+        return -ENODEV;
+    struct intel_wait b=budget(s);
+    if ((int64_t)(deadline-b.deadline)<0) b.deadline=deadline;
+    if ((int64_t)(s->io.now(s->io.ctx)-b.deadline)>=0) return -ETIMEDOUT;
+    int e=completion(s,&b);
+    if (e) return e;
+    unsigned bytes=s->fb.bpp/8,count=8*bytes;
+    uint32_t row=(s->fb.height-1)*s->fb.pitch;
+    uint8_t *pixels=s->fb.mapped+row,saved[32],expected[32];
+    memcpy(saved,pixels,count);
+    uint32_t color=0;
+    memcpy(&color,saved,bytes); color^=bytes==2 ? 0x5aa5u : 0x005aa53cu;
+    for (unsigned i=0;i<8;i++) for (unsigned j=0;j<bytes;j++)
+        expected[i*bytes+j]=(uint8_t)(color>>(8*j));
+    uint32_t words[66]={command(s,XY_FILL),control(s,0xf0,s->fb.pitch),
+        (s->fb.height-1)<<16,s->fb.height<<16|4u,0,color};
+    e=submit(s,words,6,&b);
+    if (!e) {
+        uint32_t scratch=s->gpu+INTEL_RING_BYTES+4096;
+        copy_packet(s,words,scratch,16,row,s->fb.pitch,4);
+        unsigned n=8;
+        if (s->chip->gen2) n+=gen2_flush(words+n);
+        else { words[n++]=MI_FLUSH; words[n++]=0; }
+        copy_packet(s,words+n,row+4*bytes,s->fb.pitch,scratch,16,4);
+        e=submit(s,words,n+8,&b);
+    }
+    if (!e && memcmp(pixels,expected,count)) video_pixel_mismatch();
+    if (!s->cpu_safe) {
+        /* A transport failure may still retire. Never restore CPU bytes into
+         * a potentially live writer, even when this was just a diagnostic. */
+        struct intel_wait recovery=budget(s);
+        int proof=completion(s,&recovery);
+        if (proof) return proof;
+    }
+    memcpy(pixels,saved,count);
+    /* Publish CPU restoration before any later engine access. */
+    struct intel_wait recovery=budget(s);
+    int publication=publish(s,0,0,&recovery);
+    if (publication) return publication;
+    if (e) intel_engine_quarantine(s,"pixel_probe_failed");
+    return e;
+}
+
 static unsigned caps(void *ctx)
 { struct intel_engine *s=ctx; return s->active && !s->quarantined ? 1u : 0; }
 static void set_pause(void *ctx, int (*pause)(void *), void *arg)
@@ -338,6 +470,7 @@ int intel_reserve(struct intel_engine *s, const struct fb_device *fb, const stru
 }
 int intel_engine_start(struct intel_engine *s)
 {
+    if (s && s->handed) return -EBUSY;        /* fx-i915: the i915 port owns the engine */
     if (!s || s->quarantined || s->active || s->mapped || !valid(s)) return -ENODEV;
     for (unsigned i=0;i<4;i++) s->saved_ring[i]=rd(s,INTEL_TAIL+i*4);
     s->saved_hws=rd(s,INTEL_HWS);
@@ -347,12 +480,18 @@ int intel_engine_start(struct intel_engine *s)
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return -EBUSY;
     memset(s->memory,0,INTEL_DMA_BYTES);
+    /* The ring and status page start empty again (also after a stop or the
+     * i915 port's take-back): the software TAIL and breadcrumb follow. */
+    s->tail=0; s->seq=0; s->pending=false;
     struct intel_wait b=budget(s);
     int e=publish(s,s->memory,INTEL_DMA_BYTES,&b);
     if (e) return e;
     s->mapped=true;
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         s->io.set_pte(s->io.ctx,s->first+i,s->physical+i*4096u+1u);
+    /* Linux v6.1 intel-gtt.c:844-880: post GTT stores before the chipset
+     * flush, not merely after it. Never enable a partially verified map. */
+    if (!valid(s)) return fault(s,-EIO,"gtt_readback_failed");
     e=publish(s,0,0,&b);
     if (e) return e;
     if (!valid(s)) return fault(s,-EIO,"gtt_readback_failed");
@@ -396,6 +535,8 @@ int intel_engine_stop(struct intel_engine *s)
     }
     for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
         s->io.set_pte(s->io.ctx,s->first+i,s->saved_ptes[i]);
+    for (unsigned i=0;i<INTEL_DMA_PAGES;i++)
+        if (s->io.pte(s->io.ctx,s->first+i)!=s->saved_ptes[i]) return fault(s,-EIO,"gtt_restore_failed");
     int e=s->io.publish(s->io.ctx,0,0,&b);
     if (e) return fault(s,e,e==-ETIMEDOUT ? "chipset_flush_timeout" : "chipset_flush_failed");
     if (!s->io.valid(s->io.ctx)) return fault(s,-EIO,"ownership_changed");

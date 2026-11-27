@@ -7,7 +7,7 @@ static struct source { ACPI_HANDLE handle; uint32_t caps, id; } sources[FW_MAX];
 static unsigned count;
 void fw_classes_reset(void)
 {
-    count = 0; fw_thermal_reset(); fw_ec_reset();
+    count = 0; fw_thermal_reset(); fw_ec_reset(); fw_video_reset();
     memset(&fw_power, 0, sizeof(fw_power));
     memset(fw_power.batteries,0xff,sizeof(fw_power.batteries));
     memset(fw_power.zones,0xff,sizeof(fw_power.zones));

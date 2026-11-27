@@ -26,6 +26,7 @@ bool drivers_input_firmware(void)
 }
 static const uint8_t *pending_report;
 static unsigned pending_length, key_logs, drops, log_calls;
+static int packet_error;
 static char last_drop[256];
 static uint64_t input_now(void *cookie) { (void)cookie; return input_tick; }
 static int input_packet(struct usb_device *d, unsigned ep, unsigned pid, unsigned toggle,
@@ -33,6 +34,7 @@ static int input_packet(struct usb_device *d, unsigned ep, unsigned pid, unsigne
 {
     (void)d; (void)toggle;
     CHECK(ep == 1 && pid == USB_PID_IN && periodic && length >= pending_length);
+    if (packet_error) return packet_error;
     if (!pending_report) return -USB_EAGAIN;
     memcpy(buffer, pending_report, pending_length);
     pending_report = 0;
@@ -202,6 +204,28 @@ static void mouse_regression(struct process *p, int fd, struct usb_device *mouse
     mouse_events(p,fd,mouse,qemu[2],4,4,0,0,-127);
     mouse_events(p,fd,mouse,qemu[3],4,0,0,0,0);
     puts("PASS F1-68 exact 52-byte QEMU descriptor: left/right/middle, signed motion and wheel through production grant");
+    /* fx-phantomclick: a descriptor with two mouse report IDs. Linux hid-input
+     * compares every field with its own previous value, so a motion-only
+     * report of the second ID is no release of the first ID's held button
+     * (the shared previous[0] turned every alternating report into a release
+     * and a fresh press: continuous phantom clicks). */
+    static const uint8_t twin[]={
+        0x05,1,0x09,2,0xa1,1,0x85,1,0x09,1,0xa1,0,0x05,9,0x19,1,0x29,3,0x15,0,0x25,1,0x95,3,0x75,1,0x81,2,
+        0x95,1,0x75,5,0x81,1,0x05,1,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7f,0x75,8,0x95,3,0x81,6,0xc0,0xc0,
+        0x05,1,0x09,2,0xa1,1,0x85,2,0x09,1,0xa1,0,0x05,9,0x19,1,0x29,3,0x15,0,0x25,1,0x95,3,0x75,1,0x81,2,
+        0x95,1,0x75,5,0x81,1,0x05,1,0x09,0x30,0x09,0x31,0x09,0x38,0x15,0x81,0x25,0x7f,0x75,8,0x95,3,0x81,6,0xc0,0xc0};
+    CHECK(usb_mouse_parse(h,twin,sizeof(twin)) && h->mouse_reports==2 && h->report_ids && h->wheel);
+    CHECK(!h->previous[0] && !h->mouse_buttons[0] && !h->mouse_buttons[1]);
+    static const uint8_t t1[]={1,1,3,0,0}, t2[]={2,0,5,0,0}, t3[]={1,1,2,0,0}, t4[]={2,1,1,0,0}, t5[]={1,0,1,0,0}, t6[]={2,0,0,0,0};
+    mouse_events(p,fd,mouse,t1,5,1,3,0,0);   /* report 1: left down */
+    mouse_events(p,fd,mouse,t2,5,1,5,0,0);   /* report 2: motion only, report 1's button stays held */
+    mouse_events(p,fd,mouse,t3,5,1,2,0,0);   /* report 1 again: still one press */
+    mouse_events(p,fd,mouse,t4,5,1,1,0,0);   /* report 2 presses what the device holds: ignored (input_get_disposition) */
+    mouse_events(p,fd,mouse,t5,5,0,1,0,0);   /* report 1 releases: the one release */
+    mouse_events(p,fd,mouse,t6,5,0,0,0,0);   /* report 2's release of a button no longer held: nothing */
+    CHECK(grant_input_read(p,fd,BUFFER,8)==-EAGAIN);
+    CHECK(!h->previous[0] && !h->mouse_buttons[0] && !h->mouse_buttons[1]);
+    puts("PASS fx-phantomclick two mouse report IDs: per-report button state, one press and one release, a motion-only report is no release");
     g_boot.flags=CBI_F_VERBOSE;
 }
 #include "hid_integration.h"
@@ -241,8 +265,14 @@ static void joystick_grant_test(struct process *p,int fd)
         event[0].generation==42 && event[0].source==INPUT_NATIVE && event[0].value==16384);
     puts("PASS F1-113 input-grant headers/extent/user ranges/authority, common controls, stale provider and native analog event locator");
 }
+#ifdef CIUKI_HID_LINUX_E2E
+#include "input_grant_linux.inc"
+#endif
 int main(int argc, char **argv)
 {
+#ifdef CIUKI_HID_LINUX_E2E
+    if (argc == 2 && !strcmp(argv[1], "--linux")) return linux_main();
+#endif
     bool exact_only = argc == 2 && !strcmp(argv[1], "--exact");
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller; proc_init();

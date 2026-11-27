@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production console with counted row claims and a RAM framebuffer.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -6,25 +7,35 @@
 #include <ciuki/kernel.h>
 #include <ciuki/task.h>
 #include <ciuki/fbdev.h>
+#include <ciuki/biosvm.h>
 #define CIUKI_CPU_H
-#define P2V(p) ((void *)(uintptr_t)(p))
+static uint16_t text_cells[80*25];
+#define P2V(p) ((p)==0xB8000 ? (void *)text_cells : (void *)(uintptr_t)(p))
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"console:%d: %s\n",__LINE__,#c);exit(1); } } while (0)
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
 static uint8_t pixels[640*480*4];
+#ifndef CONSOLE_REAL_FONTS
+const uint8_t font_cfn_latin1[96+96*32]={0};
 const uint8_t font_cfn_regular[95+95*32]={0};
+#endif
 static uint32_t flags=0x200;
 static unsigned claims,moves,points,locks;
 static bool take_display, claim_held, deny_claim;
+static bool allow_irq_off;
+static unsigned unmaps;
+static uint8_t emergency[65536+32], reference[sizeof(pixels)];
+static bool emergency_available=true;
+void *biosvm_video_window_panic(uint32_t *bytes) { CHECK(!flags);*bytes=65536;return emergency_available ? emergency+16 : NULL; }
 static uint32_t irq_save(void) { uint32_t f=flags;flags=0;locks++;return f; }
 static void irq_restore(uint32_t f) { flags=f; }
 static struct fb_device device;
-const struct fb_device *fbdev_get(void) { CHECK(flags & 0x200); return &device; }
+const struct fb_device *fbdev_get(void) { CHECK((flags & 0x200) || allow_irq_off); return &device; }
 bool fbdev_console_begin(void) { CHECK(!claim_held); claims++; if (deny_claim) return false; claim_held=true; return true; }
 void fbdev_console_end(void) { CHECK((flags & 0x200) && claim_held); claim_held=false; }
 void fbdev_console_region(uint32_t bytes) { (void)bytes; }
 void *vmm_map_framebuffer(uint32_t p,uint32_t n) { (void)p;CHECK(n<=sizeof(pixels));return pixels; }
-void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n; }
+void vmm_revoke_mmio(void *p,uint32_t n) { (void)p;(void)n;unmaps++; }
 uint64_t ktime_cycles(void) { return g_ticks*1000; }
 void kpreempt_point(void) { CHECK(!claim_held); points++; if (take_display) { take_display=false;console_display_owned(true); } }
 void serial_write(const char *s,size_t n) { (void)s;(void)n; }
@@ -50,9 +61,38 @@ static unsigned finish_frame(void)
 }
 int main(void)
 {
+    /* The screen history stores Latin-1, but a ROM VGA cell takes CP437. */
+    con_kind=CON_TEXT; cols=80; rows=25;
+    console_write("\xc3\xa8\xc3\xa0\xc3\xa9\xc3\xac\xc3\xb2\xc3\xb9\xc3\x89\xc3\x80",16);
+    CHECK(linelen==8 && (uint8_t)linebuf[0]==0xe8);
+    for (unsigned i=0;i<linelen;i++) draw_cell(i,0,linebuf[i]);
+    static const uint8_t expected[]={0x8a,0x85,0x82,0x8d,0x95,0x97,0x90,'?'};
+    for (unsigned i=0;i<sizeof(expected);i++) CHECK(text_cells[i]==(0x1f00|expected[i]));
+    memset(text_cells,0,sizeof(text_cells));
+    linelen=cur_col=cur_row=0; linebuf[0]=0;
     g_boot=(struct ciuki_boot_info){.fb_phys=1,.fb_pitch=640*4,.fb_width=640,.fb_height=480,.fb_bpp=32,
         .fb_red_pos=16,.fb_green_pos=8,.fb_blue_pos=0,.fb_red_size=8,.fb_green_size=8,.fb_blue_size=8};
     CHECK(console_init_lfb());claims=points=0;
+    console_write("\xc3",1); CHECK(!linelen);
+    console_write("\xa8 \xc3\x80\xc3\x89\xc3\x8c\xc3\x92\xc3\x99",12);
+    CHECK(linelen==7 && !memcmp(linebuf,"\xe8 \xc0\xc9\xcc\xd2\xd9",7));
+#ifdef CONSOLE_REAL_FONTS
+    /* Real CFN, through draw_cell: Italian accents use their own ink. */
+    bool different=false,ink=false;
+    draw_enabled=true;
+    for(unsigned c=0;c<7;c++) draw_cell(c,0,linebuf[c]);
+    for(unsigned y=0;y<CELL_H;y++) for(unsigned x=0;x<CELL_W;x++) {
+        unsigned at=y*640*4+x*4; uint32_t pixel; memcpy(&pixel,pixels+at,4);
+        const uint8_t *g=font_cfn_latin1+96+(0xe8-160)*32+2*y;
+        uint16_t bits=(uint16_t)(g[0]|g[1]<<8);
+        CHECK(pixel==pack((bits&(0x8000u>>x)) ? fg : bg));
+        ink|=!!bits;
+        const uint8_t *q=font_cfn_regular+95+('?' -32)*32+2*y;
+        different|=g[0]!=q[0] || g[1]!=q[1];
+    }
+    CHECK(ink && different);
+#endif
+    console_write("\n",1); CHECK(!linelen);
     char cr[257];memset(cr,'\r',sizeof(cr));
     unsigned before_cr=locks;console_write(cr,sizeof(cr));
     CHECK(locks-before_cr>=5 && !linelen && flags==0x200);
@@ -85,5 +125,39 @@ int main(void)
     old=claims;console_reclaim();console_write("panic\n",6);
     CHECK(claims==old+rows*((cols+PAINT_CELLS-1)/PAINT_CELLS) && !pinned_page);
     CHECK(flags==0x200 && !claim_held);
+    /* Actual console.c on a banked desktop; guard both the shadow and the
+     * aperture. Normal service draws RAM; panic writes the parked bank
+     * directly, even when the interrupted presenter holds its claim. */
+    for (unsigned bits=8;bits<=32;bits+=8) {
+        panic_drawing=panic_window=false;allow_irq_off=false;flags=0x200;
+        device=(struct fb_device){.present=true,.windowed=true,.mapped=pixels,.width=640,.height=480,
+            .bpp=bits,.pitch=640*(bits/8),.size=640*480*(bits/8),
+            .red_size=bits==8 ? 3 : bits==16 ? 5 : 8,.red_pos=bits==8 ? 5 : bits==16 ? 11 : 16,
+            .green_size=bits==8 ? 3 : bits==16 ? 6 : 8,.green_pos=bits<=16 ? (bits==8 ? 2 : 5) : 8,
+            .blue_size=bits==8 ? 2 : bits==16 ? 5 : 8};
+        memset(pixels,0xa5,sizeof(pixels));memset(emergency,0xa5,sizeof(emergency));
+        console_framebuffer_changed(&device);
+        console_write("windowed console\n",17);g_ticks+=100;finish_frame();
+        CHECK(pixels[0]!=0xa5 || pixels[1]!=0xa5); /* includes the 8-bit store */
+        memcpy(reference,pixels,sizeof(pixels));
+        unsigned old_unmaps=unmaps;console_framebuffer_revoke();CHECK(unmaps==old_unmaps && !fb);
+        console_framebuffer_changed(&device);
+        flags=0;allow_irq_off=true;deny_claim=claim_held=true;
+        old=claims;unsigned old_points=points;
+        console_reclaim();console_write("panic on banked adapter\n",24);
+        CHECK(!flags && claims==old && points==old_points && fb==emergency+16 && panic_window);
+        CHECK(rows==65536/device.pitch/CELL_H && !memcmp(reference,pixels,sizeof(pixels)));
+        CHECK(emergency[16]!=0xa5 || emergency[17]!=0xa5);
+        for (unsigned i=0;i<16;i++) CHECK(emergency[i]==0xa5 && emergency[sizeof(emergency)-1-i]==0xa5);
+        /* A complete row is visible, including the last committed line
+         * when only one text row fits (640x480x32). */
+        CHECK(!memcmp(hist[(hist_head+HIST_LINES-1)%HIST_LINES],"panic on banked adapter",22));
+        emergency_available=false;panic_window=false;fb_shadow=true;
+        console_reclaim();CHECK(!fb && !panic_window);emergency_available=true;
+        deny_claim=claim_held=false;
+    }
+    flags=0x200;allow_irq_off=false;
+    puts("PASS windowed console: 8/16/24/32-bit RAM rendering, no RAM unmap, IF-clear panic to bank zero without claim/yield/BIOS, guarded aperture and unavailable-bank refusal");
     puts("console latency: <=8 cells/one scanline per call, IF enabled, claim released before yield, scroll, busy/grant retry, pinned-page silence and panic PASS");
+    return 0;
 }

@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import runpy
 from pathlib import Path
 import subprocess
 import sys
@@ -23,40 +24,63 @@ ICON_NOTICES = _system_icons.NOTICES
 ICON_FILES = ("tango.cis", *ICON_NOTICES, *_system_icons.output_names())
 # Accessories recovered from the 0.8 line (apps/accessories; launcher names in apps/desktop/catalog.h).
 ACCESSORIES = {
+    "briefcase": ["briefcase_main.c", "briefcase_view.c", "briefcase.c", "com_bridge.c", "../files/model.c", "../files/vfs.c", "../../src/kernel/lib/sha256.c"],
     "clipbrd": ["clipbrd_main.c"],
     "calc": ["calc_main.c", "calc_view.c", "calc_model.c"],
     "charmap": ["charmap_main.c", "charmap_view.c", "charmap_model.c"],
     "clock": ["clock_main.c", "clock_view.c", "clock_model.c"],
     "help": ["help_main.c", "help_view.c", "help_topics.c", "help_navigation.c", "help_wizard.c",
-             "helpfile.c", "help_hlp.c", "help_chm.c", "help_markup.c",
+             "helpfile.c", "help_hlp.c", "help_chm.c", "help_markup.c", "help_render.c", "viewer_stb.c",
              "../../sdk/win32/lz32/mspack/chmd.c", "../../sdk/win32/lz32/mspack/lzxd.c"],
     "logview": ["logview_main.c", "logview_view.c", "logview_model.c"],   # G13: boot, NetSurf, Setup and crash logs
+    "quickview": ["quickview_main.c", "quickview_view.c", "quickview_model.c", "quickview_version.c", "viewer_model.c", "viewer_stb.c"],   # FM-32
     "mixer": ["mixer_main.c", "mixer_view.c"],
-    "recorder": ["recorder_main.c", "recorder.c"],
+    "recorder": ["recorder_main.c", "recorder.c", "recorder_wav.c", "../wordpad/ole.c", "../../sdk/win32/codecs/pcm.c", "../../sdk/win32/codecs/adpcm.c"],
+    "mplayer": ["../mplayer/main.c", "../mplayer/model.c", "../mplayer/runtime.c"],
     "music": ["../music/main.c", "../music/view.c", "../music/player.c", "../music/runtime.c", "../music/decoder.c", "../music/playlist.c", "../music/vorbis.c"],
     "scandisk": ["scandisk_main.c", "scandisk_view.c", "../sysrecovery/scanreport.c"],
-    "msconfig": ["msconfig_main.c", "msconfig_view.c", "msconfig_model.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/bootcfg.c", "../../src/kernel/lib/sha256.c"],
+    "msconfig": ["msconfig_main.c", "msconfig_view.c", "msconfig_model.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/bootcfg.c", "../sysrecovery/sigverif.c", "../sysrecovery/vcm.c", "../../src/kernel/lib/sha256.c"],
     # G28: WordPad (RTF editor); links libfont for the Liberation faces and shares CiukNote's file helpers.
     # G28b adds the Word and Write importers, the picture codec (stb) and the shared printing code.
     "wordpad": ["../wordpad/main.c", "../wordpad/app.c", "../wordpad/rich.c", "../wordpad/rtf.c", "../wordpad/layout.c",
-                "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/image.c",
-                "../wordpad/fonts.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
-    "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "../desktop/settings.c"],
-    "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_stb.c", "wallpaper.c", "../desktop/settings.c"],
+                "../wordpad/ole.c", "../wordpad/msword.c", "../wordpad/write.c", "../wordpad/export.c", "../wordpad/image.c",
+                "../wordpad/fonts.c", "../wordpad/objects.c", "../wordpad/links.c", "../wordpad/linksrc.c", "com_bridge.c", "send.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"],
+    "paint": ["../paint/main.c", "../paint/paint.c", "../paint/io.c", "../paint/stb.c", "../paint/xform.c", "wallpaper.c", "send.c", "../desktop/settings.c"],
+    "viewer": ["viewer_main.c", "viewer_view.c", "viewer_model.c", "viewer_wang.c", "viewer_stb.c", "scan.c", "com_bridge.c", "wallpaper.c", "../desktop/settings.c"],
     # G27 games (apps/games): engine, window and main; the card drawing is shared.
     "mines": ["../games/mines_main.c", "../games/mines_view.c", "../games/mines_model.c", "../games/cards.c"],
     "solitaire": ["../games/solitaire_main.c", "../games/solitaire_view.c", "../games/solitaire_model.c", "../games/cards.c"],
     "freecell": ["../games/freecell_main.c", "../games/freecell_view.c", "../games/freecell_model.c", "../games/cards.c"],
     # G27 Serial Terminal (HyperTerminal equivalent) on the native COM ports.
-    "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c"],
+    # fx-net-scope: Direct Cable Connection (Accessories, Communications in Windows 98).
+    "dcc": ["dcc_main.c", "dcc_view.c", "dcc_model.c", "dunsrv_view.c", "dunsrv_model.c"],  # fx-bc-nw5: + Dial-Up Server window
+    "serial": ["../serial/serial_main.c", "../serial/serial_view.c", "../serial/serial_model.c", "../serial/serial_profile.c", "../serial/screen.c", "../serial/xmodem.c", "../serial/transfer.c",
+               # fx-bc-net7 (AX-8): TAPI line calls over the shared telephony core and the registry RPC
+               "../serial/serial_tapi.c", "../serial/serial_registry.c", "../files/registry_transport.c",
+               "../../sdk/win32/tapi32/core_modem.c", "../../sdk/win32/tapi32/core_store.c", "../../sdk/win32/tapi32/core_text.c", "../../sdk/win32/tapi32/core_translate.c"],
     "hearts": ["../games/hearts_main.c", "../games/hearts_view.c", "../games/hearts_model.c", "../games/cards.c"],
+    # fx-bc-net7 (NW-9): Mail and News with the Windows Address Book shared with Find People.
+    # Round 3: SSL/STARTTLS through the browser's BearSSL port (tls.c, same trust store) and IMAP4rev1; mail_tls() adds BearSSL and the anchors.
+    # fx-mail: charset.c converts message charsets with NetSurf's libparserutils codecs (mail_parserutils()).
+    # fx-mail round 2: mail_html.c hosts NetSurf (--mail-view) for HTML messages; charset.c's KOI8/CJK tables come with mail_parserutils().
+    # fx-mail round 4: mail_print.c prints plain-text messages through libprint (added with the other printing programs below).
+    "mail": ["../mail/mail_main.c", "send.c", "../mail/mail_view.c", "../mail/mail_html.c", "../mail/mail_print.c", "../mail/mime.c", "../mail/charset.c", "../mail/store.c", "../mail/conn.c", "../mail/secure.c", "../mail/session.c", "../mail/imap.c",
+             "../mail/wab.c", "../mail/wab_format.c", "../mail/groups.c", "../mail/ldap.c", "../files/people.c", "../../sdk/netsurf/port/tls.c"],
+    # fx-bc-net7 (NW-10): Telnet on the VT100/VT52 screen of the Serial Terminal.
+    # fx-gap61 (NW-10): + the fixed-pitch terminal face (Preferences > Fonts...).
+    "telnet": ["../serial/telnet_main.c", "../serial/telnet_view.c", "../serial/telnet_model.c", "../serial/screen.c", "../serial/telnet_font.c"],
+    # fx-bc-ux1: Welcome to CiukiOS (BT-14) and the CiukiOS Update centre (SY-14).
+    "welcome": ["welcome_main.c", "welcome_view.c"],
+    "update": ["update_gui.c", "update_view.c", "update_centre.c"],
+    # fx-area-selftest: the trial self-test driver, started by the desktop for an SSH request (docs/design/area-selftest.md).
+    "areatest": ["../areatest/areatest_main.c", "../areatest/model.c", "../areatest/shots.c"],
 }
 # G30 system tools (apps/systools): Start > Programs > Accessories > System Tools.
-SYSTOOLS = ("resmeter", "schedtask", "sysinfo", "sysmon")
+SYSTOOLS = ("diskmgmt", "resmeter", "schedtask", "sysinfo", "sysmon")
 # sec-user-06: the runtime security probe of the acceptance and security suites (console only, no toolkit).
-PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "hwreport", "printers", "printspool", *SYSTOOLS, "sectest", *ACCESSORIES)
+PROGRAMS = ("desktop", "shell-launch", "demo", "gfxdemo", "dosbox", "files", "diskmaint", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, "sectest", "ciuki-update", *ACCESSORIES)
 # Desktop shell (shell.c and friends): shell, startup, users, files, scheduler and resource meter.
-SHELL = ["access.c", "access_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+SHELL = ["access.c", "access_desktop.c", "serialkeys.c", "serialkeys_desktop.c", "users.c", "users_io.c", "../../src/kernel/lib/sha256.c", "startup.c", "firstboot.c", "firstboot_native.c", "firstboot_games.c", "sounds.c", "sound_storage.c", "master_storage.c", "sound_runtime.c", "shell.c", "autoplay.c", "autoplay_content.c", "autoplay_registry.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "wallpaper_io.c", "image.c", "keymap.c", "folder.c", "schedsvc.c", "resources.c", "../systools/sched.c", "../systools/service.c", "../systools/resmeter.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
 
 OUTPUTS = {*PROGRAMS, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES}
 
@@ -74,24 +98,63 @@ def digest(path):
 
 def inputs():
     files = [p for directory in (ROOT / "apps/desktop", ROOT / "apps/demo", ROOT / "apps/gfxdemo", ROOT / "apps/dosbox", ROOT / "apps/libdeskui",
-                                 ROOT / "apps/files", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
+                                 ROOT / "apps/files", ROOT / "apps/netshare", ROOT / "apps/tasks", ROOT / "apps/ciuknote", ROOT / "apps/control",
                                  ROOT / "apps/ciukide", ROOT / "apps/wordpad", ROOT / "apps/regedit", ROOT / "apps/hwreport", ROOT / "apps/systools", ROOT / "apps/accessories", ROOT / "apps/paint",
-                                 ROOT / "apps/music", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
+                                 ROOT / "apps/music", ROOT / "apps/mplayer", ROOT / "apps/terminal", ROOT / "apps/printers", ROOT / "apps/libprint", ROOT / "apps/games", ROOT / "apps/serial", ROOT / "apps/mail", ROOT / "apps/sysrecovery", ROOT / "apps/logon", ROOT / "apps/update", ROOT / "apps/areatest", ROOT / "third_party/minimp3", ROOT / "third_party/stb", ROOT / "assets/fonts/native")
              for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts]
+    files.extend(p for p in (ROOT / "assets/emoji").iterdir() if p.is_file())
+    files.append(ROOT / "scripts/build_emoji.py")
+    files.append(ROOT / "third_party/xorg-server-headers/ciuki/exa_offscreen.inc")  # fx-deskaccel: accel_backend.c
+    # fx-anim3d: the static Mesa the desktop links (sdk/mesa/build.py, its sources and headers).
+    files.extend(p for directory in (ROOT / "sdk/mesa", ROOT / "third_party/mesa-7.11.2", ROOT / "third_party/libdrm-headers",
+                                     ROOT / "third_party/linux-savage-drm", ROOT / "third_party/linux-dri1-drm")
+                 for p in directory.rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    files.append(ROOT / "sdk/private/machine_folders.h")  # fx-folderids: the user-mode folder-ID helper
+    files.extend(ROOT / p for p in ("src/shared/native_locations.h", "src/shared/native_machine_locations.inc",
+                                    "src/shared/unicode_upper.inc"))  # fx-gap61: the SMB client's NTLMv2 account uppercasing
+    files.append(ROOT / "src/kernel/fs/native_namespace.inc")  # real-mode DOS view projection
     files.extend(ROOT / name for name in ("scripts/build_sounds.py", "assets/sounds/LICENSE.txt",
                  "assets/sounds/CREDITS.TXT", "assets/sounds/kenney-interface/UPSTREAM.json",
                  "assets/sounds/kenney-interface/upstream.zip"))
     files.extend(ROOT / name for name in ("src/kernel/ndis/package.c", "src/kernel/ndis/package.h",
                  "src/kernel/lib/sha256.c", "src/kernel/include/ciuki/sha256.h"))
+    files.extend(ROOT / n for n in ("sdk/netsurf/port/trust_store.h", "sdk/netsurf/port/client_identity.h", "apps/control/certificate_sources.py"))
+    # NW-9 Mail and News TLS: the browser's port, the whole pinned BearSSL, the CA bundle and its generator.
+    files.extend(ROOT / n for n in ("sdk/netsurf/port/tls.c", "sdk/netsurf/port/tls.h", "sdk/netsurf/port/l10n.h", "sdk/netsurf/anchors.c",
+                                    "sdk/netsurf/build.py", "third_party/cacert/CACERT.PEM"))
+    # fx-mail: the libparserutils codecs come from the pinned NetSurf archive (apps/mail/parserutils.py).
+    files.extend(ROOT / n for n in ("config/netsurf.json", "build/downloads/netsurf/netsurf-all-3.11.tar.gz"))
+    files.extend(p for p in (ROOT / "third_party/bearssl").rglob("*") if p.is_file())
+    files.extend(ROOT / n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"])
+    files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
+    files.extend(ROOT / "third_party/bearssl" / name for name in ("LICENSE.txt", "src/config.h", "src/inner.h",
+        "src/x509/x509_decoder.c", "src/codec/pemdec.c", "src/codec/dec32be.c", "src/codec/enc32be.c", "src/hash/sha2small.c",
+        "src/symcipher/des_ct.c", "src/symcipher/des_ct_cbcenc.c", "src/symcipher/des_support.c"))
+    if (ROOT / "apps/netshare").is_dir():files.extend((ROOT / "apps/netshare").glob("*.[ch]"))
     files.append(ROOT / "assets/brand/ciuki-logo.png")
+    files.extend((ROOT / "third_party/bearssl/inc").glob("*.h"))
+    files.extend(ROOT / "third_party/bearssl" / name for name in ("LICENSE.txt", "src/config.h", "src/inner.h", "src/symcipher/des_ct.c", "src/symcipher/des_ct_cbcenc.c", "src/symcipher/des_support.c"))
+    files.append(ROOT / "sdk/win32/gdi32/metafile_records.h")
     files.append(ROOT / "sdk/win32/include/w32/server.h")
+    files.append(ROOT / "sdk/win32/include/w32/console.h")
+    # Recorder reuses the standalone ACM PCM converter; changes invalidate it.
+    files.extend(ROOT / name for name in ("sdk/win32/codecs/pcm.c", "sdk/win32/codecs/adpcm.c", "sdk/win32/codecs/codec.h",
+                                         "sdk/win32/include/w32/base.h", "sdk/win32/codecs/gsm_codec.inc", "sdk/win32/codecs/ima_step.h"))
+    files.extend(p for p in (ROOT / "third_party/audio/gsm").rglob("*") if p.is_file())
+    files.append(ROOT / "apps/w32srv/console_protocol.h")
     files.extend(p for p in (ROOT / "sdk/win32/lz32/mspack").iterdir() if p.is_file())
     files.append(ROOT / "src/kernel/include/ciuki/game_ports_settings.h")
+    files.append(ROOT / "src/kernel/include/ciuki/mouse_motion.h")
+    # fx-testerlogs round 2: hwreport's bundle.c decodes the raw boot status and black-box records.
+    files.extend(ROOT / "src/kernel/include/ciuki" / n for n in ("bootstat.h", "blackbox.h"))
+    # fx-testerlogs round 4: the privacy filter's generated schema (scripts/gen_log_schema.py) and the
+    # Uninstall reader's protocol and transport headers.
+    files.extend(ROOT / p for p in ("apps/hwreport/log_schema.inc", "sdk/win32/include/w32/server.h", "sdk/libreg/transport.h"))
     files.append(ROOT / "src/probes/desktop_v3/controller.h")
     files.append(ROOT / "src/probes/win32_installers/controller.h")
     files.append(ROOT / "src/probes/win32_restart/controller.h")
     files.append(ROOT / "src/probes/win32_core/controller.h")
-    files.extend(ROOT / "assets/cursors" / name for name in ("cursors.h", "README.md", "paint.h", "paint.md"))
+    files.extend(ROOT / "assets/cursors" / name for name in ("cursors.h", "README.md", "paint.h", "paint.md", "hourglass.h", "hourglass.ani", "working.ani"))
     files.append(ROOT / "assets/fonts/LICENSES.TXT")
     files.extend(ROOT / "assets/icons" / name for name in ("upstream/tango-icon-theme-0.8.90.tar.gz", "upstream/haiku-icons.tar.gz", "system-store.json", "inventory.json"))
     files.extend(ROOT / "assets/icons" / name for name in ICON_NOTICES.values())
@@ -100,6 +163,11 @@ def inputs():
         files.extend(p for p in (ROOT / "assets/fonts/upstream" / face).iterdir() if p.is_file())
     if (SDK / "sysroot/include/ciuki/desktop.h").read_bytes() != (ROOT / "apps/desktop/protocol.h").read_bytes():
         raise ValueError("SDK desktop header is stale; rebuild SDK")
+    # fx-deskaccel: the SDK headers precede src/kernel/include, so an SDK built
+    # before an abi.h change compiles the desktop against the old ABI
+    # (accel_backend.c needs CIUKI_ACCEL_VBLANK). Refuse it, as for desktop.h.
+    if (SDK / "sysroot/include/ciuki/abi.h").read_bytes() != (ROOT / "src/kernel/include/ciuki/abi.h").read_bytes():
+        raise ValueError("SDK ciuki/abi.h is stale; rebuild SDK")
     return {"sdk_manifest_sha256": digest(SDK / "manifest.json"),
             "sources": {str(p.relative_to(ROOT)): digest(p) for p in sorted(files)},
             "cflags": CFLAGS,
@@ -122,6 +190,7 @@ def validate_payloads():
     icons = module("desktop_icon_check", ROOT / "apps/desktop/system_icons.py")
     icons.check()
     module("desktop_font_check", ROOT / "apps/desktop/convert_fonts.py").check()
+    module("desktop_emoji_check", ROOT / "scripts/build_emoji.py").build(check=True)
     if not current_build(inputs()):
         raise ValueError("missing/stale desktop payloads; run make desktop")
     m = json.loads((OUT / "manifest.json").read_text())
@@ -138,6 +207,29 @@ def validate_payloads():
         if inspect(OUT / name) != m["elf"][name]:
             raise ValueError(f"desktop ELF evidence: {name}")
     return m
+
+
+def mail_tls(folder):
+    """NW-9: Mail and News links the browser's TLS port. BearSSL (pinned
+    portable C, no OS seeder) and the CA anchors header come from the browser
+    build's own functions (sdk/netsurf/build.py), so both programs trust the
+    same pinned bundle (third_party/cacert/CACERT.PEM)."""
+    import shutil
+    ns = module("desktop_netsurf_recipe", ROOT / "sdk/netsurf/build.py")
+    env = ns.environment(); (folder / "temp").mkdir(parents=True, exist_ok=True); env["TMPDIR"] = str(folder / "temp")
+    host, target, include = folder / "host-prefix", folder / "prefix", folder / "include"
+    ns.bearssl(folder / "host-bearssl", host, shutil.which("clang"), env, ns.flags(folder))
+    ns.bearssl(folder / "bearssl", target, SDK / "bin/ciuki-cc", env, ns.flags(folder))
+    include.mkdir(exist_ok=True)
+    ns.anchors(folder, host, include / "anchors.h", env)
+    return ["-DCIUKI_TLS_NO_TEST_HOOKS", "-I", str(include), "-I", str(ROOT / "third_party/bearssl/inc")], [str(target / "lib/libbearssl.a")]
+
+
+def mail_parserutils(folder):
+    """fx-mail: the complete libparserutils 0.2.5 charset codecs of the pinned
+    NetSurf 3.11 release (MIT), unchanged, as a static archive for Mail and News."""
+    pu = module("desktop_mail_parserutils", ROOT / "apps/mail/parserutils.py")
+    return pu.prepare(folder, SDK / "bin/ciuki-cc", ["-O2"])
 
 
 def portrait_record(c):
@@ -163,6 +255,7 @@ def build():
     icons = module("desktop_icon_build", ROOT / "apps/desktop/system_icons.py")
     icons.check()
     module("desktop_font_build", ROOT / "apps/desktop/convert_fonts.py").check()
+    module("desktop_emoji_build", ROOT / "scripts/build_emoji.py").build()
     c = module("desktop_portrait", ROOT / "apps/desktop/convert_portrait.py")
     c.check_geometry()
     data = c.convert(ROOT / "assets/brand/ciuki-logo.png")
@@ -181,12 +274,16 @@ def build():
     env["TMPDIR"] = str(temp)
     start = time.monotonic()
     sources = {"shell-launch": ["win32_launcher.c", "win32_launch.c", "protocol.c"],
-               "desktop": ["clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "theme.c", "assets.c", *SHELL,
+               "desktop": ["fd_guard.c", "clipboard.c", "v3_fixture.c", "w32_fixture_gate.c", "installer_fixture.c", "installer_registry.c", "installer_title.c", "win32_presenter.c", "win32_crash.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "desktop.c", "selftest_frames.c", "areatest_desk.c", "../areatest/model.c", "client.c", "gl_present.c", "protocol.c", "input.c", "compositor.c", "accel_backend.c", "anim3d.c", "anim3d_mesa.c", "theme.c", "assets.c", *SHELL,
                            "../libdeskui/icons.c", "../libdeskui/icon_map.c", "recovery.c", "recovery_view.c", "../sysrecovery/regcheck.c", "../sysrecovery/scanreport.c",
                            # sec-user-03: LOGON session binding and the private LOGON client
-                           "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c"],
+                           "logon_session.c", "../logon/logon_proto.c", "../logon/client_ciuki.c",
+                           # fx-acctpics: the session account's picture (ACCOUNTS LIST, User Accounts' client)
+                           "account_picture_query.c", "../control/accounts_client.c",
+                           # fx-sessionend: the session-end card is LOGON_UI's view (apps/logon/ui.c, frame.c)
+                           "session_screen.c", "session_compose.c", "../logon/ui.c", "../logon/frame.c"],
                "demo": ["../demo/demo.c", "protocol.c", "compositor.c", "theme.c"],
-               "dosbox": ["../dosbox/dosbox.c", "../dosbox/clipboard.c", "protocol.c"]}
+               "dosbox": ["../dosbox/dosbox.c", "../dosbox/clipboard.c", "win32_launch.c", "protocol.c"]}
     evidence, commands = {}, {}
     sdk = json.loads((SDK / "manifest.json").read_text())
     objects = []
@@ -202,40 +299,101 @@ def build():
     archive = [sdk["tools"]["llvm-ar"]["path"], "rcsD", str(library), *(str(p) for p in objects)]
     subprocess.run(archive, check=True, env=env)
     commands["libdeskui"] = archive
-    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
+    sources["files"] = ["autoplay_content.c", "../files/files.c", "../files/zip.c", "../files/people.c", "../files/registry_transport.c", "../files/backup.c", "../files/app.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c",
+                        "../files/office_preview.c", "../wordpad/ole.c",
+                        # fx-bc-ax8: Send To and Update Status share the Briefcase window's model for its folders
+                        "../accessories/briefcase.c", "../accessories/com_bridge.c", "../../src/kernel/lib/sha256.c",
+                        "../sysrecovery/regcheck.c"]  # fx-bc-st2: System Recovery set requests to the registry broker
+    sources["diskmaint"] = ["../files/maintenance_main.c", "../files/maintenance_job.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c"]
     sources["tasks"] = ["../tasks/tasks.c", "../tasks/model.c", "../tasks/view.c"]
     sources["ciuknote"] = ["../ciuknote/main.c", "../ciuknote/app.c", "../ciuknote/doc.c", "../ciuknote/vfs.c"]
     sources["ciukide"] = ["../ciukide/main.c", "../ciukide/app.c", "../ciukide/model.c", "../ciukide/job.c", "../ciukide/process.c",
                           "../ciuknote/doc.c", "../ciuknote/vfs.c"]
-    sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/disktools.c", "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
-    sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c", "../accessories/acc.c"]
+    # fx-sshcmd: the engine is shared by the Terminal window and cmd, its console
+    # front-end (/WINDOWS/COMMAND/cmd, the SSH session's command prompt; no window).
+    # fx-sshcmd round 2: the command modules (terminal.h), one line each.
+    term_users = ["../terminal/admin_users.c", "../terminal/admin_users_native.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../control/provider.c", "../netshare/config.c", "../netshare/secrets.c", "../netshare/auth.c", *["../../third_party/bearssl/src/symcipher/"+n for n in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")], "../control/programs.c", "../desktop/win32_registry.c", "../control/components.c", "../systools/sched.c"]   # NET USER/LOCALGROUP/SHARE/CONFIG, PROGRAMS, SETUP, SC, SCHTASKS
+    term_system = ["../terminal/admin_system.c", "../terminal/admin_system_native.c",       # XCOPY, CLEANMGR, POWERCFG, PRINTERS, STARTUP, DISPLAY3D, BOOTCFG
+                   "../libprint/print.c", "../desktop/power_policy.c", "../accessories/msconfig_model.c", "../sysrecovery/bootcfg.c",
+                   "../desktop/startup.c", "../desktop/win32_syscall.c", "../desktop/win32_native.c", "../desktop/win32_registry.c",
+                   "../desktop/win32_service.c", "../desktop/win32_restart.c", "../desktop/win32_launch.c", "../desktop/autoplay_registry.c"]
+    term_settings = ["../terminal/settings.c", "../terminal/settings_native.c", "../desktop/settings.c", "../desktop/sounds.c", "../desktop/sound_storage.c", "../desktop/settings_io.c", "../desktop/power_policy.c", "../desktop/console_bridge.c", "../logon/client_ciuki.c", "../logon/logon_proto.c"]   # SETTINGS, console bridge
+    # fx-sshdisk (merged on wt/beta-img53L at edc78f6f5, not in this lane's base): DISKPART, CHKDSK, DEFRAG, FSUTIL.
+    # The Terminal and cmd both link them (cmd inherits this list and -ldisk); interactive DISKPART reads
+    # the typed lines through child_input and pump, which the console front-end feeds as the window does.
+    term_disk = ["../terminal/diskcmds.c", "../terminal/diskpart.c", "../terminal/diskcmds_native.c", "../systools/diskmgmt_model.c"]
+    sources["terminal"] = ["../terminal/main.c", "../terminal/app.c", "../terminal/core.c", "../terminal/admin.c", *term_users, *term_system, *term_settings, "../terminal/providers.c", "../terminal/commands.c", "../terminal/script.c", "../terminal/native_commands.c", "../terminal/format.c", "../terminal/network.c", "../terminal/nettime.c", "../terminal/internet.c", "../terminal/disktools.c", *term_disk, "../files/backup.c", "../terminal/lua.c", "../files/model.c", "../files/transfer.c", "../files/clipboard.c", "../files/vfs.c", "../tasks/model.c", "../terminal/recovery.c", "../sysrecovery/regcheck.c", "../sysrecovery/sfc.c", "../sysrecovery/scanreport.c", "../../src/kernel/lib/sha256.c"]
+    sources["terminal"] = list(dict.fromkeys(sources["terminal"]))   # the modules may share a source
+    sources["cmd"] = ["../terminal/console_main.c", "../terminal/console.c", "../terminal/console_io.c", *[p for p in sources["terminal"] if p not in ("../terminal/main.c", "../terminal/app.c")]]
+    sources["hwreport"] = ["../hwreport/main.c", "../hwreport/native.c", "../hwreport/report.c", "../hwreport/archive.c", "../hwreport/textlink.c",
+                           "../hwreport/scrub.c", "../hwreport/bundle.c", "../hwreport/collect.c", "../hwreport/collect_ui.c", "../accessories/acc.c",
+                           "../hwreport/uninstall.c", "../hwreport/hwmanifest.c"]  # fx-testerlogs (round 4: the Uninstall key through libreg's registry broker, -lreg below)
 
     systools = ["../systools/sysinfo.c", "../systools/resmeter.c", "../systools/monitor.c", "../systools/devctl.c", "../systools/sched.c", "../systools/profiles.c",
                 "../systools/service.c", "../accessories/acc.c"]
+    sources["diskmgmt"] = ["../systools/diskmgmt_main.c", "../systools/diskmgmt_model.c", "../systools/diskmgmt_view.c", "../accessories/acc.c"]
     sources["sysinfo"] = ["../systools/sysinfo_main.c", "../systools/sysinfo_view.c", *systools]
     sources["sysmon"] = ["../systools/sysmon_main.c", "../systools/sysmon_view.c", *systools, "../tasks/model.c"]
     sources["resmeter"] = ["../systools/resmeter_main.c", "../systools/resmeter_view.c", *systools]
     sources["schedtask"] = ["../systools/schedtask_main.c", "../systools/schedtask_ui.c", *systools]
     sources["sectest"] = ["../systools/sectest_main.c", "../systools/sectest_model.c"]   # sec-user-06
+    sources["ciuki-update"] = ["../update/update_main.c"]   # fx-ota: CiukiOS Update command (console only)
     # sec-user-04: the Control Panel links accounts_client.c and the LOGON CSC1 client (User Accounts).
-    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
-    sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../accessories/acc.c"]
+    sources["ciuknote"] += ["../ciuknote/fonts.c", "../control/fonts_service.c"]
+    sources["control"] = ["../files/model.c", "users.c", "users_io.c", "startup.c", "win32_syscall.c", "win32_native.c", "win32_registry.c", "win32_service.c", "win32_restart.c", "win32_launch.c", "autoplay_registry.c", "../control/main.c", "../control/decoder.c", "../control/programs.c", "../control/default_programs.c", "../control/components.c", "../control/app.c", "../control/accounts_client.c", "../logon/logon_proto.c", "../logon/client_ciuki.c", "../systools/devctl.c", "../systools/profiles.c", "../control/driver_pack_ui.c", "../control/driver_pack.c", "../control/driver_pack_io.c", "../../src/kernel/ndis/package.c", "../../src/kernel/lib/sha256.c", "../control/display.c", "../control/fonts.c", "../control/fonts_service.c", "sounds.c", "sound_storage.c", "settings.c", "power_policy.c", "settings_io.c", "wallpaper.c", "image.c"]
+    sources["regedit"] = ["../regedit/main.c", "../regedit/app.c", "../regedit/cmdline.c", "../accessories/acc.c"]
+    sources["control"].append("../control/provider.c")
+    sources["control"].append("../control/dialup.c")
+    sources["control"] += ["../control/multimedia.c", "../../sdk/pe/pe.c", "soundfont.c"]
+    sources["desktop"] += ["soundfont.c", "midi_synth.c", "midi_runtime.c"]
+    sources["desktop"] += ["console_bridge.c", "console_bridge_desktop.c", "../control/fonts_service.c"]   # fx-sshcmd: same-user console bridge (FONTS uses the Fonts folder service)
+    sources["control"].append("../control/certificates.c")
+    sources["control"] += ["../../"+n for n in runpy.run_path(str(ROOT / "apps/control/certificate_sources.py"))["CRYPTO"]]
+    # nw2 owns these interfaces. Link its protected store when the service
+    # lane is integrated; an isolated cp build advertises no fake provider.
+    if (ROOT / "apps/netshare/share.h").is_file():
+        sources["control"] += ["../netshare/config.c", "../netshare/secrets.c", "../netshare/auth.c"]
+        sources["control"] += ["../../third_party/bearssl/src/symcipher/"+n for n in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]
+    # The certificate CRYPTO list (fx-bc-cp) and the share store (nw2) both
+    # bring BearSSL DES; link each source once.
+    sources["control"] = list(dict.fromkeys(sources["control"]))
     sources["gfxdemo"] = ["../gfxdemo/main.c", "../gfxdemo/app.c", "../gfxdemo/scene.c", "../accessories/acc.c"]
-    sources["printers"] = ["../printers/main.c", "../libprint/print.c", "../accessories/acc.c"]
-    sources["printspool"] = ["../printers/spool.c", "../libprint/print.c"]
+    sources["printers"] = ["../printers/main.c", "../files/model.c", "../files/registry_transport.c", "../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c",
+                           "../accessories/acc.c", "../accessories/viewer_model.c", "../accessories/viewer_stb.c"]
+    sources["printspool"] = ["../printers/spool.c", "../libprint/print.c", "../libprint/render.c", "../libprint/emf.c", "../libprint/netprint.c", "../printers/spool_notify.c", "protocol.c"]   # fx-notify: print notifications
+    sources["netshare"] = ["../netshare/"+name for name in ("main.c", "config.c", "secrets.c", "locks.c", "print.c", "auth.c", "metadata.c", "server.c", "browser.c", "election.c", "registration.c", "browse_client.c", "daemon.c", "ui.c")]
+    sources["netshare"] += ["../accessories/acc.c", "../libprint/print.c", *["../../third_party/bearssl/src/symcipher/"+name for name in ("des_ct.c", "des_ct_cbcenc.c", "des_support.c")]]
     for name, files in ACCESSORIES.items():
         sources[name] = [f"../accessories/{p}" for p in (*files, "acc.c")]
-    for name in ("ciuknote", "paint", "viewer", "wordpad"):
+    sources["control"] += ["../control/printing.c"]
+    # fx-mail round 4 (D13): Mail prints plain-text messages through libprint, as CiukNote.
+    for name in ("ciuknote", "paint", "viewer", "wordpad", "control", "help", "sysinfo", "serial", "mail", "areatest"):
         sources[name] += ["../libprint/print.c", "../libprint/render.c", "../libprint/dialog.c"]
+    sources["areatest"] += ["../libprint/emf.c"]
+    mail_flags, mail_libs = mail_tls(temp / "mail-tls")
+    pu_flags, pu_libs = mail_parserutils(temp / "mail-parserutils")
+    mail_flags, mail_libs = [*mail_flags, *pu_flags], [*mail_libs, *pu_libs]
+    # fx-anim3d: large window animations through the 3D engine link the complete
+    # Mesa 7.11.2 savage driver, built offline with this SDK (sdk/mesa/build.py
+    # --sdk: no configure, no target executable; objects reused while unchanged).
+    # anim3d_mesa.c registers the Savage family alone (cm_drivers), so the other
+    # families' drivers.o and DRI objects stay out of the desktop's link.
+    mesa_lib = module("desktop_mesa_build", ROOT / "sdk/mesa/build.py").build(ROOT / "build/apps/mesa-native", sdk=SDK)
     for name, files in sources.items():
         commands[name] = [str(SDK / "bin/ciuki-cc"), *CFLAGS, *(["-DDP_NATIVE_VFS"] if name == "control" else []), "-I", str(ROOT / "apps/desktop"), "-I", str(ROOT / "sdk/win32/include"),
                           # G14 sfc.c and G32 users.c include the kernel's ciuki/sha256.h; the SDK headers win.
                           "-idirafter" + str(ROOT / "src/kernel/include"),  # joined: ciuki-cc forwards single "-" arguments
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name in ("control", "terminal", "cmd") else []),   # fx-sshcmd: NET SHARE's DES (term_users)
                           *(["-I",str(ROOT / "sdk/win32/lz32/mspack"),"-DHAVE_INTTYPES_H=1","-DSIZEOF_OFF_T=8"] if name=="help" else []),
-                          *(str(ROOT / "apps/desktop" / p) for p in files),
-                          *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "regedit", "gfxdemo", "hwreport", "printers", "printspool", *SYSTOOLS, *ACCESSORIES) else []),
-                          *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name == "terminal" else []),
-                          *( ["-ldisk"] if name == "terminal" else []), *( ["-lm"] if name in ACCESSORIES else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "msconfig", "sectest") else []), "-o", str(OUT / name)]
+                          *(["-I",str(ROOT / "third_party/bearssl/src"),"-I",str(ROOT / "third_party/bearssl/inc")] if name=="netshare" else []),
+                          *(mail_flags if name == "mail" else []),
+                          *(str(ROOT / "apps/desktop" / p) for p in files), *(mail_libs if name == "mail" else []),
+                          *([str(library)] if name in ("desktop", "dosbox", "files", "tasks", "ciuknote", "ciukide", "control", "terminal", "cmd", "regedit", "gfxdemo", "hwreport", "printers", "printspool", "netshare", *SYSTOOLS, *ACCESSORIES) else []),
+                          *( ["-I", str(ROOT / "build/apps/lua/lua-5.4.8/src"), str(ROOT / "build/apps/lua/liblua.a")] if name in ("terminal", "cmd") else []),
+                          *(["-lzip"] if name=="files" else []),
+                          *( ["-ldisk"] if name in ("terminal", "cmd", "diskmgmt") else []), *( [str(mesa_lib), "-lm"] if name == "desktop" else ["-lm"] if name in ACCESSORIES else []),
+                          # fx-picfreeze round 2: fd_guard.c protects the desktop's display, input and output descriptors.
+                          *(["-Wl,--wrap=close,--wrap=_close_r,--wrap=dup2"] if name == "desktop" else []), *( ["-lgl"] if name == "gfxdemo" else []), *( ["-lfont"] if name in ("control", "charmap", "wordpad", "dosbox", "ciuknote", "telnet", "desktop") else []), *( ["-lreg"] if name in ("regedit", "desktop", "control", "terminal", "cmd", "msconfig", "sectest", "ciuknote", "files", "welcome", "serial", "printers", "hwreport") else []), "-o", str(OUT / name)]
         subprocess.run(commands[name], check=True, cwd=ROOT, env=env)
         evidence[name] = lua.checker().inspect(OUT / name)
     # Toolkit/compositor remain integer-only; TinyGL's scene uses the SDK x87 ABI.
@@ -256,11 +414,11 @@ def build():
          "files": {name: digest(OUT / name) for name in (*sources, "libdeskui.a", "ciuki-portrait.xrgb", *ICON_FILES)},
          "portrait": portrait_record(c), "icons": icon_record(icons), "integer_compositor_audit": "PASS",
          "graphics_demo_audit": "SDK x87; no SSE/MMX",
-         "build_seconds": round(time.monotonic()-start, 3), "guest_qualification": "not_run"}
+         "guest_qualification": "not_run"}   # fx-redsd item 3: no timing (TinyCC pins this manifest's SHA-256)
     (OUT / "manifest.json").write_text(json.dumps(m, indent=2, sort_keys=True)+"\n")
     for obj in objects:
         obj.unlink(missing_ok=True)
-    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {m['build_seconds']} seconds; "
+    print(f"[desktop] built/inspected desktop, demo, dosbox, libdeskui, Files, Tasks, CiukNote, Control Panel and Terminal in {round(time.monotonic()-start, 3)} seconds; "
           f"Tango store {m['icons']['store_bytes']} bytes, {m['icons']['names']} names; guest not_run")
 
 

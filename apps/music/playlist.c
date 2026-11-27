@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT */
+#include "../../sdk/private/namespace_walk.h"
 #include "playlist.h"
 #include <dirent.h>
 #include <errno.h>
@@ -85,6 +86,7 @@ static int add(struct music_playlist *p, const char *path, unsigned depth, music
         for (;;) {
             errno=0; e=readdir(d); if (!e) { if (errno) r=-errno; break; }
             if (!strcmp(e->d_name,".") || !strcmp(e->d_name,"..")) continue;
+            if (ciuki_walk_entry_view(e)) continue;
             char child[MUSIC_PATH]; int n=snprintf(child,sizeof(child),"%s/%s",path,e->d_name);
             if (n<0 || n>=(int)sizeof(child)) { r=-ENAMETOOLONG; break; }
             r=add(p,child,depth+1,cancel,ctx); if (r) break;

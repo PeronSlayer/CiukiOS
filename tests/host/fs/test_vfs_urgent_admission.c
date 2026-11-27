@@ -33,7 +33,7 @@ static int read_busy_admission(struct vfs_request *r,bool *busy) {
     vfs_lock(&space,0);
     struct fat_entry entry={0}; struct fat_cursor cursor={0};
     uint64_t pos=0; size_t done=99;
-    int e=vfs_read_identity_locked(&space,0,&volume,&entry,&cursor,busy,&pos,&pos,
+    int e=vfs_read_identity_locked(&space,0,&volume,&entry,&cursor,0,busy,&pos,&pos,
         false,0,0,0,0,&done);
     vfs_unlock(&space); fs_request_leave(&scope);
     assert(!*busy && (!e ? done==0 : true)); return e;
@@ -149,7 +149,7 @@ int main(void) {
             struct fs_request_scope scope;
             struct vfs_request reading=reader; reading.task.id=17;
             fs_request_enter(&scope,&reading); vfs_lock(&space,0);
-            reader_begin(&space,&active,2,&busy); vfs_unlock(&space); fs_request_leave(&scope);
+            reader_begin(&space,&active,2,&busy,512); vfs_unlock(&space); fs_request_leave(&scope);
         } else if (wait_mode==2) {
             ticket.ticket[2]=space.serving[2]; space.next[2]++; space.waiters=&ticket;
         } else if (wait_mode==4) {
@@ -162,7 +162,7 @@ int main(void) {
                 .operation="read",.task={.name="kernel",.id=41}};
             fs_request_enter(&outer,&owner); vfs_lock(&space,0);
             assert(space.namespace_owner.attribution==VFS_ATTR_COMPLETE && !strcmp(space.namespace_owner.site,"writer"));
-            fs_request_enter(&inner,&siteless); reader_begin(&space,&active,2,&busy); fs_request_leave(&inner);
+            fs_request_enter(&inner,&siteless); reader_begin(&space,&active,2,&busy,512); fs_request_leave(&inner);
             assert(active.owner.task.id==41 && !strcmp(active.owner.op,"read") && !strcmp(active.owner.site,"vfs") &&
                 active.owner.attribution==VFS_ATTR_OPERATION && !meaningful_owner(&active.owner));
             vfs_unlock(&space); fs_request_leave(&outer);

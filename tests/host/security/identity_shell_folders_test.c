@@ -32,7 +32,8 @@ static int p_list(void *c, const char *path, unsigned flags, fm_emit emit, void 
 static int p_stat(void *c, const char *path, struct fm_meta *m)
 {
     (void)c; struct stat s; if (stat(path, &s)) return -errno;
-    *m = (struct fm_meta){S_ISDIR(s.st_mode) ? FM_DIR : FM_FILE, (uint64_t)s.st_size, (uint64_t)s.st_ino, 0, 0, s.st_mtime, 0, 0, 0, 0};
+    *m = (struct fm_meta){.type=S_ISDIR(s.st_mode) ? FM_DIR : FM_FILE,
+        .size=(uint64_t)s.st_size, .ino=(uint64_t)s.st_ino, .modified=s.st_mtime};
     return 0;
 }
 static int p_mkdir(void *c, const char *p) { (void)c; return mkdir(p, 0700) ? -errno : 0; }
@@ -45,7 +46,7 @@ static int p_read(void *c, int fd, void *b, unsigned n) { (void)c; int r = (int)
 static int p_write(void *c, int fd, const void *b, unsigned n) { (void)c; int r = (int)write(fd, b, n); return r < 0 ? -errno : r; }
 static int p_sync(void *c, int fd) { (void)c; return fsync(fd) ? -errno : 0; }
 static int p_close(void *c, int fd) { (void)c; return close(fd) ? -errno : 0; }
-static const struct fm_vfs posix = {NULL, p_list, p_stat, p_mkdir, p_rename, p_unlink, p_rmdir, p_open, p_read, p_write, p_sync, p_close, NULL, NULL};
+static const struct fm_vfs posix = {NULL, p_list, p_stat, p_mkdir, p_rename, p_unlink, p_rmdir, p_open, p_read, p_write, p_sync, p_close, NULL, NULL, NULL, NULL};
 static void touch(const char *dir, const char *name)
 { char p[FM_PATH]; snprintf(p, sizeof(p), "%s/%s", dir, name); int fd = open(p, O_WRONLY | O_CREAT | O_TRUNC, 0600); CHECK(fd >= 0); close(fd); }
 static int present(const char *dir, const char *name)
@@ -127,6 +128,13 @@ int main(int argc, char **argv)
     CHECK(!profile_folder(path, 20, "Documents/Desktop"));   /* never truncated */
     CHECK(!setenv("USERPROFILE", "/Windows/Profiles/../System", 1) && !profile_folder(path, sizeof(path), "Documents/Desktop"));
     CHECK(!setenv("USERPROFILE", "/Documents", 1) && !profile_folder(path, sizeof(path), "Documents/Desktop"));
+    CHECK(!setenv("USERPROFILE", "/CiukiOS/Users/CiukiUser", 1));
+    CHECK(profile_folder(path,sizeof(path),"Documents/Desktop") && !strcmp(path,"/CiukiOS/Users/CiukiUser/Desktop"));
+    CHECK(profile_folder(path,sizeof(path),"Start Menu/Programs") && !strcmp(path,"/CiukiOS/Users/CiukiUser/Start Menu/Programs"));
+    CHECK(profile_folder(path,sizeof(path),"Application Data") && !strcmp(path,"/CiukiOS/Users/CiukiUser/AppData/Roaming"));
+    CHECK(!unsetenv("TMPDIR") && !strcmp(profile_temp(),"/CiukiOS/Users/CiukiUser/AppData/Local/Temp"));
+    CHECK(!setenv("USERPROFILE","/CiukiOS/Users/CiukiUser/Other",1) && !profile_root_path());
+    CHECK(!setenv("USERPROFILE","/CiukiOS/Users/CON",1) && !profile_root_path());
     puts("H11 session shell folders: per-user Programs and Desktop from USERPROFILE, no profile, no traversal, no truncation PASS");
     printf("H11 shell folders: checks=%u PASS\n", checks);
     return 0;

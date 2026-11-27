@@ -6,11 +6,12 @@
 #include "theme.h"
 #include <stdlib.h>
 #include <string.h>
+#include "l10n.h"   /* fx-l10n */
 
 
 const struct desk_builtin_wallpaper desk_builtin_wallpapers[DESK_BUILTIN_WALLPAPERS] = {
-    {"dawn", "Platinum Dawn"}, {"pinstripe", "Platinum Pinstripe"}, {"deepblue", "Ciuki Blue"},
-    {"twilight", "Twilight"}, {"linen", "Linen"}, {"blueprint", "Blueprint"}};
+    {"dawn", N_("Platinum Dawn")}, {"pinstripe", N_("Platinum Pinstripe")}, {"deepblue", N_("Ciuki Blue")},
+    {"twilight", N_("Twilight")}, {"linen", N_("Linen")}, {"blueprint", N_("Blueprint")}};
 
 static const int8_t bayer[4][4] = {{-8, 0, -6, 2}, {4, -4, 6, -2}, {-5, 3, -7, 1}, {7, -1, 5, -3}};
 
@@ -218,7 +219,7 @@ static void caption(uint32_t *out, uint32_t width, uint32_t height, int32_t y0, 
 }
 
 /* Original geometric 8x8 masks, authored for CiukiOS; no vendor artwork. */
-static const uint8_t pattern_rows[DESK_WALL_PATTERNS][8]={
+static const uint8_t pattern_rows[DESK_WALL_LEGACY_FIRST][8]={
     {0,0,0,0,0,0,0,0},
     {255,8,8,8,255,128,128,128},
     {0,60,66,90,90,66,60,0},
@@ -226,9 +227,24 @@ static const uint8_t pattern_rows[DESK_WALL_PATTERNS][8]={
     {60,66,129,129,129,129,66,60},
     {255,129,129,129,129,129,129,255}
 };
+/* The eight earlier wallpaper-list patterns keep their exact masks and
+ * shaded colours when migrated to the single Pattern chooser. */
+static const uint8_t legacy_pattern_rows[DESK_WALL_LEGACY_COUNT][8]={
+    {0x80,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
+    {0x11,0x00,0x44,0x00,0x11,0x00,0x44,0x00},
+    {0x55,0xaa,0x55,0xaa,0x55,0xaa,0x55,0xaa},
+    {0x80,0x40,0x20,0x10,0x08,0x04,0x02,0x01},
+    {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80},
+    {0xff,0x00,0xff,0x00,0xff,0x00,0xff,0x00},
+    {0x11,0x11,0x11,0x11,0x11,0x11,0x11,0x11},
+    {0x81,0x42,0x24,0x18,0x18,0x24,0x42,0x81},
+};
 uint32_t desk_wallpaper_pattern_pixel(int pattern, uint32_t x, uint32_t y, uint32_t colour)
 {
     if (pattern<=0 || pattern>=DESK_WALL_PATTERNS) return colour&0xffffffu;
+    if(pattern>=DESK_WALL_LEGACY_FIRST)
+        return legacy_pattern_rows[pattern-DESK_WALL_LEGACY_FIRST][y&7u]&(128u>>(x&7u)) ?
+            shade(colour,(colour&0xffffffu)<0x808080u ? 24 : -24) : colour&0xffffffu;
     return pattern_rows[pattern][y&7u]&(128u>>(x&7u)) ? 0u : colour&0xffffffu;
 }
 int desk_wallpaper_render_pattern(uint32_t *out, uint32_t width, uint32_t height, uint32_t top, uint32_t bottom,
@@ -259,21 +275,11 @@ int desk_wallpaper_render_pattern_styled(uint32_t *out, uint32_t width, uint32_t
     for (uint32_t y=0;y<height;y++) for (uint32_t x=0;x<width;x++)
         out[(size_t)y*width+x]=desk_wallpaper_pattern_pixel(pattern,x,y,colour);   /* G19 mask (0 = the plain colour) */
     if (spec && !strncmp(spec, "pattern:", 8) && spec[8] >= '0' && spec[8] <= '7' && !spec[9]) {
-        static const uint8_t patterns[8][8] = {
-            {0x80,0x00,0x00,0x00,0x00,0x00,0x00,0x00},
-            {0x11,0x00,0x44,0x00,0x11,0x00,0x44,0x00},
-            {0x55,0xaa,0x55,0xaa,0x55,0xaa,0x55,0xaa},
-            {0x80,0x40,0x20,0x10,0x08,0x04,0x02,0x01},
-            {0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80},
-            {0xff,0x00,0xff,0x00,0xff,0x00,0xff,0x00},
-            {0x11,0x11,0x11,0x11,0x11,0x11,0x11,0x11},
-            {0x81,0x42,0x24,0x18,0x18,0x24,0x42,0x81},
-        };
         uint32_t alternate = shade(colour, (colour & 0xffffffu) < 0x808080u ? 24 : -24);
         unsigned which = (unsigned)(spec[8] - '0');
         for (uint32_t y = top; y < height - (bottom < height ? bottom : 0); y++)
             for (uint32_t x = 0; x < width; x++)
-                if (patterns[which][y & 7] & (0x80u >> (x & 7))) out[(size_t)y * width + x] = alternate;
+                if (legacy_pattern_rows[which][y & 7] & (0x80u >> (x & 7))) out[(size_t)y * width + x] = alternate;
         return 0;
     }
     if (!spec || !strcmp(spec, "none")) return 0;

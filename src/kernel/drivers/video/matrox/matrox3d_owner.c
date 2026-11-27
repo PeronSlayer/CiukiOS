@@ -7,6 +7,9 @@
 #include <ciuki/desktop.h>
 #include <ciuki/display_driver.h>
 #include "matrox3d.h"
+#include "../render3d_probe_worker.h"
+#include "../render3d_scanout.h"
+#include "../render3d_lease.h"
 static struct matrox3d_device device;
 static struct vfs *marker_vfs;
 static volatile uint8_t *linear;
@@ -33,14 +36,20 @@ static void memory_write(void *ctx,uint32_t offset,uint32_t value,unsigned bytes
 static int enter(void *ctx,uint32_t generation)
 { (void)ctx; return fbdev_render3d_enter(generation); }
 static void leave(void *ctx) { (void)ctx; fbdev_render3d_leave(); }
+/* fx-legacydrm round 6 (mesa-drm-port.md L.12.2): the Mesa client's parked
+ * claim. Its queued primary DMA writes only the client's private planes
+ * (the verifier's target policy), never the scanout: the proof the desktop's
+ * CPU presents and pointer go through (fbdev_render3d_park_screen). */
+static void park(void *ctx) { (void)ctx; fbdev_render3d_park_screen(true); fbdev_render3d_park(); }
+static int resume(void *ctx,uint32_t generation) { (void)ctx; return fbdev_render3d_resume(generation); }
 static bool safe_extent(uint32_t first,uint32_t bytes)
 {
     if (first<0x100000 || !bytes || bytes>UINT32_MAX-first) return false;
-    for (unsigned i=0;i<g_boot.e820_count;i++) {
-        const struct ciuki_e820 *m=&g_boot.e820[i];
+    for (unsigned i=0;i<bootinfo_get()->e820_count;i++) {
+        const struct ciuki_e820 *m=&bootinfo_get()->e820[i];
         if (m->type==CBI_E820_RAM && first<m->base+m->length && (uint64_t)first+bytes>m->base) return false;
     }
-    return !(first<g_boot.kernel_end && (uint64_t)first+bytes>g_boot.kernel_start);
+    return !(first<bootinfo_get()->kernel_end && (uint64_t)first+bytes>bootinfo_get()->kernel_start);
 }
 static void available_heap(const struct fb_device *fb,struct render3d_extent *heap,
                            uint32_t *free_bytes,uint32_t *largest_bytes)
@@ -78,9 +87,7 @@ static int release_claims(void)
     int error=0;
     for (int i=0;i>=0;i--) if (claims[i]>=0) {
         const struct resource *r=registry_get(claims[i]);
-        /* The registry has no release operation for an unactivated claim.
-         * An unexpected activation failure must retain that reservation. */
-        int e=r && r->state==RS_CLAIMED ? -EIO : registry_quiesce(claims[i],generations[i],release_proof);
+        int e=r && r->state==RS_CLAIMED ? 0 : registry_quiesce(claims[i],generations[i],release_proof);
         if (!e) e=registry_release(claims[i],generations[i]);
         if (e) { registry_quarantine(claims[i],generations[i]); error=e; }
         else claims[i]=-1;
@@ -92,24 +99,62 @@ static void lost_notify(void *ctx)
     (void)ctx;
     for (unsigned i=0;i<1;i++) if (claims[i]>=0) registry_quarantine(claims[i],generations[i]);
 }
+static int matrox3d_owner_stop_run(struct matrox_engine *engine);
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.7.1): a 3D
+ * stop that settled (0) asks the queued qualification worker to leave
+ * (render3d_probe_worker.h bg_exit_request: a store and a wake, no wait;
+ * this runs under the presenter). A refusal keeps the worker queued. The
+ * task is joined outside the presenter (bg_join, the display class's stop). */
 int matrox3d_owner_stop(struct matrox_engine *engine)
 {
+    int e=matrox3d_owner_stop_run(engine);
+    if (!e) (void)bg_exit_request();
+    return e;
+}
+static int matrox3d_owner_stop_run(struct matrox_engine *engine)
+{
+    if (bg.control.active) return -EBUSY;
     if (device.engine!=engine) return 0;
     /* Called under presenter before its 2D mappings/lease can be revoked. */
     device.qualified=device.fullsize_qualified=device.perspective_qualified=false;
+    /* A lost service and its scratch remain quarantined for the boot.
+     * The caller has just proved 2D idle; a charged loss is safe to stop too.
+     * Closing a quarantined service returns EIO and retains its allocations. */
+    if (device.lost) {
+        if (device.consumer) device.consumer->admission=false;
+        if (!engine->cpu_safe) return -EIO;
+        /* fx-q3exit round 2 (lead decision 2026-11-23 11:16 item 1): with
+         * the 2D owner's idle proof the owner takes its own quarantined heap
+         * lease back (registry_offer_takeover, exact range, fresh
+         * generation) and ends it as a CLAIMED rollback
+         * (render3d_lease_retire): a device lost by a 3D fault never keeps
+         * VRAM a later mode's framebuffer or 2D cache needs. The service and
+         * its memory stay retained, 3D off for the boot. */
+        if (claims[0]>=0) {
+            int e=render3d_lease_retire(&claims[0],&generations[0],"matrox-3d",release_proof);
+            klog("[3d] stop driver=matrox state=%s claim=%d error=%d",e ? "lost-retained" : "lost-released",claims[0],e);
+        }
+        return 0;
+    }
     if (device.consumer) {
         int e=render3d_close(device.consumer);
-        if (e) return e;
-        device.consumer=0;
+        /* fx-q3exit: a service quarantined for the boot with nothing in flight
+         * (render3d_close_retained) stays retained, never blocks the stop:
+         * with the idle proof below its claims are released, so the next
+         * mode's framebuffer (the desktop, the VESA fallback) is never held
+         * by a dead 3D service. Anything busy keeps the refusal. */
+        if (e && !render3d_close_retained(device.consumer,e)) return e;
+        if (e) device.consumer->admission=false;
+        else device.consumer=0;
     }
-    if (device.lost || engine->quarantined || !engine->cpu_safe) return -EIO;
+    if (!engine->cpu_safe) return -EIO;
     int e=release_claims();
     if (!e) device.lost=true; /* old generation cannot be reattached */
     return e;
 }
 int matrox3d_owner_attach(struct render3d_service *s,const struct render3d_host *host,uint32_t generation)
 {
-    if (!device.qualified || !s || !host || marker_fresh || device.lost || generation!=device.generation) return -ENODEV;
+    if (bg.control.active || !device.qualified || !s || !host || marker_fresh || device.lost || generation!=device.generation) return -ENODEV;
     if (device.consumer) return -EBUSY;
     render3d_init(s,host,generation,matrox3d_backend(),&device,device.heap);
     device.consumer=s; return 0;
@@ -120,6 +165,7 @@ static uint32_t probe_resident_bytes;
 static void *host_alloc(void *ctx,size_t bytes)
 {
     (void)ctx;
+    if (r3d_probe_checkpoint(&bg.control)) return 0;
     if (!bytes || bytes>R3D_RAM_LIMIT-8) return 0;
     uint32_t extent=(uint32_t)bytes+8;
     uint32_t charge=(extent+PAGE_SIZE-1)&~(PAGE_SIZE-1);
@@ -142,6 +188,8 @@ static void host_free(void *ctx,void *data)
 }
 static uint64_t host_now(void *ctx)
 { (void)ctx; return device.engine->io.now_us(device.engine->io.ctx); }
+static int qualification_checkpoint(void *ctx)
+{ (void)ctx; return r3d_probe_checkpoint(&bg.control); }
 static int scratch_create(struct render3d_service **out,unsigned width,unsigned height,bool full,bool hardware)
 {
     /* The existing inventory-derived pool must contain both mip chains and
@@ -150,6 +198,7 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
     struct render3d_service *s=host_alloc(0,sizeof(*s)); if (!s) return -ENOMEM;
     const struct render3d_host host={0,host_alloc,host_free,host_now,0};
     render3d_init(s,&host,device.generation,0,0,(struct render3d_extent){0});
+    s->allocation_checkpoint=qualification_checkpoint;
     uint32_t context;
     int e=render3d_create_context(s,1,R3D_SOFTWARE,&context);
     const enum render3d_kind kinds[]={R3D_COLOR,R3D_D16,R3D_TEXTURE,R3D_LINEAR_COLOR,R3D_TEXTURE};
@@ -190,6 +239,7 @@ static int scratch_create(struct render3d_service **out,unsigned width,unsigned 
 }
 static void fullsize_diagnostic(struct render3d_service **scratch)
 {
+    if (r3d_probe_gate(&bg.control,"Q2")) return;
     /* Minimum probe has completed/restored. Scratch allocation and scalar
      * reference rendering never occur inside presenter/engine ownership. */
     (void)render3d_close(*scratch); host_free(0,*scratch); *scratch=0;
@@ -204,30 +254,34 @@ static void fullsize_diagnostic(struct render3d_service **scratch)
         device.consumer=0;
     }
     if (reference) { (void)render3d_close(reference); host_free(0,reference); }
-    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u",
+    klog("[3d] fullsize result=%s error=%d width=%u height=%u samples=%u reference=%08x hardware=%08x channel_error=%u depth_error=%u elapsed_us=%llu phase=%u guard=%u quarantined=%u oracle=%s oracle_mismatches=%u",
         !e ? "qualified" : "refused",e,device.mode_width,device.mode_height,device.sample_count,
         device.reference_checksum,device.hardware_checksum,device.max_channel_error,device.max_depth_error,
-        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost);
+        device.fullsize_us,device.failed_phase,device.guard_offset,device.lost,
+        matrox3d_precision_gate ? "gate" : "diagnostic",device.oracle_mismatches);
     klog("[3d] precision result=%s error=%d delta_q16=%u filter_bits=%u lod_delta_q8=16 phase=%u samples=%u levels0=%u levels1=%u expected=%08x actual=%08x",
-        device.perspective_qualified ? "qualified" : "refused",device.precision_error,
+        !matrox3d_precision_gate && !device.precision_error ? "not_gated" : device.perspective_qualified ? "qualified" : "refused",device.precision_error,
         device.sample_delta_q16,device.filter_fraction_bits,device.precision_phase,device.precision_samples,
         device.measured_filter_levels[0],device.measured_filter_levels[1],device.expected,device.actual);
 }
 static bool token(void)
 {
-    for (unsigned i=0;i<sizeof(g_boot.options) && g_boot.options[i];) {
+    for (unsigned i=0;i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i];) {
         unsigned first=i;
-        while (i<sizeof(g_boot.options) && g_boot.options[i] && g_boot.options[i]!=' ' &&
-               g_boot.options[i]!='\r' && g_boot.options[i]!='\n' && g_boot.options[i]!='\t') i++;
-        if (i-first==8 && !memcmp(g_boot.options+first,"3d=probe",8)) return true;
-        if (i<sizeof(g_boot.options) && g_boot.options[i]) i++;
+        while (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i] && bootinfo_get()->options[i]!=' ' &&
+               bootinfo_get()->options[i]!='\r' && bootinfo_get()->options[i]!='\n' && bootinfo_get()->options[i]!='\t') i++;
+        if (i-first==8 && !memcmp(bootinfo_get()->options+first,"3d=probe",8)) return true;
+        if (i<sizeof(bootinfo_get()->options) && bootinfo_get()->options[i]) i++;
     }
     return false;
 }
-void matrox3d_boot_diagnostic(struct matrox_engine *engine,const struct fb_device *fb)
+static struct matrox_engine *pending_engine;
+static struct fb_device pending_fb;
+static void qualification(void *arg)
 {
-    if (reported || !token()) return;
-    reported=true;
+    (void)arg;
+    struct matrox_engine *engine=pending_engine;
+    const struct fb_device *fb=&pending_fb;
     const struct pci_func *pci=display_driver_owner();
     klog("[3d] probe phase=identity pci=%04x:%04x revision=%u bar0=%08x bar1=%08x bar2=%08x active=%u quarantine=%u",
         pci ? pci->vendor : 0,pci ? pci->device : 0,pci ? pci->revision : 0,
@@ -235,7 +289,9 @@ void matrox3d_boot_diagnostic(struct matrox_engine *engine,const struct fb_devic
         engine->active,engine->quarantined);
     uint32_t required=0;
     struct render3d_extent heap={0};
-    int e=matrox3d_mode_heap(engine,fb,g_boot.display.vram_bytes,engine->cursor_offset,&heap,&required);
+    struct fb_device scanout=fb ? *fb : (struct fb_device){0};
+    scanout.size=render3d_scanout_bytes(fb);
+    int e=matrox3d_mode_heap(engine,fb ? &scanout : 0,bootinfo_get()->display.vram_bytes,engine->cursor_offset,&heap,&required);
     uint32_t free_bytes=0,largest_bytes=0;
     if (heap.bytes && fb) {
         available_heap(fb,&heap,&free_bytes,&largest_bytes);
@@ -250,17 +306,17 @@ void matrox3d_boot_diagnostic(struct matrox_engine *engine,const struct fb_devic
         e=-ENODEV; reason="identity_heap";
     }
     klog("[3d] probe phase=preflight vram=%u scanout=%u offscreen_end=%u cursor=%u free_vram=%u largest_vram=%u required=%u host_free_pages=%u host_reserved_pages=%u",
-        g_boot.display.vram_bytes,fb ? fb->size : 0,fb ? fb->size : 0,
+        bootinfo_get()->display.vram_bytes,fb ? fb->size : 0,fb ? fb->size : 0,
         engine->cursor_offset,free_bytes,largest_bytes,required,pmm_free_count(),pmm_total_usable()-pmm_free_count());
     bool pinned=false;
-    if (!e) { e=fbdev_render3d_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
+    if (!e) { e=bg_prepare(fb->generation); pinned=!e; reason="presenter_pin"; }
     if (!e && !marker_vfs) { e=-ENODEV; reason="marker_store"; }
     if (!e) {
-        device=(struct matrox3d_device){.engine=engine,.generation=fb->generation,.heap=heap,
+        device=(struct matrox3d_device){.qualification=&bg.control,.engine=engine,.generation=fb->generation,.heap=heap,
             .mode_width=fb->width,.mode_height=fb->height,
             .texture_bytes=(heap.bytes-(required-MATROX3D_TEXTURE_MIN))&~4095u,
             .g400=pci->device==0x0525 || pci->device==0x2527,
-            .memory={0,memory_read,memory_write,enter,leave},.lost_notify=lost_notify};
+            .memory={0,memory_read,memory_write,enter,leave,park,resume},.lost_notify=lost_notify};
         uint32_t bases[]={fb->phys+heap.first}, sizes[]={heap.bytes};
         for (unsigned i=0;!e && i<1;i++) {
             claims[i]=registry_claim(RES_MMIO,bases[i],bases[i]+sizes[i],"matrox-3d",false);
@@ -281,22 +337,34 @@ void matrox3d_boot_diagnostic(struct matrox_engine *engine,const struct fb_devic
     if (!e) { e=scratch_create(&scratch,64,64,false,true); reason="scratch"; }
     if (!e) {
         bool previous=false;
-        e=display_attempt_marker(marker_vfs,"3d-matrox",pci->vendor,pci->device,0,false,&previous,0);
+        e=bg_marker(marker_vfs,"3d-matrox",pci->vendor,pci->device,0,false,&previous,0);
         if (previous) e=-EACCES;
         marker_fresh=!e; reason=previous ? "retained_marker" : "marker_begin";
     }
     if (!e) {
         klog("[3d] probe phase=armed heap_first=%u heap_bytes=%u marker=durable",heap.first,heap.bytes);
         device.consumer=scratch;
-        e=matrox3d_probe(&device); reason="engine_probe";
+        e=r3d_probe_gate(&bg.control,"Q1");
+        if (!e) e=matrox3d_probe(&device);
+        reason="engine_probe";
         device.consumer=0;
         if (!e) {
             fullsize_diagnostic(&scratch);
-            if (device.lost) e=-EIO;
+            if (device.lost || device.refused) e=-EIO;
         }
     }
+    if (!e) e=r3d_probe_gate(&bg.control,"Q4");
+    if (r3d_probe_check(&bg.control)) {
+        e=-ETIMEDOUT; reason=bg.control.reason; device.qualified=false;
+    }
+    /* Foreground 2D work may run between restored scenes. Its asynchronous
+     * owner loss must retain the 3D marker/heap, too. */
     if (marker_fresh && !device.lost) {
-        int clear=display_attempt_marker(marker_vfs,"3d-matrox",pci->vendor,pci->device,0,true,0,0);
+        int restored=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
+        if (restored) { lost_notify(0); device.lost=true; e=restored; reason="owner_lost"; }
+    }
+    if (marker_fresh && !device.lost) {
+        int clear=bg_marker(marker_vfs,"3d-matrox",pci->vendor,pci->device,0,true,0,0);
         if (clear) { e=clear; reason="marker_clear"; device.qualified=false; }
         else marker_fresh=false;
     }
@@ -308,14 +376,47 @@ void matrox3d_boot_diagnostic(struct matrox_engine *engine,const struct fb_devic
             scratch->contexts[0].hardware=true;
         } else { (void)render3d_close(scratch); host_free(0,scratch); }
     }
+    if (!e && r3d_probe_check(&bg.control)) { e=-ETIMEDOUT; reason=bg.control.reason; }
     if (e) device.qualified=false;
     if (e && !device.lost && device.engine) {
-        int released=release_claims();
-        if (released) { device.lost=true; engine->quarantined=true; engine->active=false; }
+        int released=bg_owner_restored(&engine->active,&engine->quarantined,&engine->cpu_safe);
+        if (!released) released=release_claims();
+        if (released) {
+            /* fx-3dquar: the claims stay quarantined (release_claims); the
+             * 2D engine is charged only without an idle proof. */
+            bg_charge_unproved(&engine->active,&engine->quarantined,&engine->cpu_safe,&engine->reason);
+            device.lost=true;
+        }
     }
-    if (pinned) fbdev_render3d_prepared();
-    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x writes=%llu triangles=%llu copies=%llu marker=%s",
-        !e ? "qualified" : device.lost ? "failed" : "blocked",!e ? "pixel_depth_copy_guards_restore" : reason,e,
+    if (pinned) bg_prepared();
+    bg.control.result=e;
+    klog("[3d] probe result=%s reason=%s error=%d hardware=%u phase=%u expected=%08x actual=%08x guard=%u status=%08x writes=%llu triangles=%llu copies=%llu marker=%s contained=%u accel2d=%u",
+        render3d_probe_result(e,device.lost,device.refused,"blocked"),!e ? "pixel_depth_copy_guards_restore" : reason,e,
         device.qualified,device.failed_phase,device.expected,device.actual,device.guard_offset,
-        engine->io.read32(engine->io.ctx,M_STATUS),device.writes,device.triangles,device.copies,marker_fresh ? "retained" : "clear");
+        engine->io.read32(engine->io.ctx,M_STATUS),device.writes,device.triangles,device.copies,marker_fresh || bg.marker_retained ? "retained" : "clear",
+        device.contained,engine->active && !engine->quarantined);
 }
+
+void matrox3d_desktop_presented(uint32_t generation) { bg_presented(generation); }
+/* The record hook captures only; the idle task performs all qualification. */
+void matrox3d_boot_diagnostic(struct matrox_engine *engine,const struct fb_device *fb)
+{
+    bg_reap();
+    if (reported || !token() || !engine || !fb) return;
+    pending_engine=engine; pending_fb=*fb;
+    reported=bg_queue("matrox",fb->generation,qualification,0,engine->io.now_us,engine->io.ctx);
+}
+/* fx-kmod K2 (KM10.5): MATROX.CKM's exit returns the 3D owner's linear heap window once its claim is released. */
+void matrox3d_module_release(void)
+{
+    if (linear || claims[0]>=0) return;
+    if (linear_window) vmm_release_mmio(linear_window,linear_capacity);
+    linear_window=0; linear_capacity=0;
+}
+/* fx-kmod K2 (docs/design/kernel-modules.md KM10.4 step 4.3, KM10.5 step 9):
+ * the join of the qualification worker for the family module's exit, which
+ * may sleep (never under the presenter): the worker is asked to leave if it
+ * still waits, awaited and reaped (render3d_probe_worker.h bg_join). 0, or
+ * -ETIMEDOUT with the task kept, which the unload's task scan then finds. */
+int matrox3d_probe_join(void);
+int matrox3d_probe_join(void) { return bg_join(1000); }

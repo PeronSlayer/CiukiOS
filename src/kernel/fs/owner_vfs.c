@@ -99,11 +99,17 @@ static int file_digest(struct vfs_table *t,const char *path,uint64_t expected,ui
     if(!e) sha256_final(&hash,digest);
     fs_page_free(data); int close=vfs_close(t,fd); return e?e:close;
 }
-int owner_vfs_tree_digest(struct vfs_table *t,const char *root,uint8_t digest[32])
+#ifdef FS_HOST
+/* Host harness probe (fx-ownerlivelock): runs after each hashed file, with
+ * nothing held, so a test can publish unrelated writes "concurrently". */
+void (*owner_vfs_digest_probe)(struct vfs_table *,unsigned drive);
+#endif
+/* One pass over the tree. -EAGAIN when anything was published on the volume
+ * (or the drive was remounted) between the first lookup and the last read:
+ * the per-node results would then not describe one state of the tree. */
+static int tree_digest_pass(struct vfs_table *t,const char *root,unsigned drive,uint8_t digest[32])
 {
-    if(!t || !root || !digest) return -EINVAL;
-    unsigned drive; char pattern[FS_PATH_BYTES];
-    int e=path_normalize(root,t->drive,"/",&drive,pattern); if(e) return e;
+    char pattern[FS_PATH_BYTES]; int e;
     struct fat_volume *volume=t->vfs->volumes[drive]; if(!volume) return -EIO;
     uint64_t sequence=volume->mutation_sequence; uint32_t generation=t->vfs->generation[drive];
     struct fat_entry root_entry; e=vfs_stat(t,root,&root_entry);
@@ -144,12 +150,15 @@ int owner_vfs_tree_digest(struct vfs_table *t,const char *root,uint8_t digest[32
                 if(rn+n+2>FS_PATH_BYTES) { e=-ENAMETOOLONG; break; }
                 memcpy(path,root,rn); path[rn]='/'; memcpy(path+rn+1,node->relative,n+1);
                 e=file_digest(t,path,node->bytes,node->digest);
+#ifdef FS_HOST
+                if(owner_vfs_digest_probe) owner_vfs_digest_probe(t,drive);
+#endif
             }
             found=vfs_find_next(t,&find,&entry);
         }
         if(!e && found!=-ENOENT) e=found;
     }
-    if(!e && (sequence!=volume->mutation_sequence || generation!=t->vfs->generation[drive])) e=-EAGAIN;
+    if(!e && (volume!=t->vfs->volumes[drive] || sequence!=volume->mutation_sequence || generation!=t->vfs->generation[drive])) e=-EAGAIN;
     if(!e) {
         head=tree_sort(head); struct sha256_ctx hash; sha256_init(&hash);
         const char *prior=0;
@@ -162,6 +171,33 @@ int owner_vfs_tree_digest(struct vfs_table *t,const char *root,uint8_t digest[32
         if(!e) sha256_final(&hash,digest);
     }
     while(head) { struct tree_node *next=head->next; fs_free(head); head=next; }
+    return e;
+}
+/* fx-ownerlivelock. The pass above is optimistic: ANY publication on the
+ * volume during it (boot log, registry, settings, another account) refuses
+ * it, so on a busy volume a seconds-long hash could be refused forever and
+ * OWNER RESERVE/PREPARE/COMMIT livelocked (first boot never provisioned).
+ * After one optimistic refusal the pass runs again holding the drive's
+ * writer turn (vfs.h, f1-89): every FAT-mutating operation on the letter
+ * queues behind it, readers never wait for it, and the volume check is
+ * kept, so the result still describes exactly one state of the tree. The
+ * hold lasts one pass of the (bounded) staging tree; the tries are bounded
+ * so a mutator that publishes without the turn yields EAGAIN, never a hang. */
+#define OWNER_DIGEST_EXCLUSIVE_TRIES 3
+int owner_vfs_tree_digest(struct vfs_table *t,const char *root,uint8_t digest[32])
+{
+    if(!t || !root || !digest) return -EINVAL;
+    unsigned drive; char pattern[FS_PATH_BYTES];
+    int e=path_normalize(root,t->drive,"/",&drive,pattern); if(e) return e;
+    if(drive>=26 || !t->vfs->volumes[drive]) return -EIO;
+    e=tree_digest_pass(t,root,drive,digest);
+    for(unsigned attempt=0;e==-EAGAIN && attempt<OWNER_DIGEST_EXCLUSIVE_TRIES;attempt++) {
+        if(!t->vfs->volumes[drive]) return -EIO;
+        uint32_t taken=0; vfs_lock(t->vfs,0); e=vfs_turn_take_locked(t->vfs,1u<<drive,&taken); vfs_unlock(t->vfs);
+        if(e) return e;
+        e=tree_digest_pass(t,root,drive,digest);
+        vfs_lock(t->vfs,0); vfs_turn_drop_locked(t->vfs,taken); vfs_unlock(t->vfs);
+    }
     return e;
 }
 static int backend_tree(void *ctx,uint64_t g,uint32_t uid,uint8_t digest[32])
@@ -259,7 +295,7 @@ static int backend_occupied(void *ctx,const char *root)
 static int backend_verify(void *ctx,const struct owner_record *r)
 {
     uint8_t proof[32]; int e=entry_proof(ctx,r->binding.path,proof);
-    if(e==-ENOENT && r->retired && !owner_profile_path(r->binding.path)) return 0;
+    if(e==-ENOENT && r->retired && !owner_profile_root(r->binding.path)) return 0;
     return e?e:memcmp(proof,r->proof,32)?-EIO:0;
 }
 int owner_vfs_backend(struct owner_vfs *b,struct vfs_table *t,uint64_t volume,const struct owner_account_evidence *a,struct owner_backend *out)

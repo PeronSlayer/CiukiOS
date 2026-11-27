@@ -10,6 +10,7 @@ static uint64_t next_fence;
 static unsigned hot_x, hot_y, colour_w, colour_h;
 static int stretch_enabled;
 static uint32_t colour_pixels[64*64];
+static unsigned video_copies, video_copy_rows;   /* fx-deskaccel round 3: COPY records from the video target */
 static int commands_info(int fd, uint32_t generation, struct ciuki_command_info *out)
 {
     assert(fd==7 && generation==55);
@@ -32,14 +33,17 @@ static int batch_service(int fd, const void *wire, uint32_t bytes, struct ciuki_
         .pitch=d.width*4,.size=d.width*d.height*4,.mapped=(void *)scanout,.bpp=pixel_bpp,.red_size=pixel_bpp==16 ? 5 : 8,.red_pos=pixel_bpp==16 ? 11 : 16,
         .green_size=pixel_bpp==16 ? 6 : 8,.green_pos=pixel_bpp==16 ? 5 : 8,.blue_size=pixel_bpp==16 ? 5 : 8,.generation=55}};
     if (b->header.target_count==2) {
-        b->targets[1]=b->targets[0]; b->targets[1].kind=2; b->targets[1].offset=(uint64_t)d.height*d.width*4;
-        b->targets[1].device.height=2; b->targets[1].device.size=d.width*8;
-        b->targets[1].device.mapped=(uint8_t *)(scanout+(size_t)d.height*d.width);
+        /* The engine-only rows [vram_first, vram_end) (fx-deskaccel round 3:
+         * the off-screen caches of the span scenario; 2 rows otherwise). */
+        b->targets[1]=b->targets[0]; b->targets[1].kind=2; b->targets[1].offset=(uint64_t)vram_first*d.width*4;
+        b->targets[1].device.height=vram_end-vram_first; b->targets[1].device.size=d.width*4*(vram_end-vram_first);
+        b->targets[1].device.mapped=(uint8_t *)(scanout+(size_t)vram_first*d.width);
     }
     assert(!display_batch_validate(b));
     for (unsigned i=0;i<b->header.record_count;i++) {
         struct swdib_command c; display_batch_command(b,i,&c);
         const struct ciuki_batch_record *r=c.record; command_counts[r->opcode]++;
+        if (r->opcode==CIUKI_CMD_COPY && r->src==2) { video_copies++; video_copy_rows+=r->dh; }
         if (r->opcode==CIUKI_CMD_CURSOR_ARGB_SET) {
             shown=0; memset(&cursor,0,sizeof(cursor)); cursor.colour=0xffffff; cursor.background=0x101010;
             hot_x=r->origin_x; hot_y=r->origin_y; colour_w=r->dw; colour_h=r->dh;
@@ -78,6 +82,7 @@ static void command_redraw(void)
         unsigned blue=(s&255)+(((*under&255)*(255-a)+127)/255);
         *under=red<<16|green<<8|blue;
     }
+    (void)desk_animation_held_restore(&d,expected,visible);   /* fx-deskmotion2: rows revealed in slices */
     if (pixel_bpp==16) for (unsigned i=0;i<d.width*d.height;i++) {
         uint32_t a=expected[i],b=visible[i];
         expected[i]=((a>>8)&0xf800)|((a>>5)&0x07e0)|((a>>3)&31);
@@ -96,8 +101,9 @@ static int format_info(int fd,struct ciuki_framebuffer_info *info)
 static int packed_upload(int display,int surface,const struct ciuki_rect *r)
 {
     if (pixel_bpp==32) return upload(display,surface,r);
+    unsigned stride; const uint32_t *pixels=upload_source(surface,&stride);
     for (unsigned y=0;y<r->height;y++) for (unsigned x=0;x<r->width;x++) {
-        uint32_t rgb=d.pixels[(size_t)(r->src_y+y)*d.width+r->src_x+x];
+        uint32_t rgb=pixels[(size_t)(r->src_y+y)*stride+r->src_x+x];
         uint16_t packed=((rgb>>8)&0xf800)|((rgb>>5)&0x7e0)|((rgb>>3)&31);
         memcpy((uint8_t *)scanout+(size_t)(r->dst_y+y)*d.width*4+(r->dst_x+x)*2,&packed,2);
     }
@@ -109,9 +115,12 @@ static void scenario_commands(unsigned bpp)
     pixel_bpp=bpp;
     fake_reset(); struct desk_ops ops=fake_ops; ops.present=packed_upload;
     desk_init(&d,&ops,640,480); d.display=7;
-    d.pixels=calloc((size_t)d.width*d.height,4); scanout=calloc((size_t)d.width*(d.height+2),4); assert(d.pixels && scanout);
+    d.pixels=calloc((size_t)d.width*d.height,4); display_row=0;scanout=calloc((size_t)d.width*(d.height+2),4); assert(d.pixels && scanout);
     caps=1; vram_first=d.height; vram_end=d.height+2; d.display_info=format_info; d.lfb_bytes_per_pixel=bpp/8; d.accel=service; d.commands=commands_info; d.batch=batch_service; d.fence=fence_service;
     desk_accel_reset(&d,55); assert(d.hw_cursor && d.hw_colour_cursor);
+    /* img34: a display generation's first frame is one full CPU present
+     * (the kernel's desktop-frame signal); the command transport follows. */
+    command_redraw();
     int w=window_new(10,20,120,80,50,80); command_redraw();
     dirty_client(w); command_redraw();
     /* A two-colour client row must travel through MONO, including odd widths
@@ -137,5 +146,38 @@ static void scenario_commands(unsigned bpp)
     desk_render_release(&d); free(d.pixels); free(scanout); assert(!fake_live());
     printf("desktop command batches %u bpp: %u batches, %u released fences, %u MONO rows, KEYED and INVERT, exact frames and ARGB hotspot/MOVE/SHOW PASS\n",bpp,batches,released,command_counts[5]);
 }
-int main(void) { scenario_commands(32); scenario_commands(16); return 0; }
+/* fx-deskaccel round 3: partial-row cache matches in the batched present
+ * path. The wallpaper is cached in the engine-only rows; moving a window
+ * away exposes it: those rows are COPY records from the video target
+ * (merged across rows), not uploads, and the frame is exact. */
+extern int desk_span_match_disabled;
+static void scenario_command_spans(int disabled)
+{
+    pixel_bpp=32; desk_span_match_disabled=disabled;
+    fake_reset(); struct desk_ops ops=fake_ops; ops.present=packed_upload;
+    desk_init(&d,&ops,640,480); d.display=7;
+    vram_first=480; vram_end=1300;
+    d.pixels=calloc((size_t)d.width*d.height,4); display_row=0;scanout=calloc((size_t)d.width*vram_end,4); assert(d.pixels && scanout);
+    caps=1; d.display_info=format_info; d.lfb_bytes_per_pixel=4; d.accel=service; d.commands=commands_info;
+    d.batch=batch_service; d.fence=fence_service;
+    desk_accel_reset(&d,55);
+    desk_shell_enable(&d);
+    snprintf(d.sh.cfg.wallpaper,sizeof(d.sh.cfg.wallpaper),"builtin:%s",desk_builtin_wallpapers[0].id);
+    desk_shell_apply(&d); assert(!desk_shell_wallpaper_update(&d));
+    int a=window_new(10,20,300,200,40,60); command_redraw();
+    uint64_t now=1000000000ull; cache_steps(&now);
+    assert(d.vram[0].valid && d.vram[0].kind==DESK_VRAM_BACKGROUND);
+    unsigned copies=video_copies, written=command_counts[CIUKI_CMD_WRITE]; uint64_t rows=d.stats.cache_rows;
+    desk_move(&d,a,320,240); command_redraw();
+    desk_move(&d,a,60,250); command_redraw();
+    if (disabled) assert(video_copies==copies);
+    else assert(video_copies>copies && video_copy_rows>video_copies && d.stats.cache_rows>rows);
+    printf("fx-deskaccel command spans%s: %u video COPY records (%u rows), %u WRITE records, cache_rows=%llu, exact frames PASS\n",
+           disabled ? " disabled" : "",video_copies-copies,video_copy_rows,command_counts[CIUKI_CMD_WRITE]-written,
+           (unsigned long long)(d.stats.cache_rows-rows));
+    for (int k=0;k<DESK_CLIENTS;k++) desk_drop_client(&d,k);
+    desk_render_release(&d); free(d.pixels); sh_icons_free(&d); free(d.sh.wall); free(d.sh.autoplay.workspace); free(scanout);
+    vram_first=vram_end=0; video_copies=video_copy_rows=0; desk_span_match_disabled=0; assert(!fake_live());
+}
+int main(void) { scenario_commands(32); scenario_commands(16); scenario_command_spans(1); scenario_command_spans(0); return 0; }
 #endif

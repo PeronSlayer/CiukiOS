@@ -1,6 +1,7 @@
 /* Scalar primitives, cosmetic strokes and 8x8 brushes.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#include "wine_dib.h"
 HPEN W32API CreatePen(int style, int width, COLORREF color) {
   GDI_GUARD;
   if (style < 0 || style > PS_INSIDEFRAME || width < -256 || width > 256)
@@ -156,9 +157,45 @@ static void paint(struct dc *d, int x, int y, COLORREF color, int invert,
                     : src;
   w32_dib_put(s, x, y, value);
 }
+struct solid_fill {
+  struct w32_dib *dib;
+  DWORD value;
+};
+static void solid_rect(void *opaque, const RECT *r) {
+  struct solid_fill *fill = opaque;
+  struct w32_dib *s = fill->dib;
+  /* USER surfaces are BGRX. Keep the unused byte exactly as w32_dib_put
+   * does, and use byte stores for unaligned rows and odd pitches. Other
+   * formats retain the pitch/mask-aware writer with one color conversion
+   * for the whole operation, rather than one per pixel. */
+  if (s->bpp == 32 && s->masks[0] == 0xff0000 &&
+      s->masks[1] == 0xff00 && s->masks[2] == 0xff) {
+    for (int y = r->top; y < r->bottom; y++) {
+      unsigned row = s->top_down ? (unsigned)y : s->height - 1 - (unsigned)y;
+      uint8_t *p = s->bits + row * s->pitch + (unsigned)r->left * 4;
+      for (int x = r->left; x < r->right; x++, p += 4) {
+        p[0] = (uint8_t)fill->value;
+        p[1] = (uint8_t)(fill->value >> 8);
+        p[2] = (uint8_t)(fill->value >> 16);
+      }
+    }
+  } else {
+    /* area3d round 2: Wine 10.0 dibdrv solid_rects (wine_dibdrv.c). */
+    struct wine_dib target = {s->bits, (int)s->width, (int)s->height, (int)s->pitch, (int)s->top_down,
+                              (int)s->bpp, {s->masks[0], s->masks[1], s->masks[2]}, s->colors,
+                              s->color_count};
+    if (gdi_wine_engine && wine_dib_solid(&target, &(struct wine_rect){r->left, r->top, r->right, r->bottom}, 1,
+                       fill->value))
+      return;
+    for (int y = r->top; y < r->bottom; y++)
+      for (int x = r->left; x < r->right; x++)
+        w32_dib_put(s, x, y, fill->value);
+  }
+}
 int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
   struct w32_dib *s = gdi_target(d);
-  if (!s || (!invert && !gdi_object(b, GDI_BRUSH)))
+  struct object *brush = invert ? 0 : gdi_object(b, GDI_BRUSH);
+  if (!s || (!invert && !brush))
     return 0;
   if (r.left < 0)
     r.left = 0;
@@ -168,6 +205,13 @@ int gdi_fill(struct dc *d, RECT r, HBRUSH b, int invert) {
     r.right = (LONG)s->width;
   if (r.bottom > (LONG)s->height)
     r.bottom = (LONG)s->height;
+  if (brush && brush->u.brush.log.lbStyle == BS_SOLID) {
+    COLORREF color = b == GetStockObject(DC_BRUSH) ? d->s.dcbrush : brush->u.brush.log.lbColor;
+    struct solid_fill fill = {s, gdi_encode_color(d, color)};
+    gdi_clip_rects(d, r, solid_rect, &fill);
+    gdi_damage(d, r);
+    return 1;
+  }
   for (int y = r.top; y < r.bottom; y++)
     for (int x = r.left; x < r.right; x++) {
       DWORD c = 0;

@@ -2,11 +2,12 @@
  * libdeskui multi-line text area: editing model, word wrap layout, rendering
  * and input handling for a Notepad-class editor (f2-32).
  *
- * The buffer holds UTF-8 with "\n" line breaks. Each character occupies one
+ * The buffer holds UTF-8 with "\n" line breaks. By default each character occupies one
  * 6x13 cell of the theme's monospace face (Inconsolata 12; a tab advances to
  * the next multiple of 8 cells, counted from the start of the visual line);
  * characters the face lacks (beyond Latin-1, control characters) are drawn
  * as a hollow placeholder box.
+ * A du_ta_font adapter supplies proportional advances and scaled line metrics.
  * All arithmetic is integer-only and every offset the API hands out lies on a
  * character boundary. Keys and text reach the widget through libdeskui's
  * dispatch (widgets.c); scrollbars reuse the toolkit's du_sb.
@@ -29,6 +30,19 @@ enum du_ta_motion { DU_TA_LEFT, DU_TA_RIGHT, DU_TA_UP, DU_TA_DOWN, DU_TA_HOME, D
                     DU_TA_WORD_LEFT, DU_TA_WORD_RIGHT };
 enum du_ta_drag { DU_TA_DRAG_NONE, DU_TA_DRAG_SELECT, DU_TA_DRAG_VTHUMB, DU_TA_DRAG_HTHUMB };
 
+/* Optional scalable text adapter. Width is the whole-pixel advance of one
+ * UTF-8 display cluster; painting uses that exact same advance (no pair kerning).
+ * Emoji bypass the adapter with one colour square of line_height pixels.
+ * The default fixed-cell mode uses two cells and a 12 px emoji in its 13 px row.
+ * With an adapter, layout columns/left are pixels; otherwise legacy cells. */
+struct du_ta_font {
+    void *ctx;
+    unsigned line_height;
+    unsigned ascent;
+    unsigned space;
+    unsigned (*width)(void *, const char *, size_t);
+    void (*draw)(void *, struct du_canvas *, int x, int baseline, const char *, size_t, uint32_t);
+};
 struct du_textarea {
     int caret_hidden;
     char *text;                 /* cap+1 bytes, always NUL terminated */
@@ -37,12 +51,12 @@ struct du_textarea {
     size_t cursor, anchor;      /* selection is [min,max) */
     unsigned lf;                /* number of "\n" in text */
     int wrap, bold, readonly, modified, limit_hit;
-    unsigned top, left;         /* first visible visual line / cell column */
+    unsigned top, left;         /* first visible visual line / layout unit */
     unsigned want_col; int want_valid;
     int affinity;               /* caret drawn at the end of the previous soft-wrapped line */
     /* layout */
     uint32_t *vl; unsigned vl_count, vl_cap; int vl_dirty; unsigned vl_cols, maxcol;
-    unsigned cols, rows;        /* last known viewport in cells */
+    unsigned cols, rows;        /* viewport in layout units / lines */
     /* one undo level; undo again redoes */
     char *undo; size_t undo_len, undo_cursor, undo_anchor;
     int undo_valid, undo_kind; size_t edit_cursor;
@@ -54,11 +68,13 @@ struct du_textarea {
     int line_numbers;
     uint32_t (*colour)(void *ctx, size_t byte_offset, uint32_t default_ink);
     void *colour_ctx;
+    struct du_ta_font font;
 };
 
 int du_ta_init(struct du_textarea *, size_t cap);
 void du_ta_free(struct du_textarea *);
 int du_ta_set_text(struct du_textarea *, const char *, size_t); /* load: clears undo and modified */
+void du_ta_set_font(struct du_textarea *, const struct du_ta_font *);
 void du_ta_set_wrap(struct du_textarea *, int);
 void du_ta_set_view(struct du_textarea *, unsigned cols, unsigned rows);
 struct du_rect du_ta_caret(struct du_textarea *, struct du_rect);

@@ -25,7 +25,8 @@ class AddRemoveTests(unittest.TestCase):
             else:flags.append(ast.literal_eval(node))
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
         with tempfile.TemporaryDirectory(dir=work) as temporary:
-            for source in ('fs/program_tree.c','vm/dosvm_programs.c','vm/dosvm_client.c','vm/dosvm_disk.c','vm/dosvm.c','proc/supervisor.c'):
+            for source in ('fs/program_tree.c','vm/dosvm_programs.c','vm/dosvm_client.c','vm/dosvm_disk.c','vm/dosvm.c','proc/supervisor.c',
+                           'vm/dos_titles.c','vm/dosvm_titles.c','proc/posixpath.c','proc/syscalls_file.c'):  # ownership preflight
                 subprocess.run(['clang',*flags,'-I'+str(ROOT/'src/kernel/include'),'-c',ROOT/'src/kernel'/source,
                                 '-o',Path(temporary)/(Path(source).stem+'.o')],check=True)
 
@@ -37,7 +38,8 @@ class AddRemoveTests(unittest.TestCase):
                          'Windows/Profiles/u000003e8/Start Menu/Programs','Windows/Profiles/u000003e8/Documents/Desktop'):  # sec-user-04
                 (folder/name).mkdir(parents=True,exist_ok=True)
             (folder/'Games/Test/Sub/data').write_bytes(b'fixture')
-            (folder/'Programs/UserDirectory/file').write_bytes(b'fixture')
+            # fx-sshchk: a native program's folder holds its ELF image; a folder of data is not a program.
+            (folder/'Programs/UserDirectory/file').write_bytes(b'\x7fELF fixture')
             (folder/'system/settings/dos-game-3.cfg').write_text('kernel=0\n')
             for package in ('wolf3d-shareware','doom-shareware','quake-shareware','war2-demo','duke3d-shareware'):
                 shutil.copyfile(ROOT/f'third_party/games/{package}/UPSTREAM.json',folder/f'system/licenses/{package}-UPSTREAM.json')
@@ -49,6 +51,25 @@ class AddRemoveTests(unittest.TestCase):
                      str(ROOT/'tests/host/desktop/programs_test.c'),'-o',str(folder/'programs-test')]
             subprocess.run(command,check=True,env=env)
             subprocess.run([folder/'programs-test',folder],check=True,env=env)
+
+    def test_sshchk_machine_layout(self):
+        """fx-sshchk: the inventory on the trial machine's layout, for both front-ends."""
+        work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=work) as temporary:
+            folder=Path(temporary);tree=folder/'root';tree.mkdir()
+            for name in ('Programs','Games','Windows/Start Menu/Programs','Windows/Desktop','Documents/Desktop','system/licenses','System'):
+                (tree/name).mkdir(parents=True,exist_ok=True)
+            shutil.copyfile(ROOT/'third_party/games/doom-shareware/UPSTREAM.json',tree/'system/licenses/doom-shareware-UPSTREAM.json')
+            env=dict(os.environ,TMPDIR=temporary)
+            subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-D_POSIX_C_SOURCE=200809L',
+                            '-include',str(ROOT/'tests/host/desktop/replay_base.h'),'-fsanitize=address,undefined',
+                            '-fno-sanitize-recover=undefined','-I'+str(ROOT/'src/kernel/include'),
+                            str(ROOT/'apps/control/programs.c'),str(ROOT/'apps/desktop/protocol.c'),
+                            str(ROOT/'tests/host/desktop/sshchk_programs_test.c'),'-o',str(folder/'sshchk-programs')],check=True,env=env)
+            result=subprocess.run([folder/'sshchk-programs',tree],capture_output=True,text=True,env=env)
+            print(result.stdout,end='')
+            self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+            self.assertIn('PASS fx-sshchk an unreachable Uninstall registry is reported',result.stdout)
 
     def test_fixture_fat_removal(self):
         work=ROOT/'build/host/f2-87';work.mkdir(parents=True,exist_ok=True)
@@ -173,11 +194,16 @@ int main(void){
                 subprocess.run(['mcopy','-i',outer,payload,'::/System/DOS/'+name],check=True,env=env)
             binary=folder/'owner-test'
             owner_test_build(binary,env)
+            original=hashlib.sha256(image.read_bytes()).hexdigest()
             ran=subprocess.run([binary,outer],env=env)
             subprocess.run(['fsck.fat','-n',outer],check=True,env=env)
             subprocess.run(['mcopy','-o','-i',outer,'::/System/DOS/UNIFIED.IMG',image],check=True,env=env)
             subprocess.run(['mcopy','-o','-i',outer,'::/System/DOS/UNIFIED.SHA',sidecar],check=True,env=env)
             self.assertEqual(sidecar.read_text(),hashlib.sha256(image.read_bytes()).hexdigest()+'\n')
+            # fx-accuninst G10: removal records GONE2.FLG and never writes the base.
+            self.assertEqual(hashlib.sha256(image.read_bytes()).hexdigest(),original)
+            gone=subprocess.run(['mtype','-i',outer,'::/System/DOS/GONE2.FLG'],check=True,env=env,capture_output=True,text=True).stdout
+            self.assertRegex(gone,r'^first=\d+\n$')
             subprocess.run(['fsck.fat','-n',image],check=True,env=env)
             self.assertEqual(ran.returncode,0)
     def test_actual_owner_provider_partitioned(self):
@@ -224,8 +250,10 @@ int main(void){
             volume=folder/'partition.img';volume.write_bytes(data[start*512:])
             subprocess.run(['fsck.fat','-n',volume],check=True,env=env)
             listing=subprocess.run(['mdir','-b','-i',part,'::/'],check=True,env=env,capture_output=True,text=True).stdout
-            self.assertNotIn('DOOM',listing.upper())
+            self.assertIn('DOOM',listing.upper())   # fx-accuninst G10: the base keeps the title; its views drop it
             self.assertIn('QUAKE',listing.upper());self.assertIn('WOLF3D',listing.upper())
+            gone=subprocess.run(['mtype','-i',outer,'::/System/DOS/GONE2.FLG'],check=True,env=env,capture_output=True,text=True).stdout
+            self.assertRegex(gone,r'^first=\d+\n$')
 def owner_test_build(binary,env):
     sources=['src/kernel/fs/'+name+'.c' for name in ('fs_port','blkreq','cache','path','fat','vfs','fs_ro','program_tree','partition')]
     sources+=['tests/host/fs/fake.c','src/kernel/lib/fmt.c','src/kernel/lib/sha256.c','tests/host/desktop/program_owner_test.c']

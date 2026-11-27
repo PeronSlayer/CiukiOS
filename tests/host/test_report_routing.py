@@ -65,6 +65,7 @@ class ReportRoutingTests(unittest.TestCase):
                         '-I', str(ROOT/'src/kernel/include'),
                         str(ROOT/'tests/host/desktop/demo_gate_test.c'),
                         str(ROOT/'apps/desktop/protocol.c'), str(ROOT/'apps/desktop/compositor.c'), str(ROOT/'apps/desktop/theme.c'),
+                        str(ROOT/'apps/libdeskui/iconx.c'),  # pointer_image.h (fx-cursors)
                         '-o', str(demo)], check=True, env=cls.env)
         result = subprocess.run([str(demo), '--fault-run', 'bad-pointer'],
                                 capture_output=True, text=True, env=cls.env, timeout=10,

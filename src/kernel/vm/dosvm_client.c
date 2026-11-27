@@ -16,6 +16,21 @@
 #include <ciuki/probe.h>
 #include "dosvm_internal.h"
 #pragma weak dosvm_image_query
+/* fx-accuninst (dosvm_titles.c): weak, DOSVM host harnesses link without it. */
+extern int dosvm_titles_list(const struct dos_identity *, uint32_t user_text, uint32_t cap, uint32_t *bytes,
+                             uint32_t *count, uint32_t *journal) __attribute__((weak));
+int dosvm_titles_page(const struct dos_identity *,uint32_t,uint32_t,uint32_t *,uint32_t *,uint32_t *,const char *,uint32_t *) __attribute__((weak));
+extern int dosvm_titles_remove(const struct dos_identity *, const char *name, uint32_t *kib) __attribute__((weak));
+extern int dosvm_private_entry(const struct dos_identity *,struct ciuki_dosvm_private_entry *) __attribute__((weak));
+/* fx-bc-dos2: PRIVATE_FILE reads one file of the caller's private C: (dosvm_titles.c). */
+extern int dosvm_private_file(const struct dos_identity *,const char *path,uint32_t user_buffer,uint32_t cap,
+                              uint32_t *bytes,uint32_t *journal) __attribute__((weak));
+/* fx-gap61 DOS-9 (dosvm_saves.c): the private DOS drive in CiukiDOS mode.
+ * Every own-store reader first brings back a pending CiukiDOS mode image. */
+extern int dosvm_drive_image(unsigned,struct ciuki_dosvm_drive_image *,const struct dos_identity *) __attribute__((weak));
+extern int dosvm_drive_absorb_pending(const struct dos_identity *,unsigned game,bool reserve) __attribute__((weak));
+static void drive_pending(const struct dos_identity *owner,unsigned game)
+{ if (dosvm_drive_absorb_pending) (void)dosvm_drive_absorb_pending(owner,game,true); }
 extern uint32_t joystick_session(void) __attribute__((weak));
 extern int joystick_route_validate(const struct joystick_route *) __attribute__((weak));
 extern bool joystick_settings_game(unsigned, struct joystick_route *) __attribute__((weak));
@@ -30,6 +45,10 @@ struct binding {
     struct surface *surface;
     bool busy, focused;
     bool observed, video_pending;
+    /* fx-sessionr3: its session ended while the owner's call held it busy.
+     * The VM is stopped and unfocused; the call releases it on return and
+     * no later call, Alt+Enter or full-screen entry reaches it. */
+    bool revoked;
     unsigned vm_base, window_base;
     uint32_t changes, display, starts, vbe_changes, console, state, flags, reason, phase;
     uint16_t mode;
@@ -38,6 +57,8 @@ static struct binding bindings[DOSVM_LIMIT];
 static void binding_priority(const struct binding *b,struct dosvm *v) {
     if (!b->window_base || !v->task) return;
     unsigned base=v->fullscreen ? b->vm_base : b->window_base;
+    if ((v->fullscreen || v->exclusive_foreground) && dosvm_task_focus()==v->task && base<SCHED_FOREGROUND)
+        base=SCHED_FOREGROUND;
     if (v->task->base_priority!=base) task_set_base(v->task,P_NORMAL,base);
 }
 /* Called at the actual display transition, including hotkey/watchdog paths,
@@ -49,6 +70,9 @@ void dosvm_client_priority(struct dosvm *v) {
     if (b->pid && b->key.generation==key.generation) binding_priority(b,v);
 }
 static uint32_t creating[DOSVM_LIMIT]; /* owners inside a sleeping create */
+/* fx-sessionr3 D1: their sessions, so a session end counts a VM that is
+ * still inside dosvm_create (no binding yet) as a leftover (L2). */
+static uint32_t creating_session[DOSVM_LIMIT];
 static const char *window_probe(void)
 {
     /* The selected controller owns admission records too, before it can
@@ -82,6 +106,7 @@ static void window_focus(struct binding *b, bool focused)
     b->focused = focused;
     dosvm_input_focus(b->key, focused);
     struct dosvm *v=dosvm_lookup(b->key);
+    if (v) {v->caret_clock.focused=focused;v->caret_clock.next=0;}
     if (v && v->task && !focused) task_input_withdraw(v->task);
 }
 static int window_input(struct binding *b, const struct ciuki_input_event *e)
@@ -91,6 +116,7 @@ static int window_input(struct binding *b, const struct ciuki_input_event *e)
      * message to this window follows). */
     if (!dosvm_input_event(b->key,e)) return -EAGAIN;
     struct dosvm *v=dosvm_lookup(b->key);
+    if (v && e->type==CIUKI_INPUT_KEY && e->value) v->caret_clock.next=0;
     if (v && v->task && !v->fullscreen) task_input_forward(g_current,v->task);
     return 0;
 }
@@ -133,7 +159,35 @@ static int release_binding(struct binding *b, bool owner_gone)
 static bool binding_revoked(const struct binding *b)
 {
     struct dosvm *v = dosvm_lookup(b->key);
-    return v && v->info.state != DOSVM_DEAD && !dos_identity_live(&v->identity);
+    return b->revoked || (v && v->info.state != DOSVM_DEAD && !dos_identity_live(&v->identity));
+}
+/* fx-sessionr3 (review finding 2): the session of a VM ended while its
+ * owner's call holds the binding busy (a CREATE asleep in storage, a
+ * full-screen transaction, a stuck WAIT). That call keeps using the VM's
+ * address space and devices, so the resources stay until it returns
+ * (dosvm_destroy is never run under it), but the VM itself is contained
+ * now: the guest is stopped (dosvm_stop is the asynchronous stop the
+ * watchdogs and the BIOS already use), the input focus and any forwarded
+ * input are withdrawn, a full-screen owner is asked to return, and the
+ * binding is marked revoked. Before this a busy binding was only counted:
+ * the guest kept running, the focus kept pointing at it and Alt+Enter by
+ * the next user showed its pixels and sent it that user's keys. */
+static void binding_contain(struct binding *b, struct dosvm *v)
+{
+    bool first = !b->revoked;
+    b->revoked = true;
+    b->focused = false;
+    (void)dosvm_input_focus(b->key, false);
+    if (v->task) task_input_withdraw(v->task);
+    /* A VM still CREATING (the owner's CREATE asleep, possibly inside
+     * dosvm_boot) has run no guest: its boot is cancelled, and dosvm_boot's
+     * commit check (interrupts off, identity liveness) refuses it; CREATE
+     * then releases the binding itself. A started guest is stopped. */
+    if (v->info.state == DOSVM_CREATING) v->boot_cancelled = true;
+    else if (v->info.state < DOSVM_STOPPING) (void)dosvm_stop(b->key, DOSVM_TERMINATE);
+    if (first)
+        klog("[dosvm] close vm=%u generation=%u action=contain reason=session-end binding=busy state=%u",
+             b->key.id, b->key.generation, (unsigned)v->info.state);
 }
 void dosvm_client_poll(void)
 {
@@ -142,12 +196,14 @@ void dosvm_client_poll(void)
         struct binding *b = &bindings[i];
         if (!b->pid || b->busy) continue;
         struct process *p = proc_find(b->pid);
+        /* binding_revoked covers b->revoked (fx-sessionr3). */
         if (!p || p->state >= PROC_STOPPING || binding_revoked(b)) {
             b->busy = true;
             release_binding(b, true);
             b->busy = false;
         }
     }
+    dosvm_disk_poll();
 }
 
 unsigned dosvm_session_revoke(uint32_t session)
@@ -158,13 +214,41 @@ unsigned dosvm_session_revoke(uint32_t session)
         struct binding *b = &bindings[i];
         struct dosvm *v = b->pid ? dosvm_lookup(b->key) : 0;
         if (!v || dos_identity_session(&v->identity) != session) continue;
-        if (b->busy) { retained++; continue; }
+        if (b->busy) { binding_contain(b, v); retained++; continue; }
         b->busy = true;
         release_binding(b, true);
         b->busy = false;
         if (b->pid) retained++;
     }
+    /* fx-sessionr3 D1: a CREATE still inside dosvm_create has no binding.
+     * Its VM cannot boot for an ended session (dosvm_boot commit check:
+     * identity no longer live); it is counted until the call returns. */
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++)
+        if (creating[i] && creating_session[i] == session) retained++;
     return retained;
+}
+/* fx-sessionr3: the session's VMs that are not contained yet: a guest that
+ * may still run (not stopped, or its task alive), the full-screen owner or
+ * the input focus. security.c keeps a force-ended session CLOSING while this
+ * is not zero. Nonblocking. */
+unsigned dosvm_session_running(uint32_t session)
+{
+    unsigned running = 0;
+    if (!session) return 0;
+    for (unsigned i = 0; i < DOSVM_LIMIT; i++) {
+        struct binding *b = &bindings[i];
+        struct dosvm *v = b->pid ? dosvm_lookup(b->key) : 0;
+        if (!v || v->info.state == DOSVM_DEAD || dos_identity_session(&v->identity) != session) continue;
+        struct dosvm_key focus = dosvm_focused_key();
+        /* CREATING without a started task: no guest has run (see
+         * binding_contain); its owner's CREATE will not boot it. */
+        bool unborn = v->info.state == DOSVM_CREATING && !v->started &&
+                      (v->boot_cancelled || !dos_identity_live(&v->identity));
+        if ((!unborn && (v->info.state < DOSVM_STOPPING || (v->task && task_alive(v->task)))) ||
+            dosvm_fullscreen_active(b->key) || (focus.id == b->key.id && focus.generation == b->key.generation))
+            running++;
+    }
+    return running;
 }
 
 /* Probe view (f3:vm-window): the first window VM and its owner, if any. */
@@ -182,6 +266,33 @@ static int put_row(void *arg, unsigned y, const void *pixels, unsigned bytes)
 {
     struct row_target *target=arg;
     unsigned offset=y*CIUKI_DOSVM_WIDTH*4;
+    /* A text scanline often differs by one glyph or its cursor. Preserve
+     * unchanged cells in the shared surface instead of rewriting 640 RGB
+     * pixels. The public scanline damage protocol remains unchanged. */
+    if (!target->force && target->vm && target->vm->video_geometry.text) {
+        uint32_t previous[64];
+        const uint8_t *src = pixels;
+        bool changed = false;
+        for (unsigned at=0; at<bytes; at+=sizeof(previous)) {
+            unsigned n=bytes-at; if (n>sizeof(previous)) n=sizeof(previous);
+            int e=surface_read(target->surface,offset+at,previous,n);
+            if (e) return e;
+            for (unsigned x=0; x<n/4;) {
+                uint32_t pixel; memcpy(&pixel,src+at+x*4,4);
+                if (previous[x]==pixel) { x++; continue; }
+                unsigned first=x++;
+                while (x<n/4) {
+                    memcpy(&pixel,src+at+x*4,4);
+                    if (previous[x]==pixel) break;
+                    x++;
+                }
+                e=surface_write(target->surface,offset+at+first*4,src+at+first*4,(x-first)*4);
+                if (e) return e;
+                changed=true;
+            }
+        }
+        return changed ? 0 : 1;
+    }
     /* Compare the existing shared surface, including text/VBE paths which
      * have page/band dirt rather than an exact indexed-plane row diff.
      * A small stack chunk avoids another retained VM frame or large stack.
@@ -210,6 +321,36 @@ static bool event_valid(const struct ciuki_input_event *e)
     default: return false;
     }
 }
+/* fx-bc-dospipe: CIUKI_DOSVM_BOOT_STDIO. The owner's descriptor 0 must be
+ * the read end and descriptor 1 the write end of an anonymous pipe it may
+ * use; the VM retains both descriptions until teardown (dosvm_stdio_release),
+ * so a later close or dup2 in the owner does not change them. */
+#pragma weak channel_pipe_end /* VM harnesses without the channel layer refuse STDIO */
+static int stdio_check(struct process *p)
+{
+    if (!channel_pipe_end) return -EOPNOTSUPP;
+    for (unsigned i=0;i<2;i++) {
+        struct desktop_description *d=desktop_fd(p,(int32_t)i);
+        if (!d || !channel_pipe_end(d,i==1,p)) return -EBADF;
+    }
+    return 0;
+}
+static int stdio_bind(struct dosvm *v,struct process *p)
+{
+    int e=stdio_check(p); if (e) return e;
+    for (unsigned i=0;i<2;i++) {
+        struct desktop_description *d=desktop_fd(p,(int32_t)i);
+        d->object.retain(&d->object); v->stdio[i]=d;
+    }
+    return 0;
+}
+void dosvm_stdio_release(struct dosvm *v)
+{
+    for (unsigned i=0;i<2;i++) if (v->stdio[i]) {
+        struct desktop_description *d=v->stdio[i]; v->stdio[i]=0;
+        d->object.release(&d->object);
+    }
+}
 static uint32_t public_state(const struct dosvm *v)
 {
     if (v->info.state >= DOSVM_STOPPING) return CIUKI_DOSVM_STOPPED;
@@ -223,9 +364,14 @@ static uint32_t status_flags(const struct dosvm *v)
            (v->fullscreen_suspended ? CIUKI_DOSVM_SUSPENDED : 0) |
            (v->fullscreen_error ? CIUKI_DOSVM_FULLSCREEN_REFUSED : 0) |
            (v->persistent && v->save.full ? CIUKI_DOSVM_SAVE_FULL : 0) |
-           (v->launch_returned && !v->exec_pending && !v->exec_overflow ? CIUKI_DOSVM_PROGRAM_RETURNED : 0) |
+           (dosvm_program_returned(v) ? CIUKI_DOSVM_PROGRAM_RETURNED : 0) |
            (v->fullscreen_hotkey ? CIUKI_DOSVM_FULLSCREEN_HOTKEY : 0) |
-           (dosvm_shell_idle(v) && v->idle.sleeping && !v->key_count && !v->kbd.count ? CIUKI_DOSVM_SHELL_READY : 0);
+           (dosvm_shell_ready(v) ? CIUKI_DOSVM_SHELL_READY : 0);
+}
+/* fx-bc-dospipe: STATUS exit_status, the armed program's INT 21h/4Dh word. */
+static uint32_t status_exit(const struct dosvm *v, uint32_t changed)
+{
+    return (changed & CIUKI_DOSVM_PROGRAM_RETURNED) && v->launch_exit_valid ? CIUKI_DOSVM_EXIT_VALID | v->launch_exit : 0;
 }
 static uint32_t wait_phase(void)
 { return (uint32_t)((g_ticks / DOSVM_BLINK_TICKS) & 1) | (uint32_t)((g_ticks / DOSVM_CURSOR_TICKS) & 1) << 1; }
@@ -261,7 +407,10 @@ static uint32_t present_events(struct present_request *r)
      * for 34 changed frames). A guest that stops flipping returns to the
      * store-driven wake after its flip hold (twice its last flip gap, one
      * refresh to DOSVM_FLIP_HOLD_MS; dosvm_vga.c flip_hold_ms). */
-    if (!v->fullscreen && !v->fullscreen_hold && deadline_passed(v->present_due_us / 1000u) &&
+    /* Text output is small and already diffed. A keystroke's changed cell
+     * must not wait behind the previous cursor frame's graphics deadline. */
+    bool text = !v->vbe_mode && v->video_geometry.text;
+    if (!v->fullscreen && !v->fullscreen_hold && (text || deadline_passed(v->present_due_us / 1000u)) &&
         (!v->video_presented || (!v->vbe_mode && v->video_geometry.text) || deadline_passed(v->video_due_us / 1000u)) &&
         (b->video_pending || !b->observed || (dosvm_present_store_wake(v, g_ticks) && b->changes != v->vga.changes) ||
          b->display != v->vga.display_changes ||
@@ -351,7 +500,7 @@ static void video_mode(struct dosvm *v, struct ciuki_dosvm_command *c)
 /* fx-dosfull: Windows 98 runs a game "that uses graphics modes" full screen
  * (Resource Kit ch. 25, Running Games); the DOS Box enters full screen at the
  * first one. Graphics: an active VBE mode, a BIOS graphics mode in the BDA
- * (0049h other than the text modes 0-3 and 7), or a windowed VGA model a
+ * (0049h other than the text modes 0-3 and 7), or a retained VGA model a
  * program set to a graphics layout through the registers alone. Read in the
  * STATUS call only: the BDA read may fault in a page, which the WAIT_PRESENT
  * predicate (status_flags) must never do. */
@@ -361,7 +510,10 @@ static bool status_graphics(struct dosvm *v, uint32_t bios_mode)
     bios_mode &= 0x7Fu;
     if (bios_mode > 3 && bios_mode != 7) return true;
     cvga_geometry g;
-    return !v->fullscreen && cvga_get_geometry(&v->vga, &g) && !g.text;
+    /* The window's register-only graphics layout survives entry. Otherwise
+     * graphics-only Usage would immediately mistake its full screen for
+     * text (the BDA can still say 3). BIOS text returns reset this model. */
+    return cvga_get_geometry(&v->vga, &g) && !g.text;
 }
 
 int32_t dosvm_client_syscall(struct trap_frame *tf)
@@ -381,7 +533,53 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (dosvm_image_query) dosvm_image_query(&c.state,&c.changed,&c.reason);
         return copy_to_user(tf->ecx,&c,sizeof(c));
     }
-    if (op>=CIUKI_DOSVM_SAVE_QUERY && op<=CIUKI_DOSVM_SAVE_EXPORT) {
+    /* fx-gap61 DOS-9: the caller's own DOS drive for CiukiDOS mode
+     * (dosvm_saves.c), own-session like the title data. The record carries
+     * the physical sectors back to the desktop's boot staging. */
+    if (op==CIUKI_DOSVM_DRIVE_EXPORT || op==CIUKI_DOSVM_DRIVE_ABSORB) {
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid);
+        valid.text.buffer=c.text.buffer; valid.text.capacity=sizeof(struct ciuki_dosvm_drive_image);
+        if (!c.text.buffer || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (!dosvm_drive_image) return -ENOSYS;
+        struct ua_pin pin; e=ua_pin(p->memory,&pin,c.text.buffer,c.text.capacity,true); if (e) return e;
+        struct ciuki_dosvm_drive_image r;
+        e=copy_from_user(&r,c.text.buffer,sizeof(r));
+        struct dos_identity owner;
+        if (!e) {
+            e=dos_identity_capture(&owner,p);
+            if (!e) { e=dosvm_drive_image(op,&r,&owner); dos_identity_release(&owner); }
+        }
+        if (!e) e=copy_to_user(c.text.buffer,&r,sizeof(r));
+        ua_unpin(p->memory,&pin); return e;
+    }
+    if (op==CIUKI_DOSVM_SAVE_VERSIONS || op==CIUKI_DOSVM_SAVE_RESTORE) {
+        extern int dosvm_save_versions(unsigned,struct ciuki_dosvm_save_version *,const struct dos_identity *) __attribute__((weak));
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid);
+        valid.text.buffer=c.text.buffer; valid.text.capacity=sizeof(struct ciuki_dosvm_save_version);
+        if (!c.text.buffer || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (!dosvm_save_versions) return -ENOSYS;
+        struct ua_pin pin; e=ua_pin(p->memory,&pin,c.text.buffer,c.text.capacity,true); if (e) return e;
+        struct ciuki_dosvm_save_version v;
+        e=copy_from_user(&v,c.text.buffer,sizeof(v));
+        struct dos_identity owner;
+        if (!e) {
+            e=dos_identity_capture(&owner,p);
+            if (!e) { if (v.game<=CIUKI_DOSVM_GAME_COUNT) drive_pending(&owner,v.game); e=dosvm_save_versions(op,&v,&owner); dos_identity_release(&owner); }
+        }
+        if (!e) e=copy_to_user(c.text.buffer,&v,sizeof(v));
+        ua_unpin(p->memory,&pin); return e;
+    }
+    if ((op>=CIUKI_DOSVM_SAVE_QUERY && op<=CIUKI_DOSVM_SAVE_EXPORT) || op==CIUKI_DOSVM_SAVE_MIGRATE) {
         /* Own-session: the caller's own store only, for every user class
          * (Guest included: its data lives in its own profile). */
         if (!dos_process_interactive(p)) return -EPERM;
@@ -390,13 +588,91 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
         if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
         valid.version=CIUKI_DOSVM_VERSION; valid.size=sizeof(valid); valid.launch.game=c.launch.game;
-        if (!c.launch.game || c.launch.game>CIUKI_DOSVM_GAME_COUNT || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if ((!c.launch.game && op!=CIUKI_DOSVM_SAVE_MIGRATE) ||
+            c.launch.game>CIUKI_DOSVM_GAME_COUNT || memcmp(&c,&valid,sizeof(c))) return -EINVAL;
         struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
         struct dos_identity owner;
         e=dos_identity_capture(&owner,p);
-        if (!e) { e=dosvm_game_data(c.launch.game,op,&c,&owner); dos_identity_release(&owner); }
+        if (!e) { drive_pending(&owner,c.launch.game); e=dosvm_game_data(c.launch.game,op,&c,&owner); dos_identity_release(&owner); }
         if (!e) e=copy_to_user(tf->ecx,&c,sizeof(c));
         ua_unpin(p->memory,&pin); return e;
+    }
+    /* fx-accuninst: the caller's own DOS Box programs (dosvm_titles.c),
+     * own-session like the title data above: every user class manages its
+     * own private C: only. Weak: DOSVM host harnesses link without it. */
+    if (op==CIUKI_DOSVM_TITLE_LIST || op==CIUKI_DOSVM_TITLE_REMOVE) {
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        bool paged=op==CIUKI_DOSVM_TITLE_LIST && c.version==CIUKI_DOSVM_TITLE_PAGE_VERSION;
+        if (c.version!=CIUKI_DOSVM_VERSION && !paged) return -EOPNOTSUPP;
+        valid.version=c.version; valid.size=sizeof(valid);
+        if (op==CIUKI_DOSVM_TITLE_LIST) { valid.text.buffer=c.text.buffer; valid.text.capacity=c.text.capacity; if(paged)memcpy(valid.name,c.name,sizeof(valid.name)); }
+        else memcpy(valid.name,c.name,sizeof(valid.name));
+        if (memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (op==CIUKI_DOSVM_TITLE_LIST && (c.name[sizeof(c.name)-1] || c.text.capacity<16 || c.text.capacity>CIUKI_DOSVM_TITLE_TEXT_MAX)) return -EINVAL;
+        if (op==CIUKI_DOSVM_TITLE_REMOVE && (!c.name[0] || c.name[sizeof(c.name)-1])) return -EINVAL;
+        if ((op==CIUKI_DOSVM_TITLE_LIST && !dosvm_titles_list) || (op==CIUKI_DOSVM_TITLE_REMOVE && !dosvm_titles_remove)) return -ENOSYS;
+        struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
+        struct dos_identity owner;
+        e=dos_identity_capture(&owner,p);
+        if (!e) {
+            drive_pending(&owner,0);
+            if (op==CIUKI_DOSVM_TITLE_LIST) {
+                if(paged)e=dosvm_titles_page ? dosvm_titles_page(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state,c.name,&c.focused) : -EOPNOTSUPP;
+                else e=dosvm_titles_list(&owner,c.text.buffer,c.text.capacity,&c.changed,&c.reason,&c.state);
+            }
+            else e=dosvm_titles_remove(&owner,c.name,&c.changed);
+            dos_identity_release(&owner);
+        }
+        if (!e) e=copy_to_user(tf->ecx,&c,sizeof(c));
+        ua_unpin(p->memory,&pin); return e;
+    }
+    /* fx-bc-dos2: one file of the caller's own private C: (dosvm_titles.c),
+     * the same own-session, no-VM rule as TITLE_LIST: Windows 98 derives the
+     * PIF search PATH from AUTOEXEC.BAT and reads the PIFs along it. */
+    if (op==CIUKI_DOSVM_PRIVATE_FILE) {
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=c.version; valid.size=sizeof(valid); valid.text.buffer=c.text.buffer; valid.text.capacity=c.text.capacity;
+        if (memcmp(&c,&valid,sizeof(c)) || c.text.capacity<16 || c.text.capacity>CIUKI_DOSVM_PRIVATE_FILE_MAX) return -EINVAL;
+        if (!dosvm_private_file) return -ENOSYS;
+        char path[CIUKI_DOSVM_PRIVATE_PATH_MAX];
+        e=copy_from_user(path,c.text.buffer,sizeof(path)<c.text.capacity ? sizeof(path) : c.text.capacity); if (e) return e;
+        bool terminated=false;
+        for (uint32_t i=0;i<sizeof(path) && i<c.text.capacity;i++) if (!path[i]) { terminated=true; break; }
+        if (!terminated) return -EINVAL;
+        struct ua_pin pin; e=ua_pin(p->memory,&pin,tf->ecx,sizeof(c),true); if (e) return e;
+        struct dos_identity owner;
+        e=dos_identity_capture(&owner,p);
+        if (!e) { drive_pending(&owner,0); e=dosvm_private_file(&owner,path,c.text.buffer,c.text.capacity,&c.changed,&c.state); dos_identity_release(&owner); }
+        if (!e) e=copy_to_user(tf->ecx,&c,sizeof(c));
+        ua_unpin(p->memory,&pin); return e;
+    }
+    if (op==CIUKI_DOSVM_PRIVATE_ENTRY) {
+        if (!dos_process_interactive(p)) return -EPERM;
+        if (tf->edx!=sizeof(struct ciuki_dosvm_command)) return -EINVAL;
+        struct ciuki_dosvm_command c,valid={0};
+        int e=copy_from_user(&c,tf->ecx,sizeof(c)); if (e) return e;
+        if (c.version!=CIUKI_DOSVM_VERSION) return -EOPNOTSUPP;
+        valid.version=c.version; valid.size=sizeof(valid); valid.text.buffer=c.text.buffer; valid.text.capacity=sizeof(struct ciuki_dosvm_private_entry);
+        if (memcmp(&c,&valid,sizeof(c))) return -EINVAL;
+        if (!dosvm_private_entry) return -ENOSYS;
+        struct ciuki_dosvm_private_entry r,check={0};
+        e=copy_from_user(&r,c.text.buffer,sizeof(r)); if (e) return e;
+        if (r.version!=1) return -EOPNOTSUPP;
+        check.version=1; check.size=sizeof(check); check.cursor=r.cursor;
+        memcpy(check.path,r.path,sizeof(check.path));
+        if (memcmp(&r,&check,sizeof(r)) || r.path[sizeof(r.path)-1]) return -EINVAL;
+        struct dos_identity owner;
+        e=dos_identity_capture(&owner,p);
+        if (!e) { if (!r.cursor || r.cursor==CIUKI_DOSVM_PRIVATE_STAT) drive_pending(&owner,0); e=dosvm_private_entry(&owner,&r); dos_identity_release(&owner); }
+        if (!e) e=copy_to_user(c.text.buffer,&r,sizeof(r));
+        return e;
     }
     /* Query is public catalogue state. Removal is a machine-wide change:
      * administrator only (no path-derived applet grant). Other users'
@@ -421,7 +697,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     /* Own-session class: an authenticated interactive session. */
     if (!dos_process_interactive(p)) return -EPERM;
     if (op < CIUKI_DOSVM_CREATE || (op > CIUKI_DOSVM_WAIT_PRESENT &&
-        op != CIUKI_DOSVM_TEXT && op != CIUKI_DOSVM_MARK &&
+        op != CIUKI_DOSVM_TEXT && op != CIUKI_DOSVM_SESSION && op != CIUKI_DOSVM_MARK &&
         op != CIUKI_DOSVM_TEXT_CHUNK && op != CIUKI_DOSVM_POLICY &&
         op != CIUKI_DOSVM_CLIP_REQUEST && op != CIUKI_DOSVM_CLIP_COMPLETE)) return -EINVAL;
     if (tf->edx != sizeof(struct ciuki_dosvm_command)) return -EINVAL;
@@ -436,11 +712,19 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     allowed.version = c.version; allowed.size = c.size;
     if (op == CIUKI_DOSVM_CREATE) {
         allowed.surface_fd = c.surface_fd;
+        if ((c.boot.flags&~CIUKI_DOSVM_BOOT_FLAGS) ||
+            (c.boot.environment_bytes && (c.boot.environment_bytes<CIUKI_DOSVM_ENVIRONMENT_MIN ||
+             c.boot.environment_bytes>CIUKI_DOSVM_ENVIRONMENT_MAX || (c.boot.environment_bytes&15)))) return -EINVAL;
+        allowed.boot=c.boot;
         if (c.launch.kernel>CIUKI_DOSVM_UNIFIED || c.launch.game>CIUKI_DOSVM_GAME_COUNT ||
-            c.launch.memory>CIUKI_DOSVM_MEMORY_LOCKED ||
+            c.launch.memory>CIUKI_DOSVM_MEMORY_LOCKED || (c.cpu_flags & ~CIUKI_DOSVM_CPU_DISABLE_VME) ||
             dosvm_launch_network(&c)>CIUKI_DOSVM_NETWORK_IPX || c.launch.reserved[5]>1) return -EINVAL;
         allowed.launch.kernel=c.launch.kernel; allowed.launch.game=c.launch.game;
         allowed.launch.memory=c.launch.memory;
+        if (c.port_routes&0xffff0000u) return -EINVAL;
+        for (unsigned i=0;i<4;i++) if (((c.port_routes>>(4*i))&15)>CIUKI_DOSVM_COM_MAX) return -EINVAL;
+        allowed.port_routes=c.port_routes;
+        allowed.cpu_flags=c.cpu_flags;
         dosvm_launch_network_set(&allowed,dosvm_launch_network(&c));
         for (unsigned j=1;j<=6;j++) allowed.launch.reserved[j]=c.launch.reserved[j];
         struct joystick_route route={c.launch.reserved[1],c.launch.reserved[2],c.launch.reserved[3],c.launch.reserved[4],c.launch.reserved[5]};
@@ -454,6 +738,13 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             uint32_t jf=irq_save(); int je=joystick_route_validate(&route); irq_restore(jf);
             if (je) return je;
         } else if (route.generation || route.second_device || route.second_generation || route.mode || c.launch.reserved[6]) return -EINVAL;
+        /* fx-pif: the program's PIF memory limits (zero: Auto). */
+        const struct ciuki_dosvm_limits *l=&c.limits;
+        if ((l->conventional_kb && (l->conventional_kb<CIUKI_DOSVM_CONVENTIONAL_MIN || l->conventional_kb>CIUKI_DOSVM_CONVENTIONAL_MAX)) ||
+            (l->ems_kb>CIUKI_DOSVM_LIMIT_MAX && l->ems_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+            (l->xms_kb>CIUKI_DOSVM_LIMIT_MAX && l->xms_kb!=CIUKI_DOSVM_LIMIT_NONE) ||
+            l->dpmi_kb>CIUKI_DOSVM_LIMIT_MAX) return -EINVAL;
+        allowed.limits=c.limits;
         unsigned n = 0;
         while (n < sizeof(c.name) && c.name[n]) {
             if (c.name[n] < 32 || c.name[n] > 126) return -EINVAL;
@@ -464,6 +755,10 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
     if (op == CIUKI_DOSVM_FOCUS || op == CIUKI_DOSVM_FULLSCREEN || op == CIUKI_DOSVM_BACKGROUND || op == CIUKI_DOSVM_MARK) {
         if (c.focused > 1) return -EINVAL;
         allowed.focused = c.focused;
+    }
+    if (op==CIUKI_DOSVM_SESSION) {
+        if (c.text.capacity>68 || (c.text.capacity && (!c.text.buffer || c.text.buffer>UINT32_MAX-c.text.capacity))) return -EINVAL;
+        allowed.text.buffer=c.text.buffer;allowed.text.capacity=c.text.capacity;
     }
     if (op==CIUKI_DOSVM_TEXT) {
         if (!c.text.buffer || !c.text.capacity || c.text.capacity>CIUKI_DOSVM_TEXT_MAX || c.text.buffer>UINT32_MAX-c.text.capacity) return -EINVAL;
@@ -488,9 +783,16 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         allowed.text_chunk.column=c.text_chunk.column;
     }
     if (op == CIUKI_DOSVM_POLICY) {
-        if (c.policy.marking>1 || c.policy.idle_sensitivity>100) return -EINVAL;
+        if (c.policy.marking>1 || c.policy.idle_sensitivity>100 || c.policy.exclusive_foreground>1 || c.policy.detect_windows>1 ||
+            (c.policy.guest_keys&~CIUKI_DOSVM_KEYS) || (c.policy.caret_flags&~CIUKI_DOSVM_CARET_SYSTEM) ||
+            c.policy.caret_blink_ms>1200 || (!c.policy.caret_flags && c.policy.caret_blink_ms)) return -EINVAL;
         allowed.policy.marking=c.policy.marking;
         allowed.policy.idle_sensitivity=c.policy.idle_sensitivity;
+        allowed.policy.guest_keys=c.policy.guest_keys;
+        allowed.policy.exclusive_foreground=c.policy.exclusive_foreground;
+        allowed.policy.detect_windows=c.policy.detect_windows;
+        allowed.policy.caret_flags=c.policy.caret_flags;
+        allowed.policy.caret_blink_ms=c.policy.caret_blink_ms;
     }
     if (op == CIUKI_DOSVM_WAIT_PRESENT) {
         if (!c.wait.timeout_ms || c.wait.timeout_ms > CIUKI_DOSVM_WAIT_MAX_MS) return -EINVAL;
@@ -519,6 +821,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         if (g->width != CIUKI_DOSVM_WIDTH || g->height != CIUKI_DOSVM_HEIGHT ||
             g->format != CIUKI_SURFACE_XRGB8888 || g->stride != CIUKI_DOSVM_WIDTH * 4) { e = -EINVAL; goto out; }
         if (owns_vm(p->pid)) { e = -EBUSY; goto out; }
+        if ((c.boot.flags&CIUKI_DOSVM_BOOT_STDIO) && (e = stdio_check(p))) goto out;
         /* f3-21: Alt+Enter only queues a request; the display worker polls
          * it. Without a prior mode switch nothing else would (QEMU case
          * vm-fullscreen-qemu-t23 was refused only at cleanup, -EPERM). */
@@ -530,6 +833,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         while (reservation < DOSVM_LIMIT && creating[reservation]) reservation++;
         if (reservation == DOSVM_LIMIT) { dos_identity_release(&identity); e = -ENOSPC; goto out; }
         creating[reservation] = p->pid;
+        creating_session[reservation] = dos_identity_session(&identity);
         /* ABI 0/1 are compatibility aliases. Every desktop window, including
          * the interactive shell, uses the qualified unified base. */
         const char *workload="C:\\SYSTEM\\DOS\\UNIFIED.IMG";
@@ -541,10 +845,19 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         const struct dosvm_config config = {.probe = window_probe(), .base = workload, .dpmi = true,
             .game=(uint8_t)c.launch.game,.kernel=(uint8_t)c.launch.kernel,
             .memory_locked=c.launch.memory==CIUKI_DOSVM_MEMORY_LOCKED,
+            .port_routes=c.port_routes,
+            .disable_vme=!!(c.cpu_flags & CIUKI_DOSVM_CPU_DISABLE_VME),
+            .conventional_kb=c.limits.conventional_kb,.ems_kb=c.limits.ems_kb,
+            .xms_kb=c.limits.xms_kb,.dpmi_kb=c.limits.dpmi_kb,
+            .environment_bytes=c.boot.environment_bytes,.no_hma=!!(c.boot.flags&CIUKI_DOSVM_BOOT_NO_HMA),
+            .country=(c.boot.flags&CIUKI_DOSVM_BOOT_ITALIAN) ? 39 : 1,
+            .slow_video=!!(c.boot.flags&CIUKI_DOSVM_BOOT_SLOW_VIDEO),
+            .retain_video=!!(c.boot.flags&CIUKI_DOSVM_BOOT_RETAIN_VIDEO),
+            .protect=!!(c.boot.flags&CIUKI_DOSVM_BOOT_PROTECT),
             .disable_file_bridge=true,.cancelled=owner_stopping,.cancel_arg=p,.identity=&identity};
         e = dosvm_create(&config, &v);
         dos_identity_release(&identity); /* the VM holds its own reference */
-        creating[reservation] = 0;
+        creating[reservation] = 0; creating_session[reservation] = 0;
         if (e) { surface_release(surface); e = e==-ENOENT && c.launch.game ? e : closed_error(e); goto out; }
         c.changed|=v->ports_changed;
         if (c.launch.reserved[1]) {
@@ -571,7 +884,11 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         /* fx-10: MSCDEX drive and virtual disc (never fatal: no disc is a record). */
         if (p->state == PROC_LIVE && dosvm_cdaudio_open) (void)dosvm_cdaudio_open(v);
         if (p->state != PROC_LIVE) e = -EINTR;
-        else if (!(e = dosvm_network_launch(v,dosvm_launch_network(&c)))) e = dosvm_boot(v);
+        else if ((c.boot.flags&CIUKI_DOSVM_BOOT_STDIO) && (e = stdio_bind(v,p))) {}
+        else if (!(e = dosvm_network_launch(v,dosvm_launch_network(&c))))
+            /* fx-sessionr3: the launch may sleep; never boot a guest for an
+             * owner that stopped or a session that ended meanwhile. */
+            e = p->state != PROC_LIVE || b->revoked ? -EINTR : dosvm_boot(v);
         /* Focus belongs to the native endpoint. Its +2 promotion is never
          * copied into the VM's permanent base; WAIT carries transient boosts. */
         if (!e && v->task && g_current) {
@@ -585,13 +902,14 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             e = closed_error(e); goto out;
         }
         c.id = key.id; c.generation = key.generation;
-        c.state = public_state(v); video_mode(v, &c);
+        c.state = public_state(v); c.reason=0; video_mode(v, &c);
     } else {
         struct dosvm_key key = {c.id, c.generation};
         if (!key.id || key.id > DOSVM_LIMIT) { e = -ESRCH; goto out; }
         b = &bindings[key.id - 1];
         if (!b->pid || b->pid != p->pid || b->key.generation != key.generation) { e = -ESRCH; b = 0; goto out; }
         if (b->busy) { e = -EBUSY; b = 0; goto out; }
+        if (b->revoked) { e = -ESRCH; b = 0; goto out; } /* fx-sessionr3: collected by PID 1 */
         b->busy = true;
         v = dosvm_lookup(key);
         if (!v) { e = -ESRCH; goto out; }
@@ -614,6 +932,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
                 if (pte & 0x40) { dosvm_launch_video(v); break; }
             }
             c.changed = status_flags(v);
+            c.exit_status = status_exit(v, c.changed);
             if (v->fullscreen_error && c.state!=CIUKI_DOSVM_STOPPED) c.reason=(uint32_t)-v->fullscreen_error;
             if (v->launch_failed && c.state != CIUKI_DOSVM_STOPPED) c.reason = v->launch_error;
             if (v->launch_failed || c.state == CIUKI_DOSVM_STOPPED)
@@ -621,7 +940,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             video_mode(v, &c);
             if (c.state != CIUKI_DOSVM_STOPPED && status_graphics(v, c.video_mode)) c.changed |= CIUKI_DOSVM_GRAPHICS;
             dosvm_startup_report(v, false);
-            dosvm_perf_report(v);
+            dosvm_perf_report(v); dosvm_kbd_report(v);
         } else if (op==CIUKI_DOSVM_CLIP_REQUEST || op==CIUKI_DOSVM_CLIP_COMPLETE)
             e=dosvm_clipboard_client(v,op,&c);
         else if (op == CIUKI_DOSVM_WAIT_PRESENT) e = wait_present(b, v, p, &c);
@@ -642,8 +961,20 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         } else if (op == CIUKI_DOSVM_POLICY) {
             v->window_marking=c.policy.marking!=0;
             v->window_idle=(uint8_t)(c.policy.idle_sensitivity+1);
+            v->exclusive_foreground=c.policy.exclusive_foreground!=0;
+            binding_priority(b,v);
+            v->guest_keys=(uint16_t)c.policy.guest_keys;   /* fx-pif: PIF Windows shortcut keys */
+            v->detect_windows=c.policy.detect_windows!=0;
+            if(v->caret_clock.system!=(c.policy.caret_flags!=0) || v->caret_clock.blink_ms!=c.policy.caret_blink_ms) v->caret_clock.next=0;
+            v->caret_clock.system=c.policy.caret_flags!=0;v->caret_clock.blink_ms=c.policy.caret_blink_ms;
             if (v->window_marking) dosvm_kbd_release(v);
             dosvm_idle_wake(v);
+            g_need_resched=true;
+        } else if (op == CIUKI_DOSVM_SESSION) {
+            char directory[68];uint32_t page=0;
+            e=dosvm_file_session ? dosvm_file_session(v,directory,c.text.capacity,&page) : -EOPNOTSUPP;
+            if (!e && c.text.capacity) e=copy_to_user(c.text.buffer,directory,strlen(directory)+1);
+            if (!e) c.text.code_page=page;
         } else if (op == CIUKI_DOSVM_TEXT_CHUNK) {
             dosvm_vga_sync(v,true);
             unsigned rows=0;
@@ -654,7 +985,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
         }
         else if (op==CIUKI_DOSVM_MARK) {
             if (c.focused && (!b->focused || v->fullscreen)) e=-EACCES;
-            else { v->clipboard_mark=c.focused!=0; dosvm_idle_wake(v); }
+            else { v->clipboard_mark=c.focused!=0; if(c.focused)dosvm_kbd_release(v); dosvm_idle_wake(v); }
         } else if (op==CIUKI_DOSVM_TEXT) {
             /* BIOS data-area layout: V7 VGA Technical Reference, table 4-4.
              * Validate guest-controlled geometry before accessing the text aperture. */
@@ -676,7 +1007,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
                     e=dosvm_read(v,(mode==7 ? 0xb0000 : 0xb8000)+page+y*columns*2,raw,columns*2);
                     if (!e) { for (unsigned x=0;x<columns;x++) line[x]=raw[2*x]; e=copy_to_user(c.text.buffer+y*columns,line,columns); }
                 }
-                if (!e) { c.text.columns=columns; c.text.rows=rows+1; c.text.cell_height=height; c.changed=count; }
+                if (!e) { uint32_t page=0; if (dosvm_file_session) (void)dosvm_file_session(v,0,0,&page); c.text.code_page=page; c.text.columns=columns; c.text.rows=rows+1; c.text.cell_height=height; c.changed=count; }
             }
         }
         else if (op == CIUKI_DOSVM_LAUNCH) {
@@ -684,6 +1015,7 @@ int32_t dosvm_client_syscall(struct trap_frame *tf)
             else if (!v->info.dos_ready) e = -EAGAIN;
             else {
                 v->launch_armed = true;
+                v->launch_exit_valid = false;
                 v->video_presented = false;
                 dosvm_startup_report(v, true);
             }
@@ -728,9 +1060,10 @@ out:
         klog("[launch] name=dosbox pid=%u error=%d stage=vm-create window=%s", p->pid, e, c.name);
     if (b) {
         b->busy = false;
-        /* The owner began stopping during this call: collect now, since the
-         * supervisor pass skipped the busy binding. */
-        if (p->state != PROC_LIVE && b->pid) release_binding(b, true);
+        /* The owner began stopping during this call, or fx-sessionr3: its
+         * session ended and the VM was contained meanwhile: collect now,
+         * since the supervisor pass skipped the busy binding. */
+        if ((p->state != PROC_LIVE || b->revoked) && b->pid) release_binding(b, true);
     }
     if (!direct) ua_unpin(p->memory, &pin);
     return e;

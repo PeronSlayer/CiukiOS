@@ -142,19 +142,28 @@ static void test_pipeline_backends(void)
             cmi_model_store(&cmi_hw,0x10,1,4);
             CHECK(backend_irq(11,"cmipci")); audio_service();
             unsigned at=((audio_dma.state.published-1)%32)*256;
-            CHECK(audio_dma.pcm[at].left==2646 && audio_dma.pcm[at].right==1931);
+            CHECK(audio_dma.pcm[at].left==13234 && audio_dma.pcm[at].right==9655);
             audio_stream_close(s);
         }
         if(kinds[i]>=AUDIO_TRIDENT_DX) {
             voice_sleep(&vh,6); g_ticks+=6; audio_service();
-            CHECK(!audio.error && audio_dma.pcm[AUDIO_VM_LEAD*AUDIO_QUANTUM].left==2400);
+            CHECK(!audio.error && audio_dma.pcm[AUDIO_VM_LEAD*AUDIO_QUANTUM].left==12000);
         }
         /* Cyclic IRQ inhibits immediately; worker recovers without killing
          * native fd state, and without any PIC mutation. */
         unsigned pic=second_pic_masks+second_pic_unmasks;
         g_ticks+=(AUDIO_VM_LEAD+1)*6;
         if(kinds[i]>=AUDIO_TRIDENT_DX) {
-            unsigned voice=kinds[i]==AUDIO_ALI5451 ? 0 : 32;
+            unsigned voice=0;
+            if(kinds[i]!=AUDIO_ALI5451) {
+                /* Upstream allocates PCM from the top of bank B. Locate the
+                 * programmed full ring, rather than assuming subset voice 32. */
+                for(unsigned ch=32;ch<64;ch++) {
+                    unsigned end=kinds[i]==AUDIO_TRIDENT_NX ? vh.voices[ch][2]&0xffffff : vh.voices[ch][2]>>16;
+                    if((vh.active[1]&(1u<<(ch&31))) && end==AUDIO_HW_BYTES/4-1){voice=ch;break;}
+                }
+                CHECK(voice>=32);
+            }
             unsigned frame=(AUDIO_VM_LEAD+1)*AUDIO_QUANTUM;
             vh.voices[voice][0]=kinds[i]==AUDIO_TRIDENT_NX ? frame : frame<<16;
             vh.tick+=(AUDIO_VM_LEAD+1)*6;

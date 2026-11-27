@@ -33,7 +33,7 @@
 #define CVGA_PLANE_SIZE 65536UL
 #define CVGA_DIRTY_GRANULE 8u       /* plane bytes represented by one dirty bit */
 #define CVGA_DIRTY_BYTES 1024u      /* 65536 / 8 / 8 per plane */
-#define CVGA_STATE_BYTES 267092UL
+#define CVGA_STATE_BYTES 267100UL
 #define CVGA_BLINK_VISIBLE 1u
 #define CVGA_CURSOR_VISIBLE 2u
 
@@ -47,10 +47,13 @@ typedef struct cvga_state {
     uint8_t plane[4][CVGA_PLANE_SIZE];
     uint8_t latch[4];
     uint8_t seq[5], gc[9], crtc[25], attr[21];
-    uint8_t dac[256][3];              /* guest: six bits; native snapshot: six/eight */
+    uint8_t dac[256][3];              /* guest/native: six or eight bits */
+    uint8_t dac_bits;                 /* 8 for VBE 4F08h; otherwise standard six */
     uint8_t seq_index, gc_index, crtc_index, attr_index, attr_data_phase;
     uint8_t misc, feature, enable;
     uint8_t dac_mask, dac_index, dac_component, dac_read_mode;
+    uint8_t dac_write_index;          /* 3C8h readback independent of read cursor */
+    uint8_t dac_pending[3];           /* RGB write latch; CLUT commits on blue */
     uint32_t changes;                /* monotonically wrapping invalidation */
     /* Incremented only when a value read by scanout (CRTC, attribute, DAC,
      * DAC mask, clocking/reset/character-map sequencer registers, GC shift and
@@ -129,7 +132,9 @@ int CVGA_CALL cvga_direct_plane(const cvga_state *v);
  * latch loading; latches are unused by the permitted write-mode-0 stores. */
 int CVGA_CALL cvga_direct_linear(const cvga_state *v);
 /* The plane (0..3) a CPU read from A0000-AFFFF returns unchanged, or -1: the
- * same window conditions, read mode 0 and write mode 0 (a latch copy traps). */
+ * same window conditions, read mode 0 and latch-independent write mode 0
+ * (bit mask FFh, no logical operation). Masked/logical mode-0 stores and
+ * modes 1-3 need latch-loading reads and must trap. */
 int CVGA_CALL cvga_direct_read_plane(const cvga_state *v);
 void CVGA_CALL cvga_write_vram(cvga_state *v, uint32_t address, uint8_t value);
 /* The value cvga_read_vram would return, WITHOUT loading the latches or any
@@ -170,6 +175,14 @@ int cvga_chain4_dirty(unsigned base, unsigned pan, unsigned width,
 int cvga_modex_row(const cvga_state *, unsigned y, unsigned *base, unsigned *pan);
 int cvga_modex_dirty(unsigned base, unsigned pan, unsigned width,
                      const uint8_t dirty[4][CVGA_DIRTY_BYTES]);
+
+/* fx-gamesquit round 4: sets bit (a & 7) of used[p][a >> 3] for every plane
+ * byte p:a that scanout reads (the addresses cvga_render_row8 reads for
+ * every geometry row, plus the two text font banks in plane 2); bits
+ * already set stay set. 1, or 0 for unrenderable geometry (nothing
+ * defined); a blanked screen reads nothing. A screen snapshot reads only
+ * these bytes from the adapter. */
+int CVGA_CALL cvga_scanout_bytes(const cvga_state *v, uint8_t used[4][CVGA_PLANE_SIZE / 8]);
 
 /* 1 when text row y (geometry row) shows a blinking character with blink
  * enabled, or a scanline of the visible text cursor: the only pixels that

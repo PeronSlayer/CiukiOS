@@ -49,6 +49,9 @@ void users_snapshot(const struct users_db *, struct users_view *);
 size_t users_encode(const struct users_db *, unsigned char *, size_t);
 int users_decode(struct users_db *, const unsigned char *, size_t);
 void users_profile(struct user_profile *, const char *name, uint32_t id, unsigned flags);
+/* A committed root of either layout; no allocation or uid/name inference. */
+int users_profile_at(struct user_profile *, const char *name, const char *committed_root);
+int users_prepare_profile(const char *filesystem_prefix, const struct user_profile *);
 /* root is a trusted filesystem prefix (empty on CiukiOS, temporary dir in tests).
  * All disk I/O and derivation belong on a worker. Returns 0 or negative errno. */
 int users_execute(const char *root, const struct users_request *, struct users_view *);

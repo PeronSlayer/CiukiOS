@@ -1,0 +1,62 @@
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -406,7 +406,7 @@
+ 			y - bwidget->scrolly,
+ 			&clip, &ctx);
+ 
+-	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h)) {
++	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h) && ciuki_chrome_caret_visible()) {
+ 		/* This widget has caret, so render it */
+ 		nsfb_bbox_t line;
+ 		nsfb_plot_pen_t pen;
+@@ -1913,6 +1913,7 @@
+ static void
+ gui_window_destroy(struct gui_window *gw)
+ {
++	ciuki_chrome_caret_clear(gw->browser);
+ 	gui_window_remove_from_window_list(gw);
+ 
+ 	fbtk_destroy_widget(gw->window);
+@@ -2140,6 +2141,7 @@
+ static void
+ gui_window_remove_caret_cb(fbtk_widget_t *widget)
+ {
++	ciuki_chrome_caret_clear(widget);
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+ 	int c_x, c_y, c_h;
+ 
+@@ -2155,6 +2157,17 @@
+ }
+ 
+ static void
++ciuki_page_caret_redraw(void *ctx)
++{
++    fbtk_widget_t *widget=ctx;
++    struct browser_widget_s *bwidget=fbtk_get_userpw(widget);
++    int x,y,h;
++    if(fbtk_get_caret(widget,&x,&y,&h))
++        fb_queue_redraw(widget,x-bwidget->scrollx,y-bwidget->scrolly,
++                        x+1-bwidget->scrollx,y+h+1-bwidget->scrolly);
++}
++
++static void
+ gui_window_place_caret(struct gui_window *g, int x, int y, int height,
+ 		const struct rect *clip)
+ {
+@@ -2163,6 +2176,8 @@
+ 	/* set new pos */
+ 	fbtk_set_caret(g->browser, true, x, y, height,
+ 			gui_window_remove_caret_cb);
++
++	ciuki_chrome_caret_set(ciuki_page_caret_redraw,g->browser);
+ 
+ 	/* redraw new caret pos */
+ 	fb_queue_redraw(g->browser,
+@@ -2175,6 +2190,7 @@
+ static void
+ gui_window_remove_caret(struct gui_window *g)
+ {
++	ciuki_chrome_caret_clear(g->browser);
+ 	int c_x, c_y, c_h;
+ 
+ 	if (fbtk_get_caret(g->browser, &c_x, &c_y, &c_h)) {

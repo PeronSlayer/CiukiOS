@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MIT
- * Image > Stretch/Skew on an indexed picture (integers only): the Windows 98
+ * Image > Stretch/Skew on an RGB picture (integers only): the Windows 98
  * Paint order, stretch first, then the horizontal skew, then the vertical
  * skew. Stretch is 1-500 percent; skew is -89 to 89 degrees. Nearest-pixel
- * sampling keeps every output pixel an index of the 144-colour palette. */
+ * sampling preserves the full RGB value of each source pixel. */
 #include "xform.h"
 #include <errno.h>
 #include <stdlib.h>
@@ -23,11 +23,11 @@ static const int tan1024[90] = {
 static int tan_of(int degrees) { return degrees >= 0 ? tan1024[degrees] : -tan1024[-degrees]; }
 static int fits(long w, long h)
 { return w > 0 && h > 0 && w <= PAINT_MAX_AXIS && h <= PAINT_MAX_AXIS && (unsigned long)w * (unsigned long)h <= PAINT_MAX_PIXELS; }
-static void fill(struct paint_image *im, uint8_t c) { memset(im->pixels, c, (size_t)im->w * (size_t)im->h); }
+static void fill(struct paint_image *im, uint32_t c) { for (size_t i = 0; i < (size_t)im->w * (size_t)im->h; i++) im->pixels[i] = c; }
 
-int paint_stretch_skew(const struct paint_image *src, struct paint_image *dst, int sx, int sy, int skew_h, int skew_v, uint8_t background)
+int paint_stretch_skew(const struct paint_image *src, struct paint_image *dst, int sx, int sy, int skew_h, int skew_v, uint32_t background)
 {
-    if (!src || !dst || !src->pixels || sx < PAINT_STRETCH_MIN || sx > PAINT_STRETCH_MAX || sy < PAINT_STRETCH_MIN || sy > PAINT_STRETCH_MAX ||
+    if (!src || !dst || !src->pixels || !fits(src->w,src->h) || sx < PAINT_STRETCH_MIN || sx > PAINT_STRETCH_MAX || sy < PAINT_STRETCH_MIN || sy > PAINT_STRETCH_MAX ||
         skew_h < -PAINT_SKEW_MAX || skew_h > PAINT_SKEW_MAX || skew_v < -PAINT_SKEW_MAX || skew_v > PAINT_SKEW_MAX) return -EINVAL;
     long w = ((long)src->w * sx + 50) / 100, h = ((long)src->h * sy + 50) / 100;
     if (w < 1) w = 1;
@@ -40,13 +40,13 @@ int paint_stretch_skew(const struct paint_image *src, struct paint_image *dst, i
     long extra_y = (long)(tv < 0 ? -tv : tv) * (ow - 1) / 1024;
     long oh = h + extra_y;
     if (!fits(ow, oh)) return -EFBIG;
-    struct paint_image mid = {(int)w, (int)h, malloc((size_t)w * (size_t)h)};
+    struct paint_image mid = {(int)w, (int)h, malloc((size_t)w * (size_t)h * sizeof(uint32_t))};
     if (!mid.pixels) return -ENOMEM;
     for (long y = 0; y < h; y++) {
-        const uint8_t *row = src->pixels + (size_t)(y * src->h / h) * (size_t)src->w;
+        const uint32_t *row = src->pixels + (size_t)(y * src->h / h) * (size_t)src->w;
         for (long x = 0; x < w; x++) mid.pixels[(size_t)y * (size_t)w + (size_t)x] = row[x * src->w / w];
     }
-    struct paint_image out = {(int)ow, (int)oh, malloc((size_t)ow * (size_t)oh)};
+    struct paint_image out = {(int)ow, (int)oh, malloc((size_t)ow * (size_t)oh * sizeof(uint32_t))};
     if (!out.pixels) { free(mid.pixels); return -ENOMEM; }
     fill(&out, background);
     for (long x = 0; x < ow; x++) {

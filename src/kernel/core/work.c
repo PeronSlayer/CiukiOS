@@ -5,6 +5,7 @@
 #include <ciuki/task.h>
 #include <ciuki/sync.h>
 #include <ciuki/work.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
 #include <ciuki/timing.h>
 #include <ciuki/cpustat.h>
 
@@ -17,6 +18,11 @@ static uint64_t slice_start, slice_tick, reported_lost;
 static bool running;
 static unsigned notifications;
 static uint64_t service_us;
+/* fx-kmod: the entry the worker is executing, for kwork_flush_matching. */
+static kwork_fn running_fn;
+static void *running_arg;
+static unsigned flush_waiters;
+static struct kwait flush_wait;
 
 unsigned kwork_notifications(void) { return notifications; }
 bool kwork_current(void) { return worker && g_current == worker; }
@@ -83,6 +89,67 @@ bool kwork_queue(kwork_fn fn, void *arg)
     return true;
 }
 
+/* Linux cancel_work_sync analogue (kernel/workqueue.c v6.12 4355-4370):
+ * removes the queued entries that match exactly and keeps the order of the
+ * others. Callable from any context; returns how many were removed. */
+unsigned kwork_cancel_matching(kwork_fn fn, void *arg)
+{
+    unsigned removed = 0;
+    uint32_t f = irq_save();
+    unsigned n = stats.pending, i = head, keep = head;
+    for (unsigned k = 0; k < n; k++, i = (i + 1) % KWORK_CAPACITY) {
+        if (ring[i].fn == fn && ring[i].arg == arg) { removed++; continue; }
+        ring[keep] = ring[i];
+        keep = (keep + 1) % KWORK_CAPACITY;
+    }
+    for (unsigned k = 0; k < removed; k++) {          /* clear the vacated tail */
+        tail = (tail + KWORK_CAPACITY - 1) % KWORK_CAPACITY;
+        ring[tail].fn = 0; ring[tail].arg = 0; ring[tail].notifications = 0;
+    }
+    stats.pending -= removed;
+    irq_restore(f);
+    return removed;
+}
+
+struct flush_match { kwork_fn fn; void *arg; };
+static bool flush_quiet(void *arg)
+{
+    const struct flush_match *m = arg;
+    return !(running && running_fn == m->fn && running_arg == m->arg);
+}
+/* Waits (task context, at most one second) until no running entry matches.
+ * Returns false when called from the work thread itself, whose callback it
+ * would be waiting for, or on timeout. Queued entries are not touched: run
+ * kwork_cancel_matching first. */
+bool kwork_flush_matching(kwork_fn fn, void *arg)
+{
+    struct flush_match m = { fn, arg };
+    if (!(running && running_fn == fn && running_arg == arg)) return true;
+    if (kwork_current()) return false;
+    uint32_t f = irq_save();
+    flush_waiters++;
+    irq_restore(f);
+    bool quiet = kwait_wait_until(&flush_wait, flush_quiet, &m, deadline_after_ms(1000));
+    f = irq_save();
+    flush_waiters--;
+    irq_restore(f);
+    return quiet;
+}
+
+/* KM10.7: queued or running entries whose callback or argument lies in
+ * [lo, hi). */
+unsigned kwork_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (unsigned k = 0, i = head; k < stats.pending; k++, i = (i + 1) % KWORK_CAPACITY)
+        n += ksync_addr_in((uintptr_t)ring[i].fn, lo, hi) || ksync_addr_in((uintptr_t)ring[i].arg, lo, hi);
+    if (running && (ksync_addr_in((uintptr_t)running_fn, lo, hi) || ksync_addr_in((uintptr_t)running_arg, lo, hi)))
+        n++;
+    irq_restore(f);
+    return n;
+}
+
 static void report_loss(void)
 {
     struct kwork_stats s;
@@ -113,6 +180,8 @@ bool kwork_run_one(void)
     stats.pending--;
     irq_restore(f);
     running = true;
+    running_fn = fn;
+    running_arg = arg;
     g_current->device_worker_site=(uint32_t)(uintptr_t)fn;
     fn(arg);
     if (!(read_eflags() & 0x200))
@@ -123,11 +192,15 @@ bool kwork_run_one(void)
     slice_charge();
     g_current->device_worker_site=0;
     running = false;
+    running_fn = 0;
+    running_arg = 0;
+    bool flush = flush_waiters != 0;
     stats.completed++;
     if (service_us > stats.max_service_us) stats.max_service_us = service_us;
     if (service_us > 2000) stats.service_violations++;
     unsigned pending = stats.pending, violations = stats.budget_violations;
     irq_restore(f);
+    if (flush) kwait_wake_all(&flush_wait);
     /* The report itself feeds the boot log, whose drain runs on this worker:
      * an unbounded report per overrun loops into more overruns (lead fix,
      * 2026-10-11). Report the first eight, then one in 1024; the counter

@@ -85,7 +85,6 @@ static int segments(struct parser *p, uint32_t off)
          * recorded only. Loader-owned runtime bits and 32-bit (D/B=1) code are
          * refused by name; 0800 is a DPL bit here, never a self-load marker. */
         if (s->flags & NE_SEG_LOADER_BITS) return fail(p->e, NE_SEG_FLAGS, off+i*8+4, i+1, 0);
-        if (s->flags & NE_SEG_FLAG_32BIT) return fail(p->e, NE_SEG_32BIT, off+i*8+4, i+1, 0);
         if (!s->sector) {
             if (s->flags & (NE_SEG_ITERATED | NE_SEG_RELOC))
                 return fail(p->e, NE_SEG_ZERO, off+i*8, i+1, 0);
@@ -385,23 +384,29 @@ int ne_parse(const uint8_t *bytes, uint32_t size, struct ne_image *n, struct ne_
     return 0;
 }
 uint32_t ne_image_bytes(void) { return (uint32_t)sizeof(struct ne_image); }
-int ne_load_policy(const struct ne_image *n, struct ne_error *error)
+int ne_load_policy_ex(const struct ne_image *n, uint32_t policy, struct ne_error *error)
 {
     if (error) zero(error, sizeof(*error));
     if (!n || !n->valid) return fail(error, NE_ARGUMENT, 0, 0, 0);
-    /* Recognised and validated first, then refused until 19b's guarded
-     * BootApp/LoadAppSeg bridge exists. Every case names its own rule. */
+    /* Recognised and validated first. f5-19b's runtime admits a self-loading
+     * module only with NE_POLICY_SELFLOAD (its guarded BootApp/LoadAppSeg
+     * bridge); every other caller keeps the named refusal. */
     if (n->selfload_state == 2) return fail(error, NE_SELFLOAD_HEADER, n->ne_offset+12, 1, 0);
     if (n->selfload_state == 1 && n->selfload_version != NE_SELFLOAD_MAGIC)
         return fail(error, NE_SELFLOAD_VERSION, n->segments[0].file_offset, 1, 0);
-    if (n->selfload_state) return fail(error, NE_SELFLOAD, n->ne_offset+12, 0, 0);
+    if (n->selfload_state && !(policy & NE_POLICY_SELFLOAD)) return fail(error, NE_SELFLOAD, n->ne_offset+12, 0, 0);
+    for (uint32_t i = 0; i < n->segment_count; i++)
+        if ((n->segments[i].flags & NE_SEG_FLAG_32BIT) && !(policy & NE_POLICY_USE32))
+            return fail(error, NE_SEG_32BIT, n->ne_offset + u16(n->bytes+n->ne_offset+34) + i*8 + 4, i + 1, 0);
     return 0;
 }
-int ne_load_segment(const struct ne_image *n, uint16_t number, struct ne_buffer out, struct ne_error *error)
+int ne_load_policy(const struct ne_image *n, struct ne_error *error) { return ne_load_policy_ex(n, 0, error); }
+int ne_load_segment_ex(const struct ne_image *n, uint16_t number, struct ne_buffer out, uint32_t policy,
+                       struct ne_error *error)
 {
     const struct ne_segment *s;
     uint32_t pos, done = 0;
-    if (ne_load_policy(n, error)) return -1;
+    if (ne_load_policy_ex(n, policy, error)) return -1;
     if (!number || number > n->segment_count) return fail(error, NE_ARGUMENT, 0, number, 0);
     s = &n->segments[number-1];
     if (!out.bytes || out.size < s->allocation) return fail(error, NE_STORE, 0, number, 0);
@@ -439,13 +444,13 @@ static int address(const struct ne_image *n, const struct ne_reloc *r, const str
     } else { a->offset = r->target2; a->selector = store[r->target1-1].selector; }
     return 0;
 }
-int ne_relocate_segment(const struct ne_image *n, uint16_t number, const struct ne_buffer *store,
-                       uint32_t store_count, ne_resolver resolve, void *arg,
-                       struct ne_workspace *work, struct ne_error *error)
+int ne_relocate_segment_ex(const struct ne_image *n, uint16_t number, const struct ne_buffer *store,
+                          uint32_t store_count, ne_resolver resolve, void *arg,
+                          struct ne_workspace *work, uint32_t policy, struct ne_error *error)
 {
     const struct ne_segment *s;
     uint32_t i;
-    if (ne_load_policy(n, error)) return -1;
+    if (ne_load_policy_ex(n, policy, error)) return -1;
     if (!number || number > n->segment_count || !store || !work) return fail(error, NE_ARGUMENT, 0, number, 0);
     if (store_count < n->segment_count) return fail(error, NE_STORE, 0, number, 0);
     for (i = 0; i < n->segment_count; ++i) {
@@ -459,6 +464,7 @@ int ne_relocate_segment(const struct ne_image *n, uint16_t number, const struct 
         struct ne_address a;
         uint32_t pos = r->source, w = width(r->source_type), additive = r->flags & 4;
         uint32_t visits = 0;
+        if ((r->flags & 3) == 3 && (policy & NE_POLICY_OSFIXUP)) continue;   /* recorded, ignored (D-F9) */
         if (address(n, r, store, resolve, arg, &a, error, i)) return -1;
         if (((r->source_type & 0x7f) == 3 || (r->source_type & 0x7f) == 5) && a.offset > 65535u)
             return fail(error, NE_RELOC_TARGET, 0, number, i);
@@ -493,4 +499,14 @@ int ne_relocate_segment(const struct ne_image *n, uint16_t number, const struct 
     }
     copy(store[number-1].bytes, work->bytes, s->allocation);
     return 0;
+}
+int ne_load_segment(const struct ne_image *n, uint16_t number, struct ne_buffer out, struct ne_error *error)
+{
+    return ne_load_segment_ex(n, number, out, 0, error);
+}
+int ne_relocate_segment(const struct ne_image *n, uint16_t number, const struct ne_buffer *store,
+                       uint32_t store_count, ne_resolver resolve, void *arg,
+                       struct ne_workspace *work, struct ne_error *error)
+{
+    return ne_relocate_segment_ex(n, number, store, store_count, resolve, arg, work, 0, error);
 }

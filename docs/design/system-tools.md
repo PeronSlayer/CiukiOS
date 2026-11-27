@@ -137,8 +137,9 @@ Files: `apps/systools/schedtask_main.c` (window, file, clock, `/Programs` listin
 - Add Scheduled Task wizard (pages built into the window: a toolkit dialog holds only six caller controls and the
   wizard needs up to twelve): Welcome; Program (the sorted `/Programs` list with catalogue labels and icons, plus a
   text box for an absolute path with optional arguments, which wins over the list); Name and frequency (Daily,
-  Weekly, Monthly, One time only, When my computer starts); Time and date (HH:MM 24-hour, YYYY-MM-DD, weekday
-  check boxes, day of month; skipped for "When my computer starts"); Finish (summary and "Open advanced properties").
+  Weekly, Monthly, One time only, When my computer starts, When I log on, When the computer is idle); Time and date
+  (HH:MM 24-hour, YYYY-MM-DD, weekday check boxes, day of month; skipped for the two session events, the idle minutes
+  for "When the computer is idle"); Finish (summary and "Open advanced properties").
   Messages: bad time/date, no weekday, day not 1..31, one-time start already past, empty/long/`=` names, duplicate
   name (-EEXIST, also checked on the name page), full folder (-ST_MAX tasks, -ENOSPC), unreadable or unwritable file.
 - Properties: Task (Run command line, Enabled), Schedule (kind, time, start date, weekdays, day of month, next run),
@@ -153,6 +154,120 @@ Files: `apps/systools/schedtask_main.c` (window, file, clock, `/Programs` listin
   rename, EEXIST fallback unlink+rename), so a run the scheduler service recorded in between is kept; a real read
   error (not -ENOENT) cancels the edit and the file is not rewritten. Lines `st_load` cannot parse are dropped by the
   rewrite. Time source: libc `localtime_r` (system zone); `--test=schedtask` fixes it at 2026-10-11 09:41.
+
+### Event triggers: At system startup, At logon, When idle (fx-schtasks, 2026-11-21)
+
+Sources: Windows 98 Resource Kit `wrkc10_5.htm` (tasks "can be scheduled to run based on several criteria, such as
+time and date, or a range of times, or whether the computer is idle"), `wrkc23_4.htm` (Scheduling Tasks: tasks run by
+the account's Task Scheduler, Technical Notes) and `wrkc26_1.htm`; the Resource Kit has no page text for the three
+triggers themselves, so the definitions follow Microsoft's `schtasks create`
+(<https://learn.microsoft.com/en-us/windows-server/administration/windows-commands/schtasks-create>, source
+<https://raw.githubusercontent.com/MicrosoftDocs/windowsserverdocs/main/WindowsServerDocs/administration/windows-commands/schtasks-create.md>,
+read 2026-11-21): ONSTART "runs every time the system starts", ONLOGON "whenever a user logs on", ONIDLE "whenever
+there is no user activity during the time specified by /I" (a whole number of minutes, 1 to 999, required and valid
+only with ONIDLE); /ST is valid only with the calendar schedules, /SD is the date the schedule starts and is allowed
+for the three event types.
+
+- Store: `enum st_kind` gains `ST_AT_LOGON` (5) and `ST_WHEN_IDLE` (6) after `ST_AT_START` (4); `struct st_task`
+  gains `idle_trigger` (1..999, the When idle minutes; 0 for every other kind). In the schedule file the When idle
+  minutes are written in the time-of-day column of the `task=` line (`task=name|6|1|15|0|0|1970-01-01|...`), so
+  an old reader drops the unknown kind and nothing else changes; `st_add` requires 1..999 for the kind and clears the
+  field for the others. Event kinds have no next occurrence (`st_next` is -1); `start` is the first day the trigger
+  is in force (1970-01-01 or unset: always; `/SD` sets it; `st_in_force`).
+- Service (`ss_poll`, hosted by `apps/desktop/schedsvc.c` in the user's own desktop session, so a per-user task runs
+  as its owner with the owner's rights): the event tasks wait until the desktop is ready (`ss_events.ready`: first
+  frame presented and, on a logon session, LOGON has the readiness).
+  - **At logon**: once per session, at the session's start. Only the tasks the file held at the session's first read
+    run (name and creation minute are recorded); a task added later waits for the next logon.
+  - **At system startup**: the same rule, and once per boot. The task carries the exact identity of the boot it was
+    created in or last ran at (`struct st_task.boot`, from `st_boot_identity`: CiukiOS's persistent boot counter,
+    `ciuki_recovery_status().boots`, as `boot-N`, the identity the account lock and the print spooler already use; a
+    Linux host's `boot_id`), and runs when that is not this boot's; the run stamps this boot. The second session of a
+    boot, a restart of the desktop within a boot, a clock correction and a task created during the boot do not run it
+    again or early: the clock plays no part. A boot that cannot be identified runs it once per session. A task from an
+    older file has no stamp and runs once at the first session after the update. Tasks run in the user's console
+    session, so a user's task starts at that user's first console session of the boot (Windows 98 runs "When my
+    computer starts" after Windows has started; there is no service session to run it in earlier).
+  - **When idle**: when the session has been idle for the task's minutes, once per idle period: a fall of the idle
+    time (input) ends the period. The idle time is the later of the two sources the power timers and the screen
+    saver keep (`last_input_ns`, and the saver's idle clock that also restarts while the saver is suppressed by media
+    playback or a full-screen program), and never starts before the desktop became ready
+    (`desk_schedsvc_idle_minutes`). The task's other start conditions (AC only, idle deadline) still apply and "Stop the
+    task if the computer ceases to be idle" uses the trigger's minutes.
+  - A first read that fails with an error other than "no file" is retried at the next step (before, it counted as an
+    empty list), so the session does not lose its event tasks to one failed read.
+- GUI: the wizard's frequency page and the Properties Schedule page have seven choices (Daily, Weekly, Monthly, One
+  time only, When my computer starts, When I log on, When the computer is idle); the first two skip the time page, the
+  idle choice asks for its minutes (1..999) in place of time and date; the folder shows "At logon" and "When idle for
+  N minutes" in Schedule and "At logon", "When idle" in Next Run Time. Applying a sheet keeps a first day set by
+  `SCHTASKS /SD`.
+- SCHTASKS: `/SC ONSTART|ONLOGON|ONIDLE`, `/I minutes` (required for ONIDLE, refused elsewhere), `/SD` for the three,
+  `/ST` refused for them; `/QUERY` lists "At system start up", "At logon time" and "When idle" in Next Run Time and
+  "When idle for N min" as the Schedule Type; `/CHANGE` keeps the idle minutes and refuses `/ST` on an event task.
+- Limits and decisions (owner, 2026-11-21 round 2): a task runs only in a console desktop session. An SSH session is a
+  network logon, not an interactive one: it owns no desktop, so it neither fires At logon nor counts an idle period.
+  At startup runs at the first console session of the boot, once per boot. `/ST` is refused with ONSTART and ONLOGON
+  (schtasks allows it only with the calendar schedules). The idle period is counted in whole minutes at the service's
+  30 s poll.
+
+### Schedule options: every N, the Nth weekday, repeat, end date, /RU (fx-schtasks round 2, 2026-11-21)
+
+Sources: Task Scheduler 1.0 (the Windows 98 scheduler, `mstask.h`): `TASK_TRIGGER`
+(<https://learn.microsoft.com/en-us/windows/win32/api/mstask/ns-mstask-task_trigger>: `MinutesDuration` "number of
+minutes after the task starts that the trigger will remain active", at least `MinutesInterval`; `MinutesInterval` the
+minutes between executions counted from the start of the previous one; `TASK_TRIGGER_FLAG_KILL_AT_DURATION_END`;
+`TASK_TRIGGER_FLAG_HAS_END_DATE`), `DAILY.DaysInterval`, `WEEKLY.WeeksInterval` with `rgfDaysOfTheWeek`,
+`MONTHLYDATE.rgfDays` with `rgfMonths`, `MONTHLYDOW.wWhichWeek` (`TASK_FIRST_WEEK` .. `TASK_FOURTH_WEEK`,
+`TASK_LAST_WEEK`) with `rgfDaysOfTheWeek` and `rgfMonths` (`.../mstask/ns-mstask-daily`, `-weekly`, `-monthlydate`,
+`-monthlydow`; sources read from <https://github.com/MicrosoftDocs/sdk-api> `sdk-api-src/content/mstask/` on
+2026-11-21). The Resource Kit (`wrkc23_4.htm`) says only that the Schedule page "provides options to configure the
+frequency, date, and time" and the Windows 98 Advanced button holds the repeat and the end date; the options and limits
+follow the Task Scheduler structures and `schtasks create` (`/MO` 1-1439 minutes, 1-23 hours, 1-365 days, 1-52 weeks,
+1-12 months or FIRST..LAST/LASTDAY, `/RI` 1-599940, `/ET`, `/DU` hhhh:mm, `/K`, `/ED`, `/M`, `/RU`). ONEVENT is a
+Windows Vista event-log trigger (Task Scheduler 2.0) with no counterpart in Windows 98 and is refused with a message.
+
+- Store (`apps/systools`): `struct st_task` gains `interval` (every N days 1..365, weeks 1..52, months 1..12; 0 reads as
+  1), `month_week` (`enum st_month_week`: by day number, first..fourth and last weekday, last day) with the weekday in
+  `weekday_mask`, `month_mask` (months allowed, 0 every month), `repeat_minutes`, `repeat_duration` (minutes from the
+  start time, at least the interval, at most 599940; the end time of `/ET` is kept as a duration, exclusive),
+  `repeat_kill`, `end` (last day in force, calendar kinds other than One time only) and `boot`. They are written on an
+  `ext=` line after the task's `settings=` line, only when not default (`ext=name|interval|month_week|month_mask|
+  repeat_minutes|repeat_duration|kill|end|boot`); an older reader ignores the line. A task whose rule has no day number
+  keeps a placeholder day on its `task=` line, which an older reader reads as day 1. An `ext=` line that is damaged or
+  invalid leaves the task as its `task=` line made it.
+- Rules (`st_next`, `st_prev`, `st_series_end`): every N days/weeks/months are counted from the start date (weeks start
+  on Sunday); a series starts on each matching day at the start time and runs at the start, then every
+  `repeat_minutes` while the offset is below `repeat_duration`, across midnight; a series may overlap the next day's.
+  A repeating task runs the newest slot that has not run, and only while it is current (less than one interval old): a
+  slot missed while the computer was off is not run late, and the start of a series missed by the downtime runs as its
+  current slot. A non-repeating task keeps "a missed run happens once". The service never starts a task twice at once
+  (the next slot waits) and, with `repeat_kill`, asks the running program to stop at the end of the series
+  (`ss_host.stop`).
+- GUI: the Schedule tab gains **Advanced...** (not for the event kinds): End date; "Run every N days/weeks/months";
+  for Monthly, the day number of the Schedule tab, "On the weekday at right" (First..Fourth, Last, and the weekday) or
+  the last day; **Repeat task** every N minutes for hh:mm and "Stop the task when the repetition ends". The folder's
+  Schedule column describes them ("Every 3 days at 17:00, repeating every 20 minutes for 900 minutes, until
+  2027-01-31"). The months list (`/M`) has no Windows 98 control and stays in SCHTASKS. Changing the kind drops the
+  options that do not belong to the new kind; a task made At startup in the GUI or SCHTASKS carries the boot it was
+  made in.
+- SCHTASKS: `/SC MINUTE|HOURLY` is a daily series with `/MO` as the interval (default 1; a day long unless `/ET` or
+  `/DU`), `/MO` for DAILY, WEEKLY, MONTHLY (a number, or FIRST..FOURTH and LAST with `/D` one weekday, or LASTDAY with
+  `/M`), `/M`, `/RI` (with `/ET` or `/DU`; `/ET` or `/DU` alone repeat every 10 minutes), `/K`, `/ED`; `/CHANGE`
+  accepts `/ED /RI /ET /DU /K`; `/QUERY` lists what is not default in the Schedule Type.
+  Round 3 (2026-11-21): `/SC MONTHLY` without `/D` runs on day 1 of the month (Microsoft's `schtasks create`: "/D ... the
+  default is 1"), not on the day it was created. A MINUTE or HOURLY task is still a daily series in the store (Task
+  Scheduler 1.0 has no minute trigger) but keeps the schedule type it was created with in `struct st_task.series`
+  (`ST_SERIES_MINUTE`/`ST_SERIES_HOURLY`, a last `ext=` field after the boot identity, written only when set, so older lines read unchanged), and
+  `/QUERY` shows "Minute, every N min" or "Hourly, every N h" (then ", for D min" when the duration is not the default day,
+  and ", stop at the end"). `normalise` drops the label when the task stops being that kind of series (no repetition, another
+  kind, an Hourly interval that is not whole hours), so a GUI or `/CHANGE /RI 90` edit never leaves a wrong name. `/RU user` (and `.\user`)
+  names the owner of the task list: an administrator works on another user's list with `/CREATE`, `/QUERY`, `/CHANGE`
+  and `/DELETE` (not `/RUN`: a task starts in its owner's session). The terminal asks the accounts service (`CPA_READ`
+  for the uid, the account's PROFILE operation for its profile root, which the service answers for an administrator
+  caller only) and opens `<profile root>/Settings/schedule.cfg` as the caller, so the kernel checks the file access
+  again; a standard user naming another user is refused before and after, SYSTEM and accounts of another computer are
+  refused, and each use is audited (`for=<account>`, and a refusal line). No password option exists (`/RP`, `/S`, `/U`,
+  `/P` are refused): the task runs in its owner's session.
 
 ### Decisions needed / gaps
 
@@ -216,6 +331,27 @@ stored; `hp_store.active` is whatever the file says (first profile by default) a
 not read the stored disable/remove/driver state yet; the General tab of System Properties still reports memory read at
 start-up; the pager has no user-mode query.
 
+## fx-bc Device Manager reports
+
+Device Manager's Print action implements the three report choices described
+in the Windows 98 Resource Kit, `wrkc24_3.htm`: System summary, Selected class
+or device, and All devices and system summary. The selected report is disabled
+at the Computer root. A report includes the retained inventory generation,
+an explicit truncation marker when needed, device status/driver/profile
+policy and assigned resources. Unknown resource extents remain bases;
+known half-open kernel ranges are printed with their inclusive last address.
+No report causes hardware discovery or raw device access.
+
+After report selection the standard native Print dialog supplies printer,
+copies, page range and Print to File. Its worker owns an immutable text copy
+and publishes through the existing spooler. The applet routes toolkit worker
+notifications to the completion channel its custom event loop actually waits
+on; Close joins the producer before releasing UI/notification resources.
+Keyboard's Hardware button opens this same Device Manager at the first
+retained keyboard record without changing the language layout.
+Host integration tests cover report scopes, cancellation, queue production,
+printer-output readback and failures (`docs/validation/fx-bc-cp.md`).
+
 ## G30B runtime settings (2026-10-24)
 
 Research before implementation: the owner's Windows 98 Resource Kit, `wrkc24_3.htm`
@@ -260,14 +396,19 @@ Implementation decisions:
   MAC and availability changes rebase each source; a reset never creates a large
   rate. No new syscall or counter ABI is needed.
 - Performance edits persist in `/system/settings/performance.cfg`, with restart
-  notice and validation. Graphics exposes the implemented Full/None choices;
-  intermediate Windows driver compatibility levels are not emulated. Virtual
-  memory uses the existing system-volume backing file and 16 MiB extent granularity;
-  manual limits stay inside the existing 1 GiB metadata limit and keep the disk
+  notice and validation. Graphics exposes Full, Most (software cursor), Basic
+  (software MMIO blits) and None. Virtual memory permits a selected fixed-FAT
+  drive and KiB limits rounded to 4 KiB pages, including a zero minimum and
+  a final partial 16 MiB metadata extent. The live copied pager query reports
+  actual availability/capacity separately from saved preferences. Legacy MiB
+  settings migrate; manual limits stay inside the existing 1 GiB metadata limit and keep the disk
   free-space reserve. File-system read-ahead can be disabled; Mobile uses a shorter
   dirty-age interval; Server a longer one (500/1000/2000 ms are CiukiOS
-  scheduling choices, not Windows registry constants). Name/path cache sizing
-  remains a gap: this filesystem has no corresponding VFAT name-cache model. No unmeasured physical-memory/cache ceiling is increased.
+  scheduling choices, not Windows registry constants). Since fx-bc-cp,
+  Desktop/Mobile/Server select the Resource Kit's 677/337/2729 name and
+  32/16/64 path lookup-cache capacities, allocated lazily and invalidated by
+  FAT publication/media generations and raw-rewrite epochs (see
+  `docs/validation/fx-bc-cp.md`). No unmeasured physical-memory/cache ceiling is increased.
 
 G30B host evidence and limits: assembled loader replay covers default/timeout,
 manual choice and exact retained configuration; production runtime models cover

@@ -153,6 +153,12 @@ int main(void) {
   CHECK(GetPrivateProfileStringA("section", "key", "", out, sizeof(out),
                                  "test.ini") == 3 &&
         !strcmp(out, "new"));
+  /* fx-installers: the duplicate "key=second" survives the first-match
+   * replacement and becomes the first match after the deletion. */
+  CHECK(WritePrivateProfileStringA("section", "key", 0, "test.ini"));
+  CHECK(GetPrivateProfileStringA("section", "key", "gone", out, sizeof(out),
+                                 "test.ini") == 6 &&
+        !strcmp(out, "second"));
   CHECK(WritePrivateProfileStringA("section", "key", 0, "test.ini"));
   CHECK(GetPrivateProfileStringA("section", "key", "gone", out, sizeof(out),
                                  "test.ini") == 4 &&
@@ -201,24 +207,25 @@ int main(void) {
   /* f5-ini: WritePrivateProfileString edge cases (MS Learn contract). */
 #define DISK_IS(text)                                                          \
   (disk_size == strlen(text) && !memcmp(disk, text, disk_size))
+  /* fx-installers: duplicates after the first match stay (Wine profile.c). */
   seed("; top\r\n[S]\r\n; c1\r\nA=1\r\n\r\nB=2\r\nA=dup\r\n; tail\r\n\r\n[T]\r\nA=t\r\n");
   CHECK(WritePrivateProfileStringA("s", "a", "9", "test.ini"));
-  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=9\r\n\r\nB=2\r\n; tail\r\n\r\n[T]\r\nA=t\r\n"));
+  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=9\r\n\r\nB=2\r\nA=dup\r\n; tail\r\n\r\n[T]\r\nA=t\r\n"));
   CHECK(WritePrivateProfileStringA("S", "A", "10", "test.ini"));
   CHECK(WritePrivateProfileStringA("S", "A", "11", "test.ini"));
-  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nB=2\r\n; tail\r\n\r\n[T]\r\nA=t\r\n"));
+  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nB=2\r\nA=dup\r\n; tail\r\n\r\n[T]\r\nA=t\r\n"));
   CHECK(GetPrivateProfileStringA("S", "a", "", out, sizeof(out), "test.ini") == 2 &&
         !strcmp(out, "11"));
   /* New key goes after the last entry of its section, before comments. */
   CHECK(WritePrivateProfileStringA("s", "C", "3", "test.ini"));
-  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nB=2\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\n"));
+  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nB=2\r\nA=dup\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\n"));
   CHECK(WritePrivateProfileStringA("t", "Z", "z", "test.ini"));
-  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nB=2\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\nZ=z\r\n"));
+  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nB=2\r\nA=dup\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\nZ=z\r\n"));
   /* NULL value deletes only that key. */
   CHECK(WritePrivateProfileStringA("S", "b", 0, "test.ini"));
-  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\nZ=z\r\n"));
+  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nA=dup\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\nZ=z\r\n"));
   CHECK(WritePrivateProfileStringA("S", "nothere", 0, "test.ini"));
-  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\nZ=z\r\n"));
+  CHECK(DISK_IS("; top\r\n[S]\r\n; c1\r\nA=11\r\n\r\nA=dup\r\nC=3\r\n; tail\r\n\r\n[T]\r\nA=t\r\nZ=z\r\n"));
   /* NULL key deletes the whole section, other sections stay. */
   CHECK(WritePrivateProfileStringA("s", 0, 0, "test.ini"));
   CHECK(DISK_IS("; top\r\n[T]\r\nA=t\r\nZ=z\r\n"));
@@ -249,6 +256,41 @@ int main(void) {
   CHECK(!strcmp(disk,"[other]\r\nx=kept\r\n[rename]\r\nNUL=C:\\old.exe\r\n[last]\r\ny=kept\r\n"));
   CHECK(!k32_delay_move("C:\\source.tmp","C:\\target.dll",5) && GetLastError()==120);
   CHECK(!allocations);
+  /* fx-layout L5: WIN.INI, SYSTEM.INI and every private profile named
+   * without a path are files of the Windows directory C:\\WINDOWS (Microsoft
+   * Learn, GetPrivateProfileStringA: "If this parameter does not contain a
+   * full path to the file, the system searches for the file in the Windows
+   * directory"); the session's layout and environment play no part, so a
+   * native session reaches them through the compatibility directory. A
+   * name with a path is used as given. */
+  extern DWORD W32API GetProfileStringA(const char *, const char *, const char *, char *, DWORD);
+  extern BOOL W32API WriteProfileStringA(const char *, const char *, const char *);
+  char ini[32];
+  expected_path="C:\\WINDOWS\\WIN.INI";
+  seed("[windows]\r\nload=\r\ndevice=Printer,WINSPOOL,LPT1:\r\n");
+  CHECK(GetProfileStringA("windows", "device", "", ini, sizeof(ini)) == 22 && !strcmp(ini, "Printer,WINSPOOL,LPT1:"));
+  CHECK(GetPrivateProfileStringA("windows", "device", "", ini, sizeof(ini), 0) == 22);
+  CHECK(GetPrivateProfileStringA("windows", "device", "", ini, sizeof(ini), "WIN.INI") == 22);
+  CHECK(WriteProfileStringA("windows", "load", "x"));
+  CHECK(DISK_IS("[windows]\r\nload=x\r\ndevice=Printer,WINSPOOL,LPT1:\r\n"));
+  expected_path="C:\\WINDOWS\\SYSTEM.INI";
+  seed("[boot]\r\nshell=progman.exe\r\n");
+  CHECK(GetPrivateProfileStringA("boot", "shell", "", ini, sizeof(ini), "SYSTEM.INI") == 11 && !strcmp(ini, "progman.exe"));
+  CHECK(GetPrivateProfileIntA("boot", "missing", 7, "SYSTEM.INI") == 7);
+  expected_path="C:\\CiukiOS\\Users\\Alice\\AppData\\Roaming\\App\\app.ini";
+  seed("[s]\r\nk=v\r\n");
+  CHECK(GetPrivateProfileStringA("s", "k", "", ini, sizeof(ini), expected_path) == 1 && !strcmp(ini, "v"));
+  /* fx-installers: duplicate keys (WININIT.INI [rename] NUL= lines) keep
+   * every entry but the first match, which is replaced or deleted. */
+  expected_path="C:\\WINDOWS\\WININIT.INI";
+  seed("[rename]\r\nNUL=C:\\A.TMP\r\nNUL=C:\\B.TMP\r\nC:\\X.DLL=C:\\X.NEW\r\n");
+  CHECK(WritePrivateProfileStringA("rename", "NUL", "C:\\C.TMP", "WININIT.INI"));
+  CHECK(DISK_IS("[rename]\r\nNUL=C:\\C.TMP\r\nNUL=C:\\B.TMP\r\nC:\\X.DLL=C:\\X.NEW\r\n"));
+  CHECK(WritePrivateProfileStringA("rename", "NUL", 0, "WININIT.INI"));
+  CHECK(DISK_IS("[rename]\r\nNUL=C:\\B.TMP\r\nC:\\X.DLL=C:\\X.NEW\r\n"));
+  CHECK(!allocations);
+  puts("PASS fx-installers WININIT.INI duplicate NUL= keys: only the first match replaced or deleted");
+  puts("PASS profile fx-layout: WIN.INI, SYSTEM.INI and relative private profiles in C:\\WINDOWS, explicit paths as given");
   puts("PASS profile first-match quotes comments CR LF defaults enumeration "
        "deletion growth bounds");
   return 0;

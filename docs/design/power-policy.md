@@ -118,7 +118,11 @@
 6. **Turn off monitor:** the desktop publishes the active source's value as
    its monitor timeout. G10's idle engine and DPMS call consume it at merge
    (G10 has one `monitor_seconds` setting; G11 replaces its source, not its
-   mechanism). Until then the value is computed, shown and host-tested only.
+   mechanism). fx-powerdisp (2026-11-17): merged. Once a power record
+   exists, DPMS uses the active scheme's Turn off monitor value for the
+   current source (Windows 98 Home/Office Desk default: 15 minutes on AC);
+   before that it keeps G10's `monitor_seconds`. The old setting is no
+   longer written by any page.
 7. **Turn off hard disks:** whenever the active value changes (scheme, AC
    change, start of the desktop) the desktop sends it to the kernel with call
    73 POLICY. The kernel programs every identified ATA fixed disk whose
@@ -224,8 +228,9 @@
     G11B supplies reversible paths for the loaded network (including NDIS
     PnP OIDs), audio and USB drivers and the ATA layer. Failed or unqualified
     controllers refuse qualification. APM now probes 5310h; its contained
-    broker admits that function. ACPI S1/S3 remains unavailable without a
-    wake trampoline. Host models exercise the software contract; the lead
+    broker admits that function. fx-bc adds ACPI S1 when `_S1` and a fixed power-button wake are available:
+    S1 preserves CPU/chipset context and uses the reversible device barrier.
+    S3 remains unavailable without a wake trampoline. Host models exercise the software contract; the lead
     must qualify each hardware configuration before claiming hardware
     evidence. Add-in ATA controllers remain unqualified.
 22. When available, the Shut Down dialog lists "Stand by" first, like
@@ -321,8 +326,26 @@ wake, USB, audio, network on return. A failure unwinds completed stages
 in reverse order. A failed resume retains uncertain allocations and
 disables subsequent standby. No panic is part of this path. The device
 gate examines every inventoried controller, including failed/quarantined
-ones; absent classes succeed vacuously. APM is the implemented sleep
-provider; ACPI S1/S3 remains unavailable until it has a wake trampoline.
+ones; absent classes succeed vacuously. APM and qualified ACPI S1/S3 are implemented sleep providers. ACPI S1 uses
+`_PTS`, bounded register entry/wake and runtime GPE/`_WAK` restoration; it
+retains CPU/chipset context. S3 uses a validated reserved low-memory waking
+vector and restores the protected-mode CPU/PCI context. S4 is exposed only
+as firmware-owned S4BIOS, with both FACS S4_BIOS_PRESENT and a nonzero FADT
+request byte: firmware owns the RAM image and its boot-time restoration.
+The same x86 wake context returns to the suspended kernel. ACPI returns a
+DOS physical-display owner before saving VBE state and retains the power
+inhibition until input, native devices and the desktop scanout are restored.
+The Hibernate preference, shutdown choice, button/lid/alarm actions and
+trusted resume gate use that provider capability. ABI action 11 requests
+hibernate; capability bit 32 reports it. Unsupported firmware hides it. See
+[fx-bc pwst validation](../validation/fx-bc-pwst.md). Amendment fx-sshfix
+round 3 (2026-11-21, `docs/design/ssh-admin.md` 5.10): the Hibernate
+preference ("Enable hibernation") is the computer's, not the user's, as
+Windows 98's Hibernate tab and Windows' `powercfg /hibernate` (one
+hibernation file for the boot volume): `power_hibernate=0|1` in the machine's
+`power.cfg` (sec-k08, administrators through call 99 SETTING POWER), applied
+over every user's own line; a power.cfg without it keeps each user's own
+value until the first administrator migrates theirs once.
 Both ACPI sleep-button forms publish the existing sleep-request counter.
 
 Native toolkit windows receive the same power query/event sequence over
@@ -350,16 +373,58 @@ QUERY gains `CIUKI_POWER_CAN_STANDBY` (16). Actions 9 and 10 are specified in
 `execution-abi.md` ("Power control amendment") and modelled in
 `tests/host/power_runtime_test.c` (`test_forced`).
 
+Amendment fx-hlautorun (2026-11-02, `docs/validation/fx-hlautorun.md`):
+
+- QUERY bits 8-15 name the component that refused the last REBOOT/OFF
+  (`CIUKI_POWER_COMPONENT_*`: STORAGE 1, NETWORK 2, AUDIO 3, USB 4, DISK 5,
+  PROVIDER 6), bits 16-23 its instance (the ATA channel). Every refusal is
+  logged as `[power] shutdown refused stage=<flush|quiesce|soft-off>
+  component=<name> instance=<n> error=<errno>`. Before the storage flush
+  closes BOOT.LOG, a read-only preflight logs `[power] preflight refusal
+  expected stage=quiesce ...` for a step that will refuse whatever happens (a
+  quarantined NIC, sound device or USB host; a stopped ATA channel with a
+  fixed disk). The logon screen, the desktop and Setup name the component
+  in their messages (`apps/libdeskui/power_refusal.h`); for DISK the
+  instance is the first channel that refused in that attempt.
+- The ATA power fence (`ata_channel_power_fence`) accepts a channel that an
+  earlier transport fault stopped when it holds only packet devices, no task
+  owns it and its bus master is stopped or revoked: it runs no command and
+  holds no write cache. A stopped channel with a fixed disk still refuses.
+
 `struct ciuki_power_policy` (version 1, 32 bytes): `version`, `size`,
 `disk_seconds` (in), `disks`, `refused`, `applied_seconds`, `error`
 (negative errno of the first failure) (out), `reserved` (zero).
+
+Amendment fx-sshfix round 2 (2026-11-21, `docs/design/ssh-admin.md` 5.9):
+`CIUKI_POWER_SYSTEM` (16, C = `struct ciuki_power_system`, D = 64), the
+system power manager's sleep request. An administrator of the SSH service's
+lineage asks for STANDBY or HIBERNATE; with a console session whose desktop
+runs (any user, locked or not) the kernel posts it to that desktop, which
+claims it, runs the Stand by sequence of item 22 with PBT_APMQUERYSUSPEND
+lParam 0 and the resume lock armed whatever the user's preference, and
+reports the outcome; with nobody logged on the kernel sleeps itself
+(`power_sleep_now`, the body of STANDBY/HIBERNATE). The desktop's own
+STANDBY/HIBERNATE while it runs a claimed request is recorded
+(`power_system_slept`). Host evidence: `tests/host/security/credentials_test.c`
+(`test_power_system`), `tests/host/power_runtime_test.c` (G11),
+`tests/host/desktop/desktop_test.c` (`test_system_power`).
+
+Amendment fx-sshfix round 3 (2026-11-21, `docs/design/ssh-admin.md` 5.10):
+`ciuki_power_system.flags` `CIUKI_POWER_SYSTEM_FORCE` (SHUTDOWN /H /F,
+/STANDBY /F): the desktop runs item 22 without PBT_APMQUERYSUSPEND (no
+program can refuse) and sends PBT_APMSUSPEND, as Windows' forced suspend
+(SetSystemPowerState's ForceFlag "suspends operation immediately" instead of
+requesting permission). `ciuki_power_events.settings` (the former
+`reserved`) counts the saves of the machine's power.cfg; each also moves the
+/dev/session power serial, and the desktop re-reads power.cfg.
 
 `struct ciuki_power_events` (version 1, 40 bytes): `version`, `size`,
 `sleep_requests` (APM 0001h, 0002h, 0009h, 000Ah; ACPI sleep button), `battery_low` (0005h),
 `critical` (0008h), `resumes` (0003h, 0004h, 000Bh), `status_changes`
 (0006h, 000Ch), `standby_reason` (`CIUKI_POWER_STANDBY_*`: AVAILABLE 0,
 NO_PROVIDER 1, NO_FIRMWARE 2, NO_RESUME 3), `disk_seconds` (the last
-programmed time, `CIUKI_POWER_UNKNOWN` before any), `reserved`. Counters are
+programmed time, `CIUKI_POWER_UNKNOWN` before any), `settings` (fx-sshfix
+round 3: saves of the machine's power.cfg; `reserved` before). Counters are
 monotonic for the boot; the desktop acts on changes.
 
 ### Win32 broker (no new op)

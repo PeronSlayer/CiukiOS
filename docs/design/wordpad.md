@@ -197,10 +197,17 @@ OLE objects are shown; other objects and header or footer paragraphs are counted
   Word, Write: wrap to window, no wrap with a horizontal scroll bar, wrap to ruler = the printable page width) and the four
   bars. Settings are kept in `/system/settings/wordpad.cfg` (Windows 98 keeps them in the registry).
 - **Ruler.** Ticks for the unit (eighths of an inch, half centimetres), markers for the first-line, left and right indents and
-  every left tab stop of the paragraph at the caret. Dragging a marker changes the selected paragraphs (the first-line marker
+  every tab stop of the paragraph at the caret. Dragging a marker changes the selected paragraphs (the first-line marker
   alone; the left marker moves the paragraph with its hanging offset; the right marker the right indent); a click on an empty
   place adds a tab stop, dragging moves it and dragging it off the ruler removes it. A guide shows the position while dragging
   and one undo level covers the whole drag. Positions snap to 1/16 inch, 1 mm, 1 point or 1/4 pica.
+- **Tab alignment (fx-bc ax).** Each stop carries left, center, right or decimal alignment. The Tabs dialog accepts a suffix
+  `:L`, `:C`, `:R` or `:D` after a position, for example `0.5 1.5:R 3:D`; sorting and ruler dragging keep the alignment attached.
+  RTF reads/writes `\tqc`, `\tqr`, `\tqdec` with `\tx`, and Word import retains the tab descriptor's alignment. One field
+  lookahead is shared by layout and drawable pieces, so text, the caret, hit testing and printed pages use the same positions.
+  Decimal tabs use the regional decimal symbol from `localeconv`, with right alignment when a field has no decimal symbol;
+  default half-inch stops remain left aligned. A field wider than the available tab gap starts at the current position.
+  Sources, host evidence and the remaining AX-2 scope are in [fx-bc ax](../validation/fx-bc-ax.md).
 - **Justified text.** Format > Paragraph > Justify and Ctrl+J: the first `n` spaces of every wrapped line share the missing width
   in whole 1/64 pixels (no drift), so the caret, selection and hit testing agree on justified lines. The last line of a paragraph and
   lines ended by a soft break are not stretched.
@@ -211,8 +218,9 @@ OLE objects are shown; other objects and header or footer paragraphs are counted
 
 ### Decisions needed from the lead (G28b)
 
-1. **Saving Word and Write documents.** WordPad cannot write `.doc` or `.wri`; they are saved as `.rtf` through Save As. Windows 98
-   offers "Word for Windows 6.0" and Write converters on save; writing Word 6 is a large separate item.
+1. **Saving Word and Write documents.** Superseded for text/formatting by fx-bc round 2 below: explicit `.doc`/`.wri` Save As names
+   use native legacy exporters. Picture/object export and properties outside each old format's supported subset remain unavailable;
+   conversion refuses them before publication. Imported documents still suggest RTF, which preserves the richer native content.
 2. **Settings file.** The options use `/system/settings/wordpad.cfg`; moving them to the registry (`HKCU\Software\Microsoft\Windows\
    CurrentVersion\Applets\Wordpad\Options`, as Windows 98) needs the registry client in libdeskui programs.
 3. **G16 switch.** The Font dialog stays the stop-gap behind `font_dialog()` in `app.c` (called from `command()`, result through
@@ -221,7 +229,7 @@ OLE objects are shown; other objects and header or footer paragraphs are counted
    the worker only writes. A worker layout would need a thread-safe libfont.
 5. **PCL page offsets.** The PCL driver positions in dots from the logical page without the printer's unprintable margin, as
    the existing text and image paths; real printers may need `ESC&l0E` calibration on hardware.
-6. **Metafiles.** WMF, EMF and PICT pictures are kept and printed as frames, not drawn (no metafile renderer exists).
+6. **Metafiles.** The fx-os-metaview shared [native renderer](native-metafile.md) now draws the supported WMF/EMF subset; PICT and unsupported records retain their frame placeholders and original bytes.
 
 ### First-part decisions that stay open
 
@@ -236,7 +244,7 @@ fast-saved files (the table of operand sprms is not in the specifications that w
 properties (the page setup stays WordPad's), headers, footers and footnotes, field codes (only results), numbering formats beyond
 decimal, roman and letters, bidirectional and East Asian text, Word 2000+ features not stored in the Word 97 structures;
 `.doc` and `.wri` export; OLE activation (double-click to edit an object) and linking; other OLE objects than pictures when
-inserting; WMF/EMF/PICT drawing; picture sizing and cropping by dragging; right, centre and decimal tab alignments (the
+inserting; PICT drawing and unsupported WMF/EMF records; picture sizing and cropping by dragging; right, centre and decimal tab alignments (the
 importers keep left tabs only); registry persistence of options; the common Font dialog (G16); What's This? on dialog
 controls and troubleshooters (G15b); Win32 common-dialog guest qualification, hardware printing and guest evidence of every
 screen (all host tests use fixed-advance fonts and pinned frames reviewed as screenshots on 2026-10-24).
@@ -252,3 +260,80 @@ existing system text decoder for paste and its menu availability; fall back to
 the toolkit file clipboard only when no system transport is bound. RTF and DIB
 priority and newline sanitization retain their existing paths. The production
 WordPad host fixture covers formatted, picture and cross-client plain text.
+
+### Native metafile playback (fx-os-metaview)
+
+WordPad uses the same bounded WMF/EMF player as Clipboard Viewer, for document
+pictures, printing and preview. Native paste accepts CF_ENHMETAFILE and
+CF_METAFILEPICT after RTF/text; the WMF mode/extents survive RTF saves alongside
+the unchanged record bytes. Decoding failure leaves the retained picture as a
+frame. See [the native playback contract](native-metafile.md) for the precise
+record, font and resource boundary and the primary-source research.
+
+## fx-bc round 2: native legacy export and remaining import modifiers
+
+The application selects Word 6 or Write export for an explicit `.doc` or `.wri`
+Save As name. `export.c` writes actual CFB/FIB/FKP/PLCFBTE and Write FOD/FFN
+structures, rather than putting RTF under a legacy extension. Word uses a
+regular WordDocument stream, FAT and DIFAT sectors as needed. Character runs,
+fonts, compatible colours/styles, paragraph alignment/indents, bullets in Word
+and aligned tab stops are retained. The exporters return `EILSEQ`, `ENOTSUP`,
+`ENOMEM` or `EFBIG` before the filesystem publisher when conversion cannot
+preserve the input; picture/OLE export and some old-format attributes remain
+unsupported. The existing staged filesystem publisher remains responsible for
+replacing the destination. Host round trips cover both formats; this is not
+independent Microsoft Word interoperability evidence.
+
+Word 6/97 simple piece modifiers now pass through the same character and
+paragraph modifier interpreter as complex grpprls. Word 97 uses the explicit
+[MS-DOC Prm0 opcode mapping](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-doc/35226a0b-9038-4427-83c2-3830a8554267),
+rather than treating its seven-bit index as a two-byte sprm opcode. Properties
+outside the native document model still remain outside that model.
+
+[MS-ODRAW OfficeArtMetafileHeader](https://learn.microsoft.com/en-us/openspecs/office_file_formats/ms-odraw/ffdcc2b8-98fd-46b2-921e-6bb6693d05e5)
+provides the uncompressed/stored lengths, compression and filter fields for
+WMF/EMF/PICT BLIPs. The importer retains raw or zlib-compressed payloads with
+bounded output and an Adler-32 check; corrupted checksums are refused. Existing
+stb inflation is reused through its normal separately compiled implementation.
+Keeping PICT bytes does not add a PICT renderer. Generated compressed-WMF and
+simple-PRM fixtures are checked by the production importer.
+
+## fx-bc round 3: legacy picture export
+
+The Word 6 writer now emits a one-byte picture character with `sprmCFSpec` and
+counted `sprmCPicLocation` properties, followed by a 58-byte PIC record in the
+WordDocument stream. Existing native WMF presentations retain their bytes and
+mapping extents. PNG/JPEG/DIB and other decodable raster presentations become
+standard bottom-up RGB24 DIBs in `META_STRETCHDIB` WMFs, with pixel mapping
+extents and the document's goal/scale dimensions retained. The WMF record layout
+follows [MS-WMF META_STRETCHDIB](https://learn.microsoft.com/en-us/openspecs/windows_protocols/ms-wmf/7ebae08d-61ee-4d82-9aa5-9217ba2aa8c1).
+Write export handles standalone picture paragraphs using its picture header
+and PAP graphics flag; it refuses inline pictures mixed with text.
+
+Picture conversion never strips an OLE object or silently substitutes an
+unsupported/downsized picture. Such documents retain the earlier explicit
+refusal and can be saved as RTF. PICT rendering, OLE activation/linking,
+unsupported legacy properties and broader foreign-document fidelity remain
+open. The host suite checks text, presentation bytes, goal dimensions and
+independently created raster pixels after legacy round trips; no Microsoft
+Word/Write runtime interoperability result is claimed. Full evidence and
+shared-service blockers are in `docs/validation/fx-bc-ax.md` and the round-3
+implementer report.
+
+### fx-bc native object and bar integration
+
+Insert Object enumerates registered Insertable classes through the OLE worker.
+Create New uses OleCreate; a linked file uses OleCreateLinkToFile. Edit Object
+and Update Link load retained OLE1 storage and return an immutable object plus
+EMF presentation. Native replacement validates both streams and uses the same
+undo/RTF path as picture insertion. The native UI remains cancellable while
+the worker pumps COM/server messages; interactive editing has no arbitrary
+two-minute deadline. Servers still depend on the installed OLE activation
+services, whose out-of-process path is not supplied by this change.
+
+Toolbar and Format Bar can dock at all four frame edges. Drag the grip to an
+edge; settings retain each band position. Side bands wrap on short windows.
+Preview temporarily hides the bands. A floating desktop mini-frame and the
+remaining link-management UI/automatic-update policy are still separate gaps.
+Host evidence and exact commands: `docs/validation/fx-bc-ax.md` and the worktree
+report in `build/codex/fx-bc-ax-report.md`.

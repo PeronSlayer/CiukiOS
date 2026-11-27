@@ -69,6 +69,13 @@ static int si_collect(void *ctx, struct ciuki_devices_info *info, struct si_inpu
 }
 static int si_launch(void *ctx, const char *program)
 { (void)ctx; snprintf(launched, sizeof(launched), "%s", program); return launch_fail && !strcmp(program, "hwreport") ? -ENOENT : (int)++launch_serial; }
+static char printed_title[64], printed_text[8192]; static size_t printed_length; static int print_fail;
+static int si_print(void *ctx, const char *title, const char *text, size_t length)
+{
+    (void)ctx; if (print_fail) return -EIO;
+    snprintf(printed_title, sizeof(printed_title), "%s", title);
+    printed_length = length < sizeof(printed_text) - 1 ? length : sizeof(printed_text) - 1; memcpy(printed_text, text, printed_length); printed_text[printed_length] = 0; return 0;
+}
 static int si_write(void *ctx, const char *path, const char *text, size_t length)
 {
     (void)ctx; FILE *f = fopen(path, "wb"); if (!f) return -errno;
@@ -92,7 +99,7 @@ static void test_sysinfo(void)
 {
     uint32_t *px = canvas(SIV_WIDTH, SIV_HEIGHT);
     du_init(&si_ui, px, SIV_WIDTH, SIV_HEIGHT);
-    struct sysinfo_host host = { NULL, si_collect, si_launch, si_write, si_quit };
+    struct sysinfo_host host = { NULL, si_collect, si_launch, si_write, si_quit, si_print };
     assert(siv_init(&si, &si_ui, &host, &devices, &tree) == 0 && collects == 1);
     snprintf(si.folder, sizeof(si.folder), "%s", folder ? folder : "/");
     assert(si_ui.menu_count == 3 && !strcmp(si_ui.menus[0].label, "&File") && !strcmp(si_ui.menus[1].label, "&View") && !strcmp(si_ui.menus[2].label, "&Tools"));
@@ -164,6 +171,10 @@ static void test_sysinfo(void)
     siv_launch_result(&si, launch_serial, -ENOENT);
     assert(si_ui.dialog.kind == DU_DLG_MESSAGE && strstr(si_ui.dialog.text, "System Monitor could not be started")); tap(&si_ui, DU_KEY_ENTER);
     siv_launch_result(&si, launch_serial + 5, -ENOENT); assert(!si_ui.dialog.kind);   /* another request's reply */
+    /* fx-area-accessories: File > Print hands the report text to the host's print dialog; a failure is reported. */
+    assert(si_ui.menus[0].count == 4 && si.file_items[1].id == SIM_PRINT && !(si.file_items[1].flags & DU_ITEM_DISABLED));
+    menu(&si_ui, K_F, 0x19); assert(!strcmp(printed_title, "System Information") && printed_length > 50 && strstr(printed_text, "Processor") && strstr(printed_text, "Pentium III"));
+    print_fail = 1; menu(&si_ui, K_F, 0x19); assert(si_ui.dialog.kind && strstr(si_ui.dialog.text, "could not be printed")); du_dialog_close(&si_ui); print_fail = 0;
     menu(&si_ui, K_F, K_X); assert(quits == 1);
     /* Resize keeps the model. */
     uint32_t *big = canvas(760, 540); du_resize(&si_ui, big, 760, 540);
@@ -202,6 +213,10 @@ static int inside(struct du_rect r, struct du_rect o)
 { return r.x >= o.x && r.y >= o.y && r.x + r.w <= o.x + o.w && r.y + r.h <= o.y + o.h; }
 static void sheet_click(unsigned slot) { click_rect(&sm_ui, sm_ui.dialog.items[slot].box); }
 static void dismiss(void) { tap(&sm_ui, DU_KEY_ENTER); }
+/* fx-uismall: the file picker's replace question is an owned message box over the parked picker (its sub). */
+static int picker_asks(void)
+{ return sm_ui.dialog_depth && sm_ui.dialog.kind == DU_DLG_MESSAGE && sm_ui.dialog_stack[sm_ui.dialog_depth - 1]->dialog.kind == DU_DLG_SAVE &&
+         sm_ui.dialog_stack[sm_ui.dialog_depth - 1]->dialog.sub; }
 static void test_sysmon(void)
 {
     uint32_t *px = canvas(SMV_WIDTH, SMV_HEIGHT);
@@ -303,13 +318,13 @@ static void test_sysmon(void)
         free(text);
     }
     /* A full log buffer stops logging, says so, and the charts keep running. */
-    menu(&sm_ui, K_F, K_L); tap(&sm_ui, DU_KEY_ENTER); if (sm_ui.dialog.sub) tap(&sm_ui, 0x15); assert(sm.mon.logging);   /* G16: the picker asks before replacing the first session's log; Y answers Yes */
+    menu(&sm_ui, K_F, K_L); tap(&sm_ui, DU_KEY_ENTER); if (picker_asks()) tap(&sm_ui, 0x15); assert(sm.mon.logging);   /* G16: the picker asks before replacing the first session's log; Y answers Yes */
     sm.log_capacity = 20; unsigned s0 = samples;
     tick();
     assert(!sm.mon.logging && samples == s0 + 1 && sm_ui.dialog.kind == DU_DLG_MESSAGE && strstr(sm_ui.dialog.text, "log buffer")); dismiss();
     tick(); assert(samples == s0 + 2);
     /* A failing log write stops logging too. */
-    sm.log_capacity = sizeof(sm.log_row); menu(&sm_ui, K_F, K_L); tap(&sm_ui, DU_KEY_ENTER); if (sm_ui.dialog.sub) tap(&sm_ui, 0x15); assert(sm.mon.logging);   /* G16: the picker asks before replacing the first session's log; Y answers Yes */
+    sm.log_capacity = sizeof(sm.log_row); menu(&sm_ui, K_F, K_L); tap(&sm_ui, DU_KEY_ENTER); if (picker_asks()) tap(&sm_ui, 0x15); assert(sm.mon.logging);   /* G16: the picker asks before replacing the first session's log; Y answers Yes */
     log_fail_write = 1; tick();
     assert(!sm.mon.logging && sm_ui.dialog.kind == DU_DLG_MESSAGE && strstr(sm_ui.dialog.text, "could not be written")); dismiss(); log_fail_write = 0;
     /* A failing sample is reported, not faked. */

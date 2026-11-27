@@ -11,6 +11,30 @@ static void g5b_display_request(unsigned message,unsigned width,unsigned height)
     .serial=501,.token=2,.format=message,.bytes=(message==WM_SIZECLIPBOARD || message==WM_PAINTCLIPBOARD) ? 24 : 8}};
   u32_clip_display_event(&p); drop(&s);
 }
+static void test_fx_bc_clipboard_text(void)
+{
+  CHECK(OpenClipboard(windows[0]) && EmptyClipboard());
+  HANDLE text=GlobalAlloc(2,3); CHECK(text);
+  memcpy(GlobalLock(text),"\x82\xa0",3); GlobalUnlock(text);
+  CHECK(SetClipboardData(CF_TEXT,text)==text);
+  unsigned renders=g5b_locale_renders;
+  g5b_locale_value=0x411; /* Japanese ANSI and OEM both use CP932. */
+  SetLastError(0); CHECK(!SetClipboardData(CF_LOCALE,0) && !GetLastError());
+  CHECK(CloseClipboard() && OpenClipboard(windows[1]));
+  HANDLE wide=GetClipboardData(CF_UNICODETEXT); CHECK(wide);
+  WCHAR *characters=GlobalLock(wide);
+  CHECK(characters && characters[0]==0x3042 && !characters[1]); GlobalUnlock(wide);
+  CHECK(g5b_locale_renders==renders+1 && GetClipboardData(CF_UNICODETEXT)==wide);
+  HANDLE oem=GetClipboardData(CF_OEMTEXT); CHECK(oem);
+  CHECK(!memcmp(GlobalLock(oem),"\x82\xa0",3)); GlobalUnlock(oem);
+  CHECK(CloseClipboard());
+  u32_clip_render_all(windows[0],0); /* original owner handles are gone */
+  CHECK(OpenClipboard(windows[0])); wide=GetClipboardData(CF_UNICODETEXT); CHECK(wide);
+  characters=GlobalLock(wide); CHECK(characters[0]==0x3042 && !characters[1]); GlobalUnlock(wide);
+  CHECK(EmptyClipboard() && CloseClipboard());
+  g5b_locale_value=0x409;
+  puts("PASS fx-bc Win32 clipboard CP932, delayed CF_LOCALE, exact OEM bytes, cached handle and owner release");
+}
 static void test_g5b_handles(void)
 {
   struct { LONG mode,x,y; HANDLE metafile; } picture={8,640,480,0};
@@ -86,6 +110,7 @@ static void test_g5b_handles(void)
   g5b_display_request(WM_SIZECLIPBOARD,0,0); CHECK(g5b_display_sizes==2);
   free(display_output); display_output=0; display_bytes=0; g5b_display=0;
   CHECK(OpenClipboard(windows[0]) && EmptyClipboard() && CloseClipboard());
+  test_fx_bc_clipboard_text();
   puts("TRACE clipboard retired GlobalAlloc address reused with exact reconstructed metafile bytes");
   puts("TRACE G5b clipboard GDI handle reconstruction/lifetimes, Unicode names, delayed CF_BITMAP, owner-display name/size/paint/scroll");
 }

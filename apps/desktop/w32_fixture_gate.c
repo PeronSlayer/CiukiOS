@@ -79,6 +79,7 @@ static int ready(void)
     memcpy(&reply,output,sizeof(reply));
     return reply.version==W32R_VERSION && !reply.error;
 }
+int desk_w32_fixture_ready(void) { return ready(); }
 static uint8_t processes[CIUKI_PROC_LIST_MIN+CIUKI_PROCESS_MAX*sizeof(struct ciuki_proc_record)];
 static int process_list(void)
 {

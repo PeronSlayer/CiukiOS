@@ -35,13 +35,13 @@ class IntelLegacyTests(unittest.TestCase):
                 '-fsanitize='+sanitizer,'-fno-sanitize-recover=all',
                 '-I',str(ROOT/'src/kernel/include'),*(str(ROOT/s) for s in sources),
                 str(ROOT/'tests/host/display_driver_stubs.c'), '-o',str(binary)],check=True)
-            cases=['core','nomination','production','no-cursor','safe','disabled','map-refusal',
+            cases=['module','core','nomination','production','no-cursor','safe','disabled','map-refusal',
                    'claim-refusal','pitch-refusal','offset-refusal','decode-refusal','owner-refusal',
                    'ram-refusal','cursor-busy-refusal','probe-timeout','comparison','timeout','frozen',
-                   'cancel','dead','submitted','cursor-fault','legacy-marker','own-marker',
+                   'cancel','dead','submitted','cursor-fault','slow','legacy-marker','own-marker',
                    'read-marker','commit-marker','close-marker','short-marker','readonly-marker']
             for chip in ['i810','i740']:
-                for case in cases+(['reservation','ring-refusal','gtt-visible-refusal','gtt-alias-refusal','fence-refusal','master-refusal','full-gtt-refusal','beyond-aperture-refusal','alloc-refusal','pin-refusal','aperture-refusal','aperture32','firmware-ring-free','restore-refusal','lease-loss'] if chip=='i810' else []):
+                for case in cases+(['reservation','ring-refusal','gtt-visible-refusal','gtt-alias-refusal','fence-refusal','master-refusal','full-gtt-refusal','beyond-aperture-refusal','alloc-refusal','pin-refusal','aperture-refusal','aperture32','firmware-ring-free','restore-refusal','lease-loss','vblank'] if chip=='i810' else []):
                     with self.subTest(chip=chip,case=case):
                         subprocess.run([str(binary),chip,case],check=True)
 

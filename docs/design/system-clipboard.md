@@ -145,6 +145,15 @@ Text conversion can request the promised source first, then a promised
 CF_LOCALE, within that same deadline; conversion never reads an unrendered
 locale block. Native self-reads render their promised text/bitmap source
 and locale before entering the synchronous GET.
+Shell Run and rename edits use an asynchronous local GET: the same opener
+remains reserved until rendering completes, fails, or reaches its deadline.
+The event loop requests the source and, when required, CF_LOCALE. A paste
+snapshot binds completion to the unchanged control, text and selection;
+new editing input, activation changes and control closure cancel it. Failed
+reads preserve the selection and Undo; a successful empty string still
+replaces the selection. Edit menus use format availability
+rather than reading delayed data. See [review validation](../validation/fx-revfix-w98.md).
+
 Replies remain in a per-client slot when the outgoing channel is full;
 a client may have one outstanding clipboard request, with owner rendering
 PUT/QUERY/NAME/REGISTER allowed while that owner waits on its own delayed GET. Clients wait for
@@ -158,9 +167,16 @@ retaining a surface descriptor after a send attempt.
 
 - Native text fields and accessories use UTF-16 CF_UNICODETEXT with CRLF
   through their desktop connection. The toolkit exposes UTF-8/LF to apps.
-  Non-BMP characters round-trip. ANSI is CP1252; OEM is CP437 or CP850
-  according to the Western CF_LOCALE mappings in the core. Missing locale
-  uses the desktop's current US or Italian keyboard setting.
+  Non-BMP characters round-trip. ANSI/OEM synthesis uses CF_LOCALE and the
+  pinned Wine 10.0 NLS mappings for 30 SBCS/DBCS pages, including CP932/936/949/950
+  and CP1250–1258. Native and Win32 clients use the same store converter,
+  including delayed locale rendering. Missing locale uses the desktop's
+  current input locale (currently US or Italian); explicitly published bytes
+  are preserved. An unknown LCID uses the desktop's current ANSI/OEM pages.
+  Canonical reverse mappings include the Windows best-fit mappings, with `?` for unrepresentable characters and one
+  replacement per supplementary pair; this does not change the Win32
+  process ACP or add an IME. Output, including its terminator, must fit the
+  existing clipboard item quota. See [fx-bc w32a validation](../validation/fx-bc-w32a.md).
 - Files and desktop icons publish wide CF_HDROP with Windows drive paths
   and Preferred DropEffect (2 for move, 5 for copy/link). ANSI HDROP is
   accepted as CP1252. A complete move consumes the clipboard only if its
@@ -189,10 +205,15 @@ retaining a surface descriptor after a send attempt.
 - DOS windows expose Mark, Copy, Paste and a QuickEdit toggle in their
   window menu. Mark pauses the VM at its existing checkpoints. Text Copy
   reads the visible BIOS text page, trims row-end blanks and publishes
-  CF_OEMTEXT plus US locale. Graphics Copy publishes the selected pixels as
-  DIB. Enter copies; Esc resumes. Paste converts Unicode into CP437 and
-  sends paced set-1 key events, retries queue pressure, folds CRLF into one
-  Enter, and uses Alt+numpad for characters without a US key. This is a
+  Unicode converted with the guest's selected OEM page. Graphics Copy
+  publishes the selected pixels as DIB. Enter copies; Esc resumes. Toolbar,
+  menu and QuickEdit use one paste queue with strict Unicode-to-CP437/850
+  conversion, fast-paste pacing, suspension and cancellation. It retries
+  queue pressure, folds CRLF into one Enter, and uses Alt+numpad for
+  characters without a US key. Unsupported pages and unrepresentable text
+  are reported before any input. The guest NLS/CDS binding supplies page
+  metadata; the current unified guest is CP437. No keyboard-layout guess
+  is used. See [session validation](../validation/fx-os-session.md). This is a
   window bridge. The G5b programmatic multiplex path is the request/completion
   interface above, using the same store and text conversions.
 - Print Screen and Alt+Print Screen/SysRq capture the composed desktop or
@@ -204,6 +225,17 @@ retaining a surface descriptor after a send attempt.
   validate directory bounds, overlap, duplicates, aggregate size and text
   terminators before replacing data. CLP names must fit 78 ASCII bytes;
   other registered names are refused rather than truncated.
+- fx-clipview (AX-10): the Display menu checks the selected format and greys
+  out formats the viewer cannot show (only text, Unicode text, bitmap/DIB,
+  metafile, enhanced metafile, file lists and owner-display are enabled); Edit
+  > Delete asks "Do you want to clear the contents of the Clipboard?" with
+  Yes/No before emptying. Metafile and enhanced-metafile entries are checked
+  (EMR_HEADER signature, METAFILEPICT prefix) and summarised; record playback is
+  not implemented. Sources: Windows 98 Resource Kit chapter 25 (Clipboard
+  Viewer, as cited above; `build/rskt/` is absent in this worktree, so the
+  Display/Delete behaviour follows the cited Microsoft documentation and the
+  ReactOS clipbrd reference listed above), and the `.CLP` layout already
+  recorded in this note.
 
 ## G5b qualification and remaining work
 
@@ -237,3 +269,86 @@ retaining a surface descriptor after a send attempt.
 - Host evidence and sandbox limitations are recorded in
   `build/codex/g5b-report.md`. Guest/hardware integration and lead cross-review
   remain required. No QEMU, systemd scope or image build was run.
+
+## fx-keys2: text context menus and exclusive capture
+
+Research checked before implementation (2026-10-29): Microsoft
+[WM_CONTEXTMENU](https://learn.microsoft.com/en-us/windows/win32/menurc/wm-contextmenu)
+specifies Shift+F10 and Application-key release, keyboard coordinates (-1,-1),
+and forwarding unhandled child requests to the parent.
+[Virtual-Key Codes](https://learn.microsoft.com/en-us/windows/win32/inputdev/virtual-key-codes)
+assigns VK_APPS=0x5D; the existing E0 5D layout mapping already supplies it.
+[About Edit Controls](https://learn.microsoft.com/en-us/windows/win32/controls/about-edit-controls)
+documents edit selection, read-only/password restrictions and the existing
+WM_CUT/COPY/PASTE/CLEAR/UNDO operations. Both native editors and Win32 EDIT
+reuse their editing operations for Undo, Cut, Copy, Paste, Delete and Select All.
+Keyboard menus use the caret; right clicks preserve the selection.
+
+Microsoft [SetCooperativeLevel](https://learn.microsoft.com/en-us/previous-versions/ms785063(v=vs.85))
+assigns the whole primary to an exclusive application; GDI need not describe it.
+[FlipToGDISurface](https://learn.microsoft.com/en-us/windows/win32/api/ddraw/nf-ddraw-idirectdraw7-fliptogdisurface)
+distinguishes the GDI surface from the currently visible surface. These sources
+do not promise automatic Print Screen capture in every historical driver.
+The directive explicitly requires it here: capture the completed visible primary
+for both Print Screen chords, without switching to GDI or copying every present.
+The existing DirectDraw and OpenGL presenters both write the visible framebuffer.
+A desktop-authorized, token/generation-checked one-shot readback must therefore
+use that common presenter and publish through the existing CF_DIB store.
+
+The reused Wine 10.0 [comctl32 EDIT source](https://github.com/wine-mirror/wine/blob/wine-10.0/dlls/comctl32/edit.c)
+already handles WM_CONTEXTMENU and falls back to DefWindowProcW for the
+Application-key release and system F10. It loads `EDITMENU` from USER32,
+then selects commands by fixed positions 0/2/3/4/5/7 and dispatches the
+standard edit message IDs. The original USER32 build previously supplied
+only version resources. `sdk/win32/user32/editmenu.rc` now supplies the
+English menu, including its two separator slots, without changing Wine.
+The host dialog fixture compiles this same resource and checks its positions
+and command IDs. Native USER EDIT uses the same six operations through its
+existing editor state. No third-party code was added or copied.
+
+Implementation: `W32_DISPLAY_CAPTURE=6` reuses the existing 80-byte record.
+Only the current desktop display owner may capture the exact live holder,
+token and framebuffer generation. Address zero queries packed XRGB8888
+output dimensions; otherwise count is the writable destination capacity.
+The request pins the destination and allocates temporary physical snapshot
+pages outside display locks. Under the lease/presenter locks it reads one
+completed visible primary, stripping row padding. Native 3D scanout has
+already idled its engine before frame completion; 2D acceleration is drained
+before CPU readback. RGB565/native-mask conversion and the user copy run
+after both locks are released. Both chords publish that frame through the
+existing DIB encoder and desktop clipboard store. No screenshot allocation
+or copy occurs on ordinary presents. Temporary pages are freed on success,
+fault, allocation failure and cancellation; no new panic path is introduced.
+
+An in-flight or not-yet-presented frame returns EAGAIN. The desktop retries
+from clipboard ticks for at most one second, canceling on token change or
+lease return; it never captures a partially uploaded frame. Auto-repeat and
+key release do not capture again. This avoids waiting in the render path;
+the one native framebuffer read still serializes briefly with presentation.
+Hardware latency and completion under sustained rendering require the lead's
+runtime validation. Contiguous snapshot allocation can return ENOMEM under
+fragmentation; the clipboard is preserved in that case. No memory limit or
+build variant changed.
+
+Native applications that already provide an edit context menu keep that menu;
+unhandled context requests receive the toolkit's six-command default. The
+keyboard request carries caret coordinates to both paths. Modal input fields
+route popup commands through the dialog controller, and the popup paints above
+the dialog. Capture retry contributes a 10 ms deadline to the desktop's event
+wait only while a capture is pending; idle desktops acquire no periodic work.
+
+## Native diagram and palette previews (fx-os-metaview)
+
+The earlier summary-only and CLP metafile/palette limitations above are
+superseded for the bounded subset in [native-metafile.md](native-metafile.md).
+Clipboard Viewer renders serialized WMF and EMF with the same player WordPad
+uses, enables CF_PALETTE and displays its ordered colour swatches. Unsupported,
+damaged and oversized pictures have an explanatory message and no partial
+preview. Native CLP export/import now retains the serialized metafile and
+palette payloads verbatim; it does not save process-local GDI handles.
+
+Host tests publish the diagrams through real Win32 SetClipboardData, compare
+native playback against independent expected pixels, exercise the WordPad
+picture adapter and real application paste/print paths, and verify unchanged
+WMF/EMF bytes through RTF and CLP round trips. Guest and Windows CLP file
+interoperability qualification remain lead work.

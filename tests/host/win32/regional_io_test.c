@@ -13,6 +13,10 @@ static unsigned position,closes;
 static int read_error;
 DWORD W32API GetLastError(void) { return error; }
 void W32API SetLastError(DWORD value) { error=value; }
+/* fx-settings-save: no USERPROFILE here, so the machine file alone decides
+ * (the per-user overlay is covered by tests/host/desktop/test_settings_save). */
+DWORD W32API GetTickCount(void) { return 0; }   /* fx-gap61 w32r3: the SetLocaleInfo overlay's clock; nothing is stored here */
+DWORD W32API GetEnvironmentVariableA(const char *name,char *buffer,DWORD size) { (void)name; (void)buffer; (void)size; return 0; }
 HANDLE W32API CreateFileA(const char *path,DWORD access,DWORD share,SECURITY_ATTRIBUTES *security,DWORD disposition,DWORD flags,HANDLE template)
 {
     assert(!strcmp(path,"C:\\system\\settings\\desktop.cfg") && access==0x80000000u && share==7);
@@ -40,7 +44,7 @@ int main(void)
     read_error=1; k32_regional(&r); assert(!r.italian && closes==2 && error==77); read_error=0;
     file="regional_locale=it_IT\nregional_digits=bogus\nregional_decimal=.\nregional_thousand=.\nregional_time=%X\n";
     k32_regional(&r); assert(r.italian && !strcmp(r.value[REG_DIGITS],"2") && !r.value[REG_THOUSAND][0] && reg_consistent(&r));
-    static char large[33000]; memset(large,'x',sizeof(large)-1);
+    static char large[REG_FILE_MAX+1000]; memset(large,'x',sizeof(large)-1); /* above the shared desktop.cfg ceiling */
     memcpy(large,"regional_locale=it_IT\n",22); file=large;
     k32_regional(&r); assert(!r.italian && closes==4 && error==77);
     puts("PASS G24 NLS settings reader: system drive, fragmented IO, CRLF, invalid/oversize/error fallback, handles, LastError");

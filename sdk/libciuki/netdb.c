@@ -9,10 +9,11 @@
 #include <errno.h>
 #include <stdio.h>
 #include "hosts.h"
+#include "../private/machine_folders.h" /* fx-folderids */
 static int hosts_next(void *stream) { return fgetc(stream); }
 static int hosts_address(const char *name,uint32_t *address)
 {
-    FILE *stream=fopen("/system/settings/HOSTS","r");
+    char spelled[96];FILE *stream=fopen(ciuki_settings_path("/system/settings/HOSTS",spelled,sizeof(spelled)),"r");
     if(!stream)return 0;
     int found=cu_hosts_lookup(hosts_next,stream,name,address);
     fclose(stream);return found;

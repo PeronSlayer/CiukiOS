@@ -19,7 +19,16 @@ enum cn_after { CN_AFTER_NONE, CN_AFTER_NEW, CN_AFTER_OPEN, CN_AFTER_EXIT, CN_AF
 /* Test-mode checkpoints (the frame after the event is presented, then reported). */
 enum { CN_CP_READY = 1, CN_CP_SAVED, CN_CP_OPENED, CN_CHECKPOINTS = 3 };
 
+struct cn_font_ops {
+    unsigned (*families)(void *, const char **, unsigned);
+    int (*apply)(void *, struct du_textarea *, struct du_font_choice *);
+    du_sample_fn sample;
+    int (*supported)(void *, const char *, unsigned);
+    unsigned (*catalog)(void *, struct du_font_face *, unsigned);
+};
 struct cn_app {
+    const struct cn_font_ops *fonts; void *font_ctx;
+    struct du_font_choice font_choice;
     /* host boundary */
     struct du_ui *ui; const struct cn_fs *fs;
     time_t (*now)(void *);                          /* UTC seconds */

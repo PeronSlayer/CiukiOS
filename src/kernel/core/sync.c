@@ -13,6 +13,8 @@
 #include <ciuki/timing.h>
 #include <ciuki/sync.h>
 #include <ciuki/work.h>
+#include <ciuki/kmod.h>   /* scanner prototypes (fx-kmod KM10.7) precede their definitions */
+#include <ciuki/cost_probe.h>
 
 struct kwaiter {
     struct task *task;
@@ -21,6 +23,7 @@ struct kwaiter {
     kwait_cond_fn cond;
     void *arg;
     bool donating;
+    struct kdonor donor;
     uint32_t *ticket;
 };
 
@@ -31,12 +34,49 @@ static gen_t last_gen;
 static bool propagating;
 /* f1-98: tasks with a reservation dependency (task.depends_on), unordered. */
 static struct task *dependents;
+/* Sleeping locks and wait queues retain storage until their last user leaves.
+ * The global lists, unlike copied lock-order diagnostics, are live references.
+ * UP: the module fence and this IRQ-masked walk exclude concurrent entries. */
+unsigned ksync_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (const struct kmutex *m = held; m; m = m->held_next)
+        n += ksync_addr_in((uintptr_t)m, lo, hi) ||
+             ksync_addr_in((uintptr_t)m->name, lo, hi) ||
+             ksync_addr_in(m->site, lo, hi);
+    for (const struct kwaiter *w = waiters; w; w = w->all_next)
+        n += ksync_addr_in((uintptr_t)w->queue, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->cond, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->arg, lo, hi) ||
+             ksync_addr_in((uintptr_t)w->ticket, lo, hi);
+    for (const struct kwait *q = owned_queues; q; q = q->owned_next)
+        n += ksync_addr_in((uintptr_t)q, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->owner_died, lo, hi) ||
+             ksync_addr_in((uintptr_t)q->ticket_cancelled, lo, hi);
+    for (const struct task *t = dependents; t; t = t->depend_next)
+        n += ksync_addr_in((uintptr_t)t->depend_object, lo, hi);
+    irq_restore(f);
+    return n;
+}
+static void donation_scan_charge(void)
+{ if (g_current && g_current->cost) g_current->cost->donation_scans++; }
+
+/* A cyclic waiter can wake/recheck without changing the dependency graph.
+ * Keep its first warning and grammar, with at most one warning per second
+ * across both kwait paths. The cycle is still refused on every attempt. */
+static uint64_t cycle_record_tick;
+static bool cycle_recorded;
+static void donation_cycle_record(const struct task *waiter, const struct task *owner)
+{
+    if (cycle_recorded && g_ticks-cycle_record_tick<1000) return;
+    cycle_recorded=true; cycle_record_tick=g_ticks;
+    klog("[sched] donation_cycle waiter=%u owner=%u",waiter->id,owner->id);
+}
 
 /* Every live outgoing dependency is a wait on an owned lock/request queue,
  * or (f1-98) a polling waiter's reservation dependency. Device waits have
  * owner==NULL. Suppress the edge that would close a cycle. */
-static struct task *wait_owner(struct task *t)
-{ return !t ? 0 : t->waiting_on ? t->waiting_on->owner : t->depends_on; }
 /* The kmutex lock-order checks keep the pre-f1-98 graph of kwait edges only:
  * a reservation dependency never turns a mutex wait into a panic path. */
 static struct task *lock_owner(struct task *t)
@@ -52,29 +92,88 @@ static bool owner_cycle(struct task *waiter, struct task *owner, struct task *(*
     }
     return false;
 }
+static void donation_walk(struct task *owner)
+{
+    /* Both edges are live: a polling client can enter an owned VFS wait.
+     * A per-task intrusive BFS visits each reachable task once, including
+     * diamonds, without allocation, recursion or a task-count-sized stack. */
+    if (!owner) return;
+    struct task *head = owner, *tail = owner;
+    owner->sync_queued = true; owner->sync_next = 0;
+    for (struct task *t = head; t; t = t->sync_next) {
+        if (g_current && g_current->cost) g_current->cost->donation_nodes++;
+        struct task *edges[2] = { lock_owner(t), t->depends_on };
+        for (unsigned i = 0; i < 2; i++) if (edges[i] && !edges[i]->sync_queued) {
+            edges[i]->sync_queued = true; edges[i]->sync_next = 0;
+            tail->sync_next = edges[i]; tail = edges[i];
+        }
+    }
+}
+static void donation_walk_clear(struct task *head)
+{
+    while (head) {
+        struct task *next = head->sync_next;
+        head->sync_queued = false; head->sync_next = 0; head = next;
+    }
+}
 static bool donation_cycle(struct task *waiter, struct task *owner)
-{ return owner_cycle(waiter, owner, wait_owner); }
+{
+    donation_walk(owner);
+    bool cycle = waiter->sync_queued;
+    donation_walk_clear(owner);
+    return cycle;
+}
 static bool lock_cycle(struct task *waiter, struct task *owner)
 { return owner_cycle(waiter, owner, lock_owner); }
+static void donor_remove(struct kdonor *d)
+{
+    if (d->prev) {
+        *d->prev = d->next;
+        if (d->next) d->next->prev = d->prev;
+    }
+    d->prev = 0; d->next = 0; d->owner = 0;
+}
+static void donor_add(struct kdonor *d, struct task *task, struct task *owner)
+{
+    donor_remove(d);
+    d->task = task; d->owner = owner;
+    if (!owner) return;
+    d->next = owner->donors; d->prev = &owner->donors;
+    if (d->next) d->next->prev = &d->next;
+    owner->donors = d;
+}
+static void donation_enqueue(struct task **head, struct task **tail, struct task *t)
+{
+    if (!t || t->sync_queued) return;
+    t->sync_queued = true; t->sync_next = 0;
+    if (*tail) (*tail)->sync_next = t;
+    else *head = t;
+    *tail = t;
+}
 static void donation_update(struct task *t)
 {
     if (propagating) return;
     propagating = true;
-    while (t) {
+    /* fx-q3io: waiter and dependent visits charged to a measured caller. */
+    struct cost_probe *cost = g_current ? g_current->cost : 0;
+    uint32_t visits = 0;
+    struct task *head = 0, *tail = 0;
+    donation_enqueue(&head, &tail, t);
+    while (head) {
+        t = head; head = t->sync_next;
+        if (cost) cost->donation_nodes++;
+        if (!head) tail = 0;
+        t->sync_queued = false; t->sync_next = 0;
         unsigned highest = 0, dependency = 0;
         bool lend = false; /* f1-98: a desktop-share member waits for t */
         struct task *source = 0; /* f1-98: the reservation waiter that sets it */
-        for (struct kwaiter *w = waiters; w; w = w->all_next)
-            if (w->donating && w->queue->owner == t) {
-                /* f1-101: a boosted audio producer lends at most SCHED_BOOST_CAP. */
-                if (task_donor_priority(w->task) > highest) highest = task_donor_priority(w->task);
-                lend |= w->task->share_group || w->task->share_lent;
-            }
-        for (struct task *d = dependents; d; d = d->depend_next)
-            if (d->depends_on == t) {
-                if (task_donor_priority(d) > dependency) { dependency = task_donor_priority(d); source = d; }
-                lend |= d->share_group || d->share_lent;
-            }
+        for (struct kdonor *d = t->donors; d; d = d->next, visits++) {
+            unsigned p = task_donor_priority(d->task);
+            lend |= d->task->share_group || d->task->share_lent;
+            if (d == &d->task->dependency_donor) {
+                if (p > dependency) { dependency = p; source = d->task; }
+            } else if (p > highest) highest = p;
+        }
         if (dependency > highest) highest = dependency;
         else source = 0; /* a kwaiter sets it, or ties with it */
         unsigned old = t->effective_priority;
@@ -84,18 +183,29 @@ static void donation_update(struct task *t)
         /* f1-98: record a reservation dependency that raised the holder. */
         if (source && t->effective_priority > old && t->effective_priority == highest && cpu_inherit)
             cpu_inherit(source, t, highest, source->depend_reason);
-        if (old == t->effective_priority && was_lent == t->share_lent) break;
-        t = wait_owner(t);
+        if (old != t->effective_priority || was_lent != t->share_lent) {
+            donation_enqueue(&head, &tail, lock_owner(t));
+            donation_enqueue(&head, &tail, t->depends_on);
+        }
     }
+    if (cost) cost->donations += visits;
     propagating = false;
 }
-void ksync_priority_changed(struct task *t) { donation_update(wait_owner(t)); }
+void ksync_priority_changed(struct task *t)
+{ donation_update(lock_owner(t)); donation_update(t ? t->depends_on : 0); }
+static void depend_unlink(struct task *t);
 void ksync_task_ready(struct task *t)
 {
-    struct task *owner = wait_owner(t);
-    if (t->sync_waiter) t->sync_waiter->donating = false;
+    struct task *owner = lock_owner(t);
+    struct task *polled = t->depend_until_wake ? t->depends_on : 0;
+    if (polled) depend_unlink(t);
+    if (t->sync_waiter) {
+        t->sync_waiter->donating = false;
+        donor_remove(&t->sync_waiter->donor);
+    }
     t->waiting_on = 0;
     donation_update(owner);
+    if (polled != owner) donation_update(polled);
 }
 /* f1-98 (R2, Windows VMM Begin_Critical_Section boost; Win95 SDK priority
  * inversion): a request that polls for a drive reservation, a writer turn
@@ -106,10 +216,13 @@ void ksync_task_ready(struct task *t)
  * exit, so the inheritance never outlives the hold. */
 static void depend_unlink(struct task *t)
 {
+    donor_remove(&t->dependency_donor);
     struct task **p = &dependents;
-    while (*p && *p != t) p = &(*p)->depend_next;
+    while (*p && *p != t) { donation_scan_charge(); p = &(*p)->depend_next; }
+    if (*p) donation_scan_charge();
     if (*p) *p = t->depend_next;
     t->depend_next = 0; t->depends_on = 0; t->depend_object = 0; t->depend_reason = 0;
+    t->depend_until_wake = false;
 }
 void ksync_depend(struct task *owner, const void *object, unsigned reason)
 {
@@ -126,6 +239,7 @@ void ksync_depend(struct task *owner, const void *object, unsigned reason)
     if (owner) {
         t->depends_on = owner; t->depend_object = object; t->depend_reason = (uint8_t)reason;
         t->depend_next = dependents; dependents = t;
+        donor_add(&t->dependency_donor, t, owner);
     }
     donation_update(old);
     donation_update(owner); /* records the raise ([sched] inherit) */
@@ -137,19 +251,36 @@ void ksync_depend_release(const void *object)
  * (a queued request cancelled by another task), so the edges to `owner` for
  * `object` are revoked by name, not by the calling task. */
 void ksync_depend_revoke(struct task *owner, const void *object)
+{ ksync_depend_retarget(owner, 0, object); }
+void ksync_depend_retarget(struct task *owner, struct task *replacement, const void *object)
 {
-    if (!owner || !dependents) return;
+    if (!owner || owner == replacement || !dependents) return;
     uint32_t f = irq_save();
-    bool released = false;
+    if (replacement && (replacement->state == T_ZOMBIE || replacement->state == T_DEAD)) replacement = 0;
+    bool changed = false;
+    /* Reachability from the replacement is shared by every waiter. Running
+     * one walk per client made a fan-in followed by a long chain quadratic.
+     * New edges point INTO replacement; refused edges cannot add reachability. */
+    donation_walk(replacement);
     for (struct task **p = &dependents; *p;) {
+        donation_scan_charge();
         struct task *d = *p;
         if (d->depends_on == owner && d->depend_object == object) {
-            *p = d->depend_next;
-            d->depend_next = 0; d->depends_on = 0; d->depend_object = 0; d->depend_reason = 0;
-            released = true;
+            if (replacement && !d->sync_queued) {
+                d->depends_on = replacement;
+                donor_add(&d->dependency_donor, d, replacement);
+                p = &d->depend_next;
+            } else {
+                *p = d->depend_next;
+                donor_remove(&d->dependency_donor);
+                d->depend_next = 0; d->depends_on = 0; d->depend_object = 0; d->depend_reason = 0;
+                d->depend_until_wake = false;
+            }
+            changed = true;
         } else p = &d->depend_next;
     }
-    if (released) donation_update(owner);
+    donation_walk_clear(replacement);
+    if (changed) { donation_update(owner); donation_update(replacement); }
     irq_restore(f);
 }
 void kwait_set_owner(struct kwait *q, struct task *owner)
@@ -159,17 +290,21 @@ void kwait_set_owner(struct kwait *q, struct task *owner)
     if (!old && owner) { q->owned_next = owned_queues; owned_queues = q; }
     if (old && !owner) {
         struct kwait **link = &owned_queues;
-        while (*link && *link != q) link = &(*link)->owned_next;
+        while (*link && *link != q) { donation_scan_charge(); link = &(*link)->owned_next; }
+        if (*link) donation_scan_charge();
         if (*link) *link = q->owned_next;
         q->owned_next = 0;
     }
     q->owner = owner;
+    donation_walk(owner);
     for (struct kwaiter *w = q->head; w; w = w->next) {
-        bool cycle = owner && w->task->state == T_BLOCKED && donation_cycle(w->task, owner);
-        if (cycle) klog("[sched] donation_cycle waiter=%u owner=%u", w->task->id, owner->id);
+        bool cycle = owner && w->task->state == T_BLOCKED && w->task->sync_queued;
+        if (cycle) donation_cycle_record(w->task,owner);
         w->donating = owner && w->task->state == T_BLOCKED && !cycle;
         w->task->waiting_on = w->donating ? q : 0;
+        donor_add(&w->donor, w->task, w->donating ? owner : 0);
     }
+    donation_walk_clear(owner);
     donation_update(old); donation_update(owner);
     irq_restore(f);
 }
@@ -178,6 +313,7 @@ void kwait_set_owner(struct kwait *q, struct task *owner)
 /* F0-46 timers: AVL ordering, intrusive due FIFO, no allocation. */
 static struct ktimer *timer_root, *timer_first, *timer_due_head, *timer_due_tail;
 static struct ktimer_stats timer_stats;
+static struct ktimer *timer_inflight;   /* the entry whose callback runs (ktimer_references) */
 
 static unsigned timer_height(struct ktimer *t) { return t ? t->height : 0; }
 static void timer_height_update(struct ktimer *t)
@@ -258,6 +394,40 @@ static void timer_due_remove(struct ktimer *t)
     t->prev = t->next = 0;
     timer_stats.due--;
 }
+/* fx-kmod rearm_refused (KM10.4 step 4). Everything in this region stays free
+ * of klog and kwait: host harnesses compile it on its own (the marker comment
+ * above and "End F0-46 timers" below). ktimer_arm may run in an IRQ, so the
+ * record is formatted in task context: a small ring carries the timer and
+ * callback addresses to ktimer_refusal_record (below the region). */
+void ktimer_refusal_record(uint32_t timer, uint32_t callback) __attribute__((weak));
+#define TIMER_REFUSED_RING 8u
+static struct { uint32_t timer, callback; } timer_refused[TIMER_REFUSED_RING];
+static unsigned timer_refused_head, timer_refused_count;
+static void timer_refused_work(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        uint32_t f = irq_save();
+        if (!timer_refused_count) { irq_restore(f); return; }
+        uint32_t timer = timer_refused[timer_refused_head].timer;
+        uint32_t callback = timer_refused[timer_refused_head].callback;
+        timer_refused_head = (timer_refused_head + 1) % TIMER_REFUSED_RING;
+        timer_refused_count--;
+        irq_restore(f);
+        if (ktimer_refusal_record) ktimer_refusal_record(timer, callback);
+    }
+}
+/* Called with IRQs off. */
+static void timer_rearm_refused(struct ktimer *t, ktimer_fn callback)
+{
+    timer_stats.rearm_refused++;
+    if (t->refused || timer_refused_count == TIMER_REFUSED_RING) return;
+    t->refused = true;
+    unsigned at = (timer_refused_head + timer_refused_count++) % TIMER_REFUSED_RING;
+    timer_refused[at].timer = (uint32_t)(uintptr_t)t;
+    timer_refused[at].callback = (uint32_t)(uintptr_t)callback;
+    kwork_queue(timer_refused_work, 0);
+}
 bool ktimer_cancel(struct ktimer *t)
 {
     uint32_t f = irq_save();
@@ -273,6 +443,7 @@ void ktimer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner,
                 const uint32_t *generation, ktimer_fn callback)
 {
     uint32_t f = irq_save();
+    if (t->shutdown) { timer_rearm_refused(t, callback); irq_restore(f); return; }
     ktimer_cancel(t);
     t->deadline = deadline; t->kind = kind; t->owner = owner;
     t->owner_generation = generation; t->generation = generation ? *generation : 0;
@@ -290,6 +461,23 @@ void ktimer_arm(struct ktimer *t, uint64_t deadline, unsigned kind, void *owner,
     t->state = KTIMER_ARMED; timer_stats.armed++;
     timer_balance(parent);
     irq_restore(f);
+}
+/* KM10.7: armed, due and in-flight timers whose node, callback, owner or
+ * generation cell lies in [lo, hi). */
+static bool timer_in(const struct ktimer *t, uint32_t lo, uint32_t hi)
+{
+    return ksync_addr_in((uintptr_t)t, lo, hi) || ksync_addr_in((uintptr_t)t->callback, lo, hi) ||
+           ksync_addr_in((uintptr_t)t->owner, lo, hi) || ksync_addr_in((uintptr_t)t->owner_generation, lo, hi);
+}
+unsigned ktimer_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (const struct ktimer *t = timer_first; t; t = t->next) n += timer_in(t, lo, hi);
+    for (const struct ktimer *t = timer_due_head; t; t = t->next) n += timer_in(t, lo, hi);
+    if (timer_inflight) n += timer_in(timer_inflight, lo, hi);
+    irq_restore(f);
+    return n;
 }
 static void timer_work(void *arg);
 void ktimer_tick(uint64_t now)
@@ -315,6 +503,7 @@ bool ktimer_run_one(void)
     struct ktimer *t = timer_due_head;
     if (!t) { irq_restore(f); return false; }
     timer_due_remove(t); t->state = KTIMER_IN_FLIGHT; t->executing = true;
+    timer_inflight = t;
     uint64_t revision = t->revision;
     bool live = t->owner_generation && t->generation && *t->owner_generation == t->generation;
     ktimer_fn callback = t->callback;
@@ -326,6 +515,7 @@ bool ktimer_run_one(void)
     if (live) timer_stats.completed++; else timer_stats.stale++;
     t->executing = false;
     if (t->revision == revision && t->state == KTIMER_IN_FLIGHT) t->state = KTIMER_IDLE;
+    timer_inflight = 0;
     irq_restore(f);
     return true;
 }
@@ -354,6 +544,45 @@ void ktimer_wait_task(struct task *t, uint64_t deadline)
 }
 /* End F0-46 timers. */
 
+/* fx-kmod (KM10.4 step 4): outside the extracted region, these use kwait/klog. */
+bool kmod_owner_of(uint32_t address, char *name) __attribute__((weak));
+void ktimer_refusal_record(uint32_t timer, uint32_t callback)
+{
+    char name[16] = "-";
+    if (kmod_owner_of) {
+        char owner[16] = {0};
+        if (kmod_owner_of(callback, owner) && owner[0]) ksync_copy_text(name, sizeof(name), owner);
+    }
+    klog("[kmod] rearm_refused name=%s timer=%08x", name, (unsigned)timer);
+}
+static bool timer_quiet(void *arg) { return !((struct ktimer *)arg)->executing; }
+bool ktimer_shutdown_sync(struct ktimer *t)
+{
+    uint32_t f = irq_save();
+    t->shutdown = true;
+    irq_restore(f);
+    ktimer_cancel(t);
+    if (!t->executing) return true;
+    /* The work thread runs every callback: called from inside the callback
+     * (or any work item) it can only wait for itself. */
+    if (kwork_current && kwork_current()) return false;
+    /* A callback is bounded to 1 ms (work.h): poll once per tick, at most
+     * one second, on a queue nobody wakes (the wait ends by its deadline). */
+    static struct kwait idle;
+    uint64_t limit = deadline_after_ms(1000);
+    while (t->executing && !deadline_passed(limit))
+        kwait_wait_until(&idle, timer_quiet, t, deadline_after_ms(1));
+    return !t->executing;
+}
+bool ktimer_reset(struct ktimer *t)
+{
+    uint32_t f = irq_save();
+    bool quiet = !t->executing;
+    if (quiet) { t->shutdown = false; t->refused = false; }
+    irq_restore(f);
+    return quiet;
+}
+
 static void thread_context(void)
 {
     if (!(read_eflags() & 0x200) || !g_current || g_current->state != T_RUNNING)
@@ -375,6 +604,14 @@ bool deadline_passed(uint64_t d)
     irq_restore(f);
     return passed;
 }
+
+#if !__STDC_HOSTED__
+/* fx-kmod K2 (KM4): read-only accessors that replace the mutable data exports
+ * g_ticks, g_tsc_per_ms and g_cpu_tsc (kernel.h, timing.h). */
+uint64_t ktime_ticks(void) { return ktime_read_u64(&g_ticks); }
+uint64_t ktime_tsc_per_ms(void) { return ktime_read_u64((const volatile uint64_t *)&g_tsc_per_ms); }
+bool cpu_tsc_available(void) { return g_cpu_tsc; }
+#endif
 
 uint64_t ktime_cycles(void)
 {
@@ -432,6 +669,7 @@ static void wait_unlink(struct kwaiter *w)
     struct task *owner = w->donating ? w->queue->owner : 0;
     if (w->queue->notify_cursor == w) w->queue->notify_cursor = w->next;
     w->donating = false;
+    donor_remove(&w->donor);
     if (w->task->sync_waiter == w) w->task->sync_waiter = 0;
     w->task->waiting_on = 0;
     struct kwaiter **p = &w->queue->head;
@@ -447,7 +685,11 @@ static void wait_unlink(struct kwaiter *w)
     donation_update(owner);
 }
 
-static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket)
+/* fx-hungdump: `site` is the caller of the public wait (kwait_wait_until,
+ * kmutex_lock...) and `kind` the HT_WAIT_* class, stored before each block
+ * for the hung-task scan and the task dump (ciuki/hungtask.h). */
+static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket,
+                       uintptr_t site, unsigned kind)
 {
     thread_context();
     struct kwaiter w = { .task = g_current, .queue = q, .cond = cond, .arg = arg, .ticket = ticket };
@@ -461,11 +703,15 @@ static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t 
     while (!(ready = cond(arg)) && (d == UINT64_MAX || !deadline_passed(d))) {
         if (q->owner) {
             w.donating = !donation_cycle(w.task, q->owner);
-            if (!w.donating) klog("[sched] donation_cycle waiter=%u owner=%u", w.task->id, q->owner->id);
+            if (!w.donating) donation_cycle_record(w.task,q->owner);
             w.task->waiting_on = w.donating ? q : 0;
+            donor_add(&w.donor, w.task, w.donating ? q->owner : 0);
             donation_update(q->owner);
         }
         if (d != UINT64_MAX) ktimer_wait_task(w.task, d);
+        w.task->wait_kind = (uint8_t)kind;
+        w.task->wait_site = (uint32_t)site;
+        w.task->wait_object = q;
         w.task->state = T_BLOCKED;
         /* The waiter is visible before IF opens. A wake here changes it
          * to READY and queues it once; schedule handles that state without
@@ -477,13 +723,16 @@ static bool wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t 
     w.task->wake_tick = 0;
     ktimer_cancel(&w.task->wake_timer);
     wait_unlink(&w);
+    w.task->wait_note = HT_NOTE_NONE; /* a subsystem's note covers this wait only */
+    w.task->wait_peer = 0;
+    w.task->wait_request = false;
     irq_restore(f);
     return ready;
 }
-bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d)
-{ return wait_until(q, cond, arg, d, 0); }
-bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket)
-{ return wait_until(q, cond, arg, d, ticket); }
+__attribute__((noinline)) bool kwait_wait_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d)
+{ return wait_until(q, cond, arg, d, 0, (uintptr_t)__builtin_return_address(0), HT_WAIT_KWAIT); }
+__attribute__((noinline)) bool kwait_wait_ticket_until(struct kwait *q, kwait_cond_fn cond, void *arg, uint64_t d, uint32_t *ticket)
+{ return wait_until(q, cond, arg, d, ticket, (uintptr_t)__builtin_return_address(0), HT_WAIT_KWAIT); }
 
 static void wait_wake(struct kwait *q, bool io, bool conditional)
 {
@@ -620,13 +869,25 @@ static __attribute__((noreturn)) void mutex_panic(const char *what, const struct
 #define KSYNC_ORDER_FATAL_DEFAULT (__STDC_HOSTED__ != 0)
 #endif
 bool ksync_order_fatal = KSYNC_ORDER_FATAL_DEFAULT;
-struct order_class { const char *name; uintptr_t init_site; };
+/* fx-kmod KM10.7.1 rule 1: the class name is a bounded copy, never the
+ * pointer a module's kmutex_init_named supplied. */
+#define ORDER_NAME_BYTES 32u
+struct order_class { char name[ORDER_NAME_BYTES]; bool named; uintptr_t init_site; };
+static struct order_class order_class_of(const struct kmutex *m)
+{
+    struct order_class c = { .named = m->name != 0, .init_site = m->init_site };
+    ksync_copy_text(c.name, sizeof(c.name), m->name);
+    return c;
+}
 static struct { struct order_class want, held; } order_pairs[KSYNC_ORDER_PAIRS];
 static struct ksync_order_stats order_stats;
 static bool order_reporting;
 static bool class_is(const struct order_class *c, const struct kmutex *m)
 {
-    if (c->name || m->name) return c->name && m->name && !strncmp(c->name, m->name, 64);
+    if (c->named || m->name) {
+        struct order_class now = order_class_of(m);
+        return c->named && now.named && !strncmp(c->name, now.name, ORDER_NAME_BYTES);
+    }
     return c->init_site == m->init_site;
 }
 /* True when this (want, held) class pair is new and gets its one record. */
@@ -638,8 +899,8 @@ static bool order_note(const struct kmutex *want, const struct kmutex *held_lock
         if (class_is(&order_pairs[i].want, want) && class_is(&order_pairs[i].held, held_lock)) fresh = false;
     if (fresh && order_stats.pairs == KSYNC_ORDER_PAIRS) { order_stats.dropped++; fresh = false; }
     else if (fresh) {
-        order_pairs[order_stats.pairs].want = (struct order_class){ want->name, want->init_site };
-        order_pairs[order_stats.pairs].held = (struct order_class){ held_lock->name, held_lock->init_site };
+        order_pairs[order_stats.pairs].want = order_class_of(want);
+        order_pairs[order_stats.pairs].held = order_class_of(held_lock);
         order_stats.pairs++;
     }
     irq_restore(f);
@@ -655,6 +916,32 @@ static void order_report(const struct kmutex *want, uintptr_t site, const struct
          mutex_class(held_lock, &b), (unsigned long)(uint32_t)(uintptr_t)held_lock, (unsigned long)(uint32_t)held_lock->site,
          g_current ? g_current->name : "boot", order_stats.pairs);
     order_reporting = false;
+}
+/* KM10.7: lock-order records whose init site lies in [lo, hi) (a module's
+ * kmutex_init caller). The names are copies, so only the site can point in. */
+unsigned ksync_order_references(uint32_t lo, uint32_t hi)
+{
+    unsigned n = 0;
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < order_stats.pairs; i++)
+        n += ksync_addr_in(order_pairs[i].want.init_site, lo, hi) +
+             ksync_addr_in(order_pairs[i].held.init_site, lo, hi);
+    irq_restore(f);
+    return n;
+}
+/* Drops every pair with such a site; the table stays compact and `pairs`
+ * shrinks, so the dropped counter and the violation count are unchanged. */
+void ksync_order_forget(uint32_t lo, uint32_t hi)
+{
+    uint32_t f = irq_save();
+    unsigned keep = 0;
+    for (unsigned i = 0; i < order_stats.pairs; i++) {
+        bool in = ksync_addr_in(order_pairs[i].want.init_site, lo, hi) ||
+                  ksync_addr_in(order_pairs[i].held.init_site, lo, hi);
+        if (!in) order_pairs[keep++] = order_pairs[i];
+    }
+    order_stats.pairs = keep;
+    irq_restore(f);
 }
 void ksync_order_snapshot(struct ksync_order_stats *out)
 {
@@ -674,7 +961,7 @@ static bool mutex_acquire(struct kmutex *m, uint64_t deadline, uintptr_t site)
             if (!reported) { uint32_t f = irq_save(); order_stats.violations++; irq_restore(f); reported = true; }
             order_report(m, site, p);
         }
-    if (m->owner && !kwait_wait_until(&m->wait, mutex_free, m, deadline)) return false;
+    if (m->owner && !wait_until(&m->wait, mutex_free, m, deadline, 0, site, HT_WAIT_MUTEX)) return false;
     uint32_t f = irq_save();
     m->owner = g_current;
     m->site = site;
@@ -727,6 +1014,7 @@ void ksync_task_exit(struct task *t)
     ktimer_cancel(&t->wake_timer);
     ktimer_cancel(&t->input_timer);
     ktimer_cancel(&t->ready_timer);
+    ktimer_cancel(&t->frame_timer);   /* fx-animsmooth */
     uint32_t f = irq_save();
     /* Retire dependencies before a killed task's stack can disappear. */
     struct kmutex **link = &held;
@@ -740,6 +1028,7 @@ void ksync_task_exit(struct task *t)
     }
     struct kwait *q = owned_queues;
     while (q) {
+        donation_scan_charge();
         struct kwait *next = q->owned_next;
         if (q->owner == t) {
             if (q->owner_died) q->owner_died(q);
@@ -771,10 +1060,13 @@ void ksync_task_exit(struct task *t)
      * names it as holder (its waiters poll again and find the next holder). */
     if (t->depends_on) { struct task *was = t->depends_on; depend_unlink(t); donation_update(was); }
     for (struct task **p = &dependents; *p;) {
+        donation_scan_charge();
         struct task *d = *p;
         if (d->depends_on == t) {
             *p = d->depend_next;
+            donor_remove(&d->dependency_donor);
             d->depend_next = 0; d->depends_on = 0; d->depend_object = 0; d->depend_reason = 0;
+            d->depend_until_wake = false;
         } else p = &d->depend_next;
     }
     ksync_task_ready(t);

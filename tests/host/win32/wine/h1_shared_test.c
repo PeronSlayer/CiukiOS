@@ -52,6 +52,32 @@ int main(void) {
     assert(!CALL(sem) && !sem.error && sem.result!=wait_handle);
     sem.handle=sem.result; sem.action=W32_OBJ_CLOSE; assert(!CALL(sem));
 
+    /* DPLAYX version 3 constructor: named mutex, bounded recursive waits,
+     * releases, normal unload and reopening after the last handle closes.
+     * H1 has one thread; owner death belongs to the forked channel harness. */
+    struct ciuki_w32_object_args mutex={.header={1,sizeof(mutex),W32_OBJECT,0},
+        .action=W32_OBJ_CREATE,.type=W32_OBJ_MUTEX,.name=(uint32_t)(uintptr_t)name};
+    assert(!CALL(mutex) && !mutex.error && mutex.result);
+    uint32_t mutex_handle=mutex.result;
+    wait_handle=mutex_handle; wait.timeout=100;
+    assert(!CALL(wait) && wait.result==W32_WAIT_OBJECT_0);
+    assert(!CALL(wait) && wait.result==W32_WAIT_OBJECT_0);
+    mutex.value=1; /* existing object's ownership must be preserved */
+    assert(!CALL(mutex) && mutex.error==183 && mutex.result==mutex_handle);
+    mutex.handle=mutex_handle; mutex.action=W32_OBJ_RELEASE;
+    assert(!CALL(mutex) && !mutex.error && mutex.result==1);
+    assert(!CALL(mutex) && !mutex.error && mutex.result==1);
+    assert(!CALL(mutex) && mutex.error==288 && !mutex.result);
+    mutex.action=W32_OBJ_CLOSE;
+    assert(!CALL(mutex) && h1_shared_live()==1);
+    assert(!CALL(mutex) && !h1_shared_live());
+    assert(CALL(wait)==-38);
+    mutex.action=W32_OBJ_CREATE; mutex.value=1;
+    assert(!CALL(mutex) && !mutex.error && mutex.result!=mutex_handle);
+    mutex.handle=mutex.result; mutex.action=W32_OBJ_RELEASE;
+    assert(!CALL(mutex) && !mutex.error && mutex.result==1);
+    mutex.action=W32_OBJ_CLOSE; assert(!CALL(mutex) && !h1_shared_live());
+
     /* WinINet init_urlcache/free_urlcache: an auto-reset unload event and
      * a semaphore initially at one, acquired during detach and released. */
     struct ciuki_w32_object_args event={.header={1,sizeof(event),W32_OBJECT,0},
@@ -100,7 +126,7 @@ int main(void) {
     assert(CALL(wait)==-38);
 
     struct ciuki_w32_section_args section={.header={1,sizeof(section),W32_SECTION,0},
-        .kind=W32_SEC_PAGEFILE,.bytes=sizeof(pages),.protect=4u|0x08000000u,
+        .kind=W32_SEC_PAGEFILE,.bytes=sizeof(pages),.protect=4u,
         .name=(uint32_t)(uintptr_t)section_name};
     assert(!CALL(section) && !section.error && section.result);
     uint32_t section_handle=section.result;
@@ -142,6 +168,7 @@ int main(void) {
     assert(!h1_shared_live());
     puts("PASS H1 semaphore/shared data: waits, overflow, generations, named reuse, map failure, view lifetime, teardown and unsupported services");
     puts("PASS H1 events: WinINet attach/detach sequence, auto/manual reset, named reuse/collision, bounds and teardown");
+    puts("PASS H1 single-thread mutex: DPLAYX bounded constructor/unload, recursion, named reuse, non-owner release and stale handles");
     fflush(stdout);
     return 0;
 }

@@ -22,6 +22,9 @@ import zlib
 
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[3]
+
+import runpy
+CONTROL_INCLUDES = runpy.run_path(str(ROOT / "tests/host/control_host.py"))["INCLUDES"]
 sys.path.insert(0, str(ROOT / "tests/host/desktop"))
 from frame_review import capture
 FONTS = ROOT / "assets/fonts/liberation"
@@ -31,6 +34,10 @@ class Metrics(C.Structure):
     _fields_ = [(x, C.c_int) for x in ("ascent", "descent", "line_gap")] + [(x, C.c_uint) for x in ("units_per_em", "glyph_count")] + \
                [(x, C.c_int) for x in ("has_os2", "typo_ascent", "typo_descent", "typo_line_gap")] + \
                [(x, C.c_uint) for x in ("win_ascent", "win_descent", "weight", "selection")] + [(x, C.c_char * 128) for x in ("family", "style")]
+
+class Classification(C.Structure):
+    _fields_ = [("panose", C.c_uint8 * 10), ("family_class", C.c_uint16),
+               ("weight", C.c_uint16), ("selection", C.c_uint16)]
 
 class Bitmap(C.Structure):
     _fields_ = [(x, C.c_uint) for x in ("width", "height", "stride")] + [(x, C.c_int) for x in ("left", "top", "advance")] + [("coverage", C.POINTER(C.c_uint8))]
@@ -135,6 +142,7 @@ class FontTests(unittest.TestCase):
         definitions = {
             "open": [C.c_char_p, C.POINTER(C.c_void_p)], "close": [C.c_void_p],
             "get_metrics": [C.c_void_p, C.POINTER(Metrics)], "lookup": [C.c_void_p, C.c_uint32, C.POINTER(C.c_uint)],
+            "get_classification": [C.c_void_p, C.POINTER(Classification)],
             "get_size_metrics": [C.c_void_p, C.c_uint, C.POINTER(SizeMetrics)],
             "hmetrics": [C.c_void_p, C.c_uint, C.POINTER(C.c_int), C.POINTER(C.c_int)],
             "raster": [C.c_void_p, C.c_uint, C.c_uint, C.POINTER(Bitmap)], "bitmap_free": [C.POINTER(Bitmap)],
@@ -191,6 +199,49 @@ class FontTests(unittest.TestCase):
                 self.assertEqual(self.lib.ciuki_font_hmetrics(face, m.glyph_count - 1, C.byref(advance), C.byref(bearing)), 0)
                 self.assertEqual((advance.value, bearing.value), hmetrics(t, m.glyph_count - 1))
 
+    def test_declared_codepages(self):
+        fn=self.lib.ciuki_font_codepages
+        fn.argtypes=[C.c_void_p,C.POINTER(C.c_uint32)]; fn.restype=C.c_int
+        out=(C.c_uint32*2)()
+        for file in sorted(FONTS.glob("*.ttf")):
+            t=tables(file)["OS/2"]; face=self.face(file)
+            self.assertEqual(fn(face,out),0)
+            self.assertEqual(tuple(out),(u32(t,78),u32(t,82)))
+        self.assertEqual(fn(None,out),-1)
+        self.assertEqual(fn(face,None),-1)
+
+    def test_font_classification_and_optional_os2(self):
+        for file in sorted(FONTS.glob("*.ttf")):
+            with self.subTest(file=file.name):
+                t = tables(file)["OS/2"]; c = Classification(); face = self.face(file)
+                self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+                self.assertEqual(bytes(c.panose), t[32:42])
+                self.assertEqual((c.family_class, c.weight, c.selection), (u16(t, 30), u16(t, 4), u16(t, 62)))
+                self.assertEqual(c.panose[0], 2)  # all twelve shipped faces supply PANOSE
+        c = Classification()
+        self.assertEqual(self.lib.ciuki_font_get_classification(None, C.byref(c)), -1)
+        self.assertEqual(self.lib.ciuki_font_get_classification(face, None), -1)
+        source = bytearray((FONTS / "LiberationSans-Regular.ttf").read_bytes())
+        record = next(12 + 16 * i for i in range(u16(source, 4)) if source[12 + 16 * i:16 + 16 * i] == b"OS/2")
+        offset = u32(source, record + 8)
+        # Keep the glyph/name data real; only optional classification metadata changes.
+        for length in (0, 41, 42, 63, 64):
+            data = bytearray(source)
+            if not length: data[record:record + 4] = b"NONE"
+            else: struct.pack_into(">I", data, record + 12, length)
+            fixture = self.folder / f"os2-{length}.ttf"; fixture.write_bytes(data)
+            face = self.face(fixture)
+            self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+            self.assertEqual(bytes(c.panose), source[offset + 32:offset + 42] if length >= 42 else bytes(10))
+            self.assertEqual(c.family_class, u16(source, offset + 30) if length >= 42 else 0)
+            self.assertEqual(c.weight, 400)
+        data = bytearray(source); data[offset + 32:offset + 42] = bytes(10)
+        struct.pack_into(">H", data, offset + 4, 65535)  # invalid weight uses face flags
+        fixture = self.folder / "os2-zero-panose.ttf"; fixture.write_bytes(data)
+        face = self.face(fixture)
+        self.assertEqual(self.lib.ciuki_font_get_classification(face, C.byref(c)), 0)
+        self.assertEqual(bytes(c.panose), bytes(10)); self.assertEqual(c.weight, 400)
+
     def test_kerning_measure_and_paint_agree(self):
         observed_nonzero = False
         for file in sorted(FONTS.glob("*.ttf")):
@@ -221,6 +272,48 @@ class FontTests(unittest.TestCase):
             if data[at:at + 4] == b"kern": data[at:at + 4] = b"NONE"
         file = self.folder / "no-kern.ttf"; file.write_bytes(data); face = self.face(file); t = tables(file)
         self.assertEqual(self.measure(face, b"AV"), sum(self.raster(face, cp, 853)[0]["advance"] for cp in b"AV"))
+
+    def test_linear_advance_subpixel_glyph_phases(self):
+        """fx-browser2-js round 4: with linear advances (the browser's mode) a glyph is placed at a quarter-pixel phase, so the
+        fractional origin of a text run moves its ink by that fraction (centroid, within 0.1 px) at constant total ink;
+        a hinted face ignores the origin; the advance returned excludes it."""
+        lib = self.lib
+        lib.ciuki_font_paint_frac.argtypes = [C.c_void_p, C.c_uint, C.c_char_p, C.c_size_t, C.c_int, C.c_int, C.c_int, Painter,
+                                              C.c_void_p, C.POINTER(C.c_int32)]
+        lib.ciuki_font_paint_frac.restype = C.c_int
+        lib.ciuki_font_set_linear_advance.argtypes = [C.c_void_p, C.c_int]
+        lib.ciuki_font_set_linear_advance.restype = C.c_int
+        face = self.face(FONTS / "LiberationSans-Regular.ttf")
+
+        def centroid(origin, text=b"l"):
+            seen = []
+            @Painter
+            def painter(ctx, x, y, bitmap):
+                b = bitmap.contents; cov = C.string_at(b.coverage, b.width * b.height); seen.append((x, b.width, b.height, cov)); return 0
+            out = C.c_int32()
+            self.assertEqual(lib.ciuki_font_paint_frac(face, 1280, text, len(text), 10, origin, 30, painter, None, C.byref(out)), 0)
+            ink = sum(sum(cov) for x, w, h, cov in seen)
+            cx = sum(sum(cov[row * w + col] * (x + col + 0.5) for row in range(h) for col in range(w)) for x, w, h, cov in seen) / ink
+            return cx, ink, out.value
+        hinted = [centroid(o) for o in (0, 32)]
+        self.assertEqual(hinted[0], hinted[1], "a hinted face has whole-pixel glyph positions")
+        self.assertEqual(lib.ciuki_font_set_linear_advance(face, 1), 0)
+        runs = [centroid(o) for o in (0, 16, 32, 48, 64)]
+        advances = {r[2] for r in runs}
+        self.assertEqual(len(advances), 1, advances)
+        for step, (cx, ink, adv) in zip((0, 0.25, 0.5, 0.75, 1.0), runs):
+            self.assertAlmostEqual(cx - runs[0][0], step, delta=0.1, msg=(step, cx, runs[0][0]))
+            self.assertLess(abs(ink - runs[0][1]) / runs[0][1], 0.05)
+        # the unfractioned entry point is origin 0
+        seen = []
+        @Painter
+        def painter(ctx, x, y, bitmap): seen.append(x); return 0
+        out = C.c_int32(); self.assertEqual(lib.ciuki_font_paint(face, 1280, b"l", 1, 10, 30, painter, None, C.byref(out)), 0)
+        plain = list(seen); seen.clear()
+        self.assertEqual(lib.ciuki_font_paint_frac(face, 1280, b"l", 1, 10, 0, 30, painter, None, C.byref(out)), 0)
+        self.assertEqual(seen, plain)
+        bad = C.c_int32()
+        self.assertEqual(lib.ciuki_font_paint_frac(face, 1280, b"l", 1, 10, 5000, 30, painter, None, C.byref(bad)), -1)
 
     def test_utf8_edges_and_missing_glyph(self):
         face = self.face(FONTS / "LiberationSans-Regular.ttf")
@@ -309,21 +402,23 @@ class FontTests(unittest.TestCase):
         face = self.face(FONTS / "LiberationSerif-Italic.ttf")
         b = Bitmap(); self.assertEqual(self.lib.ciuki_font_raster(face, self.glyph(face, ord("A")), 853, C.byref(b)), 0)
         original = C.string_at(b.coverage, b.width * b.height)
-        for cp in range(32, 232): self.raster(face, cp, 853)
-        s = self.stats(face); self.assertEqual(s.glyphs, 128); self.assertGreater(s.evictions, 0); self.assertLessEqual(s.bytes, 256 * 1024)
+        # fx-nsresponsive round 2: CIUKI_FONT_CACHE_GLYPHS is 512 (was 128)
+        for size in (853, 700, 600, 500):
+            for cp in range(32, 232): self.raster(face, cp, size)
+        s = self.stats(face); self.assertEqual(s.glyphs, 512); self.assertGreater(s.evictions, 0); self.assertLessEqual(s.bytes, 256 * 1024)
         self.lib.ciuki_font_cache_clear(face); self.assertEqual(C.string_at(b.coverage, b.width * b.height), original)
         self.lib.ciuki_font_bitmap_free(C.byref(b)); self.assertEqual(self.stats(face).bytes, 0)
         for cp in range(33, 160):
             self.raster(face, cp, 8192)
             self.assertLessEqual(self.stats(face).bytes, 256 * 1024)
-        self.assertLess(self.stats(face).glyphs, 128)  # byte limit evicts before entry limit
+        self.assertLess(self.stats(face).glyphs, 512)  # byte limit evicts before entry limit
         self.lib.ciuki_font_cache_clear(face)
         def by_id(glyph):
             bitmap = Bitmap()
             self.assertEqual(self.lib.ciuki_font_raster(face, glyph, 853, C.byref(bitmap)), 0)
             self.lib.ciuki_font_bitmap_free(C.byref(bitmap))
-        for glyph in range(128): by_id(glyph)
-        by_id(0); by_id(128)  # the used entry survives, glyph 1 is least recent
+        for glyph in range(512): by_id(glyph)
+        by_id(0); by_id(512)  # the used entry survives, glyph 1 is least recent
         misses = self.stats(face).misses
         by_id(0); self.assertEqual(self.stats(face).misses, misses)
         by_id(1); self.assertEqual(self.stats(face).misses, misses + 1)
@@ -362,6 +457,50 @@ class FontTests(unittest.TestCase):
                         self.assertEqual((cold, warm), (out.value, out.value))
                         self.assertEqual(self.measure(face, text, size), out.value)
 
+    def test_progress_hook_counts_glyph_loads_and_runs(self):
+        """fx-nsresponsive (browser area round 2): ciuki_font_progress, NetSurf's
+        UI slice point inside long text runs, runs after every glyph loaded into
+        a cache and every 64 glyphs of a run; NULL (the default) means no call.
+        A cold measurement of a long run of new glyphs was one 5-8 ms step of the
+        T23 model with no call out of the library."""
+        calls = [0]
+        Hook = C.CFUNCTYPE(None)
+        @Hook
+        def hook(): calls[0] += 1
+        slot = C.c_void_p.in_dll(self.lib, "ciuki_font_progress")
+        self.assertIsNone(slot.value)
+        face = self.face(FONTS / "LiberationSans-Regular.ttf")
+        try:
+            slot.value = C.cast(hook, C.c_void_p).value
+            text = bytes(range(33, 127)) * 2           # 94 distinct glyphs, 188 long
+            self.lib.ciuki_font_cache_clear(face)
+            calls[0] = 0; cold = self.measure(face, text, 1195)
+            cold_calls = calls[0]
+            calls[0] = 0; warm = self.measure(face, text, 1195)
+            self.assertEqual(cold, warm)
+            # cold: every metrics load (at least one per distinct glyph) plus the
+            # two 64-glyph points; warm: the 64-glyph points (and any reload a
+            # metrics slot collision forces)
+            self.assertGreaterEqual(cold_calls, 94 + 2)
+            self.assertGreaterEqual(calls[0], 2)
+            self.assertLess(calls[0], cold_calls)
+            calls[0] = 0; self.measure(face, b"a" * 128, 1195)
+            self.assertEqual(calls[0], 2)              # cached: 128 glyphs, two points
+            calls[0] = 0; self.measure(face, b"a" * 63, 1195)
+            self.assertEqual(calls[0], 0)              # short warm runs make no call
+            @Painter
+            def nothing(ctx, x, y, bitmap): return 0
+            self.lib.ciuki_font_cache_clear(face)
+            calls[0] = 0; out = C.c_int32()
+            self.assertEqual(self.lib.ciuki_font_paint(face, 1195, text, len(text), 0, 0, nothing, None, C.byref(out)), 0)
+            self.assertEqual(out.value, cold)
+            self.assertGreaterEqual(calls[0], 94 + 2)   # every glyph rasterised once
+        finally:
+            slot.value = None
+        calls[0] = 0; self.lib.ciuki_font_cache_clear(face); self.measure(face, text, 1195)
+        self.assertEqual(calls[0], 0)
+        print(f"FONT_PROGRESS cold_measure_calls={cold_calls} warm_128_calls=2", flush=True)
+
     def test_integer_blend_and_canvas_clip(self):
         file = FONTS / "LiberationSans-Regular.ttf"; face = self.face(file)
         geometry, coverage = self.raster(face, 65, 853)
@@ -384,12 +523,28 @@ class FontTests(unittest.TestCase):
     def test_installed_inventory_hashes_and_alias_contract(self):
         image = module("font_image_inventory", ROOT / "scripts/build_image.py")
         sources, metadata = image.font_payloads(); record = json.loads((FONTS / "UPSTREAM.json").read_text())
-        self.assertEqual(len(sources), 15); self.assertEqual(len(record["files"]), 12)
+        self.assertEqual(len(sources), 39); self.assertEqual(len(record["files"]), 12)   # fx-bc-acc1 FT-6: +5 Webdings files
         for family in ("Sans", "Serif", "Mono"):
             for style in ("Regular", "Bold", "Italic", "BoldItalic"):
                 filename = f"Liberation{family}-{style}.ttf"
                 self.assertEqual(metadata["files"]["/System/fonts/" + filename], record["files"][filename])
+        fallback = ROOT / "assets/fonts/fallback"
+        extra = json.loads((fallback / "UPSTREAM.json").read_text())
+        for name, expected in extra["files"].items():
+            self.assertEqual(hashlib.sha256(sources["/System/fonts/" + name].read_bytes()).hexdigest(), expected)
+        self.assertEqual({name for name in extra["files"] if name.endswith(".ttf")},
+                         {"DejaVuSans.ttf", "symbol.ttf", "wingding.ttf", "webdings.ttf"})   # fx-bc-acc1 FT-6
+        self.assertIn("Lesser General Public License", (fallback / "WINE-COPYING.LIB").read_text())
+        self.assertIn("permission", (fallback / "DEJAVU-LICENSE").read_text().lower())
+        self.assertIn("SIL OPEN FONT LICENSE", (fallback / "NOTO-SYMBOLS-OFL.txt").read_text())
+        for name in ("NotoSansSymbols.source", "NotoSansSymbols2.source", "wingdings-map.tsv",
+                     "wingdings-metrics.json", "build_wingdings.py", "NOTO-SYMBOLS-AUTHORS.txt",
+                     "NotoSansMath.source", "NOTO-MATH-OFL.txt", "webdings-map.tsv", "build_webdings.py"):
+            self.assertIn("/System/fonts/" + name, sources)
+        self.assertLess(sum(p.stat().st_size for name, p in sources.items() if name.endswith(".ttf")), 8 * 1024 * 1024)
         self.assertEqual(metadata["bytes"], sum(p.stat().st_size for p in sources.values()))
+        windows = {"/WINDOWS/FONTS/" + source.name: source for name, source in sources.items() if name.endswith(".ttf")}
+        for entry in image.payload_records(windows): self.assertEqual(entry["attributes"], 33)
         payloads = image.payload_records(sources)
         for entry in payloads: self.assertEqual(entry["sha256"], metadata["files"][entry["path"]])
         contract = (ROOT / "docs/design/fonts-contract.md").read_text()
@@ -400,14 +555,14 @@ class FontTests(unittest.TestCase):
     def test_control_panel_through_desktop_harness(self):
         toolkit = module("fonts_test_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
         icons = module("fonts_test_icons", ROOT / "tests/host/desktop/icon_assets.py")
-        sources = ["tests/host/desktop/fonts_control_test.c", "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
+        sources = ["tests/host/desktop/fonts_control_test.c", "apps/control/app.c", "src/kernel/lib/sha256.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c", "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c", "apps/control/fonts.c",
                    "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c", "apps/desktop/protocol.c", "apps/desktop/settings.c",
                    "apps/desktop/sounds.c", "apps/desktop/wallpaper.c", "apps/desktop/image.c", *toolkit.TOOLKIT]
         binary = self.folder / "fonts-control"
         subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-D_POSIX_C_SOURCE=200809L",
                         "-fsanitize=address,undefined", "-fno-sanitize-recover=undefined", "-pthread", *icons.defines(),
                         "-I", str(ROOT / "apps/control"), "-I", str(ROOT / "src/kernel/include"),
-                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(), *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)], check=True, env=self.env)
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *CONTROL_INCLUDES, *self.ft.includes(), *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)], check=True, env=self.env)
         frame = self.folder / "fonts.xrgb"
         result = subprocess.run([binary, FONTS, frame], check=True, capture_output=True, text=True, env=self.env)
         self.assertIn("PASS control fonts", result.stdout)
@@ -425,6 +580,31 @@ class FontTests(unittest.TestCase):
         self.assertGreater(data["cold_us_per_glyph"], 0); self.assertGreater(data["warm_us_per_glyph"], 0)
         (ROOT / "build/codex/f2-63-benchmark.json").write_text(json.dumps(data, indent=2) + "\n")
         print("FONT_BENCHMARK", json.dumps(data, sort_keys=True))
+
+    def test_fonts_install_and_remove(self):
+        toolkit = module("install_toolkit", ROOT / "tests/host/desktop/test_deskui.py")
+        icons = module("install_icons", ROOT / "tests/host/desktop/icon_assets.py")
+        sources = ["tests/host/desktop/fonts_install_test.c", "apps/control/fonts_service.c", "src/kernel/lib/sha256.c",
+                   "apps/control/app.c", "apps/desktop/power_policy.c", "apps/systools/devctl.c",
+                   "apps/systools/profiles.c", "apps/control/driver_pack_ui.c", "apps/control/display.c",
+                   "apps/control/fonts.c", "sdk/libfont/font.c", "apps/libdeskui/text_ttf.c",
+                   "apps/desktop/protocol.c", "apps/desktop/settings.c", "apps/desktop/sounds.c",
+                   "apps/desktop/wallpaper.c", "apps/desktop/image.c", *toolkit.TOOLKIT,
+                   *(f"apps/w32srv/{name}.c" for name in ("registry", "storage", "defaults", "directory", "posix_io"))]
+        binary = self.folder / "font-install"
+        subprocess.run(["clang", "-std=c17", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+                        "-D_POSIX_C_SOURCE=200809L", "-fsanitize=address,undefined", "-fno-sanitize-recover=all",
+                        "-pthread", *icons.defines(), "-I", str(ROOT / "apps/control"),
+                        "-I", str(ROOT / "src/kernel/include"), *CONTROL_INCLUDES,
+                        "-idirafter", str(ROOT / "sdk/sysroot-overlay/include"), *self.ft.includes(),
+                        *(str(ROOT / s) for s in sources), str(self.ft_library), "-lm", "-o", str(binary)],
+                       check=True, env=self.env)
+        with tempfile.TemporaryDirectory(dir=self.folder) as work:
+            result = subprocess.run([binary, FONTS / "LiberationSans-Regular.ttf", work],
+                                    capture_output=True, text=True, env=self.env)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn("PASS Fonts install/remove", result.stdout)
+            print(result.stdout, end="")
 
     def test_open_reads_face_in_one_request(self):
         """fx-11, T23 trial 423b803a: NetSurf's first layout spent 2,117,000 of

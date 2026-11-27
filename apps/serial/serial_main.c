@@ -1,8 +1,12 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/serial: CiukiOS Serial Terminal (desktop client, protocol v2).
- * Usage: serial [--channel-fd=N] [--test=serial]. Ports: /dev/com1 .. /dev/com8 (f1-111 native COM ABI). */
+ * Usage: serial [--channel-fd=N] [--test=serial] [connection.cserial]. Ports: /dev/com1 .. /dev/com8 (f1-111 native COM ABI). */
 #include "serial.h"
+#include "l10n.h"
 #include <ciuki/com.h>
+#include "serial_tapi.h"
+#include "serial_registry.h"
+uint32_t files_registry_exchange(const void *, uint32_t, void *, uint32_t, uint32_t *);   /* apps/files/registry_transport.c */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -41,7 +45,7 @@ static int native_write(void *ctx, const uint8_t *buffer, size_t size)
 static int native_modem(void *ctx, unsigned outputs)
 {
     (void)ctx;
-    struct ciuki_com_modem m = {.version = CIUKI_COM_VERSION, .size = sizeof(m), .outputs = (outputs & SERIAL_DTR ? CIUKI_COM_DTR : 0u) | (outputs & SERIAL_RTS ? CIUKI_COM_RTS : 0u)};
+    struct ciuki_com_modem m = {.version = CIUKI_COM_VERSION, .size = sizeof(m), .outputs = (outputs & SERIAL_DTR ? CIUKI_COM_DTR : 0u) | (outputs & SERIAL_RTS ? CIUKI_COM_RTS : 0u) | (outputs & SERIAL_RTS_CTS ? CIUKI_COM_RTS_CTS : 0u)};
     return ciuki_devctl(port_fd, COM_SET_MODEM, &m, sizeof(m)) ? -errno : 0;
 }
 static int native_status(void *ctx, struct serial_status *out)
@@ -59,21 +63,35 @@ static void quit(void *host) { du_window_close(&((struct serial_main *)host)->wi
 int main(int argc, char **argv)
 {
     int channel, test; const char *path;
-    if (acc_args(argc, argv, "serial", &channel, &test, &path) || path) return 2;
+    if (acc_args(argc, argv, "serial", &channel, &test, &path)) return 2;
     struct serial_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     int w, h;
     acc_window_size(SERIAL_W, SERIAL_H, &w, &h);
-    if (du_window_open(&m->window, &m->ui, channel, w, h, "Serial Terminal")) {
+    if (du_window_open(&m->window, &m->ui, channel, w, h, _("Serial Terminal"))) {
         fprintf(stderr, "serial: desktop connection failed: %s\n", strerror(errno)); free(m); return 1;
     }
     serial_init(&m->app.term, serial_native_ops());
+    /* fx-bc-net7: modem calls go through TAPI's line devices (serial_tapi.h). */
+    static struct serial_tapi tapi; static struct serial_registry registry;
+    struct tc_registry reg; serial_registry_bind(&registry, files_registry_exchange, &reg);
+    if (!serial_tapi_initialize(&tapi, &reg)) m->app.term.tapi = &tapi;
     m->app.quit = quit; m->app.host = m;
     serial_attach(&m->app, &m->ui);
+    du_help_topic(&m->ui,"serial");
+    if (path) {
+        char native_path[512];
+        int error = acc_native_path(path, native_path, sizeof(native_path));
+        if (error >= 0) {
+            error = serial_open_profile(&m->app, native_path);
+        }
+        if (error < 0) du_message(&m->ui, SV_D_INFO, _("Open Connection"), m->app.term.message[0] ? m->app.term.message : ciuki_strerror(-error), DU_DLG_ICON_WARNING, NULL, 0, 0, 0);
+        serial_tick(&m->app, 0);
+    }
     du_timer_start(&m->ui, SV_TIMER, 20000000ull, 1);   /* the port is polled every 20 ms */
     if (test) du_window_move(&m->window, 24, 48);
     int r = du_run(&m->window, NULL, NULL);
-    serial_disconnect(&m->app.term); serial_close_files(&m->app.term);
+    serial_disconnect(&m->app.term); serial_close_files(&m->app.term); serial_destroy(&m->app);
     du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

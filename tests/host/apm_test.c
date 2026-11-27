@@ -307,6 +307,15 @@ static void test_emergency_off(void)
     connected(&m, &b); m.events[0] = 8; m.event_tail = 1; m.resume_error = -EIO;
     CHECK(!apm_backend_service(&b)); m.now = 10;
     CHECK(apm_backend_service(&b) == -EIO && b.state == APM_FAILED && m.disconnects == 1 && m.releases == 1);
+    /* Even a refused/faulted firmware acknowledgement must unwind native
+     * preparation before the failed provider releases its reservation. */
+    for(unsigned fault_kind=0;fault_kind<2;fault_kind++) {
+        connected(&m,&b);m.events[0]=8;m.event_tail=1;
+        m.fault_function=0x5307;m.bios_error=fault_kind ? 0x60 : 0;
+        m.transport_error=fault_kind ? 0 : -EIO;
+        CHECK(!apm_backend_service(&b));m.now=10;
+        CHECK(apm_backend_service(&b)==-EIO && b.state==APM_FAILED && m.resumes==1 && m.stops==1);
+    }
     connected(&m, &b); m.flush_until = 99999;
     CHECK(apm_backend_off(&b) == -EAGAIN && b.off_deadline == 2500);
     m.now = 2500;
@@ -429,6 +438,12 @@ static void test_qualified_sleep(void)
     unsigned rejected=m.rejects;CHECK(!apm_backend_cancel_standby(&b) && m.rejects==rejected);
     m.fault_function=0x5307; m.bios_error=0x60; resumed=m.resumes;
     CHECK(apm_backend_standby(&b)<0 && b.state==APM_CONNECTED && m.resumes==resumed+1);
+    CHECK(b.sleep_state==1 && b.sleep_carry && b.sleep_ah==0x60);
+    /* standby: CF with AH=53h is the BIOS's missing return code (Linux v6.12
+     * apm_32.c APM_NO_ERROR), a completed standby, not a refusal. */
+    m.bios_error=0x53; resumed=m.resumes;
+    CHECK(!apm_backend_standby(&b) && b.state==APM_CONNECTED && m.resumes==resumed+1);
+    CHECK(b.sleep_state==1 && b.sleep_carry && b.sleep_ah==0x53);
     m.fault_function=0; m.capabilities=0; b.capabilities_due=true;
     CHECK(!apm_backend_service(&b) && !apm_backend_can_standby(&b));
     puts("APM G11B: BX=0 capabilities, standby/suspend selection, processing heartbeat, resume on BIOS refusal PASS");

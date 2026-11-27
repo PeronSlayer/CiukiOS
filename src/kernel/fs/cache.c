@@ -1,6 +1,11 @@
 #include <ciuki/system_settings.h>
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include "cache.h"
+static void read_hit(void)
+{
+    const struct vfs_request *r=fs_request_current();
+    if(r && r->read_evidence && r->read_evidence->hits<UINT32_MAX)r->read_evidence->hits++;
+}
 static unsigned cache_dirty_age(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
@@ -101,15 +106,32 @@ static bool current(struct cache_device *s, struct blkdev *d, uint32_t epoch, ui
         d->media_generation==generation && !d->quarantined;
 }
 static int remember(struct block_cache *c, struct blkdev *d, int e) {
-    if (e==-VFS_ETIMEOUT || e==-VFS_ECANCELLED) return e;
+    if (!fs_error_device(e)) return e;
     struct cache_device *s=device(c,d);
     if (s && e && !s->error) s->error=e;
     return e;
 }
+/* fx-t31-ui: a kick only has to end the writer's next wait. The writer
+ * captures its wake ticket under the cache lock after clearing
+ * writer_kick_pending (cache_writer_wait), and it re-checks
+ * cache_writeback_due() before every wait, so a second kick before that wait
+ * adds nothing: as before, a kick that lands while the writer is not waiting
+ * is consumed by that due check. Only the first kick per wait walks the wait
+ * queue (kwait_wake_all: interrupts off over every waiter); the pass's
+ * per-dirty-block rescheduling used to wake it for every block (T23 img31c
+ * 3ad8ec67: 1,558,309 kicks in 2 s, storage-writer stretch 1788 ms sampled
+ * in wait_wake, every task held off while the Quake III setup copied). */
 static void kick_writer(struct block_cache *c) {
-    __atomic_add_fetch(&c->writer_kicks,1,__ATOMIC_RELAXED); fs_event_wake(&c->writer_kick);
+    __atomic_add_fetch(&c->writer_kicks,1,__ATOMIC_RELAXED);
+    if (__atomic_exchange_n(&c->writer_kick_pending,true,__ATOMIC_ACQ_REL)) return;
+    __atomic_add_fetch(&c->writer_wakes,1,__ATOMIC_RELAXED);
+    fs_event_wake(&c->writer_kick);
 }
-void cache_writer_kick(struct block_cache *c) { if (c) kick_writer(c); }
+void cache_writer_kick(struct block_cache *c) {
+    if (!c) return;
+    __atomic_store_n(&c->writer_requested,true,__ATOMIC_RELEASE);
+    kick_writer(c);
+}
 /* fx-23: a background (idle-class) caller's blocks keep the cold end. */
 static bool background_io(void) {
     const struct vfs_request *r=fs_request_current(); return r && r->background;
@@ -126,6 +148,8 @@ static void schedule_writeback(struct block_cache *c, uint32_t due) {
 static void request_writeback(struct block_cache *c, struct cache_device *s) {
     s->requested=true; schedule_writeback(c,fs_now_ms()); fs_event_wake(&c->changed);
 }
+static void lru_unlink(struct block_cache *, struct cache_block *);
+static void lru_newest(struct block_cache *, struct cache_block *);
 static void clean(struct block_cache *c, struct cache_block *b) {
     if (!b->dirty) return;
     /* Invalidation already removed the old generation's accounting. */
@@ -138,28 +162,53 @@ static void clean(struct block_cache *c, struct cache_block *b) {
             c->reserved_bytes+=b->sector_size;
         }
     }
-    b->dirty=false;
+    lru_unlink(c,b); b->dirty=false; b->ordered_stage=0; lru_newest(c,b);
 }
 /* Local timed event wait: preserve the port's event sequence handshake, but
  * do not turn a missing writer into an unbounded reader allocation wait. */
 static void wait_event(struct block_cache *c, struct fs_event *ev, uint32_t ms) {
-    if (fs_request_current()) { (void)fs_event_wait_request(ev,&c->lock,VFS_WAIT_CACHE); return; }
+    bool writer=ev==&c->writer_kick;
+    /* The housekeeping worker owns its bounded deadline. Its explicit
+     * publishers do not take the cache mutex, so sample the event before
+     * rechecking their retained condition (both sides of registration). */
+    if (!writer && fs_request_current()) { (void)fs_event_wait_request(ev,&c->lock,VFS_WAIT_CACHE); return; }
 #ifdef FS_HOST
     struct timespec end; clock_gettime(CLOCK_REALTIME,&end);
     end.tv_sec+=ms/1000; end.tv_nsec+=(long)(ms%1000)*1000000;
     if (end.tv_nsec>=1000000000) { end.tv_sec++; end.tv_nsec-=1000000000; }
     uint32_t seq=__atomic_load_n(&ev->sequence,__ATOMIC_ACQUIRE);
+    if (writer && __atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return;
     fs_lock_drop(&c->lock); pthread_mutex_lock(&ev->mutex);
     while (seq==__atomic_load_n(&ev->sequence,__ATOMIC_ACQUIRE))
         if (pthread_cond_timedwait(&ev->changed,&ev->mutex,&end)) break;
     pthread_mutex_unlock(&ev->mutex); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
 #else
-    struct fs_event_ticket t={ev,ev->sequence}; fs_lock_drop(&c->lock);
+    struct fs_event_ticket t={ev,__atomic_load_n(&ev->sequence,__ATOMIC_ACQUIRE)};
+    if (writer && __atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return;
+    fs_lock_drop(&c->lock);
     kwait_wait_until(&ev->wait,fs_event_changed,&t,deadline_after_ms(ms)); (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
 #endif
 }
 static void wait_changed(struct block_cache *c, uint32_t ms) { wait_event(c,&c->changed,ms); }
 static void scan_service(unsigned *work);
+static int barrier(struct block_cache *, struct blkdev *, struct cache_completion *, uint64_t *, bool);
+static bool ordered_due(const struct cache_device *s, uint32_t now) {
+    return s->ordered_pending && (s->ordered_bytes>=CACHE_ORDERED_BYTES ||
+        (uint32_t)(now-s->ordered_since)>=CACHE_DIRTY_AGE_MS);
+}
+static bool stage_ready(const struct cache_device *s, const struct cache_block *b) {
+    return b->ordered_stage<=CACHE_DATA || (s && s->barrier_active && b->ordered_stage<=s->ordered_drain);
+}
+static void ordered_accept(struct block_cache *c, struct cache_device *s,
+                           struct cache_block *b, unsigned stage) {
+    if (!s->ordered_pending) {
+        s->ordered_pending=true; s->ordered_since=fs_now_ms(); s->ordered_group=b->order;
+    }
+    if (stage>b->ordered_stage) b->ordered_stage=(uint8_t)stage;
+    if (stage==CACHE_DATA && s->ordered_bytes<=UINT32_MAX-b->sector_size)
+        s->ordered_bytes+=b->sector_size;
+    schedule_writeback(c,s->ordered_since+CACHE_DIRTY_AGE_MS);
+}
 static struct cache_fill *filling(struct block_cache *c, struct blkdev *d, uint64_t lba) {
     unsigned work=0;
     for (struct cache_fill *f=c->fills; f; f=f->next) {
@@ -232,6 +281,7 @@ static int write_block(struct block_cache *c, struct cache_block *b) {
     struct cache_device *s=device(c,d);
     if (!s) return -FS_ENOSPC;
     if (s->error) return s->error;
+    if (!stage_ready(s,b)) return -FS_EBUSY;
     int e=b->generation!=d->media_generation ? -FS_EIO : blkdev_range(d,b->lba,1);
     if (e) return remember(c,d,e);
     uint32_t generation=b->generation;
@@ -295,33 +345,46 @@ static struct cache_block *first_block(struct block_cache *c) {
 static struct cache_block *next_block(struct block_cache *c, struct cache_block *b) {
     return b->next ? b->next : cls(b)==0 ? c->lru[1].oldest : 0;
 }
+/* fx-w32write: a slot is on its class's clean LRU or, while dirty, on the
+ * class's dirty list (Linux 2.4 buffer cache: BUF_CLEAN/BUF_DIRTY lists and
+ * refile_buffer). Unlink before the dirty flag changes, link after. */
+static struct cache_lru *lru_of(struct block_cache *c, const struct cache_block *b) {
+    return b->dirty ? &c->dirty_lru[cls(b)] : &c->lru[cls(b)];
+}
 static void lru_unlink(struct block_cache *c, struct cache_block *b) {
-    struct cache_lru *l=&c->lru[cls(b)];
+    struct cache_lru *l=lru_of(c,b);
     if (b->prev) b->prev->next=b->next; else l->oldest=b->next;
     if (b->next) b->next->prev=b->prev; else l->newest=b->prev;
     b->prev=b->next=0;
+    if (b->dirty) c->dirty_moves++;
 }
 static void lru_newest(struct block_cache *c, struct cache_block *b) {
-    struct cache_lru *l=&c->lru[cls(b)];
+    struct cache_lru *l=lru_of(c,b);
     b->prev=l->newest; b->next=0;
     if (l->newest) l->newest->next=b; else l->oldest=b;
     l->newest=b;
 }
 static void lru_oldest(struct block_cache *c, struct cache_block *b) {
-    struct cache_lru *l=&c->lru[cls(b)];
+    struct cache_lru *l=lru_of(c,b);
     b->next=l->oldest; b->prev=0;
     if (l->oldest) l->oldest->prev=b; else l->newest=b;
     l->oldest=b;
 }
+/* A dirty slot keeps its place (first dirtied) until it is cleaned; it then
+ * becomes the newest clean slot, as a refiled buffer. */
+static void mark_dirty(struct block_cache *c, struct cache_block *b) {
+    if (b->dirty) return;
+    lru_unlink(c,b); b->dirty=true; lru_newest(c,b);
+}
 static void touch(struct block_cache *c, struct cache_block *b) {
-    if (c->lru[cls(b)].newest==b) return;
+    if (b->dirty || c->lru[cls(b)].newest==b) return;
     lru_unlink(c,b); lru_newest(c,b);
 }
 /* fx-23 drop-behind: a background hit leaves the block where it is, a
  * background fill goes to the cold end (the first victim). */
 static void touch_demand(struct block_cache *c, struct cache_block *b, bool background, bool fill) {
     if (!background) { touch(c,b); return; }
-    if (fill) { lru_unlink(c,b); lru_oldest(c,b); c->background_fills++; }
+    if (fill && !b->dirty) { lru_unlink(c,b); lru_oldest(c,b); c->background_fills++; }
 }
 static void half_activate(struct block_cache *c, struct cache_page *pg, unsigned h, unsigned layout, bool oldest_end) {
     unsigned count=layout ? 1 : SLOTS_512, size=layout ? HALF : 512;
@@ -339,7 +402,7 @@ static void half_deactivate(struct block_cache *c, struct cache_page *pg, unsign
     unsigned layout=pg->layout[h], count=layout ? 1 : SLOTS_512;
     for (unsigned k=0;k<count;k++) {
         struct cache_block *b=&pg->b[h*SLOTS_512+k];
-        unhash(c,b); b->dirty=false; lru_unlink(c,b);
+        unhash(c,b); lru_unlink(c,b); b->dirty=false;
     }
     c->blocks-=count; c->slots[layout]-=count;
 }
@@ -351,6 +414,7 @@ static int convert_half(struct block_cache *c, struct cache_page *pg, unsigned h
         struct cache_block *b=&pg->b[h*SLOTS_512+k];
         if (b->busy || b->waiters || b->pins) return -FS_EBUSY;
         if (b->dirty) {
+            if (!stage_ready(device(c,b->dev),b)) return -FS_EBUSY;
             int e=write_block(c,b); if (e) return e;
             return -FS_EAGAIN; /* recheck every slot after the unlocked write */
         }
@@ -440,26 +504,35 @@ retry:
     if (!device(c,d)) return -FS_ENOSPC;
     if ((e=layout_for(c,d))) return e;
     struct cache_block *b=find(c,d,lba);
+    { struct cost_probe *cost=fs_cost(); if (cost) cost->lookups++; } /* fx-q3io */
     if (b) {
         if (b->busy && !(read && readable_busy(b))) { if (issued && read) *issued=true; e=wait_block(c,b); if (e) return e; goto retry; }
-        c->hits++; if (read) c->demand_hits++;
+        c->hits++; if (read) { c->demand_hits++; read_hit(); }
         prefetch_finish(c,b,read); touch_demand(c,b,read && background_io(),false); *out=b; return 0;
     }
     int blocked=-FS_ENOMEM; bool pending=false; struct cache_block *dirty=0;
-    unsigned work=0;
-    for (unsigned list=d->sector_size==2048 ? 1u : 0u; list<2 && !b; list++) {
-        for (struct cache_block *x=c->lru[list].oldest; x; x=x->next) {
+    unsigned work=0, visits=0;
+    /* Any clean slot first; only then the oldest healthy dirty one (fx-w32write:
+     * the dirty slots are on their own lists). */
+    for (unsigned dirt=0; dirt<2 && !b && !dirty; dirt++)
+    for (unsigned list=d->sector_size==2048 ? 1u : 0u; list<2 && !b && !dirty; list++) {
+        for (struct cache_block *x=(dirt ? c->dirty_lru : c->lru)[list].oldest; x; x=x->next) {
             /* The sleeping cache reservation stays held across service, so
              * LRU/hash nodes and this candidate retain their identity. */
-            scan_service(&work);
+            scan_service(&work); visits++;
             if (x->capacity<d->sector_size) continue;
             if (x->busy || x->waiters || x->pins || page_pinned(x->data)) { pending=true; continue; }
             struct cache_device *owner=x->dirty ? device(c,x->dev) : 0;
             if (!x->dirty) { b=x; break; }
-            if (owner && !owner->error) { if (!dirty) dirty=x; }
-            else if (owner) blocked=owner->error;
+            if (owner && !owner->error && stage_ready(owner,x)) { dirty=x; break; }
+            else if (owner && !owner->error && ordered_due(owner,fs_now_ms())) {
+                int e=barrier(c,x->dev,0,0,false); if (e) return e; goto retry;
+            }
+            else if (owner && owner->error) blocked=owner->error;
         }
     }
+    struct cost_probe *cost=fs_cost(); /* fx-q3io */
+    if (cost) { cost->victims+=visits; cost->misses++; }
     if (!b) {
         if (dirty) {
             uint32_t elapsed=fs_now_ms()-wait_start;
@@ -467,7 +540,8 @@ retry:
                 request_writeback(c,device(c,dirty->dev));
                 wait_changed(c,CACHE_CLEAN_WAIT_MS-elapsed); goto retry;
             }
-            c->cache_sync_evictions++; (void)write_block(c,dirty); goto retry;
+            c->cache_sync_evictions++; if (cost) cost->evict_sync++;
+            (void)write_block(c,dirty); goto retry;
         }
         if (pending) { int e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE); if (e) return e; goto retry; }
         return blocked;
@@ -834,6 +908,26 @@ uint32_t cache_stream_end(struct cache_stream *s, uint64_t offset, size_t done, 
     uint32_t window=!s->pending && !s->outstanding && s->resident<s->window_bytes/2 ? s->window_bytes : 0;
     fs_lock_drop(&c->lock); return window;
 }
+/* fx-dosdisk: the read-ahead a stream queued and no writer pass has issued
+ * yet (cache lock held). Windows 98's file systems "can use the
+ * protected-mode cache (VCACHE) for read-ahead" (Resource Kit ch. 10, "File
+ * System Management"); contract C4 keeps a 16-64 KiB window per sequential
+ * stream. Here the storage writer issues it, so an owed window bounds the
+ * writer's wait (cache_writer_wait_ms) instead of depending on one kick: a
+ * kick wakes the writer at the reader's next blocking point, which is
+ * normally the same stream's next demand read, and that pass finds
+ * demand_active and issues nothing. Until fx-idle43 the writer polled every
+ * 10 ms and retried; with the 250 ms housekeeping wait the window stayed
+ * queued and each 4 KiB of a sequential DOS load became the reader's own
+ * device command (docs/validation/fx-dosdisk.md). */
+static void prefetch_owed_publish(struct block_cache *c) {
+    bool owed=false;
+    /* Dirty debt over the budget defers read-ahead to the write-back the
+     * writer's own deadlines schedule; that pass publishes again. */
+    if (c->writeback_buffer && !c->pressure && c->dirty_bytes<=c->dirty_budget)
+        for (struct cache_stream *s=c->streams;s && !owed;s=s->next) owed=s->pending && !s->outstanding;
+    __atomic_store_n(&c->prefetch_owed,owed,__ATOMIC_RELEASE);
+}
 void cache_stream_queue(struct cache_stream *s, uint64_t lba, uint32_t count) {
     struct block_cache *c=s->cache; if (!c || !count) return;
     fs_lock_take(&c->lock);
@@ -843,7 +937,7 @@ void cache_stream_queue(struct cache_stream *s, uint64_t lba, uint32_t count) {
         /* fx-23: skip the writer pass when the window is already resident
          * (a cached sequential file); otherwise only the writer is woken. */
         while (s->pending && find(c,s->dev,s->lba)) { s->lba++; s->pending--; }
-        if (s->pending) kick_writer(c);
+        if (s->pending) { prefetch_owed_publish(c); kick_writer(c); }
     }
     fs_lock_drop(&c->lock);
 }
@@ -873,7 +967,7 @@ static bool prefetch_cancelled(void *arg) {
     return __atomic_load_n(&s->generation,__ATOMIC_ACQUIRE)!=p->generation ||
         p->dev->media_generation!=p->media_generation || p->dev->quarantined;
 }
-static uint64_t prefetch_now(void *arg) { (void)arg; return fs_now_ms(); }
+static uint64_t prefetch_now(void *arg) { (void)arg; return (uint64_t)fs_now_ms()*1000u; }
 static void prefetch_pause(void *arg) {
     (void)arg;
 #ifdef FS_HOST
@@ -887,12 +981,15 @@ bool cache_prefetch_tick(struct block_cache *c) {
     struct cache_stream *s=c->streams;
     while (s && (!s->pending || s->outstanding)) s=s->next;
     if (!s || c->pressure || c->demand_active || c->batch_busy || !c->writeback_buffer || c->dirty_bytes>c->dirty_budget) {
-        fs_lock_drop(&c->lock); return false;
+        /* fx-dosdisk: deferred behind a demand read or a batch, the window
+         * stays owed and the writer retries; nothing queued, pressure
+         * (which decayed every stream) or dirty debt ends the retry. */
+        prefetch_owed_publish(c); fs_lock_drop(&c->lock); return false;
     }
     struct blkdev *d=s->dev;
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     if (d->logical || d->sector_size!=512 || s->media_generation!=d->media_generation || d->quarantined) {
-        stream_decay(s); fs_lock_drop(&c->lock); return false;
+        stream_decay(s); prefetch_owed_publish(c); fs_lock_drop(&c->lock); return false;
     }
     /* Skip shared hits, including dirty data, without touching or crediting
      * them. Only genuinely missing, cleanly reservable blocks are speculative. */
@@ -909,7 +1006,7 @@ bool cache_prefetch_tick(struct block_cache *c) {
         b->sector_size=512; b->invalid=false; b->io_error=0; b->busy=true;
         struct cache_block **head=slot(c,bucket(c,d,b->lba)); b->hash_next=*head; *head=b; blocks[n++]=b;
     }
-    if (!n) { s->pending=0; fs_lock_drop(&c->lock); return false; }
+    if (!n) { s->pending=0; prefetch_owed_publish(c); fs_lock_drop(&c->lock); return false; }
     uint64_t lba=s->lba; s->lba+=n; s->pending-=n; s->outstanding++; c->batch_busy=true;
     /* In-flight bytes also consume the speculation cap, not just completions. */
     c->speculative_bytes+=n*512; s->resident+=n*512;
@@ -939,6 +1036,7 @@ bool cache_prefetch_tick(struct block_cache *c) {
     }
     if (e) stream_decay(s);
     s->outstanding--; c->batch_busy=false; fs_event_wake(&c->changed);
+    prefetch_owed_publish(c); /* the rest of this window, or another stream's */
     fs_lock_drop(&c->lock); return true;
 }
 
@@ -1050,7 +1148,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         struct cache_block *b=find(c,d,lba+i);
         if (b && b->busy && !readable_busy(b)) { e=wait_block(c,b); if (e) break; b=find(c,d,lba+i); }
         if (b) {
-            prefetch_finish(c,b,true); c->demand_hits++;
+            prefetch_finish(c,b,true); c->demand_hits++; read_hit();
             memcpy((uint8_t *)buf+i*ss,b->data,ss);
             hits[i/32]|=1u<<(i%32); c->hits++; touch_demand(c,b,background,false);
         } else {
@@ -1068,7 +1166,7 @@ int cache_read_run(struct block_cache *c, struct blkdev *d, uint64_t lba, uint32
         struct cache_block *existing=find(c,d,lba+i);
         if (existing) {
             if (existing->busy && !readable_busy(existing)) { e=wait_block(c,existing); continue; }
-            prefetch_finish(c,existing,true); c->demand_hits++;
+            prefetch_finish(c,existing,true); c->demand_hits++; read_hit();
             memcpy((uint8_t *)buf+i*ss,existing->data,ss); i++; continue;
         }
         struct cache_fill *fill=filling(c,d,lba+i);
@@ -1187,6 +1285,33 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
     struct cache_device *s=device(c,d);
     if (!s) { fs_lock_drop(&c->lock); return -FS_ENOSPC; }
     *r=(struct cache_reservation){.cache=c,.dev=d,.generation=d->media_generation,.epoch=s->epoch,.count=count};
+    /* The hot path bypasses get(), including its parent-view refresh.
+     * Admission owns no namespace lock; refresh here, then validate the
+     * identity captured before it, before either path can pin any bytes. */
+    if (c->refresh) c->refresh(c->refresh_ctx,d);
+    e=reservation_status(r,0);
+    if (!e) e=blkdev_range(d,set[0].lba,1);
+    if (!e && !d->read) e=-FS_EINVAL;
+    if (e) { memset(r,0,sizeof(*r)); fs_lock_drop(&c->lock); return e; }
+    /* fx-is5hl: a metadata version often rewrites only resident dirty FAT,
+     * directory or FSInfo sectors. It consumes no new dirty credits. Pin
+     * the complete set atomically before any sleep; the general admission
+     * below still owns cold/clean, busy, conflicting and barrier cases.
+     * This also prevents a hot rewrite from driving unrelated writeback. */
+    bool resident=!reservation_status(r,0) && !s->barrier_active;
+    for (unsigned i=0;resident && i<count;i++) {
+        struct cache_block *b=find(c,d,set[i].lba);
+        resident=b && b->dirty && !b->busy && !b->pins && !b->invalid;
+        r->blocks[i]=b;
+    }
+    if (resident) {
+        for (unsigned i=0;i<count;i++) {
+            struct cache_block *b=r->blocks[i]; b->pins=1;
+            if (set[i].snapshot) memcpy(set[i].snapshot,b->data,d->sector_size);
+        }
+        fs_lock_drop(&c->lock); return 0;
+    }
+    memset(r->blocks,0,sizeof(r->blocks));
     /* Admission may assist a stalled writer, but never owns a VFS guard.
      * No credit-only deadlock: a competing reservation may be retried. */
     while (!(e=reservation_status(r,0)) &&
@@ -1199,9 +1324,14 @@ int cache_reserve(struct block_cache *c, struct blkdev *d,
         }
         if (!debt) { e=-FS_EAGAIN; break; }
         uint32_t flushed=0;
+        { struct cost_probe *cost=fs_cost(); if (cost) cost->inline_batches++; } /* fx-q3io */
         e=write_batch(c,debt->dev,&flushed);
         if (e) break;
-        if (!flushed && (e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE))) break;
+        if (!flushed) {
+            if (ordered_due(debt,fs_now_ms())) e=barrier(c,debt->dev,0,0,false);
+            else wait_changed(c,CACHE_CLEAN_WAIT_MS);
+            if (e) break;
+        }
     }
     if (!e) {
         c->reserved_bytes+=bytes; s->reserved_bytes+=bytes; r->unassigned=bytes;
@@ -1254,10 +1384,12 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
     }
     if (!e && (s->frontier==UINT64_MAX || s->accepted>UINT64_MAX-count)) e=-FS_EIO;
     if (!e) {
-        uint64_t group=r->group_hint && r->group_hint==s->frontier ? r->group_hint : ++s->frontier;
+        uint64_t hint=r->ordered_stage && s->ordered_pending ? s->ordered_group : r->group_hint;
+        uint64_t group=hint && hint==s->frontier ? hint : ++s->frontier;
         for (unsigned i=0;i<count;i++) {
             struct cache_block *b=r->blocks[images[i].slot];
             memcpy(b->data,images[i].data,r->dev->sector_size); b->order=group;
+            if (r->ordered_stage) ordered_accept(c,s,b,r->ordered_stage);
             r->filled&=~(1u<<images[i].slot);
             if (!b->dirty) {
                 b->since=fs_now_ms();
@@ -1266,7 +1398,7 @@ int cache_publish(struct cache_reservation *r, const struct cache_image *images,
                 c->dirty_bytes+=b->sector_size; s->dirty_bytes+=b->sector_size;
                 schedule_writeback(c,b->since+cache_dirty_age());
             }
-            b->dirty=true;
+            mark_dirty(c,b);
         }
         s->accepted+=count; s->buffered_completions+=count;
         r->published=s->accepted; r->group=group; r->dependency=dependency;
@@ -1304,7 +1436,7 @@ void cache_release(struct cache_reservation *r) {
     struct block_cache *c=r->cache;
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE); release_locked(r); fs_lock_drop(&c->lock);
 }
-int cache_write(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf) {
+static int write_cached(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf, unsigned stage) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     if (!buf || !blkdev_durable(d)) return d && d->quarantined ? -FS_EQUARANTINED : -FS_EROFS;
     int admission=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (admission) return admission;
@@ -1323,7 +1455,8 @@ int cache_write(struct block_cache *c, struct blkdev *d, uint64_t lba, const voi
                  * to drain a boot log. Make progress on our own debt instead
                  * of retaining that reservation while waiting indefinitely. */
                 uint32_t flushed=0; e=write_batch(c,d,&flushed);
-                if (!e && flushed) e=flush_device(c,d);
+                if (!e && flushed && !s->ordered_pending) e=flush_device(c,d);
+                if (!e && !flushed && ordered_due(s,fs_now_ms())) e=barrier(c,d,0,0,false);
                 if (e) break;
                 if (!flushed) wait_changed(c,CACHE_CLEAN_WAIT_MS);
             } else {
@@ -1369,21 +1502,31 @@ retry_slot:
         s->accepted++; s->buffered_completions++;
         memcpy(b->data,buf,d->sector_size);
         b->order=s->frontier;
+        if (stage) ordered_accept(c,s,b,stage);
         if (!b->dirty) {
             b->since=fs_now_ms();
             if (!s->dirty_bytes) s->oldest=b->since;
             s->dirty_bytes+=d->sector_size; c->dirty_bytes+=d->sector_size;
             schedule_writeback(c,b->since+cache_dirty_age());
         }
-        b->dirty=true;
+        mark_dirty(c,b);
         if (s->dirty_bytes>=c->dirty_budget) request_writeback(c,s);
     }
     fs_lock_drop(&c->lock); return e;
+}
+int cache_write(struct block_cache *c, struct blkdev *d, uint64_t lba, const void *buf) {
+    return write_cached(c,d,lba,buf,0);
+}
+int cache_write_ordered(struct block_cache *c, struct blkdev *d, uint64_t lba,
+                         const void *buf, enum cache_ordered_stage stage) {
+    if (stage<CACHE_DATA || stage>CACHE_DIRECTORY) return -FS_EINVAL;
+    return write_cached(c,d,lba,buf,stage);
 }
 static void select_dirty(struct block_cache *c, struct blkdev *d, struct cache_block *b,
                          struct cache_block **blocks, unsigned *count, unsigned limit)
 {
     if (b->dev!=d || !b->dirty || b->invalid || b->busy || b->waiters) return;
+    if (!stage_ready(device(c,d),b)) return;
     unsigned n=*count, at=0;
     while (at<n && blocks[at]->lba<b->lba) at++;
     if (at>=limit) return;
@@ -1412,33 +1555,30 @@ static int write_batch(struct block_cache *c, struct blkdev *d, uint32_t *flushe
     if (!blkdev_durable(d)) return remember(c,d,d->quarantined ? -FS_EQUARANTINED : -FS_EROFS);
     struct cache_block *blocks[CACHE_WRITEBACK_BLOCKS]; unsigned n=0;
     unsigned work=0;
-    struct cache_scan scan={0};
     c->batch_busy=true;
     unsigned limit=c->writeback_buffer ? c->writeback_pages*4096u/d->sector_size : 1;
     if (limit>CACHE_WRITEBACK_BLOCKS) limit=CACHE_WRITEBACK_BLOCKS;
-    /* Keep the short newest-first fast path used by FAT commits. If the
-     * scan is longer, switch to a stable descriptor cursor; no LRU cursor
-     * survives service. Selected slots are busy until transport/cancel. */
-    unsigned seen=0, probes=0;
-    for (unsigned list=0;list<2;list++)
-        for (struct cache_block *b=c->lru[list].newest;b;b=b->prev) {
-            if (++probes>32) goto long_scan;
-            if (b->dev==d && b->dirty && !b->invalid) seen+=b->sector_size;
+    /* fx-w32write: the dirty lists only, lowest LBAs first as before. The
+     * former 32-slot newest-first fast path fell back to a walk of every
+     * descriptor (57,288 slots in the trial cache) for each batch of at most
+     * 64 blocks: about two such walks per 64 KiB FAT write. The cache lock is
+     * a sleeping reservation held across service; a removal from a dirty list
+     * seen meanwhile restarts that list (selected slots are busy and are not
+     * taken twice). Slots dirtied after the walk began wait for the next
+     * batch. Selected slots are busy until transport/cancel. */
+    for (unsigned list=0;list<2;list++) {
+        uint32_t moves; struct cache_block *last;
+    restart:
+        moves=c->dirty_moves; last=c->dirty_lru[list].newest;
+        for (struct cache_block *b=c->dirty_lru[list].oldest,*next;b;b=next) {
+            if (s->epoch!=epoch || s->dev!=d || generation!=d->media_generation || s->error) goto cancelled;
+            c->writeback_visits++;
             select_dirty(c,d,b,blocks,&n,limit);
-            if (seen>=s->dirty_bytes) goto selected;
+            next=b==last ? 0 : b->next;
+            scan_service(&work);
+            if (c->dirty_moves!=moves) goto restart;
         }
-    goto selected;
-long_scan:
-    fs_service();
-    for (;;) {
-        scan_service(&work);
-        struct cache_block *b=scan_next(c,&scan); if (!b) break;
-        if (s->epoch!=epoch || s->dev!=d || generation!=d->media_generation || s->error) goto cancelled;
-        select_dirty(c,d,b,blocks,&n,limit);
-        /* New dirty entries behind this cursor are requested by the age
-         * pass; they cannot extend this finite batch's selection forever. */
     }
-selected:
     if (!n) { c->batch_busy=false; fs_event_wake(&c->changed); return 0; }
     for (unsigned i=0;i<n;i++) {
         if (blocks[i]->invalid || blocks[i]->generation!=generation) goto cancelled;
@@ -1511,46 +1651,141 @@ static void completion_record(struct cache_device *s, struct cache_completion *o
     if (out) *out=(struct cache_completion){.accepted=s->accepted,.durable=s->durable,
         .group=s->frontier,.buffered_completions=s->buffered_completions,
         .durable_completions=s->durable_completions,.generation=s->generation,
-        .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->durable<s->accepted};
+        .epoch=s->epoch,.error=s->error,.incomplete=s->durability_lost || s->barrier_pending || s->durable<s->accepted};
 }
-static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
+static int barrier(struct block_cache *c, struct blkdev *d, struct cache_completion *out, uint64_t *bytes, bool completion) {
     if (c->refresh) c->refresh(c->refresh_ctx,d);
     struct cache_device *s=device(c,d); if (!s) return -FS_ENOSPC;
     uint32_t epoch=s->epoch,generation=s->generation;
+    uint64_t lazy_version=s->accepted;
     while (s->barrier_active && current(s,d,epoch,generation)) {
         int e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE); if (e) return e;
     }
     if (!current(s,d,epoch,generation)) return -FS_EIO;
     if (s->error) { completion_record(s,out); return s->error; }
+    /* A competing checkpoint may have finished the requested batch while
+     * we slept. Do not spend a second pair on its newly admitted successor. */
+    if (!completion && (!s->ordered_pending || s->accepted!=lazy_version)) return 0;
     if (!blkdev_durable(d)) return remember(c,d,-FS_EROFS);
     s->barrier_active=true;
     uint64_t version=s->accepted; /* finite: write admission is frozen */
     completion_record(s,out);
     int e=0;
-    while (s->dirty_bytes) {
-        uint32_t flushed=0; e=write_batch(c,d,&flushed); if (e) break;
+    bool ordered=s->ordered_pending;
+    s->ordered_drain=ordered ? CACHE_DATA : CACHE_DIRECTORY;
+    while (s->dirty_bytes || (ordered && s->ordered_drain<CACHE_DIRECTORY)) {
+        if ((e=fs_request_check())) break;
+        uint32_t flushed=0; e=write_batch(c,d,&flushed);
+        if (bytes) *bytes+=flushed;
+        if (e) break;
         if (!current(s,d,epoch,generation)) { e=-FS_EIO; break; }
-        if (!flushed) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+        if (!flushed) {
+            /* Admission is frozen. A pass with no eligible blocks closes
+             * this stage, including DATA already evicted to the device.
+             * Waiters cannot manufacture a completed stage: retry them. */
+            bool waiting=false;
+            unsigned work=0;
+            for (unsigned list=0;list<2;list++)
+                for (struct cache_block *b=c->dirty_lru[list].oldest;b;b=b->next) {
+                    waiting|=b->dev==d && stage_ready(s,b);
+                    scan_service(&work);
+                }
+            if (waiting) e=fs_event_wait_request(&c->changed,&c->lock,VFS_WAIT_CACHE);
+            else if (ordered && s->ordered_drain<CACHE_DIRECTORY) {
+                e=flush_device(c,d);
+                if (!e) s->ordered_drain++;
+            }
+        }
         if (e) break;
         if (!current(s,d,epoch,generation)) { e=-FS_EIO; break; }
     }
-    if (!e) e=flush_device(c,d);
+    if (!e && completion) e=flush_device(c,d);
     if (current(s,d,epoch,generation)) {
-        if (!e) { s->durable=version; s->durable_completions++; }
-        else s->durability_lost=true;
+        if (!e) {
+            if (completion) { s->durable=version; s->durable_completions++; s->barrier_pending=false; }
+            s->ordered_tail=!completion;
+            s->ordered_since=fs_now_ms();
+            if (s->ordered_tail) schedule_writeback(c,s->ordered_since+CACHE_DIRTY_AGE_MS);
+            s->ordered_pending=false; s->ordered_bytes=0; s->ordered_group=0;
+        }
+        else if (fs_error_device(e)) s->durability_lost=true;
+        else {
+            /* Even a timeout after the last data write owes a device flush.
+             * Dirty bytes alone cannot represent that debt to the writer. */
+            s->barrier_pending=true; s->requested=true;
+            schedule_writeback(c,fs_now_ms()); kick_writer(c);
+        }
         s->barrier_active=false; completion_record(s,out);
     } else { e=-FS_EIO; if (out) { out->error=e; out->incomplete=true; } }
-    fs_event_wake(&c->changed); return e;
+    fs_event_wake(&c->changed); return e ? e : fs_request_check();
 }
 int cache_barrier_record(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
+    uint32_t start=fs_now_ms(); uint64_t bytes=0;
+    struct cost_probe *cost=fs_cost(); /* fx-q3io: a durable C2 barrier */
+    uint8_t phase=cost_switch(cost,COST_BARRIER);
     if (out) memset(out,0,sizeof(*out));
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE);
-    if (e) { if (out) { out->error=e; out->incomplete=true; } return e; }
-    e=barrier(c,d,out);
+    if (e) { if (out) { out->error=e; out->incomplete=true; } cost_switch(cost,phase); return e; }
+    e=barrier(c,d,out,&bytes,true);
     if (out && e) { out->error=e; out->incomplete=true; }
-    fs_lock_drop(&c->lock); return e;
+    struct cache_device *s=device(c,d);
+    bool log=false;
+    if (s) {
+        if (fs_now_ms()-s->diagnostic_start>=2000) { s->diagnostic_start=fs_now_ms(); s->diagnostic_count=0; }
+        log=s->diagnostic_count++<8;
+    }
+    uint32_t elapsed=fs_now_ms()-start;
+    fs_lock_drop(&c->lock);
+    const struct vfs_request *request=fs_request_current();
+    if (request && request->flush_evidence) {
+        request->flush_evidence->bytes+=bytes;
+        request->flush_evidence->ms+=elapsed;
+    }
+    extern void cache_barrier_observer(uint32_t,uint64_t,int) __attribute__((weak));
+    if (cache_barrier_observer) cache_barrier_observer(elapsed,bytes,e);
+    if (cost) { cost->barriers++; cost->barrier_bytes+=(uint32_t)bytes; }
+    cost_switch(cost,phase);
+#ifndef FS_HOST
+    if (log) {
+        struct fs_task_identity task=fs_request_identity(fs_request_current());
+        klog_periodic("[storage] barrier task=%s#%u start_ms=%u end_ms=%u ms=%u bytes=%llu error=%d",
+            task.name,task.id,start,start+elapsed,elapsed,bytes,e);
+    }
+#else
+    (void)log;
+#endif
+    return e;
 }
 int cache_barrier(struct block_cache *c, struct blkdev *d) { return cache_barrier_record(c,d,0); }
+int cache_ordered_tick(struct block_cache *c, struct blkdev *d) {
+    int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (e) return e;
+    struct cache_device *s=device(c,d);
+    e=!s ? -FS_ENOSPC : s->error;
+    if (!e && !s->barrier_active && ordered_due(s,fs_now_ms())) {
+        /* fx-is5hl: buffered WriteFile must not become the lazy writer at
+         * an age/byte boundary. Its META interval hid this synchronous
+         * drain from the explicit-barrier cost counter. A live service owns
+         * the checkpoint; admission still assists under actual pressure.
+         * Standalone caches without a service retain their finite fallback. */
+        if (c->writer_online) request_writeback(c,s);
+        else e=barrier(c,d,0,0,false);
+    }
+    fs_lock_drop(&c->lock); return e;
+}
+bool cache_lookup_version(struct block_cache *c, struct blkdev *d, uint64_t *accepted, uint32_t *epoch) {
+    if (!c || !d || !accepted || !epoch || fs_request_check()) return false;
+    /* A contended cache owner may itself be refreshing a CD view. Hints
+     * are optional: fall back outside namespace ownership rather than wait. */
+    if (!fs_lock_try_take(&c->lock)) return false;
+    struct cache_device *s=device(c,d);
+    /* General refresh may wait behind a transport-held CD-view mutex.
+     * Only published scalars are safe under namespace ownership. Unknown
+     * refresh providers decline hints until they supply that predicate. */
+    bool valid=s && !s->error && current(s,d,s->epoch,d->media_generation) &&
+        (c->lookup_current ? c->lookup_current(c->refresh_ctx,d) : !c->refresh) && !fs_request_check();
+    if (valid) { *accepted=s->accepted; *epoch=s->epoch; }
+    fs_lock_drop(&c->lock); return valid;
+}
 int cache_completion(struct block_cache *c, struct blkdev *d, struct cache_completion *out) {
     if (!out || !d) return -FS_EINVAL;
     int e=fs_lock_take_request(&c->lock,VFS_WAIT_CACHE); if (e) return e;
@@ -1585,9 +1820,31 @@ bool cache_writeback_due(const struct block_cache *c, uint32_t now) {
     return __atomic_load_n(&c->writeback_pending,__ATOMIC_ACQUIRE) &&
         (int32_t)(now-__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE))>=0;
 }
+uint32_t cache_writer_wait_ms(const struct block_cache *c, uint32_t now, uint32_t max_ms) {
+    if (__atomic_load_n(&c->writer_requested,__ATOMIC_ACQUIRE)) return 0;
+    /* fx-dosdisk: queued read-ahead is the writer's work too (see
+     * prefetch_owed_publish); dirty-data deadlines below may be sooner. */
+    if (max_ms>CACHE_PREFETCH_RETRY_MS && __atomic_load_n(&c->prefetch_owed,__ATOMIC_ACQUIRE))
+        max_ms=CACHE_PREFETCH_RETRY_MS;
+    if (__atomic_load_n(&c->writeback_pending,__ATOMIC_ACQUIRE)) {
+        int32_t left=(int32_t)(__atomic_load_n(&c->next_writeback,__ATOMIC_ACQUIRE)-now);
+        if (left<=0) return 0;
+        if ((uint32_t)left<max_ms) return (uint32_t)left;
+    }
+    return max_ms;
+}
 void cache_writer_wait(struct block_cache *c, uint32_t ms) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
-    if (!cache_writeback_due(c,fs_now_ms())) wait_event(c,&c->writer_kick,ms);
+    /* Ordinary dirty-data publishers hold the cache lock. Explicit service
+     * requests also retain their condition across wait registration. */
+    __atomic_store_n(&c->writer_kick_pending,false,__ATOMIC_RELEASE);
+    /* fx-idle43: housekeeping can sleep longer than dirty-data writeback.
+     * Recheck under the publisher's lock before registering the event wait. */
+    ms=cache_writer_wait_ms(c,fs_now_ms(),ms);
+    /* wait_event checks an explicit request again after sampling its event
+     * ticket. Consume only on return: this turn will service the request. */
+    if (ms) wait_event(c,&c->writer_kick,ms);
+    __atomic_store_n(&c->writer_requested,false,__ATOMIC_RELEASE);
     fs_lock_drop(&c->lock);
 }
 bool cache_writeback_report(struct block_cache *c, uint32_t now, struct cache_stats *out) {
@@ -1605,7 +1862,27 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
     for (unsigned i=0;i<CACHE_DEVICES;i++) {
         struct blkdev *d=c->devices[i].dev; if (!d) continue;
         struct cache_device *s=&c->devices[i];
-        if (s->error || !s->dirty_bytes) continue;
+        if (s->error || s->barrier_active ||
+            (!s->dirty_bytes && !s->barrier_pending && !s->ordered_pending && !s->ordered_tail)) continue;
+        if (s->barrier_pending) {
+            if (s->barrier_active) continue;
+            int e=barrier(c,d,0,0,true); if (e && !result) result=e;
+            continue;
+        }
+        if (s->ordered_pending) {
+            int e=0;
+            s->requested=false;
+            if (!s->barrier_active && ordered_due(s,now)) e=barrier(c,d,0,0,false);
+            else if (!s->barrier_active) e=write_batch(c,d,&c->tick_flushed);
+            if (e && !result) result=e;
+            continue;
+        }
+        if (s->ordered_tail) {
+            if ((uint32_t)(now-s->ordered_since)>=CACHE_DIRTY_AGE_MS) {
+                int e=barrier(c,d,0,0,true); if (e && !result) result=e;
+            }
+            continue;
+        }
         bool due=s->requested || s->dirty_bytes>=c->dirty_budget || (uint32_t)(now-s->oldest)>=cache_dirty_age();
         if (due) {
             s->requested=false;
@@ -1615,17 +1892,48 @@ int cache_writeback_tick(struct block_cache *c, uint32_t now) {
         }
     }
     __atomic_store_n(&c->writeback_pending,false,__ATOMIC_RELEASE);
-    for (unsigned i=0;i<CACHE_DEVICES;i++) c->devices[i].oldest=now;
-    unsigned work=0; struct cache_scan scan={0};
-    for (;;) {
-        scan_service(&work);
-        struct cache_block *b=scan_next(c,&scan); if (!b) break;
-        struct cache_device *owner=b->dirty && !b->invalid ? device(c,b->dev) : 0;
-        if (owner && !owner->error) {
-            if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
-            schedule_writeback(c,owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age());
+    for (unsigned i=0;i<CACHE_DEVICES;i++) {
+        c->devices[i].oldest=now;
+        /* The foreground barrier owns this device's finite write set.
+         * Keeping its old deadline due makes the P_DEVICE writer wake itself
+         * without issuing anything, starving the barrier owner and audio.
+         * The barrier schedules any remaining flush debt before releasing it. */
+        if (c->devices[i].barrier_active) continue;
+        if (c->devices[i].barrier_pending && !c->devices[i].error) schedule_writeback(c,now);
+        struct cache_device *s=&c->devices[i];
+        /* Pressure may submit all DATA before its caller publishes metadata.
+         * Device-cache flush debt survives an empty dirty list. */
+        if (!s->error && (s->ordered_pending || s->ordered_tail))
+            schedule_writeback(c,ordered_due(s,now) ? now : s->ordered_since+CACHE_DIRTY_AGE_MS);
+    }
+    /* fx-w32write: the dirty lists, not every descriptor; restarted as in
+     * write_batch (recomputing a minimum twice is harmless). */
+    unsigned work=0;
+    /* fx-t31-ui: the earliest deadline of the pass is published once, after
+     * the scan; schedule_writeback keeps the minimum, so one call with the
+     * minimum is the same schedule as one call per dirty block. */
+    uint32_t earliest=0; bool scheduled=false;
+    for (unsigned list=0;list<2;list++) {
+        uint32_t moves; struct cache_block *last;
+    rescan:
+        moves=c->dirty_moves; last=c->dirty_lru[list].newest;
+        for (struct cache_block *b=c->dirty_lru[list].oldest,*next;b;b=next) {
+            c->writeback_visits++;
+            struct cache_device *owner=!b->invalid ? device(c,b->dev) : 0;
+            if (owner && !owner->error && !owner->barrier_active) {
+                if ((int32_t)(b->since-owner->oldest)<0) owner->oldest=b->since;
+                uint32_t due=owner->ordered_pending ?
+                    (ordered_due(owner,fs_now_ms()) ? fs_now_ms() : owner->ordered_since+CACHE_DIRTY_AGE_MS) :
+                    owner->requested || owner->dirty_bytes>=c->dirty_budget ? fs_now_ms() : b->since+cache_dirty_age();
+                if (!scheduled || (int32_t)(due-earliest)<0) earliest=due;
+                scheduled=true;
+            }
+            next=b==last ? 0 : b->next;
+            scan_service(&work);
+            if (c->dirty_moves!=moves) goto rescan;
         }
     }
+    if (scheduled) schedule_writeback(c,earliest);
     uint32_t ms=fs_now_ms()-start; if (ms>c->max_flush_ms) c->max_flush_ms=ms;
     fs_lock_drop(&c->lock); return result;
 }
@@ -1643,8 +1951,10 @@ uint32_t cache_dirty_bytes(struct block_cache *c, struct blkdev *d) {
 }
 void cache_invalidate(struct block_cache *c, struct blkdev *d, bool forget) {
     (void)fs_lock_retake(&c->lock,VFS_WAIT_CACHE);
-    unsigned work=0;
-    for (struct cache_block *b=first_block(c);b;b=next_block(c,b)) {
+    /* Every descriptor through the stable cursor: clean() moves a dirty slot
+     * to the clean LRU (fx-w32write), which a list cursor would follow. */
+    unsigned work=0; struct cache_scan scan={0};
+    for (struct cache_block *b;(b=scan_next(c,&scan));) {
         scan_service(&work);
         if (b->dev!=d) continue;
         if (b->busy || b->pins) {

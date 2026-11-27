@@ -1,0 +1,82 @@
+{
+  "schema": 1,
+  "files": [
+    {
+      "source": "r128/r128_cce.bin",
+      "path": "/System/firmware/r128_cce.bin",
+      "size": 2048,
+      "sha256": "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63"
+    },
+    {
+      "source": "r128/WHENCE",
+      "path": "/System/firmware/r128-WHENCE.txt",
+      "size": 183,
+      "sha256": "ef33c0365b4c95cd22d6700bad9ef42566bac2098ea7cdc51bdd3ccb0569ab3b"
+    },
+    {
+      "source": "r128/LICENSE",
+      "path": "/System/firmware/r128-LICENSE.txt",
+      "size": 1458,
+      "sha256": "0709e9e2ea6342de69163cc8a4ca1cd72fd62d74f0accaf2e662e87c054998a5"
+    },
+    {
+      "source": "radeon-r300/R300_cp.bin",
+      "path": "/System/firmware/radeon/R300_cp.bin",
+      "size": 2048,
+      "sha256": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5"
+    },
+    {
+      "source": "radeon-r300/R420_cp.bin",
+      "path": "/System/firmware/radeon/R420_cp.bin",
+      "size": 2048,
+      "sha256": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"
+    },
+    {
+      "source": "radeon-r300/WHENCE",
+      "path": "/System/firmware/radeon-r300-WHENCE.txt",
+      "size": 864,
+      "sha256": "b0cdfc09c8ca2fe860c328a914e34223e1b60bbba2bd58bdca0e78b2bb342d4e"
+    },
+    {
+      "source": "radeon-r300/LICENSE",
+      "path": "/System/firmware/radeon-r300-LICENSE.txt",
+      "size": 1073,
+      "sha256": "7dacb4fe02613e2738088f599b39c4bb94c25764c4c57da0d298e4bdc5e58730"
+    }
+  ],
+  "provenance": {
+    "r128": {
+      "firmware_url": "https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/r128/r128_cce.bin",
+      "firmware_sha256": "13a9e203bd49387926088448d2dc45d1e442bfc0646bf2255da5c17c959e3f63",
+      "whence_url": "https://gitlab.com/kernel-firmware/linux-firmware/-/blob/main/WHENCE",
+      "whence_source_sha256": "ee6fcbd18f7b69d331ade28de5a7b0b9ba68220e86f26d445679a3f939906353",
+      "whence_lines": [
+        1880,
+        1889
+      ],
+      "firmware_equivalent_source": "https://github.com/torvalds/linux/blob/v2.6.12/drivers/char/drm/r128_cce.c",
+      "firmware_equivalent_source_sha256": "08dc55b9ebb94dee9fa3ac9100ae51e091395c267a5f804c0b9dbb7ca77cfa16",
+      "firmware_equivalent_source_lines": [
+        39,
+        90
+      ],
+      "license": "MIT",
+      "upstream_revision": "not supplied; exact bytes pinned by SHA-256"
+    },
+    "radeon_r300": {
+      "firmware_urls": [
+        "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/radeon/R300_cp.bin?id=2b2c1f39d7ae274bfe56d829e62d3993249e3a82",
+        "https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/plain/radeon/R420_cp.bin?id=2b2c1f39d7ae274bfe56d829e62d3993249e3a82"
+      ],
+      "firmware_sha256": {
+        "R300_cp.bin": "c3e2184fe221a1ee872075fef7e4a1e71860a7f87823801339d5be010d524fe5",
+        "R420_cp.bin": "76ca2621fe624524e4c09f4b1e7f71ae84bce435abcb50cc8e52814f7b54ca14"
+      },
+      "pinned_copy": "third_party/linux-firmware/radeon (UPSTREAM.json, SHA256SUMS; fx-r300 round 1), byte-identical",
+      "whence": "WHENCE is the radeon section of the linux-firmware WHENCE (third_party/linux-firmware/radeon/WHENCE.radeon, unchanged); the WHENCE of commit 2b2c1f39 (sha256 e0c8571480d54e0ab6a9b3f3f960586bb951c392630356c0b3f0ca61b871c657) lists both files in that MIT section",
+      "license": "MIT; Copyright 2007-2009 Advanced Micro Devices, Inc. (LICENSE = third_party/linux-firmware/radeon/COPYING.MIT)",
+      "loaded_by": "Linux v6.1.100 drivers/gpu/drm/radeon/r100.c r100_cp_init_microcode: radeon/R300_cp.bin for CHIP_R300/R350/RV350/RV380, radeon/R420_cp.bin for CHIP_R420/R423/RV410, through the shared layer request_firmware and the kernel's firmware hook: the Linux name below the FIRMWARE folder (/System/firmware/radeon/R300_cp.bin), checked against the folder's manifest.txt (lead decision N6, gpu-platform-complete.md 16.2)",
+      "lane": "fx-r300 round 5 (directive item 3)"
+    }
+  }
+}

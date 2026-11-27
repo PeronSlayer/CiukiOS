@@ -43,6 +43,14 @@ G32 desktop logon and the interim uid-1000 desktop are unchanged.
   requests to `acct_frame`, answers requests it cannot admit (EIO while the
   service is closed) with a status-only CSC1 reply, retires revoked links,
   retries a refused open every 30 s and closes/reopens after a storage fault.
+  Admitted management EAGAIN retries on the worker's 100 ms timer. The same
+  caller, successful salt/KDF, candidate, reserved G/uid and exact OWNER batch
+  survive; partial durable writes and snapshot renames retain their publication
+  phase. The result journal becomes terminal after resolution. Transient
+  refusals leave the database open; actual I/O/corruption errors retain recovery.
+  `manage-detail` names each refusal's sub-step separately from the stable
+  management audit. OWNER diagnostics distinguish a server status reply from
+  a transport failure (opcode, phase, result and elapsed time).
   CANCEL is a client operation; the server drops partial exchanges with
   `acct_transport_drop` instead.
 - `owner_kernel.c` (sec-own) is the production OWNER adapter: the role-bound
@@ -149,7 +157,8 @@ Both ACCOUNT and LOGON consume AUTOLOGON eligibility before issuing a challenge.
 It requires the exact retained ready tuple, CONSUMED bootstrap, normal boot and
 both singleton role generations=1. The coordinator clears eligibility on Log
 Off/Lock; either role restart suppresses it for that boot. Persistent retirement
-is monotonic. Ordinary password-first operations replace blank CiukiUser: set
+is monotonic (fx-accounts2: a second enabled account, or renaming or retyping
+CiukiUser, retires it; CiukiUser keeps its empty password). Ordinary password-first operations replace blank CiukiUser: set
 its password, enable another configured administrator, change active session,
 then disable/demote it. There is no atomic replacement operation or wire codec.
 Last-admin and active-account checks apply after each operation.
@@ -187,6 +196,16 @@ Conflicting uids are durably consumed through the allocation watermarks and
 allocation retries the next uid. The pending client receipt is durably replanned
 to the actual commit generation after skips. OWNER still resolves/reserves the
 destination; this read-only query never supplies a key, locator or other identity.
+On a layout-1 (native) system volume the folder is named after the login instead
+(`acct_profile_root`, the one root writer; fx-layout R3-6): the stored spelling
+below the native users folder, or the login followed by `-` and the eight
+lowercase hex digits of the uid when the login is a DOS device name or
+`root_occupied` reports the folder taken (any case, any existing, reserved or
+retired folder). An occupied fallback refuses the request with EEXIST before
+any reservation; no uid is skipped, a rename keeps the folder and a retired
+folder is never reused. ACCOUNT learns the layout from OWNER's IDENTITY reply
+on the role-bound link (`acct_owner.layout`), never from a directory or the
+environment. Retained roots of imported G32 profiles keep their legacy spelling.
 Storage faults close queued authentication and invalidate all outstanding
 attempts; close/open recovery is required before verification resumes.
 
@@ -224,7 +243,8 @@ here. `recover_orphans` aborts reserved batches lacking an ACCOUNT intent.
 map, provisional catalogue and selected verifiers. Changed plans retire prior
 uids/attempts and reserve a fresh G. Imported old secrets, including short ones,
 are verified only here; blank/fresh records and recovery 500 require an empty old
-secret plus the confirmed gate. Every replacement must satisfy 8..63 bytes.
+secret plus the confirmed gate. Every replacement must satisfy the password rule
+(fx-accounts2: 0..127 bytes of printable UTF-8, blank allowed; `account_rules.h`).
 Only the complete batch enables accounts. `enrollment_authorized` requires the
 confirmed protected workflow and no conflicting ordinary session. user-02 owns
 actual source protection/removal, destination relocation and UI confirmation.

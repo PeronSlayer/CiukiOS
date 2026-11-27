@@ -30,6 +30,10 @@ unsigned fs_host_memory_live(void) {
     pthread_mutex_lock(&memory_mutex); unsigned n=memory_live;
     pthread_mutex_unlock(&memory_mutex); return n;
 }
+unsigned fs_host_memory_free_pages(void) {
+    pthread_mutex_lock(&memory_mutex); unsigned n=memory_normal+memory_dma-memory_live;
+    pthread_mutex_unlock(&memory_mutex); return n;
+}
 unsigned fs_host_memory_pfn(const void *p) {
     pthread_mutex_lock(&memory_mutex); unsigned pfn=0;
     for (struct host_memory_run *r=memory_runs;r;r=r->next) if (r->pointer==p) { pfn=r->pfn; break; }
@@ -154,7 +158,47 @@ void fs_timestamp(uint16_t *date, uint16_t *time, uint8_t *tenths) {
     if (calendar && calendar(date,time,tenths)) return;
     *date=0x21; *time=0; *tenths=0;
 }
+extern int32_t timezone_offset_at(int64_t) __attribute__((weak));
+void fs_filetime_dos(uint64_t ft,uint16_t *date,uint16_t *time,uint8_t *tenths) {
+    *date=0; *time=0; *tenths=0; if (!ft) return;
+    int64_t seconds=(int64_t)(ft/10000000u)-11644473600LL;
+    if (timezone_offset_at) seconds+=timezone_offset_at(seconds);
+    if (seconds<315532800LL) { *date=0x21; return; }
+    if (seconds>=4354819200LL) { *date=0xff9f; *time=0xbf7d; *tenths=199; return; }
+    unsigned days=(unsigned)(seconds/86400),year=1970,month=1;
+    for (;;) {
+        unsigned n=365+(!(year%4) && (year%100 || !(year%400)));
+        if (days<n) break; days-=n; year++;
+    }
+    static const uint8_t months[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    for (;;) {
+        unsigned n=months[month-1]+(month==2 && !(year%4) && (year%100 || !(year%400)));
+        if (days<n) break; days-=n; month++;
+    }
+    unsigned dayseconds=(unsigned)(seconds%86400);
+    *date=(uint16_t)((year-1980)<<9|month<<5|(days+1));
+    *time=(uint16_t)(dayseconds/3600<<11|dayseconds/60%60<<5|dayseconds%60/2);
+    *tenths=(uint8_t)(dayseconds%2*100+(ft%10000000u)/100000u);
+}
 
+/* fx-bc-ntfsw: the inverse, local DOS date/time to a UTC FILETIME (NTFS
+ * stores UTC). Zero date means unavailable and maps to 0. */
+uint64_t fs_dos_filetime(uint16_t date,uint16_t time,uint8_t tenths) {
+    if (!date) return 0;
+    unsigned year=1980+(date>>9),month=(date>>5)&15,day=date&31;
+    if (month<1 || month>12 || !day) return 0;
+    static const uint16_t before[]={0,31,59,90,120,151,181,212,243,273,304,334};
+    int64_t days=0;
+    for (unsigned y=1970;y<year;y++) days+=365+(!(y%4) && (y%100 || !(y%400)));
+    days+=before[month-1]+(month>2 && !(year%4) && (year%100 || !(year%400)))+day-1;
+    int64_t seconds=days*86400+(time>>11)*3600+((time>>5)&63)*60+(time&31)*2+tenths/100;
+    if (timezone_offset_at) seconds-=timezone_offset_at(seconds);
+    return (uint64_t)(seconds+11644473600LL)*10000000u+(uint64_t)(tenths%100)*100000u;
+}
+uint64_t fs_filetime_now(void) {
+    uint16_t date,time; uint8_t tenths; fs_timestamp(&date,&time,&tenths);
+    return fs_dos_filetime(date,time,tenths);
+}
 /* Behavioral references, not copied implementation:
  * https://raw.githubusercontent.com/torvalds/linux/v6.12/drivers/rtc/rtc-mc146818-lib.c
  * Seconds are sampled BEFORE UIP and checked again AFTER the fields/UIP.
@@ -285,16 +329,35 @@ bool fs_rtc_store(uint16_t date,uint16_t time,uint8_t tenths)
 }
 static struct task *fs_worker;
 static uint32_t service_tick;
+/* fx-syswait: 1 ms PIT ticks (deadline_after_ms adds milliseconds to g_ticks). */
+void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms)
+{
+    uint32_t f = irq_save();
+    const struct task *t = g_current;
+    *cpu_ms = t ? (uint32_t)(t->user_ticks + t->kernel_ticks) : 0;
+    *blocked_ms = t ? (uint32_t)t->blocked_ticks : 0;
+    irq_restore(f);
+}
 void fs_calendar_init(void) { fs_set_calendar_clock(rtc_calendar); }
 void fs_worker_enter(void) { fs_worker = g_current; service_tick = fs_now_ms(); }
 void fs_worker_leave(void) { fs_worker = 0; }
 void fs_service(void)
 {
+    /* Resident reads must not hand the CPU to a spinning peer while they
+     * own namespace/cache bookkeeping. Besides delaying the memory copy,
+     * that parks every contender behind the voluntarily suspended holder.
+     * Defer at most 2 ms: long invalidation/victim scans must still service
+     * the scheduler while preserving their existing reservations. Actual
+     * I/O/event waits keep their own lock-release/wake boundaries. */
+    if (g_current && g_current->fs_bookkeeping_holds &&
+        fs_now_ms()-g_current->fs_bookkeeping_since<2) return;
     if (g_current && fs_now_ms() != service_tick) {
+        if (g_current->cost) g_current->cost->yields++; /* fx-q3io */
         if (g_current == fs_worker) kwork_yield();
         else if (g_current->preempt_holds) task_yield();
         else kpreempt_point();
         service_tick = fs_now_ms();
+        if (g_current->fs_bookkeeping_holds) g_current->fs_bookkeeping_since=service_tick;
     }
 }
 /* T23 trial 2ca3b0b6 (fs_port.h): one record per long lock wait, in the
@@ -332,4 +395,9 @@ void fs_depend_release(const void *object) { if (fs_host_depend_release) fs_host
 /* f1-93b: host models observe the kernel's preemption points (a starved
  * holder loses the CPU at each one, T23 b453bc92). */
 void fs_service(void) { if (fs_host_service) fs_host_service(); }
+void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms)
+{
+    *cpu_ms = *blocked_ms = 0;
+    if (fs_host_task_clock) fs_host_task_clock(cpu_ms, blocked_ms);
+}
 #endif

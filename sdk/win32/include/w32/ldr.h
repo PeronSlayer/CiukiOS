@@ -25,6 +25,8 @@ void *w32_pe_span(struct w32_pe *, ULONG, ULONG);
 const char *w32_pe_string(struct w32_pe *, ULONG);
 int w32_pe_write(struct w32_pe *, ULONG, ULONG);
 int w32_pe_protect(struct w32_pe *, const struct w32_services *);
+int w32_pe_resource_write(struct w32_pe *, const struct w32_services *, uintptr_t);
+int w32_ldr_resource_write(uintptr_t);
 struct w32_resource_key {
     ULONG id;
     const WCHAR *name;
@@ -92,13 +94,26 @@ struct w32_loader {
     uint8_t tls_used[W32_MAX_TLS];
     ULONG transaction_depth, collecting;
     uint8_t process_start, terminating;
+    /* fx-hlplay-gl: the delay-load thunk for SYMBOL of MODULE when a static
+     * import is redirected by a shim (ddraw.dll -> wineddraw.dll for a
+     * ddraw-wined3d importer); NULL binds at load time. Set by ntdll. */
+    void *(*delay_import)(struct w32_loader *, const char *module, const char *symbol);
 };
+/* fx-hlplay-gl: ntdll's delay-load thunks (ntdll/delay_import.c). */
+void *w32_delay_import(struct w32_loader *, const char *, const char *);
+void *w32_delay_target(struct w32_loader *, unsigned);
+unsigned w32_delay_index(const char *, const char *);
 int w32_builtin_validate(const struct w32_builtin *, ULONG, struct w32_error *);
 void w32_ldr_init(struct w32_loader *, const struct w32_services *, struct w32_peb *);
 int w32_ldr_load(struct w32_loader *, const char *, ULONG, struct w32_module **);
 int w32_ldr_free(struct w32_loader *, struct w32_module *);
 void w32_ldr_shutdown(struct w32_loader *);
+/* fx-exitq3: ExitProcess's DLL_PROCESS_DETACH only; images stay mapped. */
+void w32_ldr_process_detach(struct w32_loader *);
 struct w32_module *w32_ldr_module(struct w32_loader *, const char *);
+const char *w32_ldr_store_name(const struct w32_loader *, const char *); /* fx-d3dinteg */
+const char *w32_ldr_import_name(const struct w32_loader *, const char *, const char *); /* fx-d3dinteg */
+void *w32_ldr_authored_ddraw(void); /* fx-d3dsav round 2: ntdll export for wineddraw.dll */
 void *w32_ldr_proc(struct w32_loader *, struct w32_module *, const char *, ULONG, ULONG);
 int w32_ldr_thread_attach(struct w32_loader *, struct w32_teb *);
 void w32_ldr_thread_detach(struct w32_loader *, struct w32_teb *);
@@ -110,6 +125,10 @@ NTSTATUS W32API LdrFindResource_U(void *, const struct w32_resource_info *, ULON
 NTSTATUS W32API LdrFindResourceDirectory_U(void *, const struct w32_resource_info *, ULONG,
                                            void **);
 NTSTATUS W32API LdrAccessResource(void *, const void *, void **, ULONG *);
+/* fx-l10n: UI languages of LANG_NEUTRAL resource lookups (published by kernel32). */
+void W32API w32_set_ui_languages(uint16_t user, uint16_t system);
+NTSTATUS W32API NtQueryDefaultUILanguage(uint16_t *);
+NTSTATUS W32API NtQueryInstallUILanguage(uint16_t *);
 void *W32API RtlImageNtHeader(void *);
 void *W32API RtlImageDirectoryEntryToData(void *, BOOLEAN, uint16_t, ULONG *);
 NTSTATUS W32API LdrLoadDll(const WCHAR *, ULONG *, UNICODE_STRING *, void **);
@@ -119,4 +138,7 @@ NTSTATUS W32API LdrGetProcedureAddress(void *, ANSI_STRING *, ULONG, void **);
 NTSTATUS W32API LdrDisableThreadCalloutsForDll(void *);
 NTSTATUS W32API LdrLockLoaderLock(ULONG, ULONG *, ULONG *);
 NTSTATUS W32API LdrUnlockLoaderLock(ULONG, ULONG);
+BOOLEAN W32API RtlDllShutdownInProgress(void);
+/* fx-exitproc: ExitProcess steps 1-3 (ldr_exports.c); the caller terminates. */
+void W32API CiukiProcessExit(ULONG);
 #endif

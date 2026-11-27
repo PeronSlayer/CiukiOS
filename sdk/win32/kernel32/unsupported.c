@@ -4,6 +4,12 @@
  * ntdll helper, sets ERROR_CALL_NOT_IMPLEMENTED and returns the documented
  * failure value; outputs are never written. The callers treat the failure
  * as "no activation context", "not WOW64" and "no description".
+ * fx-winpos: the section lookups answer what Windows answers when no
+ * activation context holds the key, ERROR_SXS_KEY_NOT_FOUND (Wine 10.0
+ * dlls/kernelbase/loader.c FindActCtxSectionGuid over ntdll's
+ * STATUS_SXS_KEY_NOT_FOUND): OLE32 and COMBASE look up every class there,
+ * and a cancelled common dialog left ERROR_CALL_NOT_IMPLEMENTED behind
+ * (Wine's comdlg32 filedlg unit then reports GetOpenFileNameW missing).
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <w32/kernel32.h>
 #include <w32/shims.h>
@@ -33,7 +39,10 @@ BOOL W32API FindActCtxSectionGuid(DWORD flags, const void *extension, ULONG sect
   (void)section;
   (void)guid;
   (void)data;
-  FAIL("FindActCtxSectionGuid", 0);
+  static volatile uint32_t once;
+  w32_shim_stub(&once, "kernel32.dll", "FindActCtxSectionGuid", 0);
+  SetLastError(14007); /* ERROR_SXS_KEY_NOT_FOUND */
+  return 0;
 }
 BOOL W32API FindActCtxSectionStringW(DWORD flags, const void *extension, ULONG section,
                                      const WCHAR *text, void *data) {
@@ -42,7 +51,10 @@ BOOL W32API FindActCtxSectionStringW(DWORD flags, const void *extension, ULONG s
   (void)section;
   (void)text;
   (void)data;
-  FAIL("FindActCtxSectionStringW", 0);
+  static volatile uint32_t once;
+  w32_shim_stub(&once, "kernel32.dll", "FindActCtxSectionStringW", 0);
+  SetLastError(14007); /* ERROR_SXS_KEY_NOT_FOUND */
+  return 0;
 }
 BOOL W32API GetCurrentActCtx(HANDLE *context) {
   (void)context;

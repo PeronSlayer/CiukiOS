@@ -13,6 +13,7 @@
 #include <ciuki/registry.h>
 extern bool dosvm_trap(struct trap_frame *) __attribute__((weak));
 extern bool dosvm_trap_fast(struct trap_frame *) __attribute__((weak));
+extern void dosvm_vme_enter(struct trap_frame *) __attribute__((weak));
 extern void dosvm_perf_enter(void) __attribute__((weak));
 extern bool dosvm_client(const struct task *) __attribute__((weak));
 extern void entropy_irq(unsigned) __attribute__((weak));
@@ -26,6 +27,17 @@ extern void ndis_user_timer(void) __attribute__((weak));
 extern char copy_user_fault_start[], copy_user_fault_end[], copy_user_fixup[];
 
 extern bool w32_fault(struct trap_frame *, uint32_t) __attribute__((weak));
+/* f5-19b P1 (proc/win32/win16.c): a ring-3 trap of a thread running 16-bit
+ * code inside RUN, or an LDT CS outside RUN; and the frame re-check before
+ * every return to a 16-bit frame (a stale selector ends RUN, never a kernel
+ * #GP/#NP on IRET). */
+extern bool w32_win16_trap(struct trap_frame *, uint32_t) __attribute__((weak));
+extern void w32_win16_resume(struct trap_frame *) __attribute__((weak));
+static inline void user_return(struct trap_frame *tf)
+{
+    if (g_current && g_current->w16_run && w32_win16_resume) w32_win16_resume(tf);
+    cpu_user_return();
+}
 struct expected_fault g_expect;
 volatile uint32_t g_spurious_irq7, g_spurious_irq15;
 static irq_handler_t irq_handlers[16];
@@ -118,12 +130,17 @@ void trap_dispatch(struct trap_frame *tf)
     /* Recover before the pinned-context assertion/fatal exception path.
      * No registered foreign callback means this hook is inert. */
     if (ndis_execution_exception && ndis_execution_exception(tf)) return;
+    /* Native VIF belongs to the CPU in V86 and guarded DPMI PM windows.
+     * Import before fast paths and before physical IRQ dispatch. */
+    if (((tf->eflags & V86_VM) || (tf->cs & 3) == 3) && dosvm_vme_enter) dosvm_vme_enter(tf);
     if (tf->vector==14 && ledger_assert_pinned_context) ledger_assert_pinned_context(true,tf->eip);
-    /* fx-doomwin: a DOS VM's plane select (V86 or its DPMI client at ring
-     * 3) retires here, IF clear to the IRET, without the per-exit task
-     * stamps; otherwise dosvm_trap_fast is false with no VM state changed
-     * (it may have taken the monitor's entry stamp, which dosvm_trap keeps). */
-    if (tf->vector == 13 && !tf->err && dosvm_trap_fast &&
+    /* Eligible DOS ports and PM flags/time/mouse calls retire at entry,
+     * IF clear to IRET, without the per-exit task stamps. A false return
+     * may hand an already retired instruction to the ordinary tail;
+     * dosvm_trap consumes that handoff without emulating it again. */
+    if (tf->vector == 13 && dosvm_trap_fast &&
+        (!tf->err || tf->err == (0x21u << 3 | 2) || tf->err == (0x33u << 3 | 2) ||
+         tf->err == (0x1Au << 3 | 2)) && /* fx-claude-exitcost: dosvm_trap_fast's own list */
         ((tf->eflags & V86_VM) || (tf->cs & 3) == 3) && dosvm_trap_fast(tf)) return;
     cpu_trap_enter(tf);
     /* F1: VM has CPL3 regardless of the low bits in real-mode CS.
@@ -170,7 +187,34 @@ void trap_dispatch(struct trap_frame *tf)
         cpu_user_return();
         return;
     }
-
+    /* f5-19b P1: 16-bit code of a Win16 host inside RUN (LDT CS). Physical
+     * IRQs keep their single dispatch and the 16-bit code resumes; #NM goes
+     * to the lazy FPU; a resolved page fault resumes; every other trap, INT
+     * 80h included, ends RUN with an event for the flat caller. An LDT CS
+     * outside RUN or a GDT CS inside RUN terminates the host by name. */
+    if (from_user && w32_win16_trap && ((tf->cs & 4) || g_current->w16_run)) {
+        if (tf->vector >= 0x20 && tf->vector < 0x30) {
+            crit_begin();
+            if (crit_label) crit_label(tf->vector == 0x20 ? "irq_timer" : "irq_dispatch");
+            if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_IRQ_ENTRY);
+            uint64_t irq_start = cpu_irq_enter(tf);
+            handle_irq(tf);
+            cpu_irq_leave(irq_start);
+            if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_IRQ_EXIT);
+            if (g_need_resched) schedule();
+            crit_end();
+        } else if (tf->vector == 7 && (tf->cs & 4) && g_current->w16_run) {
+            fpu_handle_nm();
+        } else {
+            uint32_t cr2 = tf->vector == 14 ? read_cr2() : 0;
+            sti();
+            if (!w32_win16_trap(tf, cr2)) { cli(); goto native; }
+            cli();
+        }
+        user_return(tf);
+        return;
+    }
+native:
     if (tf->vector >= 0x20 && tf->vector < 0x30) {
         crit_begin();
         if (crit_label) crit_label(tf->vector == 0x20 ? "irq_timer" : "irq_dispatch");
@@ -183,7 +227,7 @@ void trap_dispatch(struct trap_frame *tf)
             schedule();               /* still inside the IF-disabled interval */
         crit_end();
         if (ndis_execution_timer) ndis_execution_timer(tf);
-        if (from_user) cpu_user_return();
+        if (from_user) user_return(tf);
         return;
     } else if (tf->vector == 0x80) {
         sti();                          /* frame saved: interrupts may resume */
@@ -209,7 +253,7 @@ void trap_dispatch(struct trap_frame *tf)
             if (thread->process->state==PROC_STOPPING) task_exit(thread->process->raw_exit);
             if (page && (!w32_fault || !w32_fault(tf, cr2))) proc_signal_fault(tf, cr2);
             cli();
-            cpu_user_return();
+            user_return(tf);
             return;
         }
         /* Ring-3 fault: terminate only the offending task. */
@@ -226,5 +270,5 @@ void trap_dispatch(struct trap_frame *tf)
 
     if (from_user && g_need_resched)
         schedule();
-    if (from_user) cpu_user_return();
+    if (from_user) user_return(tf);
 }

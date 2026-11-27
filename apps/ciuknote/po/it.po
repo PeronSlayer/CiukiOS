@@ -1,0 +1,371 @@
+# CiukiOS ciuknote: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS ciuknote\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "Save &As..."
+msgstr "Salva &con nome..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "&Print..."
+msgstr "S&tampa..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "De&lete"
+msgstr "&Elimina"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "&Find..."
+msgstr "T&rova..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "Find &Next"
+msgstr "Trova s&uccessivo"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "&Replace..."
+msgstr "&Sostituisci..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "&Go To..."
+msgstr "&Vai a..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:edit"
+msgid "Time/&Date"
+msgstr "Ora/&data"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:format"
+msgid "&Word Wrap"
+msgstr "&A capo automatico"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:format"
+msgid "&Font..."
+msgstr "&Carattere..."
+
+#: apps/ciuknote/app.c
+msgctxt "menu:view"
+msgid "&Status Bar"
+msgstr "&Barra di stato"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:help"
+msgid "&About CiukNote"
+msgstr "&Informazioni su CiukNote"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:popup"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:popup"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:popup"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:popup"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:popup"
+msgid "De&lete"
+msgstr "&Elimina"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:popup"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/ciuknote/app.c
+msgid "&Yes"
+msgstr "&Sì"
+
+#: apps/ciuknote/app.c
+msgid "&No"
+msgstr "&No"
+
+#: apps/ciuknote/app.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/ciuknote/app.c
+msgid "Untitled"
+msgstr "Senza nome"
+
+#: apps/ciuknote/app.c
+msgid "The file could not be opened:"
+msgstr "Impossibile aprire il file:"
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "%s is too large for CiukNote (limit %s bytes).\n\nDo you want to open it in WordPad?"
+msgstr "Il file %s è troppo grande per CiukNote (limite di %s byte).\n\nAprirlo con WordPad?"
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "The text in the %s file has changed.\n\nDo you want to save the changes?"
+msgstr "Il testo del file %s è stato modificato.\n\nSalvare le modifiche?"
+
+#: apps/ciuknote/app.c
+msgid "The file could not be saved:"
+msgstr "Impossibile salvare il file:"
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "Cannot find \"%s\""
+msgstr "Impossibile trovare \"%s\""
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "Cannot find \"%.40s\""
+msgstr "Impossibile trovare \"%.40s\""
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "Replaced %ld occurrence"
+msgid_plural "Replaced %ld occurrences"
+msgstr[0] "%ld occorrenza sostituita"
+msgstr[1] "%ld occorrenze sostituite"
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "The text limit of %s bytes would be exceeded.\nNothing was replaced."
+msgstr "Verrebbe superato il limite di %s byte di testo.\nNon è stato sostituito nulla."
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "The text limit of %s bytes was reached.\nThe last change was not made."
+msgstr "È stato raggiunto il limite di %s byte di testo.\nL'ultima modifica non è stata eseguita."
+
+#: apps/ciuknote/app.c
+msgid "Text Documents (*.txt)"
+msgstr "Documenti di testo (*.txt)"
+
+#: apps/ciuknote/app.c
+msgid "All Files (*.*)"
+msgstr "Tutti i file (*.*)"
+
+#: apps/ciuknote/app.c
+msgid "Save As"
+msgstr "Salva con nome"
+
+#: apps/ciuknote/app.c
+msgid "Open"
+msgstr "Apri"
+
+#: apps/ciuknote/app.c
+msgid "The folder could not be opened:"
+msgstr "Impossibile aprire la cartella:"
+
+#: apps/ciuknote/app.c
+msgid "That file name is not valid:"
+msgstr "Nome di file non valido:"
+
+#: apps/ciuknote/app.c
+msgid "The file was not found:"
+msgstr "Impossibile trovare il file:"
+
+#: apps/ciuknote/app.c
+msgid "That name is a folder:"
+msgstr "Il nome indica una cartella:"
+
+#: apps/ciuknote/app.c
+msgid "Go To Line"
+msgstr "Vai alla riga"
+
+#: apps/ciuknote/app.c
+msgid "The line number is beyond the total number of lines."
+msgstr "Il numero di riga supera il numero totale di righe."
+
+#: apps/ciuknote/app.c
+msgid "Line number:"
+msgstr "Numero di riga:"
+
+#: apps/ciuknote/app.c
+msgid "The Font dialog could not be opened:"
+msgstr "Impossibile aprire la finestra Carattere:"
+
+#: apps/ciuknote/app.c
+msgid "CiukNote Help"
+msgstr "Guida di CiukNote"
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "File: Ctrl+N New, Ctrl+O Open, Ctrl+S Save\nEdit: Ctrl+Z Undo, Ctrl+X Cut, Ctrl+C Copy, Ctrl+V Paste\nCtrl+A Select all, F5 Time and date\nSearch: Ctrl+F Find, F3 Find next, Ctrl+H Replace, Ctrl+G Go to\nMenus: F10 or Alt+letter\n---\nDouble-click selects a word. Limit %s bytes.\nIn a file dialog a pattern such as *.* shows other files."
+msgstr "File: Ctrl+N Nuovo, Ctrl+O Apri, Ctrl+S Salva\nModifica: Ctrl+Z Annulla, Ctrl+X Taglia, Ctrl+C Copia, Ctrl+V Incolla\nCtrl+A Seleziona tutto, F5 Ora e data\nRicerca: Ctrl+F Trova, F3 Trova successivo, Ctrl+H Sostituisci, Ctrl+G Vai a\nMenu: F10 o Alt+lettera\n---\nUn doppio clic seleziona una parola. Limite: %s byte.\nIn una finestra di dialogo dei file, un modello come *.* mostra gli altri file."
+
+#: apps/ciuknote/app.c
+msgid "Plain text editor.\nlibdeskui and CiukNote: MIT licence."
+msgstr "Editor di testo semplice.\nlibdeskui e CiukNote: licenza MIT."
+
+#: apps/ciuknote/app.c
+msgid "About CiukNote"
+msgstr "Informazioni su CiukNote"
+
+#: apps/ciuknote/app.c
+msgid "CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicated to Ciuki.\nTango 0.8.90 icons: Public Domain.\nCiuki portrait: separate project asset.\nlibdeskui and CiukNote: MIT licence."
+msgstr "CiukiOS CiukNote\nClassic computing, one woof at a time.\n---\nDedicato a Ciuki.\nIcone Tango 0.8.90: pubblico dominio.\nRitratto di Ciuki: risorsa separata del progetto.\nlibdeskui e CiukNote: licenza MIT."
+
+#: apps/ciuknote/app.c
+msgid "&Up"
+msgstr "&Su"
+
+#: apps/ciuknote/app.c
+msgid "&Down"
+msgstr "&Giù"
+
+#: apps/ciuknote/app.c
+msgid "WordPad could not be started for:"
+msgstr "Impossibile avviare WordPad per:"
+
+#: apps/ciuknote/app.c
+msgid "The font could not be selected:"
+msgstr "Impossibile selezionare il carattere:"
+
+#: apps/ciuknote/app.c
+msgid "The file could not be created:"
+msgstr "Impossibile creare il file:"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:bar"
+msgid "F&ormat"
+msgstr "F&ormato"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/ciuknote/app.c
+msgctxt "menu:bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/ciuknote/app.c
+msgid "Find &what:"
+msgstr "T&rova:"
+
+#: apps/ciuknote/app.c
+msgid "Find &Next"
+msgstr "Trova s&uccessivo"
+
+#: apps/ciuknote/app.c
+msgid "Match &case"
+msgstr "&Maiuscole/minuscole"
+
+#: apps/ciuknote/app.c
+msgid "Re&place with:"
+msgstr "Sostituisci &con:"
+
+#: apps/ciuknote/app.c
+msgid "&Replace"
+msgstr "Sostitu&isci"
+
+#: apps/ciuknote/app.c
+msgid "Replace &All"
+msgstr "Sostituisci &tutto"
+
+#: apps/ciuknote/app.c
+#, c-format
+msgid "Cannot find the %s file.\n\nDo you want to create a new file?"
+msgstr "Impossibile trovare il file %s.\n\nCreare un nuovo file?"
+
+#: apps/ciuknote/fonts.c
+msgid "Style unavailable"
+msgstr "Stile non disponibile"
+
+#: apps/ciuknote/main.c
+msgid "Untitled - CiukNote"
+msgstr "Senza nome - CiukNote"
+
+#: apps/ciuknote/main.c
+msgid "WordPad could not be started."
+msgstr "Impossibile avviare WordPad."

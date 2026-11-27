@@ -17,6 +17,8 @@ class InputTests(unittest.TestCase):
         for name,rows,typ in [('pinned_keys',table['keys'],'unsigned'),('pinned_chars',table['characters'],'unsigned'),('raw_session',session['relative'],'int')]:
             vectors.append('static const '+typ+' '+name+'[]['+str(len(rows[0]))+']={'+','.join('{'+','.join(map(str,r))+'}' for r in rows)+'};')
         (out/'input_tables.h').write_text('\n'.join(vectors)+'\n')
+        from tests.host.desktop.test_layouts import vectors as layout_vectors
+        (out/'layout_vectors.h').write_text(layout_vectors()+'\n')
         # Original USER fixture supplies independent scheduler/transport adapters.
         original=json.loads((ROOT/'tests/host/win32/user32/session.json').read_text())
         vectors=[]
@@ -31,12 +33,14 @@ class InputTests(unittest.TestCase):
         objects=[]
         bridge=out/'kernel.o'
         subprocess.run([*flags,'-c',str(ROOT/'tests/host/win32/user32/kernel_bridge.c'),'-o',str(bridge)],check=True);objects.append(bridge)
-        sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+sorted((ROOT/'sdk/win32/input').glob('*.c'))+[
+        sources=sorted((ROOT/'sdk/win32/user32').glob('*.c'))+user32.RICH_SOURCES+sorted((ROOT/'sdk/win32/input').glob('*.c'))+[
+            ROOT/'tests/host/play_observer_bridge.c',
             ROOT/'apps/libdeskui/v3.c',ROOT/'apps/libdeskui/iconx.c',ROOT/'apps/libdeskui/clipstore.c',ROOT/'apps/desktop/protocol.c',ROOT/'apps/desktop/keymap.c',ROOT/'sdk/win32/services/bytes.c',HERE/'session_test.c',
             *[ROOT/'apps/w32srv'/n for n in ('registry.c','storage.c','directory.c','defaults.c','protocol.c','posix_io.c','progman.c','restart.c','shell_fs.c')]]
         for i,source in enumerate(sources):
             obj=out/f'{i}.o';objects.append(obj)
-            subprocess.run([*flags,'-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),'-c',str(source),'-o',str(obj)],check=True)
+            extra=['-DCIUKI_USER_RICH'] if source in user32.RICH_SOURCES else []
+            subprocess.run([*flags,*extra,'-DW32_HOST_MODEL','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(out),'-c',str(source),'-o',str(obj)],check=True)
         binary=out/'input'
         subprocess.run([*flags,'-no-pie','-Wl,--gc-sections',*map(str,objects),str(ROOT/'src/kernel/fs/path.c'),
             str(ROOT/'tests/host/proc/signal_legacy.c'),str(ROOT/'tests/host/proc/desktop_legacy.c'),'-pthread','-o',str(binary)],check=True)
@@ -44,13 +48,47 @@ class InputTests(unittest.TestCase):
             env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0:detect_stack_use_after_return=0'))
         (out/'trace.log').write_text(result.stdout+result.stderr)
         self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+        self.assertIn('PASS fx-cxkeys DirectInput full keyboard buffer preserves unread presses and taps',result.stdout)
+        self.assertIn('PASS fx-q3keys Quake III session',result.stdout)
         self.assertIn('PASS INPUT production USER/v3 DirectInput',result.stdout);print(result.stdout,end='')
+
+    def joystick_fixture(self):
+        out=ROOT/'build/host/win32/input';out.mkdir(parents=True,exist_ok=True)
+        exe=out/'joystick'
+        subprocess.run(['clang','-std=c17','-O1','-g','-Wall','-Wextra','-Werror','-DW32_HOST_MODEL','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),str(HERE/'joystick_test.c'),str(ROOT/'sdk/win32/input/formats.c'),str(ROOT/'sdk/win32/services/bytes.c'),'-o',str(exe)],check=True)
+        return exe
+
+    def test_overflow_peek(self):
+        subprocess.run([self.joystick_fixture(), 'peek'], check=True)
+
+    def test_overflow_releases(self):
+        subprocess.run([self.joystick_fixture(), 'releases'], check=True)
+
+    def test_joystick(self):
+        exe = self.joystick_fixture()
+        p=subprocess.run([exe],capture_output=True,text=True)
+        self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+        self.assertIn('PASS DirectInput USB/game-port',p.stdout)
 
     def test_pe32_abi(self):
         out=ROOT/'build/host/win32/input';out.mkdir(parents=True,exist_ok=True)
         for target in ('i686-pc-windows-msvc','i686-w64-mingw32'):
             subprocess.run(['clang','--target='+target,'-ffreestanding','-Wall','-Wextra','-Werror',
                 '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'src/kernel/include'),'-c',str(HERE/'abi.c'),'-o',str(out/(target+'.obj'))],check=True)
+
+    def test_guest_com_probe_pe(self):
+        from unittest import mock
+        from scripts.win32 import core_observer_fixtures, census
+        out=ROOT/'build/host/win32/input/com';out.mkdir(parents=True,exist_ok=True)
+        with mock.patch.object(core_observer_fixtures,'NAMES',('input',)):
+            image,=core_observer_fixtures.build(out)
+        pe=census.inspect(image.read_bytes())
+        imports={n for row in pe['imports'] for n in row['symbols']}
+        self.assertTrue({'LoadLibraryA','GetProcAddress','GetModuleHandleA',
+                         'CreateThread','WaitForSingleObject','CloseHandle'}<=imports)
+        self.assertFalse(any(n.startswith(('IID_','GUID_')) for n in imports))
+        self.assertIn(b'CoCreateInstance\0',image.read_bytes())
+        self.assertIn(b'DllCanUnloadNow\0',image.read_bytes())
 
     def test_real_pe_input_fixture_and_census(self):
         import shutil
@@ -63,6 +101,7 @@ class InputTests(unittest.TestCase):
             coverage=json.loads((store/(dll+'-coverage.json')).read_text())
             names={n for e in census.inspect((store/(dll+'.dll')).read_bytes())['exports'] for n in e['names']}
             self.assertTrue({e['name'] for e in coverage['exports']}<=names)
+            if dll=='dinput':self.assertTrue({'c_dfDIJoystick','c_dfDIJoystick2'}<=names)
             self.assertTrue(all(e['status'] in ('implemented','W21 stub') for e in coverage['exports']))
             shutil.copyfile(store/(dll+'.dll'),out/(dll+'.dll'))
         forward=census.inspect((out/'dinput8.dll').read_bytes())['exports']
@@ -82,7 +121,7 @@ class InputTests(unittest.TestCase):
         for dll in ('dinput','dinput8'):
             shutil.copyfile(store/(dll+'.dll'),out/(dll+'.dll'))
         adapter=compile(HERE/'pe_adapter.c','adapter.obj')
-        exports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,
+        exports={'GetProcessHeap':0,'HeapAlloc':12,'HeapFree':12,'SetEvent':4,'GetCurrentProcessId':0,'SetLastError':4,'GetTickCount':0,'LoadLibraryA':4,'FreeLibrary':4,'GetProcAddress':8,
             'CiukiUserInputLock':0,'CiukiUserInputUnlock':0,'CiukiUserInputPump':0,'CiukiUserInputSubscribe':12,
             'CiukiUserInputSnapshot':4,'CiukiUserInputPointer':8,'IsWindow':4,'GetWindowLongA':8,'GetWindowThreadProcessId':8,'GetKeyNameTextA':12,'AdapterInput':16}
         definition=out/'adapter.def';definition.write_text('LIBRARY kernel32.dll\nEXPORTS\n'+''.join(f' {n}=_{n}@{a}\n' for n,a in exports.items()))
@@ -100,7 +139,7 @@ class InputTests(unittest.TestCase):
         self.assertTrue((out/'user32.dll').is_file())
         objects=[compile(HERE/'fixture.c','fixture.obj'),compile(ROOT/'sdk/win32/input/formats.c','formats.obj')]
         libraries=[]
-        for dll,names in [('dinput',{'DirectInputCreateA':16}),('dinput8',{'DirectInput8Create':20}),('kernel32',{'AdapterInput':16})]:
+        for dll,names in [('dinput',{'DirectInputCreateA':16,'DllGetClassObject':12,'DllCanUnloadNow':0}),('dinput8',{'DirectInput8Create':20}),('kernel32',{'AdapterInput':16})]:
             definition=out/(dll+'-import.def');definition.write_text('LIBRARY '+dll+'.dll\nEXPORTS\n'+''.join(f' {n}@{a}\n' for n,a in names.items()))
             library=out/(dll+'-import.lib');libraries.append(str(library))
             subprocess.run(['llvm-dlltool','-m','i386','-k','-d',str(definition),'-l',str(library)],check=True)

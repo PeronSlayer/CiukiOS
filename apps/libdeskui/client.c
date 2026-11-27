@@ -5,6 +5,8 @@
 #include "completion.h"
 #include "clipboard.h"
 #include <poll.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <ciuki/channel.h>
 #include <ciuki/surface.h>
 #include <sys/mman.h>
@@ -22,6 +24,16 @@
 #define DU_PROCESS_LOCAL
 #endif
 static DU_PROCESS_LOCAL struct du_window *clip_window;
+/* Observe the process's opening window without changing the public window
+ * record or protocol. PID + UI address joins Files/toolkit records even when
+ * concurrent launches share the console; the address is a local window token,
+ * not the desktop's server-assigned ID. Submission releases the slot. */
+static DU_PROCESS_LOCAL struct {
+    struct du_window *window;
+    uint64_t opened, ready, render_begin, render_end, copy_end;
+} startup;
+static uint64_t startup_us(uint64_t begin,uint64_t end)
+{ return end>=begin ? (end-begin)/1000 : 0; }
 struct clip_saved { struct clip_saved *next; struct du_window *window; struct ciuki_message message; };
 static DU_PROCESS_LOCAL struct clip_saved *clip_saved_head,*clip_saved_tail;
 static DU_PROCESS_LOCAL unsigned clip_saved_count;
@@ -40,10 +52,10 @@ static int next_message(struct du_window *w, struct ciuki_message *m)
 }
 static int queue(struct du_window *w, struct ciuki_message *m)
 {
-    if (w->count == 16) { errno = EAGAIN; return -1; }
+    if (w->count == DU_TX_MAX) { errno = EAGAIN; return -1; }
     m->data[0] = DESK_SHELL_VERSION;
     m->data[2] = DESK_RESIZE_MINOR;
-    w->tx[(w->head + w->count) % 16] = *m; w->count++;
+    w->tx[(w->head + w->count) % DU_TX_MAX] = *m; w->count++;
     return 0;
 }
 
@@ -78,14 +90,71 @@ static int help_launch(struct du_ui *u, const char *topic, void *ctx)
     return queue(w, &m) ? -errno : 0;
 }
 
+/* fx-aboutui: the program's About is DESK_LAUNCH "about" with the argument "<name>[\n<text>]" (about_facts.h in the
+ * desktop); the desktop adds the requesting window's icon and opens or retargets its one About window. */
+#define ABOUT_LAUNCH_SERIAL 0x41424f55u
+static int about_launch(struct du_ui *u, const char *name, const char *text, void *ctx)
+{
+    struct du_window *w = ctx; struct ciuki_message m;
+    const char program[] = "about"; size_t n = sizeof(program) - 1;
+    char arg[DESK_ARG_MAX + 1];
+    (void)u;
+    if (!w) return -EINVAL;
+    size_t nl = name ? strlen(name) : 0;
+    if (!nl || nl > 63) return -EINVAL;
+    for (size_t i = 0; i < nl; i++) if ((unsigned char)name[i] < 32 || name[i] == 127) return -EINVAL;
+    size_t a = (size_t)snprintf(arg, sizeof(arg), "%s", name);
+    if (text && *text && a + 1 < DESK_ARG_MAX) {   /* the text is cut at a character boundary when it does not fit */
+        size_t room = DESK_ARG_MAX - a - 1, t = strlen(text);
+        if (t > room) { t = room; while (t && ((unsigned char)text[t] & 0xC0) == 0x80) t--; }
+        arg[a++] = '\n'; memcpy(arg + a, text, t); a += t; arg[a] = 0;
+    }
+    for (size_t i = 0; i < a; i++) if (((unsigned char)arg[i] < 32 && arg[i] != '\n') || arg[i] == 127) arg[i] = ' ';
+    desk_message(&m, DESK_LAUNCH, (unsigned)(12 + n + 4 + a));
+    desk_put32(m.data + 4, ABOUT_LAUNCH_SERIAL); desk_put32(m.data + 8, (uint32_t)n); memcpy(m.data + 12, program, n);
+    desk_put32(m.data + 12 + n, (uint32_t)a); memcpy(m.data + 16 + n, arg, a);
+    return queue(w, &m) ? -errno : 0;
+}
+
+/* A fatal return means this desktop connection is no longer usable. Popup
+ * refusal/allocation and temporary backpressure use their local recovery. */
+static int temporary_io(int error)
+{ return error == EINTR || error == EAGAIN || error == ENOMEM; }
+
+static int connection_lost(struct du_window *w, int error, const char *reason)
+{
+    fprintf(stderr, "[deskui] desktop connection lost (%s): %s\n", reason, strerror(error));
+    w->error = error; w->closed = 1; errno = error; return -1;
+}
+
+/* Owned CREATE attachments belong to the FIFO until sent or discarded. */
+static void queued_surface_release(struct ciuki_message *m)
+{
+    if (m->data[3] && m->data[1] == DESK_CREATE_WINDOW && m->fd_count == 1) {
+        close(m->fds[0]); m->fds[0] = 0; m->fd_count = 0;
+    }
+}
+
 static int flush(struct du_window *w)
 {
     while (w->count) {
         if (ciuki_channel_send(w->channel, &w->tx[w->head], DONTWAIT)) {
-            if (errno == EAGAIN || errno == EINTR) return 0;
-            w->error = errno; w->closed = 1; return -1;
+            if (temporary_io(errno)) return 0;
+            return connection_lost(w, errno, "transport");
         }
-        w->head = (w->head + 1) % 16; w->count--;
+        if (startup.window==w && startup.copy_end && w->tx[w->head].data[1]==DESK_DAMAGE) {
+            uint64_t submitted=du_now();
+            fprintf(stderr,"[deskui] first-frame pid=%u window=%p setup_us=%llu render_us=%llu copy_us=%llu queue_us=%llu total_us=%llu\n",
+                (unsigned)getpid(),(void *)w->ui,
+                (unsigned long long)startup_us(startup.ready,startup.render_begin),
+                (unsigned long long)startup_us(startup.render_begin,startup.render_end),
+                (unsigned long long)startup_us(startup.render_end,startup.copy_end),
+                (unsigned long long)startup_us(startup.copy_end,submitted),
+                (unsigned long long)startup_us(startup.opened,submitted));
+            startup.window=NULL;
+        }
+        queued_surface_release(&w->tx[w->head]);
+        w->head = (w->head + 1) % DU_TX_MAX; w->count--;
     }
     return 0;
 }
@@ -100,13 +169,20 @@ uint64_t du_now(void)
 static int window_open(struct du_window *w, struct du_ui *u, int channel, int width, int height,
                        const char *title, int min_width, int min_height)
 {
+    uint64_t began=du_now();
     memset(w, 0, sizeof(*w)); w->surface = w->old_surface = -1; w->channel = channel; w->ui = u;
+    w->owned.surface = -1;
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) w->owned_levels[k].surface = -1;
+    for (unsigned k = 0; k < DU_POPUPS; k++) w->owned_popups[k].surface = -1;
+    for (unsigned k = 0; k < DU_TOOLS; k++) w->owned_tools[k].surface = -1;
     w->resizable = min_width > 0 && min_height > 0;
-    size_t len = strlen(title);
+    size_t len = title ? strlen(title) : 0;
     if (!len || len > DESK_TITLE_MAX || width <= 0 || height <= 0 ||
         min_width < 0 || min_height < 0 || (min_width == 0) != (min_height == 0) ||
-        min_width > width || min_height > height) { errno = EINVAL; return -1; }
+        min_width > width || min_height > height ||
+        !desk_utf8_valid((const uint8_t *)title,(unsigned)len)) { errno = EINVAL; return -1; }
     (void)desk_theme_poll(DESK_SETTINGS_PATH,du_now());
+    uint64_t themed=du_now();
     w->dpi=desk_appearance_active ? desk_appearance.dpi : 96;
     desk_theme_logical(1);
     int physical_w=(width*(int)w->dpi+48)/96, physical_h=(height*(int)w->dpi+48)/96;
@@ -121,18 +197,21 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
      * file reads): the erased face, never a black (zeroed) surface. The
      * first present then damages only what differs from it. The shell's
      * theme is read first, as the first turn would. */
-    (void)desk_theme_poll(DESK_SETTINGS_PATH, du_now());
     for (size_t k = 0, n = (size_t)w->info.stride / 4 * w->info.height; k < n; k++) w->pixels[k] = DU_FACE;
+    uint64_t surfaced=du_now();
     w->back = malloc((size_t)width * (size_t)height * 4);
     if (!w->back) { errno = ENOMEM; goto fail; }
     du_init(u, w->back, width, height);
-    u->help_open = help_launch; u->help_ctx = w;
+    u->dialog_owned = 1;   /* fx-owned-dialogs: dialogs in owned windows (DESK_OWNED_WINDOW) */
+    u->popup_windows = 1;  /* fx-owned-dialogs-2: menus, lists and tips in pop-up windows */
+    u->help_open = help_launch; u->about_open = about_launch; u->help_ctx = w;
     w->completion=malloc(sizeof(*w->completion));
     if (!w->completion) goto fail;
     if (du_completion_init(w->completion)) { free(w->completion); w->completion=NULL; goto fail; }
     u->wake=du_completion_notify; u->wake_ctx=w->completion;
     u->now = du_now();
     u->sound = dialog_sound; u->sound_ctx = w;
+    uint64_t buffered=du_now();
     struct ciuki_message m;
     desk_message(&m, DESK_HELLO, 4); queue(w, &m);
     desk_message(&m, DESK_CREATE_WINDOW, 44 + (unsigned)len);
@@ -150,7 +229,19 @@ static int window_open(struct du_window *w, struct du_ui *u, int channel, int wi
     desk_message(&m, DESK_SESSION_ANSWER, 12); desk_put32(m.data + 8, DU_SESSION_AGREE); queue(w, &m);
     desk_message(&m,DESK_INPUT_SETTINGS,16);queue(w,&m);
     clip_window=w; du_clip_bind(native_clip,w);
-    desk_message(&m, DESK_POWER_REPLY, 12); desk_put32(m.data+8,1); queue(w,&m);    return flush(w);
+    desk_message(&m, DESK_POWER_REPLY, 12); desk_put32(m.data+8,1); queue(w,&m);
+    int result=flush(w);
+    if (result) goto fail;
+    if (!result && !startup.window) {
+        startup.window=w; startup.opened=began; startup.ready=du_now();
+        startup.render_begin=startup.render_end=startup.copy_end=0;
+        fprintf(stderr,"[deskui] startup pid=%u window=%p theme_us=%llu surface_us=%llu buffers_us=%llu handshake_us=%llu total_us=%llu\n",
+            (unsigned)getpid(),(void *)u,
+            (unsigned long long)startup_us(began,themed),(unsigned long long)startup_us(themed,surfaced),
+            (unsigned long long)startup_us(surfaced,buffered),(unsigned long long)startup_us(buffered,startup.ready),
+            (unsigned long long)startup_us(began,startup.ready));
+    }
+    return result;
 fail: { int error = errno ? errno : EINVAL; du_window_destroy(w); errno = error; return -1; }
 }
 int du_window_open(struct du_window *w, struct du_ui *u, int ch, int width, int height, const char *title)
@@ -213,12 +304,44 @@ static void add_damage(struct du_window *w, struct du_rect r)
     w->damage = (struct du_rect){x, y, right - x, bottom - y};
 }
 
+/* fx-deskaccel round 3: the du_scroll calls since the last present, as
+ * DESK_SCROLL (apps/desktop/protocol.h), the ScrollWindowEx hint (Windows 98:
+ * a screen-to-screen BitBlt in the display driver). Each is replayed on the
+ * shared surface first, exactly as du_scroll moved the back buffer, so the
+ * moved rows compare equal below and are not damaged; then queued, before
+ * this present's DAMAGE. The desktop proves every row it copies against the
+ * surface; a refused queue leaves the moved rows as damage. Scaled (DPI)
+ * surfaces and replacements present whole and send none. */
+static void present_scrolls(struct du_window *w, int width, int height)
+{
+    struct du_ui *u = w->ui;
+    unsigned count = u->scroll_note_lost ? 0 : u->scroll_note_count;
+    u->scroll_note_count = 0; u->scroll_note_lost = 0;
+    if (w->replacement || (w->dpi && w->dpi != 96) || u->canvas.width != width || u->canvas.height != height) return;
+    for (unsigned i = 0; i < count; i++) {
+        struct du_scroll_note n = u->scroll_notes[i];
+        struct du_rect d = n.dest;
+        if (d.w <= 0 || d.h <= 0 || d.x < 0 || d.y < 0 || d.x + d.w > width || d.y + d.h > height ||
+            d.x - n.dx < 0 || d.y - n.dy < 0 || d.x - n.dx + d.w > width || d.y - n.dy + d.h > height) continue;
+        for (int k = 0; k < d.h; k++) {
+            int y = n.dy > 0 ? d.y + d.h - 1 - k : d.y + k;
+            memmove(w->pixels + (size_t)y * width + d.x, w->pixels + (size_t)(y - n.dy) * width + d.x - n.dx,
+                    (size_t)d.w * 4);
+        }
+        struct ciuki_message m; desk_message(&m, DESK_SCROLL, 4 + DESK_SCROLL_BYTES);
+        desk_put32(m.data + 4, (uint32_t)d.x); desk_put32(m.data + 8, (uint32_t)d.y);
+        desk_put32(m.data + 12, (uint32_t)d.w); desk_put32(m.data + 16, (uint32_t)d.h);
+        desk_put32(m.data + 20, (uint32_t)n.dx); desk_put32(m.data + 24, (uint32_t)n.dy);
+        if (queue(w, &m)) add_damage(w, d);
+    }
+}
 /* Copy only changed pixels from the back buffer and damage their bounds:
  * the compositor never sees a half-rendered frame and repaints little. */
 void du_window_present(struct du_window *w)
 {
     if (w->closed || w->swap_sent || w->present_pending) return;
     int width = (int)w->info.width, height = (int)w->info.height;
+    present_scrolls(w, width, height);
     if(w->dpi && w->dpi!=96) {
         int lw=w->ui->canvas.width, lh=w->ui->canvas.height;
         int x0=width,y0=height,x1=-1,y1=-1;
@@ -276,6 +399,13 @@ int du_window_move(struct du_window *w, int x, int y)
     return queue(w, &m);
 }
 
+int du_window_set_flags(struct du_window *w, unsigned flags)
+{
+    if (flags & ~(DU_WINDOW_TOPMOST|DU_WINDOW_TOPMOST_MENU)) { errno=EINVAL; return -1; }
+    struct ciuki_message m; desk_message(&m,DESK_SET_WINDOW_FLAGS,8);
+    desk_put32(m.data+4,flags); return queue(w,&m);
+}
+
 static void power_answer(struct du_window *w, int answer)
 {
     struct ciuki_message m; desk_message(&m,DESK_POWER_REPLY,12);
@@ -326,34 +456,698 @@ int du_window_set_title(struct du_window *w, const char *title)
 {
     size_t n = title ? strlen(title) : 0;
     if (!n || n > DESK_TITLE_MAX) { errno = EINVAL; return -1; }
-    for (size_t i = 0; i < n; i++)
-        if ((unsigned char)title[i] < 32 || (unsigned char)title[i] > 126) { errno = EINVAL; return -1; }
+    if (!desk_utf8_valid((const uint8_t *)title,(unsigned)n)) { errno = EINVAL; return -1; }
     struct ciuki_message msg;
     desk_message(&msg, DESK_SET_TITLE, 8 + (unsigned)n);
     desk_put32(msg.data + 4, (uint32_t)n); memcpy(msg.data + 8, title, n);
     return queue(w, &msg);
 }
 
+/* fx-notify: Notify and CloseNotification on the window's channel. */
+uint32_t ciuki_notify(struct du_window *w, const struct ciuki_notification *n)
+{
+    if (!w || !n || w->closed) { errno = EINVAL; return 0; }
+    uint32_t serial = n->replaces_id ? n->replaces_id : ++w->notify_serial;
+    if (!serial) serial = ++w->notify_serial;
+    struct desk_notify_request r = {.serial = serial, .replaces = n->replaces_id, .urgency = (uint32_t)n->urgency,
+        .flags = n->flags, .timeout_ms = n->timeout_ms, .app = n->app_name, .icon = n->icon, .category = n->category,
+        .summary = n->summary, .body = n->body, .action_count = n->action_count};
+    for (unsigned k = 0; k < 2; k++) { r.action_key[k] = n->action_key[k]; r.action_label[k] = n->action_label[k]; }
+    if (n->urgency < 0) { errno = EINVAL; return 0; }
+    struct ciuki_message m[DESK_NOTIFY_MESSAGES];
+    int count = desk_notify_messages(&r, m);
+    if (count < 0) { errno = EINVAL; return 0; }
+    if (w->count + (unsigned)count > DU_TX_MAX && flush(w)) return 0;
+    if (w->count + (unsigned)count > DU_TX_MAX) { errno = EAGAIN; return 0; }
+    for (int k = 0; k < count; k++) if (queue(w, &m[k])) return 0;
+    (void)flush(w);
+    return serial;
+}
+int ciuki_notify_close(struct du_window *w, uint32_t id)
+{
+    if (!w || !id) { errno = EINVAL; return -1; }
+    struct ciuki_message m;
+    desk_message(&m, DESK_NOTIFY, 12);
+    desk_put32(m.data + 4, id); desk_put32(m.data + 8, DESK_NOTIFY_CLOSE);
+    return queue(w, &m);
+}
+
+/* ---- fx-owned-dialogs: the dialog's own owned window -------------------
+ * Windows 98 (docs/design/owned-windows.md): DialogBox, MessageBox,
+ * PropertySheet and the common dialogs are top-level windows owned by the
+ * calling window: never clipped by it, always above it, centred on it,
+ * without a taskbar button, hidden and closed with it; a modal one disables
+ * it. The toolkit keeps one current dialog per window (u->dialog); this glue
+ * gives each dialog its own window (protocol.h DESK_OWNED_WINDOW) and routes
+ * that window's input and paint to the dialog's view.
+ * fx-owned-dialogs-2: the dialogs stacked below the current one keep their
+ * windows (w->owned_levels, each owned by the one below it, the first by the
+ * main window), and menus, combo lists, tooltips and What's This? text get
+ * pop-up windows that never take the activation (w->owned_popups). */
+static int owned_queue(struct du_window *w, const struct du_owned *o, struct ciuki_message *m)
+{ m->data[3] = (uint8_t)o->n; return queue(w, m); }
+static int owned_popup(const struct du_dialog *d) { return !d->count && d->on_draw; }
+static void owned_free(struct du_owned *o)
+{
+    if (o->pixels) munmap(o->pixels, o->info.allocation_bytes);
+    if (o->surface >= 0) close(o->surface);
+    free(o->back);
+    o->pixels = o->back = NULL; o->surface = -1;
+}
+static struct du_owned *owned_find(struct du_window *w, unsigned n)
+{
+    if (!n) return NULL;
+    if (w->owned.state > 0 && w->owned.n == n) return &w->owned;
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) if (w->owned_levels[k].state > 0 && w->owned_levels[k].n == n) return &w->owned_levels[k];
+    for (unsigned k = 0; k < DU_POPUPS; k++) if (w->owned_popups[k].state > 0 && w->owned_popups[k].n == n) return &w->owned_popups[k];
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].state > 0 && w->owned_tools[k].n == n) return &w->owned_tools[k];
+    return NULL;
+}
+/* A number no open window uses and none waits for its CLOSED: a late CLOSED
+ * of a closed window never ends its successor. */
+static unsigned owned_number(struct du_window *w)
+{
+    for (unsigned pass = 0; pass < 2; pass++) {
+        for (unsigned k = 0; k < DESK_OWNED_MAX; k++) {
+            unsigned n = (w->owned_next + k) % DESK_OWNED_MAX + 1;
+            if (owned_find(w, n) || (w->owned_closing & (1ull << n))) continue;
+            w->owned_next = n;
+            return n;
+        }
+        w->owned_closing = 0;   /* answers lost with a window the desktop closed itself */
+    }
+    return 0;
+}
+static void owned_close(struct du_window *w, struct du_owned *o)
+{
+    if (o->state <= 0) return;
+    struct ciuki_message m; desk_message(&m, DESK_CLOSE, 4);
+    if (owned_queue(w, o, &m)) { (void)flush(w); (void)owned_queue(w, o, &m); }
+    w->owned_closing |= 1ull << o->n;
+    /* The current dialog's canvas goes with it (not a parent's that came back). */
+    if (w->ui->dialog_canvas.pixels && w->ui->dialog_canvas.pixels == o->back) du_dialog_window(w->ui, NULL, 0, 0);
+    if (o->popup.kind) du_popup_placed(o->popup_ui ? o->popup_ui : w->ui, &o->popup, INT_MIN, INT_MIN);
+    owned_free(o);
+    o->state = 0; o->popup = (struct du_popup_box){0}; o->popup_ui = NULL;
+}
+static size_t owned_title(char *out, const char *title)
+{
+    /* At most DESK_TITLE_MAX bytes, cut at a UTF-8 boundary; never empty. */
+    size_t n = strlen(title);
+    if (n > DESK_TITLE_MAX) { n = DESK_TITLE_MAX; while (n && ((unsigned char)title[n] & 0xc0) == 0x80) n--; }
+    size_t k = 0;
+    for (size_t i = 0; i < n; i++) out[k++] = (unsigned char)title[i] < 32 ? ' ' : title[i];
+    if (!k) out[k++] = ' ';
+    out[k] = 0;
+    return k;
+}
+static int physical(const struct du_window *w, int logical) { return (logical * (int)w->dpi) / 96; }
+/* Create window o: its surface, back buffer, OWNED_WINDOW and CREATE_WINDOW.
+ * at: place it at (x, y) of its owner's client area (alt: where it goes when
+ * it does not fit on the screen), else centred on the owner. */
+static int owned_create(struct du_window *w, struct du_owned *o, int width, int height, unsigned owner, unsigned style,
+                        int at, int x, int y, int alt_x, int alt_y, const char *title)
+{
+    if (width < 1 || height < 1 || width > DU_OWNED_MAX || height > DU_OWNED_MAX) { errno = EINVAL; return -1; }
+    if (w->count + 3 > DU_TX_MAX) { errno = EAGAIN; return -1; }
+    unsigned n = owned_number(w);
+    if (!n) { errno = EMFILE; return -1; }
+    int physical_w = (width * (int)w->dpi + 48) / 96, physical_h = (height * (int)w->dpi + 48) / 96;
+    if (physical_w < 1) physical_w = 1;
+    if (physical_h < 1) physical_h = 1;
+    o->surface = ciuki_surface_create((uint32_t)physical_w, (uint32_t)physical_h, CIUKI_SURFACE_XRGB8888);
+    if (o->surface < 0) return -1;
+    if (ciuki_surface_info(o->surface, &o->info) || !desk_surface_valid(&o->info)) { owned_free(o); errno = EIO; return -1; }
+    o->pixels = ciuki_surface_map(o->surface, PROT_READ | PROT_WRITE);
+    if (o->pixels == MAP_FAILED) { o->pixels = NULL; owned_free(o); return -1; }
+    for (size_t k = 0, count = (size_t)o->info.stride / 4 * o->info.height; k < count; k++) o->pixels[k] = DU_FACE;
+    o->back = malloc((size_t)width * (size_t)height * 4);
+    if (!o->back) { owned_free(o); errno = ENOMEM; return -1; }
+    /* Dismissal can free o before a blocked CREATE reaches the desktop. */
+    int queued_surface = fcntl(o->surface, F_DUPFD_CLOEXEC, 0);
+    if (queued_surface < 0) { int error = errno; owned_free(o); errno = error; return -1; }
+    o->width = width; o->height = height; o->damaged = 0; o->cursor_sent = ~0u;
+    o->sent_caret = (struct du_rect){0};
+    o->style = style; o->owner = owner; o->n = n;
+    struct ciuki_message m;
+    unsigned alternate = at && (alt_x != x || alt_y != y);
+    desk_message(&m, DESK_OWNED_WINDOW, alternate ? 28 : at ? 20 : 12);
+    desk_put32(m.data + 4, owner); desk_put32(m.data + 8, style);
+    if (at) {   /* DialogBox template coordinates: the owner's client area */
+        desk_put32(m.data + 12, (uint32_t)physical(w, x)); desk_put32(m.data + 16, (uint32_t)physical(w, y));
+    }
+    if (alternate) { desk_put32(m.data + 20, (uint32_t)physical(w, alt_x)); desk_put32(m.data + 24, (uint32_t)physical(w, alt_y)); }
+    (void)owned_queue(w, o, &m);
+    char text[DESK_TITLE_MAX + 1]; size_t len = owned_title(text, title);
+    snprintf(o->title, sizeof(o->title), "%s", title);
+    desk_message(&m, DESK_CREATE_WINDOW, 44 + (unsigned)len);
+    desk_put32(m.data + 4, (uint32_t)physical_w); desk_put32(m.data + 8, (uint32_t)physical_h); desk_put32(m.data + 12, (uint32_t)len);
+    memcpy(m.data + 16, text, len); m.fd_count = 1; m.fds[0] = queued_surface;
+    (void)owned_queue(w, o, &m);
+    o->state = 1;
+    return 0;
+}
+static unsigned dialog_style(const struct du_dialog *d)
+{ return owned_popup(d) ? DESK_V3_POPUP : (d->modeless ? 0 : DESK_V3_MODAL) | (d->help_button ? DESK_V3_CONTEXTHELP : 0); }
+static void dialog_size(const struct du_dialog *d, int *width, int *height)
+{
+    int popup = owned_popup(d), b = DESK_FRAME_BORDER, t = DESK_FRAME_TITLE;
+    *width = popup ? d->box.w : d->box.w - 2 * b; *height = popup ? d->box.h : d->box.h - t - b;
+}
+/* Every dialog goes back inside the main window (the desktop refused or
+ * lost one of their windows): centred, or where a pop-up asked to be. */
+static void owned_fallback(struct du_window *w)
+{
+    struct du_ui *u = w->ui; struct du_owned *o = &w->owned; struct du_dialog *d = &u->dialog;
+    int popup = o->state > 0 && owned_popup(d);
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) {
+        struct du_owned *l = &w->owned_levels[k];
+        if (l->state > 0) owned_close(w, l);
+        if (k < u->dialog_depth) {   /* a parent: centred in the window too */
+            u->dialog_stack[k]->shown = 0; u->dialog_stack[k]->canvas = (struct du_canvas){0};
+            du_dialog_level_swap(u, k);
+            if (!owned_popup(d))
+                du_dialog_shift(u, (u->canvas.width - d->box.w) / 2 - d->box.x, (u->canvas.height - d->box.h) / 2 - d->box.y);
+            du_dialog_level_swap(u, k);
+        }
+    }
+    if (o->state > 0) owned_close(w, o);
+    du_dialog_window(u, NULL, 0, 0);
+    owned_free(o);
+    u->dialog_owned = 0; o->state = -1;
+    if (d->kind) {
+        if (popup) du_dialog_shift(u, o->origin_x - d->box.x, o->origin_y - d->box.y);
+        else if (!owned_popup(d)) du_dialog_shift(u, (u->canvas.width - d->box.w) / 2 - d->box.x, (u->canvas.height - d->box.h) / 2 - d->box.y);
+    }
+    u->dirty = 1;
+}
+static int owned_open(struct du_window *w)
+{
+    struct du_ui *u = w->ui; struct du_owned *o = &w->owned; struct du_dialog *d = &u->dialog;
+    int popup = owned_popup(d), width, height;
+    dialog_size(d, &width, &height);
+    /* fx-owned-dialogs-2: a dialog of a dialog is owned by that dialog's window. */
+    unsigned owner = u->dialog_depth && w->owned_levels[u->dialog_depth - 1].state > 0 ? w->owned_levels[u->dialog_depth - 1].n : 0;
+    int screen=popup && d->popup==2;
+    if (screen && w->count+4>DU_TX_MAX) { errno=EAGAIN; return -1; }
+    if (owned_create(w, o, width, height, owner, dialog_style(d), popup && !screen, d->box.x, d->box.y, d->box.x, d->box.y, d->title)) return -1;
+    if (screen) {
+        struct ciuki_message move; desk_message(&move,DESK_MOVE,12);
+        desk_put32(move.data+4,(uint32_t)d->box.x); desk_put32(move.data+8,(uint32_t)d->box.y);
+        (void)owned_queue(w,o,&move);
+    }
+    o->serial = d->serial; o->popup = (struct du_popup_box){0};
+    o->origin_x = d->box.x; o->origin_y = d->box.y;
+    if (popup) du_dialog_shift(u, -d->box.x, -d->box.y);
+    du_dialog_window(u, o->back, width, height);
+    return 0;
+}
+/* Bring the owned windows in line with the dialog stack: one window per
+ * dialog, the ones below the current dialog kept with their state. */
+static void owned_sync(struct du_window *w)
+{
+    struct du_ui *u = w->ui; struct du_dialog *d = &u->dialog;
+    if (!u->dialog_owned || w->owned.state < 0) return;
+    struct du_owned old[DU_DIALOG_DEPTH + 1], fresh[DU_DIALOG_DEPTH + 1];
+    int used[DU_DIALOG_DEPTH + 1] = {0};
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) old[k] = w->owned_levels[k];
+    old[DU_DIALOG_DEPTH] = w->owned;
+    for (unsigned k = 0; k <= DU_DIALOG_DEPTH; k++) { memset(&fresh[k], 0, sizeof(fresh[k])); fresh[k].surface = -1; }
+    unsigned depth = u->dialog_depth < DU_DIALOG_DEPTH ? u->dialog_depth : DU_DIALOG_DEPTH;
+    for (unsigned k = 0; k <= depth; k++) {
+        unsigned want = k < depth ? u->dialog_stack[k]->dialog.serial : d->kind ? d->serial : 0;
+        if (!want) continue;
+        for (unsigned j = 0; j <= DU_DIALOG_DEPTH; j++) {
+            if (used[j] || old[j].state <= 0 || old[j].serial != want) continue;
+            if (k == depth) {   /* the current dialog: a new size or style is a new window */
+                int width, height; dialog_size(d, &width, &height);
+                if (width != old[j].width || height != old[j].height || dialog_style(d) != old[j].style) break;
+                if (owned_popup(d) && (d->box.x || d->box.y)) break;   /* a rebuilt pop-up asks for a new place */
+            }
+            fresh[k == depth ? DU_DIALOG_DEPTH : k] = old[j]; used[j] = 1; break;
+        }
+    }
+    for (unsigned j = 0; j <= DU_DIALOG_DEPTH; j++) if (old[j].state > 0 && !used[j]) owned_close(w, &old[j]);
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) w->owned_levels[k] = fresh[k];
+    w->owned = fresh[DU_DIALOG_DEPTH];
+    struct du_owned *o = &w->owned;
+    if (o->state > 0 && strcmp(o->title, d->title) && w->count < DU_TX_MAX) {
+        char title[DESK_TITLE_MAX + 1]; size_t len = owned_title(title, d->title);
+        struct ciuki_message m; desk_message(&m, DESK_SET_TITLE, 8 + (unsigned)len);
+        desk_put32(m.data + 4, (uint32_t)len); memcpy(m.data + 8, title, len);
+        if (!owned_queue(w, o, &m)) snprintf(o->title, sizeof(o->title), "%s", d->title);
+    }
+    if (d->kind && !o->state && owned_open(w)) {
+        if (errno == EAGAIN) return;   /* the queue is full: next turn */
+        fprintf(stderr, "[deskui] owned dialog window failed: %s\n", strerror(errno));
+        o->state = 1; owned_fallback(w);
+    }
+}
+/* fx-owned-dialogs-2: menus, lists and tips go back inside their windows
+ * (of the main window, or of tool window `tool`'s view when not NULL). */
+static void popups_fallback(struct du_window *w, struct du_ui *view)
+{
+    struct du_ui *u = view ? view : w->ui;
+    for (unsigned k = 0; k < DU_POPUPS; k++) {
+        struct du_owned *o = &w->owned_popups[k];
+        if ((o->popup_ui ? o->popup_ui : w->ui) == u) owned_close(w, o);
+    }
+    u->popup_windows = 0;
+    memset(u->popup_placed, 0, sizeof(u->popup_placed));
+    u->dirty = 1; if (u->dialog_shown) u->dialog_dirty = 1;
+}
+/* One pop-up window per open menu level, combo list, tooltip and What's This?
+ * text, owned by the window of the view it belongs to. fx-bc-ax8: the
+ * pop-ups of a tool window's view (tool != NULL) are owned by that window. */
+static void popups_sync_view(struct du_window *w, struct du_owned *tool)
+{
+    struct du_ui *u = tool ? tool->tool : w->ui, *key = tool ? tool->tool : NULL;
+    if (!u || !u->popup_windows) return;
+    struct du_popup_box want[DU_POPUPS];
+    unsigned n = du_popups(u, want, DU_POPUPS), taken[DU_POPUPS] = {0};
+    for (unsigned k = 0; k < DU_POPUPS; k++) {
+        struct du_owned *o = &w->owned_popups[k];
+        if (o->state <= 0 || o->popup_ui != key) continue;
+        unsigned owner = 0; int keep = -1;
+        for (unsigned j = 0; j < n && keep < 0; j++) {
+            owner = tool ? tool->n : want[j].view && w->owned.state > 0 ? w->owned.n : 0;
+            if (!taken[j] && want[j].key == o->popup.key && want[j].kind == o->popup.kind && want[j].level == o->popup.level &&
+                want[j].box.w == o->width && want[j].box.h == o->height && owner == o->owner) keep = (int)j;
+        }
+        if (keep < 0) { owned_close(w, o); continue; }
+        taken[keep] = 1; o->popup = want[keep];
+    }
+    for (unsigned j = 0; j < n; j++) {
+        if (taken[j]) continue;
+        if (tool && tool->state != 2) return;   /* its tool window comes first */
+        if (!tool && want[j].view && w->owned.state <= 0) continue;   /* its dialog's window comes first */
+        struct du_owned *o = NULL;
+        for (unsigned k = 0; k < DU_POPUPS && !o; k++) if (w->owned_popups[k].state <= 0) o = &w->owned_popups[k];
+        if (!o) { popups_fallback(w, key); return; }
+        unsigned owner = tool ? tool->n : want[j].view ? w->owned.n : 0;
+        /* fx-followups1: a tooltip fades in and out (the desktop's DESK_V3_TIP); menus and lists do not. */
+        if (owned_create(w, o, want[j].box.w, want[j].box.h, owner,
+                         DESK_V3_POPUP | DESK_OWNED_NOACTIVATE | (want[j].kind == DU_POPUP_TIP ? DESK_V3_TIP : 0), 1,
+                         want[j].box.x, want[j].box.y, want[j].alt_x, want[j].alt_y, " ")) {
+            if (errno == EAGAIN) return;   /* the queue is full: next turn */
+            fprintf(stderr, "[deskui] pop-up window failed: %s\n", strerror(errno));
+            popups_fallback(w, key); return;
+        }
+        o->popup = want[j]; o->serial = 0; o->popup_ui = key;
+        u->popup_dirty = 1;
+    }
+}
+static void popups_sync(struct du_window *w)
+{
+    popups_sync_view(w, NULL);
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].state > 0) popups_sync_view(w, &w->owned_tools[k]);
+}
+static void owned_present(struct du_owned *o)
+{
+    int width = (int)o->info.width, height = (int)o->info.height, lw = o->width, lh = o->height;
+    int x0 = width, y0 = height, x1 = -1, y1 = -1;
+    for (int y = 0; y < height; y++) {
+        const uint32_t *src = o->back + (size_t)(((2 * y + 1) * lh) / (2 * height)) * lw;
+        uint32_t *dst = o->pixels + (size_t)y * (o->info.stride / 4);
+        for (int x = 0; x < width; x++) {
+            uint32_t value = width == lw ? src[x] : src[((2 * x + 1) * lw) / (2 * width)];
+            if (dst[x] == value) continue;
+            dst[x] = value;
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            y1 = y;
+        }
+    }
+    if (x1 < 0) return;
+    struct du_rect r = {x0, y0, x1 - x0 + 1, y1 - y0 + 1};
+    if (!o->damaged) o->damage = r;
+    else {
+        int l = o->damage.x < r.x ? o->damage.x : r.x, t = o->damage.y < r.y ? o->damage.y : r.y;
+        int rr = o->damage.x + o->damage.w > r.x + r.w ? o->damage.x + o->damage.w : r.x + r.w;
+        int bb = o->damage.y + o->damage.h > r.y + r.h ? o->damage.y + o->damage.h : r.y + r.h;
+        o->damage = (struct du_rect){l, t, rr - l, bb - t};
+    }
+    o->damaged = 1;
+}
+static void owned_damage(struct du_window *w, struct du_owned *o)
+{
+    if (!o->damaged || w->count >= DU_TX_MAX) return;
+    struct ciuki_message m; desk_message(&m, DESK_DAMAGE, 24);
+    desk_put32(m.data + 4, (uint32_t)o->damage.x); desk_put32(m.data + 8, (uint32_t)o->damage.y);
+    desk_put32(m.data + 12, (uint32_t)o->damage.w); desk_put32(m.data + 16, (uint32_t)o->damage.h);
+    if (!owned_queue(w, o, &m)) o->damaged = 0;
+}
+static void owned_cursor(struct du_window *w, struct du_owned *o, unsigned cursor)
+{
+    if (cursor == o->cursor_sent || w->count >= DU_TX_MAX) return;
+    struct ciuki_message m; desk_message(&m, DESK_SET_CURSOR, 8); desk_put32(m.data + 4, cursor);
+    if (!owned_queue(w, o, &m)) o->cursor_sent = cursor;
+}
+/* Paint, damage, cursor and caret of the owned windows (after the main window's). */
+static void owned_turn(struct du_window *w, int dirty)
+{
+    struct du_ui *u = w->ui; struct du_owned *o = &w->owned;
+    /* The dialogs below the current one: repainted when they change state. */
+    for (unsigned k = 0; k < u->dialog_depth && k < DU_DIALOG_DEPTH; k++) {
+        struct du_owned *l = &w->owned_levels[k];
+        if (l->state != 2) continue;
+        if (dirty || u->dialog_stack[k]->dirty) { du_render_dialog_level(u, k); owned_present(l); }
+        owned_damage(w, l);
+        owned_cursor(w, l, DESK_CURSOR_ARROW);
+    }
+    /* fx-bc-ax8: the tool windows, each with its own widget tree. */
+    for (unsigned k = 0; k < DU_TOOLS; k++) {
+        struct du_owned *t = &w->owned_tools[k];
+        if (t->state != 2 || !t->tool) continue;
+        if (dirty || t->tool->dirty) {
+            t->tool->canvas = (struct du_canvas){t->back, t->width, t->height, {0, 0, t->width, t->height}};
+            du_render(t->tool); owned_present(t);
+        }
+        owned_damage(w, t);
+        owned_cursor(w, t, du_cursor_at(t->tool));
+    }
+    /* fx-owned-dialogs-2: the pop-ups (fx-bc-ax8: of every view). */
+    for (unsigned k = 0; k < DU_POPUPS; k++) {
+        struct du_owned *p = &w->owned_popups[k];
+        if (p->state != 2) continue;
+        struct du_ui *pu = p->popup_ui ? p->popup_ui : u;
+        if (dirty || pu->popup_dirty) {
+            struct du_canvas c = {p->back, p->width, p->height, {0, 0, p->width, p->height}};
+            du_render_popup(pu, &p->popup, &c); owned_present(p);
+        }
+        owned_damage(w, p);
+        owned_cursor(w, p, DESK_CURSOR_ARROW);
+    }
+    u->popup_dirty = 0;
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].tool) w->owned_tools[k].tool->popup_dirty = 0;
+    if (o->state != 2) return;
+    if (dirty || u->dialog_dirty) { du_render_dialog(u); owned_present(o); }
+    owned_damage(w, o);
+    int entered = du_view_enter(u);
+    unsigned cursor = du_cursor_at(u);
+    struct du_rect caret = du_active_text_caret(u);
+    du_view_leave(u, entered);
+    owned_cursor(w, o, cursor);
+    if (caret.w > 0 && caret.h > 0) {
+        int right = (int)((int64_t)(caret.x + caret.w) * o->info.width / o->width);
+        int bottom = (int)((int64_t)(caret.y + caret.h) * o->info.height / o->height);
+        caret.x = (int)((int64_t)caret.x * o->info.width / o->width);
+        caret.y = (int)((int64_t)caret.y * o->info.height / o->height);
+        caret.w = right > caret.x ? right - caret.x : 1; caret.h = bottom > caret.y ? bottom - caret.y : 1;
+    } else caret = (struct du_rect){0};
+    if ((caret.x != o->sent_caret.x || caret.y != o->sent_caret.y || caret.w != o->sent_caret.w || caret.h != o->sent_caret.h) && w->count < DU_TX_MAX) {
+        struct ciuki_message m; desk_message(&m, DESK_TEXT_CARET, 20);
+        desk_put32(m.data + 4, (uint32_t)caret.x); desk_put32(m.data + 8, (uint32_t)caret.y);
+        desk_put32(m.data + 12, (uint32_t)caret.w); desk_put32(m.data + 16, (uint32_t)caret.h);
+        if (!owned_queue(w, o, &m)) o->sent_caret = caret;
+    }
+}
+static void owned_logical(const struct du_owned *o, struct ciuki_input_event *e)
+{
+    if (e->type != CIUKI_INPUT_MOTION || !o->info.width || !o->info.height) return;
+    e->value = (int)(((int64_t)e->value * 2 + 1) * o->width / (2 * (int64_t)o->info.width));
+    e->value2 = (int)(((int64_t)e->value2 * 2 + 1) * o->height / (2 * (int64_t)o->info.height));
+}
+/* fx-owned-dialogs-2: a message for a pop-up window. Its input is the input
+ * of the view it belongs to (menus, lists and tips are that view's state, in
+ * its coordinates): the menu loop sees the press, as with Windows' capture. */
+static void popup_message(struct du_window *w, struct du_owned *o, struct desk_packet *p)
+{
+    struct du_ui *u = o->popup_ui ? o->popup_ui : w->ui, *view = o->popup_ui; struct ciuki_message m;
+    int main_view = !view;
+    switch (p->opcode) {
+    case DESK_CONFIGURE:
+        if ((p->flags & DESK_CONFIGURE_COMMITTED) && p->width == o->info.width && p->height == o->info.height) {
+            o->state = 2; u->popup_dirty = 1;
+        }
+        if (p->index && w->dpi) {   /* where the desktop put it: the toolkit's geometry follows */
+            int x = (p->x * 96) / (int)w->dpi, y = (p->y * 96) / (int)w->dpi;
+            if (x != o->popup.at.x || y != o->popup.at.y) {
+                du_popup_placed(u, &o->popup, x, y); o->popup.at.x = x; o->popup.at.y = y;
+                du_invalidate(u, (struct du_rect){0, 0, u->canvas.width, u->canvas.height});
+            }
+        }
+        break;
+    case DESK_CLOSED:
+        fprintf(stderr, "[deskui] pop-up window closed by the desktop (state %d)\n", o->state);
+        o->state = 0; owned_free(o);   /* refused: menus, lists and tips go back inside the windows */
+        popups_fallback(w, view);
+        break;
+    case DESK_PING:
+        desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, p->serial); (void)owned_queue(w, o, &m);
+        break;
+    case DESK_CLOSE_REQUEST: {   /* a press outside it: the menu loop ends */
+        int entered = main_view && o->popup.view ? du_view_enter(u) : 0;
+        du_popups_close(u);
+        du_view_leave(u, entered);
+        break;
+    }
+    case DESK_KEY: case DESK_MOTION: case DESK_BUTTON: {
+        if (p->event.type == CIUKI_INPUT_RESYNC) break;
+        owned_logical(o, &p->event);
+        if (p->event.type == CIUKI_INPUT_MOTION) { p->event.value += o->popup.at.x; p->event.value2 += o->popup.at.y; }
+        int entered = main_view && o->popup.view ? du_view_enter(u) : 0;
+        if (!main_view || !o->popup.view || entered) du_input(u, &p->event);
+        du_view_leave(u, entered);
+        break;
+    }
+    default: break;
+    }
+}
+/* A dialog below the current one: disabled by it, painted when its
+ * activation changes, gone with the stack if the desktop closes it. */
+static void level_message(struct du_window *w, struct du_owned *o, unsigned level, struct desk_packet *p)
+{
+    struct du_ui *u = w->ui; struct ciuki_message m;
+    switch (p->opcode) {
+    case DESK_CONFIGURE:
+        if ((p->flags & DESK_CONFIGURE_COMMITTED) && p->width == o->info.width && p->height == o->info.height) o->state = 2;
+        if (level < u->dialog_depth) u->dialog_stack[level]->dirty = 1;
+        break;
+    case DESK_FOCUS:
+        if (level < u->dialog_depth) { u->dialog_stack[level]->focused = p->focused != 0; u->dialog_stack[level]->dirty = 1; }
+        break;
+    case DESK_CLOSED:
+        fprintf(stderr, "[deskui] owned dialog window closed by the desktop (level %u)\n", level);
+        o->state = 0; owned_free(o);
+        owned_fallback(w);
+        break;
+    case DESK_PING:
+        desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, p->serial); (void)owned_queue(w, o, &m);
+        break;
+    default: break;   /* input: the dialog above it disables it */
+    }
+}
+/* ---- fx-bc-ax8: persistent tool windows ---------------------------------
+ * The floating control bars of an MFC frame (CMiniDockFrameWnd, a
+ * WS_EX_TOOLWINDOW pop-up owned by the frame): their own widget tree, input
+ * and paint; the program hears Close, a lost window, a caption double-click
+ * and a move through the main ui (deskui.h du_tool_open). */
+static void tool_lost(struct du_window *w, struct du_owned *o)
+{
+    struct du_ui *tool = o->tool; int id = o->tool_id;
+    for (unsigned k = 0; k < DU_POPUPS; k++) if (w->owned_popups[k].popup_ui == tool) owned_close(w, &w->owned_popups[k]);
+    if (o->state > 0) owned_close(w, o);
+    owned_free(o);
+    o->state = 0; o->tool = NULL; o->tool_id = 0;
+    if (tool) { du_release(tool); tool->popup_windows = 0; }
+    if (id) du_post(w->ui, DU_EV_ACTIVATE, id, 1);
+}
+static void tool_message(struct du_window *w, struct du_owned *o, struct desk_packet *p)
+{
+    struct du_ui *t = o->tool; struct ciuki_message m;
+    switch (p->opcode) {
+    case DESK_CONFIGURE: {
+        if ((p->flags & DESK_CONFIGURE_COMMITTED) && p->width == o->info.width && p->height == o->info.height) {
+            o->state = 2; if (t) t->dirty = 1;
+        }
+        if (p->index && w->dpi) {   /* where its frame is in the owner's client area */
+            int x = (p->x * 96) / (int)w->dpi, y = (p->y * 96) / (int)w->dpi;
+            if (x != o->origin_x || y != o->origin_y) {
+                o->origin_x = x; o->origin_y = y;
+                if (o->tool_id) du_post(w->ui, DU_EV_CHANGE, o->tool_id, 0);
+            }
+        }
+        break;
+    }
+    case DESK_CLOSED:
+        fprintf(stderr, "[deskui] tool window closed by the desktop (state %d)\n", o->state);
+        o->state = 0;   /* already gone: no CLOSE */
+        tool_lost(w, o);
+        break;
+    case DESK_PING:
+        desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, p->serial); (void)owned_queue(w, o, &m);
+        break;
+    case DESK_FOCUS:
+        if (!t) break;
+        if (!p->focused) du_popups_close(t);
+        du_window_focus(t, p->focused != 0);
+        break;
+    case DESK_CLOSE_REQUEST:
+        if (o->tool_id) du_post(w->ui, DU_EV_ACTIVATE, o->tool_id, 0);
+        break;
+    case DESK_OWNED_CAPTION:
+        if (o->tool_id) du_post(w->ui, DU_EV_ACTIVATE, o->tool_id, 2);
+        break;
+    case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
+        if (!t || p->event.type == CIUKI_INPUT_RESYNC) break;
+        owned_logical(o, &p->event);
+        du_input(t, &p->event);
+        break;
+    default: break;
+    }
+}
+int du_tool_open(struct du_window *w, unsigned slot, struct du_ui *tool, int width, int height, int x, int y,
+                 const char *title, int id)
+{
+    if (!w || slot >= DU_TOOLS || !tool || !id || !title || w->closed || w->closing) { errno = EINVAL; return -1; }
+    for (unsigned k = 0; k < DU_TOOLS; k++)
+        if (k != slot && w->owned_tools[k].state > 0 && w->owned_tools[k].tool == tool) { errno = EBUSY; return -1; }
+    struct du_owned *o = &w->owned_tools[slot];
+    if (o->state > 0) du_tool_close(w, slot);
+    if (owned_create(w, o, width, height, 0, DESK_V3_TOOL, 1, x, y, x, y, title)) return -1;
+    o->tool = tool; o->tool_id = id; o->origin_x = x; o->origin_y = y; o->serial = 0;
+    o->popup = (struct du_popup_box){0}; o->popup_ui = NULL;
+    /* The tool's view: its canvas is the window's back buffer; the program's
+     * sounds, Help and input settings are the main window's. */
+    struct du_ui *u = w->ui;
+    tool->canvas = (struct du_canvas){o->back, width, height, {0, 0, width, height}};
+    tool->sound = u->sound; tool->sound_ctx = u->sound_ctx;
+    tool->help_open = u->help_open; tool->about_open = u->about_open; tool->help_ctx = u->help_ctx;
+    tool->input_layout = u->input_layout; tool->input_blink_ms = u->input_blink_ms;
+    tool->input_wheel_lines = u->input_wheel_lines; tool->input_double_ms = u->input_double_ms;
+    tool->popup_windows = 1; tool->focused_window = 0; tool->dirty = 1;
+    return 0;
+}
+void du_tool_close(struct du_window *w, unsigned slot)
+{
+    if (!w || slot >= DU_TOOLS) return;
+    struct du_owned *o = &w->owned_tools[slot];
+    o->tool_id = 0;   /* the program closed it: no notification */
+    tool_lost(w, o);
+}
+int du_tool_state(const struct du_window *w, unsigned slot)
+{ return w && slot < DU_TOOLS && w->owned_tools[slot].state > 0 ? w->owned_tools[slot].state : 0; }
+int du_tool_place(const struct du_window *w, unsigned slot, int *x, int *y)
+{
+    if (!w || slot >= DU_TOOLS || w->owned_tools[slot].state <= 0) { errno = ENOENT; return -1; }
+    if (x) *x = w->owned_tools[slot].origin_x;
+    if (y) *y = w->owned_tools[slot].origin_y;
+    return 0;
+}
+/* A message for an owned window (header byte 3). */
+static void owned_message(struct du_window *w, struct desk_packet *p)
+{
+    struct du_ui *u = w->ui; struct du_owned *o = owned_find(w, p->owned);
+    if (!o) {   /* a closed window's late traffic; its CLOSED frees its number */
+        if (p->opcode == DESK_CLOSED && p->owned < 64) w->owned_closing &= ~(1ull << p->owned);
+        return;
+    }
+    if (o >= w->owned_popups && o < w->owned_popups + DU_POPUPS) { popup_message(w, o, p); return; }
+    if (o >= w->owned_tools && o < w->owned_tools + DU_TOOLS) { tool_message(w, o, p); return; }
+    if (o != &w->owned) { level_message(w, o, (unsigned)(o - w->owned_levels), p); return; }
+    struct ciuki_message m;
+    switch (p->opcode) {
+    case DESK_CONFIGURE:
+        if ((p->flags & DESK_CONFIGURE_COMMITTED) && p->width == o->info.width && p->height == o->info.height) {
+            o->state = 2; u->dialog_dirty = 1;
+        }
+        break;
+    case DESK_CLOSED:
+        /* Refused (no slot, no owner) or gone: the dialog stays usable inside the window. */
+        fprintf(stderr, "[deskui] owned dialog window closed by the desktop (state %d)\n", o->state);
+        owned_fallback(w);
+        break;
+    case DESK_PING:
+        desk_message(&m, DESK_PONG, 8); desk_put32(m.data + 4, p->serial); (void)owned_queue(w, o, &m);
+        break;
+    case DESK_FOCUS: {
+        int entered = du_view_enter(u);
+        if (!p->focused) {
+            du_pointer_release(u);
+            /* fx-owned-dialogs-2: its menus and lists end with its activation (WM_CANCELMODE). */
+            if (u->popup && u->popup_in_dialog) du_menu_close(u);
+            /* A pop-up (WinHelp context pop-up) closes when it is deactivated. */
+            if (u->dialog.kind && owned_popup(&u->dialog)) du_dialog_close(u);
+        }
+        u->focused_window=p->focused != 0;du_caret_restart(u);
+        du_view_leave(u, entered);
+        u->dialog_dirty = 1;
+        break;
+    }
+    case DESK_CLOSE_REQUEST: {
+        int entered = du_view_enter(u);
+        du_dialog_cancel(u);
+        du_view_leave(u, entered);
+        break;
+    }
+    case DESK_V3_HELP: {   /* the "?" caption button: What's This? (SC_CONTEXTHELP) */
+        int entered = du_view_enter(u);
+        du_context_help(u, 1);
+        du_view_leave(u, entered);
+        u->dialog_dirty = 1;
+        break;
+    }
+    case DESK_KEY: case DESK_MOTION: case DESK_BUTTON: {
+        owned_logical(o, &p->event);
+        int entered = du_view_enter(u);
+        du_input(u, &p->event);
+        du_view_leave(u, entered);
+        break;
+    }
+    default: break;
+    }
+}
+/* Input for the main window while a modal dialog window is open: its owner
+ * is disabled (the desktop redirects activation); keys that were already on
+ * their way go to the dialog, pointer input is dropped. */
+static int owned_modal(const struct du_ui *u)
+{ return u->dialog_shown && u->dialog.kind && !u->dialog.modeless && !owned_popup(&u->dialog); }
+
+#include "areatest_observe.inc"
 int du_window_turn(struct du_window *w, uint64_t now)
 {
+    if (w->ui) du_dialog_unpark(w->ui);   /* fx-nestdlg round 2 */
     if (w->closed) return 0;
     if (flush(w)) return -1;
-    for (unsigned n = 0; n < 32 && w->count < 14; n++) {
+    for (unsigned n = 0; n < 32 && w->count < DU_TX_MAX - 2; n++) {
         struct ciuki_message m;
         int r = next_message(w,&m);
-        if (r < 0) { if (errno == EAGAIN || errno == EINTR) break; w->error = errno; w->closed = 1; return -1; }
-        if (!r) { w->closed = 1; du_release(w->ui); return 0; }
+        if (r < 0) { if (temporary_io(errno)) break; return connection_lost(w, errno, "transport"); }
+        if (!r) {
+            if (!w->closing) fprintf(stderr, "[deskui] desktop connection lost (EOF)\n");
+            w->closed = 1; du_release(w->ui); return 0;
+        }
         struct desk_packet p;
         if (!m.sender_pid || (w->server_pid && m.sender_pid != w->server_pid) ||
             m.data[0] != DESK_SHELL_VERSION || m.data[2] != DESK_RESIZE_MINOR || !desk_parse(&m, 0, NULL, &p)) {
             for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]);
-            w->error = EIO; w->closed = 1; return -1;
+            return connection_lost(w, EIO, "invalid protocol message");   /* l10n-ignore: stderr log reason */
         }
         for (unsigned i=0;i<m.fd_count && i<4;i++) close(m.fds[i]);
         w->server_pid = m.sender_pid;
         if (now > w->ui->now) w->ui->now = now;
+        if (p.owned) { owned_message(w, &p); continue; }   /* fx-owned-dialogs */
         switch (p.opcode) {
         case DESK_CLIPBOARD_EVENT: du_clip_event(&p.clip); break;
+        case DESK_SETTING_CHANGED:   /* fx-sshchk round 5: WM_SETTINGCHANGE */
+            du_setting_note(p.index, p.flags, p.values[0]);   /* dialog.c keeps it for the dialogs */
+            if (p.flags & DESK_SETTING_NOTIFY) {
+                w->ui->dirty = 1;
+                /* fx-sshchk round 7: the program hears the topic, as a Win32 window WM_SETTINGCHANGE */
+                if (w->message) w->message(w, &p, w->user);
+            }
+            break;
+        case DESK_NOTIFY_EVENT:
+            if (w->notify_event) {
+                struct ciuki_notify_event e = {.id = p.serial, .kind = p.flags,
+                    .reason = p.flags == DESK_NOTIFY_CLOSED ? p.values[0] : 0,
+                    .action = p.flags == DESK_NOTIFY_ACTION_INVOKED ? p.values[0] : 0};
+                snprintf(e.key, sizeof(e.key), "%s", p.title);
+                w->notify_event(w, &e, w->user);
+            } else if (w->message) w->message(w, &p, w->user);
+            break;
         case DESK_CONFIGURE:
             if (p.flags & DESK_CONFIGURE_COMMITTED) {
                 if ((!w->configured ? p.serial != 0 : !w->swap_sent || p.serial != w->configure_serial) ||
@@ -370,7 +1164,17 @@ int du_window_turn(struct du_window *w, uint64_t now)
             if(w->ui->input_layout!=p.input_settings[0])w->ui->input_dead=0;
             w->ui->input_layout=p.input_settings[0];w->ui->input_blink_ms=p.input_settings[3];
             w->ui->input_wheel_lines=p.input_settings[6];w->ui->input_double_ms=p.input_settings[9];
-            w->ui->input_caret_on=1;w->ui->input_caret_deadline=0;w->ui->dirty=1;break;
+            du_caret_restart(w->ui);w->ui->dirty=1;
+            if(w->ui->dialog_shown)w->ui->dialog_dirty=1;
+            for(unsigned k=0;k<DU_TOOLS;k++) if(w->owned_tools[k].tool) {
+                struct du_ui *t=w->owned_tools[k].tool;
+                t->input_layout=p.input_settings[0];t->input_blink_ms=p.input_settings[3];
+                t->input_wheel_lines=p.input_settings[6];t->input_double_ms=p.input_settings[9];
+                t->now=w->ui->now;du_caret_restart(t);t->dirty=1;
+            }
+            /* Let property sheets observe the desktop's settings broadcast. */
+            if(w->message) w->message(w,&p,w->user);
+            break;
         case DESK_POWER_EVENT: {
             w->power_serial=p.serial;
             power_answer(w,2); (void)flush(w); /* handler owns the query from here */
@@ -404,12 +1208,20 @@ int du_window_turn(struct du_window *w, uint64_t now)
             w->session = SESSION_NONE; w->session_reply_pending = 0;
             if (p.focused) { if (!w->closing) w->closing = 1; du_release(w->ui); }   /* exit without asking again */
             break;
-        case DESK_FOCUS: du_window_focus(w->ui, p.focused != 0); break;
+        case DESK_FOCUS: if (p.focused) w->sent_text_caret=(struct du_rect){0}; du_window_focus(w->ui, p.focused != 0); break;
         case DESK_DROP_FILES:
             if (w->accept_files) du_emit(w->ui, (struct du_event){.type = DU_EV_DROPFILES, .x = (int)(((int64_t)p.x*2+1)*w->ui->canvas.width/(2*w->info.width)), .y = (int)(((int64_t)p.y*2+1)*w->ui->canvas.height/(2*w->info.height)), .index = (int)p.serial});
             if (w->message) w->message(w, &p, w->user);
             break;
         case DESK_KEY: case DESK_MOTION: case DESK_BUTTON:
+            if (owned_modal(w->ui) && p.event.type != CIUKI_INPUT_RESYNC) {
+                if (p.event.type == CIUKI_INPUT_KEY) {
+                    int entered = du_view_enter(w->ui);
+                    du_input(w->ui, &p.event);
+                    du_view_leave(w->ui, entered);
+                }
+                break;
+            }
             /* Repair remembered input on the desktop's backlog RESYNC too. */
             if(p.event.type==CIUKI_INPUT_MOTION && w->dpi && w->dpi!=96) {
                 p.event.value=(int)(((int64_t)p.event.value*2+1)*w->ui->canvas.width/(2*w->info.width));
@@ -419,16 +1231,20 @@ int du_window_turn(struct du_window *w, uint64_t now)
         default: if (w->message) w->message(w, &p, w->user); break;
         }
     }
-    if (w->power_reply_pending && w->count<16) power_answer(w,w->power_reply_pending-1);
-    if (w->session_reply_pending && w->count<16) session_answer(w, w->session_reply_pending - 1);
-    if (w->close_reply_pending && w->count<16) {
+    if (w->power_reply_pending && w->count < DU_TX_MAX) power_answer(w,w->power_reply_pending-1);
+    if (w->session_reply_pending && w->count < DU_TX_MAX) session_answer(w, w->session_reply_pending - 1);
+    if (w->close_reply_pending && w->count < DU_TX_MAX) {
         struct ciuki_message m; desk_message(&m,DESK_CLOSE_ACK,8);
         desk_put32(m.data+4,(uint32_t)(w->close_reply_pending-1));
         if (!queue(w,&m)) w->close_reply_pending=0;
     }
-    if (!w->closing && !w->present_pending && replacement(w)) { w->error = errno; w->closed = 1; return -1; }
+    if (!w->closing && !w->present_pending && replacement(w)) {
+        /* The old surface remains valid. Retry the proposal on the next
+         * event/heartbeat instead of killing the application on allocation. */
+        fprintf(stderr, "[deskui] surface resize deferred: %s\n", strerror(errno));
+    }
     if (w->closing) {
-        if (w->closing == 1 && w->count < 16) {
+        if (w->closing == 1 && w->count < DU_TX_MAX) {
             if (clip_window==w) du_clip_release(); /* render while the channel is still live */
             struct ciuki_message m; desk_message(&m, DESK_CLOSE, 4);
             if (!queue(w, &m)) w->closing = 2;
@@ -438,17 +1254,30 @@ int du_window_turn(struct du_window *w, uint64_t now)
         return w->closed ? 0 : 1;
     }
     du_tick(w->ui, now);
+    for (unsigned k = 0; k < DU_TOOLS; k++) if (w->owned_tools[k].state == 2 && w->owned_tools[k].tool) du_tick(w->owned_tools[k].tool, now);
     unsigned cursor=du_cursor_at(w->ui);
-    if (w->configured && cursor!=w->cursor_sent && w->count<16) {
+    if (w->configured && cursor!=w->cursor_sent && w->count < DU_TX_MAX) {
         struct ciuki_message m; desk_message(&m,DESK_SET_CURSOR,8); desk_put32(m.data+4,cursor);
         if (!queue(w,&m)) w->cursor_sent=cursor;
     }
     /* ui-look: follow the shell's theme setting (read at once, then a stat every 2 s). */
     if (desk_theme_poll(DESK_SETTINGS_PATH, now)) w->ui->dirty = 1;
-    if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty) { du_render(w->ui);
+    owned_sync(w);   /* fx-owned-dialogs: one owned window per dialog */
+    du_at_observe(w);
+    popups_sync(w);  /* fx-owned-dialogs-2: and per open menu, list and tip */
+    /* A full repaint of the main window (theme, appearance, an application's
+     * dirty = 1) repaints the dialog window too; bounded invalidations
+     * already marked it (du_invalidate). */
+    int dialog_dirty = w->ui->dirty == 1 || w->ui->dirty == 2;
+    if (w->configured && !w->swap_sent && !w->present_pending && w->ui->dirty) {
+        int first=startup.window==w && !startup.render_begin;
+        if (first) startup.render_begin=du_now();
+        du_render(w->ui);
+        if (first) startup.render_end=du_now();
         int mode=w->present_rendered; w->present_rendered=1;
-        du_window_present(w); w->present_rendered=mode; }
-    while (w->configured && w->damaged && w->count < 16 && !w->manual_damage) {
+        du_window_present(w); w->present_rendered=mode;
+        if (first) startup.copy_end=du_now(); }
+    while (w->configured && w->damaged && w->count < DU_TX_MAX && !w->manual_damage) {
         struct ciuki_message m; desk_message(&m, DESK_DAMAGE, 24);
         struct du_rect damage=w->replacement || !w->damage_count ? w->damage : w->damages[0];
         desk_put32(m.data + 4, (uint32_t)damage.x); desk_put32(m.data + 8, (uint32_t)damage.y);
@@ -461,7 +1290,7 @@ int du_window_turn(struct du_window *w, uint64_t now)
             if (!w->count) {
                 m.data[0] = DESK_SHELL_VERSION; m.data[2] = DESK_RESIZE_MINOR;
                 if (!ciuki_channel_send(w->channel,&m,DONTWAIT)) { w->swap_sent = 1; w->damaged = 0; w->damage_count=0; }
-                else if (errno != EAGAIN && errno != EINTR) { w->error = errno; w->closed = 1; return -1; }
+                else if (!temporary_io(errno)) return connection_lost(w, errno, "transport");
             }
             break; /* The pending swap (including EAGAIN) is retried next turn. */
         } else if (!queue(w, &m)) {
@@ -472,25 +1301,69 @@ int du_window_turn(struct du_window *w, uint64_t now)
             w->damaged=w->damage_count!=0;
         } else break;
     }
+    owned_turn(w, dialog_dirty);
+    if (w->configured && !w->closing) {
+        struct du_rect caret=du_active_text_caret(w->ui);
+        /* Logical UI coordinates -> backing-surface coordinates (G23 DPI). */
+        if (caret.w>0 && caret.h>0) {
+            int lw=w->ui->canvas.width,lh=w->ui->canvas.height;
+            int right=(int)((int64_t)(caret.x+caret.w)*w->info.width/lw);
+            int bottom=(int)((int64_t)(caret.y+caret.h)*w->info.height/lh);
+            caret.x=(int)((int64_t)caret.x*w->info.width/lw);
+            caret.y=(int)((int64_t)caret.y*w->info.height/lh);
+            caret.w=right>caret.x ? right-caret.x : 1;
+            caret.h=bottom>caret.y ? bottom-caret.y : 1;
+        }
+        if (caret.w<=0 || caret.h<=0) caret=(struct du_rect){0};
+        if (caret.x!=w->sent_text_caret.x || caret.y!=w->sent_text_caret.y ||
+            caret.w!=w->sent_text_caret.w || caret.h!=w->sent_text_caret.h) {
+            struct ciuki_message m;desk_message(&m,DESK_TEXT_CARET,20);
+            desk_put32(m.data+4,(uint32_t)caret.x);desk_put32(m.data+8,(uint32_t)caret.y);
+            desk_put32(m.data+12,(uint32_t)caret.w);desk_put32(m.data+16,(uint32_t)caret.h);
+            if (!queue(w,&m)) w->sent_text_caret=caret;
+        }
+    }
     return flush(w) ? -1 : 1;
 protocol_error:
-    w->error = EIO; w->closed = 1; return -1;
+    return connection_lost(w, EIO, "invalid protocol message");   /* l10n-ignore: stderr log reason */
 }
 
 int du_window_wait(struct du_window *w, uint64_t deadline)
 {
     for (struct clip_saved *p=clip_saved_head;p;p=p->next) if (p->window==w) return 0;
     struct du_ui *u=w->ui;
-    if (w->closed || (w->closing==1 && w->count<16) || (w->configured && u->dirty &&
-        !w->swap_sent && !w->present_pending && w->count<16)) return 0;
+    if (w->closed || (w->closing==1 && w->count < DU_TX_MAX) || (w->configured && u->dirty &&
+        !w->swap_sent && !w->present_pending && w->count < DU_TX_MAX)) return 0;
+    /* fx-owned-dialogs-2: the owned windows of the dialogs below the current
+     * one and the pop-ups: their damage is written, and a pop-up that needs
+     * painting is served at once. */
+    int owned_damage=w->owned.damaged, popup_open=0;
+    for (unsigned k=0;k<DU_DIALOG_DEPTH;k++) owned_damage|=w->owned_levels[k].damaged;
+    for (unsigned k=0;k<DU_POPUPS;k++) { owned_damage|=w->owned_popups[k].damaged; popup_open|=w->owned_popups[k].state>0; }
+    /* fx-bc-ax8: a tool window that needs painting is served at once. */
+    for (unsigned k=0;k<DU_TOOLS;k++) {
+        const struct du_owned *t=&w->owned_tools[k];
+        owned_damage|=t->damaged;
+        if (t->state==2 && t->tool && (t->tool->dirty || t->tool->popup_dirty) && !w->closing && w->count<DU_TX_MAX-2) return 0;
+    }
+    /* fx-owned-dialogs: a dialog that needs its window, or whose window
+     * needs painting, is served at once like the main window. */
+    if (!w->closing && w->count<DU_TX_MAX-2 && ((u->dialog_owned && u->dialog.kind && !w->owned.state) ||
+        (w->owned.state==2 && u->dialog_dirty) || (u->popup_windows && u->popup_dirty && popup_open))) return 0;
     struct pollfd fds[6]; unsigned n=0;
     fds[n++]=(struct pollfd){w->channel,POLLIN | ((w->count ||
-        (w->configured && w->damaged && !w->manual_damage && !w->swap_sent)) ? POLLOUT : 0),0};
+        (w->configured && w->damaged && !w->manual_damage && !w->swap_sent) || owned_damage) ? POLLOUT : 0),0};
     if (w->completion) fds[n++]=(struct pollfd){w->completion->fd[0],POLLIN,0};
     for (unsigned i=0;i<u->wait_count && i<4;i++)
         if (u->wait_fds[i]>=0) fds[n++]=(struct pollfd){u->wait_fds[i],POLLIN,0};
+    /* Callers with their own I/O deadline must still wake every focused caret,
+     * including owned tool windows sharing this channel. */
+    uint64_t next=du_next_deadline(u);if(next<deadline)deadline=next;
+    for(unsigned k=0;k<DU_TOOLS;k++) if(w->owned_tools[k].state==2 && w->owned_tools[k].tool) {
+        next=du_next_deadline(w->owned_tools[k].tool);if(next<deadline)deadline=next;
+    }
     int r=poll(fds,n,du_wait_ms(du_now(),deadline));
-    if (r<0) return errno==EINTR ? 0 : -1;
+    if (r<0) return temporary_io(errno) ? 0 : -1;
     for (unsigned i=0;i<n;i++) if (fds[i].revents&POLLNVAL) { errno=EBADF; return -1; }
     if (w->completion && fds[1].revents) {
         if (fds[1].revents&(POLLERR|POLLHUP)) { errno=EIO; return -1; }
@@ -509,8 +1382,37 @@ int du_run(struct du_window *w, void (*idle)(void *), void *arg)
     return r;
 }
 
+/* fx-rtfm round 4: MessageBox(NULL, ...) of a program without a window. */
+struct message_run { struct du_window window; struct du_ui ui; int id, answer; };
+static void message_event(struct du_ui *u, const struct du_event *e, void *ctx)
+{
+    struct message_run *m = ctx; (void)u;
+    if (e->type == DU_EV_DIALOG && e->id == m->id && m->answer < 0) { m->answer = e->index; du_window_close(&m->window); }
+}
+int du_message_window(int channel, const char *title, const char *text, int icon,
+                      const char *const *buttons, unsigned count, int def, int cancel)
+{
+    (void)desk_theme_poll(DESK_SETTINGS_PATH, du_now()); desk_theme_logical(1);   /* the metrics window_open uses */
+    int width, height;
+    if (du_message_client_size(title, text, icon, buttons, count, &width, &height)) return -1;
+    struct message_run *m = calloc(1, sizeof(*m));
+    if (!m) return -1;
+    if (du_window_open(&m->window, &m->ui, channel, width, height, title)) { int e = errno; free(m); errno = e; return -1; }
+    m->id = 1; m->answer = -1;
+    m->ui.event = message_event; m->ui.user = m;
+    du_message_main(&m->ui, m->id, title, text, icon, buttons, count, def, cancel);
+    int closed = m->ui.dialog.cancel;   /* the caption's Close and Alt+F4 answer as Esc (IDCANCEL) */
+    int r = du_run(&m->window, NULL, NULL), e = errno;
+    int answer = m->answer >= 0 ? m->answer : r < 0 ? -1 : closed;
+    du_window_destroy(&m->window); free(m);
+    if (answer < 0) errno = e;
+    return answer;
+}
+
 void du_window_destroy(struct du_window *w)
 {
+    du_at_close();
+    if (startup.window==w) startup.window=NULL;
     if (clip_window==w) { du_clip_release(); du_clip_bind(NULL,NULL); clip_window=NULL; }
     struct clip_saved **at=&clip_saved_head,*previous=NULL;
     while (*at) {
@@ -524,7 +1426,16 @@ void du_window_destroy(struct du_window *w)
         if (w->ui) { w->ui->wake=NULL; w->ui->wake_ctx=NULL; }
         du_completion_destroy(w->completion); free(w->completion); w->completion=NULL;
     }
-    if (w->back && w->ui) du_dialog_close(w->ui);
+    while (w->count) {
+        queued_surface_release(&w->tx[w->head]);
+        w->head = (w->head + 1) % DU_TX_MAX; w->count--;
+    }
+    if (w->back && w->ui) du_dialog_close_all(w->ui);
+    if (w->ui) du_dialog_window(w->ui, NULL, 0, 0);
+    owned_free(&w->owned);
+    for (unsigned k = 0; k < DU_DIALOG_DEPTH; k++) owned_free(&w->owned_levels[k]);
+    for (unsigned k = 0; k < DU_POPUPS; k++) owned_free(&w->owned_popups[k]);
+    for (unsigned k = 0; k < DU_TOOLS; k++) { owned_free(&w->owned_tools[k]); w->owned_tools[k].tool = NULL; w->owned_tools[k].state = 0; }
     release_old(w);
     if (w->pixels) { munmap(w->pixels, w->info.allocation_bytes); w->pixels = NULL; }
     free(w->back); w->back = NULL;
@@ -602,7 +1513,7 @@ static int native_clip(void *ctx, struct desk_clip_wire *w, const void *data, st
                 }
             }
             for (unsigned i=0;i<incoming.fd_count;i++) close(incoming.fds[i]);
-        } else if (packet.opcode==DESK_PING) {
+        } else if (packet.opcode==DESK_PING && !packet.owned) {
             struct ciuki_message pong; desk_message(&pong,DESK_PONG,8); pong.data[0]=2; pong.data[2]=1; desk_put32(pong.data+4,packet.serial);
             if (ciuki_channel_send(window->channel,&pong,DONTWAIT) && errno!=EAGAIN && errno!=EINTR) error=-errno;
         } else {

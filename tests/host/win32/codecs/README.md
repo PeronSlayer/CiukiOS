@@ -32,8 +32,23 @@ need no DllMain side effects. Real i386 guest loading remains the lead's gate.
 Supported decode output: ADPCM to signed PCM16 at the source channel count and
 rate; RLE4/RLE8 to indexed 8-bit DIBs; Video 1 to indexed 8-bit or RGB555 DIBs;
 Cinepak to BGR24. ADPCM retains its source rate; the separate ACM PCM
-converter supports channel/bit-depth/rate conversion. No encoder or silent
-codec substitution is provided.
+converter supports channel/bit-depth/rate conversion. The fx-bc continuation
+adds PCM U8/S16 mono/stereo to four-bit IMA and Microsoft ADPCM at the source
+rate and channel count, through ACM streams and driver messages. Partial input
+blocks wait for END; BLOCKALIGN retains them even with END. An encoded final
+block repeats its final source frame to fill the block; a WAVE writer records
+the actual sample count in fact. The native Recorder uses the same encoder
+and checks every saved byte and decoded sample with the independent Python
+oracle. GSM 6.10 uses WAV49 (65 bytes/320 mono samples), pinned libgsm with its
+original COPYRIGHT, per-stream histories and START/reset. Its encoded bytes
+and decoded samples match the independent installed libgsm. Recorder can
+encode GSM while recording and retains editable PCM. There is no silent
+codec substitution.
+VfW compression implements query/format/size/begin/compress/end for RLE4/8,
+MS Video 1 and Cinepak. All outputs are independent keyframes. Video 1 uses
+two colors per block; Cinepak uses a fixed RGB332 codebook. These simple
+lossy encoders expose no quality settings. Authored AVI read-backs through
+FFmpeg independently check format interoperability and frame geometry.
 The decoder retains skipped pixels and Cinepak books within a stream. Callers
 must preserve their output DIB across delta frames and restart after malformed
 input; errors may leave a partial frame or changed codebook. ACM supports

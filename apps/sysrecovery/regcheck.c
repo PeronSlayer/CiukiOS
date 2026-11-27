@@ -51,8 +51,8 @@
 #define PATH 96u
 #define PENDING RC_BACKUP_DIR "/RESTORE.PND"
 
-static const char *const roots[RC_ROOTS] = { "System", "Programs" };
-const char *rc_root_name(unsigned i) { return i < RC_ROOTS ? roots[i] : i == RC_ROOTS ? "Win32 machine" : NULL; }
+static const char *const roots[RC_ROOTS] = { "System", "Programs" }; /* l10n-ignore: registry root ids, stored backup comment, file header */
+const char *rc_root_name(unsigned i) { return i < RC_ROOTS ? roots[i] : i == RC_ROOTS ? "Win32 machine" : NULL; } /* l10n-ignore: registry root ids, stored backup comment, file header */
 
 static uint32_t crc32(uint32_t crc, const uint8_t *p, size_t n)
 {
@@ -164,13 +164,17 @@ static const char *const slots[RC_SLOTS] = { RC_MACHINE "/SYSTEM.CRG.0", RC_MACH
 /* A committed Win32 machine hive slot (apps/w32srv/storage.c: 40-byte CRG1
  * header for hive 0, CRC-32 of the first 28 header bytes and of the text,
  * the COMMITTED mark); its loader takes the valid slot with the higher
- * sequence, so only that one is backed up. */
+ * sequence, so only that one is backed up. fx-w32fix round 2: the broker
+ * rewrites a slot in place, so the file may be longer than its record; the
+ * CRC-checked declared length is the record, later bytes are stale (the
+ * loader's rule, storage.c valid()). The file is backed up and restored
+ * whole. */
 #define CRG_HEADER 40u
 static bool slot_valid(const uint8_t *b, size_t n, uint64_t *sequence)
 {
     if (n < CRG_HEADER || memcmp(b, "CRG1", 4) || rd32(b + 4) != 1 || rd32(b + 8) != 0 || rd32(b + 20) > RC_MAX_BYTES ||
-        n != CRG_HEADER + (size_t)rd32(b + 20) || rd32(b + 36) || rd32(b + 28) != crc32(0, b, 28) ||
-        rd32(b + 24) != crc32(0, b + CRG_HEADER, n - CRG_HEADER) || rd32(b + 32) != 0x43524731u) return false;
+        n - CRG_HEADER < (size_t)rd32(b + 20) || rd32(b + 36) || rd32(b + 28) != crc32(0, b, 28) ||
+        rd32(b + 24) != crc32(0, b + CRG_HEADER, rd32(b + 20)) || rd32(b + 32) != 0x43524731u) return false;
     *sequence = rd32(b + 12) | (uint64_t)rd32(b + 16) << 32;
     return *sequence && *sequence != UINT64_MAX;
 }
@@ -184,40 +188,6 @@ static int active_slot(const char *root)
         free(b);
     }
     return best;
-}
-
-/* The files one backup holds. */
-static int collect(const char *root, char (*paths)[PATH], unsigned *count)
-{
-    *count = 0;
-    char p[512];
-    struct stat st;
-    for (unsigned i = 0; i < RC_ROOTS; i++) {
-        char *text = NULL; size_t n;
-        int e = root_text(root, i, &text, &n);
-        free(text);
-        if (e == -ENOENT) continue;
-        if (e) return e;
-        snprintf(paths[(*count)++], PATH, RC_MACHINE "/%s.reg", roots[i]);
-    }
-    int slot = active_slot(root);
-    if (slot >= 0) snprintf(paths[(*count)++], PATH, "%s", slots[slot]);
-    static const char *const files[] = { "/system/BOOT.CFG", "/system/HWPROF.CFG" };
-    for (unsigned i = 0; i < 2; i++)
-        if (!full(p, sizeof(p), root, files[i]) && !stat(p, &st) && S_ISREG(st.st_mode)) snprintf(paths[(*count)++], PATH, "%s", files[i]);
-    if (full(p, sizeof(p), root, "/system/settings")) return -ENAMETOOLONG;
-    DIR *d = opendir(p);
-    if (d) {
-        struct dirent *e;
-        while ((e = readdir(d)) && *count < RC_MAX_FILES) {
-            size_t n = strlen(e->d_name);
-            if (n < 5 || n > 48 || strcasecmp(e->d_name + n - 4, ".cfg")) continue;
-            snprintf(paths[*count], PATH, "/system/settings/%s", e->d_name);
-            (*count)++;
-        }
-        closedir(d);
-    }
-    return 0;
 }
 
 /* Parse and verify an archive in memory; entries point into it. */
@@ -289,17 +259,128 @@ static int local_list(const char *root, struct rc_backup *out, unsigned max)
     return (int)n;
 }
 
-static int local_backup(const char *root, const char *comment, int64_t now, bool started, struct rc_backup *made)
+/* ---- a backup in two steps (fx-w32fix round 3, lead decision 2) ----
+ * The capture holds the files of one backup in memory, read once, so the
+ * archive is immutable whatever changes afterwards. Its registry part
+ * (rc_capture_registry) is taken where the registry is consistent: in the
+ * broker, on its thread, between requests, with the Win32 machine hive from
+ * the broker's memory. The rest (rc_capture_backup: the configuration
+ * files, the archive, the rotation and the durable write) needs no registry
+ * state and runs on a worker, so no registry client waits for the disk. */
+struct rc_capture {
+    unsigned count;
+    size_t used;                        /* payload bytes, <= RC_MAX_BYTES */
+    char paths[RC_MAX_FILES][PATH];
+    uint8_t *data[RC_MAX_FILES];
+    size_t sizes[RC_MAX_FILES];
+};
+void rc_capture_free(struct rc_capture *c)
 {
-    char (*paths)[PATH] = calloc(RC_MAX_FILES, PATH);
+    if (!c) return;
+    for (unsigned i = 0; i < c->count; i++) if (c->data[i]) { memset(c->data[i], 0, c->sizes[i]); free(c->data[i]); }
+    free(c);
+}
+/* Takes `data` (malloc-owned) in every case. */
+static int capture_add(struct rc_capture *c, const char *path, uint8_t *data, size_t n)
+{
+    if (c->count >= RC_MAX_FILES || strlen(path) >= PATH || n > RC_MAX_BYTES - c->used) { free(data); return -E2BIG; }
+    memcpy(c->paths[c->count], path, strlen(path) + 1);
+    c->data[c->count] = data; c->sizes[c->count] = n; c->count++; c->used += n;
+    return 0;
+}
+static int capture_file(const char *root, struct rc_capture *c, const char *path)
+{
+    char p[512]; uint8_t *data = NULL; size_t n = 0;
+    int e = full(p, sizeof(p), root, path);
+    if (!e) e = read_all(p, &data, &n, RC_MAX_BYTES);
+    return e ? e : capture_add(c, path, data, n);
+}
+int rc_capture_registry(const char *root, int hive_given, uint8_t *hive, size_t hive_bytes, unsigned hive_slot,
+                        struct rc_capture **out)
+{
+    *out = NULL;
+    struct rc_capture *c = calloc(1, sizeof(*c));
+    int e = c ? 0 : -ENOMEM;
+    /* The broker's native roots: their committed texts (a cut write is
+     * finished first, as the broker's own reader does). */
+    for (unsigned i = 0; !e && i < RC_ROOTS; i++) {
+        char *text = NULL; size_t n = 0;
+        int r = root_text(root, i, &text, &n);
+        if (r == -ENOENT) continue;
+        if (r) { e = r; break; }
+        char path[PATH]; snprintf(path, sizeof(path), RC_MACHINE "/%s.reg", roots[i]);
+        e = capture_add(c, path, (uint8_t *)text, n);
+    }
+    if (!e && hive_given) {
+        /* The broker's image of the hive (wr_hive_image), or none yet. */
+        if (hive && hive_slot >= RC_SLOTS) e = -EINVAL;
+        else if (hive) { e = capture_add(c, slots[hive_slot], hive, hive_bytes); hive = NULL; }
+    } else if (!e) {
+        /* No broker memory (host fixtures, Setup): the committed slot file,
+         * whole (its loader takes the valid slot with the higher sequence). */
+        int slot = active_slot(root);
+        if (slot >= 0) e = capture_file(root, c, slots[slot]);
+    }
+    free(hive);
+    if (e) { rc_capture_free(c); return e; }
+    *out = c;
+    return 0;
+}
+/* BOOT.CFG, HWPROF.CFG and the .cfg files of C:\SYSTEM\SETTINGS, from the
+ * disk (Windows 98's Registry Checker adds the system files Scanreg.ini's
+ * Files= names: Resource Kit table 31.5). */
+static int capture_files(const char *root, struct rc_capture *c)
+{
+    char p[512]; struct stat st; int e = 0;
+    static const char *const files[] = { "/system/BOOT.CFG", "/system/HWPROF.CFG" };
+    for (unsigned i = 0; !e && i < 2; i++)
+        if (!full(p, sizeof(p), root, files[i]) && !stat(p, &st) && S_ISREG(st.st_mode)) e = capture_file(root, c, files[i]);
+    if (e) return e;
+    if (full(p, sizeof(p), root, "/system/settings")) return -ENAMETOOLONG;
+    DIR *d = opendir(p);
+    if (d) {
+        struct dirent *en; char path[PATH];
+        while (!e && (en = readdir(d)) && c->count < RC_MAX_FILES) {
+            size_t n = strlen(en->d_name);
+            if (n < 5 || n > 48 || strcasecmp(en->d_name + n - 4, ".cfg")) continue;
+            snprintf(path, sizeof(path), "/system/settings/%s", en->d_name);
+            e = capture_file(root, c, path);
+        }
+        closedir(d);
+    }
+    return e;
+}
+/* The CRB1 image of a capture (format in the header comment). */
+static int capture_image(const struct rc_capture *c, const char *comment, int64_t now, bool started, uint8_t **out, size_t *bytes)
+{
+    *out = NULL; *bytes = 0;
+    size_t size = HEADER + (size_t)c->count * ENTRY + c->used + 4;
+    uint8_t *blob = malloc(size);
+    if (!blob) return -ENOMEM;
+    memset(blob, 0, HEADER + (size_t)c->count * ENTRY);
+    memcpy(blob, "CRB1", 4); wr32(blob + 4, 1); memcpy(blob + 8, &now, 8);
+    wr32(blob + 16, c->count); wr32(blob + 20, started ? 1 : 0);
+    if (comment) strncpy((char *)blob + 24, comment, RC_COMMENT - 1);
+    uint8_t *payload = blob + HEADER + c->count * ENTRY;
+    for (unsigned i = 0; i < c->count; i++) {
+        uint8_t *en = blob + HEADER + i * ENTRY;
+        memcpy(en, c->paths[i], strlen(c->paths[i]) + 1);
+        wr32(en + PATH, (uint32_t)c->sizes[i]); wr32(en + PATH + 4, crc32(0, c->data[i], c->sizes[i]));
+        memcpy(payload, c->data[i], c->sizes[i]); payload += c->sizes[i];
+    }
+    wr32(blob + size - 4, crc32(0, blob, size - 4));
+    *out = blob; *bytes = size;
+    return 0;
+}
+/* Rotation (at most RC_MAX_BACKUPS kept: the oldest go first) and the
+ * durable write of a new RBnnn.CRB under the lowest free number. */
+static int store_backup(const char *root, const uint8_t *blob, size_t size, char name[16])
+{
     struct rc_backup *list = calloc(100, sizeof(*list));
-    uint8_t *blob = NULL;
-    unsigned count = 0;
-    int e = !paths || !list ? -ENOMEM : collect(root, paths, &count);
-    if (!e) e = mkdirs(root, RC_BACKUP_DIR);
+    if (!list) return -ENOMEM;
+    int e = mkdirs(root, RC_BACKUP_DIR);
     int listed = e ? 0 : local_list(root, list, 100);
     if (listed < 0) e = listed;
-    /* Keep at most RC_MAX_BACKUPS - 1 before adding: delete the oldest. */
     char dir[512], path[600];
     if (!e) e = full(dir, sizeof(dir), root, RC_BACKUP_DIR);
     for (int i = listed - 1; !e && i >= RC_MAX_BACKUPS - 1; i--) {
@@ -307,7 +388,6 @@ static int local_backup(const char *root, const char *comment, int64_t now, bool
         if (unlink(path) && errno != ENOENT) e = -errno;
         list[i].name[0] = 0;
     }
-    /* The lowest free RB number. */
     unsigned number = 0;
     for (; !e && number < 100; number++) {
         bool used = false;
@@ -315,58 +395,96 @@ static int local_backup(const char *root, const char *comment, int64_t now, bool
         if (!used) break;
     }
     if (!e && number >= 100) e = -ENOSPC;
-    size_t size = HEADER + (size_t)count * ENTRY + 4, used = 0;
-    uint8_t **data = calloc(count ? count : 1, sizeof(*data));
-    size_t *sizes = calloc(count ? count : 1, sizeof(*sizes));
-    if (!e && (!data || !sizes)) e = -ENOMEM;
-    for (unsigned i = 0; !e && i < count; i++) {
-        char p[512];
-        if ((e = full(p, sizeof(p), root, paths[i]))) break;
-        if ((e = read_all(p, &data[i], &sizes[i], RC_MAX_BYTES))) break;
-        used += sizes[i];
-        if (used > RC_MAX_BYTES) e = -E2BIG;
-    }
-    if (!e && !(blob = malloc(size + used))) e = -ENOMEM;
     if (!e) {
-        memset(blob, 0, HEADER + (size_t)count * ENTRY);
-        memcpy(blob, "CRB1", 4); wr32(blob + 4, 1); memcpy(blob + 8, &now, 8);
-        wr32(blob + 16, count); wr32(blob + 20, started ? 1 : 0);
-        if (comment) strncpy((char *)blob + 24, comment, RC_COMMENT - 1);
-        uint8_t *payload = blob + HEADER + count * ENTRY;
-        for (unsigned i = 0; i < count; i++) {
-            uint8_t *en = blob + HEADER + i * ENTRY;
-            memcpy(en, paths[i], strlen(paths[i]) + 1);
-            wr32(en + PATH, (uint32_t)sizes[i]); wr32(en + PATH + 4, crc32(0, data[i], sizes[i]));
-            memcpy(payload, data[i], sizes[i]); payload += sizes[i];
-        }
-        size += used;
-        wr32(blob + size - 4, crc32(0, blob, size - 4));
         snprintf(path, sizeof(path), "%s/RB%03u.CRB", dir, number);
         e = write_new(path, blob, size);
         if (e) unlink(path);
     }
+    if (!e) snprintf(name, 16, "RB%03u.CRB", number);
+    free(list);
+    return e;
+}
+int rc_capture_backup(const char *root, struct rc_capture *c, const char *comment, int64_t now, bool started, struct rc_backup *made)
+{
+    if (!c) return -EINVAL;
+    uint8_t *blob = NULL; size_t size = 0; char name[16] = { 0 };
+    int e = capture_files(root, c);
+    if (!e) e = capture_image(c, comment, now, started, &blob, &size);
+    if (!e) e = store_backup(root, blob, size, name);
+    free(blob);
     if (!e && made) {
         memset(made, 0, sizeof(*made));
-        snprintf(made->name, sizeof(made->name), "RB%03u.CRB", number);
-        made->created = now; made->files = count; made->bytes = (uint32_t)used; made->started = started; made->valid = true;
+        memcpy(made->name, name, sizeof(made->name));
+        made->created = now; made->files = c->count; made->bytes = (uint32_t)c->used; made->started = started; made->valid = true;
         if (comment) strncpy(made->comment, comment, RC_COMMENT - 1);
     }
-    for (unsigned i = 0; data && i < count; i++) free(data[i]);
-    free(data); free(sizes); free(blob); free(list); free(paths);
+    return e;
+}
+static int local_backup(const char *root, const char *comment, int64_t now, bool started, struct rc_backup *made)
+{
+    struct rc_capture *c = NULL;
+    int e = rc_capture_registry(root, 0, NULL, 0, 0, &c);
+    if (!e) e = rc_capture_backup(root, c, comment, now, started, made);
+    rc_capture_free(c);
+    return e;
+}
+/* fx-w32fix round 4 (lead decision 2): the in-memory CRB of a capture, with
+ * the configuration files added (System Backup's export and System
+ * Recovery's REGISTRY stream, on their workers). */
+int rc_capture_export(const char *root, struct rc_capture *c, const char *comment, int64_t now, bool started,
+                      uint8_t **out, size_t *bytes)
+{
+    if (!c || !out || !bytes) return -EINVAL;
+    *out = NULL; *bytes = 0;
+    int e = capture_files(root, c);
+    return e ? e : capture_image(c, comment, now, started, out, bytes);
+}
+/* ST-14: an export image for System Backup. Unlike rc_backup it neither
+ * writes into the ScanReg backup directory nor deletes the oldest backup,
+ * so exporting never displaces a known-good ScanReg recovery point. */
+int rc_snapshot(const char *root, const char *comment, int64_t now, bool started, uint8_t **out, size_t *bytes)
+{
+    if (!out || !bytes) return -EINVAL;
+    *out = NULL; *bytes = 0;
+#if RC_REMOTE
+    if (!root || !*root) return -EOPNOTSUPP;
+#endif
+    struct rc_capture *c = NULL;
+    int e = rc_capture_registry(root, 0, NULL, 0, 0, &c);
+    if (!e) e = rc_capture_export(root, c, comment, now, started, out, bytes);
+    rc_capture_free(c);
     return e;
 }
 
 static int64_t local_day(int64_t t, int offset_minutes) { int64_t l = t + offset_minutes * 60; return l >= 0 ? l / 86400 : (l - 86399) / 86400; }
-static int local_daily(const char *root, int64_t now, int utc_offset_minutes, int *made)
+/* 1 when a valid backup made after a completed start exists for the local
+ * day of `now`, 0 when none, -errno. */
+static int daily_done(const char *root, int64_t now, int utc_offset_minutes)
 {
-    *made = 0;
     struct rc_backup list[RC_MAX_BACKUPS + 4];
     int n = local_list(root, list, RC_MAX_BACKUPS + 4);
     if (n < 0) return n;
     for (int i = 0; i < n; i++)
         if (list[i].valid && list[i].started &&
-            local_day(list[i].created, utc_offset_minutes) == local_day(now, utc_offset_minutes)) return 0;
-    int e = local_backup(root, "Daily backup", now, true, NULL);
+            local_day(list[i].created, utc_offset_minutes) == local_day(now, utc_offset_minutes)) return 1;
+    return 0;
+}
+static const char daily_comment[] = "Daily backup"; /* l10n-ignore: registry root ids, stored backup comment, file header */
+int rc_capture_daily(const char *root, struct rc_capture *c, int64_t now, int utc_offset_minutes, int *made, struct rc_backup *record)
+{
+    *made = 0;
+    int done = daily_done(root, now, utc_offset_minutes);
+    if (done) return done < 0 ? done : 0;
+    int e = rc_capture_backup(root, c, daily_comment, now, true, record);
+    if (!e) *made = 1;
+    return e;
+}
+static int local_daily(const char *root, int64_t now, int utc_offset_minutes, int *made)
+{
+    *made = 0;
+    int done = daily_done(root, now, utc_offset_minutes);
+    if (done) return done < 0 ? done : 0;
+    int e = local_backup(root, daily_comment, now, true, NULL);
     if (!e) *made = 1;
     return e;
 }
@@ -391,8 +509,8 @@ static char *with_generation(const uint8_t *text, size_t n, uint64_t generation,
 {
     char *b = malloc(n + 64);
     if (!b) return NULL;
-    size_t used = (size_t)snprintf(b, 64, "; ciuki-registry generation=%llu\n", (unsigned long long)generation);
-    static const char prefix[] = "; ciuki-registry generation=";
+    size_t used = (size_t)snprintf(b, 64, "; ciuki-registry generation=%llu\n", (unsigned long long)generation); /* l10n-ignore: registry root ids, stored backup comment, file header */
+    static const char prefix[] = "; ciuki-registry generation="; /* l10n-ignore: registry root ids, stored backup comment, file header */
     for (size_t i = 0; i < n;) {
         size_t end = i;
         while (end < n && text[end] != '\n') end++;
@@ -422,7 +540,7 @@ static int install_root(const char *root, unsigned i, const uint8_t *text, size_
     free(body);
     return e;
 }
-/* Only what collect() gathers, and the legacy roots of pre-sec-k06 backups. */
+/* Only what a capture gathers (rc_capture_registry, capture_files), and the legacy roots of pre-sec-k06 backups. */
 static bool entry_known(const char *path)
 {
     if (strstr(path, "..")) return false;
@@ -617,6 +735,57 @@ int rc_stage_restore(const char *root, const char *name)
     struct stat st;
     return stat(marker, &st) ? write_new(marker, text, (size_t)n) : replace(marker, text, (size_t)n);
 }
+/* fx-bc-st2: System Recovery's REGISTRY participant. The verified CRB from
+ * a recovery set joins the ScanReg backups and becomes the restore of the
+ * next start, so the broker installs it before anything uses the registry
+ * (ScanReg /Restore). Idempotent: an identical backup already present is
+ * reused, so a retried application never adds a second copy. */
+int rc_import(const char *root, const char *crb, char name[16])
+{
+    if (!crb || !name) return -EINVAL;
+    name[0] = 0;
+#if RC_REMOTE
+    if (!root || !*root) return -EOPNOTSUPP;
+#endif
+    struct archive incoming, other;
+    int e = archive_open(crb, &incoming, NULL);
+    if (e) return e;
+    struct rc_backup *list = calloc(100, sizeof(*list));
+    char dir[512], path[600];
+    e = !list ? -ENOMEM : mkdirs(root, RC_BACKUP_DIR);
+    if (!e) e = full(dir, sizeof(dir), root, RC_BACKUP_DIR);
+    int listed = e ? 0 : local_list(root, list, 100);
+    if (listed < 0) e = listed;
+    for (int i = 0; !e && !name[0] && i < listed; i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, list[i].name);
+        if (archive_open(path, &other, NULL)) continue;
+        if (other.size == incoming.size && !memcmp(other.data, incoming.data, other.size)) memcpy(name, list[i].name, 16);
+        free(other.data);
+    }
+    if (!e && !name[0]) {
+        for (int i = listed - 1; !e && i >= RC_MAX_BACKUPS - 1; i--) {
+            snprintf(path, sizeof(path), "%s/%s", dir, list[i].name);
+            if (unlink(path) && errno != ENOENT) e = -errno;
+            list[i].name[0] = 0;
+        }
+        unsigned number = 0;
+        for (; !e && number < 100; number++) {
+            bool used = false;
+            for (int i = 0; i < listed; i++) if (list[i].name[0] && (unsigned)atoi(list[i].name + 2) == number) used = true;
+            if (!used) break;
+        }
+        if (!e && number >= 100) e = -ENOSPC;
+        if (!e) {
+            snprintf(path, sizeof(path), "%s/RB%03u.CRB", dir, number);
+            e = write_new(path, incoming.data, incoming.size);
+            if (e) unlink(path); else snprintf(name, 16, "RB%03u.CRB", number);
+        }
+    }
+    if (!e) e = rc_stage_restore(root, name);
+    if (e) name[0] = 0;
+    free(incoming.data); free(list);
+    return e;
+}
 int rc_pending(const char *root, char name[16])
 {
     name[0] = 0;
@@ -667,7 +836,6 @@ void rc_wire_get(struct rc_backup *b, const uint8_t in[RC_WIRE])
 #if RC_REMOTE
 /* One request to the registry broker: a 32-byte header (version 1, then
  * op-specific words) and an optional tail; errno comes back as -errno. */
-static struct reg_remote broker = { .fd = -1 };
 static int ask(unsigned op, const void *tail, size_t tail_bytes, uint8_t *out, size_t cap, size_t *used)
 {
     uint8_t in[32 + 64];
@@ -675,7 +843,22 @@ static int ask(unsigned op, const void *tail, size_t tail_bytes, uint8_t *out, s
     memset(in, 0, 32); wr32(in, 1);
     if (tail_bytes) memcpy(in + 32, tail, tail_bytes);
     size_t got = 0;
-    if (reg_registry_rpc(&broker, op, in, 32 + tail_bytes, out, cap, &got)) return -(errno ? errno : EIO);
+    /* A checker operation owns its endpoint. A startup daily backup must
+     * not leave a cached lease for a later manual/self-test backup, across
+     * service replacement or cancellation. Never replay an uncertain write. */
+    struct reg_remote broker = { .fd = -1 };
+    /* fx-w32fix round 2 (lead decision 4): a backup copies the registry
+     * inside the broker (hive commit, every root and the active hive slot,
+     * a new archive written and synced); it took 5682 ms on the trial image
+     * (a7530f8447db02dc), past the interactive 5 s RPC limit, so the
+     * desktop's registry-daily worker gave up (-110) while the broker went
+     * on and made the backup. Backups are background jobs (the desktop's
+     * daily worker, the Registry Checker window's worker): their request
+     * gets a background deadline. */
+    if (op == RB_CHECKER_BACKUP || op == RB_CHECKER_DAILY) broker.deadline_ms = REG_RPC_BACKGROUND_MS;
+    int error=reg_registry_rpc(&broker, op, in, 32 + tail_bytes, out, cap, &got) ? -(errno ? errno : EIO) : 0;
+    reg_remote_close(&broker);
+    if (error) return error;
     if (got < 32 || rd32(out) != 1) return -EIO;
     if (used) *used = got;
     return 0;
@@ -786,4 +969,39 @@ int rc_status(const char *root, struct rc_status *s)
     int e = local_scan(root, &s->damaged);
     if (!e && rc_pending(root, s->pending) < 0) s->pending[0] = 0;
     return e;
+}
+
+/* ---- fx-bc-st2: System Recovery capture requests (the broker's job,
+ * apps/registry/recovery.c; wire ops RB_RECOVERY_*). Administrators only. */
+int rc_recovery_capture(unsigned drive)
+{
+    if (drive < 2 || drive > 25) return -EINVAL;
+#if RC_REMOTE
+    uint8_t in[32], out[64]; size_t got = 0;
+    memset(in, 0, sizeof(in)); wr32(in, 1); wr32(in + 4, drive);
+    struct reg_remote broker = { .fd = -1 };
+    int e = reg_registry_rpc(&broker, RB_RECOVERY_CAPTURE, in, sizeof(in), out, sizeof(out), &got) ? -(errno ? errno : EIO) : 0;
+    reg_remote_close(&broker);
+    if (!e && (got < 32 || rd32(out) != 1)) e = -EIO;
+    return e;
+#else
+    return -EOPNOTSUPP;
+#endif
+}
+int rc_recovery_status(struct rc_recovery *s)
+{
+    if (!s) return -EINVAL;
+    memset(s, 0, sizeof(*s));
+#if RC_REMOTE
+    uint8_t reply[64]; size_t got = 0;
+    int e = ask(RB_RECOVERY_STATUS, NULL, 0, reply, sizeof(reply), &got);
+    if (!e && got != sizeof(reply)) e = -EIO;
+    if (e) return e;
+    s->state = rd32(reply + 4); s->error = (int32_t)rd32(reply + 8); s->drive = rd32(reply + 12);
+    s->files = rd32(reply + 16);
+    memcpy(&s->bytes, reply + 24, 8); memcpy(&s->transaction, reply + 32, 8);
+    return 0;
+#else
+    return -EOPNOTSUPP;
+#endif
 }

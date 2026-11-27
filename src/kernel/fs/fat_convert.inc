@@ -325,7 +325,7 @@ static int cv_run(struct fat_volume *v, struct blkdev *parent, uint64_t start, b
     if (fs_rd32(boot+28)!=start) { e=-FS_EINVAL; goto out; }
     if ((e=cv_tree(p))) goto out;
     p->records=2*p->fat+p->directory_sectors+5;
-    if (boot_volume && p->records>8192) { e=-FS_EOPNOTSUPP; goto out; }
+    if (boot_volume && p->records>10922) { e=-FS_EOPNOTSUPP; goto out; }
     p->journal_sectors=(2*p->records+v->spc-1)/v->spc*v->spc;
     if ((e=cv_free_run(p,p->root_sectors/v->spc,&p->root_old))) goto out;
     uint32_t journal;
@@ -361,23 +361,100 @@ int fat_convert_boot(struct fat_volume *v,struct blkdev *parent,uint64_t start)
 { return cv_run(v,parent,start,true); }
 /* The capability is carried by both stages. Check the same complete loader
  * CRC as the native MBR, not merely a string in an otherwise foreign disk. */
-int fat_convert_boot_loader(struct blkdev *dev,uint64_t start,uint64_t sectors)
+static int cv_boot_loader_at(struct blkdev *dev,uint32_t loader)
 {
-    uint8_t b[512]; int e=cv_read(dev,0,b); if (e) return e;
-    if (start!=2048 || memcmp(b+436,"CKD1",4) || fs_rd16(b+510)!=0xaa55 ||
-        fs_rd32(b+454)!=start || fs_rd32(b+458)!=sectors || !(b[446]&0x80)) return -FS_EOPNOTSUPP;
-    if ((e=cv_read(dev,1,b))) return e;
+    uint8_t b[512];int e;
+    if ((e=cv_read(dev,loader,b))) return e;
     if (memcmp(b,"CLDR",4) || fs_rd16(b+4)!=1 || fs_rd16(b+6)!=48 ||
         fs_rd16(b+14)!=16 || fs_rd16(b+12)<16 || fs_rd16(b+12)>=24576) return -FS_EOPNOTSUPP;
     uint32_t expected=fs_rd32(b+8),crc=~0u;
     for (unsigned sector=0;sector<48;sector++) {
-        if (sector && (e=cv_read(dev,sector+1,b))) return e;
+        if (sector && (e=cv_read(dev,sector+loader,b))) return e;
         for (unsigned i=sector ? 0 : 16;i<512;i++) {
             crc^=b[i];
             for (unsigned j=0;j<8;j++) crc=(crc>>1)^(0xedb88320u&(0u-(crc&1)));
         }
     }
     return ~crc==expected && !memcmp(b+472,"G29DCVT1",8) ? 0 : -FS_EOPNOTSUPP;
+}
+int fat_convert_boot_loader(struct blkdev *dev,uint64_t start,uint64_t sectors)
+{
+    uint8_t b[512];int e=cv_read(dev,0,b);if(e)return e;
+    if(start<49 || start>UINT32_MAX || memcmp(b+436,"CKD1",4) || fs_rd16(b+510)!=0xaa55 ||
+       fs_rd32(b+454)!=start || fs_rd32(b+458)!=sectors || b[446]!=0x80)return -FS_EOPNOTSUPP;
+    uint32_t loader=fs_rd32(b+432);if(!loader)loader=1;
+    if(loader>976 || loader+48>start || (loader!=1 && memcmp(b+430,"LP",2)))return -FS_EOPNOTSUPP;
+    return cv_boot_loader_at(dev,loader);
+}
+/* A foreign/old loader is replaced only from the running system's protected
+ * templates. Stage in zero pre-partition sectors; publish the MBR last. */
+int fat_convert_boot_prepare(struct fat_volume *v,struct blkdev *dev,uint64_t start,uint64_t sectors,bool install)
+{
+    int e=fat_convert_boot_loader(dev,start,sectors);if(e!=-FS_EOPNOTSUPP)return e;
+    if(!v || !v->mounted || start<49 || start>UINT32_MAX || !blkdev_durable(dev))return -FS_EOPNOTSUPP;
+    if(v->scan_deferred || v->scan_fast || !v->scan_complete){e=fat_scan(v);if(e)return e;}
+    if(v->ro_reasons&~(FAT_RO_REQUEST|FAT_RO_DURABILITY))return -FS_EROFS;
+    uint8_t block[512],template[512];
+    if((e=cv_read(dev,0,block)))return e;
+    if(fs_rd16(block+510)!=0xaa55 || block[446]!=0x80 || fs_rd32(block+454)!=start || fs_rd32(block+458)!=sectors)return -FS_EOPNOTSUPP;
+    uint32_t mbr_crc=cv_crc(block,512);
+    struct fat_entry path,loader;
+    if((e=fat_lookup(v,0,"SYSTEM",&path)))return e;
+    uint32_t system=path.first;
+    if(!(path.attr&FAT_ATTR_DIR))return -FS_EOPNOTSUPP;
+    if((e=fat_lookup(v,system,"VMM.ELF",&path)))return e;
+    size_t done=0;e=fat_read(v,&path,0,block,4,&done);
+    if(e)return e;if(done!=4 || memcmp(block,"\177ELF",4))return -FS_EOPNOTSUPP;
+    if((e=fat_lookup(v,system,"BOOT",&path)))return e;
+    if(!(path.attr&FAT_ATTR_DIR))return -FS_EOPNOTSUPP;
+    uint32_t boot=path.first;
+    if((e=fat_lookup(v,boot,"MBR.BIN",&path)))return e;
+    if(path.size!=512 || (path.attr&FAT_ATTR_DIR))return -FS_EOPNOTSUPP;
+    e=fat_read(v,&path,0,template,512,&done);if(e)return e;
+    if(done!=512 || memcmp(template+430,"LP",2) || memcmp(template+436,"CKD1",4) ||
+       fs_rd32(template+432)!=1 || fs_rd16(template+510)!=0xaa55)return -FS_EOPNOTSUPP;
+    if((e=fat_lookup(v,boot,"CIUKILDR.BIN",&loader)))return e;
+    if(loader.size!=24576 || (loader.attr&FAT_ATTR_DIR))return -FS_EOPNOTSUPP;
+    uint32_t crc=~0u,expected=0;
+    for(unsigned sector=0;sector<48;sector++) {
+        e=fat_read(v,&loader,sector*512,block,512,&done);if(e)return e;if(done!=512)return -FS_EIO;
+        if(!sector){
+            if(memcmp(block,"CLDR",4) || fs_rd16(block+4)!=1 || fs_rd16(block+6)!=48 ||
+               fs_rd16(block+14)!=16 || fs_rd16(block+12)!=16)return -FS_EOPNOTSUPP;
+            expected=fs_rd32(block+8);
+        }
+        for(unsigned i=sector ? 0 : 16;i<512;i++){crc^=block[i];for(unsigned bit=0;bit<8;bit++)crc=(crc>>1)^(0xedb88320u&(0u-(crc&1)));}
+    }
+    if(~crc!=expected || memcmp(block+472,"G29DCVT1",8))return -FS_EOPNOTSUPP;
+    unsigned run=0,at=0;bool reuse=false;
+    for(unsigned sector=1;sector<start && sector<1024;sector++) {
+        if((e=cv_read(dev,sector,block)))return e;
+        if(sector<=976 && sector+48<=start && !memcmp(block,"CLDR",4) && fs_rd32(block+8)==expected) {
+            uint8_t on_disk[512];bool same=true;
+            for(unsigned i=0;i<48 && same;i++) {
+                if((e=cv_read(dev,sector+i,on_disk)))return e;
+                e=fat_read(v,&loader,i*512,block,512,&done);if(e)return e;
+                same=done==512 && !memcmp(block,on_disk,512);
+            }
+            if(same){at=sector;reuse=true;break;}
+            if((e=cv_read(dev,sector,block)))return e;
+        }
+        bool zero=true;for(unsigned i=0;i<512;i++)if(block[i])zero=false;
+        run=zero ? run+1 : 0;
+        if(run==48){at=sector-47;break;}if(!(sector&15))fs_service();
+    }
+    if(!at)return -FS_ENOSPC;
+    if(!install)return 0;
+    for(unsigned sector=0;!reuse && sector<48;sector++) {
+        e=fat_read(v,&loader,sector*512,block,512,&done);if(e)return e;if(done!=512)return -FS_EIO;
+        if((e=cv_write(dev,at+sector,block)))return e;
+    }
+    if((e=cv_flush(dev)) || (e=cv_boot_loader_at(dev,at)))return e;
+    if((e=cv_read(dev,0,block)))return e;
+    if(cv_crc(block,512)!=mbr_crc)return -FS_EAGAIN;
+    memcpy(block,template,440);fs_wr32(block+432,at);
+    if((e=cv_write(dev,0,block)) || (e=cv_flush(dev)))return e;
+    return fat_convert_boot_loader(dev,start,sectors);
 }
 int fat_convert_boot_schedule(struct fat_volume *v,struct blkdev *parent,uint64_t start)
 {

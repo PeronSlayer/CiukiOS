@@ -24,12 +24,22 @@
 #define CIUKI_LAYOUT_LIMIT_NS 75000000u
 /* fx-24: ciuki_layout_expired reads the clock (a system call on CiukiOS) on
  * the first check of a span and every CIUKI_LAYOUT_CLOCK_STRIDE checks. */
-#define CIUKI_LAYOUT_CLOCK_STRIDE 16u
+/* fx-nsresponsive round 4: 8 (was 16), so the layout's slice points
+ * (responsive.h) end a turn within the 12 ms budget. */
+#define CIUKI_LAYOUT_CLOCK_STRIDE 8u
 #define CIUKI_LAYOUT_DOCUMENT_LIMIT_NS 10000000000ull
-enum ciuki_layout_cause { CIUKI_LAYOUT_ACCEPTED, CIUKI_LAYOUT_ADMISSION, CIUKI_LAYOUT_TIME };
+/* Browser area round 4: CANCELLED, a pass a cancel request cut (responsive.h);
+ * not a rejection: the document keeps its extents and is laid out again. */
+enum ciuki_layout_cause { CIUKI_LAYOUT_ACCEPTED, CIUKI_LAYOUT_ADMISSION, CIUKI_LAYOUT_TIME, CIUKI_LAYOUT_CANCELLED };
 struct ciuki_layout_span {
     uint64_t start, outer_deadline, limit, outer_limit;
+    /* Browser area round 3: the yield-turn clock (responsive.h) at the start;
+     * time in yield turns is not the layout's (elapsed and deadline). */
+    uint64_t yielded;
     bool timed;
+    /* Browser area round 4: a cancel request may cut this span (an HTML
+     * document's pass); the enclosing span's choice is restored at its end. */
+    bool cancellable, outer_cancellable;
 };
 /* Set by browser_window.c around a top-level window's reformat (the first
  * layout runs before content_open gives the content its window). */
@@ -46,7 +56,26 @@ bool ciuki_layout_local_url(const char *url);
  * outer deadline and limit); ciuki_layout_begin uses CIUKI_LAYOUT_LIMIT_NS. */
 struct ciuki_layout_span ciuki_layout_begin_limit(bool timed,uint64_t limit_ns);
 struct ciuki_layout_span ciuki_layout_begin(bool timed);
+/* Browser area round 4: the same, for a pass a cancel request may cut
+ * (patch 0067: layout_document). Spans nested in it that begin with the
+ * plain calls (a text/plain object) are not cut; the pass resumes cutting
+ * when they end. */
+struct ciuki_layout_span ciuki_layout_begin_cancellable(bool timed,uint64_t limit_ns);
+/* Browser area round 4: true (and the span expired) when a cancel request
+ * cuts the running pass; no clock read. For the tree walks that make no
+ * expiry checks (patch 0067: layout_forget_measures). */
+bool ciuki_layout_cancel_now(void);
 bool ciuki_layout_expired(void);
+/* fx-nsresponsive round 2 of the browser area: the next ciuki_layout_expired
+ * reads the clock whatever the stride. Called after work that costs far more
+ * than a clock read (a text measurement that missed the width cache: up to
+ * 2 ms of the T23 model for a long run), so eight such checks in a row cannot
+ * hold the UI thread past the slice budget (responsive.h). */
+void ciuki_layout_check_next(void);
+#ifdef CIUKI_HOST
+/* fx-redsb: host probe only (budget.c, responsive.c "cancel-measure"). */
+extern bool ciuki_layout_probe_hold_cut;
+#endif
 bool ciuki_layout_end(struct ciuki_layout_span span, bool accepted);
 /* f6-20 keepalive: the Ciuki surface installs a pump that reads (never
  * processes) desktop packets; long layouts (ciuki_layout_expired) and paints
@@ -74,4 +103,8 @@ extern uint64_t ciuki_box_slices, ciuki_box_elements, ciuki_box_slice_max_ns, ci
 /* t23-render: box constructions that took the parser's earlier fetch of the
  * same image (html/object.c) instead of fetching it again. */
 extern unsigned ciuki_speculative_adoptions;
+/* fx-browser2-js round 3: width of the toolkit's scroll bars (frontends/framebuffer/fbtk/scroll.c). CSS Values 4, "viewport-
+ * percentage lengths": with the root's overflow auto the scroll bars are assumed not to exist, so vw and the width of media
+ * queries (Media Queries 4) are the window width including the vertical bar; the framebuffer's browser widget excludes it. */
+#define CIUKI_SCROLLBAR_PX 16
 #endif

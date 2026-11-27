@@ -17,12 +17,20 @@
 static unsigned pager_min_extents(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
-    return p && p->vm == 1 ? p->min_mb / 16 : PAGER_MIN_EXTENTS;
+    return p && p->vm == 1 ? (p->min_kib + 16383) / 16384 : PAGER_MIN_EXTENTS;
 }
 static unsigned pager_max_extents(void)
 {
     const struct system_perf *p = system_performance ? system_performance() : 0;
-    return p && p->vm == 1 ? p->max_mb / 16 : PAGER_MAX_EXTENTS;
+    return p && p->vm == 1 ? (p->max_kib + 16383) / 16384 : PAGER_MAX_EXTENTS;
+}
+
+static uint32_t pager_extent_bytes(unsigned index)
+{
+    const struct system_perf *p = system_performance ? system_performance() : 0;
+    uint32_t maximum = p && p->vm == 1 ? (p->max_kib / 4) * PAGER_PAGE : PAGER_MAX_EXTENTS * PAGER_EXTENT_BYTES;
+    uint32_t first = index * PAGER_EXTENT_BYTES;
+    return maximum <= first ? 0 : maximum - first < PAGER_EXTENT_BYTES ? maximum - first : PAGER_EXTENT_BYTES;
 }
 
 #include <ciuki/sync.h>
@@ -462,7 +470,7 @@ static int publish_extent(uint32_t index, const struct pager_map *map)
     x->counts[ST_BAD] = PAGER_EXTENT_SLOTS;
     pager.counts[ST_BAD] += PAGER_EXTENT_SLOTS;
     for (uint32_t r = 0; r < map->runs; r++)
-        for (uint32_t i = map->run[r].first; i < map->run[r].first + map->run[r].count; i++) {
+        for (uint32_t i = map->run[r].first; i < map->run[r].first + map->run[r].count && i < pager_extent_bytes(index) / PAGER_PAGE; i++) {
             x->state[i / 16] &= ~(3u << (i % 16 * 2));
             x->free_map[i / 32] |= 1u << (i % 32);
             x->counts[ST_BAD]--; x->counts[ST_FREE]++;
@@ -490,7 +498,11 @@ static int grow_one(void)
     if (pager.extents >= pager_max_extents()) return -PAGER_ENOSPC;
     uint64_t free = 0, capacity = 0;
     int e = pager.backend->space ? pager.backend->space(pager.ctx, &free, &capacity) : -PAGER_EIO;
-    if (!e && free < disk_reserve(capacity) + PAGER_EXTENT_BYTES) e = -PAGER_ENOSPC;
+    uint32_t unit=pager.backend->allocation_unit ? pager.backend->allocation_unit(pager.ctx) : PAGER_PAGE;
+    if (!unit || unit>PAGER_EXTENT_BYTES) return -PAGER_EIO;
+    uint32_t needed=pager_extent_bytes(pager.extents);
+    needed=(needed+unit-1)/unit*unit;
+    if (!e && free < disk_reserve(capacity) + needed) e = -PAGER_ENOSPC;
     struct pager_map map;
     if (!e) e = pager.backend->grow(pager.ctx, pager.extents, &map);
     if (!e) e = publish_extent(pager.extents, &map);
@@ -502,7 +514,7 @@ static int grow_one(void)
     }
     pager.stats.grows++;
     klog("[pager] grow extents=%u capacity=%u runs=%u free_mib=%u",
-         pager.extents, pager.capacity, map.runs, (unsigned)((free - PAGER_EXTENT_BYTES) >> 20));
+         pager.extents, pager.capacity, map.runs, (unsigned)((free - pager_extent_bytes(pager.extents - 1)) >> 20));
     return 0;
 }
 static bool open_store(void)
@@ -537,7 +549,7 @@ static bool open_store(void)
     pager.opened = true;
     pager.state = PAGER_ACTIVE;
     while (!e && pager.extents < pager_min_extents()) e = grow_one();
-    if (!pager.extents) {
+    if (!pager.extents && pager_min_extents()) {
         pager.state = PAGER_FAILED; publish();
         klog("[pager] attach result=%d swap=none commit=ram", e ? e : -PAGER_ENOSPC);
         return false;
@@ -591,6 +603,19 @@ bool pager_manager_step(uint64_t now)
 out:
     pager_order_exit(PAGER_ORDER_MANAGER);
     return progress;
+}
+/* fx-sessionr2 (audit of the fx-shutdownfix class): the manager's wait
+ * predicate. kwait_wait_until returns without a scheduling point while its
+ * predicate holds, and the kernel is not preemptible, so a predicate that
+ * stays true while pager_manager_step can do nothing spins the worker:
+ * after a refused growth, want > extents held for GROW_RETRY_MS while the
+ * commit waiter that resets want (P_NORMAL, asleep in task_sleep_ms) could
+ * never run again. A deferred growth is not work. */
+bool pager_manager_ready(uint64_t now)
+{
+    if (!pager.boot_ready || !pager.backend) return false;
+    if (!pager.opened) return true;
+    return pager.want > pager.extents && !(pager.grow_blocked && now - pager.grow_retry < GROW_RETRY_MS);
 }
 bool pager_commit_wait(uint32_t pages)
 {
@@ -723,11 +748,27 @@ void pager_wake(void)
 {
     if (pager.workers) kwait_wake_irq(&pager.work, false);
 }
+/* fx-idlework: the record repeats only what changed. An idle store printed
+ * the same all-zero line every 30 s, a protected boot-log line, so each one
+ * was its own disk write; unchanged counters wait for a 10 min heartbeat. */
+#define RECORD_IDLE_MS 600000u
+static bool record_same(const struct pager_stats *a, const struct pager_stats *b)
+{
+    return a->state == b->state && a->extents == b->extents && a->capacity == b->capacity && a->free == b->free &&
+           a->used == b->used && a->reserved == b->reserved && a->bad == b->bad && a->pageouts == b->pageouts &&
+           a->pageins == b->pageins && a->prewrites == b->prewrites && a->clean_discards == b->clean_discards &&
+           a->write_errors == b->write_errors && a->read_errors == b->read_errors &&
+           a->order_violations == b->order_violations && a->max_out_us == b->max_out_us && a->max_in_us == b->max_in_us;
+}
 void pager_poll(uint64_t now)
 {
+    static struct pager_stats printed;
+    static uint64_t printed_at;
     if (!pager.backend || (pager.last_record && now - pager.last_record < RECORD_MS)) return;
     pager.last_record = now ? now : 1;
     struct pager_stats s; pager_snapshot(&s);
+    if (printed_at && record_same(&s, &printed) && now - printed_at < RECORD_IDLE_MS) return;
+    printed = s; printed_at = now ? now : 1;
     klog("[pager] stats state=%u extents=%u capacity=%u free=%u used=%u reserved=%u bad=%u out=%llu in=%llu pre=%llu clean=%llu err=%llu/%llu viol=%u max_us=%u/%u",
          s.state, s.extents, s.capacity, s.free, s.used, s.reserved, s.bad,
          (unsigned long long)s.pageouts, (unsigned long long)s.pageins, (unsigned long long)s.prewrites,
@@ -737,24 +778,34 @@ void pager_poll(uint64_t now)
 #ifndef PAGER_HOST_MODEL
 static bool work_ready(void *arg)
 { (void)arg; return reclaim_writeback_waiting() || pager.retries; }
+/* fx-sessionr2: work_ready stays true while a completion waits for an
+ * object a faulting thread holds (ua_page_finish: o->busy until its page-in
+ * I/O ends). A pass that moved nothing sleeps a tick, so the holder and the
+ * storage worker run whatever their priority, instead of a requeue at the
+ * slice end that only peers and higher levels can use. */
 static void pageout_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         kwait_wait_until(&pager.work, work_ready, 0, deadline_after_ms(PAGER_PREWRITE_GAP_MS));
-        for (unsigned n = 0; n < 4 && pager_pageout_step(); n++) {}
+        bool progress = false;
+        for (unsigned n = 0; n < 4 && pager_pageout_step(); n++) progress = true;
         pager_prewrite_step(now_ms());
-        kpreempt_point();
+        if (!progress && pager.retries) task_sleep_ms(1);
+        else kpreempt_point();
     }
 }
 static bool manager_ready(void *arg)
-{ (void)arg; return pager.boot_ready && pager.backend && (!pager.opened || pager.want > pager.extents); }
+{ (void)arg; return pager_manager_ready(now_ms()); }
 static void manager_worker(void *arg)
 {
     (void)arg;
     for (;;) {
         kwait_wait_until(&pager.manager, manager_ready, 0, deadline_after_ms(1000));
-        pager_manager_step(now_ms());
+        /* A step without progress (store not openable yet, growth refused)
+         * blocks before the next one: never a pass loop without a
+         * scheduling point. */
+        if (!pager_manager_step(now_ms())) task_sleep_ms(10);
     }
 }
 /* Pin the worker stack's PFNs through its kernel PTE vector (one token). */

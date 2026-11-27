@@ -3,10 +3,21 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "../../src/kernel/vm/dos_file_hook.h"
 #include "../../src/kernel/vm/dos_file_volume.h"
+#include "../../src/kernel/vm/dos_unified_ifs.h"
 #include "../../src/kernel/vm/dos_conformance_fixture.h"
+#include "../../src/kernel/fs/native_namespace.h"
 #include <assert.h>
 #include <stdio.h>
 #include <inttypes.h>
+#include <stdarg.h>
+static char ifs_failure_log[256];
+static unsigned ifs_failure_logs;
+void klog(const char *fmt,...) {
+    if (strncmp(fmt,"[dosvm] ifs-fail ",17)) return;
+    va_list ap; va_start(ap,fmt); vsnprintf(ifs_failure_log,sizeof(ifs_failure_log),fmt,ap); va_end(ap);
+    ifs_failure_logs++;
+}
+#include "dos/native_rw_fault.inc"
 static unsigned checks;
 static unsigned allocation_calls,allocation_fail,allocations_live;
 void *__real_malloc(size_t);
@@ -32,6 +43,7 @@ static uint64_t callback_token;
 static uint32_t fail_lba;
 static unsigned fixture_generation=48, resident_allocations;
 static bool cancel_request;
+static bool provider_revoked;
 static bool stop_on_read;
 static unsigned io_calls,io_fault,io_stop,flush_fault;
 static bool io_tracking,transport_hold,legacy_volume_claim;
@@ -57,6 +69,7 @@ static int block_read(struct blkdev *dev,uint64_t lba,uint32_t count,void *buf) 
     return 0;
 }
 static int block_write(struct blkdev *dev,uint64_t lba,uint32_t count,const void *buf) {
+    if (provider_revoked) { writes++; return -FS_EACCES; }
     CHECK(!blkdev_range(dev,lba,count)); writes++; wall_time+=3; monitor_time++;
     int fault=fault_io(); if (fault) return fault;
     if (fail_write && !--fail_write) return -FS_EIO;
@@ -68,10 +81,10 @@ static struct blkdev device={.read=block_read,.write=block_write,.flush=block_fl
 static bool memory_check(void *arg,uint32_t linear,size_t n,bool write) {
     (void)arg; pins++;
     if (write && linear>=0xf0000 && linear<0x100000) return false;
-    return linear<sizeof(guest) && n<=sizeof(guest)-linear && !(linear<=0xf0000 && n>0xf0000-linear);
+    return linear<0x10fff0 && n<=0x10fff0-linear && !(linear<=0xf0000 && n>0xf0000-linear);
 }
-static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); memcpy(buf,guest+linear,n); }
-static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); memcpy(guest+linear,buf,n); }
+static void memory_read(void *arg,uint32_t linear,void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) ((uint8_t *)buf)[i]=guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]; }
+static void memory_write(void *arg,uint32_t linear,const void *buf,size_t n) { (void)arg; CHECK(linear+n<=sizeof(guest)); for (size_t i=0;i<n;i++) guest[bridge.a20 ? linear+i : (linear+i)&0xfffff]=((const uint8_t *)buf)[i]; }
 static void memory_release(void *arg) { (void)arg; pins=0; }
 static uint64_t wall(void *arg) { (void)arg; return wall_time; }
 static uint64_t monitor(void *arg) { (void)arg; return monitor_time; }
@@ -82,7 +95,7 @@ static bool critical(void *arg,uint64_t token,const struct dos_file_frame *f,uin
 }
 static void abort_process(void *arg,uint16_t psp) { (void)arg; CHECK(psp==bridge.owning); aborts++; }
 static bool fixture_stopped(void *arg) { (void)arg; return cancel_request; }
-static struct dos_file_ops ops={memory_check,memory_read,memory_write,memory_release,wall,monitor,pause_time,critical,abort_process,fixture_stopped,0,0};
+static struct dos_file_ops ops={memory_check,memory_read,memory_write,memory_release,wall,monitor,pause_time,critical,abort_process,fixture_stopped,0,0,1};
 static void format(void) {
     memset(disk,0,sizeof(disk)); uint8_t *b=disk;
     b[0]=0xeb; b[1]=0x3c; b[2]=0x90; memcpy(b+3,"CIUKI49 ",8);
@@ -113,6 +126,7 @@ static void setup(void) {
         OK(dos_file_register_device(&bridge,names[i],(struct dos_file_far){(uint16_t)(0x20*i),0x8700},i==3 ? 0x84 : 0x83));
     }
     OK(dos_file_register_dpb(&bridge,2,(struct dos_file_far){0,0x8800}));
+    OK(dos_file_register_dpb(&bridge,3,(struct dos_file_far){0x40,0x8800}));
     OK(dos_file_lifecycle(&bridge,DOS_FILE_PSP_CREATE,0x2000,0,expanded(0x2000)));
     CHECK(guest[0x20018]==0 && guest[0x2001c]==4 && guest[0x2001d]==255);
     CHECK(fs_rd16(guest+0x20032)==20 && fs_rd16(guest+0x82004)==128);
@@ -372,6 +386,30 @@ static void device_tests(void) {
     f=frame(0x4402); f.bx=0; f=call(f); CHECK((f.flags&1) && f.ax==1);
     close_file(0); close_file(h);
     f=frame(0x4408); f.bx=3; f=call(f); CHECK(!(f.flags&1) && f.ax==1);
+    for (unsigned drive=3;drive<=4;drive++) {
+        f=frame(0x4409); f.bx=(uint16_t)drive; f=call(f); CHECK(!(f.flags&1) && !(f.dx&0x1000));
+        f=frame(0x440e); f.bx=(uint16_t)drive; f=call(f); CHECK(!(f.flags&1) && !(f.ax&255));
+        f=frame(0x3200); f.dx=(uint16_t)drive; f=call(f); CHECK(!(f.flags&1) && !(f.ax&255));
+        const uint8_t *dp=guest+((uint32_t)f.ds<<4)+f.bx;
+        CHECK(dp[0]==drive-1 && fs_rd16(dp+2)==512 && dp[4]==volume.spc-1 && dp[8]==volume.fats);
+        CHECK(fs_rd16(dp+6)==volume.reserved && fs_rd16(dp+0xb)==volume.data_sector);
+        CHECK(fs_rd16(dp+0xf)==volume.fat_sectors && dp[0x17]==0xf8);
+        CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==volume.free_clusters);
+    }
+    f=call(frame(0x1f00)); CHECK(!(f.flags&1) && !(f.ax&255) && guest[((uint32_t)f.ds<<4)+f.bx]==2);
+    /* De-ICE selects C:, checks free space, builds its target from the
+     * current drive plus AH=47h, then creates and enters the directory. */
+    f=frame(0x0e00); f.dx=2; f=call(f); CHECK(!(f.flags&1));
+    f=call(frame(0x1900)); CHECK((f.ax&255)==2);
+    char destination[16]={(char)('A'+(f.ax&255)),':','\\',0};
+    f=frame(0x3600); f.dx=3; f=call(f); CHECK(f.ax!=0xffff && f.bx<=f.dx && f.cx==512);
+    f=frame(0x4700); f.dx=0; f.ds=0x6000; f.si=0x300; f=call(f); CHECK(!(f.flags&1));
+    CHECK(!guest[0x60300]); /* the returned root CWD has no prefix */
+    strcat(destination,"DOOMS"); CHECK(!strcmp(destination,"C:\\DOOMS"));
+    f=path_call(0x3900,destination); CHECK(!(f.flags&1));
+    f=path_call(0x3b00,destination); CHECK(!(f.flags&1));
+    f=path_call(0x3b00,"C:/"); CHECK(!(f.flags&1));
+    f=path_call(0x3a00,destination); CHECK(!(f.flags&1));
     f=path_call(0x3c00,"D:/DENIED.DAT"); CHECK((f.flags&1) && f.ax==5);
     f=frame(0x0e00); f.dx=3; f=call(f); CHECK(!(f.flags&1) && (f.ax&255)==4);
     f=call(frame(0x1900)); CHECK((f.ax&255)==3);
@@ -388,6 +426,11 @@ static void device_tests(void) {
     f=frame(0x6800); f.bx=(uint16_t)h; f=call(f); CHECK(!(f.flags&1)); close_file(h);
     puts("H49-07 devices: PASS NUL, redirected handle zero, unsupported IOCTL, read-only view");
 }
+/* fx-bc-cp (RK 26.4 Table 26.3) keeps resolved paths and names in the VFS
+ * lookup cache; a hit legitimately completes an open without device I/O.
+ * Injected read failures below exercise the cold-lookup path, so they first
+ * retire every cached row the way a raw rewrite or remount does. */
+static void cold_lookup(void) { vfs_lock(&space,0); vfs_lookup_changed_locked(&space); vfs_unlock(&space); }
 static void error_tests(bool continuation) {
     static const struct {int fs;unsigned code;} cases[]={
         {FS_EOPNOTSUPP,1},{FS_EINVAL,87},{FS_ENAMETOOLONG,87},{FS_EILSEQ,87},{FS_ELOOP,87},
@@ -399,7 +442,13 @@ static void error_tests(bool continuation) {
     /* fx-emptydrive: an empty CD-ROM/floppy letter is "drive not ready" (15h,
      * media class 0Bh, retry after user intervention 07h, block device 02h). */
     { struct dos_file_error e; dos_file_error_from_fs(&e,-FS_ENXIO,false); CHECK(e.code==21 && e.class_==11 && e.action==7 && e.locus==2); }
+    /* Warm lookup: an armed read failure is not reached and no INT 24h is raised. */
     path_set("C:/EXTENDED.DAT"); struct dos_file_frame f=frame(0x3d40); f.dx=0x100;
+    unsigned warm_reads=reads, warm_hits=space.name_cache_hits+space.path_cache_hits, warm_callbacks=callbacks;
+    fail_read=1; CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_DONE && !(f.flags&1));
+    CHECK(fail_read==1 && reads==warm_reads && callbacks==warm_callbacks && space.name_cache_hits+space.path_cache_hits>warm_hits);
+    fail_read=0; close_file(f.ax);
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup();
     fail_read=1; CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING); CHECK(callbacks && callback_token);
     CHECK(bridge.callback.cs==0x7000 && bridge.callback.ip==0x1234 && bridge.callback.sp==0x7fe2);
     CHECK(fs_rd16(guest+0x67fe2)==0x1050 && fs_rd16(guest+0x67fe4)==0xf000);
@@ -408,19 +457,19 @@ static void error_tests(bool continuation) {
     query=frame(0x3c00); query=call(query); CHECK(query.ax==5 && (query.flags&1) && bridge.critical);
     CHECK(guest[0x80000]==1 && guest[0x80001]==0 && guest[0x83000]==0);
     CHECK(dos_file_complete(&bridge,callback_token,1,&f)==DOS_FILE_DONE); CHECK(!(f.flags&1)); close_file(f.ax);
-    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; fail_read=1;
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup(); fail_read=1;
     CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING);
     CHECK(dos_file_complete(&bridge,callback_token,3,&f)==DOS_FILE_DONE && f.ax==83 && (f.flags&1));
     query=frame(0x5900); query.bx=0; query=call(query); CHECK(query.ax==30);
     /* A nonreturning handler consumes the original budget and yields a
      * completion without invoking a second callback or extending its time. */
-    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; fail_read=1;
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup(); fail_read=1;
     CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING);
     wall_time=bridge.deadline; CHECK(dos_file_poll(&bridge,&f) && f.ax==83 && !bridge.critical);
     OK(dos_file_lifecycle(&bridge,DOS_FILE_EXEC_BEGIN,0x3000,0x2000,expanded(0x3000)));
     OK(dos_file_lifecycle(&bridge,DOS_FILE_EXEC_COMMIT,0x3000,0,expanded(0x3000)));
     OK(dos_file_lifecycle(&bridge,DOS_FILE_PSP_SELECT,0x2000,0,expanded(0x2000)));
-    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; fail_read=1;
+    path_set("C:/EXTENDED.DAT"); f=frame(0x3d40); f.dx=0x100; cold_lookup(); fail_read=1;
     CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING);
     CHECK(dos_file_complete(&bridge,callback_token,2,&f)==DOS_FILE_PENDING && aborts==1);
     CHECK(bridge.process[0].used && !bridge.process[1].used && bridge.owning==0x2000 && bridge.selected==0x2000);
@@ -486,6 +535,7 @@ static void provider_tests(void) {
     struct cache_stats before,after;
     OK(cache_init(&cache,65536)); cache_stats(&cache,&before);
     OK(dos_file_volume_open(&private,&cache,&device,true));
+    CHECK(device.fat_window && device.fat_window==private.fat_window); /* fx-fatwindow: the mount owns it */
     int h=vfs_open(&private.table,"C:/PROVIDER.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(h>=0);
     uint8_t bytes[512]; memset(bytes,0x37,sizeof(bytes)); size_t n; uint64_t position;
     OK(vfs_write(&private.table,h,bytes,sizeof(bytes),&n)); CHECK(n==512);
@@ -512,7 +562,7 @@ static void provider_tests(void) {
     OK(dos_file_volume_raw(&private,owning,bytes,false,0)); bytes[(entry.index%16)*32]='X';
     uint32_t generation=private.space.generation[2]; OK(dos_file_volume_raw(&private,owning,bytes,true,0));
     CHECK(private.space.generation[2]!=generation && vfs_read(&private.table,h,bytes,1,&n)==-FS_EIO);
-    OK(vfs_close(&private.table,h)); OK(dos_file_volume_close(&private));
+    OK(vfs_close(&private.table,h)); OK(dos_file_volume_close(&private)); CHECK(!device.fat_window);
     cache_stats(&cache,&after);
     CHECK(before.data_pages==after.data_pages && before.meta_pages==after.meta_pages && before.dirty_bytes==after.dirty_bytes);
     for (unsigned i=0;i<CACHE_DEVICES;i++) CHECK(!cache.devices[i].dev);
@@ -612,6 +662,7 @@ static void failure_and_cycle_tests(void) {
         if (!e) {
             e=dos_file_volume_open(&private,&cache,&device,true);
             if (!e) OK(dos_file_volume_close(&private));
+            CHECK(!device.fat_window); /* fx-fatwindow: a failed open detaches too */
             cache_destroy(&cache);
         }
         unsigned calls=allocation_calls; allocation_fail=0;
@@ -638,18 +689,506 @@ static void failure_and_cycle_tests(void) {
 #include "dos_file_h50_test.inc"
 #include "dos_file_continuation_test.inc"
 #include "dos_file_merge_test.inc"
+#include "dos_drive_control_test.inc"
+static int query_mount(void *arg,struct dfv2_ifs *s) {
+    (void)arg;
+    int e=dfv2_ifs_map(s,2,&table,2,false);
+    return e ? e : dfv2_ifs_map(s,3,&table,2,true);
+}
+/* fx-dosvm-beta1: each native chunk costs three seconds of wall time (a
+ * loaded host, a long FAT chain walk), more than the old 2 s query budget. */
+static void slow_native_read(struct vfs_table *t,size_t n,bool after) {
+    (void)n;
+    if (after) return;
+    CHECK(t->request && t->request->deadline==UINT64_MAX && !t->request->deadline_at && !t->request->hard_deadline);
+    wall_time+=3000000;
+}
+static void cancel_completed_read(struct vfs_table *t,size_t done) {
+    (void)t;
+    if (done) { cancel_request=true; native_read_completed=0; }
+}
+/* Archive-independent caller buffers: the installer uses FC98:1000h for a
+ * short read; larger transfers also cross between the IFS's 4 KiB chunks. */
+static void unified_buffer_tests(struct dfv2_backend *back) {
+    uint8_t *sft=guest+0x95000,*dta=guest+0x92000+DFV2_SDA_DTA;
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\BUFFER.BIN");
+    memset(sft,0,59); fs_wr16(sft,1); fs_wr16(sft+2,2); fs_wr16(sft+0x31,0x2000);
+    struct dfv2_call k={.ax=0x1117,.es=0x9500}; struct dfv2_critical crit={0};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    uint8_t expected[9000];
+    for (unsigned i=0;i<sizeof(expected);i++) expected[i]=(uint8_t)(i*37u+11u);
+    memcpy(guest+0x5fc98,expected,sizeof(expected));
+    fs_wr16(dta,0xfc98); fs_wr16(dta+2,0x5000);
+    k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    CHECK(fs_rd32(sft+0x15)==sizeof(expected) && fs_rd32(sft+0x11)==sizeof(expected));
+    fs_wr32(sft+0x15,0);
+    memset(guest+0x6fc98,0xcc,sizeof(expected)+16); memset(guest+0x60000,0xa5,16);
+    fs_wr16(dta+2,0x6000);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    CHECK(!memcmp(guest+0x6fc98,expected,sizeof(expected)));
+    for (unsigned i=0;i<16;i++) CHECK(guest[0x60000+i]==0xa5 && guest[0x6fc98+sizeof(expected)+i]==0xcc);
+    /* The exact failing short-read pattern, followed by EOF and a rejected
+     * range. Reject before moving the SFT/native position or touching data. */
+    fs_wr32(sft+0x15,1267); k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    fs_wr32(sft+0x15,0); memset(guest+0x6fc98,0xcc,4096);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4096};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==1267);
+    CHECK(!memcmp(guest+0x6fc98,expected,1267) && guest[0x6fc98+1267]==0xcc);
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=4096};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    for (unsigned writing=0;writing<2;writing++) {
+        fs_wr16(dta,0xfff0); fs_wr16(dta+2,0xffff);
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=64};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
+        CHECK(fs_rd32(sft+0x15)==1267 && fs_rd32(sft+0x11)==1267);
+    }
+    /* Last legal byte is inclusive: FFFF:FFF0 + 16 ends at 10FFEF.
+     * One extra byte must not call VFS or change any guest data or SFT. */
+    for (unsigned writing=0;writing<2;writing++) {
+        fs_wr16(dta,0xfff0); fs_wr16(dta+2,0xffff);
+        fs_wr32(sft+0x15,0); memset(guest+0x10ffe0,0x6d,17);
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=16};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==16);
+        CHECK(fs_rd32(sft+0x15)==16 && fs_rd32(sft+0x11)==1267);
+        if (!writing) CHECK(!memcmp(guest+0x10ffe0,expected,16));
+        uint8_t saved[17]; memcpy(saved,guest+0x10ffe0,sizeof(saved));
+        unsigned before_reads=native_read_calls,before_writes=native_write_calls;
+        struct dfv2_ifs *ifs=back->arg; struct fat_entry before_ent,after_ent;
+        uint64_t before_position,after_position;
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&before_ent,&before_position));
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=17};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==87);
+        CHECK(fs_rd32(sft+0x15)==16 && fs_rd32(sft+0x11)==1267);
+        CHECK(native_read_calls==before_reads && native_write_calls==before_writes && !memcmp(saved,guest+0x10ffe0,sizeof(saved)));
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&after_ent,&after_position));
+        CHECK(before_position==16 && after_position==before_position && after_ent.size==before_ent.size);
+    }
+    /* File writes read guest ROM + HMA (or low aliases). File reads into
+     * this crossing range are forbidden because the prefix is ROM. */
+    uint8_t low[16]; memcpy(low,guest,sizeof(low));
+    memset(guest+0xffff0,0x31,16); memset(guest+0x100000,0x72,16); memset(guest,0xb4,16);
+    for (unsigned enabled=0;enabled<2;enabled++) {
+        bridge.a20=enabled; fs_wr16(dta,0); fs_wr16(dta+2,0xffff); fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=32};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==32);
+        fs_wr16(dta+2,0x6000); fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=32};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==32);
+        for (unsigned i=0;i<32;i++) CHECK(guest[0x60000+i]==(i<16 ? 0x31 : enabled ? 0x72 : 0xb4));
+    }
+    bridge.a20=true; memcpy(guest,low,sizeof(low));
+    /* Fault before any bytes and after exactly one real 4096-byte chunk.
+     * The guest/native positions, size, prefix and untouched tail agree. */
+    fs_wr16(dta,0xfc98); fs_wr16(dta+2,0x5000);
+    for (unsigned writing=0;writing<2;writing++) for (unsigned nth=1;nth<=2;nth++) {
+        fs_wr32(sft+0x15,0);
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        memcpy(guest+0x5fc98,expected,sizeof(expected));
+        k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=writing ? 0 : sizeof(expected)};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        fs_wr32(sft+0x15,0);
+        if (!writing) memset(guest+0x5fc98,0xcc,sizeof(expected));
+        unsigned before=native_faults;
+        if (writing) native_write_fail=nth; else native_read_fail=nth;
+        k=(struct dfv2_call){.ax=writing ? 0x1109 : 0x1108,.es=0x9500,.cx=sizeof(expected)};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !crit.raise);
+        CHECK(native_faults==before+1 && !native_write_fail && !native_read_fail);
+        unsigned done=nth==1 ? 0 : 4096;
+        CHECK(nth==1 ? (k.flags&1) && k.ax==(writing ? 39 : 5) : !(k.flags&1) && k.cx==done);
+        CHECK(fs_rd32(sft+0x15)==done && fs_rd32(sft+0x11)==(writing ? done : sizeof(expected)));
+        struct fat_entry ent; uint64_t position;
+        struct dfv2_ifs *ifs=back->arg;
+        OK(vfs_handle_stat(ifs->file[0].table,ifs->file[0].handle,&ent,&position));
+        CHECK(position==done && ent.size==(writing ? done : sizeof(expected)));
+        if (!writing) {
+            CHECK(!memcmp(guest+0x5fc98,expected,done));
+            for (unsigned i=done;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        } else if (done) {
+            fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+            k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=sizeof(expected)};
+            CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==done);
+            CHECK(!memcmp(guest+0x5fc98,expected,done) && guest[0x5fc98+done]==0xcc);
+        }
+    }
+    puts("fx-d2adv2 IFS: PASS exact bound, one-byte overflow, A20 aliases, first/second native read/write faults");
+    /* fx-dosvm-beta1: a DOS read waits for completion like a native read.
+     * Before, the 2 s query budget turned a slow read into a short count
+     * (the prefix) or, with no progress, a "Read fault" INT 24h (SW.GRP,
+     * run f6cf25f5). Every chunk now takes 3 s; all bytes still arrive. */
+    struct dfv2_ifs *slow_ifs=back->arg;
+    fs_wr32(sft+0x15,0); memcpy(guest+0x5fc98,expected,sizeof(expected));
+    k=(struct dfv2_call){.ax=0x1109,.es=0x9500,.cx=sizeof(expected)};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==sizeof(expected));
+    for (unsigned amount=12;amount<=8192;amount=8192) {
+        fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+        uint64_t before=wall_time; unsigned slow=slow_ifs->stats.slow,critical=slow_ifs->stats.critical;
+        native_read_observe=slow_native_read;
+        k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=amount};
+        CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+        native_read_observe=0;
+        unsigned chunks=(amount+4095)/4096;
+        CHECK(k.cx==amount && fs_rd32(sft+0x15)==amount && !memcmp(guest+0x5fc98,expected,amount));
+        CHECK(wall_time-before>=3000000ull*chunks && slow_ifs->stats.slow==slow+1 && slow_ifs->stats.critical==critical);
+        for (unsigned i=amount;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+        if (amount==8192) break;
+    }
+    puts("fx-dosvm-beta1 IFS: PASS 3 s per native chunk, no read budget: full 12/8192-byte reads, no short count, no INT 24h");
+    fs_wr32(sft+0x15,0); memset(guest+0x5fc98,0xcc,sizeof(expected));
+    native_read_completed=cancel_completed_read;
+    k=(struct dfv2_call){.ax=0x1108,.es=0x9500,.cx=12};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1));
+    CHECK(fs_rd32(sft+0x15)==0);
+    for (unsigned i=0;i<sizeof(expected);i++) CHECK(guest[0x5fc98+i]==0xcc);
+    cancel_request=false;
+    puts("fx-quakepak IFS: PASS cancellation after native completion leaves guest bytes and SFT unchanged");
+    k=(struct dfv2_call){.ax=0x1106,.es=0x9500};
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    puts("fx-d2adv IFS buffers: PASS linear reads/writes, multiple chunks, short read, EOF, invalid ranges");
+}
+#include "dos_file_lfn_test.inc"
+/* fx-bc-dospipe (AX-17): COMMAND.COM's "PROG <C:\CIUKI$\IN >C:\CIUKI$\OUT"
+ * opens the VM owner's pipe ends through the redirector. The fake pipe hands
+ * out at most 700 bytes per read and accepts at most 1000 per write, as a
+ * 4 KiB kernel pipe does while its peer drains it. */
+static struct { uint8_t in[12000],out[12000]; size_t in_length,in_at,out_length; bool reader_gone; unsigned calls,cancelled; } pipe_fake;
+static int fake_stdio_rw(void *arg,unsigned which,void *buffer,uint32_t n,bool write,bool (*stop)(void *),void *stop_arg) {
+    CHECK(arg==&pipe_fake && n && n<=4096); pipe_fake.calls++;
+    if (stop(stop_arg)) { pipe_fake.cancelled++; return -VFS_ECANCELLED; }
+    if (write) {
+        CHECK(which==DFV2_STDIO_OUT);
+        if (pipe_fake.reader_gone) return 0;
+        size_t take=n<1000 ? n : 1000; if (take>sizeof(pipe_fake.out)-pipe_fake.out_length) take=sizeof(pipe_fake.out)-pipe_fake.out_length;
+        memcpy(pipe_fake.out+pipe_fake.out_length,buffer,take); pipe_fake.out_length+=take; return (int)take;
+    }
+    CHECK(which==DFV2_STDIO_IN);
+    size_t take=pipe_fake.in_length-pipe_fake.in_at; if (take>n) take=n; if (take>700) take=700;
+    memcpy(buffer,pipe_fake.in+pipe_fake.in_at,take); pipe_fake.in_at+=take; return (int)take;
+}
+static struct dfv2_call pipe_call(uint16_t ax,uint16_t cx) { return (struct dfv2_call){.ax=ax,.es=0x9500,.cx=cx}; }
+static void unified_pipe_tests(struct dfv2_backend *back,struct dfv2_ifs *ifs) {
+    uint8_t *sft=guest+0x95000,*dta=guest+0x92000+DFV2_SDA_DTA,*fn1=guest+0x92000+DFV2_SDA_FN1;
+    struct dfv2_critical crit={0}; struct dfv2_call k; memset(&pipe_fake,0,sizeof(pipe_fake));
+    uint64_t bytes_before=ifs->stats.pipe_bytes;
+    /* Unbound (a VM created without CIUKI_DOSVM_BOOT_STDIO): an ordinary,
+     * missing path; nothing reaches the pipe. */
+    ifs->stdio=(struct dfv2_ifs_stdio){fake_stdio_rw,&pipe_fake,0};
+    strcpy((char *)fn1,"C:\\CIUKI$\\IN"); memset(sft,0,59); fs_wr16(sft,1); fs_wr16(sft+0x31,0x2000);
+    k=pipe_call(0x1116,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==3 && !pipe_fake.calls);
+    ifs->stdio.bound=(1u<<DFV2_STDIO_IN)|(1u<<DFV2_STDIO_OUT);
+    /* IN: read-only open; a read fills the whole count across 700-byte
+     * deliveries (COMMAND.COM's temporary-file semantics), then a short read
+     * and a zero read mark the end of the input. */
+    for (unsigned i=0;i<9000;i++) pipe_fake.in[i]=(uint8_t)(i*13u+7u);
+    pipe_fake.in_length=9000;
+    k=pipe_call(0x1116,0); k.arg=0x40; strcpy((char *)fn1,"C:\\CIUKI$\\IN");
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+    CHECK(ifs->file[0].used && ifs->file[0].pipe==DFV2_STDIO_IN+1 && ifs->file[0].handle<0 && !ifs->file[0].table);
+    CHECK(fs_rd16(sft+5)==(0x8000u|0x0040u|2u) && !memcmp(sft+0x20,"IN         ",11) && fs_rd32(sft+0x11)==0);
+    CHECK(fs_rd32(sft+0x1b)==ifs->file[0].nonce && ifs->stats.pipe_opens==1);
+    fs_wr16(dta,0x0100); fs_wr16(dta+2,0x6000); memset(guest+0x60100,0xcc,9100);
+    k=pipe_call(0x1108,8192);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==8192);
+    CHECK(!memcmp(guest+0x60100,pipe_fake.in,8192) && fs_rd32(sft+0x15)==8192 && pipe_fake.calls>=12);
+    k=pipe_call(0x1108,4096); fs_wr16(dta,0x2100);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==808);
+    CHECK(!memcmp(guest+0x62100,pipe_fake.in+8192,808) && guest[0x62100+808]==0xcc);
+    k=pipe_call(0x1108,16);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    /* No write through IN, no lock, no handle times; seek from the end is
+     * the offset (length 0). A stop while waiting moves nothing. */
+    k=pipe_call(0x1109,4);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !crit.raise);
+    uint8_t lock[8]={0}; memcpy(guest+0x60000,lock,8);
+    k=pipe_call(0x110a,1); k.ds=0x6000; k.dx=0; k.bx=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==1);
+    k=pipe_call(0x1121,0x0001); k.dx=0x2345;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.dx==1 && k.ax==0x2345);
+    pipe_fake.in_length=pipe_fake.in_at+64; cancel_request=true; memset(guest+0x60100,0xcc,64); fs_wr16(dta,0x0100);
+    unsigned position=fs_rd32(sft+0x15);
+    k=pipe_call(0x1108,64);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && pipe_fake.cancelled==1);
+    CHECK(guest[0x60100]==0xcc && fs_rd32(sft+0x15)==position);
+    cancel_request=false;
+    /* COMMAND.COM duplicates handle 0 before a redirection: the first close
+     * only drops the count, the last frees the slot (the pipe end stays). */
+    fs_wr16(sft,2); k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && fs_rd16(sft)==1 && ifs->file[0].used);
+    k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !fs_rd16(sft) && !ifs->file[0].used);
+    CHECK(!dfv2_ifs_held(ifs));
+    /* IN refuses write access and creation; OUT refuses a read-only open. */
+    k=pipe_call(0x1116,0); k.arg=0x41; fs_wr16(sft,1);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    k=pipe_call(0x1117,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    strcpy((char *)fn1,"C:\\CIUKI$\\OUT"); k=pipe_call(0x1116,0); k.arg=0x40;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    /* OUT: FreeCOM's ">" creates (3Ch); writes go out whole across partial
+     * 1000-byte acceptances; a reader that went away is a short write. */
+    fs_wr16(sft+2,2); k=pipe_call(0x1117,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    CHECK(ifs->file[0].pipe==DFV2_STDIO_OUT+1 && !memcmp(sft+0x20,"OUT        ",11));
+    for (unsigned i=0;i<5000;i++) guest[0x64000+i]=(uint8_t)(i*31u+3u);
+    fs_wr16(dta,0x4000); k=pipe_call(0x1109,5000);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==5000);
+    CHECK(pipe_fake.out_length==5000 && !memcmp(pipe_fake.out,guest+0x64000,5000) && !(fs_rd16(sft+5)&0x0040u));
+    k=pipe_call(0x1108,16);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx);
+    pipe_fake.reader_gone=true; k=pipe_call(0x1109,100);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !k.cx && pipe_fake.out_length==5000);
+    pipe_fake.reader_gone=false;
+    k=pipe_call(0x1107,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && ifs->file[0].used);
+    k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !ifs->file[0].used);
+    /* Extended open (6Ch through 112Eh): IN only opens; OUT replace reports
+     * "replaced". Lower case and other owned drives name the same pipe. */
+    uint8_t *ext=guest+0x92000+DFV2_SDA_EXT_ACTION;
+    strcpy((char *)fn1,"C:\\CIUKI$\\IN"); fs_wr16(ext,0x12); fs_wr16(ext+2,0); fs_wr16(ext+4,0); fs_wr16(sft,1);
+    k=pipe_call(0x112e,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5);
+    strcpy((char *)fn1,"D:\\ciuki$\\out"); fs_wr16(ext+4,1);
+    k=pipe_call(0x112e,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && k.cx==3);
+    CHECK(ifs->file[0].guest==3 && ifs->file[0].pipe==DFV2_STDIO_OUT+1);
+    k=pipe_call(0x1106,0);
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !dfv2_ifs_held(ifs));
+    /* FreeCOM's LFN helpers: 716Ch (lfn_creat's create-or-truncate) and
+     * 7160h (getshortfilename) refuse the names, so FreeCOM falls back to
+     * 3Ch/3Dh with the name as typed; no native file appears. */
+    strcpy((char *)guest+0x98000,"c:\\ciuki$\\out");
+    k=lfn_call(back,0x716c,1,0,0x12,0);
+    CHECK((k.flags&1) && k.ax==5 && !ifs->file[0].used);
+    k=lfn_call(back,0x7160,0,0x8001,0,0);
+    CHECK((k.flags&1) && k.ax==3);
+    struct fat_entry none; CHECK(vfs_stat(&table,"C:/CIUKI$",&none)==-FS_ENOENT);
+    /* Only the bound end is a pipe; an unowned drive is never one. */
+    ifs->stdio.bound=1u<<DFV2_STDIO_IN; strcpy((char *)fn1,"C:\\CIUKI$\\OUT"); fs_wr16(sft,1);
+    k=pipe_call(0x1117,0); k.arg=0;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==3);
+    strcpy((char *)fn1,"F:\\CIUKI$\\IN"); k=pipe_call(0x1116,0); k.arg=0x40;
+    CHECK(back->request(back->arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_CHAIN && k.ax==0x1116 && !ifs->file[0].used);
+    ifs->stdio=(struct dfv2_ifs_stdio){0}; fs_wr16(sft,0);
+    CHECK(ifs->stats.pipe_reads>=2 && ifs->stats.pipe_writes>=2 && ifs->stats.pipe_bytes-bytes_before==8192+808+5000);
+    puts("fx-bc-dospipe IFS: PASS C:\\CIUKI$\\IN/OUT pipe-bound SFTs: full-count reads, end of input, partial writes, broken reader, dup/close counts, access rules, extended open, cancellation, unbound names");
+}
+#include "dos/layoutfind_test.inc"
+#include "dos/device_paths_test.inc"
+static void unified_drive_tests(bool devices_only) {
+    setup();
+    struct dos_unified u={0}; struct dfv2_ifs ifs; struct dfv2_backend back;
+    struct dfv2_layout *l=&u.layout;
+    l->cds=(struct dos_file_far){0,0x9000}; l->cds_count=26; l->cds_stride=88;
+    l->sda=(struct dos_file_far){0,0x9200}; l->sda_bytes=0x78c;
+    l->sft_count=1; l->slot[0]=(struct dos_file_far){0,0x9500};
+    l->field[DFV2_DRIVE]=(struct dos_file_far){0x16,0x9200};
+    l->drive_dpb=(struct dos_file_far){0,0x9300}; l->lol=(struct dos_file_far){0,0x9400};
+    memset(guest+0x90000,0,88*26); memset(guest+0x92000,0,0x78c);
+    memset(guest+0x93000,0,26*61); guest[0x92016]=2;
+    for (unsigned g=0;g<3;g+=2) {
+        uint8_t *c=guest+0x90000+88*g;
+        c[0]=(uint8_t)('A'+g); c[1]=':'; c[2]='\\'; fs_wr16(c+0x43,0x4000); fs_wr16(c+0x4f,2);
+        fs_wr16(c+0x47,g ? 0x8800 : 0x9700);
+    }
+    memset(guest+0x97000,0,61); guest[0x97017]=0xf0;
+    uint8_t floppy[61]; memcpy(floppy,guest+0x97000,61);
+    struct dfv2_ifs_host host={.mount=query_mount};
+    dfv2_ifs_init(&ifs,&u,&ops,&host,1,fixture_generation); dfv2_ifs_backend(&ifs,&back);
+    u.staged=l; CHECK(!back.prepare(back.arg,DFV2_EVENT_BIND,0x2000,0));
+    back.commit(back.arg,DFV2_EVENT_BIND,0x2000); u.staged=0;
+    CHECK(ifs.active && ifs.owned==12);
+    unified_buffer_tests(&back);
+    unified_pipe_tests(&back,&ifs);
+    unified_lfn_tests(&back,&u);
+    device_paths_tests(&back,&u);
+    if (!devices_only) layout_ifs_tests(&back);
+    CHECK(fs_rd16(guest+0x94000)==0 && fs_rd16(guest+0x94002)==0x9700);
+    CHECK(!memcmp(floppy,guest+0x97000,0x19) && !memcmp(floppy+0x1d,guest+0x9701d,61-0x1d));
+    for (unsigned drive=3;drive<=4;drive++) {
+        const uint8_t *c=guest+0x90000+(drive-1)*88;
+        CHECK(fs_rd16(c+0x43)==0x4000 && c[0x51]==2);
+        static const uint16_t queries[]={0x4408,0x4409,0x440e,0x3200,0x1c00,0x3600,0x7302};
+        for (unsigned i=0;i<sizeof(queries)/sizeof(queries[0]);i++) {
+            struct dfv2_call k={.ax=queries[i],.bx=(uint16_t)drive,.dx=(uint16_t)drive,
+                .cx=63,.es=0x9600,.di=0,.flags=0x203};
+            struct dfv2_critical crit={0};
+            CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && !(k.flags&1) && !crit.raise);
+            CHECK(ifs.request.deadline==UINT64_MAX && !ifs.request.deadline_at); /* fx-dosvm-beta1: no query budget */
+            if (queries[i]==0x4408) CHECK(k.ax==1);
+            else if (queries[i]==0x4409) CHECK(!(k.dx&0x1000));
+            else if (queries[i]==0x440e) CHECK(!(k.ax&255));
+            else if (queries[i]==0x3200) {
+                uint8_t *dp=guest+((uint32_t)k.ds<<4)+k.bx;
+                CHECK(!(k.ax&255) && dp[0]==drive-1 && fs_rd16(dp+2)==512 && dp[0x17]==0xf8);
+                CHECK(dp[4]==volume.spc-1 && dp[8]==volume.fats && fs_rd16(dp+6)==volume.reserved);
+                CHECK(fs_rd16(dp+0xb)==volume.data_sector && fs_rd16(dp+0xf)==volume.fat_sectors);
+                CHECK(fs_rd16(dp+0xd)==volume.clusters+1 && fs_rd16(dp+0x1f)==volume.free_clusters);
+                CHECK(fs_rd16(c+0x45)==k.bx && fs_rd16(c+0x47)==k.ds);
+            } else if (queries[i]==0x1c00) CHECK((k.ax&255)==volume.spc && k.cx==512 && guest[((uint32_t)k.ds<<4)+k.bx]==0xf8);
+            else if (queries[i]==0x3600) CHECK(k.ax==volume.spc && k.cx==512 && k.bx<=k.dx);
+            else CHECK(fs_rd16(guest+0x96000)==61 && fs_rd32(guest+0x96000+2+0x13)==0);
+        }
+    }
+    for (unsigned i=0;i<2;i++) {
+        struct dfv2_call k={.ax=i ? 0x1f00 : 0x1b00,.dx=26}; struct dfv2_critical crit={0};
+        CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE);
+        CHECK(i ? !(k.ax&255) : (k.ax&255)==volume.spc);
+        CHECK(guest[((uint32_t)k.ds<<4)+k.bx+(i ? 0x17 : 0)]==0xf8);
+    }
+    drive_control_tests(&back);
+    /* A: and unsupported character IOCTL subfunctions chain byte-for-byte. */
+    for (unsigned i=0;i<2;i++) {
+        struct dfv2_call k={.ax=i ? 0x440c : 0x4408,.bx=i ? 3 : 1,.flags=0x203},old=k;
+        struct dfv2_critical crit={0}; CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_CHAIN);
+        CHECK(!memcmp(&k,&old,sizeof(k)));
+    }
+    struct dfv2_call short_buffer={.ax=0x7302,.dx=3,.cx=62,.es=0x9600,.flags=0x202};
+    struct dfv2_critical buffer_crit={0};
+    CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&short_buffer,&buffer_crit)==DOS_FILE_DONE &&
+          (short_buffer.flags&1) && short_buffer.ax==24);
+    struct dfv2_call redirector_space={.ax=0x110c,.es=0x9000,.di=2*88};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&redirector_space,&buffer_crit)==DOS_FILE_DONE &&
+          !(redirector_space.flags&1) && (redirector_space.ax>>8)==0xf8 &&
+          (redirector_space.ax&255)==volume.spc && redirector_space.cx==512);
+    /* The same IFS mkdir used after De-ICE's legacy query sequence. */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\DOOMS");
+    struct dfv2_call k={.ax=0x1103}; struct dfv2_critical crit={0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+    struct fat_entry ent; OK(vfs_stat(&table,"C:/DOOMS",&ent)); CHECK(ent.attr&FAT_ATTR_DIR);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"D:\\DENIED"); k=(struct dfv2_call){.ax=0x1103};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5);
+    ifs.view[3].generation^=1;
+    k=(struct dfv2_call){.ax=0x3200,.dx=4}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_DIRECT,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==21);
+    CHECK(crit.raise && (crit.ax&255)==3); /* stale D: reports D: (a media change, not elapsed time) */
+    ifs.view[3].generation^=1;
+    /* fx-redsd D1: on the read-only D: view, 6Ch (112Eh) action 11h for reading opens an existing file (CX=1,
+     * opened), as 716Ch does; a missing name there is error 5 (the create is refused), and write access stays 5. */
+    { int made=vfs_open(&native_table,"C:/RO.DAT",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0); CHECK(made>=0);
+      OK(vfs_close(&native_table,made)); }
+    uint8_t *ro_sft=guest+0x95000,*ro_ext=guest+0x92000+DFV2_SDA_EXT_ACTION;
+    static const struct { const char *name; uint16_t mode; uint16_t code; } ro_opens[]={
+        {"D:\\RO.DAT",0x40,0},{"D:\\NOFILE.DAT",0x40,5},{"D:\\RO.DAT",0x42,5}};
+    for (unsigned n=0;n<3;n++) {
+        strcpy((char *)guest+0x92000+DFV2_SDA_FN1,ro_opens[n].name);
+        memset(ro_sft,0,59); fs_wr16(ro_sft,1); fs_wr16(ro_sft+0x31,0x2000);
+        fs_wr16(ro_ext,0x11); fs_wr16(ro_ext+2,0); fs_wr16(ro_ext+4,ro_opens[n].mode);
+        k=(struct dfv2_call){.ax=0x112e,.es=0x9500}; crit=(struct dfv2_critical){0};
+        CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !crit.raise);
+        if (!ro_opens[n].code) {
+            CHECK(!(k.flags&1) && k.cx==1);
+            k=(struct dfv2_call){.ax=0x1106,.es=0x9500}; CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && !(k.flags&1));
+        } else CHECK((k.flags&1) && k.ax==ro_opens[n].code);
+    }
+    CHECK(!ifs.file[0].used);   /* the slot of SFT 9500:0000 is released by the close */
+    /* fx-redsd D2: the redirector MKDIR of an existing name is error 5 with
+     * no critical error, also once the volume is write-protected; a new
+     * name there is the write-protect critical error (19, DI 00h, C:). */
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\DOOMS"); k=(struct dfv2_call){.ax=0x1103}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !crit.raise);
+    OK(vfs_flush_drive(&native_table,2)); fat_revoke_write(&volume,"write_protected",0); unsigned written=writes;
+    k=(struct dfv2_call){.ax=0x1103}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==5 && !crit.raise);
+    strcpy((char *)guest+0x92000+DFV2_SDA_FN1,"C:\\WPNEW"); k=(struct dfv2_call){.ax=0x1103}; crit=(struct dfv2_critical){0};
+    CHECK(back.request(back.arg,DFV2_ROLE_LOCAL,&k,&crit)==DOS_FILE_DONE && (k.flags&1) && k.ax==19);
+    CHECK(crit.raise && crit.di==0 && (crit.ax&255)==2 && writes==written);
+    volume.readonly=false; volume.readonly_reason=0;   /* the tab moves back: the teardown unmounts cleanly */
+    back.destroy(back.arg); teardown();
+    puts("fx-dosdrive unified IFS: PASS local C/D queries, resident DPBs/CDS/LoL, read-only D, floppy/unknown chaining, installer mkdir");
+}
+#include "dos_managed_capacity_test.inc"
+/* fx-redsd D2 (lead decision 2026-11-23): an existing name is reported
+ * before the volume's write protection, as Windows 98 (CreateDirectory
+ * ERROR_ALREADY_EXISTS) and NT FASTFAT: INT 21h MKDIR of an existing name
+ * is error 5 (Ralf Brown's list, AH=39h: errors 03h/05h) with no INT 24h,
+ * create-new of an existing file error 80, and an open of an existing file
+ * for reading (AH=6Ch action 11h) succeeds; only a change of a missing name
+ * raises the write-protect critical error (19, cause 0). */
+static void write_protect_tests(void) {
+    setup();
+    struct dos_file_frame f=path_call(0x3900,"C:/EXIST"); CHECK(!(f.flags&1));
+    close_file(create_file("C:/EXIST.DAT"));
+    unsigned before=callbacks;
+    f=path_call(0x3900,"C:/EXIST"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    f=path_call(0x3900,"C:/EXIST.DAT"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    /* fx-redsd D1: on the read-only D: view (the same volume), 6Ch action 11h for reading opens an existing file
+     * (CX=1, opened) and its close writes nothing; a missing name is error 5, read/write access stays 5. */
+    unsigned clean=writes;
+    path_set("D:/EXIST.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x40; f.cx=0; f.dx=0x11; f=call(f);
+    CHECK(!(f.flags&1) && f.cx==1); close_file(f.ax); CHECK(writes==clean);
+    path_set("D:/NOFILE.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x40; f.cx=0; f.dx=0x11; f=call(f); CHECK((f.flags&1) && f.ax==5);
+    path_set("D:/EXIST.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x42; f.cx=0; f.dx=0x11; f=call(f); CHECK((f.flags&1) && f.ax==5);
+    /* The medium becomes write-protected clean (what was written is on it), as a floppy whose tab is moved. */
+    OK(vfs_flush_drive(&table,2)); fat_revoke_write(&volume,"write_protected",0); CHECK(volume.readonly);
+    unsigned written=writes;
+    f=path_call(0x3900,"C:/EXIST"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    f=path_call(0x3900,"C:/EXIST.DAT"); CHECK((f.flags&1) && f.ax==5 && callbacks==before);
+    f=path_call(0x5b00,"C:/EXIST.DAT"); CHECK((f.flags&1) && f.ax==80 && callbacks==before);
+    path_set("C:/EXIST.DAT"); f=frame(0x6c00); f.si=0x100; f.bx=0x40; f.cx=0; f.dx=0x11; f=call(f);
+    CHECK(!(f.flags&1) && f.cx==1 && callbacks==before); close_file(f.ax);
+    path_set("C:/NEWDIR"); f=frame(0x3900); f.dx=0x100; f.cx=0;
+    CHECK(dos_file_dispatch(&bridge,&f,DOS_FILE_V86,0x21)==DOS_FILE_PENDING && callbacks==before+1);
+    CHECK(dos_file_complete(&bridge,callback_token,3,&f)==DOS_FILE_DONE && f.ax==83 && (f.flags&1));
+    struct dos_file_frame query=frame(0x5900); query.bx=0; query=call(query); CHECK(query.ax==19);
+    CHECK(writes==written);
+    volume.readonly=false; volume.readonly_reason=0;   /* the tab moves back: the teardown unmounts cleanly */
+    teardown();
+    puts("fx-redsd D2 DOS file API: PASS MKDIR/create-new of an existing name before write protection (5/80, no INT 24h), "
+         "OPEN_ALWAYS read open, write-protect critical error only for a new name");
+}
+static bool protected_readonly;
+static uint32_t protected_address(void *arg,uint16_t selector,uint16_t offset) {
+    (void)arg;return selector==0x87?0x50000u+offset:((uint32_t)selector<<4)+offset;
+}
+static bool protected_check(void *arg,uint16_t selector,uint16_t offset,size_t bytes,bool write) {
+    (void)arg;
+    return selector!=0x87 || (offset<=0x200 && bytes<=0x200u-offset && !(write&&protected_readonly));
+}
+#include "dos_file_lfn_win16_test.inc"
+static void protected_file_tests(void) {
+    setup();bridge.protected_address=protected_address;bridge.protected_check=protected_check;
+    strcpy((char *)guest+0x50020,"C:\\W16FILE.DAT");
+    struct dos_file_frame f=frame(0x3c00);f.ds=0x87;f.dx=0x20;f.cx=0;f=call(f);
+    CHECK(!(f.flags&1));unsigned handle=f.ax;
+    memcpy(guest+0x50100,"Win16",5);f=frame(0x4000);f.ds=0x87;f.dx=0x100;f.cx=5;f.bx=(uint16_t)handle;f=call(f);
+    CHECK(!(f.flags&1)&&f.ax==5);f=seek_file(handle,0,0);CHECK(!(f.flags&1));
+    memset(guest+0x50100,0,5);f=frame(0x3f00);f.ds=0x87;f.dx=0x100;f.cx=5;f.bx=(uint16_t)handle;
+    protected_readonly=true;f=call(f);CHECK(f.flags&1);CHECK(!guest[0x50100]);
+    protected_readonly=false;f=frame(0x3f00);f.ds=0x87;f.dx=0x100;f.cx=5;f.bx=(uint16_t)handle;f=call(f);
+    CHECK(!(f.flags&1)&&f.ax==5&&!memcmp(guest+0x50100,"Win16",5));
+    f=frame(0x4000);f.ds=0x87;f.dx=0x1fe;f.cx=5;f.bx=(uint16_t)handle;f=call(f);CHECK(f.flags&1);
+    close_file(handle);teardown();puts("PASS Win16 protected-selector DOS create/write/seek/read, rights and limits");
+}
 int main(int argc,char **argv) {
+    if (argc==2 && !strcmp(argv[1],"--devices")) {
+        unified_drive_tests(true); device.logical=false; unified_drive_tests(true);
+        assert(!blk_request_pool_host_cleanup()); assert(!allocations_live); fflush(stdout); return 0;
+    }
+    if(argc==2 && !strcmp(argv[1],"--win16")){protected_file_tests();win16_lfn_tests();assert(!blk_request_pool_host_cleanup());assert(!allocations_live);return 0;}
     bool continuation=argc==2 && !strcmp(argv[1],"--continuation");
     setup(); resident_allocations=1; frame_tests(); state_tests(); mutation_tests(); sharing_tests(); search_tests(); device_tests(); error_tests(continuation); wait_tests(); trace_tests(); CHECK(aborts==1); teardown();
     if (!continuation) {
-        setup(); h50_nls(); h50_fcbs(); h50_internal(); teardown();
+        setup(); drive_control_tests(0); h50_nls(); h50_fcbs(); h50_internal(); teardown();
         setup(); h50_hook(); teardown();
         setup(); h50_partial_retry(); teardown();
+        write_protect_tests();
     }
-    provider_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
+    provider_tests(); managed_capacity_ifs_tests(); alias_tests(); failure_and_cycle_tests(); d48_fixture_tests();
     if (continuation) continuation_tests();
     printf("PASS dos_file_api %s checks=%u reads=%u writes=%u flushes=%u bridge_bytes=%zu\n",continuation ? "H49-continuation" : "H50",checks,reads,writes,barriers,sizeof(bridge));
-    if (!continuation) { merged_search_tests(); merged_discard_identity_tests(); }
+    if (!continuation) {
+        merged_search_tests(); merged_discard_identity_tests(); forced_private_mount_tests(); unified_drive_tests(false);
+        /* LFN hints and replacement metadata must also cross physical FAT
+         * transaction publication, beyond the private logical provider. */
+        device.logical=false; unified_drive_tests(false); device.logical=true;
+    }
     assert(!blk_request_pool_host_cleanup()); assert(!allocations_live);
+    puts("PASS dos_file_api final cleanup: zero live allocations and transport requests");
+    fflush(stdout);
     return 0;
 }

@@ -85,7 +85,56 @@ static void ms_boundaries(void) {
     free(block); free(pcm);
   }
 }
+static void ima_encoding_boundaries(void) {
+  for (unsigned ch=1;ch<=2;ch++) {
+    struct cc_wave src={.tag=1,.channels=ch,.rate=48000,.align=ch*2,.bits=16};
+    uint8_t format[20]={0}; struct cc_wave *dst=(void *)format;
+    dst->tag=17; dst->channels=ch; dst->rate=48000; dst->align=4096*ch; dst->bits=4; dst->extra=2;
+    unsigned per=(dst->align-4*ch)*2/ch+1;
+    format[18]=(uint8_t)per; format[19]=(uint8_t)(per>>8);
+    unsigned bytes=per*ch*2;
+    uint8_t *pcm=malloc(bytes), *encoded=malloc(dst->align+2), *decoded=malloc(bytes);
+    assert(pcm && encoded && decoded);
+    for (unsigned i=0;i<bytes;i++) pcm[i]=(uint8_t)next();
+    encoded[0]=encoded[dst->align+1]=0xa5;
+    uint32_t used,written;
+    assert(!cc_ima_encode(&src,dst,pcm,bytes,encoded+1,dst->align,&used,&written,0x30));
+    assert(used==bytes && written==dst->align && encoded[0]==0xa5 && encoded[dst->align+1]==0xa5);
+    assert(!cc_audio(dst,encoded+1,dst->align,decoded,bytes,&used,&written,0x20));
+    assert(written==bytes && !memcmp(pcm,decoded,ch*2));
+    for (unsigned i=0;i<2000;i++) {
+      uint8_t saved[20]; memcpy(saved,format,sizeof(saved));
+      unsigned at=next()%20; format[at]^=(uint8_t)next();
+      unsigned len=next()%(bytes+1), cap=next()%(dst->align+1);
+      /* A mutated align must never authorize storage beyond the real buffer. */
+      if (cap>4096*ch) cap=4096*ch;
+      cc_ima_encode(&src,dst,pcm,len,encoded+1,cap,&used,&written,next()&0x34);
+      assert(used<=len && written<=cap);
+      memcpy(format,saved,sizeof(saved));
+      assert(encoded[0]==0xa5 && encoded[4096*ch+1]==0xa5);
+    }
+    free(pcm); free(encoded); free(decoded);
+  }
+}
+static void encoders(void)
+{
+    uint8_t src[768],dst[4096];
+    const uint32_t kinds[]={CC_FOUR('m','r','l','e'),CC_FOUR('m','s','v','c'),CC_FOUR('c','v','i','d')};
+    for(unsigned i=0;i<3000;i++) {
+        uint32_t kind=kinds[i%3];unsigned bits=i%3==2 ? 24 : i%3==1 ? 16 : 8;
+        struct cc_bitmap in={40,16,16,1,bits,0,16*16*bits/8,0,0,0,0};
+        struct cc_bitmap out=in;out.compression=i%3 ? kind : 1;out.bytes=sizeof(dst);
+        for(unsigned n=0;n<sizeof(src);n++)src[n]=(uint8_t)next();
+        memset(dst,0xa5,sizeof(dst));
+        assert(!cc_encode(kind,&in,src,&out,dst) && out.bytes<=sizeof(dst));
+        for(unsigned n=out.bytes;n<sizeof(dst);n++)assert(dst[n]==0xa5);
+        out.bytes=1;memset(dst,0xa5,sizeof(dst));
+        assert(cc_encode(kind,&in,src,&out,dst)==CC_BADSIZE && dst[0]==0xa5);
+    }
+}
 int main(void) {
+  encoders();
+  ima_encoding_boundaries();
   ms_boundaries();
   /* PCMWAVEFORMAT can end exactly at byte 16 (no WAVEFORMATEX cbSize).
    * Heap redzones catch widening this public input to an 18-byte load. */
@@ -109,15 +158,22 @@ int main(void) {
   uintptr_t mh = ICOpen(CC_FOUR('v','i','d','c'), mi.compression, 2);
   assert(mh && !ICSendMessage(mh,0x400c,(uintptr_t)&mi,(uintptr_t)&mo));
   assert(!ICDecompress(mh,0,&mi,multi,&mo,pixels));
+  /* area3d: Wine 10.0 iccvid decodes truncated and damaged frames as far as
+   * they go (ICERR_OK); the property kept here is that every read stays
+   * inside biSizeImage and every write inside the output (ASan). */
   for (uint32_t n = 1; n < size; n++) {
+    uint8_t *cut = malloc(n);
+    assert(cut);
+    memcpy(cut, multi, n);
     mi.bytes = n;
-    assert(ICDecompress(mh,0,&mi,multi,&mo,pixels) < 0);
+    assert(ICDecompress(mh,0,&mi,cut,&mo,pixels) == 0);
+    free(cut);
   }
   mi.bytes = size;
   for (unsigned field = 0; field < 12; field++) {
     unsigned at = 10 + strip + field;
     multi[at] ^= 0x80;
-    assert(ICDecompress(mh,0,&mi,multi,&mo,pixels) < 0);
+    assert(ICDecompress(mh,0,&mi,multi,&mo,pixels) == 0);
     multi[at] ^= 0x80;
   }
   assert(!ICClose(mh)); free(multi);
@@ -206,14 +262,15 @@ int main(void) {
     uint32_t used, written;
     cc_audio(w, s, n, out + 16, 64, &used, &written, 0x20);
     assert(used <= n && written <= 64);
-    uint32_t an =
-        iteration % 3 == 0 ? sizeof(seed3) : (next() % (sizeof(seed3) + 32));
+    uint32_t which=iteration%(sizeof(movie_seeds)/sizeof(movie_seeds[0]));
+    const uint8_t *media_seed=movie_seeds[which];uint32_t media_size=movie_sizes[which];
+    uint32_t an=iteration%3==0?media_size:next()%(media_size+32);
     uint8_t *avi = malloc(an ? an : 1);
     for (i = 0; i < an; i++)
-      avi[i] = i < sizeof(seed3) ? seed3[i] : (uint8_t)next();
+      avi[i] = i < media_size ? media_seed[i] : (uint8_t)next();
     if (an && iteration % 4)
       avi[next() % an] ^= (uint8_t)(1u << (next() % 8));
-    if (an >= 8 && iteration % 2) {
+    if (an >= 8 && !memcmp(avi,"RIFF",4) && iteration % 2) {
       uint32_t size = an - 8;
       memcpy(avi + 4, &size, 4);
     }

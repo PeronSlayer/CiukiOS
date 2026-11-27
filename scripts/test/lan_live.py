@@ -17,30 +17,73 @@ import lan_runner
 import resources as res
 from evidence import EvidenceError, EvidenceNotRun
 
-PE_NAMES = ('lan2-ipx.exe', 'lan2-directplay.exe')
+PE_NAMES = ('lan2-ipx.exe', 'lan2-directplay.exe', 'lan2-departure.exe')
 PE_DIR = 'build/host/lan2-pe'
 IPX_PASS = 'PASS LAN2 Win32 AF_IPX broadcast/directed echo'
 DP_PASS = 'PASS LAN2 DirectPlay COM enumerate/open/player/guaranteed chat/close'
+# fx-dplaylan round 3: a peer leaves a DPSESSION_KEEPALIVE session by Close or
+# a killed process; the host and the staying peer must see it removed
+# (DPSYS_DELETEPLAYERFROMGROUP, DPSYS_DESTROYPLAYERORGROUP) and keep chatting.
+DEPARTURE_PASS = 'PASS LAN2 DirectPlay departure: peer removed, system messages, chat continues'
+DEPARTURE_LEFT = 'PASS LAN2 DirectPlay departure: left the session'
+DEPARTURE_KILLED = 'leaver leaves: killed'
+# Without the CiukiOS socket layer closing a killed process's streams, only
+# the Ping Timer finds the machine ([MC-DPL4CS] 3.1.6.2: 35 s, eight pings).
+DEPARTURE_SECONDS = 400
+# fx-dplaylan round 5: a guest's QEMU stops when its own steps end. The
+# leaver's kernel closes the ended process's sockets after the "[win32] exit"
+# record, and its machine must answer the others' reachability probe, so the
+# leaving guest holds its machine ("lan-hold") until every other guest's run
+# has ended: a peer that ended a process is not a machine that was switched
+# off. The hold may last the others' PASS wait and exit check.
+HOLD_SECONDS = DEPARTURE_SECONDS + 120
+# fx-dplaylan round 4: lan2-directplay.exe enumerates for up to 60 s, its chat
+# window is 150 s and its linger 20 s (QEMU TCG guests: the host's window
+# starts at "host ready", before the runner types the joiner's command).
+DIRECTPLAY_SECONDS = 270
 CONSOLE = r'^\[user \d+\] '
+
+
+def fixture_name(fixture):
+    return {'ipx': 'lan2-ipx.exe', 'directplay': 'lan2-directplay.exe',
+            'departure': 'lan2-departure.exe'}[fixture['api']]
 
 
 def guest_case(identity, fixture, timeout=1200):
     """One fixed recipe; callers cannot weaken PASS, exit or failure checks."""
-    name = 'lan2-ipx.exe' if fixture['api'] == 'ipx' else 'lan2-directplay.exe'
+    name = fixture_name(fixture)
     command = 'C:\\TESTS\\LAN\\' + name + ' ' + fixture['role']
+    exit_code, reason, wait = '00000000', 'normal', 90
     if fixture['api'] == 'directplay':
         command += ' ' + fixture['transport']
+        wait = DIRECTPLAY_SECONDS
         if fixture['peers'] == 3:
             command += ' --peers=3'
+    if fixture['api'] == 'departure':
+        command += ' ' + fixture['transport']
+        if fixture['role'] == 'host':
+            command += ' --group --expect-group --keepalive'
+        elif fixture['leave']:
+            command += ' --leave=' + fixture['leave']
+        else:
+            command += ' --expect-group'
+        if not fixture['leave']:
+            command += ' --timeout=%d' % DEPARTURE_SECONDS
+            wait = DEPARTURE_SECONDS + 30
     command += ' --ciuki-serial'
-    marker = IPX_PASS if fixture['api'] == 'ipx' else DP_PASS
+    marker = CONSOLE + re.escape(IPX_PASS if fixture['api'] == 'ipx' else DP_PASS) + '$'
+    if fixture['api'] == 'departure':
+        marker = CONSOLE + re.escape(DEPARTURE_LEFT if fixture['leave'] == 'close' else
+                                     DEPARTURE_KILLED if fixture['leave'] == 'kill' else DEPARTURE_PASS) + '$'
+        if fixture['leave'] == 'kill':
+            exit_code, reason = '00000009', 'killed'
     return {'id': identity, 'kind': 'acceptance', 'probe': 'acceptance', 'profile': 'qemu-t23',
             'timeout': timeout, 'item': 18, 'title': 'Authored LAN ' + identity,
             'expected': {'evidence_kind': 'acceptance'}, 'devices': {'network': 'i82559er'},
             'lan_fixture': fixture,
             'forbid': [CONSOLE + 'FAIL ', r'^\[win32\] (?:crash|refused) ',
-                       r'^\[win32\] exit pid=\d+ code=(?!00000000 )',
-                       r'^\[win32\] exit .* reason=(?!normal )'],
+                       r'^\[win32\] exit pid=\d+ code=(?!' + exit_code + ' )',
+                       r'^\[win32\] exit .* reason=(?!' + reason + ' )'],
             'steps': [
                 {'template': 'boot', 'prefix': 'b1', 'check': 'boot', 'settle': 2},
                 {'name': 'settings', 'check': 'settings', 'since': 'boot',
@@ -50,18 +93,23 @@ def guest_case(identity, fixture, timeout=1200):
                  'actions': [{'text': command}, {'keys': 'ret'}]},
                 {'name': 'lan-start', 'check': 'lan', 'timeout': 120,
                  'wait': r'^\[win32\] start pid=(?P<lan_pid>[1-9]\d*) exe=C:\\TESTS\\LAN\\' + re.escape(name) + r' pe='},
-                {'name': 'lan-pass', 'check': 'lan', 'timeout': 90,
-                 'wait': CONSOLE + re.escape(marker) + '$'},
+                {'name': 'lan-pass', 'check': 'lan', 'timeout': wait, 'wait': marker},
                 {'name': 'lan-exit', 'check': 'lan', 'timeout': 30,
-                 'wait': r'^\[win32\] exit pid=<<lan_pid>> code=00000000 reason=normal '},
-            ]}
+                 'wait': r'^\[win32\] exit pid=<<lan_pid>> code=' + exit_code + ' reason=' + reason + ' '},
+            ] + ([{'name': 'lan-hold', 'check': 'lan', 'timeout': HOLD_SECONDS}]
+                 if fixture['api'] == 'departure' and fixture['leave'] else [])}
 
 
 def validate_guest(case):
     f = case.get('lan_fixture')
-    acceptance.refuse(isinstance(f, dict) and set(f) == {'api', 'transport', 'role', 'address', 'frame', 'peers'}, 'LAN fixture fields')
-    acceptance.refuse(f['api'] in ('ipx', 'directplay') and f['transport'] in ('ipx', 'tcp') and
-                      (f['api'] != 'ipx' or f['transport'] == 'ipx'), 'LAN fixture API/transport')
+    fields = {'api', 'transport', 'role', 'address', 'frame', 'peers'}
+    acceptance.refuse(isinstance(f, dict) and set(f) == (fields | {'leave'} if f.get('api') == 'departure' else fields),
+                      'LAN fixture fields')
+    acceptance.refuse(f['api'] in ('ipx', 'directplay', 'departure') and f['transport'] in ('ipx', 'tcp') and
+                      (f['api'] != 'ipx' or f['transport'] == 'ipx') and
+                      (f['api'] != 'departure' or f['transport'] == 'tcp'), 'LAN fixture API/transport')
+    acceptance.refuse(f['api'] != 'departure' or f['leave'] in (None, 'close', 'kill') and
+                      (f['role'] == 'join' or f['leave'] is None), 'LAN departure role')
     acceptance.refuse(f['role'] in ('host', 'join') and type(f['peers']) is int and f['peers'] in (2, 3), 'LAN role/peers')
     acceptance.refuse(f['address'] in ('192.0.2.1', '192.0.2.2', '192.0.2.3') and f['frame'] in ('auto', '802.3'), 'LAN first-boot address/frame')
     expected = guest_case(case['id'], f, case['timeout'])
@@ -90,7 +138,10 @@ def validate(case, root):
     acceptance.refuse(len({g['id'] for g in guests}) == len(guests) and
                       len({f['address'] for f in fixtures}) == len(guests), 'unique guest IDs and static addresses')
     acceptance.refuse(len({(f['api'], f['transport']) for f in fixtures}) == 1 and
-                      (len(guests) == 2 or fixtures[0]['api'] == 'directplay' and fixtures[0]['transport'] == 'tcp'), 'matching protocol; three peers use DirectPlay TCP/IP')
+                      (len(guests) == 2 or fixtures[0]['api'] in ('directplay', 'departure') and fixtures[0]['transport'] == 'tcp'), 'matching protocol; three peers use DirectPlay TCP/IP')
+    # A departure needs the host, one leaving peer and one staying peer.
+    acceptance.refuse(fixtures[0]['api'] != 'departure' or len(guests) == 3 and
+                      sorted(str(f['leave']) for f in fixtures[1:]) in (['None', 'close'], ['None', 'kill']), 'LAN departure peers')
     return acceptance.KIND
 
 
@@ -123,6 +174,7 @@ def precheck(root):
         if not data.startswith(b'MZ') or digest != row.get('sha256'):
             raise res.Refusal('LAN fixture PE/hash mismatch: ' + name)
         sources = ['tests/win32/lan/' + p for p in ('build.py', 'common.h', name[5:-4] + '.c')]
+        sources.append('scripts/win32/lobby_fixture.py')
         expected = {p: hashlib.sha256((root / p).read_bytes()).hexdigest() for p in sources}
         if row.get('sources') != expected:
             raise EvidenceNotRun('authored LAN fixture build is stale; rebuild ' + name)
@@ -169,6 +221,8 @@ class Sync:
         self.desktops = [threading.Event() for _ in range(count)]
         self.host_ready = threading.Event()
         self.listener = threading.Event()
+        # Set when a guest's run has ended (passed, failed or refused).
+        self.finished = [threading.Event() for _ in range(count)]
 
 
 class Session(acceptance.Session):
@@ -177,7 +231,12 @@ class Session(acceptance.Session):
         self.sync, self.guest_index, self.scan = sync, guest_index, 0
 
     def _advance(self, now, qmp):
-        if self.steps[self.index]['name'] == 'lan-launch' and self.phase == 'start':
+        step = self.steps[self.index]
+        if step['name'] == 'lan-hold' and self.phase == 'wait':
+            others = [e for i, e in enumerate(self.sync.finished) if i != self.guest_index]
+            if not all(e.is_set() for e in others):
+                return self._timeout(step, now, qmp)
+        if step['name'] == 'lan-launch' and self.phase == 'start':
             self.sync.desktops[self.guest_index].set()
             if not all(e.is_set() for e in self.sync.desktops):
                 return False
@@ -187,7 +246,8 @@ class Session(acceptance.Session):
 
     def tick(self, now, qmp):
         if self.guest_index == 0:
-            ready = 'LAN2 IPX host ready' if self.case['lan_fixture']['api'] == 'ipx' else 'LAN2 DirectPlay host ready'
+            ready = {'ipx': 'LAN2 IPX host ready', 'directplay': 'LAN2 DirectPlay host ready',
+                     'departure': 'LAN2 departure host ready'}[self.case['lan_fixture']['api']]
             for row in self.parser.lines[self.scan:]:
                 if re.fullmatch(CONSOLE + re.escape(ready), row['text']):
                     self.sync.host_ready.set()
@@ -241,21 +301,25 @@ def run_group(root, suite, case, profile, image, executable, firmware, host, kee
             if host.preflight(root / 'build/test-runs') < 2 * count * res.GIB:
                 raise res.Refusal('LAN needs MemAvailable >= %d GiB' % (2 * count))
             def boot(index, guest):
-                # Do not probe the TCP listener with a connection: QEMU accepts
-                # one Ethernet peer there. QMP readiness proves it initialized.
-                if index and case['lan_live'] == 'stream':
-                    deadline = time.monotonic() + case['timeout']
-                    while not sync.listener.wait(.05):
-                        if cancelled.is_set() or time.monotonic() >= deadline:
-                            raise EvidenceError('LAN listener did not initialize')
-                if cancelled.is_set():
-                    raise EvidenceError('LAN peer failed before boot')
-                selected = copy.deepcopy(guest); selected['_lan'] = networks[index]
-                # Nest the child beneath its parent for ordinary suite pruning.
-                child_suite = suite + '/' + run_id + '/guest-' + str(index)
-                attempted.add(index)
-                return run_boot(root, child_suite, selected, profile, image, executable, firmware, host, keep, qemu_img,
-                                cancel_event=cancelled, lan_sync=sync, lan_index=index)
+                try:
+                    # Do not probe the TCP listener with a connection: QEMU accepts
+                    # one Ethernet peer there. QMP readiness proves it initialized.
+                    if index and case['lan_live'] == 'stream':
+                        deadline = time.monotonic() + case['timeout']
+                        while not sync.listener.wait(.05):
+                            if cancelled.is_set() or time.monotonic() >= deadline:
+                                raise EvidenceError('LAN listener did not initialize')
+                    if cancelled.is_set():
+                        raise EvidenceError('LAN peer failed before boot')
+                    selected = copy.deepcopy(guest); selected['_lan'] = networks[index]
+                    # Nest the child beneath its parent for ordinary suite pruning.
+                    child_suite = suite + '/' + run_id + '/guest-' + str(index)
+                    attempted.add(index)
+                    return run_boot(root, child_suite, selected, profile, image, executable, firmware, host, keep, qemu_img,
+                                    cancel_event=cancelled, lan_sync=sync, lan_index=index)
+                finally:
+                    # A leaving guest's "lan-hold" ends when every other run has.
+                    sync.finished[index].set()
             with ThreadPoolExecutor(max_workers=count, thread_name_prefix='ciuki-lan') as pool:
                 futures = {pool.submit(boot, i, g): (i, g) for i, g in enumerate(case['guests'])}
                 try:

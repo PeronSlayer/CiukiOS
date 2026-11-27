@@ -5,6 +5,8 @@
 #include <ciuki/kernel.h>
 #include <ciuki/devices.h>
 #pragma weak devices_query
+#include <ciuki/kmod_request.h>
+#pragma weak kmod_request_call   /* fx-kmod K1: host harnesses link syscall.c without the module loader */
 #include <ciuki/files.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
@@ -20,6 +22,9 @@ extern int32_t display_syscall(struct trap_frame *) __attribute__((weak));
 extern int32_t power_syscall(uint32_t action) __attribute__((weak));
 extern int32_t power_status_query(uint32_t address, uint32_t bytes) __attribute__((weak));
 extern int32_t power_record_call(uint32_t action, uint32_t address, uint32_t bytes) __attribute__((weak));
+extern int32_t power_system_call(uint32_t address, uint32_t bytes) __attribute__((weak)); /* fx-sshfix round 2 */
+/* fx-powerdisp: the panel backlight record (core/backlight.c). */
+extern int32_t backlight_record_call(uint32_t action, uint32_t address, uint32_t bytes) __attribute__((weak));
 extern int32_t dosvm_client_syscall(struct trap_frame *) __attribute__((weak));
 extern int security_syscall(struct trap_frame *) __attribute__((weak));
 /* sec-user-06: self-test figures from the desktop (ciuki/selftest.h). */
@@ -123,7 +128,7 @@ int32_t entropy_syscall(struct trap_frame *) __attribute__((weak));
 int32_t time_syscall(struct trap_frame *) __attribute__((weak)); /* G1 */
 int32_t recovery_syscall(struct trap_frame *) __attribute__((weak)); /* G14 */
 
-void syscall_dispatch(struct trap_frame *tf)
+static void syscall_dispatch_inner(struct trap_frame *tf)
 {
     int32_t r;
     uint32_t nr = tf->eax;
@@ -190,6 +195,9 @@ void syscall_dispatch(struct trap_frame *tf)
     case CIUKI_SYS_DEVICES:
         r = devices_query ? devices_query(tf->ebx, tf->ecx) : -ENOSYS;
         break;
+    case CIUKI_SYS_DRIVER_CONTROL:
+        r = kmod_request_call ? kmod_request_call(tf->ebx, tf->ecx) : -ENOSYS;   /* KM13 */
+        break;
     case CIUKI_SYS_DISPLAY:
         r = display_syscall ? display_syscall(tf) : -ENOSYS;
         break;
@@ -199,6 +207,11 @@ void syscall_dispatch(struct trap_frame *tf)
             /* G11: the EVENTS and POLICY records */
             tf->ebx == CIUKI_POWER_EVENTS || tf->ebx == CIUKI_POWER_POLICY ?
             (power_record_call ? power_record_call(tf->ebx, tf->ecx, tf->edx) : -ENOSYS) :
+            /* fx-powerdisp: any native client reads and sets the backlight */
+            tf->ebx == CIUKI_POWER_BRIGHTNESS || tf->ebx == CIUKI_POWER_BRIGHTNESS_SET ?
+            (backlight_record_call ? backlight_record_call(tf->ebx, tf->ecx, tf->edx) : -ENOSYS) :
+            /* fx-sshfix round 2: the system power manager's sleep request */
+            tf->ebx == CIUKI_POWER_SYSTEM ? (power_system_call ? power_system_call(tf->ecx, tf->edx) : -ENOSYS) :
             (power_syscall ? power_syscall(tf->ebx) : -ENOSYS);
         break;
     case CIUKI_SYS_UNAME:
@@ -207,6 +220,9 @@ void syscall_dispatch(struct trap_frame *tf)
     case CIUKI_SYS_SURFACE_CREATE: case CIUKI_SYS_SURFACE_MAP:
     case CIUKI_SYS_SURFACE_INFO: case CIUKI_SYS_PRESENT: case CIUKI_SYS_INPUT_READ:
     case CIUKI_SYS_CHANNEL_PAIR: case CIUKI_SYS_CHANNEL_SEND: case CIUKI_SYS_CHANNEL_RECV:
+    case CIUKI_SYS_NPIPE:
+    case CIUKI_SYS_MAILSLOT:
+    case CIUKI_SYS_SURFACE_REOPEN:
     case CIUKI_SYS_DISPLAY_INFO: case CIUKI_SYS_DISPLAY_ACCEL:
         r = desktop_syscall(tf);
         break;
@@ -220,4 +236,24 @@ void syscall_dispatch(struct trap_frame *tf)
         sys_log(nr, r, side);
     }
     tf->eax = (uint32_t)r;
+}
+
+/* USER's desktop transport and KERNEL32's Sleep/file helpers also use native
+ * calls. Attribute those for Win32 threads, without double-counting call 96. */
+extern void w32_native_call_begin(const struct trap_frame *,uint64_t *,uint64_t *) __attribute__((weak));
+extern void w32_native_call_end(uint32_t,uint64_t,uint64_t) __attribute__((weak));
+void syscall_dispatch(struct trap_frame *tf)
+{
+    struct task *task=g_current;
+    uint32_t nr=tf->eax;
+    /* fx-hangdiag: plain stores, read by the lockup reports. */
+    task->sys_last_nr=nr; task->sys_last_op=tf->ebx; task->sys_last_tick=g_ticks; task->sys_inside=true;
+    if (!task->win32 || nr==CIUKI_SYS_W32 || !w32_native_call_begin || !w32_native_call_end) {
+        syscall_dispatch_inner(tf); task->sys_inside=false; return;
+    }
+    uint64_t start,blocked;
+    w32_native_call_begin(tf,&start,&blocked);
+    syscall_dispatch_inner(tf);
+    w32_native_call_end(nr,start,blocked);
+    task->sys_inside=false;
 }

@@ -1,0 +1,28 @@
+{
+  "changes": [
+    "32-bit longword on LP64 hosts",
+    "Freestanding include and namespace adapter",
+    "Defined signed shift arithmetic; original fixed-point algorithm retained"
+  ],
+  "original_sha256": {
+    "COPYRIGHT": "81c68a3374937ed9b5e4929c709e81a2c4b35b5d1f450ecf8c473e2daea46ff6",
+    "inc/gsm.h": "67dae371846e45192d947916af5ba096c774e6f72fd1e7eed69d2053d09f3cb0",
+    "inc/private.h": "5874691944535922cffe513363c4a7249369412ee685c6ff3ee1dd76aac7f086",
+    "inc/proto.h": "814df12203bbbc866b4b2dacb63bbdc9c8a07f58c87899b67e1dcc4a3a3e3670",
+    "inc/unproto.h": "3680d9465c40620be873b09718d3ab2490c203d8da06d7e35817c09c02cf4c83",
+    "src/add.c": "9a7410954bcf21b6f9b655b6bfa1ec89ca1033031e7657045fb7ea35321a6a1d",
+    "src/code.c": "582867c4593074a3932c5bfa7369fa3a62ea5fcdbb5aa0f7a2219dc20eec7671",
+    "src/decode.c": "ed2fe9a89d286c3d5e36c6f67f994a47b40db2dde7021798b7b46ef5dccc47ca",
+    "src/gsm_decode.c": "749332c3f238a5ff0a2d160703b3f81c55ff51b0d3c67e3f5f94c075c15e8bd6",
+    "src/gsm_encode.c": "cc547d80337c66eff5ff0092733afc363518a5f9668a8518f687d4b61d41187e",
+    "src/long_term.c": "9e5f27bf67328ca5ba0e14819b4e9013608b765173544875aa5cc81a32fe5d84",
+    "src/lpc.c": "1f8f69e11167f0a84f5c7925518855f208d06ba07c9c155aff11baf81ccb501b",
+    "src/preprocess.c": "a0b43e2b7ee180651e9af8287e50e342f0ccef167f0a296721181926e9a5c4cb",
+    "src/rpe.c": "222ed6c9abc9e47d01c143286c7c01d06d5e814d33ae69c4d21ead122a71dd13",
+    "src/short_term.c": "800057f39467293ab3e2ed321152e22adb45c8efd17424e54c5e000be7da12c4",
+    "src/table.c": "1d7417eb7dad238f66dfb6d3d0864248bf8e30ba45fd9d336f7f3081d21f58e0"
+  },
+  "source": "https://github.com/wine-mirror/wine/tree/wine-10.0/libs/gsm",
+  "version": "1.0.19",
+  "wine_commit": "b073859675060c9211fcbccfd90e4e87520dc2c2"
+}

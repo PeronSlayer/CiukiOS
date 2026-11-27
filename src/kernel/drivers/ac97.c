@@ -704,9 +704,12 @@ int ac97_power_resume(struct ac97_device *d)
 static bool supported(const struct pci_func *p)
 {
     return p->class_code == 4 && p->subclass == 1 &&
-        ((p->vendor == 0x8086 && (p->device == 0x2415 || p->device == 0x2425 || p->device == 0x2445 || p->device == 0x2485 || p->device == 0x24c5 || p->device == 0x24d5)) ||
+        ((p->vendor == 0x8086 && (p->device == 0x2415 || p->device == 0x2425 || p->device == 0x2445 || p->device == 0x2485 || p->device == 0x24c5 || p->device == 0x24d5 ||
+          p->device == 0x25a6 || p->device == 0x266e || p->device == 0x27de || p->device == 0x2698 || p->device == 0x7195)) ||
          (p->vendor == 0x1039 && p->device == 0x7012) ||
-         (p->vendor == 0x10de && (p->device == 0x01b1 || p->device == 0x006a || p->device == 0x008a || p->device == 0x00da || p->device == 0x00ea)) ||
+         (p->vendor == 0x10de && (p->device == 0x01b1 || p->device == 0x006a || p->device == 0x008a || p->device == 0x00da || p->device == 0x00ea ||
+          p->device == 0x003a || p->device == 0x0059 || p->device == 0x026b)) ||
+         (p->vendor == 0x1022 && (p->device == 0x7445 || p->device == 0x746d)) ||
          (p->vendor==0x10b9 && p->device==0x5455));
 }
 static bool controller_layout(struct ac97_device *d, uint32_t boot_flags)
@@ -722,7 +725,8 @@ static bool controller_layout(struct ac97_device *d, uint32_t boot_flags)
     }
     d->sis=p->vendor==0x1039 && p->device==0x7012;
     d->nvidia=p->vendor==0x10de;
-    d->ich4=p->vendor==0x8086 && (p->device==0x24c5 || p->device==0x24d5);
+    d->ich4=p->vendor==0x8086 && (p->device==0x24c5 || p->device==0x24d5 || p->device==0x25a6 ||
+        p->device==0x266e || p->device==0x27de || p->device==0x2698);
     bool twin=qemu_twin(d,boot_flags);
     d->nam_bytes=twin?1024:256;d->nabm_bytes=twin ? 256 : (d->sis || d->nvidia || d->ich4) ? 128 : 64;
     d->pcm_unity=twin?0:0x0808;
@@ -734,26 +738,70 @@ static bool controller_layout(struct ac97_device *d, uint32_t boot_flags)
         !nam || !nabm || nam>0x10000u-d->nam_bytes || nabm>0x10000u-d->nabm_bytes) return false;
     d->nam=nam;d->nabm=nabm;return true;
 }
-static bool routed(const struct pci_func *p)
+static bool route_read_idle(int handle, gen_t generation)
+{ (void)handle; (void)generation; return true; } /* read-only, no device work */
+static bool ich_d30_pirq(const struct ac97_io *io, const struct pci_func *bridge, const struct pci_func *p, unsigned *pirq)
+{
+    uint32_t rcba = audio_pci_read(io,bridge,0xf0), base = rcba & ~0x3fffu;
+    if (rcba == UINT32_MAX || !(rcba & 1) || (rcba & 0x3ffe) || !base || base > UINT32_MAX-0x4000u) return false;
+    uint32_t page = base + 0x3000;
+    int h = registry_claim(RES_MMIO, page, page + PAGE_SIZE, "ac97-route", false);
+    if (h < 0) return false;
+    gen_t generation = registry_get(h)->generation;
+    bool ok = !registry_activate(h, generation);
+    /* A corrupt RCBA must not create a UC alias of ordinary WB RAM. */
+    volatile uint8_t *mapped = ok && vmm_cache_alias_ok(page,PAGE_SIZE,PTE_PCD|PTE_PWT) ?
+        vmm_map_mmio(page, PAGE_SIZE, true) : 0;
+    if (mapped) {
+        uint32_t ip = *(volatile uint32_t *)(mapped + 0x104);
+        uint16_t ir = *(volatile uint16_t *)(mapped + 0x142);
+        unsigned pin = (ip >> 8) & 15;
+        ok = ip != UINT32_MAX && ir != 0xffff && pin == p->irq_pin;
+        unsigned route = (ir >> ((p->irq_pin - 1) * 4)) & 15;
+        ok = ok && route < 8;
+        *pirq = route;
+        vmm_revoke_mmio((void *)mapped, PAGE_SIZE);
+    } else ok = false;
+    const struct resource *r = registry_get(h);
+    int e = r->state == RS_CLAIMED ? registry_activate(h, generation) : 0;
+    if (!e) e = registry_quiesce(h, generation, route_read_idle);
+    if (!e) e = registry_release(h, generation);
+    if (e) { registry_quarantine(h, generation); ok = false; }
+    return ok;
+}
+static bool routed_io(const struct ac97_io *io,const struct pci_func *p,bool cpu_elcr)
 {
     if (p->bus || !p->irq_pin || p->irq_pin > 4 ||
         (p->irq_line != 3 && p->irq_line != 4 && p->irq_line != 5 && p->irq_line != 7 &&
          p->irq_line != 9 && p->irq_line != 10 && p->irq_line != 11 && p->irq_line != 12 && p->irq_line != 14 && p->irq_line != 15)) return false;
-    unsigned pirq = 1; /* integrated ICH audio PIRQB */
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *bridge = pci_get(i);
         if (bridge->vendor != 0x8086 || bridge->bus || bridge->class_code != 6 || bridge->subclass != 1) continue;
+        unsigned pirq = 1; /* ICH0-5 / 6300ESB: integrated audio PIRQB */
         bool piix = bridge->device == 0x7000 || bridge->device == 0x7110;
         bool ich = bridge->device == 0x2410 || bridge->device == 0x2420 || bridge->device == 0x2440 ||
                    bridge->device == 0x244c || bridge->device == 0x2480 || bridge->device == 0x248c || bridge->device == 0x24c0 || bridge->device == 0x24cc || bridge->device==0x24d0;
+        bool d30 = (p->device == 0x266e && (bridge->device == 0x2640 || bridge->device == 0x2641 || bridge->device == 0x2642)) ||
+                   (p->device == 0x27de && (bridge->device == 0x27b0 || bridge->device == 0x27b8 || bridge->device == 0x27b9 || bridge->device == 0x27bd)) ||
+                   (p->device == 0x2698 && bridge->device == 0x2670);
         if (piix && (g_boot.flags & CBI_F_SMBIOS_QEMU)) pirq = (p->dev + p->irq_pin - 2) & 3;
-        else if (!ich || p->dev != 31 || p->fn != 5 || p->irq_pin != 2) continue;
-        unsigned route = (config_read(bridge, 0x60) >> (pirq * 8)) & 0xff;
-        unsigned elcr = inb(0x4d0 + p->irq_line / 8);
-        return !(route & 0x80) && (route & 15) == p->irq_line && (elcr & (1u << (p->irq_line % 8)));
+        else if (d30) {
+            if (bridge->dev != 31 || bridge->fn || p->dev != 30 || p->fn != 2 || !ich_d30_pirq(io,bridge,p,&pirq)) continue;
+        }
+        else if (p->device == 0x266e || p->device == 0x27de || p->device == 0x2698) continue;
+        else if (p->device == 0x25a6) {
+            if (bridge->device != 0x25a1 || bridge->dev != 31 || bridge->fn || p->dev != 31 || p->fn != 5 || p->irq_pin != 2) continue;
+        }
+        else if (!ich || bridge->dev != 31 || bridge->fn || p->dev != 31 || p->fn != 5 || p->irq_pin != 2) continue;
+        unsigned reg = pirq < 4 ? 0x60 + pirq : 0x68 + pirq - 4;
+        unsigned route = (audio_pci_read(io,bridge,reg) >> ((reg & 3) * 8)) & 0xff;
+        unsigned elcr = cpu_elcr ? inb(0x4d0+p->irq_line/8) : io->read(io->cookie,0x4d0+p->irq_line/8,1);
+        return route == p->irq_line && elcr < 0xff && (elcr & (1u << (p->irq_line % 8)));
     }
     return false;
 }
+static bool routed(const struct pci_func *p)
+{ return routed_io(&ac97.io,p,true); }
 static bool modem_idle(struct ac97_device *d, const struct pci_func *peer)
 {
     /* A PCI modem function is not proof of an active AC-link client. The
@@ -776,7 +824,9 @@ static bool modem_idle(struct ac97_device *d, const struct pci_func *peer)
 static bool ac97_irq(unsigned irq, const char *owner)
 {
     (void)irq; (void)owner;
-    if (!ac97.ready || ac97.stopping) return false;
+    /* A completion can arrive during pause/shutdown's sleeping stop proof.
+     * Registers remain owned until the shared member has been detached. */
+    if ((!ac97.ready || ac97.stopping) && !ac97.irq_attached) return false;
     uint64_t start = ktime_cycles();
     uint16_t status = rd(&ac97, 0x16, 2);
     if (status==0xffff || (ac97.ali && status==0xff)) return false;
@@ -818,6 +868,31 @@ static bool controller_idle(struct ac97_device *d)
         if (cr==255 || sr==(d->ali ? 255u : 65535u) || (cr & 1) || !(sr & AC97_DCH)) return false;
     }
     return true;
+}
+/* Reuse the directed native firmware proof before whole-source activation.
+ * Caller owns both BAR windows and IRQ; this helper performs only reads. */
+int ac97_platform_resources(struct audio_dma_device *native)
+{
+    struct ac97_device d={.pci=native->pci};
+    if(!supported(&d.pci) || !controller_layout(&d,g_boot.flags))return -ENODEV;
+    native->base=d.nabm;native->bytes=d.nabm_bytes;
+    native->audioroute_nam=d.nam;native->audioroute_nam_bytes=d.nam_bytes;
+    return 0;
+}
+int ac97_platform_admit(struct audio_dma_device *native)
+{
+    struct ac97_device d={.io=native->io,.pci=native->pci};
+    const struct pci_func *p=&d.pci;
+    if(!supported(p) || !controller_layout(&d,g_boot.flags))return -ENODEV;
+    if(native->base!=d.nabm || native->bytes!=d.nabm_bytes)return -EINVAL;
+    if(!(p->command&1) && (p->command&4))return -EBUSY;
+    if(!(p->vendor==0x8086 && p->device!=0x7195 ? routed_io(&d.io,p,false) : audio_pci_routed(&d.io,p)))return -ENODEV;
+    for(unsigned i=0;i<pci_count();i++) {
+        const struct pci_func *peer=pci_get(i);
+        if(peer->vendor==p->vendor && peer->class_code==7 && peer->subclass==3 &&
+           ((peer->bus==p->bus && peer->dev==p->dev && peer->fn==p->fn+1u) ? !modem_idle(&d,peer) : !!(peer->command&5)))return -EBUSY;
+    }
+    return (p->command&1) && !controller_idle(&d) ? -EBUSY : 0;
 }
 static bool failed_codec_stop(struct ac97_device *d)
 {
@@ -878,6 +953,13 @@ void ac97_shutdown(void)
         config_command(&d->pci, command);
         if ((config_read(&d->pci, 4) & 0xffff) != command) unsafe = true;
     }
+    if (!unsafe) {
+        for (unsigned i=0;i<9;i++) if (d->uncached_pages & (1u<<i)) {
+            uint32_t phys=i ? d->payload_pages[i-1] : d->bdl_phys;
+            if (vmm_dma_uncached(phys,1,false)) { unsafe=d->quarantine=true; break; }
+            d->uncached_pages &= ~(1u<<i);
+        }
+    }
     d->quarantine = unsafe;
     for (unsigned i = 0; i < 12; i++) if (d->claims[i] >= 0) {
         if (unsafe) registry_quarantine(d->claims[i], d->claim_generation[i]);
@@ -908,6 +990,28 @@ void ac97_shutdown(void)
             d->failure.stage, d->codec_error ? d->codec_error : "ok");
     } else { audio.quarantined = true; audio.reason = "stop_unproved"; }
 }
+/* The same cache/ownership path is used for every playback allocation,
+ * including partial setup unwind before any PCI DMA publication. */
+static int ac97_allocate_page(struct ac97_device *d, unsigned index)
+{
+    uint32_t phys=pmm_alloc_zone(ZONE_DMA);
+    if (!phys) return -ENOMEM;
+    if (index) d->payload_pages[index-1]=phys;
+    else { d->bdl_phys=phys; d->bdl=P2V(phys); }
+    mm_claim(phys,1,MM_DMA); audio.commitment_pages++;
+    if (d->pci.vendor==0x8086 && d->pci.device==0x7195) {
+        int e=vmm_dma_uncached(phys,1,true);
+        if (e) return e;
+        d->uncached_pages |= 1u<<index;
+    }
+    memset(P2V(phys),0,PAGE_SIZE);
+    if (index) for (unsigned j=0;j<4;j++) {
+        unsigned slot=(index-1)*4+j;
+        d->pcm[slot]=(struct audio_frame *)((uint8_t *)P2V(phys)+j*1024);
+        d->bdl[slot].address=phys+j*1024;
+    }
+    return 0;
+}
 int ac97_init(void)
 {
     struct ac97_device *d = &ac97;
@@ -923,11 +1027,11 @@ int ac97_init(void)
         audio.reason = "invalid_bars"; return -ENODEV;
     }
     if (!(p->command&1) && (p->command&4)) { audio.reason="firmware_state_unreadable"; return -ENODEV; }
-    if (!(p->vendor == 0x8086 ? routed(p) : audio_pci_routed(&d->io,p))) { audio.reason = "routing_unqualified"; return -ENODEV; }
+    if (!(p->vendor == 0x8086 && p->device != 0x7195 ? routed(p) : audio_pci_routed(&d->io,p))) { audio.reason = "routing_unqualified"; return -ENODEV; }
     for (unsigned i = 0; i < pci_count(); i++) {
         const struct pci_func *peer = pci_get(i);
         if (peer->vendor==p->vendor && peer->class_code==7 && peer->subclass==3 &&
-            ((peer->bus==p->bus && peer->dev==p->dev && peer->fn==6) ? !modem_idle(d,peer) : (peer->command & 5)!=0)) {
+            ((peer->bus==p->bus && peer->dev==p->dev && peer->fn==p->fn+1u) ? !modem_idle(d,peer) : (peer->command & 5)!=0)) {
             audio.reason = "aclink_dependency"; return -ENODEV;
         }
     }
@@ -947,22 +1051,7 @@ int ac97_init(void)
         if (!controller_idle(d)) { err=-EBUSY; audio.reason="firmware_engine_active"; }
     }
     if (!err) { d->generation=gen_alloc(); if (!d->generation) err=-ENOMEM; }
-    if (!err) {
-        d->bdl_phys = pmm_alloc_zone(ZONE_DMA);
-        if (!d->bdl_phys) err = -ENOMEM;
-        else { mm_claim(d->bdl_phys,1,MM_DMA); d->bdl = P2V(d->bdl_phys); memset(d->bdl, 0, PAGE_SIZE); audio.commitment_pages++; }
-    }
-    for (unsigned i = 0; !err && i < 8; i++) {
-        d->payload_pages[i] = pmm_alloc_zone(ZONE_DMA);
-        if (!d->payload_pages[i]) { err = -ENOMEM; break; }
-        mm_claim(d->payload_pages[i],1,MM_DMA);
-        memset(P2V(d->payload_pages[i]), 0, PAGE_SIZE); audio.commitment_pages++;
-        for (unsigned j = 0; j < 4; j++) {
-            unsigned slot = i * 4 + j;
-            d->pcm[slot] = (struct audio_frame *)((uint8_t *)P2V(d->payload_pages[i]) + j * 1024);
-            d->bdl[slot].address = d->payload_pages[i] + j * 1024;
-        }
-    }
+    for (unsigned i=0; !err && i<9; i++) err=ac97_allocate_page(d,i);
     if (!err && mm_pin) {
         memset(ac97_pins,0,sizeof(ac97_pins));
         for (unsigned i=0;i<9 && !err;i++) {
@@ -1032,9 +1121,10 @@ static int ich_input_position(unsigned *frame, bool halted)
         unsigned civ = rd(&ac97, 4, 1), remaining = rd(&ac97, 8, 2);
         unsigned status = rd(&ac97, 6, 2);
         if (civ != rd(&ac97, 4, 1)) continue;
-        if (civ >= AC97_SLOTS || remaining > 512 || status == 0xffff ||
+        unsigned units=ac97_units(&ac97);
+        if (civ >= AC97_SLOTS || remaining > units || status == (ac97.ali ? 0xffu : 0xffffu) ||
             (!halted && (status & (AC97_FIFOE | AC97_DCH)))) return -EIO;
-        *frame = (civ * AUDIO_QUANTUM + (512 - remaining) / 2) %
+        *frame = (civ * AUDIO_QUANTUM + (units - remaining) / (ac97.sis ? 4 : 2)) %
             (AUDIO_HW_SLOTS * AUDIO_QUANTUM);
         return 0;
     }
@@ -1053,6 +1143,7 @@ static int ich_input_cursor(struct audio_dma_device *unused, unsigned *frame)
 }
 static int ich_input_halt(struct audio_dma_device *d)
 {
+    if (ac97.ali) raw_wr(&ac97,8,raw_rd(&ac97,8,4) | (1u<<16),4);
     wr(&ac97, 11, 0, 1);
     uint64_t end = operation_deadline(&ac97);
     do {
@@ -1063,11 +1154,16 @@ static int ich_input_halt(struct audio_dma_device *d)
             if (rd(&ac97, 11, 1) == 0 && (rd(&ac97, 6, 2) & AC97_DCH) &&
                 !ich_input_position(&b, true) && a == b) {
                 wr(&ac97, 6, 0x1c, 2);
-                if (d->voice_saved_count) {
+                if (d->voice_saved_count & 1) {
                     int e = ich_input_codec_write(d, 0x32, (uint16_t)d->voice_saved[0]);
                     if (e) return e;
-                    d->voice_saved_count = 0;
                 }
+                if (d->voice_saved_count & 2) {
+                    raw_wr(&ac97,0x10,d->voice_saved[1],4);
+                    if (raw_rd(&ac97,0x10,4)!=d->voice_saved[1]) return -EIO;
+                }
+                if (ac97.ali) raw_wr(&ac97,0x18,1u<<16,4);
+                d->voice_saved_count=0;
                 return 0;
             }
         }
@@ -1078,15 +1174,17 @@ static int ich_input_halt(struct audio_dma_device *d)
 static void ich_input_inhibit(struct audio_dma_device *unused)
 {
     (void)unused;
+    if (ac97.ali) raw_wr(&ac97,8,raw_rd(&ac97,8,4) | (3u<<16),4);
     wr(&ac97, 11, 0, 1);
     wr(&ac97, 0x1b, 0, 1);
     ac97.quarantine = true; ac97.ready = false;
 }
 static int ich_input_start(struct audio_dma_device *d)
 {
-    if (!ac97.ready || ac97.quarantine || ac97.sis || ac97.ali) return -ENODEV;
+    if (!ac97.ready || ac97.quarantine) return -ENODEV;
     unsigned cr = rd(&ac97, 11, 1), sr = rd(&ac97, 6, 2);
-    if (cr == 255 || sr == 65535 || cr & 1 || !(sr & AC97_DCH)) { d->capture.running=false; return -EBUSY; }
+    if (cr == 255 || sr == (ac97.ali ? 255u : 65535u) || cr & 1 || !(sr & AC97_DCH) ||
+        (ac97.ali && (raw_rd(&ac97,8,4)&0x10001)==1)) { d->capture.running=false; return -EBUSY; }
     wr(&ac97, 11, 2, 1);
     uint64_t end = operation_deadline(&ac97);
     while (rd(&ac97, 11, 1) & 2) {
@@ -1097,7 +1195,7 @@ static int ich_input_start(struct audio_dma_device *d)
         uint16_t rate;
         int e = ich_input_codec_read(d, 0x32, &rate);
         if (e) return e;
-        d->voice_saved[0] = rate; d->voice_saved_count = 1;
+        d->voice_saved[0] = rate; d->voice_saved_count |= 1;
         e = ich_input_codec_write(d, 0x32, AUDIO_RATE);
         if (e) return e;
     }
@@ -1105,20 +1203,31 @@ static int ich_input_start(struct audio_dma_device *d)
     struct ac97_bd *bd = P2V(phys);
     for (unsigned i = 0; i < AC97_SLOTS; i++) {
         bd[i].address = d->capture.phys + i * AUDIO_QUANTUM * sizeof(struct audio_frame);
-        bd[i].length = 512; /* stereo 16-bit samples; no IOC */
+        bd[i].length = ac97_units(&ac97); /* SiS bytes, otherwise S16 samples; no IOC */
     }
     __asm__ volatile("" ::: "memory");
     wr(&ac97, 0, phys, 4);
     if (rd(&ac97, 0, 4) != phys) return -EIO;
     wr(&ac97, 6, 0x1c, 2); wr(&ac97, 5, 31, 1);
-    wr(&ac97, 11, 1, 1);
-    if (rd(&ac97, 11, 1) != 1) return -EIO;
+    if (ac97.ali) {
+        uint32_t interface=raw_rd(&ac97,0x10,4), dma=raw_rd(&ac97,8,4);
+        if (interface==UINT32_MAX || dma==UINT32_MAX) return -EIO;
+        d->voice_saved[1]=interface; d->voice_saved_count |= 2;
+        raw_wr(&ac97,0x10,interface | 1,4);
+        if (raw_rd(&ac97,0x10,4)!=(interface | 1)) return -EIO;
+        wr(&ac97,11,0,1); /* polled input; RUN is in DMACR */
+        raw_wr(&ac97,8,(dma & ~(1u<<16)) | 1,4);
+        if ((raw_rd(&ac97,8,4)&0x10001)!=1) return -EIO;
+    } else {
+        wr(&ac97, 11, 1, 1);
+        if (rd(&ac97, 11, 1) != 1) return -EIO;
+    }
     /* RUN publication precedes the first AC-link transfer. Do not expose a
      * transient startup DCH as an input error on the first copied READ. */
     end=bounded_deadline(&ac97,100);
     for (;;) {
         unsigned status=rd(&ac97,6,2);
-        if (status==0xffff || (status & AC97_FIFOE)) return -EIO;
+        if (status==(ac97.ali ? 0xffu : 0xffffu) || (status & AC97_FIFOE)) return -EIO;
         if (!(status & AC97_DCH)) return 0;
         if (expired(&ac97,end)) return -ETIMEDOUT;
         ac97.io.sleep(ac97.io.cookie,1);
@@ -1126,12 +1235,12 @@ static int ich_input_start(struct audio_dma_device *d)
 }
 void ac97_capture_attach(void)
 {
-    if (!ac97.ready || ac97.sis || ac97.ali) return;
+    if (!ac97.ready) return;
     struct audio_dma_device *d = &audio_dma;
     memset(d, 0, sizeof(*d));
     for (unsigned i = 0; i < 8; i++) d->claims[i] = -1;
     kmutex_init(&d->register_lock);
-    static const struct audio_capture_ops input = {ich_input_start, ich_input_halt, ich_input_cursor};
+    static const struct audio_capture_ops input = {ich_input_start, ich_input_halt, ich_input_cursor,0};
     static const struct audio_dma_ops safety = {.inhibit = ich_input_inhibit};
     d->kind = AUDIO_ICH; d->name = "ac97-input"; d->io = ac97.io; d->pci = ac97.pci;
     d->state.ready = true; d->state.codec_id=ac97.codec_id; d->codec=ac97.codec;

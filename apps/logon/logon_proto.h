@@ -72,6 +72,15 @@ enum lgn_mode {
 #define LGN_STATE_SESSION 4u    /* an interactive session exists */
 #define LGN_STATE_DESKTOP 8u    /* the session's desktop answers SESSION_EVENT */
 #define LGN_STATE_RESTART 16u   /* LGN_MODE_POWER: restarting, not shutting down */
+#define LGN_STATE_POWER_STOPPED 64u     /* terminal: devices stopped, safe manual power off */
+#define LGN_STATE_POWER_UNCERTAIN 128u  /* terminal: stop proof failed or unavailable, reset required */
+/* fx-hlautorun: bits 8-15 name the component that refused the last
+ * shutdown/restart and bits 16-23 its instance, exactly call 73 QUERY's
+ * CIUKI_POWER_REFUSED_MASK and CIUKI_POWER_INSTANCE_MASK (component codes
+ * CIUKI_POWER_COMPONENT_*); zero when nothing refused. */
+#define LGN_STATE_REFUSED_MASK 0x00ffff00u
+#define LGN_STATE_REFUSED_SHIFT 8u
+#define LGN_STATE_INSTANCE_SHIFT 16u
 /* UI_STATE message codes: a one-shot notice for the trusted screen. */
 enum lgn_message {
     LGN_MSG_NONE = 0,
@@ -143,8 +152,45 @@ enum lgn_notice {
 #define LGN_MSG_ADMIN_ENDED 8u         /* an administrator ended the locked session */
 #define LGN_MSG_NOT_ADMIN 9u           /* the typed account is not an administrator */
 #define LGN_MSG_ENROLLED 10u           /* the converted accounts were committed */
+#define LGN_MSG_RECOVERY 11u           /* fx-bc-st2: System Recovery is still finishing */
+#define LGN_MSG_RO_DISK 12u
+#define LGN_MSG_RO_COPIES 13u
+#define LGN_MSG_RO_DURABILITY 14u
+#define LGN_MSG_RO_PROTECTED 15u
+#define LGN_MSG_RO_CHECK 16u
+#define LGN_MSG_RO_PENDING 17u
+#define LGN_MSG_RO_REQUEST 18u
+#define LGN_MSG_RO_IO 19u
+#define LGN_MSG_RO_STATUS 20u
+/* fx-diskresize: C: read-only is never a dead end. RO_SCANNING: the
+ * online repair started by "Run ScanDisk now" is running (progress in
+ * UI_STATE u32@36, 0..100). RO_REPAIR: it could not repair C: online; the
+ * screen offers "Restart and repair" (thorough ScanDisk before start). */
+#define LGN_MSG_RO_SCANNING 21u
+#define LGN_MSG_RO_REPAIR 22u
+/* fx-sessionr3: SESSION_CREATE answered ENOSPC: earlier sessions that had
+ * to be ended by force left processes, DOS VMs or Win32 objects the kernel
+ * still holds (an EBUSY from ordinary holders is retried instead). No logon is
+ * admitted until the computer restarts (contract "Forced session end and
+ * contained leftovers"). */
+#define LGN_MSG_RESTART_REQUIRED 23u
+#define LGN_MSG_NETWORK_REQUIRED 24u
+#define LGN_MSG_RO_LAST LGN_MSG_RO_REPAIR
+#define LGN_MSG_LAST LGN_MSG_NETWORK_REQUIRED /* fx-sessionr3: the highest UI_STATE message */
+/* UI_STATE flags (bits 24-31 were reserved). SCANDISK: the welcome screen
+ * offers "Run ScanDisk now" (online repair of C:). REPAIR: it offers
+ * "Restart and repair" (the boot ScanDisk is scheduled, then Restart). */
+#define LGN_STATE_SCANDISK 0x01000000u
+#define LGN_STATE_REPAIR 0x02000000u
+/* UI_STATE commands (welcome screen, no session): start the online repair,
+ * or schedule the boot repair and restart through the power frame. */
+#define LGN_CMD_SCANDISK 12u
+#define LGN_CMD_SCANDISK_RESTART 13u
 #define LGN_CMD_OVERRIDE 9u
 #define LGN_CMD_OVERRIDE_CANCEL 10u
+/* fx-reboot43: LOGON_UI successfully presented the terminal power frame.
+ * session=0, console=current trusted console; no authority is granted. */
+#define LGN_CMD_POWER_PRESENTED 11u
 #define LGN_NOTICE_SAVER 5u
 #define LGN_NOTICE_STANDBY 6u
 #define LGN_EVENT_LOCKED 4u
@@ -168,12 +214,15 @@ int lgn_source_decode(struct lgn_source *, const void *, size_t);
 #define LGN_SESSION_NOTICE_BYTES 32u
 #define LGN_SESSION_EVENT_BYTES 64u
 #define LGN_PROGRESS_BYTES 16u
-#define LGN_SUBMIT_BYTES 208u
+/* Version 3: room for 127 four-byte UTF-8 scalars in each secret. */
+#define LGN_SUBMIT_BYTES (80u + 2u * LGN_SECRET_BYTES)
+#define LGN_SECRET_BYTES 512u
 
 struct lgn_ui_command { uint32_t command, session, console; };
 struct lgn_state {
     uint32_t mode, flags, session, console, owner_uid, message;
     int32_t error;
+    uint32_t progress; /* u32@36: RO_SCANNING percent, else 0 */
     uint64_t generation;
     char owner_name[32];
 };
@@ -191,14 +240,18 @@ int lgn_event_encode(const struct lgn_session_event *, void *, size_t);
 int lgn_event_decode(struct lgn_session_event *, const void *, size_t);
 int lgn_progress_encode(const struct lgn_progress *, void *, size_t);
 int lgn_progress_decode(struct lgn_progress *, const void *, size_t);
-/* 208-byte SUBMIT_AUTH (contract 4.1) from a decoded 64-byte challenge;
- * name empty for a UID selector. Secrets are copied; the caller wipes. */
+/* LGN_SUBMIT_BYTES-byte SUBMIT_AUTH (contract 4.1, version 3) from a
+ * decoded 64-byte challenge; name empty for a UID selector. Secrets are
+ * copied; the caller wipes. */
 int lgn_submit_encode(const void *challenge64, const char *name, const char *secret,
-                      const char *new_secret, void *out208);
-/* The account service's name rule (acct_name_valid): 1-31 ASCII letters,
- * digits, '_' and '-'. A typed name failing it is refused before any request. */
+                      const char *new_secret, void *out);
+/* The account service's name rule (apps/accounts/account_rules.h): a stored
+ * name of 1-31 bytes of UTF-8 without " / \ [ ] : | < > + = ; ? , * or
+ * controls. A typed name failing it is refused before any request. */
 int lgn_name_syntax(const char *);
-/* Printable ASCII 0x20..0x7e, at most 63 bytes (acct_password_valid, short allowed). */
+/* A new name (enrollment): also at most 20 characters. */
+int lgn_new_name_syntax(const char *);
+/* Printable UTF-8, at most 127 characters, empty allowed (acct_password_valid). */
 int lgn_secret_syntax(const char *);
 void lgn_wipe(void *, size_t);
 
@@ -221,6 +274,11 @@ struct lgn_client {
     int fd;
     uint32_t service, server_role, endpoint_generation, service_generation, peer_pid, session;
     uint64_t next_id;
+    /* fx-logonframe: the request lgn_client_send left awaiting its reply */
+    int pending;
+    uint32_t pending_op;
+    uint64_t pending_id, deadline;
+    size_t got, total;
 };
 void lgn_client_init(struct lgn_client *, const struct lgn_client_sys *, uint32_t service, uint32_t server_role);
 /* CONNECT once; 0, -ESRCH while the server is not registered, -errno. */
@@ -231,4 +289,22 @@ void lgn_client_close(struct lgn_client *);
  * request body is never kept; the frame copy is wiped. */
 int lgn_client_call(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
                     void *reply, size_t capacity, size_t *used, int *reply_status, unsigned timeout_ms);
+/* fx-logonframe: the same exchange in two halves. send connects and queues
+ * the request, one at a time per link (a send over an unanswered request
+ * reconnects the link). receive collects its reply, into the same buffer on
+ * every call: -EAGAIN while it has not arrived and wait is 0, -ETIMEDOUT
+ * past the send's deadline, -ENOENT with nothing pending; otherwise as
+ * call. */
+int lgn_client_send(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
+                    unsigned timeout_ms);
+/* fx-logonframe round 2: send without waiting. A request the kernel
+ * refuses for backpressure (all CIUKI_SECURITY_SERVICE_PENDING_MAX
+ * service exchanges busy) returns -EAGAIN at once with the link kept and
+ * nothing pending: post it again later. One fragment at most
+ * (CIUKI_SECURITY_SERVICE_FRAGMENT_MAX bytes, else -EINVAL); a CONNECT
+ * refusal is returned as is. lgn_client_send keeps waiting up to
+ * timeout_ms for a slot, for synchronous callers. */
+int lgn_client_post(struct lgn_client *, uint32_t operation, uint64_t generation, const void *body, size_t bytes,
+                    unsigned timeout_ms);
+int lgn_client_receive(struct lgn_client *, void *reply, size_t capacity, size_t *used, int *reply_status, int wait);
 #endif

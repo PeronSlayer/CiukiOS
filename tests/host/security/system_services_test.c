@@ -13,7 +13,14 @@
 #include "../../../src/kernel/fs/owner_internal.h"
 #include "../../../src/kernel/fs/sysvc.h"
 #include "../../../src/kernel/ndis/package.h"
+static int component_test_rewrite(const char *,const char *,size_t,size_t);
+static int component_test_delete(struct vfs_table *,const char *);
+#define sysvc_system_rewrite component_test_rewrite
+#define vfs_delete component_test_delete
 #include "../../../src/kernel/proc/syscalls_sysvc.c"
+#undef vfs_delete
+#undef sysvc_system_rewrite
+#include "../../../src/kernel/fs/component_journal.h"
 #include <stdarg.h>
 /* The services' kernel log lines ([sysvc] ...) on stdout. */
 void klog(const char *fmt, ...) { va_list ap; va_start(ap, fmt); vprintf(fmt, ap); va_end(ap); putchar('\n'); }
@@ -91,6 +98,22 @@ static bool kernel_exists(const char *path)
 {
     struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2)); struct fat_entry e;
     int r=vfs_stat(&t,path,&e); vfs_table_destroy(&t); return !r;
+}
+/* Inject only at the public storage seams, with the real FAT/VFS below them.
+ * A torn verification write intentionally leaves a corrupt CMP for replay. */
+static unsigned component_cut;
+static int component_test_rewrite(const char *path,const char *text,size_t length,size_t keep)
+{
+    if (component_cut==1 && !strcmp(path,"/System/SFC.CMP")) return -ENOMEM;
+    if (component_cut==2 && !strcmp(path,"/System/SFC.CMP")) {
+        kernel_file("C:/System/SFC.CMP","torn",4); return -EIO;
+    }
+    return sysvc_system_rewrite(path,text,length,keep);
+}
+static int component_test_delete(struct vfs_table *t,const char *path)
+{
+    if (component_cut==3 && !strcmp(path,"C:/Programs/mines")) return -FS_EIO;
+    return vfs_delete(t,path);
 }
 
 static struct owner_store *owners;
@@ -180,6 +203,52 @@ static void test_boot_config(void)
     CHECK(!save_boot(&systemp,"safe=0 serial=1\n"));
     CHECK(!kernel_read("C:/System/BOOT.CFG",text,sizeof(text),&n) && n==16);
     puts("H16 boot configuration: sealed BOOT.CFG refuses direct writes (administrator included); the SYSTEM service saves it for administrators/SYSTEM only, validated text, standard user and Guest EPERM PASS");
+}
+
+static unsigned font_notifications;
+void w32_fonts_changed(void) { font_notifications++; }
+/* fx-sshfix round 3: SETTING POWER tells core/power.c (EVENTS.settings). */
+static unsigned power_settings_saves;
+void power_settings_changed(void) { power_settings_saves++; }
+static int font_call(struct actor *a,unsigned action,const char *source,const char *leaf)
+{
+    struct ciuki_system_font r={.version=1,.size=sizeof(r),.action=action};
+    if(source)snprintf(r.source,sizeof(r.source),"%s",source);
+    if(leaf)snprintf(r.leaf,sizeof(r.leaf),"%s",leaf);
+    return service(a,CIUKI_RECOVERY_FONT,&r,sizeof(r));
+}
+static void test_fonts(void)
+{
+    /* sfnt directory fixture; parser/rasterizer and registry tested separately. */
+    uint8_t font[152]={0,1,0,0,0,8};
+    static const char tags[][5]={"head","hhea","maxp","hmtx","cmap","glyf","loca","name"};
+    for(unsigned i=0;i<8;i++) { memcpy(font+12+16*i,tags[i],4);font[12+16*i+11]=144+i;font[12+16*i+15]=1; }
+    kernel_file("C:/System/SAMPLE.TTF",font,sizeof(font));
+    for(unsigned action=1;action<=5;action++) {
+        CHECK(font_call(&alice,action,"/System/SAMPLE.TTF","ADDED.TTF")==-EPERM);
+        CHECK(font_call(&guest,action,"/System/SAMPLE.TTF","ADDED.TTF")==-EPERM);
+    }
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_AUTHORIZE,NULL,NULL));
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_CHECK,"/System/SAMPLE.TTF",NULL));
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_INSTALL,"/System/SAMPLE.TTF","ADDED.TTF"));
+    uint8_t got[152];size_t n=0;
+    CHECK(!kernel_read("C:/WINDOWS/FONTS/ADDED.TTF",got,sizeof(got),&n) && n==sizeof(font) && !memcmp(got,font,n));
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_INSTALL,"/System/SAMPLE.TTF","ADDED.TTF")==-EEXIST);
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_REMOVE,NULL,"../System/SAMPLE.TTF")==-EINVAL);
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_REMOVE,NULL,"C:/System/SAMPLE.TTF")==-EINVAL);
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_INSTALL,"/System/BOOT.CFG","BAD.TTF")==-EINVAL);
+    CHECK(!kernel_exists("C:/WINDOWS/FONTS/BAD.TTF"));
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_NOTIFY,NULL,NULL) && font_notifications==1);
+    CHECK(!font_call(&admin,CIUKI_SYSTEM_FONT_REMOVE,NULL,"ADDED.TTF"));
+    CHECK(!kernel_exists("C:/WINDOWS/FONTS/ADDED.TTF") && kernel_exists("C:/System/SAMPLE.TTF"));
+    kernel_file("C:/System/Security/PRIVATE.TTF",font,sizeof(font));
+    CHECK(font_call(&admin,CIUKI_SYSTEM_FONT_CHECK,"/System/Security/PRIVATE.TTF",NULL)==-EACCES);
+    struct ciuki_system_font r={.version=1,.size=sizeof(r),.action=CIUKI_SYSTEM_FONT_NOTIFY,.reserved=1};
+    CHECK(service(&admin,CIUKI_RECOVERY_FONT,&r,sizeof(r))==-EINVAL);
+    r.reserved=0;memset(r.source,'x',sizeof(r.source));
+    CHECK(service(&admin,CIUKI_RECOVERY_FONT,&r,sizeof(r))==-EINVAL);
+    CHECK(font_notifications==1);
+    puts("H16 Fonts: admin-only install/check/remove/notify, caller-source policy, exclusive copy, protected system paths and malformed requests PASS");
 }
 
 static void test_machine_logs(void)
@@ -280,7 +349,19 @@ static void test_user_logs(void)
     bool held=false; count=0;
     while(!log_call(&admin,CIUKI_SYSTEM_LOG_LIST,CIUKI_SYSTEM_LOG_MACHINE,0,count,0,0,0,0,&r)) { count++; held|=!strcmp(r.name,"Users/u000003e8/NETSURF.LOG"); }
     CHECK(held && count==4);
+    /* fx-ota ssh (second re-review): only that bootstrap session reaches the
+     * SYSTEM-written hold folder. A sessionless administrator (the remote
+     * shell's credential) has no USER scope; a profile-less administrator
+     * session that is not the first boot's is refused. Fails on 858dba02b. */
+    CHECK(log_append(&admin,CIUKI_SYSTEM_LOG_USER,"REMOTE.LOG","remote\n",0)==-EINVAL);
+    CHECK(log_read(&admin,CIUKI_SYSTEM_LOG_USER,"NETSURF.LOG",text,sizeof(text)-1,&total)==-EINVAL);
+    security_sessions[3].bootstrap=false;
+    CHECK(log_append(&interim,CIUKI_SYSTEM_LOG_USER,"OTHER.LOG","not first boot\n",0)==-EACCES);
+    CHECK(log_read(&interim,CIUKI_SYSTEM_LOG_USER,"NETSURF.LOG",text,sizeof(text)-1,&total)==-EACCES);
+    security_sessions[3].bootstrap=true;
+    CHECK(!kernel_exists("C:/System/Logs/Users/u000003e8/OTHER.LOG") && !kernel_exists("C:/System/Logs/Users/u000003e8/REMOTE.LOG"));
     puts("H16 profile-less administrator session: logs held in C:\\SYSTEM\\LOGS\\Users\\u000003e8 (SYSTEM-owned), listed with the system logs PASS");
+    puts("fx-ota ssh H16 hold folder: first-boot bootstrap session only; sessionless administrator EINVAL, other profile-less session EACCES PASS");
 }
 
 /* ---- driver packs ---- */
@@ -472,6 +553,114 @@ static void test_sfc_restore(void)
     puts("H16 System File Checker restore: sealed VMM.ELF and SFC.LST refuse direct writes; administrators restore the baseline's original (read as the caller, size and SHA-256 checked, Helpdesk backup, one replacing rename); EPERM for standard user/Guest, EILSEQ/ENOENT/EINVAL PASS");
 }
 
+/* ---- Windows Setup SYSTEM job and SFC verification companion ---- */
+extern void component_sfc_check(const char *, const uint8_t *, bool);
+extern void component_pending_sfc_check(const char *,const struct component_pending *,bool);
+static int32_t component_job(struct actor *a, unsigned action, const char *id, const char *path, const char *source)
+{
+    struct ciuki_component_job r={.version=CIUKI_COMPONENT_VERSION,.size=sizeof(r),.action=action};
+    snprintf(r.component,sizeof(r.component),"%s",id); snprintf(r.path,sizeof(r.path),"%s",path);
+    snprintf(r.source,sizeof(r.source),"%s",source);
+    return service(a,CIUKI_RECOVERY_COMPONENT,&r,sizeof(r));
+}
+static int32_t sys_unlink_as(struct actor *,const char *);
+static void test_components(void)
+{
+    CHECK(!make_dir("/Programs"));
+    const char original[]="test"; uint8_t digest[32],state[2080]; char hex[65],catalog[1024]; size_t got=0;
+    sha256(original,4,digest); sha256_hex(digest,hex);
+    int n=snprintf(catalog,sizeof(catalog),"CIUKICMP1\nC\tgames-native\tGames\tNative games.\nF\tgames-native\tF0000000.BIN\t4\t%s\t/Programs/mines\n",hex);
+    kernel_file("C:/System/SETUP.LST",catalog,(size_t)n);
+    kernel_file("C:/Programs/mines",original,4);
+    kernel_file("C:/Program Files/cd/mines",original,4);
+    CHECK(sys_open_as(&admin,"/System/SETUP.LST",O_RDWR)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.CMP",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.PND",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.PNT",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/SFC.CPN",O_CREAT|O_WRONLY)==-EACCES);
+    CHECK(component_job(&alice,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EPERM);
+    CHECK(component_job(&guest,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines")==-EPERM);
+    CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CMP"));
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/System/VMM.ELF","")==-ENOENT);
+    kernel_file("C:/Programs/mines","changed",7);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EBUSY);
+    CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CMP"));
+    kernel_file("C:/Programs/mines",original,4);
+    /* P1: cuts before deletion, after deletion/allocation failure, and after
+     * a torn CMP write. Re-enter with an unrelated (invalid) requested path:
+     * recovery must finish the old intent before admitting the new job. */
+    const char *regression=getenv("CIUKI_COMPONENT_REGRESSION");
+    kernel_file("C:/Documents/component-move",original,4);
+    if (!regression || strcmp(regression,"staging")) {
+    for (unsigned cut=1;cut<=3;cut++) {
+        kernel_file("C:/Programs/mines",original,4);
+        component_cut=cut;
+        CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==(cut==1 ? -ENOMEM : -EIO));
+        CHECK(kernel_exists("C:/Programs/mines")== (cut==3));
+        struct component_pending pending;
+        CHECK(!kernel_read("C:/System/SFC.PND",&pending,sizeof(pending),&got) && got==sizeof(pending));
+        CHECK(component_pending_valid(&pending) && pending.index==0 && pending.state[32]==1);
+        CHECK(sys_unlink_as(&admin,"/System/SFC.PND")==-EACCES);
+        as(&admin); const char from[]="/Documents/component-move",to[]="/System/SFC.PND";
+        CHECK(!ua_write(admin.p->memory,USER,from,sizeof(from)));
+        CHECK(!ua_write(admin.p->memory,USER2,to,sizeof(to)));
+        CHECK(call(CIUKI_SYS_RENAME,USER,USER2,0,0,0)==-EACCES);
+        component_pending_sfc_check(catalog,&pending,cut==3);
+        component_cut=0;
+        if (cut==2) {
+            pending.checksum[0]^=1; kernel_file("C:/System/SFC.PND",&pending,sizeof(pending));
+            CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/not-in-catalogue","")==-EILSEQ);
+            CHECK(kernel_exists("C:/System/SFC.PND") && !kernel_exists("C:/Programs/mines"));
+            pending.checksum[0]^=1; kernel_file("C:/System/SFC.PND",&pending,sizeof(pending));
+        }
+        if (cut==3) {
+            kernel_file("C:/Programs/mines","edited",6);
+            CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/not-in-catalogue","")==-EBUSY);
+            CHECK(kernel_exists("C:/Programs/mines") && kernel_exists("C:/System/SFC.PND"));
+            kernel_file("C:/Programs/mines",original,4);
+        }
+        CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/not-in-catalogue","")==-ENOENT);
+        CHECK(!kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.PND"));
+        CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && state[32]==1);
+        CHECK(!component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines"));
+    }
+    puts("PASS R4 removal recovery: pending intent before delete, ENOMEM and torn SFC.CMP after delete, SFC consistent before replay, next unrelated job completes exact intent");
+    }
+    /* P2: a complete legacy adjacent stage and both complete/partial private
+     * stages survive interrupted jobs. Preserve unknown adjacent user data. */
+    for (unsigned partial=0;partial<2;partial++) {
+        CHECK(!component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines",""));
+        kernel_file("C:/Programs/mines.cpn",partial ? "user-data" : original,partial ? 9 : 4);
+        kernel_file("C:/System/SFC.CPN",original,partial ? 2 : 4);
+        CHECK(!component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines"));
+        CHECK(kernel_exists("C:/Programs/mines") && !kernel_exists("C:/System/SFC.CPN"));
+        char saved[16];
+        CHECK(!kernel_read("C:/Programs/mines.cpn",saved,sizeof(saved),&got) && got==(partial ? 9u : 4u));
+        CHECK(!memcmp(saved,partial ? "user-data" : original,got));
+    }
+    puts("PASS R4 re-add recovery: complete and partial stale staging do not block retries; adjacent user bytes preserved");
+    CHECK(!component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines",""));
+    CHECK(!kernel_exists("C:/Programs/mines"));
+    CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && state[32]==1);
+    sha256(catalog,(size_t)n,digest); CHECK(!memcmp(state,digest,32));
+    component_sfc_check(catalog,state,true);
+    CHECK(sys_open_as(&admin,"/System/SFC.CMP",O_RDWR)==-EACCES);
+    CHECK(component_job(&alice,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines")==-EPERM);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/System/Security/cd/System/VMM.ELF")==-EACCES);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/bad/System/VMM.ELF")==-EILSEQ);
+    CHECK(!component_job(&admin,CIUKI_COMPONENT_ADD,"games-native","/Programs/mines","/Program Files/cd/mines"));
+    CHECK(kernel_exists("C:/Programs/mines"));
+    CHECK(!kernel_read("C:/System/SFC.CMP",state,sizeof(state),&got) && got==sizeof(state) && !state[32]);
+    component_sfc_check(catalog,state,false);
+    /* Wrong-build or truncated state must fail before deleting a file. */
+    state[0]^=1; kernel_file("C:/System/SFC.CMP",state,sizeof(state));
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EILSEQ && kernel_exists("C:/Programs/mines"));
+    state[0]^=1; kernel_file("C:/System/SFC.CMP",state,8);
+    CHECK(component_job(&admin,CIUKI_COMPONENT_REMOVE,"games-native","/Programs/mines","")==-EILSEQ && kernel_exists("C:/Programs/mines"));
+    kernel_file("C:/System/SFC.CMP",state,sizeof(state));
+    puts("H16 CIUKI_RECOVERY_COMPONENT CIUKI_COMPONENT_REMOVE CIUKI_COMPONENT_ADD: SYSTEM removal/re-add updates sealed SFC baseline; actual SFC reports removed-component Games with zero changed/deleted, restore clears state; standard/Guest refused, modified files and wrong state preserved PASS");
+}
+
 /* ---- sec-sysvc2: SYSTEM jobs, sealed boot settings, Registry Checker's
  * SYSTEM-only backups (fs/sysvc_jobs.c, fs/security_policy.c) ---- */
 #define SCANDISK_TEXT_VFORMAT vsnprintf
@@ -550,6 +739,58 @@ static void test_jobs(void)
     bad.reserved[3]=0; bad.done=1; CHECK(service(&admin,CIUKI_RECOVERY_JOB,&bad,sizeof(bad))==-EINVAL);
     puts("H16 sec-sysvc2 SYSTEM job: the at-start ScanDisk reports go to C:\\SYSTEM\\LOGS\\SCANDISK.LOG as SYSTEM for a Guest, standard user, administrator, interim or SYSTEM request, once per start and drive, in the tools' format; the log stays SYSTEM's; no-session service subject EPERM PASS");
 }
+/* fx-q3cpu round 7 (lead decision 2026-11-22 04:38 item 2): the SYSTEM
+ * read-modify-write the display fallbacks use (sysvc_system_edit) on the
+ * real FAT/VFS: the edit sees the text the setting service wrote earlier,
+ * its result replaces it; 0 writes nothing; a file over keep is passed as
+ * unreadable; a missing file reads as empty. */
+struct edit_probe { char seen[64]; size_t length; bool readable; unsigned calls; const char *result; };
+static size_t edit_probe_fn(void *ctx,const char *current,size_t length,bool readable,char *out,size_t size)
+{
+    struct edit_probe *e=ctx; e->calls++; e->length=length; e->readable=readable;
+    CHECK(current && current[length]==0 && length<sizeof(e->seen));
+    memcpy(e->seen,current,length+1);
+    if (!e->result) return 0;
+    size_t n=strlen(e->result); CHECK(n<size); memcpy(out,e->result,n+1); return n;
+}
+static void test_system_edit(void)
+{
+    char text[512], out[192]; size_t n;
+    struct edit_probe e={.result="# fallback\r\nagp=0\r\npresent_overlap=1\r\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/display3d.cfg",1023,edit_probe_fn,&e,out,sizeof(out)));
+    CHECK(e.calls==1 && e.readable && e.length==24 && !strcmp(e.seen,"agp=1\npresent_overlap=1\n"));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==strlen(e.result) && !memcmp(text,e.result,n));
+    /* 0: nothing written, the file keeps its text. */
+    struct edit_probe none={0};
+    CHECK(sysvc_system_edit("/System/Settings/display3d.cfg",1023,edit_probe_fn,&none,out,sizeof(out))==-EINVAL);
+    CHECK(none.calls==1 && none.readable && !strcmp(none.seen,e.result));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==strlen(e.result) && !memcmp(text,e.result,n));
+    /* Larger than keep: passed as unreadable, the edit's text still written. */
+    struct edit_probe small={.result="agp=0\r\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/display3d.cfg",8,edit_probe_fn,&small,out,sizeof(out)));
+    CHECK(small.calls==1 && !small.readable && !small.length && !small.seen[0]);
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==7 && !memcmp(text,"agp=0\r\n",7));
+    /* A missing file: created, read as empty. */
+    CHECK(!kernel_exists("C:/System/Settings/edit-probe.cfg"));
+    struct edit_probe fresh={.result="x=1\n"};
+    CHECK(!sysvc_system_edit("/System/Settings/edit-probe.cfg",127,edit_probe_fn,&fresh,out,sizeof(out)));
+    CHECK(fresh.calls==1 && fresh.readable && !fresh.length);
+    CHECK(!kernel_read("C:/System/Settings/edit-probe.cfg",text,sizeof(text),&n) && n==4 && !memcmp(text,"x=1\n",4));
+    /* Refused arguments: no call. */
+    struct edit_probe refused={.result="x"};
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",0,edit_probe_fn,&refused,out,sizeof(out))==-EINVAL);
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",127,0,&refused,out,sizeof(out))==-EINVAL);
+    CHECK(sysvc_system_edit("/System/Settings/edit-probe.cfg",127,edit_probe_fn,&refused,out,0)==-EINVAL);
+    CHECK(!refused.calls);
+    struct vfs_table t; CHECK(!vfs_table_init(&vfs,&t,2));
+    CHECK(!vfs_delete(&t,"C:/System/Settings/edit-probe.cfg")); vfs_table_destroy(&t);
+    CHECK(!kernel_exists("C:/System/Settings/edit-probe.cfg"));
+    /* The rewrite form is unchanged (the setting service): the file back to
+     * the text the rest of this test expects. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24);
+    puts("fx-q3cpu round 7: sysvc_system_edit reads the current text under its own handle and writes the edit PASS");
+}
 static void test_settings(void)
 {
     char text[512]; size_t n;
@@ -581,7 +822,46 @@ static void test_settings(void)
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_PERFORMANCE,perf,sizeof(perf)-1)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_HWPROFILES,hw,sizeof(hw)-1)==-EPERM);
         CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_ACCEL_RETRY,retry,sizeof(retry)-1)==-EPERM);
+        /* fx-census: the physical CiukiDOS boot inputs and the update trial
+         * configuration are machine settings too (administrators only). */
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=99\r\n",10)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\EVIL.EXE\r\n",18)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n",22)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\n",6)==-EPERM);
+        CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\n",6)==-EPERM);
     }
+    /* fx-agpport: the 3D hardware-path switches, administrators only,
+     * validated as the boot reader parses them. */
+    CHECK(!kernel_exists("C:/System/Settings/display3d.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=2\n",6)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\nssh=1\n",12)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/display3d.cfg"));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24 && !memcmp(text,"agp=1\npresent_overlap=1\n",24));
+    /* fx-q3cpu round 6: shadow=auto|0|1 validated as the boot reader parses
+     * it; the file goes to the SETTINGS folder by its folder ID. */
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\nshadow=2\n",15)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"shadow=on\n",10)==-EINVAL);
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==24);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n",33));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==33 && !memcmp(text+24,"shadow=0\n",9));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=auto\n",36));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=auto\npresent_overlap=1\n",27));
+    CHECK(!kernel_read("C:/System/Settings/display3d.cfg",text,sizeof(text),&n) && n==27 &&
+          !memcmp(text,"agp=auto\npresent_overlap=1\n",27));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\n",24));
+    /* fx-hangdiag2: the hang detectors' switches, administrators only,
+     * validated as the boot reader parses them. */
+    CHECK(!kernel_exists("C:/System/Settings/watchdog.cfg"));
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=2\n",6)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\nagp=1\n",12)==-EINVAL);
+    CHECK(!kernel_exists("C:/System/Settings/watchdog.cfg"));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_WATCHDOG,"tco=0\nnmi=0\nlapic=1\n",20));
+    CHECK(!kernel_read("C:/System/Settings/watchdog.cfg",text,sizeof(text),&n) && n==20 && !memcmp(text,"tco=0\nnmi=0\nlapic=1\n",20));
+    test_system_edit();
+    CHECK(!kernel_exists("C:/System/DOS/CONFIG.SYS") && !kernel_exists("C:/System/DOS/AUTOEXEC.BAT"));
+    CHECK(!kernel_exists("C:/System/DOSBOOT.CFG") && !kernel_exists("C:/System/Settings/" UPDATE_TRIAL_LEAF));
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
     for(unsigned i=0;i<4;i++) CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=0\n",13)==-EPERM);
     CHECK(net_ipx_frame_type()==CIUKI_IPX_FRAME_AUTO);
@@ -606,6 +886,21 @@ static void test_settings(void)
     CHECK(!kernel_exists("C:/System/Settings/accel-retry.cfg"));
     CHECK(!setting(&systemp,CIUKI_SYSTEM_SETTING_ACCEL_RETRY,retry,sizeof(retry)-1));
     CHECK(!kernel_read("C:/System/Settings/accel-retry.cfg",text,sizeof(text),&n) && n==sizeof(retry)-1 && !memcmp(text,retry,n));
+    /* Physical DOS boot inputs remain sealed, even for administrators.
+     * The typed SYSTEM service publishes startup files, then a fixed one-shot. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=30\r\n",10));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\TEST.EXE\r\n",18));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1));
+    CHECK(!kernel_read("C:/System/DOSBOOT.CFG",text,sizeof(text),&n) && n==512 && !memcmp(text,"CDOSB0011DOSBOOT",16));
+    CHECK(sys_open_as(&admin,"/System/DOSBOOT.CFG",O_RDWR)==-EACCES);
+    CHECK(sys_open_as(&admin,"/System/DOS/CONFIG.SYS",O_RDWR)==-EACCES);
+    CHECK(sys_open_as(&alice,"/System/DOS/AUTOEXEC.BAT",O_RDWR)==-EACCES);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"2",1)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"1x",2)==-EINVAL);
+    CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_DOS_CONFIG,"bad\0text",8)==-EINVAL);
+    CHECK(setting(&guest,CIUKI_SYSTEM_SETTING_DOS_BOOT,"1",1)==-EPERM);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_DOS_BOOT,"0",1));
+    CHECK(!kernel_read("C:/System/DOSBOOT.CFG",text,sizeof(text),&n) && n==512 && text[8]=='0');
     /* A shorter text replaces the whole file. */
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_HWPROFILES,"0:name=A\n",9));
     CHECK(!kernel_read("C:/System/HWPROF.CFG",text,sizeof(text),&n) && n==9);
@@ -617,7 +912,7 @@ static void test_settings(void)
     for(unsigned i=0;i<sizeof(bad_retry)/sizeof(*bad_retry);i++) CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_ACCEL_RETRY,bad_retry[i],(uint32_t)strlen(bad_retry[i]))==-EINVAL);
     CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_ACCEL_RETRY,"driver=abcdefghijklmno\npci=0000:ffff\n",37));
     CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_HWPROFILES,"0:name=\001\n",10)==-EINVAL);
-    CHECK(setting(&admin,9,"x",1)==-EINVAL);
+    CHECK(setting(&admin,64,"x",1)==-EINVAL); /* fx-census: 9 is DOS_BOOT now; probe an unassigned id */
     CHECK(!kernel_read("C:/System/Settings/performance.cfg",text,sizeof(text),&n) && n==sizeof(perf)-1);
     /* The record: the size bound, version, reserved words, the action. */
     struct ciuki_system_setting r={.version=1,.size=sizeof(r),.action=CIUKI_SYSTEM_SETTING_SET,.setting=CIUKI_SYSTEM_SETTING_HWPROFILES,
@@ -713,9 +1008,25 @@ static void test_k08_settings(void)
     for(size_t i=sizeof(clock)-1;i<sizeof(long_clock);i++) long_clock[i]=(i%40==39)?'\n':'x';
     long_clock[sizeof(long_clock)-1]='\n';
     CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_CLOCK,long_clock,sizeof(long_clock))==-EINVAL);
-    CHECK(setting(&admin,6,"x\n",2)==-EINVAL);
+    CHECK(setting(&admin,65,"x\n",2)==-EINVAL); /* fx-census: 6 is IPX_FRAME (f6-27); an unassigned id */
     CHECK(!kernel_read("C:/System/Settings/clock.cfg",text,sizeof(text),&n) && n==sizeof(clock)-1);
     CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==15);
+    /* fx-sshfix round 3: "Enable hibernation" is the machine's: power_hibernate=0|1
+     * at most once; every saved POWER (and only that) tells core/power.c. */
+    unsigned saves=power_settings_saves;
+    static const char hib[]="power_button=standby\npower_lid=none\npower_hibernate=0\n";
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,hib,sizeof(hib)-1) && power_settings_saves==saves+1);
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==sizeof(hib)-1 && !memcmp(text,hib,n));
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,"power_hibernate=1\n",18) && power_settings_saves==saves+2);
+    static const char *const bad_hib[]={"power_hibernate=2\n","power_hibernate=1\npower_hibernate=1\n","power_hibernate=yes\n",
+        "power_hibernate=\n","power_hibernate=1"};
+    for(unsigned i=0;i<sizeof(bad_hib)/sizeof(*bad_hib);i++)
+        CHECK(setting(&admin,CIUKI_SYSTEM_SETTING_POWER,bad_hib[i],(uint32_t)strlen(bad_hib[i]))==-EINVAL);
+    for(unsigned i=0;i<4;i++) CHECK(setting(refused[i],CIUKI_SYSTEM_SETTING_POWER,"power_hibernate=0\n",18)==-EPERM);
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_CLOCK,clock,sizeof(clock)-1) && power_settings_saves==saves+2);
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==18 && !memcmp(text,"power_hibernate=1\n",18));
+    puts("fx-sshfix round 3 H16 power.cfg power_hibernate: accepted once with 0/1, malformed EINVAL, non-administrators EPERM, "
+         "only saved POWER records move EVENTS.settings PASS");
     puts("H16 sec-k08 sealed clock.cfg and power.cfg: every direct writer refused (administrators and the interim session too), everyone reads; SETTING CLOCK/POWER for administrators, interim and SYSTEM with the time zone service's and the desktop's own validation; standard users, Guest and a no-session subject EPERM PASS");
 }
 #ifdef CIUKI_POLICY_COVERAGE
@@ -792,7 +1103,8 @@ static int32_t h13_security(struct actor *a, uint32_t operation, uint32_t target
 }
 static int32_t h13_recovery(struct actor *a, uint32_t op, uint32_t bytes)
 {
-    uint8_t record[512] = {0}; uint32_t v[2] = {1, bytes}; memcpy(record, v, sizeof(v));
+    uint8_t record[sizeof(struct ciuki_component_job)] = {0}; uint32_t v[2] = {1, bytes};
+    CHECK(bytes <= sizeof(record)); memcpy(record, v, sizeof(v));
     as(a); CHECK(!ua_write(a->p->memory, REC, record, bytes));
     struct trap_frame tf = {.eax = CIUKI_SYS_RECOVERY, .ebx = op, .ecx = REC, .edx = bytes}; int32_t r = 0;
     return sysvc_syscall(a->p, a->p->subject, &tf, &r) ? r : -ENOSYS;
@@ -838,6 +1150,7 @@ static void h13_native(void)
         H13_REFUSED(a, "SYSTEM process", h13_proc(a, CIUKI_SYS_PROC_TERMINATE, system_p->pid, SIGKILL, CIUKI_PROC_NO_AUTHORITY), -EPERM, -EPERM);
         /* call 99: every administrator service. */
         static const struct { uint32_t op, bytes; } admin_ops[] = {{CIUKI_RECOVERY_BOOT_CONFIG, sizeof(struct ciuki_boot_config)},
+            {CIUKI_RECOVERY_COMPONENT, sizeof(struct ciuki_component_job)},
             {CIUKI_RECOVERY_DRIVER_PACK, sizeof(struct ciuki_driver_pack_job)}, {CIUKI_RECOVERY_SFC_RESTORE, sizeof(struct ciuki_sfc_restore)},
             {CIUKI_RECOVERY_SETTING, sizeof(struct ciuki_system_setting)}};
         for (unsigned i = 0; i < sizeof(admin_ops) / sizeof(*admin_ops); i++)
@@ -888,13 +1201,29 @@ static void h13_native(void)
     /* Unknown selectors of the native dispatchers deny with no side effect:
      * numbers outside every table reach proc_syscall's default (core/syscall.c
      * routes the default case file -> desktop fd -> process). */
-    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 102, 103, 255, 0x7fffffffu, 0xffffffffu};
+    /* fx-hostfix: 106 is DRIVER_CONTROL; probe unassigned selectors. */
+    static const uint32_t unknown_nr[] = {6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 92, 93, 94, 95, 107, 108, 255, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_nr) / sizeof(*unknown_nr); i++)
         H13_REFUSED(&alice, "unknown syscall", h13_proc(&alice, unknown_nr[i], USER, 64, 0), -ENOSYS, -ENOSYS);
-    static const uint32_t unknown_101[] = {0, 15, 16, 255, 0xffffffffu};
+    /* fx-census: probes stay unassigned (15 is SERVICE_LISTEN, call 99 op 13
+     * UPDATE); policy_census.check_unknown_probes rejects a served number. */
+    static const uint32_t unknown_101[] = {0, 25, 64, 255, 0xffffffffu};   /* 19..21: fx-sshcmd REMOTE session; 22: fx-xf5 SERVICE_FILE; 23: fx-instacc PATH_CHECK; 24: PATH_PINS */
     for (unsigned i = 0; i < sizeof(unknown_101) / sizeof(*unknown_101); i++)
         H13_REFUSED(&alice, "unknown call-101 operation", h13_security(&alice, unknown_101[i], 0, 0), -EINVAL, -EINVAL);
-    static const uint32_t unknown_99[] = {11, 12, 64, 0x7fffffffu, 0xffffffffu};
+    /* fx-instacc round 4: 23 (PATH_CHECK) is the REGISTRY service's alone. */
+    H13_REFUSED(&alice, "path check (REGISTRY only)", h13_security(&alice, CIUKI_SECURITY_PATH_CHECK, 0, 0), -EPERM, -EPERM);
+    /* fx-instacc round 5: 24 (PATH_PINS) too. */
+    H13_REFUSED(&alice, "path pins (REGISTRY only)", h13_security(&alice, CIUKI_SECURITY_PATH_PINS, 0, 0), -EPERM, -EPERM);
+    /* fx-ota ssh: 16 (SPAWN_REMOTE) is the SSH service lineage's alone. */
+    H13_REFUSED(&alice, "remote session spawn", h13_security(&alice, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
+    H13_REFUSED(&admin, "remote session spawn", h13_security(&admin, CIUKI_SECURITY_SPAWN_REMOTE, 0, 0), -EPERM, -EPERM);
+    /* fx-sshcmd: 19 (REMOTE_SESSION_CREATE) is the SSH connection's alone; 20/21 need a session / their record. */
+    H13_REFUSED(&alice, "remote session create", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
+    H13_REFUSED(&admin, "remote session create", h13_security(&admin, CIUKI_SECURITY_REMOTE_SESSION_CREATE, 0, 0), -EPERM, -EPERM);
+    H13_REFUSED(&alice, "remote session end", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_END, 0, 0), -EINVAL, -EINVAL);
+    H13_REFUSED(&alice, "remote session query", h13_security(&alice, CIUKI_SECURITY_REMOTE_SESSION_QUERY, 0, 0), -EINVAL, -EINVAL);
+    /* fx-hungdump: 17 (TASK_DUMP) is served now; the first unassigned operation is 18. */
+    static const uint32_t unknown_99[] = {18, 64, 0x7fffffffu, 0xffffffffu};
     for (unsigned i = 0; i < sizeof(unknown_99) / sizeof(*unknown_99); i++)
         H13_REFUSED(&admin, "unknown call-99 service", h13_recovery(&admin, unknown_99[i], 32), -ENOSYS, -ENOSYS);
     H13_REFUSED(&admin, "unknown SETTING", setting(&admin, 99, "x\n", 2), -EINVAL, -EINVAL);
@@ -924,7 +1253,8 @@ static void h13_native(void)
         }
         /* Every label kind against SYSTEM, an administrator, the owner
          * (Alice), another Standard user (Bob) and Guest, read and write,
-         * expected from the contract's rule table (user-security-kernel.md),
+         * expected from the contracts (user-security-kernel.md rule table
+         * and recycle-bin.md private bins),
          * not from policy_check. 1 allowed, 0 EACCES, 2 EROFS. */
         static const struct { unsigned kind; const char *name; uint8_t read[5], write[5]; } kinds[] = {
             {POLICY_PUBLIC, "POLICY_PUBLIC", {1,1,1,1,1}, {1,1,0,0,0}},
@@ -937,6 +1267,9 @@ static void h13_native(void)
             {POLICY_CREATOR, "POLICY_CREATOR", {1,1,1,1,1}, {1,1,1,0,0}},
             {POLICY_REMOVABLE, "POLICY_REMOVABLE", {1,1,1,1,1}, {1,1,1,1,0}},
             {POLICY_READONLY, "POLICY_READONLY", {1,1,1,1,1}, {2,2,2,2,2}},
+            {POLICY_RECYCLERS, "POLICY_RECYCLERS", {1,1,1,1,1}, {1,1,0,0,0}},
+            {POLICY_RECYCLE, "POLICY_RECYCLE", {1,1,1,0,0}, {1,1,1,0,0}},
+            {POLICY_LEGACY_BIN, "POLICY_LEGACY_BIN", {1,1,0,0,0}, {1,1,0,0,0}},
             {POLICY_DENY, "POLICY_DENY", {0,0,0,0,0}, {0,0,0,0,0}}};
         struct actor *five[] = {&systemp, &admin, &alice, &bob, &guest};
         for (unsigned k = 0; k < sizeof(kinds) / sizeof(*kinds); k++) for (unsigned i = 0; i < 5; i++) {
@@ -945,6 +1278,34 @@ static void h13_native(void)
             int er = kinds[k].read[i] == 1 ? 0 : -EACCES, ew = kinds[k].write[i] == 1 ? 0 : kinds[k].write[i] == 2 ? -EROFS : -EACCES;
             if (r != er || w != ew) printf("H13 %s %s: read %d (%d) write %d (%d)\n", kinds[k].name, five[i]->name, r, er, w, ew);
             CHECK(r == er && w == ew); h13_cases += 2;
+        }
+        /* RECYCLER is a pinned common parent, not a writable shared bin.
+         * Standard users may stat/traverse and request creation of their
+         * own uid directory (the resolved child's policy checks that uid).
+         * Enumeration uses READ|EXEC in the native/DOS/Win32 adapters. */
+        static const struct { unsigned access; uint8_t allowed[5]; } recycler_ops[] = {
+            {POLICY_TRAVERSE, {1,1,1,1,1}},
+            {POLICY_READ | POLICY_TRAVERSE, {1,1,1,1,1}},
+            {POLICY_ADD, {1,1,1,1,0}},
+            {POLICY_READ | POLICY_TRAVERSE | POLICY_ADD, {1,1,1,1,0}},
+            {POLICY_READ | POLICY_EXEC, {1,1,0,0,0}},
+            {POLICY_META, {1,1,0,0,0}},
+            {POLICY_REMOVE, {1,0,0,0,0}},
+            {POLICY_RENAME, {1,0,0,0,0}}};
+        struct policy_label bin = root; bin.kind = POLICY_RECYCLERS; bin.anchor = 1;
+        for (unsigned op = 0; op < sizeof(recycler_ops) / sizeof(*recycler_ops); op++) for (unsigned i = 0; i < 5; i++) {
+            int expected = recycler_ops[op].allowed[i] ? 0 : -EACCES;
+            CHECK(policy_check(&policy, &bin, five[i]->p->subject, recycler_ops[op].access) == expected);
+            h13_cases++;
+        }
+        /* Private uid roots stay pinned even for their owner/admin. Their
+         * ordinary descendants are covered by the read/write matrix above. */
+        bin.kind = POLICY_RECYCLE; bin.uid = 1007;
+        for (unsigned i = 0; i < 5; i++) {
+            int expected = i == 0 ? 0 : -EACCES;
+            CHECK(policy_check(&policy, &bin, five[i]->p->subject, POLICY_REMOVE) == expected);
+            CHECK(policy_check(&policy, &bin, five[i]->p->subject, POLICY_RENAME) == expected);
+            h13_cases += 2;
         }
         /* POLICY_ROOT: Standard users add (creator-owned top-level entries,
          * lead decision Q7) but change nothing else; Guest adds nothing. */
@@ -1061,6 +1422,130 @@ static void h13_cost(void)
 }
 #endif
 /* ---- end sec-k08 ---- */
+/* ---- fx-census: call-99 UPDATE and the SSH lineage's panel snapshot ----
+ * CIUKI_RECOVERY_UPDATE (fx-ota) stages, confirms, cancels and rolls back
+ * system files: mutations require administrator or SYSTEM authority.
+ * fx-updateux permits read-only STATUS so every session sees remote progress.
+ * DISPLAY_GET_CAPTURE reads the whole panel: only the SYSTEM processes of
+ * the SSH service lineage (security_sshd_lineage); an administrator, a
+ * Standard user, Guest and a SYSTEM process outside that lineage are refused
+ * before the snapshot is taken. */
+static int32_t update_as(struct actor *a,uint32_t action,struct ciuki_update_job *r)
+{
+    *r=(struct ciuki_update_job){.version=CIUKI_UPDATE_VERSION,.size=sizeof(*r),.action=action};
+    if(action==CIUKI_UPDATE_STAGE) memcpy(r->path,"/Documents/Updates/next.cpk",28);
+    return service(a,CIUKI_RECOVERY_UPDATE,r,sizeof(*r));
+}
+static int32_t capture_as(struct actor *a,uint32_t bytes)
+{
+    struct ciuki_display_capture q={.version=1,.size=sizeof(q)};
+    as(a); CHECK(!ua_write(a->p->memory,USER2,&q,sizeof(q)));
+    return call(CIUKI_SYS_DEVCTL,0,DISPLAY_GET_CAPTURE,USER2,bytes,0);
+}
+static void test_census_refusals(void)
+{
+    struct actor *refused[]={&alice,&bob,&guest,&service_subject};
+    static const uint32_t actions[]={CIUKI_UPDATE_STAGE,CIUKI_UPDATE_CONFIRM,CIUKI_UPDATE_CANCEL,CIUKI_UPDATE_ROLLBACK,CIUKI_UPDATE_RETRY,99};
+    struct ciuki_update_job r;
+    for(unsigned i=0;i<4;i++) for(unsigned k=0;k<sizeof(actions)/sizeof(*actions);k++) {
+        CHECK(update_as(refused[i],actions[k],&r)==-EPERM);
+        CHECK(r.reason[0] && !r.state && !r.flags && !r.identity[0]);   /* explicit refusal, no agent side effects */
+    }
+    for(unsigned i=0;i<4;i++) { int32_t status=update_as(refused[i],CIUKI_UPDATE_STATUS,&r); CHECK(status!=-EPERM && status!=-EACCES); }
+    /* The administrator reaches the update agent (host stub: not available). */
+    int32_t e=update_as(&admin,CIUKI_UPDATE_STATUS,&r); CHECK(e!=-EPERM && e!=-EACCES);
+    r=(struct ciuki_update_job){.version=CIUKI_UPDATE_VERSION,.size=sizeof(r)-4};
+    CHECK(service(&alice,CIUKI_RECOVERY_UPDATE,&r,sizeof(r)-4)==-EINVAL);
+    struct actor *outside[]={&alice,&bob,&guest,&admin,&interim,&systemp,&service_subject};
+    for(unsigned i=0;i<sizeof(outside)/sizeof(*outside);i++) CHECK(capture_as(outside[i],sizeof(struct ciuki_display_capture))==-EPERM);
+    CHECK(capture_as(&admin,sizeof(struct ciuki_display_capture)-4)==-EINVAL);
+    /* The SSH service itself (SYSTEM, role SSHD) passes the check and reaches
+     * the capture service, absent from this fixture. */
+    uint32_t role=systemp.p->subject->role; systemp.p->subject->role=CIUKI_SECURITY_ROLE_SSHD;
+    CHECK(capture_as(&systemp,sizeof(struct ciuki_display_capture))==-ENOTTY);
+    systemp.p->subject->role=role;
+    puts("fx-census H16 UPDATE: mutations refused to Standard users, Guest and a no-session subject; read-only STATUS allowed; "
+         "DISPLAY_GET_CAPTURE refused outside the SSH service lineage, administrators and plain SYSTEM included PASS");
+}
+/* fx-updateux: production syscall adapter, mock transaction boundary (the
+ * real FAT transaction and cuts are covered by test_update_apply.c). */
+extern bool host_update_available;
+extern int host_update_live_error;
+extern unsigned host_update_reads,host_update_lives;
+extern struct update_status host_update_status;
+static void test_updateux_adapter(void)
+{
+    host_update_available=true;memset(&host_update_status,0,sizeof(host_update_status));
+    memset(host_update_status.identity,'a',64);memset(host_update_status.target,'b',64);
+    strcpy(host_update_status.version,"adapter-fixture");strcpy(host_update_status.title,"CiukiOS Update");
+    strcpy(host_update_status.components,"Applications and libraries");
+    host_update_status.pending=true;host_update_status.rollback_set=true;host_update_status.pending_files=4;
+    host_update_live_error=-EBUSY;
+    struct ciuki_update_job r;CHECK(!update_as(&admin,CIUKI_UPDATE_RETRY,&r));
+    CHECK(r.phase==CIUKI_UPDATE_PHASE_PENDING && (r.flags & CIUKI_UPDATE_FLAG_RESTART) && strstr(r.in_use,"Telegram"));
+    unsigned reads=host_update_reads,lives=host_update_lives;
+    for(unsigned i=0;i<5;i++) { CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r)); CHECK(r.phase==CIUKI_UPDATE_PHASE_PENDING); }
+    CHECK(host_update_reads==reads && host_update_lives==lives); /* cached observer performs no disk work */
+    CHECK(update_as(&alice,CIUKI_UPDATE_RETRY,&r)==-EPERM);
+    CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r) && r.phase==CIUKI_UPDATE_PHASE_PENDING);
+    update_busy=true;update_view.phase=CIUKI_UPDATE_PHASE_COPY;update_view.progress=50;
+    CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r) && r.phase==CIUKI_UPDATE_PHASE_COPY && r.progress==50 && (r.flags & CIUKI_UPDATE_FLAG_BUSY));
+    CHECK(update_as(&admin,CIUKI_UPDATE_RETRY,&r)==-EBUSY && host_update_lives==lives);update_busy=false;
+    /* Legacy callers cannot overwrite or receive bytes past their 640-byte record. */
+    memset(&r,0x5a,sizeof(r));r.version=1;r.size=640;r.action=CIUKI_UPDATE_STATUS;
+    CHECK(!service(&alice,CIUKI_RECOVERY_UPDATE,&r,640));CHECK(r.version==1 && r.size==640 && r.sequence==0x5a5a5a5a);
+    host_update_live_error=0;
+    CHECK(!update_as(&admin,CIUKI_UPDATE_RETRY,&r));
+    CHECK(r.phase==CIUKI_UPDATE_PHASE_DONE && (r.flags & CIUKI_UPDATE_FLAG_LIVE) && !(r.flags & CIUKI_UPDATE_FLAG_PENDING) && r.generation==1);
+    host_update_status.pending=true;host_update_live_error=-EILSEQ;
+    CHECK(update_as(&admin,CIUKI_UPDATE_RETRY,&r)==-EILSEQ && r.phase==CIUKI_UPDATE_PHASE_FAILED && r.error==-EILSEQ);
+    CHECK(strstr(r.reason,"previous version was restored"));
+    CHECK(!update_as(&alice,CIUKI_UPDATE_STATUS,&r) && r.phase==CIUKI_UPDATE_PHASE_FAILED && !(r.flags & CIUKI_UPDATE_FLAG_BUSY));
+    host_update_available=false;update_cached=false;memset(&update_view,0,sizeof(update_view));
+    puts("PASS fx-updateux syscall: cached read-only progress, named holders, retry/live/result, mutation authority, serialization, version-1 prefix");
+}
+/* fx-folderids: the same SYSTEM settings on a native layout. sysvc names its
+ * files through the folder IDs (ciuki/folder_path.h), so with the layout fact
+ * set every file lands in C:/CiukiOS/System/Settings (or .../DOS) and none in
+ * the compatibility folders the layout-0 run above used. */
+static bool svc_native;
+bool native_layout_active(void) { return svc_native; }
+static void test_settings_native(void)
+{
+    char text[512]; size_t n;
+    static const char *const dirs[]={"/CiukiOS","/CiukiOS/System","/CiukiOS/System/Settings","/CiukiOS/System/DOS"};
+    for(unsigned i=0;i<sizeof(dirs)/sizeof(*dirs);i++) { int e=make_dir(dirs[i]); CHECK(!e || e==-EEXIST); }
+    svc_native=true;
+    static const struct { unsigned setting; const char *text; const char *leaf; } rows[]={
+        {CIUKI_SYSTEM_SETTING_PERFORMANCE,"version=1\nrole=1\nread_ahead=2\ngraphics=0\nvm=1\nmin_mb=32\nmax_mb=256\n","Settings/performance.cfg"},
+        {CIUKI_SYSTEM_SETTING_ACCEL_RETRY,"driver=s3savage\npci=5333:8c2e\n","Settings/accel-retry.cfg"},
+        {CIUKI_SYSTEM_SETTING_CLOCK,"version=2\nrtc_local=1\noffset_minutes=60\nauto_dst=1\nrtc_bias_minutes=120\nzone=Europe/Rome\n"
+                                    "tz=CET-1CEST,M3.5.0,M10.5.0/3\n","Settings/clock.cfg"},
+        {CIUKI_SYSTEM_SETTING_POWER,"power_button=standby\npower_lid=shutdown\n","Settings/power.cfg"},
+        {CIUKI_SYSTEM_SETTING_DISPLAY3D,"agp=1\npresent_overlap=1\nshadow=0\n","Settings/display3d.cfg"},
+        {CIUKI_SYSTEM_SETTING_IPX_FRAME,"frame_type=4\n","Settings/ipx.cfg"},
+        {CIUKI_SYSTEM_SETTING_TRIAL,"update_confirm=manual\n","Settings/trial.cfg"},
+        {CIUKI_SYSTEM_SETTING_DOS_CONFIG,"FILES=40\r\n","DOS/CONFIG.SYS"},
+        {CIUKI_SYSTEM_SETTING_DOS_AUTOEXEC,"CALL C:\\NATIVE.EXE\r\n","DOS/AUTOEXEC.BAT"},
+    };
+    for(unsigned i=0;i<sizeof(rows)/sizeof(*rows);i++) {
+        char native[96], legacy[96];
+        snprintf(native,sizeof(native),"C:/CiukiOS/System/%s",rows[i].leaf);
+        snprintf(legacy,sizeof(legacy),"C:/System/%s",rows[i].leaf);
+        size_t length=strlen(rows[i].text);
+        bool existed=kernel_exists(legacy);
+        CHECK(!setting(&admin,rows[i].setting,rows[i].text,(uint32_t)length));
+        CHECK(!kernel_read(native,text,sizeof(text),&n) && n==length && !memcmp(text,rows[i].text,n));
+        /* The compatibility folder is untouched: absent, or what the layout-0 run left there. */
+        if(!existed) CHECK(!kernel_exists(legacy));
+    }
+    svc_native=false;
+    /* Back on a layout-0 volume the same call writes the compatibility folder again. */
+    CHECK(!setting(&admin,CIUKI_SYSTEM_SETTING_POWER,"power_lid=none\n",15));
+    CHECK(!kernel_read("C:/System/Settings/power.cfg",text,sizeof(text),&n) && n==15);
+    CHECK(!kernel_read("C:/CiukiOS/System/Settings/power.cfg",text,sizeof(text),&n) && n==sizeof("power_button=standby\npower_lid=shutdown\n")-1);
+    puts("fx-folderids sysvc settings on a native layout: performance, accel-retry, clock, power, display3d, ipx, trial and the DOS startup files are written in C:/CiukiOS/System/Settings (DOS) and none in the compatibility folder; layout 0 writes it again PASS");
+}
 int main(int argc,char **argv)
 {
     CHECK(argc==3); setvbuf(stdout,0,_IONBF,0);
@@ -1076,10 +1561,17 @@ int main(int argc,char **argv)
     identity(&guest,"guest",501,1,546,0); identity(&interim,"interim",1000,2,544,545); identity(&systemp,"system",0,0,0,0);
     identity(&service_subject,"service",1002,1,545,0); /* sec-sysvc2 */
     session(&alice,0,ALICE_HOME); session(&bob,1,BOB_HOME); session(&guest,2,GUEST_HOME); session(&interim,3,0);
+    security_sessions[3].bootstrap=true; /* the interim session of a first boot (security_bootstrap_desktop) */
+    /* fx-folderids: before the legacy policy table is installed (its OWNER store knows no /CiukiOS root);
+     * the settings service writes as SYSTEM either way, only the spelling of the folder is under test. */
+    test_settings_native();
     bind_policy();
-    test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore();
+    test_boot_config(); test_machine_logs(); test_user_logs(); test_driver_packs(); test_sfc_restore(); test_components();
     test_jobs(); test_settings(); /* sec-sysvc2 */
+    test_fonts();
     test_k08_settings(); /* sec-k08 */
+    test_census_refusals(); /* fx-census */
+    test_updateux_adapter();
 #ifdef CIUKI_POLICY_COVERAGE
     h13_native(); h13_cost(); /* sec-k08: H13 native frontend and bounded cost */
 #endif

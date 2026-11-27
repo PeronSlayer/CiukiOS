@@ -1,0 +1,1490 @@
+fx-browser2-js round 3 (CiukiOS, 2026-11-19): the layout and paint rules that the site replay against Firefox showed to differ.
+Measured with host Firefox 158 over HTTP on the five mirrored pages at 800x600 and 1024x768 (Marionette geometry of every
+element against getBoundingClientRect of the same element here); see docs/validation/fx-browser2-js.md, "Third round".
+
+libcss unit.c: the pixels per unit are no longer rounded to whole pixels before they multiply (upstream rounds 1vw = 10.24 px to
+10 px and 0.9rem = 14.4 px to 14 px, which every derived length inherits: 7vw laid out as 70 px, 10vh of 768 px as 80); the
+calc() leaves follow. libcss flex.c: "flex: 1" is "1 1 0%" (a percentage basis, CSS Flexbox 1 section 7.1.1), not "0px".
+NetSurf layout: a length is rounded to the nearest device pixel once (CIUKI_FIXROUND in layout*.c and layout_internal.h; the
+floor drifted a pixel per length); vw and media-query widths include the vertical scroll bar the toolkit always draws (CSS Values
+4: scroll bars are assumed absent; browser_window.c CONTENT_MSG_GETDIMS and html_reformat); percentage flex-basis against an
+indefinite main size is content (layout_flex.c); a flex item with a definite width contributes it to the max-content width of
+its container and, with flex-shrink 0, to the min-content width (layout.c); the baseline of a line box is half-leading + ascent
+(font.c ciuki_font_baseline, redraw.c); the descendant box reaches the glyphs that hang below a tight line box (a "g" under
+line-height 1.05); ::first-letter is computed; flex children are blockified; aspect-ratio heights inside flex items;
+grid first-baseline alignment and grid min-height; ch is measured on ten digits (a tenth of a pixel); no minimum font size
+by default (8.5 pt turned 11 px labels into 11.3 px); libsvgtiny: class rules of <style> elements, and a diagram parsed again
+for a new size drops its earlier shapes (the partner logos were drawn twice, at two scales).
+--- a/libcss/src/select/strings.c
++++ b/libcss/src/select/strings.c
+@@ -160,7 +160,7 @@
+ 		return css_error_from_lwc_error(error);
+ 
+ 	error = lwc_intern_string(
+-			"first_letter", SLEN("first-letter"),
++			"first-letter", SLEN("first-letter"),
+ 			&str->first_letter);
+ 	if (error != lwc_error_ok)
+ 		return css_error_from_lwc_error(error);
+--- a/libcss/src/parse/properties/flex.c
++++ b/libcss/src/parse/properties/flex.c
+@@ -176,8 +176,10 @@
+ 			if (error != CSS_OK)
+ 				goto css__parse_flex_cleanup;
+ 
++			/* fx-browser2-flexfix: css-flexbox-1 section 7.1.1: "flex: 1" is "1 1 0%", the percentage matters: in a
++			 * column of indefinite height it means content, not zero. */
+ 			error = css__stylesheet_style_vappend(
+-					basis_style, 2, 0, UNIT_PX);
++					basis_style, 2, 0, UNIT_PCT);
+ 			if (error != CSS_OK)
+ 				goto css__parse_flex_cleanup;
+ 
+--- a/libcss/src/select/unit.c
++++ b/libcss/src/select/unit.c
+@@ -313,8 +313,6 @@
+ 			ctx->viewport_height, ctx->viewport_width, unit, ctx->pw);
+ 	if (l->space == CALC_DEVICE)
+ 		per = css_unit_css2device_px(per, ctx->device_dpi);
+-	if (l->space != CALC_EXACT_CSS)
+-		per = TRUNCATEFIX(per + F_0_5);
+ 	return value * FIXTOFLT(per);
+ }
+ 
+@@ -432,12 +430,10 @@
+ 			unit,
+ 			ctx->pw);
+ 
+-	/* Ensure we round px_per_unit to the nearest whole number of pixels:
+-	 * the use of FIXTOINT() below will truncate. */
+-	px_per_unit += F_0_5;
+-
+-	/* Calculate total number of pixels */
+-	return FMUL(length, TRUNCATEFIX(px_per_unit));
++	/* fx-browser2-flexfix: the pixels per unit are not rounded to whole pixels (upstream rounds 1vw = 10.24 px to 10 px and
++	 * 0.9rem = 14.4 px to 14 px, which every length derived from them inherits: 7vw laid out as 70 px instead of
++	 * 71.7 px, 10vh of an 800 px viewport as 80). A length is rounded once, to the nearest device pixel, by the layout. */
++	return FMUL(length, px_per_unit);
+ }
+ 
+ /* Exported function, documented in libcss/unit.h. */
+@@ -466,12 +462,8 @@
+ 
+ 	px_per_unit = css_unit_css2device_px(px_per_unit, ctx->device_dpi);
+ 
+-	/* Ensure we round px_per_unit to the nearest whole number of pixels:
+-	 * the use of FIXTOINT() below will truncate. */
+-	px_per_unit += F_0_5;
+-
+-	/* Calculate total number of pixels */
+-	return FMUL(length, TRUNCATEFIX(px_per_unit));
++	/* fx-browser2-flexfix: see css_unit_len2css_px() */
++	return FMUL(length, px_per_unit);
+ }
+ 
+ /**
+--- a/libsvgtiny/src/svgtiny.c
++++ b/libsvgtiny/src/svgtiny.c
+@@ -688,6 +688,18 @@
+ 	lwc_string_unref(svg_name_lwc);
+ 	dom_string_unref(svg_name);
+ 
++	/* fx-browser2-flexfix: NetSurf parses the same diagram again for every size an image is reformatted to (0x0 first,
++	 * then the laid-out size); the shapes of the earlier parse would stay and be drawn under the new ones (the partner
++	 * logos of the site showed twice, at two scales). */
++	{
++		unsigned int shape_i;
++		for (shape_i = 0; shape_i != diagram->shape_count; shape_i++) {
++			free(diagram->shape[shape_i].path);
++			free(diagram->shape[shape_i].text);
++		}
++		diagram->shape_count = 0;
++	}
++
+ 	/* get graphic dimensions */
+ 	memset(&state, 0, sizeof(state));
+ 	state.diagram = diagram;
+@@ -762,8 +774,50 @@
+ 	state.stroke = svgtiny_TRANSPARENT;
+ 	state.stroke_width = 1;
+ 
++	/* fx-browser2-flexfix: the text of the <style> elements (bounded) */
++	{
++		dom_nodelist *styles = NULL;
++		uint32_t count = 0, i;
++		size_t used = 0;
++		char *rules = calloc(1, 32768);
++
++		if (rules != NULL && dom_element_get_elements_by_tag_name(svg,
++				state.interned_style, &styles) == DOM_NO_ERR &&
++				styles != NULL) {
++			if (dom_nodelist_get_length(styles, &count) != DOM_NO_ERR)
++				count = 0;
++			for (i = 0; i < count && i < 8; i++) {
++				dom_node *item = NULL;
++				dom_string *text = NULL;
++
++				if (dom_nodelist_item(styles, i, &item) != DOM_NO_ERR ||
++						item == NULL)
++					continue;
++				if (dom_node_get_text_content(item, &text) == DOM_NO_ERR &&
++						text != NULL) {
++					size_t len = dom_string_byte_length(text);
++
++					if (len > 32767 - used)
++						len = 32767 - used;
++					memcpy(rules + used, dom_string_data(text), len);
++					used += len;
++					dom_string_unref(text);
++				}
++				dom_node_unref(item);
++			}
++			dom_nodelist_unref(styles);
++		}
++		if (rules != NULL && used == 0) {
++			free(rules);
++			rules = NULL;
++		}
++		state.css_rules = rules;
++	}
++
+ 	/* parse tree */
+ 	code = svgtiny_parse_svg(svg, state);
++	free(state.css_rules);
++	state.css_rules = NULL;
+ 
+ 	dom_node_unref(svg);
+ 	dom_node_unref(document);
+@@ -1895,6 +1949,11 @@
+ 	return ret;
+ }
+ 
++static void svgtiny_apply_declarations(const char *style,
++		struct svgtiny_parse_state *state);
++static void svgtiny_apply_class_rules(const char *classes, size_t length,
++		struct svgtiny_parse_state *state);
++
+ /**
+  * Parse paint attributes, if present.
+  */
+@@ -1924,39 +1983,133 @@
+ 		dom_string_unref(attr);
+ 	}
+ 
++	/* fx-browser2-flexfix: rules of <style> elements that select this
++	 * element's classes override the presentation attributes and are
++	 * overridden by the style attribute (CSS cascade). */
++	if (state->css_rules != NULL) {
++		exc = dom_element_get_attribute(node, state->interned_class,
++				&attr);
++		if (exc == DOM_NO_ERR && attr != NULL) {
++			svgtiny_apply_class_rules(dom_string_data(attr),
++					dom_string_byte_length(attr), state);
++			dom_string_unref(attr);
++		}
++	}
++
+ 	exc = dom_element_get_attribute(node, state->interned_style, &attr);
+ 	if (exc == DOM_NO_ERR && attr != NULL) {
+ 		char *style = strndup(dom_string_data(attr),
+ 				      dom_string_byte_length(attr));
+-		const char *s;
+-		char *value;
+-		if ((s = strstr(style, "fill:"))) {
+-			s += 5;
+-			while (*s == ' ')
+-				s++;
+-			value = strndup(s, strcspn(s, "; "));
+-			_svgtiny_parse_color(value, &state->fill, &state->fill_grad, state);
++		if (style != NULL) {
++			svgtiny_apply_declarations(style, state);
++			free(style);
++		}
++		dom_string_unref(attr);
++	}
++}
++
++/**
++ * Apply the fill, stroke and stroke-width declarations of a style attribute
++ * or of a style sheet rule.
++ */
++static void svgtiny_apply_declarations(const char *style,
++		struct svgtiny_parse_state *state)
++{
++	const char *s;
++	char *value;
++
++	if ((s = strstr(style, "fill:"))) {
++		s += 5;
++		while (*s == ' ')
++			s++;
++		value = strndup(s, strcspn(s, "; }"));
++		if (value != NULL) {
++			_svgtiny_parse_color(value, &state->fill,
++					&state->fill_grad, state);
+ 			free(value);
+ 		}
+-		if ((s = strstr(style, "stroke:"))) {
+-			s += 7;
+-			while (*s == ' ')
+-				s++;
+-			value = strndup(s, strcspn(s, "; "));
+-			_svgtiny_parse_color(value, &state->stroke, &state->stroke_grad, state);
++	}
++	if ((s = strstr(style, "stroke:"))) {
++		s += 7;
++		while (*s == ' ')
++			s++;
++		value = strndup(s, strcspn(s, "; }"));
++		if (value != NULL) {
++			_svgtiny_parse_color(value, &state->stroke,
++					&state->stroke_grad, state);
+ 			free(value);
+ 		}
+-		if ((s = strstr(style, "stroke-width:"))) {
+-			s += 13;
+-			while (*s == ' ')
+-				s++;
+-			value = strndup(s, strcspn(s, "; "));
++	}
++	if ((s = strstr(style, "stroke-width:"))) {
++		s += 13;
++		while (*s == ' ')
++			s++;
++		value = strndup(s, strcspn(s, "; }"));
++		if (value != NULL) {
+ 			state->stroke_width = _svgtiny_parse_length(value,
+-						state->viewport_width, *state);
++					state->viewport_width, *state);
+ 			free(value);
+ 		}
+-		free(style);
+-		dom_string_unref(attr);
++	}
++}
++
++/**
++ * Apply the rules ".name{...}" (also in a selector list) of the collected
++ * style sheet for every class named in a class attribute.  Only class
++ * selectors are understood (what graphics editors export).
++ */
++static void svgtiny_apply_class_rules(const char *classes, size_t length,
++		struct svgtiny_parse_state *state)
++{
++	size_t at = 0;
++	unsigned tokens = 0;
++
++	while (at < length && tokens < 16) {
++		size_t start, n;
++		const char *p = state->css_rules;
++
++		while (at < length && (classes[at] == ' ' || classes[at] == '\t' ||
++				classes[at] == '\n'))
++			at++;
++		start = at;
++		while (at < length && classes[at] != ' ' && classes[at] != '\t' &&
++				classes[at] != '\n')
++			at++;
++		n = at - start;
++		if (n == 0)
++			break;
++		tokens++;
++		while (*p != '\0') {
++			const char *open = strchr(p, '{');
++			const char *close, *sel;
++			bool hit = false;
++			char *decls;
++
++			if (open == NULL)
++				break;
++			close = strchr(open, '}');
++			if (close == NULL)
++				break;
++			for (sel = p; sel < open; sel++) {
++				if (*sel != '.' ||
++						(size_t)(open - sel) < n + 1 ||
++						strncmp(sel + 1, classes + start, n) != 0)
++					continue;
++				if (sel + 1 + n == open ||
++						strchr(", \t\r\n:>+~.[#", sel[1 + n]) != NULL) {
++					hit = true;
++					break;
++				}
++			}
++			if (hit) {
++				decls = strndup(open + 1, (size_t)(close - open - 1));
++				if (decls != NULL) {
++					svgtiny_apply_declarations(decls, state);
++					free(decls);
++				}
++			}
++			p = close + 1;
++		}
+ 	}
+ }
+ 
+--- a/libsvgtiny/src/svgtiny_internal.h
++++ b/libsvgtiny/src/svgtiny_internal.h
+@@ -53,6 +53,10 @@
+ 	svgtiny_colour stroke;
+ 	int stroke_width;
+ 
++	/* fx-browser2-flexfix: text of the <style> elements (owned by the
++	 * outermost state) */
++	char *css_rules;
++
+ 	/* gradients */
+ 	struct svgtiny_parse_state_gradient fill_grad;
+ 	struct svgtiny_parse_state_gradient stroke_grad;
+--- a/libsvgtiny/src/svgtiny_strings.h
++++ b/libsvgtiny/src/svgtiny_strings.h
+@@ -11,6 +11,7 @@
+ #define SVGTINY_STRING_ACTION(s) SVGTINY_STRING_ACTION2(s,s)
+ 
+ SVGTINY_STRING_ACTION(svg)
++SVGTINY_STRING_ACTION(class)
+ SVGTINY_STRING_ACTION(viewBox)
+ SVGTINY_STRING_ACTION(a)
+ SVGTINY_STRING_ACTION(d)
+--- a/netsurf/content/handlers/css/select.c
++++ b/netsurf/content/handlers/css/select.c
+@@ -292,10 +292,10 @@
+ 			pseudo_element < CSS_PSEUDO_ELEMENT_COUNT;
+ 			pseudo_element++) {
+ 
+-		if (pseudo_element == CSS_PSEUDO_ELEMENT_FIRST_LETTER ||
+-				pseudo_element == CSS_PSEUDO_ELEMENT_FIRST_LINE)
+-			/* TODO: Handle first-line and first-letter pseudo
+-			 *       element computed style completion */
++		/* fx-browser2-flexfix: ::first-letter is completed like the
++		 * generated-content pseudo elements; ::first-line is not
++		 * supported by the box tree. */
++		if (pseudo_element == CSS_PSEUDO_ELEMENT_FIRST_LINE)
+ 			continue;
+ 
+ 		if (styles->styles[pseudo_element] == NULL)
+--- a/netsurf/content/handlers/html/box_construct.c
++++ b/netsurf/content/handlers/html/box_construct.c
+@@ -624,6 +624,13 @@
+ 			case BOX_INLINE_BLOCK:
+ 				box->type = BOX_BLOCK;
+ 				break;
++			case BOX_INLINE:
++				/* fx-browser2-flexfix: css-display-3 section
++				 * 2.7: the children of a flex container are
++				 * blockified, so each element is its own flex
++				 * item (text runs stay in anonymous items). */
++				box->type = BOX_BLOCK;
++				break;
+ 			default:
+ 				break;
+ 			}
+@@ -1119,6 +1126,61 @@
+ 			if (box->prev != NULL)
+ 				box->prev->space = UNKNOWN_WIDTH;
+ 		}
++
++		/* fx-browser2-flexfix: CSS Pseudo-Elements 4 section 3.2
++		 * (::first-letter).  The first letter of the block's first
++		 * text gets the pseudo-element's style (the site capitalises
++		 * its page titles with it).  A letter of an ASCII word or a
++		 * multi-byte character is split off into a box of its own. */
++		if (box->prev == NULL && box->length > 0 &&
++				props.inline_container->prev == NULL &&
++				props.containing_block->styles != NULL &&
++				props.containing_block->style ==
++				props.parent_style) {
++			const css_computed_style *fl = props.containing_block->
++				styles->styles[CSS_PSEUDO_ELEMENT_FIRST_LETTER];
++			unsigned char c0 = (unsigned char) box->text[0];
++			size_t n = 0;
++
++			if ((c0 >= 'a' && c0 <= 'z') || (c0 >= 'A' && c0 <= 'Z') ||
++					(c0 >= '0' && c0 <= '9'))
++				n = 1;
++			else if (c0 >= 0xf0)
++				n = 4;
++			else if (c0 >= 0xe0)
++				n = 3;
++			else if (c0 >= 0xc0)
++				n = 2;
++			if (fl != NULL && n > 0 && n <= box->length) {
++				if (n < box->length) {
++					struct box *rest = box_create(NULL,
++						(css_computed_style *)
++						props.parent_style, false,
++						props.href, props.target,
++						props.title, NULL, ctx->bctx);
++					if (rest == NULL)
++						return false;
++					rest->type = BOX_TEXT;
++					rest->text = talloc_strndup(ctx->bctx,
++							box->text + n,
++							box->length - n);
++					if (rest->text == NULL)
++						return false;
++					rest->length = box->length - n;
++					rest->space = box->space;
++					box->space = 0;
++					box->length = n;
++					box_add_child(props.inline_container,
++							rest);
++				}
++				box->style = (css_computed_style *) fl;
++				if (css_computed_text_transform(fl) !=
++						CSS_TEXT_TRANSFORM_NONE)
++					box_text_transform(box->text, n,
++						css_computed_text_transform(
++							fl));
++			}
++		}
+ 	} else {
+ 		/* white-space: pre */
+ 		char *text;
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -262,7 +262,7 @@
+ 	if (nscss_is_pct(unit, value)) {
+ 		return nscss_pct_toint(style, unit_len_ctx, value, unit, width);
+ 	} else {
+-		return FIXTOINT(css_unit_len2device_px(style, unit_len_ctx,
++		return CIUKI_FIXROUND(css_unit_len2device_px(style, unit_len_ctx,
+ 				value, unit));
+ 	}
+ }
+@@ -320,7 +320,7 @@
+ 
+ 		css_computed_border_spacing(table->style, &h, &hu, &v, &vu);
+ 
+-		border_spacing_h = FIXTOINT(css_unit_len2device_px(
++		border_spacing_h = CIUKI_FIXROUND(css_unit_len2device_px(
+ 				table->style,
+ 				&content->unit_len_ctx,
+ 				h, hu));
+@@ -431,7 +431,7 @@
+ 	/* fixed width takes priority, unless it is too narrow */
+ 	wtype = css_computed_width(table->style, &value, &unit);
+ 	if (wtype == CSS_WIDTH_SET && !nscss_is_pct(unit, value)) {
+-		int width = FIXTOINT(css_unit_len2device_px(
++		int width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					table->style,
+ 					&content->unit_len_ctx,
+ 					value, unit));
+@@ -707,7 +707,7 @@
+ 			if (nscss_is_pct(unit, value)) {
+ 				width = AUTO;
+ 			} else {
+-				width = FIXTOINT(css_unit_len2device_px(
++				width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						b->style,
+ 						&content->unit_len_ctx,
+ 						value, unit));
+@@ -736,7 +736,7 @@
+ 		/* height */
+ 		htype = css_computed_height(b->style, &value, &unit);
+ 		if (htype == CSS_HEIGHT_SET) {
+-			height = FIXTOINT(css_unit_len2device_px(
++			height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					b->style,
+ 					&content->unit_len_ctx,
+ 					value, unit));
+@@ -807,7 +807,7 @@
+ 		} else {
+ 			/* form control with no object */
+ 			if (width == AUTO)
+-				width = FIXTOINT(css_unit_len2device_px(
++				width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						b->style,
+ 						&content->unit_len_ctx,
+ 						INTTOFIX(1), CSS_UNIT_EM));
+@@ -973,7 +973,7 @@
+ 		css_fixed size = INTTOFIX(10);
+ 		css_unit unit = CSS_UNIT_EM;
+ 
+-		min = max = FIXTOINT(css_unit_len2device_px(block->style,
++		min = max = CIUKI_FIXROUND(css_unit_len2device_px(block->style,
+ 				&content->unit_len_ctx, size, unit));
+ 
+ 		block->flags |= HAS_HEIGHT;
+@@ -987,7 +987,7 @@
+ 
+ 		/* form checkbox or radio button
+ 		 * if width is AUTO, set it to 1em */
+-		min = max = FIXTOINT(css_unit_len2device_px(block->style,
++		min = max = CIUKI_FIXROUND(css_unit_len2device_px(block->style,
+ 				&content->unit_len_ctx, size, unit));
+ 
+ 		block->flags |= HAS_HEIGHT;
+@@ -1025,6 +1025,7 @@
+ 		block->flags |= HAS_HEIGHT;
+ 	} else {
+ 		/* recurse through children */
++		int flex_items_seen = 0;
+ 		for (child = block->children; child; child = child->next) {
+ 			switch (child->type) {
+ 			case BOX_FLEX:
+@@ -1075,6 +1076,16 @@
+ 
+ 			if (lh__box_is_flex_container(block) &&
+ 			    lh__flex_main_is_horizontal(block)) {
++				/* fx-browser2-flexfix: gaps between items */
++				if (flex_items_seen++ > 0) {
++					int gap = layout_flex_minmax_gap(block,
++							&content->unit_len_ctx);
++					if (block->style != NULL &&
++					    css_computed_flex_wrap(block->style) ==
++							CSS_FLEX_WRAP_NOWRAP)
++						min += gap;
++					max += gap;
++				}
+ 				if (block->style != NULL &&
+ 				    css_computed_flex_wrap(block->style) ==
+ 						CSS_FLEX_WRAP_NOWRAP) {
+@@ -1109,6 +1120,50 @@
+ 		assert(0);
+ 	}
+ 
++	/* fx-browser2-flexfix: an explicit min-width of a flex item counts in
++	 * the container's min/max-content contribution (css-flexbox-1
++	 * section 9.9.1); width and max-width are left to the flex algorithm
++	 * so that the item can still shrink. */
++	if (block->type != BOX_TABLE_CELL && lh__box_is_flex_item(block) &&
++			block->style != NULL) {
++		css_unit unit = CSS_UNIT_PX;
++		css_fixed value = 0;
++		if (css_computed_min_width(block->style, &value, &unit) ==
++				CSS_MIN_WIDTH_SET && !nscss_is_pct(unit, value)) {
++			int val = CIUKI_FIXROUND(css_unit_len2device_px(block->style,
++					&content->unit_len_ctx, value, unit));
++			if (min < val) {
++				min = val;
++				using_min_border_box =
++					bs == CSS_BOX_SIZING_BORDER_BOX;
++			}
++			if (max < val) {
++				max = val;
++				using_max_border_box =
++					bs == CSS_BOX_SIZING_BORDER_BOX;
++			}
++		}
++	}
++
++	/* fx-browser2-flexfix: a flex item with a definite width contributes that width to the max-content size of its container
++	 * (css-flexbox-1 section 9.9.1: the contribution is the outer size at the flex base size), and also to the min-content
++	 * size when it cannot shrink (flex-shrink: 0, as `flex: none` or `flex: 0 0 auto`).  Without it an inline-flex status
++	 * "8 px dot + text" was 8 px too narrow and its text wrapped. */
++	if (block->type != BOX_TABLE_CELL && lh__box_is_flex_item(block) && block->style != NULL &&
++			wtype == CSS_WIDTH_SET && !nscss_is_pct(wunit, width)) {
++		css_fixed shrink = INTTOFIX(1);
++		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
++		int val = CIUKI_FIXROUND(css_unit_len2device_px(block->style, &content->unit_len_ctx, width, wunit));
++
++		max = val;
++		using_max_border_box = border_box;
++		(void) css_computed_flex_shrink(block->style, &shrink);
++		if (shrink == 0) {
++			min = val;
++			using_min_border_box = border_box;
++		}
++	}
++
+ 	/* fixed width takes priority */
+ 	if (block->type != BOX_TABLE_CELL && !lh__box_is_flex_item(block)) {
+ 		bool border_box = bs == CSS_BOX_SIZING_BORDER_BOX;
+@@ -1127,7 +1182,7 @@
+ 
+ 		min_type = css_computed_min_width(block->style, &value, &unit);
+ 		if (min_type == CSS_MIN_WIDTH_SET && !nscss_is_pct(unit, value)) {
+-			int val = FIXTOINT(css_unit_len2device_px(block->style,
++			int val = CIUKI_FIXROUND(css_unit_len2device_px(block->style,
+ 					&content->unit_len_ctx, value, unit));
+ 
+ 			if (min < val) {
+@@ -1138,7 +1193,7 @@
+ 
+ 		max_type = css_computed_max_width(block->style, &value, &unit);
+ 		if (max_type == CSS_MAX_WIDTH_SET && !nscss_is_pct(unit, value)) {
+-			int val = FIXTOINT(css_unit_len2device_px(block->style,
++			int val = CIUKI_FIXROUND(css_unit_len2device_px(block->style,
+ 					&content->unit_len_ctx, value, unit));
+ 
+ 			if (val >= 0 && max > val) {
+@@ -1254,6 +1309,10 @@
+ 			/* Check whether box is the box current margin collapses
+ 			 * to */
+ 			if (box->flags & MAKE_HEIGHT ||
++					/* fx-browser2-flexfix: a flex container
++					 * does not let its margins collapse
++					 * through (css-flexbox-1 section 3). */
++					box->type == BOX_FLEX ||
+ 					box->border[TOP].width ||
+ 					box->padding[TOP] ||
+ 					(box->style &&
+@@ -1798,9 +1857,9 @@
+ 
+ 		css_computed_border_spacing(style, &h, &hu, &v, &vu);
+ 
+-		border_spacing_h = FIXTOINT(css_unit_len2device_px(
++		border_spacing_h = CIUKI_FIXROUND(css_unit_len2device_px(
+ 				style, &content->unit_len_ctx, h, hu));
+-		border_spacing_v = FIXTOINT(css_unit_len2device_px(
++		border_spacing_v = CIUKI_FIXROUND(css_unit_len2device_px(
+ 				style, &content->unit_len_ctx, v, vu));
+ 	}
+ 
+@@ -1811,7 +1870,7 @@
+ 			table_width = nscss_pct_toint(style, &content->unit_len_ctx, value, unit, available_width);
+ 		} else {
+ 			table_width =
+-				FIXTOINT(css_unit_len2device_px(
++				CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, &content->unit_len_ctx,
+ 						value, unit));
+ 		}
+@@ -1894,7 +1953,7 @@
+ 		} else {
+ 			/* This is the minimum height for the table
+ 			 * (see 17.5.3) */
+-			min_height = FIXTOINT(css_unit_len2device_px(
++			min_height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					style, &content->unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -2086,7 +2145,7 @@
+ 
+ 			htype = css_computed_height(row->style, &value, &unit);
+ 			if (htype == CSS_HEIGHT_SET && !nscss_is_pct(unit, value)) {
+-				row_height = FIXTOINT(css_unit_len2device_px(
++				row_height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						row->style,
+ 						&content->unit_len_ctx,
+ 						value, unit));
+@@ -2126,7 +2185,7 @@
+ 					/* some sites use height="1" or similar
+ 					 * to attempt to make cells as small as
+ 					 * possible, so treat it as a minimum */
+-					int h = FIXTOINT(css_unit_len2device_px(
++					int h = CIUKI_FIXROUND(css_unit_len2device_px(
+ 							c->style,
+ 							&content->unit_len_ctx,
+ 							value, unit));
+@@ -2341,9 +2400,13 @@
+ 					}
+ 				}
+ 			} else {
+-				h = FIXTOINT(css_unit_len2device_px(
++				h = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						value, unit));
++				layout_handle_box_sizing(unit_len_ctx, box,
++						containing_block ?
++						containing_block->width : 0,
++						false, &h);
+ 				if (h < box->height) {
+ 					box->height = h;
+ 					updated = true;
+@@ -2372,9 +2435,13 @@
+ 					}
+ 				}
+ 			} else {
+-				h = FIXTOINT(css_unit_len2device_px(
++				h = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						value, unit));
++				layout_handle_box_sizing(unit_len_ctx, box,
++						containing_block ?
++						containing_block->width : 0,
++						false, &h);
+ 				if (h > box->height) {
+ 					box->height = h;
+ 					updated = true;
+@@ -2617,14 +2684,14 @@
+ 				box->gadget->type == GADGET_FILE) {
+ 			if (width == AUTO) {
+ 				size = INTTOFIX(10);
+-				width = FIXTOINT(css_unit_len2device_px(
++				width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						size, unit));
+ 			}
+ 			if (box->gadget->type == GADGET_FILE &&
+ 					height == AUTO) {
+ 				size = FLTTOFIX(1.5);
+-				height = FIXTOINT(css_unit_len2device_px(
++				height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						size, unit));
+ 			}
+@@ -2632,13 +2699,13 @@
+ 		if (box->gadget->type == GADGET_TEXTAREA) {
+ 			if (width == AUTO) {
+ 				size = INTTOFIX(10);
+-				width = FIXTOINT(css_unit_len2device_px(
++				width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						size, unit));
+ 			}
+ 			if (height == AUTO) {
+ 				size = INTTOFIX(4);
+-				height = FIXTOINT(css_unit_len2device_px(
++				height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						box->style, unit_len_ctx,
+ 						size, unit));
+ 			}
+@@ -2783,7 +2850,7 @@
+ /**
+  * Calculate line height from a style.
+  */
+-static int line_height(
++static css_fixed line_height_exact(
+ 		const css_unit_ctx *unit_len_ctx,
+ 		const css_computed_style *style)
+ {
+@@ -2815,7 +2882,16 @@
+ 				lhvalue, lhunit);
+ 	}
+ 
+-	return FIXTOINT(line_height);
++	return line_height;
++}
++
++/* fx-browser2-flexfix: nearest pixel, not the floor (Gecko keeps the fractional line height; the floor drifts a pixel per
++ * line).  layout_inline_container() also carries the rounding error from line to line, see there. */
++static int line_height(
++		const css_unit_ctx *unit_len_ctx,
++		const css_computed_style *style)
++{
++	return FIXTOINT(line_height_exact(unit_len_ctx, style) + INTTOFIX(1) / 2);
+ }
+ 
+ 
+@@ -2941,6 +3017,12 @@
+ 			h = b->border[TOP].width + b->padding[TOP] + b->height +
+ 					b->padding[BOTTOM] +
+ 					b->border[BOTTOM].width;
++			/* fx-browser2-flexfix: css2 10.8.1, the margin box of
++			 * an inline-block takes part in the line height. */
++			if (b->margin[TOP] != AUTO)
++				h += b->margin[TOP];
++			if (b->margin[BOTTOM] != AUTO)
++				h += b->margin[BOTTOM];
+ 			if (height < h)
+ 				height = h;
+ 			x += b->margin[LEFT] + b->border[LEFT].width +
+@@ -3082,12 +3164,12 @@
+ 		} else {
+ 			/* form control with no object */
+ 			if (b->width == AUTO)
+-				b->width = FIXTOINT(css_unit_len2device_px(
++				b->width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						b->style,
+ 						&content->unit_len_ctx, INTTOFIX(1),
+ 						CSS_UNIT_EM));
+ 			if (b->height == AUTO)
+-				b->height = FIXTOINT(css_unit_len2device_px(
++				b->height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						b->style,
+ 						&content->unit_len_ctx, INTTOFIX(1),
+ 						CSS_UNIT_EM));
+@@ -3499,8 +3581,10 @@
+ 				used_height = d->height;
+ 			}
+ 		} else if ((d->type == BOX_INLINE) ||
+-				d->type == BOX_INLINE_BLOCK) {
+-			/* replaced inlines and inline-blocks */
++				d->type == BOX_INLINE_BLOCK ||
++				d->type == BOX_INLINE_FLEX) {
++			/* replaced inlines, inline-blocks and (fx-browser2-
++			 * flexfix) inline-flex boxes, which no branch placed */
+ 			d->x += x0;
+ 			d->y = *y + d->border[TOP].width + d->margin[TOP];
+ 			h = d->margin[TOP] + d->border[TOP].width +
+@@ -3757,7 +3841,7 @@
+ 		gadget_unit = CSS_UNIT_EM;
+ 		gadget_size = INTTOFIX(1);
+ 		if (block->height == AUTO)
+-			block->height = FIXTOINT(css_unit_len2device_px(
++			block->height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					block->style,
+ 					&content->unit_len_ctx,
+ 					gadget_size, gadget_unit));
+@@ -4692,7 +4776,7 @@
+ 			*left = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->width);
+ 		} else {
+-			*left = FIXTOINT(css_unit_len2device_px(
++			*left = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					box->style, unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -4707,7 +4791,7 @@
+ 			*right = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->width);
+ 		} else {
+-			*right = FIXTOINT(css_unit_len2device_px(
++			*right = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					box->style, unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -4722,7 +4806,7 @@
+ 			*top = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->height);
+ 		} else {
+-			*top = FIXTOINT(css_unit_len2device_px(
++			*top = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					box->style, unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -4737,7 +4821,7 @@
+ 			*bottom = nscss_pct_toint(box->style, unit_len_ctx, value, unit,
+ 					containing_block->height);
+ 		} else {
+-			*bottom = FIXTOINT(css_unit_len2device_px(
++			*bottom = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					box->style, unit_len_ctx,
+ 					value, unit));
+ 		}
+--- a/netsurf/content/handlers/html/layout_flex.c
++++ b/netsurf/content/handlers/html/layout_flex.c
+@@ -104,6 +104,7 @@
+ 
+ 	int available_main;
+ 	int available_cross;
++	int min_cross;	/* fx-browser2-flexfix: min cross size when indefinite */
+ 
+ 	bool horizontal;
+ 	bool main_reversed;
+@@ -227,6 +228,32 @@
+ 	bool success;
+ 	struct box *b = item->box;
+ 
++	/* fx-browser2-flexfix: an item's width is only known now, so a height
++	 * that comes from aspect-ratio (css-sizing-4 section 5.1) is computed
++	 * here for its percentage-height children to resolve against. */
++	if (b->style != NULL && b->object == NULL && b->width != AUTO) {
++		css_fixed hv = 0, ratio;
++		css_unit hu = CSS_UNIT_PX;
++		bool automatic;
++		if (css_computed_height(b->style, &hv, &hu) == CSS_HEIGHT_AUTO &&
++				css_computed_aspect_ratio(b->style, &ratio,
++					&automatic) && ratio > 0) {
++			int extra_w = 0, extra_h = 0;
++			if (css_computed_box_sizing(b->style) ==
++					CSS_BOX_SIZING_BORDER_BOX) {
++				extra_w = b->padding[LEFT] + b->padding[RIGHT] +
++						b->border[LEFT].width +
++						b->border[RIGHT].width;
++				extra_h = b->padding[TOP] + b->padding[BOTTOM] +
++						b->border[TOP].width +
++						b->border[BOTTOM].width;
++			}
++			int h = (int)((b->width + extra_w) / FIXTOFLT(ratio) +
++					0.5f) - extra_h;
++			b->height = h < 0 ? 0 : h;
++		}
++	}
++
+ 	switch (b->type) {
+ 	case BOX_BLOCK:
+ 		success = layout_block_context(b, -1, ctx->content);
+@@ -277,11 +304,28 @@
+ 
+ 	if (item->basis == CSS_FLEX_BASIS_SET) {
+ 		if (nscss_is_pct(item->basis_unit, item->basis_length)) {
+-			item->base_size = nscss_pct_toint(b->style,
+-					ctx->unit_len_ctx, item->basis_length,
+-					item->basis_unit, available_width);
++			/* fx-browser2-flexfix: css-flexbox-1 section 9.2 step 3: a
++			 * percentage flex-basis is resolved against the container's
++			 * inner main size (its height for a column), and is treated
++			 * as content when that size is indefinite; the width was
++			 * used for columns before, so `flex: 1` (basis 0%) in an
++			 * auto-height column gave its item no height at all. */
++			if (ctx->horizontal)
++				item->base_size = nscss_pct_toint(b->style,
++						ctx->unit_len_ctx,
++						item->basis_length,
++						item->basis_unit,
++						available_width);
++			else if (ctx->flex->height != AUTO)
++				item->base_size = nscss_pct_toint(b->style,
++						ctx->unit_len_ctx,
++						item->basis_length,
++						item->basis_unit,
++						ctx->flex->height);
++			else
++				item->base_size = AUTO;
+ 		} else {
+-			item->base_size = FIXTOINT(css_unit_len2device_px(
++			item->base_size = CIUKI_FIXROUND(css_unit_len2device_px(
+ 					b->style, ctx->unit_len_ctx,
+ 					item->basis_length,
+ 					item->basis_unit));
+@@ -295,8 +339,20 @@
+ 
+ 	if (ctx->horizontal == false) {
+ 		if (b->width == AUTO) {
+-			b->width = min(max(content_min_width, available_width),
+-					content_max_width);
++			/* fx-browser2-flexfix: css-flexbox-1 section 9.4 step
++			 * 7/11: an item with align-self: stretch and an auto
++			 * cross size fills the line's cross size, so its main
++			 * size (height) must be measured at that width, not at
++			 * its fit-content width. */
++			if (lh__box_align_self(ctx->flex, b) ==
++					CSS_ALIGN_SELF_STRETCH &&
++			    b->margin[LEFT] != AUTO &&
++			    b->margin[RIGHT] != AUTO)
++				b->width = available_width;
++			else
++				b->width = min(max(content_min_width,
++						available_width),
++						content_max_width);
+ 			b->width -= lh__delta_outer_width(b);
+ 		}
+ 
+@@ -1092,10 +1148,15 @@
+ 	int extra_remainder = 0;
+ 	int extra = 0;
+ 
+-	if (ctx->available_cross != AUTO &&
+-	    ctx->available_cross > ctx->cross_size &&
++	/* css-flexbox-1 section 9.4 step 9: the lines of a container with an
++	 * indefinite cross size are clamped to its min cross size. */
++	int cross_target = ctx->available_cross;
++	if (cross_target == AUTO && ctx->min_cross > 0)
++		cross_target = ctx->min_cross;
++	if (cross_target != AUTO &&
++	    cross_target > ctx->cross_size &&
+ 	    ctx->line.count > 0) {
+-		extra = ctx->available_cross - ctx->cross_size;
++		extra = cross_target - ctx->cross_size;
+ 
+ 		extra_remainder = extra % ctx->line.count;
+ 		extra /= ctx->line.count;
+@@ -1146,13 +1207,40 @@
+ 		pixels = dimension == AUTO || dimension == UNKNOWN_WIDTH ? 0 :
+ 				(int64_t)length * dimension / (100 * (1 << CSS_RADIX_POINT));
+ 	} else {
+-		pixels = FIXTOINT(css_unit_len2device_px(ctx->flex->style,
++		pixels = CIUKI_FIXROUND(css_unit_len2device_px(ctx->flex->style,
+ 				ctx->unit_len_ctx, length, unit));
+ 	}
+ 	int limit = 32767 / (ctx->item.count + 1);
+ 	return pixels < 0 ? 0 : pixels > limit ? limit : (int)pixels;
+ }
+ 
++/**
++ * fx-browser2-flexfix: the main-axis gap of a horizontal flex container for
++ * the min/max-content computation (percentages resolve to zero while the
++ * container's width is not known).
++ */
++int layout_flex_minmax_gap(const struct box *flex,
++		const css_unit_ctx *unit_len_ctx)
++{
++	css_fixed length;
++	css_unit unit;
++	int64_t pixels;
++
++	if (flex->style == NULL ||
++	    css_computed_column_gap(flex->style, &length, &unit) !=
++			CSS_COLUMN_GAP_SET || length <= 0)
++		return 0;
++	if (unit == CSS_UNIT_PCT)
++		return 0;
++	if (unit == CSS_UNIT_CALC)
++		pixels = FIXTOINT(css_unit_calc_device_px(flex->style,
++				unit_len_ctx, length, INTTOFIX(0)));
++	else
++		pixels = CIUKI_FIXROUND(css_unit_len2device_px(flex->style,
++				unit_len_ctx, length, unit));
++	return pixels < 0 ? 0 : pixels > 4096 ? 4096 : (int)pixels;
++}
++
+ bool layout_flex(struct box *flex, int available_width,
+ 		html_content *content)
+ {
+@@ -1190,6 +1278,9 @@
+ 		ctx->available_cross = available_width;
+ 	}
+ 
++	if (ctx->horizontal && ctx->available_cross == AUTO && min_height > 0)
++		ctx->min_cross = min_height;
++
+ 	NSLOG(flex, DEEPDEBUG, "box %p: available_main: %i",
+ 			flex, ctx->available_main);
+ 	NSLOG(flex, DEEPDEBUG, "box %p: available_cross: %i",
+--- a/netsurf/content/handlers/html/layout_grid.c
++++ b/netsurf/content/handlers/html/layout_grid.c
+@@ -53,7 +53,10 @@
+ #include "utils/log.h"
+ #include "utils/utils.h"
+ 
++#include "netsurf/plot_style.h"
++
+ #include "html/box.h"
++#include "html/font.h"
+ #include "html/html.h"
+ #include "html/private.h"
+ #include "html/box_inspect.h"
+@@ -72,6 +75,7 @@
+ 	bool col_definite, row_definite;
+ 	int outer_min, outer_max;	/* min/max-content widths, outer */
+ 	int outer_height;	/* laid-out border-box height + margins */
++	int base_shift;	/* fx-browser2-flexfix: baseline alignment offset */
+ };
+ 
+ struct grid_track {
+@@ -121,7 +125,7 @@
+ 		*px = nscss_pct_toint(g->grid->style, g->unit_len_ctx,
+ 				b->value, (css_unit) b->unit, basis);
+ 	} else {
+-		*px = FIXTOINT(css_unit_len2device_px(g->grid->style,
++		*px = CIUKI_FIXROUND(css_unit_len2device_px(g->grid->style,
+ 				g->unit_len_ctx, b->value, (css_unit) b->unit));
+ 	}
+ 	if (*px < 0)
+@@ -919,7 +923,7 @@
+ 				nscss_pct_toint(g->grid->style, g->unit_len_ctx,
+ 				length, unit, basis);
+ 	else
+-		px = FIXTOINT(css_unit_len2device_px(g->grid->style,
++		px = CIUKI_FIXROUND(css_unit_len2device_px(g->grid->style,
+ 				g->unit_len_ctx, length, unit));
+ 	return px < 0 ? 0 : px > 4096 ? 4096 : px;
+ }
+@@ -942,7 +946,7 @@
+ 			CSS_MIN_WIDTH_AUTO || nscss_is_pct(unit, value))
+ 		px = 0;
+ 	else
+-		px = FIXTOINT(css_unit_len2device_px(b->style,
++		px = CIUKI_FIXROUND(css_unit_len2device_px(b->style,
+ 				g->unit_len_ctx, value, unit));
+ 	if (px < 0)
+ 		px = 0;
+@@ -1073,6 +1077,45 @@
+ 	grid_ctx_free(&g);
+ }
+ 
++/* fx-browser2-flexfix: css-align-3 section 9.1 (first-baseline alignment).  The
++ * distance from the top of an item's margin box to the baseline of its first
++ * line of text, or -1 when it has no text line.  Child coordinates are
++ * relative to the parent's padding box, so the chain of y values plus the text
++ * box's own baseline offset gives the baseline from the item's padding top. */
++extern int ciuki_font_baseline(const plot_font_style_t *style, int height);
++
++static int grid_first_baseline(const struct box *b, const css_unit_ctx *ctx,
++		unsigned depth)
++{
++	const struct box *c;
++
++	if (depth > 16)
++		return -1;
++	for (c = b->children; c != NULL; c = c->next) {
++		if (c->type == BOX_INLINE_CONTAINER) {
++			const struct box *t;
++			for (t = c->children; t != NULL; t = t->next) {
++				if (t->text != NULL && t->style != NULL) {
++					plot_font_style_t fs;
++					font_plot_style_from_css(ctx, t->style, &fs);
++					return c->y + t->y + t->padding[TOP] +
++						ciuki_font_baseline(&fs, t->height);
++				}
++				if ((t->type == BOX_INLINE_BLOCK || t->type == BOX_INLINE_FLEX ||
++						t->object != NULL) && t->height > 0)
++					return c->y + t->y + t->height;
++			}
++			continue;
++		}
++		if (c->type == BOX_BLOCK || c->type == BOX_FLEX) {
++			int inner = grid_first_baseline(c, ctx, depth + 1);
++			if (inner >= 0)
++				return c->y + inner;
++		}
++	}
++	return -1;
++}
++
+ bool layout_grid(struct box *grid, int available_width, html_content *content)
+ {
+ 	struct grid_ctx g;
+@@ -1149,6 +1192,44 @@
+ 		it->outer_height = b->height + lh__delta_outer_height(b);
+ 	}
+ 
++	/* fx-browser2-flexfix: items with align-self: baseline that span one
++	 * row share the first baseline of the row; the row has to hold the
++	 * largest ascent plus the largest descent. */
++	{
++		int *asc = calloc(g.nrows > 0 ? g.nrows : 1, 2 * sizeof(int));
++		int *base = calloc(g.count > 0 ? g.count : 1, sizeof(int));
++		if (asc != NULL && base != NULL) {
++			for (k = 0; k < g.count; k++) {
++				struct grid_item *it = &g.items[k];
++				struct box *b = it->box;
++				int bl;
++				base[k] = -1;
++				if (lh__box_align_self(grid, b) != CSS_ALIGN_SELF_BASELINE ||
++						it->row1 != it->row0 + 1)
++					continue;
++				bl = grid_first_baseline(b, g.unit_len_ctx, 0);
++				if (bl < 0)
++					continue;
++				base[k] = lh__non_auto_margin(b, TOP) +
++						b->border[TOP].width + bl;
++				if (asc[2 * it->row0] < base[k])
++					asc[2 * it->row0] = base[k];
++				if (asc[2 * it->row0 + 1] < it->outer_height - base[k])
++					asc[2 * it->row0 + 1] = it->outer_height - base[k];
++			}
++			for (k = 0; k < g.count; k++) {
++				struct grid_item *it = &g.items[k];
++				if (base[k] < 0)
++					continue;
++				it->base_shift = asc[2 * it->row0] - base[k];
++				it->outer_height = asc[2 * it->row0] +
++						asc[2 * it->row0 + 1];
++			}
++		}
++		free(asc);
++		free(base);
++	}
++
+ 	/* Rows (section 11.1 step 2): contributions are the heights. */
+ 	for (k = 0; k < g.count; k++)
+ 		cmin[k] = cmax[k] = g.items[k].outer_height;
+@@ -1156,6 +1237,12 @@
+ 		int avail_h = AUTO;
+ 		if (grid->height != AUTO)
+ 			avail_h = grid->height;
++		else if (min_height > 0)
++			/* fx-browser2-flexfix: css-grid-1 11.1/11.8: the
++			 * free space up to the container's min-height is
++			 * distributed to the auto rows (the header grid of the
++			 * site is a 72 px min-height row with centred items) */
++			avail_h = min_height;
+ 		grid_size_tracks(&g, g.rows, g.nrows, false, cmin, cmax, avail_h,
+ 				g.row_gap, css_computed_align_content(grid->style) ==
+ 						CSS_ALIGN_CONTENT_STRETCH);
+@@ -1212,8 +1299,10 @@
+ 		case CSS_ALIGN_SELF_CENTER:
+ 			y += (ah - it->outer_height) / 2;
+ 			break;
+-		case CSS_ALIGN_SELF_FLEX_START:
+ 		case CSS_ALIGN_SELF_BASELINE:
++			y += it->base_shift;
++			break;
++		case CSS_ALIGN_SELF_FLEX_START:
+ 			break;
+ 		default:
+ 			/* stretch (normal): grow an auto height */
+--- a/netsurf/content/handlers/html/layout_internal.h
++++ b/netsurf/content/handlers/html/layout_internal.h
+@@ -31,6 +31,13 @@
+ /* Fixed point percentage (a) of an integer (b), to an integer */
+ #define FPCT_OF_INT_TOINT(a, b) (FIXTOINT(FDIV((a * b), F_100)))
+ 
++/* fx-browser2-flexfix experiment: a length resolves to the nearest device pixel, as the paint of a fractional layout does */
++static inline int ciuki_fixround(css_fixed v)
++{
++	return FIXTOINT(v + (v < 0 ? -(1 << 9) : (1 << 9)));
++}
++#define CIUKI_FIXROUND(x) ciuki_fixround(x)
++
+ /**
+  * Layout a block formatting context.
+  *
+@@ -73,6 +80,10 @@
+ 		int available_width,
+ 		html_content *content);
+ 
++/* fx-browser2-flexfix: main-axis gap for min/max-content widths */
++int layout_flex_minmax_gap(const struct box *flex,
++		const css_unit_ctx *unit_len_ctx);
++
+ typedef uint8_t (*css_len_func)(
+ 		const css_computed_style *style,
+ 		css_fixed *length, css_unit *unit);
+@@ -342,7 +353,7 @@
+ 				/* fx-browser2-cssmath: a math function with a
+ 				 * percentage contributes its length part here
+ 				 * (percentages resolve to zero). */
+-				*fixed += FIXTOINT(css_unit_len2device_px(
++				*fixed += CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -354,7 +365,7 @@
+ 		if (lh__have_border(side, style)) {
+ 			border_width_funcs[side](style, &value, &unit);
+ 
+-			*fixed += FIXTOINT(css_unit_len2device_px(
++			*fixed += CIUKI_FIXROUND(css_unit_len2device_px(
+ 					style, unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -367,7 +378,7 @@
+ 			*frac += FIXTOFLT(FDIV(value, F_100));
+ 		} else {
+ 			/* fx-browser2-cssmath: see margin above. */
+-			*fixed += FIXTOINT(css_unit_len2device_px(
++			*fixed += CIUKI_FIXROUND(css_unit_len2device_px(
+ 					style, unit_len_ctx,
+ 					value, unit));
+ 		}
+@@ -466,7 +477,7 @@
+ 			if (nscss_is_pct(unit, value)) {
+ 				*width = nscss_pct_toint(style, unit_len_ctx, value, unit, available_width);
+ 			} else {
+-				*width = FIXTOINT(css_unit_len2device_px(
++				*width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -563,7 +574,7 @@
+ 					*height = AUTO;
+ 				}
+ 			} else {
+-				*height = FIXTOINT(css_unit_len2device_px(
++				*height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -589,7 +600,7 @@
+ 				*max_width = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+-				*max_width = FIXTOINT(css_unit_len2device_px(
++				*max_width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -616,7 +627,7 @@
+ 				*min_width = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+-				*min_width = FIXTOINT(css_unit_len2device_px(
++				*min_width = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -643,7 +654,7 @@
+ 				/* TODO: handle percentage */
+ 				*max_height = -1;
+ 			} else {
+-				*max_height = FIXTOINT(css_unit_len2device_px(
++				*max_height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -651,6 +662,12 @@
+ 			/* Inadmissible */
+ 			*max_height = -1;
+ 		}
++
++		/* fx-browser2-flexfix: css-ui-4 box-sizing applies to
++		 * min-height and max-height as well. */
++		if (*max_height > 0)
++			layout_handle_box_sizing(unit_len_ctx, box,
++					available_width, false, max_height);
+ 	}
+ 
+ 	if (min_height) {
+@@ -665,7 +682,7 @@
+ 				/* TODO: handle percentage */
+ 				*min_height = 0;
+ 			} else {
+-				*min_height = FIXTOINT(css_unit_len2device_px(
++				*min_height = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+@@ -673,6 +690,10 @@
+ 			/* Inadmissible */
+ 			*min_height = 0;
+ 		}
++
++		if (*min_height > 0)
++			layout_handle_box_sizing(unit_len_ctx, box,
++					available_width, false, min_height);
+ 	}
+ 
+ 	for (i = 0; i != 4; i++) {
+@@ -688,7 +709,7 @@
+ 					margin[i] = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 							available_width);
+ 				} else {
+-					margin[i] = FIXTOINT(css_unit_len2device_px(
++					margin[i] = CIUKI_FIXROUND(css_unit_len2device_px(
+ 							style, unit_len_ctx,
+ 							value, unit));
+ 				}
+@@ -707,7 +728,7 @@
+ 				padding[i] = nscss_pct_toint(style, unit_len_ctx, value, unit,
+ 						available_width);
+ 			} else {
+-				padding[i] = FIXTOINT(css_unit_len2device_px(
++				padding[i] = CIUKI_FIXROUND(css_unit_len2device_px(
+ 						style, unit_len_ctx,
+ 						value, unit));
+ 			}
+--- a/netsurf/content/handlers/html/redraw.c
++++ b/netsurf/content/handlers/html/redraw.c
+@@ -65,6 +65,9 @@
+ #include "html/private.h"
+ #include "html/layout.h"
+ 
++/* fx-browser2-flexfix: CSS 2.1 10.8.1 baseline (frontends/framebuffer/ciuki/font.c) */
++int ciuki_font_baseline(const plot_font_style_t *style, int height);
++
+ 
+ bool html_redraw_debug = false;
+ 
+@@ -251,7 +254,7 @@
+ 			    (ctx->plot->text(ctx,
+ 					     &plot_fstyle,
+ 					     x,
+-					     y + (int)(height * 0.75 * scale),
++					     y + (int)(ciuki_font_baseline(fstyle, height) * scale),
+ 					     utf8_text,
+ 					     start_idx) != NSERROR_OK))
+ 				return false;
+@@ -297,7 +300,7 @@
+ 			    (ctx->plot->text(ctx,
+ 					     &fstyle_hback,
+ 					     x,
+-					     y + (int)(height * 0.75 * scale),
++					     y + (int)(ciuki_font_baseline(fstyle, height) * scale),
+ 					     utf8_text,
+ 					     endtxt_idx) != NSERROR_OK)) {
+ 				return false;
+@@ -322,7 +325,7 @@
+ 					res = ctx->plot->text(ctx,
+ 							      &plot_fstyle,
+ 							      x,
+-							      y + (int)(height * 0.75 * scale),
++							      y + (int)(ciuki_font_baseline(fstyle, height) * scale),
+ 							      utf8_text,
+ 							      utf8_len);
+ 					if (res != NSERROR_OK) {
+@@ -342,7 +345,7 @@
+ 		res = ctx->plot->text(ctx,
+ 				      &plot_fstyle,
+ 				      x,
+-				      y + (int) (height * 0.75 * scale),
++				      y + (int)(ciuki_font_baseline(fstyle, height) * scale),
+ 				      utf8_text,
+ 				      utf8_len);
+ 		if (res != NSERROR_OK) {
+@@ -1417,6 +1420,17 @@
+ 			r.y0 = y + box->descendant_y0 * scale;
+ 			r.y1 = y + box->descendant_y1 * scale + 1;
+ 		}
++		/* fx-browser2-flexfix: CSS 2.1 section 10.8.1: glyphs are drawn below a line box that is shorter than the font's content
++		 * area (the tails of "g" and "p" under the 1.05 line height of the site's headings), and overflow is visible: the clip
++		 * of the block reaches half an em beyond its descendant box (only the clip; the document's extent is unchanged) */
++		if (box->type == BOX_BLOCK && box->parent != NULL && box->children != NULL && box->object == NULL &&
++				box->style != NULL) {
++			css_fixed fs = 0;
++			css_unit fu = CSS_UNIT_PX;
++
++			css_computed_font_size(box->style, &fs, &fu);
++			r.y1 += FIXTOINT(css_unit_len2device_px(box->style, &html->unit_len_ctx, fs, fu)) / 2 * (scale == 1.0 ? 1 : scale);
++		}
+ 		if (!box->parent) {
+ 			/* root element */
+ 			int margin_top, margin_bottom;
+--- a/netsurf/content/handlers/html/webfont.c
++++ b/netsurf/content/handlers/html/webfont.c
+@@ -116,8 +116,15 @@
+ 		b->min_width = 0;
+ 		if (b->text != NULL) {
+ 			b->width = UNKNOWN_WIDTH;
+-			b->space = UNKNOWN_WIDTH;
++			b->flags &= ~MEASURED;
+ 		}
++		/* fx-browser2-flexfix: space is 0 when no whitespace follows
++		 * the box and a width (or UNKNOWN_WIDTH) when it does; only
++		 * the latter is measured again, or every word before an
++		 * inline element's end gains a space. */
++		if ((b->text != NULL || b->type == BOX_INLINE_END) &&
++				b->space != 0)
++			b->space = UNKNOWN_WIDTH;
+ 		if (b->children != NULL) {
+ 			b = b->children;
+ 			continue;
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -73,6 +73,7 @@
+ #include "html/imagemap.h"
+ #include "html/layout.h"
+ #include "html/textselection.h"
++#include "desktop/browser_private.h"
+ #include "framebuffer/ciuki/budget.h"
+ #include "sdk/netsurf/port/docmem.h"
+ 
+@@ -350,7 +351,6 @@
+ 
+ 	content_broadcast(&htmlc->base, CONTENT_MSG_GETDIMS, &msg_data);
+ 
+-
+ 	w = css_unit_device2css_px(INTTOFIX(w), device_dpi);
+ 	h = css_unit_device2css_px(INTTOFIX(h), device_dpi);
+ 
+@@ -1137,8 +1137,11 @@
+ 
+ 	htmlc->reflowing = true;
+ 
++	/* fx-browser2-js: the viewport of vw and of media queries includes the vertical scroll bar that the window
++	 * reported in CONTENT_MSG_GETDIMS (browser_window.c): media.width is the window width plus the bar */
+ 	htmlc->unit_len_ctx.viewport_width = css_unit_device2css_px(
+-			INTTOFIX(width), htmlc->unit_len_ctx.device_dpi);
++			INTTOFIX(width + (FIXTOINT(htmlc->media.width) == width + CIUKI_SCROLLBAR_PX ? CIUKI_SCROLLBAR_PX : 0)),
++			htmlc->unit_len_ctx.device_dpi);
+ 	htmlc->unit_len_ctx.viewport_height = css_unit_device2css_px(
+ 			INTTOFIX(height), htmlc->unit_len_ctx.device_dpi);
+ 	htmlc->unit_len_ctx.root_style = htmlc->layout->style;
+--- a/netsurf/content/handlers/html/font.c
++++ b/netsurf/content/handlers/html/font.c
+@@ -202,10 +202,12 @@
+ 			FMUL(INTTOFIX(PLOT_STYLE_SCALE), F_72));
+ 	if (unit == CSS_UNIT_CH && guit != NULL && guit->layout != NULL &&
+ 			guit->layout->width != NULL &&
+-			guit->layout->width(&fstyle, "0", 1, &width) == NSERROR_OK &&
++			guit->layout->width(&fstyle, "0000000000", 10, &width) == NSERROR_OK &&
+ 			width > 0) {
++		/* fx-browser2-flexfix: CSS Values 4, ch is the advance of "0"; the layout measures whole pixels, so ten digits
++		 * give it to a tenth of a pixel (one rounded digit made 52ch of a 6.6 px face 7 px per character too wide) */
+ 		measuring = false;
+-		return INTTOFIX(width);
++		return FDIV(INTTOFIX(width), INTTOFIX(10));
+ 	}
+ 	measuring = false;
+ 	return FMUL(em, FLTTOFIX(0.5f));
+--- a/netsurf/desktop/browser_window.c
++++ b/netsurf/desktop/browser_window.c
+@@ -1641,7 +1641,10 @@
+ 
+ 			browser_window_get_dimensions(bw, &width, &height);
+ 
+-			*(event->data.getdims.viewport_width) = width / bw->scale;
++			/* fx-browser2-js: vw and the width of media queries include the (always drawn) vertical scroll bar of a
++			 * top-level window: CSS Values 4 assumes no scroll bars for the viewport-percentage lengths */
++			*(event->data.getdims.viewport_width) = width / bw->scale +
++					(bw->parent == NULL ? CIUKI_SCROLLBAR_PX : 0);
+ 			*(event->data.getdims.viewport_height) = height / bw->scale;
+ 			break;
+ 		}
+--- a/netsurf/desktop/options.h
++++ b/netsurf/desktop/options.h
+@@ -67,7 +67,9 @@
+ NSOPTION_INTEGER(font_size, 128)
+ 
+ /** Minimum font size. */
+-NSOPTION_INTEGER(font_min_size, 85)
++/* fx-browser2-flexfix: no minimum font size by default (Firefox and Chrome have none; 8.5 pt made the 11 px labels of a page
++ * 11.3 px and every word of them 3 % wider than the author's layout); 10 is the lowest value nsoption accepts (1 pt) */
++NSOPTION_INTEGER(font_min_size, 10)
+ 
+ /** Default sans serif font */
+ NSOPTION_STRING(font_sans, NULL)

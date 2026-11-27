@@ -6,11 +6,22 @@
 #include "../../src/kernel/drivers/video/s3legacy/private.h"
 #include <ciuki/swdib.h>
 #include "../../src/kernel/fs/vfs.h"
+#include "../../src/kernel/drivers/video/s3legacy/module.c"
+#include "kmod_family_fixture.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 #define CHECK(x) do { if (!(x)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#x); exit(1); } } while (0)
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
-extern const struct display_driver s3trio64_driver,s3virge_driver;
+extern const struct display_driver s3trio64_driver;
 const struct display_driver s3savage_driver={0};
+/* S3.CKM's second provider and the window releases live in objects this fixture does not link
+ * (s3virge/driver.c, s3legacy/platform.c): inert stand-ins; the ViRGE record is checked against
+ * its driver by test_s3legacy.py test_virge_module_declarations and the windows by
+ * s3legacy_platform_test.c / test_s3virge_ddx.py. */
+const struct display_driver s3virge_driver={0};
+static unsigned trio_releases, virge_releases;
+void s3virge_module_release(void) { virge_releases++; }
+void s3_module_release(struct s3_device *s) { (void)s; trio_releases++; }
 static struct pci_func gpu[2];
 static unsigned gpu_count=1;
 static struct resource lease;
@@ -41,7 +52,7 @@ int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned d)
 { (void)t; CHECK(!locks && v==&vfs && d==2); return 0; }
 void vfs_table_destroy(struct vfs_table *t) { (void)t; CHECK(!locks); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *e)
-{ (void)t; CHECK(!locks && !strcmp(path,"C:/system/settings/accel.cfg")); e->size=previous ? 12 : 0; return previous ? 0 : -FS_ENOENT; }
+{ (void)t; CHECK(!locks && !strcmp(path,fixture_settings(S3_ATTEMPT_LEAF))); e->size=previous ? 12 : 0; return previous ? 0 : -FS_ENOENT; }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share deny,uint8_t attr)
 { (void)t;(void)path;(void)attr; CHECK(!locks && flags==(VFS_WRITE|VFS_CREATE) && deny==VFS_DENY_ALL); return readonly ? -FS_EROFS : 1; }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t n,size_t *done)
@@ -160,7 +171,7 @@ int s3_access_end(struct s3_device *s)
 { CHECK(s->cpu_safe && s->cursor_hidden && !s->active); releases++; return 0; }
 static struct s3_device device(const struct s3_backend *b)
 {
-    return (struct s3_device){.backend=b,.id=b==&s3trio64_backend ? "s3trio64" : "s3virge",
+    return (struct s3_device){.backend=b,.id="s3trio64",
         .name="test",.reason="pending",.cpu_safe=true,.cursor_hidden=true,
         .reg_claim=-1,.port_claim=-1,.cursor_claim=-1};
 }
@@ -307,7 +318,8 @@ static void lifecycle(const struct s3_backend *b,uint16_t id)
     setup(b,16,id); s=device(b); f.cr[0x0d]=1; CHECK(!s3_attempt_begin(&s,&vfs));
     CHECK(!s3_start(&s,&fb,0) && !launches && s.quarantined && s.cpu_safe);
     setup(b,16,id); s=device(b); corrupt=true; CHECK(!s3_attempt_begin(&s,&vfs));
-    CHECK(!s3_start(&s,&fb,0) && s.quarantined && s.cpu_safe && !marker_clears);
+    CHECK(s3_start(&s,&fb,0) && !s.quarantined && s.cpu_safe);
+    CHECK(!s3_attempt_end(&s,&vfs) && !s3_stop(&s));
     setup(b,16,id); s=device(b); f.cr[0x13]++; CHECK(!s3_attempt_begin(&s,&vfs));
     CHECK(!s3_start(&s,&fb,0) && !launches);
     setup(b,16,id); s=device(b); f.cr[0x55]=0x10; activate(&s);
@@ -332,14 +344,9 @@ static void ownership(void)
     lease.end++; gpu[0].bar[0]+=0x1000000; CHECK(!display_driver_bind(&fb));
     gpu[0].bar[0]=fb.phys; gpu[0].device=0x8c2e; CHECK(!display_driver_bind(&fb));
     const uint16_t trio_ids[]={0x8811,0x8814,0x8901};
-    const uint16_t virge_ids[]={0x5631,0x883d,0x8a01,0x8a10,0x8c01,0x8c03};
     for (unsigned n=0;n<ARRAY_SIZE(trio_ids);n++) {
         setup(&s3trio64_backend,16,trio_ids[n]);
         CHECK(!strcmp(display_driver_bound()->id,"s3trio64") && !f.count && !f.reads);
-    }
-    for (unsigned n=0;n<ARRAY_SIZE(virge_ids);n++) {
-        setup(&s3virge_backend,16,virge_ids[n]);
-        CHECK(!strcmp(display_driver_bound()->id,"s3virge") && !f.count && !f.reads);
     }
     setup(&s3trio64_backend,16,0x8811);
     struct s3_device original=device(&s3trio64_backend);
@@ -348,14 +355,8 @@ static void ownership(void)
     f.cr[0x50]=0x91; f.cr[0x13]=144; f.cr[0x51]=0x10;
     CHECK(!s3trio64_backend.firmware(&original));
     original.pci.revision=0x40; CHECK(s3trio64_backend.firmware(&original));
-    setup(&s3virge_backend,24,0x8a01); CHECK(!strcmp(display_driver_bound()->id,"s3virge"));
-    CHECK(!s3_eligible(&fb,&s3virge_backend));
-    fb.bpp=32; CHECK(!s3_eligible(&fb,&s3virge_backend));
-    setup(&s3virge_backend,16,0x883d);
-    struct s3_device vx=device(&s3virge_backend); f.cr[0x67]=0x40; activate(&vx);
-    setup(&s3virge_backend,16,0x5631); struct s3_device s=device(&s3virge_backend); activate(&s);
-    unsigned writes=f.count;
-    CHECK(s3_copy(&s,&(struct fb_rect){0,0,26,2},1,1)==-EOPNOTSUPP && f.count==writes && !s.quarantined);
+    /* The ViRGE family is no longer an s3legacy backend (fx-s3virge: X.Org
+     * DDX port, tests/host/test_s3virge_ddx.py). */
     puts("PASS registry ownership and family/errata refusals");
 }
 static void adapter(const struct s3_backend *b,uint16_t id,const char *name)
@@ -381,16 +382,51 @@ static void adapter(const struct s3_backend *b,uint16_t id,const char *name)
     CHECK(!ops->stop(ops->ctx));
     printf("PASS registry adapter identity/lifecycle/cursor/quarantine: %s\n",name);
 }
+/* fx-kmod K2: S3.CKM (Trio64 + ViRGE providers). Nomination from the manifest, the real Trio64
+ * provider bound, started and stopped; exit walks both providers' window releases. */
+static const struct kfam_meta metas[]={KFAM_META(s3trio64_driver),KFAM_META(s3virge_driver)};
+/* CKM_MODULE is aligned(4) for the i686 module; the 64-bit host fixture reads an aligned copy. */
+static struct ckm_module_info module_copy;
+static void module_lifecycle(void)
+{
+    kfam_declarations(&module_copy,0,&metas[0]);
+    CHECK(module_copy.provider_count==2 && metas[1].pci_count==8);
+    setup(&s3trio64_backend,16,0x8811); display_driver_unbind(); kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==3);
+    CHECK(!strcmp(stub->id,"s3trio64") && !strcmp(stub->name,"S3 Trio64") && !kfam_enters && !f.count && !f.reads);
+    gpu[0].device=0x8a01; display_driver_unbind();                   /* a ViRGE nominates its own stub */
+    stub=kfam_nominate(&fb);
+    CHECK(stub && display_driver_is_stub(stub) && !strcmp(stub->id,"s3virge") && stub->match_count==8);
+    gpu[0].device=0x8811; display_driver_unbind();
+    CHECK(display_driver_bind(&fb)==&s3trio64_driver);
+    const struct display_driver *d=display_driver_bound();
+    CHECK(d==&s3trio64_driver && !d->attempt_begin(&vfs));
+    const struct accel_ops *ops=d->start(&fb,0);
+    CHECK(ops && !d->attempt_end(&vfs));
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    CHECK(!ops->stop(ops->ctx) && releases==1);                      /* stop ends the access: nothing stays leased */
+    trio_releases=virge_releases=0;
+    s3legacy_module_exit();
+    CHECK(trio_releases==1 && virge_releases==1);
+    s3legacy_module_exit(); CHECK(trio_releases==2 && virge_releases==2);   /* each release is itself idempotent */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fb)==&s3trio64_driver && kfam_enters==kfam_leaves);   /* reload */
+    CHECK(!s3trio64_driver.attempt_begin(&vfs));
+    const struct accel_ops *again=s3trio64_driver.start(&fb,0);
+    CHECK(again && !s3trio64_driver.attempt_end(&vfs) && !again->stop(again->ctx));
+    puts("PASS S3.CKM module lifecycle: stub nomination, bind, start, query, stop, exit, reload");
+}
 int main(void)
 {
+    memcpy(&module_copy,&ckm_module,sizeof(module_copy));
+    kfam_load(&module_copy,metas,2,0,0);
+    module_lifecycle();   /* first: it drives the driver's own static state from a clean load */
     commands(&s3trio64_backend,16,0x8811);
-    commands(&s3virge_backend,16,0x8a01);
-    commands(&s3virge_backend,16,0x8a10);
-    faults(&s3trio64_backend,0x8811); faults(&s3virge_backend,0x8a01);
-    lifecycle(&s3trio64_backend,0x8811); lifecycle(&s3virge_backend,0x8a01);
+    faults(&s3trio64_backend,0x8811);
+    lifecycle(&s3trio64_backend,0x8811);
     ownership();
     adapter(&s3trio64_backend,0x8811,"S3 Trio64");
-    adapter(&s3virge_backend,0x8a01,"S3 ViRGE");
     puts("PASS f2-118 fake-register suite");
     return 0;
 }

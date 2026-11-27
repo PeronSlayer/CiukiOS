@@ -212,7 +212,9 @@ replaced during image staging; another same-named builtin is refused.
 [Microsoft's DllMain documentation](https://learn.microsoft.com/en-us/windows/win32/dlls/dllmain)
 defines attach on load and detach on unloading or process exit. CiukiOS
 builtins remain resident after `FreeLibrary`; `ExitProcess` calls
-`CiukiProcessDetach` and the production loader's shutdown. The fixture
+`CiukiProcessExit` (fx-exitproc: loader lock, the other threads terminated,
+then `CiukiProcessDetach`: the production loader's process detach, which
+since fx-exitq3 sends the notifications and leaves the images mapped). The fixture
 therefore balances its loads, then exits normally so detach actually runs.
 The host dry-run observes the attach/detach calls; the guest controller
 waits for a clean process exit before publishing its result. Guest evidence
@@ -255,47 +257,49 @@ The tables below are generated from `config/wine-upper.json` by
 
 ### Reused upper DLL builds (generated from `config/wine-upper.json`)
 
-Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601`, 2 consecutive runs with identical hashes. CFLAGS `-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident`, LDFLAGS `--no-default-config -Wl,-timestamp:0`, `llvm-objcopy --strip-all`.
+Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efafb30e9cd4d9c624b85c583171d33549d933cd3402f341ac3601`, 2 consecutive runs with identical hashes. CFLAGS `-O2 -g0 -march=pentiumpro -mno-sse -mno-sse2 -mno-mmx -fno-ident`, LDFLAGS `--no-default-config -Wl,-timestamp:0`, `llvm-objcopy --strip-all`, link maps `-Wl,-map:pe/<stem>.map`.
 
 | DLL | Base | File bytes | SizeOfImage | Seed pages | COW pages | Resource entries | SHA-256 (prefix) | Use |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
 | comctl32.dll | `0x74000000` | 1,175,552 | 1,179,648 | 287 | 3 | 440 | `2a53a09283331828` | reused, qualified (staged builtin) |
-| comdlg32.dll | `0x74120000` | 970,752 | 970,752 | 237 | 2 | 1,213 | `88dc12a9b05acf40` | reused, qualified (staged builtin) |
-| shell32.dll | `0x74210000` | 3,293,184 | 3,293,184 | 804 | 3 | 3,490 | `0b371c8d0ca931e5` | reused, qualified (staged builtin) |
-| shlwapi.dll | `0x74540000` | 352,256 | 352,256 | 86 | 3 | 83 | `f0519aad6c7fca0a` | reused, qualified (staged builtin) |
-| ole32.dll | `0x745a0000` | 630,784 | 630,784 | 154 | 2 | 70 | `af5a3bd5db02edd9` | reused, qualified (staged builtin) |
-| combase.dll | `0x74640000` | 258,048 | 258,048 | 63 | 3 | 0 | `3dc27ea3f48ede46` | reused, qualified (staged builtin) |
-| oleaut32.dll | `0x74680000` | 540,672 | 659,456 | 132 | 31 | 53 | `83d80452bdb4c017` | reused, qualified (staged builtin) |
-| rpcrt4.dll | `0x74730000` | 425,984 | 425,984 | 104 | 3 | 3 | `49ef1848edb7a8b6` | reused, qualified (staged builtin) |
-| riched20.dll | `0x747a0000` | 405,504 | 417,792 | 99 | 7 | 25 | `c29478a4fa6a9dbd` | reused, qualified (staged builtin) |
-| riched32.dll | `0x74810000` | 32,768 | 32,768 | 8 | 2 | 3 | `f90eb4347ef58b55` | reused, qualified (staged builtin) |
-| cabinet.dll | `0x74820000` | 106,496 | 106,496 | 26 | 2 | 3 | `64b049e00ddfeb18` | reused, qualified (staged builtin) |
-| advpack.dll | `0x74840000` | 65,536 | 65,536 | 16 | 2 | 0 | `bcd9c814631ba327` | reused, qualified (staged builtin) |
-| setupapi.dll | `0x74850000` | 331,776 | 331,776 | 81 | 4 | 127 | `7ca99e8f76aef0f9` | reused, qualified (staged builtin) |
-| imm32.dll | `0x748b0000` | 102,400 | 102,400 | 25 | 2 | 3 | `a324dd082d0accc6` | measured, not reused |
-| msvcrt.dll | `0x748d0000` | 606,208 | 614,400 | 148 | 5 | 3 | `8161d40c05af35d2` | reused, qualified (staged builtin) |
-| coml2.dll | `0x74970000` | 86,016 | 86,016 | 21 | 2 | 0 | `a503cc5b92f4bd1e` | reused, qualified (staged builtin) |
-| shcore.dll | `0x74990000` | 77,824 | 77,824 | 19 | 3 | 0 | `c0a9ea8c303f6f6e` | reused, qualified (staged builtin) |
-| dplayx.dll | `0x749b0000` | 196,608 | 196,608 | 48 | 2 | 6 | `70af7c0a6f4e47fc` | build candidate, pending H1 |
-| dplay.dll | `0x749e0000` | 24,576 | 24,576 | 6 | 1 | 3 | `781fc1f42428ae06` | build candidate, pending H1 |
-| dpwsockx.dll | `0x749f0000` | 57,344 | 57,344 | 14 | 2 | 6 | `c308629e8b22bbd0` | build candidate, pending H1 |
-| oledlg.dll | `0x74a00000` | 196,608 | 196,608 | 48 | 2 | 199 | `4ea51ccd43084b66` | build candidate, pending H1 |
-| wininet.dll | `0x74a30000` | 430,080 | 430,080 | 105 | 2 | 201 | `50a55e749b5e723d` | build candidate, pending H1 |
-
-`dplay.dll`: f6-26: H0 binds; H1 execution is blocked by sandbox SIGSYS; DirectPlay end-to-end and Windows 98 interoperability gates remain.
-
-`dplayx.dll`: f6-26: H0 binds; H1 execution is blocked by sandbox SIGSYS; DirectPlay end-to-end and Windows 98 interoperability gates remain.
-
-`dpwsockx.dll`: f6-26: H0 binds; H1 execution is blocked by sandbox SIGSYS; DirectPlay end-to-end and Windows 98 interoperability gates remain.
-
-`oledlg.dll`: fx-hlutils: import closure and H0/H1 qualification required.
+| comdlg32.dll | `0x74120000` | 1,003,520 | 1,003,520 | 245 | 2 | 1,258 | `092d1a4ea28fc7eb` | reused, qualified (staged builtin) |
+| shell32.dll | `0x74220000` | 3,293,184 | 3,293,184 | 804 | 3 | 3,490 | `27f431776f890a77` | reused, qualified (staged builtin) |
+| shlwapi.dll | `0x74550000` | 352,256 | 352,256 | 86 | 3 | 83 | `5adf31e74026c1f4` | reused, qualified (staged builtin) |
+| ole32.dll | `0x745b0000` | 630,784 | 630,784 | 154 | 2 | 70 | `75aad80d0db7743f` | reused, qualified (staged builtin) |
+| combase.dll | `0x74650000` | 266,240 | 266,240 | 65 | 3 | 0 | `f48abbf583e6042e` | reused, qualified (staged builtin) |
+| oleaut32.dll | `0x746a0000` | 540,672 | 659,456 | 132 | 31 | 53 | `98da69c3fce2f19b` | reused, qualified (staged builtin) |
+| rpcrt4.dll | `0x74750000` | 434,176 | 434,176 | 106 | 3 | 3 | `aae0ef02feb035e2` | reused, qualified (staged builtin) |
+| riched20.dll | `0x747c0000` | 405,504 | 417,792 | 99 | 7 | 25 | `4711e2afd270b7ed` | reused, qualified (staged builtin) |
+| riched32.dll | `0x74830000` | 32,768 | 32,768 | 8 | 2 | 3 | `aa8c18070e8908c9` | reused, qualified (staged builtin) |
+| cabinet.dll | `0x74840000` | 106,496 | 106,496 | 26 | 2 | 3 | `564ca4fd2619e771` | reused, qualified (staged builtin) |
+| advpack.dll | `0x74860000` | 65,536 | 65,536 | 16 | 2 | 0 | `fdcde90ee6f5d932` | reused, qualified (staged builtin) |
+| setupapi.dll | `0x74870000` | 331,776 | 331,776 | 81 | 4 | 127 | `73ed685ecae58f99` | reused, qualified (staged builtin) |
+| imm32.dll | `0x748d0000` | 102,400 | 102,400 | 25 | 2 | 3 | `a52232b948f58e89` | measured, not reused |
+| msvcrt.dll | `0x748f0000` | 606,208 | 614,400 | 148 | 5 | 3 | `3a42be5a05f1d3c1` | reused, qualified (staged builtin) |
+| coml2.dll | `0x74990000` | 86,016 | 86,016 | 21 | 2 | 0 | `d7e3e361b7b3784f` | reused, qualified (staged builtin) |
+| shcore.dll | `0x749b0000` | 77,824 | 77,824 | 19 | 3 | 0 | `e788bf55ed1b05a7` | reused, qualified (staged builtin) |
+| dplayx.dll | `0x749d0000` | 225,280 | 225,280 | 55 | 2 | 6 | `e2497e08034e33ba` | reused, qualified (staged builtin) |
+| dplay.dll | `0x74a10000` | 24,576 | 24,576 | 6 | 1 | 3 | `ac6e6ce0d49511de` | reused, qualified (staged builtin) |
+| dpwsockx.dll | `0x74a20000` | 57,344 | 57,344 | 14 | 2 | 6 | `1acc4a10479642a0` | reused, qualified (staged builtin) |
+| oledlg.dll | `0x74a30000` | 196,608 | 196,608 | 48 | 2 | 199 | `55cc29b409d71f15` | reused, qualified (staged builtin) |
+| wininet.dll | `0x74a60000` | 430,080 | 430,080 | 105 | 2 | 201 | `b0e239b592369461` | build candidate, pending H1 |
+| actxprxy.dll | `0x74ad0000` | 188,416 | 188,416 | 46 | 3 | 25 | `749b32a19e02cae8` | reused, qualified (staged builtin) |
+| msi.dll | `0x74b00000` | 1,036,288 | 1,036,288 | 253 | 2 | 422 | `c3981260846bab12` | reused, qualified (staged builtin) |
+| mspatcha.dll | `0x74c00000` | 53,248 | 53,248 | 13 | 2 | 3 | `a68ee48fdbef2e89` | reused, qualified (staged builtin) |
+| odbccp32.dll | `0x74c10000` | 53,248 | 53,248 | 13 | 2 | 0 | `42c537cb1d59da9f` | reused, qualified (staged builtin) |
+| msimsg.dll | `0x74c20000` | 24,576 | 24,576 | 6 | 1 | 6 | `bc9a2eacc592dfa0` | reused, qualified (staged builtin) |
+| msisip.dll | `0x74c30000` | 36,864 | 36,864 | 9 | 2 | 3 | `e5817ec44ed0c609` | reused, qualified (staged builtin) |
+| advcrypt.dll | `0x74c40000` | 57,344 | 57,344 | 14 | 2 | 0 | `3469bd3445f24b98` | reused, qualified (staged builtin) |
+| bcrypt.dll | `0x74c50000` | 69,632 | 69,632 | 17 | 2 | 3 | `201651d9e98cbcbe` | reused, qualified (staged builtin) |
+| rsaenh.dll | `0x74c70000` | 176,128 | 176,128 | 43 | 2 | 6 | `99e95cebe96de3d4` | reused, qualified (staged builtin) |
+| serialui.dll | `0x74ca0000` | 61,440 | 61,440 | 15 | 2 | 46 | `587464ba9b030411` | reused, qualified (staged builtin) |
 
 `wininet.dll`: fx-hlutils: import closure and H0/H1 qualification required.
 
 | Patch (applied in order) | SHA-256 (prefix) |
 | --- | --- |
-| `0001-in-process-rpc-only.patch` | `579a606cb07ec8f9` |
-| `0002-disable-rpcss-activation.patch` | `93a93e66fb2434bf` |
+| `0001-local-rpc-transport.patch` | `29816bab1213a470` |
+| `0002-rpcss-process-activation.patch` | `02cf31adf11570d0` |
 | `0003-setupdi-unsupported.patch` | `1c92e3ce44705942` |
 | `0004-single-msvcrt-crt.patch` | `dbb16d028322a51c` |
 | `0005-builtin-region-base.patch` | `f35d63a7a96108f6` |
@@ -310,6 +314,25 @@ Wine `b073859675060c9211fcbccfd90e4e87520dc2c2`, archive SHA-256 `c5e0b3f5f7efaf
 | `0014-directplay-ipx.patch` | `694344d687101098` |
 | `0015-directplay-lobby-lifetime.patch` | `28699775c3b60229` |
 | `0016-wininet-no-tls.patch` | `5b23e05c89226401` |
+| `0017-comdlg32-mru-multiselect.patch` | `d66d725f5f7e4bb6` |
+| `0018-directplay-lobby-messages.patch` | `7697e6f3262c7dcd` |
+| `0023-comdlg32-fd31-folder-tree.patch` | `74d0f5ccd0b4365d` |
+| `0024-riched20-unicode-class.patch` | `ef8ab7ed898b1be8` |
+| `0025-actxprxy-msvcrt.patch` | `90903b770f5d4dfc` |
+| `0039-comdlg32-destination-browse.patch` | `e100b292e7c57427` |
+| `0040-combase-apartment-ipid-tag.patch` | `ca2727e82b066e19` |
+| `0041-msi-windows-installer-2.patch` | `a0e107f1600f04d5` |
+| `0042-ole32-classfactory-lockserver.patch` | `d583298522e78fff` |
+| `0043-advcrypt-module.patch` | `f8daa93ae79ea335` |
+| `0044-bcrypt-hash-only.patch` | `061015960279bc35` |
+| `0045-rsaenh-no-dpapi.patch` | `a40b58edb26d4e46` |
+| `0046-serialui-msvcrt.patch` | `ef1e487ff1a09e3e` |
+| `0047-shell32-comdlg32-folder-options.patch` | `b6682626ee4d8199` |
+| `0049-shell32-profile-environment.patch` | `1b56167ff86a8af2` |
+| `0050-directplay-host-join.patch` | `c093dcdb8f32a208` |
+| `0051-directplay-delete-player.patch` | `1bdff1651173aaa9` |
+| `0052-directplay-group-messages.patch` | `d758c90d41de8f66` |
+| `0053-directplay-session-control.patch` | `531c03e2cf95fbec` |
 
 `0006-shell32-icon-trim.json` (resource filter): 430 icon images (1,776,519 bytes) in, 235 (357,298 bytes) out.
 
@@ -319,27 +342,37 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 
 | DLL | Eager missing | Delayed missing | Unresolved forwarders | Bound to W21 stubs |
 | --- | ---: | ---: | ---: | ---: |
+| actxprxy.dll | 0 | 0 | 0 | 0 |
+| advcrypt.dll | 0 | 0 | 0 | 0 |
 | advpack.dll | 0 | 0 | 0 | 0 |
+| bcrypt.dll | 0 | 0 | 0 | 0 |
 | cabinet.dll | 0 | 0 | 0 | 0 |
-| combase.dll | 0 | 0 | 0 | 5 |
-| comctl32.dll | 0 | 0 | 0 | 25 |
-| comdlg32.dll | 0 | 0 | 0 | 11 |
+| combase.dll | 0 | 0 | 0 | 10 |
+| comctl32.dll | 0 | 0 | 0 | 20 |
+| comdlg32.dll | 0 | 0 | 0 | 5 |
 | coml2.dll | 0 | 0 | 0 | 0 |
 | dplay.dll | 0 | 0 | 0 | 0 |
 | dplayx.dll | 0 | 0 | 0 | 0 |
 | dpwsockx.dll | 0 | 0 | 0 | 1 |
-| imm32.dll | 38 | 0 | 0 | 0 |
-| msvcrt.dll | 0 | 0 | 0 | 2 |
+| imm32.dll | 37 | 0 | 0 | 0 |
+| msi.dll | 0 | 0 | 0 | 15 |
+| msimsg.dll | 0 | 0 | 0 | 0 |
+| msisip.dll | 0 | 0 | 0 | 2 |
+| mspatcha.dll | 0 | 0 | 0 | 0 |
+| msvcrt.dll | 0 | 0 | 0 | 0 |
+| odbccp32.dll | 0 | 0 | 0 | 0 |
 | ole32.dll | 0 | 0 | 0 | 1 |
 | oleaut32.dll | 0 | 0 | 0 | 4 |
 | oledlg.dll | 0 | 0 | 0 | 0 |
-| riched20.dll | 0 | 0 | 0 | 3 |
+| riched20.dll | 0 | 0 | 0 | 0 |
 | riched32.dll | 0 | 0 | 0 | 0 |
 | rpcrt4.dll | 0 | 0 | 0 | 24 |
-| setupapi.dll | 0 | 0 | 0 | 14 |
+| rsaenh.dll | 0 | 0 | 0 | 0 |
+| serialui.dll | 0 | 0 | 0 | 0 |
+| setupapi.dll | 0 | 0 | 0 | 13 |
 | shcore.dll | 0 | 0 | 0 | 0 |
-| shell32.dll | 0 | 0 | 0 | 21 |
-| shlwapi.dll | 0 | 0 | 2 | 5 |
+| shell32.dll | 0 | 0 | 0 | 20 |
+| shlwapi.dll | 0 | 0 | 2 | 3 |
 | wininet.dll | 0 | 0 | 0 | 18 |
 
 | Audit | Action | Entries |
@@ -352,11 +385,12 @@ Missing eager imports, delayed imports and unresolved export forwarders of the c
 | f5-14b | `wine-compile-in` | 212 |
 | f5-14b | `wine-patch-remove` | 3 |
 | f5-14b | `wine-retarget` | 197 |
-| f5-20b | `core-implement` | 233 |
-| f5-20c | `core-implement` | 9 |
-| f5-20c | `core-w21-stub` | 26 |
-| f5-20c | `not-reused` | 38 |
+| f5-20b | `core-implement` | 256 |
+| f5-20c | `core-implement` | 10 |
+| f5-20c | `core-w21-stub` | 41 |
+| f5-20c | `not-reused` | 37 |
 | f5-20c | `w21-unresolved-forwarder` | 2 |
+| fx-bc | `w21-stub-dll` | 4 |
 
 Closure of the f5-14B decisions in this build:
 
@@ -364,7 +398,8 @@ Closure of the f5-14B decisions in this build:
 | --- | ---: |
 | closed: CiukiOS W21 stub DLL (scripts/win32/upper_dlls.py ABSENT_DELAYED) | 57 |
 | closed: core export (f5-20A/f5-20B) | 757 |
-| closed: core typed W21 failure | 61 |
+| closed: core typed W21 failure | 37 |
+| closed: implemented core export | 24 |
 | closed: importer not reused | 50 |
 | closed: lazy forwarder to an absent DLL (decided) | 3 |
 | closed: no longer imported | 2 |
@@ -375,6 +410,7 @@ Closure of the f5-14B decisions in this build:
 | Rule | Action | Decision |
 | --- | --- | --- |
 | `absent-delayed-dll` | `w21-stub-dll` | Delay-imported DLL absent from CiukiOS; a generated CiukiOS W21 stub DLL returns the documented failure per function (stub signatures), so delay binding succeeds and the caller sees failure (no theme, codec, trust provider or network). |
+| `absent-dll-application-probe` | `w21-stub-dll` | Export of an absent-DLL W21 stub that no reused DLL imports but programs look up after LoadLibrary succeeds; it answers as Windows without visual styles (FALSE/0, last error kept) (fx-bc-w32q lead decision; upper_dlls.APPLICATION_PROBES). |
 | `absent-forwarder-dll` | `w21-unresolved-forwarder` | Export forwarder into a DLL absent from CiukiOS; forwarders bind lazily, so the DLL loads and a binder of this export gets the W21 missing-export diagnostic. |
 | `ciukios-stub-dll` | `core-w21-stub` | Provided by an existing CiukiOS census/W21 DLL that lacks the export; add a W21 stub with the documented failure (no printer, no IME, no network provider). |
 | `ciukios-version` | `core-implement` | CiukiOS VERSION implements the ANSI functions; the Unicode functions are added (core amendment). |
@@ -393,7 +429,7 @@ Closure of the f5-14B decisions in this build:
 | `ntdll-runtime` | `core-implement` | Compiler/CRT helper that NT NTDLL exports (64-bit arithmetic, stack probe, _vsnprintf); the CiukiOS NTDLL implements it (core amendment). |
 | `w21-actctx` | `core-w21-stub` | Activation contexts are Windows XP+; W21 stub failing with ERROR_CALL_NOT_IMPLEMENTED, which the callers treat as no context. |
 | `w21-dpi` | `core-w21-stub` | Per-monitor DPI internals (Windows 8.1+) reached only through SHCORE forwarders; W21 stub failing, callers fall back to 96 DPI. |
-| `w21-msi` | `core-w21-stub` | Windows Installer descriptors (advertised shortcuts) need MSI, which CiukiOS refuses (W32_REFUSE_MSI); W21 stub returning ERROR_CALL_NOT_IMPLEMENTED. |
+| `w21-msi` | `core-w21-stub` | Windows Installer descriptors (advertised shortcuts): the reused Wine 10.0 MSI (fx-inst-msi) creates advertised shortcuts as ordinary links to the key file (action.c ITERATE_CreateShortcuts) and stubs MsiProvideComponentFromDescriptor, so CommandLineFromMsiDescriptor stays a W21 stub returning ERROR_CALL_NOT_IMPLEMENTED. |
 | `w21-nt-security` | `core-w21-stub` | NT token/ACL services (file ACLs, privileges, user tokens, SID strings) are absent from Windows 9x and FAT; Windows 9x fails with ERROR_CALL_NOT_IMPLEMENTED; W21 stub with that failure. |
 | `w21-services` | `core-w21-stub` | Service Control Manager: Windows 9x has none and fails with ERROR_CALL_NOT_IMPLEMENTED; W21 diagnostic stub with that failure. |
 | `w21-thread-description` | `core-w21-stub` | Thread descriptions are Windows 10 diagnostics; W21 stub returning E_NOTIMPL. |
@@ -442,15 +478,18 @@ Unique names per audit, rule and owning DLL:
 - f5-20b `core-api-f5-20b` → user32.dll (87): BeginDeferWindowPos, CallMsgFilterW, CallWindowProcW, CharLowerA, CharLowerBuffA, CharNextA, CharPrevA, CharToOemA, CharToOemBuffA, CharToOemBuffW, CharUpperA, CharUpperBuffA, ChildWindowFromPointEx, CreateIconFromResource, CreateWindowExW, DdeClientTransaction, DdeConnect, DdeCreateDataHandle, DdeCreateStringHandleA, DdeDisconnect, DdeFreeDataHandle, DdeFreeStringHandle, DdeGetData, DdeInitializeA, DdeNameService, DdeQueryStringA, DdeUninitialize, DefDlgProcW, DefWindowProcW, DeferWindowPos, DispatchMessageW, DlgDirListA, DlgDirListComboBoxA, EndDeferWindowPos, FindWindowExW, FindWindowW, GetClassInfoExW, GetClassInfoW, GetClassLongW, GetClassNameW, GetDesktopWindow, GetMessageW, GetMonitorInfoA, GetPropW, GetTabbedTextExtentW, GetWindowLongW, GetWindowTextLengthW, GetWindowTextW, GrayStringW, IsCharAlphaA, IsCharAlphaNumericA, IsCharLowerA, IsCharUpperA, LoadCursorW, LoadIconW, LoadMenuIndirectW, MessageBoxExW, MessageBoxIndirectA, MonitorFromPoint, OemToCharA, OemToCharBuffA, OemToCharBuffW, PeekMessageW, PostMessageW, PostThreadMessageW, PrivateExtractIconExA, PrivateExtractIconsA, RegisterClassExW, RegisterClassW, RegisterWindowMessageW, RemovePropW, SendMessageTimeoutW, SendMessageW, SendNotifyMessageW, SetClassLongW, SetPropW, SetWindowLongW, SetWindowTextW, SetWindowsHookExW, SystemParametersInfoW, UnregisterClassW, VkKeyScanExW, VkKeyScanW, WaitForInputIdle, WinHelpA, wsprintfA, wvsprintfA
 - f5-20c `absent-forwarder-dll` → userenv.dll (2): ExpandEnvironmentStringsForUserA, ExpandEnvironmentStringsForUserW
 - f5-20c `core-api-f5-20c` → kernel32.dll (4): DebugBreak, IsBadCodePtr, IsBadReadPtr, IsBadWritePtr
-- f5-20c `core-census-w21` → crypt32.dll (5): CertCreateCertificateContext, CertDuplicateCertificateChain, CertFreeCertificateChain, CertFreeCertificateContext, CertNameToStrA
+- f5-20c `core-census-w21` → advapi32.dll (6): ChangeServiceConfig2W, CreateServiceW, OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, StartServiceW
+- f5-20c `core-census-w21` → crypt32.dll (8): CertCreateCertificateContext, CertDuplicateCertificateChain, CertDuplicateCertificateContext, CertFreeCertificateChain, CertFreeCertificateContext, CertNameToStrA, CryptSIPAddProvider, CryptSIPRemoveProvider
 - f5-20c `core-census-w21` → cryptui.dll (1): CryptUIDlgViewCertificateW
 - f5-20c `core-census-w21` → dhcpcsvc.dll (1): DhcpRequestParams
-- f5-20c `core-census-w21` → imm32.dll (2): ImmGetContext, ImmReleaseContext
 - f5-20c `core-census-w21` → iphlpapi.dll (1): GetAdaptersAddresses
-- f5-20c `core-census-w21` → kernel32.dll (3): GetNumberOfConsoleInputEvents, ReadConsoleInputA, SetThreadDescription
+- f5-20c `core-census-w21` → kernel32.dll (4): GetSystemWow64DirectoryW, SetThreadDescription, Wow64DisableWow64FsRedirection, Wow64RevertWow64FsRedirection
 - f5-20c `core-census-w21` → secur32.dll (9): AcquireCredentialsHandleW, DecryptMessage, DeleteSecurityContext, EncryptMessage, FreeContextBuffer, FreeCredentialsHandle, InitializeSecurityContextW, QueryContextAttributesW, QuerySecurityPackageInfoW
-- f5-20c `core-census-w21` → winspool.drv (1): DocumentPropertiesA
-- f5-20c `not-reused` → imm32.dll (38): DelayLoadFailureHook, EnterCriticalSection, FreeLibrary, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetModuleHandleA, GetModuleHandleW, GetProcAddress, GetTickCount, GlobalAlloc, GlobalFree, HeapAlloc, HeapReAlloc, InitOnceExecuteOnce, IsDBCSLeadByte, LCMapStringW, LeaveCriticalSection, LoadLibraryW, MultiByteToWideChar, NtUserAssociateInputContext, NtUserBuildHimcList, NtUserCallHwnd, NtUserCallTwoParam, NtUserCreateInputContext, NtUserDestroyInputContext, NtUserDisableThreadIme, NtUserMessageCall, NtUserNotifyIMEStatus, NtUserQueryInputContext, NtUserQueryWindow, NtUserUpdateInputContext, RaiseException, ResolveDelayLoadedAPI, RtlSetLastWin32Error, ToUnicodeEx, User32InitializeImmEntryTable, VerQueryValueW, WideCharToMultiByte
+- f5-20c `core-census-w21` → sxs.dll (1): CreateAssemblyCache
+- f5-20c `core-census-w21` → urlmon.dll (1): URLDownloadToCacheFileW
+- f5-20c `core-census-w21` → wintrust.dll (3): WTHelperGetProvCertFromChain, WTHelperGetProvSignerFromChain, WinVerifyTrustEx
+- f5-20c `not-reused` → imm32.dll (37): DelayLoadFailureHook, EnterCriticalSection, FreeLibrary, GetFileVersionInfoSizeW, GetFileVersionInfoW, GetModuleHandleA, GetModuleHandleW, GetProcAddress, GetTickCount, GlobalAlloc, GlobalFree, HeapAlloc, HeapReAlloc, InitOnceExecuteOnce, IsDBCSLeadByte, LCMapStringW, LeaveCriticalSection, LoadLibraryW, MultiByteToWideChar, NtUserAssociateInputContext, NtUserBuildHimcList, NtUserCallHwnd, NtUserCallTwoParam, NtUserCreateInputContext, NtUserDestroyInputContext, NtUserDisableThreadIme, NtUserMessageCall, NtUserNotifyIMEStatus, NtUserQueryInputContext, NtUserQueryWindow, NtUserUpdateInputContext, RaiseException, ResolveDelayLoadedAPI, RtlSetLastWin32Error, User32InitializeImmEntryTable, VerQueryValueW, WideCharToMultiByte
+- fx-bc `absent-dll-application-probe` → uxtheme.dll (4): GetThemeAppProperties, IsAppThemed, IsThemeActive, IsThemeDialogTextureEnabled
 
 ### Load and DllMain evidence (generated)
 
@@ -458,34 +497,99 @@ H0: native production-loader model, DllMain observed. H1: i386 Linux adapter, pr
 
 | DLL | H0 binding | H0 DllMain attach/detach (observed) | H1 outcome | H1 DllMain attach TRUE | H1 detach | Kernel records ENOSYS | w32srv requests |
 | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
+| actxprxy.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| advcrypt.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
 | advpack.dll | bound | 12/12 | loaded | 11/11 | 11 | 13 | 0 |
-| cabinet.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
+| bcrypt.dll | bound | 4/4 | loaded | 4/4 | 4 | 11 | 0 |
+| cabinet.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
 | combase.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
-| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 51 | 44 |
-| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 51 | 44 |
-| coml2.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
-| dplay.dll | bound | 2/2 | not executed (sandbox SIGSYS) | - | - | - | - |
-| dplayx.dll | bound | 10/10 | not executed (sandbox SIGSYS) | - | - | - | - |
-| dpwsockx.dll | bound | 4/4 | not executed (sandbox SIGSYS) | - | - | - | - |
-| msvcrt.dll | bound | 2/2 | loaded | 1/1 | 1 | 11 | 0 |
+| comctl32.dll | bound | 7/7 | loaded | 6/6 | 6 | 33 | 44 |
+| comdlg32.dll | bound | 9/9 | loaded | 8/8 | 8 | 33 | 44 |
+| coml2.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| dplay.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
+| dplayx.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 0 |
+| dpwsockx.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
+| msi.dll | bound | 15/15 | loaded | 14/14 | 14 | 33 | 44 |
+| msimsg.dll | bound | 2/2 | loaded | 1/1 | 1 | 0 | 0 |
+| msisip.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
+| mspatcha.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| msvcrt.dll | bound | 2/2 | loaded | 2/2 | 2 | 11 | 0 |
+| odbccp32.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
 | ole32.dll | bound | 8/8 | loaded | 7/7 | 7 | 11 | 0 |
 | oleaut32.dll | bound | 9/9 | loaded | 8/8 | 8 | 11 | 0 |
+| oledlg.dll | bound | 14/14 | loaded | 13/13 | 13 | 33 | 54 |
 | riched20.dll | bound | 10/10 | loaded | 9/9 | 9 | 11 | 8 |
 | riched32.dll | bound | 11/11 | loaded | 10/10 | 10 | 11 | 10 |
-| rpcrt4.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
+| rpcrt4.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
+| rsaenh.dll | bound | 5/5 | loaded | 5/5 | 5 | 11 | 0 |
+| serialui.dll | bound | 4/4 | loaded | 3/3 | 3 | 11 | 0 |
 | setupapi.dll | bound | 7/7 | loaded | 6/6 | 6 | 13 | 0 |
-| shcore.dll | bound | 3/3 | loaded | 2/2 | 2 | 11 | 0 |
+| shcore.dll | bound | 3/3 | loaded | 3/3 | 3 | 11 | 0 |
 | shell32.dll | bound | 7/7 | loaded | 6/6 | 6 | 11 | 0 |
 | shlwapi.dll | bound | 6/6 | loaded | 5/5 | 5 | 11 | 0 |
+| wininet.dll | bound | 8/8 | loaded | 7/7 | 7 | 12 | 3 |
+
+### Upstream conformance units on the H1 adapter (generated)
+
+Wine 10.0 `dlls/*/tests` programs (test-runtime imports missing from the core are stubbed inside the program, listed below); the adapter has no CiukiOS kernel, so kernel record operations it does not model fail with ENOSYS.
+
+| Unit | Outcome | Executed | Failures | Skipped | Failed checks reported | ENOSYS kernel operations |
+| --- | --- | ---: | ---: | ---: | ---: | --- |
+| advapi32:crypt | completed | 50 | 27 | 4 | 27 | 0x00000002×4, 0x00000006×2, 0x00000109×3, 0x0000010a×2 |
+| comctl32:animate | timeout | - | - | - | 3 | - |
+| comctl32:button | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:combo | completed | 1 | 1 | 0 | 1 | 0x00000002×26, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:datetime | completed | 149 | 102 | 2 | 102 | 0x00000002×38, 0x00000006×3, 0x00000109×8, 0x0000010a×5, 0x00000200×1 |
+| comctl32:edit | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:header | completed | 1 | 1 | 0 | 1 | 0x00000002×29, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:imagelist | completed | 4973 | 0 | 1 | 0 | 0x00000002×47, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:ipaddress | completed | 28 | 24 | 2 | 24 | 0x00000002×27, 0x00000006×2, 0x00000109×6, 0x0000010a×2, 0x00000200×1 |
+| comctl32:listbox | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:listview | crashed c0000094 | - | - | - | 325 | 0x00000002×41, 0x00000006×2, 0x00000109×23, 0x0000010a×1, 0x00000200×1 |
+| comctl32:misc | timeout | - | - | - | 42 | - |
+| comctl32:monthcal | completed-then-faulted | 395 | 281 | 3 | 281 | 0x00000002×27, 0x00000006×2, 0x00000109×26, 0x0000010a×9, 0x00000200×1 |
+| comctl32:pager | completed-then-faulted | 708 | 379 | 0 | 379 | 0x00000002×27, 0x00000006×160, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:progress | timeout | - | - | - | 3 | - |
+| comctl32:propsheet | timeout | - | - | - | 5 | - |
+| comctl32:rebar | timeout | - | - | - | 16 | - |
+| comctl32:static | completed | 0 | 0 | 1 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| comctl32:status | completed-then-faulted | 509 | 476 | 1 | 476 | 0x00000002×30, 0x00000006×3, 0x00000109×23, 0x0000010a×2, 0x00000200×1 |
+| comctl32:tab | crashed c0000005 | - | - | - | 3691 | 0x00000002×243, 0x00000006×2, 0x00000109×35, 0x0000010a×1, 0x00000200×2 |
+| comctl32:toolbar | completed-then-faulted | 979 | 657 | 5 | 657 | 0x00000002×25, 0x00000006×2, 0x00000109×24, 0x0000010a×2, 0x00000200×1 |
+| comctl32:tooltips | timeout | - | - | - | 6 | - |
+| comctl32:trackbar | completed | 1 | 1 | 1 | 1 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:treeview | completed | 1 | 1 | 0 | 1 | 0x00000002×25, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comctl32:updown | completed | 125 | 89 | 2 | 89 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:filedlg | crashed c0000005 | - | - | - | 0 | 0x00000002×47, 0x00000006×3, 0x00000109×33, 0x0000010a×1, 0x00000200×1 |
+| comdlg32:finddlg | completed | 43 | 18 | 0 | 18 | 0x00000002×24, 0x00000006×2, 0x00000109×5, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:fontdlg | completed | 8 | 5 | 1 | 5 | 0x00000002×32, 0x00000006×2, 0x00000109×27, 0x0000010a×2, 0x00000200×1 |
+| comdlg32:printdlg | completed | 15 | 0 | 4 | 0 | 0x00000002×25, 0x00000006×2, 0x00000109×10, 0x0000010a×2, 0x00000200×1 |
+| ole32:compobj | crashed c0000005 | - | - | - | 35 | 0x00000002×27, 0x00000006×21, 0x0000000a×3, 0x00000100×4, 0x00000101×3, 0x00000109×17, 0x0000010a×1, 0x0000010b×1, 0x00000200×1 |
+| ole32:ole2 | crashed c0000005 | - | - | - | 1 | 0x00000002×6, 0x00000006×2, 0x00000109×7, 0x0000010a×1, 0x00000200×1 |
+| riched20:editor | crashed c0000005 | - | - | - | 1663 | 0x00000002×84, 0x00000006×18, 0x00000101×48, 0x00000109×31, 0x0000010a×1, 0x00000200×2 |
+| riched20:richole | crashed c0000005 | - | - | - | 2 | 0x00000002×6, 0x00000006×3, 0x00000109×4, 0x0000010a×1, 0x00000200×1 |
+| riched20:txtsrv | completed | 213 | 13 | 0 | 13 | 0x00000002×79, 0x00000006×5, 0x00000109×64, 0x0000010a×2, 0x00000200×1 |
+| rsaenh:rsaenh | completed | 257 | 240 | 6 | 240 | 0x00000002×4, 0x00000006×3, 0x00000109×3, 0x0000010a×2 |
+| serialui:confdlg | completed | 32 | 18 | 2 | 18 | 0x00000002×4, 0x00000006×2, 0x00000109×3, 0x0000010a×2 |
+| shell32:brsfolder | completed | 1 | 1 | 4 | 1 | 0x00000002×5, 0x00000006×3, 0x00000109×7, 0x0000010a×2, 0x00000200×1 |
+| shell32:shelllink | crashed c0000005 | - | - | - | 22 | 0x00000002×5, 0x00000006×2, 0x00000100×2, 0x00000109×24, 0x0000010a×1, 0x00000200×1 |
+| shell32:shellole | crashed c0000005 | - | - | - | 18 | 0x00000002×6, 0x00000006×3, 0x0000000a×2, 0x00000100×2, 0x00000101×4, 0x00000109×4, 0x0000010a×1, 0x00000200×1 |
+| shell32:shellpath | completed | 0 | 0 | 0 | 0 | 0x00000002×4, 0x00000006×2, 0x00000109×4, 0x0000010a×2 |
+| shell32:shlexec | exited | - | - | - | 2 | 0x00000002×5, 0x00000006×4, 0x00000109×12, 0x0000010a×2, 0x00000200×1 |
+| shell32:shlfileop | crashed c0000005 | - | - | - | 809 | 0x00000002×61, 0x00000006×7, 0x00000100×439, 0x00000109×4062, 0x0000010a×1, 0x00000200×1 |
+| shell32:shlfolder | crashed c0000005 | - | - | - | 0 | 0x00000002×5, 0x00000006×3, 0x00000109×6, 0x0000010a×1, 0x00000200×1 |
+| shell32:systray | timeout | - | - | - | 9 | - |
+
+Test-runtime stubs per program: advapi32: advapi32.dll!AddAuditAccessAceEx, advapi32.dll!AddMandatoryAce, advapi32.dll!ControlTraceA, advapi32.dll!ConvertSecurityDescriptorToStringSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorA, advapi32.dll!ConvertStringSecurityDescriptorToSecurityDescriptorW, advapi32.dll!ConvertStringSidToSidA, advapi32.dll!CreateRestrictedToken, advapi32.dll!CreateWellKnownSid, advapi32.dll!EqualDomainSid, advapi32.dll!GetWindowsAccountDomainSid, advapi32.dll!IsWellKnownSid, advapi32.dll!LsaClose, advapi32.dll!LsaEnumerateAccountRights, advapi32.dll!LsaFreeMemory, advapi32.dll!LsaLookupNames2, advapi32.dll!LsaLookupPrivilegeName, advapi32.dll!LsaLookupSids, advapi32.dll!LsaOpenPolicy, advapi32.dll!LsaQueryInformationPolicy, advapi32.dll!PerfCreateInstance, advapi32.dll!PerfDeleteInstance, advapi32.dll!PerfSetCounterRefValue, advapi32.dll!PerfSetCounterSetInfo, advapi32.dll!PerfStartProvider, advapi32.dll!PerfStartProviderEx, advapi32.dll!PerfStopProvider, advapi32.dll!RegDeleteKeyExA, advapi32.dll!RegLoadAppKeyA, advapi32.dll!RegOpenCurrentUser, advapi32.dll!RegRenameKey, advapi32.dll!RegisterServiceCtrlHandlerExA, advapi32.dll!SetSecurityDescriptorControl, advapi32.dll!StartTraceA, kernel32.dll!GetProcessId, kernel32.dll!OpenThread, ntdll.dll!NtCreateFile, ntdll.dll!NtDeleteValueKey, ntdll.dll!NtDuplicateToken, ntdll.dll!NtEnumerateKey, ntdll.dll!NtEnumerateValueKey, ntdll.dll!NtQueryKey, ntdll.dll!NtQueryObject, ntdll.dll!NtQueryValueKey, ntdll.dll!NtSetSecurityObject, ntdll.dll!NtSetValueKey; comctl32: imm32.dll!ImmSetCompositionStringA, kernel32.dll!CreateActCtxA, kernel32.dll!FindActCtxSectionStringA, kernel32.dll!GetProcessId, uxtheme.dll!SetWindowTheme; comdlg32: kernel32.dll!GetProcessId; ole32: kernel32.dll!GetProcessId; riched20: kernel32.dll!GetProcessId; rsaenh: kernel32.dll!GetProcessId; serialui: kernel32.dll!GetProcessId; shell32: kernel32.dll!GetProcessId
 
 ### MSVCRT measurement (generated)
 
-Surface: the 96 MSVCRT functions the reused DLLs import.
+Surface: the 100 MSVCRT functions the reused DLLs import.
 
 | Candidate | Bytes | Pages (model) | Surface covered | Notes |
 | --- | ---: | ---: | ---: | --- |
-| Wine 10.0 `msvcrt.dll` PE | 606,208 file, 614,400 SizeOfImage | 153 (148 seed + 5 COW) | 96/96 | 1290 exported names, MSVCRT ABI |
-| CiukiOS newlib port (SDK `libc.a` `e319cd81c2eb79d4`) | 104,942 text + 460 data | 27 | 81/96 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, wcscpy_s; no MSVCRT ABI |
+| Wine 10.0 `msvcrt.dll` PE | 606,208 file, 614,400 SizeOfImage | 153 (148 seed + 5 COW) | 100/100 | 1290 exported names, MSVCRT ABI |
+| CiukiOS newlib port (SDK `libc.a` `7193728138c9aab9`) | 105,046 text + 460 data | 27 | 83/100 | missing: __iob_func, _assert, _create_locale, _findclose, _free_locale, _ltow, _scprintf, _snwprintf_l, _wcslwr, _wcsupr, _wfindfirst, _wfindnext, _wfopen, _wgetenv, _wopen, _wtoi, wcscpy_s; no MSVCRT ABI |
 
 Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK ELF with every covered surface function referenced, --gc-sections, minus an empty program; MSVCRT ABI glue (FILE/_iob layout, _errno, locale, SEH/C++ EH, startup) not included.
 
@@ -493,12 +597,12 @@ Wine side: actual PE and section-store model. Newlib side: static CiukiOS SDK EL
 
 | Figure | f5-20C build | f5-14B build |
 | --- | ---: | ---: |
-| Reused DLLs | 21 | 16 |
-| File bytes | 10,264,576 | 15,343,616 |
-| SizeOfImage | 10,407,936 | 15,486,976 |
-| Shared seed pages | 2506 (10,264,576 bytes) | 3746 |
-| Private COW commitment pages | 86 | 77 |
-| Startup committed pages (model) | 2592 | 3823 |
+| Reused DLLs | 31 | 16 |
+| File bytes | 12,099,584 | 15,343,616 |
+| SizeOfImage | 12,242,944 | 15,486,976 |
+| Shared seed pages | 2954 (12,099,584 bytes) | 3746 |
+| Private COW commitment pages | 106 | 77 |
+| Startup committed pages (model) | 3060 | 3823 |
 | Contract installer budget (P2+P4) | 14,680,064 | 14,680,064 |
 | SizeOfImage within budget | yes | no |
 | SHELL32 SizeOfImage | 3,293,184 | 9,363,456 |

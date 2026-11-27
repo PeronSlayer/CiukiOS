@@ -12,6 +12,7 @@ static void drain_jobs(void)
 { for (unsigned i=0;hardware.queued && i<10000;i++) assert(render3d_step(&hardware)>0); assert(!hardware.queued); }
 int main(void)
 {
+    matrox3d_precision_gate=true; /* fx-trust-hw: the suite tests the oracle */
     prepare(64,64,false);
     assert(!render3d_close(&hardware) && !render3d_close(&reference) && !allocations);
     device.fullsize_testing=false; device.fullsize_qualified=true;
@@ -75,3 +76,7 @@ int main(void)
     puts("Matrox unqualified AUTO/native fallback, zero MMIO writes and hardware-required refusal PASS");
     return 0;
 }
+
+/* Isolated native-hook fixture: no module is being removed here. */
+bool display_driver_enter(struct display_binding_ref *ref) { *ref=(struct display_binding_ref){0}; return true; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }

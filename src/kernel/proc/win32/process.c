@@ -1,5 +1,6 @@
 /* CreateProcess image search and private preparation/publication transaction.
- * The command line is copied as one string, never parsed by the kernel.
+ * The command line is copied as one string for a Win32 child; a native
+ * (ELF) child gets it split into argv (native_arguments).
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/files.h>
 #include <ciuki/kernel.h>
@@ -18,106 +19,261 @@ static int process_string(uint32_t va, char *out, unsigned cap) {
   }
   return -ENAMETOOLONG;
 }
-static int joined(struct process *p, const char *dir, unsigned n,
-                  const char *name, char *resolved, struct ciuki_file *file) {
-  if (n + strlen(name) + 2 >= FS_PATH_BYTES)
-    return -ENAMETOOLONG;
-  memcpy(resolved, dir, n);
-  if (n && resolved[n - 1] != '/' && resolved[n - 1] != '\\')
-    resolved[n++] = '\\';
-  memcpy(resolved + n, name, strlen(name) + 1);
-  return w32_loader_open(p, resolved, file);
+/* fx-instacc round 4 (finding 4): the search order and the ACP conversion
+ * of PATH live in src/shared/w32_image_search.h, shared with kernel32's
+ * module token and the REGISTRY broker's restart journals (which bind the
+ * image a RunOnce launch opens). Unchanged order and errors. */
+#define W32_IMAGE_PATH_BYTES FS_PATH_BYTES
+#include "../../../shared/w32_image_search.h"
+static int ansi_utf8(const char *text,unsigned n,char *out,unsigned cap) {
+  return w32_acp_utf8(text,n,out,cap);
 }
-/* PATH is part of the ACP environment; image/loader path records are UTF-8.
- * Mapping: Microsoft CP1252 table, Unicode vendor mapping dated 1998-04-15. */
-static int environment_directory(const char *text,unsigned n,char out[FS_PATH_BYTES]) {
-  static const uint16_t specials[32]={
-    0x20ac,0x81,0x201a,0x192,0x201e,0x2026,0x2020,0x2021,
-    0x2c6,0x2030,0x160,0x2039,0x152,0x8d,0x17d,0x8f,
-    0x90,0x2018,0x2019,0x201c,0x201d,0x2022,0x2013,0x2014,
-    0x2dc,0x2122,0x161,0x203a,0x153,0x9d,0x17e,0x178};
-  unsigned at=0;
-  for (unsigned i=0;i<n;i++) {
-    unsigned c=(uint8_t)text[i];if(c>=128&&c<160)c=specials[c-128];
-    unsigned take=c<128 ? 1 : c<2048 ? 2 : 3;
-    if(at+take>=FS_PATH_BYTES)return -ENAMETOOLONG;
-    if(take==3)out[at++]=(char)(0xe0|(c>>12));
-    if(take>=2)out[at++]=(char)((take==2 ? 0xc0 : 0x80)|((c>>6)&(take==2 ? 31 : 63)));
-    out[at++]=(char)(take==1 ? c : 0x80|(c&63));
-  }
-  out[at]=0;return 0;
+/* fx-installcompat: the image a search found is named by its fully
+ * qualified drive path, completed in the parent's context where the search
+ * opened it. Windows does the same: CreateProcess searches "the current
+ * directory for the parent process", and "the operating system may prepend
+ * a fully qualified path to an executable name that is provided without a
+ * fully qualified path" (Microsoft Learn, CreateProcessA); GetModuleFileNameA
+ * "retrieves the fully qualified path for the file".
+ * The resolved name becomes the child's image path (PEB ImagePathName,
+ * GetModuleFileName, the next CreateProcess "directory from which the
+ * application loaded", the IS5 bootstrap's sibling probes and the Win16
+ * host's application directory), all read in the child's own current
+ * directory, which lpCurrentDirectory may have changed. A relative name
+ * would then name another file or none: Worms Armageddon's CD SETUP.EXE runs
+ * "install.exe" with lpCurrentDirectory INSTALL\. Drive-qualified names and
+ * the builtin native namespace ("/System/...", a single leading slash) are
+ * already absolute and stay verbatim; a name the path service cannot
+ * complete keeps the searched spelling, as before. */
+static void qualified_image(struct process *p, char *resolved) {
+  if (resolved[0] && resolved[1] == ':' && (resolved[2] == '\\' || resolved[2] == '/'))
+    return;
+  if (resolved[0] == '/' && resolved[1] != '/' && resolved[1] != '\\')
+    return;
+  if ((resolved[0] == '\\' || resolved[0] == '/') && (resolved[1] == '\\' || resolved[1] == '/'))
+    return; /* UNC: already qualified */
+  char *native = w32_alloc(CIUKI_PATH_MAX + FS_PATH_BYTES);
+  if (!native)
+    return;
+  char *full = native + CIUKI_PATH_MAX;
+  if (!w32_native_path(p, resolved, native, full) && full[0] && strlen(full) < FS_PATH_BYTES)
+    memcpy(resolved, full, strlen(full) + 1);
+  w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
 }
 static int executable(struct process *p, const char *image, const char *env,
-                      char *resolved, struct ciuki_file *file) {
-  char name[FS_PATH_BYTES];
-  unsigned n = (unsigned)strlen(image);
-  if (!n || n >= sizeof(name))
-    return -ENOENT;
-  memcpy(name, image, n + 1);
-  bool explicit = false, ext = false;
-  for (unsigned i = 0; i < n; i++) {
-    if (name[i] == '/' || name[i] == '\\' || name[i] == ':') {
-      explicit = true;
-      ext = false;
-    }
-    if (name[i] == '.')
-      ext = true;
-  }
-  if (!ext) {
-    if (n + 4 >= sizeof(name))
-      return -ENAMETOOLONG;
-    memcpy(name + n, ".exe", 5);
-  }
-  if (explicit) {
-    memcpy(resolved, name, strlen(name) + 1);
-    return w32_loader_open(p, name, file);
-  }
-  const char *exe = p->w32_source_name;
-  unsigned last = 0;
-  for (unsigned i = 0; exe[i]; i++)
-    if (exe[i] == '/' || exe[i] == '\\')
-      last = i + 1;
-  int e = -ENOENT;
-  if (last)
-    e = joined(p, exe, last, name, resolved, file);
-  if (e != -ENOENT && e != -ENOTDIR)
-    return e;
-  if ((e = joined(p, "", 0, name, resolved, file)) != -ENOENT && e != -ENOTDIR)
-    return e;
-  const char *dirs[] = {"C:\\WINDOWS\\SYSTEM", "C:\\WINDOWS"};
-  for (unsigned i = 0; i < 2; i++) {
-    e = joined(p, dirs[i], (unsigned)strlen(dirs[i]), name, resolved, file);
-    if (e != -ENOENT && e != -ENOTDIR)
-      return e;
-  }
+                      char *resolved, struct ciuki_file *file, bool exact) {
+  /* fx-inst-engines: a CiukiOS native program ("/Programs/ciuknote", the
+   * builtin namespace of qualified_image, a single leading slash) has no
+   * extension. The file associations name them (apps/w32srv/defaults.c:
+   * txtfile "/Programs/ciuknote" "%1"), so ShellExecute of a readme from a
+   * Win32 setup reaches here; the name as given is tried before the Windows
+   * rule's ".exe", which would name a file that does not exist. The
+   * application directory is the parent's image directory, then the
+   * parent's current directory, the Windows directories and PATH. */
+  const char *path = 0;
   for (const char *v = env; *v; v += strlen(v) + 1)
     if ((v[0] == 'P' || v[0] == 'p') && (v[1] == 'A' || v[1] == 'a') &&
         (v[2] == 'T' || v[2] == 't') && (v[3] == 'H' || v[3] == 'h') &&
         v[4] == '=') {
-      const char *q = v + 5;
-      while (*q) {
-        const char *start = q;
-        while (*q && *q != ';')
-          q++;
-        char directory[FS_PATH_BYTES];
-        e=environment_directory(start,(unsigned)(q-start),directory);
-        if (!e) e=joined(p,directory,(unsigned)strlen(directory),name,resolved,file);
-        if (e != -ENOENT && e != -ENOTDIR)
-          return e;
-        if (*q)
-          q++;
-      }
+      path = v + 5;
       break;
     }
+  struct w32_image_search *search = w32_alloc(sizeof(*search));
+  if (!search)
+    return -ENOMEM;
+  /* fx-instacc round 5 (D9): lpApplicationName (kernel32's
+   * W32_SPAWN_EXPLICIT_IMAGE) names the image exactly: no default extension,
+   * no search; a relative name opens in the caller's current directory. */
+  int e = exact ? w32_image_begin_exact(search, image)
+                : w32_image_begin(search, image, p->w32_source_name, path);
+  if (e) {
+    w32_free(search, sizeof(*search));
+    return e;
+  }
+  e = -ENOENT;
+  for (;;) {
+    int r = w32_image_next(search, resolved, FS_PATH_BYTES);
+    if (r < 0) { e = r; break; }
+    if (!r) break;
+    e = w32_loader_exec_open(p, resolved, file); /* fx-dllcache2 */
+    if (e != -ENOENT && e != -ENOTDIR)
+      break;
+  }
+  w32_free(search, sizeof(*search));
   return e;
+}
+/* fx-inst-engines: the arguments of a native (ELF) child started through
+ * CreateProcess. A Win32 caller passes one command line; a native program
+ * reads argv. The first token (the image as the caller spelled it) is
+ * skipped, the rest is split by the Microsoft C runtime rules that
+ * CommandLineToArgvW documents (Microsoft Learn, "Parsing C command-line
+ * arguments": white space separates, double quotes group, 2n backslashes
+ * before a quote give n and open/close the group, 2n+1 give n and a literal
+ * quote, other backslashes are literal). Each argument is converted from the
+ * ANSI code page (CP1252, ansi_utf8 as for PATH) to UTF-8, and one that is a drive
+ * path ("C:\\...") becomes the native path the program opens, as the
+ * desktop's own launcher passes native paths. Before, the child got only its
+ * image name: "/Programs/ciuknote" "C:\\...\\readme.txt" opened no file. */
+static int native_arguments(struct process *p, const char *command,
+                            struct proc_strings *strings) {
+  char *buffer = w32_alloc(32768 * 4 + FS_PATH_BYTES + CIUKI_PATH_MAX);
+  if (!buffer)
+    return -ENOMEM;
+  char *arg = buffer, *utf8 = buffer + 32768, *full = utf8 + 32768 * 3,
+       *native = full + FS_PATH_BYTES;
+  const char *q = command;
+  while (*q == ' ' || *q == '\t')
+    q++;
+  if (*q == '"') {
+    q++;
+    while (*q && *q != '"')
+      q++;
+    if (*q)
+      q++;
+  } else
+    while (*q && *q != ' ' && *q != '\t')
+      q++;
+  int err = 0;
+  for (;;) {
+    while (*q == ' ' || *q == '\t')
+      q++;
+    if (!*q)
+      break;
+    unsigned at = 0;
+    bool quoted = false;
+    while (*q && (quoted || (*q != ' ' && *q != '\t'))) {
+      unsigned slashes = 0;
+      while (*q == '\\') {
+        slashes++;
+        q++;
+      }
+      if (*q == '"') {
+        for (unsigned i = 0; i < slashes / 2 && at < 32767; i++)
+          arg[at++] = '\\';
+        if (slashes & 1) {
+          if (at < 32767)
+            arg[at++] = '"';
+        } else if (quoted && q[1] == '"') {
+          if (at < 32767)
+            arg[at++] = '"';
+          q++;
+        } else
+          quoted = !quoted;
+        q++;
+        continue;
+      }
+      for (unsigned i = 0; i < slashes && at < 32767; i++)
+        arg[at++] = '\\';
+      if (*q && (quoted || (*q != ' ' && *q != '\t'))) {
+        if (at < 32767)
+          arg[at++] = *q;
+        q++;
+      }
+    }
+    arg[at] = 0;
+    err = ansi_utf8(arg, at, utf8, 32768 * 3);
+    if (err)
+      break;
+    const char *text = utf8;
+    if (((utf8[0] | 0x20) >= 'a' && (utf8[0] | 0x20) <= 'z') && utf8[1] == ':' &&
+        (utf8[2] == '\\' || utf8[2] == '/') && strlen(utf8) < FS_PATH_BYTES &&
+        !w32_native_path(p, utf8, native, full))
+      text = native;
+    err = proc_strings_add(strings, text, (uint32_t)strlen(text) + 1, false);
+    if (err)
+      break;
+  }
+  w32_free(buffer, 32768 * 4 + FS_PATH_BYTES + CIUKI_PATH_MAX);
+  return err;
+}
+/* fx-dosfromwin: the command interpreter. Windows 98 programs run batch
+ * steps as "command.com /c ..." or through COMSPEC (the C runtime's
+ * system(), Microsoft KB Q150956's CONSPAWN sample), and Wine starts a batch
+ * file as "COMSPEC /s/c" (dlls/kernelbase/process.c create_cmd_process).
+ * CiukiOS's interpreter is the DOS session's own (FreeCOM), not a native
+ * file: when the search finds no COMMAND.COM, the name is the one COMSPEC
+ * gives (or Windows 98's C:\WINDOWS\COMMAND.COM for a bare name), and the
+ * child is the DOS agent with --shell, which runs the command line in a DOS
+ * window's interpreter. A COMMAND.COM that exists is an ordinary DOS
+ * program. */
+static int dos_shell(struct process *p, const char *image, const char *env,
+                     char *resolved, struct ciuki_file *file) {
+  const char *name = image;
+  bool explicit = false;
+  for (const char *q = image; *q; q++)
+    if (*q == '/' || *q == '\\' || *q == ':')
+      explicit = true;
+  if (!explicit) {
+    name = "C:\\WINDOWS\\COMMAND.COM";
+    for (const char *v = env; *v; v += strlen(v) + 1)
+      if ((v[0] | 32) == 'c' && (v[1] | 32) == 'o' && (v[2] | 32) == 'm' &&
+          (v[3] | 32) == 's' && (v[4] | 32) == 'p' && (v[5] | 32) == 'e' &&
+          (v[6] | 32) == 'c' && v[7] == '=' && w32_dos_shell_name(v + 8) &&
+          strlen(v + 8) < FS_PATH_BYTES) {
+        bool quoted = false;
+        for (const char *q = v + 8; *q; q++)
+          quoted |= *q == '"';
+        if (!quoted)
+          name = v + 8;
+      }
+  }
+  if (strlen(name) >= FS_PATH_BYTES)
+    return -ENAMETOOLONG;
+  memcpy(resolved, name, strlen(name) + 1);
+  return w32_loader_exec_open(p, W32_DOS_AGENT, file);
+}
+/* fx-instacc round 6 (third review, item 9): lpApplicationName names one
+ * file exactly ("The function will not use the search path", Microsoft
+ * Learn CreateProcessA; Wine 10.0 kernelbase CreateProcessInternalW passes
+ * a non-NULL app_name through without get_file_name). The virtual
+ * interpreter stands in only for the interpreter's own documented
+ * identity, which has no native file on CiukiOS: Windows 98's
+ * C:\WINDOWS\COMMAND.COM and the COMSPEC CiukiOS publishes to Win32
+ * programs, C:\WINDOWS\COMMAND\COMMAND.COM (spawn.c credential_environment,
+ * sdk/win32/services/start.c). The name is completed in the caller's
+ * current directory first; any other explicit name keeps its open error
+ * (C:\missing\COMMAND.COM: error 2, never the DOS agent). */
+static bool canonical_interpreter(struct process *p, const char *image) {
+  static const char *const names[] = {"C:\\WINDOWS\\COMMAND.COM",
+                                      "C:\\WINDOWS\\COMMAND\\COMMAND.COM"};
+  char *native = w32_alloc(CIUKI_PATH_MAX + FS_PATH_BYTES);
+  if (!native)
+    return false;
+  char *full = native + CIUKI_PATH_MAX;
+  const char *name = image;
+  bool ok = false;
+  if (!(((image[0] | 32) >= 'a' && (image[0] | 32) <= 'z') && image[1] == ':' &&
+        (image[2] == '\\' || image[2] == '/'))) {
+    if (w32_native_path(p, image, native, full) || !full[0])
+      goto done;
+    name = full;
+  }
+  for (unsigned i = 0; i < sizeof(names) / sizeof(*names) && !ok; i++) {
+    const char *a = name, *b = names[i];
+    for (;; a++, b++) {
+      char x = *a == '/' ? '\\' : *a, y = *b;
+      if (x >= 'a' && x <= 'z')
+        x = (char)(x - 'a' + 'A');
+      if (x != y)
+        break;
+      if (!x) {
+        ok = true;
+        break;
+      }
+    }
+  }
+done:
+  w32_free(native, CIUKI_PATH_MAX + FS_PATH_BYTES);
+  return ok;
 }
 uint32_t w32_process_call(struct proc_thread *t,
                           struct ciuki_w32_spawn_args *a) {
   uint32_t priority = a->flags & (0x20u | 0x40u | 0x80u | 0x100u);
   /* advpack's waited child uses DEFAULT_ERROR_MODE and NEW_PROCESS_GROUP.
-   * Core DLL state already starts with the default error mode per child. */
+   * fx-peimage round 2: the error mode is the kernel's (W32_S_ERROR_MODE),
+   * inherited unless DEFAULT_ERROR_MODE (below). */
   if ((a->flags & ~(4u | 0x10u | 0x20u | 0x40u | 0x80u | 0x100u |
-                    0x200u | 0x04000000u)) ||
+                    0x200u | 0x04000000u | W32_SPAWN_WIN16_ATTACH)) ||
       (priority && (priority & (priority - 1)))) {
     a->error = 87;
     return 0;
@@ -128,13 +284,14 @@ uint32_t w32_process_call(struct proc_thread *t,
     priority = t->process->w32 && t->process->w32->priority_class == 0x40
                    ? 0x40
                    : 0x20;
-  char *buffer = w32_alloc(32768 * 2 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  char *buffer = w32_alloc(32768 * 3 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
   if (!buffer) {
     a->error = 8;
     return 0;
   }
   char *command = buffer, *env = buffer + 32768, *image = env + 32768,
-       *resolved = image + FS_PATH_BYTES, *directory = resolved + FS_PATH_BYTES;
+       *resolved = image + FS_PATH_BYTES, *directory = resolved + FS_PATH_BYTES,
+       *shell_command = directory + CIUKI_PATH_MAX;
   struct ciuki_w32_startup startup = {0};
   char title[260] = {0};
   int startup_error =
@@ -153,12 +310,36 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = copy_from_user(env, a->environment, a->environment_bytes);
   if (!err && (env[a->environment_bytes - 1] || env[a->environment_bytes - 2]))
     err = -EINVAL;
+  bool explicit_image = (a->handle_flags & W32_SPAWN_EXPLICIT_IMAGE) != 0;
   if (!err)
-    err = executable(t->process, image, env, resolved, &file);
+    err = executable(t->process, image, env, resolved, &file, explicit_image);
+  bool shell = false;
+  if (err == -ENOENT && w32_dos_shell_name(image) &&
+      (!explicit_image || canonical_interpreter(t->process, image))) {
+    shell = true;
+    err = dos_shell(t->process, image, env, resolved, &file);
+  }
+  if (!err)
+    qualified_image(t->process, resolved);
+  if (!err && shell) {
+    err = w32_dos_command(shell_command, 32768, true, resolved, command);
+    if (!err)
+      klog("[win32] dos agent shell=%s", resolved);
+  }
   if (!err)
     err = proc_prepare(t->process, &child);
+  /* fx-bc-ax8: STARTF_USESTDHANDLES over native descriptors (anonymous
+   * pipes): the parent names which of its descriptors become 0-2. */
+  struct ciuki_spawn_fd std_map[3];
+  uint32_t std_count = 0;
+  if (a->handle_flags & W32_SPAWN_STD_MAP)
+    for (uint32_t target = 0; target < 3; target++) {
+      uint32_t source = W32_SPAWN_STD_SOURCE(a->handle_flags, target);
+      if (source != W32_SPAWN_STD_NONE)
+        std_map[std_count++] = (struct ciuki_spawn_fd){(int32_t)source, (int32_t)target};
+    }
   if (!err)
-    err = proc_inherit(child, t->process, 0, 0);
+    err = proc_inherit(child, t->process, std_count ? std_map : 0, std_count);
   if (!err && a->directory) {
     char *full = image;
     err = process_string(a->directory, image, FS_PATH_BYTES);
@@ -177,10 +358,14 @@ uint32_t w32_process_call(struct proc_thread *t,
     if (!strings)
       err = -ENOMEM;
   }
-  if (!err)
+  if (!err && shell)
+    err = proc_strings_add(strings, W32_DOS_AGENT, sizeof(W32_DOS_AGENT), false);
+  else if (!err)
     err = proc_strings_add(strings, resolved, (uint32_t)strlen(resolved) + 1,
                            false);
-  bool pe = !err && w32_is_pe(&file);
+  /* fx-dosfromwin: a DOS name (.COM, .PIF, .BAT) goes to the personality
+   * too, which starts the DOS agent for it. */
+  bool pe = !err && (w32_is_pe(&file) || w32_dos_named(&file, resolved));
   /* Native user-return does not yet have the Win32 suspension hook. */
   if (!err && !pe && (a->flags & 4)) {
     a->error = 120;
@@ -188,8 +373,11 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINVAL;
   }
   if (!err && pe)
-    err = proc_strings_add(strings, command, (uint32_t)strlen(command) + 1,
+    err = proc_strings_add(strings, shell ? shell_command : command,
+                           (uint32_t)strlen(shell ? shell_command : command) + 1,
                            false);
+  else if (!err)
+    err = native_arguments(t->process, command, strings);
   if (!err)
     for (unsigned at = 0; at < a->environment_bytes && env[at];) {
       unsigned n = (unsigned)strlen(env + at) + 1;
@@ -257,6 +445,8 @@ uint32_t w32_process_call(struct proc_thread *t,
     err = -EINTR;
   if (!err && w32_process_init(child))
     err = -ENOMEM;
+  /* f5-19b P6: attachment is honoured only for the group's host. */
+  if (!err && (a->flags & W32_SPAWN_WIN16_ATTACH)) w32_win16_attach(child, t->process);
   if (!err) {
     a->error = w32_handle_install(t->process, child->w32->identity, ~0u,
                                   !!(a->handle_flags & 1), &ph);
@@ -274,10 +464,14 @@ uint32_t w32_process_call(struct proc_thread *t,
   if (!err && (t->process->state!=PROC_LIVE || !security_process_live(child) || !t->process->w32 || t->process->w32->closing)) err=-EINTR;
   if (!err) {
     child->w32->priority_class = priority;
+    /* fx-peimage round 2: "A child process inherits the error mode of its
+     * parent process" unless CREATE_DEFAULT_ERROR_MODE (Microsoft
+     * SetErrorMode, CreateProcess process creation flags). */
+    child->w32->error_mode = (a->flags & 0x04000000u) || !t->process->w32 ? 0 : t->process->w32->error_mode;
     /* FORCEOFF wins if both flags are supplied; each child owns its state. */
     if (startup.flags & 0x80u) child->w32->launch_feedback_until = 0;
     else if (startup.flags & 0x40u) child->w32->launch_feedback_until = w32_now() + 5000;
-    task_set_base(main->task, priority == 0x40 ? P_IDLE : P_NORMAL,
+    task_set_base(main->task, proc_priority_kind(priority, 0),
                   (unsigned)proc_priority_win32(priority, 0, false));
     if (pe && (a->flags & 4))
       main->w32->suspend = 1;
@@ -302,6 +496,7 @@ uint32_t w32_process_call(struct proc_thread *t,
                  : err == -EACCES || err == -EPERM || err == -EROFS ? 5
                  : err == -ENOMEM                                   ? 8
                  : err == -ENOEXEC                                  ? 193
+                 : err == -ENOTSUP                                  ? 50 /* f5-19b: win16-member-launch */
                  : err == -EFAULT                                   ? 998
                  : err == -EINTR                                    ? 995
                  : err == -EIO                                      ? 1117
@@ -313,6 +508,6 @@ uint32_t w32_process_call(struct proc_thread *t,
   if (file.close)
     file.close(file.cookie);
   proc_strings_free(strings);
-  w32_free(buffer, 32768 * 2 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
+  w32_free(buffer, 32768 * 3 + FS_PATH_BYTES * 2 + CIUKI_PATH_MAX);
   return 0;
 }

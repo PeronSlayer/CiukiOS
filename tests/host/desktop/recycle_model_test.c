@@ -5,6 +5,7 @@
 #include "../../../apps/libdeskui/deskui.h" /* before <time.h>: the CiukiOS ABI header defines CLOCKS_PER_SEC */
 #include "fake_vfs.h"
 #include "../../../apps/files/transfer_ui.h"
+#include "../../../apps/files/operations.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdarg.h>
@@ -14,14 +15,27 @@
 
 static int64_t now_value = 1792000000;
 static int64_t clock_now(void) { return now_value; }
-static uint64_t capacity_value = 10000;
-static uint64_t capacity_of(char drive) { (void)drive; return capacity_value; }
+static uint64_t capacity_value = 10000, secondary_capacity;
+static int live_owner(uint32_t pid,uint32_t *actual,uint64_t *start)
+{ *actual=pid ? pid : 12345; *start=0x123456789ull; return 0; }
+static void live_lock(void)
+{
+    unsigned char p[24]={0}; memcpy(p,"CIUKRBL1",8);
+    desk_link_put32(p+8,12345); desk_link_put32(p+16,0x23456789); desk_link_put32(p+20,1);
+    assert(!fm_write_new(&fake_vfs,"/RECYCLED/INFO2.lck",p,sizeof(p)));
+}
+static unsigned capacity_calls, capacity_fail_at;
+static uint64_t capacity_of(char drive) {
+    if (++capacity_calls == capacity_fail_at) return 0;
+    return (drive=='D' || drive=='d') && secondary_capacity ? secondary_capacity : capacity_value;
+}
 
 static void fixture(void)
 {
     fake_image_tree();
     fake_create("/mnt/d", FM_DIR); fake_create("/mnt/e", FM_DIR);
-    rb_clock_hook = clock_now; rb_capacity_hook = capacity_of; now_value = 1792000000; capacity_value = 1000000;
+    rb_clock_hook = clock_now; rb_capacity_hook = capacity_of; now_value = 1792000000; capacity_value = 1000000; secondary_capacity=0;
+    capacity_calls=capacity_fail_at=0;
 }
 static void run(struct fm_job *j)
 {
@@ -76,7 +90,7 @@ static void policy_tests(void)
     assert(rb_policy_percent(&q, 'D') == 37 && rb_policy_nuke(&q, 'D') == 1);
     capacity_value = 100000;
     assert(rb_limit(&q, 'C') == 37000);
-    rb_capacity_hook = NULL; assert(rb_capacity('C') == RB_ASSUMED_CAPACITY);
+    rb_capacity_hook = NULL; assert(rb_capacity('C') == 0);
     puts("PASS recycle policy: defaults, save/load round trip, clamping, per-drive and global values, limit");
 }
 
@@ -215,6 +229,29 @@ static void permanent_tests(void)
     assert(fake_lookup(mixa) < 0 && fake_lookup(mixb) < 0 && fake_lookup("/RECYCLED/Dc2.txt") >= 0 && j->completed == 2);
     puts("PASS recycle removable media: permanent delete; a fixed second drive keeps its own bin; mixed requests split per item");
 
+    /* fx-ejectui: the fixed letters come from the media state's types, not
+     * from the medium bits alone. An ejected CD's D: (type optical, no bit),
+     * an empty card reader, a safely removed or quarantined stick are not
+     * fixed disks: no bin, no root stat on every folder poll (upd12p: the
+     * desktop's folder worker waited 2.2 s on D: while its tray opened). */
+    {
+        uint32_t type[26] = {0}, none = 0;
+        fake_create("/mnt/f", FM_DIR); fake_create("/mnt/g", FM_DIR); fake_create("/mnt/h", FM_DIR);
+        type[3] = CIUKI_MEDIA_OPTICAL; type[4] = CIUKI_MEDIA_USB; type[5] = CIUKI_MEDIA_SAFE_REMOVED;
+        type[6] = CIUKI_MEDIA_USB_QUARANTINED;   /* G: */
+        uint32_t mask = rb_fixed_mask(none, type);
+        assert(!(mask & (7u | 1u << 3 | 1u << 4 | 1u << 5 | 1u << 6)) && (mask & 1u << 7));   /* H: is a fixed disk */
+        char drives[26]; unsigned n = rb_drives(&fake_vfs, mask, drives);
+        assert(n == 2 && drives[0] == 'C' && drives[1] == 'H');
+        /* The former computation (~removable_mask) counted the empty D: and E:. */
+        n = rb_drives(&fake_vfs, ~none & 0x03fffff8u, drives);
+        assert(n >= 3 && drives[1] == 'D');
+        /* A disc in D: (bit and type) is removable too; a fixed letter with a bit set is not fixed. */
+        assert(!(rb_fixed_mask(1u << 3, type) & 1u << 3) && !(rb_fixed_mask(1u << 7, type) & 1u << 7));
+        fake_nodes[fake_lookup("/mnt/f")].live = 0; fake_nodes[fake_lookup("/mnt/g")].live = 0; fake_nodes[fake_lookup("/mnt/h")].live = 0;
+    }
+    puts("PASS fx-ejectui fixed drives: CD-ROM with or without a disc, USB medium or empty reader, safely removed and quarantined sticks hold no bin; only type-none letters are fixed disks");
+
     /* Items inside a bin and drive roots are never recycled again. */
     char inside[] = "/RECYCLED/Dc2.txt";
     assert(!rb_would_recycle(&policy, 0, 0, inside) && !rb_would_recycle(&policy, 0, 0, "/mnt/d/RECYCLED/x") && !rb_would_recycle(&policy, 0, 0, RB_LEGACY_TRASH "/x"));
@@ -251,19 +288,104 @@ static void limit_tests(void)
     assert(fake_lookup(huge) >= 0 && fake_lookup("/RECYCLED/Dc4.dat") < 0 && !strcmp(j->bin->refused_name, "huge.dat"));
     char title[64], text[320]; int icon = 0;
     assert(fm_job_report(j, title, sizeof(title), text, sizeof(text), &icon) && strstr(text, "huge.dat") && strstr(text, "too large") && strstr(text, "Shift"));
-    /* A batch that does not fit as a whole: the first items go in, the rest are refused. */
+    /* A batch uses the same oldest-first eviction as separate Win32 calls. */
     fake_file("/Documents/Desktop/b1.dat", 600, 1); fake_file("/Documents/Desktop/b2.dat", 600, 2);
     char b1[] = "/Documents/Desktop/b1.dat", b2[] = "/Documents/Desktop/b2.dat";
     assert(!delete_paths(j, 0, 0, &policy, 2, b1, b2));
-    assert(fake_lookup(b1) < 0 && fake_lookup(b2) >= 0 && j->bin->refused_count == 1);
+    assert(fake_lookup(b1) < 0 && fake_lookup(b2) < 0 && !j->bin->refused_count &&
+           fake_lookup("/RECYCLED/Dc4.dat") < 0 && fake_lookup("/RECYCLED/Dc5.dat") >= 0);
     /* Purged records disappear from the list; a bigger limit keeps more. */
     capacity_value = 100000; policy.percent = 50;
     for (unsigned i = 0; i < 3; i++) { char p[FM_PATH]; snprintf(p, sizeof(p), "/Documents/Desktop/f%u.dat", i); fake_file(p, 900, 1); assert(!delete_paths(j, 0, 0, &policy, 1, p)); }
-    struct rb_usage u; assert(!rb_usage(&fake_vfs, 'C', &u) && u.items == 5 && u.bytes == 400 + 600 + 2700);
+    struct rb_usage u; assert(!rb_usage(&fake_vfs, 'C', &u) && u.items == 4 && u.bytes == 600 + 2700);
     puts("PASS recycle size limit: an item larger than the bin is refused with a report, partial batches, usage totals");
     fm_job_destroy(j); free(j);
 }
 
+/* Target publication stages, not an arbitrary return-code failure. */
+static int info_fd=-1,info_opens,fail_stage,fail_kind;
+static int failing_open(void *ctx,const char *path,int create)
+{
+    int fd=fake_vfs.open(ctx,path,create);
+    if(create && !strcmp(path,"/RECYCLED/INFO2.tmp") && ++info_opens==fail_stage)info_fd=fd;
+    return fd;
+}
+static int failing_write(void *ctx,int fd,const void *data,unsigned n)
+{ if(fd==info_fd && fail_kind==1){info_fd=-1;return -ENOSPC;}return fake_vfs.write(ctx,fd,data,n); }
+static int failing_sync(void *ctx,int fd)
+{ if(fd==info_fd && fail_kind==2){info_fd=-1;return -EIO;}return fake_vfs.sync(ctx,fd); }
+static int failing_rename(void *ctx,const char *from,const char *to)
+{ if(fail_kind==3 && info_opens==fail_stage && !strcmp(to,"/RECYCLED/INFO2")){info_opens++;return -EIO;}return fake_vfs.rename(ctx,from,to); }
+static void quota_and_failure_tests(void)
+{
+    const uint64_t volumes[]={64ull<<20,128ull<<30};
+    for(unsigned v=0;v<2;v++) {
+        fixture();capacity_value=volumes[v];struct rb_policy policy=defaults();
+        struct fm_job *j=calloc(1,sizeof(*j));assert(j);
+        const char *names[]={"/Documents/a.bin","/Documents/b.bin","/Documents/c.bin"};
+        for(unsigned i=0;i<3;i++) {
+            int node=fake_file(names[i],0,0);fake_nodes[node].meta.size=capacity_value/25;
+            /* Fixed equal deletion times: the INFO2 index breaks ties. */
+            assert(!delete_paths(j,0,0,&policy,1,(char *)names[i]));assert(j->state==FM_DONE);
+        }
+        assert(fake_lookup("/RECYCLED/Dc1.bin")<0 && fake_lookup("/RECYCLED/Dc2.bin")>=0 && fake_lookup("/RECYCLED/Dc3.bin")>=0);
+        struct rb_usage usage;assert(!rb_usage(&fake_vfs,'C',&usage));assert(usage.items==2 && usage.bytes==2*(capacity_value/25));
+        int huge=fake_file("/Documents/huge.bin",0,0);fake_nodes[huge].meta.size=capacity_value/5;
+        assert(!delete_paths(j,0,0,&policy,1,"/Documents/huge.bin"));assert(j->skipped==1 && fake_lookup("/Documents/huge.bin")>=0);
+        fm_job_destroy(j);free(j);
+    }
+    fixture();capacity_value=128ull<<30;secondary_capacity=64ull<<20;
+    struct rb_policy policy=defaults();struct fm_job *probe=calloc(1,sizeof(*probe));assert(probe);
+    int node=fake_file("/mnt/d/large.bin",0,0);fake_nodes[node].meta.size=20ull<<20;
+    assert(!delete_paths(probe,0,1u<<3,&policy,1,"/mnt/d/large.bin"));
+    assert(probe->skipped==1 && fake_lookup("/mnt/d/large.bin")>=0);fm_job_destroy(probe);
+    capacity_value=0;secondary_capacity=0;fake_file("/Documents/no-capacity.txt",4,1);
+    assert(!delete_paths(probe,0,0,&policy,1,"/Documents/no-capacity.txt"));
+    assert(probe->state==FM_FAILED && fake_lookup("/Documents/no-capacity.txt")>=0);fm_job_destroy(probe);free(probe);
+    fixture();capacity_value=1000;fake_create("/RECYCLED",FM_DIR);fake_file("/RECYCLED/Dc99.bin",60,1);fake_file("/Documents/new.bin",60,2);
+    probe=calloc(1,sizeof(*probe));assert(probe);assert(!delete_paths(probe,0,0,&policy,1,"/Documents/new.bin"));
+    assert(probe->state==FM_DONE && fake_lookup("/RECYCLED/Dc99.bin")<0 && fake_lookup("/RECYCLED/Dc100.bin")>=0);
+    fm_job_destroy(probe);free(probe);
+    /* Reservation gets a real capacity, finalization loses the device query.
+     * Neither the existing item nor the new source may become quota victims. */
+    fixture();capacity_value=1000;
+    probe=calloc(1,sizeof(*probe));assert(probe);
+    fake_file("/Documents/old.bin",60,7);
+    assert(!delete_paths(probe,0,0,&policy,1,"/Documents/old.bin") && probe->state==FM_DONE);
+    int old=fake_lookup("/RECYCLED/Dc1.bin"),info=fake_lookup("/RECYCLED/INFO2");
+    unsigned char previous[RB_HEADER+RB_RECORD];memcpy(previous,fake_nodes[info].data,sizeof(previous));
+    int source=fake_file("/Documents/new.bin",60,9);
+    capacity_calls=0;capacity_fail_at=2;
+    assert(!delete_paths(probe,0,0,&policy,1,"/Documents/new.bin"));
+    assert(capacity_calls==2 && probe->state==FM_FAILED && probe->error==EIO && !probe->cleanup_error);
+    assert(fake_lookup("/RECYCLED/Dc1.bin")==old && fake_lookup("/Documents/new.bin")==source);
+    for(unsigned i=0;i<60;i++) {
+        assert(fake_nodes[old].data[i]==(unsigned char)(7+i));
+        assert(fake_nodes[source].data[i]==(unsigned char)(9+i));
+    }
+    info=fake_lookup("/RECYCLED/INFO2");assert(fake_nodes[info].meta.size==sizeof(previous));
+    assert(!memcmp(previous+RB_HEADER,fake_nodes[info].data+RB_HEADER,RB_RECORD));
+    assert(fake_lookup("/RECYCLED/Dc2.bin")<0 && fake_lookup("/RECYCLED/INFO2.lck")<0);
+    fm_job_destroy(probe);free(probe);
+    puts("PASS fx-os-fileops capacity recheck: first query succeeds, second fails, old contents/record and new source bytes survive");
+    for(int kind=1;kind<=3;kind++) {
+        fixture();struct rb_policy policy=defaults();capacity_value=1000;
+        struct fm_job *j=calloc(1,sizeof(*j));assert(j);
+        fake_file("/Documents/old.txt",60,1);assert(!delete_paths(j,0,0,&policy,1,"/Documents/old.txt"));fm_job_destroy(j);
+        int node=fake_lookup("/RECYCLED/INFO2");unsigned n=(unsigned)fake_nodes[node].meta.size;unsigned char previous[1024];memcpy(previous,fake_nodes[node].data,n);
+        fake_file("/Documents/new.txt",60,2);
+        struct fm_vfs fs=fake_vfs;fs.open=failing_open;fs.write=failing_write;fs.sync=failing_sync;fs.rename=failing_rename;
+        info_fd=-1;info_opens=0;fail_stage=2;fail_kind=kind; /* reservation succeeds, final publication fails */
+        char *path[]={"/Documents/new.txt"};assert(!rb_delete_job(j,&fs,path,1,&policy,0,0));run(j);
+        assert(j->state==FM_FAILED && fake_lookup(path[0])>=0 && fake_lookup("/RECYCLED/Dc1.txt")>=0 && fake_lookup("/RECYCLED/Dc2.txt")<0);
+        node=fake_lookup("/RECYCLED/INFO2");
+        /* Number reservation advances next, but the old record survives byte for byte. */
+        assert(fake_nodes[node].meta.size==n && !memcmp(previous+RB_HEADER,fake_nodes[node].data+RB_HEADER,n-RB_HEADER));
+        assert(fake_lookup("/RECYCLED/INFO2.tmp")<0 && fake_lookup("/RECYCLED/INFO2.lck")<0);
+        fm_job_destroy(j);free(j);fail_kind=0;
+    }
+    puts("PASS fx-os-fileops recycle: 64 MiB/128 GiB, >4 GiB records, equal-time oldest trimming, oversized, full disk and failed INFO2 sync/rename preserve source and old item");
+}
 static void empty_and_purge_tests(void)
 {
     fixture();
@@ -326,16 +448,21 @@ static void recovery_tests(void)
     m = open_bin(0); assert(m->count == 2);
     for (unsigned i = 0; i < m->count; i++) assert(!rb_entry_item(m, &m->entries[i])->original[0]);
     fm_destroy(m); free(m);
-    /* A stale lock left by a crash is broken; a fresh one delays and then gives up. */
-    fake_file("/RECYCLED/INFO2.lck", 0, 0); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value - 100;
+    /* Old and fresh live-owner locks: age cannot prove owner death. */
+    fm_undo_owner_hook=live_owner;
+    live_lock(); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value - 100;
     fake_file("/Documents/Desktop/lock.txt", 1, 1);
-    assert(!delete_paths(j, 0, 0, &policy, 1, "/Documents/Desktop/lock.txt") && j->state == FM_DONE && fake_lookup("/RECYCLED/INFO2.lck") < 0);
+    int old_lock=fake_lookup("/RECYCLED/INFO2.lck");
+    assert(!delete_paths(j, 0, 0, &policy, 1, "/Documents/Desktop/lock.txt") && j->state == FM_FAILED && j->error==EBUSY);
+    assert(fake_lookup("/Documents/Desktop/lock.txt")>=0 && fake_lookup("/RECYCLED/INFO2.lck")==old_lock);
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/RECYCLED/INFO2.lck"));
     fake_file("/Documents/Desktop/lock2.txt", 1, 1);
-    fake_file("/RECYCLED/INFO2.lck", 0, 0); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value;
+    live_lock(); fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].meta.modified = now_value;
     fm_job_destroy(j);
     assert(rb_delete_job(j, &fake_vfs, (char *[]){"/Documents/Desktop/lock2.txt"}, 1, &policy, 0, 0) == 0); run(j);
     assert(j->state == FM_FAILED && j->error == EBUSY && fake_lookup("/Documents/Desktop/lock2.txt") >= 0);   /* the item stays */
     fake_nodes[fake_lookup("/RECYCLED/INFO2.lck")].live = 0;
+    fm_undo_owner_hook=NULL;
     /* A path too long for INFO2's 260 bytes is refused. */
     char deep[FM_PATH] = "/Documents/Desktop";
     for (unsigned i = 0; i < 2; i++) { strcat(deep, "/"); for (unsigned k = 0; k < 120; k++) strcat(deep, "d"); fake_create(deep, FM_DIR); }
@@ -354,8 +481,87 @@ static void recovery_tests(void)
     for (unsigned i = 0; i < m->count; i++) { char n[FM_NAME]; rb_item_name(rb_entry_item(m, &m->entries[i]), n); listed += n[0] == 'c' && n[1] >= '1' && n[1] <= '3'; }
     assert(moved >= 1 && moved < 3 && listed == moved);
     fm_destroy(m); free(m);
-    puts("PASS recycle recovery: vanished items dropped, damaged INFO2 adopted, stale lock broken, busy lock fails safe, long paths refused, cancel records only finished items");
+    puts("PASS recycle recovery: vanished items dropped, damaged INFO2 adopted, old/fresh locks fail safe, long paths refused, cancel records only finished items");
     fm_job_destroy(j); free(j);
+}
+
+static int partial_info_fd=-1;
+static int partial_info_open(void *ctx,const char *path,int create)
+{
+    int fd=fake_vfs.open(ctx,path,create);
+    if(create && fd>=0 && !strcmp(path,"/RECYCLED/INFO2.tmp.1"))partial_info_fd=fd;
+    return fd;
+}
+static int partial_info_write(void *ctx,int fd,const void *data,unsigned n)
+{
+    if(fd==partial_info_fd) {
+        assert(n>=100 && fake_vfs.write(ctx,fd,data,100)==100);
+        partial_info_fd=-1;return -EIO;
+    }
+    return fake_vfs.write(ctx,fd,data,n);
+}
+static int partial_info_unlink(void *ctx,const char *path)
+{ return !strcmp(path,"/RECYCLED/INFO2.tmp.1") ? -EIO : fake_vfs.unlink(ctx,path); }
+static void partial_metadata_test(void)
+{
+    fixture();capacity_value=1000;struct rb_policy policy=defaults();
+    struct fm_job *j=calloc(1,sizeof(*j));assert(j);
+    fake_file("/Documents/old.bin",37,11);fake_file("/Documents/new.bin",37,22);
+    assert(!delete_paths(j,0,0,&policy,1,"/Documents/old.bin") && j->state==FM_DONE);
+    fake_file("/RECYCLED/INFO2.tmp",1,55);
+    struct fm_vfs fs=fake_vfs;fs.open=partial_info_open;fs.write=partial_info_write;fs.unlink=partial_info_unlink;
+    char *paths[]={"/Documents/new.bin"};fm_job_destroy(j);
+    assert(!rb_delete_job(j,&fs,paths,1,&policy,0,0));run(j);
+    assert(j->state==FM_FAILED && fake_lookup(paths[0])>=0 && fake_lookup("/RECYCLED/Dc1.bin")>=0);
+    int residual=fake_lookup("/RECYCLED/INFO2.tmp.1");assert(residual>=0 && fake_nodes[residual].meta.size==100);
+    fake_nodes[residual].meta.modified=now_value+100;
+    unsigned char saved[100];memcpy(saved,fake_nodes[residual].data,sizeof(saved));
+    assert(!fake_vfs.unlink(fake_vfs.ctx,"/RECYCLED/INFO2.tmp"));
+    assert(!delete_paths(j,0,0,&policy,1,paths[0]) && j->state==FM_DONE);
+    int old=fake_lookup("/RECYCLED/Dc1.bin"),fresh=fake_lookup("/RECYCLED/Dc2.bin");
+    assert(old>=0 && fresh>=0);
+    for(unsigned i=0;i<37;i++)assert(fake_nodes[old].data[i]==11+i && fake_nodes[fresh].data[i]==22+i);
+    assert(fake_lookup("/RECYCLED/INFO2.tmp.1")==residual && !memcmp(saved,fake_nodes[residual].data,sizeof(saved)));
+    struct rb_usage usage;assert(!rb_usage(&fake_vfs,'C',&usage) && usage.items==2 && usage.bytes==74);
+    fm_job_destroy(j);free(j);
+    puts("PASS recycle failed alternate publication/cleanup: 100 metadata bytes survive, retry retains both user files at 74/100 quota");
+}
+
+static void metadata_tests(void)
+{
+    fixture(); fake_create("/RECYCLED",FM_DIR);
+    const char *names[]={"INFO2.bak","INFO2.tmp","INFO2.lck","desktop.ini"};
+    for(unsigned i=0;i<sizeof(names)/sizeof(*names);i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s",names[i]);
+        fake_file(path,100,17);assert(!rb_stored_path(path));
+    }
+    for(unsigned i=1;i<32;i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+        if(i==7) { fake_create(path,FM_DIR);strcat(path,"/inner");fake_file(path,100,17); }
+        else fake_file(path,100,17);
+    }
+    struct rb_usage usage;assert(!rb_usage(&fake_vfs,'C',&usage));
+    assert(!usage.items && !usage.bytes && !rb_full(&fake_vfs,0));
+    struct fm_model *m=open_bin(0);assert(!m->count);fm_destroy(m);free(m);
+    unsigned count;char name[FM_NAME];int folder;
+    assert(!rb_describe(&fake_vfs,0,&count,name,&folder) && !count && !name[0]);
+    struct fm_job *j=calloc(1,sizeof(*j));assert(j);
+    assert(rb_empty_job(j,&fake_vfs,0)==-ENOENT);fm_job_destroy(j);free(j);
+    for(unsigned i=1;i<32;i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s.%u",i%2?"INFO2.tmp":"iNfO2.TmP",i);
+        assert(fake_lookup(path)>=0 && !rb_stored_path(path));
+    }
+    /* Only the exact publisher family is reserved: retain arbitrary orphans. */
+    const char *ordinary[]={"INFO2.tmp.0","INFO2.tmp.01","INFO2.tmp.32","INFO2.tmp.310",
+        "INFO2.tmp.1x","INFO2.tmp.","INFO2.tmpx","INFO2.bak.1","INFO2.lck.1","desktop.ini.1","notes.txt","D","Dc"};
+    for(unsigned i=0;i<sizeof(ordinary)/sizeof(*ordinary);i++) {
+        char path[FM_PATH];snprintf(path,sizeof(path),"/RECYCLED/%s",ordinary[i]);fake_file(path,1,3);
+        assert(rb_stored_path(path));
+    }
+    assert(!rb_usage(&fake_vfs,'C',&usage));
+    assert(usage.items==sizeof(ordinary)/sizeof(*ordinary) && usage.bytes==usage.items);
+    assert(rb_full(&fake_vfs,0));
+    puts("PASS recycle metadata: exact case-insensitive temporary family, other metadata, directories, listing/usage/icon/Empty/export exclusion, unrelated orphans retained");
 }
 
 static void migration_tests(void)
@@ -403,7 +609,7 @@ static void prompt_tests(void)
 int main(void)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    policy_tests(); delete_restore_tests(); permanent_tests(); limit_tests(); empty_and_purge_tests(); recovery_tests(); migration_tests(); prompt_tests();
+    policy_tests(); delete_restore_tests(); permanent_tests(); limit_tests(); quota_and_failure_tests(); empty_and_purge_tests(); recovery_tests(); partial_metadata_test(); metadata_tests(); migration_tests(); prompt_tests();
     fake_assert_clean();
     puts("PASS Recycle Bin model");
     return 0;

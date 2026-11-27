@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Real objects, copies, fd inheritance, presenter and framing on fake RAM.
  * The optional integration build additionally exercises the proposed uaddr
  * hook, kept outside the directive's allowed production files.
@@ -78,7 +79,17 @@ static uint8_t frame_bytes[8192];
 static unsigned frame_length;
 static char frame_probe[24];
 #ifndef CIUKI_DESKTOP_REAL_INPUT
-void klog(const char *fmt, ...) { (void)fmt; }
+#ifndef CIUKI_HOST_KLOG
+#define DESKTOP_TEST_KLOG_CAPTURE 1
+/* fx-picfreeze: the text of the last kernel record, and how many. */
+static char klog_last[512];
+static unsigned klog_calls;
+void klog(const char *fmt, ...)
+{
+    va_list ap; va_start(ap, fmt); kvsnprintf(klog_last, sizeof(klog_last), fmt, ap); va_end(ap);
+    klog_calls++;
+}
+#endif
 void klog_periodic(const char *fmt, ...) __attribute__((alias("klog")));
 #endif
 bool g_cpu_tsc;
@@ -366,11 +377,24 @@ static void test_desktop_surfaces(void)
         put_word(p->memory, a, 0x12345678); CHECK(get_word(p->memory, b) == 0x12345678);
         CHECK(!desktop_close(p, fd) && !desktop_close(p, dup) && !desktop_close(p, received));
         CHECK(desktop_objects.surfaces == 1 && get_word(p->memory, b) == 0x12345678);
+        struct trap_frame reopen={.eax=CIUKI_SYS_SURFACE_REOPEN,.ebx=a};
+        int reopened=desktop_syscall(&reopen); CHECK(reopened>=0);
+        CHECK(desktop_fd(p,reopened)->u.surface==s && p->fds[reopened].flags==FD_CLOEXEC);
+        CHECK(desktop_fcntl(p,reopened,F_GETFL,0)==O_RDWR);
+        CHECK(surface_reopen(p,b)==-EINVAL && surface_reopen(p,a+4)==-EINVAL);
+        reopen.ecx=1; CHECK(desktop_syscall(&reopen)==-EINVAL); reopen.ecx=0;
+        struct process *foreign; (void)make_process(proc_supervisor(),&foreign);
+        CHECK(surface_reopen(foreign,a)==-EINVAL); stop_collect(foreign); desktop_select(t);
+        CHECK(!desktop_close(p,reopened));
+        uint32_t refs=s->references;
+        alloc_fail=0; CHECK(surface_reopen(p,a)==-ENOMEM); alloc_fail=-1;
+        CHECK(s->references==refs);
         CHECK(ua_mprotect(p->memory, b, PAGE_SIZE, PROT_READ | PROT_WRITE) == -EACCES);
         CHECK(ua_mprotect(p->memory, a, PAGE_SIZE, PROT_READ | PROT_EXEC) == -EACCES);
         CHECK(!ua_mprotect(p->memory, a + PAGE_SIZE, PAGE_SIZE, PROT_NONE));
         CHECK(!ua_mprotect(p->memory, a + PAGE_SIZE, PAGE_SIZE, PROT_READ | PROT_WRITE));
         CHECK(!ua_munmap(p->memory, a + PAGE_SIZE, PAGE_SIZE));
+        CHECK(surface_reopen(p,a)==-EINVAL);
         CHECK(!ua_munmap(p->memory, a, PAGE_SIZE));
         CHECK(!ua_munmap(p->memory, a + 2*PAGE_SIZE, info.allocation_bytes - 2*PAGE_SIZE));
         CHECK(desktop_objects.surfaces == 1);
@@ -423,7 +447,7 @@ static void test_desktop_channels(void)
     for (unsigned i = 0; i < CIUKI_CHANNEL_QUEUE_MAX; i++) {
         CHECK(channel_recv(p, pair[1], BUFFER, DONTWAIT) == 1);
         CHECK(!ua_read(p->memory, &got, BUFFER, sizeof(got)));
-        CHECK(got.sender_pid == p->pid && got.length == 3 && !memcmp(got.data, "abc", 3));
+        CHECK(got.sender_pid == p->pid && got.sender_tid==t->tid && got.length == 3 && !memcmp(got.data, "abc", 3));
     }
     CHECK(channel_recv(p, pair[1], BUFFER, 0) == 0);
     desktop_message(p, &m);
@@ -435,7 +459,9 @@ static void test_desktop_channels(void)
     m.length = 3; m.fd_count = 5; desktop_message(p, &m); CHECK(channel_send(p, pair[0], BUFFER, 0) == -EMSGSIZE);
     m.fd_count = 0; m.data[3] = 1; desktop_message(p, &m); CHECK(channel_send(p, pair[0], BUFFER, 0) == -EINVAL);
     m.data[3] = 0; m.sender_pid = p->pid; desktop_message(p, &m); CHECK(channel_send(p, pair[0], BUFFER, 0) == -EINVAL);
-    m.sender_pid = 0; m.fd_count = 1; m.fds[0] = pair[0]; desktop_message(p, &m);
+    m.sender_pid=0; m.sender_tid=t->tid; desktop_message(p,&m);
+    CHECK(channel_send(p,pair[0],BUFFER,0)==-EINVAL);
+    m.sender_tid = 0; m.fd_count = 1; m.fds[0] = pair[0]; desktop_message(p, &m);
     CHECK(channel_send(p, pair[0], BUFFER, 0) == -EBADF);
     int fd = surface_create(p, 1, 1, 1); CHECK(fd >= 0);
     m.fds[0] = fd; desktop_message(p, &m);
@@ -744,6 +770,11 @@ static void present_mapping_change(void)
     CHECK(!presenter.owner && !g_current->preempt_holds);
     device.generation++;
 }
+static void reserve_display_during_preflight(void)
+{
+    on_preempt_point=0;
+    CHECK(!grants_display_busy() && !grants_display_suspend(true));
+}
 static void test_command_transport(struct process *p, int grant)
 {
     struct {
@@ -759,6 +790,12 @@ static void test_command_transport(struct process *p, int grant)
     struct ciuki_accel_request request={.size=308,.operation=CIUKI_ACCEL_BATCH};
     CHECK(!ua_write(p->memory,BUFFER+128,&request,sizeof(request)));
     struct trap_frame tf={.eax=CIUKI_SYS_DISPLAY_ACCEL,.ebx=(uint32_t)grant,.ecx=BUFFER+128,.edx=BUFFER};
+    uint64_t before_sequence=desktop_fd(p,grant)->display_sequence;
+    on_preempt_point=reserve_display_during_preflight;
+    CHECK(desktop_syscall(&tf)==-EBUSY && !on_preempt_point);
+    CHECK(display_suspended && !grants_display_busy() && desktop_fd(p,grant)->display_sequence==before_sequence);
+    CHECK(!desktop_fd(p,grant)->display_fences);
+    CHECK(!grants_display_suspend(false));
     CHECK(!desktop_syscall(&tf));
     struct ciuki_batch_reply reply;
     CHECK(!ua_read(p->memory,&reply,envelope.reply_address,64));
@@ -864,6 +901,155 @@ static void test_command_transport(struct process *p, int grant)
     puts("display batch transport: production syscall, pinned cross-page replies, all-or-nothing preflight, 64 fences, status/cancel/release, managed RGB565/BGR888/XRGB surfaces and reservation protection PASS");
 }
 
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+/* fx-picfreeze round 2 (grants.c fd_release_note): every path that ends a
+ * surface/display/input slot of the session desktop (the grant owner)
+ * names itself, the slot, the closing task's user EIP/ESP and, on a close
+ * system call, its top four user stack words; an over-release that frees
+ * the output description while the table names it is recorded; ordinary
+ * window surfaces are rate-limited, output-class records are kept. */
+static uint8_t picfreeze_kstack[KSTACK_SIZE] __attribute__((aligned(16)));
+static int picfreeze_presented(struct process *p, int32_t display)
+{
+    int fd = surface_create(p, 16, 2, 1); CHECK(fd >= 0);
+    struct ciuki_rect box = { 0, 0, 8, 8, 16, 2 };
+    CHECK(!desktop_fd(p, fd)->presented && !grant_present(p, display, fd, &box) && desktop_fd(p, fd)->presented);
+    return fd;
+}
+static bool picfreeze_has(const char *needle) { return strstr(klog_last, needle) != 0; }
+static void test_picfreeze_desc_release(struct process *p, int32_t display)
+{
+    char want[96];
+    fd_note_output = fd_note_other = (struct fd_note_budget){0};
+    /* 1. The desktop's own close() of its output (the upd12o/upd12p loss):
+     * path, slot, kind, the syscall frame's EIP and the user stack words. */
+    int out = picfreeze_presented(p, display);
+    void *saved_kstack = g_current->kstack; bool saved_user = g_current->user;
+    g_current->kstack = picfreeze_kstack; g_current->user = true;
+    struct trap_frame *uf = (struct trap_frame *)(picfreeze_kstack + KSTACK_SIZE - sizeof(*uf));
+    *uf = (struct trap_frame){ .eax = CIUKI_SYS_CLOSE, .ebx = (uint32_t)out, .ebp = BUFFER + 3200, .eip = 0x08048123u,
+        .cs = 0x1b, .user_esp = BUFFER + 3072, .user_ss = 0x23 };
+    const uint32_t words[4] = { 0x0804a001u, 0x0804b002u, 0x0804c003u, 0x0804d004u };
+    CHECK(!ua_write(p->memory, BUFFER + 3072, words, sizeof(words)));
+    /* The saved-EBP chain: three frames, then a frame pointer that goes
+     * down (a broken chain) ends the walk. */
+    const uint32_t chain[8] = { BUFFER + 3264, 0x08050001u, 0, 0, 0, 0, 0, 0 };
+    const uint32_t chain2[4] = { BUFFER + 3328, 0x08060002u, 0, 0 };
+    const uint32_t chain3[2] = { BUFFER + 3000, 0x08070003u };
+    CHECK(!ua_write(p->memory, BUFFER + 3200, chain, sizeof(chain)) && !ua_write(p->memory, BUFFER + 3264, chain2, sizeof(chain2)) &&
+          !ua_write(p->memory, BUFFER + 3328, chain3, sizeof(chain3)));
+    unsigned calls = klog_calls;
+    struct trap_frame call = { .eax = CIUKI_SYS_CLOSE, .ebx = (uint32_t)out };
+    CHECK(desktop_fd_syscall(&call) && call.eax == 0 && !p->fds[out].object);
+    CHECK(klog_calls == calls + 1 && !strncmp(klog_last, "[display] desc-release path=close ", 34));
+    snprintf(want, sizeof(want), "pid=%u fd=%d kind=surface output=1", p->pid, out); CHECK(picfreeze_has(want));
+    snprintf(want, sizeof(want), " nr=%u ", (unsigned)CIUKI_SYS_CLOSE); CHECK(picfreeze_has(want));
+    CHECK(picfreeze_has("eip=08048123") && picfreeze_has("stack=0804a001,0804b002,0804c003,0804d004"));
+    CHECK(picfreeze_has("frames=08050001,08060002,08070003,00000000"));
+    printf("fx-picfreeze r2: %s\n", klog_last);
+    /* 2. dup2() onto the output's number, and 3. a kernel-path close: the
+     * kernel paths never copy user memory (no stack words). */
+    int out2 = picfreeze_presented(p, display), spare = surface_create(p, 3, 3, 1);
+    CHECK(spare >= 0);
+    calls = klog_calls;
+    CHECK(desktop_dup(p, spare, out2, true, 0) == out2);
+    snprintf(want, sizeof(want), "path=dup2 pid=%u fd=%d kind=surface output=1", p->pid, out2);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want));
+    printf("fx-picfreeze r2: %s\n", klog_last);
+    CHECK(!desktop_close(p, out2) && !desktop_close(p, spare));   /* out2 names the spare's description now */
+    int out3 = picfreeze_presented(p, display);
+    calls = klog_calls;
+    CHECK(!desktop_close(p, out3));
+    snprintf(want, sizeof(want), "path=kernel-close pid=%u fd=%d kind=surface output=1", p->pid, out3);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want) && picfreeze_has("stack=00000000,00000000,00000000,00000000") &&
+          picfreeze_has("frames=00000000,00000000,00000000,00000000"));
+    /* 4. A duplicate of the display grant closed: kind=display, output-class. */
+    int grant_dup = desktop_dup(p, display, 0, false, 0); CHECK(grant_dup >= 0);
+    calls = klog_calls;
+    CHECK(!desktop_close(p, grant_dup));
+    CHECK(klog_calls == calls + 1 && picfreeze_has("kind=display output=1"));
+    /* 5. An install that finds the slot taken (channel_recv, surface_create). */
+    int out5 = picfreeze_presented(p, display);
+    calls = klog_calls;
+    fd_release_note(p, out5, 0, FD_NOTE_INSTALL_OVER, 0);
+    snprintf(want, sizeof(want), "path=install-over pid=%u fd=%d kind=surface output=1", p->pid, out5);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want));
+    /* 6. An over-release: the output description's last reference goes
+     * while the desktop's table still names it (every later present would
+     * read freed memory): recorded with the slot found by the table scan. */
+    struct desktop_description *victim = desktop_fd(p, out5);
+    calls = klog_calls;
+    victim->object.release(&victim->object);   /* the table's own reference, released by someone else */
+    snprintf(want, sizeof(want), "path=freed-installed pid=%u fd=%d kind=surface output=1 refs=0", p->pid, out5);
+    CHECK(klog_calls == calls + 1 && picfreeze_has(want));
+    printf("fx-picfreeze r2: %s\n", klog_last);
+    p->fds[out5] = (struct proc_fd){0};        /* the freed description leaves the fixture's table */
+    /* 7. Ordinary window surfaces (closed by the desktop once mapped): at
+     * most 4 records every 10 s; the next record counts the dropped ones. */
+    int plain[6];
+    for (unsigned i = 0; i < 6; i++) { plain[i] = surface_create(p, 3, 3, 1); CHECK(plain[i] >= 0); }
+    fd_note_other = (struct fd_note_budget){0};   /* step 2's spare closes used two */
+    calls = klog_calls;
+    for (unsigned i = 0; i < 5; i++) CHECK(!desktop_close_path(p, plain[i], FD_NOTE_CLOSE));
+    CHECK(klog_calls == calls + 4 && picfreeze_has("output=0"));
+    g_ticks += 10000;
+    CHECK(!desktop_close_path(p, plain[5], FD_NOTE_CLOSE));
+    CHECK(klog_calls == calls + 5 && picfreeze_has("output=0") && picfreeze_has("suppressed=1"));
+    /* 8. The desktop's channels are not recorded, nor a close that finds
+     * the number already empty (EBADF). */
+    calls = klog_calls;
+    int32_t pair[2]; CHECK(!channel_pair(p, pair));
+    CHECK(desktop_close(p, CIUKI_OPEN_MAX - 1) == -EBADF && klog_calls == calls);
+    CHECK(!desktop_close(p, pair[0]) && !desktop_close(p, pair[1]) && klog_calls == calls);
+    g_current->kstack = saved_kstack; g_current->user = saved_user;
+    puts("fx-picfreeze r2: desc-release records (close/dup2/kernel-close/display/install-over/freed, rate limit) PASS");
+}
+#endif
+/* fx-gldemo2 (T23 upd12q boot 70): a 3D client's claim refuses a desktop
+ * present tile only while one of its jobs runs; grant_present waits for that
+ * job a scheduler tick at a time (GRANT_PRESENT_CLAIM_WAIT_MS for the whole
+ * present) and writes the tile through the claim once it is parked with
+ * nothing queued for the scanout (fbdev.c present_begin_cpu), the claim
+ * staying the client's; a job that never parks ends the wait with EBUSY; a
+ * present refused for another reason (no 3D claim) does not wait. */
+static unsigned gd_schedules, gd_park_after;
+static void gd_job_parks(void)
+{
+    if (g_current->state != T_BLOCKED) return;   /* a preemption point, not the tile's sleep */
+    if (++gd_schedules == gd_park_after) { render3d_parked = true; render3d_park_screen = true; }
+}
+static unsigned gd_syncs;
+static int gd_sync(void *ctx) { (void)ctx; gd_syncs++; return 0; }
+static bool gd_cpu_ready(void *ctx) { (void)ctx; return true; }
+static unsigned gd_capabilities(void *ctx) { (void)ctx; return 1; }
+static void test_gldemo_present_wait(struct process *p, int32_t display, int fd, uint8_t *target, size_t bytes)
+{
+    static const struct accel_ops gd_ops = { .sync = gd_sync, .cpu_ready = gd_cpu_ready, .capabilities = gd_capabilities };
+    const struct accel_ops *saved = acceleration;
+    struct ciuki_rect r = { 0, 0, 1, 1, 4, 3 };
+    /* The client's job runs: drawing and accel_inflight are its own. */
+    acceleration = &gd_ops; gd_syncs = 0;
+    __atomic_store_n(&drawing, PRESENT_BUSY, __ATOMIC_RELEASE);
+    accel_inflight = true; render3d_pin_acceleration = &gd_ops; render3d_parked = render3d_park_screen = false;
+    CHECK(fbdev_render3d_claimed());
+    memset(target, 0x6b, bytes);
+    gd_schedules = 0; gd_park_after = 3; on_schedule = gd_job_parks;
+    CHECK(!grant_present(p, display, fd, &r) && gd_schedules == 3 && !gd_syncs);   /* the client's engine is not synchronised */
+    CHECK(target[device.pitch + 4] != 0x6b || target[device.pitch + 5] != 0x6b);   /* the tile was written */
+    CHECK(drawing == PRESENT_BUSY && accel_inflight && render3d_parked);         /* the claim stays the client's */
+    /* A job that never parks: bounded wait, then EBUSY (the frame keeps its damage). */
+    render3d_parked = render3d_park_screen = false;
+    gd_schedules = 0; gd_park_after = 0;
+    CHECK(grant_present(p, display, fd, &r) == -EBUSY && gd_schedules == GRANT_PRESENT_CLAIM_WAIT_MS);
+    /* Refused by something else (no 3D claim): no wait. */
+    accel_inflight = false; render3d_pin_acceleration = 0;
+    CHECK(!fbdev_render3d_claimed());
+    gd_schedules = 0;
+    CHECK(grant_present(p, display, fd, &r) == -EBUSY && !gd_schedules);
+    on_schedule = 0; __atomic_store_n(&drawing, 0, __ATOMIC_RELEASE); acceleration = saved;
+    printf("PASS fx-gldemo2: a desktop present waits for a running 3D job and passes its parked claim, bounded %u ms; other refusals do not wait\n",
+           GRANT_PRESENT_CLAIM_WAIT_MS);
+}
 static void test_desktop_present(void)
 {
     struct process *p;
@@ -908,6 +1094,7 @@ static void test_desktop_present(void)
         CHECK(grant_present(p, grants[0], fd, &invalid) == -EIO);
         desktop_resource.state = RS_ACTIVE;
     }
+    test_gldemo_present_wait(p, grants[0], fd, target, sizeof(target));
     test_command_transport(p,grants[0]);
     int wide_fd = surface_create(p, 2048, 2, 1); CHECK(wide_fd >= 0);
     /* f1-26: real syscall marshalling, grant ownership and software backend. */
@@ -1028,9 +1215,55 @@ static void test_desktop_present(void)
         CHECK(wide_target[y*pitch+8192] == 0x55 && wide_target[y*pitch+8194] == 0x55);
     }
     free(wide_target);
+    /* fx-t29 (img29 de346273 line 1041): an unobscured 320x200 DOS window
+     * presented straight from its surface (direct_px) at 1024x768x32. One
+     * presenter hold, write drain and preemption point per 1280-byte row
+     * cost 200 of each per frame; narrow rows now share the 4 KiB staging
+     * page (3 rows of 320 pixels), the bytes per hold of one full row. */
+    int dos_fd = surface_create(p, 320, 200, 1); CHECK(dos_fd >= 0);
+    struct surface *dos = desktop_fd(p, dos_fd)->u.surface;
+    for (unsigned i = 0; i < 320u*200u; i++) {
+        uint32_t value = 0xff000000u | (i*2654435761u >> 8);
+        memcpy((uint8_t *)P2V(surface_page(dos, i*4/PAGE_SIZE)) + i*4%PAGE_SIZE, &value, 4);
+    }
+    pitch = 1024*4; size = pitch*768;
+    uint8_t *screen = malloc(size); CHECK(screen); memset(screen, 0x55, size);
+    device = (struct fb_device){ .present = true, .width = 1024, .height = 768, .pitch = pitch,
+        .size = size, .mapped = screen, .bpp = 32, .red_size = 8, .red_pos = 16,
+        .green_size = 8, .green_pos = 8, .blue_size = 8, .blue_pos = 0, .handle = 0, .generation = 1 };
+    struct ciuki_rect window = { 0, 0, 352, 284, 320, 200 };
+    points = preempt_points; uploaded = display_uploads;
+    CHECK(!grant_present(p, grants[0], dos_fd, &window));
+    CHECK(preempt_points - points == 67); /* ceil(200/3); 200 before */
+    CHECK(display_uploads == uploaded + 1 && !display_full_frame && !presenting && !t->cleanup);
+    for (unsigned y = 0; y < 768; y++) for (unsigned x = 0; x < 1024; x++) {
+        uint32_t value; memcpy(&value, screen + y*pitch + x*4, 4);
+        bool inside = x >= 352 && x < 672 && y >= 284 && y < 484;
+        uint32_t want = inside ? (((y-284)*320+(x-352))*2654435761u >> 8) & 0xffffffu : 0x55555555u;
+        CHECK(value == want);
+    }
+    /* Bottom clip inside a band, and a narrow box with an odd source origin. */
+    struct ciuki_rect tail = { 7, 190, 900, 762, 120, 10 };
+    points = preempt_points;
+    CHECK(!grant_present(p, grants[0], dos_fd, &tail));
+    CHECK(preempt_points - points == 1); /* six visible rows of 120 pixels: one band */
+    for (unsigned y = 762; y < 768; y++) for (unsigned x = 900; x < 1020; x++) {
+        uint32_t value; memcpy(&value, screen + y*pitch + x*4, 4);
+        CHECK(value == ((((y-762+190)*320)+(x-900+7))*2654435761u >> 8 & 0xffffffu));
+    }
+    /* A mapping change between bands stops at the band boundary. */
+    points = preempt_points; on_preempt_point = present_mapping_change;
+    CHECK(grant_present(p, grants[0], dos_fd, &window) == -EIO);
+    CHECK(!on_preempt_point && preempt_points == points + 1 && !presenting && !t->cleanup && !t->operation);
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+    device.generation = 1;   /* the mapping change above made the display stale (-EIO) */
+    test_picfreeze_desc_release(p, grants[0]);
+#endif
+    free(screen);
     device = (struct fb_device){ 0 };
     desktop_clean(p);
     puts("desktop present: source/destination clipping, masks, padded pitch, bounds and quarantine PASS");
+    puts("fx-t29 DOS window direct present: 320-pixel rows in 4 KiB bands (67 presenter holds per 200-row frame, was 200), exact pixels, bottom clip and generation change PASS");
 }
 static unsigned setup_opens;
 static int setup_open_error;
@@ -1501,6 +1734,82 @@ static void test_native_v3_reports(void)
     puts("v3 observer: selected desktop only, exact live Win32 child, ordered nonduplicate phases; stdout not evidence PASS");
 }
 
+/* fx-accmisc (acc-netsurf-site-2, image 6c026c17): the browser probe stops
+ * the desktop's children right after the page report, while NetSurf's
+ * history thread is inside a durable FAT call (the profile lock's mkdir),
+ * which a stop does not cancel. On TCG that call ended 958 ms (site-1, PASS)
+ * and 1046 ms (site-2, FAIL: objects_equal=0 processes_equal=0) after the
+ * stop; the former 1000 ms bound of desktop_remove left NetSurf STOPPING at
+ * the ledger. The replay holds the child's thread in its kernel call for the
+ * measured times and runs the probe's cleanup order (children in PID order,
+ * then the desktop) through the production desktop_remove. */
+static struct proc_thread *teardown_thread;
+static uint64_t teardown_hold, teardown_stopped, teardown_ended;
+static void teardown_schedule(void)
+{
+    struct proc_thread *t=teardown_thread;
+    if (!t || !task_alive(t->task)) return;
+    if (!teardown_stopped && t->process->state==PROC_STOPPING) teardown_stopped=g_ticks;
+    if (teardown_stopped && g_ticks-teardown_stopped>=teardown_hold) {
+        /* The durable call returns; the trap boundary ends the STOPPING thread. */
+        t->in_syscall=false; task_kill(t->task,0); teardown_ended=g_ticks;
+        teardown_thread=0;   /* collection frees the thread record */
+    }
+}
+static void test_probe_teardown_inflight_call(void)
+{
+    const uint64_t holds[]={958,1046,PROBE_TEARDOWN_MS+500};
+    for (unsigned h=0;h<ARRAY_SIZE(holds);h++) {
+        g_current=&controller;
+        struct desktop_ledger initial,final; struct proc_ledger before,after;
+        desktop_snapshot(&initial); proc_snapshot(&before);
+        struct process *server,*demo,*browser,*w32srv;
+        make_process(proc_supervisor(),&server);
+        make_process(server,&demo);                                  /* pid order of the evidence: demo, netsurf, w32srv */
+        struct proc_thread *history=make_process(server,&browser);
+        make_process(server,&w32srv);
+        uint32_t browser_pid=browser->pid;
+        history->in_syscall=true;                                    /* inside mkdir when the probe stops it */
+        teardown_thread=history; teardown_hold=holds[h]; teardown_stopped=teardown_ended=0;
+        on_schedule=teardown_schedule;
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+        unsigned logged=klog_calls; klog_last[0]=0;
+#endif
+        /* probe_browser cleanup: the desktop's children, then the desktop */
+        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];
+        unsigned listed=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
+        for (unsigned i=0;i<listed;i++)
+            if (children[i].ppid==server->pid) desktop_remove(server,proc_find(children[i].pid));
+        desktop_remove(proc_supervisor(),server);
+        desktop_snapshot(&final); proc_snapshot(&after);
+        bool objects=desktop_ledgers_equal(&initial,&final), processes=native_proc_equal(&before,&after);
+        if (holds[h]<PROBE_TEARDOWN_MS) {
+            /* The stop waited for the call: zombie, reaped, ledger equal. */
+            CHECK(teardown_stopped && teardown_ended && teardown_ended-teardown_stopped>=holds[h]);
+            CHECK(!proc_find(browser_pid) && objects && processes);
+            if (holds[h]>1000) CHECK(teardown_ended-teardown_stopped>1000); /* site-2: past the former bound */
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+            CHECK(!strstr(klog_last,"teardown overdue"));
+#endif
+        } else {
+            /* A call longer than the bound is a real hang: reported, left STOPPING. */
+            struct process *left=proc_find(browser_pid);
+            CHECK(left && left->state==PROC_STOPPING && !teardown_ended && objects && !processes);
+#ifdef DESKTOP_TEST_KLOG_CAPTURE
+            char expected[64]; snprintf(expected,sizeof(expected),"teardown overdue pid=%u ",browser_pid);
+            CHECK(klog_calls>logged && strstr(klog_last,expected) && strstr(klog_last," in_call=1 "));
+#endif
+            /* The call ends later: PID 1 adopted the orphan and collects it. */
+            uint64_t deadline=g_ticks+holds[h];
+            while (proc_find(browser_pid) && g_ticks<deadline) { proc_collect(); task_sleep_ms(1); }
+            proc_snapshot(&after);
+            CHECK(!proc_find(browser_pid) && native_proc_equal(&before,&after));
+        }
+        on_schedule=0; teardown_thread=0;
+    }
+    puts("probe teardown: stopped child inside a durable call for 958/1046 ms (acc-netsurf-site-1/2) reaped before the ledger; past the bound reported overdue and collected by PID 1 PASS");
+}
+
 /* f2-31/f2-32: the optional app-case fields of the server's report (files=1 or note=1). */
 static void app_report(struct process *server, struct process *child, uint32_t control, const char *suffix)
 {
@@ -1929,10 +2238,17 @@ void desktop_spawn_host_finish(void)
 #endif
 int CIUKI_DESKTOP_HOST_MAIN(int argc, char **argv)
 {
+    if (fbdev_buffers_reserve()) return 1;
     setvbuf(stdout, 0, _IOLBF, 0);
     ram = calloc(HOST_PAGES, PAGE_SIZE); CHECK(ram);
     controller.state = T_RUNNING; g_current = &controller;
     proc_init();
+    if (argc==2 && !strcmp(argv[1],"--surfaces")) {
+        test_desktop_surfaces();
+        CHECK(!pages_used && !g_user_mappings && heap_blocks==1);
+        CHECK(!desktop_objects.descriptions && !desktop_objects.surfaces);
+        free(ram); puts("PASS surface reopen: same backing, descriptor lifetime, mapping rights and process isolation"); return 0;
+    }
     if (argc==2 && !strcmp(argv[1],"--isolation-records")) {
         test_native_v3_reports();
         uint8_t pixels[4]={0};device.present=true;device.mapped=pixels;device.size=sizeof(pixels);
@@ -1948,6 +2264,7 @@ int CIUKI_DESKTOP_HOST_MAIN(int argc, char **argv)
     }
     test_desktop_surfaces(); test_desktop_channels(); test_desktop_channel_peers(); test_desktop_scheduler_hints(); test_desktop_channel_rollback(); test_desktop_waits(); test_desktop_grants(); test_desktop_present(); test_setup_bootstrap(); test_pager_boot_fallback(); test_desktop_restart(); test_desktop_capture();
     test_native_reports(); test_native_v3_reports(); test_native_input_records(); test_native_app_reports(); test_native_controller(); test_native_diagnostics();
+    test_probe_teardown_inflight_call();
 #ifdef CIUKI_DESKTOP_PAYLOAD_BIN
     test_standin_controller_records();
 #endif

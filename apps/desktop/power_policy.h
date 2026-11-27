@@ -18,9 +18,9 @@
 enum { PP_HOME, PP_PORTABLE, PP_ALWAYS_ON };
 enum { PP_AC, PP_BATTERY, PP_SOURCES };
 enum { PP_STANDBY, PP_MONITOR, PP_DISKS, PP_TIMERS };
-enum { PP_ACTION_NONE, PP_ACTION_STANDBY, PP_ACTION_SHUTDOWN };
-enum { PP_BUTTON_SHUTDOWN, PP_BUTTON_STANDBY };
-enum { PP_LID_NONE, PP_LID_STANDBY, PP_LID_SHUTDOWN };
+enum { PP_ACTION_NONE, PP_ACTION_STANDBY, PP_ACTION_SHUTDOWN, PP_ACTION_HIBERNATE };
+enum { PP_BUTTON_SHUTDOWN, PP_BUTTON_STANDBY, PP_BUTTON_HIBERNATE };
+enum { PP_LID_NONE, PP_LID_STANDBY, PP_LID_SHUTDOWN, PP_LID_HIBERNATE };
 enum { PP_ALARM_NONE, PP_ALARM_LOW, PP_ALARM_CRITICAL };
 /* Windows 98 WM_POWERBROADCAST (winuser.h) event values. */
 #define PP_WM_POWERBROADCAST 0x0218u
@@ -48,8 +48,13 @@ struct pp_config {
     unsigned count;
     int active;                               /* scheme index; -1 until the user chose */
     struct pp_alarm low, critical;
-    int show_meter, password, power_button, lid;
+    int show_meter, password, power_button, lid, hibernate;
+    /* fx-powerdisp: panel brightness per power source (PP_AC, PP_BATTERY),
+     * percent 0..100 of the backlight's own scale, PP_BRIGHTNESS_NONE until
+     * the user chose one (power_brightness_ac=, power_brightness_dc=). */
+    int brightness[PP_SOURCES];
 };
+#define PP_BRIGHTNESS_NONE (-1)
 /* One reading of the call-73 record, as Windows 98's power meter shows it. */
 struct pp_summary {
     int valid;
@@ -95,14 +100,30 @@ int pp_action_effective(int action, int standby_available);
  * user's. The G32 interim desktop keeps desktop.cfg's lines. */
 #define PP_MACHINE_FILE "/system/settings/power.cfg"
 #define PP_MACHINE_MAX 127u
-struct pp_machine { int power_button, lid; };
-void pp_machine_defaults(struct pp_machine *);              /* Shut down, lid: none */
-/* power_button= and power_lid= lines (what the kernel service accepts);
- * returns the number of rejected lines, which keep the defaults. */
+/* fx-sshfix round 3 (lead decision 3): "Enable hibernation" is the
+ * computer's, not the user's: Windows 98 Power Management's Hibernate tab
+ * (a feature of the computer, "If the Hibernate tab is not displayed in
+ * Power Management, your computer does not support this feature", Resource
+ * Kit) and Windows' powercfg /hibernate, which reserves or removes the one
+ * hibernation file of the boot volume. power_hibernate=0|1 in power.cfg;
+ * `hibernate_set` is 0 while the file has no such line (written before this
+ * change): every session then keeps its own desktop.cfg value until the
+ * first administrator migrates it (pp_machine_migrate). */
+struct pp_machine { int power_button, lid, hibernate, hibernate_set; };
+void pp_machine_defaults(struct pp_machine *);              /* Shut down, lid: none, hibernation enabled (not set) */
+/* power_button=, power_lid= and power_hibernate= lines, each at most once
+ * (what the kernel service accepts); returns the number of rejected lines,
+ * which keep the defaults. */
 int pp_machine_parse(struct pp_machine *, const char *text, size_t n);
+/* power_hibernate= only when hibernate_set (a record never invents it). */
 size_t pp_machine_format(const struct pp_machine *, char *out, size_t cap); /* 0: no room */
+/* Button, lid and (when set) hibernation over a user's configuration. */
 void pp_machine_apply(struct pp_config *, const struct pp_machine *);
-void pp_machine_take(struct pp_machine *, const struct pp_config *);
+void pp_machine_take(struct pp_machine *, const struct pp_config *);   /* all three; hibernate_set = 1 */
+/* The one-time migration: a record without power_hibernate takes `own`'s
+ * value (the administrator who writes it: kernel service rule). 1 when it
+ * filled the value (the record must then be saved), else 0. */
+int pp_machine_migrate(struct pp_machine *, const struct pp_config *own);
 /* ---- end sec-k08 ---- */
 
 void pp_summarize(const struct ciuki_power_status *, struct pp_summary *);
@@ -121,4 +142,33 @@ int pp_alarm_step(struct pp_alarm_state *, const struct pp_config *, const struc
  * fell below 5 min, the charge fell below 10 % or moved by 3 % or more. */
 struct pp_broadcast_state { int primed, ac, flag, percent, seconds; };
 int pp_status_changed(struct pp_broadcast_state *, const struct pp_summary *);
+
+/* ---- fx-powerdisp (docs/design/power-display.md): the panel backlight.
+ * A record is usable when its version/size match, its method is not NONE
+ * and it has 2..32 levels. Percent <-> index maps the stored per-source
+ * value to the nearest firmware step (ties up). */
+int pp_backlight_usable(const struct ciuki_backlight *);
+uint32_t pp_brightness_index(int percent, uint32_t levels);
+int pp_brightness_percent(uint32_t index, uint32_t levels);
+/* One poll of the record. Returns PP_BL_* bits:
+ *  APPLY  *index is the stored level of the current source: at the first
+ *         usable record, after a change of power source, after a resume
+ *         (EVENTS.resumes moved) and when CAN_SET appears on a primed
+ *         method (fx-brightset: the ThinkPad \CMOS proof may finish after
+ *         the shell started), only with CAN_SET and a stored value;
+ *  STORED the firmware or its keys changed the level (`changes` moved) with
+ *         CAN_SET: the current source's stored percent was updated (save);
+ *  OSD    `changes` moved: show the on-screen level. */
+enum { PP_BL_APPLY = 1, PP_BL_STORED = 2, PP_BL_OSD = 4 };
+struct pp_backlight_state { int primed, source; uint32_t changes, resumes; int settable; };
+int pp_backlight_step(struct pp_backlight_state *, struct pp_config *, const struct pp_summary *,
+                      const struct ciuki_backlight *, uint32_t resumes, uint32_t *index);
+/* The user picked `index` (slider): stored for the current source; 1 when
+ * the stored value changed. */
+int pp_backlight_user(struct pp_config *, const struct pp_summary *, const struct ciuki_backlight *, uint32_t index);
+/* "Brightness: 60%" style label for the current level; the read-only and
+ * unknown cases have their own wording. */
+void pp_backlight_label(const struct ciuki_backlight *, char *out, size_t size);
+/* Per-battery line for the flyout: "Battery 1: 75% remaining (1 hr 30 min), discharging". */
+void pp_battery_line(const struct ciuki_power_battery *, unsigned number, char *out, size_t size);
 #endif

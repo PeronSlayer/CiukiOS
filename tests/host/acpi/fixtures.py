@@ -44,9 +44,27 @@ def generate(out):
     cases = ('inventory', 'ssdt', 'checksum', 'root64', 'dsdt64', 'length', 'aml', 'loop', 'sleep', 'write', 'region', 'osl', 'broker', 'pnp', 'page', 'allocation',
              'crs-bad', 'mem64', 'large', 'module-loop', 'rsdt', 'rsdp-checksum', 'pnp-bad', 'no-acpi', 'eisa', 'ec', 'module-write', 'start-failure',
              'serial', 'serial-disabled', 'serial-cid', 'serial-level', 'serial-low', 'serial-variable',
-             'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over')
+             'preempted', 'preempted-wall', 'starved', 't23-load', 't23-load-over',
+             'ddc', 'ddc-extensions', 'ddc-short', 'ddc-checksum', 'ddc-inactive', 'ddc-base-only')
     for case in cases:
         aml = base
+        if case.startswith('ddc'):
+            edid=bytearray(128);edid[1:7]=b'\xff'*6
+            edid[8:10]=b'\x4c\x2d';edid[18:20]=b'\x01\x04'
+            edid[126]=int(case in ('ddc-extensions','ddc-base-only'))
+            edid[127]=(-sum(edid))&255
+            if case=='ddc-checksum': edid[127]^=1
+            data=bytes(edid[:127] if case=='ddc-short' else edid)
+            if case=='ddc-extensions':
+                ext=bytearray(128);ext[0:3]=b'\x02\x03\x00';ext[127]=(-sum(ext))&255
+                data+=ext
+            body=b'\xa4'+buffer(data)
+            if case=='ddc-base-only':
+                # If (LEqual (Arg0, 1)) Return (base); Return (0).
+                body=pkg(b'\xa0',b'\x93\x68\x01'+body)+b'\xa4\x00'
+            ddc=pkg(b'\x14',b'_DDC\x01'+body)
+            aml=scope(b'\\_SB_',device('LCD0',name('_ADR',integer(0x80000400))+
+                      name('_DCS',integer(1 if case=='ddc-inactive' else 3))+ddc))
         if case.startswith('serial'):
             resources=b'\x4b\xf8\x03\x08\x23\x10\x00' + bytes([0 if case=='serial-level' else 9 if case=='serial-low' else 1]) + b'\x79\x00'
             if case=='serial-variable': resources=b'\x47\x01\xf8\x03\xf8\x04\x08\x08\x23\x10\x00\x01\x79\x00'
@@ -104,7 +122,7 @@ def generate(out):
                      'ec-events', 'ec-timeout', 'route', 'enable-timeout', 'rollback',
                      'init-failure', 'pts-failure', 'storm', 'thermal-change', 'global-lock',
                      'gpe-loop', 'shared-power', 'critical-battery', 'lid-open', 'battery-limit', 'eisa-button', 'cid-button', 'already-enabled',
-                     'provider-busy', 't23-legacy', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button')
+                     'provider-busy', 't23-legacy', 'video', 'video-index', 'video-none', 'tzp-poll', 'tzp-zero', 'tzp-ec', 'sleep-button', 's1', 's1-timeout', 's1-pts-failure', 's3', 's3-timeout', 's3-vector-failure', 's4', 's4-timeout', 's4-no-bios', 's4-legacy', 's4-enable-timeout')
     for case in runtime_cases:
         battery_info = [integer(2 if case == 'unit' else 0), integer(6000), integer(5000), integer(1), integer(11000),
                         integer(500), integer(100), integer(1), integer(1)] + [string('fixture')] * 4
@@ -132,6 +150,26 @@ def generate(out):
             sb += device('EC00', name('_HID',string('PNP0C09')) + name('_CRS',buffer(crs)) + name('_GPE',integer(1)) +
                          region + field + method('_Q42', b'\x86\\\x2e_SB_PWRB\x0a\x80') + method('READ',b'\xa4REG0'))
         if case == 'init-failure': sb += device('BAD0', method('_INI',pkg(b'\xa2',b'\x01\xa3')))
+        if case.startswith('video'):
+            # fx-powerdisp: ACPI Appendix B display adapter with _DOS and an
+            # LCD output (_ADR 0110h) with _BCL/_BCM/_BQC, shaped like the
+            # 2000-2004 laptop DSDTs Linux's acpi_video.c serves: _BCL[0]
+            # AC level, [1] battery level, then the levels. HKUP/HKDN raise
+            # the brightness-key notifications 0x86/0x87 on the output.
+            lcd_path = b'\\\x2f\x03_SB_VID_LCD0'
+            if case == 'video-index':
+                bcl = [100, 50] + [10 * i for i in range(1, 11)]
+                # _BCM: BRTV = Arg0; BIDX = Arg0 / 10 - 1 (the index _BQC returns).
+                bcm = b'\x70\x68\\BRTV' + b'\x78\x68' + integer(10) + b'\x00' + b'\\BIDX' + b'\x74\\BIDX\x01\\BIDX'
+                bqc = method('_BQC', b'\xa4\\BIDX')
+            else:
+                bcl = [100, 50, 10, 20, 30, 50, 70, 100]
+                bcm = b'\x70\x68\\BRTV'
+                bqc = method('_BQC', b'\xa4\\BRTV')
+            out_body = name('_ADR', integer(0x110)) + name('_BCL', package([integer(v) for v in bcl]))
+            if case != 'video-none': out_body += pkg(b'\x14', b'_BCM\x01' + bcm) + bqc
+            out_body += method('HKUP', b'\x86' + lcd_path + b'\x0a\x86') + method('HKDN', b'\x86' + lcd_path + b'\x0a\x87')
+            sb += device('VID_', name('_ADR', integer(0x00020000)) + pkg(b'\x14', b'_DOS\x01\x70\x68\\DOSV') + device('LCD0', out_body))
         thermal = name('_TMP', integer(3200))
         # fx-3 follow-up 2: _TZP present (5 s), zero, absent (other cases);
         # tzp-ec: _TMP reads the EC (Return((\_SB.EC00.REG0 * 10) + 2732)) and asks for 1 s.
@@ -153,8 +191,20 @@ def generate(out):
             thermal = region + field + method('_TMP', b'\xa4REG0') + name('_CRT',integer(3700))
         aml = scope(b'\\_SB_',sb) + scope(b'\\_TZ_',pkg(b'\x5b\x85',b'THRM'+thermal))
         aml += name('\\_S5_',package([integer(5),integer(5),integer(0),integer(0)]))
-        pts = pkg(b'\xa2',b'\x01\xa3') if case == 'pts-failure' else b'\x70\x68\\PTSV'
+        if case.startswith(('s1','s3','s4')):
+            aml += name('\\_S1_',package([integer(1),integer(1)]))
+            if case.startswith('s3'): aml += name('\\_S3_',package([integer(3),integer(3)]))
+            if case.startswith('s4'): aml += name('\\_S4_',package([integer(4),integer(4)]))
+            aml += name('\\_S0_',package([integer(0),integer(0)]))
+            for event in ('GTS','BFS','WAK'):
+                aml += name('\\'+event+'V',integer(0))
+                body=b'\x70\x68'+('\\'+event+'V').encode()
+                if event=='WAK': body+=b'\xa4'+package([integer(0),integer(0)])
+                aml += pkg(b'\x14',('_'+event).encode()+b'\x01'+body)
+        pts = pkg(b'\xa2',b'\x01\xa3') if case in ('pts-failure','s1-pts-failure') else b'\x70\x68\\PTSV'
         aml += name('\\PTSV',integer(0)) + pkg(b'\x14',b'_PTS\x01'+pts)
+        if case.startswith('video'):
+            aml += name('\\DOSV',integer(7)) + name('\\BRTV',integer(30)) + name('\\BIDX',integer(2))
         aml += scope(b'\\_GPE',method('_L00',pkg(b'\xa2',b'\x01\xa3') if case == 'gpe-loop' else b'\x86\\\x2e_SB_PWRB\x0a\x80'))
         image = bytearray(0x100000)
         dsdt = sdt('DSDT',aml); image[0x10000:0x10000+len(dsdt)] = dsdt
@@ -165,6 +215,13 @@ def generate(out):
         struct.pack_into('<I',fadt,56,0x600); struct.pack_into('<I',fadt,64,0x604)
         struct.pack_into('<I',fadt,80,0x620); fadt[88]=4; fadt[89]=2; fadt[92]=4
         if case == 'sleep-button': struct.pack_into('<I',fadt,112,1<<5)
+        if case.startswith(('s3','s4')):
+            facs=bytearray(64); facs[:4]=b'FACS'
+            struct.pack_into('<I',facs,4,64)
+            struct.pack_into('<I',facs,20,0 if case=='s4-no-bios' else 1)
+            image[0x17000:0x17040]=facs
+            struct.pack_into('<I',fadt,36,0x17000)
+            fadt[54]=0xf2
         fadt[9]=0; fadt[9]=-sum(fadt)&255
         image[0x14000:0x14000+len(fadt)] = fadt
         root=sdt('XSDT',struct.pack('<Q',0x14000)); image[0x16000:0x16000+len(root)] = root

@@ -121,6 +121,20 @@ int main(int argc, char **argv)
     char hwid[65];
     assert(!cp_hwid_lookup_json("{\"8086:2485\": \"INF Audio Name\"}", 0x8086, 0x2485, hwid, sizeof(hwid)) && !strcmp(hwid, "INF Audio Name"));
     assert(cp_hwid_lookup_json("{}", 0x8086, 0x2485, hwid, sizeof(hwid)));
+    /* fx-areafix2: the subsystem entry only on an exact match of both subsystem ids; the device key never
+     * matches inside a subsystem key, and a subsystem key never answers the device lookup. */
+    {
+        static const char db[] = "{\"8086:1031:1014:022d\": \"iSeries 2892 10/100 Ethernet Port\", "
+                                 "\"8086:1031\": \"Intel(R) PRO/100 VE Network Connection\"}";
+        static const char only_subsys[] = "{\"8086:1031:1014:022d\": \"iSeries 2892 10/100 Ethernet Port\"}";
+        assert(!cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0x1014, 0x022d, hwid, sizeof(hwid)) && !strcmp(hwid, "iSeries 2892 10/100 Ethernet Port"));
+        assert(cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0x1014, 0x0209, hwid, sizeof(hwid)));
+        assert(cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0x1014, 0, hwid, sizeof(hwid)));
+        assert(cp_hwid_lookup_json_subsys(db, 0x8086, 0x1031, 0, 0, hwid, sizeof(hwid)));
+        assert(!cp_hwid_lookup_json(db, 0x8086, 0x1031, hwid, sizeof(hwid)) && !strcmp(hwid, "Intel(R) PRO/100 VE Network Connection"));
+        assert(cp_hwid_lookup_json(only_subsys, 0x8086, 0x1031, hwid, sizeof(hwid)));
+        assert(cp_hwid_lookup_json(only_subsys, 0x1014, 0x022d, hwid, sizeof(hwid)));
+    }
     app.host = (struct cp_host){.pack_scan=pack_scan, .pack_preview=pack_preview, .pack_install=pack_install, .pack_remove=pack_remove, .load = settings_load, .devices = devices, .firmware = firmware, .display=display, .engine=engine, .network=network, .mixer=mixer, .power=action, .log_read=log_read, .autoplay_list=autoplay, .hwid_name = hwid_lookup, .usb_hwid_name = usb_hwid_lookup, .boot_load = boot_load, .boot_save = boot_save,
         .portrait = portrait, .screen_w = 1024, .screen_h = 768, .mem_total_k = 512 * 1024, .mem_free_k = 480 * 1024,
         .version = "0.9.0 pre-alpha", .build = "host-preview", .machine = "i686", .processes = 6, .fonts_path = argv[3]};
@@ -129,7 +143,7 @@ int main(int argc, char **argv)
     assert(app.page==CP_HOME && kind(DU_TREE)->count==CP_CATEGORIES);
     render(renders,"control-folder");
     unsigned seen[CP_PAGES]={0}, count=0;
-    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar"};
+    static const char *const page_files[]={"display","mouse","keyboard","sounds","datetime","system","devices","drivers","network","power","adapter","fonts","autoplay","programs","joystick","multimedia","users","passwords","regional","internet","addhw","access","taskbar","modems","telephony","notifications","themes","effects","desktop-web","printers","performance","default-programs","accwiz"};
     _Static_assert(sizeof(page_files)/sizeof(*page_files)==CP_PAGES,"every applet has a render filename");
     for (int cat=0;cat<CP_CATEGORIES;cat++) {
         du_focus(&ui,CP_CATEGORY); at_tap(&ui,DU_KEY_HOME);
@@ -142,13 +156,16 @@ int main(int argc, char **argv)
             if (!app.applet_items[row].icon16) fprintf(stderr,"missing applet icon: page=%d label=%s\n",page,app.applet_items[row].text[0]);
             assert(app.applet_items[row].icon16);
             du_focus(&ui,kind(DU_LISTVIEW)->id); at_tap(&ui,DU_KEY_HOME);
-            for (unsigned k=0;k<row;k++) at_tap(&ui,DU_KEY_RIGHT);   /* the applets are large icons: Right steps one icon */
-            at_tap(&ui,DU_KEY_ENTER); assert(app.page==page);
+            for (unsigned k=0;k<row;k++) at_tap(&ui,DU_KEY_DOWN);   /* Tiles form one vertical column. */
+            at_tap(&ui,DU_KEY_ENTER);
+            /* settings_catalog.h: Performance and Accessibility Wizard are appended navigation routes; cp_open lands
+             * on the page that hosts them (System's Performance tab, Accessibility's wizard view). */
+            assert(app.page==(page==CP_PERFORMANCE?CP_SYSTEM:page==CP_ACCESS_WIZARD?CP_ACCESS:page));
             char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[page]); render(renders,name);
-            assert(ui.count<DU_WIDGETS); click("Control Panel"); assert(app.page==CP_HOME);
+            assert(ui.count<DU_WIDGETS); if(page==CP_DESKTOP_WEB)click("Internet Options"); click("Control Panel"); assert(app.page==CP_HOME);
         }
     }
-    assert(count==CP_APPLETS && !seen[CP_ADAPTER] && !seen[CP_FONTS] && !seen[CP_DEVICES] && !seen[CP_DRIVERS]);
+    assert(count==CP_APPLETS && !seen[CP_ADAPTER] && seen[CP_FONTS]==1 && seen[CP_DEVICES]==1 && seen[CP_DRIVERS]==1);   /* fx-cpia3: Device Manager and Drivers are Control Panel rows */
     const int inspectors[]={CP_DEVICES,CP_DRIVERS,CP_ADAPTER,CP_FONTS};
     for (unsigned k=0;k<4;k++) {
         cp_open(&app,inspectors[k]); char name[64]; snprintf(name,sizeof(name),"control-%s",page_files[inspectors[k]]); render(renders,name);
@@ -255,11 +272,17 @@ int main(int argc, char **argv)
     sample.devices[0].id=CIUKI_DEVICE_ACCELERATOR_ID;
     strcpy(sample.devices[0].driver_display_name,"Recording display driver");
     strcpy(sample.devices[0].reason,"none"); sample.devices[0].accel_ready=1;
-    cp_engine_refresh(&app); assert(strstr(app.engine_line,"Recording display driver: active"));
+    cp_engine_refresh(&app); assert(!strcmp(app.chip_name,"Recording display driver") && !strcmp(app.engine_line,"2D acceleration: enabled"));
     sample.devices[0].state=CIUKI_DEVICE_QUARANTINED; strcpy(sample.devices[0].reason,"engine_timeout");
-    cp_engine_refresh(&app); assert(strstr(app.engine_line,"quarantined (engine_timeout)"));
+    cp_engine_refresh(&app); assert(strstr(app.engine_line,"2D acceleration: disabled:") && strstr(app.engine_line,"hardware error"));
     sample.devices[0].state=CIUKI_DEVICE_READY; sample.devices[0].accel_ready=0;
-    cp_engine_refresh(&app); assert(strstr(app.engine_line,"Recording display driver: software"));
+    cp_engine_refresh(&app); assert(strstr(app.engine_line,"2D acceleration: disabled:"));
+    sample.devices[0].accel_ready=1;
+    strcpy(sample.devices[0].reason,"attempt_retained");
+    app.host.accel_retry=action;
+    cp_engine_refresh(&app);
+    assert(!strcmp(app.engine_line,"2D acceleration: enabled") && app.retry_available);
+    assert(strstr(app.render3d_line,"the previous startup test did not finish"));
     puts("PASS device manager: nine categorized applets, keyboard navigation, bounded class tree, refresh, Properties, drivers/leases, system and preserving BOOT.CFG edits");
     return 0;
 }

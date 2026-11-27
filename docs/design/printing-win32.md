@@ -1,5 +1,59 @@
 # Win32 printing (G31)
 
+## fx-bc review fixes
+
+Raster and text EMFs share physical-page header generation. The selected
+point dimensions determine `rclFrame` in .01 mm, independently of truncated
+96-dpi raster pixels; `szlDevice` retains pixel geometry. Physical millimeter
+caps use the selected point dimensions as well. Each page captures its own
+paper and orientation, including ResetDC between pages. Letter, Legal and A4
+work in both orientations; supported custom sizes retain the same invariant.
+Explicit PostScript EMF jobs contain EMF bytes without a RAW PostScript prefix.
+
+The common worker pins each delivery route before output, so SetPrinterA/W
+levels 2 and 5 cannot apply a prior byte offset to a new port. Current
+[verification and sanitizer limits](../validation/fx-bc-pr.md) supersede the
+historical round-2 evidence below.
+
+## fx-bc update — round 2
+
+[Validation](../validation/fx-bc-pr.md) supersedes the G31 gaps recorded below.
+Non-PostScript GDI printer DCs default to EMF: tiled raster records for PCL,
+text records for Generic Text. PostScript and explicit RAW stay RAW. Conversion
+runs in the shared background worker and a bad page cannot partly print.
+This is a private sequence of standard EMFs, not foreign SPL-file import.
+
+DeviceCapabilitiesA/W report the supported paper, copies, orientation and
+logical resolution. GetPrinterDriverA/W pack levels 1, 2, 3 and 5, including
+proper double-NUL dependent-file lists. GetJob/EnumJobs A/W provide levels 1
+and 2, exact buffer sizes, owner/machine/time/page metadata, datatype, byte size
+and a DEVMODE. GetPrinter level 2 also includes its DEVMODE. Installed UNC
+connections enumerate with NETWORK attributes and can be opened by UNC name.
+
+DocumentPropertiesA/W now display a real USER modal Paper properties dialog,
+return OK/Cancel, preserve output on Cancel and merge only selected DEVMODE
+fields. AdvancedDocumentProperties and PrinterProperties use the same path;
+DM_UPDATE and SetPrinter levels 2/5 persist supported native settings under
+the configuration lock. Unsupported driver options fail explicitly. ResetDC
+preserves the DC handle, resets drawing/saved state and rejects an open page.
+The supported native drivers report their actual capabilities; vendor Windows
+printer-driver DLL loading is outside the established native driver model.
+
+Win32 publishes boot-aware owner and optional details records before the final
+job rename. W32R_PROCESS_OWNER's existing reply returns the current native boot
+counter in disposition; the new W32R_PRINT_NOTIFY=27 rings only the broker's
+own session queue. Neither request can choose another queue or signal target.
+Published jobs and queue/config controls notify immediately. The kernel syscall
+ABI is unchanged; public SDK records and the new RPC constant have literal ABI
+oracle checks, and the generated API reference is refreshed.
+
+WORK_OFFLINE, printer pause/purge and job pause/resume/restart/cancel/delete
+share the native queue. Network transmission is supplied by nw1 through the
+[private transport seam](printing-network-provider.md). The existing scalar
+GDI engine bounds printer surfaces and the native EMF player reports unsupported
+external records. Original applications, physical output and the merged network
+provider require lead runtime qualification; host tests make no such claim.
+
 ## Reference behaviour and implementation decision
 
 The Windows 98 Resource Kit, chapter 11, `wrkc11_1.htm` (local reference at
@@ -39,10 +93,13 @@ compatibility tree. No kernel syscall or service ABI is added.
 
 The facade implements local EnumPrinters/GetPrinter levels 1, 2, 4 and 5,
 default-printer selection, RAW document streaming, per-printer pause/resume/purge,
-EnumJobs level 1 and SetJob pause/resume/cancel/delete. Output buffers include
-records and strings with an exact byte requirement. Job enumeration snapshots
-metadata before packing it, so concurrent queue changes cannot enlarge a
-previously sized output record. Unknown network/provider flags and other levels
+GetJob/EnumJobs levels 1/2 and SetJob pause/resume/cancel/delete. Output buffers
+include records and strings with an exact byte requirement. ANSI and Unicode
+job queries capture the job, optional details and datatype once per request;
+sizing and packing consume that same private snapshot. Worker completion or
+slot reuse cannot enlarge a previously sized output record. The snapshot
+does not make separate spool files an atomic cross-file transaction.
+Unknown network/provider flags and other levels
 return explicit failures. [EnumPorts](https://learn.microsoft.com/en-us/windows/win32/printdocs/enumports)
 (fx-is5boot; the InstallShield 5 engine imports `EnumPortsA`) lists, for the
 local server only (NULL or empty name; any other name is ERROR_NOT_SUPPORTED as

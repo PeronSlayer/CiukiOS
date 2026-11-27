@@ -9,8 +9,12 @@
 #define DC32(dc) U32_PTR(dc)
 #define LOWORD_SB(x) ((UINT)(x) & 0xffffu)
 enum { BUTTON, EDIT, STATIC, LISTBOX, SCROLLBAR, COMBOBOX, COMBOLIST };
-static const char *const class_names[] = {"BUTTON",  "EDIT",      "STATIC",
-                                          "LISTBOX", "SCROLLBAR", "COMBOBOX",
+/* fx-filedlg: the system class names as Windows registers them (Microsoft
+ * Learn, About Window Classes, System Classes), which GetClassName returns;
+ * lookups stay case-insensitive. Programs compare them as written there
+ * (Wine's comdlg32 filedlg test: strcmp with "Edit"). */
+static const char *const class_names[] = {"Button",  "Edit",      "Static",
+                                          "ListBox", "ScrollBar", "ComboBox",
                                           "ComboLBox"};
 struct item {
   char *text;
@@ -43,6 +47,9 @@ struct control {
   int selection, anchor, caret, top, extent, horizontal;
   HWND list, edit, combo;
   BOOL dropped, extended_ui;
+  /* COMBOBOX: the combo itself is changing its edit's text (Wine combo.c
+   * CBF_NOEDITNOTIFY); CBN_EDITCHANGE/CBN_EDITUPDATE report user actions. */
+  BOOL quiet_edit;
   int drop_height, drop_width, field_height;
 };
 static struct control *control(HWND h) {
@@ -120,6 +127,31 @@ static BOOL is_push(UINT type) {
 static BOOL is_radio(UINT type) {
   return type == BS_RADIOBUTTON || type == BS_AUTORADIOBUTTON;
 }
+/* area3d round 2: the first owner-drawn paints of a process, with the
+ * visible part of the DC the parent's WM_DRAWITEM gets (an owner-drawn
+ * button that never appears on the trial machine either gets no WM_DRAWITEM
+ * or one whose DC shows nothing). Bounded: 48 records per process. */
+static void ownerdraw_record(HWND h, const struct u32_window *w, HDC dc, RECT item) {
+  static UINT records;
+  if (records >= 48)
+    return;
+  records++;
+  extern HANDLE W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(HANDLE, const char *);
+  extern int wsprintfA(char *, const char *, ...);
+  HANDLE gdi = GetModuleHandleA("gdi32.dll");
+  int(W32API * clip_box)(HDC, RECT *) = gdi ? GetProcAddress(gdi, "GetClipBox") : 0;
+  RECT box = {0, 0, 0, 0};
+  int type = clip_box ? clip_box(dc, &box) : -1;
+  RECT on_screen;
+  GetWindowRect(h, &on_screen);
+  char line[200];
+  wsprintfA(line, "[user32] ownerdraw hwnd=%u id=%u parent=%u item=%dx%d at=%d,%d clip=%d,%d-%d,%d type=%d",
+            U32_PTR(h), (UINT)w->id, U32_PTR(w->parent), (int)item.right, (int)item.bottom,
+            (int)on_screen.left, (int)on_screen.top, (int)box.left, (int)box.top, (int)box.right,
+            (int)box.bottom, type);
+  u32_debug_line(line);
+}
 static void button_paint(HWND h, HDC dc) {
   struct u32_window *w = u32_window(h);
   struct control *c = control(h);
@@ -138,6 +170,7 @@ static void button_paint(HWND h, HDC dc) {
                         dc,
                         r,
                         0};
+    ownerdraw_record(h, w, dc, r);
     SendMessageA(w->parent, WM_DRAWITEM, w->id, (LPARAM)&d);
     return;
   }
@@ -149,7 +182,10 @@ static void button_paint(HWND h, HDC dc) {
   const struct u32_font_info *f = font_of(c);
   UINT align = w->style & BS_CENTER;
   if (type == BS_GROUPBOX) {
-    fill(dc, r, brush);
+    /* fx-bc-w32q round 6: a group box draws its etched frame and its label
+     * only, never its interior (Wine 10.0 dlls/user32/button.c GB_Paint):
+     * a child created after it lies below it in the z-order, and the
+     * parent paints the background under both. */
     RECT edge = r;
     edge.top += f->height / 2;
     DrawEdge(dc, &edge, EDGE_ETCHED, BF_RECT);
@@ -253,8 +289,7 @@ static void button_click(HWND h) {
     c->check = (c->check + 1) % 3;
   else if (type == BS_AUTORADIOBUTTON) {
     radio_group_clear(h);
-    if ((c = control(h)))
-      c->check = BST_CHECKED;
+    SendMessageA(h, BM_SETCHECK, BST_CHECKED, 0);
   }
   changed(h);
   notify(h, BN_CLICKED);
@@ -281,8 +316,13 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     if (c->check == BST_INDETERMINATE && type != BS_3STATE &&
         type != BS_AUTO3STATE)
       c->check = BST_CHECKED;
-    if (is_radio(type) && c->check)
-      w->style |= WS_TABSTOP;
+    /* A radio's check state owns its tab-stop state (Wine 10.0 button.c,
+     * BM_SETCHECK). Otherwise every arrow-selected radio stays a tab stop. */
+    if (is_radio(type)) {
+      if (c->check) w->style |= WS_TABSTOP;
+      else w->style &= ~WS_TABSTOP;
+      u32_geometry_touch(); /* fx-xprocwin: the published style follows */
+    }
     changed(h);
     return 0;
   case BM_GETSTATE:
@@ -296,6 +336,7 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return 0;
   case BM_SETSTYLE:
     w->style = (w->style & ~0xffffu) | (wp & 0xffffu);
+    u32_geometry_touch(); /* fx-xprocwin */
     if (lp)
       changed(h);
     return 0;
@@ -313,6 +354,15 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   }
   case BM_GETIMAGE:
     return (LRESULT)c->image;
+  case WM_NCHITTEST:
+    /* fx-sfix-r7: a group box is transparent to the mouse, so the controls
+     * it frames (created after it, so below it) take the clicks (Wine 10.0
+     * dlls/user32/button.c ButtonWndProc_common: WM_NCHITTEST returns
+     * HTTRANSPARENT for BS_GROUPBOX). */
+    if (type == BS_GROUPBOX)
+      return HTTRANSPARENT;
+    *handled = 0;
+    return 0;
   case WM_LBUTTONDOWN:
   case WM_LBUTTONDBLCLK:
     if (type == BS_GROUPBOX)
@@ -383,10 +433,17 @@ static LRESULT button_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_SETFOCUS:
     if (w->style & BS_NOTIFY)
       notify(h, 6);
-    /* Keyboard focus checks an auto radio button (not a mouse press). */
-    if (type == BS_AUTORADIOBUTTON && !c->check && GetKeyState(1) >= 0 &&
-        u32_dialog_of(h) && !c->tracking && GetCapture() != h)
-      button_click(h);
+    /* fx-wormsauto: focus does not check a radio button. Windows and Wine
+     * 10.0 (dlls/user32/button.c WM_SETFOCUS) only send BN_CLICKED to the
+     * parent for an unchecked radio that is not being pressed; the dialog
+     * manager's arrow keys check an auto radio with BM_CLICK
+     * (dialog.c IsDialogMessageW). Checking here made the Tab or default
+     * focus of a dialog check the first radio of a group that the program
+     * had just cleared, as the InstallShield 5 restart page shows: two
+     * radios checked once the program checked its own. */
+    if ((type == BS_AUTORADIOBUTTON || type == BS_RADIOBUTTON) && !c->check &&
+        !c->tracking && !c->pressed)
+      notify(h, BN_CLICKED);
     changed(h);
     return 0;
   case WM_KILLFOCUS:
@@ -496,6 +553,11 @@ static BOOL static_text_style(struct u32_window *w) {
   return type == SS_LEFT || type == SS_CENTER || type == SS_RIGHT || type == SS_SIMPLE ||
          type == SS_LEFTNOWORDWRAP || type == SS_OWNERDRAW;
 }
+/* Diagnostic snapshot without sending arbitrary application callbacks. */
+const char *u32_static_text(struct u32_window *w) {
+  struct control *c=control(w->handle);
+  return c && c->kind==STATIC && static_text_style(w) ? c->text : 0;
+}
 static void static_paint_now(HWND h) {
   if (!IsWindowVisible(h))
     return;
@@ -516,6 +578,12 @@ static LRESULT static_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   switch (m) {
   case WM_GETDLGCODE:
     return DLGC_STATIC;
+  case WM_NCHITTEST:
+    /* fx-sfix-r7: a static control takes the mouse only with SS_NOTIFY
+     * (Wine 10.0 dlls/user32/static.c StaticWndProc_common: WM_NCHITTEST
+     * returns HTCLIENT with SS_NOTIFY, else HTTRANSPARENT); an etched frame
+     * or a label above other controls lets their clicks through. */
+    return (w->style & SS_NOTIFY) ? HTCLIENT : HTTRANSPARENT;
   case STM_SETICON:
   case STM_SETIMAGE: {
     HANDLE old = c->image;
@@ -573,11 +641,31 @@ static int char_width(struct control *c, const struct u32_font_info *f,
                       uint8_t ch) {
   return c->password ? f->widths[(uint8_t)c->password] : f->widths[ch];
 }
+/* EDIT tabs are measured from the start of each display line, in dialog
+ * units (four units per average character). Controls never reach GDI. */
+static int edit_advance(struct control *c, const struct u32_font_info *f,
+                        uint8_t ch, int x) {
+  if (c->password) return char_width(c,f,ch);
+  if (ch == '\t') {
+    int base = f->base_x > 0 ? f->base_x : 1;
+    if (c->tab_count > 1) {
+      for (UINT k=0;k<c->tab_count;k++) {
+        int stop = (int)((int64_t)c->tabs[k]*base/4);
+        if (stop > x) return stop-x;
+      }
+    }
+    int units = c->tab_count == 1 ? c->tabs[0] : 32;
+    int step = (int)((int64_t)units*base/4);
+    if (step < 1) step = 1;
+    return step - x % step;
+  }
+  return ch < 32 || ch == 127 ? 0 : char_width(c,f,ch);
+}
 static int span_width(struct control *c, const struct u32_font_info *f,
                       UINT from, UINT to) {
   int x = 0;
   for (UINT i = from; i < to && c->text[i]; i++)
-    x += c->text[i] == '\t' ? 0 : char_width(c, f, (uint8_t)c->text[i]);
+    x += edit_advance(c,f,(uint8_t)c->text[i],x);
   return x;
 }
 /* Line starts: hard breaks at CR LF; soft wrap when multiline without
@@ -614,7 +702,7 @@ static void layout(HWND h, struct control *c) {
       int x = 0;
       UINT space = 0;
       for (UINT i = at; i < end; i++) {
-        x += char_width(c, f, (uint8_t)c->text[i]);
+        x += edit_advance(c, f, (uint8_t)c->text[i],x);
         if (c->text[i] == ' ')
           space = i + 1;
         if (x > width && i > at) {
@@ -681,7 +769,7 @@ static UINT point_pos(HWND h, struct control *c, POINT p) {
   POINT origin = pos_point(h, c, at);
   x = origin.x;
   while (at < end) {
-    int cw = char_width(c, f, (uint8_t)c->text[at]);
+    int cw = edit_advance(c, f, (uint8_t)c->text[at],x-origin.x);
     if (p.x < x + cw / 2)
       break;
     x += cw;
@@ -826,30 +914,30 @@ static void edit_paint(HWND h, HDC dc) {
       break;
     UINT start = c->lines[line], end = line_end(c, (UINT)line);
     POINT p = pos_point(h, c, start);
-    char buffer[512];
-    UINT at = start;
     int x = p.x;
-    while (at < end) {
-      UINT n = 0;
+    for (UINT at=start;at<end;) {
+      char buffer[512]; UINT n=0;
       BOOL selected = show_sel && at >= a && at < b;
-      while (at + n < end && n < sizeof(buffer) &&
-             (show_sel && at + n >= a && at + n < b) == selected) {
-        buffer[n] = c->password ? c->password : c->text[at + n];
-        n++;
+      int width=0;
+      uint8_t ch=(uint8_t)c->text[at];
+      if (!c->password && (ch<32 || ch==127)) {
+        width=edit_advance(c,f,ch,x-p.x); n=1;
+      } else {
+        while (at+n<end && n<sizeof(buffer) &&
+               (show_sel && at+n>=a && at+n<b)==selected) {
+          ch=(uint8_t)c->text[at+n];
+          if (!c->password && (ch<32 || ch==127)) break;
+          buffer[n]=c->password ? c->password : (char)ch;
+          width+=char_width(c,f,ch); n++;
+        }
       }
-      int width = 0;
-      for (UINT i = 0; i < n; i++)
-        width += f->widths[(uint8_t)buffer[i]];
-      if (x + width >= fr.left && x < fr.right) {
+      if (x+width>=fr.left && x<fr.right) {
         if (selected)
-          u32_color_rect(dc,
-                         (RECT){x, p.y, x + width, p.y + f->height},
-                         GetSysColor(COLOR_HIGHLIGHT));
-        text_at(dc, x, p.y, buffer, (int)n,
-                selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ink);
+          u32_color_rect(dc,(RECT){x,p.y,x+width,p.y+f->height},GetSysColor(COLOR_HIGHLIGHT));
+        if (c->password || ((uint8_t)c->text[at]>=32 && (uint8_t)c->text[at]!=127))
+          text_at(dc,x,p.y,buffer,(int)n,selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ink);
       }
-      x += width;
-      at += n;
+      x+=width; at+=n;
     }
   }
   restore_font(dc, old);
@@ -899,6 +987,45 @@ static void clipboard_paste(HWND h) {
   }
   CloseClipboard();
 }
+static void edit_context_menu(HWND h, LPARAM lp) {
+  struct control *c = control(h);
+  if (!c || !IsWindowEnabled(h)) return;
+  if (GetFocus() != h) SetFocus(h);
+  c = control(h);
+  if (!c) return;
+  POINT p = {(int16_t)lp, (int16_t)(lp >> 16)};
+  if (lp == (LPARAM)-1) {
+    p = pos_point(h, c, c->caret_pos);
+    p.y += font_of(c)->height;
+    ClientToScreen(h, &p);
+  }
+  BOOL selected = sel_low(c) != sel_high(c);
+  BOOL writable = !c->readonly, password = !!c->password;
+  BOOL undo = c->undo != 0, has_text = !!c->text[0];
+  HMENU menu = CreatePopupMenu();
+  if (!menu) return;
+  const char *labels[] = {"&Undo", "Cu&t", "&Copy", "&Paste", "&Delete", "Select &All"};
+  BOOL enabled[] = {writable && undo, writable && selected && !password,
+                     selected && !password,
+                     writable && (IsClipboardFormatAvailable(CF_TEXT) || IsClipboardFormatAvailable(CF_UNICODETEXT)),
+                     writable && selected, has_text};
+  for (UINT i = 0; i < 6; i++)
+    if (!AppendMenuA(menu, MF_STRING | (enabled[i] ? 0 : MF_GRAYED), i + 1, labels[i])) { DestroyMenu(menu); return; }
+  UINT command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, 0);
+  DestroyMenu(menu);
+  if (!IsWindow(h) || !command || command > 6 || !enabled[command - 1]) return;
+  c = control(h);
+  if (!c || (c->readonly && command != 3 && command != 6)) return;
+  static const UINT messages[] = {EM_UNDO, 0x300, 0x301, 0x302, 0x303, EM_SETSEL};
+  SendMessageA(h, messages[command - 1], 0, command == 6 ? -1 : 0);
+}
+
+/* The edit portion of a combo box: a child of a COMBOBOX control. */
+static BOOL edit_in_combo(HWND h) {
+  struct u32_window *w = u32_window(h);
+  struct control *parent = w && w->parent ? control(w->parent) : 0;
+  return parent && parent->kind == COMBOBOX;
+}
 static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
   struct u32_window *w = u32_window(h);
@@ -916,7 +1043,13 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return code;
   }
   case WM_SETTEXT: {
-    char *p = dup_text((const char *)lp, c->limit < TEXT_MAX ? c->limit : TEXT_MAX);
+    /* fx-bc-w32q round 5: the text limit binds what the user types, not
+     * WM_SETTEXT (Microsoft Learn, EM_LIMITTEXT: "does not affect ... the
+     * length of the text copied to the edit control by the WM_SETTEXT
+     * message"; Wine 10.0 dlls/user32/edit.c EDIT_WM_SetText replaces the
+     * text with honor_limit FALSE). A tree view's label editor (limit
+     * MAX_PATH - 1) takes a longer WM_SETTEXT whole. */
+    char *p = dup_text((const char *)lp, TEXT_MAX);
     if (!p)
       return 0;
     u32_free(c->text);
@@ -927,8 +1060,16 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     c->first_line = c->xoffset = 0;
     c->modified = 0;
     edit_refresh(h);
-    notify(h, EN_UPDATE);
-    notify(h, EN_CHANGE);
+    /* EN_CHANGE "is not sent when the ES_MULTILINE style is used and the
+     * text is sent through WM_SETTEXT" (Microsoft EN_CHANGE remarks); Wine
+     * 10.0 edit.c EDIT_WM_SetText also omits EN_UPDATE/EN_CHANGE for the
+     * edit portion of a combo box. Otherwise a parent reacting to
+     * CBN_EDITCHANGE with CB_SETCURSEL (Wine COMDLG32 ChooseFont) recurses
+     * without bound through the combo's own text synchronisation. */
+    if (!multiline(w) && !edit_in_combo(h)) {
+      notify(h, EN_UPDATE);
+      notify(h, EN_CHANGE);
+    }
     return 1;
   }
   case WM_GETTEXT: {
@@ -975,6 +1116,7 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case EM_SETREADONLY:
     c->readonly = !!wp;
     w->style = wp ? w->style | ES_READONLY : w->style & ~ES_READONLY;
+    u32_geometry_touch(); /* fx-xprocwin */
     changed(h);
     return 1;
   case EM_SETPASSWORDCHAR:
@@ -982,6 +1124,9 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return 0;
     c->password = (char)wp;
     w->style = wp ? w->style | ES_PASSWORD : w->style & ~ES_PASSWORD;
+    /* fx-xprocwin: the published style and text follow (a password edit's
+     * text is never published: runtime.c published_title). */
+    u32_geometry_touch();
     edit_refresh(h);
     return 0;
   case EM_GETPASSWORDCHAR:
@@ -1112,12 +1257,18 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     return (LRESULT)((pos & 0xffffu) | (line_of(c, pos) << 16));
   }
   case EM_SETTABSTOPS:
-    if (wp > 32 || (!lp && wp))
+    if (!multiline(w) || wp > 32 || (!lp && wp))
       return 0;
+    for (UINT i=0;i<wp;i++)
+      if (((const int *)lp)[i]<=0 || (i && ((const int *)lp)[i]<=((const int *)lp)[i-1])) return 0;
     c->tab_count = (UINT)wp;
     for (UINT i = 0; i < wp; i++)
       c->tabs[i] = ((const int *)lp)[i];
+    layout(h,c);
     return 1;
+  case WM_CONTEXTMENU:
+    edit_context_menu(h, lp);
+    return 0;
   case 0x300: /* WM_CUT */
     if (!c->readonly && sel_low(c) != sel_high(c)) {
       clipboard_copy(h, c);
@@ -1190,6 +1341,7 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     }
     return 0;
   case WM_KEYDOWN: {
+    if (wp == VK_F10 || wp == VK_APPS) return DefWindowProcA(h, m, wp, lp);
     BOOL shift = GetKeyState(VK_SHIFT) < 0, ctrl = GetKeyState(VK_CONTROL) < 0;
     struct u32_window *parent = u32_window(w->parent);
     if (parent && parent->control &&
@@ -1197,6 +1349,10 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         (wp == VK_UP || wp == VK_DOWN || wp == 0x73 || wp == VK_RETURN ||
          wp == VK_ESCAPE))
       return SendMessageA(w->parent, WM_KEYDOWN, wp, lp);
+    if ((wp == VK_RETURN || (wp == VK_ESCAPE && multiline(w))) &&
+        u32_dialog_control_key(h, (UINT)wp,
+                               multiline(w) && (w->style & ES_WANTRETURN)))
+      return 0;
     if (wp == VK_TAB && multiline(w) && u32_dialog_of(h)) {
       SendMessageA(u32_dialog_of(h), WM_NEXTDLGCTL, shift, 0);
       return 0;
@@ -1265,6 +1421,10 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   }
   case WM_CHAR: {
     BOOL ctrl = GetKeyState(VK_CONTROL) < 0;
+    if (ctrl && wp == 1) { /* Ctrl+A: selection is also allowed in read-only edits. */
+      set_selection(h, 0, len);
+      return 0;
+    }
     if (ctrl && (wp == 3 || wp == 24 || wp == 22 || wp == 26)) {
       SendMessageA(h, wp == 3 ? 0x301 : wp == 24 ? 0x300 : wp == 22 ? 0x302
                                                                     : EM_UNDO,
@@ -1328,14 +1488,46 @@ static LRESULT edit_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
 }
 
 /* ---- LISTBOX ---------------------------------------------------------- */
+/* fx-bc-w32q round 5: the list-box style of a window the list code works
+ * for. A combo box forwards its list messages (CB_GETCURSEL ->
+ * LB_GETCURSEL, CB_ADDSTRING, ...) with its own CBS_ style, whose bits
+ * mean other things as LBS_ bits (CBS_DISABLENOSCROLL 0x800 is
+ * LBS_EXTENDEDSEL, so a combo box with it answered CB_GETCURSEL with the
+ * caret, -1, after CB_SETCURSEL: Wine's ChooseFont kept no face and no
+ * script; CBS_HASSTRINGS 0x200 is LBS_MULTICOLUMN, CBS_AUTOHSCROLL 0x40 is
+ * LBS_HASSTRINGS, CBS_DROPDOWN 2 is LBS_SORT). Its list behaves as the
+ * list box Windows gives a combo box (Wine 10.0 dlls/user32/combo.c
+ * COMBO_Create: CBS_OWNERDRAWFIXED/VARIABLE kept, CBS_SORT -> LBS_SORT,
+ * CBS_HASSTRINGS -> LBS_HASSTRINGS, CBS_NOINTEGRALHEIGHT ->
+ * LBS_NOINTEGRALHEIGHT, CBS_DISABLENOSCROLL -> LBS_DISABLENOSCROLL); the
+ * combo box sends its own CBN_ notifications, so no LBS_NOTIFY. */
+#ifndef CBS_DISABLENOSCROLL
+#define CBS_DISABLENOSCROLL 0x800u
+#endif
+static DWORD combo_list_style(DWORD s) {
+  DWORD l = s & (WS_VSCROLL | CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE);
+  if (s & CBS_SORT)
+    l |= LBS_SORT;
+  if (s & CBS_HASSTRINGS)
+    l |= LBS_HASSTRINGS;
+  if (s & CBS_NOINTEGRALHEIGHT)
+    l |= LBS_NOINTEGRALHEIGHT;
+  if (s & CBS_DISABLENOSCROLL)
+    l |= LBS_DISABLENOSCROLL;
+  return l;
+}
+static DWORD list_style(const struct u32_window *w) {
+  const struct control *c = w->control;
+  return c && c->kind == COMBOBOX ? combo_list_style(w->style) : w->style;
+}
 static BOOL multi_select(struct u32_window *w) {
-  return !!(w->style & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL));
+  return !!(list_style(w) & (LBS_MULTIPLESEL | LBS_EXTENDEDSEL));
 }
 static BOOL owner_drawn(struct u32_window *w) {
-  return !!(w->style & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE));
+  return !!(list_style(w) & (LBS_OWNERDRAWFIXED | LBS_OWNERDRAWVARIABLE));
 }
 static BOOL has_strings(struct u32_window *w) {
-  return !owner_drawn(w) || (w->style & LBS_HASSTRINGS);
+  return !owner_drawn(w) || (list_style(w) & LBS_HASSTRINGS);
 }
 static void clear_items(struct control *c) {
   for (UINT i = 0; i < c->count; i++)
@@ -1352,12 +1544,22 @@ static int list_rows(HWND h, struct control *c) {
   int n = c->item_height ? r.bottom / (int)c->item_height : 1;
   return n > 0 ? n : 1;
 }
+/* GetListBoxInfo (Windows 98 USER, Microsoft "GetListBoxInfo"; Wine 10.0
+ * dlls/user32/listbox.c LB_GETLISTBOXINFO): the number of items per column,
+ * i.e. the rows the list box shows. */
+DWORD W32API GetListBoxInfo(HWND h) {
+  U32_GUARD;
+  struct control *c = control(h);
+  if (!c || (c->kind != LISTBOX && c->kind != COMBOLIST))
+    return 0;
+  return (DWORD)list_rows(h, c);
+}
 static void list_scrollbar(HWND h, struct control *c) {
   struct u32_window *w = u32_window(h);
-  if (!w || !c->vertical_bar || (w->style & LBS_MULTICOLUMN))
+  if (!w || !c->vertical_bar || (list_style(w) & LBS_MULTICOLUMN))
     return;
   SCROLLINFO s = {sizeof(s),
-                  SIF_ALL | (w->style & LBS_DISABLENOSCROLL ? SIF_DISABLENOSCROLL
+                  SIF_ALL | (list_style(w) & LBS_DISABLENOSCROLL ? SIF_DISABLENOSCROLL
                                                             : 0),
                   0,
                   c->count ? (int)c->count - 1 : 0,
@@ -1378,9 +1580,26 @@ static void list_show(HWND h, struct control *c, int index) {
     c->top = 0;
   list_scrollbar(h, c);
 }
+/* fx-claude-w32ui: a fixed-height owner-drawn list box is measured once,
+ * at creation, with itemID -1: the answer is the height of every item and
+ * survives WM_SETFONT (Wine 10.0 dlls/user32/listbox.c LISTBOX_Create; an
+ * owner-drawn list keeps its height in LISTBOX_SetFont). The drop-down
+ * list of a combo box takes the combo's measured height instead
+ * (combo_open), as Wine's list takes lphc->fixedOwnerDrawHeight. */
+static void measure_fixed(HWND h, struct control *c) {
+  struct u32_window *w = u32_window(h);
+  if (c->kind != LISTBOX || !(list_style(w) & LBS_OWNERDRAWFIXED) ||
+      (list_style(w) & LBS_OWNERDRAWVARIABLE))
+    return;
+  MEASUREITEMSTRUCT m = {2u, w->id, (UINT)-1, 0, c->item_height, 0};
+  SendMessageA(w->parent ? w->parent : w->owner, WM_MEASUREITEM, w->id,
+               (LPARAM)&m);
+  if ((c = control(h)) && m.itemHeight && m.itemHeight < 256)
+    c->item_height = m.itemHeight;
+}
 static void measure_item(HWND h, struct control *c, UINT at) {
   struct u32_window *w = u32_window(h);
-  if (!(w->style & LBS_OWNERDRAWVARIABLE))
+  if (!(list_style(w) & LBS_OWNERDRAWVARIABLE))
     return;
   MEASUREITEMSTRUCT m = {c->kind == COMBOLIST ? 3u : 2u, w->id, at, 0,
                          c->item_height, c->items[at].data};
@@ -1404,7 +1623,10 @@ static int list_compare(HWND h, struct control *c, const struct item *a,
     DWORD locale;
   } compare = {c->kind == COMBOLIST ? 3u : 2u, w->id, h, 0, a->data, (UINT)-1,
                (uintptr_t)value, 0};
-  return (int)SendMessageA(w->parent, WM_COMPAREITEM, w->id, (LPARAM)&compare);
+  /* fx-claude-w32ui: a combo's drop-down list (a popup owned by the combo)
+   * asks the combo, which forwards to its parent as ODT_COMBOBOX. */
+  return (int)SendMessageA(w->parent ? w->parent : w->owner, WM_COMPAREITEM,
+                           w->id, (LPARAM)&compare);
 }
 static int list_add(HWND h, struct control *c, int at, LPARAM value,
                     BOOL sort) {
@@ -1459,13 +1681,54 @@ static int list_add(HWND h, struct control *c, int at, LPARAM value,
 }
 /* f5-20B: LB_DIR, LB_ADDFILE and CB_DIR (DlgDirList) over the KERNEL32
  * file search. Directories are listed as "[name]", drives as "[-x-]".
- * Without DDL_EXCLUSIVE, files with no read-only, hidden or system
- * attribute are listed plus those whose attributes were requested; with it,
- * only files having a requested attribute. Returns the index of the last
- * item added. */
+ * Returns the index of the last item added.
+ *
+ * fx-claude-w32ui: the semantics of Windows 98 USER (Microsoft DlgDirList,
+ * DDL_*; Wine 10.0 dlls/user32/listbox.c LISTBOX_Directory and
+ * LISTBOX_FindFileStrPos), which comdlg32's Windows 3.1-style file dialog
+ * relies on (Half-Life's InstallShield "Choose Folder"):
+ * - DDL_DRIVES | DDL_EXCLUSIVE alone lists the drives and scans no
+ *   directory (the drive combo listed the current directory's files
+ *   ahead of "[-c-]" and selected one of them as the current drive);
+ * - with DDL_EXCLUSIVE a file is listed only when its read-only, hidden,
+ *   system and archive bits equal the requested ones (Wine's equality
+ *   test; DDL_EXCLUSIVE | DDL_READWRITE is the plain read/write files),
+ *   so DDL_DIRECTORY | DDL_EXCLUSIVE is the directories plus any file
+ *   with all four bits clear; without it, hidden and system files need their
+ *   attribute while read-only and archive files are always listed, as the
+ *   DOS Find First search attribute ignores those two bits;
+ * - items are inserted in file order whatever the sort style: files,
+ *   then "[directory]", then "[-drive-]", each group case-insensitively;
+ * - a drive is listed when its root has a type (GetDriveType above
+ *   DRIVE_NO_ROOT_DIR), from GetLogicalDrives when that is unavailable. */
 #define DDL_DIRECTORY 0x10u
 #define DDL_DRIVES 0x4000u
 #define DDL_EXCLUSIVE 0x8000u
+static int file_order(const char *s, const char *p) {
+  if (p[0] == '[') {
+    if (s[0] != '[')
+      return -1;
+    if (p[1] == '-')
+      return s[1] == '-' ? (int)(uint8_t)u32_lower(u32_scalar((uint8_t)s[2])) -
+                               (int)(uint8_t)u32_lower(u32_scalar((uint8_t)p[2]))
+                         : -1;
+    return s[1] == '-' ? 1 : u32_stricmp(s, p);
+  }
+  return s[0] == '[' ? 1 : u32_stricmp(s, p);
+}
+static int dir_insert(HWND h, UINT add, const char *text) {
+  struct control *c = control(h);
+  if (!c)
+    return LB_ERR;
+  UINT at = c->count;
+  for (UINT i = 0; i < c->count; i++)
+    if (file_order(text, c->items[i].text ? c->items[i].text : "") < 0) {
+      at = i;
+      break;
+    }
+  return (int)SendMessageA(h, add == CB_ADDSTRING ? CB_INSERTSTRING : LB_INSERTSTRING,
+                           at, (LPARAM)text);
+}
 static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
   HANDLE(W32API * first)(const char *, void *) =
       (HANDLE(W32API *)(const char *, void *))u32_kernel("FindFirstFileA");
@@ -1473,10 +1736,12 @@ static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
       (BOOL(W32API *)(HANDLE, void *))u32_kernel("FindNextFileA");
   BOOL(W32API * close)(HANDLE) = (BOOL(W32API *)(HANDLE))u32_kernel("FindClose");
   DWORD(W32API * drives)(void) = (DWORD(W32API *)(void))u32_kernel("GetLogicalDrives");
+  DWORD(W32API * drive_type)(const char *) =
+      (DWORD(W32API *)(const char *))u32_kernel("GetDriveTypeA");
   int last = LB_ERR;
   if (!spec || !*spec)
     spec = "*.*";
-  if (first && next && close) {
+  if (attrib != (DDL_DRIVES | DDL_EXCLUSIVE) && first && next && close) {
     /* WIN32_FIND_DATAA: attributes at 0, file name at 44 (260 bytes). */
     uint8_t data[320];
     HANDLE f = first(spec, data);
@@ -1485,6 +1750,10 @@ static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
         DWORD fa = w32_u32(data);
         char *name = (char *)data + 44, text[264];
         name[259] = 0;
+        /* FindFirstFile enumerates hidden/system entries too. The DDL
+         * flags apply to directories as well as ordinary files. */
+        if ((fa & 0x6u) & ~attrib)
+          continue;
         if (fa & 0x10u) {
           if (!(attrib & DDL_DIRECTORY) || !u32_stricmp(name, "."))
             continue;
@@ -1495,34 +1764,42 @@ static int dir_fill(HWND h, UINT add, UINT attrib, const char *spec) {
           text[n + 1] = 0;
         } else {
           UINT special = fa & 0x27u; /* read-only, hidden, system, archive */
-          BOOL take = attrib & DDL_EXCLUSIVE
-                          ? (special & attrib) != 0 ||
-                                (!(attrib & 0x27u) && !(fa & 0x7u))
-                          : !((fa & 0x7u) & ~attrib);
+          /* fx-claude-w32ui review P2: with DDL_EXCLUSIVE the file's four
+           * attribute bits must equal the requested ones, so
+           * DDL_EXCLUSIVE | DDL_READWRITE (0) lists the plain read/write
+           * files alone (Wine 10.0 LISTBOX_Directory). */
+          BOOL take = attrib & DDL_EXCLUSIVE ? special == (attrib & 0x27u)
+                                             : !((fa & 0x6u) & ~attrib);
           if (!take)
             continue;
           u32_strcpy(text, sizeof(text), name);
         }
-        int at = (int)SendMessageA(h, add, 0, (LPARAM)text);
+        int at = dir_insert(h, add, text);
         if (at < 0) {
           close(f);
           return at;
         }
-        last = at;
+        /* The last item's index as it stands after this insertion moved
+         * earlier ones (Wine 10.0 LISTBOX_Directory maxinsert). */
+        last = at <= last ? last + 1 : at;
       } while (next(f, data));
       close(f);
     }
   }
-  if ((attrib & DDL_DRIVES) && drives) {
-    DWORD mask = drives();
-    for (UINT d = 0; d < 26; d++)
-      if (mask & (1u << d)) {
-        char text[6] = {'[', '-', (char)('a' + d), '-', ']', 0};
-        int at = (int)SendMessageA(h, add, 0, (LPARAM)text);
-        if (at < 0)
-          return at;
-        last = at;
-      }
+  if (attrib & DDL_DRIVES) {
+    DWORD mask = drive_type ? 0x3ffffffu : drives ? drives() : 0;
+    for (UINT d = 0; d < 26; d++) {
+      if (!(mask & (1u << d)))
+        continue;
+      char root[4] = {(char)('A' + d), ':', '\\', 0};
+      if (drive_type && drive_type(root) <= 1)
+        continue;
+      char text[6] = {'[', '-', (char)('a' + d), '-', ']', 0};
+      int at = dir_insert(h, add, text);
+      if (at < 0)
+        return at;
+      last = at <= last ? last + 1 : at;
+    }
   }
   return last;
 }
@@ -1573,10 +1850,10 @@ static int item_at(HWND h, struct control *c, POINT p) {
 static void list_select(HWND h, struct control *c, int index, UINT keys,
                         BOOL from_mouse) {
   struct u32_window *w = u32_window(h);
-  if (index < 0 || index >= (int)c->count || (w->style & LBS_NOSEL))
+  if (index < 0 || index >= (int)c->count || (list_style(w) & LBS_NOSEL))
     return;
   BOOL shift = !!(keys & 4), ctrl = !!(keys & 8);
-  if (w->style & LBS_EXTENDEDSEL) {
+  if (list_style(w) & LBS_EXTENDEDSEL) {
     if (shift && c->anchor >= 0) {
       int a = c->anchor < index ? c->anchor : index,
           b = c->anchor > index ? c->anchor : index;
@@ -1594,7 +1871,7 @@ static void list_select(HWND h, struct control *c, int index, UINT keys,
       c->items[index].selected = 1;
       c->anchor = index;
     }
-  } else if (w->style & LBS_MULTIPLESEL) {
+  } else if (list_style(w) & LBS_MULTIPLESEL) {
     if (from_mouse)
       c->items[index].selected = !c->items[index].selected;
   } else
@@ -1602,6 +1879,43 @@ static void list_select(HWND h, struct control *c, int index, UINT keys,
   c->caret = index;
   list_show(h, c, index);
   changed(h);
+}
+/* USER owns the item clip. A parent's opaque fill (or an oversized icon)
+ * cannot paint adjacent rows, the combo button or a non-client scrollbar.
+ * Restore all DC state after the callback, including its own clip changes.
+ * Microsoft DRAWITEMSTRUCT; Wine listbox.c/combo.c set_control_clipping. */
+static void draw_owner_item(HWND target, UINT id, DRAWITEMSTRUCT *d) {
+  const struct u32_graphics *g = u32_graphics();
+  if (!g || !g->save_dc || !g->restore_dc || !g->intersect_clip_rect)
+    return;
+  int saved = g->save_dc(DC32(d->hDC));
+  if (!saved)
+    return;
+  if (g->intersect_clip_rect(DC32(d->hDC), d->rcItem.left, d->rcItem.top,
+                             d->rcItem.right, d->rcItem.bottom))
+    SendMessageA(target, WM_DRAWITEM, id, (LPARAM)d);
+  g->restore_dc(DC32(d->hDC), saved);
+}
+/* fx-syscolor round 3 (lead decision 5): list rows are clipped to the list's
+ * client area, as on Windows, where the list is a window whose border is
+ * non-client (Wine 10.0 user32/combo.c COMBO_Create: the CBS_SIMPLE list is a
+ * child ComboLBox with WS_EX_CLIENTEDGE; the drop-down ComboLBox has
+ * WS_BORDER). A partly visible last row drew its lower part over the sunken
+ * edge (CBS_SIMPLE) or the frame (drop-down list). Returns the SaveDC level for
+ * rows_unclip, or 0 when nothing was saved. */
+static int rows_clip(HDC dc, RECT area) {
+  const struct u32_graphics *g = u32_graphics();
+  if (!g || !g->save_dc || !g->restore_dc || !g->intersect_clip_rect)
+    return 0;
+  int saved = g->save_dc(DC32(dc));
+  if (saved)
+    g->intersect_clip_rect(DC32(dc), area.left, area.top, area.right, area.bottom);
+  return saved;
+}
+static void rows_unclip(HDC dc, int saved) {
+  const struct u32_graphics *g = u32_graphics();
+  if (saved && g && g->restore_dc)
+    g->restore_dc(DC32(dc), saved);
 }
 static void list_paint(HWND h, HDC dc) {
   struct u32_window *w = u32_window(h);
@@ -1618,6 +1932,7 @@ static void list_paint(HWND h, HDC dc) {
   }
   DWORD ink = enabled(h) ? dc_text(dc) : GetSysColor(COLOR_GRAYTEXT);
   BOOL focus = GetFocus() == h || (c->kind == COMBOLIST);
+  int clip = rows_clip(dc, client);
   int y = client.top;
   for (int i = c->top; i < (int)c->count && y < client.bottom; i++) {
     struct item *it = &c->items[i];
@@ -1629,21 +1944,23 @@ static void list_paint(HWND h, HDC dc) {
                           (UINT)i,
                           1,
                           (selected ? 1u : 0u) |
-                              (focus && i == c->caret ? 16u : 0u),
+                              (focus && i == c->caret ? 16u : 0u) |
+                              (enabled(h) ? 0u : 4u),
                           h,
                           dc,
                           row,
                           it->data};
-      SendMessageA(w->parent ? w->parent : w->owner, WM_DRAWITEM, w->id,
-                   (LPARAM)&d);
-      if (!(c = control(h)) || !(w = u32_window(h)))
+      draw_owner_item(w->parent ? w->parent : w->owner, w->id, &d);
+      if (!(c = control(h)) || !(w = u32_window(h))) {
+        rows_unclip(dc, clip);
         return;
+      }
     } else {
       if (selected)
         u32_color_rect(dc, row, GetSysColor(COLOR_HIGHLIGHT));
       RECT text = row;
       text.left += 2 - c->horizontal;
-      UINT flags = 0x820u | (w->style & LBS_USETABSTOPS ? 0x40u : 0u);
+      UINT flags = 0x820u | (list_style(w) & LBS_USETABSTOPS ? 0x40u : 0u);
       u32_label(dc, text, it->text ? it->text : "", c->font,
                 selected ? GetSysColor(COLOR_HIGHLIGHTTEXT) : ink, flags);
       if (focus && i == c->caret && c->kind != COMBOLIST)
@@ -1651,6 +1968,7 @@ static void list_paint(HWND h, HDC dc) {
     }
     y += (int)it->height;
   }
+  rows_unclip(dc, clip);
 }
 static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
                             BOOL *handled) {
@@ -1666,7 +1984,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
      * CBS_SORT (combo_message). f5-10C2 fixture finding. */
     int at = list_add(h, c, m == LB_ADDSTRING ? -1 : (int)wp, lp,
                       m == LB_ADDSTRING && c->kind != COMBOBOX &&
-                          (w->style & LBS_SORT));
+                          (list_style(w) & LBS_SORT));
     if ((c = control(h))) {
       list_scrollbar(h, c);
       changed(h);
@@ -1677,13 +1995,16 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     if (!valid)
       return LB_ERR;
     struct item it = c->items[wp];
-    if (owner_drawn(w)) {
+    /* fx-claude-w32ui: the drop-down list is a copy of the combo's items;
+     * only the combo itself announces a deletion, as ODT_COMBOBOX. */
+    if (owner_drawn(w) && c->kind != COMBOLIST) {
       struct {
         UINT type, id, item;
         HWND hwnd;
         uintptr_t data;
-      } del = {2, w->id, (UINT)wp, h, it.data};
-      SendMessageA(w->parent, WM_DELETEITEM, w->id, (LPARAM)&del);
+      } del = {c->kind == COMBOBOX ? 3u : 2u, w->id, (UINT)wp, h, it.data};
+      SendMessageA(w->parent ? w->parent : w->owner, WM_DELETEITEM, w->id,
+                   (LPARAM)&del);
       if (!(c = control(h)) || wp >= c->count)
         return LB_ERR;
     }
@@ -1850,7 +2171,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case LB_SETITEMHEIGHT:
     if ((lp & 0xffff) == 0 || (lp & 0xffff) > 255)
       return LB_ERR;
-    if (w->style & LBS_OWNERDRAWVARIABLE) {
+    if (list_style(w) & LBS_OWNERDRAWVARIABLE) {
       if (!valid)
         return LB_ERR;
       c->items[wp].height = (UINT)(lp & 0xffff);
@@ -1863,7 +2184,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     changed(h);
     return 0;
   case LB_GETITEMHEIGHT:
-    return w->style & LBS_OWNERDRAWVARIABLE
+    return list_style(w) & LBS_OWNERDRAWVARIABLE
                ? (valid ? (LRESULT)c->items[wp].height : LB_ERR)
                : (LRESULT)c->item_height;
   case LB_GETITEMRECT: {
@@ -1911,7 +2232,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_SETFOCUS:
   case WM_KILLFOCUS:
     changed(h);
-    if (w->style & LBS_NOTIFY)
+    if (list_style(w) & LBS_NOTIFY)
       notify(h, m == WM_SETFOCUS ? LBN_SETFOCUS : LBN_KILLFOCUS);
     return 0;
   case WM_LBUTTONDOWN:
@@ -1931,7 +2252,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       list_select(h, c, i, m == WM_MOUSEMOVE ? (UINT)wp & ~8u : (UINT)wp,
                   m == WM_LBUTTONDOWN);
     c = control(h);
-    if (c && (w->style & LBS_NOTIFY) && i != old && c->kind != COMBOLIST)
+    if (c && (list_style(w) & LBS_NOTIFY) && i != old && c->kind != COMBOLIST)
       notify(h, LBN_SELCHANGE);
     return 0;
   }
@@ -1942,12 +2263,12 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       SendMessageA(c->combo, WM_USER + 0x7f00, 1, c->selection);
     return 0;
   case WM_LBUTTONDBLCLK:
-    if (w->style & LBS_NOTIFY)
+    if (list_style(w) & LBS_NOTIFY)
       notify(h, LBN_DBLCLK);
     return 0;
   case WM_KEYDOWN: {
     int i = multi_select(w) ? c->caret : c->selection, rows = list_rows(h, c);
-    if (w->style & LBS_WANTKEYBOARDINPUT) {
+    if (list_style(w) & LBS_WANTKEYBOARDINPUT) {
       LRESULT r = SendMessageA(w->parent, WM_VKEYTOITEM,
                                (wp & 0xffff) | ((WPARAM)(i < 0 ? 0 : i) << 16),
                                (LPARAM)h);
@@ -1984,7 +2305,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         c->items[c->caret].selected = !c->items[c->caret].selected;
         c->anchor = c->caret;
         changed(h);
-        if (w->style & LBS_NOTIFY)
+        if (list_style(w) & LBS_NOTIFY)
           notify(h, LBN_SELCHANGE);
       }
       return 0;
@@ -1995,13 +2316,13 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
       return 0;
     UINT keys = (GetKeyState(VK_SHIFT) < 0 ? 4u : 0u) |
                 (GetKeyState(VK_CONTROL) < 0 ? 8u : 0u);
-    if (w->style & LBS_MULTIPLESEL) {
+    if (list_style(w) & LBS_MULTIPLESEL) {
       c->caret = i;
       list_show(h, c, i);
       changed(h);
     } else
       list_select(h, c, i, keys, 0);
-    if ((c = control(h)) && (w->style & LBS_NOTIFY))
+    if ((c = control(h)) && (list_style(w) & LBS_NOTIFY))
       notify(h, LBN_SELCHANGE);
     return 0;
   }
@@ -2013,7 +2334,7 @@ static LRESULT list_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     int i = list_find(c, start, s, 0);
     if (i >= 0) {
       list_select(h, c, i, 0, 0);
-      if ((c = control(h)) && (w->style & LBS_NOTIFY))
+      if ((c = control(h)) && (list_style(w) & LBS_NOTIFY))
         notify(h, LBN_SELCHANGE);
     }
     return 0;
@@ -2148,6 +2469,44 @@ static RECT combo_button(HWND h) {
   r.left = r.right - GetSystemMetrics(2);
   return r;
 }
+/* GetComboBoxInfo (Windows 98 USER, WINVER 0x0500 winuser.h; Microsoft
+ * "GetComboBoxInfo", "COMBOBOXINFO"; Wine 10.0 dlls/user32/combo.c
+ * COMBO_GetComboBoxInfo): the item (selection field) and button rectangles
+ * in client coordinates, the button state (STATE_SYSTEM_INVISIBLE for
+ * CBS_SIMPLE, STATE_SYSTEM_PRESSED while dropped) and the three windows.
+ * The drop-down list window exists while the list is shown. Wine COMCTL32
+ * ComboBoxEx and accessibility clients use it to find the parts. */
+typedef struct {
+  DWORD cbSize;
+  RECT rcItem, rcButton;
+  DWORD stateButton;
+  HWND hwndCombo, hwndItem, hwndList;
+} u32_comboboxinfo;
+static HWND combo_list_window(HWND h);
+BOOL W32API GetComboBoxInfo(HWND h, u32_comboboxinfo *info) {
+  U32_GUARD;
+  struct u32_window *w = u32_window(h);
+  struct control *c = control(h);
+  if (!w || !c || c->kind != COMBOBOX)
+    return u32_fail(1400);
+  if (!info || info->cbSize != sizeof(*info))
+    return u32_fail(87);
+  RECT item = combo_field(h), button = {0, 0, 0, 0};
+  InflateRect(&item, -3, -3);
+  if (combo_type(w) != CBS_SIMPLE) {
+    button = combo_button(h);
+    item.right = button.left - 1;
+  }
+  info->rcItem = item;
+  info->rcButton = button;
+  info->stateButton = combo_type(w) == CBS_SIMPLE ? 0x8000u /* INVISIBLE */
+                      : c->dropped                ? 0x0008u /* PRESSED */
+                                                  : 0;
+  info->hwndCombo = h;
+  info->hwndItem = c->edit;
+  info->hwndList = combo_type(w) == CBS_SIMPLE ? c->list : combo_list_window(h);
+  return 1;
+}
 static void combo_sync_edit(HWND h) {
   struct control *c = control(h);
   if (!c || !c->edit)
@@ -2156,11 +2515,56 @@ static void combo_sync_edit(HWND h) {
                              c->items[c->selection].text
                          ? c->items[c->selection].text
                          : "";
+  BOOL quiet = c->quiet_edit;
+  c->quiet_edit = 1;
   SendMessageA(c->edit, WM_SETTEXT, 0, (LPARAM)text);
-  if ((c = control(h)) && c->edit)
+  if ((c = control(h)))
+    c->quiet_edit = quiet;
+  if (c && c->edit)
     SendMessageA(c->edit, EM_SETSEL, 0, -1);
 }
 static void combo_close(HWND h, BOOL accept);
+/* fx-bc-w32q round 5: the drop-down list is one ComboLBox window that lives
+ * as long as its combo box and is shown and hidden (Wine 10.0
+ * dlls/user32/combo.c COMBO_Create creates it with the combo box,
+ * CBDropDown/CBRollUp show and hide it; Microsoft Learn, COMBOBOXINFO
+ * hwndList "a handle to the drop-down list"): GetComboBoxInfo answers a
+ * valid window before the first drop, and programs (Wine's comctl32
+ * ComboBoxEx tests) send it mouse messages. It is created on the first
+ * request (GetComboBoxInfo or the first drop), so a combo box nobody asks
+ * about costs no hidden top-level window. */
+static HWND combo_list_window(HWND h) {
+  struct control *c = control(h);
+  struct u32_window *w = u32_window(h);
+  if (!c || !w || combo_type(w) == CBS_SIMPLE)
+    return 0;
+  if (c->list && IsWindow(c->list))
+    return c->list;
+  c->list = 0;
+  RECT r;
+  GetWindowRect(h, &r);
+  HWND list = CreateWindowExA(WS_EX_TOPMOST, "ComboLBox", "",
+                              WS_POPUP | (combo_list_style(w->style) &
+                                          (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE | LBS_HASSTRINGS)),
+                              r.left, r.bottom, r.right - r.left, (int)c->item_height + 2, h, 0,
+                              w->instance, 0);
+  if (!list || !(c = control(h)) || !(w = u32_window(h))) {
+    if (list)
+      DestroyWindow(list);
+    return 0;
+  }
+  struct control *lc = control(list);
+  struct u32_window *lw = u32_window(list);
+  if (!lc || !lw) {
+    DestroyWindow(list);
+    return 0;
+  }
+  lw->id = w->id;
+  lw->owner = h;
+  lc->combo = h;
+  c->list = list;
+  return list;
+}
 static void combo_drop(HWND h) {
   struct control *c = control(h);
   struct u32_window *w = u32_window(h);
@@ -2183,26 +2587,16 @@ static void combo_drop(HWND h) {
   int y = r.bottom;
   if (y + height > (int)GetSystemMetrics(1) && r.top - height >= 0)
     y = r.top - height;
-  HWND list = CreateWindowExA(WS_EX_TOPMOST, "ComboLBox", "",
-                              WS_POPUP |
-                                  (w->style & (CBS_OWNERDRAWFIXED |
-                                               CBS_OWNERDRAWVARIABLE |
-                                               CBS_HASSTRINGS))
-                                      << 0,
-                              r.left, y, width, height, h, 0, w->instance, 0);
+  HWND list = combo_list_window(h);
   if (!list || !(c = control(h)))
     return;
   struct control *lc = control(list);
-  struct u32_window *lw = u32_window(list);
-  if (!lc || !lw) {
-    DestroyWindow(list);
+  if (!lc)
     return;
-  }
-  lw->id = w->id;
-  lw->owner = h;
-  lc->combo = h;
+  clear_items(lc);
   lc->font = c->font;
   lc->item_height = c->item_height;
+  lc->top = 0;
   for (UINT i = 0; i < c->count; i++) {
     int at = list_add(list, lc, -1,
                       c->items[i].text ? (LPARAM)c->items[i].text
@@ -2211,9 +2605,11 @@ static void combo_drop(HWND h) {
     if (at >= 0)
       lc->items[at].data = c->items[i].data, lc->items[at].height = c->items[i].height;
   }
+  SetWindowPos(list, HWND_TOPMOST, r.left, y, width, height, SWP_NOACTIVATE);
+  if (!(c = control(h)) || !(lc = control(list)))
+    return;
   lc->selection = lc->caret = c->selection;
   list_show(list, lc, c->selection);
-  c->list = list;
   c->dropped = 1;
   ShowWindow(list, 8);
   SetCapture(h);
@@ -2225,12 +2621,11 @@ static void combo_close(HWND h, BOOL accept) {
     return;
   HWND list = c->list;
   int chosen = list && control(list) ? control(list)->selection : -1;
-  c->list = 0;
   c->dropped = 0;
   if (GetCapture() == h)
     ReleaseCapture();
   if (list)
-    DestroyWindow(list);
+    ShowWindow(list, 0 /* SW_HIDE */);
   if (!(c = control(h)))
     return;
   notify(h, accept ? CBN_SELENDOK : CBN_SELENDCANCEL);
@@ -2270,23 +2665,26 @@ static void combo_paint(HWND h, HDC dc) {
     BOOL focus = GetFocus() == h && !c->dropped;
     if (focus)
       u32_color_rect(dc, text, GetSysColor(COLOR_HIGHLIGHT));
-    if (c->selection >= 0 && (UINT)c->selection < c->count) {
-      if (w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) {
-        DRAWITEMSTRUCT d = {3,     w->id, (UINT)c->selection, 1,
-                            (focus ? 1u : 0u) | 0x1000u,
-                            h,     dc,    text,
-                            c->items[c->selection].data};
-        SendMessageA(w->parent, WM_DRAWITEM, w->id, (LPARAM)&d);
-      } else {
-        RECT t = text;
-        t.left += 2;
-        u32_label(dc, t, c->items[c->selection].text, c->font,
-                  focus ? GetSysColor(COLOR_HIGHLIGHTTEXT)
-                        : enabled(h) ? dc_text(dc) : GetSysColor(COLOR_GRAYTEXT),
-                  0x824u);
-      }
+    BOOL selected = c->selection >= 0 && (UINT)c->selection < c->count;
+    BOOL owner = !!(w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE));
+    if (owner) {
+      DRAWITEMSTRUCT d = {3, w->id, (UINT)c->selection, 1,
+                          (focus ? 1u | 16u : 0u) | 0x1000u |
+                              (enabled(h) ? 0u : 4u),
+                          h, dc, text,
+                          selected ? c->items[c->selection].data : 0};
+      draw_owner_item(w->parent ? w->parent : w->owner, w->id, &d);
+      if (!control(h))
+        return;
+    } else if (selected) {
+      RECT t = text;
+      t.left += 2;
+      u32_label(dc, t, c->items[c->selection].text, c->font,
+                focus ? GetSysColor(COLOR_HIGHLIGHTTEXT)
+                      : enabled(h) ? dc_text(dc) : GetSysColor(COLOR_GRAYTEXT),
+                0x824u);
     }
-    if (focus)
+    if (focus && !owner)
       DrawFocusRect(dc, &text);
   }
   if (combo_type(w) == CBS_SIMPLE) {
@@ -2300,6 +2698,7 @@ static void combo_paint(HWND h, HDC dc) {
       if (!(c = control(h)))
         return;
       fill(dc, list, lb);
+      int clip = rows_clip(dc, list);   /* inside the sunken edge, as the list's client area */
       int y = list.top;
       for (int i = c->top; i < (int)c->count && y < list.bottom; i++) {
         RECT row = {list.left, y, list.right, y + (int)c->items[i].height};
@@ -2313,6 +2712,7 @@ static void combo_paint(HWND h, HDC dc) {
                   0x824u);
         y += (int)c->items[i].height;
       }
+      rows_unclip(dc, clip);
     }
   }
 }
@@ -2332,7 +2732,7 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     LRESULT r = list_message(h, list, wp, lp, &ignored);
     if (list == LB_RESETCONTENT || list == LB_DELETESTRING)
       combo_sync_edit(h);
-    if (c->list && (list == LB_ADDSTRING || list == LB_INSERTSTRING ||
+    if (c->dropped && (list == LB_ADDSTRING || list == LB_INSERTSTRING ||
                     list == LB_DELETESTRING || list == LB_RESETCONTENT))
       combo_close(h, 0);
     return r;
@@ -2413,8 +2813,14 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case CB_DIR:
     return dir_fill(h, CB_ADDSTRING, (UINT)wp, (const char *)lp);
   case WM_SETTEXT:
-    if (c->edit)
-      return SendMessageA(c->edit, WM_SETTEXT, wp, lp);
+    if (c->edit) {
+      BOOL quiet = c->quiet_edit;
+      c->quiet_edit = 1;
+      LRESULT r = SendMessageA(c->edit, WM_SETTEXT, wp, lp);
+      if ((c = control(h)))
+        c->quiet_edit = quiet;
+      return r;
+    }
     {
       int i = list_find(c, -1, (const char *)lp, 1);
       if (i < 0)
@@ -2460,6 +2866,12 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
     changed(h);
     notify(h, CBN_KILLFOCUS);
     return 0;
+  /* fx-bc-w32q round 5: the combo box answers TRUE to the button messages
+   * (Wine 10.0 dlls/user32/combo.c ComboWndProc_common WM_LBUTTONDOWN and
+   * WM_LBUTTONUP "return TRUE"; Wine's comctl32 combo test checks it with
+   * no Windows 98 exception). */
+  case WM_LBUTTONUP:
+    return 1;
   case WM_LBUTTONDOWN: {
     POINT p = {(int16_t)lp, (int16_t)(lp >> 16)};
     if (c->dropped) {
@@ -2472,15 +2884,15 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         SendMessageA(c->list, WM_LBUTTONDOWN, 1, (LPARAM)((uint16_t)s.x | ((uint32_t)(uint16_t)s.y << 16)));
         if ((c = control(h)) && c->list)
           SendMessageA(c->list, WM_LBUTTONUP, 0, (LPARAM)((uint16_t)s.x | ((uint32_t)(uint16_t)s.y << 16)));
-        return 0;
+        return 1;
       }
       combo_close(h, 0);
-      return 0;
+      return 1;
     }
     if (GetFocus() != h && GetFocus() != c->edit)
       SetFocus(h);
     if (!(c = control(h)))
-      return 0;
+      return 1;
     if (combo_type(w) == CBS_SIMPLE && p.y >= c->field_height + 2 &&
         c->item_height) {
       int i = c->top + (p.y - c->field_height - 2) / (int)c->item_height;
@@ -2490,12 +2902,12 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
         changed(h);
         notify(h, CBN_SELCHANGE);
       }
-      return 0;
+      return 1;
     }
     RECT b = combo_button(h);
     if (combo_type(w) == CBS_DROPDOWNLIST || PtInRect(&b, p))
       combo_drop(h);
-    return 0;
+    return 1;
   }
   case WM_MOUSEMOVE:
     if (c->dropped && c->list) {
@@ -2574,9 +2986,9 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_COMMAND:
     if ((HWND)lp == c->edit && c->edit) {
       UINT code = (UINT)(wp >> 16);
-      if (code == EN_CHANGE)
+      if (code == EN_CHANGE && !c->quiet_edit)
         notify(h, CBN_EDITCHANGE);
-      else if (code == EN_UPDATE)
+      else if (code == EN_UPDATE && !c->quiet_edit)
         notify(h, 6);
       else if (code == EN_SETFOCUS)
         notify(h, CBN_SETFOCUS);
@@ -2592,6 +3004,44 @@ static LRESULT combo_message(HWND h, UINT m, WPARAM wp, LPARAM lp,
   case WM_CTLCOLORSTATIC:
     return w->parent ? SendMessageA(w->parent, m, wp, (LPARAM)h)
                      : DefWindowProcA(h, m, wp, lp);
+  /* fx-claude-w32ui: the owner-draw messages of the drop-down list (a
+   * popup owned by the combo) reach the combo, which names itself
+   * (ODT_COMBOBOX, its ID, itself as the item window) and forwards them to
+   * its parent (Wine 10.0 dlls/user32/combo.c COMBO_WndProc; Windows 98
+   * USER). The parent's WM_DRAWITEM then draws the list rows; before, the
+   * drop-down of an owner-drawn combo (the drive list of comdlg32's
+   * Windows 3.1-style file dialog) opened blank. */
+  case WM_DRAWITEM:
+    if (lp) {
+      DRAWITEMSTRUCT *d = (DRAWITEMSTRUCT *)lp;
+      d->CtlType = 3;
+      d->CtlID = w->id;
+      d->hwndItem = h;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
+  case WM_MEASUREITEM:
+    if (lp) {
+      MEASUREITEMSTRUCT *mi = (MEASUREITEMSTRUCT *)lp;
+      mi->CtlType = 3;
+      mi->CtlID = w->id;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
+  case WM_COMPAREITEM:
+    if (lp) {
+      struct { UINT type, id; HWND item; } *ci = (void *)lp;
+      ci->type = 3;
+      ci->id = w->id;
+      ci->item = h;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
+  case WM_DELETEITEM:
+    if (lp) {
+      struct { UINT type, id, item; HWND hwnd; } *di = (void *)lp;
+      di->type = 3;
+      di->id = w->id;
+      di->hwnd = h;
+    }
+    return w->parent ? SendMessageA(w->parent, m, w->id, lp) : 0;
   case WM_ENABLE:
     if (c->edit)
       EnableWindow(c->edit, (BOOL)wp);
@@ -2610,9 +3060,36 @@ static void combo_create(HWND h) {
   GetWindowRect(h, &r);
   c->drop_height = r.bottom - r.top;
   c->field_height = f->height + 8;
+  /* fx-claude-w32ui: an owner-drawn combo box is measured at creation, as
+   * Wine 10.0 dlls/user32/combo.c CBGetTextAreaHeight does: once with
+   * itemID -1 for its selection field (ODT_COMBOBOX, the combo's ID; the
+   * field is the answer plus 6), and, for CBS_OWNERDRAWFIXED, once with
+   * itemID 0 for the height of every list item (Windows sends it on the
+   * list's behalf; comdlg32's Windows 3.1-style file dialog answers 16 for
+   * its drive icons). The answers survive WM_SETFONT (font_changed). */
+  if (w->style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) {
+    HWND target = w->parent ? w->parent : w->owner;
+    MEASUREITEMSTRUCT field = {3u, w->id, (UINT)-1, (UINT)(r.right - r.left),
+                               c->field_height - 6, 0};
+    SendMessageA(target, WM_MEASUREITEM, w->id, (LPARAM)&field);
+    if (!(c = control(h)) || !(w = u32_window(h)))
+      return;
+    if (field.itemHeight && field.itemHeight < 256)
+      c->field_height = field.itemHeight + 6;
+    if ((w->style & CBS_OWNERDRAWFIXED) && !(w->style & CBS_OWNERDRAWVARIABLE)) {
+      MEASUREITEMSTRUCT item = {3u, w->id, 0, (UINT)(r.right - r.left),
+                                c->item_height, 0};
+      SendMessageA(target, WM_MEASUREITEM, w->id, (LPARAM)&item);
+      if (!(c = control(h)) || !(w = u32_window(h)))
+        return;
+      if (item.itemHeight && item.itemHeight < 256)
+        c->item_height = item.itemHeight;
+    }
+  }
   if (combo_type(w) != CBS_SIMPLE) {
     struct u32_window *self = u32_window(h);
     self->rect.bottom = self->rect.top + c->field_height;
+    u32_geometry_touch(); /* fx-xprocwin: another process reads the rectangle */
   }
   if (combo_type(w) != CBS_DROPDOWNLIST) {
     RECT field = combo_field(h);
@@ -2691,15 +3168,13 @@ void u32_control_cleanup(HWND h) {
   u32_free(c->lines);
   u32_free(c);
 }
-static LRESULT create(HWND h) {
+static LRESULT create(HWND h, UINT kind) {
   struct u32_window *w = u32_window(h);
   struct control *c = u32_alloc(sizeof(*c));
   if (!c)
     return 0;
   w32_fill(c, 0, sizeof(*c));
-  for (UINT i = 0; i < sizeof(class_names) / sizeof(*class_names); i++)
-    if (!u32_stricmp(w->cls->name, class_names[i]))
-      c->kind = i;
+  c->kind = kind;
   c->text = dup_text(w->title, TEXT_MAX);
   if (!c->text) {
     u32_free(c);
@@ -2718,30 +3193,38 @@ static LRESULT create(HWND h) {
 static void font_changed(HWND h, struct control *c) {
   const struct u32_font_info *f = font_of(c);
   struct u32_window *w = u32_window(h);
+  /* fx-claude-w32ui: an owner-drawn list or combo keeps the heights its
+   * owner measured (CBS_OWNERDRAWFIXED/VARIABLE share the LBS_ bits). */
   if ((c->kind == LISTBOX || c->kind == COMBOBOX || c->kind == COMBOLIST) &&
-      !(w->style & (LBS_OWNERDRAWVARIABLE))) {
+      !owner_drawn(w)) {
     c->item_height = (UINT)f->height;
     for (UINT i = 0; i < c->count; i++)
       c->items[i].height = c->item_height;
   }
   if (c->kind == COMBOBOX) {
-    c->field_height = f->height + 8;
-    if (combo_type(w) != CBS_SIMPLE)
+    if (!owner_drawn(w))
+      c->field_height = f->height + 8;
+    if (combo_type(w) != CBS_SIMPLE) {
       w->rect.bottom = w->rect.top + c->field_height;
+      u32_geometry_touch(); /* fx-xprocwin */
+    }
     if (c->edit)
       SendMessageA(c->edit, WM_SETFONT, (WPARAM)c->font, 0);
   }
   if (c->kind == EDIT)
     layout(h, c);
 }
-LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+static LRESULT control_proc_for(HWND h, UINT m, WPARAM wp, LPARAM lp, UINT kind) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
   struct control *c = w->control;
-  if (m == WM_NCCREATE)
-    return create(h);
+  if (m == WM_NCCREATE) {
+    if (!DefWindowProcA(h, m, wp, lp) || !u32_window(h))
+      return 0;
+    return create(h, kind);
+  }
   if (m == WM_NCDESTROY) {
     u32_control_cleanup(h);
     return 0;
@@ -2749,19 +3232,31 @@ LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   if (!c)
     return DefWindowProcA(h, m, wp, lp);
   if (m == WM_CREATE) {
-    if (c->kind == COMBOBOX)
+    if (c->kind == COMBOBOX) {
+      /* fx-claude-w32ui review P1: the creation measures run the owner's
+       * WM_MEASUREITEM, which may destroy the combo or its parent. */
       combo_create(h);
+      if (!(c = control(h)) || !(w = u32_window(h)))
+        return 0;
+    }
     if (c->kind == EDIT)
       layout(h, c);
-    if (c->kind == LISTBOX && !(w->style & LBS_NOINTEGRALHEIGHT) &&
-        !(w->style & LBS_OWNERDRAWVARIABLE) && c->item_height) {
+    if (c->kind == LISTBOX) {
+      measure_fixed(h, c);
+      if (!(c = control(h)) || !(w = u32_window(h)))
+        return 0;
+    }
+    if (c->kind == LISTBOX && !(list_style(w) & LBS_NOINTEGRALHEIGHT) &&
+        !(list_style(w) & LBS_OWNERDRAWVARIABLE) && c->item_height) {
       int bx, by;
       u32_frame(w->style, w->exstyle, &bx, &by);
       RECT r;
       GetClientRect(h, &r);
       int extra = r.bottom % (int)c->item_height;
-      if (extra && r.bottom > (int)c->item_height)
+      if (extra && r.bottom > (int)c->item_height) {
         w->rect.bottom -= extra;
+        u32_geometry_touch(); /* fx-xprocwin */
+      }
     }
     return 0;
   }
@@ -2771,6 +3266,13 @@ LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   }
   if (m == WM_ERASEBKGND)
     return 1;
+  /* fx-bc-w32q round 5: a scroll bar control draws no text and keeps no
+   * font: WM_SETFONT is DefWindowProc's (ignored) and WM_GETFONT answers
+   * NULL (Wine 10.0 dlls/user32/scroll.c has no WM_SETFONT/WM_GETFONT;
+   * Wine's comctl32 misc test_WM_SETFONT, "ScrollBar" with the system
+   * font). */
+  if ((m == WM_SETFONT || m == WM_GETFONT) && c->kind == SCROLLBAR)
+    return 0;
   if (m == WM_SETFONT) {
     c->font = (HFONT)wp;
     font_changed(h, c);
@@ -2822,9 +3324,11 @@ LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     DefWindowProcA(h, m, wp, lp && w32_strlen((const char *)lp) <= 255
                                  ? lp
                                  : (LPARAM) "");
-    if (c->kind == STATIC && (w = u32_window(h)) && static_text_style(w))
+    if (c->kind == STATIC && (w = u32_window(h)) && static_text_style(w)) {
+      struct u32_window *owner=u32_window(w->parent);
+      if (owner && (owner->style & WS_VISIBLE)) u32_dialog_log(owner,1,0);
       static_paint_now(h); /* fx-hlrun */
-    else
+    } else
       changed(h);
     return 1;
   }
@@ -2849,12 +3353,40 @@ LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
     return DefWindowProcA(h, m, wp, lp);
   }
 }
+/* P5: the procedure identifies a control family, including superclass and
+ * subclass forwarding. Sharing one procedure made BM/EM/LB/CB numbers
+ * indistinguishable at the Win16 bridge and initialized superclasses as
+ * buttons. The distinct kind argument also prevents identical-code folding
+ * from merging these procedure identities in PE builds. */
+#define CONTROL_PROC(name, kind) \
+  static LRESULT W32API name(HWND h, UINT m, WPARAM wp, LPARAM lp) { \
+    return control_proc_for(h, m, wp, lp, kind); \
+  }
+CONTROL_PROC(button_proc, BUTTON)
+CONTROL_PROC(edit_proc, EDIT)
+CONTROL_PROC(static_proc, STATIC)
+CONTROL_PROC(listbox_proc, LISTBOX)
+CONTROL_PROC(scrollbar_proc, SCROLLBAR)
+CONTROL_PROC(combobox_proc, COMBOBOX)
+CONTROL_PROC(combolist_proc, COMBOLIST)
+#undef CONTROL_PROC
+LRESULT W32API u32_control_proc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  U32_GUARD;
+  UINT kind = BUTTON;
+  struct u32_window *w = u32_window(h);
+  if (w)
+    for (UINT i = 0; i < sizeof(class_names) / sizeof(*class_names); i++)
+      if (!u32_stricmp(w->cls->name, class_names[i])) kind = i;
+  return control_proc_for(h, m, wp, lp, kind);
+}
 void u32_controls_register(void) {
+  static const WNDPROC procedures[] = {button_proc, edit_proc, static_proc,
+      listbox_proc, scrollbar_proc, combobox_proc, combolist_proc};
   static const char *const extra[] = {U32_DIALOG_CLASS, U32_MENU_CLASS};
   for (UINT i = 0; i < sizeof(class_names) / sizeof(*class_names); i++)
     if (!u32_class(class_names[i], 0)) {
       WNDCLASSA c = {.style = 8,
-                     .lpfnWndProc = u32_control_proc,
+                     .lpfnWndProc = procedures[i],
                      .lpszClassName = class_names[i]};
       RegisterClassA(&c);
     }
@@ -2866,4 +3398,13 @@ void u32_controls_register(void) {
                      .lpszClassName = extra[i]};
       RegisterClassA(&c);
     }
+  /* fx-mdi: the MDI client (mdi.c), on the application workspace colour,
+   * with two pointer-sized extra values as on Windows. */
+  if (!u32_class(U32_MDI_CLASS, 0)) {
+    WNDCLASSA c = {.lpfnWndProc = u32_mdi_client_proc,
+                   .cbWndExtra = 8,
+                   .hbrBackground = (HBRUSH)(uintptr_t)(COLOR_APPWORKSPACE + 1),
+                   .lpszClassName = U32_MDI_CLASS};
+    RegisterClassA(&c);
+  }
 }

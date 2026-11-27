@@ -23,14 +23,22 @@ class DirectPlayProvider(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.directory = Path(self.temp.name)
         for module, names in {'dpwsockx': ('dpwsockx_main.c', 'dpwsockx_dll.h', 'Makefile.in'),
-                              'dplayx': ('dplobby.c', 'dplayx_global.c', 'dplayx_global.h', 'dplayx_messages.c', 'dplayx_messages.h', 'Makefile.in')}.items():
+                              'dplayx': ('dplobby.c', 'dplayx_global.c', 'dplayx_global.h', 'dplayx_main.c', 'dplayx_messages.c', 'dplayx_messages.h', 'Makefile.in')}.items():
             target = self.directory / 'dlls' / module
             target.mkdir(parents=True)
             for name in names:
                 shutil.copyfile(SOURCE / 'dlls' / module / name, target / name)
-        for patch in ('0011-directplay-lan.patch', '0012-directplay-lobby.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch'):
+        for patch in ('0011-directplay-lan.patch', '0012-directplay-lobby.patch', '0014-directplay-ipx.patch', '0015-directplay-lobby-lifetime.patch', '0018-directplay-lobby-messages.patch'):
             subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i',
                             str(ROOT / 'third_party/wine/patches' / patch)],
+                           cwd=self.directory, check=True, capture_output=True, text=True)
+        # The provider parts of 0051 and 0053 (their dplayx parts need 0050's
+        # dplay.c, not staged here).
+        for patch in ('0051-directplay-delete-player.patch', '0053-directplay-session-control.patch'):
+            sections = (ROOT / 'third_party/wine/patches' / patch).read_text().split('\n--- a/')
+            provider = ''.join('--- a/' + section.rstrip('\n') + '\n' for section in sections[1:]
+                               if section.startswith('dlls/dpwsockx/'))
+            subprocess.run(['patch', '--batch', '--fuzz=0', '-p1'], input=provider,
                            cwd=self.directory, check=True, capture_output=True, text=True)
         # Replace only Wine's logging backend. ABI, list, rbtree and COM
         # headers remain the pinned upstream headers.
@@ -63,7 +71,38 @@ class DirectPlayProvider(unittest.TestCase):
         (self.directory / 'ole2.h').write_text('#include "objbase.h"\n')
 
     def compile_and_run(self, kind, include, expected):
-        if kind == 'lobby':
+        if kind == 'channel':
+            source = (self.directory / include).read_text()
+            # Stop real mutations at deterministic instruction boundaries.
+            # Only this host TU gets hooks; the shipped patch has none.
+            global_path = self.directory / 'dlls/dplayx/dplayx_global.c'
+            global_source = global_path.read_text()
+            for number, anchor in enumerate((
+                '    lpMemArea[ uBlockUsed ].used = TRUE;',
+                '    queue->tail = head;',
+                '                queue->head = first->next;',
+                '\n    DPLAYX_DrainQueue(&data->queue[1]);',
+                '                    else ResetEvent(queue->event);',
+            ), 1):
+                self.assertEqual(global_source.count(anchor), 1)
+                global_source = global_source.replace(anchor, anchor + '\n    model_checkpoint(' + str(number) + ');')
+            global_path.write_text(global_source)
+            body = 'static void model_checkpoint(unsigned);\n#include "dlls/dplayx/dplayx_global.c"\n'
+            main = (self.directory / 'dlls/dplayx/dplayx_main.c').read_text()
+            detach = main[main.index('    case DLL_PROCESS_DETACH:'):main.index('    default:')]
+            body += 'static unsigned free_connections_calls;\nstatic void DP_FreeConnections(void) { free_connections_calls++; }\n'
+            body += 'static BOOL model_detach(void *lpvReserved) { switch (DLL_PROCESS_DETACH) {\n' + detach + '} return TRUE; }\n'
+            body += source[:source.index('static void dplobby_destroy')]
+            # Verbatim ABI entry points, backed by the full shared queue engine.
+            for stem in ('IDirectPlayLobby3AImpl_', 'IDirectPlayLobby3Impl_'):
+                for method in ('SendLobbyMessage', 'ReceiveLobbyMessage', 'SetLobbyMessageEvent'):
+                    start = source.index('static HRESULT WINAPI ' + stem + method + '(')
+                    end = source.index('\n}', start) + 2
+                    body += source[start:end] + '\n'
+            worker = (self.directory / 'dlls/dplayx/dplayx_messages.c').read_text()
+            body += worker[worker.index('typedef struct tagMSGTHREADINFO'):
+                           worker.index('static HRESULT DP_MSG_ExpectReply(')]
+        elif kind == 'lobby':
             # Select the verbatim helper definitions under test. ASan keeps
             # the full file's COM vtables alive, which otherwise drags in the
             # unrelated lobby message/session engine and its OS services.
@@ -89,7 +128,7 @@ class DirectPlayProvider(unittest.TestCase):
                    '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
                    '-Wno-pragma-pack', '-Wno-format', '-Wno-incompatible-pointer-types-discards-qualifiers',
                    '-I' + str(self.directory), '-I' + str(self.directory / 'dlls/dplayx'), '-I' + str(SOURCE / 'include'),
-                   '-I' + str(SOURCE / 'dlls/dplayx'),
+                   '-I' + str(SOURCE / 'dlls/dplayx'), '-pthread',
                    str(Path(__file__).with_name(kind + '_test.c')), '-o', str(program)]
         build = subprocess.run(command, capture_output=True, text=True)
         self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
@@ -108,3 +147,6 @@ class DirectPlayProvider(unittest.TestCase):
 
     def test_patched_wine_lobby_on_registry_model(self):
         self.compile_and_run('lobby', 'dlls/dplayx/dplobby.c', 'PASS patched Wine lobby')
+
+    def test_patched_wine_lobby_channel_across_processes(self):
+        self.compile_and_run('channel', 'dlls/dplayx/dplobby.c', 'PASS patched Wine lobby channel')

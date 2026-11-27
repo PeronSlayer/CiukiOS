@@ -16,13 +16,18 @@ struct ws_overlapped_job {
 };
 static struct ws_overlapped_job *overlapped_jobs[8];
 static unsigned overlapped_serial;
+static int overlapped_capable(uintptr_t h)
+{
+    lock();struct ws_slot *s=async_slot(h);int error=!starts?10093:!s?10038:!s->overlapped?10022:0;unlock();
+    return error?fail(error):0;
+}
 static int overlapped_attempt(struct ws_overlapped_job *j)
 {
     unsigned moved=0,flags=0;
     void *address=j->sending?(j->address_bytes?&j->address:0):j->receive_address?&j->address:0;
     int length=16;
     int r=transfer_ex(j->socket,j->data+j->offset,(int)(j->bytes-j->offset),(int)j->flags,address,
-        j->sending?j->address_bytes:address?(intptr_t)&length:0,j->sending,MSG_DONTWAIT,&moved,&flags);
+        j->sending?j->address_bytes:address?(intptr_t)&length:0,j->sending,MSG_DONTWAIT,&moved,&flags,0,0);
     if(r<0 && WSAGetLastError()==10035)return 0;
     j->offset+=moved;j->result_flags=flags&MSG_TRUNC?0x8000u:0;
     j->error=r<0?WSAGetLastError():0;
@@ -39,10 +44,12 @@ static void overlapped_free(struct ws_overlapped_job *j)
 }
 static void W32API overlapped_apc(uintptr_t arg)
 {
-    struct ws_overlapped_job *j=(void *)arg;
+    lock();struct ws_overlapped_job *j=0;
+    for(unsigned i=0;i<8;i++)if(overlapped_jobs[i] && overlapped_jobs[i]->serial==arg) { j=overlapped_jobs[i];break; }
+    if(!j) { unlock();return; }
     void (W32API *completion)(DWORD,DWORD,OVERLAPPED *,DWORD)=j->completion;
     DWORD error=(DWORD)j->error,bytes=j->offset,flags=j->result_flags;OVERLAPPED *ov=j->overlapped;
-    lock();if(overlapped_jobs[j->slot]==j)overlapped_jobs[j->slot]=0;int cancelled=j->cancelled;unlock();
+    overlapped_jobs[j->slot]=0;int cancelled=j->cancelled;unlock();
     overlapped_free(j);if(!cancelled)completion(error,bytes,ov,flags);
 }
 static void overlapped_complete(struct ws_overlapped_job *j)
@@ -61,7 +68,7 @@ static void overlapped_complete(struct ws_overlapped_job *j)
     j->overlapped->internal_high=j->offset;
     __atomic_store_n(&j->overlapped->internal,(uintptr_t)j->error,__ATOMIC_RELEASE);
     if(j->completion) {
-        struct ciuki_w32_apc_args a={.action=W32_APC_QUEUE,.thread=j->thread,.routine=WP(overlapped_apc),.argument=WP(j)};
+        struct ciuki_w32_apc_args a={.action=W32_APC_QUEUE,.thread=j->thread,.routine=WP(overlapped_apc),.argument=j->serial};
         a.header=K32_HEADER(W32_APC,a);
         j->busy=2;
         if(!w32_ciuki_call(&a,sizeof(a)) && !a.error)return;
@@ -76,7 +83,10 @@ static void overlapped_cleanup(void)
 {
     for(unsigned i=0;i<8;i++)if(overlapped_jobs[i]) {
         struct ws_overlapped_job *j=overlapped_jobs[i];j->cancelled=1;
-        if(!j->busy) { overlapped_jobs[i]=0;overlapped_free(j); }
+        __atomic_store_n(&j->overlapped->internal,995,__ATOMIC_RELEASE);
+        /* Queued APCs carry a monotonic token, never an allocation address.
+         * They become no-ops after this slot is reclaimed. */
+        if(j->busy!=1 || w32_exit_takeover()) { overlapped_jobs[i]=0;overlapped_free(j); }
     }
 }
 static void overlapped_step(void)
@@ -96,12 +106,18 @@ static void overlapped_step(void)
 static int overlapped_io(uintptr_t socket_,struct ws_buffer *buffers,unsigned count,ULONG *done,
     ULONG *receive_flags,unsigned send_flags,void *address,intptr_t length,void *overlapped,void *completion,int sending)
 {
+    if(overlapped_capable(socket_))return -1;
     if(!buffers || !count || count>16 || (!sending && !receive_flags))return fail(10014);
     if((!address && length) || (address && !length) || (address && (sending?length:*(int *)length)!=16))return fail(10014);
-    unsigned bytes=0;for(unsigned i=0;i<count;i++) {
-        if((buffers[i].length && !buffers[i].buffer) || buffers[i].length>CIUKI_SOCKET_IO_MAX-bytes)return fail(10040);
-        bytes+=buffers[i].length;
-    }
+    /* fx-dplaylan round 4: buffers of any total size, as Windows. A receive
+     * completes with up to one native transfer (CIUKI_SOCKET_IO_MAX bytes, no
+     * datagram is larger); a stream send keeps every byte and completes when
+     * all of them are sent (overlapped_attempt resumes partial transfers), up
+     * to 4 MiB in flight per operation (WSAENOBUFS above). A datagram above
+     * one transfer is WSAEMSGSIZE. */
+    uint32_t total=0;int error=vector_size(socket_,buffers,count,sending,&total);if(error)return fail(error);
+    if(sending && total>4u*1024*1024)return fail(10055);
+    unsigned bytes=sending || total<=CIUKI_SOCKET_IO_MAX?total:CIUKI_SOCKET_IO_MAX;
     if(async_initialize())return -1;
     const struct w32_services *s=w32_get_services();
     struct ws_overlapped_job *j=s && s->alloc?s->alloc(s->opaque,(uint32_t)sizeof(*j)+(bytes?bytes:1)):0;
@@ -141,6 +157,7 @@ static int overlapped_io(uintptr_t socket_,struct ws_buffer *buffers,unsigned co
 }
 BOOL W32API WSAGetOverlappedResult(uintptr_t socket_,OVERLAPPED *ov,DWORD *bytes,BOOL wait,DWORD *flags)
 {
+    if(overlapped_capable(socket_))return 0;
     int fd=acquire(socket_,0);if(fd<0)return 0;release(fd);
     if(!ov || !bytes || !flags) { fail(10014);return 0; }
     for(;;) {

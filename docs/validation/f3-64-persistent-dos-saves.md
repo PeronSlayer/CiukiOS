@@ -66,7 +66,10 @@ The index allocates 4 KiB pages only for populated LBA ranges. VM pages are
 charged to `MM_VM_PRIVATE`, its existing commitment/residency budget and
 overlay-row ledger, and freed during teardown. Neither VM memory caps nor
 the shared file-cache policy changes. Interactive shell and explicit probe
-fixtures retain their existing transient lifetime.
+fixtures retain their existing transient lifetime. (fx-dosc, 2026-10-29: a
+user's desktop DOS Box now keeps its C: in this journal as namespace 0,
+256 MiB; probes stay transient. See unified-dos-contract.md, "Persistent
+managed C: of a desktop DOS Box", and `docs/validation/fx-dosc.md`.)
 
 ## Controls and quota
 

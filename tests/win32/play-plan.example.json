@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "records": [
+    {
+      "id": "play-01",
+      "probe": "win32-fixture-2d",
+      "scene": "default-play",
+      "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "paths": ["2d", "network", "audio", "input", "intro", "exit"],
+      "binaries": [
+        {"path": "legacy/local/win32-play/input-01.exe", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "requirements": [
+        {"dll": "msvfw32.dll", "symbol": "ICDecompress", "required": true, "reason": "Required intro decode path."},
+        {"dll": "msvfw32.dll", "symbol": "ICDraw", "required": false, "reason": "Optional direct drawing helper; use decoded DIB rendering."},
+        {"dll": "msacm32.dll", "symbol": "acmStreamConvert", "required": true, "reason": "Required intro audio conversion."},
+        {"dll": "mciavi32.dll", "symbol": "CiukiMciDriver", "required": true, "reason": "Required MCI AVI playback path."}
+      ],
+      "exit_codes": [0],
+      "providers": ["build/apps/win32"],
+      "coverage": ["build/apps/win32/codecs-inventory.json", "build/apps/win32/mciavi32.dll-coverage.json"],
+      "hardware_policy": null
+    },
+    {
+      "id": "play-02",
+      "probe": "win32-fixture-3d",
+      "scene": "default-play",
+      "payload_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "paths": ["3d", "audio", "input", "intro", "exit"],
+      "binaries": [
+        {"path": "legacy/local/win32-play/input-02.exe", "sha256": "0000000000000000000000000000000000000000000000000000000000000000"}
+      ],
+      "requirements": [],
+      "exit_codes": [0],
+      "providers": ["build/apps/win32"],
+      "coverage": ["build/apps/win32/coverage.json", "build/apps/win32/opengl32.dll-coverage.json"],
+      "hardware_policy": null
+    }
+  ]
+}

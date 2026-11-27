@@ -154,14 +154,22 @@ class NetworkTests(unittest.TestCase):
             ["-DCIUKI_HOST","-Wl,--wrap=getaddrinfo,--wrap=freeaddrinfo,--wrap=calloc,--wrap=free,--wrap=pthread_create"])
         cls.wraps=["-Wl,"+",".join("--wrap="+n for n in ("socket","connect","send","recv","close","fcntl","getsockopt","poll","getaddrinfo","freeaddrinfo","open"))]
         cls.stack=cls.compile_stack()
-        compile("network",[HERE / "network_test.c",*[ROOT / ("sdk/netsurf/port/"+s+".c") for s in ("http","net","tls","dns")],*cls.stack],
+        # Isolate the transport's virtual timeout clock from the real lwIP
+        # workers' absolute pthread deadlines. Use the same production unit
+        # in the native-engine and browser fixtures.
+        net_clock=OUT / "net-clock.o"
+        subprocess.run([*cls.flags,*cls.port_flags,"-Dclock_gettime=ciuki_network_clock","-c",
+                        str(ROOT / "sdk/netsurf/port/net.c"),"-o",str(net_clock)],check=True)
+        compile("network",[HERE / "network_test.c",net_clock,*[ROOT / ("sdk/netsurf/port/"+s+".c") for s in ("http","tls","dns")],*cls.stack],
             [*cls.wraps,"-Wl,--wrap=clock_gettime,--wrap=getentropy"])
         source=BASE / "source/netsurf"
-        objects=[p for p in sorted((source / "build/Linux-framebuffer").glob("*.o"))]
+        objects=[net_clock if p.name=="frontends_framebuffer_ciuki_net.o" else p
+                 for p in sorted((source / "build/Linux-framebuffer").glob("*.o"))]
         libraries=["-Wl,--start-group",*[str(p) for p in sorted((BASE / "prefix/lib").glob("*.a")) if p.name!="libnsfb.a"],"-Wl,--end-group",
                    "-Wl,--whole-archive","-lnsfb","-Wl,--no-whole-archive","-lm","-pthread"]
-        subprocess.run([*cls.flags,*cls.port_flags,str(HERE / "browser_network_test.c"),*map(str,objects),*cls.stack,
-            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy","-o",str(OUT / "browser")],check=True)
+        cls.browser_link=[*cls.flags,*cls.port_flags,str(HERE / "browser_network_test.c"),*map(str,objects),*cls.stack,
+            "-L"+str(BASE / "prefix/lib"),*libraries,*cls.wraps,"-Wl,--wrap=main,--wrap=nsfb_event,--wrap=clock_gettime,--wrap=pthread_cond_wait,--wrap=ciuki_tls_create,--wrap=getentropy,--wrap=ciuki_download_begin,--wrap=ciuki_net_poll,--wrap=ciuki_http_feed"]
+        subprocess.run([*cls.browser_link,"-o",str(OUT / "browser")],check=True)
 
     @classmethod
     def compile_stack(cls):
@@ -171,13 +179,23 @@ class NetworkTests(unittest.TestCase):
             "-ffunction-sections","-fdata-sections",*build["includes"](source),"-I"+str(ROOT / "src/kernel/include")]
         # The host file list of tests/host/lwip/run.py (f2-100 added control.c
         # and the settings/bridge units the stack links against).
-        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","stack.c","sockets.c","syscalls.c","control.c")]
+        files=[source / "src" / name for name in build["SOURCES"]]+[port / name for name in ("sys_arch.c","workspace.c","stack.c","sockets.c","syscalls.c","control.c","ppp_port.c","ppp_libc.c","mppc.c","netlog_udp.c")]
+        # fx-ota netlog (integration img34): as tests/host/lwip/run.py, the
+        # stack's core pass runs the collector's sender; queue in host model.
+        files += [ROOT / "src/kernel/core/netlog.c"]
         files += [ROOT / "src/kernel/net" / name for name in ("bridge.c","packet_pool.c","config.c")]+[ROOT / "src/kernel/lib/fmt.c"]
-        files += [HERE / "stack_fixture.c",ROOT / "tests/host/lwip/channel_fixture.c"]
+        # Keep this host stack's production dependencies in sync with
+        # tests/host/lwip/run.py: sockets.c includes IPX code even though the
+        # NetSurf fixture exercises only TCP, while channel.c now needs the
+        # production security predicates for process admission.
+        files += [HERE / "stack_fixture.c",ROOT / "tests/host/lwip/channel_fixture.c",
+            ROOT / "tests/host/lwip/ipx_port_fixture.c",ROOT / "tests/host/security/subject_fixture.c"]
+        files += [ROOT / "src/kernel/net" / name for name in ("ipx_config.c","ipx.c","ipx_runtime.c")]
         objects=[]
         for i,path in enumerate(files):
             obj=OUT / ("stack-"+str(i)+".o")
-            subprocess.run([*flags,"-c",str(path),"-o",str(obj)],check=True)
+            model=["-DNETLOG_HOST"] if path==ROOT / "src/kernel/core/netlog.c" else []
+            subprocess.run([*flags,*model,"-c",str(path),"-o",str(obj)],check=True)
             objects.append(str(obj))
         return [*objects,"-Wl,--gc-sections"]
 
@@ -205,6 +223,10 @@ class NetworkTests(unittest.TestCase):
 
     def test_gateway_mtu_and_syn_retry(self):
         for mode in ("web-http","tls-web"):
+            with self.subTest(mode=mode):self.engine(mode,"/wan")
+
+    def test_response_progress_outlives_total_deadline(self):
+        for mode in ("http-response-progress", "tls-response-progress"):
             with self.subTest(mode=mode):self.engine(mode,"/wan")
 
     def test_trial_423b803a_guest_fcntl_connect(self):
@@ -297,20 +319,42 @@ class NetworkTests(unittest.TestCase):
         for mode in ("tls-hello-request","tls-before-first-send"):
             with self.subTest(mode=mode):self.engine(mode)
 
+    def test_origin_authentication(self):
+        """fx-bc-nw5: Basic, Digest (stale nonce, POST body kept) and NTLM on
+        one keep-alive connection answered inside the job; wrong or missing
+        credentials end with the 401 and its realm for the core's prompt."""
+        for mode,path in (("auth-basic","/auth-basic"),("auth-wrong","/auth-basic"),("auth-digest","/auth-digest"),
+                          ("auth-digest-post","/auth-digest"),("auth-ntlm","/auth-ntlm"),("auth-ntlm-close","/auth-ntlm-close"),
+                          ("auth-none","/auth-ntlm"),("auth-language","/auth-language")):
+            with self.subTest(mode=mode):self.assertIn("PASS "+mode,self.engine(mode,path).stdout)
+
+    def test_browser_origin_authentication_prompt(self):
+        """fx-bc-nw5: a final 401 reaches NetSurf's core as FETCH_AUTH and the
+        browser shows its about:query/auth logon form with the realm (the
+        old fetcher showed 'Origin authentication is unsupported')."""
+        def inspect(result):
+            page=result.stdout.split("fixture_page_begin\n",1)[1].split("\nfixture_page_end",1)[0] if "fixture_page_begin" in result.stdout else ""
+            self.assertIn("Ciuki intranet",page,result.stdout[-3000:])
+            self.assertIn('name="username"',page)
+            self.assertIn('name="password"',page)
+            self.assertNotIn("unsupported",page)
+        for path,realm in (("/auth-basic","Ciuki intranet"),):
+            with self.subTest(path=path):self.browser(path,inspect=inspect)
+
     def test_admitted_transport_retry_and_no_replay(self):
         for mode in ("stale-retry","post-no-replay","tls-stale-retry","tls-post-no-replay"):
             with self.subTest(mode=mode):self.engine(mode)
 
-    def browser(self,path,mode="browser",scheme="http",host="fixture.example",error=None,expected=None,port=None,inspect=None,test_mode=False,extra_env=None):
+    def browser(self,path,mode="browser",scheme="http",host="fixture.example",error=None,expected=None,port=None,inspect=None,test_mode=False,extra_env=None,cert="valid",test_request=None,binary=None):
         with tempfile.TemporaryDirectory(dir=OUT) as folder:
             capture=Path(folder) / "page.xrgb"
             log=Path(folder) / "NETSURF.LOG"
             url=f"{scheme}://{host}:{port or (8443 if scheme=='https' else 8080)}{path}"
-            env=dict(SAN,CIUKI_FIXTURE_MODE=mode,CIUKI_FIXTURE_CERT=str(self.folder / "valid.der"),CIUKI_FIXTURE_KEY=str(self.folder / "valid-key.der"),**(extra_env or {}))
+            env=dict(SAN,CIUKI_FIXTURE_MODE=mode,CIUKI_FIXTURE_CERT=str(self.folder / (cert+".der")),CIUKI_FIXTURE_KEY=str(self.folder / (cert+"-key.der")),**(extra_env or {}))
             # f6-18 test profile: --test=browser plus the kernel test request
             # (probe call 5 on CiukiOS; this environment variable on the host).
-            if test_mode:env["CIUKI_TEST_REQUEST"]="f6:browser run=0123abcd url="+url;self.assertLessEqual(len(env["CIUKI_TEST_REQUEST"]),64)
-            result=subprocess.run([str(OUT / "browser"),"-w","640","-h","480",
+            if test_mode:env["CIUKI_TEST_REQUEST"]=test_request or "f6:browser run=0123abcd url="+url;self.assertLessEqual(len(env["CIUKI_TEST_REQUEST"]),64)
+            result=subprocess.run([str(binary or OUT / "browser"),"-w","640","-h","480",
                 "--ciuki-resources="+str(BASE / "stage/system/netsurf"),"--ciuki-profile="+folder,"--ciuki-log="+str(log),
                 *(["--test=browser"] if test_mode else []),"--ciuki-capture="+str(capture),url],capture_output=True,text=True,timeout=25,env=env)
             result.netsurf_log=log.read_text() if log.exists() else ""
@@ -417,8 +461,11 @@ class NetworkTests(unittest.TestCase):
         page=result.stdout.split("fixture_page_begin\n",1)[1].split("\nfixture_page_end",1)[0]
         self.assertIn("<iframe src=\"/frame-content\"",page)
         self.assertNotIn("needs more layout time",page)
-        self.assertRegex(result.stderr,r"\[netsurf\] layout slow elapsed_us=\d+ class=remote accepted=1")
-        self.assertIn("NetSurf layout rejected: remote page, time limit",result.stderr)
+        # fx-browser2-js round 3: the top-level document is accepted (exactly one rejection, the iframe's); the earlier assertion of a
+        # "layout slow ... accepted=1" line needed the one-line page to cost between 5 and 10 s of charged time, a band of a factor two
+        # around 0.5 ms of host time that a loaded workstation left (12.9 s charged at load average 14).
+        self.assertEqual(result.stderr.count("NetSurf layout rejected: remote page, time limit"),1,result.stderr)
+        self.assertRegex(result.stderr,r"exit reason=\S+ .*layout_rejections=1 ")
 
     def test_styled_page_over_http(self):
         """fx-24, T23 trial f441c5bd: remote pages showed no images (and the
@@ -427,7 +474,7 @@ class NetworkTests(unittest.TestCase):
         gzip-encoded, images chunked, media types in Content-Type): linked
         and @import stylesheets, a style element and attribute apply; JPEG,
         PNG, GIF, WebP and SVG images are fetched, decoded and drawn."""
-        import styled
+        from tests.host.netsurf import styled
         site=str(HERE / "fixtures/fx24")
         def inspect(result):
             records=self.fetch_records(result)
@@ -481,7 +528,8 @@ class NetworkTests(unittest.TestCase):
         of 20 ms (the trial's were about 100 ms) and 1,500 elements before
         twelve such images, each image must be fetched once, the box must
         take the parser's fetch, and box construction must run in a few
-        slices of at most CIUKI_BOX_SLICE_NS model time, not 150."""
+        slices of at most CIUKI_BOX_SLICE_NS model time, not 150 (a third of
+        the upstream count at most; see the bound below)."""
         import re
         with tempfile.TemporaryDirectory(dir=OUT) as site:
             image=(HERE / "fixtures/fx24/disc.png").read_bytes()
@@ -502,10 +550,17 @@ class NetworkTests(unittest.TestCase):
                       f"box_element_max_us={element_max} image_reuse={reuse}",flush=True)
                 self.assertGreaterEqual(reuse,len(names))
                 self.assertGreaterEqual(elements,1500)
-                self.assertLessEqual(slices,elements//10//5)
+                # Upstream's rule (10 elements per UI turn) would need elements//10 = 151 slices. The time-sliced construction
+                # (8 ms of model time per slice, the model being 32x the host) needs about 40 on this host: 6.5 us of CPU per
+                # element, 31-43 measured over the b1..b7 suite runs and three repeats at load average 11 (fx-browser2-js
+                # round 3). A third of upstream's count (50) keeps the property -- many elements per slice, set by time and
+                # not by count -- without making the test depend on how loaded the workstation is; the slice clock is the
+                # process CPU time here (CIUKI_NETSURF_CPU_CLOCK), so the other jobs' share is not charged to the page.
+                self.assertLessEqual(slices,elements//10//3)
                 # The 8 ms budget plus at most one element (model time).
                 self.assertLessEqual(slice_max,8000+element_max+1000)
-            self.browser("/fx24/main.html",mode="browser-slow-ui",scheme="https",inspect=inspect,extra_env={"CIUKI_FIXTURE_SITE":site})
+            self.browser("/fx24/main.html",mode="browser-slow-ui",scheme="https",inspect=inspect,
+                         extra_env={"CIUKI_FIXTURE_SITE":site,"CIUKI_NETSURF_CPU_CLOCK":"1"})
 
     def test_reused_svg_keeps_its_intrinsic_size(self):
         """t23-render review: an SVG adopted from the parser's fetch after
@@ -560,6 +615,64 @@ class NetworkTests(unittest.TestCase):
                 self.assertLess(slice_max,32000)
             self.browser("/fx24/costly.html",mode="browser-slow-ui",scheme="https",inspect=inspect,extra_env={"CIUKI_FIXTURE_SITE":site})
 
+    def test_https_pump_budget(self):
+        """fx-nsresponsive round 4 (round 3's remaining gap: no host fixture
+        replayed HTTPS for the pump budget). T23 da2b6d17: one fetch pump took
+        575 ms while Wikipedia's style sheets and scripts arrived over TLS.
+        Here eight gzip-encoded style sheets of about 30 KB arrive over
+        HTTPS (BearSSL, the lwIP host stack) on the two connections NetSurf
+        opens to one host, on the T23 model (UI-thread CPU x32). After
+        CIUKI_PUMP_BUDGET_NS of a pump phase the remaining connections wait
+        for the next turn (net.c); CIUKI_NETSURF_PUMP_BUDGET=0, the code
+        before round 3 in the same binary, serves every connection in one
+        pump phase and fails the bound."""
+        import re,random
+        with tempfile.TemporaryDirectory(dir=OUT) as site:
+            rnd=random.Random(7)
+            for n in range(8):
+                rules=[f".s{n}c{i} .d{i % 37} > a:hover, #p{i} li.t{i % 11}{{color:#{rnd.randrange(1 << 24):06x};"
+                       f"margin:{i % 9}px {i % 5}px;padding:{i % 7}px;border:1px solid #{rnd.randrange(1 << 24):06x}}}"
+                       for i in range(250)]
+                (Path(site) / f"sheet{n}.css").write_text("\n".join(rules))
+            (Path(site) / "pump.html").write_text("<!doctype html><title>Pump</title>"+
+                "".join(f'<link rel="stylesheet" href="sheet{n}.css">' for n in range(8))+"<h1>Ciuki</h1><p>style sheets over TLS</p>")
+            def run(budget):
+                env={"CIUKI_FIXTURE_SITE":site,"CIUKI_NETSURF_CPU_CLOCK":"1",**({} if budget else {"CIUKI_NETSURF_PUMP_BUDGET":"0"})}
+                result=self.browser("/fx24/pump.html",mode="browser-slow-ui",scheme="https",extra_env=env)
+                records=self.fetch_records(result)
+                for n in range(8):
+                    self.assertTrue(any(f"/fx24/sheet{n}.css stage=done code=200 " in line for line in records),"\n".join(records))
+                work=re.search(r"\[netsurf\] work (.*)",result.stderr)
+                turns=re.search(r"\[netsurf\] turns (.*)",result.stderr)
+                self.assertTrue(work and turns,result.stderr[-3000:])
+                fields={k:int(v) for k,v in re.findall(r"(\w+)=(\d+)",work[1]+" "+turns[1])}
+                print(("pump budget" if budget else "pump budget off (before)")+": "+" ".join(
+                    f"{k}={fields[k]}" for k in ("pump_deferrals","pump_phase_max_us","pump_max_us","tls_us","css_us","max_us","over","slices")),flush=True)
+                return fields
+            new,old=run(True),run(False)
+            # TLS records were decrypted on the UI thread and charged to it.
+            self.assertGreater(new["tls_us"],0)
+            # The budget deferred connections; a phase still finishes the
+            # connection it started (one 16 KiB wire slice).
+            self.assertGreater(new["pump_deferrals"],0)
+            # fx-redsb: the longest phase is no longer than the budget-off
+            # baseline, or it is one indivisible pump turn (pump_max_us of the
+            # same run: the handshake's public-key step, which the budget,
+            # checked between connections, cannot split). Comparing that
+            # step's CPU time across two processes was noise: 74.9 ms against
+            # 57.2 ms on a loaded host, both phases a single turn.
+            self.assertLessEqual(new["pump_phase_max_us"],max(old["pump_phase_max_us"],new["pump_max_us"]))
+            # Every TLS record ends at a slice point (round 4), so pump phases
+            # are sliced. The longest pump turn left is the handshake's
+            # public-key step inside BearSSL (one call, 60-70 ms here: this
+            # fixture is built with ASan/UBSan, roughly three times every
+            # cost of the x32 model); the per-turn bounds are those of the
+            # release twin (test_responsive.py SliceTests).
+            self.assertGreater(new["slices"],0)
+            # Negative control (the same binary, budget off): no connection
+            # was deferred, every one was served in the pump phase it was due.
+            self.assertEqual(old["pump_deferrals"],0)
+
     def test_navigation_during_blocked_lookup(self):
         self.browser("/",mode="browser-blocked",host="blocked.example",expected="fixture_navigation_blocked=1 completed=1 late_ignored=1")
 
@@ -574,6 +687,88 @@ class NetworkTests(unittest.TestCase):
             ("/page",{"scheme":"https","mode":"browser-entropy-reload","expected":"fixture_entropy_reload=1"})]
         for path,options in cases:
             with self.subTest(path=path,options=options):self.browser(path,**options)
+
+    def test_candidate_certificate_refusal_matrix(self):
+        """Real native fetcher/core, DER verifier, HTTP peer and download store.
+
+        A refusal must never send an HTTP request, start a download, or offer
+        a certificate override control on its rendered error page.
+        """
+        def refusal(result):
+            self.assertIn("fixture_requests=0 ",result.stdout)
+            self.assertIn("fixture_download_attempts=0",result.stdout)
+            page=result.stdout.split("fixture_page_begin\n",1)[1].split("\nfixture_page_end",1)[0]
+            self.assertNotIn("<h1>Ciuki</h1>",page)
+            from html.parser import HTMLParser
+            class Controls(HTMLParser):
+                names=[]
+                def handle_starttag(self,tag,attrs):
+                    if tag in ('input','button'):self.names.append(dict(attrs).get('name',''))
+            parser=Controls();parser.names=[];parser.feed(page)
+            self.assertTrue(set(parser.names)<={'back','retry','cancel','siteurl','reason'},parser.names)
+            lines=self.fetch_records(result)
+            self.assertFalse(any(' stage=request ' in line for line in lines),lines)
+            # net.c emits a terminal done record on cleanup too; it is a
+            # successful fetch only when it has a successful response code.
+            for line in lines:
+                if ' stage=done ' in line:
+                    self.assertIn(' code=0 ',line);self.assertIn(' bytes=0 ',line)
+        cases=[('wrong',{},'TLS certificate'),('expired',{},'TLS certificate'),
+               ('future',{},'TLS certificate'),('valid',{'mode':'browser-untrusted'},'TLS certificate'),
+               ('valid',{'mode':'fallback-clock'},'qualified RTC'),
+               ('valid',{'mode':'browser-entropy'},'Secure connections are not ready yet.'),
+               ('intermediate',{'mode':'malformed-chain'},'TLS certificate')]
+        (self.folder / 'intermediate-chain.der').write_bytes(b'\x30\x03\x02\x01')
+        for cert,options,error in cases:
+            with self.subTest(cert=cert,options=options):
+                self.browser('/page',scheme='https',cert=cert,error=error,inspect=refusal,**options)
+        # The exact candidate inputs are armed only by the test profile. They
+        # pass through ciuki_tls_create and the ordinary fetch-error page.
+        for path,error in [('clock','qualified RTC'),('entropy','Secure connections are not ready yet.'),
+                           ('expired','TLS certificate'),('future','TLS certificate')]:
+            request='f6:browser run=0123abcd url=https://fixture.test/'+path
+            with self.subTest(injected=path):
+                self.browser('/page',scheme='https',test_mode=True,test_request=request,error=error,inspect=refusal)
+        self.browser('/page',scheme='https',expected='<h1>Ciuki</h1>')
+
+    def assert_candidate_input_refusal(self,result,verdict):
+        reports=[line for line in result.stderr.splitlines() if line.startswith('[browser-test] case=browser-page ')]
+        self.assertEqual(len(reports),1,result.stderr)
+        self.assertRegex(reports[0],rf'status=0 bytes=0 tls={verdict} url=about:query/fetcherror$')
+        self.assertIn('fixture_requests=0 ',result.stdout)
+        self.assertIn('fixture_connections=0\n',result.stdout)
+        self.assertIn('fixture_download_attempts=0',result.stdout)
+        self.assertNotIn('<h1>Ciuki</h1>',result.stdout)
+
+    def test_candidate_input_rejections_depend_on_production_checks(self):
+        """The same armed candidate fails acceptance if either real gate is removed."""
+        source=(ROOT/'sdk/netsurf/port/tls.c').read_text()
+        tls_object=str(BASE/'source/netsurf/build/Linux-framebuffer/frontends_framebuffer_ciuki_tls.o')
+        self.assertIn(tls_object,self.browser_link)
+        for path,verdict,check,replacement in (
+                ('clock','clock','if(source!=1)return false;','(void)source;'),
+                ('entropy','not_ready','if(entropy_result){','if(entropy_result && false){')):
+            request='f6:browser run=0123abcd url=https://fixture.test/'+path
+            options=dict(scheme='https',test_mode=True,test_request=request)
+            with self.subTest(path=path,check='production'):
+                self.browser('/page',inspect=lambda result:self.assert_candidate_input_refusal(result,verdict),**options)
+            # No armed profile means ordinary qualified RTC + real entropy.
+            with self.subTest(path=path,check='unarmed'):
+                self.browser('/page',scheme='https',extra_env={'CIUKI_TEST_REQUEST':request},expected='<h1>Ciuki</h1>')
+            with self.subTest(path=path,check='removed production rejection'):
+                with tempfile.TemporaryDirectory(dir=OUT) as folder:
+                    folder=Path(folder);mutant=folder/'tls.c';obj=folder/'tls.o';binary=folder/'browser'
+                    self.assertEqual(source.count(check),1)
+                    mutant.write_text(source.replace(check,replacement))
+                    subprocess.run([*self.flags,*self.port_flags,'-c',str(mutant),'-o',str(obj)],check=True)
+                    link=[str(obj) if arg==tls_object else arg for arg in self.browser_link]
+                    subprocess.run([*link,'-o',str(binary)],check=True)
+                    def rejects_mutant(result):
+                        self.assertRegex(result.stdout,r'fixture_requests=[1-9][0-9]* ')
+                        self.assertRegex(result.stdout,r'fixture_connections=[1-9][0-9]*\n')
+                        with self.assertRaises(AssertionError):self.assert_candidate_input_refusal(result,verdict)
+                        print(f'PASS candidate {path} rejects missing production check',flush=True)
+                    self.browser('/page',binary=binary,expected='<h1>Ciuki</h1>',inspect=rejects_mutant,**options)
 
     def test_failure_and_readiness_pages_state_the_network(self):
         """f6-22: the T23 had a running e100 with link and no DHCP lease; the

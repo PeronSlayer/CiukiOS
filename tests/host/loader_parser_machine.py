@@ -49,6 +49,7 @@ class LoaderParserMachine(LoaderUARTMachine):
         self.iflag = False
         self.idle = None  # IRQ wake fixture; HLT without a fixture fails closed.
         self.budget = 100000
+        self.executed = 0  # instructions run (hooked calls count once), for cost models
 
     @staticmethod
     def reg_info(name):
@@ -91,6 +92,7 @@ class LoaderParserMachine(LoaderUARTMachine):
         address = self.symbols[name]
         self.push(0xffff)
         for _ in range(self.budget):
+            self.executed += 1
             if address == self.symbols['fatal']:
                 return False
             if address == stop:

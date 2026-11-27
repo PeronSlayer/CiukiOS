@@ -1,12 +1,59 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "internal.h"
+#ifdef W32_HOST_MODEL
+extern DWORD W32API GetVersion(void) __attribute__((weak));
+#else
+__declspec(dllimport) DWORD W32API GetVersion(void);
+#endif
 int gdi_visible(void *opaque, int x, int y) {
   struct dc *d = opaque;
   struct w32_dib *s = gdi_target(d);
   return s && x >= 0 && y >= 0 && (DWORD)x < s->width && (DWORD)y < s->height &&
          (!d->s.has_clip || gdi_region_point(&d->s.clip, x, y)) &&
+         (!d->s.has_meta || gdi_region_point(&d->s.meta, x, y)) &&
          (!d->has_visible || gdi_region_point(&d->visible, x, y)) &&
          (!d->has_shape || gdi_region_point(&d->shape, x, y));
+}
+/* fx-instpaint: Wine 10.0 dibdrv/graphics.c brush_rect clips rectangles
+ * before drawing. Walk the three canonical, disjoint DC regions without
+ * allocating a temporary intersection (also used while publishing damage).
+ * Recursion is bounded by the three region kinds, not their rectangle count. */
+static void clipped_rects(const struct region *const *regions, unsigned n,
+                          RECT box, void (*visit)(void *, const RECT *), void *ctx) {
+  if (!n) {
+    visit(ctx, &box);
+    return;
+  }
+  const struct region *r = *regions;
+  if (!r) {
+    clipped_rects(regions + 1, n - 1, box, visit, ctx);
+    return;
+  }
+  for (unsigned i = 0; i < r->count; i++) {
+    RECT a = r->rects[i];
+    if (a.top >= box.bottom) break;
+    RECT hit = {a.left > box.left ? a.left : box.left,
+                a.top > box.top ? a.top : box.top,
+                a.right < box.right ? a.right : box.right,
+                a.bottom < box.bottom ? a.bottom : box.bottom};
+    if (hit.left < hit.right && hit.top < hit.bottom)
+      clipped_rects(regions + 1, n - 1, hit, visit, ctx);
+  }
+}
+void gdi_clip_rects(struct dc *d, RECT box,
+                    void (*visit)(void *, const RECT *), void *ctx) {
+  struct w32_dib *s = gdi_target(d);
+  if (!s) return;
+  if (box.left < 0) box.left = 0;
+  if (box.top < 0) box.top = 0;
+  if (box.right > (LONG)s->width) box.right = (LONG)s->width;
+  if (box.bottom > (LONG)s->height) box.bottom = (LONG)s->height;
+  if (box.left >= box.right || box.top >= box.bottom) return;
+  const struct region *regions[] = {d->s.has_clip ? &d->s.clip : 0,
+                                   d->s.has_meta ? &d->s.meta : 0, /* fx-gap61 w32r4 */
+                                   d->has_visible ? &d->visible : 0,
+                                   d->has_shape ? &d->shape : 0};
+  clipped_rects(regions, 4, box, visit, ctx);
 }
 BOOL W32API w32_gdi_set_visible_region(HDC h, HRGN region) {
   GDI_GUARD;
@@ -68,6 +115,10 @@ int W32API ExtSelectClipRgn(HDC h, HRGN region, int mode) {
       !gdi_region_shift(&translated, d->origin.x, d->origin.y)) {
     gdi_region_free(&translated);
     return ERROR;
+  }
+  if(d->s.layout & 1) {
+    LONG width=(LONG)gdi_target(d)->width;
+    for(unsigned n=0;n<translated.count;n++) {RECT *q=&translated.rects[n];LONG l=q->left;q->left=width-q->right;q->right=width-l;}
   }
   int result = select_device_region(d, &translated, mode);
   gdi_region_free(&translated);
@@ -138,6 +189,8 @@ static int effective(struct dc *d, struct region *out) {
     return 0;
   if (d->s.has_clip && !gdi_region_combine(out, out, &d->s.clip, RGN_AND))
     return 0;
+  if (d->s.has_meta && !gdi_region_combine(out, out, &d->s.meta, RGN_AND))
+    return 0;
   if (d->has_visible && !gdi_region_combine(out, out, &d->visible, RGN_AND))
     return 0;
   if (d->has_shape && !gdi_region_combine(out, out, &d->shape, RGN_AND))
@@ -158,6 +211,7 @@ int W32API GetClipBox(HDC h, RECT *box) {
   int type = gdi_region_type(&out);
   gdi_region_free(&out);
   POINT p[2] = {{box->left, box->top}, {box->right, box->bottom}};
+  if(d->s.layout & 1) {p[0].x--;p[1].x--;}
   if (!gdi_transform(d, p, 2, 1))
     return ERROR;
   *box = (RECT){
@@ -173,10 +227,90 @@ int W32API GetClipRgn(HDC h, HRGN region) {
     return -1;
   if (!d->s.has_clip)
     return 0;
-  return gdi_region_copy(&r->u.region, &d->s.clip) &&
-                 gdi_region_shift(&r->u.region, -d->origin.x, -d->origin.y)
-             ? 1
-             : -1;
+  if(!gdi_region_copy(&r->u.region, &d->s.clip))return -1;
+  if(d->s.layout & 1) {
+    LONG width=(LONG)gdi_target(d)->width;
+    for(unsigned n=0;n<r->u.region.count;n++) {RECT *q=&r->u.region.rects[n];LONG l=q->left;q->left=width-q->right;q->right=width-l;}
+  }
+  return gdi_region_shift(&r->u.region,-d->origin.x,-d->origin.y) ? 1 : -1;
+}
+int W32API GetRandomRgn(HDC h, HRGN region, int kind) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  struct object *r = gdi_object(region, GDI_REGION);
+  if (!d || !r || kind < 1 || kind > 4) return -1;
+  struct region out = {0};
+  if (kind == 1) {
+    if (!d->s.has_clip) return 0;
+    if (!gdi_region_copy(&out, &d->s.clip)) return -1;
+  } else if (kind == 2) {
+    /* fx-gap61 w32r4: the meta region (Wine 10.0 win32u/clipping.c NtGdiGetRandomRgn), in the
+     * DC's coordinates as GetClipRgn answers. */
+    if (!d->s.has_meta) return 0;
+    if (!gdi_region_copy(&out, &d->s.meta) || !gdi_region_shift(&out, -d->origin.x, -d->origin.y)) {
+      gdi_region_free(&out);
+      return -1;
+    }
+  } else if (kind == 3) {
+    /* APIRGN: the clip region and the meta region intersected (either alone if only one exists). */
+    if (!d->s.has_clip && !d->s.has_meta) return 0;
+    int good = d->s.has_clip && d->s.has_meta ? gdi_region_combine(&out, &d->s.clip, &d->s.meta, RGN_AND)
+               : gdi_region_copy(&out, d->s.has_clip ? &d->s.clip : &d->s.meta);
+    if (!good || !gdi_region_shift(&out, -d->origin.x, -d->origin.y)) {
+      gdi_region_free(&out);
+      return -1;
+    }
+  } else {
+    /* SYSRGN is the visible window region, independent of the selected
+     * application clip. Win9x returns DC device coordinates; NT returns
+     * screen coordinates (Wine 10.0 ddraw/clipper.c). Match the version
+     * shim as well, so the clipper never adds the screen origin twice. */
+    DWORD version = 0x80000000u;
+#ifdef W32_HOST_MODEL
+    if (GetVersion) version = GetVersion();
+#else
+    version = GetVersion();
+#endif
+    POINT origin = version & 0x80000000u ? (POINT){0, 0} : d->screen_origin;
+    struct w32_dib *s = gdi_target(d);
+    if (!s || !gdi_region_add(&out, (RECT){0, 0, (LONG)s->width, (LONG)s->height}) ||
+        (d->has_visible && !gdi_region_combine(&out, &out, &d->visible, RGN_AND)) ||
+        (d->has_shape && !gdi_region_combine(&out, &out, &d->shape, RGN_AND)) ||
+        !gdi_region_shift(&out, origin.x - d->origin.x, origin.y - d->origin.y)) {
+      gdi_region_free(&out);
+      return -1;
+    }
+  }
+  gdi_region_free(&r->u.region);
+  r->u.region = out;
+  return 1;
+}
+/* fx-gap61 w32r4: SetMetaRgn (Wine 10.0 win32u/clipping.c NtGdiSetMetaRgn): the clip region
+ * intersected with the meta region becomes the meta region and the clip region is reset, so the
+ * DC's overall clip does not change. Returns the meta region's type, ERROR without one. */
+int W32API SetMetaRgn(HDC h) {
+  GDI_GUARD;
+  struct dc *d = gdi_dc(h);
+  if (!d)
+    return ERROR;
+  if (d->s.has_clip) {
+    if (d->s.has_meta) {
+      if (!gdi_region_combine(&d->s.meta, &d->s.meta, &d->s.clip, RGN_AND))
+        return ERROR;
+      gdi_region_free(&d->s.clip);
+    } else {
+      d->s.meta = d->s.clip;
+      d->s.clip = (struct region){0};
+      d->s.has_meta = 1;
+    }
+    d->s.has_clip = 0;
+  }
+  return d->s.has_meta ? gdi_region_type(&d->s.meta) : ERROR;
+}
+/* GetMetaRgn (Wine 10.0 gdi32/dc.c: NtGdiGetRandomRgn(hdc, rgn, 2)): 1 with a meta region copied,
+ * 0 without one, -1 on error. */
+int W32API GetMetaRgn(HDC h, HRGN region) {
+  return GetRandomRgn(h, region, 2);
 }
 BOOL W32API PtVisible(HDC h, int x, int y) {
   GDI_GUARD;

@@ -1,0 +1,1247 @@
+# CiukiOS netsurf: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS netsurf\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "The Dial-Up Networking connection failed or was cancelled."
+msgstr "La connessione di accesso remoto non è riuscita o è stata annullata."
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Connect"
+msgstr "Connetti"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Work Offline"
+msgstr "Non in linea"
+
+#: sdk/netsurf/port/autodial_chrome.inc sdk/netsurf/port/chrome.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Dial-Up Connection"
+msgstr "Connessione di accesso remoto"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Password for the selected Dial-Up connection:"
+msgstr "Password per la connessione di accesso remoto selezionata:"
+
+#: sdk/netsurf/port/autodial_chrome.inc
+msgid "Connecting..."
+msgstr "Connessione in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Proxy authentication"
+msgstr "Autenticazione proxy"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Proxy user name:"
+msgstr "Nome utente per il proxy:"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to open this address."
+msgstr "Impossibile aprire questo indirizzo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "NetSurf Bookmarks"
+msgstr "Segnalibri di NetSurf"
+
+#: sdk/netsurf/port/chrome.c
+msgid "A new window is still opening. Try again."
+msgstr "L'apertura di una nuova finestra è ancora in corso. Riprovare."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The address is too long for a new window."
+msgstr "L'indirizzo è troppo lungo per una nuova finestra."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to request a new browser window."
+msgstr "Impossibile richiedere una nuova finestra del browser."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Opening a new browser window..."
+msgstr "Apertura di una nuova finestra del browser in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to prepare the new window."
+msgstr "Impossibile preparare la nuova finestra."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The named tab could not be reached."
+msgstr "Impossibile raggiungere la scheda indicata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The named browser window could not be reached."
+msgstr "Impossibile raggiungere la finestra del browser indicata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The page opened in another browser window."
+msgstr "La pagina è stata aperta in un'altra finestra del browser."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Pop-up blocked. Choose Allow pop-up to open it."
+msgstr "Popup bloccato. Scegliere Consenti popup per aprirlo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "New tab blocked. Choose Allow pop-up to open it."
+msgstr "Nuova scheda bloccata. Scegliere Consenti popup per aprirla."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The desktop could not open the requested window."
+msgstr "Il desktop non è riuscito ad aprire la finestra richiesta."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The saved file path cannot be opened."
+msgstr "Impossibile aprire il percorso del file salvato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Opening the saved file in Files..."
+msgstr "Apertura del file salvato in Files in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to request Files."
+msgstr "Impossibile avviare Files."
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "%.*s was saved in %s."
+msgstr "Il file %.*s è stato salvato in %s."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Download complete"
+msgstr "Download completato"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Open"
+msgstr "Apri"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Show in folder"
+msgstr "Mostra nella cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Choose a fully loaded BMP, PNG, JPEG or GIF picture."
+msgstr "Scegliere un'immagine BMP, PNG, JPEG o GIF caricata completamente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "This picture cannot be used as wallpaper (format or size)."
+msgstr "Impossibile usare questa immagine come sfondo (formato o dimensioni)."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The picture folder is busy. Try again."
+msgstr "La cartella delle immagini è occupata. Riprovare."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Wallpaper sent to Display Properties."
+msgstr "Sfondo inviato a Proprietà - Schermo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The wallpaper could not be saved or sent."
+msgstr "Impossibile salvare o inviare lo sfondo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Profile unavailable."
+msgstr "Profilo non disponibile."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmarks are busy. Try again."
+msgstr "I segnalibri sono in uso. Riprovare."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to finish saving bookmarks. Reload before retrying."
+msgstr "Impossibile completare il salvataggio dei segnalibri. Aggiornare la pagina prima di riprovare."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark saved. Ctrl+B opens Bookmarks; Ctrl+H opens History."
+msgstr "Segnalibro salvato. CTRL+B apre i segnalibri, CTRL+H la cronologia."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Insufficient memory to open a tab."
+msgstr "Memoria insufficiente per aprire una scheda."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to open a tab."
+msgstr "Impossibile aprire una scheda."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Loading the tab again..."
+msgstr "Caricamento della scheda in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Too many tabs. Close one first."
+msgstr "Troppe schede. Chiuderne una."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Insufficient memory to open the Library."
+msgstr "Memoria insufficiente per aprire la Libreria."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The bookmarks changed in another window. Select the item again."
+msgstr "I segnalibri sono stati modificati in un'altra finestra. Selezionare di nuovo la voce."
+
+#: sdk/netsurf/port/chrome.c
+msgid "This page is already in your bookmarks."
+msgstr "Questa pagina è già nei segnalibri."
+
+#: sdk/netsurf/port/chrome.c
+msgid "There are too many bookmarks. Remove some first."
+msgstr "Ci sono troppi segnalibri. Rimuoverne alcuni."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to change the bookmarks."
+msgstr "Impossibile modificare i segnalibri."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Opening the folder in Files..."
+msgstr "Apertura della cartella in Files in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to keep the download list; it stays in memory."
+msgstr "Impossibile salvare l'elenco dei download; resta in memoria."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Another file operation is in progress. Try again in a moment."
+msgstr "Un'altra operazione sui file è in corso. Riprovare tra un momento."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The file is too large for the Recycle Bin. Hold Shift while you delete to remove it permanently."
+msgstr "Il file è troppo grande per il Cestino. Tenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The path is too long for the Recycle Bin. Hold Shift while you delete to remove it permanently."
+msgstr "Il percorso è troppo lungo per il Cestino. Tenere premuto Maiusc durante l'eliminazione per rimuoverlo definitivamente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to delete the file."
+msgstr "Impossibile eliminare il file."
+
+#: sdk/netsurf/port/chrome.c
+msgid "File sent to the Recycle Bin."
+msgstr "File spostato nel Cestino."
+
+#: sdk/netsurf/port/chrome.c
+msgid "File deleted."
+msgstr "File eliminato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The bookmark is already there."
+msgstr "Il segnalibro è già lì."
+
+#: sdk/netsurf/port/chrome.c
+msgid "A folder cannot be moved into itself."
+msgstr "Una cartella non può essere spostata dentro se stessa."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark moved."
+msgstr "Segnalibro spostato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "That download was not saved, or its path cannot be opened."
+msgstr "Questo download non è stato salvato oppure il suo percorso non può essere aperto."
+
+#: sdk/netsurf/port/chrome.c
+msgid "That download was not saved."
+msgstr "Questo download non è stato salvato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "There is no page to bookmark in this tab."
+msgstr "In questa scheda non c'è nessuna pagina da aggiungere ai segnalibri."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark saved."
+msgstr "Segnalibro salvato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "New folder"
+msgstr "Nuova cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Folder name:"
+msgstr "Nome della cartella:"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "\"%s\" is cut. Select where it goes and press Paste."
+msgstr "\"%s\" è stato tagliato. Seleziona dove va e premi Incolla."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by address, Z to A."
+msgstr "Ordinati per indirizzo, dalla Z alla A."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by address."
+msgstr "Ordinati per indirizzo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by name, Z to A."
+msgstr "Ordinati per nome, dalla Z alla A."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Sorted by name."
+msgstr "Ordinati per nome."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Delete"
+msgstr "Elimina"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "Send the file \"%s\" to the Recycle Bin?"
+msgstr "Spostare il file \"%s\" nel Cestino?"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "Delete the file \"%s\"? It cannot be restored."
+msgstr "Eliminare il file \"%s\"? Non può essere ripristinato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Delete file"
+msgstr "Elimina file"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Delete file permanently"
+msgstr "Elimina file definitivamente"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Rename folder"
+msgstr "Rinomina cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Rename bookmark"
+msgstr "Rinomina segnalibro"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Name:"
+msgstr "Nome:"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Remove"
+msgstr "Rimuovi"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "Remove the folder \"%s\" and every bookmark in it?"
+msgstr "Rimuovere la cartella \"%s\" e tutti i segnalibri che contiene?"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Remove folder"
+msgstr "Rimuovi cartella"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark removed."
+msgstr "Segnalibro rimosso."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to save history; the previous file was kept."
+msgstr "Impossibile salvare la cronologia. È stato mantenuto il file precedente."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Page forgotten."
+msgstr "Pagina dimenticata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Bookmark renamed."
+msgstr "Segnalibro rinominato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Folder created."
+msgstr "Cartella creata."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Folder removed."
+msgstr "Cartella rimossa."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Proxy password:"
+msgstr "Password per il proxy:"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Insufficient memory for proxy credentials."
+msgstr "Memoria insufficiente per le credenziali del proxy."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Proxy credentials saved. Retry the page to continue."
+msgstr "Credenziali del proxy salvate. Ricaricare la pagina per continuare."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to save proxy credentials."
+msgstr "Impossibile salvare le credenziali del proxy."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to start saving the download. Choose another location."
+msgstr "Impossibile avviare il salvataggio del download. Scegliere un altro percorso."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Saving download..."
+msgstr "Salvataggio del download in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Download cancelled."
+msgstr "Download annullato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to record this page in history."
+msgstr "Impossibile registrare questa pagina nella cronologia."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to reload this address."
+msgstr "Impossibile ricaricare questo indirizzo."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Working Offline. Ctrl+Shift+O returns online."
+msgstr "Non in linea. Ctrl+Maiusc+O ripristina la modalità in linea."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Working Online."
+msgstr "In linea."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Open local page"
+msgstr "Apri pagina locale"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Choose a file"
+msgstr "Scegli file"
+
+#: sdk/netsurf/port/chrome.c
+msgid "File picker unavailable."
+msgstr "Selezione dei file non disponibile."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Cancelling download..."
+msgstr "Annullamento del download in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "File downloads are disabled for this security zone."
+msgstr "Il download di file è disattivato per questa area di protezione."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Finish a download before starting another."
+msgstr "Completare il download in corso prima di avviarne un altro."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to create the download file."
+msgstr "Impossibile creare il file del download."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Downloading... Ctrl+J shows its progress; a Save dialog opens when the file is ready."
+msgstr "Download in corso... CTRL+J ne mostra l'avanzamento; alla fine si apre la finestra Salva."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Download failed: storage full or file too large."
+msgstr "Download non riuscito: spazio esaurito o file troppo grande."
+
+#: sdk/netsurf/port/chrome.c
+msgid "The download could not be completed."
+msgstr "Impossibile completare il download."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Flushing download..."
+msgstr "Scrittura del download su disco in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "That file already exists. Choose another name."
+msgstr "Il file esiste già. Scegliere un altro nome."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Unable to save the download. Choose another location."
+msgstr "Impossibile salvare il download. Scegliere un altro percorso."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Download saved."
+msgstr "Download salvato."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Open With..."
+msgstr "Apri con..."
+
+#: sdk/netsurf/port/chrome.c sdk/netsurf/port/chrome_ui.c
+msgid "Close"
+msgstr "Chiudi"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Download Complete"
+msgstr "Download completato"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Download complete. Choose where to save it."
+msgstr "Download completato. Scegliere dove salvarlo."
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "%s\n%s (%zu of %zu bytes copied)"
+msgstr "%s\n%s (%zu di %zu byte copiati)"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Cancelling..."
+msgstr "Annullamento in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Saving and flushing..."
+msgstr "Salvataggio e scrittura su disco in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "Flushing..."
+msgstr "Scrittura su disco in corso..."
+
+#: sdk/netsurf/port/chrome.c
+msgid "File Download"
+msgstr "Download del file"
+
+#: sdk/netsurf/port/chrome.c
+#, c-format
+msgid "%s\n%llu of %llu bytes received (limit %zu MB)"
+msgstr "%s\n%llu di %llu byte ricevuti (limite %zu MB)"
+
+#: sdk/netsurf/port/chrome.c
+msgid "Save download"
+msgstr "Salva download"
+
+#: sdk/netsurf/port/chrome.c sdk/netsurf/port/fetch_ciuki.c
+msgid "Form submission is disabled for this security zone."
+msgstr "L'invio di moduli è disattivato per questa area di protezione."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Back"
+msgstr "Indietro"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Forward"
+msgstr "Avanti"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Reload"
+msgstr "Aggiorna"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Stop"
+msgstr "Interrompi"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Home"
+msgstr "Pagina iniziale"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Bookmark"
+msgstr "Aggiungi ai segnalibri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Library"
+msgstr "Libreria"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New tab"
+msgstr "Nuova scheda"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New window"
+msgstr "Nuova finestra"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Wallpaper"
+msgstr "Imposta come sfondo"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Ready"
+msgstr "Pronto"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Allow pop-up"
+msgstr "Consenti popup"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Open"
+msgstr "&Apri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Open in new &tab"
+msgstr "Apri in &nuova scheda"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Add this page"
+msgstr "A&ggiungi pagina"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "New &folder"
+msgstr "Nuova &cartella"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Re&name"
+msgstr "Rino&mina"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "C&ut"
+msgstr "&Taglia"
+
+#: sdk/netsurf/port/chrome_ui.c sdk/netsurf/port/context_menu.c
+msgid "&Paste"
+msgstr "&Incolla"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Sort by na&me"
+msgstr "Or&dina per nome"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Sort by a&ddress"
+msgstr "Ordina per indiri&zzo"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Delete file"
+msgstr "Elimina &file"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Remove folder"
+msgstr "&Rimuovi cartella"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Remove bookmark"
+msgstr "&Rimuovi segnalibro"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Forget page"
+msgstr "&Dimentica pagina"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Cancel download"
+msgstr "Annulla &download"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Remove from list"
+msgstr "&Rimuovi dall'elenco"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Clear list"
+msgstr "Svuota &elenco"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Show in &folder"
+msgstr "Mostra nella car&tella"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Name"
+msgstr "Nome"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Address"
+msgstr "Indirizzo"
+
+#: sdk/netsurf/port/chrome_ui.c sdk/netsurf/port/library.c
+msgid "Yesterday"
+msgstr "Ieri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Last visited"
+msgstr "Ultima visita"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Status"
+msgstr "Stato"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Size"
+msgstr "Dimensione"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Saved to"
+msgstr "Salvato in"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No bookmark matches your search."
+msgstr "Nessun segnalibro corrisponde alla ricerca."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No bookmarks yet. Press the Bookmark button to add this page."
+msgstr "Nessun segnalibro. Premere il pulsante Segnalibro per aggiungere questa pagina."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No page in your history matches your search."
+msgstr "Nessuna pagina della cronologia corrisponde alla ricerca."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No history yet. The pages you visit appear here."
+msgstr "Cronologia vuota. Le pagine visitate compaiono qui."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No download matches your search."
+msgstr "Nessun download corrisponde alla ricerca."
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "No downloads yet."
+msgstr "Nessun download."
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid "%u bookmark"
+msgid_plural "%u bookmarks"
+msgstr[0] "%u segnalibro"
+msgstr[1] "%u segnalibri"
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid "%u page"
+msgid_plural "%u pages"
+msgstr[0] "%u pagina"
+msgstr[1] "%u pagine"
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid "%u download"
+msgid_plural "%u downloads"
+msgstr[0] "%u download"
+msgstr[1] "%u download"
+
+#: sdk/netsurf/port/chrome_ui.c
+#, c-format
+msgid " (the first %u are shown; type to narrow)"
+msgstr " (sono mostrati i primi %u; digitare per restringere)"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Bookmarks"
+msgstr "Segnalibri"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "History"
+msgstr "Cronologia"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "Downloads"
+msgstr "Download"
+
+#: sdk/netsurf/port/chrome_ui.c
+msgid "&Search:"
+msgstr "&Cerca:"
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The download could not be started."
+msgstr "Impossibile avviare il download."
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The clipboard is not available."
+msgstr "Gli Appunti non sono disponibili."
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The picture could not be copied."
+msgstr "Impossibile copiare l'immagine."
+
+#: sdk/netsurf/port/context_actions.inc
+msgid "The page source could not be shown."
+msgstr "Impossibile visualizzare il sorgente della pagina."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Copy"
+msgstr "&Copia"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Delete"
+msgstr "&Elimina"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Select &All"
+msgstr "Seleziona t&utto"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Open Link in New &Tab"
+msgstr "Apri collegamento in una nuova sc&heda"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Open Link in &New Window"
+msgstr "Apri collegamento in una nuova &finestra"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Copy Link Addr&ess"
+msgstr "Copia &indirizzo collegamento"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Save Lin&k As..."
+msgstr "Salva &destinazione con nome..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "View &Image"
+msgstr "&Visualizza immagine"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Cop&y Image"
+msgstr "Copia imma&gine"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Copy Image Add&ress"
+msgstr "Copia indi&rizzo immagine"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Sa&ve Image As..."
+msgstr "Salva i&mmagine con nome..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Set as &Wallpaper"
+msgstr "Imposta come &sfondo"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Back"
+msgstr "&Indietro"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Forward"
+msgstr "&Avanti"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Reload"
+msgstr "A&ggiorna"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Stop"
+msgstr "I&nterrompi"
+
+#: sdk/netsurf/port/context_menu.c
+msgid "Sa&ve Page As..."
+msgstr "&Salva pagina con nome..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "&Print..."
+msgstr "Stam&pa..."
+
+#: sdk/netsurf/port/context_menu.c
+msgid "View Page S&ource"
+msgstr "&Visualizza sorgente pagina"
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Content Advisor refused this page's rating."
+msgstr "Contenuto controllato ha rifiutato la classificazione di questa pagina."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Content Advisor requires a fresh rated response."
+msgstr "Contenuto controllato richiede una risposta aggiornata con classificazione."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Invalid HTTP redirect URL."
+msgstr "URL di reindirizzamento HTTP non valido."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unsupported HTTP redirect scheme."
+msgstr "Schema di reindirizzamento HTTP non supportato."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "HTTPS redirect to an insecure connection was refused."
+msgstr "Il reindirizzamento da HTTPS a una connessione non protetta è stato rifiutato."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Your security settings for this zone do not allow logging on to this site (Anonymous logon)."
+msgstr "Le impostazioni di protezione di quest'area non consentono l'accesso a questo sito (accesso anonimo)."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "The server requires a logon method that is not supported (only Basic, Digest and NTLM are)."
+msgstr "Il server richiede un metodo di accesso non supportato (sono supportati solo Basic, Digest e NTLM)."
+
+#: sdk/netsurf/port/fetch_ciuki.c sdk/netsurf/port/net.c
+msgid "Proxy authentication required. Enter credentials and retry."
+msgstr "Il proxy richiede l'autenticazione. Immettere le credenziali e riprovare."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "The server returned an unsuccessful HTTP status."
+msgstr "Il server ha restituito uno stato HTTP di errore."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Content Advisor refused this unrated resource."
+msgstr "Contenuto controllato ha rifiutato questa risorsa senza classificazione."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to allocate HTTP cookie."
+msgstr "Memoria insufficiente per il cookie HTTP."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Stored cookie exceeds the browser limit."
+msgstr "Il cookie memorizzato supera il limite del browser."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Content Advisor could not inspect this page within the document limit."
+msgstr "Contenuto controllato non è riuscito a esaminare questa pagina entro il limite del documento."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "An installed Content Advisor rating service is unavailable or changed."
+msgstr "Un servizio di classificazione installato in Contenuto controllato non è disponibile o è stato modificato."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Too many HTTP request headers."
+msgstr "Troppe intestazioni nella richiesta HTTP."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "This site is blocked by Internet Content settings."
+msgstr "Il sito è bloccato dalle impostazioni del contenuto Internet."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to prepare form data within the upload limit."
+msgstr "Impossibile preparare i dati del modulo entro il limite di caricamento."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "HTTP URL credentials are unsupported."
+msgstr "Le credenziali nell'URL HTTP non sono supportate."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "HTTP URL exceeds 4 KB."
+msgstr "L'URL HTTP supera 4 KB."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to allocate HTTP request URL."
+msgstr "Memoria insufficiente per l'URL della richiesta HTTP."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "This document is not available offline."
+msgstr "Questo documento non è disponibile non in linea."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "The connection was cancelled."
+msgstr "La connessione è stata annullata."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Automatic proxy configuration failed."
+msgstr "Configurazione automatica del proxy non riuscita."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to allocate the proxy request."
+msgstr "Impossibile allocare la richiesta al proxy."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Unable to allocate the next proxy request."
+msgstr "Impossibile allocare la richiesta successiva al proxy."
+
+#: sdk/netsurf/port/fetch_ciuki.c
+msgid "Content Advisor refused this page's rating or missing rating."
+msgstr "Contenuto controllato ha rifiutato la classificazione di questa pagina o la sua assenza."
+
+#: sdk/netsurf/port/fetch_policy.inc
+msgid "The offline copy is damaged or unavailable."
+msgstr "La copia non in linea è danneggiata o non disponibile."
+
+#: sdk/netsurf/port/file_fetch.inc
+msgid "Unable to allocate a file read buffer"
+msgstr "Memoria insufficiente per il buffer di lettura del file"
+
+#: sdk/netsurf/port/file_fetch.inc
+msgid "Unexpected EOF or read error in local file"
+msgstr "Fine del file imprevista o errore di lettura nel file locale"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "Unable to map HTML Help content"
+msgstr "Impossibile mappare il contenuto della Guida HTML"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "Invalid HTML Help content surface"
+msgstr "Superficie del contenuto della Guida HTML non valida"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "HTML Help content was not found"
+msgstr "Contenuto della Guida HTML non trovato"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "HTML Help storage connection closed"
+msgstr "Connessione all'archivio della Guida HTML chiusa"
+
+#: sdk/netsurf/port/help_fetch.c
+msgid "Unable to request HTML Help content"
+msgstr "Impossibile richiedere il contenuto della Guida HTML"
+
+#: sdk/netsurf/port/http.c
+msgid "Truncated compressed HTTP response."
+msgstr "Risposta HTTP compressa troncata."
+
+#: sdk/netsurf/port/http.c
+msgid "HTTP decoded body exceeds its admission limit."
+msgstr "Il corpo HTTP decodificato supera il limite consentito."
+
+#: sdk/netsurf/port/http.c
+msgid "HTTP encoded body exceeds its admission limit."
+msgstr "Il corpo HTTP codificato supera il limite consentito."
+
+#: sdk/netsurf/port/http.c
+msgid "Unexpected data after compressed HTTP response."
+msgstr "Dati imprevisti dopo la risposta HTTP compressa."
+
+#: sdk/netsurf/port/http.c
+msgid "Unable to reset HTTP gzip decoder."
+msgstr "Impossibile reimpostare il decodificatore gzip HTTP."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid compressed HTTP response or checksum."
+msgstr "Risposta HTTP compressa o checksum non validi."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid HTTP status line."
+msgstr "Riga di stato HTTP non valida."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid HTTP chunk extension."
+msgstr "Estensione di blocco HTTP non valida."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid or oversized HTTP chunk."
+msgstr "Blocco HTTP non valido o troppo grande."
+
+#: sdk/netsurf/port/http.c
+msgid "Unsupported HTTP interim response."
+msgstr "Risposta HTTP intermedia non supportata."
+
+#: sdk/netsurf/port/http.c
+msgid "Conflicting HTTP Transfer-Encoding and Content-Length."
+msgstr "Transfer-Encoding e Content-Length HTTP in conflitto."
+
+#: sdk/netsurf/port/http.c
+msgid "Transfer-Encoding is invalid on HTTP/1.0."
+msgstr "Transfer-Encoding non è valido in HTTP/1.0."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid framing on HTTP 204 response."
+msgstr "Delimitazione non valida nella risposta HTTP 204."
+
+#: sdk/netsurf/port/http.c
+msgid "Unable to allocate HTTP decoder."
+msgstr "Memoria insufficiente per il decodificatore HTTP."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid or excessive HTTP headers."
+msgstr "Intestazioni HTTP non valide o eccessive."
+
+#: sdk/netsurf/port/http.c
+msgid "Forbidden HTTP trailer."
+msgstr "Trailer HTTP non consentito."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid or conflicting HTTP Content-Length."
+msgstr "Content-Length HTTP non valido o in conflitto."
+
+#: sdk/netsurf/port/http.c
+msgid "Unsupported HTTP Transfer-Encoding."
+msgstr "Transfer-Encoding HTTP non supportato."
+
+#: sdk/netsurf/port/http.c
+msgid "Unsupported HTTP Content-Encoding."
+msgstr "Content-Encoding HTTP non supportato."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid HTTP redirect location."
+msgstr "Destinazione di reindirizzamento HTTP non valida."
+
+#: sdk/netsurf/port/http.c
+msgid "Unexpected bytes after HTTP response."
+msgstr "Byte imprevisti dopo la risposta HTTP."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid compressed HTTP response."
+msgstr "Risposta HTTP compressa non valida."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid HTTP chunk terminator."
+msgstr "Terminatore di blocco HTTP non valido."
+
+#: sdk/netsurf/port/http.c
+msgid "HTTP headers exceed 32 KB."
+msgstr "Le intestazioni HTTP superano 32 KB."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid or oversized HTTP line."
+msgstr "Riga HTTP non valida o troppo lunga."
+
+#: sdk/netsurf/port/http.c
+msgid "HTTP requires CRLF lines."
+msgstr "HTTP richiede righe terminate da CRLF."
+
+#: sdk/netsurf/port/http.c
+msgid "Invalid HTTP CRLF."
+msgstr "CRLF HTTP non valido."
+
+#: sdk/netsurf/port/http.c
+msgid "HTTP input slice exceeds the parser budget."
+msgstr "Il blocco di dati HTTP supera il limite dell'analizzatore."
+
+#: sdk/netsurf/port/http.c
+msgid "Truncated HTTP response."
+msgstr "Risposta HTTP troncata."
+
+#: sdk/netsurf/port/library.c
+msgid "Today"
+msgstr "Oggi"
+
+#: sdk/netsurf/port/library.c
+msgid "Saved"
+msgstr "Salvato"
+
+#: sdk/netsurf/port/library.c
+msgid "Failed"
+msgstr "Non riuscito"
+
+#: sdk/netsurf/port/library.c
+msgid "Downloading"
+msgstr "Scaricamento"
+
+#: sdk/netsurf/port/library.c
+msgid "Ready to save"
+msgstr "Pronto da salvare"
+
+#: sdk/netsurf/port/library.c
+msgid "Saving"
+msgstr "Salvataggio"
+
+#: sdk/netsurf/port/library.c
+msgid "Cancelled"
+msgstr "Annullato"
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Fetch failed during %s: %.*s"
+msgstr "Recupero non riuscito durante la fase %s: %.*s"
+
+#: sdk/netsurf/port/net.c
+msgid "Unsupported or oversized HTTP request (URL, headers, credentials, or form)."
+msgstr "Richiesta HTTP non supportata o troppo grande (URL, intestazioni, credenziali o modulo)."
+
+#: sdk/netsurf/port/net.c
+msgid "Unable to allocate HTTP request buffers."
+msgstr "Memoria insufficiente per i buffer della richiesta HTTP."
+
+#: sdk/netsurf/port/net.c
+msgid "Unable to prepare HTTP request."
+msgstr "Impossibile preparare la richiesta HTTP."
+
+#: sdk/netsurf/port/net.c
+msgid "Network: no network adapter is active."
+msgstr "Rete: nessuna scheda di rete attiva."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: the %s adapter is disabled after a fault (%s)."
+msgstr "Rete: la scheda %s è stata disattivata dopo un errore (%s)."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: the %s adapter is stopped (%s)."
+msgstr "Rete: la scheda %s è arrestata (%s)."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: the %s adapter has no link; check the cable."
+msgstr "Rete: la scheda %s non ha collegamento. Controllare il cavo."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: no address yet (%s, link up); waiting for a DHCP server."
+msgstr "Rete: nessun indirizzo (%s, collegamento attivo). In attesa di un server DHCP."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: no address yet (%s, link unknown); waiting for a DHCP server."
+msgstr "Rete: nessun indirizzo (%s, collegamento sconosciuto). In attesa di un server DHCP."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: address %u.%u.%u.%u (%s); DNS ok."
+msgstr "Rete: indirizzo %u.%u.%u.%u (%s). DNS funzionante."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: address %u.%u.%u.%u (%s); DNS lookups failing."
+msgstr "Rete: indirizzo %u.%u.%u.%u (%s). Le ricerche DNS non riescono."
+
+#: sdk/netsurf/port/net.c
+#, c-format
+msgid "Network: address %u.%u.%u.%u (%s); DNS not tried yet."
+msgstr "Rete: indirizzo %u.%u.%u.%u (%s). DNS non ancora provato."
+
+#: sdk/netsurf/port/net.c
+msgid "Offline: no usable network address or route."
+msgstr "Non in linea: nessun indirizzo di rete o percorso utilizzabile."
+
+#: sdk/netsurf/port/net.c
+msgid "The server refused the connection."
+msgstr "Il server ha rifiutato la connessione."
+
+#: sdk/netsurf/port/net.c
+msgid "The network request timed out (30 seconds without response progress)."
+msgstr "Timeout della richiesta di rete (30 secondi senza risposta)."
+
+#: sdk/netsurf/port/net.c
+msgid "The network connection failed."
+msgstr "Connessione di rete non riuscita."
+
+#: sdk/netsurf/port/net.c
+msgid "Monotonic system clock is unavailable."
+msgstr "L'orologio monotono del sistema non è disponibile."
+
+#: sdk/netsurf/port/net.c
+msgid "The server closed the connection during NTLM authentication."
+msgstr "Il server ha chiuso la connessione durante l'autenticazione NTLM."
+
+#: sdk/netsurf/port/net.c
+msgid "Invalid proxy CONNECT request."
+msgstr "Richiesta CONNECT al proxy non valida."
+
+#: sdk/netsurf/port/net.c
+msgid "The proxy refused or malformed the CONNECT tunnel."
+msgstr "Il proxy ha rifiutato o alterato il tunnel CONNECT."
+
+#: sdk/netsurf/port/net.c
+msgid "DNS lookup failed: the server name could not be resolved."
+msgstr "Ricerca DNS non riuscita: impossibile risolvere il nome del server."
+
+#: sdk/netsurf/port/tls.c
+msgid "Unable to allocate TLS connection."
+msgstr "Memoria insufficiente per la connessione TLS."
+
+#: sdk/netsurf/port/tls.c
+msgid "HTTPS requires a qualified RTC clock and a correct date (2026 or later). Please set the system clock."
+msgstr "HTTPS richiede un orologio RTC qualificato e una data corretta (2026 o successiva). Impostare l'orologio di sistema."
+
+#: sdk/netsurf/port/tls.c
+msgid "HTTPS is unavailable: secure system entropy is not available."
+msgstr "HTTPS non disponibile: l'entropia sicura di sistema non è disponibile."
+
+#: sdk/netsurf/port/tls.c
+msgid "TLS certificate hostname verification failed (numeric HTTPS hosts are unsupported)."
+msgstr "Verifica del nome host nel certificato TLS non riuscita (gli host HTTPS numerici non sono supportati)."
+
+#: sdk/netsurf/port/tls.c
+msgid "TLS certificate validation failed: untrusted, malformed, or unsupported certificate."
+msgstr "Convalida del certificato TLS non riuscita: certificato non attendibile, non valido o non supportato."
+
+#: sdk/netsurf/port/tls.c
+msgid "TLS certificate has expired or is not yet valid."
+msgstr "Il certificato TLS è scaduto o non è ancora valido."
+
+#: sdk/netsurf/port/tls.c
+msgid "TLS protocol failed. This browser requires TLS 1.2."
+msgstr "Errore del protocollo TLS. Il browser richiede TLS 1.2."
+
+#: sdk/netsurf/port/tls.c
+msgid "TLS connection closed or was truncated."
+msgstr "La connessione TLS è stata chiusa o troncata."
+
+#: sdk/netsurf/port/tls.c
+msgid "Secure connections are not ready yet."
+msgstr "Le connessioni protette non sono ancora pronte."
+
+#: sdk/netsurf/port/tls.c
+#, c-format
+msgid "%s Estimated wait unavailable. Reload to retry."
+msgstr "%s Tempo di attesa stimato non disponibile. Ricaricare la pagina per riprovare."
+
+#: sdk/netsurf/port/tls.c
+#, c-format
+msgid "%s Estimated initial wait remaining: up to %u seconds. Reload to retry."
+msgstr "%s Attesa iniziale stimata rimanente: fino a %u secondi. Ricaricare la pagina per riprovare."
+
+#: sdk/netsurf/port/tls.c
+#, c-format
+msgid "%s The initial one-minute estimate has elapsed; readiness is not guaranteed. Reload to retry."
+msgstr "%s È trascorso il minuto di attesa iniziale stimato, ma la disponibilità non è garantita. Ricaricare la pagina per riprovare."

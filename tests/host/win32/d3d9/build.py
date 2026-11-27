@@ -1,0 +1,195 @@
+"""Compile the actual pinned Wine sources for native renderer conformance.
+
+This does not execute PE32 or qualify its calling convention. The Windows
+boundary is the fixture; Wine COM and WineD3D implementation code are retained.
+"""
+# SPDX-License-Identifier: MIT
+import re
+import subprocess
+from pathlib import Path
+from scripts.win32 import wine9_d3d as wine_d3d
+
+ROOT = wine_d3d.ROOT
+HERE = Path(__file__).resolve().parent
+OUT = ROOT / 'build/host/win32/d3d9/native'
+SOURCE = wine_d3d.OUTPUT / 'source'
+
+
+def build_wine(sanitize=False):
+    out = OUT.with_name('native-ubsan' if sanitize=='undefined' else 'native-sanitized') if sanitize else OUT
+    out.mkdir(parents=True, exist_ok=True)
+    flags = ['-std=c17', '-D_GNU_SOURCE', '-DWINE_NO_TRACE_MSGS', '-D__WINESRC__', '-D_WIN64', '-DWINE_UNIX_LIB',
+        '-fshort-wchar', '-ffunction-sections', '-fdata-sections', '-O1', '-g',
+        '-Wno-pragma-pack', '-Wno-attributes', '-Wno-macro-redefined', '-Wno-format',
+        '-I' + str(wine_d3d.OUTPUT / 'objects/include'), '-I' + str(SOURCE / 'include'),
+        '-I' + str(SOURCE / 'libs/vkd3d/include'),
+        '-include', str(HERE / 'native_platform.h')]
+    if sanitize:
+        # COM vtables intentionally alias IUnknown and the concrete interface.
+        # Native C cannot use function-type UBSan as a Windows COM ABI oracle.
+        flags += ['-fsanitize=' + ('undefined' if sanitize=='undefined' else 'address,undefined'), '-fno-sanitize=function', '-fno-sanitize-recover=all']
+    objects = []
+    for module in ('wined3d', 'd3d8', 'd3d9', 'ddraw'):
+        source = SOURCE / 'dlls' / module
+        files = re.findall(r'^\s*(\w+\.c)(?:\s*\\)?$', (source / 'Makefile.in').read_text(), re.M)
+        for name in files:
+            obj = out / (module + '-' + name[:-2] + '.o')
+            if obj.exists() and obj.stat().st_mtime > max((source / name).stat().st_mtime,
+                    (source / ('wined3d_private.h' if module == 'wined3d' else module + '_private.h')).stat().st_mtime,
+                    max((HERE / 'native_platform.h').stat().st_mtime, Path(__file__).stat().st_mtime, (SOURCE/'include/wine/rbtree.h').stat().st_mtime)):
+                objects.append(obj)
+                continue
+            subprocess.run(['clang', *flags, '-I' + str(source),
+                '-DDllMain=' + module + '_native_DllMain',
+                '-include', str(HERE.parent / 'gl/aliases.h'),
+                '-c', str(source / name), '-o', str(obj)], check=True)
+            objects.append(obj)
+    # Exact upstream shader compiler, including generated parser inputs.
+    vkd = SOURCE / 'libs/vkd3d'
+    vflags = [*flags, '-D_WIN32', '-DWINE_NO_NAMELESS_EXTENSION', '-DNONAMELESSUNION', '-DHAVE_SYNC_ADD_AND_FETCH=1', '-DHAVE_SYNC_BOOL_COMPARE_AND_SWAP=1', '-DHAVE_SYNC_VAL_COMPARE_AND_SWAP=1', '-DLIBVKD3D_SOURCE', '-DLIBVKD3D_SHADER_SOURCE', '-DLIBVKD3D_UTILS_SOURCE',
+        '-I'+str(vkd / 'include/private'), '-I'+str(vkd / 'libs/vkd3d'),
+        '-I'+str(vkd / 'libs/vkd3d-shader'),
+        '-I'+str(wine_d3d.OUTPUT / 'objects/libs/vkd3d/libs/vkd3d-shader')]
+    files = re.findall(r'^\s*(libs/[\w/-]+\.c)(?:\s*\\)?$', (vkd / 'Makefile.in').read_text(), re.M)
+    sources = [vkd / n for n in files if '/vkd3d/' not in n]
+    sources += sorted((wine_d3d.OUTPUT / 'objects/libs/vkd3d/libs/vkd3d-shader').glob('*.c'))
+    for source in sources:
+        obj = out / ('vkd3d-' + source.stem + '.o')
+        if not obj.exists() or obj.stat().st_mtime < max(source.stat().st_mtime, max((HERE / 'native_platform.h').stat().st_mtime, Path(__file__).stat().st_mtime, (SOURCE/'include/wine/rbtree.h').stat().st_mtime)):
+            subprocess.run(['clang', *vflags, '-c', str(source), '-o', str(obj)], check=True)
+        objects.append(obj)
+    normalized = []
+    for module in ('wined3d', 'd3d8', 'd3d9', 'ddraw'):
+        group = [o for o in objects if o.name.startswith(module + '-')]
+        symbols = subprocess.check_output(['llvm-nm', '--extern-only', '--defined-only', *map(str, group)], text=True)
+        defs = sorted(set(re.findall(r'^[0-9a-f]+ [TDBR] (\w+)$', symbols, re.M)))
+        guids = [n for n in defs if n.startswith(('IID_', 'CLSID_', 'GUID_', 'LIBID_', 'DIID_'))]
+        mapping = out / (module + '-symbols.txt')
+        mapping.write_text(''.join(n + ' ' + module + '_native_' + n + '\n'
+            for n in defs if n not in guids and module != 'wined3d'))
+        for obj in group:
+            dest = obj.with_name(obj.stem + '-normalized.o')
+            subprocess.run(['llvm-objcopy', '--redefine-syms=' + str(mapping),
+                *['--weaken-symbol=' + n for n in guids], str(obj), str(dest)], check=True)
+            normalized.append(dest)
+    normalized += [o for o in objects if o.name.startswith('vkd3d-')]
+    library = out / 'libwine-native.a'
+    library.unlink(missing_ok=True)
+    subprocess.run(['llvm-ar', 'rcs', str(library), *map(str, normalized)], check=True)
+    return flags, library
+
+
+
+
+def build_runner(sanitize=False, mga=False, driver=None, color=None):
+    driver=driver or ("mga" if mga else "savage")
+    if color and driver!='savage':
+        raise ValueError('--color is modeled by the Savage boundary only')
+    import importlib.util
+    from scripts.win32 import gdi32
+    out = OUT.with_name('native-ubsan' if sanitize=='undefined' else 'native-sanitized') if sanitize else OUT
+    flags, library = build_wine(sanitize)
+    objects=[]
+    for version in (7,8,9):
+        obj=out/f'scene{version}.o'
+        subprocess.run(['clang',*flags,f'-DD3D_VERSION={version}',f'-Dscene=scene{version}',
+            '-c',str(HERE/'scene.c'),'-o',str(obj)],check=True)
+        objects.append(obj)
+    # fx-d3dsav round 14: the upstream backport regressions (backport.c per version, backport_wined3d.c).
+    for version in (7,8,9):
+        obj=out/f'backport{version}.o'
+        subprocess.run(['clang',*flags,f'-DD3D_VERSION={version}',f'-Dbackport=backport{version}',
+            '-c',str(HERE/'backport.c'),'-o',str(obj)],check=True)
+        objects.append(obj)
+    obj=out/'backport_wined3d.o'
+    subprocess.run(['clang',*flags,'-I'+str(SOURCE/'dlls/wined3d'),'-c',str(HERE/'backport_wined3d.c'),'-o',str(obj)],check=True)
+    objects.append(obj)
+    # fx-d3dhl: the Half-Life-class DirectX 6 sequence (IDirectDraw4/IDirect3D3).
+    for name in ('scene6','scene5','provider'): # 5: its software renderer on the same DirectDraw
+        obj=out/(name+'.o')
+        subprocess.run(['clang',*flags,'-c',str(HERE/(name+'.c')),'-o',str(obj)],check=True)
+        objects.append(obj)
+    for source in (HERE/'platform.c',SOURCE/'libs/dxguid/dxguid.c',SOURCE/'libs/uuid/uuid.c'):
+        obj=out/(source.stem+'.o')
+        subprocess.run(['clang',*flags,'-I'+str(SOURCE/'dlls/wined3d'),'-c',str(source),'-o',str(obj)],check=True)
+        if source.stem in ('uuid','dxguid'):
+            symbols=subprocess.check_output(['llvm-nm','--extern-only','--defined-only',str(obj)],text=True)
+            names=re.findall(r'^[0-9a-f]+ [RDB] (\w+)$',symbols,re.M)
+            subprocess.run(['llvm-objcopy',*['--weaken-symbol='+n for n in names],str(obj)],check=True)
+        objects.append(obj)
+    def load(name,path):
+        spec=importlib.util.spec_from_file_location(name,ROOT/path);m=importlib.util.module_from_spec(spec);spec.loader.exec_module(m);return m
+    mesa=load('mesa_build','sdk/mesa/build.py');tiny=load('tinygl_build','sdk/libgl/build.py')
+    lib=mesa.build(ROOT/'build/host'/('mesa-d3d-ubsan' if sanitize=='undefined' else 'mesa-savage-sanitize' if sanitize else 'mesa-savage'),sanitize=('undefined' if sanitize=='undefined' else 'address,undefined') if sanitize else None)
+    small=tiny.host_tinygl(sanitize=bool(sanitize) and sanitize!='undefined')
+    cflags=['-std=c17','-O1','-g','-D_GNU_SOURCE','-D__user=','-DW32_HOST_MODEL','-DCIUKI_MESA_HOST',
+        '-Wall','-Wextra','-Werror','-Wno-unused-function','-I'+str(ROOT),'-I'+str(ROOT/'src/kernel/include'),
+        '-I'+str(ROOT/'sdk/win32/include'),'-I'+str(ROOT/'sdk/libgl/vendor/include'),'-I'+str(ROOT/'sdk/mesa'),
+        '-I'+str(ROOT/'tests/host'),'-I'+str(ROOT/'third_party/linux-savage-drm'),'-I'+str(ROOT/'third_party/libdrm-headers')]
+    if sanitize:cflags+=['-fsanitize=' + ('undefined' if sanitize=='undefined' else 'address,undefined'),'-fno-sanitize=function','-fno-sanitize-recover=undefined']
+    families={'savage':('s3savage',[]),'mga':('matrox',['-I'+str(ROOT/'third_party/linux-dri1-drm/mga')]),
+        'i810':('i810',['-DCIUKI_MESA_VERIFIER_ONLY']), 'sis':('sis',[]),
+        'unichrome':('unichrome',['-I'+str(ROOT/'third_party/linux-dri1-drm/via')]),'r128':('rage128',[])}
+    folder,extra=families[driver];cflags+=extra
+    if color:cflags.append(f'-DD3D_COLOR_BITS={color}')
+    units=[HERE/('mesa_boundary.c' if driver=='savage' else 'mesa_'+driver+'_boundary.c'),
+        ROOT/'src/kernel/drivers/video/drm/drm.c',ROOT/('src/kernel/drivers/video/'+folder+'/mesa_drm.c')]
+    units+=list((ROOT/'sdk/win32/opengl32').glob('*.c'))
+    units+=[ROOT/'sdk/win32/gdi32'/n for n in gdi32.SOURCES if n not in ('compiler.c','compiler.S')]
+    units+=[ROOT/'sdk/win32/services/bytes.c',ROOT/'tests/host/win32/gdi32/support.c',ROOT/'tests/host/win32/no_environment.c',ROOT/'sdk/libgl/software/renderer.c']
+    from scripts.win32 import ddraw
+    units += [ROOT/'sdk/win32/ddraw'/n for n in ddraw.SOURCES if n != 'native.c']
+    units += [HERE/'public_bridge.c']
+    binary=out/('d3d_mesa_'+driver+(str(color) if color else ''))
+    # fx-d3dsav round 14: one calloc or malloc (platform.c) and one wglMakeCurrent (mesa_common.inc) may be made
+    # to fail; WineD3D's streaming-buffer uploads are counted (backport_wined3d.c).
+    subprocess.run(['clang',*cflags,*map(str,units),*map(str,objects),str(library),str(lib),str(small),'-Wl,--gc-sections','-Wl,--wrap=calloc','-Wl,--wrap=malloc','-Wl,--wrap=wglMakeCurrent','-Wl,--wrap=wined3d_streaming_buffer_upload','-lm','-pthread','-o',str(binary)],check=True)
+    return binary
+
+if __name__=='__main__':
+    import argparse
+    parser=argparse.ArgumentParser(description=__doc__)
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument('--sanitize',action='store_true')
+    mode.add_argument('--ubsan',action='store_true')
+    family=parser.add_mutually_exclusive_group()
+    family.add_argument('--mga',action='store_true',help='Alias for --driver mga')
+    family.add_argument('--driver',choices=('savage','mga','sis','i810','unichrome','r128'))
+    parser.add_argument('--version',type=int,choices=(5,6,7,8,9),action='append',help='Focused version; default runs 7, 8 and 9 (6: Half-Life-class DirectX 6 sequence)')
+    parser.add_argument('--mode',help='Savage only: WxH display mode (default 320x240)')
+    parser.add_argument('--color',type=int,choices=(16,32),help='Savage only: colour depth (default 32)')
+    parser.add_argument('--formats',action='store_true',help='Enumerate formats without drawing; not scene acceptance')
+    parser.add_argument('--draw-only',action='store_true',help='D3D7 diagnostic: omit Flip, not presentation acceptance')
+    parser.add_argument('--readback',action='store_true',help='D3D7 draw-only diagnostic: application render-target Lock')
+    parser.add_argument('--texture',type=lambda x:int(x,0),help='D3DFORMAT input number/FourCC')
+    parser.add_argument('--depth',type=lambda x:int(x,0),help='D3D8/9 depth D3DFORMAT number')
+    parser.add_argument('--gl-refused',action='store_true',help='fx-d3dsav: the GL provider refuses WineD3D; the authored DirectDraw fallback')
+    parser.add_argument('--windowed',action='store_true',help='fx-d3dsav round 2, Savage D3D8/9: windowed swapchain through the GPU window region; round 3: D3D7 windowed Blt; round 4: D3D7 target bound to the window drawable; round 6: every family, refused (then full screen) where the family renders no windows')
+    parser.add_argument('--backport',action='store_true',help='fx-d3dsav round 14: focused regressions of the Wine upstream backports (backport.c)')
+    parser.add_argument('--ddraw-first',action='store_true',help='fx-d3dsav round 14, D3D7: a DirectDraw-first program\'s GetCaps CANRENDERWINDOWED (authored DirectDraw, then Wine\'s) per family and depth')
+    parser.add_argument('--no-window-present',action='store_true',help='fx-d3dsav round 4, with --windowed: opengl32 refuses WineD3D\'s window-target probe (D3D7 keeps the upstream Blt route); round 5: a family without kernel window presents now refuses the window OPEN itself')
+    args=parser.parse_args()
+    if args.readback and (not args.draw_only or args.version!=[7]):
+        parser.error('--readback requires --draw-only --version 7')
+    binary=build_runner('undefined' if args.ubsan else args.sanitize,args.mga,args.driver,args.color)
+    failed=False
+    options=[]
+    if args.formats:options.append('--formats')
+    if args.draw_only:options.append('--draw-only')
+    if args.readback:options.append('--readback')
+    if args.texture is not None:options.append(f'--texture={args.texture}')
+    if args.depth is not None:options.append(f'--depth={args.depth}')
+    if args.mode:options.append('--mode='+args.mode)
+    if args.gl_refused:options.append('--gl-refused')
+    if args.windowed:options.append('--windowed')
+    if args.backport:options.append('--backport')
+    if args.ddraw_first:options.append('--ddraw-first')
+    if args.no_window_present:
+        if not args.windowed:parser.error('--no-window-present requires --windowed')
+        options.append('--no-window-present')
+    for version in args.version or (7,8,9):
+        result=subprocess.run([str(binary),str(version),*options],timeout=120)
+        label='formats' if args.formats else 'upstream backport regressions' if args.backport else 'DirectDraw-first caps' if args.ddraw_first else 'GL-refused fallback' if args.gl_refused else 'draw-only diagnostic' if args.draw_only and version==7 else 'acceptance'
+        print(f'D3D{version} {label}: '+('PASS' if result.returncode==0 else f'FAIL ({result.returncode})'),flush=True)
+        failed |= result.returncode!=0
+    raise SystemExit(1 if failed else 0)

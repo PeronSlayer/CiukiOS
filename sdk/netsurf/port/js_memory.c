@@ -50,15 +50,23 @@ static void stack_probe(void) {}
 #endif
 union js_header { size_t size;long double alignment;void *pointer; };
 bool ciuki_js_exiting;
-static size_t charged,budget;
+static size_t charged,budget,peak;  /* fx-browser2-js: peak charge, reported at exit (QuickJS-ng sizing) */
 static unsigned long refusals;
 size_t ciuki_js_charged(void) { return charged; }
+size_t ciuki_js_peak(void) { return peak; }
 size_t ciuki_js_available(void)
 {
     if(!charged)budget=ciuki_docmem_query()/8;
     return budget>charged?budget-charged:0;
 }
 unsigned long ciuki_js_refusals(void) { return refusals; }
+bool ciuki_js_reserve(size_t bytes)
+{
+    if(!charged)budget=ciuki_docmem_query()/8;
+    if(bytes>budget || charged>budget-bytes) { refusals++;return false; }
+    charged+=bytes;if(charged>peak)peak=charged;return true;
+}
+void ciuki_js_unreserve(size_t bytes) { charged=charged>=bytes?charged-bytes:0; }
 void *ciuki_js_alloc(size_t bytes)
 {
     stack_probe();
@@ -67,7 +75,7 @@ void *ciuki_js_alloc(size_t bytes)
     if(!charged)budget=ciuki_docmem_query()/8;
     if(total>budget || charged>budget-total) { refusals++;return NULL; }
     union js_header *h=malloc(total);if(!h) { refusals++;return NULL; }
-    h->size=total;charged+=total;return h+1;
+    h->size=total;charged+=total;if(charged>peak)peak=charged;return h+1;
 }
 void ciuki_js_free(void *p)
 { if(p) { union js_header *h=(union js_header *)p-1;charged-=h->size;free(h); } }
@@ -80,5 +88,5 @@ void *ciuki_js_realloc(void *p,size_t bytes)
     union js_header *h=(union js_header *)p-1;size_t previous=h->size,total=bytes+sizeof(*h);
     if(total>previous && (total-previous>budget || charged>budget-(total-previous))) { refusals++;return NULL; }
     union js_header *next=realloc(h,total);if(!next) { refusals++;return NULL; }
-    next->size=total;charged=charged-previous+total;return next+1;
+    next->size=total;charged=charged-previous+total;if(charged>peak)peak=charged;return next+1;
 }

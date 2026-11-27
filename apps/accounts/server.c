@@ -113,6 +113,23 @@ int acct_server_init(struct acct_server *s, const struct acct_store *tables, int
     s->host_test=host_test;
     return acct_kernel_adapter_init(&s->kernel,&s->tables.kernel);
 }
+/* fx-bc-st2: System Recovery's first-start import (recovery_boot.c, linked
+ * into the image; weak so harnesses without it keep their link lists). The
+ * logon gate stays closed while it is pending, so a failure is only logged. */
+extern int acct_recovery_boot(struct acct_service *, const char *, struct acct_recovery_report *) __attribute__((weak));
+static void recovery_boot(struct acct_server *s)
+{
+    if (!acct_recovery_boot) return;
+    struct acct_recovery_report r;
+    int e = acct_recovery_boot(&s->service, "", &r);
+    if (!e) return;
+    char line[224];
+    snprintf(line, sizeof(line), "[accounts] system recovery import transaction=%016llx accounts=%u moved=%u files=%d generation=%llu result=%d%s%s%s%s",
+             (unsigned long long)r.transaction, r.imported, r.moved, r.files, (unsigned long long)r.generation, e,
+             r.abandoned ? " abandoned" : "", r.damaged ? " damaged" : "", r.foreign ? " foreign" : "",
+             r.profiles_failed ? " profiles_failed" : "");
+    acct_sys_log(line);
+}
 int acct_server_open(struct acct_server *s, uint64_t now)
 {
     if (s->opened) return 1;
@@ -131,7 +148,7 @@ int acct_server_open(struct acct_server *s, uint64_t now)
         s->firstboot_result=ACCT_FIRSTBOOT_PROMOTED;
         firstboot_promoted(s);
     }
-    else if (!e && s->service.available && s->firstboot_result==-EAGAIN) s->firstboot_result=ACCT_FIRSTBOOT_NOTHING;
+    else if (!e && s->service.available && acct_firstboot_transient(s->firstboot_result)) s->firstboot_result=ACCT_FIRSTBOOT_NOTHING;
     if (!e && !s->service.available) {
         s->service.store.firstboot_step=ACCT_BOOT_PROMOTE;
         s->firstboot_result=acct_firstboot_promote(&s->service);
@@ -142,25 +159,35 @@ int acct_server_open(struct acct_server *s, uint64_t now)
          * After durable progress, resume through the same recovery as open:
          * exact sealed intent, or abort an orphan and retire its G. OWNER
          * remains attached, including its active receipt/candidate. */
-        if (s->firstboot_result==-EAGAIN) {
-            s->firstboot_pending=1;
+        /* fx-ownertimeout: every transient result retries, not only EAGAIN.
+         * An OWNER RESERVE that timed out (ETIMEDOUT) used to fall through
+         * to "open; no published database" and nothing ever retried: the
+         * logon stayed unavailable for the whole boot. The next attempt
+         * resumes through recovery, which aborts the abandoned reservation
+         * (OWNER ORPHANS) and bootstraps at the next generation. */
+        if (acct_firstboot_transient(s->firstboot_result)) {
+            s->firstboot_pending=1; s->last_open_error=0; /* fx-safefirst: starting again */
             if (s->firstboot_retries!=UINT64_MAX) s->firstboot_retries++;
-            s->next_open=now+ACCT_SERVER_FIRSTBOOT_RETRY_MS;
+            s->next_open=now+acct_firstboot_backoff_ms(s->firstboot_result,s->firstboot_backoff);
+            if (s->firstboot_result!=-EAGAIN && s->firstboot_backoff<64) s->firstboot_backoff++;
             return 0;
         }
     }
+    if (!e) s->firstboot_backoff=0;
     /* end sec-user-02 */
     if (!e) {
         s->opened=1; s->last_open_error=0;
         note(s->service.available ? "open; account database available" : "open; no published database",0);
         if (s->service.available) migrate_dos_saves(s); /* sec-own */
+        if (s->service.available) recovery_boot(s);     /* fx-bc-st2 */
         return 1;
     }
     firstboot_refused(s,e);
-    if (e==-EAGAIN) {
-        s->firstboot_result=e;
+    if (acct_firstboot_transient(e)) {
+        s->firstboot_result=e; s->last_open_error=0; /* fx-safefirst: starting again */
         if (s->firstboot_retries!=UINT64_MAX) s->firstboot_retries++;
-        s->next_open=now+ACCT_SERVER_FIRSTBOOT_RETRY_MS;
+        s->next_open=now+acct_firstboot_backoff_ms(e,s->firstboot_backoff);
+        if (e!=-EAGAIN && s->firstboot_backoff<64) s->firstboot_backoff++;
         return 0;
     }
     if (resuming) acct_service_close(&s->service);
@@ -182,6 +209,12 @@ void acct_server_accept(struct acct_server *s)
             break;
         }
 }
+/* fx-safefirst: while closed, EAGAIN says "starting": no open attempt was
+ * refused for good yet (first-boot provisioning or a transient refusal is
+ * being retried), so LOGON keeps its starting screen and clients retry;
+ * EIO only after a definitive refusal (last_open_error). */
+int acct_server_closed_status(const struct acct_server *s)
+{ return s->opened ? 0 : s->last_open_error ? -EIO : -EAGAIN; }
 void acct_server_serve(struct acct_server *s, int fd)
 {
     struct ciuki_message m;
@@ -189,13 +222,19 @@ void acct_server_serve(struct acct_server *s, int fd)
         int r=acct_sys_channel_recv(fd,&m,0);
         if (r==-EAGAIN) return;
         if (r<=0) { link_closed(s,fd); return; }
-        if (!s->opened) { if (request_complete(&m)) refuse(fd,m.data,-EIO); }
+        if (!s->opened) { if (request_complete(&m)) refuse(fd,m.data,acct_server_closed_status(s)); }
         else {
             int e=acct_frame(&s->transport,&s->service,fd,m.data,m.length,&s->response);
             if (e<0 && request_complete(&m)) refuse(fd,m.data,e);
             acct_wipe(&s->response,sizeof(s->response));
         }
+        /* fx-acc12: one whole request per link per wakeup, as the registry
+         * service (apps/registry/server.c): a client the reply wakes first
+         * must not hold the service for a burst of requests while other
+         * links' deadlines run. Its next request keeps the fd readable. */
+        int whole=request_complete(&m);
         acct_wipe(&m,sizeof(m));
+        if (whole) return;
     }
 }
 void acct_server_sweep(struct acct_server *s)
@@ -211,6 +250,9 @@ unsigned acct_server_work(struct acct_server *s, unsigned idle_ms)
     unsigned wait=idle_ms; int w;
     while ((w=acct_work(&s->service,&s->response))==1) acct_wipe(&s->response,sizeof(s->response));
     if (w==-EAGAIN && s->response.retry_after_ms && s->response.retry_after_ms<wait) wait=s->response.retry_after_ms;
+    /* fx-acceptwake: queued work refused without a retry time (lock contention)
+     * is the service's own timer; nothing else wakes the loop for it. */
+    else if ((w==-EAGAIN || w==-EBUSY) && wait>ACCT_SERVER_RETRY_MS) wait=ACCT_SERVER_RETRY_MS;
     acct_wipe(&s->response,sizeof(s->response));
     /* A storage fault closes authentication until close/open recovery. */
     if (s->service.faulted && !s->service.active.occupied) {
@@ -225,10 +267,22 @@ void acct_server_step(struct acct_server *s, unsigned idle_ms)
     acct_server_open(s,acct_sys_monotonic_ms());
     acct_server_accept(s);
     unsigned wait=acct_server_work(s,idle_ms);
-    int fds[ACCT_KERNEL_LINKS];
+    /* fx-acceptwake: while closed, the next open attempt is an own timer. */
+    if (!s->opened) {
+        uint64_t now=acct_sys_monotonic_ms(), left=s->next_open>now ? s->next_open-now : 0;
+        if (left<wait) wait=(unsigned)left;
+    }
+    int fds[ACCT_KERNEL_LINKS+2];
     unsigned n=acct_kernel_adapter_fds(&s->kernel,fds,ACCT_KERNEL_LINKS);
-    if (acct_sys_wait_readable(fds,n,wait)>0)
+    unsigned listening=acct_kernel_adapter_listeners(&s->kernel,fds+n,2);
+    /* No listening descriptor although a slot is free (LISTEN refused, for
+     * example ENFILE): accept by polling until one can be created. */
+    if (listening<2 && acct_kernel_adapter_slot_free(&s->kernel) && wait>ACCT_SERVER_RETRY_MS) wait=ACCT_SERVER_RETRY_MS;
+    if (acct_sys_wait_readable(fds,n+listening,wait)>0) {
+        if (listening) acct_server_accept(s); /* the connection poll reported, this pass */
+        n=acct_kernel_adapter_fds(&s->kernel,fds,ACCT_KERNEL_LINKS);
         for (unsigned i=0;i<n;i++) acct_server_serve(s,fds[i]);
+    }
     if (++s->sweep>=8) { s->sweep=0; acct_server_sweep(s); }
 }
 void acct_server_close(struct acct_server *s)

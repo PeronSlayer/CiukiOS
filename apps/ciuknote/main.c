@@ -1,10 +1,16 @@
 /* SPDX-License-Identifier: MIT
  * /Programs/ciuknote: a Notepad-class text editor on libdeskui (f2-32).
  * Usage: ciuknote [--channel-fd=N] [--test=ciuknote] [path] */
+#include "../libprint/areatest_root.h"
 #include "app.h"
+#include "../desktop/caption.h"
+#include "fonts.h"
 #include "../libdeskui/job.h"
 #include "../libdeskui/recent.h"
 #include "../libprint/dialog.h"
+#include "l10n.h"
+#include "../desktop/personal_dir.h"
+#include "../desktop/personal_adopt.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,12 +21,17 @@
 #define TEST_TIME 1791711660   /* 2026-10-11 09:41:00 UTC: the fixed clock of --test runs */
 #define CHECKPOINT_SERIAL 0xf2320000u
 
-struct note_main { struct cn_app app; struct du_ui ui; struct du_window window; struct cp_ui printing; int checkpoint, sent; struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision; uint32_t launch_serial; };
+struct note_main { struct cn_app app; struct du_ui ui; struct du_window window; struct cp_ui printing; int checkpoint, sent; struct du_job opening; const char *path; char *raw; size_t length; int open_error; char resolved[CN_PATH]; uint64_t open_revision; uint32_t launch_serial;
+    struct du_job font_job;
+    struct cn_app font_candidate;
+    int font_started;
+    char shown_title[64];   /* fx-w98audit: the caption sent last; Open/Save As/New update it */
+};
 static void print_request(void *arg,int setup)
 {
     struct note_main *m=arg;
     if (setup) cp_ui_setup(&m->printing,&m->ui);
-    else cp_ui_text(&m->printing,&m->ui,m->app.named?cn_basename(m->app.path):"Untitled - CiukNote",m->app.ta.text,m->app.ta.len);
+    else cp_ui_text(&m->printing,&m->ui,m->app.named?cn_basename(m->app.path):_("Untitled - CiukNote"),m->app.ta.text,m->app.ta.len);
 }
 static void print_event(struct du_ui *u,const struct du_event *e,void *arg)
 {
@@ -53,7 +64,7 @@ static void on_message(struct du_window *w, const struct desk_packet *pk, void *
 {
     struct note_main *m = ((struct cn_app *)p)->host; (void)w;
     if (pk->opcode == DESK_TASK_RESULT && pk->request == DESK_LAUNCH && pk->serial == m->launch_serial && pk->result < 0)
-        du_message(&m->ui, 998, "CiukNote", "WordPad could not be started.", DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
+        du_message(&m->ui, 998, "CiukNote", _("WordPad could not be started."), DU_DLG_ICON_ERROR, NULL, 0, 0, 0);
 }
 static void host_declined(void *p) { du_window_close_reply(&((struct note_main *)p)->window, 0); }
 
@@ -69,10 +80,62 @@ static void load_argument(void *arg)
     m->raw=malloc(2*(size_t)CN_LIMIT+1);
     m->open_error=m->raw ? m->app.fs->load(m->app.fs->ctx,m->resolved,m->raw,2*(size_t)CN_LIMIT+1,&m->length) : -ENOMEM;
 }
+/* The worker owns this isolated candidate until join. Catalog, settings and
+ * the initial face open never access the live editor or its font renderer. */
+static void load_fonts(void *arg)
+{
+    struct cn_app *candidate=arg;
+    /* fx-settings-save-2: the font choice is the user's (Notepad keeps it in
+     * HKCU\Software\Microsoft\Notepad): <personal directory>/ciuknote.font
+     * (personal_dir.h), adopting the machine copy an earlier release wrote. */
+    char own[320],legacy[320]; const char *settings=DESK_MACHINE_SETTINGS_DIR "/ciuknote.font";
+    if (desk_personal_path(own,sizeof(own),"ciuknote.font")) {
+        if (!getenv("CIUKI_AREATEST_OBSERVE") && desk_session_legacy(legacy,sizeof(legacy),"ciuknote.font")) (void)desk_personal_adopt(own,legacy);
+        settings=own;
+    }
+    if (!cn_fonts_setup(candidate,NULL,settings) &&
+        candidate->fonts->apply(candidate->font_ctx,&candidate->ta,&candidate->font_choice))
+        cn_fonts_shutdown(candidate);
+}
+static void font_service(struct note_main *m)
+{
+    if (du_job_ready(&m->font_job) && !m->ui.dialog.kind) {
+        du_job_finish(&m->font_job);
+        struct cn_app *next=&m->font_candidate,*a=&m->app;
+        if (next->fonts) {
+            a->fonts=next->fonts;a->font_ctx=next->font_ctx;a->font_choice=next->font_choice;
+            next->fonts=NULL;next->font_ctx=NULL;
+            du_ta_set_font(&a->ta,&next->ta.font);
+            cn_layout(a);du_ta_reveal(&a->ta);cn_refresh(a);m->ui.dirty=1;
+        }
+    } else if (!m->app.test && !m->font_started && m->window.configured &&
+               !m->window.damaged && !m->window.count && !m->ui.dirty && m->ui.frame_count) {
+        m->font_started=1;m->font_candidate.fs=m->app.fs;
+        /* Failure leaves the usable bitmap editor; no idle retry loop. */
+        (void)du_job_start_ui(&m->font_job,load_fonts,&m->font_candidate,&m->ui);
+    }
+}
+/* fx-w98audit: Windows 98 Notepad's caption names the open document after
+ * Open, Save As and New ("Untitled - Notepad", "notes.txt - Notepad"); the
+ * CiukNote caption keeps its "CiukNote - name" form (QEMU cases match it). */
+static void document_title(const struct cn_app *a, char *title, size_t size)
+{
+    if (a->named) snprintf(title, size, "CiukNote - %s", cn_basename(a->path));  /* l10n-ignore: product name */
+    else snprintf(title, size, "CiukNote");  /* l10n-ignore: product name */
+    desk_caption_clean(title);
+}
+static void title_service(struct note_main *m)
+{
+    if (m->app.test || !m->window.configured || m->path) return;   /* scripted runs keep their pinned frames */
+    char title[64]; document_title(&m->app, title, sizeof(title));
+    if (strcmp(title, m->shown_title) && !du_window_set_title(&m->window, title))
+        snprintf(m->shown_title, sizeof(m->shown_title), "%s", title);
+}
 static void idle(void *arg)
 {
     struct note_main *m = arg;
     cp_ui_poll(&m->printing,&m->ui);
+    font_service(m);
     if (du_job_ready(&m->opening)) {
         du_job_finish(&m->opening);
         int r=m->open_error;
@@ -80,13 +143,14 @@ static void idle(void *arg)
         if (!r) r=cn_open_bytes(&m->app,m->resolved,m->raw,m->length);
         else if (r==-ENOENT) cn_open_argument(&m->app,m->resolved);
         if (r==-EFBIG) cn_offer_wordpad(&m->app,m->resolved);
-        else if (r && r!=-ENOENT) du_message(&m->ui,999,"CiukNote",strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0);
+        else if (r && r!=-ENOENT) du_message(&m->ui,999,"CiukNote",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0);
         free(m->raw); m->raw=NULL; m->path=NULL;
     } else if (m->path && !m->opening.started && m->window.configured && !m->ui.dirty && m->ui.frame_count) {
         m->open_revision=m->app.ta.revision;
         int r=du_job_start_ui(&m->opening,load_argument,m,&m->ui);
-        if (r) { du_message(&m->ui,999,"CiukNote",strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); m->path=NULL; }
+        if (r) { du_message(&m->ui,999,"CiukNote",ciuki_strerror(-r),DU_DLG_ICON_ERROR,NULL,0,0,0); m->path=NULL; }
     }
+    title_service(m);
     if (m->checkpoint > m->sent && !m->window.damaged && !m->ui.dirty &&
         !du_window_ping(&m->window, CHECKPOINT_SERIAL + (unsigned)m->sent + 1)) {
         char line[256];
@@ -118,22 +182,27 @@ static void window_size(int *w, int *h)
 
 int main(int argc, char **argv)
 {
-    int channel = 3, test = 0; const char *path = NULL;
+    int channel = 3, test = 0, areatest = 0; const char *path = NULL;
     for (int i = 1; i < argc; i++) {
         if (!strncmp(argv[i], "--channel-fd=", 13)) {
             char *end; long n = strtol(argv[i] + 13, &end, 10);
             if (!argv[i][13] || *end || n < 3 || n >= 128) return 2;
             channel = (int)n;
         } else if (!strcmp(argv[i], "--test=ciuknote")) test = 1;
+        else if(!strncmp(argv[i],"--areatest-print=",17)) {
+            if(!cp_areatest_root_valid(argv[i]+17) || setenv("CIUKI_AREATEST_PRINT_ROOT",argv[i]+17,1))return 2;
+        }
+        else if (!strcmp(argv[i], "--areatest")) areatest = 1;
         else if (argv[i][0] == '-' || path) return 2;
         else path = argv[i];
     }
+    if(areatest && setenv("CIUKI_AREATEST_OBSERVE","1",1))return 2;
     struct note_main *m = calloc(1, sizeof(*m));
     if (!m) return 1;
     char title[64] = "CiukNote";
     if (path) { /* the protocol has no title update: the file's name is part of the creation title */
-        size_t n = (size_t)snprintf(title, sizeof(title), "CiukNote - %s", cn_basename(path));
-        for (size_t i = 0; i < n && i < sizeof(title) - 1; i++) if ((unsigned char)title[i] < 0x20 || (unsigned char)title[i] > 0x7e) title[i] = '?';
+        snprintf(title, sizeof(title), "CiukNote - %s", cn_basename(path));  /* l10n-ignore: product name */
+        desk_caption_clean(title);
     }
     int width, height;
     window_size(&width, &height);
@@ -145,17 +214,19 @@ int main(int argc, char **argv)
     struct cn_app *a = &m->app;
     m->window.close_request = close_request; m->window.user = a;
     a->fs = cn_native_fs(); a->now = host_now; a->quit = host_quit; a->declined = host_declined; a->wordpad = test ? NULL : host_wordpad; m->window.message = on_message; a->portrait = portrait;
-    if (!test) a->recent = host_recent;   /* scripted runs keep the disk unchanged */
+    if (!test && !areatest) a->recent = host_recent;   /* self-test scratch files never enter the user's MRU */
     a->host = m; a->test = test;
     if (test) a->checkpoint = on_checkpoint;
-    if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); du_window_destroy(&m->window); free(m); return 1; }
+    if (cn_attach(a, &m->ui)) { fprintf(stderr, "CiukNote: out of memory\n"); cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m); return 1; }
     a->printing=print_request;m->ui.event=print_event;
     m->path=path;
     du_window_accept_files(&m->window, 1);   /* fx-19: DragAcceptFiles */
     if (test) du_window_move(&m->window, 24, 48); /* fixed placement for the scripted QEMU case */
+    snprintf(m->shown_title, sizeof(m->shown_title), "%s", title);
     int r = du_run(&m->window, idle, m);
     du_job_finish(&m->opening); free(m->raw);
+    du_job_finish(&m->font_job);cn_fonts_shutdown(&m->font_candidate);
     cp_ui_destroy(&m->printing);
-    cn_detach(a); du_window_destroy(&m->window); free(m);
+    cn_detach(a); cn_fonts_shutdown(a); du_window_destroy(&m->window); free(m);
     return r < 0 ? 1 : 0;
 }

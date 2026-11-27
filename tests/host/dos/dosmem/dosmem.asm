@@ -9,7 +9,8 @@
 ; (EMMXXXX0 at offset 000Ah of the INT 67h segment; functions 40h-42h, 46h)
 ; and the "open handle" test (21h/3D00h on EMMXXXX0, IOCTL 4400h device
 ; information, 4407h output status, an EMM386 private IOCTL read 4402h,
-; close). It allocates nothing and ends with "DOSMEM PASS"; the host test
+; close), and where the EMMXXXX0 header sits in the device chain (21h/52h,
+; NUL at List of Lists+22h). It allocates nothing and ends with "DOSMEM PASS"; the host test
 ; checks the figures. Lines stay below the record channel's 16 lines per
 ; second and 80 characters.
 ; SPDX-License-Identifier: GPL-2.0-only
@@ -271,6 +272,36 @@ start:
     jc .dev_done
     mov byte [f_dclose], 'Y'
 .dev_done:
+; ---- where the EMMXXXX0 header lives (fx-emmhigh): the device chain from
+; NUL at List of Lists+22h (21h/52h), up to 64 headers; FFFF:FFFF when absent.
+    push es
+    mov ah, 0x52
+    int 0x21
+    add bx, 0x22
+    mov dx, 64
+.hdr_walk:
+    lea di, [bx+10]
+    mov si, emm_name
+    mov cx, 8
+    repe cmpsb
+    je .hdr_found
+    les bx, [es:bx]
+    cmp bx, 0xFFFF
+    je .hdr_absent
+    dec dx
+    jnz .hdr_walk
+.hdr_absent:
+    pop es
+    jmp .hdr_done
+.hdr_found:
+    mov ax, es
+    pop es
+    mov di, f_hseg
+    call hex_word
+    mov ax, bx
+    mov di, f_hoff
+    call hex_word
+.hdr_done:
     mov si, l_tail
     call line
     mov si, l_xms
@@ -278,6 +309,8 @@ start:
     mov si, l_ems
     call line
     mov si, l_dev
+    call line
+    mov si, l_hdr
     call line
     mov si, l_pass
     call line
@@ -383,6 +416,9 @@ f_dinfo db '0000 ready='
 f_dready db '00 ioctl='
 f_dread db '0000 close='
 f_dclose db 'N',0
+l_hdr   db 'DOSMEM EMMHDR at='
+f_hseg  db 'FFFF:'
+f_hoff  db 'FFFF',0
 emm_path db 'EMMXXXX0',0
 l_pass  db      'DOSMEM PASS',0
 l_mcb   db      'DOSMEM '

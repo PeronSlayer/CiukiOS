@@ -5,8 +5,9 @@ After a verified QEMU teardown the runner compares the canonical image's
 system volume with the run's copy-on-write overlay (a read-only FUSE slice
 through run.Host.export_readonly): every added, changed and removed file and
 directory (sizes and SHA-256 of the overlay bytes), the registry delta of the
-committed w32srv hive slots (`C:\\WINDOWS\\SYSTEM.CRG.<0|1>`, `USER.CRG.<0|1>`,
-the CRG1 text format of apps/w32srv/storage.c) and the targets of the
+committed w32srv hive slots (the CRG1 text format of apps/w32srv/storage.c: on a
+secured store `C:\\System\\Security\\Registry\\Machine\\SYSTEM.CRG.<0|1>`, `USER.CRG.<0|1>` and
+each profile's `Settings\\Registry\\USER.CRG.<0|1>`; on an unsecured one `C:\\WINDOWS\\...`) and the targets of the
 CiukiOS shell links (`CIUKLNK3`, apps/desktop/shell_link.h). This evidence is
 independent of the guest: the guest observer's own inventory records are
 compared with it, and the calibration writes it into the workload manifest.
@@ -18,39 +19,95 @@ https://academy.cba.mit.edu/classes/networking_communications/SD/FAT.pdf
 Read-only; never writes an image, never mounts anything.
 """
 import hashlib
+import re
 import struct
 import zlib
 
+import native_paths
+
 # Mirrors src/probes/win32_installers/title_controller.h title_path_class():
 # files the system itself rewrites on any boot, never installer output.
+# fx-instacc round 2 (lead decision 2): the secured store's machine hive slots
+# (apps/w32srv/storage.c filename(); sec-k06) and the owned restart journals
+# (apps/registry/restart_work.c) beside the legacy hive slots and CIUKIRST.LOG.
 EXCLUDED = ('C:\\WINDOWS\\SYSTEM.CRG.', 'C:\\WINDOWS\\USER.CRG.', 'C:\\WINDOWS\\CIUKIRST.LOG',
-            'C:\\SYSTEM\\LOGS\\', 'C:\\SYSTEM\\BOOTLOG', 'C:\\PAGEFILE.SYS')
+            'C:\\SYSTEM\\LOGS\\', 'C:\\SYSTEM\\BOOTLOG', 'C:\\PAGEFILE.SYS',
+            'C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\SYSTEM.CRG.',
+            'C:\\SYSTEM\\SECURITY\\REGISTRY\\MACHINE\\USER.CRG.', 'C:\\SYSTEM\\SECURITY\\RESTART\\')
+# ... and below one profile folder (either layout): the personal hive slots
+# and the personal restart journal. Mirrors title_controller.h title_profile_excluded().
+PROFILE_ROOTS = ('C:\\WINDOWS\\PROFILES\\', 'C:\\CIUKIOS\\USERS\\')
+PROFILE_EXCLUDED = ('\\SETTINGS\\REGISTRY\\USER.CRG.0', '\\SETTINGS\\REGISTRY\\USER.CRG.1', '\\SETTINGS\\RESTART\\')
+
+
+def profile_excluded(upper):
+    """An upper-cased path below a profile root: its personal hive slot or restart journal file."""
+    for root in PROFILE_ROOTS:
+        if upper.startswith(root):
+            rest = upper[len(root):]
+            cut = rest.find('\\')
+            if cut <= 0:
+                return False
+            tail = rest[cut:]
+            return any(tail == p if not p.endswith('\\') else (tail.startswith(p) and len(tail) > len(p))
+                       for p in PROFILE_EXCLUDED)
+    return False
 TEMP = 'C:\\WINDOWS\\TEMP\\'
 HIVES = (('SYSTEM', 0, 'HKLM'), ('USER', 1, 'HKU'))
+# fx-instacc: the secured store's locations (hive_pairs; apps/w32srv/storage.c filename()).
+MACHINE_HIVES = 'C:\\System\\Security\\Registry\\Machine'
+PERSONAL_HIVE = re.compile(r'^(C:\\.+)\\SETTINGS\\REGISTRY\\USER\.CRG\.[01]$')
 CRG_COMMITTED = 0x43524731
 MAX_FILE = 512 * 1024 ** 2
 FOREIGN_LINK = '<foreign>'
 
 
-def path_class(path):
-    upper = path.upper()
-    if any(upper.startswith(p.upper()) for p in EXCLUDED):
+def path_class(path, layout=None):
+    canonical = native_paths.dos_logical(layout, path) if layout else path
+    spellings = [path]
+    if layout and path[:3].upper() == 'C:\\':
+        spellings = ['C:' + p.replace('/', '\\')
+                     for p in layout.logical_spellings('/' + path[3:].replace('\\', '/'))]
+    uppers = [p.upper() for p in spellings]
+    if any(upper.startswith(p.upper()) for upper in uppers for p in EXCLUDED) or any(map(profile_excluded, uppers)):
         return 'excluded'
-    if upper.startswith(TEMP):
+    if any(upper.startswith(TEMP) for upper in uppers):
         return 'temp'
-    if upper.startswith('C:\\SYSTEM\\') or upper == 'C:\\SYSTEM':
+    if canonical.upper().startswith('C:\\SYSTEM\\') or canonical.upper() == 'C:\\SYSTEM':
         return 'system'
     return 'ordinary'
 
 
+def shell_relative(path):
+    """Path below the common shell root or one Windows profile root.
+
+    CSIDL_PROGRAMS is personal in a profile session; the common Start Menu
+    alone misses links written by the original VISE installer (fx-acc2-q3).
+    Match components, not an arbitrary embedded 'Start Menu' directory.
+    """
+    parts = path.replace('/', '\\').upper().split('\\')
+    if len(parts) < 4 or parts[0] != 'C:' or any(p in ('', '.', '..') for p in parts):
+        return ()
+    if parts[1] == 'WINDOWS':
+        if parts[2] == 'PROFILES':
+            return parts[4:] if len(parts) >= 6 else ()
+        return parts[2:]
+    if parts[1:3] == ['CIUKIOS', 'SHARED']:
+        return parts[3:]
+    if parts[1:3] == ['CIUKIOS', 'USERS'] and len(parts) >= 6:
+        return parts[4:]
+    return ()
+
+
 def is_link(path):
-    upper = path.upper()
-    return upper.endswith('.LNK') and (upper.startswith('C:\\WINDOWS\\START MENU\\') or upper.startswith('C:\\WINDOWS\\DESKTOP\\'))
+    parts = shell_relative(path)
+    return bool(parts and parts[-1].endswith('.LNK') and
+                (parts[0] in ('START MENU', 'DESKTOP') or parts[:2] == ['DOCUMENTS', 'DESKTOP']))
 
 
 def is_menu_link(path):
-    upper = path.upper()
-    return upper.endswith('.LNK') and upper.startswith('C:\\WINDOWS\\START MENU\\PROGRAMS\\')
+    parts = shell_relative(path)
+    return len(parts) >= 3 and parts[:2] == ['START MENU', 'PROGRAMS'] and parts[-1].endswith('.LNK')
 
 
 class FatVolume:
@@ -194,11 +251,16 @@ class FatVolume:
 
 
 def link_target(data):
-    """Target of a CiukiOS v3 shell link, or None for another format."""
-    if len(data) < 40 or data[:8] != b'CIUKLNK3' or data[8] != 1:
+    """Target of a CiukiOS shell link (v3, or v4 with the target's identity
+    as IPersistFile::Save writes it for an existing target: header 72 bytes,
+    sdk/win32/shell/link.c, apps/desktop/shell_link.h desk_link_decode), or
+    None for another format. fx-hlacc3 round 2: v4 links (an installer's
+    IShellLink shortcut) were reported as foreign."""
+    header = 72 if data[:8] == b'CIUKLNK4' else 40 if data[:8] == b'CIUKLNK3' else 0
+    if not header or len(data) < header or struct.unpack_from('<I', data, 8)[0] not in (1, 3, 7):
         return None
     lengths = struct.unpack_from('<5I', data, 16)
-    at, fields = 40, []
+    at, fields = header, []
     for n in lengths:
         if n > len(data) - at:
             return None
@@ -222,16 +284,21 @@ def _decode(text):
 
 
 def parse_hive(data, hive):
-    """Committed CRG1 slot -> (sequence, {KEY: (path, {VALUE: (name, type, hex)})})."""
+    """Committed CRG1 slot -> (sequence, {KEY: (path, {VALUE: (name, type, hex)})}).
+
+    fx-w32fix round 2: the registry rewrites a slot in place, so the file may
+    be longer than its record; the CRC-checked declared length is the record
+    and later bytes are stale (apps/w32srv/storage.c valid())."""
     if len(data) < 40 or data[:4] != b'CRG1':
         return None
     version, number, low, high, length, text_crc, header_crc, committed, zero = struct.unpack_from('<IIIIIIIII', data, 4)
-    if version != 1 or number != hive or committed != CRG_COMMITTED or zero or len(data) != 40 + length:
+    if version != 1 or number != hive or committed != CRG_COMMITTED or zero or len(data) < 40 + length:
         return None
-    if zlib.crc32(data[:28]) != header_crc or zlib.crc32(data[40:]) != text_crc:
+    text = data[40:40 + length]
+    if zlib.crc32(data[:28]) != header_crc or zlib.crc32(text) != text_crc:
         return None
     keys, current = {}, None
-    for line in data[40:].decode('ascii').split('\n'):
+    for line in text.decode('ascii').split('\n'):
         if not line:
             continue
         if line.startswith('['):
@@ -247,18 +314,52 @@ def parse_hive(data, hive):
     return (high << 32 | low), keys
 
 
+def _committed(volume, files, paths, hive):
+    """The committed slot with the highest sequence among `paths` (one hive's 0/1 pair)."""
+    best = None
+    for path in paths:
+        record = files.get(path.upper())
+        if not record or record['directory']:
+            continue
+        parsed = parse_hive(volume.content(record), hive)
+        if parsed and (best is None or parsed[0] > best[0]):
+            best = parsed
+    return best
+
+
+def hive_pairs(files, layout):
+    """(hive number, slot paths) of every hive the w32srv/REGISTRY stores write.
+
+    fx-instacc: since sec-k06 (abf4195a4) the store is secured (apps/w32srv/storage.c
+    filename(), apps/registry/main.c): HKLM and HKU\\.DEFAULT in
+    /System/Security/Registry/Machine/{SYSTEM,USER}.CRG.<slot>, each user's HKU\\<SID> in
+    <profile>/Settings/Registry/USER.CRG.<slot> (a mounted user hive is written as kind 1).
+    The legacy C:\\WINDOWS\\{SYSTEM,USER}.CRG.<slot> of an unsecured store are read only
+    when the volume has no secured machine hive: on a secured volume they are the unowned
+    v1 inputs the broker quarantines (apps/registry/restart_posix.c rj_posix_legacy), never
+    the live registry. Reading only the legacy names made every registry_present probe
+    fail and every registry_absent probe pass vacuously on the image (acc-installer-nsis3-authored
+    00f1da66: the Uninstall key was committed in the machine hive, the probe saw no key)."""
+    machine = [(hive, [native_paths.dos_physical(layout, '%s\\%s.CRG.%d' % (MACHINE_HIVES, stem, slot))
+                       for slot in (0, 1)]) for stem, hive, _ in HIVES]
+    pairs = [(hive, slots) for hive, slots in machine if any(s.upper() in files for s in slots)]
+    if not pairs:
+        pairs = [(hive, [native_paths.dos_physical(layout, 'C:\\WINDOWS\\%s.CRG.%d' % (stem, slot))
+                         for slot in (0, 1)]) for stem, hive, _ in HIVES]
+    personal = {}
+    for key, record in files.items():
+        match = PERSONAL_HIVE.match(key)
+        if match and not record['directory']:
+            personal.setdefault(match.group(1), []).append(record['path'])
+    return pairs + [(1, sorted(personal[folder])) for folder in sorted(personal)]
+
+
 def registry(volume, files):
-    """Merged committed hives of a walked volume (highest valid sequence wins)."""
+    """Merged committed hives of a walked volume (per hive, the highest valid sequence wins)."""
     merged = {}
-    for stem, hive, _ in HIVES:
-        best = None
-        for slot in (0, 1):
-            record = files.get(('C:\\WINDOWS\\%s.CRG.%d' % (stem, slot)).upper())
-            if not record or record['directory']:
-                continue
-            parsed = parse_hive(volume.content(record), hive)
-            if parsed and (best is None or parsed[0] > best[0]):
-                best = parsed
+    layout = native_paths.from_fat(volume, files)
+    for hive, paths in hive_pairs(files, layout):
+        best = _committed(volume, files, paths, hive)
         if best:
             merged.update(best[1])
     return merged
@@ -282,28 +383,193 @@ def registry_delta(before, after):
     return {'added_keys': added, 'removed_keys': removed, 'changed_values': changed}
 
 
-def delta(base, after):
-    """Exact file/registry delta between two walked FatVolumes."""
-    before_files, after_files = base.walk(), after.walk()
-    out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': []}
+# ---- fx-accuninst: absence probes of the run's C: --------------------------
+# An uninstall case proves that files, links, registry keys and a bundled
+# title's directory are gone; the delta lists only what differs from the
+# canonical image, so the probes read the overlay's own C: (and the unified
+# DOS base inside it) while it is open. Results are bounded lists.
+PROBE_LIST = 20
+FAT_PARTITIONS = (0x01, 0x04, 0x06, 0x0b, 0x0c, 0x0e)
+
+
+def nested_volume(volume, files, image):
+    """The FAT volume of a contiguous image file on `volume` (the unified
+    DOS base C:\\SYSTEM\\DOS\\UNIFIED.IMG: an MBR with one FAT16 partition
+    at LBA 63, scripts/build_dos_image.py), or of a superfloppy image."""
+    record = files.get(image.upper())
+    if not record or record['directory']:
+        raise ValueError('nested image absent: ' + image)
+    chain = volume.chain(record['first'])
+    if not chain or chain != list(range(chain[0], chain[0] + len(chain))):
+        raise ValueError('nested image is not contiguous: ' + image)
+    start = volume.cluster_offset(chain[0])
+    head = volume.read(start, 512)
+    offset = 0
+    if head[510:512] == b'\x55\xaa' and head[0] not in (0xeb, 0xe9):
+        for slot in range(4):
+            entry = 0x1be + 16 * slot
+            lba = struct.unpack_from('<I', head, entry + 8)[0]
+            if head[entry + 4] in FAT_PARTITIONS and lba and lba * 512 < record['size']:
+                offset = lba * 512
+                break
+    return FatVolume(volume.stream, volume.offset + start + offset)
+
+
+def probe(volume, files, keys, spec):
+    """Absence probes (acceptance disk spec), case-insensitive and anchored:
+    `absent` matched against every C:\\... path, `registry_absent` against
+    every committed hive key (HKLM\\..., HKU\\<user>\\...; `registry_present`
+    is the same match, which must find at least one key), `text_absent`
+    {path, pattern} at each line of a file's UTF-8 text, `nested_absent`
+    {image, paths} inside a nested FAT image and `dos_c` {absent, present}
+    paths on the desktop DOS Box's C:. `state` {files, menu_links} is not an
+    absence probe: the named files and every Start-menu link of this volume,
+    for a case that starts from its own image (fx-hlacc3)."""
+    out = {}
+    layout = native_paths.from_fat(volume, files)
+    # fx-instexit: `profile_uid` (the initiating session account, as for the
+    # spec's `files`) makes the path probes see what a program of that session
+    # wrote through its session views: C:\WINDOWS\TEMP is that account's own
+    # Temp (config/native-layout-folders.json). acc-installer-restart b934bd87
+    # read C:\WINDOWS\TEMP\SHELLAUD.LOG at the machine's compatibility
+    # Windows directory, found nothing and failed `copied` although the file
+    # was in the user's Temp. An account without a committed profile is an
+    # error of the probe, never a silent machine-view answer.
+    profile = None
+    if layout.layout and spec.get('profile_uid') is not None:
+        profile = layout.profiles.get(spec['profile_uid'])
+        if not profile:
+            out['error'] = 'no committed profile for uid %d' % spec['profile_uid']
+    if spec.get('absent'):
+        out['absent'] = []
+        logical = _logical_index(layout, files)
+        for pattern in spec['absent']:
+            expression = re.compile(pattern, re.I)
+            hits = sorted(native_paths.dos_logical(layout, r['path']) for r in logical.values()
+                          if any(expression.match('C:' + p.replace('/', '\\')) for p in
+                                 layout.logical_spellings('/' + r['path'][3:].replace('\\', '/'), profile)))
+            out['absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
+    if spec.get('registry_absent'):
+        out['registry_absent'] = []
+        for pattern in spec['registry_absent']:
+            expression = re.compile(pattern, re.I)
+            hits = sorted(path for path, _ in keys.values() if expression.match(path))
+            out['registry_absent'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
+    if spec.get('registry_present'):
+        out['registry_present'] = []
+        for pattern in spec['registry_present']:
+            expression = re.compile(pattern, re.I)
+            hits = sorted(path for path, _ in keys.values() if expression.match(path))
+            out['registry_present'].append({'pattern': pattern, 'count': len(hits), 'present': hits[:PROBE_LIST]})
+    if spec.get('text_absent'):
+        out['text_absent'] = []
+        for row in spec['text_absent']:
+            record = files.get(native_paths.dos_physical(layout, row['path'], profile).upper())
+            text = volume.content(record).decode('utf-8', errors='replace') if record and not record['directory'] else None
+            found = [m.group(0)[:120] for m in re.finditer(row['pattern'], text or '', re.I | re.M)]
+            out['text_absent'].append({'path': row['path'], 'pattern': row['pattern'], 'exists': text is not None,
+                                       'count': len(found), 'present': found[:PROBE_LIST]})
+    nested = spec.get('nested_absent')
+    if nested:
+        result = {'image': nested['image'], 'paths': []}
+        try:
+            inner = nested_volume(volume, files, native_paths.dos_physical(layout, nested['image'])).walk()
+            for path in nested['paths']:
+                result['paths'].append({'path': path, 'present': path.upper() in inner})
+        except ValueError as error:
+            result['error'] = str(error)
+        out['nested_absent'] = result
+    dos_c = spec.get('dos_c')
+    if dos_c:
+        # fx-accuninst G1/G10: the desktop DOS Box's C: (the unified base and
+        # the user's journal, replayed by dos_games.desktop_c as the kernel does).
+        result = {'paths': []}
+        try:
+            import dos_games
+            found = dos_games.desktop_c(volume.stream) if volume.offset == 0 else None
+            if found is None:
+                result['error'] = 'no desktop DOS Box C: journal for the base'
+            else:
+                disk, start, facts = found
+                inner = FatVolume(disk, start).walk()
+                result['journal'] = facts.get('journal')
+                for want in ('absent', 'present'):
+                    for path in dos_c.get(want, []):
+                        result['paths'].append({'path': path, 'want': want, 'present': path.upper() in inner})
+        except (ValueError, OSError, struct.error) as error:
+            result['error'] = str(error)
+        out['dos_c'] = result
+    state = spec.get('state')
+    if state:
+        # fx-hlacc3 round 2: a case that starts from its own image (acc-hl-play:
+        # Half-Life installed on the base) is judged on the disk it ran on, not
+        # on what the run changed: the named files and every Start-menu link of
+        # the final C: (the base image under the run's overlay).
+        result = {'files': [], 'menu_links': []}
+        for path in state.get('files', []):
+            record = files.get(native_paths.dos_physical(layout, path).upper())
+            row = {'path': path, 'present': bool(record) and not record['directory']}
+            if row['present']:
+                data = volume.content(record)
+                row.update(size=record['size'], sha256=hashlib.sha256(data).hexdigest())
+            result['files'].append(row)
+        if state.get('menu_links'):
+            for record in sorted(files.values(), key=lambda r: r['path'].upper()):
+                path = native_paths.dos_logical(layout, record['path'])
+                if not record['directory'] and is_menu_link(path):
+                    result['menu_links'].append({'path': path, 'target': link_target(volume.content(record)) or FOREIGN_LINK})
+        out['state'] = result
+    return out
+
+
+def _logical_index(layout, files):
+    """Logical comparison keys, original physical records for byte reads."""
+    result = {}
+    for record in files.values():
+        key = native_paths.dos_logical(layout, record['path']).upper()
+        if key in result:
+            # Layout 1 splits the logical System directory between its native
+            # root and the loader-pinned physical /System. Their children
+            # remain distinct records; the logical directory is one object.
+            if (record['directory'] and result[key]['directory'] and
+                    {record['path'].upper(), result[key]['path'].upper()} ==
+                    {'C:\\SYSTEM', 'C:\\CIUKIOS\\SYSTEM'}):
+                continue
+            raise ValueError('colliding logical inventory path: ' + key)
+        result[key] = record
+    return result
+
+
+def delta(base, after, probe_spec=None):
+    """Exact file/registry delta in logical evidence paths, on either layout.
+    With probe_spec, include after-volume absence probes as delta['probe']."""
+    before_physical, after_physical = base.walk(), after.walk()
+    before_layout = native_paths.from_fat(base, before_physical)
+    after_layout = native_paths.from_fat(after, after_physical)
+    before_files = _logical_index(before_layout, before_physical)
+    after_files = _logical_index(after_layout, after_physical)
+    out = {'added': [], 'changed': [], 'removed': [], 'excluded': 0, 'temp': [], 'system_writes': 0, 'links': [],
+           'layout': after_layout.layout, 'path_views': after_layout.rows,
+           'profiles': {str(uid): root for uid, root in after_layout.profiles.items()}}
     for key in sorted(after_files):
         record, old = after_files[key], before_files.get(key)
         if old and (record['directory'] or (old['size'], old['stamp'], old['first']) == (record['size'], record['stamp'], record['first'])):
             continue
-        kind = path_class(record['path'])
+        path = native_paths.dos_logical(after_layout, record['path'])
+        kind = path_class(record['path'], after_layout)
         if kind == 'excluded':
             out['excluded'] += 1
             continue
         if kind == 'system':
             out['system_writes'] += 1
-        row = {'path': record['path'], 'kind': 'directory' if record['directory'] else 'file'}
+        row = {'path': path, 'kind': 'directory' if record['directory'] else 'file'}
         if not record['directory']:
             data = after.content(record)
             row.update(size=record['size'], sha256=hashlib.sha256(data).hexdigest())
-            if is_link(record['path']):
+            if is_link(path):
                 # A link in another format (an installer's own MS-SHLLINK file) is
                 # recorded with the same token the kernel observer publishes.
-                out['links'].append({'path': record['path'], 'target': link_target(data) or FOREIGN_LINK})  # '' too
+                out['links'].append({'path': path, 'target': link_target(data) or FOREIGN_LINK})  # '' too
             if old:
                 before_data = base.content(old)
                 if before_data == data:
@@ -315,16 +581,20 @@ def delta(base, after):
             out['changed' if old else 'added'].append(row)
     for key in sorted(before_files):
         if key not in after_files:
-            kind = path_class(before_files[key]['path'])
+            path = native_paths.dos_logical(before_layout, before_files[key]['path'])
+            kind = path_class(before_files[key]['path'], before_layout)
             if kind == 'excluded':
                 out['excluded'] += 1
                 continue
             if kind == 'system':
                 out['system_writes'] += 1
-            out['removed'].append({'path': before_files[key]['path'],
+            out['removed'].append({'path': path,
                                    'kind': 'directory' if before_files[key]['directory'] else 'file'})
-    out['registry'] = registry_delta(registry(base, before_files), registry(after, after_files))
+    after_keys = registry(after, after_physical)
+    out['registry'] = registry_delta(registry(base, before_physical), after_keys)
     out['menu_links'] = sorted(link['path'] for link in out['links'] if is_menu_link(link['path']))
+    if probe_spec:
+        out['probe'] = probe(after, after_physical, after_keys, probe_spec)
     return out
 
 
@@ -340,12 +610,12 @@ def partition(image):
     return start * 512, sectors * 512
 
 
-def overlay_delta(host, image, overlay, directory):
+def overlay_delta(host, image, overlay, directory, probe_spec=None):
     """Host evidence of one run: canonical C: versus the overlay's C:."""
     offset, size = partition(image)
     with open(image, 'rb') as base_stream, host.export_readonly(overlay, directory, offset, size) as view:
         with open(view, 'rb') as after_stream:
-            return delta(FatVolume(base_stream, offset), FatVolume(after_stream, 0))
+            return delta(FatVolume(base_stream, offset), FatVolume(after_stream, 0), probe_spec)
 
 
 # ---- manifest (tests/win32/workloads.json installed_files) --------------
@@ -427,4 +697,3 @@ def compare_guest(manifest, inventory):
     link_expected = {_fold(l['path']): _fold(l['target'] or '') for l in manifest.get('links', [])}
     return {'match': not mismatched and not unexpected and links == link_expected,
             'mismatched': mismatched, 'unexpected': unexpected, 'links_match': links == link_expected}
-

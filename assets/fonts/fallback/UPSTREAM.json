@@ -1,0 +1,51 @@
+{
+  "wine_source": "https://github.com/wine-mirror/wine/tree/wine-11.20/fonts; unmodified Symbol and historical Wingdings SFD sources",
+  "wine_binary_source": "Installed Wine 11.20-1.1 package; symbol.ttf unchanged; wingding.ttf superseded by OFL replacement",
+  "dejavu_source": "assets/fonts/upstream/dejavu; unchanged",
+  "files": {
+    "DEJAVU-AUTHORS": "915a742f0b242ea43fcbef934b6d24353b51351470f71d8a8d00c751892fad50",
+    "DEJAVU-LICENSE": "7a083b136e64d064794c3419751e5c7dd10d2f64c108fe5ba161eae5e5958a93",
+    "DejaVuSans.ttf": "7da195a74c55bef988d0d48f9508bd5d849425c1770dba5d7bfc6ce9ed848954",
+    "WINE-AUTHORS": "fe43e15c714a48a051759b8f928cd1fc0678b8f611a60f3a63afe714e68749c0",
+    "WINE-COPYING.LIB": "e237fa56668030e928551ddd60f05df5fe957f75eab874bbd017e085ed722e7c",
+    "WINE-LICENSE": "62ee29c6334de7719922090246c7377d20ed941b4a5903486a7652b45c0affc0",
+    "symbol.sfd": "b146fffd2713a55b7f5101f32b3199b47542c2d5234f61cb5626ce2c886193d6",
+    "symbol.ttf": "d79da0fbd9a9f3cf806059bb1f2c9d7ce43dd9e3e4c7d4dcc5d9f2759b81196f",
+    "wingding.sfd": "6d8d42e70c405f41d9a9a3c54479cee0b022b5b0509ab8c9ada0402ac3007478",
+    "wingding.ttf": "79add9510588bac92612385a554202da0a5bab2f343703551a341953de6724a1",
+    "NotoSansSymbols.source": "d0e98e9a2c046594c5021437273943be7e79e0fd980fde125279e22302212595",
+    "NotoSansSymbols2.source": "c4a0a80f0041ce4be81e2478faad22776d23edb98ae3f0d19bd37044820ecf9d",
+    "NOTO-SYMBOLS-OFL.txt": "b118dd41337806a5d4797052c77caf3bd096aed783e5eb21b4d11154351e1ac0",
+    "NOTO-SYMBOLS-AUTHORS.txt": "b368edd0d6d8e96488ee2d1fccb56d7dd05bdf13c2863331c9e408ca2cd3bd41",
+    "wingdings-map.tsv": "47656a8e8daccac71cce41a9fd1784fa942933590bba9a2e39970c7604d70dc6",
+    "wingdings-metrics.json": "d5433b39fa2182c257b4b047ab07a13e9ed53e3ff29d5f6f6db4a219b915302d",
+    "build_wingdings.py": "c372f4353a7b50ac7bd377a28596a846221ccedb936a447e8278c045e5ceaf31",
+    "NotoSansMath.source": "b127e84699212b6b2ef50aff58e0ebebeec04ffe6db1b9eb9e209c8c3d97b4aa",
+    "NOTO-MATH-OFL.txt": "c9c63b8ed6cf76b2ce0c58b241acfc1195c2c928334c989c7047cbdac58773d9",
+    "webdings-map.tsv": "a35e2c78319cd129601285143c76ce339008e1637d33c07caa93d16f3991ba4e",
+    "build_webdings.py": "ed700d2e5a82560822c435f9a3127492a0a858795557acca5c2694250a8e4252",
+    "webdings.ttf": "26d4f456b533df084ca89e37464af3eb1cb45cf805ef4c1625542592f9a5a583"
+  },
+  "wingdings_source": {
+    "project": "https://github.com/notofonts/symbols",
+    "inputs": "Unmodified installed noto-fonts TrueType inputs, retained with .source extension",
+    "versions": {
+      "NotoSansSymbols.source": "2.003",
+      "NotoSansSymbols2.source": "2.008"
+    },
+    "license": "SIL-OFL-1.1",
+    "mapping": "https://www.unicode.org/L2/L2012/12368-n4384.pdf section 7",
+    "recipe": "build_wingdings.py; FontTools 4.68.0; no Wine or Microsoft outlines",
+    "previous_wine_ttf_sha256": "cf5784b53e365ecfad1661b8b23d133effa1d3b54fb7a51137c8a9548f0db08e"
+  },
+  "webdings_source": {
+    "project": "https://github.com/notofonts/symbols and https://github.com/notofonts/math",
+    "inputs": "NotoSansSymbols2.source and NotoSansSymbols.source (as for Wingdings); NotoSansMath.source = unhinted NotoSansMath-Regular.ttf from https://github.com/notofonts/math/releases/download/NotoSansMath-v3.000/NotoSansMath-v3.000.zip (zip sha256 ac351837b41f8a897f020b97fb0f075ad574c1e9669fb5839ada1f92fd748356), unchanged",
+    "versions": {
+      "NotoSansMath.source": "3.000"
+    },
+    "license": "SIL-OFL-1.1",
+    "mapping": "https://www.unicode.org/L2/L2012/12368-n4384.pdf annex mapping (Webdings indexes 0033..0255), cross-checked with section 6",
+    "recipe": "build_webdings.py; FontTools 4.68.0; line metrics from wingdings-metrics.json; no Wine or Microsoft outlines"
+  }
+}

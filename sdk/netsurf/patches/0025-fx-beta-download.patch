@@ -1,0 +1,65 @@
+--- a/netsurf/content/llcache.c
++++ b/netsurf/content/llcache.c
+@@ -994,6 +994,13 @@
+ 			  (const char **)headers,
+ 			  &object->fetch.fetch);
+ 
++#ifdef CIUKI_NETSURF
++	/* Explicit browser downloads already request streaming at retrieval. */
++	if (res == NSERROR_OK && (object->fetch.flags & LLCACHE_RETRIEVE_STREAM_DATA)) {
++		extern void ciuki_fetch_download_stream(struct fetch *);
++		ciuki_fetch_download_stream(object->fetch.fetch);
++	}
++#endif
+ 	/* Clean up cache-control headers */
+ 	while (--header_idx >= 0) {
+ 		free(headers[header_idx]);
+@@ -4167,6 +4174,13 @@
+ 	}
+ 
+ 	object->fetch.flags |= LLCACHE_RETRIEVE_STREAM_DATA;
++#ifdef CIUKI_NETSURF
++	/* Download promotion changes transport admission, never document RAM. */
++	if (object->fetch.fetch != NULL) {
++		extern void ciuki_fetch_download_stream(struct fetch *);
++		ciuki_fetch_download_stream(object->fetch.fetch);
++	}
++#endif
+ 
+ 	return NSERROR_OK;
+ }
+--- a/netsurf/content/hlcache.c
++++ b/netsurf/content/hlcache.c
+@@ -26,6 +26,8 @@
+ #include <string.h>
+ 
+ #include "utils/http.h"
++#include <strings.h>
++#include "utils/http/content-disposition.h"
+ #include "utils/log.h"
+ #include "utils/messages.h"
+ #include "utils/ring.h"
+@@ -449,6 +451,23 @@
+ 		}
+ 		break;
+ 	case LLCACHE_EVENT_HAD_HEADERS:
++#ifdef CIUKI_NETSURF
++		/* RFC 6266: an attachment bypasses rendering even for known MIME. */
++		if (ctx->flags & HLCACHE_RETRIEVE_MAY_DOWNLOAD) {
++			const char *value = llcache_handle_get_header(handle, "Content-Disposition");
++			http_content_disposition *disposition = NULL;
++			if (value != NULL && http_parse_content_disposition(value, &disposition) == NSERROR_OK) {
++				bool inline_type = lwc_string_length(disposition->disposition_type) == 6 &&
++					!strncasecmp(lwc_string_data(disposition->disposition_type), "inline", 6);
++				http_content_disposition_destroy(disposition);
++				if (!inline_type) {
++					error = hlcache_migrate_ctx(ctx, NULL);
++					/* Replay headers to the new callback, even for an empty body. */
++					return error;
++				}
++			}
++		}
++#endif
+ 		error = mimesniff_compute_effective_type(llcache_handle_get_header(handle, "Content-Type"), NULL, 0,
+ 				ctx->flags & HLCACHE_RETRIEVE_SNIFF_TYPE,
+ 				ctx->accepted_types == CONTENT_IMAGE,

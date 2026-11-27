@@ -6,6 +6,7 @@
 #include "../desktop/settings.h"
 #include "../desktop/catalog.h"
 #include "../../sdk/libreg/internal.h"
+#include "../../sdk/libciuki/intl_model.h"
 #include <ciuki/tzrule.h>
 #include <ciuki/tzdata.h>
 #include <errno.h>
@@ -36,17 +37,17 @@ static int registry(const struct cp_configuration_store *s,const char *root,cons
         /* G1: the zone and its POSIX rule (clock.cfg is the kernel's copy). */
         int zone=ciuki_tz_find(a->tz_zone);
         char rule[TZR_TEXT]; if (zone<0) tzr_fixed_text(a->tz_minutes,rule,sizeof(rule));
-        if (!e) e=string_value(t,"System\\TimeZone","Zone",zone>=0 ? ciuki_tz_zones[zone].id : "");
+        if (!e) e=string_value(t,"System\\TimeZone","Zone",zone>=0 ? ciuki_tz_zones[zone].id : ""); /* l10n-ignore: registry keys and values */
         if (!e) e=string_value(t,"System\\TimeZone","TZ",zone>=0 ? ciuki_tz_zones[zone].tz : rule);
         if (!e) e=number_value(t,"System\\TimeZone","AutoDST",1);
     } else {
         static const char *const packages[]={"wolf3d-shareware","doom-shareware","quake-shareware","war2-demo","duke3d-shareware"};
         for (unsigned i=0;!e && i<DESK_GAME_COUNT;i++) {
             char key[96]; snprintf(key,sizeof(key),"Programs\\BundledGames\\%s",packages[i]);
-            e=number_value(t,key,"Installed",!!(a->components&SETUP_COMP_GAMES));
-            if (!e) e=string_value(t,key,"Name",desk_games[i].label);
-            if (!e) e=string_value(t,key,"Command",desk_games[i].command);
-            if (!e) e=string_value(t,key,"Image","C:\\Games\\CIUKIGAM.IMG");
+            e=number_value(t,key,"Installed",!!(a->components&SETUP_COMP_GAMES)); /* l10n-ignore: registry keys and values */
+            if (!e) e=string_value(t,key,"Name",desk_games[i].label); /* l10n-ignore: registry keys and values */
+            if (!e) e=string_value(t,key,"Command",desk_games[i].command); /* l10n-ignore: registry keys and values */
+            if (!e) e=string_value(t,key,"Image","C:\\Games\\CIUKIGAM.IMG"); /* l10n-ignore: registry keys and values */
         }
     }
     if (!e) {
@@ -69,6 +70,17 @@ static int desktop(const struct cp_configuration_store *s,const struct setup_ans
     if (!e) cfg_parse(cfg,text,n); else if (e==-ENOENT) e=0;
     if (!e) {
         cfg->keyboard=!strcmp(a->keyboard,"it") ? CFG_KEYS_IT : CFG_KEYS_US;
+        cfg->keyboard_default=cfg->keyboard;cfg->keyboard_mask|=1u<<cfg->keyboard;
+        /* fx-l10n: the language chosen first in Setup is the machine's UI
+         * language (every user who never picks another) and, as in an
+         * Italian Windows installation, the default regional formats. An
+         * English installation writes neither line: English is the default. */
+        if (!strcmp(a->language,"it")) {
+            if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),"it")) e=-E2BIG;
+            reg_defaults(&cfg->regional,1);
+        } else if (cim_cfg_store(cfg->extra,sizeof(cfg->extra),NULL)) e=-E2BIG;
+    }
+    if (!e) {
         size_t bytes=cfg_format(cfg,text,CFG_TEXT_MAX);
         e=bytes ? s->write(s->ctx,"system/settings/desktop.cfg",text,(unsigned)bytes) : -E2BIG;
     }
@@ -93,11 +105,11 @@ static int network(const struct cp_configuration_store *s,const struct setup_ans
 int cp_configuration_write(const struct cp_configuration_store *s,const struct setup_answers *a)
 {
     if (!s || !a || !s->read || !s->write || !s->mkdir || !s->network || !s->clock || !s->now) return -EINVAL;
-    static const char *const dirs[]={"System","system/settings","System/Registry"};
+    static const char *const dirs[]={"System","system/settings","System/Registry"}; /* l10n-ignore: registry keys and values */
     int e=0; for (unsigned i=0;!e && i<3;i++) e=directory(s,dirs[i]);
     if (!e) e=desktop(s,a);
-    if (!e) e=registry(s,"System",a);
-    if (!e) e=registry(s,"Programs",a);
+    if (!e) e=registry(s,"System",a); /* l10n-ignore: registry keys and values */
+    if (!e) e=registry(s,"Programs",a); /* l10n-ignore: registry keys and values */
     if (!e) e=network(s,a);
     /* G1: clock.cfg version 2 (lib/tzrule.c): the zone's rule, automatic
      * daylight saving, and the offset of the local time written to the RTC

@@ -117,6 +117,15 @@ static struct render3d_request basic3d(void)
     q.vertices[2]=(struct render3d_vertex){8<<16,56<<16,16384,65536,0xffffffffu,0,65536};
     return q;
 }
+static unsigned background_fault3d;
+static void background_yield3d(void *ctx)
+{
+    (void)ctx; CHECK(!locks);
+    if (writes3d && background_fault3d) {
+        m.us+=background_fault3d==10 ? R3D_PROBE_TOTAL_US : R3D_PROBE_GATE_US;
+        background_fault3d=0;
+    }
+}
 static void minimum3d(bool r200,unsigned fault)
 {
     prepare(32);test_engine.group_id=r200 ? RADEON_R200 : RADEON_R100;
@@ -136,8 +145,25 @@ static void minimum3d(bool r200,unsigned fault)
     gpu3d.consumer=&scratch3d;
     dropping3d=fault==1;corruption3d=fault==2 ? 1 : fault==3 ? 2 : 0;bad_restore3d=fault==4;
     fifo_stuck3d=fault==5 || fault==8;frozen3d=fault==8;cache_stuck3d=fault==6;read_delay3d=fault==7 ? 10 : 0;
+    struct render3d_qualification control={.now=clock3d,.yield=background_yield3d,
+        .started=m.us,.gate_started=m.us,.active=true};
+    if (fault>=9) { gpu3d.qualification=&control; background_fault3d=fault; }
     unsigned before=writes3d;int e=radeon3d_probe(&gpu3d);
-    CHECK(fault ? e && !gpu3d.qualified && gpu3d.lost : !e && gpu3d.qualified && !gpu3d.lost);
+    if (fault>=9) {
+        CHECK(e==-ETIMEDOUT && !gpu3d.qualified && !gpu3d.lost && test_engine.cpu_safe);
+        CHECK(control.reason && writes3d>before && !test_engine.quarantined);
+        CHECK(!render3d_close(&scratch3d)); gpu3d.consumer=0; finish();
+        printf("PASS Radeon R%u background restored budget %u\n",r200 ? 200 : 100,fault); return;
+    }
+    /* fx-3dquar: a restored, idle engine refuses 3D and keeps 2D; a guard
+     * overrun, an unverified restore or a missing idle proof charges it. */
+    printf("R%u fault=%u e=%d lost=%u refused=%u contained=%u dirty=%u guard=%u active=%u quarantined=%u cpu_safe=%u\n",
+        r200 ? 200 : 100,fault,e,gpu3d.lost,gpu3d.refused,gpu3d.contained,gpu3d.dirty,gpu3d.guard_offset!=0,
+        test_engine.active,test_engine.quarantined,test_engine.cpu_safe);
+    CHECK(fault ? e && !gpu3d.qualified && gpu3d.lost!=gpu3d.refused : !e && gpu3d.qualified && !gpu3d.lost && !gpu3d.refused);
+    if (fault==1 || fault==3 || fault==7) CHECK(gpu3d.refused && gpu3d.contained && !gpu3d.dirty && !gpu3d.guard_offset &&
+        test_engine.active && !test_engine.quarantined && test_engine.cpu_safe && m.reg[0x1c3c/4]==0);
+    else if (fault) CHECK(gpu3d.lost && !gpu3d.contained && test_engine.quarantined && !test_engine.active);
     if(!fault) { CHECK(draw3d==3 && copy3d==3);CHECK(m.reg[0x1c3c/4]==0); }
     if(fault==5) CHECK(writes3d==before && m.us<=3*RADEON_WAIT_US+100);
     if(fault==8) CHECK(delay_calls3d && delay_calls3d<4*RADEON_POLLS && !m.us);
@@ -154,6 +180,10 @@ static void watchdog3d(void)
     int e=radeon3d_backend()->execute(&gpu3d,&q,r);write_delay3d=0;radeon3d_backend()->leave(&gpu3d);
     CHECK(e==-ETIMEDOUT && draw3d<256 && test_engine.cpu_safe && !gpu3d.lost);
     CHECK(m.reg[0x1c3c/4]==0 && m.reg[0x142c/4]==0 && m.reg[0x1428/4]==0);
+    /* fx-3dquar: the service's run-time loss after that restored timeout is
+     * contained: 3D lost for the boot, the 2D engine keeps running. */
+    gpu3d.fullsize_testing=false; radeon3d_backend()->quarantine(&gpu3d);
+    CHECK(gpu3d.lost && gpu3d.contained && !gpu3d.refused && test_engine.active && !test_engine.quarantined && test_engine.cpu_safe);
     teardown3d();puts("continuously free FIFO: execution watchdog expires and state restores PASS");
 }
 static void fuzz3d(void)
@@ -264,11 +294,57 @@ static void service3d(void)
     CHECK(evicted && draw3d==42);CHECK(!render3d_close(&scratch3d));finish();
     printf("native attachment/capabilities and software-only unqualified chip; 42 generation fences and texture evictions=%u PASS\n",evicted);
 }
+/* fx-trust-hw, owner decision 2026-11-10: with radeon3d_precision_gate off a
+ * numeric difference from the scalar model is diagnostics, perspective and
+ * off-grid vertices stay in hardware; a copy that differs from the engine's
+ * own pixels or a stuck FIFO still disables 3D. */
+static void nogate3d(void)
+{
+    for(unsigned gate=0;gate<2;gate++) {
+        radeon3d_precision_gate=gate;
+        setup3d(true,640,480);gpu3d.fullsize_testing=false;color_bias3d=6;
+        int e=radeon3d_fullsize_probe(&gpu3d,&reference3d);
+        printf("Radeon nogate gate=%u: e=%d full=%u perspective=%u mismatches=%u channel_error=%u\n",gate,e,
+            gpu3d.fullsize_qualified,gpu3d.perspective_qualified,gpu3d.oracle_mismatches,gpu3d.max_channel_error);
+        if(gate) CHECK(e==-EILSEQ && !gpu3d.fullsize_qualified && !gpu3d.perspective_qualified);
+        else CHECK(!e && gpu3d.fullsize_qualified && gpu3d.perspective_qualified && !gpu3d.lost &&
+            gpu3d.oracle_mismatches && gpu3d.max_channel_error>2 && !gpu3d.precision_samples);
+        if(!gate) {
+            /* Off the 1/16 grid, varying 1/w beyond 4x: admitted without the gate. */
+            static struct render3d_request q; q=basic3d();
+            q.vertices[0].x+=1234;q.vertices[1].y+=77;q.vertices[0].rhw=65536;q.vertices[1].rhw=65536*8;
+            struct render3d_resource *r[5];for(unsigned i=0;i<5;i++) r[i]=&scratch3d.contexts[0].resources[i];
+            if(!(q.flags&R3D_TEXTURE1)) r[4]=0;
+            CHECK(!radeon3d_backend()->validate(&gpu3d,&q,r));
+            radeon3d_precision_gate=true; CHECK(radeon3d_backend()->validate(&gpu3d,&q,r)==-EOPNOTSUPP);
+            radeon3d_precision_gate=false;
+        }
+        teardown3d();
+    }
+    radeon3d_precision_gate=false;
+    for(unsigned fault=0;fault<2;fault++) {
+        setup3d(true,640,480);gpu3d.fullsize_testing=false;
+        if(fault) fifo_stuck3d=true; else corruption3d=2;
+        int e=radeon3d_fullsize_probe(&gpu3d,&reference3d);
+        printf("Radeon nogate fault=%u: e=%d lost=%u quarantined=%u\n",fault,e,gpu3d.lost,test_engine.quarantined);
+        if (fault) CHECK(e && !gpu3d.fullsize_qualified && !gpu3d.perspective_qualified && gpu3d.lost);
+        else CHECK(!e && gpu3d.fullsize_qualified && gpu3d.perspective_qualified && gpu3d.oracle_mismatches && !gpu3d.lost);
+        fifo_stuck3d=false;corruption3d=0;teardown3d();
+    }
+    puts("Radeon owner decision 2026-11-10: reference mismatch is diagnostics, copy/FIFO faults still disable 3D PASS");
+}
 int main(int argc,char **argv)
 {
     setbuf(stdout,0);
+    /* The existing cases test the oracle itself (fx-trust-hw). */
+    radeon3d_precision_gate=true;
+    if(argc>1 && !strcmp(argv[1],"nogate")) { nogate3d(); return 0; }
     if(argc>2 && !strcmp(argv[1],"fullsize")) full_probe3d(atoi(argv[2]),640,480);
     else if(argc>1 && !strcmp(argv[1],"fullsize")) { for(unsigned r=0;r<2;r++) { full_probe3d(r,640,480);full_probe3d(r,800,600);full_probe3d(r,1024,768); } }
-    else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<9;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }
+    else { for(unsigned r=0;r<2;r++) for(unsigned f=0;f<11;f++) minimum3d(r,f);watchdog3d();fuzz3d();service3d();differential3d(false);differential3d(true);formats_blends3d(false);formats_blends3d(true); }
     return 0;
 }
+
+/* Isolated native-hook fixture: no module is being removed here. */
+bool display_driver_enter(struct display_binding_ref *ref) { *ref=(struct display_binding_ref){0}; return true; }
+void display_driver_leave(const struct display_binding_ref *ref) { (void)ref; }

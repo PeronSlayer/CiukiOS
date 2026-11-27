@@ -31,6 +31,7 @@ static struct fake disk;
 static struct vfs_table table;
 static char last_record[256];
 static unsigned records, mismatch_records, stamp_errors;
+static bool end_during_hash;
 void klog(const char *fmt, ...)
 {
     va_list ap; va_start(ap, fmt);
@@ -41,7 +42,11 @@ void klog(const char *fmt, ...)
     if (strstr(last_record, "stamp write")) stamp_errors++;
     printf("%s\n", last_record);
 }
-void kpreempt_point(void) { g_ticks++; }
+void kpreempt_point(void)
+{
+    g_ticks++;
+    if (end_during_hash) { end_during_hash=false; dosvm_image_end_session(true); }
+}
 uint64_t deadline_after_ms(uint32_t ms) { return g_ticks + ms; }
 bool deadline_passed(uint64_t deadline) { return g_ticks >= deadline; }
 void task_sleep_ms(uint32_t ms) { g_ticks += ms; }
@@ -133,6 +138,8 @@ static bool cancel_after(void *arg) { (void)arg; return ++cancel_calls >= cancel
 
 int main(int argc, char **argv)
 {
+    OK(dos_image_buffers_reserve());
+    setvbuf(stdout,NULL,_IOLBF,0);
     assert(argc == 2 && !fake_open(&disk, argv[1]));
     mount_volume();
     file_sha("C:\\SYSTEM\\DOS\\UNIFIED.IMG", good_sha, &image_size);
@@ -395,6 +402,57 @@ int main(int argc, char **argv)
     assert(iv.held && !iv.armed && !dosvm_image_step() && !watch_refs());
     printf("sec-wire shutdown stop: running check cancelled and released at once, held while stopped, re-armed on refusal, finished result kept, removal hold independent\n");
 
+    /* fx-t26 BOOT.LOG: 54 MB hashing must not continue for 24 s after the
+     * desktop has committed end-session, before storage_shutdown is reached. */
+    dosvm_image_release(); set_mtime(0x5b60, 0x6a20);
+    assert(dosvm_image_step()); assert(dosvm_image_step());
+    unsigned stopped_at=iv.blocks;
+    dosvm_image_end_session(true); dosvm_image_end_session(true);
+    assert(iv.busy); /* request never waits or closes handles on the caller */
+    assert(!dosvm_image_step() && iv.blocks==stopped_at && !iv.table_ready && iv.fd<0 && !watch_refs());
+    OK(dosvm_image_shutdown(5000)); dosvm_image_shutdown_resume();
+    assert(!dosvm_image_step()); /* a storage refusal cannot undo end-session */
+    dosvm_image_end_session(false);
+    assert(dosvm_image_step()); run_to_end();
+    assert(iv.state==CIUKI_DOSVM_IMAGE_VERIFIED);
+    dosvm_image_end_session(true); dosvm_image_end_session(false);
+    assert(!iv.armed && !dosvm_image_step()); /* a completed result survives */
+    dosvm_image_hold(); dosvm_image_end_session(true); dosvm_image_end_session(false);
+    assert(iv.held && !dosvm_image_step() && !watch_refs());
+    dosvm_image_release(); dosvm_image_end_session(true); /* armed, not started */
+    assert(!iv.armed && !dosvm_image_step());
+    OK(dosvm_image_shutdown(5000));
+    dosvm_image_end_session(false); assert(!dosvm_image_step()); /* storage hold independent */
+    dosvm_image_shutdown_resume(); (void)dosvm_image_step(); run_to_end();
+    set_mtime(0x5b61, 0x6a20); dosvm_image_release();
+    assert(dosvm_image_step());
+    unsigned published_before=digest_publishes;
+    end_during_hash=true;
+    assert(!dosvm_image_step() && !end_during_hash && !iv.busy && !iv.table_ready);
+    assert(digest_publishes==published_before && iv.state==CIUKI_DOSVM_IMAGE_UNCHECKED);
+    dosvm_image_end_session(false); assert(dosvm_image_step()); run_to_end();
+    dosvm_image_hold();
+    puts("PASS fx-t26 verifier: end-session cancels before storage shutdown, no new hash blocks, independent holds and Cancel resumes pending work");
+
+    /* A content-addressed retained image uses the same pinned digest cache
+     * without the current-image sidecar or verifier's global state. */
+    uint8_t retained_bytes[512]; memset(retained_bytes,0x6b,sizeof(retained_bytes));
+    uint8_t retained_hash[32]; char retained_sha[65],retained_path[160];
+    struct sha256_ctx retained_ctx; sha256_init(&retained_ctx); sha256_update(&retained_ctx,retained_bytes,sizeof(retained_bytes));
+    sha256_final(&retained_ctx,retained_hash); sha256_hex(retained_hash,retained_sha);
+    OK(vfs_mkdir(&table,"C:\\SYSTEM\\DOS\\BASES",0));
+    snprintf(retained_path,sizeof(retained_path),"C:\\SYSTEM\\DOS\\BASES\\%s.IMG",retained_sha);
+    write_at(retained_path,0,retained_bytes,sizeof(retained_bytes),true);
+    fd=vfs_open(&table,retained_path,VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0); digest_sha[0]=0;
+    cancel_calls=0; cancel_at=1;
+    assert(dosvm_image_verify(&table,fd,retained_sha,cancel_after,0)==-EINTR && !watch_refs());
+    OK(dosvm_image_verify(&table,fd,retained_sha,0,0)); unsigned published=digest_publishes;
+    OK(dosvm_image_verify(&table,fd,retained_sha,0,0)); assert(digest_publishes==published && !watch_refs());
+    OK(vfs_close(&table,fd)); retained_bytes[0]^=1;
+    write_at(retained_path,0,retained_bytes,sizeof(retained_bytes),false);
+    fd=vfs_open(&table,retained_path,VFS_READ,VFS_DENY_WRITE,0); assert(fd>=0);
+    assert(dosvm_image_verify(&table,fd,retained_sha,0,0)==-FS_EIO && !watch_refs()); OK(vfs_close(&table,fd));
+    puts("PASS fx-dosrebase retained digest: cancellation, pinned hash, cache hit, changed bytes refused, no leaked pin");
     assert(block_allocs == block_frees && !stamp_errors && records && digest_publishes && !watch_refs());
     vfs_table_destroy(&table); OK(vfs_detach(&storage.vfs, 2)); vfs_destroy(&storage.vfs);
     cache_destroy(&storage.cache); fake_close(&disk); assert(!fs_host_contig_live);

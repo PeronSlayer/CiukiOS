@@ -31,6 +31,7 @@ uint32_t wa_open(struct wa_engine *e, uint32_t rate) {
     return 6;
   }
   e->opened = 1;
+  e->audible = e->rendered; /* a fresh second of silence before idling */
   e->base_consumed = n;
   e->generation = g;
   return 0;
@@ -106,6 +107,8 @@ uint32_t wa_event(struct wa_engine *e, const struct wa_event *v) {
  */
 static void notify(struct wa_engine *e, struct wa_source *s, uint32_t from,
                    uint32_t advance, int stop, uint64_t due) {
+  if (!s->notifications)
+    return; /* both loops below only match declared offsets */
   uint32_t bytes = s->samples ? s->samples->bytes : 0;
   /* Temporal crossing order, declaration order for identical offsets. */
   for (uint32_t step = 1; bytes && step <= advance; step++) {
@@ -219,7 +222,11 @@ static int32_t decode(const uint8_t *p, uint32_t bits) {
   return bits == 8 ? ((int32_t)*p - 128) * 256 : (int16_t)w32_u16(p);
 }
 static int32_t lerp(int32_t a, int32_t b, uint32_t phase, uint32_t rate) {
+  if (!phase)
+    return a; /* m * 0 / rate */
   int32_t d = b - a;
+  if (!d)
+    return a;
   uint32_t m = (uint32_t)(d < 0 ? -d : d);
   int32_t v = (int32_t)(m * phase / rate);
   return a + (d < 0 ? -v : v);
@@ -276,8 +283,19 @@ static void frame(struct wa_engine *e, struct wa_source *s, int32_t out[2],
                         (int32_t)s->gain[c] / 32768;
   uint32_t from = s->frame * s->format.align;
   s->fraction += s->frequency;
-  uint32_t advance = s->fraction / e->rate;
-  s->fraction %= e->rate;
+  /* fx-q3mesa: the quotient is at most a few (frequency <= 100 kHz, output
+   * rate >= 22.05 kHz); subtraction gives the same quotient and remainder
+   * without two wide divisions per source frame on the i686 worker. */
+  uint32_t advance = 0;
+  if (s->fraction < 8u * e->rate)
+    while (s->fraction >= e->rate) {
+      s->fraction -= e->rate;
+      advance++;
+    }
+  else {
+    advance = s->fraction / e->rate;
+    s->fraction %= e->rate;
+  }
   s->frame += advance;
   s->rendered_samples += advance;
   if (s->wave) {
@@ -317,40 +335,66 @@ static void frame(struct wa_engine *e, struct wa_source *s, int32_t out[2],
     }
   }
 }
+/* fx-q3mesa: the WinMM worker renders every output frame here (about 190
+ * quanta per second for a 44.1-kHz DirectSound stream). The per-frame work
+ * used to scan all WA_SOURCES slots twice and divide about a dozen times
+ * (reserve, line and master gain). The registered sources, their callback
+ * repeat bound and their line gains cannot change inside one call (the
+ * caller owns the audio guard and no callback runs here), so they are taken
+ * once per call. Unit gains skip their exact identity arithmetic. Output,
+ * event order and ledger stamps are bit-identical (tests/host/win32/audio
+ * mix_equivalence_test.c runs the previous renderer as the oracle). */
+static int32_t line_scale(int32_t v, uint32_t gain) {
+  return gain == 100 ? v : v * (int32_t)gain / 100;
+}
 uint32_t wa_render(struct wa_engine *e, int16_t *out, uint32_t n) {
   n = min(n, WA_QUANTUM);
+  struct wa_source *list[WA_SOURCES];
+  uint16_t slot[WA_SOURCES], repeats[WA_SOURCES];
+  uint32_t gain[WA_SOURCES][2];
+  unsigned count = 0;
+  for (unsigned k = 0; k < WA_SOURCES; k++) {
+    struct wa_source *s = e->sources[k];
+    if (!s)
+      continue;
+    uint32_t r = 1;
+    uint32_t frames = s->samples && s->format.align ?
+        s->samples->bytes / s->format.align : 0;
+    if (frames)
+      r += (s->frequency + e->rate - 1) / e->rate / frames;
+    unsigned route = s->route < 3 ? s->route : 0;
+    list[count] = s;
+    slot[count] = (uint16_t)k;
+    repeats[count] = (uint16_t)(r > 0xffffu ? 0xffffu : r);
+    gain[count][0] = e->line_gain[route][0];
+    gain[count][1] = e->line_gain[route][1];
+    count++;
+  }
+  uint32_t master[2] = {e->volume[0], e->volume[1]};
   uint32_t i;
   for (i = 0; i < n; i++) { /* Worst case reserve covers every source's offsets
                                and wave heads. */
     uint32_t reserve = 0;
-    for (unsigned k = 0; k < WA_SOURCES; k++) {
-      struct wa_source *s = e->sources[k];
-      if (s && s->playing && !s->paused) {
-        uint32_t repeats = 1;
-        if (s->samples) {
-          uint32_t frames = s->samples->bytes / s->format.align;
-          repeats += (s->frequency + e->rate - 1) / e->rate / frames;
-        }
-        reserve += s->notifications * repeats +
+    for (unsigned j = 0; j < count; j++) {
+      struct wa_source *s = list[j];
+      if (s->playing && !s->paused)
+        reserve += s->notifications * repeats[j] +
                    (s->wave ? s->header_count - s->header_at : 0);
-      }
     }
     if (reserve > WA_CALLBACKS - e->callback_count)
       break;
     int32_t sum[2] = {0, 0};
     uint64_t due = e->accepted + e->pending_frames + i + 1;
-    for (unsigned k = 0; k < WA_SOURCES; k++) {
-      struct wa_source *s = e->sources[k];
-      if (!s)
-        continue;
+    struct wa_stamp *stamps = e->ledger[(uint32_t)(due - 1) % WA_LEAD];
+    for (unsigned j = 0; j < count; j++) {
+      struct wa_source *s = list[j];
       if (s->playing && !s->paused) {
         int32_t v[2] = {0, 0};
         frame(e, s, v, due);
-        unsigned route=s->route<3 ? s->route : 0;
-        sum[0] += v[0]*(int32_t)e->line_gain[route][0]/100;
-        sum[1] += v[1]*(int32_t)e->line_gain[route][1]/100;
+        sum[0] += line_scale(v[0], gain[j][0]);
+        sum[1] += line_scale(v[1], gain[j][1]);
       }
-      e->ledger[(uint32_t)(due - 1) % WA_LEAD][k] = (struct wa_stamp){
+      stamps[slot[j]] = (struct wa_stamp){
           s->frame, s->fraction, s->epoch, s->rendered_samples};
     }
     if (e->synth) {
@@ -360,38 +404,62 @@ uint32_t wa_render(struct wa_engine *e, int16_t *out, uint32_t n) {
     e->rendered++;
     for (unsigned c = 0; c < 2; c++) {
       int32_t v = sum[c];
-      uint32_t magnitude = (uint32_t)(v < 0 ? -v : v);
-      uint32_t gain = e->volume[c];
-      magnitude =
-          (magnitude / 65535) * gain + (magnitude % 65535) * gain / 65535;
-      v = v < 0 ? -(int32_t)magnitude : (int32_t)magnitude;
+      if (master[c] != 65535) {
+        uint32_t magnitude = (uint32_t)(v < 0 ? -v : v);
+        uint32_t g = master[c];
+        magnitude =
+            (magnitude / 65535) * g + (magnitude % 65535) * g / 65535;
+        v = v < 0 ? -(int32_t)magnitude : (int32_t)magnitude;
+      } /* unit gain: q*65535 + r*65535/65535 == magnitude */
       if (v > 32767)
         v = 32767;
       else if (v < -32768)
         v = -32768;
       out[i * 2 + c] = (int16_t)v;
     }
+    if (out[i * 2] || out[i * 2 + 1])
+      e->audible = e->rendered;
   }
   return i;
 }
+int wa_idle(const struct wa_engine *e) {
+  if (!e->opened || e->synth || e->callback_count || e->pending_frames)
+    return 0;
+  for (unsigned k = 0; k < WA_SOURCES; k++) {
+    const struct wa_source *s = e->sources[k];
+    if (s && s->playing && !s->paused)
+      return 0;
+  }
+  return e->rendered - e->audible >= e->rate;
+}
+/* Each source takes the stamp of the newest consumed frame rendered in its
+ * current epoch. fx-q3mesa: scan back from that frame instead of replaying
+ * every consumed frame over every slot (up to 256 x 64 stamps per worker
+ * pass); the ledger index repeats every WA_LEAD frames, so WA_LEAD stamps
+ * cover every distinct entry the forward replay could have used last. */
 void wa_consumed(struct wa_engine *e, uint64_t n) {
   if (n > e->accepted)
     n = e->accepted;
-  if (n < e->consumed)
+  if (n <= e->consumed)
     return;
-  while (e->consumed < n) {
-    unsigned at = (unsigned)e->consumed % WA_LEAD;
-    for (unsigned k = 0; k < WA_SOURCES; k++) {
-      struct wa_source *s = e->sources[k];
-      struct wa_stamp *v = &e->ledger[at][k];
-      if (s && s->epoch == v->epoch) {
+  uint64_t span64 = n - e->consumed;
+  uint32_t span = span64 > WA_LEAD ? WA_LEAD : (uint32_t)span64;
+  uint32_t last = (uint32_t)(n - 1) % WA_LEAD;
+  for (unsigned k = 0; k < WA_SOURCES; k++) {
+    struct wa_source *s = e->sources[k];
+    if (!s)
+      continue;
+    for (uint32_t back = 0; back < span; back++) {
+      struct wa_stamp *v = &e->ledger[(last + WA_LEAD - back) % WA_LEAD][k];
+      if (s->epoch == v->epoch) {
         s->heard = v->frame;
         s->heard_fraction = v->fraction;
         s->heard_samples = v->samples;
+        break;
       }
     }
-    e->consumed++;
   }
+  e->consumed = n;
 }
 void wa_dispatch(
     struct wa_engine *e) { /* A later immediate reset callback can precede an
@@ -439,8 +507,13 @@ uint32_t wa_pump(struct wa_engine *e) {
   if (!e->opened)
     return 0;
   uint32_t error = wa_poll(e);
-  if (error)
-    return error;
+  return error ? error : wa_pump_polled(e);
+}
+/* fx-q3mesa: the worker polls the device once per pass (output_pass) and
+ * then pumps; a second status call per pump only re-read the same counter. */
+uint32_t wa_pump_polled(struct wa_engine *e) {
+  if (!e->opened)
+    return 0;
   uint32_t lead = (uint32_t)(e->accepted - e->consumed);
   if (lead >= WA_LEAD)
     return 0;

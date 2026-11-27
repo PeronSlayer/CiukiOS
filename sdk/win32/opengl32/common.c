@@ -7,6 +7,20 @@ void gl_error(struct gl_context *c, unsigned e) {
     c->error = e;
 }
 void gl_defaults(struct gl_context *c) {
+  c->sw.statistics = &c->sw_statistics;
+#if defined(W32_HOST_MODEL) && !defined(CIUKI_GL_NATIVE)
+  c->sw.cpu = sw_cpu_detect(1); /* Host x86 OS supplies the SSE ABI. */
+  extern unsigned gl_sw_test_cpu(unsigned) __attribute__((weak));
+  if (gl_sw_test_cpu) c->sw.cpu = gl_sw_test_cpu(c->sw.cpu);
+#elif !defined(CIUKI_GL_NATIVE)
+  /* Query OS availability once per context, outside all fragment loops. */
+  extern void *W32API GetModuleHandleA(const char *);
+  extern void *W32API GetProcAddress(void *, const char *);
+  void *module = GetModuleHandleA("kernel32.dll");
+  BOOL (W32API *available)(DWORD) = module ?
+      GetProcAddress(module, "IsProcessorFeaturePresent") : 0;
+  c->sw.cpu = sw_cpu_detect(available && available(6));
+#endif
   c->sw.stencil_func = GL_ALWAYS;
   c->sw.stencil_mask = c->sw.stencil_write_mask = 255;
   c->sw.stencil_fail = c->sw.stencil_zfail = c->sw.stencil_zpass = GL_KEEP;
@@ -61,6 +75,10 @@ void gl_defaults(struct gl_context *c) {
     }
     u->texture = c->binding[i][1];
   }
+  /* Both native and Win32 contexts select only after their target exists.
+   * fx-glqual: a selection point waits (bounded) for an admission still in
+   * progress instead of reading it as an unqualified target. */
+  gl_hw_select(c);
 }
 /* Application window coordinates survive compatibility scaling and resizing.
  * Edge mapping is floor, including negative coordinates. */

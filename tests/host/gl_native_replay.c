@@ -23,6 +23,8 @@ void gl_native_process_exit(void);
 unsigned gl_native_draws(void), gl_native_copies(void), gl_native_writes(void);
 unsigned gl_native_gpu_presents(void), gl_native_cpu_presents(void), gl_native_exchanges(void);
 unsigned gl_native_uploads(void), gl_native_reads(void);
+void gl_native_read_stall(unsigned aperture_us,unsigned guard_us);
+unsigned gl_hw_waits(void);
 const uint32_t *gl_native_frame(void);
 
 static const char *const names[]={"cube-flat","cube-gouraud","tiles"};
@@ -144,6 +146,29 @@ static void policy(const uint32_t *golden,unsigned w,unsigned h,struct gfx_scene
     assert(ciuki_gl_set_backend(7)==-EINVAL && !ciuki_gl_set_backend(CIUKI_GL_BACKEND_AUTO));
     puts("PASS backend policy: software keeps the qualified provider closed (exact scalar frame), hardware and automatic reopen it");
 }
+static void interrupted_readback(const uint32_t *golden,unsigned w,unsigned h,struct gfx_scene *s)
+{
+    /* Production GL journal + native provider + copied wire + real backend:
+     * the original site 236 is reached by ciuki_gl_finish's RAM readback.
+     * A completed window delayed by firmware is progress, not a loss. */
+    for (unsigned interruption=0;interruption<4;interruption++) {
+        struct ciuki_gl_status before=status();
+        unsigned reads=gl_native_reads(),waits=gl_hw_waits();
+        unsigned stall=interruption&1 ? 250000 : 1500;
+        gl_native_read_stall(interruption<2 ? stall : 0,interruption>=2 ? stall : 0);
+        render(s,2,phases[0]);
+        struct ciuki_gl_status after=status();
+        assert(after.hardware_frames==before.hardware_frames+1 &&
+            after.software_frames==before.software_frames && !after.hardware_failed && !after.fallbacks);
+        assert(after.hardware_draws>before.hardware_draws && after.software_draws==before.software_draws);
+        assert(gl_native_reads()-reads==2+(interruption&1));
+        assert(gl_hw_waits()-waits==(interruption&1));
+        const uint32_t *ref=golden+(size_t)4*w*h;
+        struct difference d=compare(s->target ? s->target : s->pixels,ref,w*h,clear_colour(ref));
+        assert(!d.coverage && d.over2*1000<=2u*w*h);
+    }
+    puts("PASS fx-gllost native GL: interrupted read/guard stays hardware; 1.5 ms = zero retries, 250 ms = one resumable retry, intact frame");
+}
 static void untextured_frame(struct gfx_scene *s)
 {
     render(s,2,phases[0]); /* binds and clears; its tiles are refused */
@@ -185,9 +210,10 @@ static void fogged_frame(struct gfx_scene *s)
 }
 static void state_fallback(unsigned w,unsigned h,struct gfx_scene *s)
 {
-    /* Unsupported state (fog) moves the whole context to the scalar path
-     * before any side effect of that draw (contract 7.2): the frame equals
-     * the software frame and the context never reopens hardware. */
+    /* fx-gl-fallback (Mesa classic-driver Fallback model): an unsupported
+     * state (fog) is drawn on the CPU for that draw only, over a synchronised
+     * copy of the targets. The frame equals the software frame, the context
+     * stays on the provider and later frames reach the GPU again. */
     uint32_t *reference=malloc((size_t)w*h*4); assert(reference);
     gl_native_setup(2); s->width=w; s->height=h;
     assert(!ciuki_gl_set_backend(CIUKI_GL_BACKEND_SOFTWARE));
@@ -197,17 +223,19 @@ static void state_fallback(unsigned w,unsigned h,struct gfx_scene *s)
     render(s,2,phases[1]);
     struct ciuki_gl_status before=status();
     assert(before.backend==CIUKI_GL_BACKEND_HARDWARE && !before.fallbacks);
+    unsigned draws=gl_native_draws();
     fogged_frame(s);
     struct ciuki_gl_status after=status();
     assert(!memcmp(reference,s->target ? s->target : s->pixels,(size_t)w*h*4));
-    assert(after.fallbacks==1 && after.hardware_failed && after.backend==CIUKI_GL_BACKEND_SOFTWARE &&
+    assert(!after.fallbacks && !after.hardware_failed && after.backend==CIUKI_GL_BACKEND_HARDWARE &&
+        gl_native_draws()>draws && /* the tiles of the fogged frame */
         after.hardware_frames==before.hardware_frames+1 && /* the tiles frame */
-        after.software_frames==before.software_frames+1);  /* the fogged frame */
-    unsigned draws=gl_native_draws();
+        after.software_frames==before.software_frames+1);  /* the fogged triangle's frame */
+    draws=gl_native_draws();
     render(s,2,phases[1]);
-    assert(gl_native_draws()==draws && ciuki_gl_set_backend(CIUKI_GL_BACKEND_HARDWARE)==-ENODEV);
+    assert(gl_native_draws()>draws && !ciuki_gl_set_backend(CIUKI_GL_BACKEND_HARDWARE));
     ciuki_gl_close(); gl_native_teardown(); free(reference);
-    puts("PASS unsupported state (fog): whole-context software fallback with the exact software frame, latched");
+    puts("PASS unsupported state (fog): drawn on the CPU for that draw with the exact software frame, context kept on the GPU");
 }
 static void fullscreen(const uint32_t *golden,unsigned w,unsigned h,struct gfx_scene *s)
 {
@@ -277,6 +305,7 @@ int main(int argc,char **argv)
     ciuki_gl_close(); gl_native_teardown();
     software_reference(golden,w,h,s);
     hardware_replay(golden,w,h,s);
+    interrupted_readback(golden,w,h,s);
     policy(golden,w,h,s);
     fullscreen(golden,w,h,s);
     context_fallback(golden,w,h,s);

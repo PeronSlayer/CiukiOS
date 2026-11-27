@@ -170,7 +170,7 @@ static void deallocate(void *ctx, void *p, size_t n)
     free(p);
 }
 static int picture(void *ctx, uint32_t uid, const char *s)
-{ (void)ctx; (void)uid; return !*s || !strcmp(s, "catalogue/ciuki.png"); }
+{ (void)uid; return !*s || (!((struct fake *)ctx)->pictures_removed && !strcmp(s, "catalogue/ciuki.png")); }
 static int owner_auth(void *ctx) { return ((struct fake *)ctx)->deny_owner ? -EACCES : 0; }
 static int generation(void *ctx, uint64_t *g)
 { *g = ((struct fake *)ctx)->owner_generation; return 0; }
@@ -184,18 +184,22 @@ static int binding(void *ctx, uint64_t volume, uint32_t uid, char root[64], stru
     }
     return -ENOENT;
 }
+static int same_root(const struct fake *f, const char *a, const char *b)
+{ return f->layout?acct_root_equal(a,b):!strcmp(a,b); }
 static int root_occupied(void *ctx, uint64_t volume, const char *root)
 {
     struct fake *f=ctx; if(f->failed || f->wrong_owner) return -EIO;
     for(unsigned i=0;i<f->profile_count;++i)
-        if(f->profiles[i].volume==volume && !strcmp(f->profiles[i].root,root)) return 1;
+        if(f->profiles[i].volume==volume && same_root(f,f->profiles[i].root,root)) return 1;
     for(unsigned i=0;i<f->owner_used;++i) if(f->owners[i].reply.state==1 || f->owners[i].reply.state==5) {
         const struct acct_owner_request *q=&f->owners[i].request;
         for(unsigned j=0;j<q->count;++j)
-            if(q->bindings[j].volume==volume && !strcmp(q->bindings[j].root,root)) return 1;
+            if(q->bindings[j].volume==volume && same_root(f,q->bindings[j].root,root)) return 1;
     }
+    for(unsigned i=0;i<f->occupied_count;++i) if(same_root(f,f->occupied[i],root)) return 1;
     return 0;
 }
+static int owner_layout(void *ctx) { return ((struct fake *)ctx)->layout; }
 static uint64_t locator(const char *root)
 { uint8_t sum[32]; sha256(root,strlen(root),sum); return a64(sum); }
 static int root_proof(struct fake *f, const struct acct_owner_binding *b)
@@ -210,6 +214,8 @@ static int root_proof(struct fake *f, const struct acct_owner_binding *b)
         }
         return strcmp(expected,b->root)?-EACCES:0;
     }
+    /* fx-layout: a new profile of a layout-1 volume is a native root. */
+    if(f->layout) return !strncmp(b->root,"/CiukiOS/Users/",15) && b->root[15]?0:-EACCES;
     return strcmp(fresh,b->root)?-EACCES:0;
 }
 static int tree_digest(void *ctx, uint64_t transaction, uint32_t uid, uint8_t digest[32])
@@ -333,7 +339,8 @@ static int owner_call(void *ctx, const void *body, size_t n, void *reply, size_t
             int found=binding(f,q.volume,b->uid,root,&old);
             if(b->action==1) {
                 if(found!=-ENOENT) return -EEXIST;
-                for(unsigned j=0;j<f->profile_count;++j) if(!strcmp(b->root,f->profiles[j].root)) return -EEXIST;
+                for(unsigned j=0;j<f->profile_count;++j) if(same_root(f,b->root,f->profiles[j].root)) return -EEXIST;
+                for(unsigned j=0;j<f->occupied_count;++j) if(same_root(f,b->root,f->occupied[j])) return -EEXIST;
                 ++creates;
             } else if(found || b->key!=old.key || b->generation!=old.generation || strcmp(b->root,root)) return -EAGAIN;
         }
@@ -370,11 +377,14 @@ static int owner_call(void *ctx, const void *body, size_t n, void *reply, size_t
         ++f->abort_calls; if(!entry) return acct_owner_reply_encode(&unknown,reply,cap,bytes);
         if(entry->reply.state==2) return -EBUSY; entry->reply.state=3;
     } else if(op!=7) return -EINVAL;
-    e=event(f); if(e) return e; return acct_owner_reply_encode(&entry->reply,reply,cap,bytes);
+    e=event(f); if(e) return e;
+    if(op<8 && f->lose_replies[op]) { f->lose_replies[op]--; return -ETIMEDOUT; } /* fx-ownertimeout */
+    return acct_owner_reply_encode(&entry->reply,reply,cap,bytes);
 }
 static int orphans(void *ctx, uint64_t volume, uint64_t active_g)
 {
     struct fake *f=ctx;
+    if(f->orphans_timeouts) { f->orphans_timeouts--; return -ETIMEDOUT; } /* fx-ownertimeout */
     for(unsigned i=0;i<f->owner_used;++i) if(f->owners[i].request.volume==volume && f->owners[i].request.transaction!=active_g &&
         (f->owners[i].reply.state==1 || f->owners[i].reply.state==5)) { f->owners[i].reply.state=3; int e=event(f); if(e) return e; }
     return 0;
@@ -471,6 +481,17 @@ void fake_destroy(struct fake *f)
     for(unsigned i=0;i<FAKE_FILES;++i) { free(f->files[i].data); free(f->files[i].durable_data); }
     free(f->owners);
 }
+/* The fixture filesystem assigns each profile this explicit SFN. Production
+ * obtains it through file-info; no production alias algorithm is modelled. */
+static int profile_names(void *ctx,const char *root,uint8_t out[11],char old_root[64])
+{
+    struct fake *f=ctx;
+    for(unsigned i=0;i<f->profile_count;i++) if(!strcmp(f->profiles[i].root,root)) {
+        char name[9];snprintf(name,sizeof(name),"%08X",f->profiles[i].uid);
+        memcpy(out,name,8);memset(out+8,' ',3);memset(old_root,0,64);return 0;
+    }
+    return -ENOENT;
+}
 struct acct_store fake_store(struct fake *f)
 {
     struct acct_store s = {0};
@@ -481,7 +502,7 @@ struct acct_store fake_store(struct fake *f)
         .picture_valid=picture,.auth_binding=auth_binding,.gate_state=gate_state,.role_generations=roles,.auth_outcome=outcome,.enrollment_authorized=enrollment_authorized,
         .session_lock=session_lock,.service_link=service_link,.exchange_begin=exchange_begin,.deliver_reply=deliver_reply,.exchange_end=exchange_end};
     s.owner = (struct acct_owner){.ctx=f,.authenticate=owner_auth,.generation=generation,.binding=binding,.root_occupied=root_occupied,.stage=stage,.tree_digest=tree_digest,.validate_stage=validate_stage,
-        .snapshot=snapshot,.recover_orphans=orphans,.checkpoint_floor=owner_floor,.call=owner_call};
+        .snapshot=snapshot,.recover_orphans=orphans,.checkpoint_floor=owner_floor,.call=owner_call,.layout=owner_layout,.profile_names=profile_names};
     return s;
 }
 void fake_powercut(struct fake *f)

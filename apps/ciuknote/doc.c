@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "doc.h"
+#include "../libdeskui/native_path.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,6 +85,10 @@ int cn_resolve(char *out, const char *dir, const char *input)
 {
     if (!input[0]) return -ENOENT;
     if (strlen(input) >= CN_PATH || strlen(dir) >= CN_PATH) return -ENAMETOOLONG;
+    char native[CN_PATH];
+    int converted=du_native_path(input,native,sizeof(native));
+    if (converted<0) return converted;
+    if (converted) { input=native;dir="/"; }
     if (strchr(input, '\\') || strchr(input, ':')) return -EINVAL;
     size_t starts[CN_PATH / 2], depth = 0, w = 0;
     int r = input[0] == '/' ? 0 : push_path(out, &w, starts, &depth, dir);

@@ -26,11 +26,19 @@ static int walk(uint64_t dir,const char *prefix,unsigned depth)
     uint32_t cursor=0; struct fs_ro_node n; int e;
     while (!(e=fs_ro_next(&volume,dir,&cursor,&n))) {
         char path[FS_PATH_BYTES]; snprintf(path,sizeof(path),"%s/%s",prefix,n.name);
+        char timestamp_path[FS_PATH_BYTES+3]; snprintf(timestamp_path,sizeof(timestamp_path),"D:%s",path);
+        struct fat_entry stamp; CHECK(!vfs_stat(&table,timestamp_path,&stamp));
+        CHECK(stamp.write_filetime==n.write_time);
+        printf("T\t%s\t%llu\t%u\t%u\n",path,(unsigned long long)n.write_time,stamp.times.write_date,stamp.times.write_time);
         if (n.attr&16) { printf("D\t%s\n",path); e=walk(n.id,path,depth+1); if (e) return e; }
         else {
             char full[FS_PATH_BYTES]; snprintf(full,sizeof(full),"D:%s",path);
             if (!first[0]) memcpy(first,full,strlen(full)+1);
             int h=vfs_open(&table,full,VFS_READ,VFS_DENY_NONE,0); CHECK(h>=0); if (h<0) return h;
+            struct fat_entry handle_stamp; uint64_t position;
+            CHECK(!vfs_handle_stat(&table,h,&handle_stamp,&position));
+            CHECK(handle_stamp.times.write_date==stamp.times.write_date && handle_stamp.times.write_time==stamp.times.write_time);
+            CHECK(handle_stamp.write_filetime==n.write_time);
             uint8_t data[517],hash[32]; char hex[65]; size_t count; uint64_t size=0;
             struct sha256_ctx ctx; sha256_init(&ctx);
             for (;;) { e=vfs_read(&table,h,data,sizeof(data),&count); if (e || !count) break; sha256_update(&ctx,data,count); size+=count; }
@@ -56,6 +64,11 @@ int main(int argc,char **argv)
     int e=fs_ro_mount(&volume,&iso9660_ops,&cache,&dev,session,sectors);
     if (e) { printf("REFUSED\t%d\n",e); CHECK(!writes && !flushes && !range_rejections); cache_destroy(&cache); vfs_destroy(&vfs); fclose(f); return failures ? 1 : 0; }
     uint64_t identity=volume.volume_identity; char label[33]; memcpy(label,volume.volume_label,sizeof(label));
+    CHECK(volume.volume_serial_valid);
+    CHECK(volume.filesystem_flags==(!strcmp(volume.diagnostic,"joliet") ? 0x80004u : 0x80000u));
+    printf("VOLUME\tserial=%u\tflags=%u\n",fs_ro_volume_serial(&volume),volume.filesystem_flags);
+    struct fs_ro_space space={0}; CHECK(volume.ops->space && !volume.ops->space(&volume,&space));
+    CHECK(space.cluster_bytes==2048 && space.total_clusters && space.total_clusters<=sectors && !space.free_clusters);
     CHECK(identity);
     CHECK(!vfs_attach_ro(&vfs,3,&volume)); CHECK(!vfs_table_init(&vfs,&table,2));
     struct fs_ro_node root; CHECK(!volume.ops->root(&volume,&root)); e=walk(root.id,"",0);
@@ -71,6 +84,22 @@ int main(int argc,char **argv)
         CHECK(vfs_attrib(&table,first,0)==-FS_EROFS); CHECK(vfs_times(&table,first,&times)==-FS_EROFS);
         CHECK(vfs_delete(&table,first)==-FS_EROFS); CHECK(vfs_rmdir(&table,"D:/")==-FS_EROFS);
         CHECK(vfs_rename(&table,first,first)==-FS_EROFS); CHECK(vfs_mkdir(&table,"D:/missing",0)==-FS_EROFS);
+        /* fx-redsd (the f4-media probe's operation 9): an existing name and
+         * the root are EROFS too, refused before the lookup (F4 contract). */
+        CHECK(vfs_mkdir(&table,first,0)==-FS_EROFS); CHECK(vfs_mkdir(&table,"D:/",0)==-FS_EROFS);
+        /* The other refusals keep the NT CDFS order: a missing name is not
+         * found (FILE_OPEN walk) before any write is considered. */
+        CHECK(vfs_delete(&table,"D:/missing")==-FS_ENOENT); CHECK(vfs_rmdir(&table,"D:/missing")==-FS_ENOENT);
+        CHECK(vfs_rename(&table,"D:/missing","D:/other")==-FS_ENOENT);
+        /* fx-redsd D1: OPEN_ALWAYS with read access opens an existing file
+         * (NT CDFS FILE_OPEN_IF on a found name, Linux O_CREAT without
+         * O_EXCL, status 1 "opened"); create-new of it and any write access
+         * stay EROFS (CDFS refuses FILE_CREATE before the name walk). */
+        unsigned status=0; int again=vfs_open_claim(&table,first,VFS_READ|VFS_CREATE,VFS_DENY_NONE,0,255,&status);
+        CHECK(again>=0 && again!=h && status==1); CHECK(!vfs_close(&table,again));
+        CHECK(vfs_open(&table,first,VFS_READ|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0)==-FS_EROFS);
+        CHECK(vfs_open(&table,first,VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
+        CHECK(vfs_open(&table,first,VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0)==-FS_EROFS);
         uint64_t free; uint32_t block; CHECK(!vfs_free_space(&table,3,&free,&block) && !free && block==2048);
         struct vfs_find find; struct fat_entry ent;
         CHECK(!vfs_find_first(&table,"D:/*",16,&find,&ent));

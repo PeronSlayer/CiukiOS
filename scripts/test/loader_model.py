@@ -14,7 +14,7 @@ F3_PROBES = ('vm-boot', 'vm-memory', 'vm-devices', 'vm-video', 'vm-window', 'vm-
 F4_PROBES = ('optical', 'audio-native', 'ntfs-ro', 'vm-audio', 'media-remove', 'vm-audio-jitter')  # F4 probes run by selector only; not in the sweep yet
 F5_PROBES = ('f5-core', 'w32-exceptions', 'w32-memory', 'w32-objects', 'w32-dialogs', 'w32-upper-dlls', 'w32-media', 'w32-fixtures', 'w32-kernel32', 'w32-fullscreen', 'w32-registry', 'w32-audio', 'w32-gdi32', 'w32-crash', 'w32-user32', 'w32-codecs', 'w32-ddraw', 'w32-input', 'w32-restart', 'w32-installer-nsis', 'w32-gl', 'q3-lease-eio',
              # f5-15C installers tier: title aliases (tests/win32/workloads.json)
-             'win32-diablo-shareware', 'win32-sc', 'win32-aoe-trial', 'win32-half-life-uplink', 'win32-ut-demo-348', 'win32-wa', 'win32-heroes3-demo', 'win32-rct-demo', 'win32-jazz2-shareware', 'win32-ta-demo')
+             'win32-diablo-shareware', 'win32-sc', 'win32-aoe-trial', 'win32-half-life-uplink', 'win32-ut-demo-348', 'win32-wa', 'win32-heroes3-demo', 'win32-rct-demo', 'win32-jazz2-shareware', 'win32-ta-demo', 'win32-play')
 F6_PROBES = ('net-arp', 'browser')  # explicit selectors; no F6 hardware sweep yet
 F3_SELECTOR_PROBES = ('title',)  # fixture and explicit title ID required
 PROBES = (*F0_PROBES, *F1_PROBES, *F2_PROBES, *F3_PROBES)
@@ -271,12 +271,14 @@ def boot_options(options, safe=False, serial=True):
             safe=safe or token=='safe=1'
         elif token in ('serial=0','serial=1'):
             serial=serial and token=='serial=1'
-        elif token in ('usbscan=0','ecpoll=0','ecpoll=1'):
+        elif token in ('usbscan=0','ecpoll=0','ecpoll=1','tpbright=0','tpbright=ucms','tpbright=ec'):
             pass  # Kernel diagnostic policy; raw BOOT.CFG options are retained.
         elif token in ('accel=0','setup=1','3d=probe'):
             pass  # Preserved boot-info options; consumed by the kernel.
         elif token in ('menu=1','autoscan=0','autoscan=2'):
             pass  # G14: Startup menu and AutoScan; also left for the kernel.
+        elif re.fullmatch(r'netlog=[!-~]{1,21}',token):
+            pass  # fx-ota netlog collector (netconsole=-like); the kernel validates it.
         elif re.fullmatch(r'mode=0x[0-9a-fA-F]{4}',token) and int(token[7:],16)<=0x3fff:
             mode=int(token[7:],16)
         else:raise ValueError('SELECT_ERROR: malformed BOOT.CFG token')
@@ -351,9 +353,9 @@ def mode_eligibility(controller, mode, allow_low_bpp=False):
     if attrs & 0x91 != 0x91:
         return 'attributes'
     width, height, bpp = mode['width'], mode['height'], mode['bpp']
-    if width <= 0 or height <= 0 or mode['memory_model'] != 6 or mode.get('planes', 1) != 1:
+    if width <= 0 or height <= 0 or mode['memory_model'] != (4 if bpp==8 else 6) or mode.get('planes', 1) != 1:
         return 'geometry_or_memory_model'
-    if bpp not in ((32, 24, 16) if allow_low_bpp else (32, 24)):
+    if bpp not in ((32, 24, 16, 15, 8) if allow_low_bpp else (32, 24)):
         return 'bpp'
     linear = controller['version'] >= 0x300
     pitch = mode['linear_pitch' if linear else 'banked_pitch']
@@ -369,6 +371,7 @@ def mode_eligibility(controller, mode, allow_low_bpp=False):
     base = mode['physical_base']
     if not 0 < base < 2**32 or base + size >= 2**32:
         return 'address'
+    if bpp==8: return None
     occupied = 0
     for name in ('red', 'green', 'blue', 'reserved'):
         bits, position = masks[name]
@@ -381,6 +384,49 @@ def mode_eligibility(controller, mode, allow_low_bpp=False):
             return 'masks'
         occupied |= field
     return None
+
+
+def windowed_eligibility(controller, mode):
+    """fx-vesaddx: a packed mode without a usable linear frame buffer.
+
+    Mirrors mode_validate with validate_windowed set (video.inc): supported,
+    graphics, VGA-compatible window; window A relocatable, readable and
+    writable at A000h; the windowed pitch and masks at every VBE version.
+    """
+    if controller.get('signature') != 'VESA' or controller.get('version', 0) < 0x200:
+        return 'controller'
+    if mode.get('query_ax', 0x4f) != 0x4f:
+        return 'query'
+    if mode['attributes'] & 0x51 != 0x11:
+        return 'attributes'
+    window = mode.get('window', {})
+    if window.get('a_attributes', 0) & 7 != 7 or window.get('a_segment') != 0xa000:
+        return 'window'
+    if not window.get('granularity') or not window['granularity'] <= window.get('size', 0) <= 64:
+        return 'window'
+    width, height, bpp = mode['width'], mode['height'], mode['bpp']
+    if width <= 0 or height <= 0 or mode['memory_model'] != (4 if bpp==8 else 6) or mode.get('planes', 1) != 1:
+        return 'geometry_or_memory_model'
+    if bpp not in (32, 24, 16, 15, 8):
+        return 'bpp'
+    pitch = mode['banked_pitch']
+    if pitch < width * ((bpp+7)//8):
+        return 'scanline'
+    capacity = controller.get('total_memory_64k')
+    if capacity is None:
+        return 'unknown_capacity'
+    if pitch * height > capacity * 65536:
+        return 'capacity'
+    return None
+
+
+def windowed_inventory(controller, modes):
+    """Desktop window candidates, only when no desktop linear mode validates.
+    The separate DOS inventory retains banked IDs even on a linear adapter.
+    The loader stays in text mode and the kernel's VESA driver sets one."""
+    if any(not mode_eligibility(controller, m, allow_low_bpp=True) for m in modes):
+        return []
+    return [m['mode'] for m in modes if not windowed_eligibility(controller, m)]
 
 
 def select_video(controller, modes, configured=None, safe=False):
@@ -418,12 +464,12 @@ def input_policy(pci, pci_bios_ok=True, request=None, validated_fw_cfg=False):
 
 
 def display_inventory(controller, modes, current=None, firmware_memory=None):
-    """v2 DISP block: bounded copies, first 32 unique eligible ids, boot mode retained.
+    """v3 DISP block: bounded copies, first 128 eligible ids, boot mode retained.
 
     Firmware far pointers are converted in the loader, not consumed by the kernel.
     firmware_memory optionally supplies the one-MiB real-mode byte address space.
     """
-    result = dict(tag=0x50534944, size=596, vbe_version=0, vram_bytes=0,
+    result = dict(tag=0x50534944, size=1748, vbe_version=0, vram_bytes=0,
                   oem='', vendor='', product='', modes=[])
     if not controller or controller.get('signature') != 'VESA' or controller.get('version', 0) < 0x200:
         return result
@@ -438,12 +484,23 @@ def display_inventory(controller, modes, current=None, firmware_memory=None):
         if isinstance(text, str): text = text.encode('ascii', 'replace')
         result[field] = ''.join(chr(c) if 32 <= c <= 126 else '?' for c in text[:63].split(b'\0', 1)[0])
     for m in modes:
-        if (mode_eligibility(controller, m, allow_low_bpp=True) or not 0x100 <= m['mode'] < 0x200 or
-                not 640 <= m['width'] <= 1600 or not 480 <= m['height'] <= 1200): continue
+        linear=bool(m['attributes']&0x80)
+        pitch=m['linear_pitch' if linear and result['vbe_version']>=0x300 else 'banked_pitch']
+        if (m['attributes']&0x19!=0x19 or m['planes']!=1 or m['bpp'] not in (8,15,16,24,32) or
+                m['memory_model']!=(4 if m['bpp']==8 else 6) or
+                (linear and not m['physical_base']) or pitch<m['width']*((m['bpp']+7)//8) or
+                pitch*m['height']>result['vram_bytes'] or not 0x100 <= m['mode'] < 0x200 or
+                not 320 <= m['width'] <= 2048 or not 200 <= m['height'] <= 2048): continue
+        # fx-hlplay round 5: the green mask size of a direct-colour mode, from
+        # the fields the kernel decodes (linear masks for a VBE 3.0 LFB mode).
+        green = 0
+        if m['memory_model'] == 6:
+            masks = m.get('linear_masks' if linear and result['vbe_version'] >= 0x300 else 'masks') or {}
+            green = (masks.get('green') or [0, 0])[0]
         item = dict(id=m['mode'], width=m['width'], height=m['height'], bpp=m['bpp'],
-                    pitch=m['linear_pitch' if result['vbe_version'] >= 0x300 else 'banked_pitch'], linear=1, reserved=0)
+                    pitch=pitch, linear=int(linear), green_size=green)
         if any(x['id'] == item['id'] for x in result['modes']): continue
-        if len(result['modes']) < 32: result['modes'].append(item)
+        if len(result['modes']) < 128: result['modes'].append(item)
         elif item['id'] == current: result['modes'][-1] = item
     return result
 
@@ -456,8 +513,8 @@ def pack_display_inventory(inventory):
     data = struct.pack('<IIII64s64s64sI', d['tag'], d['size'], d['vbe_version'], d['vram_bytes'],
                        *strings, len(d['modes']))
     data += b''.join(struct.pack('<HHHHHBB', *(m[k] for k in
-                      ('id', 'width', 'height', 'bpp', 'pitch', 'linear', 'reserved'))) for m in d['modes'])
-    return data + bytes((32 - len(d['modes'])) * 12)
+                      ('id', 'width', 'height', 'bpp', 'pitch', 'linear', 'green_size'))) for m in d['modes'])
+    return data + bytes((128 - len(d['modes'])) * 12)
 
 
 # G14 Startup menu (docs/design/startup-recovery.md 2.2), the model the
@@ -480,7 +537,7 @@ CBI_F_SELF_TEST = 1 << 23
 CBI_F_SKIP_SHIFT = 24
 STARTUP_CHOICES = {
     1: ('Normal', 0),
-    2: ('Logged (boot log on screen)', CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE),
+    2: ('Logged (start with diagnostic logging)', CBI_F_VERBOSE | CBI_F_DIAG_VERBOSE),  # fx-testerlogs
     3: ('Safe mode', CBI_F_SAFE_MODE | CBI_F_SAFE_STORAGE),
     4: ('Step-by-step confirmation', CBI_F_STEP),
     5: ('Command prompt only', CBI_F_CMD_ONLY),
@@ -526,6 +583,7 @@ class StartupMenu:
         self.choice = 3 if failed else 1
         self.seconds = STARTUP_SECONDS
         self.done = False
+        self.previous = False  # fx-ota: 0 = Previous CiukiOS version (Normal + rollback set)
 
     def key(self, ascii=0, scan=0):
         if self.done:
@@ -534,7 +592,9 @@ class StartupMenu:
             self.done = True
             return
         if ascii:
-            if ord('1') <= ascii <= ord('9'):
+            if ascii == ord('0'):
+                self.choice, self.previous = 1, True
+            elif ord('1') <= ascii <= ord('9'):
                 self.choice = ascii - ord('0')
         else:
             now = {SCAN_F5: 3, SCAN_SHIFT_F5: 6, SCAN_SHIFT_F8: 4, SCAN_F8: 4}.get(scan)
@@ -555,14 +615,58 @@ class StartupMenu:
         return CBI_F_MENU_SHOWN | STARTUP_CHOICES[self.choice][1]
 
 
+# fx-ota (docs/design/ciukios-update.md 5): the update agent's bytes of the
+# boot-status record and the Startup menu's "0. Previous CiukiOS version".
+BOOTSTAT_UPDATE_STATE, BOOTSTAT_UPDATE_LIMIT, BOOTSTAT_UPDATE_FLAGS = 60, 62, 63
+UPDATE_NONE, UPDATE_ARMED, UPDATE_FALLBACK = 0, 1, 2
+UPF_TRIAL, UPF_ROLLBACK_SET = 1, 2
+# Byte 4, the loader's (outside the CRC): bit 0 in progress, bits 4-6 failed
+# starts of an ARMED version, bit 7 the rollback set is wanted.
+STATE_PROGRESS, STATE_FAILS_SHIFT, STATE_FAILS_MASK, STATE_FALLBACK = 1, 4, 0x70, 0x80
+STATE_RESTART_SHIFT, STATE_RESTART_MASK, TRIAL_RESTART_CAP = 1, 0x0e, 5   # fx-ota M5
+STARTUP_PREVIOUS = '  0. Previous CiukiOS version'
+
+
+def bootstat_crc(sector):
+    import zlib
+    return zlib.crc32(bytes(sector[5:508]), zlib.crc32(bytes(sector[:4])))
+
+
 def bootstat_loader_flags(sector, test_request=False):
     """What bootstat_read takes from partition sector 9: (flags, auto_menu, valid)."""
     if test_request or sector[:4] != b'CBS1' or sector[5] != 1:
         return 0, False, False
     flags = ((sector[6] | sector[7]) & 0x7f) << CBI_F_SKIP_SHIFT
-    auto = bool(sector[4]) or bool(sector[9] & 4)
-    flags |= CBI_F_BOOT_FAILED if sector[4] else 0
+    trial = bool(sector[BOOTSTAT_UPDATE_FLAGS] & UPF_TRIAL)
+    failed = bool(sector[4] & STATE_PROGRESS)   # bits 1-7 are the update agent's
+    capped = failed and trial and ((bootstat_loader_state(sector) & STATE_RESTART_MASK) >> STATE_RESTART_SHIFT) >= TRIAL_RESTART_CAP
+    auto = (failed and not trial) or capped or bool(sector[9] & 4)
+    flags |= CBI_F_BOOT_FAILED if failed else 0
     flags |= CBI_F_SCANDISK if sector[9] & 1 else 0
     flags |= CBI_F_SCANDISK_THOROUGH if sector[9] & 2 else 0
     return flags, auto, True
 
+
+def bootstat_loader_state(sector, fallback_key=False):
+    """bootstat.h bootstat_loader_state: the byte 4 bootstat_write puts back.
+    An ARMED version whose previous start did not complete counts one failure
+    (saturating at 7); at the limit, or after the menu's 0, bit 7 asks the
+    kernel for the rollback set. Bit 0 marks this start in progress."""
+    s = sector[4]
+    if s & STATE_PROGRESS:
+        if sector[BOOTSTAT_UPDATE_STATE] == UPDATE_ARMED:
+            if (s & STATE_FAILS_MASK) != STATE_FAILS_MASK:
+                s += 1 << STATE_FAILS_SHIFT
+            if ((s & STATE_FAILS_MASK) >> STATE_FAILS_SHIFT) >= sector[BOOTSTAT_UPDATE_LIMIT]:
+                s |= STATE_FALLBACK
+        if (sector[BOOTSTAT_UPDATE_FLAGS] & UPF_TRIAL) and (s & STATE_RESTART_MASK) != STATE_RESTART_MASK:
+            s += 1 << STATE_RESTART_SHIFT   # M5: the trial restart count
+    if fallback_key or sector[BOOTSTAT_UPDATE_STATE] == UPDATE_FALLBACK:
+        s |= STATE_FALLBACK   # the kernel's own request is echoed, harmlessly
+    return s | STATE_PROGRESS
+
+
+def bootstat_update_fallback(sector):
+    """Whether this start loads SYSTEM/ROLLBACK/SYSTEM/VMM.ELF: the counted
+    limit (bit 7 of the loader byte) or the kernel's own request (byte 60 = 2)."""
+    return bool(bootstat_loader_state(sector) & STATE_FALLBACK) or sector[BOOTSTAT_UPDATE_STATE] == UPDATE_FALLBACK

@@ -95,9 +95,55 @@ static void test_device_pit(void)
     CHECK(!pit_advance_channel(c,1) && pit_counter(c)==0x9999);
     uint32_t bad=0xAF; device_out(v,0x43,0x11);
     CHECK(v86_io(&v->monitor,0x40,1,true,&bad)==-V86_EPERM && c->null_count);
+    /* fx-port61: counter 1 starts at the POST count 18 (mode 2, LSB); 61h
+     * bit 4 changes once per counter 1 period, at most once per read. A
+     * modelled BIOS WAITF(66) (1 ms nominal) polling every 2 us: */
+    dosvm_pit_init(v);
+    CHECK(v->pit.channel[1].reload==18 && v->pit.channel[1].mode==2 && v->pit.channel[1].access==1);
+    unsigned ah=device_in(v,0x61)&0x10, n=66; uint64_t us=0;
+    while (n && us<100000) { pit_advance_us(v,2); us+=2; unsigned al=device_in(v,0x61)&0x10; if (al!=ah) { ah=al; n--; } }
+    printf("fx-port61 DOS WAITF(66): %llu us (nominal 995.7)\n",(unsigned long long)us);
+    CHECK(!n && us>=896 && us<=1096);
+    for (unsigned i=0;i<10;i++) pit_advance_us(v,1000); /* 663 periods: one change */
+    unsigned before=device_in(v,0x61)&0x10; CHECK(before!=ah && (device_in(v,0x61)&0x10)==before);
+    /* The pre-fx-port61 model (raw OUT1, counter 1 at 65536): 10 ms of
+     * 2 us reads see no change, so the same WAITF never ends. */
+    dosvm_pit_init(v); struct dosvm_pit_channel *c1=&v->pit.channel[1];
+    c1->reload=c1->pending=65536; c1->access=3;
+    unsigned changes=0; bool last=c1->out;
+    for (unsigned i=0;i<5000;i++) { pit_advance_us(v,2); changes+=c1->out!=last; last=c1->out; }
+    CHECK(!changes);
+    /* fx-duke2ready: Duke Nukem II's loading ("GET READY") screen ends when
+     * its progress bar, advanced by its own INT 8 handler, is full
+     * (Duke2Reconstructed MAIN.C LoadLevel, UI1.C AwaitProgressBarEnd,
+     * MUSIC.C TimerInterruptHandler/SetPIT0Value): counter 0 mode 3 at
+     * 1192030/280 = 4257, one bar step per second IRQ 0 once the delay is
+     * 0, 284 steps. Before loading the bar steps every 8, 7, 6, 5, 4 ticks.
+     * Guest time only: the model is the same with fx-port61's counter 1
+     * POST state (after) and with the old 65536 count (before). */
+    for (unsigned pass=0;pass<2;pass++) for (unsigned load_ms=0;load_ms<=1000;load_ms+=500) {
+        dosvm_pit_init(v);
+        if (pass) { c1=&v->pit.channel[1]; c1->reload=c1->pending=65536; c1->access=3; }
+        device_out(v,0x43,0x36); device_out(v,0x40,4257&255); device_out(v,0x40,4257>>8);
+        uint64_t edges=v->pit.edges, ms=0; unsigned state=1, elapsed=0, delay=8, second=0;
+        while (state<284 && ms<10000) {
+            pit_advance_us(v,1000); ms++;
+            (void)device_in(v,0x61); /* the speaker service reads 61h; no effect on counter 0 */
+            if (ms<=load_ms) delay=8-(unsigned)(ms*4/(load_ms+1)); else delay=0;
+            for (;edges<v->pit.edges;edges++) {
+                if (!(second^=1)) continue;
+                if (++elapsed>=delay && state<284) { elapsed=0; state++; }
+            }
+        }
+        printf("fx-duke2ready GET READY bar (%s, loading %u ms): %llu ms of guest time\n",
+            pass ? "before fx-port61" : "after fx-port61", load_ms, (unsigned long long)ms);
+        /* No loading: 283 steps of 2 IRQ 0 at 280.29 Hz = 2019 ms. */
+        if (!load_ms) CHECK(ms>=2015 && ms<=2025);
+        else CHECK(ms>load_ms && ms<=load_ms+2025);
+    }
     dosvm_pit_init(v); CHECK(!dosvm_boot(v)); v->monitor.vif=false;
     uint64_t start=v->clock_ms; g_ticks+=1000; host_clock_tick();
-    CHECK(v->clock_ms==start+1000 && v->pit.dropped_ticks==936 && v->pit.clocks==64*1193 && (v->monitor.pic[0].irr&1));
+    CHECK(v->clock_ms==start+1000 && !v->pit.dropped_ticks && v->pit.clocks==1193182 && (v->monitor.pic[0].irr&1));
     destroy(v,true); empty();
 }
 static void test_device_input(void)
@@ -107,6 +153,9 @@ static void test_device_input(void)
     struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1D,.value=1};
     CHECK(dosvm_input_event(key,&e)); e.code=0x11D; CHECK(dosvm_input_event(key,&e));
     CHECK(device_in(v,0x60)==0x1D && device_in(v,0x60)==0xE0 && device_in(v,0x60)==0x1D);
+    /* An empty queue keeps the 8042 data register: polling for a held key
+     * outside IRQ1 sees the last make code, and no read or IRQ is counted. */
+    { unsigned reads=v->kbd.reads; CHECK(!v->kbd.count && device_in(v,0x60)==0x1D && device_in(v,0x60)==0x1D && v->kbd.reads==reads); }
     e.code=0x1E; CHECK(dosvm_input_event(key,&e)); e.value=2; CHECK(dosvm_input_event(key,&e));
     CHECK(v->kbd.count==2); /* host typematic, not duplicate makes */
     e.type=CIUKI_INPUT_TEXT; e.code='a'; CHECK(dosvm_input_event(key,&e) && v->kbd.count==2);
@@ -114,7 +163,10 @@ static void test_device_input(void)
     e=(struct ciuki_input_event){.type=CIUKI_INPUT_BUTTON,.code=1,.value=1}; CHECK(dosvm_input_event(key,&e));
     CHECK(v->mouse_captured && v->mouse.buttons==1);
     CHECK(dosvm_input_focus(dosvm_key(w),true)); CHECK(!dosvm_input_event(key,&e));
-    CHECK(!v->mouse.buttons && v->kbd.count==4);
+    /* fx-dosvm-beta1: a focus change is not a keyboard reset. The two
+     * unread makes stay ahead of the held keys' breaks. */
+    CHECK(!v->mouse.buttons && v->kbd.count==6);
+    CHECK(device_in(v,0x60)==0x1E && device_in(v,0x60)==0x1E);
     CHECK(device_in(v,0x60)==0x9D && device_in(v,0x60)==0x9E && device_in(v,0x60)==0xE0 && device_in(v,0x60)==0x9D);
     CHECK(dosvm_input_focus(key,true)); e=(struct ciuki_input_event){.type=CIUKI_INPUT_KEY,.code=0x200,.value=1};
     CHECK(dosvm_input_event(key,&e)); const uint8_t pause[]={0xE1,0x1D,0x45,0xE1,0x9D,0xC5};
@@ -128,12 +180,78 @@ static void test_device_input(void)
     /* Whole-sequence overflow leaves held state and byte count untouched. */
     v->kbd.count=DOSVM_KBD_BYTES-1; e.code=0x11D;
     CHECK(!dosvm_input_event(key,&e) && v->kbd.count==DOSVM_KBD_BYTES-1 && !(v->kbd.held[0x11D>>3]&(1u<<(0x11D&7))));
-    CHECK(dosvm_input_focus(key,false)); CHECK(!v->kbd.count);
+    unsigned drops=v->kbd.stats.drops; CHECK(drops==2); /* the refused E0 1D, counted */
+    CHECK(dosvm_input_focus(key,false)); CHECK(v->kbd.count==DOSVM_KBD_BYTES-1 && v->kbd.stats.drops==drops);
+    /* Only the guest's keyboard reset (FFh) empties the keyboard buffer. */
+    unsigned flushed=v->kbd.stats.flushed;
+    device_out(v,0x60,0xFF); CHECK(v->kbd.count==2 && v->kbd.stats.flushed==flushed+DOSVM_KBD_BYTES-1);
+    CHECK(device_in(v,0x60)==0xFA && device_in(v,0x60)==0xAA && !v->kbd.count);
     device_out(v,0x64,0x20); CHECK(device_in(v,0x64)&1); CHECK(device_in(v,0x60)==0x41);
     device_out(v,0x60,0xED); CHECK(device_in(v,0x60)==0xFA); device_out(v,0x60,7); CHECK(device_in(v,0x60)==0xFA);
     device_out(v,0x64,0xD1); device_out(v,0x60,1); CHECK(!v->a20); device_out(v,0x64,0xD0); CHECK(device_in(v,0x60)==1);
     device_out(v,0x64,0xD1); device_out(v,0x60,3); CHECK(v->a20);
     destroy(v,true); CHECK(!dosvm_input_focus(key,true) && !dosvm_input_event(key,&e)); destroy(w,true); empty();
+}
+static void cp850_scan(struct dosvm *v,uint8_t scan)
+{
+    CHECK(kbd_queue(v,&scan,1,0)); CHECK(!dosvm_kbd_bios(v));
+    CHECK(device_in(v,0x60)==scan); dosvm_kbd_settle(v);
+}
+static void test_italian_keyboard(void)
+{
+    struct dosvm *v=create(); v->country=39;
+    static const uint8_t scans[]={0x0d,0x1a,0x27,0x28,0x2b};
+    static const uint8_t plain[]={0x8d,0x8a,0x95,0x85,0x97}, shifted[]={'^',0x82,0x87,0xf8,0xf5};
+    for(unsigned shift=0;shift<2;shift++) {
+        if(shift) cp850_scan(v,0x2a);
+        for(unsigned i=0;i<sizeof(scans);i++) {
+            cp850_scan(v,scans[i]);
+            struct v86_frame f={0}; CHECK(!dosvm_bios(v,&f,0x16));
+            CHECK((uint16_t)f.tf.eax==(uint16_t)(scans[i]<<8|(shift ? shifted[i] : plain[i])));
+            cp850_scan(v,scans[i]|0x80);
+        }
+        if(shift) cp850_scan(v,0xaa);
+    }
+    cp850_scan(v,0xe0); cp850_scan(v,0x38); CHECK(v->kbd.altgr);
+    cp850_scan(v,0x27); struct v86_frame f={0}; CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x2740);
+    cp850_scan(v,0xa7);
+    cp850_scan(v,0x2a); cp850_scan(v,0x1a); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a7b);
+    cp850_scan(v,0x9a); cp850_scan(v,0x1b); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1b7d);
+    cp850_scan(v,0x9b); cp850_scan(v,0xaa);
+    cp850_scan(v,0x1c); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1c0d);
+    cp850_scan(v,0x9c); cp850_scan(v,0xe0); cp850_scan(v,0xb8); CHECK(!v->kbd.altgr && !(v->kbd.shift&8));
+    cp850_scan(v,0x1d); cp850_scan(v,0x38); cp850_scan(v,0x1a);
+    f=(struct v86_frame){0}; CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a5b);
+    cp850_scan(v,0x9a); cp850_scan(v,0xb8); cp850_scan(v,0x9d);
+    /* Raw controller delivery through INT 16h: Alt+1..0 and punctuation
+     * retain the BIOS number-row words in both installed layouts. */
+    for (unsigned country=1;country<=39;country+=38) {
+        v->country=country;
+        for (unsigned shift=0;shift<2;shift++) {
+            if (shift) cp850_scan(v,0x2a);
+            cp850_scan(v,0x38);
+            for (unsigned scan=2;scan<=0x0d;scan++) {
+                cp850_scan(v,(uint8_t)scan); f=(struct v86_frame){0};
+                CHECK(!dosvm_bios(v,&f,0x16));
+                CHECK((uint16_t)f.tf.eax==(uint16_t)((0x78+scan-2)<<8));
+                cp850_scan(v,(uint8_t)(scan|0x80));
+            }
+            if (country==39) {
+                cp850_scan(v,0x56); f=(struct v86_frame){0};
+                CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x5600);
+                cp850_scan(v,0xd6);
+            }
+            cp850_scan(v,0xb8);
+            if (shift) cp850_scan(v,0xaa);
+        }
+    }
+    v->country=1; cp850_scan(v,0x1a); f=(struct v86_frame){0};
+    CHECK(!dosvm_bios(v,&f,0x16) && (uint16_t)f.tf.eax==0x1a5b);
+    destroy(v,true); empty();
+    puts("fx-doscp850 KEYB IT: PASS grave vowels, Shift, AltGr, Ctrl+Alt and unchanged US layout");
 }
 static void test_device_mouse_shadow(void)
 {
@@ -236,10 +354,10 @@ static void device_payload_setup(struct dosvm *v, struct v86_frame *f)
     for (unsigned i=0;i<ARRAY_SIZE(init);i++) guest_out(v,f,init[i][0],init[i][1]);
     CHECK(v->monitor.pic[0].base==8 && v->monitor.pic[1].base==0x70 && v->monitor.pic[0].imr==0xFC && v->monitor.pic[1].imr==0xFF);
     guest_out(v,f,0x21,0xFF); task_sleep_ms(5); /* shadow stage: everything masked, IRQ0 pending */
-    CHECK((v->monitor.pic[0].irr&1) && v->pit.edges==4 && !v->monitor.stats.reflected_irqs);
+    CHECK(!(v->monitor.pic[0].irr&1) && v->pit.owed==2 && v->pit.edges==4 && !v->monitor.stats.reflected_irqs);
     struct dosvm_key key=dosvm_key(v); struct ciuki_input_event e={.type=CIUKI_INPUT_KEY,.code=0x1E,.value=1};
     CHECK(dosvm_input_focus(key,true) && dosvm_input_event(key,&e)); e.value=2; CHECK(dosvm_input_event(key,&e));
-    CHECK(v->monitor.pic[0].irr==3 && v->kbd.count==2 && !v->monitor.pic[0].isr);
+    CHECK(v->monitor.pic[0].irr==2 && v->pit.owed==2 && v->kbd.count==2 && !v->monitor.pic[0].isr);
 }
 /* OCW1, STI, the 6-byte MOV publishing stage 5 and its single-step boundary. */
 static uint32_t guest_unmask(struct dosvm *v, struct v86_frame *f, uint8_t ocw1)
@@ -293,7 +411,7 @@ static void test_device_irq_delivery(void)
     const uint8_t hlt=0xF4; device_hook_arm(v,200,device_hang_stop);
     CHECK(!device_insn(v,&f,0xFD,&hlt,1) && hang_halted && v->info.reason==DOSVM_TERMINATE);
     CHECK(v->frame.tf.cs==0x200 && v->frame.tf.eip==resume+1 && (uint16_t)v->frame.tf.eax==0xFD && v->frame.tf.user_esp==0x100);
-    CHECK(v->monitor.pic[0].irr==1 && !v->monitor.pic[0].isr && v->monitor.pic[0].imr==0xFD &&
+    CHECK(!v->monitor.pic[0].irr && v->pit.owed==2 && !v->monitor.pic[0].isr && v->monitor.pic[0].imr==0xFD &&
           v->monitor.stats.delivered[1]==2 && !v->monitor.stats.delivered[0] && !v->kbd.count);
     destroy(v,true); empty();
 
@@ -308,7 +426,7 @@ static void test_device_irq_delivery(void)
     CHECK(g.last_key==0x1E && g.isr1==2 && f.tf.cs==0x280 && v->monitor.stats.delivered[1]==2);
     guest_keyboard(v,&f,&g);
     CHECK(g.keys==2 && g.last_key==0x1E && g.isr1==2 && f.tf.cs==0x200 && f.tf.eip==resume && v->monitor.vif);
-    CHECK(!v->kbd.count && v->monitor.pic[0].irr==1 && !v->monitor.pic[0].isr && !v->monitor.stats.delivered[0]);
+    CHECK(!v->kbd.count && !v->monitor.pic[0].irr && v->pit.owed==2 && !v->monitor.pic[0].isr && !v->monitor.stats.delivered[0]);
     /* .wait_keys: CLI; CMP keys,2; JAE .keys_done; .keys_done: STI; XOR AX,AX. */
     guest_op(v,&f,0xFA); CHECK(!v->monitor.vif && f.tf.eip==resume+1);
     f.tf.eip+=7; guest_op(v,&f,0xFB); CHECK(v->monitor.vif && v->monitor.shadow);
@@ -330,7 +448,7 @@ static void test_device_irq_delivery(void)
     guest_op(v,&f,0xFB); CHECK(v->monitor.vif && v->monitor.shadow);
     uint64_t edges=v->pit.edges; uint32_t halt=f.tf.eip;
     device_hook_arm(v,50,device_pointer); CHECK(device_insn(v,&f,0,&hlt,1));
-    CHECK(!sleep_hook && v->pit.edges>=edges+48 && (v->monitor.pic[0].irr&1) && !v->monitor.stats.delivered[0]);
+    CHECK(!sleep_hook && v->pit.edges>=edges+48 && !(v->monitor.pic[0].irr&1) && v->pit.owed==2 && !v->monitor.stats.delivered[0]);
     CHECK((uint16_t)f.tf.eax==3 && (uint16_t)f.tf.ebx==1 && (uint16_t)f.tf.ecx==24 && (uint16_t)f.tf.edx==0 &&
           (uint16_t)f.tf.esi==17 && (uint16_t)f.tf.edi==8);
     guest_callback(v,&f,&g,halt+1); CHECK(f.tf.cs==0x200);
@@ -355,6 +473,6 @@ static void test_device_irq_delivery(void)
 }
 static void test_devices(void)
 {
-    test_device_pic(); test_device_pit(); test_device_input(); test_device_mouse_shadow(); test_device_irq_delivery();
+    test_device_pic(); test_device_pit(); test_device_input(); test_italian_keyboard(); test_device_mouse_shadow(); test_device_irq_delivery();
     puts("DOS devices: PASS (PIC priorities/cascade/spurious, six PIT modes/BCD/latches/cap, focus/8042/IRQ1, INT33 callback, STI/MOV-SS/string shadow, VMDEV stages 5-7 through dosvm_trap)");
 }

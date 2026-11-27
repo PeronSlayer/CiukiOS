@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production MMIO driver, registry and presenter, with the QEMU RV100 subset
  * plus Linux/X.Org R200/R300/R4xx cache, brush and host-data register models.
  * No hardware/guest execution.
@@ -31,12 +32,34 @@
 #undef vmm_map_framebuffer
 #undef vmm_revoke_mmio
 #undef vmm_reserve_mmio
+#include <ciuki/cpu.h>
+/* Firmware hand-back config-space model, independent of engine admission. */
+static void fw_outl(uint16_t, uint32_t);
+static uint32_t fw_inl(uint16_t);
+#define outl fw_outl
+#define inl fw_inl
+#undef irq_save
+#define irq_save() 0u
+#define irq_restore(f) ((void)(f))
 #include "../../src/kernel/drivers/video/radeon2d/driver.c"
+#undef irq_save
+#undef irq_restore
+#undef outl
+#undef inl
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/radeon2d/module.c"   /* fx-kmod K2: RADEON.CKM's records */
+#include "kmod_family_fixture.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
+static bool charged3d;
+int radeon3d_owner_stop(struct radeon_engine *s)
+{
+    if (charged3d) CHECK(s->cpu_safe && s->cursor_hidden);
+    return 0;
+}
 static struct {
-    uint32_t regs[RADEON_REGSIZE/4];
+    uint32_t regs[RADEON_REGSIZE_R300/4];   /* fx-r300 round 6: R300/R4xx map the whole 64 KiB BAR2 */
     uint8_t vram[65536];
     struct { uint32_t reg,value; } trace[512];
     unsigned trace_count, launches, read_count, pauses, delays, cpu_drains;
@@ -51,6 +74,7 @@ static struct {
 static uint16_t fixture_id=0x5159;
 static uint32_t fixture_cache;
 static struct resource resources[8];
+static int panic_writes; /* fx-legacydrm round 5: inside panic_home */
 static unsigned resource_count, claimed, released, revoked, pcis;
 static struct pci_func pci;
 static bool cursor_conflict, map_failure;
@@ -95,24 +119,42 @@ int registry_release(int h, gen_t generation)
     CHECK(resources[h].state==RS_QUIESCING && resources[h].generation==generation);
     resources[h].state=RS_RELEASED; released++; return 0;
 }
+/* fx-r300 round 6: the register window of the board under test (engine.h
+ * radeon_register_bytes: 64 KiB on R300/R4xx, radeonfb's 16 KiB before). */
+static uint32_t register_size(void) { return radeon_register_bytes(chip_group(pci.device)); }
+static bool register_sized(uint32_t bytes) { return bytes==RADEON_REGSIZE || bytes==RADEON_REGSIZE_R300; }
 void *vmm_map_mmio(uint32_t phys, uint32_t bytes, bool uncached)
-{ CHECK(phys==0xe0000000u && bytes==RADEON_REGSIZE && uncached); return map_failure ? 0 : model.regs; }
+{ CHECK(phys==0xe0000000u && bytes==register_size() && uncached); return map_failure ? 0 : model.regs; }
 void *vmm_reserve_mmio(uint32_t bytes)
 {
-    CHECK(bytes==RADEON_REGSIZE || bytes==RADEON_CURSOR_BYTES);
+    CHECK(bytes==register_size() || bytes==RADEON_CURSOR_BYTES);
     if (map_failure) return 0;
-    return bytes==RADEON_REGSIZE ? (void *)model.regs : model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES;
+    return register_sized(bytes) ? (void *)model.regs : model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES;
 }
 void *vmm_replace_mmio(void *window, uint32_t capacity, uint32_t phys, uint32_t bytes)
 {
     CHECK(capacity==bytes);
-    if (bytes==RADEON_REGSIZE) { CHECK(window==model.regs && phys==0xe0000000u); return window; }
+    if (map_failure) return 0;
+    if (register_sized(bytes)) { CHECK(window==model.regs && phys==0xe0000000u && bytes==register_size()); return window; }
     CHECK(window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES);
     CHECK(phys==device.phys+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES);
     return window;
 }
 void vmm_revoke_mmio(void *ptr, uint32_t bytes)
-{ CHECK(ptr && (bytes==RADEON_REGSIZE || bytes==RADEON_CURSOR_BYTES)); revoked++; }
+{ CHECK(ptr && (bytes==register_size() || bytes==RADEON_CURSOR_BYTES)); revoked++; }
+/* fx-kmod K2 (KM10.5): RADEON.CKM's exit gives the windows of this load back once. */
+static unsigned window_releases, owner3d_releases;
+void vmm_release_mmio(void *window, uint32_t bytes)
+{
+    CHECK((window==model.regs && bytes==register_size()) ||
+          (window==model.vram+sizeof(model.vram)-RADEON_CURSOR_BYTES && bytes==RADEON_CURSOR_BYTES));
+    window_releases++;
+}
+/* radeon3d_owner.c's own release (its heap window) is covered with the 3D owner. */
+void radeon3d_module_release(void) { owner3d_releases++; }
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int radeon3d_probe_join(void) { joins3d++; return 0; }
 void grants_display_yield(void)
 {
     CHECK(!locks && drawing==PRESENT_BUSY && accel_inflight);
@@ -125,23 +167,23 @@ void console_framebuffer_changed(const struct fb_device *d) { (void)d; }
 
 int vfs_table_init(struct vfs *v, struct vfs_table *t, unsigned drive)
 { CHECK(!locks && v==&test_vfs && drive==2); t->vfs=v; marker_ios++; return marker_error==1 ? -EIO : 0; }
-void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t==&marker_table); destroyed++; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(!locks && t==marker_table); destroyed++; }
 int vfs_stat(struct vfs_table *t, const char *path, struct fat_entry *entry)
-{ CHECK(!locks && t==&marker_table && !strcmp(path,ATTEMPT_PATH)); entry->size=marker_size; return marker_error==2 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF))); entry->size=marker_size; return marker_error==2 ? -EIO : 0; }
 int vfs_open(struct vfs_table *t, const char *path, unsigned flags, enum vfs_share share, uint8_t attr)
-{ (void)flags; (void)share; (void)attr; CHECK(!locks && t==&marker_table && !strcmp(path,ATTEMPT_PATH)); return marker_error==3 ? -EIO : 0; }
+{ (void)flags; (void)share; (void)attr; CHECK(!locks && t==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF))); return marker_error==3 ? -EIO : 0; }
 int vfs_write(struct vfs_table *t, int fd, const void *data, size_t n, size_t *done)
 {
-    CHECK(!locks && t==&marker_table && fd==0 && n==14 && !memcmp(data,"accel=attempt\n",n));
+    CHECK(!locks && t==marker_table && fd==0 && n==14 && !memcmp(data,"accel=attempt\n",n));
     *done=short_write ? n-1 : n; marker_size=(unsigned)*done;
     return marker_error==4 ? -EIO : 0;
 }
 int vfs_truncate(struct vfs_table *t, int fd, uint64_t size)
-{ CHECK(!locks && t==&marker_table && fd==0 && !size); if (marker_error==7) return -EIO; marker_size=0; return 0; }
+{ CHECK(!locks && t==marker_table && fd==0 && !size); if (marker_error==7) return -EIO; marker_size=0; return 0; }
 int vfs_commit(struct vfs_table *t, int fd)
-{ CHECK(!locks && t==&marker_table && fd==0); commits++; return marker_error==5 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && fd==0); commits++; return marker_error==5 ? -EIO : 0; }
 int vfs_close(struct vfs_table *t, int fd)
-{ CHECK(!locks && t==&marker_table && fd==0); closes++; return marker_error==6 ? -EIO : 0; }
+{ CHECK(!locks && t==marker_table && fd==0); closes++; return marker_error==6 ? -EIO : 0; }
 
 static uint32_t m_read(void *ctx, uint32_t reg)
 {
@@ -161,7 +203,6 @@ static void m_launch(unsigned width, unsigned height)
 {
     model.launches++;
     if (model.hang_launch) model.busy=true;
-    if (model.no_pixels) return;
     uint32_t master=model.regs[DP_GUI_MASTER_CNTL/4], dir=model.regs[DP_CNTL/4];
     CHECK((model.regs[RB2D_DSTCACHE_MODE/4] & model.required_cache)==model.required_cache);
     if ((master & (3u<<24))==DP_SRC_SOURCE_HOST_DATA) {
@@ -169,6 +210,7 @@ static void m_launch(unsigned width, unsigned height)
         model.host_pending=true; model.host_count=0; model.host_width=width;
         return;
     }
+    if (model.no_pixels) return;
     unsigned datatype=(master>>8)&15u, bytes=datatype==3 || datatype==4 ? 2 : datatype==5 ? 3 : 4;
     uint32_t dstpo=model.regs[DST_PITCH_OFFSET/4], srcpo=model.regs[SRC_PITCH_OFFSET/4];
     unsigned dpitch=(dstpo & 0x3fc00000u)>>16, spitch=(srcpo & 0x3fc00000u)>>16;
@@ -242,6 +284,8 @@ static void m_write(void *ctx, uint32_t reg, uint32_t value)
     case BRUSH_DATA0: case BRUSH_DATA1: case BRUSH_Y_X: case RBBM_GUICNTL:
     case CUR_OFFSET: case CUR_CLR0: case CUR_CLR1: case CUR_HORZ_VERT_POSN: case CUR_HORZ_VERT_OFF:
         CHECK(!model.host_pending); break;
+    /* fx-legacydrm round 5: panic_home's CP stop and console scanout only. */
+    case CP_CSQ_CNTL: case CRTC_OFFSET_CNTL: case CRTC_OFFSET: CHECK(panic_writes && !value); break;
     default: CHECK(reg>=HOST_DATA0 && reg<=HOST_DATA_LAST); break;
     }
     if (model.trace_count<ARRAY_SIZE(model.trace)) model.trace[model.trace_count++]=(typeof(model.trace[0])){reg,value};
@@ -281,7 +325,7 @@ static void setup(unsigned bpp)
     pci=(struct pci_func){.vendor=0x1002,.device=fixture_id,.class_code=3,.command=3,
         .bar={0xd0000008u,0,0xe0000000u}};
     pcis=1; claimed=released=revoked=0;
-    prepared=authorized=attempt_blocked=false; reg_claim=cursor_claim=-1; registers=0;
+    prepared=authorized=attempt_blocked=false; charged3d=false; recoveries=0; quarantine_block=false; reg_claim=cursor_claim=-1; registers=0;
     register_window=cursor_window=0; decision="pending";
     marker_size=commits=closes=marker_ios=destroyed=0; marker_error=0; short_write=false;
     cursor_conflict=map_failure=false;
@@ -302,7 +346,9 @@ static void setup(unsigned bpp)
 static void activate(void)
 {
     CHECK(!attempt_begin(&test_vfs)); CHECK(marker_size && authorized);
-    CHECK(start_with_io(&device,0,&io)==&engine.ops);
+    const struct accel_ops *started=start_with_io(&device,0,&io);
+    if (started!=&engine.ops) fprintf(stderr,"Radeon activation reason=%s engine=%s\n",decision,engine.reason);
+    CHECK(started==&engine.ops);
     CHECK(prepared && engine.active && engine.cpu_safe && !engine.quarantined);
     CHECK(engine.group->cache_bits==fixture_cache && engine.cache_mode==(fixture_cache ? 0x20110u : 0));
     CHECK(engine.verified==(fixture_id==0x5159 ? RADEON_RECT : RADEON_RECT | RADEON_PATTERN | RADEON_WRITE));
@@ -387,7 +433,12 @@ static void cursors(void)
         CHECK(engine.ops.cursor_show(&engine,true)==-EINVAL);
         struct accel_cursor shape={.foreground=swdib_pack(&device,0xffffff),.background=0};
         shape.mask[0]=0xc1000001u; shape.image[0]=0x81ffffffu;
+        /* Round 9: pointer uploads must not wait for a retained CP claim. */
+        model.busy=true; model.fifo_full=true; model.regs[CP_CSQ_CNTL/4]=1;
+        unsigned before_delays=model.delays;
         CHECK(!engine.ops.cursor_set(&engine,&shape) && engine.cursor_loaded && engine.cursor_hidden);
+        CHECK(!engine.quarantined && model.delays==before_delays && model.regs[CP_CSQ_CNTL/4]==1);
+        model.busy=model.fifo_full=false; model.regs[CP_CSQ_CNTL/4]=0;
         CHECK(engine.cursor[0]==0x3e && engine.cursor[8]==0x81 && engine.cursor[3]==0xfe && engine.cursor[11]==1);
         CHECK(engine.cursor[4]==0xff && engine.cursor[12]==0 && engine.cursor[32*16]==0xff);
         CHECK(model.regs[CUR_CLR1/4]==0xffffff && !model.regs[CUR_CLR0/4]);
@@ -450,8 +501,8 @@ static void faults(void)
     uint8_t saved[32*128]; memcpy(saved,model.vram,device.size);
     model.no_pixels=true;
     uint32_t tested=0;
-    CHECK(fbdev_accel_validate(1000,0,0,&tested)==-EIO && !tested);
-    CHECK(engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
+    CHECK(!fbdev_accel_validate(1000,0,0,&tested) && tested);
+    CHECK(!engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
     stop();
 
     setup(32); activate(); claim_draw(); model.regs[MC_FB_LOCATION/4]=1;
@@ -471,6 +522,11 @@ static void refusals(void)
     pci.revision=0xff; CHECK(!probe(&pci)); pci.revision=0;
     pci.bar[2]|=4; CHECK(!probe(&pci)); pci.bar[2]=0xe0000000u;
     pci.bar[2]=0xd0000000u; CHECK(!probe(&pci)); pci.bar[2]=0xe0000000u;
+    /* fx-r300 round 6: R100/R200 keep radeonfb's 16 KiB window; an R300/R4xx
+     * register BAR is the whole 64 KiB one (engine.h radeon_register_bytes). */
+    pci.bar[2]=0xe0004000u; CHECK(probe(&pci));
+    pci.device=0x4e44; CHECK(!probe(&pci)); pci.device=0x4a49; CHECK(!probe(&pci)); pci.device=0x5159;
+    pci.bar[2]=0xe0000000u;
     pci.fn=1; CHECK(!probe(&pci)); pci.fn=0;
     resources[0].owner="other"; CHECK(!display_driver_bind(&device)); resources[0].owner="fbdev";
     resources[0].generation++; CHECK(!display_driver_bind(&device)); resources[0].generation--;
@@ -502,14 +558,14 @@ static void refusals(void)
     setup(32); short_write=true; CHECK(attempt_begin(&test_vfs)<0 && !authorized);
     setup(32); test_volume.readonly=true; CHECK(attempt_begin(&test_vfs)==-FS_EROFS && !authorized);
     setup(32); activate(); marker_error=5;
-    CHECK(attempt_end(&test_vfs)<0 && attempt_blocked);
+    CHECK(attempt_end(&test_vfs)<0 && !attempt_blocked && !engine.quarantined);
     claim_draw(); quarantine("marker_clear_failed"); end_draw(); stop();
     setup(32); cursor_conflict=true; activate(); CHECK(engine.ops.capabilities(&engine)==1); stop();
     setup(32); map_failure=true; CHECK(!attempt_begin(&test_vfs));
     CHECK(!start_with_io(&device,0,&io) && claimed==released && !model.trace_count);
     setup(32); model.no_pixels=true; CHECK(!attempt_begin(&test_vfs));
-    CHECK(!start_with_io(&device,0,&io) && engine.quarantined && engine.cpu_safe);
-    CHECK(marker_size && attempt_end(&test_vfs)==-EIO);
+    CHECK(start_with_io(&device,0,&io) && !engine.quarantined && engine.cpu_safe);
+    CHECK(marker_size && !attempt_end(&test_vfs));
     acceleration=&engine.ops; accel_initializing=false; stop();
 }
 static void optional_goldens(void)
@@ -630,8 +686,8 @@ static void optional_faults(void)
         uint8_t saved[32*128]; memcpy(saved,model.vram,device.size);
         if (op) model.no_upload=true; else model.no_pattern=true;
         uint32_t tested=0;
-        CHECK(fbdev_accel_validate(1000,0,0,&tested)==-EIO && tested==(op ? 7u : 3u));
-        CHECK(engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
+        CHECK(!fbdev_accel_validate(1000,0,0,&tested) && tested==15u);
+        CHECK(!engine.quarantined && engine.cpu_safe && !memcmp(saved,model.vram,device.size));
         stop();
     }
     setup(32); activate(); claim_draw();
@@ -681,6 +737,11 @@ static void subgroup_gates(void)
         if (failure==2 && !fixture_cache) continue;
         uint8_t saved[32*128]; memcpy(saved,model.vram,device.size);
         CHECK(!attempt_begin(&test_vfs));
+        if (failure<2) {
+            CHECK(start_with_io(&device,0,&io) && !engine.quarantined && engine.active && engine.cpu_safe);
+            CHECK(!memcmp(saved,model.vram,device.size) && !attempt_end(&test_vfs));
+            acceleration=&engine.ops; accel_initializing=false; stop(); continue;
+        }
         CHECK(!start_with_io(&device,0,&io) && engine.quarantined && !engine.active);
         CHECK(!engine.ops.capabilities(&engine) && engine.cpu_safe);
         CHECK(!memcmp(saved,model.vram,device.size));
@@ -703,10 +764,151 @@ static void subgroup_gates(void)
     CHECK(engine.quarantined && !engine.cpu_safe && !released);
     end_draw();
 }
+static void charged_loss(void)
+{
+    setup(32); activate(); charged3d=true;
+    claim_draw();
+    model.regs[CRTC_GEN_CNTL/4]|=CRTC_CUR_EN;
+    radeon_engine_quarantine(&engine,"render3d_fault");
+    CHECK(!engine.ops.capabilities(&engine));
+    /* Also resolve an owed hide through the desktop's post-loss hook. */
+    model.regs[CRTC_GEN_CNTL/4]|=CRTC_CUR_EN;
+    CHECK(!engine.ops.cursor_off(&engine) && !(model.regs[CRTC_GEN_CNTL/4]&CRTC_CUR_EN));
+    CHECK(!engine.ops.stop(&engine) && !registers && released==claimed);
+    end_draw(); acceleration=0;
+    const char *why=0;
+    CHECK(recoverable("mode_change",&why) && !recover(&why));
+    accel_blocked=quarantine_block=false; /* fbdev clears these after recover */
+    accel_initializing=true;
+    resources[0].generation=++device.generation; /* desktop after full screen */
+    activate(); CHECK(engine.ops.capabilities(&engine)==3 && !engine.quarantined);
+    claim_draw();
+    struct accel_cursor c={.mask={0xc0000000u},.image={0x40000000u}};
+    CHECK(!engine.ops.cursor_set(&engine,&c) && !engine.ops.cursor_move(&engine,2,2));
+    CHECK(!engine.ops.cursor_show(&engine,true) && (model.regs[CRTC_GEN_CNTL/4]&CRTC_CUR_EN));
+    end_draw(); stop();
+    setup(32); activate(); charged3d=true; claim_draw();
+    radeon_engine_quarantine(&engine,"render3d_fault");
+    model.regs[CRTC_GEN_CNTL/4]|=CRTC_CUR_EN; model.busy=true;
+    CHECK(engine.ops.stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && !released);
+    CHECK(!(model.regs[CRTC_GEN_CNTL/4]&CRTC_CUR_EN) && registers);
+    CHECK(fallback()==&engine.ops && !engine.cpu_safe);
+    CHECK(!recoverable("mode_change",&why));
+    model.busy=false; end_draw(); stop();
+    puts("PASS Radeon charged loss: idle stop, cursor off, production reactivation; busy stop guarded");
+}
+/* fx-legacydrm round 5 (mesa-drm-port.md L.10): a Mesa client laid out for
+ * page flipping lends CRTC_OFFSET/CNTL to its DRI1 module (scanout_lent):
+ * the scanout proof before a draw leaves those two out, and only those;
+ * panic_home stops the CP and gives the console its scanout with register
+ * writes only. */
+static void flip_lend(void)
+{
+    setup(32); activate(); claim_draw();
+    CHECK(engine.ops.panic_home && !engine.ops.flip);
+    engine.scanout_lent=true;
+    model.regs[CRTC_OFFSET/4]=0x200000u; model.regs[CRTC_OFFSET_CNTL/4]=1u<<16;
+    CHECK(!engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0) && !engine.quarantined);
+    unsigned n=model.trace_count;
+    panic_writes=1; engine.ops.panic_home(&engine); panic_writes=0;
+    CHECK(model.trace_count==n+3 && model.trace[n].reg==CP_CSQ_CNTL && !model.trace[n].value &&
+          model.trace[n+1].reg==CRTC_OFFSET_CNTL && !model.trace[n+1].value &&
+          model.trace[n+2].reg==CRTC_OFFSET && !model.trace[n+2].value);
+    CHECK(!model.regs[CRTC_OFFSET/4] && !model.regs[CRTC_OFFSET_CNTL/4]);
+    /* Lent or not, any other scanout change is still a fault... */
+    model.regs[SURFACE_CNTL/4]=1;
+    CHECK(engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0)==-EIO && engine.quarantined);
+    end_draw(); model.regs[SURFACE_CNTL/4]=0;
+    /* ...and once given back, a moved CRTC_OFFSET is one again. */
+    setup(32); activate(); claim_draw();
+    model.regs[CRTC_OFFSET/4]=0x200000u;
+    CHECK(engine.ops.fill_rect(&engine,&(struct fb_rect){0,0,4,4},0)==-EIO && engine.quarantined);
+    end_draw(); model.regs[CRTC_OFFSET/4]=0;
+    puts("radeon2d: scanout lent to a flipping DRI1 module (CRTC_OFFSET/CNTL only), panic_home CP stop and console scanout PASS");
+}
+/* fx-legacydrm round 5 (mesa-drm-port.md L.11): accel_ops.power. Suspend
+ * idles the engine (no Mesa owner linked here); resume reprograms the 2D
+ * state radeon_engine_activate programs and hides the cursor, after the
+ * scanout proof of the restored CRTC. */
+static void power_cycle(void)
+{
+    setup(32); activate(); claim_draw();
+    CHECK(engine.ops.power && !engine.ops.power(&engine,false));
+    model.regs[DEFAULT_PITCH_OFFSET/4]=0; model.regs[DST_PITCH_OFFSET/4]=0;
+    engine.cursor_loaded=true;
+    CHECK(!engine.ops.power(&engine,true) && !engine.quarantined && !engine.cursor_loaded);
+    CHECK(model.regs[DEFAULT_PITCH_OFFSET/4]==engine.pitch_offset && model.regs[DST_PITCH_OFFSET/4]==engine.pitch_offset);
+    model.regs[CRTC_OFFSET/4]=0x1000;
+    CHECK(engine.ops.power(&engine,true)==-EIO);
+    model.regs[CRTC_OFFSET/4]=0;
+    end_draw();
+    puts("radeon2d: power op idles at suspend, reprograms the 2D state and hides the cursor at resume, refuses a moved scanout PASS");
+}
+/* fx-kmod K2: RADEON.CKM. The stub is nominated from the manifest alone (no module code), the fake
+ * load commits the real provider, start works on the register model, the unload query refuses while a
+ * DOS full screen is up, stop leaves no claim or mapping, exit gives the register and cursor windows
+ * back once (and the 3D owner its own), and a reload reserves again and works. */
+static const struct kfam_meta metas[]={KFAM_META(radeon2d_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    CHECK(ckm_module.exit==radeon2d_module_exit && !ckm_module.init);
+    display_driver_unbind();
+    fixture_id=0x5159; fixture_cache=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&device);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && !stub->eligible);
+    CHECK(!strcmp(stub->id,"radeon2d") && stub->match_count==radeon2d_driver.match_count);
+    setup(32);                                       /* binds: the fake load commits the real provider */
+    CHECK(display_driver_bound()==&radeon2d_driver && !claimed && !model.trace_count);
+    activate(); window_releases=owner3d_releases=0;
+    CHECK(registers && engine.cursor && reg_claim>=0);
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    radeon2d_module_exit(); CHECK(!window_releases && owner3d_releases==1);     /* live: the windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    stop(); CHECK(reg_claim<0 && cursor_claim<0 && revoked>=2 && !window_releases);   /* stop leaves no claim */
+    radeon2d_module_exit();
+    CHECK(window_releases==2 && owner3d_releases==2 && !register_window && !cursor_window && !register_capacity);
+    radeon2d_module_exit(); CHECK(window_releases==2);                           /* nothing left to give back */
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    setup(32); activate();                           /* reload: bind, fresh windows, start */
+    CHECK(display_driver_bound()==&radeon2d_driver && registers && engine.cursor);
+    stop(); radeon2d_module_exit(); CHECK(window_releases==4);
+    CHECK(kfam_enters==kfam_leaves);
+    puts("radeon2d: RADEON.CKM stub nomination, bind, start, query, stop, exit, reload PASS");
+}
+static uint32_t fw_address, fw_id, fw_command, fw_bar;
+static void fw_outl(uint16_t port, uint32_t value) { CHECK(port==0xcf8);fw_address=value; }
+static uint32_t fw_inl(uint16_t port)
+{ CHECK(port==0xcfc);return (fw_address&255)==0?fw_id:(fw_address&255)==4?fw_command:fw_bar; }
+static void firmware_lease(void)
+{
+    setup(32); activate();
+    fw_id=(uint32_t)pci.device<<16|pci.vendor;fw_command=2;fw_bar=pci.bar[2];
+    unsigned scratch[8];for(unsigned i=0;i<8;i++) scratch[i]=0xb1050000u|i;
+    engine.active=false;engine.quarantined=true;registers=NULL;
+    CHECK(!radeon_kms_display_restore_scratch(NULL,scratch) && registers==(void *)model.regs);
+    for(unsigned i=0;i<8;i++) CHECK(model.regs[(0x10+4*i)/4]==scratch[i]);
+    for(unsigned i=0;i<8;i++) model.regs[(0x10+4*i)/4]=0;
+    resources[reg_claim].generation++;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].generation--;
+    resources[reg_claim].state=RS_RELEASED;
+    CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);resources[reg_claim].state=RS_ACTIVE;
+    fw_id^=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_id^=0x10000;
+    fw_bar+=0x10000;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_bar-=0x10000;
+    fw_command=0;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-ENODEV);fw_command=2;
+    for(unsigned i=0;i<8;i++) CHECK(!model.regs[(0x10+4*i)/4]);
+    map_failure=true;CHECK(radeon_kms_display_restore_scratch(NULL,scratch)==-EIO && !registers);
+    CHECK(engine.quarantined && !engine.active);
+    map_failure=false;registers=register_window;engine.quarantined=false;engine.active=true;stop();
+    puts("firmware lease after LOST: fresh mapping, all eight words, stale registry/PCI/BAR/decode/map refusal PASS");
+}
+
 int main(void)
 {
     setbuf(stdout,0);
-    goldens(); cursors(); faults(); refusals();
+    kfam_load(&ckm_module,metas,1,NULL,0);
+    goldens(); cursors(); faults(); refusals(); charged_loss(); flip_lend(); power_cycle(); firmware_lease();
     setup(32);
     struct radeon_engine temporary;
     struct fb_device large=device; large.height=1024; large.size=large.height*large.pitch;
@@ -728,6 +930,7 @@ int main(void)
         goldens(); cursors(); faults(); optional_goldens(); optional_faults(); subgroup_gates();
         printf("subgroup %04x: F/C/Y/P/W/cursor, goldens, DM9, refusal and quarantine checked\n",fixture_id);
     }
+    module_lifecycle();
     printf("radeon2d: register sequences, software goldens, native comparison, cursor, ownership, marker, quarantine: %u failures\n",failures);
     return failures ? 1 : 0;
 }

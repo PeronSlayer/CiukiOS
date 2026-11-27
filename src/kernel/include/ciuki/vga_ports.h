@@ -20,6 +20,12 @@
 #define CIUKI_VGA_MONO_END    0x3BCu /* exclusive; 3BCh.. belongs to a parallel port */
 #define CIUKI_VGA_COLOR_FIRST 0x3C0u
 #define CIUKI_VGA_COLOR_END   0x3E0u /* exclusive */
+/* fx-claude-dosperf: the standard (IBM VGA) sequencer and graphics
+ * controller index ranges; a larger index selects an adapter extension
+ * (S3 RE046-B SR08h unlock, SR09h-SR1Fh, GR extensions), which the DOS VM
+ * monitor never passes to the adapter (dosvm_fullscreen.c, arch/vga_io.h). */
+#define ARCH_VGA_SEQ_STANDARD 5u
+#define ARCH_VGA_GC_STANDARD 9u
 
 static inline bool ciuki_vga_mono_port(uint32_t port)
 { return port >= CIUKI_VGA_MONO_FIRST && port < CIUKI_VGA_MONO_END; }

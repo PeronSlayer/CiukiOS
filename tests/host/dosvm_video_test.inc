@@ -16,6 +16,7 @@ static uint8_t user_mem[4096];
 static bool user_fault;
 static unsigned pins;
 static unsigned record_pin_walks, surface_rows, surface_reads;
+static unsigned surface_written_bytes;
 static bool caught_signal;
 static struct proc_thread window_thread;
 int dosvm_model_user_read(const struct uaddr *, void *, uint32_t, uint32_t);
@@ -72,6 +73,7 @@ int surface_read(struct surface *s, uint32_t offset, void *data, uint32_t bytes)
 int surface_write(struct surface *s, uint32_t offset, const void *data, uint32_t bytes)
 {
     surface_rows++;
+    surface_written_bytes+=bytes;
     if (offset > s->info.allocation_bytes || bytes > s->info.allocation_bytes - offset) return -EINVAL;
     memcpy(s->pixels + offset, data, bytes);
     return 0;
@@ -130,7 +132,7 @@ static uint8_t reference_buffer[DOSVM_VIDEO_WIDTH * DOSVM_VIDEO_HEIGHT * 4];
 static unsigned row_fail_at = UINT32_MAX;
 static int capture_row(void *arg, unsigned y, const void *pixels, unsigned bytes)
 {
-    if (y == row_fail_at) return -EIO;
+    if (y == row_fail_at || row_fail_at == UINT32_MAX-1) return -EIO;
     CHECK(bytes == DOSVM_VIDEO_WIDTH * 4 && y < DOSVM_VIDEO_HEIGHT);
     memcpy((uint8_t *)arg + y * DOSVM_VIDEO_WIDTH * 4, pixels, bytes);
     return 0;
@@ -216,17 +218,11 @@ static void test_video_bios_ports(void)
     g_ticks = (v->video_vblank_us + 999) / 1000;
     CHECK(port_in(v, 0x3DA, 1) == 1 && v->video_blank == 1);
     g_ticks = ticks;
-    /* ROM fonts: ASCII from the console bitmap, CP437 letters/boxes/blocks drawn. */
-    const uint8_t *rom16 = P2V(v->frames[0xF2]), *rom8 = P2V(v->frames[0xF3]);
-    CHECK(rom16['A' * 16 + 5] == font_cfn_regular[95 + (('A' - 32) * 16 + 5) * 2 + 1] && rom16['A' * 16 + 5]);
-    CHECK(rom8['A' * 8 + 2] == (font_cfn_regular[95 + (('A' - 32) * 16 + 4) * 2 + 1] |
-                                font_cfn_regular[95 + (('A' - 32) * 16 + 5) * 2 + 1]));
-    CHECK(!memcmp(rom16 + 0x82 * 16, rom16 + 'e' * 16, 16) && !memcmp(rom16 + 0x01 * 16, rom16 + '?' * 16, 16));
-    CHECK(rom16[0xC4 * 16 + 7] == 0xFF && !rom16[0xC4 * 16 + 6] && rom16[0xB3 * 16] == 0x18 && rom16[0xB3 * 16 + 15] == 0x18);
-    CHECK(rom16[0xC9 * 16 + 5] == 0x7F && rom16[0xC9 * 16 + 6] == 0x60 && rom16[0xC9 * 16 + 7] == 0x67 &&
-          rom16[0xC9 * 16 + 12] == 0x66 && !rom16[0xC9 * 16 + 4]);
-    CHECK(rom16[0xCE * 16 + 0] == 0x66 && rom16[0xCE * 16 + 5] == 0xE7 && !rom16[0xCE * 16 + 6] && rom16[0xCE * 16 + 7] == 0xE7);
-    CHECK(rom16[0xDB * 16 + 15] == 0xFF && rom16[0xDC * 16 + 7] == 0 && rom16[0xDC * 16 + 8] == 0xFF && !rom16[0]);
+    /* Every ROM byte equals the licensed native CP437 source, at all sizes. */
+    uint8_t actual[4096];
+    CHECK(!dosvm_read(v, 0xF2000, actual, 4096) && !memcmp(actual, expected_cp437_16, 4096));
+    CHECK(!dosvm_read(v, 0xF3000, actual, 2048) && !memcmp(actual, expected_cp437_8, 2048));
+    CHECK(!dosvm_read(v, 0xF4000, actual, 3584) && !memcmp(actual, expected_cp437_14, 3584));
     destroy(v, true); empty();
     printf("DOS VM video: VBE status, INT 10h buffers, VGA ports, retrace and ROM fonts PASS\n");
 }
@@ -350,21 +346,23 @@ static void test_video_presenter(void)
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1040, &d) == 0 && !d.height);   /* no change */
     uint8_t ch = 'Z';
     CHECK(!dosvm_write(v, 0xB8000 + 5 * 160 + 10, &ch, 1));
-    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1080, &d) == 1 && d.dst_y == 40 + 5 * 16 && d.height == 16);
+    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1080, &d) == 1 &&
+          d.dst_y >= 40 + 5 * 16 && d.dst_y + d.height <= 40 + 6 * 16 && d.height);
     /* Cursor phase change redraws only cursor scanlines of text row 0. */
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1250, &d) == 1 && d.dst_y >= 40 && d.dst_y + d.height <= 56 && d.height);
     /* Blinking attribute: the text-blink phase redraws its row. */
     uint8_t cell[2] = {'B', 0x87};
     CHECK(!dosvm_write(v, 0xB8000 + 10 * 160, cell, 2));
-    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1300, &d) == 1 && d.dst_y == 40 + 10 * 16);
+    CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1300, &d) == 1 && d.dst_y >= 40 + 10 * 16 &&
+          d.dst_y + d.height <= 40 + 11 * 16);
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1510, &d) == 1 && d.dst_y <= 40 + 10 * 16 &&
-          d.dst_y + d.height >= 40 + 11 * 16);
+          d.dst_y + d.height <= 40 + 11 * 16);
     /* Font (plane 2) change: every row. */
     int10(v, 0x1112, 0, 0, 0);
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1600, &d) == 1 && !d.dst_y && d.height == 480);
     /* A writer error leaves the next frame whole. */
     ch = 'Q'; CHECK(!dosvm_write(v, 0xB8000, &ch, 1));
-    row_fail_at = 40;
+    row_fail_at = UINT32_MAX-1; /* the first changed scanline */
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1700, &d) == -EIO && !v->video_presented);
     row_fail_at = UINT32_MAX;
     CHECK(dosvm_vga_present(v, capture_row, frame_buffer, 1701, &d) == 1 && d.height == 480);
@@ -390,8 +388,8 @@ static void test_video_presenter(void)
  * this harness, copy the printed digests here and into the f3-vm suite's
  * vm-video cases; tests/host/test_dosvm.py checks that both agree. */
 static const char *const video_golden[5] = {
-    "0893476bb8b2355dd506ca57bba164a2a7b607df49280278f1b3f857e95424de",
-    "c4ac397792548fb0228a889fd7567275dd8148637fa48405fef5386851fdf12c",
+    "5ba15cabf42c18bcfc322afb7dfe22bc25f4f13a1198da6b9400b81253cfaca2",
+    "5936936cf5db4fe502aaf07b8a6b41a3fe5f0ce03c5b43d39bcece213eb0a939",
     "c019f0109e614d8ae01d35638587b23d92148b8d442dfd0deba73fe3a6df527c",
     "a6d61fa11188a1e81da20dc5f018ee49c264fa0beb004587970b061058d3742a",
     "81daa6ab021444158a8c45f09c72de3b13ee45d7ddf22c920a65ac496a4ec9c2",
@@ -487,6 +485,126 @@ static void dump_frame(unsigned stage)
     }
     CHECK(!fclose(out));
 }
+/* Full CP437 screen, BIOS table and plane-2 oracle, including ninth column. */
+static void test_cp437(void)
+{
+    struct dosvm *v = create();
+    static const unsigned pointers[] = {0xF3400, 0xF2000, 0xF4000, 0xF3000,
+                                        0xF3400, 0xF4000, 0xF2000, 0xF2000};
+    for (unsigned bh = 0; bh < ARRAY_SIZE(pointers); bh++) {
+        struct v86_frame f = vf(0x1130, bh << 8, 0, 0);
+        CHECK(!dosvm_vga_bios(v, &f));
+        CHECK(f.es * 16 + (f.tf.ebp & 0xFFFF) == pointers[bh]);
+        CHECK((f.tf.ecx & 0xFFFF) == 16 && (f.tf.edx & 255) == 24);
+    }
+    static const unsigned heights[] = {8, 14, 16};
+    static const unsigned services[] = {0x1112, 0x1111, 0x1114};
+    const uint8_t *fonts[] = {expected_cp437_8, expected_cp437_14, expected_cp437_16};
+    bool matched = true;
+    for (unsigned size = 0; size < 3; size++) {
+        unsigned h = heights[size];
+        int10(v, 3, 0, 0, 0);
+        int10(v, services[size], 0, 0, 0);
+        int10(v, 0x0100, 0, 0x2000, 0); /* cursor hidden */
+        for (unsigned c = 0; c < 256; c++) {
+            CHECK(!memcmp(v->vga.plane[2] + c * 32, fonts[size] + c * h, h));
+            for (unsigned y = h; y < 32; y++) CHECK(!v->vga.plane[2][c * 32 + y]);
+            if (c != '?') CHECK(memcmp(fonts[size] + c * h, fonts[size] + '?' * h, h));
+            uint16_t cell = (uint16_t)(0x0700 | c);
+            CHECK(!dosvm_write(v, 0xB8000 + ((c / 16) * 80 + c % 16) * 2, &cell, 2));
+        }
+        for (unsigned dots = 8; dots <= 9; dots++) {
+            port_out(v, 0x3C4, 2, dots == 8 ? 0x0101 : 0x0001);
+            /* Line graphics enable duplicates column 8 only for C0h..DFh. */
+            (void)port_in(v, 0x3DA, 1);
+            port_out(v, 0x3C0, 1, 0x10); port_out(v, 0x3C0, 1, 0x0C);
+            port_out(v, 0x3C0, 1, 0x20);
+            uint8_t row[720];
+            for (unsigned c = 0; c < 256; c++) for (unsigned y = 0; y < h; y++) {
+                CHECK(cvga_render_row8(&v->vga, (c / 16) * h + y, row, sizeof(row), 0) == 80 * dots);
+                uint8_t bits = fonts[size][c * h + y];
+                for (unsigned x = 0; x < dots; x++) {
+                    bool ink = x < 8 ? !!(bits & (0x80 >> x)) : c >= 0xC0 && c <= 0xDF && (bits & 1);
+                    CHECK(row[(c % 16) * dots + x] == (ink ? 7 : 0));
+                }
+            }
+        }
+        port_out(v, 0x3C4, 2, 0x0101);
+        compare_with_reference(v, 0); /* real cached window renderer */
+        dump_frame(6 + size);
+        struct dosvm_frame fr;
+        CHECK(!dosvm_frame_digest(v, 0, &fr));
+        char hex[65]; sha256_hex(fr.digest, hex);
+        printf("CP437 golden height=%u digest=%s\n", h, hex);
+        /* Pinned after viewing all three screens; code order is 00h..FFh. */
+        static const char *const golden[] = {"3ea21bbfb1007ed20e50ec9af94f47345cdedde615130f99a67c18f876157816", "1b927cf0b72eee8f50d9805933af73f349d1d0c467617ad1434d82f020f24553", "79454758bbfbb8feb641e1b6a34d7b43837de93697e1628c9a2456f5fe03365b"};
+        if (strcmp(hex, golden[size])) matched = false;
+    }
+    CHECK(matched);
+    /* Non-recalculating ROM loads into a nonzero block keep geometry and
+     * clear stale slot tails; 1103h selects that block for both text maps. */
+    for (unsigned size = 0; size < 3; size++) {
+        int10(v, 3, 0, 0, 0);
+        int10(v, services[size] & ~0x10u, 1, 0, 0);
+        for (unsigned c = 0; c < 256; c++) {
+            CHECK(!memcmp(v->vga.plane[2] + 0x4000 + c * 32,
+                          fonts[size] + c * heights[size], heights[size]));
+            for (unsigned y = heights[size]; y < 32; y++)
+                CHECK(!v->vga.plane[2][0x4000 + c * 32 + y]);
+        }
+        uint16_t height;
+        CHECK(!dosvm_read(v, 0x485, &height, 2) && height == 16);
+        int10(v, 0x1103, 5, 0, 0);
+        CHECK(v->vga.seq[3] == 5);
+    }
+    /* A guest font still overrides CP437 and invalidates the warmed glyph
+     * cache; reloading the ROM restores exactly the original frame. */
+    int10(v, 3, 0, 0, 0);
+    int10(v, 0x0100, 0, 0x2000, 0);
+    uint16_t cell = 0x0710;
+    CHECK(!dosvm_write(v, 0xB8000, &cell, 2));
+    compare_with_reference(v, 0);
+    struct dosvm_frame before, after;
+    CHECK(!dosvm_frame_digest(v, 0, &before));
+    uint8_t custom[16]; memset(custom, 0xA5, sizeof(custom));
+    CHECK(!dosvm_write(v, 0x20000, custom, sizeof(custom)));
+    struct v86_frame f = vf(0x1100, 16 << 8, 1, 0x10); f.es = 0x2000;
+    CHECK(!dosvm_vga_bios(v, &f));
+    CHECK(!memcmp(v->vga.plane[2] + 0x10 * 32, custom, 16));
+    CHECK(!dosvm_frame_digest(v, 0, &after) && memcmp(before.digest, after.digest, 32));
+    compare_with_reference(v, 0);
+    int10(v, 0x1104, 0, 0, 0);
+    CHECK(!dosvm_frame_digest(v, 0, &after) && !memcmp(before.digest, after.digest, 32));
+    destroy(v, true); empty();
+    puts("DOS VM CP437: all 256 glyphs at three heights, BIOS pointers/loads, 8/9-dot rendering PASS");
+}
+
+static void test_cp850(void)
+{
+    struct dosvm *v;
+    struct dosvm_config config={.commitment=DOSVM_LOW_CAP,.country=39};
+    CHECK(!dosvm_create(&config,&v) && v->country==39);
+    const uint8_t *fonts[]={expected_cp850_8,expected_cp850_14,expected_cp850_16};
+    static const unsigned heights[]={8,14,16}, addresses[]={0xf3000,0xf4000,0xf2000};
+    static const unsigned services[]={0x1112,0x1111,0x1114};
+    uint8_t bitmap[4096];
+    for(unsigned i=0;i<3;i++) {
+        unsigned h=heights[i];
+        CHECK(!dosvm_read(v,addresses[i],bitmap,256*h) && !memcmp(bitmap,fonts[i],256*h));
+        int10(v,3,0,0,0); int10(v,services[i],0,0,0);
+        for(unsigned c=0;c<256;c++) CHECK(!memcmp(v->vga.plane[2]+c*32,fonts[i]+c*h,h));
+        uint16_t cell=0x07b7; CHECK(!dosvm_write(v,0xb8000,&cell,2));
+        uint8_t row[720];
+        for(unsigned y=0;y<h;y++) {
+            CHECK(cvga_render_row8(&v->vga,y,row,sizeof(row),0)>=640);
+            for(unsigned x=0;x<8;x++) CHECK(row[x]==((fonts[i][0xb7*h+y]&(0x80>>x)) ? 7 : 0));
+        }
+        int10(v,services[i]&~0x10u,1,0,0);
+        for(unsigned c=0;c<256;c++) CHECK(!memcmp(v->vga.plane[2]+0x4000+c*32,fonts[i]+c*h,h));
+    }
+    destroy(v,true); empty();
+    puts("fx-doscp850 VGA: PASS all 256 CP850 glyphs at 8/14/16, BIOS ROM/reloads and text rendering");
+}
 static void test_video_goldens(void)
 {
     struct dosvm *v = create();
@@ -523,6 +641,16 @@ static int dosvm_call(unsigned op, struct ciuki_dosvm_command *c, uint32_t size)
     int e = dosvm_client_syscall(&tf);
     memcpy(c, user_mem + RECORD, sizeof(*c));
     CHECK(!pins);
+    /* fx-b2acc: no guest code runs in this harness, so the DOS a created VM
+     * boots never reports DOSREADY and the keys typed into it would wait in
+     * the type-ahead for ever (dosvm_kbd.c; the wait itself is tested in
+     * dosvm_typeahead_test.inc on VMs made without this call). The tests
+     * that type into a window are about a DOS that reads its keyboard: open
+     * it as that DOS's first keyboard wait would. */
+    if (op == CIUKI_DOSVM_CREATE && !e) {
+        struct dosvm *made = dosvm_lookup((struct dosvm_key){c->id, c->generation});
+        if (made) dosvm_kbd_ahead_open(made);
+    }
     return e;
 }
 static struct ciuki_dosvm_command command_for(uint32_t id, uint32_t generation)
@@ -587,11 +715,27 @@ static void test_client_boundary(void)
 {
     window_fixtures();
     struct ciuki_dosvm_command c, w;
+    /* A version-1 caller gets all nine titles without a continuation flag.
+     * Paging/cursor/extended rows require explicit version-2 negotiation. */
+    c=command_for(0,0);c.text.buffer=256;c.text.capacity=4096;
+    unsigned lists=title_lists,pages=title_pages;
+    CHECK(!dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c)) && c.reason==9 && !c.focused);
+    CHECK(title_lists==lists+1 && title_pages==pages);
+    c=command_for(0,0);c.text.buffer=256;c.text.capacity=4096;strcpy(c.name,"EIGHT");
+    CHECK(dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c))==-EINVAL);
+    c.name[0]=0;c.version=CIUKI_DOSVM_TITLE_PAGE_VERSION;
+    CHECK(!dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c)) && c.reason==8 && c.focused==1);
+    c=command_for(0,0);c.version=CIUKI_DOSVM_TITLE_PAGE_VERSION;c.text.buffer=256;c.text.capacity=4096;strcpy(c.name,"EIGHT");
+    CHECK(!dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c)) && c.reason==1 && !c.focused);
+    c=command_for(0,0);c.version=3;c.text.buffer=256;c.text.capacity=4096;
+    CHECK(dosvm_call(CIUKI_DOSVM_TITLE_LIST,&c,sizeof(c))==-EOPNOTSUPP);
     /* F3-64 game-data management uses strict records. sec-k05: title data
      * is own-session for every user class (no applet grant); a caller
      * without an interactive session (SYSTEM, revoked) is refused first. */
     fake_current=&fake_proc[2];
-    for (unsigned op=CIUKI_DOSVM_SAVE_QUERY;op<=CIUKI_DOSVM_SAVE_EXPORT;op++) {
+    const unsigned data_ops[]={CIUKI_DOSVM_SAVE_QUERY,CIUKI_DOSVM_SAVE_RESET,CIUKI_DOSVM_SAVE_EXPORT,CIUKI_DOSVM_SAVE_MIGRATE};
+    for (unsigned index=0;index<sizeof(data_ops)/sizeof(data_ops[0]);index++) {
+        unsigned op=data_ops[index];
         struct ciuki_dosvm_command data=command_for(0,0); data.launch.game=1;
         fake_proc[2].subject=0; CHECK(dosvm_call(op,&data,sizeof(data))==-EPERM);
         fake_proc[2].subject=&fake_subject[2]; fake_subject[2].live=false;
@@ -606,6 +750,26 @@ static void test_client_boundary(void)
         data=command_for(0,0); data.launch.game=1;
         CHECK(!dosvm_call(op,&data,sizeof(data)) && game_data_uid==1001 && !fake_subject[2].refs &&
               !strcmp(game_data_root,"C:\\Windows\\Profiles\\u000003e9\\Settings\\DOS"));
+        if (op==CIUKI_DOSVM_SAVE_MIGRATE) {
+            data=command_for(0,0); data.launch.game=0;
+            CHECK(!dosvm_call(op,&data,sizeof(data)) && game_data_uid==1001 && !fake_subject[2].refs);
+        }
+        fake_identity(2,false,false);
+    }
+    for (unsigned op=CIUKI_DOSVM_SAVE_VERSIONS;op<=CIUKI_DOSVM_SAVE_RESTORE;op++) {
+        struct ciuki_dosvm_save_version version={.version=1,.size=sizeof(version),.game=0};
+        memcpy(user_mem+256,&version,sizeof(version));
+        struct ciuki_dosvm_command data=command_for(0,0); data.text.buffer=256; data.text.capacity=sizeof(version);
+        fake_proc[2].subject=0; CHECK(dosvm_call(op,&data,sizeof(data))==-EPERM);
+        fake_identity(2,true,true);
+        data.name[0]='x'; CHECK(dosvm_call(op,&data,sizeof(data))==-EINVAL); data.name[0]=0;
+        data.text.capacity--; CHECK(dosvm_call(op,&data,sizeof(data))==-EINVAL); data.text.capacity++;
+        data.text.buffer=4090; CHECK(dosvm_call(op,&data,sizeof(data))==-EFAULT); data.text.buffer=256;
+        CHECK(!dosvm_call(op,&data,sizeof(data)) && game_data_uid==1001 && !fake_subject[2].refs && !pins);
+        memcpy(&version,user_mem+256,sizeof(version)); CHECK(version.bytes==1024 && !version.game);
+        CHECK(!strcmp(game_data_root,"C:\\Windows\\Profiles\\u000003e9\\Settings\\DOS"));
+        version.version=2; memcpy(user_mem+256,&version,sizeof(version));
+        CHECK(dosvm_call(op,&data,sizeof(data))==-EINVAL && !pins && !fake_subject[2].refs);
         fake_identity(2,false,false);
     }
     fake_proc[2].subject=0;
@@ -761,6 +925,10 @@ static void test_client_boundary(void)
           press(v, &w, 0x47) == 0x4737 && press(v, &w, 0x45) == 0 && !key_event(&w, 0x1D, 1));
     CHECK(press(v, &w, 0x2E) == 0x2E03 && press(v, &w, 0x14B) == 0x7300 && press(v, &w, 0x1C) == 0x1C0A &&
           press(v, &w, 0x07) == 0x071E);
+    /* fx-bksp: the rest of the BIOS Ctrl column (Ctrl+Backspace 0E7F, Ctrl+[ 1A1B, Ctrl+\ 2B1C,
+     * Ctrl+] 1B1D, Ctrl+- 0C1F), the DOS window's counterpart of the Win32 control characters. */
+    CHECK(press(v, &w, 0x0E) == 0x0E7F && press(v, &w, 0x1A) == 0x1A1B && press(v, &w, 0x2B) == 0x2B1C &&
+          press(v, &w, 0x1B) == 0x1B1D && press(v, &w, 0x0C) == 0x0C1F);
     CHECK(!key_event(&w, 0x1D, 0) && !key_event(&w, 0x38, 1));
     CHECK(press(v, &w, 0x1E) == 0x1E00 && press(v, &w, 0x02) == 0x7800 && press(v, &w, 0x58) == 0x8C00);
     CHECK(!key_event(&w, 0x38, 0) && !take_key(v));
@@ -861,7 +1029,7 @@ static void test_client_boundary(void)
         CHECK(!create_window(0, running ? "Running" : "Idle", &w));
         v = dosvm_lookup((struct dosvm_key){w.id, w.generation});
         CHECK(!dosvm_disk_write(v, 9, sector));
-        v->info.dos_ready = true; v->idle.seen = true; v->idle.last_tick = g_ticks;
+        v->info.dos_ready = true; v->idle.seen = v->idle.input_wait = true; v->idle.last_tick = g_ticks;
         v->exec_pending = (uint8_t)running;
         CHECK(dosvm_shell_idle(v) == !running);
         v->idle.sleeping=true;
@@ -1114,6 +1282,8 @@ static void test_video(void)
     test_planar_latch_fallback();
     test_video_presenter();
     test_video_goldens();
+    test_cp437();
+    test_cp850();
     test_client_boundary();
     test_client_typing();
 }

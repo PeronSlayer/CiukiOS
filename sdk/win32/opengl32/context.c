@@ -2,22 +2,47 @@
  * are selected only inside the common lock. SPDX-License-Identifier:
  * LGPL-2.1-or-later */
 #include "internal.h"
+#include "mesa.h"
 static struct gl_context *contexts[16];
 static unsigned serial, owner, depth;
 static volatile uint32_t mutex;
+/* A successful takeover never repairs the dead owner's partial update.
+ * Keep this generation even after the exit thread releases the lock. */
+static uint32_t abandonment_generation;
 static unsigned tid(void) {
   const struct w32_services *s = w32_get_services();
   return s->thread_id(s->opaque);
 }
+/* fx-q3mesa: the lock word is 0 free, 1 held, 2 held with possible waiters
+ * (Drepper, "Futexes Are Tricky", 2011, mutex3). An uncontended unlock no
+ * longer issues the W32_WORD wake: Quake III makes thousands of GL calls a
+ * frame and each one ended in an int 0x80 wake with nobody waiting. A
+ * waiter publishes 2 before it sleeps on that value, so the unlock that
+ * replaces 2 by 0 is the one that must wake. */
 void gl_lock(void) {
   unsigned t = tid();
   if (__atomic_load_n(&owner, __ATOMIC_ACQUIRE) == t) {
     depth++;
     return;
   }
-  while (__atomic_exchange_n(&mutex, 1, __ATOMIC_ACQUIRE)) {
-    const struct w32_services *s = w32_get_services();
-    s->wait_word(s->opaque, &mutex, 1);
+  uint32_t c = 0;
+  if (!__atomic_compare_exchange_n(&mutex, &c, 1, 0, __ATOMIC_ACQUIRE,
+                                   __ATOMIC_RELAXED)) {
+    if (c != 2)
+      c = __atomic_exchange_n(&mutex, 2, __ATOMIC_ACQUIRE);
+    while (c) {
+      /* An application's DLL detach may call GL after ExitProcess
+       * terminated the holder. Admit the exit thread and remember the
+       * abandoned update even after that call releases the orphaned lock. */
+      if (w32_exit_takeover()) {
+        if (!++abandonment_generation)
+          abandonment_generation = 1;
+        break;
+      }
+      const struct w32_services *s = w32_get_services();
+      s->wait_word(s->opaque, &mutex, 2);
+      c = __atomic_exchange_n(&mutex, 2, __ATOMIC_ACQUIRE);
+    }
   }
   depth = 1;
   __atomic_store_n(&owner, t, __ATOMIC_RELEASE);
@@ -27,9 +52,10 @@ void gl_unlock(int *unused) {
   if (--depth)
     return;
   __atomic_store_n(&owner, 0, __ATOMIC_RELEASE);
-  __atomic_store_n(&mutex, 0, __ATOMIC_RELEASE);
-  const struct w32_services *s = w32_get_services();
-  s->wake_word(s->opaque, &mutex);
+  if (__atomic_exchange_n(&mutex, 0, __ATOMIC_RELEASE) == 2) {
+    const struct w32_services *s = w32_get_services();
+    s->wake_word(s->opaque, &mutex);
+  }
 }
 void *gl_alloc(unsigned n) {
   if (!n || n > 64 * 1024 * 1024)
@@ -112,30 +138,38 @@ HGLRC W32API wglCreateContext(HDC dc) {
   int format = GetPixelFormat(dc);
   unsigned w = 0, h = 0, window = 0;
   if (!format || !gl_target(dc, &w, &h, &window) || !w || !h || w > 2048 ||
-      h > 2048)
+      h > 2048) {
+    gl_wgl_record("create","target",dc,0,0);
     return 0;
+  }
   unsigned slot;
   for (slot = 0; slot < 16 && contexts[slot]; slot++) {
   }
-  if (slot == 16)
+  if (slot == 16) {
+    gl_wgl_record("create","slots",dc,0,0);
     return 0;
+  }
   struct gl_context *c = gl_alloc(sizeof(*c));
-  if (!c)
+  if (!c) {
+    gl_wgl_record("create","memory",dc,0,0);
     return 0;
+  }
   PIXELFORMATDESCRIPTOR pfd;
   if (!DescribePixelFormat(dc, format, sizeof(pfd), &pfd) ||
       (pfd.cDepthBits != 16 && pfd.cDepthBits != 24) ||
       (pfd.cStencilBits && pfd.cStencilBits != 8)) {
-    gl_dealloc(c); return 0;
+    gl_dealloc(c); gl_wgl_record("create","format",dc,0,0); return 0;
   }
   c->format = format;
   c->depth_bits = pfd.cDepthBits;
+  c->alpha_bits = pfd.cAlphaBits;
   c->stencil_bits = pfd.cStencilBits;
   c->doublebuffer = !!(pfd.dwFlags & PFD_DOUBLEBUFFER);
   c->sw.rgb565 = pfd.cColorBits <= 16;
   c->share = gl_alloc(sizeof(*c->share));
   if (!c->share) {
     gl_dealloc(c);
+    gl_wgl_record("create","share",dc,0,0);
     return 0;
   }
   c->share->refs = 1;
@@ -148,6 +182,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
     if (c->zb)
       ZB_close(c->zb);
     gl_dealloc(c);
+    gl_wgl_record("create","attachments",dc,0,0);
     return 0;
   }
   c->handle = (++serial << 4) | slot;
@@ -163,6 +198,7 @@ HGLRC W32API wglCreateContext(HDC dc) {
     free_attachments(c);
     gl_dealloc(c->share);
     gl_dealloc(c);
+    gl_wgl_record("create","tinygl",dc,0,0);
     return 0;
   }
   c->tiny.software_triangle = gl_clip_triangle;
@@ -184,7 +220,41 @@ HGLRC W32API wglCreateContext(HDC dc) {
   gl_census_open(c);
   contexts[slot] = c;
   gl_selected_context = 0;
+  gl_wgl_record("create","ready",dc,c->handle,1);
   return c->handle;
+}
+/* Private Wine platform contract: no visible window or display lease. */
+HGLRC W32API w32_gl_caps_context(HDC dc) {
+  GL_GUARD;
+  HGLRC handle=wglCreateContext(dc);
+  struct gl_context *c=find(handle);
+  if(c) c->capability=1;
+  return handle;
+}
+/* fx-voodoo12 round 3 (docs/design/f7-family-3dfx-voodoo.md, "Direct3D: the
+ * board as a secondary adapter"): WineD3D's second adapter, the 3D add-in
+ * board, as Windows 9x enumerates a Voodoo Graphics/Voodoo2 board beside
+ * the primary display (DirectDrawEnumerate: "the primary DirectDraw display
+ * device and a non-display device (such as a 3-D accelerator that has no
+ * 2-D capabilities)"). Its capability context (gl_caps_context_board) and
+ * its device contexts (gl_board_context) are served only by the board's
+ * module (mesa.c voodoo_bind); without a board they fail at
+ * wglMakeCurrent. The capability context opens a windowed board session
+ * (no pass-through relay) for the probe's duration: fxMesa answers
+ * glGetString only from an open Glide session. */
+HGLRC W32API w32_gl_caps_context_board(HDC dc) {
+  GL_GUARD;
+  HGLRC handle=wglCreateContext(dc);
+  struct gl_context *c=find(handle);
+  if(c) { c->capability=1; c->board_adapter=1; }
+  return handle;
+}
+HGLRC W32API w32_gl_board_context(HDC dc) {
+  GL_GUARD;
+  HGLRC handle=wglCreateContext(dc);
+  struct gl_context *c=find(handle);
+  if(c) c->board_adapter=1;
+  return handle;
 }
 static void release_share(struct gl_share *s) {
   if (--s->refs)
@@ -199,6 +269,7 @@ BOOL W32API wglDeleteContext(HGLRC h) {
   struct gl_context *c = find(h);
   if (!c || (c->tid && c->tid != tid()))
     return 0;
+  gl_mesa_close(c);
   gl_hw_close(c);
   gl_census_close(c);
   for (unsigned i = 0; i < 16; i++)
@@ -224,15 +295,22 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
   GL_GUARD;
   struct gl_context *old = gl_current(), *c = h ? find(h) : 0;
   if (old) {
+    gl_mesa_unbind(old);
     gl_hw_sync(old);
     old->tid = 0;
   }
-  if (!h)
+  if (!h) {
+    if (old) gl_wgl_record("unbind","released",dc,0,1);
     return 1;
-  if (!c || (c->tid && c->tid != tid()) || GetPixelFormat(dc) != (int)c->format)
+  }
+  if (!c || (c->tid && c->tid != tid()) || GetPixelFormat(dc) != (int)c->format) {
+    gl_wgl_record("make-current","context-format-thread",dc,h,0);
     return 0;
-  if (!gl_refresh_target(c, dc))
+  }
+  if (!gl_refresh_target(c, dc)) {
+    gl_wgl_record("make-current","target",dc,h,0);
     return 0;
+  }
   c->tid = tid();
   if (c->dc != dc) {
     gl_hw_close(c);
@@ -240,8 +318,18 @@ BOOL W32API wglMakeCurrent(HDC dc, HGLRC h) {
   }
   c->dc = dc;
   /* Quake probes device gamma immediately after MakeCurrent, before swapping. */
-  gl_prepare_present(c, dc);
+  if(!c->capability) gl_prepare_present(c, dc);
+  if(gl_mesa_bind(c)<0) { c->tid=0; return 0; }
+  if (old!=c) gl_wgl_record("make-current","ready",dc,h,1);
   return 1;
+}
+void *gl_mesa_share_peer(struct gl_context *c) {
+  for(unsigned i=0;i<16;i++) if(contexts[i] && contexts[i]!=c && contexts[i]->share==c->share) {
+    /* fx-voodoo12 round 3: a board context belongs to another module (one
+     * module per adapter) and is never a peer of the primary adapter's. */
+    void *p=gl_mesa_context(contexts[i]); if(p && !gl_mesa_board(contexts[i])) return p;
+  }
+  return 0;
 }
 HGLRC W32API wglGetCurrentContext(void) {
   GL_GUARD;
@@ -255,7 +343,13 @@ HDC W32API wglGetCurrentDC(void) {
 }
 void *W32API wglGetProcAddress(const char *n) {
   GL_GUARD;
-  return gl_current() && n ? gl_extension(n) : 0;
+  struct gl_context *c=gl_current();
+  if(!c || !n) return 0;
+  void *wgl=gl_wgl_extension(n);
+  if(wgl) return wgl;
+  if(c->mesa_private && !gl_mesa_extension(n)) return 0;
+  void *entry=gl_extension(n);
+  return entry ? entry : c->mesa_private ? gl_mesa_extension_proc(n) : 0;
 }
 BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
   GL_GUARD;
@@ -268,6 +362,7 @@ BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
   for (unsigned i = 1; i < GL_LISTS; i++)
     if (d->share->lists[i].reserved)
       return 0;
+  if(!gl_mesa_share(s,d)) return 0;
   release_share(d->share);
   d->share = s->share;
   d->share->refs++;
@@ -276,6 +371,12 @@ BOOL W32API wglShareLists(HGLRC a, HGLRC b) {
 }
 /* Font bridge GGO_BITMAP rows are DWORD-aligned, MSB first, top-down;
  * GL bitmap rows run bottom-up. Commands own a deep copy of their bitmap. */
+static const unsigned font_unpack_names[]={GL_UNPACK_ALIGNMENT,GL_UNPACK_ROW_LENGTH,
+    GL_UNPACK_SKIP_ROWS,GL_UNPACK_SKIP_PIXELS,GL_UNPACK_SWAP_BYTES,GL_UNPACK_LSB_FIRST};
+static void font_unpack_restore(struct gl_context *c,const int old[6]) {
+  if(c->mesa_private) for(unsigned i=0;i<6;i++) w32_glPixelStorei(font_unpack_names[i],old[i]);
+  else w32_copy(c->unpack,old,6*sizeof(int));
+}
 static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
   GL_GUARD;
   struct gl_context *c = gl_current();
@@ -285,20 +386,21 @@ static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
 
   int old[6];
   w32_copy(old, c->unpack, sizeof(old));
-  w32_fill(c->unpack, 0, sizeof(c->unpack));
-  c->unpack[0] = 1;
+  if(c->mesa_private) {
+    for(unsigned i=0;i<6;i++) { w32_glGetIntegerv(font_unpack_names[i],&old[i]); w32_glPixelStorei(font_unpack_names[i],i?0:1); }
+  } else { w32_fill(c->unpack,0,sizeof(c->unpack)); c->unpack[0]=1; }
   for (DWORD i = 0; i < count; i++) {
     GLYPHMETRICS m;
     DWORD n = w32_gdi_gl_glyph(dc, first + i, wide, &m, 0, 0);
     if (n == 0xffffffffu) {
-      w32_copy(c->unpack, old, sizeof(old));
+      font_unpack_restore(c,old);
       return 0;
     }
     uint8_t *bits = n ? gl_alloc(n) : 0, *flipped = n ? gl_alloc(n) : 0;
     if (n && (!bits || !flipped)) {
       gl_dealloc(bits);
       gl_dealloc(flipped);
-      w32_copy(c->unpack, old, sizeof(old));
+      font_unpack_restore(c,old);
       return 0;
     }
     if (n) {
@@ -306,7 +408,7 @@ static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
       if (r != n) {
         gl_dealloc(bits);
         gl_dealloc(flipped);
-        w32_copy(c->unpack, old, sizeof(old));
+        font_unpack_restore(c,old);
         return 0;
       }
       unsigned pitch = (m.gmBlackBoxX + 31) / 32 * 4,
@@ -323,7 +425,7 @@ static BOOL fonts(HDC dc, DWORD first, DWORD count, DWORD base, int wide) {
     gl_dealloc(bits);
     gl_dealloc(flipped);
   }
-  w32_copy(c->unpack, old, sizeof(old));
+  font_unpack_restore(c,old);
   return !c->error;
 }
 BOOL W32API wglUseFontBitmapsA(HDC d, DWORD f, DWORD n, DWORD b) {
@@ -335,13 +437,50 @@ BOOL W32API wglUseFontBitmapsW(HDC d, DWORD f, DWORD n, DWORD b) {
 BOOL W32API wglUseFontBitmaps(HDC d, DWORD f, DWORD n, DWORD b) {
   return fonts(d, f, n, b, 0);
 }
+/* Private WineD3D drawable selector; consumed by the next SwapBuffers call.
+ * Unlike a GL draw/read buffer change this does not alter rendering state.
+ * fx-d3dsav round 4: on a window drawable (fx-glwindow) source 0 is
+ * WineD3D's probe for a windowed Direct3D 7 target in the back buffer
+ * (wined3d_swapchain_bind_window_target): 1 only when the family's kernel
+ * driver presents windows on the GPU (cm_driver.window_present); it selects
+ * nothing and keeps the window's planes coupled (its swap copies back to
+ * front, glFlush of the front presents it, the kernel repaints exposures
+ * from the front plane). A selected plane of a window needs that path too. */
+BOOL W32API w32_gl_present_source(HDC dc, unsigned source) {
+  GL_GUARD;
+  struct gl_context *c = gl_current();
+  if (c) c->mesa_present_source = 0;
+  if (!c || c->dc != dc || c->capability || !c->mesa_private || !c->doublebuffer ||
+      (source && source != GL_FRONT && source != GL_BACK))
+    return 0;
+  if (c->mesa_window) {
+    if (!gl_mesa_window_present(c))
+      return 0;
+    if (!source)
+      return 1;
+  }
+  c->mesa_independent_planes = 1;
+  c->mesa_present_source = source;
+  return 1;
+}
 BOOL W32API w32_gl_swap(HDC dc) {
   GL_GUARD;
   struct gl_context *c = gl_current();
-  if (!c || c->dc != dc || c->tiny.in_begin)
+  if (!c)
     return 0;
-  if (!gl_present(c, 0))
+  unsigned source = c->mesa_present_source;
+  c->mesa_present_source = 0;
+  if (c->dc != dc || c->tiny.in_begin)
     return 0;
+  /* gl_present shares the selected-plane route with regular WGL swaps. */
+  c->mesa_present_source = source;
+  if (!gl_swap_wait(c)) { c->mesa_present_source=0; return 0; }
+  BOOL result = gl_present(c, 0);
+  c->mesa_present_source = 0;
+  if (!result)
+    return 0;
+  gl_swap_completed(c);
+  if(c->mesa_private) { c->frames++; return 1; }
   /* After a GPU swap the front buffer is the completed presentation copy,
    * read only when the CPU reads, draws or presents the front (f7-15). */
   if (c->doublebuffer && !gl_hw_swap_front(c)) {
@@ -350,17 +489,47 @@ BOOL W32API w32_gl_swap(HDC dc) {
     w32_copy(c->front_color, c->back_color, c->sw.width * c->sw.height * 4);
   }
   c->frames++;
+  gl_hw_frame(c);
   if (c->census) gl_census_frame(c);
   return 1;
 }
+/* fx-cdclose: the exiting thread releases its current context from kernel32's
+ * ExitThread, outside the loader lock. GL holders take the loader lock
+ * (GetModuleHandleA/GetProcAddress binding) and USER, so waiting for the GL
+ * lock in DLL_THREAD_DETACH, under the loader lock, inverted the lock order
+ * (Microsoft, "Dynamic-Link Library Best Practices"). */
+void W32API CiukiGlThreadExit(void) {
+  GL_GUARD;
+  struct gl_context *c = gl_current();
+  if (c) {
+    gl_mesa_unbind(c);
+    c->tid = 0;
+  }
+}
+/* fx-exitq3b: lpReserved non-NULL is ExitProcess. The other threads are
+ * terminated, perhaps inside GL with a context half updated. Microsoft,
+ * DllMain: when the process is terminating "it is not safe for the DLL to
+ * clean up the resources. Instead, the DLL should allow the operating
+ * system to reclaim the memory"; Wine 10.0 dlls/opengl32/wgl.c returns at
+ * once ("if (reserved) break;"). No context, texture or buffer is freed and
+ * no hardware context is closed: the kernel's render3d transport retires
+ * the dead process's contexts (render3d_process_exit) and the desktop drops
+ * its windows. The one record that leaves the process, the GL census of a
+ * context the program never deleted, is still written, and only when no
+ * terminated thread held or abandoned the GL lock. FreeLibrary (lpReserved
+ * NULL) still deletes every context. */
 BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
   (void)m;
-  (void)reserved;
-  if (why == 3) {
+  if (why == 0 && reserved) {
+    if (__atomic_load_n(&mutex, __ATOMIC_ACQUIRE) || abandonment_generation)
+      return 1;
     GL_GUARD;
-    struct gl_context *c = gl_current();
-    if (c)
-      c->tid = 0;
+    if (abandonment_generation)
+      return 1;
+    for (unsigned i = 0; i < 16; i++)
+      if (contexts[i])
+        gl_census_exit(contexts[i]);
+    return 1;
   }
   if (why == 0) {
     GL_GUARD;
@@ -369,6 +538,8 @@ BOOL W32API GlDllMain(void *m, DWORD why, void *reserved) {
         contexts[i]->tid = 0;
         wglDeleteContext(contexts[i]->handle);
       }
+    gl_mesa_shutdown();
+    gl_swap_shutdown();
   }
   return 1;
 }

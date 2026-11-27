@@ -7,17 +7,20 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <errno.h>
 static struct desktop d;
 static uint32_t *scanout;
 static uint64_t uploaded, copied, filled, requests;
 static const uint32_t *client_surface;     /* fx-doswin3 round 3: the DOS window's own surface (fd 20) */
 static uint64_t direct_uploads;
+static int surface_closed;                 /* fx-picfreeze round 3: fd 20 is no longer this desktop's */
 static int upload(int display,int surface,const struct ciuki_rect *r)
 {
     (void)display;
     /* The kernel's surface present: from the desktop's frame, or straight
      * from a client surface (640 pixels a row) for a direct present. */
     int direct=surface==20;
+    if (direct && surface_closed) { errno=EBADF; return -1; }   /* syscalls_desktop.c CIUKI_SYS_PRESENT */
     const uint32_t *source=direct ? client_surface : d.pixels; unsigned stride=direct ? 640u : d.width;
     assert(!direct || (r->src_x+r->width<=640 && r->src_y+r->height<=480));
     for (unsigned y=0;y<r->height;y++)memcpy(scanout+(r->dst_y+y)*d.width+r->dst_x,
@@ -146,7 +149,7 @@ static void replay(unsigned title,unsigned zoom)
         (unsigned long long)(uploaded*4/4),(unsigned long long)(copied/4),
         (unsigned long long)(filled/4),(unsigned long long)(requests/4));
     free(guest);for(int i=0;i<DESK_CLIENTS;i++)desk_drop_client(&d,i);
-    desk_render_release(&d);free(d.sh.icons);free(d.sh.wall);free(d.pixels);free(scanout);
+    desk_render_release(&d);sh_icons_free(&d);free(d.sh.wall);free(d.pixels);free(scanout);
     assert(!fake_live());
 }
 /* fx-doswin3 round 3: the same production pipeline for a launched DOS
@@ -174,10 +177,14 @@ static void damage_frame(struct dosbox_window *w, struct du_canvas *canvas, uint
         desk_client_damage(&d,client,(struct desk_box){content.x,content.y+(int)first,640,(int)(y-first)});
     }
 }
-static int window_client(int fd,int surface,uint32_t w,uint32_t h,uint32_t colour)
+static int window_client(int fd,int surface,uint32_t w,uint32_t h,uint32_t colour,int dosbox)
 {
     fake_channel(fd);fake_surface(surface,w,h,colour);
     int client=desk_add_client(&d,fd);assert(client>=0);
+    /* desktop.c launch_bind marks a launched "dosbox" before its window
+     * exists; since fx-bc-w32q round 4 only such a window keeps its surface
+     * descriptor (client.c adopt_surface) for direct presentation. */
+    d.clients[client].dosbox=dosbox;
     struct ciuki_message m;desk_message(&m,DESK_HELLO,4);m.sender_pid=(uint32_t)(42+fd);
     desk_receive(&d,client,&m);
     desk_message(&m,DESK_CREATE_WINDOW,20);m.sender_pid=(uint32_t)(42+fd);m.fd_count=1;m.fds[0]=surface;
@@ -208,8 +215,7 @@ static void direct_replay(void)
     d.pixels=calloc((size_t)d.width*d.height,4);
     scanout=calloc((size_t)d.width*d.height,4);assert(d.pixels && scanout);
     d.accel=engine;desk_accel_reset(&d,55);
-    int client=window_client(10,20,640,480,4);
-    d.clients[client].dosbox=1;              /* desktop.c: a launched "dosbox" */
+    int client=window_client(10,20,640,480,4,1);   /* desktop.c: a launched "dosbox" */
     desk_move(&d,client,100,100);
     client_surface=d.clients[client].pixels;
     struct dosbox_window w={0};dosbox_profile_default(&w.profile,"TEST.EXE");w.profile.zoom=0;
@@ -241,7 +247,7 @@ static void direct_replay(void)
     assert(presented_reply(client,8,&result) && result==-EAGAIN);
     desk_flush(&d,client);
     /* 3. A window over part of it: composed, the older pixels first. */
-    int other=window_client(11,21,200,150,0x00ff00u);
+    int other=window_client(11,21,200,150,0x00ff00u,0);
     desk_move(&d,other,300,250);
     assert(!desk_redraw(&d));check_frame();
     damage_frame(&w,&canvas,guest,client,6);
@@ -268,7 +274,7 @@ static void direct_replay(void)
     damage_frame(&w,&canvas,guest,client,8);
     assert(!desk_redraw(&d));check_frame();
     /* 6. A non-DOS client may not use the scene-less form. */
-    int plain=window_client(12,22,100,80,0x0000ffu);
+    int plain=window_client(12,22,100,80,0x0000ffu,0);
     desk_move(&d,plain,880,640);            /* clear of the DOS window */
     struct ciuki_message m;desk_message(&m,DESK_GFX_FRAME,64);m.sender_pid=42+12;
     desk_put32(m.data+4,9);desk_receive(&d,plain,&m);
@@ -309,10 +315,31 @@ static void direct_replay(void)
     assert(!d.copy_pending && !d.direct_stale.count);
     check_composed();                        /* the capture's source is the composed screen */
     assert(!desk_redraw(&d));check_frame();check_composed();
+    /* fx-picfreeze round 3 (lead directive: close-then-present of a client
+     * surface). The only surface other than its own output the desktop
+     * presents is an unobscured DOS window's (direct_present); here its
+     * descriptor is closed while the window is presented straight from it.
+     * The kernel's EBADF refuses that one frame, which names EBADF; the number
+     * is dropped (never closed again, never presented), and the next frame
+     * composes the window from its mapping: the scanout equals the scene. */
+    desk_drop_client(&d,plain);
+    assert(!desk_redraw(&d));check_frame();
+    damage_frame(&w,&canvas,guest,client,14);
+    direct_uploads=0;assert(!desk_redraw(&d));check_frame();assert(direct_uploads && d.direct_stale.count);
+    assert(!d.ops.close(20));                /* the descriptor goes (the fake marks it closed) */
+    surface_closed=1;
+    damage_frame(&w,&canvas,guest,client,15);
+    errno=0;
+    assert(desk_redraw(&d)<0 && d.frame_error==EBADF && errno==EBADF && d.clients[client].surface==-1);
+    assert(!desk_redraw(&d));check_frame();check_settled();   /* the very next frame */
+    damage_frame(&w,&canvas,guest,client,16);
+    direct_uploads=0;assert(!desk_redraw(&d));check_frame();
+    assert(!direct_uploads && d.frame_stats.scene_px && !d.direct_stale.count);   /* composed from now on */
+    puts("PASS fx-picfreeze closed client surface: the direct present's EBADF costs one frame, the window is composed from its mapping in the next");
     printf("dos-window-direct frames=4 requests_per_frame=%llu direct_px_per_frame=%llu scene_px=0 ack=presented/eagain/eperm overlap=composed move=exact capture=settled review=a-b-a/scroll-source/capture-move\n",
            (unsigned long long)(direct_requests/4),(unsigned long long)(direct_px/4));
     free(guest);for(int i=0;i<DESK_CLIENTS;i++)desk_drop_client(&d,i);
-    desk_render_release(&d);free(d.sh.icons);free(d.sh.wall);free(d.pixels);free(scanout);
+    desk_render_release(&d);sh_icons_free(&d);free(d.sh.wall);free(d.pixels);free(scanout);
     assert(!fake_live());
 }
 int main(void)

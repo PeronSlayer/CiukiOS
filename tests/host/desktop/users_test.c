@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "users.h"
 #include "users_worker.h"
+#include "../../../apps/systools/sectest_profile.h"
 #include <assert.h>
 #include <errno.h>
 #include <stdio.h>
@@ -60,6 +61,24 @@ static void model(void)
     users_profile(&a,"Alice",1,USERS_PROFILES); users_profile(&b,"Bob",2,USERS_PROFILES);
     assert(strcmp(a.desktop,b.desktop) && strcmp(a.documents,b.documents) && strcmp(a.settings,b.settings) && strcmp(a.programs,b.programs));
     users_profile(&a,"",0,0); assert(!strcmp(a.desktop,"/Documents/Desktop") && !strcmp(a.settings,"/system/settings/desktop.cfg"));
+    assert(!users_profile_at(&a,"Renamed","/CiukiOS/Users/Original-000003e8"));
+    assert(!strcmp(a.root,"/CiukiOS/Users/Original-000003e8") && !strcmp(a.name,"Renamed"));
+    assert(!strcmp(a.desktop,"/CiukiOS/Users/Original-000003e8/Desktop"));
+    assert(!strcmp(a.settings,"/CiukiOS/Users/Original-000003e8/Settings/desktop.cfg"));
+    assert(!strcmp(a.temporary,"/CiukiOS/Users/Original-000003e8/Settings/desktop.new"));
+    assert(users_profile_at(&a,"Bad","/CiukiOS/Users/CON")==-EINVAL);
+    assert(users_profile_at(&a,"Bad","/CiukiOS/Users/Alice/..")==-EINVAL);
+    assert(!strcmp(st_profile_parent("/CiukiOS/Users/Original-000003e8"),"/CiukiOS/Users"));
+    assert(!strcmp(st_profile_parent("/Windows/Profiles/u000003e8"),"/Windows/Profiles"));
+    assert(!st_profile_parent("/CiukiOS/Users/CON") && !st_profile_parent("/CiukiOS/Users/Alice/.."));
+    assert(st_profile_inside("/ciukios/users/Alice/Documents","/CiukiOS/Users/Alice"));
+    assert(!st_profile_inside("/CiukiOS/Users/Alice2/Documents","/CiukiOS/Users/Alice"));
+    assert(!st_profile_inside("/CiukiOS/Users/Alice/Documents/..","/CiukiOS/Users/Alice"));
+    assert(!setenv("USERPROFILE","/CiukiOS/Users/Original",1));
+    users_profile(&a,"Renamed",999,USERS_PROFILES);
+    assert(!strcmp(a.desktop,"/CiukiOS/Users/Original/Desktop"));
+    users_profile(&a,"",0,0);assert(!strcmp(a.root,"/CiukiOS/Users/Original"));
+    assert(!unsetenv("USERPROFILE"));
     puts("PASS G32 model: PBKDF2 oracle, names, auth, change confirmation, deletion, stable isolated profiles, strict persistence");
 }
 static pthread_mutex_t ready_lock=PTHREAD_MUTEX_INITIALIZER;
@@ -80,8 +99,42 @@ static void worker_test(const char *root,unsigned operation)
     assert(!w.request.password[0] && users_poll(&w,&v,&error)==0);
     assert(operation==USERS_AUTH ? v.authenticated==1 : !v.authenticated);
 }
+static void locale_profiles(const char *root)
+{
+    static struct users_worker w;w.root=root;
+    struct user_profile p;users_profile(&p,"",0,0);
+    char machine[512],user[512];
+    snprintf(machine,sizeof(machine),"%s%s",root,CFG_FILE);
+    FILE *f=fopen(machine,"wb");assert(f);
+    assert(fputs("keyboard=it\nkeyboard_default=1\nkeyboard_mask=3\n",f)>0 && !fclose(f));
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_IT && w.settings_present);
+    snprintf(p.settings,sizeof(p.settings),"/system/settings/locale-user.cfg");
+    snprintf(user,sizeof(user),"%s%s",root,p.settings);
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_IT && !w.settings_present);
+    f=fopen(user,"wb");assert(f);assert(fputs("clock_24h=0\nkeyboard_default=99\n",f)>0 && !fclose(f));
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard_default==CFG_KEYS_IT && w.settings.keyboard==CFG_KEYS_IT && w.settings_present && w.settings_rejected==1);
+    f=fopen(user,"wb");assert(f);
+    assert(fputs("keyboard=it\nkeyboard_default=0\nkeyboard_mask=3\n",f)>0 && !fclose(f));
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_US && w.settings.keyboard_default==CFG_KEYS_US);
+    users_profile(&p,"",0,0);
+    assert(!users_settings_load(&w,&p) && w.settings.keyboard==CFG_KEYS_IT);
+    assert(!unlink(user));assert(!mkdir(user,0755));
+    snprintf(p.settings,sizeof(p.settings),"/system/settings/locale-user.cfg");
+    assert(users_settings_load(&w,&p)==-EISDIR);assert(!rmdir(user));
+    puts("PASS fx-kbdlayout profiles: Italian logon, missing/partial user inheritance, explicit user default, isolated logon, read failure");
+}
 static void io(const char *root)
 {
+    struct user_profile native;
+    assert(!users_profile_at(&native,"Renamed","/CiukiOS/Users/Original"));
+    assert(!users_prepare_profile(root,&native));
+    static const char *const native_dirs[]={"Desktop","Documents/Saves","Music","Pictures","Videos","Downloads",
+        "AppData/Roaming","AppData/Local/Temp","AppData/Local/CiukiOS/Logs","Recent","Settings"};
+    for (unsigned i=0;i<sizeof(native_dirs)/sizeof(*native_dirs);i++) {
+        char path[512]; struct stat st;
+        snprintf(path,sizeof(path),"%s%s/%s",root,native.root,native_dirs[i]);
+        assert(!stat(path,&st) && S_ISDIR(st.st_mode));
+    }
     request(USERS_READ,"",""); assert(!users_execute(root,&q,&v) && !v.count && !v.flags);
     request(USERS_CREATE,"Alice","secret"); assert(!users_execute(root,&q,&v));
     char path[512]; snprintf(path,sizeof(path),"%s/system/settings/desktop.cfg",root);
@@ -126,6 +179,7 @@ static void io(const char *root)
     snprintf(path,sizeof(path),"%s/system/settings/users.dat",root); f=fopen(path,"wb"); assert(f); fputs("corrupt",f); fclose(f);
     request(USERS_READ,"",""); assert(users_execute(root,&q,&v)==-EINVAL);
     worker_test(root,USERS_DEFAULT);
+    locale_profiles(root);
     puts("PASS G32 I/O: optional default, salted durable accounts, profile seed, lock contention, retained files, corruption rejected");
 }
 int main(int argc,char **argv) { setvbuf(stdout,NULL,_IONBF,0); assert(argc==2); model(); io(argv[1]); return 0; }

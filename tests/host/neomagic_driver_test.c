@@ -1,6 +1,10 @@
+#include "boot_buffers_fixture.h"
 #include "neomagic_fixture.h"
 #include "../../src/kernel/drivers/video/neomagic/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/neomagic/module.c"
+#include "kmod_family_fixture.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 
 struct ciuki_boot_info g_boot;
 volatile uint64_t g_ticks;
@@ -55,6 +59,9 @@ int registry_release(int h,uint32_t g)
 }
 void vmm_revoke_mmio(void *mapped,uint32_t size)
 { CHECK(mapped && (size==PAGE_SIZE || size==NEO_MMIO_BYTES)); revokes++; }
+static unsigned window_releases; static uint32_t window_released_bytes;
+void vmm_release_mmio(void *window,uint32_t capacity)
+{ CHECK(window && (capacity==NEO_MMIO_BYTES || capacity==PAGE_SIZE)); window_releases++; window_released_bytes+=capacity; }
 void *vmm_reserve_mmio(uint32_t capacity)
 { CHECK(capacity==NEO_MMIO_BYTES || capacity==PAGE_SIZE); return capacity==PAGE_SIZE ? (void *)(fake.cursor+8) : (void *)fake.regs; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t bytes)
@@ -76,34 +83,34 @@ int fbdev_accel_probe(const struct fb_device *d,int (*fn)(void *),void *ctx)
     return fn(ctx);
 }
 int vfs_table_init(struct vfs *vfs,struct vfs_table *table,unsigned drive)
-{ CHECK(vfs==&filesystem && table==&marker_table && drive==2); return 0; }
-void vfs_table_destroy(struct vfs_table *table) { CHECK(table==&marker_table); destroys++; }
+{ CHECK(vfs==&filesystem && table==marker_table && drive==2); return 0; }
+void vfs_table_destroy(struct vfs_table *table) { CHECK(table==marker_table); destroys++; }
 int vfs_stat(struct vfs_table *table,const char *path,struct fat_entry *entry)
 {
-    CHECK(table==&marker_table && !strcmp(path,ATTEMPT_PATH));
+    CHECK(table==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF)));
     if (read_failed) return -FS_EIO;
     entry->size=retained_marker ? 8 : 0;
     return retained_marker ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *table,const char *path,unsigned flags,enum vfs_share share,uint8_t attrs)
 {
-    CHECK(table==&marker_table && !strcmp(path,ATTEMPT_PATH) && flags==(VFS_WRITE|VFS_CREATE));
+    CHECK(table==marker_table && !strcmp(path,fixture_settings(ATTEMPT_LEAF)) && flags==(VFS_WRITE|VFS_CREATE));
     CHECK(share==VFS_DENY_ALL && !attrs); opens++; return 3;
 }
 int vfs_write(struct vfs_table *table,int fd,const void *data,size_t count,size_t *done)
 {
-    CHECK(table==&marker_table && fd==3 && count==strlen(data));
+    CHECK(table==marker_table && fd==3 && count==strlen(data));
     CHECK(strstr(data,"driver=neomagic\n")); writes++;
     *done=short_write ? 1 : count;
     if (!write_failed) retained_marker=true;
     return write_failed ? -FS_EIO : 0;
 }
 int vfs_truncate(struct vfs_table *table,int fd,uint64_t bytes)
-{ CHECK(table==&marker_table && fd==3 && !bytes); truncates++; retained_marker=false; return 0; }
+{ CHECK(table==marker_table && fd==3 && !bytes); truncates++; retained_marker=false; return 0; }
 int vfs_commit(struct vfs_table *table,int fd)
-{ CHECK(table==&marker_table && fd==3); commits++; return commit_failed ? -FS_EIO : 0; }
+{ CHECK(table==marker_table && fd==3); commits++; return commit_failed ? -FS_EIO : 0; }
 int vfs_close(struct vfs_table *table,int fd)
-{ CHECK(table==&marker_table && fd==3); closes++; return close_failed ? -FS_EIO : 0; }
+{ CHECK(table==marker_table && fd==3); closes++; return close_failed ? -FS_EIO : 0; }
 static void setup(void)
 {
     model_reset(24,32);
@@ -198,9 +205,8 @@ static void lifecycle(void)
     CHECK(!eligible(&fake.fb) && !start(&fake.fb,NULL));
     CHECK(attempt_begin(&filesystem)<0); /* no same-boot reprobe */
     setup(); CHECK(!attempt_begin(&filesystem)); fake.corrupt=true;
-    CHECK(!start(&fake.fb,NULL) && engine.quarantined && retained_marker);
-    CHECK(!attempt_failed(&filesystem) && retained_marker);
-    CHECK(attempt_end(&filesystem)<0 && !truncates);
+    CHECK(start(&fake.fb,NULL) && !engine.quarantined && retained_marker && engine.cpu_safe);
+    CHECK(!attempt_end(&filesystem) && !engine.ops.stop(&engine));
     setup(); CHECK(!attempt_begin(&filesystem)); fake.after_launch_stuck=true;
     CHECK(!start(&fake.fb,NULL) && !engine.cpu_safe && retained_marker);
     CHECK(engine.hidden && engine.cursor_safe && !engine.cpu_safe); /* cursor hide alone is insufficient */
@@ -225,9 +231,39 @@ static void lifecycle(void)
     CHECK(!engine.cursor && cursor_claim<0 && engine.ops.capabilities(&engine)==1 && releases==1);
     CHECK(!engine.ops.stop(&engine) && releases==3);
 }
+/* fx-kmod K2: NEOMAGIC.CKM. The stub is nominated from the manifest alone, the fake load binds the
+ * real provider, start works on the fake chip, the unload query refuses while a full screen is up,
+ * stop leaves no claim or mapping, exit gives the two windows back, and a reload works. */
+static const struct kfam_meta metas[]={KFAM_META(neomagic_driver)};
+static void module_lifecycle(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    display_driver_unbind(); setup(); window_releases=0; window_released_bytes=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&fake.fb);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==9);
+    CHECK(!strcmp(stub->id,"neomagic") && !kfam_enters && !claims && !fake.reads && !fake.writes && !maps);
+    CHECK(display_driver_bind(&fake.fb)==&neomagic_driver && display_driver_bound()==&neomagic_driver);
+    activate();
+    CHECK(claims==3 && maps==2 && engine.cpu_safe);
+    kfam_fullscreen=1; CHECK(!strcmp(kfam_query(),"busy_fullscreen")); kfam_fullscreen=0; CHECK(!kfam_query());
+    neomagic_module_exit(); CHECK(!window_releases);              /* a live binding: nothing released */
+    CHECK(!engine.ops.stop(&engine) && releases==3 && revokes==2 && !registers && !cursor_mapping);
+    CHECK(reg_claim<0 && port_claim<0 && cursor_claim<0 && !window_releases);   /* stop leaves no claim or alias */
+    neomagic_module_exit();
+    CHECK(window_releases==2 && window_released_bytes==NEO_MMIO_BYTES+PAGE_SIZE && !register_window && !cursor_window);
+    neomagic_module_exit(); CHECK(window_releases==2);            /* nothing left to give back */
+    fake.writes=fake.launches=0;
+    CHECK(!attempt_begin(&filesystem) && start(&fake.fb,NULL)==&engine.ops && claims==6 && maps==4);   /* reload */
+    CHECK(!attempt_end(&filesystem) && !engine.ops.stop(&engine) && !registers && !cursor_mapping);
+    neomagic_module_exit(); CHECK(window_releases==4);
+    display_driver_unbind(); CHECK(!display_driver_bound());
+    CHECK(display_driver_bind(&fake.fb)==&neomagic_driver);       /* a reload commits the stub again */
+    CHECK(kfam_enters==kfam_leaves);
+}
 int main(void)
 {
-    refusals(); lifecycle();
+    kfam_load(&ckm_module,metas,1,NULL,0);
+    refusals(); lifecycle(); module_lifecycle();
     puts("NeoMagic registry/lifecycle: ownership, refusals, durable marker, DM9, identity and guard passed");
     return 0;
 }

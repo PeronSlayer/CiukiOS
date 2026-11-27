@@ -20,13 +20,19 @@
 #define CIUKI_CONTROL_ACCOUNTS_CLIENT_H
 #include <stddef.h>
 #include <stdint.h>
+#include "../accounts/account_rules.h"
 
 #define CPA_MAX 18u
 #define CPA_NAME 32u
 #define CPA_PICTURE_MAX 96u
-#define CPA_SECRET 64u
+/* 0..127 Unicode scalars, sent in a version-3 management body. */
+#define CPA_SECRET ACCT_RULE_SECRET_BYTES
+#define CPA_PASSWORD_MAX 127u
+#define CPA_BODY (184u + 2u * CPA_SECRET)
+#define CPA_NAME_CHARS 20u
 #define CPA_ENABLED 1u                 /* public record flags */
 #define CPA_ADMIN 2u
+#define CPA_BLANK 4u                   /* fx-accounts2: the account has no password */
 #define CPA_GROUP_ADMINS 544u
 #define CPA_GROUP_USERS 545u
 #define CPA_GROUP_GUESTS 546u
@@ -68,7 +74,10 @@ struct cpa_transport {
     void (*pause)(void *, unsigned ms);
 };
 /* 0, or -errno: -EPERM role/last-administrator/built-in rule, -EBUSY account
- * in use, -EACCES old password, -EINVAL name/password/confirmation,
+ * in use, -EACCES old password, -EINVAL name/password/confirmation (the
+ * client's own check also answers -ENAMETOOLONG for a name over 20
+ * characters, -EILSEQ for a character a name cannot hold, -EEXIST for a
+ * name in use or reserved and -EDOM for passwords that differ), 
  * -EAGAIN the list changed (view refreshed), -ENOSPC no account slot,
  * -EIO unknown outcome after the reply was lost. view is refreshed whenever
  * a LIST succeeded. The request's secrets are always wiped. */
@@ -99,9 +108,17 @@ static inline int cpa_allowed(const struct cpa_view *v, unsigned action, const s
     default: return 0;
     }
 }
-/* The 312-byte management body and the operation digest the service
- * computes (protocol.c acct_management_digest), exposed for host tests. */
+/* fx-accounts2: the name check of a new or renamed account, before any
+ * request: 0, -EINVAL empty, -ENAMETOOLONG over 20 characters or 31
+ * bytes, -EILSEQ a character a name cannot hold (control, " / \ [ ] : | < > + = ; ? , *),
+ * leading/trailing blank or final '.', -EEXIST in use (another account,
+ * case-insensitively) or reserved. uid: the renamed account (0 for CREATE). */
+int cpa_name_check(const struct cpa_view *, const char *name, uint32_t uid);
+/* Strip leading and trailing blanks in place (Windows' account pages do). */
+void cpa_name_trim(char *name);
+/* The version-3 management body and the operation digest the
+ * service computes (protocol.c acct_management_digest), for host tests. */
 int cpa_management_encode(uint32_t wire, uint32_t flags, uint32_t uid, uint64_t generation, const char *name,
                           const char *old_password, const char *password, const char *picture,
-                          uint64_t operation_id, uint8_t out[312], uint8_t digest[32]);
+                          uint64_t operation_id, uint8_t out[CPA_BODY], uint8_t digest[32]);
 #endif

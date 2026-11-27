@@ -420,7 +420,10 @@ decoded metadata, not a private block cache; sector/record buffers are scratch.
 As explicitly requested by f4-03, uncompressed sparse runs are supported as
 logical zeroes, including the >4-GiB fixture. This narrows the F4 draft's
 general sparse refusal: compressed/encrypted streams, reparse points and
-alternate stream syntax remain EOPNOTSUPP. Initialized length is an independent
+alternate stream syntax remain EOPNOTSUPP. (Superseded for compression by
+fx-ntfswrite round 2, 2026-11-22: LZNT1-compressed streams are read and
+written, `docs/validation/fx-ntfswrite.md`; encrypted streams, reparse points
+and stream syntax stay EOPNOTSUPP.) Initialized length is an independent
 upper bound on physical data exposure, including ordinary allocated tails.
 Missing run coverage, malformed metadata and stale sequence references are
 EIO; bounded-workspace exhaustion is EOPNOTSUPP. Mount exposes separate
@@ -627,6 +630,10 @@ Decisions:
    contract's blanket "sparse is unsupported", recorded here as the final F4
    behavior (the 4-GiB+1 sparse fixture reads zeros at 64-bit offsets; the
    32-bit legacy API returns `EFBIG` for it, the native API is 64-bit).
+   fx-ntfswrite round 2 (2026-11-22) lifts the compression refusal: LZNT1
+   units are decompressed, and the `compressed` fixture's file is now listed
+   with status 0 and hashed against ntfscat like any other
+   (`docs/validation/fx-ntfswrite.md`).
 7. **Enumeration.** The adapter rebuilds one bounded snapshot of a directory at
    cursor zero (514 raw index entries, 256 shown entries, 32 KiB of names) and
    serves the opaque cursor from it; the VFS keeps the existing 256-entry and
@@ -636,7 +643,13 @@ Decisions:
 8. **Sharing and mutation.** Unchanged generic read-only rules apply (deny
    modes in both directions, `EROFS` for every mutation, zero free space);
    the host harness repeats the conflict matrix on an NTFS file, and the
-   probe's eleven mutation attempts must all return `-EROFS`.
+   probe's eleven mutation attempts must all return `-EROFS`. Amended
+   2026-11-23 (fx-redsd D1, `f4-audio-media-contract.md` "Existing names on
+   read-only volumes"): operation 1 is the create-new (`VFS_READ|VFS_CREATE|
+   VFS_EXCLUSIVE`) of the existing name; an OPEN_ALWAYS read open
+   (`VFS_READ|VFS_CREATE`) is not a mutation, and the probe's `case=open_if`
+   record requires it to answer as a plain read open of the same file
+   (opened with status 1, or the same error).
 9. **Cache slots on demand.** A data page is two 2048-byte halves; a half serves
    four 512-byte slots or one 2048-byte slot. Descriptors (44 bytes on i686)
    are packed 11 page headers per descriptor page, carved from the same byte

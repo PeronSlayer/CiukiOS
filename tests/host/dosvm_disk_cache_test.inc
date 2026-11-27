@@ -1,10 +1,11 @@
 /* F3-47 production LRU/overlay/lifetime/ledger regression coverage.
  * SPDX-License-Identifier: GPL-2.0-only */
 static void cache_changed_image(uint32_t lba, void *data)
-{ memset(data, (lba + 17) % 251, 512); }
+{ if (!lba) synthetic_base_sector(lba,data); else memset(data, (lba + 17) % 251, 512); }
 /* Feed real creation charges into the separate production PMM/ledger model.
  * The transport fake keeps worker backing on malloc; model that charge in
- * stacks/heap explicitly. Static VM metadata is already in the kernel image. */
+ * stacks/heap explicitly. Permanent slot storage is kernel-owned backing,
+ * outside each VM's lifecycle/admission charge. */
 /* f3-46: two states of the default game VM for the per-profile admission
  * arithmetic: created (paged pool committed, none resident) and fully
  * touched (every pool page resident, as a client that uses its whole quota;
@@ -12,7 +13,10 @@ static void cache_changed_image(uint32_t lba, void *data)
 static void owners_count(unsigned owners[MM_OWNERS], unsigned *pages)
 {
     memset(owners, 0, MM_OWNERS * sizeof(owners[0])); *pages = 0;
+    uint32_t storage = V2P(slots) / PAGE_SIZE;
+    uint32_t storage_pages = slot_storage_pages();
     for (unsigned i = 0; i < HOST_PAGES; i++) if (allocated[i]) {
+        if (i>=storage && i-storage<storage_pages) { CHECK(page_owner[i]==MM_KERNEL); continue; }
         CHECK(page_owner[i] < MM_OWNERS);
         owners[page_owner[i]]++; (*pages)++;
     }
@@ -40,6 +44,70 @@ static void disk_memory_charge(void)
         1 + (sizeof(struct task) + PAGE_SIZE - 1) / PAGE_SIZE, created_resident, v->info.resident);
     destroy(v, true); empty();
 }
+static uint64_t provider_test_clock(void *arg);
+static unsigned geometry_fault;
+static bool geometry_partition;
+static void geometry_sector(uint32_t lba,void *data)
+{
+    uint8_t *b=data;
+    synthetic_base_sector(lba,data);
+    if (!lba && geometry_partition) {
+        memset(b,0,512); b[446]=0x80; b[450]=6;
+        w32(b+454,geometry_fault==9 ? UINT32_MAX : 63);
+        w32(b+458,managed_test_sectors-63); w16(b+510,0xaa55);
+        return;
+    }
+    if (lba!=(geometry_partition ? 63u : 0u)) return;
+    synthetic_base_sector(0,data);
+    w32(b+28,geometry_partition ? 63 : 0);
+    w32(b+32,managed_test_sectors-(geometry_partition ? 63 : 0));
+    switch (geometry_fault) {
+    case 1: w16(b+11,1024); break;
+    case 2: b[13]=0; break;
+    case 3: b[13]=3; break;
+    case 4: w16(b+22,1); break;
+    case 5: w32(b+32,DOSVM_MAX_SECTORS+1); break;
+    case 6: w32(b+32,64); break;
+    case 7: w32(b+28,1); break;
+    case 8: w16(b+510,0); break;
+    }
+}
+static void test_managed_geometry(void)
+{
+    uint32_t saved=bundled_bytes;
+    struct dosvm_config cfg={.base="C:\\GAMES\\CIUKIGAM.IMG"};
+    const uint32_t sizes[]={DOSVM_SECTORS,524288u,DOSVM_MAX_SECTORS};
+    for (unsigned partition=0;partition<2;partition++) for (unsigned n=0;n<ARRAY_SIZE(sizes);n++) {
+        geometry_partition=partition; managed_test_sectors=sizes[n]; bundled_bytes=sizes[n]*512;
+        disk_base_sector=geometry_sector;
+        struct dosvm *v=0; CHECK(!dosvm_create(&cfg,&v));
+        CHECK(v->disk_sectors==sizes[n]);
+        struct blkdev dev; dosvm_disk_provider_init(v,&dev); CHECK(dev.capacity==sizes[n]);
+        uint8_t data[512], got[512]; memset(data,0x6b,512);
+        CHECK(!dosvm_disk_read(v,sizes[n]-1,got));
+        CHECK(!dosvm_disk_write(v,sizes[n]-1,data));
+        CHECK(!dosvm_disk_read(v,sizes[n]-1,got) && !memcmp(data,got,512));
+        CHECK(dosvm_disk_read(v,sizes[n],got)==-EINVAL);
+        CHECK(dosvm_disk_write(v,sizes[n],data)==-EINVAL);
+        struct v86_frame f=disk_frame(0x1500); CHECK(!dosvm_bios(v,&f,0x13));
+        CHECK(((f.tf.ecx&65535)<<16 | (f.tf.edx&65535))==sizes[n]);
+        uint8_t length[2]={26,0}; CHECK(!dosvm_write(v,0x20000,length,2));
+        f=disk_frame(0x4800); CHECK(!dosvm_bios(v,&f,0x13) && !(f.tf.eflags&V86_CF));
+        uint8_t packet[26]; CHECK(!dosvm_read(v,0x20000,packet,26)); CHECK(u32(packet+16)==sizes[n]);
+        destroy(v,true); empty();
+    }
+    managed_test_sectors=524288; bundled_bytes=524288u*512;
+    for (unsigned fault=1;fault<=9;fault++) {
+        geometry_fault=fault; geometry_partition=fault==9;
+        struct dosvm *v=(void *)1; CHECK(dosvm_create(&cfg,&v)==-EINVAL && !v); empty();
+    }
+    geometry_fault=0; geometry_partition=true;
+    /* A cut image must contain its partition's entire FAT/root metadata. */
+    bundled_bytes=DOSVM_BASE_MIN_SECTORS*512;
+    struct dosvm *v=0; CHECK(dosvm_create(&cfg,&v)==-EINVAL && !v); empty();
+    disk_base_sector=0; bundled_bytes=saved; managed_test_sectors=DOSVM_SECTORS; geometry_partition=false;
+    puts("fx-relbeta2 disk: 128/256/504 MiB, MBR/BPB, last-sector read/write, BIOS/IFS provider capacity, malformed geometry PASS");
+}
 static void test_disk_cache(void)
 {
     struct dosvm *v; struct dosvm_config cfg = {.dpmi = true,
@@ -61,10 +129,21 @@ static void test_disk_cache(void)
     CHECK(!dosvm_disk_read(v, 32 * 128, sector) && disk_reads == reads + 33);
     CHECK(!dosvm_disk_read(v, 0, sector) && disk_reads == reads + 33);
     CHECK(!dosvm_disk_read(v, 128, sector) && disk_reads == reads + 34);
+    /* LFN unbuffered scope bypasses a warm VM read-cache block. It reads
+     * only the requested sector and does not replace the buffered window. */
+    struct vfs_request unbuffered={.bypass_vm_cache=true,.now=provider_test_clock,.deadline=UINT64_MAX}; struct fs_request_scope scope;
+    reads=disk_reads; fs_request_enter(&scope,&unbuffered);
+    CHECK(!dosvm_disk_read(v,0,sector) && disk_reads==reads+1);
+    CHECK(!dosvm_disk_read(v,0,sector) && disk_reads==reads+2);
+    fs_request_leave(&scope);
+    CHECK(!dosvm_disk_read(v,0,sector) && disk_reads==reads+2);
     /* Coherent new and rewritten overlay sectors, including failed writes. */
     memset(data, 0xD4, sizeof(data));
     CHECK(!dosvm_disk_write(v, 2, data)); reads = disk_reads;
     CHECK(!dosvm_disk_read(v, 2, sector) && !memcmp(data, sector, 512) && disk_reads == reads);
+    fs_request_enter(&scope,&unbuffered); reads=disk_reads;
+    CHECK(!dosvm_disk_read(v,2,sector) && !memcmp(data,sector,512) && disk_reads==reads+1);
+    fs_request_leave(&scope);
     memset(data, 0xA8, sizeof(data)); short_write = true;
     CHECK(dosvm_disk_write(v, 2, data) == -V86_EIO); short_write = false;
     CHECK(!dosvm_disk_read(v, 2, sector) && sector[0] == 0xA8 && sector[511] == 0xD4);

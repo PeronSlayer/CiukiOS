@@ -1,0 +1,26 @@
+--- a/src/netif/ppp/auth.c
++++ b/src/netif/ppp/auth.c
+@@ -1010,9 +1010,9 @@
+   if (pcb->settings.user && pcb->settings.passwd) {
+     secretuserlen = strlen(pcb->settings.user);
+     secretpasswdlen = strlen(pcb->settings.passwd);
+-    if (secretuserlen == userlen
++    if ((secretuserlen == userlen || !secretuserlen)
+         && secretpasswdlen == passwdlen
+-        && !lwip_memcmp_consttime(auser, pcb->settings.user, userlen)
++        && (!secretuserlen || !lwip_memcmp_consttime(auser, pcb->settings.user, userlen))
+         && !lwip_memcmp_consttime(apasswd, pcb->settings.passwd, passwdlen) ) {
+       *msg = "Login ok";
+       *msglen = sizeof("Login ok")-1;
+@@ -1908,7 +1908,10 @@
+   LWIP_UNUSED_ARG(server);
+   LWIP_UNUSED_ARG(am_server);
+ 
+-  if (!client || !client[0] || !pcb->settings.user || !pcb->settings.passwd || strcmp(client, pcb->settings.user)) {
++  /* CiukiOS: an empty configured user name accepts any peer name, as the
++   * Windows Direct Cable Connection host checks only its password. */
++  if (!client || !client[0] || !pcb->settings.user || !pcb->settings.passwd ||
++      (pcb->settings.user[0] && strcmp(client, pcb->settings.user))) {
+     return 0;
+   }
+ 

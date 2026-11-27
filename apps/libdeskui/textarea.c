@@ -12,33 +12,20 @@
 /* Byte length of the character at i: a valid UTF-8 sequence or one byte. */
 static size_t ch_len(const char *s, size_t n, size_t i)
 {
-    unsigned char c = (unsigned char)s[i];
-    if (c < 0x80) return 1;
-    size_t need = c >= 0xc2 && c <= 0xdf ? 1 : c >= 0xe0 && c <= 0xef ? 2 : c >= 0xf0 && c <= 0xf4 ? 3 : 0;
-    if (!need || i + need >= n) return 1;
-    unsigned char c1 = (unsigned char)s[i + 1];
-    unsigned char lo = 0x80, hi = 0xbf;
-    if (c == 0xe0) lo = 0xa0; else if (c == 0xed) hi = 0x9f; else if (c == 0xf0) lo = 0x90; else if (c == 0xf4) hi = 0x8f;
-    if (c1 < lo || c1 > hi) return 1;
-    for (size_t k = 2; k <= need; k++) if (((unsigned char)s[i + k] & 0xc0) != 0x80) return 1;
-    return need + 1;
-}
-static size_t prev_char(const char *s, size_t n, size_t p)
-{
-    if (!p) return 0;
-    size_t q = p - 1;
-    while (q > 0 && p - q < 4 && ((unsigned char)s[q] & 0xc0) == 0x80) q--;
-    return ch_len(s, n, q) == p - q ? q : p - 1;
+    if(i>=n) return 0;
+    size_t len=du_emoji_cluster(s+i,n-i);
+    return len ? len : 1; /* counted editor buffers may contain embedded NUL */
 }
 static size_t next_of(const struct du_textarea *ta, size_t p) { return p >= ta->len ? ta->len : p + ch_len(ta->text, ta->len, p); }
-static size_t prev_of(const struct du_textarea *ta, size_t p) { return prev_char(ta->text, ta->len, p); }
-/* Move p back to the start of the character containing it. */
+static size_t prev_of(const struct du_textarea *ta, size_t p) { return du_emoji_previous(ta->text,p); }
+/* Snap even a byte offset between scalars of an emoji to its cluster start. */
 static size_t snap(const struct du_textarea *ta, size_t p)
 {
     if (p >= ta->len) return ta->len;
-    size_t q = p;
-    while (q > 0 && p - q < 3 && ((unsigned char)ta->text[q] & 0xc0) == 0x80) q--;
-    return q < p && q + ch_len(ta->text, ta->len, q) > p ? q : p;
+    size_t q=p;
+    while(q && ((unsigned char)ta->text[q]&0xc0)==0x80) q--;
+    size_t start=q ? du_emoji_previous(ta->text,q) : 0;
+    return start+ch_len(ta->text,ta->len,start)>p ? start : q;
 }
 static int cclass(unsigned char c)
 {
@@ -70,14 +57,32 @@ void du_ta_set_view(struct du_textarea *ta, unsigned cols, unsigned rows)
 
 /* ---- layout ------------------------------------------------------------- */
 
-static unsigned tab_adv(unsigned col) { return DU_TA_TAB - col % DU_TA_TAB; }
+static int unit(const struct du_textarea *ta) { return ta->font.width ? 1u : DU_TA_CELL_W; }
+static int line_height(const struct du_textarea *ta) { return ta->font.width ? ta->font.line_height : DU_TA_CELL_H; }
+static unsigned tab_adv(const struct du_textarea *ta, unsigned col)
+{ unsigned tab = DU_TA_TAB * (ta->font.width ? ta->font.space : 1u); return tab - col % tab; }
+static unsigned advance(const struct du_textarea *ta, size_t p, unsigned col)
+{
+    if (ta->text[p] == '\t') return tab_adv(ta, col);
+    if (du_emoji_lookup(ta->text+p,ta->len-p,NULL)>=0)
+        return ta->font.width ? ta->font.line_height : 2;
+    if (!ta->font.width) return 1;
+    unsigned w = ta->font.width(ta->font.ctx, ta->text+p, ch_len(ta->text, ta->len, p));
+    return w ? w : 1;
+}
+void du_ta_set_font(struct du_textarea *ta, const struct du_ta_font *font)
+{
+    ta->font = font ? *font : (struct du_ta_font){0};
+    if (!ta->font.line_height || !ta->font.space || !ta->font.draw) ta->font = (struct du_ta_font){0};
+    ta->vl_dirty=1; ta->left=0; ta->want_valid=0;
+}
 static unsigned cols_between(const struct du_textarea *ta, size_t from, size_t to)
 {
     unsigned col = 0;
     for (size_t p = from; p < to;) {
-        if (ta->text[p] == '\t') { col += tab_adv(col); p++; }
+        if (ta->text[p] == '\t') { col += tab_adv(ta, col); p++; }
         else if (ta->text[p] == '\n') p++;
-        else { col++; p += ch_len(ta->text, ta->len, p); }
+        else { col += advance(ta, p, col); p += ch_len(ta->text, ta->len, p); }
     }
     return col;
 }
@@ -96,15 +101,15 @@ static void layout(struct du_textarea *ta)
         size_t vstart = p, brk = p; int have = 0; unsigned col = 0;
         for (size_t q = p; q < e;) {
             unsigned char c = (unsigned char)ta->text[q];
-            if (c == ' ' || c == '\t') { col += c == '\t' ? tab_adv(col) : 1; q++; brk = q; have = 1; continue; }
+            if (c == ' ' || c == '\t') { col += advance(ta, q, col); q++; brk = q; have = 1; continue; }
             size_t n = ch_len(ta->text, ta->len, q);
-            if (width && col >= width) {
+            if (width && col && col + advance(ta, q, col) > width) {
                 size_t at = have && brk > vstart ? brk : q;
                 if (col > ta->maxcol) ta->maxcol = col;
                 ta->vl[ta->vl_count++] = (uint32_t)at; vstart = at; have = 0;
                 col = at == q ? 0 : cols_between(ta, at, q);
             }
-            col++; q += n;
+            col += advance(ta, q, col); q += n;
         }
         if (col > ta->maxcol) ta->maxcol = col;
         if (e >= ta->len) break;
@@ -138,9 +143,9 @@ static size_t offset_at(const struct du_textarea *ta, unsigned vi, unsigned col)
 {
     size_t p = ta->vl[vi], lim = vl_limit(ta, vi); unsigned c = 0;
     while (p < lim) {
-        unsigned w = ta->text[p] == '\t' ? tab_adv(c) : 1;
+        unsigned w = advance(ta, p, c);
         size_t n = ta->text[p] == '\t' ? 1 : ch_len(ta->text, ta->len, p);
-        if (c + w > col) break;
+        if (c + (ta->font.width ? (w+1)/2 : w) > col) break;
         c += w; p += n;
     }
     return p > lim ? lim : p;
@@ -204,6 +209,10 @@ static int replace_range(struct du_textarea *ta, size_t a, size_t b, const char 
     memcpy(ta->text + a, s, n);
     ta->len = ta->len - (b - a) + n;
     ta->cursor = ta->anchor = a + n;
+    if(ta->cursor<ta->len) {
+        size_t start=snap(ta,ta->cursor);
+        if(start<ta->cursor) ta->cursor=ta->anchor=start+ch_len(ta->text,ta->len,start);
+    }
     touched(ta);
     return 0;
 }
@@ -333,6 +342,15 @@ static int match_in(const char *buf, size_t blen, size_t i, const char *needle, 
 {
     if (i + n > blen) return 0;
     if (i && ((unsigned char)buf[i] & 0xc0) == 0x80) return 0; /* inside a character */
+    if (i) {
+        size_t prev=du_emoji_previous(buf,i);
+        if(prev+du_emoji_cluster(buf+prev,blen-prev)>i) return 0;
+    }
+    if(i+n<blen) {
+        if(((unsigned char)buf[i+n]&0xc0)==0x80) return 0;
+        size_t prev=du_emoji_previous(buf,i+n);
+        if(prev+du_emoji_cluster(buf+prev,blen-prev)>i+n) return 0;
+    }
     for (size_t k = 0; k < n; k++)
         if (fold((unsigned char)buf[i + k], match_case) != fold((unsigned char)needle[k], match_case)) return 0;
     return 1;
@@ -405,13 +423,13 @@ struct du_rect du_ta_caret(struct du_textarea *ta, struct du_rect box)
     struct geo g; geometry(ta,box,&g); unsigned line,col;
     locate(ta,ta->cursor,ta->affinity,&line,&col);
     if (line<ta->top || line>=ta->top+ta->rows || col<ta->left || col>ta->left+ta->cols) return (struct du_rect){0};
-    return du_intersection(g.text,(struct du_rect){g.text.x+DU_TA_PAD+((int)col-(int)ta->left)*DU_TA_CELL_W-1,
-        g.text.y+DU_TA_PAD+((int)line-(int)ta->top)*DU_TA_CELL_H+1,1,DU_TA_CELL_H-2});
+    return du_intersection(g.text,(struct du_rect){g.text.x+DU_TA_PAD+((int)col-(int)ta->left)*unit(ta)-1,
+        g.text.y+DU_TA_PAD+((int)line-(int)ta->top)*line_height(ta)+1,1,line_height(ta)-2});
 }
 void du_ta_fit(struct du_textarea *ta, struct du_rect box)
 {
     struct geo g; geometry(ta, box, &g);
-    int cols = (g.text.w - 2 * DU_TA_PAD) / DU_TA_CELL_W, rows = (g.text.h - 2 * DU_TA_PAD) / DU_TA_CELL_H;
+    int cols = (g.text.w - 2 * DU_TA_PAD) / unit(ta), rows = (g.text.h - 2 * DU_TA_PAD) / line_height(ta);
     du_ta_set_view(ta, cols > 0 ? (unsigned)cols : 1, rows > 0 ? (unsigned)rows : 1);
 }
 static struct du_sb vscroll(struct du_textarea *ta, const struct geo *g)
@@ -432,11 +450,11 @@ size_t du_ta_hit(struct du_textarea *ta, struct du_rect box, int x, int y)
     struct geo g; geometry(ta, box, &g);
     layout(ta);
     int row = y - (g.text.y + DU_TA_PAD), vi;
-    if (row < 0) { unsigned back = (unsigned)((-row + DU_TA_CELL_H - 1) / DU_TA_CELL_H); vi = ta->top > back ? (int)(ta->top - back) : 0; }
-    else vi = (int)ta->top + row / DU_TA_CELL_H;
+    if (row < 0) { unsigned back = (unsigned)((-row + line_height(ta) - 1) / line_height(ta)); vi = ta->top > back ? (int)(ta->top - back) : 0; }
+    else vi = (int)ta->top + row / line_height(ta);
     if (vi >= (int)ta->vl_count) vi = (int)ta->vl_count - 1;
-    int cx = x - (g.text.x + DU_TA_PAD) + DU_TA_CELL_W / 2;
-    int col = cx < 0 ? 0 : cx / DU_TA_CELL_W;
+    int cx = x - (g.text.x + DU_TA_PAD) + unit(ta) / 2;
+    int col = cx < 0 ? 0 : cx / unit(ta);
     return offset_at(ta, (unsigned)vi, (unsigned)col + ta->left);
 }
 static void reveal_pointer(struct du_textarea *ta)
@@ -493,6 +511,7 @@ int du_ta_key(struct du_textarea *ta, unsigned code, unsigned modifiers)
     if (modifiers & DU_ALT) return 0;
     ta->selection.ns = 0;
     if (ctrl) {
+        if (code == 0x2c) return du_ta_undo(ta)==0;
         if (code == 0x1e) { du_ta_select_all(ta); return 1; }
         if (code == 0x2e || code == 0x2d) {
             size_t a, b; du_ta_selection(ta, &a, &b);
@@ -502,7 +521,8 @@ int du_ta_key(struct du_textarea *ta, unsigned code, unsigned modifiers)
         }
         if (code == 0x2f) {
             const char *s = du_clipboard_get();
-            du_ta_insert(ta, s, strlen(s), DU_TA_EDIT_OTHER); return 1;
+            if(du_clipboard_paste_ready())du_ta_insert(ta, s, strlen(s), DU_TA_EDIT_OTHER);
+            return 1;
         }
     }
     switch (code) {
@@ -568,7 +588,7 @@ void du_ta_draw(struct du_canvas *c, struct du_rect box, struct du_textarea *ta,
             if (!p || ta->text[p-1] == '\n') {
                 char label[16]; snprintf(label, sizeof(label), "%u", logical);
                 du_text_font(c, desk_theme->font_mono, gutter.x + 38 - du_text_width_font(desk_theme->font_mono,label),
-                             gutter.y + DU_TA_PAD + (int)row * DU_TA_CELL_H + 2, label, DU_GRAY);
+                             gutter.y + DU_TA_PAD + (int)row * line_height(ta) + 2, label, DU_GRAY);
             }
             size_t end = vl_end(ta,ta->top + row);
             if (end < ta->len && ta->text[end] == '\n') ++logical;
@@ -576,33 +596,40 @@ void du_ta_draw(struct du_canvas *c, struct du_rect box, struct du_textarea *ta,
     }
     c->clip = du_intersection(saved, g.text);
     size_t a, b; du_ta_selection(ta, &a, &b);
-    int ox = g.text.x + DU_TA_PAD, oy = g.text.y + DU_TA_PAD, glyph_dy = (DU_TA_CELL_H - desk_font_cap(desk_theme->font_mono)) / 2 - 1;
+    int ox = g.text.x + DU_TA_PAD, oy = g.text.y + DU_TA_PAD, glyph_dy = (line_height(ta) - desk_font_cap(desk_theme->font_mono)) / 2 - 1;
     uint32_t sel_bg = focused ? DU_SELECT : DU_GRAY;
     for (unsigned n = 0; n < ta->rows && ta->top + n < ta->vl_count; n++) {
-        unsigned vi = ta->top + n; int y = oy + (int)n * DU_TA_CELL_H;
+        unsigned vi = ta->top + n; int y = oy + (int)n * line_height(ta);
         size_t p = ta->vl[vi], end = vl_end(ta, vi); unsigned col = 0;
         while (p < end && col < ta->left + ta->cols) {
             unsigned char ch = (unsigned char)ta->text[p];
-            unsigned w = ch == '\t' ? tab_adv(col) : 1; size_t len = ch == '\t' ? 1 : ch_len(ta->text, ta->len, p);
+            unsigned w = advance(ta, p, col); size_t len = ch == '\t' ? 1 : ch_len(ta->text, ta->len, p);
             if (col + w > ta->left) {
-                int x = ox + ((int)col - (int)ta->left) * DU_TA_CELL_W;
+                int x = ox + ((int)col - (int)ta->left) * unit(ta);
                 int sel = p >= a && p < b;
-                if (sel) du_fill(c, (struct du_rect){x, y, (int)w * DU_TA_CELL_W, DU_TA_CELL_H}, sel_bg);
+                if (sel) du_fill(c, (struct du_rect){x, y, (int)w * unit(ta), line_height(ta)}, sel_bg);
                 if (ch != '\t') {
                     size_t used; unsigned cp = len == 1 ? ch : desk_utf8_decode(ta->text + p, &used);
                     uint32_t ink = ta->colour ? ta->colour(ta->colour_ctx, p, DU_INK) : DU_INK;
-                    draw_char(c, x, y + glyph_dy, cp, sel ? DU_SELECT_INK : ink, ta->bold);
+                    int emoji=du_emoji_lookup(ta->text+p,len,NULL);
+                    if(emoji>=0) {
+                        struct desk_paint paint={c->pixels,c->width,c->height,c->clip.x,c->clip.y,c->clip.w,c->clip.h};
+                        int size=ta->font.width ? (int)ta->font.line_height : 12;
+                        desk_emoji_paint(&paint,emoji,x,y+size-2,size,sel ? DU_SELECT_INK : ink);
+                    } else if (ta->font.draw) ta->font.draw(ta->font.ctx, c, x, y + (int)ta->font.ascent,
+                        ta->text+p, len, sel ? DU_SELECT_INK : ink);
+                    else draw_char(c, x, y + glyph_dy, cp, sel ? DU_SELECT_INK : ink, ta->bold);
                 }
             }
             col += w; p += len;
         }
         if (end < ta->len && ta->text[end] == '\n' && a <= end && b > end && col >= ta->left && col < ta->left + ta->cols)
-            du_fill(c, (struct du_rect){ox + ((int)col - (int)ta->left) * DU_TA_CELL_W, y, DU_TA_CELL_W, DU_TA_CELL_H}, sel_bg);
+            du_fill(c, (struct du_rect){ox + ((int)col - (int)ta->left) * unit(ta), y, unit(ta), line_height(ta)}, sel_bg);
     }
     if (focused && !ta->caret_hidden && a == b) {
         unsigned vi, col; locate(ta, ta->cursor, ta->affinity, &vi, &col);
         if (vi >= ta->top && vi < ta->top + ta->rows && col >= ta->left && col <= ta->left + ta->cols)
-            du_vline(c, ox + ((int)col - (int)ta->left) * DU_TA_CELL_W - 1, oy + (int)(vi - ta->top) * DU_TA_CELL_H + 1, DU_TA_CELL_H - 2, DU_INK);
+            du_vline(c, ox + ((int)col - (int)ta->left) * unit(ta) - 1, oy + (int)(vi - ta->top) * line_height(ta) + 1, line_height(ta) - 2, DU_INK);
     }
     c->clip = du_intersection(saved, g.body);
     struct du_sb v = vscroll(ta, &g);

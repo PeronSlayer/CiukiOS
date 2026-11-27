@@ -1,0 +1,13 @@
+CiukiOS Wine 10.0: actxprxy-msvcrt
+Pinned base: b073859675060c9211fcbccfd90e4e87520dc2c2
+Modified by CiukiOS, 2026-11-11 (fx-bc-oleoop). LGPL-2.1-or-later.
+
+--- a/dlls/actxprxy/Makefile.in
++++ b/dlls/actxprxy/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = actxprxy.dll
+-IMPORTS   = uuid oleaut32 ole32 rpcrt4
++IMPORTS   = uuid oleaut32 ole32 rpcrt4 msvcrt
+ 
+ SOURCES = \
+ 	actxprxy_activscp.idl \

@@ -22,6 +22,15 @@
 #define USB_PERIODIC_WATCHDOG_MS 20u
 #define USB_HID_FALLBACK_MS 4u /* only unrouteable/revoked or proven lost IRQ */
 #define USB_IRQ_GRACE_MS 2u /* exceeds EHCI's configured 1 ms ITC */
+#define USB_RH_POLL_MS 250u   /* fx-usbstick: Linux hcd.c rh_timer period (HZ/4) */
+#define USB_RH_STALL_MS 2000u /* a pending root-port change unserviced this long is recorded */
+/* fx-usbstick round 2: a topology worker that stays in one non-idle phase
+ * this long is named by `[usb] worker stuck` (repeated every
+ * USB_WORKER_STUCK_REPEAT_MS while it lasts). Longer than the 20 s bind
+ * deadline (USB_BIND_TIMEOUT_MS), shorter than Linux's 120 s hung-task
+ * timeout (kernel/hung_task.c CONFIG_DEFAULT_HUNG_TASK_TIMEOUT). */
+#define USB_WORKER_STUCK_MS 30000u
+#define USB_WORKER_STUCK_REPEAT_MS 120000u
 #define USB_HID_TRACE_LIMIT 16u
 #define USB_PORT_ACTION_TRACE_LIMIT 32u
 #define USB_BULK_TIMEOUT_MS 10000u
@@ -81,17 +90,22 @@
  * or is off the QH element is unlinked, retired and relinked once. */
 #define USB_UHCI_ADVANCE_FRAMES 4u
 #define USB_BULK_STALL_MS 200u
-#define USB_HID_DESCRIPTOR_MAX 512u
+#define USB_HID_DESCRIPTOR_MAX 2040u
 #define USB_MOUSE_REPORTS 8u
 struct usb_mouse_field { uint16_t bit; uint8_t size; };
+/* fx-rclick: HID buttons 1-5 (left, right, middle, side, extra; Linux
+ * hid-input maps Button 4/5 to BTN_SIDE/BTN_EXTRA), the same five the PS/2
+ * IntelliMouse Explorer decoder reports (input.h INPUT_SIDE/INPUT_EXTRA). */
+#define USB_MOUSE_BUTTONS 5u
 struct usb_mouse_report {
-    struct usb_mouse_field x, y, wheel, pan, buttons[3];
+    struct usb_mouse_field x, y, wheel, pan, buttons[USB_MOUSE_BUTTONS];
     uint16_t bits;
     uint8_t id, button_count;
 };
 struct usb_mouse_input {
     int32_t x, y, wheel, pan;
-    uint8_t buttons; /* public left/right/middle bitmap */
+    uint8_t buttons; /* left/right/middle/side/extra bitmap */
+    uint8_t report;  /* index of the descriptor's mouse report the buttons belong to (0 for the boot protocol) */
 };
 #define USB_PID_SETUP 0x2du
 #define USB_PID_IN 0x69u
@@ -149,9 +163,14 @@ struct usb_packet_trace {
     uint8_t endpoint, pid, toggle;
     bool valid;
 };
+struct usb_force;
 struct usb_hid {
     uint8_t interface, protocol, endpoint, packet, interval, toggle;
     uint8_t previous[8], leds;
+    /* fx-phantomclick: the buttons each mouse report last carried (Linux
+     * hid-input keeps the state per field); previous[0] stays the device's
+     * merged level that has been published. */
+    uint8_t mouse_buttons[USB_MOUSE_REPORTS];
     uint8_t report_records, key_records, poll_records, latency_records;
     uint8_t pipe_state; /* 0 idle, 1 linked, 2 retiring */
     uint16_t repeat_key, report_length, pipe_frame, retire_frame;
@@ -165,7 +184,15 @@ struct usb_hid {
     struct usb_mouse_report mouse[USB_MOUSE_REPORTS];
     uint8_t mouse_reports;
     bool report_protocol, report_ids;
+    struct usb_force *force; /* exact descriptor-derived PID reports; retained */
     struct usb_hid_reports *reports; /* bounded, retained with monotonic device record */
+    /* fx-usbhid: the Linux HID core's device for this interface, or NULL. */
+    struct ciuki_hid *linux_hid;
+    struct usb_device *linux_owner;
+    /* fx-usbhid: a report longer than one packet, collected until the
+     * transfer's short packet (NULL when every report fits one packet). */
+    uint8_t *assembly;
+    uint16_t assembly_cap, assembled;
 };
 struct usb_storage_trace {
     struct usb_packet_trace packet;
@@ -196,6 +223,10 @@ struct usb_storage {
     struct usb_storage_trace trace;
     uint8_t interface, in, out, in_toggle, out_toggle;
     uint16_t in_packet, out_packet;
+    /* fx-usbstick: bcdDevice of the device descriptor, set by usb_enumerate
+     * after usb_parse_config; unusual_devs.h entries match on it (Linux
+     * v6.12 USB_DEVICE_VER, drivers/usb/storage/usual-tables.c). */
+    uint16_t bcd_device;
     uint8_t sense_key, asc, ascq;
     bool bound, online, published, ejected, write_protected, fault_logged, quarantine_logged;
     unsigned command_errors; /* fx-17: CHECK CONDITION READ/WRITE failures kept online */
@@ -210,7 +241,57 @@ struct usb_storage {
     /* f1-96b: QH elements advanced by hand (early-Intel erratum) and data
      * stages relinked once after a stall, for this device. */
     uint32_t advance_fixes, relinks;
+    /* fx-usbstick: Linux v6.12 usb-storage/sd state of this binding.
+     * quirks: us->fflags (US_FL_* of include/linux/usb_usual.h) from the
+     * matched unusual_devs.h entry plus run-time additions (IGNORE_RESIDUE
+     * auto-detection, SANE_SENSE/BAD_SENSE); quirk_entry: index of the
+     * matched usb_storage_usb_ids[] entry, -1 none; subclass/protocol after
+     * the entry's overrides (usb.c get_device_info); scsi_level as
+     * scsi_scan.c derives it from INQUIRY; csw_signature: us->bcs_signature,
+     * the first CSW signature seen (transport.c); use_16_for_rw: sd.c, the
+     * capacity exceeds 0xffffffff blocks, READ(16)/WRITE(16) are used;
+     * read10_*: US_FL_INITIAL_READ10 state (transport.c). */
+    uint32_t quirks;
+    int16_t quirk_entry;
+    uint8_t subclass, protocol, max_lun, scsi_level, cbw_length;
+    uint32_t csw_signature;
+    bool use_16_for_rw, read10_worked, read10_redo;
+    /* fx-usbstick round 2: Linux v6.12 sd medium state (drivers/scsi/sd.c,
+     * scsi_lib.c). removable: sdev->removable (INQUIRY RMB), also set by a
+     * MEDIUM NOT PRESENT answer; medium_present: sdkp->media_present;
+     * media_changed: sdev->changed (a UNIT ATTENTION, or MEDIUM NOT PRESENT,
+     * on a published removable medium: READ/WRITE are refused until the
+     * worker's medium check revalidated it, sd_setup_read_write_cmnd);
+     * revalidating: that sd_revalidate_disk is running under a bind-like
+     * deadline. bounce: one logical block (bounce_bytes) for the partial
+     * blocks of a medium whose logical block exceeds 512 bytes (I1),
+     * allocated once and kept with the record. media_poll_*: the
+     * usb_storage_media_poll handshake with the worker, under
+     * requests.lock (requested and completed sequence, the last result);
+     * media_changes: storage_removable_media_changed calls made.
+     * fx-usbstick round 3 (Windows classpnp ClassInterpretSenseInfo and
+     * FastFAT FatPerformVerify/FatVerifyVolume): media_attention, the change
+     * is a UNIT ATTENTION other than MEDIUM NOT PRESENT on a present medium
+     * (classpnp: DO_VERIFY_VOLUME, STATUS_VERIFY_REQUIRED), so the medium is
+     * verified before it is retired; media_verifies counts the verifies that
+     * kept the medium, media_verify_failures the ones that did not. */
+    bool removable, medium_present, media_changed, revalidating, media_attention;
+    uint8_t *bounce;
+    uint32_t bounce_bytes;
+    uint32_t media_poll_requests, media_poll_done, media_changes;
+    uint32_t media_verifies, media_verify_failures;
+    int media_poll_result;
 };
+/* fx-usbstick: Linux SCSI levels (include/scsi/scsi.h) used by usb-storage. */
+#define USB_SCSI_LEVEL_SPC_2 5u
+/* drivers/scsi/sd.h SD_LAST_BUGGY_SECTORS: commands never cross into the
+ * last 8 blocks with more than one block (sd_setup_read_write_cmnd with
+ * last_sector_bug, which scsiglue.c device_configure sets for USB disks). */
+#define USB_STORAGE_LAST_BUGGY_SECTORS 8u
+/* drivers/scsi/scsi.h SCSI_SENSE_BUFFERSIZE: REQUEST SENSE allocation with
+ * US_FL_SANE_SENSE; US_SENSE_SIZE (18) otherwise (transport.c). */
+#define USB_STORAGE_SANE_SENSE_BYTES 96u
+#define USB_STORAGE_SENSE_BYTES 18u
 /* Coalesce suppressed events; root and external-hub ports use the same budget. */
 struct usb_port_log {
     uint64_t next_record;
@@ -287,6 +368,13 @@ struct usb_host {
     bool attempted, ready, quarantined, touched, owned, busy;
     bool suspended, sleep_ready;
     uint32_t sleep_regs[12];
+    /* standby: why the last resume could not keep the controller's context
+     * (NULL when it did), the end of the post-resume window in which a HID
+     * failure resets the bus instead of quarantining the device, and the
+     * number of controller resets done by resume. */
+    const char *resume_reason;
+    uint64_t resume_grace_until;
+    unsigned resume_resets;
     bool irq_attached, irq_pending;
     bool completion_irq, irq_fallback;
     uint64_t completion_interrupts;
@@ -305,13 +393,58 @@ struct usb_host {
     volatile bool quiescing;
     unsigned scan_count;
     uint64_t next_scan, scan_window;
+    /* fx-usbstick: root-hub status polling outside the topology worker, as
+     * Linux v6.12 drivers/usb/core/hcd.c rh_timer_func ->
+     * usb_hcd_poll_rh_status every 250 ms and uhci-hub.c
+     * uhci_hub_status_data (UHCI has no root-hub change interrupt). The
+     * poll (usb_rh_poll, a kernel timer on the deferred-work thread) only
+     * reads PORTSC: a change bit or a connection that differs from the
+     * worker's last view marks the port pending and wakes the worker with a
+     * device service deadline; the worker's scan clears the mask. A change
+     * still unserviced after USB_RH_STALL_MS is recorded once with the
+     * worker's state (busy reservation and its taker, suspended, ready). */
+    struct ktimer rh_timer;
+    uint32_t rh_generation;
+    volatile uint32_t rh_pending;     /* root ports with an unserviced change */
+    uint64_t rh_pending_since, rh_last_scan;
+    unsigned rh_polls, rh_changes, rh_scans, rh_pending_scans;
+    bool rh_stall_reported;
+    void *rh_worker;                  /* struct task * of the topology worker */
+    uintptr_t busy_site;              /* return address of the reservation's taker */
+    /* fx-usbstick round 2: what the topology worker is doing, so a worker
+     * stuck in a wait is named: usb_worker_watch (`[usb] worker stuck`,
+     * from the poll timer, as Linux v6.12 kernel/hung_task.c names a task
+     * blocked too long), the roothub stall record and usb_worker_report
+     * (the hang diagnostics' dump). Written by the worker only (its own
+     * turns; any caller when no worker exists: host harnesses), read
+     * without locks: plain words, a static phase string. */
+    const char *worker_phase;         /* NULL before the first turn */
+    uint64_t worker_since;            /* ms when the phase began */
+    uintptr_t worker_wait_site;       /* caller waiting for the reservation, 0 otherwise */
+    uint64_t worker_stuck_reported;   /* ms of the last stuck record of this phase */
+    unsigned worker_stuck_records;
     fs_lock transfer_lock; /* short DMA/state mutex; always free across sleeps */
     struct usb_device devices[USB_DEVICE_MAX];
 };
 extern const struct usb_hc_ops usb_uhci_ops, usb_ohci_ops, usb_ehci_ops;
 int usb_ehci_activate(struct usb_host *, struct usb_host *, unsigned);
+/* standby: the controllers' resume returns 0 when the controller kept its
+ * context, 1 when the firmware reset or reprogrammed it (Linux v6.12
+ * uhci_check_and_reset_hc, ohci_rh_resume, ehci_resume "lost power"), or a
+ * negative error; the core then resets the controller and re-enumerates. */
 int usb_uhci_suspend(struct usb_host *);
 int usb_uhci_resume(struct usb_host *);
+void usb_uhci_finish_reset(struct usb_host *);
+int usb_resume_bus_master(struct usb_host *);
+#define USB_RESUME_GRACE_MS 5000u
+/* fx-rclick: firmware USB legacy support re-armed after the handoff
+ * (uhci.c). The core checks every owned UHCI at each topology scan and after
+ * each APM BIOS call (usb_legacy_recheck, weak for the APM platform). */
+int usb_uhci_legacy_check(struct usb_host *, unsigned *legsup);
+unsigned usb_hid_locator(struct usb_device *, struct usb_hid *);   /* the HID extension's device id */
+void usb_legacy_recheck(const char *when);
+void usb_host_legacy_check(struct usb_host *, const char *when);
+unsigned usb_legacy_rearms(void);
 int usb_ohci_suspend(struct usb_host *);
 int usb_ohci_resume(struct usb_host *);
 int usb_ehci_suspend(struct usb_host *);
@@ -380,6 +513,23 @@ int usb_enumerate(struct usb_host *, unsigned root, unsigned parent, unsigned po
 uint32_t usb_unrecognized_devices(void);
 int usb_parse_config(struct usb_device *, const uint8_t *, unsigned);
 void usb_step(struct usb_host *);
+/* fx-usbstick: one root-hub status poll (the 250 ms timer's body; host
+ * fixtures call it directly). True while a root-port change waits for the
+ * topology worker, which the caller then wakes. Reads PORTSC only. */
+bool usb_rh_poll(struct usb_host *);
+/* fx-usbstick round 2: called by the poll timer with the poll; records a
+ * worker stuck in one phase (see USB_WORKER_STUCK_MS). */
+void usb_worker_watch(struct usb_host *);
+/* One line per controller worker (task, phase and its age, the wait site,
+ * the reservation and its taker, pending root ports), for the hang
+ * diagnostics' dump: no lock, no allocation, no I/O, callable with
+ * interrupts off. Returns the length written (snprintf rules). `live` is
+ * the hang reporter signature's flag; nothing here reads hardware. */
+int usb_worker_report(char *out, size_t cap, bool live);
+/* fx-hangdiag2 registration, same signature as its display reporter
+ * (hd_display_report). Weak: usb_init registers only when the image has the
+ * hang diagnostics; their dump then prints `[hangdiag] usb <report>`. */
+void hangdiag_usb_reporter(int (*)(char *, size_t, bool)) __attribute__((weak));
 void usb_host_take(struct usb_host *); /* reserves serialized general/BOT slot */
 bool usb_host_take_until(struct usb_host *, uint64_t deadline);
 void usb_host_drop(struct usb_host *);
@@ -415,6 +565,12 @@ void usb_storage_detach(struct usb_device *); /* host lock held, no namespace I/
 struct storage;
 int usb_storage_eject(struct storage *, unsigned drive, uint32_t generation);
 void usb_storage_service(struct usb_host *); /* host lock NOT held */
+/* fx-usbstick round 2 (I2): ask the worker of dev's USB reader to poll its
+ * medium now (TEST UNIT READY, Linux sd_check_events) and wait, bounded by
+ * timeout_ms, until that poll and any storage_removable_media_changed call
+ * it made completed. Task context, no VFS/storage lock held. 0: a medium is
+ * present and published; -FS_ENXIO: no medium; another negative FS_E*. */
+int usb_storage_media_poll(struct blkdev *, uint32_t timeout_ms);
 bool usb_mouse_wheel_layout(const uint8_t *, unsigned);
 bool usb_mouse_parse(struct usb_hid *, const uint8_t *, unsigned);
 /* 1 mouse report, 0 unrelated ID, negative malformed report. No state/log I/O. */

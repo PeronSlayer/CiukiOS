@@ -1,4 +1,4 @@
-"""Sequential native-driver tests; UBSan, optional ASan with default leak checks."""
+"""Mach64 hardware-check page dispatch (the 2D owner is the X.Org DDX: test_mach64_ddx.py)."""
 from pathlib import Path
 import os
 import subprocess
@@ -17,7 +17,12 @@ class Mach64Tests(unittest.TestCase):
                 code = (ROOT / 'src/kernel/core/hardware_check.c').read_text()
                 first = code.index('static void accelerator_compare(')
                 last = code.index('\nstatic void audio_check(', first)
-                (Path(tmp) / 'display_check_page.inc').write_text(code[first:last])
+                # fx-kmod K2: the page calls the registry's entry points through the weak
+                # declarations at the top of hardware_check.c; the extract keeps them.
+                weak = [line for line in code.splitlines() if line.startswith('#pragma weak ') and
+                        line.split()[2] in ('display_driver_enter', 'display_driver_leave',
+                                            'display_driver_is_stub', 'fbdev_accel_stub_load')]
+                (Path(tmp) / 'display_check_page.inc').write_text('\n'.join(weak) + '\n' + code[first:last])
             sanitizer = 'address,undefined' if os.environ.get('CIUKI_DISPLAY_ASAN') else 'undefined'
             subprocess.run(['clang', '-std=c17', '-O1', '-g', '-Wall', '-Wextra', '-Werror',
                 '-fsanitize=' + sanitizer, '-fno-sanitize-recover=undefined',
@@ -26,12 +31,9 @@ class Mach64Tests(unittest.TestCase):
                 *(str(ROOT / s) for s in extra), str(ROOT/'tests/host/display_driver_stubs.c'), '-o', str(binary)], check=True)
             subprocess.run([str(binary)], check=True)
 
-    def test_engine(self):
-        self.run_host('tests/host/mach64_engine_test.c', ['src/kernel/drivers/video/swdib.c'])
-
-    def test_registry_and_framebuffer(self):
-        self.run_host('tests/host/mach64_driver_test.c', ['src/kernel/lib/fmt.c'])
-
+    # fx-gap61 (mach64ddx): the Haiku-derived engine and its fake-register
+    # fixtures (engine, registry/framebuffer) were retired with the 2D owner;
+    # the X.Org DDX port is covered by test_mach64_ddx.py.
     def test_hardware_check_page(self):
         self.run_host('tests/host/mach64_hardware_check_test.c', ['src/kernel/lib/fmt.c'], page=True)
 

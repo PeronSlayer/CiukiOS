@@ -10,7 +10,7 @@
 #pragma GCC diagnostic ignored "-Wunused-parameter"
 #include "setlocale.h" /* upstream inline fallbacks have unused parameters */
 #pragma GCC diagnostic pop
-#include "regional_model.h"
+#include "regional_file.h"
 
 extern struct __locale_t __global_locale;
 static int selected[_LC_LAST];
@@ -20,25 +20,15 @@ static struct lc_time_T time_table;
 static char date_picture[192],time_picture[192],long_picture[192],combined_picture[400];
 static char all_names[_LC_LAST*(ENCODING_LEN+1)];
 
-/* Small bounded streaming read; a failed/oversized file yields defaults. */
+/* fx-settings-save: the machine desktop.cfg gives the defaults and the
+ * session's own desktop.cfg overrides them (regional_file.h); before, only
+ * the machine file was read and a user's Regional Settings never reached
+ * setlocale(LC_ALL, ""). */
 static void system_region(struct regional *r)
 {
-    reg_defaults(r,0);
     int saved=errno;
-    FILE *f=fopen(REG_FILE,"rb");
-    if(f) {
-        char line[160]; unsigned used=0,total=0; int c,long_line=0;
-        while((c=fgetc(f))!=EOF && ++total<=32768) {
-            if(c=='\n') {
-                if(!long_line) { line[used]=0; reg_line(r,line); }
-                used=0; long_line=0;
-            } else if(used+1<sizeof(line)) line[used++]=(char)c; else long_line=1;
-        }
-        if(total>32768 || ferror(f)) reg_defaults(r,0);
-        else if(used && !long_line) { line[used]=0; reg_line(r,line); }
-        fclose(f);
-    }
-    reg_sanitize(r); errno=saved;
+    reg_session_region(r,REG_FILE,reg_session_file());
+    errno=saved;
 }
 static const char *locale_name(int id) { return id==2?"it_IT":id==1?"en_US":"C"; }
 static const char *environment(int category)

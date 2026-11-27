@@ -1,0 +1,604 @@
+CiukiOS browser area round 4 (fx-nsresponsive, lead decision 2026-11-20: no input lag at all): the wheel and the scroll bars move the
+last painted frame inside a yield turn while a layout or script runs (gui.c), with scroll markers for queued page events
+(libnsfb_event.h, fbtk/event.c) and the held scroll bar (fbtk/scroll.c); a cancel request cuts a layout pass (layout.c, html.c:
+no error, the content is neither painted nor hit tested until a new pass) and a paint; the host twin's input hook (ram.c).
+
+--- a/libnsfb/include/libnsfb_event.h
++++ b/libnsfb/include/libnsfb_event.h
+@@ -19,7 +19,11 @@
+     NSFB_EVENT_MOVE_RELATIVE,
+     NSFB_EVENT_MOVE_ABSOLUTE,
+     NSFB_EVENT_RESIZE,
+-    NSFB_EVENT_TEXT = 0x100
++    NSFB_EVENT_TEXT = 0x100,
++    /* CiukiOS browser area round 4: the view was scrolled by value.vector
++     * (x, y) while an operation ran; events queued before this marker were
++     * aimed at the view before that scroll (NetSurf frontends/framebuffer). */
++    NSFB_EVENT_CIUKI_SCROLLED = 0x101
+ };
+ 
+ 
+--- a/libnsfb/src/surface/ram.c
++++ b/libnsfb/src/surface/ram.c
+@@ -121,11 +121,17 @@
+     return 0;
+ }
+ 
++/* CiukiOS browser area round 4: the host twin's input (NetSurf
++ * frontends/framebuffer/ciuki/responsive.c host probe); NULL otherwise. */
++bool (*nsfb_ram_input_hook)(nsfb_t *nsfb, nsfb_event_t *event);
++
+ static bool ram_input(nsfb_t *nsfb, nsfb_event_t *event, int timeout)
+ {
++    UNUSED(timeout);
++    if (nsfb_ram_input_hook != NULL)
++        return nsfb_ram_input_hook(nsfb, event);
+     UNUSED(nsfb);
+     UNUSED(event);
+-    UNUSED(timeout);
+     return false;
+ }
+ 
+--- a/netsurf/content/handlers/html/html.c
++++ b/netsurf/content/handlers/html/html.c
+@@ -1177,6 +1177,25 @@
+     /* The callback can release c; never use it after broadcasting. */
+ }
+ 
++/* CiukiOS browser area round 4: a pass cut by a cancel request (Stop, Back,
++ * Close, the address box: framebuffer/ciuki/responsive.h) is laid out again
++ * once the content is shown again, unless its window is loading another
++ * page (the old page is being left: its next redraw asks again). */
++static void ciuki_layout_retry(void *context)
++{
++    struct content *c=context;
++    html_content *htmlc=(html_content *)c;
++    if (!htmlc->ciuki_layout_cancelled || c->locked || htmlc->ciuki_layout_failed) return;
++    if (c->status != CONTENT_STATUS_READY && c->status != CONTENT_STATUS_DONE) return;
++    if (htmlc->bw != NULL && htmlc->bw->loading_content != NULL) return;
++    content__reformat(c, false, c->available_width, c->available_height);
++}
++void ciuki_html_layout_retry_request(struct content *c);
++void ciuki_html_layout_retry_request(struct content *c)
++{
++    guit->misc->schedule(0, ciuki_layout_retry, c);
++}
++
+ static void html_reformat(struct content *c, int width, int height)
+ {
+ 	html_content *htmlc = (html_content *) c;
+@@ -1199,7 +1218,16 @@
+ 			INTTOFIX(height), htmlc->unit_len_ctx.device_dpi);
+ 	htmlc->unit_len_ctx.root_style = htmlc->layout->style;
+ 
+-	if (!layout_document(htmlc, width, height)) {
++	bool ciuki_ok = layout_document(htmlc, width, height);
++	if (!ciuki_ok && ciuki_layout_last_cause() == CIUKI_LAYOUT_CANCELLED) {
++        /* Browser area round 4: cut by a cancel request. Not an error: the
++         * extents stay those of the last complete pass; html_redraw and the
++         * mouse handlers wait for the next one (ciuki_layout_retry). */
++        htmlc->reflowing=false;htmlc->ciuki_layout_cancelled=true;
++        return;
++    }
++	htmlc->ciuki_layout_cancelled=false;
++	if (!ciuki_ok) {
+         htmlc->reflowing=false;htmlc->ciuki_layout_failed=true;c->ciuki_layout_rejected=true;
+         c->width=1;c->height=1;
+         nsurl *ciuki_url=content_get_url(c);
+@@ -1345,6 +1373,7 @@
+ static void html_destroy(struct content *c)
+ {
+     guit->misc->schedule(-1,ciuki_layout_error,c);
++    guit->misc->schedule(-1,ciuki_layout_retry,c);
+ 	html_content *html = (html_content *) c;
+ 	struct form *f, *g;
+ 
+--- a/netsurf/content/handlers/html/interaction.c
++++ b/netsurf/content/handlers/html/interaction.c
+@@ -1478,6 +1478,8 @@
+ {
+ 	html_content *html = (html_content *)c;
+     if (html->ciuki_layout_failed) return NSERROR_STOPPED;
++    /* CiukiOS browser area round 4: no hit test on a pass a cancel cut */
++    if (html->ciuki_layout_cancelled) return NSERROR_OK;
+ 	nserror res;
+ 
+ 	/* handle open select menu */
+--- a/netsurf/content/handlers/html/layout.c
++++ b/netsurf/content/handlers/html/layout.c
+@@ -5749,6 +5749,10 @@
+ {
+ 	for (; box != NULL; box = box->next) {
+ 		LAYOUT_SLICE_POINT();
++		/* CiukiOS browser area round 4: a cancel request stops the walk;
++		 * the next pass forgets the whole tree again */
++		if (ciuki_layout_cancel_now())
++			return;
+ 		if (box->type == BOX_TEXT) {
+ 			box->width = UNKNOWN_WIDTH;
+ 			box->flags &= ~MEASURED;
+@@ -5902,6 +5906,7 @@
+ 	if (height >= 0)
+ 		height = CIUKI_PX2LU(height);
+ 	layout_forget_measures(doc);
++	if (ciuki_layout_cancel_now()) return false;
+ 
+ 	layout_minmax_block(doc, font_func, content);
+     if (ciuki_layout_expired()) return false;
+@@ -5943,6 +5948,10 @@
+ 	layout_position_absolute(doc, doc, 0, 0, content);
+ 	layout_position_relative(&content->unit_len_ctx, doc, doc, 0, 0);
+ 
++	/* CiukiOS browser area round 4: positioned boxes may have been cut by
++	 * the time limit or a cancel request; the bounding boxes below need
++	 * every box laid out */
++	if (ciuki_layout_expired()) return false;
+ 	snap_unit_ctx = &content->unit_len_ctx;
+ 	layout_snap_box(doc, 0, 0, 0, 0);
+ 	snap_unit_ctx = NULL;
+@@ -5972,7 +5981,10 @@
+ {
+     nsurl *url=content_get_url(&content->base);
+     struct ciuki_font_work work=ciuki_font_work_read();
+-    struct ciuki_layout_span span=ciuki_layout_begin_limit(!ciuki_layout_local_url(url?nsurl_access(url):NULL),
++    /* CiukiOS browser area round 4: a cancel request may cut the pass
++     * (framebuffer/ciuki/responsive.h, budget.h). */
++    struct ciuki_layout_span span=ciuki_layout_begin_cancellable(
++        !ciuki_layout_local_url(url?nsurl_access(url):NULL),
+         ciuki_layout_document_window(&content->base,content->page?NULL:content->bw)?CIUKI_LAYOUT_DOCUMENT_LIMIT_NS:CIUKI_LAYOUT_LIMIT_NS);
+     bool accepted=ciuki_layout_document(content,width,height);
+     bool result=ciuki_layout_end(span,accepted);
+--- a/netsurf/content/handlers/html/private.h
++++ b/netsurf/content/handlers/html/private.h
+@@ -121,6 +121,11 @@
+ 	/** Whether a layout (reflow) is in progress */
+ 	bool reflowing;
+     bool ciuki_layout_failed;
++    /* CiukiOS browser area round 4: the last pass was cut by a cancel request
++     * (framebuffer/ciuki/responsive.h): box positions are partial, so the
++     * content is neither painted nor hit tested until a new pass, which its
++     * next redraw schedules (html.c ciuki_layout_retry). */
++    bool ciuki_layout_cancelled;
+     bool ciuki_has_sticky;  /**< fx-browser2-visual: a position: sticky box exists */
+     bool ciuki_layout_timeout; /* f6-20: rejected by the remote time limit */
+     int ciuki_admission; /* fx-14: enum ciuki_doc_reason of a box rejection */
+--- a/netsurf/content/handlers/html/redraw.c
++++ b/netsurf/content/handlers/html/redraw.c
+@@ -2087,6 +2087,13 @@
+ 	};
+ 
+ 	if (html->ciuki_layout_failed) return true;
++	if (html->ciuki_layout_cancelled) {
++		/* CiukiOS browser area round 4: the last pass was cut; the frame
++		 * on the screen stays until the next pass, scheduled here. */
++		extern void ciuki_html_layout_retry_request(struct content *);
++		ciuki_html_layout_retry_request(c);
++		return true;
++	}
+ 	box = html->layout;
+ 	assert(box);
+ 
+--- a/netsurf/frontends/framebuffer/fbtk/event.c
++++ b/netsurf/frontends/framebuffer/fbtk/event.c
+@@ -254,6 +254,11 @@
+ 			timeout = 0;
+ 			break;
+ 
++		case NSFB_EVENT_CIUKI_SCROLLED:
++			/* CiukiOS browser area round 4: gui.c's marker */
++			unused = true;
++			break;
++
+ 		case NSFB_EVENT_RESIZE:
+ 			/* Try to resize framebuffer */
+ 			gui_resize(root,
+--- a/netsurf/frontends/framebuffer/fbtk.h
++++ b/netsurf/frontends/framebuffer/fbtk.h
+@@ -417,6 +417,9 @@
+  */
+ bool fbtk_set_scroll_position(fbtk_widget_t *widget, int pos);
+ 
++/** CiukiOS browser area round 4: the scroll bar with a press in progress, or NULL. */
++fbtk_widget_t *fbtk_scroll_held(void);
++
+ 
+ /**
+  * Move and/or resize a horizontal scroll widget
+--- a/netsurf/frontends/framebuffer/fbtk/scroll.c
++++ b/netsurf/frontends/framebuffer/fbtk/scroll.c
+@@ -227,6 +227,14 @@
+ 	return neww;
+ }
+ 
++/* CiukiOS browser area round 4: the scroll bar holding the pointer (a press
++ * in progress), NULL when none (gui.c drives it inside a yield turn). */
++fbtk_widget_t *
++fbtk_scroll_held(void)
++{
++	return hold.widget;
++}
++
+ /* exported function documented in fbtk.h */
+ fbtk_widget_t *
+ fbtk_create_vscroll(fbtk_widget_t *parent, int x, int y, int width, int height,
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -101,6 +101,9 @@
+ 	bool smooth_first; /**< the next tick is the first frame */
+ };
+ 
++/* CiukiOS browser area round 4: the scroll of markers still queued (below). */
++static int ciuki_async_lag_x, ciuki_async_lag_y;
++
+ static struct gui_drag {
+ 	enum state {
+ 		GUI_DRAG_NONE,
+@@ -391,6 +394,11 @@
+ }
+ static void fb_redraw(fbtk_widget_t *widget, struct browser_widget_s *bwidget,
+ 		struct browser_window *bw);
++/* CiukiOS browser area round 4 (responsive.h): a paint in progress, a yield
++ * turn that scrolled the frame inside it, and the region it left unpainted. */
++static unsigned ciuki_paint_depth;
++static bool ciuki_paint_scrolled, ciuki_paint_rest_set;
++static struct rect ciuki_paint_rest;
+ /* fx-nsresponsive round 2: paint one viewport rectangle now, keeping the
+  * redraw already queued for the widget. */
+ static void
+@@ -698,6 +706,8 @@
+ 	 * update below. CIUKI_NETSURF_TURN_SLICES=0 paints in one call (the
+ 	 * negative control). */
+ 	int ciuki_updated_y = bwidget->redraw_box.y0;
++	bool ciuki_cut = false;
++	ciuki_paint_depth++;
+ 	if (ciuki_turn_slices_enabled() && clip.y1 - clip.y0 > CIUKI_PAINT_BAND_ROWS) {
+ 		struct rect band = clip;
+ 		while (band.y0 < clip.y1) {
+@@ -713,6 +723,19 @@
+ 				nsfb_update(nsfb, &done);
+ 				ciuki_updated_y = band.y1;
+ 				ciuki_turn_paint_band();
++				/* CiukiOS browser area round 4: the yield turn scrolled
++				 * the frame (the rest would be painted at the old offset)
++				 * or a command cancelled the paint; the rest is queued
++				 * after this redraw (ciuki_async_after_redraw). */
++				if (ciuki_paint_scrolled ||
++				    (ciuki_turn_cancel_pending && ciuki_turn_cancel_pending())) {
++					if (!ciuki_paint_scrolled && ciuki_turn_cancel_done)
++						ciuki_turn_cancel_done(CIUKI_CANCEL_PAINT);
++					ciuki_paint_rest = (struct rect){ clip.x0 - x, band.y1 - y, clip.x1 - x, clip.y1 - y };
++					ciuki_paint_rest_set = true;
++					ciuki_cut = true;
++					break;
++				}
+ 			}
+ 			band.y0 = band.y1;
+ 		}
+@@ -722,7 +745,8 @@
+ 			y - bwidget->scrolly,
+ 			&clip, &ctx);
+ 
+-	if (fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h) && ciuki_chrome_caret_visible()) {
++	ciuki_paint_depth--;
++	if (!ciuki_cut && fbtk_get_caret(widget, &caret_x, &caret_y, &caret_h) && ciuki_chrome_caret_visible()) {
+ 		/* This widget has caret, so render it */
+ 		nsfb_bbox_t line;
+ 		nsfb_plot_pen_t pen;
+@@ -962,6 +986,256 @@
+ 	return true;
+ }
+ 
++/*
++ * CiukiOS browser area round 4 (responsive.h, lead decision 2026-11-20): the
++ * wheel and the scroll bars move the last painted frame inside a yield turn
++ * while a layout or script runs. The pixels of the view are copied (the
++ * Ciuki surface sends DESK_SCROLL), the uncovered strip is filled with white
++ * and queued, and the window's offset is committed at once; nothing here
++ * reads the content but its extents (browser_window_get_extents, two fields
++ * a pass writes only when it completes). After the operation the main loop
++ * repaints what is queued, repaints the whole view of a page with sticky
++ * boxes (the copy moved them) and tells the page's scroll listeners
++ * (ciuki_async_before_redraw).
++ */
++bool (*ciuki_frontend_post_marker)(int dx, int dy);
++static bool ciuki_async_catch_up;
++static struct ciuki_async_stats ciuki_async;
++
++bool ciuki_frontend_async_enabled(void)
++{
++	static int enabled = -1;
++	if (enabled < 0) {
++		const char *e = getenv("CIUKI_NETSURF_TURN_ASYNC");
++		enabled = !(e && *e == '0');
++	}
++	return enabled;
++}
++
++void ciuki_frontend_async_stats(struct ciuki_async_stats *out)
++{
++	*out = ciuki_async;
++}
++
++void ciuki_frontend_marker_reset(void)
++{
++	ciuki_async_lag_x = ciuki_async_lag_y = 0;
++}
++
++static void ciuki_async_fill(nsfb_t *nsfb, int x0, int y0, int x1, int y1)
++{
++	nsfb_bbox_t strip = { x0, y0, x1, y1 };
++	if (x1 <= x0 || y1 <= y0)
++		return;
++	nsfb_plot_rectangle_fill(nsfb, &strip, 0xffffffff);
++	nsfb_update(nsfb, &strip);
++}
++
++/* Move the frame by the pending pan and commit it (the yield turn). */
++static bool ciuki_async_apply(struct gui_window *gw)
++{
++	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
++	int dx = bwidget->panx, dy = bwidget->pany;
++	uint64_t t0 = ciuki_turn_clock ? ciuki_turn_clock() : 0;
++
++	bwidget->pan_required = false;
++	bwidget->panx = bwidget->pany = 0;
++	if (dx == 0 && dy == 0)
++		return false;
++
++	nsfb_t *nsfb = fbtk_get_nsfb(gw->browser);
++	int x = fbtk_get_absx(gw->browser), y = fbtk_get_absy(gw->browser);
++	int w = fbtk_get_width(gw->browser), h = fbtk_get_height(gw->browser);
++	nsfb_bbox_t saved, all = { x, y, x + w, y + h };
++	nsfb_plot_get_clip(nsfb, &saved);
++	nsfb_plot_set_clip(nsfb, &all);
++	if (dx >= w || dx <= -w || dy >= h || dy <= -h) {
++		ciuki_async_fill(nsfb, x, y, x + w, y + h);
++	} else {
++		nsfb_bbox_t src, dst;
++		src.x0 = x + (dx > 0 ? dx : 0);
++		src.x1 = x + w + (dx < 0 ? dx : 0);
++		src.y0 = y + (dy > 0 ? dy : 0);
++		src.y1 = y + h + (dy < 0 ? dy : 0);
++		dst.x0 = src.x0 - dx;
++		dst.x1 = src.x1 - dx;
++		dst.y0 = src.y0 - dy;
++		dst.y1 = src.y1 - dy;
++		fb_pan_copy(nsfb, &src, &dst);
++		if (dy > 0)
++			ciuki_async_fill(nsfb, x, y + h - dy, x + w, y + h);
++		else if (dy < 0)
++			ciuki_async_fill(nsfb, x, y, x + w, y - dy);
++		if (dx > 0)
++			ciuki_async_fill(nsfb, x + w - dx, y, x + w, y + h);
++		else if (dx < 0)
++			ciuki_async_fill(nsfb, x, y, x - dx, y + h);
++	}
++	nsfb_plot_set_clip(nsfb, &saved);
++
++	bwidget->scrollx += dx;
++	bwidget->scrolly += dy;
++	/* the smooth scroll (if any) has arrived: the jump is the step */
++	bwidget->smooth_from = bwidget->smooth_target = bwidget->scrolly;
++	fbtk_set_scroll_position(gw->vscroll, bwidget->scrolly);
++	fbtk_set_scroll_position(gw->hscroll, bwidget->scrollx);
++	fbtk_post_callback(gw->vscroll, FBTK_CBT_REDRAW);
++	fbtk_post_callback(gw->hscroll, FBTK_CBT_REDRAW);
++
++	/* the uncovered strip, or (inside a paint) the whole view after it */
++	if (ciuki_paint_depth) {
++		ciuki_paint_scrolled = true;
++	} else {
++		if (dy > 0)
++			fb_queue_redraw(gw->browser, 0, dy < h ? h - dy : 0, w, h);
++		else if (dy < 0)
++			fb_queue_redraw(gw->browser, 0, 0, w, -dy < h ? -dy : h);
++		if (dx > 0)
++			fb_queue_redraw(gw->browser, dx < w ? w - dx : 0, 0, w, h);
++		else if (dx < 0)
++			fb_queue_redraw(gw->browser, 0, 0, -dx < w ? -dx : w, h);
++	}
++	ciuki_async_catch_up = true;
++	if (ciuki_frontend_post_marker != NULL && ciuki_frontend_post_marker(dx, dy)) {
++		ciuki_async_lag_x += dx;
++		ciuki_async_lag_y += dy;
++		ciuki_async.markers++;
++	}
++	ciuki_async.scrolls++;
++	ciuki_async.px += (uint64_t) (dx < 0 ? -dx : dx) * (uint64_t) h + (uint64_t) (dy < 0 ? -dy : dy) * (uint64_t) w;
++	if (t0 && ciuki_turn_charged) {
++		uint64_t t1 = ciuki_turn_clock();
++		uint64_t spent = t1 >= t0 ? ciuki_turn_charged(t1 - t0) : 0;
++		if (spent > ciuki_async.max_ns)
++			ciuki_async.max_ns = spent;
++	}
++	return true;
++}
++
++static struct gui_window *ciuki_async_window(int x, int y, bool page_only)
++{
++	struct gui_window *gw = window_list;
++	if (gw == NULL || gw->bw == NULL || gw->browser == NULL || !ciuki_frontend_async_enabled())
++		return NULL;
++	if (browser_window_get_content(gw->bw) == NULL)
++		return NULL;
++	fbtk_widget_t *at = fbtk_get_widget_at(fbtk, x, y);
++	if (at == gw->browser || (!page_only && (at == gw->vscroll || at == gw->hscroll)))
++		return gw;
++	return NULL;
++}
++
++bool ciuki_frontend_yield_wheel(int x, int y, int detents)
++{
++	struct gui_window *gw = ciuki_async_window(x, y, false);
++	if (gw == NULL || detents == 0)
++		return false;
++	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
++	/* the window's step (fb_browser_window_click: 100 px a detent),
++	 * added to a smooth scroll's target */
++	int at = bwidget->scrolly + bwidget->pany;
++	int base = bwidget->smooth_active ? bwidget->smooth_target : at;
++	widget_scroll_y_now(gw, base - 100 * detents - at, false);
++	ciuki_async.wheels++;
++	(void) ciuki_async_apply(gw);
++	return true;
++}
++
++bool ciuki_frontend_yield_pointer(int kind, int x, int y)
++{
++	struct gui_window *gw = window_list;
++	if (gw == NULL || gw->bw == NULL || !ciuki_frontend_async_enabled())
++		return false;
++	fbtk_widget_t *held = fbtk_scroll_held();
++	if (held != NULL && held != gw->vscroll && held != gw->hscroll)
++		return false;
++	if (held == NULL) {
++		/* only a press on a bar starts; nothing else reaches the page */
++		fbtk_widget_t *at = fbtk_get_widget_at(fbtk, x, y);
++		if (kind != 1 || (at != gw->vscroll && at != gw->hscroll))
++			return false;
++	}
++	/* the bar's own handlers (fbtk/scroll.c): press, drag, release */
++	fbtk_warp_pointer(fbtk, x, y, false);
++	if (kind != 0) {
++		nsfb_event_t event = { .type = kind == 1 ? NSFB_EVENT_KEY_DOWN : NSFB_EVENT_KEY_UP };
++		event.value.keycode = NSFB_KEY_MOUSE_1;
++		fbtk_click(fbtk, &event);
++	}
++	ciuki_async.bar_events++;
++	(void) ciuki_async_apply(gw);
++	fbtk_post_callback(gw->vscroll, FBTK_CBT_REDRAW);
++	fbtk_post_callback(gw->hscroll, FBTK_CBT_REDRAW);
++	return true;
++}
++
++/* The main loop, before its redraw: what the scrolls of the last frame left. */
++static void ciuki_async_before_redraw(void)
++{
++	struct gui_window *gw = window_list;
++	if (!ciuki_async_catch_up || gw == NULL || gw->bw == NULL)
++		return;
++	ciuki_async_catch_up = false;
++	ciuki_async.catch_ups++;
++	struct browser_widget_s *bwidget = fbtk_get_userpw(gw->browser);
++	struct hlcache_handle *content = browser_window_get_content(gw->bw);
++	if (html_fx_has_sticky(content))
++		fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser), fbtk_get_height(gw->browser));
++	html_fx_window_scrolled(content, bwidget->scrollx, bwidget->scrolly);
++}
++
++/* The main loop, after its redraw: the part of a paint a scroll or a cancel cut. */
++static void ciuki_async_after_redraw(void)
++{
++	struct gui_window *gw = window_list;
++	if (gw == NULL)
++		return;
++	if (ciuki_paint_scrolled) {
++		ciuki_paint_scrolled = false;
++		ciuki_paint_rest_set = false;
++		ciuki_async.cut_paints++;
++		fb_queue_redraw(gw->browser, 0, 0, fbtk_get_width(gw->browser), fbtk_get_height(gw->browser));
++	} else if (ciuki_paint_rest_set) {
++		ciuki_paint_rest_set = false;
++		fb_queue_redraw(gw->browser, ciuki_paint_rest.x0, ciuki_paint_rest.y0,
++				ciuki_paint_rest.x1, ciuki_paint_rest.y1);
++	}
++}
++
++#ifdef CIUKI_HOST
++/* Host twin (responsive.c CIUKI_NETSURF_INPUT_PROBE): the frame as it is now,
++ * a Stop as the toolbar's, and a layout pass of the loaded page. */
++void ciuki_frontend_probe_frame(const char *path);
++void ciuki_frontend_probe_frame(const char *path)
++{
++	nsfb_t *fb = fbtk_get_nsfb(fbtk);
++	uint8_t *pixels;
++	int stride, w, h;
++	nsfb_get_buffer(fb, &pixels, &stride);
++	nsfb_get_geometry(fb, &w, &h, NULL);
++	FILE *out = fopen(path, "wb");
++	if (out == NULL)
++		return;
++	for (int row = 0; row < h; row++)
++		fwrite(pixels + (size_t) row * stride, 4, w, out);
++	fclose(out);
++}
++void ciuki_frontend_probe_stop(void);
++void ciuki_frontend_probe_stop(void)
++{
++	if (window_list != NULL && window_list->bw != NULL)
++		browser_window_stop(window_list->bw);
++}
++extern void ciuki_turn_probe_arm(void) __attribute__((weak));
++static void ciuki_probe_reformat(void *p)
++{
++	struct gui_window *gw = p;
++	if (ciuki_turn_probe_arm)
++		ciuki_turn_probe_arm();
++	browser_window_reformat(gw->bw, false, fbtk_get_width(gw->browser), fbtk_get_height(gw->browser));
++}
++#endif
++
+ static void framebuffer_run(void)
+ {
+     unsigned ciuki_capture_turns=0;
+@@ -996,7 +1270,14 @@
+ 		if (fbtk_get_redraw_pending(fbtk) && !ciuki_chrome_modal())
+ 			timeout = 0;
+ 
++		if (ciuki_turn_probe_main)
++			ciuki_turn_probe_main();
+ 		if (fbtk_event(fbtk, &event, timeout)) {
++			if (event.type == NSFB_EVENT_CIUKI_SCROLLED) {
++				/* events after this marker see the scrolled view */
++				ciuki_async_lag_x -= event.value.vector.x;
++				ciuki_async_lag_y -= event.value.vector.y;
++			}
+ 			if ((event.type == NSFB_EVENT_CONTROL) &&
+ 			    (event.value.controlcode ==  NSFB_CONTROL_QUIT)) {
+ 				/* f6-20: the surface states why (desktop close
+@@ -1007,7 +1288,9 @@
+ 		}
+ 
+ 		ciuki_turn_mark(CIUKI_TURN_REDRAW);
++		ciuki_async_before_redraw();
+ 		if (!ciuki_chrome_modal()) fbtk_redraw(fbtk);
++		ciuki_async_after_redraw();
+ 		ciuki_turn_mark(CIUKI_TURN_PRESENT);
+         ciuki_chrome_render();
+         /* fx-nsperf: present this turn's frame before the scheduler can
+@@ -1026,6 +1309,11 @@
+                 if (sscanf(getenv("CIUKI_CAPTURE_WHEEL"), "%d,%d,%d", &wx, &wy, &wdy) == 3)
+                     ciuki_capture_wheel(window_list, wx, wy, wdy);
+             }
++#ifdef CIUKI_HOST
++            /* browser area round 4: the host probe's layout pass of the loaded page */
++            if (ciuki_capture_turns==1 && getenv("CIUKI_NETSURF_INPUT_PROBE") != NULL)
++                framebuffer_schedule(0, ciuki_probe_reformat, window_list);
++#endif
+             if (ciuki_capture_turns==1 && ciuki_capture_wait_ms > 0) {
+                 struct timespec ts;
+                 clock_gettime(CLOCK_MONOTONIC, &ts);
+@@ -1063,8 +1351,10 @@
+ 	struct gui_window *gw = cbi->context;
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+ 	browser_mouse_state mouse;
+-	int x = cbi->x + bwidget->scrollx;
+-	int y = cbi->y + bwidget->scrolly;
++	/* CiukiOS browser area round 4: a click queued before a scroll of the
++	 * last frame is aimed at the offset the user saw (responsive.h) */
++	int x = cbi->x + bwidget->scrollx - ciuki_async_lag_x;
++	int y = cbi->y + bwidget->scrolly - ciuki_async_lag_y;
+ 	uint64_t time_now;
+ 	static struct {
+ 		enum { CLICK_SINGLE, CLICK_DOUBLE, CLICK_TRIPLE } type;
+@@ -1241,8 +1531,8 @@
+ 	browser_mouse_state mouse = 0;
+ 	struct gui_window *gw = cbi->context;
+ 	struct browser_widget_s *bwidget = fbtk_get_userpw(widget);
+-	int x = cbi->x + bwidget->scrollx;
+-	int y = cbi->y + bwidget->scrolly;
++	int x = cbi->x + bwidget->scrollx - ciuki_async_lag_x;
++	int y = cbi->y + bwidget->scrolly - ciuki_async_lag_y;
+ 
+ 	if (gui_drag.state == GUI_DRAG_PRESSED &&
+ 			(abs(x - gui_drag.x) > 5 ||

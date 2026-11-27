@@ -56,7 +56,7 @@ int32_t W32API LZCopy(int32_t source,int32_t dest)
 {
     int32_t input=source;int owned=0;
     if(source<0x400||source>=0x410){input=LZInit(source);if(input<0)return input;owned=input!=source;}
-    uint8_t buffer[4096];int32_t total=0,result;
+    uint8_t buffer[2048];int32_t total=0,result;  /* fx-installers: the frame stays under 4 KiB */
     for(;;){result=LZRead(input,(char *)buffer,sizeof(buffer));if(result<=0)break;
         if(total>INT32_MAX-result){result=-7;break;}int32_t n=_lwrite(dest,buffer,(uint32_t)result);if(n!=result){result=-4;break;}total+=result;}
     /* Copy does not close the caller's original raw input handle. */
@@ -64,9 +64,27 @@ int32_t W32API LZCopy(int32_t source,int32_t dest)
     return result<0?result:total;
 }
 int32_t W32API CopyLZFile(int32_t s,int32_t d){return LZCopy(s,d);}
+/* fx-installers: Microsoft Learn "LZOpenFile": a plain read open that
+ * finds no file retries the compressed name, the last extension character
+ * replaced by '_' ("._" without an extension; Wine LZEXPAND_MangleName),
+ * so VerInstallFile/setup code naming X.DLL opens X.DL_ on the media.
+ * OF_PARSE/OF_DELETE/OF_EXIST and the write and create modes return
+ * OpenFile's own result, never a decoder handle. */
 int32_t W32API LZOpenFileA(char *name,void *ofs,uint32_t style)
 {
-    int32_t fd=OpenFile(name,ofs,style);if(fd<0||(style&3u)||(style&0x7400u))return fd;
+    int32_t fd=OpenFile(name,ofs,style);
+    if(fd<0&&name&&!(style&~0x70u)){
+        char mangled[1040];uint32_t n=w32_strlen(name);
+        if(n+3<=sizeof(mangled)){
+            w32_copy(mangled,name,n+1);uint32_t dot=0;
+            for(uint32_t i=0;i<n;i++){if(mangled[i]=='\\'||mangled[i]=='/'||mangled[i]==':')dot=0;else if(mangled[i]=='.'&&!dot)dot=i+1;}
+            if(!dot){mangled[n]='.';mangled[n+1]='_';mangled[n+2]=0;}
+            else if(n-dot<3){mangled[n]='_';mangled[n+1]=0;}
+            else mangled[n-1]='_';
+            fd=OpenFile(mangled,ofs,style);
+        }
+    }
+    if(fd<0||(style&3u)||(style&0x7700u))return fd;
     int32_t out=LZInit(fd);if(out<0)_lclose(fd);return out;
 }
 int32_t W32API LZOpenFileW(WCHAR *name,void *ofs,uint32_t style)
@@ -77,11 +95,14 @@ int W32API GetExpandedNameA(char *name,char *out)
 {
     if(!name||!out)return -7;uint8_t ofs[136],h[14];int32_t fd=OpenFile(name,ofs,0);if(fd<0)return -1;
     int32_t n=_lread(fd,h,14);_lclose(fd);uint32_t len=w32_strlen(name);w32_copy(out,name,len+1);
-    if(n==14&&w32_u32(h)==0x44445a53&&len&&out[len-1]=='_'){
+    /* fx-installers: only a compressed name with an extension changes
+     * (Wine GetExpandedNameA); an uncompressed name is returned as is. */
+    int extension=0;for(uint32_t i=0;i<len;i++){if(out[i]=='\\'||out[i]=='/'||out[i]==':')extension=0;else if(out[i]=='.')extension=1;}
+    if(n==14&&w32_u32(h)==0x44445a53&&len&&out[len-1]=='_'&&extension){
         uint8_t c=h[9];int lower=1;for(uint32_t i=len-1;i>0;i--){char x=out[i-1];if(x>='a'&&x<='z'){lower=1;break;}if(x>='A'&&x<='Z'){lower=0;break;}}
         if(lower&&c>='A'&&c<='Z')c+=32;if(!lower&&c>='a'&&c<='z')c-=32;out[len-1]=(char)c;
     }
-    if(len&&out[len-1]=='.')out[len-1]=0;return 1;
+    return 1;
 }
 int W32API GetExpandedNameW(WCHAR *name,WCHAR *out)
 {

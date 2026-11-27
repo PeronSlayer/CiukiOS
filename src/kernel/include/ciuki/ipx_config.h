@@ -5,7 +5,8 @@
 #include <ciuki/abi.h>
 #include <stddef.h>
 #include <stdbool.h>
-#define IPX_CONFIG_PATH "C:\\SYSTEM\\SETTINGS\\ipx.cfg"
+/* ipx.cfg sits in the SETTINGS folder (ID 50; system_settings_path). */
+#define IPX_CONFIG_LEAF "ipx.cfg"
 #define IPX_CONFIG_BYTES 13u
 static inline bool ipx_config_parse(const char *text, size_t size, unsigned *value)
 {

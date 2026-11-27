@@ -301,21 +301,76 @@ static uint64_t now(void) {
   return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec;
 }
 int main(int argc, char **argv) {
+  if(argc>1 && !strcmp(argv[1],"--swap-control")) {
+    extern void gl_swap_control_tests(void); gl_swap_control_tests(); test_reset(); return 0;
+  }
   setvbuf(stdout,0,_IONBF,0); /* Keep evidence even if a sanitizer exit scan fails. */
+#ifdef W32_WINE_D3D_NATIVE
+  if (argc > 1 && !strncmp(argv[1], "--wined3d-native-", 17)) {
+    extern void gl_wined3d_native(int, int);
+    gl_wined3d_native(atoi(argv[1]+17), strstr(argv[1], "savage") != 0);
+    test_reset();
+    return 0;
+  }
+#endif
+#ifdef W32_WINE_D3D_GATE
+  if (argc > 1 && (!strcmp(argv[1], "--wined3d-software") || !strcmp(argv[1], "--wined3d-savage"))) {
+    extern void gl_wined3d_gate(int);
+    gl_wined3d_gate(!strcmp(argv[1], "--wined3d-savage"));
+    test_reset();
+    return 0;
+  }
+#endif
+  if (argc>1 && !strcmp(argv[1],"--perfgl")) {
+    extern void gl_perfgl_tests(void); gl_perfgl_tests(); test_reset(); return 0;
+  }
+  if (argc>1 && !strcmp(argv[1],"--census-exit")) {
+    extern void gl_census_exit_tests(void); gl_census_exit_tests(); test_reset(); return 0;
+  }
   if (argc>1 && !strcmp(argv[1],"--census")) {
     extern void gl_census_tests(void); gl_census_tests(); test_reset(); return 0;
   }
   extern void gl_kernel_replay(void);
   if (argc > 1 && !strcmp(argv[1], "--kernel-transport")) { gl_kernel_replay(); test_reset(); return 0; }
+#ifdef GL_KERNEL_FAMILY_I810
+  if (argc > 1 && !strcmp(argv[1], "--i810-rgb565-quake3")) {
+    extern void gl_quake3_i810_rgb565(void); gl_quake3_i810_rgb565(); test_reset(); return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "--i810-positive")) {
+    extern void gl_i810_positive(void); gl_i810_positive(); test_reset(); return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "--i810-quake3")) {
+    extern void gl_quake3_i810(void); gl_quake3_i810(); test_reset(); return 0;
+  }
+#endif
+#ifdef GL_KERNEL_FAMILY_RAGE128
+  if (argc > 1 && !strcmp(argv[1], "--rage128-fallback")) {
+    extern void gl_quake3_rage128(void); gl_quake3_rage128(); test_reset(); return 0;
+  }
+#endif
+#if !defined(GL_KERNEL_FAMILY_RADEON) && !defined(GL_KERNEL_FAMILY_MATROX) && !defined(GL_KERNEL_FAMILY_MACH64) && !defined(GL_KERNEL_FAMILY_VMWARE) && !defined(GL_KERNEL_FAMILY_TDFX) && !defined(GL_KERNEL_FAMILY_SIS300) && !defined(GL_KERNEL_FAMILY_UNICHROME) && !defined(GL_KERNEL_FAMILY_I810) && !defined(GL_KERNEL_FAMILY_RAGE128)
+  if (argc > 1 && !strcmp(argv[1], "--hardware-mixed")) {
+    extern void gl_quake3_mixed(void); gl_quake3_mixed(); test_reset(); return 0;
+  }
+#endif
   if (argc > 1 && !strcmp(argv[1], "--hardware")) {
     gl_hardware_tests(); test_reset(); return 0;
   }
+#ifdef GL_KERNEL_FAMILY_UNICHROME
+  if (argc>1 && !strcmp(argv[1],"--unichrome-quake3")) {
+    extern void gl_quake3_savage(int);
+    gl_quake3_savage(0); test_reset(); return 0;
+  }
+#endif
   if (argc > 1 && (!strcmp(argv[1], "--hardware-quake3") ||
                    !strcmp(argv[1], "--hardware-quake3-default"))) {
     gl_hardware_enable(); gl_quake3_benchmark(3,!strcmp(argv[1], "--hardware-quake3-default"));
     gl_hardware_stats();
     { extern void gl_quake3_savage(int); gl_quake3_savage(!strcmp(argv[1],"--hardware-quake3-default")); }
     test_reset(); return 0;
+  }
+  if (argc > 1 && !strcmp(argv[1], "--q3-savage")) {
+    extern void gl_q3_savage(void); gl_q3_savage(); test_reset(); return 0;
   }
   if (argc > 1 && !strcmp(argv[1], "--amendment2")) {
     gl_amendment2_tests(argc > 2 ? argv[2] : 0);

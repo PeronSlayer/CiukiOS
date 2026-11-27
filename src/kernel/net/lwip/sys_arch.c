@@ -3,10 +3,13 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
 #include "lwip/sys.h"
+#include <lwip/memp.h>
+#include <ciuki/boot_buffers.h>
 #include <stdbool.h>
 #include <string.h>
 #ifdef LWIP_HOST
 #include <pthread.h>
+#include <errno.h>
 #include <time.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -22,6 +25,7 @@ static uint64_t clock_offset;
 #include <ciuki/cpu.h>
 struct event { struct kwait queue; unsigned sequence; };
 #endif
+#include <ciuki/kpages.h>
 #define SEMS 128u
 #define MUTEXES 64u
 #define MBOXES 112u
@@ -36,9 +40,79 @@ struct cu_mutex {
     bool used;
 };
 struct cu_mbox { struct event event; void *data[MBOX_CAPACITY]; unsigned head, count, size, waiters; bool used; };
-static struct cu_sem sems[SEMS];
-static struct cu_mutex mutexes[MUTEXES];
-static struct cu_mbox mboxes[MBOXES];
+static struct cu_sync_backing {
+    struct cu_sem sems[SEMS];
+    struct cu_mutex mutexes[MUTEXES];
+} *sync_backing;
+#define sems (sync_backing->sems)
+#define mutexes (sync_backing->mutexes)
+/* PPP uses private pools outside memp_pools. They use the same port
+ * declaration seam and are fully backed before any upstream pool init. */
+extern struct memp_desc memp_PPP_PCB, memp_PPPOS_PCB;
+#if LWIP_MPU_COMPATIBLE
+extern struct memp_desc memp_PPPAPI_MSG;
+#define CU_PRIVATE_POOLS 3u
+#else
+#define CU_PRIVATE_POOLS 2u
+#endif
+static void *pool_backing;
+static unsigned pool_bytes;
+static struct memp_desc *pool_at(unsigned i)
+{
+    if (i<MEMP_MAX) return (struct memp_desc *)memp_pools[i];
+    if (i==MEMP_MAX) return &memp_PPP_PCB;
+#if LWIP_MPU_COMPATIBLE
+    if (i==MEMP_MAX+2u) return &memp_PPPAPI_MSG;
+#endif
+    return &memp_PPPOS_PCB;
+}
+static unsigned pool_size(const struct memp_desc *d)
+{
+    return LWIP_MEM_ALIGN_SIZE(LWIP_MEM_ALIGN_BUFFER(d->num*(MEMP_SIZE+MEMP_ALIGN_SIZE(d->size))));
+}
+int lwip_buffers_reserve(void)
+{
+    if (!sync_backing) sync_backing=kpages_alloc(sizeof(*sync_backing));
+    if (!sync_backing) return -ENOMEM;
+    if (pool_backing) return 0;
+    unsigned bytes=0;
+    for (unsigned i=0;i<MEMP_MAX+CU_PRIVATE_POOLS;i++) bytes+=pool_size(pool_at(i));
+    void *p=kpages_alloc(bytes);
+    if (!p) return -ENOMEM;
+    unsigned at=0;
+    for (unsigned i=0;i<MEMP_MAX+CU_PRIVATE_POOLS;i++) {
+        struct memp_desc *d=pool_at(i);
+        d->base=(uint8_t *)p+at;
+        at+=pool_size(d);
+    }
+    pool_bytes=bytes;
+    pool_backing=p;
+    return 0;
+}
+int cu_boot_ready(void) { return pool_backing!=NULL; }
+unsigned cu_boot_pages(void)
+{
+    return (pool_bytes+4095u)/4096u+(sizeof(*sync_backing)+4095u)/4096u;
+}
+void cu_boot_account(void)
+{
+#ifndef LWIP_HOST
+    /* Move the pre-map-image equivalent into the unchanged network promise
+     * once, at net_stack_init admission. No allocation or IRQ work here. */
+    ledger_move(V2P(pool_backing),(pool_bytes+4095u)/4096u,MM_KERNEL,MM_NET);
+    ledger_move(V2P(sync_backing),(sizeof(*sync_backing)+4095u)/4096u,MM_KERNEL,MM_NET);
+#endif
+}
+/* fx-bootmap: the mailbox pool (about 42 KB) is a NORMAL page run taken by
+ * cu_workspace_init (cu_arch_init) before tcpip_init, charged to MM_NET as
+ * the image's net BSS region was, and kept for the boot. */
+static struct cu_mbox *mboxes;
+int cu_arch_init(void)
+{
+    if (!pool_backing) return -1;
+    if (!mboxes) mboxes = kpages_alloc_owner(MBOXES * sizeof(*mboxes), MM_NET);
+    return mboxes ? 0 : -1;
+}
 static uintptr_t core;
 static unsigned core_batch;
 static uint64_t random_state;
@@ -171,7 +245,7 @@ uintptr_t cu_identity(void)
 void sys_init(void) { core = cu_identity(); core_batch = 0; }
 err_t sys_sem_new(sys_sem_t *out, u8_t count)
 {
-    *out = NULL; if (count > 1) return ERR_VAL;
+    *out = NULL; if (!sync_backing) return ERR_MEM; if (count > 1) return ERR_VAL;
     sys_prot_t f = sys_arch_protect();
     for (unsigned i = 0; i < SEMS; i++) if (!sems[i].used) {
         struct cu_sem *s = &sems[i]; s->used = true; s->signalled = count != 0; s->waiters = 0;
@@ -201,7 +275,7 @@ void sys_sem_free(sys_sem_t *s)
 err_t sys_mutex_new(sys_mutex_t *out)
 {
     *out = NULL; sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < MUTEXES; i++) if (!mutexes[i].used) {
+    for (unsigned i = 0; sync_backing && i < MUTEXES; i++) if (!mutexes[i].used) {
         struct cu_mutex *m = &mutexes[i]; m->used = true;
 #ifdef LWIP_HOST
         pthread_mutex_init(&m->lock, NULL);
@@ -248,7 +322,7 @@ err_t sys_mbox_new(sys_mbox_t *out, int size)
 {
     *out = NULL; if (size < 1 || size > (int)MBOX_CAPACITY) return ERR_VAL;
     sys_prot_t f = sys_arch_protect();
-    for (unsigned i = 0; i < MBOXES; i++) if (!mboxes[i].used) {
+    for (unsigned i = 0; mboxes && i < MBOXES; i++) if (!mboxes[i].used) {
         struct cu_mbox *m = &mboxes[i]; m->used = true; m->size = (unsigned)size;
         m->head = m->count = m->waiters = 0; event_init(&m->event); *out = m; break;
     }
@@ -332,6 +406,25 @@ void cu_host_shutdown(void)
     for (unsigned i = 0; i < 7; i++) if (threads[i].used) cu_host_join((uintptr_t)&threads[i]);
 }
 #endif
+#ifndef LWIP_HOST
+/* fx-hlplay: the scheduler band of a stack thread. The lwIP core, its socket
+ * server and its control worker are the kernel's socket transport: in
+ * Windows 98 that work is kernel-mode VxD code (Resource Kit ch. 29:
+ * Vtcp.vxd, Wsock2.vxd and Afvxd.vxd "kernel mode support for Windows
+ * Sockets ... transport service providers"), never an application thread a
+ * foreground program outranks. upd12a: with Half-Life's threads at the
+ * foreground base 9, net-sockets and net-control (base 7) ran only on the
+ * 100 ms starvation dispatch and an scp transfer fell to 1-2 KB/s. The
+ * device band is budgeted and demotes an overrunning thread (task.c
+ * device_demote), so a bulk transfer cannot monopolise the CPU either. */
+static enum task_prio stack_thread_class(const char *name)
+{
+    static const char *const transport[] = {"tcpip_thread", "net-sockets", "net-control"};
+    for (unsigned i = 0; i < sizeof(transport) / sizeof(transport[0]); i++)
+        if (!strcmp(name, transport[i])) return P_DEVICE;
+    return P_NORMAL;
+}
+#endif
 sys_thread_t sys_thread_new(const char *name, lwip_thread_fn fn, void *arg, int stack, int priority)
 {
     (void)stack; (void)priority;
@@ -344,8 +437,7 @@ sys_thread_t sys_thread_new(const char *name, lwip_thread_fn fn, void *arg, int 
     if (pthread_create(&t->thread, NULL, host_entry, t)) { t->used = false; return 0; }
     return (uintptr_t)t;
 #else
-    struct task *task = task_create_kernel(name, thread_entry, t,
-        !strncmp(name, "tcpip_thread", 13) ? P_DEVICE : P_NORMAL);
+    struct task *task = task_create_kernel(name, thread_entry, t, stack_thread_class(name));
     if (!task) { t->used = false; return 0; }
     task_start(task); return (uintptr_t)task;
 #endif
@@ -359,7 +451,12 @@ void ciuki_lwip_assert_core(void)
     if (!(flags & 512)) ciuki_lwip_assert_fail("core called from IRQ/atomic context");
 #endif
 }
-void ciuki_lwip_alive(void) { if (++core_batch == 16) { core_batch = 0; cu_yield(); } }
+extern void net_ppp_maintenance(void) __attribute__((weak));
+void ciuki_lwip_alive(void)
+{
+    if (net_ppp_maintenance) net_ppp_maintenance();
+    if (++core_batch==16) { core_batch=0;cu_yield(); }
+}
 void ciuki_lwip_assert_fail(const char *message)
 {
 #ifdef LWIP_HOST
@@ -384,7 +481,7 @@ uint32_t ciuki_lwip_rand(void)
     z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
     sys_arch_unprotect(f); return (uint32_t)(z ^ (z >> 31));
 }
-unsigned cu_arch_bytes(void) { return sizeof(sems) + sizeof(mutexes) + sizeof(mboxes) + sizeof(threads); }
+unsigned cu_arch_bytes(void) { return sizeof(sems) + sizeof(mutexes) + MBOXES * sizeof(struct cu_mbox) + sizeof(threads); }
 unsigned cu_mbox_bytes(void) { return sizeof(struct cu_mbox); }
 
 static struct event changes;

@@ -28,6 +28,10 @@ F5_SUITES = ('f5-core.json', 'f5-installers.json', 'f5-titles.json')
 INTERACTIVE = {'q3-lease-eio': 'tests/host/q3_lease_probe_test.c'}  # fx-q3hang
 
 
+# Payload-free generic controller: actual workload cases/configuration stay private.
+PRIVATE_CONTROLLERS = {'win32-play': 'tests/host/test_play_observer.py'}
+
+
 def selector_names():
     text = (ROOT / 'src/kernel/probes/selector.c').read_text()
     body = re.search(r'f5_names\[\]\s*=\s*\{([^}]*)\}', text).group(1)
@@ -85,8 +89,8 @@ class ProbeRegistryTests(unittest.TestCase):
         for name in selector_names():
             if name == 'f5-core':
                 continue
-            if name in INTERACTIVE:
-                self.assertTrue((ROOT / INTERACTIVE[name]).is_file(), name)
+            if name in INTERACTIVE or name in PRIVATE_CONTROLLERS:
+                self.assertTrue((ROOT / {**INTERACTIVE, **PRIVATE_CONTROLLERS}[name]).is_file(), name)
             else:
                 self.assertIn(name, probes, name)
             self.assertIn(f'CIUKI_F5_PROBE("{name}"', sources, name)

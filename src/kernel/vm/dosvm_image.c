@@ -30,6 +30,8 @@
  *   itself still advance the pinned version and void the result.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
 #include <ciuki/cpu.h>
 #include <ciuki/abi.h>
 #include <ciuki/sha256.h>
@@ -39,6 +41,31 @@
 #include "dosvm_image.h"
 
 #define IMAGE_BASE "C:\\SYSTEM\\DOS\\UNIFIED.IMG"
+int dosvm_image_verify(struct vfs_table *t,int fd,const char expected[65],bool (*cancelled)(void *),void *arg)
+{
+    struct vfs_file_version version,after; struct vfs_version_pin pin={0}; char actual[65];
+    int e=vfs_handle_version(t,fd,&version); if (e) return e;
+    if (dosvm_game_digest_find(&version,actual)) return memcmp(actual,expected,65) ? -FS_EIO : 0;
+    e=vfs_version_pin(t,fd,&version,&pin); if (e) return e;
+    uint8_t *buffer=fs_contig_alloc(4096);
+    if (!buffer) { vfs_version_unpin(&pin); return -FS_ENOMEM; }
+    struct sha256_ctx hash; sha256_init(&hash); uint64_t pos;
+    e=vfs_seek(t,fd,0,VFS_SEEK_SET,&pos);
+    for (uint32_t at=0;!e && at<version.size;) {
+        if (cancelled && cancelled(arg)) { e=-EINTR; break; }
+        size_t n=version.size-at,got=0; if (n>4096) n=4096;
+        e=vfs_read(t,fd,buffer,n,&got);
+        if (!e && got!=n) e=-FS_EIO;
+        if (!e) { sha256_update(&hash,buffer,n); at+=(uint32_t)n; }
+        fs_service();
+    }
+    uint8_t digest[32]; sha256_final(&hash,digest); sha256_hex(digest,actual);
+    if (!e) e=vfs_handle_version(t,fd,&after);
+    if (!e && !vfs_file_version_equal(&version,&after)) e=-FS_EAGAIN;
+    if (!e && memcmp(actual,expected,65)) e=-FS_EIO;
+    if (!e) dosvm_game_digest_publish(t,fd,&version,actual);
+    fs_contig_free(buffer,4096); vfs_version_unpin(&pin); return e;
+}
 #define IMAGE_SIDECAR "C:\\SYSTEM\\DOS\\UNIFIED.SHA"
 #define STAMP_MAGIC "CIUVFY01"
 #define STAMP_BYTES 128u
@@ -57,6 +84,7 @@ static struct {
     struct task *task;
     bool desktop, armed, starting, busy, cancel, held, settled, raised;
     bool quiesced, resume_arm; /* sec-wire: stopped for the storage shutdown preflight */
+    bool session_ending, session_arm;
     uint64_t urgent_until;
     unsigned waiters;
     uint32_t state, error, size, at, blocks, pauses;
@@ -66,16 +94,21 @@ static struct {
     char expected[65], sha[65];
     const char *source;
     struct sha256_ctx hash;
-    struct vfs_table table;
+    struct vfs_table *table;
     int fd;
     bool table_ready;
     uint32_t buffer; /* physical 64 KiB block, IV_BLOCK_PAGES pages */
     bool test; /* host harness: no task, the test drives dosvm_image_step */
 } iv = {.fd = -1};
+int dos_image_buffers_reserve(void)
+{
+    if (!iv.table) iv.table=kpages_alloc(sizeof(*iv.table));
+    return iv.table ? 0 : -ENOMEM;
+}
 
 /* Game removal (held) or the storage shutdown preflight (quiesced) keeps
  * new checks out. */
-static bool held_now(void) { return iv.held || iv.quiesced; }
+static bool held_now(void) { return iv.held || iv.quiesced || iv.session_ending; }
 static bool hex64(const char *s)
 {
     for (unsigned i = 0; i < 64; i++)
@@ -189,9 +222,9 @@ static void version_pin(struct vfs_file_version *version)
 {
     for (unsigned attempt = 0; attempt < 3; attempt++) {
         struct vfs_version_pin pin = {0};
-        int e = vfs_version_pin(&iv.table, iv.fd, version, &pin);
+        int e = vfs_version_pin(iv.table, iv.fd, version, &pin);
         if (!e) { pin_set(pin); return; }
-        if (e != -FS_EAGAIN || vfs_handle_version(&iv.table, iv.fd, version)) {
+        if (e != -FS_EAGAIN || vfs_handle_version(iv.table, iv.fd, version)) {
             klog("[dosvm] image verify pin error=%d", e);
             return;
         }
@@ -200,9 +233,9 @@ static void version_pin(struct vfs_file_version *version)
 }
 static void finish(uint32_t state, int error, const char *source)
 {
-    if (iv.fd >= 0) (void)vfs_close(&iv.table, iv.fd);
+    if (iv.fd >= 0) (void)vfs_close(iv.table, iv.fd);
     iv.fd = -1;
-    if (iv.table_ready) vfs_table_destroy(&iv.table);
+    if (iv.table_ready) vfs_table_destroy(iv.table);
     iv.table_ready = false;
     if (iv.buffer) for (unsigned i = 0; i < IV_BLOCK_PAGES; i++) pmm_free(iv.buffer + i * PAGE_SIZE);
     iv.buffer = 0;
@@ -243,13 +276,13 @@ static bool begin(void)
     iv.started = g_ticks;
     pin_drop(); /* the previous result's version */
     struct vfs_file_version version;
-    int e = !s || !s->ready || s->stopped ? -FS_EIO : vfs_table_init(&s->vfs, &iv.table, 2);
+    int e = !iv.table ? -FS_ENOMEM : !s || !s->ready || s->stopped ? -FS_EIO : vfs_table_init(&s->vfs, iv.table, 2);
     const char *step = "storage";
-    if (!e) { iv.table_ready = true; step = "base-open"; iv.fd = vfs_open(&iv.table, IMAGE_BASE, VFS_READ, VFS_DENY_WRITE, 0); }
+    if (!e) { iv.table_ready = true; step = "base-open"; iv.fd = vfs_open(iv.table, IMAGE_BASE, VFS_READ, VFS_DENY_WRITE, 0); }
     if (!e && iv.fd < 0) e = iv.fd;
-    if (!e) { step = "base-version"; e = vfs_handle_version(&iv.table, iv.fd, &version); }
+    if (!e) { step = "base-version"; e = vfs_handle_version(iv.table, iv.fd, &version); }
     if (!e) version_pin(&version);
-    if (!e) { step = "base-sidecar"; e = sidecar_read(&iv.table, iv.expected); }
+    if (!e) { step = "base-sidecar"; e = sidecar_read(iv.table, iv.expected); }
     if (e) {
         klog("[dosvm] image verify result=failed step=%s error=%d", step, e);
         finish(CIUKI_DOSVM_IMAGE_FAILED, e, "background");
@@ -269,15 +302,15 @@ static bool begin(void)
         if (match) report("verified");
         return false;
     }
-    if (stamp_valid(&iv.table, &iv.version, iv.expected)) {
+    if (stamp_valid(iv.table, &iv.version, iv.expected)) {
         memcpy(iv.sha, iv.expected, 65); iv.at = iv.size;
-        dosvm_game_digest_publish(&iv.table, iv.fd, &iv.version, iv.sha);
+        dosvm_game_digest_publish(iv.table, iv.fd, &iv.version, iv.sha);
         finish(CIUKI_DOSVM_IMAGE_VERIFIED, 0, "stamp");
         report("verified");
         return false;
     }
     uint64_t position = 0;
-    e = vfs_seek(&iv.table, iv.fd, 0, VFS_SEEK_SET, &position);
+    e = vfs_seek(iv.table, iv.fd, 0, VFS_SEEK_SET, &position);
     if (!e && position) e = -FS_EIO;
     if (!e) { iv.buffer = pmm_alloc_contig(IV_BLOCK_PAGES); if (!iv.buffer) e = -FS_ENOMEM; }
     if (e) {
@@ -296,20 +329,22 @@ static bool begin(void)
 /* Request clocks are in microseconds (blk_request_remaining_ms). */
 static uint64_t iv_now(void *arg) { (void)arg; return (uint64_t)g_ticks * 1000u; }
 static void iv_pause(void *arg) { (void)arg; task_sleep_ms(1); }
+static bool iv_cancelled(void *arg) { (void)arg; return iv.cancel; }
 static struct vfs_request iv_request = {.deadline = UINT64_MAX / 2, .now = iv_now, .pause = iv_pause,
+                                       .cancelled = iv_cancelled,
                                        .operation = "verify", .site = "vfs", .background = true};
 static bool urgent(void);
 static int block_read(void *block, uint32_t amount, size_t *got)
 {
-    if (urgent()) return vfs_read(&iv.table, iv.fd, block, amount, got);
+    if (urgent()) return vfs_read(iv.table, iv.fd, block, amount, got);
     struct fs_request_scope scope;
     fs_request_enter(&scope, &iv_request);
-    int e = vfs_read(&iv.table, iv.fd, block, amount, got);
+    int e = vfs_read(iv.table, iv.fd, block, amount, got);
     fs_request_leave(&scope);
     return e;
 }
 /* One 64 KiB block; false once finished. */
-static bool step_block(void)
+static bool stop_requested(void)
 {
     struct storage *s = storage_get();
     if (iv.cancel || !s || s->stopped) {
@@ -318,14 +353,20 @@ static bool step_block(void)
         report(cancelled ? "cancelled" : "stopped");
         finish(cancelled ? CIUKI_DOSVM_IMAGE_UNCHECKED : CIUKI_DOSVM_IMAGE_FAILED,
                cancelled ? -ECANCELED : -EIO, "hash");
-        return false;
+        return true;
     }
+    return false;
+}
+static bool step_block(void)
+{
+    if (stop_requested()) return false;
     if (iv.at < iv.size) {
         uint32_t amount = iv.size - iv.at < IV_BLOCK ? iv.size - iv.at : IV_BLOCK;
         uint8_t *block = P2V(iv.buffer);
         size_t got = 0;
         iv.block_started = g_ticks;
         int e = block_read(block, amount, &got);
+        if (stop_requested()) return false;
         if (!e && got != amount) e = -FS_EIO;
         if (e) {
             klog("[dosvm] image verify result=failed step=read at=%u error=%d", iv.at, e);
@@ -335,13 +376,15 @@ static bool step_block(void)
         for (uint32_t done = 0; done < amount; done += IV_CHUNK) {
             sha256_update(&iv.hash, block + done, amount - done < IV_CHUNK ? amount - done : IV_CHUNK);
             kpreempt_point();
+            if (stop_requested()) return false;
         }
         iv.at += amount; iv.blocks++;
         if (iv.at < iv.size) return true;
     }
     uint8_t binary[32]; struct vfs_file_version after;
     sha256_final(&iv.hash, binary); sha256_hex(binary, iv.sha);
-    int e = vfs_handle_version(&iv.table, iv.fd, &after);
+    int e = vfs_handle_version(iv.table, iv.fd, &after);
+    if (stop_requested()) return false;
     if (e || !vfs_file_version_equal(&after, &iv.version)) {
         /* Deny-write holds the bytes; a raw change still voids the result. */
         klog("[dosvm] image verify result=failed step=version error=%d", e ? e : -FS_EAGAIN);
@@ -349,10 +392,10 @@ static bool step_block(void)
         finish(CIUKI_DOSVM_IMAGE_UNCHECKED, e ? e : -FS_EAGAIN, "hash");
         return false;
     }
-    dosvm_game_digest_publish(&iv.table, iv.fd, &iv.version, iv.sha);
+    dosvm_game_digest_publish(iv.table, iv.fd, &iv.version, iv.sha);
     bool match = !memcmp(iv.sha, iv.expected, 64);
     if (match) {
-        int written = stamp_write(&iv.table, &iv.version, iv.sha);
+        int written = stamp_write(iv.table, &iv.version, iv.sha);
         if (written) klog("[dosvm] image stamp write error=%d", written);
     } else mismatch_record();
     finish(match ? CIUKI_DOSVM_IMAGE_VERIFIED : CIUKI_DOSVM_IMAGE_MISMATCH, 0, "hash");
@@ -402,7 +445,8 @@ static void verifier_main(void *arg)
 bool dosvm_image_step(void) { return iv.busy ? step_block() : begin(); }
 void dosvm_image_test_mode(void)
 {
-    memset(&iv, 0, sizeof(iv)); iv.fd = -1; iv.test = true;
+    struct vfs_table *table=iv.table;
+    memset(&iv, 0, sizeof(iv)); iv.table=table; iv.fd = -1; iv.test = true;
     kwait_init(&iv.wake); kwait_init(&iv.done);
 }
 
@@ -469,6 +513,23 @@ void dosvm_image_release(void)
  * ends cancelled, unchecked) is armed again on resume. 0, or -EBUSY when the check still holds the image at the
  * deadline (the preflight then refuses before any change). */
 static bool pending(void);
+void dosvm_image_end_session(bool ending)
+{
+    uint32_t f = irq_save();
+    if (ending) {
+        if (!iv.session_ending) iv.session_arm = pending();
+        iv.session_ending = true;
+        iv.armed = false;
+        if (iv.busy || iv.starting) iv.cancel = true;
+    } else if (iv.session_ending) {
+        iv.session_ending = false;
+        if (iv.session_arm && iv.desktop && (iv.task || iv.test)) iv.armed = true;
+        iv.session_arm = false;
+        if (!iv.busy && !iv.starting && !held_now()) iv.cancel = false;
+    }
+    irq_restore(f);
+    if (iv.task) kwait_wake_all(&iv.wake);
+}
 int dosvm_image_shutdown(uint32_t wait_ms)
 {
     uint32_t f = irq_save();
@@ -495,7 +556,7 @@ void dosvm_image_shutdown_resume(void)
     /* Restore exactly the pending check the preflight took away. */
     if (iv.quiesced && iv.resume_arm && iv.desktop && (iv.task || iv.test)) iv.armed = true;
     iv.quiesced = iv.resume_arm = false;
-    if (!iv.busy) iv.cancel = false;
+    if (!iv.busy && !held_now()) iv.cancel = false;
     irq_restore(f);
     if (iv.task) kwait_wake_all(&iv.wake);
 }

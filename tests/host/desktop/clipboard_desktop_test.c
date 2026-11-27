@@ -6,6 +6,41 @@
 #include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
+static int exclusive_error;static unsigned exclusive_copies;
+int desk_w32_capture(struct desktop *d,uint32_t **out,unsigned *w,unsigned *h)
+{
+    assert(d->v3_lease_state==1);exclusive_copies++;
+    if (exclusive_error) return exclusive_error;
+    *out=malloc(16);assert(*out);*w=*h=2;
+    const uint32_t rgb[]={0x123456,0xabcdef,0xfedcba,0x654321};memcpy(*out,rgb,16);return 0;
+}
+static void exclusive_capture(struct desktop *d)
+{
+    d->v3_lease_state=1;d->v3_lease_tuple.token=17;
+    for(int alt=0;alt<2;alt++) {
+        unsigned before=exclusive_copies;
+        assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,1,alt)==1);
+        assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,2,alt)==1);
+        assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,0,alt)==1 && exclusive_copies==before+1);
+        struct desk_clip_wire w={.op=DESK_CLIP_OPEN},r;void *out=0;
+        assert(!desk_clip_local(d,&w,0,&r,&out));w.op=DESK_CLIP_GET;w.format=DESK_CF_DIB;
+        assert(!desk_clip_local(d,&w,0,&r,&out));uint32_t *pixels;unsigned width,height;
+        assert(!clip_dib_decode(out,r.bytes,&pixels,&width,&height) && width==2 && height==2);
+        assert(pixels[0]==0x123456 && pixels[1]==0xabcdef && pixels[2]==0xfedcba && pixels[3]==0x654321);
+        free(pixels);free(out);out=0;w.op=DESK_CLIP_CLOSE;assert(!desk_clip_local(d,&w,0,&r,&out));
+    }
+    assert(desk_clip_wake(d,d->now_ns)==UINT64_MAX);
+    exclusive_error=-EAGAIN;assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,1,0)==1);
+    assert(desk_clip_wake(d,d->now_ns)==d->now_ns+10000000ull);
+    unsigned before=exclusive_copies;desk_clip_tick(d);assert(exclusive_copies==before+1);
+    exclusive_error=0;desk_clip_tick(d);assert(exclusive_copies==before+2);
+    desk_clip_tick(d);assert(exclusive_copies==before+2);
+    assert(desk_clip_wake(d,d->now_ns)==UINT64_MAX);
+    exclusive_error=-EAGAIN;assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,1,0)==1);
+    before=exclusive_copies;d->v3_lease_tuple.token++;desk_clip_tick(d);assert(exclusive_copies==before);
+    exclusive_error=0;d->v3_lease_state=0;
+    puts("PASS fx-keys2 exclusive clipboard chords, repeat suppression, busy retry and stale-lease cancellation");
+}
 static struct { void *data; struct ciuki_surface_info info; } surfaces[32];
 static struct ciuki_message received[128]; static void *payloads[128];
 static unsigned count,live; static int blocked;
@@ -101,6 +136,12 @@ int main(void)
     assert(!submit(d,0,DESK_CLIP_PUT,7,DESK_CLIP_DELAYED,NULL,0).result);
     assert(!submit(d,0,DESK_CLIP_PUT,16,DESK_CLIP_DELAYED,NULL,0).result);
     assert(!submit(d,0,DESK_CLIP_CLOSE,0,0,NULL,0).result);
+    d->clients[0].pid=4242;
+    uint8_t observation[160];unsigned observed=0,old_messages=count;
+    assert(desk_clip_observe(d,observation,sizeof(observation),&observed)==0 && observed==16);
+    assert(desk_get32(observation)==4242 && desk_get32(observation+4)==2 && desk_get32(observation+8)==7 && desk_get32(observation+12)==16);
+    assert(count==old_messages); /* delayed producers were not invoked */
+    assert(desk_clip_observe(d,observation,8,&observed)==-ENOSPC);
     assert(!submit(d,1,DESK_CLIP_OPEN,0,0,NULL,0).result);
     unsigned before=count;
     assert(!submit(d,1,DESK_CLIP_GET,13,0,NULL,0).serial);
@@ -124,6 +165,7 @@ int main(void)
     free(pixels); free(out); out=NULL; w=(struct desk_clip_wire){.serial=1,.op=DESK_CLIP_CLOSE}; assert(!desk_clip_local(d,&w,NULL,&r,&out));
     assert(desk_clip_key(d,CIUKI_KEY_PRINTSCREEN,0,1)==1);
     assert(!desk_clip_key(d,CIUKI_KEY_A,1,0));
+    exclusive_capture(d);
     assert(desk_clip_key(d,0x54,1,0)==1); desk_clip_drop(d,0); desk_clip_drop(d,1); test_owner_display(d); desk_clip_destroy(d);
     for (unsigned i=0;i<count;i++) free(payloads[i]); free(d->pixels); free(d); assert(!live);
     puts("PASS G5 desktop v2/v3 shared store, delayed render, full queue retry, surface lifetime, Print Screen and Alt+Print Screen clipping"); fflush(stdout);

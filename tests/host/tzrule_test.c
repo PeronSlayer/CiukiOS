@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include <ciuki/tzrule.h>
 #include <ciuki/tzdata.h>
+#include <ciuki/tzdefault.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -168,6 +169,18 @@ static void test_config(void)
 
 int main(void)
 {
+    CHECK(!strcmp(tz_default_zone("it", "us"), "Europe/Rome"));
+    CHECK(!strcmp(tz_default_zone("it_IT.UTF-8", 0), "Europe/Rome"));
+    CHECK(!strcmp(tz_default_zone("en", "it"), "Europe/Rome"));
+    CHECK(!strcmp(tz_default_zone("en", "us"), "Etc/UTC"));
+    CHECK(!strcmp(tz_default_zone("C", 0), "Etc/UTC"));
+    CHECK(!strcmp(tz_default_zone("unknown", 0), "Etc/UTC"));
+    CHECK(!strcmp(tz_default_zone(0, 0), "Etc/UTC"));
+    static const char settings[] = "# regional_locale=en_US\nkeyboard=us\n ui_language=it \r\n";
+    CHECK(!strcmp(tz_default_settings(settings, sizeof(settings)-1), "Europe/Rome"));
+    static const char region[] = "ui_language=it\nregional_locale=en_US\nregional_locale=it_IT";
+    CHECK(!strcmp(tz_default_settings(region, sizeof(region)-1), "Europe/Rome"));
+    CHECK(!strcmp(tz_default_settings("", 0), "Etc/UTC"));
     test_civil(); test_rome(); test_parse(); test_table_oracle(); test_config();
     printf("PASS tzrule: civil calendar, Rome 2026/2027 changes, parser, zone table, clock.cfg (%u checks)\n", checks);
     return 0;

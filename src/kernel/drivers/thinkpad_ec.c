@@ -13,6 +13,8 @@
 #include <ciuki/mm.h>
 #include <ciuki/task.h>
 #include <ciuki/smi.h>
+#include <ciuki/backlight.h>
+#include <ciuki/thinkpad_cmos.h>
 
 #define EC_DATA 0x62
 #define EC_SC 0x66
@@ -426,8 +428,21 @@ static int ec_mirror(struct thinkpad_ec *e, struct ciuki_mixer_master *m)
     struct ec_budget b = ec_budget_begin(e);
     uint8_t status = e->status;
     /* Restore the saved/current preference before delegating master again. */
-    int err = disabled ? ec_discover(e, m, &b) : recovering ? ec_set(e, m, &b) : ec_read(e, &status, &b);
     int changed = 0;
+    int err;
+    if (disabled) err = ec_discover(e, m, &b);
+    else if (recovering) {
+        /* volkeys: after a failed transaction the register may hold presses
+         * the firmware applied meanwhile; they are the user's newest intent
+         * and are adopted (never overwritten with the stale shared master). */
+        err = ec_read(e, &status, &b);
+        if (!err && (status & EC_MASK) != (e->status & EC_MASK) && e->status != 0xff) {
+            uint8_t previous = e->status;
+            e->status = status; ec_master(status, previous, m); ec_log(status); changed = 1;
+            if (e->level_sync) { e->sync_pending = ec_desired(e, status, m) != status; e->sync_due = e->io.now(e->io.ctx) + EC_SYNC_MS; }
+            e->active_until = e->io.now(e->io.ctx) + EC_ACTIVE_HOLD_MS;
+        } else if (!err) err = ec_set(e, m, &b);
+    } else err = ec_read(e, &status, &b);
     if (!err && !disabled && !recovering) {
         uint64_t now = e->io.now(e->io.ctx);
         if ((status & EC_MASK) != (e->status & EC_MASK)) {
@@ -488,6 +503,9 @@ int thinkpad_ec_volume_poll(struct thinkpad_ec *e, struct ciuki_mixer_master *m)
     }
     bool hinted = e->nvram_since;
     int changed = ec_mirror(e, m);
+    __atomic_fetch_add(&e->window_mirrors, 1u, __ATOMIC_RELAXED);
+    if (changed > 0) __atomic_fetch_add(&e->window_mirror_changes, 1u, __ATOMIC_RELAXED);
+    else if (changed < 0) __atomic_fetch_add(&e->window_mirror_errors, 1u, __ATOMIC_RELAXED);
     if (changed > 0) {
         /* Keys are active: follow the next presses at EC_ACTIVE_MS. A change
          * the NVRAM did not show first is counted (the trigger missed it). */
@@ -524,6 +542,16 @@ bool thinkpad_ec_keys_window(struct thinkpad_ec *e, char *out, size_t size)
               polls, changes, triggered, active, missed, e->nvram_byte, e->status);
     return true;
 }
+bool thinkpad_ec_poll_window(struct thinkpad_ec *e, char *out, size_t size, const struct ciuki_mixer_master *m)
+{
+    if (!e->io.now) return false;
+    uint32_t mirrors = __atomic_exchange_n(&e->window_mirrors, 0u, __ATOMIC_RELAXED);
+    uint32_t changes = __atomic_exchange_n(&e->window_mirror_changes, 0u, __ATOMIC_RELAXED);
+    uint32_t errors = __atomic_exchange_n(&e->window_mirror_errors, 0u, __ATOMIC_RELAXED);
+    ksnprintf(out, size, "[ec] thinkpad poll mirrors=%u changes=%u errors=%u active=%u available=%u status=%02x nvram=%02x master=%u/%u mute=%u sync=%u",
+              mirrors, changes, errors, e->active, e->available, e->status, e->nvram_byte, m->left, m->right, m->mute, e->sync_pending);
+    return true;
+}
 int thinkpad_ec_volume_refresh(struct thinkpad_ec *e, struct ciuki_mixer_master *m)
 {
     if (!e->io.now) return -ENODEV;
@@ -552,7 +580,7 @@ static uint64_t native_now(void *ctx) { (void)ctx; return g_ticks; }
 static void native_pause(void *ctx) { (void)ctx; task_sleep_ms(1); }
 /* fx-26: CMOS NVRAM through the platform's sole CMOS accessor (fs_port.c). */
 extern uint8_t fs_cmos_read(uint8_t reg) __attribute__((weak));
-static uint8_t native_nvram(void *ctx) { (void)ctx; return fs_cmos_read(THINKPAD_EC_NVRAM_MIXER); }
+static uint8_t native_nvram(void *ctx) { (void)ctx; return fs_cmos_read(THINKPAD_EC_NVRAM_MIXER_CMOS); }
 static bool native_table_reserved(uint32_t address, uint16_t length)
 {
     /* The boot map is validated, sorted and non-overlapping. Require every
@@ -681,8 +709,200 @@ int thinkpad_ec_master_refresh(struct ciuki_mixer_master *m)
     audio.master_in_hardware = native_ec.available;
     kmutex_unlock(&ec_lock); return err;
 }
+/* fx-powerdisp: the IBM firmware's brightness level in NVRAM byte 5Eh, RTC
+ * CMOS index 6Ch (Linux v6.12 thinkpad_acpi.c TP_NVRAM_ADDR_BRIGHTNESS
+ * through nvram_read_byte, which adds NVRAM_FIRST_BYTE 14; level bits 0-3,
+ * eight levels without a _BCL: tpacpi_detect_brightness_capabilities). On a
+ * firmware-owned machine the BIOS changes the backlight on Fn+Home/Fn+End
+ * itself and records the level here; Linux's hotkey poll reads the same
+ * byte at the same 10 Hz (hotkey_kthread) to report the keys. Two CMOS
+ * port accesses, no EC transaction.
+ * fx-brightset: setting it copies thinkpad_acpi's UCMS step mode (the T23
+ * default) without AML: the DSDT's own \CMOS -> SMI (2, cmd, 0, 0, 0)
+ * mailbox sequence (ciuki/thinkpad_cmos.h), only when the firmware keeps
+ * ACPI (no AML can run \CMOS concurrently), the machine's DSDT carries that
+ * exact AML, the MNVS mailbox lies in E820 ACPI/NVS memory and a boot
+ * read-back proved one step and its reversal. Then CAN_SET is added.
+ * fx-bright: \CMOS only records the level in NVRAM on the T23; the panel
+ * moves when EC register 31h (HBRV) is written, as ibm-acpi did on every
+ * IBM model; after the proof the register is qualified (its level bits
+ * equal the NVRAM level the BIOS loaded at POST) and each step writes it. */
+/* Weak: harnesses that link this driver without core/backlight.c. */
+int backlight_register(const struct backlight_method *) __attribute__((weak));
+void backlight_unregister(uint32_t) __attribute__((weak));
+void backlight_report(uint32_t, uint32_t, bool, int) __attribute__((weak));
+int backlight_enable_set(uint32_t, int (*)(void *, uint32_t), void *) __attribute__((weak));
+uint32_t power_source_acpi_ownership(void) __attribute__((weak));
+int power_firmware_dsdt_scan(int (*)(void *, const uint8_t *, uint32_t), void *, const char **) __attribute__((weak));
+bool acpi_firmware_extent(const struct ciuki_e820 *, unsigned, uint32_t, uint32_t, bool) __attribute__((weak));
+static bool tp_backlight;
+static int tp_backlight_level = -1;
+static uint8_t tp_nvram_brightness(void *ctx) { (void)ctx; return fs_cmos_read(BACKLIGHT_TP_CMOS); }
+static void tp_backlight_start(void)
+{
+    if (tp_backlight || !fs_cmos_read || !backlight_register || !backlight_report) return;
+    struct backlight_method m = {.method = CIUKI_BACKLIGHT_THINKPAD, .flags = CIUKI_BACKLIGHT_HOTKEYS};
+    m.levels.count = BACKLIGHT_TP_MAXLVL + 1; m.levels.max = BACKLIGHT_TP_MAXLVL;
+    m.levels.ac = m.levels.battery = CIUKI_POWER_UNKNOWN; m.levels.no_ac_battery = true;
+    for (unsigned i = 0; i <= BACKLIGHT_TP_MAXLVL; i++) m.levels.level[i] = i;
+    if (backlight_register(&m)) return; /* ACPI video owns the backlight */
+    tp_backlight = true;
+}
+static void tp_backlight_watch(void)
+{
+    if (!tp_backlight) return;
+    int level = (int)backlight_thinkpad_level(tp_nvram_brightness(0));
+    if (level == tp_backlight_level) return;
+    tp_backlight_level = level;
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, (uint32_t)level, false, 0);
+}
+
+/* ---- fx-brightset: the \CMOS brightness command (EC worker only). */
+enum { TPC_WAIT, TPC_READY, TPC_OFF };
+static int tpc_state = TPC_WAIT;
+static struct tp_cmos_mailbox tpc_box;
+static struct tp_cmos_io tpc_io;
+static uint32_t tpc_target;            /* level index + 1, 0 = none */
+static void tpc_apmc(void *ctx, uint8_t v) { (void)ctx; outb(TP_CMOS_APMC_PORT, v); }
+static void tpc_sleep(void *ctx, uint32_t ms) { (void)ctx; task_sleep_ms(ms); }
+/* The APM BIOS triggers its own SMIs through 0B2h from the BIOS VM: one
+ * trigger at a time (biosvm_firmware_exclusive), at most 500 ms of wait. */
+int biosvm_firmware_exclusive(int (*)(void *), void *, uint32_t) __attribute__((weak));
+/* fx-bright: like an APM call (apm_platform.c firmware_call), the \CMOS SMI
+ * runs with the legacy EC engine held, in the same order (engine, then the
+ * BIOS VM lock), so the handler never lands between two bytes of a volume
+ * or HBRV transaction of another task. EAGAIN: nothing was triggered. */
+extern int acpi_ec_firmware_hold(unsigned) __attribute__((weak));
+extern void acpi_ec_firmware_release(void) __attribute__((weak));
+static int tpc_exclusive(void *ctx, int (*step)(void *), void *arg)
+{
+    (void)ctx;
+    if (!biosvm_firmware_exclusive) return -ENOSYS;
+    if (acpi_ec_firmware_hold && acpi_ec_firmware_hold(250)) return -EAGAIN;
+    int r = biosvm_firmware_exclusive(step, arg, 500);
+    if (acpi_ec_firmware_release) acpi_ec_firmware_release();
+    return r;
+}
+/* fx-bright: register 31h (HBRV) through the EC broker, serialized with the
+ * volume operations by ec_lock and counted in the [ec] traffic window (each
+ * transaction costs about two 2.1 ms SMIs on the T23, f1-100). */
+static int tpc_ec(bool write, uint8_t reg, uint8_t *value)
+{
+    if (!native_ec.io.now || !native_ec.active || !acpi_ec_quirk_transfer_counted) return -ENODEV;
+    kmutex_lock(&ec_lock);
+    struct ec_budget b = ec_budget_begin(&native_ec);
+    unsigned cost = 0;
+    int e = acpi_ec_quirk_transfer_counted(write, reg, value, EC_TIMEOUT_MS, &cost);
+    b.io += cost; b.transactions++;
+    ec_end(&native_ec, &b);
+    kmutex_unlock(&ec_lock);
+    return e;
+}
+static int tpc_ec_read(void *ctx, uint8_t reg, uint8_t *value) { (void)ctx; return tpc_ec(false, reg, value); }
+static int tpc_ec_write(void *ctx, uint8_t reg, uint8_t value) { (void)ctx; return tpc_ec(true, reg, &value); }
+static unsigned tpc_deferrals;         /* boot proof deferred by a busy BIOS VM */
+#define TPC_DEFERRALS_MAX 20u
+static int tpc_match(void *arg, const uint8_t *dsdt, uint32_t len)
+{
+    const char **why = arg;
+    return tp_cmos_dsdt_match(dsdt, len, &tpc_box, why);
+}
+static int tpc_off(const char *reason)
+{
+    klog("[backlight] thinkpad-cmos unavailable reason=%s", reason);
+    return TPC_OFF;
+}
+static int tpc_request(void *ctx, uint32_t index)
+{
+    (void)ctx;
+    if (index > BACKLIGHT_TP_MAXLVL) return -ERANGE;
+    if (!__atomic_load_n(&ec_worker_running, __ATOMIC_ACQUIRE)) return -ENODEV;
+    __atomic_store_n(&tpc_target, index + 1u, __ATOMIC_RELEASE);
+    kwait_wake_all(&ec_wake);
+    return 0;
+}
+/* Once ACPI ownership is decided: the gates, the mailbox and the proof. */
+static int tpc_setup(void)
+{
+    if (g_boot.flags & (CBI_F_SAFE_MODE | CBI_F_HW_CHECK)) return tpc_off("safe-boot");
+    enum tp_bright_option opt = tp_bright_option(g_boot.options, sizeof(g_boot.options));
+    if (opt == TP_BRIGHT_OPT_OFF) return tpc_off("tpbright=0");
+    if (!backlight_enable_set || !power_firmware_dsdt_scan || !acpi_firmware_extent) return tpc_off("unlinked");
+    /* ACPI-owned: AML (_Q14/_Q15, \CMOS) may run the same mailbox; the
+     * ACPI video or a future AML \CMOS path owns brightness there. */
+    if (power_source_acpi_ownership() != CIUKI_POWER_FIRMWARE) return tpc_off("acpi-owned");
+    const char *why = "rsdp";
+    int e = power_firmware_dsdt_scan(tpc_match, &why, &why);
+    if (e) { klog("[backlight] thinkpad-cmos unavailable reason=dsdt step=%s error=%d", why, e); return TPC_OFF; }
+    /* The 4 KiB MNVS region must be firmware NVS/ACPI memory, never RAM. */
+    unsigned count = g_boot.e820_count < CIUKI_E820_MAX ? g_boot.e820_count : CIUKI_E820_MAX;
+    if (!acpi_firmware_extent(g_boot.e820, count, tpc_box.mnvs, TP_CMOS_MNVS_LENGTH, false))
+        { klog("[backlight] thinkpad-cmos unavailable reason=mnvs-e820 mnvs=%08x", tpc_box.mnvs); return TPC_OFF; }
+    for (uint32_t p = tpc_box.mnvs & ~(PAGE_SIZE - 1u); p < tpc_box.mnvs + TP_CMOS_MNVS_LENGTH; p += PAGE_SIZE)
+        if (!pmm_is_reserved(p)) { klog("[backlight] thinkpad-cmos unavailable reason=mnvs-ram mnvs=%08x", tpc_box.mnvs); return TPC_OFF; }
+    /* Mapped once: the MMIO window is never handed back (vmm.c bump
+     * allocator), so a deferred proof keeps it for the next attempt. */
+    static volatile uint8_t *box;
+    if (!box) box = vmm_map_mmio(tpc_box.phys, TP_CMOS_MAILBOX_LENGTH, true);
+    if (!box) return tpc_off("map");
+    tpc_io = (struct tp_cmos_io){0, box, tpc_apmc, tpc_sleep, tp_nvram_brightness, tpc_exclusive,
+                                tpc_ec_read, tpc_ec_write, TP_BRIGHT_UCMS};
+    struct tp_cmos_probe pr;
+    e = tp_cmos_probe(&tpc_io, &pr);
+    if (e == -EAGAIN && ++tpc_deferrals < TPC_DEFERRALS_MAX) {
+        /* Nothing was triggered: a BIOS VM call held the lock; next cycle. */
+        return TPC_WAIT;
+    }
+    klog("[backlight] thinkpad-cmos probe mnvs=%08x mailbox=%08x before=%u step=%u restored=%u cmd=%u/%u "
+         "err=%u/%u par0=%u/%u retries=%u/%u result=%s",
+         tpc_box.mnvs, tpc_box.phys, pr.before, pr.stepped, pr.restored, pr.first, pr.second,
+         pr.r1.err, pr.r2.err, pr.r1.par0, pr.r2.par0, pr.r1.retries, pr.r2.retries, tp_cmos_verdict_name(pr.verdict));
+    /* The probe's own steps are not firmware key changes. */
+    tp_backlight_level = (int)pr.restored;
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, pr.restored, true, 0);
+    if (e) { vmm_revoke_mmio((void *)box, TP_CMOS_MAILBOX_LENGTH); return TPC_OFF; }
+    /* fx-bright: the panel's own level, register 31h (thinkpad_cmos.h). */
+    uint8_t hbrv = 0;
+    int hbrv_err = 0;
+    enum tp_hbrv_verdict hv = opt == TP_BRIGHT_OPT_UCMS ? TP_HBRV_NO_EC
+                            : tp_hbrv_qualify(&tpc_io, pr.restored, &hbrv, &hbrv_err);
+    const char *reason = "";
+    tpc_io.mode = tp_bright_select(opt, hv, &reason);
+    klog("[backlight] thinkpad-hbrv reg=%02x value=%02x level=%u nvram=%u verdict=%s error=%d mode=%s reason=%s",
+         TP_EC_BACKLIGHT, hbrv, tp_hbrv_level(hbrv), pr.restored, opt == TP_BRIGHT_OPT_UCMS ? "skipped" : tp_hbrv_verdict_name(hv),
+         hbrv_err, tp_bright_mode_name(tpc_io.mode), reason);
+    if (backlight_enable_set(CIUKI_BACKLIGHT_THINKPAD, tpc_request, NULL)) {
+        vmm_revoke_mmio((void *)box, TP_CMOS_MAILBOX_LENGTH);
+        return tpc_off("not-registered");
+    }
+    return TPC_READY;
+}
+static void tpc_service(void)
+{
+    if (!tp_backlight || tpc_state == TPC_OFF) return;
+    if (tpc_state == TPC_WAIT) {
+        if (!power_source_acpi_ownership || power_source_acpi_ownership() == CIUKI_POWER_PENDING) return;
+        tpc_state = tpc_setup();
+        return;
+    }
+    uint32_t want = __atomic_exchange_n(&tpc_target, 0u, __ATOMIC_ACQ_REL);
+    if (!want) return;
+    /* fx-bright: \CMOS per step plus the register 31h write in ucms+ec mode. */
+    struct tp_bright_set o;
+    int e = tp_bright_set_level(&tpc_io, want - 1u, &o);
+    klog("[backlight] thinkpad-cmos set from=%u to=%u steps=%u final=%u err=%u retries=%u mode=%s "
+         "hbrv=%02x->%02x writes=%u ec_error=%d error=%d",
+         o.from, o.target, o.steps, o.final, o.last.err, o.last.retries, tp_bright_mode_name(o.mode),
+         o.ec_before, o.ec_after, o.ec_writes, o.ec_error, e);
+    tp_backlight_level = (int)o.final;
+    backlight_report(CIUKI_BACKLIGHT_THINKPAD, o.final, true, e);
+}
 static bool ec_wanted(void *arg)
-{ (void)arg; return __atomic_load_n(&ec_refresh_wanted, __ATOMIC_RELAXED) || __atomic_load_n(&ec_rearm, __ATOMIC_RELAXED); }
+{
+    (void)arg;
+    return __atomic_load_n(&ec_refresh_wanted, __ATOMIC_RELAXED) || __atomic_load_n(&ec_rearm, __ATOMIC_RELAXED) ||
+           __atomic_load_n(&tpc_target, __ATOMIC_RELAXED);
+}
 /* fx-3 follow-up: wait for the next poll or the pending level sync. */
 static uint32_t ec_wait_ms(void)
 {
@@ -709,6 +929,8 @@ static void ec_worker(void *arg)
         if (__atomic_exchange_n(&ec_refresh_wanted, false, __ATOMIC_RELAXED)) audio_master_refresh_requested();
         else if (__atomic_exchange_n(&ec_rearm, false, __ATOMIC_RELAXED)) continue; /* new sync deadline */
         else if (native_ec.poll_ms) audio_master_refresh();
+        tp_backlight_watch(); /* fx-powerdisp: at the NVRAM watch cadence */
+        tpc_service();        /* fx-brightset: proof once, then SET requests */
     }
     __atomic_store_n(&ec_worker_running, false, __ATOMIC_RELEASE);
     __atomic_fetch_sub(&audio.commitment_pages, KSTACK_SIZE / PAGE_SIZE, __ATOMIC_RELAXED);
@@ -721,6 +943,7 @@ int thinkpad_ec_stop(void)
     native_ec.io.now = NULL;
     audio.master_in_hardware = false;
     kmutex_unlock(&ec_lock);
+    if (tp_backlight) { tp_backlight = false; if (backlight_unregister) backlight_unregister(CIUKI_BACKLIGHT_THINKPAD); }
     if (__atomic_load_n(&ec_worker_running,__ATOMIC_ACQUIRE)) kwait_wake_all(&ec_wake);
     return 0;
 }
@@ -736,6 +959,7 @@ void thinkpad_ec_window_emit(void)
     char line[192];
     if (native_ec.io.now && thinkpad_ec_window(&native_ec, line, sizeof(line))) klog_periodic("%s", line);
     if (native_ec.io.now && thinkpad_ec_keys_window(&native_ec, line, sizeof(line))) klog_periodic("%s", line);
+    if (native_ec.io.now && thinkpad_ec_poll_window(&native_ec, line, sizeof(line), &audio.master)) klog_periodic("%s", line);
 }
 int thinkpad_ec_poll_state(void)
 { return native_ec.io.now ? (int)native_ec.poll_ms : -1; }
@@ -764,10 +988,11 @@ void thinkpad_ec_start(void)
     if (t) {
         __atomic_store_n(&ec_worker_running, true, __ATOMIC_RELEASE);
         task_start(t); audio.commitment_pages += KSTACK_SIZE / PAGE_SIZE;
-        /* fx-26: the key watch (NVRAM 60h every 100 ms, no EC traffic). */
+        /* fx-26: the key watch (NVRAM 60h = CMOS 6Eh every 100 ms, no EC traffic). */
         if (native_ec.poll_ms)
             klog("[ec] thinkpad keys watch_ms=%u source=%s active_ms=%u hold_ms=%u trigger_ms=%u",
                  EC_WATCH_MS, native_ec.io.nvram ? "nvram" : "none", EC_ACTIVE_MS, EC_ACTIVE_HOLD_MS, EC_TRIGGER_MS);
+        if (native_ec.poll_ms && native_ec.io.nvram) tp_backlight_start();
     }
     else klog("[ec] thinkpad worker unavailable error=%d", -ENOMEM);
 }

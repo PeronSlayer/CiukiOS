@@ -13,7 +13,7 @@ import unittest
 ROOT=Path(__file__).resolve().parents[3]
 HERE=Path(__file__).resolve().parent
 sys.path.insert(0,str(HERE))  # fx-14: pages.py
-import pages  # noqa: E402
+from tests.host.netsurf import pages  # noqa: E402
 # f6-20 T23 model for the port's layout budget clock: host layout time is
 # charged 32x, a conservative model of a 1.1 GHz Pentium III-M (i686 code,
 # 512 KiB L2, PC133 SDRAM) against this host class (Ryzen 7 7800X3D):
@@ -78,7 +78,7 @@ class LocalTests(unittest.TestCase):
         framebuffer plotters drew no SVG path. The authored page must show
         its linked, @import, element and attribute CSS and every image kind,
         sampled at fixed positions (styled.py)."""
-        import styled
+        from tests.host.netsurf import styled
         with tempfile.TemporaryDirectory(dir=self.out) as directory:
             out=Path(directory) / "styled.xrgb"
             completed=subprocess.run([str(self.base / "stage/Programs/netsurf"),"-w","640","-h","480",
@@ -96,15 +96,16 @@ class LocalTests(unittest.TestCase):
         revision of 2026-10-24 has neither in the markup: one paragraph and a
         script (spread, arrow functions, insertAdjacentHTML, prepend,
         navigator.languages) that adds translations and a "Learn more" link.
-        Duktape 2.7 does not parse that script and NetSurf 3.11 binds none of
-        those calls, so NetSurf shows the paragraph, as a browser does
-        without JavaScript. Authored pages of both shapes
-        (fixtures/example-domain), JavaScript on: the earlier shape draws its
-        heading and link; the current one draws its paragraph centred on the
-        light colour of light-dark(#eee,#222) (patch 0015; white before) and
-        its external script is fetched and refused as a SyntaxError (patch
+        Duktape 2.7 did not parse that script, so NetSurf showed the paragraph
+        alone, as a browser does without JavaScript; since fx-browser2-js
+        (QuickJS-ng, navigator.languages, insertAdjacentHTML) the script runs:
+        the Italian paragraph and the "Learn more" link are inserted before the
+        first layout. Authored pages of
+        both shapes (fixtures/example-domain), JavaScript on: the earlier
+        shape draws its heading and link; the current one draws its text
+        centred on the light colour of light-dark(#eee,#222) (patch 0015;
+        white before), and its external script is fetched and run (patch
         0016; a local .js was typed text/html and never ran). Nested
-        light-dark() keeps the light colour; a malformed or more than eight
         levels deep one is dropped with its declaration."""
         import struct
         def render(name,page=None):
@@ -142,14 +143,17 @@ class LocalTests(unittest.TestCase):
         classic_link=link[4]
         completed,rows,text,link=render("index.html")
         for x,y in ((5,5),(700,100),(400,540)):self.assertEqual(rows[y][x]&0xffffff,0xeeeeee,(x,y))
-        self.assertIsNone(link)
+        # fx-browser2-js: the script runs (navigator.languages, Element.insertAdjacentHTML and
+        # Node.insertBefore(node, null) exist now) and the page shows what example.com shows with
+        # JavaScript: the paragraph, the inserted Italian paragraph and the Learn more link.
+        self.assertIsNotNone(link,"the script's Learn more link is drawn")
         self.assertIsNotNone(text)
         x0,y0,x1,y1,count=text
         self.assertGreater(count,500)
         self.assertLess(abs((x0+x1)/2-391),20,text)  # centred in the 782 px viewport
         self.assertGreater(y0,120,text)  # padding-top 25vh
         self.assertLess(x1-x0,26*16+10,text)  # max-width 26em
-        self.assertIn("Uncaught error in JS: SyntaxError",completed.stderr)
+        self.assertNotIn("Uncaught error in JS",completed.stderr)
         deep="light-dark("*9+"#eee"+",#222)"*9
         for background,colour in (("light-dark(light-dark(#eee,#000),#222)",0xeeeeee),("light-dark(#eee)",0xcccccc),
                                   ("light-dark(#eee,#222",0xcccccc),("light-dark(#eee,#222,#333)",0xcccccc),(deep,0xcccccc),
@@ -265,12 +269,14 @@ class LocalTests(unittest.TestCase):
                 line=self.assert_exit_reason(completed,"capture")
                 self.assertTrue(line.endswith(" network=unknown"),line)
                 lines=log.read_text().splitlines()
-                self.assertEqual(len(lines),run+1,lines)
-                self.assertRegex(lines[-1],"^"+stamp+re.escape(line)+"$")
+                # fx-nsresponsive: a normal exit appends the exit line and the "turns" record after it
+                self.assertEqual(len(lines),2*(run+1),lines)
+                self.assertRegex(lines[-2],"^"+stamp+re.escape(line)+"$")
+                self.assertRegex(lines[-1],"^"+stamp+"\\[netsurf\\] turns count=\\d+ long=\\d+ ")
             log.write_text("x"*(64*1024)+"\n")
             self.run_page("about:blank","--ciuki-log="+str(log))
             lines=log.read_text().splitlines()
-            self.assertEqual(len(lines),1,lines[:2])
+            self.assertEqual(len(lines),2,lines[:3])
             self.assertRegex(lines[0],"^"+stamp+"\\[netsurf\\] exit reason=capture ")
             log.unlink()
             completed=subprocess.run([str(self.base / "stage/Programs/netsurf"),"--ciuki-log="+str(log),"--channel-fd=1","about:blank"],
@@ -341,7 +347,9 @@ class LocalTests(unittest.TestCase):
                         for line in completed.stderr.splitlines() if line.startswith("[netsurf] frame-bench kind=")]
                 kinds={}
                 for frame in frames:kinds.setdefault(frame["kind"],[]).append(frame)
-                self.assertEqual({k:len(v) for k,v in kinds.items()},{"first":1,"repaint":3,"scroll":12,"small":3,"page":1},completed.stderr)
+                self.assertEqual({k:len(v) for k,v in kinds.items()},{"first":1,"repaint":3,"scroll":12,"verify":1,"small":3,"page":1},completed.stderr)
+                # fx-nsresponsive round 2: the pans left what a repaint draws
+                self.assertEqual(int(kinds["verify"][0]["damage_px"]),0,kinds["verify"])
                 for line in completed.stderr.splitlines():
                     if line.startswith("[netsurf] frame-bench summary "):print(name,line,flush=True)
                 for frame in frames:
@@ -422,10 +430,15 @@ class ReproducibilityTests(unittest.TestCase):
     def test_two_clean_target_builds(self):
         build=recipe()
         records=[];libraries=[]
+        build.EXTERNAL.mkdir(parents=True,exist_ok=True)
         for suffix in ("a","b"):
-            directory=ROOT / ("build/external/netsurf-repro-"+suffix)
-            records.append(build.build(clean=True,directory=directory))
-            libraries.append({p.name:build.digest(p) for p in sorted((directory / "prefix/lib").glob("*.a"))})
+            # Worktree setup may provide read-only symlinks at the old fixed
+            # names. Disposable local directories also avoid leaving two full
+            # native builds behind after this check.
+            with tempfile.TemporaryDirectory(prefix="netsurf-repro-"+suffix+"-",dir=build.EXTERNAL) as tmp:
+                directory=Path(tmp)
+                records.append(build.build(clean=True,directory=directory))
+                libraries.append({p.name:build.digest(p) for p in sorted((directory / "prefix/lib").glob("*.a"))})
         self.assertEqual(records[0]["files"],records[1]["files"])
         self.assertEqual(libraries[0],libraries[1])
         out=ROOT / "build/codex";out.mkdir(parents=True,exist_ok=True)

@@ -82,7 +82,7 @@ static int read_file(void *ctx,int fd,void *out,unsigned n)
 static int write_file(void *ctx,int fd,const void *in,unsigned n)
 {
     (void)ctx; io(); assert(fd==8 && disk.temporary);
-    if(disk.fail_write)return -ENOSPC;
+    if(disk.fail_write)return -disk.fail_write;
     if(disk.short_io && n>3001)n=3001;
     for(unsigned i=0;i<n;i++)assert(((const unsigned char *)in)[i]==(unsigned char)((disk.output+i)%251));
     disk.writes++; if(n>disk.max_write)disk.max_write=n;
@@ -124,7 +124,25 @@ static void turn(void)
     while(rt_pop(&m)) {
         if(m.data[1]==DESK_CLOSE_ACK) { if (desk_get32(m.data+4)) later_replies++; else declined_replies++; }
         if(m.data[1]==DESK_PONG) {assert(desk_get32(m.data+4)==serial);pong=1;}
-        if(m.data[1]==DESK_DAMAGE) {
+        if(m.data[1]==DESK_CREATE_WINDOW && m.data[3]) {
+            /* fx-owned-dialogs: the copy progress is its own window owned by
+             * Files; the desktop acknowledges it as it does every window. */
+            struct ciuki_message c; desk_message(&c,DESK_CONFIGURE,20);
+            c.data[0]=DESK_SHELL_VERSION; c.data[2]=DESK_RESIZE_MINOR; c.data[3]=m.data[3];
+            desk_put32(c.data+4,desk_get32(m.data+4)); desk_put32(c.data+8,desk_get32(m.data+8));
+            desk_put32(c.data+16,DESK_CONFIGURE_COMMITTED); rt_push(&c);
+        }
+        if(m.data[1]==DESK_DAMAGE && m.data[3]) {
+            /* The progress window's own damage, inside its client area. */
+            int x=(int)desk_get32(m.data+4),y=(int)desk_get32(m.data+8);
+            int w=(int)desk_get32(m.data+12),h=(int)desk_get32(m.data+16);
+            /* fx-nestdlg: Confirm File Replace is owned by the progress
+             * window, which keeps its own window below it (owned_levels). */
+            const struct du_owned *o=&window.owned;
+            for (unsigned k=0;k<DU_DIALOG_DEPTH;k++) if (window.owned_levels[k].state>0 && window.owned_levels[k].n==m.data[3]) o=&window.owned_levels[k];
+            assert(m.data[3]==o->n && x>=0 && y>=0 && x+w<=(int)o->info.width && y+h<=(int)o->info.height);
+            if(measuring && app.job_active && ui.dialog.kind==DU_DLG_PROGRESS) damages++;
+        } else if(m.data[1]==DESK_DAMAGE) {
             struct desk_box content=desk_content(&desktop.clients[0]);
             int x=(int)desk_get32(m.data+4),y=(int)desk_get32(m.data+8);
             int w=(int)desk_get32(m.data+12),h=(int)desk_get32(m.data+16);
@@ -210,6 +228,13 @@ static int old_read(void *ctx,int fd,void *out,unsigned n)
 static void capture_frames(const char *folder)
 {
     assert(!app.job_active);
+    /* fx-owned-dialogs: the pinned frames show the progress dialog laid out
+     * inside the Files window (its in-window form); the owned progress window
+     * is checked by the transfer run above and owned_dialogs_test.c. */
+    if (ui.dialog.kind) du_dialog_close(&ui);
+    assert(du_window_turn(&window,mono())>0);   /* the progress window goes */
+    struct ciuki_message m; while(rt_pop(&m)) for(unsigned k=0;k<m.fd_count;k++) rt_close(m.fds[k]);
+    assert(!ui.dialog_shown); ui.dialog_owned=0;
     for(unsigned theme=0;theme<2;theme++) {
         assert(!du_theme_use(&ui,desk_theme_at(theme)->name));
         for(unsigned kind=FM_COPY;kind<=FM_PROPERTIES;kind++) {
@@ -217,12 +242,18 @@ static void capture_frames(const char *folder)
             pthread_mutex_lock(&app.transfer->lock);
             app.transfer->view=(struct transfer_view){.state=FM_RUNNING,.bytes=3u*1048576u,.total=SIZE,.file_bytes=3u*1048576u,.file_total=SIZE,.elapsed=3000000000ull,.rate=1048576,.items=1,.count=4,.files=2,.folders=1};
             strcpy(app.transfer->view.source,"/mnt/e/large.mp3");pthread_mutex_unlock(&app.transfer->lock);
-            strcpy(app.job.destination,"/");app.transfer->started_at=mono()-3000000000ull;progress(&app);du_render(&ui);
+            ui.now=1000000000ull; strcpy(app.job.destination,"/");app.transfer->started_at=mono()-3000000000ull;progress(&app);du_render(&ui);
             char path[1200];snprintf(path,sizeof(path),"%s/transfer-%u-%u.xrgb",folder,theme,kind);
             FILE *f=fopen(path,"wb");assert(f && fwrite(window.back,4,760u*520u,f)==760u*520u && !fclose(f));
             /* Clipped update must match an ordinary complete render exactly. */
             uint32_t *copy=malloc(760u*520u*4);assert(copy);memcpy(copy,window.back,760u*520u*4);
-            ui.dirty=1;du_render(&ui);assert(!memcmp(copy,window.back,760u*520u*4));free(copy);du_dialog_close(&ui);
+            ui.dirty=1;du_render(&ui);assert(!memcmp(copy,window.back,760u*520u*4));
+            if (kind==FM_COPY || kind==FM_MOVE) {
+                ui.now+=50000000ull; du_invalidate(&ui,ui.dialog.box); du_render(&ui);
+                assert(memcmp(copy,window.back,760u*520u*4));
+                memcpy(copy,window.back,760u*520u*4); ui.dirty=1; du_render(&ui); assert(!memcmp(copy,window.back,760u*520u*4));
+            }
+            free(copy);du_dialog_close(&ui);
         }
     }
     assert(!desk_theme_use(desk_theme_at(0)->name));
@@ -270,7 +301,9 @@ int main(int argc,char **argv)
     turn(); assert(!app.close_pending && declined_replies==1);transfer_command(&app,1,-1);
     pthread_mutex_lock(&disk.lock);disk.release=1;pthread_cond_signal(&disk.changed);pthread_mutex_unlock(&disk.lock);
     wait_job();assert(app.job.state==FM_CANCELLED && !disk.temporary && !disk.target && disk.source && !disk.output);
-    reset(50000);disk.fail_write=1;begin(FM_COPY);wait_job();assert(app.job.state==FM_FAILED && app.job.error==ENOSPC && !disk.temporary);du_dialog_close(&ui);
+    /* Unrecoverable errors still terminate and clean up. Recoverable errno
+     * Retry/Cancel is exercised by files_explorer2_test.inc. */
+    reset(50000);disk.fail_write=EIO;begin(FM_COPY);wait_job();assert(app.job.state==FM_FAILED && app.job.error==EIO && !disk.temporary);du_dialog_close(&ui);
     reset(50000);disk.retries=3;disk.short_io=1;started=mono();begin(FM_COPY);wait_job();assert(app.job.state==FM_DONE && disk.syncs==1 && mono()-started>=3000000ull);
     reset(50000);disk.cross_device=1;begin(FM_MOVE);wait_job();assert(app.job.state==FM_DONE && !disk.source && disk.target && app.job.bytes==50000);
     reset(50000);begin(FM_MOVE);wait_job();assert(app.job.state==FM_DONE && !disk.source && disk.target && !disk.reads && app.job.bytes==50000);

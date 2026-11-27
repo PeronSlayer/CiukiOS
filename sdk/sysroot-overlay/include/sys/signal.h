@@ -11,6 +11,11 @@ enum { __ciuki_sig_dfl=SIG_DFL, __ciuki_sig_ign=SIG_IGN };
 #define SIG_DFL ((__sighandler_t)__ciuki_sig_dfl)
 #define SIG_IGN ((__sighandler_t)__ciuki_sig_ign)
 #define SIG_ERR ((__sighandler_t)-1)
+/* POSIX.1-2017 <signal.h> (base, not XSI). A libc-level flag, never sent to
+ * the kernel (sdk/libciuki/signals.c): CiukiOS has no stopped children, so
+ * SIGCHLD already behaves as SA_NOCLDSTOP asks. Linux's value; distinct from
+ * the wire flag SA_SIGINFO (4). */
+#define SA_NOCLDSTOP 1
 /* Default/ignore wire constants become handler pointers in the generated header. */
 struct sigaction {
     union { __sighandler_t sa_handler; void (*sa_sigaction)(int,siginfo_t *,void *); };

@@ -2,9 +2,13 @@
  * Disk image (MBR, type 07h) -> storage_add_disk -> counted read-only view ->
  * shared block cache -> ntfs_fs adapter -> ntfs_ro library -> fs_ro views ->
  * VFS. Modes: tree, behavior <kind>, refusal, lifecycle, faults.
- * The disk descriptor is read-only and counts every write/flush request.
+ * The disk descriptor is read-only and counts every write/flush request; it
+ * reports no qualified flush, so the volume mounts read-only (fx-bc-ntfsw).
+ * Mode rw (fx-bc-ntfsw) uses a writable, durable disk and drives every VFS
+ * mutation path; the caller verifies the image with ntfs-3g.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define _POSIX_C_SOURCE 200809L
+#include "../boot_buffers_fixture.h"
 #include <ciuki/storage.h>
 #include <ciuki/sha256.h>
 #include <ciuki/kernel.h>
@@ -48,6 +52,10 @@ static unsigned parser_allocations(void)
 {
     return fs_host_contig_live-(storage && storage->cache.writeback_buffer ? 1u : 0u);
 }
+/* fx-bc-ntfsw round 3: a read-only mount holds three contiguous runs (the
+ * adapter header with the ~20 KiB library core, and the 16 KiB attribute
+ * list and index buffers); every other buffer is a single page. */
+#define MOUNT_RUNS 3u
 static struct vfs_table table;
 static const char *image_path;
 static struct storage *start(void)
@@ -56,7 +64,7 @@ static struct storage *start(void)
     disk.fd = open(image_path, O_RDONLY); if (disk.fd < 0) { perror(image_path); exit(2); }
     struct stat st; if (fstat(disk.fd, &st)) exit(2);
     disk.dev = (struct blkdev){ .read = disk_read, .write = disk_write, .flush = disk_flush,
-        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_ENABLED, .ctx = &disk };
+        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_UNKNOWN, .ctx = &disk };
     storage = storage_get();
     OK(storage_setup(storage, 0));
     OK(storage_add_disk(storage, 1, &disk.dev));
@@ -68,7 +76,10 @@ static void stop(void)
     storage_destroy(storage); close(disk.fd);
 }
 static struct storage_ntfs *volume(void) { return &storage->ntfs[0]; }
-static void tables(void) { OK(vfs_table_init(&storage->vfs, &table, 2)); }
+static void tables(void) {
+    CHECK(volume()->ro.volume_identity==0x4349554B494E5446ULL);
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+}
 static void zero_writes(void)
 {
     struct storage_ntfs *n = volume();
@@ -116,6 +127,8 @@ static int mode_tree(void)
     CHECK(n->present);
     printf("M\t%d\t%s\t%u\t%u\n", n->error, n->ro.diagnostic ? n->ro.diagnostic : "", n->drive, n->ro.names_omitted);
     if (n->error) { stop(); return failures ? 1 : 0; }
+    struct fs_ro_space space={0}; OK(n->ro.ops->space(&n->ro,&space));
+    CHECK(space.cluster_bytes>=512 && space.total_clusters && space.free_clusters<=space.total_clusters);
     tables();
     struct fs_ro_node root; OK(n->ro.ops->root(&n->ro, &root));
     walk(&n->ro, n->drive, root.id, "", 0);
@@ -139,8 +152,23 @@ static void mutations(const char *file)
     char p[FS_PATH_BYTES + 3]; volume_path(p, file);
     struct fat_times times = { 0 }; size_t done; uint64_t pos; uint8_t b[1] = { 0 };
     int h = vfs_open(&table, p, VFS_READ, VFS_DENY_NONE, 0); CHECK(h >= 0);
+    struct fs_ro_node provider,root; struct fat_entry st,by_handle; uint64_t position;
+    OK(volume()->ro.ops->root(&volume()->ro,&root));
+    OK(fs_ro_lookup(&volume()->ro,root.id,"resident.txt",&provider));
+    CHECK(provider.create_time==116444736000000000ULL && provider.access_time==116444736000000000ULL &&
+          provider.write_time==116444736000000000ULL);
+    OK(vfs_stat(&table,p,&st)); OK(vfs_handle_stat(&table,h,&by_handle,&position));
+    CHECK(st.times.write_date==0x21 && !st.times.write_time && st.times.create_date==0x21 && st.times.access_date==0x21);
+    CHECK(st.create_filetime==provider.create_time && st.access_filetime==provider.access_time && st.write_filetime==provider.write_time);
+    CHECK(!memcmp(&st.times,&by_handle.times,sizeof(st.times)));
     CHECK(vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0) == -FS_EROFS);
-    CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
+    /* fx-redsd D1: OPEN_ALWAYS with read access opens the existing file
+     * (status 1, opened); create-new of it stays EROFS. */
+    unsigned status = 0;
+    int again = vfs_open_claim(&table, p, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0, 255, &status);
+    CHECK(again >= 0 && again != h && status == 1); CHECK(!vfs_close(&table, again));
+    CHECK(vfs_open(&table, p, VFS_READ | VFS_CREATE | VFS_EXCLUSIVE, VFS_DENY_NONE, 0) == -FS_EROFS);
+    CHECK(vfs_open(&table, p, VFS_READ | VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     CHECK(vfs_open(&table, p, VFS_WRITE | VFS_TRUNCATE, VFS_DENY_NONE, 0) == -FS_EROFS);
     char missing[FS_PATH_BYTES + 3]; volume_path(missing, "/does-not-exist");
     CHECK(vfs_open(&table, missing, VFS_READ | VFS_CREATE, VFS_DENY_NONE, 0) == -FS_EROFS);
@@ -149,9 +177,15 @@ static void mutations(const char *file)
     CHECK(vfs_attrib(&table, p, 0) == -FS_EROFS && vfs_times(&table, p, &times) == -FS_EROFS);
     CHECK(vfs_rename(&table, p, missing) == -FS_EROFS && vfs_delete(&table, p) == -FS_EROFS);
     CHECK(vfs_mkdir(&table, missing, 0) == -FS_EROFS && vfs_rmdir(&table, p) == -FS_EROFS);
+    /* fx-redsd: an existing name is refused as EROFS too, before the lookup
+     * (F4 contract; NT CDFS refuses FILE_CREATE before the name walk). */
+    CHECK(vfs_mkdir(&table, p, 0) == -FS_EROFS);
+    char root_path[FS_PATH_BYTES + 3]; CHECK(vfs_mkdir(&table, volume_path(root_path, "/"), 0) == -FS_EROFS);
     CHECK(!vfs_seek(&table, h, 0, VFS_SEEK_SET, &pos) && !vfs_commit(&table, h));
     uint64_t free_bytes; uint32_t unit;
-    CHECK(!vfs_free_space(&table, volume()->drive, &free_bytes, &unit) && !free_bytes && unit == 512);
+    struct fs_ro_space space={0}; OK(volume()->ro.ops->space(&volume()->ro,&space));
+    CHECK(!vfs_free_space(&table, volume()->drive, &free_bytes, &unit) &&
+          free_bytes==space.free_clusters*space.cluster_bytes && unit==space.cluster_bytes);
     CHECK(!vfs_close(&table, h));
 }
 static void expect_file(const char *path, const char *bytes, size_t length)
@@ -304,6 +338,20 @@ static void check_unsupported(const char *file, int expected, const char *neighb
     CHECK(listed && e == -FS_ENOENT);
     if (neighbour) CHECK(read_all(volume_path(p, neighbour), data, sizeof(data), &got) == neighbour_error);
 }
+/* fx-ntfswrite round 2: an LZNT1-compressed file (ntfscp on a mkntfs -C
+ * volume) is listed, opened and read like any other file. */
+static void check_compressed(void)
+{
+    char p[FS_PATH_BYTES + 3]; struct fat_entry st; static uint8_t data[120001]; size_t got = 0;
+    CHECK(volume()->ro.mounted && !volume()->error);
+    CHECK(!vfs_stat(&table, volume_path(p, "/compressed.bin"), &st) && st.size == 120000);
+    CHECK(!read_all(p, data, sizeof(data), &got) && got == 120000);
+    for (size_t i = 0; i < got; i++) if (data[i] != (uint8_t)"compress me\n"[i % 12]) { CHECK(0); break; }
+    uint32_t cursor = 0; struct fs_ro_node n, root; bool listed = false; int e;
+    OK(volume()->ro.ops->root(&volume()->ro, &root));
+    while (!(e = fs_ro_next(&volume()->ro, root.id, &cursor, &n))) if (!strcmp(n.name, "compressed.bin")) { listed = true; CHECK(!n.status); }
+    CHECK(listed && e == -FS_ENOENT);
+}
 static void check_sparse(void)
 {
     char p[FS_PATH_BYTES + 3]; struct fat_entry st;
@@ -330,13 +378,23 @@ static void check_sparse(void)
 }
 static void check_large(void)
 {
-    char p[FS_PATH_BYTES + 3]; struct fat_entry st, e; struct vfs_find find;
-    /* 2048 entries exceed the 256-entry VFS directory view: explicit ENOSPC,
-     * never a truncated listing. The root stays usable. */
-    CHECK(vfs_find_first(&table, volume_path(p, "/many/*.*"), 16, &find, &e) == -FS_ENOSPC);
-    CHECK(vfs_stat(&table, volume_path(p, "/many/entry-00000.txt"), &st) == -FS_ENOSPC);
+    char p[FS_PATH_BYTES + 3]; struct fat_entry st;
+    /* fx-usbstick round 2: no directory entry limit (the f4-04 view refused
+     * this 2048-entry directory with ENOSPC). Every entry is listed by the
+     * long-name and the DOS search, the first, middle and last resolve, and
+     * the root stays usable. */
+    CHECK(count_find("/many/*.*", 16) == 2048);
+    CHECK(count_find("/many/*.*", 16 | VFS_FIND_DOS) == 2048);
+    static const char *const names[] = { "/many/entry-00000.txt", "/many/entry-01024.txt", "/many/entry-02047.txt" };
+    for (unsigned i = 0; i < 3; i++) {
+        CHECK(!vfs_stat(&table, volume_path(p, names[i]), &st) && !(st.attr & FS_RO_DIRECTORY) && st.size == 12);
+        char alias[FS_PATH_BYTES + 3]; snprintf(alias, sizeof(alias), "/many/%s", st.alias);
+        struct fat_entry by_alias; CHECK(!vfs_stat(&table, volume_path(p, alias), &by_alias) && !strcmp(by_alias.name, st.name));
+        char want[16]; snprintf(want, sizeof(want), "entry %05u\n", i == 0 ? 0u : i == 1 ? 1024u : 2047u);
+        expect_file(names[i], want, 12);
+    }
+    CHECK(vfs_stat(&table, volume_path(p, "/many/entry-02048.txt"), &st) == -FS_ENOENT);
     CHECK(!vfs_stat(&table, volume_path(p, "/many"), &st) && (st.attr & FS_RO_DIRECTORY));
-    CHECK(vfs_find_first(&table, volume_path(p, "/many/*.*"), 16, &find, &e) == -FS_ENOSPC);
 }
 static void check_damaged(const char *file, int expected)
 {
@@ -352,7 +410,7 @@ static int mode_behavior(const char *kind)
     if (n->error) { fprintf(stderr, "mount refused %d %s\n", n->error, n->ro.diagnostic); stop(); return 1; }
     tables();
     if (!strcmp(kind, "clean")) check_clean();
-    else if (!strcmp(kind, "compressed")) check_unsupported("/compressed.bin", -FS_EOPNOTSUPP, 0, 0);
+    else if (!strcmp(kind, "compressed")) check_compressed();
     else if (!strcmp(kind, "encrypted") || !strcmp(kind, "reparse")) check_unsupported("/allocated.bin", -FS_EOPNOTSUPP, "/resident.txt", 0);
     else if (!strcmp(kind, "runlist")) check_unsupported("/allocated.bin", -FS_EIO, "/resident.txt", 0);
     else if (!strcmp(kind, "attribute-list")) check_damaged("/fragment.bin", -FS_EIO);
@@ -393,7 +451,7 @@ static int mode_lifecycle(void)
 {
     extern unsigned fs_host_contig_live;
     start(); struct storage_ntfs *n = volume(); CHECK(n->present && !n->error && n->ro.mounted);
-    unsigned drive = n->drive; CHECK(drive == 3 && parser_allocations() == 1);
+    unsigned drive = n->drive; CHECK(drive == 3 && parser_allocations() == MOUNT_RUNS);
     tables(); char p[FS_PATH_BYTES + 3];
     uint32_t generation = storage->vfs.generation[drive]; uint64_t before = tree_hash_all();
     /* Open files and a cwd pin refuse unmount; closing releases it. */
@@ -409,7 +467,7 @@ static int mode_lifecycle(void)
     CHECK(!strcmp(table.cwd[drive], "/"));
     /* Remount: the same letter, a new VFS generation, identical content. */
     uint64_t reads = disk.reads; generation = storage->vfs.generation[drive];
-    CHECK(storage_ntfs_mount(storage, 0) == (int)drive && parser_allocations() == 1);
+    CHECK(storage_ntfs_mount(storage, 0) == (int)drive && parser_allocations() == MOUNT_RUNS);
     CHECK(storage->vfs.generation[drive] > generation && disk.reads > reads);   /* cache was invalidated */
     CHECK(tree_hash_all() == before);
     expect_file("/resident.txt", "Ciuki NTFS resident\n", 20);
@@ -448,7 +506,7 @@ static void open_disk(void)
     disk.fd = open(image_path, O_RDONLY); if (disk.fd < 0) { perror(image_path); exit(2); }
     struct stat st; if (fstat(disk.fd, &st)) exit(2);
     disk.dev = (struct blkdev){ .read = disk_read, .write = disk_write, .flush = disk_flush,
-        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_ENABLED, .ctx = &disk };
+        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512, .write_cache_state = BLKDEV_CACHE_UNKNOWN, .ctx = &disk };
 }
 static unsigned list_root(struct fs_ro_node *root, unsigned *statuses, int *error)
 {
@@ -465,7 +523,7 @@ static int mode_faults(void)
     fs_host_contig_fail = 2; start(); struct storage_ntfs *n = volume();
     CHECK(n->present && n->error == -FS_ENOMEM && !n->ro.mounted && !strcmp(n->ro.diagnostic, "ntfs_workspace") && !parser_allocations());
     CHECK(!vfs_drive_present(&storage->vfs, n->drive));
-    CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == 1);
+    CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == MOUNT_RUNS);
     stop(); CHECK(!parser_allocations());
     /* Count the device reads of a good mount, then fail each one in turn. */
     start(); uint64_t mount_reads = disk.reads; CHECK(volume()->ro.mounted); stop();
@@ -480,9 +538,9 @@ static int mode_faults(void)
             CHECK(!parser_allocations() && !n->ro.mounted && (!n->present || !vfs_drive_present(&storage->vfs, n->drive)));
             if (n->present) {
                 CHECK(n->error == -FS_EIO);
-                disk.fail_read_at = 0; CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == 1);
+                disk.fail_read_at = 0; CHECK(storage_ntfs_mount(storage, 0) == (int)n->drive && parser_allocations() == MOUNT_RUNS);
             }
-        } else CHECK(n->present && n->ro.mounted && parser_allocations() == 1);
+        } else CHECK(n->present && n->ro.mounted && parser_allocations() == MOUNT_RUNS);
         CHECK(!disk.writes && !disk.flushes && !n->writes && !n->flushes);
         storage_destroy(storage); close(disk.fd); CHECK(!parser_allocations());
     }
@@ -512,6 +570,288 @@ static int mode_faults(void)
     return failures ? 1 : 0;
 }
 
+/* ---- rw (fx-bc-ntfsw) ----------------------------------------------
+ * A writable disk with a qualified flush (fsync). --cut N: the N-th write
+ * request and every later one fail (power loss); nothing after it reaches
+ * the image. */
+static uint64_t rw_cut, rw_writes;
+static int rw_write(struct blkdev *d, uint64_t lba, uint32_t n, const void *buf)
+{
+    struct disk *x = d->ctx; int e = blkdev_range(d, lba, n); if (e) return e;
+    x->writes += n; rw_writes++;
+    if (rw_cut && rw_writes >= rw_cut) return -FS_EIO;
+    return pwrite(x->fd, buf, (size_t)n * 512, (off_t)(lba * 512)) == (ssize_t)n * 512 ? 0 : -FS_EIO;
+}
+static int rw_flush(struct blkdev *d)
+{
+    struct disk *x = d->ctx; x->flushes++;
+    if (rw_cut && rw_writes >= rw_cut) return -FS_EIO;
+    return fsync(x->fd) ? -FS_EIO : 0;
+}
+static bool rw_noflush;
+static void rw_start(void)
+{
+    memset(&disk, 0, sizeof(disk));
+    disk.fd = open(image_path, O_RDWR); if (disk.fd < 0) { perror(image_path); exit(2); }
+    struct stat st; if (fstat(disk.fd, &st)) exit(2);
+    disk.dev = (struct blkdev){ .read = disk_read, .write = rw_write, .flush = rw_flush,
+        .capacity = (uint64_t)st.st_size / 512, .sector_size = 512,
+        .write_cache_state = rw_noflush ? BLKDEV_CACHE_UNKNOWN : BLKDEV_CACHE_ENABLED, .ctx = &disk };
+    storage = storage_get(); OK(storage_setup(storage, 0)); OK(storage_add_disk(storage, 1, &disk.dev));
+}
+/* Execute the exact writable helper used by f4:ntfs-ro through production
+ * storage/VFS, with a real durable host disk under ASan/UBSan. */
+#include "../../../src/kernel/probes/ntfs_media_mutations.h"
+static void media_record(unsigned operation, int result)
+{ printf("P\t%u\t%d\n",operation,result); }
+static int mode_media(void)
+{
+    rw_start(); struct storage_ntfs *n=volume();
+    printf("M\t%d\t%u\t%s\n",n->error,n->ro.writable,n->ro.ro_reason ? n->ro.ro_reason : "none");
+    zero_writes();
+    if (!n->error) {
+        tables();
+        if (n->ro.writable) {
+            CHECK(ntfs_media_mutations(&table,n->drive,media_record));
+            char path[FS_PATH_BYTES+3]; volume_path(path,"/CIUKIRW.DAT");
+            struct fat_entry st; OK(vfs_stat(&table,path,&st));
+            CHECK(st.attr==0x22 && !memcmp(&st.times,&ntfs_media_times,sizeof(st.times)));
+            expect_file("/CIUKIRW.DAT",NTFS_MEDIA_PAYLOAD,sizeof(NTFS_MEDIA_PAYLOAD)-1);
+            OK(storage_ntfs_unmount(storage,0));
+            uint64_t writes=n->writes;
+            CHECK(storage_ntfs_mount(storage,0)==(int)n->drive && n->ro.writable);
+            expect_file("/CIUKIRW.DAT",NTFS_MEDIA_PAYLOAD,sizeof(NTFS_MEDIA_PAYLOAD)-1);
+            CHECK(n->writes==writes); /* remount and read alone do not write */
+        } else { mutations("/resident.txt"); zero_writes(); }
+    }
+    stop(); return failures ? 1 : 0;
+}
+
+static uint8_t rw_byte(uint64_t off, unsigned seed) { return (uint8_t)((off * 131 + seed) & 0xff); }
+static int rw_put(const char *path, unsigned flags, uint64_t at, uint64_t bytes, unsigned seed, unsigned chunk)
+{
+    char p[FS_PATH_BYTES + 3]; volume_path(p, path);
+    int h = vfs_open(&table, p, flags, VFS_DENY_NONE, 0); if (h < 0) return h;
+    uint64_t pos; int e = vfs_seek(&table, h, (int64_t)at, VFS_SEEK_SET, &pos);
+    uint8_t *buf = malloc(chunk);
+    for (uint64_t done = 0; !e && done < bytes;) {
+        size_t n = bytes - done < chunk ? (size_t)(bytes - done) : chunk, wrote = 0;
+        for (size_t i = 0; i < n; i++) buf[i] = rw_byte(at + done + i, seed);
+        e = vfs_write(&table, h, buf, n, &wrote); if (!e && wrote != n) e = -FS_EIO;
+        done += wrote;
+    }
+    free(buf); int c = vfs_close(&table, h); return e ? e : c;
+}
+static void rw_manifest(const char *path)
+{
+    char p[FS_PATH_BYTES + 3]; volume_path(p, path); uint64_t size; char hex[65];
+    int e = digest(p, &size, hex, 4096);
+    printf("F\t%s\t%d\t%llu\t%s\n", path, e, (unsigned long long)size, hex);
+}
+static int mode_rw(const char *cut)
+{
+    rw_noflush = cut && !strcmp(cut, "noflush");
+    rw_cut = cut && !rw_noflush ? strtoull(cut, 0, 10) : 0;
+    rw_start(); struct storage_ntfs *n = volume();
+    printf("M\t%d\t%s\t%d\t%s\n", n->error, n->ro.diagnostic ? n->ro.diagnostic : "", n->ro.writable,
+           n->ro.ro_reason ? n->ro.ro_reason : "");
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; int e;
+    /* Directories, a long name, a chunked write through the shared cache. */
+    e = vfs_mkdir(&table, volume_path(p, "/Program Files"), 0); printf("R\tmkdir\t%d\n", e);
+    e = vfs_mkdir(&table, volume_path(p, "/Program Files/Game"), 0); printf("R\tmkdir2\t%d\n", e);
+    /* fx-redsd: a writable NTFS volume reports an existing name (EEXIST,
+     * CreateDirectory's ERROR_ALREADY_EXISTS), never EROFS. */
+    e = vfs_mkdir(&table, volume_path(p, "/Program Files"), 0); printf("R\tmkdir_exists\t%d\n", e);
+    e = rw_put("/Program Files/Game/Saved Game 01.sav", VFS_WRITE | VFS_CREATE, 0, 100000, 1, 517); printf("R\tcreate\t%d\n", e);
+    e = rw_put("/Program Files/Game/Saved Game 01.sav", VFS_WRITE, 4000, 3000, 2, 4096); printf("R\toverwrite\t%d\n", e);
+    /* Extension past the end leaves zeros; truncation by handle. */
+    e = rw_put("/SPARSE.DAT", VFS_WRITE | VFS_CREATE, 50000, 10, 3, 512); printf("R\tgap\t%d\n", e);
+    int h = vfs_open(&table, volume_path(p, "/Program Files/Game/Saved Game 01.sav"), VFS_READ | VFS_WRITE, VFS_DENY_NONE, 0);
+    e = h < 0 ? h : vfs_truncate(&table, h, 70000); printf("R\ttruncate\t%d\n", e);
+    if (h >= 0) { struct fat_entry st; uint64_t pos; CHECK(!vfs_handle_stat(&table, h, &st, &pos) && st.size == 70000); vfs_close(&table, h); }
+    /* Replace by an open with truncation, then a commit. */
+    e = rw_put("/README.TXT", VFS_WRITE | VFS_CREATE, 0, 5000, 4, 1000); printf("R\treadme\t%d\n", e);
+    e = rw_put("/README.TXT", VFS_WRITE | VFS_TRUNCATE, 0, 20, 5, 1000); printf("R\treplace\t%d\n", e);
+    h = vfs_open(&table, volume_path(p, "/README.TXT"), VFS_READ, VFS_DENY_NONE, 0);
+    e = h < 0 ? h : vfs_commit(&table, h); if (h >= 0) vfs_close(&table, h); printf("R\tcommit\t%d\n", e);
+    /* Rename across directories, by its generated or stored alias too. */
+    e = rw_put("/move me.txt", VFS_WRITE | VFS_CREATE, 0, 300, 6, 300); printf("R\tmovesrc\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/move me.txt"), volume_path(q, "/Program Files/moved.txt")); printf("R\trename\t%d\n", e);
+    e = vfs_rename(&table, volume_path(p, "/README.TXT"), volume_path(q, "/SPARSE.DAT")); printf("R\trename_exists\t%d\n", e);
+    /* Attributes and times; a read-only file refuses deletion and writing. */
+    e = vfs_attrib(&table, volume_path(p, "/Program Files/moved.txt"), FAT_ATTR_RO | FAT_ATTR_HIDDEN); printf("R\tattrib\t%d\n", e);
+    e = vfs_delete(&table, p); printf("R\tdelete_ro\t%d\n", e);
+    e = vfs_open(&table, p, VFS_WRITE, VFS_DENY_NONE, 0); printf("R\topen_ro\t%d\n", e < 0 ? e : 0); if (e >= 0) vfs_close(&table, e);
+    struct fat_entry st; e = vfs_stat(&table, p, &st); printf("R\tstat_attr\t%d\t%u\n", e, st.attr & 0x27);
+    struct fat_times times = { .create_date = (uint16_t)((2001 - 1980) << 9 | 8 << 5 | 24), .create_time = (uint16_t)(12 << 11),
+        .access_date = (uint16_t)((2002 - 1980) << 9 | 1 << 5 | 2), .write_date = (uint16_t)((2003 - 1980) << 9 | 3 << 5 | 4),
+        .write_time = (uint16_t)(5 << 11 | 6 << 5 | 7) };
+    e = vfs_times(&table, volume_path(p, "/SPARSE.DAT"), &times); printf("R\ttimes\t%d\n", e);
+    e = vfs_stat(&table, p, &st); printf("R\tstat_times\t%d\t%u\t%u\n", e, st.times.write_date, st.times.write_time);
+    /* Delete, rmdir of a non-empty and of an empty directory. */
+    e = rw_put("/doomed.bin", VFS_WRITE | VFS_CREATE, 0, 40000, 7, 4096); printf("R\tdoomed\t%d\n", e);
+    e = vfs_delete(&table, volume_path(p, "/doomed.bin")); printf("R\tdelete\t%d\n", e);
+    e = vfs_rmdir(&table, volume_path(p, "/Program Files")); printf("R\trmdir_full\t%d\n", e);
+    e = vfs_mkdir(&table, volume_path(p, "/Empty"), 0); printf("R\tmkdir3\t%d\n", e);
+    e = vfs_rmdir(&table, p); printf("R\trmdir\t%d\n", e);
+    /* An open file is busy for delete and rename. */
+    h = vfs_open(&table, volume_path(p, "/SPARSE.DAT"), VFS_READ, VFS_DENY_NONE, 0);
+    e = vfs_delete(&table, p); printf("R\tdelete_open\t%d\n", e); if (h >= 0) vfs_close(&table, h);
+    /* Searches see the new names, sizes and attributes. */
+    struct vfs_find f; struct fat_entry fe; unsigned found = 0;
+    for (e = vfs_find_first(&table, volume_path(p, "/Program Files/Game/*"), 0x37, &f, &fe); !e; e = vfs_find_next(&table, &f, &fe))
+        if (!strcmp(fe.name, "Saved Game 01.sav") && fe.size == 70000) found++;
+    printf("R\tfind\t%u\n", found);
+    uint64_t free_bytes; uint32_t unit; e = vfs_free_space(&table, n->drive, &free_bytes, &unit);
+    printf("R\tfree\t%d\t%d\t%u\n", e, free_bytes > 0, unit);
+    e = vfs_flush_drive(&table, n->drive); printf("R\tflush\t%d\n", e);
+    rw_manifest("/Program Files/Game/Saved Game 01.sav"); rw_manifest("/SPARSE.DAT"); rw_manifest("/README.TXT");
+    rw_manifest("/Program Files/moved.txt");
+    printf("C\twrites=%llu flushes=%llu requests=%llu checks=%u failures=%u\n", (unsigned long long)disk.writes,
+           (unsigned long long)disk.flushes, (unsigned long long)rw_writes, checks, failures);
+    stop(); return failures ? 1 : 0;
+}
+
+/* Round 3: 2048 appends of 512 bytes (1 MiB) through the VFS, as a DOS
+ * program writes a file; device flushes and write requests are counted. */
+static int mode_appends(void)
+{
+    rw_start(); struct storage_ntfs *n = volume();
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2));
+    char p[FS_PATH_BYTES + 3]; volume_path(p, "/APPEND.LOG");
+    int h = vfs_open(&table, p, VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0);
+    uint64_t flushes = disk.flushes, writes = disk.writes; uint8_t buf[512];
+    for (unsigned i = 0; i < 2048 && h >= 0; i++) {
+        for (unsigned k = 0; k < sizeof(buf); k++) buf[k] = rw_byte((uint64_t)i * 512 + k, 9);
+        size_t done; CHECK(!vfs_write(&table, h, buf, sizeof(buf), &done) && done == sizeof(buf));
+    }
+    if (h >= 0) CHECK(!vfs_close(&table, h));
+    printf("A\tflushes=%llu sectors=%llu\n", (unsigned long long)(disk.flushes - flushes), (unsigned long long)(disk.writes - writes));
+    stop(); return failures ? 1 : 0;
+}
+
+/* ---- fx-usbstick round 2: a 10,000-entry directory --------------------
+ * LIST holds the names ntfs-3g wrote into /many, one per line ("A\tname\t
+ * DOSNAME" for the ones it gave a stored DOS name). Mode bigdir (read-only
+ * disk): every name listed exactly once by fs_ro_next in byte order, unique
+ * aliases, the stored DOS names kept, the long-name and DOS searches count
+ * them all, the first/middle/last name and alias resolve. Mode bigdir-rw
+ * (writable copy): a listing continues while files are created and removed
+ * through the VFS; the caller reads the result back with ntfsls. */
+struct big_name { char *name, *dos; };
+static struct big_name *big; static unsigned big_count;
+static int big_cmp(const void *a, const void *b) { return strcmp(((const struct big_name *)a)->name, ((const struct big_name *)b)->name); }
+static void big_load(const char *list)
+{
+    FILE *f = fopen(list, "r"); if (!f) { perror(list); exit(2); }
+    char line[1024]; unsigned cap = 0;
+    while (fgets(line, sizeof(line), f)) {
+        line[strcspn(line, "\n")] = 0; if (!line[0]) continue;
+        if (big_count == cap) { cap = cap ? cap * 2 : 1024; big = realloc(big, cap * sizeof(*big)); if (!big) exit(2); }
+        char *tab = strchr(line, '\t');
+        if (line[0] == 'A' && tab) { char *name = tab + 1, *dos = strchr(name, '\t'); if (!dos) exit(2); *dos++ = 0;
+            big[big_count].name = strdup(name); big[big_count].dos = strdup(dos); }
+        else { big[big_count].name = strdup(line); big[big_count].dos = 0; }
+        big_count++;
+    }
+    fclose(f); qsort(big, big_count, sizeof(*big), big_cmp);
+}
+static int big_text_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
+static int big_find(const char *name)
+{
+    struct big_name key = { (char *)name, 0 };
+    struct big_name *hit = bsearch(&key, big, big_count, sizeof(*big), big_cmp);
+    return hit ? (int)(hit - big) : -1;
+}
+static uint64_t big_directory(void)
+{
+    struct fs_ro_node root, many; OK(volume()->ro.ops->root(&volume()->ro, &root));
+    OK(fs_ro_lookup(&volume()->ro, root.id, "many", &many)); CHECK(many.attr & FS_RO_DIRECTORY);
+    return many.id;
+}
+static int mode_bigdir(const char *list)
+{
+    big_load(list); start(); struct storage_ntfs *n = volume();
+    if (n->error) { fprintf(stderr, "mount refused %d %s\n", n->error, n->ro.diagnostic); stop(); return 1; }
+    OK(vfs_table_init(&storage->vfs, &table, 2)); /* not a normalized f4 fixture: no fixed serial */
+    uint64_t dir = big_directory();
+    unsigned *seen = calloc(big_count, sizeof(unsigned)); char **aliases = calloc(big_count + 1, sizeof(char *));
+    uint32_t cursor = 0; struct fs_ro_node e; unsigned k = 0, dos_kept = 0, other = 0; int r; char prev[FS_NAME_BYTES] = "";
+    while (!(r = fs_ro_next(&n->ro, dir, &cursor, &e))) {
+        int i = big_find(e.name);
+        if (i < 0) { other++; continue; }
+        seen[i]++; CHECK(strcmp(prev, e.name) < 0); snprintf(prev, sizeof(prev), "%s", e.name);
+        if (k < big_count) aliases[k++] = strdup(e.alias);
+        if (big[i].dos) { dos_kept += !strcmp(e.alias, big[i].dos); }
+    }
+    if (r != -FS_ENOENT) printf("B\tlisting ended with %d after %u names\n", r, k);
+    CHECK(r == -FS_ENOENT && !other);
+    unsigned once = 0, dos = 0; for (unsigned i = 0; i < big_count; i++) { once += seen[i] == 1; dos += big[i].dos != 0; }
+    CHECK(once == big_count && k == big_count && dos_kept == dos);
+    qsort(aliases, k, sizeof(char *), big_text_cmp);
+    unsigned dup = 0; for (unsigned i = 1; i < k; i++) dup += !strcmp(aliases[i - 1], aliases[i]);
+    for (unsigned i = 0; i < k; i++) free(aliases[i]);
+    CHECK(!dup);
+    printf("B\tlisted=%u once=%u dos_kept=%u/%u unique_aliases=%u\n", k, once, dos_kept, dos, k - dup);
+    CHECK(count_find("/many/*.*", 0x37) == big_count);
+    CHECK(count_find("/many/*.*", 0x37 | VFS_FIND_DOS) == big_count);
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; struct fat_entry st, by_alias;
+    unsigned probes[3] = { 0, big_count / 2, big_count - 1 };
+    for (unsigned j = 0; j < 3; j++) {
+        snprintf(q, sizeof(q), "/many/%s", big[probes[j]].name);
+        CHECK(!vfs_stat(&table, volume_path(p, q), &st) && !strcmp(st.name, big[probes[j]].name));
+        snprintf(q, sizeof(q), "/many/%s", st.alias);
+        CHECK(!vfs_stat(&table, volume_path(p, q), &by_alias) && !strcmp(by_alias.name, st.name));
+        printf("B\tlookup %s alias %s\n", st.name, st.alias);
+    }
+    expect_file("/many/DSC00000.JPG", "entry 00000\n", 12);
+    zero_writes(); free(seen); free(aliases);
+    stop(); printf("PASS bigdir checks=%u failures=%u\n", checks, failures);
+    return failures ? 1 : 0;
+}
+static int mode_bigdir_rw(const char *list)
+{
+    big_load(list); rw_start(); struct storage_ntfs *n = volume();
+    if (n->error || !n->ro.writable) { stop(); return 3; }
+    OK(vfs_table_init(&storage->vfs, &table, 2)); uint64_t dir = big_directory();
+    unsigned *seen = calloc(big_count, sizeof(unsigned)); uint32_t cursor = 0; struct fs_ro_node e;
+    char p[FS_PATH_BYTES + 3], q[FS_PATH_BYTES + 3]; int r;
+    /* Creations and removals ahead of the cursor: every name exactly once. */
+    for (unsigned k = 0; k < 4000; k++) { OK(fs_ro_next(&n->ro, dir, &cursor, &e)); int i = big_find(e.name); CHECK(i >= 0); if (i >= 0) seen[i]++; }
+    for (unsigned k = 0; k < 50; k++) {
+        snprintf(q, sizeof(q), "/many/zz new %02u.txt", k);
+        int h = vfs_open(&table, volume_path(p, q), VFS_WRITE | VFS_CREATE, VFS_DENY_NONE, 0); CHECK(h >= 0); if (h >= 0) OK(vfs_close(&table, h));
+        if (h < 0 && !k) printf("W\tcreate in the big folder failed with %d\n", h);
+        snprintf(q, sizeof(q), "/many/%s", big[6000 + k].name); OK(vfs_delete(&table, volume_path(p, q)));
+    }
+    unsigned added = 0, removed = 0;
+    while (!(r = fs_ro_next(&n->ro, dir, &cursor, &e))) {
+        if (!strncmp(e.name, "zz new ", 7)) { added++; continue; }
+        int i = big_find(e.name); CHECK(i >= 0); if (i < 0) continue;
+        seen[i]++; removed += i >= 6000 && i < 6050;
+    }
+    unsigned once = 0, twice = 0; for (unsigned i = 0; i < big_count; i++) { once += seen[i] == 1; twice += seen[i] > 1; }
+    CHECK(r == -FS_ENOENT && added == 50 && !removed && once == big_count - 50 && !twice);
+    printf("W\tahead once=%u added=%u removed_listed=%u\n", once, added, removed);
+    /* Removals behind the cursor shift the rebuilt view (today's index
+     * cursor): no error and no name twice. */
+    memset(seen, 0, big_count * sizeof(unsigned)); cursor = 0;
+    for (unsigned k = 0; k < 3000; k++) { OK(fs_ro_next(&n->ro, dir, &cursor, &e)); int i = big_find(e.name); if (i >= 0) seen[i]++; }
+    for (unsigned k = 0; k < 50; k++) { snprintf(q, sizeof(q), "/many/%s", big[100 + k].name); OK(vfs_delete(&table, volume_path(p, q))); }
+    while (!(r = fs_ro_next(&n->ro, dir, &cursor, &e))) { int i = big_find(e.name); if (i >= 0) seen[i]++; }
+    twice = 0; for (unsigned i = 0; i < big_count; i++) twice += seen[i] > 1;
+    CHECK(r == -FS_ENOENT && !twice);
+    unsigned total = 0; cursor = 0; while (!fs_ro_next(&n->ro, dir, &cursor, &e)) total++;
+    CHECK(total == big_count - 100 + 50);
+    printf("W\tbehind twice=%u total=%u\n", twice, total);
+    OK(vfs_flush_drive(&table, n->drive)); free(seen);
+    stop(); printf("PASS bigdir-rw checks=%u failures=%u\n", checks, failures);
+    return failures ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc < 3) { fprintf(stderr, "usage: test_ntfs image tree|behavior kind|refusal|lifecycle|faults\n"); return 2; }
@@ -521,5 +861,10 @@ int main(int argc, char **argv)
     if (!strcmp(argv[2], "refusal")) return mode_refusal();
     if (!strcmp(argv[2], "lifecycle")) return mode_lifecycle();
     if (!strcmp(argv[2], "faults")) return mode_faults();
+    if (!strcmp(argv[2], "media")) return mode_media();
+    if (!strcmp(argv[2], "rw")) return mode_rw(argc == 4 ? argv[3] : 0);
+    if (!strcmp(argv[2], "appends")) return mode_appends();
+    if (!strcmp(argv[2], "bigdir") && argc == 4) return mode_bigdir(argv[3]);
+    if (!strcmp(argv[2], "bigdir-rw") && argc == 4) return mode_bigdir_rw(argv[3]);
     return 2;
 }

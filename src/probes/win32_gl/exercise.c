@@ -28,6 +28,11 @@ extern void W32API Sleep(DWORD);
 extern void W32API ExitProcess(DWORD);
 int _fltused = 1;
 static volatile struct w32_gl_result *result;
+unsigned w32_glu_exercise(unsigned *coverage,unsigned *checksum);
+#ifndef W32_HOST_MODEL
+extern void *W32API GetModuleHandleA(const char *);
+extern void *W32API GetProcAddress(void *,const char *);
+#endif
 #define CHECK(v)                                                               \
   do {                                                                         \
     if (!(v)) {                                                                \
@@ -95,6 +100,22 @@ void W32API entry(void) {
     glDeleteLists(base, 96);
   } else
     CHECK(0);
+  unsigned coverage=0,checksum=0;
+  unsigned glu_failures=w32_glu_exercise(&coverage,&checksum);
+  result->reserved[2]=glu_failures;
+  CHECK(glu_failures==0);
+  result->reserved[0]=1;
+  result->reserved[1]=coverage;
+  result->reserved[4]=checksum;
+  result->reserved[3]=SwapBuffers(dc);
+  CHECK(result->reserved[3]);
+#ifndef W32_HOST_MODEL
+  void *glu=GetModuleHandleA("glu32.dll");
+  CHECK(glu);
+  CHECK(GetProcAddress(glu,"gluPerspective"));
+  CHECK(GetProcAddress(glu,"gluNewTess"));
+  CHECK(!GetProcAddress(glu,"gluNewNurbsRenderer"));
+#endif
   CHECK(wglMakeCurrent(0, 0));
   CHECK(wglDeleteContext(context));
   ReleaseDC(window, dc);

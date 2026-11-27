@@ -40,7 +40,7 @@ static void merged_discard_identity_tests(void) {
     OK(vfs_page_get(&private.space,identity,0,&page));
     uint8_t data[512]={0x84}; size_t done=99; fail_write=1;
     CHECK(vfs_write(&private.table,h,data,sizeof(data),&done)==-FS_EIO && !done && private.fat.readonly);
-    CHECK(dos_file_volume_close(&private)==-FS_EBUSY && !private.table_ready && private.mounted);
+    CHECK(dos_file_volume_close(&private)==-FS_EBUSY && private.table_ready && private.mounted && private.table.handles[h]);
     unsigned io=reads+writes+barriers;
     CHECK(dos_file_volume_discard(&private)==-FS_EBUSY && private.mounted);
     vfs_page_put(&private.space,page); /* identity reference alone blocks discard */
@@ -55,4 +55,49 @@ static void merged_discard_identity_tests(void) {
         !private.fat.identity_changed && !private.fat.identity_ctx && reads+writes+barriers==io);
     cache_destroy(&cache); CHECK(allocations_live==resident_allocations && !fs_host_contig_live);
     printf("PASS merged private discard/identity checks=%u retained identity and page references refuse, quiescent discard does zero I/O\n",checks-before);
+}
+
+/* fx-acc-round1 C: End Task revokes the owner before VM cleanup. The
+ * private provider's backing table then rejects new writes with EACCES.
+ * Ordinary FAT unmount tries to set its clean bit even on an otherwise
+ * idle mount; forced teardown must release it without that publication. */
+static void forced_private_mount_tests(void) {
+    unsigned before=checks;
+    static struct dos_file_volume private;
+    for (unsigned forced=0;forced<2;forced++) {
+        format(); OK(cache_init(&cache,65536));
+        OK(dos_file_volume_open(&private,&cache,&device,true));
+        int h=vfs_open(&private.table,"C:/DOOM1.WAD",VFS_READ|VFS_CREATE,VFS_DENY_NONE,0); CHECK(h>=0);
+        struct fat_entry entry=private.table.handles[h]->node->entry;
+        struct vfs_file_identity *identity;
+        OK(vfs_identity_get(&private.space,&private.fat,&entry,&identity));
+        provider_revoked=true;
+        unsigned io=reads+writes+barriers;
+        if (!forced) {
+            /* Revoked authorization is a caller failure, not media damage. */
+            vfs_identity_put(&private.space,identity);
+            CHECK(dos_file_volume_close(&private)==-FS_EACCES && !private.fat.readonly);
+            CHECK(reads+writes+barriers>io);
+            OK(dos_file_volume_abandon(&private));
+        } else {
+            CHECK(dos_file_volume_abandon(&private)==-FS_EBUSY && private.mounted);
+            CHECK(!private.table_ready && !private.fat.readonly && reads+writes+barriers==io);
+            vfs_identity_put(&private.space,identity);
+            legacy_volume_claim=true;
+            CHECK(dos_file_volume_abandon(&private)==-FS_EBUSY && private.mounted);
+            legacy_volume_claim=false;
+            OK(dos_file_volume_abandon(&private));
+            OK(dos_file_volume_abandon(&private)); /* repeated teardown */
+            CHECK(!private.mounted && !private.fat.mounted && reads+writes+barriers==io);
+        }
+        provider_revoked=false;
+        cache_destroy(&cache); CHECK(allocations_live==resident_allocations && !fs_host_contig_live);
+    }
+    /* A physical provider must never be discarded, even when quiescent. */
+    format(); OK(cache_init(&cache,65536)); OK(dos_file_volume_open(&private,&cache,&device,true));
+    device.logical=false;
+    CHECK(dos_file_volume_abandon(&private)==-FS_EBUSY && private.table_ready && private.mounted);
+    device.logical=true; OK(dos_file_volume_close(&private)); cache_destroy(&cache);
+    CHECK(allocations_live==resident_allocations && !fs_host_contig_live);
+    printf("PASS forced private mount checks=%u old unmount EACCES reproduced, revoked provider abandoned with zero I/O, busy/physical refusal\n",checks-before);
 }

@@ -1,6 +1,7 @@
 /* INT33 state and checked V86/DPMI far-call continuation. No host callback pointer.
  * Research: docs/validation/dos-mouse.md. SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/timing.h>
 #include "dosvm_internal.h"
 
 static void mouse_low(uint32_t *r, uint16_t n) { *r = (*r & 0xFFFF0000u) | n; }
@@ -18,6 +19,72 @@ struct mouse_state {
     uint32_t magic, version;
     uint8_t settings[MOUSE_SETTINGS_BYTES];
 };
+/* fx-war2cur (vm_perf_mouse): what the guest receives against what the host
+ * delivered. A report's X, Y and button records reach the VM back to back
+ * (one USB report, one PS/2 packet), never DOSVM_MOUSE_REPORT_US apart;
+ * real reports are at least 1 ms apart (USB full-speed frame, PS/2 at most
+ * 200 samples/s). Each producer writes the open cadence bank in one
+ * IF-clear section (perf_cadence_live). */
+#define DOSVM_MOUSE_REPORT_US 500u
+static void mouse_interval(uint32_t *bins, uint64_t cycles)
+{
+    static const uint32_t bound_ms[DOSVM_CAD_MOUSE_BINS] = {4, 10, 20, 50, 250};
+    for (unsigned i = 0; i < DOSVM_CAD_MOUSE_BINS; i++)
+        if (cycles < (uint64_t)bound_ms[i] * g_tsc_per_ms) { bins[i]++; return; }
+}
+/* A host record changed the INT33 state; deliverable was the callback
+ * condition before it (pending_mask & mask), queued the one after it. */
+static void mouse_received(struct dosvm *v, unsigned deliverable, bool queued)
+{
+    if (!g_tsc_per_ms) return;
+    uint32_t flags = irq_save();
+    struct dosvm_cadence *c = &v->cad;
+    struct dosvm_cad_window *w = &c->w[c->bank];
+    uint64_t now = dosvm_perf_stamp();
+    bool report = !c->mouse_in_at || now - c->mouse_in_at >= DOSVM_MOUSE_REPORT_US * g_tsc_per_ms / 1000u;
+    if (report) {
+        w->mouse_reports++;
+        if (c->mouse_in_at && now > c->mouse_in_at) mouse_interval(w->mouse_in_bins, now - c->mouse_in_at);
+        if (deliverable) w->mouse_merged++; /* an earlier report's callback carries it */
+    }
+    c->mouse_in_at = now;
+    if (!deliverable && queued) c->mouse_pending_at = now;
+    irq_restore(flags);
+}
+static void mouse_dispatched(struct dosvm *v)
+{
+    if (!g_tsc_per_ms) return;
+    uint32_t flags = irq_save();
+    struct dosvm_cadence *c = &v->cad;
+    struct dosvm_cad_window *w = &c->w[c->bank];
+    uint64_t now = dosvm_perf_stamp();
+    w->mouse_callbacks++;
+    if (c->mouse_pending_at && now >= c->mouse_pending_at) {
+        uint64_t latency = now - c->mouse_pending_at;
+        w->mouse_lat_count++; w->mouse_lat_sum += latency;
+        if (latency > w->mouse_lat_max) w->mouse_lat_max = latency;
+    }
+    if (c->mouse_out_at && now > c->mouse_out_at) mouse_interval(w->mouse_out_bins, now - c->mouse_out_at);
+    c->mouse_out_at = c->mouse_cb_at = now; c->mouse_pending_at = 0;
+    irq_restore(flags);
+}
+static void mouse_returned(struct dosvm *v)
+{
+    uint32_t flags = irq_save();
+    struct dosvm_cadence *c = &v->cad;
+    struct dosvm_cad_window *w = &c->w[c->bank];
+    uint64_t now = dosvm_perf_stamp();
+    if (c->mouse_cb_at && now >= c->mouse_cb_at && now - c->mouse_cb_at > w->mouse_cb_max)
+        w->mouse_cb_max = now - c->mouse_cb_at;
+    c->mouse_cb_at = 0;
+    irq_restore(flags);
+}
+static void mouse_polled(struct dosvm *v)
+{
+    uint32_t flags = irq_save();
+    v->cad.w[v->cad.bank].mouse_polls++;
+    irq_restore(flags);
+}
 static bool mouse_handler_live(struct dosvm *v, uint16_t cs, uint16_t ip)
 {
     if (!dosvm_range(v, ((uint32_t)cs << 4) + ip, 1, false)) return false;
@@ -79,6 +146,7 @@ void dosvm_mouse_event(struct dosvm *v, int32_t dx, int32_t dy, unsigned buttons
 {
     struct dosvm_mouse *m = &v->mouse;
     unsigned changed = m->buttons ^ (buttons & 7), event = (dx || dy) ? 1 : 0;
+    unsigned deliverable = m->pending_mask & m->mask;
     m->motion_x = mouse_clamp((int64_t)m->motion_x + dx, -32768, 32767);
     m->motion_y = mouse_clamp((int64_t)m->motion_y + dy, -32768, 32767);
     int64_t x = (int64_t)dx * 8 + m->fraction_x, y = (int64_t)dy * 8 + m->fraction_y;
@@ -95,6 +163,7 @@ void dosvm_mouse_event(struct dosvm *v, int32_t dx, int32_t dy, unsigned buttons
     }
     m->buttons = buttons & 7;
     m->pending_mask |= event & m->mask;
+    if (event) mouse_received(v, deliverable, m->pending_mask & m->mask);
 }
 /* The DOS window's input and presenter share the drawn source rectangle.
  * Integrate absolute positions over the complete INT33 virtual range (War2
@@ -117,7 +186,11 @@ void dosvm_mouse_absolute(struct dosvm *v, int32_t x, int32_t y)
     m->x=m->min_x+(uint32_t)at_x*(m->max_x-m->min_x)/(width>1 ? width-1 : 1);
     m->y=m->min_y+(uint32_t)at_y*(m->max_y-m->min_y)/(height>1 ? height-1 : 1);
     m->fraction_x=m->fraction_y=0;
-    if (m->x!=old_x || m->y!=old_y) m->pending_mask|=m->mask&1;
+    unsigned deliverable=m->pending_mask&m->mask;
+    if (m->x!=old_x || m->y!=old_y) {
+        m->pending_mask|=m->mask&1;
+        mouse_received(v,deliverable,m->pending_mask&m->mask);
+    }
 }
 /* CuteMouse Wheel API 1.0: polling and callback counters are independent. */
 void dosvm_mouse_wheel(struct dosvm *v, int32_t delta)
@@ -126,14 +199,29 @@ void dosvm_mouse_wheel(struct dosvm *v, int32_t delta)
     m->wheel=(int16_t)mouse_clamp((int64_t)m->wheel+delta,-32768,32767);
     m->callback_wheel=(int16_t)mouse_clamp((int64_t)m->callback_wheel+delta,-128,127);
     m->wheel_x=mouse_coord(v,m->x); m->wheel_y=mouse_coord(v,m->y);
-    if (delta) m->pending_mask|=m->mask&0x80;
+    unsigned deliverable=m->pending_mask&m->mask;
+    if (delta) {
+        m->pending_mask|=m->mask&0x80;
+        mouse_received(v,deliverable,m->pending_mask&m->mask);
+    }
 }
 static uint16_t wheel_byte(int value)
 { return (uint16_t)((uint16_t)(uint8_t)mouse_clamp(value,-128,127)<<8); }
+/* The default DPMI handler can answer this register-only query without
+ * four V86/PM exits, but a real-mode mouse hook must still run. The ROM
+ * stub is immutable; the IVT remains guest writable, so check every call. */
+bool dosvm_mouse_query(struct dosvm *v, struct v86_frame *f)
+{
+    uint32_t target;
+    if ((uint16_t)f->tf.eax != 3 || dosvm_read_resident(v, 0x33 * 4, &target, 4) ||
+        target != (0xF000u << 16 | 0x330u)) return false;
+    return dosvm_mouse_bios(v, f) == 0;
+}
 int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
 {
     struct dosvm_mouse *m = &v->mouse;
     unsigned fn = (uint16_t)f->tf.eax;
+    if (fn == 3 || fn == 5 || fn == 6 || fn == 0xB) mouse_polled(v); /* readers of position, buttons, mickeys */
     switch (fn) {
     case 0: case 0x21:
         dosvm_mouse_init(v); mouse_low(&f->tf.eax, 0xFFFF); mouse_low(&f->tf.ebx, 3); return 0;
@@ -189,7 +277,8 @@ int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
         memset(&state,0,sizeof(state)); /* also clear the private buffer's tail padding */
         state.magic=0x53554F4D; state.version=1;
         uint32_t at=(f->es<<4)+(uint16_t)f->tf.edx;
-        if (f->es>0xFFFF || !dosvm_range(v,at,sizeof(state),fn==0x16)) return 0;
+        if (f->es>0xFFFF || !dosvm_range(v,at,sizeof(state),fn==0x16) ||
+            (fn==0x16 && !dosvm_user_buffer(v,at,sizeof(state)))) return 0;
         if (fn==0x16) {
             memcpy(state.settings,m,MOUSE_SETTINGS_BYTES);
             (void)dosvm_write(v,at,&state,sizeof(state));
@@ -223,7 +312,7 @@ int dosvm_mouse_bios(struct dosvm *v, struct v86_frame *f)
 int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
 {
     struct dosvm_mouse *m = &v->mouse;
-    if (m->active || !m->pending_mask || !m->mask || !v->monitor.vif ||
+    if (m->active || !m->pending_mask || !m->mask || !v86_vif(&v->monitor) ||
         v->monitor.shadow || v->dpmi.shadow) return 0;
     if (!mouse_handler_live(v,m->callback_cs,m->callback_ip)) {
         dosvm_mouse_callback_free(v,m->callback_cs,m->callback_ip,1); return 0;
@@ -242,7 +331,7 @@ int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
         uint16_t sp = (uint16_t)f->tf.user_esp - 4;
         uint16_t ret[2] = {DOSVM_MOUSE_RETURN,0xF000};
         if (dosvm_write(v, (f->tf.user_ss << 4) + sp, ret, 4)) return -EFAULT;
-        m->saved = *f; m->saved_vif = v->monitor.vif; m->callback_pm=false;
+        dosvm_context_save(v, &m->saved, f); m->callback_pm=false;
         mouse_low(&f->tf.user_esp, sp); f->tf.cs = m->callback_cs; f->tf.eip = m->callback_ip;
     }
     m->active = true;
@@ -251,7 +340,8 @@ int dosvm_mouse_dispatch(struct dosvm *v, struct v86_frame *f)
     mouse_low(&f->tf.ecx, mouse_coord(v,m->x)); mouse_low(&f->tf.edx, mouse_coord(v,m->y));
     mouse_low(&f->tf.esi, m->motion_x); mouse_low(&f->tf.edi, m->motion_y);
     m->pending_mask = 0;
-    v->monitor.vif = false; v->monitor.state = V86_RUNNING;
+    mouse_dispatched(v);
+    v86_set_vif(&v->monitor, false); v->monitor.state = V86_RUNNING;
     f->tf.eflags &= ~(V86_TF | 0x400u); /* clean callback DF */
     return 1;
 }
@@ -263,11 +353,12 @@ int dosvm_mouse_return(struct dosvm *v, struct v86_frame *f)
         if (v->frame_pm || v->dpmi.depth != m->callback_depth ||
             f->tf.user_ss != m->callback_ss || (uint16_t)f->tf.user_esp != m->callback_sp) return -V86_EPERM;
         int e=dpmi_v86_return(v,f);
-        if (!e) { m->active=false; m->callback_pm=false; v->monitor.state=V86_RUNNING; }
+        if (!e) { m->active=false; m->callback_pm=false; v->monitor.state=V86_RUNNING; mouse_returned(v); }
         return e;
     }
     if (f->tf.user_ss != m->saved.tf.user_ss || f->tf.user_esp != m->saved.tf.user_esp) return -V86_EPERM;
-    *f = m->saved; m->active = false; v->monitor.vif = m->saved_vif;
+    dosvm_context_restore(v, f, &m->saved); m->active = false;
+    mouse_returned(v);
     /* Wake from HLT: resume at the instruction following the HLT. */
     v->monitor.state = V86_RUNNING;
     return 0;

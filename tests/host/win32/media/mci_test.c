@@ -162,6 +162,7 @@ static void waveaudio(void) {
   expect("status w time format", 0, "milliseconds");
   /* play with notify, superseded by a later notify request */
   expect("play w from 100 to 300 notify", 0, "");
+    assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   wait_ms(50);
   expect("status w mode", 0, "playing");
   cmd("status w position");
@@ -240,6 +241,28 @@ static void waveaudio(void) {
   oracle_end("msadpcm.pcm", 2, 0, 0);
   pcm_mark("msadpcm full");
   expect("close m", 0, "");
+  /* fx-bc-ax9: CCITT A-law and u-law through the stock G.711 ACM driver */
+  expect("open alaw.wav alias a", 0, "1");
+  expect("status a format tag", 0, "6");
+  expect("status a bitspersample", 0, "8");
+  expect("set a time format samples", 0, "");
+  expect("status a length", 0, "3001");
+  oracle_begin();
+  expect("play a wait", 0, "");
+  oracle_end("alaw.pcm", 2, 0, 0);
+  pcm_mark("alaw full");
+  oracle_begin();
+  expect("play a from 700 to 1900 wait", 0, "");
+  oracle_end("alaw.pcm", 2, 700, 1200);
+  pcm_mark("alaw 700-1900");
+  expect("close a", 0, "");
+  expect("open ulaw.wav alias u", 0, "1");
+  expect("status u format tag", 0, "7");
+  oracle_begin();
+  expect("play u wait", 0, "");
+  oracle_end("ulaw.pcm", 1, 0, 0);
+  pcm_mark("ulaw full");
+  expect("close u", 0, "");
   expect("open tone8.wav alias e", 0, "1");
   expect("play e wait", 0, "");
   pcm_mark("pcm8 stereo 11025");
@@ -306,11 +329,14 @@ static void shortcuts_and_commands(void) {
   assert(mciGetDeviceIDA("tone.wav"));
   wait_ms(120);
   assert(!mciGetDeviceIDA("tone.wav"));
-  expect("sysinfo all quantity", 0, "4");
+  expect("sysinfo all quantity", 0, "5");
   expect("sysinfo all name 1", 0, "waveaudio");
   expect("sysinfo all name 3", 0, "avivideo");
   expect("sysinfo all name 4", 0, "cdaudio");
-  expect("sysinfo all name 5", MCIERR_OUTOFRANGE, 0);
+  /* ActiveMovie appends MPEGVideo after the original Windows 9x [mci]
+   * entries (SYSTEM.INI order), so it is the fifth and last name. */
+  expect("sysinfo all name 5", 0, "mpegvideo");
+  expect("sysinfo all name 6", MCIERR_OUTOFRANGE, 0);
   expect("sysinfo waveaudio quantity", 0, "1");
   expect("sysinfo cdaudio quantity", 0, "1");
   expect("sysinfo waveaudio installname", 0, "waveaudio");
@@ -449,6 +475,58 @@ static void amendment2(void) {
   fclose(trace); trace = saved;
 }
 
+void hf_wait_stop(void), hf_wait_victim(void (*)(void)), hf_wait_release(void);
+void W32API CiukiMciThreadCleanup(DWORD);
+extern _Thread_local DWORD mci_test_tid;
+static void dead_mci_wait(void) {
+  mci_test_tid = 9001;
+  mci_unlock_hook = hf_wait_stop;
+  struct mci_play p = {0};
+  mciSendCommandA(1, MCI_PLAY, MCI_WAIT, (uintptr_t)&p);
+  abort();
+}
+static void terminated_wait(void) {
+  FILE *saved = trace; trace = tmpfile(); assert(trace);
+  assert(!mciSendStringA("open tone.wav alias deadwait", 0, 0, 0));
+  long before = live_allocations;
+  hf_wait_victim(dead_mci_wait);
+  mci_test_tid = 4242; mci_unlock_hook = 0;
+  CiukiMciThreadCleanup(9001); CiukiMciThreadCleanup(9001);
+  /* The device operation keeps playing after its waiter's death. Completion
+   * and the next MCI_WAIT traverse the list with the old stack inaccessible. */
+  for (unsigned i = 0; i < 400; i++) Sleep(5);
+  assert(live_allocations == before);
+  assert(!mciSendStringA("play deadwait from 0 wait", 0, 0, 0));
+  assert(!mciSendStringA("close deadwait", 0, 0, 0));
+  hf_wait_release(); fclose(trace); trace = saved;
+  puts("PASS fx-cxstackrec MCI: terminated waiter, revoked stack, completion and next wait, balanced allocations");
+}
+/* Last: a thread stopped while it holds the MCI guard abandons it, as a
+ * critical section is abandoned by TerminateThread. The terminating
+ * thread's cleanup must return instead of waiting for that guard. */
+extern _Thread_local void (*mci_enter_hook)(void);
+unsigned int alarm(unsigned int);
+static void dead_in_guard(void) {
+  mci_test_tid = 9002;
+  mci_enter_hook = hf_wait_stop;
+  mciGetDeviceIDA("deadguard");
+  abort();
+}
+static void *terminator(void *arg) {
+  (void)arg;
+  CiukiMciThreadCleanup(9002);   /* TerminateThread's cleanup runs on another thread */
+  return 0;
+}
+static void abandoned_guard(void) {
+  hf_wait_victim(dead_in_guard);
+  mci_test_tid = 4242; mci_enter_hook = 0;
+  alarm(20);
+  hf_spawn(terminator);
+  hf_join();
+  alarm(0);
+  hf_wait_release();
+  puts("PASS fx-cxstackrec MCI: cleanup does not wait for a guard its stopped victim abandoned");
+}
 int main(int argc, char **argv) {
   if (argc != 3 || hf_chdir(argv[1])) {
     fprintf(stderr, "usage: mci_test fixture-dir trace\n");
@@ -464,12 +542,15 @@ int main(int argc, char **argv) {
   for (int i = 0; i < 40; i++)
     Sleep(5);
   amendment2();
+  terminated_wait();
   out("LIVE allocations=%ld\n", live_allocations);
   fclose(trace);
   if (live_allocations != (engine.opened ? 0 : 0)) {
     fprintf(stderr, "FAIL leaked %ld allocations\n", live_allocations);
     return 1;
   }
+  assert(__atomic_load_n(&audio_sound_notifications, __ATOMIC_RELAXED)); /* successful waveOut opens reached the runtime boundary */
   printf("PASS MCI waveaudio sequencer strings commands notify wait\n");
+  abandoned_guard();
   return 0;
 }

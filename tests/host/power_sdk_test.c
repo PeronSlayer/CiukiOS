@@ -24,9 +24,9 @@ int main(void)
     assert(ciuki_power_status(NULL)==-1 && errors._errno==EINVAL);
     result=3; assert(ciuki_power(CIUKI_POWER_QUERY)==3 && action==3 && !address && !bytes);
     /* G11: EVENTS and POLICY records. */
-    struct ciuki_power_events e={.reserved=9}; result=0;
+    struct ciuki_power_events e={.settings=9}; result=0;
     assert(!ciuki_power_events(&e) && called==73 && action==7 && bytes==40 && address==CU_PTR(&e));
-    assert(e.version==1 && e.size==40 && !e.reserved);
+    assert(e.version==1 && e.size==40 && !e.settings);   /* fx-sshfix round 3: an out field, cleared on input */
     result=(uint32_t)-EINVAL; assert(ciuki_power_events(&e)==-1 && errors._errno==EINVAL);
     errors._errno=0; assert(ciuki_power_events(NULL)==-1 && errors._errno==EINVAL);
     struct ciuki_power_policy q={.disk_seconds=600,.reserved=3}; result=0;
@@ -34,5 +34,18 @@ int main(void)
     result=(uint32_t)-EPERM; assert(ciuki_power_policy(&q)==-1 && errors._errno==EPERM);
     result=(uint32_t)-ENOTSUP; assert(ciuki_power(CIUKI_POWER_STANDBY)==-1 && action==5 && errors._errno==ENOTSUP);
     result=0; assert(!ciuki_power(CIUKI_POWER_CANCEL_STANDBY) && action==8 && !address && !bytes);
-    puts("PASS power SDK: exact call/extent/header, errno and capability query; G11 EVENTS, POLICY, STANDBY"); return 0;
+    assert(!ciuki_power(CIUKI_POWER_HIBERNATE) && action==11 && !address && !bytes);
+    result=(uint32_t)-ENOTSUP;assert(ciuki_power(CIUKI_POWER_HIBERNATE)==-1 && errors._errno==ENOTSUP);
+    result=0;assert(!ciuki_power(CIUKI_POWER_END_SESSION) && called==73 && action==12 && !address && !bytes);
+    assert(!ciuki_power(CIUKI_POWER_CANCEL_END_SESSION) && called==73 && action==13 && !address && !bytes);
+    result=(uint32_t)-EBUSY;
+    assert(ciuki_power(CIUKI_POWER_CANCEL_END_SESSION)==-1 && errors._errno==EBUSY);
+    /* fx-sshfix round 2: the system power request record. */
+    struct ciuki_power_system s={.op=CIUKI_POWER_SYSTEM_REQUEST,.action=CIUKI_POWER_HIBERNATE,.flags=CIUKI_POWER_SYSTEM_FORCE,.reserved={1,2}}; result=0;
+    assert(!ciuki_power_system(&s) && called==73 && action==16 && bytes==64 && address==CU_PTR(&s));
+    assert(s.version==1 && s.size==64 && !s.reserved[0] && !s.reserved[1] && s.op==1 && s.action==11);
+    assert(s.flags==CIUKI_POWER_SYSTEM_FORCE);   /* fx-sshfix round 3: SHUTDOWN /H /F, kept as given */
+    result=(uint32_t)-EPERM; assert(ciuki_power_system(&s)==-1 && errors._errno==EPERM);
+    errors._errno=0; assert(ciuki_power_system(NULL)==-1 && errors._errno==EINVAL);
+    puts("PASS power SDK: exact call/extent/header, errno and capability query; G11 EVENTS, POLICY, STANDBY; fx-sshfix SYSTEM (round 3 FORCE, EVENTS.settings)"); return 0;
 }

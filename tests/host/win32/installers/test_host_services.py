@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 from pathlib import Path
 import ctypes as C
+import errno
 import os
 import socket
 import struct
@@ -75,18 +76,63 @@ class HostServiceTests(unittest.TestCase):
         duplicate, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 11: 7, 12: 1},
                             [(6, 'c:\\windows\\temp\\LONG NAME.TXT')])
         self.assertEqual(duplicate[17], 80)
+        # fx-wormsauto: a subdirectory lists "." and ".." first, as FAT does.
         first, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\WINDOWS\\TEMP\\*.*')], bytes(832))
         self.assertEqual(first[17], 0)
-        self.assertIn(b'Long name.txt\0', raw[first[8]:])
-        self.assertEqual(call(s, h.FILE, {4: 18, 5: first[16], 9: 832}, buffer=bytes(832))[0][17], 18)
+        self.assertEqual(raw[first[8] + 24:first[8] + 26], b'.\0')
+        names = []
+        while True:
+            entry, raw = call(s, h.FILE, {4: 18, 5: first[16], 9: 832}, buffer=bytes(832))
+            if entry[17]:
+                self.assertEqual(entry[17], 18)
+                break
+            names.append(raw[entry[8] + 24:].split(b'\0')[0])
+        self.assertEqual(names, [b'..', b'Long name.txt'])
+        empty_dir = s.path('C:\\WINDOWS\\SYSTEM32', True)
+        empty_dir.mkdir(parents=True, exist_ok=True)
+        dots, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\WINDOWS\\SYSTEM32\\*.*')], bytes(832))
+        self.assertEqual(dots[17], 0)  # an empty subdirectory still has "."
+        root, raw = call(s, h.FILE, {4: 17, 9: 832}, [(6, 'C:\\*.*')], bytes(832))
+        self.assertNotEqual(raw[root[8] + 24:root[8] + 26], b'.\0')  # a drive root has none
         self.service.disk_full = True
         self.assertEqual(call(s, h.FILE, {4: 3, 5: handle, 9: 1}, buffer=b'x')[0][17], 112)
         ro, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 12: 2}, [(6, 'D:\\ro.txt')])
-        self.assertEqual(ro[17], 19)
+        self.assertEqual(ro[17], 5)
         bad, _ = call(s, h.FILE, {4: 2, 5: handle, 8: 9000, 9: 10})
         self.assertEqual(bad[17], 87)
         self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
         self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 6)
+
+    def test_cd_write_errors_and_read_open_always(self):
+        disc = self.service.root / 'D'
+        (disc / 'existing.txt').write_bytes(b'Ciuki')
+        s = self.session
+        for disposition in range(1, 6):
+            for name in ('existing.txt', 'new.txt'):
+                with self.subTest(disposition=disposition, name=name):
+                    opened, _ = call(s, h.FILE, {4: 1, 10: 0x40000000, 11: 7, 12: disposition},
+                                     [(6, 'D:\\' + name)])
+                    self.assertEqual(opened[17], 5)
+        for access, flags in ((0x10000, 0), (0x80000000, 0x04000000)):
+            self.assertEqual(call(s, h.FILE, {4: 1, 10: access, 11: 7, 12: 3, 13: flags},
+                                  [(6, 'D:\\existing.txt')])[0][17], 5)
+        opened, _ = call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 4}, [(6, 'D:\\existing.txt')])
+        self.assertEqual(opened[17], 183)
+        handle = opened[16]
+        read, raw = call(s, h.FILE, {4: 2, 5: handle, 9: 5}, buffer=bytes(5))
+        self.assertEqual(read[17], 0)
+        self.assertEqual(raw[read[8]:read[8]+5], b'Ciuki')
+        for action in (3, 5, 9):
+            self.assertEqual(call(s, h.FILE, {4: action, 5: handle, 9: 40}, buffer=bytes(40))[0][17], 5)
+        for action in (8, 10, 12, 13):
+            self.assertEqual(call(s, h.FILE, {4: action}, [(6, 'D:\\existing.txt')])[0][17], 5)
+        for source, target in (('D:\\existing.txt', 'D:\\renamed.txt'),
+                               ('C:\\WINDOWS\\TEMP\\file', 'D:\\new.txt')):
+            self.assertEqual(call(s, h.FILE, {4: 11}, [(6, source), (7, target)])[0][17], 5)
+        self.assertEqual((disc / 'existing.txt').read_bytes(), b'Ciuki')
+        self.assertEqual(sorted(p.name for p in disc.iterdir()), ['existing.txt'])
+        # Generic host media write protection remains distinct from CD admission.
+        self.assertEqual(h.winerror(OSError(errno.EROFS, 'write-protected FAT')), 19)
 
     def test_fixture_root_isolation_and_share_delete(self):
         s = self.session
@@ -100,12 +146,33 @@ class HostServiceTests(unittest.TestCase):
         call(s, h.OBJECT, {4: 3, 6: a[16]})
         self.assertEqual(call(s, h.FILE, {4: 10}, [(6, 'C:\\WINDOWS\\TEMP\\locked')])[0][17], 0)
 
+    def test_create_directory_error_codes_follow_the_kernel(self):
+        """fx-inst-engines: W32_F_MKDIR on a missing parent is ERROR_PATH_NOT_FOUND (3, files.c), an existing
+        name ERROR_ALREADY_EXISTS (183). The host answered 2, and the RollerCoaster Tycoon demo setup,
+        which creates the parent on 3 and retries, ended with "a file or files could not be copied"."""
+        s = self.session
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 3)
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent')])[0][17], 0)
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 0)
+        self.assertEqual(call(s, h.FILE, {4: 12}, [(6, 'C:\\WINDOWS\\TEMP\\Parent\\Child')])[0][17], 183)
+
+    def test_directory_opens_follow_the_kernel(self):
+        """fx-inst-engines: CreateFile of a directory is ERROR_ACCESS_DENIED (5) unless it passes
+        FILE_FLAG_BACKUP_SEMANTICS with OPEN_EXISTING and no write access (files.c W32_F_OPEN). The host opened
+        the CD root for every caller and the Blizzard setup (Diablo shareware) then failed its ReadFile with 31."""
+        s = self.session
+        folder = [(6, 'C:\\WINDOWS\\TEMP')]
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 3, 12: 3}, folder)[0][17], 5)
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 3, 12: 4}, folder)[0][17], 5)
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0xc0000000, 11: 3, 12: 3, 13: 0x02000000}, folder)[0][17], 5)
+        self.assertEqual(call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 3, 12: 3, 13: 0x02000000}, folder)[0][17], 0)
+
     def test_protected_roots_renames_and_handle_metadata(self):
         s = self.session
         for path in ('C:\\System', 'C:\\System\\Win32', 'C:\\', 'D:\\'):
             with self.subTest(path=path):
-                self.assertIn(call(s, h.FILE, {4: 11}, [(6, path), (7, 'C:\\WINDOWS\\TEMP\\moved')])[0][17], (5, 19))
-                self.assertIn(call(s, h.FILE, {4: 13}, [(6, path)])[0][17], (5, 19))
+                self.assertEqual(call(s, h.FILE, {4: 11}, [(6, path), (7, 'C:\\WINDOWS\\TEMP\\moved')])[0][17], 5)
+                self.assertEqual(call(s, h.FILE, {4: 13}, [(6, path)])[0][17], 5)
         protected = s.path('C:\\System\\locked')
         protected.write_bytes(b'unchanged')
         opened, _ = call(s, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 3}, [(6, 'C:\\System\\locked')])
@@ -173,12 +240,50 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual(call(s, h.FILE, {4: 8, 5: opened[16], 13: 1})[0][17], 0)
         self.assertFalse(s.path('C:\\WINDOWS\\TEMP\\literal (deleted)').stat().st_mode & 0o222)
 
-    def test_delete_on_close_is_explicitly_refused(self):
-        reply, _ = call(self.session, h.FILE, {4: 1, 10: 0x40000000, 12: 2, 13: 0x04000000},
+    def test_delete_on_close_removes_the_file_with_its_last_handle(self):
+        # fx-instcensus: as the kernel (files.c delete_on_close); NSIS 2.x
+        # opens its unpacked data block this way.
+        reply, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 12: 2, 13: 0x04000000},
                         [(6, 'C:\\WINDOWS\\TEMP\\delete-on-close')])
-        self.assertEqual(reply[17], 120)
-        self.assertFalse(self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close').exists())
+        self.assertEqual(reply[17], 0)
+        path = self.session.path('C:\\WINDOWS\\TEMP\\delete-on-close')
+        self.assertTrue(path.exists())
+        self.assertEqual(call(self.session, h.OBJECT, {4: 3, 6: reply[16]})[0][15], 0)
+        self.assertFalse(path.exists())
         self.assertFalse(self.session.handles)
+
+    def test_named_semaphore_counts_like_the_kernel(self):
+        # fx-wormsauto: the Visual Basic 5 runtime creates its App.PrevInstance
+        # semaphore at start-up and quits ("Unexpected error; quitting") without it.
+        s = self.session
+        created, _ = call(s, h.OBJECT, {4: 1, 5: 5, 12: 0, 13: 0x7fffffff}, [(11, 'D:?SETUP.NOW.EXE')])
+        self.assertEqual(created[15], 0)
+        again, _ = call(s, h.OBJECT, {4: 1, 5: 5, 12: 0, 13: 0x7fffffff}, [(11, 'd:?setup.now.exe')])
+        self.assertEqual(again[15], 183)  # ERROR_ALREADY_EXISTS: the previous instance
+        self.assertEqual(call(s, h.OBJECT, {4: 1, 5: 5, 12: 3, 13: 2})[0][15], 87)
+        released, _ = call(s, h.OBJECT, {4: 8, 6: created[14], 12: 2})
+        self.assertEqual((released[15], released[14]), (0, 0))
+        self.assertEqual(call(s, h.OBJECT, {4: 8, 6: created[14], 12: 0x7fffffff})[0][15], 298)
+        for handle in (created[14], again[14]):
+            self.assertEqual(call(s, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
+
+    def test_byte_range_locks_of_a_description(self):
+        # fx-inst-msi: W32_F_LOCK/W32_F_UNLOCK (20/21) as the kernel keeps them.
+        name = [(6, 'C:\\WINDOWS\\TEMP\\locked')]
+        first, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 2}, name)
+        second, _ = call(self.session, h.FILE, {4: 1, 10: 0xc0000000, 11: 7, 12: 3}, name)
+        self.assertEqual((first[17], second[17]), (0, 0))
+        lock = lambda handle, action, flags, start, length: call(
+            self.session, h.FILE, {4: action, 5: handle, 9: length, 13: flags, 14: start})[0][17]
+        self.assertEqual(lock(first[16], 20, 3, 100, 10), 0)      # exclusive
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 33)     # shared over it: ERROR_LOCK_VIOLATION
+        self.assertEqual(lock(second[16], 20, 1, 110, 5), 0)      # adjacent: allowed
+        self.assertEqual(lock(second[16], 21, 0, 110, 4), 158)    # not the locked range: ERROR_NOT_LOCKED
+        self.assertEqual(lock(first[16], 21, 0, 100, 10), 0)
+        self.assertEqual(lock(second[16], 20, 1, 105, 1), 0)
+        self.session.close_handle(second[16])                     # closing releases its locks
+        self.assertEqual(lock(first[16], 20, 3, 100, 20), 0)
+        self.session.close_handle(first[16])
 
     def test_teardown_continues_after_child_and_tree_cleanup_errors(self):
         child_path = self.session.path('C:/WINDOWS/TEMP/child.exe')
@@ -205,7 +310,9 @@ class HostServiceTests(unittest.TestCase):
     def test_actual_child_wait_query_close_and_transport(self):
         # Native protocol unit fixture: genuine process exit 23, not PE evidence.
         (self.service.root / 'C/WINDOWS/TEMP/child.exe').write_bytes(b'authored transport unit marker')
-        refused, _ = call(self.session, h.PROCESS, {10: 4}, [(4, 'C:\\WINDOWS\\TEMP\\child.exe'),
+        # DEBUG_PROCESS (1) stays refused; CREATE_SUSPENDED (4) and the priority classes are accepted since
+        # fx-inst-engines (Jazz Jackrabbit 2's uninstaller passes 0x44).
+        refused, _ = call(self.session, h.PROCESS, {10: 1}, [(4, 'C:\\WINDOWS\\TEMP\\child.exe'),
             (5, '"C:\\WINDOWS\\TEMP\\child.exe"'), (6, 'C:\\WINDOWS\\TEMP')])
         self.assertEqual(refused[15], 87)
         self.assertFalse(self.service.children)
@@ -228,6 +335,65 @@ class HostServiceTests(unittest.TestCase):
         self.assertEqual((self.service.root / 'C/WINDOWS/TEMP/transport-child.done').read_bytes(), b'child\n')
         self.assertEqual(call(self.session, h.OBJECT, {4: 9, 6: thread})[0][5], 2)
         for handle in (process, thread): self.assertEqual(call(self.session, h.OBJECT, {4: 3, 6: handle})[0][15], 0)
+        self.assertEqual(self.service.children[-1].finish(10)[0], 23)
+
+    def test_explicit_image_without_extension_gets_exe(self):
+        """fx-inst-engines: an explicit image path whose last component has no extension is looked up with .exe
+        appended (kernel process.c executable()), so KERNEL32's split search of an unquoted command line
+        ("C:\\WINDOWS\\TEMP\\child /x" -> C:\\WINDOWS\\TEMP\\child.exe) starts the program. The host used the name as
+        given and answered ERROR_FILE_NOT_FOUND; a name with an extension stays as given."""
+        root = self.service.root / 'C/WINDOWS/TEMP'
+        (root / 'child.exe').write_bytes(b'authored transport unit marker')
+        self.assertEqual(self.session.search('C:\\WINDOWS\\TEMP\\child'), 'C:\\WINDOWS\\TEMP\\child.exe')
+        self.assertEqual(self.session.search('C:\\Dir.v2\\tool'), 'C:\\Dir.v2\\tool.exe')
+        self.assertEqual(self.session.search('C:\\WINDOWS\\TEMP\\child.com'), 'C:\\WINDOWS\\TEMP\\child.com')
+        a, _ = call(self.session, h.PROCESS, {9: 0, 10: 0}, [(4, 'C:\\WINDOWS\\TEMP\\child'),
+                                                         (5, 'C:\\WINDOWS\\TEMP\\child /x'), (6, 'C:\\WINDOWS\\TEMP')])
+        self.assertEqual(a[15], 0)
+        self.assertTrue(self.service.children)
+        (root / 'transport-child.release').write_bytes(b'continue')
+        self.assertEqual(self.service.children[-1].finish(10)[0], 23)
+
+    def test_native_program_launch_gets_a_stand_in(self):
+        """fx-inst-engines: ShellExecute of a readme runs the txtfile association ("/Programs/ciuknote" "%1",
+        apps/w32srv/defaults.c), a native program the image ships (scripts/build_image.py). H1 has no native
+        programs: the host answered ERROR_FILE_NOT_FOUND and Setup Factory 5 looped on "Setup can not execute the
+        following program" (Retry). The launch now gets a stand-in that has exited with 0; other names stay 2."""
+        self.assertEqual(self.session.search('/Programs/ciuknote'), '/Programs/ciuknote')
+        line = '"/Programs/ciuknote" "C:\\Program Files\\X\\readme.txt"'
+        a, _ = call(self.session, h.PROCESS, {9: 0, 10: 0}, [(4, '/Programs/ciuknote'), (5, line), (6, 'C:\\')])
+        self.assertEqual(a[15], 0)
+        self.assertEqual(self.service.native_launches, [('/Programs/ciuknote', line)])
+        self.assertFalse(self.service.children)
+        waited, _ = call(self.session, h.WAIT, {5: 1, 8: 1000}, buffer=struct.pack('<I', a[11]))
+        self.assertEqual(waited[11:13], (0, 0))
+        self.assertEqual(call(self.session, h.OBJECT, {4: 9, 6: a[11]})[0][14], 0)
+        missing, _ = call(self.session, h.PROCESS, {9: 0, 10: 0}, [(4, '/Programs/nothere'), (5, '"/Programs/nothere"'),
+                                                                  (6, 'C:\\')])
+        self.assertEqual(missing[15], 2)
+
+    def test_inherited_handles_follow_bInheritHandles(self):
+        """fx-inst-engines: bInheritHandles = TRUE hands the child every inheritable handle under the same number
+        (process.c w32_handles_inherit; files opened with flag 0x10000). The host refused it, and the Gentee
+        uninstaller, which re-launches a copy of itself with TRUE, ended in "Can't run process"."""
+        root = self.service.root / 'C/WINDOWS/TEMP'
+        (root / 'child.exe').write_bytes(b'authored transport unit marker')
+        (root / 'data.bin').write_bytes(b'inherited bytes')
+        image = [(4, 'C:\\WINDOWS\\TEMP\\child.exe'), (5, '"C:\\WINDOWS\\TEMP\\child.exe"'), (6, 'C:\\WINDOWS\\TEMP')]
+        inheritable = call(self.session, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 3, 13: 0x10000},
+                           [(6, 'C:\\WINDOWS\\TEMP\\data.bin')])[0][16]
+        private = call(self.session, h.FILE, {4: 1, 10: 0x80000000, 11: 7, 12: 3, 13: 0},
+                       [(6, 'C:\\WINDOWS\\TEMP\\data.bin')])[0][16]
+        self.assertEqual(call(self.session, h.PROCESS, {9: 2, 10: 0}, image)[0][15], 87)
+        self.assertFalse(self.service.children)
+        a, _ = call(self.session, h.PROCESS, {9: 1, 10: 0}, image)
+        self.assertEqual(a[15], 0)
+        child = self.service.children[-1].session
+        self.assertEqual(sorted(child.handles), [inheritable])
+        self.assertEqual(child.handles[inheritable].kind, 7)
+        self.assertNotIn(private, child.handles)
+        self.assertIn(private, self.session.handles)
+        (root / 'transport-child.release').write_bytes(b'continue')
         self.assertEqual(self.service.children[-1].finish(10)[0], 23)
 
     def test_timeout_then_termination_reaps_real_child(self):
@@ -389,7 +555,56 @@ class HostServiceTests(unittest.TestCase):
         code, output = self.service.run('C:\\WINDOWS\\TEMP\\endpoint.inf')
         self.assertEqual(code, 0, output)
         self.assertIn('PASS native H1 VM records and INF read-only view', output)
+        self.assertIn('PASS fx-inst-engines native H1 pagefile sections: named, shared views, copy-on-write, 183/487/5/87', output)
         print(output, end='')
+
+
+class SessionViewTests(unittest.TestCase):
+    """fx-instexit round 2: the logon session's view of C:\\WINDOWS\\TEMP in the H1 services, as the
+    kernel resolves it (src/kernel/fs/native_namespace.inc "/Windows/TEMP" ->
+    "{profile}/AppData/Local/Temp"; nl_namespace_map). Pure path resolution: no bridge, no PE."""
+
+    def setUp(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        self.directory = tempfile.TemporaryDirectory(dir=OUT)
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name).resolve()
+        (self.root / 'C/WINDOWS/TEMP').mkdir(parents=True)
+        self.service = SimpleNamespace(root=self.root, views=(), environment=None,
+                                       registry=SimpleNamespace(select_profile=lambda name, root: 0))
+
+    def test_native_session_reads_windows_temp_as_the_private_temp(self):
+        from . import test_is5boot
+        machine = h.Session(self.service, 1, 'C:\\').path('C:\\WINDOWS\\TEMP\\X.LOG', True)
+        self.assertEqual(machine, self.root / 'C/WINDOWS/TEMP/X.LOG')        # no session: the machine tree
+        profile = test_is5boot.native_session(self.service)
+        self.assertEqual(profile, self.root / 'C/CiukiOS/Users/CiukiUser')
+        private = profile / 'AppData/Local/Temp'
+        self.assertTrue(private.is_dir())
+        # The Win32 program's environment: Windows 98's value, never the long private spelling.
+        block = self.service.environment.split(b'\0')
+        self.assertIn(b'TEMP=C:\\WINDOWS\\TEMP', block)
+        self.assertIn(b'TMP=C:\\WINDOWS\\TEMP', block)
+        self.assertIn(b'USERPROFILE=C:\\CiukiOS\\Users\\CiukiUser', block)
+        self.assertFalse([e for e in block if e.upper().startswith((b'TEMP=', b'TMP=')) and b'CiukiOS' in e])
+        s = h.Session(self.service, 2, 'C:\\WINDOWS\\TEMP')
+        # The directory itself, a file, a nested path, any case, a relative name from that directory,
+        # an 8.3 alias of a long entry inside it.
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP'), private)
+        self.assertEqual(s.path('c:\\windows\\temp\\X.LOG', True), private / 'X.LOG')
+        self.assertEqual(s.path('C:\\Windows\\Temp\\_ISTMP1.DIR\\SETUP.INS', True), private / '_ISTMP1.DIR/SETUP.INS')
+        self.assertEqual(s.path('DIRPROBE.LOG', True), private / 'DIRPROBE.LOG')
+        (private / 'Long setup name.tmp').write_bytes(b'x')
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP\\LONGSE~1.TMP'), private / 'Long setup name.tmp')
+        # Complete components only; every other C:\WINDOWS name is the machine tree.
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMPLATES\\A'), self.root / 'C/WINDOWS/TEMPLATES/A')
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP2'), self.root / 'C/WINDOWS/TEMP2')
+        self.assertEqual(s.path('C:\\WINDOWS\\WIN.INI'), self.root / 'C/WINDOWS/WIN.INI')
+        # The long spelling names the same directory; ".." leaves the view by the logical parent.
+        self.assertEqual(s.path('C:\\CiukiOS\\Users\\CiukiUser\\AppData\\Local\\Temp\\X.LOG'), private / 'X.LOG')
+        self.assertEqual(s.path('C:\\WINDOWS\\TEMP\\..\\SYSTEM\\A.DLL'), self.root / 'C/WINDOWS/SYSTEM/A.DLL')
+        # Nothing was created in the machine directory by resolving.
+        self.assertEqual(list((self.root / 'C/WINDOWS/TEMP').iterdir()), [])
 
 
 class NativeBridgeTests(unittest.TestCase):
@@ -417,6 +632,149 @@ class NativeBridgeTests(unittest.TestCase):
 
     def test_native_production_bridge_address_and_leak_sanitizers(self):
         self.run_bridge('asan')
+
+
+class SendRelayTests(unittest.TestCase):
+    """fx-winerecord: the kernel's send records between two H1 processes (src/kernel/proc/win32/message.c
+    message_call), on real Linux thread IDs: this process sends, a live child process's thread receives."""
+    WM_SETTEXT, WM_GETTEXT, WM_SETTINGCHANGE, WM_COPYDATA, WM_NCCREATE, WM_USER = 0xc, 0xd, 0x1a, 0x4a, 0x81, 0x400
+
+    def setUp(self):
+        self.peer = subprocess.Popen(['sleep', '60'])
+        self.addCleanup(lambda: (self.peer.kill(), self.peer.wait()))
+        me = SimpleNamespace(pid=os.getpid(), closed=False, terminating=False)
+        self.other = SimpleNamespace(pid=self.peer.pid, closed=False, terminating=False)
+        self.relay = h.SendRelay(SimpleNamespace(sessions=[me, self.other]))
+        self.me, self.tid = os.getpid(), threading.get_native_id()
+        self.rtid = self.peer.pid   # the child's main thread
+
+    def call(self, pid, op, tid, peer=0, token=0, flags=0, bytes_=0, value=0, message=(0,) * 7, data=b'',
+             cap=h.LIMIT):
+        status, raw = self.relay.call(pid, h.RELAY.pack(op, tid, peer, token, flags, bytes_, value, 0, *message) + data,
+                                      cap)
+        self.assertEqual(status, 0)
+        fields = h.RELAY.unpack_from(raw)
+        return dict(zip(('op', 'tid', 'peer', 'token', 'flags', 'bytes', 'value', 'error'), fields[:8]),
+                    message=fields[8:], data=raw[h.RELAY.size:])
+
+    def start(self, message, data=b'', bytes_=None, flags=0, lparam=0, peer=None):
+        return self.call(self.me, h.RELAY_START, self.tid, self.rtid if peer is None else peer, flags=flags,
+                         bytes_=len(data) if bytes_ is None else bytes_, message=(0x1234, message, 7, lparam, 0, 0, 0),
+                         data=data)
+
+    def test_copied_send_get_reply_poll(self):
+        sent = self.start(self.WM_COPYDATA, b'\x01\0\0\0\x04\0\0\0data')
+        self.assertEqual(sent['error'], 0)
+        token = sent['token']
+        self.assertTrue(token & h.RELAY_TOKEN)
+        pending = self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)
+        self.assertEqual((pending['value'], pending['token']), (1, token))   # the newest, so new input is marked
+        later = self.start(self.WM_USER + 7, flags=h.RELAY_NOTIFY)['token']
+        pending = self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)
+        self.assertEqual((pending['value'], pending['token']), (2, later))
+        first = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=0)   # oldest first: the 12-byte copy
+        self.assertEqual((first['token'], first['error'], first['bytes']), (0, 122, 12))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_CANCEL, self.rtid, token=later)['error'], 6)   # not its own
+        self.assertEqual(self.call(self.me, h.RELAY_CANCEL, self.tid, token=later)['error'], 0)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid + 1)['value'], 0)   # another thread
+        short = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=4)
+        self.assertEqual((short['error'], short['bytes'], short['token']), (122, 12, 0))   # not taken
+        self.assertEqual(self.call(self.me, h.RELAY_POLL, self.tid, token=token)['flags'], 0)   # pending
+        got = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=64)
+        self.assertEqual((got['token'], got['bytes'], got['data']), (token, 12, b'\x01\0\0\0\x04\0\0\0data'))
+        self.assertEqual(got['message'], (0x1234, self.WM_COPYDATA, 7, 0, 0, 0, 0))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)['value'], 0)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=64)['token'], 0)   # delivered once
+        self.assertEqual(self.call(self.me, h.RELAY_REPLY, self.tid, token=token, value=5)['error'], 6)   # not the receiver
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=5)['error'], 0)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=6)['error'], 6)   # once
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_POLL, self.rtid, token=token)['error'], 6)   # not the sender
+        done = self.call(self.me, h.RELAY_POLL, self.tid, token=token)
+        self.assertEqual((done['flags'], done['value'], done['error'], done['data']), (h.RELAY_REPLIED, 5, 0, b''))
+        self.assertEqual(self.call(self.me, h.RELAY_POLL, self.tid, token=token)['error'], 6)   # collected
+
+    def test_text_output_returns_the_receivers_buffer(self):
+        token = self.start(self.WM_GETTEXT, bytes_=16)['token']
+        got = self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=16)
+        self.assertEqual(got['data'], bytes(16))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=3,
+                                   data=bytes(17))['error'], 87)   # more than the sender's buffer
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token, value=3, data=b'abc\0')['error'], 0)
+        done = self.call(self.me, h.RELAY_POLL, self.tid, token=token)
+        self.assertEqual((done['value'], done['data']), (3, b'abc\0' + bytes(12)))
+
+    def test_notify_needs_no_poll_and_strings_stay_synchronous(self):
+        token = self.start(self.WM_USER + 5, flags=h.RELAY_NOTIFY)['token']
+        self.assertTrue(token)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_GET, self.rtid, bytes_=0)['token'], token)
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_REPLY, self.rtid, token=token)['error'], 0)
+        self.assertEqual(self.relay.sends, {})   # a notify ends with its reply
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, b'Policy\0', flags=h.RELAY_NOTIFY)['error'], 1159)
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, flags=h.RELAY_NOTIFY, lparam=0x1000)['error'], 1159)
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, b'ShellState\0')['error'], 0)   # a send copies it
+
+    def test_refusals_follow_the_kernel(self):
+        self.assertEqual(self.start(self.WM_USER, peer=0x7ffffff0)['error'], 1444)    # no such thread
+        self.assertEqual(self.start(self.WM_USER, peer=self.tid)['error'], 1444)      # the sender's own process
+        self.assertEqual(self.start(self.WM_COPYDATA)['error'], 87)                   # pointer without its copy
+        self.assertEqual(self.start(self.WM_USER, b'raw')['error'], 87)               # bytes for a scalar message
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, lparam=0x1000)['error'], 87)   # a raw string pointer
+        self.assertEqual(self.start(self.WM_SETTINGCHANGE, b'Policy')['error'], 87)   # unterminated copy
+        self.assertEqual(self.start(self.WM_NCCREATE)['error'], 87)                   # pointer-bearing system message
+        self.assertEqual(self.start(self.WM_SETTEXT, bytes(h.RELAY_BYTES + 1))['error'], 87)
+        self.assertEqual(self.relay.sends, {})
+        status, _ = self.relay.call(self.me, b'short', h.LIMIT)
+        self.assertEqual(status, -22)
+        status, _ = self.relay.call(self.me, h.RELAY.pack(h.RELAY_START, self.tid, self.rtid, 0, 0, 9, 0, 0,
+                                                          0, self.WM_SETTEXT, 0, 0, 0, 0, 0) + b'abc', h.LIMIT)
+        self.assertEqual(status, -22)   # the copy is not as long as the record says
+        self.other.closed = True
+        self.assertEqual(self.start(self.WM_USER)['error'], 1444)                     # an ended process
+
+    def test_cancel_and_process_exit(self):
+        token = self.start(self.WM_USER)['token']
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_CANCEL, self.rtid, token=token)['error'], 6)   # not its own
+        self.assertEqual(self.call(self.me, h.RELAY_CANCEL, self.tid, token=token)['error'], 0)
+        self.assertEqual(self.relay.sends, {})
+        waiting = self.start(self.WM_USER)['token']
+        self.start(self.WM_USER + 1, flags=h.RELAY_NOTIFY)
+        self.relay.exited(self.peer.pid)   # the receiver's process ends: the send fails, the notify is dropped
+        self.assertEqual(len(self.relay.sends), 1)
+        done = self.call(self.me, h.RELAY_POLL, self.tid, token=waiting)
+        self.assertEqual((done['flags'], done['error']), (h.RELAY_REPLIED, 1062))
+        self.start(self.WM_USER)
+        self.relay.exited(self.me)         # the sender's process ends: its sends go
+        self.assertEqual(self.relay.sends, {})
+
+    def post(self, message, lparam=0, peer=None):
+        return self.call(self.me, h.RELAY_POST, self.tid, self.rtid if peer is None else peer,
+                         message=(0x1234, message, 9, lparam, 77, 1, 2))
+
+    def test_posted_messages_fetched_in_order(self):
+        """fx-xprocwin: PostMessage to a thread of another process (the kernel's W32_MSG_POST): queued for the
+        receiving thread, seen through PENDING, taken in order by FETCH, with the kernel's refusals."""
+        WM_CLOSE = 0x10
+        self.assertEqual(self.post(WM_CLOSE)['error'], 0)
+        self.assertEqual(self.post(self.WM_USER + 3)['error'], 0)
+        pending = self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)
+        self.assertEqual((pending['value'], pending['bytes']), (0, 2))   # no send waits; two posted messages
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid + 1)['bytes'], 0)   # another thread
+        first = self.call(self.peer.pid, h.RELAY_FETCH, self.rtid, bytes_=h.POSTED.size)
+        self.assertEqual((first['value'], first['bytes']), (1, 28))
+        self.assertEqual(h.POSTED.unpack(first['data']), (0x1234, WM_CLOSE, 9, 0, 77, 1, 2))
+        rest = self.call(self.peer.pid, h.RELAY_FETCH, self.rtid, bytes_=64 * h.POSTED.size)
+        self.assertEqual((rest['value'], h.POSTED.unpack(rest['data'])[1]), (1, self.WM_USER + 3))
+        self.assertEqual(self.call(self.peer.pid, h.RELAY_PENDING, self.rtid)['bytes'], 0)
+        # The kernel's refusals: a pointer message, a string message with a string, no such thread.
+        self.assertEqual(self.post(self.WM_SETTEXT, lparam=0x1000)['error'], 87)
+        self.assertEqual(self.post(self.WM_COPYDATA)['error'], 87)
+        self.assertEqual(self.post(self.WM_SETTINGCHANGE, lparam=0x1000)['error'], 1159)
+        self.assertEqual(self.post(self.WM_SETTINGCHANGE)['error'], 0)   # lParam NULL: no string
+        self.assertEqual(self.post(self.WM_USER, peer=self.tid)['error'], 1444)   # this process: not relayed
+        self.assertEqual(self.post(self.WM_USER, peer=0x7ffffff0)['error'], 1444)
+        # A dead receiver's queue goes with it.
+        self.relay.exited(self.peer.pid)
+        self.assertEqual(self.relay.posted, {})
 
 
 if __name__ == '__main__': unittest.main()

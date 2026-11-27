@@ -19,7 +19,9 @@ Research and source selection:
   the pinned archive and ship them with the generated artwork. Select no
   Haiku logo, leaf or unrelated mascot. Native 16/32 PNG exports are decoded
   exactly; 22/48 use the existing integer alpha-weighted area filter on the
-  64 px export. The eight selected subjects have all three upstream sizes.
+  64 px export. The two selected subjects (Clock, Minesweeper) have all three
+  upstream sizes; fx-iconaudit replaced six earlier Haiku subjects whose
+  artwork did not read as the program with Tango composites.
 - [Oxygen upstream](https://invent.kde.org/frameworks/oxygen-icons): the supplied
   6.0.0 COPYING specifies LGPL-3.0-or-later and explains that SVG, where
   available, is the corresponding artwork source. COPYING.LIB alone is an
@@ -45,8 +47,16 @@ local release's COPYING, AUTHORS and README were inspected directly.
 and drawing references, all 19 Control Panel applets, and the busy animation.
 It records prior stand-ins, intentional generic fallbacks and missing native
 source sizes (as distinct from available derived runtime sizes). Unknown
-file/program fallbacks remain intentional. Solitaire and FreeCell share
-Tango's games category rather than using a face as FreeCell's icon.
+file/program fallbacks remain intentional. Since fx-iconaudit no two
+programs, disk tools or Start menu commands share an icon: where Tango has no
+exact subject, `COMPOSITES` composes two Tango icons (base + 5/8 badge on the
+bottom-right corner, the Computer + portrait geometry), e.g. ScanDisk =
+`drive-harddisk` + `system-search`, Disk Cleanup = `drive-harddisk` +
+`edit-clear`, FreeCell = `applications-games` + `face-glasses`. The
+[freedesktop Icon Naming Specification](https://specifications.freedesktop.org/icon-naming/latest/)
+defines the base subjects. `tests/host/desktop/test_iconaudit.py` fails when
+two subjects of the real Start menu share an icon. Regenerate the inventory when adding
+a program mapping; this does not change the store pixels or its hash.
 External application's own embedded artwork and user-provided shortcut
 artwork are outside this system asset catalogue.
 
@@ -54,8 +64,8 @@ artwork are outside this system asset catalogue.
 The build emits PNG at 16/32/48 for inventory-referenced names, plus
 `MANIFEST.JSON` and `INVENTORY.JSON`. Every store name has a manifest row;
 unused names from the existing complete Tango API remain available in the
-store but do not add PNG files. Only the eight selected Haiku subjects enter
-the store. Source archives stay on the host; license notices enter the image.
+store but do not add PNG files. Only the two selected Haiku subjects and the
+`tango-*` composites are added to the Tango names in the store. Source archives stay on the host; license notices enter the image.
 `build_desktop.py` includes all outputs and source archives in its provenance;
 `scripts/build_image.py` stages its declared `ICON_FILES` into `/system/icons`.
 

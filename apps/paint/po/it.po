@@ -1,0 +1,721 @@
+# CiukiOS paint: it translation (fx-l10n). Glossary and rules: docs/design/localization.md.
+# Generated entries are kept in source order by scripts/l10n.py extract; edit msgstr only.
+msgid ""
+msgstr ""
+"Project-Id-Version: CiukiOS paint\n"
+"Language: it\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#: apps/paint/main.c
+msgid "Print"
+msgstr "Stampa"
+
+#: apps/paint/main.c
+msgid "Not enough memory to print."
+msgstr "Memoria insufficiente per la stampa."
+
+#: apps/paint/main.c
+msgid "Untitled - CiukPaint"
+msgstr "Senza nome - CiukPaint"
+
+#: apps/paint/paint.c
+msgid "There was not enough memory. The operation was cancelled."
+msgstr "Memoria insufficiente. L'operazione è stata annullata."
+
+#: apps/paint/paint.c
+msgid "Clipboard"
+msgstr "Appunti"
+
+#: apps/paint/paint.c
+msgid "The picture could not be copied to the clipboard."
+msgstr "Impossibile copiare l'immagine negli Appunti."
+
+#: apps/paint/paint.c
+msgid "Select"
+msgstr "Selezione"
+
+#: apps/paint/paint.c
+msgid "Eraser"
+msgstr "Gomma"
+
+#: apps/paint/paint.c
+msgid "Fill"
+msgstr "Riempi con colore"
+
+#: apps/paint/paint.c
+msgid "Pick Colour"
+msgstr "Selezione colore"
+
+#: apps/paint/paint.c
+msgid "Magnifier"
+msgstr "Lente di ingrandimento"
+
+#: apps/paint/paint.c
+msgid "Pencil"
+msgstr "Matita"
+
+#: apps/paint/paint.c
+msgid "Brush"
+msgstr "Pennello"
+
+#: apps/paint/paint.c
+msgid "Airbrush"
+msgstr "Aerografo"
+
+#: apps/paint/paint.c
+msgid "Text"
+msgstr "Testo"
+
+#: apps/paint/paint.c
+msgid "Line"
+msgstr "Linea"
+
+#: apps/paint/paint.c
+msgid "Curve"
+msgstr "Curva"
+
+#: apps/paint/paint.c
+msgid "Rectangle"
+msgstr "Rettangolo"
+
+#: apps/paint/paint.c
+msgid "Polygon"
+msgstr "Poligono"
+
+#: apps/paint/paint.c
+msgid "Ellipse"
+msgstr "Ellisse"
+
+#: apps/paint/paint.c
+msgid "Rounded Rectangle"
+msgstr "Rettangolo arrotondato"
+
+#: apps/paint/paint.c
+msgid "Drag to select a rectangle; drag inside it to move it (Ctrl: a copy)."
+msgstr "Trascinare per selezionare o spostare (Ctrl: copia)."
+
+#: apps/paint/paint.c
+msgid "Erases to the background colour. Right button: only the foreground colour."
+msgstr "Cancella con lo sfondo. Tasto destro: solo il primo piano."
+
+#: apps/paint/paint.c
+msgid "Fills a closed area with the colour."
+msgstr "Riempie un'area chiusa con il colore."
+
+#: apps/paint/paint.c
+msgid "Takes a colour from the picture."
+msgstr "Preleva un colore dall'immagine."
+
+#: apps/paint/paint.c
+msgid "Left click: closer. Right click: farther."
+msgstr "Clic sinistro: ingrandisce. Clic destro: riduce."
+
+#: apps/paint/paint.c
+msgid "Draws freehand lines one pixel wide."
+msgstr "Disegna linee a mano libera larghe un pixel."
+
+#: apps/paint/paint.c
+msgid "Paints with the brush shape chosen below."
+msgstr "Dipinge con la forma di pennello scelta sotto."
+
+#: apps/paint/paint.c
+msgid "Sprays the colour; hold the button to spray more."
+msgstr "Spruzza il colore; tenere premuto per spruzzarne di più."
+
+#: apps/paint/paint.c
+msgid "Click where the text goes, then type. Click again to place it."
+msgstr "Fare clic, digitare, quindi fare clic fuori per posizionare."
+
+#: apps/paint/paint.c
+msgid "Draws a straight line with the width chosen below."
+msgstr "Disegna una linea retta con lo spessore scelto sotto."
+
+#: apps/paint/paint.c
+msgid "Draw a line, then drag twice to bend it."
+msgstr "Disegnare una linea, poi trascinare due volte per curvarla."
+
+#: apps/paint/paint.c
+msgid "Draws a rectangle in the style chosen below."
+msgstr "Disegna un rettangolo nello stile scelto sotto."
+
+#: apps/paint/paint.c
+msgid "Drag the first side, click each corner, double-click to close."
+msgstr "Trascinare un lato, clic negli angoli, doppio clic: chiude."
+
+#: apps/paint/paint.c
+msgid "Draws an ellipse in the style chosen below."
+msgstr "Disegna un'ellisse nello stile scelto sotto."
+
+#: apps/paint/paint.c
+msgid "Draws a rectangle with rounded corners."
+msgstr "Disegna un rettangolo con gli angoli arrotondati."
+
+#: apps/paint/paint.c
+msgid "Thumbnail"
+msgstr "Miniatura"
+
+#: apps/paint/paint.c
+msgid "Untitled"
+msgstr "Senza nome"
+
+#: apps/paint/paint.c
+msgid "There is not enough memory. Make the picture smaller or close other programs."
+msgstr "Memoria insufficiente. Ridurre le dimensioni dell'immagine o chiudere altri programmi."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "&New"
+msgstr "&Nuovo"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "&Open..."
+msgstr "&Apri..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "&Save"
+msgstr "&Salva"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Save &As..."
+msgstr "Salva con n&ome..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Print Pre&view"
+msgstr "Anteprima di sta&mpa"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "&Print..."
+msgstr "Stam&pa..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Sen&d..."
+msgstr "In&via..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Set As &Wallpaper (Tiled)"
+msgstr "Imposta come s&fondo (affiancato)"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "Set As Wallpaper (&Centered)"
+msgstr "Imposta come sfondo (&centrato)"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-file"
+msgid "E&xit"
+msgstr "&Esci"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "&Undo"
+msgstr "&Annulla"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "&Repeat"
+msgstr "&Ripeti"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "C&lear Selection"
+msgstr "Cancella &selezione"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "C&opy To..."
+msgstr "Copia &in..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-edit"
+msgid "Paste &From..."
+msgstr "Incolla &da..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "&Tool Box"
+msgstr "&Casella degli strumenti"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "&Colour Box"
+msgstr "&Tavolozza dei colori"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "&Status Bar"
+msgstr "Barra di &stato"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "Zoom &In"
+msgstr "&Ingrandisci"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "Zoom &Out"
+msgstr "&Riduci"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "&1x (Actual Size)"
+msgstr "&1x (dimensioni reali)"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "C&ustom Zoom..."
+msgstr "Zoom &personalizzato..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "Show &Grid"
+msgstr "Mostra &griglia"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "Show T&humbnail"
+msgstr "Mostra &miniatura"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "View &Bitmap"
+msgstr "Visualizza &bitmap"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-view"
+msgid "Text &Font..."
+msgstr "Carattere &del testo..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-image"
+msgid "&Flip/Rotate..."
+msgstr "&Capovolgi/Ruota..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-image"
+msgid "&Stretch/Skew..."
+msgstr "&Estendi/Inclina..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-image"
+msgid "&Invert Colours"
+msgstr "&Inverti colori"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-image"
+msgid "&Attributes..."
+msgstr "&Attributi..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-image"
+msgid "&Clear Image"
+msgstr "Cancella im&magine"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-image"
+msgid "&Draw Opaque"
+msgstr "&Disegna opaco"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-colors"
+msgid "&Edit Colors..."
+msgstr "&Modifica colori..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-help"
+msgid "&Help Topics"
+msgstr "&Argomenti della Guida"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-help"
+msgid "&About CiukPaint"
+msgstr "&Informazioni su CiukPaint"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-bar"
+msgid "&File"
+msgstr "&File"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-bar"
+msgid "&Edit"
+msgstr "&Modifica"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-bar"
+msgid "&View"
+msgstr "&Visualizza"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-bar"
+msgid "&Image"
+msgstr "&Immagine"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-bar"
+msgid "&Colors"
+msgstr "&Colori"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-bar"
+msgid "&Help"
+msgstr "&?"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "Cu&t"
+msgstr "&Taglia"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "&Copy"
+msgstr "&Copia"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "&Paste"
+msgstr "I&ncolla"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "C&lear Selection"
+msgstr "Cancella &selezione"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "Select &All"
+msgstr "Seleziona tutt&o"
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "&Flip/Rotate..."
+msgstr "Ca&povolgi/Ruota..."
+
+#: apps/paint/paint.c
+msgctxt "menu:paint-context"
+msgid "&Invert Colours"
+msgstr "&Inverti colori"
+
+#: apps/paint/paint.c
+msgid "Drag to select a free-form area; drag inside it to move (Ctrl: copy)."
+msgstr "Selezione a mano libera; trascinare dentro per spostare."
+
+#: apps/paint/paint.c
+msgid "Free"
+msgstr "Libera"
+
+#: apps/paint/paint.c
+msgid "Rect"
+msgstr "Rett."
+
+#: apps/paint/paint.c
+msgid "Clear"
+msgstr "Trasp."
+
+#: apps/paint/paint.c
+msgid "Opaque"
+msgstr "Opaco"
+
+#: apps/paint/paint.c
+msgid "Page 1 of 1"
+msgstr "Pagina 1 di 1"
+
+#: apps/paint/paint.c
+msgid "This picture is too large. Maximum: 2048 x 1200 pixels (either orientation)."
+msgstr "L'immagine è troppo grande. Massimo: 2048 x 1200 pixel (in entrambi gli orientamenti)."
+
+#: apps/paint/paint.c
+msgid "Cannot read this picture. CiukPaint opens BMP, PNG, GIF and JPEG files."
+msgstr "Impossibile leggere l'immagine. CiukPaint apre file BMP, PNG, GIF e JPEG."
+
+#: apps/paint/paint.c
+msgid "Cancel"
+msgstr "Annulla"
+
+#: apps/paint/paint.c
+msgid "Width: 1-2048. Height: 1-1200."
+msgstr "Larghezza: 1-2048. Altezza: 1-1200."
+
+#: apps/paint/paint.c
+msgid "Out of range - see the limits:"
+msgstr "Valore fuori intervallo - vedere i limiti:"
+
+#: apps/paint/paint.c
+msgid "JPEG quality must be 1-100:"
+msgstr "La qualità JPEG deve essere compresa tra 1 e 100:"
+
+#: apps/paint/paint.c
+msgid "Scale (1-4):"
+msgstr "Scala (1-4):"
+
+#: apps/paint/paint.c
+msgid "Attributes"
+msgstr "Attributi"
+
+#: apps/paint/paint.c
+msgid "&Default"
+msgstr "&Predefinito"
+
+#: apps/paint/paint.c
+msgid "&Height:"
+msgstr "&Altezza:"
+
+#: apps/paint/paint.c
+msgid "Units: pixels. Colours: 24-bit RGB."
+msgstr "Unità: pixel. Colori: RGB a 24 bit."
+
+#: apps/paint/paint.c
+msgid "&Width:"
+msgstr "&Larghezza:"
+
+#: apps/paint/paint.c
+msgid "Flip and Rotate"
+msgstr "Capovolgi e ruota"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-flip"
+msgid "Flip &horizontal"
+msgstr "Capovolgi in &orizzontale"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-flip"
+msgid "Flip &vertical"
+msgstr "Capovolgi in &verticale"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-flip"
+msgid "Rotate &90 degrees"
+msgstr "Ruota di &90 gradi"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-flip"
+msgid "Rotate &180 degrees"
+msgstr "Ruota di &180 gradi"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-flip"
+msgid "Rotate &270 degrees"
+msgstr "Ruota di &270 gradi"
+
+#: apps/paint/paint.c
+msgid "Stretch and Skew"
+msgstr "Estendi e inclina"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-stretch"
+msgid "Stretch &horizontal, 1-500 %:"
+msgstr "Estendi in &orizzontale, 1-500 %:"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-stretch"
+msgid "Stretch &vertical, 1-500 %:"
+msgstr "Estendi in &verticale, 1-500 %:"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-stretch"
+msgid "Skew h&orizontal, -89 to 89 degrees:"
+msgstr "Inclina in o&rizzontale, da -89 a 89 gradi:"
+
+#: apps/paint/paint.c
+msgctxt "dialog:paint-stretch"
+msgid "Skew v&ertical, -89 to 89 degrees:"
+msgstr "Inclina in v&erticale, da -89 a 89 gradi:"
+
+#: apps/paint/paint.c
+msgid "Save As - File Format"
+msgstr "Salva con nome - Formato del file"
+
+#: apps/paint/paint.c
+msgid "Original 8-bit bitmap (*.bmp)"
+msgstr "Bitmap originale a 8 bit (*.bmp)"
+
+#: apps/paint/paint.c
+msgid "24-bit bitmap (*.bmp)"
+msgstr "Bitmap a 24 bit (*.bmp)"
+
+#: apps/paint/paint.c
+msgid "PNG image (*.png)"
+msgstr "Immagine PNG (*.png)"
+
+#: apps/paint/paint.c
+msgid "GIF image (*.gif)"
+msgstr "Immagine GIF (*.gif)"
+
+#: apps/paint/paint.c
+msgid "JPEG image (*.jpg)"
+msgstr "Immagine JPEG (*.jpg)"
+
+#: apps/paint/paint.c
+msgid "JPEG &quality (1-100):"
+msgstr "&Qualità JPEG (1-100):"
+
+#: apps/paint/paint.c
+msgid "Custom Zoom"
+msgstr "Zoom personalizzato"
+
+#: apps/paint/paint.c
+#, c-format
+msgid "Current zoom: %d%%"
+msgstr "Zoom corrente: %d%%"
+
+#: apps/paint/paint.c
+msgid "Text Font"
+msgstr "Carattere del testo"
+
+#: apps/paint/paint.c
+msgid "&Bold"
+msgstr "&Grassetto"
+
+#: apps/paint/paint.c
+msgid "Pictures (*.bmp;*.png;*.gif;*.jpg)"
+msgstr "Immagini (*.bmp;*.png;*.gif;*.jpg)"
+
+#: apps/paint/paint.c
+msgid "Bitmap Files (*.bmp)"
+msgstr "File bitmap (*.bmp)"
+
+#: apps/paint/paint.c
+msgid "PNG Images (*.png)"
+msgstr "Immagini PNG (*.png)"
+
+#: apps/paint/paint.c
+msgid "GIF Images (*.gif)"
+msgstr "Immagini GIF (*.gif)"
+
+#: apps/paint/paint.c
+msgid "JPEG Images (*.jpg)"
+msgstr "Immagini JPEG (*.jpg)"
+
+#: apps/paint/paint.c
+msgid "All Files (*.*)"
+msgstr "Tutti i file (*.*)"
+
+#: apps/paint/paint.c
+msgid "Copy To (BMP, PNG, GIF or JPEG)"
+msgstr "Copia in (BMP, PNG, GIF o JPEG)"
+
+#: apps/paint/paint.c
+msgid "Paste From (BMP, PNG, GIF or JPEG)"
+msgstr "Incolla da (BMP, PNG, GIF o JPEG)"
+
+#: apps/paint/paint.c
+msgid "Save As (BMP, PNG, GIF or JPEG)"
+msgstr "Salva con nome (BMP, PNG, GIF o JPEG)"
+
+#: apps/paint/paint.c
+msgid "Open (BMP, PNG, GIF or JPEG)"
+msgstr "Apri (BMP, PNG, GIF o JPEG)"
+
+#: apps/paint/paint.c
+msgid "Yes"
+msgstr "Sì"
+
+#: apps/paint/paint.c
+msgid "No"
+msgstr "No"
+
+#: apps/paint/paint.c
+msgid "Save changes to the picture?"
+msgstr "Salvare le modifiche all'immagine?"
+
+#: apps/paint/paint.c
+msgid "The picture would be too large."
+msgstr "L'immagine risulterebbe troppo grande."
+
+#: apps/paint/paint.c
+msgid "This picture cannot be used as the wallpaper."
+msgstr "Impossibile usare questa immagine come sfondo."
+
+#: apps/paint/paint.c
+msgid "The picture is now the wallpaper (tiled)."
+msgstr "L'immagine è ora lo sfondo (affiancato)."
+
+#: apps/paint/paint.c
+msgid "The picture is now the wallpaper (centered)."
+msgstr "L'immagine è ora lo sfondo (centrato)."
+
+#: apps/paint/paint.c
+msgid "The picture cannot be sent from this session."
+msgstr "Impossibile inviare l'immagine da questa sessione."
+
+#: apps/paint/paint.c
+#, c-format
+msgid "The picture could not be sent: %s"
+msgstr "Impossibile inviare l'immagine: %s"
+
+#: apps/paint/paint.c
+msgid "Use the .bmp, .png, .gif or .jpg extension."
+msgstr "Usare l'estensione .bmp, .png, .gif o .jpg."
+
+#: apps/paint/paint.c
+msgid "Program settings could not be saved.\nYou can still save the picture."
+msgstr "Impossibile salvare le impostazioni del programma.\nÈ comunque possibile salvare l'immagine."
+
+#: apps/paint/paint.c
+msgid "Program settings could not be saved."
+msgstr "Impossibile salvare le impostazioni del programma."
+
+#: apps/paint/paint.c
+msgid "Choose a tool; its options appear below the tool box.\nLeft: foreground. Right: background. Palette: left/right click.\nSelect: choose Rect or Free, then drag the selection.\nDrag inside to move (Ctrl: copy). Arrows move it.\nRight-click a selection for the edit menu.\nText: click, type, click outside to place. Esc cancels.\nCurve: draw a line, then drag twice to bend it.\nPolygon: drag first side, click corners, double-click to close.\nRight eraser: erase only the foreground colour.\nCtrl+Z Undo, Ctrl+Y Repeat, Ctrl+X/C/V Cut/Copy/Paste.\nCtrl+A Select All, Del Clear, Ctrl+I Invert, Ctrl+R Rotate.\nCtrl+E Attributes, Ctrl+T/L Tool/Colour Box, Ctrl+G Grid.\nCtrl+PgDn/PgUp Zoom. Arrows scroll; PgUp/PgDn page."
+msgstr "Scegliere uno strumento; le sue opzioni appaiono sotto la casella degli strumenti.\nSinistro: primo piano. Destro: sfondo. Tavolozza: clic sinistro/destro.\nSelezione: scegliere Rett. o Libera, quindi trascinare la selezione.\nTrascinare all'interno per spostare (Ctrl: copia). Le frecce la spostano.\nFare clic con il pulsante destro su una selezione per il menu Modifica.\nTesto: fare clic, digitare, fare clic all'esterno per posizionare. Esc annulla.\nCurva: disegnare una linea, quindi trascinare due volte per curvarla.\nPoligono: trascinare il primo lato, fare clic sugli angoli, doppio clic per chiudere.\nGomma destra: cancella solo il colore di primo piano.\nCtrl+Z Annulla, Ctrl+Y Ripeti, Ctrl+X/C/V Taglia/Copia/Incolla.\nCtrl+A Seleziona tutto, Canc Cancella, Ctrl+I Inverti, Ctrl+R Ruota.\nCtrl+E Attributi, Ctrl+T/L Casella strumenti/Tavolozza, Ctrl+G Griglia.\nCtrl+PgGiù/PgSu Zoom. Le frecce scorrono; PgSu/PgGiù pagina."
+
+#: apps/paint/paint.c
+msgid "Original CiukiOS bitmap editor.\nBMP and PNG import; BMP and PNG save."
+msgstr "Editor bitmap originale di CiukiOS.\nImporta BMP e PNG; salva in BMP e PNG."
+
+#: apps/paint/paint.c
+msgid "About CiukPaint"
+msgstr "Informazioni su CiukPaint"
+
+#: apps/paint/paint.c
+msgid "CiukPaint\nClassic computing, one woof at a time.\nOriginal CiukiOS bitmap editor, native desktop edition.\nBMP (1/4/8/24/32-bit) and PNG import.\nOriginal 8-bit BMP, 24-bit BMP and PNG save.\nOne undo/redo level. Maximum 2048 x 1200 pixels."
+msgstr "CiukPaint\nClassic computing, one woof at a time.\nEditor bitmap originale di CiukiOS, edizione desktop nativa.\nImportazione di BMP (1/4/8/24/32 bit) e PNG.\nSalvataggio in BMP originale a 8 bit, BMP a 24 bit e PNG.\nUn solo livello di annulla/ripeti. Massimo 2048 x 1200 pixel."
+
+#: apps/paint/paint.c
+msgctxt "button:paint-preview"
+msgid "&Print..."
+msgstr "&Stampa..."
+
+#: apps/paint/paint.c
+msgctxt "button:paint-preview"
+msgid "Page Set&up..."
+msgstr "Imposta pa&gina..."
+
+#: apps/paint/paint.c
+msgctxt "button:paint-preview"
+msgid "&Close"
+msgstr "&Chiudi"

@@ -19,6 +19,14 @@ static struct {
   LONG(API *get_window_long)(uintptr_t, int);
   BOOL(API *adjust)(RECT *, DWORD, BOOL, DWORD);
   BOOL(API *place)(uintptr_t, uintptr_t, int, int, int, int, DWORD);
+  BOOL(API *show)(uintptr_t, int);
+  BOOL(API *foreground)(uintptr_t);
+  DWORD(API *window_thread)(uintptr_t, DWORD *);
+  uintptr_t(API *get_foreground)(void);
+  void(API *presented)(DWORD, DWORD);
+  void(API *window_changes)(uintptr_t, BOOL); /* fx-alttab */
+  BOOL(API *window_rect)(uintptr_t, RECT *);
+  BOOL(API *visible)(uintptr_t);
 } user;
 static BOOL bind_user(void) {
   if (user.get_dc)
@@ -38,6 +46,14 @@ static BOOL bind_user(void) {
   user.get_window_long = GetProcAddress(module, "GetWindowLongA");
   user.adjust = GetProcAddress(module, "AdjustWindowRectEx");
   user.place = GetProcAddress(module, "SetWindowPos");
+  user.show = GetProcAddress(module, "ShowWindow");
+  user.foreground = GetProcAddress(module, "SetForegroundWindow");
+  user.window_thread = GetProcAddress(module, "GetWindowThreadProcessId");
+  user.get_foreground = GetProcAddress(module, "GetForegroundWindow");
+  user.presented = GetProcAddress(module, "w32_user_display_presented");
+  user.window_changes = GetProcAddress(module, "w32_user_display_window_changes");
+  user.window_rect = GetProcAddress(module, "GetWindowRect");
+  user.visible = GetProcAddress(module, "IsWindowVisible");
   return user.get_dc && user.release_dc && user.client_to_screen;
 }
 static BOOL display(struct dd_display *out) {
@@ -45,16 +61,19 @@ static BOOL display(struct dd_display *out) {
                                     .size = sizeof(info)};
   if ((int32_t)w32r_gate(CIUKI_SYS_DISPLAY, CIUKI_DISPLAY_QUERY,
                          (DWORD)(uintptr_t)&info, 0) < 0 ||
-      info.mode_count > 32)
+      info.mode_count > DD_DISPLAY_MAX_MODES)
     return 0;
   out->width = info.width;
   out->height = info.height;
   out->bpp = info.bpp;
   out->vram = info.vram_bytes;
   out->count = info.mode_count;
-  for (DWORD i = 0; i < info.mode_count; i++)
+  for (DWORD i = 0; i < info.mode_count; i++) {
     out->modes[i] = (struct dd_mode){info.modes[i].width, info.modes[i].height,
                                      info.modes[i].bpp};
+    out->layout[i] = (struct dd_mode_layout){info.modes[i].pitch,
+                                             info.modes[i].linear, 0};
+  }
   return 1;
 }
 static DDRESULT lease(uintptr_t hwnd, DWORD w, DWORD h, DWORD bpp,
@@ -73,8 +92,10 @@ static void poll(uintptr_t hwnd, struct dd_lease *out) {
   else
     out->active = 0;
 }
-static DDRESULT submit(DWORD action, const struct dd_lease *lease,
-                       const void *data, DWORD first, DWORD count) {
+/* RESULT (optional): the kernel's result word (fx-wormsmatch round 2:
+ * PALETTE answers W32_DISPLAY_PALETTE_SHOWN on an indexed scanout). */
+static DDRESULT submit_result(DWORD action, const struct dd_lease *lease, const void *data,
+                              DWORD first, DWORD count, DWORD *result) {
   struct ciuki_w32_display_args a = {.header = {1, sizeof(a), W32_DISPLAY, 0},
                                      .action = action,
                                      .token = lease->token,
@@ -86,41 +107,117 @@ static DDRESULT submit(DWORD action, const struct dd_lease *lease,
           0 ||
       a.error || !a.result)
     return a.error == 16 ? DDERR_WASSTILLDRAWING : DDERR_SURFACELOST;
+  /* fx-hlvideo: from now on USER's GDI presenter sends only what GDI draws
+   * over this program's frames. */
+  if (action == W32_DISPLAY_FRAME && user.presented)
+    user.presented(lease->token, lease->generation);
+  if (result)
+    *result = a.result;
+  /* fx-wormsflick: the kernel showed this frame at a vertical retrace. */
+  if (action == W32_DISPLAY_FRAME && a.result == W32_DISPLAY_FRAME_RETRACE)
+    return DD_FRAME_RETRACE;
   return 0;
 }
+static DDRESULT submit(DWORD action, const struct dd_lease *lease,
+                       const void *data, DWORD first, DWORD count) {
+  return submit_result(action, lease, data, first, count, 0);
+}
+/* fx-hlplay round 2: the conversion frame (an RGB555 primary on the RGB565
+ * lease, round 4 an RGB565 one on an XRGB1555 lease, or a pitch the lease
+ * does not have) is kept between frames. It was
+ * allocated and released for every Flip/Blt to the primary: a W32_VM_ALLOC,
+ * 150 demand-zero faults and a W32_VM_FREE per 640x480x16 frame. A second
+ * presenting thread meanwhile uses a buffer of its own. */
+static uint8_t *frame_copy;
+static DWORD frame_copy_bytes;
+static volatile LONG frame_copy_busy;
 static DDRESULT frame(const struct dd_lease *lease, const struct w32_dib *dib) {
-  BOOL convert555 = dib->bpp == 16 && dib->masks[0] == 0x7c00;
-  if (dib->pitch == lease->pitch && !convert555)
+  /* fx-hlplay round 4: a 16-bit frame converts only when its layout differs
+   * from the lease's (5:5:5 on a 5:6:5 lease, or 5:6:5 on a 5:5:5 one). */
+  BOOL dib555 = dib->bpp == 16 && dib->masks[0] == 0x7c00, lease555 = dd_lease_555(lease);
+  BOOL convert555 = dib555 && !lease555, convert565 = dib->bpp == 16 && !dib555 && lease555;
+  if (dib->pitch == lease->pitch && !convert555 && !convert565)
     return submit(W32_DISPLAY_FRAME, lease, dib->bits, 0, 0);
   if (lease->pitch < dib->width * (dib->bpp / 8) ||
       (uint64_t)lease->pitch * dib->height > 0x7fffffff)
     return DDERR_INVALIDPARAMS;
-  uint8_t *copy = dd_alloc(lease->pitch * dib->height);
+  DWORD need = lease->pitch * dib->height;
+  BOOL cached = !__atomic_exchange_n(&frame_copy_busy, 1, __ATOMIC_ACQUIRE);
+  uint8_t *copy;
+  if (cached) {
+    if (frame_copy_bytes < need) {
+      dd_free(frame_copy);
+      frame_copy = dd_alloc(need);
+      frame_copy_bytes = frame_copy ? need : 0;
+    }
+    copy = frame_copy;
+    if (!copy)
+      __atomic_store_n(&frame_copy_busy, 0, __ATOMIC_RELEASE);
+  } else
+    copy = dd_alloc(need);
   if (!copy)
     return DDERR_OUTOFMEMORY;
   if (convert555) {
-    struct w32_dib target = {.bits = copy,
-                             .width = dib->width,
-                             .height = dib->height,
-                             .pitch = lease->pitch,
-                             .size = lease->pitch * dib->height};
-    dd_set_format(&target, 16);
+    /* fx-hlfix: one row at a time with whole 16-bit loads and stores; the
+     * former per-pixel w32_dib_rgb/w32_dib_encode/w32_dib_put calls gave
+     * the same values (dd_555_to_565, checked over all 65536 inputs). */
     for (DWORD y = 0; y < dib->height; y++)
-      for (DWORD x = 0; x < dib->width; x++)
-        w32_dib_put(&target, x, y,
-                    w32_dib_encode(&target, w32_dib_rgb(dib, x, y)));
+      dd_555_to_565_row(copy + y * lease->pitch, dib->bits + y * dib->pitch, dib->width);
+  } else if (convert565) {
+    for (DWORD y = 0; y < dib->height; y++)
+      dd_565_to_555_row(copy + y * lease->pitch, dib->bits + y * dib->pitch, dib->width);
   } else {
     for (DWORD y = 0; y < dib->height; y++)
       w32_copy(copy + y * lease->pitch, dib->bits + y * dib->pitch,
                dib->width * (dib->bpp / 8));
   }
   DDRESULT r = submit(W32_DISPLAY_FRAME, lease, copy, 0, 0);
-  dd_free(copy);
+  if (cached)
+    __atomic_store_n(&frame_copy_busy, 0, __ATOMIC_RELEASE);
+  else
+    dd_free(copy);
   return r;
+}
+/* fx-scperf: a frame whose changed area is AREA (primary coordinates). The
+ * program's own rows go to the kernel with the rectangle as the FRAME damage
+ * (present_abi.h: first = y << 16 | x, count = height << 16 | width), so the
+ * kernel reads and writes only those rows, as Wine 10.0 updates only the
+ * front-buffer rectangle a Lock/Unlock or Blt changed
+ * (dlls/ddraw/surface.c ddraw_surface_update_frontbuffer). A primary that
+ * needs the conversion copy (another 16-bit layout or pitch) keeps the whole
+ * frame: the kernel may widen any frame to the whole surface (a grant, a
+ * PALETTE or GAMMA change), and the copy is current only where converted. */
+static DDRESULT frame_rect(const struct dd_lease *lease, const struct w32_dib *dib,
+                          const RECT *area) {
+  BOOL dib555 = dib->bpp == 16 && dib->masks[0] == 0x7c00, lease555 = dd_lease_555(lease);
+  BOOL same = dib->pitch == lease->pitch && !(dib555 && !lease555) &&
+              !(dib->bpp == 16 && !dib555 && lease555);
+  if (!area || !same || area->left < 0 || area->top < 0 || area->left >= area->right ||
+      area->top >= area->bottom || (DWORD)area->right > dib->width ||
+      (DWORD)area->bottom > dib->height ||
+      (area->left == 0 && area->top == 0 && (DWORD)area->right == dib->width &&
+       (DWORD)area->bottom == dib->height))
+    return frame(lease, dib);
+  return submit(W32_DISPLAY_FRAME, lease, dib->bits,
+                (DWORD)area->top << 16 | (DWORD)area->left,
+                (DWORD)(area->bottom - area->top) << 16 | (DWORD)(area->right - area->left));
+}
+/* The cached conversion frame, once no frame uses it (process detach,
+ * FreeLibrary, or the host fixtures' leak check). */
+void dd_native_frame_release(void) {
+  if (__atomic_exchange_n(&frame_copy_busy, 1, __ATOMIC_ACQUIRE))
+    return;
+  dd_free(frame_copy);
+  frame_copy = 0;
+  frame_copy_bytes = 0;
+  __atomic_store_n(&frame_copy_busy, 0, __ATOMIC_RELEASE);
 }
 static DDRESULT palette(const struct dd_lease *lease, DWORD first, DWORD count,
                         const DWORD *colors) {
-  return submit(W32_DISPLAY_PALETTE, lease, colors, first, count);
+  DWORD result = 0;
+  DDRESULT r = submit_result(W32_DISPLAY_PALETTE, lease, colors, first, count, &result);
+  /* fx-wormsmatch round 2: the DAC showed it, no frame need follow. */
+  return r ? r : result == W32_DISPLAY_PALETTE_SHOWN ? DD_PALETTE_SHOWN : 0;
 }
 static DDRESULT gamma(const struct dd_lease *lease, const DDGAMMA *gamma) {
   return submit(W32_DISPLAY_GAMMA, lease, gamma, 0, 0);
@@ -182,27 +279,72 @@ static void wait_ns(uint64_t deadline) {
 }
 const struct dd_backend dd_native_backend = {display, lease,    release, poll,
                                              frame,   palette,  gamma,   clip,
-                                             window,  clock_ns, wait_ns};
-BOOL API DDrawDllMain(void *module, DWORD reason, void *reserved) {
-  (void)module;
-  (void)reserved;
-  if (reason == 0)
-    w32_ddraw_process_exit();
-  return 1;
-}
-
+                                             window,  clock_ns, wait_ns, frame_rect};
 extern void *API CreateThread(void *, DWORD, DWORD(API *)(void *), void *,
                               DWORD, DWORD *);
 extern DWORD API WaitForSingleObject(void *, DWORD);
 extern BOOL API CloseHandle(void *);
 static void *worker;
 static volatile DWORD stopping;
+/* fx-wormsmatch round 2: wait while WORD still holds EXPECTED, until DEADLINE
+ * (CLOCK_MONOTONIC ns, DD_PACING_IDLE: none) or a wake. CIUKI_SYS_WAIT_WORD
+ * takes the clock in ESI, which w32r_gate clears (CLOCK_REALTIME): the call
+ * is made here, as winmm's media worker makes its own (audio/mediaidle.c). */
+static void pacing_wait(volatile uint32_t *word, uint32_t expected, uint64_t deadline) {
+  struct ciuki_timespec at = {.tv_sec = (int64_t)(deadline / 1000000000u),
+                              .tv_nsec = (int32_t)(deadline % 1000000000u)};
+  DWORD timed = deadline != DD_PACING_IDLE ? (DWORD)(uintptr_t)&at : 0;
+  int32_t r;
+#ifdef W32_HOST_MODEL
+  r = (int32_t)w32r_gate(CIUKI_SYS_WAIT_WORD, (DWORD)(uintptr_t)word, expected, timed);
+#else
+  __asm__ volatile("pushl %%ebp; xorl %%ebp,%%ebp; int $0x80; popl %%ebp"
+                   : "=a"(r)
+                   : "a"(CIUKI_SYS_WAIT_WORD), "b"(word), "c"(expected), "d"(timed),
+                     "S"(CLOCK_MONOTONIC), "D"(0)
+                   : "memory", "cc");
+#endif
+  /* Woken (0), timed out, or the word changed before the wait: the loop
+   * decides. Any other answer (a stopping process, EINTR) must not turn
+   * the loop into a spin: the former 1 ms sleep. */
+  if (r < 0 && r != -ETIMEDOUT && r != -EAGAIN)
+    w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
+}
+/* fx-scperf round 2 / fx-wormsmatch round 2: a record line due, written by
+ * this thread with no lock held (the game thread never waits for a log
+ * write). */
+static void pacing_records(void) {
+  char line[CIUKI_DEBUG_WRITE_MAX];
+  DWORD n = dd_cadence_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+  n = dd_frames_take(line, sizeof(line));
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+  n = dd_sync_take(line, sizeof(line)); /* fx-wormsflick */
+  if (n)
+    w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, n, 0);
+}
+/* fx-wormsmatch round 2: the worker stands in for the vertical blank a
+ * Windows 98 Flip waits for: it sleeps until the next frame slot or palette
+ * slot with work pending, a record window's end, or a present's signal
+ * (objects.c dd_pacing_signal), and otherwise not at all. It used to sleep
+ * 1 ms and look at every device a thousand times a second (trial upd12r,
+ * Worms Armageddon: 65535.4 ~980/s with nothing to present). */
 static DWORD API pacing_worker(void *arg) {
   (void)arg;
   while (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE)) {
-    w32r_gate(CIUKI_SYS_SLEEP_MS, 1, 0, 0);
-    if (!__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
-      w32_ddraw_tick();
+    uint32_t seen = __atomic_load_n(&dd_pacing_word, __ATOMIC_SEQ_CST);
+    w32_ddraw_tick();
+    pacing_records();
+    uint64_t due = dd_pacing_due(clock_ns());
+    if (__atomic_load_n(&stopping, __ATOMIC_ACQUIRE))
+      break;
+    if (due != DD_PACING_IDLE)
+      __atomic_store_n(&dd_pacing_until, (uint32_t)(due / 1000000u), __ATOMIC_SEQ_CST);
+    __atomic_store_n(&dd_pacing_sleep, due != DD_PACING_IDLE ? 1u : 2u, __ATOMIC_SEQ_CST);
+    pacing_wait(&dd_pacing_word, seen, due);
+    __atomic_store_n(&dd_pacing_sleep, 0u, __ATOMIC_SEQ_CST);
   }
   return 0;
 }
@@ -212,14 +354,37 @@ void dd_native_start(void) {
   bind_user();
   __atomic_store_n(&stopping, 0, __ATOMIC_RELEASE);
   worker = CreateThread(0, 65536, pacing_worker, 0, 0, 0);
+  /* fx-scperf: the pacing worker stands in for the display hardware's own
+   * scan-out of a Windows 98 primary in video memory, which never waits
+   * for the program's threads. At the program's priority it waited behind
+   * StarCraft's CPU-bound PeekMessage loop (trial upd12q: Sleep(1) taking
+   * up to 8 ms), so frames reached the screen late and unevenly.
+   * THREAD_PRIORITY_HIGHEST (Microsoft, SetThreadPriority) runs it as soon
+   * as its slot is due; it presents at most once per 60 Hz slot and sleeps
+   * otherwise. Resolved at run time: no new import in ddraw.dll. */
+  void *k32 = GetModuleHandleA("kernel32.dll");
+  BOOL(API * set_priority)(void *, int) =
+      worker && k32 ? GetProcAddress(k32, "SetThreadPriority") : 0;
+  if (set_priority)
+    set_priority(worker, 2 /* THREAD_PRIORITY_HIGHEST */);
 }
 void dd_native_stop(void) {
-  if (!worker)
+  if (!worker) {
+    dd_native_frame_release();
     return;
+  }
   __atomic_store_n(&stopping, 1, __ATOMIC_RELEASE);
-  WaitForSingleObject(worker, 0xffffffffu);
+  dd_pacing_signal(0); /* fx-wormsmatch round 2: a sleeping worker sees it */
+  /* fx-exitproc: at process exit ExitProcess already terminated the pacing
+   * worker (Microsoft, ExitProcess remarks, steps 1-2); a process detach
+   * never waits for another thread (DllMain: "entry-point functions should
+   * not attempt to communicate with other threads"). FreeLibrary still
+   * joins the live worker. */
+  if (!w32_exit_takeover())
+    WaitForSingleObject(worker, 0xffffffffu);
   CloseHandle(worker);
   worker = 0;
+  dd_native_frame_release();
 }
 
 DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {
@@ -233,4 +398,102 @@ DDRESULT dd_native_window_mode(uintptr_t hwnd, DWORD width, DWORD height) {
                     client.bottom - client.top, 0x16)
              ? 0
              : DDERR_INVALIDPARAMS;
+}
+
+/* DirectDraw may receive the hidden launcher before the rendering window.
+ * Unless NOWINDOWCHANGES was requested, show it (Wine 10.0 wined3d
+ * swapchain.c sets up the full-screen window with SWP_SHOWWINDOW |
+ * SWP_NOACTIVATE). fx-hlvideo: activate it only when the application is
+ * not already the active one; the desktop grants the mode to any window of
+ * the active application. Re-activating the cooperative window every time
+ * moved Half-Life's activation off its engine window and back, and each
+ * move cost the mode (trial upd6: 19 grants and revokes). */
+DDRESULT dd_native_exclusive_window(uintptr_t hwnd, BOOL changes) {
+  extern DWORD API GetCurrentThreadId(void);
+  if (!bind_user() || !user.show || !user.foreground || !user.window_thread || !user.get_window_long)
+    return DDERR_UNSUPPORTED;
+  if (user.window_thread(hwnd, 0) != GetCurrentThreadId() ||
+      (user.get_window_long(hwnd,-16) & 0x40000000u /* WS_CHILD */))
+    return DDERR_INVALIDPARAMS;
+  /* fx-alttab: the activation half of the same policy. Without
+   * NOWINDOWCHANGES the window is minimised when the program is deactivated
+   * (Wine 10.0 wined3d swapchain.c wined3d_swapchain_activate:
+   * ShowWindow(SW_MINIMIZE)); the desktop does it with the revoke, USER
+   * passes the choice with the lease request. */
+  if (user.window_changes)
+    user.window_changes(hwnd, changes);
+  if (!changes) return 0;
+  uintptr_t active = user.get_foreground ? user.get_foreground() : 0;
+  DWORD pid = 0, own = 0;
+  user.window_thread(hwnd, &own); /* HWND belongs to this thread (checked above) */
+  if (active && user.window_thread(active, &pid) && own && pid == own) {
+    user.show(hwnd, 8 /* SW_SHOWNA */);
+    return 0;
+  }
+  user.show(hwnd, 5 /* SW_SHOW */);
+  return user.foreground(hwnd) ? 0 : DDERR_NOEXCLUSIVEMODE;
+}
+/* fx-wormsplay: Windows' DirectDraw gives the exclusive full-screen window
+ * the size of the display mode SetDisplayMode sets. Wine 9.0 dlls/ddraw/
+ * ddraw.c device_parent_mode_changed (the mode change of an exclusive
+ * object): SetWindowPos(window, HWND_TOP, desktop rectangle of the output,
+ * SWP_SHOWWINDOW | SWP_NOACTIVATE); Wine 10.0 dlls/ddraw/tests/ddraw1.c
+ * test_coop_level_mode_set, a conformance test that runs on Windows, checks
+ * GetWindowRect(window) == the new mode right after SetDisplayMode, with
+ * WM_WINDOWPOSCHANGING/CHANGED and WM_SIZE on the way. Trial upd12q: Worms
+ * Armageddon's cooperative window (WAGame, a WS_POPUP sized to the 1024x768
+ * desktop) kept its desktop size under the 640x480x8 mode; MFC's CenterWindow
+ * centres every front-end dialog on that owner and clamps it to the
+ * 640x480 work area, which put the intro at -80,-77 and the menus at -5,-3
+ * (the intro drawn off the top-left of the screen). Already the mode's size
+ * and shown: nothing to do (no restacking round trip). */
+DDRESULT dd_native_fullscreen_window(uintptr_t hwnd, DWORD width, DWORD height) {
+  if (!bind_user() || !user.place || !user.window_rect || !user.visible || !user.get_window_long)
+    return DDERR_UNSUPPORTED;
+  if (user.get_window_long(hwnd, -16) & 0x40000000u /* WS_CHILD */)
+    return DDERR_INVALIDPARAMS;
+  RECT r;
+  if (user.window_rect(hwnd, &r) && user.visible(hwnd) && !r.left && !r.top &&
+      r.right == (LONG)width && r.bottom == (LONG)height)
+    return 0;
+  return user.place(hwnd, 0 /* HWND_TOP */, 0, 0, (int)width, (int)height,
+                    0x0040 | 0x0010 /* SWP_SHOWWINDOW | SWP_NOACTIVATE */)
+             ? 0
+             : DDERR_INVALIDPARAMS;
+}
+BOOL dd_native_window_live(uintptr_t hwnd) {
+  return bind_user() && user.window_thread && user.window_thread(hwnd,0)!=0;
+}
+
+/* fx-hlvideo: one record per EnumDisplayModes call, so a trial log shows
+ * what a program asked for and how many modes it was given (Half-Life's
+ * Video modes list). Never per mode, never per frame. */
+static char *put_text(char *at, char *end, const char *text) {
+  while (*text && at < end)
+    *at++ = *text++;
+  return at;
+}
+static char *put_number(char *at, char *end, DWORD value) {
+  char digits[10];
+  unsigned n = 0;
+  do {
+    digits[n++] = (char)('0' + value % 10);
+    value /= 10;
+  } while (value && n < sizeof(digits));
+  while (n && at < end)
+    *at++ = digits[--n];
+  return at;
+}
+void dd_native_record_modes(DWORD generation, DWORD flags, DWORD width,
+                            DWORD height, DWORD bpp, DWORD given, DWORD stopped) {
+  char line[160], *at = line, *end = line + sizeof(line) - 1;
+  const char *names[] = {"[ddraw] enum-modes generation=", " flags=", " filter=", "x", "x",
+                         " given=", " stopped="};
+  DWORD values[] = {generation, flags, width, height, bpp, given, stopped};
+  for (unsigned i = 0; i < 7; i++) {
+    at = put_text(at, end, names[i]);
+    at = put_number(at, end, values[i]);
+  }
+  *at = 0;
+  w32r_gate(CIUKI_SYS_DEBUG_WRITE, (DWORD)(uintptr_t)line, (DWORD)(at - line), 0);
 }

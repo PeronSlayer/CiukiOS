@@ -1,6 +1,7 @@
 /* Process-local fake transport: production GL batching/recovery, scalar engine.
  * It qualifies no kernel transport or hardware capability. SPDX-License-Identifier: MIT */
 #include "../../../../sdk/win32/opengl32/backend.h"
+#include "../../../../sdk/win32/opengl32/minimum.h"
 #include "../../../../sdk/libgl/software/extensions.h"
 #include "../gdi32/support.h"
 #include "aliases.h"
@@ -11,7 +12,21 @@
 #include <stdlib.h>
 #include <string.h>
 static unsigned enabled, generation = 1, reject_blend, fail_accept, fail_submit, fail_finish, fail_read;
+static unsigned query_error;
+/* fx-glqual: BUSY answers until the selection point has paused that often
+ * (a mode's admission completing meanwhile), the queries answered, and the
+ * selection point's pauses. */
+static unsigned busy_until_pauses, queries, pauses;
+extern unsigned gl_swap_test_active;
+extern uint64_t gl_swap_test_ms;
+extern void gl_test_clock_pause(unsigned);
+void gl_test_pause_ms(unsigned ms) {
+  if(gl_swap_test_active) gl_swap_test_ms+=ms;
+  else { pauses++; gl_test_clock_pause(ms); }
+}
 static unsigned opens;
+static int open_error;
+static unsigned open_attempts;
 static unsigned submissions, vertices, uploads, reads, loads, closes, presents, live, texture_live;
 static unsigned max_vertices = GL_HW_VERTICES, budget = 4 * 1024 * 1024;
 static uint64_t submitted_bytes, upload_bytes, checkpoint_bytes, load_bytes;
@@ -31,12 +46,17 @@ static void free_image(struct sw_texture *t) {
 }
 static int query(unsigned dc, const struct gl_hw_format *f, struct gl_hw_caps *out) {
   (void)dc;
+  queries++;
+  if (pauses < busy_until_pauses) { *out=(struct gl_hw_caps){.query_error=GL_HW_QUERY_BUSY}; return 0; }
+  if (query_error) { *out=(struct gl_hw_caps){.query_error=query_error}; return 0; }
   if (!enabled || f->width > 1024 || f->height > 1024) return 0;
-  *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height};
+  *out = (struct gl_hw_caps){GL_HW_VERSION, generation, 1024, max_vertices, 2, budget, 4*f->width*f->height, 0, 1};
   return 1;
 }
 static int open_model(unsigned dc, const struct gl_hw_format *f, unsigned *id) {
   (void)dc;
+  open_attempts++;
+  if (open_error) return open_error;
   for (unsigned i = 0; i < 16; i++) if (!models[i].active) {
     struct model *m = &models[i];
     m->active = 1;
@@ -159,7 +179,8 @@ static int present(unsigned id, unsigned token, unsigned gen, unsigned w,
 }
 static const struct gl_hw_driver fake = {GL_HW_VERSION, sizeof(fake), query,
   open_model, close_model, accept, load, read_model, upload, drop, submit, finish, present,
-  0 /* no presented-copy read: swaps keep the CPU front copy */};
+  0 /* no presented-copy read: swaps keep the CPU front copy */, 0 /* no retries */,
+  0 /* fx-glwindow: no windowed swap */};
 static int native_provider;
 void gl_hardware_native(int on) { native_provider=on; }
 const struct gl_hw_driver *w32_gdi_render3d(unsigned version) {
@@ -168,6 +189,7 @@ const struct gl_hw_driver *w32_gdi_render3d(unsigned version) {
   assert(version == GL_HW_VERSION); return &fake;
 }
 void gl_hardware_enable(void) { enabled = 1; }
+void gl_hardware_disable(void) { enabled = 0; }
 void gl_hardware_sample(unsigned w, unsigned h, unsigned passes, unsigned frames) {
   if (!enabled) return;
   static uint64_t previous[6];
@@ -276,6 +298,62 @@ void gl_hardware_tests(void) {
   scene(); unsigned golden = checksum(); end(dc,rc);
   dc=make(&rc); texture_scene(); unsigned texture_golden=checksum(); end(dc,rc);
   enabled=1;
+  query_error=GL_HW_QUERY_TIMEOUT;
+  dc=make(&rc); scene(); assert(checksum()==golden); end(dc,rc);
+  query_error=GL_HW_QUERY_BUSY;
+  dc=make(&rc); scene(); assert(checksum()==golden); end(dc,rc);
+  query_error=0;
+  {
+    const int errors[]={-EBUSY,-EAGAIN,-ETIMEDOUT,-EIO};
+    for (unsigned i=0;i<sizeof(errors)/sizeof(*errors);i++) {
+      open_error=errors[i];
+      unsigned attempted=open_attempts, paused=pauses, opened=opens;
+      dc=make(&rc);
+      assert(open_attempts>attempted && opens==opened && !live && pauses==paused);
+      scene(); assert(checksum()==golden && !live);
+      open_error=0;
+      scene(); assert(checksum()==golden);
+      /* A later per-call probe recovers every transient OPEN failure;
+       * an actual device failure remains permanent for this context. */
+      unsigned retry=errors[i]==-EBUSY || errors[i]==-EAGAIN;
+      assert(live==retry && opens==opened+retry);
+      end(dc,rc); assert(!live);
+    }
+    puts("PASS fx-cxrevdisp OPEN: successful QUERY then EBUSY/EAGAIN OPEN uses software and retries on a later probe; EIO/ambiguous timeout stay permanent");
+  }
+  {
+    /* fx-glqual (upd12p, Quake III's second run): the mode's 3D admission is
+     * still in progress at wglCreateContext; the kernel answers BUSY three
+     * times, then the caps. The selection point asks again (paused, bounded)
+     * and selects the hardware provider, with one admission record; before,
+     * the first BUSY left the context in software at creation. */
+    struct w32_dib dib = test_dib(result, 32, 32, 32, 0, 1);
+    dc = w32_gdi_surface_dc(&dib, (POINT){0}, 0, 0); assert(dc);
+    PIXELFORMATDESCRIPTOR p = {.nSize=40,.nVersion=1,.dwFlags=PFD_DOUBLEBUFFER|PFD_SUPPORT_OPENGL,
+                               .cColorBits=32,.cDepthBits=16};
+    assert(SetPixelFormat(dc, ChoosePixelFormat(dc,&p), &p));
+    unsigned asked=queries, opened=opens, paused=pauses;
+    busy_until_pauses=pauses+3;
+    rc = wglCreateContext(dc); assert(rc && wglMakeCurrent(dc,rc));
+    busy_until_pauses=0;
+    assert(pauses==paused+3 && queries>=asked+4 && opens==opened+1 && live==1);
+    scene(); assert(checksum()==golden);
+    /* A transient answer on a later call (the display worker polling, the
+     * next mode's admission) is no verdict on the open session: kept, the
+     * frame still drawn on it, nothing closed or reopened. */
+    unsigned closed=closes, drawn=submissions; opened=opens; paused=pauses;
+    query_error=GL_HW_QUERY_BUSY;
+    scene(); assert(checksum()==golden);
+    query_error=0;
+    assert(closes==closed && opens==opened && live==1 && submissions>drawn && pauses==paused);
+    end(dc,rc);
+    /* Really unqualified (no transient answer): no wait, no record. */
+    enabled=0; asked=queries; paused=pauses;
+    dc=make(&rc); assert(pauses==paused && opens==opened); scene(); assert(checksum()==golden); end(dc,rc);
+    enabled=1;
+    puts("PASS fx-glqual selection: BUSY at wglCreateContext asked again (3 pauses) and hardware selected; "
+         "a transient answer keeps the open session; an unqualified target answers at once");
+  }
   swap_front_tests(0);
   swap_front_tests(1);
   for (unsigned variant=0; variant<5; variant++) {
@@ -337,6 +415,11 @@ void gl_hardware_tests(void) {
   /* Process detach collects every pending context and immutable resource. */
   dc=make(&rc); triangle(0);
   extern BOOL W32API GlDllMain(void *,DWORD,void *);
+  /* fx-exitq3b: ExitProcess's detach (lpReserved non-NULL) closes and frees
+   * nothing: the kernel retires the dead process's render3d contexts. */
+  unsigned live_before=live,texture_before=texture_live,closes_before=closes;
+  assert(live_before && GlDllMain(0,0,(void *)1) && live==live_before &&
+         texture_live==texture_before && closes==closes_before);
   assert(GlDllMain(0,0,0) && !live && !texture_live && DeleteDC(dc));
   /* Existing lease identity reaches only the optional completed GPU copy. */
   dc=make(&rc);
@@ -351,20 +434,31 @@ void gl_hardware_tests(void) {
   glViewport(0,0,16,16); glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(0);
   assert(SwapBuffers(dc) && presents==presented+2);
   end(dc,rc); gl_test_dc=0; gl_test_popup=0; gl_test_generation=12; gl_test_token=11;
-  /* Fatal/unsupported-state fallback belongs to the HGLRC, not its current
-   * drawable/provider. Resize, capability change and rebind cannot reopen it. */
-  for (unsigned fault=0;fault<4;fault++) {
+  /* fx-gl-fallback: a state the provider cannot express (accept<0) after a
+   * submitted hardware prefix is drawn on the CPU for those draws only; the
+   * context stays open and later draws are submitted again. */
+  {
+    dc=make(&rc);
+    unsigned before=submissions,opened=opens;
+    glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(0); glFlush();
+    assert(submissions>before);
+    fail_accept=1;
+    scene(); assert(checksum()==golden && live==1);
+    fail_accept=0;
+    before=submissions;
+    scene(); assert(checksum()==golden && submissions>before && opens==opened && live==1);
+    end(dc,rc);
+  }
+  puts("PASS per-draw fallback: refused states drawn on the CPU after a hardware prefix, context kept, later draws submitted");
+  /* Fatal fallback belongs to the HGLRC, not its current drawable/provider.
+   * Resize, capability change and rebind cannot reopen it. */
+  for (unsigned fault=1;fault<4;fault++) {
     dc=make(&rc);
     gl_test_dc=dc; gl_test_owner=pthread_self(); gl_test_width=gl_test_height=32; gl_test_popup=1;
-    if (!fault) { /* Unsupported state after a submitted hardware prefix. */
-      unsigned before=submissions;
-      glClear(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT); triangle(0); glFlush();
-      assert(submissions>before);
-    }
-    fail_accept=fault==0; fail_submit=fault==1 ? submissions+1 : 0;
+    fail_submit=fault==1 ? submissions+1 : 0;
     fail_finish=fault==2; fail_read=fault==3;
     scene(); assert(checksum()==golden && !live);
-    fail_accept=fail_submit=fail_finish=fail_read=0;
+    fail_submit=fail_finish=fail_read=0;
     unsigned submitted=submissions,opened=opens;
     generation++;
     gl_test_width=gl_test_height=16;
@@ -377,7 +471,7 @@ void gl_hardware_tests(void) {
     /* A fresh HGLRC can still acquire the healthy provider. */
     dc=make(&rc); scene(); assert(submissions>submitted && opens>opened && checksum()==golden); end(dc,rc);
   }
-  puts("PASS permanent fallback: unsupported state/submit/finish/read failures survive resize, generation and rebind; new HGLRC reopens");
+  puts("PASS permanent fallback: submit/finish/read failures survive resize, generation and rebind; new HGLRC reopens");
   enabled=0;
   gl_hardware_stats();
   puts("PASS render3d adapter: mixed draws, delayed submit, partial read failure, replay recovery, mode generation, CopyTexImage, texture versions/LRU, process detach");

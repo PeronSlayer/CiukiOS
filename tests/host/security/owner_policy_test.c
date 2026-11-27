@@ -258,10 +258,11 @@ static void test_matrix(void)
     /* Independent literal rights oracle: bits correspond to the five subjects
      * above. Do not infer expected rights from the implementation's labels. */
     static const struct { const char *path; unsigned read,write; } expected[]={
+        {"/RECYCLER",31,3},{"/RECYCLED",3,3},
         {"/Windows",31,3},{"/Windows/Profiles",31,1},{"/Windows/Profiles/Default",31,3},
         {"/Windows/Profiles/All Users",31,3},{"/System",31,3},{"/System/Security",1,1},
         {"/System/Services",31,1},{"/System/Drivers",31,1},{"/System/Registry",1,1},
-        {"/System/Settings",31,3},{"/System/Logs",1,1},{"/System/Settings/Hardware",31,1},
+        {"/System/Settings",31,3},{"/System/Logs",1,1},{"/System/Settings/Hardware",31,1},{"/System/Settings/ShellLinks",31,1},
         {"/System/Settings/users.dat",1,1},{"/System/Settings/users.new",1,1},{"/System/Settings/users.lock",1,1},
         {"/Windows/USER.CRG",1,1},{"/System/PAGEFILE.SWP",1,1},{"/System/VMM.ELF",31,1},
         {"/System/BOOT.CFG",31,1},{"/Programs",31,3},{"/Programs/setup",31,1},
@@ -269,6 +270,8 @@ static void test_matrix(void)
         {"/Documents/Desktop/Quake III Arena Demo",31,3},
         {"/CIUKILDR",31,1},{"/BOOT.CFG",31,1},
         {"/System/SFC.LST",31,1}, /* sec-sysvc: the SFC restore service's baseline */
+        {"/System/Update",31,1},{"/System/Rollback",31,1}, /* fx-ota: staged package and rollback set (fx-census: expectation refreshed) */
+        {"/System/SETUP.LST",31,1},{"/System/SFC.CMP",31,1}, /* component trust inputs */
         {"/System/SysBckup",1,1}  /* sec-sysvc2: Registry Checker's backups, the broker's restore input */
     };
     CHECK(v.count==1+sizeof(expected)/sizeof(*expected));
@@ -278,6 +281,19 @@ static void test_matrix(void)
             CHECK((policy_check(&v,&label,subjects[who],POLICY_READ)==0)==!!(expected[rule].read&(1u<<who)));
             CHECK((policy_check(&v,&label,subjects[who],POLICY_WRITE)==0)==!!(expected[rule].write&(1u<<who)));
             CHECK((policy_check(&v,&label,subjects[who],POLICY_RENAME)==0)==(who==0));
+        }
+    }
+    static const struct { const char *path; unsigned read,write; } bins[]={
+        {"/RECYCLER/u000003e8/INFO2",7,7},
+        {"/RECYCLER/u000003e9/Dc1.txt",11,11},
+        {"/RECYCLER/u000001f5/Dc1.txt",19,3},
+        {"/RECYCLER/uFFFFFFFF",0,0},{"/RECYCLER/1000",0,0}
+    };
+    for(unsigned i=0;i<sizeof(bins)/sizeof(*bins);i++) {
+        struct policy_label label=policy_path(&v,bins[i].path,0);
+        for(unsigned who=0;who<5;who++) {
+            CHECK((policy_check(&v,&label,subjects[who],POLICY_READ)==0)==!!(bins[i].read&(1u<<who)));
+            CHECK((policy_check(&v,&label,subjects[who],POLICY_WRITE)==0)==!!(bins[i].write&(1u<<who)));
         }
     }
     struct policy_label profile=policy_path(&v,"/Windows/Profiles/u000003e8",s->profiles[2].binding.locator);
@@ -305,6 +321,8 @@ static void test_matrix(void)
      * (no trie node): everyone reads, only SYSTEM writes or renames them. */
     static const struct { const char *path; unsigned write; } boot_inputs[]={
         {"/System/HWPROF.CFG",1},{"/System/hwprof.cfg",1},{"/System/Settings/performance.cfg",1},
+        {"/System/SFC.PND",1},{"/System/sfc.pnd",1},{"/System/SFC.PNT",1},{"/System/SFC.CPN",1},
+        {"/System/SFC.CPN.txt",3},{"/System/Settings/SFC.CPN",3},
         {"/System/Settings/hwprofiles.cfg",1},{"/System/Settings/accel.cfg",1},{"/System/Settings/ACCEL-RETRY.CFG",1},
         {"/System/Settings/accel-s3savage-5333-8c2e.cfg",1},{"/System/Settings/accel-i810.cfg",1},
         {"/System/Settings/desktop.cfg",3},{"/System/Settings/accel.txt",3},{"/System/Settings/xaccel.cfg",3},

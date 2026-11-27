@@ -172,3 +172,17 @@ int acct_firstboot_promote(struct acct_service *s)
     remove_consumed_seed(st);
     return ACCT_FIRSTBOOT_PROMOTED;
 }
+
+/* fx-ownertimeout: see firstboot.h. */
+int acct_firstboot_transient(int error)
+{
+    return error == -EAGAIN || error == -ETIMEDOUT || error == -EBUSY || error == -EINTR ||
+           error == -ESRCH || error == -EPIPE || error == -ENOMEM;
+}
+unsigned acct_firstboot_backoff_ms(int error, unsigned consecutive)
+{
+    if (error == -EAGAIN) return 100u;
+    unsigned delay = 100u;
+    for (unsigned i = 0; i < consecutive && delay < 5000u; ++i) delay *= 2u;
+    return delay > 5000u ? 5000u : delay;
+}

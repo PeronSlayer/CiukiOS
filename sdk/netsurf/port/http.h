@@ -10,6 +10,7 @@
 #define CIUKI_HTTP_LINE 8192u
 #define CIUKI_HTTP_FIELDS 128u
 #define CIUKI_HTTP_BODY (8u*1024u*1024u)
+#define CIUKI_HTTP_DOWNLOAD (256u*1024u*1024u)
 #define CIUKI_HTTP_SLICE 16384u
 #define CIUKI_HTTP_POST 65536u
 enum ciuki_http_event { CIUKI_HTTP_HEADER, CIUKI_HTTP_HEAD, CIUKI_HTTP_DATA };
@@ -18,6 +19,7 @@ typedef bool (*ciuki_http_callback)(void *,enum ciuki_http_event,const void *,si
 struct ciuki_http {
     unsigned state,status,fields,interims,crlf;
     size_t line_bytes,header_bytes,wire_bytes,body_bytes,remaining;
+    size_t body_limit; /* 8 MiB until the core promotes this fetch to a download. */
     bool length,transfer,close,http10,head,done,cancelled,zactive,zend,zpending;
     unsigned coding;
     const char *error;

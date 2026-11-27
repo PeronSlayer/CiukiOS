@@ -10,13 +10,73 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 from . import host_services
 
 ROOT = Path(__file__).resolve().parents[4]
 HERE = Path(__file__).resolve().parent
-CD = Path('/run/media/peronslayer/Halflife')
+# The owner's Half-Life disc as mounted on the workstation; CIUKI_HL_CD names
+# another local copy of it (a directory named after the volume label, e.g.
+# an extracted image under the ignored build/), never a tracked path.
+CD = Path(os.environ.get('CIUKI_HL_CD', '/run/media/peronslayer/Halflife'))
 OUT = ROOT / 'build/host/win32/is5boot'
+
+
+def require_cd_files(test, *names):
+    """A leftover mount point or incomplete local disc is not test media.
+
+    Check only the inputs this exercise needs, before any build or PE launch.
+    Once admitted, extraction, execution and dialog failures remain failures.
+    """
+    try:
+        files = {p.name.upper(): p for p in CD.iterdir() if p.is_file()}
+        for name in names:
+            path = files.get(name.upper())
+            if path is None:
+                test.skipTest('original Half-Life CD input missing: ' + name)
+            with path.open('rb') as source:
+                if not source.read(1):
+                    test.skipTest('original Half-Life CD input empty: ' + name)
+    except OSError:
+        test.skipTest('original Half-Life CD inputs are not readable')
+    return files
+
+
+class MediaPrerequisiteTests(unittest.TestCase):
+    def test_missing_or_incomplete_disc_skips(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            root = Path(folder)
+            for disc in (root / 'absent', root):
+                with self.subTest(disc=disc.name), patch(__name__ + '.CD', disc):
+                    with self.assertRaises(unittest.SkipTest):
+                        require_cd_files(self, 'SETUP.EXE')
+            (root / 'setup.exe').write_bytes(b'MZ')
+            with patch(__name__ + '.CD', root):
+                with self.assertRaises(unittest.SkipTest):
+                    require_cd_files(self, 'SETUP.EXE', '_INST32I.EX_')
+                (root / '_inst32i.ex_').touch()
+                with self.assertRaises(unittest.SkipTest):
+                    require_cd_files(self, 'SETUP.EXE', '_INST32I.EX_')
+
+    def test_readable_inputs_use_case_insensitive_disc_names(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            root = Path(folder)
+            setup = root / 'setup.exe'
+            setup.write_bytes(b'MZ')
+            with patch(__name__ + '.CD', root):
+                self.assertEqual(require_cd_files(self, 'SETUP.EXE')['SETUP.EXE'], setup)
+
+    def test_incomplete_disc_never_starts_harness(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as folder:
+            with patch(__name__ + '.CD', Path(folder)), patch(__name__ + '.cd_services') as start:
+                case = LocalEngineTests('test_original_setup_to_first_dialog')
+                with self.assertRaises(unittest.SkipTest):
+                    case.harness()
+                start.assert_not_called()
 
 
 class BootstrapTests(unittest.TestCase):
@@ -42,12 +102,12 @@ class BootstrapTests(unittest.TestCase):
 
     @unittest.skipUnless(CD.is_dir(), 'original Half-Life CD is not mounted')
     def test_local_archive_sizes(self):
-        archive = next(p for p in CD.iterdir() if p.name.upper() == '_INST32I.EX_')
+        archive = require_cd_files(self, '_INST32I.EX_')['_INST32I.EX_']
         subprocess.run([self.binary, archive], check=True)
 
     @unittest.skipUnless(CD.is_dir(), 'original Half-Life CD is not mounted')
     def test_local_error_resources(self):
-        module = next(p for p in CD.iterdir() if p.name.upper() == '_SETUP.DLL')
+        module = require_cd_files(self, '_SETUP.DLL')['_SETUP.DLL']
         subprocess.run([self.binary, '--errors', module], check=True)
 
     def test_helper_pe_build(self):
@@ -101,7 +161,62 @@ def profile_environment(root=PROFILE):
     return ''.join(e + '\0' for e in entries).encode() + b'\0'
 
 
-def cd_services(self, root, options=None, volume=None, fonts=False, profile=None):
+# fx-scinst: the trial machine's session (net log boot-000063: "[layout] system
+# volume C: layout=1", "[desktop] logon session 1 profile=/CiukiOS/Users/CiukiUser").
+NATIVE_USER = 'CiukiUser'
+NATIVE_ROOT = '/CiukiOS/Users/' + NATIVE_USER
+# apps/accounts/owner_kernel.c native_folders: the profile folders account
+# creation makes (src/shared/native_locations.h nl_name_profile_suffix, ids
+# 5-19 and 23-32), parents first.
+NATIVE_FOLDERS = ('Desktop', 'Documents', 'Documents/Saves', 'Pictures', 'Music', 'Videos', 'Downloads',
+                  'Start Menu', 'Start Menu/Programs', 'Start Menu/Programs/StartUp', 'AppData',
+                  'AppData/Roaming', 'AppData/Local', 'AppData/Local/Temp', 'AppData/Local/CiukiOS',
+                  'AppData/Local/CiukiOS/Logs', 'Favorites', 'Recent', 'SendTo', 'Templates', 'NetHood',
+                  'PrintHood', 'Settings', 'Settings/Registry', 'Settings/Restart', 'Settings/DOS')
+
+
+def native_environment(root=NATIVE_ROOT, user=NATIVE_USER):
+    """The kernel's environment of a native-layout profile session
+    (src/kernel/proc/spawn.c credential_environment: USERPROFILE, TEMP/TMP
+    = <profile>/AppData/Local/Temp, APPDATA, LOCALAPPDATA, ALLUSERSPROFILE =
+    /CiukiOS/Shared, HOMEDRIVE, windir), DOS-spelled as KERNEL32 hands it to a
+    Win32 program (sdk/win32/services/start.c). fx-instexit round 2 (lead
+    decision 1, 2026-11-27): TEMP and TMP are Windows 98's C:\\WINDOWS\\TEMP,
+    the name at which the kernel's session view shows the private Temp
+    (native_session installs that view; tests/host/win32/native_session_test.c
+    pins the production conversion)."""
+    dos = 'C:' + root.replace('/', '\\')
+    temp = 'C:\\WINDOWS\\TEMP'
+    entries = ['USER=' + user, 'USERPROFILE=' + dos, 'TEMP=' + temp, 'TMP=' + temp,
+               'APPDATA=' + dos + '\\AppData\\Roaming', 'LOCALAPPDATA=' + dos + '\\AppData\\Local',
+               'ALLUSERSPROFILE=C:\\CiukiOS\\Shared', 'HOMEDRIVE=C:', 'windir=C:\\WINDOWS',
+               'SystemRoot=C:\\WINDOWS', 'PATH=C:\\CiukiOS\\System\\Commands;C:\\CiukiOS\\System\\Applications']
+    return ''.join(e + '\0' for e in entries).encode() + b'\0'
+
+
+def native_session(service, root=NATIVE_ROOT, user=NATIVE_USER):
+    """fx-scinst: make `service` the trial machine's logged-on native session:
+    the profile folders, the profile's registry hive selected as at logon
+    (Explorer values REG_EXPAND_SZ on %USERPROFILE%), the shared folders and
+    the session environment. Returns the profile's host folder."""
+    folder = service.root / 'C' / root.lstrip('/')
+    for name in NATIVE_FOLDERS:
+        (folder / name).mkdir(parents=True, exist_ok=True)
+    for name in ('Desktop', 'Start Menu/Programs/StartUp', 'Documents', 'AppData'):
+        (service.root / 'C/CiukiOS/Shared' / name).mkdir(parents=True, exist_ok=True)
+    (service.root / 'hives' / root.lstrip('/') / 'Settings/Registry').mkdir(parents=True, exist_ok=True)
+    error = service.registry.select_profile(user, root)
+    if error:
+        raise RuntimeError('profile selection failed: %d' % error)
+    service.environment = native_environment(root, user)
+    # fx-instexit round 2: the session view of the logged-on user (src/kernel/fs/native_namespace.inc
+    # "/Windows/TEMP" -> "{profile}/AppData/Local/Temp"): the files a program writes below
+    # C:\WINDOWS\TEMP are the user's private Temp, as on the image.
+    service.views = (('C:\\WINDOWS\\TEMP', 'C:' + root.replace('/', '\\') + '\\AppData\\Local\\Temp'),)
+    return folder
+
+
+def cd_services(self, root, options=None, volume=None, fonts=False, profile=None, cd=None, label=None):
     """The H1 installer services with a read-only D: view of the mounted
     CD and the kernel's IS5 admission, over the service root `root` (kept by
     the caller: a temporary tree, or fx-hlrun's local installed tree).
@@ -111,11 +226,20 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     `profile` (fx-hlis5) runs a profile session as CiukiOS logs users on:
     'temp' with <profile>\\Local Settings\\Temp present (the desktop
     creates it at logon), 'no-temp' without it (a fresh profile before that
-    fix); None keeps the Windows 98 C:\\WINDOWS\\TEMP environment.
+    fix); 'native' (fx-scinst) is the native-layout session the trial
+    machine runs: /CiukiOS/Users/CiukiUser with the folders account
+    creation makes, the profile selected in the registry service as the
+    desktop selects it at logon, and the kernel's environment of such a
+    session (src/kernel/proc/spawn.c credential_environment, DOS-spelled);
+    None keeps the Windows 98 C:\\WINDOWS\\TEMP environment.
+    `cd` names another read-only disc tree for D: (fx-scinst: a private
+    StarCraft copy) and `label` its volume label (default: the folder name).
     The services close at the test's cleanup."""
     from scripts.win32 import is5boot, installer_fixture
     from tests.host.win32.wine import test_wine_upper as upper
     from . import host_services, test_flow_fixtures
+    disc = Path(cd) if cd else CD
+    disc_label = label or disc.name
     # Optional read-only build inputs; never mutate another worktree.
     saved = upper.CORE, upper.BUILD
     upper.CORE = Path(os.environ.get('CIUKI_IS5_CORE', upper.CORE))
@@ -134,18 +258,43 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     program = test_flow_fixtures.h1_program(fixtures, self)
     library, _, _ = host_services.build_bridge(OUT / 'services', fonts)
     helper = is5boot.build(OUT / 'pe')
+    # fx-instacc round 2 (lead decision 3): every entry of the disc, file or
+    # folder, reads back with FILE_ATTRIBUTE_READONLY, as the kernel's ISO 9660
+    # driver gives it (src/kernel/fs/iso9660.c FS_RO_READONLY) and Wine 10.0
+    # does for a read-only mount (dlls/ntdll/unix/file.c get_file_attributes),
+    # whatever the host tree's permissions: a private copy of a disc may be
+    # writable on the host, and then a CopyFile from D: kept no read-only bit
+    # here while QEMU's did (acc-installer-iexpress 9e3ea3e8).
+    disc_entries = set()
+    for base, folders, names in os.walk(disc):
+        for name in [*folders, *names]:
+            try:
+                st = os.stat(os.path.join(base, name))
+            except OSError:
+                continue
+            disc_entries.add((st.st_dev, st.st_ino))
+    if disc.is_dir():
+        st = disc.stat()
+        disc_entries.add((st.st_dev, st.st_ino))
 
     class Session(host_services.Session):
+        def fat_attributes(self, st):
+            fat = super().fat_attributes(st)
+            return fat | 1 if (st.st_dev, st.st_ino) in disc_entries else fat
+
         def path(self, name, writing=False):
             full = self.fullpath(name)
             if full[0] != 'D':
                 return super().path(name, writing)
             if writing:
-                raise OSError(errno.EROFS, 'original CD is read-only')
-            p = CD
-            for part in full[3:].split('\\'):
+                raise PermissionError(errno.EACCES, 'original CD is read-only')
+            p = disc
+            parts = full[3:].split('\\')
+            for index, part in enumerate(parts):
                 if not part:
                     continue
+                if index == len(parts) - 1 and ('*' in part or '?' in part):
+                    return p / part  # FindFirstFile pattern: the enumeration reads p.parent
                 matches = [x for x in p.iterdir() if x.name.casefold() == part.casefold()]
                 if not matches:
                     raise FileNotFoundError(errno.ENOENT, 'CD file absent')
@@ -156,11 +305,11 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             # A handle opened on the read-only CD view maps back to D:.
             current = Path(os.readlink(f'/proc/self/fd/{h.value}'))
             try:
-                relative = current.relative_to(CD)
+                relative = current.relative_to(disc)
             except ValueError:
                 return super().handle_path(h, writing)
             if writing:
-                raise OSError(errno.EROFS, 'original CD is read-only')
+                raise PermissionError(errno.EACCES, 'original CD is read-only')
             return self.path('D:\\' + '\\'.join(relative.parts))
 
         def file(self, a, raw):
@@ -175,11 +324,19 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
             # drive (GetDriveType DRIVE_CDROM, the disc's label, CDFS, no
             # free space): Half-Life looks for its disc among the CD drives.
             if drive == 'D':
-                size = os.statvfs(CD)
+                size = os.statvfs(disc)
                 total = size.f_blocks * size.f_frsize
                 struct.pack_into('<I', raw, a[8] + 4, 5)
+                # fx-scrun: 2048-byte sectors and clusters, as the kernel
+                # reports an ISO 9660 volume (files.c W32_F_DISK: the
+                # device's sector size); Storm's CD check reads them.
+                struct.pack_into('<II', raw, a[8] + 12, 2048, 2048)
                 struct.pack_into('<4I', raw, a[8] + 24, 0, 0, total & 0xffffffff, total >> 32)
-                struct.pack_into('<64s16s', raw, a[8] + 40, CD.name.encode()[:63], b'CDFS')
+                struct.pack_into('<64s16s', raw, a[8] + 40, disc_label.encode()[:63], b'CDFS')
+                # fx-redsw32: filesystem_flags (+120), which KERNEL32 returns as is since
+                # fx-cxrevcd: a plain ISO 9660 disc (no Joliet SVD, as the StarCraft disc,
+                # docs/validation/fx-scrun.md) answers FILE_READ_ONLY_VOLUME only (iso9660.c).
+                struct.pack_into('<I', raw, a[8] + 120, 0x80000)
 
         def dispatch(self, kind, raw, cap):
             # w32srv's own directory records identify dialog windows:
@@ -202,7 +359,13 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
                 self.sessions.append(result)
                 return result
 
-        def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0):
+        def start(self, image, command, cwd='C:\\WINDOWS\\TEMP', flags=0, desktop=True):
+            # Every child gets the game-exec desktop here (a program on the
+            # image's desktop starts its children there too); `desktop` is
+            # the base Services.start keyword a spawn passes (fx-instcensus).
+            native = self.native_stand_in(image, command)  # fx-inst-engines: a shipped native program
+            if native:
+                return native
             source = Session(self, 0, cwd).path(image)
             with source.open('rb') as f:
                 dos = f.read(64)
@@ -233,7 +396,9 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
 
     service = Services(Path(root), library, program, fonts)
     service.dialogs = set()
-    if profile:
+    if profile == 'native':
+        native_session(service)
+    elif profile:
         folder = Session(service, 0, 'C:\\').path(PROFILE)   # C:\\WINDOWS's own spelling
         folder.mkdir(parents=True, exist_ok=True)
         if profile == 'temp':
@@ -245,7 +410,27 @@ def cd_services(self, root, options=None, volume=None, fonts=False, profile=None
     target = service.root / 'C/System/Win32/is5boot.exe'
     target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(helper, target)
+    stage_upper_files(service.root)
     return service
+
+
+def stage_upper_files(root):
+    """fx-inst-ikernel: the reused Wine files the image puts in C:\\WINDOWS\\SYSTEM
+    (scripts/build_image staging: RPCSS.EXE, STDOLE2.TLB, STDOLE32.TLB), so
+    out-of-process COM and typelib marshalling find them as on the image."""
+    from scripts.win32 import upper_dlls
+    from tests.host.win32.wine import test_wine_upper as upper
+    staged = Path(root) / 'upper-staged'
+    staged.mkdir(exist_ok=True)
+    try:
+        files = {**upper_dlls.stage_programs(staged, upper.BUILD / 'pe')[0],
+                 **upper_dlls.stage_typelibs(staged, upper.BUILD / 'pe')}
+        for install, source in files.items():
+            destination = Path(root) / 'C' / install.lstrip('/')
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(source, destination)
+    finally:
+        shutil.rmtree(staged, ignore_errors=True)
 
 
 def dialog_shown(service, process):
@@ -265,10 +450,40 @@ def dialog_shown(service, process):
 MENU_CLICK = 'click=330,199,540,420'
 
 
+class CdTwinAttributeTests(unittest.TestCase):
+    """fx-instacc round 2 (lead decision 3): the twins' D: is read-only as the ISO is."""
+    def test_every_disc_entry_reads_back_read_only(self):
+        OUT.mkdir(parents=True, exist_ok=True)
+        scratch = tempfile.TemporaryDirectory(dir=OUT)
+        self.addCleanup(scratch.cleanup)
+        disc = Path(scratch.name) / 'TWIN'
+        (disc / 'SUB').mkdir(parents=True)
+        (disc / 'SETUP.EXE').write_bytes(b'MZ')
+        (disc / 'SUB' / 'DATA.CAB').write_bytes(b'cab')
+        for path in (disc, disc / 'SUB', disc / 'SETUP.EXE', disc / 'SUB' / 'DATA.CAB'):
+            self.assertTrue(os.stat(path).st_mode & 0o200)   # a writable private copy on the host
+        service = cd_services(self, Path(scratch.name) / 'root', cd=disc, label='TWIN')
+        session = service.session()
+        for path in (disc / 'SETUP.EXE', disc / 'SUB' / 'DATA.CAB', disc / 'SUB', disc):
+            self.assertEqual(session.fat_attributes(os.stat(path)) & 1, 1, path)
+        own = session.path('C:\\WINDOWS\\TEMP\\COPY.CAB', writing=True)
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_bytes(b'cab')
+        self.assertEqual(session.fat_attributes(os.stat(own)) & 1, 0)
+        self.assertEqual(session.path('D:\\SUB\\data.cab'), disc / 'SUB' / 'DATA.CAB')
+        with self.assertRaises(OSError):
+            session.path('D:\\SETUP.EXE', writing=True)
+
+
 @unittest.skipUnless(CD.is_dir(), 'original Half-Life CD is not mounted')
 class LocalEngineTests(unittest.TestCase):
     def harness(self, options=None, volume=None, profile=None):
         """cd_services over a temporary root removed at cleanup."""
+        required = ['SETUP.EXE', 'SETUP.INS', '_INST32I.EX_', '_SETUP.DLL', '_SYS1.CAB', '_USER1.CAB']
+        if options and options.startswith('click='):
+            required.append('AUTORUN.EXE')
+        require_cd_files(self, *required)
+        OUT.mkdir(parents=True, exist_ok=True)
         scratch = tempfile.TemporaryDirectory(dir=OUT)
         self.addCleanup(scratch.cleanup)
         return cd_services(self, Path(scratch.name) / 'root', options, volume, profile=profile)

@@ -359,8 +359,10 @@ static uint32_t copy_rectangle(uint32_t dest, uint32_t dest_descriptor,
 {
     uint32_t values[8];
     values[0] = SV_RECT_COPY;
-    values[1] = dest; values[2] = dest_descriptor;
-    values[3] = source; values[4] = source_descriptor;
+    /* Two inline pairs are in source/destination role order, as emitted
+     * by s3ssav.dll at VA 152a0 and 27717 (fx-t24-savage3d validation). */
+    values[1] = source; values[2] = source_descriptor;
+    values[3] = dest; values[4] = dest_descriptor;
     values[5] = (y << 16) | x; values[6] = values[5];
     values[7] = (height << 16) | width;
     return send(values, 8U);

@@ -1,10 +1,12 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/w32_core.h>
+#include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
 #include <ciuki/security_device.h>
 extern int joystick_control(struct ciuki_joystick_control *) __attribute__((weak));
+extern int joystick_identity_query(struct ciuki_joystick_identity *) __attribute__((weak));
 extern int joystick_hid_query(uint32_t, void *) __attribute__((weak));
 extern int joystick_settings_select(struct process *) __attribute__((weak));
 #include <ciuki/systime.h>
@@ -12,6 +14,8 @@ extern int joystick_settings_select(struct process *) __attribute__((weak));
 #include <ciuki/power_source.h>
 #include <ciuki/supervisor.h>
 #pragma weak power_source_win32_status
+#include <ciuki/lease_input.h>
+#pragma weak lease_input_message_call /* fx-sclat */
 static void priority_apply(struct proc_thread *t) {
   if (!t->w32 || !t->task)
     return;
@@ -19,17 +23,147 @@ static void priority_apply(struct proc_thread *t) {
   int level = proc_priority_win32(cls, t->w32->relative_priority, false);
   if (level < 0)
     return;
-  enum task_prio kind = cls == 0x40 || t->w32->relative_priority == -15 ? P_IDLE
-                        : t->w32->relative_priority == 15 ? P_INTERACTIVE
-                                                          : P_NORMAL;
-  task_set_base(t->task, kind, (unsigned)level);
+  /* fx-threadprio: the class comes from the table the POSIX calls share. */
+  task_set_base(t->task, proc_priority_kind(cls, t->w32->relative_priority), (unsigned)level);
 }
+/* fx-exitproc: ExitProcess terminates every other thread of the process
+ * before the DLL_PROCESS_DETACH notifications (Microsoft, ExitProcess
+ * remarks, steps 1-2: they "terminate their execution without receiving a
+ * DLL_THREAD_DETACH notification" and "become signaled"; Windows XP kills
+ * them TerminateThread-style, Raymond Chen, "Quick overview of how processes
+ * exit on Windows XP"). Each victim is admitted as TerminateThread admits
+ * one: it leaves at its next user return and never runs user code again,
+ * and w32_thread_died signals its thread object.
+ * fx-exitq3b: a victim still inside a kernel call (a device request) at
+ * W32_EXIT_THREADS_MS can no longer return to user mode either. It is
+ * terminated logically before the call returns (w32_thread_terminated: its
+ * handle signalled with the exit code, its mutexes abandoned), so the
+ * caller's detach never observes a live peer; only its kernel drainage
+ * continues.
+ * Real-time (win98-class-resource-management.md R1): nothing here runs with
+ * interrupts disabled. The kernel is uniprocessor and non-preemptive, so an
+ * admission pass that does not block is atomic for every other task; no
+ * IRQ handler reads or writes the fields it sets. The only code run with
+ * interrupts disabled is the wait predicate, which is O(1). A pass visits at
+ * most CIUKI_THREAD_MAX (256) slots; the cost bound is in
+ * docs/validation/fx-exitq3b.md; the logical-termination object walks have
+ * scheduler safe points and a separate bound in fx-exitq3c.md. */
+static bool exit_victim(const struct proc_thread *self, const struct proc_thread *v)
+{
+  return v && v != self && v->process == self->process && v->w32 &&
+         !v->stopped && !w32_thread_signalled(v);
+}
+static bool exit_caller_gone(const struct proc_thread *self)
+{
+  return self->process->state != PROC_LIVE || self->stopped ||
+         self->w32->terminate_requested;
+}
+static unsigned exit_admit(struct proc_thread *self, uint32_t code)
+{
+  unsigned admitted = 0;
+  for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+    struct proc_thread *v = proc_thread_slot(i);
+    if (!exit_victim(self, v) || v->w32->terminate_requested)
+      continue;
+    v->w32->terminate_code = code;
+    v->w32->terminate_requested = true;
+    v->w32->suspend = 0;
+    admitted++;
+  }
+  for (unsigned i = 0; admitted && i < CIUKI_THREAD_MAX; i++) {
+    struct proc_thread *v = proc_thread_slot(i);
+    if (exit_victim(self, v)) {
+      proc_interrupt(v);
+      w32_unpark(v);
+    }
+  }
+  if (admitted)
+    w32_changed_wake();
+  return admitted;
+}
+static unsigned exit_running(const struct proc_thread *self)
+{
+  unsigned n = 0;
+  for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++)
+    n += exit_victim(self, proc_thread_slot(i));
+  return n;
+}
+/* Evaluated by kwait with interrupts disabled: O(1). Every victim stop,
+ * thread signal and object change goes through w32_changed_wake, which
+ * bumps the generation; the caller then rescans with interrupts enabled. */
+struct exit_wait {
+  const struct proc_thread *self;
+  uint32_t generation;
+};
+static bool exit_settled(void *arg)
+{
+  const struct exit_wait *w = arg;
+  return exit_caller_gone(w->self) || w32_changed_generation() != w->generation;
+}
+static void exit_threads(struct proc_thread *t, struct ciuki_w32_system_args *a)
+{
+  if (exit_caller_gone(t)) { a->error = 5; return; }
+  uint64_t start = w32_now(), deadline = start + W32_EXIT_THREADS_MS;
+  unsigned terminated = 0, draining = 0;
+  for (;;) {
+    struct exit_wait w = { t, w32_changed_generation() };
+    terminated += exit_admit(t, a->value);
+    if (exit_caller_gone(t) || !exit_running(t) || (int64_t)(w32_now() - deadline) >= 0)
+      break;
+    kwait_wait_until(&w32_changed, exit_settled, &w, deadline);
+  }
+  if (!exit_caller_gone(t)) {
+    /* A thread created inside a kernel call before its creator was admitted
+     * is admitted too, then every victim left is terminated logically. */
+    terminated += exit_admit(t, a->value);
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+      struct proc_thread *v = proc_thread_slot(i);
+      if (exit_victim(t, v))
+        w32_thread_terminated(v, v->w32->terminate_code);
+    }
+    /* Logical termination dispatches between object slices: a peer may be
+     * reaped even during a later peer's sweep. Count the surviving slots
+     * only after all sweeps; never keep a peer pointer across dispatch. */
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+      struct proc_thread *v = proc_thread_slot(i);
+      if (v && v != t && v->process == t->process && v->w32 && !v->stopped &&
+          v->w32->terminate_requested)
+        draining++;
+    }
+  }
+  a->result = terminated;
+  a->extra = draining;
+  if (terminated)
+    klog("[win32] exit-threads pid=%u tid=%u terminated=%u running=%u ms=%u",
+         t->process->pid, t->tid, terminated, a->extra, (uint32_t)(w32_now() - start));
+}
+extern int usb_force_control(struct process *, struct ciuki_force_control *) __attribute__((weak));
 uint32_t w32_system_call(struct proc_thread *t,
                          struct ciuki_w32_system_args *a) {
   if (a->action == W32_S_JOYSTICK) {
     struct ciuki_joystick_control q;
     if(!security_process_live(t->process) ||
        (!security_device_session(t->process) && !security_device_system(t->process))) a->error=5;
+    else if(a->value==CIUKI_JOY_IDENTITY_QUERY) {
+      struct ciuki_joystick_identity id;
+      if(a->extra!=sizeof(id) || copy_from_user(&id,a->low,sizeof(id))) a->error=998;
+      else {
+        int e=joystick_identity_query ? joystick_identity_query(&id) : -ENODEV;
+        if(e) a->error=e==-EINVAL ? 87 : 1167;
+        else if(copy_to_user(a->low,&id,sizeof(id))) a->error=998;
+        else a->result=1;
+      }
+    }
+    else if(a->value==4) {
+      struct ciuki_force_control force;
+      if(a->extra!=sizeof(force) || copy_from_user(&force,a->low,sizeof(force))) a->error=998;
+      else {
+        int e=usb_force_control ? usb_force_control(t->process,&force) : -ENODEV;
+        if(e) a->error=e==-95?50:e==-EINVAL?87:e==-16?170:e==-13?5:e==-ENOSPC?112:1167;
+        else if(copy_to_user(a->low,&force,sizeof(force))) a->error=998;
+        else a->result=1;
+      }
+    }
     else if(a->value==1 || a->value==2) {
       union {struct ciuki_hid_caps caps;struct ciuki_hid_state state;} u;
       unsigned size=a->value==1 ? sizeof(u.caps) : sizeof(u.state);
@@ -60,8 +194,14 @@ uint32_t w32_system_call(struct proc_thread *t,
       else if(copy_to_user(a->low,&q,sizeof(q))) a->error=998;
       else a->result=1;
     }
+  } else if (a->action == W32_S_ERROR_MODE) {
+    /* fx-peimage round 2: SetErrorMode/GetErrorMode (records.c bounds). */
+    if (!t->process->w32 && w32_process_init(t->process)) { a->error = 8; return 0; }
+    a->result = t->process->w32->error_mode;
+    if (a->low && (a->value & ~W32_ERROR_MODE_BITS)) a->error = 87;
+    else if (a->low) t->process->w32->error_mode = a->value;
   } else if (a->action == W32_S_LAUNCH_IDLE) {
-    if (t->process->w32) t->process->w32->launch_feedback_until = 0;
+    w32_start_finished(t->process);   /* fx-w32first2: feedback, start boost, loader record */
     a->result = 1;
   } else if (a->action == W32_S_LAUNCH_FEEDBACK) {
     struct process *desktop = t->process;
@@ -74,7 +214,8 @@ uint32_t w32_system_call(struct proc_thread *t,
       struct process *p = proc_at_slot(i);
       if (!p || !p->published || p->state != PROC_LIVE || !p->w32 ||
           !security_same(desktop,p)) continue;
-      if (p->pid == a->value) p->w32->launch_feedback_until = 0;
+      /* fx-w32first2: the first presented frame also ends its start boost. */
+      if (p->pid == a->value) w32_start_finished(p);
       uint64_t until = p->w32->launch_feedback_until;
       if (until > now) {
         a->result++;
@@ -138,10 +279,19 @@ uint32_t w32_system_call(struct proc_thread *t,
       if (end>first) reserved+=(end-first)/PAGE_SIZE;
     }
     a->extra = reserved;
-  } else if (a->action == W32_S_YIELD)
-    task_yield();
+  } else if (a->action == W32_S_YIELD) {
+    if (a->value == W32_S_YIELD_PROCESS) { /* fx-scperf round 2: PeekMessage */
+      /* fx-sclat: an empty PeekMessage ends here, after its pump (the
+       * lease input latency record's split, proc/lease_input.c). */
+      if (lease_input_message_call) lease_input_message_call(t->process, t->tid, LEASE_CALL_END);
+      task_yield_process();
+    } else
+      task_yield();
+  }
   else if (a->action == W32_S_THREAD_EXIT)
     proc_thread_exit(a->value);
+  else if (a->action == W32_S_EXIT_THREADS)
+    exit_threads(t, a);
   else if (a->action == W32_S_TERMINATE_PROCESS) {
     struct w32_object *o = w32_lookup(t, a->handle, W32_OBJ_PROCESS);
     struct process *p = o ? proc_find(o->id) : 0;

@@ -153,9 +153,11 @@ static void diagnostic(void *opaque, const char *event, const char *module, cons
 }
 static void continue_context(void *opaque, struct w32_context *c) {
     (void)opaque;
-    /* Host stand-in for the kernel's continuation check: user-modifiable
-     * EFLAGS bits only (arithmetic, TF, DF, AC); IF stays set. */
-    c->EFlags = (c->EFlags & 0x40dd5u) | 0x202u;
+    /* Host stand-in for the kernel's continuation (context.c
+     * w32_context_sanitize, w32crash): user-modifiable EFLAGS bits only
+     * (arithmetic, TF, DF, AC, ID); IF stays set. Like the kernel it never
+     * refuses: debug-register fields are ignored, selectors are the host's. */
+    c->EFlags = (c->EFlags & 0x240dd5u) | 0x202u;
     host_resume(c);
 }
 static void terminate(void *opaque, ULONG code) {
@@ -176,9 +178,10 @@ static int invoke(void *opaque, void *proc, void *module, ULONG reason, int dll)
         host_print(dll ? " DLL\n" : " TLS\n");
         return !(s->fail_attach && dll && reason == 1);
     }
+    void *reserved = reason == 0 && s->process_exiting ? (void *)1 : 0;
     if (dll)
-        return ((int(W32API *)(void *, ULONG, void *))proc)(module, reason, 0);
-    ((void(W32API *)(void *, ULONG, void *))proc)(module, reason, 0);
+        return ((int(W32API *)(void *, ULONG, void *))proc)(module, reason, reserved);
+    ((void(W32API *)(void *, ULONG, void *))proc)(module, reason, reserved);
     return 1;
 }
 void host_fs(struct w32_teb *teb) {
@@ -199,7 +202,8 @@ void host_init(void) {
     host.next_allocation = 0x20000000;
     host.services = (struct w32_services){
         &host, allocate,  release,   map,        protect,          unmap,     open_file, close_file,
-        tid,   wait_word, wake_word, diagnostic, continue_context, terminate, invoke, 0, 0, 0, 0, 0, 0};
+        tid,   wait_word, wake_word, diagnostic, continue_context, terminate, invoke, 0, 0, 0, 0, 0, 0,
+        0 /* fx-exitproc process_exit: never */, 0 /* fx-dllcache open_image: open */};
     host.teb.Tib.ExceptionList = (void *)~(uintptr_t)0;
     ULONG esp;
     __asm__ volatile("movl %%esp,%0" : "=r"(esp));

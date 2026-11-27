@@ -1,9 +1,11 @@
 """F5-17A proposed win32-* serial records; deliberately separate from run.py.
 
-No guest currently emits this draft protocol. Canned host records validate
-framing/verdicts, not PE execution or original installer/game compatibility.
+The selected titles-tier guest observer emits the measurement protocol.
+Canned host records validate framing/verdicts, not PE execution or original
+installer/game compatibility.
 """
 import re
+from guest_time import GuestTime
 # One error class with run.py's collector: a malformed controller line keeps
 # its bytes in serial.log (run.py catches evidence.EvidenceError around feed()).
 from evidence import EvidenceError, EvidenceNotRun, evaluate_predicates
@@ -20,6 +22,8 @@ SCHEMAS = {
     'mode': ({'segment', 'pid', 'width', 'height', 'bpp'}, set()),
     'frames': ({'segment', 'pid', 'duration_ms', 'game_frames', 'presents'}, set()),
     'fps': ({'segment', 'pid', 'avg_milli', 'median_milli', 'p05_milli', 'p95_us', 'samples'}, set()),
+    'timing': ({'segment', 'pid', 'p10_us', 'gap_count', 'gap_dropped'}, set()),
+    'gap': ({'segment', 'pid', 'start_ms', 'end_ms'}, set()),
     'audio': ({'segment', 'pid', 'qualified', 'underruns', 'consumed_frames', 'non_silent_frames'}, set()),
     'audio_open': ({'segment', 'pid', 'stream_id', 'rate', 'channels'}, set()),
     'input': ({'segment', 'pid', 'input_id', 'latency_us', 'latency_frames'}, set()),
@@ -30,7 +34,11 @@ SCHEMAS = {
     'uninstall': ({'segment', 'key_removed', 'menu_removed'}, set()),
     'commit': ({'segment', 'pid', 'peak_bytes'}, set()),
     'shim': ({'segment', 'pid', 'name'}, set()),
-    'stub': ({'segment', 'pid', 'name', 'handled'}, set()),
+    'stub': ({'segment', 'pid', 'name', 'handled'}, {'dll'}),
+    # Generic sustained-play path observations; emitted only by a real
+    # workload observer. A lookup/export is never a completed media path.
+    'path': ({'segment', 'pid', 'kind', 'status'}, set()),
+    'cpu': ({'segment', 'pid', 'busy_ms', 'elapsed_ms'}, set()),
     'crash': ({'segment', 'pid', 'code'}, set()),
     # f5-17B installer/title inventory: one `installed` row per file, registry
     # key or Start-menu link the guest probe lists after the installer exits,
@@ -55,7 +63,7 @@ SCHEMAS = {
 }
 SEGMENTLESS = {'identity', 'ledger_summary', 'snapshot'}
 UI_ACTIONS = ('step', 'default', 'restart', 'crash', 'gone', 'process')
-NUMBERS = {'pid', 'guest_ms', 'icount', 'width', 'height', 'bpp', 'duration_ms', 'game_frames',
+NUMBERS = {'p10_us', 'gap_count', 'gap_dropped', 'start_ms', 'end_ms', 'pid', 'guest_ms', 'icount', 'width', 'height', 'bpp', 'duration_ms', 'game_frames',
            'presents', 'avg_milli', 'median_milli', 'p05_milli', 'p95_us',
            'samples', 'underruns', 'consumed_frames', 'non_silent_frames', 'input_id', 'latency_us',
            'latency_frames', 'counter', 'round_trips', 'count', 'system_writes', 'peak_bytes',
@@ -64,7 +72,7 @@ NUMBERS = {'pid', 'guest_ms', 'icount', 'width', 'height', 'bpp', 'duration_ms',
            'driver_failure'}
 INSTALLED_KINDS = ('file', 'directory', 'registry', 'link')
 LAUNCH_KINDS = ('start-menu', 'fixture-tree', 'command')
-KERNEL_KINDS = ('start', 'exit', 'crash', 'stub', 'refuse', 'load')
+KERNEL_KINDS = ('start', 'exit', 'crash', 'stub', 'refuse', 'load', 'demand')
 KERNEL_LINE_CAP = 256
 # Which guest segments and independent host checks each runner tier needs.
 # `gate` is the f5-17A whole-title verdict; `installers` and `titles` are the
@@ -116,9 +124,14 @@ class Parser:
         # Kernel `[win32]` serial lines (f5-16 diagnostics), kept per kind and bounded.
         self.kernel = {kind: [] for kind in KERNEL_KINDS}
         self.kernel_dropped = 0
+        self.guest_time = GuestTime()
+        self.clock = lambda: None
 
     def feed(self, raw):
         line = raw.removesuffix(b'\n').removesuffix(b'\r')
+        # guest_ms on this protocol is absolute g_ticks, never a duration.
+        clock_line = re.sub(rb'(?<![a-z_])guest_ms=', b'tick_ms=', line)
+        self.guest_time.observe({'boot': 0, 't': self.clock(), 'text': clock_line.decode('ascii', errors='replace')})
         if b'CIUKI_TEST' not in line:
             return None
         require(line.startswith(b'CIUKI_TEST ') and len(line) <= 240, 'malformed prefix or record exceeds 240 bytes')
@@ -209,6 +222,13 @@ class Parser:
             stages = self.loader_stages.setdefault(r['pid'], [])
             require(len(stages) < len(order) and r['stage'] == order[len(stages)], 'loader stage ordering')
             stages.append(r['stage'])
+        elif case == 'path':
+            require(r['kind'] in ('2d', '3d', 'network', 'audio', 'input', 'intro', 'exit') and
+                    r['status'] in ('PASS', 'FAIL', 'NOT_RUN'), 'invalid play path')
+        elif case == 'cpu':
+            require(all(re.fullmatch('[0-9]{1,10}', r[k]) for k in ('busy_ms', 'elapsed_ms')) and
+                    0 <= int(r['busy_ms']) <= int(r['elapsed_ms']) and int(r['elapsed_ms']) > 0,
+                    'invalid CPU counters')
         elif case == 'mode':
             require(0 < int(r['width']) <= 4096 and 0 < int(r['height']) <= 4096 and int(r['bpp']) in (8,16,24,32), 'invalid DirectDraw mode')
         elif case == 'frames':
@@ -281,7 +301,7 @@ class Parser:
                 observation['name'] = token
         if kind == 'start' and 'exe' not in observation:
             return None  # priority/check notes, not a process start
-        if len(self.kernel[kind]) >= KERNEL_LINE_CAP:
+        if len(self.kernel[kind]) >= (16384 if kind == 'demand' else KERNEL_LINE_CAP):
             self.kernel_dropped += 1
             return None
         self.kernel[kind].append(observation)
@@ -346,7 +366,7 @@ class Parser:
         return True
 
     def verdict(self, host, *, focus=False, uninstall=False, timeout=False, hardware=False,
-                policy=None, exit_codes=(0,), tier='gate', installer_exit_codes=(0,)):
+                policy=None, exit_codes=(0,), tier='gate', installer_exit_codes=(0,), optional_stubs=()):
         """Combine guest observations with independent host/operator evidence.
 
         Missing evidence never passes. Hardware policy must be a lead-disposed
@@ -362,7 +382,8 @@ class Parser:
             return {'outcome': 'not_run', 'reason': self.terminal['reason'], 'tier': tier}
         if self.outcome == 'fail':
             return {'outcome': 'fail', 'reason': 'guest_failure', 'tier': tier}
-        if any(r.get('case') == 'crash' or r.get('case') == 'stub' and r['handled'] == '0'
+        if any(r.get('case') == 'crash' or r.get('case') == 'stub' and r['handled'] == '0' and
+               (r.get('dll', '')+'!'+r['name'] if 'dll' in r else r['name']) not in optional_stubs
                or r.get('case') == 'loader' and r['status'] == 'FAIL' for r in self.records):
             return {'outcome': 'fail', 'reason': 'crash_stub_or_loader_failure', 'tier': tier}
         if self.kernel['crash']:

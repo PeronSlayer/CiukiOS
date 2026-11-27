@@ -71,7 +71,13 @@ enum w32_object_type {
      * QUERY(name=credential VA, maximum=sizeof(ciuki_credential)) copies the
      * frozen credential; result=required bytes, value=privilege bit mask.
      * Tokens cannot be inherited or transferred to another process. */
-    W32_OBJ_TOKEN
+    W32_OBJ_TOKEN,
+    /* fx-gap61 w32r3: FindFirstChangeNotification handle. Created by the
+     * file service (W32_F_WATCH), waitable: signalled while a change of the
+     * watched directory matching its filter happened since it was created
+     * or last re-armed (W32_F_WATCH_NEXT); stays signalled until re-armed
+     * (it is not auto-reset). Closed like any handle; the watch goes with it. */
+    W32_OBJ_CHANGE
 };
 enum w32_object_action {
     W32_OBJ_CREATE = 1,
@@ -133,7 +139,12 @@ struct ciuki_w32_message_args {
 /* SELECT: message.window=-1 means thread messages, otherwise exact HWND or
  * zero=all. Optional buffer/bytes is an array of <=256 matching HWNDs.
  * message.message/wparam are inclusive range bounds (0/0=all).
- * token input: REMOVE=1, SENT_ONLY=2. Output token identifies a sent record.
+ * token input: REMOVE=1, SENT_ONLY=2. Output token identifies a sent record;
+ * output bits is the QS class of a returned posted or input message
+ * (QS_POSTMESSAGE for PostMessage, QS_KEY/QS_MOUSE* for real input). POST
+ * keeps an input class (QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON, QS_HOTKEY)
+ * only from a thread of the target's own process; anything else is
+ * queued as QS_POSTMESSAGE.
  * STATUS returns changed QS bits in message.wparam and clears requested bits.
  * MARK sets synthetic wake bits for this or another same-process thread; the
  * mask is in message.wparam. QUIT is coalesced and bypasses retrieval filters. */
@@ -144,7 +155,9 @@ struct ciuki_w32_message_args {
 #define W32_MSG_QUIT 11u
 #define W32_MSG_START 12u /* start synchronous send, return token without blocking */
 /* INPUT_IDLE: token is a process handle. Query the initial GUI idle latch;
- * result is WAIT_OBJECT_0 or WAIT_TIMEOUT; invalid/non-GUI processes fail.
+ * result is WAIT_OBJECT_0 or WAIT_TIMEOUT (a GUI-subsystem process that has
+ * no queue yet is not idle: the caller keeps waiting); a console process or
+ * an invalid or exited process fails.
  * With tid=this thread and token=0, publish a yielding empty PeekMessage;
  * the kernel rechecks that this thread's entire input queue is empty. */
 #define W32_MSG_INPUT_IDLE 13u
@@ -183,7 +196,12 @@ struct ciuki_w32_service_args {
 #define W32_SVC_INPUT 6u
 #define W32_SVC_WAIT 7u /* native server: pid=timeout in ms, endpoint=0 */
 #define W32_SVC_NOTIFY 8u /* authenticated w32srv: pid=client, endpoint=tid */
-#define W32_SVC_SESSION 9u /* own thread: consume session notification latch */
+#define W32_SVC_SESSION 9u /* own thread: consume notification bits; SHELL_PENDING returns desktop PID in pid */
+#define W32_SVC_LISTEN 10u /* fx-acceptwake: registered native server: listening fd in endpoint */
+/* Native/Win32 client: service=DESKTOP, pid=timeout ms (INFINITE allowed),
+ * endpoint=0. Wait for the authenticated session desktop to register, then
+ * connect. No supplied PID is trusted. result=0/error=1460 on timeout. */
+#define W32_SVC_RECONNECT 11u
 _Static_assert(sizeof(struct ciuki_w32_object_args) == 72, "object wire");
 _Static_assert(sizeof(struct ciuki_w32_wait_args) == 56, "wait wire");
 _Static_assert(sizeof(struct ciuki_w32_apc_args) == 40, "APC wire");

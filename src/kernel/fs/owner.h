@@ -103,6 +103,10 @@ int owner_open_resume(struct owner_store *);
 void owner_close(struct owner_store *);
 int owner_request_decode(struct owner_request *, unsigned *op, const void *, size_t);
 int owner_request_encode(const struct owner_request *, unsigned op, void *, size_t, size_t *);
+/* Detached native-generation codecs only. The installed service continues
+ * using the layout-zero wrappers above; this is not a layout selector. */
+int owner_request_decode_layout(struct owner_request *, unsigned *, const void *, size_t, unsigned layout);
+int owner_request_encode_layout(const struct owner_request *, unsigned, void *, size_t, size_t *, unsigned layout);
 int owner_manifest_validate(struct owner_store *, const struct owner_request *);
 int owner_call(struct owner_store *, const struct security_subject *, const void *, size_t, void *, size_t, size_t *);
 int owner_recover(struct owner_store *);

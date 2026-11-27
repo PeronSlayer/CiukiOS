@@ -1,3 +1,4 @@
+#include "../boot_buffers_fixture.h"
 /* Actual owner provider over nested fixture FAT/VFS volumes. */
 #define CIUKI_CPU_H
 #include <stdint.h>
@@ -59,19 +60,25 @@ static int partitioned(void)
     static const uint8_t types[]={0x06,0x04,0x0e};
     for(unsigned i=0;i<3;i++){patch_type(&table,types[i]);assert(!dosvm_game_program_checked(2,false,&size,&step,&detail) && size==sizes[2]);}
     /* Removal edits the partition's FAT, then republishes the identity. */
-    assert(!dosvm_game_program(2,true,&size) && size==sizes[2] && !reservations && invalidations);
-    assert(dosvm_game_program(2,false,&size)==1 && !size);   /* pending marker, as the superfloppy case */
+    assert(!dosvm_game_program(2,true,&size) && size==sizes[2] && !reservations && !invalidations);
+    assert(dosvm_game_program(2,false,&size)==1 && size==sizes[2]);   /* pending marker, as the superfloppy case */
     assert(!vfs_delete(&table,"C:\\SYSTEM\\REMOVE2.PND"));
-    assert(dosvm_game_program_checked(2,false,&size,&step,&detail)==-FS_ENOENT && !strcmp(step,"program-tree"));
+    assert(dosvm_game_program_checked(2,false,&size,&step,&detail)==-FS_ENOENT && !strcmp(step,"gone"));
     assert(!dosvm_game_program(1,false,&size) && size==sizes[1]);
     assert(!dosvm_game_program(3,false,&size) && size==sizes[3]);
     vfs_table_destroy(&table);assert(!vfs_detach(&storage.vfs,2));vfs_destroy(&storage.vfs);
     cache_destroy(&storage.cache);fake_close(&disk);assert(!fs_host_contig_live);
-    puts("PASS fx-4 owner provider: 0Eh partition at LBA 63 (unified layout), 04h/06h, named refusal without a FAT partition, removal inside the partition");fflush(stdout);
+    puts("PASS fx-4 owner provider: 0Eh partition at LBA 63 (unified layout), 04h/06h, named refusal without a FAT partition, G10 removal record with the partition's first cluster");fflush(stdout);
     return 0;
 }
 int main(int argc,char **argv)
 {
+    struct program_buffers *bootmap_backing=program_storage;
+    program_storage=NULL;
+    uint32_t bootmap_size=1;const char *bootmap_step,*bootmap_detail;
+    assert(dosvm_game_program_checked(1,false,&bootmap_size,&bootmap_step,&bootmap_detail)==-ENOMEM);
+    assert(!bootmap_size && !strcmp(bootmap_step,"memory"));
+    program_storage=bootmap_backing;
     if(argc==3 && !strcmp(argv[2],"partitioned")){assert(!fake_open(&disk,argv[1]));return partitioned();}
     assert(argc==2 && !fake_open(&disk,argv[1]));
     assert(!cache_init(&storage.cache,128*1024));
@@ -87,9 +94,10 @@ int main(int argc,char **argv)
     assert(dosvm_game_program(2,true,&size)==-FS_EBUSY && writes==disk.writes);reserve_error=0;
     /* A live COW blocks cleanup, simulating failure after the game deletion. */
     int cow=vfs_open(&table,"C:\\SYSTEM\\DOS\\G2K1.COW",VFS_READ,VFS_DENY_ALL,0);assert(cow>=0);
-    assert(dosvm_game_program(2,true,&size)==-FS_EBUSY && !reservations && invalidations);
+    assert(dosvm_game_program(2,true,&size)==-FS_EBUSY && !reservations && !invalidations); /* fx-accuninst G10: the base is never written */
     struct fat_entry entry;assert(!vfs_stat(&table,"C:\\SYSTEM\\REMOVE2.PND",&entry));
-    assert(dosvm_game_program(2,false,&size)==1 && !size);
+    assert(dosvm_game_program(2,false,&size)==1 && size);   /* pending; the base copy is still there */
+    assert(!vfs_stat(&table,"C:\\SYSTEM\\DOS\\GONE2.FLG",&entry));
     assert(!vfs_close(&table,cow));
     assert(!dosvm_game_program(2,true,&size) && !reservations);
     assert(vfs_stat(&table,"C:\\SYSTEM\\DOS\\G2K1.COW",&entry)==-FS_ENOENT);
@@ -101,12 +109,14 @@ int main(int argc,char **argv)
     assert(!fat_mount(outer,&storage.cache,&disk.dev,0,disk.dev.capacity,false));
     assert(!fat_enable_write(outer));vfs_init(&storage.vfs);assert(!vfs_attach(&storage.vfs,2,outer));
     assert(!vfs_table_init(&storage.vfs,&table,2));
-    assert(dosvm_game_program(2,false,&size)==1 && !size);
+    assert(dosvm_game_program(2,false,&size)==1 && size);
     assert(!dosvm_game_program(2,true,&size));
     assert(!vfs_delete(&table,"C:\\SYSTEM\\REMOVE2.PND"));
     assert(dosvm_game_program(2,false,&size)==-FS_ENOENT);
+    uint32_t first=0;assert(dosvm_titles_gone_read(&table,2,&first)==1 && first>=2 && !invalidations);
+    assert(dosvm_titles_gone_read(&table,1,&first)==0);
     assert(!dosvm_game_program(1,false,&size) && size);
     vfs_table_destroy(&table);assert(!vfs_detach(&storage.vfs,2));vfs_destroy(&storage.vfs);
     cache_destroy(&storage.cache);fake_close(&disk);assert(!fs_host_contig_live);
-    puts("PASS owner provider: actual VFS seeks/read/write, write gate, prewrite reservation, FAT deletion, COW failure/retry, persistent pending identity, siblings");fflush(stdout);
+    puts("PASS owner provider: actual VFS seeks/read/write, write gate, prewrite reservation, G10 removal record (base unchanged), COW failure/retry, persistent pending identity, siblings");fflush(stdout);
 }

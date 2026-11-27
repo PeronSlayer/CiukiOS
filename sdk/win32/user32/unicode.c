@@ -98,7 +98,7 @@ WNDPROC u32_proc_decode(uintptr_t v, BOOL caller_wide, BOOL *wide) {
 
 /* ---- message translation ---------------------------------------------- */
 enum { PLAIN, IN_TEXT, OUT_TEXT, CHARACTER, CHARACTER_LOW, CREATE, LINE,
-       LIST_TEXT, DIALOG_CODE, RESULT_CHARACTER, ASK_FORMAT };
+       LIST_TEXT, DIALOG_CODE, RESULT_CHARACTER, ASK_FORMAT, MDI_CREATE };
 static BOOL list_strings(HWND h, UINT m) {
   struct u32_window *w = u32_window(h);
   if (!w)
@@ -114,6 +114,8 @@ static int kind(HWND h, UINT m) {
   case WM_NCCREATE:
   case WM_CREATE:
     return CREATE;
+  case WM_MDICREATE: /* fx-mdi: MDICREATESTRUCTA/W */
+    return MDI_CREATE;
   case WM_SETTEXT:
   case 0x1au: /* WM_SETTINGCHANGE / WM_WININICHANGE */
   case 0x1bu: /* WM_DEVMODECHANGE */
@@ -224,8 +226,38 @@ LRESULT u32_convert(BOOL to_wide, u32_caller call, void *context, HWND h,
     }
     copy.lpszName = name;
     copy.lpszClass = klass;
+    /* fx-mdi: an MDI child's lpCreateParams is its MDICREATESTRUCT, whose
+     * class and title take the converted strings too (Wine 10.0
+     * user32/winproc.c, WM_CREATE of a WS_EX_MDICHILD window). */
+    MDICREATESTRUCTA mdi;
+    struct u32_window *w = u32_window(h);
+    if (w && (w->exstyle & WS_EX_MDICHILD) && copy.lpCreateParams) {
+      mdi = *(const MDICREATESTRUCTA *)copy.lpCreateParams;
+      mdi.szClass = klass;
+      mdi.szTitle = name;
+      copy.lpCreateParams = &mdi;
+    }
     LRESULT r = call(context, h, m, wp, (LPARAM)&copy);
     u32_text_free(name);
+    u32_text_free(klass);
+    return r;
+  }
+  case MDI_CREATE: {
+    if (!lp)
+      break;
+    /* MDICREATESTRUCTA and MDICREATESTRUCTW share one layout. */
+    MDICREATESTRUCTA copy = *(const MDICREATESTRUCTA *)lp;
+    void *title = copy.szTitle ? text_copy(to_wide, (LPARAM)copy.szTitle) : 0;
+    void *klass = copy.szClass ? text_copy(to_wide, (LPARAM)copy.szClass) : 0;
+    if ((copy.szTitle && !title) || (copy.szClass && !klass)) {
+      u32_text_free(title);
+      u32_text_free(klass);
+      return 0;
+    }
+    copy.szTitle = title;
+    copy.szClass = klass;
+    LRESULT r = call(context, h, m, wp, (LPARAM)&copy);
+    u32_text_free(title);
     u32_text_free(klass);
     return r;
   }
@@ -303,11 +335,16 @@ LRESULT u32_call_proc(WNDPROC proc, BOOL proc_wide, BOOL msg_wide, HWND h,
   return u32_convert(!!proc_wide, invoke_proc, &c, h, m, wp, lp);
 }
 LRESULT u32_invoke_w(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+  struct u32_child_outline *outline __attribute__((cleanup(u32_child_outline_resume))) =
+      u32_child_outline_suspend();
   struct u32_window *w = u32_window(h);
   if (!w)
     return 0;
-  if (m == U32_DESTROY)
+  if (m == U32_DESTROY || m == U32_FOREGROUND || m == U32_REFRAME || U32_FOREIGN_REQUEST(m))
     return u32_invoke(h, m, wp, lp);
+  LRESULT request;
+  if (m == WM_COPYDATA && u32_winpos_request(h, lp, &request)) /* fx-xprocwin */
+    return request;
   struct {
     LPARAM lParam;
     WPARAM wParam;
@@ -338,7 +375,10 @@ LRESULT W32API CallWindowProcW(WNDPROC proc, HWND h, UINT m, WPARAM wp,
 BOOL W32API IsWindowUnicode(HWND h) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
-  return w && w->unicode;
+  struct w32r_window v;
+  if (!w) /* fx-xprocwin: another process's window (Wine 10.0 is_window_unicode asks the server) */
+    return u32_foreign(h, &v) && (v.state & W32R_WINDOW_UNICODE);
+  return w->unicode;
 }
 
 /* ---- classes -------------------------------------------------------------- */
@@ -463,6 +503,10 @@ int W32API GetClassNameW(HWND h, WCHAR *out, int n) {
     return 0;
   return (int)u32_to_wide(out, (UINT)n, name, k);
 }
+UINT W32API RealGetWindowClassW(HWND h, WCHAR *out, UINT n) {
+  U32_GUARD;
+  return (UINT)GetClassNameW(h, out, (int)n);
+}
 uintptr_t W32API GetClassLongW(HWND h, int index) {
   U32_GUARD;
   struct u32_window *w = u32_window(h);
@@ -517,9 +561,15 @@ LONG W32API SetWindowLongW(HWND h, int index, LONG value) {
   struct u32_window *w = u32_window(h);
   if (w && index == GWL_WNDPROC) {
     LONG old = GetWindowLongW(h, index);
+    if (!value) {
+      w->unicode = 1;
+      u32_sync_window(w);
+      return old;
+    }
     BOOL wide;
     w->proc = u32_proc_decode((uintptr_t)(DWORD)value, 1, &wide);
     w->unicode = wide;
+    u32_geometry_touch(); /* fx-xprocwin: IsWindowUnicode of another process */
     return old;
   }
   LONG v = value;
@@ -532,7 +582,7 @@ int W32API GetWindowTextW(HWND h, WCHAR *out, int n) {
   if (!out || n <= 0)
     return 0;
   out[0] = 0;
-  if (u32_window(h))
+  if (u32_window(h) && u32_window(h)->pid == u32_pid()) /* fx-wormsauto: see GetWindowTextA */
     return (int)SendMessageW(h, WM_GETTEXT, (WPARAM)n, (LPARAM)out);
   char text[256];
   int k = GetWindowTextA(h, text, sizeof(text));
@@ -540,7 +590,7 @@ int W32API GetWindowTextW(HWND h, WCHAR *out, int n) {
 }
 int W32API GetWindowTextLengthW(HWND h) {
   U32_GUARD;
-  if (u32_window(h))
+  if (u32_window(h) && u32_window(h)->pid == u32_pid()) /* fx-wormsauto: see GetWindowTextA */
     return (int)SendMessageW(h, WM_GETTEXTLENGTH, 0, 0);
   return GetWindowTextLengthA(h);
 }
@@ -625,13 +675,23 @@ static BOOL local(HWND h) {
   struct u32_window *w = u32_window(h);
   return w && w->tid == u32_tid();
 }
+/* fx-sshchk round 6: HWND_BROADCAST of the Unicode calls, every process's
+ * top-level windows (messages.c u32_broadcast); each window gets the
+ * Unicode call, converted for an ANSI or remote window as usual. */
+LRESULT W32API SendMessageTimeoutW(HWND, UINT, WPARAM, LPARAM, UINT, UINT, uintptr_t *);
+BOOL W32API SendNotifyMessageW(HWND, UINT, WPARAM, LPARAM);
+static void send_w_each(HWND h, const struct u32_broadcast_call *c) { SendMessageW(h, c->m, c->wp, c->lp); }
+static void timeout_w_each(HWND h, const struct u32_broadcast_call *c) {
+  uintptr_t ignored = 0;
+  SendMessageTimeoutW(h, c->m, c->wp, c->lp, c->flags, c->ms, &ignored);
+}
+static void notify_w_each(HWND h, const struct u32_broadcast_call *c) { SendNotifyMessageW(h, c->m, c->wp, c->lp); }
+static void post_w_each(HWND h, const struct u32_broadcast_call *c) { PostMessageW(h, c->m, c->wp, c->lp); }
 LRESULT W32API SendMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
-  if (h == (HWND)(uintptr_t)0xffff) {
-    for (UINT i = 0; i < U32_WINDOWS; i++)
-      if (u32_windows[i].handle && !u32_windows[i].parent)
-        SendMessageW(u32_windows[i].handle, m, wp, lp);
-    return 1;
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = send_w_each};
+    return u32_broadcast(&c);
   }
   if (local(h))
     return u32_invoke_w(h, m, wp, lp);
@@ -654,6 +714,14 @@ LRESULT W32API SendMessageTimeoutW(HWND h, UINT m, WPARAM wp, LPARAM lp,
   U32_GUARD;
   if (flags & ~0x2bu)
     return u32_fail(87);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .flags = flags, .ms = ms, .each = timeout_w_each};
+    if (!u32_broadcast(&c))
+      return 0;
+    if (result)
+      *result = 1;
+    return 1;
+  }
   if (local(h)) {
     LRESULT r = u32_invoke_w(h, m, wp, lp);
     if (result)
@@ -672,6 +740,12 @@ static LRESULT notify_a(void *unused, HWND h, UINT m, WPARAM wp, LPARAM lp) {
 }
 BOOL W32API SendNotifyMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY, as SendNotifyMessageA */
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = notify_w_each};
+    return u32_broadcast(&c);
+  }
   if (local(h)) {
     u32_invoke_w(h, m, wp, lp);
     return 1;
@@ -692,6 +766,12 @@ static WPARAM posted(UINT m, WPARAM wp, BOOL to_wide) {
 }
 BOOL W32API PostMessageW(HWND h, UINT m, WPARAM wp, LPARAM lp) {
   U32_GUARD;
+  if (u32_sync_only_message(m, wp)) /* fx-sshchk round 7: ERROR_MESSAGE_SYNC_ONLY, as PostMessageA */
+    return u32_fail(1159);
+  if (u32_is_broadcast(h)) {
+    struct u32_broadcast_call c = {.m = m, .wp = wp, .lp = lp, .wide = 1, .each = post_w_each};
+    return u32_broadcast(&c);
+  }
   return PostMessageA(h, m, posted(m, wp, 0), lp);
 }
 BOOL W32API PostThreadMessageW(DWORD tid, UINT m, WPARAM wp, LPARAM lp) {
@@ -725,7 +805,7 @@ LRESULT W32API DispatchMessageW(const MSG *m) {
     return DispatchMessageA(&copy);
   }
   LRESULT r = u32_invoke_w(m->hwnd, m->message, m->wParam, m->lParam);
-  u32_flush();
+  u32_dispatch_after(m); /* fx-sfix-r7: the same post-processing as DispatchMessageA */
   return r;
 }
 BOOL W32API CallMsgFilterW(MSG *msg, int code) {
@@ -782,6 +862,39 @@ BOOL W32API SystemParametersInfoW(UINT action, UINT param, void *value,
   U32_GUARD;
   uint8_t a[340], *w = value;
   switch (action) {
+  case 66: case 67: { /* HIGHCONTRASTW contains a pointer, not inline characters. */
+    struct hc_record { UINT cb; DWORD flags; void *scheme; };
+    if(!value || param!=sizeof(struct hc_record) || w32_u32(value)!=sizeof(struct hc_record)) return u32_fail(87);
+    struct hc_record *wide=value, ansi={sizeof(ansi),wide->flags,0};
+    if(action==66) {
+      static WCHAR name[64];
+      if(!SystemParametersInfoA(action,sizeof(ansi),&ansi,flags)) return 0;
+      u32_to_wide(name,64,ansi.scheme,-1);
+      wide->flags=ansi.flags; wide->scheme=name; return 1;
+    }
+    char *name=wide->scheme ? u32_narrow(wide->scheme) : 0;
+    if(wide->scheme && !name) return 0;
+    ansi.scheme=name;
+    BOOL ok=SystemParametersInfoA(action,sizeof(ansi),&ansi,flags);
+    u32_text_free(name); return ok;
+  }
+  case 62: case 63: { /* fx-bc-acc1: SERIALKEYSW, two string pointers */
+    struct sk_record { UINT cb; DWORD flags; void *active, *port; UINT baud, state, reserved; };
+    if(!value || param!=sizeof(struct sk_record) || w32_u32(value)!=sizeof(struct sk_record)) return u32_fail(87);
+    struct sk_record *wide=value, ansi=*wide;
+    ansi.cb=sizeof(ansi);
+    if(action==62) {
+      static WCHAR port[8];
+      if(!SystemParametersInfoA(action,sizeof(ansi),&ansi,flags)) return 0;
+      if(ansi.active) u32_to_wide(port,8,ansi.active,-1);
+      *wide=ansi; wide->active=ansi.active ? port : 0; return 1;
+    }
+    char *active=wide->active ? u32_narrow(wide->active) : 0;
+    if(wide->active && !active) return 0;
+    ansi.active=active;
+    BOOL ok=SystemParametersInfoA(action,sizeof(ansi),&ansi,flags);
+    u32_text_free(active); return ok;
+  }
   case 31: /* SPI_GETICONTITLELOGFONT */
     if (!w)
       return u32_fail(87);

@@ -71,6 +71,23 @@ Alpha blending is clipped to the damaged region; a stationary pointer is
 untouched by unrelated damage. Client ARGB cursors keep their own alpha.
 See `docs/validation/f2-99-cursors.md` for the hardware source comparison.
 
+## Animated busy and working cursors (fx-t31-ui, 2026-11-08)
+
+`ciuki_busy.ani` and `ciuki_working.ani` animate the Standard scheme's Busy
+(IDC_WAIT) and Working in Background (IDC_APPSTARTING) roles. They are the
+committed `ciuki/busy.svg` and `ciuki/arrow_busy.svg` drawings with their
+segmented wheel turned in 45 degree steps (8 frames, 6 jiffies = 100 ms
+each, RIFF `ACON` with `anih` and `LIST`/`fram` of 32x32 32 bpp CUR frames);
+the arrow and hotspots never move. Opaque pixels use the black/white
+thresholds above and the software shadow is carried as translucent black,
+so the hardware pointer shows every frame (the shadow stays software only).
+`ciuki_ani.h` embeds both files. Reproduce or check:
+
+```sh
+python3 scripts/cursors/build_ciuki_ani.py
+python3 scripts/cursors/build_ciuki_ani.py --check
+```
+
 ## Retained third-party material
 
 The inactive DMZ-White imports are CC BY-SA 3.0, Copyright 2007–2010 Novell,
@@ -87,3 +104,27 @@ it does not generate the active Ciuki header.
 Its Tango, Classic and 3D Contrast drawings retain their Public Domain
 notices. The Tango scheme follows the Tango Desktop Project style guidance;
 the icon authors and release notice remain in `assets/icons/`.
+
+## Pointer schemes and animation (fx-shell-gaps6 A)
+
+Mouse > Pointers offers the Windows Standard, Large, Extra Large, Inverted,
+Animated Hourglasses and 3D-style variants using this project's free artwork.
+Extra Large uses a 64x64 software cursor; imported cursors retain their alpha.
+Browse replaces one role; Save As and Delete manage four user scheme slots
+in each user's desktop.cfg. The existing Accessibility choices remain a
+subset. See `docs/design/pointer-schemes.md` for format limits and fallback.
+
+`hourglass.ani` and `working.ani` are free original MIT hourglass animations
+from the source art in `scripts/cursors/build_hourglass.py`; the working
+variant combines it with the retained Public Domain Classic arrow source
+from `scripts/build_cursors.py`. No Windows artwork is redistributed.
+`hourglass.h` embeds the exact same files for the supplied schemes, so their
+animation works even without a filesystem read. Reproduce/check all three:
+
+```sh
+python3 scripts/cursors/build_hourglass.py
+python3 scripts/cursors/build_hourglass.py --check
+```
+
+The compositor advances frames on its existing turn and sleeps until the
+next frame boundary. Static or hidden cursors add no animation deadline.

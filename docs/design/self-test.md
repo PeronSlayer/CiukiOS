@@ -14,7 +14,11 @@
   (parser); sec-user-06: `src/kernel/lib/pbkdf2.c` (the account service's KDF), the figure
   hand-off in `src/kernel/core/syscall.c`, the attention entry `input_selftest_attention` in
   `src/kernel/drivers/i8042.c` and LOGON's one automatic menu return
-  (`apps/logon/coordinator.c`).
+  (`apps/logon/coordinator.c`); fx-selftest2 ([directive](../directives/fx-selftest2.md),
+  [validation](../validation/fx-selftest2.md)): `apps/desktop/selftest_frames.c` (the desktop's
+  display scripts), `fbdev_selftest` (`drivers/fbdev.c`), `display_present_selftest`
+  (`core/display_present.c`), `cpu_totals_snapshot` (`core/cpustat.c`) and the Savage
+  `display_driver.evidence` hook (`drivers/video/s3savage/savage2d.c`).
 
 ## 1. Entry
 
@@ -69,6 +73,16 @@ flag bit 23 is set) and:
   `[selftest] registry_backup backup_ms=<n> result=<errno> bytes=<n> files=<n>`; the kernel
   (`core/syscall.c` `sys_debug_write`) hands such a line to `selftest_submit` only during a T boot
   and only from the desktop process (`supervisor_desktop_pid`);
+- fx-selftest2: on `accel-state` draws two full-screen damage frames (each frame re-queries the
+  engine and relearns the VRAM cache rows) and answers
+  `[selftest] desktop_accel caps=<n> vram_rows=<n> pointer=hw|sw|hiding shown=<0|1> accel=<0|1>
+  frames=<n> complete=<0|1>`; on `frame-test` draws four full-screen damage frames, then moves
+  the topmost ordinary window (the self-test's DOS box) 24 pixels a frame for 16 frames across
+  the wider free side and back where it was, and answers `[selftest] desktop_frames full=<n>
+  full_composite_us= full_present_us= move=<n> move_composite_us= move_present_us= move_copies=
+  move_bytes= window=<w>x<h>|none step=<dx> complete=<0|1>` (per-frame means of the compositor's
+  own `desk_frame_stats` deltas; a script ends incomplete after 10 s). Both answers use the same
+  hand-off as `registry_backup` (`selftest_request_figure` forgets the previous answer);
 - on `Self-test complete: ...` or `Self-test stalled in ...` shows one dialog titled
   `CiukiOS self-test` naming `C:\SYSTEM\LOGS\SELFTEST.LOG` (information icon when nothing failed,
   warning otherwise).
@@ -79,8 +93,9 @@ Each check has a bound and returns PASS, FAIL or SKIP with its figures. The mode
 that returns after its bound (`deadline_exceeded=1 limit_ms=<bound>`, measured figures kept).
 Every check skips with a reason when its device or subsystem is absent, so the same image runs on
 every supported machine. The table is `selftest_phase1` and `selftest_phase2` in
-`selftest_checks.c`; the bounds add up to 599 s in the worst case, while the host T23 profile
-completes in about 30 s of check time plus the real desktop, 3D and DOS start-up times.
+`selftest_checks.c`; the bounds add up to 719 s in the worst case (fx-selftest2 added 114 s, fx-gap61 `dos.mode` 5 s
+and `network.adapters` 1 s; twelve minutes is the documented ceiling), while the host T23 profile completes in about 53 s of
+check time plus the real desktop, 3D and DOS start-up times.
 
 | Check | Bound | What it observes | PASS / SKIP |
 | --- | --- | --- | --- |
@@ -89,20 +104,25 @@ completes in about 30 s of check time plus the real desktop, 3D and DOS start-up
 | `display.info` | 2 s | mode, geometry, VBE version, VRAM, mode count, EDID panel size (first detailed timing), bound driver and PCI id; Details: OEM strings and the loader's mode list | SKIP no framebuffer |
 | `display.mode_640x480x8` | 12 s | BIOS VBE 4F02 set of the listed 640x480x8 linear mode (Warcraft II's resolution) through the H page transaction, 300 ms on the panel, restore of the desktop mode | PASS set, geometry and exact restore; SKIP not listed / is the desktop mode |
 | `display.mode_640x480x32` | 12 s | the same for 640x480x32 | as above |
-| `desktop.start` | 90 s | desktop process and its first full frame of the current mode generation | FAIL without a desktop (then the full-screen summary) |
+| `desktop.start` | 90 s | desktop process and its first full frame of the current mode generation; then, within the same bound, the logon session's desktop owning the display (`session`, `session_ms`: the trusted logon screen draws first, autologon follows on a first boot) | FAIL without a desktop (then the full-screen summary) |
 | `power.apm` | 25 s | APM discovery result: state, connected, version, flags, capabilities, units, last BIOS function and error, the last firmware-VM fault | PASS connected; SKIP no APM BIOS or ACPI owner |
 | `power.acpi_s5` | 10 s | RSDP, the parsed `\_S5` soft-off data (PM1a/b control ports, SLP_TYPa/b, SMI command, ACPI enable, SCI, FADT flags), qualification state, AC/battery; read only, never enters S5 | PASS PM1a control known; SKIP no ACPI or policy |
 | `power.thinkpad_ec` | 3 s | SMBIOS verdict, vendor, product, BIOS, EC poll interval, master volume in the EC | SKIP not a ThinkPad |
 | `display.3d_qualification` | 60 s | the Savage background qualification, forced on a T boot (as `3d=probe`) and awaited: result, reason, marker, error, elapsed time, packets/triangles/copies, optional gates, heap and VRAM; Details: every phase with its duration and error. Not scheduled within 15 s (the 2D activation schedules it): FAIL `not_scheduled` with the 2D engine state | PASS qualified; SKIP not 5333:8c2e |
 | `display.gl_draw` | 10 s | one 64x64 triangle through the production render3d service with a hardware-required context on the display worker, read back: stage, hardware, expected/actual centre pixel, time | PASS hardware and pixel exact; SKIP no 3D backend or not qualified |
-| `display.2d_engine` | 3 s | 2D engine kind, ready, native use, quarantine, native/software operation counters (Details per operation) | PASS native engine used; SKIP no driver or disabled |
-| `display.fs_640x480x8` | 20 s | the DOS full-screen display transaction without a guest for VBE 101h with the current policy (native provider or video BIOS with its 4F04 state): enter, 500 ms, leave, desktop repaint, exact desktop layout | SKIP no desktop or 101h not supported |
-| `display.fs_320x200x8` | 20 s | the same for BIOS mode 13h | SKIP no desktop |
+| `display.2d_engine` | 3 s | 2D engine kind, ready, native use, quarantine, native/software operation counters (Details per operation) | PASS native engine used; SKIP no driver (also the software DIB engine when no native driver binds, as on QEMU's standard VGA) or disabled |
+| `display.fs_640x480x8` | 20 s | the DOS full-screen display transaction without a guest for VBE 101h with the current policy (native provider or video BIOS with its 4F04 state): enter, 500 ms, leave, desktop repaint, exact desktop layout | SKIP no desktop, no logon session owning the display (`no_session`) or 101h not supported |
+| `display.fs_320x200x8` | 20 s | the same for BIOS mode 13h | SKIP no desktop or no logon session |
 | `display.vbe_state` | 1 s | VBE 4F04 state size (BX*64) against the 16 KiB state area, query/save/restore counts and results of the full-screen transactions above | PASS round trip; SKIP the firmware state was not used |
 | `dos.window` | 90 s | the desktop starts `/Programs/dosbox` on request; the VM reaches the `C:\...>` prompt with input focus | SKIP no desktop |
 | `dos.fullscreen_13h` | 25 s | types `\FSTEST.COM`; at its mode 13h stage enters full screen through `dosvm_fullscreen_enter` (Alt+Enter's path), holds 1 s, leaves; enter/leave/repaint times, provider, return to the window | SKIP no DOS window |
 | `dos.fullscreen_101h` | 25 s | one key moves FSTEST to VBE 101h (banked 640x480x8); the same round trip | SKIP no DOS window, windowed by policy |
+| `display.win32_mode` | 20 s | fx-selftest2: the display transaction of a Win32 display lease without a client (`display_present_selftest`: suspend the desktop's grant, hide the cursor, `display_set_for_present(desktop, mode, delegated)`, the 3D native preparation, 500 ms, the desktop mode back, resume, the revoke's repaint request): 1024x768x32, or, when that is the desktop's own layout (a lease of it sets no mode), 640x480x32 (112h) then 640x480x16 (111h), Quake III Demo's leases on the T23; each step's result and time, the lease geometry, the last `mode_failure` stage | PASS set, geometry, exact restore and repaint; SKIP no desktop, no session or no listed mode |
+| `display.accel_after` | 25 s | fx-selftest2: after the forced 3D qualification, the DOS and VBE full screens and the lease: the accelerator settled (`fbdev_selftest`), then the desktop's own `desktop_accel` answer; kernel capabilities and offscreen rows, the desktop's capabilities, VRAM cache rows and pointer owner; during the run: accelerator stop failures and abandons (fx-accellost `continuation=abandon`), quarantine latches and permanent blocks, failed mode sets, recovery attempts, Savage stop resets; the engine state; a failed 3D qualification's `r3d=<reason>:<register>:<value>` (fx-accellost `state_unreadable`); Details: stop and stop-reset errors, the last mode failure, the last recovery trigger and reason | FAIL abandoned, quarantined (now or during the run), a stop or mode set failed (fx-q3exit round 2: only final stop failures; a transient refusal that a later attempt of the change settled is reported as `stop_retried=<n>` and passes), or the desktop unaccelerated (no capability, no cache rows while the kernel offers them, a software pointer while the engine offers the cursor); SKIP no native driver or disabled |
+| `display.pointer` | 6 s | fx-selftest2: the desktop's pointer owner and the bound driver's read-back of the hardware cursor enable (`display_driver.evidence`: Savage CR45 bit 0, the bit its `cursor_show` writes and verifies, read with its own accessor under the presenter) | FAIL a software pointer with the hardware cursor on (the frozen copy), or a shown hardware pointer with it off; SKIP no native driver, no read-back hook, not readable now, no desktop answer |
+| `desktop.frame_time` | 15 s | fx-selftest2: the desktop's `frame-test` script: composite and present microseconds per full-screen damage frame and per window-move frame, engine copies and CPU-uploaded bytes per move frame (Details: the desktop's answer) | FAIL a move frame above 16,667 us (one 60 Hz frame), a full frame above 0.5 us per pixel (393 ms at 1024x768), no answer or an incomplete script; a missing window leaves the full frames only; SKIP no desktop or session |
 | `dos.return` | 30 s | Enter (at most three times) ends FSTEST, `EXIT` closes the VM; VM count back to the baseline and the box's temporary overlay file gone | FAIL forced stop, VM left or overlay left |
+| `dos.mode` | 5 s | fx-gap61 DOS-9, no reboot: the CiukiDOS mode payload in `/System/DOS` (KERNEL.SYS between 1 KiB and the loader's 1FA00h bytes, COMMAND.COM, REALDOS.COM, WIN.COM, CIUKIDSK.SYS), DOSBOOT.CFG absent or disarmed, and the first whole-disk sector of UNIFIED.IMG read below every cache equal to the file's first sector (the map CIUKIDSK.SYS addresses) | FAIL payload missing, selector armed or malformed, map error or sector mismatch; SKIP no system volume |
 | `security.registry_backup` | 12 s | sec-user-06, lead decision S2-6: the desktop's synchronous Registry Checker backup through the SYSTEM registry broker (an administrator's BACKUP, the work of the daily backup) against the 5 s deadline of the desktop's request (`sdk/libreg/transport.c`): answer, wait, `backup_ms`, result, bytes | PASS answered in time; FAIL over the deadline or failed; SKIP no desktop, no answer, or a session that is not an administrator's |
 | `security.lock_latency` | 10 s | sec-user-06, contract 4.3: the trusted gate on this machine. The check asks the input driver for the transition of a physical Ctrl+Alt+Del (`input_selftest_attention` in `drivers/i8042.c`: the trusted input domain with its ATTENTION event, then the kernel's attention entry; refused outside a T boot and before the LOGON role, logged as `[input] self-test secure attention`, and listed with its single caller in the attention census of `test_secure_gate.py`); LOGON shows its security menu and, on a T boot only, returns from it by itself once (`apps/logon/coordinator.c`). Figures from `grants_console_timing`: conceal to the neutral black frame and to the first trusted frame, activation to the session's first frame, their maxima over the boot; `standby=not_run` (Stand by and resume lock through the same gate with reason resume; their figures are the `[security] console concealed/restored` records of a manual trial) | PASS concealed and restored; FAIL not concealed or not restored; SKIP no desktop or no trusted LOGON |
 | `optical.drive` | 25 s | ATAPI drive identity (model, firmware, channel, unit, packet size, DMA), media state, readiness stage, sense | SKIP no optical drive |
@@ -111,11 +131,14 @@ completes in about 30 s of check time plus the real desktop, 3D and DOS start-up
 | `audio.silent_stream` | 6 s | 0.5 s of digital silence through the mixer, drained: frames, time, underruns, IRQs (nothing audible) | SKIP no device |
 | `audio.midi` | 4 s | MIDI synthesizer allocation with one All Notes Off (Control Change 123) message | SKIP no device or output rate |
 | `network.nic` | 2 s | adapter, driver, MAC, state, link, frame counters | SKIP no adapter or disabled |
+| `network.adapters` | 1 s | fx-gap61 NW-1: every PCI network controller (class 02h), bound or not: location, vendor:device, subsystem vendor:device, revision, class, binding driver (`none` when unbound), running, quarantined (one detail line each; the first adapter's IDs in the figures). The IDs an NDIS miniport profile is keyed on (ND13, `docs/design/ndis-miniport-host-contract.md`), measured on the machine | PASS at least one controller recorded (a recording check: the driver's health is `network.nic`'s verdict); SKIP no network controller |
 | `network.dhcp` | 30 s | waits for the DHCP lease when the link is up and DHCP is configured | SKIP no adapter, link down or static address |
 | `usb.controllers` | 10 s | controllers by kind (UHCI/OHCI/EHCI), ready, quarantined, after their port scan (Details per controller) | SKIP no controller |
 | `usb.devices` | 2 s | present, configured and quarantined devices (Details per device) | SKIP no device |
 | `storage.ata` | 2 s | ATA/ATAPI units, DMA and UDMA mode, errors, retries (Details per unit) | SKIP no ATA unit |
+| `storage.large_read` | 30 s | fx-selftest2: the largest file of `C:` (a depth-first walk of at most four levels, 6,000 entries and 5 s; `FluidR3_GM.sf2`, 148 MB, in the canonical image), 48 open, seek, 28-byte read and close cycles 4 KiB apart near its end through the native description path (`px_open_locked` + `file_io_locked`) and, in a run that started a DOS VM, the legacy table path of INT 21h 3Fh and the unified IFS (`vfs_open`/`vfs_seek`/`vfs_read`); per path the first read's chain steps (`fs_read_evidence`), the maximum steps of a reopen, the maximum and mean read time | FAIL a reopen above 32 chain steps (fx-chainwalk: one checkpoint stride) or a read above 100 ms, a read error; SKIP no system volume or no file of 1 MiB |
 | `security.kdf` | 8 s | sec-k08, U6-6: up to five PBKDF2-HMAC-SHA-256 derivations of the ACCOUNT service's work factor (10,000 iterations, `ciuki/pbkdf2.h`, byte-identical to `acct_derive` by H13) on a fixed non-secret input while the desktop runs: `iterations runs min_ms median_ms max_ms target_ms=1000` | PASS with measured figures; `warning=WARN` above the 1000 ms median target (K8-4), no CPU-dependent failure; stop sampling when another run would exceed the bound |
+| `system.idle` | 18 s | fx-selftest2: after the boot log's queue drained and 2 s, 10 s of the idle desktop: idle, device, IRQ, interactive and normal per mille and context switches per second from the scheduler's cumulative window counters (`cpu_totals_snapshot`), boot-log bytes and writes in the window | FAIL idle under 850 per mille, device work over 50, more than 3,000 switches a second, more than 64 KiB of boot log (every exceeded bound is named); SKIP no desktop |
 | `serial.records` | 1 s | UART records accepted/sent/queued/dropped during the run | FAIL evidence records lost; SKIP no UART |
 | `memory.end` | 3 s | the memory figures again, heap and page-allocator refusals during the run, free-page delta | FAIL ledger mismatch or an allocation refused |
 
@@ -127,7 +150,11 @@ drivers' own entry points and read their existing state (`hardware_check`, `disp
 (desktop frames, pending repaint, last refusal and provider), `render3d_qualification_report`
 (qualification outcome and phases, implemented by the driver-private Savage owner, so the generic
 check table names no chip family, DM12), `apm_platform_selftest`, `power_s5_fallback_data`,
-`kheap_ledger.refused` and `pmm_refusals`.
+`kheap_ledger.refused` and `pmm_refusals`; fx-selftest2 adds `fbdev_selftest` (the accelerator's
+session counters and the bound driver's `display_driver.evidence`), the mode-failure and refusal
+counts of `display_selftest_info`, the failed phase's register and value in
+`render3d_qualification_report`, `display_present_selftest` and `cpu_totals_snapshot` (the
+cumulative counters of the `[cpu]` window record).
 
 ## 4. Report format
 
@@ -196,10 +223,12 @@ check, SKIP without reason, log/serial differences) or unreadable.
   qualification's crash-guard marker (set and cleared by the driver, as on a `3d=probe` boot), and
   the DOS box's temporary copy-on-write file (`C:\SYSTEM\DOS\*.COW`, created and deleted by the
   VM itself; `dos.return` fails if it is left behind). No check opens a file writable; the host
-  harness asserts it.
-- **Settings.** Nothing is saved: display mode sets are the H page transaction and the DOS
-  full-screen transaction, both restoring the exact desktop layout; the DOS box applies no
-  property; network and audio settings are only read.
+  harness asserts it. `storage.large_read` opens the largest file read-only, deny none, through
+  a kernel description and a legacy table, and creates no file.
+- **Settings.** Nothing is saved: display mode sets are the H page transaction, the DOS
+  full-screen transaction and the Win32 lease transaction (`display.win32_mode`), all restoring
+  the exact desktop layout; the DOS box applies no property; network and audio settings are only
+  read. `desktop.frame_time` moves the self-test's DOS box and puts it back where it was.
 - **Power.** No check powers off, suspends or reboots: `power.acpi_s5` reads the parsed `\_S5`
   data only, `power.apm` reads the discovery result.
 - **Sound.** The stream is digital silence and the MIDI message is All Notes Off.
@@ -207,7 +236,7 @@ check, SKIP without reason, log/serial differences) or unreadable.
   LOGON returns to the desktop by itself once per T boot (a Ctrl+Alt+Del the owner presses earlier
   in the same T boot would take that one return, and the check then reports `not_restored`).
 - **Absent devices** skip with a reason; the host harness runs the whole table on a machine with
-  no framebuffer, desktop or devices: 30 SKIP, `memory.*` and `security.kdf` PASS and
+  no framebuffer, desktop or devices: 36 SKIP, `memory.*` and `security.kdf` PASS and
   `desktop.start` FAIL.
 
 ## 6. Host tests
@@ -223,7 +252,15 @@ check, SKIP without reason, log/serial differences) or unreadable.
   scheduled, and on the T23 profile (S3 SuperSavage, 1024x768 panel, ATAPI CD
   without a disc on the secondary channel, three ICH3-M UHCI controllers, AC'97, APM 1.2, ACPI,
   ThinkPad EC, a DOS box running FSTEST); every check inside its bound, no writable open, the
-  overlay rule;
+  overlay rule; fx-selftest2: the whole table in the state of the T23 trial of image 74f361b1
+  (each basic FAILs with the trial's reason; `TRIAL.LOG` feeds the parser) and every basic's
+  thresholds at their edges and skip reasons;
+- `tests/host/desktop/test_accel.py` `test_selftest_frames`: the desktop's display scripts through
+  the production compositor (engine and software moves, no window, a frame that never comes);
+- `tests/host/test_display_driver_model.py` `test_savage_accellost`: `fbdev_selftest`'s counters and
+  the Savage cursor read-back in the replay of the trial's 3D fault and refused stops;
+- `tests/host/test_presenter_display.py` `test_mode_transactions`: `display_present_selftest`
+  through the real lease, display service and fbdev transactions;
 - the parser on both producers' outputs, incomplete and malformed reports, two runs in one
   capture, the CLI exit codes;
 - static checks: check ids, bounds and this table, no reserved key in a check's figures, the boot
@@ -242,7 +279,10 @@ The real timings and results of: the VBE 4F02 sets and the 4F04 state round trip
 the Savage qualification and the hardware triangle, the desktop's first frame, the DOS box boot
 and full-screen round trips with a real guest, ATAPI media state and the ISO read with a disc,
 APM connection and the ThinkPad EC on the T23, the AC'97 stream and MIDI timing, the NIC lease,
-the UHCI scans and the ATA DMA modes, and whether the whole run stays near five minutes.
+the UHCI scans and the ATA DMA modes, and whether the whole run stays near five minutes;
+fx-selftest2: the healthy frame and idle figures of an accelerated T23 (the thresholds are
+justified from the trial in [fx-selftest2](../validation/fx-selftest2.md)), the CR45 read-back on
+the SuperSavage, and the walk and read times of the 148 MB file on the IBM-DJSA-220.
 
 ## Sources
 

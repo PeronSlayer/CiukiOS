@@ -27,7 +27,7 @@ class StartupTests(unittest.TestCase):
         sources += ['tests/host/desktop/startup_test.c']
         binary = work/'startup-test'
         subprocess.run([*flags, '-include', ROOT/'tests/host/desktop/replay_base.h',
-                        *(ROOT/s for s in sources), io, '-pthread', '-o', binary], check=True)
+                        *(ROOT/s for s in sources), io, '-pthread', '-Wl,--wrap=pthread_create', '-o', binary], check=True)
         with tempfile.TemporaryDirectory(dir=work) as directory:
             subprocess.run([binary, directory], check=True, timeout=30)
 

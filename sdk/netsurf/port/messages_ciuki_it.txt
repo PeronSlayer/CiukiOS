@@ -1,0 +1,51 @@
+# CiukiOS supplement to the Italian framebuffer Messages file (fx-l10n): the Italian text of every key of
+# messages_ciuki.txt, plus the few keys upstream's resources/FatMessages leaves without an Italian entry
+# (NetSurf, the binary size units, BadURL, FetchFailedToFinish). Windows 98 Italian style: impersonal
+# phrasing, glossary of docs/design/localization.md. build.py adds only keys the upstream file lacks and
+# fails when a key of the English file has no Italian text.
+NoHandler:NetSurf non è in grado di visualizzare questo tipo di contenuto.
+NotDirectory:Il percorso non è una cartella.
+SaveFailed:Impossibile salvare il file.
+CloneFailed:Impossibile creare una copia della pagina.
+InitFailed:NetSurf non è riuscito ad avviare una parte della pagina.
+BMPError:L'immagine BMP è danneggiata o non è supportata.
+GIFError:L'immagine GIF è danneggiata o non è supportata.
+ICOError:L'icona è danneggiata o non è supportata.
+SpriteError:L'immagine è danneggiata o non è supportata.
+SVGError:L'immagine SVG è danneggiata o non è supportata.
+BadEncoding:La pagina usa un set di caratteri che NetSurf non conosce.
+NeedData:Per visualizzare la pagina sono necessari altri dati.
+EncodingChanged:La pagina ha cambiato set di caratteri durante il caricamento.
+BadParameter:A NetSurf è stata chiesta un'operazione che non può eseguire.
+Invalid:La pagina contiene dati che NetSurf non è in grado di leggere.
+BoxConvert:Impossibile preparare la pagina per la visualizzazione.
+BadContent:Il contenuto della pagina non è valido.
+FrameDepth:La pagina contiene troppi frame annidati per poter essere visualizzata.
+PermissionError:Non si dispone dell'autorizzazione per aprire questo elemento.
+BadSize:La pagina o l'immagine ha dimensioni che NetSurf non è in grado di visualizzare.
+NoSpace:Spazio su disco insufficiente per completare l'operazione.
+NotImplemented:NetSurf non supporta ancora questa funzionalità.
+Unknown:Si è verificato un errore sconosciuto.
+BadAuth:I dati di accesso non sono stati accettati.
+TooManyRedirects:Il server ha rimandato il browser in un circolo di reindirizzamenti; troppi reindirizzamenti.
+CertificateVerificationNeeded:Prima di caricare la pagina è necessario verificare il certificato di protezione del sito.
+UnacceptableType:Il server ha inviato un tipo di contenuto che NetSurf non è in grado di visualizzare.
+svgTitle:Immagine SVG
+NetSurf:NetSurf
+KiBytes: KB
+MiBytes: MB
+GiBytes: GB
+TiBytes: TB
+PiBytes: PB
+EiBytes: EB
+BadURL:Impossibile analizzare l'URL specificato.
+FetchFailedToFinish:Il recupero di questa risorsa non è stato completato.
+CiukiFetchFileError:Errore %d durante il recupero del file %s
+CiukiDocMemory:La pagina è troppo grande per la memoria disponibile per il browser.
+CiukiDocDepth:La pagina annida i suoi elementi più in profondità di quanto il browser supporti.
+CiukiDocColumns:La pagina contiene una tabella con più colonne di quante il browser ne supporti.
+CiukiPageLayoutTime:La pagina richiede per l'impaginazione più tempo di quanto il browser conceda ai contenuti Web.
+CiukiPageLayoutSize:La pagina supera i limiti di dimensione per l'impaginazione del browser.
+CiukiTextLayoutTime:Il testo richiede per l'impaginazione più tempo di quanto il browser conceda ai contenuti Web.
+CiukiTextLayoutSize:Il testo supera i limiti di dimensione per l'impaginazione del browser.
+CiukiProfileUnavailable:Profilo non disponibile. Impossibile salvare le modifiche.

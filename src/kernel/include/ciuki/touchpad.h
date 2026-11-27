@@ -1,4 +1,4 @@
-/* Internal i8042 touchpad state; no syscall ABI additions.
+/* Internal i8042 touchpad state and input-grant-controlled policy.
  * SPDX-License-Identifier: GPL-2.0-only */
 #ifndef CIUKI_TOUCHPAD_H
 #define CIUKI_TOUCHPAD_H
@@ -21,5 +21,8 @@ struct touchpad_info {
 };
 /* Read-only; no probing, claims or controller I/O. */
 void i8042_touchpad_snapshot(struct touchpad_info *out);
+
+struct ciuki_touchpad_settings;
+int input_touchpad_settings(struct ciuki_touchpad_settings *, bool set);
 
 #endif

@@ -6,6 +6,7 @@
 #include <ciuki/clock.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
+#include <ciuki/signal.h>
 uint64_t w32_system_time(void)
 {
     struct ciuki_timespec now;
@@ -187,12 +188,16 @@ void w32_user_return(struct proc_thread *t, struct trap_frame *tf)
         proc_stop(t->process, (int32_t)W32_STATUS_NO_MEMORY, 0);
         return;
     }
-    w32_context_capture(s->context, tf);
+    /* f5-19b P1 (review 1025 #8): inside RUN the thread's Win32 context is
+     * the flat frame saved at RUN entry, not the live 16-bit frame;
+     * SetThreadContext is refused there (error 5), so nothing is restored. */
+    bool run16 = t->task && t->task->w16_run;
+    w32_context_capture(s->context, run16 ? &t->task->w16_saved : tf);
     fpu_w32_export(t->task, s->context);
     s->safe = true;
     w32_changed_wake();
     park_until_resumed(t);
-    if (t->process->state == PROC_LIVE) {
+    if (t->process->state == PROC_LIVE && !run16) {
         w32_context_restore(tf, s->context);
         fpu_w32_import(t->task, s->context);
     }
@@ -208,36 +213,6 @@ static struct proc_thread *context_target(struct proc_thread *caller, uint32_t h
             return t;
     }
     return 0;
-}
-static void merge_context(struct ciuki_w32_context *dst, const struct ciuki_w32_context *src, uint32_t f)
-{
-    if (f & 1) {
-        dst->ebp = src->ebp;
-        dst->eip = src->eip;
-        dst->cs = src->cs;
-        dst->eflags = src->eflags;
-        dst->esp = src->esp;
-        dst->ss = src->ss;
-    }
-    if (f & 2) {
-        dst->edi = src->edi;
-        dst->esi = src->esi;
-        dst->ebx = src->ebx;
-        dst->edx = src->edx;
-        dst->ecx = src->ecx;
-        dst->eax = src->eax;
-    }
-    if (f & 4) {
-        dst->gs = src->gs;
-        dst->fs = src->fs;
-        dst->es = src->es;
-        dst->ds = src->ds;
-    }
-    if (f & 8)
-        dst->floating = src->floating;
-    if (f & 0x20)
-        memcpy(dst->extended, src->extended, 512);
-    memset(dst->debug, 0, sizeof(dst->debug));
 }
 uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_args *a)
 {
@@ -280,21 +255,34 @@ uint32_t w32_context_call(struct proc_thread *caller, struct ciuki_w32_context_a
         struct ciuki_w32_context c = { 0 };
         if (a->action == W32_CTX_GET) {
             c.flags = f;
-            merge_context(&c, s->context, f);
+            w32_context_merge(&c, s->context, f);
+            /* GET reports the authoritative x87 image, including after an
+             * extended SET. FloatSave's first 108 bytes have FNSAVE layout. */
+            if (f & 8) {
+                if (s->context->flags & 0x20) {
+                    fpu_signal_to_fnsave((uint8_t *)&c.floating, s->context->extended, true);
+                    c.floating.cr0_npx = 0;
+                } else c.floating = s->context->floating;
+            }
             if (copy_to_user(a->context, &c, sizeof(c)))
                 a->error = 998;
         } else {
+            if (t->task && t->task->w16_run) {   /* f5-19b P1: no context set inside RUN */
+                a->error = 5;
+                return 0;
+            }
             if (copy_from_user(&c, a->context, sizeof(c))) {
                 a->error = 998;
                 return 0;
             }
+            /* w32crash: the named parts over the saved state, sanitized as
+             * Windows' NtSetContextThread does (never refused). */
             struct ciuki_w32_context merged = *s->context;
-            merge_context(&merged, &c, f);
             merged.flags = W32_CONTEXT_FULL | W32_CONTEXT_FLOAT | (g_cpu_fxsr ? W32_CONTEXT_EXTENDED : 0);
-            if (!w32_context_validate(&merged, t->process->memory, g_cpu_fxsr, fpu_mxcsr_mask()))
-                a->error = 87;
-            else
-                *s->context = merged;
+            c.flags = f;
+            uint32_t zero_fcw = w32_context_apply(&merged, &c, g_cpu_fxsr, fpu_mxcsr_mask());
+            if (zero_fcw) w32_fpu_context_note(t, 2, zero_fcw, merged.eip); /* fx-hlnew round 2: the target thread */
+            *s->context = merged;
         }
     } else
         a->error = 87;

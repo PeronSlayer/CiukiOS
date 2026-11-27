@@ -7,6 +7,7 @@
 #define CIUKI_CPU_H
 #include <ciuki/kernel.h>
 #include <ciuki/task.h>
+#include <ciuki/process.h>
 #include <ciuki/sync.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/timing.h>
@@ -71,7 +72,7 @@ static const struct task *present_task;                 /* fx-doswin3 round 3 */
 const struct task *dosvm_task_present(void) { return present_task; }
 uint32_t dosvm_task_quantum(const struct task *t,uint32_t quantum)
 { return t==audio_focus && quantum>2 ? 2 : quantum; }
-static char records[4096];
+static char records[16384];
 static unsigned record_bytes;
 void klog_periodic(const char *fmt,...)
 {
@@ -297,10 +298,14 @@ static void accounting_test(void)
     CHECK(strstr(records,"[kernel] irqoff_section=serial_tx_byte site=c011e445 irqoff_max_us=2120 violations=1 work_us=0 firmware_us=0 unclassified=0 owner=none\n"));
     CHECK(strstr(records,"[kernel] long_paths") && strstr(records,"timer_gaps=0/0"));
     record_bytes=0;records[0]=0;g_boot.flags=0;cycles+=2000000;cpu_emit();CHECK(!record_bytes);
-    /* A desktop stall wakes the reporter immediately, even in a quiet boot. */
+    /* A quiet boot shares the previous dump's budget. The first stall once
+     * it reopens wakes the reporter immediately; repeated stalls do not. */
     reporter=(struct task){.prio=P_DEVICE,.state=T_BLOCKED,.wake_tick=9999};stat_task=&reporter;
+    cpu_stall_record("[desktop] stall stage=frame\n",27);CHECK(!forced && reporter.state==T_BLOCKED);
+    cycles+=60000*per_ms();cpu_emit(); /* reset the collection window */
     cpu_stall_record("[desktop] stall stage=frame\n",27);CHECK(forced && reporter.state==T_READY && !reporter.wake_tick);
     cycles+=1000;cpu_emit();CHECK(strstr(records,"[cpu] window_ms=1"));
+    g_boot.flags=CBI_F_VERBOSE; /* detailed attribution in an explicit logged boot */
     g_need_resched=true;start=cpu_irq_enter(&guest);cpu_irq_leave(start);
     cycles+=21000;cpu_switch(&normal,&normal);
     CHECK(resched_max==21000 && threshold);
@@ -423,7 +428,9 @@ static void attribution_test(void)
     CHECK(strstr(records,"[sched] audio_refill_overrun task=audio-refill#10 count=1 consumed_us=") && !strstr(records,"device_overrun"));
     task_sleep_ms(50); CHECK(g_current==&normal);
     for (unsigned i=0;i<10;i++) run_tick(0);
-    CHECK(!audio_over && device_cpu_refresh); schedule(); CHECK(!refill.device_demoted);
+    CHECK(!audio_over && device_cpu_refresh); schedule();
+    /* fx-dossched: sleeping consumers refresh when they next become ready. */
+    task_start(&refill); CHECK(!refill.device_demoted);
     puts("f1-90 device budget: consumer alone demoted and named consumed_us, max-min share, refill own budget/record/recovery, aggregate negative control PASS");
 }
 #ifndef HOST_SYNC_TIMERS
@@ -505,8 +512,35 @@ static void present_turn_test(void)
            "(round-2 rule: presenter %u, latency %u, other %u) PASS\n",
            presenter, latency, other, old_presenter, old_latency, old_other);
 }
+/* acc-quake3 freeze (integration 11b, 2026-10-29): schedule() keeps the task
+ * rq_pop chose T_READY but unlinked until it runs, and cpu_switch's charge can
+ * flip the producer budget in between. The withdrawal must not link the chosen
+ * producer, or its preemption links it twice: a ready-list cycle that rq_pop
+ * walked forever with IF clear. */
+static void producer_dispatch_relink_test(void)
+{
+    static int source;
+    reset();
+    normal.state=T_READY; rq_push(&normal);
+    sched_audio_producer(&source,&normal,0);
+    sched_audio_lead(&source,true);
+    CHECK(normal.effective_priority==SCHED_AUDIO_PRODUCER && rq_linked(&normal));
+    struct task *chosen=rq_pop();
+    CHECK(chosen==&normal && normal.state==T_READY && !rq_linked(&normal));
+    producer_over=true; producer_refresh_all();        /* the flip inside cpu_switch */
+    CHECK(normal.effective_priority!=SCHED_AUDIO_PRODUCER && !rq_linked(&normal));
+    normal.state=T_RUNNING; g_current=&normal;          /* dispatched, then preempted */
+    normal.state=T_READY; rq_push(&normal);
+    unsigned linked=0;
+    for (unsigned p=0;p<SCHED_LEVELS;p++)
+        for (struct task *t=rq_head[p];t && linked<4;t=t->next) linked++;
+    CHECK(linked==1 && !normal.next && rq_tail[normal.effective_priority]==&normal);
+    g_current=&idle;
+    puts("producer budget flip during dispatch: the chosen producer stays off the ready list, one link after preemption PASS");
+}
 int main(void)
 {
+    producer_dispatch_relink_test();
     attribution_test();
     irqoff_phase_test();
     wake_test();device_test();fullscreen_refill_test();focused_irq_test();present_turn_test();measured_wake_test();accounting_test();vm_creation_test();maximum_tasks_test();

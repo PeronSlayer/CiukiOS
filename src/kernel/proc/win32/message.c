@@ -2,8 +2,12 @@
  * Pointer payloads are copied only for the three contracted messages.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
+#include <ciuki/cpu.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/security.h>
+#include "../../probes/play_observer.h"
+#pragma weak play_runtime_input
+#pragma weak play_runtime_input_queued
 struct w32_send {
     struct w32_send *next;
     struct process *payer;
@@ -70,6 +74,93 @@ static struct w32_object *queue_for(struct proc_thread *t, bool create)
             t->w32->queue->u.queue.tid = t->tid;
     }
     return t->w32->queue;
+}
+/* fx-q3msg: queue status publication (abi.h CIUKI_W32_QUEUE_STATUS, the
+ * model of Wine 10.0 server/queue.c set_queue_bits/clear_queue_bits writing
+ * queue_shm_t). Writers run with interrupts off, so a record never changes
+ * under another writer; a reader that is preempted between two words sees
+ * the next state on its next check, as it would after a kernel call. */
+#pragma weak w32_status_desktop
+extern bool lease_input_pending(const struct process *) __attribute__((weak));
+extern bool lease_input_cover(const struct process *) __attribute__((weak));   /* fx-scperf */
+#include <ciuki/lease_input.h>
+#pragma weak lease_input_message_call /* fx-sclat */
+static volatile struct ciuki_w32_queue_status *status_page(struct process *p)
+{
+    return p && p->w32 && p->w32->status_frame ? P2V(p->w32->status_frame) : 0;
+}
+void w32_status_thread(struct proc_thread *t)
+{
+    if (!t || !t->w32) return;
+    uint32_t f = irq_save();
+    volatile struct ciuki_w32_queue_status *s = status_page(t->process);
+    struct w32_object *q = t->w32->queue;
+    if (s && q && !t->w32->ending) {
+        unsigned slot = t->w32->status_slot;
+        if (!slot || slot > CIUKI_W32_QUEUE_THREADS || s->threads[slot - 1].tid != t->tid) {
+            slot = 0;
+            for (unsigned i = 0; i < CIUKI_W32_QUEUE_THREADS && !slot; i++)
+                if (s->threads[i].tid == t->tid) slot = i + 1;
+            for (unsigned i = 0; i < CIUKI_W32_QUEUE_THREADS && !slot; i++)
+                if (!s->threads[i].tid) slot = i + 1;
+        }
+        t->w32->status_slot = slot;
+        if (slot) {
+            volatile struct ciuki_w32_queue_thread *r = &s->threads[slot - 1];
+            r->queued = q->u.queue.bits | (q->u.queue.quit ? W32_QS_POSTMESSAGE : 0);
+            r->synthetic = q->u.queue.synthetic;
+            r->changed = q->u.queue.changed;
+            r->services = t->w32->session_pending || t->w32->font_pending || t->w32->shell_pending ?
+                CIUKI_W32_QUEUE_SESSION : 0;
+            r->sequence = r->sequence + 1;
+            __asm__ volatile("" ::: "memory");
+            r->tid = t->tid;   /* last: a reader never takes a half-written new record */
+            s->sequence = s->sequence + 1;
+        }
+    }
+    irq_restore(f);
+}
+void w32_status_threads(void)
+{
+    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
+        struct proc_thread *t = proc_thread_slot(i);
+        if (t && t->w32 && t->w32->status_slot) w32_status_thread(t);
+    }
+}
+void w32_status_forget(struct proc_thread *t)
+{
+    if (!t || !t->w32) return;
+    uint32_t f = irq_save();
+    volatile struct ciuki_w32_queue_status *s = status_page(t->process);
+    unsigned slot = t->w32->status_slot;
+    if (s && slot && slot <= CIUKI_W32_QUEUE_THREADS && s->threads[slot - 1].tid == t->tid) {
+        s->threads[slot - 1].tid = 0;
+        s->sequence = s->sequence + 1;
+    }
+    t->w32->status_slot = 0;
+    irq_restore(f);
+}
+/* Process flags. DESKTOP is set whenever USER's read could return anything
+ * (a message, a hang-up) or the process has no desktop link the kernel can
+ * check: USER then reads as it always did. */
+void w32_status_process(struct process *p)
+{
+    uint32_t f = irq_save();
+    volatile struct ciuki_w32_queue_status *s = status_page(p);
+    if (s && p->state == PROC_LIVE) {
+        uint32_t flags = (!w32_status_desktop || w32_status_desktop(p) ? CIUKI_W32_QUEUE_DESKTOP : 0) |
+            (lease_input_pending && lease_input_pending(p) ? CIUKI_W32_QUEUE_LEASE : 0) |
+            (lease_input_cover && lease_input_cover(p) ? CIUKI_W32_QUEUE_LEASE_COVER : 0) |
+            (p->w32->input_idle && !p->w32->launch_feedback_until ? CIUKI_W32_QUEUE_IDLE : 0);
+        if (s->flags != flags || s->desktop != p->w32->endpoint[0]) {
+            s->desktop = p->w32->endpoint[0];
+            s->flags = flags;
+            s->sequence = s->sequence + 1;
+        }
+    } else if (s) {
+        s->flags = CIUKI_W32_QUEUE_DESKTOP;
+    }
+    irq_restore(f);
 }
 uint32_t w32_queue_bits(struct proc_thread *t)
 {
@@ -169,12 +260,52 @@ void w32_messages_thread_died(struct proc_thread *t)
         }
     }
 }
+/* fx-wormsmatch: a mouse move joins the one still queued. Windows keeps no
+ * WM_MOUSEMOVE per hardware motion: "a WM_MOUSEMOVE is generated if the
+ * mouse has moved since the last time this thread retrieved a mouse
+ * message" (R. Chen, The Old New Thing 2011-12-19, "Paint messages will
+ * come in as fast as you let them"); Wine 10.0 server/queue.c
+ * merge_mousemove gives the last queued input message, when it is a
+ * WM_MOUSEMOVE of the same window (or either has none) and no sent
+ * message, the new wParam, lParam, position and time. Here the newest
+ * queued input record (keyboard, motion or button; posted messages are
+ * another class) takes the new motion when it is a WM_MOUSEMOVE, so the
+ * input order is kept. Trial upd12r: Worms Armageddon's front end found a
+ * WM_MOUSEMOVE at each of its 133 idle checks in 3.4 s while the mouse
+ * moved (MFC 4.2 MLF_SHOWONIDLE never showed the next screen, and its
+ * idle-time renderer drew no frame), the clicks queued behind them. */
+static bool merge_mousemove(struct w32_object *q, const struct ciuki_w32_message *message)
+{
+    struct w32_message_node *last = 0;
+    for (struct w32_message_node *n = q->u.queue.head; n; n = n->next)
+        if (!n->send && (n->bits & (W32_QS_KEY | W32_QS_MOUSEMOVE | W32_QS_MOUSEBUTTON)))
+            last = n;
+    if (!last || last->bits != W32_QS_MOUSEMOVE || last->message.message != message->message)
+        return false;
+    if (last->message.window && message->window && last->message.window != message->window)
+        return false;
+    last->message.wparam = message->wparam;
+    last->message.lparam = message->lparam;
+    last->message.x = message->x;
+    last->message.y = message->y;
+    last->message.time = message->time ? message->time : (uint32_t)w32_now();
+    return true;
+}
 static uint32_t enqueue(
     struct proc_thread *target, const struct ciuki_w32_message *message, uint32_t bits, struct w32_send *send)
 {
     struct w32_object *q = queue_for(target, true);
     if (!q)
         return 8;
+    if (!send && bits == W32_QS_MOUSEMOVE && message->message == 0x200u /* WM_MOUSEMOVE */ &&
+        merge_mousemove(q, message)) {
+        q->u.queue.changed |= bits; /* new input since the last look (GetQueueStatus, MsgWait) */
+        if (play_runtime_input_queued)
+            play_runtime_input_queued(target->process, message->message, message->wparam, message->time);
+        w32_status_thread(target);
+        w32_changed_wake();
+        return 0;
+    }
     if (!send && q->u.queue.count >= W32_MESSAGE_MAX)
         return 1816;
     struct w32_message_node *n = queue_alloc(target->process, sizeof(*n));
@@ -194,10 +325,24 @@ static uint32_t enqueue(
     if (!send)
         q->u.queue.count++;
     w32_accounts.messages++;
+    if (!send && bits!=W32_QS_POSTMESSAGE && play_runtime_input_queued)
+        play_runtime_input_queued(target->process,n->message.message,n->message.wparam,n->message.time);
+    w32_status_thread(target);
     w32_changed_wake();
     return 0;
 }
 static bool pointer_message(uint32_t message) { return message == 0xc || message == 0xd || message == 0x4a; }
+/* fx-sshchk round 6: WM_WININICHANGE/WM_SETTINGCHANGE (0x1a) and
+ * WM_DEVMODECHANGE (0x1b) carry an optional string (lParam NULL, or the
+ * section, registry leaf or device name), which USER copies for a send to
+ * another thread as Windows does for these messages (Wine 10.0
+ * win32u/message.c message_pointer_flags and pack_message). The copy is a
+ * NUL-terminated string; a raw pointer never reaches another process (it
+ * would name the sender's memory), and such a message is never posted or
+ * notified to another process (Microsoft, PostMessage: "message parameters
+ * cannot include pointers"; Wine: ERROR_MESSAGE_SYNC_ONLY); only the
+ * synchronous START/SEND copies it (fx-sshchk round 7). */
+static bool string_message(uint32_t message) { return message == 0x1a || message == 0x1b; }
 static struct w32_send *find_send(uint32_t token)
 {
     for (struct w32_send *s = sends; s; s = s->next)
@@ -211,22 +356,14 @@ static bool send_ready(void *arg)
     struct proc_thread *t = thread_id(s->sender);
     return s->replied || !t || t->process->state != PROC_LIVE || (w32_queue_bits(t) & W32_QS_SENDMESSAGE);
 }
-static bool process_has_queue(struct process *p)
-{
-    for (unsigned i = 0; i < CIUKI_THREAD_MAX; i++) {
-        struct proc_thread *t = proc_thread_slot(i);
-        if (t && t->process == p && t->w32 && !t->w32->ending && t->w32->queue)
-            return true;
-    }
-    return false;
-}
-uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a)
+static uint32_t message_call(struct proc_thread *t, struct ciuki_w32_message_args *a)
 {
     if (a->action == W32_MSG_INPUT_IDLE) {
         if (a->tid) {
             if (a->tid != t->tid || a->token) a->error = 87;
             else if (t->process->w32->gui && t->w32->queue && !w32_queue_bits(t)) {
                 t->process->w32->input_idle = true;
+                w32_start_finished(t->process);   /* fx-w32first2 */
                 a->result = 1;
             }
             return 0;
@@ -236,9 +373,14 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
         a->result = W32_WAIT_FAILED;
         if (!p || !p->w32 || p->w32->identity != o || o->signalled || p->state != PROC_LIVE)
             a->error = 6;
-        else if (!p->w32->gui || (!p->w32->input_idle && !process_has_queue(p)))
-            a->error = 1471; /* ERROR_NOT_GUI_PROCESS */
+        else if (!p->w32->gui)
+            a->error = 1471; /* console subsystem: it never gets a queue */
         else
+            /* fx-inst-acceptance: a GUI-subsystem child that has not created
+             * its message queue yet is not idle: the caller waits for it (a
+             * Windows 95/98 WinExec waits for the first GetMessage). The
+             * wait ends on the latch, the timeout or the child's exit
+             * (error 6 above on the next query). */
             a->result = p->w32->input_idle ? 0 : W32_WAIT_TIMEOUT;
         return 0;
     }
@@ -247,14 +389,19 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
         return 0;
     }
     if (a->action == W32_MSG_STATUS) {
-        struct w32_object *q = queue_for(t, true);
+        /* The Win16 host queries its workers' actual posted count before
+         * queue admission. A targeted query observes without consuming QS
+         * changed bits. Other processes' queues remain private. */
+        struct proc_thread *target = a->tid ? thread_id(a->tid) : t;
+        if (!target || target->process != t->process) { a->error = 5; return 0; }
+        struct w32_object *q = queue_for(target, true);
         if (!q)
             a->error = 8;
         else {
-            a->result = w32_queue_bits(t);
+            a->result = w32_queue_bits(target);
             a->token = q->u.queue.count;
             a->message.wparam = q->u.queue.changed;
-            q->u.queue.changed &= ~(a->bits ? a->bits : W32_QS_ALL);
+            if (!a->tid) q->u.queue.changed &= ~(a->bits ? a->bits : W32_QS_ALL);
         }
         return 0;
     }
@@ -272,7 +419,7 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             q->u.queue.changed |= a->bits & mask & ~q->u.queue.synthetic;
             q->u.queue.synthetic = (q->u.queue.synthetic & ~mask) | (a->bits & mask);
         }
-        a->result = 1; w32_changed_wake(); return 0;
+        a->result = 1; w32_status_thread(target); w32_changed_wake(); return 0;
     }
     if (a->action == W32_MSG_CANCEL) {
         struct w32_send *s = find_send(a->token);
@@ -288,8 +435,22 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             a->error = 5;
         else if (pointer_message(a->message.message))
             a->error = 87;
-        else
-            a->error = enqueue(target, &a->message, a->bits ? a->bits : W32_QS_POSTMESSAGE, 0);
+        else if (string_message(a->message.message) && a->message.lparam && target->process != t->process)
+            a->error = 1159;   /* ERROR_MESSAGE_SYNC_ONLY */
+        else {
+            /* fx-winpos review, finding 2: the queue class of real input
+             * (QS_KEY, QS_MOUSEMOVE, QS_MOUSEBUTTON, QS_HOTKEY) is set only
+             * by the target's own process, whose USER turns its desktop
+             * events into input messages; a post from another process, or
+             * a class that is no single queue class of a posted or input
+             * message, is an ordinary posted message. SELECT reports the
+             * class (USER sends WM_PARENTNOTIFY for real input only). */
+            uint32_t bits = a->bits & (W32_QS_KEY | W32_QS_MOUSEMOVE | W32_QS_MOUSEBUTTON |
+                                       W32_QS_POSTMESSAGE | W32_QS_HOTKEY);
+            if (!bits || bits != a->bits || (bits & (bits - 1)) || target->process != t->process)
+                bits = W32_QS_POSTMESSAGE;
+            a->error = enqueue(target, &a->message, bits, 0);
+        }
         a->result = !a->error;
         return 0;
     }
@@ -338,6 +499,11 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             }
             return 0;
         }
+        /* fx-winpos: SELECT reports the queue class of a posted or input
+         * message in bits (USER sends WM_PARENTNOTIFY for real mouse input
+         * only, as Windows does for hardware messages). */
+        if (select && !n->send)
+            a->bits = n->bits;
         if (select && !n->send && !(flags & W32_SELECT_REMOVE)) {
             a->message = n->message; a->token = 0; a->result = 1; return 0;
         }
@@ -359,6 +525,8 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
             q->u.queue.count--;
         }
         a->message = n->message;
+        if (!n->send && n->bits!=W32_QS_POSTMESSAGE && play_runtime_input)
+            play_runtime_input(t->process,n->message.message,n->message.wparam,n->message.time);
         if (n->send && n->send->bytes)
             a->message.lparam = a->buffer;
         a->result = 1;
@@ -418,12 +586,28 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
         if (!security_same(t->process,target->process) || !security_process_live(target->process)) {
             a->error=5; return 0;
         }
-        if (a->bytes > 65536 || (!pointer_message(a->message.message) && a->bytes) || !next_send) {
+        if (a->bytes > 65536 || (!pointer_message(a->message.message) && !string_message(a->message.message) && a->bytes) ||
+            !next_send) {
             a->error = 87;
             return 0;
         }
         if (pointer_message(a->message.message) && !a->bytes) {
             a->error = 87;
+            return 0;
+        }
+        /* fx-sshchk round 7: a notify is asynchronous, so a string never
+         * travels with it to another process (Microsoft, SendNotifyMessage:
+         * "its message parameters cannot include pointers. Otherwise, the
+         * operation will fail"; Wine 10.0 send_notify_message:
+         * ERROR_MESSAGE_SYNC_ONLY). Only a synchronous send copies it;
+         * USER's own notifications with a string stay in its process. */
+        if (a->action == W32_MSG_NOTIFY && string_message(a->message.message) &&
+            (a->bytes || a->message.lparam) && target->process != t->process) {
+            a->error = 1159;   /* ERROR_MESSAGE_SYNC_ONLY */
+            return 0;
+        }
+        if (string_message(a->message.message) && !a->bytes && a->message.lparam && target->process != t->process) {
+            a->error = 87;   /* fx-sshchk round 6: a raw string pointer of another process */
             return 0;
         }
         s = queue_alloc(t->process, sizeof(*s));
@@ -456,6 +640,12 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
                 queue_free(t->process, s->buffer, s->bytes);
                 queue_free(t->process, s, sizeof(*s));
                 a->error = 998;
+                return 0;
+            }
+            if (string_message(m) && ((const char *)s->buffer)[a->bytes - 1]) {   /* fx-sshchk round 6 */
+                queue_free(t->process, s->buffer, s->bytes);
+                queue_free(t->process, s, sizeof(*s));
+                a->error = 87;
                 return 0;
             }
         }
@@ -493,4 +683,20 @@ uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *
     send_free(s);
     a->token = 0;
     return 0;
+}
+/* fx-q3msg: every call leaves the caller's record current, and the record of
+ * the thread it named (POST, SEND, MARK, STATUS); MARK of another thread and
+ * an enqueue publish before their wake. INPUT_IDLE publishes the latch. */
+uint32_t w32_message_call(struct proc_thread *t, struct ciuki_w32_message_args *a)
+{
+    uint32_t tid = a->tid, action = a->action;
+    uint32_t status = message_call(t, a);
+    /* fx-sclat: a PeekMessage/GetMessage that found a message ends here,
+     * after its pump (proc/lease_input.c, the latency record's split). */
+    if (action == W32_MSG_SELECT && !status && !a->error && a->result && lease_input_message_call)
+        lease_input_message_call(t->process, t->tid, LEASE_CALL_END);
+    w32_status_thread(t);
+    if (tid && tid != t->tid && action != W32_MSG_INPUT_IDLE) w32_status_thread(thread_id(tid));
+    if (action == W32_MSG_INPUT_IDLE && t->process->w32) w32_status_process(t->process);
+    return status;
 }

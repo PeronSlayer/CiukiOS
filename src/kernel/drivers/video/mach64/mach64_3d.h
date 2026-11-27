@@ -4,6 +4,7 @@
 #ifndef CIUKI_MACH64_3D_H
 #define CIUKI_MACH64_3D_H
 #include "../render3d.h"
+#include "../render3d_qualify.h"
 #include "engine.h"
 struct vfs;
 #define MACH64_3D_FEATURES (R3D_FEATURES | R3D_TEXTURE1)
@@ -34,7 +35,14 @@ struct mach64_3d_saved {
     unsigned level;
     bool valid;
 };
+/* fx-trust-hw, owner decision 2026-11-10 (AGENTS.md "Driver method"): the
+ * comparisons with the scalar model (full-size reference pixels, the
+ * precision/alpha/blend phases) and the envelopes they qualified (1/4-pixel
+ * grid, 1/w range, D16 plane span) gate features only when set (host tests);
+ * diagnostics otherwise. */
+extern bool mach64_3d_precision_gate;
 struct mach64_3d_device {
+    struct render3d_qualification *qualification;
     struct m64_engine *engine;
     struct mach64_3d_memory memory;
     struct render3d_extent heap;
@@ -49,6 +57,8 @@ struct mach64_3d_device {
     int32_t selfcheck_error;
     uint32_t sample_count, reference_checksum, hardware_checksum;
     uint32_t max_channel_error, max_depth_error, coverage_mismatches;
+    /* fx-trust-hw: reference differences seen with the gate off (diagnostics). */
+    uint32_t oracle_mismatches;
     uint64_t fullsize_us, qualification_started;
     uint64_t packets, triangles, copies, clears;
     uint32_t failed_phase, failed_register, expected, actual, guard_offset;
@@ -58,7 +68,21 @@ struct mach64_3d_device {
     struct m64_write writes[MACH64_3D_BATCH_WRITES + MACH64_3D_STATE_WRITES];
     struct render3d_service *consumer;
     void (*lost_notify)(void *);
+    /* fx-3dquar (render3d_contained): MACH64_3D_DIRTY_STATE once a job wrote
+     * an engine register (render3d_writes moved) until restore_state
+     * verified the saved set after an idle proof. refused: a contained
+     * qualification failure (3D off for this boot, 2D and claim kept);
+     * contained: the last loss or refusal left the engine idle and restored. */
+    uint32_t dirty;
+    bool refused, contained;
+    /* guard_offset also carries a coverage-mismatch pixel index; this is
+     * set only when a guard word was found overwritten. */
+    bool guard_overrun;
+    /* The job's read-only preflight found the engine busy, its FIFO in
+     * error or its registers unreadable: no idle proof, never contained. */
+    bool unproved;
 };
+#define MACH64_3D_DIRTY_STATE 1u
 /* Pure encoders, host-tested against the independent register decoder. */
 uint32_t mach64_3d_fixed_ieee(uint32_t, unsigned);
 uint32_t mach64_3d_ratio_ieee(uint64_t, uint64_t);
@@ -77,5 +101,7 @@ int mach64_3d_fullsize_probe(struct mach64_3d_device *, struct render3d_service 
 void mach64_3d_bind_vfs(struct vfs *);
 void mach64_3d_boot_diagnostic(struct m64_engine *, const struct fb_device *);
 int mach64_3d_owner_stop(struct m64_engine *);
+/* fx-q3exit round 2: after the 2D stop's idle proof (driver.c op_stop). */
+void mach64_3d_owner_retire(struct m64_engine *);
 int mach64_3d_owner_attach(struct render3d_service *, const struct render3d_host *, uint32_t);
 #endif

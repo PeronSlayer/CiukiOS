@@ -3,8 +3,10 @@
  * Readers publish complete snapshots; mutations never run in shell painters. */
 #ifndef CIUKI_CUSTOMIZE_IO_H
 #define CIUKI_CUSTOMIZE_IO_H
+#include "../../sdk/private/namespace_walk.h"
 #include "customize.h"
 #include "shell_link.h"
+#include "../files/operations.h"
 #include "../libdeskui/deskui.h"
 #include <dirent.h>
 #include <errno.h>
@@ -15,6 +17,15 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+/* The asynchronous shell worker and Files resolve the same registered verb,
+ * Shell Link chain and DDE association. Never choose a viewer from a suffix. */
+static inline int sh_open_path(const struct fm_vfs *fs,const char *path,int (*launch)(const struct desk_launch_record *))
+{
+    struct desk_launch_record *r=calloc(1,sizeof(*r));if(!r)return -ENOMEM;
+    int result=fm_launch_resolve(fs,path,NULL,r);
+    if(result>=0) { result=launch(r);if(result>=0)result=0; }
+    free(r);return result;
+}
 static inline const char *sh_basename(const char *p)
 { const char *b=strrchr(p,'/'); return b ? b+1 : p; }
 static inline int sh_join(char *out,size_t cap,const char *dir,const char *name)
@@ -165,14 +176,16 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
     e->icon[0]=0; e->own_icon=0;
     /* fx-exeicons: decided here, on the worker, by the shortcut's or
      * program's resources; the shell extracts the pixels asynchronously. */
-    if (!is_dir && du_file_icon_candidate(sh_basename(e->path),0)) {
+    char type_key[DU_FILE_ICON_KEY];   /* filesperf3: a registered type's DefaultIcon too (resolved by the path) */
+    if (!is_dir && (du_file_icon_candidate(sh_basename(e->path),0) || du_file_icon_type_key(sh_basename(e->path),type_key,sizeof(type_key)))) {
         struct du_icon_source *src=malloc(sizeof(*src));
         if (src && du_file_icon_resolve(e->path,0,src)>0) e->own_icon=1;
         free(src);
     }
     if (is_dir) {
         static const struct { const char *label,*object; } known[]={
-            {"Accessories","menu:accessories"},{"System Tools","menu:system-tools"},{"Games","menu:games"},
+            {"Accessories","menu:accessories"},{"System Tools","menu:system-tools"},{"Games","menu:games"}, /* l10n-ignore */
+            {"Communications","menu:communications"},{"Entertainment","menu:entertainment"}, /* l10n-ignore */
             {"Developer","menu:development"},{"Multimedia","menu:multimedia"},{"Internet","menu:internet"},{"Office","menu:office"}};
         for (unsigned k=0;k<sizeof(known)/sizeof(*known);k++) if (!strcasecmp(e->label,known[k].label)) { strcpy(e->icon,known[k].object);return; }
         return;
@@ -197,27 +210,38 @@ static inline void sh_item_icon(struct sh_folder_item *e,int is_dir,size_t len)
             else if (executable) {
                 for (const char *p=base;*p && *p!='.' && k<sizeof(program)-1;p++) program[k++]=(char)(*p>='A' && *p<='Z' ? *p+32 : *p);
                 program[k]=0;
+                char tool[24];
                 if (!strcmp(program,"dosbox") && r->arguments[0]) sh_object_set(e->icon,"menu:","game");   /* a bundled DOS game */
+                else if (native && !strcmp(program,"files") && du_icon_disk_tool(r->arguments,tool,sizeof(tool))) strcpy(e->icon,tool);   /* fx-iconaudit */
                 else if (k) sh_object_set(e->icon,"program:",program);
             } else sh_object_ext(e->icon,base);
         }
     }
     free(r);
 }
+static inline struct fm_meta sh_stat_meta(const struct stat *st)
+{
+    return (struct fm_meta){.type=S_ISDIR(st->st_mode) ? FM_DIR : S_ISREG(st->st_mode) ? FM_FILE : FM_OTHER,
+        .size=(uint64_t)st->st_size,.ino=(uint64_t)st->st_ino,.dev=(uint32_t)st->st_dev,
+        .mode=(uint32_t)st->st_mode,.modified=(int64_t)st->st_mtime};
+}
 static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
 {
     const char *path=s->folders[folder]; if (!*path) return;
+    struct stat parent; if (!stat(path,&parent)) { s->folder_meta[folder]=sh_stat_meta(&parent); s->folder_meta_known[folder]=1; }
     DIR *dir=opendir(path); if (!dir) return;
     unsigned first=s->count;
     struct dirent *de;
     while ((de=readdir(dir))) {
         if (!sh_name_valid(de->d_name) || (folder==SH_ROOT_START && !strcasecmp(de->d_name,"Programs"))) continue;
-        if (s->count>=SH_ENTRIES || s->count-first>=SH_FOLDER_ITEMS) { s->truncated=1; continue; }
+        if (s->count>=SH_ENTRIES || s->count-first>=SH_MENU_FOLDER_ITEMS) { s->truncated=1; continue; }
         struct sh_folder_item *e=&s->entries[s->count];
         if (sh_join(e->path,sizeof(e->path),path,de->d_name)) { s->truncated=1; continue; }
         struct stat st; if (stat(e->path,&st)) continue;
+        e->meta=sh_stat_meta(&st); e->meta_known=1;
         int is_dir=S_ISDIR(st.st_mode); size_t len=strlen(de->d_name);
-        if ((folder==SH_ROOT_START || folder==SH_ROOT_PROGRAMS) && !is_dir && (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
+        if ((folder==SH_ROOT_START || folder==SH_ROOT_PROGRAMS || folder==SH_ROOT_USER_PROGRAMS) && !is_dir &&
+            (len<4 || strcasecmp(de->d_name+len-4,".lnk"))) continue;
         e->parent=(int)folder; e->folder=-1;
         snprintf(e->label,sizeof(e->label),"%.*s",(int)(len>4 && !strcasecmp(de->d_name+len-4,".lnk") ? len-4 : len),de->d_name);
         if (is_dir) {
@@ -229,13 +253,18 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
         s->count++;
     }
     closedir(dir);
+    /* fx-iconaudit: groups before shortcuts, each by name, as the Windows 98
+     * Programs menu (Accessories, StartUp, ... then Windows Explorer); a
+     * folder's .order (the user's own arrangement) still wins below. */
     for (unsigned k=first+1;k<s->count;k++) {
         struct sh_folder_item e=s->entries[k]; unsigned j=k;
-        while (j>first && strcasecmp(s->entries[j-1].label,e.label)>0) { s->entries[j]=s->entries[j-1];j--; }
+        while (j>first && ((s->entries[j-1].folder<0 && e.folder>=0) ||
+               ((s->entries[j-1].folder>=0)==(e.folder>=0) && strcasecmp(s->entries[j-1].label,e.label)>0))) { s->entries[j]=s->entries[j-1];j--; }
         s->entries[j]=e;
     }
     char order[CFG_PATH_MAX]; if (sh_join(order,sizeof(order),path,".order")) return;
     FILE *f=fopen(order,"rb"); if (!f) return;
+    s->ordered[folder]=1;
     unsigned pos=first; char name[CFG_PATH_MAX+1];
     while (pos<s->count && fgets(name,sizeof(name),f)) {
         name[strcspn(name,"\r\n")]=0;
@@ -246,26 +275,70 @@ static inline void sh_folder_scan(struct sh_folder_snapshot *s,unsigned folder)
     }
     fclose(f);
 }
-static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
+/* user_programs (fx-acc4): the session's own Start Menu\Programs, or NULL/""
+ * without a profile; the All Users folder itself is never scanned twice. */
+/* fx-animfluid round 3: the root folders alone (no directory is read), so
+ * the Start menu worker can arm its change watches on them before the scan
+ * (customize_runtime.inc custom_watch_arm). */
+static inline void sh_snapshot_roots(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
 {
     memset(s,0,sizeof(*s)); s->folders_count=SH_ROOTS;
-    struct stat seeded;s->native_seeded=!stat(SH_START_FOLDER "/.g20-seeded",&seeded);
-    const char *roots[]={SH_START_FOLDER,SH_PROGRAMS_FOLDER,SH_QUICK_FOLDER,SH_LINKS_FOLDER,SH_DESKTOP_FOLDER};
+    char marker[CFG_PATH_MAX],quick[CFG_PATH_MAX],links[CFG_PATH_MAX];
+    struct stat seeded;s->native_seeded=snprintf(marker,sizeof(marker),"%s/.g20-seeded",sh_start_folder())<(int)sizeof(marker) && !stat(marker,&seeded);
+    const char *roots[]={sh_start_folder(),sh_programs_folder(),sh_quick_folder(quick,sizeof(quick)),sh_links_folder(links,sizeof(links)),sh_desktop_folder()};
     for (unsigned k=0;k<SH_ROOT_CUSTOM;k++) snprintf(s->folders[k],CFG_PATH_MAX,"%s",roots[k]);
     for (unsigned k=0;k<CFG_TOOLBARS;k++) strcpy(s->folders[SH_ROOT_CUSTOM+k],cfg->toolbar_folder[k]);
-    strcpy(s->folders[SH_ROOT_FAVORITES],SH_FAVORITES_FOLDER);
-    for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k);
+    sh_favorites_path(s->folders[SH_ROOT_FAVORITES],CFG_PATH_MAX);
+    if (user_programs && *user_programs && strlen(user_programs)<CFG_PATH_MAX && sh_path_valid(user_programs) &&
+        strcasecmp(user_programs,sh_programs_folder()))
+        strcpy(s->folders[SH_ROOT_USER_PROGRAMS],user_programs);
+}
+static inline void sh_snapshot_scan(struct sh_folder_snapshot *s)
+{ for (unsigned k=0;k<s->folders_count;k++) sh_folder_scan(s,k); }
+static inline void sh_snapshot_load_user(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg,const char *user_programs)
+{ sh_snapshot_roots(s,cfg,user_programs); sh_snapshot_scan(s); }
+static inline void sh_snapshot_load(struct sh_folder_snapshot *s,const struct ciuki_settings *cfg)
+{ sh_snapshot_load_user(s,cfg,NULL); }
+/* fx-settings-save: the recent documents list is per user ($HOME/recent.lst,
+ * libdeskui du_recent_file: the profile's Documents in a session, as Windows
+ * keeps Recent in the profile); SH_RECENT_FILE is the profile-less one. */
+static inline const char *sh_recent_path(char *out,size_t cap)
+{
+    const char *home=getenv("HOME");
+    /* fx-layout L5: a native session keeps the list in its Recent folder
+     * (contract folder 24), where libdeskui du_recent_file writes it. */
+    const char *root=profile_root_path();
+    if (profile_native(root)) {
+        int w=snprintf(out,cap,"%s%s/recent.lst",root,nl_name_profile_suffix(24,true));
+        if (w<=0 || (size_t)w>=cap) return SH_RECENT_FILE;
+        /* A migrated profile's list is still in Documents until the first
+         * program stores it again (libdeskui recent.c). */
+        struct stat st;
+        if (stat(out,&st) && errno==ENOENT) {
+            char legacy[CFG_PATH_MAX];
+            int v=snprintf(legacy,sizeof(legacy),"%s%s/recent.lst",root,nl_name_profile_suffix(6,true));
+            if (v>0 && (size_t)v<sizeof(legacy) && (size_t)v<cap && !stat(legacy,&st)) memcpy(out,legacy,(size_t)v+1);
+        }
+        return out;
+    }
+    /* Only a profile session's HOME (never a host or bootstrap HOME). */
+    if (!home || strncmp(home,"/Windows/Profiles/",18) || strstr(home,"/..")) return SH_RECENT_FILE;
+    size_t n=strlen(home);
+    int w=snprintf(out,cap,"%s%srecent.lst",home,n && home[n-1]=='/' ? "" : "/");
+    return w>0 && (size_t)w<cap ? out : SH_RECENT_FILE;
 }
 static inline int sh_recent_clear(const char *path)
 { return unlink(path) && errno!=ENOENT ? -errno : 0; }
 static inline int sh_menu_remove(const char *path,unsigned depth)
 {
     if (!sh_path_valid(path) || depth>16) return -EINVAL;
+    int view=ciuki_walk_path_view(path);if(view)return view<0?view:-EBUSY;
     struct stat st;if (stat(path,&st)) return -errno;
     if (!S_ISDIR(st.st_mode)) return unlink(path) ? -errno : 0;
     DIR *dir=opendir(path);if (!dir) return -errno;
     int err=0;unsigned count=0;struct dirent *de;
     while (!err && (de=readdir(dir))) {
+        if(ciuki_walk_entry_view(de)) continue;
         if (!strcmp(de->d_name,".") || !strcmp(de->d_name,"..")) continue;
         if (++count>SH_ENTRIES) { err=-E2BIG;break; }
         char child[CFG_PATH_MAX];err=sh_join(child,sizeof(child),path,de->d_name);
@@ -274,8 +347,22 @@ static inline int sh_menu_remove(const char *path,unsigned depth)
     closedir(dir);
     return err ? err : rmdir(path) ? -errno : 0;
 }
+static inline int sh_item_validate(const struct desk_file_item *item)
+{
+    if (!item->path[0]) return 0;
+    struct stat st; if (stat(item->path,&st)) return -errno;
+    struct fm_meta meta=sh_stat_meta(&st);
+    /* fx-deskbasics: a desktop row's capture holds the listing's metadata,
+     * whose device is unknown (0) on CiukiOS (folder.c item_validate). */
+    return item->known && (meta.type!=item->meta.type || (item->meta.dev && meta.dev!=item->meta.dev)) ? -ESTALE : 0;
+}
 static inline int sh_edit_apply(const struct sh_edit_request *r)
 {
+    int error=sh_item_validate(&r->item); if (error) return error;
+    error=sh_item_validate(&r->destination_item); if (error) return error;
+    for (unsigned i=0;i<r->sources_count && i<SH_FOLDER_ITEMS;i++) {
+        error=sh_item_validate(&r->source_items[i]); if (error) return error;
+    }
     switch (r->operation) {
     case SH_EDIT_ADD:
         if (r->sources_count) {
@@ -288,7 +375,14 @@ static inline int sh_edit_apply(const struct sh_edit_request *r)
             }
             return 0;
         }
-        return sh_shortcut_add(r->destination,r->path,r->name,NULL);
+        /* A second shortcut to the same program is "Name (2)", never an error (Explorer's unique name). */
+        for (unsigned n=1;n<10;n++) {
+            char label[64];
+            if (n==1) snprintf(label,sizeof(label),"%s",r->name); else snprintf(label,sizeof(label),"%.50s (%u)",r->name,n);
+            int err=sh_shortcut_add(r->destination,r->path,label,r->arguments[0] ? r->arguments : NULL);
+            if (err!=-EEXIST) return err;
+        }
+        return -EEXIST;
     case SH_EDIT_DELETE: return sh_menu_remove(r->path,0);
     case SH_EDIT_RENAME: {
         char parent[CFG_PATH_MAX],path[CFG_PATH_MAX];
@@ -305,7 +399,7 @@ static inline int sh_edit_apply(const struct sh_edit_request *r)
         return rename(r->path,path) ? -errno : 0;
     }
     case SH_EDIT_ORDER: return sh_order_write(r);
-    case SH_EDIT_CLEAR: return sh_recent_clear(SH_RECENT_FILE);
+    case SH_EDIT_CLEAR: { char recent[CFG_PATH_MAX]; return sh_recent_clear(sh_recent_path(recent,sizeof(recent))); }
     case SH_EDIT_TOOLBAR: { struct stat st; if (!sh_path_valid(r->path)) return -EINVAL;return stat(r->path,&st) ? -errno : S_ISDIR(st.st_mode) ? 0 : -ENOTDIR; }
     default: return 0;
     }

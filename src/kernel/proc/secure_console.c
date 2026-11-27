@@ -23,9 +23,15 @@
 #include <ciuki/security.h>
 #include <ciuki/desktop.h>
 #include <ciuki/files.h>
+#include "../fs/network_runtime.h"
+#pragma weak network_session_restore
+#pragma weak network_session_end
+#pragma weak network_sessions_reap /* fx-sshfix: REMOTE sessions end without this drain */
 
 extern int files_session_console(struct process *, int32_t *) __attribute__((weak));
 extern unsigned dosvm_session_revoke(uint32_t) __attribute__((weak));
+/* fx-sessionr3: VMs of a session not yet contained (dosvm_client.c). */
+extern unsigned dosvm_session_running(uint32_t) __attribute__((weak));
 extern unsigned w32_session_revoke(uint32_t) __attribute__((weak));
 /* sec-user-04: a closing session's joystick preferences return to the
  * machine store (sec-user-05's per-user scope, drivers/joystick_settings.c). */
@@ -35,6 +41,7 @@ extern void joystick_settings_session_end(uint32_t) __attribute__((weak));
 
 struct secure_record {
     uint32_t session, grant_generation, retained;
+    uint32_t dos_retained, w32_retained; /* fx-sessionr3: the last pass's split */
     bool drained;
     struct proc_object *service; /* kernel end of the w32srv notification */
 };
@@ -42,6 +49,30 @@ static struct secure_record records[CIUKI_SECURITY_SESSION_MAX];
 static uint32_t attention_pending;
 static int attention_result;
 static uint64_t attention_handled, drain_passes;
+/* fx-sessionr3 (contract "Forced session end and contained leftovers"):
+ * one entry per session that went DEAD by a forced end with something
+ * left; PID 1 repeats its drain until every count is zero. */
+struct secure_leftover {
+    uint32_t session, processes, dos_vms, win32_objects;
+    uint64_t next_reinterrupt, next_record;   /* fx-sessionr3 E */
+};
+static struct secure_leftover leftovers[SECURE_LEFTOVER_SESSIONS];
+static uint32_t forced_ends, leftovers_released, logon_refusals, logon_delays;
+/* fx-sessionr3 D2: a forced end with leftovers found the table full. Its
+ * leftovers are not tracked, so logons stay refused until restart. */
+static bool leftover_overflow;
+static uint64_t delay_logged;
+#define LEFTOVER_REINTERRUPT_MS 5000u
+#define LEFTOVER_RECORD_MS 60000u
+static void leftover_sums(uint32_t *sessions, uint32_t *processes, uint32_t *vms, uint32_t *w32)
+{
+    *sessions = *processes = *vms = *w32 = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(leftovers); i++) {
+        if (!leftovers[i].session) continue;
+        ++*sessions; *processes += leftovers[i].processes;
+        *vms += leftovers[i].dos_vms; *w32 += leftovers[i].win32_objects;
+    }
+}
 
 static struct secure_record *record_for(uint32_t session, bool create)
 {
@@ -64,6 +95,11 @@ static int k07_prepare(struct process *child, uint32_t purpose, struct ciuki_sec
     if (purpose != CIUKI_SECURITY_LAUNCH_DESKTOP && purpose != CIUKI_SECURITY_LAUNCH_W32SRV) return -EINVAL;
     struct secure_record *r = record_for(c->session_id, true);
     if (!r) return -EAGAIN;
+    if(network_session_restore && child->cwd) {
+        struct px_node *cwd=child->cwd;
+        int restore=network_session_restore(cwd->space->vfs,child->subject);
+        if(restore && restore!=-ENODEV) klog("[net] logon restore errno=%d",restore);
+    }
     int32_t console = -1;
     int err = files_session_console ? files_session_console(child, &console) : -EIO;
     if (err) return err;
@@ -121,8 +157,13 @@ const struct security_grant_ops secure_console_ops = {
  * has been registered (sticky for the boot); the interim desktop keeps its
  * Task Manager behaviour. Never blocks: PID 1 performs the transition. */
 bool security_attention_armed(void) { return security_roles_active(); }
+extern void display_present_attention(void) __attribute__((weak));
 void security_attention_physical(void)
 {
+    /* fx-q3front: a full-screen present lease ends on the secure attention
+     * (display worker, not PID 1): Ctrl+Alt+Delete always reaches the
+     * trusted console even while a game holds the display. */
+    if (display_present_attention) display_present_attention();
     uint32_t f = irq_save();
     if (attention_pending != UINT32_MAX) attention_pending++;
     irq_restore(f);
@@ -144,10 +185,20 @@ void security_attention_resume(void)
     proc_notify();
 }
 /* COLLECT keeps a session CLOSING until a PID 1 pass found no DOS VM or
- * Win32 session object left. Nonblocking; registers unknown sessions. */
+ * Win32 session object left. Nonblocking; registers a CLOSING session only.
+ * fx-sessionr3 (review finding 6): power_end.c asks about the sessions it
+ * ended, DEAD ones included; a record created for a DEAD session was never
+ * released (k07_release runs at the DEAD transition only) and the four
+ * records then refused every later logoff's drain ("1": retained for ever). */
 unsigned secure_session_retained(uint32_t session)
 {
-    struct secure_record *r = record_for(session, true);
+    struct secure_record *r = record_for(session, false);
+    if (!r) {
+        uint32_t state = 0;
+        if (!session || security_session_query(proc_supervisor(), session, &state) ||
+            state != CIUKI_SECURITY_SESSION_CLOSING) return 0;
+        r = record_for(session, true);
+    }
     if (!r) return 1;
     if (r->drained) return 0;
     proc_notify();
@@ -160,13 +211,111 @@ void secure_service_notify(uint32_t session)
     const uint32_t words[4] = { 1, 1, session, 0 }; /* version, ACCEPT_PENDING, session */
     (void)channel_kernel_notify(r->service, words, sizeof(words));
 }
+/* fx-sessionr3 review finding 2: a forced end must not wait for an owner
+ * call that never returns, but no VM of the ended session may keep running
+ * or keep the screen or the input focus. Nonblocking. */
+unsigned secure_session_uncontained(uint32_t session)
+{
+    return dosvm_session_running ? dosvm_session_running(session) : 0;
+}
+void secure_session_leaked(uint32_t session, unsigned processes)
+{
+    struct secure_record *r = record_for(session, false);
+    uint32_t vms = r ? r->dos_retained : 0, w32 = r ? r->w32_retained : 0;
+    forced_ends++;
+    if (!processes && !vms && !w32) {
+        klog("[security] session %u forced end: nothing left forced_ends=%u", session, forced_ends);
+        return;
+    }
+    struct secure_leftover *slot = 0;
+    for (unsigned i = 0; i < ARRAY_SIZE(leftovers) && !slot; i++)
+        if (!leftovers[i].session || leftovers[i].session == session) slot = &leftovers[i];
+    if (slot) *slot = (struct secure_leftover){ session, processes, vms, w32,
+                                                g_ticks + LEFTOVER_REINTERRUPT_MS, g_ticks + LEFTOVER_RECORD_MS };
+    else leftover_overflow = true;   /* sticky: refuses logons until restart */
+    uint32_t n, sp, sv, sw; leftover_sums(&n, &sp, &sv, &sw);
+    klog("[security] session %u ended with leftovers processes=%u dos_vms=%u win32_objects=%u kept=%d "
+         "outstanding sessions=%u processes=%u dos_vms=%u win32_objects=%u forced_ends=%u overflow=%d",
+         session, processes, vms, w32, slot != 0, n, sp, sv, sw, forced_ends, (int)leftover_overflow);
+}
+/* fx-sessionr3: a DEAD session whose record a leftover entry may keep. */
+bool secure_session_leftover(uint32_t session)
+{
+    if (!session) return false;
+    for (unsigned i = 0; i < ARRAY_SIZE(leftovers); i++) if (leftovers[i].session == session) return true;
+    return false;
+}
+/* fx-sessionr3 (re-review C): restart required only when leftovers are the
+ * cause. A table filled by DEAD records that ordinary holders still
+ * reference (a DOS identity, a channel peer, a settings store) answers
+ * EBUSY: those references go away by themselves and LOGON retries. */
+int secure_session_admit(unsigned free_slots, unsigned transient_held)
+{
+    uint32_t n, sp, sv, sw; leftover_sums(&n, &sp, &sv, &sw);
+    const char *why = leftover_overflow ? "leftover-table-overflow" :
+        n >= SECURE_LEFTOVER_SESSIONS ? "leftover-table-full" :
+        sp >= SECURE_LEFTOVER_PROCESSES ? "leftover-processes" :
+        sv >= SECURE_LEFTOVER_DOS_VMS ? "leftover-dos-vms" :
+        sw >= SECURE_LEFTOVER_WIN32 ? "leftover-win32-objects" : 0;
+    if (!why && !free_slots) {
+        if (transient_held) {
+            logon_delays++;
+            if (!delay_logged || g_ticks - delay_logged >= 1000) {
+                delay_logged = g_ticks ? g_ticks : 1;
+                klog("[security] logon delayed: session records still referenced held=%u leftover_sessions=%u delays=%u",
+                     transient_held, n, logon_delays);
+            }
+            return -EBUSY;
+        }
+        why = "leftover-session-records";
+    }
+    if (!why) return 0;
+    logon_refusals++;
+    klog("[security] logon refused: restart required reason=%s free_slots=%u leftover_sessions=%u processes=%u "
+         "dos_vms=%u win32_objects=%u refusals=%u", why, free_slots, n, sp, sv, sw, logon_refusals);
+    return -ENOSPC;
+}
 void secure_console_stats(struct secure_console_stats *out)
 {
     uint32_t f = irq_save();
+    uint32_t n, sp, sv, sw; leftover_sums(&n, &sp, &sv, &sw);
     *out = (struct secure_console_stats){ .attention_pending = attention_pending,
         .attention_handled = attention_handled, .drain_passes = drain_passes,
-        .attention_result = attention_result };
+        .attention_result = attention_result, .forced_ends = forced_ends, .leftover_sessions = n,
+        .leftover_processes = sp, .leftover_dos_vms = sv, .leftover_win32_objects = sw,
+        .leftovers_released = leftovers_released, .logon_refusals = logon_refusals,
+        .logon_delays = logon_delays, .leftover_overflow = leftover_overflow };
     irq_restore(f);
+}
+/* PID 1: repeat the drain of every leftover entry; clear it once nothing
+ * of that session is left (the stuck call unwound, the VM was destroyed,
+ * the last Win32 handle was closed). May yield (dosvm_session_revoke). */
+static void leftovers_poll(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(leftovers); i++) {
+        uint32_t session = leftovers[i].session;
+        if (!session) continue;
+        unsigned vms = dosvm_session_revoke ? dosvm_session_revoke(session) : 0;
+        unsigned w32 = w32_session_revoke ? w32_session_revoke(session) : 0;
+        unsigned processes = security_session_members(session);
+        if (leftovers[i].session != session) continue; /* changed while the drain yielded */
+        leftovers[i].processes = processes; leftovers[i].dos_vms = vms; leftovers[i].win32_objects = w32;
+        /* fx-sessionr3 E: a stuck member's wake-up can be lost again; the
+         * interruption is repeated about every 5 s, recorded once a minute. */
+        if (processes && g_ticks >= leftovers[i].next_reinterrupt) {
+            leftovers[i].next_reinterrupt = g_ticks + LEFTOVER_REINTERRUPT_MS;
+            unsigned stopping = 0, threads = security_session_reinterrupt(session, &stopping);
+            if (g_ticks >= leftovers[i].next_record) {
+                leftovers[i].next_record = g_ticks + LEFTOVER_RECORD_MS;
+                klog("[security] session %u leftover re-interrupted processes=%u threads_in_call=%u",
+                     session, stopping, threads);
+            }
+        }
+        if (processes || vms || w32) continue;
+        leftovers[i] = (struct secure_leftover){ 0 };
+        leftovers_released++;
+        klog("[security] session %u leftovers released released=%u", session, leftovers_released);
+    }
 }
 /* PID 1 only (supervisor_poll): may yield, never under a security lock. */
 void secure_console_poll(void)
@@ -189,18 +338,30 @@ void secure_console_poll(void)
     (void)grants_console_neutral();
     for (unsigned i = 0; i < ARRAY_SIZE(records); i++) {
         uint32_t session = records[i].session, state = 0;
-        if (!session || records[i].drained) continue;
+        if (!session) continue;
+        /* fx-sessionr3: a record whose session is gone (DEAD, or a record
+         * left by an older path) is released here instead of holding one of
+         * the four slots for the rest of the boot. */
         if (security_session_query(proc_supervisor(), session, &state) ||
-            state != CIUKI_SECURITY_SESSION_CLOSING) continue;
-        unsigned retained = 0;
-        if (dosvm_session_revoke) retained += dosvm_session_revoke(session);
-        if (w32_session_revoke) retained += w32_session_revoke(session);
+            state == CIUKI_SECURITY_SESSION_DEAD) {
+            if (records[i].session == session) k07_release(session);
+            continue;
+        }
+        if (records[i].drained || state != CIUKI_SECURITY_SESSION_CLOSING) continue;
+        unsigned retained = 0, dos = 0, w32 = 0;
+        if (dosvm_session_revoke) dos = dosvm_session_revoke(session);
+        if (w32_session_revoke) w32 = w32_session_revoke(session);
+        retained = dos + w32;
+        if (network_session_end) network_session_end(session);
         if (joystick_settings_session_end) joystick_settings_session_end(session); /* sec-user-04 */
         drain_passes++;
         /* The record may have been released while the drain yielded. */
         if (records[i].session != session) continue;
         records[i].retained = retained;
+        records[i].dos_retained = dos; records[i].w32_retained = w32;
         records[i].drained = !retained;
         if (!retained) klog("[security] session drained session=%u passes=%llu", session, drain_passes);
     }
+    leftovers_poll();
+    if (network_sessions_reap) network_sessions_reap();
 }

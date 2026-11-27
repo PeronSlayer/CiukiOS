@@ -14,6 +14,12 @@ extern int fake_countdown, fake_operations, fake_metadata_count, fake_short_io;
  * fails EIO and its root disappears). Empty prefixes disable both. */
 extern char fake_readonly[FM_PATH], fake_gone[FM_PATH];
 extern int fake_gone_after, fake_rofs_first;
+/* fx-rtfm round 3: nodes at or below this path (empty: none) take the highest free slot instead of the lowest. A
+ * node's fake timestamps and inode come from its slot, and the session records a Files worker writes on a timer
+ * (files.navigation, files.view: a temporary file renamed into place) are created at moments that depend on the
+ * host's speed; kept apart, they no longer shift the slots, and so the Modified times, of the fixtures a test
+ * creates afterwards (files_properties_test: /system/settings). */
+extern char fake_session_prefix[FM_PATH];
 uint32_t fake_volume(const char *path);
 struct fake_read_stats { uint64_t bytes, requested; unsigned calls, max_request; };
 extern struct fake_read_stats fake_reads;

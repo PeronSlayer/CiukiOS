@@ -68,23 +68,27 @@ static inline unsigned audio_refill_lead(bool active, bool tail_start, bool vm_a
  * one period below the target lead (AUDIO_PRODUCER_TARGET, the f4-36 refill
  * mark one period under the ring, so AUDIO_PRODUCER_BEHIND equals the 3/4
  * ring mark of AUDIO_REFILL_READ demand at 48 kHz), and refilled once it is
- * back at the target. Rates are at most AUDIO_RATE, so every stream's ring
- * holds at least 2048 output frames and can reach the target. The lead stays
- * below 2^32 in 32-bit arithmetic: 2048 * 48000. */
+ * back at the target. A bounded producer can declare a smaller reachable
+ * output-frame target before writing. Other producers retain these defaults.
+ * The lead stays below 2^32 in 32-bit arithmetic: 2048 * 48000. */
 #define AUDIO_PRODUCER_TARGET (AUDIO_RING - AUDIO_QUANTUM)
 #define AUDIO_PRODUCER_BEHIND (AUDIO_PRODUCER_TARGET - AUDIO_QUANTUM)
-static inline bool audio_producer_behind(bool behind, unsigned lead, unsigned mark)
+static inline bool audio_producer_behind(bool behind, unsigned lead, unsigned mark, unsigned target)
 {
-    return behind ? lead < AUDIO_PRODUCER_TARGET : lead < mark;
+    return behind ? lead < target : lead < mark;
 }
 struct audio_stream {
     struct audio_midi *midi;
+    uint32_t midi_endpoint;
+    uint32_t playback_endpoint; /* resolved output slot, frozen for the open stream */
     struct audio_frame *ring[2];
     uint32_t pages[2], head, queued, phase, rate, format, channels;
     uint32_t gain[2], generation, source;
+    uint32_t sound_pid, sound_window, sound_kind, sound_flags;
     uint64_t accepted, consumed, discarded, starvation, last_output, drain_goal, drain_output;
     bool started, configured, draining, drain_latched;
     bool producer_behind; /* f1-101: last lead state reported to the scheduler */
+    uint32_t producer_target; /* declared output frames, zero means native default */
     struct audio_frame previous;
     bool have_previous;
     struct kwait changed;
@@ -96,6 +100,8 @@ struct audio_state {
     struct ciuki_mixer_line lines[6];
     bool lines_initialized;
     unsigned record_source, record_gain;
+    struct ciuki_mixer_line recording[4];
+    struct ciuki_audio_defaults defaults;
     struct kwait changed;
     uint64_t output, fetched, played_output, fifo, halts, deadlines, underruns, restarts;
     uint64_t last_service_cycles;
@@ -127,10 +133,27 @@ void audio_stream_reset(struct audio_stream *);
 /* f1-101: report the stream's lead to the scheduler (on a state change) and
  * register the calling thread as one of its producers (task.h roles). */
 void audio_stream_lead(struct audio_stream *);
+int audio_stream_producer_target(struct audio_stream *, uint32_t output_frames);
 struct task;
 void audio_stream_producer(struct audio_stream *, struct task *, unsigned role);
 /* One quantum, no blocking/allocation/codec/file I/O. */
 void audio_mix(struct audio_frame *out, unsigned frames);
+void audio_mix_endpoint(struct audio_frame *,unsigned,unsigned,unsigned,uint64_t,bool);
+int audio_playback_resolve(uint32_t) __attribute__((weak));
+unsigned audio_playback_rate(unsigned) __attribute__((weak));
+uint64_t audio_playback_played(unsigned) __attribute__((weak));
+uint64_t audio_playback_output(unsigned) __attribute__((weak));
+int audio_playback_error(unsigned) __attribute__((weak));
+struct audio_transport;
+void audio_playback_snapshot(unsigned,struct audio_transport *) __attribute__((weak));
+int audio_playback_enumerate(struct ciuki_audio_endpoint *) __attribute__((weak));
+void audio_playback_initialize(void) __attribute__((weak));
+void audio_playback_service(void) __attribute__((weak));
+bool audio_playback_running(void) __attribute__((weak));
+static inline unsigned audio_stream_output_rate(const struct audio_stream *s)
+{ return audio_playback_rate ? audio_playback_rate(s->playback_endpoint) : audio_output_rate(); }
+static inline uint64_t audio_stream_played(const struct audio_stream *s)
+{ return audio_playback_played ? audio_playback_played(s->playback_endpoint) : audio.played_output; }
 void audio_service(void);
 void audio_fail(int error);
 void audio_wake(void);
@@ -143,6 +166,9 @@ int audio_mixer_delegate(struct process *supervisor, struct process *trusted);
 int audio_master_set(struct ciuki_mixer_master *);
 void audio_lines_load(struct vfs *);
 int audio_lines_restore(void);
+int audio_endpoint_control(struct ciuki_audio_endpoint *);
+unsigned audio_default_capture(void);
+int audio_defaults_control(struct ciuki_audio_defaults *, bool set);
 int audio_line_control(struct ciuki_mixer_line *, bool set);
 static inline unsigned audio_source_gain(unsigned source, unsigned channel)
 {
@@ -164,4 +190,9 @@ static inline bool audio_boot_tone_enabled(uint32_t flags)
 {
     return (flags & CBI_F_VERBOSE) && !(flags & (CBI_F_SAFE_MODE | CBI_F_TEST_REQUEST));
 }
+
+/* No allocation or hardware I/O; safe in the serialized mixer and VM hooks. */
+void audio_sound_played(uint32_t pid, uint32_t window, uint32_t kind, uint32_t flags) __attribute__((weak));
+unsigned audio_sentry_effect(void) __attribute__((weak));
+
 #endif

@@ -5,7 +5,6 @@ SPDX-License-Identifier: GPL-2.0-only
 import ctypes as C
 import hashlib
 import importlib.util
-import json
 import os
 from pathlib import Path
 import shutil
@@ -18,7 +17,10 @@ SPEC=importlib.util.spec_from_file_location("ntfs_fixtures",ROOT/"scripts/test/n
 FIX=importlib.util.module_from_spec(SPEC); SPEC.loader.exec_module(FIX)
 
 class Node(C.Structure):
-    _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32)]
+    _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32),
+              ("attributes",C.c_uint32),
+              ("create_time",C.c_uint64),("access_time",C.c_uint64),("write_time",C.c_uint64),
+              ("allocated",C.c_uint64)]   # fx-ntfswrite round 3: size on disk
 class Entry(C.Structure):
     _fields_=[("reference",C.c_uint64),("size",C.c_uint64),("directory",C.c_uint32),
               ("name_space",C.c_uint32),("name",C.c_char*1021)]
@@ -93,12 +95,8 @@ class NtfsReadOnly(unittest.TestCase):
         if absent: raise unittest.SkipTest("NTFS fixture tools missing: "+", ".join(absent))
         # Reuse immutable fixtures from this script/source state; never rebuild
         # the canonical kernel/apps/image from a test.
-        script_hash=FIX.sha(ROOT/"scripts/test/ntfs_fixtures.py")
-        marker=OUT/"generator.sha256"
-        if not marker.exists() or marker.read_text().strip()!=script_hash:
-            cls.manifest=FIX.build(OUT)
-            marker.write_text(script_hash+"\n")
-        else: cls.manifest=json.loads((OUT/"manifest.json").read_text())
+        # Built once per generator under a lock shared with the other NTFS modules.
+        cls.manifest=FIX.shared(OUT)
         cls.fixtures={r["kind"]:r for r in cls.manifest["fixtures"]}
         for r in cls.fixtures.values():
             if FIX.sha(OUT/r["image"])!=r["image_sha256"]:
@@ -117,6 +115,7 @@ class NtfsReadOnly(unittest.TestCase):
             "list":[C.c_void_p,C.POINTER(Node),EMIT,C.c_void_p],
             "pread":[C.c_void_p,C.POINTER(Node),C.c_uint64,C.c_void_p,C.c_size_t,C.POINTER(C.c_size_t)],
             "unmount":[C.c_void_p],
+            "space":[C.c_void_p,C.POINTER(C.c_uint32),C.POINTER(C.c_uint64),C.POINTER(C.c_uint64)],
         }.items(): getattr(cls.lib,"ntfs_ro_"+name).argtypes=args
 
     def volume(self,kind,**args):
@@ -150,9 +149,11 @@ class NtfsReadOnly(unittest.TestCase):
     def test_clean_resident_unicode_alias_and_case(self):
         self.verify_fixture("clean")
         v=self.volume("clean"); root=v.root()
+        self.assertEqual((root.create_time,root.access_time,root.write_time),(FIX.EPOCH,)*3)
         err,a=v.lookup(root,"LONGFI~1.TXT"); self.assertEqual(err,0)
         err,b=v.lookup(root,"long FILENAME with SPACES.TXT"); self.assertEqual(err,0)
         self.assertEqual(a.reference,b.reference)
+        self.assertEqual((a.create_time,a.access_time,a.write_time),(FIX.EPOCH,)*3)
         err,n=v.lookup(root,"CAFFÈ-犬-😀.TXT"); self.assertEqual(err,0)
         self.assertEqual(v.hash(n),self.fixtures["clean"]["files"]["/caffè-犬-😀.txt"])
         for name,error in (("resident.txt:stream",-95),("bad/part",-22),("",-22),("no-file",-2)):
@@ -162,6 +163,23 @@ class NtfsReadOnly(unittest.TestCase):
         self.assertEqual(self.lib.ntfs_ro_open(v.v,a.reference^(1<<48),C.byref(n)),-5)
 
     def test_large_index_allocation_bitmap_and_mft_growth(self): self.verify_fixture("large")
+    def test_volume_free_space_matches_independent_bitmap(self):
+        for kind in ("clean", "large", "fragmented", "negative"):
+            if kind not in self.fixtures:
+                continue
+            with self.subTest(kind=kind):
+                v=self.volume(kind)
+                self.assertEqual(v.error,0)
+                cluster=C.c_uint32(); total=C.c_uint64(); free=C.c_uint64()
+                self.assertEqual(self.lib.ntfs_ro_space(v.v,C.byref(cluster),C.byref(total),C.byref(free)),0)
+                boot=os.pread(v.fd,512,0)
+                self.assertEqual(cluster.value,v.sector*boot[13])
+                expected_total=FIX.get64(boot,40)//boot[13]
+                bitmap=subprocess.check_output(["ntfscat",str(v.path),"$Bitmap"])
+                allocated=sum((bitmap[i//8]>>(i%8))&1 for i in range(expected_total))
+                self.assertEqual((total.value,free.value),(expected_total,expected_total-allocated))
+                # The query must leave directory/file parser state usable.
+                self.assertEqual(v.listing(v.root())[0],0)
     def test_fragmentation_and_attribute_extensions(self):
         self.assertTrue(self.fixtures["fragmented"]["attribute_list"])
         self.verify_fixture("fragmented")
@@ -180,11 +198,20 @@ class NtfsReadOnly(unittest.TestCase):
     def test_allocated_uninitialized_tail(self): self.verify_fixture("tail")
 
     def test_unsupported_content_is_never_exposed(self):
-        for kind,name in (("compressed","compressed.bin"),("encrypted","allocated.bin"),("reparse","allocated.bin")):
+        for kind,name in (("encrypted","allocated.bin"),("reparse","allocated.bin")):
             with self.subTest(kind=kind):
                 v=self.volume(kind); self.assertEqual(v.error,0)
                 self.assertEqual(v.lookup(v.root(),name)[0],-95)
                 self.assertEqual(v.lookup(v.root(),"compressed.bin:other")[0],-95)
+    def test_compressed_files_are_read(self):
+        # fx-ntfswrite round 2 (EOPNOTSUPP before): LZNT1 units decompressed,
+        # hashed against ntfscat; a named stream is still refused.
+        self.verify_fixture("compressed")
+        v=self.volume("compressed"); err,n=v.lookup(v.root(),"compressed.bin"); self.assertEqual(err,0)
+        buf=C.create_string_buffer(30); got=C.c_size_t(0)
+        self.assertEqual(self.lib.ntfs_ro_pread(v.v,C.byref(n),65530,buf,30,C.byref(got)),0)  # across a unit boundary
+        self.assertEqual(buf.raw[:got.value],(b"compress me\n"*10000)[65530:65560])
+        self.assertEqual(v.lookup(v.root(),"compressed.bin:other")[0],-95)
 
     def test_mount_refusals_and_corruption(self):
         for kind in ("recovery","hibernated","fixup","index","sequence","bitmap",

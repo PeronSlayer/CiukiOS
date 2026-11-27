@@ -1,5 +1,8 @@
-/* f7-26: real family descriptor/service, fake existing 2D I/O boundary.
- * No fake 3D rasterizer or silicon-qualification claim. All 3D is software.
+/* f7-26 / fx-mesanv stage 2: real family descriptor/service, fake existing
+ * 2D I/O boundary. The descriptor names the DRM-only nouveau backend
+ * (nv2d/mesa_platform.c); without this boot's hardware probe it declines
+ * every attachment, so all 3D stays software. Here the backend is its
+ * unqualified state (no probe ran): no native features, attach declines.
  * SPDX-License-Identifier: GPL-2.0-only */
 #define main nv2d_lifecycle_main
 #include "nv2d_adapter_test.c"
@@ -29,17 +32,18 @@ void nv3d_boot_diagnostic(struct nv2d *s,const struct fb_device *f)
 void nv3d_bind_vfs(struct vfs *v) { (void)v; abort(); }
 int nv3d_owner_stop(struct nv2d *s) { (void)s; abort(); }
 
+
 static void software_caps(void)
 {
     const struct render3d_family *family=nv2d_driver.render3d;
-    assert(family && family->status==R3D_SOFTWARE_ONLY && !family->backend);
+    assert(family && family->status==R3D_UNQUALIFIED && family->backend()==&nouveau_unqualified);
     /* Even a supplied aligned extent is not an acceleration capability. */
     render3d_init_family(&renderer,&render_host,9,family,&engine,
                         (struct render3d_extent){0x400000,0x100000});
-    assert(!renderer.backend && renderer.admission);
+    assert(renderer.backend==&nouveau_unqualified && renderer.admission);
     struct render3d_caps caps;
     render3d_query_caps(&renderer,&caps);
-    assert(caps.features==R3D_ALL_FEATURES && caps.texture_units==2);
+    assert(caps.features==R3D_WIRE_FEATURES && caps.texture_units==2); /* fx-q3-savage: the scalar path draws scissor */
     assert(!caps.hardware_features && !caps.hardware_max_size && !caps.texture_heap_bytes);
     struct ciuki_r3d_caps hardware,zero={0};
     memset(&hardware,0xa5,sizeof(hardware));
@@ -56,7 +60,7 @@ static void software_caps(void)
     assert(!render3d_close(&renderer) && !renderer.ram_bytes && !live_allocations);
     /* The production native attachment and Win32 query must expose the
      * same refusal; research metadata may not become a positive GL cap. */
-    assert(!render3d_native_init(&renderer,&render_host));
+    assert(!render3d_native_init(&renderer,&render_host));  /* attach declined: software service */
     assert(!renderer.backend && !renderer.heap_first && !renderer.heap_end);
     struct render3d_transport transport={.service=&renderer};
     struct ciuki_w32_render3d_args args={.action=CIUKI_R3D_QUERY,
@@ -84,7 +88,8 @@ static void all_candidates(void)
         software_caps();
         assert(!claims && !maps && !file_ops && !m.reads && !m.traced);
     }
-    puts("PASS 168 family matches: AUTO/SOFTWARE, safe mode, accel=0 and 3d=probe; zero hardware caps, allocations, MMIO or markers; hardware-required refused");
+    printf("PASS %u family matches: AUTO/SOFTWARE, safe mode, accel=0 and 3d=probe; zero hardware caps, allocations, MMIO or markers; hardware-required refused\n",
+           (unsigned)nv2d_driver.match_count);
 }
 
 static uint32_t resource_render(uint32_t context,enum render3d_kind kind)
@@ -233,6 +238,7 @@ static void software_corpus(uint16_t device)
 }
 int main(void)
 {
+    kfam_load(&ckm_module,metas,1,NULL,0);   /* fx-kmod K2: NVIDIA.CKM's stub, as nv2d_adapter_test.c's main */
     all_candidates();
     const uint16_t devices[]={0x0020,0x0110,0x0170,0x0200,0x0250};
     for (unsigned i=0;i<ARRAY_SIZE(devices);i++) software_corpus(devices[i]);

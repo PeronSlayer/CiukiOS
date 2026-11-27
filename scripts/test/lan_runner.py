@@ -41,11 +41,24 @@ def validate(case, root):
     parent['steps'] = [{'name': 'pair', 'check': 'lan'}]
     acceptance.validate_case(parent, root)
     roles, ids = set(), set()
+    exploring = any('_dos_gameplay' in g for g in case['guests'])
+    if exploring:
+        import dos_gameplay
+        if not all('_dos_gameplay' in g for g in case['guests']):
+            raise res.Refusal('mixed IPX exploration and acceptance guests')
+        values = [g['_dos_gameplay']['steps'] for g in case['guests']]
+        expected = dos_gameplay.pair_recipe(values, case['guests'][0]['_dos_gameplay']['replace'], root)
+        if {k: v for k, v in case.items() if k != '_prune_keep'} != expected:
+            raise res.Refusal('IPX exploration requires the complete pair recipe')
     for guest in case['guests']:
         if 'guests' in guest or '_lan' in guest:
             raise res.Refusal('nested or externally assigned LAN network')
-        acceptance.validate_case(guest, root)
-        spec = guest.get('dos_game', {})
+        if exploring:
+            dos_gameplay.validate_case(guest, root)
+            spec = guest['_dos_gameplay']['steps']
+        else:
+            acceptance.validate_case(guest, root)
+            spec = guest.get('dos_game', {})
         roles.add(spec.get('role')); ids.add(spec.get('title'))
         if guest.get('profile') != case['profile'] or guest['timeout'] > case['timeout'] or guest.get('devices', {}).get('network') != 'i82559er':
             raise res.Refusal('LAN guests share profile/timeout and the T23 Ethernet NIC')
@@ -119,13 +132,32 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
     directory.mkdir(parents=True, exist_ok=False)
     cancelled = threading.Event(); children = []; errors = []
     networks = pair_networks()
+    exploring = '_dos_gameplay' in case['guests'][0]
+    def role_of(guest):
+        return guest['_dos_gameplay']['steps']['role'] if exploring else guest['dos_game']['role']
+    def completed(evidence):
+        if exploring:
+            report = evidence.get('dos_gameplay_calibration', {})
+            return (evidence['outcome'] == 'not_run' and report.get('complete')
+                    and report.get('runner', {}).get('outcome') == 'pass' and evidence.get('cleanup', {}).get('clean'))
+        return evidence['outcome'] == 'pass' and evidence.get('cleanup', {}).get('clean')
     result = {'schema_version': 1, 'run_id': run_id, 'suite': suite, 'case': case['id'], 'probe': case['probe'],
               'evidence_kind': 'acceptance', 'utc_start': utc(), 'image': {'path': str(image), 'sha256': baseline},
               'outcome': 'fail', 'reason': 'incomplete LAN pair', 'network': networks, 'guests': children}
     try:
         # All package, tree and checkpoint checks precede every guest launch.
         for guest in case['guests']:
-            dos_games.precheck(guest['dos_game'], root, baseline)
+            if exploring:
+                import dos_gameplay
+                spec = guest['_dos_gameplay']
+                dos_gameplay.exploration_title(spec['steps'], root)
+                output = dos_gameplay.cal.local(root, dos_gameplay.output_path(spec['title'], role_of(guest)))
+                if output.exists() and not spec['replace']:
+                    raise res.Refusal(str(output) + ' exists: review it or explore with --replace')
+            else:
+                dos_games.precheck(guest['dos_game'], root, baseline)
+        if res.slot_count() < 2:
+            raise res.Refusal('LAN pair needs two runner slots')
         with reserve_other_slots():
             available = host.preflight(root / 'build/test-runs')
             if available < 4 * res.GIB:
@@ -135,15 +167,15 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
                 try:
                     for guest, network in zip(case['guests'], networks):
                         selected = copy.deepcopy(guest); selected['_lan'] = network
-                        child_suite = suite + '-lan-' + run_id + '-' + guest['dos_game']['role']
+                        child_suite = suite + '-lan-' + run_id + '-' + role_of(guest)
                         futures[pool.submit(run_boot, root, child_suite, selected, profile, image, executable, firmware,
                                             host, keep, qemu_img, cancel_event=cancelled)] = guest
                     for future in as_completed(futures):
                         guest = futures[future]
                         try:
                             evidence, path = future.result()
-                            children.append({'role': guest['dos_game']['role'], 'case': guest['id'], 'directory': str(path), 'evidence': evidence})
-                            if evidence['outcome'] != 'pass' or not evidence.get('cleanup', {}).get('clean'):
+                            children.append({'role': role_of(guest), 'case': guest['id'], 'directory': str(path), 'evidence': evidence})
+                            if not completed(evidence):
                                 cancelled.set()
                         except BaseException as error:
                             cancelled.set(); errors.append(guest['id'] + ': ' + str(error))
@@ -151,9 +183,13 @@ def run_pair(root, suite, case, profile, image, executable, firmware, host, keep
                     cancelled.set(); raise
             if sha(image) != baseline:
                 errors.append('canonical image changed during LAN pair')
-            if len(children) == 2 and not errors and all(c['evidence']['outcome'] == 'pass' and c['evidence'].get('cleanup', {}).get('clean') for c in children):
+            if len(children) == 2 and not errors and all(completed(c['evidence']) for c in children):
                 result['cross_peer'] = cross_peer(children)
-                result.update(outcome='pass', reason='both guests completed IPX gameplay and cleanup')
+                if exploring:
+                    result['dos_ipx_calibration'] = dos_gameplay.save_pair(result, root)
+                    result.update(outcome='not_run', reason='IPX exploration requires lead review and per-role promotion')
+                else:
+                    result.update(outcome='pass', reason='both guests completed IPX gameplay and cleanup')
             else:
                 result['reason'] = '; '.join(errors) or 'LAN guest failed or did not run; both guests stopped'
     except EvidenceNotRun as error:

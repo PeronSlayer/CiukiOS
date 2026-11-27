@@ -3,6 +3,7 @@
 #define CIUKI_KERNEL32_H
 #include <ciuki/w32_core.h>
 #include <w32/ldr.h>
+#include <w32/console.h>
 typedef void *HANDLE;
 typedef int32_t BOOL;
 typedef uint32_t DWORD;
@@ -156,6 +157,11 @@ DWORD W32API GetPrivateProfileSectionA(const char *, char *, DWORD,
 DWORD W32API GetPrivateProfileSectionNamesA(char *, DWORD, const char *);
 BOOL W32API SystemTimeToFileTime(const SYSTEMTIME *, FILETIME *);
 BOOL W32API FileTimeToSystemTime(const FILETIME *, SYSTEMTIME *);
+DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *);
+BOOL W32API SystemTimeToTzSpecificLocalTime(const TIME_ZONE_INFORMATION *,
+                                         const SYSTEMTIME *, SYSTEMTIME *);
+BOOL W32API TzSpecificLocalTimeToSystemTime(const TIME_ZONE_INFORMATION *,
+                                         const SYSTEMTIME *, SYSTEMTIME *);
 void W32API GetSystemTime(SYSTEMTIME *);
 DWORD W32API TlsAlloc(void);
 BOOL W32API TlsFree(DWORD);
@@ -170,6 +176,8 @@ DWORD W32API GetEnvironmentVariableA(const char *, char *, DWORD);
 DWORD W32API GetModuleFileNameA(HANDLE, char *, DWORD);
 DWORD W32API SearchPathA(const char *, const char *, const char *, DWORD, char *, char **);
 int W32API GetLocaleInfoA(DWORD, DWORD, char *, int);
+DWORD W32API VerLanguageNameA(DWORD, char *, DWORD);
+DWORD W32API VerLanguageNameW(DWORD, WCHAR *, DWORD);
 DWORD W32API GetUserDefaultLCID(void);
 DWORD W32API GetSystemDefaultLCID(void);
 BOOL W32API IsValidLocale(DWORD, DWORD);
@@ -198,4 +206,52 @@ static inline uint32_t k32_u32(const void *v) {
   const uint8_t *p = v;
   return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
 }
+/* Interactive console entry points. */
+BOOL W32API AllocConsole(void);
+BOOL W32API AttachConsole(DWORD);
+BOOL W32API FreeConsole(void);
+HANDLE W32API GetStdHandle(DWORD);
+BOOL W32API SetStdHandle(DWORD,HANDLE);
+BOOL W32API GetConsoleMode(HANDLE,DWORD *);
+BOOL W32API SetConsoleMode(HANDLE,DWORD);
+BOOL W32API SetConsoleCtrlHandler(void *,BOOL);
+BOOL W32API VerifyConsoleIoHandle(HANDLE);
+BOOL W32API ReadConsoleA(HANDLE,void *,DWORD,DWORD *,void *);
+BOOL W32API ReadConsoleW(HANDLE,void *,DWORD,DWORD *,void *);
+BOOL W32API WriteConsoleA(HANDLE,const void *,DWORD,DWORD *,void *);
+BOOL W32API WriteConsoleW(HANDLE,const WCHAR *,DWORD,DWORD *,void *);
+BOOL W32API ReadConsoleInputA(HANDLE,void *,DWORD,DWORD *);
+BOOL W32API ReadConsoleInputW(HANDLE,void *,DWORD,DWORD *);
+BOOL W32API PeekConsoleInputA(HANDLE,void *,DWORD,DWORD *);
+BOOL W32API PeekConsoleInputW(HANDLE,void *,DWORD,DWORD *);
+BOOL W32API GetConsoleScreenBufferInfo(HANDLE,CONSOLE_SCREEN_BUFFER_INFO *);
+BOOL W32API SetConsoleCursorPosition(HANDLE,COORD);
+BOOL W32API SetConsoleTextAttribute(HANDLE,uint16_t);
+BOOL W32API SetConsoleScreenBufferSize(HANDLE,COORD);
+BOOL W32API GetConsoleCursorInfo(HANDLE,CONSOLE_CURSOR_INFO *);
+BOOL W32API SetConsoleCursorInfo(HANDLE,const CONSOLE_CURSOR_INFO *);
+BOOL W32API GetNumberOfConsoleInputEvents(HANDLE,DWORD *);
+BOOL W32API FlushConsoleInputBuffer(HANDLE);
+BOOL W32API FillConsoleOutputCharacterA(HANDLE,char,DWORD,COORD,DWORD *);
+BOOL W32API FillConsoleOutputCharacterW(HANDLE,WCHAR,DWORD,COORD,DWORD *);
+BOOL W32API FillConsoleOutputAttribute(HANDLE,uint16_t,DWORD,COORD,DWORD *);
+BOOL W32API WriteConsoleOutputCharacterA(HANDLE,const char *,DWORD,COORD,DWORD *);
+BOOL W32API WriteConsoleOutputCharacterW(HANDLE,const WCHAR *,DWORD,COORD,DWORD *);
+BOOL W32API WriteConsoleOutputAttribute(HANDLE,const uint16_t *,DWORD,COORD,DWORD *);
+BOOL W32API WriteConsoleOutputA(HANDLE,const CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+BOOL W32API WriteConsoleOutputW(HANDLE,const CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+/* fx-gap61 G1: console output readers, scrolling and screen buffers. */
+BOOL W32API ReadConsoleOutputCharacterA(HANDLE,char *,DWORD,COORD,DWORD *);
+BOOL W32API ReadConsoleOutputCharacterW(HANDLE,WCHAR *,DWORD,COORD,DWORD *);
+BOOL W32API ReadConsoleOutputAttribute(HANDLE,uint16_t *,DWORD,COORD,DWORD *);
+BOOL W32API ReadConsoleOutputA(HANDLE,CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+BOOL W32API ReadConsoleOutputW(HANDLE,CHAR_INFO *,COORD,COORD,SMALL_RECT *);
+BOOL W32API ScrollConsoleScreenBufferA(HANDLE,const SMALL_RECT *,const SMALL_RECT *,COORD,const CHAR_INFO *);
+BOOL W32API ScrollConsoleScreenBufferW(HANDLE,const SMALL_RECT *,const SMALL_RECT *,COORD,const CHAR_INFO *);
+HANDLE W32API CreateConsoleScreenBuffer(DWORD,DWORD,const SECURITY_ATTRIBUTES *,DWORD,void *);
+BOOL W32API SetConsoleActiveScreenBuffer(HANDLE);
+BOOL W32API SetConsoleTitleA(const char *);
+BOOL W32API SetConsoleTitleW(const WCHAR *);
+DWORD W32API GetConsoleTitleA(char *,DWORD);
+DWORD W32API GetConsoleTitleW(WCHAR *,DWORD);
 #endif

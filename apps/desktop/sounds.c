@@ -3,15 +3,16 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include "l10n.h"   /* fx-l10n */
 const char *const sound_keys[SOUND_EVENTS] = {
     "startup", "shutdown", "menu_open", "menu_select", "window_open", "window_close",
     "minimise", "restore", "error", "information", "question", "end_task", "volume", "empty_recycle",
     "logon", "device_connect", "device_disconnect", "autoplay"
 };
 const char *const sound_labels[SOUND_EVENTS] = {
-    "Startup", "Shutdown", "Menu open", "Menu select", "Window open", "Window close",
-    "Minimise", "Restore", "Error", "Information", "Question", "End Task", "Volume", "Empty recycle",
-    "Desktop ready", "Device connect", "Device disconnect", "AutoPlay"
+    N_("Startup"), N_("Shutdown"), N_("Menu open"), N_("Menu select"), N_("Window open"), N_("Window close"),
+    N_("Minimise"), N_("Restore"), N_("Error"), N_("Information"), N_("Question"), N_("End Task"), N_("Volume"), N_("Empty recycle"),
+    N_("Desktop ready"), N_("Device connect"), N_("Device disconnect"), N_("AutoPlay")
 };
 void sound_defaults(struct sound_scheme *s)
 {

@@ -14,6 +14,9 @@
 #define CC_FOUR(a, b, c, d)                                                    \
   ((uint32_t)(a) | ((uint32_t)(b) << 8) | ((uint32_t)(c) << 16) |              \
    ((uint32_t)(d) << 24))
+int cc_acm_external(uintptr_t);
+uintptr_t cc_acm_external_next(unsigned);
+intptr_t cc_acm_external_message(uintptr_t,uint32_t,uintptr_t,uintptr_t);
 #pragma pack(push, 1)
 struct cc_wave {
   uint16_t tag, channels;
@@ -70,13 +73,13 @@ struct cc_suggest {
   struct cc_wave *dst;
   uint32_t dst_size;
 };
-struct cc_book {
-  uint8_t bgr[4][3], valid;
-};
+/* area3d: Cinepak decoding is Wine 10.0's iccvid (wine_iccvid.inc); the
+ * context holds its cinepak_info. */
 struct cc_cinepak {
-  struct cc_book book[32][2][256];
-  uint32_t strips;
+  void *wine;
 };
+void cc_cinepak_release(struct cc_cinepak *);
+intptr_t cc_wine_cvid_proc(uintptr_t, uintptr_t, uint32_t, uintptr_t, uintptr_t);
 static inline uint16_t cc_le16(const uint8_t *p) {
   return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
 }
@@ -109,6 +112,53 @@ uint32_t cc_audio(const struct cc_wave *, const uint8_t *, uint32_t, uint8_t *,
 uint32_t cc_suggest_format(const struct cc_wave *, struct cc_wave *, uint32_t,
                            uint32_t);
 uint32_t cc_stream_size(const struct cc_wave *, uint32_t, uint32_t, uint32_t *);
+/* Internal codec helpers, not public SDK records or exports. */
+int cc_ima_supported(const struct cc_wave *, const struct cc_wave *);
+uint32_t cc_ima_encode(const struct cc_wave *, const struct cc_wave *,
+                      const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                      uint32_t *, uint32_t *, uint32_t);
+uint32_t cc_ima_size(const struct cc_wave *, const struct cc_wave *,
+                    uint32_t, uint32_t, uint32_t *);
+/* CCITT G.711 (WAVE_FORMAT_ALAW 6, WAVE_FORMAT_MULAW 7), fx-bc-ax9: PCM16
+ * <-> A-law/u-law and A-law <-> u-law at the same rate and channel count. */
+int cc_g711_supported(const struct cc_wave *, const struct cc_wave *);
+uint32_t cc_g711_convert(const struct cc_wave *, const struct cc_wave *,
+                         const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                         uint32_t *, uint32_t *, uint32_t);
+uint32_t cc_g711_size(const struct cc_wave *, const struct cc_wave *,
+                      uint32_t, uint32_t, uint32_t *);
+/* Every driver id one enumeration can hold: 16 installable + 5 stock. */
+#define CC_ACM_IDS 21u
+/* The stock drivers of msacm32. The driver id is its own tag, except the
+ * CCITT G.711 driver (6), which owns both A-law (6) and u-law (7). */
+static inline int cc_builtin_driver(uintptr_t h) {
+  return h == 1 || h == 2 || h == 6 || h == 17 || h == 49;
+}
+static inline uintptr_t cc_tag_driver(uint32_t tag) {
+  return tag == 7 ? 6 : tag;
+}
+/* A caller-owned, aligned, bounded GSM history, no global codec state. */
+void cc_gsm_reset(uint32_t [256]);
+uint32_t cc_gsm_convert(uint32_t [256], const struct cc_wave *,
+                        const uint8_t *, uint32_t, uint8_t *, uint32_t,
+                        uint32_t *, uint32_t *, uint32_t);
+struct cc_compress {
+  uint32_t flags;
+  struct cc_bitmap *out;
+  uint8_t *dst;
+  struct cc_bitmap *in;
+  const uint8_t *src;
+  uint32_t *chunk;
+  uint32_t *index_flags;
+  int32_t frame;
+  uint32_t frame_size;
+  uint32_t quality;
+  struct cc_bitmap *previous;
+  const uint8_t *previous_data;
+};
+int cc_encode_query(uint32_t,const struct cc_bitmap *,const struct cc_bitmap *);
+uint32_t cc_encode_size(uint32_t,const struct cc_bitmap *);
+int cc_encode(uint32_t,const struct cc_bitmap *,const uint8_t *,struct cc_bitmap *,uint8_t *);
 int cc_video_query(uint32_t, const struct cc_bitmap *,
                    const struct cc_bitmap *);
 int cc_video(uint32_t, struct cc_cinepak *, const struct cc_bitmap *,

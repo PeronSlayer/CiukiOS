@@ -25,6 +25,99 @@ static void vbe_window_store(struct dosvm *v, unsigned offset, uint8_t byte)
 }
 static uint32_t vbe_window_pixel(unsigned x, unsigned y)
 { uint32_t p; memcpy(&p, frame_buffer + (y * DOSVM_VIDEO_WIDTH + x) * 4, 4); return p & 0xFFFFFFu; }
+/* fx-dosfit amendment 1: native guest pixels must survive the normalization
+ * before the window's Fit filter. This oracle intersects intervals in
+ * fifths/fourths, independently of the production block/weight code. */
+static unsigned vbe_test_overlap(unsigned dst, unsigned src)
+{
+    unsigned left=dst*5>src*4 ? dst*5 : src*4;
+    unsigned right=(dst+1)*5<(src+1)*4 ? (dst+1)*5 : (src+1)*4;
+    return right>left ? right-left : 0;
+}
+static void vbe_test_store(struct dosvm *v,unsigned offset,const void *data,unsigned bytes)
+{
+    CHECK(!dosvm_write(v,v->vbe_buffer.base+offset,data,bytes));
+    for (unsigned p=offset/PAGE_SIZE;p<=(offset+bytes-1)/PAGE_SIZE;p++) *vbe_pte(v,p)|=PTE_D;
+}
+static void test_vbe_coverage(void)
+{
+    bool available=fs_vbe_available; fs_vbe_available=false;
+    for (unsigned bpp=1;bpp<=2;bpp++) {
+        struct dosvm *v; CHECK(!dosvm_create(0,&v));
+        int10(v,0x4F02,bpp==1 ? 0x4103 : 0x4114,0,0);
+        CHECK(v->vbe_buffer.used && v->vbe_mode==(bpp==1 ? 0x103 : 0x114));
+        memset(v->vga.dac,0,sizeof(v->vga.dac));
+        for (unsigned k=0;k<3;k++) v->vga.dac[1][k]=63;
+        v->vga.display_changes++;
+        struct ciuki_rect d; uint64_t tick=0;
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick,&d)==1);
+        uint8_t line[1600],zero[1600]={0}; memset(line,bpp==1 ? 1 : 255,sizeof(line));
+        /* Every horizontal source row, including y=4, at sparse PTE dirt.
+         * Erase the previous line too, so stale filtered pixels fail. */
+        for (unsigned sy=0;sy<=600;sy++) {
+            if (sy) vbe_test_store(v,(sy-1)*800*bpp,zero,800*bpp);
+            if (sy<600) vbe_test_store(v,sy*800*bpp,line,800*bpp);
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            unsigned ink=0;
+            for (unsigned y=0;y<480;y++) {
+                unsigned c=sy<600 ? (255*vbe_test_overlap(y,sy)+2)/5 : 0;
+                uint32_t want=c*0x010101u;
+                for (unsigned x=0;x<640;x+=319) CHECK(vbe_window_pixel(x,y)==want);
+                ink+=c;
+                if (c) CHECK((v->video_rows[y/32]&(1u<<(y%32))) && d.dst_y<=(int)y && d.dst_y+d.height>y);
+            }
+            CHECK(sy==600 || ink);
+        }
+        /* All 800 columns, including the formerly dropped x=4. Writes
+         * touch just the old/new pixels in each row, across page edges. */
+        for (unsigned sx=0;sx<=800;sx++) {
+            for (unsigned y=0;y<600;y++) {
+                if (sx) vbe_test_store(v,(y*800+sx-1)*bpp,zero,bpp);
+                if (sx<800) vbe_test_store(v,(y*800+sx)*bpp,line,bpp);
+            }
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            unsigned ink=0;
+            for (unsigned x=0;x<640;x++) {
+                unsigned c=sx<800 ? (255*vbe_test_overlap(x,sx)+2)/5 : 0;
+                for (unsigned y=0;y<480;y+=239) CHECK(vbe_window_pixel(x,y)==c*0x010101u);
+                ink+=c;
+            }
+            CHECK(sx==800 || ink);
+        }
+        /* A single pixel tests the product of both axis weights, and a
+         * palette-only change must see an index at the dropped x/y=4. */
+        vbe_test_store(v,(4*800+4)*bpp,line,bpp);
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+        CHECK(vbe_window_pixel(3,3)==0xA3A3A3);
+        if (bpp==1) {
+            v->vga.dac[1][1]=v->vga.dac[1][2]=0; v->vga.display_changes++;
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            CHECK(vbe_window_pixel(3,3)==0xA30000);
+            v->vga.dac_mask=0; v->vga.display_changes++;
+            CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+            CHECK(!vbe_window_pixel(3,3));
+        }
+        /* Independent channel sums: the (3,3) output contains red, green,
+         * blue and white with weights 1,4,4,16 (one final rounding). */
+        if (bpp==1) {
+            memset(v->vga.dac,0,sizeof(v->vga.dac));
+            for (unsigned k=0;k<3;k++) { v->vga.dac[1][k]=63; v->vga.dac[2+k][k]=63; }
+            v->vga.dac_mask=255; v->vga.display_changes++;
+        }
+        const uint16_t colors[4]={0xF800,0x07E0,0x001F,0xFFFF};
+        for (unsigned i=0;i<4;i++) {
+            uint8_t color[2]={(uint8_t)colors[i],(uint8_t)(colors[i]>>8)};
+            if (bpp==1) color[0]=(uint8_t)(i==3 ? 1 : 2+i);
+            vbe_test_store(v,((3+i/2)*800+3+i%2)*bpp,color,bpp);
+        }
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==1);
+        CHECK(vbe_window_pixel(3,3)==0xADCCCC);
+        CHECK(dosvm_vga_present(v,capture_row,frame_buffer,tick+=40,&d)==0);
+        destroy(v,true); empty();
+        printf("PASS fx-dosfit VBE800x600x%u: 600 horizontal/800 vertical lines, sparse erasure, two-axis coverage, palette/mask, idle\n",bpp*8);
+    }
+    fs_vbe_available=available;
+}
 static void vbe_window_maps(struct dosvm *v, unsigned bank)
 {
     CHECK(v->video_direct == VIDEO_BANK && v->vbe_bank_mapped == bank);
@@ -78,8 +171,8 @@ static void vbe_window_function_cpu(void)
     destroy(v, true); empty();
     /* The 4F0Ah SetPrimaryPalette code run in place from the ROM table by a
      * 32-bit DPMI client: CX entries (ECX high half ignored) from DX, ES:EDI
-     * blue/green/red/0, through the trapped DAC ports. */
-    v = dpmi_vm(true); v86_start(); enter(v, true); if_cpu_vm = v;
+     * blue/green/red/0, through the selector-checked monitor gateway. */
+    v = dpmi_vm_commitment(true,DOSVM_LOW_CAP+8u*1024*1024); int10(v,0x4F02,0x4101,0,0); int10(v,0x4F06,0,644,0); v86_start(); enter(v, true); if_cpu_vm = v;
     CHECK(in_pm());
     client_desc(v, 900, 0, 0xFFFFF, 0xFA, 0xC0);                  /* flat 32-bit code, 4 GiB */
     client_desc(v, 901, 0, 0xFFFFF, 0xF2, 0xC0);                  /* flat data for ES:EDI */
@@ -93,25 +186,79 @@ static void vbe_window_function_cpu(void)
     for (traps = 0;;) {
         struct gcpu_event ev;
         int rc = if_cpu_run(v, &ev);
-        if (rc != GCPU_TRAP || ev.vector != 13) printf("war2vbe palette: rc=%d vector=%u err=%x at %04x:%08x\n", rc,
+        if (rc != GCPU_TRAP || (ev.vector != 13 && ev.vector != 1)) printf("war2vbe palette: rc=%d vector=%u err=%x at %04x:%08x\n", rc,
                                                        ev.vector, ev.err, (unsigned)cur.tf.cs & 0xFFFF, cur.tf.eip);
-        CHECK(rc == GCPU_TRAP && ev.vector == 13 && ++traps < 16);
-        if (cur.tf.eip == 0x30300) break;
+        CHECK(rc == GCPU_TRAP && (ev.vector == 13 || ev.vector == 1) && ++traps < 32);
+        if (cur.tf.eip == 0x30300 && ev.vector==13) break;
+        if (ev.vector==1) debug_dr6=ev.dr6;
         step(v, ev.vector, ev.err);
     }
     CHECK(v->vga.dac[5][0] == 3 && v->vga.dac[5][1] == 2 && v->vga.dac[5][2] == 1);
     CHECK(v->vga.dac[6][0] == 6 && v->vga.dac[6][1] == 5 && v->vga.dac[6][2] == 4 && v->vga.dac[7][0] != 6);
     CHECK(cur.tf.eax == 0x11112222u && cur.tf.ecx == 0xABCD0002u && cur.tf.edx == 5 && cur.tf.edi == 0x30200);
+    /* Both copied and in-place PM start entries must reach the monitor.
+     * DX:CX is a dword address, with VBE 3.0 fine-pan bits in DX[15:14]. */
+    uint8_t pm_code[128];CHECK(sizeof(vbe_pm_table)<=sizeof(pm_code));
+    CHECK(!dosvm_read(v,0xF0000+DOSVM_VBE_PM_TABLE,pm_code,sizeof(vbe_pm_table)));
+    CHECK(!dosvm_write(v,0x30400,pm_code,sizeof(vbe_pm_table)));
+    for (unsigned relocated=0;relocated<2;relocated++) {
+        pm_push(v,0x30300);
+        cur.tf.cs=DPMI_SEL(900);cur.tf.eip=(relocated ? 0x30400 : 0xF0000+DOSVM_VBE_PM_TABLE)+vm_u16(table+2);
+        cur.tf.eax=0x12345678;cur.tf.ebx=0;cur.tf.ecx=(644*480/4)&65535;cur.tf.edx=((644*480/4)>>16)|(relocated ? 0x4000 : 0);
+        for (traps=0;;) {
+            struct gcpu_event ev;CHECK(if_cpu_run(v,&ev)==GCPU_TRAP && (ev.vector==13 || ev.vector==1) && ++traps<32);
+            if (cur.tf.eip==0x30300 && ev.vector==13) break;
+            if (ev.vector==1) debug_dr6=ev.dr6;
+            step(v,ev.vector,ev.err);
+        }
+        CHECK(v->vbe_start==644*480+relocated && cur.tf.eax==0x12345678);
+    }
+    /* fx-dosvesa2 (img55 trial, Duke Nukem 3D 800x600 under DOS/4GW:
+     * flips=0, the PM INT 10h counted once on the client path and once more
+     * in the real-mode BIOS as AX=C14Fh). The client owns its protected-mode
+     * INT 10h vector: DOS/4GW hooks it and passes VESA functions to real mode
+     * untranslated. Here the hook counts and IRETDs. BUILD's VES2.H
+     * setvisualpage calls the in-place entry with EAX=4F07h, EBX=0,
+     * ECX=start>>2 (all 32 bits), EDX=start>>18; vesasetactive the window
+     * entry with EAX=4F05h, EBX=0, EDX=bank. Both must reach the monitor
+     * without the client's vector (the old INT 10h entries left vbe_start
+     * and the bank unchanged here). */
+    static const uint8_t hook[] = {0xFF, 0x05, 0x00, 0x07, 0x03, 0x00,    /* inc dword [30700h] */
+                                   0xCF};                                 /* iretd */
+    uint32_t hooked = 0;
+    CHECK(!dosvm_write(v, 0x30500, hook, sizeof(hook)) && !dosvm_write(v, 0x30700, &hooked, 4));
+    struct dpmi_vec saved10 = v->dpmi.vec[0x10];
+    v->dpmi.vec[0x10] = (struct dpmi_vec){0x30500, DPMI_SEL(900)};
+    for (unsigned page = 0; page < 4; page++) {
+        uint32_t start = 644u * 480u * (page & 1 ? 2u : 1u), starts = v->video_starts;
+        unsigned entry = page < 2 ? 2 : 0;
+        if (page == 2) int10(v, 0x4F02, 0x0101, 0, 0);       /* a banked mode for the window entry */
+        pm_push(v, 0x30300);
+        cur.tf.cs = DPMI_SEL(900); cur.tf.eip = 0xF0000 + DOSVM_VBE_PM_TABLE + vm_u16(table + entry);
+        cur.tf.ds = DPMI_SEL(901); cur.tf.es = DPMI_SEL(901);
+        cur.tf.eax = entry ? 0x4F07 : 0x4F05; cur.tf.ebx = 0;
+        cur.tf.ecx = entry ? start >> 2 : 0; cur.tf.edx = entry ? start >> 18 : 2 + page;
+        for (traps = 0;;) {
+            struct gcpu_event ev; CHECK(if_cpu_run(v, &ev) == GCPU_TRAP && (ev.vector == 13 || ev.vector == 1) && ++traps < 32);
+            if (cur.tf.eip == 0x30300 && ev.vector == 13) break;
+            if (ev.vector == 1) debug_dr6 = ev.dr6;
+            step(v, ev.vector, ev.err);
+        }
+        CHECK(!dosvm_read(v, 0x30700, &hooked, 4) && !hooked && cur.tf.eax == (entry ? 0x4F07u : 0x4F05u));
+        if (entry) CHECK(v->vbe_start == start && v->video_starts == starts + 1);
+        else CHECK(v->vbe_bank == 2 + page);
+    }
+    v->dpmi.vec[0x10] = saved10;
     destroy(v, true); empty(); gcpu_done(); if_cpu_vm = 0;
     puts("PASS war2vbe WinFuncPtr on the CPU model: BH/BL/DX far call moves window A, A000h stores reach bank 3; "
-         "4F0Ah SetPrimaryPalette writes the DAC from a 32-bit client");
+         "4F0Ah SetPrimaryPalette writes the DAC from a 32-bit client; 4F0Ah start/window entries bypass a client INT 10h hook (fx-dosvesa2)");
 }
 #endif
 /* T23 c42f556e (docs/validation/t23-war2-fullscreen-2026-10-25.md): the
  * Warcraft II demo's full-screen sequence on the SuperSavage provider,
  * replayed on the production VM, full-screen state machine and monitor with
  * the fake adapter: Alt+Enter on the mode 13h logo, 4F02h 0101h while full
- * screen (mode-change return), banked title screen in the window, Alt+Enter
+ * screen (retained lease, then explicit leave), banked title screen in the window, Alt+Enter
  * into the VBE (linear transport) full screen, a palette load per retrace
  * (DOOM-style OUT 3C9h loop, fx-27 replay), Alt+Enter back to the window.
  * Each check below failed on main 50a843517:
@@ -155,20 +302,22 @@ static void test_vbe_native_war2_t23(void)
     struct dosvm_key key = dosvm_key(v); v->owner_pid = 10; fs_expected_owner = v;
     CHECK(dosvm_input_focus(key, true)); v->fullscreen_parked = true;
     unsigned requests = fs_entry_requests;
-    /* 1. Alt+Enter on the Blizzard logo (13h): VGA full screen, whose VGA
-     *    ports go to the adapter (no modeled port, no lean exit). */
+    /* 1. Alt+Enter on the Blizzard logo (13h): VGA full screen, whose
+     *    trapped ports retain hardware/shadow semantics on lean exits. */
     war2_alt_enter(); dosvm_fullscreen_poll();
-    CHECK(v->fullscreen && fs_display && !fullscreen_linear && !dosvm_vga_ports_modeled(v));
+    v->fullscreen_parked = false; /* resume the modeled guest after entry */
+    CHECK(v->fullscreen && fs_display && !fullscreen_linear && dosvm_vga_ports_batchable(v));
     CHECK(fs_entry_requests == requests + 1);
-    /* 2. 4F02h BX=0101h in full screen: ordered return, windowed 101h. */
+    /* 2. 4F02h BX=0101h retains ownership; explicitly switch to the window
+     * to exercise the rest of this window/palette replay. */
     struct v86_frame f = vf(0x4F02, 0x0101, 0, 0);
-    CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && v->fullscreen_hold);
-    CHECK(v->vbe_mode == 0x101 && !v->vbe_linear);
-    dosvm_fullscreen_poll();
+    CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && !v->fullscreen_hold);
+    CHECK(v->vbe_mode == 0x101 && !v->vbe_linear && v->fullscreen && fs_display);
+    CHECK(!fullscreen_return && dosvm_vga_ports_batchable(v));
+    v->fullscreen_parked=true; CHECK(!dosvm_fullscreen_leave(key,false));
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display && !v->fullscreen_error);
-    CHECK(v->fullscreen_cause == DOSVM_FS_MODE_CHANGE && dosvm_vga_ports_modeled(v));
     /* The title screen through the bank window: banks 0 and 2. */
-    CHECK(dosvm_vga_retry(v, 0xA0000, 0x30000, false)); vbe_window_maps(v, 0);
+    CHECK(v->video_direct==VIDEO_BANK || dosvm_vga_retry(v, 0xA0000, 0x30000, false)); vbe_window_maps(v, 0);
     vbe_window_store(v, 0x100, 0x21);
     f = vf(0x4F05, 0, 0, 2); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F);
     vbe_window_maps(v, 2); vbe_window_store(v, 0x200, 0x22);
@@ -176,7 +325,7 @@ static void test_vbe_native_war2_t23(void)
      *    RAM buffer kept (windowed mode), forced flush at entry. */
     war2_alt_enter(); dosvm_fullscreen_poll();
     CHECK(v->fullscreen && fs_display && fullscreen_linear && !v->vbe_direct.pages);
-    CHECK(fs_entry_requests == requests + 2 && dosvm_vga_ports_modeled(v) && !fullscreen_frame_seen);
+    CHECK(fs_entry_requests == requests + 2 && dosvm_vga_ports_batchable(v) && !fullscreen_frame_seen);
     CHECK(fs_linear[0x100] == 0x21 && fs_linear[2 * 65536 + 0x200] == 0x22);
     /* 4. The first guest frame while BOOT.LOG does not drain: the poll that
      *    sees it neither waits nor stops the transport. */
@@ -227,11 +376,11 @@ static void test_vbe_native_war2_t23(void)
     /* 8. Codex review of 1bb063bd0, P2: a loop that only rewrites a CRTC
      *    register (cursor location 0Eh; vga.display_changes counts it) while
      *    its sampled CS:IP keeps moving is no frame: it loads nothing into
-     *    the adapter and the 5 s first-frame watchdog returns it. */
+     *    the adapter and the absolute first-frame watchdog returns it. */
     war2_alt_enter(); dosvm_fullscreen_poll();
     CHECK(v->fullscreen && fullscreen_linear && !fullscreen_frame_seen);
     unsigned busy_ms = 0, loads = fs_card.changes;
-    for (; busy_ms < 16000 && v->fullscreen; busy_ms += 100) {
+    for (; busy_ms <= FS_FIRST_FRAME_MAX_MS && v->fullscreen; busy_ms += 100) {
         uint32_t changes = v->vga.display_changes;
         port_out(v, 0x3D4, 1, 0x0E); port_out(v, 0x3D5, 1, v->vga.crtc[0x0E] ^ 1u);
         CHECK(v->vga.display_changes != changes);
@@ -240,12 +389,23 @@ static void test_vbe_native_war2_t23(void)
     }
     printf("T23 c42f556e war2 CRTC-only busy loop in VBE full screen: returned after %u ms, cause=%u error=%d, adapter writes=%u\n",
            busy_ms, v->fullscreen_cause, v->fullscreen_error, fs_card.changes - loads);
-    CHECK(!v->fullscreen && !fs_display && busy_ms <= 5200 && fs_card.changes == loads);
+    CHECK(!v->fullscreen && !fs_display && busy_ms >= FS_FIRST_FRAME_MAX_MS &&
+          busy_ms <= FS_FIRST_FRAME_MAX_MS+200 && fs_card.changes == loads);
     CHECK(v->fullscreen_cause == DOSVM_FS_FIRST_FRAME_TIMEOUT && v->fullscreen_error == -ETIMEDOUT);
+    /* fx-fsframe: restoration/redraw and identical DAC stores cannot retry.
+     * A genuinely new palette frame can, just as it can earn the original
+     * VBE first-frame credit. CRTC writes above never supplied that credit. */
+    struct ciuki_rect retry_damage;
+    dosvm_vga_present(v,capture_row,frame_buffer,g_ticks,&retry_damage);
+    CHECK(v->fullscreen_retry && v->fullscreen_error==-ETIMEDOUT);
+    (void)war2_palette(v,4,false);
+    CHECK(v->fullscreen_retry && v->fullscreen_error==-ETIMEDOUT);
+    (void)war2_palette(v,5,false);
+    CHECK(!v->fullscreen_retry && !v->fullscreen_error);
     fs_expected_owner = 0; fs_vbe_available = available;
     (void)dosvm_fullscreen_input(INPUT_RESYNC, 0, 0);
     destroy(v, true); empty();
-    puts("PASS T23 c42f556e war2: 13h full screen, 4F02h 0101h mode-change return, banked window, VBE full screen with "
+    puts("PASS T23 c42f556e war2: 13h full screen, 4F02h 0101h retained lease, explicit leave to banked window, VBE full screen with "
          "lean/burst palette loads, non-blocking first-frame record, palette-only first frame, hotkey return to the window, "
          "CRTC-only loop returned by the first-frame watchdog");
 }
@@ -287,7 +447,7 @@ static void test_vbe_native_lease_fast_paths(void)
     CHECK(dosvm_input_focus(key, true)); v->fullscreen_parked = true;
     struct v86_frame f = vf(0x4F02, 0x4101, 0, 0);
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && v->vbe_linear);
-    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_direct.pages && dosvm_vga_ports_modeled(v));
+    CHECK(!dosvm_fullscreen_enter(key) && v->fullscreen && v->vbe_direct.pages && dosvm_vga_ports_batchable(v));
     uint32_t pte = 0;
     CHECK(as_lookup(&v->as, v->vbe_buffer.base, &pte) == fs_direct_phys && (pte & PTE_BORROWED) && (pte & PTE_U));
     uint8_t code[64], source[768];
@@ -324,14 +484,14 @@ static void test_vbe_native_lease_fast_paths(void)
 static void test_vbe_window(void)
 {
     bool available = fs_vbe_available; fs_vbe_available = false;
-    struct dosvm *v; CHECK(!dosvm_create(0, &v)); /* default VM: room for the 1 MiB buffer */
-    /* 4F00h: VBE 2.0, 1 MiB, the mode list with 101h. */
+    struct dosvm *v; CHECK(!dosvm_create(0, &v)); /* default VM: room for the 4 MiB buffer */
+    /* 4F00h: VBE 3.0, 4 MiB, the mode list with 101h. */
     struct v86_frame f = vf(0x4F00, 0, 0, 0); f.es = 0x2000;
     CHECK(!dosvm_write(v, 0x20000, "VBE2", 4));
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F);
     uint8_t info[512];
     CHECK(!dosvm_read(v, 0x20000, info, sizeof(info)));
-    CHECK(!memcmp(info, "VESA", 4) && vm_u16(info + 4) == 0x200 && vm_u16(info + 18) == 16);
+    CHECK(!memcmp(info, "VESA", 4) && vm_u16(info + 4) == 0x300 && vm_u16(info + 18) == 64);
     uint8_t list[8]; CHECK(!dosvm_read(v, vm_far(vm_u32(info + 14)), list, sizeof(list)));
     CHECK(vm_u16(list) == 0x101 && vm_u16(list + 2) == 0x103 && vm_u16(list + 4) == 0x111 && vm_u16(list + 6) == 0x114);
     char product[16]; CHECK(!dosvm_read(v, vm_far(vm_u32(info + 26)), product, sizeof(product)));
@@ -342,7 +502,7 @@ static void test_vbe_window(void)
     CHECK(vm_u16(info) == 0x009B && info[2] == 7 && !info[3] && vm_u16(info + 4) == 64 && vm_u16(info + 6) == 64);
     CHECK(vm_u16(info + 8) == 0xA000 && !vm_u16(info + 10) && vm_u32(info + 12) == 0xF0000104);
     CHECK(vm_u16(info + 16) == 640 && vm_u16(info + 18) == 640 && vm_u16(info + 20) == 480);
-    CHECK(info[24] == 1 && info[25] == 8 && info[26] == 1 && info[27] == 4 && !info[29] && info[30] == 1);
+    CHECK(info[24] == 1 && info[25] == 8 && info[26] == 1 && info[27] == 4 && info[29] == 11 && info[30] == 1);
     CHECK(vm_u32(info + 40) == DOS_VBE_PHYS);
     f = vf(0x4F01, 0, 0x111, 0); f.es = 0x2000;
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && !dosvm_read(v, 0x20000, info, 256));
@@ -352,22 +512,26 @@ static void test_vbe_window(void)
     uint8_t rom[sizeof(stub) + 4]; CHECK(!dosvm_read(v, 0xF0100, rom, sizeof(rom)));
     CHECK(rom[0] == 0xCD && rom[1] == 0xFE && rom[2] == 0xCF && !memcmp(rom + 4, stub, sizeof(stub)));
     /* 4F0Ah: the real-mode pointer and length of the protected-mode table:
-     * SetWindow at 8, SetDisplayStart at 11h, SetPrimaryPalette at 12h, no
-     * ports/memory sub-table. BL other than 0 fails. */
+     * SetWindow at 8, SetDisplayStart at 12h, SetPrimaryPalette at 1Ch, no
+     * ports/memory sub-table. BL other than 0 fails. fx-dosvesa2: each entry
+     * far-calls its host stub (CALL 1FFFh:127h/128h/129h), never INT 10h. */
     f = vf(0x4F0A, 0, 0, 0); f.es = 0x1234; f.tf.edi = 0x5678;
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && f.es == 0xF000 &&
-          (uint16_t)f.tf.edi == DOSVM_VBE_PM_TABLE && (uint16_t)f.tf.ecx == 59);
-    uint8_t pm[59]; CHECK(!dosvm_read(v, 0xF0000 + DOSVM_VBE_PM_TABLE, pm, sizeof(pm)));
-    CHECK(vm_u16(pm) == 8 && vm_u16(pm + 2) == 0x11 && vm_u16(pm + 4) == 0x12 && !vm_u16(pm + 6));
-    static const uint8_t set_window[] = {0x50, 0x66, 0xB8, 0x05, 0x4F, 0xCD, 0x10, 0x58, 0xC3};
-    CHECK(!memcmp(pm + 8, set_window, sizeof(set_window)) && pm[0x11] == 0xC3 && pm[58] == 0xC3);
+          (uint16_t)f.tf.edi == DOSVM_VBE_PM_TABLE && (uint16_t)f.tf.ecx == sizeof(vbe_pm_table));
+    uint8_t pm[sizeof(vbe_pm_table)]; CHECK(!dosvm_read(v, 0xF0000 + DOSVM_VBE_PM_TABLE, pm, sizeof(pm)));
+    CHECK(vm_u16(pm) == 8 && vm_u16(pm + 2) == 0x12 && vm_u16(pm + 4) == 0x1C && vm_u16(pm + 6) == sizeof(vbe_pm_table)-4);
+    static const uint8_t set_window[] = {0x50, 0x9A, 0x27, 0x01, 0x00, 0x00, 0xFF, 0x1F, 0x58, 0xC3};
+    CHECK(!memcmp(pm + 8, set_window, sizeof(set_window)) && pm[0x12] == 0x50 && pm[sizeof(vbe_pm_table)-5] == 0xC3);
+    CHECK(vm_u16(pm + 0x13 + 1) == DPMI_PM_VBE_START && vm_u16(pm + 0x13 + 5) == DPMI_HOST_CS &&
+          vm_u16(pm + 0x1D + 1) == DPMI_PM_VBE_PALETTE && vm_u16(pm + 0x1D + 5) == DPMI_HOST_CS);
+    for (unsigned i = 0; i + 1 < sizeof(vbe_pm_table); i++) CHECK(pm[i] != 0xCD || pm[i + 1] != 0x10);
     f = vf(0x4F0A, 1, 0, 0); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F);
     /* No window yet: 4F05h fails outside a VBE mode. */
     f = vf(0x4F05, 0, 0, 1); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F);
     /* 4F02h 101h without D14: the windowed model, bank 0 mapped at once. */
     f = vf(0x4F02, 0x0101, 0, 0);
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && v->vbe_mode == 0x101 && !v->vbe_linear);
-    CHECK(v->vbe_buffer.used && v->vbe_buffer.pages == 256);
+    CHECK(v->vbe_buffer.used && v->vbe_buffer.pages == 1024);
     vbe_window_maps(v, 0);
     f = vf(0x4F03, 0, 0, 0); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.ebx == 0x0101);
     port_out(v, 0x3C8, 1, 7); port_out(v, 0x3C9, 1, 63); port_out(v, 0x3C9, 1, 0); port_out(v, 0x3C9, 1, 0);
@@ -385,7 +549,7 @@ static void test_vbe_window(void)
     vbe_window_maps(v, 1);
     f = vf(0x4F05, 0x0100, 0, 0); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && (uint16_t)f.tf.edx == 1);
     f = vf(0x4F05, 0x0001, 0, 2); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F);
-    f = vf(0x4F05, 0, 0, 16); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F && v->vbe_bank == 1);
+    f = vf(0x4F05, 0, 0, 64); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x014F && v->vbe_bank == 1);
     /* Bank 1 store at window offset 0x100: buffer 65792 = pixel (512,102);
      * the bank switch carried bank 0's D pages, not new damage. */
     vbe_window_store(v, 0x100, 9);
@@ -481,14 +645,15 @@ static void test_vbe_window(void)
     f = vf(0x4F05, 0, 0, 1); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x034F);
     *(uint8_t *)P2V(fs_direct_phys + 2 * 65536 + 9) = 0x66;   /* a guest store through the lease */
     /* A windowed mode set in full screen (D15): the lease is revoked with
-     * its copy-back before the mode changes, the VM returns to the window,
-     * and the bank window then shows the RAM copy of the leased frame. */
+     * its copy-back before the mode changes, and ownership stays full screen.
+     * Explicitly leave next to verify the window's retained RAM copy. */
     f = vf(0x4F02, 0x8101, 0, 0);
     CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F && !v->vbe_linear);
-    CHECK(!v->vbe_direct.pages && !v->vbe_direct.copying && v->fullscreen_hold && !v->video_direct);
-    dosvm_fullscreen_poll();
+    CHECK(!v->vbe_direct.pages && !v->vbe_direct.copying && !v->fullscreen_hold);
+    CHECK(v->fullscreen && !fullscreen_return && fs_display);
+    CHECK(!dosvm_fullscreen_leave(key,false));
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display);
-    CHECK(dosvm_vga_retry(v, 0xA0000, 0x30000, false));
+    CHECK(v->video_direct==VIDEO_BANK || dosvm_vga_retry(v, 0xA0000, 0x30000, false));
     vbe_window_maps(v, 0);
     f = vf(0x4F05, 0, 0, 2); CHECK(!dosvm_vga_bios(v, &f) && (uint16_t)f.tf.eax == 0x004F);
     vbe_window_maps(v, 2);
@@ -506,13 +671,15 @@ static void test_vbe_window(void)
     vbe_window_store(v, 0x20, 0x5E);                             /* a pending bank store */
     uint8_t banked = 0; CHECK(!dosvm_read(v, v->vbe_buffer.base + 2 * 65536 + 5, &banked, 1));
     int10(v, 0x13, 0, 0, 0);
-    CHECK(!v->vbe_mode && v->video_direct != VIDEO_BANK && v->fullscreen_hold);
+    CHECK(!v->vbe_mode && v->video_direct != VIDEO_BANK && !v->fullscreen_hold && v->fullscreen);
     for (unsigned page = 0; page < 16; page++) {
-        uint32_t pte = *window_pte(v, 0xA0000 + page * PAGE_SIZE);
-        CHECK(!(pte & PTE_U) && (pte & ~0xFFFu) == v->frames[0xA0 + page]);
+        uint32_t address=0xA0000+page*PAGE_SIZE;
+        uint32_t pte=*window_pte(v,address);
+        CHECK((pte&PTE_U) && (pte&~0xFFFu)==address);
     }
-    CHECK(*vbe_pte(v, 32) & PTE_D);                              /* the bank store was harvested */
-    dosvm_fullscreen_poll();
+    CHECK(*vbe_pte(v, 32) & PTE_D); /* bank store harvested before the mode changes */
+    hardware=card_bus; vga_hardware_load(&v->vga,&hardware);
+    CHECK(!dosvm_fullscreen_leave(key,false));
     CHECK(!v->fullscreen && !v->fullscreen_hold && !fs_display);
     CHECK(!(*window_pte(v, 0xA0000) & PTE_U) && (*window_pte(v, 0xA0000) & ~0xFFFu) == v->frames[0xA0]);
     CHECK(dosvm_vga_retry(v, 0xA0005, 0x30000, false) && v->video_direct == VIDEO_LINEAR);

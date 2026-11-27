@@ -1,11 +1,15 @@
 /* SPDX-License-Identifier: MIT
  * Target binding of kernel_sys.h over the static Ciuki SDK (libciuki). */
 #include "kernel_sys.h"
+#include "account_rules.h"
 #include <ciuki/runtime.h>
 #include <ciuki/security.h>
 #include <ciuki/channel.h>
 #include <ciuki/proc.h>
 #include <ciuki/recovery.h>
+#include <ciuki/net.h>
+#include <fcntl.h>
+#include <stdio.h>
 #include <errno.h>
 #include <poll.h>
 #include <string.h>
@@ -78,6 +82,18 @@ int acct_sys_entropy(void *buffer, size_t bytes)
     uint32_t r=CU_CALL(GETENTROPY,CU_PTR(buffer),(uint32_t)bytes,0,0,0,0);
     int e=ciuki_error(r); return e ? -e : 0;
 }
+int acct_sys_bootstrap_material(uint64_t volume, void *buffer, size_t bytes)
+{
+    if (!buffer || !volume || (bytes!=12 && bytes!=16)) return -EINVAL;
+    uint8_t material[CIUKI_ENTROPY_BOOTSTRAP_BYTES]={0};
+    uint32_t r=CU_CALL(GETENTROPY,CU_PTR(material),sizeof(material),CIUKI_ENTROPY_BOOTSTRAP,
+                       (uint32_t)volume,(uint32_t)(volume>>32),0);
+    int e=ciuki_error(r);
+    if (!e) memcpy(buffer,material+(bytes==12?0:12),bytes);
+    volatile uint8_t *erase=material;
+    for (size_t i=0;i<sizeof(material);i++) erase[i]=0;
+    return e ? -e : 0;
+}
 int acct_sys_boot_flags(uint32_t *flags)
 {
     struct ciuki_recovery_status s;
@@ -92,3 +108,35 @@ int acct_sys_file_present(const char *path)
 }
 void acct_sys_log(const char *line)
 { CU_CALL(DEBUG_WRITE,CU_PTR(line),(uint32_t)strlen(line),0,0,0,0); }
+
+/* ACCOUNT's serialized worker owns DNS and SMB waits. The coordinator sees
+ * only the authenticated outcome and an attempt identifier. */
+_Static_assert(sizeof(((struct ciuki_network_logon *)0)->password)>=ACCT_RULE_SECRET_BYTES,"unified logon preserves the full local secret");
+int acct_sys_network_logon(uint32_t uid,uint64_t attempt,const char *name,const char *password,int cancel)
+{
+    int fd=open("/dev/net",O_RDONLY);if(fd<0)return -errno;
+    struct ciuki_network_logon q={.version=1,.size=sizeof(q),.uid=uid,
+        .attempt_lo=(uint32_t)attempt,.attempt_hi=(uint32_t)(attempt>>32),
+        .operation=cancel ? CIUKI_NETWORK_LOGON_CANCEL : CIUKI_NETWORK_LOGON_PREPARE};
+    int e=0;
+    if(!cancel) {
+        if(strlen(name)>=sizeof(q.user) || strlen(password)>=sizeof(q.password))e=-E2BIG;
+        else {
+            strcpy(q.user,name);strcpy(q.password,password);
+            struct ciuki_network_admin2 policy={.head={.version=2,.size=sizeof(policy),.operation=CIUKI_NETWORK_ADMIN_GET}};
+            if(ciuki_devctl(fd,NET_PROVIDER_ADMIN,&policy,sizeof(policy)))e=-errno;
+            else if((policy.head.installed&CIUKI_NETWORK_CLIENT) && policy.primary_logon==CIUKI_NETWORK_LOGON_CLIENT &&
+                    (policy.logon_flags&CIUKI_NETWORK_LOGON_DOMAIN)) {
+                uint32_t ip=0;
+                if(!ciuki_netbios_resolve(policy.logon_domain,0x1c,&ip) && ip) {
+                    const unsigned char *b=(const unsigned char *)&ip;
+                    snprintf(q.controller,sizeof(q.controller),"%u.%u.%u.%u",b[0],b[1],b[2],b[3]);
+                }
+            }
+        }
+    }
+    if(!e && ciuki_devctl(fd,NET_LOGON_CONTROL,&q,sizeof(q)))e=-errno;
+    if(!e && !cancel && (q.flags&CIUKI_NETWORK_LOGON_REQUIRE) && q.state!=CIUKI_NETWORK_LOGON_VALIDATED)e=-ENETUNREACH;
+    volatile unsigned char *p=(void *)&q;for(size_t i=0;i<sizeof(q);i++)p[i]=0;
+    close(fd);return e;
+}

@@ -21,6 +21,11 @@
 #include "owner_vfs.h"
 #include "owner_channel.h"
 #include "owner_system.h"
+#include <ciuki/kpages.h>
+#include <ciuki/boot_buffers.h>
+#include "native_namespace.h"
+#pragma weak native_layout_views /* harnesses without the layout-1 view table */
+#pragma weak policy_native_prepare
 #include "security_policy.h"
 #include "path.h"
 #include "fat.h"
@@ -42,7 +47,7 @@
 #define ACCOUNT_BLOB_MAX (ACCOUNT_ENROLL_BYTES+64u)
 #define SNAPSHOT_MAX (160u+112u*OWNER_PROFILES+160u*OWNER_ROOTS+OWNER_RETAIN*(8u+OWNER_REQUEST_MAX+OWNER_REPLY_MAX))
 
-static struct owner_system {
+struct owner_system {
     struct vfs *vfs;
     unsigned drive;
     uint64_t volume, mount;
@@ -53,10 +58,39 @@ static struct owner_system {
     struct policy_volume policy;
     int state, error;
     bool table_ready, readonly, bound;
-} sys;
+    bool fresh; /* fx-acc28: this boot's first RESERVE created the store */
+};
+static struct owner_system *system_owner;
+#define sys (*system_owner)
+int owner_system_reserve(void)
+{
+    if (system_owner) return 0;
+    system_owner=kpages_alloc(sizeof(*system_owner));
+    return system_owner ? 0 : -ENOMEM;
+}
 
-int owner_system_state(void) { return sys.state; }
-uint64_t owner_system_volume(void) { return sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
+int owner_system_state(void) { return system_owner ? sys.state : OWNER_SYSTEM_FAILED; }
+uint64_t owner_system_volume(void) { return !system_owner || sys.state==OWNER_SYSTEM_NONE?0:sys.volume; }
+static int ev_current(void *,uint64_t *,uint8_t[32]);
+/* fx-layout-exec: the committed OWNER and ACCOUNT generations the update
+ * agent seals into a layout migration request. -EAGAIN: no open store. */
+int owner_system_generations(uint64_t *accounts,uint64_t *owners)
+{
+    if (!system_owner) return -ENOMEM;
+    if(!accounts || !owners) return -EINVAL;
+    *accounts=*owners=0;
+    if(sys.state!=OWNER_SYSTEM_OPEN || sys.store.busy || sys.store.active || sys.store.candidate) return -EAGAIN;
+    uint64_t generation=0,owner_generation=sys.store.generation; uint8_t digest[32];
+    int e=ev_current(0,&generation,digest);
+    if(!e && (generation<sys.store.committed_accounts_high ||
+       (generation==sys.store.committed_accounts_high && memcmp(digest,sys.store.committed_accounts_digest,32)))) e=-EIO;
+    if(!e && (sys.store.busy || sys.store.active || sys.store.candidate || sys.store.generation!=owner_generation)) e=-EAGAIN;
+    /* Local ACCOUNT commits do not advance the last ownership receipt.
+     * Seal the published database generation, as the detached boot reader
+     * does, so password/login edits are neither ignored nor always stale. */
+    if(!e) { *accounts=generation; *owners=owner_generation; }
+    return e;
+}
 
 /* ---- protected evidence reads (kernel table, never written here) ---- */
 static int sec_path(const char *name,char out[FS_PATH_BYTES])
@@ -255,10 +289,54 @@ static int fresh_gate(const struct owner_request *q)
     return 0;
 }
 
+/* fx-acc28: the first account batch of this boot is complete when ACCOUNT's
+ * bootstrap.state reads CONSUMED with seed_consumed (contract 3.6: "CONSUMED
+ * sets seed_consumed before any session starts"). Read through a private
+ * kernel table: ACCOUNT may be replacing the record (.new/.txn/.bak); an
+ * absent or partial record reads as not consumed. */
+static bool boot_consumed(void)
+{
+    char path[FS_PATH_BYTES]; uint8_t s[161]; size_t got=0;
+    if(!sys.vfs || sec_path("bootstrap.state",path)) return false;
+    struct vfs_table *t=oalloc(sizeof(*t)); /* a table is too large for a kernel frame */
+    if(!t) return false;
+    if(vfs_table_init(sys.vfs,t,sys.drive)) { ofree(t,sizeof(*t)); return false; }
+    int e=0, fd=vfs_open(t,path,VFS_READ,VFS_DENY_NONE,0);
+    if(fd<0) e=fd;
+    while(!e && got<sizeof(s)) {
+        size_t n=0; e=vfs_read(t,fd,s+got,sizeof(s)-got,&n);
+        if(!n) break;
+        got+=n;
+    }
+    if(fd>=0) (void)vfs_close(t,fd);
+    vfs_table_destroy(t); ofree(t,sizeof(*t));
+    if(e || got!=160) return false;
+    uint8_t saved[32], sum[32];
+    memcpy(saved,s+120,32); memset(s+120,0,32); sha256(s,160,sum);
+    return !memcmp(s,"CIUKIBST",8) && fs_rd32(s+8)==1 && fs_rd32(s+12)==160 && !memcmp(sum,saved,32) &&
+           fs_rd32(s+16)==5 && (fs_rd32(s+108)&1u) && ow64(s+24)==sys.volume;
+}
+/* A credential issued now would precede the installation's first account
+ * batch: the volume is UNPROVISIONED (unmanaged, k03 interim rule), or this
+ * boot's RESERVE opened the store and ACCOUNT has not consumed the seed. */
+bool owner_system_provisioning(void)
+{
+    if (!system_owner) return false;
+    if(sys.state==OWNER_SYSTEM_UNPROVISIONED) return true;
+    return sys.state==OWNER_SYSTEM_OPEN && sys.fresh && !boot_consumed();
+}
+
 /* ---- store, service and policy binding ---- */
 static int bind_policy(void)
 {
-    int e=policy_init(&sys.policy,sys.volume,sys.mount,true,false,sys.readonly,&sys.store);
+    int e;
+    if(native_layout_views && policy_native_prepare && native_layout_views(sys.vfs,sys.drive)) {
+        /* fx-layout R3-1: one generation's table, never a legacy/native
+         * union. The semantic child rules (hive slots, boot inputs, profile
+         * Settings) are policy_child's, shared with layout 0. */
+        e=policy_native_prepare(&sys.policy,sys.volume,sys.mount,&sys.store);
+        if(!e) { sys.policy.readonly=sys.readonly; sys.policy.ready=true; }
+    } else e=policy_init(&sys.policy,sys.volume,sys.mount,true,false,sys.readonly,&sys.store);
     if(e) return e;
     sys.policy.lease=&sys.backend;
     vfs_lock(sys.vfs,0);
@@ -305,8 +383,33 @@ static int open_store(bool fresh,const uint32_t sid[3])
     if(!e) e=owner_open(&sys.store,&sys.io,sid,sys.volume,fresh);
     return finish_open(e,fresh);
 }
+/* fx-resizeowner: the directory defragmenter keeps every directory an OWNER
+ * record names by its first cluster (owner_object_proof) where it is. A
+ * store that exists but is not open (recovering, unreadable) pins every
+ * directory of the volume: its records cannot be read to tell them apart. */
+static bool pinned_dir(void *ctx,const struct fat_volume *v,uint32_t first)
+{
+    (void)ctx;
+    if(sys.state==OWNER_SYSTEM_RECOVERING || sys.state==OWNER_SYSTEM_FAILED) return true;
+    if(sys.state!=OWNER_SYSTEM_OPEN) return false;
+    uint8_t proof[32]; owner_proof_raw(v->volume_serial,v->start,true,first,0,0,proof);
+    const struct owner_store *s=&sys.store;
+    for(unsigned i=0;i<s->profile_count;i++) if(!memcmp(proof,s->profiles[i].proof,32)) return true;
+    for(unsigned i=0;i<s->root_count;i++) if(!memcmp(proof,s->roots[i].proof,32)) return true;
+    if(s->active) for(unsigned i=0;i<s->active->count && i<OWNER_PROFILES;i++) if(!memcmp(proof,s->pending[i].proof,32)) return true;
+    return false;
+}
+static void pin_hook(bool install)
+{
+    vfs_lock(sys.vfs,0);
+    struct fat_volume *v=sys.vfs->volumes[sys.drive];
+    if(v && install) { v->pinned_dir=pinned_dir; v->pinned_ctx=&sys; }
+    else if(v && v->pinned_dir==pinned_dir) { v->pinned_dir=0; v->pinned_ctx=0; }
+    vfs_unlock(sys.vfs);
+}
 int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readonly)
 {
+    if (!system_owner) return -ENOMEM;
     if(!v || drive>=26 || sys.vfs) return -EINVAL;
     memset(&sys,0,sizeof(sys));
     sys.vfs=v; sys.drive=drive; sys.volume=volume; sys.readonly=readonly;
@@ -319,6 +422,7 @@ int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readon
     int e=vfs_table_init(v,&sys.table,drive);
     if(e) { sys.state=OWNER_SYSTEM_FAILED; sys.error=e; return e; }
     sys.table_ready=true;
+    pin_hook(true);
     uint32_t sid[3]; e=machine_sid(sid);
     int store=sec_absent("Owner/commit.0"); if(!store) store=sec_absent("Owner/commit.1");
     if(!e && store==-EEXIST) return open_store(false,sid);
@@ -344,15 +448,17 @@ int owner_system_attach(struct vfs *v,unsigned drive,uint64_t volume,bool readon
 }
 void owner_system_detach(void)
 {
+    if (!system_owner) return;
     if(!sys.vfs) return;
     owner_service_dispatcher(0);
     if(sys.bound) { vfs_lock(sys.vfs,0); if(sys.vfs->policy[sys.drive]==&sys.policy) policy_unbind_locked(sys.vfs,sys.drive); vfs_unlock(sys.vfs); }
     if(sys.state==OWNER_SYSTEM_OPEN || sys.state==OWNER_SYSTEM_RECOVERING) owner_close(&sys.store);
-    if(sys.table_ready) vfs_table_destroy(&sys.table);
+    if(sys.table_ready) { pin_hook(false); vfs_table_destroy(&sys.table); }
     memset(&sys,0,sizeof(sys));
 }
 int owner_system_profile(uint32_t uid,struct ciuki_security_profile *out)
 {
+    if (!system_owner) return -ENOMEM;
     if(!out || sys.state!=OWNER_SYSTEM_OPEN) return -ENOENT;
     struct owner_record r; int e=owner_profile(&sys.store,uid,&r); if(e) return e;
     size_t n=strlen(r.binding.path);
@@ -378,6 +484,52 @@ static int authorize(const struct security_subject *subject,unsigned op)
 static bool store_enter(void)
 { bool expected=false; return __atomic_compare_exchange_n(&sys.store.busy,&expected,true,false,__ATOMIC_ACQUIRE,__ATOMIC_RELAXED); }
 static void store_leave(void) { __atomic_store_n(&sys.store.busy,false,__ATOMIC_RELEASE); }
+/* fx-ota ssh (second re-review): the account behind a remote administrator
+ * session, read by the kernel itself from the ACCOUNT role's published store
+ * (/System/Security/accounts.db, CIUKISEC v2, apps/accounts/codec.c: the
+ * records AUTH and LOOKUP answer from), never from the caller's own lookup.
+ * The file must pass the same checks as ev_current (layout and self digest)
+ * and agree with the OWNER store's committed account evidence (no older
+ * generation; the committed one byte for byte). groups/flags are the
+ * record's ACCT_* type and flags (SECURITY_ACCOUNT_*). ENOENT: no store or
+ * no such uid; EBUSY: an OWNER transaction is running; EIO: a damaged or
+ * rolled-back store. */
+int owner_system_account(uint32_t uid,uint32_t *groups,uint32_t *flags)
+{
+    if (!system_owner) return -ENOMEM;
+    if(!groups || !flags) return -EINVAL;
+    if(sys.state!=OWNER_SYSTEM_OPEN) return -ENOENT;
+    if(!store_enter()) return -EBUSY;
+    uint8_t *p=oalloc(ACCOUNT_DB_MAX); size_t n=0;
+    int e=p?sec_read("accounts.db",p,ACCOUNT_DB_MAX,&n):-ENOMEM;
+    unsigned count=0;
+    if(!e) {
+        if(n<96 || memcmp(p,"CIUKISEC",8) || fs_rd32(p+8)!=2 || fs_rd32(p+12)!=96 || fs_rd32(p+36)!=256 ||
+           fs_rd32(p+28)>18 || n!=96+256*fs_rd32(p+28) || !ow64(p+16) || fs_rd32(p+60)) e=-EIO;
+        else count=fs_rd32(p+28);
+    }
+    if(!e) {
+        uint8_t saved[32], sum[32], whole[32];
+        memcpy(saved,p+64,32); memset(p+64,0,32); sha256(p,n,sum); memcpy(p+64,saved,32);
+        if(memcmp(sum,saved,32)) e=-EIO;
+        sha256(p,n,whole);
+        uint64_t generation=ow64(p+16);
+        if(!e && (generation<sys.store.committed_accounts_high ||
+                  (generation==sys.store.committed_accounts_high && memcmp(whole,sys.store.committed_accounts_digest,32)))) e=-EIO;
+    }
+    if(!e) {
+        e=-ENOENT;
+        for(unsigned i=0;i<count;i++) {
+            const uint8_t *r=p+96+256*i;
+            if(fs_rd32(r)!=uid) continue;
+            *flags=fs_rd32(r+4); *groups=fs_rd32(r+8); e=0; break;
+        }
+    }
+    if(p) ofree(p,ACCOUNT_DB_MAX);
+    store_leave();
+    return e;
+}
+
 static int resume_open(void)
 {
     if(!store_enter()) return -EBUSY;
@@ -434,6 +586,9 @@ static int query(const struct security_subject *subject,const uint8_t *q,size_t 
      * the store is unavailable. Recovery EAGAIN above still withholds admission. */
     fs_wr32(r+12,open?1:sys.state==OWNER_SYSTEM_UNPROVISIONED?0:2); op64(r+16,sys.volume);
     if(open) { op64(r+24,sys.store.generation); op64(r+32,sys.store.floor); fs_wr32(r+40,sys.store.receipt_count); }
+    /* fx-layout R3-5: ACCOUNT learns the system volume's layout here, on the
+     * role-bound link, never from a directory or the environment. */
+    if(op==OWNER_IDENTITY) fs_wr32(r+136,owner_layout());
     if(op!=OWNER_IDENTITY && sys.state!=OWNER_SYSTEM_UNPROVISIONED && !open) return -EIO;
     switch(op) {
     case OWNER_IDENTITY: case OWNER_GENERATION: case OWNER_CHECKPOINT_FLOOR: break;
@@ -480,6 +635,7 @@ static int query(const struct security_subject *subject,const uint8_t *q,size_t 
 }
 int owner_system_dispatch(const struct security_subject *subject,const void *wire,size_t n,void *reply,size_t cap,size_t *bytes)
 {
+    if (!system_owner) { if (bytes) *bytes=0; return -ENOMEM; }
     if(!bytes) return -EINVAL;
     *bytes=0;
     if(!wire || !reply || n<12) return -EINVAL;
@@ -501,7 +657,7 @@ int owner_system_dispatch(const struct security_subject *subject,const void *wir
         if(op==OWNER_RESERVE) {
             e=fresh_gate(q);
             if(e) owner_log("[owner] first account batch refused volume=%016llx error=%d",(unsigned long long)sys.volume,e);
-            else if(!(e=open_store(true,q->sid))) call=true;
+            else if(!(e=open_store(true,q->sid))) { sys.fresh=true; call=true; }
         } else if(op==OWNER_STATUS || op==OWNER_ABORT) e=owner_reply(q,0,OWNER_UNKNOWN,reply,cap,bytes);
         else e=-EIO;
     }

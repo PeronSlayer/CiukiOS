@@ -2,8 +2,8 @@
  * records and rules in abi.h, CIUKI_RECOVERY_BOOT_CONFIG/LOG/DRIVER_PACK).
  * It copies the caller's record and data into kernel memory, hands the
  * retained subject to the service and copies the result back. Package files
- * are read through the caller's own namespace and subject (the frozen whole
- * file snapshot of fdtable.c); the device observations are the NDIS gate's.
+ * are read through the caller's own namespace and subject (driver snapshots
+ * or a write/delete-denied stream for updates); device observations are the NDIS gate's.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <ciuki/kernel.h>
 #include <ciuki/abi.h>
@@ -16,6 +16,7 @@
 #include <ciuki/sha256.h>
 #include "../fs/vfs.h"
 #include "../fs/sysvc.h"
+#include <ciuki/folder_path.h>
 #include "../ndis/package.h"
 /* Weak: the NDIS gate is optional in host harnesses (no NIC: busy, unqualified). */
 extern bool ndis_qualified_package(const uint8_t hash[32], const struct pci_func *, const uint8_t seal[32]) __attribute__((weak));
@@ -190,7 +191,7 @@ static bool sfc_line(const char *line, const char *path, uint8_t hash[32], uint3
 }
 static int sfc_baseline(struct sfc_work *w, const char *path, uint8_t hash[32], uint32_t *size)
 {
-    int e = sysvc_path(w->scratch, w->drive, "/System/SFC.LST", 0, 0);
+    int e = sysvc_folder_path(w->scratch, w->drive, FOLDER_ID_SYSTEM, "SFC.LST", 0);
     int fd = e ? e : vfs_open(&w->t, w->scratch, VFS_READ, VFS_DENY_WRITE, 0);
     if (fd < 0) return fd == -FS_ENOTDIR ? -ENOENT : sysvc_error(fd);
     bool found = false, overlong = false; size_t used = 0;
@@ -285,12 +286,13 @@ static int sfc_restore(struct process *p, struct security_subject *s, const stru
     if (!e && !vfs_stat(&w->t, w->target, &entry)) {
         const char *base = r->path;
         for (const char *q = r->path; *q; q++) if (*q == '/') base = q + 1;
-        static const char *const folders[] = { "/System/Helpdesk", "/System/Helpdesk/SFC" };
+        /* fx-folderids: Helpdesk is a child of the SYSTEM folder (ID 45). */
+        static const char *const folders[] = { "Helpdesk", "Helpdesk/SFC" };
         for (unsigned i = 0; !e && i < 2; i++) {
-            e = sysvc_path(w->scratch, w->drive, folders[i], 0, 0);
+            e = sysvc_folder_path(w->scratch, w->drive, FOLDER_ID_SYSTEM, folders[i], 0);
             if (!e) { int m = vfs_mkdir(&w->t, w->scratch, 0); if (m && m != -FS_EEXIST) e = sysvc_error(m); }
         }
-        if (!e) e = sysvc_path(w->backup, w->drive, "/System/Helpdesk/SFC", base, 0);
+        if (!e) e = sysvc_folder_path(w->backup, w->drive, FOLDER_ID_SYSTEM, "Helpdesk/SFC", base);
         if (!e) { int d = vfs_delete(&w->t, w->backup); if (d && d != -FS_ENOENT) e = sysvc_error(d); }
         if (!e) e = sfc_copy(w, w->target, w->backup);
     }
@@ -342,6 +344,242 @@ static int sfc_call(struct process *p, struct security_subject *s, struct trap_f
     return e;
 }
 
+#include "syscalls_components.inc"
+
+/* ---- fx-ota: CiukiOS update packages (fs/update.c, fs/update_boot.c) ---- */
+#include <ciuki/update.h>
+#include <ciuki/bootstat.h>
+#include "../fs/native_executor.h"
+#pragma weak nl_exec_trial
+#pragma weak nl_exec_request_write
+/* fx-layout-exec: a migrated volume whose journal is kept (the trial). */
+static int layout_request(struct vfs_table *t, unsigned drive, unsigned action)
+{
+    struct nl_exec_request q = { .action = action };
+    return nl_exec_request_write ? nl_exec_request_write(t, drive, &q) : -ENOSYS;
+}
+static int package_read(void *ctx, uint32_t at, void *buf, uint32_t n)
+{
+    struct ciuki_file *f = ctx;
+    if (at > f->bytes || n > f->bytes - at) return -EINVAL;
+    return f->read(f->cookie, at, buf, n);
+}
+static void update_say(struct ciuki_update_job *r, const char *text)
+{
+    size_t n = strlen(text); if (n >= sizeof(r->reason)) n = sizeof(r->reason) - 1;
+    memcpy(r->reason, text, n); r->reason[n] = 0;
+}
+static struct ciuki_update_job update_view;
+static bool update_busy, update_cached;
+static void update_view_progress(unsigned phase,unsigned done,unsigned total)
+{
+    update_view.phase=phase;
+    update_view.progress=total ? (uint32_t)((uint64_t)done*100u/total) : 0;
+}
+static void update_view_metadata(const struct update_header *h)
+{
+    memcpy(update_view.title,h->title,sizeof(update_view.title));
+    memcpy(update_view.components,h->components,sizeof(update_view.components));
+    memcpy(update_view.pending_version,h->version,sizeof(update_view.pending_version));
+    memcpy(update_view.target,h->target_identity,sizeof(h->target_identity));
+    update_view.pending_files=h->files; update_view.restart_files=h->restart_files;
+}
+static int update_try_live(struct vfs_table *t,unsigned drive,struct ciuki_update_job *r)
+{
+    struct update_result result;
+    int e=update_live_apply(t,drive,&result,update_view.in_use);
+    if(e==-EBUSY) {
+        update_view.phase=CIUKI_UPDATE_PHASE_PENDING;
+        update_say(r,update_view.in_use[0] ? "close the listed programs and retry, or restart later" :
+                   "waiting for the user's restart decision");
+        return 0;
+    }
+    if(!e) {
+        /* A live-only set does not need a trial boot. Count the installation
+         * and retain its rollback set as the known-good current version. */
+        int status=bootstat_update_arm(BOOTSTAT_UPDATE_DEFAULT_LIMIT,true,true);
+        if(!status)status=bootstat_update_settle(true);
+        update_view.flags|=CIUKI_UPDATE_FLAG_LIVE;
+        update_view.phase=CIUKI_UPDATE_PHASE_DONE; update_view.progress=100;
+        update_say(r,status ? "applied live; boot-status bookkeeping could not be saved" : "applied live; no restart is needed");
+    } else update_say(r,result.rolled_back ? "installation failed; the previous version was restored" :
+                         "installation failed; startup recovery may be needed");
+    return sysvc_error(e);
+}
+static int update_job(struct process *p, struct security_subject *s, struct ciuki_update_job *r)
+{
+    const struct ciuki_credential *c = security_subject_credential(s);
+    if (r->action!=CIUKI_UPDATE_STATUS && !sysvc_admin(s)) return -EPERM;
+    if(r->action==CIUKI_UPDATE_STATUS && (__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE) || update_cached)) {
+        *r=update_view;
+        if(__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE))r->flags|=CIUKI_UPDATE_FLAG_BUSY;
+        else {
+            struct bootstat_record state; bootstat_update_get(&state);
+            r->state=state.update_state; r->fails=state.update_fails; r->generation=state.update_generation;
+            const struct update_trial *settings=update_trial_settings ? update_trial_settings() : 0;
+            r->flags &= ~CIUKI_UPDATE_FLAG_HELD;
+            if(settings && settings->confirm_manual && state.update_state==BOOTSTAT_UPDATE_ARMED)r->flags|=CIUKI_UPDATE_FLAG_HELD;
+        }
+        r->version=CIUKI_UPDATE_VERSION; r->size=sizeof(*r); r->action=CIUKI_UPDATE_STATUS;
+        return 0;
+    }
+    struct vfs_table *t = fs_contig_alloc(sizeof(*t));
+    if (!t) return -ENOMEM;
+    unsigned drive = 2;
+    int e = sysvc_table(t, 0, &drive);
+    bool table = e == 0;                                 /* M1: destroy only what was initialized */
+    struct update_status st; memset(&st, 0, sizeof(st));
+    struct bootstat_record b; bootstat_update_get(&b);
+    if (!e) e = sysvc_error(update_status(t, drive, &st));
+    if(!e && r->action!=CIUKI_UPDATE_STATUS) {
+        memcpy(update_view.identity,st.identity,sizeof(st.identity));memcpy(update_view.base,st.base,sizeof(st.base));
+        if(r->action==CIUKI_UPDATE_RETRY) {
+            memcpy(update_view.title,st.title,sizeof(st.title));memcpy(update_view.components,st.components,sizeof(st.components));
+            memcpy(update_view.pending_version,st.version,sizeof(st.version));memcpy(update_view.target,st.target,sizeof(st.target));
+            update_view.pending_files=st.pending_files;update_view.restart_files=st.restart_files;
+        }
+    }
+    if (!e) switch (r->action) {
+    case CIUKI_UPDATE_STATUS:
+        update_say(r,update_view.reason[0] ? update_view.reason : st.pending ? "an update is staged for the next start" : "no update staged"); break;
+    case CIUKI_UPDATE_STAGE: {
+        size_t n = 0;
+        while (n < sizeof(r->path) && r->path[n]) n++;
+        if (!n || n == sizeof(r->path) || r->path[0] != '/' || !p || !p->cwd) { e = -EINVAL; update_say(r, "the package path must be a native absolute path"); break; }
+        struct ciuki_file f = { 0 };
+        e = file_stream_open_as(p->cwd, s, r->path, &f);
+        if (e) { update_say(r, "cannot read the package file as the caller"); break; }
+        struct update_source src = { .ctx = &f, .bytes = f.bytes, .read = package_read };
+        char reason[96];
+        e = update_stage(t, drive, &src, st.identity, b.update_state == BOOTSTAT_UPDATE_ARMED, reason);
+        e = sysvc_error(e);
+        update_say(r, reason);
+        /* The next version is installed on a settled layout: the journal of
+         * a migrated volume is retired at the next start, before the apply. */
+        if (!e && nl_exec_trial && nl_exec_trial(t, drive) == 1) (void)layout_request(t, drive, NL_EXEC_FINALIZE);
+        if (f.close) f.close(f.cookie);
+        if(!e) {
+            struct update_status staged;
+            e=sysvc_error(update_status(t,drive,&staged));
+            if(!e && !staged.layout_migration && (!nl_exec_trial || nl_exec_trial(t,drive)!=1))e=update_try_live(t,drive,r);
+            else if(!e) { update_view.phase=CIUKI_UPDATE_PHASE_PENDING; update_say(r,"layout migration pending; restart required"); }
+        }
+        break;
+    }
+    case CIUKI_UPDATE_RETRY:
+        if(!st.pending) { e=-ENOENT; update_say(r,"no update is pending"); }
+        else if(nl_exec_trial && nl_exec_trial(t,drive)==1) { update_say(r,"layout migration pending; restart required"); }
+        else e=update_try_live(t,drive,r);
+        break;
+    case CIUKI_UPDATE_CONFIRM:
+        if (b.update_state != BOOTSTAT_UPDATE_ARMED) { update_say(r, "no update is waiting for confirmation"); break; }
+        bootstat_hold_completion(false);
+        e = sysvc_error(bootstat_update_settle(st.rollback_set));
+        update_say(r, e ? "cannot write the boot status" : "confirmed: this version is the known-good one");
+        break;
+    case CIUKI_UPDATE_CANCEL:
+        e = st.recovering ? -EBUSY : sysvc_error(update_cancel(t, drive));
+        update_say(r, e ? "cannot remove the staged package" : "the staged package was removed");
+        break;
+    case CIUKI_UPDATE_ROLLBACK:
+        if (nl_exec_trial && nl_exec_trial(t, drive) == 1) {
+            /* The previous version cannot read the native layout: the next
+             * start first returns every object to its old place (files made
+             * since then included), then restores the previous version. */
+            e = st.pending ? -EBUSY : sysvc_error(layout_request(t, drive, NL_EXEC_ROLLBACK));
+            update_say(r, e == -EBUSY ? "remove the staged package first" : e ? "cannot write the layout request" :
+                       "the previous layout and version are restored at the next start");
+            break;
+        }
+        if (!st.rollback_set) { e = -ENOENT; update_say(r, "no previous version is kept"); break; }
+        e = sysvc_error(bootstat_update_request_fallback());
+        update_say(r, e ? "cannot write the boot status" : "the previous version is restored at the next start");
+        break;
+    default: e = -EINVAL; update_say(r, "unknown action");
+    }
+    if (table) { /* refresh the out fields after the action */
+        if (!sysvc_error(update_status(t, drive, &st))) {
+            memcpy(r->identity, st.identity, sizeof(st.identity)); memcpy(r->base, st.base, sizeof(st.base));
+            memcpy(r->target, st.target, sizeof(st.target)); memcpy(r->pending_version, st.version, sizeof(r->pending_version));
+            r->pending_files = st.pending_files;
+            r->restart_files = st.restart_files;
+            memcpy(r->title,st.title,sizeof(r->title)); memcpy(r->components,st.components,sizeof(r->components));
+            r->flags = (st.pending || st.recovering ? CIUKI_UPDATE_FLAG_PENDING : 0) | (st.rollback_set ? CIUKI_UPDATE_FLAG_ROLLBACK_SET : 0);
+        }
+        bootstat_update_get(&b);
+        r->state = b.update_state; r->fails = b.update_fails; r->limit = b.update_limit ? b.update_limit : BOOTSTAT_UPDATE_DEFAULT_LIMIT;
+        r->generation = b.update_generation;
+        if (b.update_flags & BOOTSTAT_UPF_TRIAL) r->flags |= CIUKI_UPDATE_FLAG_TRIAL;
+        const struct update_trial *trial = update_trial_settings ? update_trial_settings() : 0;
+        if (trial && trial->confirm_manual && b.update_state == BOOTSTAT_UPDATE_ARMED) r->flags |= CIUKI_UPDATE_FLAG_HELD;
+        r->sequence=update_view.sequence; r->phase=update_view.phase; r->progress=update_view.progress;
+        r->error=update_view.error;
+        if(!r->phase && st.rollback_set && !st.pending && !strncmp(st.identity,st.target,UPDATE_HEX))r->phase=CIUKI_UPDATE_PHASE_DONE;
+        memcpy(r->in_use,update_view.in_use,sizeof(r->in_use));
+        if(r->flags & CIUKI_UPDATE_FLAG_PENDING) {
+            r->flags|=CIUKI_UPDATE_FLAG_RESTART;
+            if(r->phase!=CIUKI_UPDATE_PHASE_FAILED)r->phase=CIUKI_UPDATE_PHASE_PENDING;
+        } else if(update_view.flags & CIUKI_UPDATE_FLAG_LIVE)r->flags|=CIUKI_UPDATE_FLAG_LIVE;
+        if(r->action==CIUKI_UPDATE_CANCEL) { r->phase=CIUKI_UPDATE_PHASE_IDLE; r->in_use[0]=0; }
+        vfs_table_destroy(t);
+    }
+    fs_contig_free(t, sizeof(*t));
+    klog("[sysvc] update action=%u uid=%u result=%d %s", r->action, c ? c->uid : 0, e, r->reason);
+    return e;
+}
+static int update_call(struct process *p, struct security_subject *s, struct trap_frame *tf)
+{
+    struct ciuki_update_job *r = kzalloc(sizeof(*r));
+    if (!r) return -ENOMEM;
+    uint32_t bytes=tf->edx;
+    int e = bytes!=sizeof(*r) && bytes!=640 ? -EINVAL : copy_from_user(r,tf->ecx,bytes);
+    if(!e && !((r->version==CIUKI_UPDATE_VERSION && r->size==sizeof(*r) && bytes==sizeof(*r)) ||
+               (r->version==1 && r->size==640 && bytes==640))) e=-EINVAL;
+    bool decoded=!e;
+    if(decoded) { r->flags=0; memset(r->identity,0,sizeof(*r)-__builtin_offsetof(struct ciuki_update_job,identity)); }
+    bool mutating=!e && r->action!=CIUKI_UPDATE_STATUS;
+    if(mutating && !sysvc_admin(s)) { e=-EPERM; update_say(r,"administrator authority required"); }
+    bool acquired=false;
+    if(mutating && !e) {
+        acquired=!__atomic_exchange_n(&update_busy,true,__ATOMIC_ACQ_REL);
+        if(!acquired) { e=-EBUSY; update_say(r,"another update operation is in progress"); }
+        else {
+            if(r->action==CIUKI_UPDATE_STAGE || r->action==CIUKI_UPDATE_RETRY) {
+                uint32_t sequence=update_view.sequence+1;
+                memset(&update_view,0,sizeof(update_view)); update_view.sequence=sequence ? sequence : 1;
+                memcpy(update_view.title,"CiukiOS Update",14); update_view.phase=CIUKI_UPDATE_PHASE_VERIFY;
+            }
+            update_progress_observer=update_view_progress;
+            update_metadata_observer=update_view_metadata;
+        }
+    }
+    if(!e)e=update_job(p,s,r);
+    if(acquired) {
+        if(e && !(r->flags & CIUKI_UPDATE_FLAG_PENDING) && update_view.pending_version[0]) {
+            memcpy(r->title,update_view.title,sizeof(r->title));memcpy(r->components,update_view.components,sizeof(r->components));
+            memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));memcpy(r->target,update_view.target,sizeof(r->target));
+        }
+        r->sequence=update_view.sequence;
+        if(!r->title[0])memcpy(r->title,update_view.title,sizeof(r->title));
+        if(!r->components[0])memcpy(r->components,update_view.components,sizeof(r->components));
+        if(!r->pending_version[0])memcpy(r->pending_version,update_view.pending_version,sizeof(r->pending_version));
+        if(e && !r->reason[0])update_say(r,e==-EPERM ? "administrator authority required" : "update refused");
+        if(e) { r->phase=CIUKI_UPDATE_PHASE_FAILED; r->error=e; }
+        update_view=*r; update_cached=r->identity[0]!=0;
+        update_progress_observer=0; update_metadata_observer=0;
+        __atomic_store_n(&update_busy,false,__ATOMIC_RELEASE);
+    }
+    if(!mutating && !e && !__atomic_load_n(&update_busy,__ATOMIC_ACQUIRE)) { update_view=*r; update_cached=true; }
+    if(decoded) {
+        if(r->action==CIUKI_UPDATE_STATUS)memset(r->path,0,sizeof(r->path));
+        r->version=bytes==640 ? 1u : CIUKI_UPDATE_VERSION; r->size=bytes;
+        int back=copy_to_user(tf->ecx,r,bytes); if(!e)e=back;
+    }
+    kfree(r);
+    return e;
+}
+
+
 /* ---- sec-sysvc2: SYSTEM jobs and sealed boot settings (fs/sysvc_jobs.c) ---- */
 static int system_job(struct security_subject *s, struct trap_frame *tf)
 {
@@ -374,16 +612,109 @@ static int system_setting(struct security_subject *s, struct trap_frame *tf)
 }
 /* ---- end sec-sysvc2 ---- */
 
+/* fx-shell-gaps3 C: Fonts-folder SYSTEM file service. */
+extern void w32_fonts_changed(void) __attribute__((weak));
+static uint32_t font_be32(const uint8_t *p)
+{ return (uint32_t)p[0]<<24 | (uint32_t)p[1]<<16 | (uint32_t)p[2]<<8 | p[3]; }
+/* Check directory bounds before the userspace FreeType parser sees the copy. */
+static int font_snapshot(const struct ciuki_file *f)
+{
+    uint8_t header[12], row[16];
+    if (f->bytes<12 || f->bytes>CIUKI_SYSTEM_FONT_MAX) return -EINVAL;
+    int e=f->read(f->cookie,0,header,sizeof(header)); if(e)return e;
+    uint32_t tag=font_be32(header); unsigned count=(unsigned)header[4]*256+header[5];
+    if ((tag!=0x10000 && tag!=0x74727565) || !count || count>64 || 12+16*count>f->bytes) return -EINVAL;
+    unsigned found=0;
+    static const char required[][5]={"head","hhea","maxp","hmtx","cmap","glyf","loca","name"};
+    for(unsigned i=0;i<count;i++) {
+        e=f->read(f->cookie,12+16*i,row,sizeof(row)); if(e)return e;
+        uint32_t at=font_be32(row+8),bytes=font_be32(row+12);
+        if(at<12+16*count || at>f->bytes || bytes>f->bytes-at)return -EINVAL;
+        for(unsigned k=0;k<8;k++)if(!memcmp(row,required[k],4))found|=1u<<k;
+    }
+    return found==255 ? 0 : -EINVAL;
+}
+static bool font_leaf(const char *s)
+{
+    size_t n=strlen(s); if(n<5 || n>=128 || s[0]=='.' || s[n-1]==' ')return false;
+    for(size_t i=0;i<n;i++)if((uint8_t)s[i]<32 || s[i]=='/' || s[i]=='\\' || s[i]==':' ||
+        s[i]=='*' || s[i]=='?' || s[i]=='"' || s[i]=='<' || s[i]=='>' || s[i]=='|')return false;
+    return s[n-4]=='.' && (s[n-3]|32)=='t' && (s[n-2]|32)=='t' && (s[n-1]|32)=='f';
+}
+static bool font_terminated(const char *s,size_t capacity)
+{ for(size_t i=0;i<capacity;i++)if(!s[i])return true;return false; }
+static int system_font(struct process *p,struct security_subject *s,struct trap_frame *tf)
+{
+    if(tf->edx!=sizeof(struct ciuki_system_font))return -EINVAL;
+    if(!sysvc_admin(s))return -EPERM;
+    struct ciuki_system_font *r=kzalloc(sizeof(*r)); if(!r)return -ENOMEM;
+    int e=copy_from_user(r,tf->ecx,sizeof(*r));
+    if(!e && (r->version!=CIUKI_SYSTEM_FONT_VERSION || r->size!=sizeof(*r) || r->reserved ||
+        !font_terminated(r->source,sizeof(r->source)) || !font_terminated(r->leaf,sizeof(r->leaf))))e=-EINVAL;
+    if(!e && (r->action==CIUKI_SYSTEM_FONT_NOTIFY || r->action==CIUKI_SYSTEM_FONT_AUTHORIZE)) {
+        if(r->source[0] || r->leaf[0])e=-EINVAL;
+        else if(r->action==CIUKI_SYSTEM_FONT_AUTHORIZE) { /* authority check only */ }
+        else if(!w32_fonts_changed)e=-ENOSYS;
+        else w32_fonts_changed();
+        kfree(r); return e;
+    }
+    bool install=r->action==CIUKI_SYSTEM_FONT_INSTALL,check=r->action==CIUKI_SYSTEM_FONT_CHECK;
+    if(!e && !install && !check && r->action!=CIUKI_SYSTEM_FONT_REMOVE)e=-EINVAL;
+    if(!e && ((!check && !font_leaf(r->leaf)) || (check && r->leaf[0]) ||
+        ((install || check) ? r->source[0]!='/' : r->source[0]!=0)))e=-EINVAL;
+    struct ciuki_file source={0};
+    if(!e && (install || check)) {
+        if(!p || !p->cwd)e=-EACCES;
+        else e=file_image_open_as(p->cwd,s,r->source,true,&source);
+        if(!e)e=font_snapshot(&source);
+        if(!e && !sysvc_admin(s))e=-EPERM;
+    }
+    struct sfc_work *w=NULL;
+    if(!e && !check) {
+        w=fs_contig_alloc(sizeof(*w));
+        if(!w)e=-ENOMEM;
+        else { memset(w,0,sizeof(*w)); e=sysvc_table(&w->t,0,&w->drive); w->table=!e; }
+        if(!e)e=sysvc_path(w->target,w->drive,"/WINDOWS/FONTS",r->leaf,0);
+        if(!e && install) {
+            e=sysvc_path(w->scratch,w->drive,"/WINDOWS",0,0);
+            if(!e) { e=sysvc_error(vfs_mkdir(&w->t,w->scratch,0)); if(e==-EEXIST)e=0; }
+            if(!e)e=sysvc_path(w->scratch,w->drive,"/WINDOWS/FONTS",0,0);
+            if(!e) { e=sysvc_error(vfs_mkdir(&w->t,w->scratch,0)); if(e==-EEXIST)e=0; }
+            int fd=e ? e : vfs_open(&w->t,w->target,VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_ALL,0);
+            if(!e && fd<0)e=sysvc_error(fd);
+            if(fd>=0) {
+                for(uint32_t at=0;!e && at<source.bytes;) {
+                    if(!sysvc_admin(s)) { e=-EPERM;break; }
+                    uint32_t want=source.bytes-at; if(want>sizeof(w->buffer))want=sizeof(w->buffer);
+                    size_t done=0; e=source.read(source.cookie,at,w->buffer,want);
+                    if(!e)e=sysvc_error(vfs_write(&w->t,fd,w->buffer,want,&done));
+                    if(!e && done!=want)e=-EIO;
+                    at+=want;
+                }
+                if(!e)e=sysvc_error(vfs_commit(&w->t,fd));
+                int closed=sysvc_error(vfs_close(&w->t,fd)); if(!e)e=closed;
+                if(e)(void)vfs_delete(&w->t,w->target);
+            }
+        } else if(!e) e=sysvc_error(vfs_delete(&w->t,w->target));
+        if(!e)e=sysvc_error(vfs_flush_drive(&w->t,w->drive));
+    }
+    if(source.close)source.close(source.cookie);
+    if(w) { if(w->table)vfs_table_destroy(&w->t); fs_contig_free(w,sizeof(*w)); }
+    kfree(r); return e;
+}
 /* Returns 1 when op is one of these services (result in *out). */
 int sysvc_syscall(struct process *p, struct security_subject *s, struct trap_frame *tf, int32_t *out)
 {
     switch (tf->ebx) {
+    case CIUKI_RECOVERY_FONT: *out = system_font(p,s,tf); return 1;
     case CIUKI_RECOVERY_JOB: *out = system_job(s, tf); return 1;          /* sec-sysvc2 */
     case CIUKI_RECOVERY_SETTING: *out = system_setting(s, tf); return 1;  /* sec-sysvc2 */
     case CIUKI_RECOVERY_BOOT_CONFIG: *out = boot_config(s, tf); return 1;
     case CIUKI_RECOVERY_LOG: *out = system_log(s, tf); return 1;
     case CIUKI_RECOVERY_DRIVER_PACK: *out = driver_pack(p, s, tf); return 1;
+    case CIUKI_RECOVERY_COMPONENT: *out = component_call(p, s, tf); return 1;
     case CIUKI_RECOVERY_SFC_RESTORE: *out = sfc_call(p, s, tf); return 1;
+    case CIUKI_RECOVERY_UPDATE: *out = update_call(p, s, tf); return 1;   /* fx-ota */
     default: return 0;
     }
 }

@@ -18,6 +18,7 @@
 struct wf_config {
     const char *system_dir, *install_dir; /* native directories, no trailing '/' */
     uint32_t budget;                      /* 0 selects WF_BUDGET */
+    int external; /* no-copy registrations: files readable by this session user */
 };
 struct wf_service;
 struct wf_service *wf_create(const struct wf_config *);

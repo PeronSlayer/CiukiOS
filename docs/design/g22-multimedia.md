@@ -1,5 +1,28 @@
 # G22 multimedia completion
 
+The fx-bc continuation and its primary-source decisions are recorded in
+[`../validation/fx-bc-mm.md`](../validation/fx-bc-mm.md). It supersedes the
+PCM-only Recorder and 48-kHz-only native MIDI limits described in the older
+entries below. Recorder imports PCM, Microsoft ADPCM and IMA ADPCM, saves
+PCM or IMA ADPCM, edits with insert/mix, speed and echo effects, and resolves
+the actual preferred recording source from the mixer endpoints. Its 60-second
+editing limit and atomic-save failure behavior remain in force. Native MIDI
+supports the two admitted backend rates, 44.1 and 48 kHz, and bounded GM1
+reset/master-volume SysEx. This does not claim General MIDI instrument-bank
+fidelity, support for every capture controller, or completed hardware evidence.
+
+Round 2 adds GSM real-time capture compression and WAV import/export,
+Microsoft ADPCM saving, a complete DMXOPL3 FM program/percussion bank,
+non-AC97 analog controls/boost, and VIA/ES1371 copied capture. See the latest
+state and remaining mandatory work in `../validation/fx-bc-mm.md`.
+
+Round 3 adds stereo destination-master control, public Maestro/Yamaha/ES1370/
+SB16 capture, retained input-rate conversion and AudioPCI physical MIDI output
+with native/WinMM/MCI routing. SB16 capture is eight-bit duplex input expanded
+to S16. OLE, DirectShow MPEG/QuickTime, multiple playback controllers, foreign
+codec setup and force feedback remain unimplemented; this continuation is
+incomplete. See the validation document for exact limits and evidence.
+
 Research and implementation contract, 2026-10-23. Scope: inventory MM-1,
 MM-3–MM-7, MM-9 and AX-9. Hardware qualification belongs to the lead.
 
@@ -98,8 +121,48 @@ EAGAIN/EINTR and drains the last queued frames. Record appends; Delete before
 and Delete after trim at the position slider. Reverse and volume effects
 preserve stereo pairing and clamp overflow. Save As writes a PCM WAV through
 an exclusive temporary file and rename; failure keeps the unsaved document.
-Open currently accepts that same canonical PCM WAV encoding only. Close and
-session shutdown use the toolkit's save/discard/cancel handshake.
+Open and Save As support the PCM subset described below. Close and session
+shutdown use the toolkit's save/discard/cancel handshake.
+
+### Native Recorder PCM conversion (fx-os-recorder, 2026-11-04)
+
+Research: the local Resource Kit `wrkc12_2.htm`, “Recording Sound” (lines
+54–76), describes format conversion in Sound Recorder Properties, including
+GSM compression. This directive implements PCM conversion only.
+[Microsoft WAVEFORMATEX](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/ns-mmeapi-waveformatex)
+defines mono/stereo, 8/16-bit PCM, common sample rates, block alignment and
+average byte rate. [Microsoft RIFF](https://learn.microsoft.com/en-us/windows/win32/xaudio2/resource-interchange-file-format--riff-)
+defines arbitrary chunk ordering and word padding excluded from chunk sizes.
+The previous Recorder checked fixed byte offsets and accepted only its own
+48 kHz stereo 16-bit output. The existing standalone
+`sdk/win32/codecs/pcm.c` converter already implements unsigned 8-bit bias,
+signed little-endian 16-bit, stereo averaging/mono duplication and rational
+repeat/drop resampling without Win32 runtime dependencies. Reuse that exact
+implementation for import and export rather than adding a codec family.
+
+The admitted PCM range is 8000–48000 Hz, one or two channels, 8 or 16 bits.
+Scan every RIFF child, skip unknown chunks and their padding, accept an
+extended PCM fmt chunk and data before fmt, and reject ambiguous duplicate
+fmt/data chunks, bad alignment/byte rates, incomplete frames, truncated
+chunks and incomplete RIFF tails. Check duration from source frames before
+allocating: at most 60 seconds. Convert in bounded chunks into the existing
+48 kHz stereo S16LE editing buffer. Import uses ceil(source frames *
+48000 / source rate); export uses floor(editing frames * save rate / 48000),
+so an untouched import retains its source frame count at its original rate.
+The existing converter samples floor(output index * source rate / destination
+rate); it repeats/drops frames without interpolation or an antialias filter.
+Lossless round trips are possible for identical formats and integer ratios;
+other rate conversions and stereo/8-bit reduction can lose sample detail.
+
+Save As defaults to the loaded format and offers rate, channel and sample
+width selectors; Properties reports the last opened/successfully saved file
+and separately identifies the editing format. Conversion writes bounded
+blocks through the existing exclusive temporary-file/flush/fsync/rename
+transaction. Open commits a replacement only after complete validation and
+conversion. Failure/cancellation preserves document samples, path, actual
+file properties and dirty state. Changing a Save As preference alone does
+not change those properties. Compression, other sample widths, extensible
+WAVE, capture format selection and capture drivers remain outside this scope.
 
 Sound schemes retain the existing 22050 Hz mono S16LE, two-second clip
 format and 63-character assignment bound. Up to 16 named schemes with
@@ -242,7 +305,8 @@ in `build/codex/g22b-report.md`.
 The desktop mixer keeps a complete pending snapshot in the existing 64-byte
 settings-worker job slot. Master and separate source changes survive queue
 coalescing; repeated changes replace only that control's value. Recording
-coalesces its last mux selection and newest shared gain in chronological order.
+coalesces each input level independently and retains the latest explicit mux
+selection; see the fx-os-devices follow-up below.
 A compile-time capacity assertion and `mixer_queue_test.c` exercise this boundary
 and rejected submissions. No worker buffer or stack limit was enlarged.
 ICH startup waits for DCH to clear before the first public READ; a stuck start
@@ -332,3 +396,65 @@ handles, workers and USER/GDI rendering; a native front end needs a bounded
 broker plus clipboard object lifetime, rather than a second media parser or
 an assertion that copying a filename is Copy Object. These obligations remain
 open in the inventory; no unsupported device is advertised.
+
+
+## fx-os-devices: personal endpoint preferences
+
+See [device preferences](fx-os-devices.md) for the checked primary sources and
+admission boundary. Multimedia enumerates the active playback transport, its
+usable recording inputs and the existing MIDI port, stores stable preferences
+in the user's desktop.cfg. Independent per-input software recording levels
+use Volume Control's personal mixer registry as their only persistent store;
+Control Panel reads and changes that same mixer state. The endpoint resolver
+resolves absent saved devices to an available port without overwriting the
+saved identity. Open recording descriptions retain their chosen source;
+WinMM binds the mapper at Open and retains it across Start/Stop. A saved native
+MIDI preference uses native FM for Windows opens even with a cached SoundFont;
+automatic policy keeps the existing SoundFont renderer and FM fallback.
+Single-choice selectors are disabled and no phantom device is inserted.
+
+Mouse exposes tapping and scrolling only for the admitted Synaptics/ALPS
+absolute driver. The profile settings apply live through the desktop input
+grant and survive reconnect. Neither gesture thresholds nor physical buttons
+change. This supersedes the shared-recording-gain limitation above. Analog
+recording boost remains unavailable because no backend implements a qualified
+boost setter. Multiple simultaneously admitted hardware transports remain
+outside the existing singleton backend; capture inputs are ports of the one
+active device, not additional sound cards.
+
+## fx-bc round 2 continuation
+
+The current implementation and limits are recorded in
+[fx-bc multimedia validation](../validation/fx-bc-mm.md), superseding the
+earlier missing-code statements above. Recorder now uses the shared ACM
+IMA/MS ADPCM and GSM WAV49 encoders/decoders; GSM capture encodes into a
+bounded cache while retaining editable PCM. Public copied input also covers
+ES1371, VIA686/8233, SiS 7012 and ALi M5455. Non-AC97 analog CD/Line/Mic
+controls and hardware boost on AC97/AK4531/CMI use saved hardware registers
+and delegated per-user settings. Multimedia Advanced lists admitted devices
+and the built-in codecs. Native and DOS FM use the complete licensed DMXOPL3
+bank (128 programs and 47 percussion keys); the existing 18-voice bound stays.
+ACM includes Microsoft ADPCM and GSM encoding, and VfW includes RLE4/8,
+MS Video 1 and Cinepak keyframe encoding. The latter two are basic lossy
+encoders. Multiple controllers, alternate/physical MIDI, OLE media objects,
+remaining capture families, MPEG/QuickTime and force feedback remain open.
+
+## fx-bc round 4 continuation
+
+The current lane implementation supersedes that open-code list; qualification
+and capability bounds are recorded in [fx-bc validation](../validation/fx-bc-mm.md).
+Recorder and Media Player publish self-contained OLE compound-storage objects,
+with native WordPad RTF persistence and an in-process COM playback server.
+ActiveMovie supplies MPEG-1 and QuickTime 2 playback through the shared MCI
+renderer and a COM RenderFile playback graph. Codec modules can be installed,
+removed and configured through Multimedia Advanced using their actual
+DriverProc entry points and Windows registry registration.
+
+Admitted PCI auxiliaries have independent playback/capture rings, claims,
+pins, IRQ memberships and clocks. Preferences select future opens; existing
+handles retain their device. AudioPCI UARTs expose physical MIDI output to
+Windows, native and DOS clients, with retained byte retries and note cleanup.
+SB16 uses its real 16-bit ADC when that DMA engine is free, with legal 8/16-bit
+duplex arbitration. SoundFont, Wave and digital CD source controls are checked
+together through the production mixer. Unsupported physical paths remain
+unavailable. Host evidence does not replace lead guest/hardware qualification.

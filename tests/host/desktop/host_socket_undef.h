@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: MIT
  * The kernel ABI's socket numbers (ciuki/abi.h, G26) are macros; glibc declares the same names as enum members.
- * Host fixtures that include <sys/socket.h> or <netdb.h> after the ABI header drop the macros first. */
+ * Host fixtures that include <sys/socket.h> or <netdb.h> after the ABI header drop the macros first.
+ * Once the host socket header is in (replay_base.h includes it), these names are the host's own
+ * macros (AF_INET, SOL_SOCKET, SO_ERROR) and its include guard would not restore them: keep them. */
+#ifndef _SYS_SOCKET_H
 #undef AF_UNSPEC
 #undef AF_INET
 #undef AF_IPX
@@ -19,6 +22,7 @@
 #undef SHUT_WR
 #undef SHUT_RDWR
 #undef MSG_TRUNC
+#undef MSG_OOB
 #undef MSG_PEEK
 #undef MSG_DONTWAIT
 #undef MSG_NOSIGNAL
@@ -32,3 +36,4 @@
 #undef SO_RX_BYTES
 #undef SO_LINGER
 #undef TCP_NODELAY
+#endif

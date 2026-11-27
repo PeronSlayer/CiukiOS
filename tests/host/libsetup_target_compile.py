@@ -58,20 +58,39 @@ if a.link_setup:
         obj=a.out / ('setup_'+str(index)+'.o')
         subprocess.run([*flags,'-c',source,'-o',str(obj)],check=True)
         objects.append(obj)
-    deskui=sdk.parents[1] / 'apps/desktop/libdeskui.a'
+    # Match build_desktop.py's toolkit recipe. An archive from another clone
+    # may predate the wizard sources, even when its SDK is still compatible.
+    deskui_objects=[]
+    for source in (*sorted(Path('apps/libdeskui').glob('*.c')),
+                   *(Path('apps/desktop')/n for n in ('protocol.c','compositor.c','theme.c'))):
+        obj=a.out / ('deskui_'+source.stem+'.o')
+        subprocess.run([*flags,'-ffunction-sections','-fdata-sections','-c',str(source),'-o',str(obj)],check=True)
+        deskui_objects.append(obj)
+    deskui=a.out/'libdeskui.a'
+    subprocess.run(['ar','rcs',str(deskui),*map(str,deskui_objects)],check=True)
     libraries=(deskui,a.out/'libsetup.a',disk_library,sdk/'sysroot/lib/libreg.a')
     globals_seen={}
+    # intl_runtime.h intentionally emits these identical weak definitions in
+    # each text domain. Refuse every other duplicate, including strong ones.
+    intl_weak={'ciuki_intl_state_', 'ciuki_intl_language', 'ciuki_intl_language_code',
+               'ciuki_intl_posix_name', 'ciuki_intl_lcid', 'ciuki_intl_parse_language',
+               'ciuki_intl_set_directory', 'ciuki_intl_dos_country', 'ciuki_intl_accel',
+               'ciuki_intl_set_language', 'ciuki_dgettext', 'ciuki_dngettext',
+               'ciuki_dpgettext', 'ciuki_dnpgettext', 'ciuki_dstrerror'}
     for library in libraries:
         symbols=subprocess.check_output(['nm','-g','--defined-only',str(library)],text=True)
         for line in symbols.splitlines():
             fields=line.split()
             if len(fields)==3:
                 name=fields[2]
-                assert name not in globals_seen, f'duplicate external symbol {name}: {globals_seen.get(name)} / {library}'
-                globals_seen[name]=str(library)
+                if name in globals_seen:
+                    old_library, old_type=globals_seen[name]
+                    assert name in intl_weak and fields[1] in ('W','V') and old_type in ('W','V'), f'duplicate external symbol {name}: {old_library} / {library}'
+                globals_seen[name]=(str(library),fields[1])
     output=a.out/'setup'
     lib=sdk/'sysroot/lib'
     subprocess.run([m['tools']['ld.lld']['path'],'-m','elf_i386','-static','--no-undefined','--gc-sections',
+                    '-u','du_system_clipboard_text_set','-u','du_system_clipboard_text_get',
                     '-z','max-page-size=4096','-L',str(lib),'-T',str(lib/'ciuki.ld'),'-Map',str(output)+'.map',
                     '-o',str(output),str(lib/'crt0.o'),*map(str,objects),'--start-group',
                     '-lpthread','-lciuki','-lc','-lm','-lcompiler',*map(str,libraries),'--end-group'],check=True)

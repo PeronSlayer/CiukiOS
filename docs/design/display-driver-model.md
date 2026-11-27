@@ -172,6 +172,18 @@ setter. A driver may add a native mode provider for DOS full screen (f3-32).
 the SuperSavage provider becomes the S3 Savage driver's provider. Without a
 provider, the firmware VGA path is used, as today.
 
+DM6 amendment (fx-vesaddx, 2026-11-16): the universal mode setter is the
+generic VESA driver, the ported X.Org xf86-video-vesa 2.3.0 with the
+xorg-server 1.7.7 VBE module ([vesa-ddx-port.md](vesa-ddx-port.md)). The BIOS
+VM keeps the firmware transaction and lends the driver its INT 10h transport;
+it issues no VBE mode-setting request of its own. `display_driver_mode_owner`
+names the driver that sets an adapter's modes: the family driver when its
+native mode provider is admitted, `vesa` for every other adapter (a family
+driver that only accelerates 2D, or none), nothing when a native-managed
+adapter's ownership is unproved. fbdev's bind records it once per change as
+`[display] mode_driver=<id> engine_driver=<id>`. All ported X.Org drivers share
+the X server service layer `src/kernel/drivers/video/xddx/`.
+
 **[DM7] ABI identity.** `ciuki_accel_info` replaces the driver enum with:
 - an engine kind: none or software, or native;
 - `char driver_id[16]`;
@@ -206,6 +218,111 @@ boot reports software mode from the engine record's readiness and
 `display_attempt_test.c` (Savage and Trident declarations, storage cuts),
 `display_driver_test.c` (integrated status), and
 `test_display_driver_model.py` `test_attempt_files_cover_every_driver`.
+
+fx-accellost3 review correction: after the bound owner's successful bounded,
+idle-proven recovery in this boot, fbdev grants only fresh 2D activation.
+`attempt_3d_mask` identifies the declared files that guard 3D exclusively;
+DM8 stats and preserves those files but does not let them block that 2D
+activation. A cold boot has no such grant. The keyed 2D marker and every
+other declared attempt still block, and any storage error still refuses
+activation. BEGIN/start/native pixel probe/CLEAR remain mandatory. The lost
+3D service, claims and admission guards are unchanged. Explicit user retry
+keeps the existing durable clear order. Host evidence: `test_accellost.py`
+`test_marker_worker` runs the production worker, persistence and registry
+with metadata extracted from all six production family descriptors.
+
+A healthy owner stop does not need that recovery grant. If its runtime marker
+cannot be cleared under the presenter, the owner records a pending retirement
+only after successful close, idle proof and claim release. The optional
+`attempt_retire` worker hook clears only that owner's marker before DM8;
+errors refuse activation. Cold or lost-owner markers cannot be retired this
+way. Of these six families only 3dfx arms a runtime attachment marker; the
+others clear their qualification marker before admitting an attachment.
+
+Savage's `display3d.cfg shadow=1` status area also keeps a runtime marker
+(key `shadow-area`, fx-q3cpu round 8). It is begun once the 2D attempt has
+ended, retired by `attempt_retire` after a healthy stop, and kept after a
+quarantine. It is not a declared attempt file, so it never blocks 2D: a
+leftover makes the area's next BEGIN take the area's own fallback
+(`shadow` one notch down, `1` to `auto`). For the same reason Savage's `attempt_retire` returns 0 even
+when its clear fails. A runtime marker must also end at a clean shutdown,
+while the engine still runs and before storage stops. The optional
+`attempt_settle(vfs, shutdown)` hook does this: the power settle
+(`core/power.c`) calls it through `fbdev_attempts_settle` once the attempts
+in progress have ended and before the first flush. A refused shutdown calls
+it again with `shutdown=false`, so the driver can begin the attempt again.
+`-EBUSY` is retried within the settle bound.
+
+DM8 amendment (fx-glacc, lead decision 2026-11-24, after the T23 upd12r boot
+73 panic kept the Savage in software on every later boot): the gate follows
+the Windows 98 Automatic Skip Driver rule, "After two failed attempts to load,
+ASD disables the device driver" (Windows 98 Resource Kit, chapter 27, "Using
+Automatic Skip Driver Agent"; the same rule as `BOOTSTAT_SKIP_AFTER` and
+`startup-recovery.md` section 2.1). Once per boot, at the first activation of
+the bound key and before the status above, `display_attempt_prepare` treats a
+nonempty blocking attempt file that this boot did not begin as one failed
+attempt of the key, recorded in `accel-<id>-<vvvv>-<dddd>-asd.cfg` in the
+SETTINGS folder (`failures=NN`, `exempt=N`, `boot=NNNNNNNNNN`, fixed width, an
+`accel*.cfg` name: sealed). The record reaches disk before any file is
+re-armed. Below two failures the leftover files are truncated and the attempt
+runs again (`[accel] attempt rearmed`). At two they stay and the driver stays
+off with `attempt_retained` (`[accel] attempt disabled`) until a user retry,
+which also clears the record. A failure later in the same boot stays
+retained until the next boot. A boot whose first activation finds no leftover
+clears the record. One exemption per run of failures: a leftover is cleared
+without a count (`[accel] attempt cleared reason=unrelated_panic`) when the
+boot-status record blamed the display class, hangdiag reports a fatal end
+(when it knows), and the black-box replay's last record is a PANIC whose
+`group=context` task is neither the attempt worker `display-marker` (which runs
+BEGIN, the driver's start and CLEAR), nor the boot stack, nor an interrupt-like
+context (IF clear with no `irq_save` section). Without a boot-status record,
+or on a read-only system volume, the first-failure rule stays. Declared
+3D-only files never count. Host evidence: `display_attempt_asd_test.c`
+(`test_display_driver_model.py test_attempt_automatic_skip_driver`); sources
+and the trial sequence in `../validation/fx-glacc.md`.
+
+DM8 amendment, round 2 (fx-glacc round 2, 2026-11-24, the design-conformance
+review `build/codex/review-glacc-1.md`). It replaces three rules of the
+amendment above.
+- **One policy for the display class.** Windows 98 ASD "tracks device load
+  failures by identifying the specific device(s)" and disables that device
+  (Resource Kit chapter 27). The per-key record is the display class's only
+  ASD count: the boot-status agent still blames the class but no longer
+  counts or skips it (`bootstat.h` `BOOTSTAT_KEYED_CLASSES`,
+  `startup-recovery.md` section 2.1). A class skip used to stop
+  `fbdev_accel_schedule` before `display_attempt_prepare`, so the user retry
+  was never read, and it disabled the driver while the key's exemption still
+  allowed an attempt. A display skip recorded by an older kernel is lifted at
+  the next start (`[asd] class=display handed to its device record`); the
+  key's leftover then counts once. Deliberate exclusions stay: selective
+  startup, Step-by-step, safe mode, `accel=0`, the performance and hardware
+  profile settings. A retry request waits through them and is consumed at the
+  first start that runs the activation.
+- **Crash consistency.** The record gains `phase=N` (fixed width,
+  `failures=NN\nexempt=N\nboot=NNNNNNNNNN\nphase=N\n`): 0 held (at the limit,
+  the leftovers stay), 1 counted (the count is durable, the counted leftovers
+  are being truncated), 2 armed (truncated: the key's next BEGIN is a new
+  attempt), 3 activated (a CLEAR of the key ended an attempt since the
+  re-arm). A record left "counted" by a cut is finished at the next
+  evaluation without counting its leftovers again (`[accel] attempt rearm
+  resumed`). Without a leftover, only an "activated" record ends the run of
+  failures (`history cleared`); an "armed" one means the BEGIN never ran and
+  the history stays (`history kept`). A record without phase (round 1) is
+  armed. The evaluation counts as done for a boot only once it completed: after
+  a storage error the activation fails closed and the next one repeats it.
+- **The previous boot's end.** hangdiag knows it only from the breadcrumb the
+  previous boot left in the ICH TCO_WDSTATUS register (a panic always stores
+  "fatal" there). Without one (no ICH TCO, RSMRST#) the event is unknown even
+  though the report is VALID, and log-only lockup or stall records are not the
+  end; the black-box replay's final PANIC then decides. A known breadcrumb
+  other than "fatal" keeps the veto (`hangdiag_previous`, `struct hd_prev`
+  `crumb`).
+
+Host evidence: `display_attempt_asd_test.c` (every storage cut of the count,
+the re-arm, the resume, the limit and the CLEAR; the breadcrumb cases) and
+`display_asd_boot_test.c` (whole starts on the loader model, `bootstat.c`, the
+registry's gate and DM8: `test_display_driver_model.py
+test_display_class_one_asd_policy`).
 
 **[DM9] Hardware check.** One generic test covers every bound driver. Each
 advertised command runs on a saved screen block, and the read-back is compared
@@ -266,6 +383,7 @@ driver names.
 | Family | Status |
 | --- | --- |
 | Software engine (any VBE 2.0+ card with a linear frame buffer) | f2-101 |
+| Generic VESA driver (`vesa`): modes of every adapter without an admitted native mode provider, including Trident, Cirrus, NeoMagic, S3 Trio/ViRGE, early NVIDIA/ATI and unknown identifiers | fx-vesaddx: complete X.Org xf86-video-vesa 2.3.0 and VBE module; mode set, VT switch, DPMS, palette, state save/restore through the BIOS VM; drawing by the software engine or the family's 2D driver; host model evidence, runtime evidence pending; [port](vesa-ddx-port.md) |
 | S3 Savage family | relocated in f2-101b; f2-112 adds family transports with host validation, physical qualification pending |
 | ATI Radeon R100/RV100 (discrete R100/RV100/RV200 primary functions) | f2-103: MMIO FILL/COPY/SYNC and monochrome cursor; VBE modes; host fixtures, runtime pending; [source decisions](../validation/f2-103-radeon-r100.md) |
 | ATI Radeon R200/RV250/RV280, R300/R350/RV350/RV380, R420/R423 (X800) | f2-106: explicit discrete primary IDs; separate subgroup cache/feature gates; MMIO FILL/COPY/SYNC, PATTERN/WRITE and monochrome cursor; saved-pixel native comparisons, VBE modes; host fixtures pass, physical qualification pending; [source decisions](../validation/f2-106-radeon-r200-r400.md) |
@@ -283,9 +401,9 @@ driver names.
 | VIA UniChrome / UniChrome Pro | f2-108: native FILL/COPY/SYNC, staged WRITE when UMA scratch is proved; VBE modes, software cursor; shared `1023:8400/8500` belong exclusively to Trident f2-113. Host evidence only; see [port record](via-unichrome.md). |
 | SiS 300/540/630; separate SiS 315/330 and 550/650/660 derivatives | f2-109 native MMIO FILL/COPY/SYNC, PATTERN and legacy monochrome cursor; private INVERT; host model and hardware gates in [validation](../validation/f2-109-sis.md) |
 | S3 Trio64 / Trio64V+ / UV+ / V2 (`s3trio64`) | f2-118: separate Haiku r1beta5 RGB565 backend; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
-| S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ (`s3virge`) | f2-118: separate Haiku r1beta5 RGB565 backend, optional mono cursor; host evidence in `s3-trio64-virge.md`; hardware qualification pending |
+| S3 ViRGE / VX / DX/GX / GX2 / MX / MX+ / Trio3D / Trio3D/2X (`s3virge`) | fx-s3virge: complete X.Org xf86-video-s3virge 1.10.4 DDX on the shared `xddx` layer (mode setting, 2D, cursor, DPMS, VT switch); no 3D upstream; `f7-family-s3-virge.md`; hardware qualification pending |
 | NeoMagic MagicGraph | [f2-121](neomagic-2d.md): NM2200/2230/2360/2380, Linux v6.12 F/C/Y/W, X.Org monochrome cursor, native-only activation check; older chips and 32 bpp use software; physical qualification pending |
-| ATI Mach64 / Rage Mobility | f2-114: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](mach64-2d.md); physical qualification pending. |
+| ATI Mach64 / Rage Mobility | fx-gap61 mach64ddx/mach64ddx2: xf86-video-mach64 6.9.7 DDX (F/C/Y, pattern, cursor, DPMS) on the firmware's kept mode; native provider for 0x101/0x111/0x114, other modes VBE; all 34 upstream ids; [port](mach64-ddx-port.md) (f2-114 [transport](mach64-2d.md) superseded); physical qualification pending. |
 | 3dfx Voodoo3 / single-chip VSA-100 | f2-117: native FILL/COPY/SYNC and optional legacy cursor; VBE modes; [transport](tdfx-2d.md); physical qualification pending. |
 
 ## Acceptance for f2-101
@@ -534,6 +652,29 @@ short reads/writes, invalid ids and yielding re-entry. The production register
 suite also checks that retained diagnostic END/annotation cannot clear a
 marker. These are host models, not evidence of hardware or guest execution.
 
+## fx-savageddx: upstream Savage runtime
+
+The complete X.Org xf86-video-savage 2.3.9 release supplies Savage display,
+mode/VT, engine/GBD, 2D, cursor, palette, DPMS and reset programming. The old
+independent mode, display and 2D files are deleted. `s3savage/owner.c` retains
+ownership, diagnostics, CPU proofs and the validated Mesa/DRM PIO transport;
+`platform.c` supplies resource-backed mode services. DOS VBE mode chains keep
+the DDX provider and call SwitchMode; its private S3 firmware calls borrow
+the canonical shared X server/biosvm transport without widening guest rights.
+
+Every DDX uses `video/xddx/include/xserver.h` and `include/xddx.h`, extended
+from the canonical VESA lane. Shared VGA, monitor, option, resource and DRI1
+services live there, with xorg-server 1.7.7 headers vendored once. DM1, DM6,
+DM9, generation checks, quarantine and lease authority remain above the driver.
+A live snapshot keeps its aliases/leases until upstream restoration completes.
+
+See [the Savage port contract](savage-ddx-port.md) for the function/path/test
+mapping, complete compilation patch list, sources, supported server boundary
+and evidence limits. The focused gate is
+`nice -n 19 bash scripts/test/host_kernel_tests.sh --savage-ddx` (default ASan
+and UBSan with leak detection). The report records the companion UBSan gate,
+affected display/3D suites and required lead hardware validation.
+
 ## f2-112 family transport interfaces
 
 The registry appends the optional, read-only `framebuffer_bar_for(pci)` hook.
@@ -548,3 +689,111 @@ sweeps still fail. The established configuration sweeps and their two-depth
 qualification remain unchanged. A missing optional sweep follows the same clean
 path. The keyed guard must be cleared successfully before the comparison's
 fresh durable activation. See [f2-112 host validation](../validation/f2-112-savage-family.md).
+
+## fx-s3virge: ported X.Org DDX drivers and the driver DPMS entry
+
+A display driver may be a complete X.Org DDX compiled unmodified against the
+shared X server service layer `src/kernel/drivers/video/xddx` (see
+[`xddx.md`](xddx.md)); the first is the S3 ViRGE family
+([`f7-family-s3-virge.md`](f7-family-s3-virge.md)). Such a driver maps the
+model's events onto the DDX entry points: `start` is ScreenInit/ModeInit or
+EnterVT, `accel_ops.stop` is LeaveVT, the mode provider is SwitchMode (or a
+server restart on another depth or pitch), and its recovery is the upstream
+reset path. Ownership, leases, markers and quarantine are unchanged and stay
+in the driver's CiukiOS glue.
+
+`struct accel_ops` has one new optional member, `dpms` (last, so positional
+initialisers stay valid): the driver's own monitor power entry point, called
+under the presenter through `display_monitor_power_native`. `display.c` asks it first for
+a monitor sleep or wake; `-EOPNOTSUPP` (every driver without the member)
+selects the existing firmware path. While a driver holds the monitor asleep,
+`switching` bars other display transactions as it does for the firmware path.
+
+## fx-integfix6: add-in boards, board pages and held units under DM12 (2026-11-26)
+
+Primary sources checked before this change:
+
+- The owner's Windows 98 Resource Kit (read-only `build/rskt`): chapter 24,
+  `wrkc24_3.htm`, "Display Driver Overview" (one display minidriver per
+  adapter over the shared DIB engine; generic VGA when a driver fails), and
+  chapter 31, `wrkc31_5.htm` (`HKEY_CLASSES_ROOT` holds the registered
+  property sheet handlers).
+- Microsoft, [How to Register and Implement a Property Sheet Handler for a
+  Control Panel Application](https://learn.microsoft.com/en-us/windows/win32/shell/how-to-register-and-implement-a-property-sheet-handler-for-a-control-panel-application):
+  Display accepts property sheet handlers registered under
+  `...\Controls Folder\Display\shellex\PropertySheetHandlers`; Display
+  Properties knows only the handler interface, and the handler supplies its
+  page.
+- Linux, [How To Write Linux PCI Drivers](https://docs.kernel.org/6.1/PCI/pci.html):
+  the PCI core binds a `struct pci_driver` through its `id_table` and calls
+  its `probe`/`remove`/`shutdown` methods; generic code holds the method
+  table, not the driver's names.
+- The [X.Org DDX design](https://www.x.org/releases/X11R7.6/doc/xorg-server/DESIGN.txt)
+  separates generic services from each driver's entry points (server 1.9.3
+  text; no X.Org ABI is assumed here).
+
+Decisions (the DM12 test enforces them):
+
+1. **3D add-in boards.** A PCI 3D accelerator that never owns the desktop
+   (fx-voodoo12's Voodoo Graphics/Voodoo2) is not a `display_driver`. Its
+   binding fills a `struct display_addin` (`<ciuki/display_addin.h>`: id,
+   render3d token, boot, call, process_exit, display_event, power_down), and
+   `drivers/video/addin.c` lists it declaratively, as `registry.c` lists the
+   display drivers. The kernel's generic callers (`core/init.c`,
+   `core/render3d_transport.c`, `core/display_present.c`, `core/display.c`,
+   `core/power_quiesce.c`, `proc/process.c`) call only the dispatchers
+   (`display_addin_boot/route/process_exit/display_event/power_down`), named
+   weakly so the host fixtures that link a caller alone still link. The order
+   of the calls, the token's wire checks and standby's exclusion are
+   unchanged. When the kmod K2 phase moves the family into a module, the
+   table's entry becomes a manifest stub as display entries did in K1.
+2. **Board pages of Display Properties.** The Control Panel's generic code
+   (`app.c`, `control.h`, `display.c`, `main.c`) reaches a board's page only
+   through `struct cp_board_page` (`apps/control/board_page.h`: the
+   provider's PCI table, its title from its own name table, build, event,
+   reopen), listed declaratively by `apps/control/board_pages.h`. The host
+   offers generic services: `pci_present` (the device snapshot against the
+   provider's table), `w32_registry` and `windows_file` (one leaf file of the
+   Windows directory). The page keeps its own state; Display Properties keeps
+   only `struct cp_board` (provider, id, unsaved flag). Settings values,
+   registry paths, file contents and tab titles are unchanged.
+3. **GL board adapter.** The shared WGL bridge (`sdk/win32/opengl32/mesa.c`)
+   reaches a board only through `sdk/win32/opengl32/board.h`; the family's
+   adapter (`voodoo_board.c`) owns the private request channel, identity,
+   setting, pixel-format limits, module selection and its `[gl]` record
+   texts (byte-identical).
+4. **Family files.** `src/kernel/drivers/video/voodoo/` and `sdk/voodoo/` are
+   family directories; the board's Control Panel page files, the GL adapter
+   and the historical Trident loaders (`sdk/mesa-historical/trident_*.c`) are
+   family files. The exact exceptions are the declarative registration lines
+   of `addin.c` and `board_pages.h` and the current ATA identity line of
+   `devices.c` (now including AMD).
+5. **Held units in the nomination table test.** The test takes module sources
+   from the build's own `MODULES` lists, not from every unit beside a
+   `module.c`, and accounts for the admission holds explicitly: the i740 DDX
+   units (`i740/ddx.c`, `platform.c`, `owner.c`; i740-ddx-port.md) and the
+   ViRGE packet verifier (`historical/s3v_verify.c`; gpu-historical-ports.md).
+   Each hold must be stated by its design and compiled by its host gate, and
+   must not be in any production object; admission removes the entry.
+
+The DM12 test still scans `.c` and `.h` files only; `.inc` files (including
+board pages and some unrelated generic `.inc` files) are outside its scan.
+
+## fx-gpugates: functional admission supersedes evidence holds
+
+The owner's driver rule 1 and fx-gpugates supersede historical requirements in
+this record to wait for a board, tester, qualified profile or pixel-reference
+result. Implemented paths attempt bring-up on the running machine. Successful
+command completion and safe ownership/restoration authorize use; bounded hangs,
+bus faults and memory-containment failures quarantine the affected path for this
+boot and keep unproved writers' resources retained. Attempts and fallback causes
+are recorded. Comparisons and field reports remain diagnostics.
+
+This amendment does not complete an absent port or invent a hardware capability.
+Upstream chip tables describe programming differences, not tested-board lists;
+explicit user settings and live resource/protocol checks still apply. See the
+[source/decision record](../validation/fx-gpugates.md) and the family ledger in
+`config/hardware-support.json` (implementation tiers are independent of report
+status).
+
+The registry nominates by chip programming support and live resources, then the owner tests the machine. Hardware profiles and accel=0 are explicit user controls, not tested-board allowlists. Driver attempt records diagnose crashes and live failure containment; 3D history/store errors do not veto an otherwise functional GPU. Driver pixel-difference counters are drained as diagnostics outside the presenter. Existing fallback still requires a proved-safe CPU domain.

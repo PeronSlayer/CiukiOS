@@ -1,3 +1,4 @@
+#include "boot_buffers_fixture.h"
 /* Production port and registry over a fake MMIO/PCI/resource/VFS boundary.
  * SPDX-License-Identifier: GPL-2.0-only */
 #include <stdio.h>
@@ -8,6 +9,9 @@
 #define UC_HOST_TEST
 #include "../../src/kernel/drivers/video/unichrome/driver.c"
 #include "../../src/kernel/drivers/video/registry.c"
+#include "../../src/kernel/drivers/video/unichrome/module.c"
+#include "kmod_family_fixture.h"
+#include "folder_fixture.h" /* fx-folderids: layout fact + expected folder paths, both layouts */
 const struct display_driver s3savage_driver={0};
 
 #define CHECK(c) do { if (!(c)) { fprintf(stderr,"%s:%d: %s\n",__FILE__,__LINE__,#c); exit(1); } } while (0)
@@ -24,7 +28,8 @@ static struct fb_device framebuffer;
 static uint8_t cr[256], sr[256];
 static bool stalled, stall_launch, dead, dead_mode, corrupt, hide_failure, invalid_lease;
 static bool queue_empty;
-static bool claim_failure, map_failure, pause_cancel, expire_on_pause;
+static bool activation_failure, release_failure_test;
+static bool claim_failure, map_failure, scratch_map_failure, pause_cancel, expire_on_pause;
 static uint64_t test_now, time_step;
 static uint32_t nb_size;
 struct ciuki_boot_info g_boot;
@@ -113,21 +118,32 @@ int registry_claim(enum res_type t,uint32_t a,uint32_t b,const char *name,bool s
     return (int)h;
 }
 int registry_activate(int h,gen_t g)
-{ CHECK(registry_valid(h,g)); resources[h].state=RS_ACTIVE; return 0; }
+{ CHECK(registry_valid(h,g)); if (activation_failure) return -EIO; resources[h].state=RS_ACTIVE; return 0; }
+int registry_quiesce(int h,gen_t g,registry_idle_proof_fn proof)
+{ CHECK(registry_valid(h,g) && resources[h].state==RS_ACTIVE); resources[h].state=RS_QUIESCING; return proof(h,g) ? 0 : -EIO; }
 int registry_release(int h,gen_t g)
-{ CHECK(registry_valid(h,g)); releases++; resources[h].state=RS_RELEASED; return 0; }
+{ CHECK(h>=0 && resources[h].generation==g && (resources[h].state==RS_CLAIMED || resources[h].state==RS_QUIESCING)); if (release_failure_test) return -EIO; releases++; resources[h].state=RS_RELEASED; return 0; }
+int registry_quarantine(int h,gen_t g)
+{ CHECK(h>=0 && resources[h].generation==g); resources[h].state=RS_QUARANTINED; return 0; }
 void *vmm_reserve_mmio(uint32_t n) { CHECK(n==UC_MMIO_BYTES || n==UC_SCRATCH_BYTES); return n==UC_MMIO_BYTES ? mmio : scratch_bytes; }
 void *vmm_replace_mmio(void *window,uint32_t capacity,uint32_t phys,uint32_t n)
 {
     CHECK(capacity==n && window && phys>=0xe0000000u); maps++;
-    return map_failure ? 0 : n==UC_MMIO_BYTES ? mmio : scratch_bytes;
+    return map_failure || (scratch_map_failure && n==UC_SCRATCH_BYTES) ? 0 : n==UC_MMIO_BYTES ? mmio : scratch_bytes;
 }
 void vmm_revoke_mmio(void *p,uint32_t n) { CHECK(p && n); revokes++; }
+static unsigned window_releases; static uint32_t window_released_bytes, owner_releases;
+void vmm_release_mmio(void *p,uint32_t n)
+{ CHECK(p && (n==UC_MMIO_BYTES || n==UC_SCRATCH_BYTES)); window_releases++; window_released_bytes+=n; }
+void unichrome3d_module_release(void) { owner_releases++; }   /* unichrome3d_owner.c: its own fixture */
+/* fx-kmod K2: the exit joins the 3D owner's qualification worker first, unconditionally (lane unbind). */
+static unsigned joins3d;
+int uc3d_probe_join(void) { joins3d++; return 0; }
 const struct fb_device *fbdev_get(void) { return &framebuffer; }
 bool fbdev_cpu_ready(void) { return engine.cpu_safe; }
 unsigned fbdev_native_capabilities(void) { return engine.ops.capabilities ? engine.ops.capabilities(&engine) : 0; }
 int fbdev_accel_probe(const struct fb_device *fb,int (*fn)(void *),void *ctx)
-{ CHECK(fb==&framebuffer && registers && !commands); probes++; return fn(ctx); }
+{ CHECK(fb==&framebuffer && registers && (!commands || probes)); probes++; return fn(ctx); }
 void framebuffer_write_drain(void) { drains++; }
 uint64_t ktime_cycles(void) { return test_now++; }
 void klog(const char *fmt,...) { CHECK(fmt); logs++; }
@@ -138,31 +154,31 @@ static unsigned marker_size, legacy_size, file_writes, commits, closes, truncate
 static bool stat_failure, open_failure, short_write, commit_failure, close_failure;
 static char marker_content[96];
 int vfs_table_init(struct vfs *v,struct vfs_table *t,unsigned drive)
-{ CHECK(v==&vfs && t==&marker_table && drive==2); return 0; }
-void vfs_table_destroy(struct vfs_table *t) { CHECK(t==&marker_table); }
+{ CHECK(v==&vfs && t==marker_table && drive==2); return 0; }
+void vfs_table_destroy(struct vfs_table *t) { CHECK(t==marker_table); }
 int vfs_stat(struct vfs_table *t,const char *path,struct fat_entry *out)
 {
-    CHECK(t==&marker_table);
+    CHECK(t==marker_table);
     if (stat_failure) return -FS_EIO;
     memset(out,0,sizeof(*out));
-    if (!strcmp(path,LEGACY_PATH)) out->size=legacy_size;
-    else { CHECK(!strcmp(path,MARKER_PATH)); out->size=marker_size; }
+    if (!strcmp(path,fixture_settings(LEGACY_LEAF))) out->size=legacy_size;
+    else { CHECK(!strcmp(path,fixture_settings(MARKER_LEAF))); out->size=marker_size; }
     return out->size ? 0 : -FS_ENOENT;
 }
 int vfs_open(struct vfs_table *t,const char *path,unsigned flags,enum vfs_share share,uint8_t attr)
-{ CHECK(t==&marker_table && !strcmp(path,MARKER_PATH) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_failure ? -FS_EIO : 3; }
+{ CHECK(t==marker_table && !strcmp(path,fixture_settings(MARKER_LEAF)) && flags==(VFS_WRITE|VFS_CREATE) && share==VFS_DENY_ALL && !attr); return open_failure ? -FS_EIO : 3; }
 int vfs_write(struct vfs_table *t,int fd,const void *data,size_t size,size_t *done)
 {
-    CHECK(t==&marker_table && fd==3 && size<sizeof(marker_content));
+    CHECK(t==marker_table && fd==3 && size<sizeof(marker_content));
     memcpy(marker_content,data,size); marker_content[size]=0; marker_size=(unsigned)size;
     file_writes++; *done=short_write ? size-1 : size; return 0;
 }
 int vfs_truncate(struct vfs_table *t,int fd,uint64_t size)
-{ CHECK(t==&marker_table && fd==3 && !size); truncates++; marker_size=0; return 0; }
+{ CHECK(t==marker_table && fd==3 && !size); truncates++; marker_size=0; return 0; }
 int vfs_commit(struct vfs_table *t,int fd)
-{ CHECK(t==&marker_table && fd==3); commits++; return commit_failure ? -FS_EIO : 0; }
+{ CHECK(t==marker_table && fd==3); commits++; return commit_failure ? -FS_EIO : 0; }
 int vfs_close(struct vfs_table *t,int fd)
-{ CHECK(t==&marker_table && fd==3); closes++; return close_failure ? -FS_EIO : 0; }
+{ CHECK(t==marker_table && fd==3); closes++; return close_failure ? -FS_EIO : 0; }
 
 static uint32_t direct_read(void *ctx,unsigned r) { (void)ctx; return uc_test_read(r); }
 static void direct_write(void *ctx,unsigned r,uint32_t v) { (void)ctx; uc_test_write(r,v); }
@@ -189,11 +205,12 @@ static void reset(unsigned bpp)
     releases=revokes=maps=0; pci_functions=2; resource_count=1;
     stalled=stall_launch=dead=dead_mode=corrupt=hide_failure=invalid_lease=false;
     queue_empty=true;
-    claim_failure=map_failure=pause_cancel=expire_on_pause=false;
+    activation_failure=release_failure_test=false;
+    claim_failure=map_failure=scratch_map_failure=pause_cancel=expire_on_pause=false;
     test_now=0; time_step=1; g_ticks=0; g_cpu_tsc=false; g_tsc_per_ms=0;
     registers=0; register_window=scratch_window=0; scratch_mapping=0;
     register_claim=scratch_claim=-1; engine_stop=0;
-    blocked=marker_persisted=marker_retained=false; decision=software_reason="pending"; bound=0; owner=0;
+    blocked=marker_persisted=marker_retained=false; recoveries=0; decision="pending"; snprintf(software_reason,sizeof(software_reason),"%s","pending"); bound=0; owner=0; /* a copy since fx-kmod K1 */
     memset(native_count,0,sizeof(native_count)); memset(software_count,0,sizeof(software_count));
     marker_size=legacy_size=file_writes=commits=closes=truncates=0;
     stat_failure=open_failure=short_write=commit_failure=close_failure=false;
@@ -335,7 +352,7 @@ static void test_faults(void)
     CHECK(engine.ops.fill_rect(&engine,&r,0)==-EIO && !commands && !engine.cpu_safe);
     CHECK(writes==before && status_reads==reads);
     init_direct(32,false); corrupt=true;
-    CHECK(uc_engine_probe(&engine)==-EIO && engine.quarantined && engine.cpu_safe);
+    CHECK(!uc_engine_probe(&engine) && !engine.quarantined && engine.cpu_safe);
     reset(32); regs[UC_CURSOR/4]=1;
     CHECK(!uc_engine_init(&engine,&framebuffer,&direct_io,0,0));
     CHECK(!(regs[UC_CURSOR/4]&1u) && trace[0].reg==UC_CURSOR && engine.cpu_safe);
@@ -434,8 +451,22 @@ static void test_runtime(void)
     reset(32); CHECK(!start(&framebuffer,0) && !writes && !maps);
     reset(32); marker_persisted=true; claim_failure=true;
     CHECK(!start(&framebuffer,0) && !writes && !maps && !fallback());
+    reset(32); marker_persisted=true; activation_failure=true;
+    CHECK(!start(&framebuffer,0) && releases==1 && !writes && !maps && register_claim<0);
+    reset(32); marker_persisted=true;
+    const struct accel_ops *rollback_ops=start(&framebuffer,0); CHECK(rollback_ops);
+    release_failure_test=true;
+    CHECK(rollback_ops->stop(rollback_ops->ctx)==-EIO && register_claim>=0 && scratch_claim>=0);
+    CHECK(resources[register_claim].state==RS_QUARANTINED && resources[scratch_claim].state==RS_QUARANTINED);
     reset(32); marker_persisted=true; map_failure=true;
     CHECK(!start(&framebuffer,0) && releases==1 && !writes && !fallback());
+    reset(32); marker_persisted=true; scratch_map_failure=true;
+    const struct accel_ops *no_upload=start(&framebuffer,0);
+    CHECK(no_upload && !no_upload->write_rect && registers && !scratch_mapping);
+    CHECK(scratch_claim<0 && releases==1 && resource_count==3 && resources[2].state==RS_RELEASED);
+    CHECK(!release_idle(register_claim,register_gen)); /* live register lease still protected */
+    CHECK(!no_upload->stop(no_upload->ctx) && releases==2 && revokes==1);
+    CHECK(!registers && register_claim<0 && resources[1].state==RS_RELEASED && resources[0].state==RS_ACTIVE);
     reset(32); marker_persisted=true; cr[0x0c]=1;
     CHECK(!start(&framebuffer,0) && !writes && releases==2 && !fallback());
     reset(32); marker_persisted=true; nb_size=0;
@@ -459,8 +490,8 @@ static void test_runtime(void)
     CHECK(!engine.ops.stop(&engine) && releases==2);
     CHECK(!eligible(&framebuffer) && !start(&framebuffer,0));
     reset(32); CHECK(!attempt_begin(&vfs)); corrupt=true;
-    CHECK(!start(&framebuffer,0) && blocked && engine.cpu_safe && engine.quarantined);
-    CHECK(fallback() && !engine.ops.stop(&engine));
+    CHECK(start(&framebuffer,0) && !blocked && engine.cpu_safe && !engine.quarantined);
+    CHECK(!attempt_end(&vfs) && !engine.ops.stop(&engine));
 }
 static void test_markers(void)
 {
@@ -479,8 +510,8 @@ static void test_markers(void)
     }
     reset(32); CHECK(!attempt_begin(&vfs));
     CHECK(start(&framebuffer,0)); commit_failure=true;
-    CHECK(attempt_end(&vfs)<0 && blocked); quarantine("marker_clear_failed");
-    CHECK(engine.quarantined && engine.cpu_safe);
+    CHECK(attempt_end(&vfs)<0 && !blocked && !engine.quarantined);
+    CHECK(engine.active && engine.cpu_safe);
     reset(32); g_boot.flags=CBI_F_HW_CHECK; legacy_size=13;
     bool retained=false; CHECK(!check_begin(&vfs,&retained) && retained && !file_writes && !truncates);
     struct display_selftest_result result;
@@ -492,9 +523,113 @@ static void test_markers(void)
     CHECK(!attempt_end(&vfs));
     CHECK(selftest(0,0,0,&result)==-ETIMEDOUT);
 }
+static void *render_alloc(void *ctx,size_t bytes) { (void)ctx; return malloc(bytes); }
+static void render_free(void *ctx,void *p) { (void)ctx; free(p); }
+static uint64_t render_now(void *ctx) { (void)ctx; return ++test_now; }
+static void test_unqualified_fallback(void)
+{
+    static struct render3d_service service;
+    static struct render3d_request q;
+    const struct render3d_host host={0,render_alloc,render_free,render_now,0};
+    unsigned before=writes;
+    render3d_init_family(&service,&host,1,unichrome_driver.render3d,NULL,(struct render3d_extent){4096,1024*1024});
+    struct render3d_caps caps;
+    render3d_query_caps(&service,&caps);
+    CHECK(!caps.hardware_features && !caps.hardware_max_size);
+    struct ciuki_r3d_caps hardware,zero={0};
+    render3d_backend_caps(&service,&hardware);
+    CHECK(!memcmp(&hardware,&zero,sizeof(zero)));
+    uint32_t context,target,refused;
+    CHECK(render3d_create_context(&service,4,R3D_HARDWARE_REQUIRED,&refused)==-EOPNOTSUPP);
+    CHECK(!render3d_create_context(&service,4,R3D_AUTO,&context));
+    CHECK(!render3d_create_resource(&service,4,context,R3D_COLOR,8,8,NULL,0,&target));
+    q=(struct render3d_request){.flags=R3D_CLEAR_COLOR,.target=target,.clear_color=0xff112233};
+    struct render3d_fence fence;
+    CHECK(!render3d_submit(&service,4,context,&q,sizeof(q),&fence));
+    while (service.queued) CHECK(render3d_step(&service)==1);
+    CHECK(!render3d_wait(&service,4,context,fence,100));
+    uint32_t pixels[64];
+    CHECK(!render3d_readback(&service,4,context,target,pixels,sizeof(pixels)));
+    for (unsigned i=0;i<64;i++) CHECK(pixels[i]==q.clear_color);
+    CHECK(!render3d_close(&service) && !service.ram_bytes && writes==before);
+    puts("unichrome: actual family nomination, zero hardware caps, AUTO scalar completion, required-hardware refusal/no MMIO PASS");
+}
+static void charged_loss(void)
+{
+    const char *why=0;
+    const struct accel_ops *a;
+    const char *causes[]={"render3d_fault","render3d_release"};
+    for (unsigned i=0;i<ARRAY_SIZE(causes);i++) {
+        reset(32); CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0);
+        CHECK(a && !attempt_end(&vfs)); uc_engine_quarantine(&engine,causes[i]); regs[UC_CURSOR/4]|=1;
+        CHECK(!a->cursor_off(&engine) && !(regs[UC_CURSOR/4]&1));
+        CHECK(!a->stop(&engine) && !registers && !engine.saved_valid && !engine.transport_saved);
+        CHECK(recoverable("mode_change",&why) && !recover(&why));
+        resources[0].generation=++framebuffer.generation;
+        CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0);
+        CHECK(a && !attempt_end(&vfs) && a->capabilities(&engine)==1);
+        CHECK(a->cursor_show(&engine,true)==-EOPNOTSUPP); /* existing software pointer */
+        CHECK(!a->stop(&engine));
+    }
+    reset(32); CHECK(!attempt_begin(&vfs)); a=start(&framebuffer,0); CHECK(a && !attempt_end(&vfs));
+    uc_engine_quarantine(&engine,"render3d_fault"); regs[UC_CURSOR/4]|=1; stalled=true;
+    CHECK(a->stop(&engine)==-ETIMEDOUT && !engine.cpu_safe && registers && !revokes);
+    CHECK(!(regs[UC_CURSOR/4]&1) && fallback()==&engine.ops && !recoverable("mode_change",&why));
+    stalled=false; CHECK(!a->stop(&engine));
+    puts("PASS UniChrome 3D draw/release charges: idle stop, cursor off, production drawing reactivation; busy stop guarded");
+}
+/* fx-kmod K2: UNICHROM.CKM. Nominated from the manifest alone, bound by the fake load, started on the
+ * fake chip, refused an unload while a 3D client is open, stopped with no claim or alias left, exit
+ * returns the two windows (and calls the 3D owner's release), reload works. */
+static const struct kfam_meta metas[]={KFAM_META(unichrome_driver)};
+static void test_module(void)
+{
+    kfam_declarations(&ckm_module,0,&metas[0]);
+    display_driver_unbind(); reset(32); window_releases=0; window_released_bytes=0; owner_releases=0; kfam_enters=kfam_leaves=0;
+    const struct display_driver *stub=kfam_nominate(&framebuffer);
+    CHECK(stub && display_driver_is_stub(stub) && !stub->probe && !stub->start && stub->match_count==4);
+    CHECK(!strcmp(stub->id,"unichrome") && !kfam_enters && !writes && !maps && !file_writes);
+    CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
+    CHECK(!attempt_begin(&vfs));
+    const struct accel_ops *ops=start(&framebuffer,0);
+    CHECK(ops && registers && scratch_mapping && maps==2);
+    kfam_clients3d=1; CHECK(!strcmp(kfam_query(),"busy_3d")); kfam_clients3d=0; CHECK(!kfam_query());
+    unsigned joins_before=joins3d;
+    unichrome_module_exit(); CHECK(!window_releases && owner_releases==1);     /* live: the 2D windows stay */
+    CHECK(joins3d==joins_before+1);   /* the 3D worker joined first, even with the binding live */
+    CHECK(!attempt_end(&vfs) && !ops->stop(ops->ctx) && releases==2 && revokes==2 && !registers && !scratch_mapping);
+    CHECK(register_claim<0 && scratch_claim<0 && !window_releases);
+    unichrome_module_exit();
+    CHECK(window_releases==2 && window_released_bytes==UC_MMIO_BYTES+UC_SCRATCH_BYTES && !register_window && !scratch_window);
+    unichrome_module_exit(); CHECK(window_releases==2);
+    reset(32); window_releases=0;                                              /* reload: fresh state */
+    CHECK(!attempt_begin(&vfs));
+    ops=start(&framebuffer,0);
+    CHECK(ops && register_window && scratch_window && !attempt_end(&vfs) && !ops->stop(ops->ctx));
+    unichrome_module_exit(); CHECK(window_releases==2);
+    display_driver_unbind(); CHECK(!display_driver_bound() && kfam_enters==kfam_leaves);
+    CHECK(display_driver_bind(&framebuffer)==&unichrome_driver);
+}
 int main(void)
 {
-    test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers();
+    kfam_load(&ckm_module,metas,1,NULL,0);
+    CHECK(unichrome_driver.render3d->status==R3D_UNQUALIFIED);
+    CHECK(unichrome_driver.render3d->backend==uc3d_backend);
+    test_unqualified_fallback();
+    test_commands(); test_faults(); test_refusal_and_registry(); test_runtime(); test_markers(); charged_loss();
+    test_module();
     puts("unichrome: register traces, software goldens, ownership, markers, quarantine PASS");
     return 0;
 }
+
+/* The 2D lifecycle fixture keeps boot probing unarmed. Runtime owner claims
+ * are exercised by the separate 3D owner fixture. */
+int uc3d_owner_stop(struct uc_engine *e) { (void)e; return 0; }
+void uc3d_boot_diagnostic(struct uc_engine *e,const struct fb_device *f,struct vfs *v,uint32_t n)
+{ (void)e; (void)f; (void)v; (void)n; }
+void uc3d_desktop_presented(uint32_t generation) { (void)generation; }
+
+/* The legacy PIO-only fixture has no DRM platform. The complete platform
+ * is exercised separately by test_via_drm.py. */
+void uc_via_kernel_bind(struct uc_engine *e,const struct pci_func *p,volatile uint8_t *r,uint32_t n)
+{ (void)e;(void)p;(void)r;(void)n; }

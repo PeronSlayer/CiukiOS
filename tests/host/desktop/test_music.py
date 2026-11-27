@@ -259,11 +259,23 @@ class MusicTests(unittest.TestCase):
                      '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections', '-pthread',
                      '-I', str(ROOT/'apps/accessories'), '-I', str(Path(temp)/'include'), '-I', str(ROOT/'src/kernel/include'), '-Wno-macro-redefined']
             icons = load('music_icons', ROOT/'tests/host/desktop/icon_assets.py')
+            env = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
+            if name == 'viewer':
+                acc = load('music_viewer_fixture', ROOT/'tests/host/desktop/test_accessories.py')
+                flags += acc.VIEWER_WRAP_FLAGS
+                fixture = Path(temp)/'export-input.bmp'
+                original = acc.viewer_fixture(fixture)
+                scratch = Path(temp)/'scratch'; scratch.mkdir()
+                acc.imaging_fixtures(scratch/'tiffs')   # viewer_test.c's TIFF/fax/scan cases (fx-bc-ax)
+                load('music_wang_fixtures', ROOT/'tests/host/desktop/wang_fixtures.py').write(scratch/'tiffs')   # viewer_test.c wang_tests (fx-bc-ax9)
+                env['HOME'] = str(scratch)
             subprocess.run([*flags, *icons.defines(), *(str(ROOT/s) for s in sources), '-lm', '-o', str(binary)], check=True)
-            extra = ([temp, str(ROOT/"misc/CiukiOS_SplashScreen.png"), *map(str,args)] if name == "viewer"
+            extra = ([str(scratch), str(ROOT/"misc/CiukiOS_SplashScreen.png"), *map(str,args), str(fixture)] if name == "viewer"
                      else [*map(str,args), *([temp] if name == "engine" else [])])
-            subprocess.run([str(binary), *extra], check=True,
-                           env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
+            subprocess.run([str(binary), *extra], check=True, env=env)
+            if name == 'viewer':
+                self.assertEqual(fixture.read_bytes(), original)
+                acc.AccessoriesTests().check_viewer_exports(scratch, fixture)
 
     def test_engine(self):
         self.harness('engine', ['apps/music/decoder.c', 'apps/music/vorbis.c', 'apps/music/playlist.c', 'apps/music/player.c',
@@ -273,7 +285,8 @@ class MusicTests(unittest.TestCase):
         acc = load('music_policy_acc', ROOT/'tests/host/desktop/test_accessories.py')
         self.harness('policy', ['apps/music/decoder.c', 'apps/music/vorbis.c', 'apps/music/playlist.c',
                                'apps/music/player.c', 'apps/music/view.c', 'apps/accessories/acc.c',
-                               *acc.TOOLKIT, 'tests/host/desktop/music_client.c', 'tests/host/desktop/music_policy_test.c'])
+                               *acc.TOOLKIT, 'tests/host/desktop/music_client.c', 'tests/host/desktop/music_policy_test.c',
+                               'apps/desktop/protocol.c'])   # client.c's scroll hint (fx-deskaccel) builds a desk_message
 
     def test_contention_model(self):
         model = load('music_contention', ROOT/'tests/host/desktop/music_contention_model.py')
@@ -306,8 +319,8 @@ class MusicTests(unittest.TestCase):
     def test_viewer_renders(self):
         acc = load('music_viewer_acc', ROOT/'tests/host/desktop/test_accessories.py')
         out = ROOT/'build/f4-07'; out.mkdir(parents=True, exist_ok=True)
-        self.harness('viewer', ['apps/accessories/viewer_model.c', 'apps/accessories/viewer_view.c',
-                               'apps/accessories/viewer_stb.c', 'apps/accessories/wallpaper.c', 'apps/desktop/settings.c', 'apps/desktop/protocol.c', 'apps/accessories/acc.c', *acc.TOOLKIT,
+        self.harness('viewer', ['apps/accessories/viewer_model.c', 'apps/accessories/viewer_view.c', 'apps/accessories/viewer_wang.c',
+                               'apps/accessories/viewer_stb.c', 'apps/accessories/scan.c', 'tests/host/desktop/scan_fixture.c', 'apps/accessories/wallpaper.c', 'apps/desktop/settings.c', 'apps/desktop/protocol.c', 'apps/accessories/acc.c', *acc.TOOLKIT,
                                'tests/host/desktop/viewer_test.c'], out)
         from PIL import Image
         for raw in out.glob('viewer-*.xrgb'):
@@ -322,10 +335,11 @@ class MusicTests(unittest.TestCase):
                     'third_party/stb/stb_vorbis.c': '4c7cb2ff1f7011e9d67950446b7eb9ca044f2e464d76bfbb0b84dd2e23e65636'}
         for path, digest in expected.items(): self.assertEqual(hashlib.sha256((ROOT/path).read_bytes()).hexdigest(),digest)
         shell = (ROOT/'apps/desktop/shell.c').read_text()
-        self.assertIn('{"music", "Music Player", "audio-x-generic", "programs", NULL}',shell)
-        self.assertIn('{"viewer", "Image Viewer", "image-x-generic", "programs", NULL}',shell)
-        self.assertIn('{"viewer", "Image Viewer", "image-x-generic", "accessories", NULL}',shell)
-        self.assertRegex(shell,r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*"Pictures"')   # G19: under the profile's Documents
+        # iconaudit (bddcc5085): Tango program icons and the Start-menu folder of each row.
+        self.assertIn('{"music", N_("Music Player"), "tango-music-player", "programs", NULL, "Accessories/Entertainment"}',shell)
+        self.assertIn('{"viewer", N_("Image Viewer"), "tango-image-viewer", "programs", NULL, "Accessories"}',shell)
+        self.assertIn('{"viewer", N_("Image Viewer"), "tango-image-viewer", "accessories", NULL, "Accessories"}',shell)
+        self.assertRegex(shell,r'(?s)if \(d->pictures_exists\) \{.*?icon_add\(d,\s*_\("Pictures"')   # G19: under the profile's Documents
         image = (ROOT/'scripts/build_image.py').read_text()
         for token in ('"/Documents/Pictures"', '"/Documents/Music"', '"/Programs/music"'):
             self.assertIn(token,image)

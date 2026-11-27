@@ -499,6 +499,7 @@ static void avivideo(void) {
   expect("seek v to 1", 0, "");
   dump(app, "app-2x-frame1");
   expect("play v from 0 to 3 notify", 0, "");
+  assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
   run(150);
   expect("status v mode", 0, "playing");
   expect("pause v", 0, "");
@@ -772,17 +773,190 @@ static void amendment2(void) {
   pump(); fclose(trace); trace = saved;
 }
 
+#ifdef MPLAYER_SESSION_TEST
+#include "../../mplayer/avi_cases.inc"
+#endif
+/* Exhaust real AVI view slots, first at the optional video probe, then at
+ * the audio probe after video was acquired. Resource failure is never evidence
+ * that an existing track is absent. Both failed opens unwind atomically. */
+static void active_probe_failure(void) {
+  extern int32_t AVIFileOpenA(void **,const char *,uint32_t,void *);
+  extern int32_t AVIFileGetStream(void *,void **,uint32_t,int32_t);
+  extern uint32_t AVIFileRelease(void *);
+  extern uint32_t AVIStreamRelease(void *);
+  for(unsigned held=31;held<=32;held++) {
+    void *file=0,*views[32]={0};
+    assert(!AVIFileOpenA(&file,"active.mpg",0,0));
+    for(unsigned n=0;n<held;n++)assert(!AVIFileGetStream(file,&views[n],0x73646976u,0));
+    long heap=heap_live,allocated=live_allocations;unsigned handles=hf_open_handles();
+    assert(mciSendStringA("open active.mpg type MPEGVideo alias exhausted",0,0,0)==MCIERR_OUT_OF_MEMORY);
+    assert(!mciGetDeviceIDA("exhausted") && heap_live==heap && live_allocations==allocated && hf_open_handles()==handles);
+    for(unsigned n=0;n<held;n++)AVIStreamRelease(views[n]);AVIFileRelease(file);
+  }
+}
+static void active_audio(void) {
+  const char *files[]={"active.mp1","active.mp2","active.mp3","active-audio.mov"};
+  for(unsigned kind=0;kind<4;kind++) {
+    char command[128],result[64];
+    snprintf(command,sizeof(command),"open %s type MPEGVideo alias sound",files[kind]);
+    assert(!mciSendStringA(command,0,0,0));
+    uint32_t id=mciGetDeviceIDA("sound");assert(id);
+    struct mci_caps caps={.item=MCI_GETDEVCAPS_HAS_VIDEO};
+    assert(!mciSendCommandA(id,MCI_GETDEVCAPS,MCI_GETDEVCAPS_ITEM,(uintptr_t)&caps) && !caps.value);
+    caps.item=MCI_GETDEVCAPS_HAS_AUDIO;
+    assert(!mciSendCommandA(id,MCI_GETDEVCAPS,MCI_GETDEVCAPS_ITEM,(uintptr_t)&caps) && caps.value);
+    assert(!mciSendStringA("status sound window handle",result,sizeof(result),0) && !strcmp(result,"0"));
+    assert(!mciSendStringA("status sound length",result,sizeof(result),0));
+    uint32_t length=(uint32_t)strtoul(result,0,10);assert(length>=500 && length<=530);
+    assert(!mciSendStringA("status sound time format",result,sizeof(result),0) && !strcmp(result,"milliseconds"));
+    struct mci_step step={.frames=1};
+    assert(mciSendCommandA(id,MCI_STEP,MCI_DGV_STEP_FRAMES,(uintptr_t)&step)==MCIERR_UNSUPPORTED_FUNCTION);
+    struct mci_window window={.show=5};
+    assert(mciSendCommandA(id,MCI_WINDOW,MCI_DGV_WINDOW_STATE,(uintptr_t)&window)==MCIERR_NO_WINDOW);
+    struct mci_setaudio gain={.item=MCI_DGV_SETAUDIO_VOLUME,.value=800};
+    assert(!mciSendCommandA(id,MCI_SETAUDIO,MCI_DGV_SETAUDIO_ITEM|MCI_DGV_SETAUDIO_VALUE,(uintptr_t)&gain));
+    oracle_begin();
+    assert(!mciSendStringA("play sound",0,0,0));assert(engine.source_count==1);
+    run(70);assert(!mciSendStringA("pause sound",0,0,0));
+    assert(!mciSendStringA("status sound position",result,sizeof(result),0));
+    uint32_t position=(uint32_t)strtoul(result,0,10);assert(position>0 && position<length);
+    run(80);assert(!mciSendStringA("status sound position",result,sizeof(result),0));
+    assert((uint32_t)strtoul(result,0,10)==position);
+    assert(!mciSendStringA("resume sound",0,0,0));run(70);
+    assert(!mciSendStringA("stop sound",0,0,0));
+    assert(!mciSendStringA("seek sound to 200",0,0,0));
+    assert(!mciSendStringA("status sound position",result,sizeof(result),0) && !strcmp(result,"200"));
+    assert(!mciSendStringA("play sound wait",0,0,0));run(100);
+    assert(!mciSendStringA("status sound mode",result,sizeof(result),0) && !strcmp(result,"stopped"));
+    assert(capture_frames>0);
+    if(kind==3) {int nonzero=0;for(size_t n=0;n<capture_frames*2;n++)nonzero|=capture[n]!=0;assert(nonzero);}
+    else for(size_t n=0;n<capture_frames*2;n++)assert(!capture[n]);
+    free(capture);capture=0;
+    assert(!mciSendStringA("seek sound to start",0,0,0));
+    assert(!mciSendStringA("play sound wait",0,0,0));
+    assert(!mciSendStringA("close sound",0,0,0));
+    for(unsigned n=0;n<WINDOWS;n++)assert(!windows[n].handle);
+#ifdef MPLAYER_SESSION_TEST
+    struct mp_session session={.command=mp_avi_command};
+    struct mp_request q={.version=1,.operation=MP_OPEN,.kind=MP_AVI};struct mp_reply reply;
+    snprintf(q.path,sizeof(q.path),"/%s",files[kind]);mp_session_command(&session,&q,&reply);
+    assert(!reply.error && !reply.has_video && reply.length==length);
+    q.operation=MP_SEEK;q.position=200;mp_session_command(&session,&q,&reply);
+    assert(!reply.error && reply.position==200 && reply.milliseconds==200);
+    q.operation=MP_PLAY;q.position=0;q.end=length-1;mp_session_command(&session,&q,&reply);
+    assert(!reply.error && reply.mode==MP_PLAYING);run(40);
+    q.operation=MP_CLOSE;mp_session_command(&session,&q,&reply);assert(!reply.error);
+#endif
+  }
+  out("PASS ActiveMovie audio-only MPEG I/II/III and QuickTime: real PCM transport, capabilities, gain, seek/pause/replay/cleanup and native milliseconds\n");
+  puts("PASS ActiveMovie audio-only MPEG I/II/III and QuickTime");
+}
+static void longer_audio(void) {
+  const char *files[]={"avi-long-audio.avi","active-long-audio.mov"};
+  for(unsigned kind=0;kind<2;kind++) {
+    char command[128],result[64];
+    snprintf(command,sizeof(command),"open %s type MPEGVideo alias longer",files[kind]);
+    assert(!mciSendStringA(command,0,0,0));
+    assert(!mciSendStringA("set longer time format ms",0,0,0));
+    assert(!mciSendStringA("status longer length",result,sizeof(result),0));
+    assert(!strcmp(result,"2000"));
+    assert(!mciSendStringA("status longer window handle",result,sizeof(result),0));
+    struct window *w=win((uintptr_t)strtoul(result,0,10));assert(w);
+    oracle_begin();
+    assert(!mciSendStringA("play longer",0,0,0));run(300);
+    uint32_t last=w->pixels[0];
+    assert(!mciSendStringA("status longer mode",result,sizeof(result),0) && !strcmp(result,"playing"));
+    run(1300);assert(w->pixels[0]==last);
+    assert(!mciSendStringA("status longer mode",result,sizeof(result),0) && !strcmp(result,"playing"));
+    run(700);
+    assert(!mciSendStringA("status longer mode",result,sizeof(result),0) && !strcmp(result,"stopped"));
+    assert(capture_frames>=engine.rate*19/10);free(capture);capture=0;
+    /* Seeking backwards and directly into the held tail must decode safely. */
+    assert(!mciSendStringA("seek longer to start",0,0,0));
+    assert(!mciSendStringA("seek longer to 1000",0,0,0));
+    assert(w->pixels[0]==last);
+    assert(!mciSendStringA("play longer wait",0,0,0));
+    assert(!mciSendStringA("close longer",0,0,0));
+  }
+  out("PASS longer audio through final-frame hold: AVI and QuickTime, complete PCM, duration, seek and replay\n");
+  puts("PASS longer audio through final-frame hold");
+}
+/* area3d: the Half-Life 1998 launcher's intro sequence (hl.exe strings:
+ * "open %s type AVIVideo alias %s parent %d style child wait",
+ * "window %s handle %d state restore wait", "play %s wait"), run on a
+ * named file. Prints each command's MCI error. */
+static int hl_intro(const char *file) {
+  char command[256], text[128];
+  uintptr_t launcher = CreateWindowExA(0, "Owner", "launcher", 0x10000000u, 0, 0, 640, 480, 0, 0, 0, 0);
+  const char *steps[3] = {"open %s type AVIVideo alias intro parent %u style child wait",
+                          "window intro handle %u state restore wait", "play intro wait"};
+  int failed = 0;
+  for (unsigned i = 0; i < 3; i++) {
+    if (i == 0) snprintf(command, sizeof(command), steps[0], file, (unsigned)launcher);
+    else snprintf(command, sizeof(command), steps[i], (unsigned)launcher);
+    uint32_t e = mciSendStringA(command, 0, 0, 0);
+    text[0] = 0;
+    if (e) mciGetErrorStringA(e, text, sizeof(text));
+    out("HL-INTRO %s -> %u %s\n", command, e, text);
+    printf("HL-INTRO step=%u error=%u %s\n", i, e, text);
+    if (e) { failed = 1; break; }
+  }
+  if (!failed) {
+    /* The movie window shows the last frame: dumped for a pixel oracle. */
+    char handle[32];
+    if (!mciSendStringA("status intro window handle", handle, sizeof(handle), 0))
+      dump((uintptr_t)strtoul(handle, 0, 10), "hl-intro");
+  }
+  mciSendStringA("close intro", 0, 0, 0);
+  DestroyWindow(launcher);
+  return failed;
+}
+static void active_movie(void) {
+  active_probe_failure();
+  const char *files[]={"active.mpg","active.mov"};
+  for (unsigned i=0;i<2;i++) {
+    char command[128],result[64];
+    snprintf(command,sizeof(command),"open %s type MPEGVideo alias active",files[i]);
+    assert(!mciSendStringA(command,0,0,0));
+    assert(!mciSendStringA("status active window handle",result,sizeof(result),0));
+    uintptr_t hwnd=(uintptr_t)strtoul(result,0,10);
+    assert(win(hwnd));
+    assert(!mciSendStringA("set active time format ms",0,0,0));
+    assert(!mciSendStringA("seek active to start",0,0,0));
+    oracle_begin();
+    assert(!mciSendStringA("play active wait",0,0,0));
+    assert(mci_output_last_request==UINT32_MAX && mci_output_last_device==1);
+    run(100);
+    assert(capture_frames>0);
+    free(capture);capture=0;
+    assert(!mciSendStringA("status active mode",result,sizeof(result),0));
+    assert(!strcmp(result,"stopped"));
+    struct window *w=win(hwnd);
+    assert(w && w->pixels && w->visible);
+    assert((w->pixels[0]&0xffffffu)==(i?0x00ff00u:0x828282u));
+    assert(!mciSendStringA("seek active to start",0,0,0));
+    assert(!mciSendStringA("play active wait",0,0,0));
+    assert(!mciSendStringA("close active",0,0,0));
+  }
+  active_audio();
+  longer_audio();
+  out("PASS ActiveMovie MCI MPEG/QuickTime decode, actual GDI pixels, PCM, seek/replay and close\n");
+  puts("PASS ActiveMovie MCI MPEG/QuickTime");
+}
 int main(int argc, char **argv) {
   if ((argc != 3 && argc != 4) || hf_chdir(argv[1]))
     return 2;
   if (argc == 4) {
-    trace = fopen("avi-fuzz.trace", "w");
+    trace = fopen(strcmp(argv[3],"--active") && strncmp(argv[3],"--hl=",5)?"avi-fuzz.trace":argv[2], "w");
     assert(trace);
     struct wndclass owner = {0};
     owner.proc = (uintptr_t)owner_proc;
     owner.name = (uintptr_t) "Owner";
     RegisterClassA(&owner);
-    int r = fuzz((uint32_t)strtoul(argv[3], 0, 10));
+    int r=0;
+    if (!strcmp(argv[3],"--active")) active_movie();
+    else if (!strncmp(argv[3],"--hl=",5)) r=hl_intro(argv[3]+5);
+    else r=fuzz((uint32_t)strtoul(argv[3], 0, 10));
     mciSendStringA("close all", 0, 0, 0);
     for (int i = 0; i < 40; i++)
       Sleep(5);
@@ -805,6 +979,9 @@ int main(int argc, char **argv) {
   drawdib();
   mciwnd();
   amendment2();
+#ifdef MPLAYER_SESSION_TEST
+  mp_avi_cases();
+#endif
   mciSendStringA("close all", 0, 0, 0);
   for (int i = 0; i < 40; i++)
     Sleep(5);

@@ -7,6 +7,8 @@
 #endif
 #include "deskui.h"
 #include "iconx.h"
+#include "iconpng.h"
+#include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -48,6 +50,52 @@ static void dump(const uint32_t *px, unsigned size)
     for (unsigned i = 0; i < size * size; i++) printf("%s%08x", i ? "," : "", px[i]);
 }
 
+/* Run the whole generated battery before process shutdown; assertions cover
+ * both the freestanding reader and the native worker's extraction entry. */
+static void wake(void *ctx);
+static void wait_generation(unsigned seen);
+static int oracle_cmd(const char *directory,unsigned cases)
+{
+    for (unsigned k=0;k<cases;k++) {
+        char path[1040]; int index,success; unsigned size;
+        snprintf(path,sizeof(path),"%s/%u.txt",directory,k);
+        FILE *f=fopen(path,"r"); assert(f && fscanf(f,"%d %u %d",&index,&size,&success)==3); fclose(f);
+        assert(size && size<=256);
+        snprintf(path,sizeof(path),"%s/%u.bin",directory,k);
+        uint32_t bytes; uint8_t *data=slurp(path,&bytes);
+        struct iconx_memory memory={data,bytes};
+        struct iconx *x=malloc(sizeof(*x)); assert(x);
+        size_t n=(size_t)size*size;
+        uint32_t *px=calloc(n+1,4),*native=calloc(n+1,4); assert(px && native);
+        px[n]=native[n]=0xaabbccddu;
+        iconx_init(x,iconx_memory_read,&memory,bytes); x->png=du_iconx_png;
+        int e=iconx_extract(x,index,size,px);
+        uint32_t *outs[]={native};
+        int ne=du_file_icon_extract(path,index,&size,outs,1);
+        assert((e==0)==success && (ne==0)==success && x->loaded<=ICONX_READ_BUDGET);
+        assert(px[n]==0xaabbccddu && native[n]==0xaabbccddu);
+        if (success) {
+            char key[1100]; snprintf(key,sizeof(key),"%s|%d",path,index);
+            if (k&1) assert(!du_file_icons_start(wake,NULL));
+            const uint32_t *cached=du_file_icon_flags(key,0,size,0);
+            if (!cached && (k&1)) {
+                unsigned seen=du_file_icons_generation();
+                cached=du_file_icon_flags(key,0,size,0);
+                if (!cached) { wait_generation(seen); cached=du_file_icon_flags(key,0,size,0); }
+            }
+            assert(cached && !memcmp(px,cached,n*4) && du_file_icon_groups(key)==1);
+            du_file_icons_stop();
+            snprintf(path,sizeof(path),"%s/%u.argb",directory,k);
+            uint32_t expected_bytes; uint8_t *expected=slurp(path,&expected_bytes);
+            assert(expected_bytes==n*4 && !memcmp(px,expected,n*4) && !memcmp(native,expected,n*4));
+            free(expected);
+        }
+        free(px); free(native); free(x); free(data);
+    }
+    printf("PASS icon oracle: %u generated cases, core/native/cache pixels, sync/worker groups, refusal, output guards and read budgets\n",cases);
+    fflush(stdout);
+    return 0;
+}
 static int extract_cmd(const char *file, int index, unsigned size, int full)
 {
     uint32_t n;
@@ -56,6 +104,7 @@ static int extract_cmd(const char *file, int index, unsigned size, int full)
     struct iconx *x = malloc(sizeof(*x));
     uint32_t *px = calloc((size_t)size * size, 4);
     iconx_init(x, iconx_memory_read, &m, n);
+    x->png = du_iconx_png;
     int kind = iconx_kind(x), count = iconx_count(x);
     int e = iconx_extract(x, index, size, px);
     printf("status=%d kind=%d count=%d group=%u width=%u height=%u depth=%u entry=%u id=%u loaded=%u calls=%u",
@@ -88,6 +137,7 @@ static int fuzz_cmd(const char *file, unsigned rounds)
         uint32_t len = r % 5 == 4 ? (seed >> 4) % n : n;   /* truncations too */
         struct iconx_memory m = {copy, len};
         iconx_init(x, iconx_memory_read, &m, len);
+        x->png = du_iconx_png;
         static const unsigned sizes[] = {16, 32, 48};
         for (unsigned s = 0; s < 3; s++) {
             int e = iconx_extract(x, (int)(r % 3) - 1, sizes[s], px);
@@ -201,12 +251,24 @@ static int cache_cmd(int argc, char **argv)
             if (!p16 && du_file_icon_fallback(key, probe, sizeof(probe)) < 0) { printf("pending-after-publication key=%s\n", key); return 1; }
         }
         const uint32_t *p32 = du_file_icon_flags(key, 0, 32, flags);
+        /* Repaints retain successful and failed resolutions, including native
+         * sidecars: no new extraction/queue work for either requested size. */
+        struct du_file_icon_stats before,after;
+        du_file_icons_snapshot(&before);
+        for (unsigned repeat=0;repeat<100;repeat++) {
+            const uint32_t *again16=du_file_icon_flags(key,0,16,flags);
+            const uint32_t *again32=du_file_icon_flags(key,0,32,flags);
+            /* trylock may return NULL briefly while the worker goes idle. */
+            if (!worker) assert(again16==p16 && again32==p32);
+        }
+        du_file_icons_snapshot(&after);
+        assert(before.extracted==after.extracted && before.queued==after.queued);
         /* 48 px was not asked first: extracted in line, or queued for the worker. */
         const uint32_t *p48 = du_file_icon_flags(key, 0, 48, flags);
         char fallback[64] = "";
         int own = du_file_icon_fallback(key, fallback, sizeof(fallback));
-        printf("own=%d fallback=%s fnv16=%08x fnv32=%08x fnv48=%08x shortcut=%d key=%s\n", own, fallback,
-               p16 ? fnv(p16, 256) : 0, p32 ? fnv(p32, 1024) : 0, p48 ? fnv(p48, 2304) : 0, du_file_icon_shortcut(key), key);
+        printf("own=%d fallback=%s fnv16=%08x fnv32=%08x fnv48=%08x shortcut=%d groups=%d key=%s\n", own, fallback,
+               p16 ? fnv(p16, 256) : 0, p32 ? fnv(p32, 1024) : 0, p48 ? fnv(p48, 2304) : 0, du_file_icon_shortcut(key), du_file_icon_groups(key), key);
     }
     struct du_file_icon_stats s;
     du_file_icons_snapshot(&s);
@@ -237,14 +299,49 @@ static int mtime_cmd(const char *key, const char *replacement, const char *host)
     return 0;
 }
 
+static int association_registry(const char *key,const char *name,char *out,unsigned cap) {
+    (void)name;const char *ext=getenv("FILE_ICONS_ASSOC_EXT"),*icon=getenv("FILE_ICONS_ASSOC_ICON");
+    char override[300];snprintf(override,sizeof(override),"%s\\DefaultIcon",ext?ext:"");
+    const char *value=ext && !strcmp(key,ext)?"Ciuki.IconFixture":!strcmp(key,override)?getenv("FILE_ICONS_ASSOC_EXT_ICON"):!strcmp(key,"Ciuki.IconFixture\\DefaultIcon")?icon:NULL;
+    if(!value)return -ENOENT;
+    if(strlen(value)>=cap)return -E2BIG;
+    strcpy(out,value);return 0;
+}
+static int association_cache(const char *subject,const char *location)
+{
+    /* filesperf3: a DefaultIcon naming a location is the type's icon (Windows 98): not looked up per file,
+     * one shared cache entry for every file of the type, the same pixels as the file's own resolution. */
+    char key[DU_FILE_ICON_KEY];
+    assert(!du_file_icon_candidate(subject,0) && du_file_icon_type_key(subject,key,sizeof(key)) && strchr(key,'|'));
+    const uint32_t *type=du_file_icon_type(subject,32,0);assert(type);
+    struct du_file_icon_stats st0;du_file_icons_snapshot(&st0);
+    assert(du_file_icon_type("other.fm2",32,0)==type);
+    struct du_file_icon_stats st1;du_file_icons_snapshot(&st1);assert(st1.entries==st0.entries);
+    const uint32_t *before=du_file_icon_flags(subject,17,32,0);assert(before);
+    assert(!memcmp(before,type,32*32*4));
+    uint32_t old_hash=fnv(before,32*32);unsigned generation=du_file_icons_generation();
+    assert(!setenv("FILE_ICONS_ASSOC_ICON",location,1));du_file_icons_invalidate();
+    assert(du_file_icons_generation()!=generation);
+    const uint32_t *after=du_file_icon_flags(subject,17,32,0);assert(after);
+    uint32_t new_hash=fnv(after,32*32);assert(old_hash!=new_hash && fnv(before,32*32)==old_hash);
+    const uint32_t *type_after=du_file_icon_type(subject,32,0);assert(type_after && !memcmp(type_after,after,32*32*4));
+    /* "%1": the file's own icon, looked up per file; no shared type entry. */
+    assert(!setenv("FILE_ICONS_ASSOC_ICON","%1",1));du_file_icons_invalidate();
+    assert(du_file_icon_candidate(subject,0) && !du_file_icon_type_key(subject,key,sizeof(key)) && !du_file_icon_type(subject,32,0));
+    du_file_icons_stop();printf("PASS association cache: unchanged file mtime, new icon, retained old pixels; type icon shared, %%1 per file\n");return 0;
+}
 int main(int argc, char **argv)
 {
+    setvbuf(stdout,NULL,_IONBF,0);
     if (argc < 2) return 2;
     const char *root = getenv("FILE_ICONS_ROOT");
     if (root) du_file_icons_root(root);
+    if(getenv("FILE_ICONS_ASSOC_EXT"))du_file_icon_registry=association_registry;
     const char *store = getenv("ICONS_STORE");
     if (store) du_icon_paths(store, getenv("ICONS_PORTRAIT"));
     const char *c = argv[1];
+    if(!strcmp(c,"assoc-cache") && argc==4)return association_cache(argv[2],argv[3]);
+    if (!strcmp(c,"oracle") && argc==4) return oracle_cmd(argv[2],(unsigned)atoi(argv[3]));
     if (!strcmp(c, "extract") && argc >= 5) return extract_cmd(argv[2], atoi(argv[3]), (unsigned)atoi(argv[4]), argc > 5);
     if (!strcmp(c, "fuzz") && argc >= 4) return fuzz_cmd(argv[2], (unsigned)atoi(argv[3]));
     if (!strcmp(c, "link") && argc >= 3) return link_cmd(argv[2]);

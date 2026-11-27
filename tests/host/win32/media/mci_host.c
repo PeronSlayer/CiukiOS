@@ -2,12 +2,14 @@
  * Production code under test is linked unchanged; see mci_test.c.
  * SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "mci_host.h"
+#include <ciuki/abi.h>
 FILE *trace;
 static uint64_t now_frames; /* consumed device frames, simulated */
 uint32_t now_ms;
 long live_allocations;
 int key_down;
 unsigned mci_notifications, mci_last_notify;
+unsigned audio_sound_notifications;
 unsigned mci_identity_fail;
 static _Thread_local int depth, in_sleep;
 void hf_lock(void);
@@ -68,7 +70,13 @@ static void t_dispatch(void *o, const struct wa_event *e) {
   (void)e;
 }
 void *wa_alloc(uint32_t n) {
+#ifdef MPLAYER_REAL_SYNTH
+  uint32_t *allocation = calloc(1,n+16);
+  if(allocation)allocation[0]=n;
+  void *p=allocation?allocation+4:0;
+#else
   void *p = calloc(1, n);
+#endif
   if (p)
     live_allocations++;
   return p;
@@ -76,7 +84,11 @@ void *wa_alloc(uint32_t n) {
 void wa_free(void *p) {
   if (p) {
     live_allocations--;
+#ifdef MPLAYER_REAL_SYNTH
+    free((uint32_t *)p-4);
+#else
     free(p);
+#endif
   }
 }
 uint32_t wa_private_bytes(void) { return 0; }
@@ -93,7 +105,19 @@ struct wa_engine *CiukiAudioAcquire(uint32_t rate, uint32_t *error) {
 void CiukiAudioLock(void) {}
 void CiukiAudioUnlock(void) {}
 void CiukiAudioFocus(uint32_t f) { (void)f; }
+/* runtime.c's device boundary is modeled here alongside Acquire/Lock.
+ * Full SoundSentry routing is covered by audio/runtime_test.c. */
+void W32API CiukiAudioNotify(uint32_t kind, uintptr_t hwnd) {
+  assert(kind == CIUKI_SOUND_WAVEOUT && !hwnd);
+  __atomic_fetch_add(&audio_sound_notifications, 1, __ATOMIC_RELAXED);
+}
 struct wa_engine *wa_process_engine(void) { return &engine; }
+unsigned mci_output_last_request,mci_output_last_device;
+uint32_t wa_output_count(void){return 2;}
+int wa_output_endpoint(unsigned id,struct ciuki_audio_endpoint *out){if(id>=2)return -2;*out=(struct ciuki_audio_endpoint){.selected=id==1};return 0;}
+int wa_capture_endpoint(unsigned id,struct ciuki_audio_endpoint *out){(void)id;(void)out;return -19;}
+struct wa_engine *wa_output_acquire(unsigned id,uint32_t rate,uint32_t *error){if(id>=2 && id!=UINT32_MAX){if(error)*error=2;return NULL;}mci_output_last_request=id;mci_output_last_device=id==UINT32_MAX?1:id;return CiukiAudioAcquire(rate,error);}
+void wa_output_notify(struct wa_engine *e,uint32_t kind,uintptr_t hwnd){assert(e==&engine);CiukiAudioNotify(kind,hwnd);}
 /* Advance simulated time: the device consumes what the mixer accepted. */
 void advance(uint32_t ms) {
   uint32_t rate = engine.opened ? engine.rate : 44100;
@@ -120,6 +144,7 @@ void advance(uint32_t ms) {
 }
 
 /* ---- synthesizer boundary (messages traced with their mixer frame) ---- */
+#ifndef MPLAYER_REAL_SYNTH
 uint32_t wa_synth_load(const void *p, uint32_t n) {
   (void)p;
   (void)n;
@@ -149,6 +174,8 @@ uint32_t wa_bank_full(uint32_t a, uint32_t b) {
   (void)b;
   return 0;
 }
+
+#endif
 void w32_diag(const char *a, const char *b, const char *c) {
   (void)a;
   (void)b;
@@ -157,6 +184,9 @@ void w32_diag(const char *a, const char *b, const char *c) {
 
 /* ---- kernel32 model: real files relative to the fixture directory ---- */
 #define BANK ((HANDLE)0x7700)
+#ifdef MPLAYER_TEST_FM
+unsigned fm_bank_available;
+#endif
 HANDLE CreateFileA(const char *name, DWORD access, DWORD share,
                    SECURITY_ATTRIBUTES *sa, DWORD create, DWORD attr,
                    HANDLE t) {
@@ -166,12 +196,23 @@ HANDLE CreateFileA(const char *name, DWORD access, DWORD share,
   (void)create;
   (void)attr;
   (void)t;
-  if (!strncmp(name, "C:\\WINDOWS\\SYSTEM\\Fluid", 23))
+  if (!strncmp(name, "C:\\WINDOWS\\SYSTEM\\Fluid", 23)) {
+#ifdef MPLAYER_TEST_FM
+    return fm_bank_available ? BANK : K32_INVALID;
+#else
     return BANK;
+#endif
+  }
   int fd = hf_open(name);
   return fd < 0 ? K32_INVALID : (HANDLE)(uintptr_t)(fd + 0x1000);
 }
-void OutputDebugStringA(const char *s) { fprintf(stderr,"%s",s); }
+void OutputDebugStringA(const char *s) {
+#ifdef CD_ACCEPT_HOST
+  out("%s\n", s);
+#else
+  fprintf(stderr,"%s",s);
+#endif
+}
 BOOL ReadFile(HANDLE h, void *p, DWORD n, DWORD *done, OVERLAPPED *o) {
   (void)o;
   long r = hf_read((int)((uintptr_t)h - 0x1000), p, n);
@@ -186,8 +227,13 @@ DWORD SetFilePointer(HANDLE h, LONG at, LONG *high, DWORD how) {
 DWORD GetFileSize(HANDLE h, DWORD *high) {
   if (high)
     *high = 0;
-  if (h == BANK)
+  if (h == BANK) {
+#ifdef MPLAYER_REAL_SYNTH
+    extern unsigned mp_bank_bytes;return mp_bank_bytes;
+#else
     return 4096;
+#endif
+  }
   long n = hf_size((int)((uintptr_t)h - 0x1000));
   return n < 0 ? 0xffffffffu : (DWORD)n;
 }
@@ -221,21 +267,27 @@ void *MapViewOfFile(HANDLE h, DWORD a, DWORD b, DWORD c, DWORD d) {
   (void)b;
   (void)c;
   (void)d;
-  static uint8_t bank[16];
-  return bank;
+#ifdef MPLAYER_REAL_SYNTH
+  extern void *mp_bank;return mp_bank;
+#else
+  static uint8_t bank[16];return bank;
+#endif
 }
 #endif
 void InitializeCriticalSection(RTL_CRITICAL_SECTION *s) {
   memset(s, 0, sizeof(*s));
 }
+_Thread_local void (*mci_enter_hook)(void);
+DWORD GetCurrentThreadId(void);
 void EnterCriticalSection(RTL_CRITICAL_SECTION *s) {
   hf_lock();
-  s->RecursionCount++;
+  if (!s->RecursionCount++) s->OwningThread = GetCurrentThreadId();
   depth++;
+  if (mci_enter_hook) mci_enter_hook();
 }
 void LeaveCriticalSection(RTL_CRITICAL_SECTION *s) {
   assert(s->RecursionCount > 0);
-  s->RecursionCount--;
+  if (!--s->RecursionCount) s->OwningThread = 0;
   depth--;
   hf_unlock();
   if (mci_unlock_hook) mci_unlock_hook();
@@ -270,7 +322,8 @@ BOOL SetThreadPriority(HANDLE h, int p) {
   (void)p;
   return 1;
 }
-DWORD GetCurrentThreadId(void) { return 4242; }
+_Thread_local DWORD mci_test_tid = 4242;
+DWORD GetCurrentThreadId(void) { return mci_test_tid; }
 HANDLE GetModuleHandleA(const char *n) {
   (void)n;
   return 0;
@@ -292,6 +345,7 @@ void mci_host_post(uintptr_t window, uint32_t status, uint32_t id) {
   mci_notifications++; mci_last_notify = status;
 #ifdef MCI_TEST_CD
   cd_model.last_notify=status; cd_model.notifications++;
+  if (cd_model.notify) cd_model.notify(window, status, id);
 #endif
   static const char *names[] = {"?", "successful", "superseded", "?",
                                 "aborted", "?", "?", "?", "failure"};
@@ -355,5 +409,7 @@ DWORD GetFullPathNameA(const char *name, DWORD size, char *out, char **part) {
 /* This MCI model has playback only; waveform-input behaviour is exercised by
  * the independent runtime capture model. No fabricated recording device. */
 #include <ciuki/abi.h>
+#ifndef MPLAYER_TEST_FM
 int wa_capture_native(uint32_t call,uintptr_t a,uintptr_t b,uintptr_t c,uintptr_t d)
 { (void)call; (void)a; (void)b; (void)c; (void)d; return -CIUKI_ENODEV; }
+#endif

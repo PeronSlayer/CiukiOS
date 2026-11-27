@@ -17,9 +17,13 @@ enum iso_field {
     ISO_ROOT, ISO_DESCRIPTOR_VERSION, ISO_VOLUME_FLAGS, ISO_PRIMARY, ISO_TERMINATOR,
     ISO_NAME, ISO_SECTION, ISO_DIRECTORY_BOUNDS
 };
+struct iso_dirmap { struct iso_dirmap *next; unsigned count; struct { uint32_t j, extent, bytes; } e[100]; };
 struct iso_state {
     uint64_t blocks, root, failures, mismatches, rounding;
     uint8_t joliet;
+    /* fx-joliet83: PVD counterpart of the Joliet tree, for 8.3 aliases. */
+    bool pairing;
+    struct iso_dirmap *maps; /* Joliet directory extent -> PVD directory, filled root-down */
 };
 struct iso_record {
     struct fs_ro_node node;
@@ -123,6 +127,20 @@ static int block(struct fs_ro_volume *v, uint64_t lba, uint8_t *buf)
                          s->blocks ? s->blocks - 1 : v->start + v->sectors - 1, 1, v->start + v->sectors);
     return 0;
 }
+/* ECMA-119 9.1.5: binary calendar and signed 15-minute UTC offset.
+ * Unspecified or malformed optional dates remain unavailable. */
+static uint64_t recording_time(const uint8_t *p) {
+    unsigned year=1900+p[0],month=p[1],day=p[2]; int zone=(int8_t)p[6];
+    static const uint8_t months[]={31,28,31,30,31,30,31,31,30,31,30,31};
+    bool leap=!(year%4) && (year%100 || !(year%400));
+    if (!month || month>12 || !day || day>months[month-1]+(month==2 && leap) ||
+        p[3]>23 || p[4]>59 || p[5]>59 || zone<-48 || zone>52) return 0;
+    int64_t days=0;
+    for (unsigned y=1900;y<year;y++) days+=365+(!(y%4) && (y%100 || !(y%400)));
+    for (unsigned m=1;m<month;m++) days+=months[m-1]+(m==2 && leap);
+    int64_t seconds=(days+day-1)*86400+p[3]*3600+p[4]*60+p[5]-zone*900;
+    return (uint64_t)(seconds+9435484800LL)*10000000u; /* 1601 -> 1900 */
+}
 static __attribute__((noinline)) int record_named(struct fs_ro_volume *v, uint64_t id, struct iso_record *r, const char *source)
 {
     uint64_t lba = id / ISO_BLOCK;
@@ -169,6 +187,7 @@ static __attribute__((noinline)) int record_named(struct fs_ro_volume *v, uint64
         values(v, lba, source, ISO_DATA_LENGTH, 0, 2, r->bytes, be32(p + 14),
                1, available * ISO_BLOCK, ISO_BLOCK, available);
     r->node.id = id; r->node.size = r->bytes;
+    r->node.write_time=recording_time(p+18);
     r->node.attr = FS_RO_READONLY | (r->flags & 2 ? FS_RO_DIRECTORY : 0) | (r->flags & 1 ? 2 : 0);
     if (r->name_length == 1 && r->identifier[0] <= 1) {
         memcpy(r->node.name, r->identifier[0] ? ".." : ".", r->identifier[0] ? 3 : 2);
@@ -232,7 +251,7 @@ static int root_node(struct fs_ro_volume *v, struct fs_ro_node *out)
     if (!e) { out->parent = out->id; memcpy(out->name, "/", 2); }
     return e;
 }
-static int readdir(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_cursor *c, struct fs_ro_node *out)
+static __attribute__((noinline)) int readdir_raw(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_cursor *c, struct fs_ro_node *out)
 {
     struct iso_record dir; int e = record(v, directory, &dir); if (e) return e;
     if (!(dir.flags & 2)) return -FS_ENOTDIR;
@@ -269,10 +288,155 @@ static int readdir(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_curs
     c->opaque[0] = span;
     return -FS_ENOENT;
 }
+/* fx-joliet83: 8.3 short names of a Joliet volume.
+ * A Joliet SVD tree and the ECMA-119 PVD tree describe the same files with
+ * separate directory records; the PVD names are the short names that
+ * Windows 9x CDFS exposes to short-name callers (ECMA-119 7.5/7.6 d-characters,
+ * level 1 = 8.3; Joliet spec: UCS-2 names in a supplementary tree; Linux
+ * fs/isofs mounts one tree only, `nojoliet` selecting the primary names).
+ * Files pair by their data extent (both trees point at the same bytes);
+ * zero-length files and directories pair by equal name, and a directory with
+ * no equal name pairs when it is the only one in each tree with the same
+ * child signature. An unpaired entry, or a PVD name that is not valid 8.3,
+ * gets no alias here and the VFS generates NAME~n as before. */
+struct iso_dir { uint32_t extent, bytes; };
+struct iso_p { uint32_t extent, size; uint8_t dir; char name[48]; };
+struct iso_j { uint32_t extent, size; uint8_t dir; const char *name; };
+static __attribute__((noinline)) int dir_at(struct fs_ro_volume *v, uint32_t extent, struct iso_dir *d)
+{
+    uint8_t buf[ISO_BLOCK]; int e = block(v, extent, buf); if (e) return e;
+    if (buf[0] < 34 || !(buf[25] & 2) || fs_rd32(buf + 2) != extent) return -FS_EIO;
+    d->extent = extent; d->bytes = fs_rd32(buf + 10); return 0;
+}
+static void p_name(const uint8_t *id, unsigned n, bool dir, char out[48])
+{
+    if (!dir) {
+        unsigned end = n, digits = 0;
+        while (end && id[end - 1] >= '0' && id[end - 1] <= '9') { end--; digits++; }
+        if (digits && end && id[end - 1] == ';') n = end - 1;
+        if (n && id[n - 1] == '.') n--;
+    }
+    out[0] = 0;
+    if (!n || n >= 48) return;
+    for (unsigned i = 0; i < n; i++) if (id[i] < 0x20 || id[i] > 0x7e) return;
+    memcpy(out, id, n); out[n] = 0;
+}
+/* Next real record of a directory, one logical entry per record. */
+static __attribute__((noinline)) int p_next(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet, uint64_t *off, struct iso_p *o)
+{
+    uint8_t buf[ISO_BLOCK];
+    uint64_t span = ((uint64_t)d->bytes + ISO_BLOCK - 1) / ISO_BLOCK * ISO_BLOCK;
+    for (;;) {
+        if (*off >= span) return -FS_ENOENT;
+        unsigned in = (unsigned)(*off % ISO_BLOCK);
+        int e = block(v, (uint64_t)d->extent + *off / ISO_BLOCK, buf); if (e) return e;
+        const uint8_t *p = buf + in;
+        if (!p[0]) { *off = (*off / ISO_BLOCK + 1) * ISO_BLOCK; continue; }
+        unsigned length = p[0];
+        if (length < 34 || length > ISO_BLOCK - in || !p[32] || 33u + p[32] > length) return -FS_EIO;
+        *off += length;
+        if (p[32] == 1 && p[33] <= 1) continue;
+        o->extent = fs_rd32(p + 2); o->size = fs_rd32(p + 10); o->dir = (p[25] & 2) ? 1 : 0;
+        uint8_t ascii[48]; unsigned n = p[32]; const uint8_t *id = p + 33;
+        if (joliet) {
+            unsigned units = n / 2; bool ok = !(n & 1) && units && units < 48;
+            for (unsigned i = 0; ok && i < units; i++) { ok = !id[2 * i] && id[2 * i + 1]; ascii[i] = id[2 * i + 1]; }
+            if (ok) p_name(ascii, units, o->dir, o->name); else o->name[0] = 0;
+        } else p_name(id, n, o->dir, o->name);
+        return 0;
+    }
+}
+static __attribute__((noinline)) uint64_t dir_signature(struct fs_ro_volume *v, const struct iso_dir *d, bool joliet)
+{
+    uint64_t sum = 0, off = 0; struct iso_p p;
+    for (unsigned n = 0; n < 4096 && !p_next(v, d, joliet, &off, &p); n++) {
+        uint64_t key = p.dir ? 0x9e3779b97f4a7c15ull : p.size ? ((uint64_t)p.extent + 1) * 0xff51afd7ed558ccdull : 0xc4ceb9fe1a85ec53ull;
+        key ^= key >> 29; sum += key;
+    }
+    return sum;
+}
+static __attribute__((noinline)) bool match_child(struct fs_ro_volume *v, const struct iso_dir *jd, const struct iso_dir *pd,
+                        const struct iso_j *j, struct iso_p *hit)
+{
+    struct iso_p p; uint64_t off = 0; bool found = false;
+    while (!p_next(v, pd, false, &off, &p)) {
+        if (p.dir != j->dir) continue;
+        bool same = p.name[0] && path_equal(j->name, p.name);
+        if (!j->dir && j->size) {
+            if (p.extent == j->extent && (!found || same)) { *hit = p; found = true; }
+            if (found && same) return true;
+        } else if (same && (j->dir || !p.size)) { *hit = p; return true; }
+    }
+    if (found) return true;
+    if (!j->dir && j->size) return false;
+    if (!j->dir) {
+        /* A zero-length file has no data extent: the only one on each side. */
+        unsigned in_p = 0, in_j = 0; struct iso_p last = {0}; off = 0;
+        while (!p_next(v, pd, false, &off, &p)) if (!p.dir && !p.size) { in_p++; last = p; }
+        off = 0;
+        while (!p_next(v, jd, true, &off, &p)) if (!p.dir && !p.size) in_j++;
+        if (in_p != 1 || in_j != 1) return false;
+        *hit = last; return true;
+    }
+    struct iso_dir child; if (dir_at(v, j->extent, &child)) return false;
+    uint64_t want = dir_signature(v, &child, true);
+    unsigned in_p = 0, in_j = 0; struct iso_p last = {0}; off = 0;
+    while (!p_next(v, pd, false, &off, &p)) {
+        struct iso_dir x;
+        if (p.dir && !dir_at(v, p.extent, &x) && dir_signature(v, &x, false) == want) { in_p++; last = p; }
+    }
+    off = 0;
+    while (!p_next(v, jd, true, &off, &p)) {
+        struct iso_dir x;
+        if (p.dir && !dir_at(v, p.extent, &x) && dir_signature(v, &x, true) == want) in_j++;
+    }
+    if (in_p != 1 || in_j != 1) return false;
+    *hit = last; return true;
+}
+static bool map_find(const struct iso_state *s, uint32_t j, struct iso_dir *p)
+{
+    for (const struct iso_dirmap *m = s->maps; m; m = m->next)
+        for (unsigned i = 0; i < m->count; i++)
+            if (m->e[i].j == j) { p->extent = m->e[i].extent; p->bytes = m->e[i].bytes; return true; }
+    return false;
+}
+static void map_add(struct iso_state *s, uint32_t j, const struct iso_dir *p)
+{
+    struct iso_dirmap *m = s->maps; unsigned chunks = 0;
+    for (struct iso_dirmap *c = m; c; c = c->next) chunks++;
+    if (!m || m->count == 100) {
+        if (chunks >= 32) return; /* bounded: deeper entries keep generated aliases */
+        m = fs_alloc(sizeof(*m)); if (!m) return;
+        memset(m, 0, sizeof(*m)); m->next = s->maps; s->maps = m;
+    }
+    m->e[m->count].j = j; m->e[m->count].extent = p->extent; m->e[m->count].bytes = p->bytes; m->count++;
+}
+/* Directory '..' records are not trusted (some masters write the directory's
+ * own extent there, Linux isofs ignores them too), so the PVD counterpart of
+ * each directory is recorded while its parent's entries are listed. */
+static __attribute__((noinline)) void primary_alias(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_node *n)
+{
+    struct iso_state *s = v->state; struct iso_record dr, er; struct iso_dir pd;
+    if (!s->pairing || record(v, directory, &dr) || dr.extended || record(v, n->id, &er) || er.extended) return;
+    if (!map_find(s, dr.extent, &pd)) return;
+    struct iso_dir jd = { dr.extent, dr.bytes };
+    bool is_dir = n->attr & FS_RO_DIRECTORY;
+    struct iso_j j = { er.extent, (uint32_t)(n->size > UINT32_MAX ? UINT32_MAX : n->size), is_dir ? 1 : 0, n->name };
+    struct iso_p hit; char alias[40];
+    if (!match_child(v, &jd, &pd, &j, &hit)) return;
+    if (is_dir) { struct iso_dir child; if (!dir_at(v, hit.extent, &child) && !map_find(s, er.extent, &pd)) map_add(s, er.extent, &child); }
+    if (hit.name[0] && fs_ro_short_name(hit.name, alias)) memcpy(n->alias, alias, strlen(alias) + 1);
+}
+static int readdir(struct fs_ro_volume *v, uint64_t directory, struct fs_ro_cursor *c, struct fs_ro_node *out)
+{
+    int e = readdir_raw(v, directory, c, out);
+    if (!e && ((struct iso_state *)v->state)->joliet) primary_alias(v, directory, out);
+    return e;
+}
 static int lookup(struct fs_ro_volume *v, uint64_t dir, const char *name, struct fs_ro_node *out)
 {
     struct fs_ro_cursor c = {{0}}; int e;
-    while (!(e = readdir(v, dir, &c, out))) if (path_equal(name, out->name)) return 0;
+    while (!(e = readdir_raw(v, dir, &c, out))) if (path_equal(name, out->name)) return 0;
     return e;
 }
 static __attribute__((noinline)) int copy_data(struct fs_ro_volume *v, uint64_t lba, uint32_t run, unsigned off, void *out, size_t n)
@@ -369,6 +533,9 @@ static int mount_iso(struct fs_ro_volume *v)
     memset(s, 0, sizeof(*s)); v->state = s;
     uint64_t primary = 0, supplementary = 0, blocks = 0, supplementary_blocks = 0; uint8_t preferred = 0;
     bool terminated = false;
+    uint8_t serial_type = 0;
+    v->volume_serial = 0;
+    v->volume_serial_valid = false;
     for (unsigned i = 0; i < ISO_DESCRIPTORS; i++) {
         uint64_t lba = v->start + 16 + i; uint8_t b[ISO_BLOCK];
         /* Descriptor bounds use the media/session tail, independently of
@@ -384,6 +551,20 @@ static int mount_iso(struct fs_ro_volume *v)
         if (b[0] == 255) {
             if (b[6] != 1) values(v, lba, name, ISO_DESCRIPTOR_VERSION, 0, 0, b[6], b[0], 1, 1, 1, v->sectors);
             terminated = true; break;
+        }
+        /* fx-scrun: Windows 95/98's CD volume serial number: per byte lane,
+         * the sum of the 512 four-byte groups of the volume descriptor of
+         * the highest type (a Joliet SVD over the PVD), lane 3 in the top
+         * byte (Wine 10.0 dlls/mountmgr.sys/device.c VOLUME_GetSuperblock-
+         * Serial and VOLUME_FindCdRomDataBestVoldesc, "Windows 95/98" order;
+         * NT reverses the bytes). */
+        if (b[0] > serial_type) {
+            uint8_t sum[4] = {0, 0, 0, 0};
+            for (unsigned j = 0; j < ISO_BLOCK; j += 4)
+                for (unsigned k = 0; k < 4; k++) sum[k] = (uint8_t)(sum[k] + b[j + k]);
+            v->volume_serial = (uint32_t)sum[3] << 24 | (uint32_t)sum[2] << 16 | (uint32_t)sum[1] << 8 | sum[0];
+            v->volume_serial_valid = true;
+            serial_type = b[0];
         }
         if (b[0] == 1 && !primary) {
             if (b[6] != 1) values(v, lba, name, ISO_DESCRIPTOR_VERSION, 0, 0, b[6], b[0], 1, 1, 1, v->sectors);
@@ -411,10 +592,34 @@ static int mount_iso(struct fs_ro_volume *v)
     if (!primary) return values(v, v->start + 16, "set", ISO_PRIMARY, -FS_EIO, 0, primary, supplementary, 1, ISO_DESCRIPTORS, 1, v->sectors);
     if (!terminated) values(v, v->start + 16, "set", ISO_TERMINATOR, 0, 0, terminated, primary / ISO_BLOCK, 1, ISO_DESCRIPTORS, 1, v->sectors);
     s->blocks = supplementary ? supplementary_blocks : blocks;
-    s->joliet = preferred; s->root = supplementary ? supplementary : primary;
+    s->joliet = preferred;
+    /* CDFS CdQueryFsAttributeInfo: only Joliet stores Unicode names. */
+    v->filesystem_flags = 0x80000u | (preferred ? 4u : 0u);
+    if (supplementary) {
+        struct iso_record jr, pr;
+        if (!record(v, supplementary, &jr) && !record(v, primary, &pr) && !jr.extended && !pr.extended) {
+            struct iso_dir proot = { pr.extent, pr.bytes };
+            map_add(s, jr.extent, &proot); s->pairing = s->maps != 0;
+        }
+    } s->root = supplementary ? supplementary : primary;
     v->diagnostic = preferred ? "joliet" : "iso9660";
     return 0;
 }
-static void unmount_iso(struct fs_ro_volume *v) { fs_free(v->state); v->state = 0; }
+static void unmount_iso(struct fs_ro_volume *v)
+{
+    struct iso_state *s = v->state;
+    if (!s) return;
+    for (struct iso_dirmap *m = s->maps, *next; m; m = next) { next = m->next; fs_free(m); }
+    fs_free(s); v->state = 0;
+}
+static int iso_space(struct fs_ro_volume *v, struct fs_ro_space *out)
+{
+    struct iso_state *s=v->state;
+    /* ISO 9660 has no writable free-space allocator. Its declared logical
+     * volume size, bounded by the readable medium, is all used space. */
+    *out=(struct fs_ro_space){.cluster_bytes=ISO_BLOCK,
+        .total_clusters=s->blocks-v->start,.free_clusters=0};
+    return 0;
+}
 const struct fs_ro_ops iso9660_ops = { "iso9660", probe, mount_iso, unmount_iso,
-    root_node, lookup, readdir, read_file, metadata, generation, 0 };
+    root_node, lookup, readdir, read_file, metadata, generation, FS_RO_ALIAS_ADVISORY, iso_space, 0 };

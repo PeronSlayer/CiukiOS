@@ -6,6 +6,7 @@
 #include <ciuki/clock.h>
 #include <ciuki/cpu.h>
 #include <ciuki/task.h>
+#include <ciuki/sched_watchdog.h> /* fx-sessionr2: progress counters, stall walk */
 #include <ciuki/timing.h>
 #include <ciuki/cpustat.h>
 #include <ciuki/sync.h>
@@ -27,6 +28,9 @@ extern void task_first_entry(void);
 extern void kthread_trampoline(void);
 
 struct task *g_current;
+#if !__STDC_HOSTED__
+struct task *task_current(void) { return g_current; }   /* fx-kmod K2 accessor (task.h) */
+#endif
 uint32_t g_quantum_ticks = 10;
 uint32_t g_task_count;
 uint64_t g_task_switches;
@@ -37,9 +41,16 @@ uint32_t g_starvation_boosts;
 volatile bool g_need_resched;
 
 static struct task *rq_head[SCHED_LEVELS], *rq_tail[SCHED_LEVELS];
+/* fx-sessionr2: scheduling progress for the stall watchdog (timer IRQ,
+ * core/sched_watchdog.c): calls to schedule() and dispatches of another
+ * task. Written with IF=0 only. */
+volatile uint32_t g_sched_calls, g_sched_switches;
+extern void w32_activity_tick(struct task *) __attribute__((weak));
 extern uint32_t dosvm_task_quantum(const struct task *, uint32_t) __attribute__((weak));
 extern const struct task *dosvm_task_focus(void) __attribute__((weak));
 extern const struct task *dosvm_task_irq(void) __attribute__((weak));
+extern const struct task *dosvm_task_foreground(void) __attribute__((weak));
+extern const struct task *dosvm_task_audio_irq(void) __attribute__((weak));
 /* fx-doswin3 round 3: the focused VM's own presenter, woken for a frame and
  * not yet run (dosvm.c dosvm_task_present), or 0. */
 extern const struct task *dosvm_task_present(void) __attribute__((weak));
@@ -51,13 +62,36 @@ static const struct task *focus_task;
  * timer period (DOOM's sound driver re-enters its IRQ0 service when edges
  * arrive while it is off the CPU, f3-12). */
 static const struct task *present_turn;
+static const struct task *audio_irq_turn;
 #define PRESENT_SLICE 4u
 static struct task *ui_focus;
 static struct task *input_proxy;
+static struct task *raw_reader;   /* fx-nsresponsive: DESKTOP_INPUT reader */
 static uint32_t focus_ticks, ordinary_ticks;
 #define FOCUS_PERIOD 10u
 #define FOCUS_BUDGET 8u
+static unsigned focus_budget = FOCUS_BUDGET;
 #define DEVICE_BUDGET 4u
+/* A guest can acknowledge and rearm arbitrarily tiny blocks. Bound host
+ * preference as well as each turn: two one-tick dispatches in a sliding
+ * ten-tick window, independently of ordinary VM CPU and physical service. */
+static uint8_t audio_irq_history[FOCUS_PERIOD];
+static unsigned audio_irq_used, audio_irq_slot;
+static uint64_t audio_irq_tick;
+static bool audio_irq_available(void)
+{
+    uint64_t elapsed = g_ticks - audio_irq_tick;
+    if (elapsed >= FOCUS_PERIOD) {
+        memset(audio_irq_history, 0, sizeof(audio_irq_history));
+        audio_irq_used = audio_irq_slot = 0;
+    } else while (elapsed--) {
+        if (++audio_irq_slot == FOCUS_PERIOD) audio_irq_slot = 0;
+        audio_irq_used -= audio_irq_history[audio_irq_slot];
+        audio_irq_history[audio_irq_slot] = 0;
+    }
+    audio_irq_tick = g_ticks;
+    return audio_irq_used < 2;
+}
 static uint16_t device_history;
 static unsigned device_used;
 static uint64_t device_cpu[FOCUS_PERIOD], device_cpu_total, device_cpu_tick, device_cpu_scale = 1;
@@ -80,6 +114,12 @@ static struct sched_stats scheduler_stats;
  * Evidence: docs/validation/f1-98-reservation-boost-desktop-share.md. */
 #define SHARE_PERMILLE 250u
 #define SHARE_BURST_US 2500u
+/* A focused full-screen/exclusive VM is the interactive foreground. The
+ * System VM still gets a bounded background share; urgent service, native
+ * input, inheritance and starvation dispatch retain their precedence.
+ * These are Ciuki policy values, not undocumented Win98 constants. */
+#define FOREGROUND_SHARE_PERMILLE 50u
+static unsigned share_rate = SHARE_PERMILLE;
 static unsigned share_ready;          /* members in the run queues */
 static int64_t share_credit;          /* milli-cycles (cycles x 1000) */
 static uint64_t share_tick, share_scale = 1;
@@ -88,7 +128,8 @@ static bool share_turn, share_picked;
 static bool desktop_share = true;
 static struct sched_share_stats share_stats;
 static bool share_member(const struct task *t) { return t->share_group || t->share_lent; }
-static int64_t share_cap(void) { return (int64_t)SHARE_BURST_US * (int64_t)share_scale; }
+static int64_t share_cap(void)
+{ return (int64_t)(share_rate == SHARE_PERMILLE ? SHARE_BURST_US : 1000u) * (int64_t)share_scale; }
 static void share_advance(void)
 {
     uint64_t elapsed = g_ticks - share_tick;
@@ -97,7 +138,7 @@ static void share_advance(void)
     int64_t cap = share_cap();
     /* elapsed also covers a clock that moved backwards: a full bucket. */
     if (elapsed >= 1000u) { share_credit = cap; return; }
-    share_credit += (int64_t)elapsed * SHARE_PERMILLE * (int64_t)share_scale;
+    share_credit += (int64_t)elapsed * share_rate * (int64_t)share_scale;
     if (share_credit > cap) share_credit = cap;
 }
 /* The highest ready member, when the group has credit and some other ready
@@ -302,11 +343,48 @@ static void rq_remove(struct task *t)
     if (share_member(t)) share_ready--;
 }
 
+/* fx-fgproc (Win32 "Priority Boosts": the priority class of the process
+ * associated with the foreground window is raised): every thread of the
+ * process that owns the focused thread runs at the foreground base, so a
+ * busy UI thread no longer starves its own workers to the 100 ms step.
+ * Kernel tasks and DOS VM workers have no process and keep their base. */
+/* fx-w32first2: start boost. A program the user starts is the foreground
+ * program in Windows: its window takes the foreground when it appears, and
+ * until then the system shows the AppStarting feedback for it (at most 5 s,
+ * ended early by the first input idle). Windows raises the foreground
+ * process's threads (Microsoft Learn, "Priority Boosts"); the Windows 98
+ * Resource Kit text describes the foreground as the window the user works
+ * in and does not document the levels. Here a starting process gets the
+ * foreground base (P_NORMAL + 2, the compositor's level) from its launch
+ * until its first frame is presented, its first input idle, or the bound;
+ * the servers it waits on inherit that level by channel donation
+ * (KSYNC_DEPEND_CHANNEL). Before, a starting Win32 program ran at 7 behind
+ * the desktop compositor (9) while the CPU was 90-99 % busy, and was
+ * runnable but not running 45-66 % of each second of its start (T23 boot
+ * b768d41c, telephon.exe and DIALER.EXE). */
+#define START_BOOSTS 8u
+static struct { const struct process *process; uint32_t pid; uint64_t until; } start_boosts[START_BOOSTS];
+static struct ktimer start_timer;
+static uint32_t start_generation = 1;
+static bool start_boosted(const struct process *p)
+{
+    if (!p) return false;
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process == p && start_boosts[i].pid == p->pid && start_boosts[i].until > g_ticks)
+            return true;
+    return false;
+}
+static bool task_foreground(const struct task *t)
+{
+    return t->focused || (t->process && ui_focus && ui_focus->process == t->process) ||
+        (t->process && start_boosted(t->process));
+}
+
 static unsigned priority_base(struct task *t)
 {
     static const uint8_t bases[P_COUNT] = { SCHED_DEVICE, SCHED_FOREGROUND, CIUKI_SCHED_NORMAL, 0, SCHED_HIGH };
     unsigned base = t->configured_priority ? t->configured_priority : bases[t->prio];
-    if (t->focused && t->prio == P_NORMAL) base += 2;
+    if (task_foreground(t) && t->prio == P_NORMAL) base += 2;
     return base > SCHED_BOOST_CAP && t->prio != P_DEVICE ? SCHED_BOOST_CAP : base;
 }
 
@@ -577,6 +655,8 @@ static void priority_update(struct task *t)
     t->device_demoted = device_demote(t);
     if (t->input_priority) {
         unsigned input = t->base_priority + 2;
+        /* fx-nsresponsive: the raw-input level is a floor, not +2. */
+        if (t->input_raw && input < SCHED_RAW_INPUT) input = SCHED_RAW_INPUT;
         t->input_priority = input > SCHED_BOOST_CAP ? SCHED_BOOST_CAP : input;
     }
     if (t->io_priority) {
@@ -591,6 +671,7 @@ static void priority_update(struct task *t)
     if (t->io_priority > p) p = t->io_priority;
     if (producer > p) p = producer;
     if (t->boosted && p < SCHED_BOOST_CAP) p = SCHED_BOOST_CAP;
+    if (t->frame_priority > p) p = t->frame_priority;   /* fx-animsmooth: task_frame_boost */
     if (t->inherited_priority > p) p = t->inherited_priority;
     if (p == t->effective_priority) { t->producer_priority = (uint8_t)producer; return; }
     /* Close the old service interval before donation/boost withdrawal;
@@ -598,18 +679,31 @@ static void priority_update(struct task *t)
      * producer level changes after it, so the interval keeps its budget. */
     if (t == g_current && cpu_account) cpu_account();
     t->producer_priority = (uint8_t)producer;
-    if (t->state == T_READY) rq_remove(t);
+    /* Relink only a task that is on a ready list. schedule() keeps the task
+     * rq_pop chose T_READY but unlinked until it runs, and cpu_switch's
+     * charge can flip the producer budget (producer_refresh_all) in between:
+     * linking it here put it on the list twice once it was preempted, a
+     * cycle that rq_pop walked forever with IF clear (acc-quake3 freeze,
+     * integration 11b, 2026-10-29). Same rule as share_set. */
+    bool queued = t->state == T_READY && rq_linked(t);
+    if (queued) rq_remove(t);
     t->effective_priority = p;
-    if (t->state == T_READY) rq_link(t);
+    if (queued) rq_link(t);
     if (g_current && ((t->state == T_READY && p > g_current->effective_priority) || t == g_current))
         g_need_resched = true;
     if (ksync_priority_changed) ksync_priority_changed(t);
 }
 
 static void task_timer_event(void *, uint32_t, unsigned);
+/* The 100 ms starvation dispatch (Windows' balance-set boost applies to
+ * every variable-priority thread). fx-t23desk: a user thread of the
+ * compositor class (the session desktop, P_INTERACTIVE since fx-t23desk)
+ * keeps the protection it had as P_NORMAL; kernel tasks are unchanged. */
+static bool starvation_eligible(const struct task *t)
+{ return t->prio == P_NORMAL || (t->prio == P_INTERACTIVE && t->process); }
 static void task_ready_timer(struct task *t)
 {
-    if (t->state == T_READY && t->prio == P_NORMAL && !t->boosted)
+    if (t->state == T_READY && starvation_eligible(t) && !t->boosted)
         ktimer_arm(&t->ready_timer, t->ready_since + 100, 2, t, &t->generation, task_timer_event);
     else ktimer_cancel(&t->ready_timer);
 }
@@ -643,14 +737,94 @@ static void task_timer_event(void *owner, uint32_t generation, unsigned kind)
     uint32_t f = irq_save();
     if (kind == 1 && t->input_priority) {
         t->input_priority = 0; t->input_expiry = 0;
-        t->input_forwarded=false;
+        t->input_forwarded=false; t->input_raw=false;
         if (input_proxy==t) input_proxy=0;
         scheduler_stats.input_expired++; priority_update(t);
-    } else if (kind == 2 && t->state == T_READY && t->prio == P_NORMAL && !t->boosted) {
+    } else if (kind == 3 && t->frame_priority) {
+        t->frame_priority = 0; t->frame_expiry = 0; priority_update(t);   /* fx-animsmooth */
+    } else if (kind == 2 && t->state == T_READY && starvation_eligible(t) && !t->boosted) {
         t->boosted = true; priority_update(t);
         g_starvation_boosts++; scheduler_stats.starvation_granted++; g_need_resched = true;
     }
     irq_restore(f);
+}
+/* fx-fgproc: recompute the base of every live thread of p (the process
+ * that just gained or lost the foreground), except the focus endpoints
+ * task_focus updates itself. */
+static void process_foreground_update(const struct process *p, const struct task *a, const struct task *b)
+{
+    if (!p) return;
+    for (struct task *t = all_tasks; t; t = t->all_next)
+        if (t->process == p && t != a && t != b && t->state < T_ZOMBIE) priority_update(t);
+}
+/* fx-w32first2: the start boost table (see start_boosted). The timer ends
+ * the earliest boost at its bound; a grant, an end and an expiry recompute
+ * the bases of the process's live threads. IRQ-safe. */
+static void start_timer_event(void *owner, uint32_t generation, unsigned kind);
+static void start_timer_rearm(void)
+{
+    uint64_t next = UINT64_MAX;
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process && start_boosts[i].until < next) next = start_boosts[i].until;
+    if (next == UINT64_MAX) ktimer_cancel(&start_timer);
+    else ktimer_arm(&start_timer, next, 3, &start_timer, &start_generation, start_timer_event);
+}
+static void start_boost_drop(unsigned i)
+{
+    const struct process *p = start_boosts[i].process;
+    start_boosts[i].process = 0; start_boosts[i].pid = 0; start_boosts[i].until = 0;
+    process_foreground_update(p, 0, 0);
+}
+static void start_timer_event(void *owner, uint32_t generation, unsigned kind)
+{
+    (void)owner; (void)kind;
+    uint32_t f = irq_save();
+    if (generation == start_generation) {
+        for (unsigned i = 0; i < START_BOOSTS; i++)
+            if (start_boosts[i].process && start_boosts[i].until <= g_ticks) start_boost_drop(i);
+        start_timer_rearm();
+    }
+    irq_restore(f);
+}
+void task_start_boost(const struct process *p, uint64_t until)
+{
+    if (!p) return;
+    uint32_t f = irq_save();
+    if (until > g_ticks + TASK_START_BOOST_MAX) until = g_ticks + TASK_START_BOOST_MAX;
+    unsigned slot = START_BOOSTS;
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process == p) { slot = i; break; }
+    for (unsigned i = 0; slot == START_BOOSTS && i < START_BOOSTS; i++)
+        if (!start_boosts[i].process || start_boosts[i].until <= g_ticks) slot = i;
+    /* A full table (eight starts within the bound) ends the oldest. */
+    if (slot == START_BOOSTS) {
+        slot = 0;
+        for (unsigned i = 1; i < START_BOOSTS; i++) if (start_boosts[i].until < start_boosts[slot].until) slot = i;
+    }
+    if (start_boosts[slot].process && start_boosts[slot].process != p) start_boost_drop(slot);
+    if (until > g_ticks) {
+        start_boosts[slot].process = p; start_boosts[slot].pid = p->pid; start_boosts[slot].until = until;
+        scheduler_stats.start_boosts++;
+        process_foreground_update(p, 0, 0);
+    }
+    start_timer_rearm();
+    irq_restore(f);
+}
+void task_start_boost_end(const struct process *p)
+{
+    if (!p) return;
+    uint32_t f = irq_save();
+    for (unsigned i = 0; i < START_BOOSTS; i++)
+        if (start_boosts[i].process == p) start_boost_drop(i);
+    start_timer_rearm();
+    irq_restore(f);
+}
+bool task_process_foreground(const struct process *p)
+{
+    uint32_t f = irq_save();
+    bool foreground = p && ((ui_focus && ui_focus->process == p) || start_boosted(p));
+    irq_restore(f);
+    return foreground;
 }
 void task_focus(struct task *t)
 {
@@ -658,15 +832,23 @@ void task_focus(struct task *t)
     if (ui_focus != t) {
         if (input_proxy) task_input_withdraw(input_proxy);
         struct task *old = ui_focus;
+        const struct process *old_process = old ? old->process : 0;
+        const struct process *new_process = t ? t->process : 0;
         ui_focus = t;
         if (old) {
             old->focused = false;
             if (old->input_priority) scheduler_stats.input_expired++;
-            old->input_priority = 0; old->input_expiry = 0;
+            old->input_priority = 0; old->input_expiry = 0; old->input_raw = false;
             ktimer_cancel(&old->input_timer);
             priority_update(old);
         }
         if (t) { t->focused = true; priority_update(t); }
+        /* The boost moves for the whole process in this one IRQ-off
+         * section; a focus change inside one process changes no base. */
+        if (old_process != new_process) {
+            process_foreground_update(old_process, old, t);
+            process_foreground_update(new_process, old, t);
+        }
     }
     irq_restore(f);
 }
@@ -713,6 +895,68 @@ void task_input_delivered(struct task *t)
     }
     irq_restore(f);
 }
+/* fx-nsresponsive: Windows moves the pointer outside every application
+ * thread (Win95 DDK: VMOUSE calls the display driver's MoveCursor at mouse
+ * interrupt time; NT/ReactOS: the raw input thread at LOW_REALTIME_PRIORITY
+ * + 3). The CiukiOS desktop reads the merged queue and draws the pointer
+ * when the hardware tracker is not armed (drivers/pointer_track.c), so its
+ * reader is woken above every focused client's +2 input boost: a T23 page
+ * load held the focused NetSurf at 11 against the compositor's 9 on every
+ * forwarded motion (5aa45cc4: interact input_lag_max_us=244000,
+ * interval_max_us=1010000). Bounded like the input boost: 20 ticks after
+ * the last queued event, refreshed, never additive. */
+void task_input_reader(struct task *t)
+{
+    uint32_t f = irq_save();
+    if (t && t->state < T_ZOMBIE && t->prio != P_DEVICE && t->prio != P_IDLE) raw_reader = t;
+    irq_restore(f);
+}
+struct task *task_input_reader_task(void)
+{
+    uint32_t f = irq_save();
+    struct task *t = raw_reader && raw_reader->state < T_ZOMBIE ? raw_reader : 0;
+    irq_restore(f);
+    return t;
+}
+void task_input_raw(void)
+{
+    uint32_t f = irq_save();
+    struct task *t = raw_reader;
+    if (t && t->state < T_ZOMBIE) {
+        priority_init(t);
+        if (!t->input_raw) scheduler_stats.raw_input_granted++;
+        t->input_raw = true;
+        t->input_priority = SCHED_RAW_INPUT;
+        t->input_expiry = g_ticks + 20;
+        ktimer_arm(&t->input_timer, t->input_expiry, 1, t, &t->generation, task_timer_event);
+        priority_update(t);
+    }
+    irq_restore(f);
+}
+/* fx-animsmooth (task.h): the compositor's frame boost. Like the raw-input
+ * reader's (task_input_raw) a level, not an increment, bounded by a timer and
+ * refreshed by each request; a separate field, so a focus change (which
+ * withdraws input boosts, task_focus) does not end it in the middle of the
+ * open or close that changed the focus. */
+void task_frame_boost(struct task *t, unsigned ms)
+{
+    uint32_t f = irq_save();
+    if (t && t->state < T_ZOMBIE) {
+        if (!ms) {
+            if (t->frame_priority) {
+                t->frame_priority = 0; t->frame_expiry = 0;
+                ktimer_cancel(&t->frame_timer); priority_update(t);
+            }
+        } else {
+            if (!t->frame_priority) scheduler_stats.frame_granted++;
+            t->frame_priority = SCHED_HIGH;
+            t->frame_expiry = g_ticks + ms;
+            ktimer_arm(&t->frame_timer, t->frame_expiry, 3, t, &t->generation, task_timer_event);
+            priority_update(t);
+        }
+    }
+    irq_restore(f);
+}
 void task_io_completed(struct task *t)
 {
     uint32_t f = irq_save();
@@ -742,7 +986,7 @@ static void rq_push(struct task *t)
 {
     priority_init(t);
     t->ready_since = g_ticks;
-    if (t->prio == P_NORMAL && !t->boosted)
+    if (starvation_eligible(t) && !t->boosted)
         ktimer_arm(&t->ready_timer, g_ticks + 100, 2, t, &t->generation, task_timer_event);
     rq_link(t);
 }
@@ -765,6 +1009,16 @@ static struct task *rq_pop(void)
     bool irq_focus = focus != 0;
     if (!focus) focus = dosvm_task_focus ? dosvm_task_focus() : 0;
     focus_task = focus;
+    const struct task *foreground = dosvm_task_foreground ? dosvm_task_foreground() : 0;
+    unsigned rate = foreground && foreground == focus ? FOREGROUND_SHARE_PERMILLE : SHARE_PERMILLE;
+    if (rate != share_rate) {
+        share_advance(); /* settle the old policy before changing its rate */
+        share_rate = rate;
+        int64_t cap = share_cap();
+        if (share_credit > cap) share_credit = cap;
+        if (share_credit < -cap) share_credit = -cap;
+    }
+    focus_budget = rate == FOREGROUND_SHARE_PERMILLE ? FOCUS_PERIOD : FOCUS_BUDGET;
     /* Starvation dispatch and native input/inheritance take precedence over
      * DOS preference. Service budget is aggregate, including voluntary yields. */
     for (int p = SCHED_LEVELS - 1; p >= 0; p--) {
@@ -773,6 +1027,16 @@ static struct task *rq_pop(void)
             if (device_throttled()) scheduler_stats.audio_urgent++;
             return t;
         }
+    }
+    /* VPICD-style execution boost, once per rising DSP IRQ edge. It never
+     * acknowledges the PIC/DSP and cannot continuously boost a CLI loop.
+     * A real device deadline or service-level lock donation wins above. */
+    const struct task *audio = audio_irq_available() && dosvm_task_audio_irq ? dosvm_task_audio_irq() : 0;
+    if (audio && audio->state == T_READY) {
+        struct task *t = (struct task *)audio;
+        audio_irq_history[audio_irq_slot]++; audio_irq_used++;
+        ktimer_cancel(&t->ready_timer); rq_remove(t); audio_irq_turn = t;
+        return t;
     }
     /* Reserve a bounded overdue dispatch before nonurgent device work;
      * actual service deadlines above retain precedence. */
@@ -789,7 +1053,7 @@ static struct task *rq_pop(void)
         if (!member->share_group) share_stats.lent_turns++;
         return member;
     }
-    if (focus && focus->state == T_READY && focus_ticks < FOCUS_BUDGET &&
+    if (focus && focus->state == T_READY && focus_ticks < focus_budget &&
         focus->effective_priority >= CIUKI_SCHED_NORMAL) {
         /* A foreground native input boost or donated lock owner beats a VM. */
         for (int p = SCHED_BOOST_CAP - 1; p > (int)focus->effective_priority; p--)
@@ -809,7 +1073,7 @@ static struct task *rq_pop(void)
      * delivery must not promote a base-7 VM over the desktop indefinitely
      * after that preference has been spent. WAIT dependency donation retains
      * its normal precedence and withdrawal. */
-    if (focus && focus->state==T_READY && focus_ticks>=FOCUS_BUDGET &&
+    if (focus && focus->state==T_READY && focus_ticks>=focus_budget &&
         focus->input_forwarded && !focus->inherited_priority && !focus->boosted) {
         for (int p=SCHED_LEVELS-1;p>=(int)focus->base_priority;p--)
             for (struct task *t=rq_head[p];t;t=t->next) if (t!=focus) {
@@ -945,6 +1209,10 @@ void task_start(struct task *t)
 {
     uint32_t f = irq_save();
     if (t->state != T_BLOCKED) { irq_restore(f); return; }
+    if (t->blocked_open) {
+        t->blocked_ticks+=g_ticks-t->blocked_since; t->blocked_open=false;
+        if (t->blocked_deliberate) t->deliberate_blocked_ticks+=g_ticks-t->blocked_since;
+    }
     ktimer_cancel(&t->wake_timer);
     t->wake_tick = 0;
     if (ksync_task_ready) ksync_task_ready(t);
@@ -965,6 +1233,11 @@ struct task *task_create_native(struct process *p, uint32_t entry, uint32_t esp)
         (unsigned)proc_priority_win32(0x20, 0, false) : (unsigned)proc_priority_posix(0, 0, 0));
     t->as = p->memory->as;           /* borrowed directory, never destroyed by task */
     t->share_group = p->share_group; /* f1-98: before the thread is ever queued */
+    /* fx-fgproc: a thread created in the foreground process starts with
+     * the foreground base; task_focus keeps it in step afterwards. */
+    uint32_t f = irq_save();
+    t->process = p; priority_update(t);
+    irq_restore(f);
     struct trap_frame tf;
     memset(&tf, 0, sizeof(tf));
     t->win32 = p->personality == PROC_WIN32;
@@ -989,6 +1262,7 @@ void task_native_frame(struct task *t, uint32_t esp)
 void schedule(void)
 {
     uint32_t f = irq_save();
+    g_sched_calls++;
     bool own_irqoff=!(f&0x200) && crit_begin_inactive && crit_begin_inactive();
     if (own_irqoff && crit_label) crit_label("schedule");
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_PICK);
@@ -996,12 +1270,18 @@ void schedule(void)
      * next task. This also covers repeated voluntary device yields. */
     if (cpu_account) cpu_account();
     device_cpu_advance();
+    if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_DEVICE_REFRESH);
     if (device_cpu_refresh) {
         device_cpu_refresh = false;
         for (struct task *t = all_tasks; t; t = t->all_next) if (t->prio == P_DEVICE) {
-            bool was_demoted = t->device_demoted;
+            /* Sleepers without an outgoing dependency cannot affect a ready
+             * task. Lock/request waiters still need refresh: recovery of their
+             * budget must immediately propagate to the runnable lock owner. */
+            if (device_attribution && t->state == T_BLOCKED &&
+                !t->waiting_on && !t->depends_on) continue;
+            bool demoted = t->device_demoted;
             priority_update(t);
-            if (!was_demoted && t->device_demoted) device_overrun_record(t);
+            if (!demoted && t->device_demoted) device_overrun_record(t);
         }
     }
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_QUEUE);
@@ -1014,7 +1294,17 @@ void schedule(void)
         priority_update(prev);
     }
     if (prev->state == T_BLOCKED) {
+        if (!prev->blocked_open) {
+            prev->blocked_since=g_ticks; prev->blocked_open=true;
+            prev->blocked_deliberate=prev->w32_deliberate_wait && !prev->w32_wait_kind;
+        }
         prev->device_ticks = 0;
+        /* fx-hungdump: an unannotated block names its caller (hungtask.h). */
+        if (!prev->wait_kind) {
+            prev->wait_kind = HT_WAIT_OTHER;
+            prev->wait_site = (uint32_t)(uintptr_t)__builtin_return_address(0);
+            prev->wait_object = 0;
+        }
     }
     if (prev->state == T_RUNNING && prev != idle_task) {
         if (prev->measured && g_measure_stop) {
@@ -1024,17 +1314,18 @@ void schedule(void)
             rq_push(prev);
         }
     }
-    share_picked = false; present_turn = 0;
+    share_picked = false; present_turn = audio_irq_turn = 0;
     struct task *next = rq_pop();
     if (!next)
         next = idle_task;
     g_need_resched = false;
     slice_left = dosvm_task_quantum ? dosvm_task_quantum(next, g_quantum_ticks) : g_quantum_ticks;
+    if (next == audio_irq_turn && slice_left > 1) slice_left = 1;
     if (next->boosted || next->prio == P_DEVICE || next->effective_priority >= SCHED_SERVICE_MIN) {
         if (slice_left > 2) slice_left = 2;
     }
-    if (next == focus_task && focus_ticks < FOCUS_BUDGET && slice_left > FOCUS_BUDGET - focus_ticks)
-        slice_left = FOCUS_BUDGET - focus_ticks;
+    if (next == focus_task && focus_ticks < focus_budget && slice_left > focus_budget - focus_ticks)
+        slice_left = focus_budget - focus_ticks;
     if (focus_task && focus_task->state == T_READY && next != focus_task && next->prio != P_DEVICE && slice_left > 2)
         slice_left = next == present_turn ? (slice_left > PRESENT_SLICE ? PRESENT_SLICE : slice_left) : 2;
     if (share_picked) { /* a share turn lasts at most its credit (>= one tick) */
@@ -1053,6 +1344,7 @@ void schedule(void)
     share_turn = share_picked; /* after prev's last interval is charged */
     if (cpu_irqoff_tasks) cpu_irqoff_tasks(prev,next);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_OTHER);
+    next->wait_kind = HT_WAIT_NONE; /* fx-hungdump: the wait record ends at dispatch */
     if (next == prev) {
         prev->state = T_RUNNING;
         if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_NONE);
@@ -1066,6 +1358,7 @@ void schedule(void)
             next->max_wait_ticks = waited;
     }
     next->dispatches++;
+    g_sched_switches++;
     if (prev->user) {
         last_measured = prev->measured ? prev : 0;
         last_preempted = preempted;
@@ -1104,6 +1397,8 @@ void schedule(void)
     arch_io_install(0, 0); /* default-deny before any incoming task's grants */
     if (dosvm_task_switch) dosvm_task_switch(next);
     if (ndis_user_switch) ndis_user_switch(next);
+    extern void biosvm_task_switch(const struct task *) __attribute__((weak));
+    if (biosvm_task_switch) biosvm_task_switch(next);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_PROC);
     proc_task_switch(next);
     if (cpu_irqoff_mark) cpu_irqoff_mark(CPU_IRQOFF_FPU);
@@ -1120,6 +1415,7 @@ void schedule(void)
 
 void sched_tick(void)
 {
+    if (g_current && g_current->win32 && w32_activity_tick) w32_activity_tick(g_current);
     bool was_throttled = device_throttled();
     device_cpu_advance();
     bool charged = g_current && g_current->effective_priority >= SCHED_SERVICE_MIN &&
@@ -1171,10 +1467,31 @@ void sched_tick(void)
         g_idle_ticks++;
         if (rq_any()) g_need_resched = true;
     } else if (slice_left && --slice_left == 0) g_need_resched = true;
-    if (g_current == focus_task && focus_ticks >= FOCUS_BUDGET) g_need_resched = true;
+    if (g_current == focus_task && focus_ticks >= focus_budget) g_need_resched = true;
 }
 
 struct task *sched_tasks(void) { return all_tasks; }
+
+/* fx-sessionr2 stall watchdog (IRQ context, IF=0). The idle task counts as
+ * progress. A waiter is a ready task the current one keeps off the CPU
+ * although it should run: a starvation-eligible task (the 100 ms dispatch
+ * would have boosted it) or one at the current task's level or above. A
+ * P_IDLE or demoted service behind a busy task is not a stall. */
+bool sched_watchdog_idle(void) { return !g_current || g_current == idle_task; }
+unsigned sched_stall_waiters(const struct task *cur, const struct task **oldest, uint64_t *waited)
+{
+    unsigned n = 0; const struct task *old = 0; uint64_t most = 0;
+    for (const struct task *t = all_tasks; t; t = t->all_next) {
+        if (t->state != T_READY || t == cur || t == idle_task) continue;
+        if (!starvation_eligible(t) && (!cur || t->effective_priority < cur->effective_priority)) continue;
+        uint64_t w = g_ticks - t->ready_since;
+        n++;
+        if (!old || w > most) { old = t; most = w; }
+    }
+    if (oldest) *oldest = old;
+    if (waited) *waited = most;
+    return n;
+}
 
 void kpreempt_point(void)
 {
@@ -1183,11 +1500,11 @@ void kpreempt_point(void)
     if (cpu_point) cpu_point();
     /* A virtual timer/SB IRQ is an earlier service deadline than another
      * same-class presentation tile, even before that tile's slice expires.
-     * Never renew the focused VM's 8/10 budget or bypass device work. */
+     * Never renew the focused VM's active budget or bypass device work. */
     const struct task *urgent = dosvm_task_irq ? dosvm_task_irq() : 0;
     if (urgent && urgent != g_current && urgent->state == T_READY &&
         urgent->effective_priority >= g_current->effective_priority &&
-        (urgent != focus_task || focus_ticks < FOCUS_BUDGET))
+        (urgent != focus_task || focus_ticks < focus_budget))
         g_need_resched = true;
     if (g_need_resched) schedule();
 }
@@ -1203,9 +1520,42 @@ void task_sleep_ms(uint32_t ms)
     uint32_t f = irq_save();
     ktimer_cancel(&g_current->ready_timer);
     ktimer_wait_task(g_current, g_ticks + (ms ? ms : 1));
+    g_current->wait_kind = HT_WAIT_SLEEP; /* fx-hungdump */
+    g_current->wait_site = (uint32_t)(uintptr_t)__builtin_return_address(0);
+    g_current->wait_object = 0;
     g_current->state = T_BLOCKED;
     irq_restore(f);
     schedule();
+}
+
+/* fx-scperf round 2: PeekMessage on an empty queue (W32_S_YIELD with
+ * W32_S_YIELD_PROCESS). The caller yields (as task_yield) only while a
+ * thread of its own process is ready at its level or above (Half-Life's
+ * launcher loop beside its engine thread, fx-hlplay); with none ready it
+ * continues at once.
+ * A full-screen game's message loop never hands its turn to another
+ * process: Microsoft documents PM_NOYIELD only for WaitForInputIdle (the
+ * Win16 task yield has no Win32 counterpart: "PM_NOYIELD has no effect on
+ * 32-bit Windows applications", Win32 SDK text quoted on wine-devel,
+ * 2005-08), and StarCraft (trial upd12r) yielded 2,000-7,000 times a
+ * second. Other processes keep their scheduled turns (quantum, desktop
+ * share); NT's ZwYieldExecution model stays for SwitchToThread/Sleep(0). */
+bool task_yield_process(void)
+{
+    struct task *cur = g_current;
+    if (!cur || !cur->process)
+        return false;
+    uint32_t f = irq_save();
+    bool peer = false;
+    for (int p = SCHED_LEVELS - 1; p >= (int)cur->effective_priority && !peer; p--)
+        for (const struct task *t = rq_head[p]; t; t = t->next)
+            if (t != cur && t->process == cur->process) { peer = true; break; }
+    irq_restore(f);
+    if (peer) {
+        g_need_resched = false;
+        schedule();
+    }
+    return peer;
 }
 
 /* An exiting task leaves every producer table entry (no pointer survives). */
@@ -1224,6 +1574,7 @@ void task_exit(int code)
     bool native = proc_task_exiting(t, code);
     t->exit_code = code;
     task_input_withdraw(t);
+    if (raw_reader == t) raw_reader = 0;
     if (ui_focus == t) task_focus(0);
     ksync_task_exit(t);
     if (!native)
@@ -1249,6 +1600,7 @@ void task_kill(struct task *t, int code)
         bool native = proc_task_exiting(t, code);
         t->exit_code = code;
         task_input_withdraw(t);
+        if (raw_reader == t) raw_reader = 0;
         if (ui_focus == t) task_focus(0);
         ksync_task_exit(t);
         if (t->state == T_READY) rq_remove(t);
@@ -1297,6 +1649,7 @@ void task_reap(struct task *t)
     ktimer_cancel(&t->wake_timer);
     ktimer_cancel(&t->input_timer);
     ktimer_cancel(&t->ready_timer);
+    ktimer_cancel(&t->frame_timer);   /* fx-animsmooth */
     producer_task_gone(t); /* f1-101: defensive, already done at exit */
     g_task_count--;
     if (last_measured == t) last_measured = 0;

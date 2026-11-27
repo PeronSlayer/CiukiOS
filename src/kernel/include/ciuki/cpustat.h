@@ -14,12 +14,13 @@ enum cpu_irqoff_phase { CPU_IRQOFF_NONE, CPU_IRQOFF_PICK, CPU_IRQOFF_FPU,
     CPU_IRQOFF_QUEUE, CPU_IRQOFF_PROC, CPU_IRQOFF_RESUME,
     CPU_IRQOFF_IRQ_ENTRY, CPU_IRQOFF_IRQ_HANDLER, CPU_IRQOFF_IRQ_EOI, CPU_IRQOFF_IRQ_EXIT,
     CPU_IRQOFF_TICK_TIMING, CPU_IRQOFF_TICK_SCHED, CPU_IRQOFF_TICK_TIMERS,
-    CPU_IRQOFF_TICK_SERIAL, CPU_IRQOFF_PHASES };
+    CPU_IRQOFF_TICK_SERIAL, CPU_IRQOFF_DEVICE_REFRESH, CPU_IRQOFF_PHASES };
 /* Phases that mark straight-line code with a fixed small bound: a gap of a
  * millisecond between two such marks is not our work (f1-94 TSC rule). The
  * resumed caller and a generic device handler are not bounded here. */
 static inline bool cpu_irqoff_bounded(enum cpu_irqoff_phase p)
-{ return p != CPU_IRQOFF_NONE && p != CPU_IRQOFF_RESUME && p != CPU_IRQOFF_IRQ_HANDLER && p < CPU_IRQOFF_PHASES; }
+{ return p != CPU_IRQOFF_NONE && p != CPU_IRQOFF_RESUME && p != CPU_IRQOFF_IRQ_HANDLER &&
+         p != CPU_IRQOFF_DEVICE_REFRESH && p < CPU_IRQOFF_PHASES; }
 /* IF-clear scalar accounting only; the cpustat task publishes the maximum
  * once per window. timing.c supplies its existing section boundary stamps. */
 void cpu_irqoff_begin(uint64_t start,uint32_t site) __attribute__((weak));
@@ -42,4 +43,10 @@ void cpu_path_add(enum cpu_path path, uint64_t cycles) __attribute__((weak));
 /* Snapshot the same window maximum used by stretch_max_ms diagnostics.
  * Task name is copied under IRQ exclusion; never return a task pointer. */
 void cpu_stretch_snapshot(char name[16], uint32_t *duration_ms) __attribute__((weak));
+/* fx-selftest2: cumulative figures since boot of the counters the [cpu]
+ * window record publishes (cycles in the stamp clock, per_ms of that clock):
+ * window length, idle/device/interactive class time, IRQ time and context
+ * switches. The caller's own time is charged first, as cpu_account does. */
+struct cpu_totals { uint64_t cycles, idle, irq, device, interactive, switches, per_ms; };
+void cpu_totals_snapshot(struct cpu_totals *);
 #endif

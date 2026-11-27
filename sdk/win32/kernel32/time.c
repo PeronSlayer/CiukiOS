@@ -79,7 +79,47 @@ static int counter(struct ciuki_w32_counter *a) {
   a->header = K32_HEADER(W32_COUNTER, *a);
   return k32_status(w32_ciuki_call(a, sizeof(*a)));
 }
+/* fx-q3mesa: GetTickCount (and winmm timeGetTime) read the clock tick that
+ * IRQ0 publishes in the read-only page every Win32 process maps at
+ * CIUKI_W32_SHARED (kernel counter.c), as Windows NT reads
+ * KUSER_SHARED_DATA and Wine user_shared_data, with no ring transition. The
+ * W32_COUNTER call latched the PIT with seven port accesses per call; Quake
+ * III (Sys_Milliseconds) and the WinMM mixer pass issue it many times per
+ * frame. The value is the counter's at the last tick boundary:
+ * ticks * W32_PIT_DIVISOR * 1000 / W32_PIT_HZ, never above the W32_COUNTER
+ * value (QueryPerformanceCounter) and less than one tick behind it. The page
+ * is written with IRQs off on this uniprocessor kernel; a reader interrupted
+ * between its loads sees a new sequence and retries. Sequence 0 (no tick
+ * published yet) and the host models without the page keep the call. */
+#ifdef W32_HOST_MODEL
+const volatile struct ciuki_w32_shared *k32_shared_page __attribute__((weak));
+#define K32_SHARED k32_shared_page
+#else
+#define K32_SHARED                                                             \
+  ((const volatile struct ciuki_w32_shared *)(uintptr_t)CIUKI_W32_SHARED)
+#endif
+static int shared_ticks(uint64_t *ticks) {
+  const volatile struct ciuki_w32_shared *s = K32_SHARED;
+  if (!s)
+    return 0;
+  for (unsigned tries = 0; tries < 16; tries++) {
+    uint32_t sequence = s->sequence;
+    __asm__ volatile("" ::: "memory");
+    uint32_t low = s->interrupt_lo, high = s->interrupt_hi;
+    __asm__ volatile("" ::: "memory");
+    if (!sequence)
+      return 0;
+    if (!(sequence & 1) && s->sequence == sequence) {
+      *ticks = (((uint64_t)high << 32) | low) / 10000u;
+      return 1;
+    }
+  }
+  return 0;
+}
 DWORD W32API GetTickCount(void) {
+  uint64_t ticks;
+  if (shared_ticks(&ticks))
+    return (DWORD)(ticks * W32_PIT_DIVISOR * 1000u / W32_PIT_HZ);
   struct ciuki_w32_counter a;
   if (!counter(&a))
     return 0;
@@ -242,6 +282,134 @@ DWORD W32API GetTimeZoneInformation(TIME_ZONE_INFORMATION *t) {
   t->standard_date = k32_when(&r.end);
   return (z.flags & CIUKI_TIME_DAYLIGHT) ? 2 : 1;
 }
+/* Microsoft TIME_ZONE_INFORMATION: transition wall clocks use the bias of
+ * the phase BEFORE the change. Work in milliseconds so even the sum of
+ * two extreme LONG biases cannot overflow signed FILETIME arithmetic. */
+static int k32_transition_valid(const SYSTEMTIME *s) {
+  if (!s->month || s->month > 12 || s->hour > 23 || s->minute > 59 ||
+      s->second > 59 || s->milliseconds > 999)
+    return 0;
+  if (!s->year)
+    return s->weekday <= 6 && s->day >= 1 && s->day <= 5;
+  return s->year >= 1601 && s->year <= 30827 && s->day >= 1 &&
+         s->day <= days(s->year, s->month);
+}
+static int64_t k32_transition_ms(const SYSTEMTIME *s, int64_t year) {
+  if (s->year)
+    year = s->year;
+  unsigned day = s->day;
+  if (!s->year) {
+    int64_t first = tzr_days_from_civil(year, s->month, 1);
+    unsigned count = (unsigned)(tzr_days_from_civil(
+        year + (s->month == 12), s->month == 12 ? 1 : s->month + 1, 1) - first);
+    day = 1 + (7 + s->weekday - tzr_weekday(first)) % 7 + 7 * (s->day - 1);
+    if (day > count)
+      day -= 7; /* occurrence 5 means the last weekday */
+  }
+  return (tzr_days_from_civil(year, s->month, day) + K32_UNIX_EPOCH / 86400) *
+             86400000 +
+         s->hour * 3600000ll + s->minute * 60000ll + s->second * 1000ll +
+         s->milliseconds;
+}
+static int k32_daylight(const TIME_ZONE_INFORMATION *z, int64_t utc) {
+  int64_t latest = INT64_MIN, earliest = INT64_MAX;
+  int phase = 0, before_first = 0;
+  for (unsigned daylight = 0; daylight < 2; daylight++) {
+    const SYSTEMTIME *s = daylight ? &z->daylight_date : &z->standard_date;
+    int64_t bias = (int64_t)z->bias + (daylight ? z->standard_bias : z->daylight_bias);
+    int64_t year;
+    unsigned month, day;
+    /* Find neighbouring occurrences in the wall clock preceding this
+     * transition. This also handles UTC/local years that differ. */
+    tzr_civil_from_days(tzr_floor_div(utc - bias * 60000, 86400000) -
+                           K32_UNIX_EPOCH / 86400, &year, &month, &day);
+    for (int delta = -1; delta <= 1; delta++) {
+      int64_t when = k32_transition_ms(s, year + delta) + bias * 60000;
+      if (when < earliest) {
+        earliest = when;
+        before_first = !daylight;
+      }
+      if (when <= utc && when > latest) {
+        latest = when;
+        phase = (int)daylight;
+      }
+      if (s->year)
+        break; /* an absolute date occurs once, never yearly */
+    }
+  }
+  return latest == INT64_MIN ? before_first : phase;
+}
+/* NULL means the active system rule, not its lossy TZI snapshot: POSIX
+ * transitions can fall outside 00:00..23:59 (Jerusalem uses /26). */
+static int64_t k32_system_adjustment(int64_t ms, int to_utc) {
+  struct ciuki_time_zone z;
+  struct tzr r;
+  DWORD last = GetLastError();
+  if (!k32_zone(&z, CIUKI_TIME_GET) || !k32_rule(&z, &r)) {
+    SetLastError(last);
+    return 0; /* existing UTC fallback when the service is unavailable */
+  }
+  int64_t seconds = tzr_floor_div(ms, 1000) - K32_UNIX_EPOCH;
+  int32_t offset;
+  if (to_utc) {
+    bool standard_dst, daylight_dst;
+    tzr_offset(&r, seconds - r.std_offset, &standard_dst);
+    tzr_offset(&r, seconds - r.dst_offset, &daylight_dst);
+    /* Microsoft's inverse chooses daylight in both gaps and overlaps;
+     * tzr_local_to_utc's automatic gap policy instead chooses standard. */
+    offset = standard_dst || daylight_dst ? r.dst_offset : r.std_offset;
+  } else
+    offset = tzr_offset(&r, seconds, 0);
+  return -(int64_t)offset * 1000;
+}
+static BOOL k32_specific_time(const TIME_ZONE_INFORMATION *zone,
+                             const SYSTEMTIME *in, SYSTEMTIME *out, int to_utc) {
+  FILETIME f;
+  if (!in || !out || !SystemTimeToFileTime(in, &f)) {
+    SetLastError(87);
+    return 0;
+  }
+  int64_t t = (int64_t)(ft64(&f) / 10000u);
+  int64_t adjustment;
+  if (!zone)
+    adjustment = k32_system_adjustment(t, to_utc);
+  else {
+    int has_dst = zone->standard_date.month || zone->daylight_date.month;
+    if (has_dst && (!k32_transition_valid(&zone->standard_date) ||
+                    !k32_transition_valid(&zone->daylight_date))) {
+      SetLastError(87);
+      return 0;
+    }
+    int64_t standard = (int64_t)zone->bias + (has_dst ? zone->standard_bias : 0);
+    int64_t daylight = (int64_t)zone->bias + zone->daylight_bias;
+    int is_dst = 0;
+    if (has_dst) {
+      /* For a repeated or skipped local time, Microsoft specifies the
+       * daylight bias. Testing both candidate UTC phases covers either
+       * sign and any size of daylight adjustment, without assuming 1 hour. */
+      is_dst = to_utc ? k32_daylight(zone, t + daylight * 60000) ||
+                           k32_daylight(zone, t + standard * 60000)
+                     : k32_daylight(zone, t);
+    }
+    adjustment = (is_dst ? daylight : standard) * 60000;
+  }
+  t += to_utc ? adjustment : -adjustment;
+  uint64_t limit = (before(30828) - before(1601)) * 86400000ull;
+  if (t < 0 || (uint64_t)t >= limit) {
+    SetLastError(87);
+    return 0;
+  }
+  f = ftmk((uint64_t)t * 10000u);
+  return FileTimeToSystemTime(&f, out);
+}
+BOOL W32API SystemTimeToTzSpecificLocalTime(const TIME_ZONE_INFORMATION *zone,
+                                         const SYSTEMTIME *utc, SYSTEMTIME *local) {
+  return k32_specific_time(zone, utc, local, 0);
+}
+BOOL W32API TzSpecificLocalTimeToSystemTime(const TIME_ZONE_INFORMATION *zone,
+                                         const SYSTEMTIME *local, SYSTEMTIME *utc) {
+  return k32_specific_time(zone, local, utc, 1);
+}
 static int k32_set(const SYSTEMTIME *s, uint32_t op) {
   FILETIME f;
   if (!s || !SystemTimeToFileTime(s, &f)) {
@@ -263,6 +431,126 @@ static int k32_set(const SYSTEMTIME *s, uint32_t op) {
  * the new date, so the documented second SetLocalTime call is harmless. */
 BOOL W32API SetLocalTime(const SYSTEMTIME *s) { return k32_set(s, CIUKI_TIME_SET_LOCAL); }
 BOOL W32API SetSystemTime(const SYSTEMTIME *s) { return k32_set(s, CIUKI_TIME_SET_UTC); }
+/* fx-gap61 w32r2: SetTimeZoneInformation. Windows 98 stores the record in
+ * the registry (the TimeZoneInformation key of the current control set) and converts
+ * with it at once (Microsoft Learn SetTimeZoneInformation; Wine 10.0
+ * kernelbase SetTimeZoneInformation -> RtlSetTimeZoneInformation, which
+ * writes the same registry values). Here the system time-zone record is the
+ * kernel's (CIUKI_TIME_SET_ZONE, the Date/Time control panel path): UTC is
+ * kept and local time follows the new rule, as on Windows. A record equal
+ * to a zone of the Date/Time list (same standard name, bias and
+ * transitions) selects that zone; the same zone without transition dates is
+ * that zone with automatic daylight-saving adjustment off (what the Windows
+ * 98 Date/Time applet writes when the box is cleared). Any other record
+ * becomes an unnamed POSIX rule with numeric abbreviations; its Windows
+ * names are not stored (the kernel record keeps POSIX abbreviations only).
+ * An absolute transition (wYear set) becomes the POSIX Jn day of that date,
+ * recurring every year. */
+static int k32_tz_copy(char *out, const char *in, unsigned cap) {
+  for (unsigned i = 0; i < cap; i++)
+    if (!(out[i] = in[i])) return 1;
+  return 0;
+}
+static int k32_wide_equal(const WCHAR *w, const char *a) {
+  unsigned i = 0;
+  for (; i < 32 && a[i]; i++)
+    if (w[i] != (uint8_t)a[i]) return 0;
+  return i < 32 && !w[i];
+}
+static int k32_time_equal(const SYSTEMTIME *a, const SYSTEMTIME *b) {
+  return a->year == b->year && a->month == b->month && a->weekday == b->weekday && a->day == b->day &&
+         a->hour == b->hour && a->minute == b->minute && a->second == b->second &&
+         a->milliseconds == b->milliseconds;
+}
+struct k32_text { char *p; unsigned n, cap; int bad; };
+static void k32_text_put(struct k32_text *t, const char *s) {
+  for (; *s; s++) {
+    if (t->n + 1 >= t->cap) { t->bad = 1; return; }
+    t->p[t->n++] = *s;
+  }
+  t->p[t->n] = 0;
+}
+static void k32_text_num(struct k32_text *t, uint32_t v, unsigned width) {
+  char d[12]; unsigned n = 0;
+  do { d[n++] = (char)('0' + v % 10); v /= 10; } while (v);
+  while (n < width) d[n++] = '0';
+  char out[13]; unsigned k = 0;
+  while (n) out[k++] = d[--n];
+  out[k] = 0; k32_text_put(t, out);
+}
+/* POSIX offset: positive west of UTC, h[:mm]. */
+static void k32_text_offset(struct k32_text *t, int32_t minutes_west) {
+  if (minutes_west < 0) { k32_text_put(t, "-"); minutes_west = -minutes_west; }
+  k32_text_num(t, (uint32_t)minutes_west / 60, 1);
+  if (minutes_west % 60) { k32_text_put(t, ":"); k32_text_num(t, (uint32_t)minutes_west % 60, 2); }
+}
+/* Numeric abbreviation "<+hhmm>" of an offset east of UTC (IANA style). */
+static void k32_text_abbr(struct k32_text *t, int32_t minutes_east) {
+  k32_text_put(t, minutes_east < 0 ? "<-" : "<+");
+  if (minutes_east < 0) minutes_east = -minutes_east;
+  k32_text_num(t, (uint32_t)minutes_east / 60, 2);
+  if (minutes_east % 60) k32_text_num(t, (uint32_t)minutes_east % 60, 2);
+  k32_text_put(t, ">");
+}
+static int k32_text_when(struct k32_text *t, const SYSTEMTIME *s) {
+  if (!s->month || s->month > 12 || s->hour > 23 || s->minute > 59 || s->second > 59) return 0;
+  k32_text_put(t, ",");
+  if (!s->year) {
+    if (s->day < 1 || s->day > 5 || s->weekday > 6) return 0;
+    k32_text_put(t, "M"); k32_text_num(t, s->month, 1); k32_text_put(t, ".");
+    k32_text_num(t, s->day, 1); k32_text_put(t, "."); k32_text_num(t, s->weekday, 1);
+  } else {
+    if (s->day < 1 || s->day > tzr_month_days(s->year, s->month)) return 0;
+    int64_t n = tzr_days_from_civil(s->year, s->month, s->day) - tzr_days_from_civil(s->year, 1, 1) + 1;
+    if (tzr_leap(s->year) && s->month > 2) n--;   /* Jn never counts 29 February */
+    k32_text_put(t, "J"); k32_text_num(t, (uint32_t)n, 1);
+  }
+  k32_text_put(t, "/"); k32_text_num(t, s->hour, 1);
+  if (s->minute || s->second) { k32_text_put(t, ":"); k32_text_num(t, s->minute, 2); }
+  if (s->second) { k32_text_put(t, ":"); k32_text_num(t, s->second, 2); }
+  return 1;
+}
+static int k32_zone_rule(const TIME_ZONE_INFORMATION *z, char *out, unsigned cap) {
+  struct k32_text t = {out, 0, cap, 0};
+  int32_t standard = z->bias + z->standard_bias, daylight = z->bias + z->daylight_bias;
+  out[0] = 0;
+  k32_text_abbr(&t, -standard); k32_text_offset(&t, standard);
+  if (z->daylight_date.month && z->standard_date.month) {
+    k32_text_abbr(&t, -daylight); k32_text_offset(&t, daylight);
+    if (!k32_text_when(&t, &z->daylight_date) || !k32_text_when(&t, &z->standard_date)) return 0;
+  }
+  return !t.bad;
+}
+BOOL W32API SetTimeZoneInformation(const TIME_ZONE_INFORMATION *z) {
+  if (!z) { SetLastError(87); return 0; }
+  struct ciuki_time_zone q;
+  w32_fill(&q, 0, sizeof(q));
+  int has_dst = z->daylight_date.month && z->standard_date.month;
+  for (unsigned i = 0; i < CIUKI_TZ_ZONE_COUNT; i++) {
+    const struct ciuki_tz_zone *row = &ciuki_tz_zones[i];
+    struct tzr r;
+    if (!k32_wide_equal(z->standard_name, row->standard) || !tzr_parse(row->tz, &r) ||
+        z->bias + z->standard_bias != -r.std_offset / 60)
+      continue;
+    if (has_dst) {
+      SYSTEMTIME start = k32_when(&r.start), end = k32_when(&r.end);
+      if (!r.has_dst || z->daylight_bias + z->bias != -r.dst_offset / 60 ||
+          !k32_time_equal(&z->daylight_date, &start) || !k32_time_equal(&z->standard_date, &end))
+        continue;
+    }
+    if (!k32_tz_copy(q.zone, row->id, sizeof(q.zone)) || !k32_tz_copy(q.rule, row->tz, sizeof(q.rule)))
+      continue;
+    q.flags = has_dst ? CIUKI_TIME_AUTO_DST : 0;
+    return k32_zone(&q, CIUKI_TIME_SET_ZONE);
+  }
+  struct tzr check;
+  if (!k32_zone_rule(z, q.rule, sizeof(q.rule)) || !tzr_parse(q.rule, &check)) {
+    SetLastError(87);
+    return 0;
+  }
+  q.flags = has_dst ? CIUKI_TIME_AUTO_DST : 0;
+  return k32_zone(&q, CIUKI_TIME_SET_ZONE);
+}
 BOOL W32API FileTimeToLocalFileTime(const FILETIME *s, FILETIME *d) {
   if (!s || !d) {
     SetLastError(87);
@@ -308,9 +596,22 @@ static int identity(struct ciuki_w32_identity *a) {
   if(ok)w32_shim_version(a);
   return ok;
 }
+/* fx-installers: the packed value as Windows composes it (Wine
+ * dlls/kernelbase/version.c GetVersion): major/minor in the low word,
+ * (platform ^ 2) << 14 in the high word, the build only on NT. Windows 98
+ * SE answers 0xC0000A04: bit 31 marks Windows 9x and bit 30 separates it
+ * from Win32s (platform 0, 0x8000xxxx); the old "Windows Me/98/95" MSDN
+ * table calls the rest of the high word reserved. The former 0x88AE0A04
+ * (build 2222 in bits 16-30, bit 30 clear) read as Win32s to code that
+ * tests bit 30 and gave the MSVC runtime a 0x08AE _osver. */
+static DWORD packed_version(const struct ciuki_w32_identity *a) {
+  DWORD v = (a->major & 0xff) | (a->minor & 0xff) << 8 |
+            ((a->platform ^ 2u) & 3u) << 30;
+  return a->platform == 2 ? v | (a->build & 0x3fff) << 16 : v;
+}
 DWORD W32API GetVersion(void) {
   struct ciuki_w32_identity a;
-  return identity(&a) ? a.get_version : 0;
+  return identity(&a) ? packed_version(&a) : 0;
 }
 /* f5-15B: Microsoft "GetProcessVersion": the major (high word) and minor
  * (low word) subsystem version of the image of the given process, 0 or the
@@ -335,6 +636,15 @@ DWORD W32API GetProcessVersion(DWORD pid) {
   w32_copy(&minor, base + nt + 24 + 50, 2);
   return ((DWORD)major << 16) | minor;
 }
+/* fx-installers: Windows 95/98/Me answer only the 148-byte OSVERSIONINFOA;
+ * OSVERSIONINFOEX needs NT 4.0 SP6 or later (Microsoft KB 189249 and the
+ * MSDN "Getting the System Version" sample, which retries with the short
+ * record when the EX call fails). The EX size is accepted when a version
+ * shim reports an NT platform. On Windows 9x dwBuildNumber carries the
+ * major and minor version in its high word and the build in the low word
+ * (MSDN OSVERSIONINFO, "Windows Me/98/95"; Wine ntdll/version.c: Windows
+ * 98 SE = 0x040A08AE, " A "). kernel32's own GetVersionExW asks for the
+ * short record and fills its EX tail itself. */
 BOOL W32API GetVersionExA(OSVERSIONINFOA *out) {
   if (!out || (out->size != sizeof(*out)&&out->size!=sizeof(OSVERSIONINFOEXA))) {
     SetLastError(87);
@@ -344,10 +654,16 @@ BOOL W32API GetVersionExA(OSVERSIONINFOA *out) {
   if (!identity(&a))
     return 0;
   DWORD requested=out->size;
+  if (requested != sizeof(*out) && a.platform != 2) {
+    SetLastError(87);
+    return 0;
+  }
+  DWORD build = a.platform == 1 ? (a.major & 0xff) << 24 | (a.minor & 0xff) << 16 | (a.build & 0xffff)
+                                : a.build;
   OSVERSIONINFOA v = {.size = requested,
                       .major = a.major,
                       .minor = a.minor,
-                      .build = a.build,
+                      .build = build,
                       .platform = a.platform};
   w32_copy(v.csd, a.csd, 4);
   *out = v;
@@ -469,17 +785,40 @@ void W32API GlobalMemoryStatus(MEMORYSTATUS *m) {
   *m=(MEMORYSTATUS){sizeof(*m),x.load,mem32(x.total_phys),mem32(x.avail_phys),
       mem32(x.total_pagefile),mem32(x.avail_pagefile),mem32(x.total_virtual),mem32(x.avail_virtual)};
 }
+/* fx-gap61 w32r3: the name is the one the registry keeps for the system
+ * (HKLM\System\CurrentControlSet\Control\ComputerName, read by
+ * computername.c); the image default when that service cannot answer. */
+extern int k32_computer_name_read(char *out) __attribute__((weak));
+static DWORD computer_name(char out[16]) {
+  if (!k32_computer_name_read || !k32_computer_name_read(out))
+    w32_copy(out, "CIUKIOS", 8);
+  DWORD n = 0;
+  while (n < 15 && out[n]) n++;
+  out[n] = 0;
+  return n;
+}
 BOOL W32API GetComputerNameA(char *out, DWORD *n) {
   if (!n || !out) {
     SetLastError(87);
     return 0;
   }
-  if (*n < 8) {
-    *n = 8;
+  char name[16];
+  DWORD len = computer_name(name);
+  if (*n < len + 1) {
+    *n = len + 1;
     SetLastError(111);
     return 0;
   }
-  w32_copy(out, "CIUKIOS", 8);
-  *n = 7;
+  w32_copy(out, name, len + 1);
+  *n = len;
+  return 1;
+}
+BOOL W32API GetComputerNameW(WCHAR *out, DWORD *n) {
+  char name[16];
+  if (!n || !out) { SetLastError(87); return 0; }
+  DWORD bytes = computer_name(name);
+  if (*n <= bytes) { *n = bytes + 1; SetLastError(111); return 0; }
+  for (DWORD i = 0; i <= bytes; i++) out[i] = (uint8_t)name[i];
+  *n = bytes;
   return 1;
 }

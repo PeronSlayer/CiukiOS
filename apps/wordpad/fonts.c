@@ -4,6 +4,7 @@
  * Courier New. A face that cannot be opened falls back to the toolkit's UI
  * face at a size close to the requested one, so a text is always shown. */
 #include "fonts.h"
+#include "../libdeskui/font_scripts.h"
 #include <ciuki/font.h>
 #include <stdio.h>
 #include <string.h>
@@ -75,8 +76,10 @@ static void fonts_draw(void *ctx, struct du_canvas *c, unsigned family, unsigned
         s += k; n -= k;
     }
 }
+static uint32_t fonts_scripts(void *ctx,unsigned family,unsigned flags)
+{ (void)ctx; struct ciuki_font_face *face=face_for(family,flags); return face ? du_face_scripts(face) : 0; }
 const struct wp_draw_ops *wp_fonts(void)
 {
-    static const struct wp_draw_ops ops = {{NULL, fonts_width, fonts_vmetrics}, fonts_draw};
+    static const struct wp_draw_ops ops = {{NULL, fonts_width, fonts_vmetrics}, fonts_draw, fonts_scripts};
     return &ops;
 }

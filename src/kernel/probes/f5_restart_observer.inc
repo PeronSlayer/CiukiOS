@@ -53,8 +53,9 @@ static struct process *restart_service(uint32_t desktop,uint32_t previous)
 static bool restart_link(struct vfs_table *t,unsigned checkpoint)
 {
     /* Probe task only, one caller at a time: the shortcut buffer stays off the 4 KiB kernel stack budget. */
-    static uint8_t b[4096];const char *path=(checkpoint&1)?W32_RESTART_GROUP "\\First.lnk":W32_RESTART_GROUP "\\Second.lnk";
-    int n=restart_read(t,path,b,sizeof(b));if(n<40||memcmp(b,"CIUKLNK3",8))return false;
+    if (!desktop_probe_storage) return false;
+    uint8_t *b=desktop_probe_storage->restart_link_bytes;const char *path=(checkpoint&1)?W32_RESTART_GROUP "\\First.lnk":W32_RESTART_GROUP "\\Second.lnk";
+    int n=restart_read(t,path,b,4096u);if(n<40||memcmp(b,"CIUKLNK3",8))return false;
     unsigned at=40;
     for(unsigned i=0;i<5;i++){
         unsigned size=(unsigned)b[16+i*4]|(unsigned)b[17+i*4]<<8|(unsigned)b[18+i*4]<<16|(unsigned)b[19+i*4]<<24;
@@ -68,6 +69,7 @@ static bool restart_release(struct process *p)
 {uint32_t one=1;return !ua_write(p->memory,W32_RESTART_RESULT_VA+offsetof(struct w32_restart_result,release),&one,4);}
 static int probe_w32_restart(void)
 {
+    if (!desktop_probe_storage) return -ENOMEM;
     const char *name="w32-restart",*failure="controller_setup";rec_emit(name,"BEGIN",0);
     const struct fb_device *display=fbdev_get();
     if(!display->present||(g_boot.flags&CBI_F_SAFE_MODE)||!native_payload_present()){
@@ -75,10 +77,12 @@ static int probe_w32_restart(void)
     }
     int gate=storage_enable_write(storage_get(),2);rec_emit(name,"DATA","case=write-gate expected=0 observed=%d",gate);
     if(gate){rec_emit(name,"END","status=FAIL reason=write_gate");return 1;}
+    /* fx-acc28: the first account batch before the ledgers and the desktop credential. */
+    (void)supervisor_probe_system_volume();
     struct desktop_ledger initial,final;struct proc_ledger before,after;
     desktop_snapshot(&initial);proc_snapshot(&before);
     struct process *owner=0,*server=0;uint32_t generation=0;
-    static struct vfs_table table;bool table_open=false,pass=false;
+    struct vfs_table *table = 0; /* fx-bootmap: a NORMAL page run per call */bool table_open=false,pass=false;
     struct w32_restart_result result={0};struct w32_restart_facts facts={0};
     struct w32_object *helper_objects[5]={0},*runner_objects[5]={0};
     uint32_t dde_seen=0,helper_pids[5]={0},helper_exits=0,interrupted=0,recovered=0,final_pid=0;
@@ -87,7 +91,7 @@ static int probe_w32_restart(void)
     proc_publish(owner,0);
     if(supervisor_spawn_desktop_probe(&server)<0){failure="desktop_launch";goto cleanup;}
     server->ppid=owner->pid;native_reports.active=true;native_reports.server=server->pid;restart_observation.active=true;
-    if(vfs_table_init(&storage_get()->vfs,&table,2)){failure="filesystem";goto cleanup;}table_open=true;
+    if(vfs_table_open(&storage_get()->vfs, &table,2)){failure="filesystem";goto cleanup;}table_open=true;
     uint64_t deadline=g_ticks+10000;
     while(native_live(server)&&!native_reports.survivor_stage&&g_ticks<deadline)task_sleep_ms(1);
     if(!native_live(server)||native_reports.survivor_stage!=2){failure="survivor_timeout";goto cleanup;}
@@ -101,7 +105,7 @@ static int probe_w32_restart(void)
             if(!r.helper){
                 if(!restart_observation.launches||p->pid!=restart_observation.children[restart_observation.launches-1])continue;
                 if(r.phase==0&&r.checkpoint&&r.checkpoint<=4&&r.checkpoint==dde_seen+1){
-                    if(!restart_link(&table,r.checkpoint)||r.groups!=(r.checkpoint+1)/2||!restart_release(p)){restart_observation.failed=true;break;}
+                    if(!restart_link(table,r.checkpoint)||r.groups!=(r.checkpoint+1)/2||!restart_release(p)){restart_observation.failed=true;break;}
                     dde_seen++;
                 }
                 if(w32_restart_valid(&r)){result=r;final_pid=p->pid;break;}
@@ -116,12 +120,12 @@ static int probe_w32_restart(void)
             }
             uint32_t held_pid=p->pid,runner_pid=parent->pid;
             const char *orders[]={"S","SM","SMU","SMUR","SMURT"};
-            char journal[160];int j=restart_read(&table,W32_RESTART_JOURNAL,journal,sizeof(journal)-1);
+            char journal[160];int j=restart_read(table,W32_RESTART_JOURNAL,journal,sizeof(journal)-1);
             if(j>0)journal[j]=0;
             /* Journal handed count and durable order both observed while
              * the child is held, before the desktop can request NEXT. */
             char expected[24];ksnprintf(expected,sizeof(expected),"handed=%u\n",h<3?h+1:h-2);
-            if(r.registry_absent!=1||!restart_bytes(&table,W32_RESTART_ORDER,orders[h])||j<=0||
+            if(r.registry_absent!=1||!restart_bytes(table,W32_RESTART_ORDER,orders[h])||j<=0||
                !restart_contains(journal,"phase=2\n")||!restart_contains(journal,expected)){restart_observation.failed=true;break;}
             if(h==3){
                 struct process *svc=restart_service(server->pid,0);
@@ -155,12 +159,12 @@ static int probe_w32_restart(void)
         if(helper_exits==5||g_ticks>=exits_deadline)break;
         task_sleep_ms(1);
     }
-    facts.dde=dde_seen==4&&result.raw_commands==6&&result.ddeml_commands==6&&result.links==4&&result.groups==2&&restart_absent(&table,W32_RESTART_GROUP);
+    facts.dde=dde_seen==4&&result.raw_commands==6&&result.ddeml_commands==6&&result.links==4&&result.groups==2&&restart_absent(table,W32_RESTART_GROUP);
     facts.session=result.queries==8&&result.cancelled==2&&result.accepted==6&&result.logoff==4&&restart_observation.exits==3&&restart_observation.begins==4;
-    facts.wininit=restart_bytes(&table,W32_RESTART_TEMP "f507d.final","restart-data")&&restart_absent(&table,W32_RESTART_TEMP "f507d.source")&&
-        restart_absent(&table,W32_RESTART_TEMP "f507d.middle")&&restart_absent(&table,W32_RESTART_TEMP "f507d.delete")&&restart_absent(&table,W32_RESTART_INI)&&!restart_absent(&table,"C:/WINDOWS/WININIT.BAK");
-    facts.runonce=helper_exits==5&&result.registry_absent==5&&restart_observation.registry==5&&restart_bytes(&table,W32_RESTART_ORDER,"SMURT");
-    facts.recovery=interrupted&&recovered&&interrupted!=recovered&&restart_absent(&table,W32_RESTART_JOURNAL)&&facts.runonce;
+    facts.wininit=restart_bytes(table,W32_RESTART_TEMP "f507d.final","restart-data")&&restart_absent(table,W32_RESTART_TEMP "f507d.source")&&
+        restart_absent(table,W32_RESTART_TEMP "f507d.middle")&&restart_absent(table,W32_RESTART_TEMP "f507d.delete")&&restart_absent(table,W32_RESTART_INI)&&!restart_absent(table,"C:/WINDOWS/WININIT.BAK");
+    facts.runonce=helper_exits==5&&result.registry_absent==5&&restart_observation.registry==5&&restart_bytes(table,W32_RESTART_ORDER,"SMURT");
+    facts.recovery=interrupted&&recovered&&interrupted!=recovered&&restart_absent(table,W32_RESTART_JOURNAL)&&facts.runonce;
     facts.desktop=restart_observation.prompts==4&&restart_observation.resumes==4&&native_live(server)&&native_command(server,GATE_SNAPSHOT,&generation);
     struct process *child=proc_find(final_pid);pass=child&&restart_release(child);
     uint64_t until=g_ticks+5000;
@@ -171,18 +175,18 @@ static int probe_w32_restart(void)
 cleanup:
     for(unsigned i=0;i<5;i++){w32_release(helper_objects[i]);w32_release(runner_objects[i]);}
     restart_observation.active=false;native_reports.active=false;
-    if(table_open)vfs_table_destroy(&table);
+    if(table_open)vfs_table_close(&table);
     if(server){
         /* Descendants include runonce.exe and its child; stop deepest first
          * so waiters cannot create new work during cleanup. */
         for(unsigned depth=0;depth<4;depth++){
-            static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
+            struct ciuki_proc_record *children=desktop_probe_storage->snapshots[6];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
             for(unsigned i=0;i<n;i++){
                 struct process *p=proc_find(children[i].pid),*parent=p?proc_find(p->ppid):0;
                 if(p&&parent&&parent->ppid==server->pid)desktop_remove(parent,p);
             }
         }
-        static struct ciuki_proc_record children[CIUKI_PROCESS_MAX];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
+        struct ciuki_proc_record *children=desktop_probe_storage->snapshots[7];unsigned n=proc_list_snapshot(children,CIUKI_PROCESS_MAX,0);
         for(unsigned i=0;i<n;i++)if(children[i].ppid==server->pid)desktop_remove(server,proc_find(children[i].pid));
         desktop_remove(owner,server);
     }

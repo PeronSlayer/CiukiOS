@@ -3,6 +3,7 @@
 #include "internal.h"
 #include "transport.h"
 #include "../private/registry_protocol.h"
+#include "../win32/include/w32/server.h"
 #include <errno.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,7 +19,22 @@ static void header(uint8_t *b,const struct reg_remote *r,uint32_t offset,uint32_
 #include <ciuki/channel.h>
 #include <unistd.h>
 #include <time.h>
+#include <poll.h>
 static uint64_t monotonic(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;return (uint64_t)t.tv_sec*1000+(uint32_t)t.tv_nsec/1000000;}
+/* An RPC is a dependency on the server, not a periodic timer. Blocking in
+ * poll lets channel_poll_depend donate priority through REGISTRY to ACCOUNTS.
+ * Keep one deadline across fragments, EINTR and spurious readiness. */
+static int remote_wait(int fd,short events,uint64_t deadline)
+{
+    for(;;){
+        uint64_t now=monotonic();if(now>=deadline){errno=ETIMEDOUT;return -1;}
+        struct pollfd p={.fd=fd,.events=events};
+        int r=poll(&p,1,(int)(deadline-now));
+        if(r>0){if(p.revents&events)return 0;errno=p.revents&POLLNVAL?EBADF:EPIPE;return -1;}
+        if(!r){errno=ETIMEDOUT;return -1;}
+        if(errno!=EINTR)return -1;
+    }
+}
 void reg_remote_close(struct reg_remote *r){if(r->fd>=0)close(r->fd);r->fd=-1;r->endpoint=r->service_generation=r->peer_pid=0;}
 static int connect_registry(struct reg_remote *r)
 {
@@ -35,7 +51,7 @@ int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *in,size_t n,vo
     if(!used||n>RB_BODY_MAX||(!in&&n)||(!out&&cap))return reg_fail(EINVAL);
     *used=0;if(r->fd<0&&connect_registry(r))return -1;
     if(r->serial==UINT64_MAX){reg_remote_close(r);return reg_fail(EOVERFLOW);}
-    uint64_t id=++r->serial,deadline=monotonic()+5000;size_t at=0;
+    uint64_t id=++r->serial,deadline=monotonic()+(r->deadline_ms?r->deadline_ms:REG_RPC_DEADLINE_MS);size_t at=0;
     do{
         struct ciuki_message m={0};uint8_t *h=m.data;size_t take=n-at;if(take>192)take=192;
         wr32(h,0x31435343);wr32(h+4,1);wr32(h+8,64);wr32(h+12,r->service?r->service:4);wr32(h+16,op);wr32(h+20,1);
@@ -45,18 +61,16 @@ int reg_registry_rpc(struct reg_remote *r,unsigned op,const void *in,size_t n,vo
         if(r->service==2&&n==312)wr64(h+40,rd64((const uint8_t *)in+40));
         if(take)memcpy(h+64,(const uint8_t *)in+at,take);m.length=(uint32_t)(64+take);
         while(ciuki_channel_send(r->fd,&m,1)<0){
-            if(errno!=EAGAIN||monotonic()>=deadline)goto transport_error;
-            struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
+            if(errno!=EAGAIN||remote_wait(r->fd,POLLOUT,deadline))goto transport_error;
         }
         at+=take;
     }while(at<n);
     at=0;uint32_t total=0;uint64_t generation=0;
     do{
         struct ciuki_message m={0};int got;
-        while((got=ciuki_channel_recv(r->fd,&m,1))<0&&errno==EAGAIN&&monotonic()<deadline){
-            struct timespec pause={.tv_nsec=1000000};nanosleep(&pause,NULL);
-        }
-        if(got!=1)goto transport_error;
+        while((got=ciuki_channel_recv(r->fd,&m,1))<0&&errno==EAGAIN)
+            if(remote_wait(r->fd,POLLIN,deadline))goto transport_error;
+        if(got!=1){if(!got)errno=EPIPE;goto transport_error;}
         if(m.fd_count){for(unsigned i=0;i<m.fd_count;i++)close(m.fds[i]);goto malformed;}
         const uint8_t *h=m.data;uint32_t count=rd32(h+36),length=rd32(h+52);
         if(m.sender_pid!=r->peer_pid||m.length<64||rd32(h)!=0x31435343||rd32(h+4)!=1||rd32(h+8)!=64||
@@ -133,22 +147,35 @@ int reg_remote_win32(struct reg_remote *r,const void *input,size_t n,void *outpu
 {
     if(!input||!output||!used||n>72000)return reg_fail(EINVAL);*used=0;
     uint8_t *body=malloc(RB_BODY_MAX);if(!body)return -1;uint8_t reply[32];size_t bytes=0;int error=0;
-    memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
-    if(reg_registry_rpc(r,RB_WIN32_BEGIN,body,32,reply,32,&bytes))error=errno;
-    for(size_t at=0;!error&&at<n;){size_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
-        memset(body,0,32);wr32(body,1);wr32(body+8,(uint32_t)at);wr32(body+12,(uint32_t)n);memcpy(body+32,(const uint8_t *)input+at,take);
-        if(reg_registry_rpc(r,RB_WIN32_PART,body,32+take,reply,32,&bytes))error=errno;at+=take;
-    }
-    if(!error){memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
-        if(reg_registry_rpc(r,RB_WIN32_COMMIT,body,32,reply,32,&bytes))error=errno;
+    if(n<=RB_BODY_MAX){
+        if(reg_registry_rpc(r,RB_WIN32,input,n,body,RB_BODY_MAX,&bytes)){error=errno;goto done;}
+        if(bytes!=32){
+            if(bytes<sizeof(struct w32r_reply)||bytes>cap){error=EINVAL;goto done;}
+            memcpy(output,body,bytes);*used=bytes;goto done;
+        }
+        memcpy(reply,body,32);
+        if(rd32(reply+12)<=RB_BODY_MAX){error=EINVAL;goto done;}
+    }else{
+        memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
+        if(reg_registry_rpc(r,RB_WIN32_BEGIN,body,32,reply,32,&bytes))error=errno;
+        for(size_t at=0;!error&&at<n;){size_t take=n-at;if(take>RB_PAGE)take=RB_PAGE;
+            memset(body,0,32);wr32(body,1);wr32(body+8,(uint32_t)at);wr32(body+12,(uint32_t)n);memcpy(body+32,(const uint8_t *)input+at,take);
+            if(reg_registry_rpc(r,RB_WIN32_PART,body,32+take,reply,32,&bytes))error=errno;at+=take;
+        }
+        if(!error){memset(body,0,32);wr32(body,1);wr32(body+12,(uint32_t)n);
+            if(reg_registry_rpc(r,RB_WIN32_COMMIT,body,32,reply,32,&bytes))error=errno;
+        }
     }
     uint32_t total=!error&&bytes==32?rd32(reply+12):0;
-    if(!error&&(bytes!=32||rd32(reply)!=1||total>cap||total>72000))error=EINVAL;
+    if(!error&&(bytes!=32||rd32(reply)!=1||rd32(reply+4)||rd32(reply+8)||rd64(reply+16)||rd64(reply+24)||
+               total<sizeof(struct w32r_reply)||total>cap||total>W32R_MAX))error=EINVAL;
     for(uint32_t at=0;!error&&at<total;){uint32_t take=total-at;if(take>RB_PAGE)take=RB_PAGE;
         memset(reply,0,32);wr32(reply,1);wr32(reply+8,at);wr32(reply+12,total);
         if(reg_registry_rpc(r,RB_WIN32_READ,reply,32,body,RB_BODY_MAX,&bytes))error=errno;
-        else if(bytes!=32+take||rd32(body)!=1||rd32(body+8)!=at||rd32(body+12)!=total)error=EINVAL;
+        else if(bytes!=32+take||rd32(body)!=1||rd32(body+4)||rd32(body+8)!=at||rd32(body+12)!=total||rd64(body+16)||rd64(body+24))error=EINVAL;
         if(!error)memcpy((uint8_t *)output+at,body+32,take);at+=take;
     }
-    free(body);if(error){reg_remote_close(r);return reg_fail(error);}*used=total;return 0;
+    if(!error)*used=total;
+done:
+    free(body);if(error){reg_remote_close(r);return reg_fail(error);}return 0;
 }

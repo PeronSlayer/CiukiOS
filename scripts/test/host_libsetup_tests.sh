@@ -31,7 +31,8 @@ clang "${flags[@]}" -Dopen=st_native_open -Dread=st_native_read -Dwrite=st_nativ
     -Dtime=st_native_time -c sdk/libsetup/native.c -o "$out/native.o"
 clang "${flags[@]}" -Dopen=st_native_open -Dclose=st_native_close -c sdk/libsetup/native_media.c -o "$out/native_media.o"
 clang "${flags[@]}" -Dopen=st_native_open -Dwrite=st_native_write -Dfsync=st_native_sync -Dclose=st_native_close \
-    -Dmkdir=st_native_mkdir -Drename=st_native_rename -Dunlink=st_native_unlink -c apps/desktop/settings_io.c -o "$out/settings_io.o"
+    -Dmkdir=st_native_mkdir -Drename=st_native_rename -Dunlink=st_native_unlink \
+    -Dmkstemp=st_native_mkstemp -Dfcntl=st_native_fcntl -c apps/desktop/settings_io.c -o "$out/settings_io.o"
 ar rcs "$out/libsetup.a" "$out/txn.o" "$out/manifest.o" "$out/native.o" "$out/native_media.o" "$out/settings_io.o"
 clang "${flags[@]}" \
     src/kernel/fs/fs_port.c src/kernel/fs/blkreq.c src/kernel/fs/cache.c src/kernel/fs/partition.c \
@@ -46,6 +47,13 @@ clang "${flags[@]}" \
     tests/host/fs/fake.c tests/host/libdisk_files.c tests/host/libsetup_files.c tests/host/libsetup_test.c \
     -L"$out" -lsetup -Wl,--wrap=storage_writer_start,--gc-sections -o "$out/test"
 "$out/test" "$out"
+python3 tests/host/libsetup_fixture.py "$out" --native
+"$out/test" "$out" --native
+# The production boot probe/resolver reads a volume written by Setup itself.
+clang "${flags[@]}" tests/host/fs/native_image_test.c tests/host/fs/fake.c \
+    src/kernel/lib/sha256.c src/kernel/fs/{fs_port,blkreq,cache,path,fat,vfs,fs_ro,iso9660,native_namespace,native_activation}.c \
+    -Wl,--gc-sections -o "$out/native_image_test"
+"$out/native_image_test" "$out/setup-vol.img" "$out/logical.txt"
 
 # This runner owns the fixture directory. Keep no synthetic images,
 # archives or executables after success (the parent has an artifact budget).

@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-only */
 #include "vfs.h"
 #include <ciuki/system_settings.h>
-static struct system_perf g30_performance = {0,3,1,0,16,1024};
+static struct system_perf g30_performance = {0,3,1,0,16384,1048576,2};
 const struct system_perf *system_performance(void) { return &g30_performance; }
 #include "fake.h"
 #include <ciuki/ledger.h>
@@ -30,7 +30,13 @@ static int disk_read(struct blkdev *d,uint64_t lba,uint32_t n,void *buf) {
     struct disk *m=d->ctx; CHECK(!blkdev_range(d,lba,n));
     m->commands++; m->sectors+=n; m->last_lba=lba; m->last_count=n;
     CHECK(d->queue->active);
-    m->speculative+=d->queue->active->priority==BLK_SPECULATIVE;
+    bool speculative=d->queue->active->priority==BLK_SPECULATIVE;
+    m->speculative+=speculative;
+    if (speculative) {
+        const struct vfs_request *r=fs_request_current(); CHECK(r && r->now);
+        uint64_t begin=(uint64_t)fs_now_ms()*1000u, observed=r->now(r->arg);
+        CHECK(observed>=begin && observed<=(uint64_t)fs_now_ms()*1000u);
+    }
     atomic_store(&m->entered,true);
     while (atomic_load(&m->hold)) { struct timespec t={0,100000}; nanosleep(&t,0); }
     if (m->fat && lba>=33) m->data_commands++;

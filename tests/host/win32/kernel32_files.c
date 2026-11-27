@@ -7,16 +7,27 @@
 #include <ciuki/w32_core.h>
 #include <ciuki/w32_objects.h>
 #include <ciuki/com.h>
+#include <ciuki/kheap_limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdatomic.h>
+#include "../t23_trial.h"
 void w32_refusal_queue(struct process *p,uint32_t why,const char *name,uint32_t error){(void)p;(void)name;CHECK(why==W32_REFUSE_DRIVER&&error==5);}
 static struct w32_object *handles[64];
 static unsigned core_allocations;
+static bool probe_win32_allocs;
+static uint32_t relay_buffer_max;
+static uint32_t observed_read_hits,observed_read_wait;
+void w32_file_observer(uint32_t,uint32_t,uint32_t,uint32_t,uint32_t) __attribute__((weak));
+void w32_file_observer(uint32_t action,uint32_t ms,uint32_t bytes,uint32_t hits,uint32_t wait) {
+  (void)ms; (void)bytes;
+  if(action==W32_F_READ){observed_read_hits=hits;observed_read_wait=wait;}
+}
 /* Hardware boundary only: retain the production Win32 handles, copied user
  * records, credentials and file descriptions for the COM transport check. */
 int com_control(unsigned,uint32_t,uint32_t,void *,unsigned,bool) __attribute__((weak));
 static unsigned comm_calls;
+static uint32_t comm_mask_seen,comm_purge_seen;
 int com_control(unsigned port,uint32_t generation,uint32_t op,void *record,unsigned bytes,bool writable) {
   CHECK(port==2 && generation==7);comm_calls++;
   uint32_t *header=record;
@@ -25,10 +36,26 @@ int com_control(unsigned port,uint32_t generation,uint32_t op,void *record,unsig
     CHECK(bytes==sizeof(struct ciuki_com_line));
     *(struct ciuki_com_line *)record=(struct ciuki_com_line){1,40,38400,8,1,0,0,0,0,0};
   } else if(op==COM_SET_LINE) return writable ? 0 : -EACCES;
+  else if(op==COM_SET_EVENTS) { /* fx-gap61 w32r2: SetCommMask reaches the driver */
+    CHECK(bytes==sizeof(struct ciuki_com_event));comm_mask_seen=((struct ciuki_com_event *)record)->mask;
+  } else if(op==COM_PURGE) { CHECK(bytes==sizeof(struct ciuki_com_purge));comm_purge_seen=((struct ciuki_com_purge *)record)->flags; }
+  else if(op==COM_IMMEDIATE) { CHECK(bytes==sizeof(struct ciuki_com_immediate));return writable ? 0 : -EACCES; }
   else return -ENOTTY;
   return 0;
 }
+/* WaitCommEvent's blocking driver call (files.c holds no lock across it). */
+int com_wait_event(unsigned,uint32_t,struct ciuki_com_event *,bool (*)(void)) __attribute__((weak));
+int com_wait_event(unsigned port,uint32_t generation,struct ciuki_com_event *e,bool (*cancelled)(void)) {
+  CHECK(port==2 && generation==7 && cancelled && !cancelled());comm_calls++;
+  if(e->timeout_ms!=CIUKI_COM_WAIT_FOREVER) return -EAGAIN;
+  e->events=CIUKI_COM_EV_RXCHAR|CIUKI_COM_EV_CTS;return 0;
+}
+/* fx-q3kernel: allocations the kernel serves with a contiguous PMM run
+ * (objects.c: anything above KHEAP_MAX_REQUEST). */
+unsigned w32_contiguous_runs; /* external: a fixture that never reads it stays warning-free */
 void *w32_alloc(uint32_t n) {
+  if(probe_win32_allocs) {CHECK(n<=BLKDEV_READ_BYTES);if(n>relay_buffer_max)relay_buffer_max=n;}
+  if(n>KHEAP_MAX_REQUEST) w32_contiguous_runs++;
   void *p = calloc(1, n);
   if (p)
     core_allocations++;
@@ -54,8 +81,11 @@ void w32_retain(struct w32_object *o) {
     o->refs++;
 }
 extern void w32_find_destroy(struct w32_object *);
+extern void w32_change_destroy(struct w32_object *);
 void w32_release(struct w32_object *o) {
   if (o && !--o->refs) {
+    if (o->type == W32_OBJ_CHANGE)
+      w32_change_destroy(o);
     if (o->type == W32_OBJ_FILE && o->u.file.description)
       o->u.file.description->object.release(&o->u.file.description->object);
     if (o->type == W32_OBJ_FIND)
@@ -216,6 +246,95 @@ static uint32_t lock_request(uint32_t h,unsigned op,uint64_t offset,uint64_t byt
       .high=(uint32_t)(offset>>32),.bytes=(uint32_t)bytes,.share=(uint32_t)(bytes>>32),.flags=flags};
   CHECK(!w32_file_call(client_thread,&a));return a.error;
 }
+static uint32_t move_request(const char *from, const char *to) {
+  put_path(USER, from);
+  put_path(USER2, to);
+  struct ciuki_w32_file_args a = {.action=W32_F_MOVE, .path=USER, .path2=USER2};
+  CHECK(!w32_file_call(client_thread, &a));
+  return a.error;
+}
+/* Real ISO/Joliet provider and real FAT: distinguish CD refusal from media
+ * write protection, without changing the native EROFS contract. */
+static void readonly_media_errors(const char *image) {
+  FILE *f = fopen(image, "rb"); CHECK(f);
+  CHECK(!fseek(f, 0, SEEK_END)); long size = ftell(f); CHECK(size > 0);
+  struct blkdev b = {.read=native_optical_read, .write=native_optical_write,
+    .capacity=(uint64_t)size/2048, .sector_size=2048, .media_generation=1, .ctx=f};
+  struct fs_ro_volume ro;
+  CHECK(!fs_ro_mount(&ro, &iso9660_ops, &cache, &b, 0, b.capacity));
+  CHECK(!vfs_attach_ro(&vfs, 4, &ro));
+  for (unsigned disposition=1; disposition<=5; disposition++) {
+    CHECK(open_request("E:\\DATA\\ODD.BIN", 0x40000000u, 7, disposition).error == 5);
+    CHECK(open_request("E:\\new.txt", 0x40000000u, 7, disposition).error == 5);
+    if (disposition != 3) CHECK(open_request("E:\\new.txt", 0x80000000u, 7, disposition).error == 5);
+  }
+  struct ciuki_w32_file_args a = open_request("E:\\DATA\\ODD.BIN", 0x10000u, 7, 3);
+  CHECK(a.error == 5); /* DELETE access */
+  put_path(USER, "E:\\DATA\\ODD.BIN");
+  a = (struct ciuki_w32_file_args){.action=W32_F_OPEN, .path=USER,
+    .access=0x80000000u, .share=7, .disposition=3, .flags=0x04000000u};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 5); /* delete on close */
+  for (unsigned disposition=3; disposition<=4; disposition++) {
+    a = open_request("E:\\DATA\\ODD.BIN", 0x80000000u, 7, disposition);
+    CHECK(a.error == (disposition == 4 ? 183u : 0u) && a.result);
+    uint32_t h = a.result;
+    a = (struct ciuki_w32_file_args){.action=W32_F_READ, .handle=h, .buffer=USER2, .bytes=11};
+    CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result == 11);
+    uint8_t bytes[11]; CHECK(!ua_read(client->memory, bytes, USER2, sizeof(bytes)));
+    for (unsigned i=0; i<sizeof(bytes); i++) CHECK(bytes[i] == (uint8_t)(i*17+3));
+    for (unsigned op=0; op<3; op++) {
+      a = (struct ciuki_w32_file_args){.action=op==0 ? W32_F_WRITE : op==1 ? W32_F_TRUNCATE : W32_F_TIMES,
+        .handle=h, .buffer=USER2, .bytes=1};
+      CHECK(!w32_file_call(client_thread, &a) && a.error == 5);
+    }
+    close_handle(h);
+  }
+  CHECK(path_request("E:\\new", W32_F_MKDIR) == 5);
+  CHECK(path_request("E:\\DATA", W32_F_RMDIR) == 5);
+  CHECK(path_request("E:\\DATA\\ODD.BIN", W32_F_DELETE) == 5);
+  CHECK(path_request("E:\\DATA\\ODD.BIN", W32_F_ATTR) == 5);
+  CHECK(move_request("E:\\DATA\\ODD.BIN", "E:\\renamed") == 5);
+  CHECK(move_request("E:\\DATA\\ODD.BIN", "C:\\fromcd") == 5);
+  CHECK(move_request("C:\\SHORT.BIN", "E:\\fromfat") == 5);
+  CHECK(file_open(client, "/mnt/e/new", O_CREAT|O_WRONLY, 0666) == -EROFS);
+  CHECK(!vfs_detach(&vfs, 4)); CHECK(!optical_writes); fclose(f);
+  puts("PASS fx-cxcderr ISO/Joliet: CD mutations 5, read/open-always preserved, native EROFS, zero writes");
+}
+static void fat_write_protection_errors(void) {
+  struct ciuki_w32_file_args a = open_request("D:\\protected.txt", 0xc0000000u, 7, 2);
+  CHECK(!a.error && a.result); uint32_t h = a.result;
+  CHECK(!path_request("D:\\protected-dir", W32_F_MKDIR));
+  CHECK(!cache_barrier(&cache, &disk[1].dev));
+  unsigned writes = disk[1].writes;
+  volumes[1].readonly = true;
+  uint32_t reasons = volumes[1].ro_reasons;
+  volumes[1].ro_reasons = (reasons & ~FAT_RO_WRITE_PROTECTED) | FAT_RO_REQUEST;
+  CHECK(open_request("D:\\new.txt", 0x40000000u, 7, 1).error == 5);
+  volumes[1].ro_reasons = reasons | FAT_RO_WRITE_PROTECTED;
+  CHECK(open_request("D:\\new.txt", 0x40000000u, 7, 1).error == 19);
+  CHECK(open_request("D:\\protected.txt", 0x40000000u, 7, 3).error == 19);
+  CHECK(path_request("D:\\new-dir", W32_F_MKDIR) == 19);
+  CHECK(path_request("D:\\protected-dir", W32_F_RMDIR) == 19);
+  CHECK(path_request("D:\\protected.txt", W32_F_DELETE) == 19);
+  CHECK(path_request("D:\\protected.txt", W32_F_ATTR) == 19);
+  CHECK(move_request("D:\\protected.txt", "D:\\renamed.txt") == 19);
+  CHECK(!ua_write(client->memory, USER2, &(struct ciuki_w32_file_info){0}, sizeof(struct ciuki_w32_file_info)));
+  for (unsigned op=0; op<3; op++) {
+    a = (struct ciuki_w32_file_args){.action=op==0 ? W32_F_WRITE : op==1 ? W32_F_TRUNCATE : W32_F_TIMES,
+      .handle=h, .buffer=USER2, .bytes=op==2 ? sizeof(struct ciuki_w32_file_info) : 1, .flags=1};
+    CHECK(!w32_file_call(client_thread, &a) && a.error == 19);
+  }
+  a = open_request("D:\\protected.txt", 0x80000000u, 7, 3);
+  CHECK(!a.error && a.result); close_handle(a.result);
+  a = open_request("D:\\protected.txt", 0x80000000u, 7, 4);
+  CHECK(a.error == 183 && a.result); close_handle(a.result);
+  CHECK(disk[1].writes == writes);
+  volumes[1].readonly = false; volumes[1].ro_reasons = reasons;
+  close_handle(h);
+  CHECK(!path_request("D:\\protected.txt", W32_F_DELETE));
+  CHECK(!path_request("D:\\protected-dir", W32_F_RMDIR));
+  puts("PASS fx-cxcderr FAT write protection: path and existing-handle mutations 19, reads preserved, zero writes");
+}
 static void comm_transport(void) {
   char path[CIUKI_PATH_MAX],full[FS_PATH_BYTES];
   CHECK(!w32_native_path(client,"COM1:",path,full) && !strcmp(path,"/dev/com1"));
@@ -237,10 +356,23 @@ static void comm_transport(void) {
   CHECK(!w32_file_call(client_thread,&a) && !a.error);
   mask=0;CHECK(!ua_write(client->memory,USER,&mask,4));a.flags=3;
   CHECK(!w32_file_call(client_thread,&a) && !a.error);
-  CHECK(!ua_read(client->memory,&mask,USER,4) && mask==0x19);
+  CHECK(!ua_read(client->memory,&mask,USER,4) && mask==0x19 && comm_mask_seen==0x19);
+  struct ciuki_com_purge purge={1,sizeof(purge),CIUKI_COM_PURGE_RXCLEAR,0};
+  CHECK(!ua_write(client->memory,USER,&purge,sizeof(purge)));
+  a=(struct ciuki_w32_file_args){.action=W32_F_COMM,.handle=h,.flags=COM_PURGE,.buffer=USER,.bytes=sizeof(purge)};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && comm_purge_seen==CIUKI_COM_PURGE_RXCLEAR);
+  struct ciuki_com_event ev={1,sizeof(ev),0,0,CIUKI_COM_WAIT_FOREVER,0};
+  CHECK(!ua_write(client->memory,USER,&ev,sizeof(ev)));
+  a=(struct ciuki_w32_file_args){.action=W32_F_COMM,.handle=h,.flags=COM_WAIT_EVENT,.buffer=USER,.bytes=sizeof(ev)};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error);
+  CHECK(!ua_read(client->memory,&ev,USER,sizeof(ev)) && ev.events==(CIUKI_COM_EV_RXCHAR|CIUKI_COM_EV_CTS));
+  ev.timeout_ms=0;CHECK(!ua_write(client->memory,USER,&ev,sizeof(ev)));
+  a.error=0;CHECK(!w32_file_call(client_thread,&a) && a.error==33);   /* nothing recorded: polled */
+  a.bytes--;a.error=0;CHECK(!w32_file_call(client_thread,&a) && a.error==87);
   d->node->kind=kind;d->com_generation=0;close_handle(h);
   CHECK(!path_request("C:\\comm-wire.tmp",W32_F_DELETE));
   puts("PASS fx-hlutils COM namespace, retained handles, copied native records, size validation and masks");
+  puts("PASS fx-gap61 w32r2 SetCommMask driver mask, PurgeComm and the blocking WaitCommEvent record");
 }
 static struct ciuki_w32_file_info handle_info(uint32_t h) {
   struct ciuki_w32_file_args a = {.action = W32_F_STAT, .handle = h,
@@ -249,6 +381,127 @@ static struct ciuki_w32_file_info handle_info(uint32_t h) {
   CHECK(!w32_file_call(client_thread, &a) && !a.error);
   CHECK(!ua_read(client->memory, &info, USER2, sizeof(info)));
   return info;
+}
+/* fx-cxrevcd: old provider nodes must never borrow a replacement CD's
+ * identity, even when the mount object and directory offsets are reused. */
+static void cd_identity(void) {
+  FILE *disc=fopen("build/host/optical/fixture-0.iso","rb"); CHECK(disc);
+  CHECK(!fseek(disc,0,SEEK_END)); long bytes=ftell(disc); CHECK(bytes>0);
+  struct blkdev dev={.read=native_optical_read,.write=native_optical_write,
+      .capacity=(uint64_t)bytes/2048,.sector_size=2048,.media_generation=1,.ctx=disc};
+  struct fs_ro_volume ro;
+  CHECK(!fs_ro_mount(&ro,&iso9660_ops,&cache,&dev,0,dev.capacity));
+  CHECK(!vfs_attach_ro(&vfs,4,&ro));
+  struct ciuki_w32_disk_info volume;
+  CHECK(!disk_request("E:\\",&volume) && volume.type==5 && volume.filesystem_flags==0x80004u);
+  struct ciuki_w32_file_args a=open_request("E:\\DATA\\ODD.BIN",0x80000000u,7,3); CHECK(!a.error);
+  uint32_t old=a.result;
+  struct ciuki_w32_file_info first=handle_info(old);
+  CHECK(first.file_id && first.volume_serial==volume.serial);
+  ro.volume_serial=0; ro.volume_serial_valid=true;
+  CHECK(!disk_request("E:\\",&volume) && !volume.serial && ro.volume_identity);
+  CHECK(!handle_info(old).volume_serial);
+  /* The mounted hierarchy supplies flags, independently of drive type. */
+  ro.filesystem_flags=0x80000u;
+  CHECK(!disk_request("E:\\",&volume) && volume.type==5 && volume.filesystem_flags==0x80000u);
+  for(unsigned phase=0;phase<3;phase++) {
+    if(!phase) dev.media_generation++; /* surprise removal, still attached */
+    else if(phase==1) {
+      CHECK(!fs_ro_mount(&ro,&iso9660_ops,&cache,&dev,0,dev.capacity));
+      CHECK(!vfs_attach_ro(&vfs,4,&ro));
+      ro.volume_serial=0x87654321; ro.volume_serial_valid=true;
+      a=open_request("E:\\DATA\\ODD.BIN",0x80000000u,7,3); CHECK(!a.error);
+      struct ciuki_w32_file_info fresh=handle_info(a.result);
+      CHECK(fresh.file_id==first.file_id && fresh.volume_serial==0x87654321);
+      close_handle(a.result);
+    } else {
+      /* Test binding independently of the generation guard. */
+      struct px_node *node=handles[old/4]->u.file.description->node;
+      bool linked=node->linked; node->linked=true;
+      node->generation=vfs.generation[4];
+      struct fs_ro_volume replacement=ro;
+      vfs_lock(&vfs,0); vfs.ro_volumes[4]=&replacement; vfs_unlock(&vfs);
+      a=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=old,.buffer=USER2,.bytes=sizeof(first)};
+      CHECK(!w32_file_call(client_thread,&a) && a.error==1117);
+      vfs_lock(&vfs,0); vfs.ro_volumes[4]=&ro; vfs_unlock(&vfs);
+      node->linked=linked;
+      break;
+    }
+    struct ciuki_w32_file_info sentinel; memset(&sentinel,0x5a,sizeof(sentinel));
+    CHECK(!ua_write(client->memory,USER2,&sentinel,sizeof(sentinel)));
+    a=(struct ciuki_w32_file_args){.action=W32_F_STAT,.handle=old,.buffer=USER2,.bytes=sizeof(first)};
+    CHECK(!w32_file_call(client_thread,&a) && a.error==1117);
+    struct ciuki_w32_file_info after; CHECK(!ua_read(client->memory,&after,USER2,sizeof(after)));
+    CHECK(!memcmp(&after,&sentinel,sizeof(after)));
+  }
+  close_handle(old); CHECK(!vfs_detach(&vfs,4)); fclose(disc);
+  puts("PASS fx-cxrevcd CD identity: mounted Unicode flags, valid zero serial, stale generation and binding refused without copying identity");
+}
+/* fx-q3resp: large sequential ReadFile through the production Win32 relay,
+ * POSIX description, FAT and adaptive shared cache. Transport costs use the
+ * T23 alpha trial's worst 106 ms command, without a guest or real sleep. */
+static unsigned sequential_commands, sequential_model_ms;
+static bool sequential_probe;
+static int (*sequential_disk_read)(struct blkdev *,uint64_t,uint32_t,void *);
+static int sequential_read_probe(struct blkdev *dev,uint64_t lba,uint32_t n,void *buf) {
+  if (sequential_probe) {
+    CHECK(!vfs.active && !(vfs.reserved&vfs_drive_mask(2)));
+    CHECK(n<=BLKDEV_READ_SECTORS);
+    sequential_commands++;sequential_model_ms+=T23A_SERVICE_MS;
+  }
+  return sequential_disk_read(dev,lba,n,buf);
+}
+static void sequential_win32_reads(void) {
+  enum { block=65536, bytes=2*1024*1024 };
+  static uint8_t data[block], result[block];
+  for(unsigned i=0;i<block;i++)data[i]=(uint8_t)(i*37u+(i>>9));
+  int fd=file_open(client,"/WINDOWS/SEQUENTIAL.BIN",O_CREAT|O_RDWR,0666);CHECK(fd>=0);
+  for(unsigned i=0;i<bytes/block;i++) CHECK(io(fd,data,block,true,false,0)==block);
+  CHECK(!file_close(client,fd) && !cache_barrier(&cache,&disk[0].dev));
+  CHECK(!cache_adaptive_enable(&cache,28672));
+  struct ciuki_w32_file_args a=open_request("C:\\WINDOWS\\SEQUENTIAL.BIN",0x80000000u,7,3);
+  CHECK(!a.error);uint32_t h=a.result;
+  struct file_description *d=handles[h/4]->u.file.description;
+  struct ciuki_mmap_args map={.size=sizeof(map),.length=2*block,.prot=PROT_READ|PROT_WRITE,.flags=MAP_PRIVATE|MAP_ANONYMOUS,.fd=-1};
+  uint32_t user=(uint32_t)ua_mmap(client->memory,&map);CHECK((int32_t)user>0);
+  cache_invalidate(&cache,&disk[0].dev,false);
+  sequential_disk_read=disk[0].dev.read;disk[0].dev.read=sequential_read_probe;sequential_probe=true;
+  probe_win32_allocs=true;
+  uint64_t useful=cache.prefetch_useful, prefetch=cache.prefetch_commands;
+  for(unsigned pos=0;pos<bytes;pos+=block) {
+    a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=block};
+    CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==block);
+    CHECK(!d->win32_relay_active && !ua_read(client->memory,result,user,block));
+    CHECK(!memcmp(data,result,block) && d->position==pos+block);
+    while(cache_prefetch_tick(&cache)) {}
+  }
+  CHECK(d->lock_description.stream.cache==&cache);
+  CHECK(cache.prefetch_useful>useful && cache.prefetch_commands>prefetch);
+  CHECK(d->lock_description.stream.window_bytes<=CACHE_PREFETCH_MAX && sequential_commands);
+  a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=block};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && !a.result);
+  /* Seek cancels old speculation; a two-chunk ReadFile still completes its
+   * full requested count and leaves one shared synchronous position. */
+  a=(struct ciuki_w32_file_args){.action=W32_F_SEEK,.handle=h};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error);
+  a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=2*block};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==2*block && d->position==2*block);
+  /* A 4-byte seek/read into the resident working set must make no device
+   * call, barrier or timed wait. Charge the real hash probes at 1 us and
+   * copies at 1 us/sector, matching the bounded cache-work qualification. */
+  unsigned reads=disk[0].read_calls,flushes=disk[0].flush_calls;
+  uint64_t probes=cache.lookup_probes;
+  a=(struct ciuki_w32_file_args){.action=W32_F_READ,.handle=h,.buffer=user,.bytes=4,.flags=0x10000u};
+  CHECK(!w32_file_call(client_thread,&a) && !a.error && a.result==4);
+  uint64_t model_us=cache.lookup_probes-probes+1;
+  CHECK(disk[0].read_calls==reads && disk[0].flush_calls==flushes && !observed_read_wait);
+  CHECK(observed_read_hits && model_us<1000);
+  printf("PASS fx-q3shortcut warm Win32 read bytes=4 model_us=%llu cache_hits=%u device_reads=0 barriers=0 waits=0\n",(unsigned long long)model_us,observed_read_hits);
+  uint64_t hits=cache.prefetch_useful-useful, commands=cache.prefetch_commands-prefetch;
+  close_handle(h);CHECK(!cache.streams);probe_win32_allocs=false;CHECK(relay_buffer_max==block);sequential_probe=false;disk[0].dev.read=sequential_disk_read;
+  CHECK(!ua_munmap(client->memory,user,2*block));
+  printf("PASS fx-q3resp sequential Win32 bytes=%u block=%u data_io_drive_holds=0 commands=%u modeled_io_ms=%u service_ms=%u prefetch_commands=%llu useful_bytes=%llu final_close_streams=0 relay_buffer_max=%u\n",
+      bytes,block,sequential_commands,sequential_model_ms,T23A_SERVICE_MS,(unsigned long long)commands,(unsigned long long)hits,relay_buffer_max);
 }
 static void amendment_file_identity(void) {
   const char *long_name = "C:\\WINDOWS\\Identity File.wav";
@@ -398,8 +651,292 @@ static void amendment_files(void) {
   close_handle(h);
   puts("PASS amendment common owner locks shared high ranges delete sharing pending-close protected-handle rename");
 }
+
+/* fx-gap61 w32r3: FindFirstChangeNotification service (W32_F_WATCH). One
+ * waitable change object per watch; the production VFS hook signals it for a
+ * Win32, a native (POSIX) and a legacy (DOS) mutation alike. */
+static uint32_t watch_request(const char *path,uint32_t filter,bool subtree,uint32_t *h) {
+  put_path(USER,path);
+  struct ciuki_w32_file_args a={.action=W32_F_WATCH,.path=USER,.flags=filter,.low=subtree};
+  CHECK(!w32_file_call(client_thread,&a));
+  if (!a.error) *h=a.result;
+  return a.error;
+}
+static uint32_t watch_next(uint32_t h) {
+  struct ciuki_w32_file_args a={.action=W32_F_WATCH_NEXT,.handle=h};
+  CHECK(!w32_file_call(client_thread,&a));return a.error;
+}
+static bool watch_signalled(uint32_t h) { return handles[h/4]->signalled; }
+static unsigned vfs_watch_count(void) {
+  unsigned n=0;for(unsigned i=0;i<VFS_WATCHES;i++) n+=vfs.watches[i]!=0;return n;
+}
+static void change_notification(void) {
+  const uint32_t names=VFS_NOTIFY_FILE_NAME|VFS_NOTIFY_DIR_NAME;
+  uint32_t h=0,sub,attr,size;
+  CHECK(!path_request("C:\\WINDOWS\\watchdir",W32_F_MKDIR));
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\inner",W32_F_MKDIR));
+  /* Errors: Windows 98 FindFirstChangeNotification needs an existing listable directory. */
+  CHECK(watch_request("C:\\WINDOWS\\absent",names,false,&h)==3);
+  struct ciuki_w32_file_args f=open_request("C:\\WINDOWS\\watchdir\\plain.txt",0xc0000000u,7,1);CHECK(!f.error);
+  uint32_t plain=f.result;
+  CHECK(watch_request("C:\\WINDOWS\\watchdir\\plain.txt",names,false,&h)==267);
+  CHECK(watch_request("C:\\WINDOWS\\watchdir",0,false,&h)==87);
+  CHECK(watch_request("C:\\WINDOWS\\watchdir",0x200,false,&h)==87);
+  CHECK(watch_next(plain)==6);                      /* not a change handle */
+  CHECK(vfs_watch_count()==0);
+  close_handle(plain);
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\plain.txt",W32_F_DELETE));
+
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,true,&h)&&h);
+  CHECK(handles[h/4]->type==W32_OBJ_CHANGE&&!watch_signalled(h)&&vfs_watch_count()==1);
+  /* Win32 create. */
+  f=open_request("C:\\WINDOWS\\watchdir\\a.txt",0xc0000000u,7,1);CHECK(!f.error);
+  CHECK(watch_signalled(h));uint32_t a_handle=f.result;
+  CHECK(!watch_next(h)&&!watch_signalled(h));       /* FindNextChangeNotification re-arms */
+  /* A write changes size and time, not names: no signal for this filter. */
+  struct ciuki_w32_file_args w={.action=W32_F_WRITE,.handle=a_handle,.buffer=USER2,.bytes=1};
+  CHECK(!w32_file_call(client_thread,&w)&&!w.error&&!watch_signalled(h));
+  close_handle(a_handle);CHECK(!watch_signalled(h));
+  /* Native (POSIX) create reaches the same hook. */
+  int fd=file_open(client,"/WINDOWS/watchdir/native.txt",O_CREAT|O_RDWR,0666);CHECK(fd>=0&&watch_signalled(h));
+  CHECK(!file_close(client,fd));CHECK(!watch_next(h));
+  /* Native rename, then native unlink. */
+  CHECK(!rename_path("/WINDOWS/watchdir/native.txt","/WINDOWS/watchdir/native2.txt")&&watch_signalled(h));CHECK(!watch_next(h));
+  vfs_lock(&vfs,0);CHECK(!px_remove_locked(space,client->cwd,"/WINDOWS/watchdir/native2.txt",false));vfs_unlock(&vfs);
+  CHECK(watch_signalled(h));CHECK(!watch_next(h));
+  /* Legacy (DOS) table create and delete. */
+  struct vfs_table table;CHECK(!vfs_table_init(&vfs,&table,2));
+  int dos=vfs_open(&table,"C:/WINDOWS/watchdir/dos.txt",VFS_READ|VFS_WRITE|VFS_CREATE|VFS_EXCLUSIVE,VFS_DENY_NONE,0);
+  CHECK(dos>=0&&watch_signalled(h));CHECK(!vfs_close(&table,dos));CHECK(!watch_next(h));
+  CHECK(!vfs_delete(&table,"C:/WINDOWS/watchdir/dos.txt")&&watch_signalled(h));CHECK(!watch_next(h));
+  vfs_table_destroy(&table);
+  /* Subtree: a file in a directory below; a directory made below joins the tree. */
+  f=open_request("C:\\WINDOWS\\watchdir\\inner\\deep.txt",0xc0000000u,7,1);CHECK(!f.error&&watch_signalled(h));
+  close_handle(f.result);CHECK(!watch_next(h));
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\inner\\newdir",W32_F_MKDIR)&&watch_signalled(h));CHECK(!watch_next(h));
+  f=open_request("C:\\WINDOWS\\watchdir\\inner\\newdir\\x.txt",0xc0000000u,7,1);CHECK(!f.error&&watch_signalled(h));
+  close_handle(f.result);CHECK(!watch_next(h));
+  /* Outside the watched tree: no signal. */
+  f=open_request("C:\\WINDOWS\\outside.txt",0xc0000000u,7,1);CHECK(!f.error&&!watch_signalled(h));close_handle(f.result);
+  CHECK(!path_request("C:\\WINDOWS\\outside.txt",W32_F_DELETE)&&!watch_signalled(h));
+  /* Other classes: attributes and size/last write through their own filters; a flat watch skips the subtree. */
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",VFS_NOTIFY_ATTRIBUTES,false,&attr));
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",VFS_NOTIFY_SIZE|VFS_NOTIFY_LAST_WRITE,false,&size));
+  CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,false,&sub));
+  CHECK(vfs_watch_count()==4);
+  f=open_request("C:\\WINDOWS\\watchdir\\b.txt",0xc0000000u,7,1);CHECK(!f.error);uint32_t b=f.result;
+  CHECK(!watch_signalled(attr)&&!watch_signalled(size)&&watch_signalled(sub)&&watch_signalled(h));
+  CHECK(!watch_next(sub));CHECK(!watch_next(h));
+  w=(struct ciuki_w32_file_args){.action=W32_F_WRITE,.handle=b,.buffer=USER2,.bytes=1};
+  CHECK(!w32_file_call(client_thread,&w)&&!w.error&&watch_signalled(size)&&!watch_signalled(attr)&&!watch_signalled(sub));
+  close_handle(b);
+  put_path(USER,"C:\\WINDOWS\\watchdir\\b.txt");
+  struct ciuki_w32_file_args at={.action=W32_F_ATTR,.path=USER,.flags=1};
+  CHECK(!w32_file_call(client_thread,&at)&&!at.error&&watch_signalled(attr));
+  CHECK(!watch_next(attr));
+  f=open_request("C:\\WINDOWS\\watchdir\\inner\\sub.txt",0xc0000000u,7,1);CHECK(!f.error);close_handle(f.result);
+  CHECK(!watch_signalled(sub)&&watch_signalled(h));  /* the flat watch does not see below; the subtree one does */
+  CHECK(!watch_next(h));
+  /* A watched handle works with the wait path's readiness test (object_ready reads `signalled`). */
+  CHECK(!path_request("C:\\WINDOWS\\watchdir\\inner\\sub.txt",W32_F_DELETE)&&watch_signalled(h));
+  /* Closing the handle ends the watch; the per-process bound is VFS_WATCH_OWNER. */
+  close_handle(attr);close_handle(size);close_handle(sub);CHECK(vfs_watch_count()==1);
+  uint32_t many[VFS_WATCH_OWNER+1];unsigned made=1;many[0]=h;
+  for(;made<VFS_WATCH_OWNER;made++) CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,false,&many[made]));
+  uint32_t extra=0;CHECK(watch_request("C:\\WINDOWS\\watchdir",names,false,&extra)==8&&!extra);
+  close_handle(many[1]);CHECK(!watch_request("C:\\WINDOWS\\watchdir",names,false,&many[1]));
+  for(unsigned i=0;i<made;i++) close_handle(many[i]);
+  CHECK(vfs_watch_count()==0);
+  puts("PASS fx-gap61 change notification: Win32, native and DOS mutations signal; filters, subtree, re-arm, bounds, close");
+}
+/* fx-areafix2 item 10: the exact sequence of W32CORE.EXE's w32.change_notify
+ * (tests/host/win32/fixtures/w32core_probe.c) on the production service: a
+ * fresh directory under the temporary folder, stale names removed, a names
+ * watch that is quiet at first, CREATE_NEW signals it and it stays signalled
+ * until re-armed, a delete signals again, a second create signals once more. */
+static void probe_change_notification(void) {
+  const uint32_t names=VFS_NOTIFY_FILE_NAME|VFS_NOTIFY_DIR_NAME;
+  uint32_t e=path_request("C:\\WINDOWS\\TEMP",W32_F_MKDIR);CHECK(!e||e==183);
+  e=path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",W32_F_MKDIR);CHECK(!e||e==183);
+  path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\A.TMP",W32_F_DELETE);
+  path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\B.TMP",W32_F_DELETE);
+  uint32_t h=0;
+  CHECK(!watch_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",names,false,&h)&&h);
+  CHECK(!watch_signalled(h));                                          /* step 4 */
+  struct ciuki_w32_file_args f=open_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\A.TMP",0x40000000u,0,1);
+  CHECK(!f.error&&f.result);close_handle(f.result);                    /* step 5 */
+  CHECK(watch_signalled(h));                                           /* steps 6, 7 */
+  CHECK(!watch_next(h)&&!watch_signalled(h));                          /* step 8 */
+  CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\A.TMP",W32_F_DELETE)&&watch_signalled(h));   /* step 9 */
+  CHECK(!watch_next(h));                                               /* step 10 */
+  f=open_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\B.TMP",0x40000000u,0,1);
+  CHECK(!f.error&&f.result);close_handle(f.result);CHECK(watch_signalled(h));   /* steps 11, 12 */
+  CHECK(!watch_next(h));                                               /* step 13 */
+  close_handle(h);
+  CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP\\B.TMP",W32_F_DELETE));
+  CHECK(!path_request("C:\\WINDOWS\\TEMP\\W32CN.TMP",W32_F_RMDIR));
+  puts("PASS fx-areafix2 W32CORE change-notification sequence");
+}
+/* fx-scinst: the [win32] file-fail record of failing Win32 file calls. */
+static char fail_lines[64][256];
+static unsigned fail_seen;
+static bool fail_capture;
+void w32_fail_observer(const char *line) {
+  if (!fail_capture) return;
+  if (fail_seen < sizeof(fail_lines) / sizeof(*fail_lines)) snprintf(fail_lines[fail_seen], sizeof(*fail_lines), "%s", line);
+  fail_seen++;
+}
+static void fail_reset(void) {
+  memset(g_current->w32_fail_key, 0, sizeof(g_current->w32_fail_key));
+  memset(g_current->w32_fail_repeats, 0, sizeof(g_current->w32_fail_repeats));
+  g_current->w32_fail_next = 0;
+}
+static const char *fail_find(unsigned from, const char *a, const char *b) {
+  for (unsigned i = from; i < fail_seen && i < sizeof(fail_lines) / sizeof(*fail_lines); i++)
+    if (strstr(fail_lines[i], a) && (!b || strstr(fail_lines[i], b))) return fail_lines[i];
+  return 0;
+}
+static void file_fail_records(void) {
+  fail_capture = true; fail_seen = 0;
+  fail_reset();
+  CHECK(path_request("C:\\WINDOWS", W32_F_MKDIR) == 183);                       /* exists: a failure, recorded */
+  CHECK(fail_seen == 1 && strstr(fail_lines[0], "[win32] file-fail pid=") &&
+        strstr(fail_lines[0], " api=CreateDirectory action=12 error=183 path=\"C:\\WINDOWS\" id="));
+  /* GetFileAttributes: a missing name in an existing folder is ERROR_FILE_NOT_FOUND, a name below a
+   * missing folder ERROR_PATH_NOT_FOUND (the StarCraft install folder checks). */
+  struct ciuki_w32_file_info info;
+  put_path(USER, "C:\\WINDOWS\\Starcraft");
+  struct ciuki_w32_file_args a = {.action = W32_F_STAT, .path = USER, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 2);
+  CHECK(fail_seen == 2 && strstr(fail_lines[1], " api=GetFileAttributes action=7 error=2 path=\"C:\\WINDOWS\\"));
+  put_path(USER, "C:\\No Such Folder\\Starcraft");
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .path = USER, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 3);
+  CHECK(fail_seen == 3 && strstr(fail_lines[2], " api=GetFileAttributes action=7 error=3 path=") &&
+        strstr(fail_lines[2], "Starcraft\""));
+  /* CreateFile of a missing file names the API, access, disposition, flags and sharing. */
+  CHECK(open_request("C:\\WINDOWS\\absent.dat", 0x80000000u, 1, 3).error == 2);
+  CHECK(fail_seen == 4 && strstr(fail_lines[3], " api=CreateFile action=1 error=2 path=") &&
+        strstr(fail_lines[3], " access=80000000 disposition=3 flags=0 share=1 id="));
+  /* Not failures: OPEN_ALWAYS of an existing file (183) and the end of a FindNextFile enumeration (18). */
+  struct ciuki_w32_file_args opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 2);
+  CHECK(!opened.error); close_handle(opened.result);
+  opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 4);
+  CHECK(opened.error == 183 && opened.result); close_handle(opened.result);
+  put_path(USER, "C:\\WINDOWS\\fail.tmp");
+  a = (struct ciuki_w32_file_args){.action = W32_F_FIRST, .path = USER, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result);
+  uint32_t find = a.result;
+  a = (struct ciuki_w32_file_args){.action = W32_F_NEXT, .handle = find, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 18);
+  close_handle(find);
+  CHECK(fail_seen == 4);
+  /* fx-scrun: a call on a handle names the handle's file and the API KERNEL32 asked for (W32_STAT_*):
+   * ReadFile on a write-only handle (ERROR_ACCESS_DENIED), GetFileType/GetFileSize of a handle that
+   * is no file (ERROR_INVALID_HANDLE, handle= only). */
+  opened = open_request("C:\\WINDOWS\\fail.tmp", 0x40000000u, 0, 3);
+  CHECK(!opened.error && opened.result);
+  a = (struct ciuki_w32_file_args){.action = W32_F_READ, .handle = opened.result, .buffer = USER2, .bytes = 4};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 5);
+  CHECK(fail_seen == 5 && strstr(fail_lines[4], " api=ReadFile action=2 error=5 path=\"C:\\WINDOWS\\fail.tmp\" handle="));
+  close_handle(opened.result);
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .handle = 0x1234, .flags = W32_STAT_TYPE, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 6);
+  CHECK(fail_seen == 6 && strstr(fail_lines[5], " api=GetFileType action=7 error=6 handle=1234 id=") && !strstr(fail_lines[5], "path="));
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .handle = 0x1234, .flags = W32_STAT_SIZE, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 6);
+  CHECK(fail_seen == 7 && strstr(fail_lines[6], " api=GetFileSize action=7 error=6 handle=1234 "));
+  a = (struct ciuki_w32_file_args){.action = W32_F_STAT, .handle = 0x1234, .buffer = USER2, .bytes = sizeof(info)};
+  CHECK(!w32_file_call(client_thread, &a) && a.error == 6);
+  CHECK(fail_seen == 8 && strstr(fail_lines[7], " api=GetFileInformationByHandle action=7 error=6 handle=1234 "));
+  /* fx-scrun: identical failures fold into a count, distinct ones are never dropped. Ten DeleteFile
+   * of one missing file: one record, nine folded. */
+  fail_reset();
+  unsigned base = fail_seen;
+  for (unsigned i = 0; i < 10; i++) CHECK(path_request("C:\\WINDOWS\\NOFILE.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base + 1 && strstr(fail_lines[base], " api=DeleteFile action=10 error=2 ") &&
+        !strstr(fail_lines[base], "repeated="));
+  char id[16];
+  const char *at = strstr(fail_lines[base], " id=");
+  CHECK(at && sscanf(at, " id=%8s", id) == 1);
+  /* Twelve distinct failures (more than the eight slots): twelve records; the eighth reuses the
+   * NOFILE.TXT slot, whose nine folded repeats are published first (file-fail-repeat, same id). */
+  for (unsigned i = 0; i < 12; i++) {
+    char path[64]; snprintf(path, sizeof(path), "C:\\WINDOWS\\MISSING%u.TXT", i);
+    CHECK(path_request(path, W32_F_DELETE) == 2);
+  }
+  CHECK(fail_seen == base + 1 + 12 + 1);
+  const char *repeat = fail_find(base, "[win32] file-fail-repeat pid=", " repeated=9");
+  CHECK(repeat && strstr(repeat, " api=DeleteFile action=10 error=2 ") && strstr(repeat, id));
+  for (unsigned i = 0; i < 12; i++) {
+    char name[32]; snprintf(name, sizeof(name), "MISSING%u.TXT\"", i);
+    CHECK(fail_find(base, " api=DeleteFile ", name));
+  }
+  /* The same failure after its window: a record carrying the repeats folded since the last one. */
+  base = fail_seen;
+  for (unsigned i = 0; i < 4; i++) CHECK(path_request("C:\\WINDOWS\\MISSING11.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base);
+  for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) g_current->w32_fail_ms[i] -= W32_FAIL_WINDOW_MS;
+  CHECK(path_request("C:\\WINDOWS\\MISSING11.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base + 1 && strstr(fail_lines[base], "MISSING11.TXT\"") && strstr(fail_lines[base], " repeated=4"));
+  /* An open count whose window passed is published at the thread's next failure, or when it dies. */
+  base = fail_seen;
+  CHECK(path_request("C:\\WINDOWS\\MISSING11.TXT", W32_F_DELETE) == 2 && fail_seen == base);   /* folded: 1 */
+  for (unsigned i = 0; i < W32_FAIL_SLOTS; i++) g_current->w32_fail_ms[i] -= W32_FAIL_WINDOW_MS;
+  CHECK(path_request("C:\\WINDOWS\\OTHER.TXT", W32_F_DELETE) == 2);
+  CHECK(fail_seen == base + 2 && strstr(fail_lines[base], "file-fail-repeat") && strstr(fail_lines[base], " repeated=1") &&
+        strstr(fail_lines[base + 1], "OTHER.TXT\""));
+  CHECK(path_request("C:\\WINDOWS\\OTHER.TXT", W32_F_DELETE) == 2 && fail_seen == base + 2);
+  w32_fail_flush(g_current);
+  CHECK(fail_seen == base + 3 && strstr(fail_lines[base + 2], "file-fail-repeat") && strstr(fail_lines[base + 2], " repeated=1"));
+  w32_fail_flush(g_current);
+  CHECK(fail_seen == base + 3);
+  /* A long path keeps its tail and the line stays within the record buffer. */
+  char longer[240] = "C:\\WINDOWS";
+  while (strlen(longer) < 200) strcat(longer, "\\Folder Name");
+  strcat(longer, "\\final.txt");
+  base = fail_seen;
+  uint32_t long_error = path_request(longer, W32_F_DELETE);
+  CHECK(long_error == 2 || long_error == 3);
+  CHECK(fail_seen == base + 1 && strlen(fail_lines[base]) < 256 && strstr(fail_lines[base], "path=\"...") &&
+        strstr(fail_lines[base], "final.txt\""));
+  /* fx-cxdesk: both long MoveFile operands share the line budget with id and the folded count. */
+  char destination[240]; strcpy(destination,longer);
+  strcpy(strrchr(destination,'\\')+1,"destination.txt");
+  fail_reset(); base=fail_seen;
+  put_path(USER,longer); put_path(USER+512,destination);
+  a=(struct ciuki_w32_file_args){.action=W32_F_MOVE,.path=USER,.path2=USER+512};
+  for (unsigned i=0;i<5;i++) { CHECK(!w32_file_call(client_thread,&a) && a.error); }
+  CHECK(fail_seen==base+1);
+  for (unsigned i=0;i<W32_FAIL_SLOTS;i++) g_current->w32_fail_ms[i]-=W32_FAIL_WINDOW_MS;
+  CHECK(!w32_file_call(client_thread,&a) && a.error);
+  CHECK(fail_seen==base+2);
+  const char *move=fail_lines[base+1];
+  CHECK(strlen(move)<sizeof(fail_lines[0]) && strstr(move," api=MoveFile ") &&
+        strstr(move," path=\"...") && strstr(move,"final.txt\"") && strstr(move," to=\"...") &&
+        strstr(move,"destination.txt\"") && strstr(move," id=") && strstr(move," repeated=4"));
+  puts("PASS fx-cxdesk long MoveFile record: both filename tails, closed quotes, id and repeated=4 retained");
+  /* fx-scrun: a folder opened without FILE_FLAG_BACKUP_SEMANTICS is ERROR_ACCESS_DENIED also while
+   * another handle holds it without sharing (the StarCraft installer's C:\\Programs got 32). */
+  put_path(USER, "C:\\WINDOWS");
+  a = (struct ciuki_w32_file_args){.action = W32_F_OPEN, .path = USER, .access = 0x80000000u, .share = 0,
+                                    .disposition = 3, .flags = 0x02000000u};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error && a.result);
+  uint32_t folder = a.result;
+  CHECK(open_request("C:\\WINDOWS", 0xc0000000u, 3, 3).error == 5);
+  CHECK(open_request("C:\\WINDOWS", 0x80000000u, 0, 3).error == 5);
+  close_handle(folder);
+  CHECK(path_request("C:\\WINDOWS\\fail.tmp", W32_F_DELETE) == 0);
+  fail_capture = false;
+  puts("PASS fx-scinst file-fail records: API, error, path, exclusions; GetFileAttributes 2/3");
+  puts("PASS fx-scrun file-fail records: handle paths, W32_STAT_* API names, identical failures folded "
+       "(repeated=, file-fail-repeat), distinct never dropped; folder open stays 5 under a share conflict");
+}
+#ifdef CHAINCACHE_PATHS
+#define main kernel32_fixture_main
+#endif
 int main(int argc, char **argv) {
-  CHECK(argc == 3);
+  CHECK(argc == 5);
   ram = calloc(HOST_PAGES, PAGE_SIZE);
   CHECK(ram);
   controller.state = T_RUNNING;
@@ -446,6 +983,19 @@ int main(int argc, char **argv) {
     CHECK(refused.error==5&&!refused.result);
   }
   CHECK(path_request("C:\\System", W32_F_MKDIR) == 5);
+  /* fx-installers: OPEN_ALWAYS for reading an existing protected (or CD)
+   * file opens it; creating a missing one is still a refused write. The
+   * pinned system face is placed through the kernel VFS, as the image does. */
+  {
+    struct vfs_table placed; CHECK(!vfs_table_init(&vfs, &placed, 2));
+    int face=vfs_open(&placed,"C:/WINDOWS/FONTS/LiberationMono-Italic.ttf",VFS_READ|VFS_WRITE|VFS_CREATE,VFS_DENY_NONE,0);
+    CHECK(face>=0 && !vfs_close(&placed,face)); vfs_table_destroy(&placed);
+    struct ciuki_w32_file_args shared=open_request("C:\\WINDOWS\\FONTS\\LiberationMono-Italic.ttf",0x80000000u,1,4);
+    CHECK(shared.error==183 && shared.result);close_handle(shared.result);  /* ERROR_ALREADY_EXISTS */
+    CHECK(open_request("C:\\System\\absent.dat",0x80000000u,1,4).error==5);
+    CHECK(open_request("C:\\WINDOWS\\FONTS\\LiberationMono-Italic.ttf",0xc0000000u,1,4).error==5);
+    CHECK(open_request("C:\\WINDOWS\\FONTS\\LiberationMono-Italic.ttf",0x80000000u,1,2).error==5);
+  }
   /* q3exec4: Installer VISE creates a product tree one component at a
    * time with a trailing backslash (C:\Q3Ademo\, C:\Q3Ademo\demoq3\);
    * a path rooted on the current drive (\demoq3\) is a directory of C:. */
@@ -461,9 +1011,17 @@ int main(int argc, char **argv) {
     vfs_table_destroy(&t);
   }
   amendment_file_identity();
+  cd_identity();
   empty_drives_by_identity();
+  readonly_media_errors(argv[3]);
+  readonly_media_errors(argv[4]);
+  fat_write_protection_errors();
   amendment_files();
+  change_notification();
+  probe_change_notification();
   delete_attr_race();
+  file_fail_records();
+  sequential_win32_reads();
   struct ciuki_w32_file_args a =
       open_request("C:\\WINDOWS\\Long File.txt", 0xc0000000u, 1, 1);
   CHECK(!a.error && a.result);
@@ -568,6 +1126,16 @@ int main(int argc, char **argv) {
   h = a.result;
   close_handle(h);
   CHECK(!path_request("C:\\WINDOWS\\subdir", W32_F_MKDIR));
+  /* fx-acc10 (acc-t23 run 8c8c0301): CreateDirectory of an existing
+   * directory fails with ERROR_ALREADY_EXISTS (183), as Windows documents
+   * and Wine maps STATUS_OBJECT_NAME_COLLISION; NSIS 2.51 EW_CREATEDIR
+   * creates each component of $INSTDIR and fails on any other code (the
+   * fixture installer exited 2 on ERROR_FILE_EXISTS for C:\Program Files).
+   * CREATE_NEW on an existing file keeps ERROR_FILE_EXISTS (80). */
+  CHECK(path_request("C:\\WINDOWS\\subdir", W32_F_MKDIR) == 183);
+  CHECK(path_request("C:\\WINDOWS", W32_F_MKDIR) == 183);
+  CHECK(path_request("C:\\WINDOWS\\LONGFI~1.TXT", W32_F_MKDIR) == 183);
+  CHECK(open_request("C:\\WINDOWS\\Long File.txt", 0x40000000u, 0, 1).error == 80);
   CHECK(!path_request("C:\\WINDOWS\\subdir", W32_F_CHDIR));
   put_path(USER, ".. \\Long File.txt. ");
   a = (struct ciuki_w32_file_args){.action = W32_F_STAT,
@@ -585,6 +1153,27 @@ int main(int argc, char **argv) {
   CHECK(path_request("C:\\System\\x", W32_F_DELETE) == 5 &&
         disk[0].writes == writes);
   CHECK(!path_request("D:\\Fixture dir", W32_F_CHDIR));
+  /* fx-dlgdir: the installer switches bare drive letters, not roots.
+   * Both directions must remember their own directory; FULLPATH on C:
+   * must not disturb the active D: directory. */
+  put_path(USER, "C:");
+  a = (struct ciuki_w32_file_args){.action = W32_F_FULLPATH, .path = USER,
+                                   .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  char remembered[260];
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "C:\\WINDOWS"));
+  a = (struct ciuki_w32_file_args){.action = W32_F_CWD, .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "D:\\Fixture dir"));
+  CHECK(!path_request("C:", W32_F_CHDIR));
+  a = (struct ciuki_w32_file_args){.action = W32_F_CWD, .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "C:\\WINDOWS"));
+  CHECK(!path_request("D:", W32_F_CHDIR));
+  a = (struct ciuki_w32_file_args){.action = W32_F_CWD, .buffer = USER2, .bytes = 260};
+  CHECK(!w32_file_call(client_thread, &a) && !a.error);
+  CHECK(!ua_read(client->memory, remembered, USER2, a.result) && !strcmp(remembered, "D:\\Fixture dir"));
+  puts("PASS fx-dlgdir per-drive current directories: bare C:/D: switch and fullpath preserve independent paths");
   put_path(USER, "C:Long File.txt");
   a = (struct ciuki_w32_file_args){.action = W32_F_STAT,
                                    .path = USER,
@@ -624,3 +1213,7 @@ int main(int argc, char **argv) {
        "directories find");
   return 0;
 }
+
+#ifdef CHAINCACHE_PATHS
+#undef main
+#endif

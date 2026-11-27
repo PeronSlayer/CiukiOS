@@ -18,8 +18,13 @@ disk_read:
     xor ecx, ecx
 .search:
     mov si, cx
-    shl si, 2
-    cmp edx, [gs:cv_targets+si]
+    add si, cx
+    add si, cx
+    movzx edi, word [gs:cv_targets+si]
+    movzx ebp, byte [gs:cv_targets+si+2]
+    shl ebp, 16
+    or edi, ebp
+    cmp edx, edi
     jne .next
     mov eax, ecx
     shl eax, 1
@@ -35,6 +40,7 @@ disk_read:
     ret
 disk_raw:
     call progress_require
+    mov byte [disk_status], 0
     pushad
     mov [disk_dap+8], eax
     mov [disk_dap+4], bx
@@ -88,6 +94,7 @@ disk_raw:
     call progress_require
     ret
 .failed:
+    mov byte [disk_status], 1
     cmp byte [disk_op], 0
     jne .ok
 disk_error:
@@ -96,6 +103,7 @@ disk_error:
 disk_msg db 'L:DISK',0
 disk_edd db 0
 disk_op db 0
+disk_status db 0
 disk_spt dw 0
 disk_heads dw 0
 align 4, db 0
@@ -128,9 +136,10 @@ fat_mount:
     inc ax
     mov [disk_heads], ax
 .bpb:
+    call resize_replay             ; fx-diskresize: before any sector of C:
     mov eax, [B(partition_lba)]
-    cmp eax, 2048
-    jne fat_error
+    cmp eax, 49                    ; the fixed 48-sector loader must fit
+    jb fat_error
     mov bx, sector
     call disk_read
     call cv_init
@@ -163,7 +172,8 @@ fat_mount:
     mov eax, [sector+32]
 .total:
     mov [volume_sectors], eax
-    cmp eax, [fs:0x7ca]
+    call partition_sectors         ; fx-ldrresize: never FS-relative
+    cmp eax, ecx
     ja fat_error
     add eax, [B(partition_lba)]
     jc fat_error
@@ -257,6 +267,7 @@ fat_mount:
     test byte [found_attr], 0x10
     jz fat_error
     mov [system_cluster], eax
+    call layout_floor_check
     ret
 fat_error:
     mov si, fat_msg
@@ -282,6 +293,19 @@ root_sectors dd 0
 root_lba dd 0
 found_attr db 0
 found_size dd 0
+
+; fx-ldrresize: ECX = the length of the relocated MBR's first entry (0:07CA,
+; the partition the loader boots from), read through an explicit zero
+; segment. FS is not 0 here: platform_collect's firmware scans leave it on the
+; segment where the RSDP was found (F000h on the trial machine), and a check
+; against a BIOS ROM dword let a 1 GiB C: boot but refused it at 9.8 GiB.
+partition_sectors:
+    push fs
+    xor ecx, ecx
+    mov fs, cx
+    mov ecx, [fs:0x7ca]
+    pop fs
+    ret
 
 cluster_validate:
     cmp eax, 2

@@ -56,6 +56,22 @@ struct u32_graphics {
                             const void *, UINT);
   int(W32API *clip_box)(DWORD, RECT *); /* fx-hlrun: ScrollDC */
   DWORD(W32API *display_dc)(void); /* fx-hlrun: the screen DC */
+  BOOL(W32API *extent_w)(DWORD,const WCHAR *,int,U32SIZE *);
+  int(W32API *device_caps)(DWORD,int);
+  int(W32API *save_dc)(DWORD);
+  BOOL(W32API *restore_dc)(DWORD,int);
+  int(W32API *intersect_clip_rect)(DWORD,int,int,int,int);
+  /* fx-ddraw8: LoadImage(LR_CREATEDIBSECTION) (Wine 10.0 BITMAP_Load). */
+  DWORD(W32API *dib_section)(DWORD, const void *, UINT, void **, HANDLE, DWORD);
+  int(W32API *set_dib_bits)(DWORD, DWORD, UINT, UINT, const void *, const void *, UINT);
+  /* fx-ddraw8b: CopyImage(LR_CREATEDIBSECTION) and LoadImage with a requested
+   * size (Wine 10.0 cursoricon.c CopyImage, BITMAP_Load). */
+  int(W32API *get_dib_bits)(DWORD, DWORD, UINT, UINT, void *, void *, UINT);
+  int(W32API *stretch_dib_bits)(DWORD, int, int, int, int, int, int, int, int, const void *,
+                                const void *, UINT, DWORD);
+  int(W32API *stretch_mode)(DWORD, int);
+  DWORD(W32API *compatible_bitmap)(DWORD, int, int);
+  BOOL(W32API *system_brush)(DWORD, DWORD); /* fx-syscolor, optional: w32_gdi_system_brush */
 };
 const struct u32_graphics *u32_graphics(void);
 int u32_stricmp(const char *, const char *);
@@ -80,6 +96,8 @@ HDC u32_band_dc(struct u32_window *, RECT, struct u32_window **);
 void u32_band_release(struct u32_window *, HDC);
 /* Non-client bands owned by the personality (menu bar, scroll bars). */
 void u32_nonclient(struct u32_window *, int *top, int *right, int *bottom);
+void u32_nonclient_size(struct u32_window *, LONG width, LONG height, int *top, int *right,
+                        int *bottom);
 POINT u32_surface_origin(struct u32_window *);
 void u32_surface_size(struct u32_window *, UINT *, UINT *);
 void u32_paint_frame(HWND);
@@ -101,6 +119,8 @@ int u32_dialog_long(HWND, int, LONG *, BOOL);
 void u32_dialog_destroyed(HWND);
 void u32_dialog_focus(HWND, HWND);
 HWND u32_dialog_of(HWND);
+BOOL u32_dialog_control_key(HWND, UINT, BOOL);
+BOOL u32_dialog_sysmnemonic(HWND, UINT);
 int u32_menu_height(struct u32_window *);
 void u32_menu_destroy_window(HWND);
 void u32_menu_paint(struct u32_window *);
@@ -121,6 +141,7 @@ struct u32_template_item {
   UINT data_bytes;
 };
 struct u32_template {
+  UINT diagnostic_kind; /* private: MessageBox vs ordinary dialog */
   BOOL extended, has_font, italic;
   DWORD help, ex, style;
   int x, y, cx, cy, point, weight;

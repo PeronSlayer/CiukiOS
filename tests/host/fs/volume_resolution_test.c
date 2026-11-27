@@ -95,16 +95,17 @@ static ssize_t stream_io(void *cookie,char *buf,size_t n,bool write)
     int e=file_io_locked(d,buf,n,write,false,0,&done);
     vfs_unlock(test_space->vfs);return e ? host_result(e) : (ssize_t)done;
 }
-static ssize_t stream_read(void *s,char *buf,size_t n) { return stream_io(s,buf,n,false); }
-static ssize_t stream_write(void *s,const char *buf,size_t n) { return stream_io(s,(char *)buf,n,true); }
-static int stream_seek(void *cookie,off64_t *off,int whence)
+/* Distinct from the kernel stream callbacks included through fdtable.c. */
+static ssize_t cookie_read(void *s,char *buf,size_t n) { return stream_io(s,buf,n,false); }
+static ssize_t cookie_write(void *s,const char *buf,size_t n) { return stream_io(s,(char *)buf,n,true); }
+static int cookie_seek(void *cookie,off64_t *off,int whence)
 {
     struct stream *s=cookie;int64_t result=0;
     vfs_lock(test_space->vfs,0);
     int e=file_seek_locked(file_fd(&supervisor,s->fd),*off,(uint32_t)whence,&result);
     vfs_unlock(test_space->vfs);*off=result;return host_result(e);
 }
-static int stream_close(void *cookie)
+static int cookie_close(void *cookie)
 {
     struct stream *s=cookie;int e=file_close(&supervisor,s->fd);s->file=NULL;return host_result(e);
 }
@@ -117,7 +118,7 @@ FILE *__wrap_fopen(const char *p,const char *mode)
     if (fd<0) return NULL;
     for (unsigned i=0;i<ARRAY_SIZE(streams);i++) if (!streams[i].file) {
         struct stream *s=&streams[i];s->fd=fd;
-        s->file=fopencookie(s,mode,(cookie_io_functions_t){stream_read,stream_write,stream_seek,stream_close});
+        s->file=fopencookie(s,mode,(cookie_io_functions_t){cookie_read,cookie_write,cookie_seek,cookie_close});
         CHECK(s->file);return s->file;
     }
     CHECK(false);return NULL;
@@ -179,6 +180,16 @@ int main(int argc,char **argv)
     FILE *iso=fopen(argv[4],"rb");CHECK(iso);CHECK(!fseek(iso,0,SEEK_END));long size=ftell(iso);CHECK(size>0);
     struct blkdev cd={.read=cd_read,.write=cd_write,.flush=cd_flush,.ctx=iso,.capacity=(uint64_t)size/2048,.sector_size=2048,.media_generation=1};
     CHECK(storage_add_ro(s,2,&cd,0)==3);CHECK(s->vfs.ro_volumes[3]==&s->optical[2]);
+    /* fx-accinst: DOS_RUN needs the mounted disc's real 8.3 alias through
+     * native file metadata, including on a read-only provider. */
+    int cd_fd=file_open(&supervisor,"/mnt/d/README.TXT",O_RDONLY,0);CHECK(cd_fd>=3);
+    struct ciuki_file_info cd_info={.version=CIUKI_FILE_INFO_VERSION,.size=sizeof(cd_info)};
+    vfs_lock(test_space->vfs,0);
+    OK(px_file_info_get_locked(file_fd(&supervisor,cd_fd)->node,&cd_info));
+    vfs_unlock(test_space->vfs);
+    CHECK((cd_info.mask&CIUKI_FILE_INFO_SHORT_NAME) && !strcmp(cd_info.short_name,"README.TXT"));
+    CHECK(cd_info.flags&CIUKI_FILE_INFO_READ_ONLY_MEDIUM);
+    OK(file_close(&supervisor,cd_fd));
     OK(vfs_set_drive(&table,3));OK(px_chdir(&supervisor,"/mnt/d"));
     system_opens();
     /* Recognized partition, terminal BPB read fault: retained E: diagnostic,

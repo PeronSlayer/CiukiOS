@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #endif
 #include "casefold.h"
+#include "../../src/shared/native_locations.h"
 
 int reg_fail(int error) { errno = error; return -1; }
 /* Reject invalid UTF-8 before comparison or serialization. */
@@ -352,6 +353,43 @@ int reg_load(struct reg_root *r)
     if (!t) return -1;
     reg_tree_free(r->tree); r->tree = t; return 0;
 }
+/* fx-endsave: CIUKI_PROFILE_SETTINGS names the session's desktop.cfg FILE
+ * (src/kernel/proc/spawn.c: <profile>/Settings/desktop.cfg, read and replaced
+ * by the desktop's settings writer). The personal Desktop root lives beside
+ * it, <profile>/Settings/Desktop.reg; using the file name itself as the
+ * root's directory made "desktop.cfg" a directory and every later save of
+ * the settings file failed with EISDIR (beta-img13 trial, "Settings not
+ * saved: Is a directory (21)" at log-off). out receives the directory that
+ * holds an absolute settings file name. 0, or -1 with errno. */
+static __attribute__((unused)) int reg_settings_directory(const char *settings, char *out, size_t cap)
+{
+    if (!settings || settings[0] != '/' || strstr(settings, "/..")) return reg_fail(EACCES);
+    const char *slash = strrchr(settings, '/');
+    size_t n = (size_t)(slash - settings);
+    if (!slash[1] || !n) return reg_fail(EINVAL);
+    if (n >= cap) return reg_fail(ENAMETOOLONG);
+    memcpy(out, settings, n); out[n] = 0; return 0;
+}
+/* img53L: the settings file of a committed profile of either layout, as the
+ * kernel launch names it (src/kernel/proc/spawn.c CIUKI_PROFILE_SETTINGS):
+ * "/Windows/Profiles/<x>/..." on layout 0, "/CiukiOS/Users/<login>/..." on
+ * the native layout (contract folder 29, P/Settings). Before this the
+ * native spelling failed with EACCES, so every personal Desktop root of a
+ * layout-1 session (startup snapshot, Welcome, desktop selections) was
+ * refused before any file access. A shape check only: the kernel decides
+ * access to the file. 1 when SETTINGS has that shape. */
+int reg_profile_settings_path(const char *settings)
+{
+    if (!settings) return 0;
+    if (!strncmp(settings, "/Windows/Profiles/", 18)) return settings[18] != 0;
+    static const char base[] = "/CiukiOS/Users/";
+    if (strncmp(settings, base, sizeof(base) - 1)) return 0;
+    const char *end = strchr(settings + sizeof(base) - 1, '/');
+    char root[64] = {0};
+    if (!end || !end[1] || (size_t)(end - settings) >= sizeof(root)) return 0;
+    memcpy(root, settings, (size_t)(end - settings));
+    return nl_location_native_root(root);
+}
 struct reg_root *reg_open_root_at(const char *name, const char *directory)
 {
     static const char *const names[] = {"System", "Desktop", "Programs", "Users", "Hardware"};
@@ -359,9 +397,17 @@ struct reg_root *reg_open_root_at(const char *name, const char *directory)
     for (unsigned i = 0; i < 5; i++) if (reg_name_equal(names[i], name)) canonical = names[i];
     if (!canonical || !directory || *directory != '/') { reg_fail(EINVAL); return NULL; }
 #if defined(__CIUKIOS__) && !defined(__linux__)
+    char personal[256];
     if(!strcmp(canonical,"Desktop")&&!strcmp(directory,REG_DIRECTORY)){
-        directory=getenv("CIUKI_PROFILE_SETTINGS");
-        if(!directory||strncmp(directory,"/Windows/Profiles/",18)){reg_fail(EACCES);return NULL;}
+        /* fx-settings-save: the session desktop has CIUKI_PROFILE_SETTINGS
+         * from the kernel; the programs it starts (Control Panel, NetSurf)
+         * receive the same desktop.cfg as CIUKI_SETTINGS. Both name the
+         * user's own profile, so both find the same personal root. */
+        const char *settings=getenv("CIUKI_PROFILE_SETTINGS");
+        if(!reg_profile_settings_path(settings))settings=getenv("CIUKI_SETTINGS");
+        if(!reg_profile_settings_path(settings)){reg_fail(EACCES);return NULL;}
+        if(reg_settings_directory(settings,personal,sizeof(personal)))return NULL;
+        directory=personal;
     }
 #endif
     struct reg_root *r = calloc(1, sizeof(*r)); if (!r) return NULL;
@@ -378,6 +424,7 @@ struct reg_root *reg_open_root_at(const char *name, const char *directory)
     }
 #endif
     if (!r->directory || reg_load(r)) { int e = errno; reg_close_root(r); errno = e; return NULL; }
+    r->fresh = 1;
     return r;
 }
 struct reg_root *reg_open_root(const char *name) { return reg_open_root_at(name, REG_DIRECTORY); }
@@ -385,6 +432,17 @@ void reg_close_root(struct reg_root *r) { if (r) { if(r->remote){reg_remote_clos
 const char *reg_root_name(const struct reg_root *r) { return r ? r->name : NULL; }
 int reg_read_only(const struct reg_root *r) { return r && !strcmp(r->name, "Hardware"); }
 uint64_t reg_generation(struct reg_root *r) { return reg_load(r) ? REG_GENERATION_ERROR : r->tree->generation; }
+/* fx-animfluid: one refresh for a group of reads (registry.h). The trial
+ * machine's Control Panel spent its start in sound_load_at: 20 values, each
+ * get a reg_recover (four failed path operations) plus a whole-file read. */
+int reg_hold(struct reg_root *r)
+{
+    if (!r) return reg_fail(EINVAL);
+    if (!r->held && !(r->fresh && r->tree) && reg_load(r)) return -1;
+    r->fresh = 0; r->held++;
+    return 0;
+}
+void reg_release(struct reg_root *r) { if (r && r->held) r->held--; }
 static int writable(struct reg_root *r, const char *key)
 {
     if (!r || !reg_path_valid(r->name, key)) return reg_fail(EINVAL);
@@ -447,7 +505,8 @@ int reg_create_key(struct reg_root *r, const char *key)
 static struct rk *read_key(struct reg_root *r, const char *key)
 {
     if (!r || !reg_path_valid(r->name, key)) { reg_fail(EINVAL); return NULL; }
-    if (reg_load(r)) return NULL;
+    if (!(r->held && r->tree) && reg_load(r)) return NULL;
+    r->fresh = 0;
     struct rk *k = reg_key(r->tree, key); if (!k) reg_fail(ENOENT); return k;
 }
 static struct rv *read_value(struct reg_root *r, const char *key, const char *name)
@@ -526,7 +585,7 @@ int reg_delete(struct reg_root *r, const char *key, const char *name)
     }
     return reg_commit(r, r->tree, g);
 }
-int reg_export(struct reg_root *r, const char *key, const char *path)
+static int export_check(struct reg_root *r, const char *path)
 {
     if (!path || *path != '/' || !r) return reg_fail(EINVAL);
     /* Reject registry directory aliases too: no . or .. components allowed. */
@@ -537,18 +596,33 @@ int reg_export(struct reg_root *r, const char *key, const char *path)
         int reserved = reg_name_equal(prefix, r->directory) && (path[dir] == '/' || !path[dir]);
         free(prefix); if (reserved) return reg_fail(EACCES);
     }
+    return 0;
+}
+int reg_export(struct reg_root *r, const char *key, const char *path)
+{
+    if (export_check(r, path)) return -1;
     if (!read_key(r, key)) return -1;
     size_t size; char *text = reg_serialise(r->tree, key, &size); if (!text) return -1;
     int result = reg_recover(path, r->name);
     if (!result) result = reg_file_write(path, r->name, text, size, r->tree->generation);
     int e = errno; free(text); errno = e; return result;
 }
+static int import_windows(struct reg_root *, const char *, const char *, int);
+static int import_windows_bytes(struct reg_root *, const char *, uint8_t *, size_t, int);
+#define REG_IMPORT_FILE_MAX (4u << 20)   /* WINREG_FILE_MAX (winreg.h, included below) */
+static int bytes_kind(const uint8_t *, size_t);
 int reg_import(struct reg_root *r, const char *path)
 {
     if (!r || !path || *path != '/') return reg_fail(EINVAL);
     if (writable(r, r->name)) return -1;
-    uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL; char *text; size_t n;
-    if (reg_file_read(path, &text, &n)) return -1;
+    /* One read through the file seam (the broker build's user-file reader), then the
+     * format from the bytes: reg_file_kind's own fopen would bypass that seam. */
+    char *text; size_t n;
+    if (reg_file_read_limit(path, REG_IMPORT_FILE_MAX, &text, &n)) return -1;
+    int kind = bytes_kind((const uint8_t *)text, n);
+    if (kind == REG_FILE_CREG || kind != REG_FILE_NATIVE) return import_windows_bytes(r, r->name, (uint8_t *)text, n, kind == REG_FILE_CREG);
+    if (n > REG_TEXT_MAX) { free(text); return reg_fail(E2BIG); }
+    uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL;
     struct rt *imported = reg_parse(r->name, text, n); free(text); if (!imported) return -1;
     int result = 0;
     for (struct rk *k = imported->keys; k && !result; k = k->next) {
@@ -561,5 +635,186 @@ int reg_import(struct reg_root *r, const char *path)
         else { char *s = realloc(r->tree->comments, a + b + 1); if (!s) result = -1; else { memcpy(s + a, imported->comments, b + 1); r->tree->comments = s; } }
     }
     reg_tree_free(imported); return result ? -1 : reg_commit(r, r->tree, g);
+}
+
+#define WINREG_API static
+#include "winreg.h"
+_Static_assert(REG_IMPORT_FILE_MAX == WINREG_FILE_MAX, "import limit");
+#include "winreg.inc"
+/* ---- Windows interchange (XF-5): REGEDIT4/5 text and CREG hives ------------------------------
+ * Windows keys keep their HKEY_* first component below the open root
+ * ("System\\HKEY_LOCAL_MACHINE\\Software\\X"), so a file imports without loss
+ * and exports back to the same paths. Native keys without such a component
+ * export under HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\<native path>, which
+ * import recognises and strips. Types: REG_SZ <-> string, REG_DWORD <-> int32
+ * (a native bool exports as a DWORD), everything else is kept as binary bytes.
+ * Limits are the native ones; a file beyond them is refused whole. */
+static const char exchange_prefix[] = "HKEY_LOCAL_MACHINE\\SOFTWARE\\CiukiOS\\";
+struct wimport { struct reg_root *r; const char *base; int creg; char *path; /* REG_PATH_MAX + 1, caller-owned (heap) */ };
+static int native_path(const struct wimport *w, const char *wkey, char *out, size_t cap)
+{
+    const char *root = w->r->name; int n;
+    const size_t plen = sizeof(exchange_prefix) - 1;
+    if (w->creg) n = *wkey ? snprintf(out, cap, "%s\\%s", w->base, wkey) : snprintf(out, cap, "%s", w->base);
+    else {
+        int own = 0;
+        if (!strncmp(wkey, exchange_prefix, plen)) {
+            const char *x = wkey + plen, *end = strchr(x, '\\'); char first[REG_NAME_BYTES + 1];
+            size_t len = end ? (size_t)(end - x) : strlen(x);
+            if (len && len <= REG_NAME_BYTES) { memcpy(first, x, len); first[len] = 0; own = reg_name_equal(first, root); }
+        }
+        n = own ? snprintf(out, cap, "%s", wkey + plen) : snprintf(out, cap, "%s\\%s", root, wkey);
+    }
+    if (n < 0 || (size_t)n >= cap) return reg_fail(EINVAL);
+    return reg_path_valid(root, out) ? 0 : reg_fail(EINVAL);
+}
+static int tree_delete_branch(struct rt *t, const char *key)
+{
+    struct rk **p = &t->keys;
+    while (*p) {
+        int match = descendant(key, (*p)->path); if (match < 0) return -1;
+        if (match) {
+            struct rk *k = *p; *p = k->next;
+            for (struct rv *v = k->values; v; v = v->next) t->nv--;
+            key_free(k); t->nk--;
+        } else p = &(*p)->next;
+    }
+    return 0;
+}
+static int import_event(void *ctx, const struct winreg_event *e)
+{
+    struct wimport *w = ctx; char *path = w->path;
+    if (native_path(w, e->key, path, REG_PATH_MAX + 1)) return -1;
+    struct rt *t = w->r->tree;
+    switch (e->op) {
+    case WINREG_KEY: return reg_ensure(t, path) ? 0 : -1;
+    case WINREG_DELETE_KEY:
+        if (reg_name_equal(path, w->r->name)) return reg_fail(EACCES);
+        return tree_delete_branch(t, path);
+    case WINREG_DELETE_VALUE: {
+        struct rk *k = reg_key(t, path); if (!k) return 0;
+        struct rv **p = &k->values; while (*p && !reg_name_equal((*p)->name, e->name)) p = &(*p)->next;
+        if (*p) { struct rv *v = *p; *p = v->next; value_free(v); t->nv--; }
+        return 0;
+    }
+    case WINREG_VALUE:
+        if (e->type == WR_TYPE_SZ) return reg_put(t, path, e->name, REG_STRING, e->data, e->size);
+        if (e->type == WR_TYPE_DWORD && e->size == 4) {
+            const uint8_t *d = e->data; int32_t v = (int32_t)((uint32_t)d[0] | (uint32_t)d[1] << 8 | (uint32_t)d[2] << 16 | (uint32_t)d[3] << 24);
+            return reg_put(t, path, e->name, REG_INT32, &v, sizeof(v));
+        }
+        return reg_put(t, path, e->name, REG_BINARY, e->data, e->size);
+    case WINREG_VALUE_RAW: break;   /* fx-xf5: a CREG writer event only; never parsed */
+    }
+    return reg_fail(EINVAL);
+}
+static int read_all(const char *path, uint8_t **out, size_t *n)
+{
+    char *b; if (reg_file_read_limit(path, WINREG_FILE_MAX, &b, n)) return -1;   /* the file seam */
+    *out = (uint8_t *)b; return 0;
+}
+static int bytes_kind(const uint8_t *head, size_t n)
+{
+    if (n > 64) n = 64;
+    if (creg_signature(head, n)) return REG_FILE_CREG;
+    int kind = winreg_text_kind(head, n);
+    return kind == 4 ? REG_FILE_REGEDIT4 : kind == 5 ? REG_FILE_REGEDIT5 : REG_FILE_NATIVE;
+}
+int reg_file_kind(const char *path)
+{
+    FILE *f = fopen(path, "rb"); if (!f) return -1;
+    uint8_t head[64]; size_t n = fread(head, 1, sizeof(head), f); int bad = ferror(f); fclose(f);
+    if (bad) return reg_fail(EIO);
+    if (creg_signature(head, n)) return REG_FILE_CREG;
+    int kind = winreg_text_kind(head, n);
+    return kind == 4 ? REG_FILE_REGEDIT4 : kind == 5 ? REG_FILE_REGEDIT5 : REG_FILE_NATIVE;
+}
+static int import_windows(struct reg_root *r, const char *key, const char *path, int creg)
+{
+    uint8_t *bytes; size_t n;
+    if (read_all(path, &bytes, &n)) return -1;
+    return import_windows_bytes(r, key, bytes, n, creg);
+}
+static int import_windows_bytes(struct reg_root *r, const char *key, uint8_t *bytes, size_t n, int creg)
+{
+    uint64_t g = r->tree->generation; free(r->snapshot); r->snapshot = NULL;
+    struct wimport w = {r, creg ? key : NULL, creg, malloc(REG_PATH_MAX + 1)};
+    if (!w.path) { free(bytes); return -1; }
+    int result = creg ? creg_parse(bytes, n, import_event, &w) : winreg_text_parse(bytes, n, import_event, &w);
+    int e = errno; free(bytes); free(w.path);
+    if (!result) result = reg_commit(r, r->tree, g), e = errno;
+    if (result) { reg_tree_free(r->tree); r->tree = NULL; errno = e; return -1; }  /* next access reloads the disk state */
+    return 0;
+}
+int reg_import_creg(struct reg_root *r, const char *key, const char *path)
+{
+    if (!r || !path || *path != '/') return reg_fail(EINVAL);
+    if (writable(r, key)) return -1;
+    return import_windows(r, key, path, 1);
+}
+struct wexport { struct reg_root *r; const char *key; int creg; };
+static int hkey_component(const char *s)
+{
+    static const char want[] = "HKEY_";
+    for (unsigned i = 0; i < 5; i++) { char c = s[i]; if (c >= 'a' && c <= 'z') c = (char)(c - 32); if (c != want[i]) return 0; }
+    return 1;
+}
+static const char *windows_path(const struct wexport *w, const char *native, char *out, size_t cap)
+{
+    if (w->creg) {
+        size_t base = strlen(w->key);
+        const char *rest = native + base;
+        if (*rest == '\\') rest++;
+        snprintf(out, cap, "%s", rest); return out;
+    }
+    const char *second = strchr(native, '\\');
+    if (second && hkey_component(second + 1)) snprintf(out, cap, "%s", second + 1);
+    else snprintf(out, cap, "%s%s", exchange_prefix, native);
+    return out;
+}
+static int export_branch(struct wexport *, struct rt *, char *, size_t, winreg_emit, void *);
+static int export_walk(void *ctx, winreg_emit emit, void *out)
+{
+    struct wexport *w = ctx; struct rt *t = w->r->tree;
+    size_t cap = REG_PATH_MAX + sizeof(exchange_prefix) + 1; char *path = malloc(cap);
+    if (!path) return -1;
+    int result = export_branch(w, t, path, cap, emit, out);
+    free(path); return result;
+}
+static int export_branch(struct wexport *w, struct rt *t, char *path, size_t cap, winreg_emit emit, void *out)
+{
+    struct rk *base = reg_key(t, w->key); if (!base) return reg_fail(ENOENT);
+    struct wexport local = *w; local.key = base->path;
+    for (struct rk *k = t->keys; k; k = k->next) {
+        int in = descendant(base->path, k->path); if (in < 0) return -1; if (!in) continue;
+        windows_path(&local, k->path, path, cap);
+        struct winreg_event ke = {WINREG_KEY, path, "", 0, NULL, 0};
+        if (emit(out, &ke)) return -1;
+        for (struct rv *v = k->values; v; v = v->next) {
+            uint32_t le = 0; struct winreg_event ve = {WINREG_VALUE, path, v->name, WR_TYPE_BINARY, v->data, v->size};
+            uint8_t d[4];
+            if (v->type == REG_STRING) ve.type = WR_TYPE_SZ;
+            else if (v->type == REG_INT32 || v->type == REG_BOOL) {
+                le = (uint32_t)*(int32_t *)v->data; for (unsigned i = 0; i < 4; i++) d[i] = (uint8_t)(le >> (8 * i));
+                ve.type = WR_TYPE_DWORD; ve.data = d; ve.size = 4;
+            }
+            if (emit(out, &ve)) return -1;
+        }
+    }
+    return 0;
+}
+int reg_export_as(struct reg_root *r, const char *key, const char *path, enum reg_file_format format)
+{
+    if (format == REG_FILE_NATIVE) return reg_export(r, key, path);
+    if (format < 0 || format > REG_FILE_CREG) return reg_fail(EINVAL);
+    if (export_check(r, path)) return -1;
+    if (!read_key(r, key)) return -1;
+    struct wexport w = {r, key, format == REG_FILE_CREG}; size_t size = 0;
+    uint8_t *image = format == REG_FILE_CREG ? creg_write(export_walk, &w, &size)
+                   : winreg_text_write(format == REG_FILE_REGEDIT4 ? 4 : 5, export_walk, &w, &size);
+    if (!image) return -1;
+    int result = reg_recover(path, r->name);
+    if (!result) result = reg_file_write(path, r->name, (const char *)image, size, r->tree->generation);
+    int e = errno; free(image); errno = e; return result;
 }
 #endif /* CIUKI_REG_PARSE_ONLY */

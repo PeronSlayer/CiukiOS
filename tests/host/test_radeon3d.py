@@ -28,20 +28,30 @@ class Radeon3DTests(unittest.TestCase):
         subprocess.run([str(self.backend())],check=True)
     def test_fullsize(self):
         subprocess.run([str(self.backend()),'fullsize'],check=True)
+    def test_precision_not_gated(self):
+        # fx-trust-hw, owner decision 2026-11-10 (diagnostics, real faults refuse).
+        subprocess.run([str(self.backend()),'nogate'],check=True)
     def test_owner(self):
         binary=self.build('owner',['tests/host/radeon3d_owner_test.c','src/kernel/lib/fmt.c',
             'src/kernel/drivers/video/attempt.c','src/kernel/drivers/video/render3d.c',
             'src/kernel/drivers/video/render3d_scalar.c',FAMILY+'radeon3d.c',FAMILY+'radeon3d_owner.c'])
         for variant in range(15):
             subprocess.run([str(binary),str(variant)],check=True)
+        # The production owner must leave room for 800x600 while qualifying
+        # 640x480, even if the resulting claim/marker is retained after loss.
+        subprocess.run([str(binary), '7'], check=True,
+                       env={**os.environ, 'CIUKI_TEST_LARGE_SCANOUT': '1'})
+        subprocess.run([str(binary), '1'], check=True,
+                       env={**os.environ, 'CIUKI_BGQUAL_TEST': 'stale'})
     def test_firmware(self):
         spec=importlib.util.spec_from_file_location('image',ROOT/'scripts/build_image.py')
         module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
-        payloads=module.firmware_payloads()
+        payloads=module.radeon_firmware_payloads()
         self.assertEqual(len(payloads),4)
         for name in ('R100_cp.bin','R200_cp.bin'):
             self.assertEqual(payloads['/System/firmware/'+name].stat().st_size,2048)
         self.assertIn('SPDX-License-Identifier: MIT',payloads['/System/firmware/radeon-WHENCE.txt'].read_text())
+    @unittest.skipIf(os.environ.get("CIUKI_SKIP_H1") == "1", "i386 H1: lead reruns outside sandbox")
     def test_h1(self):
         # Same copied Win32 GL transport and private deterministic H1 fixture.
         # The fixture calls the Radeon MMIO decoder, never the scalar engine.

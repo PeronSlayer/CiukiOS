@@ -2,9 +2,23 @@
 #ifndef CIUKI_FS_PORT_H
 #define CIUKI_FS_PORT_H
 #include <stdint.h>
+#include "../include/ciuki/ckm_export.h"   /* fx-kmod K2: CKM_EXPORT, any include path */
 #include <stddef.h>
 #include <stdbool.h>
 #include <ciuki/kheap_limits.h>
+#include <ciuki/cost_probe.h>
+/* H57 work accounting includes cache hits and nested logical I/O. It is
+ * absent from target builds and from other host qualifications. */
+#ifdef H57_DOSPERF
+enum fs_work_kind { FS_WORK_FAT_READ, FS_WORK_DIR_READ, FS_WORK_PROVIDER,
+    FS_WORK_INDEX, FS_WORK_CHAIN, FS_WORK_FAT_ENTRY, FS_WORK_COUNT,
+    FS_WORK_COMMIT_BEGIN, FS_WORK_COMMIT_END, FS_WORK_CAPACITY,
+    FS_WORK_SAVE_HEADER, FS_WORK_SAVE_HASH };
+void fs_host_work(enum fs_work_kind, bool logical, unsigned units);
+#define FS_WORK(kind,logical,units) fs_host_work(kind,logical,units)
+#else
+#define FS_WORK(kind,logical,units) ((void)0)
+#endif
 /* Request context is task scoped and follows f1-83 calldowns, including a
  * controller worker. The caller keeps it alive until transport retirement. */
 #define VFS_ETIMEOUT 205
@@ -12,8 +26,17 @@
 enum vfs_wait_reason { VFS_WAIT_NAMESPACE=1,VFS_WAIT_VOLUME,VFS_WAIT_PROVIDER,VFS_WAIT_TRANSPORT,VFS_WAIT_CACHE };
 struct vfs_wait_info { uint64_t owner,elapsed_us; uint32_t drives; enum vfs_wait_reason reason; int outcome; bool valid; };
 struct fs_task_identity { char name[16]; uint32_t id; };
+/* chain_steps: FAT link decodes. fat_reads (fx-q3io): FAT sectors a chain
+ * walk fetched through the cache; a walk decodes every link of a held sector
+ * from that one copy, so fat_reads is the per-link cache-lookup cost. */
+struct fs_read_evidence { uint32_t bytes,hits,chain_steps,fat_reads; };
+struct fs_flush_evidence { uint64_t bytes; uint32_t ms; };
 struct vfs_request {
     void *arg; uint64_t deadline;
+    /* Optional caller-owned progress budget. Storage scopes use a fixed
+     * deadline instead; the wall-clock ceiling applies to both. */
+    uint64_t (*deadline_at)(void *);
+    uint64_t hard_deadline;
     uint64_t (*now)(void *);
     bool (*cancelled)(void *);
     void (*pause)(void *);
@@ -31,14 +54,48 @@ struct vfs_request {
      * THREAD_MODE_BACKGROUND_BEGIN lowers I/O and memory priority as well as
      * CPU; Linux ionice -c3: disk time only when nobody else asked for it. */
     bool background;
+    bool storage; /* owns a total durability budget; nested scopes retain it */
+    bool bypass_vm_cache; /* DOS unbuffered transfer: authoritative image/overlay reads */
+    struct fs_read_evidence *read_evidence; /* synchronous caller only, never a global cache delta */
+    struct fs_flush_evidence *flush_evidence;
+    struct cost_probe *cost; /* fx-q3io: per-phase cost of a synchronous Win32 file call */
 };
+static inline uint64_t fs_request_deadline(const struct vfs_request *r) {
+    uint64_t end=r->deadline_at ? r->deadline_at(r->arg) : r->deadline;
+    return r->hard_deadline && end>r->hard_deadline ? r->hard_deadline : end;
+}
 struct fs_request_scope { struct fs_request_scope *next; uintptr_t task; const struct vfs_request *request; };
-void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
-void fs_request_leave(struct fs_request_scope *);
+CKM_EXPORT void fs_request_enter(struct fs_request_scope *,const struct vfs_request *);
+CKM_EXPORT void fs_request_leave(struct fs_request_scope *);
 const struct vfs_request *fs_request_current(void);
+/* One actual FAT link decode, including resident hits and backing-file I/O.
+ * Nested reads return their work to the enclosing read at scope retirement. */
+static inline void fs_read_chain_step(void) {
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence) r->read_evidence->chain_steps++;
+}
+static inline void fs_read_fat_sector(void) {
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence) r->read_evidence->fat_reads++;
+}
+static inline void fs_read_evidence_finish(struct fs_read_evidence *e) {
+    const struct vfs_request *r=fs_request_current();
+    if (r && r->read_evidence) {
+        struct fs_read_evidence *parent=r->read_evidence;
+        parent->chain_steps+=e->chain_steps; parent->fat_reads+=e->fat_reads;
+        parent->hits=e->hits>UINT32_MAX-parent->hits ? UINT32_MAX : parent->hits+e->hits;
+    }
+#ifdef FS_HOST
+    void fs_read_observer(const struct fs_read_evidence *) __attribute__((weak));
+    if (fs_read_observer) fs_read_observer(e);
+#endif
+}
 /* Opaque identity of the calling task (pthread on the host). Used only to
  * recognise the owner of an f1-89 writer turn; never dereferenced. */
 uintptr_t fs_task_token(void);
+/* fx-syswait: the calling task's accumulated CPU (user + kernel) and blocked
+ * milliseconds; differences of two readings attribute a VFS hold. */
+void fs_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms);
 int fs_request_check(void);
 /* Read through the platform RTC owner; never infer the NMI mask from a
  * read of port 70h (not a readable index register on the PC/AT). */
@@ -138,6 +195,9 @@ static inline void fs_panic(const char *s) { (void)s; abort(); }
 extern unsigned fs_host_contig_fail, fs_host_contig_live;
 void *fs_contig_alloc(size_t n);
 void fs_contig_free(void *, size_t n);
+/* Free physical pages of the host model (fs_host_memory_configure's pools). */
+unsigned fs_host_memory_free_pages(void);
+static inline uint32_t fs_free_pages(void) { return fs_host_memory_free_pages(); }
 uint32_t fs_host_clock_ms(void) __attribute__((weak)); /* deterministic fixture boundary */
 static inline uint32_t fs_now_ms(void) {
     if (fs_host_clock_ms) return fs_host_clock_ms();
@@ -161,6 +221,8 @@ static inline bool fs_ticket_ready(void *arg) {
 }
 static inline void fs_lock_owner_died(struct kwait *q) {
     fs_lock *l=(fs_lock *)((char *)q - __builtin_offsetof(fs_lock,wait));
+    if ((l->rank==1 || l->rank==3) && q->owner && q->owner->fs_bookkeeping_holds)
+        q->owner->fs_bookkeeping_holds--;
     l->held=false; l->serving++;
 }
 static inline void fs_lock_ticket_cancelled(struct kwait *q) {
@@ -174,7 +236,11 @@ static inline void fs_lock_init(fs_lock *l) {
 static inline void fs_lock_destroy(fs_lock *l) { (void)l; }
 static inline bool fs_lock_try_take(fs_lock *l) {
     uint32_t f=irq_save(); bool free=l->next==l->serving;
-    if (free) { l->next++; l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold(); }
+    if (free) {
+        l->next++; l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold();
+        if (g_current && (l->rank==1 || l->rank==3) && !g_current->fs_bookkeeping_holds++)
+            g_current->fs_bookkeeping_since=(uint32_t)g_ticks;
+    }
     irq_restore(f); return free;
 }
 /* T23 trial 2ca3b0b6: a task still waiting for a filesystem lock after
@@ -186,10 +252,18 @@ void fs_lock_long_wait(fs_lock *,uint32_t ticket,uint32_t waited_ms,bool polling
 static inline void fs_lock_take(fs_lock *l) {
     uint32_t f=irq_save(); struct fs_ticket t={l,l->next++}; irq_restore(f);
     uint32_t start=0; bool started=false, reported=false;
+    struct cost_probe *cost=g_current ? g_current->cost : 0; /* fx-q3io */
+    if (cost) cost->locks++;
     for (;;) {
         f=irq_save();
-        if (fs_ticket_ready(&t)) { l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold(); irq_restore(f); return; }
+        if (fs_ticket_ready(&t)) {
+            l->held=true; kwait_set_owner(&l->wait,g_current); kpreempt_hold();
+            if (g_current && (l->rank==1 || l->rank==3) && !g_current->fs_bookkeeping_holds++)
+                g_current->fs_bookkeeping_since=(uint32_t)g_ticks;
+            irq_restore(f); return;
+        }
         irq_restore(f);
+        if (cost && !started) cost->lock_waits++;
         /* The wait's own clock (deadline_after_ms(0): the tick now), taken
          * once; the flag, not the value, says it was taken. */
         if (!started) { start=(uint32_t)deadline_after_ms(0); started=true; }
@@ -215,7 +289,9 @@ static inline uintptr_t fs_lock_holder(fs_lock *l) { return (uintptr_t)l->wait.o
  * drive's reservations. */
 static inline unsigned fs_lock_reason(fs_lock *l) { return l->rank==3 ? FS_DEPEND_CACHE : FS_DEPEND_DRIVE; }
 static inline void fs_lock_drop(fs_lock *l) {
-    uint32_t f=irq_save(); l->held=false; l->serving++; kwait_set_owner(&l->wait,0); kpreempt_release(); irq_restore(f);
+    uint32_t f=irq_save();
+    if (g_current && (l->rank==1 || l->rank==3)) g_current->fs_bookkeeping_holds--;
+    l->held=false; l->serving++; kwait_set_owner(&l->wait,0); kpreempt_release(); irq_restore(f);
     fs_depend_release(l); /* f1-98: polling requests stop lending their priority */
     kwait_wake_all(&l->wait);
 }
@@ -266,8 +342,20 @@ static inline void fs_contig_free(void *v, size_t n) {
     uint32_t p = V2P(v);
     for (uint32_t i = 0; i < pages; i++) pmm_free(p + (i << 12));
 }
+static inline uint32_t fs_free_pages(void) { return pmm_free_count(); }
 static inline uint32_t fs_now_ms(void) { return ticks_lo(); }
 #endif
+/* fx-q3io: the calling task's cost probe. The kernel reads the task field
+ * (one load; IRQ0 and the PMM see the same probe); host fixtures, which have
+ * no task, use the request. Executor tasks have none: only the caller's own
+ * work is counted. */
+static inline struct cost_probe *fs_cost(void) {
+#ifdef FS_HOST
+    const struct vfs_request *r=fs_request_current(); return r ? r->cost : 0;
+#else
+    return g_current ? g_current->cost : 0;
+#endif
+}
 static inline struct fs_task_identity fs_request_identity(const struct vfs_request *r) {
     struct fs_task_identity out={0}; const char *name="host";
     if (r && r->task.name[0]) { name=r->task.name; out.id=r->task.id; }
@@ -333,6 +421,11 @@ typedef bool (*fs_calendar_clock)(uint16_t *date, uint16_t *time, uint8_t *tenth
 void fs_set_calendar_clock(fs_calendar_clock);
 void fs_set_timestamp_clock(fs_calendar_clock);
 void fs_timestamp(uint16_t *date, uint16_t *time, uint8_t *tenths);
+/* UTC provider FILETIME -> local FAT calendar, saturating outside 1980..2107.
+ * A missing (zero) provider time stays unavailable. */
+void fs_filetime_dos(uint64_t, uint16_t *date, uint16_t *time, uint8_t *tenths);
+uint64_t fs_dos_filetime(uint16_t date, uint16_t time, uint8_t tenths);
+uint64_t fs_filetime_now(void); /* fs_timestamp() as a UTC FILETIME */
 /* Read-only MC146818 boundary. begin/end serialize a single sample, never
  * the timeout; read must not acknowledge register C or write CMOS data. */
 struct fs_rtc_ops {
@@ -350,7 +443,8 @@ bool fs_rtc_write(const struct fs_rtc_writer *, void *, uint16_t, uint16_t, uint
 bool fs_rtc_store(uint16_t, uint16_t, uint8_t);
 void fs_calendar_init(void);
 /* Long cache/scan loops cooperate with the scheduler. Only the storage
- * callback brackets worker context; ordinary VFS callers use task_yield. */
+ * callback brackets worker context. Short namespace/cache bookkeeping
+ * defers service; long volume reservations retain their service points. */
 void fs_worker_enter(void);
 void fs_worker_leave(void);
 void fs_service(void);
@@ -358,6 +452,7 @@ void fs_service(void);
 /* f1-93b: optional host observer of every fs_service point (the kernel's
  * only preemption point inside filesystem work). */
 void fs_host_service(void) __attribute__((weak));
+void fs_host_task_clock(uint32_t *cpu_ms, uint32_t *blocked_ms) __attribute__((weak)); /* fx-syswait */
 #endif
 /* No dependency on the host's errno ABI. All public failures are NEGATIVE. */
 enum fs_error {
@@ -370,6 +465,11 @@ enum fs_error {
      * floppy) with no medium mounted: Win32 ERROR_NOT_READY, DOS 15h. */
     FS_ENXIO=6
 };
+/* Wait/admission/resource errors say nothing about device health. */
+static inline bool fs_error_device(int e) {
+    return e==-FS_EIO || e==-FS_EQUARANTINED || e==-FS_EROFS ||
+        e==-FS_ENXIO || e==-FS_EUCLEAN;
+}
 static inline uint16_t fs_rd16(const void *v) {
     const uint8_t *p=v; return (uint16_t)(p[0] | (uint16_t)p[1]<<8);
 }

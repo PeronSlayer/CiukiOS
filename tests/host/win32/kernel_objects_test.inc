@@ -118,13 +118,47 @@ static void suspend_interleave(void)
     struct ciuki_w32_context c;
     CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
     CHECK(c.eax == 42);
+    /* fx-cxfpu: GET with both FP flags returns both saved representations. */
+    CHECK(!memcmp(&c.floating, &interleave_thread->w32->context->floating, sizeof(c.floating)));
+    CHECK(!memcmp(c.extended, interleave_thread->w32->context->extended, sizeof(c.extended)));
     c.eax = 77;
     c.debug[0] = 0x1234;
+    c.floating.control = 0x027f;
+    c.extended[0] = 0x7f; c.extended[1] = 0x03;
+    c.extended[2] = c.extended[3] = 0; c.extended[4] = 1;
+    memset(c.extended + 32, 0, 128);
+    c.extended[39] = 0x80; c.extended[40] = 0xff; c.extended[41] = 0x3f; /* ST0 = 1.0 */
     memset(c.extended + 160, 0x51, 128);
     CHECK(!ua_write(interleave_thread->process->memory, a.context, &c, sizeof(c)));
     a.action = W32_CTX_SET;
     CHECK(!w32_context_call(interleave_thread, &a) && !a.error);
+    /* FLOAT-only and combined GET must reflect the extended SET, not the
+     * conflicting FloatSave supplied to SET or the older saved legacy copy. */
+    a.action = W32_CTX_GET;
+    for (unsigned both = 0; both < 2; both++) {
+        a.flags = W32_CONTEXT_FLOAT | (both ? W32_CONTEXT_EXTENDED : 0);
+        CHECK(!w32_context_call(interleave_thread, &a) && !a.error);
+        CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
+        CHECK(c.floating.control == 0x037f && c.floating.tag == 0xfffc);
+        CHECK(c.floating.registers[7] == 0x80 && c.floating.registers[8] == 0xff && c.floating.registers[9] == 0x3f);
+        if (both) CHECK(ext16(&c, 0) == 0x037f && !memcmp(c.floating.registers, c.extended + 32, 10));
+    }
     a.action = W32_CTX_RESUME;
+    CHECK(!w32_context_call(interleave_thread, &a) && a.result == 1);
+}
+/* f5-19b (review 1025 #8): suspended inside RUN, the thread's context is
+ * the flat frame saved at RUN entry and SetThreadContext is refused (5). */
+static void suspend_run_interleave(void)
+{
+    struct ciuki_w32_context_args a = { .action = W32_CTX_GET, .thread = W32_CURRENT_THREAD,
+        .flags = 0x10017, .context = interleave_thread->teb + 1024 };
+    CHECK(!w32_context_call(interleave_thread, &a) && !a.error);
+    struct ciuki_w32_context c;
+    CHECK(!ua_read(interleave_thread->process->memory, &c, a.context, sizeof(c)));
+    CHECK(c.eip == 0x401234 && c.cs == 0x1b && c.eax == 96);
+    a.action = W32_CTX_SET;
+    CHECK(!w32_context_call(interleave_thread, &a) && a.error == 5);
+    a.action = W32_CTX_RESUME; a.error = 0;
     CHECK(!w32_context_call(interleave_thread, &a) && a.result == 1);
 }
 static struct proc_thread *relay_peer;
@@ -178,12 +212,33 @@ static void test_services(struct proc_thread *client)
     service = (struct ciuki_w32_service_args) { .action = W32_SVC_REGISTER, .service = 1 };
     CHECK(!w32_service_call(dt, &service) && !service.error);
     CHECK(!w32_service_desktop_client(desktop,client->process->pid));
+    /* fx-acceptwake: the desktop's W32 listening descriptor. POLLIN exactly
+     * while W32_SVC_ACCEPT returns a link; only the registered native server
+     * may create one; the Win32 client may not. */
+    struct ciuki_w32_service_args listen={.action=W32_SVC_LISTEN,.service=1};
+    CHECK(!w32_service_call(client,&listen) && listen.error==5);
+    listen=(struct ciuki_w32_service_args){.action=W32_SVC_LISTEN,.service=2};
+    CHECK(!w32_service_call(dt,&listen) && listen.error==5);
+    listen=(struct ciuki_w32_service_args){.action=W32_SVC_LISTEN,.service=1,.pid=1};
+    CHECK(!w32_service_call(dt,&listen) && listen.error==87);
+    listen=(struct ciuki_w32_service_args){.action=W32_SVC_LISTEN,.service=1};
+    CHECK(!w32_service_call(dt,&listen) && !listen.error && listen.result);
+    struct desktop_description *listener=desktop_fd(desktop,(int32_t)listen.endpoint);
+    CHECK(listener && listener->kind==DESKTOP_LISTEN && listener->u.listen.w32 && !listener->object.inheritable);
+    CHECK(!channel_listen_poll_events(desktop,listener));
     service=(struct ciuki_w32_service_args){.action=W32_SVC_CONNECT,.service=1};
     CHECK(!w32_service_call(client,&service)&&!service.error);
     uint32_t desktop_endpoint=service.endpoint;
+    CHECK(channel_listen_poll_events(desktop,listener)==POLLIN);
+    CHECK(!channel_listen_poll_events(server,listener)); /* not the desktop server */
     CHECK(!w32_service_desktop_client(desktop,client->process->pid));
     service=(struct ciuki_w32_service_args){.action=W32_SVC_ACCEPT,.service=1};
     CHECK(!w32_service_call(dt,&service)&&!service.error&&service.result);
+    CHECK(!channel_listen_poll_events(desktop,listener));
+    service=(struct ciuki_w32_service_args){.action=W32_SVC_ACCEPT,.service=1};
+    CHECK(!w32_service_call(dt,&service)&&!service.error&&!service.result);
+    CHECK(!desktop_close(desktop,(int32_t)listen.endpoint));
+    puts("fx-acceptwake W32 listen: registered native server only; POLLIN exactly while W32_SVC_ACCEPT returns a link PASS");
     CHECK(w32_service_desktop_client(desktop,client->process->pid));
     CHECK(!w32_service_desktop_client(server,client->process->pid));
     struct proc_object *connected_end=client->process->fds[desktop_endpoint].object;
@@ -235,7 +290,7 @@ static void test_services(struct proc_thread *client)
     CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
     struct ciuki_w32_service_args consume={.action=W32_SVC_SESSION,.service=2};
     CHECK(!w32_service_call(client,&consume) && !consume.error && consume.result);
-    consume.result=0;
+    consume.result=0; consume.pid=0;
     CHECK(!w32_service_call(client,&consume) && !consume.error && !consume.result);
     /* Real desktop channel input wakes USER independently of queue bits.
      * A reused fd is not a retained service endpoint; session-only waits
@@ -248,6 +303,11 @@ static void test_services(struct proc_thread *client)
     g_current=dt->task;g_current->state=T_RUNNING;
     CHECK(!channel_send(desktop,desktop_link->server_fd,dt->tls+512,DONTWAIT));
     CHECK(w32_service_ready(client,true) && !w32_service_ready(client,false));
+    /* fx-q3msg: the delivery is on the client's queue status page before
+     * USER reads (w32_changed_wake), for its desktop endpoint. */
+    CHECK(client->process->w32->status_frame);
+    volatile struct ciuki_w32_queue_status *client_status=P2V(client->process->w32->status_frame);
+    CHECK(client_status->desktop==desktop_endpoint+1 && (client_status->flags&CIUKI_W32_QUEUE_DESKTOP));
     struct proc_object *saved_endpoint=client->process->fds[desktop_endpoint].object;
     client->process->fds[desktop_endpoint].object=client->process->fds[endpoint].object;
     CHECK(!w32_service_ready(client,true));
@@ -256,6 +316,10 @@ static void test_services(struct proc_thread *client)
     gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SERVICES,.timeout=W32_INFINITE};
     CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
     CHECK(channel_recv(client->process,(int32_t)desktop_endpoint,client->teb+512,DONTWAIT)==1);
+    /* fx-q3msg: the read's syscall exit publishes the emptied channel. */
+    CHECK(client_status->flags&CIUKI_W32_QUEUE_DESKTOP);
+    w32_native_call_end(CIUKI_SYS_CHANNEL_RECV,w32_now(),g_current->blocked_ticks);
+    CHECK(!(client_status->flags&CIUKI_W32_QUEUE_DESKTOP) && client_status->desktop==desktop_endpoint+1);
     client->w32->session_pending=true;
     gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SESSION,.timeout=W32_INFINITE};
     CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
@@ -314,6 +378,13 @@ static void test_services(struct proc_thread *client)
     proc_stop(server, 0, 0);
     proc_collect();
     CHECK(client->process->state == PROC_LIVE && !client->process->fds[endpoint].object);
+    gui_wait=(struct ciuki_w32_wait_args){.reserved=W32_WAIT_SESSION,.timeout=W32_INFINITE};
+    g_current=client->task;
+    CHECK(!w32_wait_call(client,&gui_wait) && !gui_wait.error && gui_wait.result==W32_WAIT_SERVICE);
+    consume=(struct ciuki_w32_service_args){.action=W32_SVC_SESSION,.service=2};
+    CHECK(!w32_service_call(client,&consume) && !consume.error && consume.result);
+    CHECK(!w32_service_ready(client,false));
+    g_current=saved;
     service = (struct ciuki_w32_service_args) { .action = W32_SVC_CONNECT, .service = 2 };
     CHECK(!w32_service_call(client, &service) && service.error == 1062);
     st = make_process(desktop, &server);
@@ -356,8 +427,13 @@ static void test_services(struct proc_thread *client)
     struct proc_thread *ndt = make_process(proc_supervisor(), &next_desktop);
     CHECK(ndt);
     w32_service_delegate(proc_supervisor(), next_desktop, "/Programs/desktop");
+    int old_desktop_fd=desktop_link->client_fd;
     proc_stop(desktop, 0, 0);
     proc_collect();
+    /* The client owns its old desktop fd through HUP, so it can poll it
+     * safely and close it before reattachment (no recycled-fd race). */
+    CHECK(channel_poll_events(desktop_fd(client->process,old_desktop_fd)) & POLLHUP);
+    CHECK(!desktop_close(client->process,old_desktop_fd));
     CHECK(server->state == PROC_LIVE && server->ppid == proc_supervisor()->pid);
     fake_desktop_pid = next_desktop->pid;
     struct proc_thread *nst = make_process(next_desktop, &next_server);
@@ -457,6 +533,52 @@ static void cow_protect_interleave(void)
     if (page && (*page & PTE_SHARED))
         CHECK(!(*page & PTE_W));
 }
+/* fx-syswait: a blocked Win32 wait is woken only by its own outcome (an
+ * object it names, its thread's timer APC) or by a timer arming, never by
+ * every change anywhere, and another thread's or an unwaited timer does not
+ * bound its deadline (T23 run d040c98b: 1 s WaitForSingleObject timeouts
+ * with 300-700 ms of non-blocked time, 4,700 switches a second). */
+static struct proc_thread *wake_thread;
+static uint32_t wake_target, wake_unrelated, wake_timer;
+static uint64_t wake_deadline;
+static unsigned wake_step;
+static void wait_wake_block(struct kwait *q, bool (*p)(void *), void *arg, uint64_t deadline)
+{
+    CHECK(q == &object_waits && q != &w32_changed && deadline == wake_deadline);
+    struct ciuki_w32_object_args a = { .action = W32_OBJ_SET, .handle = wake_unrelated };
+    if (wake_step == 0) {
+        /* An unrelated event and an unrelated wake of the shared queue: still blocked. */
+        CHECK(!w32_object_call(wake_thread, &a) && !a.error && !p(arg));
+        w32_changed_wake();
+        CHECK(!p(arg));
+        /* Arming a timer (here one this wait does not name): one wake to recompute the deadline. */
+        int64_t relative = -10000; uint64_t due = (uint64_t)relative;
+        a = (struct ciuki_w32_object_args) { .action = W32_OBJ_TIMER_SET, .handle = wake_timer,
+            .value = (uint32_t)due, .maximum = (uint32_t)(due >> 32) };
+        CHECK(!w32_object_call(wake_thread, &a) && !a.error && p(arg));
+    } else if (wake_step == 1) {
+        /* The armed timer is not this wait's: its due time (1 ms) is not the deadline. */
+        a.handle = wake_target;
+        CHECK(!w32_object_call(wake_thread, &a) && !a.error && p(arg));
+    } else CHECK(false);
+    wake_step++;
+}
+static void test_wait_wakes(struct proc_thread *t, uint32_t timer)
+{
+    struct process *p = t->process;
+    wake_thread = t; wake_timer = timer; wake_step = 0;
+    wake_target = object_create(t, W32_OBJ_EVENT, 0, 0);
+    wake_unrelated = object_create(t, W32_OBJ_EVENT, 0, 0);
+    CHECK(!ua_write(p->memory, t->teb + 128, &wake_target, 4));
+    struct ciuki_w32_wait_args w = { .handles = t->teb + 128, .count = 1, .timeout = 10 };
+    wake_deadline = g_ticks + 10;
+    on_kwait_block = wait_wake_block;
+    CHECK(!w32_wait_call(t, &w) && !w.error && w.result == 0 && wake_step == 2);
+    on_kwait_block = 0;
+    struct ciuki_w32_object_args a = { .action = W32_OBJ_TIMER_CANCEL, .handle = timer };
+    CHECK(!w32_object_call(t, &a) && !a.error);
+    puts("fx-syswait w32 waits: unrelated change no wake, timer arming wakes, foreign timer not a deadline, own object wakes PASS");
+}
 static void test_objects_sections(void)
 {
     const uint32_t operations[]
@@ -537,6 +659,20 @@ static void test_objects_sections(void)
     struct ciuki_w32_object_args a = { .action = W32_OBJ_RELEASE, .handle = mh };
     CHECK(!w32_object_call(peer, &a) && a.error == 288);
     /* Before the abandonment simulation marks this identity as exited. */
+    {
+        struct ciuki_w32_object_args q = { .action=W32_OBJ_DUPLICATE,
+            .source=W32_CURRENT_PROCESS, .target=W32_CURRENT_PROCESS,
+            .handle=W32_CURRENT_THREAD, .flags=W32_DUP_SAME_ACCESS };
+        CHECK(!w32_object_call(t,&q) && !q.error);
+        uint32_t self=q.result;
+        CHECK(self!=W32_CURRENT_THREAD && w32_lookup(t,self,W32_OBJ_THREAD)==t->w32->identity);
+        q=(struct ciuki_w32_object_args){.action=W32_OBJ_QUERY,.handle=self};
+        CHECK(!w32_object_call(t,&q) && !q.error && q.type==W32_OBJ_THREAD && q.value==t->tid && (q.access&1) && q.result==259);
+        struct ciuki_w32_system_args stop={.action=W32_S_TERMINATE_THREAD,.handle=self,.value=42};
+        CHECK(!w32_system_call(t,&stop) && !stop.error && stop.result==t->tid && t->w32->terminate_requested);
+        t->w32->terminate_requested=false;t->interrupted=false;
+        CHECK(!w32_handle_close(p,self));
+    }
     interleave_thread=t;
     on_schedule=terminate_wait_interleave;
     struct ciuki_w32_wait_args termination_sleep={.timeout=W32_INFINITE};
@@ -644,6 +780,18 @@ static void test_objects_sections(void)
     w32_user_return(t, &tf);
     CHECK(tf.eax == 77 && !t->w32->suspend);
     on_schedule = 0;
+    {
+        struct trap_frame run16 = tf;
+        t->task->w16_saved = tf; t->task->w16_saved.eip = 0x401234; t->task->w16_saved.eax = 96;
+        run16.cs = 0x8f; run16.eip = 0x10; run16.eax = 5; run16.user_ss = 0x97; run16.user_esp = 0xffe;
+        t->task->w16_run = true;
+        interleave_thread = t; on_schedule = suspend_run_interleave;
+        cx = (struct ciuki_w32_context_args) { .action = W32_CTX_SUSPEND, .thread = W32_CURRENT_THREAD };
+        CHECK(!w32_context_call(t, &cx) && !cx.error);
+        w32_user_return(t, &run16);
+        CHECK(run16.cs == 0x8f && run16.eip == 0x10 && run16.eax == 5 && !t->w32->suspend);
+        t->task->w16_run = false; on_schedule = 0;
+    }
     for (unsigned i = 160; i < 288; i++)
         CHECK(t->task->fpu_area[i] == 0x51);
     /* q3crash 2026-10-25: SuspendThread of a running thread takes effect on
@@ -700,6 +848,22 @@ static void test_objects_sections(void)
         .action = W32_MSG_POST, .tid = peer->tid, .message = { .message = 0xc }
     };
     CHECK(!w32_message_call(peer, &m) && m.error == 87);
+    /* fx-winpos review, finding 2: another process cannot post real input.
+     * WM_LBUTTONDOWN posted from T's process with QS_MOUSEBUTTON is reported
+     * as posted; the target's own process (its USER's input path) keeps the
+     * class, and an unknown class is a posted message too. */
+    for (unsigned k = 0; k < 3; k++) {
+        struct proc_thread *from = k == 0 ? t : peer;
+        uint32_t asked = k == 2 ? W32_QS_MOUSEBUTTON | W32_QS_TIMER : W32_QS_MOUSEBUTTON;
+        m = (struct ciuki_w32_message_args) { .action = W32_MSG_POST, .tid = peer->tid, .bits = asked,
+            .message = { .message = 0x201, .wparam = 1, .lparam = 0x50005 } };
+        CHECK(!w32_message_call(from, &m) && !m.error && m.result);
+        struct ciuki_w32_message_args select = { .action = W32_MSG_SELECT, .token = W32_SELECT_REMOVE,
+            .message = { .message = 0x201, .wparam = 0x201 } };
+        CHECK(!w32_message_call(peer, &select) && !select.error && select.result &&
+              select.message.message == 0x201 && select.message.lparam == 0x50005 &&
+              select.bits == (k == 1 ? W32_QS_MOUSEBUTTON : W32_QS_POSTMESSAGE));
+    }
     g_current = t->task;
     relay_peer = peer;
     on_schedule = relay_interleave;
@@ -762,10 +926,24 @@ static void test_objects_sections(void)
     g_ticks++;
     w32_timer_poll();
     CHECK(w32_wait_try(t, &timer, 1, false, 0) == 0);
+    a = (struct ciuki_w32_object_args) { .action = W32_OBJ_TIMER_CANCEL, .handle = timer };
+    CHECK(!w32_object_call(t, &a) && !a.error);
+    test_wait_wakes(t, timer);
     struct ciuki_w32_section_args sec
         = { .kind = W32_SEC_PAGEFILE, .bytes = 131072, .protect = W32_PAGE_READWRITE };
     CHECK(!w32_section_call(t, &sec) && !sec.error);
     uint32_t section = sec.result, peer_section;
+    struct ciuki_w32_view_args large_view = { .action=W32_VIEW_MAP,
+        .section=section,.bytes=131072,.access=W32_FILE_MAP_WRITE };
+    unsigned changes_before=section_change_calls;
+    CHECK(!w32_view_call(t,&large_view) && !large_view.error);
+    printf("w32 map cost: pages=32 change_calls=%u\n",section_change_calls-changes_before);
+    CHECK(section_change_calls-changes_before==1);
+    struct ciuki_w32_memory_info large_query;
+    CHECK(!w32_vm_query(p->memory,large_view.address+131072-4096,&large_query) &&
+          large_query.protect==W32_PAGE_READWRITE);
+    large_view.action=W32_VIEW_UNMAP;
+    CHECK(!w32_view_call(t,&large_view) && !large_view.error);
     struct w32_object *so = w32_lookup(t, section, 0);
     CHECK(!w32_handle_install(other, so, 0, false, &peer_section));
     struct ciuki_w32_view_args va = { .action = W32_VIEW_MAP,

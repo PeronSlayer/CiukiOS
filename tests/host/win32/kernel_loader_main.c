@@ -12,6 +12,9 @@
 #include "../../../src/probes/win32_gl/controller.h"
 extern void w32_kernel_model_init(const char *, uint32_t *, uint32_t *);
 extern void w32_kernel_model_finish(void);
+extern void w32_kernel_model_observe_protection(void);
+extern void w32_kernel_model_check_raw_image(uint32_t, uint32_t, uint32_t);
+extern void *W32API GetProcAddress(HANDLE,const char *);
 
 extern void w32_kernel_model_release_word(uint32_t);
 #define CHECK(c)                                                                                   \
@@ -46,6 +49,10 @@ static int runtime(void) {
     CHECK(!RtlEnterCriticalSection(cs) && cs->RecursionCount == 2);
     CHECK(!RtlLeaveCriticalSection(cs) && !RtlLeaveCriticalSection(cs) && !cs->OwningThread);
     host.services.free(0, cs, sizeof(*cs));
+    /* fx-q3cpu: Wine 10.0's heap makes the first heap the main process heap,
+     * which is never destroyed; the loader creates it first in a process. */
+    if (!host.peb.ProcessHeap) host.peb.ProcessHeap = RtlCreateHeap(HEAP_GROWABLE, 0, 0x100000, 0x10000, 0, 0);
+    CHECK(host.peb.ProcessHeap);
     void *heap = RtlCreateHeap(HEAP_GROWABLE | HEAP_FREE_CHECKING_ENABLED, 0, 65536, 4096, 0, 0);
     CHECK(heap);
     unsigned char *block = RtlAllocateHeap(heap, HEAP_ZERO_MEMORY, 31);
@@ -109,6 +116,26 @@ static int startup(void) {
     puts("PASS kernel startup parameters TLS DATAFILE");
     return 0;
 }
+static int raw_protect(const char *path) {
+    struct w32_loader loader;
+    struct w32_module *m;
+    w32_ldr_init(&loader, &host.services, &host.peb);
+    w32_kernel_model_observe_protection();
+    CHECK(w32_ldr_load(&loader, path, 0, &m));
+    CHECK(m->pe.size == 0x801000);
+    w32_kernel_model_check_raw_image(m->pe.base, m->pe.size, 0);
+    /* Exercise credit creation, then retain a private COW page across the
+     * same large rebind walk. The section's immutable bytes must stay zero. */
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ | W32_PROT_WRITE));
+    m->pe.image[4096] = 0x5a;
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ));
+    CHECK(host.services.protect(&host, m->pe.image + 4096, m->pe.size - 4096, W32_PROT_READ | W32_PROT_EXEC));
+    CHECK(m->pe.image[4096] == 0x5a);
+    w32_kernel_model_check_raw_image(m->pe.base, m->pe.size, 1);
+    w32_ldr_shutdown(&loader);
+    puts("PASS fully raw image permissions COW isolation and bounded PTE work");
+    return 0;
+}
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern HANDLE W32API FindResourceA(HANDLE, const char *, const char *);
 extern HANDLE W32API LoadResource(HANDLE, HANDLE);
@@ -159,6 +186,47 @@ static int restart_startup(void) {
     if(host.peb.ProcessHeap)RtlDestroyHeap(host.peb.ProcessHeap);host.peb.ProcessHeap=0;
     puts("PASS restart compiled PE imports startup result=100d0000 free commit RW zero release");return 0;
 }
+static unsigned resource_filter_calls;
+static LONG resource_test_filter(struct w32_exception_pointers *p) {
+    CHECK(p->ExceptionRecord->ExceptionCode == 0xc0000005u);
+    resource_filter_calls++;
+    return 1;
+}
+static void resource_protection(struct w32_module *module) {
+    /* H0: real kernel query/protection records and production exception
+     * policy, with a synthetic AV. The H1 fixture tests a real PE store. */
+    void *address=module->pe.image+module->pe.dirs[2].rva;
+    CHECK(module->pe.dirs[2].size);
+    struct w32_exception r={.ExceptionCode=0xc0000005u,.NumberParameters=2,
+        .ExceptionInformation={1,(uintptr_t)address}};
+    struct w32_context c={0};
+    struct w32_exception_pointers p={&r,&c};
+    w32_top_filter previous=SetUnhandledExceptionFilter(resource_test_filter);
+    const DWORD protections[]={W32_PAGE_NOACCESS,W32_PAGE_READONLY|W32_PAGE_GUARD,
+        W32_PAGE_EXECUTE_READ,W32_PAGE_READONLY|W32_PAGE_NOCACHE,W32_PAGE_READWRITE};
+    DWORD old;
+    struct ciuki_w32_memory_info q;
+    for(unsigned i=0;i<sizeof(protections)/sizeof(protections[0]);i++){
+        CHECK(VirtualProtect(address,1,protections[i],&old));
+        CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==i+1);
+        CHECK(VirtualQuery(address,&q,sizeof(q))==sizeof(q) && q.protect==protections[i]);
+    }
+    unsigned calls=resource_filter_calls;
+    CHECK(VirtualProtect(address,1,W32_PAGE_READONLY,&old));
+    CHECK(UnhandledExceptionFilter(&p)==-1 && resource_filter_calls==calls);
+    CHECK(VirtualQuery(address,&q,sizeof(q))==sizeof(q) && q.state==W32_MEM_COMMIT &&
+          q.type==W32_MEM_IMAGE && q.protect==W32_PAGE_READWRITE);
+    /* A read fault, a non-resource image address and a failed query must
+     * all remain on the program's filter path. */
+    r.ExceptionInformation[0]=0;
+    CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==++calls);
+    r.ExceptionInformation[0]=1;r.ExceptionInformation[1]=(uintptr_t)module->pe.image;
+    CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==++calls);
+    r.ExceptionInformation[1]=CIUKI_W32_LIMIT;
+    CHECK(UnhandledExceptionFilter(&p)==1 && resource_filter_calls==++calls);
+    SetUnhandledExceptionFilter(previous);
+    puts("PASS resource recovery current READONLY image only; NOACCESS GUARD modifiers and query failure keep filter");
+}
 static int dialogs_startup(const char *path, uint32_t address) {
     /* Actual fixture imports, production loader, kernel32 and VM services.
      * PE callbacks are observed, never executed by this native H0 model. */
@@ -169,7 +237,23 @@ static int dialogs_startup(const char *path, uint32_t address) {
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader, &host.peb, path, "", "C:\\", "\0\0", &main));
     CHECK(GetModuleHandleA(0) == main->pe.image);
-    if (!w32_strcmp(path, W32_DIALOGS_PATH)) dialogs_resources(main->pe.image); /* f5-10C4: only the dialogs fixture carries RT_DIALOG 600 */
+    if (!w32_strcmp(path,W32_GL_PATH)) {
+        struct w32_module *glu=w32_ldr_module(&loader,"glu32.dll");
+        CHECK(glu && glu->builtin && w32_ldr_module(&loader,"opengl32.dll"));
+        const char *names[]={"gluPerspective","gluLookAt","gluProject","gluUnProject",
+            "gluBuild1DMipmaps","gluBuild2DMipmaps","gluNewQuadric","gluSphere",
+            "gluNewTess","gluTessCallback","gluTessVertex"};
+        for(unsigned i=0;i<sizeof(names)/sizeof(names[0]);i++) {
+            CHECK(GetProcAddress(glu->pe.image,names[i])==w32_ldr_proc(&loader,glu,names[i],0,0xffffffffu));
+            CHECK(GetProcAddress(glu->pe.image,names[i]));
+        }
+        CHECK(!GetProcAddress(glu->pe.image,"gluNewNurbsRenderer"));
+        puts("PASS GLU builtin static import closure and kernel32 GetProcAddress; NURBS absent");
+    }
+    if (!w32_strcmp(path, W32_DIALOGS_PATH)) {
+        dialogs_resources(main->pe.image); /* only this fixture carries RT_DIALOG 600 */
+        resource_protection(main);
+    }
     struct ciuki_w32_memory_info q;
     CHECK(VirtualQuery((void *)0x6fff0000, &q, sizeof(q)) == sizeof(q));
     printf("DIALOGS_LAYOUT old_result=6fff0000 allocation=%08x state=%08x bytes=%u parameters=%08x builtins=%08x main=%08x+%08x\n",
@@ -214,7 +298,7 @@ static int store_test(void) {
     struct w32_file manifest;
     CHECK(w32_ciuki_store(&loader,&manifest));
     /* Includes ciukishell, OpenGL, G26 Winsock 2 and G15B HTML Help. */
-    CHECK(loader.builtin_count==49); /* fx-hlutils optional WinINet providers */
+    CHECK(loader.builtin_count==60); /* fx-inst-sysfacts shfolder.dll (the 60th; real list counted from the store on 2026-11-18); fx-inst-msi msihnd (Windows Installer 2.0 identity) and the absent-DLL stubs sxs, imagehlp; fx-beta-glu GLU; fx-bc-mm mediaobj/quartz; fx-bc-nw1 mpr; fx-bc-nw3 netapi32; fx-tapi tapi32; fx-bc-net7 round 4 wab32 */
     struct w32_module *main;
     CHECK(!w32_ciuki_start(&loader,&host.peb,"/builtin-import.exe","","C:\\","\0\0",&main));
     struct w32_module *core=w32_ldr_module(&loader,"ntdll.dll");
@@ -377,6 +461,57 @@ static int unicode_paths(void) {
     CHECK(FreeLibrary(h));w32_ldr_shutdown(&loader);RtlDestroyHeap(host.peb.ProcessHeap);host.peb.ProcessHeap=0;
     puts("PASS kernel32 ACP1252 UTF8 module path round trip");return 0;
 }
+/* fx-is5win16b: a Windows NE (an InstallShield 5 stub) launched through
+ * the real CreateProcess transaction starts the Win16 host; the real
+ * ntdll start then binds the host's main module from that process's own
+ * W32_LOADER snapshot (CiukiProcessStart's order: builtin store, then
+ * w32_ciuki_start on the image path, command line and directory the
+ * kernel wrote). The host then reads its program by path and takes the
+ * IS5 fallback the way sdk/win16/host/main.c is5_fallback does: one
+ * kernel record and CreateProcessA of the bootstrap. The old kernel kept
+ * the NE as the snapshot: ntdll refused it with pe-signature/193. */
+extern void w32_kernel_model_win16_launch(const char *,const char *,char *,unsigned,char *,unsigned,
+                                          uint32_t *,uint32_t *,uint32_t *);
+extern void w32_kernel_model_win16_child(const char *,const char *);
+static int win16_host(const char *image) {
+    char path[778],command[1024];uint32_t pid,tid,host_image;
+    w32_kernel_model_win16_launch(image,"\"C:\\SETUP.EXE\" -SMS",path,sizeof(path),command,sizeof(command),
+                                  &pid,&tid,&host_image);
+    host.teb.ClientId.UniqueProcess=(void *)(uintptr_t)pid;
+    host.teb.ClientId.UniqueThread=(void *)(uintptr_t)tid;
+    struct w32_loader loader;w32_ldr_init(&loader,&host.services,&host.peb);
+    struct w32_file manifest;CHECK(w32_ciuki_store(&loader,&manifest));
+    struct w32_module *main=0;
+    NTSTATUS status=w32_ciuki_start(&loader,&host.peb,path,command,"C:\\","A=B\0\0",&main);
+    if(status){printf("REFUSE win16-host-start status=%08x\n",(unsigned)status);return 1;}
+    /* The main module is the host PE the kernel mapped (its seed view is
+     * reused, not a second copy) under the stub's own image path. */
+    CHECK(main && loader.main==main && (uint32_t)(uintptr_t)main->pe.image==host_image);
+    CHECK(host.peb.ImageBaseAddress==main->pe.image);
+    const UNICODE_STRING *name=&host.peb.ProcessParameters->ImagePathName;
+    CHECK(name->Length/2==w32_strlen(path));
+    for(unsigned i=0;path[i];i++)CHECK(name->Buffer[i]==(unsigned char)path[i]);
+    printf("PASS win16 host start main=%08x image=%s\n",host_image,path);
+    /* The host reads its NE by that path through an ordinary W32_LOADER
+     * open (main.c open_image). */
+    struct w32_file stub={0};
+    CHECK(host.services.open(host.services.opaque,path,&stub) && stub.size>=0x80);
+    uint32_t ne=w32_u32(stub.bytes+60);
+    CHECK(stub.bytes[0]=='M'&&stub.bytes[1]=='Z'&&ne+2<=stub.size&&stub.bytes[ne]=='N'&&stub.bytes[ne+1]=='E');
+    host.services.close(host.services.opaque,&stub);
+    puts("PASS win16 host reads its NE by path");
+    /* is5_fallback: the record, then the bootstrap as a CreateProcess child
+     * (the W32_PROCESS record kernel32 CreateProcessA sends; this H0 model
+     * cannot hand the kernel pointers into the host's native stack). */
+    w32_diag("is5",path,"win16-load-error:11");
+    char fallback[512];snprintf(fallback,sizeof(fallback),"\"%s\" -SMS",path);
+    w32_kernel_model_win16_child("C:\\System\\Win32\\is5boot.exe",fallback);
+    puts("PASS win16 host IS5 fallback record and bootstrap child");
+    w32_ldr_shutdown(&loader);
+    if(host.peb.ProcessHeap)RtlDestroyHeap(host.peb.ProcessHeap);
+    host.peb.ProcessHeap=0;
+    return 0;
+}
 int main(int argc, char **argv) {
     if (argc < 4)
         return 2;
@@ -390,12 +525,59 @@ int main(int argc, char **argv) {
     host.teb.ClientId.UniqueProcess = (void *)(uintptr_t)pid;
     host.teb.ClientId.UniqueThread = (void *)(uintptr_t)tid;
     w32_set_services(&host.services);
+    if(!w32_strcmp(argv[2],"play-demand")){
+        struct w32_loader loader;
+        w32_ldr_init(&loader,&host.services,&host.peb);w32_ldr_bind(&loader);
+        WCHAR text[64];UNICODE_STRING u;void *base=0,*address=0;
+        const char *dll="/provider.dll";
+        for(unsigned i=0;i<=w32_strlen(dll);i++)text[i]=(unsigned char)dll[i];
+        RtlInitUnicodeString(&u,text);
+        CHECK(!LdrLoadDll(0,0,&u,&base));
+        ANSI_STRING name;RtlInitAnsiString(&name,"FixtureValue");
+        for(unsigned i=0;i<20;i++)CHECK(!LdrGetProcedureAddress(base,&name,0,&address)&&address);
+        CHECK(!LdrGetProcedureAddress(base,0,7,&address)&&address);
+        CHECK(LdrGetProcedureAddress(base,0,65535,&address)==STATUS_ENTRYPOINT_NOT_FOUND&&!address);
+        RtlInitAnsiString(&name,"Optional");
+        CHECK(LdrGetProcedureAddress(base,&name,0,&address)==STATUS_ENTRYPOINT_NOT_FOUND&&!address);
+        dll="/absent.dll";
+        for(unsigned i=0;i<=w32_strlen(dll);i++)text[i]=(unsigned char)dll[i];
+        RtlInitUnicodeString(&u,text);
+        CHECK(LdrLoadDll(0,0,&u,&address)==STATUS_DLL_NOT_FOUND&&!address);
+        CHECK(!LdrUnloadDll(base));
+        w32_ldr_shutdown(&loader);host.peb.Ldr=0;
+        w32_kernel_model_finish();return 0;
+    }
+    if(!w32_strcmp(argv[2],"play-demand-overflow")||!w32_strcmp(argv[2],"play-stub-overflow")){
+        int stub=!w32_strcmp(argv[2],"play-stub-overflow");
+        host.services.diagnostic(0,"demand-begin","ntdll.dll","v1");
+        for(unsigned i=0;i<4100;i++){
+            char name[32];snprintf(name,sizeof(name),"Symbol%u",i);
+            host.services.diagnostic(0,stub?"stub":"lookup","fixture.dll",name);
+        }
+        host.services.diagnostic(0,"lookup","fixture.dll","invalid symbol");
+        w32_kernel_model_finish();return 0;
+    }
+    if(!w32_strcmp(argv[2],"play-demand-encoding")){
+        host.services.diagnostic(0,"demand-begin","ntdll.dll","v1");
+        host.services.diagnostic(0,"lookup","fixture.dll","invalid symbol");
+        char long_name[200];for(unsigned i=0;i<sizeof(long_name)-1;i++)long_name[i]='x';long_name[199]=0;
+        host.services.diagnostic(0,"lookup","fixture.dll",long_name);
+        w32_kernel_model_finish();return 0;
+    }
     if(!w32_strcmp(argv[2],"diagnostics")){
         for(unsigned i=0;i<70;i++)host.services.diagnostic(0,"stub","fixture.dll","FixtureMissing");
         host.services.diagnostic(0,"load","fixture.dll","missing-export");
+        host.services.diagnostic(0,"startup","fixture.exe","ready"); /* out of order */
+        const char *const stages[]={"begin","mapped","bound","ready"};
+        for(unsigned i=0;i<4;i++){
+            host.services.diagnostic(0,"startup","fixture.exe",stages[i]);
+            host.services.diagnostic(0,"startup","fixture.exe",stages[i]); /* duplicate */
+        }
+        host.services.diagnostic(0,"startup","fixture.exe","begin"); /* no replay */
         w32_kernel_model_finish();return 0;
     }
     if(!w32_strcmp(argv[2],"spawn-edges")){w32_kernel_model_spawn_edges();w32_kernel_model_finish();return 0;}
+    if(!w32_strcmp(argv[2],"win16-host")){int result=win16_host(argv[3]);w32_kernel_model_finish();return result;}
     if(!w32_strcmp(argv[2],"spawn")){w32_kernel_model_spawn_test();w32_kernel_model_finish();return 0;}
     if(!w32_strcmp(argv[2],"upper-store-baseline")||!w32_strcmp(argv[2],"upper-store-dsetup")||!w32_strcmp(argv[2],"upper-store-dsetup32")){
         const char *name=!w32_strcmp(argv[2],"upper-store-baseline")?0:
@@ -410,6 +592,7 @@ int main(int argc, char **argv) {
         }
     }
     int result = !w32_strcmp(argv[2], "kernel32") ? w32_kernel32_runtime()
+                 : !w32_strcmp(argv[2], "raw-protect") ? raw_protect(argv[3])
                  : !w32_strcmp(argv[2], "fixed-alloc") ? w32_kernel32_fixed_alloc()
                  : !w32_strcmp(argv[2], "restart-startup") ? restart_startup()
                  : !w32_strcmp(argv[2], "dialogs-startup") ? dialogs_startup(W32_DIALOGS_PATH, W32_DIALOGS_RESULT_VA)

@@ -1,5 +1,6 @@
 /* WAV convenience playback over the same source registry. LGPL-2.1-or-later. */
 #include "audio.h"
+#include <ciuki/abi.h>
 #include <w32/kernel32.h>
 extern HANDLE wa_file_open(const void *, int);
 extern void W32API Sleep(DWORD);
@@ -9,13 +10,15 @@ extern void *W32API LoadResource(void *, void *);
 extern void *W32API LockResource(void *);
 extern uint32_t W32API SizeofResource(void *, void *);
 static struct wa_source *sound;
+static struct wa_engine *sound_engine;
 static void *owned;
-static void purge(struct wa_engine *e) {
+static void purge(void) {
   if (sound) {
-    wa_stop(e, sound);
-    wa_unregister(e, sound);
+    wa_stop(sound_engine, sound);
+    wa_unregister(sound_engine, sound);
     wa_free(sound);
     sound = 0;
+    sound_engine = 0;
   }
   wa_free(owned);
   owned = 0;
@@ -53,21 +56,25 @@ static int parse(const uint8_t *p, uint32_t bytes, struct wa_format *f,
 static int play(const void *name, void *module, uint32_t flags, int wide) {
   if ((flags & 8) && !(flags & 1))
     return 0;
+  /* Stopping an owned source needs no new output, even after the preferred
+   * endpoint disappears or cannot be selected. */
+  if (!name || (flags & 0x40)) {
+    CiukiAudioLock();
+    purge();
+    CiukiAudioUnlock();
+    return 1;
+  }
   uint32_t error;
   struct wa_engine *e = CiukiAudioAcquire(44100, &error);
   if (!e)
     return 0;
   CiukiAudioLock();
-  if (sound && (sound->playing || sound->end_frame > e->consumed) &&
+  if (sound && (sound->playing || sound->end_frame > sound_engine->consumed) &&
       (flags & 0x10)) {
     CiukiAudioUnlock();
     return 0;
   }
-  purge(e);
-  if (!name || (flags & 0x40)) {
-    CiukiAudioUnlock();
-    return 1;
-  }
+  purge();
   const uint8_t *bytes = 0;
   uint32_t length = 0;
   void *allocation = 0;
@@ -133,8 +140,10 @@ static int play(const void *name, void *module, uint32_t flags, int wide) {
     return 0;
   }
   sound = s;
+  sound_engine = e;
   owned = m;
   CiukiAudioUnlock();
+  CiukiAudioNotify(CIUKI_SOUND_PLAYSOUND,0);
   if (!(flags & 1)) {
     while (1) {
       CiukiAudioLock();

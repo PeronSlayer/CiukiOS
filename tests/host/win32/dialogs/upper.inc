@@ -76,8 +76,7 @@ BOOL IsCharUpperW(WCHAR);
 BOOL IsCharLowerW(WCHAR);
 int wsprintfA(char *, const char *, ...);
 int wsprintfW(WCHAR *, const WCHAR *, ...);
-UINT DdeInitializeW(DWORD *, void *, DWORD, DWORD);
-UINT DdeInitializeA(DWORD *, void *, DWORD, DWORD);
+/* DdeInitializeA/W: typed callback prototypes come from user32_test.c (fx-bc-fm2). */
 BOOL DdeUninitialize(DWORD);
 uintptr_t DdeCreateStringHandleW(DWORD, const WCHAR *, int);
 uintptr_t DdeCreateStringHandleA(DWORD, const char *, int);
@@ -138,6 +137,10 @@ UINT PrivateExtractIconsW(const WCHAR *, int, int, int, HICON *, UINT *, UINT,
 UINT PrivateExtractIconExW(const WCHAR *, int, HICON *, HICON *, UINT);
 int DlgDirListW(HWND, WCHAR *, int, int, UINT);
 int DlgDirListComboBoxW(HWND, WCHAR *, int, int, UINT);
+int DlgDirListA(HWND, char *, int, int, UINT);
+int DlgDirListComboBoxA(HWND, char *, int, int, UINT);
+BOOL DlgDirSelectExA(HWND, char *, int, int);
+BOOL DlgDirSelectComboBoxExA(HWND, char *, int, int);
 BOOL DrawStateW(HDC, HBRUSH, DRAWSTATEPROC, LPARAM, WPARAM, int, int, int, int,
                 UINT);
 LONG TabbedTextOutW(HDC, int, int, const WCHAR *, int, int, const int *, int);
@@ -177,6 +180,7 @@ GH CreatePen(int, int, DWORD);
 GH CreateRectRgn(int, int, int, int);
 int GetRgnBox(GH, RECT *);
 BOOL PtInRegion(GH, int, int);
+int CombineRgn(GH, GH, GH, int);
 GH CreateRoundRectRgn(int, int, int, int, int, int);
 GH ExtCreatePen(DWORD, DWORD, const void *, DWORD, const DWORD *);
 BOOL PolyPolyline(GH, const POINT *, const DWORD *, DWORD);
@@ -761,6 +765,16 @@ static void upper_windows(void) {
   CHECK(SetWindowRgn(top, (HANDLE)(uintptr_t)CreateRoundRectRgn(0, 0, 40, 40, 10, 10), 1));
   CHECK(GetWindowRgn(top, (HANDLE)(uintptr_t)region) == 3 &&
         GetRgnBox(region, &r) && r.right == 40 && !PtInRegion(region, 0, 0));
+  /* fx-inst-engines round 3: a region of 100 bands (a skin mask) is copied whole, not refused. */
+  GH comb = CreateRectRgn(0, 0, 0, 0);
+  for (int k = 0; k < 100; k++) {
+    GH bar = CreateRectRgn(0, 2 * k, 30 + k % 5, 2 * k + 1);
+    CHECK(CombineRgn(comb, comb, bar, 2 /* RGN_OR */) == 3 || k == 0);
+    DeleteObject(bar);
+  }
+  CHECK(SetWindowRgn(top, (HANDLE)(uintptr_t)comb, 0));
+  CHECK(GetWindowRgn(top, (HANDLE)(uintptr_t)region) == 3 && GetRgnBox(region, &r) && r.bottom == 199 &&
+        r.right == 34 && PtInRegion(region, 33, 198) && !PtInRegion(region, 0, 1) && PtInRegion(region, 0, 0));
   CHECK(SetWindowRgn(top, 0, 0) && !GetWindowRgn(top, (HANDLE)(uintptr_t)region));
   DeleteObject(region);
   /* Monitors and DPI: one 96-DPI monitor. */
@@ -1025,8 +1039,12 @@ static void upper_resources(void) {
   memcpy(spec, L("C:\\DIRTEST\\*.TXT"), 34);
   CHECK(DlgDirListW(host, spec, 20, 22, 0x10) && wide_is(spec, "*.TXT"));
   WCHAR item[32];
-  CHECK(SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 &&
-        SendMessageW(list, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "A.TXT"));
+  /* fx-claude-w32ui: DDL_DIRECTORY lists every directory, not only those
+   * matching the file specification (Wine 10.0 DIALOG_DlgDirListW sends
+   * the directories with "*.*"). */
+  CHECK(SendMessageW(list, LB_GETCOUNT, 0, 0) == 2 &&
+        SendMessageW(list, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "A.TXT") &&
+        SendMessageW(list, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "[SUB]"));
   CHECK(GetWindowTextA(label, name, 32) && !strcmp(name, "C:\\DIRTEST"));
   memcpy(spec, L("*.*"), 8);
   CHECK(DlgDirListW(host, spec, 20, 0, 0x10) &&
@@ -1036,6 +1054,107 @@ static void upper_resources(void) {
         SendMessageA(combo, CB_GETCOUNT, 0, 0) == 2);
   memcpy(spec, L("C:\\NOWHERE\\*.*"), 32);
   CHECK(!DlgDirListW(host, spec, 20, 0, 0) && GetLastError() == 3);
+  /* fx-claude-w32ui: the DlgDirList semantics the Windows 3.1-style file
+   * dialog relies on (comdlg32 FD31_WMInitDialog/FD31_ScanDir, the
+   * InstallShield "Choose Folder" of Half-Life): DDL_DRIVES|DDL_EXCLUSIVE
+   * lists the drives only, without a directory scan (the drive combo
+   * showed the files of the current directory ahead of "[-c-]");
+   * DDL_DIRECTORY|DDL_EXCLUSIVE lists directories only, a file needing a
+   * requested attribute (Microsoft DlgDirList, DDL_EXCLUSIVE); a
+   * non-exclusive DDL_DIRECTORY lists the files matching the specification
+   * and every directory; items go in file order, files, then "[dir]", then
+   * "[-x-]", whatever the sort style (Wine 10.0 dlls/user32/dialog.c
+   * DIALOG_DlgDirListW, listbox.c LISTBOX_Directory/FindFileStrPos). */
+  memcpy(spec, L("C:\\DIRTEST\\*.*"), 30);
+  CHECK(DlgDirListW(host, spec, 20, 0, 0x10) && wide_is(spec, "*.*"));
+  memcpy(spec, L(""), 2);
+  CHECK(DlgDirListComboBoxW(host, spec, 21, 0, 0x4000 | 0x8000) &&
+        SendMessageA(combo, CB_GETCOUNT, 0, 0) == 1 &&
+        SendMessageA(combo, CB_GETLBTEXT, 0, (LPARAM)name) == 5 && !strcmp(name, "[-c-]"));
+  memcpy(spec, L("*.*"), 8);
+  CHECK(DlgDirListW(host, spec, 20, 0, 0x10 | 0x8000) &&
+        SendMessageW(list, LB_GETCOUNT, 0, 0) == 1 &&
+        SendMessageW(list, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "[SUB]"));
+  HWND plain = CreateWindowExA(0, "LISTBOX", "", WS_CHILD | LBS_HASSTRINGS, 0, 0,
+                               100, 100, host, (HANDLE)23, FIXTURE, 0);
+  CHECK(plain);
+  memcpy(spec, L("*.TXT"), 12);
+  CHECK(DlgDirListW(host, spec, 23, 0, 0x10 | 0x4000) &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 3 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "A.TXT") &&
+        SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "[SUB]") &&
+        SendMessageW(plain, LB_GETTEXT, 2, (LPARAM)item) && wide_is(item, "[-c-]"));
+  memcpy(spec, L("*.*"), 8);
+  CHECK(DlgDirListW(host, spec, 20, 0, 0x10 | 0x4000) &&
+        SendMessageW(list, LB_GETCOUNT, 0, 0) == 4 &&
+        SendMessageW(list, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "B.DOC") &&
+        SendMessageW(list, LB_GETTEXT, 2, (LPARAM)item) && wide_is(item, "[SUB]") &&
+        SendMessageW(list, LB_GETTEXT, 3, (LPARAM)item) && wide_is(item, "[-c-]"));
+  /* fx-claude-w32ui review P2: DDL_EXCLUSIVE | DDL_READWRITE (0) lists the
+   * files whose read-only/hidden/system/archive bits are all clear, and
+   * only those (Wine 10.0 LISTBOX_Directory compares the attribute masks
+   * for equality): P.RW (no attributes, the harness's ".RW" rule) is
+   * listed, the archive files and the directory are not; with
+   * DDL_DIRECTORY it joins the directories. */
+  snprintf(path, sizeof(path), "%s/DIRTEST/P.RW", drive_dir);
+  fclose(fopen(path, "w"));
+  SendMessageA(plain, LB_RESETCONTENT, 0, 0);
+  CHECK(SendMessageA(plain, LB_DIR, 0x8000, (LPARAM) "C:\\DIRTEST\\*.*") == 0 &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 1 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "P.RW"));
+  SendMessageA(plain, LB_RESETCONTENT, 0, 0);
+  CHECK(SendMessageA(plain, LB_DIR, 0x8010, (LPARAM) "C:\\DIRTEST\\*.*") == 1 &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 2 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "P.RW") &&
+        SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "[SUB]"));
+  /* fx-claude-w32ui review P2: LB_DIR returns the index of the last item
+   * it added, as it stands after later insertions moved it (Wine
+   * maxinsert): the harness enumerates in byte order, B.TXT before
+   * a.TXT, which the case-insensitive file order puts first. */
+  snprintf(path, sizeof(path), "%s/DIRTEST3", drive_dir);
+  CHECK(!mkdir(path, 0755));
+  snprintf(path, sizeof(path), "%s/DIRTEST3/B.TXT", drive_dir);
+  fclose(fopen(path, "w"));
+  snprintf(path, sizeof(path), "%s/DIRTEST3/a.TXT", drive_dir);
+  fclose(fopen(path, "w"));
+  SendMessageA(plain, LB_RESETCONTENT, 0, 0);
+  CHECK(SendMessageA(plain, LB_DIR, 0, (LPARAM) "C:\\DIRTEST3\\*.*") == 1 &&
+        SendMessageW(plain, LB_GETCOUNT, 0, 0) == 2 &&
+        SendMessageW(plain, LB_GETTEXT, 0, (LPARAM)item) && wide_is(item, "a.TXT") &&
+        SendMessageW(plain, LB_GETTEXT, 1, (LPARAM)item) && wide_is(item, "B.TXT"));
+  /* fx-is5hl: InstallShield's Italian destination/Browse protocol, through
+   * production USER list/combo/edit controls. The kernel fixture separately
+   * exercises these paths on two independent FAT32 volumes. */
+  is5_drives=1;
+  snprintf(path,sizeof(path),"%s/E",drive_dir); CHECK(!mkdir(path,0755));
+  snprintf(path,sizeof(path),"%s/E/Giochi lunghi",drive_dir); CHECK(!mkdir(path,0755));
+  snprintf(path,sizeof(path),"%s/E/Giochi lunghi/Half-Life",drive_dir); CHECK(!mkdir(path,0755));
+  CHECK(SetWindowTextA(host,"Scegliere la cartella di destinazione"));
+  char choose[260]="E:";
+  CHECK(DlgDirListComboBoxA(host,choose,21,22,0x4000) && !strcmp(choose,"*"));
+  CHECK(SendMessageA(combo,CB_GETCOUNT,0,0)==2);
+  CHECK(SendMessageA(combo,CB_SETCURSEL,1,0)==1);
+  CHECK(DlgDirSelectComboBoxExA(host,choose,sizeof(choose),21) && !strcmp(choose,"e:"));
+  CHECK(DlgDirListA(host,choose,20,22,0x8010) && !strcmp(choose,"*"));
+  CHECK(SendMessageA(list,LB_GETCOUNT,0,0)==1);
+  SendMessageA(list,LB_SETCURSEL,0,0);
+  CHECK(DlgDirSelectExA(host,choose,sizeof(choose),20) && !strcmp(choose,"Giochi lunghi\\"));
+  CHECK(DlgDirListA(host,choose,20,22,0x8010) && !strcmp(choose,"*"));
+  CHECK(GetWindowTextA(label,name,sizeof(name)) && !strcmp(name,"E:\\Giochi lunghi"));
+  HWND destination=CreateWindowExA(0,"EDIT","",WS_CHILD,0,0,200,20,host,(HANDLE)24,FIXTURE,0);
+  CHECK(destination);
+  const char *typed="E:\\Giochi lunghi\\Half-Life";
+  for (const char *p=typed;*p;p++) SendMessageA(destination,WM_CHAR,(uint8_t)*p,1);
+  CHECK(GetWindowTextA(destination,choose,sizeof(choose)) && !strcmp(choose,typed));
+  CHECK(DlgDirListA(host,choose,20,22,0x8010));
+  CHECK(GetWindowTextA(label,name,sizeof(name)) && !strcmp(name,typed));
+  strcpy(choose,"E:\\Missing folder");
+  CHECK(!DlgDirListA(host,choose,20,22,0x8010) && GetLastError()==1417);
+  strcpy(choose,"C:\\DIRTEST"); CHECK(DlgDirListA(host,choose,20,22,0x8010));
+  strcpy(choose,"E:"); CHECK(DlgDirListA(host,choose,20,22,0x8010));
+  CHECK(GetWindowTextA(label,name,sizeof(name)) && !strcmp(name,typed));
+  is5_drives=0; strcpy(host_cwd,"C:\\");
+  puts("PASS IS5 Italian destination: C:/E: browse, drive-only mask, long folder, typed edit, refused path, remembered drive");
   DestroyWindow(host);
   puts("PASS f5-20B clipboard formats icons extraction DlgDirList");
 }
@@ -1425,8 +1544,9 @@ static void metafiles(void) {
   SetMapMode(s.dc, 1);
   RECT whole = {0, 0, 100, 50};
   CHECK(PlayEnhMetaFile(s.dc, converted, &whole));
-  /* Objects are not converted: the rectangle uses the default pen. */
-  CHECK(s.pixels[10 * 100 + 30] == 0 && s.pixels[45 * 100 + 50] == 0);
+  /* fx-bc: object colours survive conversion, together with the fill. */
+  CHECK(s.pixels[10 * 100 + 30] == 0xff0000 && s.pixels[45 * 100 + 50] == 0xff0000 &&
+        s.pixels[25 * 100 + 40] == 0x00ff00);
   CHECK(DeleteEnhMetaFile(converted) && DeleteMetaFile(hmf));
   free(bits);
   /* Enhanced metafiles: bits, header, playback scaled to a rectangle. */

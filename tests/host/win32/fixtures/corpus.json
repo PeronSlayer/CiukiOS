@@ -2002,12 +2002,24 @@
     "kind": "synthetic",
     "features": [],
     "rules": [
-      "certificate-file-bounds"
+      "certificate-unmapped"
     ],
-    "runtime": "Refuse with ERROR_BAD_EXE_FORMAT (193); first check certificate-file-bounds.",
+    "runtime": "Loads: the SECURITY directory is not mapped or validated by SEC_IMAGE; trust readers use the original file.",
     "evidence": "structural-only; guest execution pending",
     "census": {
-      "error": "certificate-file-bounds"
+      "format": "PE32",
+      "machine": "i386",
+      "dll": false,
+      "subsystem": "console",
+      "imports": [],
+      "bound_imports": [],
+      "exports": [],
+      "resources": [],
+      "manifests": [],
+      "relocation_types": [],
+      "tls": null,
+      "packer_heuristics": [],
+      "warnings": []
     },
     "patches": [
       {
@@ -2020,8 +2032,7 @@
         "value": 8,
         "width": 4
       }
-    ],
-    "guest_error": 193
+    ]
   },
   {
     "id": "bad-import-terminator",

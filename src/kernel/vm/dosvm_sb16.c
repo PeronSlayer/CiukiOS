@@ -14,11 +14,26 @@
 #include <ciuki/audio_vm.h>
 #include <ciuki/timing.h>
 #include "dosvm_internal.h"
+#include "../audio/vm_control.h"
+#pragma weak audio_vm_quiesce
 extern void audio_vm_diagnostic(struct dosvm_key, struct audio_vm_diagnostic *) __attribute__((weak));
 
 #define PCM_PER_PAGE (PAGE_SIZE / 4u)
 #define SB_IS16(x) ((x)->format & DOSVM_FORMAT_16BIT)
 static const char sb_copyright[] = "COPYRIGHT (C) CREATIVE TECHNOLOGY LTD, 1992.";
+
+/* Bounded, timestamped evidence: emission can follow the port transaction
+ * by seconds. No formatting or I/O in the device/IRQ/park paths. */
+static void audio_lifetime_record(struct dosvm *v, unsigned kind)
+{
+    if (v->audio.diag.used[kind] >= ((g_boot.flags & CBI_F_VERBOSE) ? 4u : 1u)) return;
+    const struct dosvm_sb16 *s=&v->audio.sb;
+    unsigned channel=s->x.channel;
+    const struct dosvm_dma_channel *d=&v->audio.dma.ch[channel];
+    uint32_t state=s->x.active | (uint32_t)s->x.paused<<1 | (uint32_t)s->causes<<8 |
+        channel<<16 | (uint32_t)d->masked<<24;
+    dosvm_audio_record(v,kind,(uint32_t)g_ticks,state,(uint32_t)d->address<<16 | d->count);
+}
 
 /* ---- PCM segment queue (consumer side copies under irq_save) ---- */
 static int16_t *sb_pcm_slot(struct dosvm_audio_queue *q, unsigned index)
@@ -42,8 +57,7 @@ struct sb_run { uint64_t pos; uint32_t phase, k; };
 static uint64_t sb_unit_time(const struct dosvm_sb_transfer *x, const struct sb_run *r)
 {
     uint64_t need = (uint64_t)r->k * x->threshold;
-    need = need > r->phase ? need - r->phase : 0;
-    return r->pos + (need + x->rate - 1) / x->rate;
+    return r->pos + (need > r->phase ? (need - r->phase + x->rate - 1) / x->rate : 0);
 }
 
 static void sb_push(struct dosvm *v, int16_t left, int16_t right, const struct sb_run *r)
@@ -59,7 +73,6 @@ static void sb_push(struct dosvm *v, int16_t left, int16_t right, const struct s
         *b = (struct dosvm_audio_block){ .start = sb_unit_time(&s->x, r), .generation = v->info.key.generation,
             .sequence = s->sequence, .rate = s->x.rate, .format = s->x.format };
         if (s->x.kind == DOSVM_SB_SILENCE) b->flags |= DOSVM_BLOCK_SILENCE;
-        if (s->x.kind == DOSVM_SB_ADPCM) b->flags |= DOSVM_BLOCK_UNSUPPORTED;
         if (s->x.late) b->flags |= DOSVM_BLOCK_LATE;
         if (s->x.stale) b->flags |= DOSVM_BLOCK_STALE;
         q->open = true;
@@ -114,19 +127,27 @@ static void sb_cause(struct dosvm *v, uint8_t cause, uint64_t at)
         s->irq_at = at; s->irq_tsc = dosvm_perf_clock();
         s->irq_backlog_us = (v->audio.clock - at) * 1000000u / DOSVM_AUDIO_HZ;
         s->irq_entry_pending = true; s->irq_entry_ready = false;
+        v->sb_irq_dispatch_pending = true;
         s->irq_edges++; dosvm_irq_raise(v->info.key, s->irq);
+        audio_lifetime_record(v,DOSVM_AUDIO_FIRST_IRQ);
+        g_need_resched = true; /* wake-to-dispatch includes a running clock task */
     }
 }
 void dosvm_audio_irq_enter(struct dosvm *v, unsigned irq)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
     if (irq != s->irq || !s->irq_entry_pending) return;
+    audio_lifetime_record(v,DOSVM_AUDIO_IRQ_ENTER);
     uint64_t us = g_tsc_per_ms ?
         (dosvm_perf_clock() - s->irq_tsc) * 1000u / g_tsc_per_ms + s->irq_backlog_us :
         (v->audio.clock - s->irq_at) * 1000000u / DOSVM_AUDIO_HZ;
     uint32_t latency = us > UINT32_MAX ? UINT32_MAX : (uint32_t)us;
     s->irq_entry_pending = s->irq_entry_ready = false;
+    v->sb_irq_dispatch_pending = false;
     s->cadence.irq_entries++;
+    unsigned bin = latency < 1000u ? 0 : latency < 5000u ? 1 : latency < 20000u ? 2 : 3;
+    v->irq_delivery.hist[bin]++;
+    if (latency > 2000u) v->irq_delivery.over_2ms++;
     v->audio.cadence_irq_entries++;
     if (latency > v->audio.cadence_irq_latency_max_us) v->audio.cadence_irq_latency_max_us = latency;
     if (v->audio.title_interval && latency > v->audio.title_irq_latency_max_us)
@@ -147,7 +168,10 @@ static void sb_ack(struct dosvm *v, uint8_t bit)
         if (latency > s->max_service) s->max_service = latency;
         if (latency > s->cadence.ack_max_frames) s->cadence.ack_max_frames = latency;
     }
-    if (!(s->causes & 3)) s->irq_entry_pending = s->irq_entry_ready = false;
+    if (!(s->causes & 3)) {
+        s->irq_entry_pending = s->irq_entry_ready = false;
+        v->sb_irq_dispatch_pending = false;
+    }
     /* Status acknowledges the line only. It cannot clock DMA or PCM. */
     if (s->x.waiting && bit == (SB_IS16(&s->x) ? 2 : 1)) {
         s->x.waiting = !!(s->causes & bit);
@@ -160,6 +184,7 @@ static void sb_stop(struct dosvm *v, uint16_t flags, unsigned reason)
     struct dosvm_sb16 *s = &v->audio.sb;
     sb_close_segment(v, flags, 0);
     s->x.active = s->x.waiting = s->x.highspeed = false;
+    s->adpcm_left = 0;
     s->next_valid = false;
     dosvm_sb_record_state(v, reason, 0);
 }
@@ -176,9 +201,9 @@ static struct dosvm_sb_transfer sb_spec(struct dosvm_sb16 *s, uint8_t kind, bool
     t.format = (uint8_t)((bits16 ? DOSVM_FORMAT_16BIT : 0) | (is_signed ? DOSVM_FORMAT_SIGNED : 0) |
                          (stereo ? DOSVM_FORMAT_STEREO : 0));
     t.channel = bits16 ? s->dma16 : s->dma8; /* dma16 == dma8: 16-bit data on the 8-bit channel */
-    /* Timeline phase per unit: a unit is one sample (two per stereo frame);
-     * an ADPCM byte expands to 'samples' sample periods. */
-    t.threshold = kind == DOSVM_SB_ADPCM ? DOSVM_AUDIO_HZ * t.samples : DOSVM_AUDIO_HZ / (stereo ? 2u : 1u);
+    /* Timeline phase per decoded sample (two per stereo frame). ADPCM's
+     * block and DMA counters still count packed bytes. */
+    t.threshold = DOSVM_AUDIO_HZ / (stereo ? 2u : 1u);
     return t;
 }
 
@@ -190,6 +215,7 @@ static void sb_begin(struct dosvm *v, const struct dosvm_sb_transfer *t)
     s->x.active = true; s->x.left = t->units; s->x.highspeed = highspeed;
     if (!v->audio.diag.next_cadence) v->audio.diag.next_cadence = g_ticks + 5000;
     s->half_valid = s->carry_valid = false;
+    s->adpcm_left = 0;
     s->last_error = DOSVM_AUDIO_OK;
     s->sequence++;
     dosvm_audio_record(v, DOSVM_AUDIO_PLAY, t->channel, t->rate, t->units);
@@ -263,12 +289,75 @@ static void sb_unit(struct dosvm *v, int16_t sample, struct sb_run *r)
     sb_push(v, s->half, sample, r);
 }
 
+/* Creative's original DSP algorithm, including the short third 2.6-bit
+ * code (sign plus ONE magnitude bit). Research and firmware references:
+ * docs/validation/fx-acc18.md. Predictor state belongs to the DSP, so a
+ * no-reference command and auto-init continuation keep it across blocks. */
+static int16_t sb_adpcm_code(struct dosvm_sb16 *s, unsigned code, unsigned bits)
+{
+    unsigned sign = 1u << (bits - 1), magnitude = code & (sign - 1);
+    unsigned step = s->adpcm_step ? s->adpcm_step : 1, delta;
+    if (bits == 2) {
+        delta = magnitude ? step + step / 2 : step / 2;
+        step = magnitude ? (step < 32 ? step * 2 : step) : (step > 1 ? step / 2 : 1);
+    } else {
+        delta = magnitude * step + step / 2;
+        if (!magnitude) step = step > 1 ? step / 2 : 1;
+        else if (magnitude >= (bits == 4 ? 5u : 3u)) {
+            unsigned limit = bits == 4 ? 8 : 16;
+            if (step < limit) step *= 2;
+        }
+    }
+    int sample = s->adpcm_sample + ((code & sign) ? -(int)delta : (int)delta);
+    s->adpcm_sample = (uint8_t)(sample < 0 ? 0 : sample > 255 ? 255 : sample);
+    s->adpcm_step = (uint8_t)step;
+    return (int16_t)(((int)s->adpcm_sample - 128) * 256);
+}
+/* One code per sample deadline, like the DSP timer vectors' retained r6/r3.
+ * Pausing must preserve the packed byte, count and adaptation, without
+ * fetching DMA again or moving any sample timestamp into the pause. */
+static int sb_adpcm_consume(struct dosvm *v, unsigned n, struct sb_run *r)
+{
+    struct dosvm_sb16 *s = &v->audio.sb;
+    struct dosvm_sb_transfer *x = &s->x;
+    for (unsigned done = 0; done < n; done++) {
+        if (!s->adpcm_left) {
+            bool tc;
+            int got = dosvm_dma_read(v, x->channel, &s->adpcm_byte, 1, &tc);
+            if (tc) dosvm_sb_record_state(v, DOSVM_SB_DMA_TC, 0);
+            if (got < 0) return got;
+            if (!got) return (int)done;
+            s->units++;
+            s->adpcm_left = x->reference ? 1 : x->samples;
+        }
+        uint8_t byte = s->adpcm_byte;
+        int16_t sample;
+        if (x->reference) {
+            s->adpcm_sample = byte; s->adpcm_step = 1;
+            sample = ((int)byte - 128) * 256;
+            x->reference = false;
+        } else if (x->samples == 3) {
+            unsigned code = s->adpcm_left == 3 ? byte >> 5 : s->adpcm_left == 2 ?
+                (byte >> 2) & 7 : ((byte & 2) << 1) | (byte & 1);
+            sample = sb_adpcm_code(s, code, 3);
+        } else {
+            unsigned bits = x->samples == 2 ? 4 : 2;
+            unsigned code = (byte >> ((s->adpcm_left - 1) * bits)) & ((1u << bits) - 1);
+            sample = sb_adpcm_code(s, code, bits);
+        }
+        sb_unit(v, sample, r);
+        if (!--s->adpcm_left) x->left--;
+    }
+    return (int)n;
+}
+
 /* Consume n units at their nominal times. Returns the units consumed (fewer
  * when the DMA channel stops serving) or a negative local DMA failure. */
 static int sb_consume(struct dosvm *v, unsigned n, struct sb_run *r)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
     struct dosvm_sb_transfer *x = &s->x;
+    if (x->kind == DOSVM_SB_ADPCM) return sb_adpcm_consume(v, n, r);
     if (x->kind == DOSVM_SB_SILENCE) {
         for (unsigned i = 0; i < n; i++) sb_unit(v, 0, r);
         s->units += n;
@@ -293,8 +382,7 @@ static int sb_consume(struct dosvm *v, unsigned n, struct sb_run *r)
         s->carry_valid = bytes % unit_bytes;
         if (s->carry_valid) s->carry = buffer[bytes - 1];
         for (unsigned i = 0; i < units; i++) {
-            if (x->kind == DOSVM_SB_ADPCM) for (unsigned j = 0; j < x->samples; j++) sb_unit(v, 0, r);
-            else sb_unit(v, sb_decode(x, buffer + i * unit_bytes), r);
+            sb_unit(v, sb_decode(x, buffer + i * unit_bytes), r);
         }
         done += units;
         s->units += units;
@@ -330,10 +418,17 @@ static void sb_advance(struct dosvm *v)
         if (s->pos >= end) return;
         if (span > end - s->pos) span = end - s->pos;
         if (span > budget) span = budget;
-        uint64_t due = ((uint64_t)s->phase + span * x->rate) / x->threshold;
-        bool boundary = due >= x->left;
-        unsigned n = boundary ? x->left : (unsigned)due;
-        uint64_t need = (uint64_t)x->left * x->threshold;
+        uint32_t threshold = x->threshold;
+        uint64_t due = ((uint64_t)s->phase + span * x->rate) / threshold;
+        unsigned left = x->left;
+        if (x->kind == DOSVM_SB_ADPCM) {
+            left *= x->samples;
+            if (x->reference) left -= x->samples - 1;
+            else if (s->adpcm_left) left -= x->samples - s->adpcm_left;
+        }
+        bool boundary = due >= left;
+        unsigned n = boundary ? left : (unsigned)due;
+        uint64_t need = (uint64_t)left * threshold;
         need = need > s->phase ? need - s->phase : 0;
         uint64_t frames = boundary ? (need + x->rate - 1) / x->rate : span;
         struct sb_run run = { s->pos, s->phase, 0 };
@@ -345,7 +440,7 @@ static void sb_advance(struct dosvm *v)
             sb_stop(v, DOSVM_BLOCK_ABORTED, DOSVM_SB_FAULT);
             return;
         }
-        x->left -= (unsigned)got;
+        if (x->kind != DOSVM_SB_ADPCM) x->left -= (unsigned)got;
         if ((unsigned)got < n) {
             /* DREQ unanswered (masked/disabled channel): the DSP waits and
              * the elapsed time is lost, as on the card. */
@@ -356,7 +451,7 @@ static void sb_advance(struct dosvm *v)
             return;
         }
         s->pos += frames;
-        s->phase = (uint32_t)(s->phase + frames * x->rate - (uint64_t)n * x->threshold);
+        s->phase = (uint32_t)(s->phase + frames * x->rate - (uint64_t)n * threshold);
         budget -= (uint32_t)frames;
         if (boundary) sb_boundary(v);
     }
@@ -454,6 +549,7 @@ static void sb_set_pause(struct dosvm *v, bool bits16, bool paused)
     if (!paused) s->pos = v->audio.clock;
     dosvm_sb_record_state(v, DOSVM_SB_DSP, s->base + 0xC);
 }
+static void midi_out(struct dosvm *v, uint8_t value);
 static void sb_execute(struct dosvm *v)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
@@ -472,18 +568,19 @@ static void sb_execute(struct dosvm *v)
     case 0x91: sb_start(v, sb_spec(s, DOSVM_SB_PCM, false, false, legacy_stereo, false, s->block_units, 1), true); break;
     case 0x1C: sb_start(v, sb_spec(s, DOSVM_SB_PCM, false, false, legacy_stereo, true, s->block_units, 1), false); break;
     case 0x90: sb_start(v, sb_spec(s, DOSVM_SB_PCM, false, false, legacy_stereo, true, s->block_units, 1), true); break;
-    /* Creative ADPCM: DMA, block timing and IRQs are kept; PCM is silence and
-     * flagged unsupported (no decoder is advertised in F3). */
-    case 0x16: case 0x17: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, false, length + 1, 4), false); break;
-    case 0x74: case 0x75: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, false, length + 1, 2), false); break;
-    case 0x76: case 0x77: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, false, length + 1, 3), false); break;
-    case 0x1F: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, true, s->block_units, 4), false); break;
-    case 0x7D: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, true, s->block_units, 2), false); break;
-    case 0x7F: sb_start(v, sb_spec(s, DOSVM_SB_ADPCM, false, false, false, true, s->block_units, 3), false); break;
+    case 0x16: case 0x17: case 0x74: case 0x75: case 0x76: case 0x77:
+    case 0x1F: case 0x7D: case 0x7F: {
+        bool auto_init = c == 0x1F || c == 0x7D || c == 0x7F;
+        unsigned samples = c == 0x16 || c == 0x17 || c == 0x1F ? 4 : c == 0x74 || c == 0x75 || c == 0x7D ? 2 : 3;
+        struct dosvm_sb_transfer t = sb_spec(s, DOSVM_SB_ADPCM, false, false, false, auto_init,
+                                            auto_init ? s->block_units : length + 1, samples);
+        t.reference = c & 1;
+        sb_start(v, t, false); break;
+    }
     case 0x80: sb_start(v, sb_spec(s, DOSVM_SB_SILENCE, false, false, false, false, length + 1, 1), false); break;
     case 0x20: sb_reply(s, 0x80); s->unsupported++; break; /* direct ADC: midpoint, recording not advertised */
     case 0x34: case 0x35: case 0x36: case 0x37: s->uart = true; break;
-    case 0x38: s->midi_bytes++; break;
+    case 0x38: midi_out(v, a[0]); break; /* MIDI output: one byte to the MIDI port */
     case 0x40: s->rate = 1000000u / (256u - a[0]); s->rate_from_tc = true; break;
     case 0x41: case 0x42: {
         uint32_t rate = ((uint32_t)a[0] << 8) | a[1];
@@ -523,7 +620,7 @@ static void sb_dsp_write(struct dosvm *v, uint8_t value)
 {
     struct dosvm_sb16 *s = &v->audio.sb;
     if (s->reset_high) return;
-    if (s->uart) { s->midi_bytes++; return; }        /* MIDI UART: data until reset */
+    if (s->uart) { midi_out(v, value); return; }     /* MIDI UART (34h-37h): data until DSP reset */
     if (s->x.active && s->x.highspeed) { s->unsupported++; return; } /* no commands in high-speed mode */
     if (!s->in_need) {
         s->command = value; s->in_count = 0; s->in_need = (uint8_t)sb_args(value);
@@ -545,7 +642,9 @@ static void sb_reset_port(struct dosvm *v, uint8_t value)
     sb_stop(v, DOSVM_BLOCK_ABORTED, DOSVM_SB_RESET);
     s->uart = false;
     s->causes = 0; s->unserviced = 0; s->irq_entry_pending = s->irq_entry_ready = false;
+    v->sb_irq_dispatch_pending = false;
     s->in_need = s->in_count = 0; s->out_count = 0;
+    s->adpcm_sample = 128; s->adpcm_step = 1;
     if (!restore) { s->rate = 22050; s->rate_from_tc = false; s->speaker = false; }
     s->resets++;
     dosvm_audio_record(v, DOSVM_AUDIO_RESET, s->resets, 0xAA, 0);
@@ -582,28 +681,80 @@ static void mpu_register(void *ctx,unsigned reg,uint8_t value)
     struct dosvm *v=ctx;
     /* A distinct synthesizer: probing/resetting MPU must leave the guest's
      * AdLib mode, address latch, registers and sounding voices untouched. */
+    if (reg>=MIDI_FM_REGISTERS) return;
     v->audio.midi_regs[reg]=value;
     v->audio.opl_writes++;
     if ((reg&0xff)>=0xb0 && (reg&0xff)<=0xb8 && (value&32)) v->audio.opl_key_writes++;
     dosvm_audio_event(v,DOSVM_EVENT_MIDI,(uint16_t)reg,value);
 }
+/* fx-midisf: one MIDI output for the MPU-401 data port and the SB DSP's
+ * MIDI commands (38h, UART mode 34h-37h), as DOSBox's sblaster.cpp routes
+ * both to MIDI_RawOutByte. The byte reaches the system synth (or an
+ * external UART) and the in-VM FM converter that serves as fallback. */
+static void midi_out(struct dosvm *v, uint8_t value)
+{
+    dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,0,value);
+    v->audio.sb.midi_bytes++; midi_fm_byte(&v->audio.midi,value,mpu_register,v);
+}
+/* Status: DSR (bit 7) clear while an ACK waits, DRR (bit 6) always clear:
+ * MIDI out never fills (Roland MPU-401 Technical Reference: both active low). */
+static inline uint8_t mpu_status(const struct dosvm_audio *a) { return a->mpu_ack ? 0x3f : 0xbf; }
 static uint8_t mpu_byte(struct dosvm *v,unsigned port,bool write,uint8_t value)
 {
     struct dosvm_audio *a=&v->audio;
+    /* fx-descent2 round 3: each access is one ISA I/O cycle, charged to the
+     * PIT at the next synchronization as dosvm_opl_io charges an OPL access
+     * (fx-exitcost). A trapped access takes longer than that in wall time,
+     * so this changes nothing there; a status poll retired without exits
+     * (dosvm_mpu_status_poll) therefore lasts at least its ISA time on the
+     * guest's clock, never less (fx-port61's rule). */
+    dosvm_pit_io_delay(v, 1);
+    if (write) {
+        a->mpu_diag.wr[port]++;
+        if (port && a->mpu_diag.ncmd<sizeof(a->mpu_diag.cmd)) a->mpu_diag.cmd[a->mpu_diag.ncmd++]=value;
+        if (!port && a->mpu_diag.ndata<sizeof(a->mpu_diag.data)) a->mpu_diag.data[a->mpu_diag.ndata++]=value;
+    } else a->mpu_diag.rd[port]++;
     if (!write) {
-        if (port) return a->mpu_ack ? 0x3f : 0xbf; /* active-low ready bits */
+        if (port) return mpu_status(a); /* active-low ready bits */
         bool ack=a->mpu_ack; a->mpu_ack=false;
         return ack ? 0xfe : 0xff;
     }
     if (port) {
         if (value==0xff) {
-            midi_fm_reset(&a->midi,mpu_register,v); a->mpu_uart=false; a->mpu_ack=true;
-        } else if (value==0x3f) { a->mpu_uart=true; a->mpu_ack=true; }
+            /* Reset leaves UART mode and discards receive state, but only
+             * command-mode reset acknowledges. An exit waiting for DSR=1
+             * must not need a data read to clear a fabricated ACK.
+             * Roland/SMSC and DOSBox references: docs/validation/fx-mpuuart.md. */
+            bool uart=a->mpu_uart;
+            dosvm_audio_event(v,DOSVM_EVENT_MIDI_BYTE,1,0);
+            midi_fm_reset(&a->midi,mpu_register,v);
+            a->mpu_uart=false; a->mpu_ack=!uart;
+            a->mpu_diag.reset_pending |= uart ? 2u : 1u;
+        } else if (!a->mpu_uart && value==0x3f) { a->mpu_uart=true; a->mpu_ack=true; }
+        /* In UART mode every command except Reset is ignored (including
+         * another Enter UART); it must not create an unread ACK at exit. */
         /* No false intelligent-mode responses; only Reset and UART acknowledge. */
-    } else if (a->mpu_uart) {
-        a->sb.midi_bytes++; midi_fm_byte(&a->midi,value,mpu_register,v);
+    } else {
+        /* A UART-only interface (the SB16's MPU-401 port; DOSBox mpu401=uart)
+         * passes every data byte to MIDI out whether or not 3Fh was sent.
+         * Descent II's HMI driver writes its notes without a prior 3Fh that
+         * reached us (run 880309cd: 0330h/0331h pairs, every note dropped). */
+        midi_out(v,value);
     }
     return 0xff;
+}
+/* fx-descent2 round 3: a status read changes nothing but its count and its
+ * ISA cycle, so `reads` further reads of an unchanged device return the
+ * same byte; they are accounted here exactly as mpu_byte would. */
+bool dosvm_mpu_status_poll(struct dosvm *v, uint8_t status, uint32_t reads)
+{
+    struct dosvm_audio *a = &v->audio;
+    if (!reads || mpu_status(a) != status) return false;
+    a->mpu_diag.rd[1] += reads;
+    a->mpu_diag.poll_runs++;
+    a->mpu_diag.poll_reads += reads;
+    dosvm_pit_io_delay(v, reads);
+    return true;
 }
 static uint8_t audio_byte(struct dosvm *v, uint16_t port, bool write, uint8_t value)
 {
@@ -628,10 +779,32 @@ int dosvm_audio_port(struct dosvm *v, uint16_t port, unsigned width, bool write,
     return 0;
 }
 
+static void audio_device_init(struct dosvm *v)
+{
+    struct dosvm_audio *a = &v->audio;
+    dosvm_dma_init(v);
+    dosvm_opl_init(v);
+    memset(&a->midi, 0, sizeof(a->midi));
+    memset(a->midi_regs, 0, sizeof(a->midi_regs));
+    a->mpu_uart = a->mpu_ack = false;
+    a->midi.master=16383;
+    for (unsigned c=0;c<16;c++) midi_fm_channel_init(&a->midi.channel[c]);
+    struct dosvm_sb16 *s = &a->sb;
+    memset(s, 0, sizeof(*s));
+    s->pos = a->clock;
+    s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;
+    s->rate = 22050; s->block_units = 0x800;
+    s->adpcm_sample = 128; s->adpcm_step = 1;
+    sb_mixer_reset(s);
+    v->sb_irq_dispatch_pending = false;
+}
 int dosvm_audio_init(struct dosvm *v)
 {
     struct dosvm_audio *a = &v->audio;
     memset(a, 0, sizeof(*a));
+    v->sb_irq_dispatch_pending = false;
+    memset(&v->irq_delivery, 0, sizeof(v->irq_delivery));
+    memset(&v->irq_delivery_snapshot, 0, sizeof(v->irq_delivery_snapshot));
     a->diag.last_summary = g_ticks; a->diag.next_summary = g_ticks + 2000;
     a->diag.next_level = g_ticks + 1000;
     for (unsigned i = 0; i < DOSVM_AUDIO_PAGES; i++) {
@@ -643,14 +816,7 @@ int dosvm_audio_init(struct dosvm *v)
     }
     for (unsigned i = 0; i < DOSVM_PCM_PAGES; i++) a->q.pcm[i] = P2V(a->q.pages[i]);
     for (unsigned i = 0; i < DOSVM_EVENT_PAGES; i++) a->q.events[i] = P2V(a->q.pages[DOSVM_PCM_PAGES + i]);
-    dosvm_dma_init(v);
-    dosvm_opl_init(v);
-    /* Initialise parser state without writes into a guest's OPL snapshot. */
-    for (unsigned c=0;c<16;c++) a->midi.channel[c]=(struct midi_fm_channel){8192,0,100,127,64,0};
-    struct dosvm_sb16 *s = &a->sb;
-    s->base = DOSVM_SB_BASE; s->irq = DOSVM_SB_IRQ; s->dma8 = DOSVM_SB_DMA8; s->dma16 = DOSVM_SB_DMA16;
-    s->rate = 22050; s->block_units = 0x800;
-    sb_mixer_reset(s);
+    audio_device_init(v);
     static const uint16_t ranges[][2] = {{0x00, 0x0F}, {0x80, 0x8F}, {0xC0, 0xDF},
         {DOSVM_SB_BASE, DOSVM_SB_BASE + 0xF}, {DOSVM_OPL_BASE, DOSVM_OPL_BASE + 3},
         {DOSVM_MPU_BASE,DOSVM_MPU_BASE+1}};
@@ -678,11 +844,14 @@ void dosvm_audio_sample(struct dosvm *v, bool running)
     if (!s->irq_entry_pending) return;
     if (v->fullscreen_parked || v->fullscreen_hold || v->fullscreen_suspended) s->cadence.parked++;
     else if (!running) s->cadence.descheduled++;
-    else if (!s->irq_entry_ready && !v->monitor.vif) s->cadence.if_clear++;
+    else if (!s->irq_entry_ready && !v86_vif(&v->monitor)) s->cadence.if_clear++;
 }
 bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
 {
     if (!v->audio.q.page_count) return false;
+    dosvm_audio_suspend(v, v->fullscreen_parked || v->fullscreen_suspended);
+    bool suspended = v->audio.suspended;
+    if (suspended) elapsed = 0;
     v->audio.ms += elapsed;
     v->audio.clock += elapsed * DOSVM_AUDIO_PER_MS;
     v->audio.opl.io_us = 0;
@@ -695,7 +864,7 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         v->audio.advance_end = pos + DOSVM_AUDIO_SLICE;
         if (v->audio.advance_end > v->audio.clock) v->audio.advance_end = v->audio.clock;
     }
-    sb_advance(v);
+    if (!suspended) sb_advance(v);
     /* The line can stay asserted across many auto-init block boundaries.
      * Keep its original age and a coherent PIC snapshot, even when the
      * ordinary state queue is full. No formatting or output in the tick. */
@@ -710,12 +879,14 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         /* The PIT top half adds the pending-entry samples (dosvm_audio_sample). */
         uint32_t f = irq_save();
         v->audio.diag.cadence = s->cadence;
+        v->irq_delivery_snapshot = v->irq_delivery;
+        memset(&v->irq_delivery, 0, sizeof(v->irq_delivery));
         memset(&s->cadence, 0, sizeof(s->cadence));
         irq_restore(f);
         v->audio.diag.cadence_pending = true;
         v->audio.diag.next_cadence = g_ticks + 5000;
     }
-    if ((g_boot.flags & CBI_F_VERBOSE) && (s->causes & 3) && !s->irq_reported &&
+    if (!suspended && (g_boot.flags & CBI_F_VERBOSE) && (s->causes & 3) && !s->irq_reported &&
         g_ticks - s->irq_tick > 500 && !v->audio.diag.irq_wait.pending &&
         v->audio.diag.irq_wait_records < 16) {
         s->irq_reported = true;
@@ -727,7 +898,7 @@ bool dosvm_audio_advance(struct dosvm *v, uint64_t elapsed)
         v->audio.diag.irq_wait.pending = true;
         v->audio.diag.irq_wait_records++;
     }
-    return s->x.active && !s->x.paused && s->pos < v->audio.advance_end;
+    return !suspended && s->x.active && !s->x.paused && s->pos < v->audio.advance_end;
 }
 
 /* ---- F4 consumer interface (ciuki/dosvm_audio.h) ---- */
@@ -735,6 +906,64 @@ static void audio_queue_reset(struct dosvm_audio_queue *q)
 {
     q->pcm_head = q->pcm_count = q->event_head = q->event_count = q->seg_head = q->seg_count = 0;
     q->open = q->gap = false;
+}
+void dosvm_audio_reset(struct dosvm *v)
+{
+    if (!v->audio.q.page_count) return;
+    uint32_t flags = irq_save();
+    unsigned irq = v->audio.sb.irq;
+    audio_lifetime_record(v,DOSVM_AUDIO_RETIRE);
+    /* Withdraw the device's pending edge, never invent an EOI for an ISR
+     * still owned by the guest. Other virtual IRQs keep their state. */
+    if (irq < 16) {
+        v->monitor.pic[irq / 8].irr &= (uint8_t)~(1u << (irq % 8));
+        v->irq.owed &= (uint16_t)~(1u << irq);
+    }
+    audio_device_init(v);
+    v->audio.reset_pending = false;
+    v->audio.abnormal_term = v->audio.abnormal_irq = 0;
+    v->memory.pool.dma_dirty = true; /* release old DMA pins at the monitor's settle point */
+    audio_queue_reset(&v->audio.q);
+    v->audio.advance_end = v->audio.clock;
+    if (audio_vm_quiesce) audio_vm_quiesce(v->info.key, v->audio.suspended);
+    irq_restore(flags);
+}
+/* fx-descent2: a program that ended abnormally (Ctrl-C/Ctrl-Break or a
+ * critical-error Abort: DOS termination type 1 or 2; since round 3 also a
+ * DPMI client that ended inside its own hardware interrupt handler, in_irq
+ * = IRQ + 1) ran no shutdown code, so the MPU-401 can stay in UART mode and
+ * a DSP transfer can keep running. A batch file's next line would inherit
+ * that state before the shell's input boundary: HMI SOS's single reset gets
+ * no ACK from UART mode and disables its music (error 8). The monitor calls
+ * this at the outer EXEC return (dosvm.c); the record is printed by the
+ * worker, never here. A CiukiOS deviation: Windows 98 resets no device when
+ * a program ends inside an MS-DOS VM (docs/validation/fx-descent2.md §9). */
+void dosvm_audio_abnormal_reset(struct dosvm *v, unsigned term, unsigned in_irq)
+{
+    if (!v->audio.q.page_count) return;
+    uint16_t record = (uint16_t)(0x80u | (term & 3u) | (v->audio.mpu_uart ? 4u : 0u) |
+                                 (v->audio.sb.x.active ? 8u : 0u) | (in_irq & 31u) << 8);
+    dosvm_audio_reset(v);
+    v->audio.abnormal_record = record;
+}
+void dosvm_audio_suspend(struct dosvm *v, bool suspended)
+{
+    if (!v->audio.q.page_count || v->audio.suspended == suspended) return;
+    uint32_t flags = irq_save();
+    dosvm_opl_sync(v); /* settle before suspension; rebase before resuming */
+    if (suspended) {
+        v->audio.suspend_tick = g_ticks;
+        v->audio.suspend_tsc = dosvm_perf_clock();
+    } else if (v->audio.sb.irq_entry_pending) {
+        /* A retained edge did not wait on the guest during suspension. */
+        v->audio.sb.irq_tick += g_ticks - v->audio.suspend_tick;
+        v->audio.sb.irq_tsc += dosvm_perf_clock() - v->audio.suspend_tsc;
+    }
+    v->audio.suspended = suspended;
+    audio_lifetime_record(v,suspended ? DOSVM_AUDIO_SUSPEND : DOSVM_AUDIO_RESUME);
+    audio_queue_reset(&v->audio.q);
+    if (audio_vm_quiesce) audio_vm_quiesce(v->info.key, suspended);
+    irq_restore(flags);
 }
 static struct dosvm *audio_vm(struct dosvm_key key, uint32_t consumer)
 {
@@ -842,6 +1071,8 @@ bool dosvm_audio_info(struct dosvm_key key, struct dosvm_audio_info *out)
     out->auto_init = s->x.auto_init; out->bits = SB_IS16(&s->x) ? 16 : 8;
     out->stereo = !!(s->x.format & DOSVM_FORMAT_STEREO); out->speaker = s->speaker;
     out->highspeed = s->x.highspeed; out->last_error = s->last_error;
+    /* Status may discover an overflow; copy its timestamp only afterwards. */
+    out->opl_status = dosvm_opl_status(v);
     for (unsigned i = 0; i < 2; i++) {
         out->master[i] = s->mixer[0x30 + i] >> 3; out->voice[i] = s->mixer[0x32 + i] >> 3;
         out->fm[i] = s->mixer[0x34 + i] >> 3;
@@ -849,7 +1080,6 @@ bool dosvm_audio_info(struct dosvm_key key, struct dosvm_audio_info *out)
         out->opl_period_us[i] = o->timer[i].period;
         out->opl_start_us[i] = o->timer[i].started_us; out->opl_flag_us[i] = o->timer[i].flag_us;
     }
-    out->opl_status = dosvm_opl_status(v);
     out->opl_new = o->regs[0x105] & 1; out->opl_pairs = o->regs[0x104] & 0x3F;
     out->consumer = q->consumer != 0;
     irq_restore(flags);
@@ -875,14 +1105,27 @@ bool dosvm_audio_midi_registers(struct dosvm_key key,uint8_t regs[512],uint64_t 
     irq_restore(flags); return true;
 }
 
+bool dosvm_audio_midi_bank(struct dosvm_key key,unsigned bank,uint8_t regs[512],uint64_t *clock)
+{
+    struct dosvm *v=dosvm_lookup(key);
+    if (!regs || bank>=MIDI_FM_CHIPS || !v || v->info.state==DOSVM_DEAD) return false;
+    uint32_t flags=irq_save();
+    memcpy(regs,v->audio.midi_regs+bank*512,512);
+    if (clock) *clock=dosvm_audio_now(v);
+    irq_restore(flags); return true;
+}
+
 /* f4-13: recording does no formatting or output and is safe in the device
  * timer/guest IRQ. Discovery has a lifetime budget; DMA blocks cannot turn
- * verbose mode into a print on every guest interrupt. */
+ * verbose mode into a print on every guest interrupt. Ordinary boots keep
+ * only the first play, independently of a physical consumer's attachment. */
 void dosvm_audio_record(struct dosvm *v, unsigned kind, uint32_t a, uint32_t b, uint32_t c)
 {
-    if (!(g_boot.flags & CBI_F_VERBOSE) || !kind || kind >= ARRAY_SIZE(v->audio.diag.used)) return;
+    if (!kind || kind >= ARRAY_SIZE(v->audio.diag.used)) return;
+    bool verbose = g_boot.flags & CBI_F_VERBOSE;
+    if (!verbose && kind != DOSVM_AUDIO_PLAY && kind < DOSVM_AUDIO_RETIRE) return;
     uint32_t f = irq_save();
-    if (v->audio.diag.used[kind] < 4) {
+    if (v->audio.diag.used[kind] < (verbose ? 4u : 1u)) {
         v->audio.diag.used[kind]++;
         if (v->audio.diag.count == ARRAY_SIZE(v->audio.diag.event)) v->audio.diag.dropped++;
         else {
@@ -935,7 +1178,16 @@ static int sb_level_db(uint32_t peak)
 void dosvm_audio_log(struct dosvm *v)
 {
     if (v->info.state >= DOSVM_STOPPING) return;
-    if (!(g_boot.flags & CBI_F_VERBOSE) && !v->audio.diag.cadence_pending) return;
+    bool verbose = g_boot.flags & CBI_F_VERBOSE;
+    /* fx-mpurec: the first-MIDI and MPU records are every-boot evidence too;
+     * this early return used to hide them unless an event was queued. */
+    const __typeof__(v->audio.mpu_diag) *mpu = &v->audio.mpu_diag;
+    bool midi_due = !v->audio.diag.midi_activity && v->audio.midi.age;
+    bool mpu_due = !mpu->reported && !v->audio.diag.midi_activity &&
+                   mpu->rd[0] + mpu->rd[1] + mpu->wr[0] + mpu->wr[1] >= 256;
+    if (!verbose && v->audio.diag.attachment && !v->audio.diag.count &&
+        (v->audio.diag.opl_activity || !v->audio.opl_key_writes) && !midi_due && !mpu_due &&
+        !v->audio.diag.cadence_pending && !mpu->reset_pending && !v->audio.abnormal_record) return;
     for (unsigned i = 0; i < v->dpmi.depth; i++)
         if (v->dpmi.rec[i].flags & DPMI_RF_HWINT) return;
     /* One short line per 100 ms, physical IF enabled, outside the complete
@@ -948,6 +1200,7 @@ void dosvm_audio_log(struct dosvm *v)
     v->audio.diag.next_log = now + 100;
     if (v->audio.diag.cadence_pending) {
         struct dosvm_sb_cadence c = v->audio.diag.cadence;
+        struct dosvm_irq_delivery delivery = v->irq_delivery_snapshot;
         v->audio.diag.cadence_pending = false;
         irq_restore(f);
         struct audio_vm_diagnostic d = {0};
@@ -963,13 +1216,19 @@ void dosvm_audio_log(struct dosvm *v)
         const struct dpmi_cli_stats *cli = &v->dpmi.cli;
         /* fx-doswin3: cli_control, CLIs proven by the control-flow decode
          * (fx-doomwin: cached as sites since; only a miss restarts the
-         * seed demand). */
-        klog("[vm-audio] vm=%u cadence_clock gap_max_ms=%u dsp_lag_max_ms=%u irq0_reinjected=%llu irq0_lost=%llu irq0_owed_max=%u parked_ms=%llu cli_hits=%u cli_learned=%u cli_missed=%u seeds_skipped=%u cli_control=%u",
+         * seed demand). fx-tfleak: tf_loose, planted TFs whose image was
+         * forgotten with the TF still in it; tf_claimed, single steps such
+         * a token took instead of the client. */
+        klog("[vm-audio] vm=%u cadence_clock gap_max_ms=%u dsp_lag_max_ms=%u irq0_reinjected=%llu irq0_lost=%llu irq0_owed_max=%u parked_ms=%llu cli_hits=%u cli_learned=%u cli_missed=%u seeds_skipped=%u cli_control=%u tf_loose=%u tf_claimed=%u",
              v->info.key.id, c.clock_gap_max_ms,
              (unsigned)((c.dsp_lag_max_frames + DOSVM_AUDIO_PER_MS - 1u) / DOSVM_AUDIO_PER_MS),
              (unsigned long long)v->pit.reinjected, (unsigned long long)v->pit.lost_edges, v->pit.owed_max,
              (unsigned long long)v->parked_ms, cli->hits, cli->proved + cli->pattern, cli->missed,
-             cli->seeds_skipped, cli->control);
+             cli->seeds_skipped, cli->control, cli->loose, cli->loose_claimed);
+        klog("[vm-audio] vm=%u irq_delivery entries=%u hist_lt1=%u hist_1_5=%u hist_5_20=%u hist_gt20=%u over_2ms=%u irq0_coalesced=%llu",
+             v->info.key.id, c.irq_entries, delivery.hist[0], delivery.hist[1],
+             delivery.hist[2], delivery.hist[3], delivery.over_2ms,
+             (unsigned long long)v->pit_coalesced);
         klog("[vm-audio] vm=%u cadence blocks=%u late_acks=%u merged=%u ack_max_ms=%u irq_latency_max_us=%u underruns=%llu irq_latency_avg_us=%llu descheduled=%u parked=%u if_clear=%u",
              v->info.key.id, c.blocks, c.late_acks, c.merged,
              (unsigned)((c.ack_max_frames + DOSVM_AUDIO_PER_MS - 1ull) / DOSVM_AUDIO_PER_MS),
@@ -990,10 +1249,9 @@ void dosvm_audio_log(struct dosvm *v)
                  d.drop_lead, d.drop_lead_min, d.drop_lead_max);
         return;
     }
-    if (!(g_boot.flags & CBI_F_VERBOSE)) { irq_restore(f); return; }
     /* One record per unserviced line episode, ahead of queued discovery and
      * periodic rows. Drain only outside the guest's complete IRQ chain. */
-    if (v->audio.diag.irq_wait.pending) {
+    if (verbose && v->audio.diag.irq_wait.pending) {
         uint64_t age = v->audio.diag.irq_wait.age;
         unsigned irq = v->audio.diag.irq_wait.irq;
         unsigned isr = v->audio.diag.irq_wait.isr, irr = v->audio.diag.irq_wait.irr;
@@ -1002,6 +1260,29 @@ void dosvm_audio_log(struct dosvm *v)
         irq_restore(f);
         klog("[vm-audio] vm=%u gen=%u irq_wait ms=%llu irq=%u isr=%04x irr=%04x imr=%04x",
              v->info.key.id, v->info.key.generation, (unsigned long long)age, irq, isr, irr, imr);
+        return;
+    }
+    if (v->audio.mpu_diag.reset_pending) {
+        bool uart = (v->audio.mpu_diag.reset_pending & 2u) != 0;
+        v->audio.mpu_diag.reset_pending &= (uint8_t)~(uart ? 2u : 1u);
+        uint32_t runs = v->audio.mpu_diag.poll_runs, reads = v->audio.mpu_diag.poll_reads;
+        irq_restore(f);
+        /* fx-descent2 round 3: polled= the status-poll runs retired in one
+         * exit so far and their reads (dosvm_mpu_poll.inc). */
+        klog("[dosvm] mpu reset mode=%s ack=%u vm=%u gen=%u polled=%u/%u",
+             uart ? "uart" : "intelligent", (unsigned)!uart,
+             v->info.key.id, v->info.key.generation, runs, reads);
+        return;
+    }
+    if (v->audio.abnormal_record) {
+        uint16_t r = v->audio.abnormal_record;
+        v->audio.abnormal_record = 0;
+        irq_restore(f);
+        /* irq=: the IRQ whose handler the client ended in (round 3), - none. */
+        char irq[4] = "-";
+        if ((r >> 8) & 31u) ksnprintf(irq, sizeof(irq), "%u", ((r >> 8) & 31u) - 1u);
+        klog("[dosvm] audio reset cause=abnormal term=%u irq=%s mpu_uart=%u sb_active=%u vm=%u gen=%u",
+             r & 3u, irq, (r >> 2) & 1u, (r >> 3) & 1u, v->info.key.id, v->info.key.generation);
         return;
     }
     unsigned kind = 0; uint32_t a = 0, b = 0, c = 0;
@@ -1014,7 +1295,7 @@ void dosvm_audio_log(struct dosvm *v)
         v->audio.diag.count--;
     }
     /* Continuous block/IRQ traffic must not starve periodic evidence. */
-    if (!kind && v->audio.diag.attachment && v->audio.diag.environment &&
+    if (verbose && !kind && v->audio.diag.attachment && v->audio.diag.environment &&
         (!(g_boot.flags & CBI_F_DIAG_VERBOSE) ||
          (!v->audio.diag.periodic && !v->audio.diag.summary_pending &&
           now < v->audio.diag.next_level && now < v->audio.diag.next_summary)) && v->audio.diag.state_count) {
@@ -1032,6 +1313,12 @@ void dosvm_audio_log(struct dosvm *v)
     else if (kind == DOSVM_AUDIO_VERSION) klog("[vm-audio] vm=%u version=%u.%02u", id, a, b);
     else if (kind == DOSVM_AUDIO_PLAY) klog("[vm-audio] vm=%u play_dma=%u hz=%u units=%u", id, a, b, c);
     else if (kind == DOSVM_AUDIO_DMA) klog("[vm-audio] vm=%u dma=%u address=%06x bytes=%u", id, a, b, c);
+    else if (kind >= DOSVM_AUDIO_RETIRE && kind <= DOSVM_AUDIO_IRQ_ENTER) {
+        static const char *const action[]={"retire","suspend","resume","first-irq","irq-enter"};
+        klog("[vm-audio] vm=%u gen=%u lifecycle=%s tick=%u active=%u paused=%u causes=%u dma=%u masked=%u address=%04x count=%04x",
+            id,v->info.key.generation,action[kind-DOSVM_AUDIO_RETIRE],a,b&1,(b>>1)&1,
+            (b>>8)&255,(b>>16)&255,b>>24,c>>16,c&65535);
+    }
     else if (state_record) {
         static const char *const states[] = {"idle", "running", "paused", "irq_wait", "dma_wait", "error"};
         static const char *const reasons[] = {"start", "replace", "reset", "dsp", "dma_io", "dma_tc",
@@ -1048,10 +1335,24 @@ void dosvm_audio_log(struct dosvm *v)
              (unsigned long long)v->audio.opl_writes,(unsigned long long)v->audio.opl_key_writes);
     }
     else if (!v->audio.diag.midi_activity && v->audio.midi.age) {
+        /* First General MIDI note, the MPU-401 counterpart of opl_writes:
+         * evidence on every boot, not only verbose ones. */
         v->audio.diag.midi_activity = true;
         klog("[vm-audio] vm=%u gen=%u midi_bytes=%u note_ons=%u",id,v->info.key.generation,
              v->audio.sb.midi_bytes,v->audio.midi.age);
     }
+    else if (!v->audio.mpu_diag.reported && !v->audio.diag.midi_activity &&
+             v->audio.mpu_diag.rd[0]+v->audio.mpu_diag.rd[1]+v->audio.mpu_diag.wr[0]+v->audio.mpu_diag.wr[1]>=256) {
+        /* MPU traffic without a note-on: name what the driver did. */
+        char cmd[3*16+1]="", data[3*32+1]="";
+        for (unsigned i=0;i<v->audio.mpu_diag.ncmd;i++) ksnprintf(cmd+3*i,sizeof(cmd)-3*i,"%02x.",v->audio.mpu_diag.cmd[i]);
+        for (unsigned i=0;i<v->audio.mpu_diag.ndata;i++) ksnprintf(data+3*i,sizeof(data)-3*i,"%02x.",v->audio.mpu_diag.data[i]);
+        v->audio.mpu_diag.reported=true;
+        klog("[vm-audio] vm=%u gen=%u mpu rd330=%u wr330=%u rd331=%u wr331=%u uart=%u cmd=%s data=%s",id,v->info.key.generation,
+             v->audio.mpu_diag.rd[0],v->audio.mpu_diag.wr[0],v->audio.mpu_diag.rd[1],v->audio.mpu_diag.wr[1],
+             v->audio.mpu_uart,cmd[0]?cmd:"-",data[0]?data:"-");
+    }
+    else if (!verbose) return;
     else if (!v->audio.diag.environment && v->audio.sb.resets) {
         char blaster[40]; audio_blaster(v, blaster); v->audio.diag.environment = true;
         klog("[vm-audio] vm=%u blaster=%s source=guest_env", id, blaster);

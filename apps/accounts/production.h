@@ -50,6 +50,8 @@ struct acct_tree_io {
     int (*remove)(void *, const char *);                      /* regular file */
     int (*rmdir)(void *, const char *);                       /* empty directory */
     int (*sync)(void *, const char *);                        /* file or directory durable */
+    int (*short_name)(void *, const char *, uint8_t out[11]); /* actual FAT alias, never predicted */
+    int (*profile_fixup)(void *,const char *root,const char *marker,size_t bytes);
 };
 int acct_tree_posix(struct acct_tree_io *out);
 /* The OWNER role's endpoint over the role-bound OWNER link (service 3) of
@@ -60,6 +62,8 @@ struct acct_owner_link {
     int fd;
     uint32_t endpoint, peer_pid;
     uint64_t serial, volume; /* volume: set by acct_owner_kernel_identity */
+    uint32_t layout;         /* fx-layout R3-5: IDENTITY reply, 0 legacy, 1 native */
+    int identified;
 };
 int acct_owner_kernel(struct acct_owner_link *, const struct acct_tree_io *, struct acct_owner *out);
 /* The mounted system volume's identity (partition LBA << 32 | FAT serial)

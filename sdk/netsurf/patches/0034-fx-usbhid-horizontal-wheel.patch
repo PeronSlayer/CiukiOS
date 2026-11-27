@@ -1,0 +1,47 @@
+--- a/libnsfb/include/libnsfb_event.h
++++ b/libnsfb/include/libnsfb_event.h
+@@ -177,6 +177,8 @@
+     NSFB_KEY_MOUSE_3 = 403,
+     NSFB_KEY_MOUSE_4 = 404,
+     NSFB_KEY_MOUSE_5 = 405,
++    NSFB_KEY_MOUSE_6 = 406, /* CiukiOS fx-usbhid: horizontal wheel left (X11 button 6) */
++    NSFB_KEY_MOUSE_7 = 407, /* CiukiOS fx-usbhid: horizontal wheel right (X11 button 7) */
+ 
+ };
+ 
+--- a/netsurf/frontends/framebuffer/gui.c
++++ b/netsurf/frontends/framebuffer/gui.c
+@@ -762,6 +762,22 @@
+ 				widget_scroll_y(gw, 100, false);
+ 			break;
+ 
++		case NSFB_KEY_MOUSE_6:
++			/* CiukiOS fx-usbhid: horizontal wheel, scroll left */
++			if (browser_window_scroll_at_point(gw->bw,
++							   x, y,
++							   -100, 0) == false)
++				widget_scroll_x(gw, -100, false);
++			break;
++
++		case NSFB_KEY_MOUSE_7:
++			/* CiukiOS fx-usbhid: horizontal wheel, scroll right */
++			if (browser_window_scroll_at_point(gw->bw,
++							   x, y,
++							   100, 0) == false)
++				widget_scroll_x(gw, 100, false);
++			break;
++
+ 		default:
+ 			break;
+ 
+@@ -831,7 +847,9 @@
+ 		 */
+ 		if ((time_now < (last_click.time + 500)) &&
+ 		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_4) &&
+-		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_5)) {
++		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_5) &&
++		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_6) &&
++		    (cbi->event->value.keycode != NSFB_KEY_MOUSE_7)) {
+ 			if (last_click.type == CLICK_SINGLE) {
+ 				/* Set double click */
+ 				mouse |= BROWSER_MOUSE_DOUBLE_CLICK;

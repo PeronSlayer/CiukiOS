@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later
  * Adapter to f5-10B's published w32_gdi_surface_dc boundary. No engine copy. */
 #include "internal.h"
+#include "../../../apps/libdeskui/dibparse.h"
 extern HANDLE W32API GetModuleHandleA(const char *);
 extern HANDLE W32API LoadLibraryA(const char *);
 extern void *W32API GetProcAddress(HANDLE, const char *);
@@ -53,15 +54,50 @@ static struct {
   DWORD(W32API *compatible_dc)(DWORD);
   BOOL(W32API *stretch)(DWORD, int, int, int, int, DWORD, int, int, int, int, DWORD);
   void(W32API *palette_hook)(void (*)(void *, DWORD, UINT), void *);
+  BOOL(W32API *bind_surface)(DWORD, const struct gdi_dib *);
+  BOOL(W32API *move_surface)(const struct gdi_dib *, const struct gdi_dib *);
+  BOOL(W32API *copy_surface)(const struct gdi_dib *, const struct gdi_dib *, const RECT *);
 } g;
+/* fx-hlplay round 2: a USER surface as GDI's DIB layout (XRGB8888 window
+ * surfaces, the RGB565 or, round 4, XRGB1555 screen surface of a 16-bit
+ * lease). */
+static struct gdi_dib surface_dib(const struct u32_surface *s) {
+  BOOL rgb565 = s->format == U32_SURFACE_RGB565, x555 = s->format == U32_SURFACE_XRGB1555;
+  return (struct gdi_dib){.bits = s->pixels,
+                          .width = s->width,
+                          .height = s->height,
+                          .pitch = s->pitch,
+                          .size = s->pitch * s->height,
+                          .bpp = rgb565 || x555 ? 16 : 32,
+                          .top_down = 1,
+                          .masks = {rgb565 ? 0xf800 : x555 ? 0x7c00 : 0xff0000,
+                                    rgb565 ? 0x7e0 : x555 ? 0x3e0 : 0xff00,
+                                    rgb565 || x555 ? 0x1f : 0xff}};
+}
 struct binding {
   DWORD dc;
   struct u32_region touched;
+  DWORD since; /* fx-hlplay: tick of the first unpublished drawing */
 };
 static struct binding bindings[64];
+/* fx-hlplay: GDI records damage under its own lock on the drawing thread
+ * while USER may harvest a held DC's damage from another thread under the
+ * USER lock; this innermost lock covers the touched rectangles only. */
+static volatile LONG bindings_lock;
+static volatile LONG held_pending;
+static void bindings_enter(void) {
+  while (__sync_lock_test_and_set(&bindings_lock, 1))
+    __builtin_ia32_pause();
+}
+static void bindings_leave(void) { __sync_lock_release(&bindings_lock); }
 static void damage(void *opaque, const RECT *r) {
   struct binding *b = opaque;
+  bindings_enter();
+  if (!b->touched.n)
+    b->since = u32_ticks();
   u32_region_add(&b->touched, *r);
+  bindings_leave();
+  __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
 }
 static DWORD region(const RECT *r, UINT n) {
   DWORD all = g.rect_region(0, 0, 0, 0);
@@ -89,14 +125,7 @@ static HDC acquire(const struct u32_surface *s, POINT origin, const RECT *r,
     }
   if (!b)
     return 0;
-  struct gdi_dib dib = {.bits = s->pixels,
-                        .width = s->width,
-                        .height = s->height,
-                        .pitch = s->pitch,
-                        .size = s->pitch * s->height,
-                        .bpp = 32,
-                        .top_down = 1,
-                        .masks = {0xff0000, 0xff00, 0xff}};
+  struct gdi_dib dib = surface_dib(s);
   DWORD clip = region(r, n);
   if (!clip)
     return 0;
@@ -125,17 +154,53 @@ static UINT release(HDC dc, RECT *out, UINT cap) {
   for (UINT i = 0; i < 64; i++)
     if (bindings[i].dc == U32_PTR(dc)) {
       struct binding *b = &bindings[i];
+      bindings_enter();
       UINT count = b->touched.n;
-      if (count > cap)
+      if (count > cap) {
+        bindings_leave();
         return count;
+      }
       for (UINT j = 0; j < count; j++)
         out[j] = b->touched.r[j];
+      b->touched.n = 0;
+      bindings_leave();
       g.delete_dc(b->dc);
       b->dc = 0;
-      b->touched.n = 0;
       return count;
     }
   return 0;
+}
+/* fx-hlplay (v5): what a DC USER still holds has drawn so far, taken out of
+ * it once that drawing is MIN_AGE ms old; the DC stays valid. Wine 10.0
+ * win32u/dce.c window_surface_flush publishes and resets a surface's bounds
+ * the same way while the program keeps its DC (a CS_OWNDC window, Quake's
+ * and SciTech MGL's windowed DC held for the whole session). */
+static UINT touched(HDC dc, RECT *out, UINT cap, DWORD min_age) {
+  for (UINT i = 0; i < 64; i++)
+    if (bindings[i].dc == U32_PTR(dc)) {
+      struct binding *b = &bindings[i];
+      bindings_enter();
+      UINT count = b->touched.n;
+      if (!count || count > cap || (DWORD)(u32_ticks() - b->since) < min_age) {
+        bindings_leave();
+        return count > cap ? count : 0;
+      }
+      for (UINT j = 0; j < count; j++)
+        out[j] = b->touched.r[j];
+      b->touched.n = 0;
+      bindings_leave();
+      return count;
+    }
+  return 0;
+}
+/* fx-hlplay: GDI's post-unlock hook (w32_gdi_unlock_hook). Cheap unless a
+ * window DC drew since the last publication. */
+static void W32API drawn(void) {
+  if (!__atomic_load_n(&held_pending, __ATOMIC_ACQUIRE))
+    return;
+  __atomic_store_n(&held_pending, 0, __ATOMIC_RELEASE);
+  if (!u32_held_drawn())
+    __atomic_store_n(&held_pending, 1, __ATOMIC_RELEASE);
 }
 static BOOL fill(HDC dc, const RECT *r, HBRUSH brush) {
   DWORD temporary = 0, h = U32_PTR(brush);
@@ -275,47 +340,59 @@ static BOOL visible(HDC dc, const RECT *r, UINT n) {
     }
   return 0;
 }
-static const struct u32_gdi adapter = {3,          acquire,     release,
+/* fx-wormsauto: a DC a program still holds when its window is resized
+ * draws into the new surface (f5-10B w32_gdi_bind_surface), as a Windows DC
+ * keeps working across a SetWindowPos of its window. */
+static BOOL retarget(HDC dc, const struct u32_surface *s) {
+  if (!g.bind_surface || !s || !s->pixels)
+    return 0;
+  for (UINT i = 0; i < 64; i++)
+    if (bindings[i].dc && bindings[i].dc == U32_PTR(dc)) {
+      struct gdi_dib dib = surface_dib(s);
+      return g.bind_surface(bindings[i].dc, &dib);
+    }
+  return 0;
+}
+/* fx-hlplay round 2 (v6): see w32_gdi_move_surface. */
+static BOOL move(const struct u32_surface *from, const struct u32_surface *to) {
+  if (!g.move_surface || !from || !to || !from->pixels || !to->pixels)
+    return 0;
+  struct gdi_dib a = surface_dib(from), b = surface_dib(to);
+  return g.move_surface(&a, &b);
+}
+/* fx-hlplay round 3 (v7): see w32_gdi_copy_surface. */
+static BOOL copy(const struct u32_surface *from, const struct u32_surface *to, const RECT *r) {
+  if (!g.copy_surface || !from || !to || !r || !from->pixels || !to->pixels)
+    return 0;
+  struct gdi_dib a = surface_dib(from), b = surface_dib(to);
+  return g.copy_surface(&a, &b, r);
+}
+static const struct u32_gdi adapter = {7,          acquire,     release,
                                        fill,       icon,        rects,
                                        set_region, bitmap_view, create_bitmap, window_pixel_format,
-                                       visible};
+                                       visible,    retarget,    touched,     move,
+                                       copy};
 /* CF_BITMAP synthesised from CF_DIB (Microsoft GetClipboardData/CreateDIBitmap):
  * the DIB's depth, colour table, BI_BITFIELDS masks and orientation are
  * converted by the gdi32 engine into a display-compatible bitmap. The USER
  * desktop is XRGB8888, so the result is a 32-bpp top-down GDI bitmap. */
 HANDLE u32_dib_bitmap(const void *data, DWORD bytes) {
   u32_gdi_ensure();
-  if (!data || bytes < 40 || !g.set_dibits)
-    return 0;
-  const uint8_t *p = data;
-  DWORD header = w32_u32(p), depth = w32_u16(p + 14),
-        compression = w32_u32(p + 16);
-  LONG width = (LONG)w32_u32(p + 4), height = (LONG)w32_u32(p + 8);
-  if (header < 40 || header > 124 || header > bytes || width <= 0 ||
-      width > 2048 || !height || height < -2048 || height > 2048 ||
-      w32_u16(p + 12) != 1 ||
-      (depth != 1 && depth != 4 && depth != 8 && depth != 16 && depth != 24 &&
-       depth != 32) ||
-      (compression != 0 && compression != 3) ||
-      (compression == 3 && depth != 16 && depth != 32) ||
-      (compression == 3 && header > 40 && header < 52))
-    return 0;
-  DWORD colors = w32_u32(p + 32);
-  if (depth <= 8) {
-    if (!colors)
-      colors = 1u << depth;
-    if (colors > (1u << depth))
-      return 0;
-  } else if (colors > 256)
-    return 0;
-  uint64_t offset = header + (compression == 3 && header == 40 ? 12 : 0) +
-                    (uint64_t)colors * 4;
-  uint64_t pitch = (((uint64_t)width * depth + 31) / 32) * 4;
-  UINT lines = (UINT)(height < 0 ? -height : height);
-  if (offset + pitch * lines > bytes)
-    return 0;
+  struct dib_layout d;
+  const uint8_t *p=data;
+  if (!g.set_dibits || !dib_layout_read(data,bytes,0,&d) || d.width>2048 || d.height>2048 ||
+      !dib_pixels_valid(&d,p+d.offset,bytes-d.offset)) return 0;
+  /* A packed RLE DIB with zero biSizeImage can still be bounded by the
+   * clipboard block. Give GDI a private header carrying that real bound. */
+  uint8_t header[124+256*4];
+  const void *source=data;
+  if ((d.compression==1 || d.compression==2) && !d.image_bytes) {
+    if (d.offset>sizeof(header)) return 0;
+    w32_copy(header,data,d.offset); w32_put32(header+20,bytes-d.offset); source=header;
+  }
+  UINT lines=d.height;
   struct bitmap_info info = {.size = 40,
-                             .width = width,
+                             .width = (LONG)d.width,
                              .height = -(LONG)lines,
                              .planes = 1,
                              .bpp = 32};
@@ -326,7 +403,7 @@ HANDLE u32_dib_bitmap(const void *data, DWORD bytes) {
       g.delete_object(h);
     return 0;
   }
-  if (g.set_dibits(0, h, 0, lines, p + offset, data, 0) != (int)lines) {
+  if (g.set_dibits(0, h, 0, lines, p + d.offset, source, 0) != (int)lines) {
     g.delete_object(h);
     return 0;
   }
@@ -419,8 +496,20 @@ void u32_gdi_ensure(void) {
   RESOLVE(stretch, "StretchBlt");
   RESOLVE(palette_hook, "w32_gdi_palette_hook");
 #undef RESOLVE
+  /* Optional: without it a held DC keeps deferring its window's resize. */
+  *(void **)(&g.bind_surface) = GetProcAddress(module, "w32_gdi_bind_surface");
+  /* fx-hlplay round 2, optional: without it a 16-bit lease keeps composing
+   * its windows' XRGB8888 surfaces. */
+  *(void **)(&g.move_surface) = GetProcAddress(module, "w32_gdi_move_surface");
+  *(void **)(&g.copy_surface) = GetProcAddress(module, "w32_gdi_copy_surface");
   u32_set_gdi(&adapter);
   g.palette_hook(palette_notify, 0);
+  /* fx-hlplay, optional: without it a held DC's drawing is published at the
+   * thread's idle points only. */
+  void(W32API * unlock_hook)(void(W32API *)(void));
+  *(void **)(&unlock_hook) = GetProcAddress(module, "w32_gdi_unlock_hook");
+  if (unlock_hook)
+    unlock_hook(drawn);
 }
 
 /* Owner-display renders in the owner's local GDI DC, then the viewer draws

@@ -37,7 +37,10 @@ class WorkloadTests(unittest.TestCase):
 
     def test_approved_rows_and_explicit_unknowns(self):
         rows = self.manifest['workloads']
-        self.assertEqual(len(rows), 14)
+        self.assertEqual(len(rows), 15)
+        # fx-bc-q3gate: one generic owner-local row for the private play record.
+        private = [r for r in rows if r['gate'] == 'owner-local']
+        self.assertEqual([(r['id'], r['probe'], r['gate']) for r in private], [('play-11', 'win32-play', 'owner-local')])
         self.assertEqual({r['id'] for r in rows if r['gate'] == 'F5'}, workloads.APPROVED)
         self.assertEqual(set(PINS), workloads.APPROVED)
         for row in rows:

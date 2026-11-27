@@ -20,7 +20,8 @@ static struct {
     struct pin_slot pins[PIN_SLOTS];
     struct mm_ledger profile[3];
     uint64_t profile_tick[3];
-    uint32_t ticket, sequence, critical, irq_context, profiles, pin_updates;
+    uint64_t profile_record_tick[3];
+    uint32_t ticket, sequence, critical, irq_context, profiles, profiled, pin_updates;
     const struct task *critical_task;
     uint64_t desktop_due;
     uint32_t record_id;
@@ -34,7 +35,7 @@ static unsigned zone(uint32_t pfn) { return pfn < 256 ? ZONE_LOW : pfn < 4096 ? 
 static const char *const owners[MM_OWNERS] = {
     "reserved", "image", "kernel", "heap", "stack", "tables", "dma", "device",
     "cache_data", "cache_meta", "cache_work", "user_private", "user_shared", "vm_private", "vm_pool", "io_request", "pfn_descriptors",
-    "pager", "net"
+    "pager", "net", "module"
 };
 static void pressure_update(void)
 {
@@ -489,7 +490,10 @@ void ledger_record(const char *profile)
 /* Caller owns the PMM exclusion. Keep the first unprinted lifecycle point. */
 static void queue_profile(unsigned index)
 {
-    if (!(ledger.profiles & (1u<<index))) {
+    /* Audio can become active on every short sound. Keep its first capture,
+     * but do not let repeated lifecycle events bypass the statistics budget. */
+    if (!(ledger.profiles & (1u<<index)) &&
+        (!(ledger.profiled & (1u<<index)) || g_ticks-ledger.profile_record_tick[index]>=60000)) {
         ledger.profile[index]=ledger.value; ledger.profile_tick[index]=g_ticks;
         ledger.profiles|=1u<<index;
     }
@@ -505,7 +509,10 @@ void ledger_poll(uint64_t now_ms)
         struct mm_ledger captured;
         f=irq_save(); bool pending=!!(ledger.profiles&(1u<<i));
         uint64_t tick=ledger.profile_tick[i];
-        if (pending) { captured=ledger.profile[i]; ledger.profiles&=~(1u<<i); }
+        if (pending) {
+            captured=ledger.profile[i]; ledger.profiles&=~(1u<<i);
+            ledger.profiled|=1u<<i; ledger.profile_record_tick[i]=now_ms;
+        }
         irq_restore(f);
         if (pending) record_snapshot(names[i],&captured,tick);
     }
@@ -522,7 +529,7 @@ void ledger_poll(uint64_t now_ms)
              v.pressure, v.zone[ZONE_NORMAL].free, v.low, v.high, v.pressure_crossings,
              ledger.value.pressure_suppressed, v.zone[ZONE_DMA].free);
     }
-    if (now_ms - ledger.last_record >= 30000) { ledger.last_record = now_ms; ledger_record("periodic"); }
+    if (now_ms - ledger.last_record >= 60000) { ledger.last_record = now_ms; ledger_record("periodic"); }
 }
 static bool contains(const char *s,size_t n,const char *needle)
 {

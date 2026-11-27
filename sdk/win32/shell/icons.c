@@ -13,6 +13,9 @@
 #include "../../../apps/libdeskui/iconx.h"
 extern UINT W32API PrivateExtractIconsA(const char *,int,int,int,HICON *,UINT *,UINT,UINT);
 extern HICON W32API CiukiShellIcon(UINT);
+extern LONG W32API RegOpenKeyExA(DWORD,const char *,DWORD,DWORD,DWORD *);
+extern LONG W32API RegQueryValueExA(DWORD,const char *,DWORD *,DWORD *,void *,DWORD *);
+extern LONG W32API RegCloseKey(DWORD);
 #define SHELL_LINK_BYTES (64u * 1024u)
 enum { DEFAULT_DOCUMENT, DEFAULT_FOLDER, DEFAULT_PROGRAM, DEFAULT_FOLDER_OPEN };
 struct fileinfo {HICON icon;int index;DWORD attributes;char display[260],type[80];};
@@ -96,6 +99,33 @@ static int absolute(const char *location,const char *folder,char *out)
   return 1;
 }
 
+static int icon_registry(const char *key,char *out,DWORD cap) {
+  DWORD h=0,n=cap,type=0;if(RegOpenKeyExA(0x80000000u,key,0,0x20019,&h))return 0;
+  LONG error=RegQueryValueExA(h,"",0,&type,out,&n);RegCloseKey(h);
+  if(error || (type!=1 && type!=2) || !n || n>cap || out[n-1])return 0;
+  for(DWORD i=0;i+1<n;i++)if(!out[i])return 0;
+  return 1;
+}
+static int registered_icon(const char *path,struct location *out) {
+  const char *ext=extension(path);if(!*ext)return 0;
+  char key[400],cls[260],icon[260],folder[260];
+  unsigned n=0;key[n++]='.';
+  while(*ext){if(n+1>=sizeof(key))return 0;key[n++]=*ext++;}key[n]=0;
+  char override[400];DWORD at=0;int found=0;
+  unsigned used=0;while(key[used]) {override[used]=key[used];used++;}override[used]=0;at=used;
+  const char *tail="\\DefaultIcon";
+  for(;*tail;tail++){if(at+1>=sizeof(override))return 0;override[at++]=*tail;}override[at]=0;
+  found=icon_registry(override,icon,sizeof(icon)) && icon[0];
+  if(!found) {
+    if(!icon_registry(key,cls,sizeof(cls)) || !cls[0])return 0;
+    for(const char *p=cls;*p;p++)if(*p=='\\' || *p=='/')return 0;
+    if(!shell_join(key,cls,"DefaultIcon") || !icon_registry(key,icon,sizeof(icon)) || !icon[0])return 0;
+  }
+  int32_t index=0;iconx_location_split(icon,&index);folder_of(path,folder);
+  if(same(icon,"%1")) {if(!shell_copy(out->file,260,path))return 0;}
+  else if(!absolute(icon,folder,out->file))return 0;
+  out->index=index;out->own=1;return 1;
+}
 static void resolve(const char *path,DWORD attributes,struct location *out,unsigned depth)
 {
   out->file[0]=0;out->index=0;out->own=0;
@@ -154,7 +184,9 @@ static void resolve(const char *path,DWORD attributes,struct location *out,unsig
       out->index=index;out->own=1;
     }
     if(data)shell_free(data);
+    if(out->own)return;
   }
+  registered_icon(path,out);
 }
 
 /* ExtractIcon: NULL without icons, (HICON)1 for a file that is neither a
@@ -225,7 +257,8 @@ uintptr_t W32API SHGetFileInfoA(const char *file,DWORD attr,struct fileinfo *out
     struct location *l=shell_alloc(sizeof(*l));
     if(!l)return 0;
     if(flags&0x10){                         /* SHGFI_USEFILEATTRIBUTES: by type only */
-      l->own=0;l->fallback=attr&16 ? DEFAULT_FOLDER : one_of(extension(file),own_types) ? DEFAULT_PROGRAM : DEFAULT_DOCUMENT;
+      l->own=0;l->index=0;l->file[0]=0;l->fallback=attr&16 ? DEFAULT_FOLDER : one_of(extension(file),own_types) ? DEFAULT_PROGRAM : DEFAULT_DOCUMENT;
+      if(!(attr&16))registered_icon(file,l);
     } else resolve(file,attr,l,0);
     if((flags&2) && l->fallback==DEFAULT_FOLDER && !l->own)l->fallback=DEFAULT_FOLDER_OPEN;   /* SHGFI_OPENICON */
     if(flags&0x1000){                       /* SHGFI_ICONLOCATION: shell32's indices for the defaults */
